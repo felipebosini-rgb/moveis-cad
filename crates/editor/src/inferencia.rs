@@ -655,6 +655,17 @@ fn primeiro_acerto_e_tampa(ctx: &Contexto, raio: &Raio) -> Option<(Acerto, V3, b
     melhor.map(|(_, a, n, avesso)| (a, n, ctx.corte.is_some() && avesso))
 }
 
+/// A face sob o cursor (do objeto em edição ou de outro objeto da cena) e a normal unitária dela no mundo (mm), para o
+/// plano de um retângulo ou de um círculo (B4). Sem o corte que tapa, nem a tampa. `None` se o raio não acerta face.
+pub(crate) fn face_sob_o_cursor(ctx: &Contexto, cursor: (f64, f64)) -> Option<(Acerto, V3)> {
+    let raio = ctx
+        .camera
+        .raio_do_pixel(cursor.0, cursor.1, ctx.largura, ctx.altura)?;
+    primeiro_acerto_e_tampa(ctx, &raio)
+        .filter(|(_, _, tampa)| !tampa)
+        .map(|(a, n, _)| (a, n))
+}
+
 /// Ordem de prioridade (ver o módulo): reserva por último, depois o tipo, a distância em centésimos de pixel, a
 /// profundidade e a posição. Ordem total: o mesmo conjunto de candidatos sempre sai na mesma ordem.
 pub(crate) fn ordenar(cands: &mut [Candidato]) {

@@ -63,6 +63,14 @@ pub enum Ferramenta {
     Panoramica,
     /// Câmera: arrastar para cima aproxima, para baixo afasta.
     Zoom,
+    /// Desenho no modo de edição do modelo livre (2B): a linha, em cliques (início e fim, o fim vira o início).
+    Linha,
+    /// Desenho no modo de edição: retângulo, por dois cantos opostos ou por medidas digitadas.
+    Retangulo,
+    /// Desenho no modo de edição: círculo, pelo centro e pelo raio (ou pelo raio digitado).
+    Circulo,
+    /// Apaga arestas, faces ou componentes do modo de edição, por clique ou arrasto.
+    Borracha,
 }
 
 /// Cor da caixa tracejada de um bloco isolado selecionado (ver `Sessao::anotacoes`): a cor de seleção
@@ -76,6 +84,15 @@ impl Ferramenta {
         matches!(
             self,
             Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom
+        )
+    }
+
+    /// Se é uma ferramenta de desenho do modo de edição do modelo livre (linha, retângulo, círculo e borracha). Só
+    /// existe dentro do modo: fora dele, `definir_ferramenta` não a aceita.
+    pub const fn e_de_desenho(self) -> bool {
+        matches!(
+            self,
+            Ferramenta::Linha | Ferramenta::Retangulo | Ferramenta::Circulo | Ferramenta::Borracha
         )
     }
 }
@@ -126,7 +143,9 @@ mod ceu;
 mod correr;
 mod dados_do_projeto;
 mod decoracao;
+mod desenho_livre;
 mod edicao_livre;
+pub use desenho_livre::ErroDesenhoLivre;
 pub use edicao_livre::ErroEdicaoLivre;
 mod eletro;
 pub(crate) use eletro::apagar_eletro_no_tx;
@@ -754,6 +773,10 @@ pub struct Sessao {
     selecao: Selecao,
     comodo_selecionado: Option<Id<modelo::Comodo>>,
     ferramenta: Ferramenta,
+    /// Lados do próximo círculo desenhado no modo de edição (a tecla `32l` muda; fica até fechar o programa).
+    lados_do_circulo: usize,
+    /// O total do arquivo sem a geometria do modelo em edição, com a versão do projeto em que foi medido (B7).
+    resto_do_arquivo_guardado: Option<(u64, u64)>,
     fita: Fita,
     guias: Vec<Medicao>,
     abas: AreaDeVistas,
@@ -951,6 +974,8 @@ impl Sessao {
             selecao: Selecao::default(),
             comodo_selecionado: None,
             ferramenta: Ferramenta::Selecionar,
+            lados_do_circulo: desenho_livre::LADOS_PADRAO_DO_CIRCULO,
+            resto_do_arquivo_guardado: None,
             fita: Fita::default(),
             guias: Vec::new(),
             abas: AreaDeVistas::default(),
@@ -1990,7 +2015,12 @@ impl Sessao {
                     passos: -dy / (PIXELS_POR_PASSO_DE_ZOOM * self.escala),
                     no_cursor: false,
                 },
-                Ferramenta::Selecionar | Ferramenta::FitaMetrica => AcaoCamera::Nada,
+                Ferramenta::Selecionar
+                | Ferramenta::FitaMetrica
+                | Ferramenta::Linha
+                | Ferramenta::Retangulo
+                | Ferramenta::Circulo
+                | Ferramenta::Borracha => AcaoCamera::Nada,
             };
         }
         match acao {
@@ -2008,9 +2038,13 @@ impl Sessao {
         acao
     }
 
-    /// Roda do mouse (`passos` > 0 aproxima) com o cursor em pixels.
+    /// Roda do mouse (`passos` > 0 aproxima) com o cursor em pixels. A roda mexe na câmera: a borracha no meio do arrasto
+    /// cancela (B5), como o arrasto da câmera faz.
     pub fn roda(&mut self, passos: f64, cursor: (f64, f64)) -> AcaoCamera {
         let acao = self.esquema().acao_da_roda(passos);
+        if acao != AcaoCamera::Nada {
+            self.cancelar_borracha();
+        }
         if let AcaoCamera::Aproximar { passos, no_cursor } = acao {
             let (l, a) = self.viewport;
             let ndc = no_cursor.then(|| (2.0 * cursor.0 / l - 1.0, 1.0 - 2.0 * cursor.1 / a));
@@ -2049,7 +2083,13 @@ impl Sessao {
             }
             Ferramenta::FitaMetrica => self.fita_clicar(),
             // Com uma ferramenta de câmera o clique não seleciona nem mede.
-            Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
+            Ferramenta::Orbitar
+            | Ferramenta::Panoramica
+            | Ferramenta::Zoom
+            | Ferramenta::Linha
+            | Ferramenta::Retangulo
+            | Ferramenta::Circulo
+            | Ferramenta::Borracha => {}
         }
         self.manter_o_contexto_da_edicao();
     }
@@ -2064,18 +2104,26 @@ impl Sessao {
                     self.clicar_na_edicao_livre((x, y), mods, 1);
                 }
                 Ferramenta::FitaMetrica => self.fita_clicar_na_edicao(),
+                Ferramenta::Linha => self.clicar_linha(),
+                Ferramenta::Retangulo | Ferramenta::Circulo => {
+                    self.clicar_retangulo_ou_circulo((x, y))
+                }
+                Ferramenta::Borracha => {}
                 Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
             }
             return;
         }
         match self.ferramenta {
             Ferramenta::Selecionar => {
-                let alvo = self.objeto_do_id(id).or_else(|| {
-                    let (w, h) = self.viewport;
-                    let raio = self.camera_vista().raio_do_pixel(x, y, w, h)?;
-                    let caixas = self.caixas_de_quarentena();
-                    vista3d::acertar_caixa_de_quarentena(raio, &caixas)
-                });
+                let alvo = self
+                    .linha_livre_na_frente((x, y))
+                    .or_else(|| self.objeto_do_id(id))
+                    .or_else(|| {
+                        let (w, h) = self.viewport;
+                        let raio = self.camera_vista().raio_do_pixel(x, y, w, h)?;
+                        let caixas = self.caixas_de_quarentena();
+                        vista3d::acertar_caixa_de_quarentena(raio, &caixas)
+                    });
                 self.selecao
                     .clicar(alvo, ModoSelecao::dos_modificadores(mods));
                 if let Some(aviso) = self.texto_rodape_selecao_isolada() {
@@ -2084,7 +2132,13 @@ impl Sessao {
             }
             Ferramenta::FitaMetrica => self.fita_clicar(),
             // Com uma ferramenta de câmera o clique não seleciona nem mede.
-            Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
+            Ferramenta::Orbitar
+            | Ferramenta::Panoramica
+            | Ferramenta::Zoom
+            | Ferramenta::Linha
+            | Ferramenta::Retangulo
+            | Ferramenta::Circulo
+            | Ferramenta::Borracha => {}
         }
         self.manter_o_contexto_da_edicao();
     }
@@ -2092,12 +2146,29 @@ impl Sessao {
     /// Duplo clique com a ferramenta de seleção: entra no móvel e seleciona a chapa. Com a
     /// edição do móvel aberta, o contexto do móvel fica (o duplo clique no fundo só limpa as
     /// chapas).
+    /// Duplo clique no pixel `(x, y)`: uma linha solta do modelo livre ao alcance (e na frente do sólido) vale antes do
+    /// id da imagem (B8). Sem isso, é `duplo_clique(id)`.
+    pub fn duplo_clique_em(&mut self, id: u32, x: f64, y: f64) {
+        if self.edicao_livre.is_none()
+            && self.ferramenta == Ferramenta::Selecionar
+            && let Some(linha) = self.linha_livre_na_frente((x, y))
+        {
+            self.duplo_clique_do_alvo(Some(linha));
+            return;
+        }
+        self.duplo_clique(id);
+    }
+
     pub fn duplo_clique(&mut self, id: u32) {
         if self.edicao_livre.is_some() {
             return;
         }
+        let alvo = self.objeto_do_id(id);
+        self.duplo_clique_do_alvo(alvo);
+    }
+
+    fn duplo_clique_do_alvo(&mut self, alvo: Option<ReferenciaObjeto>) {
         if self.ferramenta == Ferramenta::Selecionar {
-            let alvo = self.objeto_do_id(id);
             if let Some(ReferenciaObjeto::ModeloLivre { objeto }) = alvo {
                 if let Err(erro) = self.entrar_na_edicao_livre(objeto) {
                     self.definir_mensagem(erro.to_string());
@@ -2627,8 +2698,23 @@ impl Sessao {
     /// Troca a ferramenta. A última mensagem ("Medida: …", "Desfeito: …") vale só até a
     /// troca: depois dela o rodapé volta a mostrar a dica da ferramenta.
     pub fn definir_ferramenta(&mut self, ferramenta: Ferramenta) {
+        // Trocar de ferramenta cancela a borracha no meio do arrasto (B5).
+        self.cancelar_borracha();
         if ferramenta == self.ferramenta {
             return;
+        }
+        // As ferramentas de desenho só existem dentro do modo de edição do modelo livre, e não num projeto só para
+        // leitura: fora disso a troca não acontece e a mensagem diz por quê.
+        if ferramenta.e_de_desenho() {
+            if self.edicao_livre.is_none() {
+                self.mensagem = "Entre num modelo livre (duplo clique) para desenhar.".to_owned();
+                return;
+            }
+            if self.somente_leitura {
+                self.mensagem =
+                    "O projeto está aberto só para leitura: não dá para desenhar.".to_owned();
+                return;
+            }
         }
         self.cancelar_arrasto_decoracao();
         self.ferramenta = ferramenta;
@@ -2638,10 +2724,22 @@ impl Sessao {
             Ferramenta::Selecionar
             | Ferramenta::Orbitar
             | Ferramenta::Panoramica
-            | Ferramenta::Zoom => self.fita.desativar(),
+            | Ferramenta::Zoom
+            | Ferramenta::Linha
+            | Ferramenta::Retangulo
+            | Ferramenta::Circulo
+            | Ferramenta::Borracha => self.fita.desativar(),
         }
         // No modo, trocar de ferramenta zera a medida em andamento (ponto, trava, referência e caixa).
         self.zerar_medida_livre();
+    }
+
+    /// A prévia de um retângulo ou círculo no modo (linhas em mm), vazia fora dele.
+    pub fn previa_do_desenho_livre(&self) -> Vec<Linha3d> {
+        self.edicao_livre
+            .as_ref()
+            .map(|e| e.desenho.previa.clone())
+            .unwrap_or_default()
     }
 
     /// O cursor andou sobre a vista (pixels): atualiza a atração da fita.
@@ -2773,6 +2871,7 @@ impl Sessao {
         linhas.extend(self.caixa_tracejada_da_edicao());
         linhas.extend(self.linha_da_medida_livre());
         linhas.extend(self.linha_de_referencia_livre());
+        linhas.extend(self.previa_do_desenho_livre());
         if let Some(l) = self.fita.linha_provisoria() {
             linhas.push(l);
         }
@@ -3164,7 +3263,14 @@ impl Sessao {
 
     /// Desfaz o último passo do projeto. Devolve o nome do passo, se havia.
     pub fn desfazer(&mut self) -> Option<String> {
-        let nome = self.passo_do_historico(false);
+        let mut nome = self.passo_do_historico(false);
+        // Tirar o modelo livre que ficou vazio é o fim do passo que o esvaziou: desfazer a remoção desfaz também
+        // esse passo anterior (B8). Sem o par, o objeto voltaria vazio.
+        if nome.as_deref() == Some(crate::sessao::modelo_livre::NOME_DO_PASSO_DO_VAZIO)
+            && self.historico.proximo_desfazer().is_some()
+        {
+            nome = self.passo_do_historico(false).or(nome);
+        }
         self.sincronizar_edicao_livre();
         self.zerar_medida_livre();
         nome
@@ -3172,7 +3278,14 @@ impl Sessao {
 
     /// Refaz o último passo desfeito. Devolve o nome do passo, se havia.
     pub fn refazer(&mut self) -> Option<String> {
-        let nome = self.passo_do_historico(true);
+        let mut nome = self.passo_do_historico(true);
+        // Refazer o passo que esvaziou o modelo refaz também a remoção do vazio, que vem logo depois (B8).
+        if self.historico.proximo_refazer()
+            == Some(crate::sessao::modelo_livre::NOME_DO_PASSO_DO_VAZIO)
+            && nome.as_deref() != Some(crate::sessao::modelo_livre::NOME_DO_PASSO_DO_VAZIO)
+        {
+            nome = self.passo_do_historico(true).or(nome);
+        }
         self.sincronizar_edicao_livre();
         self.zerar_medida_livre();
         nome

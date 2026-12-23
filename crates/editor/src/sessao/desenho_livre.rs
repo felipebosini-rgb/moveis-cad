@@ -1,0 +1,2124 @@
+//! Desenho no modo de edição do modelo livre (PR 2B, parte B): a gravação de cada ação como um passo de desfazer e as
+//! ferramentas de linha, retângulo, círculo e borracha por cima dela. A conta da geometria é do `modelo_livre`
+//! (`desenho`); a conta dos pontos é de `plano_de_desenho`; a tela só mostra o que a sessão decide aqui.
+//!
+//! **Gravação.** Cada ação lê a geometria do objeto, põe o `ModeloLivre` para operar, e grava o resultado num passo
+//! ("Desenhar linha", "Apagar do modelo livre", ...). Se o `ModeloLivre` não mudou, não há passo. A alteração entra no
+//! diário como `DiferencaModeloLivre` (só o que mudou).
+//!
+//! **Linha (B3).** Clique, clique: o fim vira o início da próxima. O grupo é escolhido no primeiro trecho e vale até a
+//! sequência acabar. Quando nasce uma face, a sequência acaba. Digitar a medida e Enter põe o fim a essa distância.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use modelo::{GeometriaLivre, Id, ObjetoLivre, Transformacao};
+use modelo_livre::desenho::{self, Contexto as GrupoDoDesenho, Desenhado};
+use modelo_livre::{AlvoRef, AlvosLivres, DVec3, ModeloLivre, de_geometria, para_geometria};
+use vista3d::matematica::V3;
+
+use super::Sessao;
+
+/// Um mebibyte, para as mensagens de tamanho.
+const MIB: f64 = 1024.0 * 1024.0;
+use crate::fita::EixoMundo;
+use crate::inferencia::{self, AlvoDaCaptura, Captura, EstadoDaInferencia, TipoCaptura};
+use crate::medida::ler_medida;
+use crate::plano_de_desenho::{self, EIXOS_DO_OBJETO};
+use crate::{Ferramenta, Modificadores};
+
+/// Prazo de uma ação de desenho no núcleo. Passou disso, a ação é recusada e o modelo fica como estava.
+pub(crate) const PRAZO_DA_ACAO: Duration = Duration::from_secs(5);
+
+/// Quanto dois pontos do mesmo trecho podem ficar e ainda serem o mesmo ponto (metros do objeto).
+const MESMO_PONTO_M: f64 = 1e-9;
+
+/// O ponto de um trecho em andamento: em metros do objeto (exato), em mm no mundo (para a tela e a captura) e de onde
+/// veio (para o grupo do desenho).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PontoDoDesenho {
+    pub(crate) objeto: DVec3,
+    pub(crate) mundo: V3,
+    pub(crate) alvo: AlvoDaCaptura,
+}
+
+/// Quantos lados um círculo novo tem (até a tecla `32l` mudar; fica até fechar o programa).
+pub(crate) const LADOS_PADRAO_DO_CIRCULO: usize = 24;
+
+/// O plano de um retângulo ou de um círculo, fixado no primeiro clique (B4): a origem (o início, em metros do objeto),
+/// a normal sem a trava, e se ela veio da face sob o cursor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PlanoDoClique {
+    pub(crate) origem: DVec3,
+    pub(crate) normal: DVec3,
+    pub(crate) da_face: bool,
+}
+
+/// A forma que um retângulo ou um círculo vai gravar, em metros do objeto.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Forma {
+    Retangulo([DVec3; 4]),
+    Circulo {
+        centro: DVec3,
+        normal: DVec3,
+        u: DVec3,
+        raio: f64,
+        lados: usize,
+    },
+}
+
+/// Quanto o caminho do mouse anda entre duas amostras da borracha, em pixels: um movimento rápido não pula uma aresta.
+pub(crate) const PASSO_DA_BORRACHA_PX: f64 = 3.0;
+
+/// O que a borracha tem marcado enquanto o botão está apertado (B5). As marcas ficam vermelhas e só saem ao soltar.
+#[derive(Debug, Default)]
+pub(crate) struct EstadoDaBorracha {
+    /// As arestas marcadas (com o círculo inteiro, quando a aresta é de um círculo).
+    pub(crate) marcadas: BTreeSet<AlvoRef>,
+    /// O botão está apertado com a borracha.
+    pub(crate) arrastando: bool,
+}
+
+/// O que a ferramenta de desenho guarda entre um clique e outro.
+#[derive(Debug, Default)]
+pub(crate) struct EstadoDoDesenho {
+    /// O ponto de onde sai o próximo trecho (ou a primeira aresta do retângulo e o centro do círculo).
+    pub(crate) inicio: Option<PontoDoDesenho>,
+    /// O grupo da sequência, escolhido no primeiro trecho gravado (`None`: ainda não escolhido).
+    pub(crate) grupo: Option<GrupoDoDesenho>,
+    /// O plano do retângulo ou do círculo, fixado no primeiro clique.
+    pub(crate) plano: Option<PlanoDoClique>,
+    /// O que a prévia mostra (linhas em mm no mundo), refeito a cada movimento e a cada tecla.
+    pub(crate) previa: Vec<vista3d::Linha3d>,
+    /// As medidas correntes da forma (o rodapé as diz, B4), refeitas com a prévia. `None` sem forma.
+    pub(crate) medidas: Option<String>,
+    /// O aperto de um arrasto com a ferramenta de desenho: o pixel e a captura feita nele (B6).
+    pub(crate) aperto: Option<((f64, f64), Captura)>,
+}
+
+/// Por que a gravação de uma ação de desenho não aconteceu. O projeto não muda em nenhum dos casos.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ErroDesenhoLivre {
+    /// O projeto está aberto só para leitura.
+    SomenteLeitura,
+    /// O modelo livre não está no projeto.
+    Inexistente,
+    /// O núcleo ou a conta recusou a ação: a frase vai para quem usa.
+    Recusado(String),
+    /// O projeto recusou a gravação (o diário, o teto do arquivo ou outra regra do projeto).
+    Projeto(String),
+}
+
+impl fmt::Display for ErroDesenhoLivre {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ErroDesenhoLivre::SomenteLeitura => {
+                write!(
+                    f,
+                    "O projeto está aberto só para leitura: nada foi desenhado."
+                )
+            }
+            ErroDesenhoLivre::Inexistente => {
+                write!(f, "O modelo livre não está no projeto: nada foi desenhado.")
+            }
+            ErroDesenhoLivre::Recusado(motivo) => write!(f, "{motivo}"),
+            ErroDesenhoLivre::Projeto(motivo) => write!(f, "{motivo}"),
+        }
+    }
+}
+
+/// Se o soltar do botão veio de um arrasto (B6): a distância do aperto ao soltar passa de `limiar` (pixels físicos).
+pub(crate) fn e_arrasto(aperto: (f64, f64), solto: (f64, f64), limiar: f64) -> bool {
+    (aperto.0 - solto.0).hypot(aperto.1 - solto.1) > limiar
+}
+
+/// O grupo de um desenho pelos alvos do modelo: com os que o cache já tem (quando estão em dia), ou montando-os.
+fn contexto_de_alvos(
+    m: &ModeloLivre,
+    alvos: Option<&AlvosLivres>,
+    primeiro: Option<AlvoRef>,
+    segundo: Option<AlvoRef>,
+) -> Option<u32> {
+    match alvos {
+        Some(alvos) => desenho::contexto_do_desenho_com(m, alvos, primeiro, segundo),
+        None => desenho::contexto_do_desenho(m, primeiro, segundo),
+    }
+}
+
+/// O que `alvo` de uma captura é para o núcleo: uma face, aresta, ponta ou instância do objeto. Os outros (eixo, piso,
+/// outro objeto) não dão grupo.
+pub(crate) fn alvo_do_desenho(alvo: AlvoDaCaptura) -> Option<AlvoRef> {
+    match alvo {
+        AlvoDaCaptura::DoObjeto(a) => Some(a),
+        _ => None,
+    }
+}
+
+impl Sessao {
+    /// O modelo do cache para `objeto`, e a geometria de onde saiu, se o cache está em dia com o projeto. Um modelo
+    /// reparado ao abrir não serve de base para a gravação incremental: o texto da geometria não é o do modelo (a
+    /// parte reparada ficaria de fora), então a gravação é a completa.
+    fn base_em_cache(&self, objeto: Id<ObjetoLivre>) -> Option<(Arc<ModeloLivre>, GeometriaLivre)> {
+        let o = self.projeto.modelos_livres().obter(objeto)?;
+        self.malhas_livres
+            .get(&objeto)
+            .filter(|e| e.geometria == o.geometria && !e.reparada)
+            .map(|e| (Arc::clone(&e.modelo), e.geometria.clone()))
+    }
+
+    /// O `ModeloLivre` da geometria que está no projeto para `objeto`. `None` se o objeto não existe ou não abre.
+    ///
+    /// Se o cache tem o modelo dessa geometria (a geometria do cache é a do projeto), é uma cópia dele: sem ler o JSON.
+    pub(crate) fn modelo_livre_do_projeto(&self, objeto: Id<ObjetoLivre>) -> Option<ModeloLivre> {
+        let o = self.projeto.modelos_livres().obter(objeto)?;
+        if let Some(e) = self
+            .malhas_livres
+            .get(&objeto)
+            .filter(|e| e.geometria == o.geometria)
+        {
+            return Some(ModeloLivre::clone(&e.modelo));
+        }
+        de_geometria(&o.geometria).ok().map(|(m, _)| m)
+    }
+
+    /// Grava uma ação de desenho: `operar` mexe no `ModeloLivre` (a porta do núcleo confere e desfaz sozinha se
+    /// recusar) e, se a ação disse que mudou, o resultado entra no projeto como um passo com `nome`. Sem mudança, não
+    /// há passo nem versão nova do projeto, e o resultado é `None`.
+    pub(crate) fn gravar_acao_livre<T, E: fmt::Display>(
+        &mut self,
+        objeto: Id<ObjetoLivre>,
+        nome: &str,
+        operar: impl FnOnce(&mut ModeloLivre) -> Result<(T, bool), E>,
+    ) -> Result<Option<T>, ErroDesenhoLivre> {
+        if self.somente_leitura {
+            return Err(ErroDesenhoLivre::SomenteLeitura);
+        }
+        let base = self.base_em_cache(objeto);
+        let mut modelo = match &base {
+            Some((pronto, _)) => ModeloLivre::clone(pronto),
+            None => self
+                .modelo_livre_do_projeto(objeto)
+                .ok_or(ErroDesenhoLivre::Inexistente)?,
+        };
+        let (resultado, mudou) =
+            operar(&mut modelo).map_err(|erro| ErroDesenhoLivre::Recusado(erro.to_string()))?;
+        if !mudou {
+            return Ok(None);
+        }
+        // Com a base do cache, só as células que mudaram são serializadas (ver `para_geometria_a_partir`).
+        let nova = match &base {
+            Some((antes, geometria_antes)) => {
+                modelo_livre::para_geometria_a_partir(antes, geometria_antes, &modelo)
+            }
+            None => para_geometria(&modelo),
+        }
+        .map_err(|erro| ErroDesenhoLivre::Recusado(erro.to_string()))?;
+        let limites = arquivo::Limites::default();
+        self.gravar_geometria_livre_pronta(objeto, nova, nome, &limites, Some(modelo))?;
+        Ok(Some(resultado))
+    }
+
+    /// Troca a geometria do objeto no projeto num passo de desfazer com `nome`. Só o diário da transação
+    /// (`DiferencaModeloLivre`), sem copiar o objeto. Antes, o teto do arquivo: a geometria que cresce é recusada se o
+    /// projeto passaria do limite (B7). Depois da gravação, a malha em cache e a escolha se põem em dia.
+    #[cfg(test)]
+    pub(crate) fn gravar_geometria_livre(
+        &mut self,
+        objeto: Id<ObjetoLivre>,
+        nova: GeometriaLivre,
+        nome: &str,
+    ) -> Result<(), ErroDesenhoLivre> {
+        let limites = arquivo::Limites::default();
+        self.gravar_geometria_livre_com(objeto, nova, nome, &limites)
+    }
+
+    /// `gravar_geometria_livre` com os limites do arquivo dados (os testes usam um teto baixo).
+    #[cfg(test)]
+    pub(crate) fn gravar_geometria_livre_com(
+        &mut self,
+        objeto: Id<ObjetoLivre>,
+        nova: GeometriaLivre,
+        nome: &str,
+        limites: &arquivo::Limites,
+    ) -> Result<(), ErroDesenhoLivre> {
+        self.gravar_geometria_livre_pronta(objeto, nova, nome, limites, None)
+    }
+
+    /// `gravar_geometria_livre_com`; com `pronto`, o modelo de onde saiu `nova` (a ação o tinha): o cache recebe esse
+    /// modelo, sem reler o JSON. Sem ele, o cache é refeito da geometria.
+    fn gravar_geometria_livre_pronta(
+        &mut self,
+        objeto: Id<ObjetoLivre>,
+        nova: GeometriaLivre,
+        nome: &str,
+        limites: &arquivo::Limites,
+        pronto: Option<ModeloLivre>,
+    ) -> Result<(), ErroDesenhoLivre> {
+        let atual = self
+            .projeto
+            .modelos_livres()
+            .obter(objeto)
+            .map(|o| o.geometria.clone())
+            .ok_or(ErroDesenhoLivre::Inexistente)?;
+        let (bytes_nova, bytes_atual) = (nova.bytes_json() as u64, atual.bytes_json() as u64);
+        let resto = if bytes_nova > bytes_atual {
+            let resto = self.resto_do_arquivo(&atual)?;
+            let total = resto.saturating_add(bytes_nova);
+            let limite = limites.max_total_json;
+            if total > limite {
+                return Err(ErroDesenhoLivre::Projeto(format!(
+                    "Não há espaço no arquivo para esta forma: com ela, o projeto teria {:.1} MiB de JSON, e o limite é {:.0} MiB. Apague um desenho ou um modelo livre antes. Nada foi desenhado.",
+                    total as f64 / MIB,
+                    limite as f64 / MIB,
+                )));
+            }
+            Some(resto)
+        } else {
+            None
+        };
+        let versao_antes = self.versao_do_projeto();
+        let para_cache = pronto.is_some().then(|| nova.clone());
+        let (_, registro) = self
+            .projeto
+            .transacao(nome, |tx| {
+                tx.alterar(objeto, |o: &mut ObjetoLivre| o.geometria = nova)
+            })
+            .map_err(|erro| ErroDesenhoLivre::Projeto(erro.to_string()))?;
+        self.registrar_passo(registro);
+        if let (Some(modelo), Some(geometria)) = (pronto, para_cache) {
+            self.guardar_modelo_livre(objeto, geometria, modelo);
+        }
+        // O resto não muda com a gravação (é o projeto sem este objeto): a versão guardada sobe junto com a do projeto.
+        if let (Some(resto), Some(_)) = (resto, self.resto_do_arquivo_guardado) {
+            self.resto_do_arquivo_guardado = Some((self.versao_do_projeto(), resto));
+        } else if self.versao_do_projeto() != versao_antes {
+            self.resto_do_arquivo_guardado = None;
+        }
+        self.invalidar_cena();
+        self.atualizar_malhas_livres();
+        self.sincronizar_edicao_livre();
+        Ok(())
+    }
+
+    /// Quanto do arquivo o projeto ocupa sem a geometria de `atual` (o objeto em edição): medido uma vez, e guardado
+    /// com a versão do projeto. Refeito só quando a versão muda (desfazer, refazer ou outra mudança).
+    ///
+    /// A medida (`ocupacao_json_com_modelo_livre`) já conta a geometria do objeto dentro do projeto e mais uma vez à
+    /// parte, então o resto são o total menos as duas cópias.
+    fn resto_do_arquivo(&mut self, atual: &GeometriaLivre) -> Result<u64, ErroDesenhoLivre> {
+        let versao = self.versao_do_projeto();
+        if let Some((v, resto)) = self.resto_do_arquivo_guardado
+            && v == versao
+        {
+            return Ok(resto);
+        }
+        let total = arquivo::ocupacao_json_com_modelo_livre(&self.projeto, atual)
+            .map_err(|erro| {
+                ErroDesenhoLivre::Projeto(format!(
+                    "Não foi possível medir o projeto no arquivo: {erro}. Nada foi desenhado."
+                ))
+            })?
+            .total;
+        let bytes_atual = atual.bytes_json() as u64;
+        let resto = total.saturating_sub(bytes_atual.saturating_mul(2));
+        self.resto_do_arquivo_guardado = Some((versao, resto));
+        Ok(resto)
+    }
+
+    /// Esvazia o modelo livre (sem nenhuma aresta, face ou instância) num passo. Só para os testes.
+    #[cfg(test)]
+    pub(crate) fn esvaziar_modelo_livre_para_teste(&mut self, objeto: Id<ObjetoLivre>) {
+        let vazia = para_geometria(&ModeloLivre::novo()).expect("modelo vazio");
+        self.gravar_geometria_livre(objeto, vazia, "Teste")
+            .expect("gravar vazio");
+    }
+
+    /// O primeiro clique de um trecho: o ponto vira o início, e a medida em andamento (a trava, a captura do alinhado)
+    /// passa a partir dele.
+    pub(crate) fn comecar_trecho_de_desenho(
+        &mut self,
+        objeto_ponto: DVec3,
+        mundo: V3,
+        alvo: AlvoDaCaptura,
+    ) {
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.desenho.inicio = Some(PontoDoDesenho {
+                objeto: objeto_ponto,
+                mundo,
+                alvo,
+            });
+            e.inferencia.ponto_inicial = Some(mundo);
+            e.caixa.limpar();
+        }
+        self.mensagem.clear();
+    }
+
+    /// Acaba a sequência de desenho (o início sai, e o grupo também): a próxima linha escolhe o grupo de novo.
+    pub(crate) fn acabar_sequencia_de_desenho(&mut self) {
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.desenho = EstadoDoDesenho::default();
+            e.inferencia.ponto_inicial = None;
+        }
+    }
+
+    /// O fim de um trecho vira o início do próximo (a sequência segue). Sem o modo aberto, não faz nada.
+    fn avancar_trecho_de_desenho(&mut self, objeto_ponto: DVec3, alvo: AlvoDaCaptura) {
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        let mundo = inferencia::mundo_de_metros(&pecas.transformacao, objeto_ponto);
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.desenho.inicio = Some(PontoDoDesenho {
+                objeto: objeto_ponto,
+                mundo,
+                alvo,
+            });
+            e.inferencia.ponto_inicial = Some(mundo);
+        }
+    }
+
+    /// Grava o trecho de `a` até `b` (metros do objeto). Devolve `true` se o trecho foi aceito (gravado, ou já existia);
+    /// `false` se recusou, e então a mensagem diz por quê e o início fica como estava.
+    pub(crate) fn fechar_trecho_de_desenho(
+        &mut self,
+        a: PontoDoDesenho,
+        b: DVec3,
+        alvo_b: AlvoDaCaptura,
+    ) -> bool {
+        let Some(objeto) = self.editando_livre() else {
+            return false;
+        };
+        let grupo_da_sequencia = self.edicao_livre.as_ref().and_then(|e| e.desenho.grupo);
+        let alvo_a = alvo_do_desenho(a.alvo);
+        let alvo_b_ref = alvo_do_desenho(alvo_b);
+        let alvos = self.alvos_em_dia(objeto);
+        let resultado = self.gravar_acao_livre(objeto, "Desenhar linha", |m| {
+            let grupo = grupo_da_sequencia
+                .unwrap_or_else(|| contexto_de_alvos(m, alvos.as_deref(), alvo_a, alvo_b_ref));
+            desenho::desenhar_linha(m, grupo, a.objeto, b, Some(PRAZO_DA_ACAO)).map(
+                |d: Desenhado| {
+                    let mudou = d.mudou;
+                    ((d, grupo), mudou)
+                },
+            )
+        });
+        match resultado {
+            Err(erro) => {
+                self.mensagem = erro.to_string();
+                false
+            }
+            Ok(None) => {
+                self.mensagem = "Essa linha já existe: nada mudou.".to_owned();
+                self.avancar_trecho_de_desenho(b, alvo_b);
+                true
+            }
+            Ok(Some((d, grupo))) => {
+                if let Some(e) = self.edicao_livre.as_mut() {
+                    e.desenho.grupo = Some(grupo);
+                }
+                if d.faces.is_empty() {
+                    self.avancar_trecho_de_desenho(b, alvo_b);
+                } else {
+                    self.acabar_sequencia_de_desenho();
+                    self.mensagem = "Face criada: a sequência acabou.".to_owned();
+                }
+                true
+            }
+        }
+    }
+
+    /// Um clique com a ferramenta Linha: o primeiro ponto começa o trecho; o segundo grava a linha.
+    pub(crate) fn clicar_linha(&mut self) {
+        self.garantir_captura();
+        let Some(captura) = self.edicao_livre.as_ref().and_then(|e| e.captura) else {
+            return;
+        };
+        self.clicar_linha_com(captura);
+    }
+
+    /// O clique da linha com a captura dada (a do cursor, ou a do aperto de um arrasto, B6).
+    fn clicar_linha_com(&mut self, captura: Captura) {
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return;
+        };
+        match e.desenho.inicio {
+            None => {
+                let objeto = plano_de_desenho::ponto_do_desenho(None, &captura);
+                self.comecar_trecho_de_desenho(objeto, captura.ponto, captura.alvo);
+                self.mensagem.clear();
+            }
+            Some(inicio) => {
+                let b = plano_de_desenho::ponto_do_desenho(Some(inicio.objeto), &captura);
+                if (b - inicio.objeto).length() < MESMO_PONTO_M {
+                    self.mensagem =
+                        "O segundo ponto é o mesmo do primeiro: escolha outro.".to_owned();
+                    return;
+                }
+                self.fechar_trecho_de_desenho(inicio, b, captura.alvo);
+            }
+        }
+    }
+
+    /// O aperto do botão com uma ferramenta de desenho (B6): a captura do ponto do aperto é feita agora e guardada à
+    /// parte, porque o soltar pode vir de outro pixel. Sem o modo, ou com a borracha, não faz nada.
+    pub fn desenho_apertar(&mut self, pos: (f64, f64)) {
+        if self.edicao_livre.is_none()
+            || !matches!(
+                self.ferramenta,
+                Ferramenta::Linha | Ferramenta::Retangulo | Ferramenta::Circulo
+            )
+        {
+            return;
+        }
+        self.mover_na_edicao_livre(pos);
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.desenho.aperto = e.captura.map(|c| (pos, c));
+        }
+    }
+
+    /// O soltar do botão com uma ferramenta de desenho (B6). Arrasto (o soltar longe do aperto, mais que `limiar_px`
+    /// vezes a escala) sem início ainda vale como clique no aperto e clique na soltura; com início, ou sem arrasto,
+    /// vale só o clique da soltura. `id` é a imagem sob o cursor no soltar.
+    pub fn soltar_com_desenho(
+        &mut self,
+        id: u32,
+        aperto: (f64, f64),
+        solto: (f64, f64),
+        mods: Modificadores,
+        limiar_px: f64,
+    ) {
+        let limiar = limiar_px * self.escala();
+        if e_arrasto(aperto, solto, limiar) && self.desenho_esperando_inicio() {
+            self.clicar_no_aperto_do_desenho();
+        }
+        // O soltar é um clique na sua própria captura (a vista pode ter mudado de pixel desde o último movimento).
+        self.fita_mover(solto.0, solto.1);
+        self.clicar_em(id, solto.0, solto.1, mods);
+    }
+
+    /// O primeiro clique de um arrasto com a ferramenta de desenho (B6), feito com a captura guardada no aperto.
+    /// Sem aperto guardado, não faz nada.
+    pub fn clicar_no_aperto_do_desenho(&mut self) {
+        let Some((pos, captura)) = self
+            .edicao_livre
+            .as_mut()
+            .and_then(|e| e.desenho.aperto.take())
+        else {
+            return;
+        };
+        match self.ferramenta {
+            Ferramenta::Linha => self.clicar_linha_com(captura),
+            Ferramenta::Retangulo | Ferramenta::Circulo => {
+                self.clicar_retangulo_ou_circulo_com(pos, captura)
+            }
+            _ => {}
+        }
+    }
+
+    /// Enter na caixa de medidas com uma ferramenta de desenho: despacha pela ferramenta ativa. Quem chama
+    /// põe a prévia em dia depois (ver `atualizar_previa_do_desenho`).
+    pub fn enter_de_desenho(&mut self) {
+        match self.ferramenta {
+            Ferramenta::Linha => self.enter_linha_de_desenho(),
+            Ferramenta::Retangulo | Ferramenta::Circulo => self.enter_retangulo_ou_circulo(),
+            Ferramenta::Selecionar
+            | Ferramenta::FitaMetrica
+            | Ferramenta::Orbitar
+            | Ferramenta::Panoramica
+            | Ferramenta::Zoom
+            | Ferramenta::Borracha => {}
+        }
+        self.atualizar_previa_do_desenho();
+    }
+
+    /// O Enter do campo do rodapé (B1): com uma ferramenta de desenho no modo, é o da ferramenta; senão, o da fita.
+    pub fn enter_do_rodape(&mut self) {
+        if self.edicao_livre.is_some() && self.ferramenta.e_de_desenho() {
+            self.enter_de_desenho();
+        } else {
+            let _ = self.fita_enter();
+        }
+    }
+
+    /// Enter com a ferramenta Linha: a medida digitada põe o fim do trecho a essa distância do início, no eixo travado
+    /// (no sentido do cursor) ou na direção do cursor. Sem medida digitada, avisa.
+    pub(crate) fn enter_linha_de_desenho(&mut self) {
+        self.garantir_captura();
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return;
+        };
+        let Some(inicio) = e.desenho.inicio else {
+            self.mensagem = "Clique no ponto inicial antes de digitar a medida.".to_owned();
+            return;
+        };
+        let valor_mm = match e.caixa.valor_mm() {
+            Ok(v) => v,
+            Err(erro) => {
+                self.mensagem = erro.to_string();
+                return;
+            }
+        };
+        let direcao = match e.inferencia.trava {
+            Some(eixo) => {
+                let d_mundo = inferencia::direcao_do_eixo(&pecas.transformacao, eixo);
+                let Some(cursor) = e.cursor else {
+                    self.mensagem = "Mova o cursor para indicar a direção da medida.".to_owned();
+                    return;
+                };
+                let Some(sentido) = super::edicao_livre::sentido_do_eixo_na_tela(
+                    &pecas,
+                    inicio.mundo,
+                    d_mundo,
+                    cursor,
+                ) else {
+                    self.mensagem = "Mova o cursor para indicar a direção da medida.".to_owned();
+                    return;
+                };
+                let i = match eixo {
+                    crate::fita::EixoMundo::X => 0,
+                    crate::fita::EixoMundo::Y => 1,
+                    crate::fita::EixoMundo::Z => 2,
+                };
+                let mut unitario = DVec3::ZERO;
+                unitario[i] = sentido;
+                unitario
+            }
+            None => {
+                let Some(captura) = e.captura else {
+                    self.mensagem = "Mova o cursor para indicar a direção da medida.".to_owned();
+                    return;
+                };
+                let v = captura.ponto_objeto - inicio.objeto;
+                if v.length() < MESMO_PONTO_M {
+                    self.mensagem = "Mova o cursor para indicar a direção da medida.".to_owned();
+                    return;
+                }
+                // Sobre um eixo do objeto (capturado), a direção é o eixo unitário exato (B2): as outras coordenadas
+                // do ponto ficam iguais às do início.
+                plano_de_desenho::direcao_da_medida(v).unwrap_or(v)
+            }
+        };
+        let b = inicio.objeto + direcao * (valor_mm / 1000.0);
+        if self.fechar_trecho_de_desenho(inicio, b, AlvoDaCaptura::Nenhum)
+            && let Some(e) = self.edicao_livre.as_mut()
+        {
+            e.caixa.limpar();
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use crate::{Ferramenta, Sessao};
+
+    fn sessao_com_caixa() -> (Sessao, modelo::Id<modelo::ObjetoLivre>) {
+        let mut s = Sessao::nova();
+        s.definir_viewport(1000.0, 800.0);
+        let id = s.inserir_modelo_livre().expect("inserir");
+        (s, id)
+    }
+
+    #[test]
+    fn ferramenta_de_desenho_fora_do_modo_nao_troca_e_avisa() {
+        let (mut s, _) = sessao_com_caixa();
+        s.definir_ferramenta(Ferramenta::Linha);
+        assert_eq!(s.ferramenta(), Ferramenta::Selecionar);
+        assert_eq!(
+            s.status(),
+            "Entre num modelo livre (duplo clique) para desenhar."
+        );
+    }
+
+    #[test]
+    fn ferramenta_de_desenho_no_modo_troca_e_sair_volta_a_selecionar() {
+        let (mut s, id) = sessao_com_caixa();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.definir_ferramenta(Ferramenta::Retangulo);
+        assert_eq!(s.ferramenta(), Ferramenta::Retangulo);
+        s.fechar_modo();
+        assert_eq!(
+            s.ferramenta(),
+            Ferramenta::Selecionar,
+            "fechar o modo volta a Selecionar"
+        );
+        assert!(s.editando_livre().is_none());
+    }
+
+    #[test]
+    fn somente_leitura_nao_deixa_entrar_na_ferramenta_de_desenho() {
+        let (mut s, id) = sessao_com_caixa();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.definir_somente_leitura(true);
+        s.definir_ferramenta(Ferramenta::Linha);
+        assert_eq!(s.ferramenta(), Ferramenta::Selecionar);
+        assert!(s.status().contains("só para leitura"), "{}", s.status());
+    }
+
+    fn pixel_de(s: &mut Sessao, p: [f64; 3]) -> (f64, f64) {
+        let (w, h) = s.viewport();
+        let m = s.camera_vista().matriz_visao_projecao(w / h);
+        let (x, y, _) = vista3d::projetar_com(&m, p, w, h).expect("ponto visível");
+        (x, y)
+    }
+
+    #[test]
+    fn linha_solta_sem_face_pega_por_fora_e_o_duplo_clique_entra_no_modo() {
+        let (mut s, id) = sessao_com_caixa();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        let caixa = {
+            let cid = s
+                .cena()
+                .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: id })
+                .expect("na cena");
+            s.cena().objeto(cid).expect("objeto").caixa
+        };
+        let (a, b) = (
+            [caixa.min[0], caixa.min[1], caixa.min[2]],
+            [caixa.max[0], caixa.max[1], caixa.min[2]],
+        );
+        // Tira as faces: sobra um modelo vazio, onde uma linha no piso vira a única aresta, sem face.
+        s.esvaziar_modelo_livre_para_teste(id);
+        s.definir_ferramenta(Ferramenta::Linha);
+        let (x0, y0) = pixel_de(&mut s, a);
+        s.fita_mover(x0, y0);
+        let cid = s
+            .cena()
+            .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: id })
+            .expect("na cena");
+        s.clicar_em(cid, x0, y0, crate::Modificadores::default());
+        let (x1, y1) = pixel_de(&mut s, b);
+        s.fita_mover(x1, y1);
+        s.clicar_em(cid, x1, y1, crate::Modificadores::default());
+        s.sair_da_edicao_livre();
+        let o = s
+            .projeto()
+            .modelos_livres()
+            .obter(id)
+            .expect("com uma linha, o modelo fica");
+        let (m, _) = modelo_livre::de_geometria(&o.geometria).expect("abre");
+        assert_eq!(m.modelo().faces.len(), 0, "nenhuma face: é só a linha");
+        // O meio da linha, por fora: o clique seleciona o modelo (a linha está ao alcance e não há sólido atrás dela).
+        let meio = [
+            (a[0] + b[0]) / 2.0,
+            (a[1] + b[1]) / 2.0,
+            (a[2] + b[2]) / 2.0,
+        ];
+        let (x, y) = pixel_de(&mut s, meio);
+        s.clicar_em(0, x, y, crate::Modificadores::default());
+        assert!(
+            s.selecao()
+                .itens()
+                .any(|i| matches!(i, crate::selecao::Item::ModeloLivre(m) if m == id)),
+            "o clique na linha solta escolhe o modelo"
+        );
+        s.duplo_clique_em(0, x, y);
+        assert!(
+            s.editando_livre().is_some(),
+            "o duplo clique na linha entra no modo"
+        );
+    }
+
+    #[test]
+    fn modelo_vazio_nao_quebra_enquadrar_nem_a_proxima_insercao() {
+        let (mut s, id) = sessao_com_caixa();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.esvaziar_modelo_livre_para_teste(id);
+        s.enquadrar_tudo();
+        assert!(s.cena().caixa().e_vazia() || s.cena().caixa().min.iter().all(|c| c.is_finite()));
+        s.sair_da_edicao_livre();
+        assert!(
+            s.projeto().modelos_livres().obter(id).is_none(),
+            "o vazio saiu"
+        );
+        let novo = s.inserir_modelo_livre();
+        assert!(novo.is_ok(), "{novo:?}");
+        let x = s.cena().caixa();
+        assert!(x.min.iter().chain(&x.max).all(|c| c.is_finite()), "{x:?}");
+    }
+
+    #[test]
+    fn abrir_tira_o_vazio_sem_historico_e_sem_marcar_alteracao() {
+        let (mut s, id) = sessao_com_caixa();
+        s.esvaziar_modelo_livre_para_teste(id);
+        s.marcar_como_salvo();
+        let versao = s.versao_do_projeto();
+        s.tirar_modelos_livres_vazios_ao_abrir();
+        assert!(
+            s.projeto().modelos_livres().obter(id).is_none(),
+            "o vazio sai"
+        );
+        assert_eq!(s.versao_do_projeto(), versao, "fora do histórico");
+        assert!(!s.alterado(), "e o projeto não fica alterado");
+    }
+
+    #[test]
+    fn somente_leitura_nao_tira_o_vazio_ao_abrir() {
+        let (mut s, id) = sessao_com_caixa();
+        s.esvaziar_modelo_livre_para_teste(id);
+        s.definir_somente_leitura(true);
+        s.tirar_modelos_livres_vazios_ao_abrir();
+        assert!(s.projeto().modelos_livres().obter(id).is_some());
+    }
+
+    #[test]
+    fn desfazer_a_remocao_do_vazio_desfaz_o_passo_que_esvaziou() {
+        let (mut s, id) = sessao_com_caixa();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        let antes = s
+            .projeto()
+            .modelos_livres()
+            .obter(id)
+            .expect("objeto")
+            .geometria
+            .clone();
+        s.esvaziar_modelo_livre_para_teste(id);
+        s.sair_da_edicao_livre();
+        assert!(s.projeto().modelos_livres().obter(id).is_none());
+        s.desfazer();
+        let o = s
+            .projeto()
+            .modelos_livres()
+            .obter(id)
+            .expect("volta com a geometria");
+        assert_eq!(
+            o.geometria, antes,
+            "desfazer a remoção desfaz também o esvaziamento"
+        );
+        s.refazer();
+        assert!(
+            s.projeto().modelos_livres().obter(id).is_none(),
+            "refazer refaz os dois: o vazio sai de novo"
+        );
+    }
+
+    #[test]
+    fn sair_com_modelo_vazio_tira_o_objeto_num_passo() {
+        let (mut s, id) = sessao_com_caixa();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.esvaziar_modelo_livre_para_teste(id);
+        let versao = s.versao_do_projeto();
+        s.sair_da_edicao_livre();
+        assert!(
+            s.projeto().modelos_livres().obter(id).is_none(),
+            "o vazio sai"
+        );
+        assert!(s.editando_livre().is_none());
+        assert!(
+            s.versao_do_projeto() > versao,
+            "a saída é uma mudança do projeto"
+        );
+    }
+
+    #[test]
+    fn sair_com_modelo_com_geometria_nao_tira_nada() {
+        let (mut s, id) = sessao_com_caixa();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.sair_da_edicao_livre();
+        assert!(s.projeto().modelos_livres().obter(id).is_some());
+    }
+
+    #[test]
+    fn fechar_o_modo_com_modelo_vazio_nao_tira_nada() {
+        let (mut s, id) = sessao_com_caixa();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.esvaziar_modelo_livre_para_teste(id);
+        s.fechar_modo();
+        assert!(
+            s.projeto().modelos_livres().obter(id).is_some(),
+            "abrir ou fechar projeto não tira o objeto"
+        );
+    }
+
+    #[test]
+    fn somente_leitura_nao_tira_o_vazio_ao_sair() {
+        let (mut s, id) = sessao_com_caixa();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.esvaziar_modelo_livre_para_teste(id);
+        s.definir_somente_leitura(true);
+        s.sair_da_edicao_livre();
+        assert!(s.projeto().modelos_livres().obter(id).is_some());
+    }
+
+    #[test]
+    fn entrar_em_outro_objeto_sai_do_primeiro_e_tira_o_vazio() {
+        let (mut s, primeiro) = sessao_com_caixa();
+        s.entrar_na_edicao_livre(primeiro).expect("entrar");
+        s.esvaziar_modelo_livre_para_teste(primeiro);
+        let segundo = s.inserir_modelo_livre().expect("segundo");
+        s.entrar_na_edicao_livre(segundo)
+            .expect("entrar no segundo");
+        assert_eq!(s.editando_livre(), Some(segundo));
+        assert!(s.projeto().modelos_livres().obter(primeiro).is_none());
+    }
+}
+
+/// Os trechos de uma forma, em mm no mundo, para a prévia: as arestas de um retângulo, ou de um polígono de círculo.
+pub(crate) fn linhas_da_forma(forma: &Forma, t: &Transformacao) -> Vec<vista3d::Linha3d> {
+    let cor = [20, 90, 220, 255];
+    let pontos: Vec<DVec3> = match forma {
+        Forma::Retangulo(c) => c.to_vec(),
+        Forma::Circulo {
+            centro,
+            normal,
+            u,
+            raio,
+            lados,
+        } => {
+            let v = normal.cross(*u);
+            (0..*lados)
+                .map(|k| {
+                    let ang = std::f64::consts::TAU * k as f64 / *lados as f64;
+                    *centro + (*u * ang.cos() + v * ang.sin()) * *raio
+                })
+                .collect()
+        }
+    };
+    let n = pontos.len();
+    let mut linhas: Vec<vista3d::Linha3d> = (0..n)
+        .map(|i| vista3d::Linha3d {
+            a: inferencia::mundo_de_metros(t, pontos[i]),
+            b: inferencia::mundo_de_metros(t, pontos[(i + 1) % n]),
+            cor,
+        })
+        .collect();
+    // O raio do círculo: do centro até o primeiro vértice (a direção do cursor, ou da medida).
+    if let Forma::Circulo { centro, .. } = forma {
+        linhas.push(vista3d::Linha3d {
+            a: inferencia::mundo_de_metros(t, *centro),
+            b: inferencia::mundo_de_metros(t, pontos[0]),
+            cor: COR_DO_RAIO,
+        });
+    }
+    linhas
+}
+
+/// Cor do raio na prévia do círculo (a mesma linha de referência da fita).
+const COR_DO_RAIO: [u8; 4] = [120, 120, 120, 255];
+
+/// As medidas correntes de uma forma, para o rodapé (B4): os dois lados do retângulo, ou o raio e os lados do círculo.
+/// Em mm, com a mesma formatação da fita.
+pub(crate) fn medidas_da_forma(forma: &Forma) -> String {
+    let mm = |m: f64| crate::medida::formatar_mm(m * 1000.0);
+    match forma {
+        Forma::Retangulo(c) => format!(
+            "Medidas: {} x {}",
+            mm((c[1] - c[0]).length()),
+            mm((c[3] - c[0]).length())
+        ),
+        Forma::Circulo { raio, lados, .. } => format!("Raio {}, {} lados", mm(*raio), lados),
+    }
+}
+
+/// Direção do mundo para o sistema do objeto (sem a translação), unitária.
+fn direcao_no_objeto(t: &Transformacao, d: vista3d::matematica::V3) -> DVec3 {
+    let v = t.inversa().aplicar_vetor(d);
+    DVec3::new(v[0], v[1], v[2]).normalize_or_zero()
+}
+
+/// Índice do eixo travado (X, Y, Z do objeto), se há trava.
+fn indice_da_trava(trava: Option<EixoMundo>) -> Option<usize> {
+    trava.map(|e| match e {
+        EixoMundo::X => 0,
+        EixoMundo::Y => 1,
+        EixoMundo::Z => 2,
+    })
+}
+
+/// O plano que vale agora: a trava de eixo (se há) é a normal; senão, a que o primeiro clique fixou. Devolve a origem,
+/// a normal e, se o plano veio de uma face e a trava não o mudou, a normal da face (a orientação dela vale).
+fn plano_atual(plano: PlanoDoClique, trava: Option<EixoMundo>) -> (DVec3, DVec3, Option<DVec3>) {
+    match indice_da_trava(trava) {
+        Some(i) => (plano.origem, EIXOS_DO_OBJETO[i], None),
+        None => (
+            plano.origem,
+            plano.normal,
+            plano.da_face.then_some(plano.normal),
+        ),
+    }
+}
+
+/// O segundo ponto de um retângulo ou círculo, no plano (B4): ponta, meio, aresta, origem e alinhado são projetados no
+/// plano; o resto (face, piso, o que sobrar) é o raio do cursor cortando o plano. A captura não usa trava nem o ponto
+/// inicial. `None` se o raio não corta o plano (paralelo, atrás da câmera ou a mais de 100 m).
+fn segundo_ponto_no_plano(
+    pecas: &super::edicao_livre::Pecas,
+    pos: (f64, f64),
+    origem: DVec3,
+    normal: DVec3,
+    t: &Transformacao,
+) -> Option<DVec3> {
+    let livre = EstadoDaInferencia::default();
+    if let Some(c) = inferencia::capturar(&pecas.contexto(), &livre, pos)
+        && matches!(
+            c.tipo,
+            TipoCaptura::Ponta
+                | TipoCaptura::Origem
+                | TipoCaptura::Meio
+                | TipoCaptura::Aresta
+                | TipoCaptura::Alinhado
+        )
+    {
+        return Some(plano_de_desenho::projetar_no_plano(
+            c.ponto_objeto,
+            origem,
+            normal,
+        ));
+    }
+    let raio = pecas
+        .camera
+        .raio_do_pixel(pos.0, pos.1, pecas.viewport.0, pecas.viewport.1)?;
+    let olho = inferencia::ponto_objeto_de_mundo(t, raio.origem);
+    let direcao = direcao_no_objeto(t, raio.direcao);
+    plano_de_desenho::intersecao_raio_plano(olho, direcao, origem, normal, ALCANCE_DO_DESENHO_M)
+}
+
+/// Até onde o cursor conta para um ponto do plano (metros, a partir da câmera). Além disso, não há prévia.
+const ALCANCE_DO_DESENHO_M: f64 = 100.0;
+
+/// Separa "600;400" ou "600x400" em duas medidas, em mm. Um número só, ou texto que não se lê, é recusado com a frase
+/// de B4.
+fn medidas_do_retangulo_digitadas(texto: &str) -> Result<(f64, f64), String> {
+    const AJUDA: &str = "Digite as duas medidas, por exemplo 600;400.";
+    let partes: Vec<&str> = texto.split([';', 'x', 'X']).collect();
+    if partes.len() != 2 || partes.iter().any(|p| p.trim().is_empty()) {
+        return Err(AJUDA.to_owned());
+    }
+    let mut medidas = [0.0; 2];
+    for (k, parte) in partes.iter().enumerate() {
+        medidas[k] = ler_medida(parte.trim()).map_err(|e| e.to_string())?;
+    }
+    Ok((medidas[0], medidas[1]))
+}
+
+/// Monta a forma de um retângulo ou círculo no plano (B4). Com `texto` digitado, as medidas dele mandam (o sentido vem
+/// do cursor, `p2`, quando há); sem texto, a forma vai até o cursor (`p2`). `Err` com a frase para quem usa.
+#[allow(clippy::too_many_arguments)]
+fn montar_forma(
+    ferramenta: Ferramenta,
+    origem: DVec3,
+    normal: DVec3,
+    da_face: Option<DVec3>,
+    p2: Option<DVec3>,
+    texto: &str,
+    subida: DVec3,
+    vista: DVec3,
+    lados: usize,
+) -> Result<Forma, String> {
+    let (u, v) = plano_de_desenho::lados_do_plano(normal, subida);
+    let desejada = plano_de_desenho::normal_desejada(normal, da_face, subida, vista);
+    let d = p2.map(|p| p - origem);
+    let sinal = |x: Option<f64>| {
+        if x.is_some_and(|x| x < 0.0) {
+            -1.0
+        } else {
+            1.0
+        }
+    };
+    let dir_circulo = |d: Option<DVec3>| {
+        d.map(|d| (d - normal * d.dot(normal)).normalize_or_zero())
+            .filter(|x| *x != DVec3::ZERO)
+            .unwrap_or(u)
+    };
+    match ferramenta {
+        Ferramenta::Retangulo => {
+            let (a, b) = if texto.trim().is_empty() {
+                let d = d.ok_or_else(|| "Aponte para o segundo canto.".to_owned())?;
+                (d.dot(u), d.dot(v))
+            } else {
+                let (l1, l2) = medidas_do_retangulo_digitadas(texto)?;
+                (
+                    sinal(d.map(|d| d.dot(u))) * l1 / 1000.0,
+                    sinal(d.map(|d| d.dot(v))) * l2 / 1000.0,
+                )
+            };
+            Ok(Forma::Retangulo(plano_de_desenho::cantos_do_retangulo(
+                origem, u, v, a, b, desejada,
+            )))
+        }
+        _ => {
+            let (raio, u_circulo) = if texto.trim().is_empty() {
+                let d = d.ok_or_else(|| "Aponte para o raio do círculo.".to_owned())?;
+                let no_plano = d - normal * d.dot(normal);
+                (no_plano.length(), dir_circulo(Some(d)))
+            } else {
+                let raio = ler_medida(texto.trim()).map_err(|e| e.to_string())? / 1000.0;
+                (raio, dir_circulo(d))
+            };
+            if !raio.is_finite() || raio <= 0.0 {
+                return Err("O raio do círculo tem de ser maior que zero.".to_owned());
+            }
+            Ok(Forma::Circulo {
+                centro: origem,
+                normal: desejada,
+                u: u_circulo,
+                raio,
+                lados,
+            })
+        }
+    }
+}
+
+/// Vista e subida no sistema do objeto, a partir de `origem`: para a orientação da face (B4).
+fn vista_e_subida(
+    pecas: &super::edicao_livre::Pecas,
+    t: &Transformacao,
+    origem: DVec3,
+) -> (DVec3, DVec3) {
+    let vista =
+        (inferencia::ponto_objeto_de_mundo(t, pecas.camera.olho) - origem).normalize_or_zero();
+    let subida = direcao_no_objeto(t, [0.0, 0.0, 1.0]);
+    (vista, subida)
+}
+
+impl Sessao {
+    /// Um clique com Retângulo ou Círculo. O primeiro fixa o plano (B4) e o início; o segundo grava a forma. Sem o
+    /// segundo ponto no plano (sem interseção, atrás da câmera ou longe demais), o clique não faz nada.
+    pub(crate) fn clicar_retangulo_ou_circulo(&mut self, pos: (f64, f64)) {
+        self.garantir_captura();
+        let Some(captura) = self.edicao_livre.as_ref().and_then(|e| e.captura) else {
+            return;
+        };
+        self.clicar_retangulo_ou_circulo_com(pos, captura);
+    }
+
+    /// O clique do retângulo ou do círculo com a captura dada (a do cursor em `pos`, ou a do aperto de um arrasto).
+    fn clicar_retangulo_ou_circulo_com(&mut self, pos: (f64, f64), captura: Captura) {
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return;
+        };
+        let (inicio, plano, trava) = (e.desenho.inicio, e.desenho.plano, e.inferencia.trava);
+        let t = pecas.transformacao;
+        match inicio {
+            None => {
+                let origem = plano_de_desenho::ponto_do_desenho(None, &captura);
+                let vista = (inferencia::ponto_objeto_de_mundo(&t, pecas.camera.olho) - origem)
+                    .normalize_or_zero();
+                // A face sob o cursor vale se o ponto capturado está nela (1e-6 m, ou 1e-3 mm).
+                let face = inferencia::face_sob_o_cursor(&pecas.contexto(), pos).and_then(
+                    |(acerto, n_mundo)| {
+                        let folga = (captura.ponto[0] - acerto.ponto[0]) * n_mundo[0]
+                            + (captura.ponto[1] - acerto.ponto[1]) * n_mundo[1]
+                            + (captura.ponto[2] - acerto.ponto[2]) * n_mundo[2];
+                        (folga.abs() <= 1e-3).then(|| direcao_no_objeto(&t, n_mundo))
+                    },
+                );
+                // O plano guardado é o de baixo (sem a trava): a trava, se houver, vale por cima em `plano_atual`, e
+                // soltá-la volta a este plano (B4).
+                let normal = plano_de_desenho::normal_do_plano(None, face, vista);
+                let da_face = face.is_some();
+                self.comecar_trecho_de_desenho(origem, captura.ponto, captura.alvo);
+                if let Some(e) = self.edicao_livre.as_mut() {
+                    e.desenho.plano = Some(PlanoDoClique {
+                        origem,
+                        normal,
+                        da_face,
+                    });
+                }
+                self.mensagem.clear();
+            }
+            Some(inicio) => {
+                let Some(plano) = plano else {
+                    return;
+                };
+                let (origem, normal, da_face) = plano_atual(plano, trava);
+                let Some(p2) = segundo_ponto_no_plano(&pecas, pos, origem, normal, &t) else {
+                    self.mensagem = "Sem ponto no plano: aponte para o desenho.".to_owned();
+                    return;
+                };
+                let (vista, subida) = vista_e_subida(&pecas, &t, origem);
+                let lados = self.lados_do_circulo;
+                match montar_forma(
+                    self.ferramenta,
+                    origem,
+                    normal,
+                    da_face,
+                    Some(p2),
+                    "",
+                    subida,
+                    vista,
+                    lados,
+                ) {
+                    Ok(forma) => self.gravar_forma(forma, inicio, captura.alvo),
+                    Err(erro) => self.mensagem = erro,
+                }
+            }
+        }
+    }
+
+    /// Grava a forma de um retângulo ou círculo como um passo. A forma é de um passo: a sequência acaba depois de
+    /// gravada (ou de já existir). Recusada, o início fica e a mensagem diz por quê.
+    fn gravar_forma(&mut self, forma: Forma, inicio: PontoDoDesenho, alvo_p2: AlvoDaCaptura) {
+        let Some(objeto) = self.editando_livre() else {
+            return;
+        };
+        let (nome, rotulo, titulo) = match forma {
+            Forma::Retangulo(_) => ("Desenhar retângulo", "retângulo", "Retângulo"),
+            Forma::Circulo { .. } => ("Desenhar círculo", "círculo", "Círculo"),
+        };
+        let grupo_da_sequencia = self.edicao_livre.as_ref().and_then(|e| e.desenho.grupo);
+        let alvo_a = alvo_do_desenho(inicio.alvo);
+        let alvo_b = alvo_do_desenho(alvo_p2);
+        let alvos = self.alvos_em_dia(objeto);
+        let resultado = self.gravar_acao_livre(objeto, nome, |m| {
+            let grupo = grupo_da_sequencia
+                .unwrap_or_else(|| contexto_de_alvos(m, alvos.as_deref(), alvo_a, alvo_b));
+            let r = match forma {
+                Forma::Retangulo(cantos) => {
+                    desenho::desenhar_retangulo(m, grupo, cantos, Some(PRAZO_DA_ACAO))
+                }
+                Forma::Circulo {
+                    centro,
+                    normal,
+                    u,
+                    raio,
+                    lados,
+                } => desenho::desenhar_circulo(
+                    m,
+                    grupo,
+                    centro,
+                    normal,
+                    u,
+                    raio,
+                    lados,
+                    Some(PRAZO_DA_ACAO),
+                ),
+            };
+            r.map(|d: Desenhado| {
+                let mudou = d.mudou;
+                ((d, grupo), mudou)
+            })
+        });
+        match resultado {
+            Err(erro) => self.mensagem = erro.to_string(),
+            Ok(None) => {
+                self.acabar_sequencia_de_desenho();
+                self.mensagem = format!("Esse {rotulo} já existe: nada mudou.");
+            }
+            Ok(Some((_, grupo))) => {
+                if let Some(e) = self.edicao_livre.as_mut() {
+                    e.desenho.grupo = Some(grupo);
+                }
+                self.acabar_sequencia_de_desenho();
+                self.mensagem = format!("{titulo} desenhado.");
+            }
+        }
+    }
+
+    /// Enter com Retângulo ou Círculo: a medida digitada põe a forma (`600;400` ou o raio). `32l` ou `32s` muda o número
+    /// de lados do círculo. Sem início, avisa.
+    pub(crate) fn enter_retangulo_ou_circulo(&mut self) {
+        self.garantir_captura();
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return;
+        };
+        let texto = e.caixa.texto().trim().to_owned();
+        let ferramenta = self.ferramenta;
+        // `32l` e `32s`: o número de lados do círculo (3 a 360), que fica até fechar o programa. Vale antes do centro,
+        // como o rodapé oferece (a medida de forma é que precisa do primeiro ponto).
+        if ferramenta == Ferramenta::Circulo
+            && let Some(numero) = texto.strip_suffix(['l', 's', 'L', 'S'])
+        {
+            match numero.trim().parse::<usize>() {
+                Ok(n) if (3..=360).contains(&n) => {
+                    self.lados_do_circulo = n;
+                    if let Some(e) = self.edicao_livre.as_mut() {
+                        e.caixa.limpar();
+                    }
+                    self.mensagem = format!("Círculo com {n} lados.");
+                }
+                _ => self.mensagem = "O círculo tem de ter de 3 a 360 lados.".to_owned(),
+            }
+            return;
+        }
+        let (Some(inicio), Some(plano)) = (e.desenho.inicio, e.desenho.plano) else {
+            self.mensagem = "Clique no ponto inicial antes de digitar a medida.".to_owned();
+            return;
+        };
+        let cursor = e.cursor;
+        let trava = e.inferencia.trava;
+        let t = pecas.transformacao;
+        let (origem, normal, da_face) = plano_atual(plano, trava);
+        let p2 = cursor.and_then(|pos| segundo_ponto_no_plano(&pecas, pos, origem, normal, &t));
+        let (vista, subida) = vista_e_subida(&pecas, &t, origem);
+        let lados = self.lados_do_circulo;
+        match montar_forma(
+            ferramenta, origem, normal, da_face, p2, &texto, subida, vista, lados,
+        ) {
+            Ok(forma) => {
+                if let Some(e) = self.edicao_livre.as_mut() {
+                    e.caixa.limpar();
+                }
+                self.gravar_forma(forma, inicio, AlvoDaCaptura::Nenhum);
+            }
+            Err(erro) => self.mensagem = erro,
+        }
+    }
+
+    /// A prévia de um retângulo ou círculo: a forma até o cursor, ou a da medida digitada (quando ela se lê). Sem
+    /// início, ou sem plano, não há prévia. Refeita a cada movimento e a cada tecla da caixa.
+    pub(crate) fn atualizar_previa_do_desenho(&mut self) {
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return;
+        };
+        let (Some(_), Some(plano)) = (e.desenho.inicio, e.desenho.plano) else {
+            if let Some(e) = self.edicao_livre.as_mut() {
+                e.desenho.previa.clear();
+            }
+            return;
+        };
+        let texto = e.caixa.texto().trim().to_owned();
+        let cursor = e.cursor;
+        let trava = e.inferencia.trava;
+        let ferramenta = self.ferramenta;
+        let lados = self.lados_do_circulo;
+        let (previa, medidas) = match self.pecas_da_edicao() {
+            Some(pecas) => {
+                let t = pecas.transformacao;
+                let (origem, normal, da_face) = plano_atual(plano, trava);
+                let p2 =
+                    cursor.and_then(|pos| segundo_ponto_no_plano(&pecas, pos, origem, normal, &t));
+                let (vista, subida) = vista_e_subida(&pecas, &t, origem);
+                match montar_forma(
+                    ferramenta, origem, normal, da_face, p2, &texto, subida, vista, lados,
+                ) {
+                    Ok(forma) => (linhas_da_forma(&forma, &t), Some(medidas_da_forma(&forma))),
+                    Err(_) => (Vec::new(), None),
+                }
+            }
+            None => (Vec::new(), None),
+        };
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.desenho.previa = previa;
+            e.desenho.medidas = medidas;
+        }
+    }
+}
+
+#[cfg(test)]
+mod teto_do_arquivo {
+    use super::*;
+
+    fn sessao_com_caixa() -> (Sessao, Id<ObjetoLivre>) {
+        let mut s = Sessao::nova();
+        let id = s.inserir_modelo_livre().expect("inserir");
+        (s, id)
+    }
+
+    /// Uma geometria com uma aresta a mais que a caixa (um desenho de linha), montada pelo núcleo.
+    fn caixa_com_linha(s: &Sessao, id: Id<ObjetoLivre>) -> GeometriaLivre {
+        let mut m = s.modelo_livre_do_projeto(id).expect("abre");
+        desenho::desenhar_linha(
+            &mut m,
+            None,
+            DVec3::new(0.1, 0.1, 0.1),
+            DVec3::new(0.2, 0.1, 0.1),
+            Some(PRAZO_DA_ACAO),
+        )
+        .expect("linha");
+        para_geometria(&m).expect("geometria")
+    }
+
+    #[test]
+    fn geometria_que_cresce_e_recusada_quando_passa_do_teto_e_o_projeto_nao_muda() {
+        let (mut s, id) = sessao_com_caixa();
+        let antes = s
+            .projeto()
+            .modelos_livres()
+            .obter(id)
+            .expect("objeto")
+            .geometria
+            .clone();
+        let versao = s.versao_do_projeto();
+        let nova = caixa_com_linha(&s, id);
+        // O arquivo depois da troca: o projeto sem o objeto mais a geometria nova. Um byte a menos que isso recusa.
+        let medido = arquivo::ocupacao_json_com_modelo_livre(s.projeto(), &antes)
+            .expect("medida")
+            .total;
+        let depois_da_troca = medido - 2 * antes.bytes_json() as u64 + nova.bytes_json() as u64;
+        let apertado = arquivo::Limites {
+            max_total_json: depois_da_troca - 1,
+            ..arquivo::Limites::default()
+        };
+        let erro = s
+            .gravar_geometria_livre_com(id, nova.clone(), "Desenhar linha", &apertado)
+            .expect_err("recusada");
+        assert!(
+            erro.to_string().contains("Não há espaço no arquivo"),
+            "{erro}"
+        );
+        assert_eq!(s.versao_do_projeto(), versao, "o projeto não mudou");
+        assert_eq!(
+            s.projeto()
+                .modelos_livres()
+                .obter(id)
+                .expect("objeto")
+                .geometria,
+            antes
+        );
+        // No limite exato, a mesma gravação passa.
+        let exato = arquivo::Limites {
+            max_total_json: depois_da_troca,
+            ..arquivo::Limites::default()
+        };
+        s.gravar_geometria_livre_com(id, nova, "Desenhar linha", &exato)
+            .expect("no limite exato passa");
+    }
+
+    #[test]
+    fn geometria_que_encolhe_passa_mesmo_com_teto_baixo() {
+        let (mut s, id) = sessao_com_caixa();
+        let limites = arquivo::Limites {
+            max_total_json: 1,
+            ..arquivo::Limites::default()
+        };
+        let vazia = para_geometria(&ModeloLivre::novo()).expect("vazia");
+        s.gravar_geometria_livre_com(id, vazia, "Teste", &limites)
+            .expect("encolher não cresce o arquivo");
+        assert!(s.projeto().modelos_livres().obter(id).is_some());
+    }
+
+    #[test]
+    fn resto_do_arquivo_e_medido_uma_vez_por_versao() {
+        let (mut s, id) = sessao_com_caixa();
+        let atual = s
+            .projeto()
+            .modelos_livres()
+            .obter(id)
+            .expect("objeto")
+            .geometria
+            .clone();
+        let nova = caixa_com_linha(&s, id);
+        let limites = arquivo::Limites::default();
+        s.gravar_geometria_livre_com(id, nova.clone(), "Desenhar linha", &limites)
+            .expect("gravar");
+        let guardado = s
+            .resto_do_arquivo_guardado
+            .expect("guardado depois da gravação");
+        assert_eq!(
+            guardado.0,
+            s.versao_do_projeto(),
+            "a versão guardada sobe com a do projeto"
+        );
+        // O resto guardado é o projeto sem o objeto: o total medido, menos as duas cópias da geometria.
+        let total = arquivo::ocupacao_json_com_modelo_livre(s.projeto(), &nova)
+            .expect("medida")
+            .total;
+        assert_eq!(guardado.1, total - 2 * nova.bytes_json() as u64);
+        let _ = atual;
+    }
+}
+
+/// O círculo inteiro de uma aresta: as arestas do mesmo `curva` no mesmo grupo (B4, B5). Aresta sem curva dá só ela.
+pub(crate) fn arestas_do_mesmo_circulo(
+    alvos: &modelo_livre::AlvosLivres,
+    aresta: AlvoRef,
+) -> Vec<AlvoRef> {
+    let AlvoRef::Aresta(id) = aresta else {
+        return vec![aresta];
+    };
+    let Some(a) = alvos.aresta(id) else {
+        return vec![aresta];
+    };
+    match a.curva {
+        Some(c) => alvos
+            .arestas
+            .iter()
+            .filter(|b| b.curva == Some(c) && b.grupo == a.grupo && !b.soft)
+            .map(|b| AlvoRef::Aresta(b.id))
+            .collect(),
+        None => vec![aresta],
+    }
+}
+
+impl Sessao {
+    /// Apaga do modelo livre os alvos dados num passo ("Apagar do modelo livre"). Sem nada que mude, avisa. A escolha
+    /// que sobra fica (`sincronizar_edicao_livre` tira o que não existe mais).
+    pub(crate) fn apagar_alvos_livres(&mut self, alvos: &[AlvoRef]) {
+        let Some(objeto) = self.editando_livre() else {
+            return;
+        };
+        let resultado = self.gravar_acao_livre(objeto, "Apagar do modelo livre", |m| {
+            desenho::apagar(m, alvos, Some(PRAZO_DA_ACAO)).map(|a| {
+                let mudou = a.mudou;
+                (a, mudou)
+            })
+        });
+        match resultado {
+            Err(erro) => self.mensagem = erro.to_string(),
+            Ok(None) => self.mensagem = "Nada para apagar aqui.".to_owned(),
+            Ok(Some(a)) => {
+                let n = a.faces.len() + a.arestas.len() + a.instancias.len();
+                self.mensagem =
+                    if a.arestas.is_empty() && a.faces.is_empty() && a.instancias.is_empty() {
+                        "Apagado.".to_owned()
+                    } else {
+                        format!("Apagado: {n} item(ns) do modelo.")
+                    };
+            }
+        }
+    }
+
+    /// Delete com Selecionar: apaga o que está escolhido, num passo. Nada escolhido: aviso, e nada sai (B5).
+    pub fn apagar_escolhidos_livres(&mut self) {
+        let escolhidos: Vec<AlvoRef> = match self.edicao_livre.as_ref() {
+            Some(e) => e.escolhidos.iter().copied().collect(),
+            None => return,
+        };
+        if escolhidos.is_empty() {
+            self.mensagem =
+                "Nada escolhido para apagar: clique numa aresta, numa face ou no objeto."
+                    .to_owned();
+            return;
+        }
+        self.apagar_alvos_livres(&escolhidos);
+    }
+
+    /// Com uma ferramenta de desenho, ainda não há o início do trecho: o próximo clique é o primeiro ponto (B6).
+    pub fn desenho_esperando_inicio(&self) -> bool {
+        self.edicao_livre
+            .as_ref()
+            .is_some_and(|e| e.desenho.inicio.is_none())
+    }
+
+    /// O botão da borracha apertado no pixel `pos`: marca a aresta sob o cursor (com o círculo dela). Cancelada, não
+    /// marca.
+    pub fn borracha_apertar(&mut self, pos: (f64, f64)) {
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.borracha.arrastando = true;
+        }
+        self.borracha_marcar_em(pos);
+    }
+
+    /// O cursor andou com o botão apertado, de `de` a `ate`: amostra o caminho a cada `PASSO_DA_BORRACHA_PX` e marca o
+    /// que cair sob a borracha. Sem o arrasto da borracha, não faz nada.
+    pub fn borracha_arrastar(&mut self, de: (f64, f64), ate: (f64, f64)) {
+        let arrastando = self
+            .edicao_livre
+            .as_ref()
+            .is_some_and(|e| e.borracha.arrastando);
+        if !arrastando {
+            return;
+        }
+        let (dx, dy) = (ate.0 - de.0, ate.1 - de.1);
+        let comprimento = dx.hypot(dy);
+        let passos = (comprimento / PASSO_DA_BORRACHA_PX).ceil().max(1.0) as usize;
+        for k in 1..=passos {
+            let f = k as f64 / passos as f64;
+            self.borracha_marcar_em((de.0 + dx * f, de.1 + dy * f));
+        }
+    }
+
+    /// O botão soltou: as marcas viram um passo (uma ação, um Ctrl+Z). Sem marcas, nada muda.
+    pub fn borracha_soltar(&mut self) {
+        let marcadas: Vec<AlvoRef> = match self.edicao_livre.as_mut() {
+            Some(e) => {
+                e.borracha.arrastando = false;
+                std::mem::take(&mut e.borracha.marcadas)
+                    .into_iter()
+                    .collect()
+            }
+            None => return,
+        };
+        if !marcadas.is_empty() {
+            self.apagar_alvos_livres(&marcadas);
+        }
+    }
+
+    /// Cancela o arrasto da borracha: as marcas somem e o arrasto acaba (Esc, câmera, troca de ferramenta, desfazer e
+    /// sair cancelam). Soltar o botão depois disso não apaga nada.
+    pub fn cancelar_borracha(&mut self) {
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.borracha.marcadas.clear();
+            e.borracha.arrastando = false;
+        }
+    }
+
+    /// Marca a aresta sob `pos` e o círculo dela (se a aresta é de um círculo).
+    fn borracha_marcar_em(&mut self, pos: (f64, f64)) {
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        let Some(e) = self.edicao_livre.as_mut() else {
+            return;
+        };
+        if !e.borracha.arrastando {
+            return;
+        }
+        let Some(aresta) = crate::escolha::aresta_sob_o_cursor(&pecas.contexto(), pos) else {
+            return;
+        };
+        for a in arestas_do_mesmo_circulo(&pecas.alvos, aresta) {
+            e.borracha.marcadas.insert(a);
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes_do_modelo_vazio_e_das_linhas {
+    use super::*;
+    use crate::Ferramenta;
+
+    fn sessao_com_caixa() -> (Sessao, Id<ObjetoLivre>) {
+        let mut s = Sessao::nova();
+        s.definir_viewport(1000.0, 800.0);
+        let id = s.inserir_modelo_livre().expect("inserir");
+        s.enquadrar_selecao();
+        (s, id)
+    }
+
+    /// Uma geometria com as linhas dadas (metros, sem face), montada pelo núcleo.
+    fn geometria_de_linhas(linhas: &[(DVec3, DVec3)]) -> GeometriaLivre {
+        let mut m = ModeloLivre::novo();
+        for (a, b) in linhas {
+            desenho::desenhar_linha(&mut m, None, *a, *b, Some(PRAZO_DA_ACAO)).expect("linha");
+        }
+        para_geometria(&m).expect("geometria")
+    }
+
+    fn pixel_do_mundo(s: &mut Sessao, p: V3) -> (f64, f64) {
+        let (w, h) = s.viewport();
+        let m = s.camera_vista().matriz_visao_projecao(w / h);
+        let (x, y, _) = vista3d::projetar_com(&m, p, w, h).expect("ponto visível");
+        (x, y)
+    }
+
+    fn clicar_no_mundo(s: &mut Sessao, id: Id<ObjetoLivre>, p: V3) {
+        let (x, y) = pixel_do_mundo(s, p);
+        s.fita_mover(x, y);
+        let cid = s
+            .cena()
+            .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: id })
+            .unwrap_or(0);
+        s.clicar_em(cid, x, y, crate::Modificadores::default());
+    }
+
+    #[test]
+    fn apagar_tudo_nao_fecha_o_modo_e_da_para_desenhar_de_novo_do_zero() {
+        let (mut s, id) = sessao_com_caixa();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.esvaziar_modelo_livre_para_teste(id);
+        assert!(s.editando_livre().is_some(), "apagar tudo não fecha o modo");
+        s.definir_ferramenta(Ferramenta::Linha);
+        assert_eq!(s.ferramenta(), Ferramenta::Linha);
+        // Dois cliques no plano do piso (o objeto vazio não tem geometria para capturar).
+        let a = [0.1, 0.1, 0.0];
+        let b = [0.4, 0.1, 0.0];
+        clicar_no_mundo(&mut s, id, [a[0] * 1000.0, a[1] * 1000.0, 0.0]);
+        clicar_no_mundo(&mut s, id, [b[0] * 1000.0, b[1] * 1000.0, 0.0]);
+        let o = s
+            .projeto()
+            .modelos_livres()
+            .obter(id)
+            .expect("o objeto fica");
+        let (m, _) = de_geometria(&o.geometria).expect("abre");
+        assert_eq!(
+            m.modelo().edges.len(),
+            1,
+            "uma linha gravada do zero: {}",
+            s.status()
+        );
+    }
+
+    #[test]
+    fn linhas_da_forma_tem_o_contorno_e_o_raio() {
+        let t = Transformacao::default();
+        let centro = DVec3::new(0.0, 0.0, 0.0);
+        let circulo = Forma::Circulo {
+            centro,
+            normal: DVec3::Z,
+            u: DVec3::X,
+            raio: 0.2,
+            lados: 8,
+        };
+        let linhas = linhas_da_forma(&circulo, &t);
+        assert_eq!(linhas.len(), 9, "8 lados e o raio");
+        let retangulo =
+            Forma::Retangulo([DVec3::ZERO, DVec3::X, DVec3::new(1.0, 1.0, 0.0), DVec3::Y]);
+        assert_eq!(linhas_da_forma(&retangulo, &t).len(), 4);
+    }
+
+    #[test]
+    fn medidas_do_rodape_dizem_os_lados_e_o_raio() {
+        let retangulo = Forma::Retangulo([
+            DVec3::ZERO,
+            DVec3::new(0.6, 0.0, 0.0),
+            DVec3::new(0.6, 0.4, 0.0),
+            DVec3::new(0.0, 0.4, 0.0),
+        ]);
+        assert_eq!(medidas_da_forma(&retangulo), "Medidas: 600 mm x 400 mm");
+        let circulo = Forma::Circulo {
+            centro: DVec3::ZERO,
+            normal: DVec3::Z,
+            u: DVec3::X,
+            raio: 0.3,
+            lados: 24,
+        };
+        assert_eq!(medidas_da_forma(&circulo), "Raio 300 mm, 24 lados");
+    }
+
+    #[test]
+    fn e_arrasto_so_passa_do_limiar() {
+        assert!(
+            !e_arrasto((0.0, 0.0), (4.0, 0.0), 4.0),
+            "no limiar não é arrasto"
+        );
+        assert!(e_arrasto((0.0, 0.0), (4.1, 0.0), 4.0));
+        assert!(!e_arrasto((5.0, 5.0), (5.0, 5.0), 4.0));
+    }
+
+    #[test]
+    fn uma_linha_so_de_arestas_fica_na_caixa_e_a_insercao_vai_para_depois_dela() {
+        let (mut s, id) = sessao_com_caixa();
+        let geo = geometria_de_linhas(&[(DVec3::new(0.1, 0.1, 0.1), DVec3::new(0.5, 0.1, 0.1))]);
+        s.gravar_geometria_livre(id, geo, "Teste").expect("gravar");
+        let cid = s
+            .cena()
+            .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: id })
+            .expect("na cena");
+        let caixa = s.cena().objeto(cid).expect("objeto").caixa;
+        // As pontas (100 mm e 500 mm em x) estão na caixa: ela não é vazia nem começa na origem.
+        assert!(
+            caixa.min[0] <= 100.0 + 1e-6 && caixa.max[0] >= 500.0 - 1e-6,
+            "{caixa:?}"
+        );
+        let novo = s.inserir_modelo_livre().expect("segundo");
+        let cid2 = s
+            .cena()
+            .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: novo })
+            .expect("na cena");
+        let caixa2 = s.cena().objeto(cid2).expect("objeto").caixa;
+        assert!(
+            caixa2.min[0] >= caixa.max[0] - 1e-6,
+            "a inserção seguinte fica depois das pontas da linha: {caixa2:?} {caixa:?}"
+        );
+        assert!(
+            s.cena()
+                .caixa()
+                .min
+                .iter()
+                .chain(&s.cena().caixa().max)
+                .all(|c| c.is_finite())
+        );
+    }
+
+    #[test]
+    fn linha_atras_de_solido_nao_se_pega_e_a_da_frente_sim() {
+        let (mut s, id) = sessao_com_caixa();
+        // A caixa de 600 mm mais uma linha solta dentro dela (atrás da face da frente, do lado de fora).
+        let mut m = s.modelo_livre_do_projeto(id).expect("abre");
+        desenho::desenhar_linha(
+            &mut m,
+            None,
+            DVec3::new(0.3, 0.3, 0.2),
+            DVec3::new(0.3, 0.3, 0.4),
+            Some(PRAZO_DA_ACAO),
+        )
+        .expect("linha");
+        let geo = para_geometria(&m).expect("geometria");
+        s.gravar_geometria_livre(id, geo, "Teste").expect("gravar");
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        // O meio da linha de dentro: a face da frente o tapa, e a escolha não pode pegar a linha.
+        let p = mundo_do_objeto(&mut s, id, [300.0, 300.0, 300.0]);
+        let (x, y) = pixel_do_mundo(&mut s, p);
+        let cid = s
+            .cena()
+            .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: id })
+            .expect("na cena");
+        s.clicar_em(cid, x, y, crate::Modificadores::default());
+        assert!(
+            !s.escolhidos_livres()
+                .iter()
+                .any(|a| matches!(a, modelo_livre::AlvoRef::Aresta(_))),
+            "a linha de dentro, atrás da face, não é escolhida: {:?}",
+            s.escolhidos_livres()
+        );
+    }
+
+    /// Tempo de cada clique que de fato desenha, e de cada movimento com a prévia, com N linhas soltas no modelo (B10).
+    /// Só faz sentido em release: `cargo test --release -p editor --lib tempo_de_clique_que_desenha -- --ignored
+    /// --nocapture`. As entidades são linhas soltas acima da caixa; os cliques desenham no topo da caixa.
+    #[test]
+    #[ignore = "medição: rode em release com --ignored --nocapture"]
+    fn tempo_de_clique_que_desenha_e_de_movimento_com_5_e_20_mil_entidades() {
+        use std::time::Instant;
+        for n in [5_000usize, 20_000] {
+            let (mut s, id) = sessao_com_caixa();
+            let linhas: Vec<(DVec3, DVec3)> = (0..n)
+                .map(|i| {
+                    let y = 0.01 + (i as f64) * (0.58 / n as f64);
+                    (DVec3::new(0.02, y, 1.0), DVec3::new(0.58, y, 1.0))
+                })
+                .collect();
+            // As N linhas numa só operação do núcleo (a montagem por `desenhar_linha` repete a cópia do modelo a cada uma).
+            let t0 = Instant::now();
+            let mut m = ModeloLivre::novo();
+            m.operar(None, |modelo| {
+                for (a, b) in &linhas {
+                    modelo.draw_line(*a, *b)?;
+                }
+                Ok(())
+            })
+            .expect("linhas");
+            let geo = para_geometria(&m).expect("geometria");
+            s.gravar_geometria_livre(id, geo, "Teste").expect("gravar");
+            println!(
+                "MONTAGEM {n} entidades: {:.0} ms",
+                t0.elapsed().as_secs_f64() * 1000.0
+            );
+            s.entrar_na_edicao_livre(id).expect("entrar");
+            s.definir_ferramenta(Ferramenta::Linha);
+            let cid = s
+                .cena()
+                .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: id })
+                .expect("na cena");
+            let mut cliques = Vec::new();
+            let mut moves = Vec::new();
+            let arestas_antes = contagem_de_arestas(&s, id);
+            for k in 0..60usize {
+                s.acabar_sequencia_de_desenho();
+                let x_mm = 60.0 + 480.0 * ((k * 37) % 60) as f64 / 60.0;
+                let a = mundo_do_objeto(&mut s, id, [x_mm, 60.0 + (k % 5) as f64 * 90.0, 600.0]);
+                let b = mundo_do_objeto(&mut s, id, [x_mm, 540.0 - (k % 4) as f64 * 60.0, 600.0]);
+                let (xa, ya) = pixel_do_mundo(&mut s, a);
+                s.fita_mover(xa, ya);
+                s.clicar_em(cid, xa, ya, crate::Modificadores::default());
+                let (xb, yb) = pixel_do_mundo(&mut s, b);
+                for j in 0..4 {
+                    let t = Instant::now();
+                    s.fita_mover(xb + j as f64, yb);
+                    moves.push(t.elapsed().as_secs_f64() * 1000.0);
+                }
+                s.fita_mover(xb, yb);
+                let t = Instant::now();
+                s.clicar_em(cid, xb, yb, crate::Modificadores::default());
+                cliques.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            assert!(
+                contagem_de_arestas(&s, id) > arestas_antes,
+                "as linhas do teste foram gravadas"
+            );
+            let resumo = |v: &mut Vec<f64>| {
+                v.sort_by(f64::total_cmp);
+                let media = v.iter().sum::<f64>() / v.len() as f64;
+                (media, v[v.len() * 95 / 100], v[v.len() - 1])
+            };
+            let (cm, cp95, cmax) = resumo(&mut cliques);
+            let (mm, mp95, mmax) = resumo(&mut moves);
+            println!(
+                "CLIQUE QUE DESENHA, {n} entidades: média {cm:.2} ms, p95 {cp95:.2} ms, máx {cmax:.2} ms ({} cliques)",
+                cliques.len()
+            );
+            println!(
+                "MOVIMENTO COM PRÉVIA, {n} entidades: média {mm:.2} ms, p95 {mp95:.2} ms, máx {mmax:.2} ms ({} movimentos)",
+                moves.len()
+            );
+            s.sair_da_edicao_livre();
+        }
+    }
+
+    /// O cache guarda o modelo de cada geometria gravada: depois de cada ação (desenhar, apagar, desfazer e refazer),
+    /// o modelo do cache é o da geometria do projeto, lido de novo do JSON (igualdade pela geometria e pelo texto
+    /// do modelo), e a geometria do cache é a do projeto.
+    #[test]
+    fn modelo_do_cache_e_o_da_geometria_gravada_depois_de_cada_acao() {
+        let (mut s, id) = sessao_com_caixa();
+        let geo = modelo_livre::caixa_em_mm([600.0, 400.0, 750.0]).expect("caixa");
+        s.gravar_geometria_livre(id, geo, "Caixa").expect("gravar");
+        // Um cache que não bate com o projeto (desfazer, por exemplo) só é refeito pela próxima leitura: enquanto isso,
+        // ele não vale, e a leitura do modelo cai no JSON. Quando o cache bate, o modelo dele é o da geometria.
+        let conferir = |s: &mut Sessao, quadro: &str| {
+            let geometria = s
+                .projeto()
+                .modelos_livres()
+                .obter(id)
+                .expect("objeto")
+                .geometria
+                .clone();
+            let (de_projeto, _) = de_geometria(&geometria).expect("abre");
+            if let Some(e) = s
+                .malhas_livres
+                .get(&id)
+                .filter(|e| e.geometria == geometria)
+            {
+                assert_eq!(
+                    serde_json::to_string(e.modelo.modelo()).unwrap(),
+                    serde_json::to_string(de_projeto.modelo()).unwrap(),
+                    "{quadro}: o modelo do cache não é o da geometria gravada"
+                );
+            }
+            s.atualizar_modelos_livres();
+            let e = s.malhas_livres.get(&id).expect("o cache tem o objeto");
+            assert!(
+                e.geometria == geometria,
+                "{quadro}: a geometria do cache não é a do projeto"
+            );
+            assert_eq!(
+                serde_json::to_string(e.modelo.modelo()).unwrap(),
+                serde_json::to_string(de_projeto.modelo()).unwrap(),
+                "{quadro}: o modelo do cache não é o da geometria gravada"
+            );
+            assert_eq!(
+                para_geometria(&e.modelo).expect("volta"),
+                geometria,
+                "{quadro}: o modelo do cache não volta à geometria gravada"
+            );
+        };
+        conferir(&mut s, "caixa");
+        let trecho = [
+            (DVec3::new(0.1, 0.1, 1.0), DVec3::new(0.2, 0.1, 1.0)),
+            (DVec3::new(0.2, 0.1, 1.0), DVec3::new(0.15, 0.2, 1.0)),
+        ];
+        for (a, b) in trecho {
+            s.gravar_acao_livre(id, "Desenhar linha", |m| {
+                desenho::desenhar_linha(m, None, a, b, Some(PRAZO_DA_ACAO)).map(|d| ((), d.mudou))
+            })
+            .expect("linha");
+        }
+        conferir(&mut s, "duas linhas");
+        s.gravar_acao_livre(id, "Desenhar linha", |m| {
+            desenho::desenhar_linha(
+                m,
+                None,
+                DVec3::new(0.15, 0.2, 1.0),
+                DVec3::new(0.1, 0.1, 1.0),
+                Some(PRAZO_DA_ACAO),
+            )
+            .map(|d| ((), d.mudou))
+        })
+        .expect("fecha o triângulo");
+        conferir(&mut s, "triângulo fechado");
+        let g = *s
+            .modelo_livre_do_projeto(id)
+            .expect("abre")
+            .modelo()
+            .groups
+            .keys()
+            .next()
+            .expect("o grupo da caixa");
+        s.gravar_acao_livre(id, "Desenhar retângulo", |m| {
+            desenho::desenhar_retangulo(
+                m,
+                Some(g),
+                [
+                    DVec3::new(0.2, 0.1, 0.75),
+                    DVec3::new(0.4, 0.1, 0.75),
+                    DVec3::new(0.4, 0.2, 0.75),
+                    DVec3::new(0.2, 0.2, 0.75),
+                ],
+                Some(PRAZO_DA_ACAO),
+            )
+            .map(|d| ((), d.mudou))
+        })
+        .expect("retângulo no topo");
+        conferir(&mut s, "retângulo no topo");
+        let face = *s
+            .modelo_livre_do_projeto(id)
+            .expect("abre")
+            .modelo()
+            .faces
+            .keys()
+            .next()
+            .expect("uma face");
+        s.apagar_alvos_livres(&[AlvoRef::Face(face)]);
+        conferir(&mut s, "apagar uma face");
+        s.desfazer();
+        conferir(&mut s, "desfazer");
+        s.refazer();
+        conferir(&mut s, "refazer");
+        s.desfazer();
+        s.desfazer();
+        conferir(&mut s, "desfazer duas vezes");
+        s.refazer();
+        conferir(&mut s, "refazer uma vez");
+    }
+
+    /// Tempo por etapa de um clique que desenha, com N entidades (rodada 2 do 2B): a captura (o movimento que a
+    /// antecede), o clique inteiro e, dentro dele, cada passo replicado com as mesmas entradas: ler o modelo do
+    /// projeto, a operação, a volta para a geometria, a gravação, a malha em cache e os alvos. Só em release:
+    /// `cargo test --release -p editor --lib tempo_por_etapa -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "medição: rode em release com --ignored --nocapture"]
+    fn tempo_por_etapa_do_clique_que_desenha() {
+        use std::time::Instant;
+        fn ms(t: Instant) -> f64 {
+            t.elapsed().as_secs_f64() * 1000.0
+        }
+        for n in [5_000usize, 20_000] {
+            let (mut s, id) = sessao_com_caixa();
+            let linhas: Vec<(DVec3, DVec3)> = (0..n)
+                .map(|i| {
+                    let y = 0.01 + (i as f64) * (0.58 / n as f64);
+                    (DVec3::new(0.02, y, 1.0), DVec3::new(0.58, y, 1.0))
+                })
+                .collect();
+            let mut m = ModeloLivre::novo();
+            m.operar(None, |modelo| {
+                for (a, b) in &linhas {
+                    modelo.draw_line(*a, *b)?;
+                }
+                Ok(())
+            })
+            .expect("linhas");
+            let geo = para_geometria(&m).expect("geometria");
+            s.gravar_geometria_livre(id, geo, "Teste").expect("gravar");
+            s.entrar_na_edicao_livre(id).expect("entrar");
+            s.definir_ferramenta(Ferramenta::Linha);
+            let cid = s
+                .cena()
+                .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: id })
+                .expect("na cena");
+            let (mut mover, mut clique) = (Vec::new(), Vec::new());
+            let (mut ler, mut operar, mut volta, mut gravar, mut malha, mut alvos) = (
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            );
+            for k in 0..20usize {
+                s.acabar_sequencia_de_desenho();
+                let x_mm = 60.0 + 480.0 * ((k * 37) % 20) as f64 / 20.0;
+                let a = mundo_do_objeto(&mut s, id, [x_mm, 60.0 + (k % 5) as f64 * 90.0, 600.0]);
+                let b = mundo_do_objeto(&mut s, id, [x_mm, 540.0 - (k % 4) as f64 * 60.0, 600.0]);
+                let (xa, ya) = pixel_do_mundo(&mut s, a);
+                s.fita_mover(xa, ya);
+                s.clicar_em(cid, xa, ya, crate::Modificadores::default());
+                let (xb, yb) = pixel_do_mundo(&mut s, b);
+                // a captura do segundo ponto: o movimento que antecede o clique
+                let t = Instant::now();
+                s.fita_mover(xb, yb);
+                mover.push(ms(t));
+                let t = Instant::now();
+                s.clicar_em(cid, xb, yb, crate::Modificadores::default());
+                clique.push(ms(t));
+                // as etapas, com a mesma entrada: a geometria que está no projeto agora, e a linha de a até b
+                let t = Instant::now();
+                let mut lido = s.modelo_livre_do_projeto(id).expect("abre");
+                ler.push(ms(t));
+                let t = Instant::now();
+                let g = desenho::contexto_do_desenho(&lido, None, None);
+                let _ = desenho::desenhar_linha(
+                    &mut lido,
+                    g,
+                    DVec3::new(0.02, 0.02 + (k as f64) * 0.001, 0.75),
+                    DVec3::new(0.3, 0.02 + (k as f64) * 0.001, 0.75),
+                    Some(PRAZO_DA_ACAO),
+                );
+                operar.push(ms(t));
+                let t = Instant::now();
+                let geo = para_geometria(&lido).expect("volta");
+                volta.push(ms(t));
+                let geo_gravada = geo.clone();
+                let t = Instant::now();
+                s.gravar_geometria_livre(id, geo_gravada, "Teste")
+                    .expect("gravar");
+                gravar.push(ms(t));
+                let t = Instant::now();
+                let _ = modelo_livre::malha_do_modelo(&lido);
+                malha.push(ms(t));
+                let t = Instant::now();
+                let _ = modelo_livre::AlvosLivres::de_modelo(&lido);
+                alvos.push(ms(t));
+            }
+            let resumo = |v: &mut Vec<f64>| {
+                v.sort_by(f64::total_cmp);
+                let media = v.iter().sum::<f64>() / v.len() as f64;
+                (media, v[v.len() * 95 / 100])
+            };
+            for (nome, v) in [
+                ("captura (movimento antes do clique)", &mut mover),
+                ("clique que desenha, inteiro", &mut clique),
+                ("  ler o modelo do projeto", &mut ler),
+                ("  operação (desenhar_linha, sem a volta)", &mut operar),
+                ("  volta para a geometria", &mut volta),
+                ("  gravar (projeto + malha + alvos)", &mut gravar),
+                ("  malha_do_modelo (só a conta)", &mut malha),
+                ("  AlvosLivres::de_modelo (só a conta)", &mut alvos),
+            ] {
+                let (media, p95) = resumo(v);
+                println!("ETAPA {n} entidades, {nome}: média {media:.1} ms, p95 {p95:.1} ms");
+            }
+            s.sair_da_edicao_livre();
+        }
+    }
+
+    /// Quantas arestas o modelo livre do projeto tem.
+    fn contagem_de_arestas(s: &Sessao, id: Id<ObjetoLivre>) -> usize {
+        let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+        let (m, _) = de_geometria(&o.geometria).expect("abre");
+        m.modelo().edges.len()
+    }
+
+    /// Fora do modo, a linha solta de um objeto só de linhas, atrás do sólido de outro objeto, não é escolhida: a
+    /// caixa tapa a linha. Na frente do sólido, a linha vale (B8). Os dois objetos ficam no mesmo lugar.
+    #[test]
+    fn linha_atras_de_solido_fora_do_modo_nao_e_escolhida_e_a_da_frente_e() {
+        let (mut s, solido) = sessao_com_caixa();
+        let so_linhas = s.inserir_modelo_livre().expect("segundo");
+        s.posicionar_modelo_livre(solido, 0.0, 0.0, 0.0, 0.0)
+            .expect("posicionar");
+        s.posicionar_modelo_livre(so_linhas, 0.0, 0.0, 0.0, 0.0)
+            .expect("posicionar");
+        // Dentro da caixa do sólido (atrás da face da frente): a linha que a caixa tapa.
+        let atras = geometria_de_linhas(&[(DVec3::new(0.3, 0.3, 0.2), DVec3::new(0.3, 0.3, 0.4))]);
+        s.gravar_geometria_livre(so_linhas, atras, "Teste")
+            .expect("gravar");
+        s.enquadrar_tudo();
+        let meio = mundo_do_objeto(&mut s, so_linhas, [300.0, 300.0, 300.0]);
+        let (x, y) = pixel_do_mundo(&mut s, meio);
+        // O id da imagem sob o cursor é o do sólido (a tela o daria pelo triângulo acertado).
+        let cid = s
+            .cena()
+            .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: solido })
+            .expect("sólido na cena");
+        s.clicar_em(cid, x, y, crate::Modificadores::default());
+        let escolhidos: Vec<_> = s.selecao().itens().collect();
+        assert!(
+            escolhidos
+                .iter()
+                .any(|i| matches!(i, crate::selecao::Item::ModeloLivre(o) if *o == solido)),
+            "a caixa tapa a linha: o sólido é o escolhido: {escolhidos:?}"
+        );
+        assert!(
+            !escolhidos
+                .iter()
+                .any(|i| matches!(i, crate::selecao::Item::ModeloLivre(o) if *o == so_linhas)),
+            "a linha de dentro não é escolhida"
+        );
+        // Agora uma linha na frente da face (do lado de fora, sem sólido entre ela e a câmera): vale.
+        let frente =
+            geometria_de_linhas(&[(DVec3::new(-0.2, -0.2, 0.3), DVec3::new(-0.2, -0.2, 0.5))]);
+        s.gravar_geometria_livre(so_linhas, frente, "Teste")
+            .expect("gravar");
+        s.enquadrar_tudo();
+        let fora = mundo_do_objeto(&mut s, so_linhas, [-200.0, -200.0, 400.0]);
+        let (x, y) = pixel_do_mundo(&mut s, fora);
+        // Nenhuma imagem sob o cursor (a linha não é triângulo): só a linha pode ser escolhida.
+        s.clicar_em(0, x, y, crate::Modificadores::default());
+        let escolhidos: Vec<_> = s.selecao().itens().collect();
+        assert!(
+            escolhidos
+                .iter()
+                .any(|i| matches!(i, crate::selecao::Item::ModeloLivre(o) if *o == so_linhas)),
+            "a linha da frente é escolhida: {escolhidos:?}"
+        );
+    }
+
+    /// O ponto do objeto (mm locais) no mundo (mm), com a posição do projeto.
+    fn mundo_do_objeto(s: &mut Sessao, id: Id<ObjetoLivre>, local_mm: [f64; 3]) -> V3 {
+        let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+        vista3d::cena::posicao_do_modelo_livre(s.projeto(), o).aplicar(local_mm)
+    }
+}

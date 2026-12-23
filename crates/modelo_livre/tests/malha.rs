@@ -508,3 +508,143 @@ fn medidas_da_caixa_saem_do_modelo_e_valem_com_a_malha_incompleta() {
 fn medidas_de_modelo_vazio_sao_none() {
     assert!(medidas_do_modelo_mm(&ModeloLivre::novo()).is_none());
 }
+
+// --- Rodada 4, item 1: as arestas soltas vêm do núcleo, não dos triângulos ----------------------------------------
+
+/// A caixa de 600 mm com o retângulo do topo (0,2 a 0,4) e uma linha de (`de`) a (`ate`), em metros no topo. Devolve o
+/// modelo e o grupo da caixa.
+fn caixa_com_retangulo_e_linha(de: (f64, f64), ate: (f64, f64)) -> (ModeloLivre, u32) {
+    use modelo_livre::desenho;
+    let mut m = ModeloLivre::novo();
+    let g = por_grupo(&mut m, &caixa(0.0, 0.0, 0.0, 0.6, 0.6, 0.6, None), "Caixa");
+    let topo = |(x, y): (f64, f64)| p(x, y, 0.6);
+    desenho::desenhar_retangulo(
+        &mut m,
+        Some(g),
+        [
+            topo((0.2, 0.2)),
+            topo((0.4, 0.2)),
+            topo((0.4, 0.4)),
+            topo((0.2, 0.4)),
+        ],
+        None,
+    )
+    .expect("retângulo no topo");
+    desenho::desenhar_linha(&mut m, Some(g), topo(de), topo(ate), None).expect("linha");
+    (m, g)
+}
+
+#[test]
+fn soltas_sao_as_arestas_que_nenhuma_face_usa_nos_seis_casos_da_sonda() {
+    // Os seis casos de `editor_sonda_rev.rs` (p8): a linha do canto do retângulo ao canto do topo, ao meio de uma
+    // borda e a outro canto. A conta do núcleo (arestas sem face) é a verdade; a malha tem de dar a mesma.
+    let casos = [
+        ((0.2, 0.2), (0.0, 0.0)),
+        ((0.4, 0.2), (0.6, 0.0)),
+        ((0.4, 0.4), (0.6, 0.6)),
+        ((0.2, 0.4), (0.0, 0.6)),
+        ((0.2, 0.2), (0.2, 0.0)),
+        ((0.2, 0.2), (0.6, 0.0)),
+    ];
+    for (de, ate) in casos {
+        let (m, _) = caixa_com_retangulo_e_linha(de, ate);
+        let md = m.modelo();
+        let verdade = md
+            .edges
+            .values()
+            .filter(|e| md.faces_using_edge(e.a, e.b).is_empty())
+            .count();
+        assert_eq!(verdade, 1, "{de:?} -> {ate:?}: uma linha solta no modelo");
+        let malha = malha_do_modelo(&m);
+        assert_eq!(
+            malha.soltas.len(),
+            verdade,
+            "{de:?} -> {ate:?}: a malha leva a aresta solta"
+        );
+        // Os dois vértices da aresta solta são os da linha, em mm.
+        let [i, j] = malha.soltas[0];
+        let mut pontos = [malha.vertices[i as usize], malha.vertices[j as usize]];
+        pontos.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+        let mut esperados = [
+            [de.0 * 1000.0, de.1 * 1000.0, 600.0],
+            [ate.0 * 1000.0, ate.1 * 1000.0, 600.0],
+        ];
+        esperados.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+        for (k, (got, want)) in pontos.iter().zip(esperados.iter()).enumerate() {
+            for c in 0..3 {
+                assert!(
+                    (got[c] - want[c]).abs() < 1e-6,
+                    "{de:?} -> {ate:?}: vértice {k} eixo {c}: {got:?} != {want:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn caixa_sem_linha_solta_nao_tem_soltas() {
+    let mut m = ModeloLivre::novo();
+    por_grupo(&mut m, &caixa(0.0, 0.0, 0.0, 0.6, 0.6, 0.6, None), "Caixa");
+    assert!(malha_do_modelo(&m).soltas.is_empty());
+}
+
+#[test]
+fn soltas_tem_a_mesma_conta_do_nucleo_com_a_linha_de_borda_a_borda() {
+    // Uma linha de borda a borda do topo divide a face: não sobra aresta sem face.
+    let (m, _) = caixa_com_retangulo_e_linha((0.0, 0.3), (1.0, 0.6));
+    let md = m.modelo();
+    let verdade = md
+        .edges
+        .values()
+        .filter(|e| md.faces_using_edge(e.a, e.b).is_empty())
+        .count();
+    assert_eq!(malha_do_modelo(&m).soltas.len(), verdade);
+}
+
+#[test]
+fn borda_de_furo_vazado_nao_e_solta_e_a_linha_dentro_de_instancia_e() {
+    use modelo_livre::AlvoRef;
+    use modelo_livre::desenho;
+    // Apagada a face do meio, as quatro arestas do furo só têm a face do topo: não são soltas. A linha é.
+    let (mut m, _) = caixa_com_retangulo_e_linha((0.2, 0.2), (0.0, 0.0));
+    let meio = *m
+        .modelo()
+        .faces
+        .iter()
+        .find(|(id, f)| {
+            f.holes.is_empty() && f.outer.len() == 4 && m.modelo().face_area(**id) < 0.05
+        })
+        .expect("a face do meio")
+        .0;
+    desenho::apagar(&mut m, &[AlvoRef::Face(meio)], None).expect("apagar a face do meio");
+    assert_eq!(malha_do_modelo(&m).soltas.len(), 1);
+
+    // Uma caixa como componente, com uma linha solta dentro da definição, posta três vezes: reta, girada e espelhada.
+    // Cada cópia leva a sua linha, e as arestas das faces continuam fora da lista.
+    let mut m = ModeloLivre::novo();
+    let g = por_grupo(&mut m, &caixa(0.0, 0.0, 0.0, 0.6, 0.6, 0.6, None), "Caixa");
+    m.operar(None, |modelo| {
+        let primeira = modelo.make_component(&[g], "Peça".to_string())?;
+        let base = modelo.instances[&primeira].clone();
+        let definicao = modelo.definitions.get_mut(&base.def).expect("definição");
+        let dentro = std::sync::Arc::make_mut(&mut definicao.model);
+        let a = dentro.vertex(p(0.2, 0.2, 0.6));
+        let b = dentro.vertex(p(0.0, 0.0, 0.6));
+        dentro.edge(a, b);
+        for (x, espelho) in [(1.7, 1.0), (3.4, -1.0)] {
+            let mut copia = base.clone();
+            copia.transform = DMat4::from_translation(p(x, 0.3, 0.1))
+                * DMat4::from_rotation_z(0.37)
+                * DMat4::from_rotation_x(0.21)
+                * DMat4::from_scale(p(espelho, 1.0, 1.0));
+            modelo.next_id += 1;
+            let id = modelo.next_id;
+            modelo.instances.insert(id, copia);
+        }
+        Ok(())
+    })
+    .expect("três cópias");
+    let malha = malha_do_modelo(&m);
+    assert_eq!(malha.arestas.len(), 3 * 13);
+    assert_eq!(malha.soltas.len(), 3);
+}

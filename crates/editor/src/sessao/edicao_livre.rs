@@ -36,6 +36,10 @@ use crate::selecao::{Item, ModoSelecao, Retangulo};
 /// laranja do contorno de "selecionado").
 const COR_CAIXA_DA_EDICAO: [u8; 4] = [40, 60, 80, 255];
 
+/// Cor da aresta que a borracha marca enquanto o botão está apertado (vermelho: é a que vai sair no soltar). Mesma
+/// faixa de 3 px das arestas escolhidas, só a cor muda.
+const COR_DA_BORRACHA: [u8; 4] = [200, 40, 40, 255];
+
 /// Por que o modo de edição não abriu.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ErroEdicaoLivre {
@@ -78,6 +82,10 @@ pub(crate) struct EdicaoLivre {
     base_da_sequencia: BTreeSet<AlvoRef>,
     /// Os destaques da escolha, guardados entre quadros (ver `destaques_livres`).
     destaques: Option<CacheDosDestaques>,
+    /// O trecho em andamento da ferramenta de desenho (o início e o grupo da sequência).
+    pub(crate) desenho: super::desenho_livre::EstadoDoDesenho,
+    /// O que a borracha marcou no arrasto em curso.
+    pub(crate) borracha: super::desenho_livre::EstadoDaBorracha,
 }
 
 /// O que a captura depende, fora o cursor: a câmera, o corte, a posição do objeto, a vista, a geometria (os alvos) e
@@ -132,6 +140,8 @@ struct CacheDosDestaques {
     viewport: (f64, f64),
     escala: f64,
     escolhidos: BTreeSet<AlvoRef>,
+    /// As arestas que a borracha marca no arrasto (ver `EstadoDaBorracha`): mudam a lista como a escolha muda.
+    marcadas: BTreeSet<AlvoRef>,
     alvos: Arc<AlvosLivres>,
     lista: Arc<Vec<vista3d::Destaque3d>>,
 }
@@ -148,6 +158,8 @@ impl EdicaoLivre {
             chave_da_captura: None,
             base_da_sequencia: BTreeSet::new(),
             destaques: None,
+            desenho: Default::default(),
+            borracha: Default::default(),
         }
     }
 }
@@ -156,12 +168,12 @@ impl EdicaoLivre {
 /// do objeto, a posição dele no mundo e a vista. Tudo em posse própria: quem usa não empresta a sessão.
 pub(crate) struct Pecas {
     cena: Arc<CenaVista>,
-    camera: CameraVista,
-    alvos: Arc<AlvosLivres>,
-    transformacao: Transformacao,
+    pub(crate) camera: CameraVista,
+    pub(crate) alvos: Arc<AlvosLivres>,
+    pub(crate) transformacao: Transformacao,
     id_cena: u32,
     corte: Option<PlanoDeCorte>,
-    viewport: (f64, f64),
+    pub(crate) viewport: (f64, f64),
     escala: f64,
     /// Altura do piso do ambiente do objeto, em mm (a cota do nível), não a base do objeto (M2).
     piso_mm: f64,
@@ -263,7 +275,12 @@ fn plano_fica(corte: &Option<PlanoDeCorte>, p: V3) -> bool {
 /// direção do eixo (projetada na tela), `-1.0` do lado oposto. `None` quando não há sentido que se possa dizer: o eixo
 /// aponta para a câmera (a projeção dele some), o cursor está sobre o ponto inicial, ou está exatamente sobre a reta
 /// perpendicular. Nunca chuta: quem chama avisa.
-fn sentido_do_eixo_na_tela(pecas: &Pecas, inicio: V3, dir: V3, cursor: (f64, f64)) -> Option<f64> {
+pub(crate) fn sentido_do_eixo_na_tela(
+    pecas: &Pecas,
+    inicio: V3,
+    dir: V3,
+    cursor: (f64, f64),
+) -> Option<f64> {
     let (w, h) = pecas.viewport;
     let a = pecas.camera.projetar(inicio, w, h)?;
     let b = pecas
@@ -306,9 +323,15 @@ fn segmento_do_lado_que_fica(a: V3, b: V3, corte: &Option<PlanoDeCorte>) -> Opti
     }
 }
 
-/// A lista de destaques de uma escolha (ver `destaques_livres`). Cada alvo sai pelo id, em busca binária (`AlvosLivres`
-/// mantém as listas ordenadas por id): o custo cresce com a escolha, não com o modelo inteiro.
-fn montar_destaques(pecas: &Pecas, escolhidos: &BTreeSet<AlvoRef>) -> Vec<vista3d::Destaque3d> {
+/// A lista de destaques de uma escolha e das arestas que a borracha marca (ver `destaques_livres`). Cada alvo sai pelo
+/// id, em busca binária (`AlvosLivres` mantém as listas ordenadas por id): o custo cresce com a escolha, não com o
+/// modelo inteiro. A borracha só marca arestas: uma aresta marcada sai em `COR_DA_BORRACHA`, mesmo que também esteja
+/// escolhida, e uma vez só.
+fn montar_destaques(
+    pecas: &Pecas,
+    escolhidos: &BTreeSet<AlvoRef>,
+    marcadas: &BTreeSet<AlvoRef>,
+) -> Vec<vista3d::Destaque3d> {
     let t = pecas.transformacao;
     let (w, h) = pecas.viewport;
     let camera = &pecas.camera;
@@ -326,7 +349,8 @@ fn montar_destaques(pecas: &Pecas, escolhidos: &BTreeSet<AlvoRef>) -> Vec<vista3
         let d = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
         (d > 1e-9).then_some(d)
     };
-    for alvo in escolhidos.iter().copied() {
+    let a_desenhar: BTreeSet<AlvoRef> = escolhidos.union(marcadas).copied().collect();
+    for alvo in a_desenhar {
         match alvo {
             AlvoRef::Face(id) | AlvoRef::Instancia(id) => {
                 let triangulos = match alvo {
@@ -386,17 +410,22 @@ fn montar_destaques(pecas: &Pecas, escolhidos: &BTreeSet<AlvoRef>) -> Vec<vista3
                     somar(pb, meia_b),
                     subtrair(pb, meia_b),
                 );
+                let cor_da_aresta = if marcadas.contains(&alvo) {
+                    COR_DA_BORRACHA
+                } else {
+                    azul_forte
+                };
                 out.push(vista3d::Destaque3d {
                     a: a1,
                     b: a2,
                     c: b1,
-                    cor: azul_forte,
+                    cor: cor_da_aresta,
                 });
                 out.push(vista3d::Destaque3d {
                     a: a2,
                     b: b2,
                     c: b1,
-                    cor: azul_forte,
+                    cor: cor_da_aresta,
                 });
             }
             AlvoRef::Vertice(id) => {
@@ -477,6 +506,8 @@ impl Sessao {
         if self.editando_livre() == Some(objeto) {
             return Ok(());
         }
+        // Outro objeto: o modo do primeiro sai antes (e apaga o que ficou vazio, como qualquer saída).
+        self.sair_da_edicao_livre();
         self.cancelar_arrasto_decoracao();
         self.sair_da_edicao_do_movel();
         let nome = self
@@ -508,21 +539,54 @@ impl Sessao {
         if let Some(e) = self.edicao_livre.as_mut() {
             e.inferencia = EstadoDaInferencia::default();
             e.caixa.limpar();
+            e.desenho = Default::default();
+            e.borracha = Default::default();
         }
         self.garantir_captura();
     }
 
-    /// Fecha o modo de edição. Sem modo aberto, não faz nada. Não mexe na seleção do objeto.
+    /// Sai do modo de edição. Se o modelo ficou vazio e o projeto pode ser gravado, o objeto sai do projeto num passo
+    /// ("Apagar modelo livre vazio"): um modelo sem geometria não fica no projeto à toa. Usada por Esc, Concluir, clique
+    /// em outro objeto, editar móvel e as inserções. Sem modo aberto, não faz nada. Não mexe na seleção do objeto.
     pub fn sair_da_edicao_livre(&mut self) {
-        if self.edicao_livre.take().is_some() {
-            self.mensagem.clear();
-            self.zerar_fita_de_fora();
+        let Some(objeto) = self.editando_livre() else {
+            return;
+        };
+        self.fechar_modo();
+        if !self.somente_leitura && self.modelo_livre_esta_vazio(objeto) {
+            // Sem modo, sem escolha e sem alvo: a remoção é de um objeto que já não é editado. Erro não deixa nada
+            // pendente (o projeto recusou, e o objeto continua).
+            let _ = self
+                .apagar_modelo_livre_com_nome(objeto, super::modelo_livre::NOME_DO_PASSO_DO_VAZIO);
         }
     }
 
+    /// Fecha o modo sem tirar nada do projeto: a medida, a escolha e a ferramenta de desenho saem; o objeto fica. Usada
+    /// por abrir, criar ou fechar projeto (trocar o projeto não pode gravar nada no que sai). Sem modo aberto, não faz
+    /// nada.
+    pub fn fechar_modo(&mut self) {
+        if self.edicao_livre.take().is_some() {
+            self.mensagem.clear();
+            self.zerar_fita_de_fora();
+            if self.ferramenta.e_de_desenho() {
+                self.ferramenta = Ferramenta::Selecionar;
+            }
+        }
+    }
+
+    /// O modelo livre do projeto não tem aresta, face nem instância (ver `ModeloLivre::vazio`). `false` se ele não abre
+    /// ou não existe.
+    pub(crate) fn modelo_livre_esta_vazio(&self, objeto: Id<ObjetoLivre>) -> bool {
+        self.projeto
+            .modelos_livres()
+            .obter(objeto)
+            .and_then(|o| modelo_livre::de_geometria(&o.geometria).ok())
+            .is_some_and(|(m, _)| m.vazio())
+    }
+
     /// O ponto único de saída do modo para as ações que põem algo no projeto (I4): inserir modelo livre, móvel,
-    /// eletrodoméstico, objeto do acervo, importar (todos os formatos), trocar arquivo e abrir ou criar projeto. Cada
-    /// uma chama esta função **antes** de agir: o modo não sobrevive a uma inserção. Sem modo aberto, não faz nada.
+    /// eletrodoméstico, objeto do acervo, importar (todos os formatos). Cada uma chama esta função **antes** de agir:
+    /// o modo não sobrevive a uma inserção. Sem modo aberto, não faz nada. Abrir e criar projeto usam `fechar_modo`.
     pub fn sair_do_modo_antes_de_agir(&mut self) {
         self.sair_da_edicao_livre();
     }
@@ -539,7 +603,9 @@ impl Sessao {
         };
         // Com uma medida em andamento, o rodapé diz a distância corrente e o próximo passo; com a trava, diz também
         // que a seta solta.
-        let passo = if let Some(inicio) = e.inferencia.ponto_inicial {
+        let passo = if let Some(texto) = self.texto_do_passo_de_desenho(e) {
+            texto
+        } else if let Some(inicio) = e.inferencia.ponto_inicial {
             let corrente = self
                 .captura_livre()
                 .map(|c| {
@@ -635,7 +701,8 @@ impl Sessao {
         }
         match escolha::escolher(&pecas.contexto(), pos) {
             Escolha::Alvo(a) => {
-                let mut grupo = vec![a];
+                // Uma aresta de círculo escolhe o círculo inteiro (B5): é o que o Delete vai apagar.
+                let mut grupo = super::desenho_livre::arestas_do_mesmo_circulo(&pecas.alvos, a);
                 if contagem >= 2
                     && let Some(modelo) = self.modelo_da_edicao()
                     && let Some(ligados) = pecas.alvos.ligados(&modelo, a, contagem >= 3)
@@ -785,7 +852,11 @@ impl Sessao {
             return;
         };
         let (captura, chave) = match ferramenta {
-            Ferramenta::Selecionar | Ferramenta::FitaMetrica => {
+            Ferramenta::Selecionar
+            | Ferramenta::FitaMetrica
+            | Ferramenta::Linha
+            | Ferramenta::Retangulo
+            | Ferramenta::Circulo => {
                 let Some(pecas) = self.pecas_da_edicao() else {
                     return;
                 };
@@ -811,6 +882,7 @@ impl Sessao {
             e.cursor = Some(pos);
             e.chave_da_captura = chave;
         }
+        self.atualizar_previa_do_desenho();
     }
 
     /// Refaz a captura a partir do cursor guardado, se a vista, o corte, a posição do objeto, a geometria ou a medida
@@ -914,18 +986,21 @@ impl Sessao {
         if let Some(e) = self.edicao_livre.as_mut() {
             e.caixa.digitar(c);
         }
+        self.atualizar_previa_do_desenho();
     }
 
     pub(crate) fn fita_apagar_na_edicao(&mut self) {
         if let Some(e) = self.edicao_livre.as_mut() {
             e.caixa.apagar();
         }
+        self.atualizar_previa_do_desenho();
     }
 
     pub(crate) fn fita_definir_texto_na_edicao(&mut self, texto: &str) {
         if let Some(e) = self.edicao_livre.as_mut() {
             e.caixa.definir(texto);
         }
+        self.atualizar_previa_do_desenho();
     }
 
     /// Enter na caixa de medidas do modo: aplica o valor digitado a partir do ponto inicial, na direção da trava
@@ -992,6 +1067,15 @@ impl Sessao {
     /// Esc no modo, em camadas: trava; medida em andamento (o ponto inicial e a caixa); a fita; a escolha; e por
     /// fim sai do modo.
     pub fn esc_na_edicao_livre(&mut self) {
+        // Esc com o botão da borracha apertado cancela o arrasto (B5), antes de qualquer outra camada.
+        if self
+            .edicao_livre
+            .as_ref()
+            .is_some_and(|e| e.borracha.arrastando)
+        {
+            self.cancelar_borracha();
+            return;
+        }
         // Com uma ferramenta de câmera (orbitar, panorâmica, zoom), o Esc volta para Selecionar e é só essa camada (M5),
         // como fora do modo.
         if self.ferramenta.e_de_camera() {
@@ -1003,17 +1087,55 @@ impl Sessao {
         };
         if e.inferencia.trava.is_some() {
             e.inferencia.trava = None;
-        } else if e.inferencia.ponto_inicial.is_some() || !e.caixa.vazia() {
+        } else if e.inferencia.ponto_inicial.is_some()
+            || !e.caixa.vazia()
+            || e.desenho.inicio.is_some()
+        {
             e.inferencia.ponto_inicial = None;
             e.inferencia.referencia = None;
+            e.desenho = Default::default();
             e.caixa.limpar();
-        } else if self.ferramenta == Ferramenta::FitaMetrica {
+        } else if self.ferramenta == Ferramenta::FitaMetrica || self.ferramenta.e_de_desenho() {
             self.definir_ferramenta(Ferramenta::Selecionar);
         } else if !e.escolhidos.is_empty() {
             e.escolhidos.clear();
         } else {
             self.sair_da_edicao_livre();
         }
+    }
+
+    /// O que dizer no rodapé com uma ferramenta de desenho (a linha tem o texto do passo da medida, então só o início
+    /// dela sai daqui). `None` para as outras ferramentas.
+    fn texto_do_passo_de_desenho(&self, e: &EdicaoLivre) -> Option<String> {
+        let comeco = e.desenho.inicio.is_some();
+        let texto = match self.ferramenta {
+            // Antes do primeiro ponto, o rodapé só pede o ponto: a medida digitada é do passo seguinte (o Enter a
+            // recusaria aqui, ver `enter_de_desenho`).
+            Ferramenta::Linha if !comeco => "Clique no primeiro ponto da linha. Esc sai.",
+            Ferramenta::Retangulo if !comeco => "Clique no primeiro canto.",
+            Ferramenta::Retangulo => {
+                "Clique no canto oposto, ou digite 600;400 e Enter. Esc volta."
+            }
+            Ferramenta::Circulo if !comeco => {
+                "Clique no centro. Ou digite 32l e Enter para mudar os lados."
+            }
+            Ferramenta::Circulo => "Clique no raio, ou digite o raio e Enter. Esc volta.",
+            Ferramenta::Borracha => {
+                "Clique numa aresta para apagá-la, ou aperte e arraste. Delete apaga o escolhido. Esc sai."
+            }
+            _ => return None,
+        };
+        // Com o início, o rodapé diz as medidas correntes da forma (B4); sem ele, o número de lados do círculo.
+        let corrente = match (comeco, e.desenho.medidas.as_deref()) {
+            (true, Some(medidas)) => format!("{medidas}. "),
+            _ => String::new(),
+        };
+        Some(match self.ferramenta {
+            Ferramenta::Circulo if !comeco => {
+                format!("{corrente}{texto} Lados: {}.", self.lados_do_circulo)
+            }
+            _ => format!("{corrente}{texto}"),
+        })
     }
 
     /// Põe o modo em dia com o projeto: sai se o objeto sumiu ou não abre mais, e tira da escolha o que não existe
@@ -1033,7 +1155,8 @@ impl Sessao {
                     e.escolhidos.retain(|a| alvos.contem(*a));
                 }
             }
-            _ => self.sair_da_edicao_livre(),
+            // O objeto sumiu: o modo fecha sem tirar nada (não há o que apagar).
+            _ => self.fechar_modo(),
         }
     }
 
@@ -1047,7 +1170,7 @@ impl Sessao {
     /// fora da fita, sem ponto inicial ou sem captura.
     pub fn linha_da_medida_livre(&self) -> Option<vista3d::Linha3d> {
         let e = self.edicao_livre.as_ref()?;
-        if self.ferramenta != Ferramenta::FitaMetrica {
+        if self.ferramenta != Ferramenta::FitaMetrica && self.ferramenta != Ferramenta::Linha {
             return None;
         }
         let a = e.inferencia.ponto_inicial?;
@@ -1134,16 +1257,17 @@ impl Sessao {
     }
 
     /// Os destaques do que está escolhido no modo, para a vista 3D: a face em azul translúcido (o fundo aparece), a
-    /// aresta em azul e mais grossa (uma faixa de 3 px na tela), a ponta com uma marca quadrada. O corte tira o que
-    /// ele retira. Vazio fora do modo ou sem escolha. Não mexe na malha da cena.
+    /// aresta em azul e mais grossa (uma faixa de 3 px na tela), a ponta com uma marca quadrada. As arestas que a
+    /// borracha marca no arrasto saem na mesma faixa, em vermelho (`COR_DA_BORRACHA`), até o botão soltar. O corte
+    /// tira o que ele retira. Vazio fora do modo ou sem escolha nem marca. Não mexe na malha da cena.
     ///
-    /// A lista sai guardada entre quadros: só se refaz quando muda a escolha, a câmera, o corte, a posição do objeto,
-    /// a vista ou a geometria. Num quadro igual ao anterior, é só entregar o que já está pronto.
+    /// A lista sai guardada entre quadros: só se refaz quando muda a escolha, as marcas da borracha, a câmera, o corte,
+    /// a posição do objeto, a vista ou a geometria. Num quadro igual ao anterior, é só entregar o que já está pronto.
     pub fn destaques_livres(&mut self) -> Arc<Vec<vista3d::Destaque3d>> {
         if self
             .edicao_livre
             .as_ref()
-            .is_none_or(|e| e.escolhidos.is_empty())
+            .is_none_or(|e| e.escolhidos.is_empty() && e.borracha.marcadas.is_empty())
         {
             return Arc::new(Vec::new());
         }
@@ -1160,11 +1284,16 @@ impl Sessao {
             && c.viewport == pecas.viewport
             && c.escala == pecas.escala
             && c.escolhidos == e.escolhidos
+            && c.marcadas == e.borracha.marcadas
             && Arc::ptr_eq(&c.alvos, &pecas.alvos)
         {
             return Arc::clone(&c.lista);
         }
-        let lista = Arc::new(montar_destaques(&pecas, &e.escolhidos));
+        let lista = Arc::new(montar_destaques(
+            &pecas,
+            &e.escolhidos,
+            &e.borracha.marcadas,
+        ));
         e.destaques = Some(CacheDosDestaques {
             camera: pecas.camera,
             corte: pecas.corte,
@@ -1172,6 +1301,7 @@ impl Sessao {
             viewport: pecas.viewport,
             escala: pecas.escala,
             escolhidos: e.escolhidos.clone(),
+            marcadas: e.borracha.marcadas.clone(),
             alvos: Arc::clone(&pecas.alvos),
             lista: Arc::clone(&lista),
         });

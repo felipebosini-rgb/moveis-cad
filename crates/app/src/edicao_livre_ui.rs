@@ -138,16 +138,42 @@ pub fn entrar_pelo_botao(sessao: &mut Sessao) -> bool {
     entrar_pelo_enter(sessao)
 }
 
+/// A letra de atalho de uma ferramenta de desenho, dentro do modo e com a caixa do rodapé vazia: L (linha), R
+/// (retângulo), C (círculo), E (borracha). `None` fora disso: com texto na caixa a letra é da caixa, e fora do modo
+/// ela segue como antes.
+pub fn ferramenta_da_letra(sessao: &Sessao, texto: &str) -> Option<Ferramenta> {
+    if sessao.editando_livre().is_none()
+        || sessao
+            .caixa_de_medidas_livre()
+            .is_some_and(|t| !t.is_empty())
+    {
+        return None;
+    }
+    Some(match texto {
+        "l" | "L" => Ferramenta::Linha,
+        "r" | "R" => Ferramenta::Retangulo,
+        "c" | "C" => Ferramenta::Circulo,
+        "e" | "E" => Ferramenta::Borracha,
+        _ => return None,
+    })
+}
+
 /// Uma tecla com a vista em foco, no modo de edição. Com a fita ativa, setas travam eixos (direita X, esquerda Y,
 /// cima Z; a mesma seta de novo ou baixo solta), dígitos e m, cm, mm vão para a caixa do rodapé, e Enter aplica a
 /// medida. Com Selecionar, as setas e os dígitos não são do modo: seguem o roteamento de sempre, e nada fica
-/// travado nem digitado sem servir para nada. Delete apaga o dígito, ou avisa que apagar faces ainda não existe.
-/// `true` se a tecla é do modo.
+/// travado nem digitado sem servir para nada. Delete apaga o dígito da medida; sem medida, com Selecionar, apaga o que
+/// está escolhido (num passo só, B5). Backspace e Delete com outra ferramenta, sem medida, não fazem nada: a tecla é
+/// do modo e nunca apaga o objeto atrás dela. `true` se a tecla é do modo.
 pub fn tecla(sessao: &mut Sessao, texto: &str) -> bool {
     if sessao.editando_livre().is_none() {
         return false;
     }
     let fita = sessao.ferramenta() == Ferramenta::FitaMetrica;
+    // Linha, retângulo e círculo: a caixa do rodapé é do passo de desenho (B1). Com texto, a tecla é da caixa.
+    let forma = matches!(
+        sessao.ferramenta(),
+        Ferramenta::Linha | Ferramenta::Retangulo | Ferramenta::Circulo
+    );
     let seta = |k: Key| tecla_do_slint(k).to_string();
     let caixa_tem_texto = sessao
         .caixa_de_medidas_livre()
@@ -161,7 +187,7 @@ pub fn tecla(sessao: &mut Sessao, texto: &str) -> bool {
     .into_iter()
     .find(|(k, _)| texto == k);
     if let Some((_, eixo)) = eixo_da_seta {
-        if !fita {
+        if !fita && !forma {
             return false;
         }
         match eixo {
@@ -169,20 +195,32 @@ pub fn tecla(sessao: &mut Sessao, texto: &str) -> bool {
             None => sessao.soltar_trava_na_edicao(),
         }
     } else if texto == "\n" || texto == "\r" {
-        if caixa_tem_texto {
+        if forma {
+            sessao.enter_de_desenho();
+        } else if caixa_tem_texto {
             let _ = sessao.fita_enter();
         }
     } else if texto == "\u{8}" || texto == "\u{7f}" {
         if caixa_tem_texto {
             sessao.fita_apagar();
-        } else {
-            sessao.definir_mensagem("Apagar faces e arestas chega na próxima etapa.");
+        } else if texto == "\u{7f}" && sessao.ferramenta() == Ferramenta::Selecionar {
+            sessao.apagar_escolhidos_livres();
         }
     } else {
         let mut chars = texto.chars();
         let Some(c) = chars.next().filter(|_| chars.next().is_none()) else {
             return false;
         };
+        if forma {
+            // Com texto na caixa, toda letra, `;` e espaço são dela (o que não cabe, a caixa ignora). Sem texto,
+            // só o começo de um número é: a letra é atalho de ferramenta (L, R, C, E) e o espaço é o de Selecionar.
+            let numero = c.is_ascii_digit() || matches!(c, ',' | '.' | '-' | '+');
+            if !caixa_tem_texto && !numero {
+                return false;
+            }
+            sessao.fita_digitar(c);
+            return true;
+        }
         let numero = c.is_ascii_digit() || matches!(c, ',' | '.' | '-' | '+');
         let unidade = caixa_tem_texto && matches!(c, 'm' | 'M' | 'c' | 'C' | ' ');
         if !fita || (!numero && !unidade) {
@@ -235,20 +273,40 @@ mod testes {
     }
 
     #[test]
-    fn delete_sem_digitos_avisa_e_nao_apaga_o_objeto() {
+    fn delete_sem_escolha_avisa_e_nao_apaga_o_objeto() {
         let (mut s, item) = sessao_com_caixa();
-        s.entrar_na_edicao_livre(match item {
+        let id = match item {
             editor::Item::ModeloLivre(id) => id,
             _ => unreachable!(),
-        })
-        .expect("entrar");
+        };
+        s.entrar_na_edicao_livre(id).expect("entrar");
         assert!(tecla(&mut s, "\u{7f}"));
         assert!(
-            s.status().contains("chega na próxima etapa"),
+            s.status().contains("Nada escolhido para apagar"),
             "{}",
             s.status()
         );
         assert!(s.editando_livre().is_some(), "o Delete não sai do modo");
+        assert!(
+            s.projeto().modelos_livres().obter(id).is_some(),
+            "nada escolhido: o objeto continua no projeto"
+        );
+    }
+
+    #[test]
+    fn backspace_e_delete_com_ferramenta_de_desenho_nao_fazem_nada() {
+        let (mut s, item) = sessao_com_caixa();
+        let editor::Item::ModeloLivre(id) = item else {
+            unreachable!()
+        };
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.definir_ferramenta(Ferramenta::Linha);
+        let status = s.status().to_owned();
+        assert!(tecla(&mut s, "\u{8}"), "é do modo, e não sai dele");
+        assert!(tecla(&mut s, "\u{7f}"));
+        assert_eq!(s.status(), status, "sem mensagem nova");
+        assert!(s.editando_livre().is_some());
+        assert_eq!(s.ferramenta(), Ferramenta::Linha);
     }
 
     #[test]
@@ -343,5 +401,59 @@ mod testes {
         let mut s = Sessao::nova();
         assert!(!entrar_pelo_enter(&mut s));
         assert!(s.editando_livre().is_none());
+    }
+
+    #[test]
+    fn letras_de_ferramenta_so_no_modo_e_com_a_caixa_vazia() {
+        let (mut s, item) = sessao_com_caixa();
+        let editor::Item::ModeloLivre(id) = item else {
+            unreachable!()
+        };
+        assert_eq!(ferramenta_da_letra(&s, "l"), None, "fora do modo");
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        assert_eq!(ferramenta_da_letra(&s, "L"), Some(Ferramenta::Linha));
+        assert_eq!(ferramenta_da_letra(&s, "r"), Some(Ferramenta::Retangulo));
+        assert_eq!(ferramenta_da_letra(&s, "C"), Some(Ferramenta::Circulo));
+        assert_eq!(ferramenta_da_letra(&s, "e"), Some(Ferramenta::Borracha));
+        assert_eq!(ferramenta_da_letra(&s, "x"), None);
+        s.definir_ferramenta(Ferramenta::Retangulo);
+        s.fita_definir_texto("600");
+        assert_eq!(
+            ferramenta_da_letra(&s, "c"),
+            None,
+            "com texto na caixa a letra é da caixa"
+        );
+    }
+
+    #[test]
+    fn com_desenho_o_texto_da_caixa_consome_letras_e_ponto_e_virgula() {
+        let (mut s, item) = sessao_com_caixa();
+        let editor::Item::ModeloLivre(id) = item else {
+            unreachable!()
+        };
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.definir_ferramenta(Ferramenta::Retangulo);
+        assert!(tecla(&mut s, "6"), "o começo de um número é da caixa");
+        assert!(tecla(&mut s, "0"));
+        assert!(tecla(&mut s, ";"), "o ponto e vírgula separa as medidas");
+        assert!(tecla(&mut s, "4"));
+        assert!(tecla(&mut s, "m"), "com texto, a letra é consumida");
+        assert!(tecla(&mut s, " "), "com texto, o espaço é da caixa");
+        assert_eq!(s.caixa_de_medidas_livre(), Some("60;4m "));
+        assert!(tecla(&mut s, "r"), "com texto na caixa, a letra é da caixa");
+        s.fita_definir_texto("");
+        assert!(!tecla(&mut s, "r"), "com caixa vazia, a letra é atalho");
+    }
+
+    #[test]
+    fn setas_travam_o_eixo_tambem_com_as_ferramentas_de_desenho() {
+        let (mut s, item) = sessao_com_caixa();
+        let editor::Item::ModeloLivre(id) = item else {
+            unreachable!()
+        };
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.definir_ferramenta(Ferramenta::Linha);
+        assert!(tecla(&mut s, &seta(Key::UpArrow)));
+        assert_eq!(s.trava_livre(), Some(EixoMundo::Z));
     }
 }

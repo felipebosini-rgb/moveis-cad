@@ -138,3 +138,62 @@ fn caixas_em(posicoes: impl IntoIterator<Item = (f64, f64)>) -> ModeloLivre {
     }
     ModeloLivre::de_model(m).expect("as caixas abrem").0
 }
+
+/// A geometria, como o projeto a guarda, de uma caixa de 600 mm com uma linha solta presa ao canto do topo (para fora
+/// da caixa) e a face do topo gravada com uma espora (canto, ponta, canto). É o arquivo que precisa de reparo ao abrir:
+/// `de_geometria` devolve reparos. Não passa pela porta (a espora não passaria), por isso a serialização é direta.
+pub fn geometria_com_espora() -> modelo::GeometriaLivre {
+    use crate::desenho;
+    use crate::geometria::{caixa_em_mm, de_geometria};
+    use glam::DVec3;
+    use modelo::{FORMATO_GEOMETRIA_LIVRE, Secao};
+    use serde_json::Value;
+
+    let (mut m, _) =
+        de_geometria(&caixa_em_mm([600.0, 600.0, 600.0]).expect("caixa")).expect("caixa abre");
+    let grupo = Some(
+        *m.modelo()
+            .groups
+            .keys()
+            .next()
+            .expect("a caixa tem um grupo"),
+    );
+    let d = desenho::desenhar_linha(
+        &mut m,
+        grupo,
+        DVec3::new(0.0, 0.0, 0.6),
+        DVec3::new(-0.2, -0.2, 0.6),
+        None,
+    )
+    .expect("linha solta");
+    let mut cru: Model = m.modelo().clone();
+    let topo = *cru
+        .faces
+        .keys()
+        .find(|f| cru.normal(**f).normalize().z > 0.9)
+        .expect("face do topo");
+    let e = cru.edges[&d.arestas[0]].clone();
+    let (canto, ponta) = if cru.p(e.a).x == 0.0 {
+        (e.a, e.b)
+    } else {
+        (e.b, e.a)
+    };
+    let face = cru.faces.get_mut(&topo).expect("topo");
+    let i = face
+        .outer
+        .iter()
+        .position(|v| *v == canto)
+        .expect("canto no topo");
+    face.outer.insert(i + 1, ponta);
+    face.outer.insert(i + 2, canto);
+    let Value::Object(mapa) = serde_json::to_value(&cru).expect("o modelo grava") else {
+        panic!("o modelo não grava como objeto");
+    };
+    modelo::GeometriaLivre {
+        formato: FORMATO_GEOMETRIA_LIVRE,
+        secoes: mapa
+            .into_iter()
+            .map(|(nome, valor)| (nome, Secao::de_json(valor)))
+            .collect(),
+    }
+}

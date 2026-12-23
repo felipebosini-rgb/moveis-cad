@@ -118,6 +118,9 @@ pub type CenasImportadas = BTreeMap<ChaveCena, Arc<CenaImportada>>;
 pub struct MalhaDoModeloLivre {
     pub malha: MalhaMundo,
     pub aparencias: Vec<Aparencia>,
+    /// As arestas soltas (sem face), como pares de índices em `malha.posicoes`: vêm do núcleo do modelo livre e
+    /// não se deduzem dos triângulos (a triangulação de uma face com furo tem diagonais que não são arestas).
+    pub soltas: Vec<[u32; 2]>,
 }
 
 /// As malhas dos objetos de modelo livre do projeto, por id. Quem não tem modelo livre passa o mapa vazio.
@@ -1662,6 +1665,9 @@ pub struct ObjetoVista {
     /// Malha-base e transformação local → mundo quando o objeto é uma decoração que pode ser
     /// instanciada na GPU. `None` para chapas, ferragens ou objetos sem malha-base compartilhada.
     pub instancia: Option<InstanciaDeMalha>,
+    /// As arestas soltas da malha (pares de índices em `malha.posicoes`), só de modelo livre: a linha sem face que
+    /// o Sombreado e o Realista desenham e que o clique por fora pega. Vazio nos outros objetos.
+    pub soltas: Vec<[u32; 2]>,
     /// Quanto (mm) os vértices **montados para a GPU** saem do lugar, na direção da normal de cada
     /// triângulo; 0 = nenhum. Só lê este campo quem monta vértices para a placa de vídeo e para o Realista
     /// (a BVH da luz indireta, pela cópia de [`crate::montagem::cena_do_desenho`]). A malha fica exata: a
@@ -1740,6 +1746,7 @@ impl CenaVista {
             dimensoes_mm: None,
             portadora: None,
             instancia: None,
+            soltas: Vec::new(),
             afastamento_do_desenho_mm: 0.0,
         });
         id
@@ -1787,6 +1794,7 @@ impl CenaVista {
                 base,
                 transformacao,
             }),
+            soltas: Vec::new(),
             afastamento_do_desenho_mm: 0.0,
         });
         id
@@ -2751,6 +2759,10 @@ impl CenaVista {
                 objeto.nome.clone(),
                 mundo,
             );
+            // As soltas vêm na mesma ordem de vértices da malha (`transformar_malha` só mexe nas posições).
+            if let Some(o) = cena.objetos.last_mut() {
+                o.soltas = malha.soltas.clone();
+            }
             let rotulo = rotulo_unico(&objeto.nome, "Modelo livre", &mut rotulos_usados);
             cena.definir_papel(
                 id_objeto_cena,

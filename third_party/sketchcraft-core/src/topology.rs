@@ -47,6 +47,10 @@ impl Model {
             let ne = self.edges.get_mut(&id).unwrap();
             ne.soft = e.soft;
             ne.hidden = e.hidden;
+            // PATCH Axiordos (ver VENDORED.md, patch 21): o pedaço de uma curva continua da mesma curva, e o de uma
+            // costura continua costura. Sem isso, partir um arco ou um círculo deixava o pedaço solto da curva.
+            ne.curve = e.curve;
+            ne.seam = e.seam;
         }
         for f in self.faces.values_mut() {
             for l in std::iter::once(&mut f.outer).chain(f.holes.iter_mut()) {

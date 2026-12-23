@@ -405,6 +405,8 @@ impl ProjetoAberto {
         avisos: &[arquivo::Aviso],
         cfg: &Configuracao,
     ) -> (Self, Vec<String>) {
+        // Modelo livre sem geometria tirado ao abrir (B8): fora do histórico e sem marcar o projeto como alterado.
+        sessao.tirar_modelos_livres_vazios_ao_abrir();
         if documento.alterado() {
             sessao.marcar_como_alterado();
         }

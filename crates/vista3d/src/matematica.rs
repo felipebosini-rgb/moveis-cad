@@ -296,7 +296,12 @@ impl Caixa3 {
         }
     }
 
+    /// A menor caixa que contém as duas. Caixa vazia não entra: a união com ela devolve a outra (incluir o canto
+    /// infinito de uma caixa vazia estragaria a união).
     pub fn uniao(self, outra: Caixa3) -> Caixa3 {
+        if outra.e_vazia() {
+            return self;
+        }
         let mut c = self;
         c.incluir(outra.min);
         c.incluir(outra.max);
@@ -420,5 +425,21 @@ mod testes {
         assert_eq!(u.max, [1.0, 5.0, 3.0]);
         assert_eq!(u.cantos().len(), 8);
         assert!(Caixa3::VAZIA.e_vazia());
+    }
+
+    #[test]
+    fn uniao_ignora_caixa_vazia() {
+        // Sem a regra, a união com a caixa vazia levava o canto infinito para dentro e a caixa virava infinita.
+        let a = Caixa3::de_pontos([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]);
+        let u = a.uniao(Caixa3::VAZIA);
+        assert_eq!(u.min, a.min);
+        assert_eq!(u.max, a.max);
+        let v = Caixa3::VAZIA.uniao(a);
+        assert_eq!(v.min, a.min);
+        assert_eq!(v.max, a.max);
+        assert!(Caixa3::VAZIA.uniao(Caixa3::VAZIA).e_vazia());
+        // Caixa de um ponto só (linha sem volume) conta.
+        let p = Caixa3::de_pontos([[0.0, 0.0, 0.0]]);
+        assert!(!Caixa3::VAZIA.uniao(p).e_vazia());
     }
 }

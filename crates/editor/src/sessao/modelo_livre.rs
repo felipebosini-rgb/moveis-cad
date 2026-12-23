@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 use arquivo::{Limites, ocupacao_json_com_modelo_livre};
 use modelo::{Ambiente, GeometriaLivre, Id, ObjetoLivre, Projeto, Transformacao};
-use modelo_livre::{AlvosLivres, MalhaLivre, de_geometria, malha_do_modelo, medidas_do_modelo_mm};
+use modelo_livre::{
+    AlvosLivres, MalhaLivre, ModeloLivre, de_geometria, malha_do_modelo, medidas_do_modelo_mm,
+};
 use vista3d::matematica::Caixa3;
 use vista3d::{Aparencia, MalhaDoModeloLivre, MalhaMundo, RUGOSIDADE_PADRAO_DECORACAO};
 
@@ -44,6 +46,12 @@ pub(crate) struct MalhaDeModeloLivre {
     /// Os alvos do modelo (faces, arestas, pontas, instâncias) para o modo de edição. Refeitos junto da malha, só
     /// quando a geometria muda (ver `atualizar_malhas_livres`).
     pub(crate) alvos: Arc<AlvosLivres>,
+    /// O modelo pronto, de onde saiu `geometria`. A ação de desenho parte dele (sem ler o JSON de novo), e depois de
+    /// gravar o modelo resultante entra aqui (`guardar_modelo_livre`).
+    pub(crate) modelo: Arc<ModeloLivre>,
+    /// `true` quando a geometria precisou de reparo ao abrir: o `modelo` não é o que o texto de `geometria` descreve.
+    /// Nesse caso a gravação não reaproveita o texto (`para_geometria_a_partir`): ele traria a parte não reparada.
+    pub(crate) reparada: bool,
 }
 
 /// Geometria que não abre: a geometria de onde veio o erro (para não repetir a leitura) e o motivo.
@@ -87,6 +95,10 @@ impl std::fmt::Display for ErroModeloLivre {
     }
 }
 
+/// Nome do passo que tira o modelo livre vazio ao sair do modo. Desfazê-lo desfaz também o passo anterior, que
+/// esvaziou o objeto (ver `Sessao::desfazer`).
+pub(crate) const NOME_DO_PASSO_DO_VAZIO: &str = "Apagar modelo livre vazio";
+
 impl Sessao {
     /// Refaz as malhas dos modelos livres cuja geometria mudou (e só essas), e tira as que não existem mais.
     /// Geometria que não abre vai para `falhas_livres`.
@@ -120,7 +132,7 @@ impl Sessao {
         }
         for (id, geometria) in refazer {
             match de_geometria(&geometria) {
-                Ok((modelo, _reparos)) => {
+                Ok((modelo, reparos)) => {
                     let malha_livre = malha_do_modelo(&modelo);
                     let incompleta = malha_livre.incompleta;
                     let medidas_mm = medidas_do_modelo_mm(&modelo);
@@ -136,6 +148,8 @@ impl Sessao {
                             incompleta,
                             medidas_mm,
                             alvos,
+                            modelo: Arc::new(modelo),
+                            reparada: !reparos.is_empty(),
                         },
                     );
                 }
@@ -155,7 +169,45 @@ impl Sessao {
         self.sincronizar_edicao_livre();
     }
 
-    /// Põe em dia as malhas dos modelos livres (as que mudaram de geometria, e só elas). A bandeja chama antes
+    /// Guarda no cache o modelo `modelo` de `geometria` (a geometria que acabou de ir para o projeto), com a malha e os
+    /// alvos feitos dele. Não relê o JSON: é o modelo que a ação deixou (ver `gravar_geometria_livre_pronta`).
+    pub(crate) fn guardar_modelo_livre(
+        &mut self,
+        id: Id<ObjetoLivre>,
+        geometria: GeometriaLivre,
+        modelo: ModeloLivre,
+    ) {
+        let malha_livre = malha_do_modelo(&modelo);
+        let incompleta = malha_livre.incompleta;
+        let medidas_mm = medidas_do_modelo_mm(&modelo);
+        let alvos = Arc::new(AlvosLivres::de_modelo(&modelo));
+        let malha = converter(&malha_livre);
+        self.tesselacoes_livres = self.tesselacoes_livres.saturating_add(1);
+        self.falhas_livres.remove(&id);
+        self.malhas_livres.insert(
+            id,
+            MalhaDeModeloLivre {
+                geometria,
+                malha: Arc::new(malha),
+                incompleta,
+                medidas_mm,
+                alvos,
+                modelo: Arc::new(modelo),
+                reparada: false,
+            },
+        );
+    }
+
+    /// Os alvos do modelo do objeto, se o cache está em dia com o projeto (a geometria do cache é a do projeto).
+    pub(crate) fn alvos_em_dia(&self, id: Id<ObjetoLivre>) -> Option<Arc<AlvosLivres>> {
+        let objeto = self.projeto.modelos_livres().obter(id)?;
+        self.malhas_livres
+            .get(&id)
+            .filter(|e| e.geometria == objeto.geometria)
+            .map(|e| Arc::clone(&e.alvos))
+    }
+
+    /// Põe em dia as malhas dos modelos livres (as que mudaram de geometria, e só essas). A bandeja chama antes
     /// de ler as medidas, para elas saírem mesmo quando a cena ainda não foi montada depois de uma mudança.
     pub fn atualizar_modelos_livres(&mut self) {
         self.atualizar_malhas_livres();
@@ -292,16 +344,164 @@ impl Sessao {
         if self.editando_livre() == Some(id) {
             return Err(ErroModeloLivre::NaEdicao);
         }
+        self.apagar_modelo_livre_com_nome(id, "Apagar modelo livre")?;
+        self.mensagem = "Modelo livre apagado.".into();
+        Ok(())
+    }
+
+    /// Tira o modelo livre do projeto num passo de desfazer com o nome dado ("Apagar modelo livre", ou "Apagar modelo
+    /// livre vazio" ao sair do modo). Quem chama confere o modo e o projeto só para leitura.
+    /// A linha solta de um modelo livre sob o cursor (7 px, na escala da tela), se ela está na frente do sólido que o
+    /// raio atinge (B8). Sem linha ao alcance, ou com um sólido mais perto, `None`: o id da imagem decide. A linha
+    /// só aparece fora de sólidos ou sem sólido atrás dela, por isso não pega nada de dentro de uma peça.
+    pub(crate) fn linha_livre_na_frente(
+        &mut self,
+        pos: (f64, f64),
+    ) -> Option<vista3d::ReferenciaObjeto> {
+        const ALCANCE_PX: f64 = 7.0;
+        // Tolerância de profundidade: uma linha sobre a face que a sustenta conta como na frente (mm).
+        const TOLERANCIA_MM: f64 = 0.5;
+        let (w, h) = self.viewport;
+        let camera = self.camera_vista();
+        let m = camera.matriz_visao_projecao(w / h);
+        let raio = camera.raio_do_pixel(pos.0, pos.1, w, h)?;
+        let alcance = ALCANCE_PX * self.escala;
+        let cena = self.cena();
+        // O corte retira o que está acima (ou abaixo) do plano: a linha e o sólido que a tapa contam só o que ele deixa,
+        // como na inferência (`crate::inferencia`, que usa o mesmo `retirado`).
+        let corte = self.corte_3d();
+        // Candidatas: (distância em pixels, referência, a, b), todas ao alcance.
+        let mut candidatas: Vec<(f64, vista3d::ReferenciaObjeto, [f64; 3], [f64; 3])> = Vec::new();
+        for o in &cena.objetos {
+            if !matches!(o.referencia, vista3d::ReferenciaObjeto::ModeloLivre { .. }) {
+                continue;
+            }
+            for [i, j] in o.soltas.iter().copied() {
+                let (a, b) = (o.malha.posicoes[i as usize], o.malha.posicoes[j as usize]);
+                let (Some(pa), Some(pb)) = (
+                    vista3d::projetar_com(&m, a, w, h),
+                    vista3d::projetar_com(&m, b, w, h),
+                ) else {
+                    continue;
+                };
+                if crate::fita::retirado(&corte, a) && crate::fita::retirado(&corte, b) {
+                    continue;
+                }
+                let (ax, ay, bx, by) = (pa.0, pa.1, pb.0, pb.1);
+                let (dx, dy) = (bx - ax, by - ay);
+                let len2 = dx * dx + dy * dy;
+                let u = if len2 > 0.0 {
+                    (((pos.0 - ax) * dx + (pos.1 - ay) * dy) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let d = ((ax + dx * u - pos.0).powi(2) + (ay + dy * u - pos.1).powi(2)).sqrt();
+                if d <= alcance {
+                    candidatas.push((d, o.referencia, a, b));
+                }
+            }
+        }
+        if candidatas.is_empty() {
+            return None;
+        }
+        // O sólido mais perto do raio, de todo o conteúdo da cena (a profundidade em mm, ao longo do raio).
+        let mut solido: Option<f64> = None;
+        for o in &cena.objetos {
+            if crate::fita::raio_caixa(&raio, o.caixa.min, o.caixa.max).is_none() {
+                continue;
+            }
+            for i in 0..o.malha.triangulos.len() {
+                let v = o.malha.vertices_do_triangulo(i);
+                let Some(t) = crate::fita::raio_triangulo(&raio, &v) else {
+                    continue;
+                };
+                // O acerto que o corte retira não tapa a linha.
+                let no_acerto = vista3d::matematica::somar(
+                    raio.origem,
+                    vista3d::matematica::escalar(raio.direcao, t),
+                );
+                if !crate::fita::retirado(&corte, no_acerto) && solido.is_none_or(|s| t < s) {
+                    solido = Some(t);
+                }
+            }
+        }
+        candidatas.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let o = raio.origem;
+        let d = raio.direcao;
+        candidatas
+            .into_iter()
+            .find(|(_, _, a, b)| {
+                // Profundidade do ponto do segmento que o cursor pega (o mesmo parâmetro da tela, aqui em 3D).
+                let (pa, pb) = (
+                    vista3d::projetar_com(&m, *a, w, h),
+                    vista3d::projetar_com(&m, *b, w, h),
+                );
+                let (Some(pa), Some(pb)) = (pa, pb) else {
+                    return false;
+                };
+                let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
+                let len2 = dx * dx + dy * dy;
+                let u = if len2 > 0.0 {
+                    (((pos.0 - pa.0) * dx + (pos.1 - pa.1) * dy) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let ponto = [
+                    a[0] + (b[0] - a[0]) * u,
+                    a[1] + (b[1] - a[1]) * u,
+                    a[2] + (b[2] - a[2]) * u,
+                ];
+                // O trecho que o corte tira não é o que o cursor pega.
+                if crate::fita::retirado(&corte, ponto) {
+                    return false;
+                }
+                let p = [ponto[0] - o[0], ponto[1] - o[1], ponto[2] - o[2]];
+                let t = p[0] * d[0] + p[1] * d[1] + p[2] * d[2];
+                solido.is_none_or(|s| t <= s + TOLERANCIA_MM)
+            })
+            .map(|(_, r, _, _)| r)
+    }
+
+    /// Ao abrir o arquivo, tira os modelos livres sem geometria (B8). Não entra no histórico e não marca o projeto
+    /// como alterado: não há nada neles a perder. Somente leitura não tira nada.
+    pub fn tirar_modelos_livres_vazios_ao_abrir(&mut self) {
+        if self.somente_leitura {
+            return;
+        }
+        let vazios: Vec<Id<ObjetoLivre>> = self
+            .projeto
+            .modelos_livres()
+            .iter()
+            .map(|(id, _)| id)
+            .filter(|id| self.modelo_livre_esta_vazio(*id))
+            .collect();
+        for id in &vazios {
+            // O registro da transação não vai ao histórico: a versão do projeto não sobe, e nada fica para desfazer.
+            let _ = self
+                .projeto
+                .transacao(NOME_DO_PASSO_DO_VAZIO, |tx| tx.remover(*id).map(|_| ()));
+            self.malhas_livres.remove(id);
+            self.falhas_livres.remove(id);
+        }
+        if !vazios.is_empty() {
+            self.invalidar_cena();
+        }
+    }
+
+    pub(crate) fn apagar_modelo_livre_com_nome(
+        &mut self,
+        id: Id<ObjetoLivre>,
+        nome_do_passo: &str,
+    ) -> Result<(), ErroModeloLivre> {
         let (_, registro) = self
             .projeto
-            .transacao("Apagar modelo livre", |tx| tx.remover(id).map(|_| ()))
+            .transacao(nome_do_passo, |tx| tx.remover(id).map(|_| ()))
             .map_err(ErroModeloLivre::Projeto)?;
         self.registrar_passo(registro);
         self.malhas_livres.remove(&id);
         self.falhas_livres.remove(&id);
         self.invalidar_cena();
         self.selecao.manter_so(|item| item != Item::ModeloLivre(id));
-        self.mensagem = "Modelo livre apagado.".into();
         Ok(())
     }
 
@@ -407,6 +607,7 @@ fn converter(malha: &MalhaLivre) -> MalhaDoModeloLivre {
             arestas: malha.arestas.clone(),
         },
         aparencias,
+        soltas: malha.soltas.clone(),
     }
 }
 

@@ -14,10 +14,10 @@
 //!
 //! O resultado é função só da entrada: mesma entrada, mesma malha, na mesma ordem.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::DVec3;
-use sketchcraft::components::Only;
+use sketchcraft::components::{Only, WFace};
 use sketchcraft::geom;
 use sketchcraft::model::Material;
 use sketchcraft::nesting::MAX_EXPANDED;
@@ -34,6 +34,10 @@ pub struct MalhaLivre {
     pub triangulos: Vec<TrianguloLivre>,
     /// Arestas do modelo (dois vértices), sem as `soft` nem as `hidden`.
     pub arestas: Vec<[u32; 2]>,
+    /// As arestas soltas: as de `arestas` que nenhuma face visível usa (uma linha sem face). Pares de índices em
+    /// [`MalhaLivre::vertices`]. O núcleo diz quais são: a malha não as deduz dos triângulos, porque a triangulação
+    /// de uma face com furo tem diagonais que são lados de triângulo e não são arestas do modelo.
+    pub soltas: Vec<[u32; 2]>,
     /// Materiais usados pelos triângulos, na ordem em que aparecem.
     pub materiais: Vec<MaterialLivre>,
     /// `true` quando a malha não traz tudo o que o modelo tem (o modelo passa do teto de cantos ou de
@@ -79,7 +83,9 @@ pub fn malha_do_modelo(objeto: &ModeloLivre) -> MalhaLivre {
         };
     }
     let mut c = Construtor::default();
-    for face in modelo.world_faces() {
+    let faces = modelo.world_faces();
+    let contornos = arestas_dos_contornos(&faces);
+    for face in faces {
         if !ponto_finito(&face.outer) {
             continue;
         }
@@ -110,20 +116,57 @@ pub fn malha_do_modelo(objeto: &ModeloLivre) -> MalhaLivre {
     if arestas.len() >= MAX_EXPANDED {
         incompleta = true;
     }
+    let mut soltas = Vec::new();
     for aresta in arestas {
         if aresta.soft || aresta.a == aresta.b || !ponto_finito(&[aresta.a, aresta.b]) {
             continue;
         }
         let par = [c.vertice(aresta.a), c.vertice(aresta.b)];
         c.arestas.push(par);
+        if !contornos.contains(&par_de_chaves(
+            chave_do_ponto(aresta.a),
+            chave_do_ponto(aresta.b),
+        )) {
+            soltas.push(par);
+        }
     }
     MalhaLivre {
         vertices: c.vertices,
         triangulos: c.triangulos,
         arestas: c.arestas,
+        soltas,
         materiais: c.materiais,
         incompleta,
     }
+}
+
+/// Chave de um ponto (metros) para comparar vértices: os bits de cada coordenada em mm, com `-0.0` trocado por `0.0`,
+/// para que o mesmo ponto nunca vire dois vértices. É a mesma chave que `Construtor::vertice` usa.
+fn chave_do_ponto(p: DVec3) -> [u64; 3] {
+    ponto_metros_para_mm(p).map(|x| (x + 0.0).to_bits())
+}
+
+/// Um par de vértices sem sentido: a aresta (a, b) é a mesma que (b, a).
+fn par_de_chaves(a: [u64; 3], b: [u64; 3]) -> ([u64; 3], [u64; 3]) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+/// Os pares de vértices (pela chave de ponto) que são lado de algum contorno de face visível, o de fora e os dos
+/// furos. Uma aresta do modelo que não está aqui não tem face: é solta.
+fn arestas_dos_contornos(faces: &[WFace]) -> BTreeSet<([u64; 3], [u64; 3])> {
+    let mut out = BTreeSet::new();
+    for face in faces {
+        for ciclo in std::iter::once(&face.outer).chain(face.holes.iter()) {
+            if ciclo.len() < 2 {
+                continue;
+            }
+            for (i, p) in ciclo.iter().enumerate() {
+                let q = ciclo[(i + 1) % ciclo.len()];
+                out.insert(par_de_chaves(chave_do_ponto(*p), chave_do_ponto(q)));
+            }
+        }
+    }
+    out
 }
 
 /// Medidas da caixa do modelo em mm (X, Y, Z), pelas faces de mundo. Mede uma colocação por vez (`Only::Inst`,
@@ -179,11 +222,11 @@ impl Construtor {
     /// Índice do vértice (em mm), acrescentado se é novo. A chave é o bit a bit do ponto, com `-0.0`
     /// trocado por `0.0`, para que o mesmo ponto nunca vire dois vértices.
     fn vertice(&mut self, p: DVec3) -> u32 {
-        let mm = ponto_metros_para_mm(p).map(|x| x + 0.0);
-        let chave = mm.map(f64::to_bits);
+        let chave = chave_do_ponto(p);
         if let Some(&i) = self.indice.get(&chave) {
             return i;
         }
+        let mm = ponto_metros_para_mm(p).map(|x| x + 0.0);
         let i = self.vertices.len() as u32;
         self.vertices.push(mm);
         self.indice.insert(chave, i);

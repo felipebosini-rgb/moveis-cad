@@ -692,6 +692,7 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
     atualizar_escala(app, e);
     let k = e.projeto.sessao.escala();
     let (dx, dy) = (pos.0 - e.cursor.0, pos.1 - e.cursor.1);
+    let antes = e.cursor;
     e.cursor = pos;
     let tem_botao = e.botoes.esquerdo || e.botoes.meio || e.botoes.direito;
     if e.projeto.sessao.arrastando_alca_corte() {
@@ -709,6 +710,8 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
         let botoes = e.botoes;
         let acao = e.projeto.sessao.arrastar_camera(botoes, mods, dx, dy);
         if acao != AcaoCamera::Nada {
+            // A câmera cancela a borracha no meio do arrasto (B5).
+            e.projeto.sessao.cancelar_borracha();
             e.camera_arrastada = true;
             e.decoracao_pressionada = None;
             e.projeto.sessao.cancelar_arrasto_decoracao();
@@ -725,6 +728,16 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
             if e.projeto.sessao.atualizar_arrasto_decoracao(pos.0, pos.1) {
                 redesenhar(app, e);
             }
+            return;
+        }
+        // A borracha marca as arestas que o cursor cruza com o botão apertado (B5).
+        if botoes.esquerdo
+            && !botoes.meio
+            && !e.camera_arrastada
+            && e.projeto.sessao.ferramenta() == Ferramenta::Borracha
+        {
+            e.projeto.sessao.borracha_arrastar(antes, pos);
+            redesenhar(app, e);
             return;
         }
         let selecionando = botoes.esquerdo
@@ -784,6 +797,18 @@ fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
     if botao == 0 && e.projeto.sessao.iniciar_arrasto_alca_corte(pos) {
         return;
     }
+    // A borracha só marca enquanto o botão está apertado: o aperto começa o arrasto dela.
+    if botao == 0 && e.projeto.sessao.ferramenta() == Ferramenta::Borracha {
+        if e.projeto.sessao.editando_livre().is_some() {
+            e.projeto.sessao.borracha_apertar(pos);
+            redesenhar(app, e);
+        }
+        return;
+    }
+    // Com uma ferramenta de desenho, a captura do aperto fica guardada: o soltar pode vir de outro pixel (B6).
+    if botao == 0 {
+        e.projeto.sessao.desenho_apertar(pos);
+    }
     if botao == 0 {
         let id = id_sob_o_cursor(e, pos);
         e.decoracao_pressionada = e.projeto.sessao.alvo_arrastavel_no_id(id);
@@ -818,7 +843,14 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
     if botao == 0 {
         e.decoracao_pressionada = None;
     }
-    if botao == 0 && !e.camera_arrastada && !e.arrasto_decoracao_cancelado {
+    if botao == 0 && e.projeto.sessao.ferramenta() == Ferramenta::Borracha {
+        // Soltar a borracha apaga as marcas num passo só. Se a câmera mexeu, a borracha foi cancelada.
+        if e.camera_arrastada {
+            e.projeto.sessao.cancelar_borracha();
+        }
+        e.projeto.sessao.borracha_soltar();
+        redesenhar(app, e);
+    } else if botao == 0 && !e.camera_arrastada && !e.arrasto_decoracao_cancelado {
         if e.projeto.sessao.arrastando_decoracao() {
             if let Err(erro) = e.projeto.sessao.finalizar_arrasto_decoracao() {
                 e.projeto
@@ -850,6 +882,16 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
                 if saiu_para_outro {
                     e.ultimo_clique = Some((Instant::now(), pos));
                 }
+            } else if e.projeto.sessao.ferramenta().e_de_desenho() {
+                // B6: arrastar com a ferramenta de desenho não é um clique só. Sem início ainda, o ponto do aperto
+                // vira o primeiro clique, e o soltar, o segundo. Com início, vale só o soltar.
+                e.projeto.sessao.soltar_com_desenho(
+                    id,
+                    e.pressionado_em,
+                    pos,
+                    mods,
+                    LIMIAR_DE_ARRASTO,
+                );
             } else {
                 e.projeto.sessao.clicar_em(id, pos.0, pos.1, mods);
             }
@@ -866,7 +908,7 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
                 });
             if duplo {
                 e.ultimo_clique = None;
-                e.projeto.sessao.duplo_clique(id);
+                e.projeto.sessao.duplo_clique_em(id, pos.0, pos.1);
             } else {
                 e.ultimo_clique = Some((agora, pos));
                 e.projeto.sessao.clicar_em(id, pos.0, pos.1, mods);
@@ -920,6 +962,15 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
     let eh = |alvos: &[&str]| alvos.contains(&texto);
     // No modo de edição do modelo livre, setas, Enter, Delete e os dígitos são do modo (ver `edicao_livre_ui`).
     if !ctrl && edicao_livre_ui::tecla(&mut e.projeto.sessao, texto) {
+        redesenhar(app, e);
+        return;
+    }
+    // No modo de edição, L, R, C e E trocam para linha, retângulo, círculo e borracha (com a caixa vazia): antes do R
+    // de girar a peça (B1).
+    if let Some(f) = edicao_livre_ui::ferramenta_da_letra(&e.projeto.sessao, texto)
+        && !ctrl
+    {
+        e.projeto.sessao.definir_ferramenta(f);
         redesenhar(app, e);
         return;
     }
@@ -1899,6 +1950,8 @@ fn main() {
                 e.camera_arrastada = false;
                 e.caixa_inicio = None;
                 e.decoracao_pressionada = None;
+                // O ponteiro perdido cancela a borracha no meio do arrasto (B5): nada marca até o próximo aperto.
+                e.projeto.sessao.cancelar_borracha();
                 definir_caixa(&app, None, pos);
                 if e.projeto.sessao.cancelar_arrasto_decoracao() {
                     redesenhar(&app, e);
@@ -2559,7 +2612,8 @@ fn main() {
     });
     ligar!(on_medida_aceita, |app, e, texto| {
         e.projeto.sessao.fita_definir_texto(texto.as_str());
-        let _ = e.projeto.sessao.fita_enter();
+        // O Enter do rodapé despacha pela ferramenta ativa (B1): com uma de desenho, é a dela.
+        e.projeto.sessao.enter_do_rodape();
         redesenhar(&app, e);
     });
     ligar!(on_escolher_esquema, |app, e, i| {

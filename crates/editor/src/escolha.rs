@@ -123,6 +123,35 @@ pub fn contar_clique(ultimo: Option<UltimoClique>, agora_s: f64, pos: (f64, f64)
     }
 }
 
+/// A aresta do objeto em edição sob o cursor para a borracha (B5): só arestas, sem as escondidas e sem as `soft`
+/// (`candidatos` já não as dá). A ponta não atrapalha: a primeira aresta visível da ordem vale, mesmo com uma ponta
+/// mais perto. `None` se nenhuma aresta está a 7 px.
+pub fn aresta_sob_o_cursor(ctx: &Contexto, cursor: (f64, f64)) -> Option<AlvoRef> {
+    com_contexto(ctx, cursor, |snap, proj, raio| {
+        let mut cands = Vec::new();
+        candidatos(
+            ctx,
+            &EstadoDaInferencia::default(),
+            snap,
+            proj,
+            raio,
+            cursor,
+            false,
+            &mut cands,
+        );
+        ordenar(&mut cands);
+        cands
+            .iter()
+            .filter(|c| c.tipo == TipoCaptura::Aresta)
+            .find(|c| !c.verificar || !escondido_no_modo(ctx, snap, c.ponto))
+            .and_then(|c| match c.alvo {
+                AlvoDaCaptura::DoObjeto(a @ AlvoRef::Aresta(_)) => Some(a),
+                _ => None,
+            })
+    })
+    .flatten()
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;

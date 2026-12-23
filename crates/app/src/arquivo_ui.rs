@@ -453,8 +453,8 @@ pub fn substituir(
     descartar: bool,
     mut textos: Vec<String>,
 ) {
-    // Abrir ou criar projeto sai do modo de edição do modelo livre antes de trocar (I4).
-    e.projeto.sessao.sair_do_modo_antes_de_agir();
+    // Abrir ou criar projeto fecha o modo de edição do modelo livre antes de trocar (I4); não tira o objeto vazio.
+    e.projeto.sessao.fechar_modo();
     e.ultimo_clique_livre = None;
     novo.sessao
         .definir_configuracao(e.projeto.sessao.configuracao().clone());

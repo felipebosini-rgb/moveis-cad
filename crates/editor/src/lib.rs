@@ -64,6 +64,7 @@ pub mod painel_da_escolha;
 pub mod peca;
 pub mod pedido_de_corte;
 pub mod peso;
+pub mod plano_de_desenho;
 pub mod planta;
 pub mod portas_na_vista;
 pub mod prancha;

@@ -4119,6 +4119,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     etiquetas: vec![],
                 });
                 let malha = tx.inserir(ObjetoMalha {
+                    credito: None,
                     parametrico: None,
                     ambiente,
                     recurso,
@@ -4191,6 +4192,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     etiquetas: vec![],
                 });
                 tx.inserir(ObjetoMalha {
+                    credito: None,
                     parametrico: None,
                     ambiente,
                     recurso,
@@ -4287,6 +4289,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
             corpo: Some(c),
         };
         let objeto = |impressoes: Vec<ImpressaoDaParte>| ObjetoMalha {
+            credito: None,
             parametrico: None,
             ambiente: Id::novo(),
             recurso: Id::novo(),
@@ -4647,6 +4650,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                 });
                 for (nome, x) in [("Cadeira", 0.0), ("Cadeira", 1000.0), ("Balcão", 2000.0)] {
                     tx.inserir(ObjetoMalha {
+                        credito: None,
                         parametrico: None,
                         ambiente,
                         recurso,
@@ -6521,6 +6525,7 @@ mod testes_texturas_de_decoracao {
                 let ids: Vec<Id<ObjetoMalha>> = (0..quantas)
                     .map(|i| {
                         tx.inserir(ObjetoMalha {
+                            credito: None,
                             parametrico: None,
                             ambiente,
                             recurso,

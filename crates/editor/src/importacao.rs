@@ -630,6 +630,9 @@ pub struct Importacao {
     /// A impressão canônica de geometria da cena, calculada no máximo uma vez por cena (ver
     /// [`Importacao::impressao_de_geometria`]). Trocar a cena (decisão, unidade) a descarta.
     impressao_da_cena: std::sync::OnceLock<String>,
+    /// Crédito do objeto do acervo (CC-BY 4.0), copiado para o objeto na inserção. `None` para qualquer
+    /// outra importação.
+    credito: Option<modelo::CreditoDoObjeto>,
 }
 
 impl Importacao {
@@ -674,6 +677,7 @@ impl Importacao {
             escolhas: BTreeMap::new(),
             avisos_das_escolhas: Vec::new(),
             impressao_da_cena: std::sync::OnceLock::new(),
+            credito: None,
         }
     }
 
@@ -723,6 +727,7 @@ impl Importacao {
             escolhas: BTreeMap::new(),
             avisos_das_escolhas: Vec::new(),
             impressao_da_cena: std::sync::OnceLock::new(),
+            credito: None,
         }
     }
 
@@ -742,6 +747,16 @@ impl Importacao {
     /// arquivo `.glb` (que traz o id do acervo).
     pub(crate) fn definir_nome(&mut self, nome: String) {
         self.nome = nome;
+    }
+
+    /// Põe o crédito do objeto do acervo (ou tira, com `None`). Só a inserção do acervo chama isto.
+    pub(crate) fn definir_credito(&mut self, credito: Option<modelo::CreditoDoObjeto>) {
+        self.credito = credito;
+    }
+
+    /// Crédito que o objeto leva, se veio de um item CC-BY do acervo.
+    pub(crate) fn credito(&self) -> Option<&modelo::CreditoDoObjeto> {
+        self.credito.as_ref()
     }
 
     pub fn formato(&self) -> Formato {

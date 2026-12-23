@@ -485,3 +485,42 @@ fn pia_entra_com_a_borda_no_tampo_e_ao_mudar_a_altura_ela_segue() {
     assert_eq!(base, 690.0, "a base desce com a altura: 900 − 210");
     assert_eq!(base + mais_alta.medida_mm[2] - 10.0, 900.0);
 }
+
+#[test]
+fn alterar_a_medida_tira_o_credito_do_acervo_porque_a_malha_passa_a_ser_a_gerada() {
+    let mut s = Sessao::nova();
+    let id = s
+        .inserir_objeto_parametrico(geladeira(), Some(PontoPlanta { x: 0.0, y: 0.0 }))
+        .unwrap();
+    // Objeto com crédito (o caso de um arquivo que traz receita e crédito juntos).
+    let mut projeto = s.projeto().clone();
+    projeto
+        .transacao("Crédito de teste", |tx| {
+            tx.alterar(id, |m| {
+                m.credito = Some(modelo::CreditoDoObjeto {
+                    titulo: "Geladeira original".into(),
+                    autor: "Maria de Teste".into(),
+                    url: "https://exemplo.org/geladeira".into(),
+                    licenca: "CC-BY-4.0".into(),
+                    alterado: "malha sem mudança".into(),
+                    fonte: "Exemplo".into(),
+                    aviso: None,
+                });
+            })?;
+            Ok(())
+        })
+        .expect("crédito de teste");
+    let mut s = Sessao::com_projeto(projeto);
+    let mais_funda = ObjetoParametrico {
+        medida_mm: [700.0, 900.0, 1850.0],
+        ..geladeira()
+    };
+    s.alterar_objeto_parametrico(id, mais_funda)
+        .expect("altera a medida");
+    assert_eq!(
+        s.projeto().obter(id).and_then(|o| o.credito.clone()),
+        None,
+        "a malha agora é a gerada: o crédito do acervo sai"
+    );
+    s.projeto().validar().unwrap();
+}

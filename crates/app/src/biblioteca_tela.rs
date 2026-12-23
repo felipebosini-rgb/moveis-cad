@@ -429,8 +429,9 @@ pub fn apoio_de_partida(
     }
 }
 
-/// O crédito de um objeto do acervo, como vai para a biblioteca. Único ponto que copia fonte, autor, url e licença:
-/// quando o objeto ganhar crédito próprio (PR 10), entra aqui. Até lá, autor e url vão no campo fonte.
+/// O crédito de um item do acervo, como vai para a biblioteca. Único ponto que copia fonte, autor, url e licença do
+/// item do acervo, e junta autor e url na fonte. O crédito que o objeto já tem no projeto (PR 10) não passa aqui: vem
+/// de `origem_do_objeto` (biblioteca_ui.rs).
 pub fn credito_do_acervo(
     fonte: &str,
     autor: &str,
@@ -458,6 +459,8 @@ pub fn id_do_acervo_pelo_arquivo(nome_original: &str) -> Option<String> {
 
 /// O aviso do diálogo de guardar enquanto a biblioteca é lida para achar a fonte e a licença (Q1).
 pub const AVISO_LENDO_ORIGEM: &str = "Lendo a biblioteca para achar a fonte e a licença…";
+/// O aviso quando a fonte e a licença já vêm do crédito do objeto e só falta o apoio (D5).
+pub const AVISO_LENDO_APOIO: &str = "Lendo a biblioteca para achar o apoio…";
 
 /// Se o botão Guardar liga: a medida do objeto chegou e a origem da biblioteca já foi resolvida (lida, ou falhou).
 /// Os dois chegam em qualquer ordem, e o que chega primeiro espera o outro. Guardar antes da origem gravaria o item
@@ -572,6 +575,7 @@ mod testes {
                 fonte: None,
                 licenca: None,
                 receita: None,
+                credito: None,
             },
             pasta: PathBuf::from(id),
             tem_miniatura: false,

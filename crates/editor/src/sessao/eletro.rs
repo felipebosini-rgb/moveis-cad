@@ -321,6 +321,8 @@ impl Sessao {
                         novo.impressoes_das_partes_em_quarentena.clone();
                     m.liberado_pela_pessoa = false;
                     m.parametrico = Some(nova);
+                    // A malha agora é a gerada: o crédito do acervo (se havia) não vale mais.
+                    m.credito = None;
                     m.posicao = posicao;
                     m.nome = nome_objeto.to_owned();
                 })?;

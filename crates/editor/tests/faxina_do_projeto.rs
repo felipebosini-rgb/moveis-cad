@@ -239,6 +239,7 @@ fn montar_sessao_suja() -> (Sessao, Id<ObjetoMalha>, Id<ObjetoMalha>) {
             });
 
             id_sadio = tx.inserir(ObjetoMalha {
+                credito: None,
                 parametrico: None,
                 ambiente: amb,
                 recurso: rec_sadio,
@@ -257,6 +258,16 @@ fn montar_sessao_suja() -> (Sessao, Id<ObjetoMalha>, Id<ObjetoMalha>) {
                 laudo: None,
             });
             id_dup = tx.inserir(ObjetoMalha {
+                // O bloco duplicado leva crédito do acervo: a faxina muda a malha dele e o crédito diz isso.
+                credito: Some(modelo::CreditoDoObjeto {
+                    titulo: "Cubo original".into(),
+                    autor: "Maria de Teste".into(),
+                    url: "https://exemplo.org/cubo".into(),
+                    licenca: "CC-BY-4.0".into(),
+                    alterado: "malha sem mudança; cor ajustada".into(),
+                    fonte: "Exemplo".into(),
+                    aviso: None,
+                }),
                 parametrico: None,
                 ambiente: amb,
                 recurso: rec_dup,
@@ -506,6 +517,7 @@ fn aceite_4_parte_oculta_cuja_impressao_nao_confere_continua_visivel_e_entra_no_
                 nome_original: "dois_cubos.obj".into(),
             });
             id_malha = tx.inserir(ObjetoMalha {
+                credito: None,
                 parametrico: None,
                 ambiente: amb,
                 recurso: id_rec,
@@ -639,6 +651,7 @@ fn respeita_liberado_pela_pessoa_e_isola_bloco_bloqueante() {
                 nome_original: "vazio.obj".into(),
             });
             id_bloqueado = tx.inserir(ObjetoMalha {
+                credito: None,
                 parametrico: None,
                 ambiente: amb,
                 recurso: rec,
@@ -657,6 +670,7 @@ fn respeita_liberado_pela_pessoa_e_isola_bloco_bloqueante() {
                 laudo: None,
             });
             id_liberado = tx.inserir(ObjetoMalha {
+                credito: None,
                 parametrico: None,
                 ambiente: amb,
                 recurso: rec,
@@ -739,5 +753,28 @@ fn laudo_novo_so_acrescenta_achados_quando_reexamina_versao_limpa() {
     assert!(
         laudo_novo.achados.iter().any(|a| a.codigo == Codigo::B10),
         "reexame aditivo deve preservar achados anteriores do laudo"
+    );
+}
+
+#[test]
+fn faxina_que_troca_a_malha_soma_partes_removidas_no_credito_e_desfazer_devolve() {
+    let (mut sessao, _id_sadio, id_dup) = montar_sessao_suja();
+    let alterado = |s: &Sessao| {
+        s.projeto()
+            .obter(id_dup)
+            .and_then(|o| o.credito.as_ref().map(|c| c.alterado.clone()))
+    };
+    let relatorio = executar_faxina(&mut sessao).expect("faxina");
+    assert!(relatorio.blocos_corrigidos > 0);
+    assert_eq!(
+        alterado(&sessao).as_deref(),
+        Some("cor ajustada; partes removidas no Axiordos Arq"),
+        "a faxina trocou a malha do bloco duplicado: o crédito diz isso uma vez"
+    );
+    sessao.desfazer().expect("desfaz a faxina");
+    assert_eq!(
+        alterado(&sessao).as_deref(),
+        Some("malha sem mudança; cor ajustada"),
+        "desfazer a faxina devolve o texto do licenciador"
     );
 }

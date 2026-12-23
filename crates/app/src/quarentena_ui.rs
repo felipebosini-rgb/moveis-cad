@@ -295,6 +295,7 @@ mod testes {
                     nome_original: "bloco.glb".into(),
                 });
                 Ok(tx.inserir(ObjetoMalha {
+                    credito: None,
                     parametrico: None,
                     ambiente,
                     recurso,

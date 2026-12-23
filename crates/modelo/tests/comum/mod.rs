@@ -72,11 +72,13 @@ pub fn projeto_v6_para_v7(mut v: serde_json::Value) -> serde_json::Value {
 pub fn projeto_v7_para_v16(mut v: serde_json::Value) -> serde_json::Value {
     assert_eq!(v["meta"]["versao_formato"], 7, "não é um projeto v7");
     v["meta"]["versao_formato"] = serde_json::json!(8);
-    projeto_v22_para_v23(projeto_v21_para_v22(projeto_v20_para_v21(
-        projeto_v19_para_v20(projeto_v18_para_v19(projeto_v17_para_v18(
-            projeto_v16_para_v17(projeto_v15_para_v16(projeto_v14_para_v15(
-                projeto_v13_para_v14(projeto_v12_para_v13(projeto_v11_para_v12(
-                    projeto_v10_para_v11(projeto_v9_para_v10(projeto_v8_para_v9(v))),
+    projeto_v23_para_v24(projeto_v22_para_v23(projeto_v21_para_v22(
+        projeto_v20_para_v21(projeto_v19_para_v20(projeto_v18_para_v19(
+            projeto_v17_para_v18(projeto_v16_para_v17(projeto_v15_para_v16(
+                projeto_v14_para_v15(projeto_v13_para_v14(projeto_v12_para_v13(
+                    projeto_v11_para_v12(projeto_v10_para_v11(projeto_v9_para_v10(
+                        projeto_v8_para_v9(v),
+                    ))),
                 ))),
             ))),
         ))),
@@ -201,6 +203,14 @@ pub fn projeto_v19_para_v20(mut v: serde_json::Value) -> serde_json::Value {
 pub fn projeto_v22_para_v23(mut v: serde_json::Value) -> serde_json::Value {
     assert_eq!(v["meta"]["versao_formato"], 22, "não é um projeto v22");
     v["meta"]["versao_formato"] = serde_json::json!(23);
+    v
+}
+
+/// 23 → 24 sobre o JSON de um projeto: o crédito do objeto do acervo (campo opcional, ausente nos
+/// projetos antigos) e a versão 24. Nenhum dado existente muda.
+pub fn projeto_v23_para_v24(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 23, "não é um projeto v23");
+    v["meta"]["versao_formato"] = serde_json::json!(24);
     v
 }
 
@@ -396,18 +406,21 @@ pub fn registro_v15_para_v16(v: serde_json::Value) -> serde_json::Value {
                 registro_subir_versao(
                     registro_subir_versao(
                         registro_subir_versao(
-                            registro_subir_versao(registro_subir_versao(v, 15), 16),
-                            17,
+                            registro_subir_versao(
+                                registro_subir_versao(registro_subir_versao(v, 15), 16),
+                                17,
+                            ),
+                            18,
                         ),
-                        18,
+                        19,
                     ),
-                    19,
+                    20,
                 ),
-                20,
+                21,
             ),
-            21,
+            22,
         ),
-        22,
+        23,
     )
 }
 
@@ -1057,6 +1070,7 @@ pub fn dobradica_aplicada() -> FerragemAplicada {
 
 pub fn objeto_malha() -> ObjetoMalha {
     ObjetoMalha {
+        credito: None,
         parametrico: None,
         ambiente: id(COZINHA),
         recurso: id(MALHA_GLB),

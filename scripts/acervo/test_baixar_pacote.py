@@ -799,3 +799,97 @@ class PacoteDeObjetos(CasoComPasta):
             timeout=120,
         )
         self.assertEqual(resultado.returncode, 0, resultado.stderr)
+
+
+class PacoteExtra(unittest.TestCase):
+    """O pacote extra (acervo-extra/): só CC-BY 4.0, com o crédito completo que a licença exige."""
+
+    def manifesto_extra(self, **trocas):
+        manifesto = manifesto_de_objetos()
+        manifesto["versao"] = "acervo-extra-v1"
+        item = manifesto["itens"][0]
+        item.update(
+            {
+                "licenca": "CC-BY-4.0",
+                "autor": "Maria de Teste",
+                "fonte": "Wikimedia Commons",
+                "titulo_original": "Vaso original",
+                "url": "https://commons.wikimedia.org/wiki/File:Vaso.glb",
+                "alterado": "redimensionado",
+            }
+        )
+        item.update(trocas)
+        return manifesto
+
+    def test_extra_valido_e_tem_pacote_e_pasta_proprios(self):
+        modulo = carregar_modulo_script()
+        registro = modulo.registro_do_manifesto(self.manifesto_extra(), "extra")
+        self.assertIn("objetos/vaso_01.glb", registro)
+        self.assertEqual(modulo.PACOTES["extra"]["pasta"].name, "acervo-extra")
+
+    def test_manifesto_de_outro_pacote_nao_entra_no_extra(self):
+        modulo = carregar_modulo_script()
+        with self.assertRaises(modulo.ErroPacote):
+            modulo.registro_do_manifesto(self.manifesto_extra(), "objetos")
+        with self.assertRaises(modulo.ErroPacote):
+            modulo.registro_do_manifesto(manifesto_de_objetos(), "extra")
+
+    def test_cc_by_sem_credito_completo_e_recusada(self):
+        modulo = carregar_modulo_script()
+        for trocas in (
+            {"autor": "Vários autores"},
+            {"autor": "Wikimedia Commons"},
+            {"autor": "-"},
+            {"titulo_original": ""},
+            {"url": "http://commons.wikimedia.org/x"},
+            {"alterado": "-"},
+            {"licenca": "CC0-1.0"},
+        ):
+            with self.subTest(trocas=trocas):
+                with self.assertRaises(modulo.ErroPacote):
+                    modulo.registro_do_manifesto(self.manifesto_extra(**trocas), "extra")
+
+    def test_url_com_arroba_no_servidor_ou_caractere_bidi_e_recusada_como_no_rust(self):
+        modulo = carregar_modulo_script()
+        for url in (
+            "https://commons.wikimedia.org@evil.example/x.glb",
+            "https://usuario@commons.wikimedia.org/x.glb",
+            "https://commons.wikimedia.org/\u202eblb.glb",
+            "https://commons.wikimedia.org/x\u2066y.glb",
+            "https://commons.wikimedia.org/x\u200by.glb",
+        ):
+            with self.subTest(url=url):
+                with self.assertRaises(modulo.ErroPacote):
+                    modulo.registro_do_manifesto(self.manifesto_extra(url=url), "extra")
+
+    def test_arroba_no_caminho_da_url_nao_e_recusada(self):
+        modulo = carregar_modulo_script()
+        registro = modulo.registro_do_manifesto(
+            self.manifesto_extra(url="https://commons.wikimedia.org/wiki/File:Vaso@2x.glb"), "extra"
+        )
+        self.assertIn("objetos/vaso_01.glb", registro)
+
+    def test_titulo_com_caractere_de_direcao_ou_controle_e_recusado_como_no_rust(self):
+        modulo = carregar_modulo_script()
+        for titulo in ("Vaso\u202eoriginal", "Vaso\u200boriginal", "Vaso\u0007original"):
+            with self.subTest(titulo=titulo):
+                with self.assertRaises(modulo.ErroPacote):
+                    modulo.registro_do_manifesto(
+                        self.manifesto_extra(titulo_original=titulo), "extra"
+                    )
+
+    def test_aviso_do_licenciador_que_nao_e_texto_limpo_e_recusado(self):
+        modulo = carregar_modulo_script()
+        for aviso in (42, ["Copyright"], "Copyright\u202e", "Copyright\u0007"):
+            with self.subTest(aviso=aviso):
+                with self.assertRaises(modulo.ErroPacote):
+                    modulo.registro_do_manifesto(
+                        self.manifesto_extra(aviso_do_licenciador=aviso), "extra"
+                    )
+
+    def test_aviso_do_licenciador_de_texto_limpo_e_aceito(self):
+        modulo = carregar_modulo_script()
+        registro = modulo.registro_do_manifesto(
+            self.manifesto_extra(aviso_do_licenciador="Copyright Maria de Teste"), "extra"
+        )
+        self.assertIn("objetos/vaso_01.glb", registro)

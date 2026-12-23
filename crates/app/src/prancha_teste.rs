@@ -952,8 +952,16 @@ mod testes {
         assert_eq!(saida.arquivos.len(), 1);
         assert!(saida.arquivos[0].bytes.starts_with(b"%PDF-"));
         crate::saida_disco::gravar_pdf(&arquivo, &saida.arquivos[0].bytes).unwrap();
-        m.ui.exportacao_gravada(Ok(vec![arquivo.clone()]));
+        m.ui.exportacao_gravada(Ok(vec![arquivo.clone()]), None);
         assert!(m.quadro().dialogos.exportar_mensagem.contains("A3.pdf"));
+        // I6: o aviso dos créditos CC BY vai só na mensagem de sucesso; no erro a mensagem é o erro.
+        m.ui.exportacao_gravada(Ok(vec![arquivo.clone()]), Some("AVISO-DE-TESTE"));
+        // N1: o aviso vem à frente; o caminho do arquivo, depois.
+        let mensagem = m.quadro().dialogos.exportar_mensagem;
+        assert!(mensagem.starts_with("AVISO-DE-TESTE"), "{mensagem}");
+        assert!(mensagem.contains("A3.pdf"), "{mensagem}");
+        m.ui.exportacao_gravada(Err("sem permissão".into()), Some("AVISO-DE-TESTE"));
+        assert_eq!(m.quadro().dialogos.exportar_mensagem, "sem permissão");
         // Se o PDF é pedido do estado do teste, fica em disco para a conferência a olho.
         if let Some(destino) = std::env::var_os("AXIORDOS_GRAVAR_PDF_EM") {
             std::fs::copy(&arquivo, destino).unwrap();
@@ -988,6 +996,24 @@ mod testes {
         let segunda = crate::saida_disco::gravar_pdfs_na_pasta(&pasta, &saida.arquivos).unwrap();
         assert!(segunda.iter().all(|c| !primeira.contains(c)));
         let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// N1 e N5: a impressão também leva o aviso dos créditos CC BY, à frente do que diz o leitor.
+    #[test]
+    fn mensagem_da_impressao_leva_o_aviso_antes_do_que_diz_o_leitor() {
+        use crate::acervo_tela::AVISO_DE_CREDITO_NA_EXPORTACAO as AVISO;
+        use crate::prancha_ui::mensagem_da_impressao;
+        let caminho = std::path::Path::new("/tmp/prancha-a3.pdf");
+        let com_aviso = mensagem_da_impressao(false, caminho, Some(AVISO));
+        assert!(com_aviso.starts_with(AVISO), "{com_aviso}");
+        assert!(com_aviso.ends_with("(100%)."), "{com_aviso}");
+        assert_eq!(
+            mensagem_da_impressao(false, caminho, None),
+            "PDF aberto no leitor. Imprima em tamanho real (100%)."
+        );
+        let sem_leitor = mensagem_da_impressao(true, caminho, Some(AVISO));
+        assert!(sem_leitor.starts_with(AVISO), "{sem_leitor}");
+        assert!(sem_leitor.contains("prancha-a3.pdf"), "{sem_leitor}");
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! - a máquina CNC do perfil (importar, salvar, a linha dela) fica em [`crate::maquina_ui`];
 //! - [`ligar`], que liga os callbacks da global `Exportacao` à janela e ao projeto aberto.
 
+use crate::acervo_tela;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -470,7 +471,10 @@ impl TelaDeExportacao {
     /// Exporta para `<destino>/<obra>-<perfil>-<data>` e guarda o texto do resultado.
     pub fn exportar(&mut self, projeto: &Projeto, destino: &Path, data: &str) {
         self.resultado = match self.sessao.exportar(projeto, destino, data) {
-            Ok(r) => texto_do_resultado(&r),
+            Ok(r) => acervo_tela::com_aviso_de_credito(
+                texto_do_resultado(&r),
+                acervo_tela::aviso_de_credito_na_exportacao(projeto),
+            ),
             Err(e) => format!("Não foi exportado: {e}"),
         };
     }

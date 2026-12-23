@@ -123,6 +123,7 @@ fn miniatura_e_decoracao_do_projeto_decidem_o_material_do_mesmo_jeito() {
                 etiquetas: vec![],
             });
             tx.inserir(ObjetoMalha {
+                credito: None,
                 parametrico: None,
                 ambiente,
                 recurso,

@@ -45,6 +45,7 @@ fn sessao_com_obj(obj: &str) -> (Sessao, Id<ObjetoMalha>) {
                 nome_original: "b.obj".into(),
             });
             id = tx.inserir(ObjetoMalha {
+                credito: None,
                 parametrico: None,
                 ambiente: amb,
                 recurso: rec,
@@ -163,6 +164,7 @@ fn sessao_com_glb_isolando(
                 nome_original: "b.glb".into(),
             });
             id = tx.inserir(ObjetoMalha {
+                credito: None,
                 parametrico: None,
                 ambiente: amb,
                 recurso: rec,

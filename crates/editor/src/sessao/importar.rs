@@ -285,6 +285,7 @@ impl PedidoDeImportacao {
         let nome_arquivo = format!("{}.glb", id.replace('/', "__"));
         let mut importacao = self.preparar(&bytes, &nome_arquivo, &SemRecursos, acomp)?;
         importacao.definir_nome(item.nome.clone());
+        importacao.definir_credito(credito_do_item(item));
         Ok(ObjetoDoAcervoPreparado {
             id: id.to_owned(),
             importacao,
@@ -303,6 +304,7 @@ impl PedidoDeImportacao {
         glb: &[u8],
         nome: &str,
         arquivo: &str,
+        credito: Option<modelo::CreditoDoObjeto>,
         acomp: &Acompanhamento,
     ) -> Result<ObjetoDoAcervoPreparado, ErroImportar> {
         if acomp.cancelado() {
@@ -310,6 +312,8 @@ impl PedidoDeImportacao {
         }
         let mut importacao = self.preparar(glb, arquivo, &SemRecursos, acomp)?;
         importacao.definir_nome(nome.to_owned());
+        // O crédito gravado no item vale mais que o achado pelo hash no projeto (ver `confirmar_sem_mensagem`).
+        importacao.definir_credito(credito);
         // B06, B12 e B17: a pessoa já decidiu ao importar (é o que deixou o objeto guardável), e o GLB guardado é a
         // versão que ela aceitou. Perguntar de novo deixaria o objeto guardado sem inserção possível (B2, e o B17
         // que sobrava). A decisão de quem importa vale aqui também.
@@ -320,6 +324,45 @@ impl PedidoDeImportacao {
             aviso: None,
         })
     }
+}
+
+/// O crédito que o objeto leva do item do acervo: só a CC-BY 4.0 exige (CC0 e Apache não gravam nada).
+/// O título cai no nome do item quando o manifesto não traz `titulo_original` (a validação já recusa
+/// isso em CC-BY, então é só uma proteção).
+pub(crate) fn credito_do_item(item: &acervo::Item) -> Option<modelo::CreditoDoObjeto> {
+    if item.licenca != acervo::LICENCA_CC_BY {
+        return None;
+    }
+    Some(modelo::CreditoDoObjeto {
+        titulo: item
+            .titulo_original
+            .clone()
+            .unwrap_or_else(|| item.nome.clone()),
+        autor: item.autor.clone(),
+        url: item.url.clone(),
+        licenca: item.licenca.clone(),
+        alterado: item.alterado.clone(),
+        fonte: item.fonte.clone(),
+        aviso: item.aviso_do_licenciador.clone(),
+    })
+}
+
+/// O crédito que o projeto já dá a um recurso (o mesmo arquivo, pelo hash): quem importa o mesmo GLB de
+/// novo herda esse crédito. Só herda quando TODOS os objetos que usam o recurso trazem o mesmo crédito;
+/// se algum não tem, ou os créditos diferem, não herda (em dúvida, não herda: um arquivo do usuário que
+/// entrou antes não pode ganhar o crédito da autora).
+fn credito_de_recurso_igual(
+    projeto: modelo::VistaProjeto<'_>,
+    recurso: modelo::Id<modelo::Recurso>,
+) -> Option<modelo::CreditoDoObjeto> {
+    let mut usos = projeto
+        .malhas()
+        .iter()
+        .filter(|(_, m)| m.recurso == recurso)
+        .map(|(_, m)| m.credito.as_ref());
+    let primeiro = usos.next()??;
+    usos.all(|credito| credito == Some(primeiro))
+        .then(|| primeiro.clone())
 }
 
 /// Responde "Manter" às decisões B06, B12 e B17 ainda pendentes (ver [`PedidoDeImportacao::preparar_objeto_da_biblioteca`]).
@@ -386,6 +429,12 @@ impl ObjetoDoAcervoPreparado {
     /// Nome em português do item no acervo (usado no objeto e no passo de desfazer).
     pub fn nome(&self) -> &str {
         self.importacao.nome()
+    }
+
+    /// A importação já interpretada do item (com o crédito do item, se for CC-BY). Serve a
+    /// [`Sessao::trocar_por_arquivo_importado`], que troca um bloco por este objeto do acervo.
+    pub fn importacao(&self) -> &Importacao {
+        &self.importacao
     }
 
     /// O aviso de quem entrou de outro jeito que o pedido (ver [`crate::biblioteca_empresa::Entrada`]), se há.
@@ -743,6 +792,7 @@ impl Sessao {
             glb,
             nome,
             crate::biblioteca_empresa::ARQUIVO_SEM_ITEM,
+            None,
             posicao,
         )
     }
@@ -754,6 +804,7 @@ impl Sessao {
         glb: &[u8],
         nome: &str,
         arquivo: &str,
+        credito: Option<modelo::CreditoDoObjeto>,
         posicao: Option<PontoPlanta>,
     ) -> Result<Id<ObjetoMalha>, ErroImportar> {
         let mut isolado = false;
@@ -762,6 +813,7 @@ impl Sessao {
                 glb,
                 nome,
                 arquivo,
+                credito,
                 &Acompanhamento::default(),
             )?;
             isolado = preparado.entra_isolado();
@@ -1030,6 +1082,9 @@ impl Sessao {
                         // A malha deixou de ser a gerada: a receita sai.
                         m.parametrico = None;
                     }
+                    // O crédito é o do novo: arquivo do usuário não tem (sai), objeto do acervo
+                    // CC-BY traz o do item novo.
+                    m.credito = novo.credito.clone();
                     m.recurso = novo.recurso;
                     m.mm_por_unidade = novo.mm_por_unidade;
                     m.recurso_original = novo.recurso_original;
@@ -1330,7 +1385,11 @@ impl Sessao {
                         None => None,
                     };
                     recurso_da_decoracao = Some(recurso);
-                    resultado.decoracao = Some(tx.inserir(ObjetoMalha {
+                    let mut objeto = ObjetoMalha {
+                        credito: importacao
+                            .credito()
+                            .cloned()
+                            .or_else(|| credito_de_recurso_igual(tx.projeto(), recurso)),
                         parametrico: None,
                         ambiente,
                         recurso,
@@ -1343,12 +1402,17 @@ impl Sessao {
                         impressoes_das_partes: impressoes_das_partes.clone(),
                         quarentena: quarentena.clone(),
                         partes_em_quarentena: partes_em_quarentena.clone(),
-                        impressoes_das_partes_em_quarentena:
-                            impressoes_das_partes_em_quarentena.clone(),
+                        impressoes_das_partes_em_quarentena: impressoes_das_partes_em_quarentena
+                            .clone(),
                         liberado_pela_pessoa: false,
                         recurso_original,
                         laudo: chave_laudo.clone(),
-                    }));
+                    };
+                    // Se a correção mudou a malha (o original ficou guardado), o crédito diz isso.
+                    if precisa_original {
+                        objeto.registrar_mudanca_de_malha(modelo::TRECHO_MALHA_CORRIGIDA);
+                    }
+                    resultado.decoracao = Some(tx.inserir(objeto));
                 }
                 if !a_converter.is_empty() {
                     let materiais = materiais_provisorios(tx, &pedidos);

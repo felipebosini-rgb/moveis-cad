@@ -457,3 +457,35 @@ pub fn montar_pacote_de_objetos_de_teste(pasta: &Path) -> Acervos {
     fs::write(pasta.join("acervo.json"), manifesto).unwrap();
     Acervos::abrir_um(pasta).expect("o pacote de objetos de teste abre")
 }
+
+/// Um pacote extra (`acervo-extra/`) de teste: uma cadeira CC BY 4.0 com o crédito completo (autor, título
+/// original, link, alterações e aviso do licenciador). Usa o texto oficial da licença do repositório.
+pub fn montar_pacote_extra_de_teste(pasta: &Path) -> Acervos {
+    for dir in ["objetos", "LICENCAS"] {
+        fs::create_dir_all(pasta.join(dir)).expect("cria a pasta do pacote extra de teste");
+    }
+    fs::write(
+        pasta.join("LICENCAS/CC-BY-4.0.txt"),
+        include_bytes!("../../../acervo-extra/LICENCAS/CC-BY-4.0.txt"),
+    )
+    .unwrap();
+    let glb = b"glTF cadeira CC BY de teste".to_vec();
+    let miniatura = imagem_colorida(16, 16, [90, 110, 80]);
+    fs::write(pasta.join("objetos/Cadeira01.glb"), &glb).unwrap();
+    fs::write(pasta.join("objetos/Cadeira01-miniatura.png"), &miniatura).unwrap();
+    let registro_de = |caminho: &str, papel: &str, bytes: &[u8]| {
+        format!(
+            r#"{{"caminho":"{caminho}","papel":"{papel}","sha256":"{}","bytes":{}}}"#,
+            sha256_hex(bytes),
+            bytes.len()
+        )
+    };
+    let item = format!(
+        r#"{{"id":"wikimedia/cadeira_cc_by","revisao":1,"nome":"Cadeira CC BY de teste","categoria":"objeto","fonte":"Wikimedia Commons","url":"https://commons.wikimedia.org/wiki/File:Cadeira_teste.glb","autor":"Maria de Teste","licenca":"CC-BY-4.0","titulo_original":"Cadeira original de teste","aviso_do_licenciador":"Copyright 2026 Maria de Teste. Sem garantias.","obtido_em":"2026-12-20","arquivos":[{},{}],"alterado":"redimensionada e exportada em GLB","subcategoria":"cadeira","apoio":"chao","medida_mm":[450.0,500.0,900.0]}}"#,
+        registro_de("objetos/Cadeira01.glb", "objeto", &glb),
+        registro_de("objetos/Cadeira01-miniatura.png", "miniatura", &miniatura),
+    );
+    let manifesto = format!(r#"{{"formato":1,"versao":"acervo-extra-v1","itens":[{item}]}}"#);
+    fs::write(pasta.join("acervo.json"), manifesto).unwrap();
+    Acervos::abrir_com_extra(None, None, Some(pasta))
+}

@@ -316,7 +316,13 @@ fn inserir_da_biblioteca_em_fundo(
         Entrada::Decoracao { aviso } => aviso,
     };
     pedido
-        .preparar_objeto_da_biblioteca(&glb, nome, &arquivo_do_item(&item.id), acomp)
+        .preparar_objeto_da_biblioteca(
+            &glb,
+            nome,
+            &arquivo_do_item(&item.id),
+            editor::biblioteca_empresa::credito_do_item(item),
+            acomp,
+        )
         .map(|preparado| {
             // A impressão da geometria sai aqui, na thread de trabalho, como nos objetos do acervo (menor 5).
             preparado.aquecer_impressao_de_geometria();
@@ -986,6 +992,16 @@ mod testes_de_estado {
         nome: &str,
         receita: Option<serde_json::Value>,
     ) -> (PathBuf, editor::biblioteca::ItemDaBiblioteca) {
+        item_guardado_com(glb, nome, receita, None)
+    }
+
+    /// Como [`item_guardado`], com o crédito do objeto (JSON, como o item o grava).
+    fn item_guardado_com(
+        glb: &[u8],
+        nome: &str,
+        receita: Option<serde_json::Value>,
+        credito: Option<serde_json::Value>,
+    ) -> (PathBuf, editor::biblioteca::ItemDaBiblioteca) {
         use std::sync::atomic::{AtomicU64, Ordering};
         static N: AtomicU64 = AtomicU64::new(0);
         let pasta = std::env::temp_dir().join(format!(
@@ -1004,6 +1020,7 @@ mod testes_de_estado {
             fonte: None,
             licenca: None,
             receita,
+            credito,
         };
         let item = editor::biblioteca::guardar(&pasta, &novo, glb, None).unwrap();
         (pasta, item)
@@ -1083,6 +1100,81 @@ mod testes_de_estado {
             }
             outro => panic!("esperava a receita, veio {}", outro.is_ok()),
         }
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// O crédito do objeto do acervo, como o item o leva (os sete campos do `CreditoDoObjeto`).
+    fn credito_de_item() -> modelo::CreditoDoObjeto {
+        modelo::CreditoDoObjeto {
+            titulo: "Cadeira (original)".into(),
+            autor: "Maria de Teste".into(),
+            url: "https://exemplo.org/cadeira".into(),
+            licenca: "CC-BY-4.0".into(),
+            alterado: "malha simplificada no Axiordos Arq".into(),
+            fonte: "Exemplo".into(),
+            aviso: Some("Copyright Maria de Teste".into()),
+        }
+    }
+
+    #[test]
+    fn insercao_real_da_biblioteca_leva_o_credito_do_item_ao_projeto() {
+        // I2: o caminho que o programa usa (`inserir_da_biblioteca_em_fundo`, pela leitura em curso) entrega o
+        // crédito do item ao objeto do projeto. Trocar o crédito por `None` nessa chamada derruba este teste.
+        let glb = objetos::gerar_glb(&objetos::padrao(&modelo::TipoParametrico::Fogao {
+            bocas: 4,
+        }))
+        .unwrap();
+        let credito = credito_de_item();
+        let (pasta, item) = item_guardado_com(
+            &glb,
+            "Cadeira CC",
+            None,
+            Some(serde_json::to_value(&credito).unwrap()),
+        );
+        let pedido = editor::Sessao::nova().pedido_de_importacao().unwrap();
+        let leitura = LeituraEmCurso::iniciar_da_biblioteca(pasta.clone(), item, pedido).unwrap();
+        let preparado = match esperar_desfecho(&leitura) {
+            Ok(Preparado::ObjetoDoAcervo(preparado)) => preparado,
+            outro => panic!("esperava o objeto pronto, veio {}", outro.is_ok()),
+        };
+        let mut sessao = editor::Sessao::nova();
+        let id = sessao
+            .aplicar_objeto_do_acervo_preparado(&preparado, None)
+            .unwrap();
+        assert_eq!(
+            sessao.projeto().obter(id).and_then(|m| m.credito.clone()),
+            Some(credito)
+        );
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn insercao_real_com_credito_e_receita_entra_como_glb_com_o_credito() {
+        // Item com crédito e receita: entra o GLB guardado (não o eletrodoméstico gerado pela receita), com o crédito.
+        let fogao = objetos::padrao(&modelo::TipoParametrico::Fogao { bocas: 4 });
+        let glb = objetos::gerar_glb(&fogao).unwrap();
+        let credito = credito_de_item();
+        let (pasta, item) = item_guardado_com(
+            &glb,
+            "Fogão CC",
+            Some(serde_json::to_value(fogao).unwrap()),
+            Some(serde_json::to_value(&credito).unwrap()),
+        );
+        let pedido = editor::Sessao::nova().pedido_de_importacao().unwrap();
+        let leitura = LeituraEmCurso::iniciar_da_biblioteca(pasta.clone(), item, pedido).unwrap();
+        let preparado = match esperar_desfecho(&leitura) {
+            Ok(Preparado::ObjetoDoAcervo(preparado)) => preparado,
+            Ok(Preparado::Receita(_)) => panic!("com crédito, não entra a receita"),
+            outro => panic!("esperava o objeto pronto, veio {}", outro.is_ok()),
+        };
+        let mut sessao = editor::Sessao::nova();
+        let id = sessao
+            .aplicar_objeto_do_acervo_preparado(&preparado, None)
+            .unwrap();
+        assert_eq!(
+            sessao.projeto().obter(id).and_then(|m| m.credito.clone()),
+            Some(credito)
+        );
         let _ = std::fs::remove_dir_all(&pasta);
     }
 

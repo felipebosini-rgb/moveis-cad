@@ -394,6 +394,7 @@ fn situar_malha(
     let mut posicao = referencia.posicao;
     posicao.translacao[2] -= depois.cota(atual.ambiente);
     let mut esperado = ObjetoMalha {
+        credito: None,
         parametrico: None,
         ambiente: referencia.ambiente,
         recurso: atual.recurso,

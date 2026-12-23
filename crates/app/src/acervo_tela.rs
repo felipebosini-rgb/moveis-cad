@@ -47,11 +47,14 @@ pub fn texto_do_cabecalho(aba: Aba) -> &'static str {
     }
 }
 
-/// Os textos de licença que a pasta sempre tem.
-const TEXTOS_DE_LICENCA: [(&str, &str); 2] = [
-    ("CC0-1.0", "LICENCAS/CC0-1.0.txt"),
-    ("Apache-2.0", "LICENCAS/Apache-2.0.txt"),
-];
+/// O título que a tela mostra para um texto de `LICENCAS/`: o nome do arquivo sem a pasta e o `.txt`.
+fn titulo_da_licenca(caminho: &str) -> String {
+    caminho
+        .strip_prefix("LICENCAS/")
+        .unwrap_or(caminho)
+        .trim_end_matches(".txt")
+        .to_owned()
+}
 
 /// As fontes que o acervo pode citar, na ordem em que aparecem na frase de créditos. Só entram na
 /// frase as que o manifesto de fato tem (e as outras, se houver, depois, em ordem alfabética).
@@ -316,14 +319,37 @@ pub fn creditos(acervo: &Acervos) -> Vec<LinhaDeCredito> {
         .collect()
 }
 
-/// A linha geral dos créditos: as fontes que de fato aparecem no manifesto, na ordem de
-/// [`FONTES_CONHECIDAS`] e depois as outras em ordem alfabética, com a licença de cada uma.
+/// A linha geral dos créditos: uma frase por licença. As fontes de CC0 e Apache (o que não é CC BY) saem na
+/// frase de sempre; as de CC BY 4.0 saem numa frase própria, para a fonte CC BY nunca aparecer como CC0
+/// ou Apache. Fontes na ordem de [`FONTES_CONHECIDAS`] e depois as outras em ordem alfabética.
 pub fn frase_das_fontes(acervo: &Acervos) -> String {
-    let presentes: Vec<String> = acervo
+    let (cc_by, livres): (Vec<&Item>, Vec<&Item>) = acervo
         .itens()
         .into_iter()
-        .map(|item| item.fonte.clone())
-        .collect();
+        .partition(|item| item.licenca == acervo::LICENCA_CC_BY);
+    let mut frases = Vec::new();
+    if !livres.is_empty() {
+        let lista = lista_de_fontes(livres.iter().map(|item| item.fonte.as_str()));
+        frases.push(format!(
+            "Materiais, céus e objetos do acervo: {lista} (CC0 ou Apache-2.0)."
+        ));
+    }
+    if !cc_by.is_empty() {
+        let lista = lista_de_fontes(cc_by.iter().map(|item| item.fonte.as_str()));
+        frases.push(format!(
+            "Obras CC BY 4.0 do acervo extra: {lista}. Cada obra leva o seu crédito na lista abaixo."
+        ));
+    }
+    if frases.is_empty() {
+        return "Nenhuma fonte no acervo.".to_owned();
+    }
+    frases.join("\n")
+}
+
+/// As fontes dadas, sem repetição, na ordem de [`FONTES_CONHECIDAS`] e depois as outras, separadas por
+/// vírgula e " e " antes da última.
+fn lista_de_fontes<'a>(fontes: impl Iterator<Item = &'a str>) -> String {
+    let presentes: Vec<String> = fontes.map(str::to_owned).collect();
     let mut nomes: Vec<String> = FONTES_CONHECIDAS
         .iter()
         .filter(|nome| presentes.iter().any(|p| p == *nome))
@@ -336,16 +362,12 @@ pub fn frase_das_fontes(acervo: &Acervos) -> String {
     outras.sort();
     outras.dedup();
     nomes.extend(outras);
-    if nomes.is_empty() {
-        return "Nenhuma fonte no acervo.".to_owned();
-    }
     let ultima = nomes.pop().unwrap_or_default();
-    let lista = if nomes.is_empty() {
+    if nomes.is_empty() {
         ultima
     } else {
         format!("{} e {ultima}", nomes.join(", "))
-    };
-    format!("Materiais, céus e objetos do acervo: {lista} (CC0 ou Apache-2.0).")
+    }
 }
 
 /// Um texto de licença ou de aviso, lido da pasta, com o título que a tela mostra.
@@ -364,9 +386,10 @@ pub fn textos_de_licenca(acervo: &Acervos) -> Vec<TextoDeLicenca> {
     // (pacote, título, caminho, texto), na ordem de sempre (principal antes de objetos).
     let mut lidos: Vec<(TipoDePacote, String, String, String)> = Vec::new();
     for (tipo, pacote) in acervo.instalados() {
-        let mut caminhos: Vec<(String, String)> = TEXTOS_DE_LICENCA
+        // Cada pacote traz os seus textos de licença (o extra, só o da CC BY 4.0).
+        let mut caminhos: Vec<(String, String)> = acervo::textos_de_licenca_da_pasta(tipo)
             .iter()
-            .map(|(titulo, caminho)| ((*titulo).to_owned(), (*caminho).to_owned()))
+            .map(|caminho| (titulo_da_licenca(caminho), (*caminho).to_owned()))
             .collect();
         let mut avisos: Vec<String> = pacote
             .manifesto()
@@ -378,12 +401,7 @@ pub fn textos_de_licenca(acervo: &Acervos) -> Vec<TextoDeLicenca> {
         avisos.dedup();
         for aviso in avisos {
             if !caminhos.iter().any(|(_, c)| *c == aviso) {
-                let titulo = aviso
-                    .strip_prefix("LICENCAS/")
-                    .unwrap_or(&aviso)
-                    .trim_end_matches(".txt")
-                    .to_owned();
-                caminhos.push((titulo, aviso));
+                caminhos.push((titulo_da_licenca(&aviso), aviso));
             }
         }
         for (titulo, caminho) in caminhos {
@@ -544,8 +562,138 @@ pub fn linhas_de_filtros(filtros: &[FiltroDeObjeto]) -> Vec<Vec<FiltroDeObjeto>>
     linhas
 }
 
-/// O que a tela dos créditos mostra: a lista, os textos e a frase das fontes (vazios sem acervo), e
-/// se o acervo está instalado (com o motivo quando não está).
+/// O link oficial da licença CC BY 4.0, que o crédito leva.
+pub const LINK_DA_LICENCA_CC_BY: &str = "https://creativecommons.org/licenses/by/4.0/";
+
+/// Um crédito na tela: a linha no formato "Título, autor, link, licença, alterações", o link da obra e o
+/// aviso do licenciador (vazio quando não há). Só vira link clicável o que é https (ver [`link_https_ok`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinhaCcBy {
+    pub texto: String,
+    pub link: String,
+    pub link_clicavel: bool,
+    pub aviso: String,
+}
+
+/// Só https, só ASCII, sem espaço nem controle, até 300 caracteres (o teto do acervo) e sem `@` no
+/// servidor: o único link que a tela abre. Url que engana ou que foi cortada fica como texto.
+pub fn link_https_ok(url: &str) -> bool {
+    const PREFIXO: &str = "https://";
+    let servidor = url
+        .strip_prefix(PREFIXO)
+        .unwrap_or("")
+        .split('/')
+        .next()
+        .unwrap_or("");
+    url.len() > PREFIXO.len()
+        && url.len() <= 300
+        && url.starts_with(PREFIXO)
+        && url.is_ascii()
+        && !servidor.is_empty()
+        && !servidor.contains('@')
+        && url.chars().all(|c| !c.is_whitespace() && !c.is_control())
+}
+
+/// A linha de um crédito: "Título, autor, link, licença, alterações". A licença sai como veio, com o
+/// código da CC BY 4.0 traduzido para "CC BY 4.0". Campo vazio vira "não informado" (um projeto pode trazer
+/// um crédito de fora).
+pub fn linha_de_credito(
+    titulo: &str,
+    autor: &str,
+    url: &str,
+    licenca: &str,
+    alterado: &str,
+    aviso: &str,
+) -> LinhaCcBy {
+    fn campo(valor: &str) -> &str {
+        let limpo = valor.trim();
+        if limpo.is_empty() {
+            "não informado"
+        } else {
+            limpo
+        }
+    }
+    let licenca_na_tela = if licenca.trim() == acervo::LICENCA_CC_BY {
+        "CC BY 4.0"
+    } else {
+        campo(licenca)
+    };
+    LinhaCcBy {
+        texto: format!(
+            "{}, {}, {}, {}, {}",
+            campo(titulo),
+            campo(autor),
+            campo(url),
+            licenca_na_tela,
+            campo(alterado)
+        ),
+        link: url.trim().to_owned(),
+        link_clicavel: link_https_ok(url.trim()),
+        aviso: aviso.trim().to_owned(),
+    }
+}
+
+fn titulo_do_item(item: &Item) -> &str {
+    item.titulo_original.as_deref().unwrap_or(&item.nome)
+}
+
+/// Os itens CC BY 4.0 dos pacotes instalados, na ordem da tela (pelo título).
+pub fn creditos_cc_by_do_acervo(acervo: &Acervos) -> Vec<LinhaCcBy> {
+    let mut itens: Vec<&Item> = acervo
+        .itens()
+        .into_iter()
+        .filter(|item| item.licenca == acervo::LICENCA_CC_BY)
+        .collect();
+    itens.sort_by(|a, b| {
+        normalizar_busca(titulo_do_item(a))
+            .cmp(&normalizar_busca(titulo_do_item(b)))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    itens
+        .into_iter()
+        .map(|item| {
+            linha_de_credito(
+                titulo_do_item(item),
+                &item.autor,
+                &item.url,
+                &item.licenca,
+                &item.alterado,
+                item.aviso_do_licenciador.as_deref().unwrap_or(""),
+            )
+        })
+        .collect()
+}
+
+/// Os créditos dos objetos do projeto aberto, sem repetição (um por texto igual). Não depende de pacote
+/// instalado: um projeto com crédito aberto num computador sem o acervo também os mostra.
+pub fn creditos_do_projeto(projeto: &modelo::Projeto) -> Vec<LinhaCcBy> {
+    creditos_dos_objetos(
+        projeto
+            .malhas()
+            .iter()
+            .filter_map(|(_, m)| m.credito.as_ref()),
+    )
+}
+
+/// O núcleo de [`creditos_do_projeto`]: todo crédito gravado, com a licença como veio, uma linha por
+/// texto igual (texto e aviso).
+pub fn creditos_dos_objetos<'a>(
+    creditos: impl Iterator<Item = &'a modelo::CreditoDoObjeto>,
+) -> Vec<LinhaCcBy> {
+    let mut vistos: std::collections::BTreeMap<String, LinhaCcBy> =
+        std::collections::BTreeMap::new();
+    for c in creditos {
+        let aviso = c.aviso.as_deref().unwrap_or("");
+        let linha = linha_de_credito(&c.titulo, &c.autor, &c.url, &c.licenca, &c.alterado, aviso);
+        vistos
+            .entry(format!("{}\u{1f}{}", linha.texto, linha.aviso))
+            .or_insert(linha);
+    }
+    vistos.into_values().collect()
+}
+
+/// O que a tela dos créditos mostra: a lista, os textos e a frase das fontes (vazios sem acervo), se o
+/// acervo está instalado (com o motivo quando não está), os itens CC BY do acervo e os do projeto aberto.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EstadoDosCreditos {
     pub instalado: bool,
@@ -553,14 +701,24 @@ pub struct EstadoDosCreditos {
     pub linhas: Vec<LinhaDeCredito>,
     pub textos: Vec<TextoDeLicenca>,
     pub fontes: String,
+    pub cc_by_acervo: Vec<LinhaCcBy>,
+    pub cc_by_projeto: Vec<LinhaCcBy>,
+    /// Aviso curto da última ação (por exemplo, um link que não se abre).
+    pub aviso: String,
 }
 
-/// Os créditos a partir do acervo instalado (`None` = não instalado, com o `motivo`).
-pub fn estado_dos_creditos(acervo: Option<&Acervos>, motivo: Option<&str>) -> EstadoDosCreditos {
+/// Os créditos a partir do acervo instalado (`None` = não instalado, com o `motivo`), e os CC BY do
+/// projeto aberto (`cc_by_projeto`, de [`creditos_do_projeto`]).
+pub fn estado_dos_creditos(
+    acervo: Option<&Acervos>,
+    motivo: Option<&str>,
+    cc_by_projeto: Vec<LinhaCcBy>,
+) -> EstadoDosCreditos {
     match acervo {
         None => EstadoDosCreditos {
             instalado: false,
             motivo: motivo.unwrap_or_default().to_owned(),
+            cc_by_projeto,
             ..EstadoDosCreditos::default()
         },
         Some(acervo) => EstadoDosCreditos {
@@ -569,8 +727,63 @@ pub fn estado_dos_creditos(acervo: Option<&Acervos>, motivo: Option<&str>) -> Es
             linhas: creditos(acervo),
             textos: textos_de_licenca(acervo),
             fontes: frase_das_fontes(acervo),
+            cc_by_acervo: creditos_cc_by_do_acervo(acervo),
+            cc_by_projeto,
+            aviso: String::new(),
         },
     }
+}
+
+/// O aviso que a mensagem de sucesso de uma exportação mostra quando o projeto tem obra CC BY 4.0 (o
+/// desenho não leva carimbo: quem leva o projeto para fora manda os créditos junto). `None` quando não tem.
+/// Decisão única: todas as exportações de projeto chamam esta função.
+pub fn aviso_de_credito_na_exportacao(projeto: &modelo::Projeto) -> Option<&'static str> {
+    projeto
+        .malhas()
+        .iter()
+        .any(|(_, m)| m.credito.as_ref().is_some_and(|c| e_cc_by(&c.licenca)))
+        .then_some(AVISO_DE_CREDITO_NA_EXPORTACAO)
+}
+
+/// `true` quando a licença é a CC BY 4.0, escrita como "CC-BY-4.0" ou "CC BY 4.0" (um projeto trazido de
+/// fora pode escrever de outro jeito, e leva o aviso do mesmo jeito).
+fn e_cc_by(licenca: &str) -> bool {
+    licenca
+        .split_whitespace()
+        .collect::<Vec<&str>>()
+        .join("-")
+        .eq_ignore_ascii_case(acervo::LICENCA_CC_BY)
+}
+
+/// Põe o aviso dos créditos à frente da mensagem de uma exportação: o caminho do arquivo fica depois, e a
+/// faixa do rodapé corta o fim da mensagem, não o começo (N1). Sem aviso, a mensagem volta igual.
+pub fn com_aviso_de_credito(mensagem: String, aviso: Option<&str>) -> String {
+    match aviso {
+        Some(aviso) => format!("{aviso} {mensagem}"),
+        None => mensagem,
+    }
+}
+
+/// O texto do aviso de [`aviso_de_credito_na_exportacao`].
+pub const AVISO_DE_CREDITO_NA_EXPORTACAO: &str =
+    "Este projeto usa obras CC BY: envie junto os créditos (Sobre > Créditos > Copiar créditos).";
+
+/// O texto que o botão "Copiar créditos" põe na área de transferência: só os créditos do projeto aberto
+/// (sem os itens do pacote instalado), cada um com o aviso do licenciador quando tem, e o link da licença
+/// CC BY 4.0. Projeto sem crédito diz isso. Não carimba nada em imagem nem em PDF.
+pub fn texto_para_copiar(c: &EstadoDosCreditos) -> String {
+    if c.cc_by_projeto.is_empty() {
+        return "Este projeto não tem obras CC BY 4.0 com crédito para copiar.".to_owned();
+    }
+    let mut linhas = vec!["Créditos das obras deste projeto:".to_owned()];
+    for linha in &c.cc_by_projeto {
+        linhas.push(linha.texto.clone());
+        if !linha.aviso.is_empty() {
+            linhas.push(format!("Aviso do licenciador: {}", linha.aviso));
+        }
+    }
+    linhas.push(format!("Licença CC BY 4.0: {LINK_DA_LICENCA_CC_BY}"));
+    linhas.join("\n")
 }
 
 /// Uma miniatura pronta para a tela: largura, altura e os pixels RGBA de 8 bits.
@@ -868,14 +1081,102 @@ mod testes {
     /// Sem acervo, os créditos também não listam nada e levam o motivo.
     #[test]
     fn sem_acervo_os_creditos_levam_o_motivo_e_nao_listam_nada() {
-        let c = estado_dos_creditos(None, Some("o manifesto está estragado"));
+        let c = estado_dos_creditos(None, Some("o manifesto está estragado"), Vec::new());
         assert!(!c.instalado);
         assert_eq!(c.motivo, "o manifesto está estragado");
         assert!(c.linhas.is_empty() && c.textos.is_empty());
         assert!(c.fontes.is_empty());
     }
 
-    /// A nota da troca diz o que sai com a aparência antiga (padrão e reflexo), como a tela mostra.
+    /// A linha CC BY segue "Título, autor, link, CC BY 4.0, alterações"; campo vazio diz "não informado".
+    #[test]
+    fn linha_de_credito_segue_o_formato_pedido() {
+        let l = linha_de_credito(
+            "Cadeira original",
+            "Maria Teste",
+            "https://commons.wikimedia.org/wiki/File:Cadeira.glb",
+            "CC-BY-4.0",
+            "redimensionada",
+            "Copyright 2026 Maria Teste.",
+        );
+        assert_eq!(
+            l.texto,
+            "Cadeira original, Maria Teste, https://commons.wikimedia.org/wiki/File:Cadeira.glb, CC BY 4.0, redimensionada"
+        );
+        assert!(l.link_clicavel);
+        assert_eq!(l.aviso, "Copyright 2026 Maria Teste.");
+        let vazia = linha_de_credito("", "  ", "", "", "", "");
+        assert_eq!(
+            vazia.texto,
+            "não informado, não informado, não informado, não informado, não informado"
+        );
+        assert!(!vazia.link_clicavel);
+        // A licença como veio: a que não é a da CC BY sai como está escrita.
+        let outra = linha_de_credito(
+            "Obra",
+            "Autora",
+            "https://exemplo.org/o",
+            "CC BY 4.0",
+            "x",
+            "",
+        );
+        assert!(outra.texto.contains(", CC BY 4.0, x"), "{}", outra.texto);
+    }
+
+    #[test]
+    fn so_https_vira_link_clicavel() {
+        assert!(link_https_ok(
+            "https://creativecommons.org/licenses/by/4.0/"
+        ));
+        assert!(!link_https_ok("http://exemplo.org/obra"));
+        assert!(!link_https_ok("javascript:alert(1)"));
+        assert!(!link_https_ok("https://exemplo.org/obra com espaço"));
+        assert!(!link_https_ok("https://exemplo.org/\u{0007}obra"));
+        assert!(!link_https_ok("https://"));
+        let longo = format!("https://exemplo.org/{}", "a".repeat(2100));
+        assert!(!link_https_ok(&longo));
+        // Url cortada no teto, fora do ASCII, com caractere que engana, ou com `@` no servidor: texto.
+        let no_teto = format!("https://exemplo.org/{}", "a".repeat(300));
+        assert!(!link_https_ok(&no_teto), "acima de 300 não é link");
+        assert!(!link_https_ok("https://exemplo.org/obra\u{202E}ocaf"));
+        assert!(!link_https_ok("https://exemplo.org/obra_ção"));
+        assert!(!link_https_ok("https://site@outro.org/obra"));
+        assert!(link_https_ok(
+            "https://commons.wikimedia.org/wiki/File:Obra.glb"
+        ));
+    }
+
+    /// Os créditos do projeto: todo crédito gravado, sem repetir o mesmo texto, com a licença como veio.
+    #[test]
+    fn creditos_dos_objetos_sem_repeticao_e_com_a_licenca_como_veio() {
+        use modelo::CreditoDoObjeto;
+        let credito = |titulo: &str, licenca: &str| CreditoDoObjeto {
+            titulo: titulo.into(),
+            autor: "Autora".into(),
+            url: "https://exemplo.org/obra".into(),
+            licenca: licenca.into(),
+            alterado: "cortada".into(),
+            fonte: "Fonte".into(),
+            aviso: None,
+        };
+        let objetos = [
+            credito("Obra B", "CC-BY-4.0"),
+            credito("Obra A", "CC-BY-4.0"),
+            credito("Obra A", "CC-BY-4.0"),
+            credito("Obra zero", "CC0-1.0"),
+        ];
+        let linhas = creditos_dos_objetos(objetos.iter());
+        assert_eq!(linhas.len(), 3, "{linhas:?}");
+        assert!(linhas[0].texto.starts_with("Obra A"));
+        assert!(linhas[1].texto.starts_with("Obra B"));
+        assert!(
+            linhas[2].texto.contains(", CC0-1.0, "),
+            "{}",
+            linhas[2].texto
+        );
+        assert!(creditos_dos_objetos(std::iter::empty()).is_empty());
+    }
+
     #[test]
     fn a_nota_da_troca_diz_o_que_sai_com_a_aparencia_antiga() {
         assert_eq!(
@@ -1593,5 +1894,223 @@ mod testes {
         assert!(sem_forro.mostra_forro && !sem_forro.pode_aplicar_forro);
         assert!(sem_forro.dica.contains("Varanda"));
         assert!(sem_forro.dica.contains("forro"));
+    }
+}
+
+#[cfg(test)]
+mod creditos_de_teste {
+    use super::*;
+    use crate::acervo_teste::{
+        PastaDeTeste, montar_acervo_de_teste, montar_pacote_de_objetos_de_teste,
+        montar_pacote_extra_de_teste,
+    };
+    use modelo::CreditoDoObjeto;
+
+    /// Os três pacotes montados (principal, objetos e extra) na pasta de teste.
+    fn tres_pacotes(pasta: &PastaDeTeste) -> Acervos {
+        let principal = pasta.caminho().join("acervo");
+        let objetos = pasta.caminho().join("acervo-objetos");
+        let extra = pasta.caminho().join("acervo-extra");
+        montar_acervo_de_teste(&principal);
+        montar_pacote_de_objetos_de_teste(&objetos);
+        montar_pacote_extra_de_teste(&extra);
+        Acervos::abrir_com_extra(Some(&principal), Some(&objetos), Some(&extra))
+    }
+
+    fn credito_do_projeto(titulo: &str, aviso: Option<&str>) -> CreditoDoObjeto {
+        CreditoDoObjeto {
+            titulo: titulo.into(),
+            autor: "Maria de Teste".into(),
+            url: "https://exemplo.org/obra".into(),
+            licenca: "CC-BY-4.0".into(),
+            alterado: "redimensionada".into(),
+            fonte: "Exemplo".into(),
+            aviso: aviso.map(str::to_owned),
+        }
+    }
+
+    /// B1: a fonte CC BY nunca sai como CC0 ou Apache, na frase da tela e no texto copiado.
+    #[test]
+    fn fonte_cc_by_nao_aparece_como_cc0_nem_apache_na_tela_nem_na_copia() {
+        let pasta = PastaDeTeste::nova("b1-fontes");
+        let conjunto = tres_pacotes(&pasta);
+        let frase = frase_das_fontes(&conjunto);
+        let linha_livre = frase
+            .lines()
+            .find(|l| l.contains("CC0 ou Apache-2.0"))
+            .expect("a frase das fontes livres");
+        assert!(!linha_livre.contains("Wikimedia"), "{frase}");
+        let linha_cc_by = frase
+            .lines()
+            .find(|l| l.contains("CC BY 4.0"))
+            .expect("a frase das fontes CC BY");
+        assert!(linha_cc_by.contains("Wikimedia Commons"), "{frase}");
+        assert!(
+            !linha_cc_by.contains("CC0") && !linha_cc_by.contains("Apache"),
+            "{frase}"
+        );
+        // Copiar com um crédito CC BY do projeto: o texto não cita CC0 nem Apache.
+        let estado = estado_dos_creditos(
+            Some(&conjunto),
+            None,
+            creditos_dos_objetos([credito_do_projeto("Obra do projeto", None)].iter()),
+        );
+        let copia = texto_para_copiar(&estado);
+        assert!(
+            !copia.contains("CC0") && !copia.contains("Apache"),
+            "{copia}"
+        );
+        assert!(copia.contains("Obra do projeto"), "{copia}");
+    }
+
+    /// I1: o extra traz só o texto da CC BY 4.0, e ele aparece (sem aba quebrada de CC0 ou Apache).
+    #[test]
+    fn textos_do_extra_sao_so_o_da_cc_by_e_nenhum_quebrado() {
+        let pasta = PastaDeTeste::nova("i1-textos");
+        let conjunto = tres_pacotes(&pasta);
+        let textos = textos_de_licenca(&conjunto);
+        let cc_by = textos
+            .iter()
+            .find(|t| t.caminho == "LICENCAS/CC-BY-4.0.txt")
+            .expect("há a aba da CC BY 4.0");
+        assert_eq!(cc_by.titulo, "CC-BY-4.0");
+        assert!(cc_by.texto.contains("Attribution 4.0 International"));
+        assert!(
+            textos
+                .iter()
+                .all(|t| !t.texto.starts_with("Não foi possível")),
+            "nenhuma aba pode dizer que não leu o arquivo"
+        );
+        let so_extra =
+            Acervos::abrir_com_extra(None, None, Some(&pasta.caminho().join("acervo-extra")));
+        let textos_so_extra = textos_de_licenca(&so_extra);
+        assert_eq!(textos_so_extra.len(), 1, "{textos_so_extra:?}");
+        assert!(
+            textos_so_extra[0]
+                .texto
+                .contains("Attribution 4.0 International")
+        );
+    }
+
+    /// I2: copiar leva só os créditos do projeto, sem repetição; projeto sem CC BY diz isso.
+    #[test]
+    fn copiar_creditos_leva_so_o_projeto_sem_repeticao_e_diz_quando_nao_ha() {
+        let pasta = PastaDeTeste::nova("i2-copia");
+        let conjunto = tres_pacotes(&pasta);
+        let do_projeto = creditos_dos_objetos(
+            [
+                credito_do_projeto("Obra do projeto", Some("Copyright 2026 Maria de Teste.")),
+                credito_do_projeto("Obra do projeto", Some("Copyright 2026 Maria de Teste.")),
+            ]
+            .iter(),
+        );
+        let estado = estado_dos_creditos(Some(&conjunto), None, do_projeto);
+        let copia = texto_para_copiar(&estado);
+        assert_eq!(copia.matches("Obra do projeto").count(), 1, "{copia}");
+        assert!(
+            !copia.contains("Cadeira original de teste"),
+            "o pacote inteiro não entra na cópia: {copia}"
+        );
+        assert!(
+            copia.contains("Aviso do licenciador: Copyright 2026 Maria de Teste."),
+            "{copia}"
+        );
+        let sem_cc_by = estado_dos_creditos(Some(&conjunto), None, Vec::new());
+        assert_eq!(
+            texto_para_copiar(&sem_cc_by),
+            "Este projeto não tem obras CC BY 4.0 com crédito para copiar."
+        );
+    }
+
+    /// O aviso do licenciador do pacote vai para a linha da tela (e a cópia de quem o usa).
+    #[test]
+    fn aviso_do_licenciador_do_pacote_aparece_na_linha_da_tela() {
+        let pasta = PastaDeTeste::nova("aviso-tela");
+        let conjunto = tres_pacotes(&pasta);
+        let linhas = creditos_cc_by_do_acervo(&conjunto);
+        assert_eq!(linhas.len(), 1, "{linhas:?}");
+        assert_eq!(
+            linhas[0].aviso,
+            "Copyright 2026 Maria de Teste. Sem garantias."
+        );
+        assert!(linhas[0].texto.contains("Cadeira original de teste"));
+    }
+
+    /// I6: o aviso dos créditos aparece quando o projeto tem obra CC BY; sem ela, nada muda na mensagem.
+    #[test]
+    fn exportacao_avisa_os_creditos_so_quando_ha_obra_cc_by() {
+        use modelo::{Ambiente, ObjetoMalha, Projeto, Recurso, Transformacao};
+        let projeto_com = |credito: Option<CreditoDoObjeto>| {
+            let mut projeto = Projeto::novo("Aviso");
+            projeto
+                .transacao("Objeto", |tx| {
+                    let ambiente = tx.inserir(Ambiente {
+                        nome: "A".into(),
+                        pe_direito: 2600.0,
+                        ordem: 1,
+                        etiquetas: vec![],
+                        nivel: None,
+                        codigo: 0,
+                    });
+                    let recurso = tx.inserir(Recurso {
+                        hash: "c".repeat(64),
+                        extensao: "glb".into(),
+                        nome_original: "c.glb".into(),
+                    });
+                    tx.inserir(ObjetoMalha {
+                        credito: credito.clone(),
+                        parametrico: None,
+                        ambiente,
+                        recurso,
+                        nome: "Cadeira".into(),
+                        posicao: Transformacao::translacao(0.0, 0.0, 0.0),
+                        dicas: None,
+                        etiquetas: vec![],
+                        partes_ocultas: vec![],
+                        mm_por_unidade: None,
+                        impressoes_das_partes: vec![],
+                        quarentena: None,
+                        partes_em_quarentena: vec![],
+                        impressoes_das_partes_em_quarentena: vec![],
+                        liberado_pela_pessoa: false,
+                        recurso_original: None,
+                        laudo: None,
+                    });
+                    Ok(())
+                })
+                .expect("projeto de teste");
+            projeto
+        };
+        let sem_credito = projeto_com(None);
+        assert_eq!(aviso_de_credito_na_exportacao(&sem_credito), None);
+        let com_cc_by = projeto_com(Some(credito_do_projeto("Obra do projeto", None)));
+        assert_eq!(
+            aviso_de_credito_na_exportacao(&com_cc_by),
+            Some(AVISO_DE_CREDITO_NA_EXPORTACAO)
+        );
+        assert!(AVISO_DE_CREDITO_NA_EXPORTACAO.contains("Copiar créditos"));
+        // N3: a licença pode vir de fora escrita de outro jeito; o aviso vale do mesmo jeito.
+        for licenca in ["CC BY 4.0", "cc by 4.0", "CC-BY-4.0"] {
+            let credito = CreditoDoObjeto {
+                licenca: licenca.into(),
+                ..credito_do_projeto("Obra", None)
+            };
+            assert_eq!(
+                aviso_de_credito_na_exportacao(&projeto_com(Some(credito))),
+                Some(AVISO_DE_CREDITO_NA_EXPORTACAO),
+                "licença escrita como {licenca:?}"
+            );
+        }
+    }
+
+    /// N1: o aviso vai à frente da mensagem (a faixa do rodapé corta o fim); sem aviso, a mensagem volta igual.
+    #[test]
+    fn aviso_de_credito_vai_antes_do_caminho_do_arquivo() {
+        let mensagem = "Exportado em /tmp/obra: 1 arquivo (planta).".to_owned();
+        assert_eq!(
+            com_aviso_de_credito(mensagem.clone(), Some(AVISO_DE_CREDITO_NA_EXPORTACAO)),
+            format!("{AVISO_DE_CREDITO_NA_EXPORTACAO} {mensagem}")
+        );
+        assert_eq!(com_aviso_de_credito(mensagem.clone(), None), mensagem);
     }
 }

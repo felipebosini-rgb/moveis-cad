@@ -200,6 +200,197 @@ pub struct ObjetoMalha {
         deserialize_with = "ler_parametrico"
     )]
     pub parametrico: Option<ObjetoParametrico>,
+    /// Crédito do objeto do acervo (a CC-BY 4.0 exige). Ausente no JSON vale `None`: CC0, Apache
+    /// e objeto desenhado não gravam nada. Ver [`CreditoDoObjeto`].
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "ler_credito"
+    )]
+    pub credito: Option<CreditoDoObjeto>,
+}
+
+/// Crédito de um objeto do acervo, gravado junto dele no projeto: autor, título original com link,
+/// licença com link e o que foi alterado. A inserção copia do item do acervo; reimportar a malha ou
+/// trocá-la por arquivo do usuário tira o crédito.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreditoDoObjeto {
+    /// Título da obra original.
+    pub titulo: String,
+    pub autor: String,
+    /// Página da obra (https, quando o acervo a traz assim).
+    pub url: String,
+    /// Código da licença, ex.: `CC-BY-4.0`.
+    pub licenca: String,
+    /// O que foi mudado no original.
+    pub alterado: String,
+    /// Quem publicou (o site ou a fonte).
+    pub fonte: String,
+    /// Aviso do licenciador (copyright, isenção de garantia) que veio com a obra. Campo opcional: a
+    /// CC-BY 4.0 manda manter o que o licenciador pôs junto. Ausente não é gravado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aviso: Option<String>,
+}
+
+/// Teto de cada texto do crédito lido do arquivo (título, autor, fonte, licença). Texto maior é cortado:
+/// o crédito nunca impede abrir o projeto.
+pub const LIMITE_TEXTO_DO_CREDITO: usize = 300;
+/// Teto da url do crédito lida do arquivo. Url acima disso vira vazia (não vira link); não é cortada.
+pub const LIMITE_URL_DO_CREDITO: usize = 2048;
+/// Teto do `alterado` lido do arquivo: 600 caracteres do licenciador mais o que o programa acrescenta
+/// (ver [`CreditoDoObjeto::registrar_mudanca_da_malha`]). Nunca corta o texto do licenciador.
+pub const LIMITE_ALTERADO_DO_CREDITO: usize = 800;
+/// Teto do aviso do licenciador lido do arquivo.
+pub const LIMITE_AVISO_DO_CREDITO: usize = 600;
+/// Frase que a malha do acervo traz quando não mudou; some quando o programa muda a malha.
+const FRASE_MALHA_SEM_MUDANCA: &str = "malha sem mudança";
+/// Trechos que o programa acrescenta ao `alterado` quando muda a malha de um objeto com crédito: um por
+/// operação. Todo caminho usa estes; não escreva outro texto no lugar.
+pub const TRECHO_MALHA_SIMPLIFICADA: &str = "; malha simplificada no Axiordos Arq";
+pub const TRECHO_MALHA_CORRIGIDA: &str = "; malha corrigida no Axiordos Arq";
+pub const TRECHO_TEXTURAS_REDUZIDAS: &str = "; texturas reduzidas no Axiordos Arq";
+pub const TRECHO_PARTES_REMOVIDAS: &str = "; partes removidas no Axiordos Arq";
+
+/// Acha a frase "malha sem mudança" (sem diferenciar maiúsculas e minúsculas, acentuadas ou não) e devolve
+/// o início e o fim dela no texto.
+fn achar_frase_sem_mudanca(texto: &str) -> Option<(usize, usize)> {
+    let frase: Vec<char> = FRASE_MALHA_SEM_MUDANCA.chars().collect();
+    texto.char_indices().find_map(|(inicio, _)| {
+        let mut fim = inicio;
+        let mut trecho = texto[inicio..].chars();
+        for letra in &frase {
+            let c = trecho.next()?;
+            if !c.to_lowercase().eq(std::iter::once(*letra)) {
+                return None;
+            }
+            fim += c.len_utf8();
+        }
+        Some((inicio, fim))
+    })
+}
+
+/// Junta o que sobrou antes e depois de um trecho tirado. Sem espaço logo depois de "(" ou "[", e sem espaço antes
+/// de pontuação ("GLB. Cor nova"). Lado vazio não deixa espaço.
+fn juntar_sobras(antes: &str, depois: &str) -> String {
+    let depois = depois.trim_start();
+    if depois.is_empty() {
+        antes.to_owned()
+    } else if antes.is_empty() {
+        depois
+            .trim_start_matches([';', ',', '.'])
+            .trim_start()
+            .to_owned()
+    } else if antes.ends_with(['(', '[']) || depois.starts_with(['.', ';', ',', ':', ')', ']']) {
+        format!("{antes}{depois}")
+    } else {
+        format!("{antes} {depois}")
+    }
+}
+
+/// Pares de parêntese que a frase pode estar dentro: "(malha sem mudança)" e "[malha sem mudança]".
+const PARES_DE_PARENTESE: [(char, char); 2] = [('(', ')'), ('[', ']')];
+
+/// Tira um separador ("; ", ", " ou ". ") que ficou logo antes de onde a frase estava. Só um: "(tons etc.; malha
+/// sem mudança)" deixa "(tons etc.)", com o ponto da abreviação.
+fn tirar_separador_final(antes: &str) -> &str {
+    antes
+        .strip_suffix([';', ',', '.'])
+        .unwrap_or(antes)
+        .trim_end()
+}
+
+/// Tira de `texto` a frase que vai de `inicio` a `fim` e a pontuação ou o parêntese que ficaria solto junto dela.
+/// Casos: a frase inteira dentro de um par ("(malha sem mudança)" sai com o par); o começo de um par ("[malha sem
+/// mudança; cor ajustada]" vira "[cor ajustada]"); o fim de um par ("(cor ajustada; malha sem mudança)" vira
+/// "(cor ajustada)"); e frase solta ("x; malha sem mudança" vira "x").
+fn tirar_frase_em(texto: &str, inicio: usize, fim: usize) -> String {
+    let antes = texto.get(..inicio).unwrap_or("").trim_end();
+    let depois = texto.get(fim..).unwrap_or("").trim_start();
+    // Pontuação logo depois da frase ("malha sem mudança.)") não impede achar o fecho do par.
+    let depois_sem_pontuacao = depois.trim_start_matches([';', ',', '.']).trim_start();
+    // (1) A frase inteira estava dentro do par: o par sai junto.
+    for (abre, fecha) in PARES_DE_PARENTESE {
+        if let (Some(sem_abre), Some(resto)) = (
+            antes.strip_suffix(abre),
+            depois_sem_pontuacao.strip_prefix(fecha),
+        ) {
+            return juntar_sobras(sem_abre.trim_end(), resto);
+        }
+    }
+    // (2) A frase abre o par e há texto depois dela dentro do par: o par fica aberto.
+    if !depois_sem_pontuacao.is_empty()
+        && PARES_DE_PARENTESE
+            .iter()
+            .any(|(abre, _)| antes.ends_with(*abre))
+    {
+        return format!("{antes}{depois_sem_pontuacao}");
+    }
+    // (3) A frase fecha o par: o separador antes dela sai, e o fecho fica.
+    for (_, fecha) in PARES_DE_PARENTESE {
+        if let Some(resto) = depois_sem_pontuacao.strip_prefix(fecha) {
+            let fechado = format!("{}{fecha}", tirar_separador_final(antes));
+            return juntar_sobras(&fechado, resto);
+        }
+    }
+    // (4) Frase solta, sem parêntese.
+    let depois = depois
+        .strip_prefix(|c: char| matches!(c, ';' | ',' | '.'))
+        .unwrap_or(depois)
+        .trim_start();
+    if depois.is_empty() {
+        return antes
+            .trim_end_matches([';', ',', '('])
+            .trim_end()
+            .to_owned();
+    }
+    juntar_sobras(antes, depois)
+}
+
+/// Tira a frase "malha sem mudança" de um texto, onde quer que ela esteja: entre parênteses, no meio ou
+/// no fim de uma frase, com ou sem ponto ou maiúscula. Não deixa parêntese vazio nem pontuação solta. Texto
+/// sem a frase volta igual, sem mexer em espaços.
+fn tirar_frase_sem_mudanca(texto: &str) -> String {
+    if achar_frase_sem_mudanca(texto).is_none() {
+        return texto.to_owned();
+    }
+    let mut atual = texto.to_owned();
+    // Cada volta tira pelo menos a frase inteira, então o texto encurta e o laço termina.
+    while let Some((inicio, fim)) = achar_frase_sem_mudanca(&atual) {
+        atual = tirar_frase_em(&atual, inicio, fim);
+    }
+    atual.trim().to_owned()
+}
+
+impl CreditoDoObjeto {
+    /// Acrescenta ao `alterado` o que o programa fez na malha, uma vez só: `trecho` começa com "; " (por
+    /// exemplo, "; malha simplificada no Axiordos Arq"). A frase "malha sem mudança" é tirada, porque deixou
+    /// de ser verdade, com ou sem parênteses e pontuação (ver [`tirar_frase_sem_mudanca`]). Se o trecho já
+    /// está lá, nada muda; se não cabe no teto, também não (o texto do licenciador nunca é cortado).
+    pub fn registrar_mudanca_da_malha(&mut self, trecho: &str) {
+        let trecho = trecho.trim_start_matches(['.', ';', ' ']);
+        let mut novo = tirar_frase_sem_mudanca(&self.alterado);
+        if novo.contains(trecho) {
+            self.alterado = novo;
+            return;
+        }
+        if !novo.is_empty() {
+            novo.push_str("; ");
+        }
+        novo.push_str(trecho);
+        if novo.chars().count() <= LIMITE_ALTERADO_DO_CREDITO {
+            self.alterado = novo;
+        }
+    }
+}
+
+impl ObjetoMalha {
+    /// Registra no crédito (se o objeto tem um) que a malha mudou. Todo caminho que troca a malha chama
+    /// isto, dentro da mesma transação, para que desfazer leve o texto de volta junto.
+    pub fn registrar_mudanca_de_malha(&mut self, trecho: &str) {
+        if let Some(credito) = self.credito.as_mut() {
+            credito.registrar_mudanca_da_malha(trecho);
+        }
+    }
 }
 
 impl ObjetoMalha {
@@ -634,6 +825,81 @@ fn bocas_de(bruto: &Bruto) -> Option<u8> {
     } else {
         None
     }
+}
+
+/// Leitura tolerante do campo `credito`: o que não tem os seis textos vira `None`, nunca erro. Texto
+/// acima de [`LIMITE_TEXTO_DO_CREDITO`] é cortado, e caractere de controle sai. Dado de fora.
+fn ler_credito<'de, D>(d: D) -> Result<Option<CreditoDoObjeto>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let bruto = Option::<Bruto>::deserialize(d)?;
+    Ok(bruto.as_ref().and_then(credito_de_bruto))
+}
+
+/// Caractere que não pode aparecer num texto de crédito: controle, marca de direção (bidi), largura zero,
+/// separador de linha e de parágrafo, ou marca de formatação invisível. Some na leitura e é recusado no
+/// manifesto do acervo (ver `caractere_de_formatacao_invisivel` no `acervo`).
+pub fn caractere_proibido_no_credito(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+/// Leitura tolerante do crédito: campo que falta ou não é texto vira vazio. `None` só quando não sobra
+/// autor, título nem url. Texto demais é cortado (a url, não: acima do teto vira vazia e não vira link).
+fn credito_de_bruto(bruto: &Bruto) -> Option<CreditoDoObjeto> {
+    let Bruto::Mapa(mapa) = bruto else {
+        return None;
+    };
+    let texto = |chave: &str, limite: usize| -> String {
+        match mapa.get(chave) {
+            Some(Bruto::Texto(t)) => {
+                let limpo: String = t
+                    .chars()
+                    .filter(|c| !caractere_proibido_no_credito(*c))
+                    .collect();
+                if chave == "url" && limpo.chars().count() > limite {
+                    String::new()
+                } else {
+                    limpo.chars().take(limite).collect()
+                }
+            }
+            _ => String::new(),
+        }
+    };
+    let titulo = texto("titulo", LIMITE_TEXTO_DO_CREDITO);
+    let autor = texto("autor", LIMITE_TEXTO_DO_CREDITO);
+    let url = texto("url", LIMITE_URL_DO_CREDITO);
+    if titulo.trim().is_empty() && autor.trim().is_empty() && url.trim().is_empty() {
+        return None;
+    }
+    let aviso = texto("aviso", LIMITE_AVISO_DO_CREDITO);
+    Some(CreditoDoObjeto {
+        titulo,
+        autor,
+        url,
+        licenca: texto("licenca", LIMITE_TEXTO_DO_CREDITO),
+        alterado: texto("alterado", LIMITE_ALTERADO_DO_CREDITO),
+        fonte: texto("fonte", LIMITE_TEXTO_DO_CREDITO),
+        aviso: (!aviso.trim().is_empty()).then_some(aviso),
+    })
+}
+
+/// Lê um crédito guardado como JSON fora do projeto (o `item.json` da biblioteca leva o crédito assim). Passa
+/// pelos mesmos filtros da leitura do crédito no projeto: texto cortado, caractere proibido sai, url acima do teto
+/// vira vazia. `None` quando o valor não é um crédito (ou não tem autor, título nem url).
+pub fn credito_de_valor(valor: &serde_json::Value) -> Option<CreditoDoObjeto> {
+    let bruto = Bruto::deserialize(valor).ok()?;
+    credito_de_bruto(&bruto)
 }
 
 /// Leitura tolerante do campo `parametrico`: o que não se entende vira `None`, nunca erro.

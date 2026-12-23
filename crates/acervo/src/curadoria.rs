@@ -119,8 +119,14 @@ pub struct ItemDaLista {
     pub url: String,
     pub autor: String,
     pub licenca: String,
+    /// Título da obra original: obrigatório em CC-BY-4.0 (a validação do manifesto recusa sem ele).
+    #[serde(default)]
+    pub titulo_original: Option<String>,
     #[serde(default)]
     pub aviso: Option<String>,
+    /// Aviso do licenciador em texto (até 600 caracteres), que o crédito do objeto leva.
+    #[serde(default)]
+    pub aviso_do_licenciador: Option<String>,
     pub obtido_em: String,
     #[serde(default)]
     pub tamanho_mm: Option<[f64; 2]>,
@@ -399,7 +405,9 @@ fn processar_item(
         url: item.url,
         autor: item.autor,
         licenca: item.licenca,
+        titulo_original: item.titulo_original,
         aviso: item.aviso,
+        aviso_do_licenciador: item.aviso_do_licenciador,
         obtido_em: item.obtido_em,
         arquivos,
         tamanho_mm: item.tamanho_mm,

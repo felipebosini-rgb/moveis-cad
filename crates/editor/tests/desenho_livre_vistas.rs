@@ -1119,3 +1119,184 @@ fn limiar_do_arrasto_vem_multiplicado_pela_escala_da_tela() {
         "arrasto: o aperto começou o trecho"
     );
 }
+
+// --- Rodada 3, item 1: a borracha marcada aparece em vermelho enquanto o botão está apertado -----------------------
+
+/// A cor dos destaques da borracha marcada (a mesma de `COR_DA_BORRACHA` no editor).
+const VERMELHO_DA_BORRACHA: [u8; 4] = [200, 40, 40, 255];
+/// A cor azul forte das arestas escolhidas (a faixa de 3 px).
+const AZUL_DA_ARESTA: [u8; 4] = [30, 100, 255, 255];
+
+/// Quantos triângulos de destaque saem na cor pedida.
+fn triangulos_na_cor(s: &mut Sessao, cor: [u8; 4]) -> usize {
+    s.destaques_livres().iter().filter(|d| d.cor == cor).count()
+}
+
+#[test]
+fn borracha_apertada_sobre_duas_arestas_mostra_as_duas_em_vermelho_so_ate_soltar() {
+    let (mut s, id) = cena(Vista::Paralela, Pose::Elevado);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Borracha);
+    let de = pix_topo(&mut s, id, 0.5, 0.0);
+    let ate = pix_topo(&mut s, id, 0.5, 1.0);
+    assert_eq!(
+        triangulos_na_cor(&mut s, VERMELHO_DA_BORRACHA),
+        0,
+        "antes do aperto, nada"
+    );
+    s.borracha_apertar(de);
+    s.borracha_arrastar(de, ate);
+    // Duas arestas (a de fy = 0 e a de fy = 1), dois triângulos cada: vermelho antes de soltar.
+    assert_eq!(
+        triangulos_na_cor(&mut s, VERMELHO_DA_BORRACHA),
+        4,
+        "as duas arestas cruzadas aparecem em vermelho enquanto o botão está apertado"
+    );
+    s.borracha_soltar();
+    assert_eq!(
+        triangulos_na_cor(&mut s, VERMELHO_DA_BORRACHA),
+        0,
+        "soltar apaga e o vermelho some"
+    );
+}
+
+#[test]
+fn esc_com_o_botao_da_borracha_apertado_tira_o_vermelho() {
+    let (mut s, id) = cena(Vista::Paralela, Pose::Elevado);
+    entrar(&mut s, id);
+    let antes = contagem(&s, id);
+    s.definir_ferramenta(Ferramenta::Borracha);
+    let de = pix_topo(&mut s, id, 0.5, 0.0);
+    let ate = pix_topo(&mut s, id, 0.5, 1.0);
+    s.borracha_apertar(de);
+    s.borracha_arrastar(de, ate);
+    assert_eq!(
+        triangulos_na_cor(&mut s, VERMELHO_DA_BORRACHA),
+        4,
+        "com o arrasto, há vermelho"
+    );
+    s.esc_na_edicao_livre();
+    assert_eq!(
+        triangulos_na_cor(&mut s, VERMELHO_DA_BORRACHA),
+        0,
+        "o Esc cancela o arrasto e o vermelho some"
+    );
+    s.borracha_soltar();
+    assert_eq!(
+        contagem(&s, id),
+        antes,
+        "soltar depois do Esc não apaga nada"
+    );
+}
+
+#[test]
+fn circulo_inteiro_fica_vermelho_com_a_borracha_sobre_uma_aresta() {
+    let (mut s, id) = cena(Vista::Paralela, Pose::Girado30);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Circulo);
+    clicar_topo(&mut s, id, 0.5, 0.5);
+    clicar_topo(&mut s, id, 0.95, 0.5);
+    s.definir_ferramenta(Ferramenta::Borracha);
+    let meio_do_trecho = std::f64::consts::PI / 24.0;
+    let (ang, r) = (std::f64::consts::TAU / 48.0, 270.0 * meio_do_trecho.cos());
+    let borda = no_mundo(
+        &s,
+        id,
+        [300.0 + r * ang.cos(), 300.0 + r * ang.sin(), 600.0],
+    );
+    let px = pixel(&mut s, borda);
+    s.borracha_apertar(px);
+    // As 24 arestas do círculo saem juntas: 24 x 2 triângulos vermelhos.
+    assert_eq!(
+        triangulos_na_cor(&mut s, VERMELHO_DA_BORRACHA),
+        24 * 2,
+        "o círculo inteiro fica vermelho"
+    );
+    s.borracha_soltar();
+    assert_eq!(triangulos_na_cor(&mut s, VERMELHO_DA_BORRACHA), 0);
+}
+
+#[test]
+fn aresta_escolhida_que_a_borracha_cruza_sai_vermelha_uma_vez_so() {
+    let (mut s, id) = cena(Vista::Paralela, Pose::Elevado);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    clicar_topo(&mut s, id, 0.5, 0.0);
+    assert_eq!(
+        triangulos_na_cor(&mut s, AZUL_DA_ARESTA),
+        2,
+        "a aresta escolhida é azul"
+    );
+    s.definir_ferramenta(Ferramenta::Borracha);
+    let de = pix_topo(&mut s, id, 0.5, 0.0);
+    let ate = pix_topo(&mut s, id, 0.5, 1.0);
+    s.borracha_apertar(de);
+    s.borracha_arrastar(de, ate);
+    assert_eq!(
+        triangulos_na_cor(&mut s, VERMELHO_DA_BORRACHA),
+        4,
+        "a escolhida que a borracha pegou e a outra marcada saem vermelhas, cada uma uma vez"
+    );
+    assert_eq!(
+        triangulos_na_cor(&mut s, AZUL_DA_ARESTA),
+        0,
+        "a aresta que estava azul virou vermelha, e não sobra azul por baixo"
+    );
+    s.borracha_soltar();
+}
+
+#[test]
+fn arestas_escolhidas_fora_da_borracha_continuam_azuis() {
+    let (mut s, id) = cena(Vista::Paralela, Pose::Elevado);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    clicar_topo(&mut s, id, 0.0, 0.5);
+    assert_eq!(
+        triangulos_na_cor(&mut s, AZUL_DA_ARESTA),
+        2,
+        "a aresta escolhida é azul"
+    );
+    s.definir_ferramenta(Ferramenta::Borracha);
+    let de = pix_topo(&mut s, id, 0.5, 0.0);
+    let ate = pix_topo(&mut s, id, 0.5, 1.0);
+    s.borracha_apertar(de);
+    s.borracha_arrastar(de, ate);
+    assert_eq!(
+        triangulos_na_cor(&mut s, VERMELHO_DA_BORRACHA),
+        4,
+        "as marcadas saem vermelhas"
+    );
+    assert_eq!(
+        triangulos_na_cor(&mut s, AZUL_DA_ARESTA),
+        2,
+        "a escolhida que a borracha não tocou continua azul"
+    );
+    s.borracha_soltar();
+}
+
+#[test]
+fn cache_dos_destaques_refaz_quando_so_muda_a_marcada() {
+    use std::sync::Arc;
+    let (mut s, id) = cena(Vista::Paralela, Pose::Elevado);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Borracha);
+    let de = pix_topo(&mut s, id, 0.5, 0.0);
+    let ate = pix_topo(&mut s, id, 0.5, 1.0);
+    // Sem escolha: só a borracha marca. O primeiro quadro guarda uma aresta vermelha.
+    s.borracha_apertar(de);
+    let d1 = s.destaques_livres();
+    assert_eq!(
+        d1.iter().filter(|d| d.cor == VERMELHO_DA_BORRACHA).count(),
+        2
+    );
+    // Mais uma aresta marcada, sem mudar a escolha, a câmera nem a geometria: a lista tem de refazer.
+    s.borracha_arrastar(de, ate);
+    let d2 = s.destaques_livres();
+    assert!(!Arc::ptr_eq(&d1, &d2), "a marcada mudou: a lista refaz");
+    assert_eq!(
+        d2.iter().filter(|d| d.cor == VERMELHO_DA_BORRACHA).count(),
+        4,
+        "a lista nova tem as duas arestas vermelhas"
+    );
+    s.borracha_soltar();
+}

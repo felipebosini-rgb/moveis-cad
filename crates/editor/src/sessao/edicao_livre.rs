@@ -36,6 +36,10 @@ use crate::selecao::{Item, ModoSelecao, Retangulo};
 /// laranja do contorno de "selecionado").
 const COR_CAIXA_DA_EDICAO: [u8; 4] = [40, 60, 80, 255];
 
+/// Cor da aresta que a borracha marca enquanto o botão está apertado (vermelho: é a que vai sair no soltar). Mesma
+/// faixa de 3 px das arestas escolhidas, só a cor muda.
+const COR_DA_BORRACHA: [u8; 4] = [200, 40, 40, 255];
+
 /// Por que o modo de edição não abriu.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ErroEdicaoLivre {
@@ -136,6 +140,8 @@ struct CacheDosDestaques {
     viewport: (f64, f64),
     escala: f64,
     escolhidos: BTreeSet<AlvoRef>,
+    /// As arestas que a borracha marca no arrasto (ver `EstadoDaBorracha`): mudam a lista como a escolha muda.
+    marcadas: BTreeSet<AlvoRef>,
     alvos: Arc<AlvosLivres>,
     lista: Arc<Vec<vista3d::Destaque3d>>,
 }
@@ -317,9 +323,15 @@ fn segmento_do_lado_que_fica(a: V3, b: V3, corte: &Option<PlanoDeCorte>) -> Opti
     }
 }
 
-/// A lista de destaques de uma escolha (ver `destaques_livres`). Cada alvo sai pelo id, em busca binária (`AlvosLivres`
-/// mantém as listas ordenadas por id): o custo cresce com a escolha, não com o modelo inteiro.
-fn montar_destaques(pecas: &Pecas, escolhidos: &BTreeSet<AlvoRef>) -> Vec<vista3d::Destaque3d> {
+/// A lista de destaques de uma escolha e das arestas que a borracha marca (ver `destaques_livres`). Cada alvo sai pelo
+/// id, em busca binária (`AlvosLivres` mantém as listas ordenadas por id): o custo cresce com a escolha, não com o
+/// modelo inteiro. A borracha só marca arestas: uma aresta marcada sai em `COR_DA_BORRACHA`, mesmo que também esteja
+/// escolhida, e uma vez só.
+fn montar_destaques(
+    pecas: &Pecas,
+    escolhidos: &BTreeSet<AlvoRef>,
+    marcadas: &BTreeSet<AlvoRef>,
+) -> Vec<vista3d::Destaque3d> {
     let t = pecas.transformacao;
     let (w, h) = pecas.viewport;
     let camera = &pecas.camera;
@@ -337,7 +349,8 @@ fn montar_destaques(pecas: &Pecas, escolhidos: &BTreeSet<AlvoRef>) -> Vec<vista3
         let d = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
         (d > 1e-9).then_some(d)
     };
-    for alvo in escolhidos.iter().copied() {
+    let a_desenhar: BTreeSet<AlvoRef> = escolhidos.union(marcadas).copied().collect();
+    for alvo in a_desenhar {
         match alvo {
             AlvoRef::Face(id) | AlvoRef::Instancia(id) => {
                 let triangulos = match alvo {
@@ -397,17 +410,22 @@ fn montar_destaques(pecas: &Pecas, escolhidos: &BTreeSet<AlvoRef>) -> Vec<vista3
                     somar(pb, meia_b),
                     subtrair(pb, meia_b),
                 );
+                let cor_da_aresta = if marcadas.contains(&alvo) {
+                    COR_DA_BORRACHA
+                } else {
+                    azul_forte
+                };
                 out.push(vista3d::Destaque3d {
                     a: a1,
                     b: a2,
                     c: b1,
-                    cor: azul_forte,
+                    cor: cor_da_aresta,
                 });
                 out.push(vista3d::Destaque3d {
                     a: a2,
                     b: b2,
                     c: b1,
-                    cor: azul_forte,
+                    cor: cor_da_aresta,
                 });
             }
             AlvoRef::Vertice(id) => {
@@ -1241,16 +1259,17 @@ impl Sessao {
     }
 
     /// Os destaques do que está escolhido no modo, para a vista 3D: a face em azul translúcido (o fundo aparece), a
-    /// aresta em azul e mais grossa (uma faixa de 3 px na tela), a ponta com uma marca quadrada. O corte tira o que
-    /// ele retira. Vazio fora do modo ou sem escolha. Não mexe na malha da cena.
+    /// aresta em azul e mais grossa (uma faixa de 3 px na tela), a ponta com uma marca quadrada. As arestas que a
+    /// borracha marca no arrasto saem na mesma faixa, em vermelho (`COR_DA_BORRACHA`), até o botão soltar. O corte
+    /// tira o que ele retira. Vazio fora do modo ou sem escolha nem marca. Não mexe na malha da cena.
     ///
-    /// A lista sai guardada entre quadros: só se refaz quando muda a escolha, a câmera, o corte, a posição do objeto,
-    /// a vista ou a geometria. Num quadro igual ao anterior, é só entregar o que já está pronto.
+    /// A lista sai guardada entre quadros: só se refaz quando muda a escolha, as marcas da borracha, a câmera, o corte,
+    /// a posição do objeto, a vista ou a geometria. Num quadro igual ao anterior, é só entregar o que já está pronto.
     pub fn destaques_livres(&mut self) -> Arc<Vec<vista3d::Destaque3d>> {
         if self
             .edicao_livre
             .as_ref()
-            .is_none_or(|e| e.escolhidos.is_empty())
+            .is_none_or(|e| e.escolhidos.is_empty() && e.borracha.marcadas.is_empty())
         {
             return Arc::new(Vec::new());
         }
@@ -1267,11 +1286,16 @@ impl Sessao {
             && c.viewport == pecas.viewport
             && c.escala == pecas.escala
             && c.escolhidos == e.escolhidos
+            && c.marcadas == e.borracha.marcadas
             && Arc::ptr_eq(&c.alvos, &pecas.alvos)
         {
             return Arc::clone(&c.lista);
         }
-        let lista = Arc::new(montar_destaques(&pecas, &e.escolhidos));
+        let lista = Arc::new(montar_destaques(
+            &pecas,
+            &e.escolhidos,
+            &e.borracha.marcadas,
+        ));
         e.destaques = Some(CacheDosDestaques {
             camera: pecas.camera,
             corte: pecas.corte,
@@ -1279,6 +1303,7 @@ impl Sessao {
             viewport: pecas.viewport,
             escala: pecas.escala,
             escolhidos: e.escolhidos.clone(),
+            marcadas: e.borracha.marcadas.clone(),
             alvos: Arc::clone(&pecas.alvos),
             lista: Arc::clone(&lista),
         });

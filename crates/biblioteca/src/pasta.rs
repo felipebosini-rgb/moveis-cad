@@ -770,6 +770,23 @@ fn substituir_arquivo(caminho: &Path, bytes: &[u8]) -> io::Result<()> {
 mod testes {
     use super::*;
 
+    /// Põe a data de modificação de uma pasta. No Windows, abrir pasta como arquivo só dá certo com a opção de
+    /// backup (FILE_FLAG_BACKUP_SEMANTICS) e o acesso de escrever atributos (FILE_WRITE_ATTRIBUTES); sem eles
+    /// o sistema responde "Access is denied".
+    fn mudar_data(pasta: &Path, data: SystemTime) {
+        #[cfg(windows)]
+        let aberta = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .access_mode(0x0100)
+                .custom_flags(0x0200_0000)
+                .open(pasta)
+        };
+        #[cfg(not(windows))]
+        let aberta = fs::File::open(pasta);
+        aberta.unwrap().set_modified(data).unwrap();
+    }
+
     #[test]
     fn so_o_nome_que_guardar_cria_conta_como_parcial() {
         assert!(eh_parcial_de_guardar(
@@ -801,14 +818,8 @@ mod testes {
         let longe = raiz.join(".fedcba9876543210fedcba9876543210.1-2.parcial");
         fs::create_dir(&perto).unwrap();
         fs::create_dir(&longe).unwrap();
-        fs::File::open(&perto)
-            .unwrap()
-            .set_modified(referencia - Duration::from_secs(2 * 3600))
-            .unwrap();
-        fs::File::open(&longe)
-            .unwrap()
-            .set_modified(referencia - Duration::from_secs(2 * 24 * 3600))
-            .unwrap();
+        mudar_data(&perto, referencia - Duration::from_secs(2 * 3600));
+        mudar_data(&longe, referencia - Duration::from_secs(2 * 24 * 3600));
         apagar_parciais_antigos(&raiz, referencia);
         let perto_fica = perto.exists();
         let longe_sai = !longe.exists();

@@ -667,3 +667,62 @@ fn esc_sai_em_camadas_trava_inicio_ferramenta_escolha_e_modo() {
         "com geometria, o objeto fica"
     );
 }
+
+#[test]
+fn borracha_em_aresta_de_circulo_leva_o_circulo_todo() {
+    let (mut s, id) = cena(Vista::Paralela, Pose::Girado30);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Circulo);
+    let antes = contagem(&s, id);
+    clicar_topo(&mut s, id, 0.5, 0.5);
+    clicar_topo(&mut s, id, 0.95, 0.5);
+    s.definir_ferramenta(Ferramenta::Borracha);
+    // Um clique na aresta do círculo (o meio do primeiro trecho): as 24 arestas saem num passo.
+    let meio_do_trecho = std::f64::consts::PI / 24.0;
+    let (ang, r) = (std::f64::consts::TAU / 48.0, 270.0 * meio_do_trecho.cos());
+    let borda = no_mundo(&s, id, [300.0 + r * ang.cos(), 300.0 + r * ang.sin(), 600.0]);
+    let px = pixel(&mut s, borda);
+    s.borracha_apertar(px);
+    s.borracha_soltar();
+    assert_eq!(contagem(&s, id), antes, "a borracha leva o círculo inteiro");
+}
+
+#[test]
+fn rodape_com_retangulo_diz_as_medidas_correntes() {
+    let (mut s, id) = cena(Vista::Paralela, Pose::Parado);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    clicar_topo(&mut s, id, 0.2, 0.2);
+    clicar_topo_so_mover(&mut s, id, 0.7, 0.6);
+    assert!(s.status().contains("Medidas:"), "o rodapé diz as medidas: {}", s.status());
+    assert!(s.status().contains("mm x"), "{}", s.status());
+}
+
+#[test]
+fn linha_elastica_na_cor_do_eixo_quando_a_trava_esta_ativa() {
+    let (mut s, id) = cena(Vista::Paralela, Pose::Parado);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Linha);
+    clicar_topo(&mut s, id, 0.0, 0.3);
+    s.alternar_trava_na_edicao(EixoMundo::X);
+    clicar_topo_so_mover(&mut s, id, 0.9, 0.3);
+    let elastica = s.linha_da_medida_livre().expect("há uma linha elástica");
+    // X é vermelho (o eixo X do objeto), e a linha vai do início ao cursor.
+    assert_eq!(elastica.cor, EixoMundo::X.cor(), "a cor do eixo X");
+}
+
+#[test]
+fn enter_do_rodape_despacha_pela_ferramenta_de_desenho() {
+    let (mut s, id) = cena(Vista::Paralela, Pose::Parado);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Linha);
+    clicar_topo(&mut s, id, 0.0, 0.3);
+    let antes = contagem(&s, id);
+    // O campo do rodapé: a medida digitada, e o Enter. Com a linha, é a linha que a recebe (e não a fita).
+    clicar_topo_so_mover(&mut s, id, 0.9, 0.3);
+    s.alternar_trava_na_edicao(EixoMundo::X);
+    s.fita_definir_texto("600");
+    s.enter_do_rodape();
+    assert_eq!(contagem(&s, id).0, antes.0 + 1, "a linha de 600 mm divide o topo: {}", s.status());
+    assert!(s.guias().is_empty(), "nenhuma linha-guia da fita");
+}

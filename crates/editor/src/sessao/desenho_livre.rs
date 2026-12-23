@@ -468,6 +468,15 @@ impl Sessao {
         self.atualizar_previa_do_desenho();
     }
 
+    /// O Enter do campo do rodapé (B1): com uma ferramenta de desenho no modo, é o da ferramenta; senão, o da fita.
+    pub fn enter_do_rodape(&mut self) {
+        if self.edicao_livre.is_some() && self.ferramenta.e_de_desenho() {
+            self.enter_de_desenho();
+        } else {
+            let _ = self.fita_enter();
+        }
+    }
+
     /// Enter com a ferramenta Linha: a medida digitada põe o fim do trecho a essa distância do início, no eixo travado
     /// (no sentido do cursor) ou na direção do cursor. Sem medida digitada, avisa.
     pub(crate) fn enter_linha_de_desenho(&mut self) {
@@ -1561,5 +1570,175 @@ impl Sessao {
         for a in arestas_do_mesmo_circulo(&pecas.alvos, aresta) {
             e.borracha.marcadas.insert(a);
         }
+    }
+}
+
+#[cfg(test)]
+mod testes_do_modelo_vazio_e_das_linhas {
+    use super::*;
+    use crate::Ferramenta;
+
+    fn sessao_com_caixa() -> (Sessao, Id<ObjetoLivre>) {
+        let mut s = Sessao::nova();
+        s.definir_viewport(1000.0, 800.0);
+        let id = s.inserir_modelo_livre().expect("inserir");
+        s.enquadrar_selecao();
+        (s, id)
+    }
+
+    /// Uma geometria com as linhas dadas (metros, sem face), montada pelo núcleo.
+    fn geometria_de_linhas(linhas: &[(DVec3, DVec3)]) -> GeometriaLivre {
+        let mut m = ModeloLivre::novo();
+        for (a, b) in linhas {
+            desenho::desenhar_linha(&mut m, None, *a, *b, Some(PRAZO_DA_ACAO)).expect("linha");
+        }
+        para_geometria(&m).expect("geometria")
+    }
+
+    fn pixel_do_mundo(s: &mut Sessao, p: V3) -> (f64, f64) {
+        let (w, h) = s.viewport();
+        let m = s.camera_vista().matriz_visao_projecao(w / h);
+        let (x, y, _) = vista3d::projetar_com(&m, p, w, h).expect("ponto visível");
+        (x, y)
+    }
+
+    fn clicar_no_mundo(s: &mut Sessao, id: Id<ObjetoLivre>, p: V3) {
+        let (x, y) = pixel_do_mundo(s, p);
+        s.fita_mover(x, y);
+        let cid = s
+            .cena()
+            .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: id })
+            .unwrap_or(0);
+        s.clicar_em(cid, x, y, crate::Modificadores::default());
+    }
+
+    #[test]
+    fn apagar_tudo_nao_fecha_o_modo_e_da_para_desenhar_de_novo_do_zero() {
+        let (mut s, id) = sessao_com_caixa();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.esvaziar_modelo_livre_para_teste(id);
+        assert!(s.editando_livre().is_some(), "apagar tudo não fecha o modo");
+        s.definir_ferramenta(Ferramenta::Linha);
+        assert_eq!(s.ferramenta(), Ferramenta::Linha);
+        // Dois cliques no plano do piso (o objeto vazio não tem geometria para capturar).
+        let a = [0.1, 0.1, 0.0];
+        let b = [0.4, 0.1, 0.0];
+        clicar_no_mundo(&mut s, id, [a[0] * 1000.0, a[1] * 1000.0, 0.0].into());
+        clicar_no_mundo(&mut s, id, [b[0] * 1000.0, b[1] * 1000.0, 0.0].into());
+        let o = s.projeto().modelos_livres().obter(id).expect("o objeto fica");
+        let (m, _) = de_geometria(&o.geometria).expect("abre");
+        assert_eq!(m.modelo().edges.len(), 1, "uma linha gravada do zero: {}", s.status());
+    }
+
+    #[test]
+    fn linhas_da_forma_tem_o_contorno_e_o_raio() {
+        let t = Transformacao::default();
+        let centro = DVec3::new(0.0, 0.0, 0.0);
+        let circulo = Forma::Circulo {
+            centro,
+            normal: DVec3::Z,
+            u: DVec3::X,
+            raio: 0.2,
+            lados: 8,
+        };
+        let linhas = linhas_da_forma(&circulo, &t);
+        assert_eq!(linhas.len(), 9, "8 lados e o raio");
+        let retangulo = Forma::Retangulo([
+            DVec3::ZERO,
+            DVec3::X,
+            DVec3::new(1.0, 1.0, 0.0),
+            DVec3::Y,
+        ]);
+        assert_eq!(linhas_da_forma(&retangulo, &t).len(), 4);
+    }
+
+    #[test]
+    fn medidas_do_rodape_dizem_os_lados_e_o_raio() {
+        let retangulo = Forma::Retangulo([
+            DVec3::ZERO,
+            DVec3::new(0.6, 0.0, 0.0),
+            DVec3::new(0.6, 0.4, 0.0),
+            DVec3::new(0.0, 0.4, 0.0),
+        ]);
+        assert_eq!(medidas_da_forma(&retangulo), "Medidas: 600 mm x 400 mm");
+        let circulo = Forma::Circulo {
+            centro: DVec3::ZERO,
+            normal: DVec3::Z,
+            u: DVec3::X,
+            raio: 0.3,
+            lados: 24,
+        };
+        assert_eq!(medidas_da_forma(&circulo), "Raio 300 mm, 24 lados");
+    }
+
+    #[test]
+    fn e_arrasto_so_passa_do_limiar() {
+        assert!(!e_arrasto((0.0, 0.0), (4.0, 0.0), 4.0), "no limiar não é arrasto");
+        assert!(e_arrasto((0.0, 0.0), (4.1, 0.0), 4.0));
+        assert!(!e_arrasto((5.0, 5.0), (5.0, 5.0), 4.0));
+    }
+
+    #[test]
+    fn uma_linha_so_de_arestas_fica_na_caixa_e_a_insercao_vai_para_depois_dela() {
+        let (mut s, id) = sessao_com_caixa();
+        let geo = geometria_de_linhas(&[(DVec3::new(0.1, 0.1, 0.1), DVec3::new(0.5, 0.1, 0.1))]);
+        s.gravar_geometria_livre(id, geo, "Teste").expect("gravar");
+        let cid = s
+            .cena()
+            .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: id })
+            .expect("na cena");
+        let caixa = s.cena().objeto(cid).expect("objeto").caixa;
+        // As pontas (100 mm e 500 mm em x) estão na caixa: ela não é vazia nem começa na origem.
+        assert!(caixa.min[0] <= 100.0 + 1e-6 && caixa.max[0] >= 500.0 - 1e-6, "{caixa:?}");
+        let novo = s.inserir_modelo_livre().expect("segundo");
+        let cid2 = s
+            .cena()
+            .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: novo })
+            .expect("na cena");
+        let caixa2 = s.cena().objeto(cid2).expect("objeto").caixa;
+        assert!(
+            caixa2.min[0] >= caixa.max[0] - 1e-6,
+            "a inserção seguinte fica depois das pontas da linha: {caixa2:?} {caixa:?}"
+        );
+        assert!(s.cena().caixa().min.iter().chain(&s.cena().caixa().max).all(|c| c.is_finite()));
+    }
+
+    #[test]
+    fn linha_atras_de_solido_nao_se_pega_e_a_da_frente_sim() {
+        let (mut s, id) = sessao_com_caixa();
+        // A caixa de 600 mm mais uma linha solta dentro dela (atrás da face da frente, do lado de fora).
+        let mut m = s.modelo_livre_do_projeto(id).expect("abre");
+        desenho::desenhar_linha(
+            &mut m,
+            None,
+            DVec3::new(0.3, 0.3, 0.2),
+            DVec3::new(0.3, 0.3, 0.4),
+            Some(PRAZO_DA_ACAO),
+        )
+        .expect("linha");
+        let geo = para_geometria(&m).expect("geometria");
+        s.gravar_geometria_livre(id, geo, "Teste").expect("gravar");
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        // O meio da linha de dentro: a face da frente o tapa, e a escolha não pode pegar a linha.
+        let p = mundo_do_objeto(&mut s, id, [300.0, 300.0, 300.0]);
+        let (x, y) = pixel_do_mundo(&mut s, p);
+        let cid = s
+            .cena()
+            .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: id })
+            .expect("na cena");
+        s.clicar_em(cid, x, y, crate::Modificadores::default());
+        assert!(
+            !s.escolhidos_livres()
+                .iter()
+                .any(|a| matches!(a, modelo_livre::AlvoRef::Aresta(_))),
+            "a linha de dentro, atrás da face, não é escolhida: {:?}",
+            s.escolhidos_livres()
+        );
+    }
+
+    /// O ponto do objeto (mm locais) no mundo (mm), com a posição do projeto.
+    fn mundo_do_objeto(s: &mut Sessao, id: Id<ObjetoLivre>, local_mm: [f64; 3]) -> V3 {
+        let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+        vista3d::cena::posicao_do_modelo_livre(s.projeto(), o).aplicar(local_mm)
     }
 }

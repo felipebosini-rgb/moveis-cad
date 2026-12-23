@@ -2586,7 +2586,8 @@ fn main() {
     });
     ligar!(on_medida_aceita, |app, e, texto| {
         e.projeto.sessao.fita_definir_texto(texto.as_str());
-        let _ = e.projeto.sessao.fita_enter();
+        // O Enter do rodapé despacha pela ferramenta ativa (B1): com uma de desenho, é a dela.
+        e.projeto.sessao.enter_do_rodape();
         redesenhar(&app, e);
     });
     ligar!(on_escolher_esquema, |app, e, i| {

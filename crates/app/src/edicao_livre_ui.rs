@@ -287,6 +287,10 @@ mod testes {
             s.status()
         );
         assert!(s.editando_livre().is_some(), "o Delete não sai do modo");
+        assert!(
+            s.projeto().modelos_livres().obter(id).is_some(),
+            "nada escolhido: o objeto continua no projeto"
+        );
     }
 
     #[test]

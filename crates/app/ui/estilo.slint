@@ -228,8 +228,10 @@ export component Selo inherits Rectangle {
 export component CampoLeitura inherits Rectangle {
     in property <string> rotulo;
     in property <string> valor;
-    height: 62px;
-    VerticalLayout {
+    // Com quebra, o valor longo ocupa as linhas que precisar e o campo cresce (E3). Sem ela, corta com reticências.
+    in property <bool> quebra-linhas: false;
+    height: root.quebra-linhas ? pilha.preferred-height : 62px;
+    pilha := VerticalLayout {
         spacing: 4px;
         Text {
             text: root.rotulo;
@@ -239,12 +241,12 @@ export component CampoLeitura inherits Rectangle {
             overflow: elide;
         }
         Rectangle {
-            height: 40px;
+            height: root.quebra-linhas ? max(40px, valor-texto.preferred-height + 12px) : 40px;
             border-radius: 6px;
             border-width: 1px;
             border-color: Paleta.borda;
             background: Paleta.campo;
-            Text {
+            valor-texto := Text {
                 x: 10px;
                 width: parent.width - 20px;
                 text: root.valor;
@@ -253,7 +255,8 @@ export component CampoLeitura inherits Rectangle {
                 font-weight: 500;
                 color: Paleta.texto;
                 vertical-alignment: center;
-                overflow: elide;
+                wrap: root.quebra-linhas ? word-wrap : no-wrap;
+                overflow: root.quebra-linhas ? clip : elide;
             }
         }
     }

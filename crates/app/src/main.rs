@@ -453,6 +453,7 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
     );
     decoracao_ui::espelhar(app, resumo.posicao_da_decoracao);
     decoracao_ui::espelhar_identidade(app, &resumo);
+    biblioteca_ui::espelhar_menu(app, sessao);
     decoracao_ui::espelhar_quarentena_e_b14(app, sessao);
     quarentena_ui::espelhar(app, sessao);
     eletro_ui::espelhar_bandeja(app, sessao, &mut e.eletro);

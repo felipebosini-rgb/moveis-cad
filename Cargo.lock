@@ -7142,6 +7142,7 @@ dependencies = [
  "image",
  "importador",
  "modelo",
+ "objetos",
  "obvhs",
  "pollster 0.4.0",
  "wgpu",

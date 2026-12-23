@@ -290,6 +290,21 @@ pub fn resumo_da_selecao_com(
                         ..vazio(TipoSelecao::Varios, "Parede")
                     };
                 }
+                // Porta ou janela (M4 da revisão do PR 8): clicar na esquadria não diz "1 objetos selecionados".
+                Some(Item::Abertura(a)) if projeto.aberturas().obter(a).is_some() => {
+                    let ab = projeto.aberturas().obter(a).expect("verificado");
+                    let nome = match ab.tipo {
+                        modelo::TipoAbertura::Porta => "Porta",
+                        modelo::TipoAbertura::Janela => "Janela",
+                        _ => "Vão",
+                    };
+                    let espessura = projeto.obter(ab.parede).map_or(0.0, |p| p.espessura);
+                    return ResumoSelecao {
+                        selo: nome.into(),
+                        dimensoes: Some([ab.largura, espessura, ab.altura]),
+                        ..vazio(TipoSelecao::Varios, nome)
+                    };
+                }
                 _ => {}
             }
         }

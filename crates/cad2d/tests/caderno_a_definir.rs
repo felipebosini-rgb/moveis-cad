@@ -184,6 +184,7 @@ fn b8_cota_do_nivel_a_definir_e_pendencia_e_sai_no_simbolo() {
             ],
             pe_direito: None,
             etiquetas: Vec::new(),
+            medidas_travadas: Vec::new(),
         });
         nivel_id = Some(nivel);
         Ok(())

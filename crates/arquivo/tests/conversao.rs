@@ -103,8 +103,8 @@ const CADEIA: &[Conversao] = &[
 
 #[test]
 fn lista_real_tem_as_conversoes_de_1_para_2_ate_15_para_16() {
-    assert_eq!(VERSAO_FORMATO, 24);
-    assert_eq!(CONVERSOES.len(), 23);
+    assert_eq!(VERSAO_FORMATO, 25);
+    assert_eq!(CONVERSOES.len(), 24);
     assert_eq!(CONVERSOES[0].de, 1);
     assert_eq!(CONVERSOES[1].de, 2);
     assert_eq!(CONVERSOES[2].de, 3);
@@ -122,6 +122,7 @@ fn lista_real_tem_as_conversoes_de_1_para_2_ate_15_para_16() {
     assert_eq!(CONVERSOES[20].de, 21);
     assert_eq!(CONVERSOES[21].de, 22);
     assert_eq!(CONVERSOES[22].de, 23);
+    assert_eq!(CONVERSOES[23].de, 24);
     // Uma conversão para cada versão antiga, sem buraco até a atual.
     for versao in 1..VERSAO_FORMATO {
         assert!(
@@ -1064,6 +1065,7 @@ fn registro_completo_v5_converte_para_o_registro_completo_atual() {
     arquivo::conversao::de_21_para_22_registro(&mut v).unwrap();
     arquivo::conversao::de_22_para_23_registro(&mut v).unwrap();
     arquivo::conversao::de_23_para_24_registro(&mut v).unwrap();
+    arquivo::conversao::de_24_para_25_registro(&mut v).unwrap();
     let atual: Value =
         serde_json::from_str(&std::fs::read_to_string(dados("registro-completo.json")).unwrap())
             .unwrap();
@@ -1122,6 +1124,7 @@ fn registro_completo_v4_converte_em_cadeia_para_o_registro_completo_atual() {
     arquivo::conversao::de_21_para_22_registro(&mut v).unwrap();
     arquivo::conversao::de_22_para_23_registro(&mut v).unwrap();
     arquivo::conversao::de_23_para_24_registro(&mut v).unwrap();
+    arquivo::conversao::de_24_para_25_registro(&mut v).unwrap();
     assert_eq!(v, ler("registro-completo.json"));
     let lido: modelo::Registro = serde_json::from_value(v).unwrap();
     assert_eq!(lido, registro_completo());
@@ -1313,6 +1316,7 @@ fn de_12_para_13_so_sobe_a_versao_do_projeto() {
     arquivo::conversao::de_21_para_22(&mut d).unwrap();
     arquivo::conversao::de_22_para_23(&mut d).unwrap();
     arquivo::conversao::de_23_para_24(&mut d).unwrap();
+    arquivo::conversao::de_24_para_25(&mut d).unwrap();
     let atual: Value =
         serde_json::from_str(&std::fs::read_to_string(dados("projeto-completo.json")).unwrap())
             .unwrap();
@@ -1443,17 +1447,17 @@ fn diario_da_versao_11_tem_as_conversoes_11_e_12_na_cadeia() {
     let cadeia = arquivo::conversao::cadeia_de_diario(11, VERSAO_FORMATO).expect("há cadeia");
     assert_eq!(
         cadeia.iter().map(|c| c.de).collect::<Vec<_>>(),
-        vec![11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+        vec![11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
     );
     let de_10 = arquivo::conversao::cadeia_de_diario(10, VERSAO_FORMATO).expect("há cadeia");
     assert_eq!(
         de_10.iter().map(|c| c.de).collect::<Vec<_>>(),
-        vec![10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+        vec![10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
     );
     let de_12 = arquivo::conversao::cadeia_de_diario(12, VERSAO_FORMATO).expect("há cadeia");
     assert_eq!(
         de_12.iter().map(|c| c.de).collect::<Vec<_>>(),
-        vec![12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+        vec![12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
     );
 }
 
@@ -1606,6 +1610,7 @@ fn de_16_para_17_cria_tabelas_vazias_e_sobe_versao() {
     arquivo::conversao::de_21_para_22(&mut d).unwrap();
     arquivo::conversao::de_22_para_23(&mut d).unwrap();
     arquivo::conversao::de_23_para_24(&mut d).unwrap();
+    arquivo::conversao::de_24_para_25(&mut d).unwrap();
     let projeto: modelo::Projeto = serde_json::from_value(d.projeto).unwrap();
     assert!(projeto.lajes().is_empty());
     assert!(projeto.coberturas().is_empty());
@@ -1633,6 +1638,7 @@ fn de_16_para_17_sobe_versao_e_cria_tabelas_de_obra() {
     arquivo::conversao::de_21_para_22(&mut d).unwrap();
     arquivo::conversao::de_22_para_23(&mut d).unwrap();
     arquivo::conversao::de_23_para_24(&mut d).unwrap();
+    arquivo::conversao::de_24_para_25(&mut d).unwrap();
     // Round-trip pelo tipo Projeto do modelo
     let json_texto = serde_json::to_string(&d.projeto).unwrap();
     let proj: modelo::Projeto = serde_json::from_str(&json_texto).unwrap();
@@ -1675,6 +1681,7 @@ fn de_17_para_18_cria_tabela_pontos_e_sobe_versao() {
     arquivo::conversao::de_21_para_22(&mut d).unwrap();
     arquivo::conversao::de_22_para_23(&mut d).unwrap();
     arquivo::conversao::de_23_para_24(&mut d).unwrap();
+    arquivo::conversao::de_24_para_25(&mut d).unwrap();
     let projeto: modelo::Projeto = serde_json::from_value(d.projeto).unwrap();
     assert!(projeto.pontos().is_empty());
 }
@@ -1712,6 +1719,7 @@ fn de_18_para_19_sobe_versao() {
     arquivo::conversao::de_21_para_22(&mut d).unwrap();
     arquivo::conversao::de_22_para_23(&mut d).unwrap();
     arquivo::conversao::de_23_para_24(&mut d).unwrap();
+    arquivo::conversao::de_24_para_25(&mut d).unwrap();
     let projeto: modelo::Projeto = serde_json::from_value(d.projeto).unwrap();
     assert_eq!(projeto.meta().versao_formato, VERSAO_FORMATO);
 }
@@ -1815,5 +1823,36 @@ fn diario_de_23_para_24_sobe_so_a_versao_do_registro_e_do_projeto_de_partida() {
 
     // De 23 a 24 o diário tem um passo só.
     let cadeia = arquivo::conversao::cadeia_de_diario(23, 24).expect("há a cadeia de 23 a 24");
+    assert_eq!(cadeia.len(), 1);
+}
+
+#[test]
+fn diario_de_24_para_25_sobe_so_a_versao_do_registro_e_do_projeto_de_partida() {
+    // A conversão 24 → 25 é só de versão: o registro do diário troca o número nas alterações de `meta`,
+    // e o projeto de partida do cabeçalho troca o número em `meta`. O resto não se mexe.
+    let mut registro = json!({"alteracoes": [
+        {"tabela": "meta", "antes": {"versao_formato": 24}, "depois": {"versao_formato": 24}},
+        {"tabela": "comodos", "antes": null, "depois": {"nome": "Sala", "medidas_travadas": []}}
+    ]});
+    arquivo::conversao::de_24_para_25_registro(&mut registro).unwrap();
+    assert_eq!(registro["alteracoes"][0]["antes"]["versao_formato"], 25);
+    assert_eq!(registro["alteracoes"][0]["depois"]["versao_formato"], 25);
+    assert_eq!(
+        registro["alteracoes"][1],
+        json!({"tabela": "comodos", "antes": null, "depois": {"nome": "Sala", "medidas_travadas": []}})
+    );
+
+    let mut base = json!({"meta": {"versao_formato": 24, "outro": 1}});
+    arquivo::conversao::de_24_para_25_base(&mut base).unwrap();
+    assert_eq!(base, json!({"meta": {"versao_formato": 25, "outro": 1}}));
+
+    // Um diário que não é de 24 não passa por esta conversão.
+    let mut de_23 = json!({"alteracoes": [
+        {"tabela": "meta", "antes": {"versao_formato": 23}, "depois": {"versao_formato": 23}}
+    ]});
+    assert!(arquivo::conversao::de_24_para_25_registro(&mut de_23).is_err());
+
+    // De 24 a 25 o diário tem um passo só.
+    let cadeia = arquivo::conversao::cadeia_de_diario(24, 25).expect("há a cadeia de 24 a 25");
     assert_eq!(cadeia.len(), 1);
 }

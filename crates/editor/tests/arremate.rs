@@ -564,6 +564,7 @@ fn folga_superior_pelo_ambiente_some_com_forro_no_ambiente_mas_nao_com_forro_dem
                     ],
                     pe_direito: None,
                     etiquetas: vec![],
+                    medidas_travadas: Vec::new(),
                 });
                 tx.inserir(Forro {
                     comodo,

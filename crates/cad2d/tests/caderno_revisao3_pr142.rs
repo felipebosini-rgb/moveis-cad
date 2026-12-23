@@ -495,6 +495,7 @@ fn t2_comodo_pequeno_reduz_com_aviso_e_mantem_a_definir() {
                     ],
                     pe_direito: None,
                     etiquetas: vec![],
+                    medidas_travadas: Vec::new(),
                 });
                 Ok(n)
             })
@@ -1240,6 +1241,7 @@ fn ambiente_com_sala_e_banheiro(sala_primeiro: bool) -> (Projeto, Id<Nivel>) {
                 contorno: retangulo_do_comodo(0.0, 0.0, 4000.0, 3000.0),
                 pe_direito: None,
                 etiquetas: vec![],
+                medidas_travadas: Vec::new(),
             };
             let banheiro = Comodo {
                 nome: "Banheiro".into(),
@@ -1248,6 +1250,7 @@ fn ambiente_com_sala_e_banheiro(sala_primeiro: bool) -> (Projeto, Id<Nivel>) {
                 contorno: retangulo_do_comodo(4500.0, 0.0, 5500.0, 1000.0),
                 pe_direito: None,
                 etiquetas: vec![],
+                medidas_travadas: Vec::new(),
             };
             if sala_primeiro {
                 tx.inserir(sala);

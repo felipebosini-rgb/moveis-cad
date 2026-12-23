@@ -57,6 +57,7 @@ fn montar_cozinha_10_pontos() -> (Projeto, modelo::Id<Nivel>, modelo::Id<Parede>
                     PontoPlanta::novo(0.0, 2800.0),
                 ],
                 etiquetas: vec![],
+                medidas_travadas: Vec::new(),
             });
 
             let pontos = [

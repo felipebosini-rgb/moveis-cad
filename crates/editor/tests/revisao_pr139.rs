@@ -1620,6 +1620,7 @@ fn r10_mover_parede_avisa_que_comodos_e_moveis_nao_acompanham() {
                 ],
                 pe_direito: None,
                 etiquetas: Vec::new(),
+                medidas_travadas: Vec::new(),
             }))
         })
     })

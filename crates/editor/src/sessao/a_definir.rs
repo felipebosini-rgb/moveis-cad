@@ -322,6 +322,7 @@ mod testes {
                     contorno: quadrado.clone(),
                     pe_direito: None,
                     etiquetas: vec![marca],
+                    medidas_travadas: Vec::new(),
                 });
                 let piso = tx.inserir(Piso {
                     comodo,

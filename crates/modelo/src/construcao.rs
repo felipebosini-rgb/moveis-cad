@@ -59,6 +59,21 @@ pub struct Nivel {
     pub etiquetas: Vec<Id<Etiqueta>>,
 }
 
+/// Uma medida interna conferida na obra: as duas pontas de uma aresta do contorno interno do
+/// cômodo. O valor medido é a distância entre elas.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MedidaTravada {
+    pub de: PontoPlanta,
+    pub ate: PontoPlanta,
+}
+
+impl MedidaTravada {
+    /// Distância entre as duas pontas, em mm.
+    pub fn valor(&self) -> f64 {
+        (self.ate.x - self.de.x).hypot(self.ate.y - self.de.y)
+    }
+}
+
 /// Cômodo: o espaço delimitado por um contorno na planta (`IfcSpace`). É o que recebe piso
 /// e forro. Diferente do [`Ambiente`], que é o rótulo da marcenaria (rateio de custo),
 /// embora um cômodo possa apontar para ele.
@@ -75,6 +90,12 @@ pub struct Comodo {
     /// `None`: vale o pé-direito do nível. Se houver, maior que zero.
     pub pe_direito: Option<f64>,
     pub etiquetas: Vec<Id<Etiqueta>>,
+    /// Medidas internas conferidas na obra (croqui). A trava só vale enquanto o contorno
+    /// detectado das paredes tiver essa aresta. Quem mudou a parede sem passar pelo croqui deixa
+    /// a trava vencida: a tela mostra "conferir". Por isso ela NÃO é validada contra o contorno.
+    /// Ausente no JSON vale vazio, e vazio não é gravado.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub medidas_travadas: Vec<MedidaTravada>,
 }
 
 impl Comodo {

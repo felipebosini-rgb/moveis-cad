@@ -82,6 +82,7 @@ fn casa_completa(
                     contorno: retangulo(0.0, 0.0, 3000.0, 2000.0),
                     pe_direito: None,
                     etiquetas: Vec::new(),
+                    medidas_travadas: Vec::new(),
                 });
                 tx.inserir(Comodo {
                     nome: "Lavanderia".into(),
@@ -90,6 +91,7 @@ fn casa_completa(
                     contorno: contorno_lavanderia,
                     pe_direito: None,
                     etiquetas: Vec::new(),
+                    medidas_travadas: Vec::new(),
                 });
                 Ok((terreo, superior, sala, lavanderia))
             })

@@ -62,6 +62,7 @@ fn projeto_com_comodo() -> (
                     p(0.0, 2000.0),
                 ],
                 etiquetas: vec![],
+                medidas_travadas: Vec::new(),
             });
             Ok((ambiente, comodo, nivel))
         })

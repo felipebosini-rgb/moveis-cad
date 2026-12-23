@@ -160,6 +160,7 @@ pub fn montar_casa_d7() -> CasaD7 {
                 contorno: ret(0.0, 0.0, 4500.0, 6000.0),
                 pe_direito: None,
                 etiquetas: vec![],
+                medidas_travadas: Vec::new(),
             });
             let c_coz = tx.inserir(Comodo {
                 nome: "Cozinha".into(),
@@ -168,6 +169,7 @@ pub fn montar_casa_d7() -> CasaD7 {
                 contorno: ret(4500.0, 0.0, 8000.0, 3500.0),
                 pe_direito: None,
                 etiquetas: vec![],
+                medidas_travadas: Vec::new(),
             });
             let c_bwt = tx.inserir(Comodo {
                 nome: "Banheiro Térreo".into(),
@@ -176,6 +178,7 @@ pub fn montar_casa_d7() -> CasaD7 {
                 contorno: ret(4500.0, 3500.0, 8000.0, 6000.0),
                 pe_direito: None,
                 etiquetas: vec![],
+                medidas_travadas: Vec::new(),
             });
             let c_d1 = tx.inserir(Comodo {
                 nome: "Dormitório 1".into(),
@@ -184,6 +187,7 @@ pub fn montar_casa_d7() -> CasaD7 {
                 contorno: ret(0.0, 0.0, 4000.0, 6000.0),
                 pe_direito: None,
                 etiquetas: vec![],
+                medidas_travadas: Vec::new(),
             });
             let c_d2 = tx.inserir(Comodo {
                 nome: "Dormitório 2".into(),
@@ -192,6 +196,7 @@ pub fn montar_casa_d7() -> CasaD7 {
                 contorno: ret(4000.0, 0.0, 8000.0, 3800.0),
                 pe_direito: None,
                 etiquetas: vec![],
+                medidas_travadas: Vec::new(),
             });
             let _c_bws = tx.inserir(Comodo {
                 nome: "Banheiro Superior".into(),
@@ -200,6 +205,7 @@ pub fn montar_casa_d7() -> CasaD7 {
                 contorno: ret(4000.0, 3800.0, 8000.0, 6000.0),
                 pe_direito: None,
                 etiquetas: vec![],
+                medidas_travadas: Vec::new(),
             });
 
             // Pisos e forros (deixando Banheiro Superior sem piso/forro para testar A DEFINIR no quadro).

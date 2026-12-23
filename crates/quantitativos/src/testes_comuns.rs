@@ -73,6 +73,7 @@ pub fn comodo(
         contorno,
         pe_direito: None,
         etiquetas: vec![],
+        medidas_travadas: Vec::new(),
     }
 }
 

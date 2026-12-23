@@ -588,6 +588,7 @@ fn casa_de_um_comodo() -> (Projeto, Id<Nivel>) {
                 ],
                 pe_direito: None,
                 etiquetas: vec![],
+                medidas_travadas: Vec::new(),
             });
             Ok(n)
         })

@@ -543,6 +543,7 @@ fn projeto_com_comodo() -> (Projeto, Id<Comodo>) {
                 ],
                 pe_direito: None,
                 etiquetas: vec![],
+                medidas_travadas: Vec::new(),
             });
             tx.inserir(Piso {
                 comodo,
@@ -675,6 +676,7 @@ fn revestimento_recusa_comodo_inexistente_ou_sem_aquele_revestimento() {
                 ],
                 pe_direito: None,
                 etiquetas: vec![],
+                medidas_travadas: Vec::new(),
             });
             tx.inserir(Forro {
                 comodo: outro,

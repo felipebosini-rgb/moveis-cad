@@ -177,6 +177,7 @@ impl Contexto<'_> {
                         contorno: pontos_planta(&contorno),
                         pe_direito,
                         etiquetas: Vec::new(),
+                        medidas_travadas: Vec::new(),
                     };
                     self.contar(TIPO, Desfecho::Nativo);
                     lidos.push(ComodoLido {

@@ -213,6 +213,7 @@ fn casa_sem_escada(janela_sul: bool, janela_oeste: bool) -> Projeto {
             ],
             pe_direito: None,
             etiquetas: vec![],
+            medidas_travadas: Vec::new(),
         });
         Ok(())
     })
@@ -535,6 +536,7 @@ fn casa_com_comodo() -> (Projeto, Id<Ambiente>) {
                 ],
                 pe_direito: None,
                 etiquetas: vec![],
+                medidas_travadas: Vec::new(),
             });
             Ok(amb)
         })

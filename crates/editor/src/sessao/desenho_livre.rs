@@ -17,6 +17,7 @@ use std::time::Duration;
 use modelo::{GeometriaLivre, Id, ObjetoLivre, Transformacao};
 use modelo_livre::desenho::{self, Contexto as GrupoDoDesenho, Desenhado};
 use modelo_livre::{AlvoRef, AlvosLivres, DVec3, ModeloLivre, de_geometria, para_geometria};
+use vista3d::CameraVista;
 use vista3d::matematica::V3;
 
 use super::Sessao;
@@ -921,6 +922,22 @@ fn direcao_no_objeto(t: &Transformacao, d: vista3d::matematica::V3) -> DVec3 {
     DVec3::new(v[0], v[1], v[2]).normalize_or_zero()
 }
 
+/// Direção, no sistema do objeto, de `ponto` (metros) para o observador, unitária (zero se o olho está no ponto). Na
+/// perspectiva é `olho - ponto`. Na paralela o olho é só a origem do raio: com zoom, o alvo anda até o canto e o olho
+/// sai da reta de visão do ponto, então `olho - ponto` erra. Lá vale o contrário da direção de visão, igual para todo
+/// ponto.
+fn direcao_para_o_observador(camera: &CameraVista, t: &Transformacao, ponto: DVec3) -> DVec3 {
+    match camera.projecao {
+        modelo::Projecao::Perspectiva { .. } => {
+            (inferencia::ponto_objeto_de_mundo(t, camera.olho) - ponto).normalize_or_zero()
+        }
+        modelo::Projecao::Ortogonal { .. } => {
+            let d = camera.direcao_de_visao();
+            direcao_no_objeto(t, [-d[0], -d[1], -d[2]])
+        }
+    }
+}
+
 /// Índice do eixo travado (X, Y, Z do objeto), se há trava.
 fn indice_da_trava(trava: Option<EixoMundo>) -> Option<usize> {
     trava.map(|e| match e {
@@ -989,9 +1006,9 @@ const ALCANCE_DO_DESENHO_M: f64 = 100.0;
 /// inicial e o segundo ponto capturado (não o projetado), quando este está fora do plano guardado. Só se procura quando
 /// o ponto inicial está numa ponta ou numa aresta, e só nas faces que tocam essa ponta ou aresta.
 ///
-/// Havendo mais de uma, vale a que está de frente para a câmera (a normal aponta para o olho); entre as de frente, a de
-/// menor id. Se a única que contém os dois pontos está de costas, ela vale mesmo assim: é uma folha solta vista pelo
-/// avesso, e o plano guardado não serve para ela.
+/// Havendo mais de uma, vale a que está de frente para o observador (ver `direcao_para_o_observador`); entre as de
+/// frente, a de menor id. Se a única que contém os dois pontos está de costas, ela vale mesmo assim: é uma folha solta
+/// vista pelo avesso, e o plano guardado não serve para ela.
 fn normal_da_face_do_segundo_ponto(
     pecas: &Pecas,
     inicio: PontoDoDesenho,
@@ -1008,8 +1025,9 @@ fn normal_da_face_do_segundo_ponto(
         AlvoRef::Aresta(a) => pecas.alvos.aresta(a)?.vertices.to_vec(),
         AlvoRef::Face(_) | AlvoRef::Instancia(_) => return None,
     };
-    let olho = inferencia::ponto_objeto_de_mundo(&pecas.transformacao, pecas.camera.olho);
-    // A chave: (de costas para a câmera, id). Falso vem antes, então as de frente ganham; no empate, a de menor id.
+    // A chave: (de costas para o observador, id). Falso vem antes, então as de frente ganham; no empate, a de menor id.
+    let para_o_observador =
+        direcao_para_o_observador(&pecas.camera, &pecas.transformacao, inicio.objeto);
     let mut melhor: Option<((bool, u32), DVec3)> = None;
     for v in vertices {
         for f in pecas.alvos.faces_que_tocam(v) {
@@ -1018,7 +1036,7 @@ fn normal_da_face_do_segundo_ponto(
             {
                 continue;
             }
-            let chave = (f.normal.dot(olho - inicio.objeto) <= 0.0, f.id);
+            let chave = (f.normal.dot(para_o_observador) <= 0.0, f.id);
             if melhor.is_none_or(|(k, _)| chave < k) {
                 melhor = Some((chave, f.normal));
             }
@@ -1143,8 +1161,7 @@ fn montar_forma(
 
 /// Vista e subida no sistema do objeto, a partir de `origem`: para a orientação da face (B4).
 fn vista_e_subida(pecas: &Pecas, t: &Transformacao, origem: DVec3) -> (DVec3, DVec3) {
-    let vista =
-        (inferencia::ponto_objeto_de_mundo(t, pecas.camera.olho) - origem).normalize_or_zero();
+    let vista = direcao_para_o_observador(&pecas.camera, t, origem);
     let subida = direcao_no_objeto(t, [0.0, 0.0, 1.0]);
     (vista, subida)
 }
@@ -1173,8 +1190,7 @@ impl Sessao {
         match inicio {
             None => {
                 let origem = plano_de_desenho::ponto_do_desenho(None, &captura);
-                let vista = (inferencia::ponto_objeto_de_mundo(&t, pecas.camera.olho) - origem)
-                    .normalize_or_zero();
+                let vista = direcao_para_o_observador(&pecas.camera, &t, origem);
                 // A face sob o cursor vale se o ponto capturado está nela (1e-6 m, ou 1e-3 mm).
                 let face = inferencia::face_sob_o_cursor(&pecas.contexto(), pos).and_then(
                     |(acerto, n_mundo)| {

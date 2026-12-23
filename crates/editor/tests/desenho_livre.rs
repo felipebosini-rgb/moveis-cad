@@ -2,6 +2,7 @@
 //! digitada, a gravação como um passo de desfazer, e o que o modo faz fora dela. A câmera é a da sessão (enquadrada no
 //! objeto), com vista de 1000 x 800 px. Os pixels dos cantos da caixa são o alvo dos cliques.
 
+use editor::camera::TipoProjecao;
 use editor::fita::EixoMundo;
 use editor::{Ferramenta, Modificadores, Sessao};
 use modelo::{Id, ObjetoLivre};
@@ -805,12 +806,11 @@ fn circulo_com_primeiro_clique_em_volta_do_canto_nos_25_pixels() {
         s.clicar_em(cid, x + dx, y + dy, Modificadores::default());
         clicar_em_mm(&mut s, id, c[7]);
         let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
-        let no_topo_ok = novos.iter().all(|p| (p[2] - 600.0).abs() < 1e-6);
+        let no_topo_ok = !novos.is_empty() && novos.iter().all(|p| (p[2] - 600.0).abs() < 1e-6);
         if !s.status().contains("Círculo") || !no_topo_ok {
             falhas.push((dx, dy, s.status().to_owned(), novos.len()));
         }
     }
-    eprintln!("circulo: {testados} deslocamentos com ponta, falhas {falhas:?}");
     assert_eq!(testados, 25, "os 25 deslocamentos capturam a ponta");
     assert!(
         falhas.is_empty(),
@@ -945,8 +945,7 @@ fn enter_300_200_a_partir_de_uma_aresta_com_o_cursor_no_topo_sai_no_topo() {
             falhas.push((dx, dy, s.status().to_owned(), novos.len()));
         }
     }
-    eprintln!("aresta: {testados} deslocamentos sobre a aresta, falhas {falhas:?}");
-    assert!(testados > 0, "nenhum deslocamento caiu na aresta");
+    assert_eq!(testados, 25, "os 25 deslocamentos caem na aresta");
     assert!(
         falhas.is_empty(),
         "{} de {testados}: {falhas:?}",
@@ -1031,7 +1030,6 @@ fn retangulo_com_primeiro_clique_em_volta_do_canto_em_objeto_girado_30_graus() {
             falhas.push((dx, dy, s.status().to_owned()));
         }
     }
-    eprintln!("girado: {testados} deslocamentos com ponta, falhas {falhas:?}");
     assert_eq!(testados, 25, "os 25 deslocamentos capturam a ponta");
     assert!(
         falhas.is_empty(),
@@ -1057,40 +1055,6 @@ fn id_da_face_com_normal(s: &Sessao, id: Id<ObjetoLivre>, normal: [f64; 3]) -> u
         .collect();
     assert_eq!(ids.len(), 1, "uma face com essa normal: {ids:?}");
     ids[0]
-}
-
-#[test]
-fn segundo_ponto_em_duas_faces_vale_a_de_menor_id() {
-    // Canto (0, 0, 600) com o plano guardado da frente (y = 0). O segundo ponto, (0, 300, 600), está na aresta de cima
-    // do lado esquerdo: as faces de cima (+Z) e da esquerda (-X) contêm o canto e o ponto. Vale a de menor id.
-    let (mut s, id) = sessao_com_caixa();
-    entrar(&mut s, id);
-    s.definir_ferramenta(Ferramenta::Circulo);
-    let c = cantos_mm(&mut s, id);
-    let (x, y) = pixel(&mut s, c[1]);
-    let (dx, dy) = DESLOCAMENTO_DA_FRENTE;
-    s.fita_mover(x + dx, y + dy);
-    let cid = id_na_cena(&mut s, id);
-    s.clicar_em(cid, x + dx, y + dy, Modificadores::default());
-    let topo = id_da_face_com_normal(&s, id, [0.0, 0.0, 1.0]);
-    let esquerda = id_da_face_com_normal(&s, id, [-1.0, 0.0, 0.0]);
-    let q = [0.0, 300.0, 600.0];
-    let antes = pontos_obj_mm(&s, id);
-    clicar_em_mm(&mut s, id, q);
-    let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
-    assert!(s.status().contains("Círculo desenhado"), "{}", s.status());
-    assert!(!novos.is_empty());
-    if topo < esquerda {
-        assert!(
-            novos.iter().all(|p| (p[2] - 600.0).abs() < 1e-6),
-            "a de cima tem o menor id ({topo} < {esquerda}): {novos:?}"
-        );
-    } else {
-        assert!(
-            novos.iter().all(|p| p[0].abs() < 1e-6),
-            "a da esquerda tem o menor id ({esquerda} < {topo}): {novos:?}"
-        );
-    }
 }
 
 #[test]
@@ -1266,6 +1230,248 @@ fn segundo_ponto_na_aresta_de_pe_vale_a_face_de_frente_com_a_camera_girada() {
                 "az {azimute}, {texto}: o plano é o da face de frente (eixo {eixo} = {valor}): {novos:?}"
             );
         }
+    }
+}
+
+/// Dá `passos` passos de roda para aproximar, com o cursor sobre `px` (pixels), como a roda do mouse faria.
+fn aproximar_no_pixel(s: &mut Sessao, px: (f64, f64), passos: usize) {
+    for _ in 0..passos {
+        s.roda(1.0, px);
+    }
+}
+
+/// Na paralela, a direção do mundo até o observador: o contrário da direção de visão. O olho é só um ponto de partida
+/// do raio, e a distância dele não conta.
+fn para_fora_na_paralela(s: &mut Sessao) -> V3 {
+    let d = s.camera_vista().direcao_de_visao();
+    [-d[0], -d[1], -d[2]]
+}
+
+#[test]
+fn segundo_ponto_na_aresta_de_pe_em_paralela_com_zoom_vale_a_face_de_frente() {
+    // Paralela com 17 passos de zoom no canto (o alvo fica a uns 100 mm do olho, e o canto pode ficar atrás do olho). A
+    // face de frente é a de pé cuja normal aponta para o observador. O segundo ponto, 50 mm abaixo do canto, está na
+    // aresta de pé, nas duas faces de pé: vale a de frente. A conta antiga (`olho - origem`) inverte o sinal aqui.
+    for azimute in [45.0, 225.0] {
+        for ferramenta in [Ferramenta::Circulo, Ferramenta::Retangulo] {
+            let (mut s, id) = sessao_com_caixa();
+            entrar(&mut s, id);
+            s.definir_projecao(TipoProjecao::Paralela);
+            s.definir_azimute_da_camera(azimute);
+            s.definir_ferramenta(ferramenta);
+            let c = cantos_mm(&mut s, id);
+            let (x, y) = pixel(&mut s, c[1]);
+            aproximar_no_pixel(&mut s, (x, y), 17);
+            let para_fora = para_fora_na_paralela(&mut s);
+            // Uma só das faces de pé (y mínimo e x mínimo) está de frente.
+            assert!(
+                (para_fora[1] < 0.0) != (para_fora[0] < 0.0),
+                "az {azimute}: uma face de pé de frente ({para_fora:?})"
+            );
+            let (eixo, valor) = if para_fora[1] < 0.0 {
+                (1, c[0][1])
+            } else {
+                (0, c[0][0])
+            };
+            let (x, y) = pixel(&mut s, c[1]);
+            s.fita_mover(x + 1.0, y + 1.0);
+            assert!(captura_e_ponta(&s), "az {azimute}: o canto é a captura");
+            let cid = id_na_cena(&mut s, id);
+            s.clicar_em(cid, x + 1.0, y + 1.0, Modificadores::default());
+            let q = [c[0][0], c[0][1], c[7][2] - 50.0];
+            let (ex, ey) = pixel(&mut s, q);
+            s.fita_mover(ex, ey);
+            let antes = pontos_obj_mm(&s, id);
+            let nome = match ferramenta {
+                Ferramenta::Circulo => {
+                    s.clicar_em(cid, ex, ey, Modificadores::default());
+                    "Círculo desenhado"
+                }
+                _ => {
+                    s.fita_definir_texto("300;200");
+                    s.enter_de_desenho();
+                    "Retângulo desenhado"
+                }
+            };
+            assert!(
+                s.status().contains(nome),
+                "az {azimute}, {ferramenta:?}: {}",
+                s.status()
+            );
+            let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
+            assert!(
+                !novos.is_empty(),
+                "az {azimute}, {ferramenta:?}: nada gravado"
+            );
+            assert!(
+                novos.iter().all(|p| (p[eixo] - valor).abs() < 1e-6),
+                "az {azimute}, {ferramenta:?}: o plano é o da face de frente (eixo {eixo} = {valor}): {novos:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn primeiro_clique_vertical_em_paralela_com_zoom_escolhe_o_plano_pela_vista() {
+    // Vista rasante (3 graus), paralela e zoom de 17 passos no canto. Com o cursor 4 px acima do canto, fora da caixa,
+    // não há face sob o cursor, e o plano do primeiro clique é vertical: o do lado de mais frente, pela direção até o
+    // observador. A conta antiga (`olho - origem`) erra aqui: com o alvo levado ao canto, o olho sai da linha de visão e
+    // a vista inclina tanto que, a 30 graus, o plano sai horizontal. A forma vai para fora da caixa, para não se fundir
+    // com a face que a caixa tem no mesmo plano. Só o plano é conferido: o sentido da normal, com a forma para o lado
+    // negativo do eixo, fica de fora (`cantos_do_retangulo` corrige o sentido só pelo produto u x v).
+    for azimute in [30.0, 120.0, 210.0] {
+        let (mut s, id) = sessao_com_caixa();
+        entrar(&mut s, id);
+        s.definir_projecao(TipoProjecao::Paralela);
+        s.definir_elevacao_da_camera(3.0);
+        s.definir_azimute_da_camera(azimute);
+        s.definir_ferramenta(Ferramenta::Retangulo);
+        let c = cantos_mm(&mut s, id);
+        let (x, y) = pixel(&mut s, c[1]);
+        aproximar_no_pixel(&mut s, (x, y), 17);
+        let (x, y) = pixel(&mut s, c[1]);
+        let (px, py) = (x, y - 4.0);
+        s.fita_mover(px, py);
+        assert!(captura_e_ponta(&s), "az {azimute}: o canto é a captura");
+        let cid = id_na_cena(&mut s, id);
+        s.clicar_em(cid, px, py, Modificadores::default());
+        // O plano que a regra pede: vertical, com a normal Y se o observador está mais na direção de Y, senão X. O lado
+        // de fora da caixa nesse plano: a caixa vai de 0 a 600 mm, então é o sentido negativo do outro eixo.
+        let para_fora = para_fora_na_paralela(&mut s);
+        let (eixo, fora) = if para_fora[1].abs() >= para_fora[0].abs() {
+            (1, [-1.0, 0.0, 0.0])
+        } else {
+            (0, [0.0, -1.0, 0.0])
+        };
+        // O segundo ponto: 40 mm para fora e 20 mm acima do canto (no plano esperado), com a medida 30 x 20 mm.
+        let fora_do_canto = [
+            c[1][0] + 40.0 * fora[0],
+            c[1][1] + 40.0 * fora[1],
+            c[1][2] + 20.0,
+        ];
+        let (sx, sy) = pixel(&mut s, fora_do_canto);
+        s.fita_mover(sx, sy);
+        s.fita_definir_texto("30;20");
+        s.enter_de_desenho();
+        assert!(
+            s.status().contains("Retângulo desenhado"),
+            "az {azimute}: {}",
+            s.status()
+        );
+        let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+        let (m, _) = de_geometria(&o.geometria).expect("abre");
+        let alvos = AlvosLivres::de_modelo(&m);
+        // A face nova é a que tem um canto a 20 mm acima do topo (a caixa vai até 600 mm).
+        let novas: Vec<_> = alvos
+            .faces
+            .iter()
+            .filter(|f| f.triangulos.iter().flatten().any(|v| v.z > 0.61))
+            .collect();
+        assert_eq!(
+            novas.len(),
+            1,
+            "az {azimute}: a forma não saiu acima do topo, num plano vertical (o plano saiu horizontal?)"
+        );
+        let n = novas[0].normal;
+        assert!(
+            n[eixo].abs() > 0.999,
+            "az {azimute}: o plano é o vertical esperado (eixo {eixo}): {n:?}"
+        );
+    }
+}
+
+#[test]
+fn segundo_ponto_em_duas_faces_de_frente_vale_a_de_menor_id() {
+    // Azimute 315 graus: a câmera vê as faces de cima (+Z) e da esquerda (-X), e as duas contêm o canto (0, 0, 600) e o
+    // segundo ponto (0, 300, 600), na aresta de cima do lado esquerdo. Com o plano guardado da frente (y = 0), o
+    // desempate é só pelo id: vale a de menor id, e não a visibilidade.
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_azimute_da_camera(315.0);
+    s.definir_ferramenta(Ferramenta::Circulo);
+    let c = cantos_mm(&mut s, id);
+    let (x, y) = pixel(&mut s, c[1]);
+    let (dx, dy) = DESLOCAMENTO_DA_FRENTE;
+    s.fita_mover(x + dx, y + dy);
+    let cid = id_na_cena(&mut s, id);
+    s.clicar_em(cid, x + dx, y + dy, Modificadores::default());
+    let topo = id_da_face_com_normal(&s, id, [0.0, 0.0, 1.0]);
+    let esquerda = id_da_face_com_normal(&s, id, [-1.0, 0.0, 0.0]);
+    assert!(
+        topo < esquerda,
+        "a de cima tem o menor id ({topo} < {esquerda}): o teste prova o desempate"
+    );
+    let q = [0.0, 300.0, 600.0];
+    let antes = pontos_obj_mm(&s, id);
+    clicar_em_mm(&mut s, id, q);
+    let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
+    assert!(s.status().contains("Círculo desenhado"), "{}", s.status());
+    assert!(!novos.is_empty());
+    assert!(
+        novos.iter().all(|p| (p[2] - 600.0).abs() < 1e-6),
+        "a de cima (menor id, {topo}) vale: {novos:?}"
+    );
+}
+
+#[test]
+fn segundo_ponto_na_aresta_de_pe_em_objeto_girado_vale_a_face_de_frente_no_mundo() {
+    // Objeto girado 30 graus em torno de Z. A face de frente é a de pé (do sistema do objeto) cuja normal, no mundo,
+    // aponta para o olho. A conta é feita aqui no mundo, independente do código. Só alguns azimutes têm uma só face de pé
+    // de frente: 45, 90, 225, 270, 280 e 290 (em 0, 135, 180 e 315 a regra cai no desempate ou em nenhuma face). De 270 a
+    // 300, a conta com o olho do mundo (sem passar para o objeto) escolhe outra face: é o que este trecho pega.
+    for azimute in [45.0, 90.0, 225.0, 270.0, 280.0, 290.0] {
+        let (mut s, id) = sessao_com_caixa_girada(30.0);
+        entrar(&mut s, id);
+        s.definir_azimute_da_camera(azimute);
+        s.definir_ferramenta(Ferramenta::Circulo);
+        let c = cantos_do_objeto_mm(&s, id);
+        let olho = s.camera_vista().olho;
+        let canto_w = c[1];
+        // Normais das duas faces de pé do canto (x mínimo e y mínimo), no mundo, e a da frente: a que vê o olho.
+        let normal_w = |n: V3| {
+            let a = no_mundo(&s, id, n);
+            let b = no_mundo(&s, id, [0.0; 3]);
+            [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+        };
+        let para_o_olho = |n: V3| {
+            let v = [
+                olho[0] - canto_w[0],
+                olho[1] - canto_w[1],
+                olho[2] - canto_w[2],
+            ];
+            n[0] * v[0] + n[1] * v[1] + n[2] * v[2]
+        };
+        let frente_y = para_o_olho(normal_w([0.0, -1.0, 0.0])) > 0.0;
+        let frente_x = para_o_olho(normal_w([-1.0, 0.0, 0.0])) > 0.0;
+        assert!(
+            frente_y != frente_x,
+            "az {azimute}: uma só face de pé de frente (y {frente_y}, x {frente_x})"
+        );
+        let (eixo, valor) = if frente_y { (1, 0.0) } else { (0, 0.0) };
+        let (x, y) = pixel(&mut s, canto_w);
+        s.fita_mover(x + 1.0, y + 1.0);
+        if !captura_e_ponta(&s) {
+            panic!("az {azimute}: o canto girado é a captura");
+        }
+        let cid = id_na_cena(&mut s, id);
+        s.clicar_em(cid, x + 1.0, y + 1.0, Modificadores::default());
+        let antes = pontos_obj_mm(&s, id);
+        // O segundo ponto, 50 mm abaixo do canto, na aresta de pé (no objeto).
+        let q = no_mundo(&s, id, [0.0, 0.0, 550.0]);
+        let (ex, ey) = pixel(&mut s, q);
+        s.fita_mover(ex, ey);
+        s.clicar_em(cid, ex, ey, Modificadores::default());
+        let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
+        assert!(
+            s.status().contains("Círculo desenhado"),
+            "az {azimute}: {}",
+            s.status()
+        );
+        assert!(!novos.is_empty(), "az {azimute}: nada gravado");
+        assert!(
+            novos.iter().all(|p| (p[eixo] - valor).abs() < 1e-6),
+            "az {azimute}: o plano é o da face de frente no mundo (eixo {eixo}): {novos:?}"
+        );
     }
 }
 

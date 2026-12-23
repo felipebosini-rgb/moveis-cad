@@ -7,6 +7,7 @@ members = [
     "crates/ifc",
     "crates/importador",
     "crates/inspecao",
+    "crates/ligacao",
     "crates/arquivo",
     "crates/catalogo",
     "crates/cad2d",
@@ -54,6 +55,8 @@ quantitativos = { path = "crates/quantitativos" }
 ifc = { path = "crates/ifc" }
 importador = { path = "crates/importador" }
 inspecao = { path = "crates/inspecao" }
+# Ligação com o marceneiro.app (protocolo 1, só o contrato e a leitura do link por enquanto; a rede entra depois).
+ligacao = { path = "crates/ligacao" }
 leitor_dwg = { path = "crates/leitor_dwg" }
 reconhecimento = { path = "crates/reconhecimento" }
 leitor_ifc = { path = "crates/leitor_ifc" }

@@ -739,3 +739,305 @@ fn enter_do_rodape_despacha_pela_ferramenta_de_desenho() {
     );
     assert!(s.guias().is_empty(), "nenhuma linha-guia da fita");
 }
+
+// --- Provas da rodada 2 (B1 a B9 sem teste dedicado) ---------------------------------------------------------------
+
+#[test]
+fn circulo_32l_e_32s_mudam_os_lados_e_o_proximo_circulo_os_tem() {
+    // `32l` (e `32s`), digitado com o centro já clicado, põe 32 lados no círculo: o raio digitado depois faz um círculo
+    // de 32 vértices novos dentro do topo.
+    for tecla in ["32l", "32s"] {
+        for vista in VISTAS {
+            let (mut s, id) = cena(vista, Pose::Parado);
+            entrar(&mut s, id);
+            s.definir_ferramenta(Ferramenta::Circulo);
+            clicar_topo(&mut s, id, 0.5, 0.5);
+            for c in tecla.chars() {
+                s.fita_digitar(c);
+            }
+            s.enter_de_desenho();
+            assert!(
+                s.status().contains("32 lados"),
+                "{vista:?} {tecla}: {}",
+                s.status()
+            );
+            let antes = vertices(&s, id).len();
+            for c in "100".chars() {
+                s.fita_digitar(c);
+            }
+            s.enter_de_desenho();
+            assert_eq!(
+                vertices(&s, id).len() - antes,
+                32,
+                "{vista:?} {tecla}: o círculo tem 32 vértices novos: {}",
+                s.status()
+            );
+        }
+    }
+}
+
+#[test]
+fn clique_no_mesmo_ponto_avisa_e_o_inicio_segue() {
+    // O segundo clique no mesmo pixel: aviso, nenhuma aresta nova, e o início continua no lugar.
+    for vista in VISTAS {
+        let (mut s, id) = cena(vista, Pose::Parado);
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::Linha);
+        let antes = contagem(&s, id);
+        clicar_topo(&mut s, id, 0.3, 0.3);
+        clicar_topo(&mut s, id, 0.3, 0.3);
+        assert!(
+            s.status().contains("mesmo do primeiro"),
+            "{vista:?}: {}",
+            s.status()
+        );
+        assert_eq!(contagem(&s, id), antes, "{vista:?}: nada foi desenhado");
+        assert!(!s.desenho_esperando_inicio(), "{vista:?}: o início segue");
+    }
+}
+
+#[test]
+fn linha_digitada_sem_trava_sai_exata_no_sentido_do_cursor() {
+    // Início em (0,1; 0,1) do topo; o cursor vai para o lado de (0,9; 0,5). Digito 300 mm: o fim fica a 0,3 m do
+    // início, no sentido do cursor, com erro menor que 1e-9 m.
+    for vista in VISTAS {
+        let (mut s, id) = cena(vista, Pose::Parado);
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::Linha);
+        clicar_topo(&mut s, id, 0.1, 0.1);
+        clicar_topo_so_mover(&mut s, id, 0.9, 0.5);
+        for c in "300".chars() {
+            s.fita_digitar(c);
+        }
+        s.enter_de_desenho();
+        let vs = vertices(&s, id);
+        let inicio = vs
+            .iter()
+            .find(|v| {
+                (v[0] - 0.06).abs() < 1e-3
+                    && (v[1] - 0.06).abs() < 1e-3
+                    && (v[2] - 0.6).abs() < 1e-9
+            })
+            .copied()
+            .unwrap_or_else(|| panic!("{vista:?}: o início está no topo"));
+        let fim = vs
+            .iter()
+            .filter(|v| (v[2] - 0.6).abs() < 1e-9)
+            .map(|v| ((v[0] - inicio[0]).powi(2) + (v[1] - inicio[1]).powi(2)).sqrt())
+            .find(|d| (d - 0.3).abs() < 1e-9);
+        assert!(
+            fim.is_some(),
+            "{vista:?}: um vértice a 0,3 m exatos do início"
+        );
+    }
+}
+
+#[test]
+fn linha_igual_a_uma_que_ja_existe_nao_grava_passo_nem_versao() {
+    // `mudou` falso: a linha sobre aresta que já existe não cria passo nem versão nova do projeto.
+    let (mut s, id) = cena(Vista::Perspectiva, Pose::Parado);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Linha);
+    let inicial = contagem(&s, id);
+    clicar_topo(&mut s, id, 0.0, 0.5);
+    clicar_topo(&mut s, id, 1.0, 0.5);
+    let versao = s.versao_do_projeto();
+    let antes = contagem(&s, id);
+    clicar_topo(&mut s, id, 0.0, 0.5);
+    clicar_topo(&mut s, id, 1.0, 0.5);
+    assert_eq!(contagem(&s, id), antes, "a mesma linha não muda o modelo");
+    assert_eq!(s.versao_do_projeto(), versao, "e não grava versão nova");
+    assert_eq!(
+        s.mensagem(),
+        "Essa linha já existe: nada mudou.",
+        "e avisa que nada mudou"
+    );
+    // Sem passo: o desfazer volta à primeira linha (e não a um passo vazio).
+    s.desfazer();
+    assert_eq!(
+        contagem(&s, id),
+        inicial,
+        "o desfazer tira a primeira linha, não um passo vazio"
+    );
+}
+
+#[test]
+fn desfazer_no_meio_do_desenho_some_o_inicio_e_o_modo_continua() {
+    // Ctrl+Z com um início em andamento: o início some, a ferramenta e o modo ficam.
+    let (mut s, id) = cena(Vista::Perspectiva, Pose::Parado);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Linha);
+    clicar_topo(&mut s, id, 0.2, 0.2);
+    assert!(
+        !s.desenho_esperando_inicio(),
+        "com o início, a próxima linha sai dele"
+    );
+    s.desfazer();
+    assert!(s.desenho_esperando_inicio(), "o início sumiu");
+    assert_eq!(s.editando_livre(), Some(id), "o modo continua");
+}
+
+#[test]
+fn sair_com_a_borracha_apertada_nao_marca_nem_apaga() {
+    // Esc (sair do modo) com o botão da borracha apertado: a borracha cancela; soltar depois não apaga nada.
+    for vista in VISTAS {
+        let (mut s, id) = cena(vista, Pose::Parado);
+        entrar(&mut s, id);
+        let antes = contagem(&s, id);
+        s.definir_ferramenta(Ferramenta::Borracha);
+        let px = meio_da_aresta_do_topo(&mut s, id);
+        s.borracha_apertar(px);
+        s.sair_da_edicao_livre();
+        s.borracha_soltar();
+        let (m, _) = de_geometria(
+            &s.projeto()
+                .modelos_livres()
+                .obter(id)
+                .expect("objeto")
+                .geometria,
+        )
+        .expect("abre");
+        assert_eq!(
+            (m.modelo().faces.len(), m.modelo().edges.len()),
+            antes,
+            "{vista:?}: sair com a borracha apertada não apaga"
+        );
+    }
+}
+
+#[test]
+fn camera_no_meio_do_desenho_nao_perde_o_inicio() {
+    // Um início, a câmera gira (botão do meio), e o segundo clique ainda grava a linha do início.
+    let (mut s, id) = cena(Vista::Perspectiva, Pose::Parado);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Linha);
+    let antes = contagem(&s, id);
+    clicar_topo(&mut s, id, 0.1, 0.5);
+    s.arrastar_camera(
+        editor::mouse::Botoes::MEIO,
+        Modificadores::NENHUM,
+        30.0,
+        0.0,
+    );
+    assert!(!s.desenho_esperando_inicio(), "a câmera não tira o início");
+    clicar_topo(&mut s, id, 0.9, 0.5);
+    assert_eq!(
+        contagem(&s, id).1,
+        antes.1 + 1,
+        "a linha do início sai com a câmera girada"
+    );
+}
+
+#[test]
+fn borracha_com_passo_de_3_px_pega_a_aresta_em_movimento_rapido() {
+    // Uma linha de borda a borda no meio do topo. O mouse vai de um lado ao outro numa só leva, bem mais que 3 px:
+    // a aresta entra na marca (amostrada a cada 3 px) e soltar a apaga.
+    for vista in VISTAS {
+        let (mut s, id) = cena(vista, Pose::Parado);
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::Linha);
+        clicar_topo(&mut s, id, 0.5, 0.0);
+        clicar_topo(&mut s, id, 0.5, 1.0);
+        let com_linha = contagem(&s, id);
+        s.definir_ferramenta(Ferramenta::Borracha);
+        let de = pix_topo(&mut s, id, 0.2, 0.5);
+        let ate = pix_topo(&mut s, id, 0.8, 0.5);
+        assert!(
+            (de.0 - ate.0).abs() > 30.0,
+            "{vista:?}: o salto é grande ({} px)",
+            (de.0 - ate.0).abs()
+        );
+        s.borracha_apertar(de);
+        s.borracha_arrastar(de, ate);
+        s.borracha_soltar();
+        assert!(
+            contagem(&s, id).1 < com_linha.1,
+            "{vista:?}: o salto pegou a aresta"
+        );
+    }
+}
+
+#[test]
+fn retangulo_no_plano_da_face_de_outro_objeto_parado() {
+    // Uma parede (outro objeto, parado) na frente do modelo editado: o primeiro clique na face dela põe o plano nela,
+    // e o retângulo sai nesse plano (x = 800 mm, no mundo; o editado está na origem, então x = 0,8 m no objeto).
+    let mut s = Sessao::nova();
+    s.definir_viewport(1000.0, 800.0);
+    s.definir_projecao(TipoProjecao::Perspectiva);
+    let id = s.inserir_modelo_livre().expect("inserir");
+    let parede = s.inserir_modelo_livre().expect("parede");
+    s.posicionar_modelo_livre(id, 0.0, 0.0, 0.0, 0.0)
+        .expect("posicionar");
+    s.posicionar_modelo_livre(parede, 800.0, 0.0, 0.0, 0.0)
+        .expect("posicionar");
+    s.enquadrar_tudo();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    // O clique é na parede: o id sob o cursor é o da parede, e a face dela põe o plano.
+    let cid_parede = id_na_cena(&mut s, parede);
+    let p1 = no_mundo(&s, parede, [100.0, 0.0, 100.0]);
+    let (x, y) = pixel(&mut s, p1);
+    s.fita_mover(x, y);
+    s.clicar_em(cid_parede, x, y, Modificadores::default());
+    let p2 = no_mundo(&s, parede, [300.0, 0.0, 300.0]);
+    let (x, y) = pixel(&mut s, p2);
+    s.fita_mover(x, y);
+    s.clicar_em(cid_parede, x, y, Modificadores::default());
+    let (m, _) = de_geometria(
+        &s.projeto()
+            .modelos_livres()
+            .obter(id)
+            .expect("objeto")
+            .geometria,
+    )
+    .expect("abre");
+    let vs: Vec<[f64; 3]> = m
+        .modelo()
+        .vertices
+        .values()
+        .map(|v| v.p.to_array())
+        .collect();
+    // A face de baixo da parede que o clique pegou é a da frente (y = 0 no mundo): o retângulo sai nela, com os quatro
+    // cantos em y = 0 e x do lado da parede (x > 0,8 m).
+    let no_plano: Vec<&[f64; 3]> = vs
+        .iter()
+        .filter(|v| v[1].abs() < 1e-9 && v[0] > 0.8)
+        .collect();
+    assert!(
+        no_plano.len() >= 4,
+        "os quatro cantos estão no plano da face: {} (status: {})",
+        no_plano.len(),
+        s.status()
+    );
+}
+
+#[test]
+fn limiar_do_arrasto_vem_multiplicado_pela_escala_da_tela() {
+    // B6: o limiar em pixels é multiplicado pela escala da tela. Com escala 2 e limiar de 4 px (= 8 px), uma soltura a
+    // 5 px do aperto não é arrasto: é um clique, e o trecho começa ali (o aperto não começa nada).
+    let (mut s, id) = cena(Vista::Perspectiva, Pose::Parado);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Linha);
+    s.definir_escala(2.0);
+    let aperto = pix_topo(&mut s, id, 0.2, 0.5);
+    let solto = (aperto.0 + 5.0, aperto.1);
+    let cid = id_na_cena(&mut s, id);
+    s.soltar_com_desenho(cid, aperto, solto, Modificadores::default(), 4.0);
+    assert!(
+        !s.desenho_esperando_inicio(),
+        "um clique: o trecho começou na soltura"
+    );
+    // Sem a escala (escala 1), a mesma soltura a 5 px passa de 4 px: é arrasto, e o aperto começa o trecho.
+    let (mut s, id) = cena(Vista::Perspectiva, Pose::Parado);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Linha);
+    s.definir_escala(1.0);
+    let aperto = pix_topo(&mut s, id, 0.2, 0.5);
+    let solto = (aperto.0 + 5.0, aperto.1);
+    let cid = id_na_cena(&mut s, id);
+    s.soltar_com_desenho(cid, aperto, solto, Modificadores::default(), 4.0);
+    assert!(
+        s.desenho_esperando_inicio() == false,
+        "arrasto: o aperto começou o trecho"
+    );
+}

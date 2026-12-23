@@ -339,6 +339,28 @@ mod testes {
     }
 
     #[test]
+    fn regra_dos_10_graus_na_fronteira_e_o_alcance_de_100_metros() {
+        // Fronteira da regra dos 10 graus: 9,9 graus com o XY é "quase de lado" (vertical), 10,1 graus já é o plano Z.
+        let de_lado = |graus: f64| {
+            let a = graus.to_radians();
+            DVec3::new(a.cos(), 0.0, a.sin())
+        };
+        assert_eq!(normal_do_plano(None, None, de_lado(9.9)), DVec3::X);
+        assert_eq!(normal_do_plano(None, None, de_lado(10.1)), DVec3::Z);
+
+        // Alcance: o corte a 99,9 m existe; a 100,1 m não existe.
+        let (origem, direcao, normal) = (DVec3::ZERO, DVec3::X, DVec3::X);
+        assert!(
+            intersecao_raio_plano(origem, direcao, DVec3::new(99.9, 0.0, 0.0), normal, 100.0)
+                .is_some()
+        );
+        assert!(
+            intersecao_raio_plano(origem, direcao, DVec3::new(100.1, 0.0, 0.0), normal, 100.0)
+                .is_none()
+        );
+    }
+
+    #[test]
     fn lados_do_retangulo_na_ordem_dos_eixos_e_horizontal_no_plano_inclinado() {
         assert_eq!(lados_do_plano(DVec3::Z, DVec3::Z), (DVec3::X, DVec3::Y));
         assert_eq!(lados_do_plano(DVec3::X, DVec3::Z), (DVec3::Y, DVec3::Z));

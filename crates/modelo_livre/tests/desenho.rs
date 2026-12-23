@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use glam::{DMat4, DVec3};
+use glam::{DMat4, DQuat, DVec3};
 use modelo_livre::alvos::AlvosLivres;
 use modelo_livre::desenho::{self, ErroDesenho, contexto_do_desenho};
 use modelo_livre::{AlvoRef, ErroLivre, ModeloLivre, de_geometria, para_geometria, verificar};
@@ -367,6 +367,78 @@ fn apagar_o_topo_e_retracar_uma_aresta_devolve_o_topo() {
     assert_eq!(m.modelo().faces.len(), 6);
     assert!((area_no_plano(&m, TOPO) - 0.24).abs() < 1e-9);
     assert!(m.modelo().everything_is_solid());
+}
+
+/// Uma caixa de `w` x `d` x `h` no grupo "Caixa", com a base em z = 0. `girada`: a caixa inteira girada em torno de
+/// (1; 2; 3), 0,7 rad, para as faces não ficarem alinhadas aos eixos. Devolve o modelo, o grupo e as seis faces, cada
+/// uma com os quatro cantos em ordem.
+fn caixa_para_diagonais(
+    w: f64,
+    d: f64,
+    h: f64,
+    girada: bool,
+) -> (ModeloLivre, u32, Vec<[DVec3; 4]>) {
+    let r = if girada {
+        DQuat::from_axis_angle(DVec3::new(1.0, 2.0, 3.0).normalize(), 0.7)
+    } else {
+        DQuat::IDENTITY
+    };
+    let base: Vec<DVec3> = retangulo(0.0, 0.0, w, d, 0.0)
+        .iter()
+        .map(|q| r * *q)
+        .collect();
+    let altura = r * p(0.0, 0.0, h);
+    let mut m = ModeloLivre::novo();
+    let g = m
+        .operar(None, |modelo| {
+            csg::to_group(modelo, &csg::prism(&base, altura, None), "Caixa")
+        })
+        .expect("a caixa entra");
+    let b = &base;
+    let t: Vec<DVec3> = b.iter().map(|q| *q + altura).collect();
+    let faces = vec![
+        [b[0], b[1], b[2], b[3]],
+        [t[0], t[1], t[2], t[3]],
+        [b[0], b[1], t[1], t[0]],
+        [b[1], b[2], t[2], t[1]],
+        [b[2], b[3], t[3], t[2]],
+        [b[3], b[0], t[0], t[3]],
+    ];
+    (m, g, faces)
+}
+
+#[test]
+fn apagar_qualquer_diagonal_de_face_da_caixa_devolve_a_face_inteira() {
+    // P1 (etapa 2C, parte A): desenhar a diagonal de uma face e apagá-la não pode apagar a face. Quatro caixas (duas
+    // medidas, cada uma reta e girada), 6 faces e 2 diagonais por caixa: 48 casos. Em cada um, apagar a diagonal deixa
+    // 6 faces, sólido fechado e o volume da caixa (0,6 x 0,4 x 0,75 = 0,18 m³; 0,6 x 0,6 x 0,6 = 0,216 m³). A causa
+    // estava em `refazer_plano`: a amostra do centro do triângulo caía em cima da diagonal apagada.
+    for (w, d, h) in [(0.6, 0.4, 0.75), (0.6, 0.6, 0.6)] {
+        for girada in [false, true] {
+            let (base, g, faces) = caixa_para_diagonais(w, d, h, girada);
+            let volume_da_caixa = volume(&base, g);
+            for (i, face) in faces.iter().enumerate() {
+                for (a, b) in [(face[0], face[2]), (face[1], face[3])] {
+                    let caso = format!(
+                        "caixa {w}x{d}x{h} girada={girada}, face {i}, diagonal {a:?}-{b:?}"
+                    );
+                    let mut m = base.clone();
+                    desenho::desenhar_linha(&mut m, Some(g), a, b, None)
+                        .unwrap_or_else(|e| panic!("{caso}: a diagonal não entrou: {e}"));
+                    let diagonal = aresta_entre(&m, a, b).expect("a diagonal existe");
+                    desenho::apagar(&mut m, &[AlvoRef::Aresta(diagonal)], None)
+                        .unwrap_or_else(|e| panic!("{caso}: apagar falhou: {e}"));
+                    assert_eq!(m.modelo().faces.len(), 6, "{caso}: a face sumiu");
+                    assert!(m.modelo().everything_is_solid(), "{caso}: a caixa abriu");
+                    let v = volume(&m, g);
+                    assert!(
+                        (v - volume_da_caixa).abs() < 1e-9,
+                        "{caso}: volume {v} em vez de {volume_da_caixa}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

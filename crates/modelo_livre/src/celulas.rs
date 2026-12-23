@@ -882,7 +882,11 @@ pub(crate) fn refazer_plano(m: &mut Model, plano: &Plano, traco: &Traco) -> anyh
         let triangulos = geom::triangulate(&m.pts(&c.fora), &hs, n);
         let mut pesos: BTreeMap<Id, f64> = BTreeMap::new();
         for t in &triangulos {
-            let centro = (t[0] + t[1] + t[2]) / 3.0;
+            // amostra com pesos desiguais, e não o centro exato do triângulo (P1, etapa 2C, parte A). Numa caixa exata,
+            // o centro de um triângulo da face pode cair em cima da diagonal que acabou de ser apagada (o centro de ABD
+            // está sobre AC, num retângulo): nenhuma face antiga contém a amostra, a célula perde a dona e as duas
+            // faces saem. Os pesos somam 1, então a amostra continua dentro do triângulo.
+            let centro = t[0] * 0.3141 + t[1] * 0.3517 + t[2] * 0.3342;
             let area = geom::area(&t[..]);
             for id in &velhas {
                 let (lo, hi) = caixas[id];

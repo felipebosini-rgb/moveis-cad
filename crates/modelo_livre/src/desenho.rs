@@ -139,8 +139,8 @@ pub fn desenhar_linha(
         return Err(ErroDesenho::Curto);
     }
     conferir_grupo(m, contexto)?;
-    let a = levar_ao_plano(m.modelo(), contexto, a);
-    let b = levar_ao_plano(m.modelo(), contexto, b);
+    let ab = levar_ao_plano_de_todos(m.modelo(), contexto, &[a, b]);
+    let (a, b) = (ab[0], ab[1]);
     operar_desenho(m, contexto, prazo, |modelo| linha(modelo, a, b))
 }
 
@@ -165,7 +165,8 @@ pub fn desenhar_retangulo(
         return Err(ErroDesenho::Medida("os quatro cantos estão alinhados"));
     }
     conferir_grupo(m, contexto)?;
-    let cantos = cantos.map(|c| levar_ao_plano(m.modelo(), contexto, c));
+    let levados = levar_ao_plano_de_todos(m.modelo(), contexto, &cantos);
+    let cantos = [levados[0], levados[1], levados[2], levados[3]];
     operar_desenho(m, contexto, prazo, |modelo| {
         contorno(modelo, &cantos)?;
         Ok(())
@@ -215,10 +216,7 @@ pub fn desenhar_circulo(
         })
         .collect();
     conferir_grupo(m, contexto)?;
-    let pontos: Vec<DVec3> = pontos
-        .into_iter()
-        .map(|p| levar_ao_plano(m.modelo(), contexto, p))
-        .collect();
+    let pontos = levar_ao_plano_de_todos(m.modelo(), contexto, &pontos);
     operar_desenho(m, contexto, prazo, |modelo| {
         let traco = contorno(modelo, &pontos)?;
         let nascidas = traco.nascidas;
@@ -487,7 +485,7 @@ fn operar_desenho(
     .map_err(ErroDesenho::Nucleo)
 }
 
-/// Leva `p` para o que ele toca no grupo, se for o caso (ver a documentação do módulo):
+/// Leva cada ponto para o que ele toca no grupo, se for o caso (ver a documentação do módulo), com o modelo como está:
 /// - a até 1 µm de um vértice do grupo: o próprio vértice;
 /// - a até 1 µm de uma aresta do grupo: o ponto mais próximo dela (a aresta vale, não o ponto); se já está nela a
 ///   menos de 1 pm, fica como veio (a conta de quem capturou a aresta sai exata);
@@ -495,58 +493,149 @@ fn operar_desenho(
 ///   perpendicular no plano. Entre as faces que servem, vale a de plano mais próximo (empate: a de id menor).
 ///
 /// Ponto de fora de tudo fica como está.
-fn levar_ao_plano(modelo: &Model, contexto: Contexto, p: DVec3) -> DVec3 {
-    let no_grupo = |g: Option<Id>| g == contexto;
-    for v in modelo.vertices.values() {
-        if no_grupo(v.group) && v.p.distance(p) < sketchcraft::model::WELD {
-            return v.p;
+///
+/// O modelo é varrido uma vez: só entram na conta os vértices, arestas e faces que algum ponto pode tocar (a caixa
+/// dos pontos com uma folga de tolerância). Um círculo de 360 lados não varre as 20 mil entidades 360 vezes. O resultado
+/// é o de levar um ponto de cada vez (o teste diferencial em `testes_de_levar` confere).
+fn levar_ao_plano_de_todos(modelo: &Model, contexto: Contexto, pontos: &[DVec3]) -> Vec<DVec3> {
+    if pontos.is_empty() {
+        return Vec::new();
+    }
+    let (lo, hi) = pontos.iter().fold(
+        (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
+        |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+    );
+    // A folga cobre cada teste: o vértice (1 µm), a aresta (1 µm) e o plano da face (`DESVIO_DE_PLANO_M`).
+    let folga = DESVIO_DE_PLANO_M
+        .max(TOLERANCIA_DE_ARESTA_M)
+        .max(sketchcraft::model::WELD);
+    let perto = Perto::do_modelo(
+        modelo,
+        contexto,
+        lo - DVec3::splat(folga),
+        hi + DVec3::splat(folga),
+    );
+    pontos.iter().map(|p| perto.levar(*p)).collect()
+}
+
+/// O que um ponto pode tocar no grupo, já filtrado pela caixa dos pontos (na ordem do modelo, como `levar_ao_plano`
+/// varria). Cada face leva o contorno e os furos já no plano dela (a base em 2D não muda de um ponto para outro).
+struct Perto {
+    vertices: Vec<DVec3>,
+    arestas: Vec<(DVec3, DVec3)>,
+    faces: Vec<FacePerto>,
+}
+
+struct FacePerto {
+    id: Id,
+    /// O primeiro ponto do contorno é o do plano; `n` é a normal do contorno.
+    primeiro: DVec3,
+    n: DVec3,
+    u: DVec3,
+    v: DVec3,
+    contorno: Vec<glam::DVec2>,
+    furos: Vec<Vec<glam::DVec2>>,
+}
+
+impl Perto {
+    fn do_modelo(modelo: &Model, contexto: Contexto, lo: DVec3, hi: DVec3) -> Perto {
+        let dentro = |q: DVec3| q.cmpge(lo).all() && q.cmple(hi).all();
+        let no_grupo = |g: Option<Id>| g == contexto;
+        let vertices = modelo
+            .vertices
+            .values()
+            .filter(|v| no_grupo(v.group) && dentro(v.p))
+            .map(|v| v.p)
+            .collect();
+        let arestas = modelo
+            .edges
+            .values()
+            .filter(|e| no_grupo(e.group))
+            .map(|e| (modelo.p(e.a), modelo.p(e.b)))
+            .filter(|(a, b)| {
+                // A caixa do segmento cruza a dos pontos (o segmento toca um ponto só se a caixa dele cruza).
+                a.min(*b).cmple(hi).all() && a.max(*b).cmpge(lo).all()
+            })
+            .collect();
+        let mut faces = Vec::new();
+        for (&id, face) in &modelo.faces {
+            if !no_grupo(face.group) || face.outer.len() < 3 {
+                continue;
+            }
+            let contorno = modelo.pts(&face.outer);
+            let (min, max) = contorno.iter().fold(
+                (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
+                |(a, b), p| (a.min(*p), b.max(*p)),
+            );
+            if !(min.cmple(hi).all() && max.cmpge(lo).all()) {
+                continue;
+            }
+            let n = geom::newell(&contorno);
+            if n == DVec3::ZERO {
+                continue;
+            }
+            let (u, v) = geom::basis(n);
+            let furos = face
+                .holes
+                .iter()
+                .map(|h| geom::to2d(&modelo.pts(h), u, v))
+                .collect();
+            faces.push(FacePerto {
+                id,
+                primeiro: contorno[0],
+                n,
+                u,
+                v,
+                contorno: geom::to2d(&contorno, u, v),
+                furos,
+            });
+        }
+        Perto {
+            vertices,
+            arestas,
+            faces,
         }
     }
-    let mut melhor_aresta: Option<(f64, DVec3)> = None;
-    for e in modelo.edges.values().filter(|e| no_grupo(e.group)) {
-        let (a, b) = (modelo.p(e.a), modelo.p(e.b));
-        let (d, perto) = ponto_no_segmento(p, a, b);
-        if d < TOLERANCIA_DE_ARESTA_M && melhor_aresta.is_none_or(|(d0, _)| d < d0) {
-            melhor_aresta = Some((d, perto));
+
+    /// `levar_ao_plano` para um ponto, com as mesmas regras e na mesma ordem de desempate.
+    fn levar(&self, p: DVec3) -> DVec3 {
+        for v in &self.vertices {
+            if v.distance(p) < sketchcraft::model::WELD {
+                return *v;
+            }
         }
+        let mut melhor_aresta: Option<(f64, DVec3)> = None;
+        for (a, b) in &self.arestas {
+            let (d, perto) = ponto_no_segmento(p, *a, *b);
+            if d < TOLERANCIA_DE_ARESTA_M && melhor_aresta.is_none_or(|(d0, _)| d < d0) {
+                melhor_aresta = Some((d, perto));
+            }
+        }
+        if let Some((d, perto)) = melhor_aresta {
+            // Ponto que já está na aresta (a conta do editor, a menos de arredondamento) entra como veio, bit a bit.
+            return if d < 1e-12 { p } else { perto };
+        }
+        let mut melhor: Option<(f64, Id, DVec3)> = None;
+        for f in &self.faces {
+            let desvio = (p - f.primeiro).dot(f.n);
+            if desvio.abs() > DESVIO_DE_PLANO_M {
+                continue;
+            }
+            let q = p - f.n * desvio;
+            let q2 = geom::to2d(&[q], f.u, f.v)[0];
+            if !geom::inside_or_on(q2, &f.contorno) {
+                continue;
+            }
+            if f.furos.iter().any(|h| geom::inside(q2, h)) {
+                continue;
+            }
+            let melhor_ate_aqui = melhor.is_none_or(|(d, g, _)| (desvio.abs(), f.id) < (d, g));
+            if melhor_ate_aqui {
+                melhor = Some((desvio.abs(), f.id, q));
+            }
+        }
+        melhor.map_or(p, |(_, _, q)| q)
     }
-    if let Some((d, perto)) = melhor_aresta {
-        // Ponto que já está na aresta (a conta do editor, a menos de arredondamento) entra como veio, bit a bit.
-        return if d < 1e-12 { p } else { perto };
-    }
-    let mut melhor: Option<(f64, Id, DVec3)> = None;
-    for (&f, face) in &modelo.faces {
-        if !no_grupo(face.group) || face.outer.len() < 3 {
-            continue;
-        }
-        let contorno = modelo.pts(&face.outer);
-        let n = geom::newell(&contorno);
-        if n == DVec3::ZERO {
-            continue;
-        }
-        let desvio = (p - contorno[0]).dot(n);
-        if desvio.abs() > DESVIO_DE_PLANO_M {
-            continue;
-        }
-        let q = p - n * desvio;
-        let (u, v) = geom::basis(n);
-        let q2 = geom::to2d(&[q], u, v)[0];
-        if !geom::inside_or_on(q2, &geom::to2d(&contorno, u, v)) {
-            continue;
-        }
-        let em_furo = face
-            .holes
-            .iter()
-            .any(|h| geom::inside(q2, &geom::to2d(&modelo.pts(h), u, v)));
-        if em_furo {
-            continue;
-        }
-        let melhor_ate_aqui = melhor.is_none_or(|(d, g, _)| (desvio.abs(), f) < (d, g));
-        if melhor_ate_aqui {
-            melhor = Some((desvio.abs(), f, q));
-        }
-    }
-    melhor.map_or(p, |(_, _, q)| q)
 }
 
 /// A distância de `p` ao segmento de `a` a `b`, e o ponto do segmento mais próximo dele.
@@ -743,4 +832,154 @@ fn indice_de_lados(modelo: &Model) -> HashMap<(Id, Id), Vec<Id>> {
         }
     }
     indice
+}
+
+#[cfg(test)]
+mod testes_de_levar {
+    //! `levar_ao_plano_de_todos` tem de dar o mesmo que levar cada ponto com `levar_ao_plano_antigo`, a versão que
+    //! varria o modelo inteiro por ponto (guardada aqui só como referência do teste diferencial).
+    use super::*;
+
+    /// A versão antiga, verbatim: varre vértices, arestas e faces do modelo para cada ponto.
+    fn levar_ao_plano_antigo(modelo: &Model, contexto: Contexto, p: DVec3) -> DVec3 {
+        let no_grupo = |g: Option<Id>| g == contexto;
+        for v in modelo.vertices.values() {
+            if no_grupo(v.group) && v.p.distance(p) < sketchcraft::model::WELD {
+                return v.p;
+            }
+        }
+        let mut melhor_aresta: Option<(f64, DVec3)> = None;
+        for e in modelo.edges.values().filter(|e| no_grupo(e.group)) {
+            let (a, b) = (modelo.p(e.a), modelo.p(e.b));
+            let (d, perto) = ponto_no_segmento(p, a, b);
+            if d < TOLERANCIA_DE_ARESTA_M && melhor_aresta.is_none_or(|(d0, _)| d < d0) {
+                melhor_aresta = Some((d, perto));
+            }
+        }
+        if let Some((d, perto)) = melhor_aresta {
+            return if d < 1e-12 { p } else { perto };
+        }
+        let mut melhor: Option<(f64, Id, DVec3)> = None;
+        for (&f, face) in &modelo.faces {
+            if !no_grupo(face.group) || face.outer.len() < 3 {
+                continue;
+            }
+            let contorno = modelo.pts(&face.outer);
+            let n = geom::newell(&contorno);
+            if n == DVec3::ZERO {
+                continue;
+            }
+            let desvio = (p - contorno[0]).dot(n);
+            if desvio.abs() > DESVIO_DE_PLANO_M {
+                continue;
+            }
+            let q = p - n * desvio;
+            let (u, v) = geom::basis(n);
+            let q2 = geom::to2d(&[q], u, v)[0];
+            if !geom::inside_or_on(q2, &geom::to2d(&contorno, u, v)) {
+                continue;
+            }
+            let em_furo = face
+                .holes
+                .iter()
+                .any(|h| geom::inside(q2, &geom::to2d(&modelo.pts(h), u, v)));
+            if em_furo {
+                continue;
+            }
+            let melhor_ate_aqui = melhor.is_none_or(|(d, g, _)| (desvio.abs(), f) < (d, g));
+            if melhor_ate_aqui {
+                melhor = Some((desvio.abs(), f, q));
+            }
+        }
+        melhor.map_or(p, |(_, _, q)| q)
+    }
+
+    /// Gerador pseudoaleatório (xorshift): a mesma sequência em toda rodada.
+    struct Sorteio(u64);
+    impl Sorteio {
+        fn prox(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        /// Um número em [0, k).
+        fn ate(&mut self, k: u64) -> u64 {
+            (self.prox() >> 11) % k
+        }
+        /// Um número em [0, 1).
+        fn real(&mut self) -> f64 {
+            (self.prox() >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    #[test]
+    fn mesmo_resultado_que_levar_um_a_um_em_modelos_com_linhas_e_faces() {
+        // Um plano com linhas e retângulos em grade de 5 cm, e pontos em grade, na grade com desvio de 1 µm e de
+        // 5 µm, e pontos soltos: os casos de vértice, de aresta, de face, de furo e de fora de tudo.
+        for semente in 0..12u64 {
+            let mut r = Sorteio(semente * 7919 + 13);
+            let mut m = ModeloLivre::novo();
+            for _ in 0..14 {
+                let (a, b) = (r.ate(12) as f64 * 0.05, r.ate(12) as f64 * 0.05);
+                let (c, d) = (r.ate(12) as f64 * 0.05, r.ate(12) as f64 * 0.05);
+                let _ = super::desenhar_linha(
+                    &mut m,
+                    None,
+                    DVec3::new(a, b, 0.0),
+                    DVec3::new(c, d, 0.0),
+                    None,
+                );
+            }
+            for _ in 0..4 {
+                let (x, y) = (r.ate(12) as f64 * 0.05, r.ate(12) as f64 * 0.05);
+                let _ = super::desenhar_retangulo(
+                    &mut m,
+                    None,
+                    [
+                        DVec3::new(x, y, 0.0),
+                        DVec3::new(x + 0.1, y, 0.0),
+                        DVec3::new(x + 0.1, y + 0.1, 0.0),
+                        DVec3::new(x, y + 0.1, 0.0),
+                    ],
+                    None,
+                );
+            }
+            let mut pontos = Vec::new();
+            for _ in 0..200 {
+                let base = DVec3::new(r.ate(12) as f64 * 0.05, r.ate(12) as f64 * 0.05, 0.0);
+                let desvio = [0.0, 1e-6, -1e-6, 5e-6, -5e-6, 2e-5][r.ate(6) as usize];
+                let livre = DVec3::new(
+                    r.real() * 0.7 - 0.05,
+                    r.real() * 0.7 - 0.05,
+                    r.real() * 1e-4,
+                );
+                let p = match r.ate(3) {
+                    0 => base + DVec3::new(0.0, 0.0, desvio),
+                    1 => base + DVec3::new(desvio, 0.0, 0.0),
+                    _ => livre,
+                };
+                pontos.push(p);
+            }
+            let um_a_um: Vec<DVec3> = pontos
+                .iter()
+                .map(|p| levar_ao_plano_antigo(m.modelo(), None, *p))
+                .collect();
+            let de_uma_vez = levar_ao_plano_de_todos(m.modelo(), None, &pontos);
+            assert_eq!(de_uma_vez.len(), um_a_um.len());
+            for (i, (novo, velho)) in de_uma_vez.iter().zip(&um_a_um).enumerate() {
+                assert!(
+                    novo.to_array().map(f64::to_bits) == velho.to_array().map(f64::to_bits),
+                    "semente {semente}, ponto {i} {:?}: de uma vez {novo:?}, um a um {velho:?}",
+                    pontos[i]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sem_pontos_nao_ha_o_que_levar() {
+        let m = ModeloLivre::novo();
+        assert!(levar_ao_plano_de_todos(m.modelo(), None, &[]).is_empty());
+    }
 }

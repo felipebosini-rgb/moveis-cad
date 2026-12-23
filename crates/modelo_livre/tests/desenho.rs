@@ -1934,3 +1934,45 @@ fn apagar_a_aresta_entre_faces_a_3_e_10_graus_tira_as_duas() {
         assert_eq!(m.modelo().faces.len(), 0, "{graus} graus");
     }
 }
+
+// --- Rodada 4, item 4: o círculo cabe no teto com 20 mil entidades no modelo ---------------------------------------
+
+/// Medição, não regressão: 769 caixas (19 994 entidades) e um círculo no topo da primeira, mediana de 5 cópias. Os
+/// tetos são os do contrato: 24 e 96 lados até 100 ms, 360 até 300 ms. Rodar em release, um de cada vez:
+/// `cargo test --release -p modelo_livre --test desenho circulo_com_20_mil -- --ignored --nocapture`.
+#[test]
+#[ignore = "medição: rode em release com --ignored --nocapture"]
+fn circulo_com_20_mil_entidades_cabe_no_teto() {
+    let base = modelo_livre::casos::caixas_diretas(769);
+    println!(
+        "entidades {}",
+        modelo_livre::contar_entidades(base.modelo())
+    );
+    for (lados, teto_ms) in [(24usize, 100.0), (96, 100.0), (360, 300.0)] {
+        let mut tempos: Vec<f64> = (0..5)
+            .map(|_| {
+                let mut m = base.clone();
+                let t = std::time::Instant::now();
+                desenho::desenhar_circulo(
+                    &mut m,
+                    None,
+                    p(0.3, 0.3, 0.6),
+                    DVec3::Z,
+                    DVec3::X,
+                    0.1,
+                    lados,
+                    None,
+                )
+                .expect("círculo");
+                t.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        tempos.sort_by(f64::total_cmp);
+        let mediana = tempos[2];
+        println!("círculo {lados} lados: {mediana:.0} ms (teto {teto_ms:.0} ms)");
+        assert!(
+            mediana <= teto_ms,
+            "círculo de {lados} lados: {mediana:.0} ms passa do teto de {teto_ms:.0} ms"
+        );
+    }
+}

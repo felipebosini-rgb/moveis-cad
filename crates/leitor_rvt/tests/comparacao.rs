@@ -23,6 +23,8 @@ struct Cena {
     w2_dx: f64,
     /// Pavimento da W2: 0 ou 1.
     w2_pavimento: usize,
+    /// W2 no mesmo lugar, mas contida no segundo pavimento.
+    w2_contida_no_pavimento_2: bool,
     /// W2 fora do arquivo.
     sem_w2: bool,
     /// A janela J1 é gravada como IFCDOOR (classe trocada).
@@ -57,6 +59,8 @@ struct Cena {
     porta_dx: f64,
     /// Comprimento extra da parede W1 (mm).
     w1_comprimento: f64,
+    /// A laje do pavimento 2 fora do arquivo.
+    sem_laje1: bool,
 }
 
 impl Default for Cena {
@@ -69,6 +73,7 @@ impl Default for Cena {
             w1_invertida: false,
             w2_dx: 0.0,
             w2_pavimento: 0,
+            w2_contida_no_pavimento_2: false,
             sem_w2: false,
             janela_como_porta: false,
             cota_pavimento2: 3000.0,
@@ -86,6 +91,7 @@ impl Default for Cena {
             fonte_w1: None,
             porta_dx: 0.0,
             w1_comprimento: 0.0,
+            sem_laje1: false,
         }
     }
 }
@@ -326,7 +332,7 @@ fn ifc(cena: &Cena) -> String {
             dims: [3000.0, 200.0, 2800.0],
         };
         let id = peca(&mut f, &w2, contexto, eixo_zero);
-        if cena.w2_pavimento == 0 {
+        if cena.w2_pavimento == 0 && !cena.w2_contida_no_pavimento_2 {
             no0.push(id);
         } else {
             no1.push(id);
@@ -405,7 +411,9 @@ fn ifc(cena: &Cena) -> String {
         centro: [2000.0, 1500.0],
         dims: [4000.0, 3000.0, 200.0],
     };
-    no1.push(peca(&mut f, &laje1, contexto, eixo_zero));
+    if !cena.sem_laje1 {
+        no1.push(peca(&mut f, &laje1, contexto, eixo_zero));
+    }
 
     let lista = |ids: &[u32]| {
         ids.iter()
@@ -564,8 +572,48 @@ fn mover_parede_6_mm_reprova() {
         w1: [0.0, 6.0],
         ..Cena::default()
     });
-    assert!(!r.reprovacoes().is_empty());
-    assert!(r.erros_silenciosos_total >= 1);
+    // 6 mm cabem na tolerância do mesmo espaço (10 mm): quem reprova é o eixo da parede nativa, e só ele.
+    assert_eq!(
+        r.reprovacoes(),
+        ["1 parede(s) nativa(s) com eixo ou comprimento acima da tolerância"]
+    );
+    assert_eq!((r.mesmo_espaco.certas, r.mesmo_espaco.total()), (3, 3));
+    assert_eq!(r.mesmo_espaco.certas_com_outra_caixa, 1);
+    // A medida antiga continua mostrando o erro silencioso.
+    assert_eq!(r.erros_por_classe.get("parede"), Some(&1));
+    assert_eq!(r.erros_silenciosos_total, 1);
+    assert!(
+        r.erros_silenciosos[0]
+            .motivo
+            .starts_with("envelope de 6.0 mm"),
+        "{:?}",
+        r.erros_silenciosos
+    );
+}
+
+/// Acima de 10 mm a mesma parede reprova também pelo espaço.
+#[test]
+fn mover_parede_12_mm_reprova_pelo_espaco() {
+    let r = contra_padrao(&Cena {
+        w1: [0.0, 12.0],
+        ..Cena::default()
+    });
+    reprovado_com(&r, "parede: 2 de 3 no mesmo espaço (66.7%), abaixo de 95%");
+}
+
+/// A W2 no mesmo lugar, mas contida no pavimento de cima: avisa, e não reprova por isso.
+#[test]
+fn parede_que_muda_de_pavimento_avisa_sem_reprovar() {
+    const AVISO: &str = "parede: 1 em pavimento diferente do da referência";
+    let r = contra_padrao(&Cena {
+        w2_contida_no_pavimento_2: true,
+        ..Cena::default()
+    });
+    assert!(r.avisos.iter().any(|a| a == AVISO), "{:?}", r.avisos);
+    assert_eq!(r.mesmo_espaco.certas, 3);
+    aprovado(&r);
+    let r = contra_padrao(&Cena::default());
+    assert!(r.avisos.is_empty(), "{:?}", r.avisos);
 }
 
 #[test]
@@ -1167,14 +1215,35 @@ fn guid_repetido_nao_pareia_parede_nativa() {
 fn elemento_a_mais_no_teste_vira_aviso_e_nao_reprova() {
     let teste = ifc(&Cena::default());
     let referencia = ifc(&Cena {
-        sem_w2: true,
+        sem_laje1: true,
         ..Cena::default()
     });
     let r = comparar_textos(&teste, &referencia, &[]).expect("comparar");
     assert!(r.reprovacoes().is_empty(), "{:?}", r.reprovacoes());
     assert_eq!(
         r.avisos,
+        vec!["laje: 1 no teste sem par na referência".to_string()]
+    );
+}
+
+/// Parede é diferente das outras classes: a mais conta como erro na medida "mesmo espaço".
+#[test]
+fn parede_a_mais_no_teste_vira_aviso_e_reprova() {
+    let teste = ifc(&Cena::default());
+    let referencia = ifc(&Cena {
+        sem_w2: true,
+        ..Cena::default()
+    });
+    let r = comparar_textos(&teste, &referencia, &[]).expect("comparar");
+    assert_eq!(
+        r.avisos,
         vec!["parede: 1 no teste sem par na referência".to_string()]
+    );
+    assert_eq!(
+        r.reprovacoes(),
+        vec![
+            "parede: 2 de 3 no mesmo espaço (66.7%), abaixo de 95%; 1 a mais no teste".to_string()
+        ]
     );
 }
 

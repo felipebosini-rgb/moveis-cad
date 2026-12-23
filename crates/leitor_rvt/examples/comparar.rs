@@ -8,6 +8,9 @@
 //! traz o ano, a confiança declarada, as contagens, as fontes, os sinais de leitura incompleta e o
 //! tempo da leitura.
 //!
+//! As paredes são aprovadas pela medida "mesmo espaço" (seção própria da saída, objeto `mesmo_espaco` do
+//! JSON). A medida antiga, parede por parede, sai como informação.
+//!
 //! `aproximados.txt` tem um GlobalId do teste por linha. Código de saída: 0 aprovado, 1 reprovado,
 //! 2 erro de uso, de leitura ou de comparação. Os nomes dos arquivos não entram na saída.
 
@@ -20,6 +23,7 @@ use std::time::Duration;
 use leitor_ifc::{Conversao, Leitura, Opcoes, OpcoesConversao, converter, ler_arquivo, ler_bytes};
 use leitor_rvt::Confianca;
 use leitor_rvt::comparacao::{LISTA_MAXIMA, Lado, Resultado, Tolerancias, comparar};
+use leitor_rvt::mesmo_espaco::TOLERANCIA_MM;
 
 const USO: &str =
     "uso: comparar <teste.ifc|teste.rvt> <referencia.ifc> [aproximados.txt] [--formato texto|json]";
@@ -164,6 +168,8 @@ struct InfoRvt {
     fontes: BTreeMap<String, usize>,
     /// Sinais, em português, de que o modelo pode estar incompleto (`Relatorio::incompleto`).
     incompleto: Vec<String>,
+    /// Paredes desenhadas pela malha salva, com contorno calculado, e com malha que difere do cálculo.
+    paredes_malha: [usize; 3],
     tempo_total: Duration,
 }
 
@@ -187,6 +193,11 @@ fn ler_rvt(caminho: &str) -> Result<(Leitura, InfoRvt), String> {
             .collect(),
         fontes: r.fontes.clone(),
         incompleto: r.incompleto.clone(),
+        paredes_malha: [
+            r.paredes_da_malha.len(),
+            r.paredes_calculadas.len(),
+            r.paredes_com_malha_divergente.len(),
+        ],
         tempo_total: r.tempo_total,
     };
     let leitura =
@@ -227,6 +238,12 @@ fn texto_rvt(s: &mut String, info: &InfoRvt) {
     for sinal in &info.incompleto {
         let _ = writeln!(s, "  sinal de leitura incompleta: {sinal}");
     }
+    let [da_malha, calculadas, divergentes] = info.paredes_malha;
+    let _ = writeln!(
+        s,
+        "  paredes: {da_malha} pela malha salva (comprimento a conferir), {calculadas} com contorno \
+         calculado; a malha difere do cálculo em {divergentes}"
+    );
     let _ = writeln!(s, "  tempo total: {} ms", info.tempo_total.as_millis());
     let _ = writeln!(s);
 }
@@ -245,6 +262,90 @@ fn motivos_txt(m: &BTreeMap<String, usize>) -> String {
         .map(|(k, v)| format!("{k}: {v}"))
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+/// Paredes pelo espaço que ocupam: a medida que aprova ou reprova.
+fn texto_mesmo_espaco(s: &mut String, r: &Resultado) {
+    let m = &r.mesmo_espaco;
+    let _ = writeln!(
+        s,
+        "\nParedes no mesmo espaço: {} de {} ({}); referência {}, teste {}, a mais {}",
+        m.certas,
+        m.total(),
+        m.percentual()
+            .map_or("-".to_string(), |p| format!("{p:.1}%")),
+        m.referencia,
+        m.teste,
+        m.a_mais
+    );
+    let _ = writeln!(
+        s,
+        "  das certas, {} com a caixa diferente: o comprimento da parede sozinha não serve de medida; maior \
+         diferença de envelope entre as certas {} mm",
+        m.certas_com_outra_caixa,
+        opt(m.maior_envelope_certas_mm)
+    );
+    let _ = writeln!(
+        s,
+        "  sobrepostas a outro elemento da referência (fora das certas): {}",
+        m.sobrepostas_a_outro_elemento
+    );
+    let _ = writeln!(
+        s,
+        "  malhas abertas, recusadas (teste / referência): {} / {}",
+        m.malhas_abertas_teste, m.malhas_abertas_referencia
+    );
+    let _ = writeln!(
+        s,
+        "  paredes finas, de até {TOLERANCIA_MM:.0} mm, decididas pela caixa (teste / referência): {} / {}",
+        m.finas_teste, m.finas_referencia
+    );
+    let _ = writeln!(
+        s,
+        "  pares de paredes sobrepostas (teste / referência): {} / {}",
+        m.sobreposicoes_teste, m.sobreposicoes_referencia
+    );
+    let motivos: BTreeMap<String, usize> = m
+        .por_motivo()
+        .into_iter()
+        .map(|(k, n)| (k.texto().to_string(), n))
+        .collect();
+    let _ = writeln!(
+        s,
+        "  erradas: {} ({}); maior trecho {:.0} mm; maior diferença de envelope {} mm (lista até {LISTA_MAXIMA})",
+        m.erradas.len(),
+        motivos_txt(&motivos),
+        m.maior_comprimento_mm(),
+        opt(m.maior_envelope_mm())
+    );
+    for e in m.erradas.iter().take(LISTA_MAXIMA) {
+        let elementos = if e.elementos.is_empty() {
+            String::new()
+        } else {
+            let nomes: Vec<&str> = e.elementos.iter().map(String::as_str).collect();
+            format!(" | dentro de {}", nomes.join(", "))
+        };
+        let altura = e.base_topo_mm.map_or(String::new(), |[base, topo]| {
+            format!(" | base {base:+.1} | topo {topo:+.1}")
+        });
+        let _ = writeln!(
+            s,
+            "  {} | {} | trecho {:.0} | largura {} | envelope {}{altura}{elementos}",
+            e.guid,
+            e.motivo.texto(),
+            e.comprimento_mm,
+            opt(e.largura_mm),
+            opt(e.envelope_mm)
+        );
+    }
+    if let Some(g) = r.grupos.first() {
+        let silenciosos = r.erros_por_classe.get(g.nome).copied().unwrap_or(0);
+        let _ = writeln!(
+            s,
+            "  medida antiga, parede por parede (informação, não reprova): {} de {} casadas, {} delas fora de {} mm, {silenciosos} erro(s) silencioso(s)",
+            g.casados, g.referencia, g.fora_envelope, r.envelope_mm
+        );
+    }
 }
 
 fn texto(r: &Resultado, motivos: &[String], rvt: Option<&InfoRvt>) -> String {
@@ -301,6 +402,8 @@ fn texto(r: &Resultado, motivos: &[String], rvt: Option<&InfoRvt>) -> String {
         );
     }
 
+    texto_mesmo_espaco(&mut s, r);
+
     let _ = writeln!(s, "\nContagem por tipo IFC (teste / referência):");
     for (k, (t, rf)) in &r.contagens {
         let _ = writeln!(s, "  {k:<32}{t:>8}{rf:>8}");
@@ -339,8 +442,9 @@ fn texto(r: &Resultado, motivos: &[String], rvt: Option<&InfoRvt>) -> String {
 
     let _ = writeln!(
         s,
-        "\nErros silenciosos: {} (lista até {LISTA_MAXIMA})",
-        r.erros_silenciosos_total
+        "\nErros silenciosos: {}, {} fora de parede, que reprovam (lista até {LISTA_MAXIMA})",
+        r.erros_silenciosos_total,
+        r.erros_silenciosos_que_reprovam()
     );
     for (classe, n) in &r.erros_por_classe {
         let _ = writeln!(s, "  {classe}: {n}");
@@ -468,7 +572,7 @@ fn json_rvt(info: Option<&InfoRvt>) -> String {
         return "null".to_string();
     };
     format!(
-        "{{\"ano\":{},\"confianca\":{},\"elementos\":{},\"elementos_com_forma\":{},\"niveis\":{},\"aproximados\":{},\"aproximados_com_guid\":{},\"fontes\":{},\"tempo_total_ms\":{},\"incompleto\":[{}]}}",
+        "{{\"ano\":{},\"confianca\":{},\"elementos\":{},\"elementos_com_forma\":{},\"niveis\":{},\"aproximados\":{},\"aproximados_com_guid\":{},\"fontes\":{},\"paredes_malha\":{},\"paredes_calculadas\":{},\"paredes_divergentes\":{},\"tempo_total_ms\":{},\"incompleto\":[{}]}}",
         i.ano,
         json_str(confianca_txt(i.confianca)),
         i.elementos,
@@ -477,8 +581,56 @@ fn json_rvt(info: Option<&InfoRvt>) -> String {
         i.aproximados_total,
         i.aproximados.len(),
         mapa_json(&i.fontes),
+        i.paredes_malha[0],
+        i.paredes_malha[1],
+        i.paredes_malha[2],
         i.tempo_total.as_millis(),
         lista(i.incompleto.iter().map(|s| json_str(s)))
+    )
+}
+
+/// Objeto `mesmo_espaco` do JSON.
+fn json_mesmo_espaco(r: &Resultado) -> String {
+    let m = &r.mesmo_espaco;
+    let motivos: BTreeMap<String, usize> = m
+        .por_motivo()
+        .into_iter()
+        .map(|(k, n)| (k.texto().to_string(), n))
+        .collect();
+    let erradas = lista(m.erradas.iter().take(LISTA_MAXIMA).map(|e| {
+        format!(
+            "{{\"guid\":{},\"motivo\":{},\"comprimento\":{},\"largura\":{},\"envelope\":{},\"base\":{},\"topo\":{},\"elementos\":[{}]}}",
+            json_str(&e.guid),
+            json_str(e.motivo.texto()),
+            e.comprimento_mm,
+            opt_json(e.largura_mm),
+            opt_json(e.envelope_mm),
+            opt_json(e.base_topo_mm.map(|d| d[0])),
+            opt_json(e.base_topo_mm.map(|d| d[1])),
+            lista(e.elementos.iter().map(|c| json_str(c)))
+        )
+    }));
+    format!(
+        "{{\"certas\":{},\"total\":{},\"percentual\":{},\"referencia\":{},\"teste\":{},\"a_mais\":{},\"certas_com_outra_caixa\":{},\"maior_envelope_certas\":{},\"sobrepostas_a_outro_elemento\":{},\"malhas_abertas_teste\":{},\"malhas_abertas_referencia\":{},\"finas_teste\":{},\"finas_referencia\":{},\"sobreposicoes_teste\":{},\"sobreposicoes_referencia\":{},\"por_motivo\":{},\"maior_comprimento\":{},\"maior_envelope\":{},\"erradas_total\":{},\"erradas\":[{erradas}]}}",
+        m.certas,
+        m.total(),
+        opt_json(m.percentual()),
+        m.referencia,
+        m.teste,
+        m.a_mais,
+        m.certas_com_outra_caixa,
+        opt_json(m.maior_envelope_certas_mm),
+        m.sobrepostas_a_outro_elemento,
+        m.malhas_abertas_teste,
+        m.malhas_abertas_referencia,
+        m.finas_teste,
+        m.finas_referencia,
+        m.sobreposicoes_teste,
+        m.sobreposicoes_referencia,
+        mapa_json(&motivos),
+        m.maior_comprimento_mm(),
+        opt_json(m.maior_envelope_mm()),
+        m.erradas.len()
     )
 }
 
@@ -544,6 +696,7 @@ fn json(r: &Resultado, motivos: &[String], info_rvt: Option<&InfoRvt>) -> String
         )
     }));
     let fontes = mapa_json(&r.erros_silenciosos_por_fonte);
+    let mesmo_espaco = json_mesmo_espaco(r);
     let pendentes_teste = mapa_json(&r.paredes.pendentes_teste);
     let pendentes_referencia = mapa_json(&r.paredes.pendentes_referencia);
     let d = &r.distribuicao;
@@ -551,12 +704,13 @@ fn json(r: &Resultado, motivos: &[String], info_rvt: Option<&InfoRvt>) -> String
     let p = &r.paredes;
     let a = &r.aproximados;
     format!(
-        "{{\"aprovado\":{},\"leitura_rvt\":{rvt},\"reprovacoes\":[{motivos_j}],\"avisos\":[{avisos_j}],\"pavimentos_divergentes\":[{pavs}],\"pavimentos\":[{tabela}],\"atributos_elevacao\":{{\"batem\":{},\"de\":{}}},\"grupos\":[{grupos}],\"ausentes_total\":{},\"ausentes\":[{ausentes}],\"erros_silenciosos_total\":{},\"erros_silenciosos\":[{erros}],\"erros_silenciosos_por_fonte\":{fontes},\"aproximados\":{{\"total\":{},\"casados_ate_5mm\":{},\"sem_par\":{}}},\"distribuicao\":{{\"ate_1\":{},\"de_1_a_5\":{},\"de_5_a_10\":{},\"de_10_a_50\":{},\"acima_de_50\":{},\"maximo\":{},\"mediana\":{mediana}}},\"paredes\":{{\"nas_dois\":{},\"so_teste\":{},\"so_referencia\":{},\"malha_nos_dois\":{},\"fora_de_tolerancia\":{},\"pendentes_teste\":{pendentes_teste},\"pendentes_referencia\":{pendentes_referencia},\"diferencas\":[{paredes}]}}}}\n",
+        "{{\"aprovado\":{},\"leitura_rvt\":{rvt},\"reprovacoes\":[{motivos_j}],\"avisos\":[{avisos_j}],\"pavimentos_divergentes\":[{pavs}],\"pavimentos\":[{tabela}],\"atributos_elevacao\":{{\"batem\":{},\"de\":{}}},\"grupos\":[{grupos}],\"mesmo_espaco\":{mesmo_espaco},\"ausentes_total\":{},\"ausentes\":[{ausentes}],\"erros_silenciosos_total\":{},\"erros_silenciosos_que_reprovam\":{},\"erros_silenciosos\":[{erros}],\"erros_silenciosos_por_fonte\":{fontes},\"aproximados\":{{\"total\":{},\"casados_ate_5mm\":{},\"sem_par\":{}}},\"distribuicao\":{{\"ate_1\":{},\"de_1_a_5\":{},\"de_5_a_10\":{},\"de_10_a_50\":{},\"acima_de_50\":{},\"maximo\":{},\"mediana\":{mediana}}},\"paredes\":{{\"nas_dois\":{},\"so_teste\":{},\"so_referencia\":{},\"malha_nos_dois\":{},\"fora_de_tolerancia\":{},\"pendentes_teste\":{pendentes_teste},\"pendentes_referencia\":{pendentes_referencia},\"diferencas\":[{paredes}]}}}}\n",
         motivos.is_empty(),
         r.atributos_elevacao.batem,
         r.atributos_elevacao.de,
         r.ausentes_total,
         r.erros_silenciosos_total,
+        r.erros_silenciosos_que_reprovam(),
         a.total,
         a.casados_ate_5mm,
         a.sem_par,

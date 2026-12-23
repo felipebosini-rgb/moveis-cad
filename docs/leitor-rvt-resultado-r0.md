@@ -2,6 +2,8 @@
 
 Status: medido em 22/12/2026, com a biblioteca `rvt` 0.29.0 (fixada em `=0.29.0`). Aprovação da prova: card de 22/12/2026, 18:48 UTC ("Aprovar as duas provas").
 
+> Atualização de 23/12/2026: as paredes passaram a sair da malha que o Revit salva no arquivo. Os números de parede deste documento são os de antes. Os novos estão em [leitor-rvt-resultado-r0b.md](leitor-rvt-resultado-r0b.md).
+
 Amostras: o plano (linhas 85 e 97) deixava as da Autodesk de fora até o parecer jurídico. O Felipe liberou o uso depois, em mensagem de 22/12/2026, 18:49 UTC ("Usar a amostra da Autodesk"), só para teste interno. Os pares com IFC do Revit não estavam na lista do plano: são do conjunto BIM4LCA, do VTT (nordicsustainableconstruction.com, dados em cris.vtt.fi), sob CC BY-SA 4.0. Nada disso está no repositório.
 
 Veredito: o Revit 2024 foi **reprovado** pelos critérios do plano. As versões 2016, 2019, 2021, 2022 e 2023 **não foram medidas**. O pacote `leitor_rvt` não é usado pelo programa.

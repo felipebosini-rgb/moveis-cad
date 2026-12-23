@@ -2,7 +2,7 @@
 //! opcionalmente, anexa-o ao final de um executável base do instalador (overlay ZIP em streaming).
 //!
 //! ```text
-//! cargo run -p instalador --bin empacotar -- --programa <pasta> [--acervo <pasta>] [--cycles <pasta>] --versao X --saida pacote.zip [--anexar-em <executavel_base>]
+//! cargo run -p instalador --bin empacotar -- --programa <pasta> [--acervo <pasta>] [--objetos <pasta>] [--extra <pasta>] [--cycles <pasta>] --versao X --saida pacote.zip [--anexar-em <executavel_base>]
 //! ```
 
 use std::ffi::OsString;
@@ -12,11 +12,14 @@ use std::process::ExitCode;
 use instalador::empacotar::{
     OrigemDeComponente, anexar_pacote_em_executavel, empacotar_em_arquivo,
 };
-use instalador::pacote::{COMPONENTE_ACERVO, COMPONENTE_CYCLES, COMPONENTE_OBRIGATORIO};
+use instalador::pacote::{
+    COMPONENTE_ACERVO, COMPONENTE_CYCLES, COMPONENTE_EXTRA, COMPONENTE_OBJETOS,
+    COMPONENTE_OBRIGATORIO,
+};
 
 fn uso() -> ExitCode {
     eprintln!(
-        "Uso: empacotar --programa <pasta> [--acervo <pasta>] [--cycles <pasta>] --versao <X> --saida <arquivo> [--anexar-em <executavel_base>]"
+        "Uso: empacotar --programa <pasta> [--acervo <pasta>] [--objetos <pasta>] [--extra <pasta>] [--cycles <pasta>] --versao <X> --saida <arquivo> [--anexar-em <executavel_base>]"
     );
     ExitCode::from(2)
 }
@@ -34,6 +37,7 @@ fn main() -> ExitCode {
         .collect();
     let (mut programa, mut acervo, mut cycles, mut versao, mut saida, mut anexar_em) =
         (None, None, None, None, None, None);
+    let (mut objetos, mut extra) = (None, None);
     let mut iter = argumentos.iter();
     while let Some(arg) = iter.next() {
         let Some(valor) = iter.next() else {
@@ -42,6 +46,8 @@ fn main() -> ExitCode {
         match arg.as_str() {
             "--programa" => programa = Some(PathBuf::from(valor)),
             "--acervo" => acervo = Some(PathBuf::from(valor)),
+            "--objetos" => objetos = Some(PathBuf::from(valor)),
+            "--extra" => extra = Some(PathBuf::from(valor)),
             "--cycles" => cycles = Some(PathBuf::from(valor)),
             "--versao" => versao = Some(valor.clone()),
             "--saida" => saida = Some(PathBuf::from(valor)),
@@ -60,6 +66,20 @@ fn main() -> ExitCode {
     if let Some(pasta) = acervo {
         componentes.push(OrigemDeComponente {
             id: COMPONENTE_ACERVO.into(),
+            obrigatorio: false,
+            pasta,
+        });
+    }
+    if let Some(pasta) = objetos {
+        componentes.push(OrigemDeComponente {
+            id: COMPONENTE_OBJETOS.into(),
+            obrigatorio: false,
+            pasta,
+        });
+    }
+    if let Some(pasta) = extra {
+        componentes.push(OrigemDeComponente {
+            id: COMPONENTE_EXTRA.into(),
             obrigatorio: false,
             pasta,
         });

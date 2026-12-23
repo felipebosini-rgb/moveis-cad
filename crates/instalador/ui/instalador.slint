@@ -70,6 +70,8 @@ export struct Opcao {
     nota: string,
     ligado: bool,
     habilitada: bool,
+    // Linha de explicação embaixo da opção (vazia quando não há).
+    ajuda: string,
 }
 
 export struct Etapa {
@@ -145,8 +147,10 @@ component LinhaCaixa inherits Rectangle {
     in property <bool> marcado;
     in property <bool> habilitado: true;
     in property <bool> com-linha: true;
+    // Altura da linha: 40 px no desenho; a lista da tela Local usa 34 px para caber com seis opções.
+    in property <length> altura: 40px;
     callback alternado(bool);
-    height: 40px;
+    height: root.altura;
     opacity: root.habilitado ? 1 : 0.5;
     HorizontalLayout {
         width: parent.width;
@@ -667,6 +671,7 @@ export component JanelaInstalador inherits Window {
     // Confirmar.
     in property <string> conf-titulo;
     in property <string> conf-texto;
+    in property <string> conf-nota;
     in property <string> conf-aviso;
     in property <bool> conf-aviso-verde: false;
     in property <string> conf-botao;
@@ -1070,12 +1075,34 @@ export component JanelaInstalador inherits Window {
                                     height: 1px;
                                     background: Cores.linha;
                                 }
-                                for o[i] in root.opcoes : LinhaCaixa {
-                                    texto: o.nome;
-                                    nota: o.nota;
-                                    marcado: o.ligado;
-                                    habilitado: o.habilitada;
-                                    alternado(v) => { root.opcao-alternada(i, v); }
+                                for o[i] in root.opcoes : VerticalLayout {
+                                    LinhaCaixa {
+                                        texto: o.nome;
+                                        nota: o.nota;
+                                        altura: 34px;
+                                        marcado: o.ligado;
+                                        com-linha: o.ajuda == "";
+                                        habilitado: o.habilitada;
+                                        alternado(v) => { root.opcao-alternada(i, v); }
+                                    }
+                                    // Com explicação, a linha divisória fica depois dela, não entre a opção e o texto.
+                                    if o.ajuda != "" : VerticalLayout {
+                                        HorizontalLayout {
+                                            padding-left: 28px;
+                                            Text {
+                                                text: o.ajuda;
+                                                font-family: Cores.sans;
+                                                font-size: 12px;
+                                                color: Cores.tinta-suave;
+                                                wrap: word-wrap;
+                                                horizontal-stretch: 1;
+                                            }
+                                        }
+                                        Rectangle {
+                                            height: 1px;
+                                            background: Cores.linha-tabela;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1498,6 +1525,13 @@ export component JanelaInstalador inherits Window {
                                 font-family: Cores.sans;
                                 font-size: 15px;
                                 color: Cores.tinta2;
+                                wrap: word-wrap;
+                            }
+                            if root.conf-nota != "" : Text {
+                                text: root.conf-nota;
+                                font-family: Cores.sans;
+                                font-size: 14px;
+                                color: Cores.tinta;
                                 wrap: word-wrap;
                             }
                             if root.mostrar-novidades : Rectangle {

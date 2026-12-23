@@ -893,3 +893,74 @@ class PacoteExtra(unittest.TestCase):
             self.manifesto_extra(aviso_do_licenciador="Copyright Maria de Teste"), "extra"
         )
         self.assertIn("objetos/vaso_01.glb", registro)
+
+
+class PacoteExtraNaLinhaDeComando(CasoComPasta):
+    """O pacote extra pela linha de comando: instala na pasta dele, recusa o manifesto de objetos sem
+    traceback e a mensagem sem token ensina `--pacote extra`."""
+
+    def setUp(self):
+        super().setUp()
+        self.destino_extra = self.tmp / "acervo-extra"
+
+    def rodar_extra(self, manifesto, zip_caminho, pacote="extra"):
+        return subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(SCRIPT),
+                "--pacote",
+                pacote,
+                "--zip",
+                str(zip_caminho),
+                "--manifesto",
+                str(manifesto),
+                "--release",
+                str(self.tmp / "nao-existe.json"),
+                "--destino",
+                str(self.destino_extra),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    def manifesto_extra_valido(self):
+        manifesto = manifesto_de_objetos()
+        manifesto["versao"] = "acervo-extra-v1"
+        item = manifesto["itens"][0]
+        item.update(
+            {
+                "licenca": "CC-BY-4.0",
+                "autor": "Maria de Teste",
+                "fonte": "Wikimedia Commons",
+                "titulo_original": "Vaso original",
+                "url": "https://commons.wikimedia.org/wiki/File:Vaso.glb",
+                "alterado": "redimensionado",
+            }
+        )
+        return self.escrever_json("acervo.json", manifesto)
+
+    def zip_extra(self):
+        return self.escrever_zip(
+            [("objetos/vaso_01.glb", GLB_OBJETO), ("objetos/vaso_01-miniatura.jpg", MINIATURA_OBJETO)]
+        )
+
+    def test_pacote_extra_valido_e_instalado_na_pasta_dele(self):
+        resultado = self.rodar_extra(self.manifesto_extra_valido(), self.zip_extra())
+        self.assertEqual(resultado.returncode, 0, resultado.stderr)
+        self.assertEqual((self.destino_extra / "objetos/vaso_01.glb").read_bytes(), GLB_OBJETO)
+        self.assertFalse((self.tmp / "acervo-objetos").exists())
+
+    def test_manifesto_de_objetos_no_pacote_extra_e_recusado_sem_traceback(self):
+        manifesto = self.escrever_json("acervo.json", manifesto_de_objetos())
+        self.afirmar_recusado(self.rodar_extra(manifesto, self.zip_extra()), "pacote de objetos")
+
+    def test_mensagem_sem_token_do_pacote_extra_ensina_o_comando_com_pacote(self):
+        modulo = carregar_modulo_script()
+        release = {
+            "url": "https://github.com/felipebosini-rgb/moveis-cad/releases/download/acervo-extra-v1/acervo-extra-v1.zip",
+            "versao": "acervo-extra-v1",
+            "arquivo": "acervo-extra-v1.zip",
+        }
+        self.assertIn("baixar_pacote.py --pacote extra --zip", modulo.mensagem_sem_token(release, "extra"))

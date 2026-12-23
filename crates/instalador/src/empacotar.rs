@@ -22,10 +22,12 @@ use zip::write::SimpleFileOptions;
 
 use crate::erro::{Codigo, Erro, Resultado};
 use crate::pacote::{
-    ArquivoDoPacote, COMPONENTE_ACERVO, COMPONENTE_OBRIGATORIO, Componente, FORMATO, Manifesto,
-    NOME_MANIFESTO, PRODUTO, Pacote, TAMANHO_BUFFER, resumo_para_hex, sha256_de_arquivo,
-    validar_caminho_relativo, validar_manifesto,
+    ArquivoDoPacote, COMPONENTE_ACERVO, COMPONENTE_EXTRA, COMPONENTE_OBJETOS,
+    COMPONENTE_OBRIGATORIO, Componente, FORMATO, Manifesto, NOME_MANIFESTO, PRODUTO, Pacote,
+    TAMANHO_BUFFER, resumo_para_hex, sha256_de_arquivo, validar_caminho_relativo,
+    validar_manifesto,
 };
+use std::collections::{HashMap, HashSet};
 
 /// O arquivo com a licença MIT da OpenSKP (leitura de .skp), que vai junto do programa: a MIT pede
 /// o aviso de copyright e o texto nas cópias. A pasta do programa sem ele não vira pacote.
@@ -68,6 +70,65 @@ pub const LICENCAS_ACERVO_OBRIGATORIAS: [&str; 2] = [
     "acervo/LICENCAS/CC0-1.0.txt",
     "acervo/LICENCAS/Apache-2.0.txt",
 ];
+
+/// Um pacote de biblioteca opcional (objetos 3D ou modelos extras): a pasta dentro do pacote do
+/// programa e o que a pasta de origem precisa ter. Além disso, o `acervo.json` lista cada arquivo
+/// (caminho, tamanho e sha256), e a pasta só vira pacote se bater com ele.
+struct PacoteDeBiblioteca {
+    /// Pasta dentro do pacote (e ao lado do programa, na instalação), como `acervo-objetos`.
+    pasta: &'static str,
+    /// Começo da versão do `acervo.json` deste pacote (`acervo-objetos-v1`); outra versão é de outro pacote.
+    prefixo_versao: &'static str,
+    /// Arquivos que a pasta de origem tem de ter (caminhos com `/`).
+    obrigatorios: &'static [&'static str],
+}
+
+/// Pacote de objetos 3D: o manifesto, o `release.json`, o `LEIA-ME.md` e as duas licenças CC0/Apache.
+const PACOTE_OBJETOS: PacoteDeBiblioteca = PacoteDeBiblioteca {
+    pasta: "acervo-objetos",
+    prefixo_versao: "acervo-objetos-",
+    obrigatorios: &[
+        "acervo.json",
+        "release.json",
+        "LEIA-ME.md",
+        "LICENCAS/CC0-1.0.txt",
+        "LICENCAS/Apache-2.0.txt",
+    ],
+};
+
+/// Pacote de modelos extras: como o de objetos, mas com a licença CC BY 4.0 (crédito obrigatório).
+const PACOTE_EXTRA: PacoteDeBiblioteca = PacoteDeBiblioteca {
+    pasta: "acervo-extra",
+    prefixo_versao: "acervo-extra-",
+    obrigatorios: &[
+        "acervo.json",
+        "release.json",
+        "LEIA-ME.md",
+        "LICENCAS/CC-BY-4.0.txt",
+    ],
+};
+
+/// Os arquivos soltos que o pacote de biblioteca aceita além dos listados no `acervo.json`.
+const SOLTOS_DE_BIBLIOTECA: [&str; 3] = ["acervo.json", "release.json", "LEIA-ME.md"];
+
+/// A pasta dentro do pacote de um componente que é uma pasta de biblioteca (ou `acervo`).
+fn pasta_no_pacote(id: &str) -> Option<&'static str> {
+    match id {
+        COMPONENTE_ACERVO => Some("acervo"),
+        COMPONENTE_OBJETOS => Some(PACOTE_OBJETOS.pasta),
+        COMPONENTE_EXTRA => Some(PACOTE_EXTRA.pasta),
+        _ => None,
+    }
+}
+
+/// As regras do pacote de biblioteca do componente, se ele for um (objetos ou extra).
+fn pacote_de_biblioteca(id: &str) -> Option<&'static PacoteDeBiblioteca> {
+    match id {
+        COMPONENTE_OBJETOS => Some(&PACOTE_OBJETOS),
+        COMPONENTE_EXTRA => Some(&PACOTE_EXTRA),
+        _ => None,
+    }
+}
 
 /// Uma pasta de componente a empacotar.
 #[derive(Clone, Debug)]
@@ -232,15 +293,20 @@ fn empacotar_em_escritor<W: Write + Seek>(
         // pelo `baixar_pacote.py --zip` (com `acervo.json` na raiz). Prefixamos com `acervo/`
         // para que o instalador extraia em `<pasta_instalacao>/acervo/` ao lado do executável,
         // sem duplicar caso a pasta já venha aninhada em `acervo/`.
-        let prefixar_acervo = origem.id == COMPONENTE_ACERVO
-            && !encontrados.is_empty()
-            && !encontrados.iter().all(|r| r.starts_with("acervo/"));
+        // O mesmo vale para os pacotes de biblioteca (`acervo-objetos/`, `acervo-extra/`).
+        let pasta_do_componente = pasta_no_pacote(&origem.id);
+        let prefixar_acervo = pasta_do_componente.is_some_and(|pasta| {
+            !encontrados.is_empty()
+                && !encontrados
+                    .iter()
+                    .all(|r| r.starts_with(&format!("{pasta}/")))
+        });
 
         let mut caminhos_no_pacote: Vec<(String, PathBuf)> = Vec::with_capacity(encontrados.len());
         for relativo in encontrados {
             let caminho_no_disco = origem.pasta.join(relativo_no_disco(&relativo));
             let caminho_no_pacote = if prefixar_acervo {
-                let prefixado = format!("acervo/{relativo}");
+                let prefixado = format!("{}/{relativo}", pasta_do_componente.unwrap_or_default());
                 validar_caminho_relativo(&prefixado).map_err(|motivo| {
                     Erro::new(
                         Codigo::CaminhoNaoPermitido,
@@ -270,8 +336,25 @@ fn empacotar_em_escritor<W: Write + Seek>(
             conferir_estrutura_acervo(&caminhos_no_pacote)?;
         }
 
+        let esperados = match pacote_de_biblioteca(&origem.id) {
+            Some(regras) => Some(conferir_pacote_de_biblioteca(
+                regras,
+                &origem.pasta,
+                &caminhos_no_pacote,
+            )?),
+            None => None,
+        };
+        // Pasta de biblioteca sem nenhum arquivo listado no manifesto: o componente fica fora do
+        // pacote (a tela não oferece uma opção vazia).
+        if esperados.as_ref().is_some_and(HashMap::is_empty) {
+            continue;
+        }
+
         for (caminho_no_pacote, caminho_no_disco) in caminhos_no_pacote {
             let (tamanho, sha256) = sha256_de_arquivo(&caminho_no_disco)?;
+            if let Some(esperados) = &esperados {
+                conferir_contra_manifesto(esperados, &caminho_no_pacote, tamanho, &sha256)?;
+            }
             arquivos.push(ArquivoDoPacote {
                 caminho: caminho_no_pacote.clone(),
                 tamanho,
@@ -332,6 +415,157 @@ fn conferir_estrutura_acervo(caminhos: &[(String, PathBuf)]) -> Resultado<()> {
         }
     }
     Ok(())
+}
+
+/// Confere a pasta de um pacote de biblioteca (objetos ou extra) contra o `acervo.json` dela: os
+/// arquivos obrigatórios existem; cada arquivo listado no manifesto existe na pasta (falta é erro);
+/// e só entra no pacote o que o manifesto lista, mais os soltos permitidos e as licenças em
+/// `LICENCAS/`. Devolve o que o manifesto espera de cada arquivo, pelo caminho no pacote, com
+/// tamanho e sha256 (a conferência do hash é feita depois, ao ler cada arquivo).
+fn conferir_pacote_de_biblioteca(
+    regras: &PacoteDeBiblioteca,
+    pasta: &Path,
+    caminhos: &[(String, PathBuf)],
+) -> Resultado<HashMap<String, (u64, String)>> {
+    let prefixo = regras.pasta;
+    let nomes: HashSet<&str> = caminhos.iter().map(|(r, _)| r.as_str()).collect();
+    for obrigatorio in regras.obrigatorios {
+        if !nomes.contains(format!("{prefixo}/{obrigatorio}").as_str()) {
+            return Err(Erro::new(
+                Codigo::PacoteInvalido,
+                format!("a pasta de {prefixo} precisa ter {obrigatorio}"),
+            )
+            .em(pasta));
+        }
+    }
+
+    let caminho_manifesto = pasta.join("acervo.json");
+    let bytes =
+        std::fs::read(&caminho_manifesto).map_err(|e| Erro::arquivo(&caminho_manifesto, &e))?;
+    let manifesto: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
+        Erro::new(
+            Codigo::PacoteInvalido,
+            format!("acervo.json de {prefixo} ilegível: {e}"),
+        )
+        .em(&caminho_manifesto)
+    })?;
+    let versao_do_manifesto = manifesto
+        .get("versao")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if !versao_do_manifesto.starts_with(regras.prefixo_versao) {
+        return Err(Erro::new(
+            Codigo::PacoteInvalido,
+            format!(
+                "o acervo.json não é do pacote {prefixo}: a versão tem de começar com {}",
+                regras.prefixo_versao
+            ),
+        )
+        .em(&caminho_manifesto));
+    }
+    let itens = manifesto
+        .get("itens")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| {
+            Erro::new(
+                Codigo::PacoteInvalido,
+                format!("acervo.json de {prefixo} sem a lista de itens"),
+            )
+            .em(&caminho_manifesto)
+        })?;
+
+    let mut esperados: HashMap<String, (u64, String)> = HashMap::new();
+    for item in itens {
+        let arquivos = item
+            .get("arquivos")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten();
+        for arquivo in arquivos {
+            let (Some(caminho), Some(tamanho), Some(sha)) = (
+                arquivo.get("caminho").and_then(serde_json::Value::as_str),
+                arquivo.get("bytes").and_then(serde_json::Value::as_u64),
+                arquivo.get("sha256").and_then(serde_json::Value::as_str),
+            ) else {
+                return Err(Erro::new(
+                    Codigo::PacoteInvalido,
+                    format!("acervo.json de {prefixo}: arquivo sem caminho, bytes ou sha256"),
+                )
+                .em(&caminho_manifesto));
+            };
+            let no_pacote = format!("{prefixo}/{caminho}");
+            validar_caminho_relativo(&no_pacote).map_err(|motivo| {
+                Erro::new(
+                    Codigo::CaminhoNaoPermitido,
+                    format!("caminho do acervo.json recusado ({motivo})"),
+                )
+                .em(&caminho_manifesto)
+            })?;
+            if esperados
+                .insert(no_pacote.clone(), (tamanho, sha.to_string()))
+                .is_some()
+            {
+                return Err(Erro::new(
+                    Codigo::PacoteInvalido,
+                    format!("caminho repetido no acervo.json: {no_pacote}"),
+                )
+                .em(&caminho_manifesto));
+            }
+        }
+    }
+
+    for listado in esperados.keys() {
+        if !nomes.contains(listado.as_str()) {
+            return Err(Erro::new(
+                Codigo::PacoteInvalido,
+                format!("falta {listado}: o acervo.json lista o arquivo e ele não está na pasta"),
+            )
+            .em(pasta));
+        }
+    }
+
+    let soltos: HashSet<String> = SOLTOS_DE_BIBLIOTECA
+        .iter()
+        .map(|s| format!("{prefixo}/{s}"))
+        .collect();
+    let pasta_licencas = format!("{prefixo}/LICENCAS/");
+    for nome in &nomes {
+        let permitido = esperados.contains_key(*nome)
+            || soltos.contains(*nome)
+            || e_licenca_do_pacote(nome, &pasta_licencas);
+        if !permitido {
+            return Err(Erro::new(
+                Codigo::PacoteInvalido,
+                format!("{nome} não está no acervo.json: tire da pasta ou inclua no manifesto"),
+            )
+            .em(pasta));
+        }
+    }
+    Ok(esperados)
+}
+
+/// Um texto de licença de pacote de biblioteca: um nível só dentro de `LICENCAS/` e `.txt`, a
+/// mesma regra que o programa usa para ler as licenças da pasta.
+fn e_licenca_do_pacote(nome: &str, pasta_licencas: &str) -> bool {
+    nome.strip_prefix(pasta_licencas)
+        .is_some_and(|resto| !resto.contains('/') && resto.ends_with(".txt"))
+}
+
+/// Confere um arquivo do pacote de biblioteca com o que o `acervo.json` diz dele. Arquivo fora do
+/// manifesto (soltos e licenças) não tem o que conferir.
+fn conferir_contra_manifesto(
+    esperados: &HashMap<String, (u64, String)>,
+    no_pacote: &str,
+    tamanho: u64,
+    sha256: &str,
+) -> Resultado<()> {
+    match esperados.get(no_pacote) {
+        Some((bytes, sha)) if *bytes != tamanho || sha != sha256 => Err(Erro::new(
+            Codigo::PacoteInvalido,
+            format!("{no_pacote} não confere com o acervo.json (tamanho ou sha256)"),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Arquivos já comprimidos (JPEG, PNG, ZIP) vão como `Stored` para evitar gasto desnecessário de
@@ -682,6 +916,232 @@ mod testes {
         assert_eq!(
             pacote.ler("acervo/materiais/carvalho/cor.jpg").unwrap(),
             b"JPEG-SINTETICO"
+        );
+    }
+
+    /// Uma pasta de biblioteca (objetos ou extra) como a do `baixar_pacote.py`: o `acervo.json` lista
+    /// `listados` (caminho, bytes e sha256 do conteúdo dado), e a pasta tem `release.json`, `LEIA-ME.md`,
+    /// as licenças dadas e os `arquivos` (que podem não estar no manifesto).
+    fn pasta_de_biblioteca(
+        licencas: &[&str],
+        listados: &[(&str, &[u8])],
+        arquivos: &[(&str, &[u8])],
+    ) -> TempDir {
+        let dir = TempDir::new().expect("pasta temporária");
+        let entradas: Vec<String> = listados
+            .iter()
+            .map(|(caminho, bytes)| {
+                format!(
+                    r#"{{"caminho":"{caminho}","bytes":{},"sha256":"{}"}}"#,
+                    bytes.len(),
+                    crate::pacote::sha256_hex(bytes)
+                )
+            })
+            .collect();
+        let manifesto = format!(
+            r#"{{"formato":1,"versao":"acervo-objetos-teste","itens":[{{"id":"x","arquivos":[{}]}}]}}"#,
+            entradas.join(",")
+        );
+        std::fs::write(dir.path().join("acervo.json"), manifesto).unwrap();
+        std::fs::write(dir.path().join("release.json"), b"{}").unwrap();
+        std::fs::write(dir.path().join("LEIA-ME.md"), b"Leia-me").unwrap();
+        std::fs::create_dir_all(dir.path().join("LICENCAS")).unwrap();
+        for nome in licencas {
+            std::fs::write(dir.path().join("LICENCAS").join(nome), b"LIC").unwrap();
+        }
+        for (caminho, bytes) in listados.iter().chain(arquivos.iter()) {
+            let destino = crate::pacote::caminho_no_disco(dir.path(), caminho);
+            std::fs::create_dir_all(destino.parent().unwrap()).unwrap();
+            std::fs::write(destino, bytes).unwrap();
+        }
+        dir
+    }
+
+    /// As origens de um programa (com as licenças) e de um componente de biblioteca. O `TempDir` do
+    /// programa tem de ficar vivo com o chamador, senão a pasta some antes do empacotamento.
+    fn origem_com_biblioteca(prog: &TempDir, id: &str, pasta: &Path) -> Vec<OrigemDeComponente> {
+        let mut origens = origem(prog);
+        origens.push(OrigemDeComponente {
+            id: id.to_string(),
+            obrigatorio: false,
+            pasta: pasta.to_path_buf(),
+        });
+        origens
+    }
+
+    #[test]
+    fn pasta_de_objetos_completa_empacota_com_prefixo_acervo_objetos() {
+        let objetos = pasta_de_biblioteca(
+            &["CC0-1.0.txt", "Apache-2.0.txt"],
+            &[("objetos/cadeira.glb", b"GLB-CADEIRA")],
+            &[],
+        );
+        let prog = pasta_do_programa(true);
+        let origens = origem_com_biblioteca(&prog, COMPONENTE_OBJETOS, objetos.path());
+        let bytes = empacotar("1.0.0", &origens).expect("devia empacotar");
+        let pacote = Pacote::abrir(bytes).expect("o pacote tem de abrir");
+        let comp = pacote
+            .componentes()
+            .iter()
+            .find(|c| c.id == COMPONENTE_OBJETOS)
+            .expect("componente acervo-objetos");
+        assert!(!comp.obrigatorio);
+        for caminho in [
+            "acervo-objetos/acervo.json",
+            "acervo-objetos/objetos/cadeira.glb",
+            "acervo-objetos/LICENCAS/CC0-1.0.txt",
+        ] {
+            assert!(
+                comp.arquivos.iter().any(|a| a.caminho == caminho),
+                "falta {caminho} no componente"
+            );
+        }
+    }
+
+    #[test]
+    fn objeto_listado_no_manifesto_sem_arquivo_na_pasta_e_erro() {
+        let objetos = pasta_de_biblioteca(
+            &["CC0-1.0.txt", "Apache-2.0.txt"],
+            &[("objetos/falta.glb", b"GLB")],
+            &[],
+        );
+        std::fs::remove_file(objetos.path().join("objetos").join("falta.glb")).unwrap();
+        let prog = pasta_do_programa(true);
+        let origens = origem_com_biblioteca(&prog, COMPONENTE_OBJETOS, objetos.path());
+        let e = empacotar("1.0.0", &origens).expect_err("falta de arquivo listado é erro");
+        assert_eq!(e.codigo, Codigo::PacoteInvalido);
+        assert!(e.mensagem.contains("objetos/falta.glb"), "{}", e.mensagem);
+    }
+
+    #[test]
+    fn objeto_com_hash_diferente_do_manifesto_e_erro() {
+        let objetos = pasta_de_biblioteca(
+            &["CC0-1.0.txt", "Apache-2.0.txt"],
+            &[("objetos/cadeira.glb", b"GLB-CADEIRA")],
+            &[],
+        );
+        std::fs::write(
+            objetos.path().join("objetos").join("cadeira.glb"),
+            b"GLB-OUTRO",
+        )
+        .unwrap();
+        let prog = pasta_do_programa(true);
+        let origens = origem_com_biblioteca(&prog, COMPONENTE_OBJETOS, objetos.path());
+        let e = empacotar("1.0.0", &origens).expect_err("hash diferente é erro");
+        assert_eq!(e.codigo, Codigo::PacoteInvalido);
+        assert!(e.mensagem.contains("cadeira.glb"), "{}", e.mensagem);
+        assert!(e.mensagem.contains("sha256"), "{}", e.mensagem);
+    }
+
+    #[test]
+    fn arquivo_da_pasta_fora_do_acervo_json_e_erro() {
+        let objetos = pasta_de_biblioteca(
+            &["CC0-1.0.txt", "Apache-2.0.txt"],
+            &[("objetos/cadeira.glb", b"GLB-CADEIRA")],
+            &[("objetos/sobra.glb", b"SOBRA")],
+        );
+        let prog = pasta_do_programa(true);
+        let origens = origem_com_biblioteca(&prog, COMPONENTE_OBJETOS, objetos.path());
+        let e = empacotar("1.0.0", &origens).expect_err("arquivo solto é erro");
+        assert_eq!(e.codigo, Codigo::PacoteInvalido);
+        assert!(e.mensagem.contains("sobra.glb"), "{}", e.mensagem);
+    }
+
+    #[test]
+    fn pasta_de_objetos_sem_itens_fica_fora_do_pacote() {
+        // Sem item nenhum no manifesto, o componente não existe no pacote: a tela não oferece uma
+        // opção de 0 modelos.
+        let objetos = pasta_de_biblioteca(&["CC0-1.0.txt", "Apache-2.0.txt"], &[], &[]);
+        let prog = pasta_do_programa(true);
+        let origens = origem_com_biblioteca(&prog, COMPONENTE_OBJETOS, objetos.path());
+        let bytes = empacotar("1.0.0", &origens).expect("sem itens, empacota sem o componente");
+        let pacote = Pacote::abrir(bytes).expect("o pacote tem de abrir");
+        assert!(
+            pacote
+                .componentes()
+                .iter()
+                .all(|c| c.id != COMPONENTE_OBJETOS),
+            "a pasta sem itens não pode virar componente"
+        );
+    }
+
+    #[test]
+    fn licenca_fora_da_regra_do_programa_e_recusada() {
+        // Em LICENCAS/ só entra texto .txt de um nível, como o programa lê.
+        let objetos = pasta_de_biblioteca(
+            &["CC0-1.0.txt", "Apache-2.0.txt", "Copia.exe"],
+            &[("objetos/cadeira.glb", b"GLB-CADEIRA")],
+            &[],
+        );
+        let prog = pasta_do_programa(true);
+        let origens = origem_com_biblioteca(&prog, COMPONENTE_OBJETOS, objetos.path());
+        let e = empacotar("1.0.0", &origens).expect_err("um .exe em LICENCAS/ é recusado");
+        assert_eq!(e.codigo, Codigo::PacoteInvalido);
+        assert!(e.mensagem.contains("Copia.exe"), "{}", e.mensagem);
+    }
+
+    #[test]
+    fn manifesto_de_outro_pacote_na_pasta_de_objetos_e_recusado() {
+        // A versão do acervo.json tem de começar com o prefixo do componente: um manifesto do extra
+        // numa pasta de objetos é recusado.
+        let objetos = pasta_de_biblioteca(
+            &["CC0-1.0.txt", "Apache-2.0.txt"],
+            &[("objetos/cadeira.glb", b"GLB-CADEIRA")],
+            &[],
+        );
+        let caminho = objetos.path().join("acervo.json");
+        let texto = std::fs::read_to_string(&caminho).unwrap();
+        std::fs::write(
+            &caminho,
+            texto.replace("acervo-objetos-teste", "acervo-extra-v1"),
+        )
+        .unwrap();
+        let prog = pasta_do_programa(true);
+        let origens = origem_com_biblioteca(&prog, COMPONENTE_OBJETOS, objetos.path());
+        let e = empacotar("1.0.0", &origens).expect_err("manifesto de outro pacote é recusado");
+        assert_eq!(e.codigo, Codigo::PacoteInvalido);
+        assert!(e.mensagem.contains("acervo-objetos-"), "{}", e.mensagem);
+    }
+
+    #[test]
+    fn extra_sem_licenca_cc_by_nao_vira_pacote() {
+        // O extra leva a CC BY 4.0: sem o texto dela, a pasta é recusada (o crédito depende dela).
+        let extra = pasta_de_biblioteca(&["CC0-1.0.txt"], &[("objetos/a.glb", b"GLB")], &[]);
+        let prog = pasta_do_programa(true);
+        let origens = origem_com_biblioteca(&prog, COMPONENTE_EXTRA, extra.path());
+        let e = empacotar("1.0.0", &origens).expect_err("sem CC-BY-4.0 não empacota");
+        assert_eq!(e.codigo, Codigo::PacoteInvalido);
+        assert!(e.mensagem.contains("CC-BY-4.0.txt"), "{}", e.mensagem);
+    }
+
+    #[test]
+    fn extra_completo_empacota_com_prefixo_acervo_extra() {
+        let extra = pasta_de_biblioteca(&["CC-BY-4.0.txt"], &[("objetos/a.glb", b"GLB-A")], &[]);
+        let caminho = extra.path().join("acervo.json");
+        let texto = std::fs::read_to_string(&caminho).unwrap();
+        std::fs::write(
+            &caminho,
+            texto.replace("acervo-objetos-teste", "acervo-extra-v1"),
+        )
+        .unwrap();
+        let prog = pasta_do_programa(true);
+        let origens = origem_com_biblioteca(&prog, COMPONENTE_EXTRA, extra.path());
+        let bytes = empacotar("1.0.0", &origens).expect("devia empacotar");
+        let pacote = Pacote::abrir(bytes).expect("o pacote tem de abrir");
+        let comp = pacote
+            .componentes()
+            .iter()
+            .find(|c| c.id == COMPONENTE_EXTRA)
+            .expect("componente acervo-extra");
+        assert!(
+            comp.arquivos
+                .iter()
+                .any(|a| a.caminho == "acervo-extra/LICENCAS/CC-BY-4.0.txt")
+        );
+        assert!(
+            comp.arquivos
+                .iter()
+                .any(|a| a.caminho == "acervo-extra/objetos/a.glb")
         );
     }
 }

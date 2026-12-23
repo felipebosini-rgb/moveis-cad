@@ -40,6 +40,8 @@ pub struct AlvoFace {
     pub triangulos: Vec<[DVec3; 3]>,
     /// Ids dos vértices do contorno externo, na ordem do núcleo.
     pub contorno: Vec<u32>,
+    /// Ids de todos os vértices da face: o contorno e os furos (quem toca a face, para a busca de vizinhas).
+    pub vertices: Vec<u32>,
 }
 
 /// Uma aresta do modelo. `soft` marca a aresta que não se escolhe nem atrai.
@@ -103,6 +105,8 @@ pub struct AlvosLivres {
     triangulos: Vec<(AlvoRef, [DVec3; 3])>,
     /// A árvore de caixas sobre `triangulos` (poda a varredura, não decide). Feita uma vez por geometria.
     arvore: ArvoreDeTriangulos,
+    /// Para cada vértice, as faces que o tocam (contorno ou furo), por id. Feito junto com a árvore.
+    faces_do_vertice: BTreeMap<u32, Vec<u32>>,
 }
 
 impl AlvosLivres {
@@ -120,6 +124,12 @@ impl AlvosLivres {
                         continue;
                     };
                     cantos.extend(f.outer.iter().copied());
+                    let vertices: Vec<u32> = f
+                        .outer
+                        .iter()
+                        .copied()
+                        .chain(f.holes.iter().flatten().copied())
+                        .collect();
                     faces.push(AlvoFace {
                         id,
                         grupo: wf.group,
@@ -127,6 +137,7 @@ impl AlvosLivres {
                         area_m2: modelo.face_area(id),
                         triangulos,
                         contorno: f.outer.clone(),
+                        vertices,
                     });
                 }
                 // Dono = a instância de topo (a face não tem id próprio aqui).
@@ -207,6 +218,14 @@ impl AlvosLivres {
             .collect();
         let so_os_triangulos: Vec<[DVec3; 3]> = triangulos.iter().map(|(_, t)| *t).collect();
         let arvore = ArvoreDeTriangulos::construir(&so_os_triangulos);
+        // As faces vêm ordenadas por id: a lista de cada vértice sai ordenada também.
+        let mut faces_do_vertice: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for f in &faces {
+            let unicos: BTreeSet<u32> = f.vertices.iter().copied().collect();
+            for v in unicos {
+                faces_do_vertice.entry(v).or_default().push(f.id);
+            }
+        }
         AlvosLivres {
             faces,
             arestas,
@@ -214,7 +233,17 @@ impl AlvosLivres {
             instancias,
             triangulos,
             arvore,
+            faces_do_vertice,
         }
+    }
+
+    /// As faces que tocam o vértice `vertice` (no contorno ou num furo), por id. Vazio se o vértice não é alvo.
+    pub fn faces_que_tocam(&self, vertice: u32) -> impl Iterator<Item = &AlvoFace> {
+        self.faces_do_vertice
+            .get(&vertice)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.face(*id))
     }
 
     /// A árvore de caixas dos triângulos (ver `ArvoreDeTriangulos`).

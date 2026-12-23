@@ -1,0 +1,159 @@
+[
+  {
+    "http": [
+      400
+    ],
+    "corpo": {
+      "erro": "pedido",
+      "mensagem": "O pedido não está no formato do protocolo."
+    }
+  },
+  {
+    "http": [
+      401
+    ],
+    "corpo": {
+      "erro": "autorizacao",
+      "mensagem": "A autorização venceu. Abra o projeto de novo pelo marceneiro.app."
+    }
+  },
+  {
+    "http": [
+      403
+    ],
+    "corpo": {
+      "erro": "origem",
+      "mensagem": "Pedido recusado."
+    }
+  },
+  {
+    "http": [
+      403
+    ],
+    "corpo": {
+      "erro": "sem_permissao",
+      "mensagem": "Seu usuário não pode gravar neste projeto."
+    }
+  },
+  {
+    "http": [
+      404
+    ],
+    "corpo": {
+      "erro": "versao",
+      "mensagem": "Esta versão não existe mais. Clique de novo no botão no marceneiro.app."
+    }
+  },
+  {
+    "http": [
+      404
+    ],
+    "corpo": {
+      "erro": "projeto",
+      "mensagem": "O projeto foi apagado."
+    }
+  },
+  {
+    "http": [
+      409
+    ],
+    "corpo": {
+      "erro": "formato_novo",
+      "mensagem": "Este projeto é de um Axiordos mais novo.",
+      "formato_arquivo": 30
+    }
+  },
+  {
+    "http": [
+      409
+    ],
+    "corpo": {
+      "erro": "outro_projeto",
+      "mensagem": "Este é outro desenho. Use a tela do marceneiro.app para substituí-lo."
+    }
+  },
+  {
+    "http": [
+      409
+    ],
+    "corpo": {
+      "erro": "gravacao_repetida",
+      "mensagem": "Esta gravação já existe com outro conteúdo."
+    }
+  },
+  {
+    "http": [
+      410
+    ],
+    "corpo": {
+      "erro": "codigo",
+      "mensagem": "Este link já foi usado ou venceu. Clique de novo no botão."
+    }
+  },
+  {
+    "http": [
+      411
+    ],
+    "corpo": {
+      "erro": "tamanho",
+      "mensagem": "Falta o tamanho do arquivo no envio."
+    }
+  },
+  {
+    "http": [
+      413
+    ],
+    "corpo": {
+      "erro": "grande",
+      "mensagem": "O arquivo passa do limite de envio."
+    }
+  },
+  {
+    "http": [
+      415
+    ],
+    "corpo": {
+      "erro": "arquivo_invalido",
+      "mensagem": "Este arquivo não pode ser lido."
+    }
+  },
+  {
+    "http": [
+      422
+    ],
+    "corpo": {
+      "erro": "conferencia",
+      "mensagem": "O arquivo chegou diferente do enviado. Tente de novo."
+    }
+  },
+  {
+    "http": [
+      426
+    ],
+    "corpo": {
+      "erro": "protocolo",
+      "mensagem": "Atualize o Axiordos.",
+      "minimo": 1,
+      "maximo": 1
+    }
+  },
+  {
+    "http": [
+      429
+    ],
+    "corpo": {
+      "erro": "tentativas",
+      "mensagem": "Aguarde 10 minutos e tente de novo."
+    }
+  },
+  {
+    "http": [
+      503,
+      507
+    ],
+    "corpo": {
+      "erro": "gravacao",
+      "mensagem": "O servidor não conseguiu gravar. Tente de novo depois."
+    }
+  }
+]

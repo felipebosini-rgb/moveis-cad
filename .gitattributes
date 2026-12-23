@@ -9,6 +9,8 @@ crates/arquivo/tests/dados/** -text
 crates/leitor_ifc/tests/dados/** -text
 # Amostras do leitor_rvt (contêiner sintético do rvt-rs, byte a byte).
 crates/leitor_rvt/tests/dados/** -text
+# Exemplos do protocolo com o marceneiro.app (copiados byte a byte entre os repositórios): nunca sofrem troca de fim de linha.
+crates/ligacao/tests/dados/** -text
 *.axarq binary
 # Os resultados gravados do motor são comparados byte a byte (e têm impressão digital):
 # no Windows o Git não pode trocar \n por \r\n neles.

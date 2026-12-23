@@ -196,7 +196,8 @@
         /* Na vista 3D o palco ocupa o que sobra da tela (sem o mínimo de 320 px da planta). */
         .vista3d-secao .palco { min-height: 0; }
         /* Projetos guardados no iPad (T0-c3): a lista, as ações e a recuperação. */
-        .projetos { display: flex; flex-direction: column; gap: 12px; }
+        /* O rodapé fixo cobre 72 px: a última linha da lista precisa de espaço para subir acima dele. */
+        .projetos { display: flex; flex-direction: column; gap: 12px; padding-bottom: 72px; }
         .projetos h2, .recuperacao h2 { font-size: 20px; margin: 0; }
         .projeto {
             display: flex;
@@ -229,6 +230,102 @@
             color: var(--texto);
             background: #fff;
         }
+        /* Só para leitor de tela: some da vista e continua na árvore de acessibilidade. */
+        .sr-only {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            margin: -1px;
+            padding: 0;
+            overflow: hidden;
+            clip: rect(0 0 0 0);
+            white-space: nowrap;
+            border: 0;
+        }
+        /* Vários projetos abertos (T1): a faixa dentro do cabeçalho azul, com rolagem na horizontal. */
+        .barra .projetos-abertos {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
+        }
+        .projetos-lista {
+            flex: none;
+            min-height: 44px;
+            min-width: 44px;
+            padding: 0 14px;
+            border: 2px solid var(--creme);
+            border-radius: 10px;
+            background: transparent;
+            color: var(--creme);
+            font: inherit;
+            font-size: 17px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .projetos-lista[aria-current="page"] { background: var(--creme); color: var(--azul); }
+        .projeto-aberto {
+            flex: none;
+            display: flex;
+            align-items: stretch;
+            background: transparent;
+            color: var(--creme);
+            border: 2px solid var(--creme);
+            border-radius: 10px;
+            overflow: hidden;
+        }
+        .projeto-aberto.atual { background: var(--creme); color: var(--azul); }
+        .projeto-aberto-nome {
+            min-height: 44px;
+            max-width: 16em;
+            padding: 0 12px;
+            border: 0;
+            background: transparent;
+            color: inherit;
+            font: inherit;
+            font-size: 17px;
+            font-weight: 600;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            cursor: pointer;
+        }
+        .projeto-aberto-fechar {
+            flex: none;
+            min-width: 44px;
+            min-height: 44px;
+            padding: 0;
+            border: 0;
+            border-left: 1px solid currentColor;
+            background: transparent;
+            color: inherit;
+            font: inherit;
+            font-size: 22px;
+            line-height: 1;
+            cursor: pointer;
+        }
+        /* A pergunta de fechar uma aba com alteração não salva (na própria tela, sem confirm()). Fica abaixo
+           da barra, com 16 px de margem dos lados. */
+        .confirmar-fechar {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            margin: 12px 16px 0;
+            padding: 14px 16px;
+            background: #fff;
+            border: 2px solid var(--azul);
+            border-radius: 10px;
+            font-size: 17px;
+        }
+        .confirmar-fechar p { margin: 0; }
+        .confirmar-fechar .acoes { display: flex; flex-wrap: wrap; gap: 10px; }
+        /* Um aviso com várias linhas (importar vários, ou o teto de projetos abertos). */
+        .aviso-lista { display: flex; flex-direction: column; gap: 8px; }
+        .aviso-lista p { margin: 0; }
+        .aviso-lista .botao { align-self: flex-start; }
         .rodape {
             position: fixed;
             left: 0;

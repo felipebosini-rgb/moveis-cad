@@ -41,12 +41,14 @@ const PRAZO_CARGA_MS: i32 = 10_000;
 const PRAZO_MS: i32 = 15_000;
 const PRAZO_POSSE_MS: i32 = 60_000;
 
-/// O que a posse de um projeto trouxe: se esta aba pode escrever, e se a troca do `.axarq` estava
-/// parada (ver [`ArmazenamentoOpfs::abrir_projeto`]).
+/// O que a posse de um projeto trouxe: se esta aba pode escrever, se a troca do `.axarq` estava
+/// parada (ver [`ArmazenamentoOpfs::abrir_projeto`]), e o tamanho do `.axarq` (para a memória estimada
+/// das abas, ver `crate::abertos`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Posse {
     pub escreve: bool,
     pub reserva_usada: bool,
+    pub tamanho_axarq: u64,
 }
 
 /// O armazenamento do iPad: um espelho compartilhado, clonável, que o `arquivo` usa como trait.
@@ -114,6 +116,10 @@ impl ArmazenamentoOpfs {
         let reserva_usada = Array::from(&campo(&resposta, "promovidos"))
             .iter()
             .any(|nome| nome.as_string().as_deref() == Some(axarq.as_str()));
+        let tamanho_axarq = arquivos
+            .iter()
+            .find(|(nome, _)| *nome == axarq)
+            .map_or(0, |(_, bytes)| bytes.len() as u64);
         self.canal
             .guarda
             .borrow_mut()
@@ -121,6 +127,7 @@ impl ArmazenamentoOpfs {
         Ok(Posse {
             escreve,
             reserva_usada,
+            tamanho_axarq,
         })
     }
 
@@ -181,6 +188,31 @@ impl ArmazenamentoOpfs {
             Some(motivo) => Err(motivo.to_owned()),
             None => Ok(()),
         }
+    }
+
+    /// Espera o worker chegar até a operação de número `n` (e as anteriores). `Err` se ela, ou uma antes
+    /// dela, não foi confirmada: então o que foi pedido não está no aparelho (B2: nada é dado como salvo
+    /// antes de o aparelho confirmar). Diferente de [`Self::concluir`], não falha por outra aba.
+    pub async fn concluir_ate(&self, n: u64) -> Result<(), String> {
+        self.canal.pedir("sincronizar", &[], PRAZO_MS).await?;
+        let guarda = self.canal.guarda.borrow();
+        if guarda.confirmadas() >= n {
+            return Ok(());
+        }
+        Err(guarda.erro().map_or_else(
+            || "a gravação não chegou ao aparelho".to_owned(),
+            str::to_owned,
+        ))
+    }
+
+    /// O número da última operação enfileirada no armazenamento (ver [`crate::guarda::Guarda::ultima`]).
+    pub fn ultima(&self) -> u64 {
+        self.canal.guarda.borrow().ultima()
+    }
+
+    /// O número da última operação que o aparelho confirmou.
+    pub fn confirmadas(&self) -> u64 {
+        self.canal.guarda.borrow().confirmadas()
     }
 
     /// Põe um arquivo no espelho sem gravar nada no aparelho. Serve para conferir um temporário antes

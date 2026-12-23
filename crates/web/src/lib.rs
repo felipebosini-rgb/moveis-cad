@@ -18,6 +18,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod abertos;
 pub mod abrir;
 pub mod gesto;
 pub mod guarda;

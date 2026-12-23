@@ -21,7 +21,8 @@
 //   o `move` do diário falha duas vezes depois de guardado -> ao recarregar, a recuperação (com os 2
 //     passos) ou o nome novo; nunca o antigo sem recuperação;
 //   leitura atrasada 16,5 s -> o prazo vence só a leitura: nenhum "Não foi possível guardar";
-//   gravação parada -> Projetos e Recarregar pedem confirmação na tela, com "Exportar agora";
+//   gravação parada -> Projetos vai à lista sem perguntar (a alteração volta com a aba); Recarregar pede
+//     confirmação na tela, com "Exportar agora";
 //   posse que falha depois de concedida -> a outra aba abre o projeto com a posse de escrita;
 //   só o temporário existe -> a lista exporta a cópia de reserva, e abrir completa a troca.
 //
@@ -160,6 +161,16 @@ async function irParaLista(pagina) {
   const voltar = pagina.locator('button:has-text("Projetos")').first();
   if (await voltar.isVisible().catch(() => false)) await voltar.click();
   await esperarLista(pagina);
+}
+
+// Fecha a aba do projeto `base` pelo "×" da faixa. "Projetos" não fecha a aba: é o "×" que solta a posse.
+async function fecharAba(pagina, base) {
+  await pagina.getByRole('button', { name: `Fechar ${base}`, exact: true }).click();
+  await pagina.waitForFunction(
+    (b) => ![...document.querySelectorAll('button.projeto-aberto-fechar')].some((e) => e.getAttribute('aria-label') === `Fechar ${b}`),
+    base,
+    { timeout: 10_000 },
+  );
 }
 
 // Abre o primeiro projeto da lista (o mais recente).
@@ -377,6 +388,8 @@ await bloco('guarda', async (contexto, erros) => {
 
   // Apagar a cópia: some da lista e do OPFS.
   await irParaLista(pagina);
+  // A cópia ficou aberta numa aba (Projetos não fecha): fechar a aba solta a posse, e aí dá para apagar.
+  await fecharAba(pagina, 'exemplo-v22-2');
   const copia = await linhaDe(pagina, 'exemplo-v22-2');
   await copia.getByRole('button', { name: 'Apagar' }).click();
   await pagina.locator('.confirmar').getByRole('button', { name: 'Apagar' }).click();
@@ -406,7 +419,8 @@ await bloco('duas abas', async (contexto, erros) => {
   confere((await b.locator('.resumo').count()) === 1, 'aba B: o projeto aparece mesmo assim');
   await capturar(b, 'opfs-so-leitura.png');
 
-  await irParaLista(b);
+  // B fecha a aba dela (solta a posse de leitura): a lista deixa apagar, e o worker é quem recusa.
+  await fecharAba(b, 'exemplo-v22');
   const linha = await linhaDe(b, 'exemplo-v22');
   await linha.getByRole('button', { name: 'Apagar' }).click();
   await b.locator('.confirmar').getByRole('button', { name: 'Apagar' }).click();
@@ -431,10 +445,11 @@ await bloco('espelho velho', async (contexto, erros) => {
   await a.click('button:has-text("Salvar alterações")');
   await a.waitForSelector('button:has-text("Salvar alterações")', { state: 'detached', timeout: 20_000 });
   await esperarRodape(a, 'Guardado só neste iPad');
-  await irParaLista(a);
+  // A fecha a aba (solta a posse). "Projetos" não fecha, então é o "×" que libera o projeto.
+  await fecharAba(a, 'exemplo-v22');
 
-  // B volta à lista e abre de novo: ganha a posse e carrega o que está no aparelho agora.
-  await irParaLista(b);
+  // B fecha a aba dela e abre de novo: ganha a posse e carrega o que está no aparelho agora.
+  await fecharAba(b, 'exemplo-v22');
   await abrirPrimeiro(b);
   const resumoB = await resumoDaTela(b);
   confere(resumoB['Projeto'] === 'Obra A1', `espelho velho: B abre com o salvo pela A (${resumoB['Projeto']})`);
@@ -669,8 +684,9 @@ await bloco('leitura atrasada não para a gravação', async (contexto, erros) =
   confere(resumo['Projeto'] === 'Obra Lenta', `leitura atrasada: a gravação chegou ao aparelho (${resumo['Projeto']})`);
 }, {});
 
-// 8e. Com a gravação parada e alterações só na memória, "Projetos" e "Recarregar" pedem confirmação na
-//     própria tela, com "Exportar agora" ao lado. "Cancelar" volta ao projeto aberto.
+// 8e. Com a gravação parada e alterações só na memória, "Projetos" vai à lista sem perguntar, e a alteração
+//     volta com a aba (a aba guarda o projeto em memória). "Recarregar" pede confirmação na tela, com
+//     "Exportar agora" ao lado. "Cancelar" volta ao projeto aberto.
 await bloco('saída com a gravação parada', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await importar(pagina, EXEMPLO);
@@ -684,8 +700,26 @@ await bloco('saída com a gravação parada', async (contexto, erros) => {
   await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
 
   await pagina.locator('button:has-text("Projetos")').first().click();
+  await esperarLista(pagina);
+  confere(!(await textoDoErroForte(pagina)).includes(confirmacao), 'Projetos com a gravação parada: vai à lista sem perguntar');
+  await pagina.locator('button.projeto-aberto-nome').first().click();
+  await pagina.waitForSelector('.resumo', { timeout: 20_000 });
+  const volta = await resumoDaTela(pagina);
+  confere(volta['Projeto'] === 'Obra Parada', `voltar à aba: a alteração só na memória continua lá (${volta['Projeto']})`);
+  confere(
+    (await pagina.getByRole('button', { name: 'exemplo-v22, alterações não salvas', exact: true }).count()) === 1,
+    'voltar à aba: a faixa mostra o "•" da alteração não salva',
+  );
+  // Mais forte que antes: o aviso forte continua na tela com o "Exportar agora", porque a alteração segue só
+  // na memória (ir à lista não a tirou dali).
+  confere(
+    (await pagina.locator('.erro-forte button:has-text("Exportar agora")').count()) === 1,
+    'voltar à aba: o aviso forte continua com "Exportar agora" (a alteração segue só na memória)',
+  );
+
+  await pagina.locator('.erro-forte button:has-text("Recarregar")').click();
   await esperarErroForte(pagina, confirmacao, 5_000);
-  confere((await pagina.locator('.resumo').count()) === 1, 'Projetos com a gravação parada: pede confirmação e o projeto segue aberto');
+  confere(true, 'Recarregar pede confirmação na tela');
   const [download] = await Promise.all([
     pagina.waitForEvent('download', { timeout: 30_000 }),
     pagina.click('.erro-forte .confirmar button:has-text("Exportar agora")'),

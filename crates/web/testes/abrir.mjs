@@ -28,6 +28,13 @@ const { chromium } = require('playwright');
 
 const AQUI = dirname(fileURLToPath(import.meta.url));
 const DIST = process.env.AXIORDOS_DIST ?? join(AQUI, '..', 'dist');
+// A versão do formato sai da fonte (não é um número fixo no teste): `VERSAO_FORMATO` em modelo/src/projeto.rs.
+const VERSAO_FORMATO = Number(
+  (await readFile(join(AQUI, '..', '..', 'modelo', 'src', 'projeto.rs'), 'utf8')).match(
+    /pub const VERSAO_FORMATO: u32 = (\d+);/
+  )?.[1] ?? NaN
+);
+if (!Number.isInteger(VERSAO_FORMATO)) throw new Error('VERSAO_FORMATO não achada em modelo/src/projeto.rs');
 const GERADOR_SW = join(AQUI, '..', 'gerar-sw.sh');
 const EXEMPLO = join(AQUI, '..', '..', 'arquivo', 'tests', 'dados', 'exemplo-v22.axarq');
 // A obra do motor (editor::exemplo::projeto_de_exemplo_com_obra), com e sem móveis: a vista 3D
@@ -356,7 +363,10 @@ const errosGerais = [];
 
     // O .axarq de exemplo (3 paredes, 2 níveis, 2 cômodos, 10 móveis).
     const resumo = await abrirExemplo(pagina);
-    confere(resumo['Versão do formato'] === '22', `versão do formato 22 (veio ${resumo['Versão do formato']})`);
+    confere(
+      resumo['Versão do formato'] === String(VERSAO_FORMATO),
+      `versão do formato ${VERSAO_FORMATO}, a de modelo/src/projeto.rs (veio ${resumo['Versão do formato']})`
+    );
     confere(resumo['Níveis'] === '2', `2 níveis (veio ${resumo['Níveis']})`);
     confere(resumo['Paredes'] === '3', `3 paredes (veio ${resumo['Paredes']})`);
     confere(resumo['Aberturas'] === '3', `3 aberturas (veio ${resumo['Aberturas']})`);

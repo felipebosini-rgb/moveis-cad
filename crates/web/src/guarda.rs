@@ -29,6 +29,24 @@ pub struct Situacao {
     pub erro: Option<String>,
 }
 
+/// `true` se a operação de número `ultima` de uma aba ainda não está no aparelho: o worker não a
+/// confirmou (`confirmadas` é o número da última confirmada, em ordem).
+pub fn sem_confirmacao(ultima: u64, confirmadas: u64) -> bool {
+    ultima > confirmadas
+}
+
+/// `true` se a alteração de uma aba só existe na memória: a gravação parou (`parou`) e a aba tem
+/// alteração não salva, ou uma operação que o aparelho não confirmou. Sem a parada, a operação ainda
+/// não confirmada está a caminho (o rodapé diz "Guardando…") e não conta como só na memória.
+pub fn so_na_memoria(
+    parou: bool,
+    alteracao_nao_salva: bool,
+    ultima: u64,
+    confirmadas: u64,
+) -> bool {
+    parou && (alteracao_nao_salva || sem_confirmacao(ultima, confirmadas))
+}
+
 /// Uma operação de gravação no aparelho.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operacao {
@@ -144,6 +162,17 @@ impl Guarda {
             pendentes: self.fila.pendentes(),
             erro: self.fila.erro.clone(),
         }
+    }
+
+    /// O número da última operação enfileirada (0 se nenhuma). Uma aba guarda o número da sua última
+    /// operação, para saber se o aparelho já confirmou o que ela mandou.
+    pub fn ultima(&self) -> u64 {
+        self.fila.ultimo
+    }
+
+    /// O número da última operação que o aparelho confirmou (as anteriores também estão no aparelho).
+    pub fn confirmadas(&self) -> u64 {
+        self.fila.confirmadas
     }
 
     fn limpar_base(&mut self, base: &str) {
@@ -437,6 +466,46 @@ mod testes {
         g.espelhar("obra.axarq", b"temporario").unwrap();
         assert_eq!(g.ler("obra.axarq").unwrap(), Some(b"temporario".to_vec()));
         assert!(saida.enviadas.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_operacao_sem_confirmacao_e_a_que_passa_do_numero_confirmado() {
+        assert!(!sem_confirmacao(0, 0));
+        assert!(!sem_confirmacao(3, 3));
+        assert!(
+            !sem_confirmacao(2, 3),
+            "confirmada antes do fim: nada pendente"
+        );
+        assert!(sem_confirmacao(4, 3));
+    }
+
+    #[test]
+    fn so_na_memoria_exige_a_parada_e_alteracao_ou_operacao_nao_confirmada() {
+        // Gravação boa: nada é só da memória, mesmo com operação a caminho.
+        assert!(!so_na_memoria(false, true, 5, 3));
+        assert!(!so_na_memoria(false, false, 5, 3));
+        // Parada: alteração não salva conta, e operação não confirmada também.
+        assert!(so_na_memoria(true, true, 0, 0));
+        assert!(so_na_memoria(true, false, 5, 3));
+        // Parada, mas tudo confirmado e salvo: nada a exportar.
+        assert!(!so_na_memoria(true, false, 3, 3));
+        assert!(!so_na_memoria(true, false, 0, 0));
+    }
+
+    #[test]
+    fn ultima_e_confirmadas_acompanham_a_fila() {
+        let (mut g, _saida) = guarda();
+        assert_eq!((g.ultima(), g.confirmadas()), (0, 0));
+        g.gravar("obra.axarq", b"1").unwrap();
+        g.acrescentar("obra.recuperacao", b"2\n").unwrap();
+        assert_eq!((g.ultima(), g.confirmadas()), (2, 0));
+        g.confirmar(1);
+        assert_eq!((g.ultima(), g.confirmadas()), (2, 1));
+        // Uma recusa (envio falho) também conta como operação enfileirada, e nunca é confirmada.
+        *_saida.recusar.borrow_mut() = true;
+        assert!(g.gravar("obra.axarq", b"3").is_err());
+        assert_eq!((g.ultima(), g.confirmadas()), (3, 1));
+        assert!(sem_confirmacao(g.ultima(), g.confirmadas()));
     }
 
     #[test]

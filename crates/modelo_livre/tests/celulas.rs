@@ -431,7 +431,9 @@ fn faces_no_plano(m: &ModeloLivre, z: f64) -> Vec<u32> {
     modelo
         .faces
         .iter()
-        .filter(|(id, f)| (modelo.p(f.outer[0]).z - z).abs() < 1e-9 && modelo.normal(**id).z.abs() > 0.9)
+        .filter(|(id, f)| {
+            (modelo.p(f.outer[0]).z - z).abs() < 1e-9 && modelo.normal(**id).z.abs() > 0.9
+        })
         .map(|(id, _)| *id)
         .collect()
 }
@@ -446,10 +448,23 @@ fn a_maior_celula_fica_com_o_id_da_face_antiga() {
         .expect("corda do topo");
     let topo = faces_do_topo(&m);
     assert_eq!(topo.len(), 2, "a corda parte o topo em duas faces");
-    assert!(m.modelo().faces.contains_key(&velho), "a maior célula perdeu o id antigo");
-    assert!((m.modelo().face_area(velho) - 0.2).abs() < 1e-12, "a face de id antigo é a de 0,2 m²");
-    let novo = topo.iter().find(|f| **f != velho).copied().expect("a outra face");
-    assert!((m.modelo().face_area(novo) - 0.04).abs() < 1e-12, "a menor é a face nova de 0,04 m²");
+    assert!(
+        m.modelo().faces.contains_key(&velho),
+        "a maior célula perdeu o id antigo"
+    );
+    assert!(
+        (m.modelo().face_area(velho) - 0.2).abs() < 1e-12,
+        "a face de id antigo é a de 0,2 m²"
+    );
+    let novo = topo
+        .iter()
+        .find(|f| **f != velho)
+        .copied()
+        .expect("a outra face");
+    assert!(
+        (m.modelo().face_area(novo) - 0.04).abs() < 1e-12,
+        "a menor é a face nova de 0,04 m²"
+    );
 }
 
 #[test]
@@ -465,7 +480,9 @@ fn material_grupo_visibilidade_e_rotulo_passam_para_as_duas_metades() {
         origin: [0.0, 0.0, TOPO],
     };
     m.operar(None, |modelo| {
-        modelo.materials.insert("Carvalho".into(), Default::default());
+        modelo
+            .materials
+            .insert("Carvalho".into(), Default::default());
         let f = modelo.faces.get_mut(&velho).expect("o topo");
         f.material = Some("Carvalho".into());
         f.hidden = true;
@@ -491,13 +508,24 @@ fn celula_vazia_sem_aresta_do_traco_nao_ressuscita() {
     // Um quadrado solto (0,1 m) em z = 1, com a face apagada: ficam as quatro arestas, um laço sem face. Uma linha
     // que entra no laço e sai por um lado não tem lado no contorno do laço: o laço não pode virar face de novo.
     let mut m = ModeloLivre::novo();
-    let quadrado = [p(0.0, 0.0, 1.0), p(0.1, 0.0, 1.0), p(0.1, 0.1, 1.0), p(0.0, 0.1, 1.0)];
+    let quadrado = [
+        p(0.0, 0.0, 1.0),
+        p(0.1, 0.0, 1.0),
+        p(0.1, 0.1, 1.0),
+        p(0.0, 0.1, 1.0),
+    ];
     let f = desenho::desenhar_retangulo(&mut m, None, quadrado, None).expect("quadrado solto");
     desenho::apagar(&mut m, &[AlvoRef::Face(f.faces[0])], None).expect("apaga a face");
-    assert!(faces_no_plano(&m, 1.0).is_empty(), "sem face depois de apagar");
+    assert!(
+        faces_no_plano(&m, 1.0).is_empty(),
+        "sem face depois de apagar"
+    );
     desenho::desenhar_linha(&mut m, None, p(0.05, 0.05, 1.0), p(0.5, 0.05, 1.0), None)
         .expect("linha que entra no laço");
-    assert!(faces_no_plano(&m, 1.0).is_empty(), "o laço vazio não ganhou face");
+    assert!(
+        faces_no_plano(&m, 1.0).is_empty(),
+        "o laço vazio não ganhou face"
+    );
 }
 
 #[test]
@@ -527,7 +555,11 @@ fn face_que_nao_e_tocada_fica_com_id_uv_e_cor_por_vertice() {
     let antes = m.modelo().faces[&direita].clone();
     desenho::desenhar_retangulo(&mut m, Some(g), rect(0.05, 0.05, 0.15, 0.15), None)
         .expect("retângulo dentro da metade da esquerda");
-    assert_eq!(m.modelo().faces.get(&direita), Some(&antes), "a metade não tocada mudou");
+    assert_eq!(
+        m.modelo().faces.get(&direita),
+        Some(&antes),
+        "a metade não tocada mudou"
+    );
 }
 
 #[test]
@@ -542,6 +574,13 @@ fn planos_das_faces_que_tem_lado_do_contorno_partem_a_face_de_baixo() {
         p(0.3, 0.0, TOPO + 0.1),
     ];
     desenho::desenhar_retangulo(&mut m, Some(g), em_pe, None).expect("retângulo em pé");
-    assert_eq!(faces_do_topo(&m).len(), 2, "o topo partiu pelo lado de baixo");
-    assert!((area_topo(&m) - AREA_TOPO).abs() < 1e-9, "o topo não ganhou nem perdeu área");
+    assert_eq!(
+        faces_do_topo(&m).len(),
+        2,
+        "o topo partiu pelo lado de baixo"
+    );
+    assert!(
+        (area_topo(&m) - AREA_TOPO).abs() < 1e-9,
+        "o topo não ganhou nem perdeu área"
+    );
 }

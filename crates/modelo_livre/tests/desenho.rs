@@ -664,10 +664,21 @@ fn aresta_do_grupo_que_cruza_um_lado_parte_no_cruzamento_e_o_lado_passa_por_ele(
     )
     .expect("retângulo");
     let faces: Vec<u32> = m.modelo().faces.keys().copied().collect();
-    assert_eq!(faces.len(), 2, "a corda do cruzamento corta o retângulo em duas faces");
+    assert_eq!(
+        faces.len(),
+        2,
+        "a corda do cruzamento corta o retângulo em duas faces"
+    );
     for f in &faces {
-        assert_eq!(m.modelo().faces[f].outer.len(), 4, "cada metade tem 4 cantos");
-        assert!((m.modelo().face_area(*f) - 0.02).abs() < 1e-12, "0,2 x 0,1 = 0,02 m²");
+        assert_eq!(
+            m.modelo().faces[f].outer.len(),
+            4,
+            "cada metade tem 4 cantos"
+        );
+        assert!(
+            (m.modelo().face_area(*f) - 0.02).abs() < 1e-12,
+            "0,2 x 0,1 = 0,02 m²"
+        );
     }
     let soma: f64 = faces.iter().map(|f| m.modelo().face_area(*f)).sum();
     assert!((soma - 0.04).abs() < 1e-12, "as duas metades somam 0,04 m²");
@@ -1628,7 +1639,12 @@ fn retangulo_dentro_do_topo_deslocado(dz: f64) -> (ModeloLivre, u32, desenho::De
     let d = desenho::desenhar_retangulo(
         &mut m,
         Some(g),
-        [p(0.2, 0.1, z), p(0.4, 0.1, z), p(0.4, 0.2, z), p(0.2, 0.2, z)],
+        [
+            p(0.2, 0.1, z),
+            p(0.4, 0.1, z),
+            p(0.4, 0.2, z),
+            p(0.2, 0.2, z),
+        ],
         None,
     )
     .expect("retângulo deslocado do topo");
@@ -1642,9 +1658,18 @@ fn retangulo_a_2_micrometros_do_topo_desce_ao_plano_e_o_topo_segue_solido() {
     for dz in [2e-6, -2e-6] {
         let (m, g, d) = retangulo_dentro_do_topo_deslocado(dz);
         assert_eq!(d.faces.len(), 1, "dz = {dz}: a face nova do retângulo");
-        assert!(m.modelo().everything_is_solid(), "dz = {dz}: o sólido fica fechado");
-        assert!((volume(&m, g) - VOLUME_CAIXA).abs() < 1e-12, "dz = {dz}: volume");
-        assert!((area_no_plano(&m, TOPO) - 0.24).abs() < 1e-9, "dz = {dz}: área do topo");
+        assert!(
+            m.modelo().everything_is_solid(),
+            "dz = {dz}: o sólido fica fechado"
+        );
+        assert!(
+            (volume(&m, g) - VOLUME_CAIXA).abs() < 1e-12,
+            "dz = {dz}: volume"
+        );
+        assert!(
+            (area_no_plano(&m, TOPO) - 0.24).abs() < 1e-9,
+            "dz = {dz}: área do topo"
+        );
         for v in &m.modelo().faces[&d.faces[0]].outer {
             assert!(
                 (m.modelo().p(*v).z - TOPO).abs() < 1e-12,
@@ -1661,10 +1686,23 @@ fn retangulo_a_10_micrometros_do_topo_desce_ao_plano_e_o_topo_segue_solido() {
     for dz in [1e-5, -1e-5] {
         let (m, g, d) = retangulo_dentro_do_topo_deslocado(dz);
         assert_eq!(d.faces.len(), 1, "dz = {dz}: a face nova do retângulo");
-        assert_eq!(faces_do_topo(&m).len(), 2, "dz = {dz}: topo com furo e face nova");
-        assert!(m.modelo().everything_is_solid(), "dz = {dz}: o sólido fica fechado");
-        assert!((volume(&m, g) - VOLUME_CAIXA).abs() < 1e-12, "dz = {dz}: volume");
-        assert!((area_no_plano(&m, TOPO) - 0.24).abs() < 1e-9, "dz = {dz}: área do topo");
+        assert_eq!(
+            faces_do_topo(&m).len(),
+            2,
+            "dz = {dz}: topo com furo e face nova"
+        );
+        assert!(
+            m.modelo().everything_is_solid(),
+            "dz = {dz}: o sólido fica fechado"
+        );
+        assert!(
+            (volume(&m, g) - VOLUME_CAIXA).abs() < 1e-12,
+            "dz = {dz}: volume"
+        );
+        assert!(
+            (area_no_plano(&m, TOPO) - 0.24).abs() < 1e-9,
+            "dz = {dz}: área do topo"
+        );
         ida_e_volta(&m);
     }
 }
@@ -1681,7 +1719,10 @@ fn retangulo_a_20_micrometros_do_topo_nao_desce_e_o_modelo_fica_aberto() {
             "o canto não devia descer ao plano"
         );
     }
-    assert!(!m.modelo().everything_is_solid(), "a face solta deixa o modelo aberto");
+    assert!(
+        !m.modelo().everything_is_solid(),
+        "a face solta deixa o modelo aberto"
+    );
 }
 
 #[test]
@@ -1699,7 +1740,11 @@ fn ponto_a_meio_micrometro_do_canto_entra_no_canto_existente() {
     )
     .expect("linha que nasce num canto");
     assert!(d.mudou);
-    assert_eq!(m.modelo().vertices.len(), vertices_antes + 1, "só a outra ponta é vértice novo");
+    assert_eq!(
+        m.modelo().vertices.len(),
+        vertices_antes + 1,
+        "só a outra ponta é vértice novo"
+    );
     assert!(aresta_entre(&m, p(0.0, 0.0, TOPO), p(0.3, 0.2, TOPO)).is_some());
     ida_e_volta(&m);
 }
@@ -1718,12 +1763,14 @@ fn ponto_a_meio_micrometro_de_aresta_do_topo_cai_sobre_a_aresta() {
         None,
     )
     .expect("linha que nasce numa aresta");
-    assert_eq!(m.modelo().vertices.len(), vertices_antes + 2, "o corte da aresta e a outra ponta");
-    let na_aresta = m
-        .modelo()
-        .vertices
-        .values()
-        .any(|v| v.p.x.abs() < 1e-15 && (v.p.y - 0.2).abs() < 1e-15 && (v.p.z - TOPO).abs() < 1e-15);
+    assert_eq!(
+        m.modelo().vertices.len(),
+        vertices_antes + 2,
+        "o corte da aresta e a outra ponta"
+    );
+    let na_aresta = m.modelo().vertices.values().any(|v| {
+        v.p.x.abs() < 1e-15 && (v.p.y - 0.2).abs() < 1e-15 && (v.p.z - TOPO).abs() < 1e-15
+    });
     assert!(na_aresta, "o corte da aresta fica exato sobre ela");
     ida_e_volta(&m);
 }

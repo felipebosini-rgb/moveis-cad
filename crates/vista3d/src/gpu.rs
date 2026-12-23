@@ -1753,6 +1753,37 @@ impl Renderizador {
                     exportando: self.exportando,
                 });
             }
+            // No Realista, as arestas soltas do modelo livre (uma linha sem face) saem por cima da cena, como no
+            // Sombreado: um passe próprio, logo depois do Realista e antes das anotações, com a profundidade da cena
+            // só de leitura (a caixa esconde o que está atrás). Sem aresta solta, o passe não existe.
+            if !self.geometria.arestas_soltas.is_empty() {
+                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("arestas soltas do Realista"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &vista_cor,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &vista_prof,
+                        depth_ops: None,
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                p.set_bind_group(0, &self.grupo_globais, &[]);
+                p.set_pipeline(&self.pipeline_linhas);
+                for (buf, n) in &self.geometria.arestas_soltas {
+                    p.set_vertex_buffer(0, buf.slice(..));
+                    p.draw(0..*n, 0..1);
+                }
+            }
         } else {
             let fundo = wgpu::Color {
                 r: f64::from(opcoes.fundo[0]) / 255.0,

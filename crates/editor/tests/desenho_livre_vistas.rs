@@ -1115,7 +1115,7 @@ fn limiar_do_arrasto_vem_multiplicado_pela_escala_da_tela() {
     let cid = id_na_cena(&mut s, id);
     s.soltar_com_desenho(cid, aperto, solto, Modificadores::default(), 4.0);
     assert!(
-        s.desenho_esperando_inicio() == false,
+        !s.desenho_esperando_inicio(),
         "arrasto: o aperto começou o trecho"
     );
 }

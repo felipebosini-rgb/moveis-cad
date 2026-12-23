@@ -966,7 +966,8 @@ mod testes {
 
     /// Um sucesso, um erro (conexão cortada) e um cancelamento: no fim, nenhum canal fica vivo.
     /// É o único teste de unidade deste arquivo que chama `enviar`, para a conta não ser mexida
-    /// por outro teste.
+    /// por outro teste. Quem protege a conta é também a trava `UM_POR_VEZ`: os outros testes de
+    /// unidade que mexem em `CANAIS_VIVOS` esperam por ela antes de começar.
     #[test]
     fn canais_voltam_a_zero_depois_de_sucesso_erro_e_cancelamento() {
         let _um_por_vez = UM_POR_VEZ.lock().unwrap_or_else(|e| e.into_inner());
@@ -1037,6 +1038,20 @@ mod testes {
             let mut fila = canal.fila.lock().unwrap_or_else(|e| e.into_inner());
             fila.push_back(Aviso::Seguranca(0x8));
             fila.push_back(Aviso::Erro(ERROR_WINHTTP_SECURE_FAILURE));
+        }
+        let r = canal.espere("enviar", espera, &sem_cancelar);
+        assert!(
+            matches!(r, Err(ErroDeRede::Certificado { motivo: 0x8 })),
+            "{r:?}"
+        );
+
+        // Aviso de segurança com motivo 0x8, seguido de um erro de conexão (12030): o motivo do
+        // aviso vence, porque o certificado foi recusado antes da queda.
+        let canal = Canal::novo();
+        {
+            let mut fila = canal.fila.lock().unwrap_or_else(|e| e.into_inner());
+            fila.push_back(Aviso::Seguranca(0x8));
+            fila.push_back(Aviso::Erro(12030));
         }
         let r = canal.espere("enviar", espera, &sem_cancelar);
         assert!(

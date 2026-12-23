@@ -57,6 +57,8 @@ mod prova {
 
     /// Acumula as linhas do resultado, mostra cada uma na hora e conta os vereditos.
     struct Relato {
+        /// Linha `Windows: ...`, do começo do arquivo e do console.
+        windows: String,
         linhas: Vec<String>,
         certos: usize,
         falhas: usize,
@@ -66,8 +68,9 @@ mod prova {
     }
 
     impl Relato {
-        fn novo() -> Relato {
+        fn novo(windows: String) -> Relato {
             Relato {
+                windows,
                 linhas: Vec::new(),
                 certos: 0,
                 falhas: 0,
@@ -84,6 +87,7 @@ mod prova {
                 "Prova de rede do Axiordos Arq, versão {}\n",
                 env!("CARGO_PKG_VERSION")
             ));
+            texto.push_str(&format!("Windows: {}\n", self.windows));
             texto.push_str(AVISO_DE_TEMPO);
             texto.push('\n');
             for linha in &self.linhas {
@@ -193,13 +197,39 @@ mod prova {
         matches!(erro, ErroDeRede::SemConexao | ErroDeRede::Tempo)
     }
 
+    /// Versão do Windows, pela saída de `cmd /C ver`: texto aparado e só ASCII. Se não der para
+    /// ler, diz isso. A saída do `ver` não traz nome de usuário, computador nem pasta.
+    fn versao_do_windows() -> String {
+        let saida = std::process::Command::new("cmd")
+            .args(["/C", "ver"])
+            .output();
+        let texto = match saida {
+            Ok(s) if s.status.success() => {
+                let bruto = String::from_utf8_lossy(&s.stdout);
+                let so_ascii: String = bruto
+                    .trim()
+                    .chars()
+                    .filter(|c| c.is_ascii() && !c.is_ascii_control())
+                    .collect();
+                so_ascii.trim().to_string()
+            }
+            _ => String::new(),
+        };
+        if texto.is_empty() {
+            "versão não lida".to_string()
+        } else {
+            texto
+        }
+    }
+
     pub fn rodar() {
         let sem_pausa = std::env::args().any(|a| a == "--sem-pausa");
-        let mut relato = Relato::novo();
+        let mut relato = Relato::novo(versao_do_windows());
         println!(
             "Prova de rede do Axiordos Arq, versão {}",
             env!("CARGO_PKG_VERSION")
         );
+        println!("Windows: {}", relato.windows);
         println!("{AVISO_DE_TEMPO}");
         println!(
             "Se a janela fechar sozinha, mande o arquivo {ARQUIVO_DE_RESULTADO}, que fica ao lado deste programa."
@@ -215,12 +245,20 @@ mod prova {
 
         let resumo = relato.resumo();
         relato.guardar(resumo);
+        if relato.nao_conferidos > 0 {
+            relato.guardar(
+                "NÃO CONFERIDO quer dizer que falta testar de novo com a internet funcionando."
+                    .to_string(),
+            );
+        }
 
         if relato.ultimo_gravado {
             println!("O resultado está no arquivo {ARQUIVO_DE_RESULTADO}, ao lado deste programa.");
         } else {
             println!("Não foi possível gravar o arquivo de resultado. Copie o texto desta janela.");
         }
+        // Última linha, no console e no arquivo: é a que pede para mandar o arquivo.
+        relato.guardar("Mande este arquivo mesmo que tudo tenha dado certo.".to_string());
 
         if !sem_pausa {
             println!("Aperte Enter para fechar.");
@@ -351,6 +389,13 @@ mod prova {
                             .to_string(),
                     )
                 }
+                Ok(x) if x.status == 200 && destino.len() == corpo_em_blocos().len() => (
+                    Veredito::Falhou,
+                    format!(
+                        "Local: resposta em blocos, tamanho bate ({} bytes), conteúdo diferente",
+                        destino.len()
+                    ),
+                ),
                 Ok(x) => (
                     Veredito::Falhou,
                     format!(
@@ -372,24 +417,35 @@ mod prova {
                 &sem_cancelar,
             );
             match r {
-                Ok(x)
-                    if x.status == 200
-                        && x.recebidos == TAMANHO_DO_GRANDE
-                        && digerido.sha_em_hex()
-                            == sha_do_leitor(Padrao::novo(TAMANHO_DO_GRANDE)) =>
-                {
-                    (
-                        Veredito::Ok,
-                        "Local: download de 50 MB com sha256 igual".to_string(),
-                    )
+                Ok(x) => {
+                    let mut nao_bateu = Vec::new();
+                    if x.status != 200 {
+                        nao_bateu.push(format!("status {}, esperado 200", x.status));
+                    }
+                    if x.recebidos != TAMANHO_DO_GRANDE {
+                        nao_bateu.push(format!(
+                            "tamanho recebido {} bytes, esperado {TAMANHO_DO_GRANDE}",
+                            x.recebidos
+                        ));
+                    }
+                    if digerido.sha_em_hex() != sha_do_leitor(Padrao::novo(TAMANHO_DO_GRANDE)) {
+                        nao_bateu.push("sha256 não confere".to_string());
+                    }
+                    if nao_bateu.is_empty() {
+                        (
+                            Veredito::Ok,
+                            "Local: download de 50 MB com sha256 igual".to_string(),
+                        )
+                    } else {
+                        (
+                            Veredito::Falhou,
+                            format!(
+                                "Local: download de 50 MB, não bateu: {}",
+                                nao_bateu.join("; ")
+                            ),
+                        )
+                    }
                 }
-                Ok(x) => (
-                    Veredito::Falhou,
-                    format!(
-                        "Local: download de 50 MB: status {}, {} bytes, sha256 não confere",
-                        x.status, x.recebidos
-                    ),
-                ),
                 Err(e) => (Veredito::Falhou, format!("Local: download de 50 MB: {e}")),
             }
         });
@@ -458,12 +514,26 @@ mod prova {
                                 .to_string(),
                         )
                     } else {
+                        // Diz só o que não bateu: status, tamanho anunciado ou sha256.
+                        let mut nao_bateu = Vec::new();
+                        if x.status != 200 {
+                            nao_bateu.push(format!("status {}, esperado 200", x.status));
+                        }
+                        if x.tamanho_anunciado != Some(digerido.bytes) {
+                            let anunciado = x
+                                .tamanho_anunciado
+                                .map_or("nenhum".to_string(), |t| format!("{t} bytes"));
+                            nao_bateu.push(format!(
+                                "tamanho anunciado {anunciado}, recebidos {} bytes",
+                                digerido.bytes
+                            ));
+                        }
+                        if sha != SHA_DO_ARQUIVO {
+                            nao_bateu.push("sha256 não confere".to_string());
+                        }
                         (
                             Veredito::Falhou,
-                            format!(
-                                "Internet: crates.io, status {} e {} bytes, sha256 não confere",
-                                x.status, digerido.bytes
-                            ),
+                            format!("Internet: crates.io, não bateu: {}", nao_bateu.join("; ")),
                         )
                     }
                 }

@@ -5,8 +5,10 @@
 
 mod comum;
 
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -232,9 +234,24 @@ fn cancelar_no_meio_de_um_envio_lento() {
     assert!(fim.duration_since(pedido_de_cancelar) < Duration::from_secs(2));
 }
 
+/// Leitor que conta os bytes que o WinHTTP tirou dele. A conta fica num `Arc<AtomicU64>`, que a
+/// thread do teste também lê enquanto o envio roda.
+struct Contado {
+    interno: Padrao,
+    lidos: Arc<AtomicU64>,
+}
+
+impl io::Read for Contado {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.interno.read(buf)?;
+        self.lidos.fetch_add(n as u64, Ordering::SeqCst);
+        Ok(n)
+    }
+}
+
 /// Pedido de `/nao-le` com corpo de 100 MB: o servidor lê só a cabeça, então a escrita fica pendente
 /// dentro do Windows (a rede enche e nenhum aviso de escrita chega).
-fn post_que_nao_e_lido<'a>(srv: &'a Servidor, leitor: &'a mut Padrao) -> Pedido<'a> {
+fn post_que_nao_e_lido<'a>(srv: &'a Servidor, leitor: &'a mut dyn Read) -> Pedido<'a> {
     Pedido {
         metodo: Metodo::Post,
         servidor: srv,
@@ -251,11 +268,16 @@ fn post_que_nao_e_lido<'a>(srv: &'a Servidor, leitor: &'a mut Padrao) -> Pedido<
 fn cancelar_com_escrita_pendente() {
     let s = ServidorDeMentira::iniciar();
     let porta = s.porta();
+    let lidos = Arc::new(AtomicU64::new(0));
+    let para_thread_lidos = Arc::clone(&lidos);
     let cancelamento = Cancelamento::default();
     let para_thread = cancelamento.clone();
     let handle = thread::spawn(move || {
         let srv = servidor_local(porta);
-        let mut leitor = Padrao::novo(100 * MEGA);
+        let mut leitor = Contado {
+            interno: Padrao::novo(100 * MEGA),
+            lidos: para_thread_lidos,
+        };
         let r = enviar(
             post_que_nao_e_lido(&srv, &mut leitor),
             &mut io::sink(),
@@ -263,20 +285,33 @@ fn cancelar_com_escrita_pendente() {
             &Prazos::default(),
             &para_thread,
         );
-        (r, Instant::now(), leitor.posicao)
+        (r, Instant::now())
     });
-    thread::sleep(Duration::from_millis(500));
+    // Se a escrita está presa, a conta não anda entre 400 ms e 500 ms. Se anda, ela não estava presa.
+    thread::sleep(Duration::from_millis(400));
+    let aos_400_ms = lidos.load(Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(100));
+    let aos_500_ms = lidos.load(Ordering::SeqCst);
     let pedido_de_cancelar = Instant::now();
     cancelamento.cancelar();
-    let (r, fim, lidos) = handle.join().expect("thread do envio");
+    let (r, fim) = handle.join().expect("thread do envio");
     assert!(matches!(r, Err(ErroDeRede::Cancelado)), "{r:?}");
     assert!(
         fim.duration_since(pedido_de_cancelar) < Duration::from_secs(2),
         "cancelou devagar"
     );
     assert!(
-        lidos < 100 * MEGA,
-        "o corpo inteiro saiu: o teste não prendeu a escrita ({lidos} bytes)"
+        aos_400_ms > 0,
+        "nada foi escrito até 400 ms: o envio não chegou a começar"
+    );
+    assert_eq!(
+        aos_400_ms, aos_500_ms,
+        "a escrita andou entre 400 ms e 500 ms: ela não estava presa"
+    );
+    let no_fim = lidos.load(Ordering::SeqCst);
+    assert!(
+        no_fim < 100 * MEGA,
+        "o corpo inteiro saiu: o teste não prendeu a escrita ({no_fim} bytes)"
     );
 }
 

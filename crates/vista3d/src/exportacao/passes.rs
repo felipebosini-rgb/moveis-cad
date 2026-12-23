@@ -146,6 +146,7 @@ pub fn tipo_do_objeto(objeto: &ObjetoVista) -> TipoIa {
             | ReferenciaObjeto::Bancada { .. } => TipoIa::Chapa,
             ReferenciaObjeto::Decoracao { .. } => TipoIa::Decoracao,
             ReferenciaObjeto::Parede { .. }
+            | ReferenciaObjeto::Abertura { .. }
             | ReferenciaObjeto::Pilar { .. }
             | ReferenciaObjeto::Viga { .. }
             | ReferenciaObjeto::Laje { .. }
@@ -189,6 +190,7 @@ pub fn chave_do_grupo(objeto: &ObjetoVista) -> ChaveDoGrupo {
             ReferenciaObjeto::Decoracao { .. }
             | ReferenciaObjeto::ModeloLivre { .. }
             | ReferenciaObjeto::Parede { .. }
+            | ReferenciaObjeto::Abertura { .. }
             | ReferenciaObjeto::Pilar { .. }
             | ReferenciaObjeto::Viga { .. }
             | ReferenciaObjeto::Laje { .. }

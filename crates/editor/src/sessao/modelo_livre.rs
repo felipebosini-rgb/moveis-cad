@@ -446,7 +446,13 @@ impl Sessao {
         let obra = cena
             .objetos
             .iter()
-            .filter(|o| !matches!(o.referencia, vista3d::ReferenciaObjeto::Parede { .. }))
+            .filter(|o| {
+                !matches!(
+                    o.referencia,
+                    vista3d::ReferenciaObjeto::Parede { .. }
+                        | vista3d::ReferenciaObjeto::Abertura { .. }
+                )
+            })
             .fold(Caixa3::VAZIA, |c, o| c.uniao(o.caixa));
         if obra.e_vazia() {
             0.0

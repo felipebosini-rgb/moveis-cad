@@ -7,6 +7,8 @@
 crates/arquivo/tests/dados/** -text
 # Arquivos de exemplo do leitor de IFC (texto STEP do corpus público e os pequenos do repositório): byte a byte.
 crates/leitor_ifc/tests/dados/** -text
+# Amostras do leitor_rvt (contêiner sintético do rvt-rs, byte a byte).
+crates/leitor_rvt/tests/dados/** -text
 *.axarq binary
 # Os resultados gravados do motor são comparados byte a byte (e têm impressão digital):
 # no Windows o Git não pode trocar \n por \r\n neles.

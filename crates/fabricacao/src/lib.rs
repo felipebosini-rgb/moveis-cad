@@ -23,6 +23,7 @@
 //! - [`gcode`]: o programa G-code de cada chapa, no dialeto do cadastro da máquina (ponto de partida, não validado).
 //! - [`saida_gcode`]: junta trajetória, gerador e conferidor: os programas do projeto, um por chapa.
 //! - [`arquivo_de_maquina`]: o arquivo `.axmaq`, o cadastro de uma CNC para instalar em outro computador.
+//! - [`maquina_no_perfil`]: importar o `.axmaq` para um perfil da empresa e salvar a máquina de volta.
 
 pub mod arquivo_de_maquina;
 pub(crate) mod code128;
@@ -33,6 +34,7 @@ pub mod exportar;
 pub mod gcode;
 pub mod lista;
 pub mod maquina;
+pub mod maquina_no_perfil;
 pub(crate) mod nesting;
 pub(crate) mod pdf;
 pub mod peca;
@@ -64,9 +66,9 @@ pub use peca::{
     pecas_do_projeto, usinagem_em_coordenadas_de_corte,
 };
 pub use perfil::{
-    CamposDaEtiqueta, ConfigEtiquetas, ConfigNesting, ConfigPlano, ErroPerfil, FormatoEtiqueta,
-    MomentoDaUsinagem, NumeroDoGrupo, Perfil, SobraEm, TextosDaLista, VERSAO_FORMATO_PERFIL,
-    Variaveis, perfis_de_fabrica, renderizar_camada, renderizar_camada_para,
+    CamposDaEtiqueta, ConfigEtiquetas, ConfigNesting, ConfigPlano, ErroPerfil, FichaDaMaquina,
+    FormatoEtiqueta, MomentoDaUsinagem, NumeroDoGrupo, Perfil, SobraEm, TextosDaLista,
+    VERSAO_FORMATO_PERFIL, Variaveis, perfis_de_fabrica, renderizar_camada, renderizar_camada_para,
     validar_nome_de_camada,
 };
 pub use plano_corte::{

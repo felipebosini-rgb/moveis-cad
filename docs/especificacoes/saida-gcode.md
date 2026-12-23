@@ -14,12 +14,31 @@ máquina entende o texto como se espera, só um teste nela diz.
    corte, com a trajetória. Não bateu: `IN003`, e nada sai.
 
 Sai um arquivo por chapa, `cnc/chapa-01-NAO-VALIDADO.nc`. Uma chapa com erro segura todas, para um lote
-incompleto não parecer completo. A tela e a gravação em disco são de outra etapa.
+incompleto não parecer completo.
+
+## Na exportação
+
+O G-code é mais uma saída do perfil (`identificacao.saidas.gcode`, ver `docs/perfil-de-maquina.md`). "Verificar"
+traz os achados dele para a lista de sempre, e "Exportar" grava os `cnc/...` na mesma pasta da lista e das
+etiquetas, com os mesmos bytes de `gcode_do_projeto`. O programa é montado uma vez só em cada exportação: os
+achados que a travam são os dos arquivos gravados.
+
+- Um erro do G-code segura só o G-code: o resto sai, e a tela diz "parcial". Os avisos que só interessam a ele
+  (`FB022`, `FB024`, `GC001`, `GC002`) saem da lista junto.
+- Furação não conferida (`FB009`) e os outros erros de usinagem seguram o G-code, como seguram o DXF.
+- `GC001` e `GC002` pedem ciência um a um: "Dar ciência a todos" não os marca.
+- O `resumo.txt` diz o material, a espessura e as ferramentas de cada arquivo, onde cada `GC001` acontece e o
+  roteiro de teste abaixo, resumido. Se o G-code não saiu, diz por quê.
+
+"Importar máquina…" e "Salvar máquina em arquivo…", na tela, leem e gravam o `.axmaq` (`maquina_no_perfil.rs`).
+
+## Códigos
 
 | Código | O que é | Nível |
 |---|---|---|
 | `PF003` | Falta `maquina.gcode` no cadastro | Erro |
 | `PF004` | Máquina sem troca automática e chapa com mais de uma ferramenta | Erro |
+| `PF005` | Máquina de exemplo (`maquina.de_exemplo`): os números são inventados, e o G-code não sai | Erro |
 | `FB023` | Um movimento passa do curso da mesa, no fim ou no meio de um arco | Erro |
 | `IN002` | Erro interno do gerador | Erro |
 | `IN003` | O conferidor recusou o programa: modelo de linha errado ou defeito do programa | Erro |
@@ -44,7 +63,7 @@ muitos problemas mostra os 20 primeiros e "e mais N"; o motivo de um JSON ruim v
 | `nome` | sim | `"Router da oficina"` | Até 80 caracteres |
 | `fabricante`, `modelo`, `comando` | não | `"..."` | Até 80 caracteres cada um. `comando` é o controlador |
 | `observacoes` | não | `"Vácuo por M10"` | Até 1000 caracteres, com quebra de linha |
-| `maquina` | sim | `{ "mesa": ..., "ferramentas": ..., "corte": ..., "gcode": ... }` | O mesmo cadastro do perfil. Aqui `corte` e `gcode` são obrigatórios |
+| `maquina` | sim | `{ "mesa": ..., "ferramentas": ..., "corte": ..., "gcode": ... }` | O mesmo cadastro do perfil. Aqui `corte` e `gcode` são obrigatórios. `"de_exemplo": true` marca a máquina inventada: o arquivo é aceito, e o G-code dela não sai (`PF005`) |
 | `exemplo_de_saida` | não | `["G21", ...]` | O G-code da peça de prova, linha a linha. Comentário e linha vazia não contam |
 
 ### `maquina.gcode`

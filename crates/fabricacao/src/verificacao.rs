@@ -22,16 +22,17 @@
 //! | FB017 | Borda inclinada (canto diagonal) com fita que o DXF antes da fita não consegue descontar (o deslocamento cruzaria o contorno ou zeraria a área): o recorte sai sem o desconto e a peça sai a espessura da fita a mais naquela borda | Aviso |
 //! | FB018 | Origem do perfil que inverte a figura no DXF (espelho: a peça sai espelhada no arquivo; os cantos opostos na diagonal só giram e não avisam). Uma vez por exportação, não por peça | Aviso |
 //! | FB019 | Com o DXF por chapa: usinagem do verso e furo de borda que não vão ao DXF da chapa (se fazem depois do corte), uma por peça | Aviso |
-//! | FB020 | Falta ferramenta para a operação: nenhuma broca ou fresa do uso serve (diâmetro, uso ou comprimento para a profundidade) | Erro (só a trajetória) |
-//! | FB021 | Geometria que a fresa não faz: fresa mais larga que o rasgo, rebaixo ou recorte; gargalo que a fresa não alcança (a área pedida, de rasgo, rebaixo, entalhe de borda ou recorte interno, é comparada com a abertura da fresa, ver `trajetoria/varredura.rs`); raio maior que o espaço entre peças numa ponta aberta na borda; recorte ou contorno que se parte em mais de uma parte | Erro (só a trajetória) |
+//! | FB020 | Falta ferramenta para a operação: nenhuma broca ou fresa do uso serve (diâmetro, uso ou comprimento para a profundidade) | Erro (só o G-code) |
+//! | FB021 | Geometria que a fresa não faz: fresa mais larga que o rasgo, rebaixo ou recorte; gargalo que a fresa não alcança (a área pedida, de rasgo, rebaixo, entalhe de borda ou recorte interno, é comparada com a abertura da fresa, ver `trajetoria/varredura.rs`); raio maior que o espaço entre peças numa ponta aberta na borda; recorte ou contorno que se parte em mais de uma parte | Erro (só o G-code) |
 //! | FB022 | Peça pequena (menos de `area_da_peca_pequena` cm²) sem pele, ou com pele que não é menor que a chapa (sai sem pele): o vácuo segura pouco, uma por peça | Aviso |
-//! | FB023 | Chapa maior que a mesa, ou a fresa sai da mesa (centro fora de `0..tamanho`; com o comprimento da chapa em Y, os limites trocam): o refilo é menor que o raio da fresa, aumente o refilo | Erro (só a trajetória) |
+//! | FB023 | Chapa maior que a mesa, ou a fresa sai da mesa (centro fora de `0..tamanho`; com o comprimento da chapa em Y, os limites trocam): o refilo é menor que o raio da fresa, aumente o refilo | Erro (só o G-code) |
 //! | FB024 | Furo escareado na face principal: a trajetória faz reto (o escareado é de bancada), uma vez por peça, com a quantidade | Aviso |
-//! | PF001 | Perfil inválido (`Perfil::validar`): a trajetória não monta; a mensagem diz o campo | Erro (só a trajetória) |
-//! | PF002 | Cadastro ou plano que a trajetória não tem: sem `maquina.corte`, sem arranjo livre (`plano.nesting`, a serra não tem espaço de fresa), ou plano de corte que não sai | Erro (só a trajetória) |
-//! | IN001 | Erro interno: a conferência final da trajetória achou um movimento abaixo de `-(espessura + passar)` ou um rápido abaixo da altura segura. É defeito do programa, não do cadastro; a trajetória não sai | Erro (só a trajetória) |
+//! | PF001 | Perfil inválido (`Perfil::validar`): a trajetória não monta; a mensagem diz o campo | Erro (só o G-code) |
+//! | PF002 | Cadastro ou plano que a trajetória não tem: sem `maquina.corte`, sem arranjo livre (`plano.nesting`, a serra não tem espaço de fresa), ou plano de corte que não sai | Erro (só o G-code) |
+//! | IN001 | Erro interno: a conferência final da trajetória achou um movimento abaixo de `-(espessura + passar)` ou um rápido abaixo da altura segura. É defeito do programa, não do cadastro; a trajetória não sai | Erro (só o G-code) |
 //! | PF003 | Falta `maquina.gcode`: não se sabe como a máquina lê o programa | Erro (só o G-code) |
 //! | PF004 | Máquina sem troca automática e chapa com mais de uma ferramenta: ainda não sai um arquivo por ferramenta | Erro (só o G-code) |
+//! | PF005 | Máquina de exemplo (`maquina.de_exemplo`): as velocidades e alturas são inventadas, então o G-code não sai | Erro (só o G-code) |
 //! | IN002 | Erro interno do gerador de G-code. É defeito do programa, não do cadastro | Erro (só o G-code) |
 //! | IN003 | O conferidor releu o programa pronto e ele não faz a trajetória: modelo de linha errado em `maquina.gcode`, ou defeito do programa | Erro (só o G-code) |
 //! | GC001 | O que o conferidor não sabe julgar no programa (um M que ele não conhece, M7 a M9, um modo que o programa não diz, a origem dita tarde ou trocada, várias ferramentas sem G43), um por texto diferente; as chapas e as linhas vêm em `SaidaGcode::onde_dos_avisos`, fora da mensagem, que é a chave do "ciente" | Aviso |
@@ -41,13 +42,16 @@
 //! coordenadas da máquina, passa do curso. Qualquer erro dele segura os programas de todas as chapas, e
 //! nenhuma outra saída.
 //!
-//! `PF001` e `PF002` (e `FB020` a `FB023`, `IN001`) bloqueiam só a trajetória, nunca as saídas de arquivo.
+//! `PF001` e `PF002` (e `FB020` a `FB023`, `IN001`) bloqueiam só o G-code ([`Saidas::SO_GCODE`]), nunca as
+//! outras saídas. Com o G-code ligado no perfil, todos entram na lista da exportação; se algum erro o
+//! segura, os avisos que só interessam a ele (`FB022`, `FB024`, `GC001`) saem dela.
+//! `GC001` e `GC002` pedem ciência um a um ([`ciencia_um_a_um`]): "ciência a todos" não os marca.
 //! A conferência final da trajetória (nenhum movimento abaixo de espessura mais passar, nenhum rápido
 //! abaixo da altura segura) não é uma trava de cadastro: um desvio é erro interno, `IN001`.
 //!
 //! **O que cada erro bloqueia** está em [`Verificacao::bloqueia`]: todo erro bloqueia todas as
-//! saídas, menos `FB004`, `FB005`, `FB009` e `FB014`, que bloqueiam só as de usinagem (DXF e a furação marcada na
-//! etiqueta); lista e orçamento saem. Com `chapas` ligado (DXF por chapa, ver [`crate::dxf`]) as
+//! saídas, menos `FB004`, `FB005`, `FB009` e `FB014`, que bloqueiam só as de usinagem (DXF, G-code e a furação marcada na
+//! etiqueta); lista e orçamento saem. Com `chapas` (DXF por chapa, ver [`crate::dxf`]) ou `gcode` ligado as
 //! travas de usinagem valem do mesmo jeito. Aviso nunca bloqueia: pede ciência do usuário.
 //!
 //! `FB004`, `FB005` e `FB006` só valem se o perfil liga DXF ou etiquetas (sem saída de usinagem
@@ -96,6 +100,8 @@ pub struct Saidas {
     pub plano: bool,
     /// Um DXF por chapa (arranjo livre): saída de usinagem, como o DXF por peça.
     pub chapas: bool,
+    /// O programa da máquina (G-code), um por chapa: saída de usinagem.
+    pub gcode: bool,
 }
 
 impl Saidas {
@@ -107,6 +113,7 @@ impl Saidas {
         dxf: false,
         plano: false,
         chapas: false,
+        gcode: false,
     };
 
     pub const TODAS: Saidas = Saidas {
@@ -117,13 +124,21 @@ impl Saidas {
         dxf: true,
         plano: true,
         chapas: true,
+        gcode: true,
     };
 
-    /// Só as saídas de usinagem: DXF, DXF por chapa e furação na etiqueta.
+    /// Só as saídas de usinagem: DXF, DXF por chapa, G-code e furação na etiqueta.
     pub const SO_USINAGEM: Saidas = Saidas {
         furacao_na_etiqueta: true,
         dxf: true,
         chapas: true,
+        gcode: true,
+        ..Saidas::NENHUMA
+    };
+
+    /// Só o G-code: os erros da trajetória e do próprio programa não seguram mais nada.
+    pub const SO_GCODE: Saidas = Saidas {
+        gcode: true,
         ..Saidas::NENHUMA
     };
 
@@ -137,6 +152,7 @@ impl Saidas {
             dxf: self.dxf || outra.dxf,
             plano: self.plano || outra.plano,
             chapas: self.chapas || outra.chapas,
+            gcode: self.gcode || outra.gcode,
         }
     }
 
@@ -150,6 +166,7 @@ impl Saidas {
             dxf: self.dxf && outra.dxf,
             plano: self.plano && outra.plano,
             chapas: self.chapas && outra.chapas,
+            gcode: self.gcode && outra.gcode,
         }
     }
 
@@ -160,7 +177,8 @@ impl Saidas {
             || self.furacao_na_etiqueta
             || self.dxf
             || self.plano
-            || self.chapas)
+            || self.chapas
+            || self.gcode)
     }
 }
 
@@ -204,7 +222,7 @@ impl Verificacao {
         }
     }
 
-    fn da_peca(mut self, peca: &PecaFabricacao) -> Self {
+    pub(crate) fn da_peca(mut self, peca: &PecaFabricacao) -> Self {
         self.chapa = Some(peca.chapa);
         self.movel = Some(peca.movel);
         self.numero_peca = Some(peca.numero.clone());
@@ -217,15 +235,27 @@ impl Verificacao {
     }
 }
 
-/// Achado da trajetória (`FB020`..`FB023`): erro que bloqueia só a trajetória, e não as saídas de
-/// arquivo. Quem decide se a chapa sai com trajetória é [`crate::trajetoria`].
+/// Achado da trajetória ou do G-code (`FB020`..`FB023`, `PF`, `IN`): erro que bloqueia só o G-code,
+/// e não as outras saídas. Um deles, em qualquer peça, esvazia a trajetória de todas as chapas (ver
+/// [`crate::trajetoria`]).
 pub(crate) fn achado_da_trajetoria(codigo: &'static str, mensagem: String) -> Verificacao {
-    Verificacao::nova(codigo, Nivel::Erro, mensagem).bloqueando(Saidas::NENHUMA)
+    Verificacao::nova(codigo, Nivel::Erro, mensagem).bloqueando(Saidas::SO_GCODE)
 }
 
-/// Aviso da trajetória (`FB022`): pede ciência, não bloqueia a trajetória.
+/// Aviso da trajetória ou do G-code (`FB022`, `FB024`, `GC001`, `GC002`): pede ciência, não bloqueia a trajetória.
 pub(crate) fn aviso_da_trajetoria(codigo: &'static str, mensagem: String) -> Verificacao {
     Verificacao::nova(codigo, Nivel::Aviso, mensagem)
+}
+
+/// Avisos que só interessam ao G-code: se ele não sai, não há do que dar ciência.
+pub(crate) fn aviso_so_do_gcode(codigo: &str) -> bool {
+    matches!(codigo, "FB022" | "FB024" | "GC001" | "GC002")
+}
+
+/// Avisos cuja ciência é dada um a um, nunca pelo "ciência a todos": dizem que o programa da máquina
+/// tem algo que ninguém conferiu (`GC001`) e que ele não foi validado em máquina (`GC002`).
+pub fn ciencia_um_a_um(codigo: &str) -> bool {
+    matches!(codigo, "GC001" | "GC002")
 }
 
 /// O que o conjunto de verificações bloqueia: a união do `bloqueia` de cada erro.
@@ -304,9 +334,11 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
     fb002(projeto, pecas, &mut v);
     fb015(projeto, pecas, &mut v);
     fb003(perfil, pecas, &mut v);
-    // Qualquer saída de usinagem (DXF, DXF por chapa ou etiqueta) liga as travas de usinagem.
+    // Qualquer saída de usinagem (DXF, DXF por chapa, G-code ou etiqueta) liga as travas de usinagem.
+    // O G-code parte do mesmo desenho do DXF por chapa: vale a mesma conferência.
     let saidas = &perfil.identificacao.saidas;
-    let usina = saidas.dxf || saidas.etiquetas || saidas.chapas;
+    let chapas = saidas.chapas || saidas.gcode;
+    let usina = saidas.dxf || saidas.etiquetas || chapas;
     if usina {
         fb004(perfil, pecas, &mut v);
         fb005(perfil, pecas, &mut v);
@@ -317,13 +349,13 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
     // fora não se desenha).
     let furos_na_etiqueta =
         saidas.etiquetas && perfil.etiquetas.campos.furos && perfil.etiquetas.campos.croqui;
-    if saidas.dxf || saidas.chapas {
+    if saidas.dxf || chapas {
         fb013(perfil, pecas, &mut v);
     }
-    if saidas.dxf || saidas.chapas || furos_na_etiqueta {
+    if saidas.dxf || chapas || furos_na_etiqueta {
         fb014(perfil, pecas, &mut v);
     }
-    if saidas.chapas {
+    if chapas {
         fb019(perfil, pecas, &mut v);
     }
     fb007(projeto, perfil, pecas, &mut v);
@@ -333,7 +365,7 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
     fb011(perfil, pecas, &mut v);
     fb012(pecas, &mut v);
     fb016(projeto, pecas, &mut v);
-    if saidas.dxf || saidas.chapas {
+    if saidas.dxf || chapas {
         fb017(perfil, pecas, &mut v);
     }
     if saidas.dxf {
@@ -678,6 +710,11 @@ fn fb014(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
 /// peça; pede ciência e não bloqueia.
 fn fb019(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     let por_peca = perfil.identificacao.saidas.dxf;
+    let nao_leva = if perfil.identificacao.saidas.gcode {
+        "o G-code e o DXF da chapa não levam"
+    } else {
+        "o DXF da chapa não leva"
+    };
     for p in pecas {
         let (mut verso, mut borda) = (0usize, 0usize);
         for item in planejar(perfil, p) {
@@ -729,7 +766,7 @@ fn fb019(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
                 "FB019",
                 Nivel::Aviso,
                 format!(
-                    "A peça {} ({}) tem {} que o DXF da chapa não leva: se fazem depois do corte. {onde}",
+                    "A peça {} ({}) tem {} que {nao_leva}: se fazem depois do corte. {onde}",
                     p.numero,
                     p.nome,
                     partes.join(" e ")
@@ -1141,6 +1178,19 @@ mod testes {
         assert!(Saidas::NENHUMA.une(so_chapas).chapas);
         assert!(!Saidas::TODAS.e(Saidas::NENHUMA).chapas);
         assert!(Saidas::TODAS.e(so_chapas).chapas);
+    }
+
+    #[test]
+    fn saida_gcode_entra_nas_de_usinagem_e_nas_operacoes() {
+        const { assert!(Saidas::SO_USINAGEM.gcode && Saidas::TODAS.gcode) };
+        const { assert!(!Saidas::NENHUMA.gcode && !Saidas::SO_GCODE.e_vazia()) };
+        assert_eq!(Saidas::NENHUMA.une(Saidas::SO_GCODE), Saidas::SO_GCODE);
+        assert_eq!(Saidas::SO_GCODE.une(Saidas::NENHUMA), Saidas::SO_GCODE);
+        assert_eq!(Saidas::TODAS.e(Saidas::SO_GCODE), Saidas::SO_GCODE);
+        assert_eq!(Saidas::SO_GCODE.e(Saidas::NENHUMA), Saidas::NENHUMA);
+        // O achado da trajetória bloqueia o G-code e mais nada.
+        let achado = achado_da_trajetoria("FB020", String::new());
+        assert_eq!(saidas_bloqueadas(&[achado]), Saidas::SO_GCODE);
     }
 
     #[test]

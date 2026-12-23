@@ -1,0 +1,169 @@
+{
+  "tipo": "axiordos_maquina",
+  "versao": 1,
+  "nome": "Máquina genérica",
+  "observacoes": "Ponto de partida, sem validação em máquina.\nAjuste a mesa, as ferramentas e os modelos antes de usar.",
+  "maquina": {
+    "mesa": {
+      "tamanho_x": 2750.0,
+      "tamanho_y": 1850.0,
+      "origem": "inferior_esquerdo",
+      "comprimento_da_chapa_em": "x",
+      "zero_z": "topo_da_chapa",
+      "altura_segura": 10.0,
+      "entrada_maxima_na_mesa": 0.5
+    },
+    "troca_automatica": true,
+    "ferramentas": [
+      {
+        "posicao": 1,
+        "nome": "Fresa 6",
+        "tipo": "fresa",
+        "diametro": 6.0,
+        "comprimento_util": 20.0,
+        "profundidade_por_passada": 5.0,
+        "avanco_de_entrada": 3000,
+        "avanco_de_corte": 6000,
+        "rotacao": 18000,
+        "usos": [
+          "contorno"
+        ]
+      },
+      {
+        "posicao": 2,
+        "nome": "Broca 8",
+        "tipo": "broca",
+        "diametro": 8.0,
+        "comprimento_util": 20.0,
+        "profundidade_por_passada": 5.0,
+        "avanco_de_entrada": 3000,
+        "avanco_de_corte": 6000,
+        "rotacao": 18000
+      },
+      {
+        "posicao": 3,
+        "nome": "Broca 5",
+        "tipo": "broca",
+        "diametro": 5.0,
+        "comprimento_util": 20.0,
+        "profundidade_por_passada": 5.0,
+        "avanco_de_entrada": 3000,
+        "avanco_de_corte": 6000,
+        "rotacao": 18000
+      },
+      {
+        "posicao": 4,
+        "nome": "Fresa 12",
+        "tipo": "fresa",
+        "diametro": 12.0,
+        "comprimento_util": 20.0,
+        "profundidade_por_passada": 5.0,
+        "avanco_de_entrada": 3000,
+        "avanco_de_corte": 6000,
+        "rotacao": 18000,
+        "usos": [
+          "furo"
+        ]
+      },
+      {
+        "posicao": 5,
+        "nome": "Fresa 8",
+        "tipo": "fresa",
+        "diametro": 8.0,
+        "comprimento_util": 20.0,
+        "profundidade_por_passada": 5.0,
+        "avanco_de_entrada": 3000,
+        "avanco_de_corte": 6000,
+        "rotacao": 18000,
+        "usos": [
+          "rasgo",
+          "rebaixo"
+        ]
+      }
+    ],
+    "corte": {
+      "passar_da_chapa": 0.5,
+      "comprimento_da_rampa": 20.0,
+      "passo_lateral": 20,
+      "sentido": "concordante",
+      "area_da_peca_pequena": 0,
+      "pele": 0.0
+    },
+    "gcode": {
+      "extensao": "nc",
+      "fim_de_linha": "crlf",
+      "casas_decimais": 3,
+      "arcos": "centro_relativo",
+      "comentarios": "parenteses",
+      "altura_de_troca": 50.0,
+      "inicio": [
+        "G21",
+        "G17",
+        "G90",
+        "G94",
+        "G40",
+        "G49",
+        "G80",
+        "M5"
+      ],
+      "troca": [
+        "M6 T{t}",
+        "G43 H{t}",
+        "S{rpm} M3"
+      ],
+      "fim_da_ferramenta": [
+        "M5"
+      ],
+      "fim": [
+        "G0 X0 Y0",
+        "M30"
+      ],
+      "rapido_z": "G0 Z{z}",
+      "rapido_xy": "G0 X{x} Y{y}",
+      "corte": "G1 X{x} Y{y} Z{z} F{f}",
+      "arco_horario": "G2 X{x} Y{y} Z{z} I{i} J{j} F{f}",
+      "arco_anti_horario": "G3 X{x} Y{y} Z{z} I{i} J{j} F{f}"
+    }
+  },
+  "exemplo_de_saida": [
+    "G21",
+    "G17",
+    "G90",
+    "G94",
+    "G40",
+    "G49",
+    "G80",
+    "M5",
+    "M6 T2",
+    "G43 H2",
+    "S18000 M3",
+    "G0 Z50.000",
+    "G0 X100.000 Y150.000",
+    "G0 Z10.000",
+    "G1 X100.000 Y150.000 Z-5.000 F3000",
+    "G0 Z10.000",
+    "G0 Z50.000",
+    "M5",
+    "M6 T1",
+    "G43 H1",
+    "S18000 M3",
+    "G0 Z50.000",
+    "G0 X330.000 Y100.000",
+    "G0 Z10.000",
+    "G1 X330.000 Y100.000 Z0.000 F3000",
+    "G1 X220.000 Y100.000 Z-5.000 F3000",
+    "G2 X200.000 Y120.000 Z-5.000 I0.000 J20.000 F6000",
+    "G1 X200.000 Y180.000 Z-5.000 F6000",
+    "G2 X220.000 Y200.000 Z-5.000 I20.000 J0.000 F6000",
+    "G1 X330.000 Y200.000 Z-5.000 F6000",
+    "G3 X350.000 Y180.000 Z-5.000 I20.000 J0.000 F6000",
+    "G1 X350.000 Y120.000 Z-5.000 F6000",
+    "G2 X330.000 Y100.000 Z-5.000 I-20.000 J0.000 F6000",
+    "G1 X220.000 Y100.000 Z-5.000 F6000",
+    "G0 Z10.000",
+    "G0 Z50.000",
+    "M5",
+    "G0 X0 Y0",
+    "M30"
+  ]
+}

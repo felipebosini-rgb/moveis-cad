@@ -64,6 +64,11 @@ pub struct ConfigMaquina {
     /// Dialeto do G-code desta máquina (ver [`crate::gcode`]). Ausente = a máquina não gera G-code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gcode: Option<ConfigGcode>,
+    /// Máquina de exemplo: as velocidades e alturas são inventadas, e o G-code nunca sai (`PF005`, em
+    /// [`crate::saida_gcode`]). Vai junto na cópia do perfil, na troca de máquina e no `.axmaq`; só
+    /// sai editando o arquivo. Não é escrito quando falso.
+    #[serde(default, skip_serializing_if = "nao")]
+    pub de_exemplo: bool,
 }
 
 /// Maior distância horizontal da rampa de entrada, em mm.
@@ -218,6 +223,87 @@ impl ConfigMaquina {
     /// [`UsoDaFresa::Contorno`]. `None` se a máquina não tem nenhuma (uma furadeira só tem brocas).
     pub fn fresa_de_contorno(&self) -> Option<&Ferramenta> {
         self.fresas_para(UsoDaFresa::Contorno).next()
+    }
+
+    /// A máquina do perfil de fábrica "CNC de exemplo". **Os números são inventados**: são plausíveis
+    /// para MDF, para o caminho da fresa parecer o de uma router comum, mas não vêm de fabricante, de
+    /// tabela nem de teste. Por isso ela leva a marca `de_exemplo`, e o G-code não sai.
+    pub(crate) fn exemplo() -> ConfigMaquina {
+        let mm = |v: i32| Medida::de_um(v * 1_000);
+        let ferramenta =
+            |posicao, nome: &str, tipo, diametro, passada, entrada, corte, rotacao| Ferramenta {
+                posicao,
+                nome: nome.to_owned(),
+                tipo,
+                diametro: mm(diametro),
+                comprimento_util: mm(30),
+                profundidade_por_passada: mm(passada),
+                avanco_de_entrada: entrada,
+                avanco_de_corte: corte,
+                rotacao,
+                usos: Vec::new(),
+            };
+        let fresa = |posicao, nome: &str, diametro, usos: &[UsoDaFresa]| Ferramenta {
+            usos: usos.to_vec(),
+            ..ferramenta(
+                posicao,
+                nome,
+                TipoFerramenta::Fresa,
+                diametro,
+                6,
+                2_000,
+                6_000,
+                18_000,
+            )
+        };
+        let broca = |posicao, nome: &str, diametro, entrada, rotacao| {
+            ferramenta(
+                posicao,
+                nome,
+                TipoFerramenta::Broca,
+                diametro,
+                30,
+                entrada,
+                entrada,
+                rotacao,
+            )
+        };
+        ConfigMaquina {
+            mesa: Mesa {
+                tamanho_x: mm(2_850),
+                tamanho_y: mm(1_950),
+                origem: Canto::InferiorEsquerdo,
+                comprimento_da_chapa_em: EixoDaMesa::X,
+                zero_z: ZeroZ::TopoDaChapa,
+                altura_segura: mm(15),
+                entrada_maxima_na_mesa: Medida::de_um(500),
+            },
+            troca_automatica: true,
+            ferramentas: vec![
+                fresa(1, "Fresa 6 de contorno", 6, &[UsoDaFresa::Contorno]),
+                fresa(
+                    2,
+                    "Fresa 5 de rasgo e furo",
+                    5,
+                    &[UsoDaFresa::Rasgo, UsoDaFresa::Rebaixo, UsoDaFresa::Furo],
+                ),
+                broca(3, "Broca 3", 3, 1_500, 4_500),
+                broca(4, "Broca 5", 5, 1_500, 4_500),
+                broca(5, "Broca 8", 8, 1_500, 4_500),
+                broca(6, "Broca 15", 15, 1_000, 4_000),
+                broca(7, "Broca 35 de dobradiça", 35, 600, 3_000),
+            ],
+            corte: Some(ConfigCorte {
+                passar_da_chapa: Medida::de_um(300),
+                comprimento_da_rampa: mm(40),
+                passo_lateral: 40,
+                sentido: SentidoDoCorte::Concordante,
+                area_da_peca_pequena: 600,
+                pele: mm(1),
+            }),
+            gcode: Some(ConfigGcode::generico()),
+            de_exemplo: true,
+        }
     }
 }
 
@@ -861,6 +947,7 @@ mod testes {
             ferramentas,
             corte: None,
             gcode: None,
+            de_exemplo: false,
         }
     }
 
@@ -1242,9 +1329,10 @@ mod testes {
 
     #[test]
     fn perfis_de_fabrica_continuam_sem_maquina() {
+        // Os três de sempre; o quarto é o de exemplo, que existe para mostrar uma máquina.
         let perfis = crate::perfil::perfis_de_fabrica();
-        assert_eq!(perfis.len(), 3);
-        for p in &perfis {
+        assert_eq!(perfis.len(), 4);
+        for p in &perfis[..3] {
             assert!(p.maquina.is_none(), "{}", p.identificacao.nome);
             // A chave `maquina` do JSON (não confundir com `"tipo": "maquina"`).
             let json: serde_json::Value = serde_json::from_str(&p.para_json()).expect("json");
@@ -1254,7 +1342,7 @@ mod testes {
 
     #[test]
     fn json_antigo_sem_maquina_abre_sem_cadastro_e_regrava_igual() {
-        for p in crate::perfil::perfis_de_fabrica() {
+        for p in crate::perfil::perfis_de_fabrica().into_iter().take(3) {
             let json = p.para_json();
             let lido: crate::perfil::Perfil = serde_json::from_str(&json).expect("ler");
             assert!(lido.maquina.is_none(), "{}", p.identificacao.nome);

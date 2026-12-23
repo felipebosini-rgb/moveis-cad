@@ -8,6 +8,7 @@
 //! `slint::Image` só existe nela. O temporizador só roda enquanto há miniatura pendente.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -26,6 +27,8 @@ use crate::acervo_tela::{
     self, Aba, EstadoDosCreditos, FiltroDeObjeto, Miniatura, NOTA_DA_TROCA, TextoDeLicenca,
 };
 use crate::arquivo_ui::Ctx;
+use crate::biblioteca_tela::{self, Linha, Origem};
+use crate::biblioteca_ui;
 use crate::miniatura_objeto;
 use crate::{
     AcervoUi, ChipDeFiltroUi, CreditosUi, DetalheAcervoUi, Estado, ItemAcervoUi, Janela,
@@ -65,10 +68,16 @@ impl Desejo {
     }
 }
 
+/// De onde vem o objeto de um pedido de miniatura: o acervo, ou a pasta de um item da biblioteca da empresa.
+enum Fonte {
+    Acervo(Arc<Acervos>),
+    Empresa(PathBuf),
+}
+
 /// Um pedido de miniatura para a thread de trabalho. A `geracao` é a da tela na hora do pedido.
 struct Pedido {
     geracao: u64,
-    acervo: Arc<Acervos>,
+    fonte: Fonte,
     id: String,
     gpu: Option<(wgpu::Device, wgpu::Queue)>,
 }
@@ -99,6 +108,10 @@ pub struct EstadoDoAcervo {
     busca: String,
     /// O filtro de subcategoria da aba Objetos (volta a "Todos" ao trocar de aba ou abrir a tela).
     filtro: FiltroDeObjeto,
+    /// De onde vêm os objetos da aba Objetos: Todos, o acervo ou a biblioteca da empresa (volta a "Todos").
+    origem: Origem,
+    /// A pasta de cada item da empresa na grade (id da grade -> pasta), para pedir a miniatura dele.
+    pastas_da_empresa: HashMap<String, PathBuf>,
     /// Os filtros que a linha mostra agora, na ordem; a posição é o índice que a tela devolve no clique.
     filtros_na_tela: Vec<FiltroDeObjeto>,
     selecionado: Option<String>,
@@ -150,6 +163,8 @@ impl Default for EstadoDoAcervo {
             aba: Aba::TODAS[0],
             busca: String::new(),
             filtro: FiltroDeObjeto::Todos,
+            origem: Origem::Todos,
+            pastas_da_empresa: HashMap::new(),
             filtros_na_tela: Vec::new(),
             selecionado: None,
             mensagem: String::new(),
@@ -188,9 +203,20 @@ impl EstadoDoAcervo {
         self.janela = None;
         self.busca.clear();
         self.filtro = FiltroDeObjeto::Todos;
+        self.origem = Origem::Todos;
         self.selecionado = None;
         self.mensagem.clear();
         self.mensagem_aviso = false;
+    }
+
+    /// O id da grade do item escolhido, se há um.
+    pub(crate) fn selecionado(&self) -> Option<&str> {
+        self.selecionado.as_deref()
+    }
+
+    /// Tira a escolha (o item saiu da biblioteca, por exemplo).
+    pub(crate) fn limpar_escolha(&mut self) {
+        self.selecionado = None;
     }
 
     /// Fecha a tela e os créditos, e solta as miniaturas (o acervo pode mudar até a próxima abertura).
@@ -314,6 +340,8 @@ pub fn ligar(ctx: &Ctx) {
         ui.on_abrir_tela(move || {
             ctx.com_estado_e_janela(|app, e| {
                 e.acervo.abrir();
+                // A biblioteca da empresa é relida ao abrir: outra pessoa pode ter guardado algo na rede.
+                biblioteca_ui::recarregar(e);
                 atualizar(app, e);
             });
         });
@@ -337,7 +365,24 @@ pub fn ligar(ctx: &Ctx) {
                     e.acervo.cancelar_pedidos();
                     e.acervo.aba = aba;
                     e.acervo.selecionado = None;
-                    // Trocar de aba volta o filtro de subcategoria para "Todos".
+                    // Trocar de aba volta o filtro de subcategoria e a origem para "Todos".
+                    e.acervo.filtro = FiltroDeObjeto::Todos;
+                    e.acervo.origem = Origem::Todos;
+                }
+                atualizar(app, e);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_escolher_origem(move |indice| {
+            ctx.com_estado_e_janela(|app, e| {
+                if let Some(origem) = usize::try_from(indice).ok().and_then(Origem::do_indice)
+                    && e.acervo.origem != origem
+                {
+                    e.acervo.cancelar_pedidos();
+                    e.acervo.origem = origem;
+                    e.acervo.selecionado = None;
                     e.acervo.filtro = FiltroDeObjeto::Todos;
                 }
                 atualizar(app, e);
@@ -369,15 +414,18 @@ pub fn ligar(ctx: &Ctx) {
                 }
                 e.acervo.busca = nova;
                 // Busca que esconde o item escolhido limpa a escolha, como o filtro faz.
-                if let Some(acervo) = acervo_app::instalado() {
-                    e.acervo.selecionado = acervo_tela::escolha_depois_da_busca(
-                        &acervo,
-                        e.acervo.aba,
-                        &e.acervo.busca,
-                        e.acervo.filtro,
-                        e.acervo.selecionado.as_deref(),
-                    );
-                }
+                let acervo = acervo_app::instalado();
+                let linhas = biblioteca_tela::linhas_da_grade(
+                    acervo.as_deref(),
+                    e.biblioteca.itens(),
+                    e.acervo.aba,
+                    e.acervo.origem,
+                    &e.acervo.busca,
+                    e.acervo.filtro,
+                );
+                let nova =
+                    biblioteca_tela::escolha_que_sobra(&linhas, e.acervo.selecionado.as_deref());
+                e.acervo.selecionado = nova;
                 atualizar(app, e);
             });
         });
@@ -615,6 +663,12 @@ pub fn ligar(ctx: &Ctx) {
                 let Some(id) = e.acervo.selecionado.clone() else {
                     return;
                 };
+                // Um item da biblioteca da empresa entra pela mesma leitura e exame, em segundo plano (ver
+                // `biblioteca_ui::inserir_da_empresa`); o do acervo, como sempre.
+                if biblioteca_tela::id_da_biblioteca(&id).is_some() {
+                    biblioteca_ui::inserir_da_empresa(app, e, &id);
+                    return;
+                }
                 let Some(acervo) = acervo_app::instalado() else {
                     // Sem acervo, a tela não oferece o botão; se chegou aqui, diz o motivo.
                     let motivo = acervo_app::motivo_sem_acervo()
@@ -634,8 +688,20 @@ pub fn ligar(ctx: &Ctx) {
     }
 
     {
+        let ctx = ctx.clone();
+        ui.on_editar_biblioteca(move || {
+            ctx.com_estado_e_janela(biblioteca_ui::abrir_editar);
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_excluir_biblioteca(move || {
+            ctx.com_estado_e_janela(biblioteca_ui::abrir_excluir);
+        });
+    }
+    {
         // A grade informa a parte visível (deslocamento e altura, em px): só essas miniaturas e as vizinhas
-        // são pedidas e desenhadas.
+        // são pedidas e desenhadas. Sem acervo, a grade ainda mostra a biblioteca da empresa.
         let ctx = ctx.clone();
         ui.on_rolou(move |deslocamento: f32, altura: f32| {
             ctx.com_estado_e_janela(|_app, e| {
@@ -643,10 +709,9 @@ pub fn ligar(ctx: &Ctx) {
                     return;
                 }
                 e.acervo.janela = Some((deslocamento, altura));
-                if let Some(acervo) = acervo_app::instalado() {
-                    let gpu = e.imagem.gpu.clone();
-                    pedir_miniaturas(&mut e.acervo, &acervo, gpu);
-                }
+                let acervo = acervo_app::instalado();
+                let gpu = e.imagem.gpu.clone();
+                pedir_miniaturas(&mut e.acervo, acervo.as_ref(), gpu);
             });
         });
     }
@@ -749,7 +814,13 @@ fn capturas_de_teste(ctx: &Ctx) {
 
 /// Leva o estado da tela do acervo (e a seleção da sessão) para a janela.
 pub(crate) fn atualizar(app: &Janela, e: &mut Estado) {
-    espelhar(app, &mut e.acervo, &e.projeto.sessao, e.imagem.gpu.clone());
+    espelhar(
+        app,
+        &mut e.acervo,
+        &e.projeto.sessao,
+        e.imagem.gpu.clone(),
+        &e.biblioteca,
+    );
 }
 
 /// A superfície de desenho do Slint está montada: a tela do acervo, se está aberta, pede as miniaturas agora
@@ -806,7 +877,7 @@ fn recolher_e_repedir(
     gpu: Option<(wgpu::Device, wgpu::Queue)>,
 ) -> Vec<(String, Resultado)> {
     let (validas, houve_pulada) = e.recolher_chegadas();
-    if houve_pulada && let Some(acervo) = acervo {
+    if houve_pulada {
         pedir_miniaturas(e, acervo, gpu);
     }
     validas
@@ -860,7 +931,7 @@ fn linhas_na_janela(deslocamento: f32, altura: f32, total_linhas: usize) -> Opti
 /// vez. O temporizador é ligado enquanto houver pendentes.
 fn pedir_miniaturas(
     e: &mut EstadoDoAcervo,
-    acervo: &Arc<Acervos>,
+    acervo: Option<&Arc<Acervos>>,
     gpu: Option<(wgpu::Device, wgpu::Queue)>,
 ) {
     if !e.superficie_pronta {
@@ -894,15 +965,32 @@ fn pedir_miniaturas(
         e.pedidos = Some(iniciar_trabalhador(e.envio.clone(), Arc::clone(&e.desejo)));
     }
     let geracao = e.geracao;
+    let mut sem_fonte = Vec::new();
     if let Some(pedidos) = &e.pedidos {
         for id in a_pedir {
-            let _ = pedidos.send(Pedido {
-                geracao,
-                acervo: Arc::clone(acervo),
-                id,
-                gpu: gpu.clone(),
-            });
+            let fonte = if biblioteca_tela::id_da_biblioteca(&id).is_some() {
+                e.pastas_da_empresa
+                    .get(&id)
+                    .map(|pasta| Fonte::Empresa(pasta.clone()))
+            } else {
+                acervo.map(|a| Fonte::Acervo(Arc::clone(a)))
+            };
+            match fonte {
+                Some(fonte) => {
+                    let _ = pedidos.send(Pedido {
+                        geracao,
+                        fonte,
+                        id,
+                        gpu: gpu.clone(),
+                    });
+                }
+                // Sem de onde ler (item que saiu, ou acervo que não está): não fica "a caminho" para sempre.
+                None => sem_fonte.push(id),
+            }
         }
+    }
+    for id in sem_fonte {
+        e.em_voo.remove(&id);
     }
     e.armar_relogio();
 }
@@ -931,15 +1019,21 @@ fn iniciar_trabalhador(
                 let inicio = Instant::now();
                 let desenhou = std::cell::Cell::new(false);
                 let gpu = pedido.gpu.as_ref();
-                let miniatura = miniatura_objeto::miniatura_do_item(
-                    &pedido.acervo,
-                    &pedido.id,
-                    pasta.as_deref(),
-                    |cena| {
-                        desenhou.set(true);
-                        miniatura_objeto::desenhar_com_gpu(&mut desenhador, gpu, cena)
-                    },
-                );
+                let miniatura = match &pedido.fonte {
+                    Fonte::Acervo(acervo) => miniatura_objeto::miniatura_do_item(
+                        acervo,
+                        &pedido.id,
+                        pasta.as_deref(),
+                        |cena| {
+                            desenhou.set(true);
+                            miniatura_objeto::desenhar_com_gpu(&mut desenhador, gpu, cena)
+                        },
+                    ),
+                    // O `miniatura.jpg` do item da empresa: lido e reduzido aqui, fora da interface.
+                    Fonte::Empresa(pasta_do_item) => {
+                        biblioteca_tela::miniatura_da_pasta(pasta_do_item)
+                    }
+                };
                 if medir {
                     let origem = if desenhou.get() {
                         "desenhada"
@@ -1026,6 +1120,7 @@ fn espelhar(
     e: &mut EstadoDoAcervo,
     sessao: &Sessao,
     gpu: Option<(wgpu::Device, wgpu::Queue)>,
+    biblioteca: &biblioteca_ui::EstadoDaBiblioteca,
 ) {
     let ui = app.global::<AcervoUi>();
     ui.set_aberta(e.aberta);
@@ -1082,28 +1177,72 @@ fn espelhar(
     ui.set_titulo_sem_acervo(tela.titulo.as_str().into());
     ui.set_motivo(tela.motivo.as_str().into());
     ui.set_resumo(tela.resumo.as_str().into());
-    ui.set_texto_vazio(tela.texto_vazio.as_str().into());
-    // A linha de filtros (só na aba Objetos): até duas faixas, com o índice de cada filtro na lista toda.
-    e.filtros_na_tela = tela.filtros.clone();
-    e.filtro = tela.filtro;
-    let chip = |filtro: &FiltroDeObjeto| {
-        let indice = tela.filtros.iter().position(|f| f == filtro).unwrap_or(0);
+
+    // A origem (Todos, Acervo, Minha empresa) e a linha de filtros valem só na aba Objetos. Os filtros são os das
+    // origens mostradas (o acervo e a empresa), e o filtro escolhido volta a "Todos" se a origem não o tem.
+    let objetos = e.aba == Aba::Objetos;
+    let empresa = biblioteca.itens();
+    let filtros = if objetos {
+        biblioteca_tela::filtros_de_objetos(acervo.as_deref(), empresa, e.origem)
+    } else {
+        Vec::new()
+    };
+    let filtro = if objetos && filtros.contains(&e.filtro) {
+        e.filtro
+    } else {
+        FiltroDeObjeto::Todos
+    };
+    e.filtro = filtro;
+    e.filtros_na_tela = filtros.clone();
+    let chip = |f: &FiltroDeObjeto| {
+        let indice = filtros.iter().position(|x| x == f).unwrap_or(0);
         ChipDeFiltroUi {
-            rotulo: filtro.rotulo().into(),
+            rotulo: f.rotulo().into(),
             indice: indice as i32,
-            ativo: *filtro == tela.filtro,
+            ativo: *f == filtro,
         }
     };
-    let faixas = acervo_tela::linhas_de_filtros(&tela.filtros);
+    let faixas = acervo_tela::linhas_de_filtros(&filtros);
     let primeira: Vec<ChipDeFiltroUi> = faixas
         .first()
         .map_or_else(Vec::new, |f| f.iter().map(chip).collect());
     let segunda: Vec<ChipDeFiltroUi> = faixas
         .get(1)
         .map_or_else(Vec::new, |f| f.iter().map(chip).collect());
-    ui.set_mostra_filtros(!tela.filtros.is_empty());
+    ui.set_mostra_filtros(!filtros.is_empty());
     ui.set_filtros_linha_1(ModelRc::new(VecModel::from(primeira)));
     ui.set_filtros_linha_2(ModelRc::new(VecModel::from(segunda)));
+    ui.set_texto_vazio(acervo_tela::texto_de_vazio(e.aba, &e.busca, filtro).into());
+    ui.set_mostra_origem(objetos);
+    ui.set_origens(ModelRc::new(VecModel::from(
+        Origem::TODAS
+            .iter()
+            .map(|o| ChipDeFiltroUi {
+                rotulo: o.rotulo().into(),
+                indice: o.indice() as i32,
+                ativo: *o == e.origem,
+            })
+            .collect::<Vec<_>>(),
+    )));
+    // Sem o acervo, as abas e a grade seguem na tela se a biblioteca da empresa tem item; o aviso diz que só
+    // aparecem esses itens, e por quê falta o acervo (o motivo, se um pacote estragou).
+    let mostra_grade = biblioteca_tela::mostra_grade(tela.instalado, empresa);
+    ui.set_mostra_grade(mostra_grade);
+    // A biblioteca diz o que não abre (pasta escolhida) e quantos itens não puderam ser lidos: na aba Objetos, ou
+    // quando a grade está escondida (sem o aviso a pessoa não veria por que nada aparece, N7). O texto sai de
+    // `texto_dos_avisos_do_acervo`, que tem o teste desse gate.
+    ui.set_aviso_biblioteca(
+        biblioteca_tela::texto_dos_avisos_do_acervo(
+            tela.instalado,
+            &tela.motivo,
+            empresa,
+            objetos,
+            &biblioteca.aviso(),
+            biblioteca.problemas(),
+        )
+        .into(),
+    );
+
     let comodos = sessao.comodos_para_revestimento();
     let comodo_selecionado_id = sessao.comodo_selecionado();
     e.comodos_na_tela = comodos.iter().map(|c| c.comodo).collect();
@@ -1119,44 +1258,62 @@ fn espelhar(
             .map_or(-1, |i| i as i32),
     );
 
-    let Some(arc) = acervo.as_ref() else {
-        ui.set_itens(ModelRc::new(VecModel::from(Vec::<ItemAcervoUi>::new())));
-        ui.set_tem_detalhe(false);
-        ui.set_pode_usar_ceu(false);
-        ui.set_mostra_inserir(false);
-        ui.set_mostra_aplicar_piso(false);
-        ui.set_pode_aplicar_piso(false);
-        ui.set_mostra_aplicar_forro(false);
-        ui.set_pode_aplicar_forro(false);
-        ui.set_dica_revestimento("".into());
-        e.grade = None;
-        e.ids_da_grade.clear();
-        return;
-    };
+    // A grade: os objetos do acervo e os da empresa (só na aba Objetos, com a origem), pela busca e o filtro.
+    let linhas = biblioteca_tela::linhas_da_grade(
+        acervo.as_deref(),
+        empresa,
+        e.aba,
+        e.origem,
+        &e.busca,
+        filtro,
+    );
+    // Uma escolha que a grade já não mostra (busca, origem ou filtro) sai, como o filtro faz.
+    let escolha = biblioteca_tela::escolha_que_sobra(&linhas, e.selecionado.as_deref());
+    e.selecionado = escolha;
 
-    let mut linhas = Vec::with_capacity(tela.itens.len());
-    let mut ids = Vec::with_capacity(tela.itens.len());
-    for (i, item) in tela.itens.iter().enumerate() {
-        let miniatura = e.miniatura_em_cache(&item.id);
-        linhas.push(ItemAcervoUi {
-            id: item.id.as_str().into(),
-            nome: item.nome.as_str().into(),
-            detalhe: acervo_tela::detalhe_do_item(item).into(),
+    let mut linhas_da_janela = Vec::with_capacity(linhas.len());
+    let mut ids = Vec::with_capacity(linhas.len());
+    e.pastas_da_empresa.clear();
+    for (i, linha) in linhas.iter().enumerate() {
+        let id = linha.id();
+        let (nome, detalhe) = match linha {
+            Linha::Acervo(item) => (item.nome.clone(), acervo_tela::detalhe_do_item(item)),
+            Linha::Empresa(lido) => {
+                e.pastas_da_empresa.insert(id.clone(), lido.pasta.clone());
+                (
+                    lido.item.nome.clone(),
+                    biblioteca_tela::detalhe_da_empresa(&lido.item),
+                )
+            }
+        };
+        let miniatura = e.miniatura_em_cache(&id);
+        linhas_da_janela.push(ItemAcervoUi {
+            id: id.as_str().into(),
+            nome: nome.as_str().into(),
+            detalhe: detalhe.into(),
             tem_miniatura: miniatura.is_some(),
             miniatura: miniatura.unwrap_or_default(),
             linha: (i / COLUNAS) as i32,
             coluna: (i % COLUNAS) as i32,
-            selecionado: e.selecionado.as_deref() == Some(item.id.as_str()),
+            selecionado: e.selecionado.as_deref() == Some(id.as_str()),
         });
-        ids.push(item.id.clone());
+        ids.push(id);
     }
-    let grade = Rc::new(VecModel::from(linhas));
+    let grade = Rc::new(VecModel::from(linhas_da_janela));
     ui.set_itens(ModelRc::new(grade.clone()));
     e.grade = Some(grade);
     e.ids_da_grade = ids;
-    pedir_miniaturas(e, arc, gpu);
+    pedir_miniaturas(e, acervo.as_ref(), gpu);
 
-    let escolhido = e.selecionado.as_deref().and_then(|id| arc.item(id));
+    let escolhido = e
+        .selecionado
+        .as_deref()
+        .and_then(|id| acervo.as_deref().and_then(|a| a.item(id)));
+    let escolhido_da_empresa = e
+        .selecionado
+        .as_deref()
+        .and_then(biblioteca_tela::id_da_biblioteca)
+        .and_then(|id| biblioteca.item(id));
     // "Usar este céu" só na aba dos céus, com um céu escolhido (o Realista do projeto é o que muda).
     ui.set_pode_usar_ceu(
         e.aba == Aba::Ceus && escolhido.is_some_and(|i| i.categoria == Categoria::Ceu),
@@ -1165,11 +1322,13 @@ fn espelhar(
     ui.set_mostra_aplicar(
         matches!(e.aba, Aba::Categoria(_)) && escolhido.is_some_and(|i| i.categoria.e_material()),
     );
-    // "Inserir no projeto" só na aba dos objetos, com um objeto escolhido.
-    ui.set_mostra_inserir(acervo_tela::pode_inserir_no_projeto(
-        e.aba,
-        escolhido.map(|i| i.categoria),
-    ));
+    // "Inserir no projeto" na aba dos objetos, com um objeto (do acervo ou da empresa) escolhido.
+    ui.set_mostra_inserir(
+        acervo_tela::pode_inserir_no_projeto(e.aba, escolhido.map(|i| i.categoria))
+            || escolhido_da_empresa.is_some(),
+    );
+    // "Editar…" e "Excluir…" só para um item da biblioteca da empresa escolhido.
+    ui.set_mostra_biblioteca(escolhido_da_empresa.is_some());
     let comodo_selecionado =
         comodo_selecionado_id.and_then(|id| comodos.iter().find(|c| c.comodo == id));
     let revestimento = acervo_tela::estado_revestimento(
@@ -1183,12 +1342,32 @@ fn espelhar(
     ui.set_mostra_aplicar_forro(revestimento.mostra_forro);
     ui.set_pode_aplicar_forro(revestimento.pode_aplicar_forro);
     ui.set_dica_revestimento(revestimento.dica.as_str().into());
-    match escolhido {
-        Some(item) => {
+    match (escolhido, escolhido_da_empresa) {
+        (Some(item), _) => {
             ui.set_tem_detalhe(true);
             ui.set_detalhe(detalhe_de(item));
         }
-        None => ui.set_tem_detalhe(false),
+        (None, Some(lido)) => {
+            ui.set_tem_detalhe(true);
+            ui.set_detalhe(detalhe_da_empresa(&lido.item));
+        }
+        (None, None) => ui.set_tem_detalhe(false),
+    }
+}
+
+/// O que o painel de um item da biblioteca da empresa mostra (sem URL, sem autor de acervo).
+fn detalhe_da_empresa(item: &editor::biblioteca::ItemDaBiblioteca) -> DetalheAcervoUi {
+    let (fonte, licenca) = biblioteca_tela::fonte_e_licenca(item);
+    DetalheAcervoUi {
+        nome: item.nome.as_str().into(),
+        fonte: fonte.into(),
+        url: "".into(),
+        autor: "Não informado".into(),
+        licenca: licenca.into(),
+        tamanho: "".into(),
+        e_objeto: true,
+        medidas: biblioteca_tela::medidas_da_empresa(item.medida_mm).into(),
+        apoio: item.apoio.rotulo().into(),
     }
 }
 
@@ -1318,14 +1497,17 @@ mod testes {
             pedidos: Some(pedidos),
             ..Default::default()
         };
-        pedir_miniaturas(&mut e, &acervo, None);
+        // Sem thread de trabalho: os pedidos caem neste canal, e a chegada "pulada" é mandada à mão.
+        let (pedidos_tx, pedidos_rx) = mpsc::channel::<Pedido>();
+        e.pedidos = Some(pedidos_tx);
+        pedir_miniaturas(&mut e, Some(&acervo), None);
         assert!(e.em_voo.contains("item0"));
         // O item0 sai da janela, e a thread o pula (a resposta "pulada" ainda não foi lida)...
         e.janela = Some((50_000.0, 480.0));
-        pedir_miniaturas(&mut e, &acervo, None);
+        pedir_miniaturas(&mut e, Some(&acervo), None);
         // ...e a pessoa volta ao topo antes da leitura: o pedido novo é recusado, o id ainda está em voo.
         e.janela = None;
-        pedir_miniaturas(&mut e, &acervo, None);
+        pedir_miniaturas(&mut e, Some(&acervo), None);
         e.envio
             .send(Chegada {
                 geracao: e.geracao,
@@ -1339,6 +1521,11 @@ mod testes {
             e.em_voo.contains("item0"),
             "o item que voltou à janela é pedido de novo, sem esperar a próxima rolagem"
         );
+        let enviados = pedidos_rx.try_iter().filter(|p| p.id == "item0").count();
+        assert_eq!(
+            enviados, 2,
+            "item0 é pedido uma vez, e de novo logo depois da pulada"
+        );
     }
 
     #[test]
@@ -1348,13 +1535,13 @@ mod testes {
             ..Default::default()
         };
         let acervo = Arc::new(Acervos::vazio());
-        pedir_miniaturas(&mut e, &acervo, None);
+        pedir_miniaturas(&mut e, Some(&acervo), None);
         assert!(
             e.em_voo.is_empty(),
             "sem superfície nada é pedido: sem GPU viraria cinza"
         );
         e.superficie_pronta = true;
-        pedir_miniaturas(&mut e, &acervo, None);
+        pedir_miniaturas(&mut e, Some(&acervo), None);
         assert_eq!(e.em_voo.len(), 8, "depois da superfície, a janela é pedida");
     }
 
@@ -1372,7 +1559,7 @@ mod testes {
         // A tela nova começa no topo: a janela da tela anterior não pode valer, senão o topo fica sem pedido.
         e.abrir();
         assert_eq!(e.janela, None, "a janela da tela anterior não vale");
-        pedir_miniaturas(&mut e, &acervo, None);
+        pedir_miniaturas(&mut e, Some(&acervo), None);
         assert!(
             e.em_voo.contains("item0"),
             "o primeiro item é pedido ao reabrir"
@@ -1389,14 +1576,14 @@ mod testes {
         let acervo = Arc::new(Acervos::vazio());
 
         // Janela do topo: as linhas 0 a 4 (itens 0 a 19). O item 20 (linha 5) ainda não é pedido.
-        pedir_miniaturas(&mut e, &acervo, None);
+        pedir_miniaturas(&mut e, Some(&acervo), None);
         assert!(e.em_voo.contains("item0") && e.em_voo.contains("item19"));
         assert!(!e.em_voo.contains("item20"), "fora da janela e da folga");
         assert_eq!(e.em_voo.len(), 20);
 
         // Rolou para o meio: a janela passa a ser as linhas 4 a 9 (itens 16 a 39).
         e.janela = Some((1000.0, 480.0));
-        pedir_miniaturas(&mut e, &acervo, None);
+        pedir_miniaturas(&mut e, Some(&acervo), None);
         let janela = e.desejo.lock().unwrap().ids.clone();
         assert!(janela.contains("item16") && janela.contains("item39"));
         assert!(

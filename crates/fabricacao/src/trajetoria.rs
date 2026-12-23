@@ -18,7 +18,7 @@ use varredura::Varredura;
 
 use modelo::{Medida, Projeto};
 
-use crate::exportar::verificar_exportacao;
+use crate::exportar::verificar_sem_gcode;
 use crate::maquina::{ConfigCorte, ConfigMaquina, Ferramenta, SentidoDoCorte, UsoDaFresa};
 use crate::maquina::{EixoDaMesa, Mesa};
 use crate::peca::PecaFabricacao;
@@ -187,8 +187,9 @@ pub(crate) fn colocar<'a>(
 /// Monta a trajetória de todas as chapas do projeto.
 ///
 /// Antes de montar, valida o perfil (perfil inválido não gera) e roda as travas da exportação
-/// (`FB001`..`FB019` e `CH`) como se a saída de chapas estivesse ligada: a mesma função de
-/// [`verificar_exportacao`], sem copiar regra. Sai trajetória só se nenhum erro bloqueia a
+/// (`FB001`..`FB019` e `CH`) como se a saída de chapas estivesse ligada: a mesma conferência de
+/// [`verificar_exportacao`](crate::exportar::verificar_exportacao), sem copiar regra e sem os achados
+/// do G-code (que são estes: chamar a completa daqui não acabaria nunca). Sai trajetória só se nenhum erro bloqueia a
 /// usinagem, o plano ou a própria trajetória; senão `chapas` vem vazio e as verificações dizem por
 /// quê. Os avisos entram no retorno.
 pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias {
@@ -205,7 +206,7 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
     }
     let mut com_chapas = perfil.clone();
     com_chapas.identificacao.saidas.chapas = true;
-    let mut verificacoes = verificar_exportacao(projeto, &com_chapas);
+    let mut verificacoes = verificar_sem_gcode(projeto, &com_chapas);
     let pecas = crate::peca::pecas_do_projeto(projeto, perfil);
     let plano = match planejar(projeto, perfil, &pecas) {
         Ok(plano) => plano,
@@ -299,7 +300,8 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
                         "peça {}: {escareados} furo(s) escareado(s) saem retos na trajetória: o escareado é de bancada",
                         peca.numero
                     ),
-                ));
+                )
+                .da_peca(peca));
             }
             let ops = furos_da_peca(&ctx, &colocada).and_then(|mut ops| {
                 ops.append(&mut rebaixos_e_rasgos_da_peca(&ctx, &colocada)?);
@@ -316,7 +318,8 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
                                 "peça {}: pequena (menos de {} cm²) {motivo}: o vácuo segura pouco e a peça pode sair do lugar ao soltar o contorno",
                                 peca.numero, corte.area_da_peca_pequena
                             ),
-                        ));
+                        )
+                        .da_peca(peca));
                     }
                     let com_pele = ops.iter().any(|o| o.tipo == TipoDeOperacao::SoltarPele);
                     for op in ops {
@@ -352,7 +355,7 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
     }
     // Sai trajetória só sem erro que bloqueie a usinagem, o plano ou a própria trajetória.
     let bloqueada = verificacoes.iter().any(|v| {
-        v.nivel == Nivel::Erro && (v.bloqueia.chapas || v.bloqueia.plano || v.bloqueia.e_vazia())
+        v.nivel == Nivel::Erro && (v.bloqueia.chapas || v.bloqueia.plano || v.bloqueia.gcode)
     });
     if bloqueada {
         chapas.clear();
@@ -1077,7 +1080,7 @@ mod testes {
         let achado = achado_interno(0, &motivo);
         assert_eq!(achado.codigo, "IN001");
         assert_eq!(achado.nivel, Nivel::Erro);
-        assert_eq!(achado.bloqueia, crate::verificacao::Saidas::NENHUMA);
+        assert_eq!(achado.bloqueia, crate::verificacao::Saidas::SO_GCODE);
         assert!(achado.mensagem.contains("chapa 1"), "{}", achado.mensagem);
     }
 

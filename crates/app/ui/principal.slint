@@ -8,8 +8,8 @@ import {
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
     SeletorDeVista, BotaoModo, BotaoLista,
 } from "estilo.slint";
-import { Exportacao, TelaExportacao } from "exportacao.slint";
-export { Exportacao, LinhaExportacao, EdicaoPerfil } from "exportacao.slint";
+import { Exportacao, TelaExportacao, TelaImportarMaquina } from "exportacao.slint";
+export { Exportacao, LinhaExportacao, EdicaoPerfil, FerramentaDaMaquina, ResumoDaMaquina } from "exportacao.slint";
 import { TelaImportacao, TelaArquivoNaoAbre, ImportacaoUi, LinhaImpUi, AchadoSaudeUi } from "importacao.slint";
 import { TelaIfc, IfcUi, NivelIfcUi } from "ifc.slint";
 import { TelaSaidasArquitetura, TelaCadernoArquitetura, SaidasArquitetura } from "saidas_arquitetura.slint";
@@ -34,9 +34,11 @@ import { PainelQuarentena, QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.
 import { PainelPropriedadesObjeto, PropriedadesObjetoUi } from "propriedades_objeto.slint";
 import { PainelADefinir, ADefinirUi, LinhaADefinirUi } from "a_definir.slint";
 import { PainelDadosEscritorio, DadosEscritorioUi } from "dados_escritorio.slint";
+import { BibliotecaUi, PainelGuardarNaBiblioteca, PainelEditarNaBiblioteca, PainelExcluirDaBiblioteca } from "biblioteca.slint";
 import { PainelDadosProjeto, DadosProjetoUi } from "dados_projeto.slint";
 export { DadosProjetoUi } from "dados_projeto.slint";
 export { DadosEscritorioUi } from "dados_escritorio.slint";
+export { BibliotecaUi } from "biblioteca.slint";
 export { PropriedadesObjetoUi } from "propriedades_objeto.slint";
 export { QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 import { TelaPesoProjeto, PesoProjetoUi, LinhaPesoUi } from "peso_projeto.slint";
@@ -773,7 +775,7 @@ export component Janela inherits Window {
                     }
                     if root.modo-trabalho == 0: MenuCab {
                         titulo: "Móveis";
-                        largura-menu: 260px;
+                        largura-menu: 300px;
                         ItemMenu { texto: "Inserir móvel…"; atalho: "I"; ativado => { InserirUi.abrir-tela(); } }
                         ItemMenu { texto: "Modelo livre"; habilitado: !root.somente-leitura; ativado => { ModeloLivreUi.inserir(); } }
                         ItemMenu { texto: "Inserir eletrodoméstico…"; ativado => { EletroUi.abrir(); } }
@@ -794,6 +796,7 @@ export component Janela inherits Window {
                         SeparadorMenu { }
                         ItemMenu { texto: "Catálogo da empresa…"; ativado => { CatalogoUi.abrir-tela(); } }
                         ItemMenu { texto: "Acervo de materiais…"; ativado => { AcervoUi.abrir-tela(); } }
+                        ItemMenu { texto: "Guardar na biblioteca da empresa…"; ativado => { BibliotecaUi.abrir-guardar(); } }
                     }
                     if root.modo-trabalho == 0: MenuCab {
                         titulo: "Fabricação";
@@ -2889,6 +2892,7 @@ export component Janela inherits Window {
 
     // ---- exportar para fabricação (a tela está em exportacao.slint)
     if Exportacao.visivel: TelaExportacao { }
+    if Exportacao.importando-maquina: TelaImportarMaquina { }
 
     // ---- saídas da arquitetura (quantitativos e IFC4; o caderno é direto pelo menu)
     if SaidasArquitetura.aberta: TelaSaidasArquitetura { }
@@ -2900,6 +2904,10 @@ export component Janela inherits Window {
     // ---- painel Propriedades do objeto (a parede ou a abertura selecionada na planta)
     if PropriedadesObjetoUi.aberto: PainelPropriedadesObjeto { }
     if ADefinirUi.aberto: PainelADefinir { }
+    // ---- biblioteca da empresa (PR 9): guardar um objeto importado, editar e excluir um item da empresa
+    if BibliotecaUi.guardar-aberto: PainelGuardarNaBiblioteca { }
+    if BibliotecaUi.editar-aberto: PainelEditarNaBiblioteca { }
+    if BibliotecaUi.excluir-aberto: PainelExcluirDaBiblioteca { }
     if DadosEscritorioUi.aberto: PainelDadosEscritorio { }
     if DadosProjetoUi.aberto: PainelDadosProjeto { }
 }

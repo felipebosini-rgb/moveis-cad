@@ -27,6 +27,18 @@ const AFASTAMENTO_A_DEMOLIR_MM: f64 = 2.0;
 pub fn fase_do_objeto(projeto: &Projeto, referencia: &ReferenciaObjeto) -> Option<Fase> {
     match *referencia {
         ReferenciaObjeto::Parede { parede } => projeto.obter(parede).map(|o| o.fase),
+        // A esquadria segue a parede da abertura quando ela é a demolir (sem isso a parede some e a porta fica
+        // flutuando, I2 da revisão do PR 8); senão vale a fase da própria abertura.
+        ReferenciaObjeto::Abertura { abertura } => {
+            let ab = projeto.aberturas().obter(abertura)?;
+            if projeto
+                .obter(ab.parede)
+                .is_some_and(|p| p.fase == Fase::Demolir)
+            {
+                return Some(Fase::Demolir);
+            }
+            Some(ab.fase)
+        }
         ReferenciaObjeto::Pilar { pilar } => projeto.obter(pilar).map(|o| o.fase),
         ReferenciaObjeto::Viga { viga } => projeto.obter(viga).map(|o| o.fase),
         ReferenciaObjeto::Laje { laje } => projeto.obter(laje).map(|o| o.fase),
@@ -69,6 +81,10 @@ pub fn projeto_tem_a_demolir(projeto: &Projeto) -> bool {
             .pontos()
             .iter()
             .any(|(_, o)| o.fase == Fase::Demolir)
+        || projeto
+            .aberturas()
+            .iter()
+            .any(|(_, o)| o.fase == Fase::Demolir)
 }
 
 /// Aplica a fase da reforma à cena (I7). Sem nada a demolir, a cena fica como está.
@@ -93,6 +109,9 @@ pub fn aplicar_fase_da_reforma(cena: &mut CenaVista, projeto: &Projeto, mostrar_
     }
     let aparencia =
         cena.adicionar_aparencia(Aparencia::opaca("A demolir", [200, 70, 60], 0.8, 0.0));
+    // As ferragens de uma porta a demolir (dobradiça, maçaneta e pino) seguem com a aparência de metal: a
+    // vista 2D do corte as reconhece por ela (M3 da revisão do PR 8). O resto do objeto fica "A demolir".
+    let metal = CenaVista::id_da_aparencia_metal(&cena.aparencias);
     for o in cena
         .objetos
         .iter_mut()
@@ -104,7 +123,28 @@ pub fn aplicar_fase_da_reforma(cena: &mut CenaVista, projeto: &Projeto, mostrar_
         // ficar de fora.
         o.instancia = None;
         let n = o.malha.triangulos.len();
-        o.malha.cores = vec![COR_A_DEMOLIR; n];
-        o.malha.aparencias = vec![aparencia; n];
+        let e_esquadria = matches!(o.referencia, ReferenciaObjeto::Abertura { .. });
+        let antigas_ap = o.malha.aparencias.clone();
+        let antigas_cor = o.malha.cores.clone();
+        let de_metal =
+            |i: usize| e_esquadria && metal.is_some() && antigas_ap.get(i).copied() == metal;
+        o.malha.cores = (0..n)
+            .map(|i| {
+                if de_metal(i) {
+                    antigas_cor.get(i).copied().unwrap_or(COR_A_DEMOLIR)
+                } else {
+                    COR_A_DEMOLIR
+                }
+            })
+            .collect();
+        o.malha.aparencias = (0..n)
+            .map(|i| {
+                if de_metal(i) {
+                    antigas_ap[i]
+                } else {
+                    aparencia
+                }
+            })
+            .collect();
     }
 }

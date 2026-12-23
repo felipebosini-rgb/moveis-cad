@@ -6,12 +6,13 @@ Código: `crates/fabricacao/src/maquina.rs`, campo `maquina` de `Perfil`.
 **Estado:** este cadastro é lido, validado e gravado no JSON do perfil. O nesting (arranjo livre das
 peças na chapa) usa o diâmetro da fresa de contorno quando o perfil não informa outro. A trajetória usa a
 mesa, as ferramentas e o bloco `corte` (ver "Corte"). O bloco `gcode` é o dialeto do programa da máquina:
-os campos dele estão em `docs/especificacoes/saida-gcode.md`. Os arquivos de quem não liga as chapas não
-mudam por causa deste cadastro.
+os campos dele estão em `docs/especificacoes/saida-gcode.md`. O G-code sai pela exportação quando o perfil
+liga `identificacao.saidas.gcode` (ver "Saída de G-code"). Os arquivos de quem não liga as chapas nem o
+G-code não mudam por causa deste cadastro.
 
 ## Onde fica no JSON
 
-`maquina` é o último campo do perfil, opcional. Ausente (ou `null` em código) = o perfil não tem
+`maquina` é um campo opcional do perfil, perto do fim; depois dele só vem a ficha (`ficha_da_maquina`). Ausente (ou `null` em código) = o perfil não tem
 cadastro de máquina, e o campo não é escrito. Por isso um perfil antigo regrava igual, byte a byte.
 A versão do formato do perfil continua `1`.
 
@@ -66,6 +67,21 @@ continua X e Y continua Y.
 | Campo | Tipo | O que significa |
 | --- | --- | --- |
 | `troca_automatica` | verdadeiro/falso | `true`: a máquina tem magazine e troca sozinha. `false`: o operador troca à mão, e a posição da ferramenta é o número que ele reconhece |
+
+## Máquina de exemplo (`maquina.de_exemplo`)
+
+`true` diz que as velocidades, rotações e alturas são inventadas. Com ela, o G-code **nunca** sai (`PF005`),
+e isso é decidido no pacote (`saida_gcode.rs`), não só na tela; a trajetória continua sendo montada, para ver.
+Ausente vale `false`, e falso não é escrito.
+
+O perfil de fábrica "CNC de exemplo (só para ver)" tem a marca. Ela vai junto na cópia do perfil, na troca de
+máquina e no arquivo `.axmaq`: só sai quando alguém a tira do arquivo, depois de preencher os dados da máquina.
+
+## Ficha (`ficha_da_maquina`)
+
+Campo do perfil, ao lado de `maquina`: `nome`, `fabricante`, `modelo`, `comando`, `observacoes` e
+`exemplo_de_saida`, como vieram no `.axmaq`. Serve à tela e volta inteira ao salvar em arquivo; não entra em
+conta nenhuma. O programa nunca cria o `exemplo_de_saida` sozinho. Ausente quando o perfil não veio de um arquivo.
 
 ## Ferramentas (`maquina.ferramentas`)
 
@@ -141,6 +157,26 @@ Custo: com mais de 100 peças de um material, o arranjo tenta só a ordem por á
 de 16), para 400 peças pequenas ficarem em menos de 1 s em debug. A guilhotina continua sendo a
 alternativa, então o resultado nunca gasta mais chapas que ela.
 
+## Saída de G-code (`identificacao.saidas.gcode`)
+
+Padrão falso, e falso não é escrito. Ligada, a exportação grava um programa por chapa em `cnc/` (ver
+`docs/especificacoes/saida-gcode.md`). Travas do perfil:
+
+- precisa de `maquina`, com `maquina.corte` e `maquina.gcode`;
+- precisa de `plano.nesting`;
+- `usinagem.rasgo = serra` é erro, como em `chapas`;
+- `usinagem.faces_usinadas` precisa conter a face principal.
+
+Não depende de `chapas` nem de `dxf`. A conferência é a mesma do DXF por chapa: com o G-code ligado, o `FB019`
+e os outros dela aparecem mesmo com `chapas` desligado.
+
+Importar um `.axmaq` pela tela cria um perfil da empresa a partir do "Fornecedor padrão", já com tudo isso
+ligado: arranjo livre sem diâmetro fixo (vale a fresa de contorno do cadastro), usinagem antes da fita, rasgo
+com fresa. Com o nome de um perfil da empresa que já existe, a tela pergunta se troca só a máquina dele: os
+mesmos ajustes são ligados, a ficha é trocada e o resto fica como estava. Esses ajustes podem mudar o plano de
+corte (de serra para arranjo com fresa) e os DXF por peça. A tela lista antes o que muda naquele perfil e repete a
+lista no resultado. Para manter o perfil como está, importe com outro nome. Máquina sem fresa de contorno é recusada.
+
 ## Corte (`maquina.corte`)
 
 Sem este bloco o perfil não monta a trajetória de corte: sai `PF002` (erro de cadastro, não de
@@ -163,7 +199,8 @@ maior que o espaço entre peças na ponta aberta, recorte que divide a peça); `
 pele (aviso); `FB023` chapa ou fresa fora da mesa; `FB024` escareado de bancada (aviso); `PF001` perfil
 inválido; `PF002` cadastro ou plano que a trajetória não tem (sem `corte`, sem nesting, plano que não sai);
 `IN001` erro interno da conferência final (defeito do programa, não do cadastro). `FB020`, `FB021`, `FB023`,
-`PF001`, `PF002` e `IN001` bloqueiam só a trajetória, não os arquivos de saída; `FB022` e `FB024` são avisos.
+`PF001`, `PF002` e `IN001` bloqueiam só o G-code, não os outros arquivos, e um deles numa peça segura as chapas
+todas; `FB022` e `FB024` são avisos, presos à peça.
 
 Regras de geometria que a trajetória aplica:
 

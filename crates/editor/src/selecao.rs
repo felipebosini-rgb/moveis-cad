@@ -38,8 +38,8 @@ pub enum Item {
     Viga(Id<Viga>),
     Laje(Id<Laje>),
     Parede(Id<Parede>),
-    /// Abertura (porta, janela ou vão) de uma parede. A vista 3D não a seleciona (a parede é uma
-    /// caixa cheia); a planta seleciona e a apaga.
+    /// Abertura (porta, janela ou vão) de uma parede. A vista 3D seleciona a esquadria dela (a porta ou a
+    /// janela no vão, PR 8); o vão sem folha não tem o que clicar. A planta seleciona e a apaga.
     Abertura(Id<Abertura>),
     Escada(Id<Escada>),
     Ponto(Id<Ponto>),
@@ -185,6 +185,8 @@ impl Selecao {
             (_, ReferenciaObjeto::Decoracao { malha }) => Some(Item::Decoracao(malha)),
             (_, ReferenciaObjeto::ModeloLivre { objeto }) => Some(Item::ModeloLivre(objeto)),
             (_, ReferenciaObjeto::Parede { parede }) => Some(Item::Parede(parede)),
+            // A esquadria clicada seleciona a abertura (a mesma que a planta seleciona), nunca a parede.
+            (_, ReferenciaObjeto::Abertura { abertura }) => Some(Item::Abertura(abertura)),
             (_, ReferenciaObjeto::Pilar { pilar }) => Some(Item::Pilar(pilar)),
             (_, ReferenciaObjeto::Viga { viga }) => Some(Item::Viga(viga)),
             (_, ReferenciaObjeto::Laje { laje }) => Some(Item::Laje(laje)),
@@ -220,6 +222,7 @@ impl Selecao {
                 ReferenciaObjeto::Decoracao { .. }
                 | ReferenciaObjeto::ModeloLivre { .. }
                 | ReferenciaObjeto::Parede { .. }
+                | ReferenciaObjeto::Abertura { .. }
                 | ReferenciaObjeto::Pilar { .. }
                 | ReferenciaObjeto::Viga { .. }
                 | ReferenciaObjeto::Laje { .. }
@@ -305,6 +308,11 @@ impl Selecao {
                 self.contexto = Contexto::Raiz;
                 self.itens.clear();
                 self.itens.insert(Item::Parede(parede));
+            }
+            Some(ReferenciaObjeto::Abertura { abertura }) => {
+                self.contexto = Contexto::Raiz;
+                self.itens.clear();
+                self.itens.insert(Item::Abertura(abertura));
             }
             Some(ReferenciaObjeto::Cobertura { .. })
             | Some(ReferenciaObjeto::Piso { .. })
@@ -634,6 +642,20 @@ mod testes {
     fn chapa_de(m: Id<Movel>) -> (Id<Chapa>, ReferenciaObjeto) {
         let c = Id::novo();
         (c, ReferenciaObjeto::Chapa { chapa: c, movel: m })
+    }
+
+    /// PR 8: clicar na esquadria seleciona a abertura (a que a planta seleciona), nunca a parede; o duplo
+    /// clique também, na raiz.
+    #[test]
+    fn clique_na_esquadria_seleciona_a_abertura_nao_a_parede() {
+        let ab: Id<modelo::Abertura> = Id::novo();
+        let alvo = ReferenciaObjeto::Abertura { abertura: ab };
+        let mut s = Selecao::default();
+        s.clicar(Some(alvo), ModoSelecao::Substituir);
+        assert_eq!(s.itens().collect::<Vec<_>>(), vec![Item::Abertura(ab)]);
+        s.duplo_clique(Some(alvo));
+        assert_eq!(s.itens().collect::<Vec<_>>(), vec![Item::Abertura(ab)]);
+        assert_eq!(s.contexto(), Contexto::Raiz);
     }
 
     #[test]

@@ -1774,3 +1774,95 @@ fn ponto_a_meio_micrometro_de_aresta_do_topo_cai_sobre_a_aresta() {
     assert!(na_aresta, "o corte da aresta fica exato sobre ela");
     ida_e_volta(&m);
 }
+
+// ---------------------------------------------------------------------------
+// Geometria a partir da base (rodada 2, item 2): `para_geometria_a_partir` dá o mesmo que `para_geometria`
+// ---------------------------------------------------------------------------
+
+#[test]
+fn geometria_a_partir_da_base_e_igual_a_geometria_inteira_a_cada_passo() {
+    // 60 passos de linha, retângulo, círculo e apagar aresta, com semente fixa, sobre a caixa e na grade de 50 mm.
+    // A cada passo, a geometria que sai de `para_geometria_a_partir(antes, geometria_antes, depois)` é a mesma que
+    // `para_geometria(depois)`, bit a bit (a igualdade de `GeometriaLivre` compara o texto de cada célula).
+    let (mut m, g) = com_caixa();
+    let mut geo = para_geometria(&m).expect("geometria");
+    let mut semente: u64 = 0x2B2B_2B2B;
+    let mut sorteio = |n: u64| {
+        semente = semente
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (semente >> 33) % n
+    };
+    let grade = |k: u64| k as f64 * 0.05;
+    let mut mudaram = 0;
+    for passo in 0..60 {
+        let antes = m.clone();
+        match sorteio(4) {
+            0 => {
+                let a = p(grade(sorteio(13)), grade(sorteio(9)), TOPO);
+                let b = p(grade(sorteio(13)), grade(sorteio(9)), TOPO);
+                if a.distance(b) >= 0.01 {
+                    let _ = desenho::desenhar_linha(&mut m, Some(g), a, b, None);
+                }
+            }
+            1 => {
+                let (x, y) = (grade(sorteio(10)), grade(sorteio(6)));
+                let w = grade(1 + sorteio(4));
+                let h = grade(1 + sorteio(4));
+                let _ = desenho::desenhar_retangulo(
+                    &mut m,
+                    Some(g),
+                    [
+                        p(x, y, TOPO),
+                        p(x + w, y, TOPO),
+                        p(x + w, y + h, TOPO),
+                        p(x, y + h, TOPO),
+                    ],
+                    None,
+                );
+            }
+            2 => {
+                let (x, y) = (grade(2 + sorteio(8)), grade(2 + sorteio(4)));
+                let raio = grade(1 + sorteio(3));
+                let lados = 3 + sorteio(10) as usize;
+                let _ = desenho::desenhar_circulo(
+                    &mut m,
+                    Some(g),
+                    p(x, y, TOPO),
+                    p(0.0, 0.0, 1.0),
+                    p(1.0, 0.0, 0.0),
+                    raio,
+                    lados,
+                    None,
+                );
+            }
+            _ => {
+                let n = m.modelo().edges.len() as u64;
+                if n > 0 {
+                    let id = *m
+                        .modelo()
+                        .edges
+                        .keys()
+                        .nth(sorteio(n) as usize)
+                        .expect("aresta");
+                    let _ = desenho::apagar(&mut m, &[AlvoRef::Aresta(id)], None);
+                }
+            }
+        }
+        let a_partir =
+            modelo_livre::para_geometria_a_partir(&antes, &geo, &m).expect("a partir da base");
+        let inteira = para_geometria(&m).expect("inteira");
+        assert_eq!(
+            a_partir, inteira,
+            "passo {passo}: a geometria a partir da base difere da inteira"
+        );
+        if inteira != geo {
+            mudaram += 1;
+        }
+        geo = inteira;
+    }
+    assert!(
+        mudaram > 30,
+        "só {mudaram} de 60 passos mudaram o modelo: a prova ficaria fraca"
+    );
+}

@@ -399,7 +399,17 @@ pub fn contexto_do_desenho(
     primeiro: Option<AlvoRef>,
     segundo: Option<AlvoRef>,
 ) -> Option<u32> {
-    let alvos = AlvosLivres::de_modelo(m);
+    contexto_do_desenho_com(m, &AlvosLivres::de_modelo(m), primeiro, segundo)
+}
+
+/// `contexto_do_desenho` com os alvos de `m` já montados (o cache da sessão os guarda junto do modelo). `alvos` tem
+/// de ser os alvos de `m`; a função não confere.
+pub fn contexto_do_desenho_com(
+    m: &ModeloLivre,
+    alvos: &AlvosLivres,
+    primeiro: Option<AlvoRef>,
+    segundo: Option<AlvoRef>,
+) -> Option<u32> {
     let modelo = m.modelo();
     let grupo_do = |alvo: AlvoRef| -> Option<Option<u32>> {
         match alvo {
@@ -479,7 +489,8 @@ fn operar_desenho(
 
 /// Leva `p` para o que ele toca no grupo, se for o caso (ver a documentação do módulo):
 /// - a até 1 µm de um vértice do grupo: o próprio vértice;
-/// - a até 1 µm de uma aresta do grupo: o ponto mais próximo dela (a aresta vale, não o ponto);
+/// - a até 1 µm de uma aresta do grupo: o ponto mais próximo dela (a aresta vale, não o ponto); se já está nela a
+///   menos de 1 pm, fica como veio (a conta de quem capturou a aresta sai exata);
 /// - a até `DESVIO_DE_PLANO_M` do plano de uma face do grupo, e dentro do contorno dela (fora dos furos): o pé da
 ///   perpendicular no plano. Entre as faces que servem, vale a de plano mais próximo (empate: a de id menor).
 ///
@@ -499,8 +510,9 @@ fn levar_ao_plano(modelo: &Model, contexto: Contexto, p: DVec3) -> DVec3 {
             melhor_aresta = Some((d, perto));
         }
     }
-    if let Some((_, perto)) = melhor_aresta {
-        return perto;
+    if let Some((d, perto)) = melhor_aresta {
+        // Ponto que já está na aresta (a conta do editor, a menos de arredondamento) entra como veio, bit a bit.
+        return if d < 1e-12 { p } else { perto };
     }
     let mut melhor: Option<(f64, Id, DVec3)> = None;
     for (&f, face) in &modelo.faces {

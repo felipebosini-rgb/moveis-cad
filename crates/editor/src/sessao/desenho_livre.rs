@@ -1547,8 +1547,8 @@ mod testes_do_modelo_vazio_e_das_linhas {
         // Dois cliques no plano do piso (o objeto vazio não tem geometria para capturar).
         let a = [0.1, 0.1, 0.0];
         let b = [0.4, 0.1, 0.0];
-        clicar_no_mundo(&mut s, id, [a[0] * 1000.0, a[1] * 1000.0, 0.0].into());
-        clicar_no_mundo(&mut s, id, [b[0] * 1000.0, b[1] * 1000.0, 0.0].into());
+        clicar_no_mundo(&mut s, id, [a[0] * 1000.0, a[1] * 1000.0, 0.0]);
+        clicar_no_mundo(&mut s, id, [b[0] * 1000.0, b[1] * 1000.0, 0.0]);
         let o = s
             .projeto()
             .modelos_livres()

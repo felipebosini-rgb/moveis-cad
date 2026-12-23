@@ -11,11 +11,12 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use modelo::{GeometriaLivre, Id, ObjetoLivre, Transformacao};
 use modelo_livre::desenho::{self, Contexto as GrupoDoDesenho, Desenhado};
-use modelo_livre::{AlvoRef, DVec3, ModeloLivre, de_geometria, para_geometria};
+use modelo_livre::{AlvoRef, AlvosLivres, DVec3, ModeloLivre, de_geometria, para_geometria};
 use vista3d::matematica::V3;
 
 use super::Sessao;
@@ -133,6 +134,19 @@ pub(crate) fn e_arrasto(aperto: (f64, f64), solto: (f64, f64), limiar: f64) -> b
     (aperto.0 - solto.0).hypot(aperto.1 - solto.1) > limiar
 }
 
+/// O grupo de um desenho pelos alvos do modelo: com os que o cache já tem (quando estão em dia), ou montando-os.
+fn contexto_de_alvos(
+    m: &ModeloLivre,
+    alvos: Option<&AlvosLivres>,
+    primeiro: Option<AlvoRef>,
+    segundo: Option<AlvoRef>,
+) -> Option<u32> {
+    match alvos {
+        Some(alvos) => desenho::contexto_do_desenho_com(m, alvos, primeiro, segundo),
+        None => desenho::contexto_do_desenho(m, primeiro, segundo),
+    }
+}
+
 /// O que `alvo` de uma captura é para o núcleo: uma face, aresta, ponta ou instância do objeto. Os outros (eixo, piso,
 /// outro objeto) não dão grupo.
 pub(crate) fn alvo_do_desenho(alvo: AlvoDaCaptura) -> Option<AlvoRef> {
@@ -143,10 +157,28 @@ pub(crate) fn alvo_do_desenho(alvo: AlvoDaCaptura) -> Option<AlvoRef> {
 }
 
 impl Sessao {
+    /// O modelo do cache para `objeto`, e a geometria de onde saiu, se o cache está em dia com o projeto.
+    fn base_em_cache(&self, objeto: Id<ObjetoLivre>) -> Option<(Arc<ModeloLivre>, GeometriaLivre)> {
+        let o = self.projeto.modelos_livres().obter(objeto)?;
+        self.malhas_livres
+            .get(&objeto)
+            .filter(|e| e.geometria == o.geometria)
+            .map(|e| (Arc::clone(&e.modelo), e.geometria.clone()))
+    }
+
     /// O `ModeloLivre` da geometria que está no projeto para `objeto`. `None` se o objeto não existe ou não abre.
+    ///
+    /// Se o cache tem o modelo dessa geometria (a geometria do cache é a do projeto), é uma cópia dele: sem ler o JSON.
     pub(crate) fn modelo_livre_do_projeto(&self, objeto: Id<ObjetoLivre>) -> Option<ModeloLivre> {
-        let geometria = &self.projeto.modelos_livres().obter(objeto)?.geometria;
-        de_geometria(geometria).ok().map(|(m, _)| m)
+        let o = self.projeto.modelos_livres().obter(objeto)?;
+        if let Some(e) = self
+            .malhas_livres
+            .get(&objeto)
+            .filter(|e| e.geometria == o.geometria)
+        {
+            return Some(ModeloLivre::clone(&e.modelo));
+        }
+        de_geometria(&o.geometria).ok().map(|(m, _)| m)
     }
 
     /// Grava uma ação de desenho: `operar` mexe no `ModeloLivre` (a porta do núcleo confere e desfaz sozinha se
@@ -161,23 +193,35 @@ impl Sessao {
         if self.somente_leitura {
             return Err(ErroDesenhoLivre::SomenteLeitura);
         }
-        let Some(mut modelo) = self.modelo_livre_do_projeto(objeto) else {
-            return Err(ErroDesenhoLivre::Inexistente);
+        let base = self.base_em_cache(objeto);
+        let mut modelo = match &base {
+            Some((pronto, _)) => ModeloLivre::clone(pronto),
+            None => self
+                .modelo_livre_do_projeto(objeto)
+                .ok_or(ErroDesenhoLivre::Inexistente)?,
         };
         let (resultado, mudou) =
             operar(&mut modelo).map_err(|erro| ErroDesenhoLivre::Recusado(erro.to_string()))?;
         if !mudou {
             return Ok(None);
         }
-        let nova =
-            para_geometria(&modelo).map_err(|erro| ErroDesenhoLivre::Recusado(erro.to_string()))?;
-        self.gravar_geometria_livre(objeto, nova, nome)?;
+        // Com a base do cache, só as células que mudaram são serializadas (ver `para_geometria_a_partir`).
+        let nova = match &base {
+            Some((antes, geometria_antes)) => {
+                modelo_livre::para_geometria_a_partir(antes, geometria_antes, &modelo)
+            }
+            None => para_geometria(&modelo),
+        }
+        .map_err(|erro| ErroDesenhoLivre::Recusado(erro.to_string()))?;
+        let limites = arquivo::Limites::default();
+        self.gravar_geometria_livre_pronta(objeto, nova, nome, &limites, Some(modelo))?;
         Ok(Some(resultado))
     }
 
     /// Troca a geometria do objeto no projeto num passo de desfazer com `nome`. Só o diário da transação
     /// (`DiferencaModeloLivre`), sem copiar o objeto. Antes, o teto do arquivo: a geometria que cresce é recusada se o
     /// projeto passaria do limite (B7). Depois da gravação, a malha em cache e a escolha se põem em dia.
+    #[cfg(test)]
     pub(crate) fn gravar_geometria_livre(
         &mut self,
         objeto: Id<ObjetoLivre>,
@@ -189,12 +233,26 @@ impl Sessao {
     }
 
     /// `gravar_geometria_livre` com os limites do arquivo dados (os testes usam um teto baixo).
+    #[cfg(test)]
     pub(crate) fn gravar_geometria_livre_com(
         &mut self,
         objeto: Id<ObjetoLivre>,
         nova: GeometriaLivre,
         nome: &str,
         limites: &arquivo::Limites,
+    ) -> Result<(), ErroDesenhoLivre> {
+        self.gravar_geometria_livre_pronta(objeto, nova, nome, limites, None)
+    }
+
+    /// `gravar_geometria_livre_com`; com `pronto`, o modelo de onde saiu `nova` (a ação o tinha): o cache recebe esse
+    /// modelo, sem reler o JSON. Sem ele, o cache é refeito da geometria.
+    fn gravar_geometria_livre_pronta(
+        &mut self,
+        objeto: Id<ObjetoLivre>,
+        nova: GeometriaLivre,
+        nome: &str,
+        limites: &arquivo::Limites,
+        pronto: Option<ModeloLivre>,
     ) -> Result<(), ErroDesenhoLivre> {
         let atual = self
             .projeto
@@ -219,6 +277,7 @@ impl Sessao {
             None
         };
         let versao_antes = self.versao_do_projeto();
+        let para_cache = pronto.is_some().then(|| nova.clone());
         let (_, registro) = self
             .projeto
             .transacao(nome, |tx| {
@@ -226,6 +285,9 @@ impl Sessao {
             })
             .map_err(|erro| ErroDesenhoLivre::Projeto(erro.to_string()))?;
         self.registrar_passo(registro);
+        if let (Some(modelo), Some(geometria)) = (pronto, para_cache) {
+            self.guardar_modelo_livre(objeto, geometria, modelo);
+        }
         // O resto não muda com a gravação (é o projeto sem este objeto): a versão guardada sobe junto com a do projeto.
         if let (Some(resto), Some(_)) = (resto, self.resto_do_arquivo_guardado) {
             self.resto_do_arquivo_guardado = Some((self.versao_do_projeto(), resto));
@@ -329,9 +391,10 @@ impl Sessao {
         let grupo_da_sequencia = self.edicao_livre.as_ref().and_then(|e| e.desenho.grupo);
         let alvo_a = alvo_do_desenho(a.alvo);
         let alvo_b_ref = alvo_do_desenho(alvo_b);
+        let alvos = self.alvos_em_dia(objeto);
         let resultado = self.gravar_acao_livre(objeto, "Desenhar linha", |m| {
             let grupo = grupo_da_sequencia
-                .unwrap_or_else(|| desenho::contexto_do_desenho(m, alvo_a, alvo_b_ref));
+                .unwrap_or_else(|| contexto_de_alvos(m, alvos.as_deref(), alvo_a, alvo_b_ref));
             desenho::desenhar_linha(m, grupo, a.objeto, b, Some(PRAZO_DA_ACAO)).map(
                 |d: Desenhado| {
                     let mudou = d.mudou;
@@ -1101,9 +1164,10 @@ impl Sessao {
         let grupo_da_sequencia = self.edicao_livre.as_ref().and_then(|e| e.desenho.grupo);
         let alvo_a = alvo_do_desenho(inicio.alvo);
         let alvo_b = alvo_do_desenho(alvo_p2);
+        let alvos = self.alvos_em_dia(objeto);
         let resultado = self.gravar_acao_livre(objeto, nome, |m| {
             let grupo = grupo_da_sequencia
-                .unwrap_or_else(|| desenho::contexto_do_desenho(m, alvo_a, alvo_b));
+                .unwrap_or_else(|| contexto_de_alvos(m, alvos.as_deref(), alvo_a, alvo_b));
             let r = match forma {
                 Forma::Retangulo(cantos) => {
                     desenho::desenhar_retangulo(m, grupo, cantos, Some(PRAZO_DA_ACAO))
@@ -1756,6 +1820,233 @@ mod testes_do_modelo_vazio_e_das_linhas {
                 "MOVIMENTO COM PRÉVIA, {n} entidades: média {mm:.2} ms, p95 {mp95:.2} ms, máx {mmax:.2} ms ({} movimentos)",
                 moves.len()
             );
+            s.sair_da_edicao_livre();
+        }
+    }
+
+    /// O cache guarda o modelo de cada geometria gravada: depois de cada ação (desenhar, apagar, desfazer e refazer),
+    /// o modelo do cache é o da geometria do projeto, lido de novo do JSON (igualdade pela geometria e pelo texto
+    /// do modelo), e a geometria do cache é a do projeto.
+    #[test]
+    fn modelo_do_cache_e_o_da_geometria_gravada_depois_de_cada_acao() {
+        let (mut s, id) = sessao_com_caixa();
+        let geo = modelo_livre::caixa_em_mm([600.0, 400.0, 750.0]).expect("caixa");
+        s.gravar_geometria_livre(id, geo, "Caixa").expect("gravar");
+        // Um cache que não bate com o projeto (desfazer, por exemplo) só é refeito pela próxima leitura: enquanto isso,
+        // ele não vale, e a leitura do modelo cai no JSON. Quando o cache bate, o modelo dele é o da geometria.
+        let conferir = |s: &mut Sessao, quadro: &str| {
+            let geometria = s
+                .projeto()
+                .modelos_livres()
+                .obter(id)
+                .expect("objeto")
+                .geometria
+                .clone();
+            let (de_projeto, _) = de_geometria(&geometria).expect("abre");
+            if let Some(e) = s
+                .malhas_livres
+                .get(&id)
+                .filter(|e| e.geometria == geometria)
+            {
+                assert_eq!(
+                    serde_json::to_string(e.modelo.modelo()).unwrap(),
+                    serde_json::to_string(de_projeto.modelo()).unwrap(),
+                    "{quadro}: o modelo do cache não é o da geometria gravada"
+                );
+            }
+            s.atualizar_modelos_livres();
+            let e = s.malhas_livres.get(&id).expect("o cache tem o objeto");
+            assert!(
+                e.geometria == geometria,
+                "{quadro}: a geometria do cache não é a do projeto"
+            );
+            assert_eq!(
+                serde_json::to_string(e.modelo.modelo()).unwrap(),
+                serde_json::to_string(de_projeto.modelo()).unwrap(),
+                "{quadro}: o modelo do cache não é o da geometria gravada"
+            );
+            assert_eq!(
+                para_geometria(&e.modelo).expect("volta"),
+                geometria,
+                "{quadro}: o modelo do cache não volta à geometria gravada"
+            );
+        };
+        conferir(&mut s, "caixa");
+        let trecho = [
+            (DVec3::new(0.1, 0.1, 1.0), DVec3::new(0.2, 0.1, 1.0)),
+            (DVec3::new(0.2, 0.1, 1.0), DVec3::new(0.15, 0.2, 1.0)),
+        ];
+        for (a, b) in trecho {
+            s.gravar_acao_livre(id, "Desenhar linha", |m| {
+                desenho::desenhar_linha(m, None, a, b, Some(PRAZO_DA_ACAO)).map(|d| ((), d.mudou))
+            })
+            .expect("linha");
+        }
+        conferir(&mut s, "duas linhas");
+        s.gravar_acao_livre(id, "Desenhar linha", |m| {
+            desenho::desenhar_linha(
+                m,
+                None,
+                DVec3::new(0.15, 0.2, 1.0),
+                DVec3::new(0.1, 0.1, 1.0),
+                Some(PRAZO_DA_ACAO),
+            )
+            .map(|d| ((), d.mudou))
+        })
+        .expect("fecha o triângulo");
+        conferir(&mut s, "triângulo fechado");
+        let g = *s
+            .modelo_livre_do_projeto(id)
+            .expect("abre")
+            .modelo()
+            .groups
+            .keys()
+            .next()
+            .expect("o grupo da caixa");
+        s.gravar_acao_livre(id, "Desenhar retângulo", |m| {
+            desenho::desenhar_retangulo(
+                m,
+                Some(g),
+                [
+                    DVec3::new(0.2, 0.1, 0.75),
+                    DVec3::new(0.4, 0.1, 0.75),
+                    DVec3::new(0.4, 0.2, 0.75),
+                    DVec3::new(0.2, 0.2, 0.75),
+                ],
+                Some(PRAZO_DA_ACAO),
+            )
+            .map(|d| ((), d.mudou))
+        })
+        .expect("retângulo no topo");
+        conferir(&mut s, "retângulo no topo");
+        let face = *s
+            .modelo_livre_do_projeto(id)
+            .expect("abre")
+            .modelo()
+            .faces
+            .keys()
+            .next()
+            .expect("uma face");
+        s.apagar_alvos_livres(&[AlvoRef::Face(face)]);
+        conferir(&mut s, "apagar uma face");
+        s.desfazer();
+        conferir(&mut s, "desfazer");
+        s.refazer();
+        conferir(&mut s, "refazer");
+        s.desfazer();
+        s.desfazer();
+        conferir(&mut s, "desfazer duas vezes");
+        s.refazer();
+        conferir(&mut s, "refazer uma vez");
+    }
+
+    /// Tempo por etapa de um clique que desenha, com N entidades (rodada 2 do 2B): a captura (o movimento que a
+    /// antecede), o clique inteiro e, dentro dele, cada passo replicado com as mesmas entradas: ler o modelo do
+    /// projeto, a operação, a volta para a geometria, a gravação, a malha em cache e os alvos. Só em release:
+    /// `cargo test --release -p editor --lib tempo_por_etapa -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "medição: rode em release com --ignored --nocapture"]
+    fn tempo_por_etapa_do_clique_que_desenha() {
+        use std::time::Instant;
+        fn ms(t: Instant) -> f64 {
+            t.elapsed().as_secs_f64() * 1000.0
+        }
+        for n in [5_000usize, 20_000] {
+            let (mut s, id) = sessao_com_caixa();
+            let linhas: Vec<(DVec3, DVec3)> = (0..n)
+                .map(|i| {
+                    let y = 0.01 + (i as f64) * (0.58 / n as f64);
+                    (DVec3::new(0.02, y, 1.0), DVec3::new(0.58, y, 1.0))
+                })
+                .collect();
+            let mut m = ModeloLivre::novo();
+            m.operar(None, |modelo| {
+                for (a, b) in &linhas {
+                    modelo.draw_line(*a, *b)?;
+                }
+                Ok(())
+            })
+            .expect("linhas");
+            let geo = para_geometria(&m).expect("geometria");
+            s.gravar_geometria_livre(id, geo, "Teste").expect("gravar");
+            s.entrar_na_edicao_livre(id).expect("entrar");
+            s.definir_ferramenta(Ferramenta::Linha);
+            let cid = s
+                .cena()
+                .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: id })
+                .expect("na cena");
+            let (mut mover, mut clique) = (Vec::new(), Vec::new());
+            let (mut ler, mut operar, mut volta, mut gravar, mut malha, mut alvos) = (
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            );
+            for k in 0..20usize {
+                s.acabar_sequencia_de_desenho();
+                let x_mm = 60.0 + 480.0 * ((k * 37) % 20) as f64 / 20.0;
+                let a = mundo_do_objeto(&mut s, id, [x_mm, 60.0 + (k % 5) as f64 * 90.0, 600.0]);
+                let b = mundo_do_objeto(&mut s, id, [x_mm, 540.0 - (k % 4) as f64 * 60.0, 600.0]);
+                let (xa, ya) = pixel_do_mundo(&mut s, a);
+                s.fita_mover(xa, ya);
+                s.clicar_em(cid, xa, ya, crate::Modificadores::default());
+                let (xb, yb) = pixel_do_mundo(&mut s, b);
+                // a captura do segundo ponto: o movimento que antecede o clique
+                let t = Instant::now();
+                s.fita_mover(xb, yb);
+                mover.push(ms(t));
+                let t = Instant::now();
+                s.clicar_em(cid, xb, yb, crate::Modificadores::default());
+                clique.push(ms(t));
+                // as etapas, com a mesma entrada: a geometria que está no projeto agora, e a linha de a até b
+                let t = Instant::now();
+                let mut lido = s.modelo_livre_do_projeto(id).expect("abre");
+                ler.push(ms(t));
+                let t = Instant::now();
+                let g = desenho::contexto_do_desenho(&lido, None, None);
+                let _ = desenho::desenhar_linha(
+                    &mut lido,
+                    g,
+                    DVec3::new(0.02, 0.02 + (k as f64) * 0.001, 0.75),
+                    DVec3::new(0.3, 0.02 + (k as f64) * 0.001, 0.75),
+                    Some(PRAZO_DA_ACAO),
+                );
+                operar.push(ms(t));
+                let t = Instant::now();
+                let geo = para_geometria(&lido).expect("volta");
+                volta.push(ms(t));
+                let geo_gravada = geo.clone();
+                let t = Instant::now();
+                s.gravar_geometria_livre(id, geo_gravada, "Teste")
+                    .expect("gravar");
+                gravar.push(ms(t));
+                let t = Instant::now();
+                let _ = modelo_livre::malha_do_modelo(&lido);
+                malha.push(ms(t));
+                let t = Instant::now();
+                let _ = modelo_livre::AlvosLivres::de_modelo(&lido);
+                alvos.push(ms(t));
+            }
+            let resumo = |v: &mut Vec<f64>| {
+                v.sort_by(f64::total_cmp);
+                let media = v.iter().sum::<f64>() / v.len() as f64;
+                (media, v[v.len() * 95 / 100])
+            };
+            for (nome, v) in [
+                ("captura (movimento antes do clique)", &mut mover),
+                ("clique que desenha, inteiro", &mut clique),
+                ("  ler o modelo do projeto", &mut ler),
+                ("  operação (desenhar_linha, sem a volta)", &mut operar),
+                ("  volta para a geometria", &mut volta),
+                ("  gravar (projeto + malha + alvos)", &mut gravar),
+                ("  malha_do_modelo (só a conta)", &mut malha),
+                ("  AlvosLivres::de_modelo (só a conta)", &mut alvos),
+            ] {
+                let (media, p95) = resumo(v);
+                println!("ETAPA {n} entidades, {nome}: média {media:.1} ms, p95 {p95:.1} ms");
+            }
             s.sair_da_edicao_livre();
         }
     }

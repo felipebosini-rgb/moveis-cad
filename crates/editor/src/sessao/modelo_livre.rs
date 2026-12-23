@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 use arquivo::{Limites, ocupacao_json_com_modelo_livre};
 use modelo::{Ambiente, GeometriaLivre, Id, ObjetoLivre, Projeto, Transformacao};
-use modelo_livre::{AlvosLivres, MalhaLivre, de_geometria, malha_do_modelo, medidas_do_modelo_mm};
+use modelo_livre::{
+    AlvosLivres, MalhaLivre, ModeloLivre, de_geometria, malha_do_modelo, medidas_do_modelo_mm,
+};
 use vista3d::matematica::Caixa3;
 use vista3d::{Aparencia, MalhaDoModeloLivre, MalhaMundo, RUGOSIDADE_PADRAO_DECORACAO};
 
@@ -44,6 +46,9 @@ pub(crate) struct MalhaDeModeloLivre {
     /// Os alvos do modelo (faces, arestas, pontas, instâncias) para o modo de edição. Refeitos junto da malha, só
     /// quando a geometria muda (ver `atualizar_malhas_livres`).
     pub(crate) alvos: Arc<AlvosLivres>,
+    /// O modelo pronto, de onde saiu `geometria`. A ação de desenho parte dele (sem ler o JSON de novo), e depois de
+    /// gravar o modelo resultante entra aqui (`guardar_modelo_livre`).
+    pub(crate) modelo: Arc<ModeloLivre>,
 }
 
 /// Geometria que não abre: a geometria de onde veio o erro (para não repetir a leitura) e o motivo.
@@ -140,6 +145,7 @@ impl Sessao {
                             incompleta,
                             medidas_mm,
                             alvos,
+                            modelo: Arc::new(modelo),
                         },
                     );
                 }
@@ -159,7 +165,44 @@ impl Sessao {
         self.sincronizar_edicao_livre();
     }
 
-    /// Põe em dia as malhas dos modelos livres (as que mudaram de geometria, e só elas). A bandeja chama antes
+    /// Guarda no cache o modelo `modelo` de `geometria` (a geometria que acabou de ir para o projeto), com a malha e os
+    /// alvos feitos dele. Não relê o JSON: é o modelo que a ação deixou (ver `gravar_geometria_livre_pronta`).
+    pub(crate) fn guardar_modelo_livre(
+        &mut self,
+        id: Id<ObjetoLivre>,
+        geometria: GeometriaLivre,
+        modelo: ModeloLivre,
+    ) {
+        let malha_livre = malha_do_modelo(&modelo);
+        let incompleta = malha_livre.incompleta;
+        let medidas_mm = medidas_do_modelo_mm(&modelo);
+        let alvos = Arc::new(AlvosLivres::de_modelo(&modelo));
+        let malha = converter(&malha_livre);
+        self.tesselacoes_livres = self.tesselacoes_livres.saturating_add(1);
+        self.falhas_livres.remove(&id);
+        self.malhas_livres.insert(
+            id,
+            MalhaDeModeloLivre {
+                geometria,
+                malha: Arc::new(malha),
+                incompleta,
+                medidas_mm,
+                alvos,
+                modelo: Arc::new(modelo),
+            },
+        );
+    }
+
+    /// Os alvos do modelo do objeto, se o cache está em dia com o projeto (a geometria do cache é a do projeto).
+    pub(crate) fn alvos_em_dia(&self, id: Id<ObjetoLivre>) -> Option<Arc<AlvosLivres>> {
+        let objeto = self.projeto.modelos_livres().obter(id)?;
+        self.malhas_livres
+            .get(&id)
+            .filter(|e| e.geometria == objeto.geometria)
+            .map(|e| Arc::clone(&e.alvos))
+    }
+
+    /// Põe em dia as malhas dos modelos livres (as que mudaram de geometria, e só essas). A bandeja chama antes
     /// de ler as medidas, para elas saírem mesmo quando a cena ainda não foi montada depois de uma mudança.
     pub fn atualizar_modelos_livres(&mut self) {
         self.atualizar_malhas_livres();

@@ -645,7 +645,9 @@ fn retangulo_repetido_nao_muda_o_modelo() {
 fn aresta_do_grupo_que_cruza_um_lado_parte_no_cruzamento_e_o_lado_passa_por_ele() {
     // Uma vertical de (0,2; -0,1) a (0,2; 0,3), solta, e um retângulo de 0,4 × 0,1 no chão, cujos lados de
     // comprimento cruzam a vertical em (0,2; 0) e (0,2; 0,1), sem vértice nesses pontos. A vertical parte nos dois
-    // cruzamentos, e cada lado do retângulo ganha o vértice do cruzamento (o contorno tem 6 cantos).
+    // cruzamentos, e cada lado do retângulo ganha o vértice do cruzamento. A corda (0,2; 0)-(0,2; 0,1) corta o
+    // retângulo em dois: o SketchUp faz o mesmo, e a face de cima sai em duas faces de 0,2 × 0,1 = 0,02 m² cada
+    // (soma 0,04 m²). Cada uma tem 4 cantos.
     let mut m = ModeloLivre::novo();
     desenho::desenhar_linha(&mut m, None, p(0.2, -0.1, 0.0), p(0.2, 0.3, 0.0), None)
         .expect("vertical");
@@ -662,19 +664,19 @@ fn aresta_do_grupo_que_cruza_um_lado_parte_no_cruzamento_e_o_lado_passa_por_ele(
     )
     .expect("retângulo");
     let faces: Vec<u32> = m.modelo().faces.keys().copied().collect();
-    assert_eq!(faces.len(), 1);
-    assert_eq!(
-        m.modelo().faces[&faces[0]].outer.len(),
-        6,
-        "os cruzamentos entram no contorno"
-    );
+    assert_eq!(faces.len(), 2, "a corda do cruzamento corta o retângulo em duas faces");
+    for f in &faces {
+        assert_eq!(m.modelo().faces[f].outer.len(), 4, "cada metade tem 4 cantos");
+        assert!((m.modelo().face_area(*f) - 0.02).abs() < 1e-12, "0,2 x 0,1 = 0,02 m²");
+    }
+    let soma: f64 = faces.iter().map(|f| m.modelo().face_area(*f)).sum();
+    assert!((soma - 0.04).abs() < 1e-12, "as duas metades somam 0,04 m²");
     assert!(
         aresta_entre(&m, p(0.2, -0.1, 0.0), p(0.2, 0.3, 0.0)).is_none(),
         "a vertical não partiu"
     );
     assert!(aresta_entre(&m, p(0.2, -0.1, 0.0), p(0.2, 0.0, 0.0)).is_some());
     assert!(aresta_entre(&m, p(0.2, 0.1, 0.0), p(0.2, 0.3, 0.0)).is_some());
-    assert!((m.modelo().face_area(faces[0]) - 0.04).abs() < 1e-12);
     ida_e_volta(&m);
 }
 

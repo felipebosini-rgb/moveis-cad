@@ -32,10 +32,19 @@
 //! contorno e fora dos furos) de um grupo conta como alvo dele. Primeiro ponto, depois o segundo; ponta antes de aresta,
 //! aresta antes de face; empate, menor id. Ponto que não toca nada fica solto, como na A1.
 //!
-//! Lacunas aceitas (com teste que as fixa em `tests/desenho.rs`):
+//! Lacunas aceitas (quando há teste, ele está em `tests/desenho.rs`; a D2 e a corda só estão registradas aqui):
 //! - apagar a divisória deixa partidas as arestas da borda (o núcleo não as junta de volta);
 //! - um furo ligado à borda por uma linha não vira face sem furo: a linha fica como aresta solta, porque uma face sem
 //!   furo não tem como guardar uma fenda.
+//! - (etapa 2C, parte A) D2: o grupo de uma sequência é escolhido no primeiro trecho, e dura até a sequência acabar.
+//!   Uma sequência que começa com dois pontos no ar (sem alvo) fica solta, mesmo que depois toque a caixa: ar, ar, ponta
+//!   da caixa, e fecha, a face nasce solta. Duas linhas no ar, ligadas às pontas da caixa depois, não fecham face.
+//! - (etapa 2C, parte A) corda solta 1 a 2 µm atrás de uma faceta torta: a linha que cruza a faceta, agora com a folga
+//!   dela, pode passar a cruzar essa corda e ser puxada para ela (cilindro de raio 14 mm, semente 46: 16 arestas de uma
+//!   face só, onde a base ficava fechada). Limitar a folga às arestas do mesmo plano não melhorou o total.
+//! - (etapa 2C, parte A) retângulo no piso encostado numa aresta da caixa, com um lado sobre ela: o grupo fica não
+//!   sólido, porque a aresta passa a ter três faces (teste em `tests/desenho.rs`). Com a aresta capturada como alvo,
+//!   já era assim antes da regra D1.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f64::consts::TAU;

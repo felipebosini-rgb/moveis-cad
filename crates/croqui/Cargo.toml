@@ -1,0 +1,15 @@
+[package]
+name = "croqui"
+description = "Croqui: o traço da caneta vira parede reta e cômodo (Rust puro; depende só do modelo)."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+modelo.workspace = true
+
+[dev-dependencies]
+# Só nos testes: o desenho da planta (`cad2d`) e a leitura dos exemplos do desktop (`arquivo`).
+cad2d.workspace = true
+arquivo.workspace = true

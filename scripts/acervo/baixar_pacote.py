@@ -43,14 +43,34 @@ from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[2]
 PASTA_ACERVO = RAIZ / "acervo"
-# Os pacotes do programa: o principal (acervo/) e o de objetos (acervo-objetos/). Cada um tem as pastas
-# permitidas dentro dele e, no de objetos, a versão começa com PREFIXO_VERSAO_OBJETOS (como no Rust).
+# Os pacotes do programa: o principal (acervo/), o de objetos (acervo-objetos/) e o extra (acervo-extra/,
+# só CC-BY 4.0, com crédito). Cada um tem as pastas permitidas dentro dele; a versão diz de qual é
+# (PREFIXO_VERSAO_OBJETOS e PREFIXO_VERSAO_EXTRA, como no Rust).
 PACOTES = {
     "principal": {"pasta": RAIZ / "acervo", "pastas": ("materiais", "ceus", "objetos", "valores")},
     "objetos": {"pasta": RAIZ / "acervo-objetos", "pastas": ("objetos",)},
+    "extra": {"pasta": RAIZ / "acervo-extra", "pastas": ("objetos",)},
 }
 PREFIXO_VERSAO_OBJETOS = "acervo-objetos-"
+PREFIXO_VERSAO_EXTRA = "acervo-extra-"
 TETO_OBJETOS_BYTES = 400 * 1024 * 1024
+TETO_EXTRA_BYTES = 400 * 1024 * 1024
+LICENCA_CC_BY = "CC-BY-4.0"
+AUTORES_GENERICOS = (
+    "desconhecido",
+    "desconhecida",
+    "vários",
+    "vários autores",
+    "varios",
+    "varios autores",
+    "anônimo",
+    "anônima",
+    "anonimo",
+    "autor desconhecido",
+    "unknown",
+    "anonymous",
+    "n/a",
+)
 GLB_OBJETO_MAXIMO_BYTES = 3 * 1024 * 1024
 TAMANHO_BLOCO = 1024 * 1024
 CODIGO_NAO_PUBLICADO = 2
@@ -347,16 +367,22 @@ def validar_caminho_do_acervo(caminho, pastas=PASTAS_DO_ACERVO):
 def registro_do_manifesto(manifesto, pacote="principal"):
     """Caminho -> (bytes, sha256) de cada arquivo que deve estar no ZIP. Recusa o que o Rust recusaria.
 
-    `pacote` é "principal" ou "objetos". O manifesto tem de ser desse pacote (pela versão), e o de objetos
-    tem as regras dele: só objeto, com subcategoria, apoio, medida e uma miniatura, GLB até 3 MiB e teto."""
+    `pacote` é "principal", "objetos" ou "extra". O manifesto tem de ser desse pacote (pela versão). Os de
+    objetos e o extra têm as regras de objeto: só objeto, com subcategoria, apoio, medida e uma miniatura,
+    GLB até 3 MiB e teto. O extra, além disso, só traz CC-BY 4.0 com crédito completo."""
     exigir(isinstance(manifesto, dict), "acervo.json não é um objeto JSON")
     exigir(pacote in PACOTES, f"pacote desconhecido: {pacote!r}")
     versao = manifesto.get("versao")
-    e_de_objetos = isinstance(versao, str) and versao.startswith(PREFIXO_VERSAO_OBJETOS)
+    if isinstance(versao, str) and versao.startswith(PREFIXO_VERSAO_EXTRA):
+        do_manifesto = "extra"
+    elif isinstance(versao, str) and versao.startswith(PREFIXO_VERSAO_OBJETOS):
+        do_manifesto = "objetos"
+    else:
+        do_manifesto = "principal"
+    nomes = {"principal": "principal", "objetos": "de objetos", "extra": "extra"}
     exigir(
-        e_de_objetos == (pacote == "objetos"),
-        f"o manifesto é do pacote {'de objetos' if e_de_objetos else 'principal'} "
-        f"(versao {versao!r}), e o pedido é o pacote {pacote}",
+        do_manifesto == pacote,
+        f"o manifesto é do pacote {nomes[do_manifesto]} (versao {versao!r}), e o pedido é o pacote {pacote}",
     )
     pastas = PACOTES[pacote]["pastas"]
     itens = manifesto.get("itens")
@@ -368,8 +394,10 @@ def registro_do_manifesto(manifesto, pacote="principal"):
         exigir(isinstance(item, dict), "acervo.json: item que não é um objeto")
         arquivos = item.get("arquivos", [])
         exigir(isinstance(arquivos, list), "acervo.json: a lista de arquivos de um item não é lista")
-        if pacote == "objetos":
+        if pacote in ("objetos", "extra"):
             conferir_item_de_objetos(item)
+        if pacote == "extra":
+            conferir_item_cc_by(item)
         for arquivo in arquivos:
             exigir(isinstance(arquivo, dict), "acervo.json: arquivo que não é um objeto")
             caminho = arquivo.get("caminho")
@@ -391,20 +419,88 @@ def registro_do_manifesto(manifesto, pacote="principal"):
             )
             sem_caixa.add(caminho.lower())
             registro[caminho] = (tamanho, sha)
-            if pacote == "objetos":
+            if pacote in ("objetos", "extra"):
                 if arquivo.get("papel") == "objeto":
                     exigir(
                         tamanho <= GLB_OBJETO_MAXIMO_BYTES,
                         f"{caminho}: o GLB de objeto passa de 3 MiB",
                     )
                 total_objetos += tamanho
-    if pacote == "objetos":
+    teto = {"objetos": TETO_OBJETOS_BYTES, "extra": TETO_EXTRA_BYTES}.get(pacote)
+    if teto is not None:
         exigir(
-            total_objetos <= TETO_OBJETOS_BYTES,
-            f"a soma dos arquivos ({total_objetos} bytes) passa do teto de {TETO_OBJETOS_BYTES} bytes",
+            total_objetos <= teto,
+            f"a soma dos arquivos ({total_objetos} bytes) passa do teto de {teto} bytes",
         )
     exigir(registro, "o manifesto não lista nenhum arquivo")
     return registro
+
+
+def e_formatacao_invisivel(caractere):
+    """Marcas de direção (bidi), largura zero, separadores de linha e BOM: a mesma lista do Rust
+    (`caractere_de_formatacao_invisivel` em crates/acervo/src/manifesto.rs)."""
+    codigo = ord(caractere)
+    return (
+        codigo == 0x061C
+        or 0x200B <= codigo <= 0x200F
+        or 0x202A <= codigo <= 0x202E
+        or codigo in (0x2028, 0x2029)
+        or 0x2066 <= codigo <= 0x2069
+        or codigo == 0xFEFF
+    )
+
+
+def texto_limpo(texto):
+    """Texto que o Rust aceita (`validar_texto`): sem caractere de controle e sem marca de direção ou invisível."""
+    return not any(
+        ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F or e_formatacao_invisivel(c) for c in texto
+    )
+
+
+def url_sem_truque(url):
+    """Sem `@` no servidor (`https://site@outro/` engana) e sem caractere de direção ou invisível: o que
+    o Rust recusa na url da obra."""
+    servidor = url[len("https://"):].split("/")[0]
+    return "@" not in servidor and not any(e_formatacao_invisivel(c) for c in url)
+
+
+def conferir_item_cc_by(item):
+    """O crédito que a CC-BY 4.0 exige (o Rust confere o mesmo em `validar_item`): autor real, título da
+    obra original, link https da obra e a descrição do que foi alterado."""
+    exigir(item.get("licenca") == LICENCA_CC_BY, "o pacote extra só traz CC-BY-4.0 (exatamente assim)")
+    autor = item.get("autor")
+    exigir(isinstance(autor, str), "CC-BY-4.0 exige o autor da obra (texto)")
+    autor_limpo = autor.strip().lower()
+    fonte = str(item.get("fonte", "")).strip().lower()
+    exigir(
+        any(c.isalpha() for c in autor_limpo)
+        and autor_limpo not in AUTORES_GENERICOS
+        and autor_limpo != fonte,
+        "CC-BY-4.0 exige o autor real da obra (não genérico e não igual à fonte)",
+    )
+    titulo = item.get("titulo_original")
+    exigir(
+        isinstance(titulo, str) and titulo.strip() != "" and texto_limpo(titulo),
+        "CC-BY-4.0 exige titulo_original (o título da obra original, sem caractere de controle ou de direção)",
+    )
+    url = item.get("url")
+    exigir(
+        isinstance(url, str)
+        and url.startswith("https://")
+        and not any(c.isspace() for c in url)
+        and url_sem_truque(url),
+        "CC-BY-4.0 exige url https da obra, sem espaços, sem @ no servidor e sem caractere de direção",
+    )
+    alterado = item.get("alterado")
+    exigir(
+        isinstance(alterado, str) and any(c.isalpha() for c in alterado),
+        "CC-BY-4.0 exige a descrição do que foi alterado",
+    )
+    aviso = item.get("aviso_do_licenciador")
+    exigir(
+        aviso is None or (isinstance(aviso, str) and texto_limpo(aviso)),
+        "aviso_do_licenciador, se vier, é texto sem caractere de controle ou de direção",
+    )
 
 
 def conferir_item_de_objetos(item):

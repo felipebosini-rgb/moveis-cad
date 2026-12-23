@@ -939,6 +939,9 @@ pub fn aplicar_plano_faxina(
                     .as_ref()
                     .and_then(|h| mapa_hash_para_id.get(h).copied());
                 tx.alterar(atu.id, |m| {
+                    // A malha muda quando troca de recurso ou perde partes: o crédito diz isso uma vez.
+                    let malha_muda = novo_id_recurso.is_some_and(|r| r != m.recurso)
+                        || m.partes_ocultas != atu.novas_partes_ocultas;
                     if let Some(novo_rec) = novo_id_recurso {
                         let anterior = m.recurso;
                         if atu.guardar_original
@@ -968,6 +971,9 @@ pub fn aplicar_plano_faxina(
                     m.quarentena = atu.nova_quarentena.clone();
                     m.partes_em_quarentena = atu.novas_partes_quarentena.clone();
                     m.impressoes_das_partes_em_quarentena = atu.novas_impressoes_quarentena.clone();
+                    if malha_muda {
+                        m.registrar_mudanca_de_malha(modelo::TRECHO_PARTES_REMOVIDAS);
+                    }
                 })?;
             }
 

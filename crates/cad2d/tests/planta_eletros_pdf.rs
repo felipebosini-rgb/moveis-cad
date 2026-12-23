@@ -76,6 +76,7 @@ fn geladeira_no_projeto(p: &mut Projeto, amb: Id<Ambiente>) {
         .0;
     p.transacao("geladeira", |tx| {
         Ok(tx.inserir(ObjetoMalha {
+            credito: None,
             parametrico: Some(ObjetoParametrico {
                 tipo: TipoParametrico::Geladeira {
                     portas: PortasDaGeladeira::Duplex,

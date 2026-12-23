@@ -30,6 +30,7 @@
 //! Tudo o que decide (sem janela e sem GPU) é função das estruturas daqui e do `editor`, e tem
 //! teste; o que toca a GPU é uma chamada só ([`EstadoDaAbaPrancha::desenhar`]).
 
+use crate::acervo_tela;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1709,25 +1710,30 @@ impl EstadoDaAbaPrancha {
     }
 
     /// Grava o que foi gerado: o diálogo do sistema (arquivo ou pasta), a gravação e o resultado.
-    pub fn exportacao_gravada(&mut self, resultado: Result<Vec<PathBuf>, String>) {
+    pub fn exportacao_gravada(
+        &mut self,
+        resultado: Result<Vec<PathBuf>, String>,
+        aviso_de_credito: Option<&str>,
+    ) {
         self.suja = true;
         let formato = if self.exportar.como_dxf { "DXF" } else { "PDF" };
-        match resultado {
-            Ok(v) if v.len() == 1 => {
-                self.exportar.mensagem = format!("{formato} gravado em {}.", v[0].display());
+        let mensagem = match resultado {
+            Ok(v) if v.len() == 1 => format!("{formato} gravado em {}.", v[0].display()),
+            Ok(v) => format!(
+                "{} {formato}s gravados em {}.",
+                v.len(),
+                v.first()
+                    .and_then(|p| p.parent())
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            ),
+            Err(e) => {
+                self.exportar.mensagem = e;
+                return;
             }
-            Ok(v) => {
-                self.exportar.mensagem = format!(
-                    "{} {formato}s gravados em {}.",
-                    v.len(),
-                    v.first()
-                        .and_then(|p| p.parent())
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default()
-                );
-            }
-            Err(e) => self.exportar.mensagem = e,
-        }
+        };
+        // Só a exportação que deu certo leva o aviso dos créditos CC BY, à frente do caminho.
+        self.exportar.mensagem = acervo_tela::com_aviso_de_credito(mensagem, aviso_de_credito);
     }
 
     // ------------------------------------------------------------------ imprimir
@@ -1768,8 +1774,9 @@ impl EstadoDaAbaPrancha {
         self.suja = true;
     }
 
-    /// Grava o PDF temporário e abre no leitor do sistema. Devolve `true` se fechou o diálogo.
-    pub fn confirmar_imprimir(&mut self) -> bool {
+    /// Grava o PDF temporário e abre no leitor do sistema. Devolve `true` se fechou o diálogo. O aviso dos
+    /// créditos CC BY (se o projeto tem obra assim) vai à frente da mensagem, como na exportação (N1, N5).
+    pub fn confirmar_imprimir(&mut self, aviso_de_credito: Option<&str>) -> bool {
         self.suja = true;
         let Some(impressao) = self.imprimir.impressao.clone() else {
             return false;
@@ -1788,14 +1795,7 @@ impl EstadoDaAbaPrancha {
         match r {
             Ok(caminho) => {
                 self.imprimir = DialogoDeImprimir::default();
-                self.mensagem = if sem_leitor {
-                    format!(
-                        "PDF gravado em {} (teste: o leitor não foi aberto).",
-                        caminho.display()
-                    )
-                } else {
-                    "PDF aberto no leitor. Imprima em tamanho real (100%).".to_owned()
-                };
+                self.mensagem = mensagem_da_impressao(sem_leitor, &caminho, aviso_de_credito);
                 true
             }
             Err(e) => {
@@ -3112,7 +3112,8 @@ pub fn ligar(ctx: &Ctx) {
         e.prancha.abrir_imprimir(&mut e.projeto.sessao);
     });
     ligar!(on_confirmar_imprimir, |e| {
-        e.prancha.confirmar_imprimir();
+        let aviso = acervo_tela::aviso_de_credito_na_exportacao(e.projeto.sessao.projeto());
+        e.prancha.confirmar_imprimir(aviso);
     });
     {
         let ctx = ctx.clone();
@@ -3242,11 +3243,32 @@ fn gravar_exportacao(ctx: &Ctx) {
         };
         ctx2.ocupado.set(false);
         let Some(resultado) = resultado else { return };
-        mudar(&ctx2, |e| e.prancha.exportacao_gravada(resultado));
+        mudar(&ctx2, |e| {
+            let aviso = acervo_tela::aviso_de_credito_na_exportacao(e.projeto.sessao.projeto());
+            e.prancha.exportacao_gravada(resultado, aviso);
+        });
     });
     if lancado.is_err() {
         ctx.ocupado.set(false);
     }
+}
+
+/// O que a janela mostra depois de gravar o PDF da impressão: o que diz o leitor (ou o teste sem leitor),
+/// com o aviso dos créditos CC BY à frente quando há (N1: a faixa do rodapé corta o fim).
+pub(crate) fn mensagem_da_impressao(
+    sem_leitor: bool,
+    caminho: &std::path::Path,
+    aviso_de_credito: Option<&str>,
+) -> String {
+    let texto = if sem_leitor {
+        format!(
+            "PDF gravado em {} (teste: o leitor não foi aberto).",
+            caminho.display()
+        )
+    } else {
+        "PDF aberto no leitor. Imprima em tamanho real (100%).".to_owned()
+    };
+    acervo_tela::com_aviso_de_credito(texto, aviso_de_credito)
 }
 
 /// "Importar carimbo (DXF)…": escolhe o arquivo, lê (com limite de tamanho) e abre a janela do

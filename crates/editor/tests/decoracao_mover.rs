@@ -749,6 +749,7 @@ fn caixa_de_quarentena_da_decoracao_no_piso_elevado_apoia_no_piso() {
                 nome_original: "hostil.glb".into(),
             });
             let malha = tx.inserir(ObjetoMalha {
+                credito: None,
                 parametrico: None,
                 ambiente,
                 recurso,

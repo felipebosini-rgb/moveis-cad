@@ -159,6 +159,7 @@ fn sessao_com_objeto_em_quarentena(bloco_inteiro: bool) -> (Sessao, Id<ObjetoMal
             });
             id = tx.inserir(ObjetoMalha {
                 parametrico: None,
+                credito: None,
                 ambiente: amb,
                 recurso: rec,
                 nome: "Bloco".into(),
@@ -904,6 +905,7 @@ fn sessao_com_objeto_com_partes_ocultas() -> (Sessao, Id<ObjetoMalha>) {
             });
             id = tx.inserir(ObjetoMalha {
                 parametrico: None,
+                credito: None,
                 ambiente: amb,
                 recurso: rec,
                 nome: "Oculta".into(),
@@ -937,6 +939,7 @@ fn insercao_da_biblioteca_diz_a_origem_na_mensagem() {
             &glb,
             "Caixa da empresa",
             &editor::biblioteca_empresa::arquivo_do_item("abc"),
+            None,
             &importador::Acompanhamento::default(),
         )
         .unwrap();
@@ -959,6 +962,7 @@ fn aviso_de_quem_entrou_sem_receita_vai_para_a_mensagem_da_insercao() {
             &glb,
             "Caixa",
             &editor::biblioteca_empresa::arquivo_do_item("abc"),
+            None,
             &importador::Acompanhamento::default(),
         )
         .unwrap()
@@ -1214,6 +1218,7 @@ fn insercao_de_objeto_em_quarentena_da_biblioteca_diz_quarentena() {
             &glb,
             "Sem triângulos",
             &editor::biblioteca_empresa::arquivo_do_item("abc"),
+            None,
             &importador::Acompanhamento::default(),
         );
     match preparado {
@@ -1264,5 +1269,307 @@ fn aviso_de_modelo_ilegivel_mostra_o_nome_do_objeto_e_nao_o_codigo() {
     assert!(
         textos.iter().all(|t| !t.contains("biblioteca-da-empresa-")),
         "o código do arquivo não aparece: {textos:?}"
+    );
+}
+
+// ------------------------------------------------------------------ crédito do objeto (CC-BY) na biblioteca
+
+fn credito_cc(titulo: &str) -> modelo::CreditoDoObjeto {
+    modelo::CreditoDoObjeto {
+        titulo: titulo.into(),
+        autor: "Maria de Teste".into(),
+        url: "https://exemplo.org/cadeira".into(),
+        licenca: "CC-BY-4.0".into(),
+        alterado: "malha simplificada no Axiordos Arq".into(),
+        fonte: "Exemplo".into(),
+        aviso: Some("Copyright Maria de Teste".into()),
+    }
+}
+
+/// O crédito do objeto `id` no projeto da sessão.
+fn credito_no_projeto(s: &Sessao, id: Id<ObjetoMalha>) -> Option<modelo::CreditoDoObjeto> {
+    s.projeto().obter(id).and_then(|m| m.credito.clone())
+}
+
+/// O primeiro item que a biblioteca lê na pasta.
+fn primeiro_item(pasta: &Path) -> biblioteca::ItemDaBiblioteca {
+    biblioteca::ler(pasta).unwrap().itens[0].item.clone()
+}
+
+#[test]
+fn credito_do_objeto_vai_para_o_item_e_volta_inteiro_em_outro_projeto() {
+    let pasta = Pasta::nova("credito-ida-volta");
+    let glb = glb_caixa(1.0, 0.5, 0.4);
+    let credito = credito_cc("Cadeira (original)");
+    let mut origem = Sessao::nova();
+    let id = origem
+        .inserir_objeto_da_biblioteca_do_arquivo(
+            &glb,
+            "Cadeira CC",
+            "cadeira-cc.glb",
+            Some(credito.clone()),
+            None,
+        )
+        .unwrap();
+    assert_eq!(credito_no_projeto(&origem, id), Some(credito.clone()));
+
+    let item = origem
+        .guardar_objeto_na_biblioteca(id, pasta.caminho(), &dados("Cadeira CC"))
+        .unwrap();
+    assert_eq!(item.credito, Some(serde_json::to_value(&credito).unwrap()));
+    let guardado = primeiro_item(pasta.caminho());
+    assert_eq!(guardado.credito, item.credito);
+
+    let mut outro = Sessao::com_projeto(editor::exemplo::projeto_de_exemplo());
+    let inserido = outro
+        .inserir_item_da_biblioteca(&guardado, &glb, None)
+        .unwrap();
+    assert_eq!(credito_no_projeto(&outro, inserido), Some(credito.clone()));
+
+    // Duas voltas: guardar de novo o objeto inserido e inseri-lo outra vez não mudam o crédito.
+    let segunda = outro
+        .guardar_objeto_na_biblioteca(inserido, pasta.caminho(), &dados("Cadeira CC"))
+        .unwrap();
+    assert_eq!(segunda.credito, item.credito);
+    let mut terceiro = Sessao::com_projeto(editor::exemplo::projeto_de_exemplo());
+    let de_novo = terceiro
+        .inserir_item_da_biblioteca(&segunda, &glb, None)
+        .unwrap();
+    assert_eq!(credito_no_projeto(&terceiro, de_novo), Some(credito));
+}
+
+#[test]
+fn credito_incompleto_vai_e_volta_como_veio() {
+    let pasta = Pasta::nova("credito-incompleto");
+    let glb = glb_caixa(1.0, 0.5, 0.4);
+    let mut incompleto = credito_cc("Cadeira (original)");
+    incompleto.licenca = String::new();
+    incompleto.aviso = None;
+    let mut origem = Sessao::nova();
+    let id = origem
+        .inserir_objeto_da_biblioteca_do_arquivo(
+            &glb,
+            "Cadeira",
+            "cadeira.glb",
+            Some(incompleto.clone()),
+            None,
+        )
+        .unwrap();
+    origem
+        .guardar_objeto_na_biblioteca(id, pasta.caminho(), &dados("Cadeira"))
+        .unwrap();
+    let item = primeiro_item(pasta.caminho());
+    let mut outro = Sessao::com_projeto(editor::exemplo::projeto_de_exemplo());
+    let inserido = outro.inserir_item_da_biblioteca(&item, &glb, None).unwrap();
+    // Sem licença e sem aviso: nada é inventado nem preenchido.
+    assert_eq!(credito_no_projeto(&outro, inserido), Some(incompleto));
+}
+
+#[test]
+fn item_antigo_sem_credito_entra_sem_credito() {
+    let pasta = Pasta::nova("credito-item-antigo");
+    let glb = glb_caixa(1.0, 0.5, 0.4);
+    let mut origem = Sessao::nova();
+    let id = origem
+        .importar_decoracao(&glb, "cadeira.glb", &SemRecursos)
+        .unwrap();
+    origem
+        .guardar_objeto_na_biblioteca(id, pasta.caminho(), &dados("Cadeira"))
+        .unwrap();
+    let item = primeiro_item(pasta.caminho());
+    assert_eq!(item.credito, None);
+    let mut outro = Sessao::com_projeto(editor::exemplo::projeto_de_exemplo());
+    let inserido = outro.inserir_item_da_biblioteca(&item, &glb, None).unwrap();
+    assert_eq!(credito_no_projeto(&outro, inserido), None);
+}
+
+#[test]
+fn credito_hostil_no_item_json_passa_pelos_filtros_ao_inserir() {
+    let pasta = Pasta::nova("credito-hostil-item");
+    let glb = glb_caixa(1.0, 0.5, 0.4);
+    let mut origem = Sessao::nova();
+    let id = origem
+        .inserir_objeto_da_biblioteca_do_arquivo(
+            &glb,
+            "Cadeira",
+            "cadeira.glb",
+            Some(credito_cc("Cadeira")),
+            None,
+        )
+        .unwrap();
+    let item = origem
+        .guardar_objeto_na_biblioteca(id, pasta.caminho(), &dados("Cadeira"))
+        .unwrap();
+    // Edita o item.json à mão, como um arquivo de fora faria: controle, bidi e url acima do teto.
+    let caminho = pasta.caminho().join(&item.id).join("item.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&caminho).unwrap()).unwrap();
+    json["credito"]["titulo"] = json!("Cadeira\u{0007}\u{202E}invertida");
+    json["credito"]["url"] = json!(format!("https://exemplo.org/{}", "a".repeat(3000)));
+    fs::write(&caminho, serde_json::to_string_pretty(&json).unwrap()).unwrap();
+
+    let lido = primeiro_item(pasta.caminho());
+    let mut outro = Sessao::com_projeto(editor::exemplo::projeto_de_exemplo());
+    let inserido = outro.inserir_item_da_biblioteca(&lido, &glb, None).unwrap();
+    let credito = credito_no_projeto(&outro, inserido).expect("o crédito entra");
+    // Os caracteres proibidos saem sem deixar espaço, como no filtro do projeto.
+    assert_eq!(credito.titulo, "Cadeirainvertida");
+    assert_eq!(credito.url, "");
+    assert_eq!(credito.autor, "Maria de Teste");
+}
+
+#[test]
+fn credito_do_objeto_manda_na_fonte_e_na_licenca_do_item() {
+    // M2: com crédito, o item leva a fonte e a licença do crédito, mesmo que o diálogo mande outras. Sem crédito, vale
+    // o que a pessoa digitou.
+    let pasta = Pasta::nova("credito-manda");
+    let glb = glb_caixa(1.0, 0.5, 0.4);
+    let mut origem = Sessao::nova();
+    let id = origem
+        .inserir_objeto_da_biblioteca_do_arquivo(
+            &glb,
+            "Cadeira",
+            "cadeira.glb",
+            Some(credito_cc("Cadeira (original)")),
+            None,
+        )
+        .unwrap();
+    let mut digitado = dados("Cadeira CC");
+    digitado.fonte = Some("Outra fonte".to_owned());
+    digitado.licenca = Some("CC0".to_owned());
+    let item = origem
+        .guardar_objeto_na_biblioteca(id, pasta.caminho(), &digitado)
+        .unwrap();
+    assert_eq!(item.licenca.as_deref(), Some("CC-BY-4.0"));
+    assert_eq!(item.fonte.as_deref(), Some("Exemplo"));
+
+    // Outro GLB: o mesmo arquivo herdaria o crédito que o projeto já tem para ele.
+    let outro_glb = glb_caixa(2.0, 0.5, 0.4);
+    let sem = origem
+        .inserir_objeto_da_biblioteca_do_arquivo(&outro_glb, "Sem crédito", "sem.glb", None, None)
+        .unwrap();
+    let livre = origem
+        .guardar_objeto_na_biblioteca(sem, pasta.caminho(), &digitado)
+        .unwrap();
+    assert_eq!(livre.licenca.as_deref(), Some("CC0"));
+    assert_eq!(livre.fonte.as_deref(), Some("Outra fonte"));
+}
+
+#[test]
+fn credito_manda_quando_o_pedido_recebe_os_dados_depois_de_preparado() {
+    // D1: é o caminho do programa. O diálogo prepara o pedido com dados vazios, e ao guardar chama `com_dados`
+    // com o que a pessoa digitou (e o crédito ainda tem de mandar, mesmo com "CC0" digitado).
+    let pasta = Pasta::nova("credito-depois-dos-dados");
+    let glb = glb_caixa(1.0, 0.5, 0.4);
+    let mut origem = Sessao::nova();
+    let id = origem
+        .inserir_objeto_da_biblioteca_do_arquivo(
+            &glb,
+            "Cadeira",
+            "cadeira.glb",
+            Some(credito_cc("Cadeira (original)")),
+            None,
+        )
+        .unwrap();
+    let vazio = DadosDoObjetoGuardado {
+        nome: String::new(),
+        subcategoria: Subcategoria::Cadeira,
+        apoio: Apoio::Chao,
+        fonte: None,
+        licenca: None,
+    };
+    let mut digitado = dados("Cadeira CC");
+    digitado.fonte = Some("Outra fonte".to_owned());
+    digitado.licenca = Some("CC0".to_owned());
+    let item = origem
+        .preparar_guardar_objeto(id, &vazio)
+        .unwrap()
+        .com_dados(digitado)
+        .executar(pasta.caminho(), |_| None)
+        .unwrap();
+    assert_eq!(item.licenca.as_deref(), Some("CC-BY-4.0"));
+    assert_eq!(item.fonte.as_deref(), Some("Exemplo"));
+}
+
+#[test]
+fn credito_sem_fonte_ou_licenca_nao_trava_o_que_esta_digitado() {
+    // D3: crédito que não traz fonte ou licença não apaga o que a pessoa (ou a lista, pela tela) pôs no campo.
+    let pasta = Pasta::nova("credito-sem-licenca");
+    let glb = glb_caixa(1.0, 0.5, 0.4);
+    let mut origem = Sessao::nova();
+    let mut sem_nada = credito_cc("Cadeira sem fonte nem licença");
+    sem_nada.fonte = String::new();
+    sem_nada.licenca = String::new();
+    let id = origem
+        .inserir_objeto_da_biblioteca_do_arquivo(
+            &glb,
+            "Cadeira",
+            "cadeira.glb",
+            Some(sem_nada),
+            None,
+        )
+        .unwrap();
+    let mut digitado = dados("Cadeira sem licença");
+    digitado.fonte = Some("Fonte digitada".to_owned());
+    digitado.licenca = Some("Licença digitada".to_owned());
+    let item = origem
+        .guardar_objeto_na_biblioteca(id, pasta.caminho(), &digitado)
+        .unwrap();
+    assert_eq!(item.fonte.as_deref(), Some("Fonte digitada"));
+    assert_eq!(item.licenca.as_deref(), Some("Licença digitada"));
+
+    // Só a licença vazia no crédito: a fonte do crédito vale, e a licença digitada fica.
+    let mut so_fonte = credito_cc("Cadeira sem licença");
+    so_fonte.licenca = String::new();
+    let outro = origem
+        .inserir_objeto_da_biblioteca_do_arquivo(
+            &glb_caixa(2.0, 0.5, 0.4),
+            "Cadeira",
+            "cadeira2.glb",
+            Some(so_fonte),
+            None,
+        )
+        .unwrap();
+    let segundo = origem
+        .guardar_objeto_na_biblioteca(outro, pasta.caminho(), &digitado)
+        .unwrap();
+    assert_eq!(segundo.fonte.as_deref(), Some("Exemplo"));
+    assert_eq!(segundo.licenca.as_deref(), Some("Licença digitada"));
+}
+
+#[test]
+fn credito_gravado_no_item_vale_mais_que_o_achado_pelo_hash() {
+    // O projeto já tem o mesmo arquivo (mesmo hash) com outro crédito. O item guardado leva o seu, e é ele que vale.
+    let pasta = Pasta::nova("credito-precedencia");
+    let glb = glb_caixa(1.0, 0.5, 0.4);
+    let mut origem = Sessao::nova();
+    let id = origem
+        .inserir_objeto_da_biblioteca_do_arquivo(
+            &glb,
+            "Cadeira",
+            "cadeira.glb",
+            Some(credito_cc("Do item")),
+            None,
+        )
+        .unwrap();
+    origem
+        .guardar_objeto_na_biblioteca(id, pasta.caminho(), &dados("Cadeira"))
+        .unwrap();
+    let item = primeiro_item(pasta.caminho());
+
+    let mut outro = Sessao::com_projeto(editor::exemplo::projeto_de_exemplo());
+    outro
+        .inserir_objeto_da_biblioteca_do_arquivo(
+            &glb,
+            "Outra",
+            "outra.glb",
+            Some(credito_cc("Do projeto")),
+            None,
+        )
+        .unwrap();
+    let inserido = outro.inserir_item_da_biblioteca(&item, &glb, None).unwrap();
+    assert_eq!(
+        credito_no_projeto(&outro, inserido).map(|c| c.titulo),
+        Some("Do item".to_owned())
     );
 }

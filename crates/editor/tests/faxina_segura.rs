@@ -48,6 +48,7 @@ fn sessao_com_obj() -> (Sessao, Id<ObjetoMalha>) {
                 nome_original: "b.obj".into(),
             });
             id = tx.inserir(ObjetoMalha {
+                credito: None,
                 parametrico: None,
                 ambiente: amb,
                 recurso: rec,

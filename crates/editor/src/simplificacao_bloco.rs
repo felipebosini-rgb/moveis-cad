@@ -1034,6 +1034,7 @@ impl Sessao {
                         id_obj,
                         id_novo,
                         Some(nova_chave.clone()),
+                        modelo::TRECHO_MALHA_SIMPLIFICADA,
                     )?;
                     soltas += antes.saturating_sub(contar_partes(sessao));
                     atualizadas += 1;

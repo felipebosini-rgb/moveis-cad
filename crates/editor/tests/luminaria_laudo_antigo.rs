@@ -77,6 +77,7 @@ fn sessao_com(cena: Option<importador::Cena>, laudo: &Laudo) -> (Sessao, Id<Obje
                 nome_original: "abajur.glb".into(),
             });
             let id = tx.inserir(ObjetoMalha {
+                credito: None,
                 parametrico: None,
                 ambiente: amb,
                 recurso: rec,

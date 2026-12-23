@@ -22,8 +22,8 @@ use sha2::{Digest, Sha256};
 
 use crate::erro::ErroBiblioteca;
 use crate::item::{
-    FORMATO, ItemDaBiblioteca, NovoItem, validar_id, validar_medida, validar_nome, validar_receita,
-    validar_texto_opcional,
+    FORMATO_COM_CREDITO, ItemDaBiblioteca, NovoItem, formato_para, validar_credito, validar_id,
+    validar_medida, validar_nome, validar_receita, validar_texto_opcional,
 };
 
 /// O arquivo com os dados do item.
@@ -88,6 +88,9 @@ pub fn guardar(
     if let Some(receita) = &novo.receita {
         validar_receita(receita)?;
     }
+    if let Some(credito) = &novo.credito {
+        validar_credito(credito)?;
+    }
     if glb.is_empty() {
         return Err(ErroBiblioteca::Invalido(
             "O arquivo do objeto está vazio.".into(),
@@ -106,7 +109,7 @@ pub fn guardar(
 
     let id = uuid::Uuid::new_v4().simple().to_string();
     let item = ItemDaBiblioteca {
-        formato: FORMATO,
+        formato: formato_para(novo.credito.as_ref()),
         id: id.clone(),
         nome,
         subcategoria: novo.subcategoria,
@@ -117,6 +120,7 @@ pub fn guardar(
         fonte,
         licenca,
         receita: novo.receita.clone(),
+        credito: novo.credito.clone(),
     };
     let json =
         serde_json::to_vec_pretty(&item).map_err(|e| ErroBiblioteca::Gravacao(e.to_string()))?;
@@ -544,9 +548,7 @@ fn conferir_item(
     let item: ItemDaBiblioteca = serde_json::from_value(valor)
         .map_err(|e| Falha::conteudo(format!("o item.json não é um item da biblioteca ({e})")))?;
 
-    if item.formato == 0 || item.formato > FORMATO {
-        return Err(Falha::conteudo("item de outra versão do programa"));
-    }
+    conferir_formato(item.formato, FORMATO_COM_CREDITO).map_err(Falha::conteudo)?;
     validar_id(nome)
         .map_err(|e| Falha::conteudo(format!("o nome da pasta não é um código de item ({e})")))?;
     if item.id != nome {
@@ -564,6 +566,19 @@ fn conferir_item(
         validar_receita(receita).map_err(|e| Falha::conteudo(e.to_string()))?;
     }
     Ok(Some(item))
+}
+
+/// Confere a versão do item contra o teto de leitura. Zero não existe; acima do teto é item de programa mais novo.
+fn conferir_formato(formato: u32, teto: u32) -> Result<(), String> {
+    if formato == 0 {
+        return Err("item de outra versão do programa".into());
+    }
+    if formato > teto {
+        return Err(
+            "item de programa mais novo: atualize o Axiordos Arq para abrir este item".into(),
+        );
+    }
+    Ok(())
 }
 
 /// A pasta de um item pelo id, para editar, excluir ou inserir. Ausente é [`ErroBiblioteca::ItemAusente`];
@@ -826,6 +841,19 @@ mod testes {
         let _ = fs::remove_dir_all(&raiz);
         assert!(perto_fica, "a pasta de duas horas não pode sair");
         assert!(longe_sai, "a pasta de dois dias devia sair");
+    }
+
+    #[test]
+    fn item_com_credito_e_recusado_pelo_teto_de_programa_antigo() {
+        // O programa antes do crédito tinha teto 1 (`FORMATO`). Com o teto dele, o item de versão 2 é recusado
+        // com a mensagem de programa mais novo; com o teto deste programa, passa. Item sem crédito (1) passa nos dois.
+        use crate::item::FORMATO;
+        let recusa = conferir_formato(FORMATO_COM_CREDITO, FORMATO).unwrap_err();
+        assert!(recusa.contains("programa mais novo"), "{recusa}");
+        assert!(conferir_formato(FORMATO_COM_CREDITO, FORMATO_COM_CREDITO).is_ok());
+        assert!(conferir_formato(FORMATO, FORMATO).is_ok());
+        assert!(conferir_formato(0, FORMATO_COM_CREDITO).is_err());
+        assert!(conferir_formato(FORMATO_COM_CREDITO + 1, FORMATO_COM_CREDITO).is_err());
     }
 
     #[test]

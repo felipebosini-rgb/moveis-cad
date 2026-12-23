@@ -198,6 +198,8 @@ fn inserir_cria_um_recurso_glb_e_um_objeto_com_o_nome_do_item_e_seleciona() {
     assert_eq!(s.projeto().malhas().len(), 1);
     let objeto = s.projeto().obter(id).expect("o objeto está no projeto");
     assert_eq!(objeto.nome, "Cadeira de teste");
+    // A cadeira é CC0: o objeto não leva crédito.
+    assert_eq!(objeto.credito, None);
     assert!(s.selecao().contem(Item::Decoracao(id)));
     let (_, recurso) = s.projeto().recursos().iter().next().unwrap();
     assert_eq!(recurso.extensao, "glb");

@@ -25,7 +25,12 @@ use crate::vista::DefinicaoDeVista;
 
 /// Versão do formato que este programa grava e abre. Sobe a cada mudança de estrutura; a
 /// conversão de arquivos antigos é do pacote `arquivo`, antes de chegar ao modelo.
-pub const VERSAO_FORMATO: u32 = 23;
+///
+/// A versão 24 traz o crédito do objeto do acervo (`ObjetoMalha::credito`, a CC-BY 4.0 exige
+/// autor e link junto do objeto). Um programa antigo ignora o campo e o apagaria ao salvar, sem
+/// aviso. A versão 24 também cobre as receitas paramétricas de objetos (`ObjetoMalha::parametrico`),
+/// que um programa antigo apagaria do mesmo jeito.
+pub const VERSAO_FORMATO: u32 = 24;
 
 /// Dados gerais do projeto.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

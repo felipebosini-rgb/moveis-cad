@@ -123,7 +123,7 @@ fn exportar_dxf_sem_prancha_marcada_recusa_e_um_dxf_por_prancha_nomeia_cada_arqu
         assert!(!primeira.contains(c));
         assert!(c.to_string_lossy().ends_with(").dxf"), "{}", c.display());
     }
-    m.ui.exportacao_gravada(Ok(primeira));
+    m.ui.exportacao_gravada(Ok(primeira), None);
     assert!(
         m.quadro()
             .dialogos

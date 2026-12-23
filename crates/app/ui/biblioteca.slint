@@ -2,7 +2,7 @@
 // item da empresa, e excluir um item (vai para `lixeira/`, sem mexer em projeto). Os textos e as ações são do
 // Rust (`biblioteca_ui.rs`); a tela só mostra o que ele manda e devolve o que a pessoa digitou ou escolheu.
 
-import { ComboBox, LineEdit } from "std-widgets.slint";
+import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
 import { Paleta, Botao, Dialogo, CampoLeitura } from "estilo.slint";
 
 export global BibliotecaUi {
@@ -13,6 +13,10 @@ export global BibliotecaUi {
     in-out property <int> guardar-apoio: 0;
     in-out property <string> guardar-fonte: "";
     in-out property <string> guardar-licenca: "";
+    // O crédito do objeto traz a fonte (ou a licença): esse campo vem dele e o diálogo não deixa mudar (M2). Crédito
+    // sem a peça deixa o campo editável, com o da lista (D3).
+    in property <bool> guardar-fonte-do-credito: false;
+    in property <bool> guardar-licenca-do-credito: false;
     // A medida (L × P × A em mm) sai do modelo: é só leitura. "Medindo…" enquanto a thread de trabalho mede.
     in property <string> guardar-medida: "";
     // Quarentena do objeto (ou de uma parte): o motivo escrito, e o botão Guardar fica desligado.
@@ -83,110 +87,138 @@ component CampoDaBiblioteca inherits HorizontalLayout {
     LineEdit { text <=> root.valor; }
 }
 
-export component PainelGuardarNaBiblioteca inherits Dialogo {
-    largura: 640px;
-    altura: 600px;
+// Diálogo de guardar com o cabeçalho e a barra de botões fixos: o miolo rola, e Guardar e Cancelar ficam sempre à
+// vista, também em 1366x768 com o crédito e um aviso (D4). Mesmo cartão do `Dialogo`, sem o rolamento do todo.
+export component PainelGuardarNaBiblioteca inherits Rectangle {
+    background: #15434d99;
+    TouchArea { }
+    cartao := Rectangle {
+        width: min(640px, parent.width - 40px);
+        height: min(600px, parent.height - 40px);
+        background: Paleta.papel;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Paleta.borda;
 
-    VerticalLayout {
-        spacing: 12px;
+        VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
 
-        HorizontalLayout {
-            alignment: space-between;
-            Text {
-                text: "Guardar na biblioteca da empresa";
-                font-family: Paleta.titulo;
-                font-size: 22px;
-                font-weight: 600;
-                color: Paleta.petroleo;
-                vertical-alignment: center;
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "Guardar na biblioteca da empresa";
+                    font-family: Paleta.titulo;
+                    font-size: 22px;
+                    font-weight: 600;
+                    color: Paleta.petroleo;
+                    vertical-alignment: center;
+                }
+                Botao {
+                    texto: "Fechar";
+                    habilitado: !BibliotecaUi.guardar-ocupado;
+                    clicado => { BibliotecaUi.guardar-cancelar(); }
+                }
             }
-            Botao {
-                texto: "Fechar";
-                habilitado: !BibliotecaUi.guardar-ocupado;
-                clicado => { BibliotecaUi.guardar-cancelar(); }
-            }
-        }
 
-        Text {
-            text: "O objeto vai para a pasta da biblioteca da empresa e aparece em outros projetos, sem importar de novo. A medida sai do modelo.";
-            font-family: Paleta.sans;
-            font-size: 13px;
-            color: Paleta.texto-suave;
-            wrap: word-wrap;
-        }
+            ScrollView {
+                vertical-stretch: 1;
+                horizontal-scrollbar-policy: always-off;
+                vertical-scrollbar-policy: as-needed;
+                VerticalLayout {
+                    spacing: 12px;
+                    alignment: start;
 
-        if BibliotecaUi.guardar-motivo != "": AvisoDaBiblioteca { texto: BibliotecaUi.guardar-motivo; }
-        if BibliotecaUi.guardar-espera != "": AvisoDaBiblioteca { texto: BibliotecaUi.guardar-espera; }
-        if BibliotecaUi.guardar-aviso != "": AvisoDaBiblioteca { texto: BibliotecaUi.guardar-aviso; }
+                    Text {
+                        text: "O objeto vai para a pasta da biblioteca da empresa e aparece em outros projetos, sem importar de novo. A medida sai do modelo.";
+                        font-family: Paleta.sans;
+                        font-size: 13px;
+                        color: Paleta.texto-suave;
+                        wrap: word-wrap;
+                    }
 
-        CampoDaBiblioteca { rotulo: "Nome"; valor <=> BibliotecaUi.guardar-nome; }
-        HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: "Subcategoria";
-                width: 150px;
-                vertical-alignment: center;
-                font-family: Paleta.sans;
-                font-size: 14px;
-                color: Paleta.texto;
-            }
-            ComboBox {
-                model: BibliotecaUi.subcategorias;
-                current-index <=> BibliotecaUi.guardar-subcategoria;
-            }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: "Apoio";
-                width: 150px;
-                vertical-alignment: center;
-                font-family: Paleta.sans;
-                font-size: 14px;
-                color: Paleta.texto;
-            }
-            ComboBox {
-                model: BibliotecaUi.apoios;
-                current-index <=> BibliotecaUi.guardar-apoio;
-            }
-        }
-        CampoLeitura {
-            rotulo: "Medida (L × P × A, mm)";
-            valor: BibliotecaUi.guardar-medida;
-        }
+                    if BibliotecaUi.guardar-motivo != "": AvisoDaBiblioteca { texto: BibliotecaUi.guardar-motivo; }
+                    if BibliotecaUi.guardar-espera != "": AvisoDaBiblioteca { texto: BibliotecaUi.guardar-espera; }
+                    if BibliotecaUi.guardar-aviso != "": AvisoDaBiblioteca { texto: BibliotecaUi.guardar-aviso; }
 
-        Text {
-            text: "Você tem direito de usar este modelo na empresa?";
-            font-family: Paleta.sans;
-            font-size: 14px;
-            font-weight: 600;
-            color: Paleta.texto;
-            wrap: word-wrap;
-        }
-        Text {
-            text: "Se não souber, deixe em branco e guarde assim mesmo. Fonte e licença ajudam a lembrar de onde veio o modelo.";
-            font-family: Paleta.sans;
-            font-size: 12px;
-            color: Paleta.texto-suave;
-            wrap: word-wrap;
-        }
-        CampoDaBiblioteca { rotulo: "Fonte (opcional)"; valor <=> BibliotecaUi.guardar-fonte; }
-        CampoDaBiblioteca { rotulo: "Licença (opcional)"; valor <=> BibliotecaUi.guardar-licenca; }
+                    CampoDaBiblioteca { rotulo: "Nome"; valor <=> BibliotecaUi.guardar-nome; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Subcategoria";
+                            width: 150px;
+                            vertical-alignment: center;
+                            font-family: Paleta.sans;
+                            font-size: 14px;
+                            color: Paleta.texto;
+                        }
+                        ComboBox {
+                            model: BibliotecaUi.subcategorias;
+                            current-index <=> BibliotecaUi.guardar-subcategoria;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Apoio";
+                            width: 150px;
+                            vertical-alignment: center;
+                            font-family: Paleta.sans;
+                            font-size: 14px;
+                            color: Paleta.texto;
+                        }
+                        ComboBox {
+                            model: BibliotecaUi.apoios;
+                            current-index <=> BibliotecaUi.guardar-apoio;
+                        }
+                    }
+                    CampoLeitura {
+                        rotulo: "Medida (L × P × A, mm)";
+                        valor: BibliotecaUi.guardar-medida;
+                    }
 
-        HorizontalLayout {
-            spacing: 8px;
-            Botao {
-                texto: BibliotecaUi.guardar-ocupado ? "Guardando…" : "Guardar";
-                ativo: true;
-                habilitado: BibliotecaUi.guardar-pronto && BibliotecaUi.guardar-motivo == "" && !BibliotecaUi.guardar-ocupado;
-                clicado => { BibliotecaUi.guardar-confirmar(); }
+                    Text {
+                        text: "Você tem direito de usar este modelo na empresa?";
+                        font-family: Paleta.sans;
+                        font-size: 14px;
+                        font-weight: 600;
+                        color: Paleta.texto;
+                        wrap: word-wrap;
+                    }
+                    // O texto acompanha os campos: o que vem do crédito não se digita, e o resto segue como antes (D5).
+                    Text {
+                        text: BibliotecaUi.guardar-fonte-do-credito && BibliotecaUi.guardar-licenca-do-credito
+                            ? "Fonte e licença vêm do crédito do objeto e não mudam aqui."
+                            : (BibliotecaUi.guardar-fonte-do-credito || BibliotecaUi.guardar-licenca-do-credito
+                                ? "O campo travado vem do crédito do objeto. Nos outros, se não souber, deixe em branco e guarde assim mesmo."
+                                : "Se não souber, deixe em branco e guarde assim mesmo. Fonte e licença ajudam a lembrar de onde veio o modelo.");
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        color: Paleta.texto-suave;
+                        wrap: word-wrap;
+                    }
+                    if !BibliotecaUi.guardar-fonte-do-credito: CampoDaBiblioteca { rotulo: "Fonte (opcional)"; valor <=> BibliotecaUi.guardar-fonte; }
+                    if BibliotecaUi.guardar-fonte-do-credito: CampoLeitura { rotulo: "Fonte (do crédito do objeto)"; valor: BibliotecaUi.guardar-fonte; }
+                    if !BibliotecaUi.guardar-licenca-do-credito: CampoDaBiblioteca { rotulo: "Licença (opcional)"; valor <=> BibliotecaUi.guardar-licenca; }
+                    if BibliotecaUi.guardar-licenca-do-credito: CampoLeitura { rotulo: "Licença (do crédito do objeto)"; valor: BibliotecaUi.guardar-licenca; }
+                }
             }
-            Botao {
-                texto: "Cancelar";
-                habilitado: !BibliotecaUi.guardar-ocupado;
-                clicado => { BibliotecaUi.guardar-cancelar(); }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Botao {
+                    texto: BibliotecaUi.guardar-ocupado ? "Guardando…" : "Guardar";
+                    ativo: true;
+                    habilitado: BibliotecaUi.guardar-pronto && BibliotecaUi.guardar-motivo == "" && !BibliotecaUi.guardar-ocupado;
+                    clicado => { BibliotecaUi.guardar-confirmar(); }
+                }
+                Botao {
+                    texto: "Cancelar";
+                    habilitado: !BibliotecaUi.guardar-ocupado;
+                    clicado => { BibliotecaUi.guardar-cancelar(); }
+                }
+                Rectangle { }
             }
-            Rectangle { }
         }
     }
 }

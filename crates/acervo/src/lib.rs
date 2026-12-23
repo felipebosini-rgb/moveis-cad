@@ -28,8 +28,9 @@ pub use conjunto::{Acervos, EstadoDoPacote};
 pub use erro::{ErroAcervo, Problema};
 pub use manifesto::{
     ARQUIVO_MAXIMO_BYTES, ARQUIVOS_MAXIMOS, Apoio, ArquivoDoItem, Categoria, FORMATO,
-    GLB_OBJETO_MAXIMO_BYTES, ITENS_MAXIMOS, Item, LICENCAS_PERMITIDAS, MANIFESTO_MAXIMO_BYTES,
-    Manifesto, Papel, Subcategoria, TETO_OBJETOS_BYTES, TETO_TOTAL_BYTES, TipoDePacote, Valores,
-    ler_manifesto, sha256_hex, validar_manifesto,
+    GLB_OBJETO_MAXIMO_BYTES, ITENS_MAXIMOS, Item, LICENCA_CC_BY, LICENCAS_PERMITIDAS,
+    MANIFESTO_MAXIMO_BYTES, Manifesto, PREFIXO_VERSAO_EXTRA, Papel, Subcategoria, TETO_EXTRA_BYTES,
+    TETO_OBJETOS_BYTES, TETO_TOTAL_BYTES, TipoDePacote, Valores, ler_manifesto, sha256_hex,
+    textos_de_licenca_da_pasta, validar_manifesto,
 };
 pub use pasta::{Acervo, Conferencia, procurar_pasta, procurar_pasta_do};

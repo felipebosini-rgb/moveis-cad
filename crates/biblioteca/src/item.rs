@@ -6,18 +6,36 @@ use serde::{Deserialize, Serialize};
 
 use crate::erro::ErroBiblioteca;
 
-/// Versão do formato do `item.json`. Item de versão maior que esta é recusado (veio de outro programa).
+/// Versão do formato do `item.json` de item **sem** crédito. Fica 1 para o programa que não conhece o crédito
+/// continuar lendo e inserindo esses itens.
 pub const FORMATO: u32 = 1;
+/// Versão do formato do `item.json` de item **com** crédito (o campo `credito`). Só item com crédito grava esta
+/// versão. Programa de teto 1 (anterior ao crédito) recusa o item com a mensagem de programa mais novo, em vez
+/// de inseri-lo sem crédito e sem aviso. Item de versão maior que a lida é recusado.
+pub const FORMATO_COM_CREDITO: u32 = 2;
 /// Quantos caracteres o nome pode ter.
 pub const NOME_MAXIMO_CARACTERES: usize = 120;
-/// Quantos caracteres têm a fonte e a licença.
-pub const TEXTO_MAXIMO_CARACTERES: usize = 200;
+/// Quantos caracteres têm a fonte e a licença. É o mesmo teto do acervo (o manifesto e o crédito), para o
+/// que entra pelo Guardar não ser recusado no fim quando o acervo aceitaria.
+pub const TEXTO_MAXIMO_CARACTERES: usize = 300;
 /// Maior medida aceita por eixo, em milímetros (100 m: passa disso, o número está errado).
 pub const MEDIDA_MAXIMA_MM: f64 = 100_000.0;
 /// Quanto a receita (o JSON do eletrodoméstico ou da louça) pode ocupar, em bytes.
 pub const RECEITA_MAXIMA_BYTES: usize = 64 * 1024;
 /// Quantos caracteres um id pode ter (o id gerado tem 32).
 pub const ID_MAXIMO_CARACTERES: usize = 64;
+/// Quanto o crédito do objeto pode ocupar no `item.json`, em bytes. Crédito acima disso não é gravado: o item
+/// ficaria acima do limite de leitura e não abriria.
+pub const CREDITO_MAXIMO_BYTES: usize = 8 * 1024;
+
+/// A versão que um item grava: 2 quando tem crédito, 1 quando não tem (ver [`FORMATO_COM_CREDITO`]).
+pub fn formato_para(credito: Option<&serde_json::Value>) -> u32 {
+    if credito.is_some() {
+        FORMATO_COM_CREDITO
+    } else {
+        FORMATO
+    }
+}
 
 /// Medida do objeto em milímetros, já na caixa do modelo.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -53,6 +71,11 @@ pub struct ItemDaBiblioteca {
     /// A receita de eletrodoméstico ou louça, como JSON; ao inserir, volta editável.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receita: Option<serde_json::Value>,
+    /// Crédito do objeto do acervo (CC-BY 4.0), como o projeto o grava: título, autor, url, licença, o que foi
+    /// alterado, fonte e aviso do licenciador. Opcional: item sem crédito não grava a chave, e item antigo não a tem.
+    /// Fica como JSON; quem o usa lê com `modelo::credito_de_valor`, que aplica os filtros do projeto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credito: Option<serde_json::Value>,
 }
 
 /// O que a pessoa informa para guardar um objeto (antes de medir e conferir o arquivo).
@@ -65,6 +88,8 @@ pub struct NovoItem {
     pub fonte: Option<String>,
     pub licenca: Option<String>,
     pub receita: Option<serde_json::Value>,
+    /// Crédito do objeto como JSON (ver [`ItemDaBiblioteca::credito`]). `None` quando o objeto não tem crédito.
+    pub credito: Option<serde_json::Value>,
 }
 
 /// Um id só ASCII, de 1 a 64 caracteres: letras, dígitos, `-` e `_`, sem ponto no começo (ponto no começo
@@ -163,6 +188,24 @@ pub fn validar_receita(receita: &serde_json::Value) -> Result<(), ErroBiblioteca
     if tamanho > RECEITA_MAXIMA_BYTES {
         return Err(ErroBiblioteca::Invalido(
             "A receita do objeto é grande demais.".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// O crédito tem de ser um objeto JSON (`{...}`) e caber em [`CREDITO_MAXIMO_BYTES`].
+pub fn validar_credito(credito: &serde_json::Value) -> Result<(), ErroBiblioteca> {
+    if !credito.is_object() {
+        return Err(ErroBiblioteca::Invalido(
+            "O crédito do objeto não é válido.".into(),
+        ));
+    }
+    let tamanho = serde_json::to_vec(credito)
+        .map(|v| v.len())
+        .unwrap_or(usize::MAX);
+    if tamanho > CREDITO_MAXIMO_BYTES {
+        return Err(ErroBiblioteca::Invalido(
+            "O crédito do objeto é grande demais.".into(),
         ));
     }
     Ok(())

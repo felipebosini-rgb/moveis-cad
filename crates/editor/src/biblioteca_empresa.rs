@@ -111,7 +111,44 @@ pub fn medida_do_glb(bytes: &[u8]) -> Result<Medida, String> {
 pub struct PedidoDeGuardar {
     glb: Vec<u8>,
     receita: Option<serde_json::Value>,
+    credito: Option<serde_json::Value>,
     dados: DadosDoObjetoGuardado,
+    /// Fonte e licença que vêm do crédito do objeto. Quando o crédito traz um deles, esse vale sobre o que a pessoa
+    /// digitou: a regra mora aqui, no pedido, para todo caminho que chega a gravar (D1). Campo vazio no crédito não
+    /// trava nada: o que estiver digitado (ou o do item, pela tela) vale (D3).
+    do_credito: DoCredito,
+}
+
+/// A fonte e a licença que o crédito do objeto põe no item (só os campos que o crédito traz preenchidos).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct DoCredito {
+    fonte: Option<String>,
+    licenca: Option<String>,
+}
+
+impl DoCredito {
+    /// O crédito do objeto `id`: cada campo entra só se tem texto (sem espaço nas pontas).
+    fn de(credito: Option<&modelo::CreditoDoObjeto>) -> Self {
+        let texto = |t: &str| Some(t.trim().to_owned()).filter(|t| !t.is_empty());
+        match credito {
+            Some(c) => Self {
+                fonte: texto(&c.fonte),
+                licenca: texto(&c.licenca),
+            },
+            None => Self::default(),
+        }
+    }
+
+    /// Os dados com a fonte e a licença do crédito no lugar das digitadas, onde o crédito tem texto.
+    fn aplicar(&self, mut dados: DadosDoObjetoGuardado) -> DadosDoObjetoGuardado {
+        if let Some(fonte) = &self.fonte {
+            dados.fonte = Some(fonte.clone());
+        }
+        if let Some(licenca) = &self.licenca {
+            dados.licenca = Some(licenca.clone());
+        }
+        dados
+    }
 }
 
 impl PedidoDeGuardar {
@@ -121,9 +158,10 @@ impl PedidoDeGuardar {
     }
 
     /// O mesmo pedido com o que a pessoa digitou no diálogo (o pedido é preparado ao abrir, antes de saber o
-    /// nome; ao guardar, recebe os dados certos).
+    /// nome; ao guardar, recebe os dados certos). Com crédito, a fonte e a licença do crédito continuam mandando
+    /// sobre o digitado (D1), mesmo que o diálogo mande outra coisa.
     pub fn com_dados(mut self, dados: DadosDoObjetoGuardado) -> Self {
-        self.dados = dados;
+        self.dados = self.do_credito.aplicar(dados);
         self
     }
 
@@ -144,6 +182,7 @@ impl PedidoDeGuardar {
             fonte: self.dados.fonte,
             licenca: self.dados.licenca,
             receita: self.receita,
+            credito: self.credito,
         };
         Ok(biblioteca::guardar(
             raiz,
@@ -152,6 +191,12 @@ impl PedidoDeGuardar {
             imagem.as_deref(),
         )?)
     }
+}
+
+/// O crédito que um item da biblioteca leva, lido com os filtros do projeto (`modelo::credito_de_valor`). `None`
+/// quando o item não tem crédito, ou quando o que está gravado não é um crédito válido.
+pub fn credito_do_item(item: &ItemDaBiblioteca) -> Option<modelo::CreditoDoObjeto> {
+    item.credito.as_ref().and_then(modelo::credito_de_valor)
 }
 
 /// Recusa de guardar um objeto com partes ocultas. Sem partes, `None`.
@@ -193,7 +238,9 @@ pub enum Entrada {
 
 /// Decide como o item entra (ver [`Entrada`]).
 pub fn entrada_da_biblioteca(item: &ItemDaBiblioteca) -> Entrada {
-    if item.receita.is_none() {
+    // Com crédito, entra como o GLB guardado: o eletrodoméstico gerado por receita não leva crédito, e o crédito é
+    // o que a licença pede manter. Guardar grava os dois quando o objeto tem os dois; na inserção o crédito vence.
+    if item.receita.is_none() || credito_do_item(item).is_some() {
         return Entrada::Decoracao { aviso: None };
     }
     match receita_para_inserir(item) {
@@ -288,13 +335,20 @@ pub fn receita_da_biblioteca(receita: Option<&serde_json::Value>) -> Option<Obje
     lida.e_valida().then_some(lida)
 }
 
+/// O que a biblioteca leva de um objeto do projeto: o GLB emprestado do projeto, e a receita e o crédito como JSON.
+struct FonteParaGuardar<'a> {
+    glb: &'a [u8],
+    receita: Option<serde_json::Value>,
+    credito: Option<serde_json::Value>,
+}
+
 impl Sessao {
     /// O GLB e a receita do objeto `id` para a biblioteca, depois do exame: quarentena (o objeto ou uma parte),
     /// formato (só GLB) e arquivos externos são recusados com o motivo. Sem copiar nada.
     fn fonte_para_guardar(
         &self,
         id: Id<ObjetoMalha>,
-    ) -> Result<(&[u8], Option<serde_json::Value>), ErroDeGuardar> {
+    ) -> Result<FonteParaGuardar<'_>, ErroDeGuardar> {
         let projeto = self.projeto();
         let objeto = projeto.obter(id).ok_or(ErroDeGuardar::ObjetoAusente)?;
         if objeto.em_quarentena() {
@@ -335,7 +389,18 @@ impl Sessao {
             }
             None => None,
         };
-        Ok((&arquivos.principal[..], receita))
+        // O crédito vai inteiro, como o projeto o tem: o que veio incompleto segue incompleto.
+        let credito = match &objeto.credito {
+            Some(c) => {
+                Some(serde_json::to_value(c).map_err(|e| ErroBiblioteca::Gravacao(e.to_string()))?)
+            }
+            None => None,
+        };
+        Ok(FonteParaGuardar {
+            glb: &arquivos.principal[..],
+            receita,
+            credito,
+        })
     }
 
     /// Confere, sem copiar nada, se o objeto `id` pode ir para a biblioteca. A tela usa isto ao abrir o diálogo
@@ -351,11 +416,15 @@ impl Sessao {
         id: Id<ObjetoMalha>,
         dados: &DadosDoObjetoGuardado,
     ) -> Result<PedidoDeGuardar, ErroDeGuardar> {
-        let (glb, receita) = self.fonte_para_guardar(id)?;
+        let fonte = self.fonte_para_guardar(id)?;
+        // Com crédito, a fonte e a licença do item são as do crédito: o que a pessoa digitou não o contradiz (M2).
+        let do_credito = DoCredito::de(self.projeto().obter(id).and_then(|m| m.credito.as_ref()));
         Ok(PedidoDeGuardar {
-            glb: glb.to_vec(),
-            receita,
-            dados: dados.clone(),
+            glb: fonte.glb.to_vec(),
+            receita: fonte.receita,
+            credito: fonte.credito,
+            dados: do_credito.aplicar(dados.clone()),
+            do_credito,
         })
     }
 
@@ -392,8 +461,13 @@ impl Sessao {
             ),
             Entrada::Decoracao { aviso } => {
                 let arquivo = arquivo_do_item(&item.id);
-                let id = self
-                    .inserir_objeto_da_biblioteca_do_arquivo(glb, &item.nome, &arquivo, posicao)?;
+                let id = self.inserir_objeto_da_biblioteca_do_arquivo(
+                    glb,
+                    &item.nome,
+                    &arquivo,
+                    credito_do_item(item),
+                    posicao,
+                )?;
                 if let Some(aviso) = aviso {
                     // O aviso começa frase: a mensagem da inserção termina e o aviso entra depois de um ponto (T4).
                     let mensagem = format!("{}. {aviso}", self.mensagem().trim_end_matches('.'));

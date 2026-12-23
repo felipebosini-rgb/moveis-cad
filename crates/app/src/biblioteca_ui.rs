@@ -80,6 +80,48 @@ struct OrigemPendente {
     id: Id<ObjetoMalha>,
     ao_abrir: CamposDoGuardar,
     apoio_da_receita: bool,
+    /// O que a espera diz: "…achar a fonte e a licença", ou só "…achar o apoio" quando o crédito já traz as duas.
+    espera: &'static str,
+}
+
+/// Por que o pedido de guardar não sai agora (ver [`EstadoDaBiblioteca::tirar_pedido`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recusa {
+    /// Uma gravação já está em curso.
+    Ocupado,
+    /// A origem da biblioteca ainda está sendo lida. Guardar agora gravaria o item sem o crédito e sem aviso (Q1).
+    OrigemPendente,
+    /// O objeto ainda não foi medido (ou o pedido não existe).
+    SemMedida,
+}
+
+impl EstadoDaBiblioteca {
+    /// Entrega o pedido de guardar só se a origem já foi resolvida (lida, ou falhou) e a medida chegou. É a única
+    /// porta do pedido: o botão Guardar e o clique passam por aqui (PR 9 M2).
+    pub fn tirar_pedido(&mut self, ocupado: bool) -> Result<PedidoDeGuardar, Recusa> {
+        if ocupado {
+            return Err(Recusa::Ocupado);
+        }
+        if self.origem_pendente.is_some() {
+            return Err(Recusa::OrigemPendente);
+        }
+        self.guardar_pedido.take().ok_or(Recusa::SemMedida)
+    }
+
+    /// O que o diálogo mostra de espera e se o botão Guardar liga: (texto da espera, pronto). Pronto quer dizer que a
+    /// medida chegou e a origem já foi resolvida; os dois chegam em qualquer ordem (Q1).
+    pub fn espera(&self) -> (String, bool) {
+        let texto = self
+            .origem_pendente
+            .as_ref()
+            .map(|pendente| pendente.espera.to_owned())
+            .unwrap_or_default();
+        let pronto = biblioteca_tela::pode_guardar(
+            self.guardar_pedido.is_some(),
+            self.origem_pendente.is_some(),
+        );
+        (texto, pronto)
+    }
 }
 
 impl EstadoDaBiblioteca {
@@ -249,6 +291,8 @@ pub fn tique(ctx: &Ctx) {
             receber_excluir(app, e, resultado);
         }
         if mudou {
+            // Uma vez, no fim: a medida, a origem e a gravação mexem no botão e na espera (PR 9 M2).
+            atualizar_espera(app, e);
             acervo_ui::atualizar_se_aberta(app, e);
             crate::redesenhar(app, e);
         }
@@ -343,9 +387,11 @@ pub fn abrir_guardar(app: &Janela, e: &mut Estado) {
     let receita = e.projeto.sessao.objeto_parametrico(id).is_some();
     // A origem de um item da empresa precisa da lista da biblioteca. Sem a lista (a leitura só acontece ao abrir o
     // Acervo), lê em segundo plano e a origem entra quando chegar (T1). Não achada ou ambígua: avisa (T3).
-    let pendente = precisa_ler_para_a_origem(
+    let pode = e.projeto.sessao.pode_guardar_objeto(id);
+    let pendente = espera_a_origem(
         codigo_da_empresa_do_objeto(&e.projeto.sessao, id).as_deref(),
         &e.biblioteca,
+        pode.is_ok(),
     );
     let apoio_da_receita =
         apoio_inicial(e.projeto.sessao.objeto_parametrico(id).as_ref()).is_some();
@@ -375,22 +421,29 @@ pub fn abrir_guardar(app: &Janela, e: &mut Estado) {
     ui.set_guardar_fonte(ao_abrir.fonte.as_str().into());
     ui.set_guardar_licenca(ao_abrir.licenca.as_str().into());
     // Com a leitura pendente, o aviso do crédito espera a leitura (senão diria "não achado" antes de ler).
-    ui.set_guardar_aviso(
-        aviso_do_guardar("", sabido, if pendente { None } else { sem_origem }).into(),
-    );
+    ui.set_guardar_aviso(aviso_ao_abrir(sabido, pendente, sem_origem).into());
+    ui.set_guardar_fonte_do_credito(origem.fonte_do_credito);
+    ui.set_guardar_licenca_do_credito(origem.licenca_do_credito);
     ui.set_guardar_ocupado(false);
     e.biblioteca.guardar_pedido = None;
     e.biblioteca.guardar_id = Some(id);
     e.biblioteca.medida = None;
+    // Com fonte e licença do crédito, a origem só traz o apoio: a espera fala só dele (D5).
+    let so_falta_apoio = origem.fonte_do_credito && origem.licenca_do_credito;
     e.biblioteca.origem_pendente = pendente.then_some(OrigemPendente {
         id,
         ao_abrir,
         apoio_da_receita,
+        espera: if so_falta_apoio {
+            biblioteca_tela::AVISO_LENDO_APOIO
+        } else {
+            biblioteca_tela::AVISO_LENDO_ORIGEM
+        },
     });
     if pendente {
         recarregar(e);
     }
-    match e.projeto.sessao.pode_guardar_objeto(id) {
+    match pode {
         Err(motivo) => {
             ui.set_guardar_motivo(motivo.to_string().into());
             ui.set_guardar_medida("".into());
@@ -429,17 +482,9 @@ pub fn abrir_guardar(app: &Janela, e: &mut Estado) {
 /// já foi resolvida (Q1). Chamada sempre que a medida, a origem ou a gravação mudam.
 fn atualizar_espera(app: &Janela, e: &Estado) {
     let ui = app.global::<BibliotecaUi>();
-    let pendente = e.biblioteca.origem_pendente.is_some();
-    let texto = if pendente {
-        biblioteca_tela::AVISO_LENDO_ORIGEM
-    } else {
-        ""
-    };
-    ui.set_guardar_espera(texto.into());
-    ui.set_guardar_pronto(biblioteca_tela::pode_guardar(
-        e.biblioteca.guardar_pedido.is_some(),
-        pendente,
-    ));
+    let (texto, pronto) = e.biblioteca.espera();
+    ui.set_guardar_espera(texto.as_str().into());
+    ui.set_guardar_pronto(pronto);
 }
 
 /// De onde veio um objeto guardado: o crédito (fonte e licença) e o apoio do item de origem. Vazio se não veio de
@@ -449,6 +494,11 @@ pub struct Origem {
     pub fonte: Option<String>,
     pub licenca: Option<String>,
     pub apoio: Option<Apoio>,
+    /// A fonte vem do crédito do objeto: o diálogo a põe só para leitura, para não contradizer o crédito (M2). Crédito
+    /// sem fonte deixa o campo editável, com a da lista (D3).
+    pub fonte_do_credito: bool,
+    /// A licença vem do crédito do objeto (mesma regra da fonte, D3).
+    pub licenca_do_credito: bool,
 }
 
 /// Por que a origem de um item da empresa não pôde ser dada (T3).
@@ -464,6 +514,42 @@ pub enum SemOrigem {
 /// nome traz (N11: assim o crédito sobrevive a guardar de novo); um item do acervo, pelo id do acervo. Sem origem
 /// nenhuma (objeto que não veio de lá), `Ok` com nada. Um item da empresa que não se acha ou é ambíguo é `Err` (T3).
 pub fn origem_do_objeto(
+    s: &Sessao,
+    id: Id<ObjetoMalha>,
+    biblioteca: &EstadoDaBiblioteca,
+) -> Result<Origem, SemOrigem> {
+    let pela_lista = origem_pela_lista(s, id, biblioteca);
+    let Some(credito) = s
+        .projeto()
+        .malhas()
+        .obter(id)
+        .and_then(|m| m.credito.as_ref())
+    else {
+        return pela_lista;
+    };
+    // Com crédito no objeto, fonte e licença são as dele (M2). Campo vazio no crédito usa o da lista (D3). A lista dá
+    // também o apoio, e o item que não se acha na lista não é aviso: o crédito já diz de onde veio.
+    let da_lista = pela_lista.ok();
+    let fonte = texto_do_credito(&credito.fonte);
+    let licenca = texto_do_credito(&credito.licenca);
+    Ok(Origem {
+        fonte_do_credito: fonte.is_some(),
+        licenca_do_credito: licenca.is_some(),
+        fonte: fonte.or_else(|| da_lista.as_ref().and_then(|o| o.fonte.clone())),
+        licenca: licenca.or_else(|| da_lista.as_ref().and_then(|o| o.licenca.clone())),
+        apoio: da_lista.and_then(|o| o.apoio),
+    })
+}
+
+/// O texto de um campo do crédito, sem espaço nas pontas; vazio vale como ausente.
+fn texto_do_credito(texto: &str) -> Option<String> {
+    Some(texto.trim())
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+}
+
+/// A origem pela lista da biblioteca e pelo nome do arquivo (sem o crédito do objeto).
+fn origem_pela_lista(
     s: &Sessao,
     id: Id<ObjetoMalha>,
     biblioteca: &EstadoDaBiblioteca,
@@ -497,6 +583,8 @@ pub fn origem_do_objeto(
                 fonte,
                 licenca,
                 apoio,
+                fonte_do_credito: false,
+                licenca_do_credito: false,
             }
         }
         None => Origem::default(),
@@ -521,6 +609,8 @@ pub fn origem_da_empresa(
             fonte: unico.item.fonte.clone(),
             licenca: unico.item.licenca.clone(),
             apoio: Some(unico.item.apoio),
+            fonte_do_credito: false,
+            licenca_do_credito: false,
         }),
         [_] => Err(SemOrigem::NaoAchada),
         _ => Err(SemOrigem::Ambigua),
@@ -593,6 +683,26 @@ pub fn aviso_do_guardar(
     texto
 }
 
+/// O aviso do diálogo ao abrir. Com a origem pendente, o aviso de apoio e o do crédito esperam a leitura: a origem
+/// que chegar refaz os dois (PR 9 M1). Sem a espera, é o aviso de sempre.
+pub fn aviso_ao_abrir(apoio_sabido: bool, pendente: bool, sem_origem: Option<SemOrigem>) -> String {
+    if pendente {
+        String::new()
+    } else {
+        aviso_do_guardar("", apoio_sabido, sem_origem)
+    }
+}
+
+/// Se o diálogo espera a leitura da biblioteca para dar a origem. Objeto que não pode ser guardado (quarentena,
+/// partes ocultas) não espera: o motivo já está na tela, e "Lendo a biblioteca…" só confundiria (PR 9 m2).
+pub fn espera_a_origem(
+    codigo: Option<&str>,
+    biblioteca: &EstadoDaBiblioteca,
+    pode_guardar: bool,
+) -> bool {
+    pode_guardar && precisa_ler_para_a_origem(codigo, biblioteca)
+}
+
 /// Os campos do diálogo de guardar que a origem pode preencher (fonte, licença e a posição do apoio na lista).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CamposDoGuardar {
@@ -651,7 +761,6 @@ fn origem_chegou(app: &Janela, e: &mut Estado) {
         return;
     };
     if destino == biblioteca_tela::DestinoDaOrigem::Descartar {
-        atualizar_espera(app, e);
         return;
     }
     let resultado = origem_do_objeto(&e.projeto.sessao, pendente.id, &e.biblioteca);
@@ -673,7 +782,6 @@ fn origem_chegou(app: &Janela, e: &mut Estado) {
     let sabido = pendente.apoio_da_receita || origem.apoio.is_some();
     let aviso = aviso_do_guardar(ui.get_guardar_aviso().as_ref(), sabido, resultado.err());
     ui.set_guardar_aviso(aviso.as_str().into());
-    atualizar_espera(app, e);
 }
 
 /// O pedido de guardar do objeto (sem os dados ainda; eles entram ao guardar).
@@ -712,25 +820,24 @@ fn receber_medida(
             ui.set_guardar_aviso("A medição parou sem resposta.".into());
         }
     }
-    // O botão liga só com a medida e a origem (Q1): a medida que chega antes espera a leitura.
-    atualizar_espera(app, e);
 }
 
 /// Guarda com os dados do diálogo. A gravação e a miniatura rodam na thread de trabalho; o pedido sai do diálogo
 /// (se a gravação falha, ele é preparado de novo ao receber o erro).
 fn confirmar_guardar(app: &Janela, e: &mut Estado) {
     let ui = app.global::<BibliotecaUi>();
-    if ui.get_guardar_ocupado() {
-        return;
-    }
-    if e.biblioteca.origem_pendente.is_some() {
+    let pedido = match e.biblioteca.tirar_pedido(ui.get_guardar_ocupado()) {
+        Ok(pedido) => pedido,
+        Err(Recusa::Ocupado) => return,
         // O botão já fica desligado enquanto a origem é lida (Q1); isto só segura um clique que chegue mesmo assim.
-        ui.set_guardar_aviso("Espere a biblioteca terminar de ser lida para guardar.".into());
-        return;
-    }
-    let Some(pedido) = e.biblioteca.guardar_pedido.take() else {
-        ui.set_guardar_aviso("Ainda não dá para guardar: o objeto está sendo medido.".into());
-        return;
+        Err(Recusa::OrigemPendente) => {
+            ui.set_guardar_aviso("Espere a biblioteca terminar de ser lida para guardar.".into());
+            return;
+        }
+        Err(Recusa::SemMedida) => {
+            ui.set_guardar_aviso("Ainda não dá para guardar: o objeto está sendo medido.".into());
+            return;
+        }
     };
     let Some(pasta) = pasta_em_uso(e) else {
         e.biblioteca.guardar_pedido = Some(pedido);
@@ -811,7 +918,6 @@ fn receber_guardar(
     }
     // A leitura que chegou durante a gravação entra agora (Q1): a segunda tentativa leva o crédito.
     origem_chegou(app, e);
-    atualizar_espera(app, e);
 }
 
 /// Depois de uma gravação que falhou, o pedido volta para o diálogo (com o mesmo objeto), para a pessoa tentar
@@ -1113,6 +1219,7 @@ mod testes {
                 fonte: Some("Fornecedor de teste".into()),
                 licenca: Some("CC-BY-4.0".into()),
                 receita: None,
+                credito: None,
             },
             &glb,
             None,
@@ -1131,6 +1238,8 @@ mod testes {
                 fonte: Some("Fornecedor de teste".into()),
                 licenca: Some("CC-BY-4.0".into()),
                 apoio: Some(Apoio::Teto),
+                fonte_do_credito: false,
+                licenca_do_credito: false,
             })
         );
         // O item da empresa está na lista: não há o que ler de novo.
@@ -1141,6 +1250,94 @@ mod testes {
             Err(SemOrigem::NaoAchada)
         );
         let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// Um item da empresa com crédito (fonte "Exemplo", CC-BY 4.0) e fonte própria "Fornecedor de teste", guardado em
+    /// `pasta`. O GLB é o de teste.
+    fn item_com_credito(pasta: &Path) -> editor::biblioteca::ItemDaBiblioteca {
+        editor::biblioteca::criar_pasta_padrao(pasta).unwrap();
+        let glb = glb_de_teste();
+        let credito = modelo::CreditoDoObjeto {
+            titulo: "Cadeira (original)".into(),
+            autor: "Maria de Teste".into(),
+            url: "https://exemplo.org/cadeira".into(),
+            licenca: "CC-BY-4.0".into(),
+            alterado: "malha simplificada no Axiordos Arq".into(),
+            fonte: "Exemplo".into(),
+            aviso: None,
+        };
+        editor::biblioteca::guardar(
+            pasta,
+            &NovoItem {
+                nome: "Cadeira com crédito".into(),
+                subcategoria: Subcategoria::Cadeira,
+                apoio: Apoio::Teto,
+                medida_mm: medida_do_glb(&glb).unwrap(),
+                fonte: Some("Fornecedor de teste".into()),
+                licenca: Some("CC0-1.0".into()),
+                receita: None,
+                credito: Some(serde_json::to_value(&credito).unwrap()),
+            },
+            &glb,
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn credito_do_objeto_da_fonte_e_licenca_mesmo_sem_o_item_na_lista() {
+        // M2: com crédito, fonte e licença são as do crédito (só para leitura no diálogo). Sem o item na lista, o
+        // objeto ainda tem a origem, sem aviso de "não achado". Com o item na lista, o crédito vence a fonte do item e o
+        // apoio vem do item.
+        let pasta = pasta_nova("credito-do-objeto");
+        let item = item_com_credito(&pasta);
+        let bytes = editor::biblioteca::ler_glb(&pasta, &item.id).unwrap();
+        let mut s = Sessao::com_projeto(editor::exemplo::projeto_de_exemplo());
+        let novo = s.inserir_item_da_biblioteca(&item, &bytes, None).unwrap();
+        assert_eq!(
+            origem_do_objeto(&s, novo, &EstadoDaBiblioteca::default()),
+            Ok(Origem {
+                fonte: Some("Exemplo".into()),
+                licenca: Some("CC-BY-4.0".into()),
+                apoio: None,
+                fonte_do_credito: true,
+                licenca_do_credito: true,
+            })
+        );
+        let biblioteca = EstadoDaBiblioteca {
+            lido: ler(&pasta).unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(
+            origem_do_objeto(&s, novo, &biblioteca),
+            Ok(Origem {
+                fonte: Some("Exemplo".into()),
+                licenca: Some("CC-BY-4.0".into()),
+                apoio: Some(Apoio::Teto),
+                fonte_do_credito: true,
+                licenca_do_credito: true,
+            })
+        );
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn enquanto_a_origem_espera_o_aviso_de_apoio_nao_aparece() {
+        // PR 9 M1: "Lendo a biblioteca…" junto com "Não deu para saber o apoio…" empurrava os botões para fora do
+        // cartão. Com a origem pendente, o aviso de apoio espera a leitura.
+        assert_eq!(aviso_ao_abrir(false, true, None), "");
+        assert_eq!(aviso_ao_abrir(false, true, Some(SemOrigem::NaoAchada)), "");
+        assert!(aviso_ao_abrir(false, false, None).contains("Não deu para saber o apoio"));
+        assert_eq!(aviso_ao_abrir(true, false, None), "");
+    }
+
+    #[test]
+    fn objeto_que_nao_pode_ser_guardado_nao_espera_a_biblioteca() {
+        // PR 9 m2: quarentena não entra na biblioteca. Esperar a origem para ela só mostraria "Lendo…" à toa.
+        let vazia = EstadoDaBiblioteca::default();
+        assert!(!espera_a_origem(Some("abc"), &vazia, false));
+        assert!(espera_a_origem(Some("abc"), &vazia, true));
+        assert!(!espera_a_origem(None, &vazia, true));
     }
 
     #[test]
@@ -1161,6 +1358,7 @@ mod testes {
                 fonte: Some("Fonte do exemplo".into()),
                 licenca: Some("CC0-1.0".into()),
                 receita: None,
+                credito: None,
             },
             glb,
             None,
@@ -1179,6 +1377,8 @@ mod testes {
                 fonte: Some("Fonte do exemplo".into()),
                 licenca: Some("CC0-1.0".into()),
                 apoio: Some(Apoio::Chao),
+                fonte_do_credito: false,
+                licenca_do_credito: false,
             })
         );
         let _ = std::fs::remove_dir_all(&pasta);
@@ -1199,6 +1399,7 @@ mod testes {
             fonte: Some(fonte.into()),
             licenca: Some("CC-BY-4.0".into()),
             receita: None,
+            credito: None,
         };
         editor::biblioteca::guardar(&pasta, &novo_item("Lustre A", "Fonte A"), &glb, None).unwrap();
         let segundo =
@@ -1238,6 +1439,8 @@ mod testes {
             fonte: Some("Fornecedor".into()),
             licenca: Some("CC-BY-4.0".into()),
             apoio: Some(Apoio::Teto),
+            fonte_do_credito: false,
+            licenca_do_credito: false,
         };
         let teto = biblioteca_tela::indice_do_apoio(Apoio::Teto);
         assert_eq!(
@@ -1299,5 +1502,135 @@ mod testes {
         let vazia = EstadoDaBiblioteca::default();
         assert!(precisa_ler_para_a_origem(Some("abc"), &vazia));
         assert!(!precisa_ler_para_a_origem(None, &vazia));
+    }
+
+    /// Uma origem pendente de teste (o objeto de `pedido_de_teste` não importa: só o id entra no estado).
+    fn pendente_de_teste() -> OrigemPendente {
+        let mut s = Sessao::nova();
+        let id = s
+            .importar_decoracao(&glb_de_teste(), "fogao.glb", &SemRecursos)
+            .unwrap();
+        OrigemPendente {
+            id,
+            ao_abrir: CamposDoGuardar::default(),
+            apoio_da_receita: false,
+            espera: biblioteca_tela::AVISO_LENDO_ORIGEM,
+        }
+    }
+
+    #[test]
+    fn pedido_de_guardar_nao_sai_com_a_origem_pendente_e_a_recusa_nao_o_tira() {
+        // M2 do PR 9: a porta do pedido só entrega com a origem resolvida. A recusa deixa o pedido no lugar.
+        let mut e = EstadoDaBiblioteca {
+            guardar_pedido: Some(pedido_de_teste("Fogão")),
+            origem_pendente: Some(pendente_de_teste()),
+            ..Default::default()
+        };
+        assert_eq!(
+            e.tirar_pedido(false).map(|_| ()),
+            Err(Recusa::OrigemPendente)
+        );
+        assert!(
+            e.guardar_pedido.is_some(),
+            "a recusa não pode tirar o pedido"
+        );
+
+        e.origem_pendente = None;
+        assert!(e.tirar_pedido(false).is_ok());
+        assert!(e.guardar_pedido.is_none(), "o pedido sai uma vez só");
+    }
+
+    #[test]
+    fn pedido_de_guardar_recusa_gravacao_em_curso_e_objeto_ainda_nao_medido() {
+        let mut ocupado = EstadoDaBiblioteca {
+            guardar_pedido: Some(pedido_de_teste("Fogão")),
+            ..Default::default()
+        };
+        assert_eq!(ocupado.tirar_pedido(true).map(|_| ()), Err(Recusa::Ocupado));
+        assert!(ocupado.guardar_pedido.is_some());
+
+        let mut sem_medida = EstadoDaBiblioteca::default();
+        assert_eq!(
+            sem_medida.tirar_pedido(false).map(|_| ()),
+            Err(Recusa::SemMedida)
+        );
+    }
+
+    #[test]
+    fn espera_e_o_botao_dao_o_mesmo_resultado_nas_duas_ordens_de_chegada() {
+        // A medida chega antes da origem: o botão espera a origem e a espera diz o que falta.
+        let mut medida_antes = EstadoDaBiblioteca {
+            origem_pendente: Some(pendente_de_teste()),
+            ..Default::default()
+        };
+        assert_eq!(
+            medida_antes.espera(),
+            (biblioteca_tela::AVISO_LENDO_ORIGEM.to_owned(), false)
+        );
+        medida_antes.guardar_pedido = Some(pedido_de_teste("Fogão"));
+        assert_eq!(
+            medida_antes.espera(),
+            (biblioteca_tela::AVISO_LENDO_ORIGEM.to_owned(), false),
+            "medida pronta não liga o botão enquanto a origem é lida"
+        );
+        medida_antes.origem_pendente = None;
+        assert_eq!(medida_antes.espera(), (String::new(), true));
+
+        // A origem chega antes da medida: a espera some, e o botão liga só quando a medida chega.
+        let mut origem_antes = EstadoDaBiblioteca::default();
+        assert_eq!(origem_antes.espera(), (String::new(), false));
+        origem_antes.guardar_pedido = Some(pedido_de_teste("Fogão"));
+        assert_eq!(origem_antes.espera(), (String::new(), true));
+    }
+
+    #[test]
+    fn credito_sem_fonte_ou_licenca_deixa_o_campo_editavel_com_o_da_lista() {
+        // D3: o crédito só trava o campo que ele traz. Sem fonte no crédito, a fonte da lista entra, e o campo fica
+        // editável (fonte_do_credito falso).
+        let pasta = pasta_nova("credito-vazio");
+        editor::biblioteca::criar_pasta_padrao(&pasta).unwrap();
+        let glb = glb_de_teste();
+        let credito = modelo::CreditoDoObjeto {
+            titulo: "Cadeira".into(),
+            autor: "Maria de Teste".into(),
+            url: "https://exemplo.org/cadeira".into(),
+            licenca: String::new(),
+            alterado: "malha simplificada no Axiordos Arq".into(),
+            fonte: String::new(),
+            aviso: None,
+        };
+        let item = editor::biblioteca::guardar(
+            &pasta,
+            &NovoItem {
+                nome: "Cadeira sem fonte".into(),
+                subcategoria: Subcategoria::Cadeira,
+                apoio: Apoio::Teto,
+                medida_mm: medida_do_glb(&glb).unwrap(),
+                fonte: Some("Fornecedor de teste".into()),
+                licenca: Some("CC0-1.0".into()),
+                receita: None,
+                credito: Some(serde_json::to_value(&credito).unwrap()),
+            },
+            &glb,
+            None,
+        )
+        .unwrap();
+        let bytes = editor::biblioteca::ler_glb(&pasta, &item.id).unwrap();
+        let mut s = Sessao::com_projeto(editor::exemplo::projeto_de_exemplo());
+        let novo = s.inserir_item_da_biblioteca(&item, &bytes, None).unwrap();
+        assert!(
+            s.projeto().malhas().obter(novo).unwrap().credito.is_some(),
+            "o objeto entra com o crédito, mesmo sem fonte nem licença"
+        );
+        let biblioteca = EstadoDaBiblioteca {
+            lido: ler(&pasta).unwrap(),
+            ..Default::default()
+        };
+        let origem = origem_do_objeto(&s, novo, &biblioteca).unwrap();
+        assert_eq!(origem.fonte.as_deref(), Some("Fornecedor de teste"));
+        assert_eq!(origem.licenca.as_deref(), Some("CC0-1.0"));
+        assert!(!origem.fonte_do_credito);
+        assert!(!origem.licenca_do_credito);
+        let _ = std::fs::remove_dir_all(&pasta);
     }
 }

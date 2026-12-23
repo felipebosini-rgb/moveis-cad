@@ -63,6 +63,7 @@ fn peca(
             liberado_pela_pessoa: false,
             recurso_original: None,
             laudo: None,
+            credito: None,
         }))
     })
     .unwrap();
@@ -231,6 +232,7 @@ fn peca_girada(
             liberado_pela_pessoa: false,
             recurso_original: None,
             laudo: None,
+            credito: None,
         }))
     })
     .unwrap();

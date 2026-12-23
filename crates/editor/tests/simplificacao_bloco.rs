@@ -207,6 +207,16 @@ fn sessao_com_bloco(
             id_recurso = rec;
             for c in 0..copias {
                 let id_obj = tx.inserir(ObjetoMalha {
+                    // As cópias levam crédito do acervo: a simplificação tem de dizer isso no `alterado`.
+                    credito: Some(modelo::CreditoDoObjeto {
+                        titulo: "Bloco original".into(),
+                        autor: "Maria de Teste".into(),
+                        url: "https://exemplo.org/bloco".into(),
+                        licenca: "CC-BY-4.0".into(),
+                        alterado: "malha sem mudança; cor ajustada".into(),
+                        fonte: "Exemplo".into(),
+                        aviso: None,
+                    }),
                     parametrico: None,
                     nome: if copias == 1 {
                         nome.to_owned()
@@ -619,6 +629,43 @@ fn aplicar_do_recurso_recusa_copia_criada_durante_o_calculo() {
             sessao.projeto().obter(id).expect("cópia").recurso,
             id_recurso,
             "uma cópia mudou de recurso apesar da recusa"
+        );
+    }
+}
+
+#[test]
+fn simplificar_soma_malha_simplificada_no_credito_uma_vez_e_desfazer_devolve() {
+    let cena = cena_esfera_densa(0.25, 20, 40);
+    let (mut sessao, id_recurso_orig, objetos) = sessao_com_bloco("LuminariaCredito", &cena, 2);
+    let alterado_de = |s: &Sessao, id: Id<ObjetoMalha>| {
+        s.projeto()
+            .obter(id)
+            .and_then(|o| o.credito.as_ref().map(|c| c.alterado.clone()))
+    };
+    let tarefa = sessao
+        .iniciar_previa_simplificacao_do_recurso(
+            id_recurso_orig,
+            NivelDeReducao::Media50,
+            Acompanhamento::default(),
+        )
+        .expect("iniciar tarefa");
+    let previa = tarefa.aguardar().expect("prévia concluída");
+    sessao
+        .aplicar_simplificacao_do_recurso(id_recurso_orig, &previa)
+        .expect("aplicar simplificação");
+    for &id in &objetos {
+        assert_eq!(
+            alterado_de(&sessao, id).as_deref(),
+            Some("cor ajustada; malha simplificada no Axiordos Arq"),
+            "a malha mudou: a frase sem mudança sai e o trecho entra uma vez"
+        );
+    }
+    sessao.desfazer().expect("desfaz a simplificação");
+    for &id in &objetos {
+        assert_eq!(
+            alterado_de(&sessao, id).as_deref(),
+            Some("malha sem mudança; cor ajustada"),
+            "desfazer devolve o texto do licenciador"
         );
     }
 }

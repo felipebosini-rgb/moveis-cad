@@ -129,6 +129,7 @@ fn projeto_com_bloco(
                 nome_original: "bloco.obj".into(),
             });
             let mut bloco = ObjetoMalha {
+                credito: None,
                 parametrico: None,
                 nome: "Cadeira".into(),
                 ambiente: amb,

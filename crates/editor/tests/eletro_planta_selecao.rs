@@ -52,6 +52,7 @@ fn eletro_no_projeto(
                 nome_original: format!("{nome}.glb"),
             });
             Ok(tx.inserir(ObjetoMalha {
+                credito: None,
                 parametrico: Some(ObjetoParametrico {
                     tipo,
                     medida_mm,
@@ -300,6 +301,7 @@ fn importado_em_quarentena(
                 nome_original: "importado.glb".into(),
             });
             Ok(tx.inserir(ObjetoMalha {
+                credito: None,
                 parametrico: None,
                 ambiente,
                 recurso: rec,

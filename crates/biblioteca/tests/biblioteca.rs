@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use acervo::{Apoio, Subcategoria};
 use biblioteca::{
-    ARQUIVO_DO_ITEM, ARQUIVO_DO_OBJETO, CacheDeLeitura, ErroBiblioteca, LIMITE_GLB_BYTES,
-    LIMITE_ITEM_JSON_BYTES, Medida, NovoItem, PASTA_DA_LIXEIRA, criar_pasta_padrao, editar,
-    excluir, guardar, ler, ler_com_cache, ler_glb,
+    ARQUIVO_DO_ITEM, ARQUIVO_DO_OBJETO, CacheDeLeitura, ErroBiblioteca, FORMATO,
+    FORMATO_COM_CREDITO, LIMITE_GLB_BYTES, LIMITE_ITEM_JSON_BYTES, Medida, NovoItem,
+    PASTA_DA_LIXEIRA, criar_pasta_padrao, editar, excluir, guardar, ler, ler_com_cache, ler_glb,
 };
 use std::time::{Duration, SystemTime};
 
@@ -53,6 +53,7 @@ fn novo(nome: &str) -> NovoItem {
         fonte: Some("Fabricante próprio".to_owned()),
         licenca: None,
         receita: None,
+        credito: None,
     }
 }
 
@@ -336,6 +337,31 @@ fn nome_com_acento_barra_e_muito_longo_nao_vira_caminho() {
     ));
     let no_limite = "á".repeat(120);
     assert!(guardar(p.caminho(), &novo(&no_limite), GLB, None).is_ok());
+}
+
+#[test]
+fn fonte_e_licenca_vao_ate_300_caracteres_e_passam_de_300_sao_recusadas() {
+    // D2: o teto do item é o do acervo (300 caracteres, não bytes). Acento conta como um caractere.
+    let p = Pasta::nova("texto-limite");
+    fs::create_dir_all(p.caminho()).expect("criar a pasta de teste");
+    let mut no_limite = novo("Mesa no limite");
+    no_limite.fonte = Some("á".repeat(300));
+    no_limite.licenca = Some("ç".repeat(300));
+    assert!(guardar(p.caminho(), &no_limite, GLB, None).is_ok());
+
+    let mut fonte_longa = novo("Mesa com fonte longa");
+    fonte_longa.fonte = Some("x".repeat(301));
+    assert!(matches!(
+        guardar(p.caminho(), &fonte_longa, GLB, None),
+        Err(ErroBiblioteca::Invalido(_))
+    ));
+
+    let mut licenca_longa = novo("Mesa com licença longa");
+    licenca_longa.licenca = Some("x".repeat(301));
+    assert!(matches!(
+        guardar(p.caminho(), &licenca_longa, GLB, None),
+        Err(ErroBiblioteca::Invalido(_))
+    ));
 }
 
 #[test]
@@ -910,4 +936,151 @@ fn erro_de_leitura_nao_fica_no_cache_sem_depender_de_permissao() {
         2,
         "a segunda leitura refez o item, não usou o cache"
     );
+}
+
+// ------------------------------------------------------------------ crédito do objeto
+
+fn credito_de_teste() -> serde_json::Value {
+    serde_json::json!({
+        "titulo": "Cadeira (original)",
+        "autor": "Maria de Teste",
+        "url": "https://exemplo.org/cadeira",
+        "licenca": "CC-BY-4.0",
+        "alterado": "malha simplificada no Axiordos Arq",
+        "fonte": "Exemplo",
+        "aviso": "Copyright Maria de Teste",
+    })
+}
+
+#[test]
+fn credito_vai_e_volta_no_item_com_todos_os_campos() {
+    let p = Pasta::nova("credito-ida");
+    criar_pasta_padrao(p.caminho()).unwrap();
+    let mut item = novo("Cadeira CC");
+    item.credito = Some(credito_de_teste());
+    let gravado = guardar(p.caminho(), &item, GLB, None).unwrap();
+    assert_eq!(gravado.credito, Some(credito_de_teste()));
+    assert_eq!(
+        gravado.formato, FORMATO_COM_CREDITO,
+        "item com crédito grava a versão 2"
+    );
+    let lido = ler(p.caminho()).unwrap();
+    assert!(lido.problemas.is_empty(), "{:?}", lido.problemas);
+    assert_eq!(lido.itens[0].item.credito, Some(credito_de_teste()));
+    // Gravado no arquivo, em campo que o item antigo não tem.
+    let texto = fs::read_to_string(caminho_do_item(p.caminho(), &gravado.id)).unwrap();
+    assert!(texto.contains("\"aviso\""), "{texto}");
+}
+
+#[test]
+fn item_sem_credito_nao_grava_a_chave_e_le_sem_credito() {
+    let p = Pasta::nova("credito-antigo");
+    let id = gravar_um(p.caminho(), "Mesa antiga");
+    let texto = fs::read_to_string(caminho_do_item(p.caminho(), &id)).unwrap();
+    assert!(!texto.contains("credito"), "{texto}");
+    let lido = ler(p.caminho()).unwrap();
+    assert!(lido.problemas.is_empty(), "{:?}", lido.problemas);
+    assert_eq!(lido.itens[0].item.credito, None);
+}
+
+#[test]
+fn item_sem_credito_grava_formato_1_byte_a_byte_como_antes() {
+    // Sem crédito, o arquivo é exatamente a serialização do item de versão 1: o programa de teto 1 o lê e o
+    // regrava igual.
+    let p = Pasta::nova("formato-sem-credito");
+    criar_pasta_padrao(p.caminho()).unwrap();
+    let gravado = guardar(p.caminho(), &novo("Mesa"), GLB, None).unwrap();
+    assert_eq!(gravado.formato, FORMATO);
+    let bytes = fs::read(caminho_do_item(p.caminho(), &gravado.id)).unwrap();
+    assert_eq!(bytes, serde_json::to_vec_pretty(&gravado).unwrap());
+    assert!(!String::from_utf8(bytes).unwrap().contains("credito"));
+}
+
+#[test]
+fn item_com_credito_editado_continua_na_versao_2() {
+    let p = Pasta::nova("formato-editar");
+    criar_pasta_padrao(p.caminho()).unwrap();
+    let mut item = novo("Cadeira");
+    item.credito = Some(credito_de_teste());
+    let gravado = guardar(p.caminho(), &item, GLB, None).unwrap();
+    editar(p.caminho(), &gravado.id, "Cadeira nova", Subcategoria::Mesa).unwrap();
+    let texto = fs::read_to_string(caminho_do_item(p.caminho(), &gravado.id)).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    assert_eq!(json["formato"], serde_json::json!(FORMATO_COM_CREDITO));
+}
+
+#[test]
+fn item_de_versao_3_e_recusado_com_mensagem_de_programa_mais_novo() {
+    let p = Pasta::nova("formato-3");
+    let id = gravar_um(p.caminho(), "Futuro");
+    let caminho = caminho_do_item(p.caminho(), &id);
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&caminho).unwrap()).unwrap();
+    json["formato"] = serde_json::json!(3);
+    fs::write(&caminho, serde_json::to_string(&json).unwrap()).unwrap();
+    let lido = ler(p.caminho()).unwrap();
+    assert!(lido.itens.is_empty());
+    assert_eq!(lido.problemas.len(), 1);
+    assert!(
+        lido.problemas[0].motivo.contains("programa mais novo"),
+        "{:?}",
+        lido.problemas
+    );
+}
+
+#[test]
+fn credito_com_tipo_errado_no_item_json_nao_impede_ler_o_item() {
+    let p = Pasta::nova("credito-hostil");
+    let id = gravar_um(p.caminho(), "Mesa");
+    let caminho = caminho_do_item(p.caminho(), &id);
+    for hostil in [
+        serde_json::json!(42),
+        serde_json::json!("texto solto"),
+        serde_json::json!([1, 2, {"titulo": "x"}]),
+        serde_json::json!({"titulo": {"aninhado": [null, true]}}),
+    ] {
+        let mut json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&caminho).unwrap()).unwrap();
+        json["credito"] = hostil.clone();
+        fs::write(&caminho, serde_json::to_string(&json).unwrap()).unwrap();
+        let lido = ler(p.caminho()).unwrap();
+        assert!(lido.problemas.is_empty(), "{hostil}: {:?}", lido.problemas);
+        assert_eq!(lido.itens.len(), 1, "{hostil}");
+        assert_eq!(
+            lido.itens[0].item.credito,
+            Some(hostil),
+            "o valor sai como veio"
+        );
+    }
+}
+
+#[test]
+fn credito_grande_demais_e_recusado_ao_guardar() {
+    let p = Pasta::nova("credito-grande");
+    criar_pasta_padrao(p.caminho()).unwrap();
+    let mut item = novo("Cadeira");
+    item.credito = Some(serde_json::json!({ "alterado": "x".repeat(20_000) }));
+    assert!(matches!(
+        guardar(p.caminho(), &item, GLB, None),
+        Err(ErroBiblioteca::Invalido(_))
+    ));
+    let mut nao_mapa = novo("Cadeira");
+    nao_mapa.credito = Some(serde_json::json!([1]));
+    assert!(matches!(
+        guardar(p.caminho(), &nao_mapa, GLB, None),
+        Err(ErroBiblioteca::Invalido(_))
+    ));
+}
+
+#[test]
+fn editar_nome_nao_toca_no_credito() {
+    let p = Pasta::nova("credito-editar");
+    criar_pasta_padrao(p.caminho()).unwrap();
+    let mut item = novo("Cadeira");
+    item.credito = Some(credito_de_teste());
+    let gravado = guardar(p.caminho(), &item, GLB, None).unwrap();
+    editar(p.caminho(), &gravado.id, "Cadeira nova", Subcategoria::Mesa).unwrap();
+    let lido = ler(p.caminho()).unwrap();
+    assert_eq!(lido.itens[0].item.nome, "Cadeira nova");
+    assert_eq!(lido.itens[0].item.credito, Some(credito_de_teste()));
 }

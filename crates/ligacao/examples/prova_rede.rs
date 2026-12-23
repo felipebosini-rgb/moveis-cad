@@ -197,29 +197,40 @@ mod prova {
         matches!(erro, ErroDeRede::SemConexao | ErroDeRede::Tempo)
     }
 
-    /// Versão do Windows, pela saída de `cmd /C ver`: texto aparado e só ASCII. Se não der para
-    /// ler, diz isso. A saída do `ver` não traz nome de usuário, computador nem pasta.
+    /// Versão do Windows, pelo `cmd /D /C ver` rodado na pasta do sistema. Aproveita só a linha
+    /// que começa com `Microsoft Windows` e dela só o número (dígitos e pontos). Se não der para
+    /// ler, diz isso. Assim nenhum texto de AutoRun nem nome de pasta entra no arquivo.
     fn versao_do_windows() -> String {
-        let saida = std::process::Command::new("cmd")
-            .args(["/C", "ver"])
-            .output();
-        let texto = match saida {
+        let mut comando = std::process::Command::new("cmd");
+        comando.args(["/D", "/C", "ver"]);
+        if let Some(raiz) = std::env::var_os("SystemRoot") {
+            comando.current_dir(raiz);
+        }
+        let numero = match comando.output() {
             Ok(s) if s.status.success() => {
                 let bruto = String::from_utf8_lossy(&s.stdout);
-                let so_ascii: String = bruto
-                    .trim()
-                    .chars()
-                    .filter(|c| c.is_ascii() && !c.is_ascii_control())
-                    .collect();
-                so_ascii.trim().to_string()
+                bruto
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| l.starts_with("Microsoft Windows"))
+                    .and_then(numero_da_versao)
+                    .unwrap_or_default()
             }
             _ => String::new(),
         };
-        if texto.is_empty() {
+        if numero.is_empty() {
             "versão não lida".to_string()
         } else {
-            texto
+            numero
         }
+    }
+
+    /// O primeiro trecho da linha feito só de dígitos e pontos, com ponto (ex.: `10.0.22631.4317`).
+    fn numero_da_versao(linha: &str) -> Option<String> {
+        linha
+            .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .find(|t| t.contains('.') && t.starts_with(|c: char| c.is_ascii_digit()))
+            .map(str::to_string)
     }
 
     pub fn rodar() {
@@ -252,13 +263,19 @@ mod prova {
             );
         }
 
+        // A última linha, no arquivo e no console, é a que pede para mandar o arquivo. Se a
+        // gravação final falhar, o console só diz que não gravou.
+        const MANDE: &str = "Mande este arquivo mesmo que tudo tenha dado certo.";
+        relato.linhas.push(MANDE.to_string());
+        relato.regravar(None);
         if relato.ultimo_gravado {
             println!("O resultado está no arquivo {ARQUIVO_DE_RESULTADO}, ao lado deste programa.");
+            println!("{MANDE}");
         } else {
-            println!("Não foi possível gravar o arquivo de resultado. Copie o texto desta janela.");
+            println!(
+                "Não foi possível gravar o arquivo de resultado. Copie o texto desta janela e mande, mesmo que tudo tenha dado certo."
+            );
         }
-        // Última linha, no console e no arquivo: é a que pede para mandar o arquivo.
-        relato.guardar("Mande este arquivo mesmo que tudo tenha dado certo.".to_string());
 
         if !sem_pausa {
             println!("Aperte Enter para fechar.");
@@ -389,13 +406,19 @@ mod prova {
                             .to_string(),
                     )
                 }
-                Ok(x) if x.status == 200 && destino.len() == corpo_em_blocos().len() => (
-                    Veredito::Falhou,
-                    format!(
-                        "Local: resposta em blocos, tamanho bate ({} bytes), conteúdo diferente",
-                        destino.len()
-                    ),
-                ),
+                Ok(x)
+                    if x.status == 200
+                        && destino.len() == corpo_em_blocos().len()
+                        && destino != corpo_em_blocos() =>
+                {
+                    (
+                        Veredito::Falhou,
+                        format!(
+                            "Local: resposta em blocos, tamanho bate ({} bytes), conteúdo diferente",
+                            destino.len()
+                        ),
+                    )
+                }
                 Ok(x) => (
                     Veredito::Falhou,
                     format!(

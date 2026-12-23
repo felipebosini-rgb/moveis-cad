@@ -287,11 +287,35 @@ fn cancelar_com_escrita_pendente() {
         );
         (r, Instant::now())
     });
-    // Se a escrita está presa, a conta não anda entre 400 ms e 500 ms. Se anda, ela não estava presa.
-    thread::sleep(Duration::from_millis(400));
-    let aos_400_ms = lidos.load(Ordering::SeqCst);
-    thread::sleep(Duration::from_millis(100));
-    let aos_500_ms = lidos.load(Ordering::SeqCst);
+    // Espera a escrita ficar presa: a conta tem de sair do zero e parar por 300 ms seguidos. Com
+    // tempo fixo, um Windows lento falhava sem defeito nenhum. Teto de 10 s.
+    let inicio_espera = Instant::now();
+    let mut visto = 0u64;
+    let mut parado_desde = Instant::now();
+    loop {
+        if handle.is_finished() {
+            let (r, _) = handle.join().expect("thread do envio");
+            panic!("o envio acabou antes de a escrita ficar presa: {r:?}");
+        }
+        let agora = lidos.load(Ordering::SeqCst);
+        if agora != visto {
+            visto = agora;
+            parado_desde = Instant::now();
+        }
+        if visto > 0 && parado_desde.elapsed() >= Duration::from_millis(300) {
+            break;
+        }
+        if inicio_espera.elapsed() >= Duration::from_secs(10) {
+            cancelamento.cancelar();
+            let (r, _) = handle.join().expect("thread do envio");
+            let no_teto = lidos.load(Ordering::SeqCst);
+            if no_teto == 0 {
+                panic!("nada foi lido em 10 s: o envio não chegou a escrever (resultado: {r:?})");
+            }
+            panic!("a conta não parou em 10 s: {no_teto} bytes lidos (resultado: {r:?})");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
     let pedido_de_cancelar = Instant::now();
     cancelamento.cancelar();
     let (r, fim) = handle.join().expect("thread do envio");
@@ -299,14 +323,6 @@ fn cancelar_com_escrita_pendente() {
     assert!(
         fim.duration_since(pedido_de_cancelar) < Duration::from_secs(2),
         "cancelou devagar"
-    );
-    assert!(
-        aos_400_ms > 0,
-        "nada foi escrito até 400 ms: o envio não chegou a começar"
-    );
-    assert_eq!(
-        aos_400_ms, aos_500_ms,
-        "a escrita andou entre 400 ms e 500 ms: ela não estava presa"
     );
     let no_fim = lidos.load(Ordering::SeqCst);
     assert!(

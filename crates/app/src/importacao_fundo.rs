@@ -16,9 +16,12 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use acervo::Acervos;
+use editor::biblioteca::ItemDaBiblioteca;
+use editor::biblioteca_empresa::{Entrada, arquivo_do_item, entrada_da_biblioteca};
 use editor::{ErroImportar, Importacao, ObjetoDoAcervoPreparado, PedidoDeImportacao};
 use importador::recursos::RecursosDaPasta;
 use importador::{Acompanhamento, ErroImportacao, Progresso};
+use modelo::ObjetoParametrico;
 
 use crate::importacao_ui::{TelaArquivoNaoAbre, TelaDeImportacao};
 use crate::{Estado, Janela, espelhar_importacao, redesenhar};
@@ -44,6 +47,16 @@ pub enum ErroEmFundo {
 pub enum Preparado {
     Importacao(Box<Importacao>),
     ObjetoDoAcervo(Box<ObjetoDoAcervoPreparado>),
+    /// Um eletrodoméstico da biblioteca da empresa, pela receita já conferida (volta editável).
+    Receita(Box<ReceitaDaBiblioteca>),
+}
+
+/// A receita de um item da biblioteca, conferida na thread de trabalho, com o nome que a pessoa deu ao item.
+pub struct ReceitaDaBiblioteca {
+    pub receita: ObjetoParametrico,
+    pub nome: String,
+    /// O nome do arquivo do GLB do item (com o código do item, N11): o objeto inserido guarda de onde veio.
+    pub arquivo: String,
 }
 
 /// O que a thread de trabalho entrega: o modelo pronto, ou uma falha.
@@ -65,6 +78,8 @@ pub enum Evento {
     },
     /// A leitura de um objeto do acervo terminou: aplica no projeto como decoração.
     InserirDoAcervo(Box<ObjetoDoAcervoPreparado>),
+    /// A leitura de um item da biblioteca da empresa, com receita, terminou: insere o eletrodoméstico.
+    InserirReceita(Box<ReceitaDaBiblioteca>),
     /// A leitura acabou sem modelo (erro, cancelamento ou thread perdida): a mensagem vai para a
     /// barra de status.
     Mensagem(String),
@@ -80,6 +95,8 @@ pub struct LeituraEmCurso {
     /// junto da leitura (a sessão o entrega com `tomar_troca_pendente`), e a tela de importação o
     /// recebe daqui: um clique recusado em "Trazer arquivo" não o apaga (S4).
     troca: Option<modelo::Id<modelo::ObjetoMalha>>,
+    /// Se a leitura insere um item da biblioteca da empresa (o painel diz "Inserindo").
+    da_biblioteca: bool,
 }
 
 impl LeituraEmCurso {
@@ -98,6 +115,37 @@ impl LeituraEmCurso {
                 let _ = enviar.send(desfecho);
             })?;
         Ok(Self::montar(nome, false, acomp, resposta))
+    }
+
+    /// Começa a inserção de um item da biblioteca da empresa numa thread de trabalho: lê o GLB com a conferência
+    /// do sha256, confere a receita (se há) e examina o objeto. Ocupa a leitura em curso como as outras, então
+    /// tem progresso, Cancelar, recusa de segunda leitura e abandono na troca de projeto (B1).
+    pub fn iniciar_da_biblioteca(
+        pasta: PathBuf,
+        item: ItemDaBiblioteca,
+        pedido: PedidoDeImportacao,
+    ) -> io::Result<Self> {
+        let nome = item.nome.clone();
+        let acomp = Acompanhamento::default();
+        let (enviar, resposta) = mpsc::channel();
+        let (nome_da_thread, acomp_da_thread) = (nome.clone(), acomp.clone());
+        std::thread::Builder::new()
+            .name("biblioteca-glb".into())
+            .spawn(move || {
+                let desfecho = inserir_da_biblioteca_em_fundo(
+                    pedido,
+                    &pasta,
+                    &item,
+                    &nome_da_thread,
+                    &acomp_da_thread,
+                );
+                // Se a janela já não espera (fechou, ou trocou de projeto), o resultado é descartado.
+                let _ = enviar.send(desfecho);
+            })?;
+        Ok(Self {
+            da_biblioteca: true,
+            ..Self::montar(nome, true, acomp, resposta)
+        })
     }
 
     /// Começa a ler e interpretar o `.glb` do item `id` do `acervo` numa thread de trabalho. O
@@ -138,6 +186,7 @@ impl LeituraEmCurso {
             acomp,
             resposta,
             troca: None,
+            da_biblioteca: false,
         }
     }
 
@@ -196,8 +245,16 @@ impl LeituraEmCurso {
         match self.receber() {
             Some(desfecho) => self.ao_terminar(desfecho),
             None => {
-                let texto = if self.cancelando() {
+                let texto = if self.cancelando() && self.da_biblioteca {
+                    format!("Cancelando a inserção de {}…", self.nome())
+                } else if self.cancelando() {
                     format!("Cancelando a importação de {}…", self.nome())
+                } else if self.da_biblioteca {
+                    texto_do_painel(self.nome(), &self.progresso()).replacen(
+                        "Importando",
+                        "Inserindo",
+                        1,
+                    )
                 } else {
                     texto_do_painel(self.nome(), &self.progresso())
                 };
@@ -214,6 +271,7 @@ impl LeituraEmCurso {
             Ok(_) if self.cancelando() => Evento::Mensagem(MENSAGEM_CANCELADA.to_string()),
             Ok(Preparado::Importacao(importacao)) => Evento::Abrir(importacao),
             Ok(Preparado::ObjetoDoAcervo(preparado)) => Evento::InserirDoAcervo(preparado),
+            Ok(Preparado::Receita(receita)) => Evento::InserirReceita(receita),
             Err(_) if self.cancelando() => Evento::Mensagem(MENSAGEM_CANCELADA.to_string()),
             Err(ErroEmFundo::ArquivoNaoAbre { nome, laudo }) => Evento::ArquivoNaoAbre {
                 nome,
@@ -228,6 +286,48 @@ impl LeituraEmCurso {
 /// status, ou `None` se o pedido pode começar.
 pub fn recusa_de_nova_importacao(em_curso: Option<&LeituraEmCurso>) -> Option<&'static str> {
     em_curso.map(|_| "Já há uma importação em andamento; espere ela terminar ou cancele.")
+}
+
+/// A inserção de um item da biblioteca da empresa, na thread de trabalho: o GLB conferido pelo sha256, a receita
+/// (se há, conferida contra a medida guardada) ou o objeto examinado como os do acervo. Um erro vira a mensagem
+/// "Não foi possível inserir <nome>: ...".
+fn inserir_da_biblioteca_em_fundo(
+    pedido: PedidoDeImportacao,
+    pasta: &Path,
+    item: &ItemDaBiblioteca,
+    nome: &str,
+    acomp: &Acompanhamento,
+) -> Desfecho {
+    let falha = |motivo: String| {
+        ErroEmFundo::Mensagem(format!("Não foi possível inserir {nome}: {motivo}"))
+    };
+    let glb =
+        editor::biblioteca::ler_glb(pasta, &item.id).map_err(|erro| falha(erro.to_string()))?;
+    // Receita que confere entra como eletrodoméstico editável; receita que não confere entra o GLB guardado, com o
+    // aviso do que não bateu (N9).
+    let aviso = match entrada_da_biblioteca(item) {
+        Entrada::Receita(receita) => {
+            return Ok(Preparado::Receita(Box::new(ReceitaDaBiblioteca {
+                receita,
+                nome: nome.to_owned(),
+                arquivo: arquivo_do_item(&item.id),
+            })));
+        }
+        Entrada::Decoracao { aviso } => aviso,
+    };
+    pedido
+        .preparar_objeto_da_biblioteca(&glb, nome, &arquivo_do_item(&item.id), acomp)
+        .map(|preparado| {
+            // A impressão da geometria sai aqui, na thread de trabalho, como nos objetos do acervo (menor 5).
+            preparado.aquecer_impressao_de_geometria();
+            Preparado::ObjetoDoAcervo(Box::new(preparado.com_aviso(aviso)))
+        })
+        .map_err(|erro| match erro {
+            ErroImportar::Arquivo(ErroImportacao::Cancelado) => {
+                ErroEmFundo::Mensagem(ErroImportacao::Cancelado.to_string())
+            }
+            outro => falha(outro.to_string()),
+        })
 }
 
 fn nome_do_arquivo(caminho: &Path) -> String {
@@ -424,19 +524,96 @@ pub fn comecar_do_acervo(app: &Janela, e: &mut Estado, acervo: Arc<Acervos>, id:
     redesenhar(app, e);
 }
 
-/// O botão Cancelar: pede a parada. O tique mostra "Cancelando…" e, quando a thread termina,
-/// põe "Importação cancelada." na barra de status.
-pub fn cancelar_em_curso(e: &mut Estado) {
-    if let Some(leitura) = e.leitura_em_curso.as_ref() {
-        leitura.cancelar();
+/// Começa a inserção de um item da biblioteca da empresa em segundo plano (ver
+/// [`LeituraEmCurso::iniciar_da_biblioteca`]). Mesmas recusas de [`comecar_do_acervo`]: outra leitura em curso ou
+/// projeto abrindo; a falha vai para a barra e para o aviso da tela do acervo.
+pub fn comecar_da_biblioteca(app: &Janela, e: &mut Estado, pasta: PathBuf, item: ItemDaBiblioteca) {
+    if let Some(recusa) = recusa_de_nova_importacao(e.leitura_em_curso.as_ref()) {
+        e.projeto.sessao.definir_mensagem(recusa.to_string());
+        e.acervo.mostrar_aviso(recusa.to_string());
+        crate::acervo_ui::atualizar(app, e);
+        redesenhar(app, e);
+        return;
+    }
+    if e.abertura_em_curso.is_some() {
+        let aviso = "Há um projeto abrindo; espere ele abrir ou cancele a abertura.";
+        e.projeto.sessao.definir_mensagem(aviso.to_string());
+        e.acervo.mostrar_aviso(aviso.to_string());
+        crate::acervo_ui::atualizar(app, e);
+        redesenhar(app, e);
+        return;
+    }
+    let nome = item.nome.clone();
+    let resultado = e
+        .projeto
+        .sessao
+        .pedido_de_importacao()
+        .map_err(|erro| erro.to_string())
+        .and_then(|pedido| {
+            LeituraEmCurso::iniciar_da_biblioteca(pasta, item, pedido)
+                .map_err(|erro| erro.to_string())
+        });
+    match resultado {
+        Ok(leitura) => {
+            app.set_importando(true);
+            app.set_texto_importando(format!("Inserindo {nome}…").into());
+            app.set_fracao_importando(0.0);
+            e.projeto
+                .sessao
+                .definir_mensagem(format!("Inserindo {nome} da biblioteca…"));
+            e.leitura_em_curso = Some(leitura);
+        }
+        Err(mensagem) => {
+            let texto = format!("Não foi possível inserir {nome}: {mensagem}");
+            e.projeto.sessao.definir_mensagem(texto.clone());
+            e.acervo.mostrar_aviso(texto);
+        }
+    }
+    crate::acervo_ui::atualizar(app, e);
+    redesenhar(app, e);
+}
+
+/// O botão Cancelar. A inserção da biblioteca é solta na hora (ver [`cancelar_leitura`]): a barra diz "Importação
+/// cancelada." e a lista do acervo também. As outras leituras pedem a parada, e o tique diz "Cancelando…".
+pub fn cancelar_em_curso(app: &Janela, e: &mut Estado) {
+    if cancelar_leitura(&mut e.leitura_em_curso) {
+        app.set_importando(false);
+        e.projeto
+            .sessao
+            .definir_mensagem(MENSAGEM_CANCELADA.to_string());
+        e.projeto.sessao.cancelar_troca();
+        e.acervo.mostrar_aviso(MENSAGEM_CANCELADA.to_string());
+        crate::acervo_ui::atualizar(app, e);
+    }
+}
+
+/// O que Cancelar faz com a leitura em curso. A inserção da biblioteca é solta na hora: com a rede travada a leitura
+/// não responde, e a janela não pode esperar por ela (N2). As outras pedem a parada e seguem até o próximo ponto de
+/// checagem. Devolve `true` se soltou a leitura.
+pub fn cancelar_leitura(leitura: &mut Option<LeituraEmCurso>) -> bool {
+    let Some(em_curso) = leitura.as_ref() else {
+        return false;
+    };
+    if em_curso.da_biblioteca {
+        abandonar_leitura(leitura);
+        true
+    } else {
+        em_curso.cancelar();
+        false
     }
 }
 
 /// Solta a leitura em curso sem esperar: o projeto está sendo trocado ou a janela fecha. A thread
 /// para no próximo ponto de checagem e o resultado é descartado.
 pub fn abandonar(e: &mut Estado) {
-    if let Some(leitura) = e.leitura_em_curso.take() {
-        leitura.cancelar();
+    abandonar_leitura(&mut e.leitura_em_curso);
+}
+
+/// Solta a leitura guardada em `leitura`, se há: pede a parada e tira a leitura (o resultado que chegar depois é
+/// descartado, porque ninguém mais o recebe). Pura, para o teste da troca de projeto.
+pub fn abandonar_leitura(leitura: &mut Option<LeituraEmCurso>) {
+    if let Some(em_curso) = leitura.take() {
+        em_curso.cancelar();
     }
 }
 
@@ -472,6 +649,25 @@ pub fn tique(app: &Janela, e: &mut Estado) {
             e.projeto.sessao.cancelar_troca();
             e.arquivo_nao_abre = Some(TelaArquivoNaoAbre::de_laudo(nome, &laudo));
             espelhar_importacao(app, e, "");
+            redesenhar(app, e);
+        }
+        Evento::InserirReceita(receita) => {
+            e.leitura_em_curso = None;
+            app.set_importando(false);
+            let resultado = e.projeto.sessao.inserir_objeto_parametrico_com_nome(
+                receita.receita,
+                &receita.nome,
+                &receita.arquivo,
+                None,
+            );
+            if let Err(erro) = resultado {
+                let texto = format!("Não foi possível inserir {}: {erro}", receita.nome);
+                e.projeto.sessao.definir_mensagem(texto.clone());
+                e.acervo.mostrar_aviso(texto);
+            } else {
+                e.acervo.fechar();
+            }
+            crate::acervo_ui::atualizar(app, e);
             redesenhar(app, e);
         }
         Evento::InserirDoAcervo(preparado) => {
@@ -545,7 +741,9 @@ mod testes {
         let _ = std::fs::remove_file(&caminho);
         match resultado.expect("o OBJ se lê") {
             Preparado::Importacao(importacao) => assert_eq!(importacao.nome(), "tri"),
-            Preparado::ObjetoDoAcervo(_) => panic!("esperava importação comum"),
+            Preparado::ObjetoDoAcervo(_) | Preparado::Receita(_) => {
+                panic!("esperava importação comum")
+            }
         }
     }
 
@@ -560,7 +758,9 @@ mod testes {
         assert_eq!(leitura.nome(), nome_do_arquivo);
         match desfecho.expect("o OBJ se lê") {
             Preparado::Importacao(importacao) => assert_eq!(importacao.nome(), stem),
-            Preparado::ObjetoDoAcervo(_) => panic!("esperava importação comum"),
+            Preparado::ObjetoDoAcervo(_) | Preparado::Receita(_) => {
+                panic!("esperava importação comum")
+            }
         }
     }
 
@@ -650,6 +850,7 @@ mod testes {
 #[cfg(test)]
 mod testes_de_estado {
     use std::sync::mpsc;
+    use std::time::Instant;
 
     use importador::recursos::SemRecursos;
 
@@ -705,7 +906,7 @@ mod testes_de_estado {
             .unwrap();
         match leitura.passo() {
             Evento::Mensagem(mensagem) => assert_eq!(mensagem, MENSAGEM_CANCELADA),
-            Evento::Abrir(_) | Evento::InserirDoAcervo(_) => {
+            Evento::Abrir(_) | Evento::InserirDoAcervo(_) | Evento::InserirReceita(_) => {
                 panic!("cancelada, a tela de importação não pode abrir")
             }
             Evento::ArquivoNaoAbre { .. } => {
@@ -765,5 +966,213 @@ mod testes_de_estado {
         assert!(recusa_de_nova_importacao(None).is_none());
         let (leitura, _enviar) = leitura_sem_thread("t.obj");
         assert!(recusa_de_nova_importacao(Some(&leitura)).is_some());
+    }
+
+    /// O desfecho da leitura, esperando até 10 s (a thread de trabalho entrega pelo canal).
+    fn esperar_desfecho(leitura: &LeituraEmCurso) -> Desfecho {
+        let limite = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(desfecho) = leitura.receber() {
+                return desfecho;
+            }
+            assert!(Instant::now() < limite, "a leitura não terminou em 10 s");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Uma pasta da biblioteca com um item (GLB de `glb`, receita opcional), em pasta temporária nova.
+    fn item_guardado(
+        glb: &[u8],
+        nome: &str,
+        receita: Option<serde_json::Value>,
+    ) -> (PathBuf, editor::biblioteca::ItemDaBiblioteca) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let pasta = std::env::temp_dir().join(format!(
+            "importacao-fundo-biblioteca-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&pasta);
+        editor::biblioteca::criar_pasta_padrao(&pasta).unwrap();
+        let medida = editor::biblioteca_empresa::medida_do_glb(glb).unwrap();
+        let novo = editor::biblioteca::NovoItem {
+            nome: nome.to_owned(),
+            subcategoria: acervo::Subcategoria::Decoracao,
+            apoio: acervo::Apoio::Chao,
+            medida_mm: medida,
+            fonte: None,
+            licenca: None,
+            receita,
+        };
+        let item = editor::biblioteca::guardar(&pasta, &novo, glb, None).unwrap();
+        (pasta, item)
+    }
+
+    #[test]
+    fn troca_de_projeto_solta_a_insercao_da_biblioteca() {
+        // B1: a inserção da biblioteca ocupa a leitura em curso (recusa outra) e, na troca de projeto, é
+        // solta: o objeto não pode cair no projeto novo.
+        let (leitura, _enviar) = leitura_sem_thread("Coifa do cliente Silva");
+        let leitura = LeituraEmCurso {
+            da_biblioteca: true,
+            ..leitura
+        };
+        let acomp = leitura.acomp.clone();
+        let mut em_curso = Some(leitura);
+        assert!(recusa_de_nova_importacao(em_curso.as_ref()).is_some());
+        abandonar_leitura(&mut em_curso);
+        assert!(em_curso.is_none());
+        assert!(acomp.cancelado(), "a inserção solta tem de parar");
+    }
+
+    #[test]
+    fn resultado_tardio_da_insercao_nao_tem_para_onde_ir_depois_da_troca() {
+        // B1: a troca de projeto solta a inserção do projeto que sai. Depois disso o resultado que a thread entrega
+        // não encontra quem o receba: nada entra no projeto novo.
+        let (leitura, enviar) = leitura_sem_thread("Coifa do cliente Silva");
+        let leitura = LeituraEmCurso {
+            da_biblioteca: true,
+            ..leitura
+        };
+        let mut em_curso = Some(leitura);
+        abandonar_leitura(&mut em_curso);
+        let tardio = Ok(Preparado::Receita(Box::new(ReceitaDaBiblioteca {
+            receita: objetos::padrao(&modelo::TipoParametrico::Forno),
+            nome: "Coifa do cliente Silva".into(),
+            arquivo: "biblioteca-da-empresa-x.glb".into(),
+        })));
+        assert!(
+            enviar.send(tardio).is_err(),
+            "a leitura solta não recebe o resultado: o projeto novo não recebe o objeto"
+        );
+        assert!(em_curso.is_none());
+    }
+
+    #[test]
+    fn insercao_da_biblioteca_sem_receita_entrega_o_objeto_com_o_nome_do_item() {
+        let glb = objetos::gerar_glb(&objetos::padrao(&modelo::TipoParametrico::Fogao {
+            bocas: 4,
+        }))
+        .unwrap();
+        let (pasta, item) = item_guardado(&glb, "Caixa da empresa", None);
+        let pedido = editor::Sessao::nova().pedido_de_importacao().unwrap();
+        let leitura = LeituraEmCurso::iniciar_da_biblioteca(pasta.clone(), item, pedido).unwrap();
+        assert!(leitura.da_biblioteca);
+        match esperar_desfecho(&leitura) {
+            Ok(Preparado::ObjetoDoAcervo(preparado)) => {
+                assert_eq!(preparado.nome(), "Caixa da empresa")
+            }
+            outro => panic!("esperava o objeto pronto, veio {}", outro.is_ok()),
+        }
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn insercao_da_biblioteca_com_receita_entrega_a_receita_e_o_nome_do_item() {
+        let fogao = objetos::padrao(&modelo::TipoParametrico::Fogao { bocas: 4 });
+        let glb = objetos::gerar_glb(&fogao).unwrap();
+        let receita = serde_json::to_value(fogao).unwrap();
+        let (pasta, item) = item_guardado(&glb, "Fogão do cliente", Some(receita));
+        let pedido = editor::Sessao::nova().pedido_de_importacao().unwrap();
+        let leitura = LeituraEmCurso::iniciar_da_biblioteca(pasta.clone(), item, pedido).unwrap();
+        match esperar_desfecho(&leitura) {
+            Ok(Preparado::Receita(r)) => {
+                assert_eq!(r.nome, "Fogão do cliente");
+                assert_eq!(r.receita, fogao);
+            }
+            outro => panic!("esperava a receita, veio {}", outro.is_ok()),
+        }
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn cancelar_a_insercao_da_biblioteca_solta_a_leitura_presa() {
+        // N2: a leitura não responde (a rede travou: o canal fica mudo). Cancelar a solta na hora, sem esperar.
+        let (leitura, _resposta_que_nao_vem) = leitura_sem_thread("Caixa da empresa");
+        let leitura = LeituraEmCurso {
+            da_biblioteca: true,
+            ..leitura
+        };
+        let acomp = leitura.acomp.clone();
+        let mut em_curso = Some(leitura);
+        assert!(
+            cancelar_leitura(&mut em_curso),
+            "a inserção da biblioteca é solta"
+        );
+        assert!(em_curso.is_none(), "a leitura presa sai da tela");
+        assert!(acomp.cancelado(), "a thread recebe a parada");
+    }
+
+    #[test]
+    fn cancelar_outra_leitura_so_pede_a_parada_e_segue() {
+        let (leitura, _enviar) = leitura_sem_thread("t.obj");
+        let mut em_curso = Some(leitura);
+        assert!(!cancelar_leitura(&mut em_curso));
+        assert!(em_curso.as_ref().is_some_and(LeituraEmCurso::cancelando));
+    }
+
+    #[test]
+    fn cancelar_a_insercao_diz_que_cancela_a_insercao() {
+        // N12: durante o cancelamento o painel diz "inserção", não "importação".
+        let (leitura, _enviar) = leitura_sem_thread("Caixa");
+        let leitura = LeituraEmCurso {
+            da_biblioteca: true,
+            ..leitura
+        };
+        leitura.cancelar();
+        match leitura.passo() {
+            Evento::Progresso { texto, .. } => {
+                assert_eq!(texto, "Cancelando a inserção de Caixa…");
+            }
+            _ => panic!("cancelada e sem resultado, o painel mostra o cancelamento"),
+        }
+    }
+
+    #[test]
+    fn insercao_com_receita_que_nao_bate_entra_como_decoracao_com_aviso() {
+        // N9: receita que não gera a medida guardada não recusa o item: entra o GLB guardado, com o aviso.
+        let fogao = objetos::padrao(&modelo::TipoParametrico::Fogao { bocas: 4 });
+        let glb = objetos::gerar_glb(&fogao).unwrap();
+        let (pasta, mut item) = item_guardado(&glb, "Fogão do cliente", None);
+        item.receita = Some(
+            serde_json::to_value(objetos::padrao(&modelo::TipoParametrico::Coifa {
+                ilha: false,
+            }))
+            .unwrap(),
+        );
+        let pedido = editor::Sessao::nova().pedido_de_importacao().unwrap();
+        let leitura = LeituraEmCurso::iniciar_da_biblioteca(pasta.clone(), item, pedido).unwrap();
+        match esperar_desfecho(&leitura) {
+            Ok(Preparado::ObjetoDoAcervo(preparado)) => {
+                assert_eq!(preparado.nome(), "Fogão do cliente");
+                let aviso = preparado.aviso().expect("o aviso da receita que não bateu");
+                assert!(aviso.contains("não bate"), "{aviso}");
+            }
+            outro => panic!("esperava a decoração com aviso, veio {}", outro.is_ok()),
+        }
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn a_insercao_da_biblioteca_entrega_a_impressao_ja_calculada() {
+        // Menor 5: a impressão da geometria sai na thread de trabalho, não na tela na hora de confirmar.
+        let glb = objetos::gerar_glb(&objetos::padrao(&modelo::TipoParametrico::Fogao {
+            bocas: 4,
+        }))
+        .unwrap();
+        let (pasta, item) = item_guardado(&glb, "Fogão da empresa", None);
+        let pedido = editor::Sessao::nova().pedido_de_importacao().unwrap();
+        let leitura = LeituraEmCurso::iniciar_da_biblioteca(pasta.clone(), item, pedido).unwrap();
+        match esperar_desfecho(&leitura) {
+            Ok(Preparado::ObjetoDoAcervo(preparado)) => {
+                assert!(
+                    preparado.impressao_calculada(),
+                    "a impressão devia sair na thread"
+                );
+            }
+            outro => panic!("esperava o objeto pronto, veio {}", outro.is_ok()),
+        }
+        let _ = std::fs::remove_dir_all(&pasta);
     }
 }

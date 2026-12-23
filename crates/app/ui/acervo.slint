@@ -49,6 +49,8 @@ export struct LinhaCreditoUi {
 export global AcervoUi {
     in property <bool> aberta: false;
     in property <bool> instalado: true;
+    // As abas e a grade: com o acervo, sempre; sem ele, só com item da biblioteca da empresa (ver `mostra_grade`).
+    in property <bool> mostra-grade: true;
     // Por que o acervo não abriu (vazio quando não há motivo a dizer), e o título desse quadro.
     in property <string> motivo;
     in property <string> titulo-sem-acervo;
@@ -82,6 +84,16 @@ export global AcervoUi {
     in property <[ChipDeFiltroUi]> filtros-linha-2;
     // O que a grade diz quando nada passa (a busca ou o filtro não acha nada).
     in property <string> texto-vazio;
+    // A origem da grade na aba Objetos (Todos, Acervo, Minha empresa): a linha de chips, e o aviso da pasta da
+    // biblioteca da empresa quando ela não abre (a grade segue com o que há).
+    in property <bool> mostra-origem: false;
+    in property <[ChipDeFiltroUi]> origens;
+    in property <string> aviso-biblioteca: "";
+    // O item escolhido é da biblioteca da empresa: o painel mostra Editar e Excluir.
+    in property <bool> mostra-biblioteca: false;
+    callback escolher-origem(int);
+    callback editar-biblioteca();
+    callback excluir-biblioteca();
     // Piso e forro do cômodo selecionado (AC4).
     in property <[string]> comodos;
     in property <int> comodo-atual: -1;
@@ -296,7 +308,7 @@ export component TelaAcervo inherits Dialogo {
                         wrap: word-wrap;
                     }
                 }
-                if AcervoUi.instalado: VerticalLayout {
+                if AcervoUi.mostra-grade: VerticalLayout {
                     alignment: center;
                     Rectangle {
                         width: 240px;
@@ -341,7 +353,7 @@ export component TelaAcervo inherits Dialogo {
             }
 
             // ---- sem acervo: a tela diz por quê
-            if !AcervoUi.instalado: Rectangle {
+            if !AcervoUi.mostra-grade: Rectangle {
                 vertical-stretch: 1;
                 border-radius: 8px;
                 border-width: 1px;
@@ -369,7 +381,7 @@ export component TelaAcervo inherits Dialogo {
             }
 
             // ---- abas (só elas nesta linha: a busca está no cabeçalho); sem esticar, cabem no diálogo
-            if AcervoUi.instalado: HorizontalLayout {
+            if AcervoUi.mostra-grade: HorizontalLayout {
                 spacing: 2px;
                 height: 44px;
                 alignment: start;
@@ -380,8 +392,35 @@ export component TelaAcervo inherits Dialogo {
                 }
             }
 
+            // ---- origem (só na aba Objetos): Todos, Acervo ou Minha empresa (a biblioteca da empresa)
+            if AcervoUi.mostra-grade && AcervoUi.mostra-origem: HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                for chip in AcervoUi.origens: ChipDoAcervo {
+                    texto: chip.rotulo;
+                    ativo: chip.ativo;
+                    clicado => { AcervoUi.escolher-origem(chip.indice); }
+                }
+            }
+            if AcervoUi.aviso-biblioteca != "": Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: #d97706;
+                background: #fffbeb;
+                HorizontalLayout {
+                    padding: 8px;
+                    Text {
+                        text: AcervoUi.aviso-biblioteca;
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        color: #92400e;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
             // ---- filtros por subcategoria (só na aba Objetos): até duas faixas, que cabem em 1080 px
-            if AcervoUi.instalado && AcervoUi.mostra-filtros: VerticalLayout {
+            if AcervoUi.mostra-grade && AcervoUi.mostra-filtros: VerticalLayout {
                 spacing: 6px;
                 HorizontalLayout {
                     spacing: 6px;
@@ -404,7 +443,7 @@ export component TelaAcervo inherits Dialogo {
             }
 
             // ---- grade e o item escolhido
-            if AcervoUi.instalado: HorizontalLayout {
+            if AcervoUi.mostra-grade: HorizontalLayout {
                 spacing: 12px;
                 vertical-stretch: 1;
                 Rectangle {
@@ -479,6 +518,26 @@ export component TelaAcervo inherits Dialogo {
                             color: Paleta.petroleo;
                             wrap: word-wrap;
                         }
+                        // Inserir no projeto (como decoração, assentado no piso) tem a linha dele. Editar e Excluir, da
+                        // biblioteca da empresa (só para os itens dela), ficam na linha de baixo: nos 300 px do painel os
+                        // três não cabem numa linha, e o Excluir saía cortado (N1). Tudo fica acima da dobra em 1366x768.
+                        if AcervoUi.mostra-inserir: Botao {
+                            texto: "Inserir no projeto";
+                            clicado => { AcervoUi.inserir(); }
+                        }
+                        if AcervoUi.mostra-biblioteca: HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Botao {
+                                texto: "Editar…";
+                                clicado => { AcervoUi.editar-biblioteca(); }
+                            }
+                            Botao {
+                                texto: "Excluir…";
+                                clicado => { AcervoUi.excluir-biblioteca(); }
+                            }
+                            Rectangle { }
+                        }
                         if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Fonte"; valor: AcervoUi.detalhe.fonte; }
                         if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Autor"; valor: AcervoUi.detalhe.autor; }
                         if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Licença"; valor: AcervoUi.detalhe.licenca; }
@@ -488,11 +547,6 @@ export component TelaAcervo inherits Dialogo {
                         if AcervoUi.pode-usar-ceu: Botao {
                             texto: "Usar este céu";
                             clicado => { AcervoUi.usar-ceu(); }
-                        }
-                        // Entra no projeto como decoração (o objeto fica selecionado, assentado no piso).
-                        if AcervoUi.mostra-inserir: Botao {
-                            texto: "Inserir no projeto";
-                            clicado => { AcervoUi.inserir(); }
                         }
                         // O link da fonte: texto que a pessoa pode selecionar e copiar.
                         if AcervoUi.tem-detalhe: TextInput {

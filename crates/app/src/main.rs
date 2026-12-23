@@ -28,6 +28,8 @@ mod acervo_tela;
 mod acervo_teste;
 mod acervo_ui;
 mod arquivo_ui;
+mod biblioteca_tela;
+mod biblioteca_ui;
 #[cfg(test)]
 #[path = "../build_icone.rs"]
 mod build_icone;
@@ -218,6 +220,8 @@ struct Estado {
     catalogo: catalogo_ui::EstadoDoCatalogo,
     /// A tela do acervo e os créditos (PR 3).
     acervo: acervo_ui::EstadoDoAcervo,
+    /// A biblioteca da empresa (PR 9): a pasta lida, os diálogos de guardar, editar e excluir.
+    biblioteca: biblioteca_ui::EstadoDaBiblioteca,
     /// O céu do Realista escolhido do acervo (PR 4): o HDR na memória e a leitura em curso.
     ceu: ceu_ui::EstadoDoCeu,
     /// O painel "Propriedades do móvel" da bandeja direita.
@@ -1728,6 +1732,7 @@ fn main() {
         insercao: inserir_ui::EstadoDeInsercao::default(),
         eletro: eletro_ui::EstadoDoEletro::default(),
         acervo: acervo_ui::EstadoDoAcervo::default(),
+        biblioteca: biblioteca_ui::EstadoDaBiblioteca::default(),
         ceu: ceu_ui::EstadoDoCeu::default(),
         imagem: imagem_ui::EstadoDaImagem::default(),
         niveis: niveis_ui::EstadoDosNiveis::default(),
@@ -1850,6 +1855,7 @@ fn main() {
     inserir_ui::ligar(&ctx);
     eletro_ui::ligar(&ctx);
     acervo_ui::ligar(&ctx);
+    biblioteca_ui::ligar(&ctx);
     decoracao_ui::ligar(&ctx);
     quarentena_ui::ligar(&ctx);
     propriedades_objeto_ui::ligar(&ctx);
@@ -2279,6 +2285,18 @@ fn main() {
             ctx.com_estado_e_janela(ceu_ui::tique);
         });
     }
+    // A biblioteca da empresa (PR 9): as leituras da pasta e as gravações em segundo plano chegam por este tique.
+    let tique_da_biblioteca = slint::Timer::default();
+    {
+        let ctx = ctx.clone();
+        tique_da_biblioteca.start(
+            slint::TimerMode::Repeated,
+            biblioteca_ui::TIQUE,
+            move || {
+                biblioteca_ui::tique(&ctx);
+            },
+        );
+    }
     let tique_da_faxina = slint::Timer::default();
     {
         let ctx = ctx.clone();
@@ -2493,7 +2511,7 @@ fn main() {
         });
     }
     ligar!(on_cancelar_importacao, |app, e| {
-        importacao_fundo::cancelar_em_curso(e);
+        importacao_fundo::cancelar_em_curso(&app, e);
         redesenhar(&app, e);
     });
     ligar!(on_cancelar_abertura, |app, e| {
@@ -3183,6 +3201,9 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.global::<QuarentenaUi>().get_aberto()
         || app.global::<PropriedadesObjetoUi>().get_aberto()
         || app.global::<ADefinirUi>().get_aberto()
+        || app.global::<BibliotecaUi>().get_guardar_aberto()
+        || app.global::<BibliotecaUi>().get_editar_aberto()
+        || app.global::<BibliotecaUi>().get_excluir_aberto()
         || app.global::<DadosEscritorioUi>().get_aberto()
         || app.global::<DadosProjetoUi>().get_aberto()
         || app.global::<PranchaUi>().get_nova_aberta()

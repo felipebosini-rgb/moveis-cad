@@ -12,6 +12,8 @@ modelo.workspace = true
 objetos.workspace = true
 # Pacote interno do acervo (só leitura): as imagens dos materiais do acervo.
 acervo = { path = "../acervo" }
+# Biblioteca da empresa (PR 9): guardar objeto importado e reusá-lo em outros projetos.
+biblioteca = { path = "../biblioteca" }
 chapas.workspace = true
 importador.workspace = true
 inspecao.workspace = true

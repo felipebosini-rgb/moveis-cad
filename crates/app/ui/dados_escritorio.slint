@@ -16,10 +16,13 @@ export global DadosEscritorioUi {
     in-out property <string> email: "";
     in-out property <string> site: "";
     in-out property <string> logotipo: "";
+    // Pasta da biblioteca da empresa (vazia = a padrão deste computador). O botão Escolher abre o diálogo de pasta.
+    in-out property <string> biblioteca: "";
 
     callback abrir();
     callback fechar();
     callback gravar();
+    callback escolher-pasta-biblioteca();
 }
 
 component CampoDoEscritorio inherits HorizontalLayout {
@@ -39,7 +42,7 @@ component CampoDoEscritorio inherits HorizontalLayout {
 
 export component PainelDadosEscritorio inherits Dialogo {
     largura: 620px;
-    altura: 560px;
+    altura: 640px;
 
     VerticalLayout {
         spacing: 12px;
@@ -95,6 +98,26 @@ export component PainelDadosEscritorio inherits Dialogo {
         CampoDoEscritorio { rotulo: "E-mail"; valor <=> DadosEscritorioUi.email; }
         CampoDoEscritorio { rotulo: "Site"; valor <=> DadosEscritorioUi.site; }
         CampoDoEscritorio { rotulo: "Logotipo (caminho do arquivo)"; valor <=> DadosEscritorioUi.logotipo; }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Pasta da biblioteca da empresa";
+                width: 190px;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                font-family: Paleta.sans;
+                font-size: 14px;
+                color: Paleta.texto;
+            }
+            LineEdit {
+                text <=> DadosEscritorioUi.biblioteca;
+                placeholder-text: "Vazio: pasta padrão deste computador";
+            }
+            Botao {
+                texto: "Escolher…";
+                clicado => { DadosEscritorioUi.escolher-pasta-biblioteca(); }
+            }
+        }
 
         Botao {
             texto: "Gravar";

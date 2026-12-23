@@ -1,0 +1,16 @@
+[package]
+name = "biblioteca"
+description = "Biblioteca da empresa: objetos importados guardados para usar em outros projetos (uma pasta por item, gravação atômica, leitura de dado de fora)."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+acervo = { path = "../acervo" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]

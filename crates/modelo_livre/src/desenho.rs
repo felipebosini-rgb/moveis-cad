@@ -6,7 +6,7 @@
 //!
 //! O grupo onde se desenha (`Contexto`, `None` é a geometria solta) é posto em `active_group` só durante a operação, e
 //! o valor de antes volta ao fim (ver `operar_desenho`). `contexto_do_desenho` diz qual grupo usar para um par de
-//! pontos.
+//! pontos: o do alvo que toca um grupo (face, aresta ou ponta); sem alvo desses, o desenho é solto (regra A1).
 //!
 //! O método (etapa 2B, parte A, rodada 1; ver `celulas.rs`): linha, retângulo e círculo fazem dois passos. Primeiro
 //! insere só as arestas do traço, partindo cada cruzamento e reaproveitando o que já existe; depois refaz as faces
@@ -19,6 +19,10 @@
 //! - apagar: aresta entre duas faces coplanares do mesmo lado sai com o refazer do plano (materiais diferentes: fica o
 //!   da face de maior sobreposição); as demais seguem as regras do núcleo (some a face; furo aberto fecha a face).
 //! - grupo bloqueado: desenhar e apagar recusam com "o grupo está bloqueado", sem mudar nada.
+//!
+//! Regra A1 (etapa 2C, parte A): sem alvo que pertença a um grupo (face, aresta ou ponta) no primeiro ou no segundo
+//! ponto, o desenho é solto, mesmo com um grupo de topo único. Um contorno no piso dentro do grupo deixaria o grupo com
+//! arestas de uma face só, e o sólido abriria. Com alvo, o desenho entra no grupo do alvo.
 //!
 //! Lacunas aceitas (com teste que as fixa em `tests/desenho.rs`):
 //! - apagar a divisória deixa partidas as arestas da borda (o núcleo não as junta de volta);
@@ -391,7 +395,8 @@ pub fn apagar(
 }
 
 /// O grupo onde se desenha, para o primeiro ponto e o segundo (ver a documentação do módulo). `None`: a geometria
-/// solta. Um alvo que é componente (instância) não dá grupo.
+/// solta. Um alvo que é componente (instância) não dá grupo. Só um alvo que pertence a um grupo (face, aresta ou ponta)
+/// dá o grupo; sem ele, o desenho é solto, mesmo com um grupo de topo único (regra A1 da etapa 2C).
 pub fn contexto_do_desenho(
     m: &ModeloLivre,
     primeiro: Option<AlvoRef>,
@@ -420,26 +425,14 @@ pub fn contexto_do_desenho_com(
             AlvoRef::Instancia(_) => None,
         }
     };
+    // Sem alvo no primeiro nem no segundo ponto, o desenho é sempre solto (A1). Um grupo de topo único não basta: um
+    // contorno no piso dentro dele deixaria o grupo com arestas de uma face só, e o sólido abriria.
     for alvo in [primeiro, segundo].into_iter().flatten() {
         if let Some(grupo) = grupo_do(alvo) {
             return grupo;
         }
     }
-    let solta_visivel = alvos.faces.iter().any(|f| f.grupo.is_none())
-        || alvos.arestas.iter().any(|a| a.grupo.is_none());
-    if solta_visivel {
-        return None;
-    }
-    let topo: Vec<u32> = modelo
-        .groups
-        .iter()
-        .filter(|(_, g)| g.parent.is_none() && !g.hidden)
-        .map(|(id, _)| *id)
-        .collect();
-    match topo.as_slice() {
-        [unico] => Some(*unico),
-        _ => None,
-    }
+    None
 }
 
 // ----- as operações, dentro da transação --------------------------------------------------------------------------

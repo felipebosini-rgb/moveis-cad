@@ -2,7 +2,7 @@
 //! de conta feita à mão, no comentário de cada teste. A caixa de referência tem 0,60 × 0,40 × 0,75 m, no grupo
 //! "Caixa"; o topo é a face de z = 0,75 m. Volume da caixa: 0,60 × 0,40 × 0,75 = 0,18 m³.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use glam::{DMat4, DVec3};
@@ -10,6 +10,7 @@ use modelo_livre::alvos::AlvosLivres;
 use modelo_livre::desenho::{self, ErroDesenho, contexto_do_desenho};
 use modelo_livre::{AlvoRef, ErroLivre, ModeloLivre, de_geometria, para_geometria, verificar};
 use sketchcraft::csg::{self, Poly};
+use sketchcraft::fix::FixScope;
 use sketchcraft::model::{Definition, Instance, Model};
 
 const TOPO: f64 = 0.75;
@@ -1323,8 +1324,8 @@ fn sem_alvo_no_primeiro_usa_o_do_segundo_e_instancia_nao_da_grupo() {
     );
     assert_eq!(
         contexto_do_desenho(&m, Some(AlvoRef::Instancia(77)), None),
-        Some(g),
-        "sem alvo útil: o grupo de topo único"
+        None,
+        "sem alvo útil: solto, mesmo com um grupo de topo único (A1)"
     );
     assert_eq!(
         contexto_do_desenho(&m, Some(AlvoRef::Face(999_999)), Some(AlvoRef::Face(topo))),
@@ -1341,9 +1342,10 @@ fn sem_alvo_com_geometria_solta_visivel_fica_solto() {
 }
 
 #[test]
-fn sem_alvo_com_um_grupo_de_topo_usa_ele_e_com_dois_fica_solto() {
-    let (mut m, g) = com_caixa();
-    assert_eq!(contexto_do_desenho(&m, None, None), Some(g));
+fn sem_alvo_fica_solto_mesmo_com_um_grupo_de_topo() {
+    // A1: sem alvo útil o desenho é solto, com um grupo de topo ou com dois (o contorno no piso não entra na caixa).
+    let (mut m, _g) = com_caixa();
+    assert_eq!(contexto_do_desenho(&m, None, None), None);
     m.operar(None, |modelo| {
         csg::to_group(modelo, &caixa_em(1.0, 0.2, 0.2, 0.2), "Outra").map(|_| ())
     })
@@ -1358,6 +1360,74 @@ fn sem_alvo_com_um_grupo_de_topo_usa_ele_e_com_dois_fica_solto() {
 #[test]
 fn sem_nada_no_modelo_fica_solto() {
     assert_eq!(contexto_do_desenho(&ModeloLivre::novo(), None, None), None);
+}
+
+/// O grupo `g` do modelo é sólido por si só (o escopo é só o grupo; a geometria solta não entra).
+fn grupo_e_solido(m: &ModeloLivre, g: u32) -> bool {
+    let escopo = FixScope {
+        groups: Some(BTreeSet::from([Some(g)])),
+    };
+    m.modelo().is_solid(&escopo)
+}
+
+#[test]
+fn contorno_no_piso_sem_alvo_fica_solto_e_nao_abre_a_caixa() {
+    // A1: caixa em grupo e retângulo no piso (z = 0), longe dela, sem alvo nenhum. O desenho sai solto; se entrasse no
+    // grupo, o contorno aberto deixaria o grupo com arestas de uma face só, e ele deixaria de ser sólido.
+    let (mut m, g) = com_caixa();
+    assert!(grupo_e_solido(&m, g), "a caixa de partida é sólida");
+    let ctx = contexto_do_desenho(&m, None, None);
+    assert_eq!(ctx, None, "sem alvo, o desenho é solto");
+    let c = retangulo(0.8, 0.0, 0.2, 0.2, 0.0);
+    desenho::desenhar_retangulo(&mut m, ctx, [c[0], c[1], c[2], c[3]], None)
+        .expect("retângulo no piso");
+    assert!(
+        m.modelo().faces.values().any(|f| f.group.is_none()),
+        "o retângulo devia ter ido para a geometria solta"
+    );
+    assert!(
+        grupo_e_solido(&m, g),
+        "o grupo da caixa deixou de ser sólido"
+    );
+    assert!(
+        (volume(&m, g) - VOLUME_CAIXA).abs() < 1e-12,
+        "volume da caixa mudou"
+    );
+}
+
+#[test]
+fn contorno_no_piso_com_canto_na_ponta_da_caixa_entra_no_grupo() {
+    // A1: o mesmo retângulo no piso, mas com um canto no vértice (0,6; 0,4; 0) da caixa. Esse alvo dá o grupo da caixa,
+    // e os vértices e as arestas novos ficam nele.
+    let (mut m, g) = com_caixa();
+    let ponta = m
+        .modelo()
+        .vertices
+        .iter()
+        .find(|(_, v)| v.group == Some(g) && v.p.distance(p(0.6, 0.4, 0.0)) < 1e-9)
+        .map(|(id, _)| *id)
+        .expect("vértice da ponta da caixa no piso");
+    let ctx = contexto_do_desenho(&m, Some(AlvoRef::Vertice(ponta)), None);
+    assert_eq!(ctx, Some(g), "o canto na ponta da caixa dá o grupo dela");
+    let c = retangulo(0.6, 0.4, 0.2, 0.2, 0.0);
+    let antes: BTreeSet<u32> = m.modelo().vertices.keys().copied().collect();
+    desenho::desenhar_retangulo(&mut m, ctx, [c[0], c[1], c[2], c[3]], None)
+        .expect("retângulo preso à ponta");
+    let novos: Vec<u32> = m
+        .modelo()
+        .vertices
+        .keys()
+        .filter(|id| !antes.contains(id))
+        .copied()
+        .collect();
+    assert_eq!(novos.len(), 3, "três cantos novos (o quarto é a ponta)");
+    for id in novos {
+        assert_eq!(
+            m.modelo().vertices[&id].group,
+            Some(g),
+            "canto novo fora do grupo da caixa"
+        );
+    }
 }
 
 #[test]

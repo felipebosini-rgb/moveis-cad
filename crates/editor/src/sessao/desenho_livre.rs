@@ -2116,6 +2116,28 @@ mod testes_do_modelo_vazio_e_das_linhas {
         );
     }
 
+    /// A1, pela sessão: a caixa gravada e um retângulo clicado no piso, longe dela, sem alvo. O retângulo sai solto e
+    /// as seis faces da caixa seguem no grupo dela (um contorno aberto ali deixaria o sólido aberto).
+    #[test]
+    fn retangulo_clicado_no_piso_longe_da_caixa_sai_solto() {
+        let (mut s, id) = sessao_com_caixa();
+        let caixa = modelo_livre::caixa_em_mm([600.0, 400.0, 750.0]).expect("caixa");
+        s.gravar_geometria_livre(id, caixa, "Teste")
+            .expect("gravar");
+        s.enquadrar_tudo();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.definir_ferramenta(Ferramenta::Retangulo);
+        clicar_no_mundo(&mut s, id, [900.0, 0.0, 0.0]);
+        clicar_no_mundo(&mut s, id, [1100.0, 200.0, 0.0]);
+        let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+        let (m, _) = de_geometria(&o.geometria).expect("abre");
+        let modelo = m.modelo();
+        let no_grupo = modelo.faces.values().filter(|f| f.group.is_some()).count();
+        let soltas = modelo.faces.values().filter(|f| f.group.is_none()).count();
+        assert_eq!(no_grupo, 6, "as seis faces da caixa: {}", s.status());
+        assert_eq!(soltas, 1, "o retângulo saiu solto: {}", s.status());
+    }
+
     /// O ponto do objeto (mm locais) no mundo (mm), com a posição do projeto.
     fn mundo_do_objeto(s: &mut Sessao, id: Id<ObjetoLivre>, local_mm: [f64; 3]) -> V3 {
         let o = s.projeto().modelos_livres().obter(id).expect("objeto");

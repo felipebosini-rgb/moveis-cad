@@ -23,7 +23,7 @@ use slint::{ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
 use crate::arquivo_ui::Ctx;
 use crate::exportacao_ui::plural;
-use crate::maquina_ui::linha_da_maquina;
+use crate::maquina_ui::{GCODE_DESLIGADO, linha_da_maquina};
 use crate::{CaminhoUi, Estado, FerramentaCaminhoUi, Janela, MotivoCaminhoUi, PecaCaminhoUi};
 
 /// Quanto o zoom muda em um passo da roda (60 px no Slint).
@@ -89,6 +89,29 @@ fn nome_da_operacao(op: &OperacaoDaCena) -> String {
         nome.to_owned()
     } else {
         format!("{nome} da peça {}", op.peca)
+    }
+}
+
+/// As duas últimas linhas do quadro da operação: a ferramenta, que pode ser cortada se o nome for comprido, e os
+/// números, com o fundo na frente, que cabem sempre.
+fn ferramenta_e_corte(op: &OperacaoDaCena, nome: &str) -> (String, String) {
+    (
+        format!("T{} {nome}", op.ferramenta),
+        format!(
+            "fundo {} mm · {} de corte · {}",
+            texto_de_mm(op.fundo),
+            texto_de_metros(op.comprimento),
+            texto_de_tempo(op.tempo_ms)
+        ),
+    )
+}
+
+/// O aviso de que o perfil não grava G-code por estar desligado ("" = está ligado).
+fn aviso_do_gcode(perfil: &Perfil) -> &'static str {
+    if perfil.identificacao.saidas.gcode {
+        ""
+    } else {
+        GCODE_DESLIGADO
     }
 }
 
@@ -719,26 +742,22 @@ fn mostrar_operacao(app: &Janela, a: &Aberto) {
             }
         })
         .collect();
-    // Só troca as linhas que mudaram: a lista continua rolada onde estava.
+    let atual = ferramentas.iter().position(|f| f.atual).unwrap_or(0);
+    g.set_ferramenta_atual(i32::try_from(atual).unwrap_or(0));
+    // Só troca as linhas que mudaram: a lista continua rolada onde estava, e a tela a rola até a atual.
     atualizar_linhas(&g, ferramentas);
     g.set_operacoes_total(i32::try_from(total).unwrap_or(i32::MAX));
     g.set_operacao_indice(i32::try_from(a.operacao).unwrap_or(0));
     let (titulo, peca, ferramenta, corte) = match op {
-        Some(op) => (
-            format!("Operação {} de {total}", a.operacao + 1),
-            nome_da_operacao(op),
-            format!(
-                "T{} {} · fundo {} mm",
-                op.ferramenta,
-                da_op.map_or("", |f| f.nome.as_str()),
-                texto_de_mm(op.fundo)
-            ),
-            format!(
-                "{} de corte · {}",
-                texto_de_metros(op.comprimento),
-                texto_de_tempo(op.tempo_ms)
-            ),
-        ),
+        Some(op) => {
+            let (ferramenta, corte) = ferramenta_e_corte(op, da_op.map_or("", |f| f.nome.as_str()));
+            (
+                format!("Operação {} de {total}", a.operacao + 1),
+                nome_da_operacao(op),
+                ferramenta,
+                corte,
+            )
+        }
         None => (
             "Nenhuma operação".to_owned(),
             "O caminho desta chapa não foi montado.".to_owned(),
@@ -783,6 +802,7 @@ pub fn abrir(app: &Janela, e: &mut Estado, perfil: &Perfil) {
     };
     let g = app.global::<CaminhoUi>();
     g.set_selo(aberto.selo.into());
+    g.set_gcode_desligado(aviso_do_gcode(perfil).into());
     g.set_sem_desenho(texto_sem_desenho(&aberto.cena).into());
     g.set_faixa(texto_da_faixa(&aberto.cena).into());
     let motivos: Vec<MotivoCaminhoUi> = aberto
@@ -1315,5 +1335,187 @@ mod testes {
         cena.tem_plano = false;
         assert!(texto_sem_desenho(&cena).contains("não saiu"));
         assert_eq!(texto_da_faixa(&cena), "0 motivos, na lista ao lado.");
+    }
+
+    #[test]
+    fn o_nome_comprido_nao_leva_o_fundo_do_corte() {
+        let mut o = op(1, "A-01-01", vec![corte(vec![(0, 0)])]);
+        (o.fundo, o.comprimento, o.tempo_ms) = (18_500, 8_300_000, 84_000);
+        let nome = "Fresa compressão 6 mm contorno e recorte";
+        assert_eq!(
+            ferramenta_e_corte(&o, nome),
+            (
+                "T1 Fresa compressão 6 mm contorno e recorte".to_owned(),
+                "fundo 18,5 mm · 8,3 m de corte · 1:24".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_janela_diz_que_o_gcode_esta_desligado_com_as_palavras_da_exportacao() {
+        let mut perfil = fabricacao::perfis_de_fabrica()
+            .pop()
+            .expect("o de exemplo é o último");
+        perfil.identificacao.saidas.gcode = true;
+        assert_eq!(aviso_do_gcode(&perfil), "");
+        perfil.identificacao.saidas.gcode = false;
+        assert_eq!(aviso_do_gcode(&perfil), "G-code desligado");
+        assert!(linha_da_maquina(&perfil).1.ends_with("· G-code desligado"));
+    }
+
+    // --------------------------------------------------------------------------------------
+    // O teclado e a roda, na janela principal de verdade, sem desenhar.
+    // --------------------------------------------------------------------------------------
+
+    struct Plataforma(std::time::Instant);
+
+    impl slint::platform::Platform for Plataforma {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+            Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+        }
+
+        fn duration_since_start(&self) -> std::time::Duration {
+            self.0.elapsed()
+        }
+    }
+
+    /// Cria o que os `if` da tela pedem e roda os `changed` e os `init`.
+    fn assentar(app: &Janela) {
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+            // Um evento sem efeito: antes de entregá-lo o Slint monta o que falta na tela.
+            app.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                    position: slint::LogicalPosition::new(1.0, 1.0),
+                });
+        }
+    }
+
+    fn tecla(app: &Janela, texto: impl Into<slint::SharedString>) {
+        use slint::platform::WindowEvent;
+        let text = texto.into();
+        app.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        assentar(app);
+    }
+
+    fn roda(app: &Janela, x: f32, y: f32) {
+        use slint::platform::WindowEvent;
+        app.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(x, y),
+            delta_x: 0.0,
+            delta_y: -60.0,
+        });
+        assentar(app);
+    }
+
+    #[test]
+    fn com_a_janela_aberta_o_teclado_e_a_roda_sao_so_dela() {
+        use crate::Exportacao;
+        use slint::platform::Key;
+        use std::cell::Cell;
+
+        slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+            .expect("plataforma de teste");
+        let app = Janela::new().expect("janela de teste");
+        app.window()
+            .set_size(slint::LogicalSize::new(1366.0, 768.0));
+        app.show().expect("mostra");
+        let (exportacao, g) = (app.global::<Exportacao>(), app.global::<CaminhoUi>());
+        let perfis: Vec<slint::SharedString> = (0..9).map(|i| format!("P{i}").into()).collect();
+        exportacao.set_perfis(ModelRc::new(VecModel::from(perfis)));
+        exportacao.set_perfil_indice(4);
+        exportacao.set_maquina_detalhe("Máquina".into());
+        exportacao.set_visivel(true);
+        assentar(&app);
+        let perfil = || exportacao.get_perfil_indice();
+
+        // O seletor de perfil ganha o foco pelo Tab. Sem a janela, a seta e a roda sobre ele trocam o perfil.
+        let mut voltas = 0;
+        while perfil() == 4 {
+            tecla(&app, Key::Tab);
+            tecla(&app, Key::DownArrow);
+            voltas += 1;
+            assert!(voltas < 200, "o Tab não chega ao seletor de perfil");
+        }
+        let onde = (0..768)
+            .step_by(8)
+            .find(|y| {
+                roda(&app, 400.0, *y as f32);
+                perfil() != 5
+            })
+            .expect("a roda sobre o seletor troca o perfil") as f32;
+        // A vista atrás da exportação também ouve a roda, e sem precisar de foco.
+        let na_vista = Rc::new(Cell::new(0));
+        {
+            let na_vista = na_vista.clone();
+            let conta = move |_, _, _| na_vista.set(na_vista.get() + 1);
+            app.on_roda(conta.clone());
+            app.on_planta_roda(conta);
+        }
+        for y in (0..768).step_by(24) {
+            roda(&app, 1_000.0, y as f32);
+        }
+        assert!(na_vista.take() > 0, "a roda chega à vista");
+        let antes = perfil();
+
+        let operacao = Rc::new(Cell::new(-1));
+        {
+            let operacao = operacao.clone();
+            g.on_ir_para_operacao(move |i| operacao.set(i));
+        }
+        {
+            let fraco = app.as_weak();
+            g.on_fechar(move || {
+                if let Some(app) = fraco.upgrade() {
+                    app.global::<CaminhoUi>().set_aberta(false);
+                }
+            });
+        }
+        g.set_operacoes_total(9);
+        g.set_operacao_indice(4);
+        g.set_aberta(true);
+        assentar(&app);
+
+        for t in [
+            Key::DownArrow,
+            Key::UpArrow,
+            Key::Tab,
+            Key::DownArrow,
+            Key::Backtab,
+            Key::UpArrow,
+            Key::Return,
+            Key::DownArrow,
+        ] {
+            tecla(&app, t);
+            assert_eq!(perfil(), antes, "{t:?}");
+        }
+        // Em todo lugar da tela, inclusive no título, na margem e na tabela.
+        for y in (0..768).step_by(24).map(|y| y as f32).chain([onde]) {
+            for x in [5.0, 400.0, 1_000.0, 1_200.0] {
+                roda(&app, x, y);
+                assert_eq!((perfil(), na_vista.get()), (antes, 0), "roda em {x},{y}");
+            }
+        }
+        assert_eq!(operacao.get(), -1);
+        tecla(&app, Key::LeftArrow);
+        assert_eq!(operacao.get(), 3);
+        tecla(&app, Key::RightArrow);
+        assert_eq!(operacao.get(), 5);
+        assert!(g.get_aberta());
+        tecla(&app, Key::Escape);
+        assert!(!g.get_aberta() && exportacao.get_visivel());
+
+        // De volta à exportação: a seta não troca nada sem querer, e um Tab chega ao perfil.
+        tecla(&app, Key::DownArrow);
+        assert_eq!(perfil(), antes);
+        tecla(&app, Key::Tab);
+        tecla(&app, Key::UpArrow);
+        assert_eq!(perfil(), antes - 1);
     }
 }

@@ -47,10 +47,14 @@ inclusive a de exemplo.
   Chapa que não cabe na mesa mostra só as peças. Sem plano de corte, só os motivos.
 - **O tempo** é o de corte, pelos avanços do cadastro de ferramentas. Não conta viagens, trocas nem aceleração.
 - **O que não aparece:** a subida à altura de troca, as linhas de começo e fim do programa, e a viagem até a primeira
-  operação da chapa (não se sabe de onde a máquina vem).
+  operação de cada ferramenta: no começo e depois de cada troca não se sabe de onde a máquina vem (pode ser do
+  magazine, ou de onde as linhas de `fim_da_ferramenta` e `troca` a deixaram).
 - **Largura.** A linha tem o diâmetro da ferramenta, com um mínimo para se ver: de longe, um furo de broca parece maior
   do que é.
 - **Projeto ou perfil mudou:** a janela fecha, para não mostrar o caminho velho.
+- **Teclado e roda** são só da janela enquanto ela está aberta: seta esquerda e direita andam nas operações, Esc
+  fecha, e nada por baixo muda.
+- **Saída G-code desligada no perfil:** a janela abre do mesmo jeito e diz "G-code desligado".
 
 O desenho ajuda a conferir, mas não substitui o roteiro de teste abaixo.
 

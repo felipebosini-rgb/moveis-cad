@@ -332,6 +332,15 @@ export component TelaExportacao inherits Dialogo {
             font-size: 14px;
             color: Paleta.texto-suave;
             vertical-alignment: center;
+            // Fechada a janela "Caminho da fresa", o foco volta para cá: o Tab vai ao Perfil, e nenhuma seta troca
+            // o perfil sem querer. Sem isto o foco se perderia, e o Tab andaria no que está atrás desta tela.
+            property <bool> caminho-aberto: CaminhoUi.aberta;
+            changed caminho-aberto => {
+                if (!self.caminho-aberto) {
+                    volta-do-caminho.focus();
+                }
+            }
+            volta-do-caminho := FocusScope { }
         }
         ComboBox {
             model: Exportacao.perfis;

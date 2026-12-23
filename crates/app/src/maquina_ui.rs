@@ -50,6 +50,9 @@ fn descricao_da_maquina(m: &ConfigMaquina) -> String {
     )
 }
 
+/// O que se diz de um perfil com máquina e a saída G-code desligada, aqui e na janela "Caminho da fresa".
+pub const GCODE_DESLIGADO: &str = "G-code desligado";
+
 /// O selo e o texto da linha "Máquina CNC". Vazios = o perfil não tem máquina.
 pub fn linha_da_maquina(perfil: &Perfil) -> (&'static str, String) {
     let Some(m) = &perfil.maquina else {
@@ -65,7 +68,8 @@ pub fn linha_da_maquina(perfil: &Perfil) -> (&'static str, String) {
         texto = format!("{} · {texto}", ficha.nome);
     }
     if !perfil.identificacao.saidas.gcode {
-        texto.push_str(" · G-code desligado");
+        texto.push_str(" · ");
+        texto.push_str(GCODE_DESLIGADO);
     }
     (selo, texto)
 }

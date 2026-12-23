@@ -66,7 +66,7 @@ pub use limite_de_malha::ExcessoDeMalha;
 pub use maquete::{FUNDO_MAQUETE, FUNDO_MINIATURA, PaletaMaquete, VarianteMaquete};
 pub use matematica::{Caixa3, Mat4, V3};
 pub use modelo::Projecao;
-pub use montagem::{Destaque3d, Linha3d, arestas_soltas};
+pub use montagem::{Destaque3d, Linha3d};
 pub use quarentena::{
     COR_CAIXA_QUARENTENA, CaixaDeQuarentena, LADO_CAIXA_PADRAO_MM, acertar_caixa_de_quarentena,
     caixas_de_quarentena, linha_tracejada, linhas_da_caixa_tracejada, linhas_de_quarentena,

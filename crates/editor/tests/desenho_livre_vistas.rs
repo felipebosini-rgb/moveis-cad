@@ -1300,3 +1300,77 @@ fn cache_dos_destaques_refaz_quando_so_muda_a_marcada() {
     );
     s.borracha_soltar();
 }
+
+// --- Rodada 4, item 1: a linha solta some quando cai sobre uma diagonal da triangulação -----------------------------
+
+/// Desenha o retângulo de (0,2; 0,2) a (0,4; 0,4) no topo e a linha do canto dele (fx0, fy0) ao ponto (fx1, fy1)
+/// do topo. Devolve a sessão no modo Selecionar, fora da edição, e o id do objeto.
+fn retangulo_e_linha_no_topo(
+    vista: Vista,
+    pose: Pose,
+    de: (f64, f64),
+    ate: (f64, f64),
+) -> (Sessao, Id<ObjetoLivre>) {
+    let (mut s, id) = cena(vista, pose);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    clicar_topo(&mut s, id, 0.2, 0.2);
+    clicar_topo(&mut s, id, 0.4, 0.4);
+    s.definir_ferramenta(Ferramenta::Linha);
+    clicar_topo(&mut s, id, de.0, de.1);
+    clicar_topo(&mut s, id, ate.0, ate.1);
+    s.sair_da_edicao_livre();
+    s.esc_na_edicao_livre();
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    (s, id)
+}
+
+/// Os seis casos da sonda do revisor (`editor_sonda_rev.rs`, p8): o canto do retângulo ao canto do topo, ao
+/// meio de uma borda e a outro canto.
+const SEIS_LINHAS_DO_TOPO: [((f64, f64), (f64, f64)); 6] = [
+    ((0.2, 0.2), (0.0, 0.0)),
+    ((0.4, 0.2), (0.6, 0.0)),
+    ((0.4, 0.4), (0.6, 0.6)),
+    ((0.2, 0.4), (0.0, 0.6)),
+    ((0.2, 0.2), (0.2, 0.0)),
+    ((0.2, 0.2), (0.6, 0.0)),
+];
+
+#[test]
+fn linha_do_canto_do_retangulo_ao_canto_do_topo_e_clicavel_nos_seis_casos() {
+    for vista in VISTAS {
+        for pose in POSES {
+            for (de, ate) in SEIS_LINHAS_DO_TOPO {
+                let (mut s, id) = retangulo_e_linha_no_topo(vista, pose, de, ate);
+                // A linha é a única aresta solta do modelo, e a vista a recebe (o Sombreado e o Realista a desenham).
+                let cena = s.cena();
+                let objeto = cena
+                    .objetos
+                    .iter()
+                    .find(|o| {
+                        matches!(o.referencia, ReferenciaObjeto::ModeloLivre { objeto } if objeto == id)
+                    })
+                    .expect("o modelo livre está na cena");
+                assert_eq!(
+                    objeto.soltas.len(),
+                    1,
+                    "{vista:?} {pose:?} {de:?}->{ate:?}: a linha solta tem de chegar à vista"
+                );
+                // O meio da linha, no mundo: o clique por ela a seleciona.
+                let meio = {
+                    let a = topo(&s, id, de.0, de.1);
+                    let b = topo(&s, id, ate.0, ate.1);
+                    vista3d::matematica::lerp(a, b, 0.5)
+                };
+                let (x, y) = pixel(&mut s, meio);
+                let cid = id_na_cena(&mut s, id);
+                s.clicar_em(0, 5.0, 5.0, Modificadores::default());
+                s.clicar_em(cid, x, y, Modificadores::default());
+                assert!(
+                    s.selecao().contem(editor::Item::ModeloLivre(id)),
+                    "{vista:?} {pose:?} {de:?}->{ate:?}: a linha solta, que a vista desenha, tem de ser clicável"
+                );
+            }
+        }
+    }
+}

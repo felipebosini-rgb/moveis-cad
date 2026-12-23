@@ -93,6 +93,10 @@ fn cena(linha: (V3, V3), com_aresta: bool) -> Arc<CenaVista> {
         "linha solta".into(),
         solta,
     );
+    // A linha sem face é a aresta solta que o modelo livre leva à vista (não se deduz dos triângulos).
+    if com_aresta && let Some(o) = c.objetos.last_mut() {
+        o.soltas = vec![[0, 1]];
+    }
     Arc::new(c)
 }
 

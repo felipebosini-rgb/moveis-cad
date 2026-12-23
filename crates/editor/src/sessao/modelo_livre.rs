@@ -368,7 +368,7 @@ impl Sessao {
             if !matches!(o.referencia, vista3d::ReferenciaObjeto::ModeloLivre { .. }) {
                 continue;
             }
-            for [i, j] in vista3d::arestas_soltas(&o.malha) {
+            for [i, j] in o.soltas.iter().copied() {
                 let (a, b) = (o.malha.posicoes[i as usize], o.malha.posicoes[j as usize]);
                 let (Some(pa), Some(pb)) = (
                     vista3d::projetar_com(&m, a, w, h),
@@ -585,6 +585,7 @@ fn converter(malha: &MalhaLivre) -> MalhaDoModeloLivre {
             arestas: malha.arestas.clone(),
         },
         aparencias,
+        soltas: malha.soltas.clone(),
     }
 }
 

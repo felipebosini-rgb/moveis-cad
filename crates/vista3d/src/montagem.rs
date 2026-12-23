@@ -397,28 +397,9 @@ pub fn montar_arestas_da_malha(malha: &MalhaMundo, origem: V3) -> Vec<VerticeLin
     v
 }
 
-/// As arestas soltas de uma malha: as de `malha.arestas` que nenhum triângulo usa (uma linha sem face). Os pares
-/// vêm como estão na malha. Sem arestas, não há o que conferir.
-pub fn arestas_soltas(malha: &MalhaMundo) -> Vec<[u32; 2]> {
-    if malha.arestas.is_empty() {
-        return Vec::new();
-    }
-    let usadas: std::collections::HashSet<(u32, u32)> = malha
-        .triangulos
-        .iter()
-        .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
-        .map(|(a, b)| (a.min(b), a.max(b)))
-        .collect();
-    malha
-        .arestas
-        .iter()
-        .filter(|a| !usadas.contains(&(a[0].min(a[1]), a[0].max(a[1]))))
-        .copied()
-        .collect()
-}
-
 /// As arestas soltas dos objetos de modelo livre entre os diretos da cena, relativas a `origem`. Só o modelo livre
-/// as tem em conta: elas aparecem no Sombreado, que não desenha as arestas das faces (B8).
+/// as tem em conta: elas aparecem no Sombreado, que não desenha as arestas das faces (B8). A lista vem do núcleo
+/// ([`ObjetoVista::soltas`]); não se deduz dos triângulos.
 pub fn montar_arestas_soltas_diretas(
     cena: &CenaVista,
     diretos: &[usize],
@@ -433,8 +414,8 @@ pub fn montar_arestas_soltas_diretas(
         ) {
             continue;
         }
-        for a in arestas_soltas(&o.malha) {
-            for k in a {
+        for a in &o.soltas {
+            for &k in a {
                 v.push(VerticeLinha {
                     posicao: relativo_f32(o.malha.posicoes[k as usize], origem),
                     cor: COR_ARESTA,
@@ -614,24 +595,57 @@ mod testes {
         c
     }
 
-    #[test]
-    fn arestas_soltas_sao_as_que_nenhum_triangulo_usa() {
-        // Um triângulo (0,1,2) com as três arestas dele e uma aresta solta (2 com 3), sem face.
-        let malha = MalhaMundo {
+    /// Um objeto de modelo livre com um triângulo (0,1,2) e a aresta (2, 3) sem face. `soltas` é o que o núcleo diz.
+    fn objeto_livre(malha: MalhaMundo, soltas: Vec<[u32; 2]>) -> CenaVista {
+        let mut c = CenaVista::vazia();
+        c.adicionar(
+            ReferenciaObjeto::ModeloLivre { objeto: Id::novo() },
+            "livre".into(),
+            malha,
+        );
+        c.objetos[0].soltas = soltas;
+        c
+    }
+
+    fn malha_com_diagonal() -> MalhaMundo {
+        // O triângulo (0,1,2) tem as três arestas dele; (0,2) é uma diagonal da triangulação (lado de triângulo que
+        // nenhuma face do modelo tem), e (2,3) é a linha solta.
+        MalhaMundo {
             posicoes: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 1.0]],
             triangulos: vec![[0, 1, 2]],
             cores: vec![[0, 0, 0, 255]],
             aparencias: Vec::new(),
             uvs: Vec::new(),
             arestas: vec![[0, 1], [1, 2], [2, 0], [2, 3]],
-        };
-        assert_eq!(arestas_soltas(&malha), vec![[2, 3]]);
-        // A ordem de (a, b) não importa para achar a aresta de um triângulo.
-        let invertida = MalhaMundo {
-            arestas: vec![[1, 0], [2, 1], [0, 2]],
-            ..malha.clone()
-        };
-        assert!(arestas_soltas(&invertida).is_empty());
+        }
+    }
+
+    #[test]
+    fn soltas_vem_da_lista_do_nucleo_e_nao_dos_triangulos() {
+        // A diagonal (0,2) é lado de triângulo: a lista do núcleo não a tem, e a vista não a desenha.
+        let c = objeto_livre(malha_com_diagonal(), vec![[2, 3]]);
+        let v = montar_arestas_soltas_diretas(&c, &[0], [0.0; 3]);
+        let pontos: Vec<[f32; 3]> = v.iter().map(|x| x.posicao).collect();
+        assert_eq!(pontos, vec![[0.0, 1.0, 0.0], [1.0, 1.0, 1.0]]);
+    }
+
+    #[test]
+    fn diagonal_que_a_lista_nao_tem_nao_e_desenhada() {
+        // Mesma malha, com a lista do núcleo vazia (nenhuma aresta solta): a diagonal (0,2) não aparece.
+        let c = objeto_livre(malha_com_diagonal(), Vec::new());
+        assert!(montar_arestas_soltas_diretas(&c, &[0], [0.0; 3]).is_empty());
+    }
+
+    #[test]
+    fn objeto_que_nao_e_modelo_livre_nao_tem_soltas_desenhadas() {
+        let mut c = CenaVista::vazia();
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "caixa".into(),
+            malha_com_diagonal(),
+        );
+        c.objetos[0].soltas = vec![[2, 3]];
+        assert!(montar_arestas_soltas_diretas(&c, &[0], [0.0; 3]).is_empty());
     }
 
     #[test]

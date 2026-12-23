@@ -65,6 +65,7 @@ fn malha_de_um_triangulo() -> MalhaDoModeloLivre {
             arestas: vec![[0, 1]],
         },
         aparencias: vec![Aparencia::opaca("Madeira", [200, 100, 50], 0.5, 0.0)],
+        soltas: Vec::new(),
     }
 }
 

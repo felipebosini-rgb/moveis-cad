@@ -770,8 +770,9 @@ fn erro_grupo_bloqueado() -> ErroDesenho {
 /// Apagar a aresta `e`, quando ela separa duas faces coplanares do mesmo lado (e não é de borda de uma face só).
 ///
 /// Coplanares é o ângulo entre as normais menor que 1e-9 (cosseno), e todos os vértices de cada face a no máximo a
-/// folga de plano da outra (`celulas::folga_do_plano`, 2 µm numa face plana). Só o ângulo não basta: a 0,5 grau, 1 grau ou 2,5 grau duas águas têm
-/// cosseno acima de 0,999 e não são uma face, e a divisória as juntaria em uma só, deixando a aresta.
+/// folga de plano da outra (`celulas::folga_do_plano`, 2 µm numa face plana). Só o ângulo não basta: a 0,5 grau,
+/// 1 grau ou 2,5 grau, duas águas têm cosseno acima de 0,999 e não são uma face. A divisória as juntaria em uma
+/// só, deixando a aresta.
 fn e_divisoria(modelo: &Model, e: Id) -> bool {
     let Some(ed) = modelo.edges.get(&e) else {
         return false;

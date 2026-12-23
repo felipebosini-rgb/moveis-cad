@@ -987,8 +987,11 @@ const ALCANCE_DO_DESENHO_M: f64 = 100.0;
 /// O primeiro clique no canto da caixa pode acertar a face da frente, e não a de cima: o plano guardado é o dela, e o
 /// segundo canto (no topo) cairia numa aresta. Então, sem trava, vale a face do objeto em edição que contém o ponto
 /// inicial e o segundo ponto capturado (não o projetado), quando este está fora do plano guardado. Só se procura quando
-/// o ponto inicial está numa ponta ou numa aresta, e só nas faces que tocam essa ponta ou aresta. Havendo mais de uma,
-/// vale a de menor id.
+/// o ponto inicial está numa ponta ou numa aresta, e só nas faces que tocam essa ponta ou aresta.
+///
+/// Havendo mais de uma, vale a que está de frente para a câmera (a normal aponta para o olho); entre as de frente, a de
+/// menor id. Se a única que contém os dois pontos está de costas, ela vale mesmo assim: é uma folha solta vista pelo
+/// avesso, e o plano guardado não serve para ela.
 fn normal_da_face_do_segundo_ponto(
     pecas: &Pecas,
     inicio: PontoDoDesenho,
@@ -1005,16 +1008,19 @@ fn normal_da_face_do_segundo_ponto(
         AlvoRef::Aresta(a) => pecas.alvos.aresta(a)?.vertices.to_vec(),
         AlvoRef::Face(_) | AlvoRef::Instancia(_) => return None,
     };
-    let mut melhor: Option<(u32, DVec3)> = None;
+    let olho = inferencia::ponto_objeto_de_mundo(&pecas.transformacao, pecas.camera.olho);
+    // A chave: (de costas para a câmera, id). Falso vem antes, então as de frente ganham; no empate, a de menor id.
+    let mut melhor: Option<((bool, u32), DVec3)> = None;
     for v in vertices {
         for f in pecas.alvos.faces_que_tocam(v) {
-            if melhor.is_some_and(|(id, _)| id <= f.id) {
+            if !plano_de_desenho::esta_na_face(&f.triangulos, inicio.objeto)
+                || !plano_de_desenho::esta_na_face(&f.triangulos, q)
+            {
                 continue;
             }
-            if plano_de_desenho::esta_na_face(&f.triangulos, inicio.objeto)
-                && plano_de_desenho::esta_na_face(&f.triangulos, q)
-            {
-                melhor = Some((f.id, f.normal));
+            let chave = (f.normal.dot(olho - inicio.objeto) <= 0.0, f.id);
+            if melhor.is_none_or(|(k, _)| chave < k) {
+                melhor = Some((chave, f.normal));
             }
         }
     }

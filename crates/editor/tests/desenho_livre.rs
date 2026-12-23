@@ -673,7 +673,7 @@ fn retangulo_com_primeiro_clique_em_volta_do_canto_fecha_o_topo_nos_25_pixels() 
             falhas.push((dx, dy, s.status().to_owned()));
         }
     }
-    assert!(testados > 0, "nenhum deslocamento capturou a ponta");
+    assert_eq!(testados, 25, "os 25 deslocamentos capturam a ponta");
     assert!(
         falhas.is_empty(),
         "{} de {testados} deslocamentos falharam: {falhas:?}",
@@ -801,7 +801,7 @@ fn circulo_com_primeiro_clique_em_volta_do_canto_nos_25_pixels() {
         }
     }
     eprintln!("circulo: {testados} deslocamentos com ponta, falhas {falhas:?}");
-    assert!(testados > 0, "nenhum deslocamento capturou a ponta");
+    assert_eq!(testados, 25, "os 25 deslocamentos capturam a ponta");
     assert!(
         falhas.is_empty(),
         "{} de {testados}: {falhas:?}",
@@ -1022,7 +1022,7 @@ fn retangulo_com_primeiro_clique_em_volta_do_canto_em_objeto_girado_30_graus() {
         }
     }
     eprintln!("girado: {testados} deslocamentos com ponta, falhas {falhas:?}");
-    assert!(testados > 0, "nenhum deslocamento capturou a ponta");
+    assert_eq!(testados, 25, "os 25 deslocamentos capturam a ponta");
     assert!(
         falhas.is_empty(),
         "{} de {testados}: {falhas:?}",
@@ -1108,14 +1108,16 @@ fn segundo_ponto_ja_no_plano_guardado_nao_muda_o_plano() {
 
 #[test]
 fn aresta_de_pe_so_vale_a_face_que_contem_o_ponto_inicial() {
-    // Início no meio da aresta vertical da frente com a esquerda, (0, 0, 300). A face de cima toca a ponta de cima dessa
-    // aresta, mas não contém o início: não vale como plano. Com o cursor sobre o topo, o plano fica o guardado (frente
-    // ou esquerda), e não o do topo.
+    // Início no meio da aresta vertical da frente com a esquerda, (0, 0, 300). Na câmera do teste, a esquerda está de
+    // costas (a aresta é a silhueta). O primeiro clique cai 2 px para dentro da face da frente, e não na aresta: a
+    // captura é o meio da aresta, e o plano guardado é o da frente. A face de cima toca a ponta de cima dessa aresta,
+    // mas não contém o início: não vale como plano. Com o cursor sobre o topo, o plano fica o da frente, e não o do topo.
     let (mut s, id) = sessao_com_caixa();
     entrar(&mut s, id);
     s.definir_ferramenta(Ferramenta::Retangulo);
     let meio = [0.0, 0.0, 300.0];
     let (x, y) = pixel(&mut s, meio);
+    let (x, y) = (x + 2.0, y);
     s.fita_mover(x, y);
     let cid = id_na_cena(&mut s, id);
     s.clicar_em(cid, x, y, Modificadores::default());
@@ -1128,8 +1130,212 @@ fn aresta_de_pe_so_vale_a_face_que_contem_o_ponto_inicial() {
     let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
     assert!(s.status().contains("Retângulo desenhado"), "{}", s.status());
     assert!(
-        novos.iter().all(|p| p[1].abs() < 1e-6) || novos.iter().all(|p| p[0].abs() < 1e-6),
-        "o plano é o guardado (frente ou esquerda), não o do topo: {novos:?}"
+        novos.iter().all(|p| p[1].abs() < 1e-6),
+        "o plano é o da frente (o guardado), não o do topo: {novos:?}"
+    );
+}
+
+#[test]
+fn ponto_inicial_na_aresta_do_furo_vale_a_face_com_o_furo() {
+    // Uma folha vertical de 600 mm no plano y = 0, com um furo de 100 x 98 mm (x de 300 a 400, z de 2 a 100 mm). O furo
+    // sai de desenhar primeiro o retângulo pequeno e depois o grande em volta dele: a face grande fica com o furo. O
+    // lado de baixo do furo (z = 2 mm) está junto da borda da folha. Sem a folha no plano XY do canto, o plano guardado
+    // seria o horizontal, e a conta só cai na folha se a regra achar a face do furo pelos vértices da aresta do furo.
+    let mut m = modelo_livre::ModeloLivre::novo();
+    modelo_livre::desenho::desenhar_retangulo(
+        &mut m,
+        None,
+        [
+            DVec3::new(0.3, 0.0, 0.002),
+            DVec3::new(0.4, 0.0, 0.002),
+            DVec3::new(0.4, 0.0, 0.1),
+            DVec3::new(0.3, 0.0, 0.1),
+        ],
+        None,
+    )
+    .expect("o retângulo do furo");
+    modelo_livre::desenho::desenhar_retangulo(
+        &mut m,
+        None,
+        [
+            DVec3::new(0.0, 0.0, 0.0),
+            DVec3::new(0.6, 0.0, 0.0),
+            DVec3::new(0.6, 0.0, 0.6),
+            DVec3::new(0.0, 0.0, 0.6),
+        ],
+        None,
+    )
+    .expect("a folha em volta");
+    assert!(
+        m.modelo().faces.values().any(|f| !f.holes.is_empty()),
+        "a face grande tem o furo"
+    );
+    let (mut s, id) = sessao_com_geometria(para_geometria(&m).expect("geometria"));
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    // O cursor no meio da aresta de baixo do furo, 2 mm abaixo da folha: o raio não acerta face, e a captura é essa
+    // aresta do furo (o meio dela), e não a ponta: a aresta do furo é o ponto inicial.
+    let fora = no_mundo_obj(&s, id, [350.0, 0.0, -2.0]);
+    let (x, y) = pixel(&mut s, fora);
+    s.fita_mover(x, y);
+    let tipo = s.captura_livre().map(|c| c.tipo);
+    assert!(
+        matches!(
+            tipo,
+            Some(editor::inferencia::TipoCaptura::Meio | editor::inferencia::TipoCaptura::Aresta)
+        ),
+        "a captura é a aresta do furo: {tipo:?}"
+    );
+    let cid = id_na_cena(&mut s, id);
+    s.clicar_em(cid, x, y, Modificadores::default());
+    let antes = pontos_obj_mm(&s, id);
+    clicar_em_mm(&mut s, id, [480.0, 0.0, 480.0]);
+    let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
+    assert!(s.status().contains("Retângulo desenhado"), "{}", s.status());
+    assert!(
+        novos.iter().all(|p| p[1].abs() < 1e-6),
+        "o retângulo do canto do furo sai no plano da folha (y = 0): {novos:?}"
+    );
+}
+
+#[test]
+fn segundo_ponto_na_aresta_de_pe_vale_a_face_de_frente_com_a_camera_girada() {
+    // O canto (x mín, y mín, z máx) tem duas faces de pé: a da frente (y mín) e a da esquerda (x mín). Nos azimutes em
+    // que só uma delas está de frente para a câmera (0, 45, 225 e 270 graus), o segundo ponto, no meio da aresta de pé,
+    // está nas duas: vale a de frente, e não a de costas, que tem o menor id em 225 graus. O primeiro clique cai junto
+    // do canto, no topo.
+    for azimute in [0.0, 45.0, 225.0, 270.0] {
+        for ferramenta in [Ferramenta::Circulo, Ferramenta::Retangulo] {
+            let (mut s, id) = sessao_com_caixa();
+            entrar(&mut s, id);
+            s.definir_azimute_da_camera(azimute);
+            s.definir_ferramenta(ferramenta);
+            let c = cantos_mm(&mut s, id);
+            let (lo, hi) = (c[0], c[7]);
+            let meio_do_pe = [lo[0], lo[1], (lo[2] + hi[2]) / 2.0];
+            let olho = s.camera_vista().olho;
+            let frente_vista = olho[1] < lo[1];
+            let esquerda_vista = olho[0] < lo[0];
+            assert!(
+                frente_vista != esquerda_vista,
+                "az {azimute}: precisa de uma só face de pé de frente (olho {olho:?}, canto {lo:?})"
+            );
+            let no_topo_junto = no_topo(&mut s, id, 0.005, 0.005);
+            let (x, y) = pixel(&mut s, no_topo_junto);
+            s.fita_mover(x, y);
+            assert!(captura_e_ponta(&s), "az {azimute}: o canto é a captura");
+            let cid = id_na_cena(&mut s, id);
+            s.clicar_em(cid, x, y, Modificadores::default());
+            let antes = pontos_obj_mm(&s, id);
+            let (ex, ey) = pixel(&mut s, meio_do_pe);
+            s.fita_mover(ex, ey);
+            let (eixo, valor) = if frente_vista { (1, lo[1]) } else { (0, lo[0]) };
+            let (nome, texto) = match ferramenta {
+                Ferramenta::Circulo => {
+                    s.clicar_em(cid, ex, ey, Modificadores::default());
+                    ("Círculo desenhado", "círculo")
+                }
+                _ => {
+                    s.fita_definir_texto("300;200");
+                    s.enter_de_desenho();
+                    ("Retângulo desenhado", "retângulo")
+                }
+            };
+            assert!(
+                s.status().contains(nome),
+                "az {azimute}, {texto}: {}",
+                s.status()
+            );
+            let novos: Vec<V3> = novos_pontos(&antes, &pontos_obj_mm(&s, id))
+                .into_iter()
+                .map(|p| no_mundo(&s, id, p))
+                .collect();
+            assert!(!novos.is_empty(), "az {azimute}, {texto}: nada gravado");
+            assert!(
+                novos.iter().all(|p| (p[eixo] - valor).abs() < 1e-6),
+                "az {azimute}, {texto}: o plano é o da face de frente (eixo {eixo} = {valor}): {novos:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn folha_solta_vista_pelo_avesso_vale_o_seu_plano() {
+    // Uma folha vertical de 600 mm no plano y = 0, sem caixa: é a única face que contém o canto e o segundo ponto. O
+    // plano guardado seria o horizontal (XY) pelo canto, que não contém o segundo ponto: a folha só vale se a regra a
+    // achar, mesmo vista pelo avesso (a câmera do lado de trás da normal).
+    let mut m = modelo_livre::ModeloLivre::novo();
+    modelo_livre::desenho::desenhar_retangulo(
+        &mut m,
+        None,
+        [
+            DVec3::new(0.0, 0.0, 0.0),
+            DVec3::new(0.6, 0.0, 0.0),
+            DVec3::new(0.6, 0.0, 0.6),
+            DVec3::new(0.0, 0.0, 0.6),
+        ],
+        None,
+    )
+    .expect("a folha");
+    let alvos = AlvosLivres::de_modelo(&m);
+    assert_eq!(alvos.faces.len(), 1, "uma folha só");
+    let normal = alvos.faces[0].normal;
+    let (mut s, id) = sessao_com_geometria(para_geometria(&m).expect("geometria"));
+    entrar(&mut s, id);
+    // A câmera do lado de trás da normal: o produto da normal pelo olho (a origem da folha é (0, 0, 0)) dá negativo.
+    s.definir_azimute_da_camera(if normal.y > 0.0 { 0.0 } else { 180.0 });
+    let olho = s.camera_vista().olho;
+    assert!(
+        normal.y * olho[1] < 0.0,
+        "a câmera vê o avesso da folha (olho {olho:?}, normal {normal:?})"
+    );
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    // O primeiro clique é 3 mm abaixo do canto (0, 0, 0): o raio não acerta a folha, e a captura é o canto.
+    let fora = pixel(&mut s, [0.0, 0.0, -3.0]);
+    s.fita_mover(fora.0, fora.1);
+    assert!(captura_e_ponta(&s), "o canto da folha é a captura");
+    let cid = id_na_cena(&mut s, id);
+    s.clicar_em(cid, fora.0, fora.1, Modificadores::default());
+    let antes = pontos_obj_mm(&s, id);
+    clicar_em_mm(&mut s, id, [300.0, 0.0, 300.0]);
+    let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
+    assert!(s.status().contains("Retângulo desenhado"), "{}", s.status());
+    assert!(
+        novos.iter().all(|p| p[1].abs() < 1e-6),
+        "o retângulo fica no plano da folha (y = 0): {novos:?}"
+    );
+}
+
+#[test]
+fn arrasto_a_partir_do_canto_grava_o_retangulo_do_aperto_a_soltura() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    let cid = id_na_cena(&mut s, id);
+    let p_aperto = no_topo(&mut s, id, 0.005, 0.005);
+    let (ax, ay) = pixel(&mut s, p_aperto);
+    let q = no_topo(&mut s, id, 0.8, 0.8);
+    let (bx, by) = pixel(&mut s, q);
+    s.fita_mover(ax, ay);
+    s.desenho_apertar((ax, ay));
+    s.fita_mover(bx, by);
+    let antes = pontos_obj_mm(&s, id);
+    s.soltar_com_desenho(cid, (ax, ay), (bx, by), Modificadores::default(), 4.0);
+    let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
+    assert!(s.status().contains("Retângulo desenhado"), "{}", s.status());
+    assert_eq!(
+        novos.len(),
+        3,
+        "o canto do aperto já existe: 3 cantos novos"
+    );
+    assert!(
+        novos.iter().all(|p| (p[2] - 600.0).abs() < 1e-6),
+        "todos no topo: {novos:?}"
+    );
+    let (lx, ly) = extensoes(&novos);
+    assert!(
+        (lx - 480.0).abs() < 1e-3 && (ly - 480.0).abs() < 1e-3,
+        "do canto (0, 0) ao ponto de soltura (480, 480): {lx} x {ly}"
     );
 }
 

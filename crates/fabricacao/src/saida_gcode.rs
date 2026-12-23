@@ -92,7 +92,7 @@ pub(crate) fn gcode_das_trajetorias(
     if perfil.maquina.as_ref().is_some_and(|m| m.de_exemplo) {
         verificacoes.push(achado_da_trajetoria(
             "PF005",
-            "a máquina deste perfil é de exemplo: as velocidades, rotações e alturas são inventadas, e o G-code não sai. Importe o arquivo da sua máquina, ou salve este num arquivo, preencha com os dados dela e tire dele o `de_exemplo`".to_owned(),
+            "a máquina deste perfil é de exemplo: as velocidades, rotações e alturas são inventadas, e o G-code não sai. Importe o arquivo da sua máquina, ou salve este num arquivo, preencha com os dados dela e tire dele o \"de_exemplo\"".to_owned(),
         ));
         return sem_arquivos(verificacoes);
     }

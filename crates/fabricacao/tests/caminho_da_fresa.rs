@@ -246,10 +246,11 @@ fn os_cortes_da_cena_sao_os_do_gcode_pronto() {
 }
 
 #[test]
-fn as_operacoes_estao_na_ordem_da_maquina_e_a_viagem_liga_uma_a_outra() {
+fn as_operacoes_estao_na_ordem_da_maquina_e_a_viagem_liga_as_da_mesma_ferramenta() {
     let (projeto, perfil) = (amostra(), importado());
     let cena = cena_do_caminho(&projeto, &perfil);
     let trajetorias = trajetorias_do_projeto(&projeto, &perfil);
+    let (mut seguidas, mut trocas) = (0, 0);
     for (chapa, t) in cena.chapas.iter().zip(&trajetorias.chapas) {
         let da_cena: Vec<_> = chapa
             .operacoes
@@ -271,13 +272,76 @@ fn as_operacoes_estao_na_ordem_da_maquina_e_a_viagem_liga_uma_a_outra() {
         );
         for par in chapa.operacoes.windows(2) {
             let primeiro = &par[1].tracos[0];
-            assert_eq!(primeiro.tipo, TipoDeTraco::Viagem);
-            assert_eq!(primeiro.pontos[0], par[0].fim);
+            if par[0].ferramenta == par[1].ferramenta {
+                assert_eq!(primeiro.tipo, TipoDeTraco::Viagem);
+                assert_eq!(primeiro.pontos[0], par[0].fim);
+                seguidas += 1;
+            } else {
+                assert_eq!(primeiro.tipo, TipoDeTraco::Corte, "depois da troca");
+                trocas += 1;
+            }
         }
     }
+    assert!(seguidas > 0 && trocas > 0, "{seguidas} {trocas}");
     let contorno = cena.chapas[0].operacoes.last().expect("há operação");
     assert_eq!(contorno.tipo, TipoDeOperacao::Contorno);
     assert_eq!(contorno.fundo, 18_500);
+}
+
+/// Os deslocamentos rápidos de um programa, vistos de cima, em micrômetros. Só entende o que o perfil deste
+/// arquivo escreve: X e Y em milímetros absolutos, com o zero no canto da chapa.
+fn rapidos_do_texto(texto: &str) -> Vec<((i64, i64), (i64, i64))> {
+    let mut onde: Option<(i64, i64)> = None;
+    let mut rapidos = Vec::new();
+    for linha in texto.lines().filter(|l| l.starts_with('G')) {
+        let eixo = |letra: char| {
+            linha
+                .split_whitespace()
+                .find_map(|p| p.strip_prefix(letra))
+                .and_then(|v| v.parse::<f64>().ok())
+                .map(|mm| (mm * 1e3).round() as i64)
+        };
+        let fim = match (eixo('X'), eixo('Y'), onde) {
+            (None, None, _) => continue,
+            (Some(x), Some(y), _) => (x, y),
+            (x, y, Some(antes)) => (x.unwrap_or(antes.0), y.unwrap_or(antes.1)),
+            (_, _, None) => panic!("um eixo só, sem posição: {linha}"),
+        };
+        if let (Some(antes), true) = (onde, linha.starts_with("G0 "))
+            && antes != fim
+        {
+            rapidos.push((antes, fim));
+        }
+        onde = Some(fim);
+    }
+    rapidos
+}
+
+/// `fim_da_ferramenta` pode levar a máquina a qualquer lugar antes da troca: toda viagem desenhada está no
+/// programa, e as que o programa faz a mais são só as da troca.
+#[test]
+fn a_viagem_desenhada_e_a_do_programa_mesmo_quando_a_troca_leva_a_maquina() {
+    let mut perfil = importado();
+    let gcode = perfil.maquina.as_mut().and_then(|m| m.gcode.as_mut());
+    gcode.expect("dialeto").fim_da_ferramenta = vec!["M5".to_owned(), "G0 X0 Y0".to_owned()];
+    let projeto = amostra();
+    let cena = cena_do_caminho(&projeto, &perfil);
+    assert!(cena.motivos.is_empty(), "{:?}", cena.motivos);
+    let saida = gcode_do_projeto(&projeto, &perfil);
+    assert_eq!(saida.arquivos.len(), cena.chapas.len());
+    for (texto, chapa) in saida.arquivos.values().zip(&cena.chapas) {
+        let mut do_texto = rapidos_do_texto(std::str::from_utf8(texto).expect("ASCII"));
+        let da_cena: Vec<_> = chapa
+            .operacoes
+            .iter()
+            .flat_map(|o| &o.tracos)
+            .filter(|t| t.tipo == TipoDeTraco::Viagem)
+            .flat_map(|t| t.pontos.windows(2).map(|p| (p[0], p[1])))
+            .collect();
+        assert!(chapa.ferramentas.len() > 1 && !da_cena.is_empty());
+        do_texto.retain(|(de, ate)| *de != (0, 0) && *ate != (0, 0));
+        assert_eq!(da_cena, do_texto);
+    }
 }
 
 /// Os pontos do contorno a partir do canto da peça, em mm, em ordem de x e y.

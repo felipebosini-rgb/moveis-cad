@@ -8,6 +8,7 @@ use glam::DVec3;
 use modelo_livre::desenho::{self, ErroDesenho};
 use modelo_livre::{AlvoRef, ModeloLivre};
 use sketchcraft::csg;
+use sketchcraft::model::{FaceColors, FaceUv, TexPlace};
 
 const TOPO: f64 = 0.75;
 const AREA_TOPO: f64 = 0.24;
@@ -418,4 +419,129 @@ fn grupo_bloqueado_recusa_desenhar_e_apagar_com_a_mesma_frase_sem_mudar_nada() {
         serde_json::to_string(m.modelo()).unwrap(),
         "o modelo mudou"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Regras do método de células sem prova antes (rodada 2, item 1c)
+// ---------------------------------------------------------------------------
+
+/// Faces do plano horizontal z = `z` (normal para cima), e a área delas.
+fn faces_no_plano(m: &ModeloLivre, z: f64) -> Vec<u32> {
+    let modelo = m.modelo();
+    modelo
+        .faces
+        .iter()
+        .filter(|(id, f)| (modelo.p(f.outer[0]).z - z).abs() < 1e-9 && modelo.normal(**id).z.abs() > 0.9)
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+#[test]
+fn a_maior_celula_fica_com_o_id_da_face_antiga() {
+    // Corda x = 0,1 de borda a borda do topo (0,6 × 0,4): parte em 0,1 × 0,4 = 0,04 m² e 0,5 × 0,4 = 0,2 m².
+    // A maior (0,2 m²) fica com o id do topo antigo; a menor é face nova.
+    let (mut m, g) = caixa();
+    let velho = faces_do_topo(&m)[0];
+    desenho::desenhar_linha(&mut m, Some(g), p(0.1, 0.0, TOPO), p(0.1, 0.4, TOPO), None)
+        .expect("corda do topo");
+    let topo = faces_do_topo(&m);
+    assert_eq!(topo.len(), 2, "a corda parte o topo em duas faces");
+    assert!(m.modelo().faces.contains_key(&velho), "a maior célula perdeu o id antigo");
+    assert!((m.modelo().face_area(velho) - 0.2).abs() < 1e-12, "a face de id antigo é a de 0,2 m²");
+    let novo = topo.iter().find(|f| **f != velho).copied().expect("a outra face");
+    assert!((m.modelo().face_area(novo) - 0.04).abs() < 1e-12, "a menor é a face nova de 0,04 m²");
+}
+
+#[test]
+fn material_grupo_visibilidade_e_rotulo_passam_para_as_duas_metades() {
+    // O topo tem material, está oculto e leva um rótulo (`tex`). A corda x = 0,1 o parte; as duas metades herdam
+    // os quatro campos, e o grupo continua o da caixa.
+    let (mut m, g) = caixa();
+    let velho = faces_do_topo(&m)[0];
+    let rotulo = TexPlace {
+        material: "Carvalho".into(),
+        u: [1.0, 0.0, 0.0],
+        v: [0.0, 1.0, 0.0],
+        origin: [0.0, 0.0, TOPO],
+    };
+    m.operar(None, |modelo| {
+        modelo.materials.insert("Carvalho".into(), Default::default());
+        let f = modelo.faces.get_mut(&velho).expect("o topo");
+        f.material = Some("Carvalho".into());
+        f.hidden = true;
+        f.tex = Some(rotulo.clone());
+        Ok(())
+    })
+    .expect("o topo ganha material, visibilidade e rótulo");
+    desenho::desenhar_linha(&mut m, Some(g), p(0.1, 0.0, TOPO), p(0.1, 0.4, TOPO), None)
+        .expect("corda do topo");
+    let topo = faces_do_topo(&m);
+    assert_eq!(topo.len(), 2);
+    for f in topo {
+        let face = &m.modelo().faces[&f];
+        assert_eq!(face.material.as_deref(), Some("Carvalho"), "material");
+        assert!(face.hidden, "visibilidade");
+        assert_eq!(face.group, Some(g), "grupo");
+        assert_eq!(face.tex.as_ref(), Some(&rotulo), "rótulo");
+    }
+}
+
+#[test]
+fn celula_vazia_sem_aresta_do_traco_nao_ressuscita() {
+    // Um quadrado solto (0,1 m) em z = 1, com a face apagada: ficam as quatro arestas, um laço sem face. Uma linha
+    // que entra no laço e sai por um lado não tem lado no contorno do laço: o laço não pode virar face de novo.
+    let mut m = ModeloLivre::novo();
+    let quadrado = [p(0.0, 0.0, 1.0), p(0.1, 0.0, 1.0), p(0.1, 0.1, 1.0), p(0.0, 0.1, 1.0)];
+    let f = desenho::desenhar_retangulo(&mut m, None, quadrado, None).expect("quadrado solto");
+    desenho::apagar(&mut m, &[AlvoRef::Face(f.faces[0])], None).expect("apaga a face");
+    assert!(faces_no_plano(&m, 1.0).is_empty(), "sem face depois de apagar");
+    desenho::desenhar_linha(&mut m, None, p(0.05, 0.05, 1.0), p(0.5, 0.05, 1.0), None)
+        .expect("linha que entra no laço");
+    assert!(faces_no_plano(&m, 1.0).is_empty(), "o laço vazio não ganhou face");
+}
+
+#[test]
+fn face_que_nao_e_tocada_fica_com_id_uv_e_cor_por_vertice() {
+    // Duas metades do topo (corda x = 0,3). A da direita recebe uv e cor por vértice; um retângulo dentro da
+    // da esquerda não a toca: ela continua com o mesmo id, o mesmo uv e as mesmas cores.
+    let (mut m, g) = caixa();
+    desenho::desenhar_linha(&mut m, Some(g), p(0.3, 0.0, TOPO), p(0.3, 0.4, TOPO), None)
+        .expect("corda");
+    let direita = faces_do_topo(&m)
+        .into_iter()
+        .find(|f| m.modelo().center(*f).x > 0.3)
+        .expect("metade da direita");
+    m.operar(None, |modelo| {
+        let f = modelo.faces.get_mut(&direita).expect("a metade");
+        f.uv = Some(FaceUv {
+            outer: vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6], [0.7, 0.8]],
+            holes: vec![],
+        });
+        f.vcol = Some(FaceColors {
+            outer: vec![[1.0, 0.0, 0.0, 1.0]; 4],
+            holes: vec![],
+        });
+        Ok(())
+    })
+    .expect("uv e cor");
+    let antes = m.modelo().faces[&direita].clone();
+    desenho::desenhar_retangulo(&mut m, Some(g), rect(0.05, 0.05, 0.15, 0.15), None)
+        .expect("retângulo dentro da metade da esquerda");
+    assert_eq!(m.modelo().faces.get(&direita), Some(&antes), "a metade não tocada mudou");
+}
+
+#[test]
+fn planos_das_faces_que_tem_lado_do_contorno_partem_a_face_de_baixo() {
+    // Retângulo em pé (plano x = 0,3) cujo lado de baixo está sobre o topo, de borda a borda: o plano do topo
+    // (dono desse lado) entra na lista, e o topo parte em duas faces de 0,12 m² = 0,24 m² no total.
+    let (mut m, g) = caixa();
+    let em_pe = [
+        p(0.3, 0.0, TOPO),
+        p(0.3, 0.4, TOPO),
+        p(0.3, 0.4, TOPO + 0.1),
+        p(0.3, 0.0, TOPO + 0.1),
+    ];
+    desenho::desenhar_retangulo(&mut m, Some(g), em_pe, None).expect("retângulo em pé");
+    assert_eq!(faces_do_topo(&m).len(), 2, "o topo partiu pelo lado de baixo");
+    assert!((area_topo(&m) - AREA_TOPO).abs() < 1e-9, "o topo não ganhou nem perdeu área");
 }

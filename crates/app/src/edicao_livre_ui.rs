@@ -275,11 +275,11 @@ mod testes {
     #[test]
     fn delete_sem_escolha_avisa_e_nao_apaga_o_objeto() {
         let (mut s, item) = sessao_com_caixa();
-        s.entrar_na_edicao_livre(match item {
+        let id = match item {
             editor::Item::ModeloLivre(id) => id,
             _ => unreachable!(),
-        })
-        .expect("entrar");
+        };
+        s.entrar_na_edicao_livre(id).expect("entrar");
         assert!(tecla(&mut s, "\u{7f}"));
         assert!(
             s.status().contains("Nada escolhido para apagar"),

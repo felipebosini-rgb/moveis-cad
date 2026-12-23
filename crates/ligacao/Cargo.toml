@@ -1,6 +1,6 @@
 [package]
 name = "ligacao"
-description = "Ligação com sistemas externos: leitura do link axiordos:// e contrato do protocolo 1 com o marceneiro.app (só o contrato por enquanto; a rede entra depois)."
+description = "Ligação com sistemas externos: contrato do protocolo 1 com o marceneiro.app e leitura do link axiordos://. No Windows, também rede (WinHTTP, com certificado conferido) e cofre (DPAPI)."
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
@@ -12,5 +12,14 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 
+# Mesmas versões que já estão no Cargo.lock (vêm do Slint/winit); só se ligam as features usadas.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
+] }
+
 [dev-dependencies]
 proptest.workspace = true
+sha2.workspace = true

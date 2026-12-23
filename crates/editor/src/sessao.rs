@@ -2038,9 +2038,13 @@ impl Sessao {
         acao
     }
 
-    /// Roda do mouse (`passos` > 0 aproxima) com o cursor em pixels.
+    /// Roda do mouse (`passos` > 0 aproxima) com o cursor em pixels. A roda mexe na câmera: a borracha no meio do arrasto
+    /// cancela (B5), como o arrasto da câmera faz.
     pub fn roda(&mut self, passos: f64, cursor: (f64, f64)) -> AcaoCamera {
         let acao = self.esquema().acao_da_roda(passos);
+        if acao != AcaoCamera::Nada {
+            self.cancelar_borracha();
+        }
         if let AcaoCamera::Aproximar { passos, no_cursor } = acao {
             let (l, a) = self.viewport;
             let ndc = no_cursor.then(|| (2.0 * cursor.0 / l - 1.0, 1.0 - 2.0 * cursor.1 / a));

@@ -1511,3 +1511,24 @@ fn linha_acima_do_corte_nao_se_clica_e_a_de_baixo_sim() {
         }
     }
 }
+
+// --- Rodada 4, item 7: a roda do mouse com a borracha apertada cancela a borracha (emenda B5) -----------------------
+
+#[test]
+fn roda_do_mouse_com_a_borracha_apertada_cancela_e_soltar_nao_apaga() {
+    let (mut s, id) = cena(Vista::Perspectiva, Pose::Girado30);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Borracha);
+    let antes = contagem(&s, id);
+    let px = meio_da_aresta_do_topo(&mut s, id);
+    s.borracha_apertar(px);
+    // A roda mexe na câmera: a borracha cancela no meio do arrasto, como o arrasto da câmera faz.
+    s.roda(-3.0, px);
+    s.borracha_soltar();
+    assert_eq!(
+        contagem(&s, id),
+        antes,
+        "a roda cancelou a borracha: a soltura não apaga a aresta marcada"
+    );
+    assert!(s.editando_livre().is_some(), "o modo continua");
+}

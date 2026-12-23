@@ -624,11 +624,10 @@ fn receita_que_nao_bate_entra_o_glb_guardado_como_decoracao_com_aviso() {
         "a decoração ocupa a medida guardada"
     );
     let msg = outro.mensagem();
-    assert!(msg.contains("não bate com o objeto guardado"), "{msg}");
     assert!(msg.contains("como decoração"), "{msg}");
-    // T4: o aviso começa com maiúscula, depois de um ponto, e a frase inteira fica na mensagem.
+    // T4: o aviso começa com maiúscula, depois de um ponto, e a frase inteira fica na mensagem (Q2: frase curta).
     assert!(
-        msg.contains(". A receita não bate com o objeto guardado (outra medida): entrou o modelo guardado, como decoração."),
+        msg.contains(". Receita não confere: entrou como decoração."),
         "{msg}"
     );
 }
@@ -671,6 +670,42 @@ fn eletro_da_biblioteca_nao_diz_base_no_piso_quando_esta_na_parede() {
     assert!(msg.contains("Coifa do cliente Silva"), "{msg}");
     assert!(!msg.contains("base no piso"), "{msg}");
     assert!(msg.contains("base a 1550 mm do piso"), "{msg}");
+}
+
+#[test]
+fn aviso_da_receita_que_nao_confere_e_curto_e_cabe_na_barra() {
+    // Q2: a receita que não confere entra como decoração com um aviso curto. Com o nome do item, a mensagem da
+    // inserção (com o aviso) cabe numa linha da barra (820 px, uns 120 caracteres).
+    use editor::biblioteca_empresa::{AVISO_RECEITA_NAO_CONFERE, Entrada, entrada_da_biblioteca};
+    let pasta = Pasta::nova("aviso-curto");
+    let mut origem = Sessao::nova();
+    let coifa = objetos::padrao(&modelo::TipoParametrico::Coifa { ilha: false });
+    let id = origem.inserir_objeto_parametrico(coifa, None).unwrap();
+    let mut item = origem
+        .guardar_objeto_na_biblioteca(id, pasta.caminho(), &dados("Coifa do cliente Silva"))
+        .unwrap();
+    // A medida guardada não é a da receita: ela não confere.
+    item.medida_mm.altura += 100.0;
+    assert_eq!(
+        entrada_da_biblioteca(&item),
+        Entrada::Decoracao {
+            aviso: Some(AVISO_RECEITA_NAO_CONFERE.to_owned())
+        }
+    );
+    assert!(
+        AVISO_RECEITA_NAO_CONFERE.chars().count() <= 50,
+        "{AVISO_RECEITA_NAO_CONFERE}"
+    );
+    let glb = biblioteca::ler_glb(pasta.caminho(), &item.id).unwrap();
+    let mut outro = Sessao::com_projeto(editor::exemplo::projeto_de_exemplo());
+    outro.inserir_item_da_biblioteca(&item, &glb, None).unwrap();
+    let msg = outro.mensagem();
+    assert!(msg.ends_with(AVISO_RECEITA_NAO_CONFERE), "{msg}");
+    assert!(
+        msg.chars().count() <= 120,
+        "{msg} ({} letras)",
+        msg.chars().count()
+    );
 }
 
 #[test]
@@ -1003,7 +1038,7 @@ fn entrada_da_biblioteca_decide_receita_ou_decoracao_com_motivo() {
     );
     match entrada_da_biblioteca(&trocada) {
         Entrada::Decoracao { aviso: Some(aviso) } => {
-            assert!(aviso.contains("não bate"), "{aviso}");
+            assert!(aviso.contains("não confere"), "{aviso}");
             assert!(aviso.ends_with("como decoração."), "{aviso}");
         }
         outro => panic!("receita que não bate devia ser decoração com aviso: {outro:?}"),

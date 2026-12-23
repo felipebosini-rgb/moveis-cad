@@ -1239,7 +1239,7 @@ mod testes_de_estado {
             Ok(Preparado::ObjetoDoAcervo(preparado)) => {
                 assert_eq!(preparado.nome(), "Fogão do cliente");
                 let aviso = preparado.aviso().expect("o aviso da receita que não bateu");
-                assert!(aviso.contains("não bate"), "{aviso}");
+                assert_eq!(aviso, editor::biblioteca_empresa::AVISO_RECEITA_NAO_CONFERE);
             }
             outro => panic!("esperava a decoração com aviso, veio {}", outro.is_ok()),
         }

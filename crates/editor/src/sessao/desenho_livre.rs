@@ -577,6 +577,82 @@ mod testes {
         );
     }
 
+    /// Tempo por clique e por movimento com 20 mil linhas (B10). Só faz sentido em release:
+    /// `cargo test --release -p editor --lib tempo_de_clique -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "medição: rode em release com --ignored --nocapture"]
+    fn tempo_de_clique_e_de_movimento_com_20_mil_linhas() {
+        use std::time::Instant;
+        let (mut s, id) = sessao_com_caixa();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.esvaziar_modelo_livre_para_teste(id);
+        let mut m = modelo_livre::ModeloLivre::novo();
+        for i in 0..200 {
+            for j in 0..100 {
+                let (x, y) = (i as f64 * 0.05, j as f64 * 0.05);
+                modelo_livre::desenho::desenhar_linha(
+                    &mut m,
+                    None,
+                    modelo_livre::DVec3::new(x, y, 0.0),
+                    modelo_livre::DVec3::new(x + 0.03, y, 0.0),
+                    None,
+                )
+                .expect("linha");
+            }
+        }
+        let geo = modelo_livre::para_geometria(&m).expect("geometria");
+        s.gravar_geometria_livre(id, geo, "Teste").expect("gravar");
+        s.sair_da_edicao_livre();
+        s.projeto()
+            .modelos_livres()
+            .obter(id)
+            .expect("ainda no projeto");
+        // Cliques fora do modo, em pixels espalhados pela vista (a maioria sem linha ao alcance).
+        let mut tempos = Vec::new();
+        for k in 0..100 {
+            let (x, y) = (
+                60.0 + (k as f64 * 9.7) % 880.0,
+                40.0 + (k as f64 * 13.1) % 700.0,
+            );
+            let t = Instant::now();
+            s.clicar_em(0, x, y, crate::Modificadores::default());
+            tempos.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        tempos.sort_by(f64::total_cmp);
+        println!(
+            "TEMPO clique fora do modo, 20 mil linhas: media {:.2} ms, p95 {:.2} ms, max {:.2} ms",
+            tempos.iter().sum::<f64>() / tempos.len() as f64,
+            tempos[tempos.len() * 95 / 100],
+            tempos[tempos.len() - 1]
+        );
+        // No modo: o primeiro clique e os movimentos com a linha elástica.
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.definir_ferramenta(Ferramenta::Linha);
+        let t = Instant::now();
+        s.clicar_em(0, 500.0, 400.0, crate::Modificadores::default());
+        println!(
+            "TEMPO primeiro clique da linha, 20 mil linhas: {:.2} ms",
+            t.elapsed().as_secs_f64() * 1000.0
+        );
+        let mut moves = Vec::new();
+        for k in 0..100 {
+            let (x, y) = (
+                300.0 + (k as f64 * 5.3) % 400.0,
+                250.0 + (k as f64 * 7.9) % 300.0,
+            );
+            let t = Instant::now();
+            s.fita_mover(x, y);
+            moves.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        moves.sort_by(f64::total_cmp);
+        println!(
+            "TEMPO movimento com a prévia da linha, 20 mil linhas: media {:.2} ms, p95 {:.2} ms, max {:.2} ms",
+            moves.iter().sum::<f64>() / moves.len() as f64,
+            moves[moves.len() * 95 / 100],
+            moves[moves.len() - 1]
+        );
+    }
+
     #[test]
     fn modelo_vazio_nao_quebra_enquadrar_nem_a_proxima_insercao() {
         let (mut s, id) = sessao_com_caixa();

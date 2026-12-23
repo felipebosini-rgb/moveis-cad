@@ -2938,6 +2938,2019 @@
         1509.0
       ],
       "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/armchair",
+      "revisao": 1,
+      "nome": "Cadeira de braços verde, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/54641",
+      "autor": "absfrm",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/armchair-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "b6b987cadd148cedbf4cd23d01f726b8c5a2ad9a604b8e7cc46a726174f0c34d",
+          "bytes": 7751
+        },
+        {
+          "caminho": "objetos/armchair.glb",
+          "papel": "objeto",
+          "sha256": "264f6bdeae3a37c7bdfece287338171a7aec94e50b6b8061689cd28117c84d6e",
+          "bytes": 151908
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro) em escala uniforme de 0,9128 (reduzido) para bater com a medida do catálogo do conjunto; malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        593.9,
+        626.9,
+        1049.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/l_shaped_sofa",
+      "revisao": 1,
+      "nome": "Sofá de canto claro, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/61824",
+      "autor": "numroud",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/l_shaped_sofa-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "ba2d2c68ab135697aab1baa12e971326f2e3ff658f2980ec9df9e9b62868dde0",
+          "bytes": 9229
+        },
+        {
+          "caminho": "objetos/l_shaped_sofa.glb",
+          "papel": "objeto",
+          "sha256": "50290ea1ed0d604b4b7d7e5e523eaaa3f49019f642284e892763ce2de2c483e3",
+          "bytes": 491140
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        2336.8,
+        1436.5,
+        799.9
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/oakchair",
+      "revisao": 1,
+      "nome": "Cadeira de ripas, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/66530",
+      "autor": "Doug C",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/oakchair-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "9aa4015fab7b726d1d5ff46103c23669683cc536b28de73ebdac9f9a891920bb",
+          "bytes": 10564
+        },
+        {
+          "caminho": "objetos/oakchair.glb",
+          "papel": "objeto",
+          "sha256": "4a88fb8c13db746ae9b7140ab50f8c7a9bbf731ab1b8f66e1620278a4af4000c",
+          "bytes": 641568
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); metadado Exif tirado da textura de madeira, pixels iguais; malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        490.9,
+        612.2,
+        1178.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/oaktable",
+      "revisao": 1,
+      "nome": "Mesa redonda de pedestal, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/66530",
+      "autor": "Doug C",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/oaktable-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "f21599cf92c9162c388fb86b3385432e5e90bb9b270cf2d2fa81a61075ff5ac4",
+          "bytes": 10591
+        },
+        {
+          "caminho": "objetos/oaktable.glb",
+          "papel": "objeto",
+          "sha256": "b14156fb4ee05389de19a33fbdc316ca051be5f0e92673805fca81a4cdea1c42",
+          "bytes": 136872
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); metadado Exif tirado da textura de madeira, pixels iguais; malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1240.0,
+        1240.0,
+        741.3
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/plasticchair",
+      "revisao": 1,
+      "nome": "Cadeira plástica azul, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/66739",
+      "autor": "exL",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/plasticchair-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "d469d90efb75f29f10452421d887081b932f3b0b89a0f6a7a391f47d009ee31e",
+          "bytes": 7870
+        },
+        {
+          "caminho": "objetos/plasticchair.glb",
+          "papel": "objeto",
+          "sha256": "5a69ef597103d141f0ed4f4bfc7348774044715b1314f78824db6b7c171fcf90",
+          "bytes": 191204
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        444.3,
+        584.0,
+        820.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/tablewithtablecloth",
+      "revisao": 1,
+      "nome": "Mesa redonda com toalha xadrez, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/67163",
+      "autor": "sizzler",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/tablewithtablecloth-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "ca3a87ecf480433df3e2a731134d64d6a347b6dc8bdfbac003b2a67c9a38e09e",
+          "bytes": 20567
+        },
+        {
+          "caminho": "objetos/tablewithtablecloth.glb",
+          "papel": "objeto",
+          "sha256": "7b584865e584832a73a61c11dfde2801bbc8d8a0a669e10fd28bcdc80ba10391",
+          "bytes": 88872
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro) em escala uniforme de 0,6219 (reduzido) para bater com a medida do catálogo do conjunto; malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        803.7,
+        811.8,
+        749.9
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/televisioncabinet",
+      "revisao": 1,
+      "nome": "Rack de TV com gavetas, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/67946",
+      "autor": "niebieski",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/televisioncabinet-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "46d3b147899d11fef59d7c14c752fb407691f4e10c22df2462e3a19c57872dce",
+          "bytes": 9978
+        },
+        {
+          "caminho": "objetos/televisioncabinet.glb",
+          "papel": "objeto",
+          "sha256": "da7f45494ed2cdcaed6f7822d9b1e863d7632e24e4ecb39698146f08b6ea10c9",
+          "bytes": 459964
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "armario",
+      "medida_mm": [
+        1353.7,
+        692.8,
+        1600.2
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/sofa",
+      "revisao": 1,
+      "nome": "Sofá de canto azul-escuro, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/67450",
+      "autor": "mitch37",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/sofa-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "0afe97ea0d4b082341a05f44f7a6fa3296e1fb29a0f864a56121b7387ef09c77",
+          "bytes": 9104
+        },
+        {
+          "caminho": "objetos/sofa.glb",
+          "papel": "objeto",
+          "sha256": "154a9aa9fcdde38af82a6253a4ebc16032411038a421ed4b2dcae43c615ca7b8",
+          "bytes": 215956
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        2487.7,
+        1895.7,
+        780.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/armchair2",
+      "revisao": 1,
+      "nome": "Poltrona cinza, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/76803",
+      "autor": "cris1983",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/armchair2-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c51ab9168e498d6d3c7e314d096a601bcd9b197918b5787e10c9471b3bd8e303",
+          "bytes": 9393
+        },
+        {
+          "caminho": "objetos/armchair2.glb",
+          "papel": "objeto",
+          "sha256": "709a661f6eaf5fcfbe68778ac482e46372e18055bcfd3ab911505cbf1e01dacb",
+          "bytes": 82908
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        953.0,
+        833.1,
+        783.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/chair",
+      "revisao": 1,
+      "nome": "Cadeira estofada com braços, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/81708",
+      "autor": "JeffJeffer",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/chair-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "ac5e1079d6dd0199b70e0a010b6602c9ca05adf48fde6b6bae3be9592e0da372",
+          "bytes": 7643
+        },
+        {
+          "caminho": "objetos/chair.glb",
+          "papel": "objeto",
+          "sha256": "21947a2312acf26cb4dede83e15d29335dda0c1616e1a458b09ec66c3c2d3c6e",
+          "bytes": 213420
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        513.2,
+        531.4,
+        799.6
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/chair2",
+      "revisao": 1,
+      "nome": "Cadeira de auditório estofada, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/71094",
+      "autor": "ingoenius",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/chair2-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "691797bb1a1b8dd4e56d94f3c63acc3c089f9dd69c42a45e99c21b84e0bc85bc",
+          "bytes": 8328
+        },
+        {
+          "caminho": "objetos/chair2.glb",
+          "papel": "objeto",
+          "sha256": "262eb537d73258fddb08adf3132c42100e324650595ef894da836182c1ca93eb",
+          "bytes": 70068
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        402.7,
+        488.7,
+        867.7
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/pianobench",
+      "revisao": 1,
+      "nome": "Banqueta de piano, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/73115",
+      "autor": "simonrepp",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/pianobench-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "d4568c87edc5add17b6ce8f8901f1727837fb42014186b87ec97f6b35c38e00a",
+          "bytes": 10681
+        },
+        {
+          "caminho": "objetos/pianobench.glb",
+          "papel": "objeto",
+          "sha256": "f87a110c9918210773540d7ddda7e028becf4635618f1414b982e4bc68895fd6",
+          "bytes": 232276
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        619.4,
+        354.6,
+        521.7
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/desk",
+      "revisao": 1,
+      "nome": "Escrivaninha com armários, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/69701",
+      "autor": "Razi",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/desk-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a3ab319f33dd93e2ed1a9a18fa9b8c1f50a0444d8dfab625d4c8d4ab63d6620e",
+          "bytes": 11759
+        },
+        {
+          "caminho": "objetos/desk.glb",
+          "papel": "objeto",
+          "sha256": "b3b8c16ce0e80a405e962c8e34a028964db6910855d9d6ac7157279ed03b24f8",
+          "bytes": 42500
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1393.5,
+        542.8,
+        1054.5
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/lbdesk",
+      "revisao": 1,
+      "nome": "Mesa cinza de escritório, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/25572",
+      "autor": "Wiresoulstudio",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/lbdesk-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "55908ada2d493c0c0fcbc2fd1989ef3904076622a646afb471670b8b15eb2207",
+          "bytes": 6657
+        },
+        {
+          "caminho": "objetos/lbdesk.glb",
+          "papel": "objeto",
+          "sha256": "ce8ef9cc4e640bf2afaacf590bd7cb98bd01bd7cf3325e1485ea72df00d55997",
+          "bytes": 139628
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1600.0,
+        800.0,
+        723.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/whiteboard",
+      "revisao": 1,
+      "nome": "Quadro branco com rodízios, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/2098",
+      "autor": "redsymbzone",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/whiteboard-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a6ff810f8bfc345a137eea747506b19edb8d66dad6cbfe2d91da02264456f955",
+          "bytes": 5497
+        },
+        {
+          "caminho": "objetos/whiteboard.glb",
+          "papel": "objeto",
+          "sha256": "72e8983110f02c6aa37675499f2ef4a7ef8598124833fca3bb9bb0d75866c940",
+          "bytes": 32384
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        1246.5,
+        551.1,
+        1290.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/cupboard",
+      "revisao": 1,
+      "nome": "Armário infantil colorido, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/71419",
+      "autor": "mahmood",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/cupboard-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "6bde8b4159e9f5ef0d8be76516a4833c85d0f75164dae829a76377ced6240946",
+          "bytes": 6894
+        },
+        {
+          "caminho": "objetos/cupboard.glb",
+          "papel": "objeto",
+          "sha256": "4f33aedcbfcf8f274c23eac2779fc7ca734253b7bd8469138036cc66c3c5cc57",
+          "bytes": 100912
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "armario",
+      "medida_mm": [
+        1005.5,
+        390.1,
+        1499.9
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/babyrockingbed",
+      "revisao": 1,
+      "nome": "Berço de balanço branco, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/79219",
+      "autor": "SVAFnemesis",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/babyrockingbed-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "e0ab70bef58c3a4a98f03a37f1e38e356454e5145668b7f4f9654a68dc0a29bd",
+          "bytes": 10520
+        },
+        {
+          "caminho": "objetos/babyrockingbed.glb",
+          "papel": "objeto",
+          "sha256": "5b7444f763eefa9e45aa4668f05b0e48afe2e39703e7c8629fcc8e79997ae52d",
+          "bytes": 485956
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "cama",
+      "medida_mm": [
+        596.8,
+        825.3,
+        762.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/bed3",
+      "revisao": 1,
+      "nome": "Cama com cabeceira capitonê, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/79218",
+      "autor": "SVAFnemesis",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/bed3-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a5d07eacc2a5713d7002af332d8c7dc779b06eeabe5d96ecdb0d9ccf8f272780",
+          "bytes": 8700
+        },
+        {
+          "caminho": "objetos/bed3.glb",
+          "papel": "objeto",
+          "sha256": "eeeb860dc506910d31612d759f680253f8b8a2daaf543f66ffaa17502b3dc600",
+          "bytes": 442772
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "cama",
+      "medida_mm": [
+        2021.7,
+        2281.8,
+        1142.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/toiletsunit",
+      "revisao": 1,
+      "nome": "Vaso sanitário com caixa acoplada, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/61923",
+      "autor": "numroud",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/toiletsunit-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "15997dc036f538c9c1057604857bd26fcb8251c33cdcbb1fd76d6fc7884c5aa8",
+          "bytes": 5778
+        },
+        {
+          "caminho": "objetos/toiletsunit.glb",
+          "papel": "objeto",
+          "sha256": "a572900e55eab4ad86f2a3df925e266a7b38d7aba44c0b2704733847348f559d",
+          "bytes": 247292
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "louca",
+      "medida_mm": [
+        353.4,
+        692.1,
+        772.3
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/washbasin",
+      "revisao": 1,
+      "nome": "Lavatório de coluna com torneira, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/61923",
+      "autor": "numroud",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/washbasin-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "2b59b26d89389d70d9b1ba6a8215dafb38f6ff3ed36bf19f5f53fcdc5573c39c",
+          "bytes": 6288
+        },
+        {
+          "caminho": "objetos/washbasin.glb",
+          "papel": "objeto",
+          "sha256": "3bf9888cba0b01d7628096b40e5981892b2f09c0cba7e250c6e15404ce0cabde",
+          "bytes": 489024
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "louca",
+      "medida_mm": [
+        563.6,
+        457.2,
+        930.7
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/bidet",
+      "revisao": 1,
+      "nome": "Bidê branco, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/91444",
+      "autor": "Arusano",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/bidet-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "f215307b61f2832720a1b09b6493f8944265d1191259b7968394d14c4767ec51",
+          "bytes": 7837
+        },
+        {
+          "caminho": "objetos/bidet.glb",
+          "papel": "objeto",
+          "sha256": "c3b0b776ac7fdb181d0be9e51fe8771d4aea705e781f2a7190703d7a0414c7a1",
+          "bytes": 146912
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "louca",
+      "medida_mm": [
+        398.8,
+        536.2,
+        513.2
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/modernvanity",
+      "revisao": 1,
+      "nome": "Gabinete de banheiro com pia, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/89459",
+      "autor": "Dobbs",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/modernvanity-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "63a7a9df389c9c918311e9105237136af910cd48ad78644a9952116f59520538",
+          "bytes": 8181
+        },
+        {
+          "caminho": "objetos/modernvanity.glb",
+          "papel": "objeto",
+          "sha256": "7f02d5605b1598b879a58ef891c22b0aaa0dfc3471061310d6e48f01af57bcdf",
+          "bytes": 148024
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "armario",
+      "medida_mm": [
+        904.3,
+        707.8,
+        932.9
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/towel3",
+      "revisao": 1,
+      "nome": "Toalha na barra, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/66658",
+      "autor": "wfg5001",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/towel3-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "740499781955922b62212c6615b6c614940e469543a3121d366081daacf33b75",
+          "bytes": 7245
+        },
+        {
+          "caminho": "objetos/towel3.glb",
+          "papel": "objeto",
+          "sha256": "59dbf134842e7c629c70a56951d820a09f47c3a1951a06209f8e982e5bf69a3d",
+          "bytes": 37736
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        596.0,
+        81.3,
+        478.5
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "sweethome3d/towel2",
+      "revisao": 1,
+      "nome": "Toalha no gancho, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/66658",
+      "autor": "wfg5001",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/towel2-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "83c092b908f427a6eebc7f7322132dc66323fe758ed3f1f3189f00e14875e6d5",
+          "bytes": 5994
+        },
+        {
+          "caminho": "objetos/towel2.glb",
+          "papel": "objeto",
+          "sha256": "634c6a7cc6cec21fcccffc65a41ea9b34de0244013688802dc666f4bb12abdfa",
+          "bytes": 71276
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        218.0,
+        136.9,
+        668.5
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "sweethome3d/urinal",
+      "revisao": 1,
+      "nome": "Mictório de louça, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/86278",
+      "autor": "Ndakasha",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/urinal-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "f51ad738edd72ad53e532b10552fab0441a3eb1250786fc38801a7dbfed5f70d",
+          "bytes": 5571
+        },
+        {
+          "caminho": "objetos/urinal.glb",
+          "papel": "objeto",
+          "sha256": "055a1b1cdf60445e856ed6d623abda3dd120cdb96331c7fbec65b0b6e31668e6",
+          "bytes": 186256
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "louca",
+      "medida_mm": [
+        361.1,
+        299.9,
+        881.2
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "sweethome3d/cosmeticspot",
+      "revisao": 1,
+      "nome": "Pote de cosméticos com tampa, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/67848",
+      "autor": "bocko",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/cosmeticspot-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "978998f90e9ecff14884d806d03337652b42fe381e63b36e73a4339e721fe7b2",
+          "bytes": 6262
+        },
+        {
+          "caminho": "objetos/cosmeticspot.glb",
+          "papel": "objeto",
+          "sha256": "cc4508c916b8519fcc38b69a6d6dc30183b5e8754cfe00c857b2cdd6b16841ab",
+          "bytes": 62396
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        77.2,
+        77.7,
+        71.0
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "sweethome3d/toiletpaperdispenser",
+      "revisao": 1,
+      "nome": "Papeleira com tampa, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/61923",
+      "autor": "numroud",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/toiletpaperdispenser-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "3e425df4d6412af4516025026350bd46995c6b37ebb8ea4d34f71b6189b7c0ef",
+          "bytes": 7635
+        },
+        {
+          "caminho": "objetos/toiletpaperdispenser.glb",
+          "papel": "objeto",
+          "sha256": "ad3dd640b03bd4d278a00053bc505ee4a80e67438d7f82a602ba31d0627e4eed",
+          "bytes": 369236
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        155.7,
+        104.1,
+        184.5
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "sweethome3d/mano_cooktop",
+      "revisao": 1,
+      "nome": "Cooktop inox de quatro bocas, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/805",
+      "autor": "mano",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/mano_cooktop-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "806bd7486f8766a0448b809c6c21f53a2de669e2657512d92b48297ff2d18335",
+          "bytes": 11408
+        },
+        {
+          "caminho": "objetos/mano_cooktop.glb",
+          "papel": "objeto",
+          "sha256": "7b4ac742d076f974432affac3023664d4b904f6b2a393cbaea82fd6f72b39345",
+          "bytes": 172624
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "eletro",
+      "medida_mm": [
+        580.0,
+        500.0,
+        38.2
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "sweethome3d/stove",
+      "revisao": 1,
+      "nome": "Cooktop branco de duas bocas, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/66847",
+      "autor": "doniypolo",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/stove-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "716d2e8bd9764d564b94846f6113ff8d5c7e85581ce8f94509671b0b0fd67102",
+          "bytes": 7921
+        },
+        {
+          "caminho": "objetos/stove.glb",
+          "papel": "objeto",
+          "sha256": "ef196c924e6836f715db3a68aa8139e0e78a82adb6d3e8b557162ae92b58eae4",
+          "bytes": 162224
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); girado 90° no eixo vertical para os botões ficarem na frente (-Y); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "eletro",
+      "medida_mm": [
+        600.0,
+        333.3,
+        56.3
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "sweethome3d/largefridge",
+      "revisao": 1,
+      "nome": "Geladeira com água na porta, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/87216",
+      "autor": "Vladoffsky",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/largefridge-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c3bd39fcd2cf0d4430cec19c13b2c146674bcc454ce9428f032b5edbd39ddd64",
+          "bytes": 6366
+        },
+        {
+          "caminho": "objetos/largefridge.glb",
+          "papel": "objeto",
+          "sha256": "0db1e94a2150897eb14b8c40d01877c91874dbc651e33cdc64b63fa7562f46d1",
+          "bytes": 88872
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "eletro",
+      "medida_mm": [
+        924.7,
+        806.4,
+        1843.3
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/drawerscabinet",
+      "revisao": 1,
+      "nome": "Gaveteiro de cozinha, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/87216",
+      "autor": "Vladoffsky",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/drawerscabinet-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "cd4c484f922811bbb023e0936234c7b0853a20d5fb8f32090edbcb9edce9ae4b",
+          "bytes": 9369
+        },
+        {
+          "caminho": "objetos/drawerscabinet.glb",
+          "papel": "objeto",
+          "sha256": "daa8899a25146af457da74b2fb79f82da67cebb8ebb775574c73320cbd215baa",
+          "bytes": 224256
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); madeira e granito trocados por polyhaven/oak_veneer_01 (Poly Haven, CC0) e ambientcg/Granite001A (ambientCG, CC0), 512 px; malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "armario",
+      "medida_mm": [
+        600.0,
+        612.5,
+        884.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/islandextension",
+      "revisao": 1,
+      "nome": "Ponta de ilha com prateleiras, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/87216",
+      "autor": "Vladoffsky",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/islandextension-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "6060e07bfead2a0d9e7c4cf0156bb4ac2afae9ffe9749a26a091b5cf1cf1beff",
+          "bytes": 10201
+        },
+        {
+          "caminho": "objetos/islandextension.glb",
+          "papel": "objeto",
+          "sha256": "b2dd8cf5a86379a4f9d2247fd00b8bac16272e4c3808eb8e6e19841972148d36",
+          "bytes": 239352
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); madeira e granito trocados por polyhaven/oak_veneer_01 (Poly Haven, CC0) e ambientcg/Granite001A (ambientCG, CC0), 512 px; malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "armario",
+      "medida_mm": [
+        600.0,
+        1236.7,
+        884.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/lowercabinet",
+      "revisao": 1,
+      "nome": "Balcão com porta e gaveta, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/87216",
+      "autor": "Vladoffsky",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/lowercabinet-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "8241f4729750cde27cb972c67473672851173a99e9232bdd969aad2dcd38359b",
+          "bytes": 8679
+        },
+        {
+          "caminho": "objetos/lowercabinet.glb",
+          "papel": "objeto",
+          "sha256": "1e462b6f59c911bbb6ffa2396e692d15b729181eca2f56fd90a7c8b18a202936",
+          "bytes": 220560
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); madeira e granito trocados por polyhaven/oak_veneer_01 (Poly Haven, CC0) e ambientcg/Granite001A (ambientCG, CC0), 512 px; malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "armario",
+      "medida_mm": [
+        600.0,
+        612.5,
+        884.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/sinkcabinet2",
+      "revisao": 1,
+      "nome": "Balcão com cuba e torneira, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/87216",
+      "autor": "Vladoffsky",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/sinkcabinet2-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "3d8033a31173b5a16cf132a92634394a13cc647c294192aa26ded656f99199db",
+          "bytes": 8299
+        },
+        {
+          "caminho": "objetos/sinkcabinet2.glb",
+          "papel": "objeto",
+          "sha256": "0d983e0f6b831ee420f7e36ae69288349291c21dbc89b7936ac53c6e325e8224",
+          "bytes": 366300
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); madeira e granito trocados por polyhaven/oak_veneer_01 (Poly Haven, CC0) e ambientcg/Granite001A (ambientCG, CC0), 512 px; malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "armario",
+      "medida_mm": [
+        600.0,
+        612.2,
+        1211.7
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/smalluppercabinet",
+      "revisao": 1,
+      "nome": "Armário com coifa embutida, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/87216",
+      "autor": "Vladoffsky",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/smalluppercabinet-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "0fbb357bb4712279b79f7927b61a4d8d9675876001471ca06f19e1b23e170485",
+          "bytes": 7710
+        },
+        {
+          "caminho": "objetos/smalluppercabinet.glb",
+          "papel": "objeto",
+          "sha256": "2c286872718b6bf3a16f87186d754080973077fe053bf0be23436cf207834be6",
+          "bytes": 107164
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); madeira trocada por polyhaven/oak_veneer_01 (Poly Haven, CC0), 512 px; malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "armario",
+      "medida_mm": [
+        600.0,
+        410.0,
+        565.8
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "sweethome3d/uppercabinet",
+      "revisao": 1,
+      "nome": "Armário aéreo com porta, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/87216",
+      "autor": "Vladoffsky",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/uppercabinet-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "7ee6f50c5549308dc9c7299ae8662f96806d1e6b88219e62fa6721f9f17e29b0",
+          "bytes": 6978
+        },
+        {
+          "caminho": "objetos/uppercabinet.glb",
+          "papel": "objeto",
+          "sha256": "dc2b10ff817ba52abf75c66705e4ed0caba50d984eda1c5edc6680d412aa7099",
+          "bytes": 67420
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); madeira trocada por polyhaven/oak_veneer_01 (Poly Haven, CC0), 512 px; malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "armario",
+      "medida_mm": [
+        600.0,
+        410.0,
+        720.0
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "sweethome3d/uppershelves",
+      "revisao": 1,
+      "nome": "Nicho aéreo com prateleiras, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/87216",
+      "autor": "Vladoffsky",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/uppershelves-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "e879b4a975e93bb1c9b46b4fac4c4b4856ade2a78aef185ac0e90d0909e5f0d8",
+          "bytes": 7021
+        },
+        {
+          "caminho": "objetos/uppershelves.glb",
+          "papel": "objeto",
+          "sha256": "1836c13490275c2b75c4ccd5ac2e8749817bff229b723bb9550421a64dbc74a1",
+          "bytes": 62908
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); madeira trocada por polyhaven/oak_veneer_01 (Poly Haven, CC0), 512 px; malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "armario",
+      "medida_mm": [
+        350.0,
+        350.0,
+        720.0
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "sweethome3d/stool",
+      "revisao": 1,
+      "nome": "Banqueta de laboratório com encosto, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/2098",
+      "autor": "redsymbzone",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/stool-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "ced91545eb26d395e95e89910020bdb2c249459d3dafee711c0a12298bc946a3",
+          "bytes": 7781
+        },
+        {
+          "caminho": "objetos/stool.glb",
+          "papel": "objeto",
+          "sha256": "aa207cc1662ec0673d13af500bad44af34a60bcd89fe9c1a258bbedebcd615e1",
+          "bytes": 80732
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        530.3,
+        521.1,
+        979.7
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/silla2",
+      "revisao": 1,
+      "nome": "Banqueta de bar de madeira, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/14972",
+      "autor": "starkblend",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/silla2-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "456ed9af9fe750c16e68a93fd3c161a976c29033bf21aea44262bf30c3d30aad",
+          "bytes": 7517
+        },
+        {
+          "caminho": "objetos/silla2.glb",
+          "papel": "objeto",
+          "sha256": "34371e6a440eac5f530ca36d188d2c8633b3a299c950b22ef487b30d722c9706",
+          "bytes": 77072
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        326.3,
+        311.4,
+        788.4
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/stool2",
+      "revisao": 1,
+      "nome": "Banqueta alta de madeira, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/87216",
+      "autor": "Vladoffsky",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/stool2-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "34dab3ad9c1e715e3111d681d68e105c27e5fdb44e846eaa1fdb888b79981f6a",
+          "bytes": 9103
+        },
+        {
+          "caminho": "objetos/stool2.glb",
+          "papel": "objeto",
+          "sha256": "a65090a6e3ab470a46081e89a6b076699eb3bcb6ec4fb465ed2d3156d4e06736",
+          "bytes": 114992
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); madeira trocada por polyhaven/oak_veneer_01 (Poly Haven, CC0), 512 px; malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        360.8,
+        360.8,
+        780.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/knifestandswap",
+      "revisao": 1,
+      "nome": "Suporte magnético com facas, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/67311",
+      "autor": "PrinterKiller",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/knifestandswap-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "988424df57ed0085fd305d471aa2f9e1feaed6a8d72b274f4bf192942e0aa643",
+          "bytes": 8498
+        },
+        {
+          "caminho": "objetos/knifestandswap.glb",
+          "papel": "objeto",
+          "sha256": "ed33d79708bd6075b5749aabbe9ae88e115692eecf4a771369a23be9c7b5c745",
+          "bytes": 189960
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        391.6,
+        34.7,
+        355.8
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "sweethome3d/caffe_final",
+      "revisao": 1,
+      "nome": "Xícara de café com pires, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/69054",
+      "autor": "Reduno",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/caffe_final-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "1d05ef1eba25e60ccb6d70ae9a96716842ef63b1a0aea4eaf7f9572df40ef379",
+          "bytes": 8059
+        },
+        {
+          "caminho": "objetos/caffe_final.glb",
+          "papel": "objeto",
+          "sha256": "273d884093fd9ca0a775b2c8a575aea24282d5bf2227fa0ccdeff3ae55ddaf43",
+          "bytes": 84724
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        99.6,
+        99.5,
+        42.7
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "sweethome3d/tatami",
+      "revisao": 1,
+      "nome": "Tatame de palha, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/75131",
+      "autor": "argonius",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/tatami-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "44ac12a0dde62b04d859f5bbc55fe1a882c90c4d9640c09d03d245c66a45b188",
+          "bytes": 6774
+        },
+        {
+          "caminho": "objetos/tatami.glb",
+          "papel": "objeto",
+          "sha256": "999ce24f5a6f56f55023119cead796e69fa9a8ac2dbbdd95854bbba0c004dc9d",
+          "bytes": 36076
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "tapete",
+      "medida_mm": [
+        1000.0,
+        2000.0,
+        55.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/cuckooclock",
+      "revisao": 1,
+      "nome": "Relógio cuco, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/77889",
+      "autor": "Guclu",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/cuckooclock-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "de3fd9e2c0cdcade4dd8ecaaf35719df5ee1ec95913cf71bee6e911e22862aca",
+          "bytes": 6220
+        },
+        {
+          "caminho": "objetos/cuckooclock.glb",
+          "papel": "objeto",
+          "sha256": "07c4cacb952bc842d1dca74b1f4fb3d636304d8f0a05c4056df79b0f3d7fc969",
+          "bytes": 501020
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        266.3,
+        177.4,
+        738.4
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "sweethome3d/deer",
+      "revisao": 1,
+      "nome": "Estatueta de rena, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/63045",
+      "autor": "sizzler",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/deer-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "27f94ca9ddf445c23f57e8804435d8612cd4d8c7e4f8fd365fb0c8d0b3574e3c",
+          "bytes": 7817
+        },
+        {
+          "caminho": "objetos/deer.glb",
+          "papel": "objeto",
+          "sha256": "6a1eb159fd11de79af26c1a8aed067d1a57ff8128e6b4b44027c6486bd02d2f8",
+          "bytes": 77472
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro) em escala uniforme de 2 (ampliado ao dobro) para bater com a medida do catálogo do conjunto; malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        46.0,
+        99.2,
+        200.2
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "sweethome3d/augalas",
+      "revisao": 1,
+      "nome": "Trepadeira em vaso escuro, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/84195",
+      "autor": "MZiemys",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/augalas-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c6276e23b50a86d388360f3b0c98df29620715c5eb21701efac3fc1afc87066e",
+          "bytes": 14543
+        },
+        {
+          "caminho": "objetos/augalas.glb",
+          "papel": "objeto",
+          "sha256": "d5e2139c805a444396e6b01c5e0d129c842bc53bd0664ce0c8ef4d3de7c881b2",
+          "bytes": 244456
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "planta",
+      "medida_mm": [
+        608.7,
+        349.0,
+        315.4
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "sweethome3d/cactus",
+      "revisao": 1,
+      "nome": "Cacto em vaso escuro, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/89710",
+      "autor": "Evivivi",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/cactus-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "08a098b1c6bf78d0d4b0d7841bff7c8e193cb693270304207d4f629f45ee4a99",
+          "bytes": 12081
+        },
+        {
+          "caminho": "objetos/cactus.glb",
+          "papel": "objeto",
+          "sha256": "403c437f7b52ad59a947b936d7b4316d4d81825e7e6741a8ae403e1a7da48109",
+          "bytes": 331564
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "planta",
+      "medida_mm": [
+        147.9,
+        128.2,
+        224.6
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "sweethome3d/orchids",
+      "revisao": 1,
+      "nome": "Orquídeas brancas em vaso, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/84182",
+      "autor": "Elysia",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/orchids-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "61a3f13b30a3204d917774f127c8ca2e420ed341c204c2fd8f3ed33165c4e402",
+          "bytes": 10632
+        },
+        {
+          "caminho": "objetos/orchids.glb",
+          "papel": "objeto",
+          "sha256": "7c941708daba930d4a0d3d31fb9a0d51aa16fac07f479cde1c25301ec9fac557",
+          "bytes": 517556
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "planta",
+      "medida_mm": [
+        311.3,
+        352.7,
+        574.4
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "sweethome3d/plant",
+      "revisao": 1,
+      "nome": "Palmeira ornamental em vaso, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/86278",
+      "autor": "Ndakasha",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/plant-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "0c1759b66716deccace07b5472820cd0a03d03d0857d7117cff5c78cd6f948f1",
+          "bytes": 12563
+        },
+        {
+          "caminho": "objetos/plant.glb",
+          "papel": "objeto",
+          "sha256": "260b7ae64a31b28a72b998d02e8f193b5c54faf25ca7a50dba45e098769c5133",
+          "bytes": 207980
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "planta",
+      "medida_mm": [
+        817.8,
+        690.2,
+        1171.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/desklamp",
+      "revisao": 1,
+      "nome": "Abajur de cúpula, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/67340",
+      "autor": "ColdShiverGames",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/desklamp-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "48587c38508bc9cede3b56ef8c3869f0895a8a45fe3072d5d38d208834ab3c23",
+          "bytes": 6974
+        },
+        {
+          "caminho": "objetos/desklamp.glb",
+          "papel": "objeto",
+          "sha256": "944395d0ff98d5ea37a0539dd955532c5724a96be24c71b34c017b6b101f6009",
+          "bytes": 45732
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "luminaria",
+      "medida_mm": [
+        244.0,
+        244.0,
+        400.0
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "sweethome3d/walllight",
+      "revisao": 1,
+      "nome": "Arandela com cúpula cônica, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/86278",
+      "autor": "Ndakasha",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/walllight-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "65c88801b93e90b9d317693f9f173c857b6c4089ca32564117604ea17d508dcf",
+          "bytes": 7298
+        },
+        {
+          "caminho": "objetos/walllight.glb",
+          "papel": "objeto",
+          "sha256": "987f9e3278407bb3e045e7d82af30bdbc1e45dd26b2bb97b94b3ec2eee01fc13",
+          "bytes": 109972
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "luminaria",
+      "medida_mm": [
+        228.6,
+        245.9,
+        537.6
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "sweethome3d/japaneselantern",
+      "revisao": 1,
+      "nome": "Lanterna japonesa de papel, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/23992",
+      "autor": "Mindfront",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/japaneselantern-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "88101c832dffbbd2e5b1d05ec78bedd30208b2ac43eaa54b6aadff1e7e075355",
+          "bytes": 9719
+        },
+        {
+          "caminho": "objetos/japaneselantern.glb",
+          "papel": "objeto",
+          "sha256": "35084cf518ad3a6353aa73ea2377fa7877ed7462fe05385cb75980036ccc8757",
+          "bytes": 63616
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "luminaria",
+      "medida_mm": [
+        155.9,
+        155.9,
+        351.5
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "sweethome3d/tablefan",
+      "revisao": 1,
+      "nome": "Ventilador de mesa branco, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/68777",
+      "autor": "shivraj",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/tablefan-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c7d704511dc760f8eb6420424ed8778dd7cf9aa2e84d786bfbf74bbb1987b140",
+          "bytes": 14046
+        },
+        {
+          "caminho": "objetos/tablefan.glb",
+          "papel": "objeto",
+          "sha256": "1f6df4b3aa93d5248d1ebecfb74695d0b5f1dc2e1c386666615a13be3894f2bf",
+          "bytes": 442564
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "eletro",
+      "medida_mm": [
+        271.3,
+        218.6,
+        400.9
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "sweethome3d/ceilingfan",
+      "revisao": 1,
+      "nome": "Ventilador de três pás, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/78983",
+      "autor": "PrinterKiller",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/ceilingfan-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "94977e8f93f10b8eedd3f3f6d45ff2b9403f67e5d1ed01094e54970c807bbe5c",
+          "bytes": 5123
+        },
+        {
+          "caminho": "objetos/ceilingfan.glb",
+          "papel": "objeto",
+          "sha256": "2c99ebfd6a319561138b4c214e4e168298b440f317351641e51d335ec05ea147",
+          "bytes": 204200
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "eletro",
+      "medida_mm": [
+        912.6,
+        798.5,
+        392.0
+      ],
+      "apoio": "teto"
+    },
+    {
+      "id": "sweethome3d/riggedfan",
+      "revisao": 1,
+      "nome": "Ventilador cobre de mesa, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/80770",
+      "autor": "Kagi",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/riggedfan-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "409e5ad21aa2682b7f5d082f56384194b297e9fc6cfd04f5f6db20005d623b47",
+          "bytes": 17989
+        },
+        {
+          "caminho": "objetos/riggedfan.glb",
+          "papel": "objeto",
+          "sha256": "c2a02437b955dfeeec21a6f301965c847b421cc4c55a00dfdaded08038a60cdb",
+          "bytes": 489156
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "eletro",
+      "medida_mm": [
+        326.9,
+        206.5,
+        321.7
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "sweethome3d/pooltable",
+      "revisao": 1,
+      "nome": "Mesa de sinuca, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/67131",
+      "autor": "jeffie",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/pooltable-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a0d2f8220db13035fc180f4942f835a63cf2b874fb90c17124f6ac4778f43278",
+          "bytes": 10468
+        },
+        {
+          "caminho": "objetos/pooltable.glb",
+          "papel": "objeto",
+          "sha256": "229e8c0c0cc52035578e579ef6f8d8ce99d524042b7abd1bc52c3b9f91ffe30a",
+          "bytes": 692424
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        2559.6,
+        1392.6,
+        823.5
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/table_football",
+      "revisao": 1,
+      "nome": "Mesa de pebolim, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/65950",
+      "autor": "Jeff2207",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/table_football-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "86e668831c287507087c525ee09bb49a1d7a3b19ceb753fcc6eed76206b764ed",
+          "bytes": 18645
+        },
+        {
+          "caminho": "objetos/table_football.glb",
+          "papel": "objeto",
+          "sha256": "b385a9917f08fec97cab9cf9048c82ffeda96bc6af2b90e8ecff9dc61b398022",
+          "bytes": 532784
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1502.8,
+        1246.2,
+        1009.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/lowercornercabinet",
+      "revisao": 1,
+      "nome": "Armário de canto baixo, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/87216",
+      "autor": "Vladoffsky",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/lowercornercabinet-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "8cc4ea2be03ed89a7554f00d656a71b960c8e5476a6e592bb5556169c6502f11",
+          "bytes": 10011
+        },
+        {
+          "caminho": "objetos/lowercornercabinet.glb",
+          "papel": "objeto",
+          "sha256": "f594f9508907c3bef7c9def1c01b74cb0764299517f95284ba26e29088fd99d9",
+          "bytes": 222652
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); girado 90° no sentido anti-horário visto de cima; madeira e granito trocados por polyhaven/oak_veneer_01 (Poly Haven, CC0) e ambientcg/Granite001A (ambientCG, CC0), 512 px; malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "armario",
+      "medida_mm": [
+        823.1,
+        810.0,
+        884.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/uppercornercabinet",
+      "revisao": 1,
+      "nome": "Armário de canto aéreo, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/87216",
+      "autor": "Vladoffsky",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/uppercornercabinet-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "d6d67432137e4bc8f02e900063bebf809ec7e03d60f9682c67e37c1531ead438",
+          "bytes": 10369
+        },
+        {
+          "caminho": "objetos/uppercornercabinet.glb",
+          "papel": "objeto",
+          "sha256": "8d9c1db08ce7c6ec16fc84f31c9a8cf748bed7b2c15c10e65f60180cd8cff5cc",
+          "bytes": 80760
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); girado 90° no sentido anti-horário visto de cima; madeira trocada por polyhaven/oak_veneer_01 (Poly Haven, CC0), 512 px; vidro virou painel opaco, de propósito; malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "armario",
+      "medida_mm": [
+        810.0,
+        810.0,
+        720.0
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "sweethome3d/technicaltable1",
+      "revisao": 1,
+      "nome": "Mesa de trabalho regulável, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/2098",
+      "autor": "redsymbzone",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/technicaltable1-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c29c7c63351219253e6050338a49a7be2f7867945beb330d105f8313873b268c",
+          "bytes": 7086
+        },
+        {
+          "caminho": "objetos/technicaltable1.glb",
+          "papel": "objeto",
+          "sha256": "1734491eecbf3d52283cc48a96af2233078f92117d65f0d830e9c66ff1381de7",
+          "bytes": 20436
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); a textura de madeira que não está no pacote (caminho do autor, material Kanter) foi trocada por cor lisa de madeira (RGB 0,60; 0,42; 0,24); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        2146.6,
+        1188.4,
+        950.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "sweethome3d/technicaltable2",
+      "revisao": 1,
+      "nome": "Mesa técnica com tampo dividido, estilo simples",
+      "categoria": "objeto",
+      "fonte": "Sweet Home 3D / BlendSwap",
+      "url": "https://www.blendswap.com/blends/view/2098",
+      "autor": "redsymbzone",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/technicaltable2-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "2d90025f59755f36987d9b2196759c147819e84fad76f8e9b17381c307db022a",
+          "bytes": 8438
+        },
+        {
+          "caminho": "objetos/technicaltable2.glb",
+          "papel": "objeto",
+          "sha256": "909eed726176b7f2ca6227172487bc02a5f4543a97fd6e5c7046f1ee56e55043",
+          "bytes": 19892
+        }
+      ],
+      "alterado": "OBJ do conjunto convertido para GLB (unidade centímetro); a textura de madeira que não está no pacote (caminho do autor, material wood) foi trocada por cor lisa de madeira (RGB 0,60; 0,42; 0,24); malha sem redução; miniatura gerada por preparar-objeto",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1366.4,
+        1713.7,
+        1013.5
+      ],
+      "apoio": "chao"
     }
   ]
 }

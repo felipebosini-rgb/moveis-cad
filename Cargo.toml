@@ -27,6 +27,7 @@ members = [
     "crates/vista_corte",
     "crates/web",
     "crates/objetos",
+    "crates/biblioteca",
     "crates/preparar-objeto",
 ]
 # Ferramenta de avaliação de leitores 3DM e STEP (fora do programa, com workspace próprio): não

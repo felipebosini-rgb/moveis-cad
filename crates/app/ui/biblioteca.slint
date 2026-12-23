@@ -1,0 +1,291 @@
+// Diálogos da biblioteca da empresa (PR 9): guardar um objeto importado, editar o nome e a subcategoria de um
+// item da empresa, e excluir um item (vai para `lixeira/`, sem mexer em projeto). Os textos e as ações são do
+// Rust (`biblioteca_ui.rs`); a tela só mostra o que ele manda e devolve o que a pessoa digitou ou escolheu.
+
+import { ComboBox, LineEdit } from "std-widgets.slint";
+import { Paleta, Botao, Dialogo, CampoLeitura } from "estilo.slint";
+
+export global BibliotecaUi {
+    // ---- guardar um objeto importado (menu Móveis e bandeja da decoração pedem por `abrir-guardar`)
+    in-out property <bool> guardar-aberto: false;
+    in-out property <string> guardar-nome: "";
+    in-out property <int> guardar-subcategoria: 0;
+    in-out property <int> guardar-apoio: 0;
+    in-out property <string> guardar-fonte: "";
+    in-out property <string> guardar-licenca: "";
+    // A medida (L × P × A em mm) sai do modelo: é só leitura. "Medindo…" enquanto a thread de trabalho mede.
+    in property <string> guardar-medida: "";
+    // Quarentena do objeto (ou de uma parte): o motivo escrito, e o botão Guardar fica desligado.
+    in property <string> guardar-motivo: "";
+    // O objeto está medido e a origem da biblioteca já foi resolvida (Q1): o botão Guardar só liga então.
+    in property <bool> guardar-pronto: false;
+    in property <bool> guardar-ocupado: false;
+    // Enquanto a biblioteca é lida para achar a fonte e a licença: o texto vem do Rust.
+    in property <string> guardar-espera: "";
+    in property <string> guardar-aviso: "";
+    in property <[string]> subcategorias;
+    in property <[string]> apoios;
+    callback abrir-guardar();
+    callback guardar-confirmar();
+    callback guardar-cancelar();
+
+    // ---- editar o nome e a subcategoria de um item da empresa
+    in-out property <bool> editar-aberto: false;
+    in-out property <string> editar-nome: "";
+    in-out property <int> editar-subcategoria: 0;
+    in property <string> editar-aviso: "";
+    in property <bool> editar-ocupado: false;
+    callback editar-confirmar();
+    callback editar-cancelar();
+
+    // ---- excluir um item da empresa (confirmação)
+    in-out property <bool> excluir-aberto: false;
+    in property <string> excluir-nome: "";
+    in property <string> excluir-aviso: "";
+    in property <bool> excluir-ocupado: false;
+    callback excluir-confirmar();
+    callback excluir-cancelar();
+
+}
+
+// Um aviso em destaque (âmbar), como o do painel de dados do escritório.
+component AvisoDaBiblioteca inherits Rectangle {
+    in property <string> texto;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: #d97706;
+    background: #fffbeb;
+    HorizontalLayout {
+        padding: 10px;
+        Text {
+            text: root.texto;
+            font-family: Paleta.sans;
+            font-size: 13px;
+            color: #92400e;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component CampoDaBiblioteca inherits HorizontalLayout {
+    in property <string> rotulo;
+    in-out property <string> valor;
+    spacing: 8px;
+    Text {
+        text: root.rotulo;
+        width: 150px;
+        vertical-alignment: center;
+        font-family: Paleta.sans;
+        font-size: 14px;
+        color: Paleta.texto;
+        wrap: word-wrap;
+    }
+    LineEdit { text <=> root.valor; }
+}
+
+export component PainelGuardarNaBiblioteca inherits Dialogo {
+    largura: 640px;
+    altura: 600px;
+
+    VerticalLayout {
+        spacing: 12px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: "Guardar na biblioteca da empresa";
+                font-family: Paleta.titulo;
+                font-size: 22px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+                vertical-alignment: center;
+            }
+            Botao {
+                texto: "Fechar";
+                habilitado: !BibliotecaUi.guardar-ocupado;
+                clicado => { BibliotecaUi.guardar-cancelar(); }
+            }
+        }
+
+        Text {
+            text: "O objeto vai para a pasta da biblioteca da empresa e aparece em outros projetos, sem importar de novo. A medida sai do modelo.";
+            font-family: Paleta.sans;
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+
+        if BibliotecaUi.guardar-motivo != "": AvisoDaBiblioteca { texto: BibliotecaUi.guardar-motivo; }
+        if BibliotecaUi.guardar-espera != "": AvisoDaBiblioteca { texto: BibliotecaUi.guardar-espera; }
+        if BibliotecaUi.guardar-aviso != "": AvisoDaBiblioteca { texto: BibliotecaUi.guardar-aviso; }
+
+        CampoDaBiblioteca { rotulo: "Nome"; valor <=> BibliotecaUi.guardar-nome; }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Subcategoria";
+                width: 150px;
+                vertical-alignment: center;
+                font-family: Paleta.sans;
+                font-size: 14px;
+                color: Paleta.texto;
+            }
+            ComboBox {
+                model: BibliotecaUi.subcategorias;
+                current-index <=> BibliotecaUi.guardar-subcategoria;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Apoio";
+                width: 150px;
+                vertical-alignment: center;
+                font-family: Paleta.sans;
+                font-size: 14px;
+                color: Paleta.texto;
+            }
+            ComboBox {
+                model: BibliotecaUi.apoios;
+                current-index <=> BibliotecaUi.guardar-apoio;
+            }
+        }
+        CampoLeitura {
+            rotulo: "Medida (L × P × A, mm)";
+            valor: BibliotecaUi.guardar-medida;
+        }
+
+        Text {
+            text: "Você tem direito de usar este modelo na empresa?";
+            font-family: Paleta.sans;
+            font-size: 14px;
+            font-weight: 600;
+            color: Paleta.texto;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "Se não souber, deixe em branco e guarde assim mesmo. Fonte e licença ajudam a lembrar de onde veio o modelo.";
+            font-family: Paleta.sans;
+            font-size: 12px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        CampoDaBiblioteca { rotulo: "Fonte (opcional)"; valor <=> BibliotecaUi.guardar-fonte; }
+        CampoDaBiblioteca { rotulo: "Licença (opcional)"; valor <=> BibliotecaUi.guardar-licenca; }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Botao {
+                texto: BibliotecaUi.guardar-ocupado ? "Guardando…" : "Guardar";
+                ativo: true;
+                habilitado: BibliotecaUi.guardar-pronto && BibliotecaUi.guardar-motivo == "" && !BibliotecaUi.guardar-ocupado;
+                clicado => { BibliotecaUi.guardar-confirmar(); }
+            }
+            Botao {
+                texto: "Cancelar";
+                habilitado: !BibliotecaUi.guardar-ocupado;
+                clicado => { BibliotecaUi.guardar-cancelar(); }
+            }
+            Rectangle { }
+        }
+    }
+}
+
+export component PainelEditarNaBiblioteca inherits Dialogo {
+    largura: 560px;
+    altura: 400px;
+
+    VerticalLayout {
+        spacing: 12px;
+
+        Text {
+            text: "Editar item da empresa";
+            font-family: Paleta.titulo;
+            font-size: 22px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+        }
+        Text {
+            text: "Muda só o nome e a subcategoria. O modelo e os projetos que usam o objeto não mudam.";
+            font-family: Paleta.sans;
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        if BibliotecaUi.editar-aviso != "": AvisoDaBiblioteca { texto: BibliotecaUi.editar-aviso; }
+
+        CampoDaBiblioteca { rotulo: "Nome"; valor <=> BibliotecaUi.editar-nome; }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Subcategoria";
+                width: 150px;
+                vertical-alignment: center;
+                font-family: Paleta.sans;
+                font-size: 14px;
+                color: Paleta.texto;
+            }
+            ComboBox {
+                model: BibliotecaUi.subcategorias;
+                current-index <=> BibliotecaUi.editar-subcategoria;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Botao {
+                texto: BibliotecaUi.editar-ocupado ? "Salvando…" : "Salvar";
+                ativo: true;
+                habilitado: !BibliotecaUi.editar-ocupado;
+                clicado => { BibliotecaUi.editar-confirmar(); }
+            }
+            Botao {
+                texto: "Cancelar";
+                habilitado: !BibliotecaUi.editar-ocupado;
+                clicado => { BibliotecaUi.editar-cancelar(); }
+            }
+            Rectangle { }
+        }
+    }
+}
+
+export component PainelExcluirDaBiblioteca inherits Dialogo {
+    largura: 560px;
+    altura: 340px;
+
+    VerticalLayout {
+        spacing: 12px;
+
+        Text {
+            text: "Excluir da biblioteca da empresa?";
+            font-family: Paleta.titulo;
+            font-size: 22px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+        }
+        Text {
+            text: "Excluir \"" + BibliotecaUi.excluir-nome + "\" da biblioteca? A pasta do item vai para a lixeira da biblioteca. Os projetos que já usam este objeto não mudam.";
+            font-family: Paleta.sans;
+            font-size: 14px;
+            color: Paleta.texto;
+            wrap: word-wrap;
+        }
+        if BibliotecaUi.excluir-aviso != "": AvisoDaBiblioteca { texto: BibliotecaUi.excluir-aviso; }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Botao {
+                texto: BibliotecaUi.excluir-ocupado ? "Excluindo…" : "Excluir";
+                ativo: true;
+                habilitado: !BibliotecaUi.excluir-ocupado;
+                clicado => { BibliotecaUi.excluir-confirmar(); }
+            }
+            Botao {
+                texto: "Cancelar";
+                habilitado: !BibliotecaUi.excluir-ocupado;
+                clicado => { BibliotecaUi.excluir-cancelar(); }
+            }
+            Rectangle { }
+        }
+    }
+}

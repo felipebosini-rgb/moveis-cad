@@ -264,7 +264,9 @@ pub fn itens_da_aba<'a>(acervo: &'a Acervos, aba: Aba, busca: &str) -> Vec<&'a I
 }
 
 /// A escolha que sobra depois de mudar a busca: o item escolhido continua só se a busca e o filtro ainda o
-/// deixam na grade. Busca que o esconde limpa a escolha, como o filtro faz.
+/// deixam na grade. (A grade da tela, com a biblioteca da empresa, usa `biblioteca_tela::escolha_que_sobra`;
+/// esta regra segue para o acervo sozinho e é testada aqui.) Busca que o esconde limpa a escolha, como o filtro faz.
+#[cfg(test)]
 pub fn escolha_depois_da_busca(
     acervo: &Acervos,
     aba: Aba,
@@ -433,7 +435,9 @@ fn ler_texto(pasta: &Path, relativo: &str) -> String {
 
 /// O que a tela do acervo mostra: se o acervo está instalado (e, se não está, o título e o motivo), o
 /// resumo, a linha de filtros (só na aba Objetos), e os itens da aba que a busca e o filtro aceitam.
-/// Função pura: a janela só leva o resultado.
+/// Função pura: a janela só leva o resultado. A grade da janela junta a biblioteca da empresa, então
+/// os campos de filtros e itens são lidos pelos testes; a janela usa `biblioteca_tela`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct EstadoDaTela<'a> {
     pub instalado: bool,
     /// O título do quadro de "sem acervo" ([`SEM_ACERVO`]), ou vazio quando o acervo está instalado.
@@ -446,6 +450,7 @@ pub struct EstadoDaTela<'a> {
     /// O filtro que vale agora ("Todos" fora da aba Objetos).
     pub filtro: FiltroDeObjeto,
     /// O texto da grade quando nada passa (diz se foi a busca ou o filtro).
+    #[cfg_attr(test, allow(dead_code))]
     pub texto_vazio: String,
     pub itens: Vec<&'a Item>,
 }
@@ -649,7 +654,7 @@ pub fn reduzir(imagem: &ImagemRgba8, lado: u32) -> Miniatura {
 }
 
 /// Um número de milímetros inteiro com ponto a cada três dígitos, como a tela mostra: "2.100".
-fn milhar(mm: u64) -> String {
+pub(crate) fn milhar(mm: u64) -> String {
     let digitos = mm.to_string();
     let mut texto = String::with_capacity(digitos.len() + digitos.len() / 3);
     for (i, c) in digitos.chars().enumerate() {

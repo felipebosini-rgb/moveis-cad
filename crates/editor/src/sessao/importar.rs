@@ -288,9 +288,73 @@ impl PedidoDeImportacao {
         Ok(ObjetoDoAcervoPreparado {
             id: id.to_owned(),
             importacao,
+            aviso: None,
+        })
+    }
+
+    /// Lê um objeto da biblioteca da empresa (o `glb` já foi conferido pelo sha256 por quem o lê do
+    /// disco) e interpreta a cena, sem a sessão, como [`PedidoDeImportacao::preparar_objeto_do_acervo`].
+    /// O exame roda de novo aqui: o que sai da biblioteca passa pelo mesmo caminho de qualquer
+    /// importação.
+    /// `arquivo` é o nome que o GLB leva no projeto (ver [`crate::biblioteca_empresa::arquivo_do_item`]): com o código
+    /// do item, guardado de novo ele ainda acha a origem.
+    pub fn preparar_objeto_da_biblioteca(
+        self,
+        glb: &[u8],
+        nome: &str,
+        arquivo: &str,
+        acomp: &Acompanhamento,
+    ) -> Result<ObjetoDoAcervoPreparado, ErroImportar> {
+        if acomp.cancelado() {
+            return Err(ErroImportar::Arquivo(ErroImportacao::Cancelado));
+        }
+        let mut importacao = self.preparar(glb, arquivo, &SemRecursos, acomp)?;
+        importacao.definir_nome(nome.to_owned());
+        // B06, B12 e B17: a pessoa já decidiu ao importar (é o que deixou o objeto guardável), e o GLB guardado é a
+        // versão que ela aceitou. Perguntar de novo deixaria o objeto guardado sem inserção possível (B2, e o B17
+        // que sobrava). A decisão de quem importa vale aqui também.
+        manter_decisoes_da_biblioteca(&mut importacao)?;
+        Ok(ObjetoDoAcervoPreparado {
+            id: ID_DA_BIBLIOTECA.to_owned(),
+            importacao,
+            aviso: None,
         })
     }
 }
+
+/// Responde "Manter" às decisões B06, B12 e B17 ainda pendentes (ver [`PedidoDeImportacao::preparar_objeto_da_biblioteca`]).
+fn manter_decisoes_da_biblioteca(importacao: &mut Importacao) -> Result<(), ErroImportar> {
+    let pendentes: Vec<usize> = importacao
+        .decisoes()
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| {
+            matches!(
+                d.codigo,
+                inspecao::Codigo::B06 | inspecao::Codigo::B12 | inspecao::Codigo::B17
+            ) && d.resposta == crate::importacao::RespostaDeDecisao::Pendente
+        })
+        .map(|(i, _)| i)
+        .collect();
+    for i in pendentes {
+        importacao.responder_decisao(i, false)?;
+    }
+    Ok(())
+}
+
+/// A mensagem da barra depois de inserir um objeto do acervo ou da biblioteca. Quando o objeto entrou isolado (quarentena),
+/// a mensagem diz isso, e não só "Inserido".
+pub fn mensagem_de_insercao(origem: &str, nome: &str, isolado: bool) -> String {
+    if isolado {
+        format!("Inserido {origem}: {nome} (decoração, em quarentena: não passou no exame)")
+    } else {
+        format!("Inserido {origem}: {nome} (decoração, base no piso)")
+    }
+}
+
+/// O id que um objeto inserido da biblioteca da empresa leva no [`ObjetoDoAcervoPreparado`] (não é um
+/// item do acervo). Serve para o passo de desfazer dizer de onde veio.
+pub const ID_DA_BIBLIOTECA: &str = "biblioteca-da-empresa";
 
 /// Um objeto do acervo (`.glb`) já lido, conferido e interpretado fora da sessão: é `Send`, então
 /// [`PedidoDeImportacao::preparar_objeto_do_acervo`] pode rodar em segundo plano e o resultado
@@ -298,6 +362,8 @@ impl PedidoDeImportacao {
 pub struct ObjetoDoAcervoPreparado {
     id: String,
     importacao: Importacao,
+    /// Aviso de quem entrou de outro jeito que o pedido (a receita que não bateu, N9); vai para a barra depois de inserir.
+    aviso: Option<String>,
 }
 
 impl ObjetoDoAcervoPreparado {
@@ -312,9 +378,31 @@ impl ObjetoDoAcervoPreparado {
         self.importacao.aquecer_impressao_de_geometria();
     }
 
+    /// Se a impressão de geometria já está calculada (ver [`ObjetoDoAcervoPreparado::aquecer_impressao_de_geometria`]).
+    pub fn impressao_calculada(&self) -> bool {
+        self.importacao.impressao_calculada()
+    }
+
     /// Nome em português do item no acervo (usado no objeto e no passo de desfazer).
     pub fn nome(&self) -> &str {
         self.importacao.nome()
+    }
+
+    /// O aviso de quem entrou de outro jeito que o pedido (ver [`crate::biblioteca_empresa::Entrada`]), se há.
+    pub fn aviso(&self) -> Option<&str> {
+        self.aviso.as_deref()
+    }
+
+    /// Junta o aviso que a inserção deve mostrar depois de entrar.
+    pub fn com_aviso(mut self, aviso: Option<String>) -> Self {
+        self.aviso = aviso;
+        self
+    }
+
+    /// Se o objeto vai entrar no projeto isolado (quarentena): o exame o recusou, mas a pessoa o liberou ou ele
+    /// é de um item da biblioteca que a quarentena não barra na inserção.
+    pub fn entra_isolado(&self) -> bool {
+        self.importacao.estado_de_saude() == crate::importacao::EstadoDeSaude::VaiEntrarIsolado
     }
 }
 
@@ -641,6 +729,51 @@ impl Sessao {
         resultado
     }
 
+    /// Insere no projeto, como decoração, um objeto da biblioteca da empresa (o `glb` já lido e conferido
+    /// pelo sha256 por quem o tirou da pasta), **numa transação desfazível só** chamada
+    /// `"Inserir <nome> da biblioteca"`. O exame roda de novo aqui, como em qualquer importação. O
+    /// `glb` vai para o `.axarq` (o projeto fica autossuficiente).
+    pub fn inserir_objeto_da_biblioteca(
+        &mut self,
+        glb: &[u8],
+        nome: &str,
+        posicao: Option<PontoPlanta>,
+    ) -> Result<Id<ObjetoMalha>, ErroImportar> {
+        self.inserir_objeto_da_biblioteca_do_arquivo(
+            glb,
+            nome,
+            crate::biblioteca_empresa::ARQUIVO_SEM_ITEM,
+            posicao,
+        )
+    }
+
+    /// Como [`Sessao::inserir_objeto_da_biblioteca`], com o nome do arquivo que o GLB leva no projeto (o do item, ver
+    /// [`crate::biblioteca_empresa::arquivo_do_item`]). Quem o leva guardado de novo acha a origem por ele.
+    pub fn inserir_objeto_da_biblioteca_do_arquivo(
+        &mut self,
+        glb: &[u8],
+        nome: &str,
+        arquivo: &str,
+        posicao: Option<PontoPlanta>,
+    ) -> Result<Id<ObjetoMalha>, ErroImportar> {
+        let mut isolado = false;
+        let resultado = self.pedido_de_importacao().and_then(|pedido| {
+            let preparado = pedido.preparar_objeto_da_biblioteca(
+                glb,
+                nome,
+                arquivo,
+                &Acompanhamento::default(),
+            )?;
+            isolado = preparado.entra_isolado();
+            self.aplicar_objeto_do_acervo_sem_mensagem(&preparado, posicao)
+        });
+        self.mensagem = match &resultado {
+            Ok(_) => mensagem_de_insercao("da biblioteca", nome, isolado),
+            Err(e) => format!("Não foi possível inserir {nome}: {e}"),
+        };
+        resultado
+    }
+
     /// Aplica no projeto um objeto do acervo já lido e interpretado em segundo plano por
     /// [`PedidoDeImportacao::preparar_objeto_do_acervo`], **numa transação desfazível só** chamada
     /// `"Inserir <nome> do acervo"`.
@@ -656,10 +789,19 @@ impl Sessao {
     ) -> Result<Id<ObjetoMalha>, ErroImportar> {
         self.sair_do_modo_antes_de_agir();
         let nome = preparado.nome().to_owned();
+        let origem = if preparado.id() == ID_DA_BIBLIOTECA {
+            "da biblioteca"
+        } else {
+            "do acervo"
+        };
         let resultado = self.aplicar_objeto_do_acervo_sem_mensagem(preparado, posicao);
         match &resultado {
             Ok(_) => {
-                self.mensagem = format!("Inserido do acervo: {nome} (decoração, base no piso)");
+                let mensagem = mensagem_de_insercao(origem, &nome, preparado.entra_isolado());
+                self.mensagem = match preparado.aviso() {
+                    Some(aviso) => format!("{mensagem}. {aviso}"),
+                    None => mensagem,
+                };
             }
             Err(e) => {
                 self.mensagem = format!("Não foi possível inserir {nome}: {e}");
@@ -673,7 +815,12 @@ impl Sessao {
         preparado: &ObjetoDoAcervoPreparado,
         posicao: Option<PontoPlanta>,
     ) -> Result<Id<ObjetoMalha>, ErroImportar> {
-        let passo = format!("Inserir {} do acervo", preparado.nome());
+        let origem = if preparado.id() == ID_DA_BIBLIOTECA {
+            "da biblioteca"
+        } else {
+            "do acervo"
+        };
+        let passo = format!("Inserir {} {origem}", preparado.nome());
         let resultado = self.confirmar_sem_mensagem(
             &preparado.importacao,
             ComoEntra::Decoracao,

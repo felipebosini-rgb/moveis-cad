@@ -292,8 +292,9 @@ pub enum TipoParametrico {
 
 /// A receita de um eletrodoméstico gerado por código: a medida do que o manual diz (largura,
 /// profundidade, altura em mm, nessa ordem, eixos X, Y e Z), a folga total do nicho em cada eixo
-/// e o acabamento. O `ObjetoMalha` guarda a receita junto do GLB que ela gerou.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+/// e o acabamento. O `ObjetoMalha` guarda a receita junto do GLB que ela gerou. A biblioteca da empresa
+/// guarda a mesma receita em JSON e a lê de volta com o mesmo formato (quem lê confere com `e_valida`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ObjetoParametrico {
     pub tipo: TipoParametrico,
     /// Largura, profundidade e altura (X, Y, Z), em mm.

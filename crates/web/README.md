@@ -83,8 +83,9 @@ A thread da página não toca no OPFS; ela conversa com o worker por mensagens.
   enviadas, e o worker as recusa, então o disco fica num prefixo das operações. A tela mostra "Não foi
   possível guardar neste iPad", com "Exportar agora" (monta o `.axarq` do projeto em memória, com as
   alterações feitas) e "Recarregar". Recarregar é o único jeito de voltar a gravar nesta aba. Com a gravação
-  parada e alterações só na memória, "Projetos" e "Recarregar" pedem confirmação na própria tela, com
-  "Exportar agora" ao lado.
+  parada e alterações só na memória, "Recarregar" pede confirmação na própria tela, com um "Exportar"
+  por projeto que tem alteração só na memória. "Projetos" vai à lista sem perguntar: a alteração fica na aba
+  e volta com ela (ver "Vários projetos abertos").
 - **Gravação atômica:** cada arquivo (o `.axarq` e o diário) é escrito em `<nome>.tmp` e depois trocado pelo
   `move()`. Se o `move` falhar, o worker confere que o `.tmp` ainda existe (se não existe, o `move` já trocou
   e nada é apagado), apaga o destino e tenta de novo. Se o segundo `move` também falhar, o `.tmp` fica com o
@@ -128,6 +129,42 @@ A thread da página não toca no OPFS; ela conversa com o worker por mensagens.
 
 Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules node testes/opfs.mjs`.
 
+## Vários projetos abertos
+
+- **Importar vários:** o botão aceita vários `.axarq`. Eles entram um depois do outro, na ordem da escolha; uma
+  falha não para os seguintes. No fim, um aviso: a contagem, uma linha por nome trocado ("já existia: guardado
+  como …") e uma por falha (com `role="alert"`). "Abrir" (ou "Abrir os N") abre os recém-importados em abas.
+  Enquanto importa, "Guardando N de M…". Um nome com aba aberta nesta página não é escolhido.
+- **Faixa "Projetos abertos":** dentro do cabeçalho, ao lado de "Projetos" e do botão "Abrir…". O título some
+  da vista (fica para o leitor de tela). "•" se há alteração não salva ou ainda não confirmada pelo aparelho;
+  "×" fecha. Trocar de aba ou ir a "Projetos" não fecha nada e não solta a posse. Cada aba guarda a sua vista
+  (planta, zoom, 3D, órbita) e o rascunho do nome. A cena 3D é solta quando a aba sai da frente.
+- **Fechar:** sem alteração, fecha depois de o aparelho confirmar o que a aba mandou (a aba fica em "Fechando…"
+  enquanto espera; se a confirmação falha, segue aberta com o aviso). Com alteração, pergunta na tela: "Salvar e
+  fechar", "Fechar sem salvar" ou "Cancelar". Com a gravação parada, "Exportar agora", "Fechar e perder" ou
+  "Cancelar". Fechar solta a posse uma vez. Com a aba esperando o aparelho, o "×" não faz nada; uma alteração
+  feita nessa espera faz a pergunta voltar. "Fechar sem salvar" volta à pergunta se o diário não está protegido
+  ou se a alteração só existe na memória. Com a gravação parada, a aba de recuperação fecha na hora (não espera).
+- **Fechar durante a abertura:** a aba sai da faixa, mas a base fica reservada até a posse voltar e ser solta
+  (estágio `Cancelando` em `tela/abas.rs`). Abrir de novo nesse intervalo continua a mesma abertura, sem outra
+  posse. "Apagar" fica recusado. Se a posse vence o prazo, a aba sai e a posse é solta na mesma hora (o `soltar`
+  vai antes de qualquer pedido seguinte na fila do worker).
+- **Gravação parada:** com alteração só na memória (não salva, ou que o aparelho não confirmou), o aviso forte
+  traz um botão "Exportar" por projeto. Com um só, "Exportar agora". "Recarregar" pede confirmação se algum
+  aberto tem alteração só na memória. Regra pura em `guarda::so_na_memoria`.
+- **Abrir vários:** "Abrir os N" só traz a frente para o primeiro se a frente não mudou desde o toque. Uma
+  abertura que termina depois não rouba a frente. As falhas e o teto vão num aviso só, no fim, com o nome do
+  projeto ("Não foi possível abrir “sala”: …"). Enquanto abre, a lista fica desligada (`ocupado`): quem está na
+  fila não se apaga nem se abre de novo por outro toque. Uma abertura que falha ou não cabe no teto devolve a
+  frente à aba (ou à lista) de onde se tocou, não à vizinha; o próximo que couber toma a frente se a pessoa não
+  mudou de aba. A recuperação também mostra o aviso da tela (por exemplo, o da importação).
+- **Teto:** 5 projetos abertos e 300 MiB de memória estimada, pela conta de `src/abertos.rs` (função pura, com
+  testes no Linux). Um projeto sozinho sempre abre. Acima do teto, o aviso diz qual fechar.
+- **Mesmo projeto:** abrir um projeto já aberto nesta página só traz a aba para a frente; na lista ele mostra
+  "Ir para o projeto" e "Apagar" fica desligado. `abrir_projeto`, `abrir_varios` e `apagar_projeto` conferem isso.
+- **Testes:** `cargo test -p web` (módulos `abertos` e `guarda`) e, no navegador,
+  `NODE_PATH=/opt/node-tools/node_modules node testes/abas.mjs` (com WebGPU por software, como o `abrir.mjs`).
+
 ## Onde fica o quê
 
 - `src/abrir.rs`: bytes do `.axarq` → projeto (`DocumentoLocal::importar` + `abrir` em memória), com os limites do iPad.
@@ -136,7 +173,8 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
 - `src/orbita.rs`: giro, zoom e deslocamento da vista 3D pelo toque, e o tamanho do alvo do desenho (lógica pura, testada no Linux).
 - `src/vista_3d.rs`: a vista 3D (T0-c2): o `vista3d` desenha com WebGPU numa textura e um passe copia para o `<canvas>`. Só no alvo do navegador (wasm). A cena é leve: chapas e obra, sem decorações importadas, sombreado com arestas (sem Realista nem luz indireta).
 - `src/relogio.rs`: relógio do navegador (`Date.now()`, `performance.now()`).
-- `src/tela.rs`: as telas em Leptos.
+- `src/abertos.rs`: as regras das abas (ordem, quem fica na frente ao fechar, nome repetido, teto de quantidade e de memória). Função pura.
+- `src/tela.rs`: as telas em Leptos (a lista, a importação, o projeto aberto, a recuperação). `src/tela/abas.rs`: os projetos abertos (estado, abrir, fechar, teto, confirmação do aparelho); `src/tela/faixa.rs`: a faixa e as perguntas de fechar e exportar.
 - `index.html`: casca, CSS, meta viewport do iPad, registro do service worker.
 - `sw.js`: service worker. O bloco entre os marcadores `@@BUILD` é reescrito pelo gancho.
 - `Trunk.toml` e `gerar-sw.sh`: configuração do trunk e o gancho que gera a lista e a versão.

@@ -27,7 +27,8 @@
 //   Falha num pedido com `id` volta como {tipo:"falha", id, mensagem}.
 //
 // Mensagem de teste (só a página de teste a manda, nunca a casca): {tipo:"teste", atrasoMs,
-// falharProxima, falharMove, falharPosse, morrer}. Sem ela, nada disto acontece.
+// atrasoPosseMs, falharProxima, falharMove, falharPosse, morrer}. Sem ela, nada disto acontece.
+// atrasoPosseMs segura a posse com o lock já pego (a outra aba vê o projeto como só leitura até lá).
 //
 // Os arquivos ficam em <origem>/projetos/. Um projeto são os arquivos `<base>.axarq`,
 // `<base>.recuperacao...` e os temporários `<arquivo>.tmp` de uma troca (do `.axarq` e do diário).
@@ -48,7 +49,7 @@ const recemSoltadas = new Set();
 // Depois da primeira falha de gravação, o disco fica num prefixo das operações.
 let quebrada = false;
 // Só para os testes do navegador (ver o cabeçalho): desligadas por padrão.
-const teste = { atrasoMs: 0, falharProxima: 0, falharMove: 0, falharPosse: 0 };
+const teste = { atrasoMs: 0, atrasoPosseMs: 0, falharProxima: 0, falharMove: 0, falharPosse: 0 };
 
 function esperar(ms) {
   return new Promise((ok) => setTimeout(ok, ms));
@@ -309,6 +310,7 @@ async function tratar(mensagem) {
         const jaTinha = posses.has(chave);
         const ok = await pedirLock(chave);
         try {
+          if (teste.atrasoPosseMs > 0) await esperar(teste.atrasoPosseMs);
           if (teste.falharPosse > 0) {
             teste.falharPosse -= 1;
             throw new Error("posse recusada pelo teste");
@@ -383,6 +385,7 @@ async function tratar(mensagem) {
 
 function configurarTeste(mensagem) {
   if ("atrasoMs" in mensagem) teste.atrasoMs = mensagem.atrasoMs;
+  if ("atrasoPosseMs" in mensagem) teste.atrasoPosseMs = mensagem.atrasoPosseMs;
   if ("falharProxima" in mensagem) teste.falharProxima = mensagem.falharProxima;
   if ("falharMove" in mensagem) teste.falharMove = mensagem.falharMove;
   if ("falharPosse" in mensagem) teste.falharPosse = mensagem.falharPosse;

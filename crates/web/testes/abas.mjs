@@ -1,0 +1,949 @@
+// Teste de navegador dos vários projetos abertos no iPad (T1, PR 1): a faixa de abas, o teto, a troca de
+// aba sem perder nada, o fechar com pergunta, a outra janela e a gravação parada.
+// Serve o dist do trunk, abre a página num iPad (1180x820, com toque) e confere:
+//   escolher 3 arquivos de uma vez (um inválido) -> "Guardando 1 de 3…" enquanto importa; o aviso de erro
+//     traz os 2 bons e o motivo do ruim; "Abrir os 2" -> 2 abas, na ordem, a primeira na frente;
+//   renomear na aba 1, ir à 2, voltar: a alteração, o "•" da faixa e a vista da planta continuam; a aba 3D
+//     fica marcada ao voltar, e a cena 3D é solta (a GPU é destruída) ao sair dela;
+//   "Projetos" não fecha nenhuma aba;
+//   fechar com pendência: Cancelar (segue aberta), Salvar e fechar (o salvo volta ao abrir), Fechar sem
+//     salvar (reabrir oferece a recuperação, e "Voltar à lista" a fecha de novo);
+//   com o projeto aberto, "Ir para o projeto" no lugar de "Abrir" e "Apagar" desligado com a dica;
+//   abrir o que já está aberto só traz a aba para a frente; dois toques rápidos não abrem duas vezes;
+//   o 6º projeto é recusado com aviso ("Feche um para abrir …");
+//   outra janela vê o projeto da aba de trás como só leitura, e consegue escrever depois que ele fecha;
+//   gravação parada com 2 pendentes -> um botão de exportar por projeto;
+//   fechar durante a abertura (a faixa larga, Apagar recusado, reabrir na mesma abertura, a posse só
+//     volta com o soltar); a abertura que não rouba a frente; a falha de abertura com o nome do projeto,
+//     e a falha volta à lista (não à vizinha);
+//   fechar com o aparelho ainda confirmando (atrasoMs): o × espera, e a alteração feita na espera faz a
+//     pergunta voltar; "Abrir os 2" com a lista desligada enquanto abre, e o segundo toma a frente se o
+//     primeiro falha; a recuperação com o aviso da importação na frente, e a falha volta à aba de onde se
+//     tocou; com a gravação parada, fechar a recuperação fecha na hora;
+//   salvar que falha e "Salvar e fechar" (não fecha, e exporta); a aba de trás com o botão de exportar;
+//   a órbita 3D e o rascunho do nome sobrevivem a trocar de aba; importar homônimo de aberto;
+//   a outra janela escreve, renomeia, salva e reabre;
+//   sem erro no console.
+//
+// Uso (depois de `trunk build --release` em crates/web):
+//   NODE_PATH=/opt/node-tools/node_modules node crates/web/testes/abas.mjs
+//
+// Variáveis: AXIORDOS_DIST (pasta do build; padrão ../dist) e AXIORDOS_CAPTURAS (pasta das capturas;
+// padrão /tmp). Usa o Chromium do Playwright que já está instalado (não roda `playwright install`).
+//
+// As falhas do worker vêm de mensagens de teste ({tipo: "teste"}) enviadas pelo objeto Worker da página
+// (guardado por um gancho antes de a página carregar). A casca nunca as manda.
+
+import { createServer } from 'node:http';
+import { readFile, stat, mkdtemp } from 'node:fs/promises';
+import { extname, join, normalize, dirname, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright');
+
+const AQUI = dirname(fileURLToPath(import.meta.url));
+const DIST = process.env.AXIORDOS_DIST ?? join(AQUI, '..', 'dist');
+const EXEMPLO = join(AQUI, '..', '..', 'arquivo', 'tests', 'dados', 'exemplo-v22.axarq');
+const CAPTURAS = process.env.AXIORDOS_CAPTURAS ?? '/tmp';
+
+const OPCOES_IPAD = {
+  viewport: { width: 1180, height: 820 },
+  deviceScaleFactor: 2,
+  isMobile: true,
+  hasTouch: true,
+  acceptDownloads: true,
+};
+
+const TIPOS = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json',
+  '.webmanifest': 'application/manifest+json',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+};
+
+// As flags do WebGPU por software (as mesmas do `abrir.mjs`): sem elas a vista 3D não tem dispositivo.
+const ARGS_WEBGPU = [
+  '--enable-unsafe-webgpu',
+  '--enable-features=Vulkan,SkipGpuWatchdog',
+  '--use-vulkan=swiftshader',
+  '--disable-vulkan-surface',
+  '--use-angle=vulkan',
+];
+
+// Antes de qualquer script da página: guarda cada Worker criado (o do armazenamento é o único), para o
+// teste lhe mandar mensagens; e guarda os dispositivos de GPU, para ver se a cena 3D foi solta.
+const GANCHO = `
+  const Original = window.Worker;
+  window.Worker = function (...args) {
+    const worker = new Original(...args);
+    (window.__workers ??= []).push(worker);
+    return worker;
+  };
+  if (typeof GPUAdapter !== 'undefined') {
+    const pedir = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = function (...a) {
+      return pedir.apply(this, a).then((d) => {
+        (window.__dispositivos ??= []).push(d);
+        d.lost.then((info) => {
+          d.__motivo = info.reason;
+        });
+        return d;
+      });
+    };
+  }
+`;
+
+function servir() {
+  const servidor = createServer(async (pedido, resposta) => {
+    try {
+      const caminho = normalize(decodeURIComponent(new URL(pedido.url, 'http://x').pathname));
+      let arquivo = join(DIST, caminho === '/' ? 'index.html' : caminho);
+      if (arquivo !== DIST && !arquivo.startsWith(DIST + sep)) throw new Error('fora da pasta');
+      if ((await stat(arquivo)).isDirectory()) arquivo = join(arquivo, 'index.html');
+      const corpo = await readFile(arquivo);
+      resposta.writeHead(200, { 'content-type': TIPOS[extname(arquivo)] ?? 'application/octet-stream' });
+      resposta.end(corpo);
+    } catch {
+      resposta.writeHead(404, { 'content-type': 'text/plain' });
+      resposta.end('nao encontrado');
+    }
+  });
+  return new Promise((ok) => servidor.listen(0, '127.0.0.1', () => ok(servidor)));
+}
+
+const falhas = [];
+function confere(condicao, descricao) {
+  console.log(`${condicao ? 'ok   ' : 'FALHA'} ${descricao}`);
+  if (!condicao) falhas.push(descricao);
+}
+
+function ligarErros(pagina, erros) {
+  pagina.on('pageerror', (erro) => erros.push(`excecao: ${erro.message}`));
+  pagina.on('console', (msg) => {
+    if (msg.type() === 'error') erros.push(`console: ${msg.text()}`);
+  });
+}
+
+async function novoContexto(navegador) {
+  const contexto = await navegador.newContext(OPCOES_IPAD);
+  await contexto.addInitScript(GANCHO);
+  return contexto;
+}
+
+// Manda uma mensagem de teste ao worker da página (só o teste faz isso).
+async function testeDoWorker(pagina, flags) {
+  await pagina.evaluate((f) => window.__workers.at(-1).postMessage({ tipo: 'teste', ...f }), flags);
+}
+
+async function esperarLista(pagina) {
+  await pagina.waitForSelector('h2:has-text("Projetos neste iPad")', { timeout: 30_000 });
+}
+
+async function esperarRodape(pagina, texto, limiteMs = 20_000) {
+  await pagina.waitForFunction(
+    (t) => document.querySelector('footer.rodape')?.textContent?.includes(t),
+    texto,
+    { timeout: limiteMs },
+  );
+}
+
+async function esperarTexto(pagina, texto, limiteMs = 20_000) {
+  await pagina.waitForFunction((t) => document.body.innerText.includes(t), texto, { timeout: limiteMs });
+}
+
+async function esperarErroForte(pagina, trecho, limiteMs = 30_000) {
+  await pagina.waitForFunction(
+    (t) => [...document.querySelectorAll('.erro-forte')].some((e) => e.textContent.includes(t)),
+    trecho,
+    { timeout: limiteMs },
+  );
+}
+
+async function textoDoErroForte(pagina) {
+  return pagina.locator('.erro-forte').first().innerText().catch(() => '');
+}
+
+// O resumo existe na aba de planta e na de 3D, mas fica oculto na 3D: confere-se que está na página.
+async function resumoDaTela(pagina) {
+  await pagina.waitForSelector('.resumo', { state: 'attached', timeout: 30_000 });
+  // Na aba 3D não há imagem da planta: só espera a imagem quando ela existe.
+  await pagina.waitForFunction(() => {
+    const img = document.querySelector('img.planta-img');
+    return !img || img.complete;
+  }, null, { timeout: 30_000 });
+  const linhas = await pagina.$$eval('.resumo .linha', (els) =>
+    els.map((el) => [el.querySelector('dt')?.textContent ?? '', el.querySelector('dd')?.textContent ?? '']),
+  );
+  return Object.fromEntries(linhas);
+}
+
+// As abas da faixa, na ordem: o nome-base, se há alteração não salva, e se é a da frente.
+async function abasDaFaixa(pagina) {
+  return pagina.$$eval('.projeto-aberto', (els) =>
+    els.map((el) => {
+      const nome = el.querySelector('.projeto-aberto-nome');
+      const rotulo = nome.getAttribute('aria-label') ?? '';
+      return {
+        nome: rotulo.replace(', alterações não salvas', ''),
+        pendente: rotulo.includes('alterações não salvas'),
+        atual: el.classList.contains('atual') && nome.getAttribute('aria-current') === 'page',
+      };
+    }),
+  );
+}
+
+async function temPendente(pagina, base) {
+  return (await abasDaFaixa(pagina)).find((aba) => aba.nome === base)?.pendente ?? false;
+}
+
+// O botão de uma aba da faixa (pelo nome-base; com o "•" o rótulo muda).
+function botaoDaAba(pagina, base, pendente = false) {
+  const nome = pendente ? `${base}, alterações não salvas` : base;
+  return pagina.getByRole('button', { name: nome, exact: true });
+}
+
+// Fecha a aba `base` pelo "×" da faixa. Só o "×" solta a posse: "Projetos" não fecha.
+async function fecharAba(pagina, base) {
+  await pagina.getByRole('button', { name: `Fechar ${base}`, exact: true }).click();
+  await pagina.waitForFunction(
+    (b) => ![...document.querySelectorAll('button.projeto-aberto-fechar')].some((e) => e.getAttribute('aria-label') === `Fechar ${b}`),
+    base,
+    { timeout: 20_000 },
+  );
+}
+
+async function irParaLista(pagina) {
+  const voltar = pagina.locator('nav.projetos-abertos button.projetos-lista');
+  if (await voltar.isVisible().catch(() => false)) await voltar.click();
+  await esperarLista(pagina);
+}
+
+// A linha do projeto pelo nome-base na lista.
+async function linhaDe(pagina, base) {
+  const textos = await pagina.locator('article.projeto h3').allInnerTexts();
+  const i = textos.indexOf(base);
+  if (i < 0) throw new Error(`sem a linha "${base}" (a lista tem: ${textos.join(', ')})`);
+  return pagina.locator('article.projeto').nth(i);
+}
+
+// Abre pela lista (ou traz para a frente, se já está aberto: o botão é "Ir para o projeto").
+async function abrirDaLista(pagina, base) {
+  await irParaLista(pagina);
+  const linha = await linhaDe(pagina, base);
+  await linha.getByRole('button', { name: /^(Abrir|Ir para o projeto)$/ }).click();
+}
+
+async function esperarListaCom(pagina, nomes) {
+  await pagina.waitForFunction(
+    (esperados) => {
+      const textos = [...document.querySelectorAll('article.projeto h3')].map((h) => h.textContent);
+      return esperados.every((n) => textos.includes(n));
+    },
+    nomes,
+    { timeout: 30_000 },
+  );
+}
+
+async function renomearEEsperar(pagina, nome) {
+  await pagina.locator('label.rotulo-campo input.campo').fill(nome);
+  await pagina.getByRole('button', { name: 'Renomear', exact: true }).click();
+  await esperarRodape(pagina, 'Guardado só neste iPad');
+}
+
+// Dois dedos afastados na planta: eventos de ponteiro sintéticos no palco (o CDP não entregava o toque
+// neste ambiente). Os gestos (`gesto.rs`) só leem o id, a posição e o tipo do ponteiro.
+async function pinca(pagina) {
+  await pagina.locator('.palco').evaluate((palco) => {
+    const ev = (tipo, id, x, y) =>
+      palco.dispatchEvent(
+        new PointerEvent(tipo, { pointerId: id, pointerType: 'touch', isPrimary: id === 1, clientX: x, clientY: y, bubbles: true, cancelable: true }),
+      );
+    const r = palco.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    ev('pointerdown', 1, cx - 40, cy);
+    ev('pointerdown', 2, cx + 40, cy);
+    for (let i = 1; i <= 10; i++) {
+      const d = 40 + i * 8;
+      ev('pointermove', 1, cx - d, cy);
+      ev('pointermove', 2, cx + d, cy);
+    }
+    ev('pointerup', 1, cx - 120, cy);
+    ev('pointerup', 2, cx + 120, cy);
+  });
+}
+
+// Renomear com a gravação já parada: a alteração fica só na memória (o rodapé não volta a "Guardado").
+async function renomearSemEsperar(pagina, nome) {
+  await pagina.locator('label.rotulo-campo input.campo').fill(nome);
+  await pagina.getByRole('button', { name: 'Renomear', exact: true }).click();
+}
+
+// O transform da lâmina da planta: a vista (zoom e posição) dela.
+async function transformDaLamina(pagina) {
+  return pagina.locator('.lamina').first().evaluate((el) => el.style.transform);
+}
+
+// Um arquivo para o `setInputFiles` (o nome, o tipo e os bytes).
+function arquivo(nome, bytes) {
+  return { name: nome, mimeType: 'application/octet-stream', buffer: bytes };
+}
+
+async function capturar(pagina, nome) {
+  const caminho = join(CAPTURAS, nome);
+  await pagina.screenshot({ path: caminho }).catch(() => {});
+  console.log(`captura: ${caminho}`);
+}
+
+// A imagem do canvas da 3D guardada com um nome, e a fração de pixels que mudam entre duas delas
+// (o mesmo critério de abrir.mjs).
+async function guardarCaptura(pagina, nome) {
+  const png = await pagina.locator('canvas.tela3d').screenshot();
+  await pagina.evaluate(
+    async ({ b64, nome }) => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + b64;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      const x = c.getContext('2d');
+      x.drawImage(img, 0, 0);
+      (window.__capturas ??= {})[nome] = x.getImageData(0, 0, c.width, c.height).data;
+    },
+    { b64: png.toString('base64'), nome },
+  );
+}
+
+async function diferencaEntre(pagina, a, b) {
+  return pagina.evaluate(
+    ([a, b]) => {
+      const A = window.__capturas[a];
+      const B = window.__capturas[b];
+      let n = 0;
+      for (let i = 0; i < A.length; i += 4) {
+        if (Math.abs(A[i] - B[i]) + Math.abs(A[i + 1] - B[i + 1]) + Math.abs(A[i + 2] - B[i + 2]) > 30) n++;
+      }
+      return n / (A.length / 4);
+    },
+    [a, b],
+  );
+}
+
+const EXEMPLO_BYTES = await readFile(EXEMPLO);
+const RUIM = Buffer.from('isto nao e um projeto do Axiordos Arq');
+
+const servidor = await servir();
+const base = `http://127.0.0.1:${servidor.address().port}/`;
+const navegador = await chromium.launch({ headless: true, args: ARGS_WEBGPU });
+const errosGerais = [];
+
+// Um bloco por contexto: cada um começa com o OPFS vazio.
+async function bloco(nome, corpo) {
+  const contexto = await novoContexto(navegador);
+  const erros = [];
+  try {
+    await corpo(contexto, erros);
+  } catch (erro) {
+    falhas.push(`excecao em "${nome}": ${erro.message}`);
+    console.log(`FALHA excecao em "${nome}": ${erro.message}`);
+  } finally {
+    await contexto.close();
+  }
+  errosGerais.push(...erros);
+}
+
+async function paginaNova(contexto, erros) {
+  const pagina = await contexto.newPage();
+  ligarErros(pagina, erros);
+  await pagina.goto(base, { waitUntil: 'load' });
+  await esperarLista(pagina);
+  return pagina;
+}
+
+// 1. Escolher vários, o aviso com o ruim, "Abrir os 2", a faixa, a vista e a volta.
+await bloco('varios e abas', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  confere((await pagina.getAttribute('input[type=file]', 'multiple')) !== null, 'o botão aceita vários arquivos (multiple)');
+  confere((await pagina.locator('label.botao').first().innerText()).includes('Abrir projetos (.axarq)'), 'o botão diz "Abrir projetos (.axarq)"');
+
+  // Três de uma vez, um inválido no meio. Atraso no worker para ver o "Guardando 1 de 3…".
+  await testeDoWorker(pagina, { atrasoMs: 400 });
+  await pagina.setInputFiles('input[type=file]', [
+    arquivo('sala.axarq', EXEMPLO_BYTES),
+    arquivo('ruim.axarq', RUIM),
+    arquivo('quarto.axarq', EXEMPLO_BYTES),
+  ]);
+  await esperarTexto(pagina, 'Guardando 1 de 3', 15_000);
+  confere(true, 'enquanto importa: "Guardando 1 de 3…"');
+  await pagina.waitForSelector('.aviso-lista[role="alert"]', { timeout: 60_000 });
+  await testeDoWorker(pagina, { atrasoMs: 0 });
+  const aviso = await pagina.locator('.aviso-lista[role="alert"]').innerText();
+  confere(aviso.includes('2 projetos guardados neste iPad.'), `o aviso conta os 2 bons (${aviso.split('\n')[0]})`);
+  confere(/“ruim\.axarq”: .+\./.test(aviso), 'o aviso traz a linha do ruim com o motivo ("“ruim.axarq”: <motivo>.")');
+  confere(
+    (await pagina.locator('.aviso-lista[role="alert"]').getByRole('button', { name: 'Abrir os 2', exact: true }).count()) === 1,
+    'o aviso de erro traz "Abrir os 2"',
+  );
+  await capturar(pagina, 'abas-varios.png');
+  await esperarListaCom(pagina, ['sala', 'quarto']);
+  confere(true, 'os 2 bons estão na lista (o ruim não entrou)');
+
+  await pagina.getByRole('button', { name: 'Abrir os 2', exact: true }).click();
+  await pagina.waitForFunction(() => document.querySelectorAll('.projeto-aberto').length === 2 && !!document.querySelector('.resumo'), null, {
+    timeout: 60_000,
+  });
+  let abas = await abasDaFaixa(pagina);
+  confere(JSON.stringify(abas.map((a) => a.nome)) === '["sala","quarto"]', `"Abrir os 2": duas abas na ordem da escolha (${abas.map((a) => a.nome).join(', ')})`);
+  confere(abas[0].atual && !abas[1].atual, 'a primeira aberta fica na frente');
+
+  // Renomear na aba da frente: o "•" aparece, e a alteração fica só na aba até salvar.
+  await renomearEEsperar(pagina, 'Sala Nova');
+  confere(await temPendente(pagina, 'sala'), 'renomear: a faixa mostra o "•" de sala');
+
+  // Dois dedos afastados ampliam a planta: a vista (zoom e posição) é a que a aba guarda.
+  const antesDaPinca = await transformDaLamina(pagina);
+  await pinca(pagina);
+  const vistaDaSala = await transformDaLamina(pagina);
+  confere(vistaDaSala !== antesDaPinca, 'a pinça amplia a planta de sala');
+
+  // Ir a quarto: sala continua aberta, com a alteração.
+  await botaoDaAba(pagina, 'quarto').click();
+  await resumoDaTela(pagina);
+  abas = await abasDaFaixa(pagina);
+  confere(abas.length === 2 && abas.find((a) => a.nome === 'quarto').atual, 'trocar para quarto: nada fecha, quarto na frente');
+  confere(abas.find((a) => a.nome === 'sala').pendente, 'trocar para quarto: sala segue com a alteração');
+
+  // Voltar a sala: o nome novo, o "•", e a planta na vista de antes.
+  await botaoDaAba(pagina, 'sala', true).click();
+  const resumoSala = await resumoDaTela(pagina);
+  confere(resumoSala['Projeto'] === 'Sala Nova', `voltar a sala: a alteração continua (${resumoSala['Projeto']})`);
+  confere(await temPendente(pagina, 'sala'), 'voltar a sala: o "•" continua');
+  confere((await transformDaLamina(pagina)) === vistaDaSala, 'voltar a sala: a planta continua na vista de antes');
+
+  // A vista 3D: a cena nasce na primeira ida, a aba 3D continua marcada ao voltar, e a GPU é solta ao sair.
+  await pagina.getByRole('tab', { name: '3D', exact: true }).click();
+  await pagina.waitForFunction(() => (window.__dispositivos ?? []).length >= 1, null, { timeout: 90_000 });
+  confere(true, 'a vista 3D de sala montou a cena (dispositivo de GPU)');
+  await botaoDaAba(pagina, 'quarto').click();
+  await resumoDaTela(pagina);
+  await pagina.waitForFunction(() => (window.__dispositivos ?? []).some((d) => d.__motivo === 'destroyed'), null, { timeout: 30_000 });
+  confere(true, 'sair da aba 3D de sala solta a cena (a GPU é destruída)');
+  await botaoDaAba(pagina, 'sala', true).click();
+  await resumoDaTela(pagina);
+  confere(
+    (await pagina.getByRole('tab', { name: '3D', exact: true }).getAttribute('aria-selected')) === 'true',
+    'voltar a sala: a aba 3D continua marcada',
+  );
+  await pagina.getByRole('tab', { name: 'Planta', exact: true }).click();
+
+  // "Projetos" vai à lista e não fecha nenhuma aba.
+  await pagina.locator('nav.projetos-abertos button.projetos-lista').click();
+  await esperarLista(pagina);
+  abas = await abasDaFaixa(pagina);
+  confere(abas.length === 2, '"Projetos" não fecha as abas (continuam 2)');
+  const linhaSala = await linhaDe(pagina, 'sala');
+  confere((await linhaSala.getByRole('button', { name: 'Ir para o projeto', exact: true }).count()) === 1, 'na lista, o aberto diz "Ir para o projeto"');
+
+  // Fechar com pendência: Cancelar deixa a aba, e a pergunta diz o nome.
+  await pagina.getByRole('button', { name: 'Fechar sala', exact: true }).click();
+  await pagina.waitForSelector('.confirmar-fechar', { timeout: 10_000 });
+  const pergunta = await pagina.locator('.confirmar-fechar p').first().innerText();
+  confere(pergunta === '“sala” tem alterações não salvas.', `fechar com pendência: a pergunta na tela (${pergunta})`);
+  await capturar(pagina, 'abas-confirmar.png');
+  await pagina.locator('.confirmar-fechar').getByRole('button', { name: 'Cancelar', exact: true }).click();
+  confere((await pagina.locator('.confirmar-fechar').count()) === 0, 'Cancelar: a pergunta some');
+  confere((await abasDaFaixa(pagina)).some((a) => a.nome === 'sala' && a.pendente), 'Cancelar: sala segue aberta, com a alteração');
+
+  // Salvar e fechar: a aba fecha, e o salvo volta ao abrir.
+  await pagina.getByRole('button', { name: 'Fechar sala', exact: true }).click();
+  await pagina.locator('.confirmar-fechar').getByRole('button', { name: 'Salvar e fechar', exact: true }).click();
+  await pagina.waitForFunction(() => ![...document.querySelectorAll('.projeto-aberto-nome')].some((n) => n.getAttribute('aria-label')?.startsWith('sala')), null, {
+    timeout: 30_000,
+  });
+  confere(true, 'Salvar e fechar: a aba de sala sai');
+  await abrirDaLista(pagina, 'sala');
+  const reaberta = await resumoDaTela(pagina);
+  confere(reaberta['Projeto'] === 'Sala Nova', `Salvar e fechar: o salvo volta ao abrir (${reaberta['Projeto']})`);
+
+  // Fechar sem salvar: reabrir oferece a recuperação; "Voltar à lista" fecha a aba de novo.
+  await botaoDaAba(pagina, 'quarto').click();
+  await resumoDaTela(pagina);
+  await renomearEEsperar(pagina, 'Quarto Novo');
+  await pagina.getByRole('button', { name: 'Fechar quarto', exact: true }).click();
+  await pagina.locator('.confirmar-fechar').getByRole('button', { name: 'Fechar sem salvar', exact: true }).click();
+  await pagina.waitForFunction(
+    () => ![...document.querySelectorAll('button.projeto-aberto-fechar')].some((e) => e.getAttribute('aria-label') === 'Fechar quarto'),
+    null,
+    { timeout: 30_000 },
+  );
+  await abrirDaLista(pagina, 'quarto');
+  await pagina.waitForSelector('section.recuperacao', { timeout: 30_000 });
+  const titulo = await pagina.locator('section.recuperacao h2').innerText();
+  confere(/Há 1 alteração não salva/.test(titulo), `Fechar sem salvar: reabrir oferece a recuperação (${titulo})`);
+  // "Voltar à lista" sempre vai à lista (S1), mesmo com a vizinha (sala) aberta: a aba sai e a lista aparece.
+  await pagina.getByRole('button', { name: 'Voltar à lista', exact: true }).click();
+  await esperarLista(pagina);
+  const depoisDaVolta = await abasDaFaixa(pagina);
+  confere(
+    !depoisDaVolta.some((a) => a.nome === 'quarto') && depoisDaVolta.some((a) => a.nome === 'sala'),
+    '"Voltar à lista" na recuperação fecha a aba quarto, e sala segue aberta na faixa',
+  );
+  confere((await pagina.locator('.resumo').count()) === 0, '"Voltar à lista" vai à lista: nenhum projeto na frente');
+}, {});
+
+// 2. Teto de quantidade, "Ir para o projeto", Apagar bloqueado, dois toques.
+await bloco('teto e já aberto', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  const nomes = ['um', 'dois', 'tres', 'quatro', 'cinco', 'seis'];
+  await pagina.setInputFiles('input[type=file]', nomes.map((n) => arquivo(`${n}.axarq`, EXEMPLO_BYTES)));
+  await pagina.waitForSelector('p[role="status"]:has-text("6 projetos guardados neste iPad.")', { timeout: 90_000 });
+  await pagina.getByRole('button', { name: 'Abrir os 6', exact: true }).click();
+  await pagina.waitForSelector('p[role="alert"]:has-text("Feche um para abrir “seis”.")', { timeout: 90_000 });
+  const abas = await abasDaFaixa(pagina);
+  confere(abas.length === 5, `o 6º é recusado: 5 abertos (${abas.length})`);
+  const aviso = await pagina.locator('p[role="alert"]').innerText();
+  confere(aviso === 'Há projetos demais abertos para a memória do iPad. Feche um para abrir “seis”.', `o 6º é recusado com aviso (${aviso})`);
+  await capturar(pagina, 'abas-teto.png');
+  await irParaLista(pagina);
+  const linhaSeis = await linhaDe(pagina, 'seis');
+  confere((await linhaSeis.getByRole('button', { name: 'Abrir', exact: true }).count()) === 1, 'o recusado segue fechado (o botão é "Abrir")');
+
+  // Abrir o que já está aberto só traz a aba para a frente; "Apagar" fica desligado com a dica.
+  const linhaUm = await linhaDe(pagina, 'um');
+  await linhaUm.getByRole('button', { name: 'Ir para o projeto', exact: true }).click();
+  await pagina.waitForSelector('.resumo', { timeout: 30_000 });
+  confere((await abasDaFaixa(pagina)).find((a) => a.nome === 'um').atual, 'abrir o já aberto só traz a aba para a frente');
+  confere((await abasDaFaixa(pagina)).length === 5, 'abrir o já aberto não cria aba');
+  await irParaLista(pagina);
+  const linhaUmDeNovo = await linhaDe(pagina, 'um');
+  confere(await linhaUmDeNovo.getByRole('button', { name: 'Apagar', exact: true }).isDisabled(), 'Apagar desligado com o projeto aberto');
+  confere((await linhaUmDeNovo.innerText()).includes('Feche o projeto para apagar.'), 'a dica "Feche o projeto para apagar." aparece');
+
+  // Fechar uma aba abre a vaga; dois toques rápidos em "Abrir" não abrem duas vezes.
+  await fecharAba(pagina, 'cinco');
+  await irParaLista(pagina);
+  // Dois cliques seguidos no mesmo botão, antes de a tela trocar: só uma abertura (o segundo acha a aba).
+  await pagina.evaluate(() => {
+    const linha = [...document.querySelectorAll('article.projeto')].find((el) => el.querySelector('h3')?.textContent === 'seis');
+    const botao = [...linha.querySelectorAll('button')].find((b) => b.textContent === 'Abrir');
+    botao.click();
+    botao.click();
+  });
+  await pagina.waitForFunction(() => document.querySelectorAll('.projeto-aberto').length === 5, null, { timeout: 60_000 });
+  await irParaLista(pagina);
+  const depois = await abasDaFaixa(pagina);
+  confere(depois.filter((a) => a.nome === 'seis').length === 1, `dois toques em "Abrir" não abrem duas vezes (${depois.map((a) => a.nome).join(', ')})`);
+}, {});
+
+// 3. Outra janela: a aba de trás é só leitura nela, e ela escreve depois que a aba fecha.
+await bloco('outra janela', async (contexto, erros) => {
+  const a = await paginaNova(contexto, erros);
+  await a.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
+  await esperarListaCom(a, ['sala', 'quarto']);
+  await abrirDaLista(a, 'sala');
+  await resumoDaTela(a);
+  await abrirDaLista(a, 'quarto');
+  await resumoDaTela(a);
+  confere((await abasDaFaixa(a)).find((x) => x.nome === 'quarto').atual, 'aba A: quarto na frente, sala ficou de trás');
+
+  const b = await paginaNova(contexto, erros);
+  await abrirDaLista(b, 'sala');
+  await b.waitForSelector('.aviso:has-text("só leitura")', { timeout: 30_000 });
+  confere((await b.locator('button:has-text("Renomear")').count()) === 0, 'outra janela: a aba de trás aparece só para leitura');
+
+  // A de trás fecha na janela A (sem alteração): a frente segue com quarto.
+  await fecharAba(a, 'sala');
+  confere((await abasDaFaixa(a)).find((x) => x.nome === 'quarto').atual, 'fechar a de trás: a frente continua com quarto');
+
+  // B fecha a aba só de leitura e abre de novo: agora ganha a posse de escrita.
+  await fecharAba(b, 'sala');
+  await abrirDaLista(b, 'sala');
+  await b.waitForSelector('button:has-text("Renomear")', { timeout: 30_000 });
+  confere((await b.locator('button:has-text("Renomear")').count()) === 1, 'depois que a de trás fecha, a outra janela escreve (Renomear)');
+}, {});
+
+// 4. Gravação parada com dois projetos pendentes: um botão de exportar por projeto.
+await bloco('gravacao parada', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
+  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste iPad.")', { timeout: 60_000 });
+  await pagina.getByRole('button', { name: 'Abrir os 2', exact: true }).click();
+  await pagina.waitForFunction(() => document.querySelectorAll('.projeto-aberto').length === 2 && !!document.querySelector('.resumo'), null, {
+    timeout: 60_000,
+  });
+
+  // "Abrir os 2" deixa sala na frente. A gravação para na alteração dela; depois quarto também fica só na memória.
+  await testeDoWorker(pagina, { falharProxima: 1 });
+  await renomearSemEsperar(pagina, 'Sala Falha');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
+  await botaoDaAba(pagina, 'quarto').click();
+  await resumoDaTela(pagina);
+  await renomearSemEsperar(pagina, 'Quarto Falha');
+  await pagina.waitForFunction(
+    () => [...document.querySelectorAll('.erro-forte button')].filter((b) => b.textContent.startsWith('Exportar “')).length === 2,
+    null,
+    { timeout: 20_000 },
+  );
+  const botoes = await pagina.locator('.erro-forte button', { hasText: 'Exportar “' }).allInnerTexts();
+  confere(botoes.includes('Exportar “sala”') && botoes.includes('Exportar “quarto”'), `gravação parada: um botão de exportar por projeto (${botoes.join(' | ')})`);
+  await capturar(pagina, 'abas-gravacao-parada.png');
+
+  const [download] = await Promise.all([
+    pagina.waitForEvent('download', { timeout: 30_000 }),
+    pagina.click('.erro-forte button:has-text("Exportar “sala”")'),
+  ]);
+  confere(download.suggestedFilename() === 'sala.axarq', `"Exportar “sala”" entrega o sala.axarq (${download.suggestedFilename()})`);
+  const pastaTemp = await mkdtemp(join(tmpdir(), 'axiordos-abas-'));
+  await download.saveAs(join(pastaTemp, 'sala.axarq'));
+
+  // Recarregar com as duas pendências pede confirmação, e Cancelar volta.
+  await pagina.locator('.erro-forte button:has-text("Recarregar")').click();
+  await esperarErroForte(pagina, 'Há alterações só na memória', 5_000);
+  confere(true, 'Recarregar com alterações só na memória pede confirmação');
+  await pagina.locator('.erro-forte button:has-text("Cancelar")').click();
+}, {});
+
+// 5. Fechar durante a abertura: a faixa larga, Apagar recusado, reabrir na mesma abertura, e a posse só
+//    volta com o soltar (a outra janela escreve depois). A posse é segurada pelo teste (atrasoPosseMs).
+await bloco('fechar durante a abertura', async (contexto, erros) => {
+  const a = await paginaNova(contexto, erros);
+  await a.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
+  await esperarListaCom(a, ['sala', 'quarto']);
+  await testeDoWorker(a, { atrasoPosseMs: 4000 });
+  await abrirDaLista(a, 'sala');
+  confere((await abasDaFaixa(a)).some((x) => x.nome === 'sala'), 'a aba de sala aparece enquanto abre');
+  await fecharAba(a, 'sala');
+  confere((await abasDaFaixa(a)).length === 0, 'fechar durante a abertura: a faixa deixa a aba');
+  const linha = await linhaDe(a, 'sala');
+  confere(await linha.getByRole('button', { name: 'Apagar', exact: true }).isDisabled(), 'apagar recusado enquanto a posse da abertura que fechou ainda não voltou');
+  confere((await linha.innerText()).includes('Feche o projeto para apagar.'), 'a dica "Feche o projeto para apagar." aparece na abertura que fechou');
+
+  // Abrir de novo nesse intervalo: a mesma abertura continua (sem outra posse), e o projeto abre.
+  await linha.getByRole('button', { name: 'Abrir', exact: true }).click();
+  await a.waitForFunction(() => !!document.querySelector('.resumo'), null, { timeout: 60_000 });
+  const reaberta = await resumoDaTela(a);
+  confere(!!reaberta['Projeto'], `reabrir durante a abertura que fechou: o projeto abre (${reaberta['Projeto']})`);
+  let abas = await abasDaFaixa(a);
+  confere(abas.length === 1 && abas[0].nome === 'sala' && abas[0].atual, 'reabrir: uma aba só, sala na frente');
+
+  // Outra janela: sala tem posse nesta aba, então lá ela é só leitura.
+  const b = await paginaNova(contexto, erros);
+  await abrirDaLista(b, 'sala');
+  await b.waitForSelector('.aviso:has-text("só leitura")', { timeout: 60_000 });
+  confere((await b.locator('button:has-text("Renomear")').count()) === 0, 'segunda janela vê sala só para leitura');
+  await fecharAba(b, 'sala');
+
+  // Fechar durante a abertura sem reabrir: a posse volta e é solta, e a base fica livre para a outra janela.
+  await abrirDaLista(a, 'quarto');
+  await fecharAba(a, 'quarto');
+  await a.waitForTimeout(6_000);
+  await abrirDaLista(b, 'quarto');
+  await b.waitForSelector('button:has-text("Renomear")', { timeout: 30_000 });
+  confere((await b.locator('button:has-text("Renomear")').count()) === 1, 'depois de a abertura que fechou soltar a posse, a outra janela escreve em quarto');
+}, {});
+
+// 6. A abertura que não rouba a frente (o usuário trocou para a lista enquanto abria), e a falha de abertura
+//    com o nome do projeto no aviso.
+await bloco('abertura: frente e falhas', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await testeDoWorker(pagina, { atrasoPosseMs: 3000 });
+  await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
+  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste iPad.")', { timeout: 60_000 });
+  await pagina.getByRole('button', { name: 'Abrir os 2', exact: true }).click();
+  await pagina.locator('nav.projetos-abertos button.projetos-lista').click();
+  await esperarLista(pagina);
+  // As duas posses (3 s cada, segurada pelo teste) terminam depois; a lista segue na frente.
+  await pagina.waitForTimeout(8_000);
+  const abas = await abasDaFaixa(pagina);
+  confere(abas.length === 2 && !abas.some((a) => a.atual), `abertura que termina depois de ir à lista não rouba a frente (${abas.map((a) => a.nome).join(', ')})`);
+  confere((await pagina.locator('.resumo').count()) === 0, 'a lista segue na frente depois das duas aberturas');
+
+  // Falha de abertura: quarto fecha, e a próxima abertura dele falha na posse. O aviso diz o nome e o motivo.
+  await testeDoWorker(pagina, { atrasoPosseMs: 0, falharPosse: 1 });
+  await fecharAba(pagina, 'quarto');
+  await irParaLista(pagina);
+  const linhaQuarto = await linhaDe(pagina, 'quarto');
+  await linhaQuarto.getByRole('button', { name: /^(Abrir|Ir para o projeto)$/ }).click();
+  await pagina.waitForSelector('[role="alert"]:has-text("Não foi possível abrir “quarto”")', { timeout: 30_000 });
+  confere(true, 'falha de abertura: o aviso diz "Não foi possível abrir “quarto”"');
+  // A abertura tocou na lista e falhou: a lista segue na frente, não a vizinha sala (que continua aberta atrás).
+  confere(
+    (await pagina.locator('.resumo').count()) === 0 && (await pagina.locator('h2:has-text("Projetos neste iPad")').count()) === 1,
+    'a abertura que falha volta à lista (a lista fica na frente, a vizinha sala não)',
+  );
+  confere((await abasDaFaixa(pagina)).map((a) => a.nome).join(',') === 'sala', 'depois da falha, a faixa tem só sala (quarto saiu)');
+}, {});
+
+// 7. Gravação que para com alteração de duas abas: o botão de exportar da aba de trás; a pergunta de fechar
+//    com a gravação parada; "Salvar e fechar" que falha não fecha e exporta.
+await bloco('gravacao parada nas abas', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
+  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste iPad.")', { timeout: 60_000 });
+  await pagina.getByRole('button', { name: 'Abrir os 2', exact: true }).click();
+  await pagina.waitForFunction(() => document.querySelectorAll('.projeto-aberto').length === 2 && !!document.querySelector('.resumo'), null, {
+    timeout: 60_000,
+  });
+
+  // Salvar, trocar de aba, falhar: a sala (de trás) fica só na memória, e o botão de exportar é dela.
+  await renomearEEsperar(pagina, 'Sala Nova');
+  await renomearEEsperar(pagina, 'Sala Dois');
+  await testeDoWorker(pagina, { falharProxima: 1 });
+  await pagina.getByRole('button', { name: 'Salvar alterações', exact: true }).click();
+  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
+  await botaoDaAba(pagina, 'quarto').click();
+  await resumoDaTela(pagina);
+  const botoes = await pagina.locator('.erro-forte button', { hasText: 'Exportar' }).allInnerTexts();
+  confere(botoes.length === 1 && botoes[0] === 'Exportar agora', `a aba de trás (sala) ganha o botão de exportar (${botoes.join(' | ')})`);
+  confere((await abasDaFaixa(pagina)).find((a) => a.nome === 'sala')?.pendente === true, 'a sala de trás segue com o "•"');
+  const [download] = await Promise.all([
+    pagina.waitForEvent('download', { timeout: 30_000 }),
+    pagina.click('.erro-forte button:has-text("Exportar agora")'),
+  ]);
+  confere(download.suggestedFilename() === 'sala.axarq', `o botão da aba de trás entrega o sala.axarq (${download.suggestedFilename()})`);
+
+  // A pergunta de fechar com a gravação parada é a de "só na memória".
+  await pagina.getByRole('button', { name: 'Fechar sala', exact: true }).click();
+  await pagina.waitForSelector('.confirmar-fechar', { timeout: 10_000 });
+  const pergunta = await pagina.locator('.confirmar-fechar p').first().innerText();
+  confere(pergunta.includes('só estão na memória'), `fechar com a gravação parada pergunta "só na memória" (${pergunta})`);
+  confere((await pagina.locator('.confirmar-fechar').getByRole('button', { name: 'Fechar e perder', exact: true }).count()) === 1, 'a pergunta oferece "Fechar e perder"');
+  await pagina.locator('.confirmar-fechar').getByRole('button', { name: 'Cancelar', exact: true }).click();
+  confere((await abasDaFaixa(pagina)).some((a) => a.nome === 'sala'), 'Cancelar: sala segue aberta');
+}, {});
+
+// 8. "Salvar e fechar" com a gravação que falha: a aba não fecha (espera o aparelho), e o aviso leva a exportar.
+await bloco('salvar e fechar que falha', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES)]);
+  await pagina.waitForSelector('p[role="status"]:has-text("Projeto “sala” guardado neste iPad.")', { timeout: 60_000 });
+  await abrirDaLista(pagina, 'sala');
+  await resumoDaTela(pagina);
+  await renomearEEsperar(pagina, 'Sala Tres');
+  await testeDoWorker(pagina, { falharProxima: 1 });
+  await pagina.getByRole('button', { name: 'Fechar sala', exact: true }).click();
+  await pagina.locator('.confirmar-fechar').getByRole('button', { name: 'Salvar e fechar', exact: true }).click();
+  await pagina.waitForFunction(() => document.body.innerText.includes('não foi fechado'), null, { timeout: 30_000 });
+  confere((await abasDaFaixa(pagina)).some((a) => a.nome === 'sala'), 'Salvar e fechar com a falha: a aba não fecha');
+  const [download] = await Promise.all([
+    pagina.waitForEvent('download', { timeout: 30_000 }),
+    pagina.click('.erro-forte button:has-text("Exportar agora")'),
+  ]);
+  confere(download.suggestedFilename() === 'sala.axarq', `e a aba que ficou aberta exporta o sala.axarq (${download.suggestedFilename()})`);
+}, {});
+
+// 9. O rascunho do nome sobrevive a trocar de aba; a órbita 3D volta igual; importar um nome igual ao de
+//    um projeto aberto guarda com outro nome.
+await bloco('rascunho, órbita e homônimo', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
+  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste iPad.")', { timeout: 60_000 });
+  await pagina.getByRole('button', { name: 'Abrir os 2', exact: true }).click();
+  await pagina.waitForFunction(() => document.querySelectorAll('.projeto-aberto').length === 2 && !!document.querySelector('.resumo'), null, {
+    timeout: 60_000,
+  });
+
+  // Rascunho: escrever o nome sem apertar "Renomear", trocar de aba e voltar.
+  await pagina.locator('label.rotulo-campo input.campo').fill('Rascunho do nome');
+  await botaoDaAba(pagina, 'quarto').click();
+  await resumoDaTela(pagina);
+  await botaoDaAba(pagina, 'sala', false).click();
+  await resumoDaTela(pagina);
+  confere(
+    (await pagina.locator('label.rotulo-campo input.campo').inputValue()) === 'Rascunho do nome',
+    'o rascunho do nome sobrevive a trocar de aba',
+  );
+
+  // Órbita 3D: gira, sai para quarto, volta: a imagem volta igual à girada (e diferente da inicial).
+  await pagina.getByRole('tab', { name: '3D', exact: true }).click();
+  await pagina.waitForFunction(() => (window.__dispositivos ?? []).length >= 1, null, { timeout: 90_000 });
+  await pagina.waitForTimeout(1_500);
+  await guardarCaptura(pagina, 'inicio');
+  const caixa = await pagina.locator('canvas.tela3d').boundingBox();
+  const cx = caixa.x + caixa.width / 2;
+  const cy = caixa.y + caixa.height / 2;
+  await pagina.mouse.move(cx, cy);
+  await pagina.mouse.down();
+  await pagina.mouse.move(cx + 160, cy + 30, { steps: 12 });
+  await pagina.mouse.up();
+  await pagina.waitForTimeout(1_500);
+  await guardarCaptura(pagina, 'girada');
+  await botaoDaAba(pagina, 'quarto').click();
+  await resumoDaTela(pagina);
+  await botaoDaAba(pagina, 'sala', false).click();
+  await resumoDaTela(pagina);
+  await pagina.waitForTimeout(1_500);
+  await guardarCaptura(pagina, 'volta');
+  const girou = await diferencaEntre(pagina, 'inicio', 'girada');
+  const voltou = await diferencaEntre(pagina, 'girada', 'volta');
+  confere(girou > 0.02, `o gesto de órbita muda a imagem (${(girou * 100).toFixed(1)}%)`);
+  confere(voltou < 0.01, `a órbita 3D volta igual ao trocar de aba (diferença ${(voltou * 100).toFixed(2)}%)`);
+  await botaoDaAba(pagina, 'sala', false).click();
+  await pagina.getByRole('tab', { name: 'Planta', exact: true }).click();
+
+  // Homônimo: importar "sala" com a sala aberta guarda com outro nome, e diz isso.
+  await pagina.locator('nav.projetos-abertos button.projetos-lista').click();
+  await esperarLista(pagina);
+  await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES)]);
+  await pagina.waitForSelector('p[role="status"]:has-text("sala-2")', { timeout: 60_000 });
+  const aviso = await pagina.locator('p[role="status"]:has-text("sala-2")').first().innerText();
+  confere(aviso.includes('“sala” já estava em uso neste iPad') || aviso.includes('já existia'), `importar homônimo de aberto: aviso diz o nome novo (${aviso})`);
+  confere((await abasDaFaixa(pagina)).some((a) => a.nome === 'sala') && (await linhaDe(pagina, 'sala-2')) !== null, 'o homônimo entra como sala-2, e sala segue aberta');
+}, {});
+
+// 10. A outra janela escreve depois que a de trás fecha: renomeia, salva, fecha e o salvo volta ao abrir.
+await bloco('outra janela escreve', async (contexto, erros) => {
+  const a = await paginaNova(contexto, erros);
+  await a.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES)]);
+  await esperarListaCom(a, ['sala']);
+  await abrirDaLista(a, 'sala');
+  await resumoDaTela(a);
+  const b = await paginaNova(contexto, erros);
+  await abrirDaLista(b, 'sala');
+  await b.waitForSelector('.aviso:has-text("só leitura")', { timeout: 30_000 });
+  await fecharAba(a, 'sala');
+  await fecharAba(b, 'sala');
+  await abrirDaLista(b, 'sala');
+  await b.waitForSelector('button:has-text("Renomear")', { timeout: 30_000 });
+  await renomearEEsperar(b, 'Vinda B');
+  await b.getByRole('button', { name: 'Salvar alterações', exact: true }).click();
+  await esperarRodape(b, 'Guardado só neste iPad');
+  await fecharAba(b, 'sala');
+  await abrirDaLista(b, 'sala');
+  const reaberta = await resumoDaTela(b);
+  confere(reaberta['Projeto'] === 'Vinda B', `a outra janela renomeou, salvou e reabriu com o nome novo (${reaberta['Projeto']})`);
+}, {});
+
+// 11. Fechar com o aparelho ainda confirmando (atrasoMs): o "×" espera ("Fechando…"); uma alteração feita
+//     durante a espera faz a pergunta voltar, e nada se perde (o salvo e a alteração chegam ao reabrir).
+await bloco('fechar esperando o aparelho', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES)]);
+  await pagina.waitForSelector('p[role="status"]:has-text("Projeto “sala” guardado neste iPad.")', { timeout: 60_000 });
+  await abrirDaLista(pagina, 'sala');
+  await resumoDaTela(pagina);
+  // Cada operação do aparelho demora 2,5 s: o salvar fica na fila, sem confirmação.
+  await testeDoWorker(pagina, { atrasoMs: 2500 });
+  await renomearSemEsperar(pagina, 'Sala Um');
+  await pagina.getByRole('button', { name: 'Salvar alterações', exact: true }).click();
+  await pagina.getByRole('button', { name: 'Fechar sala', exact: true }).click();
+  await pagina.waitForFunction(() => document.querySelector('.confirmar-fechar')?.textContent.includes('Fechando “sala”'), null, { timeout: 5_000 });
+  confere(true, '× com o aparelho ainda confirmando: a aba mostra "Fechando “sala”…" (espera, sem perguntar)');
+  // Enquanto espera, a pessoa renomeia: a alteração nova não está salva.
+  await renomearSemEsperar(pagina, 'Sala Dois');
+  await pagina.waitForFunction(
+    () => [...document.querySelectorAll('.confirmar-fechar p')].some((p) => p.textContent === '“sala” tem alterações não salvas.'),
+    null,
+    { timeout: 30_000 },
+  );
+  confere(true, 'a alteração feita durante a espera faz a pergunta voltar ("“sala” tem alterações não salvas.")');
+  confere((await abasDaFaixa(pagina)).some((a) => a.nome === 'sala' && a.pendente), 'a aba segue aberta, com o "•"');
+  confere((await resumoDaTela(pagina))['Projeto'] === 'Sala Dois', 'nada se perde: a tela segue com o nome novo');
+  // Salvar e fechar: o salvo (com as duas alterações) volta ao abrir.
+  await pagina.locator('.confirmar-fechar').getByRole('button', { name: 'Salvar e fechar', exact: true }).click();
+  await pagina.waitForFunction(() => ![...document.querySelectorAll('.projeto-aberto-nome')].some((n) => n.getAttribute('aria-label')?.startsWith('sala')), null, {
+    timeout: 60_000,
+  });
+  await abrirDaLista(pagina, 'sala');
+  confere((await resumoDaTela(pagina))['Projeto'] === 'Sala Dois', 'Salvar e fechar depois da espera: o nome novo volta ao abrir');
+}, {});
+
+// 12. "Abrir os 2" com a posse lenta: a lista fica desligada enquanto abre (Apagar e Abrir de quem está na
+//     fila ficam desligados), e quando o primeiro falha, o segundo toma a frente.
+await bloco('abrir os N: lista desligada e falha na frente', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
+  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste iPad.")', { timeout: 60_000 });
+  await testeDoWorker(pagina, { atrasoPosseMs: 4000, falharPosse: 1 });
+  await pagina.getByRole('button', { name: 'Abrir os 2', exact: true }).click();
+  await pagina.locator('nav.projetos-abertos button.projetos-lista').click();
+  await esperarLista(pagina);
+  const linhaQuarto = await linhaDe(pagina, 'quarto');
+  confere(await linhaQuarto.getByRole('button', { name: 'Apagar', exact: true }).isDisabled(), 'Abrir os 2 em andamento: Apagar de quarto (ainda na fila) fica desligado');
+  confere(await linhaQuarto.getByRole('button', { name: 'Abrir', exact: true }).isDisabled(), 'Abrir os 2 em andamento: Abrir de quarto fica desligado');
+
+  await pagina.waitForSelector('[role="alert"]:has-text("Não foi possível abrir “sala”")', { timeout: 60_000 });
+  await pagina.waitForFunction(() => document.querySelectorAll('.projeto-aberto').length === 1 && !!document.querySelector('.resumo'), null, { timeout: 60_000 });
+  const abas = await abasDaFaixa(pagina);
+  confere(
+    abas.length === 1 && abas[0].nome === 'quarto' && abas[0].atual,
+    `"Abrir os 2" com o primeiro falhando: o segundo (quarto) toma a frente (${abas.map((a) => a.nome).join(', ')})`,
+  );
+  const aviso = await pagina.locator('[role="alert"]').innerText();
+  confere(aviso.includes('Não foi possível abrir “sala”') && !aviso.includes('quarto'), `o aviso diz só a falha de sala (${aviso})`);
+  // Terminado o laço, a lista volta a abrir: sala (que falhou) pode ser aberta de novo.
+  await irParaLista(pagina);
+  const linhaSala = await linhaDe(pagina, 'sala');
+  confere(await linhaSala.getByRole('button', { name: 'Abrir', exact: true }).isEnabled(), 'terminado o laço, "Abrir" de sala (que falhou) volta a ficar ligado');
+}, {});
+
+// 13. Recuperação na frente: o aviso da tela (aqui, o da importação) aparece com a recuperação na frente, e a
+//     abertura que falha a partir dele volta à aba de onde se tocou (quarto), não à vizinha (sala). Por fim,
+//     com a gravação parada, fechar a recuperação não espera o aparelho e fecha na hora.
+await bloco('recuperação com aviso e toque', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
+  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste iPad.")', { timeout: 60_000 });
+  // quarto com alteração não salva no diário: fechar sem salvar, e abrir de novo oferece a recuperação.
+  await abrirDaLista(pagina, 'quarto');
+  await resumoDaTela(pagina);
+  await renomearEEsperar(pagina, 'Quarto Novo');
+  await pagina.getByRole('button', { name: 'Fechar quarto', exact: true }).click();
+  await pagina.locator('.confirmar-fechar').getByRole('button', { name: 'Fechar sem salvar', exact: true }).click();
+  await pagina.waitForFunction(() => !document.querySelector('button.projeto-aberto-fechar[aria-label="Fechar quarto"]'), null, { timeout: 30_000 });
+  // Ordem da faixa: quarto (recuperação), depois sala. A recuperação de quarto é a aba de onde se toca.
+  await abrirDaLista(pagina, 'quarto');
+  await pagina.waitForSelector('section.recuperacao', { timeout: 30_000 });
+  await abrirDaLista(pagina, 'sala');
+  await resumoDaTela(pagina);
+  await botaoDaAba(pagina, 'quarto', true).click();
+  await pagina.waitForSelector('section.recuperacao', { timeout: 30_000 });
+  confere(true, 'a recuperação de quarto está na frente');
+
+  // Importa um terceiro com a recuperação na frente: o aviso da importação aparece nessa tela.
+  await pagina.setInputFiles('input[type=file]', [arquivo('extra.axarq', EXEMPLO_BYTES)]);
+  await pagina.waitForSelector('p[role="status"]:has-text("Projeto “extra” guardado neste iPad.")', { timeout: 60_000 });
+  confere((await pagina.locator('section.recuperacao').count()) === 1, 'com a importação, a recuperação segue na frente');
+  confere((await pagina.getByRole('button', { name: 'Abrir', exact: true }).count()) === 1, 'o aviso da importação aparece na recuperação, com o botão "Abrir"');
+  await capturar(pagina, 'abas-recuperacao-aviso.png');
+
+  // "Abrir" com a posse recusada: extra falha, e a frente volta a quarto (de onde se tocou), não a sala.
+  await testeDoWorker(pagina, { falharPosse: 1 });
+  await pagina.getByRole('button', { name: 'Abrir', exact: true }).click();
+  await pagina.waitForSelector('[role="alert"]:has-text("Não foi possível abrir “extra”")', { timeout: 60_000 });
+  await pagina.waitForSelector('section.recuperacao', { timeout: 30_000 });
+  confere((await abasDaFaixa(pagina)).find((a) => a.nome === 'quarto')?.atual === true, 'a abertura que falhou volta à aba de onde se tocou (quarto), não à vizinha (sala)');
+
+  // Gravação parada por uma alteração de sala. Com quarto na recuperação, "×" fecha na hora (não espera o aparelho).
+  await testeDoWorker(pagina, { falharProxima: 1 });
+  await botaoDaAba(pagina, 'sala').click();
+  await resumoDaTela(pagina);
+  await renomearSemEsperar(pagina, 'Sala Falha');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
+  await botaoDaAba(pagina, 'quarto', true).click();
+  await pagina.waitForSelector('section.recuperacao', { timeout: 30_000 });
+  await pagina.getByRole('button', { name: 'Fechar quarto', exact: true }).click();
+  await pagina.waitForFunction(() => !document.querySelector('button.projeto-aberto-fechar[aria-label="Fechar quarto"]'), null, { timeout: 5_000 });
+  confere((await pagina.locator('.confirmar-fechar').count()) === 0 && !(await pagina.innerText('body')).includes('não foi fechado'), 'com a gravação parada, fechar a recuperação fecha na hora (sem espera, sem erro)');
+}, {});
+
+await navegador.close();
+servidor.close();
+
+confere(errosGerais.length === 0, `sem erro no console (${errosGerais.length})`);
+for (const e of errosGerais) console.log(`  ${e}`);
+
+if (falhas.length > 0) {
+  console.log(`\n${falhas.length} falha(s)`);
+  for (const f of falhas) console.log(`  - ${f}`);
+  process.exit(1);
+}
+console.log('\nteste dos vários projetos abertos no iPad: tudo certo');

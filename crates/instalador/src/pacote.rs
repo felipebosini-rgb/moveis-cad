@@ -35,6 +35,11 @@ pub const COMPONENTE_OBRIGATORIO: &str = "programa";
 pub const COMPONENTE_CYCLES: &str = "cycles";
 /// Componente opcional do acervo de materiais, céus e objetos.
 pub const COMPONENTE_ACERVO: &str = "acervo";
+/// Componente opcional dos objetos 3D da biblioteca (`acervo-objetos/`), marcado por padrão.
+pub const COMPONENTE_OBJETOS: &str = "acervo-objetos";
+/// Componente opcional dos modelos extras com crédito obrigatório (`acervo-extra/`, CC BY 4.0),
+/// desmarcado por padrão.
+pub const COMPONENTE_EXTRA: &str = "acervo-extra";
 /// O registro de instalação, na pasta de instalação (ver `instalacao`).
 pub const NOME_INSTALACAO: &str = "instalacao.json";
 /// Prefixo reservado para os arquivos temporários e o diário do instalador.

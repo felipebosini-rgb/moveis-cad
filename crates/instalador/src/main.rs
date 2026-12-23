@@ -2,9 +2,9 @@
 //! (ou `--acao`), roda como linha de comando, sem janela: útil para TI e testes.
 //!
 //! ```text
-//! axiordos-arq-instalador instalar --pasta <dir> [--todos] [--com-acervo | --sem-acervo] [--com-cycles] [--todos-usuarios] [--atalho-area] [--sem-axarq] [--pacote <zip>]
+//! axiordos-arq-instalador instalar --pasta <dir> [--todos] [--com-acervo | --sem-acervo] [--com-objetos | --sem-objetos] [--com-extra | --sem-extra] [--com-cycles] [--todos-usuarios] [--atalho-area] [--sem-axarq] [--pacote <zip>]
 //! axiordos-arq-instalador reparar [--pasta <dir>] [--pacote <zip>]
-//! axiordos-arq-instalador atualizar [--pasta <dir>] [--todos] [--com-acervo | --sem-acervo] [--pacote <zip>]
+//! axiordos-arq-instalador atualizar [--pasta <dir>] [--todos] [--com-acervo | --sem-acervo] [--com-objetos | --sem-objetos] [--com-extra | --sem-extra] [--pacote <zip>]
 //! axiordos-arq-instalador desinstalar [--pasta <dir>] [--apagar-config]
 //! axiordos-arq-instalador --acao reparar|desinstalar [--pasta <dir>]
 //! axiordos-arq-instalador info [--pacote <zip>]
@@ -34,7 +34,10 @@ use std::process::ExitCode;
 
 use instalador::fluxo::Operacao;
 use instalador::local::{self, Ambiente, Escopo};
-use instalador::pacote::{COMPONENTE_ACERVO, COMPONENTE_CYCLES, NOME_INSTALACAO};
+use instalador::pacote::{
+    COMPONENTE_ACERVO, COMPONENTE_CYCLES, COMPONENTE_EXTRA, COMPONENTE_OBJETOS, Componente,
+    NOME_INSTALACAO,
+};
 use instalador::processo;
 use instalador::registro_de_eventos;
 use instalador::sistema;
@@ -45,9 +48,9 @@ use instalador::transacao::{
 use instalador::{Codigo, Erro, Pacote};
 
 const AJUDA: &str = "Uso:
-  axiordos-arq-instalador instalar --pasta <dir> [--todos] [--com-acervo | --sem-acervo] [--com-cycles] [--todos-usuarios] [--atalho-area] [--sem-axarq] [--pacote <zip>]
+  axiordos-arq-instalador instalar --pasta <dir> [--todos] [--com-acervo | --sem-acervo] [--com-objetos | --sem-objetos] [--com-extra | --sem-extra] [--com-cycles] [--todos-usuarios] [--atalho-area] [--sem-axarq] [--pacote <zip>]
   axiordos-arq-instalador reparar [--pasta <dir>] [--pacote <zip>]
-  axiordos-arq-instalador atualizar [--pasta <dir>] [--todos] [--com-acervo | --sem-acervo] [--pacote <zip>]
+  axiordos-arq-instalador atualizar [--pasta <dir>] [--todos] [--com-acervo | --sem-acervo] [--com-objetos | --sem-objetos] [--com-extra | --sem-extra] [--pacote <zip>]
   axiordos-arq-instalador desinstalar [--pasta <dir>] [--apagar-config]
   axiordos-arq-instalador --acao <reparar|desinstalar> [--pasta <dir>]
   axiordos-arq-instalador info [--pacote <zip>]";
@@ -64,6 +67,10 @@ struct Opcoes {
     todos: bool,
     com_acervo: bool,
     sem_acervo: bool,
+    com_objetos: bool,
+    sem_objetos: bool,
+    com_extra: bool,
+    sem_extra: bool,
     com_cycles: bool,
     todos_usuarios: bool,
     atalho_area: bool,
@@ -106,6 +113,10 @@ impl Opcoes {
             && !self.todos
             && !self.com_acervo
             && !self.sem_acervo
+            && !self.com_objetos
+            && !self.sem_objetos
+            && !self.com_extra
+            && !self.sem_extra
             && !self.com_cycles
             && !self.todos_usuarios
             && !self.atalho_area
@@ -151,6 +162,10 @@ fn interpretar(argumentos: &[String]) -> Result<Opcoes, Falha> {
             "--todos"
             | "--com-acervo"
             | "--sem-acervo"
+            | "--com-objetos"
+            | "--sem-objetos"
+            | "--com-extra"
+            | "--sem-extra"
             | "--com-cycles"
             | "--todos-usuarios"
             | "--atalho-area"
@@ -163,6 +178,10 @@ fn interpretar(argumentos: &[String]) -> Result<Opcoes, Falha> {
                     "--todos" => o.todos = true,
                     "--com-acervo" => o.com_acervo = true,
                     "--sem-acervo" => o.sem_acervo = true,
+                    "--com-objetos" => o.com_objetos = true,
+                    "--sem-objetos" => o.sem_objetos = true,
+                    "--com-extra" => o.com_extra = true,
+                    "--sem-extra" => o.sem_extra = true,
                     "--com-cycles" => o.com_cycles = true,
                     "--todos-usuarios" => o.todos_usuarios = true,
                     "--atalho-area" => o.atalho_area = true,
@@ -183,6 +202,16 @@ fn interpretar(argumentos: &[String]) -> Result<Opcoes, Falha> {
     if o.com_acervo && o.sem_acervo {
         return Err(Falha::Uso(
             "Não use --com-acervo e --sem-acervo juntos.".into(),
+        ));
+    }
+    if o.com_objetos && o.sem_objetos {
+        return Err(Falha::Uso(
+            "Não use --com-objetos e --sem-objetos juntos.".into(),
+        ));
+    }
+    if o.com_extra && o.sem_extra {
+        return Err(Falha::Uso(
+            "Não use --com-extra e --sem-extra juntos.".into(),
         ));
     }
     Ok(o)
@@ -239,33 +268,43 @@ fn carregar_pacote(o: &Opcoes) -> Result<Pacote, Erro> {
     Pacote::abrir_embutido()
 }
 
-/// Monta o pedido de instalação a partir das opções da CLI e dos componentes do pacote.
-/// Alinhado à GUI: se o pacote tiver `acervo`, ele entra por padrão, salvo se `--sem-acervo` for
-/// informado (`--com-acervo` é aceito como alias explícito/idempotente).
+/// Monta o pedido de instalação a partir das opções da CLI e dos componentes do pacote. Alinhado à
+/// GUI: o acervo e os objetos 3D entram por padrão quando o pacote os traz (`--sem-acervo` e
+/// `--sem-objetos` tiram); o extra (crédito obrigatório) e o Cycles só com a opção de inclusão.
+/// `--todos` leva todos os opcionais, salvo os que têm `--sem-`.
 fn pedido_instalar(o: &Opcoes, pasta: PathBuf, pacote: &Pacote) -> PedidoInstalar {
-    let tem_acervo = pacote
+    // Quem o `--sem-` tira, dos opcionais.
+    let sem = |id: &str| match id {
+        COMPONENTE_ACERVO => o.sem_acervo,
+        COMPONENTE_OBJETOS => o.sem_objetos,
+        COMPONENTE_EXTRA => o.sem_extra,
+        _ => false,
+    };
+    // Sem `--todos`: o padrão de cada um, mais o que foi pedido com `--com-`.
+    let padrao = |id: &str| match id {
+        COMPONENTE_ACERVO => !o.sem_acervo,
+        COMPONENTE_OBJETOS => !o.sem_objetos,
+        COMPONENTE_EXTRA => o.com_extra,
+        COMPONENTE_CYCLES => o.com_cycles,
+        _ => false,
+    };
+    let opcionais: Vec<&Componente> = pacote
         .componentes()
         .iter()
-        .any(|c| c.id == COMPONENTE_ACERVO);
-    let (todos_componentes, componentes_opcionais) = if o.todos && !o.sem_acervo {
-        (true, Vec::new())
-    } else if o.todos && o.sem_acervo {
-        let outros = pacote
-            .componentes()
+        .filter(|c| !c.obrigatorio)
+        .collect();
+    let todos_componentes = o.todos
+        && !opcionais
             .iter()
-            .filter(|c| !c.obrigatorio && c.id != COMPONENTE_ACERVO)
-            .map(|c| c.id.clone())
-            .collect();
-        (false, outros)
+            .any(|c| sem(&c.id) && pacote_tem(pacote, &c.id));
+    let componentes_opcionais = if todos_componentes {
+        Vec::new()
     } else {
-        let mut opcionais = Vec::new();
-        if !o.sem_acervo && tem_acervo {
-            opcionais.push(COMPONENTE_ACERVO.to_string());
-        }
-        if o.com_cycles {
-            opcionais.push(COMPONENTE_CYCLES.to_string());
-        }
-        (false, opcionais)
+        opcionais
+            .iter()
+            .filter(|c| if o.todos { !sem(&c.id) } else { padrao(&c.id) })
+            .map(|c| c.id.clone())
+            .collect()
     };
     PedidoInstalar {
         pasta,
@@ -281,16 +320,27 @@ fn pedido_instalar(o: &Opcoes, pasta: PathBuf, pacote: &Pacote) -> PedidoInstala
     }
 }
 
+/// Se o pacote traz o componente `id`.
+fn pacote_tem(pacote: &Pacote, id: &str) -> bool {
+    pacote.componentes().iter().any(|c| c.id == id)
+}
+
 /// Monta o pedido de atualização: mantém os componentes já instalados, podendo adicionar
 /// (`--com-acervo`) ou omitir (`--sem-acervo`) apenas o acervo sem puxar `cycles`.
 fn pedido_atualizar(o: &Opcoes, pasta: PathBuf) -> PedidoAtualizar {
     let mut adicionar_componentes = Vec::new();
     let mut remover_componentes = Vec::new();
-    if o.com_acervo {
-        adicionar_componentes.push(COMPONENTE_ACERVO.to_string());
-    }
-    if o.sem_acervo {
-        remover_componentes.push(COMPONENTE_ACERVO.to_string());
+    for (com, sem, id) in [
+        (o.com_acervo, o.sem_acervo, COMPONENTE_ACERVO),
+        (o.com_objetos, o.sem_objetos, COMPONENTE_OBJETOS),
+        (o.com_extra, o.sem_extra, COMPONENTE_EXTRA),
+    ] {
+        if com {
+            adicionar_componentes.push(id.to_string());
+        }
+        if sem {
+            remover_componentes.push(id.to_string());
+        }
     }
     PedidoAtualizar {
         pasta,
@@ -422,6 +472,8 @@ fn automatico(o: &Opcoes) -> Result<telas::Automatico, Falha> {
         },
         todos_componentes: o.todos,
         incluir_acervo: !o.sem_acervo,
+        incluir_objetos: !o.sem_objetos,
+        incluir_extra: o.com_extra || (o.todos && !o.sem_extra),
         incluir_cycles: o.com_cycles,
         atalho_area: o.atalho_area,
         associar: !o.sem_axarq,
@@ -1071,5 +1123,186 @@ mod testes {
         ]);
         let auto_sem = automatico(&o_sem).ok().expect("aceito");
         assert!(!auto_sem.incluir_acervo);
+    }
+
+    /// Um pacote com o programa e os dois pacotes de biblioteca mínimos (acervo.json com um item, as
+    /// licenças e o `release.json`): `objetos` e `extra` ligam cada um, quando pedidos.
+    fn pacote_com_biblioteca() -> Pacote {
+        use instalador::empacotar::{
+            NOME_AVISOS_DE_TERCEIROS, NOME_LICENCA_OPENSKP, NOME_LICENCA_SKETCHCRAFT,
+            OrigemDeComponente, empacotar,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let prog = tmp.path().join("prog");
+        std::fs::create_dir_all(&prog).unwrap();
+        std::fs::write(prog.join("axiordos-arq.exe"), b"EXE").unwrap();
+        for nome in [
+            NOME_LICENCA_OPENSKP,
+            NOME_LICENCA_SKETCHCRAFT,
+            NOME_AVISOS_DE_TERCEIROS,
+        ] {
+            std::fs::write(prog.join(nome), b"MIT").unwrap();
+        }
+        let mut origens = vec![OrigemDeComponente {
+            id: instalador::pacote::COMPONENTE_OBRIGATORIO.to_string(),
+            obrigatorio: true,
+            pasta: prog,
+        }];
+        for (id, versao, licencas) in [
+            (
+                COMPONENTE_OBJETOS,
+                "acervo-objetos-teste",
+                ["CC0-1.0.txt", "Apache-2.0.txt"].as_slice(),
+            ),
+            (
+                COMPONENTE_EXTRA,
+                "acervo-extra-teste",
+                ["CC-BY-4.0.txt"].as_slice(),
+            ),
+        ] {
+            let pasta = tmp.path().join(id);
+            std::fs::create_dir_all(pasta.join("LICENCAS")).unwrap();
+            // Pasta de biblioteca precisa de ao menos um item: sem ele o componente não entra.
+            let glb = b"GLB-MODELO";
+            std::fs::create_dir_all(pasta.join("objetos")).unwrap();
+            std::fs::write(pasta.join("objetos").join("modelo.glb"), glb).unwrap();
+            let manifesto = format!(
+                r#"{{"formato":1,"versao":"{versao}","itens":[{{"id":"modelo","arquivos":[{{"caminho":"objetos/modelo.glb","bytes":{},"sha256":"{}"}}]}}]}}"#,
+                glb.len(),
+                instalador::pacote::sha256_hex(glb)
+            );
+            std::fs::write(pasta.join("acervo.json"), manifesto).unwrap();
+            std::fs::write(pasta.join("release.json"), b"{}").unwrap();
+            std::fs::write(pasta.join("LEIA-ME.md"), b"Leia-me").unwrap();
+            for lic in licencas {
+                std::fs::write(pasta.join("LICENCAS").join(lic), b"LIC").unwrap();
+            }
+            origens.push(OrigemDeComponente {
+                id: id.to_string(),
+                obrigatorio: false,
+                pasta,
+            });
+        }
+        Pacote::abrir(empacotar("1.0.0", &origens).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn objetos_vem_por_padrao_e_o_extra_so_com_com_extra() {
+        let pacote = pacote_com_biblioteca();
+        let pasta = PathBuf::from("C:\\Arq");
+        let padrao = pedido_instalar(
+            &ler(&["instalar", "--pasta", "C:\\Arq"]),
+            pasta.clone(),
+            &pacote,
+        );
+        assert!(!padrao.todos_componentes);
+        assert_eq!(padrao.componentes_opcionais, vec![COMPONENTE_OBJETOS]);
+
+        let com = pedido_instalar(
+            &ler(&["instalar", "--pasta", "C:\\Arq", "--com-extra"]),
+            pasta.clone(),
+            &pacote,
+        );
+        assert_eq!(
+            com.componentes_opcionais,
+            vec![COMPONENTE_OBJETOS, COMPONENTE_EXTRA]
+        );
+
+        let sem = pedido_instalar(
+            &ler(&["instalar", "--pasta", "C:\\Arq", "--sem-objetos"]),
+            pasta,
+            &pacote,
+        );
+        assert!(sem.componentes_opcionais.is_empty());
+    }
+
+    #[test]
+    fn todos_leva_o_extra_e_o_sem_extra_o_tira() {
+        let pacote = pacote_com_biblioteca();
+        let pasta = PathBuf::from("C:\\Arq");
+        let todos = pedido_instalar(
+            &ler(&["instalar", "--pasta", "C:\\Arq", "--todos"]),
+            pasta.clone(),
+            &pacote,
+        );
+        assert!(todos.todos_componentes);
+
+        let sem_extra = pedido_instalar(
+            &ler(&["instalar", "--pasta", "C:\\Arq", "--todos", "--sem-extra"]),
+            pasta,
+            &pacote,
+        );
+        assert!(!sem_extra.todos_componentes);
+        assert_eq!(sem_extra.componentes_opcionais, vec![COMPONENTE_OBJETOS]);
+    }
+
+    #[test]
+    fn com_e_sem_do_mesmo_componente_novo_e_uso() {
+        assert!(e_uso(&[
+            "instalar",
+            "--pasta",
+            "C:\\Arq",
+            "--com-extra",
+            "--sem-extra"
+        ]));
+        assert!(e_uso(&[
+            "instalar",
+            "--pasta",
+            "C:\\Arq",
+            "--com-objetos",
+            "--sem-objetos"
+        ]));
+        assert!(e_uso(&[
+            "atualizar",
+            "--pasta",
+            "C:\\Arq",
+            "--com-extra",
+            "--sem-extra"
+        ]));
+    }
+
+    #[test]
+    fn atualizar_adiciona_e_remove_objetos_e_extra() {
+        let o = ler(&[
+            "atualizar",
+            "--pasta",
+            "C:\\Arq",
+            "--com-extra",
+            "--sem-objetos",
+        ]);
+        let p = pedido_atualizar(&o, PathBuf::from("C:\\Arq"));
+        assert_eq!(p.adicionar_componentes, vec![COMPONENTE_EXTRA]);
+        assert_eq!(p.remover_componentes, vec![COMPONENTE_OBJETOS]);
+        assert!(!p.todos_componentes);
+    }
+
+    #[test]
+    fn automatico_leva_objetos_por_padrao_e_o_extra_so_quando_pedido() {
+        let base = [
+            "--elevado",
+            "--acao",
+            "instalar",
+            "--pasta",
+            "C:\\Program Files\\Axiordos\\Arq",
+            "--todos-usuarios",
+        ];
+        let padrao = automatico(&ler(&base)).ok().expect("aceito");
+        assert!(padrao.incluir_objetos);
+        assert!(!padrao.incluir_extra);
+
+        let com = automatico(&ler(&[&base[..], &["--com-extra"]].concat()))
+            .ok()
+            .expect("aceito");
+        assert!(com.incluir_extra);
+
+        let todos = automatico(&ler(&[&base[..], &["--todos"]].concat()))
+            .ok()
+            .expect("aceito");
+        assert!(todos.incluir_extra && todos.incluir_objetos);
+
+        let sem = automatico(&ler(&[&base[..], &["--sem-objetos"]].concat()))
+            .ok()
+            .expect("aceito");
+        assert!(!sem.incluir_objetos);
     }
 }

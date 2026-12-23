@@ -24,8 +24,9 @@ use crate::local::{self, Ambiente, Escopo};
 use sha2::{Digest, Sha256};
 
 use crate::pacote::{
-    self, NOME_INSTALACAO, NOME_INSTALADOR, NOME_PROGRAMA, PREFIXO_RESERVADO, PRODUTO, Pacote,
-    TAMANHO_BUFFER, caminho_no_disco, e_projeto, resumo_para_hex, sha256_de_arquivo,
+    self, COMPONENTE_ACERVO, COMPONENTE_EXTRA, COMPONENTE_OBJETOS, NOME_INSTALACAO,
+    NOME_INSTALADOR, NOME_PROGRAMA, PREFIXO_RESERVADO, PRODUTO, Pacote, TAMANHO_BUFFER,
+    caminho_no_disco, e_projeto, resumo_para_hex, sha256_de_arquivo,
 };
 use crate::registro_de_eventos::RegistroDeEventos;
 use crate::sistema::{Atalho, PROGID, RegistroPrograma, Sistema};
@@ -1030,6 +1031,62 @@ fn componentes_escolhidos(
         .collect()
 }
 
+/// O componente de biblioteca a que um arquivo do registro pertence, pela pasta de cima (`acervo/`,
+/// `acervo-objetos/`, `acervo-extra/`). Programa e Cycles não têm pasta própria e devolvem `None`.
+fn componente_do_arquivo(caminho: &str) -> Option<&'static str> {
+    let (pasta, _) = caminho.split_once('/')?;
+    [COMPONENTE_ACERVO, COMPONENTE_OBJETOS, COMPONENTE_EXTRA]
+        .into_iter()
+        .find(|id| *id == pasta)
+}
+
+/// O aviso da tela e do relatório para um componente que o pacote não traz e que fica instalado.
+pub fn texto_de_componente_mantido(id: &str) -> &'static str {
+    match id {
+        COMPONENTE_OBJETOS => {
+            "Este instalador não traz os objetos 3D; os que você já tem continuam."
+        }
+        COMPONENTE_EXTRA => {
+            "Este instalador não traz os modelos extras; os que você já tem continuam."
+        }
+        _ => "Este instalador não traz o acervo de materiais; o que você já tem continua.",
+    }
+}
+
+/// Os componentes de biblioteca instalados que o pacote novo não traz. Eles ficam no disco e no
+/// registro, com os arquivos que tinham; a desinstalação ainda os apaga. O que foi pedido para sair
+/// (`--sem-extra` etc.) não entra aqui: sai como antes. Cycles fica de fora: os arquivos dele não
+/// têm pasta própria, então não há como guardá-los separado.
+fn componentes_mantidos(
+    pacote: &Pacote,
+    instalados: &[String],
+    removidos: &[String],
+) -> Vec<String> {
+    instalados
+        .iter()
+        .filter(|id| {
+            matches!(
+                id.as_str(),
+                COMPONENTE_ACERVO | COMPONENTE_OBJETOS | COMPONENTE_EXTRA
+            ) && !pacote.componentes().iter().any(|c| c.id == **id)
+                && !removidos.contains(id)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Os arquivos do registro que pertencem a um componente mantido (com o tamanho e o hash que tinham).
+fn arquivos_mantidos(antigo: &Instalacao, mantidos: &[String]) -> Vec<ArquivoInstalado> {
+    antigo
+        .arquivos
+        .iter()
+        .filter(|a| {
+            componente_do_arquivo(&a.caminho).is_some_and(|id| mantidos.iter().any(|m| m == id))
+        })
+        .cloned()
+        .collect()
+}
+
 /// O plano de arquivos: os do pacote escolhidos e a cópia do instalador (`manutencao.exe`).
 fn planejar(pacote: &Pacote, escolhidos: &[String], copia: &Path) -> Resultado<Vec<Planejado>> {
     let mut plano: Vec<Planejado> = pacote::arquivos_de(pacote.componentes(), escolhidos)
@@ -1379,12 +1436,20 @@ pub fn atualizar(
         conferir_conflitos(&pasta, &plano, &antigos)?;
         conferir_espaco(sistema, &pasta, total)?;
         let novos: HashSet<String> = plano.iter().map(|p| p.relativo.to_lowercase()).collect();
+        // Componente instalado que este pacote não traz: fica no disco e no registro, e não sai.
+        let mantidos =
+            componentes_mantidos(pacote, &antigo.componentes, &pedido.remover_componentes);
+        let guardados = arquivos_mantidos(&antigo, &mantidos);
+        let total_guardados: u64 = guardados.iter().map(|a| a.tamanho).sum();
         let saem: Vec<ArquivoInstalado> = antigo
             .arquivos
             .iter()
-            .filter(|a| !novos.contains(&a.caminho.to_lowercase()))
+            .filter(|a| !novos.contains(&a.caminho.to_lowercase()) && !guardados.contains(*a))
             .cloned()
             .collect();
+        for id in &mantidos {
+            m.avisos.push(texto_de_componente_mantido(id).to_string());
+        }
         for a in &saem {
             conferir_sem_links(&pasta, &Instalacao::no_disco(&pasta, a))?;
         }
@@ -1414,7 +1479,7 @@ pub fn atualizar(
         let exe = pasta.join(NOME_PROGRAMA);
         m.registro_gravar(
             antigo.escopo,
-            &RegistroPrograma::para(&pasta, &versao, kb(total)),
+            &RegistroPrograma::para(&pasta, &versao, kb(total + total_guardados)),
         )?;
         if antigo.associacao.is_some() {
             let atual = m
@@ -1449,13 +1514,17 @@ pub fn atualizar(
             }
         }
 
+        let mut componentes_gravados = escolhidos;
+        componentes_gravados.extend(mantidos.iter().cloned());
+        let mut arquivos_gravados = registro_de_arquivos(&plano);
+        arquivos_gravados.extend(guardados.iter().cloned());
         let registro = Instalacao {
             formato: crate::instalacao::FORMATO_REGISTRO,
             produto: PRODUTO.to_string(),
             versao: versao.clone(),
             escopo: antigo.escopo,
-            componentes: escolhidos,
-            arquivos: registro_de_arquivos(&plano),
+            componentes: componentes_gravados,
+            arquivos: arquivos_gravados,
             atalhos,
             associacao: antigo.associacao.clone(),
         };
@@ -1521,6 +1590,8 @@ pub fn reparar(
         }
         let (copia_tamanho, copia_sha256) = sha256_de_arquivo(copia)?;
         let mut conserto: Vec<Planejado> = Vec::new();
+        // Arquivos de componente que este pacote não traz e que estão faltando ou mudados: ficam como estão.
+        let mut deixados = 0usize;
         for a in &antigo.arquivos {
             let caminho = Instalacao::no_disco(&pasta, a);
             // Um projeto do usuário nunca é reposto nem tocado; um link no caminho recusa tudo.
@@ -1540,6 +1611,18 @@ pub fn reparar(
                     .map(|(tam, hash)| tam == a.tamanho && hash == a.sha256)
                     .unwrap_or(false);
             if integro {
+                continue;
+            }
+            // Componente que este pacote não traz não tem de onde ser reposto: fica como está, com aviso.
+            if pacote.arquivo_do_manifesto(&a.caminho).is_none()
+                && componente_do_arquivo(&a.caminho)
+                    .is_some_and(|id| !pacote.componentes().iter().any(|c| c.id == id))
+            {
+                m.avisos.push(format!(
+                    "{} é de um componente que este instalador não traz; deixei como está.",
+                    a.caminho
+                ));
+                deixados += 1;
                 continue;
             }
             let fonte = if a.caminho == NOME_INSTALADOR {
@@ -1599,8 +1682,15 @@ pub fn reparar(
         {
             m.confirmar()?;
             m.finalizar(&[]);
+            let mensagem = if deixados == 0 {
+                "Nada a reparar: os arquivos estão íntegros.".to_string()
+            } else {
+                format!(
+                    "Nada a reparar: os arquivos que este instalador traz estão íntegros. Deixei como está {deixados} arquivo(s) de componente que ele não traz."
+                )
+            };
             return Ok(Resumo {
-                mensagem: "Nada a reparar: os arquivos estão íntegros.".into(),
+                mensagem,
                 versao: antigo.versao.clone(),
                 arquivos: 0,
             });
@@ -1639,8 +1729,14 @@ pub fn reparar(
         }
         m.confirmar()?;
         m.finalizar(&[]);
+        let mut mensagem = format!("Reparado: {} arquivo(s) recuperado(s).", conserto.len());
+        if deixados > 0 {
+            mensagem.push_str(&format!(
+                " Deixei como está {deixados} arquivo(s) de componente que este instalador não traz."
+            ));
+        }
         Ok(Resumo {
-            mensagem: format!("Reparado: {} arquivo(s) recuperado(s).", conserto.len()),
+            mensagem,
             versao: antigo.versao.clone(),
             arquivos: conserto.len(),
         })

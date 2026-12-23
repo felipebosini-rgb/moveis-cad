@@ -32,6 +32,32 @@ achados que a travam são os dos arquivos gravados.
 
 "Importar máquina…" e "Salvar máquina em arquivo…", na tela, leem e gravam o `.axmaq` (`maquina_no_perfil.rs`).
 
+## A janela "Caminho da fresa"
+
+"Ver caminho da fresa…", na linha "Máquina CNC" da exportação, mostra por onde a fresa anda em cada chapa, em que
+ordem e com que ferramenta, antes de levar o arquivo à máquina. Abre com qualquer perfil que tenha máquina,
+inclusive a de exemplo.
+
+- **De onde vem.** `caminho_da_fresa::cena_do_caminho` (pacote `fabricacao`) monta a cena da mesma trajetória que vira
+  G-code: contornos, operações na ordem da máquina, cortes, viagens, metros e tempo por ferramenta. A tela
+  (`caminho_ui.rs`) só desenha.
+- **Com erro.** `trajetorias_do_projeto` continua devolvendo a trajetória vazia. A janela lê a prévia parcial
+  (`PreviaParaDesenhar`, só de dentro do pacote), que `saida_gcode` não recebe: a prévia nunca vira arquivo. As peças
+  com erro ficam marcadas, os motivos têm o texto da conferência e a peça cuja operação falhou não tem caminho.
+  Chapa que não cabe na mesa mostra só as peças. Sem plano de corte, só os motivos.
+- **O tempo** é o de corte, pelos avanços do cadastro de ferramentas. Não conta viagens, trocas nem aceleração.
+- **O que não aparece:** a subida à altura de troca, as linhas de começo e fim do programa, e a viagem até a primeira
+  operação de cada ferramenta: no começo e depois de cada troca não se sabe de onde a máquina vem (pode ser do
+  magazine, ou de onde as linhas de `fim_da_ferramenta` e `troca` a deixaram).
+- **Largura.** A linha tem o diâmetro da ferramenta, com um mínimo para se ver: de longe, um furo de broca parece maior
+  do que é.
+- **Projeto ou perfil mudou:** a janela fecha, para não mostrar o caminho velho.
+- **Teclado e roda** são só da janela enquanto ela está aberta: seta esquerda e direita andam nas operações, Esc
+  fecha, e nada por baixo muda.
+- **Saída G-code desligada no perfil:** a janela abre do mesmo jeito e diz "G-code desligado".
+
+O desenho ajuda a conferir, mas não substitui o roteiro de teste abaixo.
+
 ## Códigos
 
 | Código | O que é | Nível |

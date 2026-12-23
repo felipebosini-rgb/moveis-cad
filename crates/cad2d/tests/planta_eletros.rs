@@ -36,6 +36,7 @@ fn inserir_eletro(
 ) -> Id<ObjetoMalha> {
     p.transacao("eletro", |tx| {
         Ok(tx.inserir(ObjetoMalha {
+            credito: None,
             parametrico: Some(ObjetoParametrico {
                 tipo,
                 medida_mm: medida,

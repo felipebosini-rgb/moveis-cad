@@ -44,6 +44,16 @@ fn sessao_com_obj_em(obj: &str, mm_por_unidade: Option<f64>) -> (Sessao, Id<Obje
                 nome_original: "b.obj".into(),
             });
             id = tx.inserir(ObjetoMalha {
+                // Com crédito do acervo: corrigir a malha tem de dizer isso no `alterado`.
+                credito: Some(modelo::CreditoDoObjeto {
+                    titulo: "Bloco original".into(),
+                    autor: "Maria de Teste".into(),
+                    url: "https://exemplo.org/bloco".into(),
+                    licenca: "CC-BY-4.0".into(),
+                    alterado: "malha sem mudança; cor ajustada".into(),
+                    fonte: "Exemplo".into(),
+                    aviso: None,
+                }),
                 parametrico: None,
                 ambiente: amb,
                 recurso: rec,
@@ -217,5 +227,27 @@ fn corrigir_zera_a_receita_do_eletrodomestico_e_o_desfazer_devolve() {
         s.objeto_parametrico(id),
         Some(receita),
         "o desfazer devolve a receita"
+    );
+}
+
+#[test]
+fn corrigir_soma_malha_corrigida_no_credito_uma_vez_e_desfazer_devolve() {
+    let (mut s, id) = sessao_com_obj(&cubo_longe_da_origem());
+    let alterado = |s: &Sessao| {
+        s.projeto()
+            .obter(id)
+            .and_then(|o| o.credito.as_ref().map(|c| c.alterado.clone()))
+    };
+    s.corrigir_bloco(id).expect("corrigir");
+    assert_eq!(
+        alterado(&s).as_deref(),
+        Some("cor ajustada; malha corrigida no Axiordos Arq"),
+        "a malha mudou: a frase sem mudança sai e o trecho entra uma vez"
+    );
+    s.desfazer().expect("desfaz a correção");
+    assert_eq!(
+        alterado(&s).as_deref(),
+        Some("malha sem mudança; cor ajustada"),
+        "desfazer devolve o texto do licenciador"
     );
 }

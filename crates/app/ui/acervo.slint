@@ -26,6 +26,10 @@ export struct DetalheAcervoUi {
     e-objeto: bool,
     medidas: string,
     apoio: string,
+    // Crédito de um item da biblioteca da empresa (vazio nos outros): título original, o que foi alterado e o aviso.
+    titulo: string,
+    alterado: string,
+    aviso: string,
 }
 
 // Um filtro da linha da aba Objetos: o rótulo, a posição na lista toda (é o que o clique devolve) e se é o ativo.
@@ -44,6 +48,16 @@ export struct LinhaCreditoUi {
     tem-aviso: bool,
     // Índice do aviso em `CreditosUi.titulos` (-1 quando o item não tem aviso).
     aviso-indice: int,
+}
+
+export struct LinhaCcByUi {
+    // "Título, autor, link, CC BY 4.0, alterações".
+    texto: string,
+    link: string,
+    // Só https vira link clicável; o resto fica como texto.
+    link-clicavel: bool,
+    // O aviso do licenciador (copyright, isenção de garantia), vazio quando não há.
+    aviso: string,
 }
 
 export global AcervoUi {
@@ -140,10 +154,83 @@ export global CreditosUi {
     in property <[string]> titulos;
     in property <int> texto-atual: 0;
     in property <string> texto;
+    // Os itens CC BY 4.0 do pacote instalado e os do projeto aberto, e o texto do "Copiar créditos".
+    in property <[LinhaCcByUi]> cc-by-acervo;
+    in property <[LinhaCcByUi]> cc-by-projeto;
+    in property <string> texto-copia;
+    // Aviso curto da última ação (um link que não abriu).
+    in property <string> aviso;
 
     callback abrir();
     callback fechar();
     callback escolher-texto(int);
+    callback abrir-link(string);
+}
+
+// Um item CC BY 4.0: a linha do crédito e, se o link é https, ele clicável (abre no navegador).
+component LinhaCcBy inherits VerticalLayout {
+    in property <LinhaCcByUi> linha;
+    spacing: 2px;
+    TextInput {
+        read-only: true;
+        wrap: word-wrap;
+        text: root.linha.texto;
+        font-family: Paleta.sans;
+        font-size: 13px;
+        color: Paleta.texto;
+    }
+    if root.linha.link-clicavel: Rectangle {
+        height: 18px;
+        Text {
+            x: 0px;
+            width: parent.width;
+            horizontal-alignment: left;
+            text: root.linha.link;
+            font-family: Paleta.mono;
+            font-size: 12px;
+            color: Paleta.petroleo;
+            overflow: elide;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { CreditosUi.abrir-link(root.linha.link); }
+        }
+    }
+    if !root.linha.link-clicavel: TextInput {
+        read-only: true;
+        single-line: true;
+        text: root.linha.link;
+        font-family: Paleta.mono;
+        font-size: 12px;
+        color: Paleta.texto-suave;
+    }
+    if root.linha.aviso != "": TextInput {
+        read-only: true;
+        wrap: word-wrap;
+        text: "Aviso do licenciador: " + root.linha.aviso;
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: Paleta.texto-suave;
+    }
+}
+
+// O link da licença CC BY 4.0 (sempre https).
+component LinkDaLicencaCcBy inherits Rectangle {
+    height: 20px;
+    Text {
+        x: 0px;
+        width: parent.width;
+        horizontal-alignment: left;
+        text: "Licença CC BY 4.0: https://creativecommons.org/licenses/by/4.0/";
+        font-family: Paleta.mono;
+        font-size: 12px;
+        color: Paleta.petroleo;
+        overflow: elide;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { CreditosUi.abrir-link("https://creativecommons.org/licenses/by/4.0/"); }
+    }
 }
 
 // Uma aba da tela do acervo: do tamanho do rótulo (não estica), com a cor de fundo quando é a ativa.
@@ -541,6 +628,28 @@ export component TelaAcervo inherits Dialogo {
                         if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Fonte"; valor: AcervoUi.detalhe.fonte; }
                         if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Autor"; valor: AcervoUi.detalhe.autor; }
                         if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Licença"; valor: AcervoUi.detalhe.licenca; }
+                        // Textos longos do crédito: quebram a linha, e o painel rola (o Flickable acima).
+                        if AcervoUi.tem-detalhe && AcervoUi.detalhe.titulo != "": Text {
+                            text: "Título original: " + AcervoUi.detalhe.titulo;
+                            font-family: Paleta.sans;
+                            font-size: 13px;
+                            color: Paleta.texto;
+                            wrap: word-wrap;
+                        }
+                        if AcervoUi.tem-detalhe && AcervoUi.detalhe.alterado != "": Text {
+                            text: "Alterações: " + AcervoUi.detalhe.alterado;
+                            font-family: Paleta.sans;
+                            font-size: 13px;
+                            color: Paleta.texto;
+                            wrap: word-wrap;
+                        }
+                        if AcervoUi.tem-detalhe && AcervoUi.detalhe.aviso != "": Text {
+                            text: "Aviso do licenciador: " + AcervoUi.detalhe.aviso;
+                            font-family: Paleta.sans;
+                            font-size: 13px;
+                            color: Paleta.texto;
+                            wrap: word-wrap;
+                        }
                         if AcervoUi.tem-detalhe && !AcervoUi.detalhe.e-objeto: CampoLeitura { rotulo: "Tamanho físico"; valor: AcervoUi.detalhe.tamanho; }
                         if AcervoUi.tem-detalhe && AcervoUi.detalhe.e-objeto: CampoLeitura { rotulo: "Medidas (L × P × A)"; valor: AcervoUi.detalhe.medidas; }
                         if AcervoUi.tem-detalhe && AcervoUi.detalhe.e-objeto: CampoLeitura { rotulo: "Apoio"; valor: AcervoUi.detalhe.apoio; }
@@ -670,6 +779,9 @@ export component TelaCreditos inherits Dialogo {
     largura: 900px;
     altura: 660px;
 
+    // Marca que o "Copiar créditos" foi apertado (a área de transferência é do campo de texto).
+    property <bool> copiado: false;
+
     esc := FocusScope {
         height: root.altura-util;
         init => { self.focus(); }
@@ -680,6 +792,16 @@ export component TelaCreditos inherits Dialogo {
                 return accept;
             }
             reject
+        }
+        // O campo que leva o texto para a área de transferência (sem aparecer na tela).
+        copia := TextInput {
+            x: 0px;
+            y: 0px;
+            width: 1px;
+            height: 1px;
+            opacity: 0;
+            read-only: true;
+            text: CreditosUi.texto-copia;
         }
         VerticalLayout {
             spacing: 10px;
@@ -705,10 +827,29 @@ export component TelaCreditos inherits Dialogo {
                     }
                 }
                 Botao {
+                    texto: "Copiar créditos";
+                    altura: 40px;
+                    clicado => { copia.select-all(); copia.copy(); root.copiado = true; }
+                }
+                Botao {
                     texto: "Fechar";
                     altura: 40px;
                     clicado => { CreditosUi.fechar(); AcervoUi.pedidos-de-foco += 1; }
                 }
+            }
+
+            if CreditosUi.aviso != "": Text {
+                text: CreditosUi.aviso;
+                font-family: Paleta.sans;
+                font-size: 13px;
+                color: Paleta.laranja;
+                wrap: word-wrap;
+            }
+            if root.copiado: Text {
+                text: "Créditos copiados para a área de transferência.";
+                font-family: Paleta.sans;
+                font-size: 13px;
+                color: Paleta.texto-suave;
             }
 
             if !CreditosUi.instalado: Text {
@@ -720,7 +861,7 @@ export component TelaCreditos inherits Dialogo {
             }
 
             // ---- a lista de todos os itens do manifesto
-            if CreditosUi.instalado: Rectangle {
+            if CreditosUi.instalado || CreditosUi.cc-by-projeto.length > 0: Rectangle {
                 vertical-stretch: 1;
                 border-radius: 8px;
                 border-width: 1px;
@@ -736,6 +877,11 @@ export component TelaCreditos inherits Dialogo {
                         width: parent.width - 24px;
                         spacing: 8px;
                         alignment: start;
+                        if CreditosUi.cc-by-acervo.length > 0: RotuloGrupo { text: "ITENS CC BY 4.0 DO ACERVO INSTALADO"; font-size: 11px; }
+                        for item in CreditosUi.cc-by-acervo: LinhaCcBy { linha: item; }
+                        if CreditosUi.cc-by-projeto.length > 0: RotuloGrupo { text: "ITENS CC BY 4.0 DESTE PROJETO"; font-size: 11px; }
+                        for item in CreditosUi.cc-by-projeto: LinhaCcBy { linha: item; }
+                        if CreditosUi.cc-by-acervo.length + CreditosUi.cc-by-projeto.length > 0: LinkDaLicencaCcBy { }
                         for linha in CreditosUi.linhas: VerticalLayout {
                             spacing: 2px;
                             Text {

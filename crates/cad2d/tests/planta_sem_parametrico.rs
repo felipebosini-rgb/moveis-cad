@@ -28,6 +28,7 @@ fn projeto_com_decoracao_comum() -> (Projeto, modelo::Id<modelo::Ambiente>) {
         });
         for (i, x) in [800.0, 1600.0].into_iter().enumerate() {
             tx.inserir(ObjetoMalha {
+                credito: None,
                 parametrico: None,
                 ambiente: amb,
                 recurso: rec,
@@ -47,6 +48,7 @@ fn projeto_com_decoracao_comum() -> (Projeto, modelo::Id<modelo::Ambiente>) {
             });
         }
         tx.inserir(ObjetoMalha {
+            credito: None,
             parametrico: None,
             ambiente: amb,
             recurso: rec,

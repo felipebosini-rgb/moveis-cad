@@ -759,16 +759,33 @@ impl Sessao {
         novo_recurso: Id<Recurso>,
         nova_chave_de_laudo: Option<ChaveDoLaudo>,
     ) -> Result<(), ErroQuarentena> {
-        self.trocar_recurso_interno(objeto, novo_recurso, nova_chave_de_laudo, false, false)
+        self.trocar_recurso_interno(
+            objeto,
+            novo_recurso,
+            nova_chave_de_laudo,
+            false,
+            false,
+            modelo::TRECHO_PARTES_REMOVIDAS,
+        )
     }
 
+    /// Troca o recurso guardando o original. `trecho` é o que o crédito do acervo passa a dizer da
+    /// malha (ver [`ObjetoMalha::registrar_mudanca_de_malha`]): a malha simplificada, as texturas reduzidas.
     pub(crate) fn trocar_recurso_preservando_original(
         &mut self,
         objeto: Id<ObjetoMalha>,
         novo_recurso: Id<Recurso>,
         nova_chave_de_laudo: Option<ChaveDoLaudo>,
+        trecho: &str,
     ) -> Result<(), ErroQuarentena> {
-        self.trocar_recurso_interno(objeto, novo_recurso, nova_chave_de_laudo, true, true)
+        self.trocar_recurso_interno(
+            objeto,
+            novo_recurso,
+            nova_chave_de_laudo,
+            true,
+            true,
+            trecho,
+        )
     }
 
     fn trocar_recurso_interno(
@@ -778,6 +795,7 @@ impl Sessao {
         nova_chave_de_laudo: Option<ChaveDoLaudo>,
         preservar_original: bool,
         limpar_mm_por_unidade: bool,
+        trecho: &str,
     ) -> Result<(), ErroQuarentena> {
         self.sair_do_modo_antes_de_agir();
         if self.somente_leitura {
@@ -840,6 +858,9 @@ impl Sessao {
                     m.impressoes_das_partes = novas_imp_ocultas.clone();
                     m.partes_em_quarentena = novas_quar.clone();
                     m.impressoes_das_partes_em_quarentena = novas_imp_quar.clone();
+                    if recurso_anterior != novo_recurso {
+                        m.registrar_mudanca_de_malha(trecho);
+                    }
                 })?;
                 if recurso_anterior != novo_recurso {
                     let projeto = tx.projeto();
@@ -1148,6 +1169,7 @@ impl Sessao {
                     if recurso_anterior != novo_recurso {
                         // A malha mudou: a receita de eletrodoméstico gerado não vale mais.
                         m.parametrico = None;
+                        m.registrar_mudanca_de_malha(modelo::TRECHO_MALHA_CORRIGIDA);
                     }
                     m.recurso = novo_recurso;
                     // GLB está em metros: a unidade do OBJ/DXF original não vale mais no bloco.

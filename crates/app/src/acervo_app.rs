@@ -51,13 +51,16 @@ fn carregado() -> &'static Carregado {
 fn carregar() -> Carregado {
     let principal = acervo::procurar_pasta_do(TipoDePacote::Principal);
     let objetos = acervo::procurar_pasta_do(TipoDePacote::Objetos);
-    let conjunto = Acervos::abrir(principal.as_deref(), objetos.as_deref());
+    let extra = acervo::procurar_pasta_do(TipoDePacote::Extra);
+    let conjunto =
+        Acervos::abrir_com_extra(principal.as_deref(), objetos.as_deref(), extra.as_deref());
     let mut motivos: Vec<String> = Vec::new();
     for tipo in TipoDePacote::TODOS {
         if let EstadoDoPacote::Estragado(erro) = conjunto.estado(tipo) {
             let pasta = match tipo {
                 TipoDePacote::Principal => principal.as_deref(),
                 TipoDePacote::Objetos => objetos.as_deref(),
+                TipoDePacote::Extra => extra.as_deref(),
             };
             let motivo = motivo_do_estragado(tipo, pasta, erro);
             eprintln!("Aviso: {motivo} O programa segue sem ele");

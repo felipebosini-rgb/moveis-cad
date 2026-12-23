@@ -4,7 +4,8 @@
 //! As contas moram no pacote (`fabricacao::arquivo_de_maquina` lê e testa o arquivo,
 //! `fabricacao::maquina_no_perfil` monta o perfil). Aqui: os textos do resumo, a leitura limitada do
 //! arquivo, os diálogos do sistema e o que muda na [`TelaDeExportacao`]. Nada é gravado antes do "Importar",
-//! e uma falha ao gravar deixa o catálogo e o disco como estavam.
+//! e uma falha ao gravar deixa o catálogo e o disco como estavam (menos a mudança que já estava pendente de
+//! gravação, que pode ter ido para o disco).
 
 use std::fs::File;
 use std::future::Future;
@@ -25,7 +26,7 @@ use crate::exportacao_ui::{
     Compartilhada, TelaDeExportacao, agir, carregar_edicao, plural, texto_de_mm,
     texto_do_erro_do_catalogo,
 };
-use crate::{Exportacao, FerramentaDaMaquina, Janela, ResumoDaMaquina};
+use crate::{CaminhoUi, Exportacao, FerramentaDaMaquina, Janela, ResumoDaMaquina, caminho_ui};
 
 /// Extensão do arquivo de máquina, sem ponto.
 const EXTENSAO: &str = "axmaq";
@@ -49,6 +50,16 @@ fn descricao_da_maquina(m: &ConfigMaquina) -> String {
     )
 }
 
+/// O aviso de que o perfil tem máquina e está com a saída G-code desligada, aqui e na janela "Caminho da
+/// fresa". Vazio = não há o que avisar.
+pub fn aviso_do_gcode(perfil: &Perfil) -> &'static str {
+    if perfil.maquina.is_none() || perfil.identificacao.saidas.gcode {
+        ""
+    } else {
+        "G-code desligado"
+    }
+}
+
 /// O selo e o texto da linha "Máquina CNC". Vazios = o perfil não tem máquina.
 pub fn linha_da_maquina(perfil: &Perfil) -> (&'static str, String) {
     let Some(m) = &perfil.maquina else {
@@ -62,9 +73,6 @@ pub fn linha_da_maquina(perfil: &Perfil) -> (&'static str, String) {
     let mut texto = descricao_da_maquina(m);
     if let Some(ficha) = &perfil.ficha_da_maquina {
         texto = format!("{} · {texto}", ficha.nome);
-    }
-    if !perfil.identificacao.saidas.gcode {
-        texto.push_str(" · G-code desligado");
     }
     (selo, texto)
 }
@@ -242,7 +250,8 @@ impl TelaDeExportacao {
 
     /// Aceita a importação: monta o perfil, grava e o escolhe. `trocar` é o que a pessoa viu no botão: um
     /// perfil que existe nunca é trocado sem isso. Com erro, nem o catálogo, nem o disco, nem o perfil
-    /// escolhido mudam, e o arquivo continua à espera.
+    /// escolhido mudam, e o arquivo continua à espera. Se havia mudança pendente de gravação, ela pode ter ido
+    /// para o disco mesmo com o erro (ver `CatalogoDePerfis::incluir_e_gravar`).
     pub fn aceitar_maquina(&mut self, nome: &str, trocar: bool) -> Result<(), String> {
         let arquivo = self
             .importacao
@@ -327,6 +336,7 @@ pub fn espelhar_maquina(app: &Janela, t: &TelaDeExportacao) {
     let (selo, detalhe) = linha_da_maquina(t.perfil());
     g.set_maquina_selo(selo.into());
     g.set_maquina_detalhe(detalhe.into());
+    g.set_maquina_gcode_desligado(aviso_do_gcode(t.perfil()).into());
 }
 
 fn mostrar_destino(app: &Janela, t: &TelaDeExportacao, nome: &str) {
@@ -453,6 +463,19 @@ pub fn ligar(ctx: &Ctx, tela: &Compartilhada) {
     }
     {
         let (ctx, tela) = (ctx.clone(), tela.clone());
+        app.global::<CaminhoUi>().on_abrir(move || {
+            // O diálogo de arquivo do sistema não bloqueia a janela em todos os sistemas: a máquina que a pessoa
+            // está escolhendo abriria o resumo por baixo desta janela.
+            if ctx.ocupado.get() {
+                return;
+            }
+            agir(&ctx, &tela, |app, t, e| {
+                caminho_ui::abrir(app, e, t.perfil())
+            });
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
         g.on_importar_nome_mudou(move |nome| {
             agir(&ctx, &tela, |app, t, _| mostrar_destino(app, t, &nome));
         });
@@ -530,6 +553,7 @@ fn preparar_captura(ctx: &Ctx, tela: &Compartilhada) {
             }
             _ => {}
         }
+        caminho_ui::preparar_captura(app, e, t.perfil());
     });
 }
 

@@ -24,7 +24,8 @@ use vista3d::wgpu;
 
 use crate::acervo_app;
 use crate::acervo_tela::{
-    self, Aba, EstadoDosCreditos, FiltroDeObjeto, Miniatura, NOTA_DA_TROCA, TextoDeLicenca,
+    self, Aba, EstadoDosCreditos, FiltroDeObjeto, LinhaCcBy, Miniatura, NOTA_DA_TROCA,
+    TextoDeLicenca,
 };
 use crate::arquivo_ui::Ctx;
 use crate::biblioteca_tela::{self, Linha, Origem};
@@ -32,7 +33,7 @@ use crate::biblioteca_ui;
 use crate::miniatura_objeto;
 use crate::{
     AcervoUi, ChipDeFiltroUi, CreditosUi, DetalheAcervoUi, Estado, ItemAcervoUi, Janela,
-    LinhaCreditoUi,
+    LinhaCcByUi, LinhaCreditoUi,
 };
 
 /// Quantas miniaturas cabem numa linha da grade (a largura da grade na tela).
@@ -264,13 +265,15 @@ impl EstadoDoAcervo {
         self.mensagem_aviso = true;
     }
 
-    /// Abre os créditos: lê a lista e os textos do acervo instalado (uma vez, ao abrir).
-    fn abrir_creditos(&mut self) {
+    /// Abre os créditos: lê a lista e os textos do acervo instalado (uma vez, ao abrir) e leva os itens CC
+    /// BY 4.0 do projeto aberto (`cc_by_projeto`), que aparecem mesmo sem o acervo instalado.
+    fn abrir_creditos(&mut self, cc_by_projeto: Vec<LinhaCcBy>) {
         self.creditos_aberta = true;
         self.texto_atual = 0;
         let acervo = acervo_app::instalado();
         let motivo = acervo_app::motivo_sem_acervo();
-        self.creditos = acervo_tela::estado_dos_creditos(acervo.as_deref(), motivo.as_deref());
+        self.creditos =
+            acervo_tela::estado_dos_creditos(acervo.as_deref(), motivo.as_deref(), cc_by_projeto);
     }
 
     /// O quadro cinza compartilhado (criado na primeira vez, na thread da interface).
@@ -721,7 +724,17 @@ pub fn ligar(ctx: &Ctx) {
         let ctx = ctx.clone();
         creditos.on_abrir(move || {
             ctx.com_estado_e_janela(|app, e| {
-                e.acervo.abrir_creditos();
+                let do_projeto = acervo_tela::creditos_do_projeto(e.projeto.sessao.projeto());
+                e.acervo.abrir_creditos(do_projeto);
+                espelhar_creditos(app, &e.acervo);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        creditos.on_abrir_link(move |url| {
+            ctx.com_estado_e_janela(|app, e| {
+                e.acervo.creditos.aviso = abrir_link(url.as_str()).err().unwrap_or_default();
                 espelhar_creditos(app, &e.acervo);
             });
         });
@@ -805,7 +818,8 @@ fn capturas_de_teste(ctx: &Ctx) {
             e.acervo.selecionado = item;
         }
         if creditos {
-            e.acervo.abrir_creditos();
+            let do_projeto = acervo_tela::creditos_do_projeto(e.projeto.sessao.projeto());
+            e.acervo.abrir_creditos(do_projeto);
         }
         atualizar(app, e);
         espelhar_creditos(app, &e.acervo);
@@ -1111,6 +1125,52 @@ fn espelhar_creditos(app: &Janela, e: &EstadoDoAcervo) {
         .get(e.texto_atual)
         .map_or("", |t| t.texto.as_str());
     ui.set_texto(texto.into());
+    ui.set_cc_by_acervo(linhas_cc_by(&e.creditos.cc_by_acervo));
+    ui.set_cc_by_projeto(linhas_cc_by(&e.creditos.cc_by_projeto));
+    ui.set_texto_copia(acervo_tela::texto_para_copiar(&e.creditos).into());
+    ui.set_aviso(e.creditos.aviso.as_str().into());
+}
+
+/// As linhas CC BY no formato da tela (o modelo de linhas do Slint).
+fn linhas_cc_by(linhas: &[LinhaCcBy]) -> ModelRc<LinhaCcByUi> {
+    let itens: Vec<LinhaCcByUi> = linhas
+        .iter()
+        .map(|l| LinhaCcByUi {
+            texto: l.texto.as_str().into(),
+            link: l.link.as_str().into(),
+            link_clicavel: l.link_clicavel,
+            aviso: l.aviso.as_str().into(),
+        })
+        .collect();
+    ModelRc::new(VecModel::from(itens))
+}
+
+/// Abre um link no navegador padrão, **só se for https** (a tela já não o deixa clicar em outro). Sem
+/// shell: o link vai como argumento do programa do sistema. `Err` diz por que não abriu.
+fn abrir_link(url: &str) -> Result<(), String> {
+    if !acervo_tela::link_https_ok(url) {
+        return Err("Este link não é https: não foi aberto.".to_owned());
+    }
+    let programa = match editor::prancha::saida::SistemaDeAbrir::atual() {
+        editor::prancha::saida::SistemaDeAbrir::Windows => "explorer.exe",
+        editor::prancha::saida::SistemaDeAbrir::MacOs => "open",
+        editor::prancha::saida::SistemaDeAbrir::Linux => "xdg-open",
+    };
+    let filho = std::process::Command::new(programa)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Não deu para abrir o link no navegador: {e}."))?;
+    // O programa do sistema termina logo: uma thread o espera, para não virar processo zumbi.
+    let _ = std::thread::Builder::new()
+        .name("recolhe-link-de-credito".to_owned())
+        .spawn(move || {
+            let mut filho = filho;
+            let _ = filho.wait();
+        });
+    Ok(())
 }
 
 /// O que a tela do acervo mostra agora: as abas, a grade da aba (com a busca), o item escolhido, o
@@ -1355,19 +1415,64 @@ fn espelhar(
     }
 }
 
-/// O que o painel de um item da biblioteca da empresa mostra (sem URL, sem autor de acervo).
+/// Os textos do crédito que o painel de um item da empresa mostra (só para leitura).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextosDoCredito {
+    pub autor: String,
+    pub licenca: String,
+    pub url: String,
+    pub titulo: String,
+    pub alterado: String,
+    pub aviso: String,
+}
+
+/// Os textos do crédito de um item da empresa. Com crédito, valem os dele; campo vazio do crédito não apaga o que
+/// a pessoa digitou no item: o autor vira "Não informado" e a licença volta a ser a do item (M1 da junção).
+pub fn textos_do_credito(item: &editor::biblioteca::ItemDaBiblioteca) -> TextosDoCredito {
+    let (_, licenca_do_item) = biblioteca_tela::fonte_e_licenca(item);
+    let nao_vazio = |texto: &str| {
+        Some(texto.trim())
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+    };
+    match editor::biblioteca_empresa::credito_do_item(item) {
+        None => TextosDoCredito {
+            autor: "Não informado".to_owned(),
+            licenca: licenca_do_item,
+            url: String::new(),
+            titulo: String::new(),
+            alterado: String::new(),
+            aviso: String::new(),
+        },
+        Some(credito) => TextosDoCredito {
+            autor: nao_vazio(&credito.autor).unwrap_or_else(|| "Não informado".to_owned()),
+            licenca: nao_vazio(&credito.licenca).unwrap_or(licenca_do_item),
+            url: credito.url,
+            titulo: credito.titulo,
+            alterado: credito.alterado,
+            aviso: credito.aviso.unwrap_or_default(),
+        },
+    }
+}
+
+/// O que o painel de um item da biblioteca da empresa mostra: a fonte e o crédito inteiro (título, link, o que foi
+/// alterado e o aviso), só para leitura.
 fn detalhe_da_empresa(item: &editor::biblioteca::ItemDaBiblioteca) -> DetalheAcervoUi {
-    let (fonte, licenca) = biblioteca_tela::fonte_e_licenca(item);
+    let (fonte, _) = biblioteca_tela::fonte_e_licenca(item);
+    let credito = textos_do_credito(item);
     DetalheAcervoUi {
         nome: item.nome.as_str().into(),
         fonte: fonte.into(),
-        url: "".into(),
-        autor: "Não informado".into(),
-        licenca: licenca.into(),
+        url: credito.url.as_str().into(),
+        autor: credito.autor.as_str().into(),
+        licenca: credito.licenca.as_str().into(),
         tamanho: "".into(),
         e_objeto: true,
         medidas: biblioteca_tela::medidas_da_empresa(item.medida_mm).into(),
         apoio: item.apoio.rotulo().into(),
+        titulo: credito.titulo.as_str().into(),
+        alterado: credito.alterado.as_str().into(),
+        aviso: credito.aviso.as_str().into(),
     }
 }
 
@@ -1388,12 +1493,89 @@ fn detalhe_de(item: &Item) -> DetalheAcervoUi {
             .unwrap_or_else(|| "não informadas".to_owned())
             .into(),
         apoio: acervo_tela::apoio_do_item(item).into(),
+        titulo: "".into(),
+        alterado: "".into(),
+        aviso: "".into(),
     }
 }
 
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    /// Um item da biblioteca da empresa com o crédito (ou sem) e a licença do item (ou sem).
+    fn item_da_empresa(
+        credito: Option<modelo::CreditoDoObjeto>,
+        licenca: Option<&str>,
+    ) -> editor::biblioteca::ItemDaBiblioteca {
+        editor::biblioteca::ItemDaBiblioteca {
+            formato: 2,
+            id: "cadeira".into(),
+            nome: "Cadeira da empresa".into(),
+            subcategoria: acervo::Subcategoria::Cadeira,
+            apoio: acervo::Apoio::Chao,
+            medida_mm: editor::biblioteca::Medida {
+                largura: 500.0,
+                profundidade: 500.0,
+                altura: 900.0,
+            },
+            glb_sha256: "00".into(),
+            glb_bytes: 1,
+            fonte: Some("Fornecedor".into()),
+            licenca: licenca.map(str::to_owned),
+            receita: None,
+            credito: credito.map(|c| serde_json::to_value(c).unwrap()),
+        }
+    }
+
+    fn credito_completo() -> modelo::CreditoDoObjeto {
+        modelo::CreditoDoObjeto {
+            titulo: "Cadeira (original)".into(),
+            autor: "Maria de Teste".into(),
+            url: "https://exemplo.org/cadeira".into(),
+            licenca: "CC-BY-4.0".into(),
+            alterado: "malha simplificada no Axiordos Arq".into(),
+            fonte: "Exemplo".into(),
+            aviso: Some("Copyright Maria de Teste".into()),
+        }
+    }
+
+    #[test]
+    fn painel_da_empresa_mostra_o_credito_inteiro() {
+        // M1 da junção: título, link, o que foi alterado e o aviso aparecem, além do autor e da licença.
+        let t = textos_do_credito(&item_da_empresa(Some(credito_completo()), Some("CC0")));
+        assert_eq!(t.titulo, "Cadeira (original)");
+        assert_eq!(t.url, "https://exemplo.org/cadeira");
+        assert_eq!(t.alterado, "malha simplificada no Axiordos Arq");
+        assert_eq!(t.aviso, "Copyright Maria de Teste");
+        assert_eq!(t.autor, "Maria de Teste");
+        assert_eq!(t.licenca, "CC-BY-4.0");
+    }
+
+    #[test]
+    fn credito_incompleto_nao_apaga_o_que_o_item_tem() {
+        // Autor em branco vira "Não informado"; licença em branco no crédito segue a do item, que a pessoa digitou.
+        let mut incompleto = credito_completo();
+        incompleto.autor = "   ".into();
+        incompleto.licenca = "".into();
+        incompleto.aviso = None;
+        let t = textos_do_credito(&item_da_empresa(Some(incompleto), Some("CC0")));
+        assert_eq!(t.autor, "Não informado");
+        assert_eq!(t.licenca, "CC0");
+        assert_eq!(t.aviso, "");
+    }
+
+    #[test]
+    fn item_sem_credito_segue_como_antes() {
+        let t = textos_do_credito(&item_da_empresa(None, Some("CC0")));
+        assert_eq!(t.autor, "Não informado");
+        assert_eq!(t.licenca, "CC0");
+        assert_eq!(t.titulo, "");
+        assert_eq!(t.alterado, "");
+        assert_eq!(t.aviso, "");
+        let sem_licenca = textos_do_credito(&item_da_empresa(None, None));
+        assert_eq!(sem_licenca.licenca, "Não informada");
+    }
 
     #[test]
     fn a_janela_do_topo_pede_as_primeiras_linhas_com_folga() {

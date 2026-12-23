@@ -1,11 +1,12 @@
 //! Os pacotes do acervo instalados, como um conjunto só para o programa.
 //!
-//! O programa tem dois pacotes: o principal (`acervo/`) e o de objetos (`acervo-objetos/`). [`Acervos`]
-//! junta os dois: a lista, a busca e a inserção veem os itens dos dois, na ordem Principal e depois
-//! Objetos. Um pacote ausente (não instalado) ou estragado não derruba o outro: o estragado guarda o
-//! motivo, para a tela dizer por quê.
+//! O programa tem três pacotes: o principal (`acervo/`), o de objetos (`acervo-objetos/`) e o extra
+//! (`acervo-extra/`, só objetos sob CC-BY-4.0, com crédito). [`Acervos`] junta os três: a lista, a busca
+//! e a inserção veem os itens deles, na ordem Principal, Objetos e Extra. Um pacote ausente (não
+//! instalado) ou estragado não derruba o outro: o estragado guarda o motivo, para a tela dizer por quê.
 //!
-//! Se um id existe nos dois pacotes, vale o do Principal (o de Objetos é escondido, sem aviso).
+//! Se um id existe em mais de um pacote, vale o primeiro na ordem (o de Objetos esconde o Extra, e o
+//! Principal esconde os dois), sem aviso.
 
 use std::fs;
 use std::io;
@@ -32,15 +33,26 @@ pub enum EstadoDoPacote {
 pub struct Acervos {
     principal: EstadoDoPacote,
     objetos: EstadoDoPacote,
+    extra: EstadoDoPacote,
 }
 
 impl Acervos {
-    /// Abre os dois pacotes. `None` é pacote sem pasta (ausente). Nunca falha: cada pacote fica
-    /// `Instalado`, `Ausente` ou `Estragado` (com o motivo).
+    /// Abre os dois pacotes de sempre (sem o extra). `None` é pacote sem pasta (ausente). Nunca falha: cada
+    /// pacote fica `Instalado`, `Ausente` ou `Estragado` (com o motivo).
     pub fn abrir(principal: Option<&Path>, objetos: Option<&Path>) -> Acervos {
+        Acervos::abrir_com_extra(principal, objetos, None)
+    }
+
+    /// Abre os três pacotes. Mesma regra de [`Acervos::abrir`]; o extra, quando ausente, não aparece.
+    pub fn abrir_com_extra(
+        principal: Option<&Path>,
+        objetos: Option<&Path>,
+        extra: Option<&Path>,
+    ) -> Acervos {
         Acervos {
             principal: abrir_pacote(principal, TipoDePacote::Principal),
             objetos: abrir_pacote(objetos, TipoDePacote::Objetos),
+            extra: abrir_pacote(extra, TipoDePacote::Extra),
         }
     }
 
@@ -57,6 +69,7 @@ impl Acervos {
         match acervo.tipo() {
             TipoDePacote::Principal => conjunto.principal = EstadoDoPacote::Instalado(acervo),
             TipoDePacote::Objetos => conjunto.objetos = EstadoDoPacote::Instalado(acervo),
+            TipoDePacote::Extra => conjunto.extra = EstadoDoPacote::Instalado(acervo),
         }
         conjunto
     }
@@ -66,6 +79,7 @@ impl Acervos {
         Acervos {
             principal: EstadoDoPacote::Ausente,
             objetos: EstadoDoPacote::Ausente,
+            extra: EstadoDoPacote::Ausente,
         }
     }
 
@@ -74,6 +88,7 @@ impl Acervos {
         match tipo {
             TipoDePacote::Principal => &self.principal,
             TipoDePacote::Objetos => &self.objetos,
+            TipoDePacote::Extra => &self.extra,
         }
     }
 
@@ -85,7 +100,7 @@ impl Acervos {
         }
     }
 
-    /// Os pacotes instalados, na ordem Principal e Objetos.
+    /// Os pacotes instalados, na ordem Principal, Objetos e Extra.
     pub fn instalados(&self) -> impl Iterator<Item = (TipoDePacote, &Acervo)> {
         TipoDePacote::TODOS
             .into_iter()
@@ -109,7 +124,7 @@ impl Acervos {
             .find(|acervo| acervo.item(id).is_some())
     }
 
-    /// Todos os itens, sem repetição de id, na ordem Principal e depois Objetos.
+    /// Todos os itens, sem repetição de id, na ordem Principal, Objetos e depois Extra.
     pub fn itens(&self) -> Vec<&Item> {
         let mut itens: Vec<&Item> = Vec::new();
         for (_, acervo) in self.instalados() {

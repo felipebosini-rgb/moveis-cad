@@ -16,6 +16,8 @@ mod recorte;
 mod varredura;
 use varredura::Varredura;
 
+use std::collections::BTreeSet;
+
 use modelo::{Medida, Projeto};
 
 use crate::exportar::verificar_sem_gcode;
@@ -193,16 +195,67 @@ pub(crate) fn colocar<'a>(
 /// usinagem, o plano ou a própria trajetória; senão `chapas` vem vazio e as verificações dizem por
 /// quê. Os avisos entram no retorno.
 pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias {
+    previa_para_desenhar(projeto, perfil).em_trajetorias()
+}
+
+/// O que deu para montar da trajetória, **mesmo com erro**: só serve para desenhar.
+///
+/// Com erro, `chapas` está incompleto ou errado: falta o caminho da peça que não se montou e da chapa que
+/// não cabe na mesa, e o que está ali pode sair da mesa ou usar furação que ninguém conferiu. Nenhum programa
+/// de máquina sai daqui: quem gera G-code recebe [`Trajetorias`], que vem de
+/// [`em_trajetorias`](Self::em_trajetorias) e fica sem chapa nenhuma quando há erro.
+pub(crate) struct PreviaParaDesenhar {
+    /// `None` quando nem o plano sai: não há o que desenhar.
+    pub plano: Option<Plano>,
+    /// As peças do projeto, na ordem dos índices do plano. Vazio com o perfil inválido.
+    pub pecas: Vec<PecaFabricacao>,
+    /// As chapas que deram para montar, na ordem do plano. Pode faltar chapa e pode faltar peça.
+    pub chapas: Vec<TrajetoriaDaChapa>,
+    /// O mesmo que em [`Trajetorias::verificacoes`].
+    pub verificacoes: Vec<Verificacao>,
+    /// Índices das peças que não se montaram ou cujo caminho sai da mesa. Os achados delas dizem o número
+    /// só no texto.
+    pub pecas_com_erro: BTreeSet<usize>,
+}
+
+impl PreviaParaDesenhar {
+    fn sem_plano(verificacoes: Vec<Verificacao>) -> Self {
+        PreviaParaDesenhar {
+            plano: None,
+            pecas: Vec::new(),
+            chapas: Vec::new(),
+            verificacoes,
+            pecas_com_erro: BTreeSet::new(),
+        }
+    }
+
+    /// A trajetória que vale para a máquina: com qualquer erro, sem chapa nenhuma.
+    pub fn em_trajetorias(self) -> Trajetorias {
+        let bloqueada = self.verificacoes.iter().any(segura_a_trajetoria);
+        Trajetorias {
+            plano: self.plano,
+            chapas: if bloqueada { Vec::new() } else { self.chapas },
+            verificacoes: self.verificacoes,
+        }
+    }
+}
+
+/// Se o achado segura a trajetória: um erro que bloqueia a usinagem, o plano ou a própria trajetória.
+pub(crate) fn segura_a_trajetoria(v: &Verificacao) -> bool {
+    v.nivel == Nivel::Erro && (v.bloqueia.chapas || v.bloqueia.plano || v.bloqueia.gcode)
+}
+
+/// Monta tudo o que dá, com os achados, sem esvaziar as chapas quando há erro (ver
+/// [`PreviaParaDesenhar`]).
+pub(crate) fn previa_para_desenhar(projeto: &Projeto, perfil: &Perfil) -> PreviaParaDesenhar {
     let erros_do_perfil = perfil.validar();
     if !erros_do_perfil.is_empty() {
-        return Trajetorias {
-            plano: None,
-            chapas: Vec::new(),
-            verificacoes: erros_do_perfil
+        return PreviaParaDesenhar::sem_plano(
+            erros_do_perfil
                 .iter()
                 .map(|e| achado_da_trajetoria("PF001", e.to_string()))
                 .collect(),
-        };
+        );
     }
     let mut com_chapas = perfil.clone();
     com_chapas.identificacao.saidas.chapas = true;
@@ -215,11 +268,7 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
                 "PF002",
                 format!("o plano de corte não sai, e sem ele não há trajetória: {erro}"),
             ));
-            return Trajetorias {
-                plano: None,
-                chapas: Vec::new(),
-                verificacoes,
-            };
+            return PreviaParaDesenhar::sem_plano(verificacoes);
         }
     };
     let (Some(maquina), Some(corte)) = (
@@ -230,10 +279,12 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
             "PF002",
             "falta `maquina.corte` no cadastro da máquina: sem ele não há trajetória".to_owned(),
         ));
-        return Trajetorias {
+        return PreviaParaDesenhar {
             plano: Some(plano),
+            pecas,
             chapas: Vec::new(),
             verificacoes,
+            pecas_com_erro: BTreeSet::new(),
         };
     };
     // Sem arranjo livre não há espaço de fresa entre as peças: o plano de serra não serve à
@@ -243,13 +294,16 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
             "PF002",
             "o plano é de serra (sem `plano.nesting`): a trajetória precisa do espaço da fresa entre as peças".to_owned(),
         ));
-        return Trajetorias {
+        return PreviaParaDesenhar {
             plano: Some(plano),
+            pecas,
             chapas: Vec::new(),
             verificacoes,
+            pecas_com_erro: BTreeSet::new(),
         };
     };
     let mut chapas = Vec::new();
+    let mut pecas_com_erro = BTreeSet::new();
     let altura_segura = i64::from(maquina.mesa.altura_segura.um());
     let fresa_de_contorno_maxima = perfil
         .fresa_do_nesting()
@@ -331,7 +385,10 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
                         });
                     }
                 }
-                Err(erro) => verificacoes.push(achado_de(&erro)),
+                Err(erro) => {
+                    pecas_com_erro.insert(posicao.indice);
+                    verificacoes.push(achado_de(&erro));
+                }
             }
         }
         // Ordem da chapa: fase (furos, rasgos e rebaixos, recortes, contornos), por ferramenta, e
@@ -343,6 +400,19 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
                 "FB023",
                 format!("chapa {}: {motivo}", indice + 1),
             ));
+            // O achado diz só a primeira peça: aqui vão todas.
+            let fora: BTreeSet<&str> = operacoes
+                .iter()
+                .filter(|op| ponto_fora_da_mesa(op, mesa).is_some())
+                .map(|op| op.peca.as_str())
+                .collect();
+            pecas_com_erro.extend(
+                chapa
+                    .pecas
+                    .iter()
+                    .filter(|p| fora.contains(p.numero.as_str()))
+                    .map(|p| p.indice),
+            );
         }
         let fundo = -(i64::from(chapa.espessura.um()) + corte_passar(corte));
         if let Some(motivo) = conferir(&operacoes, fundo, altura_segura, &maquina.ferramentas) {
@@ -353,17 +423,12 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
             operacoes,
         });
     }
-    // Sai trajetória só sem erro que bloqueie a usinagem, o plano ou a própria trajetória.
-    let bloqueada = verificacoes.iter().any(|v| {
-        v.nivel == Nivel::Erro && (v.bloqueia.chapas || v.bloqueia.plano || v.bloqueia.gcode)
-    });
-    if bloqueada {
-        chapas.clear();
-    }
-    Trajetorias {
+    PreviaParaDesenhar {
         plano: Some(plano),
+        pecas,
         chapas,
         verificacoes,
+        pecas_com_erro,
     }
 }
 
@@ -460,6 +525,19 @@ fn corte_passar(corte: &ConfigCorte) -> i64 {
 
 /// O primeiro movimento que tira a fresa da mesa (o centro fora de `0..tamanho`), em mm na chapa.
 fn fora_da_mesa(ops: &[Operacao], mesa: &Mesa) -> Option<String> {
+    ops.iter().find_map(|op| {
+        let (x, y) = ponto_fora_da_mesa(op, mesa)?;
+        Some(format!(
+            "a fresa sai da mesa na peça {} ({} x {} mm): aumente o refilo, que é menor que o raio da fresa",
+            op.peca,
+            mm(x),
+            mm(y)
+        ))
+    })
+}
+
+/// O primeiro ponto da operação fora da mesa, na chapa.
+fn ponto_fora_da_mesa(op: &Operacao, mesa: &Mesa) -> Option<P> {
     // As coordenadas são da chapa, com o comprimento no x. Com o comprimento no eixo Y da mesa, o x
     // da chapa vai para o Y da mesa: os limites trocam (a conferência de caber usa o mesmo mapa).
     let (tx, ty) = match mesa.comprimento_da_chapa_em {
@@ -472,24 +550,19 @@ fn fora_da_mesa(ops: &[Operacao], mesa: &Mesa) -> Option<String> {
             i64::from(mesa.tamanho_x.um()),
         ),
     };
-    for op in ops {
-        for m in &op.movimentos {
-            let (x, y) = match *m {
-                Movimento::Rapido { x, y, .. }
-                | Movimento::Corte { x, y, .. }
-                | Movimento::Arco { x, y, .. } => (x, y),
-            };
-            if x < 0 || y < 0 || x > tx || y > ty {
-                return Some(format!(
-                    "a fresa sai da mesa na peça {} ({} x {} mm): aumente o refilo, que é menor que o raio da fresa",
-                    op.peca,
-                    mm(x),
-                    mm(y)
-                ));
-            }
-        }
+    op.movimentos
+        .iter()
+        .map(ponto_do_movimento)
+        .find(|&(x, y)| x < 0 || y < 0 || x > tx || y > ty)
+}
+
+/// Onde o movimento acaba, visto de cima.
+fn ponto_do_movimento(m: &Movimento) -> P {
+    match *m {
+        Movimento::Rapido { x, y, .. }
+        | Movimento::Corte { x, y, .. }
+        | Movimento::Arco { x, y, .. } => (x, y),
     }
-    None
 }
 
 /// Conferência final de uma chapa: nenhum movimento abaixo de `fundo` (µm), nenhum rápido abaixo
@@ -829,6 +902,29 @@ fn contorno_da_peca(
         })?);
     }
     Ok((ops, sem_pele))
+}
+
+/// Como a peça sai da chapa, em micrômetros da chapa: o contorno (o retângulo menos os recortes de borda) e
+/// os recortes de dentro. É a mesma linha que [`contorno_da_peca`] desloca. Se a linha não se monta (a peça
+/// tem `FB021`), o contorno é o retângulo, e todos os recortes vêm à parte, para se ver onde está o problema.
+pub(crate) fn linhas_da_peca(c: &Colocada) -> (Vec<P>, Vec<Vec<P>>) {
+    let em_um = |pontos: &[Ponto]| pontos.iter().copied().map(contorno::ponto_um).collect();
+    let retangulo = contorno::retangulo_da_peca(c);
+    let recortes = recortes_da_peca(c);
+    let (de_borda, internos): (Vec<_>, Vec<_>) = recortes
+        .iter()
+        .cloned()
+        .partition(|r| recorte::toca_a_borda(r, &retangulo));
+    match recorte::contorno_menos_recortes(&retangulo, &de_borda) {
+        Ok(linha) => {
+            let pontos: Vec<Ponto> = linha.vertex_data.iter().map(|v| (v.x, v.y)).collect();
+            (em_um(&pontos), internos.iter().map(|r| em_um(r)).collect())
+        }
+        Err(_) => (
+            em_um(&retangulo),
+            recortes.iter().map(|r| em_um(r)).collect(),
+        ),
+    }
 }
 
 /// Ponto do quadro da peça (µm) levado à chapa inteira, em mm.

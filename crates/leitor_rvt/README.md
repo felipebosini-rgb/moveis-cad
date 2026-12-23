@@ -19,6 +19,42 @@ dentro de limites de tamanho, memória e tempo, e entrega o projeto como IFC4 em
 - Não grava RVT, não lê famílias `.rfa`, não lê parâmetros com nome e não lê instalações (MEP).
 - Não mede fidelidade por conta própria: a confiança de cada versão é o que a matriz da `rvt` declara, não uma medição daqui.
 
+## Paredes pela malha salva
+
+A `rvt` calcula o contorno da parede pelo eixo e pelas regras de encontro, e às vezes erra o canto. O arquivo também guarda
+a malha 3D que o Revit desenhou por último. Depois da exportação, uma segunda passada troca o corpo das paredes e das
+lajes de patamar de escada por essa malha (`src/malha_salva.rs`). Ligada por padrão; `Opcoes::paredes_pela_malha = false`
+desliga e devolve o contorno calculado, para comparar.
+
+- **Anos:** só onde a biblioteca lê a malha, de 2023 a 2027. Nos outros nada muda. **Só o 2024 foi comparado com o IFC do
+  Revit**; em 2023 e de 2025 a 2027 o relatório traz um aviso de "não medido".
+- **Quem não recebe malha fica exatamente como era.** Ficam de fora a parede sem malha inteira e as peças que dividem o
+  mesmo ElementId (pedaços da mesma parede, patamar copiado nos andares de uma escada).
+- **Nem toda parede fica no espaço certo.** Nos 11 projetos de 2024 comparados com o IFC do Revit, cerca de 5% das paredes
+  não ocupam o mesmo espaço (até 9,5% num projeto). O relatório da leitura não sabe dizer quais.
+- **Comprimento a conferir.** A malha divide os cantos de outro jeito que o IFC do Revit: mesmo no espaço certo, uma parede
+  sozinha não serve para orçar nem para cortar. A lista está em `paredes_da_malha`; as outras paredes, em
+  `paredes_calculadas`.
+- **Malha que pode estar desatualizada.** `paredes_com_malha_divergente` lista aquelas em que base, topo ou espessura
+  diferem do cálculo em mais de 5 mm.
+- **Vãos.** A malha já vem com o furo, então o corte (`IfcRelVoidsElement`) dessas paredes sai do IFC. O vão e a ligação
+  dele com a porta (`IfcRelFillsElement`) ficam, e o vínculo parede, vão e porta está em `vinculos_de_vaos`. Quem lê só o
+  IFC não chega da porta à parede. A parede calculada continua com o corte normal.
+- **Falha no meio**, ou fluxo que passe do limite de tamanho só na segunda passada: o projeto não se perde. As paredes ficam
+  como a exportação as deixou, com um sinal em `incompleto`. A exportação já põe em malha algumas paredes, e o corte dos vãos
+  delas sai do IFC do mesmo jeito. Tempo esgotado continua sendo erro, e fluxo acima do limite na exportação também.
+- **Limite declarado:** se a biblioteca gastar o orçamento de trabalho dela dentro da segunda passada, isso não aparece no
+  diagnóstico. A parede afetada fica com o contorno calculado e entra em `paredes_calculadas`.
+- **Quantidades (`Qto_WallBaseQuantities`) e materiais** são os da exportação; a segunda passada não mexe neles:
+  - `Length` vem da curva da parede, não da malha, e só sai quando a biblioteca tem certeza dele: falta na maioria;
+  - `Height` é a altura do corpo calculado, que a biblioteca tira quando a malha mede outra;
+  - `NetVolume` é o da malha, quando ela é fechada, de faces planas e de uma peça só. Sem isso a biblioteca só o escreve em
+    parede reta sem nenhum corte, pela caixa, o que não apareceu nos projetos medidos.
+
+  Contado nos 7 pares grandes, nas 3.229 paredes da malha: `NetVolume` em 3.047, nenhum diferente da malha (a maior diferença é
+  de 0,005%); `Length` em 303, um diferente (18 mm, os outros a menos de 0,01 mm); `Height` em 2.354, nenhum diferente. As 105
+  paredes de malha aberta ou em pedaços saíram sem `NetVolume`.
+
 ## Limites (padrão de `Opcoes`)
 
 | Limite | Valor |
@@ -53,15 +89,27 @@ Projetos de pessoas e de parceiros nunca entram no repositório. Os testes acham
 LEITOR_RVT_REAIS=/caminho/da/pasta cargo test -p leitor_rvt --release --locked --test reais --test reais_estragados -- --ignored --nocapture
 ```
 
+Em `reais` e `malha_salva_reais`, cada arquivo roda num **processo filho** (o próprio binário de teste, chamado de novo), um de
+cada vez: no mesmo processo, o pico de um arquivo carregaria a memória retida do anterior. O teste reprova se um filho falhar,
+não rodar até o fim ou não medir o tempo e o pico. O pico só é medido no Linux, então fora dele os dois reprovam. Para ver a
+saída inteira de um arquivo, rode o teste com `LEITOR_RVT_FILHO` no número dele; ela pode trazer nomes.
+
 - `reais`: cada `.rvt` direto na pasta (sem subpastas) tem que abrir em menos de 180 s, com pico de memória da leitura
   abaixo de 2 GB, e o IFC gerado tem que abrir no `leitor_ifc` com geometria. Imprime os sinais de `incompleto` (sem
   nome de arquivo) e as aberturas que o `leitor_ifc` não gera. Também tem um teste de tempo esgotado: o maior `.rvt`
   com 1 s de tempo máximo tem que dar `TempoEsgotado`, e a conta de leituras tem que voltar a zero em menos de 180 s
   (os dois testes do binário rodam um de cada vez).
-- `reais_estragados`: 40 casos estragados (`LEITOR_RVT_CASOS`) sobre o menor `.rvt` da pasta. Só informa quantos casos
-  abertos têm menos elementos que o original e nenhum sinal de `incompleto`.
+- `reais_estragados`: 40 casos estragados (`LEITOR_RVT_CASOS`) sobre o menor `.rvt` da pasta em que a segunda passada rodou e
+  pôs parede em malha. Só informa quantos casos abertos têm menos elementos que o original e nenhum sinal de `incompleto`.
+- `malha_salva_reais`: lê cada `.rvt` com e sem a malha e compara os dois IFC. Só podem mudar as paredes da malha e as
+  lajes calculadas como patamar, nenhum vínculo de vão pode se perder, e fora de 2023 a 2027 nada pode mudar. O pico da leitura
+  sem a malha, a segunda do filho, inclui o que sobrou da primeira. Roda à parte:
 
-Sem a variável, os dois testes avisam que NÃO rodaram. A saída traz só números ("arquivo 1", "arquivo 2"), nunca nomes.
+```
+LEITOR_RVT_REAIS=/caminho/da/pasta cargo test -p leitor_rvt --release --locked --test malha_salva_reais -- --ignored --nocapture
+```
+
+Sem a variável, os três testes avisam que NÃO rodaram. A saída traz só números ("arquivo 1", "arquivo 2"), nunca nomes.
 
 ## Exemplo: comparar
 
@@ -72,6 +120,9 @@ Compara um IFC de teste com o IFC de referência exportado pelo Revit do mesmo a
 cargo run -p leitor_rvt --example comparar -- <teste.ifc|teste.rvt> <referencia.ifc> [aproximados.txt] [--formato texto|json]
 ```
 
+- As **paredes** são aprovadas pela medida "mesmo espaço" (`src/mesmo_espaco.rs`): base e topo dentro de 5 mm, e nenhuma falta
+  ou sobra de mais de 10 mm que outra parede não cubra. Reprova o arquivo com menos de 95% das paredes assim; parede a mais
+  conta como erro. A medida antiga, parede por parede, continua na saída como informação. As outras classes não mudaram.
 - Com `.rvt` no primeiro argumento (sem diferenciar maiúsculas), o arquivo é lido pelo `leitor_rvt` e o IFC gerado é o teste.
   A lista de aproximados vem do relatório da leitura (só os que têm GlobalId), então `aproximados.txt` não é aceito junto
   com `.rvt`.
@@ -86,7 +137,8 @@ texto do erro, sem o nome do arquivo. Os nomes dos arquivos não entram na saíd
 `rvt`: Apache-2.0. As amostras de `tests/dados/` são do rvt-rs (Apache-2.0); as cópias de `LICENSE` e `NOTICE` estão na
 mesma pasta, byte a byte.
 
-## Documentos da prova R0
+## Documentos das provas
 
-- Resultado da prova, com as tabelas por par e os critérios: [docs/leitor-rvt-resultado-r0.md](../../docs/leitor-rvt-resultado-r0.md)
+- Paredes pela malha salva (R0b), com os números atuais: [docs/leitor-rvt-resultado-r0b.md](../../docs/leitor-rvt-resultado-r0b.md)
+- Resultado da prova R0, com as tabelas por par e os critérios: [docs/leitor-rvt-resultado-r0.md](../../docs/leitor-rvt-resultado-r0.md)
 - Licenças das dependências novas e pontos para o parecer: [docs/leitor-rvt-licencas.md](../../docs/leitor-rvt-licencas.md)

@@ -514,6 +514,7 @@ impl Conversao {
                 tx,
                 novo,
                 ObjetoMalha {
+                    credito: None,
                     parametrico: None,
                     ambiente,
                     recurso,

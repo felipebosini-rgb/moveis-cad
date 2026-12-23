@@ -23,25 +23,39 @@ pub const TETO_OBJETOS_BYTES: u64 = 400 * 1024 * 1024;
 pub const GLB_OBJETO_MAXIMO_BYTES: u64 = 3 * 1024 * 1024;
 /// Começo da versão do pacote de objetos (`acervo-objetos-v1`). Versão que não começa assim é do pacote principal.
 pub const PREFIXO_VERSAO_OBJETOS: &str = "acervo-objetos-";
+/// Começo da versão do pacote extra (`acervo-extra-v1`): só objetos, só CC-BY-4.0, com crédito.
+pub const PREFIXO_VERSAO_EXTRA: &str = "acervo-extra-";
+/// Teto da soma dos arquivos do pacote extra: 400 MiB, como o de objetos.
+pub const TETO_EXTRA_BYTES: u64 = 400 * 1024 * 1024;
+/// Código SPDX da única licença do pacote extra. Exige crédito (autor, título, link, alterações).
+pub const LICENCA_CC_BY: &str = "CC-BY-4.0";
 /// Tamanho máximo de um arquivo.
 pub const ARQUIVO_MAXIMO_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Qual pacote do acervo é: o principal (`acervo/`, materiais, céus, objetos de decoração) ou o de
-/// objetos (`acervo-objetos/`, objetos da biblioteca com subcategoria, apoio, medida e miniatura).
-/// Deduzido da `versao` do manifesto. O pacote de céus com CC-BY (PR 10) entra como mais um variante.
+/// Qual pacote do acervo é: o principal (`acervo/`, materiais, céus, objetos de decoração), o de
+/// objetos (`acervo-objetos/`, objetos da biblioteca com subcategoria, apoio, medida e miniatura) ou o
+/// extra (`acervo-extra/`, só objetos sob CC-BY-4.0, com crédito). Deduzido da `versao` do manifesto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TipoDePacote {
     Principal,
     Objetos,
+    Extra,
 }
 
 impl TipoDePacote {
-    /// Todos os tipos, na ordem em que os pacotes aparecem no programa (Principal antes de Objetos).
-    pub const TODOS: [TipoDePacote; 2] = [TipoDePacote::Principal, TipoDePacote::Objetos];
+    /// Todos os tipos, na ordem em que os pacotes aparecem no programa (Principal, Objetos e Extra).
+    pub const TODOS: [TipoDePacote; 3] = [
+        TipoDePacote::Principal,
+        TipoDePacote::Objetos,
+        TipoDePacote::Extra,
+    ];
 
-    /// Tipo de pacote pela versão do manifesto: `acervo-objetos-…` é Objetos; o resto é Principal.
+    /// Tipo de pacote pela versão do manifesto: `acervo-objetos-…` é Objetos, `acervo-extra-…` é Extra; o
+    /// resto é Principal.
     pub fn da_versao(versao: &str) -> Self {
-        if versao.starts_with(PREFIXO_VERSAO_OBJETOS) {
+        if versao.starts_with(PREFIXO_VERSAO_EXTRA) {
+            Self::Extra
+        } else if versao.starts_with(PREFIXO_VERSAO_OBJETOS) {
             Self::Objetos
         } else {
             Self::Principal
@@ -53,6 +67,7 @@ impl TipoDePacote {
         match self {
             Self::Principal => TETO_TOTAL_BYTES,
             Self::Objetos => TETO_OBJETOS_BYTES,
+            Self::Extra => TETO_EXTRA_BYTES,
         }
     }
 
@@ -61,6 +76,7 @@ impl TipoDePacote {
         match self {
             Self::Principal => "acervo",
             Self::Objetos => "acervo-objetos",
+            Self::Extra => "acervo-extra",
         }
     }
 
@@ -69,12 +85,21 @@ impl TipoDePacote {
         match self {
             Self::Principal => "acervo",
             Self::Objetos => "acervo de objetos",
+            Self::Extra => "acervo extra",
         }
     }
 }
-/// Textos de licença que a pasta tem sempre (e que não podem servir de aviso de outro item).
-pub(crate) const TEXTOS_DE_LICENCA_DA_PASTA: [&str; 2] =
-    ["LICENCAS/CC0-1.0.txt", "LICENCAS/Apache-2.0.txt"];
+
+/// Textos de licença que a pasta de cada tipo tem sempre. Sem eles a pasta não abre. O pacote extra
+/// tem só o da CC-BY-4.0.
+pub fn textos_de_licenca_da_pasta(tipo: TipoDePacote) -> &'static [&'static str] {
+    match tipo {
+        TipoDePacote::Principal | TipoDePacote::Objetos => {
+            &["LICENCAS/CC0-1.0.txt", "LICENCAS/Apache-2.0.txt"]
+        }
+        TipoDePacote::Extra => &["LICENCAS/CC-BY-4.0.txt"],
+    }
+}
 /// Tamanho máximo do próprio `acervo.json` antes de ser analisado.
 pub const MANIFESTO_MAXIMO_BYTES: usize = 4 * 1024 * 1024;
 /// Número máximo de itens no manifesto.
@@ -122,8 +147,15 @@ pub struct Item {
     /// Página de origem (https).
     pub url: String,
     pub autor: String,
-    /// Código SPDX: `CC0-1.0` ou `Apache-2.0`.
+    /// Código SPDX: `CC0-1.0` ou `Apache-2.0` (no pacote extra, `CC-BY-4.0`).
     pub licenca: String,
+    /// Título da obra original, em CC-BY-4.0 (obrigatório ali). Campo opcional no formato.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titulo_original: Option<String>,
+    /// Aviso que o licenciador pôs junto da obra (copyright, isenção de garantia), em texto, até 600
+    /// caracteres. Campo opcional: o crédito do objeto o leva e a tela e a cópia o mostram.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aviso_do_licenciador: Option<String>,
     /// Caminho relativo a `acervo/` do texto de aviso (NOTICE). Obrigatório em Apache-2.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aviso: Option<String>,
@@ -498,13 +530,14 @@ fn validar_item(item: &Item, tipo: TipoDePacote) -> Result<(), String> {
     validar_texto("nome", &item.nome, 120)?;
     validar_texto("fonte", &item.fonte, 300)?;
     validar_texto("autor", &item.autor, 300)?;
-    validar_texto("alterado", &item.alterado, 300)?;
+    validar_texto("alterado", &item.alterado, 600)?;
     validar_url(&item.url)?;
-    if !LICENCAS_PERMITIDAS.contains(&item.licenca.as_str()) {
-        return Err(format!(
-            "licença \"{}\" não é aceita (use CC0-1.0 ou Apache-2.0, exatamente assim)",
-            item.licenca
-        ));
+    validar_licenca_do_tipo(item, tipo)?;
+    if let Some(titulo) = &item.titulo_original {
+        validar_texto("titulo_original", titulo, 300)?;
+    }
+    if let Some(aviso) = &item.aviso_do_licenciador {
+        validar_texto("aviso_do_licenciador", aviso, 600)?;
     }
     validar_aviso(item)?;
     validar_data(&item.obtido_em)?;
@@ -519,10 +552,82 @@ fn validar_item(item: &Item, tipo: TipoDePacote) -> Result<(), String> {
         validar_arquivo(arquivo, item.categoria)?;
     }
     validar_coerencia(item)?;
-    if tipo == TipoDePacote::Objetos {
+    if matches!(tipo, TipoDePacote::Objetos | TipoDePacote::Extra) {
         validar_item_do_pacote_de_objetos(item)?;
     }
+    if item.licenca == LICENCA_CC_BY {
+        validar_credito_cc_by(item)?;
+    }
     Ok(())
+}
+
+/// Licença do item conforme o pacote: Principal e Objetos aceitam CC0 e Apache (e recusam CC-BY); o
+/// extra aceita só CC-BY-4.0.
+fn validar_licenca_do_tipo(item: &Item, tipo: TipoDePacote) -> Result<(), String> {
+    let licenca = item.licenca.as_str();
+    if tipo == TipoDePacote::Extra {
+        return if licenca == LICENCA_CC_BY {
+            Ok(())
+        } else {
+            Err(format!(
+                "licença \"{licenca}\" não é aceita no acervo extra (use CC-BY-4.0, exatamente assim)"
+            ))
+        };
+    }
+    if licenca == LICENCA_CC_BY {
+        return Err(
+            "licença CC-BY-4.0 só vale no acervo extra (acervo-extra/), que leva crédito".into(),
+        );
+    }
+    if LICENCAS_PERMITIDAS.contains(&licenca) {
+        return Ok(());
+    }
+    Err(format!(
+        "licença \"{licenca}\" não é aceita (use CC0-1.0 ou Apache-2.0, exatamente assim)"
+    ))
+}
+
+/// Crédito que a CC-BY-4.0 exige: autor real (não genérico, nem o da fonte), título da obra original
+/// e alterações descritas. A url https e o `alterado` não vazio já são conferidos antes, em [`validar_item`].
+fn validar_credito_cc_by(item: &Item) -> Result<(), String> {
+    const GENERICOS: [&str; 13] = [
+        "desconhecido",
+        "desconhecida",
+        "vários",
+        "vários autores",
+        "varios",
+        "varios autores",
+        "anônimo",
+        "anônima",
+        "anonimo",
+        "autor desconhecido",
+        "unknown",
+        "anonymous",
+        "n/a",
+    ];
+    let autor = item.autor.trim().to_lowercase();
+    if GENERICOS.contains(&autor.as_str()) || !autor.chars().any(char::is_alphabetic) {
+        return Err(format!(
+            "CC-BY-4.0 exige o autor real da obra: \"{}\" não serve",
+            item.autor
+        ));
+    }
+    if autor == item.fonte.trim().to_lowercase() {
+        return Err(
+            "CC-BY-4.0 exige o autor da obra, e o autor não pode ser igual à fonte (o site)".into(),
+        );
+    }
+    if !item.alterado.chars().any(char::is_alphabetic) {
+        return Err(
+            "CC-BY-4.0 exige a descrição do que foi alterado (não pode ser um traço)".into(),
+        );
+    }
+    match &item.titulo_original {
+        None => Err(
+            "CC-BY-4.0 exige titulo_original (o título da obra original, sem alterações)".into(),
+        ),
+        Some(titulo) => validar_texto("titulo_original", titulo, 300),
+    }
 }
 
 /// Regras só do pacote de objetos: só `Categoria::Objeto`, com subcategoria, apoio, medida e miniatura
@@ -629,24 +734,41 @@ fn validar_texto(campo: &str, valor: &str, maximo: usize) -> Result<(), String> 
     Ok(())
 }
 
-/// Marcas de direção (bidi) e BOM: mudam a ordem de leitura ou somem na tela, então não entram em texto exibido.
+/// Marcas de direção (bidi), largura zero, separadores de linha e BOM: mudam a ordem de leitura ou somem
+/// na tela, então não entram em texto exibido. A mesma lista vale no modelo (leitura do crédito).
 fn caractere_de_formatacao_invisivel(c: char) -> bool {
     matches!(
         c,
-        '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
     )
 }
 
+/// Url de página de origem: https, até 300 caracteres, só ASCII (sem espaço, sem caractere de controle
+/// e sem caractere que se confunda com outro), e sem `@` no servidor (`https://site@outro/` engana).
 fn validar_url(url: &str) -> Result<(), String> {
     let prefixo = "https://";
+    let sem_prefixo = url.strip_prefix(prefixo).unwrap_or("");
+    let servidor = sem_prefixo.split('/').next().unwrap_or("");
     let valida = url.starts_with(prefixo)
         && url.len() > prefixo.len()
         && url.len() <= 300
-        && !url.chars().any(|c| c.is_whitespace() || c.is_control());
+        && url.is_ascii()
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+        && !servidor.is_empty()
+        && !servidor.contains('@');
     if valida {
         Ok(())
     } else {
-        Err("url precisa começar com https:// e não ter espaços".into())
+        Err(
+            "url precisa começar com https://, ser só ASCII, não ter espaços nem @ no servidor"
+                .into(),
+        )
     }
 }
 
@@ -677,12 +799,13 @@ fn validar_arquivo_de_aviso(aviso: &str) -> Result<(), String> {
             "aviso {aviso}: o nome precisa ser ASCII seguro (A-Z, a-z, 0-9, _, . e -) e ficar direto em LICENCAS/, sem subpasta"
         ));
     }
-    if TEXTOS_DE_LICENCA_DA_PASTA
-        .iter()
+    if TipoDePacote::TODOS
+        .into_iter()
+        .flat_map(textos_de_licenca_da_pasta)
         .any(|texto| texto.eq_ignore_ascii_case(aviso))
     {
         return Err(format!(
-            "aviso {aviso}: não pode ser um dos textos de licença da pasta (CC0-1.0.txt, Apache-2.0.txt)"
+            "aviso {aviso}: não pode ser um dos textos de licença da pasta (CC0-1.0.txt, Apache-2.0.txt, CC-BY-4.0.txt)"
         ));
     }
     Ok(())

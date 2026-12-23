@@ -1,0 +1,2556 @@
+{
+  "formato": 1,
+  "versao": "acervo-extra-v1",
+  "itens": [
+    {
+      "id": "abo/B075X43FD2",
+      "revisao": 1,
+      "nome": "Sofá bege de braços retos",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B075X43FD2",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b075x43fd2-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "f847bdab822c398fc66fae6902ce6d93e5e7895cb99557512985b761268c6e7e",
+          "bytes": 9028
+        },
+        {
+          "caminho": "objetos/b075x43fd2.glb",
+          "papel": "objeto",
+          "sha256": "044ee17748a4ef43d56d36a6b97208132c96fd3a28f0a0fdcecfad9688279ce5",
+          "bytes": 382060
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B075X43FD2; malha de 17.084 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        2000.2,
+        875.1,
+        846.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B071W5VJ98",
+      "revisao": 1,
+      "nome": "Sofá capitonê de dois lugares",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B071W5VJ98",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b071w5vj98-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "72567f9fe7986e6976659ad291c158cd450e9a7272ff2568080c3e6dea482d69",
+          "bytes": 11786
+        },
+        {
+          "caminho": "objetos/b071w5vj98.glb",
+          "papel": "objeto",
+          "sha256": "1c73c0680de076b02329ee07d552c1a893ba61f3a278f3674093f7efa352e2be",
+          "bytes": 887120
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B071W5VJ98; malha de 28.306 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        1357.8,
+        874.4,
+        1027.9
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B075X4R4LM",
+      "revisao": 1,
+      "nome": "Sofá de veludo verde-escuro",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B075X4R4LM",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b075x4r4lm-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "35755c992dab93f5fd89c57d91b605ecb1e3e6f154ddf214657772e6910c02fd",
+          "bytes": 9935
+        },
+        {
+          "caminho": "objetos/b075x4r4lm.glb",
+          "papel": "objeto",
+          "sha256": "f32bf31cb18e2e69f3102796cec068aace7db78d3a577e97bb3536e535382a05",
+          "bytes": 700864
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B075X4R4LM; malha de 35.068 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        2214.4,
+        886.0,
+        780.7
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07DBF3L51",
+      "revisao": 1,
+      "nome": "Sofá marrom-acinzentado de braços roliços",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07DBF3L51",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07dbf3l51-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a34caa221a42b2de4edeef7eb799e3840529d68d5db98fbd73580e52b9f02fd4",
+          "bytes": 10463
+        },
+        {
+          "caminho": "objetos/b07dbf3l51.glb",
+          "papel": "objeto",
+          "sha256": "f4e7c8ede6ee8f5e32c712fb7482622b35fb1267e16434220361fc0eddf25619",
+          "bytes": 940876
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07DBF3L51; malha de 39.586 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        2083.9,
+        916.1,
+        960.6
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B082TCDJCD",
+      "revisao": 1,
+      "nome": "Sofá claro de dois lugares",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B082TCDJCD",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b082tcdjcd-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "82df52a7f4273f02a6b7452704211db5644346f9aa241ce1afae723906c94d6d",
+          "bytes": 8678
+        },
+        {
+          "caminho": "objetos/b082tcdjcd.glb",
+          "papel": "objeto",
+          "sha256": "1f52f68facd07ca4ff0a43f9e7ed9be47f4bc38052e7c17968725de6dcac398b",
+          "bytes": 903308
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B082TCDJCD; malha reduzida de 46.900 para 40.000 triângulos; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        1947.8,
+        1020.3,
+        867.9
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07J2JGXD7",
+      "revisao": 1,
+      "nome": "Sofá azul de pés metálicos",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07J2JGXD7",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07j2jgxd7-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "6fa35e88ed0803542d7e094d576117756429dcd4c48cfd520e4e1688979ee5f1",
+          "bytes": 10992
+        },
+        {
+          "caminho": "objetos/b07j2jgxd7.glb",
+          "papel": "objeto",
+          "sha256": "78f26c1cc76942041a9ecb1a39263578fac94cc8fd53ebd22cb7f0c3fd5a211a",
+          "bytes": 1092464
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07J2JGXD7; malha reduzida de 57.632 para 40.000 triângulos; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        2059.8,
+        849.1,
+        837.3
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07J55B89H",
+      "revisao": 1,
+      "nome": "Sofá cinza de dois lugares",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07J55B89H",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07j55b89h-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "3eec3b36d6212f74b364b68e0a1e2c28dbff3e5242601d2665c6a781992a5222",
+          "bytes": 9986
+        },
+        {
+          "caminho": "objetos/b07j55b89h.glb",
+          "papel": "objeto",
+          "sha256": "3bab1583b46123f8aa9bd9b550c47dd488a75947a80127a42ade0bf1810ad5a0",
+          "bytes": 459028
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07J55B89H; malha de 15.896 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        1836.8,
+        849.0,
+        859.3
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07B78M186",
+      "revisao": 1,
+      "nome": "Cadeira azul de jantar",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07B78M186",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07b78m186-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "6b7519efc92f631626876f8c029f88f35411ba15345d780805f75e92c2f5198e",
+          "bytes": 8407
+        },
+        {
+          "caminho": "objetos/b07b78m186.glb",
+          "papel": "objeto",
+          "sha256": "a3ea50d6cbaf0d61bea641b80f488c30ca9373becd85f54b95cfca49ac47a43e",
+          "bytes": 369256
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07B78M186; malha de 3.402 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        507.8,
+        654.8,
+        952.3
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07QBQBXV7",
+      "revisao": 1,
+      "nome": "Cadeira de encosto curvo",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07QBQBXV7",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07qbqbxv7-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a02bb40745ae68d4e3ed8250e0fcb65f12657f44db8ab4a52bc48cdcda78b185",
+          "bytes": 9445
+        },
+        {
+          "caminho": "objetos/b07qbqbxv7.glb",
+          "papel": "objeto",
+          "sha256": "74cf2287868b76404d368058e8b65c84b03e23a7d6bfc4c4b160ffd20d6ea1f0",
+          "bytes": 399900
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07QBQBXV7; malha de 9.916 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        656.0,
+        652.1,
+        907.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B0723H97GH",
+      "revisao": 1,
+      "nome": "Poltrona cinza-escura capitonê",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B0723H97GH",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b0723h97gh-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "1cf79aee8066ac2cde353f40b4be11631d8921c608c110c548d41714b60a4aea",
+          "bytes": 11746
+        },
+        {
+          "caminho": "objetos/b0723h97gh.glb",
+          "papel": "objeto",
+          "sha256": "33be6557e9eb8681d5df9ebaa259bc502748f908f8162a1472acf04bf54b7588",
+          "bytes": 570340
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B0723H97GH; malha de 13.316 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        820.7,
+        842.7,
+        880.4
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B0856FQQKH",
+      "revisao": 1,
+      "nome": "Cadeira branca de bistrô",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B0856FQQKH",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b0856fqqkh-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "4e8164855aa28da16a73e421d25efb77541134a9b61f704f20a7e2754a3d9d82",
+          "bytes": 6711
+        },
+        {
+          "caminho": "objetos/b0856fqqkh.glb",
+          "papel": "objeto",
+          "sha256": "ac91b1cfcf172102581b4720f4e2f3335dc7b59f61d9055f6d751e3b3d683fff",
+          "bytes": 411320
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B0856FQQKH; malha de 20.764 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        505.7,
+        491.2,
+        790.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07B4L9P6Y",
+      "revisao": 1,
+      "nome": "Poltrona reclinável de couro preto",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07B4L9P6Y",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07b4l9p6y-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "b1326d07d00f6af6a6f53f42e15ce3aa5a51893543db2f7afc082ef33590dd9c",
+          "bytes": 9686
+        },
+        {
+          "caminho": "objetos/b07b4l9p6y.glb",
+          "papel": "objeto",
+          "sha256": "3670c38211bfa61c90f69f9bd3ab5286c1bc9e4663ac06ca371b55036b305f94",
+          "bytes": 593376
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07B4L9P6Y; malha de 31.690 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        947.7,
+        1057.8,
+        1158.2
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07P5LNYDJ",
+      "revisao": 1,
+      "nome": "Poltrona azul-marinho",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07P5LNYDJ",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07p5lnydj-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "9ffd5c8a34b1c77fad11cfa591a301b18ab7de4bf282f84e7fd2bcc79f435a34",
+          "bytes": 11408
+        },
+        {
+          "caminho": "objetos/b07p5lnydj.glb",
+          "papel": "objeto",
+          "sha256": "1c763e47fdc19a4e4966a53de957a47417cf0e444b9e40d9f370bea39766c8a3",
+          "bytes": 823032
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07P5LNYDJ; malha de 36.768 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        899.2,
+        919.6,
+        769.9
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B08G1YWN8L",
+      "revisao": 1,
+      "nome": "Cadeira cinza de pés de madeira clara",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B08G1YWN8L",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b08g1ywn8l-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "e872e0f88317d91486e5f620e10d693ce63371977a2d76e6a7709c8535cba9bb",
+          "bytes": 7629
+        },
+        {
+          "caminho": "objetos/b08g1ywn8l.glb",
+          "papel": "objeto",
+          "sha256": "dc259d745fff1415e7b40773b19b4cf01b9bd819f0e189c901b21f914e33ff2c",
+          "bytes": 817404
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B08G1YWN8L; malha reduzida de 41.200 para 40.000 triângulos; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        570.0,
+        590.0,
+        830.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B08568NJK4",
+      "revisao": 1,
+      "nome": "Cadeira mostarda de base metálica",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B08568NJK4",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b08568njk4-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "08bf2b8067ed956407cb3ac063255e698f4527cee34a910502bed62a6b38c80c",
+          "bytes": 8213
+        },
+        {
+          "caminho": "objetos/b08568njk4.glb",
+          "papel": "objeto",
+          "sha256": "589847a6087a59f4eaaafcb28c2fe9d5db5fb3b87dae6b0a935ae55e660f44d8",
+          "bytes": 1020592
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B08568NJK4; malha reduzida de 47.622 para 40.000 triângulos; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        520.2,
+        633.8,
+        929.5
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07B7H9VMM",
+      "revisao": 1,
+      "nome": "Mesa lateral facetada de madeira",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07B7H9VMM",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07b7h9vmm-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "5a2542b25420e88c024fcd38fcf3a7b0b34fe3110e385c4f6dd44e2e48866683",
+          "bytes": 8174
+        },
+        {
+          "caminho": "objetos/b07b7h9vmm.glb",
+          "papel": "objeto",
+          "sha256": "592fe5938d79c572b86f52ae4e4dae7bf3a8fade82d33771c15ad9d25de52184",
+          "bytes": 249480
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07B7H9VMM; malha de 20 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        425.0,
+        440.8,
+        604.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07LC1GC42",
+      "revisao": 1,
+      "nome": "Mesa de centro com nicho aberto",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07LC1GC42",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07lc1gc42-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a8e9ab465ff8ca184b1d0bc06a7af11f17047db62d15cc3d40dcce4962da8bcd",
+          "bytes": 7448
+        },
+        {
+          "caminho": "objetos/b07lc1gc42.glb",
+          "papel": "objeto",
+          "sha256": "5d111db6be054f7f56c99f4a88d0da0afaf1cae8eb252a93cc596db6619935dd",
+          "bytes": 164964
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07LC1GC42; malha de 1.884 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1099.3,
+        597.0,
+        424.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07Q2MHJCG",
+      "revisao": 1,
+      "nome": "Criado-mudo com porta e gaveta",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07Q2MHJCG",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07q2mhjcg-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c348f6565f74d47f20cae0a5aecb4fe89bdd64c907cf95f7c239254372bfe887",
+          "bytes": 8604
+        },
+        {
+          "caminho": "objetos/b07q2mhjcg.glb",
+          "papel": "objeto",
+          "sha256": "b20269fb95568cf3be3a6f874a5287bb7b3b09eaf80dc1e9aef6064e3fcbb5e7",
+          "bytes": 290032
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07Q2MHJCG; malha de 3.388 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        479.9,
+        380.9,
+        635.7
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07J2B91QQ",
+      "revisao": 1,
+      "nome": "Mesa de centro elevável",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07J2B91QQ",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07j2b91qq-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "b55f40185a6fa0b44def989b488e6ed0ecc65c4b20baa289f2a850b4436646d7",
+          "bytes": 6777
+        },
+        {
+          "caminho": "objetos/b07j2b91qq.glb",
+          "papel": "objeto",
+          "sha256": "8c965036cf500f63140d0ba4a09b6591fce56bb5f4b12ba4f67386f974a3071f",
+          "bytes": 253028
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07J2B91QQ; malha de 8.616 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1016.0,
+        457.2,
+        482.6
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B075Z99L7R",
+      "revisao": 1,
+      "nome": "Aparador estreito de estrutura metálica",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B075Z99L7R",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b075z99l7r-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "ed30d2143d963d0b82091d86e41bb863eee77f84e70356586c2e86573ea59f57",
+          "bytes": 10641
+        },
+        {
+          "caminho": "objetos/b075z99l7r.glb",
+          "papel": "objeto",
+          "sha256": "073799d05ff57c73313b19aa7326ea0bbedb79df671c9d446ddfcedd128d327b",
+          "bytes": 526892
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B075Z99L7R; malha de 11.572 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1400.0,
+        440.1,
+        820.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07JGPKSBB",
+      "revisao": 1,
+      "nome": "Rack de TV com nicho central",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07JGPKSBB",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07jgpksbb-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "29459a5edff4be07486a3aa2482154fac239a6e10910cc9350d26d64ad8da139",
+          "bytes": 7397
+        },
+        {
+          "caminho": "objetos/b07jgpksbb.glb",
+          "papel": "objeto",
+          "sha256": "ef6925142527215bf138ca9de60e78e1b264a61885a90ec1374e5b1d1cdebb0d",
+          "bytes": 617528
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07JGPKSBB; malha de 21.576 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade, oclusão)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        1550.0,
+        400.0,
+        440.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B0792HBF59",
+      "revisao": 1,
+      "nome": "Mesa lateral com cesto de tecido",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B0792HBF59",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b0792hbf59-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "04f64a739116e91e82f54bfb9bc6702b1d3a0003c78fc758fd4849f146ce3773",
+          "bytes": 8736
+        },
+        {
+          "caminho": "objetos/b0792hbf59.glb",
+          "papel": "objeto",
+          "sha256": "f92c3534c249b8fd3872ce6322ad944154c5c3ad4e07a6d975c5dff4c5f4b386",
+          "bytes": 776980
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B0792HBF59; malha de 32.470 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        400.3,
+        399.8,
+        623.2
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B0742FPL25",
+      "revisao": 1,
+      "nome": "Luminária de piso em arco",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B0742FPL25",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b0742fpl25-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "5afc0c9bf4dcab061522a515a580514a58de92d8585e3a1b3c95e99c0ff850f2",
+          "bytes": 5235
+        },
+        {
+          "caminho": "objetos/b0742fpl25.glb",
+          "papel": "objeto",
+          "sha256": "df02ef1a57b74506669cc6ffb9083da93141c43f7820959a07b8a798b0a17c2a",
+          "bytes": 188824
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B0742FPL25; malha de 3.820 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "luminaria",
+      "medida_mm": [
+        405.8,
+        1445.4,
+        2098.2
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B073772TP9",
+      "revisao": 1,
+      "nome": "Abajur de mesa com base de pedra",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B073772TP9",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b073772tp9-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c8821a1c25a2f3f7e2587a5f93c6b325537ffffdcc36e6f73e2bd08ecfb6bf75",
+          "bytes": 8602
+        },
+        {
+          "caminho": "objetos/b073772tp9.glb",
+          "papel": "objeto",
+          "sha256": "887d1c5bfe7a2e413cf5f3b5fe717538dbcdc58dfde721c84eaf8c8e52a0f4e0",
+          "bytes": 645120
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B073772TP9; malha de 11.834 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade, emissão)",
+      "subcategoria": "luminaria",
+      "medida_mm": [
+        293.9,
+        180.0,
+        411.0
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "abo/B082XMQR55",
+      "revisao": 1,
+      "nome": "Abajur de globo leitoso",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B082XMQR55",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b082xmqr55-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "eafbc6e58bf36831b1fecc1f3683fd85fc99c07814cb694e46404466d9c7cc10",
+          "bytes": 5170
+        },
+        {
+          "caminho": "objetos/b082xmqr55.glb",
+          "papel": "objeto",
+          "sha256": "ee2d79ab4b4b92abb85e30d2541012b0d7cf17ea96b962677a20d12af714d311",
+          "bytes": 333660
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B082XMQR55; malha de 15.432 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "luminaria",
+      "medida_mm": [
+        153.4,
+        153.4,
+        480.2
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "abo/B07HK419DX",
+      "revisao": 1,
+      "nome": "Arandela externa de parede",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07HK419DX",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07hk419dx-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "3a8ea0e8d259ea84be8665a10cef1f5873b78d358dffe9ea76f3517f55b438b3",
+          "bytes": 7117
+        },
+        {
+          "caminho": "objetos/b07hk419dx.glb",
+          "papel": "objeto",
+          "sha256": "1be8dde3ffce72fbd77a26c1671919d057b63ca67124ea11029ab6293c148640",
+          "bytes": 129684
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07HK419DX; malha de 2.140 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade, emissão)",
+      "subcategoria": "luminaria",
+      "medida_mm": [
+        168.3,
+        160.2,
+        380.4
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "abo/B07QJL75KJ",
+      "revisao": 1,
+      "nome": "Arandela com três cilindros",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07QJL75KJ",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07qjl75kj-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "f7511423612167f8f8de245bc61af5231b21050621d2f1eb0877e689e32b3732",
+          "bytes": 8373
+        },
+        {
+          "caminho": "objetos/b07qjl75kj.glb",
+          "papel": "objeto",
+          "sha256": "76aa7485ae13e60716a3ca9ddcfdd553502b938be4c13461ed7083d913dadf9e",
+          "bytes": 339616
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07QJL75KJ; malha de 14.280 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade, emissão)",
+      "subcategoria": "luminaria",
+      "medida_mm": [
+        451.3,
+        144.9,
+        172.2
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "abo/B0828F59QW",
+      "revisao": 1,
+      "nome": "Plafon em cúpula com disco",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B0828F59QW",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b0828f59qw-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a2a1fbcb578b6a9d2072ab1ed67b7b2d2104c00befd488690d874a7e59bcd8b9",
+          "bytes": 8325
+        },
+        {
+          "caminho": "objetos/b0828f59qw.glb",
+          "papel": "objeto",
+          "sha256": "9c23222abecb66589782ea361ac259563d0bc006517708936c950a699c0cc4cd",
+          "bytes": 453300
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B0828F59QW; malha de 23.160 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "luminaria",
+      "medida_mm": [
+        330.8,
+        330.8,
+        211.7
+      ],
+      "apoio": "teto"
+    },
+    {
+      "id": "abo/B07QJ766RB",
+      "revisao": 1,
+      "nome": "Arandela de três campânulas",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07QJ766RB",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07qj766rb-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "52143f6b84aa31f3e0e0b8b45ce03690007d66466c58a7d5e266332b090a2cb3",
+          "bytes": 8796
+        },
+        {
+          "caminho": "objetos/b07qj766rb.glb",
+          "papel": "objeto",
+          "sha256": "86c34507f6c54e130c32406062f4610818c4cdd2e3418503a44d47d0e57cb5b2",
+          "bytes": 706800
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07QJ766RB; malha reduzida de 42.763 para 39.999 triângulos; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade, emissão)",
+      "subcategoria": "luminaria",
+      "medida_mm": [
+        569.8,
+        198.2,
+        211.0
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "abo/B075Z9THV1",
+      "revisao": 1,
+      "nome": "Passadeira azul de textura desenhada",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B075Z9THV1",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b075z9thv1-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "e4e3027b4c4b0a767373e950b0ccd7ebb97f77c9ba42d69c7b788a1f58e0da5f",
+          "bytes": 7382
+        },
+        {
+          "caminho": "objetos/b075z9thv1.glb",
+          "papel": "objeto",
+          "sha256": "1b280c4a94fc6fb3640fa5a594df3b995f1869fee5d1699025420bc2cdaa972c",
+          "bytes": 367052
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B075Z9THV1; malha de 84 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "tapete",
+      "medida_mm": [
+        2286.4,
+        676.1,
+        16.2
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07QB8KHY7",
+      "revisao": 1,
+      "nome": "Passadeira verde-água floral",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07QB8KHY7",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07qb8khy7-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "77b6671592be841b58b4766e4766bf6f04e0a3f66a9faf43b9504be6f600b958",
+          "bytes": 4469
+        },
+        {
+          "caminho": "objetos/b07qb8khy7.glb",
+          "papel": "objeto",
+          "sha256": "6651e910e3221614b54bb4dc8ce9c3c94692b4b4c6aeb0cb69a868ded6288c58",
+          "bytes": 344416
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07QB8KHY7; malha de 1.264 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "tapete",
+      "medida_mm": [
+        2196.3,
+        661.7,
+        10.5
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07QC89822",
+      "revisao": 1,
+      "nome": "Tapete bege desbotado",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07QC89822",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07qc89822-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "150a3009e90ae026fe7cf16acd2ad689dff39c8f9ccabb1d50dfd0922c4f6b64",
+          "bytes": 7332
+        },
+        {
+          "caminho": "objetos/b07qc89822.glb",
+          "papel": "objeto",
+          "sha256": "e7084e8474d05463a9d2bcaa79d6bae0f3076b8d25a063989683f30e0f7efb77",
+          "bytes": 525224
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07QC89822; malha de 1.768 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "tapete",
+      "medida_mm": [
+        2434.8,
+        1516.7,
+        11.2
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B0723DGNGY",
+      "revisao": 1,
+      "nome": "Tapete vermelho com medalhão",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B0723DGNGY",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b0723dgngy-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "e3f3f7a3ef00fe4793d9d7907da4165b4b4a5c1d4cb5d02ef13dcdf50b5e8f29",
+          "bytes": 9875
+        },
+        {
+          "caminho": "objetos/b0723dgngy.glb",
+          "papel": "objeto",
+          "sha256": "f2501b248fc9796e90da7be6317751dfac8a2642a527634e29d96b8f70659334",
+          "bytes": 780360
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B0723DGNGY; malha de 3.040 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "tapete",
+      "medida_mm": [
+        1801.6,
+        1193.8,
+        12.9
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B071J4VX9H",
+      "revisao": 1,
+      "nome": "Tapete de sisal com borda escura",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B071J4VX9H",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b071j4vx9h-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c8ec30a638162f91d09cbb734152c0fc52b63669434ae76b3e2f6b4f67396e83",
+          "bytes": 5257
+        },
+        {
+          "caminho": "objetos/b071j4vx9h.glb",
+          "papel": "objeto",
+          "sha256": "f039a87c9d541e831deb7b9c83fad01205a4c520853e5563246e2a9ad94afb06",
+          "bytes": 553596
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B071J4VX9H; malha de 7.376 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "tapete",
+      "medida_mm": [
+        1676.0,
+        1067.0,
+        13.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07TTCHR9T",
+      "revisao": 1,
+      "nome": "Tapete felpudo off-white",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07TTCHR9T",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07ttchr9t-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "ed2c8fa002178a1e26bffb8b553bc5de1c567edd7e8b5b18cc3d573a61836dfb",
+          "bytes": 4403
+        },
+        {
+          "caminho": "objetos/b07ttchr9t.glb",
+          "papel": "objeto",
+          "sha256": "70040a2626e844aff1153985cbff0d17817f6bde80f24c7edb9b5a4026ceedd0",
+          "bytes": 696152
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07TTCHR9T; malha de 17.664 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "tapete",
+      "medida_mm": [
+        2438.0,
+        1524.0,
+        29.9
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B0718ZKL8B",
+      "revisao": 1,
+      "nome": "Espelho de corpo inteiro com moldura clara",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B0718ZKL8B",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b0718zkl8b-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "86a15fdde3da98bb2ae91d6e107a87593b920dbfb43ef2582dbba2f79909280e",
+          "bytes": 4675
+        },
+        {
+          "caminho": "objetos/b0718zkl8b.glb",
+          "papel": "objeto",
+          "sha256": "ae5566504a99436c77ae99fcea2d846607733fd5d3c7b86ee52faaf8d9a3cb04",
+          "bytes": 69984
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B0718ZKL8B; malha de 324 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        812.3,
+        26.4,
+        2031.0
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "abo/B071HBC338",
+      "revisao": 1,
+      "nome": "Espelho redondo de madeira em camadas",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B071HBC338",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b071hbc338-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "ed5c5b0e4b1bb1eab0aa38161343258ad93b3e0a303863136e172e0ce8a20d47",
+          "bytes": 14550
+        },
+        {
+          "caminho": "objetos/b071hbc338.glb",
+          "papel": "objeto",
+          "sha256": "f885f7875655be53851d8efd16ee9aa2a3ff9534f96af3df2f20e50ebc2e0583",
+          "bytes": 356496
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B071HBC338; malha de 6.400 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        1076.9,
+        36.3,
+        1076.9
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "abo/B07RPPB6XV",
+      "revisao": 1,
+      "nome": "Espelho retangular de moldura preta",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07RPPB6XV",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07rppb6xv-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "be574884a3b2e43a7c2c940398b0f1924e824506afc9f477c820c3801212f887",
+          "bytes": 6015
+        },
+        {
+          "caminho": "objetos/b07rppb6xv.glb",
+          "papel": "objeto",
+          "sha256": "662040429fdfe5d3166eff4b2ab52ca03df67ee96a7eb39f31d63e99ba43fab5",
+          "bytes": 247544
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07RPPB6XV; malha de 9.400 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        762.0,
+        40.6,
+        1015.8
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "abo/B084HV6KDV",
+      "revisao": 1,
+      "nome": "Espelho redondo com recorte",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B084HV6KDV",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b084hv6kdv-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "de27a8edb3d2d90f4e1afcdff8a86f45fb0a2508fd29f19c79e3a366688a7463",
+          "bytes": 8910
+        },
+        {
+          "caminho": "objetos/b084hv6kdv.glb",
+          "papel": "objeto",
+          "sha256": "4ed3668ae5c39b35e581a8dc449b239d238f29e78be5891723f078e5571e8ad5",
+          "bytes": 266896
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B084HV6KDV; malha de 12.120 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        565.1,
+        31.8,
+        565.1
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "abo/B073WH17GT",
+      "revisao": 1,
+      "nome": "Espelho de arame e metal",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B073WH17GT",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b073wh17gt-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "3f51aa46273fd1b51a35b8d54f11cecd8d727971635f8c6092da703af2d8bf02",
+          "bytes": 9892
+        },
+        {
+          "caminho": "objetos/b073wh17gt.glb",
+          "papel": "objeto",
+          "sha256": "32156e6ee254f0ec254ba8a9be32386c7fced53bce3301c0a44e15d949352461",
+          "bytes": 314036
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B073WH17GT; malha de 13.124 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        415.9,
+        46.0,
+        414.1
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "abo/B075ZF4RXP",
+      "revisao": 1,
+      "nome": "Espelho de madeira rústica",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B075ZF4RXP",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b075zf4rxp-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "1ec2287ee774690702d8bf59188535e7a22a3e42fe4f20e177957821ceccf4d6",
+          "bytes": 7312
+        },
+        {
+          "caminho": "objetos/b075zf4rxp.glb",
+          "papel": "objeto",
+          "sha256": "9e6a8976f05c1f4dcf46e12aa9fcdeafd72f1fcc99975c34c2fe281c83c1a939",
+          "bytes": 234588
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B075ZF4RXP; malha de 756 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        1046.4,
+        46.2,
+        941.7
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "abo/B0735CKFJK",
+      "revisao": 1,
+      "nome": "Estante de arame com cubos",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B0735CKFJK",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b0735ckfjk-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "5224f20fae291b6223afaf2d00898faf443b61868afc998a24853354370a57eb",
+          "bytes": 11448
+        },
+        {
+          "caminho": "objetos/b0735ckfjk.glb",
+          "papel": "objeto",
+          "sha256": "f92dc7dd2dfbf6682399f78a69b69e6172f65b866bfd8734429218002ca183c8",
+          "bytes": 510268
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B0735CKFJK; malha de 18.912 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade, oclusão)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        711.2,
+        355.6,
+        1066.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07QY2XJD6",
+      "revisao": 1,
+      "nome": "Módulo com gavetas e nichos",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07QY2XJD6",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07qy2xjd6-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "972233315c5c93a8c3aac78a4bff2ec77a6968acd84d5c8e70dcdab0eb405180",
+          "bytes": 7855
+        },
+        {
+          "caminho": "objetos/b07qy2xjd6.glb",
+          "papel": "objeto",
+          "sha256": "f8406ab67fc64fe6ca20e9bec7ef62f7e99248b82839940233e52a655d178d0e",
+          "bytes": 740148
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07QY2XJD6; malha reduzida de 40.092 para 40.000 triângulos; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        895.1,
+        395.9,
+        732.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07HSLVMP2",
+      "revisao": 1,
+      "nome": "Aparador de madeira com portas e gavetas",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07HSLVMP2",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07hslvmp2-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "3611c46a69616e5d353f39f68cb8be18dcdcb78199a05368848d04e91133bdc9",
+          "bytes": 10393
+        },
+        {
+          "caminho": "objetos/b07hslvmp2.glb",
+          "papel": "objeto",
+          "sha256": "a754cf94e4f1d4b537fdd8a77c0818215a14642cc9a86351bc20dda68cfd3b2b",
+          "bytes": 452196
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07HSLVMP2; malha de 3.834 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        1601.7,
+        455.4,
+        788.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B079VPLVH5",
+      "revisao": 1,
+      "nome": "Criado-mudo branco de três gavetas",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B079VPLVH5",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b079vplvh5-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "5d8c0b2ef703c575ce9bff8aaf7c4ad5c915cf3397acde9ae0d5984c305b9152",
+          "bytes": 5241
+        },
+        {
+          "caminho": "objetos/b079vplvh5.glb",
+          "papel": "objeto",
+          "sha256": "038e88db2afb71415f1c742ba4576ee36471edc71647b1a4b7d8cb2262111396",
+          "bytes": 202724
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B079VPLVH5; malha de 5.736 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade, oclusão)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        400.0,
+        360.0,
+        560.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07H8JRPLT",
+      "revisao": 1,
+      "nome": "Armário com portas, gavetas e nicho",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07H8JRPLT",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07h8jrplt-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "4e829593c80616eb52fdba7a95e623f7ecbab6556a0944431e8f5dee8b40edae",
+          "bytes": 9103
+        },
+        {
+          "caminho": "objetos/b07h8jrplt.glb",
+          "papel": "objeto",
+          "sha256": "96b67953411c98b21c110f0736834bb4d5785ad34a08d2ea306b1c67f390883a",
+          "bytes": 230504
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07H8JRPLT; malha de 952 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        1168.4,
+        473.2,
+        1396.5
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07JGMW8DG",
+      "revisao": 1,
+      "nome": "Guarda-roupa de duas portas",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07JGMW8DG",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07jgmw8dg-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "e01386f26db5e94aad86ffe069018e23232134f8098e65c18e5646bdd3828849",
+          "bytes": 5592
+        },
+        {
+          "caminho": "objetos/b07jgmw8dg.glb",
+          "papel": "objeto",
+          "sha256": "2f4d67bf825da2f5c347ef88df5c010c92a295e3b96eb9cc5fe2d9e29837066d",
+          "bytes": 269212
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07JGMW8DG; malha de 9.762 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        860.0,
+        600.0,
+        2040.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07RP1SS3S",
+      "revisao": 1,
+      "nome": "Aparador de 160 cm com portas",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07RP1SS3S",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07rp1ss3s-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "7428fc24a344b0a9dbb70f3281f6d07c858ad7d7abe70fd5ee9fae418f07f453",
+          "bytes": 8394
+        },
+        {
+          "caminho": "objetos/b07rp1ss3s.glb",
+          "papel": "objeto",
+          "sha256": "114afdb911146576cf1fc78b02e4c294a7fd775b5dbdae417fe3931a9202f49d",
+          "bytes": 328996
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07RP1SS3S; malha de 6.078 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        1600.0,
+        450.0,
+        870.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07K7NXVXR",
+      "revisao": 1,
+      "nome": "Cama de madeira de casal",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07K7NXVXR",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07k7nxvxr-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "4ebce2f8e5a3af0fb333c6c6706c0449f368b43dee5ac83003791e513abaaae3",
+          "bytes": 8263
+        },
+        {
+          "caminho": "objetos/b07k7nxvxr.glb",
+          "papel": "objeto",
+          "sha256": "491eb94dbc95478404a09399dc069c9ab88d05bd42794c96bb99b7604bfa3611",
+          "bytes": 874980
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07K7NXVXR; malha de 35.822 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "cama",
+      "medida_mm": [
+        1471.9,
+        1991.9,
+        939.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07H8V7MQS",
+      "revisao": 1,
+      "nome": "Cama de solteiro de cabeceira clara",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07H8V7MQS",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07h8v7mqs-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "6471d60169b92cd3a1f34f6d7d842c9293fc0e8db330e3fe0ab0bd5bee247099",
+          "bytes": 7003
+        },
+        {
+          "caminho": "objetos/b07h8v7mqs.glb",
+          "papel": "objeto",
+          "sha256": "7ba4d8a94b937685caa614333236148830ec7007b22c0830ee20bb9b26934ba9",
+          "bytes": 257048
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07H8V7MQS; malha de 5.040 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "cama",
+      "medida_mm": [
+        990.1,
+        2139.9,
+        920.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B071H75K71",
+      "revisao": 1,
+      "nome": "Cama de solteiro arredondada",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B071H75K71",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b071h75k71-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "0e05643dfd803e3415320758caf828e21e117cb99217c22d51fb3d3e644d2693",
+          "bytes": 7033
+        },
+        {
+          "caminho": "objetos/b071h75k71.glb",
+          "papel": "objeto",
+          "sha256": "014935e39906506ae8493f32c1707792219ed4f037ba53e663f3ed35bb0f9a9c",
+          "bytes": 370168
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B071H75K71; malha de 15.016 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "cama",
+      "medida_mm": [
+        998.1,
+        1962.9,
+        804.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07P5LM3Q8",
+      "revisao": 1,
+      "nome": "Pufe quadrado estofado",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07P5LM3Q8",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07p5lm3q8-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "24c9ae500f353bb37568afdd4faeeeee95758e41bf786b2c992de2c15a41f558",
+          "bytes": 8653
+        },
+        {
+          "caminho": "objetos/b07p5lm3q8.glb",
+          "papel": "objeto",
+          "sha256": "38c20a887f7c1d705afbed85e8fcdf11f6e7adc91cde74196274eaf37b7610ee",
+          "bytes": 253360
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07P5LM3Q8; malha de 2.200 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        1168.8,
+        1168.3,
+        482.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B075X4PTMN",
+      "revisao": 1,
+      "nome": "Pufe cúbico marrom-acinzentado",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B075X4PTMN",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b075x4ptmn-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "b5d0cd281bf8f86beb527b3ee5614570dcbacb8d4403fbe14485ce033efae4ec",
+          "bytes": 10589
+        },
+        {
+          "caminho": "objetos/b075x4ptmn.glb",
+          "papel": "objeto",
+          "sha256": "62298727e168dc73b7d9afd21cf4d96236af86f03401db603d5371c34e0ba7ba",
+          "bytes": 657060
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B075X4PTMN; malha de 8.856 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        518.8,
+        512.1,
+        452.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B073G7WN3H",
+      "revisao": 1,
+      "nome": "Pufe com estampa de medalhão",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B073G7WN3H",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b073g7wn3h-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "40b5e32a7d79d9504cac5ee8a1a5d489f40606bb759e969a84ce1cfd3fe7996b",
+          "bytes": 12156
+        },
+        {
+          "caminho": "objetos/b073g7wn3h.glb",
+          "papel": "objeto",
+          "sha256": "5959735c4d41a388966e87538b8117f64f0218affb32f85529615771cecefc9d",
+          "bytes": 729280
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B073G7WN3H; malha de 20.894 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        507.3,
+        497.1,
+        473.4
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07B4FZXL1",
+      "revisao": 1,
+      "nome": "Pufe redondo capitonê azul",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07B4FZXL1",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07b4fzxl1-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "bba8793a020b1e681ef43aa2c497983b3e612037f9f0a70cf0adb28dc3817c92",
+          "bytes": 16316
+        },
+        {
+          "caminho": "objetos/b07b4fzxl1.glb",
+          "papel": "objeto",
+          "sha256": "66b57a494145fc864315ccc712434dd1571f0f4e7a7a243122f9e4725b87d313",
+          "bytes": 642952
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07B4FZXL1; malha de 33.708 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        997.9,
+        997.8,
+        398.3
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07QK35BD1",
+      "revisao": 1,
+      "nome": "Banqueta alta de madeira com encosto",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07QK35BD1",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07qk35bd1-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "cbe46a9c0b229b911254641c883e4389c7769ce98bf4a80979be4470402aceea",
+          "bytes": 9736
+        },
+        {
+          "caminho": "objetos/b07qk35bd1.glb",
+          "papel": "objeto",
+          "sha256": "1594c8a4de85d8c8f2595e7f67690405b99cd736d50f28319d6a08fe311da766",
+          "bytes": 126676
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07QK35BD1; malha de 3.704 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        451.7,
+        558.8,
+        989.5
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B0853L359H",
+      "revisao": 1,
+      "nome": "Banqueta alta estofada cinza",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B0853L359H",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b0853l359h-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "9e4bdcfbc0a54741e82dfb310675df30b4043998d86e3bf080a01fbcc5c555de",
+          "bytes": 8427
+        },
+        {
+          "caminho": "objetos/b0853l359h.glb",
+          "papel": "objeto",
+          "sha256": "cb3bcb4d3ded00e911d05c803e3dff2206ab0d305dac27987cf6370f20826c5a",
+          "bytes": 479872
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B0853L359H; malha de 12.180 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        462.7,
+        569.4,
+        1129.6
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B084W2S61W",
+      "revisao": 1,
+      "nome": "Banqueta alta marrom-acinzentada de pés de madeira",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B084W2S61W",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b084w2s61w-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "33ecde1b0aa58a0807b6ce1dd6b4920d5bd3981d2bfcc3c2e5c620408800110a",
+          "bytes": 8285
+        },
+        {
+          "caminho": "objetos/b084w2s61w.glb",
+          "papel": "objeto",
+          "sha256": "c9060ddd8a8080b42f500412a9c99d6815ef47b0510ad906bb588e06b99a7cb0",
+          "bytes": 608504
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B084W2S61W; malha de 25.688 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        469.9,
+        576.6,
+        1077.9
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07HSBDCX8",
+      "revisao": 1,
+      "nome": "Banco de madeira clara",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07HSBDCX8",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07hsbdcx8-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "0a4ca173fbc92f6b885f1ffcb32f2f653bce511eb377ba16c8877976d8120cf0",
+          "bytes": 6286
+        },
+        {
+          "caminho": "objetos/b07hsbdcx8.glb",
+          "papel": "objeto",
+          "sha256": "d018266e6541d56297a65efaeea959904f34d604ead6b9896d63effa1fadba62",
+          "bytes": 377124
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07HSBDCX8; malha de 1.624 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        1698.4,
+        377.9,
+        430.7
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07DBDZ4SG",
+      "revisao": 1,
+      "nome": "Banco com nichos e assento estofado",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07DBDZ4SG",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07dbdz4sg-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "1988e5e59edb1c8ecdea73dbbd154f4db25d967b674ff9fd3f60a6161cd04182",
+          "bytes": 7753
+        },
+        {
+          "caminho": "objetos/b07dbdz4sg.glb",
+          "papel": "objeto",
+          "sha256": "4b7d0d0ededad8e834c558db744a977b07495a393c52160d02d0c77f2c7d6f4d",
+          "bytes": 379496
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07DBDZ4SG; malha de 17.778 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        1196.2,
+        363.2,
+        452.6
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07GFWF2GM",
+      "revisao": 1,
+      "nome": "Escrivaninha com uma gaveta",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07GFWF2GM",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07gfwf2gm-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "85d9b313fc3e129e1d9df68d57ce9b3142b8091072bcced6161c937dd58f907e",
+          "bytes": 8057
+        },
+        {
+          "caminho": "objetos/b07gfwf2gm.glb",
+          "papel": "objeto",
+          "sha256": "1371da676ed7373c530532628176c5a4260350a859d3d41bcf19297205a952a9",
+          "bytes": 158504
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07GFWF2GM; malha de 660 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1099.4,
+        557.5,
+        729.4
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07QD6V1VT",
+      "revisao": 1,
+      "nome": "Escrivaninha clássica de duas gavetas",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07QD6V1VT",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07qd6v1vt-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "536472119b1f927769611a9a6348d3b6ab4b6810d0d1d9d0de496ee490c66384",
+          "bytes": 8613
+        },
+        {
+          "caminho": "objetos/b07qd6v1vt.glb",
+          "papel": "objeto",
+          "sha256": "c2f5a1f45e54bee6b8dbcc8a1658c426a278be487b2563d2424549a1bc9ae732",
+          "bytes": 306156
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07QD6V1VT; malha de 8.952 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1000.8,
+        548.5,
+        762.2
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07QC8CGKK",
+      "revisao": 1,
+      "nome": "Cachepô azul com pés de madeira",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07QC8CGKK",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07qc8cgkk-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "672aca32cc182511e0e20d4afdbe085c3c9a0201ff979d86c7530a5bebf05ffd",
+          "bytes": 7977
+        },
+        {
+          "caminho": "objetos/b07qc8cgkk.glb",
+          "papel": "objeto",
+          "sha256": "f3897d8359db0afce4f6eff5a74a762fe3feeb390fdfac5a5661c6a457fde844",
+          "bytes": 271732
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07QC8CGKK; malha de 5.282 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        192.3,
+        192.3,
+        263.3
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "abo/B0842L2D5N",
+      "revisao": 1,
+      "nome": "Vaso azul-marinho com faixas brancas",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B0842L2D5N",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b0842l2d5n-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c9ad378589a87c27a3bf4e418eb829431f759bc522522a962bd596310fdec99d",
+          "bytes": 10254
+        },
+        {
+          "caminho": "objetos/b0842l2d5n.glb",
+          "papel": "objeto",
+          "sha256": "ed86673ebdc36ffaf7dda54465f3a5cbbf296204cf8d3c43c3aa179fc32e8ea8",
+          "bytes": 231944
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B0842L2D5N; malha de 5.438 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        158.9,
+        158.9,
+        294.7
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "abo/B078JMJC46",
+      "revisao": 1,
+      "nome": "Vaso branco com pontos",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B078JMJC46",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b078jmjc46-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a8ea196dfb4ba32303b01bd8bc4c16ea125e4208aea6ec3b66deac13481f0d20",
+          "bytes": 14729
+        },
+        {
+          "caminho": "objetos/b078jmjc46.glb",
+          "papel": "objeto",
+          "sha256": "1ac02e5dafcafad30a38e8d33cf01c25fb5ae85a26318ed3363b3e0a4cfd2ac7",
+          "bytes": 638500
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B078JMJC46; malha de 15.744 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        133.3,
+        133.3,
+        281.8
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "abo/B07HSL4TS1",
+      "revisao": 1,
+      "nome": "Cômoda branca",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07HSL4TS1",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07hsl4ts1-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c2e7150070cb2475acd2048ee60b461a26366a3acc8314ccd8cae2beee715664",
+          "bytes": 6958
+        },
+        {
+          "caminho": "objetos/b07hsl4ts1.glb",
+          "papel": "objeto",
+          "sha256": "db82a54c910bbd0757797b168418bc80d821040b80fb5be780fee35e2b15dd7a",
+          "bytes": 363660
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07HSL4TS1; malha de 17.300 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        904.8,
+        456.7,
+        721.4
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07P64ZJQG",
+      "revisao": 1,
+      "nome": "Sapateira-banco de madeira escura",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07P64ZJQG",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07p64zjqg-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "eba4c6dda6fd06bdb08296ef85af8e1845291eb54a7bd9fd793f0ab2b766a44d",
+          "bytes": 10055
+        },
+        {
+          "caminho": "objetos/b07p64zjqg.glb",
+          "papel": "objeto",
+          "sha256": "9a93d96c6c5c424b12008bc165dad861849a40a0aa503b3337a39b5008681b50",
+          "bytes": 319964
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07P64ZJQG; malha de 9.240 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        905.1,
+        401.5,
+        501.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07QF9Y6Z9",
+      "revisao": 1,
+      "nome": "Escrivaninha clássica de nogueira",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07QF9Y6Z9",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07qf9y6z9-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "559a622ff08eb4a20cef339880eaea214f139304696a62e0515de5c2392f137b",
+          "bytes": 9187
+        },
+        {
+          "caminho": "objetos/b07qf9y6z9.glb",
+          "papel": "objeto",
+          "sha256": "9cef70e4887022364f82c1f2a88b60b7617afa1872778592a3a7c57dd166d5dd",
+          "bytes": 334200
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07QF9Y6Z9; malha de 4.972 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        949.4,
+        588.2,
+        757.9
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07MF1S234",
+      "revisao": 1,
+      "nome": "Banqueta alta bege com encosto",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07MF1S234",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07mf1s234-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "1023f9ed8b176dce585d0864a31e736a022f3a3690e1dc015afc2595a0f1c6d8",
+          "bytes": 7619
+        },
+        {
+          "caminho": "objetos/b07mf1s234.glb",
+          "papel": "objeto",
+          "sha256": "15f8f599b56b8f0be2165d82a73e55da13e6238e86ec8c5dc65d2e453f1d6497",
+          "bytes": 417348
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07MF1S234; malha de 15.336 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade, oclusão)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        515.8,
+        603.2,
+        1123.9
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07QCPZTFJ",
+      "revisao": 1,
+      "nome": "Banqueta alta de couro caramelo",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07QCPZTFJ",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07qcpztfj-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "d5b49450bf24387733b364fa8a93a0599ec7ab3f881092306f6bc213045ed708",
+          "bytes": 9306
+        },
+        {
+          "caminho": "objetos/b07qcpztfj.glb",
+          "papel": "objeto",
+          "sha256": "50084e2558da8f5f0f51459f8bedef88a2edcc03e2f9e5ba864708b618277f2a",
+          "bytes": 497660
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07QCPZTFJ; malha de 21.488 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        526.2,
+        563.5,
+        982.4
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B07DB92HJ9",
+      "revisao": 1,
+      "nome": "Banqueta alta de madeira sem encosto",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07DB92HJ9",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07db92hj9-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "8f5e65d13752b2354f5644ce1dad831ec12ed312f2266fb672e6af4e0cc53eb3",
+          "bytes": 9870
+        },
+        {
+          "caminho": "objetos/b07db92hj9.glb",
+          "papel": "objeto",
+          "sha256": "872d0c0ba076ce4beba782c89b5706e0109dc298904172e1e664255b6cc2d85f",
+          "bytes": 857772
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07DB92HJ9; malha reduzida de 40.714 para 40.000 triângulos; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        382.8,
+        382.0,
+        702.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B075HX7JFC",
+      "revisao": 1,
+      "nome": "Vaso de cerâmica geométrico",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B075HX7JFC",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b075hx7jfc-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "25b2f1a3fd66fa485cb1c5f174d4339c2ac53a1815c7b133b311813039ccc048",
+          "bytes": 12763
+        },
+        {
+          "caminho": "objetos/b075hx7jfc.glb",
+          "papel": "objeto",
+          "sha256": "a78e1f0534d26e17387f15c6e1722f75a2c191952881c266287f67bc64758348",
+          "bytes": 408844
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B075HX7JFC; malha de 2.160 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        254.6,
+        254.6,
+        222.7
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "abo/B07QD6ZV9Q",
+      "revisao": 1,
+      "nome": "Vaso preto de grés",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B07QD6ZV9Q",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b07qd6zv9q-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "44fd023664ba58c8fec0cc8fb2749c0949b6a763615e03e868daa4ce2e23ea8d",
+          "bytes": 5854
+        },
+        {
+          "caminho": "objetos/b07qd6zv9q.glb",
+          "papel": "objeto",
+          "sha256": "c68feb7b3cef7dd30b4dc213a4c522fbaa5662a450e93fd3af568e71afe1bc4b",
+          "bytes": 175432
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B07QD6ZV9Q; malha de 7.552 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        136.4,
+        136.4,
+        289.4
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "abo/B075X4J12H",
+      "revisao": 1,
+      "nome": "Pufe grande quadrado estofado escuro",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B075X4J12H",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b075x4j12h-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "3695481777f13b7ba17cbae916515196f332c233731bcf7f2490c5f2e7460453",
+          "bytes": 8054
+        },
+        {
+          "caminho": "objetos/b075x4j12h.glb",
+          "papel": "objeto",
+          "sha256": "1ccfc8690fdf0a57172296fb63b591f258ffaad436dfc9d0d6d4b6ef5a4f47a6",
+          "bytes": 560556
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B075X4J12H; malha de 13.064 triângulos, sem redução; mapa de cor reduzido de 2048 para 1024 px; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        1004.1,
+        967.8,
+        382.5
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "abo/B0856F2MYW",
+      "revisao": 1,
+      "nome": "Cama de casal grande de madeira escura",
+      "categoria": "objeto",
+      "fonte": "Amazon Berkeley Objects",
+      "url": "https://amazon-berkeley-objects.s3.us-east-1.amazonaws.com/index.html",
+      "autor": "Amazon.com",
+      "licenca": "CC-BY-4.0",
+      "titulo_original": "Amazon Berkeley Objects, modelo B0856F2MYW",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/b0856f2myw-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "eab8e868a6eb639d1f8bc36251cd7016deacb5385bb8a36ede74239be7ee67ec",
+          "bytes": 6840
+        },
+        {
+          "caminho": "objetos/b0856f2myw.glb",
+          "papel": "objeto",
+          "sha256": "4e65e8e7b8f0676611ab6035fbd3c849279b284dc4cc81428b241f1fc987e430",
+          "bytes": 132136
+        }
+      ],
+      "alterado": "Amazon Berkeley Objects, modelo B0856F2MYW; malha de 1.376 triângulos, sem redução; mapa de cor reduzido de 4096 para 1024 px, recodificado em JPEG; demais mapas retirados (relevo, metal/rugosidade)",
+      "subcategoria": "cama",
+      "medida_mm": [
+        1930.4,
+        2049.4,
+        616.1
+      ],
+      "apoio": "chao"
+    }
+  ]
+}

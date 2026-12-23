@@ -36,16 +36,24 @@
 //!
 //! # Reprovação e avisos
 //!
-//! Reprova: pavimento divergente; classe com menos de 95% dos elementos da referência casados;
-//! classe com elemento casado fora do envelope, marcado como aproximado ou não; erro silencioso;
-//! paredes nativas fora da tolerância; e paredes nativas sem nenhum par quando a referência tem
-//! parede medida (grupo `parede` com `referencia > 0`), mesmo que nenhum lado tenha parede nativa
-//! ("sem dado"). Não reprova, mas sai como aviso: elemento do teste sem par na
-//! referência (`a_mais`).
+//! Reprova: pavimento divergente; menos de 95% das paredes no mesmo espaço (ver
+//! [`crate::mesmo_espaco`]; parede a mais conta como erro); classe, fora parede, com menos de 95% dos
+//! elementos da referência casados; classe, fora parede, com elemento casado fora do envelope,
+//! marcado como aproximado ou não; erro silencioso fora de parede; paredes nativas fora da
+//! tolerância; e paredes nativas sem nenhum par quando a referência tem parede medida (grupo
+//! `parede` com `referencia > 0`), mesmo que nenhum lado tenha parede nativa ("sem dado"). Não
+//! reprova, mas sai como aviso: elemento do teste sem par na referência (`a_mais`), e parede que mudou
+//! de pavimento (a medida "mesmo espaço" não olha o pavimento).
+//!
+//! A medida antiga das paredes (casamento uma a uma, envelope e erro silencioso) continua calculada e
+//! publicada, só como informação: ela reprova o canto repartido de outro jeito, que ocupa o mesmo
+//! espaço.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use leitor_ifc::{Conversao, Leitura, MalhaLida};
+
+use crate::mesmo_espaco::{self, MesmoEspaco, Solido};
 
 /// Tipos medidos: nome do tipo e as classes IFC que entram nele.
 const GRUPOS: [(&str, &[&str]); 5] = [
@@ -59,7 +67,21 @@ const GRUPOS: [(&str, &[&str]); 5] = [
 /// Índice do grupo de paredes em [`GRUPOS`].
 const GRUPO_PAREDE: usize = 0;
 
-/// Proporção mínima de casados sobre a referência, em por cento (regra do plano: 95%).
+/// Elementos sólidos da obra que podem ocupar a sobra de uma parede (o Revit recorta a parede neles).
+const SOLIDOS_DA_OBRA: &[&str] = &[
+    "IFCCOLUMN",
+    "IFCCOLUMNSTANDARDCASE",
+    "IFCBEAM",
+    "IFCBEAMSTANDARDCASE",
+    "IFCSLAB",
+    "IFCSLABSTANDARDCASE",
+    "IFCSLABELEMENTEDCASE",
+    "IFCFOOTING",
+    "IFCROOF",
+];
+
+/// Proporção mínima de casados (nas paredes, das que estão no mesmo espaço), em por cento (regra do
+/// plano: 95%).
 const PROPORCAO_MINIMA_PERCENTO: usize = 95;
 
 /// Quantos erros silenciosos, ausentes e paredes a saída lista. O total conta todos.
@@ -232,8 +254,8 @@ pub struct Resultado {
     pub atributos_elevacao: AtributosElevacao,
     /// Diferença máxima de envelope usada na comparação, em mm (a reprovação por classe a cita).
     pub envelope_mm: f64,
-    /// Avisos que não reprovam: elementos do teste sem par na referência, por classe. Saem logo
-    /// depois das reprovações.
+    /// Avisos que não reprovam: elementos do teste sem par na referência, por classe, e paredes que
+    /// mudaram de pavimento. Saem logo depois das reprovações.
     pub avisos: Vec<String>,
     /// Até [`LISTA_MAXIMA`] erros silenciosos.
     pub erros_silenciosos: Vec<ErroSilencioso>,
@@ -250,18 +272,57 @@ pub struct Resultado {
     pub aproximados: Aproximados,
     pub distribuicao: Distribuicao,
     pub paredes: ParedesNativas,
+    /// Paredes pelo espaço que ocupam: é a medida que aprova ou reprova as paredes.
+    pub mesmo_espaco: MesmoEspaco,
 }
 
 impl Resultado {
+    /// Erros silenciosos que reprovam: todos menos os de parede, que são informação.
+    pub fn erros_silenciosos_que_reprovam(&self) -> usize {
+        self.erros_por_classe
+            .iter()
+            .filter(|(classe, _)| **classe != GRUPOS[GRUPO_PAREDE].0)
+            .map(|(_, n)| n)
+            .sum()
+    }
+
+    /// Paredes no mesmo espaço abaixo da proporção mínima. `None` quando passam ou não há parede.
+    fn reprovacao_do_mesmo_espaco(&self) -> Option<String> {
+        let m = &self.mesmo_espaco;
+        if m.referencia == 0 || m.certas * 100 >= PROPORCAO_MINIMA_PERCENTO * m.total() {
+            return None;
+        }
+        let mut texto = format!(
+            "{}: {} de {} no mesmo espaço ({:.1}%), abaixo de {}%",
+            GRUPOS[GRUPO_PAREDE].0,
+            m.certas,
+            m.total(),
+            m.percentual().unwrap_or(0.0),
+            PROPORCAO_MINIMA_PERCENTO
+        );
+        if m.a_mais > 0 {
+            texto += &format!("; {} a mais no teste", m.a_mais);
+        }
+        if m.sobrepostas_a_outro_elemento > 0 {
+            texto += &format!(
+                "; {} sobreposta(s) a outro elemento, fora das certas",
+                m.sobrepostas_a_outro_elemento
+            );
+        }
+        Some(texto)
+    }
+
     /// Motivos de reprovação. Vazio quando o par é aprovado.
     pub fn reprovacoes(&self) -> Vec<String> {
         let mut motivos = self.pavimentos_divergentes.clone();
-        for g in &self.grupos {
+        for (gi, g) in self.grupos.iter().enumerate() {
             if g.referencia == 0 {
                 motivos.push(format!(
                     "{}: sem dado, a referência não tem nenhum elemento medido desta classe",
                     g.nome
                 ));
+            } else if gi == GRUPO_PAREDE {
+                motivos.extend(self.reprovacao_do_mesmo_espaco());
             } else if g.casados * 100 < PROPORCAO_MINIMA_PERCENTO * g.referencia {
                 motivos.push(format!(
                     "{}: {} de {} casados ({:.1}%), abaixo de {}%",
@@ -272,7 +333,7 @@ impl Resultado {
                     PROPORCAO_MINIMA_PERCENTO
                 ));
             }
-            if g.fora_envelope > 0 {
+            if g.fora_envelope > 0 && gi != GRUPO_PAREDE {
                 let marcados = if g.fora_envelope_aproximados == 1 {
                     "marcado como aproximado"
                 } else {
@@ -297,10 +358,10 @@ impl Resultado {
                 "paredes nativas: sem dado, eixo e comprimento não foram medidos".to_string(),
             );
         }
-        if self.erros_silenciosos_total > 0 {
+        let silenciosos = self.erros_silenciosos_que_reprovam();
+        if silenciosos > 0 {
             motivos.push(format!(
-                "{} erro(s) silencioso(s): medida fora da tolerância sem aviso",
-                self.erros_silenciosos_total
+                "{silenciosos} erro(s) silencioso(s): medida fora da tolerância sem aviso"
             ));
         }
         if self.paredes.fora_de_tolerancia > 0 {
@@ -489,6 +550,10 @@ struct Visao {
     contagens: BTreeMap<String, usize>,
     /// GlobalId do elemento -> `BodySource`. Sem entrada, o elemento é "sem fonte".
     fontes: HashMap<String, String>,
+    /// Paredes com malha, no sistema interno.
+    paredes_solidas: Vec<Solido>,
+    /// Elementos de [`SOLIDOS_DA_OBRA`] com malha, no sistema interno.
+    outros_solidos: Vec<Solido>,
 }
 
 /// Compara o teste com a referência. Erro quando a leitura não serve para medir (valor não finito,
@@ -556,14 +621,28 @@ pub fn comparar(
     };
 
     let mut paredes = comparar_paredes(&t, &r, tolerancias.eixo);
+    let (mesmo_espaco, pares_de_parede) = mesmo_espaco::medir(
+        t.paredes_solidas,
+        r.paredes_solidas,
+        &r.outros_solidos,
+        tolerancias.casar_centro,
+        tolerancias.envelope,
+    );
     paredes.pendentes_teste = pendentes_de_parede(teste.conversao);
     paredes.pendentes_referencia = pendentes_de_parede(referencia.conversao);
 
-    let avisos: Vec<String> = grupos
+    let mut avisos: Vec<String> = grupos
         .iter()
         .filter(|g| g.a_mais > 0)
         .map(|g| format!("{}: {} no teste sem par na referência", g.nome, g.a_mais))
         .collect();
+    let mudaram = paredes_em_outro_pavimento(&pares_de_parede, &r.itens, &t.itens, &mapa);
+    if mudaram > 0 {
+        avisos.push(format!(
+            "{}: {mudaram} em pavimento diferente do da referência",
+            GRUPOS[GRUPO_PAREDE].0
+        ));
+    }
 
     Ok(Resultado {
         grupos,
@@ -582,6 +661,7 @@ pub fn comparar(
         aproximados: aproximados_info,
         distribuicao: Distribuicao::de(envelopes),
         paredes,
+        mesmo_espaco,
     })
 }
 
@@ -836,6 +916,34 @@ fn mesmo_nivel(mapa: &[Option<usize>], r: &Item, t: &Item) -> bool {
         (Some(a), Some(b)) => mapa.get(a).copied().flatten() == Some(b),
         _ => false,
     }
+}
+
+/// Dos pares de parede (GlobalIds da referência e do teste), quantos não estão no mesmo pavimento. Com
+/// GlobalId repetido no arquivo, basta um dos elementos estar no pavimento certo.
+fn paredes_em_outro_pavimento(
+    pares: &[(String, String)],
+    referencia: &[Item],
+    teste: &[Item],
+    mapa: &[Option<usize>],
+) -> usize {
+    fn por_guid(itens: &[Item]) -> HashMap<&str, Vec<&Item>> {
+        let mut m: HashMap<&str, Vec<&Item>> = HashMap::new();
+        for i in itens.iter().filter(|i| i.grupo == GRUPO_PAREDE) {
+            m.entry(i.guid.as_str()).or_default().push(i);
+        }
+        m
+    }
+    let (r, t) = (por_guid(referencia), por_guid(teste));
+    pares
+        .iter()
+        .filter(|(gr, gt)| {
+            let (Some(ir), Some(it)) = (r.get(gr.as_str()), t.get(gt.as_str())) else {
+                return false;
+            };
+            !ir.iter()
+                .any(|a| it.iter().any(|b| mesmo_nivel(mapa, a, b)))
+        })
+        .count()
 }
 
 fn juntar_contagens(
@@ -1191,6 +1299,20 @@ fn visao(lado: &Lado<'_>) -> Result<Visao, String> {
         }
     }
 
+    let mut paredes_solidas = Vec::new();
+    let mut outros_solidos = Vec::new();
+    for m in &lado.leitura.malhas {
+        let classe = m.tipo_ifc.to_ascii_uppercase();
+        let destino = if GRUPOS[GRUPO_PAREDE].1.contains(&classe.as_str()) {
+            &mut paredes_solidas
+        } else if SOLIDOS_DA_OBRA.contains(&classe.as_str()) {
+            &mut outros_solidos
+        } else {
+            continue;
+        };
+        destino.extend(solido_da_malha(m, classe, &inv)?);
+    }
+
     let (dx, dy) = lado.conversao.relatorio.deslocamento_mm;
     let mut paredes = BTreeMap::new();
     for (id, p) in &lado.conversao.paredes {
@@ -1238,6 +1360,8 @@ fn visao(lado: &Lado<'_>) -> Result<Visao, String> {
         paredes_de_guid_unico,
         contagens: indice.contagens(),
         fontes,
+        paredes_solidas,
+        outros_solidos,
     })
 }
 
@@ -1271,6 +1395,17 @@ fn caixa_da_malha(m: &MalhaLida, inv: &Transf) -> Result<Option<Caixa>, String> 
         }
     }
     Ok(Some(Caixa { min, max }))
+}
+
+/// A malha no sistema interno, triângulo a triângulo. `None` sem triângulo.
+fn solido_da_malha(m: &MalhaLida, classe: String, inv: &Transf) -> Result<Option<Solido>, String> {
+    let mut triangulos = Vec::with_capacity(m.triangulos());
+    for t in m.indices.chunks_exact(3) {
+        let v = [t[0], t[1], t[2]].map(|i| inv.aplicar(m.ponto_mm(i as usize)));
+        conferir_finitos(v.as_flattened())?;
+        triangulos.push(v);
+    }
+    Ok(Solido::novo(m.global_id.clone(), classe, triangulos))
 }
 
 fn pavimentos_do_lado(

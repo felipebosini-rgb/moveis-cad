@@ -40,6 +40,7 @@
 //!   existem e que não são desta imagem. Quem junta os arquivos para a IA deve conferir a
 //!   `largura`/`altura` do `-medidas.json` com a imagem, ou exportar com os passes.
 
+use crate::acervo_tela;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -189,6 +190,8 @@ struct Trabalho {
     passes: bool,
     destino: PathBuf,
     parar: Arc<AtomicBool>,
+    /// O aviso dos créditos CC BY do projeto (`None` quando não há obra CC BY).
+    aviso_de_credito: Option<&'static str>,
 }
 
 /// O aviso de que o céu escolhido ainda não tinha chegado quando a exportação começou.
@@ -275,7 +278,7 @@ fn executar(t: &Trabalho, janela: &slint::Weak<Janela>) -> Result<String, String
             antigos[0].display()
         ));
     }
-    Ok(texto)
+    Ok(acervo_tela::com_aviso_de_credito(texto, t.aviso_de_credito))
 }
 
 /// `base` com `sufixo` colado ao nome (`/pasta/cozinha` + `-ids.png`), sem converter para texto.
@@ -473,6 +476,7 @@ fn iniciar(app: &Janela, e: &mut crate::Estado, destino: PathBuf, tamanho: (i32,
         passes,
         destino,
         parar: Arc::clone(&e.imagem.parar),
+        aviso_de_credito: acervo_tela::aviso_de_credito_na_exportacao(e.projeto.sessao.projeto()),
     };
     e.imagem.parar.store(false, Ordering::Relaxed);
     e.imagem.ocupada.store(true, Ordering::Relaxed);

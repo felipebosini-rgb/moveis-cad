@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 
 use crate::erro::{ErroAcervo, Problema};
 use crate::manifesto::{
-    ARQUIVO_MAXIMO_BYTES, Item, MANIFESTO_MAXIMO_BYTES, Manifesto, Papel,
-    TEXTOS_DE_LICENCA_DA_PASTA, TipoDePacote, hexadecimal, ler_manifesto, sha256_hex,
+    ARQUIVO_MAXIMO_BYTES, Item, MANIFESTO_MAXIMO_BYTES, Manifesto, Papel, TipoDePacote,
+    hexadecimal, ler_manifesto, sha256_hex, textos_de_licenca_da_pasta,
 };
 
 /// Arquivos que podem estar na pasta sem constar do manifesto: o próprio `acervo.json`, os textos
@@ -65,7 +65,7 @@ impl Acervo {
         let bytes = ler_limitado(&pasta.join("acervo.json"), MANIFESTO_MAXIMO_BYTES as u64)?;
         let manifesto = ler_manifesto(&bytes)?;
 
-        for relativo in TEXTOS_DE_LICENCA_DA_PASTA {
+        for relativo in textos_de_licenca_da_pasta(manifesto.tipo()) {
             let presente =
                 matches!(verificar_caminho(pasta, relativo), Ok(Some(meta)) if meta.is_file());
             if !presente {
@@ -480,7 +480,9 @@ mod testes {
             url: "https://polyhaven.com/a/quarry_01".into(),
             autor: "Poly Haven".into(),
             licenca: "CC0-1.0".into(),
+            titulo_original: None,
             aviso: None,
+            aviso_do_licenciador: None,
             obtido_em: "2026-12-05".into(),
             arquivos: vec![ArquivoDoItem {
                 caminho: "quarry.hdr".into(),

@@ -1025,6 +1025,7 @@ impl Sessao {
                         id_obj,
                         id_novo,
                         Some(nova_chave.clone()),
+                        modelo::TRECHO_TEXTURAS_REDUZIDAS,
                     )?;
                     atualizadas += 1;
                 }

@@ -537,6 +537,7 @@ fn montar_agrupa_decoracoes_repetidas_em_uma_unica_malha_base() {
             });
             for i in 0..3 {
                 tx.inserir(ObjetoMalha {
+                    credito: None,
                     parametrico: None,
                     ambiente,
                     recurso,

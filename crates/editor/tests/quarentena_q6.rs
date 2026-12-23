@@ -113,6 +113,7 @@ fn sessao_com_bloco(
                 nome_original: format!("{nome}.glb"),
             });
             let id = tx.inserir(ObjetoMalha {
+                credito: None,
                 parametrico: None,
                 ambiente: amb,
                 recurso: rec,

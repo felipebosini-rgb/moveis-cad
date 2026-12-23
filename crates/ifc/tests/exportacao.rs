@@ -724,6 +724,7 @@ fn malhas_e_ferragens_ficam_de_fora_e_o_resumo_diz() {
             nome_original: "sofa.glb".into(),
         });
         tx.inserir(ObjetoMalha {
+            credito: None,
             parametrico: None,
             ambiente: amb,
             recurso,

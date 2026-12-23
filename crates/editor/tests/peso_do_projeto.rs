@@ -203,6 +203,7 @@ fn adicionar_bloco_glb(
             let mut ids = Vec::with_capacity(copias);
             for k in 0..copias {
                 let id_obj = tx.inserir(ObjetoMalha {
+                    credito: None,
                     parametrico: None,
                     nome: nome_bloco.to_owned(),
                     recurso: id_rec,
@@ -349,6 +350,7 @@ fn aceite_2_cena_acima_de_8m_bate_exatamente_com_excesso_de_malha() {
                     hash,
                 });
                 let id_obj = tx.inserir(ObjetoMalha {
+                    credito: None,
                     parametrico: None,
                     nome: nome.to_owned(),
                     recurso: id_rec,
@@ -491,6 +493,25 @@ fn reduzir_texturas_aplica_b11_guarda_original_e_desfaz() {
         glb,
         2,
     );
+    // As cópias levam crédito do acervo: a redução de texturas tem de dizer isso no `alterado`.
+    projeto
+        .transacao("Crédito de teste", |tx| {
+            for &id in &ids {
+                tx.alterar(id, |m| {
+                    m.credito = Some(modelo::CreditoDoObjeto {
+                        titulo: "Quadro original".into(),
+                        autor: "Maria de Teste".into(),
+                        url: "https://exemplo.org/quadro".into(),
+                        licenca: "CC-BY-4.0".into(),
+                        alterado: "malha sem mudança; cor ajustada".into(),
+                        fonte: "Exemplo".into(),
+                        aviso: None,
+                    });
+                })?;
+            }
+            Ok(())
+        })
+        .expect("crédito de teste");
 
     let (mut sessao, avisos) = Sessao::de_arquivo(projeto, &recursos);
     assert!(avisos.is_empty(), "avisos: {avisos:?}");
@@ -506,6 +527,17 @@ fn reduzir_texturas_aplica_b11_guarda_original_e_desfaz() {
         .expect("redução B11");
     assert_eq!(res.texturas_reduzidas, 1);
     assert_eq!(res.copias_atualizadas, 2);
+    for &id_obj in &ids {
+        let alterado = sessao
+            .projeto()
+            .obter(id_obj)
+            .and_then(|o| o.credito.as_ref().map(|c| c.alterado.clone()));
+        assert_eq!(
+            alterado.as_deref(),
+            Some("cor ajustada; texturas reduzidas no Axiordos Arq"),
+            "a redução de texturas muda a malha: o crédito diz isso uma vez"
+        );
+    }
     assert!(res.bytes_textura_depois < res.bytes_textura_antes);
     assert_ne!(res.novo_recurso, id_rec_orig);
 
@@ -521,12 +553,16 @@ fn reduzir_texturas_aplica_b11_guarda_original_e_desfaz() {
     assert!(!peso_depois.blocos[0].tem_textura_reduzivel);
     assert!(peso_depois.blocos[0].bytes_textura < peso_antes.blocos[0].bytes_textura);
 
-    // 1 único Desfazer volta ambas as cópias para o recurso original.
+    // 1 único Desfazer volta ambas as cópias para o recurso original (e o crédito volta ao texto antigo).
     assert!(sessao.desfazer().is_some());
     for &id_obj in &ids {
         let obj = sessao.projeto().obter(id_obj).expect("objeto existe");
         assert_eq!(obj.recurso, id_rec_orig);
         assert_eq!(obj.recurso_original, None);
+        assert_eq!(
+            obj.credito.as_ref().map(|c| c.alterado.as_str()),
+            Some("malha sem mudança; cor ajustada")
+        );
     }
     let peso_desfeito = peso_do_projeto(&sessao);
     assert_eq!(
@@ -613,6 +649,7 @@ fn faixas_de_peso_e_partes_ocultas_e_quarentena() {
                 hash: "d".repeat(64),
             });
             let id_obj = tx.inserir(ObjetoMalha {
+                credito: None,
                 parametrico: None,
                 nome: "Escultura".to_owned(),
                 recurso: id_rec,
@@ -677,6 +714,7 @@ fn bloco_inteiro_em_quarentena_nao_pesa_mesmo_sem_cena_montada() {
                 hash: "e".repeat(64),
             });
             let id_obj = tx.inserir(ObjetoMalha {
+                credito: None,
                 parametrico: None,
                 nome: "Isolado".to_owned(),
                 recurso: id_rec,

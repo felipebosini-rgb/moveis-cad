@@ -1,0 +1,414 @@
+//! Paredes pela malha salva em projetos reais: cada `.rvt` direto na pasta de `LEITOR_RVT_REAIS` é lido
+//! duas vezes, sem e com `Opcoes::paredes_pela_malha`, e os dois IFC são comparados.
+//!
+//! `#[ignore]`: só roda quando pedido, por exemplo
+//! `LEITOR_RVT_REAIS=/caminho/da/pasta cargo test -p leitor_rvt --release --test malha_salva_reais -- --ignored --nocapture`.
+//! Sem a variável, o teste avisa que NÃO rodou. A saída traz só números, nunca nome de arquivo.
+//!
+//! O que tem que valer em cada arquivo:
+//! - só mudam as paredes que o relatório diz que vieram da malha e as lajes que a biblioteca calculou
+//!   como patamar de escada (`BodySource`); outra laje alterada reprova. O resto do IFC, inclusive toda quantidade (`IfcElementQuantity`) e todo material, sai igual;
+//! - do IFC só somem os cortes (`IfcRelVoidsElement`), e os vínculos de antes são os do IFC de depois
+//!   mais os do relatório;
+//! - nenhuma parede em malha continua com corte no IFC;
+//! - as paredes da malha e as calculadas somam as paredes com forma de antes;
+//! - fora de 2023 a 2027 nada muda;
+//! - as duas leituras ficam abaixo de 180 s e de 2 GB.
+//!
+//! Cada arquivo roda num processo filho, um de cada vez (ver `comum/filhos.rs`), com a leitura ligada
+//! (o padrão do produto) primeiro: o pico da desligada inclui o que sobrou dela, então é por excesso.
+
+mod comum;
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::path::Path;
+
+use comum::filhos::{MB, arquivos_rvt, ler_medindo, numero_do_filho, rodar_filhos, ser_filho};
+use leitor_rvt::{Opcoes, Relatorio, VinculoDeVao};
+
+/// O que interessa de um IFC, para soltar o texto antes da leitura seguinte.
+struct Resumo {
+    /// (tipo, GlobalId) -> assinatura do conteúdo, com tudo o que a entidade cita.
+    raizes: BTreeMap<(String, String), u64>,
+    vinculos: BTreeSet<VinculoDeVao>,
+    /// GlobalId da `IfcRelAssociatesMaterial` -> assinatura do material que ela dá às peças.
+    materiais: BTreeMap<String, u64>,
+    /// GlobalIds das lajes que a biblioteca calculou como patamar de escada (`BodySource`).
+    patamares: BTreeSet<String>,
+}
+
+/// As referências `#12` de um trecho do corpo de uma entidade.
+fn referencias(trecho: &str) -> impl Iterator<Item = u64> {
+    trecho.split('#').skip(1).filter_map(|parte| {
+        let fim = parte
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(parte.len());
+        parte[..fim].parse().ok()
+    })
+}
+
+/// GlobalIds das lajes cujo conjunto de propriedades traz o `BodySource` do patamar calculado.
+fn patamares(linhas: &HashMap<u64, Linha<'_>>) -> BTreeSet<String> {
+    let de_patamar = |id: u64| {
+        linhas.get(&id).is_some_and(|l| {
+            l.tipo == "IFCPROPERTYSINGLEVALUE"
+                && l.corpo.starts_with("'BodySource',")
+                && l.corpo.contains("('partition_landing_slab')")
+        })
+    };
+    let conjuntos: HashSet<u64> = linhas
+        .iter()
+        .filter(|(_, l)| l.tipo == "IFCPROPERTYSET" && referencias(l.corpo).any(de_patamar))
+        .map(|(&id, _)| id)
+        .collect();
+    let mut lajes = BTreeSet::new();
+    for linha in linhas
+        .values()
+        .filter(|l| l.tipo == "IFCRELDEFINESBYPROPERTIES")
+    {
+        let (pecas, conjunto) = linha.corpo.rsplit_once(",#").expect("o conjunto");
+        if !conjuntos.contains(&conjunto.parse().expect("o número do conjunto")) {
+            continue;
+        }
+        let (_, pecas) = pecas.rsplit_once('(').expect("a lista de peças");
+        for laje in referencias(pecas).filter_map(|id| linhas.get(&id)) {
+            assert_eq!(laje.tipo, "IFCSLAB", "patamar que não é laje");
+            lajes.insert(laje.global_id().expect("GlobalId").to_string());
+        }
+    }
+    lajes
+}
+
+/// Uma entidade do texto: o tipo e o corpo entre parênteses.
+struct Linha<'a> {
+    tipo: &'a str,
+    corpo: &'a str,
+}
+
+impl Linha<'_> {
+    /// O GlobalId, quando a entidade é das que têm um: 22 caracteres e, depois deles, a referência ao
+    /// `IfcOwnerHistory` (uma propriedade também pode ter nome de 22 letras).
+    fn global_id(&self) -> Option<&str> {
+        let (id, resto) = self.corpo.strip_prefix('\'')?.split_once('\'')?;
+        (id.len() == 22 && resto.starts_with(",#")).then_some(id)
+    }
+
+    /// Os dois últimos argumentos, quando são referências.
+    fn pontas(&self) -> Option<(u64, u64)> {
+        let mut args = self.corpo.rsplit(',');
+        let b = args.next()?.strip_prefix('#')?.parse().ok()?;
+        let a = args.next()?.strip_prefix('#')?.parse().ok()?;
+        Some((a, b))
+    }
+}
+
+/// Assinatura da entidade `id`, com as referências trocadas pela assinatura do que citam: não depende
+/// da numeração. A data da gravação (`IfcOwnerHistory`) fica de fora.
+fn assinatura(id: u64, linhas: &HashMap<u64, Linha<'_>>, feitas: &mut HashMap<u64, u64>) -> u64 {
+    if let Some(&feita) = feitas.get(&id) {
+        return feita;
+    }
+    let mut h = DefaultHasher::new();
+    if let Some(linha) = linhas.get(&id) {
+        linha.tipo.hash(&mut h);
+        if linha.tipo != "IFCOWNERHISTORY" {
+            let mut partes = linha.corpo.split('#');
+            partes.next().unwrap_or_default().hash(&mut h);
+            for parte in partes {
+                let fim = parte
+                    .find(|c: char| !c.is_ascii_digit())
+                    .unwrap_or(parte.len());
+                match parte[..fim].parse() {
+                    Ok(citada) => assinatura(citada, linhas, feitas).hash(&mut h),
+                    Err(_) => '#'.hash(&mut h),
+                }
+                parte[fim..].hash(&mut h);
+            }
+        }
+    }
+    let feita = h.finish();
+    feitas.insert(id, feita);
+    feita
+}
+
+fn resumir(ifc: Vec<u8>) -> Resumo {
+    let texto = String::from_utf8(ifc).expect("o IFC é UTF-8");
+    let linhas: HashMap<u64, Linha<'_>> = texto
+        .lines()
+        .filter_map(|l| {
+            let (id, resto) = l.strip_prefix('#')?.split_once('=')?;
+            let (tipo, corpo) = resto.strip_suffix(");")?.split_once('(')?;
+            Some((id.parse().ok()?, Linha { tipo, corpo }))
+        })
+        .collect();
+    let global_id = |id: u64| {
+        linhas[&id]
+            .global_id()
+            .expect("ponta do vínculo com GlobalId")
+            .to_string()
+    };
+    let mut preenche: HashMap<u64, Vec<u64>> = HashMap::new();
+    let mut corta = Vec::new();
+    for linha in linhas.values() {
+        match linha.tipo {
+            "IFCRELFILLSELEMENT" => {
+                let (vao, peca) = linha.pontas().expect("vão e preenchimento");
+                preenche.entry(vao).or_default().push(peca);
+            }
+            "IFCRELVOIDSELEMENT" => corta.push(linha.pontas().expect("peça e vão")),
+            _ => {}
+        }
+    }
+    let mut vinculos = BTreeSet::new();
+    for (peca, vao) in corta {
+        let quem: Vec<Option<u64>> = match preenche.get(&vao) {
+            Some(pecas) => pecas.iter().copied().map(Some).collect(),
+            None => vec![None],
+        };
+        for preenchimento in quem {
+            vinculos.insert(VinculoDeVao {
+                hospedeiro: global_id(peca),
+                vao: global_id(vao),
+                preenchimento: preenchimento.map(global_id),
+            });
+        }
+    }
+    let mut feitas = HashMap::new();
+    let mut raizes = BTreeMap::new();
+    let mut materiais = BTreeMap::new();
+    for (&id, linha) in &linhas {
+        if linha.tipo == "IFCRELASSOCIATESMATERIAL" {
+            let (_, material) = linha.corpo.rsplit_once(",#").expect("o material");
+            let material = material.parse().expect("o número do material");
+            materiais.insert(
+                linha.global_id().expect("GlobalId").to_string(),
+                assinatura(material, &linhas, &mut feitas),
+            );
+        }
+        if let Some(gid) = linha.global_id() {
+            let chave = (linha.tipo.to_string(), gid.to_string());
+            raizes.insert(chave, assinatura(id, &linhas, &mut feitas));
+        }
+    }
+    Resumo {
+        patamares: patamares(&linhas),
+        raizes,
+        vinculos,
+        materiais,
+    }
+}
+
+/// Tipos cujo conteúdo cita as paredes: mudam só porque a parede mudou.
+fn cita_paredes(tipo: &str) -> bool {
+    tipo.starts_with("IFCREL")
+}
+
+/// Quantas paredes e quantas lajes mudaram de um IFC para o outro.
+fn mudancas(antes: &Resumo, depois: &Resumo) -> [usize; 2] {
+    ["IFCWALL", "IFCSLAB"].map(|classe| {
+        antes
+            .raizes
+            .iter()
+            .filter(|(k, v)| k.0 == classe && depois.raizes.get(*k).is_some_and(|novo| novo != *v))
+            .count()
+    })
+}
+
+fn conferir(antes: &Resumo, depois: &Resumo, r0: &Relatorio, r1: &Relatorio) -> Vec<String> {
+    let mut problemas = Vec::new();
+    let mut exigir = |vale: bool, texto: String| {
+        if !vale {
+            problemas.push(texto);
+        }
+    };
+    let da_malha: HashSet<&str> = r1.paredes_da_malha.iter().map(String::as_str).collect();
+    let sumiram: BTreeMap<&str, usize> = antes
+        .raizes
+        .keys()
+        .filter(|k| !depois.raizes.contains_key(*k))
+        .fold(BTreeMap::new(), |mut soma, (tipo, _)| {
+            *soma.entry(tipo.as_str()).or_default() += 1;
+            soma
+        });
+    exigir(
+        sumiram.keys().all(|&tipo| tipo == "IFCRELVOIDSELEMENT"),
+        format!("sumiu do IFC mais que os cortes: {sumiram:?}"),
+    );
+    exigir(
+        depois.raizes.keys().all(|k| antes.raizes.contains_key(k)),
+        "apareceu entidade nova no IFC".into(),
+    );
+
+    // O conjunto que descreve a forma (`BodySource`) muda junto com a peça.
+    let mudaram: Vec<&(String, String)> = antes
+        .raizes
+        .iter()
+        .filter(|(k, v)| depois.raizes.get(*k).is_some_and(|novo| novo != *v))
+        .map(|(k, _)| k)
+        .filter(|(tipo, _)| !cita_paredes(tipo))
+        .collect();
+    let conta = |tipo: &str| mudaram.iter().filter(|(t, _)| t == tipo).count();
+    let (paredes, lajes, conjuntos) = (conta("IFCWALL"), conta("IFCSLAB"), conta("IFCPROPERTYSET"));
+    let indevidas: Vec<&str> = mudaram
+        .iter()
+        .filter(|(tipo, gid)| match tipo.as_str() {
+            "IFCWALL" => !da_malha.contains(gid.as_str()),
+            "IFCSLAB" => !antes.patamares.contains(gid),
+            "IFCPROPERTYSET" => false,
+            _ => true,
+        })
+        .map(|(tipo, _)| tipo.as_str())
+        .collect();
+    exigir(
+        indevidas.is_empty(),
+        format!("mudou peça que não é parede da malha nem laje de patamar: {indevidas:?}"),
+    );
+    exigir(
+        conjuntos == paredes + lajes,
+        format!("{conjuntos} conjuntos mudaram para {paredes} paredes e {lajes} lajes"),
+    );
+
+    exigir(
+        antes.materiais == depois.materiais,
+        "mudou o material de alguma peça".into(),
+    );
+
+    let mut vinculos = depois.vinculos.clone();
+    vinculos.extend(r1.vinculos_de_vaos.iter().cloned());
+    exigir(
+        vinculos == antes.vinculos,
+        format!(
+            "vínculos: {} antes, {} depois",
+            antes.vinculos.len(),
+            vinculos.len()
+        ),
+    );
+    exigir(
+        r1.tempo_malha.is_zero()
+            || depois
+                .vinculos
+                .iter()
+                .all(|v| !da_malha.contains(v.hospedeiro.as_str())),
+        "parede em malha continua com corte no IFC".into(),
+    );
+    exigir(
+        r0.paredes_da_malha.len() + r0.paredes_calculadas.len()
+            == r1.paredes_da_malha.len() + r1.paredes_calculadas.len(),
+        "a soma das paredes mudou".into(),
+    );
+    exigir(
+        r0.tempo_malha.is_zero() && r0.vinculos_de_vaos.is_empty(),
+        "a passada rodou desligada".into(),
+    );
+    if !(2023..=2027).contains(&r1.ano) {
+        exigir(
+            antes.raizes == depois.raizes && r1.tempo_malha.is_zero(),
+            format!("mudou um projeto de {}, ano sem malha", r1.ano),
+        );
+    }
+    problemas
+}
+
+/// Lê o arquivo com e sem a malha e compara os dois IFC. Roda no processo filho; devolve os problemas.
+fn ler_e_comparar(n: usize, caminho: &Path) -> Vec<String> {
+    let ler = |paredes_pela_malha: bool| {
+        let opcoes = Opcoes {
+            paredes_pela_malha,
+            ..Opcoes::default()
+        };
+        let (resultado, medidas) = ler_medindo(caminho, &opcoes);
+        let leitura = resultado.map_err(|e| vec![format!("não abriu ({e})")])?;
+        let r = leitura.relatorio;
+        println!(
+            "arquivo {n}: malha {}, ano {}, {medidas} (passada {:.1} s), IFC {:.0} MB; paredes: {} da malha, {} calculadas, {} divergentes; {} vínculos; {} sinais de incompleto",
+            if paredes_pela_malha {
+                "ligada"
+            } else {
+                "desligada"
+            },
+            r.ano,
+            r.tempo_malha.as_secs_f64(),
+            leitura.ifc.len() as f64 / MB,
+            r.paredes_da_malha.len(),
+            r.paredes_calculadas.len(),
+            r.paredes_com_malha_divergente.len(),
+            r.vinculos_de_vaos.len(),
+            r.incompleto.len(),
+        );
+        Ok((resumir(leitura.ifc), r))
+    };
+    let lidos = ler(true).and_then(|depois| Ok((ler(false)?, depois)));
+    match lidos {
+        Ok(((antes, r0), (depois, r1))) => {
+            let [paredes, lajes] = mudancas(&antes, &depois);
+            println!(
+                "arquivo {n}: mudaram {paredes} paredes e {lajes} lajes; patamares calculados: {}",
+                antes.patamares.len()
+            );
+            conferir(&antes, &depois, &r0, &r1)
+        }
+        Err(problemas) => problemas,
+    }
+}
+
+/// Laje alterada só passa quando a biblioteca a calculou como patamar.
+#[test]
+fn laje_alterada_que_nao_e_de_patamar_reprova() {
+    let gid = |n: usize| format!("{n:022}");
+    // Uma laje com a origem da forma no conjunto dela, e outra laje que não muda.
+    let ifc = |fonte: &str, forma: &str| {
+        let [laje, conjunto, liga, outra] = [1, 2, 3, 4].map(gid);
+        format!(
+            "#1=IFCOWNERHISTORY($);\n\
+             #2=IFCSLAB('{laje}',#1,'{forma}',$);\n\
+             #3=IFCPROPERTYSINGLEVALUE('BodySource',$,IFCLABEL('{fonte}'),$);\n\
+             #4=IFCPROPERTYSET('{conjunto}',#1,'P',$,(#3));\n\
+             #5=IFCRELDEFINESBYPROPERTIES('{liga}',#1,$,$,(#2),#4);\n\
+             #6=IFCSLAB('{outra}',#1,'igual',$);\n"
+        )
+        .into_bytes()
+    };
+    let desligada = Relatorio {
+        ano: 2024,
+        ..Relatorio::default()
+    };
+    let conferir_laje = |fonte: &str| {
+        let antes = resumir(ifc(fonte, "calculada"));
+        let depois = resumir(ifc("saved_graphics_mesh", "malha"));
+        assert_eq!(mudancas(&antes, &depois), [0, 1]);
+        conferir(&antes, &depois, &desligada, &desligada)
+    };
+    assert_eq!(
+        conferir_laje("partition_landing_slab"),
+        Vec::<String>::new()
+    );
+    let problemas = conferir_laje("partition_floor_sketch");
+    assert_eq!(problemas.len(), 1, "{problemas:?}");
+    assert!(problemas[0].contains("IFCSLAB"), "{problemas:?}");
+}
+
+#[test]
+#[ignore = "lê arquivos reais; depende de LEITOR_RVT_REAIS"]
+fn com_a_malha_so_mudam_as_paredes_e_nenhum_vinculo_se_perde() {
+    let Ok(pasta) = std::env::var("LEITOR_RVT_REAIS") else {
+        println!("LEITOR_RVT_REAIS não definida: teste da malha salva NÃO rodou.");
+        return;
+    };
+    if let Some(n) = numero_do_filho() {
+        return ser_filho(&pasta, n, ler_e_comparar);
+    }
+    let quantos = arquivos_rvt(&pasta).len();
+    assert!(quantos > 0, "nenhum .rvt na pasta");
+    let problemas = rodar_filhos(
+        "com_a_malha_so_mudam_as_paredes_e_nenhum_vinculo_se_perde",
+        quantos,
+        2,
+    );
+    println!(
+        "resumo: {quantos} arquivos, {} problema(s)",
+        problemas.len()
+    );
+    assert!(problemas.is_empty(), "problemas: {problemas:#?}");
+}

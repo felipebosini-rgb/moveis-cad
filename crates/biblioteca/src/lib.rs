@@ -20,8 +20,9 @@ pub mod pasta;
 
 pub use erro::ErroBiblioteca;
 pub use item::{
-    FORMATO, ItemDaBiblioteca, Medida, NovoItem, validar_id, validar_medida, validar_nome,
-    validar_receita, validar_texto_opcional,
+    CREDITO_MAXIMO_BYTES, FORMATO, FORMATO_COM_CREDITO, ItemDaBiblioteca, Medida, NovoItem,
+    formato_para, validar_credito, validar_id, validar_medida, validar_nome, validar_receita,
+    validar_texto_opcional,
 };
 pub use pasta::{
     ARQUIVO_DA_MINIATURA, ARQUIVO_DO_ITEM, ARQUIVO_DO_OBJETO, CacheDeLeitura, ItemLido,

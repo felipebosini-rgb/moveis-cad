@@ -2047,6 +2047,7 @@ mod testes {
                     etiquetas: vec![],
                 });
                 tx.inserir(modelo::ObjetoMalha {
+                    credito: None,
                     ambiente,
                     recurso,
                     nome: "bloco".into(),
@@ -2779,6 +2780,7 @@ mod sondas {
                     etiquetas: vec![],
                 });
                 tx.inserir(modelo::ObjetoMalha {
+                    credito: None,
                     parametrico: None,
                     ambiente,
                     recurso,
@@ -3043,6 +3045,7 @@ mod sondas {
                     etiquetas: vec![],
                 });
                 tx.inserir(modelo::ObjetoMalha {
+                    credito: None,
                     parametrico: None,
                     ambiente,
                     recurso,

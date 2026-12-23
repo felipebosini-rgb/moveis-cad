@@ -1,5 +1,7 @@
-//! Arquivos estragados a partir do menor `.rvt` da pasta indicada em `LEITOR_RVT_REAIS` (um projeto
-//! real de pessoa ou de parceiro: nada dele entra no repositório, e a saída não traz o nome).
+//! Arquivos estragados a partir do menor `.rvt` da pasta indicada em `LEITOR_RVT_REAIS` **em que a
+//! segunda passada rodou** e pôs parede em malha (um projeto real de pessoa ou de parceiro: nada dele
+//! entra no repositório, e a saída não traz o nome). Num arquivo de ano sem malha, a passada não seria
+//! posta à prova.
 //!
 //! `#[ignore]`: só roda quando pedido, por exemplo
 //! `LEITOR_RVT_REAIS=/caminho/da/pasta cargo test -p leitor_rvt --release --test reais_estragados -- --ignored --nocapture`.
@@ -11,20 +13,20 @@
 //! pico de memória do processo é medido do começo ao fim e reprova acima de 2 GB.
 //!
 //! Só informa, sem reprovar: quantos casos abertos têm menos elementos que o original e nenhum sinal
-//! de `incompleto`.
+//! de `incompleto`, e em quantos a passada pôs parede em malha ou falhou.
 //!
 //! As mutações e as medidas de memória vêm de `tests/comum/mod.rs`, o mesmo módulo de `estragados.rs`.
 
 mod comum;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use comum::filhos::arquivos_rvt;
 use comum::{aplicar, categoria, mutacao, pico_de_memoria, posicoes_de_metadados, zerar_pico};
-use leitor_rvt::{Erro, Opcoes, ler_bytes};
+use leitor_rvt::{Erro, Opcoes, Relatorio, ler_bytes};
 use proptest::prelude::*;
 use proptest::test_runner::{TestCaseError, TestRunner};
 
@@ -49,48 +51,76 @@ fn opcoes() -> Opcoes {
     }
 }
 
-/// O menor `.rvt` direto da pasta (sem subpastas). `None` se não há nenhum.
-fn menor_rvt(pasta: &str) -> Option<PathBuf> {
-    let entradas = std::fs::read_dir(pasta).unwrap_or_else(|e| {
-        panic!(
-            "não consegui listar a pasta de LEITOR_RVT_REAIS: {:?}",
-            e.kind()
-        )
-    });
-    entradas
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rvt")))
-        .min_by_key(|p| std::fs::metadata(p).map_or(u64::MAX, |m| m.len()))
+/// O arquivo que serve de base: os bytes e o relatório da leitura dele sem estrago.
+struct Base {
+    bytes: Vec<u8>,
+    relatorio: Relatorio,
+}
+
+/// O menor `.rvt` direto da pasta (sem subpastas) em que a segunda passada rodou e pôs parede em
+/// malha. Lê do menor para o maior até achar.
+fn menor_com_malha(pasta: &str) -> Option<Base> {
+    let mut arquivos = arquivos_rvt(pasta);
+    arquivos.sort_by_key(|p| std::fs::metadata(p).map_or(u64::MAX, |m| m.len()));
+    arquivos.iter().enumerate().find_map(|(i, caminho)| {
+        let n = i + 1;
+        let bytes = std::fs::read(caminho).expect("ler o arquivo real");
+        match ler_bytes(bytes.clone(), &opcoes()) {
+            Ok(leitura) => {
+                let relatorio = leitura.relatorio;
+                println!(
+                    "{n}º menor da pasta: ano {}, passada de {:.1} s, {} paredes da malha",
+                    relatorio.ano,
+                    relatorio.tempo_malha.as_secs_f64(),
+                    relatorio.paredes_da_malha.len()
+                );
+                let serve = relatorio.tempo_malha > Duration::ZERO
+                    && !relatorio.paredes_da_malha.is_empty()
+                    && !relatorio
+                        .incompleto
+                        .iter()
+                        .any(|s| s.contains("malha salva"));
+                serve.then_some(Base { bytes, relatorio })
+            }
+            Err(e) => {
+                println!("{n}º menor da pasta: não serve de base ({e})");
+                None
+            }
+        }
+    })
 }
 
 #[test]
-#[ignore = "lê o menor arquivo real da pasta de LEITOR_RVT_REAIS"]
+#[ignore = "lê arquivos reais; depende de LEITOR_RVT_REAIS"]
 fn menor_projeto_real_estragado_nao_cai_nem_passa_do_tempo() {
     let Ok(pasta) = std::env::var("LEITOR_RVT_REAIS") else {
         println!("LEITOR_RVT_REAIS não definida: teste de arquivos estragados reais NÃO rodou.");
         return;
     };
-    let Some(caminho) = menor_rvt(&pasta) else {
-        panic!("nenhum .rvt direto na pasta de LEITOR_RVT_REAIS");
-    };
-    let base = std::fs::read(&caminho).expect("ler o arquivo real (menor da pasta)");
-    let tamanho_mb = base.len() as f64 / (1024.0 * 1024.0);
-    println!("arquivo 1 (o menor da pasta): {tamanho_mb:.1} MB");
     let medido = zerar_pico();
-
-    let metadados = posicoes_de_metadados(&base);
     // Sem estragar nada, o arquivo abre (senão as mutações não provam nada). Dele sai o número de
     // elementos de referência, para comparar os casos que abrirem.
-    let elementos_original = ler_bytes(base.clone(), &opcoes())
-        .unwrap_or_else(|e| panic!("arquivo 1: o arquivo sem estrago precisa abrir: {e}"))
-        .relatorio
-        .elementos;
+    let Some(Base {
+        bytes: base,
+        relatorio: original,
+    }) = menor_com_malha(&pasta)
+    else {
+        panic!("nenhum .rvt direto na pasta de LEITOR_RVT_REAIS em que a passada da malha rodou");
+    };
+    let elementos_original = original.elementos;
+    println!(
+        "arquivo 1 (o menor em que a passada rodou): {:.1} MB, ano {}, {} paredes da malha, {elementos_original} elementos",
+        base.len() as f64 / (1024.0 * 1024.0),
+        original.ano,
+        original.paredes_da_malha.len()
+    );
+    let metadados = posicoes_de_metadados(&base);
 
     let contagem: Mutex<BTreeMap<&'static str, u64>> = Mutex::new(BTreeMap::new());
     let maior_tempo: Mutex<Duration> = Mutex::new(Duration::ZERO);
     let sem_sinal_com_menos_elementos = AtomicUsize::new(0);
+    let com_parede_em_malha = AtomicUsize::new(0);
+    let com_falha_na_malha = AtomicUsize::new(0);
     let config = ProptestConfig {
         cases: casos(),
         failure_persistence: None,
@@ -122,6 +152,17 @@ fn menor_projeto_real_estragado_nao_cai_nem_passa_do_tempo() {
                     && leitura.relatorio.incompleto.is_empty()
                 {
                     sem_sinal_com_menos_elementos.fetch_add(1, Ordering::SeqCst);
+                }
+                if !leitura.relatorio.paredes_da_malha.is_empty() {
+                    com_parede_em_malha.fetch_add(1, Ordering::SeqCst);
+                }
+                if leitura
+                    .relatorio
+                    .incompleto
+                    .iter()
+                    .any(|sinal| sinal.starts_with("A malha salva das paredes"))
+                {
+                    com_falha_na_malha.fetch_add(1, Ordering::SeqCst);
                 }
                 Ok(())
             }
@@ -156,6 +197,11 @@ fn menor_projeto_real_estragado_nao_cai_nem_passa_do_tempo() {
     println!(
         "arquivo 1: casos abertos com menos elementos que o original e sem sinal de incompleto: {} (só informa)",
         sem_sinal_com_menos_elementos.load(Ordering::SeqCst)
+    );
+    println!(
+        "arquivo 1: casos abertos com parede em malha: {}; com falha na passada da malha: {} (só informa)",
+        com_parede_em_malha.load(Ordering::SeqCst),
+        com_falha_na_malha.load(Ordering::SeqCst)
     );
     if let Err(e) = resultado {
         panic!("arquivo 1 (semente {SEMENTE:#x}; repita com LEITOR_RVT_CASOS): {e}");

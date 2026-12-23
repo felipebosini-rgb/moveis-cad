@@ -28,8 +28,6 @@ export global DecoracaoUi {
     callback por-luminaria();
     // Apaga o modelo livre selecionado, num passo de desfazer.
     callback apagar();
-    // Abre o diálogo "Guardar na biblioteca da empresa" para a decoração selecionada (biblioteca_ui.rs).
-    callback guardar-na-biblioteca();
     // Verdadeiro quando o objeto selecionado é um modelo livre: abre o modo de edição dele (como o duplo clique).
     in property <bool> pode-editar-livre: false;
     callback editar-livre();
@@ -40,6 +38,8 @@ export global DecoracaoUi {
     in property <string> escolha-titulo;
     in property <[string]> escolha-linhas;
     in property <string> escolha-dica;
+    // Abre o diálogo "Guardar na biblioteca da empresa" para a decoração selecionada (biblioteca_ui.rs).
+    callback guardar-na-biblioteca();
 }
 
 component CampoDaDecoracao inherits VerticalLayout {
@@ -140,7 +140,8 @@ export component PainelDaDecoracao inherits VerticalLayout {
         }
         Rectangle { }
     }
-    HorizontalLayout {
+    // Modelo livre não entra na biblioteca da empresa (PR 9 m3): o botão não aparece para ele.
+    if !DecoracaoUi.pode-editar-livre && !DecoracaoUi.em-edicao-livre: HorizontalLayout {
         spacing: 8px;
         Botao {
             texto: "Guardar na biblioteca da empresa";

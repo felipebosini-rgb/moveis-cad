@@ -22,10 +22,12 @@
 //! - [`exportar`]: roda as travas, gera os arquivos e grava a pasta sem sobrescrever.
 //! - [`gcode`]: o programa G-code de cada chapa, no dialeto do cadastro da máquina (ponto de partida, não validado).
 //! - [`saida_gcode`]: junta trajetória, gerador e conferidor: os programas do projeto, um por chapa.
+//! - [`caminho_da_fresa`]: a cena da janela "Caminho da fresa" (peças, cortes, tempo), sem interface.
 //! - [`arquivo_de_maquina`]: o arquivo `.axmaq`, o cadastro de uma CNC para instalar em outro computador.
 //! - [`maquina_no_perfil`]: importar o `.axmaq` para um perfil da empresa e salvar a máquina de volta.
 
 pub mod arquivo_de_maquina;
+pub mod caminho_da_fresa;
 pub(crate) mod code128;
 pub mod conferidor;
 pub mod dxf;

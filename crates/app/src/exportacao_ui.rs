@@ -8,6 +8,7 @@
 //! - a máquina CNC do perfil (importar, salvar, a linha dela) fica em [`crate::maquina_ui`];
 //! - [`ligar`], que liga os callbacks da global `Exportacao` à janela e ao projeto aberto.
 
+use crate::acervo_tela;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -25,7 +26,8 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::arquivo_ui::Ctx;
 use crate::{
-    EdicaoPerfil, Estado, Exportacao, Janela, LinhaExportacao, configuracao_disco, maquina_ui,
+    EdicaoPerfil, Estado, Exportacao, Janela, LinhaExportacao, caminho_ui, configuracao_disco,
+    maquina_ui,
 };
 
 /// Nome da subpasta dos perfis da empresa, dentro da pasta de configuração.
@@ -469,7 +471,10 @@ impl TelaDeExportacao {
     /// Exporta para `<destino>/<obra>-<perfil>-<data>` e guarda o texto do resultado.
     pub fn exportar(&mut self, projeto: &Projeto, destino: &Path, data: &str) {
         self.resultado = match self.sessao.exportar(projeto, destino, data) {
-            Ok(r) => texto_do_resultado(&r),
+            Ok(r) => acervo_tela::com_aviso_de_credito(
+                texto_do_resultado(&r),
+                acervo_tela::aviso_de_credito_na_exportacao(projeto),
+            ),
             Err(e) => format!("Não foi exportado: {e}"),
         };
     }
@@ -615,6 +620,8 @@ pub(crate) fn agir(
     let t = t.get_or_insert_with(TelaDeExportacao::do_disco);
     t.projeto_trocou(e.trocas_de_projeto);
     f(&app, t, &mut e);
+    // O perfil pode ter trocado: a janela "Caminho da fresa" do outro fecha.
+    caminho_ui::conferir(&app, &e, Some(t.perfil()));
     espelhar(&app, t, e.projeto.sessao.projeto());
 }
 

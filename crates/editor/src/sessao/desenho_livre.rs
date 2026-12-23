@@ -20,6 +20,7 @@ use modelo_livre::{AlvoRef, AlvosLivres, DVec3, ModeloLivre, de_geometria, para_
 use vista3d::matematica::V3;
 
 use super::Sessao;
+use super::edicao_livre::Pecas;
 
 /// Um mebibyte, para as mensagens de tamanho.
 const MIB: f64 = 1024.0 * 1024.0;
@@ -943,17 +944,18 @@ fn plano_atual(plano: PlanoDoClique, trava: Option<EixoMundo>) -> (DVec3, DVec3,
 }
 
 /// O segundo ponto de um retângulo ou círculo, no plano (B4): ponta, meio, aresta, origem e alinhado são projetados no
-/// plano; o resto (face, piso, o que sobrar) é o raio do cursor cortando o plano. A captura não usa trava nem o ponto
-/// inicial. `None` se o raio não corta o plano (paralelo, atrás da câmera ou a mais de 100 m).
+/// plano; o resto (face, piso, o que sobrar) é o raio do cursor cortando o plano. `captura` é a do cursor em `pos`, sem
+/// trava nem ponto inicial (quem chama a faz). `None` se o raio não corta o plano (paralelo, atrás da câmera ou a mais
+/// de 100 m).
 fn segundo_ponto_no_plano(
-    pecas: &super::edicao_livre::Pecas,
+    pecas: &Pecas,
     pos: (f64, f64),
+    captura: Option<&Captura>,
     origem: DVec3,
     normal: DVec3,
     t: &Transformacao,
 ) -> Option<DVec3> {
-    let livre = EstadoDaInferencia::default();
-    if let Some(c) = inferencia::capturar(&pecas.contexto(), &livre, pos)
+    if let Some(c) = captura
         && matches!(
             c.tipo,
             TipoCaptura::Ponta
@@ -979,6 +981,76 @@ fn segundo_ponto_no_plano(
 
 /// Até onde o cursor conta para um ponto do plano (metros, a partir da câmera). Além disso, não há prévia.
 const ALCANCE_DO_DESENHO_M: f64 = 100.0;
+
+/// A normal da face que vale como plano do segundo ponto (B4, rodada 5), ou `None` se o plano guardado fica.
+///
+/// O primeiro clique no canto da caixa pode acertar a face da frente, e não a de cima: o plano guardado é o dela, e o
+/// segundo canto (no topo) cairia numa aresta. Então, sem trava, vale a face do objeto em edição que contém o ponto
+/// inicial e o segundo ponto capturado (não o projetado), quando este está fora do plano guardado. Só se procura quando
+/// o ponto inicial está numa ponta ou numa aresta, e só nas faces que tocam essa ponta ou aresta. Havendo mais de uma,
+/// vale a de menor id.
+fn normal_da_face_do_segundo_ponto(
+    pecas: &Pecas,
+    inicio: PontoDoDesenho,
+    plano: PlanoDoClique,
+    captura: &Captura,
+) -> Option<DVec3> {
+    let q = captura.ponto_objeto;
+    // Já está no plano guardado (1e-3 mm): nada muda.
+    if (q - plano.origem).dot(plano.normal).abs() <= plano_de_desenho::TOLERANCIA_DO_PLANO_M {
+        return None;
+    }
+    let vertices = match alvo_do_desenho(inicio.alvo)? {
+        AlvoRef::Vertice(v) => vec![v],
+        AlvoRef::Aresta(a) => pecas.alvos.aresta(a)?.vertices.to_vec(),
+        AlvoRef::Face(_) | AlvoRef::Instancia(_) => return None,
+    };
+    let mut melhor: Option<(u32, DVec3)> = None;
+    for v in vertices {
+        for f in pecas.alvos.faces_que_tocam(v) {
+            if melhor.is_some_and(|(id, _)| id <= f.id) {
+                continue;
+            }
+            if plano_de_desenho::esta_na_face(&f.triangulos, inicio.objeto)
+                && plano_de_desenho::esta_na_face(&f.triangulos, q)
+            {
+                melhor = Some((f.id, f.normal));
+            }
+        }
+    }
+    melhor.map(|(_, normal)| normal)
+}
+
+/// O plano e o segundo ponto de um retângulo ou círculo com o cursor em `pos` (B4, rodada 5). É a conta da ferramenta
+/// inteira: a prévia, o clique, o arrasto e o Enter (com o cursor) passam por aqui, para o que se vê ser o que se grava.
+/// Devolve a origem, a normal, a normal da face (se o plano veio de uma) e o segundo ponto (`None` sem ponto no plano).
+/// Com trava de eixo, a trava manda e não se procura face.
+fn plano_e_segundo_ponto(
+    pecas: &Pecas,
+    pos: (f64, f64),
+    inicio: PontoDoDesenho,
+    plano: PlanoDoClique,
+    trava: Option<EixoMundo>,
+) -> (DVec3, DVec3, Option<DVec3>, Option<DVec3>) {
+    let livre = EstadoDaInferencia::default();
+    let captura = inferencia::capturar(&pecas.contexto(), &livre, pos);
+    let (origem, normal, da_face) = match (trava, captura.as_ref()) {
+        (None, Some(c)) => match normal_da_face_do_segundo_ponto(pecas, inicio, plano, c) {
+            Some(n) => (plano.origem, n, Some(n)),
+            None => plano_atual(plano, None),
+        },
+        _ => plano_atual(plano, trava),
+    };
+    let p2 = segundo_ponto_no_plano(
+        pecas,
+        pos,
+        captura.as_ref(),
+        origem,
+        normal,
+        &pecas.transformacao,
+    );
+    (origem, normal, da_face, p2)
+}
 
 /// Separa "600;400" ou "600x400" em duas medidas, em mm. Um número só, ou texto que não se lê, é recusado com a frase
 /// de B4.
@@ -1064,11 +1136,7 @@ fn montar_forma(
 }
 
 /// Vista e subida no sistema do objeto, a partir de `origem`: para a orientação da face (B4).
-fn vista_e_subida(
-    pecas: &super::edicao_livre::Pecas,
-    t: &Transformacao,
-    origem: DVec3,
-) -> (DVec3, DVec3) {
+fn vista_e_subida(pecas: &Pecas, t: &Transformacao, origem: DVec3) -> (DVec3, DVec3) {
     let vista =
         (inferencia::ponto_objeto_de_mundo(t, pecas.camera.olho) - origem).normalize_or_zero();
     let subida = direcao_no_objeto(t, [0.0, 0.0, 1.0]);
@@ -1128,8 +1196,9 @@ impl Sessao {
                 let Some(plano) = plano else {
                     return;
                 };
-                let (origem, normal, da_face) = plano_atual(plano, trava);
-                let Some(p2) = segundo_ponto_no_plano(&pecas, pos, origem, normal, &t) else {
+                let (origem, normal, da_face, p2) =
+                    plano_e_segundo_ponto(&pecas, pos, inicio, plano, trava);
+                let Some(p2) = p2 else {
                     self.mensagem = "Sem ponto no plano: aponte para o desenho.".to_owned();
                     return;
                 };
@@ -1248,8 +1317,13 @@ impl Sessao {
         let cursor = e.cursor;
         let trava = e.inferencia.trava;
         let t = pecas.transformacao;
-        let (origem, normal, da_face) = plano_atual(plano, trava);
-        let p2 = cursor.and_then(|pos| segundo_ponto_no_plano(&pecas, pos, origem, normal, &t));
+        let (origem, normal, da_face, p2) = match cursor {
+            Some(pos) => plano_e_segundo_ponto(&pecas, pos, inicio, plano, trava),
+            None => {
+                let (origem, normal, da_face) = plano_atual(plano, trava);
+                (origem, normal, da_face, None)
+            }
+        };
         let (vista, subida) = vista_e_subida(&pecas, &t, origem);
         let lados = self.lados_do_circulo;
         match montar_forma(
@@ -1271,7 +1345,7 @@ impl Sessao {
         let Some(e) = self.edicao_livre.as_ref() else {
             return;
         };
-        let (Some(_), Some(plano)) = (e.desenho.inicio, e.desenho.plano) else {
+        let (Some(inicio), Some(plano)) = (e.desenho.inicio, e.desenho.plano) else {
             if let Some(e) = self.edicao_livre.as_mut() {
                 e.desenho.previa.clear();
             }
@@ -1285,9 +1359,13 @@ impl Sessao {
         let (previa, medidas) = match self.pecas_da_edicao() {
             Some(pecas) => {
                 let t = pecas.transformacao;
-                let (origem, normal, da_face) = plano_atual(plano, trava);
-                let p2 =
-                    cursor.and_then(|pos| segundo_ponto_no_plano(&pecas, pos, origem, normal, &t));
+                let (origem, normal, da_face, p2) = match cursor {
+                    Some(pos) => plano_e_segundo_ponto(&pecas, pos, inicio, plano, trava),
+                    None => {
+                        let (origem, normal, da_face) = plano_atual(plano, trava);
+                        (origem, normal, da_face, None)
+                    }
+                };
                 let (vista, subida) = vista_e_subida(&pecas, &t, origem);
                 match montar_forma(
                     ferramenta, origem, normal, da_face, p2, &texto, subida, vista, lados,

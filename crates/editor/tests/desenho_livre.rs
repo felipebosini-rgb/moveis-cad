@@ -5,7 +5,7 @@
 use editor::fita::EixoMundo;
 use editor::{Ferramenta, Modificadores, Sessao};
 use modelo::{Id, ObjetoLivre};
-use modelo_livre::de_geometria;
+use modelo_livre::{AlvosLivres, DVec3, de_geometria, para_geometria};
 use vista3d::ReferenciaObjeto;
 use vista3d::matematica::V3;
 
@@ -631,4 +631,560 @@ fn solido_retirado_pelo_corte_nao_tapa_a_linha_e_o_que_ficou_tapa() {
             "corte {corte:?}: a linha atrás da caixa"
         );
     }
+}
+
+// --- Rodada 5 (correção pós-mescla do 2B): primeiro clique em volta do canto -----------------------------------------
+
+/// Os 25 deslocamentos (-2 a +2 px em x e em y) do primeiro clique em volta do canto (x mín, y mín, z máx).
+fn deslocamentos_do_canto() -> Vec<(f64, f64)> {
+    (-2..=2)
+        .flat_map(|dy| (-2..=2).map(move |dx| (f64::from(dx), f64::from(dy))))
+        .collect()
+}
+
+/// A captura do cursor (já movido) é uma ponta do objeto?
+fn captura_e_ponta(s: &Sessao) -> bool {
+    matches!(
+        s.captura_livre().map(|c| c.tipo),
+        Some(editor::inferencia::TipoCaptura::Ponta)
+    )
+}
+
+#[test]
+fn retangulo_com_primeiro_clique_em_volta_do_canto_fecha_o_topo_nos_25_pixels() {
+    let mut falhas = Vec::new();
+    let mut testados = 0;
+    for (dx, dy) in deslocamentos_do_canto() {
+        let (mut s, id) = sessao_com_caixa();
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::Retangulo);
+        let c = cantos_mm(&mut s, id);
+        let (x, y) = pixel(&mut s, c[1]);
+        s.fita_mover(x + dx, y + dy);
+        if !captura_e_ponta(&s) {
+            continue;
+        }
+        testados += 1;
+        let cid = id_na_cena(&mut s, id);
+        s.clicar_em(cid, x + dx, y + dy, Modificadores::default());
+        let versao = s.versao_do_projeto();
+        clicar_em_mm(&mut s, id, c[7]);
+        if s.versao_do_projeto() != versao || !s.status().contains("já existe") {
+            falhas.push((dx, dy, s.status().to_owned()));
+        }
+    }
+    assert!(testados > 0, "nenhum deslocamento capturou a ponta");
+    assert!(
+        falhas.is_empty(),
+        "{} de {testados} deslocamentos falharam: {falhas:?}",
+        falhas.len()
+    );
+}
+
+/// Os vértices do modelo livre, em mm, no sistema do objeto (sem a posição dele).
+fn pontos_obj_mm(s: &Sessao, id: Id<ObjetoLivre>) -> Vec<V3> {
+    let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+    let (m, _) = de_geometria(&o.geometria).expect("abre");
+    m.modelo()
+        .vertices
+        .values()
+        .map(|v| [v.p.x * 1000.0, v.p.y * 1000.0, v.p.z * 1000.0])
+        .collect()
+}
+
+/// O ponto do sistema do objeto (mm) no mundo (mm), com a posição do objeto.
+fn no_mundo(s: &Sessao, id: Id<ObjetoLivre>, p: V3) -> V3 {
+    let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+    vista3d::cena::posicao_do_modelo_livre(s.projeto(), o).aplicar(p)
+}
+
+fn dist_mm(a: V3, b: V3) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// Os pontos de `depois` que não estavam em `antes` (1e-6 mm).
+fn novos_pontos(antes: &[V3], depois: &[V3]) -> Vec<V3> {
+    depois
+        .iter()
+        .copied()
+        .filter(|d| !antes.iter().any(|a| dist_mm(*a, *d) < 1e-6))
+        .collect()
+}
+
+/// Os 8 cantos da caixa do objeto (mm, no sistema do objeto), na ordem de `cantos_mm`.
+fn cantos_obj_mm(s: &Sessao, id: Id<ObjetoLivre>) -> Vec<V3> {
+    let pontos = pontos_obj_mm(s, id);
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for p in &pontos {
+        for i in 0..3 {
+            lo[i] = lo[i].min(p[i]);
+            hi[i] = hi[i].max(p[i]);
+        }
+    }
+    let mut v = Vec::new();
+    for x in [lo[0], hi[0]] {
+        for y in [lo[1], hi[1]] {
+            for z in [lo[2], hi[2]] {
+                v.push([x, y, z]);
+            }
+        }
+    }
+    v
+}
+
+/// Um ponto do sistema do objeto (mm) no mundo (mm).
+fn no_mundo_obj(s: &Sessao, id: Id<ObjetoLivre>, p: V3) -> V3 {
+    no_mundo(s, id, p)
+}
+
+/// Os 8 cantos da caixa do objeto no mundo (mm), na ordem de `cantos_mm`: o AABB da cena não serve girado.
+fn cantos_do_objeto_mm(s: &Sessao, id: Id<ObjetoLivre>) -> Vec<V3> {
+    cantos_obj_mm(s, id)
+        .into_iter()
+        .map(|p| no_mundo(s, id, p))
+        .collect()
+}
+
+/// Uma sessão sobre a caixa de 600 mm, com o objeto girado `graus` em torno de Z (a posição dele).
+fn sessao_com_caixa_girada(graus: f64) -> (Sessao, Id<ObjetoLivre>) {
+    let geometria = modelo_livre::caixa_em_mm([600.0, 600.0, 600.0]).expect("caixa");
+    let mut projeto = modelo::Projeto::novo("Teste");
+    let posicao = modelo::Transformacao::rotacao_z(graus);
+    let (id, _) = projeto
+        .transacao("Inserir modelo livre", |tx| {
+            let ambiente = tx.inserir(modelo::Ambiente {
+                codigo: 0,
+                nome: "Ambiente 1".into(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: None,
+                etiquetas: vec![],
+            });
+            Ok(tx.inserir(ObjetoLivre {
+                ambiente,
+                nome: "Modelo livre".into(),
+                posicao,
+                geometria: geometria.clone(),
+                etiquetas: Vec::new(),
+            }))
+        })
+        .expect("projeto com o modelo livre");
+    let mut s = Sessao::com_projeto(projeto);
+    s.definir_viewport(1000.0, 800.0);
+    s.enquadrar_tudo();
+    (s, id)
+}
+
+#[test]
+fn circulo_com_primeiro_clique_em_volta_do_canto_nos_25_pixels() {
+    let mut falhas = Vec::new();
+    let mut testados = 0;
+    for (dx, dy) in deslocamentos_do_canto() {
+        let (mut s, id) = sessao_com_caixa();
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::Circulo);
+        let c = cantos_mm(&mut s, id);
+        let (x, y) = pixel(&mut s, c[1]);
+        s.fita_mover(x + dx, y + dy);
+        if !captura_e_ponta(&s) {
+            continue;
+        }
+        testados += 1;
+        let cid = id_na_cena(&mut s, id);
+        let antes = pontos_obj_mm(&s, id);
+        s.clicar_em(cid, x + dx, y + dy, Modificadores::default());
+        clicar_em_mm(&mut s, id, c[7]);
+        let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
+        let no_topo_ok = novos.iter().all(|p| (p[2] - 600.0).abs() < 1e-6);
+        if !s.status().contains("Círculo") || !no_topo_ok {
+            falhas.push((dx, dy, s.status().to_owned(), novos.len()));
+        }
+    }
+    eprintln!("circulo: {testados} deslocamentos com ponta, falhas {falhas:?}");
+    assert!(testados > 0, "nenhum deslocamento capturou a ponta");
+    assert!(
+        falhas.is_empty(),
+        "{} de {testados}: {falhas:?}",
+        falhas.len()
+    );
+}
+
+/// Um primeiro clique que cai na face da frente, e não na de cima: o canto (x mín, y mín, z máx) a 1 px para a
+/// direita e para baixo (um dos 25; o plano guardado é o da frente, y = 0).
+const DESLOCAMENTO_DA_FRENTE: (f64, f64) = (1.0, 1.0);
+
+#[test]
+fn previa_do_retangulo_e_o_que_o_clique_grava_com_o_canto_na_frente() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    let c = cantos_mm(&mut s, id);
+    let (x, y) = pixel(&mut s, c[1]);
+    let (dx, dy) = DESLOCAMENTO_DA_FRENTE;
+    s.fita_mover(x + dx, y + dy);
+    let cid = id_na_cena(&mut s, id);
+    s.clicar_em(cid, x + dx, y + dy, Modificadores::default());
+    let q = no_topo(&mut s, id, 0.75, 0.75);
+    let (qx, qy) = pixel(&mut s, q);
+    s.fita_mover(qx, qy);
+    let previa = s.previa_do_desenho_livre();
+    assert_eq!(previa.len(), 4, "a prévia é o contorno, com 4 lados");
+    let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+    let t = vista3d::cena::posicao_do_modelo_livre(s.projeto(), o);
+    let pontos_previa: Vec<V3> = previa.iter().flat_map(|l| [l.a, l.b]).collect();
+    let antes = pontos_obj_mm(&s, id);
+    clicar_em_mm(&mut s, id, q);
+    let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
+    // O canto inicial já existe: o retângulo grava 3 cantos novos.
+    assert_eq!(novos.len(), 3, "o clique grava 3 cantos novos");
+    for n in &novos {
+        let mundo = t.aplicar(*n);
+        assert!(
+            pontos_previa.iter().any(|p| dist_mm(*p, mundo) < 1e-6),
+            "o canto gravado {mundo:?} não está na prévia"
+        );
+    }
+    assert!(s.status().contains("Retângulo desenhado"), "{}", s.status());
+}
+
+#[test]
+fn enter_300_200_do_canto_com_o_cursor_no_topo_sai_no_topo() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    let c = cantos_mm(&mut s, id);
+    let (x, y) = pixel(&mut s, c[1]);
+    let (dx, dy) = DESLOCAMENTO_DA_FRENTE;
+    s.fita_mover(x + dx, y + dy);
+    let cid = id_na_cena(&mut s, id);
+    s.clicar_em(cid, x + dx, y + dy, Modificadores::default());
+    let q = no_topo(&mut s, id, 0.8, 0.8);
+    let (qx, qy) = pixel(&mut s, q);
+    s.fita_mover(qx, qy);
+    let antes = pontos_obj_mm(&s, id);
+    s.fita_definir_texto("300;200");
+    s.enter_de_desenho();
+    let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
+    assert!(s.status().contains("Retângulo desenhado"), "{}", s.status());
+    // O canto inicial já existe: 3 cantos novos.
+    assert_eq!(
+        novos.len(),
+        3,
+        "um retângulo a partir do canto: 3 cantos novos"
+    );
+    assert!(
+        novos.iter().all(|p| (p[2] - 600.0).abs() < 1e-6),
+        "todos no topo: {novos:?}"
+    );
+    let (lx, ly) = extensoes(&novos);
+    assert!(
+        ((lx - 300.0).abs() < 1e-6 && (ly - 200.0).abs() < 1e-6)
+            || ((lx - 200.0).abs() < 1e-6 && (ly - 300.0).abs() < 1e-6),
+        "300 x 200: {lx} x {ly}"
+    );
+}
+
+/// As extensões em x e em y dos pontos (mm).
+fn extensoes(pontos: &[V3]) -> (f64, f64) {
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for p in pontos {
+        for i in 0..2 {
+            lo[i] = lo[i].min(p[i]);
+            hi[i] = hi[i].max(p[i]);
+        }
+    }
+    (hi[0] - lo[0], hi[1] - lo[1])
+}
+
+#[test]
+fn enter_300_200_a_partir_de_uma_aresta_com_o_cursor_no_topo_sai_no_topo() {
+    // Os 25 deslocamentos em volta do meio da aresta da frente do topo (x de 0 a 600, y 0, z 600 mm).
+    let mut falhas = Vec::new();
+    let mut testados = 0;
+    for (dx, dy) in deslocamentos_do_canto() {
+        let (mut s, id) = sessao_com_caixa();
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::Retangulo);
+        let c = cantos_mm(&mut s, id);
+        let meio = [
+            (c[1][0] + c[5][0]) / 2.0,
+            (c[1][1] + c[5][1]) / 2.0,
+            (c[1][2] + c[5][2]) / 2.0,
+        ];
+        let (x, y) = pixel(&mut s, meio);
+        s.fita_mover(x + dx, y + dy);
+        let tipo = s.captura_livre().map(|c| c.tipo);
+        if !matches!(
+            tipo,
+            Some(editor::inferencia::TipoCaptura::Meio | editor::inferencia::TipoCaptura::Aresta)
+        ) {
+            continue;
+        }
+        testados += 1;
+        let cid = id_na_cena(&mut s, id);
+        s.clicar_em(cid, x + dx, y + dy, Modificadores::default());
+        let q = no_topo(&mut s, id, 0.8, 0.8);
+        let (qx, qy) = pixel(&mut s, q);
+        s.fita_mover(qx, qy);
+        let antes = pontos_obj_mm(&s, id);
+        s.fita_definir_texto("300;200");
+        s.enter_de_desenho();
+        let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
+        let no_topo_ok = !novos.is_empty() && novos.iter().all(|p| (p[2] - 600.0).abs() < 1e-6);
+        if !s.status().contains("Retângulo desenhado") || !no_topo_ok {
+            falhas.push((dx, dy, s.status().to_owned(), novos.len()));
+        }
+    }
+    eprintln!("aresta: {testados} deslocamentos sobre a aresta, falhas {falhas:?}");
+    assert!(testados > 0, "nenhum deslocamento caiu na aresta");
+    assert!(
+        falhas.is_empty(),
+        "{} de {testados}: {falhas:?}",
+        falhas.len()
+    );
+}
+
+#[test]
+fn trava_de_eixo_continua_mandando_sobre_o_plano_da_face() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    let c = cantos_mm(&mut s, id);
+    let (x, y) = pixel(&mut s, c[1]);
+    let (dx, dy) = DESLOCAMENTO_DA_FRENTE;
+    s.fita_mover(x + dx, y + dy);
+    let cid = id_na_cena(&mut s, id);
+    s.clicar_em(cid, x + dx, y + dy, Modificadores::default());
+    // Trava no eixo X: o plano é o de x = 0, mesmo com o segundo ponto no topo (que daria o plano do topo).
+    s.alternar_trava_na_edicao(EixoMundo::X);
+    let q = no_topo(&mut s, id, 0.8, 0.8);
+    let (qx, qy) = pixel(&mut s, q);
+    s.fita_mover(qx, qy);
+    let antes = pontos_obj_mm(&s, id);
+    s.fita_definir_texto("300;200");
+    s.enter_de_desenho();
+    let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
+    assert!(s.status().contains("Retângulo desenhado"), "{}", s.status());
+    assert_eq!(novos.len(), 3, "o canto inicial já existe");
+    assert!(
+        novos.iter().all(|p| p[0].abs() < 1e-6),
+        "a trava X manda: todos em x = 0: {novos:?}"
+    );
+}
+
+#[test]
+fn segundo_ponto_no_ar_mantem_o_plano_guardado() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    let c = cantos_mm(&mut s, id);
+    let (x, y) = pixel(&mut s, c[1]);
+    let (dx, dy) = DESLOCAMENTO_DA_FRENTE;
+    s.fita_mover(x + dx, y + dy);
+    let cid = id_na_cena(&mut s, id);
+    s.clicar_em(cid, x + dx, y + dy, Modificadores::default());
+    // Um ponto fora da caixa, no chão: nenhuma face que tenha o canto inicial o contém.
+    let (ax, ay) = pixel(&mut s, [-300.0, 300.0, 0.0]);
+    s.fita_mover(ax, ay);
+    let antes = pontos_obj_mm(&s, id);
+    s.fita_definir_texto("300;200");
+    s.enter_de_desenho();
+    let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
+    assert!(s.status().contains("Retângulo desenhado"), "{}", s.status());
+    assert_eq!(novos.len(), 3, "o canto inicial já existe");
+    assert!(
+        novos.iter().all(|p| p[1].abs() < 1e-6),
+        "o plano guardado (da frente, y = 0) fica: {novos:?}"
+    );
+}
+
+#[test]
+fn retangulo_com_primeiro_clique_em_volta_do_canto_em_objeto_girado_30_graus() {
+    let mut falhas = Vec::new();
+    let mut testados = 0;
+    for (dx, dy) in deslocamentos_do_canto() {
+        let (mut s, id) = sessao_com_caixa_girada(30.0);
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::Retangulo);
+        let c = cantos_do_objeto_mm(&s, id);
+        let (x, y) = pixel(&mut s, c[1]);
+        s.fita_mover(x + dx, y + dy);
+        if !captura_e_ponta(&s) {
+            continue;
+        }
+        testados += 1;
+        let cid = id_na_cena(&mut s, id);
+        s.clicar_em(cid, x + dx, y + dy, Modificadores::default());
+        let versao = s.versao_do_projeto();
+        clicar_em_mm(&mut s, id, c[7]);
+        if s.versao_do_projeto() != versao || !s.status().contains("já existe") {
+            falhas.push((dx, dy, s.status().to_owned()));
+        }
+    }
+    eprintln!("girado: {testados} deslocamentos com ponta, falhas {falhas:?}");
+    assert!(testados > 0, "nenhum deslocamento capturou a ponta");
+    assert!(
+        falhas.is_empty(),
+        "{} de {testados}: {falhas:?}",
+        falhas.len()
+    );
+}
+
+/// O id da face do objeto cuja normal (no sistema do objeto) é `normal` e que contém o vértice de `ponto` (mm).
+fn id_da_face_com_normal(s: &Sessao, id: Id<ObjetoLivre>, normal: [f64; 3]) -> u32 {
+    let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+    let (m, _) = de_geometria(&o.geometria).expect("abre");
+    let alvos = AlvosLivres::de_modelo(&m);
+    let ids: Vec<u32> = alvos
+        .faces
+        .iter()
+        .filter(|f| {
+            (f.normal.x - normal[0]).abs() < 1e-9
+                && (f.normal.y - normal[1]).abs() < 1e-9
+                && (f.normal.z - normal[2]).abs() < 1e-9
+        })
+        .map(|f| f.id)
+        .collect();
+    assert_eq!(ids.len(), 1, "uma face com essa normal: {ids:?}");
+    ids[0]
+}
+
+#[test]
+fn segundo_ponto_em_duas_faces_vale_a_de_menor_id() {
+    // Canto (0, 0, 600) com o plano guardado da frente (y = 0). O segundo ponto, (0, 300, 600), está na aresta de cima
+    // do lado esquerdo: as faces de cima (+Z) e da esquerda (-X) contêm o canto e o ponto. Vale a de menor id.
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Circulo);
+    let c = cantos_mm(&mut s, id);
+    let (x, y) = pixel(&mut s, c[1]);
+    let (dx, dy) = DESLOCAMENTO_DA_FRENTE;
+    s.fita_mover(x + dx, y + dy);
+    let cid = id_na_cena(&mut s, id);
+    s.clicar_em(cid, x + dx, y + dy, Modificadores::default());
+    let topo = id_da_face_com_normal(&s, id, [0.0, 0.0, 1.0]);
+    let esquerda = id_da_face_com_normal(&s, id, [-1.0, 0.0, 0.0]);
+    let q = [0.0, 300.0, 600.0];
+    let antes = pontos_obj_mm(&s, id);
+    clicar_em_mm(&mut s, id, q);
+    let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
+    assert!(s.status().contains("Círculo desenhado"), "{}", s.status());
+    assert!(!novos.is_empty());
+    if topo < esquerda {
+        assert!(
+            novos.iter().all(|p| (p[2] - 600.0).abs() < 1e-6),
+            "a de cima tem o menor id ({topo} < {esquerda}): {novos:?}"
+        );
+    } else {
+        assert!(
+            novos.iter().all(|p| p[0].abs() < 1e-6),
+            "a da esquerda tem o menor id ({esquerda} < {topo}): {novos:?}"
+        );
+    }
+}
+
+#[test]
+fn segundo_ponto_ja_no_plano_guardado_nao_muda_o_plano() {
+    // Plano guardado da frente (y = 0). O segundo ponto, (300, 0, 600), está no plano da frente e na aresta de cima:
+    // a de cima também contém o canto e o ponto. Como já está no plano guardado, nada muda: o círculo fica na frente.
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Circulo);
+    let c = cantos_mm(&mut s, id);
+    let (x, y) = pixel(&mut s, c[1]);
+    let (dx, dy) = DESLOCAMENTO_DA_FRENTE;
+    s.fita_mover(x + dx, y + dy);
+    let cid = id_na_cena(&mut s, id);
+    s.clicar_em(cid, x + dx, y + dy, Modificadores::default());
+    let antes = pontos_obj_mm(&s, id);
+    clicar_em_mm(&mut s, id, [300.0, 0.0, 600.0]);
+    let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
+    assert!(s.status().contains("Círculo desenhado"), "{}", s.status());
+    assert!(
+        novos.iter().all(|p| p[1].abs() < 1e-6),
+        "o plano guardado (y = 0) fica: {novos:?}"
+    );
+}
+
+#[test]
+fn aresta_de_pe_so_vale_a_face_que_contem_o_ponto_inicial() {
+    // Início no meio da aresta vertical da frente com a esquerda, (0, 0, 300). A face de cima toca a ponta de cima dessa
+    // aresta, mas não contém o início: não vale como plano. Com o cursor sobre o topo, o plano fica o guardado (frente
+    // ou esquerda), e não o do topo.
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    let meio = [0.0, 0.0, 300.0];
+    let (x, y) = pixel(&mut s, meio);
+    s.fita_mover(x, y);
+    let cid = id_na_cena(&mut s, id);
+    s.clicar_em(cid, x, y, Modificadores::default());
+    let q = no_topo(&mut s, id, 0.8, 0.8);
+    let (qx, qy) = pixel(&mut s, q);
+    s.fita_mover(qx, qy);
+    let antes = pontos_obj_mm(&s, id);
+    s.fita_definir_texto("300;200");
+    s.enter_de_desenho();
+    let novos = novos_pontos(&antes, &pontos_obj_mm(&s, id));
+    assert!(s.status().contains("Retângulo desenhado"), "{}", s.status());
+    assert!(
+        novos.iter().all(|p| p[1].abs() < 1e-6) || novos.iter().all(|p| p[0].abs() < 1e-6),
+        "o plano é o guardado (frente ou esquerda), não o do topo: {novos:?}"
+    );
+}
+
+/// A caixa de 600 mm com `n` linhas soltas acima dela (o peso de 20 mil entidades da medida de tempo).
+fn caixa_com_linhas(n: usize) -> modelo::GeometriaLivre {
+    let caixa = modelo_livre::caixa_em_mm([600.0, 600.0, 600.0]).expect("caixa");
+    let (mut m, _) = de_geometria(&caixa).expect("a caixa abre");
+    m.operar(None, |modelo| {
+        for i in 0..n {
+            let y = 0.01 + (i as f64) * (0.58 / n as f64);
+            modelo.draw_line(DVec3::new(0.02, y, 1.0), DVec3::new(0.58, y, 1.0))?;
+        }
+        Ok(())
+    })
+    .expect("linhas");
+    para_geometria(&m).expect("geometria")
+}
+
+#[test]
+#[ignore = "medida de tempo com 20 mil entidades: rodar com --release --ignored"]
+fn medida_movimento_do_retangulo_com_20_mil_entidades() {
+    use std::time::Instant;
+    let (mut s, id) = sessao_com_geometria(caixa_com_linhas(20_000));
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    let canto = no_mundo_obj(&s, id, [0.0, 0.0, 600.0]);
+    let (x, y) = pixel(&mut s, canto);
+    let (dx, dy) = DESLOCAMENTO_DA_FRENTE;
+    s.fita_mover(x + dx, y + dy);
+    let cid = id_na_cena(&mut s, id);
+    s.clicar_em(cid, x + dx, y + dy, Modificadores::default());
+    let topo = no_mundo_obj(&s, id, [480.0, 480.0, 600.0]);
+    let (tx, ty) = pixel(&mut s, topo);
+    let frente = no_mundo_obj(&s, id, [480.0, 0.0, 300.0]);
+    let (fx, fy) = pixel(&mut s, frente);
+    let mut busca = Vec::new();
+    let mut sem_busca = Vec::new();
+    for j in 0..30usize {
+        let t = Instant::now();
+        s.fita_mover(tx + (j % 3) as f64 * 0.5, ty + (j / 3) as f64 * 0.5);
+        busca.push(t.elapsed().as_secs_f64() * 1000.0);
+        let t = Instant::now();
+        s.fita_mover(fx + (j % 3) as f64 * 0.5, fy + (j / 3) as f64 * 0.5);
+        sem_busca.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    let resumo = |v: &mut Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        (v[v.len() / 2], v[v.len() * 95 / 100], v[v.len() - 1])
+    };
+    let (m1, p1, x1) = resumo(&mut busca);
+    let (m2, p2, x2) = resumo(&mut sem_busca);
+    println!(
+        "MOVIMENTO RETANGULO (busca, cursor no topo): mediana {m1:.2} ms, p95 {p1:.2} ms, máx {x1:.2} ms"
+    );
+    println!(
+        "MOVIMENTO RETANGULO (sem busca, cursor na frente): mediana {m2:.2} ms, p95 {p2:.2} ms, máx {x2:.2} ms"
+    );
 }

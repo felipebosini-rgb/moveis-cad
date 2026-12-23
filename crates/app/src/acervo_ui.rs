@@ -1418,6 +1418,8 @@ fn espelhar(
 /// Os textos do crédito que o painel de um item da empresa mostra (só para leitura).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextosDoCredito {
+    /// A fonte do crédito, ou a do item sem crédito (E1: o painel mostra a fonte que vale para o crédito).
+    pub fonte: String,
     pub autor: String,
     pub licenca: String,
     pub url: String,
@@ -1429,7 +1431,7 @@ pub struct TextosDoCredito {
 /// Os textos do crédito de um item da empresa. Com crédito, valem os dele; campo vazio do crédito não apaga o que
 /// a pessoa digitou no item: o autor vira "Não informado" e a licença volta a ser a do item (M1 da junção).
 pub fn textos_do_credito(item: &editor::biblioteca::ItemDaBiblioteca) -> TextosDoCredito {
-    let (_, licenca_do_item) = biblioteca_tela::fonte_e_licenca(item);
+    let (fonte_do_item, licenca_do_item) = biblioteca_tela::fonte_e_licenca(item);
     let nao_vazio = |texto: &str| {
         Some(texto.trim())
             .filter(|t| !t.is_empty())
@@ -1437,6 +1439,7 @@ pub fn textos_do_credito(item: &editor::biblioteca::ItemDaBiblioteca) -> TextosD
     };
     match editor::biblioteca_empresa::credito_do_item(item) {
         None => TextosDoCredito {
+            fonte: fonte_do_item,
             autor: "Não informado".to_owned(),
             licenca: licenca_do_item,
             url: String::new(),
@@ -1445,6 +1448,7 @@ pub fn textos_do_credito(item: &editor::biblioteca::ItemDaBiblioteca) -> TextosD
             aviso: String::new(),
         },
         Some(credito) => TextosDoCredito {
+            fonte: nao_vazio(&credito.fonte).unwrap_or(fonte_do_item),
             autor: nao_vazio(&credito.autor).unwrap_or_else(|| "Não informado".to_owned()),
             licenca: nao_vazio(&credito.licenca).unwrap_or(licenca_do_item),
             url: credito.url,
@@ -1458,11 +1462,10 @@ pub fn textos_do_credito(item: &editor::biblioteca::ItemDaBiblioteca) -> TextosD
 /// O que o painel de um item da biblioteca da empresa mostra: a fonte e o crédito inteiro (título, link, o que foi
 /// alterado e o aviso), só para leitura.
 fn detalhe_da_empresa(item: &editor::biblioteca::ItemDaBiblioteca) -> DetalheAcervoUi {
-    let (fonte, _) = biblioteca_tela::fonte_e_licenca(item);
     let credito = textos_do_credito(item);
     DetalheAcervoUi {
         nome: item.nome.as_str().into(),
-        fonte: fonte.into(),
+        fonte: credito.fonte.as_str().into(),
         url: credito.url.as_str().into(),
         autor: credito.autor.as_str().into(),
         licenca: credito.licenca.as_str().into(),
@@ -1550,6 +1553,25 @@ mod testes {
         assert_eq!(t.aviso, "Copyright Maria de Teste");
         assert_eq!(t.autor, "Maria de Teste");
         assert_eq!(t.licenca, "CC-BY-4.0");
+    }
+
+    #[test]
+    fn painel_da_empresa_mostra_a_fonte_do_credito() {
+        // E1: com crédito, o painel mostra a fonte do crédito (como já mostrava a licença). Sem crédito, ou com a fonte
+        // do crédito em branco, mostra a fonte do item.
+        let item = item_da_empresa(Some(credito_completo()), Some("CC0"));
+        assert_eq!(textos_do_credito(&item).fonte, "Exemplo");
+        assert_eq!(detalhe_da_empresa(&item).fonte.as_str(), "Exemplo");
+        let sem_credito = item_da_empresa(None, Some("CC0"));
+        assert_eq!(textos_do_credito(&sem_credito).fonte, "Fornecedor");
+        assert_eq!(
+            detalhe_da_empresa(&sem_credito).fonte.as_str(),
+            "Fornecedor"
+        );
+        let mut fonte_em_branco = credito_completo();
+        fonte_em_branco.fonte = "   ".into();
+        let t = textos_do_credito(&item_da_empresa(Some(fonte_em_branco), Some("CC0")));
+        assert_eq!(t.fonte, "Fornecedor");
     }
 
     #[test]

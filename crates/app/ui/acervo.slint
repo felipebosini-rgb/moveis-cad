@@ -625,7 +625,7 @@ export component TelaAcervo inherits Dialogo {
                             }
                             Rectangle { }
                         }
-                        if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Fonte"; valor: AcervoUi.detalhe.fonte; }
+                        if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Fonte"; valor: AcervoUi.detalhe.fonte; quebra-linhas: true; }
                         if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Autor"; valor: AcervoUi.detalhe.autor; }
                         if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Licença"; valor: AcervoUi.detalhe.licenca; }
                         // Textos longos do crédito: quebram a linha, e o painel rola (o Flickable acima).

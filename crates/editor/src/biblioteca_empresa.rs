@@ -245,22 +245,16 @@ pub fn entrada_da_biblioteca(item: &ItemDaBiblioteca) -> Entrada {
     }
     match receita_para_inserir(item) {
         Ok(receita) => Entrada::Receita(receita),
-        Err(motivo) => Entrada::Decoracao {
-            aviso: Some(format!(
-                "{}: entrou o modelo guardado, como decoração.",
-                com_maiuscula(motivo.trim_end_matches('.'))
-            )),
+        // Aviso curto (Q2): a mensagem da inserção e o aviso juntos têm de caber numa linha da barra (820 px). O motivo
+        // técnico (receita inválida ou com outra medida) não vai para a tela.
+        Err(_motivo) => Entrada::Decoracao {
+            aviso: Some(AVISO_RECEITA_NAO_CONFERE.to_owned()),
         },
     }
 }
 
-/// O texto com a primeira letra maiúscula (o aviso da receita começa frase).
-fn com_maiuscula(texto: &str) -> String {
-    let mut letras = texto.chars();
-    letras.next().map_or_else(String::new, |primeira| {
-        primeira.to_uppercase().chain(letras).collect()
-    })
-}
+/// O aviso quando a receita do item não serve e o modelo guardado entra como decoração (Q2).
+pub const AVISO_RECEITA_NAO_CONFERE: &str = "Receita não confere: entrou como decoração.";
 
 /// A receita do item, pronta para inserir: é válida e gera a mesma medida que foi guardada. Receita trocada
 /// (uma coifa no lugar de um fogão) não insere um objeto errado.

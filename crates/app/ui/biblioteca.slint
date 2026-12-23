@@ -29,6 +29,8 @@ export global BibliotecaUi {
     in property <string> guardar-aviso: "";
     in property <[string]> subcategorias;
     in property <[string]> apoios;
+    // O item Móveis > Guardar só liga com uma decoração selecionada (pode_guardar_pelo_menu, Rust).
+    in property <bool> pode-guardar-pelo-menu: false;
     callback abrir-guardar();
     callback guardar-confirmar();
     callback guardar-cancelar();
@@ -128,6 +130,8 @@ export component PainelGuardarNaBiblioteca inherits Rectangle {
                 VerticalLayout {
                     spacing: 12px;
                     alignment: start;
+                    // Margem à direita: a barra de rolagem não cobre a borda dos campos (E4).
+                    padding-right: 12px;
 
                     Text {
                         text: "O objeto vai para a pasta da biblioteca da empresa e aparece em outros projetos, sem importar de novo. A medida sai do modelo.";
@@ -198,9 +202,9 @@ export component PainelGuardarNaBiblioteca inherits Rectangle {
                         wrap: word-wrap;
                     }
                     if !BibliotecaUi.guardar-fonte-do-credito: CampoDaBiblioteca { rotulo: "Fonte (opcional)"; valor <=> BibliotecaUi.guardar-fonte; }
-                    if BibliotecaUi.guardar-fonte-do-credito: CampoLeitura { rotulo: "Fonte (do crédito do objeto)"; valor: BibliotecaUi.guardar-fonte; }
+                    if BibliotecaUi.guardar-fonte-do-credito: CampoLeitura { rotulo: "Fonte (do crédito do objeto)"; valor: BibliotecaUi.guardar-fonte; quebra-linhas: true; }
                     if !BibliotecaUi.guardar-licenca-do-credito: CampoDaBiblioteca { rotulo: "Licença (opcional)"; valor <=> BibliotecaUi.guardar-licenca; }
-                    if BibliotecaUi.guardar-licenca-do-credito: CampoLeitura { rotulo: "Licença (do crédito do objeto)"; valor: BibliotecaUi.guardar-licenca; }
+                    if BibliotecaUi.guardar-licenca-do-credito: CampoLeitura { rotulo: "Licença (do crédito do objeto)"; valor: BibliotecaUi.guardar-licenca; quebra-linhas: true; }
                 }
             }
 

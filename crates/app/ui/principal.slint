@@ -798,7 +798,7 @@ export component Janela inherits Window {
                         SeparadorMenu { }
                         ItemMenu { texto: "Catálogo da empresa…"; ativado => { CatalogoUi.abrir-tela(); } }
                         ItemMenu { texto: "Acervo de materiais…"; ativado => { AcervoUi.abrir-tela(); } }
-                        ItemMenu { texto: "Guardar na biblioteca da empresa…"; ativado => { BibliotecaUi.abrir-guardar(); } }
+                        ItemMenu { texto: "Guardar na biblioteca da empresa…"; habilitado: BibliotecaUi.pode-guardar-pelo-menu; ativado => { BibliotecaUi.abrir-guardar(); } }
                     }
                     if root.modo-trabalho == 0: MenuCab {
                         titulo: "Fabricação";

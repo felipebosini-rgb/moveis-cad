@@ -45,6 +45,13 @@ pub type Contexto = Option<u32>;
 /// Menor comprimento de linha ou de lado, em metros: 0,01 mm.
 pub const MENOR_MEDIDA_M: f64 = 1e-5;
 
+/// Desvio máximo, em metros, de um ponto do traço para o plano de uma face que ele toca: o `PLANAR` do núcleo (10 µm).
+/// Dentro disso, o ponto vai para o plano antes de entrar no modelo (ver `levar_ao_plano`).
+pub const DESVIO_DE_PLANO_M: f64 = 1e-5;
+
+/// Distância para dar um ponto como sobre um vértice ou aresta já existente, em metros (1 µm).
+const TOLERANCIA_DE_ARESTA_M: f64 = 1e-6;
+
 /// Menor e maior número de lados de um círculo.
 pub const LADOS_MINIMOS: usize = 3;
 pub const LADOS_MAXIMOS: usize = 360;
@@ -132,6 +139,8 @@ pub fn desenhar_linha(
         return Err(ErroDesenho::Curto);
     }
     conferir_grupo(m, contexto)?;
+    let a = levar_ao_plano(m.modelo(), contexto, a);
+    let b = levar_ao_plano(m.modelo(), contexto, b);
     operar_desenho(m, contexto, prazo, |modelo| linha(modelo, a, b))
 }
 
@@ -156,6 +165,7 @@ pub fn desenhar_retangulo(
         return Err(ErroDesenho::Medida("os quatro cantos estão alinhados"));
     }
     conferir_grupo(m, contexto)?;
+    let cantos = cantos.map(|c| levar_ao_plano(m.modelo(), contexto, c));
     operar_desenho(m, contexto, prazo, |modelo| {
         contorno(modelo, &cantos)?;
         Ok(())
@@ -205,6 +215,10 @@ pub fn desenhar_circulo(
         })
         .collect();
     conferir_grupo(m, contexto)?;
+    let pontos: Vec<DVec3> = pontos
+        .into_iter()
+        .map(|p| levar_ao_plano(m.modelo(), contexto, p))
+        .collect();
     operar_desenho(m, contexto, prazo, |modelo| {
         let traco = contorno(modelo, &pontos)?;
         let nascidas = traco.nascidas;
@@ -461,6 +475,79 @@ fn operar_desenho(
         })
     })
     .map_err(ErroDesenho::Nucleo)
+}
+
+/// Leva `p` para o que ele toca no grupo, se for o caso (ver a documentação do módulo):
+/// - a até 1 µm de um vértice do grupo: o próprio vértice;
+/// - a até 1 µm de uma aresta do grupo: o ponto mais próximo dela (a aresta vale, não o ponto);
+/// - a até `DESVIO_DE_PLANO_M` do plano de uma face do grupo, e dentro do contorno dela (fora dos furos): o pé da
+///   perpendicular no plano. Entre as faces que servem, vale a de plano mais próximo (empate: a de id menor).
+///
+/// Ponto de fora de tudo fica como está.
+fn levar_ao_plano(modelo: &Model, contexto: Contexto, p: DVec3) -> DVec3 {
+    let no_grupo = |g: Option<Id>| g == contexto;
+    for v in modelo.vertices.values() {
+        if no_grupo(v.group) && v.p.distance(p) < sketchcraft::model::WELD {
+            return v.p;
+        }
+    }
+    let mut melhor_aresta: Option<(f64, DVec3)> = None;
+    for e in modelo.edges.values().filter(|e| no_grupo(e.group)) {
+        let (a, b) = (modelo.p(e.a), modelo.p(e.b));
+        let (d, perto) = ponto_no_segmento(p, a, b);
+        if d < TOLERANCIA_DE_ARESTA_M && melhor_aresta.is_none_or(|(d0, _)| d < d0) {
+            melhor_aresta = Some((d, perto));
+        }
+    }
+    if let Some((_, perto)) = melhor_aresta {
+        return perto;
+    }
+    let mut melhor: Option<(f64, Id, DVec3)> = None;
+    for (&f, face) in &modelo.faces {
+        if !no_grupo(face.group) || face.outer.len() < 3 {
+            continue;
+        }
+        let contorno = modelo.pts(&face.outer);
+        let n = geom::newell(&contorno);
+        if n == DVec3::ZERO {
+            continue;
+        }
+        let desvio = (p - contorno[0]).dot(n);
+        if desvio.abs() > DESVIO_DE_PLANO_M {
+            continue;
+        }
+        let q = p - n * desvio;
+        let (u, v) = geom::basis(n);
+        let q2 = geom::to2d(&[q], u, v)[0];
+        if !geom::inside_or_on(q2, &geom::to2d(&contorno, u, v)) {
+            continue;
+        }
+        let em_furo = face
+            .holes
+            .iter()
+            .any(|h| geom::inside(q2, &geom::to2d(&modelo.pts(h), u, v)));
+        if em_furo {
+            continue;
+        }
+        let melhor_ate_aqui = melhor.is_none_or(|(d, g, _)| (desvio.abs(), f) < (d, g));
+        if melhor_ate_aqui {
+            melhor = Some((desvio.abs(), f, q));
+        }
+    }
+    melhor.map_or(p, |(_, _, q)| q)
+}
+
+/// A distância de `p` ao segmento de `a` a `b`, e o ponto do segmento mais próximo dele.
+fn ponto_no_segmento(p: DVec3, a: DVec3, b: DVec3) -> (f64, DVec3) {
+    let ab = b - a;
+    let len2 = ab.length_squared();
+    let t = if len2 == 0.0 {
+        0.0
+    } else {
+        ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
+    };
+    let perto = a + ab * t;
+    (p.distance(perto), perto)
 }
 
 /// A linha de `a` a `b`: insere o traço e refaz os planos que ele pode fechar ou partir (ver a documentação do módulo).

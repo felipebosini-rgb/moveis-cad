@@ -1616,3 +1616,114 @@ fn duzentos_passos_aleatorios_na_grade_nunca_entram_em_panico() {
     );
     ida_e_volta(&m);
 }
+
+// ---------------------------------------------------------------------------
+// Tolerância de plano (rodada 2, item 1b): ponto a até 10 µm de uma face que ele toca vai para o plano
+// ---------------------------------------------------------------------------
+
+/// Retângulo de 0,2 × 0,1 m dentro do topo, com os quatro cantos deslocados `dz` em Z (z = 0,75 + dz).
+fn retangulo_dentro_do_topo_deslocado(dz: f64) -> (ModeloLivre, u32, desenho::Desenhado) {
+    let (mut m, g) = com_caixa();
+    let z = TOPO + dz;
+    let d = desenho::desenhar_retangulo(
+        &mut m,
+        Some(g),
+        [p(0.2, 0.1, z), p(0.4, 0.1, z), p(0.4, 0.2, z), p(0.2, 0.2, z)],
+        None,
+    )
+    .expect("retângulo deslocado do topo");
+    (m, g, d)
+}
+
+#[test]
+fn retangulo_a_2_micrometros_do_topo_desce_ao_plano_e_o_topo_segue_solido() {
+    // 2 µm acima do topo: os quatro cantos vão para z = 0,75 e a forma vira furo + face, como o caso exato.
+    // Conta: topo 0,24 − furo 0,02 + face nova 0,02 = 0,24 m² no plano; volume da caixa intacto.
+    for dz in [2e-6, -2e-6] {
+        let (m, g, d) = retangulo_dentro_do_topo_deslocado(dz);
+        assert_eq!(d.faces.len(), 1, "dz = {dz}: a face nova do retângulo");
+        assert!(m.modelo().everything_is_solid(), "dz = {dz}: o sólido fica fechado");
+        assert!((volume(&m, g) - VOLUME_CAIXA).abs() < 1e-12, "dz = {dz}: volume");
+        assert!((area_no_plano(&m, TOPO) - 0.24).abs() < 1e-9, "dz = {dz}: área do topo");
+        for v in &m.modelo().faces[&d.faces[0]].outer {
+            assert!(
+                (m.modelo().p(*v).z - TOPO).abs() < 1e-12,
+                "dz = {dz}: canto da face nova fora do plano"
+            );
+        }
+        ida_e_volta(&m);
+    }
+}
+
+#[test]
+fn retangulo_a_10_micrometros_do_topo_desce_ao_plano_e_o_topo_segue_solido() {
+    // 10 µm, o desvio máximo (o PLANAR do núcleo): acima e abaixo, com a mesma conta do teste de 2 µm.
+    for dz in [1e-5, -1e-5] {
+        let (m, g, d) = retangulo_dentro_do_topo_deslocado(dz);
+        assert_eq!(d.faces.len(), 1, "dz = {dz}: a face nova do retângulo");
+        assert_eq!(faces_do_topo(&m).len(), 2, "dz = {dz}: topo com furo e face nova");
+        assert!(m.modelo().everything_is_solid(), "dz = {dz}: o sólido fica fechado");
+        assert!((volume(&m, g) - VOLUME_CAIXA).abs() < 1e-12, "dz = {dz}: volume");
+        assert!((area_no_plano(&m, TOPO) - 0.24).abs() < 1e-9, "dz = {dz}: área do topo");
+        ida_e_volta(&m);
+    }
+}
+
+#[test]
+fn retangulo_a_20_micrometros_do_topo_nao_desce_e_o_modelo_fica_aberto() {
+    // Fora da tolerância (o dobro do PLANAR): o ponto não é levado ao plano. A face nova fica no plano deslocado,
+    // solta, e o modelo fica aberto (é o que o desenho faz hoje fora do plano; não é encaixe).
+    let (m, _g, d) = retangulo_dentro_do_topo_deslocado(2e-5);
+    assert_eq!(d.faces.len(), 1);
+    for v in &m.modelo().faces[&d.faces[0]].outer {
+        assert!(
+            (m.modelo().p(*v).z - (TOPO + 2e-5)).abs() < 1e-12,
+            "o canto não devia descer ao plano"
+        );
+    }
+    assert!(!m.modelo().everything_is_solid(), "a face solta deixa o modelo aberto");
+}
+
+#[test]
+fn ponto_a_meio_micrometro_do_canto_entra_no_canto_existente() {
+    // Ponta a 0,7 µm do canto (0, 0, 0,75) do topo, e 0,7 µm acima dele: cai no vértice (1 µm), que vale.
+    // Conta: a linha nasce de um vértice só; o vértice novo é só a outra ponta (0,3; 0,2; 0,75).
+    let (mut m, g) = com_caixa();
+    let vertices_antes = m.modelo().vertices.len();
+    let d = desenho::desenhar_linha(
+        &mut m,
+        Some(g),
+        p(5e-7, 5e-7, TOPO + 5e-7),
+        p(0.3, 0.2, TOPO),
+        None,
+    )
+    .expect("linha que nasce num canto");
+    assert!(d.mudou);
+    assert_eq!(m.modelo().vertices.len(), vertices_antes + 1, "só a outra ponta é vértice novo");
+    assert!(aresta_entre(&m, p(0.0, 0.0, TOPO), p(0.3, 0.2, TOPO)).is_some());
+    ida_e_volta(&m);
+}
+
+#[test]
+fn ponto_a_meio_micrometro_de_aresta_do_topo_cai_sobre_a_aresta() {
+    // Ponta a 0,5 µm da aresta x = 0 do topo e 0,5 µm acima do plano. A aresta vale: o vértice novo é o ponto da
+    // aresta, com x = 0 e z = 0,75 exatos (não o ponto deslocado).
+    let (mut m, g) = com_caixa();
+    let vertices_antes = m.modelo().vertices.len();
+    desenho::desenhar_linha(
+        &mut m,
+        Some(g),
+        p(5e-7, 0.2, TOPO + 5e-7),
+        p(0.3, 0.2, TOPO),
+        None,
+    )
+    .expect("linha que nasce numa aresta");
+    assert_eq!(m.modelo().vertices.len(), vertices_antes + 2, "o corte da aresta e a outra ponta");
+    let na_aresta = m
+        .modelo()
+        .vertices
+        .values()
+        .any(|v| v.p.x.abs() < 1e-15 && (v.p.y - 0.2).abs() < 1e-15 && (v.p.z - TOPO).abs() < 1e-15);
+    assert!(na_aresta, "o corte da aresta fica exato sobre ela");
+    ida_e_volta(&m);
+}

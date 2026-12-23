@@ -1474,3 +1474,40 @@ fn circulo_32l_antes_do_centro_muda_os_lados_como_o_rodape_diz() {
         }
     }
 }
+
+// --- Rodada 4, item 6: a linha escondida pelo plano de corte não se clica por fora -----------------------------------
+
+#[test]
+fn linha_acima_do_corte_nao_se_clica_e_a_de_baixo_sim() {
+    // Linha vertical de z 600 a 900 mm, no canto do topo. Com o corte em 700 mm, o trecho de cima sumiu: clicar nele
+    // por fora não seleciona o modelo; clicar no trecho que ficou (650 mm) seleciona. Sem o corte, 850 mm seleciona.
+    for corte in [false, true] {
+        let (mut s, id) = cena(Vista::Perspectiva, Pose::Parado);
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::Linha);
+        clicar_topo(&mut s, id, 1.0, 1.0);
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        let q = no_mundo(&s, id, [600., 600., 900.]);
+        let (x, y) = pixel(&mut s, q);
+        s.fita_mover(x, y);
+        s.fita_definir_texto("300");
+        s.enter_de_desenho();
+        s.sair_da_edicao_livre();
+        s.esc_na_edicao_livre();
+        if corte {
+            s.alternar_corte_3d();
+            s.definir_altura_corte_3d(700.0);
+        }
+        for (mm, pega) in [(850.0, !corte), (650.0, true)] {
+            s.clicar_em(0, 5.0, 5.0, Modificadores::default());
+            let p = no_mundo(&s, id, [600., 600., mm]);
+            let (x, y) = pixel(&mut s, p);
+            s.clicar_em(0, x, y, Modificadores::default());
+            assert_eq!(
+                s.selecao().contem(editor::Item::ModeloLivre(id)),
+                pega,
+                "corte={corte}, linha a {mm} mm: a linha que o corte tira não se pega por fora"
+            );
+        }
+    }
+}

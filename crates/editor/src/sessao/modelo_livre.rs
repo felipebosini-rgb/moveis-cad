@@ -367,6 +367,9 @@ impl Sessao {
         let raio = camera.raio_do_pixel(pos.0, pos.1, w, h)?;
         let alcance = ALCANCE_PX * self.escala;
         let cena = self.cena();
+        // O corte retira o que está acima (ou abaixo) do plano: a linha e o sólido que a tapa contam só o que ele deixa,
+        // como na inferência (`crate::inferencia`, que usa o mesmo `retirado`).
+        let corte = self.corte_3d();
         // Candidatas: (distância em pixels, referência, a, b), todas ao alcance.
         let mut candidatas: Vec<(f64, vista3d::ReferenciaObjeto, [f64; 3], [f64; 3])> = Vec::new();
         for o in &cena.objetos {
@@ -381,6 +384,9 @@ impl Sessao {
                 ) else {
                     continue;
                 };
+                if crate::fita::retirado(&corte, a) && crate::fita::retirado(&corte, b) {
+                    continue;
+                }
                 let (ax, ay, bx, by) = (pa.0, pa.1, pb.0, pb.1);
                 let (dx, dy) = (bx - ax, by - ay);
                 let len2 = dx * dx + dy * dy;
@@ -406,9 +412,15 @@ impl Sessao {
             }
             for i in 0..o.malha.triangulos.len() {
                 let v = o.malha.vertices_do_triangulo(i);
-                if let Some(t) = crate::fita::raio_triangulo(&raio, &v)
-                    && solido.is_none_or(|s| t < s)
-                {
+                let Some(t) = crate::fita::raio_triangulo(&raio, &v) else {
+                    continue;
+                };
+                // O acerto que o corte retira não tapa a linha.
+                let no_acerto = vista3d::matematica::somar(
+                    raio.origem,
+                    vista3d::matematica::escalar(raio.direcao, t),
+                );
+                if !crate::fita::retirado(&corte, no_acerto) && solido.is_none_or(|s| t < s) {
                     solido = Some(t);
                 }
             }
@@ -434,11 +446,16 @@ impl Sessao {
                 } else {
                     0.0
                 };
-                let p = [
-                    a[0] + (b[0] - a[0]) * u - o[0],
-                    a[1] + (b[1] - a[1]) * u - o[1],
-                    a[2] + (b[2] - a[2]) * u - o[2],
+                let ponto = [
+                    a[0] + (b[0] - a[0]) * u,
+                    a[1] + (b[1] - a[1]) * u,
+                    a[2] + (b[2] - a[2]) * u,
                 ];
+                // O trecho que o corte tira não é o que o cursor pega.
+                if crate::fita::retirado(&corte, ponto) {
+                    return false;
+                }
+                let p = [ponto[0] - o[0], ponto[1] - o[1], ponto[2] - o[2]];
                 let t = p[0] * d[0] + p[1] * d[1] + p[2] * d[2];
                 solido.is_none_or(|s| t <= s + TOLERANCIA_MM)
             })

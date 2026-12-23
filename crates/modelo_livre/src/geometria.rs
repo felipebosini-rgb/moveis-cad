@@ -44,8 +44,10 @@ pub fn para_geometria(modelo: &ModeloLivre) -> Result<GeometriaLivre, ErroLivre>
 /// e faces são comparados um a um com `antes`: o que é igual leva o texto que já estava na geometria, e só o resto é
 /// serializado. O resto do modelo (grupos, materiais, instâncias...) é serializado como em `para_geometria`.
 ///
-/// Se uma célula não está em `geometria_antes`, ela é serializada: o resultado não depende de a base estar certa,
-/// só do custo. Ver `desenho_livre` (sessão) e os testes `tests/geometria.rs`.
+/// Vale só se `geometria_antes` é o texto que `para_geometria(antes)` daria. Uma célula que não está em
+/// `geometria_antes` é serializada; uma que está é reaproveitada sem conferir. Por isso quem chama não usa esta
+/// função com um `antes` reparado ao abrir (o texto não é o dele): o editor grava por inteiro nesse caso (ver
+/// `desenho_livre` na sessão, e o teste `face_com_espora_aberta_com_reparo...`).
 pub fn para_geometria_a_partir(
     antes: &ModeloLivre,
     geometria_antes: &GeometriaLivre,

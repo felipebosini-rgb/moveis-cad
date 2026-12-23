@@ -157,12 +157,14 @@ pub(crate) fn alvo_do_desenho(alvo: AlvoDaCaptura) -> Option<AlvoRef> {
 }
 
 impl Sessao {
-    /// O modelo do cache para `objeto`, e a geometria de onde saiu, se o cache está em dia com o projeto.
+    /// O modelo do cache para `objeto`, e a geometria de onde saiu, se o cache está em dia com o projeto. Um modelo
+    /// reparado ao abrir não serve de base para a gravação incremental: o texto da geometria não é o do modelo (a
+    /// parte reparada ficaria de fora), então a gravação é a completa.
     fn base_em_cache(&self, objeto: Id<ObjetoLivre>) -> Option<(Arc<ModeloLivre>, GeometriaLivre)> {
         let o = self.projeto.modelos_livres().obter(objeto)?;
         self.malhas_livres
             .get(&objeto)
-            .filter(|e| e.geometria == o.geometria)
+            .filter(|e| e.geometria == o.geometria && !e.reparada)
             .map(|e| (Arc::clone(&e.modelo), e.geometria.clone()))
     }
 

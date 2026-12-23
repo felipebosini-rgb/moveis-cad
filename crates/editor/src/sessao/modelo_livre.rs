@@ -49,6 +49,9 @@ pub(crate) struct MalhaDeModeloLivre {
     /// O modelo pronto, de onde saiu `geometria`. A ação de desenho parte dele (sem ler o JSON de novo), e depois de
     /// gravar o modelo resultante entra aqui (`guardar_modelo_livre`).
     pub(crate) modelo: Arc<ModeloLivre>,
+    /// `true` quando a geometria precisou de reparo ao abrir: o `modelo` não é o que o texto de `geometria` descreve.
+    /// Nesse caso a gravação não reaproveita o texto (`para_geometria_a_partir`): ele traria a parte não reparada.
+    pub(crate) reparada: bool,
 }
 
 /// Geometria que não abre: a geometria de onde veio o erro (para não repetir a leitura) e o motivo.
@@ -129,7 +132,7 @@ impl Sessao {
         }
         for (id, geometria) in refazer {
             match de_geometria(&geometria) {
-                Ok((modelo, _reparos)) => {
+                Ok((modelo, reparos)) => {
                     let malha_livre = malha_do_modelo(&modelo);
                     let incompleta = malha_livre.incompleta;
                     let medidas_mm = medidas_do_modelo_mm(&modelo);
@@ -146,6 +149,7 @@ impl Sessao {
                             medidas_mm,
                             alvos,
                             modelo: Arc::new(modelo),
+                            reparada: !reparos.is_empty(),
                         },
                     );
                 }
@@ -189,6 +193,7 @@ impl Sessao {
                 medidas_mm,
                 alvos,
                 modelo: Arc::new(modelo),
+                reparada: false,
             },
         );
     }

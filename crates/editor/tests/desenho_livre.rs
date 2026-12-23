@@ -511,3 +511,74 @@ fn delete_sem_escolha_nao_apaga_nada() {
     assert_eq!(contagem(&s, id), antes);
     assert!(s.editando_livre().is_some(), "o objeto segue no projeto");
 }
+
+// --- Rodada 4, item 2: face gravada com espora, aberta com reparo, não perde a face ao reabrir ------------------
+
+/// Uma sessão sobre um projeto com um modelo livre de geometria `geometria` (o que o arquivo traz).
+fn sessao_com_geometria(geometria: modelo::GeometriaLivre) -> (Sessao, Id<ObjetoLivre>) {
+    let mut projeto = modelo::Projeto::novo("Teste");
+    let (id, _) = projeto
+        .transacao("Inserir modelo livre", |tx| {
+            let ambiente = tx.inserir(modelo::Ambiente {
+                codigo: 0,
+                nome: "Ambiente 1".into(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: None,
+                etiquetas: vec![],
+            });
+            Ok(tx.inserir(ObjetoLivre {
+                ambiente,
+                nome: "Modelo livre".into(),
+                posicao: modelo::Transformacao {
+                    translacao: [0.0; 3],
+                    rotacao: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                },
+                geometria: geometria.clone(),
+                etiquetas: Vec::new(),
+            }))
+        })
+        .expect("projeto com o modelo livre");
+    let mut s = Sessao::com_projeto(projeto);
+    s.definir_viewport(1000.0, 800.0);
+    s.enquadrar_tudo();
+    (s, id)
+}
+
+#[test]
+fn face_com_espora_aberta_com_reparo_nao_perde_a_face_ao_apagar_a_linha_solta() {
+    // A geometria traz a espora na face do topo: abre com reparo, e a tela mostra as 6 faces da caixa.
+    let geometria = modelo_livre::casos::geometria_com_espora();
+    let (abre, reparos) = de_geometria(&geometria).expect("abre com reparo");
+    assert!(!reparos.is_empty(), "o arquivo de teste precisa de reparo");
+    assert_eq!(abre.modelo().faces.len(), 6);
+    let (mut s, id) = sessao_com_geometria(geometria);
+    entrar(&mut s, id);
+    // Apaga a linha solta (do canto do topo, em (0, 0, 600) mm, até (-200, -200, 600) mm, fora da caixa).
+    s.definir_ferramenta(Ferramenta::Borracha);
+    let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+    let meio =
+        vista3d::cena::posicao_do_modelo_livre(s.projeto(), o).aplicar([-100.0, -100.0, 600.0]);
+    let (x, y) = pixel(&mut s, meio);
+    s.borracha_apertar((x, y));
+    s.borracha_soltar();
+    assert_eq!(contagem(&s, id).0, 6, "a tela mostra as 6 faces");
+    // Salvo e reaberto: as mesmas 6 faces, e a geometria gravada já não precisa de reparo.
+    let salvo = s
+        .projeto()
+        .modelos_livres()
+        .obter(id)
+        .expect("objeto")
+        .geometria
+        .clone();
+    let (reaberto, reparos) = de_geometria(&salvo).expect("reabre");
+    assert!(
+        reparos.is_empty(),
+        "o que se gravou não precisa de reparo: {reparos:?}"
+    );
+    assert_eq!(
+        reaberto.modelo().faces.len(),
+        6,
+        "as 6 faces sobrevivem ao salvar e reabrir"
+    );
+}

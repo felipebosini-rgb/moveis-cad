@@ -303,7 +303,7 @@ component PainelLateral inherits VerticalLayout {
             Celula { text: CaminhoUi.operacao-corte; color: Paleta.texto-suave; }
         }
     }
-    Nota { text: "Tracejado: viagem, sem cortar; a primeira de cada ferramenta não aparece, porque não se sabe de onde a máquina vem. Cinza: ainda não cortado. A bolinha é onde a ferramenta está no fim da operação."; }
+    Nota { text: "Tracejado: viagem, sem cortar. A primeira da chapa e a de depois de cada troca de ferramenta não aparecem: não se sabe de onde a máquina vem. Cinza: ainda não cortado. Bolinha: a ferramenta no fim da operação."; }
     Nota { text: "O desenho não mostra a subida à altura de troca nem as linhas de começo e fim do programa."; }
     if root.com-erro: Rectangle {
         height: max(80px, root.sobra - root.altura-da-tabela);

@@ -112,8 +112,8 @@ pub struct Traco {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TipoDeTraco {
     Corte,
-    /// Deslocamento rápido, por cima da chapa. O que leva à primeira operação de cada ferramenta não aparece: não
-    /// se sabe de onde a máquina vem.
+    /// Deslocamento rápido, por cima da chapa. O que leva à primeira operação da chapa, e à primeira depois de
+    /// cada troca de ferramenta, não aparece: não se sabe de onde a máquina vem.
     Viagem,
 }
 
@@ -239,8 +239,9 @@ fn cena_da_chapa(
         .collect();
     let mut operacoes: Vec<OperacaoDaCena> = Vec::new();
     for op in trajetoria.iter().flat_map(|t| &t.operacoes) {
-        // De onde a máquina vem para a primeira operação de cada ferramenta só ela sabe: a troca pode levar ao
-        // magazine, e as linhas do perfil a qualquer lugar (o G-code também esquece a posição ali). Não há viagem.
+        // De onde a máquina vem para a primeira operação da chapa, e para a primeira depois de cada troca de
+        // ferramenta (inclusive a que volta), só ela sabe: a troca pode levar ao magazine, e as linhas do perfil a
+        // qualquer lugar (o G-code também esquece a posição ali). Não há viagem.
         let de = operacoes
             .last()
             .filter(|o| o.ferramenta == op.ferramenta)
@@ -289,7 +290,8 @@ fn somar_por_ferramenta(
     usadas
 }
 
-/// A operação a partir de `de`, onde a anterior acabou (`None` = a primeira de uma ferramenta: não se sabe).
+/// A operação a partir de `de`, onde a anterior acabou (`None` = a primeira da chapa ou depois de
+/// uma troca de ferramenta: não se sabe).
 fn cena_da_operacao(op: &Operacao, de: Option<Ponto>) -> OperacaoDaCena {
     let mut tracos: Vec<Traco> = Vec::new();
     // Onde a ferramenta está: o ponto visto de cima e a altura. A altura só conta num corte, que vem sempre

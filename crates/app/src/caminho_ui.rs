@@ -23,7 +23,7 @@ use slint::{ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
 use crate::arquivo_ui::Ctx;
 use crate::exportacao_ui::plural;
-use crate::maquina_ui::{GCODE_DESLIGADO, linha_da_maquina};
+use crate::maquina_ui::{aviso_do_gcode, linha_da_maquina};
 use crate::{CaminhoUi, Estado, FerramentaCaminhoUi, Janela, MotivoCaminhoUi, PecaCaminhoUi};
 
 /// Quanto o zoom muda em um passo da roda (60 px no Slint).
@@ -104,15 +104,6 @@ fn ferramenta_e_corte(op: &OperacaoDaCena, nome: &str) -> (String, String) {
             texto_de_tempo(op.tempo_ms)
         ),
     )
-}
-
-/// O aviso de que o perfil não grava G-code por estar desligado ("" = está ligado).
-fn aviso_do_gcode(perfil: &Perfil) -> &'static str {
-    if perfil.identificacao.saidas.gcode {
-        ""
-    } else {
-        GCODE_DESLIGADO
-    }
 }
 
 /// O que vai no lugar do desenho quando não há chapa a mostrar.
@@ -1352,7 +1343,7 @@ mod testes {
     }
 
     #[test]
-    fn a_janela_diz_que_o_gcode_esta_desligado_com_as_palavras_da_exportacao() {
+    fn o_gcode_desligado_e_avisado_fora_do_texto_que_a_exportacao_corta() {
         let mut perfil = fabricacao::perfis_de_fabrica()
             .pop()
             .expect("o de exemplo é o último");
@@ -1360,7 +1351,14 @@ mod testes {
         assert_eq!(aviso_do_gcode(&perfil), "");
         perfil.identificacao.saidas.gcode = false;
         assert_eq!(aviso_do_gcode(&perfil), "G-code desligado");
-        assert!(linha_da_maquina(&perfil).1.ends_with("· G-code desligado"));
+        // Com o nome comprido o fim do texto some: o aviso não pode estar nele.
+        assert!(!linha_da_maquina(&perfil).1.contains("desligado"));
+        perfil.maquina = None;
+        assert_eq!(
+            aviso_do_gcode(&perfil),
+            "",
+            "sem máquina não há o que avisar"
+        );
     }
 
     // --------------------------------------------------------------------------------------
@@ -1411,6 +1409,17 @@ mod testes {
             delta_x: 0.0,
             delta_y: -60.0,
         });
+        assentar(app);
+    }
+
+    fn clique(app: &Janela, x: f32, y: f32) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        app.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        app.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
         assentar(app);
     }
 
@@ -1517,5 +1526,20 @@ mod testes {
         tecla(&app, Key::Tab);
         tecla(&app, Key::UpArrow);
         assert_eq!(perfil(), antes - 1);
+
+        // O foco para no rótulo "Perfil" só quando a janela fecha: um clique ali não o tira do seletor.
+        let agora = perfil();
+        let seletor = (200..400)
+            .step_by(2)
+            .map(|x| x as f32)
+            .find(|x| {
+                roda(&app, *x, onde);
+                perfil() != agora
+            })
+            .expect("a beira esquerda do seletor");
+        clique(&app, seletor - 20.0, onde);
+        let agora = perfil();
+        tecla(&app, Key::UpArrow);
+        assert_eq!(perfil(), agora - 1, "o seletor continua com o foco");
     }
 }

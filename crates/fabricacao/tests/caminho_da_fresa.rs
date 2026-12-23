@@ -14,7 +14,7 @@ use fabricacao::maquina_no_perfil::perfil_da_maquina;
 use fabricacao::perfis_da_empresa::CatalogoDePerfis;
 use fabricacao::trajetoria::{Movimento, TipoDeOperacao, trajetorias_do_projeto};
 use fabricacao::{
-    Nivel, Perfil, gcode_do_projeto, ler_arquivo_de_maquina, perfis_de_fabrica,
+    Nivel, Perfil, UsoDaFresa, gcode_do_projeto, ler_arquivo_de_maquina, perfis_de_fabrica,
     verificar_exportacao,
 };
 use modelo::{
@@ -286,6 +286,37 @@ fn as_operacoes_estao_na_ordem_da_maquina_e_a_viagem_liga_as_da_mesma_ferramenta
     let contorno = cena.chapas[0].operacoes.last().expect("há operação");
     assert_eq!(contorno.tipo, TipoDeOperacao::Contorno);
     assert_eq!(contorno.fundo, 18_500);
+}
+
+/// A fresa de contorno que também fura trabalha no começo e volta no fim da chapa: a volta é depois de uma
+/// troca, e de onde a máquina vem não se sabe, mesmo que a ferramenta já tenha trabalhado ali.
+#[test]
+fn a_ferramenta_que_volta_mais_tarde_nao_tem_viagem_na_volta() {
+    let mut perfil = importado();
+    let maquina = perfil.maquina.as_mut().expect("máquina");
+    maquina.ferramentas[0].usos.push(UsoDaFresa::Furo);
+    let projeto = amostra();
+    let cena = cena_do_caminho(&projeto, &perfil);
+    assert!(cena.motivos.is_empty(), "{:?}", cena.motivos);
+    assert!(!gcode_do_projeto(&projeto, &perfil).arquivos.is_empty());
+    let mut voltas = 0;
+    for chapa in &cena.chapas {
+        for (i, op) in chapa.operacoes.iter().enumerate().skip(1) {
+            let antes = &chapa.operacoes[..i];
+            let troca = antes[i - 1].ferramenta != op.ferramenta;
+            if troca && antes.iter().any(|o| o.ferramenta == op.ferramenta) {
+                let primeiro = &op.tracos[0];
+                assert_eq!(primeiro.tipo, TipoDeTraco::Corte, "T{}", op.ferramenta);
+                voltas += 1;
+            }
+        }
+        // A tabela continua com uma linha por ferramenta.
+        let mut posicoes: Vec<u32> = chapa.ferramentas.iter().map(|f| f.posicao).collect();
+        posicoes.sort_unstable();
+        posicoes.dedup();
+        assert_eq!(posicoes.len(), chapa.ferramentas.len());
+    }
+    assert!(voltas > 0, "nenhuma ferramenta voltou");
 }
 
 /// Os deslocamentos rápidos de um programa, vistos de cima, em micrômetros. Só entende o que o perfil deste

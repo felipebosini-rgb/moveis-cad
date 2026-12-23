@@ -65,6 +65,8 @@ export global Exportacao {
     // Máquina CNC do perfil: "" em `maquina-detalhe` = o perfil não tem.
     in property <string> maquina-detalhe;
     in property <string> maquina-selo;
+    // "" = o perfil grava G-code, ou não tem máquina.
+    in property <string> maquina-gcode-desligado;
     // Importação de máquina: a janela, o resumo e o nome do perfil. `imp-destino`: 0 cria um perfil,
     // 1 troca a máquina de um perfil da empresa, 2 o nome não serve.
     in-out property <bool> importando-maquina: false;
@@ -340,7 +342,11 @@ export component TelaExportacao inherits Dialogo {
                     volta-do-caminho.focus();
                 }
             }
-            volta-do-caminho := FocusScope { }
+            // Só o código lhe dá o foco: nada na tela mostraria que o Tab ou um clique parou aqui.
+            volta-do-caminho := FocusScope {
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+            }
         }
         ComboBox {
             model: Exportacao.perfis;
@@ -393,6 +399,14 @@ export component TelaExportacao inherits Dialogo {
                         cor-texto: Paleta.papel;
                         tamanho: 11px;
                         peso: 600;
+                    }
+                    // Fora da linha de baixo, que é cortada quando o nome da máquina é comprido.
+                    if Exportacao.maquina-gcode-desligado != "": Text {
+                        text: Exportacao.maquina-gcode-desligado;
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: Paleta.erro-texto;
+                        vertical-alignment: center;
                     }
                 }
                 Text {

@@ -342,6 +342,16 @@ fn circulo_no_topo_faz_um_buraco_com_o_numero_de_lados() {
         "24 arestas do contorno, por padrão"
     );
     assert!(s.status().contains("Círculo desenhado"), "{}", s.status());
+    // O topo fica com um furo do tamanho do círculo: a face nova não se sobrepõe à de fora.
+    let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+    let (m, _) = de_geometria(&o.geometria).expect("abre");
+    let furos: Vec<usize> = m
+        .modelo()
+        .faces
+        .values()
+        .flat_map(|f| f.holes.iter().map(Vec::len))
+        .collect();
+    assert_eq!(furos, vec![24], "um furo só, com os 24 lados");
 }
 
 #[test]

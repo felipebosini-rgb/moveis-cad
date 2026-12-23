@@ -2877,7 +2877,12 @@ impl Sessao {
         let obra = self.cena_para_posicionar().objetos.iter().fold(
             vista3d::matematica::Caixa3::VAZIA,
             |c, o| {
-                if matches!(o.referencia, vista3d::ReferenciaObjeto::Parede { .. }) {
+                // Parede e abertura (porta e janela) são envoltória do cômodo: não puxam a posição (I1 da revisão do PR 8).
+                if matches!(
+                    o.referencia,
+                    vista3d::ReferenciaObjeto::Parede { .. }
+                        | vista3d::ReferenciaObjeto::Abertura { .. }
+                ) {
                     c
                 } else {
                     c.uniao(o.caixa)

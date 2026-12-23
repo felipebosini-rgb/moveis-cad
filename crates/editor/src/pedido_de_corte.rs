@@ -31,10 +31,12 @@ pub fn malhas_da_cena(cena: &CenaVista) -> MalhasDaCena {
         if matches!(objeto.referencia, ReferenciaObjeto::Ponto { .. }) {
             continue;
         }
+        // Numa esquadria, as dobradiças, as maçanetas e os pinos ficam de fora da vista (M3 da revisão do PR 8).
+        let do_corte = cena.malha_do_corte(objeto);
         let malha = MalhaCorte {
-            posicoes: objeto.malha.posicoes.clone(),
-            triangulos: objeto.malha.triangulos.clone(),
-            arestas: objeto.malha.arestas.clone(),
+            posicoes: do_corte.posicoes,
+            triangulos: do_corte.triangulos,
+            arestas: do_corte.arestas,
         };
         if malha_servível(&malha) {
             saida.malhas.push(malha);

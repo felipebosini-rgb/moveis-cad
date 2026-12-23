@@ -17,6 +17,8 @@ exemplos = []
 [dependencies]
 modelo.workspace = true
 importador.workspace = true
+# Esquadrias 3D (PR 8): a malha da porta e da janela no vão, função pura de `objetos`.
+objetos.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
 # Só PNG e JPEG (a dependência aprovada): decodifica as fotos do catálogo e grava os PNG da bancada.

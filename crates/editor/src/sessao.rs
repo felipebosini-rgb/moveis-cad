@@ -2493,8 +2493,14 @@ impl Sessao {
                         _ => None,
                     }))
                 }
+                Item::Abertura(a) => {
+                    ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
+                        ReferenciaObjeto::Abertura { abertura } if abertura == a => Some(o.id),
+                        _ => None,
+                    }))
+                }
                 // A vista 3D não tem estes objetos como alvo de seleção: nada a destacar.
-                Item::Abertura(_) | Item::Escada(_) | Item::Ponto(_) | Item::Cobertura(_) => {}
+                Item::Escada(_) | Item::Ponto(_) | Item::Cobertura(_) => {}
             }
         }
         ids.sort_unstable();
@@ -2580,10 +2586,17 @@ impl Sessao {
                         partes: parte.into_iter().collect(),
                     });
                 }
+                (ReferenciaObjeto::Abertura { abertura }, Contexto::Raiz) => {
+                    candidatos.push(Candidato {
+                        item: Item::Abertura(abertura),
+                        partes: parte.into_iter().collect(),
+                    });
+                }
                 (
                     ReferenciaObjeto::Decoracao { .. }
                     | ReferenciaObjeto::ModeloLivre { .. }
                     | ReferenciaObjeto::Parede { .. }
+                    | ReferenciaObjeto::Abertura { .. }
                     | ReferenciaObjeto::Pilar { .. }
                     | ReferenciaObjeto::Viga { .. }
                     | ReferenciaObjeto::Laje { .. }

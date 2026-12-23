@@ -163,6 +163,9 @@ pub enum ReferenciaObjeto {
     Escada { escada: Id<modelo::Escada> },
     /// Parede do projeto (com material padrão ou visual aplicado nas faces).
     Parede { parede: Id<Parede> },
+    /// Porta ou janela de uma parede (PR 8): a esquadria 3D no vão. Clicar nela seleciona a ABERTURA
+    /// (a mesma que a planta seleciona), nunca a parede. Vão sem folha não tem esquadria.
+    Abertura { abertura: Id<Abertura> },
     /// Bancada visual sobre um móvel (estritamente visual, não entra em fabricação).
     Bancada { movel: Id<Movel> },
 }
@@ -1875,6 +1878,16 @@ impl CenaVista {
         self.aparencias.len() as IdAparencia
     }
 
+    /// O id da aparência "Metal" (dobradiça, maçaneta e pino) entre as da cena, se ela existe.
+    /// Quem a acha pelo id (a vista do corte, a reforma) não depende da ordem da tabela.
+    pub(crate) fn id_da_aparencia_metal(aparencias: &[Aparencia]) -> Option<IdAparencia> {
+        let metal = Aparencia::opaca("Metal", COR_METAL, 0.35, 1.0);
+        aparencias
+            .iter()
+            .position(|a| *a == metal)
+            .map(|i| i as IdAparencia + 1)
+    }
+
     /// A aparência metálica das ferragens: a que já está na cena, se há uma igual, ou uma nova.
     /// Assim o tubo do cabideiro e os desenhos compartilham a mesma.
     fn aparencia_metal(&mut self) -> IdAparencia {
@@ -1883,6 +1896,30 @@ impl CenaVista {
             Some(indice) => indice as IdAparencia + 1,
             None => self.adicionar_aparencia(metal),
         }
+    }
+
+    /// A malha que a vista 2D do corte recebe de um objeto (M3 da revisão do PR 8). Numa esquadria, as
+    /// dobradiças, as maçanetas e os pinos (aparência "Metal") não entram: são miúdos, e cada um custa
+    /// triângulos e tempo na vista (a montagem do corte cresce com o quadrado das peças). O resto do objeto,
+    /// e todo objeto que não é esquadria, sai como está. A malha 3D não muda.
+    pub fn malha_do_corte(&self, objeto: &ObjetoVista) -> MalhaMundo {
+        let m = &objeto.malha;
+        if !matches!(objeto.referencia, ReferenciaObjeto::Abertura { .. }) {
+            return m.clone();
+        }
+        let id_metal = Self::id_da_aparencia_metal(&self.aparencias);
+        let sopa = m
+            .triangulos
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| m.aparencias.get(*i).copied() != id_metal || id_metal.is_none())
+            .map(|(i, t)| {
+                let pontos = t.map(|k| m.posicoes[k as usize]);
+                let cor = m.cores.get(i).copied().unwrap_or([255; 4]);
+                let aparencia = m.aparencias.get(i).copied().unwrap_or(0);
+                (pontos, cor, aparencia)
+            });
+        MalhaMundo::de_sopa_com_aparencia(sopa)
     }
 
     /// Acrescenta uma textura e devolve o índice dela (a partir de 0) para [`Aparencia::textura_cor`].
@@ -2404,10 +2441,19 @@ impl CenaVista {
         }
         // Paredes do projeto (sempre presentes para seleção 3D; faces sem material usam aparência padrão).
         // Cada parede é a caixa menos os vãos das suas aberturas (porta, janela, vão), como na planta.
-        let mut aberturas_por_parede: HashMap<Id<Parede>, Vec<&Abertura>> = HashMap::new();
-        for (_, ab) in projeto.aberturas().iter() {
-            aberturas_por_parede.entry(ab.parede).or_default().push(ab);
+        let mut aberturas_por_parede: HashMap<Id<Parede>, Vec<(Id<Abertura>, &Abertura)>> =
+            HashMap::new();
+        for (id_ab, ab) in projeto.aberturas().iter() {
+            aberturas_por_parede
+                .entry(ab.parede)
+                .or_default()
+                .push((id_ab, ab));
         }
+        // Materiais e aparências das esquadrias: uma aparência por material e uma por papel (não uma por
+        // esquadria), para que 200 esquadrias não inchem a tabela.
+        let mut ap_esquadria_branca: Option<IdAparencia> = None;
+        let mut ap_vidro_esquadria: Option<IdAparencia> = None;
+        let mut ap_metal_esquadria: Option<IdAparencia> = None;
         let mut aparencia_parede_padrao: Option<IdAparencia> = None;
         for (id_parede, parede) in projeto.paredes().iter() {
             let dx = parede.fim.x - parede.inicio.x;
@@ -2442,12 +2488,16 @@ impl CenaVista {
                     0.0,
                 ))
             });
+            let aberturas_desta = aberturas_por_parede
+                .get(&id_parede)
+                .map_or(&[][..], Vec::as_slice);
             let vaos = recortes_da_parede(
                 comprimento,
                 parede.altura,
-                aberturas_por_parede
-                    .get(&id_parede)
-                    .map_or(&[][..], Vec::as_slice),
+                &aberturas_desta
+                    .iter()
+                    .map(|(_, ab)| *ab)
+                    .collect::<Vec<_>>(),
             );
             let mut malha = MalhaMundo::caixa_com_vaos_veio(
                 &t,
@@ -2499,6 +2549,49 @@ impl CenaVista {
                 },
             );
             cena.definir_dimensoes(id_objeto, [comprimento, parede.espessura, parede.altura]);
+            // Esquadrias (PR 8): a porta ou a janela de cada abertura, no vão da parede, com a folha do tipo
+            // dela. Vão sem folha não ganha esquadria. Abertura que não cabe inteira na parede sai recortada:
+            // a parede e a esquadria ficam só com o pedaço que sobra dentro dela.
+            for &(id_ab, ab) in aberturas_desta {
+                let Some(malha) = malha_da_esquadria(
+                    &mut cena,
+                    projeto,
+                    parede,
+                    &t,
+                    ab,
+                    &mut por_material,
+                    imagens,
+                    chaves,
+                    [
+                        &mut ap_esquadria_branca,
+                        &mut ap_vidro_esquadria,
+                        &mut ap_metal_esquadria,
+                    ],
+                ) else {
+                    continue;
+                };
+                // Porta ou janela, com o nome do tipo (M5 da revisão do PR 8: a IA lê "Porta", não "Esquadria").
+                let nome = match ab.tipo {
+                    modelo::TipoAbertura::Porta => "Porta",
+                    modelo::TipoAbertura::Janela => "Janela",
+                    _ => "Vão",
+                };
+                let id_objeto = cena.adicionar(
+                    ReferenciaObjeto::Abertura { abertura: id_ab },
+                    nome.to_string(),
+                    malha,
+                );
+                let rotulo = rotulo_unico(nome, nome, &mut rotulos_usados);
+                cena.definir_papel(
+                    id_objeto,
+                    PapelIa {
+                        grupo: rotulo,
+                        tipo: TipoIa::Ambiente,
+                    },
+                );
+                // Medidas próprias da esquadria (largura, espessura da parede, altura), como a parede tem.
+                cena.definir_dimensoes(id_objeto, [ab.largura, parede.espessura, ab.altura]);
+            }
         }
         // Aparências das decorações, por (recurso, material, textura da imagem): um triângulo com UV
         // e material com imagem que se lê usa a textura; os demais, só a cor. Cada imagem do modelo
@@ -2945,6 +3038,98 @@ fn mapas_da_foto(
         relevo: bytes(mapas.relevo),
         rugosidade: bytes(mapas.rugosidade).map(|imagem| MapaDeRugosidade { imagem }),
     }
+}
+
+/// A malha da esquadria de uma abertura (PR 8), no mundo: a função pura `objetos::esquadria` no vão, com
+/// o deslocamento do vão (posição e peitoril) e a transformação da parede. `None` se a abertura não é
+/// porta ou janela, tem medida que a função recusa, ou não tem peça. Abertura que passa da parede sai
+/// recortada no que sobra dentro dela, e a esquadria segue esse mesmo recorte.
+///
+/// As aparências vêm dos caches da cena: o material do detalhe (o mesmo da parede, por `por_material`);
+/// sem material, branco para a folha e o vidro translúcido, como nos objetos; metal para as ferragens.
+#[allow(clippy::too_many_arguments)]
+fn malha_da_esquadria(
+    cena: &mut CenaVista,
+    projeto: &Projeto,
+    parede: &Parede,
+    t: &Transformacao,
+    ab: &Abertura,
+    por_material: &mut HashMap<Option<Id<Material>>, IdAparencia>,
+    imagens: &ImagensDoCatalogo,
+    chaves: &mut ChavesDasTexturas,
+    caches: [&mut Option<IdAparencia>; 3],
+) -> Option<MalhaMundo> {
+    if ab.tipo == modelo::TipoAbertura::Vao {
+        return None;
+    }
+    // O mesmo retângulo que a parede recorta (M1 da revisão do PR 8): a esquadria ocupa o vão que a
+    // parede tirou, sem tolerância própria, então não sobra buraco por fração de milímetro.
+    let [x0, x1, z0, z1] =
+        *recortes_da_parede(parede_comprimento(parede), parede.altura, &[ab]).first()?;
+    let entrada = objetos::esquadria::EntradaDaEsquadria {
+        tipo: ab.tipo,
+        detalhe: ab.detalhe.as_ref(),
+        largura: x1 - x0,
+        altura: z1 - z0,
+        espessura: parede.espessura,
+        sentido: ab.sentido,
+        referencia_positiva: parede.lado_referencia != LadoReferencia::Direito,
+    };
+    let esquadria = objetos::esquadria::esquadria(&entrada).ok()?;
+    if esquadria.e_vazia() {
+        return None;
+    }
+    let [caixilho_branco, vidro, metal] = caches;
+    let material = ab.detalhe.as_ref().and_then(|d| d.material);
+    let mut sopa = Vec::with_capacity(esquadria.triangulos());
+    for peca in &esquadria.pecas {
+        let (ap, cor) = match peca.papel {
+            objetos::esquadria::Papel::Vidro => {
+                let id = *vidro.get_or_insert_with(|| {
+                    let mut a = Aparencia::opaca("Vidro", [204, 226, 235], 0.05, 0.0);
+                    a.transparencia = 0.85;
+                    cena.adicionar_aparencia(a)
+                });
+                (id, [204, 226, 235, 255])
+            }
+            objetos::esquadria::Papel::Metal => {
+                let id = *metal.get_or_insert_with(|| cena.aparencia_metal());
+                (id, [COR_METAL[0], COR_METAL[1], COR_METAL[2], 255])
+            }
+            objetos::esquadria::Papel::Marco | objetos::esquadria::Papel::Folha => {
+                match material.and_then(|mat_id| projeto.obter(mat_id).map(|m| (mat_id, m))) {
+                    Some((mat_id, mat)) => {
+                        let id = *por_material.entry(Some(mat_id)).or_insert_with(|| {
+                            let a = aparencia_do_material(cena, Some(mat), imagens, chaves);
+                            cena.adicionar_aparencia(a)
+                        });
+                        (id, cor_do_material(Some(mat)))
+                    }
+                    None => {
+                        let id = *caixilho_branco.get_or_insert_with(|| {
+                            cena.adicionar_aparencia(Aparencia::opaca(
+                                "Esquadria",
+                                [245, 245, 242],
+                                0.6,
+                                0.0,
+                            ))
+                        });
+                        (id, [245, 245, 242, 255])
+                    }
+                }
+            }
+        };
+        for tri in &peca.triangulos {
+            let p = tri.map(|v| t.aplicar([v[0] + x0, v[1], v[2] + z0]));
+            sopa.push((p, cor, ap));
+        }
+    }
+    Some(MalhaMundo::de_sopa_com_aparencia(sopa))
+}
+
+/// O comprimento do eixo da parede (do início ao fim), em mm.
+fn parede_comprimento(parede: &Parede) -> f64 {
+    (parede.fim.x - parede.inicio.x).hypot(parede.fim.y - parede.inicio.y)
 }
 
 /// A aparência de um material do catálogo (`None` = sem material, que só tem a cor). Acrescenta a
@@ -5670,6 +5855,218 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
             .iter()
             .find(|o| o.referencia == ReferenciaObjeto::Parede { parede })
             .expect("parede na cena 3D")
+    }
+
+    /// PR 8: a porta e a janela de cada abertura são uma esquadria 3D no vão; o vão sem folha não tem.
+    #[test]
+    fn esquadria_so_para_porta_e_janela_e_nao_para_o_vao() {
+        let (projeto, _parede) = projeto_com_parede_e_aberturas(
+            4000.0,
+            2700.0,
+            &[
+                (modelo::TipoAbertura::Porta, 500.0, 800.0, 2100.0, 0.0),
+                (modelo::TipoAbertura::Janela, 1600.0, 1200.0, 1200.0, 1000.0),
+                (modelo::TipoAbertura::Vao, 3000.0, 600.0, 2700.0, 0.0),
+            ],
+        );
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let esquadrias: Vec<&ObjetoVista> = cena
+            .objetos
+            .iter()
+            .filter(|o| matches!(o.referencia, ReferenciaObjeto::Abertura { .. }))
+            .collect();
+        assert_eq!(esquadrias.len(), 2, "porta e janela, não o vão");
+        for o in esquadrias {
+            assert!(!o.malha.triangulos.is_empty());
+            assert!(fechada(&o.malha), "a esquadria é malha fechada");
+        }
+    }
+
+    /// A esquadria fica dentro da caixa da parede: a caixa da obra (colisão, encaixe, enquadramento) não
+    /// muda por causa dela.
+    #[test]
+    fn esquadria_fica_dentro_da_caixa_da_parede() {
+        let (projeto, parede) = projeto_com_parede_e_aberturas(
+            4000.0,
+            2700.0,
+            &[
+                (modelo::TipoAbertura::Porta, 500.0, 800.0, 2100.0, 0.0),
+                (modelo::TipoAbertura::Janela, 1600.0, 1200.0, 1200.0, 1000.0),
+            ],
+        );
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let caixa_da_parede = objeto_da_parede(&cena, parede).caixa;
+        let tol = 1e-6;
+        for o in cena
+            .objetos
+            .iter()
+            .filter(|o| matches!(o.referencia, ReferenciaObjeto::Abertura { .. }))
+        {
+            for p in &o.malha.posicoes {
+                for k in 0..3 {
+                    assert!(
+                        p[k] >= caixa_da_parede.min[k] - tol
+                            && p[k] <= caixa_da_parede.max[k] + tol,
+                        "vértice {p:?} fora da caixa da parede no eixo {k}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// PR 8: clicar na esquadria é clicar na abertura (a referência que a seleção usa), e a fase dela é a
+    /// da abertura, como a da parede é a da parede.
+    #[test]
+    fn esquadria_referencia_a_abertura_e_segue_a_fase_dela() {
+        let (projeto, _parede) = projeto_com_parede_e_aberturas(
+            4000.0,
+            2700.0,
+            &[(modelo::TipoAbertura::Porta, 500.0, 800.0, 2100.0, 0.0)],
+        );
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let (id_ab, ab) = projeto.aberturas().iter().next().expect("uma abertura");
+        assert!(
+            cena.objetos
+                .iter()
+                .any(|o| o.referencia == ReferenciaObjeto::Abertura { abertura: id_ab }),
+            "a esquadria aponta para a abertura dela"
+        );
+        assert_eq!(
+            crate::reforma::fase_do_objeto(
+                &projeto,
+                &ReferenciaObjeto::Abertura { abertura: id_ab }
+            ),
+            Some(ab.fase)
+        );
+    }
+
+    /// M5 (revisão do PR 8): a esquadria sai com o nome do tipo ("Porta" ou "Janela") e com as medidas dela
+    /// (largura, espessura da parede e altura), para o JSON da IA.
+    #[test]
+    fn esquadria_leva_o_nome_do_tipo_e_as_medidas_proprias() {
+        let (projeto, _parede) = projeto_com_parede_e_aberturas(
+            4000.0,
+            2700.0,
+            &[
+                (modelo::TipoAbertura::Porta, 500.0, 800.0, 2100.0, 0.0),
+                (modelo::TipoAbertura::Janela, 1600.0, 1200.0, 1200.0, 1000.0),
+            ],
+        );
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let de = |tipo: modelo::TipoAbertura| {
+            let (id_ab, _) = projeto
+                .aberturas()
+                .iter()
+                .find(|(_, a)| a.tipo == tipo)
+                .expect("a abertura");
+            cena.objetos
+                .iter()
+                .find(|o| o.referencia == ReferenciaObjeto::Abertura { abertura: id_ab })
+                .expect("a esquadria")
+                .clone()
+        };
+        let porta = de(modelo::TipoAbertura::Porta);
+        assert_eq!(porta.nome, "Porta");
+        assert_eq!(porta.dimensoes_mm, Some([800.0, 150.0, 2100.0]));
+        let janela = de(modelo::TipoAbertura::Janela);
+        assert_eq!(janela.nome, "Janela");
+        assert_eq!(janela.dimensoes_mm, Some([1200.0, 150.0, 1200.0]));
+    }
+
+    /// M8 (revisão do PR 8): projeto sem aberturas tem a mesma cena de antes: só a parede, sem esquadria, e
+    /// a malha dela é a caixa de 12 triângulos (a montagem das esquadrias não mexe nela).
+    #[test]
+    fn projeto_sem_aberturas_tem_so_a_parede_com_a_malha_de_antes() {
+        let (projeto, parede) = projeto_com_parede_e_aberturas(4000.0, 2700.0, &[]);
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        assert_eq!(cena.objetos.len(), 1, "só a parede");
+        assert!(
+            !cena
+                .objetos
+                .iter()
+                .any(|o| matches!(o.referencia, ReferenciaObjeto::Abertura { .. })),
+            "nenhuma esquadria sem abertura"
+        );
+        let obj = objeto_da_parede(&cena, parede);
+        assert_eq!(obj.malha.triangulos.len(), 12, "parede sem vão é uma caixa");
+        assert!(fechada(&obj.malha));
+        let outra = CenaVista::montar(&projeto, &CenasImportadas::new());
+        assert_eq!(
+            outra.objetos[0].malha, obj.malha,
+            "a montagem é a mesma nas duas vezes"
+        );
+    }
+
+    /// M3 (revisão do PR 8): a malha do corte 2D não leva as dobradiças, as maçanetas e os pinos da porta; a
+    /// 3D leva. A janela, sem ferragem, sai igual.
+    #[test]
+    fn malha_do_corte_da_porta_nao_leva_ferragem_e_a_janela_sai_igual() {
+        let (projeto, _parede) = projeto_com_parede_e_aberturas(
+            4000.0,
+            2700.0,
+            &[
+                (modelo::TipoAbertura::Porta, 500.0, 800.0, 2100.0, 0.0),
+                (modelo::TipoAbertura::Janela, 1600.0, 1200.0, 1200.0, 1000.0),
+            ],
+        );
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let esquadria_de = |tipo: modelo::TipoAbertura| {
+            let (id_ab, _) = projeto
+                .aberturas()
+                .iter()
+                .find(|(_, a)| a.tipo == tipo)
+                .expect("a abertura");
+            cena.objetos
+                .iter()
+                .find(|o| o.referencia == ReferenciaObjeto::Abertura { abertura: id_ab })
+                .expect("a esquadria")
+        };
+        let metal = Aparencia::opaca("Metal", COR_METAL, 0.35, 1.0);
+        let id_metal = cena
+            .aparencias
+            .iter()
+            .position(|a| *a == metal)
+            .map(|i| i as IdAparencia + 1)
+            .expect("a porta tem ferragem na 3D");
+        let porta = esquadria_de(modelo::TipoAbertura::Porta);
+        assert!(
+            porta.malha.aparencias.contains(&id_metal),
+            "a 3D leva a ferragem"
+        );
+        let corte = cena.malha_do_corte(porta);
+        assert!(corte.triangulos.len() < porta.malha.triangulos.len());
+        assert!(corte.aparencias.iter().all(|a| *a != id_metal));
+        let janela = esquadria_de(modelo::TipoAbertura::Janela);
+        assert_eq!(
+            cena.malha_do_corte(janela).triangulos.len(),
+            janela.malha.triangulos.len(),
+            "a janela não tem ferragem: sai igual"
+        );
+    }
+
+    /// M1 (revisão do PR 8): a porta que passa da parede por fração de milímetro ganha a esquadria, no vão
+    /// que a parede recorta (sem buraco e sem perder a esquadria por tolerância própria).
+    #[test]
+    fn esquadria_de_porta_que_passa_fracao_de_milimetro_da_parede_existe_e_fica_no_vao() {
+        let (projeto, _parede) = projeto_com_parede_e_aberturas(
+            4000.0,
+            2700.0,
+            &[(modelo::TipoAbertura::Porta, 3200.3, 800.0, 2100.0, 0.0)],
+        );
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let (id_ab, _) = projeto.aberturas().iter().next().expect("a porta");
+        let esquadria = cena
+            .objetos
+            .iter()
+            .find(|o| o.referencia == ReferenciaObjeto::Abertura { abertura: id_ab })
+            .expect("a porta de 0,3 mm a mais ainda tem esquadria");
+        for &i in esquadria.malha.triangulos.iter().flatten() {
+            let x = esquadria.malha.posicoes[i as usize][0];
+            assert!(
+                (3200.3 - 1e-6..=4000.0 + 1e-6).contains(&x),
+                "a esquadria sai do vão que a parede recortou: x={x}"
+            );
+        }
     }
 
     /// Na parede de `comprimento` x `altura`, o mundo tem x = posição ao longo do eixo e z = altura.

@@ -1195,6 +1195,10 @@ fn medidas_de_obra_nao_negativas() {
         });
         numero_negativo(&e, janela, campo);
     }
+    // M1 (revisão 2 do PR 8): posição negativa por fração de milímetro é recusada com mensagem, não
+    // cortada em silêncio. Com -0,3 mm a abertura começaria antes da parede; a cena não recebe esse caso.
+    let e = recusa(|tx| tx.alterar(id::<Abertura>(JANELA), |a| a.posicao = -0.3));
+    numero_negativo(&e, janela, "posicao");
     let e = recusa(|tx| tx.alterar(id::<Ambiente>(COZINHA), |a| a.pe_direito = -2600.0));
     numero_negativo(&e, IdQualquer::de(id::<Ambiente>(COZINHA)), "pe_direito");
     let e = recusa(|tx| {

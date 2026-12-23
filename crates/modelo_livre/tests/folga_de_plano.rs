@@ -3,8 +3,9 @@
 //! vira furo + face, e duas linhas que se cruzam por cima do canto torto dão quatro faces. As contas de área são à mão:
 //! o quadrado tem 0,6 × 0,6 = 0,36 m², e a soma das faces tem de dar isso (nunca face sobreposta).
 //!
-//! O cilindro de 360 lados (raio de 5 a 30 mm) prova o outro lado: a folga é a da própria face, então as facetas
-//! vizinhas, que ficam até 9 µm do plano de uma faceta no raio de 30 mm, não se misturam com ela.
+//! O cilindro de 360 lados (raio de 5 a 30 mm) tem uma linha vertical numa faceta e a apaga: as vizinhas ficam iguais.
+//! Isso é guarda do resultado, não prova da folga por face: com folga global de 10 µm o mesmo teste passa (ver o
+//! comentário do teste do cilindro).
 
 use std::f64::consts::{PI, TAU};
 
@@ -200,9 +201,10 @@ fn linha_que_cruza_a_borda_torta_parte_a_borda_pela_folga_do_lado() {
 
 #[test]
 fn apagar_a_diagonal_do_quadrado_torto_volta_a_face_inteira() {
-    // Quadrado torto, diagonal de (0; 0; 0) a (0,6; 0,6; dz) (duas faces, triângulos planos) e apagar a diagonal. A
-    // divisória só se junta se os vértices de um triângulo estão no plano do outro, a 5 ou 9 µm: a folga do par. Conta:
-    // uma face, área 0,36 m² (não 0,18).
+    // Quadrado torto, diagonal de (0; 0; 0) a (0,6; 0,6; dz) (duas faces, triângulos planos) e apagar a diagonal. Conta:
+    // uma face, área 0,36 m² (não 0,18). Quem junta as duas é o núcleo (`heal`, até o `PLANAR` de 10 µm), não a folga de
+    // plano por face: a base (folga de 2 µm) dá o mesmo resultado, e trocar a folga da divisória por 2 µm (M13) não
+    // derruba nenhum teste. O teste é guarda do resultado.
     for dz in [3e-6, 5e-6, 9e-6, -9e-6] {
         let mut m = quadrado_torto(dz);
         desenho::desenhar_linha(&mut m, None, p(0.0, 0.0, 0.0), p(0.6, 0.6, dz), None)
@@ -330,10 +332,13 @@ fn vizinhas_da_faceta(m: &ModeloLivre) -> Vec<Vec<[i64; 3]>> {
 }
 
 #[test]
-fn linha_numa_faceta_do_cilindro_nao_mexe_nas_vizinhas() {
+fn linha_e_apagar_no_meio_da_faceta_do_cilindro_deixam_as_vizinhas_iguais() {
     // Cilindros de 360 lados e raio de 5, 10, 20 e 30 mm. A linha vai do meio da borda de baixo da faceta 0 ao meio da de
-    // cima (vertical, no meio da faceta). Depois de desenhar e de apagar, as faces vizinhas têm os mesmos pontos: a
-    // faceta 1 e a 359 estão a até 9 µm do plano da faceta 0, e a folga dela (2 µm, face plana) não as junta.
+    // cima (vertical, no meio da faceta). Depois de desenhar e de apagar, as faces vizinhas têm os mesmos pontos.
+    // Não prova a folga por face: com folga global de 10 µm (mutação feita), este teste passa, e não achei raio nem
+    // operação com linha simples em que a mistura aparecesse (raios de 5 a 33 mm, facetas 0, 1, 100 e 359, linhas
+    // verticais em várias alturas e linhas de uma faceta à outra). O que ele guarda: a linha numa faceta não mexe nas
+    // vizinhas, e apagá-la volta ao sólido de antes.
     let a = PI / 360.0;
     for raio_mm in [5.0, 10.0, 20.0, 30.0] {
         let raio = raio_mm / 1000.0;

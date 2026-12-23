@@ -997,8 +997,8 @@ fn retangulo_no_plano_da_face_de_outro_objeto_parado() {
         .values()
         .map(|v| v.p.to_array())
         .collect();
-    // A face de baixo da parede que o clique pegou é a da frente (y = 0 no mundo): o retângulo sai nela, com os quatro
-    // cantos em y = 0 e x do lado da parede (x > 0,8 m).
+    // A face que o clique pegou é a da frente da parede: no objeto editado (centrado em -300 mm no mundo) ela cai em
+    // y = 0, e o retângulo sai nela, com os quatro cantos em y = 0 e x do lado da parede (x > 0,8 m).
     let no_plano: Vec<&[f64; 3]> = vs
         .iter()
         .filter(|v| v[1].abs() < 1e-9 && v[0] > 0.8)
@@ -1007,6 +1007,84 @@ fn retangulo_no_plano_da_face_de_outro_objeto_parado() {
         no_plano.len() >= 4,
         "os quatro cantos estão no plano da face: {} (status: {})",
         no_plano.len(),
+        s.status()
+    );
+}
+
+#[test]
+fn retangulo_no_plano_da_face_de_outro_objeto_girado() {
+    // A mesma parede, girada 30 graus em torno de Z. A face que o clique pega é uma das quatro laterais dela, todas
+    // giradas: os quatro cantos do retângulo caem sobre uma delas.
+    let mut s = Sessao::nova();
+    s.definir_viewport(1000.0, 800.0);
+    s.definir_projecao(TipoProjecao::Perspectiva);
+    let id = s.inserir_modelo_livre().expect("inserir");
+    let parede = s.inserir_modelo_livre().expect("parede");
+    s.posicionar_modelo_livre(id, 0.0, 0.0, 0.0, 0.0)
+        .expect("posicionar");
+    s.posicionar_modelo_livre(parede, 800.0, 0.0, 0.0, 30.0)
+        .expect("posicionar");
+    s.enquadrar_tudo();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    let cid_parede = id_na_cena(&mut s, parede);
+    let p1 = no_mundo(&s, parede, [100.0, 0.0, 100.0]);
+    let (x, y) = pixel(&mut s, p1);
+    s.fita_mover(x, y);
+    s.clicar_em(cid_parede, x, y, Modificadores::default());
+    let p2 = no_mundo(&s, parede, [300.0, 0.0, 300.0]);
+    let (x, y) = pixel(&mut s, p2);
+    s.fita_mover(x, y);
+    s.clicar_em(cid_parede, x, y, Modificadores::default());
+    let (m, _) = de_geometria(
+        &s.projeto()
+            .modelos_livres()
+            .obter(id)
+            .expect("objeto")
+            .geometria,
+    )
+    .expect("abre");
+    let vs: Vec<[f64; 3]> = m
+        .modelo()
+        .vertices
+        .values()
+        .map(|v| v.p.to_array())
+        .collect();
+    // Os vértices guardados são locais do objeto editado (em metros, centrado em -300 mm no mundo): leva-os ao mundo
+    // (mm) para comparar com a parede, que também está em mm.
+    let vs: Vec<V3> = vs
+        .iter()
+        .map(|v| no_mundo(&s, id, [v[0] * 1000.0, v[1] * 1000.0, v[2] * 1000.0]))
+        .collect();
+    // Os quatro planos laterais da parede, no mundo: um ponto e a normal unitária de cada um.
+    let sub = |a: V3, b: V3| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let unitario = |v: V3| {
+        let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        [v[0] / n, v[1] / n, v[2] / n]
+    };
+    let origem = no_mundo(&s, parede, [0.0, 0.0, 0.0]);
+    let eixo_x = unitario(sub(no_mundo(&s, parede, [1.0, 0.0, 0.0]), origem));
+    let eixo_y = unitario(sub(no_mundo(&s, parede, [0.0, 1.0, 0.0]), origem));
+    let no_x_do_lado = no_mundo(&s, parede, [LADO_MM, 0.0, 0.0]);
+    let no_y_do_lado = no_mundo(&s, parede, [0.0, LADO_MM, 0.0]);
+    let planos = [
+        (origem, eixo_x),
+        (no_x_do_lado, eixo_x),
+        (origem, eixo_y),
+        (no_y_do_lado, eixo_y),
+    ];
+    let sobre = |(ponto, normal): &(V3, V3)| {
+        vs.iter()
+            .filter(|v| {
+                let d = sub(**v, *ponto);
+                (d[0] * normal[0] + d[1] * normal[1] + d[2] * normal[2]).abs() < 1e-6
+            })
+            .count()
+    };
+    let contagens: Vec<usize> = planos.iter().map(sobre).collect();
+    assert!(
+        contagens.iter().any(|&c| c >= 4),
+        "os cantos do retângulo caem numa lateral girada da parede: {contagens:?} (status: {})",
         s.status()
     );
 }

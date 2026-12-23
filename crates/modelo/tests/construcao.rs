@@ -724,6 +724,7 @@ fn desfazer_e_refazer_insercao_de_comodo() {
                 contorno: retangulo(),
                 pe_direito: None,
                 etiquetas: vec![],
+                medidas_travadas: Vec::new(),
             }))
         })
         .unwrap();

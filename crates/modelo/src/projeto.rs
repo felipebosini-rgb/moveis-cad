@@ -30,7 +30,11 @@ use crate::vista::DefinicaoDeVista;
 /// autor e link junto do objeto). Um programa antigo ignora o campo e o apagaria ao salvar, sem
 /// aviso. A versão 24 também cobre as receitas paramétricas de objetos (`ObjetoMalha::parametrico`),
 /// que um programa antigo apagaria do mesmo jeito.
-pub const VERSAO_FORMATO: u32 = 24;
+///
+/// A versão 25 traz as medidas travadas do cômodo (`Comodo::medidas_travadas`, as medidas conferidas
+/// na obra). Um programa antigo ignoraria o campo e o apagaria ao salvar, sem aviso, e a conferência
+/// da obra se perderia.
+pub const VERSAO_FORMATO: u32 = 25;
 
 /// Dados gerais do projeto.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -127,6 +127,7 @@ fn sala(forro: Option<f64>, marcas_da_janela: &[&str]) -> (Projeto, Id<Nivel>) {
                     ],
                     pe_direito: None,
                     etiquetas: vec![],
+                    medidas_travadas: Vec::new(),
                 });
                 tx.inserir(modelo::Laje {
                     nome: "Laje do teto".into(),
@@ -302,6 +303,7 @@ fn casa_com_comodo_molhado(contorno: Vec<PontoPlanta>, nome: &str) -> Projeto {
             contorno,
             pe_direito: None,
             etiquetas: vec![],
+            medidas_travadas: Vec::new(),
         });
         Ok(())
     })
@@ -408,6 +410,7 @@ fn s3_parede_do_comodo_sem_lado_que_cabe_vira_aviso() {
             ],
             pe_direito: None,
             etiquetas: vec![],
+            medidas_travadas: Vec::new(),
         });
         Ok(())
     })

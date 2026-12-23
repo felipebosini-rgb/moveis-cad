@@ -843,6 +843,7 @@ fn piso_e_forro_com_material_do_acervo_gravam_e_reabrem_no_axarq_autossuficiente
                 ],
                 pe_direito: None,
                 etiquetas: vec![],
+                medidas_travadas: Vec::new(),
             });
             let piso = tx.inserir(Piso {
                 comodo,

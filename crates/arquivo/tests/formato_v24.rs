@@ -141,21 +141,39 @@ fn exemplo_v24_abre_e_e_igual_ao_esperado() {
         Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v24 abre");
     assert_eq!(lido, esperado());
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
+}
 
-    // O que o programa grava (as entradas do pacote esperado) é a pasta do exemplo, byte a byte.
+/// Gravar de novo o exemplo v24 dá o mesmo arquivo, byte a byte, trocando só o número da versão no texto
+/// dos `.json` (24 pela versão atual). O exemplo segue congelado: o rigor do formato está aqui, não só
+/// nos valores lidos.
+#[test]
+fn exemplo_v24_regravado_e_igual_byte_a_byte_trocando_so_o_numero_da_versao() {
     let mut gravado = esperado().para_entradas().unwrap();
     gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
-    let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
-        v.into_iter()
-            .map(|mut e| {
-                if e.nome.ends_with(".json") {
-                    e.bytes.retain(|&b| b != b'\r');
-                }
-                e
-            })
-            .collect()
-    };
-    assert_eq!(gravado, sem_cr(entradas));
+    // O exemplo, sem `\r` nos `.json` e com o número da versão trocado para o atual, em texto.
+    let mut exemplo = ler_pasta(&dados("v24"));
+    for e in exemplo.iter_mut().filter(|e| e.nome.ends_with(".json")) {
+        e.bytes.retain(|&b| b != b'\r');
+        let texto = String::from_utf8(std::mem::take(&mut e.bytes)).expect("json em UTF-8");
+        let trocado = texto
+            .replace(
+                "\"versao_formato\":24",
+                &format!("\"versao_formato\":{VERSAO_FORMATO}"),
+            )
+            .replace(
+                "\"versao_formato\": 24",
+                &format!("\"versao_formato\": {VERSAO_FORMATO}"),
+            );
+        e.bytes = trocado.into_bytes();
+    }
+    assert_eq!(
+        gravado.iter().map(|e| &e.nome).collect::<Vec<_>>(),
+        exemplo.iter().map(|e| &e.nome).collect::<Vec<_>>(),
+        "as mesmas entradas"
+    );
+    for (g, e) in gravado.iter().zip(exemplo.iter()) {
+        assert_eq!(g.bytes, e.bytes, "{} fica igual, só a versão muda", e.nome);
+    }
 }
 
 #[test]
@@ -166,7 +184,15 @@ fn exemplo_v24_abre_como_documento_e_guarda_o_credito() {
     fs::write(&caminho, em_bytes(&ler_pasta(&dados("v24")))).unwrap();
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(a.projeto, projeto_completo_v24());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    // Abrir uma versão anterior avisa uma vez (o programa grava a versão atual ao salvar).
+    assert!(
+        matches!(
+            a.avisos.as_slice(),
+            [Aviso::ArquivoDeVersaoAnterior { arquivo: 24, programa }] if *programa == VERSAO_FORMATO
+        ),
+        "{:?}",
+        a.avisos
+    );
     assert_eq!(
         a.projeto
             .malhas()

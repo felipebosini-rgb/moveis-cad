@@ -54,6 +54,7 @@ fn projeto_com_l(contorno: &[(f64, f64)]) -> (Projeto, Id<Nivel>) {
             contorno: pontos,
             pe_direito: None,
             etiquetas: vec![],
+            medidas_travadas: Vec::new(),
         });
         Ok(())
     })

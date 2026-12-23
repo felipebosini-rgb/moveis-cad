@@ -88,6 +88,7 @@ impl Sessao {
                 contorno,
                 pe_direito: None,
                 etiquetas: Vec::new(),
+                medidas_travadas: Vec::new(),
             });
         }
 

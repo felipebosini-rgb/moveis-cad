@@ -74,6 +74,7 @@ fn casa_em_l() -> Projeto {
                     contorno,
                     pe_direito: None,
                     etiquetas: vec![],
+                    medidas_travadas: Vec::new(),
                 });
             }
             Ok(())

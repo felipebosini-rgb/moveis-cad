@@ -645,6 +645,7 @@ mod testes_pisos_e_forros {
                     contorno: retangulo(4000.0, 3000.0),
                     pe_direito: None,
                     etiquetas: Vec::new(),
+                    medidas_travadas: Vec::new(),
                 });
                 let piso = tx.inserir(Piso {
                     comodo,
@@ -673,6 +674,7 @@ mod testes_pisos_e_forros {
                     contorno: retangulo(1000.0, 1000.0),
                     pe_direito: None,
                     etiquetas: Vec::new(),
+                    medidas_travadas: Vec::new(),
                 });
                 let sem_espessura = tx.inserir(Piso {
                     comodo: outro,

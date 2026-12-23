@@ -67,6 +67,8 @@ pub struct Conversao {
 ///   antigos; só sobe a versão ([`de_22_para_23`]).
 /// - 23 → 24: o crédito do objeto do acervo (`ObjetoMalha::credito`, CC-BY 4.0): campo opcional,
 ///   ausente nos arquivos antigos; só sobe a versão ([`de_23_para_24`]).
+/// - 24 → 25: as medidas travadas do cômodo (`Comodo::medidas_travadas`): campo opcional, ausente
+///   nos arquivos antigos; só sobe a versão ([`de_24_para_25`]).
 ///
 /// Um arquivo da versão 1 passa por todas, em cadeia.
 ///
@@ -168,6 +170,10 @@ pub const CONVERSOES: &[Conversao] = &[
     Conversao {
         de: 23,
         converter: de_23_para_24,
+    },
+    Conversao {
+        de: 24,
+        converter: de_24_para_25,
     },
 ];
 
@@ -321,6 +327,11 @@ pub const CONVERSOES_DE_DIARIO: &[ConversaoDeDiario] = &[
         de: 23,
         registro: de_23_para_24_registro,
         base: de_23_para_24_base,
+    },
+    ConversaoDeDiario {
+        de: 24,
+        registro: de_24_para_25_registro,
+        base: de_24_para_25_base,
     },
 ];
 
@@ -1849,6 +1860,50 @@ pub fn de_23_para_24_base(projeto: &mut Value) -> Result<(), String> {
         desenhos: Map::new(),
     };
     let resultado = de_23_para_24(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
+
+/// 24 → 25 (medidas travadas do cômodo, `Comodo::medidas_travadas`): o campo é opcional e ausente
+/// nos arquivos antigos (nenhum cômodo tinha medida travada); nenhum dado existente muda, só a
+/// versão sobe. Exige `meta.versao_formato == 24`; falha sem mexer em nada se não confere.
+pub fn de_24_para_25(dados: &mut DadosJson) -> Result<(), String> {
+    let meta = dados
+        .projeto
+        .get_mut("meta")
+        .and_then(Value::as_object_mut)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(24) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 24, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 24, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    meta.insert("versao_formato".into(), Value::from(25));
+    Ok(())
+}
+
+/// 24 → 25 sobre um registro do diário.
+pub fn de_24_para_25_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 24)
+}
+
+/// 24 → 25 sobre o projeto de partida do cabeçalho do diário.
+pub fn de_24_para_25_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_24_para_25(&mut dados);
     *projeto = dados.projeto;
     resultado
 }

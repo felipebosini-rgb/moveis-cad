@@ -936,6 +936,7 @@ mod testes {
                     ],
                     pe_direito: None,
                     etiquetas: Vec::new(),
+                    medidas_travadas: Vec::new(),
                 });
                 tx.inserir(Laje {
                     nome: "Laje Térreo".into(),

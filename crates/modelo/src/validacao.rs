@@ -21,7 +21,7 @@
 //!   invariante de que o projeto era válido antes da transação; por isso **nunca aceita o que a
 //!   completa recusa** (teste diferencial em `diferenca/testes.rs`).
 
-use crate::construcao::{ApoioDoPonto, ponto_no_poligono};
+use crate::construcao::{ApoioDoPonto, MedidaTravada, ponto_no_poligono};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::ajuste::{Alvo, Mudanca, Valor};
@@ -37,8 +37,8 @@ use crate::desenho2d::{Documento2D, Entidade2D, Forma2D, mesmo_nome};
 use crate::diferenca::{AlteracaoDesenho, DiferencaDocumento, DiferencaLista};
 use crate::erro::{Erro, MotivoCamadaAtual, TipoEsperado};
 use crate::geometria::{
-    COORDENADA_MAXIMA, DefeitoPoligono, PontoPlanta, TOLERANCIA_POLIGONO, Transformacao,
-    poligono_simples,
+    COORDENADA_MAXIMA, DefeitoPoligono, MAX_PONTOS_CONTORNO, PontoPlanta, TOLERANCIA_POLIGONO,
+    Transformacao, poligono_simples,
 };
 use crate::geometria::{poligono_contido_em, poligonos_se_sobrepoem};
 use crate::id::Id;
@@ -668,6 +668,56 @@ fn contorno(objeto: IdQualquer, campo: &str, pontos: &[PontoPlanta]) -> R {
             campo: campo_proprio,
         },
     })
+}
+
+/// Medidas travadas do cômodo: no máximo [`MAX_PONTOS_CONTORNO`], pontas finitas e dentro de
+/// [`COORDENADA_MAXIMA`], distância maior que zero e sem duas iguais (mesmas pontas, em qualquer
+/// ordem). Não se confere contra o contorno: a trava pode ficar vencida (ver [`MedidaTravada`]).
+fn medidas_travadas(objeto: IdQualquer, medidas: &[MedidaTravada]) -> R {
+    const CAMPO: &str = "medidas_travadas";
+    if medidas.len() > MAX_PONTOS_CONTORNO {
+        return Err(Erro::ListaGrandeDemais {
+            objeto,
+            campo: CAMPO.to_owned(),
+            maximo: MAX_PONTOS_CONTORNO,
+        });
+    }
+    for (i, m) in medidas.iter().enumerate() {
+        for (ponta, nome) in [(m.de, "de"), (m.ate, "ate")] {
+            if !ponta.e_finito() {
+                return Err(Erro::NumeroInvalido {
+                    objeto,
+                    campo: format!("{CAMPO}[{i}].{nome}"),
+                });
+            }
+            if ponta.x.abs() > COORDENADA_MAXIMA || ponta.y.abs() > COORDENADA_MAXIMA {
+                return Err(Erro::CoordenadaForaDoLimite {
+                    objeto,
+                    campo: format!("{CAMPO}[{i}].{nome}"),
+                });
+            }
+        }
+        let valor = m.valor();
+        if valor <= 0.0 {
+            return Err(Erro::NumeroNaoPositivo {
+                objeto,
+                campo: format!("{CAMPO}[{i}]"),
+                valor,
+            });
+        }
+    }
+    for (i, m) in medidas.iter().enumerate() {
+        let repetida = medidas[..i].iter().any(|outra| {
+            (outra.de == m.de && outra.ate == m.ate) || (outra.de == m.ate && outra.ate == m.de)
+        });
+        if repetida {
+            return Err(Erro::ElementoRepetido {
+                objeto,
+                campo: CAMPO.to_owned(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Medidas de forma (só do desenho 3D) presentes têm de ser maiores que zero. Ausente vale o
@@ -1427,6 +1477,7 @@ impl Validador<'_> {
                 obra_positiva(o, "pe_direito", pe)?;
             }
             referencias(d, o, "etiquetas", &c.etiquetas)?;
+            medidas_travadas(o, &c.medidas_travadas)?;
         }
         Ok(())
     }

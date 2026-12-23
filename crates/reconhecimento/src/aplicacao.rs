@@ -876,6 +876,7 @@ impl EstadoConferenciaPlanta {
                     contorno: c.contorno.iter().map(|q| somar(*q, d)).collect(),
                     pe_direito: c.pe_direito,
                     etiquetas: vec![reconhecido],
+                    medidas_travadas: Vec::new(),
                 });
                 mapa_comodos.insert(idx, id_c);
                 comodos_criados.push(id_c);

@@ -90,6 +90,7 @@ fn r1_esquadria_sem_detalhe_nao_bloqueia_o_pdf_final() {
             ],
             pe_direito: None,
             etiquetas: vec![],
+            medidas_travadas: Vec::new(),
         });
         tx.inserir(Piso {
             comodo: c,
@@ -403,6 +404,7 @@ fn cozinha_com_paredes(
             contorno,
             pe_direito: None,
             etiquetas: vec![],
+            medidas_travadas: Vec::new(),
         });
         Ok(())
     })

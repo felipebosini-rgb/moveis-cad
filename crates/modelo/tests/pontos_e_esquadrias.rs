@@ -56,6 +56,7 @@ fn projeto_base() -> (
             ],
             pe_direito: None,
             etiquetas: vec![],
+            medidas_travadas: Vec::new(),
         });
         ids = Some((nivel, amb, parede, comodo));
         Ok::<_, modelo::Erro>(())

@@ -496,6 +496,7 @@ pub fn exemplo_completo() -> Projeto {
                 ],
                 pe_direito: Some(2400.0),
                 etiquetas: vec![],
+                medidas_travadas: Vec::new(),
             },
         )?;
         tx.inserir_com_id(

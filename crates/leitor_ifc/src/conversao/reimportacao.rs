@@ -215,10 +215,13 @@ impl NiveisDepois {
     }
 }
 
-/// O cômodo pode ter sido reagrupado pela pessoa em outro ambiente: o ambiente é o do projeto.
+/// O cômodo pode ter sido reagrupado pela pessoa em outro ambiente: o ambiente é o do projeto. As
+/// medidas travadas (conferidas na obra) são da pessoa: o arquivo não as traz, então ficam as do
+/// projeto, mesmo que o contorno do arquivo tenha mudado.
 pub(crate) fn preservar_comodo(novo: &mut Comodo, atual: &Comodo) {
     novo.ambiente = atual.ambiente;
     novo.etiquetas = atual.etiquetas.clone();
+    novo.medidas_travadas = atual.medidas_travadas.clone();
 }
 
 /// Como o cômodo: a parede pode ter sido levada para outro ambiente.

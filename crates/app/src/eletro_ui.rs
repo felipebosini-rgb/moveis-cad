@@ -1145,6 +1145,7 @@ mod testes {
                         contorno: quadrado(0.0, 3000.0),
                         pe_direito: None,
                         etiquetas: Vec::new(),
+                        medidas_travadas: Vec::new(),
                     });
                     tx.inserir(Comodo {
                         nome: "Lavanderia".into(),
@@ -1153,6 +1154,7 @@ mod testes {
                         contorno: quadrado(3000.0, 4000.0),
                         pe_direito: None,
                         etiquetas: Vec::new(),
+                        medidas_travadas: Vec::new(),
                     });
                     Ok((terreo, sala, lavanderia))
                 })

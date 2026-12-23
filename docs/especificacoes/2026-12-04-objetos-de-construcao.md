@@ -37,6 +37,7 @@ o rótulo da marcenaria (rateio de custo), e o cômodo pode apontar para ele.
 | `contorno` | Polígono fechado simples (ver abaixo) |
 | `pe_direito` | Opcional, maior que zero. `None`: vale o do nível |
 | `etiquetas` | Etiquetas existentes |
+| `medidas_travadas` | Opcional, lista vazia por padrão (desde o formato 25). Cada medida tem duas pontas (`de`, `ate`) finitas e dentro de `COORDENADA_MAXIMA`, distância maior que zero, no máximo `MAX_PONTOS_CONTORNO` medidas, sem repetida. Não é conferida contra o contorno: a trava pode ficar vencida (ver `MedidaTravada`) |
 
 **Piso** (`Piso`, tabela `pisos`). Revestimento de piso de um cômodo.
 

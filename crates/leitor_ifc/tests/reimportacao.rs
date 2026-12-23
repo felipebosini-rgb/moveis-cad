@@ -7,7 +7,9 @@ mod comum;
 
 use comum::{aplicar_e_validar, exportar_exemplo, opcoes};
 use leitor_ifc::{Conversao, OpcoesConversao, TipoObjeto, converter_bytes};
-use modelo::{Ambiente, Fase, Id, Medida, Parede, Projeto, TipoMaterial};
+use modelo::{
+    Ambiente, Comodo, Fase, Id, Medida, MedidaTravada, Parede, PontoPlanta, Projeto, TipoMaterial,
+};
 
 /// Converte o IFC do exportador (perfil `indice`) e devolve a conversão com o projeto de origem.
 fn converter_exemplo(indice: usize) -> (Conversao, Projeto) {
@@ -683,4 +685,118 @@ fn parede_sem_nivel_no_projeto_antigo_nao_conta_como_mudanca_de_nivel() {
             .all(|id| projeto.obter(*id).is_some_and(|p| p.nivel.is_none())),
         "a reimportação deu nível às paredes que o projeto antigo deixava sem nível"
     );
+}
+
+/// Importa a conversão num projeto vazio (a primeira importação, como a tela faz).
+fn importar_no_projeto(conversao: &Conversao) -> Projeto {
+    let mut projeto = Projeto::novo("teste");
+    projeto
+        .transacao("importar", |tx| {
+            conversao
+                .aplicar(tx, &mut |bytes, nome| {
+                    comum::registrar_em_memoria(bytes, nome)
+                })
+                .map_err(|e| match e {
+                    leitor_ifc::ErroAplicacao::Modelo(m) => m,
+                    leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
+                })
+        })
+        .expect("primeira importação");
+    projeto
+}
+
+/// Duas medidas conferidas na obra num cômodo do exemplo.
+fn travas_de_teste() -> Vec<MedidaTravada> {
+    vec![
+        MedidaTravada {
+            de: PontoPlanta::novo(0.0, 0.0),
+            ate: PontoPlanta::novo(3000.0, 0.0),
+        },
+        MedidaTravada {
+            de: PontoPlanta::novo(3000.0, 0.0),
+            ate: PontoPlanta::novo(3000.0, 2500.0),
+        },
+    ]
+}
+
+/// O cômodo que o arquivo do exemplo traz, o primeiro.
+fn primeiro_comodo(conversao: &Conversao) -> Id<Comodo> {
+    conversao
+        .comodos
+        .first()
+        .map(|(id, _)| *id)
+        .expect("o exemplo tem pelo menos um cômodo")
+}
+
+/// Grava as medidas travadas do cômodo no projeto, como a tela faz ao conferir na obra.
+fn conferir_na_obra(projeto: &mut Projeto, id: Id<Comodo>, travas: &[MedidaTravada]) {
+    projeto
+        .transacao("conferir na obra", |tx| {
+            tx.alterar(id, |c| c.medidas_travadas = travas.to_vec())?;
+            Ok(())
+        })
+        .expect("gravar as medidas travadas");
+}
+
+#[test]
+fn reimportar_igual_mantem_as_medidas_travadas_e_conta_como_mantido() {
+    let (conversao, _) = converter_exemplo(0);
+    let mut projeto = importar_no_projeto(&conversao);
+    let id = primeiro_comodo(&conversao);
+    let travas = travas_de_teste();
+    conferir_na_obra(&mut projeto, id, &travas);
+
+    // O arquivo é o mesmo: o cômodo com as travas do projeto é igual, não é "muda".
+    let comparacao = conversao.comparar(&projeto);
+    assert!(comparacao.nada_a_aplicar(), "{comparacao:?}");
+    assert_eq!(comparacao.total_mudam(), 0, "{comparacao:?}");
+    assert_eq!(comparacao.mantidos, total_de_objetos(&conversao));
+
+    reimportar(&mut projeto, &conversao);
+    assert_eq!(
+        projeto
+            .comodos()
+            .obter(id)
+            .map(|c| c.medidas_travadas.clone()),
+        Some(travas)
+    );
+}
+
+#[test]
+fn reimportar_com_contorno_alterado_no_arquivo_mantem_as_medidas_travadas() {
+    let (mut conversao, _) = converter_exemplo(0);
+    let mut projeto = importar_no_projeto(&conversao);
+    let id = primeiro_comodo(&conversao);
+    let travas = travas_de_teste();
+    conferir_na_obra(&mut projeto, id, &travas);
+
+    // O arquivo novo tem o cômodo deslocado 500 mm: o contorno muda, e a trava não é validada
+    // contra ele (pode ficar vencida, e a tela mostra "conferir"). A trava do projeto fica.
+    let contorno_novo: Vec<PontoPlanta> = {
+        let (_, comodo) = conversao
+            .comodos
+            .iter_mut()
+            .find(|(i, _)| *i == id)
+            .expect("o cômodo está no arquivo");
+        for ponto in comodo.contorno.iter_mut() {
+            ponto.x += 500.0;
+        }
+        comodo.contorno.clone()
+    };
+
+    let comparacao = conversao.comparar(&projeto);
+    assert_eq!(
+        comparacao.mudam.get(&TipoObjeto::Comodo),
+        Some(&1),
+        "{comparacao:?}"
+    );
+
+    let resumo = reimportar(&mut projeto, &conversao);
+    assert_eq!(resumo.atualizados, 1);
+    let comodo = projeto
+        .comodos()
+        .obter(id)
+        .expect("o cômodo continua no projeto");
+    assert_eq!(comodo.contorno, contorno_novo, "o contorno vem do arquivo");
+    assert_eq!(comodo.medidas_travadas, travas, "as travas são do projeto");
 }

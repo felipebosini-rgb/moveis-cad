@@ -1374,3 +1374,103 @@ fn linha_do_canto_do_retangulo_ao_canto_do_topo_e_clicavel_nos_seis_casos() {
         }
     }
 }
+
+// --- Rodada 4, item 5: o rodapé só oferece o que o Enter aceita no passo ----------------------------------------------
+
+#[test]
+fn rodape_antes_do_primeiro_ponto_nao_oferece_a_medida() {
+    let (mut s, id) = cena(Vista::Paralela, Pose::Parado);
+    entrar(&mut s, id);
+    // Retângulo: antes do primeiro canto, só pede o canto (o 600;400 é do passo seguinte).
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    clicar_topo_so_mover(&mut s, id, 0.2, 0.2);
+    assert!(
+        s.status().contains("Clique no primeiro canto."),
+        "{}",
+        s.status()
+    );
+    assert!(!s.status().contains("600;400"), "{}", s.status());
+    // Círculo: antes do centro, oferece 32l (muda os lados), e não a medida do raio.
+    s.definir_ferramenta(Ferramenta::Circulo);
+    clicar_topo_so_mover(&mut s, id, 0.2, 0.2);
+    assert!(
+        s.status()
+            .contains("Clique no centro. Ou digite 32l e Enter para mudar os lados."),
+        "{}",
+        s.status()
+    );
+    assert!(!s.status().contains("digite o raio"), "{}", s.status());
+    // Linha: antes do primeiro ponto, não oferece o comprimento.
+    s.definir_ferramenta(Ferramenta::Linha);
+    clicar_topo_so_mover(&mut s, id, 0.2, 0.2);
+    assert!(
+        s.status().contains("Clique no primeiro ponto da linha."),
+        "{}",
+        s.status()
+    );
+    assert!(!s.status().contains("comprimento"), "{}", s.status());
+}
+
+#[test]
+fn rodape_depois_do_primeiro_canto_oferece_a_medida_do_retangulo() {
+    let (mut s, id) = cena(Vista::Paralela, Pose::Parado);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    clicar_topo(&mut s, id, 0.2, 0.2);
+    clicar_topo_so_mover(&mut s, id, 0.5, 0.5);
+    assert!(s.status().contains("600;400"), "{}", s.status());
+}
+
+#[test]
+fn enter_antes_do_primeiro_canto_recusa_a_medida_que_o_rodape_nao_oferece() {
+    // O rodapé, antes do canto, não diz 600;400; e um 600;400 com Enter nesse passo não desenha nada.
+    let (mut s, id) = cena(Vista::Paralela, Pose::Parado);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    clicar_topo_so_mover(&mut s, id, 0.2, 0.2);
+    let antes = contagem(&s, id);
+    for c in "600;400".chars() {
+        s.fita_digitar(c);
+    }
+    s.enter_de_desenho();
+    assert_eq!(contagem(&s, id), antes, "nada desenhado");
+    assert!(
+        s.status().contains("Clique no ponto inicial"),
+        "{}",
+        s.status()
+    );
+}
+
+#[test]
+fn circulo_32l_antes_do_centro_muda_os_lados_como_o_rodape_diz() {
+    for tecla in ["32l", "32s"] {
+        for vista in VISTAS {
+            let (mut s, id) = cena(vista, Pose::Parado);
+            entrar(&mut s, id);
+            s.definir_ferramenta(Ferramenta::Circulo);
+            // Antes do centro: o 32l muda os lados (o rodapé oferece isso) e não é recusado.
+            for c in tecla.chars() {
+                s.fita_digitar(c);
+            }
+            s.enter_de_desenho();
+            assert!(
+                s.status().contains("32 lados"),
+                "{vista:?} {tecla}: {}",
+                s.status()
+            );
+            // Depois, o centro e o raio fazem um círculo de 32 vértices novos.
+            clicar_topo(&mut s, id, 0.5, 0.5);
+            let antes = vertices(&s, id).len();
+            for c in "100".chars() {
+                s.fita_digitar(c);
+            }
+            s.enter_de_desenho();
+            assert_eq!(
+                vertices(&s, id).len() - antes,
+                32,
+                "{vista:?} {tecla}: o círculo tem 32 vértices novos: {}",
+                s.status()
+            );
+        }
+    }
+}

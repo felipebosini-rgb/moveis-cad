@@ -1109,17 +1109,15 @@ impl Sessao {
     fn texto_do_passo_de_desenho(&self, e: &EdicaoLivre) -> Option<String> {
         let comeco = e.desenho.inicio.is_some();
         let texto = match self.ferramenta {
-            Ferramenta::Linha if !comeco => {
-                "Clique no primeiro ponto da linha. Digite o comprimento e Enter, ou Esc sai."
-            }
-            Ferramenta::Retangulo if !comeco => {
-                "Clique no primeiro canto. Ou digite 600;400 e Enter. Esc sai."
-            }
+            // Antes do primeiro ponto, o rodapé só pede o ponto: a medida digitada é do passo seguinte (o Enter a
+            // recusaria aqui, ver `enter_de_desenho`).
+            Ferramenta::Linha if !comeco => "Clique no primeiro ponto da linha. Esc sai.",
+            Ferramenta::Retangulo if !comeco => "Clique no primeiro canto.",
             Ferramenta::Retangulo => {
                 "Clique no canto oposto, ou digite 600;400 e Enter. Esc volta."
             }
             Ferramenta::Circulo if !comeco => {
-                "Clique no centro. Ou digite o raio e Enter. 32l muda os lados. Esc sai."
+                "Clique no centro. Ou digite 32l e Enter para mudar os lados."
             }
             Ferramenta::Circulo => "Clique no raio, ou digite o raio e Enter. Esc volta.",
             Ferramenta::Borracha => {

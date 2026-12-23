@@ -1223,14 +1223,9 @@ impl Sessao {
             return;
         };
         let texto = e.caixa.texto().trim().to_owned();
-        let (Some(inicio), Some(plano)) = (e.desenho.inicio, e.desenho.plano) else {
-            self.mensagem = "Clique no ponto inicial antes de digitar a medida.".to_owned();
-            return;
-        };
-        let cursor = e.cursor;
-        let trava = e.inferencia.trava;
         let ferramenta = self.ferramenta;
-        // `32l` e `32s`: o número de lados do círculo (3 a 360), que fica até fechar o programa.
+        // `32l` e `32s`: o número de lados do círculo (3 a 360), que fica até fechar o programa. Vale antes do centro,
+        // como o rodapé oferece (a medida de forma é que precisa do primeiro ponto).
         if ferramenta == Ferramenta::Circulo
             && let Some(numero) = texto.strip_suffix(['l', 's', 'L', 'S'])
         {
@@ -1246,6 +1241,12 @@ impl Sessao {
             }
             return;
         }
+        let (Some(inicio), Some(plano)) = (e.desenho.inicio, e.desenho.plano) else {
+            self.mensagem = "Clique no ponto inicial antes de digitar a medida.".to_owned();
+            return;
+        };
+        let cursor = e.cursor;
+        let trava = e.inferencia.trava;
         let t = pecas.transformacao;
         let (origem, normal, da_face) = plano_atual(plano, trava);
         let p2 = cursor.and_then(|pos| segundo_ponto_no_plano(&pecas, pos, origem, normal, &t));

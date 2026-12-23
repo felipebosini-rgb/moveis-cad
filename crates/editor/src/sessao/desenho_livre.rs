@@ -458,10 +458,10 @@ impl Sessao {
             }
         };
         let b = inicio.objeto + direcao * (valor_mm / 1000.0);
-        if self.fechar_trecho_de_desenho(inicio, b, AlvoDaCaptura::Nenhum) {
-            if let Some(e) = self.edicao_livre.as_mut() {
-                e.caixa.limpar();
-            }
+        if self.fechar_trecho_de_desenho(inicio, b, AlvoDaCaptura::Nenhum)
+            && let Some(e) = self.edicao_livre.as_mut()
+        {
+            e.caixa.limpar();
         }
     }
 }
@@ -812,9 +812,7 @@ const ALCANCE_DO_DESENHO_M: f64 = 100.0;
 /// de B4.
 fn medidas_do_retangulo_digitadas(texto: &str) -> Result<(f64, f64), String> {
     const AJUDA: &str = "Digite as duas medidas, por exemplo 600;400.";
-    let partes: Vec<&str> = texto
-        .split(|c: char| c == ';' || c == 'x' || c == 'X')
-        .collect();
+    let partes: Vec<&str> = texto.split([';', 'x', 'X']).collect();
     if partes.len() != 2 || partes.iter().any(|p| p.trim().is_empty()) {
         return Err(AJUDA.to_owned());
     }

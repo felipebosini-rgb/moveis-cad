@@ -956,12 +956,12 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
     }
     // No modo de edição, L, R, C e E trocam para linha, retângulo, círculo e borracha (com a caixa vazia): antes do R
     // de girar a peça (B1).
-    if let Some(f) = edicao_livre_ui::ferramenta_da_letra(&e.projeto.sessao, texto) {
-        if !ctrl {
-            e.projeto.sessao.definir_ferramenta(f);
-            redesenhar(app, e);
-            return;
-        }
+    if let Some(f) = edicao_livre_ui::ferramenta_da_letra(&e.projeto.sessao, texto)
+        && !ctrl
+    {
+        e.projeto.sessao.definir_ferramenta(f);
+        redesenhar(app, e);
+        return;
     }
     // Enter livre na vista 3D com um modelo livre selecionado abre o modo de edição.
     if !ctrl

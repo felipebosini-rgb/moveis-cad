@@ -70,6 +70,20 @@ pub fn ponto_do_desenho(inicio: Option<DVec3>, captura: &Captura) -> DVec3 {
     }
 }
 
+/// A direção unitária de um vetor (no sistema do objeto) para a medida digitada (B2): sobre um eixo do objeto, sai o
+/// eixo exato, com sinal (as outras coordenadas são zero, sem ruído de ponto flutuante); senão, o vetor normalizado.
+/// `None` se o vetor é nulo.
+pub fn direcao_da_medida(v: DVec3) -> Option<DVec3> {
+    if v.length() < 1e-300 {
+        return None;
+    }
+    let unitario = v.normalize();
+    Some(match eixo_do_objeto(unitario) {
+        Some((i, sinal)) => EIXOS_DO_OBJETO[i] * sinal,
+        None => unitario,
+    })
+}
+
 /// Ângulo (em radianos) abaixo do qual a câmera olha "quase de lado" para o plano XY do objeto: o plano passa a ser um
 /// vertical, mais de frente. 10 graus.
 const LIMITE_DE_LADO: f64 = 10.0 * std::f64::consts::PI / 180.0;
@@ -270,6 +284,21 @@ mod testes {
             (0.0, 0.0),
             "o eixo: as outras coordenadas são as do início"
         );
+    }
+
+    #[test]
+    fn direcao_da_medida_sobre_eixo_sai_exata_com_ruido_de_ponto_flutuante() {
+        // Um vetor quase no eixo X (ruído de 1e-17 nos outros eixos): a direção é o eixo exato, bit a bit.
+        let d = direcao_da_medida(DVec3::new(0.3, 1e-17, -2e-17)).expect("direção");
+        assert_eq!(d.to_array(), [1.0, 0.0, 0.0]);
+        // Sentido negativo, também exato.
+        let d = direcao_da_medida(DVec3::new(0.0, -0.4, 1e-18)).expect("direção");
+        assert_eq!(d.to_array(), [0.0, -1.0, 0.0]);
+        // Diagonal: não é eixo, sai normalizada.
+        let d = direcao_da_medida(DVec3::new(1.0, 1.0, 0.0)).expect("direção");
+        assert!((d.length() - 1.0).abs() < 1e-15);
+        assert_eq!(d.z, 0.0);
+        assert_eq!(direcao_da_medida(DVec3::ZERO), None);
     }
 
     #[test]

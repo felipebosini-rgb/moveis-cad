@@ -794,6 +794,10 @@ fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
         }
         return;
     }
+    // Com uma ferramenta de desenho, a captura do aperto fica guardada: o soltar pode vir de outro pixel (B6).
+    if botao == 0 {
+        e.projeto.sessao.desenho_apertar(pos);
+    }
     if botao == 0 {
         let id = id_sob_o_cursor(e, pos);
         e.decoracao_pressionada = e.projeto.sessao.alvo_arrastavel_no_id(id);
@@ -870,17 +874,13 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
             } else if e.projeto.sessao.ferramenta().e_de_desenho() {
                 // B6: arrastar com a ferramenta de desenho não é um clique só. Sem início ainda, o ponto do aperto
                 // vira o primeiro clique, e o soltar, o segundo. Com início, vale só o soltar.
-                let press = e.pressionado_em;
-                let k = e.projeto.sessao.escala();
-                let arrastou = ((press.0 - pos.0).powi(2) + (press.1 - pos.1).powi(2)).sqrt()
-                    > LIMIAR_DE_ARRASTO * k;
-                if arrastou && e.projeto.sessao.desenho_esperando_inicio() {
-                    let id_do_aperto = id_sob_o_cursor(e, press);
-                    e.projeto
-                        .sessao
-                        .clicar_em(id_do_aperto, press.0, press.1, mods);
-                }
-                e.projeto.sessao.clicar_em(id, pos.0, pos.1, mods);
+                e.projeto.sessao.soltar_com_desenho(
+                    id,
+                    e.pressionado_em,
+                    pos,
+                    mods,
+                    LIMIAR_DE_ARRASTO,
+                );
             } else {
                 e.projeto.sessao.clicar_em(id, pos.0, pos.1, mods);
             }
@@ -1936,6 +1936,8 @@ fn main() {
                 e.camera_arrastada = false;
                 e.caixa_inicio = None;
                 e.decoracao_pressionada = None;
+                // O ponteiro perdido cancela a borracha no meio do arrasto (B5): nada marca até o próximo aperto.
+                e.projeto.sessao.cancelar_borracha();
                 definir_caixa(&app, None, pos);
                 if e.projeto.sessao.cancelar_arrasto_decoracao() {
                     redesenhar(&app, e);

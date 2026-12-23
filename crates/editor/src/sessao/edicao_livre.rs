@@ -683,7 +683,8 @@ impl Sessao {
         }
         match escolha::escolher(&pecas.contexto(), pos) {
             Escolha::Alvo(a) => {
-                let mut grupo = vec![a];
+                // Uma aresta de círculo escolhe o círculo inteiro (B5): é o que o Delete vai apagar.
+                let mut grupo = super::desenho_livre::arestas_do_mesmo_circulo(&pecas.alvos, a);
                 if contagem >= 2
                     && let Some(modelo) = self.modelo_da_edicao()
                     && let Some(ligados) = pecas.alvos.ligados(&modelo, a, contagem >= 3)
@@ -1108,9 +1109,16 @@ impl Sessao {
             }
             _ => return None,
         };
+        // Com o início, o rodapé diz as medidas correntes da forma (B4); sem ele, o número de lados do círculo.
+        let corrente = match (comeco, e.desenho.medidas.as_deref()) {
+            (true, Some(medidas)) => format!("{medidas}. "),
+            _ => String::new(),
+        };
         Some(match self.ferramenta {
-            Ferramenta::Circulo => format!("{texto} Lados: {}.", self.lados_do_circulo),
-            _ => texto.to_owned(),
+            Ferramenta::Circulo if !comeco => {
+                format!("{corrente}{texto} Lados: {}.", self.lados_do_circulo)
+            }
+            _ => format!("{corrente}{texto}"),
         })
     }
 

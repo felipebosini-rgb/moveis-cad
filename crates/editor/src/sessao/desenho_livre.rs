@@ -22,11 +22,11 @@ use super::Sessao;
 
 /// Um mebibyte, para as mensagens de tamanho.
 const MIB: f64 = 1024.0 * 1024.0;
-use crate::Ferramenta;
 use crate::fita::EixoMundo;
-use crate::inferencia::{self, AlvoDaCaptura, EstadoDaInferencia, TipoCaptura};
+use crate::inferencia::{self, AlvoDaCaptura, Captura, EstadoDaInferencia, TipoCaptura};
 use crate::medida::ler_medida;
 use crate::plano_de_desenho::{self, EIXOS_DO_OBJETO};
+use crate::{Ferramenta, Modificadores};
 
 /// Prazo de uma ação de desenho no núcleo. Passou disso, a ação é recusada e o modelo fica como estava.
 pub(crate) const PRAZO_DA_ACAO: Duration = Duration::from_secs(5);
@@ -91,6 +91,10 @@ pub(crate) struct EstadoDoDesenho {
     pub(crate) plano: Option<PlanoDoClique>,
     /// O que a prévia mostra (linhas em mm no mundo), refeito a cada movimento e a cada tecla.
     pub(crate) previa: Vec<vista3d::Linha3d>,
+    /// As medidas correntes da forma (o rodapé as diz, B4), refeitas com a prévia. `None` sem forma.
+    pub(crate) medidas: Option<String>,
+    /// O aperto de um arrasto com a ferramenta de desenho: o pixel e a captura feita nele (B6).
+    pub(crate) aperto: Option<((f64, f64), Captura)>,
 }
 
 /// Por que a gravação de uma ação de desenho não aconteceu. O projeto não muda em nenhum dos casos.
@@ -122,6 +126,11 @@ impl fmt::Display for ErroDesenhoLivre {
             ErroDesenhoLivre::Projeto(motivo) => write!(f, "{motivo}"),
         }
     }
+}
+
+/// Se o soltar do botão veio de um arrasto (B6): a distância do aperto ao soltar passa de `limiar` (pixels físicos).
+pub(crate) fn e_arrasto(aperto: (f64, f64), solto: (f64, f64), limiar: f64) -> bool {
+    (aperto.0 - solto.0).hypot(aperto.1 - solto.1) > limiar
 }
 
 /// O que `alvo` de uma captura é para o núcleo: uma face, aresta, ponta ou instância do objeto. Os outros (eixo, piso,
@@ -358,10 +367,15 @@ impl Sessao {
     /// Um clique com a ferramenta Linha: o primeiro ponto começa o trecho; o segundo grava a linha.
     pub(crate) fn clicar_linha(&mut self) {
         self.garantir_captura();
-        let Some(e) = self.edicao_livre.as_ref() else {
+        let Some(captura) = self.edicao_livre.as_ref().and_then(|e| e.captura) else {
             return;
         };
-        let Some(captura) = e.captura else {
+        self.clicar_linha_com(captura);
+    }
+
+    /// O clique da linha com a captura dada (a do cursor, ou a do aperto de um arrasto, B6).
+    fn clicar_linha_com(&mut self, captura: Captura) {
+        let Some(e) = self.edicao_livre.as_ref() else {
             return;
         };
         match e.desenho.inicio {
@@ -379,6 +393,62 @@ impl Sessao {
                 }
                 self.fechar_trecho_de_desenho(inicio, b, captura.alvo);
             }
+        }
+    }
+
+    /// O aperto do botão com uma ferramenta de desenho (B6): a captura do ponto do aperto é feita agora e guardada à
+    /// parte, porque o soltar pode vir de outro pixel. Sem o modo, ou com a borracha, não faz nada.
+    pub fn desenho_apertar(&mut self, pos: (f64, f64)) {
+        if self.edicao_livre.is_none()
+            || !matches!(
+                self.ferramenta,
+                Ferramenta::Linha | Ferramenta::Retangulo | Ferramenta::Circulo
+            )
+        {
+            return;
+        }
+        self.mover_na_edicao_livre(pos);
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.desenho.aperto = e.captura.map(|c| (pos, c));
+        }
+    }
+
+    /// O soltar do botão com uma ferramenta de desenho (B6). Arrasto (o soltar longe do aperto, mais que `limiar_px`
+    /// vezes a escala) sem início ainda vale como clique no aperto e clique na soltura; com início, ou sem arrasto,
+    /// vale só o clique da soltura. `id` é a imagem sob o cursor no soltar.
+    pub fn soltar_com_desenho(
+        &mut self,
+        id: u32,
+        aperto: (f64, f64),
+        solto: (f64, f64),
+        mods: Modificadores,
+        limiar_px: f64,
+    ) {
+        let limiar = limiar_px * self.escala();
+        if e_arrasto(aperto, solto, limiar) && self.desenho_esperando_inicio() {
+            self.clicar_no_aperto_do_desenho();
+        }
+        // O soltar é um clique na sua própria captura (a vista pode ter mudado de pixel desde o último movimento).
+        self.fita_mover(solto.0, solto.1);
+        self.clicar_em(id, solto.0, solto.1, mods);
+    }
+
+    /// O primeiro clique de um arrasto com a ferramenta de desenho (B6), feito com a captura guardada no aperto.
+    /// Sem aperto guardado, não faz nada.
+    pub fn clicar_no_aperto_do_desenho(&mut self) {
+        let Some((pos, captura)) = self
+            .edicao_livre
+            .as_mut()
+            .and_then(|e| e.desenho.aperto.take())
+        else {
+            return;
+        };
+        match self.ferramenta {
+            Ferramenta::Linha => self.clicar_linha_com(captura),
+            Ferramenta::Retangulo | Ferramenta::Circulo => {
+                self.clicar_retangulo_ou_circulo_com(pos, captura)
+            }
+            _ => {}
         }
     }
 
@@ -454,7 +524,9 @@ impl Sessao {
                     self.mensagem = "Mova o cursor para indicar a direção da medida.".to_owned();
                     return;
                 }
-                v.normalize()
+                // Sobre um eixo do objeto (capturado), a direção é o eixo unitário exato (B2): as outras coordenadas
+                // do ponto ficam iguais às do início.
+                plano_de_desenho::direcao_da_medida(v).unwrap_or(v)
             }
         };
         let b = inicio.objeto + direcao * (valor_mm / 1000.0);
@@ -809,13 +881,39 @@ pub(crate) fn linhas_da_forma(forma: &Forma, t: &Transformacao) -> Vec<vista3d::
         }
     };
     let n = pontos.len();
-    (0..n)
+    let mut linhas: Vec<vista3d::Linha3d> = (0..n)
         .map(|i| vista3d::Linha3d {
             a: inferencia::mundo_de_metros(t, pontos[i]),
             b: inferencia::mundo_de_metros(t, pontos[(i + 1) % n]),
             cor,
         })
-        .collect()
+        .collect();
+    // O raio do círculo: do centro até o primeiro vértice (a direção do cursor, ou da medida).
+    if let Forma::Circulo { centro, .. } = forma {
+        linhas.push(vista3d::Linha3d {
+            a: inferencia::mundo_de_metros(t, *centro),
+            b: inferencia::mundo_de_metros(t, pontos[0]),
+            cor: COR_DO_RAIO,
+        });
+    }
+    linhas
+}
+
+/// Cor do raio na prévia do círculo (a mesma linha de referência da fita).
+const COR_DO_RAIO: [u8; 4] = [120, 120, 120, 255];
+
+/// As medidas correntes de uma forma, para o rodapé (B4): os dois lados do retângulo, ou o raio e os lados do círculo.
+/// Em mm, com a mesma formatação da fita.
+pub(crate) fn medidas_da_forma(forma: &Forma) -> String {
+    let mm = |m: f64| crate::medida::formatar_mm(m * 1000.0);
+    match forma {
+        Forma::Retangulo(c) => format!(
+            "Medidas: {} x {}",
+            mm((c[1] - c[0]).length()),
+            mm((c[3] - c[0]).length())
+        ),
+        Forma::Circulo { raio, lados, .. } => format!("Raio {}, {} lados", mm(*raio), lados),
+    }
 }
 
 /// Direção do mundo para o sistema do objeto (sem a translação), unitária.
@@ -984,20 +1082,21 @@ impl Sessao {
     /// segundo ponto no plano (sem interseção, atrás da câmera ou longe demais), o clique não faz nada.
     pub(crate) fn clicar_retangulo_ou_circulo(&mut self, pos: (f64, f64)) {
         self.garantir_captura();
+        let Some(captura) = self.edicao_livre.as_ref().and_then(|e| e.captura) else {
+            return;
+        };
+        self.clicar_retangulo_ou_circulo_com(pos, captura);
+    }
+
+    /// O clique do retângulo ou do círculo com a captura dada (a do cursor em `pos`, ou a do aperto de um arrasto).
+    fn clicar_retangulo_ou_circulo_com(&mut self, pos: (f64, f64), captura: Captura) {
         let Some(pecas) = self.pecas_da_edicao() else {
             return;
         };
         let Some(e) = self.edicao_livre.as_ref() else {
             return;
         };
-        let (Some(captura), inicio, plano, trava) = (
-            e.captura,
-            e.desenho.inicio,
-            e.desenho.plano,
-            e.inferencia.trava,
-        ) else {
-            return;
-        };
+        let (inicio, plano, trava) = (e.desenho.inicio, e.desenho.plano, e.inferencia.trava);
         let t = pecas.transformacao;
         match inicio {
             None => {
@@ -1013,8 +1112,10 @@ impl Sessao {
                         (folga.abs() <= 1e-3).then(|| direcao_no_objeto(&t, n_mundo))
                     },
                 );
-                let normal = plano_de_desenho::normal_do_plano(indice_da_trava(trava), face, vista);
-                let da_face = trava.is_none() && face.is_some();
+                // O plano guardado é o de baixo (sem a trava): a trava, se houver, vale por cima em `plano_atual`, e
+                // soltá-la volta a este plano (B4).
+                let normal = plano_de_desenho::normal_do_plano(None, face, vista);
+                let da_face = face.is_some();
                 self.comecar_trecho_de_desenho(origem, captura.ponto, captura.alvo);
                 if let Some(e) = self.edicao_livre.as_mut() {
                     e.desenho.plano = Some(PlanoDoClique {
@@ -1181,24 +1282,25 @@ impl Sessao {
         let trava = e.inferencia.trava;
         let ferramenta = self.ferramenta;
         let lados = self.lados_do_circulo;
-        let previa = match self.pecas_da_edicao() {
+        let (previa, medidas) = match self.pecas_da_edicao() {
             Some(pecas) => {
                 let t = pecas.transformacao;
                 let (origem, normal, da_face) = plano_atual(plano, trava);
                 let p2 =
                     cursor.and_then(|pos| segundo_ponto_no_plano(&pecas, pos, origem, normal, &t));
                 let (vista, subida) = vista_e_subida(&pecas, &t, origem);
-                montar_forma(
+                match montar_forma(
                     ferramenta, origem, normal, da_face, p2, &texto, subida, vista, lados,
-                )
-                .ok()
-                .map(|f| linhas_da_forma(&f, &t))
-                .unwrap_or_default()
+                ) {
+                    Ok(forma) => (linhas_da_forma(&forma, &t), Some(medidas_da_forma(&forma))),
+                    Err(_) => (Vec::new(), None),
+                }
             }
-            None => Vec::new(),
+            None => (Vec::new(), None),
         };
         if let Some(e) = self.edicao_livre.as_mut() {
             e.desenho.previa = previa;
+            e.desenho.medidas = medidas;
         }
     }
 }

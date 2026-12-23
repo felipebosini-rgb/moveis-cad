@@ -1820,7 +1820,7 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             fabricante: None,
             modelo: None,
             comando: None,
-            observacoes: Some("As velocidades, rotações, medidas e alturas são inventadas: não use numa máquina.\nServe de modelo: preencha com os dados da sua máquina e só então tire o `de_exemplo`.".to_owned()),
+            observacoes: Some("As velocidades, rotações, medidas e alturas são inventadas: não use numa máquina.\nServe de modelo: preencha com os dados da sua máquina e só então tire o \"de_exemplo\".".to_owned()),
             exemplo_de_saida: None,
         });
         exemplo.ajustar_para_cnc();

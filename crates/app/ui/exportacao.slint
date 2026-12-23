@@ -5,6 +5,7 @@
 
 import { ComboBox, LineEdit, CheckBox, ListView, ScrollView } from "std-widgets.slint";
 import { Paleta, Botao, Selo, Dialogo, Divisor } from "estilo.slint";
+import { CaminhoUi } from "caminho.slint";
 
 // Uma linha da lista de achados. `nivel`: 0 erro, 1 aviso, 2 informação.
 export struct LinhaExportacao {
@@ -64,6 +65,8 @@ export global Exportacao {
     // Máquina CNC do perfil: "" em `maquina-detalhe` = o perfil não tem.
     in property <string> maquina-detalhe;
     in property <string> maquina-selo;
+    // "" = o perfil grava G-code, ou não tem máquina.
+    in property <string> maquina-gcode-desligado;
     // Importação de máquina: a janela, o resumo e o nome do perfil. `imp-destino`: 0 cria um perfil,
     // 1 troca a máquina de um perfil da empresa, 2 o nome não serve.
     in-out property <bool> importando-maquina: false;
@@ -331,6 +334,19 @@ export component TelaExportacao inherits Dialogo {
             font-size: 14px;
             color: Paleta.texto-suave;
             vertical-alignment: center;
+            // Fechada a janela "Caminho da fresa", o foco volta para cá: o Tab vai ao Perfil, e nenhuma seta troca
+            // o perfil sem querer. Sem isto o foco se perderia, e o Tab andaria no que está atrás desta tela.
+            property <bool> caminho-aberto: CaminhoUi.aberta;
+            changed caminho-aberto => {
+                if (!self.caminho-aberto) {
+                    volta-do-caminho.focus();
+                }
+            }
+            // Só o código lhe dá o foco: nada na tela mostraria que o Tab ou um clique parou aqui.
+            volta-do-caminho := FocusScope {
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+            }
         }
         ComboBox {
             model: Exportacao.perfis;
@@ -384,6 +400,14 @@ export component TelaExportacao inherits Dialogo {
                         tamanho: 11px;
                         peso: 600;
                     }
+                    // Fora da linha de baixo, que é cortada quando o nome da máquina é comprido.
+                    if Exportacao.maquina-gcode-desligado != "": Text {
+                        text: Exportacao.maquina-gcode-desligado;
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: Paleta.erro-texto;
+                        vertical-alignment: center;
+                    }
                 }
                 Text {
                     text: Exportacao.maquina-detalhe != "" ? Exportacao.maquina-detalhe : "Este perfil não tem máquina CNC";
@@ -398,6 +422,14 @@ export component TelaExportacao inherits Dialogo {
                     texto: "Importar máquina…";
                     altura: 36px;
                     clicado => { Exportacao.importar-maquina(); }
+                }
+            }
+            if Exportacao.maquina-detalhe != "": VerticalLayout {
+                alignment: center;
+                Botao {
+                    texto: "Ver caminho da fresa…";
+                    altura: 36px;
+                    clicado => { CaminhoUi.abrir(); }
                 }
             }
         }

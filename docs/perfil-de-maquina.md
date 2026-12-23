@@ -71,7 +71,8 @@ continua X e Y continua Y.
 ## Máquina de exemplo (`maquina.de_exemplo`)
 
 `true` diz que as velocidades, rotações e alturas são inventadas. Com ela, o G-code **nunca** sai (`PF005`),
-e isso é decidido no pacote (`saida_gcode.rs`), não só na tela; a trajetória continua sendo montada, para ver.
+e isso é decidido no pacote (`saida_gcode.rs`), não só na tela; a trajetória continua sendo montada, para ver
+na janela "Caminho da fresa" (`especificacoes/saida-gcode.md`).
 Ausente vale `false`, e falso não é escrito.
 
 O perfil de fábrica "CNC de exemplo (só para ver)" tem a marca. Ela vai junto na cópia do perfil, na troca de

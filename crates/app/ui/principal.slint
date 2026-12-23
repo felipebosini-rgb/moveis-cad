@@ -10,6 +10,8 @@ import {
 } from "estilo.slint";
 import { Exportacao, TelaExportacao, TelaImportarMaquina } from "exportacao.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil, FerramentaDaMaquina, ResumoDaMaquina } from "exportacao.slint";
+import { TelaCaminho, CaminhoUi } from "caminho.slint";
+export { CaminhoUi, PecaCaminhoUi, FerramentaCaminhoUi, MotivoCaminhoUi } from "caminho.slint";
 import { TelaImportacao, TelaArquivoNaoAbre, ImportacaoUi, LinhaImpUi, AchadoSaudeUi } from "importacao.slint";
 import { TelaIfc, IfcUi, NivelIfcUi } from "ifc.slint";
 import { TelaSaidasArquitetura, TelaCadernoArquitetura, SaidasArquitetura } from "saidas_arquitetura.slint";
@@ -2892,6 +2894,7 @@ export component Janela inherits Window {
 
     // ---- exportar para fabricação (a tela está em exportacao.slint)
     if Exportacao.visivel: TelaExportacao { }
+    if CaminhoUi.aberta: TelaCaminho { }
     if Exportacao.importando-maquina: TelaImportarMaquina { }
 
     // ---- saídas da arquitetura (quantitativos e IFC4; o caderno é direto pelo menu)

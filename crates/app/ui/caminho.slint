@@ -1,0 +1,470 @@
+// Janela "Caminho da fresa": a chapa vista de cima, por onde cada ferramenta passa e em que ordem. Fica por
+// cima da tela de exportação. A conta mora no pacote (`fabricacao::caminho_da_fresa`), o desenho em
+// `src/caminho_ui.rs`; aqui ficam os números das peças, a tabela e os botões.
+
+import { ListView } from "std-widgets.slint";
+import { Paleta, Botao, Selo, Dialogo } from "estilo.slint";
+
+// O número de uma peça, no meio dela. Em mm da chapa.
+export struct PecaCaminhoUi {
+    numero: string,
+    x: float,
+    y: float,
+    largura: float,
+    altura: float,
+    com-erro: bool,
+}
+
+export struct FerramentaCaminhoUi {
+    cor: color,
+    nome: string,
+    corte: string,
+    tempo: string,
+    // É a da operação atual.
+    atual: bool,
+}
+
+export struct MotivoCaminhoUi {
+    codigo: string,
+    texto: string,
+}
+
+export global CaminhoUi {
+    in-out property <bool> aberta: false;
+    in property <string> selo;
+    // "G-code desligado", quando o perfil não o grava ("" = ligado).
+    in property <string> gcode-desligado;
+    // Chapa.
+    in property <string> chapa-titulo;
+    in property <int> chapa-indice: 0;
+    in property <int> chapas-total: 0;
+    in property <float> chapa-comprimento: 1;
+    in property <float> chapa-largura: 1;
+    in property <[PecaCaminhoUi]> pecas: [];
+    in property <[FerramentaCaminhoUi]> ferramentas: [];
+    // A linha da ferramenta da operação atual.
+    in property <int> ferramenta-atual: 0;
+    // Por que não há o que desenhar ("" = há).
+    in property <string> sem-desenho;
+    // O que segura o G-code. Vazio = nada.
+    in property <[MotivoCaminhoUi]> motivos: [];
+    in property <string> faixa;
+    // Operação: índice a partir de 0.
+    in property <int> operacao-indice: 0;
+    in property <int> operacoes-total: 0;
+    in property <string> operacao-titulo;
+    in property <string> operacao-peca;
+    in property <string> operacao-ferramenta;
+    in property <string> operacao-corte;
+    // Vista: zoom 1 = a chapa inteira; o centro em mm da chapa.
+    in property <float> zoom: 1;
+    in property <float> centro-x: 0;
+    in property <float> centro-y: 0;
+    // Sobe quando a chapa ou a operação mudam: refaz a imagem e rola a tabela até a ferramenta atual.
+    in property <int> versao: 0;
+
+    callback abrir();
+    callback fechar();
+    callback ir-para-chapa(int);
+    callback ir-para-operacao(int);
+    callback enquadrar();
+    // Passo da roda; distância do ponteiro ao meio da área (px); px por mm com zoom 1.
+    callback roda(float, float, float, float);
+    // Quanto o ponteiro andou (px); px por mm de agora.
+    callback arrastar(float, float, float);
+    // Largura e altura (px físicos), px físicos por mm, centro (mm), px físicos por px, versão.
+    pure callback imagem(float, float, float, float, float, float, int) -> image;
+}
+
+component Celula inherits Text {
+    font-size: 13px;
+    color: Paleta.texto;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+component Nota inherits Text {
+    font-size: 12px;
+    color: Paleta.texto-suave;
+    wrap: word-wrap;
+}
+
+component Desenho inherits Rectangle {
+    // px por mm: a chapa inteira cabe com uma folga em volta.
+    property <float> escala-base: max(0.001, min(
+        (self.width - 24px) / 1px / max(1, CaminhoUi.chapa-comprimento),
+        (self.height - 24px) / 1px / max(1, CaminhoUi.chapa-largura)));
+    property <float> escala: self.escala-base * CaminhoUi.zoom;
+    clip: true;
+    background: Paleta.creme;
+    border-width: 1px;
+    border-color: Paleta.borda;
+
+    if CaminhoUi.sem-desenho == "": Image {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        image-fit: fill;
+        source: CaminhoUi.imagem(
+            self.width / 1phx, self.height / 1phx, root.escala * (1px / 1phx),
+            CaminhoUi.centro-x, CaminhoUi.centro-y, 1px / 1phx, CaminhoUi.versao);
+    }
+    if CaminhoUi.sem-desenho == "": Rectangle {
+        for peca in CaminhoUi.pecas: Rectangle {
+            property <length> meio-x: root.width / 2 + (peca.x - CaminhoUi.centro-x) * root.escala * 1px;
+            property <length> meio-y: root.height / 2 - (peca.y - CaminhoUi.centro-y) * root.escala * 1px;
+            x: self.meio-x - self.width / 2;
+            y: self.meio-y - self.height / 2;
+            width: numero.preferred-width + 8px;
+            height: 18px;
+            border-radius: 4px;
+            background: peca.com-erro ? #fbeeeae0 : #fffdf8c0;
+            // O número que não cabe na peça aparece quando o zoom deixa.
+            visible: peca.largura * root.escala * 1px > self.width && peca.altura * root.escala * 1px > self.height;
+            numero := Text {
+                text: peca.numero;
+                font-family: Paleta.mono;
+                font-size: 13px;
+                color: peca.com-erro ? Paleta.erro-texto : Paleta.texto-suave;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+    if CaminhoUi.sem-desenho != "": Text {
+        x: 40px;
+        width: parent.width - 80px;
+        text: CaminhoUi.sem-desenho;
+        font-size: 14px;
+        color: Paleta.texto-suave;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    toque := TouchArea {
+        property <length> antes-x;
+        property <length> antes-y;
+        enabled: CaminhoUi.sem-desenho == "";
+        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down) {
+                self.antes-x = self.mouse-x;
+                self.antes-y = self.mouse-y;
+            }
+        }
+        moved => {
+            CaminhoUi.arrastar((self.mouse-x - self.antes-x) / 1px, (self.mouse-y - self.antes-y) / 1px, root.escala);
+            self.antes-x = self.mouse-x;
+            self.antes-y = self.mouse-y;
+        }
+        scroll-event(ev) => {
+            CaminhoUi.roda(
+                ev.delta-y / 1px,
+                (self.mouse-x - self.width / 2) / 1px, (self.mouse-y - self.height / 2) / 1px,
+                root.escala-base);
+            accept
+        }
+    }
+}
+
+// A barra que anda pelas operações: clicar ou arrastar.
+component BarraDeOperacoes inherits Rectangle {
+    property <float> parte: CaminhoUi.operacoes-total == 0 ? 0 : (CaminhoUi.operacao-indice + 1) / CaminhoUi.operacoes-total;
+    accessible-role: slider;
+    accessible-label: "Operação";
+    accessible-value: CaminhoUi.operacao-indice + 1;
+    accessible-value-minimum: 1;
+    accessible-value-maximum: CaminhoUi.operacoes-total;
+    function ir() {
+        if (CaminhoUi.operacoes-total > 0) {
+            CaminhoUi.ir-para-operacao(clamp(ceil(area.mouse-x / area.width * CaminhoUi.operacoes-total), 1, CaminhoUi.operacoes-total) - 1);
+        }
+    }
+    Rectangle {
+        height: 8px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 4px;
+        background: Paleta.borda;
+        Rectangle {
+            x: 0px;
+            width: parent.width * root.parte;
+            border-radius: 4px;
+            background: Paleta.petroleo;
+        }
+    }
+    if CaminhoUi.operacoes-total > 0: Rectangle {
+        x: clamp(root.width * root.parte - self.width / 2, 0px, root.width - self.width);
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: Paleta.petroleo;
+        border-width: 2px;
+        border-color: Paleta.papel;
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                root.ir();
+            }
+        }
+        moved => { root.ir(); }
+    }
+}
+
+component PainelLateral inherits VerticalLayout {
+    in property <length> altura;
+    property <bool> com-erro: CaminhoUi.motivos.length > 0;
+    // O que sobra para a tabela (e para os motivos, se há) depois dos textos e do quadro da operação.
+    property <length> sobra: root.altura - 284px;
+    property <length> altura-da-tabela: min(
+        // Sem ferramenta, a linha que diz isso ocupa o lugar de uma.
+        max(1, CaminhoUi.ferramentas.length) * 24px,
+        max(48px, root.com-erro ? root.sobra * 0.45 : root.sobra));
+    width: 320px;
+    height: root.altura;
+    spacing: 8px;
+    alignment: start;
+
+    HorizontalLayout {
+        height: 20px;
+        spacing: 8px;
+        padding-right: 12px;
+        Text {
+            text: "Ferramentas nesta chapa";
+            font-size: 14px;
+            font-weight: 600;
+            color: Paleta.texto;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Celula { text: "corte"; width: 62px; horizontal-alignment: right; color: Paleta.texto-suave; }
+        Celula { text: "tempo"; width: 58px; horizontal-alignment: right; color: Paleta.texto-suave; }
+    }
+    if CaminhoUi.ferramentas.length == 0: Celula {
+        height: root.altura-da-tabela;
+        text: "Nenhum caminho montado.";
+        color: Paleta.texto-suave;
+    }
+    if CaminhoUi.ferramentas.length > 0: ListView {
+        property <length> linha: 24px;
+        // Mudou a operação ou a altura da tabela: a linha da ferramenta atual volta à vista.
+        property <int> versao: CaminhoUi.versao;
+        function mostrar-a-atual() {
+            let topo = CaminhoUi.ferramenta-atual * self.linha;
+            if (-self.content-y > topo) {
+                self.content-y = -topo;
+            } else if (topo + self.linha + self.content-y > self.height) {
+                self.content-y = self.height - topo - self.linha;
+            }
+        }
+        init => { self.mostrar-a-atual(); }
+        changed versao => { self.mostrar-a-atual(); }
+        changed height => { self.mostrar-a-atual(); }
+        height: root.altura-da-tabela;
+        for f in CaminhoUi.ferramentas: Rectangle {
+            height: 24px;
+            border-radius: 4px;
+            background: f.atual ? Paleta.hover : transparent;
+            HorizontalLayout {
+                spacing: 8px;
+                padding-left: 4px;
+                padding-right: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 14px;
+                        height: 14px;
+                        border-radius: 3px;
+                        background: f.cor;
+                    }
+                }
+                Celula { text: f.nome; horizontal-stretch: 1; min-width: 0px; font-weight: f.atual ? 600 : 400; }
+                Celula { text: f.corte; width: 62px; horizontal-alignment: right; }
+                Celula { text: f.tempo; width: 58px; horizontal-alignment: right; }
+            }
+        }
+    }
+    Nota { text: "Só o tempo de corte: não conta viagens nem trocas."; }
+    Rectangle {
+        height: 100px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Paleta.borda;
+        background: Paleta.campo;
+        VerticalLayout {
+            padding: 10px;
+            spacing: 2px;
+            alignment: center;
+            Celula { text: CaminhoUi.operacao-titulo; font-size: 14px; font-weight: 600; }
+            Celula { text: CaminhoUi.operacao-peca; font-size: 14px; }
+            Celula { text: CaminhoUi.operacao-ferramenta; color: Paleta.texto-suave; }
+            Celula { text: CaminhoUi.operacao-corte; color: Paleta.texto-suave; }
+        }
+    }
+    Nota { text: "Tracejado: viagem, sem cortar. A primeira da chapa e a de depois de cada troca de ferramenta não aparecem: não se sabe de onde a máquina vem. Cinza: ainda não cortado. Bolinha: a ferramenta no fim da operação."; }
+    Nota { text: "O desenho não mostra a subida à altura de troca nem as linhas de começo e fim do programa."; }
+    if root.com-erro: Rectangle {
+        height: max(80px, root.sobra - root.altura-da-tabela);
+        border-width: 1px;
+        border-color: Paleta.erro-borda;
+        background: Paleta.erro-fundo;
+        ListView {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            for m in CaminhoUi.motivos: Rectangle {
+                height: motivo.preferred-height + 12px;
+                motivo := Text {
+                    x: 10px;
+                    y: 6px;
+                    width: parent.width - 24px;
+                    text: m.codigo + "  " + m.texto;
+                    font-size: 12px;
+                    color: Paleta.erro-texto;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+component CartaoCaminho inherits Dialogo {
+    largura: 1880px;
+    altura: 1040px;
+    property <bool> com-erro: CaminhoUi.motivos.length > 0;
+    property <length> altura-do-meio: max(400px, root.altura-util - 96px - (root.com-erro ? 42px : 0px));
+
+    HorizontalLayout {
+        height: 36px;
+        spacing: 10px;
+        Text {
+            text: "Caminho da fresa";
+            font-family: Paleta.titulo;
+            font-size: 22px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            if CaminhoUi.selo != "": Selo {
+                texto: CaminhoUi.selo;
+                fundo: Paleta.ambar-borda;
+                cor-texto: Paleta.papel;
+                tamanho: 11px;
+                peso: 600;
+            }
+        }
+        if CaminhoUi.gcode-desligado != "": Text {
+            text: CaminhoUi.gcode-desligado;
+            font-size: 13px;
+            font-weight: 600;
+            color: Paleta.erro-texto;
+            vertical-alignment: center;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Botao {
+            texto: "‹";
+            altura: 36px;
+            habilitado: CaminhoUi.chapa-indice > 0;
+            clicado => { CaminhoUi.ir-para-chapa(CaminhoUi.chapa-indice - 1); }
+        }
+        titulo-da-chapa := Text {
+            text: CaminhoUi.chapa-titulo;
+            width: min(self.preferred-width, CaminhoUi.gcode-desligado != "" ? 270px : 400px);
+            font-size: 14px;
+            color: Paleta.texto;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        Botao {
+            texto: "›";
+            altura: 36px;
+            habilitado: CaminhoUi.chapa-indice + 1 < CaminhoUi.chapas-total;
+            clicado => { CaminhoUi.ir-para-chapa(CaminhoUi.chapa-indice + 1); }
+        }
+        Botao {
+            texto: "Enquadrar";
+            altura: 36px;
+            clicado => { CaminhoUi.enquadrar(); }
+        }
+        Botao {
+            texto: "Fechar";
+            altura: 36px;
+            clicado => { CaminhoUi.fechar(); }
+        }
+    }
+    if root.com-erro: Rectangle {
+        height: 30px;
+        border-radius: 6px;
+        background: Paleta.erro-texto;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 12px;
+            Text {
+                text: "Com erro: não grava G-code";
+                font-size: 14px;
+                font-weight: 600;
+                color: Paleta.papel;
+                vertical-alignment: center;
+            }
+            Text {
+                text: CaminhoUi.faixa;
+                font-size: 13px;
+                color: Paleta.papel;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+                min-width: 0px;
+            }
+        }
+    }
+    HorizontalLayout {
+        height: root.altura-do-meio;
+        spacing: 16px;
+        Desenho { horizontal-stretch: 1; }
+        PainelLateral { altura: root.altura-do-meio; }
+    }
+    HorizontalLayout {
+        height: 36px;
+        spacing: 10px;
+        Botao {
+            texto: "◀";
+            altura: 36px;
+            habilitado: CaminhoUi.operacao-indice > 0;
+            clicado => { CaminhoUi.ir-para-operacao(CaminhoUi.operacao-indice - 1); }
+        }
+        BarraDeOperacoes { horizontal-stretch: 1; }
+        Botao {
+            texto: "▶";
+            altura: 36px;
+            habilitado: CaminhoUi.operacao-indice + 1 < CaminhoUi.operacoes-total;
+            clicado => { CaminhoUi.ir-para-operacao(CaminhoUi.operacao-indice + 1); }
+        }
+    }
+}
+
+// Enquanto a janela está aberta, o teclado e a roda são dela: o que está por baixo (o seletor de perfil da
+// exportação, a planta) não muda. Toda tecla para aqui, inclusive o Tab, que levaria o foco para trás.
+export component TelaCaminho inherits FocusScope {
+    init => { self.focus(); }
+    key-pressed(ev) => {
+        if (ev.text == Key.Escape) {
+            CaminhoUi.fechar();
+        } else if (ev.text == Key.LeftArrow) {
+            CaminhoUi.ir-para-operacao(CaminhoUi.operacao-indice - 1);
+        } else if (ev.text == Key.RightArrow) {
+            CaminhoUi.ir-para-operacao(CaminhoUi.operacao-indice + 1);
+        }
+        accept
+    }
+    // Por baixo do cartão: a roda que o desenho e as listas não usam para aqui.
+    TouchArea {
+        scroll-event(_) => { accept }
+    }
+    CartaoCaminho { }
+}

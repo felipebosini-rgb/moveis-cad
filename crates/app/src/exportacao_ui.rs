@@ -25,7 +25,8 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::arquivo_ui::Ctx;
 use crate::{
-    EdicaoPerfil, Estado, Exportacao, Janela, LinhaExportacao, configuracao_disco, maquina_ui,
+    EdicaoPerfil, Estado, Exportacao, Janela, LinhaExportacao, caminho_ui, configuracao_disco,
+    maquina_ui,
 };
 
 /// Nome da subpasta dos perfis da empresa, dentro da pasta de configuração.
@@ -615,6 +616,8 @@ pub(crate) fn agir(
     let t = t.get_or_insert_with(TelaDeExportacao::do_disco);
     t.projeto_trocou(e.trocas_de_projeto);
     f(&app, t, &mut e);
+    // O perfil pode ter trocado: a janela "Caminho da fresa" do outro fecha.
+    caminho_ui::conferir(&app, &e, Some(t.perfil()));
     espelhar(&app, t, e.projeto.sessao.projeto());
 }
 

@@ -658,82 +658,6 @@ mod testes {
         );
     }
 
-    /// Tempo por clique e por movimento com 20 mil linhas (B10). Só faz sentido em release:
-    /// `cargo test --release -p editor --lib tempo_de_clique -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "medição: rode em release com --ignored --nocapture"]
-    fn tempo_de_clique_e_de_movimento_com_20_mil_linhas() {
-        use std::time::Instant;
-        let (mut s, id) = sessao_com_caixa();
-        s.entrar_na_edicao_livre(id).expect("entrar");
-        s.esvaziar_modelo_livre_para_teste(id);
-        let mut m = modelo_livre::ModeloLivre::novo();
-        for i in 0..200 {
-            for j in 0..100 {
-                let (x, y) = (i as f64 * 0.05, j as f64 * 0.05);
-                modelo_livre::desenho::desenhar_linha(
-                    &mut m,
-                    None,
-                    modelo_livre::DVec3::new(x, y, 0.0),
-                    modelo_livre::DVec3::new(x + 0.03, y, 0.0),
-                    None,
-                )
-                .expect("linha");
-            }
-        }
-        let geo = modelo_livre::para_geometria(&m).expect("geometria");
-        s.gravar_geometria_livre(id, geo, "Teste").expect("gravar");
-        s.sair_da_edicao_livre();
-        s.projeto()
-            .modelos_livres()
-            .obter(id)
-            .expect("ainda no projeto");
-        // Cliques fora do modo, em pixels espalhados pela vista (a maioria sem linha ao alcance).
-        let mut tempos = Vec::new();
-        for k in 0..100 {
-            let (x, y) = (
-                60.0 + (k as f64 * 9.7) % 880.0,
-                40.0 + (k as f64 * 13.1) % 700.0,
-            );
-            let t = Instant::now();
-            s.clicar_em(0, x, y, crate::Modificadores::default());
-            tempos.push(t.elapsed().as_secs_f64() * 1000.0);
-        }
-        tempos.sort_by(f64::total_cmp);
-        println!(
-            "TEMPO clique fora do modo, 20 mil linhas: media {:.2} ms, p95 {:.2} ms, max {:.2} ms",
-            tempos.iter().sum::<f64>() / tempos.len() as f64,
-            tempos[tempos.len() * 95 / 100],
-            tempos[tempos.len() - 1]
-        );
-        // No modo: o primeiro clique e os movimentos com a linha elástica.
-        s.entrar_na_edicao_livre(id).expect("entrar");
-        s.definir_ferramenta(Ferramenta::Linha);
-        let t = Instant::now();
-        s.clicar_em(0, 500.0, 400.0, crate::Modificadores::default());
-        println!(
-            "TEMPO primeiro clique da linha, 20 mil linhas: {:.2} ms",
-            t.elapsed().as_secs_f64() * 1000.0
-        );
-        let mut moves = Vec::new();
-        for k in 0..100 {
-            let (x, y) = (
-                300.0 + (k as f64 * 5.3) % 400.0,
-                250.0 + (k as f64 * 7.9) % 300.0,
-            );
-            let t = Instant::now();
-            s.fita_mover(x, y);
-            moves.push(t.elapsed().as_secs_f64() * 1000.0);
-        }
-        moves.sort_by(f64::total_cmp);
-        println!(
-            "TEMPO movimento com a prévia da linha, 20 mil linhas: media {:.2} ms, p95 {:.2} ms, max {:.2} ms",
-            moves.iter().sum::<f64>() / moves.len() as f64,
-            moves[moves.len() * 95 / 100],
-            moves[moves.len() - 1]
-        );
-    }
-
     #[test]
     fn modelo_vazio_nao_quebra_enquadrar_nem_a_proxima_insercao() {
         let (mut s, id) = sessao_com_caixa();
@@ -1625,9 +1549,18 @@ mod testes_do_modelo_vazio_e_das_linhas {
         let b = [0.4, 0.1, 0.0];
         clicar_no_mundo(&mut s, id, [a[0] * 1000.0, a[1] * 1000.0, 0.0].into());
         clicar_no_mundo(&mut s, id, [b[0] * 1000.0, b[1] * 1000.0, 0.0].into());
-        let o = s.projeto().modelos_livres().obter(id).expect("o objeto fica");
+        let o = s
+            .projeto()
+            .modelos_livres()
+            .obter(id)
+            .expect("o objeto fica");
         let (m, _) = de_geometria(&o.geometria).expect("abre");
-        assert_eq!(m.modelo().edges.len(), 1, "uma linha gravada do zero: {}", s.status());
+        assert_eq!(
+            m.modelo().edges.len(),
+            1,
+            "uma linha gravada do zero: {}",
+            s.status()
+        );
     }
 
     #[test]
@@ -1643,12 +1576,8 @@ mod testes_do_modelo_vazio_e_das_linhas {
         };
         let linhas = linhas_da_forma(&circulo, &t);
         assert_eq!(linhas.len(), 9, "8 lados e o raio");
-        let retangulo = Forma::Retangulo([
-            DVec3::ZERO,
-            DVec3::X,
-            DVec3::new(1.0, 1.0, 0.0),
-            DVec3::Y,
-        ]);
+        let retangulo =
+            Forma::Retangulo([DVec3::ZERO, DVec3::X, DVec3::new(1.0, 1.0, 0.0), DVec3::Y]);
         assert_eq!(linhas_da_forma(&retangulo, &t).len(), 4);
     }
 
@@ -1673,7 +1602,10 @@ mod testes_do_modelo_vazio_e_das_linhas {
 
     #[test]
     fn e_arrasto_so_passa_do_limiar() {
-        assert!(!e_arrasto((0.0, 0.0), (4.0, 0.0), 4.0), "no limiar não é arrasto");
+        assert!(
+            !e_arrasto((0.0, 0.0), (4.0, 0.0), 4.0),
+            "no limiar não é arrasto"
+        );
         assert!(e_arrasto((0.0, 0.0), (4.1, 0.0), 4.0));
         assert!(!e_arrasto((5.0, 5.0), (5.0, 5.0), 4.0));
     }
@@ -1689,7 +1621,10 @@ mod testes_do_modelo_vazio_e_das_linhas {
             .expect("na cena");
         let caixa = s.cena().objeto(cid).expect("objeto").caixa;
         // As pontas (100 mm e 500 mm em x) estão na caixa: ela não é vazia nem começa na origem.
-        assert!(caixa.min[0] <= 100.0 + 1e-6 && caixa.max[0] >= 500.0 - 1e-6, "{caixa:?}");
+        assert!(
+            caixa.min[0] <= 100.0 + 1e-6 && caixa.max[0] >= 500.0 - 1e-6,
+            "{caixa:?}"
+        );
         let novo = s.inserir_modelo_livre().expect("segundo");
         let cid2 = s
             .cena()
@@ -1700,7 +1635,14 @@ mod testes_do_modelo_vazio_e_das_linhas {
             caixa2.min[0] >= caixa.max[0] - 1e-6,
             "a inserção seguinte fica depois das pontas da linha: {caixa2:?} {caixa:?}"
         );
-        assert!(s.cena().caixa().min.iter().chain(&s.cena().caixa().max).all(|c| c.is_finite()));
+        assert!(
+            s.cena()
+                .caixa()
+                .min
+                .iter()
+                .chain(&s.cena().caixa().max)
+                .all(|c| c.is_finite())
+        );
     }
 
     #[test]
@@ -1733,6 +1675,150 @@ mod testes_do_modelo_vazio_e_das_linhas {
                 .any(|a| matches!(a, modelo_livre::AlvoRef::Aresta(_))),
             "a linha de dentro, atrás da face, não é escolhida: {:?}",
             s.escolhidos_livres()
+        );
+    }
+
+    /// Tempo de cada clique que de fato desenha, e de cada movimento com a prévia, com N linhas soltas no modelo (B10).
+    /// Só faz sentido em release: `cargo test --release -p editor --lib tempo_de_clique_que_desenha -- --ignored
+    /// --nocapture`. As entidades são linhas soltas acima da caixa; os cliques desenham no topo da caixa.
+    #[test]
+    #[ignore = "medição: rode em release com --ignored --nocapture"]
+    fn tempo_de_clique_que_desenha_e_de_movimento_com_5_e_20_mil_entidades() {
+        use std::time::Instant;
+        for n in [5_000usize, 20_000] {
+            let (mut s, id) = sessao_com_caixa();
+            let linhas: Vec<(DVec3, DVec3)> = (0..n)
+                .map(|i| {
+                    let y = 0.01 + (i as f64) * (0.58 / n as f64);
+                    (DVec3::new(0.02, y, 1.0), DVec3::new(0.58, y, 1.0))
+                })
+                .collect();
+            // As N linhas numa só operação do núcleo (a montagem por `desenhar_linha` repete a cópia do modelo a cada uma).
+            let t0 = Instant::now();
+            let mut m = ModeloLivre::novo();
+            m.operar(None, |modelo| {
+                for (a, b) in &linhas {
+                    modelo.draw_line(*a, *b)?;
+                }
+                Ok(())
+            })
+            .expect("linhas");
+            let geo = para_geometria(&m).expect("geometria");
+            s.gravar_geometria_livre(id, geo, "Teste").expect("gravar");
+            println!(
+                "MONTAGEM {n} entidades: {:.0} ms",
+                t0.elapsed().as_secs_f64() * 1000.0
+            );
+            s.entrar_na_edicao_livre(id).expect("entrar");
+            s.definir_ferramenta(Ferramenta::Linha);
+            let cid = s
+                .cena()
+                .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: id })
+                .expect("na cena");
+            let mut cliques = Vec::new();
+            let mut moves = Vec::new();
+            let arestas_antes = contagem_de_arestas(&s, id);
+            for k in 0..60usize {
+                s.acabar_sequencia_de_desenho();
+                let x_mm = 60.0 + 480.0 * ((k * 37) % 60) as f64 / 60.0;
+                let a = mundo_do_objeto(&mut s, id, [x_mm, 60.0 + (k % 5) as f64 * 90.0, 600.0]);
+                let b = mundo_do_objeto(&mut s, id, [x_mm, 540.0 - (k % 4) as f64 * 60.0, 600.0]);
+                let (xa, ya) = pixel_do_mundo(&mut s, a);
+                s.fita_mover(xa, ya);
+                s.clicar_em(cid, xa, ya, crate::Modificadores::default());
+                let (xb, yb) = pixel_do_mundo(&mut s, b);
+                for j in 0..4 {
+                    let t = Instant::now();
+                    s.fita_mover(xb + j as f64, yb);
+                    moves.push(t.elapsed().as_secs_f64() * 1000.0);
+                }
+                s.fita_mover(xb, yb);
+                let t = Instant::now();
+                s.clicar_em(cid, xb, yb, crate::Modificadores::default());
+                cliques.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            assert!(
+                contagem_de_arestas(&s, id) > arestas_antes,
+                "as linhas do teste foram gravadas"
+            );
+            let resumo = |v: &mut Vec<f64>| {
+                v.sort_by(f64::total_cmp);
+                let media = v.iter().sum::<f64>() / v.len() as f64;
+                (media, v[v.len() * 95 / 100], v[v.len() - 1])
+            };
+            let (cm, cp95, cmax) = resumo(&mut cliques);
+            let (mm, mp95, mmax) = resumo(&mut moves);
+            println!(
+                "CLIQUE QUE DESENHA, {n} entidades: média {cm:.2} ms, p95 {cp95:.2} ms, máx {cmax:.2} ms ({} cliques)",
+                cliques.len()
+            );
+            println!(
+                "MOVIMENTO COM PRÉVIA, {n} entidades: média {mm:.2} ms, p95 {mp95:.2} ms, máx {mmax:.2} ms ({} movimentos)",
+                moves.len()
+            );
+            s.sair_da_edicao_livre();
+        }
+    }
+
+    /// Quantas arestas o modelo livre do projeto tem.
+    fn contagem_de_arestas(s: &Sessao, id: Id<ObjetoLivre>) -> usize {
+        let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+        let (m, _) = de_geometria(&o.geometria).expect("abre");
+        m.modelo().edges.len()
+    }
+
+    /// Fora do modo, a linha solta de um objeto só de linhas, atrás do sólido de outro objeto, não é escolhida: a
+    /// caixa tapa a linha. Na frente do sólido, a linha vale (B8). Os dois objetos ficam no mesmo lugar.
+    #[test]
+    fn linha_atras_de_solido_fora_do_modo_nao_e_escolhida_e_a_da_frente_e() {
+        let (mut s, solido) = sessao_com_caixa();
+        let so_linhas = s.inserir_modelo_livre().expect("segundo");
+        s.posicionar_modelo_livre(solido, 0.0, 0.0, 0.0, 0.0)
+            .expect("posicionar");
+        s.posicionar_modelo_livre(so_linhas, 0.0, 0.0, 0.0, 0.0)
+            .expect("posicionar");
+        // Dentro da caixa do sólido (atrás da face da frente): a linha que a caixa tapa.
+        let atras = geometria_de_linhas(&[(DVec3::new(0.3, 0.3, 0.2), DVec3::new(0.3, 0.3, 0.4))]);
+        s.gravar_geometria_livre(so_linhas, atras, "Teste")
+            .expect("gravar");
+        s.enquadrar_tudo();
+        let meio = mundo_do_objeto(&mut s, so_linhas, [300.0, 300.0, 300.0]);
+        let (x, y) = pixel_do_mundo(&mut s, meio);
+        // O id da imagem sob o cursor é o do sólido (a tela o daria pelo triângulo acertado).
+        let cid = s
+            .cena()
+            .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: solido })
+            .expect("sólido na cena");
+        s.clicar_em(cid, x, y, crate::Modificadores::default());
+        let escolhidos: Vec<_> = s.selecao().itens().collect();
+        assert!(
+            escolhidos
+                .iter()
+                .any(|i| matches!(i, crate::selecao::Item::ModeloLivre(o) if *o == solido)),
+            "a caixa tapa a linha: o sólido é o escolhido: {escolhidos:?}"
+        );
+        assert!(
+            !escolhidos
+                .iter()
+                .any(|i| matches!(i, crate::selecao::Item::ModeloLivre(o) if *o == so_linhas)),
+            "a linha de dentro não é escolhida"
+        );
+        // Agora uma linha na frente da face (do lado de fora, sem sólido entre ela e a câmera): vale.
+        let frente =
+            geometria_de_linhas(&[(DVec3::new(-0.2, -0.2, 0.3), DVec3::new(-0.2, -0.2, 0.5))]);
+        s.gravar_geometria_livre(so_linhas, frente, "Teste")
+            .expect("gravar");
+        s.enquadrar_tudo();
+        let fora = mundo_do_objeto(&mut s, so_linhas, [-200.0, -200.0, 400.0]);
+        let (x, y) = pixel_do_mundo(&mut s, fora);
+        // Nenhuma imagem sob o cursor (a linha não é triângulo): só a linha pode ser escolhida.
+        s.clicar_em(0, x, y, crate::Modificadores::default());
+        let escolhidos: Vec<_> = s.selecao().itens().collect();
+        assert!(
+            escolhidos
+                .iter()
+                .any(|i| matches!(i, crate::selecao::Item::ModeloLivre(o) if *o == so_linhas)),
+            "a linha da frente é escolhida: {escolhidos:?}"
         );
     }
 

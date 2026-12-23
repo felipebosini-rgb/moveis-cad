@@ -680,7 +680,11 @@ fn borracha_em_aresta_de_circulo_leva_o_circulo_todo() {
     // Um clique na aresta do círculo (o meio do primeiro trecho): as 24 arestas saem num passo.
     let meio_do_trecho = std::f64::consts::PI / 24.0;
     let (ang, r) = (std::f64::consts::TAU / 48.0, 270.0 * meio_do_trecho.cos());
-    let borda = no_mundo(&s, id, [300.0 + r * ang.cos(), 300.0 + r * ang.sin(), 600.0]);
+    let borda = no_mundo(
+        &s,
+        id,
+        [300.0 + r * ang.cos(), 300.0 + r * ang.sin(), 600.0],
+    );
     let px = pixel(&mut s, borda);
     s.borracha_apertar(px);
     s.borracha_soltar();
@@ -694,7 +698,11 @@ fn rodape_com_retangulo_diz_as_medidas_correntes() {
     s.definir_ferramenta(Ferramenta::Retangulo);
     clicar_topo(&mut s, id, 0.2, 0.2);
     clicar_topo_so_mover(&mut s, id, 0.7, 0.6);
-    assert!(s.status().contains("Medidas:"), "o rodapé diz as medidas: {}", s.status());
+    assert!(
+        s.status().contains("Medidas:"),
+        "o rodapé diz as medidas: {}",
+        s.status()
+    );
     assert!(s.status().contains("mm x"), "{}", s.status());
 }
 
@@ -723,6 +731,11 @@ fn enter_do_rodape_despacha_pela_ferramenta_de_desenho() {
     s.alternar_trava_na_edicao(EixoMundo::X);
     s.fita_definir_texto("600");
     s.enter_do_rodape();
-    assert_eq!(contagem(&s, id).0, antes.0 + 1, "a linha de 600 mm divide o topo: {}", s.status());
+    assert_eq!(
+        contagem(&s, id).0,
+        antes.0 + 1,
+        "a linha de 600 mm divide o topo: {}",
+        s.status()
+    );
     assert!(s.guias().is_empty(), "nenhuma linha-guia da fita");
 }

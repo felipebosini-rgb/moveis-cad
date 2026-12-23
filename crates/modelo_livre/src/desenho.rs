@@ -8,30 +8,35 @@
 //! o valor de antes volta ao fim (ver `operar_desenho`). `contexto_do_desenho` diz qual grupo usar para um par de
 //! pontos.
 //!
-//! Por cima do que o núcleo faz sozinho (`draw_line`, `add_face`, `delete`), esta camada faz três coisas:
-//! - a linha parte em todo vértice do grupo que cai no interior dela (sem isso, uma linha por cima de aresta colinear
-//!   fica sobreposta), e, se a linha não fez face, a cadeia de arestas soltas que ela completa vira face quando as
-//!   pontas caem no contorno externo de uma face coplanar (o núcleo só acha contorno de até 14 arestas);
-//! - retângulo e círculo: cada canto vira vértice (`vertex_on`), vértice que já está ao longo de um lado entra no
-//!   contorno, e aresta do grupo que cruza um lado parte no cruzamento (`cruzamento`, cópia de `topology.rs`);
-//! - apagar: faces e instâncias primeiro, depois as arestas (com a curva inteira, a mesma `curve` no mesmo grupo);
-//!   aresta que só uma face usa, num furo dela, fecha o furo e a face fica inteira.
+//! O método (etapa 2B, parte A, rodada 1; ver `celulas.rs`): linha, retângulo e círculo fazem dois passos. Primeiro
+//! insere só as arestas do traço, partindo cada cruzamento e reaproveitando o que já existe; depois refaz as faces
+//! de cada plano tocado pelas células do grafo de arestas. Nada de `add_face` ou `draw_line` do núcleo: eles decidiam
+//! caso a caso (furo, corte, corda) e, com duas formas na mesma face, estragavam o sólido.
+//!
+//! - linha: também testa os planos definidos com as arestas vizinhas, para fechar uma cadeia de arestas soltas;
+//! - retângulo e círculo: o plano da forma e os das faces que contêm cada lado (um retângulo em pé sobre o topo parte
+//!   o topo); o círculo marca só as arestas que ele criou (`curve`), para apagar uma apagar o círculo inteiro;
+//! - apagar: aresta entre duas faces coplanares do mesmo lado sai com o refazer do plano (materiais diferentes: fica o
+//!   da face de maior sobreposição); as demais seguem as regras do núcleo (some a face; furo aberto fecha a face).
+//! - grupo bloqueado: desenhar e apagar recusam com "o grupo está bloqueado", sem mudar nada.
 //!
 //! Lacunas aceitas (com teste que as fixa em `tests/desenho.rs`):
-//! - contorno de mais de 14 arestas que passa por fora de uma face que já usa uma das arestas não fecha;
-//! - linha que liga um furo ao contorno externo não parte a face;
-//! - apagar a divisória deixa partidas as arestas da borda (o núcleo não as junta de volta).
+//! - apagar a divisória deixa partidas as arestas da borda (o núcleo não as junta de volta);
+//! - um furo ligado à borda por uma linha não vira face sem furo: a linha fica como aresta solta, porque uma face sem
+//!   furo não tem como guardar uma fenda.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f64::consts::TAU;
 use std::fmt;
 use std::time::Duration;
 
 use anyhow::anyhow;
 use glam::DVec3;
+use sketchcraft::geom;
 use sketchcraft::model::{Id, Model, pairs};
 
 use crate::alvos::{AlvoRef, AlvosLivres};
+use crate::celulas;
 use crate::seguro::{ErroLivre, ModeloLivre};
 
 /// O grupo onde se desenha: o id do grupo, ou `None` para a geometria solta (fora de grupo).
@@ -39,9 +44,6 @@ pub type Contexto = Option<u32>;
 
 /// Menor comprimento de linha ou de lado, em metros: 0,01 mm.
 pub const MENOR_MEDIDA_M: f64 = 1e-5;
-
-/// Tolerância para um vértice cair sobre um segmento, em metros (1 µm, a do núcleo para arestas).
-const TOLERANCIA_PONTO: f64 = 1e-6;
 
 /// Menor e maior número de lados de um círculo.
 pub const LADOS_MINIMOS: usize = 3;
@@ -85,6 +87,11 @@ impl fmt::Display for ErroDesenho {
                     f,
                     "falha interna ao desenhar; o modelo continua como estava"
                 )
+            }
+            ErroDesenho::Nucleo(ErroLivre::Inconsistente(motivo))
+                if motivo == MENSAGEM_GRUPO_BLOQUEADO =>
+            {
+                write!(f, "{motivo}; o modelo continua como estava")
             }
             ErroDesenho::Nucleo(outro) => write!(f, "{outro}"),
         }
@@ -150,7 +157,7 @@ pub fn desenhar_retangulo(
     }
     conferir_grupo(m, contexto)?;
     operar_desenho(m, contexto, prazo, |modelo| {
-        contorno_de_pontos(modelo, &cantos)?;
+        contorno(modelo, &cantos)?;
         Ok(())
     })
 }
@@ -199,12 +206,8 @@ pub fn desenhar_circulo(
         .collect();
     conferir_grupo(m, contexto)?;
     operar_desenho(m, contexto, prazo, |modelo| {
-        let antes: BTreeSet<Id> = modelo.edges.keys().copied().collect();
-        let laco = contorno_de_pontos(modelo, &pontos)?;
-        let nascidas: Vec<Id> = (0..laco.len())
-            .filter_map(|i| modelo.find_edge(laco[i], laco[(i + 1) % laco.len()]))
-            .filter(|id| !antes.contains(id))
-            .collect();
+        let traco = contorno(modelo, &pontos)?;
+        let nascidas = traco.nascidas;
         if !nascidas.is_empty() {
             let curva = proximo_id(modelo)?;
             for id in nascidas {
@@ -226,6 +229,16 @@ pub fn apagar(
 ) -> Result<Apagado, ErroDesenho> {
     if !alvos.iter().any(|a| !matches!(a, AlvoRef::Vertice(_))) {
         return Err(ErroDesenho::NadaParaApagar);
+    }
+    for alvo in alvos {
+        let grupo = match alvo {
+            AlvoRef::Face(id) => m.modelo().faces.get(id).map(|f| f.group),
+            AlvoRef::Aresta(id) => m.modelo().edges.get(id).map(|e| e.group),
+            _ => None,
+        };
+        if grupo.is_some_and(|g| m.modelo().locked_by(g).is_some()) {
+            return Err(erro_grupo_bloqueado());
+        }
     }
     let mut pedidas_faces: BTreeSet<Id> = BTreeSet::new();
     let mut pedidas_arestas: BTreeSet<Id> = BTreeSet::new();
@@ -320,14 +333,23 @@ pub fn apagar(
             }
         }
 
-        // 4. as arestas que ainda existem: o núcleo tira as faces que as usam, ou funde duas coplanares
-        let de_arestas: Vec<Id> = arestas
-            .iter()
-            .filter(|id| modelo.edges.contains_key(id))
-            .copied()
-            .collect();
-        if !de_arestas.is_empty() {
-            modelo.delete(&de_arestas)?;
+        // 4. as arestas que ainda existem: entre duas coplanares do mesmo lado, o plano é refeito; as outras, o núcleo
+        // tira as faces que as usam
+        let mut divisorias: Vec<Id> = Vec::new();
+        let mut outras: Vec<Id> = Vec::new();
+        for id in arestas.iter().filter(|id| modelo.edges.contains_key(id)) {
+            if e_divisoria(modelo, *id) {
+                divisorias.push(*id);
+            } else {
+                outras.push(*id);
+            }
+        }
+        if !outras.is_empty() {
+            modelo.delete(&outras)?;
+        }
+        if !divisorias.is_empty() {
+            tirar_divisorias(modelo, &divisorias)?;
+            modelo.gc();
         }
 
         let faces: Vec<u32> = antes_faces
@@ -441,211 +463,101 @@ fn operar_desenho(
     .map_err(ErroDesenho::Nucleo)
 }
 
-/// A linha de `a` a `b`: parte nos vértices do grupo que caem no interior dela, desenha cada pedaço pelo núcleo e,
-/// se nenhuma face nasceu, tenta fechar a cadeia de arestas soltas que ela completa.
+/// A linha de `a` a `b`: insere o traço e refaz os planos que ele pode fechar ou partir (ver a documentação do módulo).
 fn linha(modelo: &mut Model, a: DVec3, b: DVec3) -> anyhow::Result<()> {
-    let grupo = modelo.active_group;
-    let eixo = b - a;
-    let mut no_meio: Vec<(f64, DVec3)> = modelo
-        .vertices
-        .values()
-        .filter(|v| v.group == grupo)
-        .filter_map(|v| {
-            let t = (v.p - a).dot(eixo) / eixo.length_squared();
-            (t > 1e-9 && t < 1.0 - 1e-9 && (a + eixo * t).distance(v.p) < TOLERANCIA_PONTO)
-                .then_some((t, v.p))
-        })
-        .collect();
-    no_meio.sort_by(|x, y| x.0.total_cmp(&y.0));
-    let mut pontos = vec![a];
-    pontos.extend(no_meio.into_iter().map(|(_, p)| p));
-    pontos.push(b);
+    let (traco, grade) = celulas::inserir_traco(modelo, &[a, b], false)?;
+    let planos = celulas::planos(modelo, &grade, &traco, None, true);
+    refazer_planos(modelo, &planos, &traco)
+}
 
-    let faces_antes: BTreeSet<Id> = ids(&modelo.faces);
-    let mut do_traco: Vec<Id> = Vec::new();
-    for w in pontos.windows(2) {
-        do_traco.extend(modelo.draw_line(w[0], w[1])?.edges);
-    }
-    let fez_face = modelo.faces.keys().any(|id| !faces_antes.contains(id));
-    if !fez_face {
-        completar_contorno(modelo, grupo, &do_traco);
+/// Retângulo ou círculo: insere o contorno fechado e refaz o plano da forma e os das faces que contêm cada lado.
+/// Devolve o traço (com as arestas que nasceram).
+fn contorno(modelo: &mut Model, pontos: &[DVec3]) -> anyhow::Result<celulas::Traco> {
+    let (traco, grade) = celulas::inserir_traco(modelo, pontos, true)?;
+    let normal = geom::newell(pontos).normalize_or_zero();
+    let planos = celulas::planos(modelo, &grade, &traco, Some((pontos[0], normal)), false);
+    refazer_planos(modelo, &planos, &traco)?;
+    Ok(traco)
+}
+
+/// Refaz cada plano da lista, uma vez.
+fn refazer_planos(
+    modelo: &mut Model,
+    planos: &[(DVec3, DVec3)],
+    traco: &celulas::Traco,
+) -> anyhow::Result<()> {
+    for (p0, n) in planos {
+        celulas::refazer_plano(modelo, *p0, *n, traco)?;
     }
     Ok(())
 }
 
-/// Retângulo ou círculo: os cantos viram vértices (`vertex_on`), as arestas do grupo que cruzam um lado partem no
-/// cruzamento, os vértices que já estão ao longo de um lado entram no contorno, e a face é feita com `add_face`.
-/// Devolve o contorno (ids dos vértices, na ordem).
-fn contorno_de_pontos(modelo: &mut Model, pontos: &[DVec3]) -> anyhow::Result<Vec<Id>> {
-    let grupo = modelo.active_group;
-    let n = pontos.len();
-    let cantos: Vec<Id> = pontos.iter().map(|p| modelo.vertex_on(*p)).collect();
+/// Frase da recusa para grupo bloqueado (desenhar e apagar): o núcleo não a tem, então ela vai como `Inconsistente`
+/// e o `Display` abaixo a mostra sem o texto do núcleo.
+const MENSAGEM_GRUPO_BLOQUEADO: &str = "o grupo está bloqueado";
 
-    // cruzamentos: uma aresta do grupo que corta um lado, sem vértice no cruzamento, parte nos dois
-    let mut cruzamentos: Vec<DVec3> = Vec::new();
-    for i in 0..n {
-        let (p, q) = (pontos[i], pontos[(i + 1) % n]);
-        for e in modelo.edges.values().filter(|e| e.group == grupo) {
-            if let Some((_, x)) = cruzamento(p, q, modelo.p(e.a), modelo.p(e.b)) {
-                cruzamentos.push(x);
-            }
-        }
-    }
-    for x in cruzamentos {
-        modelo.vertex_on(x);
-    }
-
-    let mut laco: Vec<Id> = Vec::with_capacity(n);
-    for i in 0..n {
-        laco.push(cantos[i]);
-        let (p, q) = (modelo.p(cantos[i]), modelo.p(cantos[(i + 1) % n]));
-        let eixo = q - p;
-        let mut ao_longo: Vec<(f64, Id)> = modelo
-            .vertices
-            .iter()
-            .filter(|(id, v)| v.group == grupo && !cantos.contains(id))
-            .filter_map(|(&id, v)| {
-                let t = (v.p - p).dot(eixo) / eixo.length_squared();
-                (t > 1e-9 && t < 1.0 - 1e-9 && (p + eixo * t).distance(v.p) < TOLERANCIA_PONTO)
-                    .then_some((t, id))
-            })
-            .collect();
-        ao_longo.sort_by(|x, y| x.0.total_cmp(&y.0));
-        laco.extend(ao_longo.into_iter().map(|(_, id)| id));
-    }
-    modelo.add_face(laco.clone())?;
-    Ok(laco)
+/// Recusa para grupo bloqueado: a mesma frase para desenhar e para apagar, antes de qualquer mudança.
+fn erro_grupo_bloqueado() -> ErroDesenho {
+    ErroDesenho::Nucleo(ErroLivre::Inconsistente(
+        MENSAGEM_GRUPO_BLOQUEADO.to_string(),
+    ))
 }
 
-/// Fecha, se der, a cadeia de arestas soltas que as arestas de `nascidas` completam (ver a documentação do módulo).
-/// Nada muda se não der: a linha fica como linha.
-fn completar_contorno(modelo: &mut Model, grupo: Option<Id>, nascidas: &[Id]) {
-    let usados: HashSet<(Id, Id)> = modelo
-        .faces
-        .values()
-        .flat_map(|f| f.loops().flat_map(|l| pairs(l)).collect::<Vec<_>>())
-        .map(|(a, b)| chave(a, b))
-        .collect();
-    let mut soltas: HashMap<Id, (Id, Id)> = HashMap::new();
-    let mut vizinhos: HashMap<Id, Vec<Id>> = HashMap::new();
-    for (&id, e) in &modelo.edges {
-        if e.group == grupo && !usados.contains(&chave(e.a, e.b)) {
-            soltas.insert(id, (e.a, e.b));
-            vizinhos.entry(e.a).or_default().push(e.b);
-            vizinhos.entry(e.b).or_default().push(e.a);
-        }
-    }
-    for id in nascidas {
-        let Some(&(a, b)) = soltas.get(id) else {
-            continue;
-        };
-        if fechar_cadeia(modelo, &vizinhos, a, b) {
-            return;
-        }
-    }
-}
-
-/// A cadeia que passa pela aresta soltas `a`-`b`: anda para os dois lados enquanto o vértice tem exatamente duas
-/// arestas soltas. Se volta ao começo, é um laço, e vira face. Se não, as pontas têm de cair no contorno externo de
-/// uma mesma face coplanar, com a cadeia passando por dentro dela; então a face é partida com a cadeia mais um dos
-/// dois lados do contorno. Devolve `true` se uma face nasceu.
-fn fechar_cadeia(modelo: &mut Model, vizinhos: &HashMap<Id, Vec<Id>>, a: Id, b: Id) -> bool {
-    let (frente, fechou) = andar(vizinhos, a, a, b);
-    if fechou {
-        let mut laco = vec![a];
-        laco.extend(&frente[..frente.len() - 1]);
-        return tentar_face(modelo, laco);
-    }
-    let (tras, _) = andar(vizinhos, b, b, a);
-    let cadeia: Vec<Id> = tras.iter().rev().chain(frente.iter()).copied().collect();
-    if cadeia.len() < 3 {
+/// Apagar a aresta `e`, quando ela separa duas faces coplanares do mesmo lado (e não é de borda de uma face só).
+fn e_divisoria(modelo: &Model, e: Id) -> bool {
+    let Some(ed) = modelo.edges.get(&e) else {
         return false;
+    };
+    let faces = modelo.faces_using_edge(ed.a, ed.b);
+    match faces[..] {
+        [f1, f2] => {
+            let (n1, n2) = (
+                modelo.normal(f1).normalize_or_zero(),
+                modelo.normal(f2).normalize_or_zero(),
+            );
+            n1.dot(n2) > 0.999
+        }
+        _ => false,
     }
-    let (p, q) = (cadeia[0], cadeia[cadeia.len() - 1]);
-    if p == q {
-        return false;
-    }
-    let interior: Vec<Id> = cadeia[1..cadeia.len() - 1].to_vec();
-    let candidatas: Vec<Id> = modelo
-        .faces
-        .iter()
-        .filter(|(_, f)| f.outer.contains(&p) && f.outer.contains(&q))
-        .map(|(&id, _)| id)
-        .collect();
-    for fid in candidatas {
-        let contorno = modelo.faces[&fid].outer.clone();
-        if interior.iter().any(|v| contorno.contains(v)) {
-            continue;
-        }
-        let normal = modelo.normal(fid);
-        let p0 = modelo.p(contorno[0]);
-        if cadeia
-            .iter()
-            .any(|v| (modelo.p(*v) - p0).dot(normal).abs() > 1e-6)
-        {
-            continue;
-        }
-        if !interior.iter().all(|v| modelo.contains(fid, modelo.p(*v))) {
-            continue;
-        }
-        // os dois arcos do contorno entre `q` e `p`: o que anda para a frente de `q` e o que anda para trás
-        let k = contorno.len();
-        let Some(iq) = contorno.iter().position(|v| *v == q) else {
-            continue;
-        };
-        let arco_direto: Vec<Id> = (1..k)
-            .map(|j| contorno[(iq + j) % k])
-            .take_while(|v| *v != p)
-            .collect();
-        let arco_volta: Vec<Id> = (1..k)
-            .map(|j| contorno[(iq + k - j) % k])
-            .take_while(|v| *v != p)
-            .collect();
-        for arco in [arco_direto, arco_volta] {
-            let mut laco = cadeia.clone();
-            laco.extend(arco);
-            if tentar_face(modelo, laco) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
-/// Anda pela cadeia de arestas soltas a partir de `de` (que veio de `vindo`), enquanto o vértice tem exatamente duas.
-/// Devolve os vértices, começando por `de`, e se a caminhada chegou a `fechar`.
-fn andar(vizinhos: &HashMap<Id, Vec<Id>>, fechar: Id, vindo: Id, de: Id) -> (Vec<Id>, bool) {
-    let mut trilha = vec![de];
-    let (mut anterior, mut atual) = (vindo, de);
-    while atual != fechar {
-        let Some(lista) = vizinhos.get(&atual) else {
-            break;
+/// Tira as divisórias (arestas de `divisorias`, todas entre faces coplanares do mesmo lado) e refaz cada plano uma
+/// vez, no grupo da aresta (o grupo ativo é posto em cada uma e volta ao fim). O plano é o da primeira face que usa a
+/// aresta; uma aresta sem face só sai.
+fn tirar_divisorias(modelo: &mut Model, divisorias: &[Id]) -> anyhow::Result<()> {
+    let mut planos: Vec<(Option<Id>, DVec3, DVec3)> = Vec::new();
+    let mut tocados = BTreeSet::new();
+    for e in divisorias {
+        let Some(ed) = modelo.edges.get(e).cloned() else {
+            continue;
         };
-        if lista.len() != 2 {
-            break;
-        }
-        let Some(&proximo) = lista.iter().find(|&&v| v != anterior) else {
-            break;
+        tocados.insert(ed.a);
+        tocados.insert(ed.b);
+        let Some(&f) = modelo.faces_using_edge(ed.a, ed.b).first() else {
+            continue;
         };
-        if trilha.len() > vizinhos.len() {
-            break;
+        let n = modelo.normal(f).normalize_or_zero();
+        let p0 = modelo.p(modelo.faces[&f].outer[0]);
+        let repetido = planos.iter().any(|(g1, p1, n1)| {
+            *g1 == ed.group && n1.dot(n).abs() > 1.0 - 1e-9 && (p0 - *p1).dot(*n1).abs() < 1e-6
+        });
+        if !repetido {
+            planos.push((ed.group, p0, n));
         }
-        trilha.push(proximo);
-        anterior = atual;
-        atual = proximo;
     }
-    (trilha, atual == fechar)
-}
-
-/// Tenta fazer a face pelo laço (num clone, para que um erro não deixe o modelo pela metade). `true` se deu.
-fn tentar_face(modelo: &mut Model, laco: Vec<Id>) -> bool {
-    let mut copia = modelo.clone();
-    if copia.add_face(laco).is_ok() {
-        *modelo = copia;
-        true
-    } else {
-        false
+    for e in divisorias {
+        modelo.edges.remove(e);
     }
+    // o traço vazio: as células só mudam pelos vértices tocados (as pontas das divisórias)
+    let mut vazio = celulas::Traco::vazio();
+    vazio.tocados = tocados;
+    let antes = modelo.active_group;
+    for (grupo, p0, n) in planos {
+        modelo.active_group = grupo;
+        celulas::refazer_plano(modelo, p0, n, &vazio)?;
+    }
+    modelo.active_group = antes;
+    Ok(())
 }
 
 /// Um id novo do contador do modelo (o mesmo que o núcleo usa para vértices, arestas e faces; `max_own_id` o conta).
@@ -675,6 +587,7 @@ fn conferir_grupo(m: &ModeloLivre, contexto: Contexto) -> Result<(), ErroDesenho
         Some(g) if !m.modelo().groups.contains_key(&g) => Err(ErroDesenho::Nucleo(
             ErroLivre::Inconsistente("o grupo escolhido não existe mais".to_string()),
         )),
+        _ if m.modelo().locked_by(contexto).is_some() => Err(erro_grupo_bloqueado()),
         _ => Ok(()),
     }
 }
@@ -702,24 +615,4 @@ fn indice_de_lados(modelo: &Model) -> HashMap<(Id, Id), Vec<Id>> {
         }
     }
     indice
-}
-
-/// Onde a reta de `p` a `q` corta a reta de `a` a `b`, no interior das duas (cópia de `topology::crossing`, que é
-/// `pub(crate)` no núcleo). Devolve o parâmetro ao longo de `p`-`q` e o ponto.
-fn cruzamento(p: DVec3, q: DVec3, a: DVec3, b: DVec3) -> Option<(f64, DVec3)> {
-    let (d1, d2, r) = (q - p, b - a, p - a);
-    let (aa, ee, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
-    let (c, bb) = (d1.dot(r), d1.dot(d2));
-    let den = aa * ee - bb * bb;
-    if den.abs() < 1e-12 {
-        return None;
-    }
-    let t = (bb * f - c * ee) / den;
-    let s = (bb * t + f) / ee;
-    let tol = 1e-9;
-    if t <= tol || t >= 1.0 - tol || s < -tol || s > 1.0 + tol {
-        return None;
-    }
-    let (x, y) = (p + d1 * t, a + d2 * s);
-    (x.distance(y) < 1e-6).then_some((t, x))
 }

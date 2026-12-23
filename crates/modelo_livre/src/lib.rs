@@ -12,6 +12,7 @@ pub mod alvos;
 pub mod arvore;
 #[cfg(feature = "casos")]
 pub mod casos;
+mod celulas;
 pub mod desenho;
 pub mod geometria;
 pub mod malha;

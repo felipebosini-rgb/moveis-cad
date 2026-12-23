@@ -428,10 +428,9 @@ fn linha_com_pontos_iguais_e_recusada_como_curta() {
 }
 
 #[test]
-fn contorno_que_passa_por_fora_de_face_com_mais_de_14_arestas_nao_fecha_lacuna() {
-    // LACUNA ACEITA (desenho.rs): um contorno de 15 lados soltos que usa a aresta da frente da caixa (já com face)
-    // e passa por fora dela não fecha. O núcleo só acha contorno de até 14 arestas, e a cadeia pede que as pontas
-    // caiam no contorno de uma face e que o miolo fique dentro dela. Este teste fixa o comportamento atual.
+fn contorno_que_passa_por_fora_de_face_com_mais_de_14_arestas_fecha_a_face() {
+    // Um contorno de 15 lados soltos que usa a aresta da frente da caixa (já com face) e passa por fora dela fecha
+    // uma face nova: a meia circunferência (15 cordas). A área é a do polígono inscrito: 15 · ½ · r² · sen(π/15).
     let (mut m, g) = com_caixa();
     let a = p(0.0, 0.0, TOPO);
     let b = p(0.6, 0.0, TOPO);
@@ -449,8 +448,21 @@ fn contorno_que_passa_por_fora_de_face_com_mais_de_14_arestas_nao_fecha_lacuna()
     }
     assert_eq!(
         m.modelo().faces.len(),
-        faces_antes,
-        "a lacuna: o contorno não fecha uma face"
+        faces_antes + 1,
+        "o contorno fechado vira uma face nova"
+    );
+    let r = 0.3_f64;
+    let esperada = 15.0 * 0.5 * r * r * (std::f64::consts::PI / 15.0).sin();
+    let (id, area) = m
+        .modelo()
+        .faces
+        .iter()
+        .find(|(_, f)| f.outer.len() == 16)
+        .map(|(id, _)| (*id, m.modelo().face_area(*id)))
+        .expect("a face da meia circunferência");
+    assert!(
+        (area - esperada).abs() < 1e-9,
+        "área da meia circunferência: {area} em vez de {esperada} (face {id})"
     );
 }
 
@@ -1092,10 +1104,9 @@ fn apagar_divisoria_deixa_partidas_as_arestas_da_borda_lacuna_aceita() {
 }
 
 #[test]
-fn linha_que_liga_furo_ao_contorno_externo_nao_parte_a_face_lacuna_aceita() {
-    // LACUNA ACEITA (desenho.rs): um retângulo no topo vira furo; apaga a face de dentro (o furo fica aberto); uma
-    // linha do canto do furo até a borda esquerda não parte o topo. A ponta do furo não está no contorno externo,
-    // então a cadeia não fecha, e o núcleo não vê corda entre dois pontos do contorno. Este teste fixa isso.
+fn linha_que_liga_furo_ao_contorno_externo_nao_parte_a_face() {
+    // Um retângulo no topo vira furo; apaga a face de dentro (o furo fica aberto); uma linha do canto do furo até a
+    // borda esquerda não faz face nova: a fenda não divide o topo (uma face com o furo), e a linha fica solta.
     let (mut m, g) = com_caixa();
     let d = desenho::desenhar_retangulo(
         &mut m,
@@ -1128,6 +1139,10 @@ fn linha_que_liga_furo_ao_contorno_externo_nao_parte_a_face_lacuna_aceita() {
     assert!(
         aresta_entre(&m, p(0.0, 0.1, TOPO), p(0.2, 0.1, TOPO)).is_some(),
         "a linha ficou"
+    );
+    assert!(
+        (area_no_plano(&m, TOPO) - 0.22).abs() < 1e-9,
+        "0,24 menos o furo de 0,02"
     );
     ida_e_volta(&m);
 }

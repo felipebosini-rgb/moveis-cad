@@ -1,0 +1,222 @@
+{
+  "aceitos": [
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "servidor": "exemplo.marceneiro.app",
+      "url_base": "https://exemplo.marceneiro.app/axiordos/v1/"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro.app:443&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "servidor": "exemplo.marceneiro.app",
+      "url_base": "https://exemplo.marceneiro.app/axiordos/v1/"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro.app:8443&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "servidor": "exemplo.marceneiro.app:8443",
+      "url_base": "https://exemplo.marceneiro.app:8443/axiordos/v1/"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro.app:80&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "servidor": "exemplo.marceneiro.app:80",
+      "url_base": "https://exemplo.marceneiro.app:80/axiordos/v1/"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=sub-dominio.exemplo.com.br&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "servidor": "sub-dominio.exemplo.com.br",
+      "url_base": "https://sub-dominio.exemplo.com.br/axiordos/v1/"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=a.co&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "servidor": "a.co",
+      "url_base": "https://a.co/axiordos/v1/"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=127.0.0.1:8080&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "servidor": "127.0.0.1:8080",
+      "url_base": "http://127.0.0.1:8080/axiordos/v1/"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=127.0.0.1:443&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "servidor": "127.0.0.1:443",
+      "url_base": "http://127.0.0.1:443/axiordos/v1/"
+    }
+  ],
+  "recusados": [
+    {
+      "link": "axiordos://v2/abrir?s=exemplo.marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "versao_mais_nova"
+    },
+    {
+      "link": "axiordos://v10/abrir?s=exemplo.marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "versao_mais_nova"
+    },
+    {
+      "link": "axiordos://v9999/qualquer-coisa-muito-longa",
+      "motivo": "versao_mais_nova"
+    },
+    {
+      "link": "axiordos://v01/abrir?s=exemplo.marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "forma"
+    },
+    {
+      "link": "axiordos://V1/abrir?s=exemplo.marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "forma"
+    },
+    {
+      "link": "axiordos://v1",
+      "motivo": "forma"
+    },
+    {
+      "link": "axiordos:/v1/abrir?s=exemplo.marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "forma"
+    },
+    {
+      "link": "http://exemplo.marceneiro.app",
+      "motivo": "forma"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0&x=1",
+      "motivo": "forma"
+    },
+    {
+      "link": "axiordos://v1/abrir?c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0&s=exemplo.marceneiro.app",
+      "motivo": "forma"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro.app",
+      "motivo": "forma"
+    },
+    {
+      "link": "axiordos://v1/fechar?s=exemplo.marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "forma"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro.app/x&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "forma"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0/",
+      "motivo": "forma"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "tamanho"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo%2Emarceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "caractere"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "caractere"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=Exemplo.marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "servidor:caractere"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "servidor:vazio"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=localhost&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "servidor:sem_ponto"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo..marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "servidor:rotulo"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro.app.&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "servidor:rotulo"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=-exemplo.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "servidor:rotulo"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=xn--exemplo-abc.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "servidor:nome_disfarcado"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.xn--p1ai&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "servidor:nome_disfarcado"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=10.0.0.1&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "servidor:endereco_ip"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=0x7f.1&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "servidor:endereco_ip"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro.app:0&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "servidor:porta"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro.app:65536&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "servidor:porta"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro.app:08080&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "servidor:porta"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro.app:443:443&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "servidor:porta"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=127.0.0.1&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "servidor:porta_obrigatoria"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo@marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "caractere"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.\"marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "caractere"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro\\app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "caractere"
+    },
+    {
+      "link": "AXIORDOS://v1/abrir?s=exemplo.marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "forma"
+    },
+    {
+      "link": "axiordos://v0/abrir?s=exemplo.marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "forma"
+    },
+    {
+      "link": "axiordos://v10000/abrir?s=exemplo.marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "forma"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro.app&s=exemplo.marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "forma"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=2130706433&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "servidor:sem_ponto"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.2130706433&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+      "motivo": "servidor:endereco_ip"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaB",
+      "motivo": "codigo"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "motivo": "codigo"
+    },
+    {
+      "link": "axiordos://v1/abrir?s=exemplo.marceneiro.app&c=exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa00",
+      "motivo": "codigo"
+    }
+  ]
+}

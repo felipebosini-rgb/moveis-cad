@@ -1,0 +1,23 @@
+{
+  "protocolo": 1,
+  "sessao": "sessao_exemplo_aaaaaaaaaaaaaaaaaaaaaaaaaaa4",
+  "expira_em": "2027-01-22T13:02:00Z",
+  "empresa": "Marcenaria Exemplo",
+  "projeto": {
+    "codigo": "projeto-exemplo",
+    "nome": "Cozinha Exemplo",
+    "cliente": "Cliente Exemplo",
+    "endereco": "Rua das Amostras, 100"
+  },
+  "arquivo": {
+    "versao": "0123456789abcdef.axarq",
+    "tamanho": 123456,
+    "sha256": "abababababababababababababababababababababababababababababababab",
+    "id_projeto": "00000000-0000-4000-8000-0000000000a1",
+    "id_gravacao": "00000000-0000-4000-8000-0000000000b2",
+    "formato": 24,
+    "gravado_em": "2026-12-23T10:00:00Z"
+  },
+  "pode_devolver": true,
+  "max_envio": 419430400
+}

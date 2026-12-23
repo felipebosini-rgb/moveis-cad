@@ -13,6 +13,16 @@ on:
         required: false
         default: true
         type: boolean
+      incluir_objetos:
+        description: "Incluir os objetos 3D da biblioteca (acervo-objetos, marcado por padrão no instalador)"
+        required: false
+        default: true
+        type: boolean
+      incluir_extra:
+        description: "Incluir os modelos extras com crédito obrigatório (acervo-extra, CC BY 4.0; desmarcado por padrão no instalador)"
+        required: false
+        default: false
+        type: boolean
       publicar_release:
         description: "Publicar também na aba Releases do GitHub (como pré-release; só na branch padrão)"
         required: false
@@ -48,6 +58,56 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      # Barato, antes de compilar: se alguma release pedida não existe, para aqui com a causa. As tags
+      # `v*` levam os objetos (exigidos) e o extra só se a release dele existir (opcional).
+      - name: Conferir as releases pedidas (antes de compilar)
+        id: releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENTO: ${{ github.event_name }}
+          PEDIR_ACERVO: ${{ github.event_name == 'push' || inputs.incluir_acervo }}
+          PEDIR_OBJETOS: ${{ github.event_name == 'push' || inputs.incluir_objetos }}
+          PEDIR_EXTRA: ${{ inputs.incluir_extra }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $repo = $env:GITHUB_REPOSITORY
+          $pacotes = @(
+            [pscustomobject]@{ nome = "acervo"; pasta = "acervo"; pedido = ($env:PEDIR_ACERVO -eq "true"); exigido = $true },
+            [pscustomobject]@{ nome = "objetos"; pasta = "acervo-objetos"; pedido = ($env:PEDIR_OBJETOS -eq "true"); exigido = $true },
+            [pscustomobject]@{ nome = "extra"; pasta = "acervo-extra"; pedido = (($env:EVENTO -eq "push") -or ($env:PEDIR_EXTRA -eq "true")); exigido = ($env:PEDIR_EXTRA -eq "true") }
+          )
+          $extra = "false"
+          foreach ($p in $pacotes) {
+            if (-not $p.pedido) { continue }
+            $release = Join-Path $PWD "$($p.pasta)\release.json"
+            if (-not (Test-Path $release)) {
+              if ($p.exigido) {
+                throw "Pacote $($p.nome): falta $($p.pasta)\release.json no checkout. Publique a release desse pacote antes de gerar o instalador, ou desmarque a opção."
+              }
+              Write-Host "Pacote $($p.nome) ainda sem release publicada: fica de fora deste instalador."
+              continue
+            }
+            $tag = (Get-Content $release -Raw | ConvertFrom-Json).versao
+            # Só o 404 quer dizer "a release não existe". Rede, token ou limite da API param aqui.
+            $resposta = (gh api "repos/$repo/releases/tags/$tag" 2>&1 | Out-String)
+            if ($LASTEXITCODE -ne 0) {
+              if ($resposta -notmatch "HTTP 404") {
+                throw "Não consegui conferir a release $tag (pacote $($p.nome)) em ${repo}: $resposta"
+              }
+              if ($p.exigido) {
+                throw "A release $tag (pacote $($p.nome)) não existe em ${repo}. Publique a release antes de gerar o instalador, ou desmarque a opção."
+              }
+              Write-Host "A release $tag (pacote $($p.nome)) não existe: o extra fica de fora deste instalador."
+              continue
+            }
+            Write-Host "Release $tag (pacote $($p.nome)): existe."
+            if ($p.nome -eq "extra") { $extra = "true" }
+          }
+          "extra=$extra" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          # O GitHub acrescenta `exit $LASTEXITCODE` ao fim do passo; o último gh (404 do extra) não pode virar falha.
+          exit 0
 
       - name: Instalar Rust 1.97
         shell: bash
@@ -194,11 +254,69 @@ jobs:
           Copy-Item -Recurse -Force -Path (Join-Path $licencas "*") -Destination $destinoLicencas
           Get-ChildItem -Recurse $destino | Select-Object FullName, Length
 
+      - name: Baixar objetos 3D da release (acervo-objetos)
+        if: ${{ github.event_name == 'push' || inputs.incluir_objetos }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $objetos = Join-Path $PWD "dist\acervo-objetos"
+          python -I scripts/acervo/baixar_pacote.py --pacote objetos --destino $objetos
+          if ($LASTEXITCODE -ne 0) {
+            throw "baixar_pacote.py (objetos) falhou com código $LASTEXITCODE"
+          }
+
+      - name: Copiar índice, LEIA-ME, release e licenças dos objetos para a pasta do pacote
+        if: ${{ github.event_name == 'push' || inputs.incluir_objetos }}
+        shell: pwsh
+        run: |
+          $origem = Join-Path $PWD "acervo-objetos"
+          $destino = Join-Path $PWD "dist\acervo-objetos"
+          if (-not (Test-Path (Join-Path $origem "acervo.json"))) { throw "acervo-objetos\acervo.json não está no checkout" }
+          New-Item -ItemType Directory -Force -Path $destino | Out-Null
+          foreach ($arquivo in @("acervo.json", "release.json", "LEIA-ME.md")) {
+            Copy-Item -Force (Join-Path $origem $arquivo) $destino
+          }
+          $destinoLicencas = Join-Path $destino "LICENCAS"
+          New-Item -ItemType Directory -Force -Path $destinoLicencas | Out-Null
+          Copy-Item -Recurse -Force -Path (Join-Path $origem "LICENCAS\*") -Destination $destinoLicencas
+          Get-ChildItem -Recurse $destino | Select-Object FullName, Length
+
+      - name: Baixar modelos extras da release (acervo-extra)
+        if: ${{ steps.releases.outputs.extra == 'true' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $extra = Join-Path $PWD "dist\acervo-extra"
+          python -I scripts/acervo/baixar_pacote.py --pacote extra --destino $extra
+          if ($LASTEXITCODE -ne 0) {
+            throw "baixar_pacote.py (extra) falhou com código $LASTEXITCODE"
+          }
+
+      - name: Copiar índice, LEIA-ME, release e licenças dos extras para a pasta do pacote
+        if: ${{ steps.releases.outputs.extra == 'true' }}
+        shell: pwsh
+        run: |
+          $origem = Join-Path $PWD "acervo-extra"
+          $destino = Join-Path $PWD "dist\acervo-extra"
+          if (-not (Test-Path (Join-Path $origem "acervo.json"))) { throw "acervo-extra\acervo.json não está no checkout" }
+          New-Item -ItemType Directory -Force -Path $destino | Out-Null
+          foreach ($arquivo in @("acervo.json", "release.json", "LEIA-ME.md")) {
+            Copy-Item -Force (Join-Path $origem $arquivo) $destino
+          }
+          $destinoLicencas = Join-Path $destino "LICENCAS"
+          New-Item -ItemType Directory -Force -Path $destinoLicencas | Out-Null
+          Copy-Item -Recurse -Force -Path (Join-Path $origem "LICENCAS\*") -Destination $destinoLicencas
+          Get-ChildItem -Recurse $destino | Select-Object FullName, Length
+
       - name: Empacotar instalador único com overlay ZIP (--anexar-em)
         shell: pwsh
         env:
           VERSAO: ${{ steps.versao.outputs.versao }}
           INCLUIR_ACERVO: ${{ github.event_name == 'push' || inputs.incluir_acervo }}
+          INCLUIR_OBJETOS: ${{ github.event_name == 'push' || inputs.incluir_objetos }}
+          INCLUIR_EXTRA: ${{ steps.releases.outputs.extra }}
         run: |
           $dist = Join-Path $PWD "dist"
           $prog = Join-Path $dist "programa"
@@ -212,6 +330,12 @@ jobs:
           )
           if ($env:INCLUIR_ACERVO -eq "true") {
             $args += @("--acervo", (Join-Path $dist "acervo"))
+          }
+          if ($env:INCLUIR_OBJETOS -eq "true") {
+            $args += @("--objetos", (Join-Path $dist "acervo-objetos"))
+          }
+          if ($env:INCLUIR_EXTRA -eq "true") {
+            $args += @("--extra", (Join-Path $dist "acervo-extra"))
           }
           & (Join-Path $PWD "target\release\empacotar.exe") @args
           if ($LASTEXITCODE -ne 0) {

@@ -16,8 +16,10 @@ A janela segue as telas do `Fluxo` (`src/fluxo.rs`), desenhadas em `ui/instalado
 1. Boas-vindas (requisitos: Windows 64 bits, placa, espaço livre).
 2. Licença (abas Contrato e Créditos; só avança com o aceite).
 3. Local: escopo (só para mim, HKCU; ou todos os usuários, HKLM), pasta, componentes
-   opcionais (Cycles, atalho na área de trabalho, abrir arquivos do Axiordos Arq) e o espaço livre
-   da pasta que vale agora. Trocar o escopo ou a pasta mede o espaço de novo.
+   opcionais (acervo de materiais, objetos 3D e modelos extras, Cycles, atalho na área de trabalho,
+   abrir arquivos do Axiordos Arq) e o espaço livre da pasta que vale agora. Trocar o escopo ou a
+   pasta mede o espaço de novo. Os objetos 3D vêm marcados e os modelos extras desmarcados; a linha
+   dos extras explica que o crédito do autor aparece no programa.
 4. Andamento (com cancelamento; a transação volta quando cancelada ou com falha).
 5. Fim (concluído, com a opção de abrir o programa) ou Erro (com os detalhes para copiar).
 
@@ -74,9 +76,20 @@ ordem importa: primeiro o pacote, depois o instalador.
    ```
 
    Opções: `--programa <pasta>` (obrigatória), `--acervo <pasta>` (componente opcional com
-   materiais, céus e objetos 3D, instalado em `acervo/` ao lado do programa), `--cycles <pasta>`
+   materiais, céus e objetos 3D, instalado em `acervo/` ao lado do programa), `--objetos <pasta>`
+   (componente opcional `acervo-objetos`, instalado em `acervo-objetos/`), `--extra <pasta>`
+   (componente opcional `acervo-extra`, instalado em `acervo-extra/`), `--cycles <pasta>`
    (componente opcional, só se existir), `--versao <X>` (obrigatória), `--saida <arquivo>`
-   (obrigatória) e `--anexar-em <executavel_base>` (opcional). O empacotador grava e relê o ZIP em
+   (obrigatória) e `--anexar-em <executavel_base>` (opcional).
+
+   As pastas de biblioteca (`--objetos` e `--extra`) são as montadas pelo
+   `scripts/acervo/baixar_pacote.py --pacote objetos|extra --destino <pasta>`, com o `acervo.json`,
+   o `release.json`, o `LEIA-ME.md` e a pasta `LICENCAS/` ao lado de `objetos/`. O empacotador
+   confere a pasta contra o `acervo.json`: falta de um arquivo que ele lista é erro, tamanho ou
+   sha256 diferente é erro, e arquivo fora do manifesto é erro (salvo `acervo.json`, `release.json`,
+   `LEIA-ME.md` e o que está em `LICENCAS/`). O extra exige
+   `LICENCAS/CC-BY-4.0.txt` (o crédito é obrigatório). Quem não tem os pacotes monta o pacote só
+   com o programa, como antes. O empacotador grava e relê o ZIP em
    partes (streaming com buffer de 256 KiB) e confere com a mesma validação do instalador.
 
 4. **Pacotes grandes (recomendado com o acervo completo, >500 MiB) — ZIP anexado como overlay:**
@@ -144,7 +157,9 @@ Um ZIP com `manifesto.json` na raiz e os arquivos dos componentes. O manifesto t
 
 - `formato` é `1`; `produto` é `Axiordos Arq`.
 - O componente `programa` é obrigatório e precisa ter `axiordos-arq.exe`. Outros componentes
-  (como `cycles`) são opcionais.
+  são opcionais: `acervo` (materiais, céus e objetos antigos, em `acervo/`), `acervo-objetos`
+  (objetos 3D, em `acervo-objetos/`), `acervo-extra` (modelos extras CC BY 4.0, em `acervo-extra/`)
+  e `cycles`. O formato não ganhou campo novo: um pacote sem eles é um pacote normal.
 - Cada arquivo tem o caminho relativo à pasta do componente, o tamanho em bytes e o SHA-256.
   O instalador confere os três antes de instalar.
 - Limites: 1 MiB para o manifesto, 2 000 arquivos e 4 GiB no total.
@@ -157,9 +172,9 @@ Um ZIP com `manifesto.json` na raiz e os arquivos dos componentes. O manifesto t
 axiordos-arq-instalador                                  (abre a janela)
 axiordos-arq-instalador --pacote <zip>                   (abre a janela com o pacote dado)
 axiordos-arq-instalador --acao <reparar|desinstalar> [--pasta <dir>]   (abre a janela)
-axiordos-arq-instalador instalar --pasta <dir> [--todos] [--com-acervo | --sem-acervo] [--com-cycles] [--todos-usuarios] [--atalho-area] [--sem-axarq] [--pacote <zip>]
+axiordos-arq-instalador instalar --pasta <dir> [--todos] [--com-acervo | --sem-acervo] [--com-objetos | --sem-objetos] [--com-extra | --sem-extra] [--com-cycles] [--todos-usuarios] [--atalho-area] [--sem-axarq] [--pacote <zip>]
 axiordos-arq-instalador reparar [--pasta <dir>] [--pacote <zip>]
-axiordos-arq-instalador atualizar [--pasta <dir>] [--todos] [--com-acervo | --sem-acervo] [--pacote <zip>]
+axiordos-arq-instalador atualizar [--pasta <dir>] [--todos] [--com-acervo | --sem-acervo] [--com-objetos | --sem-objetos] [--com-extra | --sem-extra] [--pacote <zip>]
 axiordos-arq-instalador desinstalar [--pasta <dir>] [--apagar-config]
 axiordos-arq-instalador info [--pacote <zip>]
 ```
@@ -167,7 +182,13 @@ axiordos-arq-instalador info [--pacote <zip>]
 Os subcomandos (`instalar`, `reparar`, `atualizar`, `desinstalar`, `info`) rodam sem janela e
 imprimem o resultado no terminal. `--acao` e a janela sem argumentos abrem a janela.
 
-- `--todos` inclui todos os componentes opcionais (como `acervo` e `cycles`).
+- `--todos` inclui todos os componentes opcionais (como `acervo`, `acervo-objetos`, `acervo-extra` e
+  `cycles`), salvo os que têm `--sem-`.
+- Em `instalar`, os objetos 3D (`--com-objetos` / `--sem-objetos`) entram por padrão quando o pacote
+  os traz. O extra (`--com-extra` / `--sem-extra`) só entra com `--com-extra` ou `--todos`. Dar
+  `--com-` e `--sem-` para o mesmo componente é erro de uso.
+- Em `atualizar`, `--com-objetos` e `--com-extra` adicionam só esse componente, e `--sem-objetos` e
+  `--sem-extra` o removem. Os outros instalados ficam.
 - Em `instalar`, se o pacote contiver o componente `acervo`, ele é incluído por padrão (alinhado à
   tela da interface), a menos que `--sem-acervo` seja passado; `--com-acervo` é aceito como alias
   explícito/idempotente.

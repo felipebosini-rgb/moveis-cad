@@ -19,7 +19,8 @@ use instalador::fluxo::{self, Aba, Comando, Evento, Fluxo, Gesto, Operacao, Situ
 use instalador::instalacao::Instalacao;
 use instalador::local::{self, Ambiente, Escopo};
 use instalador::pacote::{
-    COMPONENTE_ACERVO, COMPONENTE_CYCLES, NOME_INSTALADOR, NOME_PROGRAMA, Pacote,
+    COMPONENTE_ACERVO, COMPONENTE_CYCLES, COMPONENTE_EXTRA, COMPONENTE_OBJETOS, NOME_INSTALADOR,
+    NOME_PROGRAMA, Pacote,
 };
 use instalador::processo::{
     self, AberturaDoPrograma, CODIGO_CONCLUIDO_ABRIR_PROGRAMA, CODIGO_ERRO,
@@ -62,6 +63,10 @@ pub struct Automatico {
     pub escopo: Escopo,
     pub todos_componentes: bool,
     pub incluir_acervo: bool,
+    /// Os objetos 3D entram (padrão: sim, salvo `--sem-objetos`).
+    pub incluir_objetos: bool,
+    /// O extra entra (só com `--com-extra`, ou com `--todos`).
+    pub incluir_extra: bool,
     pub incluir_cycles: bool,
     pub atalho_area: bool,
     pub associar: bool,
@@ -122,8 +127,8 @@ pub fn abrir(inicio: Inicio) -> ExitCode {
     janela.set_versao_nova(entrada.pacote.versao.clone().into());
     janela.set_animar(!processo::reduzir_movimento());
     janela.set_creditos(modelo(
-        fluxo::CREDITOS
-            .iter()
+        fluxo::creditos_para(&entrada)
+            .into_iter()
             .map(|c| Credito {
                 nome: c.nome.into(),
                 uso: c.uso.into(),
@@ -294,6 +299,7 @@ pub fn atualizar_janela(fluxo: &Fluxo, janela: &JanelaInstalador, geracao: i32) 
             nota: o.nota.into(),
             ligado: o.ligado,
             habilitada: o.disponivel,
+            ajuda: o.ajuda.into(),
         })
         .collect();
     trocar_se_mudou(janela.get_opcoes(), opcoes, |m| janela.set_opcoes(m));
@@ -352,6 +358,7 @@ pub fn atualizar_janela(fluxo: &Fluxo, janela: &JanelaInstalador, geracao: i32) 
     let confirmacao = fluxo.confirmacao();
     janela.set_conf_titulo(confirmacao.titulo.into());
     janela.set_conf_texto(confirmacao.texto.into());
+    janela.set_conf_nota(confirmacao.nota.into());
     janela.set_conf_aviso(confirmacao.aviso.into());
     janela.set_conf_aviso_verde(confirmacao.aviso_verde);
     janela.set_conf_botao(confirmacao.rotulo_botao.into());
@@ -518,6 +525,14 @@ pub fn pacote_info(pacote: &Pacote) -> fluxo::PacoteInfo {
                     .arquivos
                     .iter()
                     .fold(0u64, |soma, a| soma.saturating_add(a.tamanho)),
+                // Os modelos são os GLB do componente (um por objeto no pacote de biblioteca).
+                modelos: u32::try_from(
+                    c.arquivos
+                        .iter()
+                        .filter(|a| a.caminho.to_ascii_lowercase().ends_with(".glb"))
+                        .count(),
+                )
+                .unwrap_or(u32::MAX),
             })
             .collect(),
         tamanho_instalador: tamanho_do_executavel_atual(),
@@ -582,6 +597,7 @@ fn achar_instalacao(
             versao: i.versao,
             pasta: pasta.to_path_buf(),
             escopo: i.escopo,
+            componentes: i.componentes,
         });
     }
     for escopo in [Escopo::TodosUsuarios, Escopo::SoParaMim] {
@@ -593,6 +609,7 @@ fn achar_instalacao(
                 versao: registro.versao,
                 pasta: PathBuf::from(registro.pasta),
                 escopo,
+                componentes: Vec::new(),
             });
         }
     }
@@ -650,6 +667,9 @@ pub fn roteiro(
                     fluxo::Opcao::Acervo,
                     auto.todos_componentes || auto.incluir_acervo,
                 ),
+                // Os novos já trazem o `--todos` no próprio campo (`--todos --sem-objetos` tira os objetos).
+                (fluxo::Opcao::Objetos, auto.incluir_objetos),
+                (fluxo::Opcao::Extra, auto.incluir_extra),
                 (
                     fluxo::Opcao::Cycles,
                     auto.todos_componentes || auto.incluir_cycles,
@@ -706,6 +726,22 @@ pub fn opcoes_do_comando(comando: &Comando) -> Vec<String> {
                 }
                 if p.componentes_opcionais
                     .iter()
+                    .any(|c| c == COMPONENTE_OBJETOS)
+                {
+                    extras.push("--com-objetos".into());
+                } else {
+                    extras.push("--sem-objetos".into());
+                }
+                if p.componentes_opcionais
+                    .iter()
+                    .any(|c| c == COMPONENTE_EXTRA)
+                {
+                    extras.push("--com-extra".into());
+                } else {
+                    extras.push("--sem-extra".into());
+                }
+                if p.componentes_opcionais
+                    .iter()
                     .any(|c| c == COMPONENTE_CYCLES)
                 {
                     extras.push("--com-cycles".into());
@@ -730,6 +766,27 @@ pub fn opcoes_do_comando(comando: &Comando) -> Vec<String> {
             }
             if p.remover_componentes.iter().any(|c| c == COMPONENTE_ACERVO) {
                 extras.push("--sem-acervo".into());
+            }
+            if p.adicionar_componentes
+                .iter()
+                .any(|c| c == COMPONENTE_OBJETOS)
+            {
+                extras.push("--com-objetos".into());
+            }
+            if p.remover_componentes
+                .iter()
+                .any(|c| c == COMPONENTE_OBJETOS)
+            {
+                extras.push("--sem-objetos".into());
+            }
+            if p.adicionar_componentes
+                .iter()
+                .any(|c| c == COMPONENTE_EXTRA)
+            {
+                extras.push("--com-extra".into());
+            }
+            if p.remover_componentes.iter().any(|c| c == COMPONENTE_EXTRA) {
+                extras.push("--sem-extra".into());
             }
         }
         Comando::Desinstalar(p) if p.apagar_config => extras.push("--apagar-config".into()),
@@ -1380,7 +1437,9 @@ fn opcao_do_indice(indice: i32) -> Option<fluxo::Opcao> {
         0 => Some(fluxo::Opcao::Atalho),
         1 => Some(fluxo::Opcao::AbrirAxarq),
         2 => Some(fluxo::Opcao::Acervo),
-        3 => Some(fluxo::Opcao::Cycles),
+        3 => Some(fluxo::Opcao::Objetos),
+        4 => Some(fluxo::Opcao::Extra),
+        5 => Some(fluxo::Opcao::Cycles),
         _ => None,
     }
 }
@@ -1426,10 +1485,12 @@ mod testes {
                 ComponentePacote {
                     id: "programa".into(),
                     tamanho: 100 << 20,
+                    modelos: 0,
                 },
                 ComponentePacote {
                     id: "cycles".into(),
                     tamanho: 400 << 20,
+                    modelos: 0,
                 },
             ],
             tamanho_instalador: 0,
@@ -1448,6 +1509,8 @@ mod testes {
             escopo: Escopo::SoParaMim,
             todos_componentes: false,
             incluir_acervo: true,
+            incluir_objetos: true,
+            incluir_extra: false,
             incluir_cycles: false,
             atalho_area: false,
             associar: true,
@@ -1462,6 +1525,7 @@ mod testes {
             versao: versao.into(),
             pasta: PathBuf::from("C:\\Program Files\\Axiordos\\Arq"),
             escopo: Escopo::TodosUsuarios,
+            componentes: Vec::new(),
         }
     }
 
@@ -1706,6 +1770,7 @@ mod testes {
         dados.pacote.componentes.push(ComponentePacote {
             id: COMPONENTE_ACERVO.into(),
             tamanho: 500 << 20,
+            modelos: 0,
         });
 
         // Padrão do modo automático: inclui acervo quando presente no pacote.
@@ -1824,5 +1889,21 @@ mod testes {
         assert!(comecar.habilitado);
         let passos: Vec<PassoPainel> = fluxo.passos();
         assert_eq!(passos[0].situacao, Situacao::Agora);
+    }
+
+    #[test]
+    fn opcoes_do_comando_levam_objetos_e_extra_como_a_tela_escolheu() {
+        let pedido = PedidoInstalar {
+            pasta: PathBuf::from("C:\\Arq"),
+            escopo: Escopo::SoParaMim,
+            todos_componentes: false,
+            componentes_opcionais: vec![COMPONENTE_OBJETOS.to_string()],
+            atalho_area: false,
+            associar: true,
+        };
+        let args = opcoes_do_comando(&Comando::Instalar(pedido));
+        assert!(args.contains(&"--com-objetos".to_string()), "{args:?}");
+        assert!(args.contains(&"--sem-extra".to_string()), "{args:?}");
+        assert!(!args.contains(&"--com-extra".to_string()), "{args:?}");
     }
 }

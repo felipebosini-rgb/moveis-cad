@@ -15,10 +15,14 @@ use std::path::{Path, PathBuf};
 
 use crate::erro::{Codigo, Erro};
 use crate::local::{Escopo, MARGEM_DE_ESPACO};
-use crate::pacote::{COMPONENTE_ACERVO, COMPONENTE_CYCLES, COMPONENTE_OBRIGATORIO};
+use crate::pacote::{
+    COMPONENTE_ACERVO, COMPONENTE_CYCLES, COMPONENTE_EXTRA, COMPONENTE_OBJETOS,
+    COMPONENTE_OBRIGATORIO,
+};
 use crate::processo::{CODIGO_CONCLUIDO, CODIGO_ERRO, CODIGO_FECHADO_SEM_CONCLUIR};
 use crate::transacao::{
     Andamento, PedidoAtualizar, PedidoDesinstalar, PedidoInstalar, PedidoReparar, Relatorio,
+    texto_de_componente_mantido,
 };
 
 /// Textos fixos da tela (os do desenho que não dependem de estado).
@@ -27,13 +31,33 @@ pub const NOTA_TODOS_USUARIOS: &str = "Pede permissão de administrador";
 pub const NOTA_SO_PARA_MIM: &str = "Não pede administrador";
 pub const NOTA_ACERVO_INDISPONIVEL: &str = "não incluído nesta versão";
 pub const NOTA_CYCLES_INDISPONIVEL: &str = "não incluído nesta versão";
+pub const NOME_EXTRA: &str = "Modelos extras com crédito obrigatório (CC BY 4.0)";
+/// O nome da opção do extra quando o pacote não o traz: curto, para não cortar na linha.
+pub const NOME_EXTRA_AUSENTE: &str = "Modelos extras (CC BY 4.0)";
+/// Aviso da atualização para um componente que o pacote traz e a instalação não tem.
+fn texto_de_componente_novo(id: &str) -> &'static str {
+    match id {
+        COMPONENTE_OBJETOS => {
+            "Este instalador traz objetos 3D que você não tem. Para incluí-los, desinstale e instale de novo; seus projetos não são apagados."
+        }
+        COMPONENTE_EXTRA => {
+            "Este instalador traz modelos extras que você não tem. Para incluí-los, desinstale e instale de novo; seus projetos não são apagados."
+        }
+        _ => {
+            "Este instalador traz o acervo de materiais que você não tem. Para incluí-lo, desinstale e instale de novo; seus projetos não são apagados."
+        }
+    }
+}
+
+/// A linha que explica o extra na tela Local: o crédito do autor aparece no programa.
+pub const AJUDA_EXTRA: &str =
+    "O crédito do autor aparece no programa e precisa acompanhar a imagem publicada.";
 pub const TEXTO_ABRIR_AGORA: &str = "Abrir o Axiordos Arq agora";
 pub const TEXTO_LEMBRETE_MOUSE: &str = "Na primeira abertura, você escolhe como o mouse funciona: do jeito do SketchUp, do Promob ou do AutoCAD. Dá para trocar depois em Configurações.";
 pub const TEXTO_APAGAR_CONFIG: &str = "Apagar também minhas configurações";
 pub const NOTA_APAGAR_CONFIG: &str = "Esquema de mouse, penas da empresa, perfis de fornecedor e catálogo. Deixe desmarcado se vai reinstalar.";
 pub const TEXTO_RODAPE_BOASVINDAS: &str = "Windows 10 ou 11, 64 bits";
-pub const TEXTO_RODAPE_CREDITOS: &str =
-    "As licenças vêm na pasta do programa (LICENCAS-DE-TERCEIROS.txt e acervo/LICENCAS/)";
+pub const TEXTO_RODAPE_CREDITOS: &str = "As licenças vêm na pasta do programa (LICENCAS-DE-TERCEIROS.txt e a LICENCAS de cada acervo instalado)";
 pub const TEXTO_RODAPE_ANDAMENTO: &str = "Pode continuar usando o computador.";
 pub const TITULO_ERRO: &str = "A instalação não terminou";
 pub const TITULO_MANUTENCAO: &str = "O que você quer fazer?";
@@ -68,7 +92,7 @@ pub struct Credito {
 
 /// Os créditos, na ordem do desenho (incluindo as fontes CC0 do acervo de materiais). Cycles e Open
 /// Image Denoise (render final, opcionais) não vão no pacote: voltam aqui quando o componente for incluído.
-pub const CREDITOS: [Credito; 12] = [
+pub const CREDITOS: [Credito; 13] = [
     Credito {
         nome: "Slint",
         uso: "Telas e janelas",
@@ -129,7 +153,39 @@ pub const CREDITOS: [Credito; 12] = [
         uso: "Valores físicos de referência",
         licenca: "CC0-1.0",
     },
+    Credito {
+        nome: "Sweet Home 3D / BlendSwap",
+        uso: "Objetos 3D do acervo (pacote de objetos)",
+        licenca: "CC0-1.0",
+    },
 ];
+
+/// O crédito dos modelos extras (CC BY 4.0, que pede citar o autor). Não fica na lista fixa: só
+/// aparece quando os modelos extras estão no pacote ou na instalação (`creditos_para`).
+pub const CREDITO_EXTRA: Credito = Credito {
+    nome: "Amazon Berkeley Objects",
+    uso: "Modelos extras, adaptados (© Amazon.com)",
+    licenca: "CC BY 4.0",
+};
+
+/// Os créditos da aba, na ordem do desenho: os fixos e, se os modelos extras estão no pacote ou na
+/// instalação (e no disco), o do extra no fim.
+pub fn creditos_para(entrada: &Entrada) -> Vec<Credito> {
+    let no_pacote = entrada
+        .pacote
+        .componentes
+        .iter()
+        .any(|c| c.id == COMPONENTE_EXTRA);
+    let instalado = entrada
+        .instalacao
+        .as_ref()
+        .is_some_and(|i| i.componentes.iter().any(|c| c == COMPONENTE_EXTRA));
+    let mut lista = CREDITOS.to_vec();
+    if no_pacote || instalado {
+        lista.push(CREDITO_EXTRA);
+    }
+    lista
+}
 
 /// Os dados do computador, lidos pelo `main` (no Windows) antes de abrir a tela.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,6 +206,9 @@ pub struct Computador {
 pub struct ComponentePacote {
     pub id: String,
     pub tamanho: u64,
+    /// Quantos modelos (arquivos `.glb`) o componente traz. Vale para os pacotes de biblioteca; o
+    /// rótulo "Objetos 3D (150 modelos)" sai daqui, não de um texto fixo.
+    pub modelos: u32,
 }
 
 /// O que o pacote embutido informa: a versão, os componentes com tamanho e o tamanho do
@@ -168,6 +227,8 @@ pub struct InstalacaoAtual {
     pub versao: String,
     pub pasta: PathBuf,
     pub escopo: Escopo,
+    /// Os componentes do registro. Vazio quando não se sabe (registro do Windows sem `instalacao.json`).
+    pub componentes: Vec<String>,
 }
 
 /// Tudo o que o fluxo precisa para começar.
@@ -225,6 +286,8 @@ pub enum Opcao {
     Atalho,
     AbrirAxarq,
     Acervo,
+    Objetos,
+    Extra,
     Cycles,
 }
 
@@ -356,12 +419,14 @@ pub struct Requisito {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpcaoVista {
     pub opcao: Opcao,
-    pub nome: &'static str,
+    pub nome: String,
     /// Nota embaixo do nome: "OPCIONAL · 400 MB", "não incluído nesta versão" ou vazia.
     pub nota: String,
     pub ligado: bool,
     /// Falso quando o pacote não tem o componente (a opção fica desabilitada).
     pub disponivel: bool,
+    /// Uma linha de explicação embaixo da opção (só o extra tem); vazia quando não há.
+    pub ajuda: String,
 }
 
 /// Uma ação da tela Escolher (manutenção).
@@ -388,6 +453,8 @@ pub struct ApagarConfig {
 pub struct Confirmacao {
     pub titulo: &'static str,
     pub texto: &'static str,
+    /// Uma linha sobre os componentes na atualização (vazia quando não há o que dizer).
+    pub nota: String,
     pub aviso: &'static str,
     /// Desinstalar usa o aviso verde ("seus projetos não são apagados").
     pub aviso_verde: bool,
@@ -491,6 +558,22 @@ fn etapas_de(comando: &Comando) -> Vec<&'static str> {
             if com_acervo {
                 etapas.push("Instalando o acervo de materiais");
             }
+            let com_objetos = p
+                .componentes_opcionais
+                .iter()
+                .any(|c| c == COMPONENTE_OBJETOS)
+                || (p.componentes_opcionais.is_empty() && p.todos_componentes);
+            let com_extra = p
+                .componentes_opcionais
+                .iter()
+                .any(|c| c == COMPONENTE_EXTRA)
+                || (p.componentes_opcionais.is_empty() && p.todos_componentes);
+            if com_objetos {
+                etapas.push("Instalando os objetos 3D");
+            }
+            if com_extra {
+                etapas.push("Instalando os modelos extras");
+            }
             if com_cycles {
                 etapas.push("Instalando o motor de render final");
             }
@@ -501,6 +584,16 @@ fn etapas_de(comando: &Comando) -> Vec<&'static str> {
             etapas
         }
         _ => Vec::new(),
+    }
+}
+
+/// O rótulo de um pacote de biblioteca com a quantidade de modelos que ele traz: "Objetos 3D (150
+/// modelos)". Sem modelos (ou sem o pacote), fica só o nome.
+fn rotulo_de_modelos(base: &str, modelos: u32) -> String {
+    match modelos {
+        0 => base.to_string(),
+        1 => format!("{base} (1 modelo)"),
+        n => format!("{base} ({n} modelos)"),
     }
 }
 
@@ -600,6 +693,8 @@ struct Opcoes {
     atalho: bool,
     abrir_axarq: bool,
     acervo: bool,
+    objetos: bool,
+    extra: bool,
     cycles: bool,
 }
 
@@ -663,6 +758,9 @@ impl Fluxo {
                 atalho: true,
                 abrir_axarq: true,
                 acervo: true,
+                // Os objetos 3D vêm marcados; o extra (crédito obrigatório) vem desmarcado.
+                objetos: true,
+                extra: false,
                 cycles: false,
             },
             acao: Operacao::Reparar,
@@ -1172,25 +1270,29 @@ impl Fluxo {
     /// As opções da tela Local.
     pub fn opcoes(&self) -> Vec<OpcaoVista> {
         let acervo = self.acervo_disponivel();
+        let objetos = self.componente_disponivel(COMPONENTE_OBJETOS);
+        let extra = self.componente_disponivel(COMPONENTE_EXTRA);
         let cycles = self.cycles_disponivel();
         vec![
             OpcaoVista {
                 opcao: Opcao::Atalho,
-                nome: "Atalho na área de trabalho",
+                nome: "Atalho na área de trabalho".into(),
                 nota: String::new(),
                 ligado: self.opcoes.atalho,
                 disponivel: true,
+                ajuda: String::new(),
             },
             OpcaoVista {
                 opcao: Opcao::AbrirAxarq,
-                nome: "Abrir arquivos .axarq com o Axiordos Arq",
+                nome: "Abrir arquivos .axarq com o Axiordos Arq".into(),
                 nota: String::new(),
                 ligado: self.opcoes.abrir_axarq,
                 disponivel: true,
+                ajuda: String::new(),
             },
             OpcaoVista {
                 opcao: Opcao::Acervo,
-                nome: "Acervo de materiais, céus e objetos 3D",
+                nome: "Acervo de materiais, céus e objetos 3D".into(),
                 nota: if acervo {
                     format!(
                         "OPCIONAL · {}",
@@ -1201,10 +1303,53 @@ impl Fluxo {
                 },
                 ligado: acervo && self.opcoes.acervo,
                 disponivel: acervo,
+                ajuda: String::new(),
+            },
+            OpcaoVista {
+                opcao: Opcao::Objetos,
+                nome: rotulo_de_modelos(
+                    "Objetos 3D",
+                    self.modelos_do_componente(COMPONENTE_OBJETOS),
+                ),
+                nota: if objetos {
+                    format!(
+                        "OPCIONAL · {}",
+                        formatar_tamanho(self.tamanho_do_componente(COMPONENTE_OBJETOS))
+                    )
+                } else {
+                    NOTA_ACERVO_INDISPONIVEL.to_string()
+                },
+                ligado: objetos && self.opcoes.objetos,
+                disponivel: objetos,
+                ajuda: String::new(),
+            },
+            OpcaoVista {
+                opcao: Opcao::Extra,
+                nome: if extra {
+                    NOME_EXTRA.into()
+                } else {
+                    NOME_EXTRA_AUSENTE.into()
+                },
+                nota: if extra {
+                    format!(
+                        "OPCIONAL · {}",
+                        formatar_tamanho(self.tamanho_do_componente(COMPONENTE_EXTRA))
+                    )
+                } else {
+                    NOTA_ACERVO_INDISPONIVEL.to_string()
+                },
+                ligado: extra && self.opcoes.extra,
+                disponivel: extra,
+                // Sem o extra no pacote, a explicação do crédito não aparece (a opção está apagada).
+                ajuda: if extra {
+                    AJUDA_EXTRA.into()
+                } else {
+                    String::new()
+                },
             },
             OpcaoVista {
                 opcao: Opcao::Cycles,
-                nome: "Motor de render final (Cycles)",
+                nome: "Motor de render final (Cycles)".into(),
                 nota: if cycles {
                     format!(
                         "OPCIONAL · {}",
@@ -1215,6 +1360,7 @@ impl Fluxo {
                 },
                 ligado: cycles && self.opcoes.cycles,
                 disponivel: cycles,
+                ajuda: String::new(),
             },
         ]
     }
@@ -1243,6 +1389,7 @@ impl Fluxo {
         Confirmacao {
             titulo,
             texto,
+            nota: self.nota_da_atualizacao(),
             aviso,
             aviso_verde: desinstalar,
             rotulo_botao,
@@ -1257,6 +1404,29 @@ impl Fluxo {
                 nota: NOTA_APAGAR_CONFIG,
             }),
         }
+    }
+
+    /// A nota da atualização sobre os componentes opcionais: o que a instalação tem e este pacote não
+    /// traz (fica no disco, I2), e o que o pacote traz e a instalação não tem (não entra sozinho; a
+    /// nota manda desinstalar e instalar de novo, I4). Sem a lista de componentes instalados, não diz nada.
+    fn nota_da_atualizacao(&self) -> String {
+        let Some(instalada) = self.dados.instalacao.as_ref() else {
+            return String::new();
+        };
+        if self.acao != Operacao::Atualizar || instalada.componentes.is_empty() {
+            return String::new();
+        }
+        let mut linhas: Vec<&str> = Vec::new();
+        for id in [COMPONENTE_ACERVO, COMPONENTE_OBJETOS, COMPONENTE_EXTRA] {
+            let no_pacote = self.componente_disponivel(id);
+            let na_instalacao = instalada.componentes.iter().any(|c| c == id);
+            if na_instalacao && !no_pacote {
+                linhas.push(texto_de_componente_mantido(id));
+            } else if no_pacote && !na_instalacao {
+                linhas.push(texto_de_componente_novo(id));
+            }
+        }
+        linhas.join("\n")
     }
 
     /// A tela de andamento; `None` quando nenhuma operação está em curso.
@@ -1421,11 +1591,21 @@ impl Fluxo {
     }
 
     fn acervo_disponivel(&self) -> bool {
+        self.componente_disponivel(COMPONENTE_ACERVO)
+    }
+
+    /// Se o pacote traz o componente opcional `id`.
+    fn componente_disponivel(&self, id: &str) -> bool {
+        self.dados.pacote.componentes.iter().any(|c| c.id == id)
+    }
+
+    fn modelos_do_componente(&self, id: &str) -> u32 {
         self.dados
             .pacote
             .componentes
             .iter()
-            .any(|c| c.id == COMPONENTE_ACERVO)
+            .find(|c| c.id == id)
+            .map_or(0, |c| c.modelos)
     }
 
     fn cycles_disponivel(&self) -> bool {
@@ -1457,6 +1637,12 @@ impl Fluxo {
                 c.id == COMPONENTE_OBRIGATORIO
                     || (c.id == COMPONENTE_ACERVO
                         && self.opcoes.acervo
+                        && self.modo == Modo::Instalar)
+                    || (c.id == COMPONENTE_OBJETOS
+                        && self.opcoes.objetos
+                        && self.modo == Modo::Instalar)
+                    || (c.id == COMPONENTE_EXTRA
+                        && self.opcoes.extra
                         && self.modo == Modo::Instalar)
                     || (c.id == COMPONENTE_CYCLES
                         && self.opcoes.cycles
@@ -1492,6 +1678,16 @@ impl Fluxo {
                     self.opcoes.acervo = !self.opcoes.acervo;
                 }
             }
+            Opcao::Objetos => {
+                if self.componente_disponivel(COMPONENTE_OBJETOS) {
+                    self.opcoes.objetos = !self.opcoes.objetos;
+                }
+            }
+            Opcao::Extra => {
+                if self.componente_disponivel(COMPONENTE_EXTRA) {
+                    self.opcoes.extra = !self.opcoes.extra;
+                }
+            }
             Opcao::Cycles => {
                 if self.cycles_disponivel() {
                     self.opcoes.cycles = !self.opcoes.cycles;
@@ -1503,15 +1699,26 @@ impl Fluxo {
     fn pedido_instalar(&self) -> PedidoInstalar {
         let mut componentes_opcionais = Vec::new();
         let acervo = self.acervo_disponivel();
+        let objetos = self.componente_disponivel(COMPONENTE_OBJETOS);
+        let extra = self.componente_disponivel(COMPONENTE_EXTRA);
         let cycles = self.cycles_disponivel();
         if acervo && self.opcoes.acervo {
             componentes_opcionais.push(COMPONENTE_ACERVO.to_string());
         }
+        if objetos && self.opcoes.objetos {
+            componentes_opcionais.push(COMPONENTE_OBJETOS.to_string());
+        }
+        if extra && self.opcoes.extra {
+            componentes_opcionais.push(COMPONENTE_EXTRA.to_string());
+        }
         if cycles && self.opcoes.cycles {
             componentes_opcionais.push(COMPONENTE_CYCLES.to_string());
         }
-        let todos_componentes = (acervo || cycles)
+        // "Todos" só quando cada opcional disponível está marcado.
+        let todos_componentes = (acervo || objetos || extra || cycles)
             && (!acervo || self.opcoes.acervo)
+            && (!objetos || self.opcoes.objetos)
+            && (!extra || self.opcoes.extra)
             && (!cycles || self.opcoes.cycles);
         PedidoInstalar {
             pasta: self.pasta(),
@@ -1612,11 +1819,13 @@ mod testes {
         let mut componentes = vec![ComponentePacote {
             id: "programa".into(),
             tamanho: 100 * MB,
+            modelos: 0,
         }];
         if cycles {
             componentes.push(ComponentePacote {
                 id: "cycles".into(),
                 tamanho: 400 * MB,
+                modelos: 0,
             });
         }
         Entrada {
@@ -1636,6 +1845,7 @@ mod testes {
                 versao: v.into(),
                 pasta: PathBuf::from(INSTALADA),
                 escopo: Escopo::SoParaMim,
+                componentes: Vec::new(),
             }),
             pasta_todos: PathBuf::from(TODOS),
             pasta_so_mim: PathBuf::from(SO_MIM),
@@ -1677,6 +1887,98 @@ mod testes {
         f.acionar(Gesto::Continuar);
         assert_eq!(f.tela(), Tela::Confirmar);
         f
+    }
+
+    /// Uma atualização com a instalação de `componentes` e o pacote de `com_biblioteca`, sem o extra
+    /// quando `sem_extra`.
+    fn atualizacao_com_componentes(componentes: &[&str], sem_extra: bool) -> Fluxo {
+        let mut dados = com_biblioteca(150);
+        if sem_extra {
+            dados
+                .pacote
+                .componentes
+                .retain(|c| c.id != COMPONENTE_EXTRA);
+        }
+        dados.instalacao = Some(InstalacaoAtual {
+            versao: "1.0.0".into(),
+            pasta: PathBuf::from(INSTALADA),
+            escopo: Escopo::SoParaMim,
+            componentes: componentes.iter().map(|c| c.to_string()).collect(),
+        });
+        let mut f = Fluxo::novo(dados);
+        f.acionar(Gesto::EscolherAcao(Operacao::Atualizar));
+        f.acionar(Gesto::Continuar);
+        assert_eq!(f.tela(), Tela::Confirmar);
+        f
+    }
+
+    #[test]
+    fn atualizar_sem_um_componente_instalado_diz_que_ele_continua() {
+        // A instalação tem o extra e o pacote não o traz: a tela diz que os modelos que ela já tem continuam.
+        let f = atualizacao_com_componentes(
+            &[COMPONENTE_OBRIGATORIO, COMPONENTE_OBJETOS, COMPONENTE_EXTRA],
+            true,
+        );
+        let nota = f.confirmacao().nota;
+        assert!(
+            nota.contains(
+                "Este instalador não traz os modelos extras; os que você já tem continuam."
+            ),
+            "{nota}"
+        );
+        assert!(!nota.contains("Modificar"), "{nota}");
+    }
+
+    #[test]
+    fn aviso_de_componente_novo_serve_para_qualquer_componente() {
+        // O texto vale também para quem recusou o componente na instalação, e para o acervo de materiais.
+        for id in [COMPONENTE_OBJETOS, COMPONENTE_EXTRA, COMPONENTE_ACERVO] {
+            let texto = texto_de_componente_novo(id);
+            assert!(texto.contains("que você não tem"), "{texto}");
+            assert!(texto.contains("desinstale e instale de novo"), "{texto}");
+            assert!(
+                texto.ends_with("seus projetos não são apagados."),
+                "{texto}"
+            );
+            assert!(!texto.contains("Modificar"), "{texto}");
+        }
+        assert!(
+            texto_de_componente_novo(COMPONENTE_ACERVO)
+                .contains("Para incluí-lo, desinstale e instale de novo;"),
+        );
+    }
+
+    #[test]
+    fn atualizar_com_componente_novo_do_pacote_avisa_e_nao_inclui_sozinho() {
+        // A instalação não tem objetos nem extra, e o pacote traz os dois: a tela diz como incluir,
+        // e a atualização não põe nenhum deles no pedido.
+        let mut f = atualizacao_com_componentes(&[COMPONENTE_OBRIGATORIO], false);
+        let nota = f.confirmacao().nota;
+        assert!(
+            nota.contains(
+                "Este instalador traz objetos 3D que você não tem. Para incluí-los, desinstale e instale de novo; seus projetos não são apagados."
+            ),
+            "{nota}"
+        );
+        assert!(
+            nota.contains(
+                "Este instalador traz modelos extras que você não tem. Para incluí-los, desinstale e instale de novo; seus projetos não são apagados."
+            ),
+            "{nota}"
+        );
+        assert!(!nota.contains("Modificar"), "{nota}");
+        let Some(Comando::Atualizar(pedido)) = f.acionar(Gesto::Confirmar) else {
+            panic!("a atualização devia sair");
+        };
+        assert!(pedido.adicionar_componentes.is_empty());
+        assert!(!pedido.todos_componentes);
+    }
+
+    #[test]
+    fn sem_a_lista_de_componentes_instalados_a_atualizacao_nao_tem_nota() {
+        // Registro do Windows sem `instalacao.json`: não se sabe o que está instalado, então não se diz nada.
+        let f = manutencao_confirmando("1.0.0", Operacao::Atualizar);
+        assert!(f.confirmacao().nota.is_empty());
     }
 
     #[test]
@@ -1765,7 +2067,10 @@ mod testes {
     #[test]
     fn creditos_tem_os_do_desenho_e_do_acervo() {
         // Confere a lista de dados; a tela mostra todos (a captura `03-licenca-creditos` confere).
-        assert_eq!(CREDITOS.len(), 12);
+        assert_eq!(CREDITOS.len(), 13);
+        // Os objetos de Sweet Home 3D / BlendSwap (CC0, 61 do pacote de objetos) são creditados no fim do acervo.
+        assert_eq!(CREDITOS[12].nome, "Sweet Home 3D / BlendSwap");
+        assert_eq!(CREDITOS[12].licenca, "CC0-1.0");
         assert_eq!(CREDITOS[0].nome, "Slint");
         assert_eq!(CREDITOS[2].nome, "acadrust");
         assert_eq!(CREDITOS[3].nome, "ifc-lite");
@@ -1795,11 +2100,46 @@ mod testes {
     }
 
     #[test]
+    fn credito_do_extra_so_aparece_com_os_modelos_extras() {
+        // A CC BY 4.0 pede a citação do autor: o crédito entra quando os modelos extras estão no
+        // pacote ou na instalação (e ficam no disco), e não antes.
+        let sem = entrada(10 * GB, None, false);
+        assert_eq!(creditos_para(&sem).len(), CREDITOS.len());
+        assert!(
+            creditos_para(&sem)
+                .iter()
+                .all(|c| c.nome != CREDITO_EXTRA.nome)
+        );
+
+        let mut com_pacote = entrada(10 * GB, None, false);
+        com_pacote.pacote.componentes.push(ComponentePacote {
+            id: COMPONENTE_EXTRA.into(),
+            tamanho: 50 * MB,
+            modelos: 75,
+        });
+        let lista = creditos_para(&com_pacote);
+        assert_eq!(lista.len(), CREDITOS.len() + 1);
+        assert_eq!(lista.last(), Some(&CREDITO_EXTRA));
+
+        let mut instalado = entrada(10 * GB, Some("1.0.0"), false);
+        instalado.instalacao.as_mut().unwrap().componentes = vec![COMPONENTE_EXTRA.into()];
+        assert_eq!(creditos_para(&instalado).last(), Some(&CREDITO_EXTRA));
+
+        assert_eq!(CREDITO_EXTRA.nome, "Amazon Berkeley Objects");
+        assert_eq!(
+            CREDITO_EXTRA.uso,
+            "Modelos extras, adaptados (© Amazon.com)"
+        );
+        assert_eq!(CREDITO_EXTRA.licenca, "CC BY 4.0");
+    }
+
+    #[test]
     fn acervo_vem_marcado_por_padrao_e_entra_no_espaco_e_no_pedido() {
         let mut dados = entrada(10 * GB, None, true);
         dados.pacote.componentes.push(ComponentePacote {
             id: COMPONENTE_ACERVO.into(),
             tamanho: 535 * MB,
+            modelos: 0,
         });
         let mut f = Fluxo::novo(dados);
         f.acionar(Gesto::Comecar);
@@ -2696,6 +3036,7 @@ mod testes {
         e.pacote.componentes.push(ComponentePacote {
             id: COMPONENTE_ACERVO.into(),
             tamanho: 540 * MB,
+            modelos: 0,
         });
         e.pacote.tamanho_instalador = 600 * MB;
 
@@ -2719,5 +3060,127 @@ mod testes {
         f.acionar(Gesto::AlternarOpcao(Opcao::Acervo));
         assert_eq!(f.espaco_necessario(), 764 * MB);
         assert!(f.instalar_habilitado());
+    }
+
+    /// Entrada com o programa e os pacotes de biblioteca: objetos (com `modelos` GLB) e o extra.
+    fn com_biblioteca(modelos_objetos: u32) -> Entrada {
+        let mut dados = entrada(10 * GB, None, false);
+        dados.pacote.componentes.push(ComponentePacote {
+            id: COMPONENTE_OBJETOS.into(),
+            tamanho: 40 * MB,
+            modelos: modelos_objetos,
+        });
+        dados.pacote.componentes.push(ComponentePacote {
+            id: COMPONENTE_EXTRA.into(),
+            tamanho: 35 * MB,
+            modelos: 75,
+        });
+        dados
+    }
+
+    #[test]
+    fn objetos_vem_marcados_e_o_extra_desmarcado_com_o_rotulo_do_pacote() {
+        let mut f = Fluxo::novo(com_biblioteca(150));
+        f.acionar(Gesto::Comecar);
+        f.acionar(Gesto::AlternarAceite);
+        f.acionar(Gesto::Avancar);
+
+        let objetos = opcao(&f, Opcao::Objetos);
+        assert!(objetos.disponivel && objetos.ligado);
+        // O número de modelos vem do pacote (150 GLB), não de um texto fixo.
+        assert_eq!(objetos.nome, "Objetos 3D (150 modelos)");
+
+        let extra = opcao(&f, Opcao::Extra);
+        assert!(extra.disponivel && !extra.ligado);
+        assert_eq!(extra.ajuda, AJUDA_EXTRA);
+
+        let Some(Comando::Instalar(pedido)) = f.acionar(Gesto::Instalar) else {
+            panic!("a instalação devia sair");
+        };
+        assert_eq!(
+            pedido.componentes_opcionais,
+            vec![COMPONENTE_OBJETOS.to_string()]
+        );
+        assert!(!pedido.todos_componentes);
+    }
+
+    #[test]
+    fn sem_extra_no_pacote_o_nome_e_curto_e_a_ajuda_some() {
+        let mut dados = com_biblioteca(150);
+        dados
+            .pacote
+            .componentes
+            .retain(|c| c.id != COMPONENTE_EXTRA);
+        let mut f = Fluxo::novo(dados);
+        f.acionar(Gesto::Comecar);
+        f.acionar(Gesto::AlternarAceite);
+        f.acionar(Gesto::Avancar);
+
+        let extra = opcao(&f, Opcao::Extra);
+        assert!(!extra.disponivel && !extra.ligado);
+        assert_eq!(extra.nome, NOME_EXTRA_AUSENTE);
+        assert_eq!(extra.nota, NOTA_ACERVO_INDISPONIVEL);
+        assert!(extra.ajuda.is_empty(), "sem o extra, a explicação some");
+    }
+
+    #[test]
+    fn extra_ligado_entra_no_pedido_e_nas_etapas() {
+        let mut f = Fluxo::novo(com_biblioteca(150));
+        f.acionar(Gesto::Comecar);
+        f.acionar(Gesto::AlternarAceite);
+        f.acionar(Gesto::Avancar);
+        f.acionar(Gesto::AlternarOpcao(Opcao::Extra));
+        assert!(opcao(&f, Opcao::Extra).ligado);
+
+        let Some(Comando::Instalar(pedido)) = f.acionar(Gesto::Instalar) else {
+            panic!("a instalação devia sair");
+        };
+        assert!(
+            pedido
+                .componentes_opcionais
+                .contains(&COMPONENTE_EXTRA.to_string())
+        );
+        // Com os dois opcionais disponíveis marcados, o pedido sai como "todos".
+        assert!(pedido.todos_componentes);
+        assert!(pedido.componentes_opcionais.len() >= 2);
+    }
+
+    #[test]
+    fn pacote_antigo_sem_biblioteca_deixa_as_opcoes_desabilitadas() {
+        // Pacote sem objetos nem extra (pacote antigo): a tela mostra as duas desabilitadas e instala.
+        let mut f = Fluxo::novo(entrada(10 * GB, None, false));
+        f.acionar(Gesto::Comecar);
+        f.acionar(Gesto::AlternarAceite);
+        f.acionar(Gesto::Avancar);
+        for opcao_biblioteca in [Opcao::Objetos, Opcao::Extra] {
+            let vista = opcao(&f, opcao_biblioteca);
+            assert!(!vista.disponivel && !vista.ligado);
+            assert_eq!(vista.nota, NOTA_ACERVO_INDISPONIVEL);
+            f.acionar(Gesto::AlternarOpcao(opcao_biblioteca));
+            assert!(!opcao(&f, opcao_biblioteca).ligado);
+        }
+        let Some(Comando::Instalar(pedido)) = f.acionar(Gesto::Instalar) else {
+            panic!("a instalação devia sair");
+        };
+        assert!(pedido.componentes_opcionais.is_empty());
+    }
+
+    #[test]
+    fn etapas_da_instalacao_com_objetos_e_extra() {
+        let mut f = Fluxo::novo(com_biblioteca(150));
+        f.acionar(Gesto::Comecar);
+        f.acionar(Gesto::AlternarAceite);
+        f.acionar(Gesto::Avancar);
+        f.acionar(Gesto::AlternarOpcao(Opcao::Extra));
+        f.acionar(Gesto::Instalar);
+        let nomes: Vec<&str> = f
+            .andamento()
+            .expect("andamento")
+            .etapas
+            .iter()
+            .map(|e| e.nome)
+            .collect();
+        assert!(nomes.contains(&"Instalando os objetos 3D"), "{nomes:?}");
+        assert!(nomes.contains(&"Instalando os modelos extras"), "{nomes:?}");
     }
 }

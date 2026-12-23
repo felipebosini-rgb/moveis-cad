@@ -72,16 +72,27 @@ fn entrada(manutencao: bool) -> Entrada {
         },
         pacote: PacoteInfo {
             versao: "1.2.0".into(),
-            componentes: vec![ComponentePacote {
-                id: "programa".into(),
-                tamanho: 100 * MB,
-            }],
+            // O caso padrão: o pacote traz os objetos e não traz o extra.
+            componentes: vec![
+                ComponentePacote {
+                    id: "programa".into(),
+                    tamanho: 100 * MB,
+                    modelos: 0,
+                },
+                ComponentePacote {
+                    id: "acervo-objetos".into(),
+                    tamanho: 40 * MB,
+                    modelos: 150,
+                },
+            ],
             tamanho_instalador: 0,
         },
         instalacao: manutencao.then(|| InstalacaoAtual {
             versao: "1.1.0".into(),
             pasta: PASTA_TODOS_USUARIOS.into(),
             escopo: Escopo::TodosUsuarios,
+            // Atualização: a instalação tem o extra, e o pacote novo traz os objetos no lugar.
+            componentes: vec!["programa".into(), "acervo-extra".into()],
         }),
         pasta_todos: PASTA_TODOS_USUARIOS.into(),
         pasta_so_mim: "C:\\Users\\ana\\AppData\\Local\\Programs\\Axiordos\\Arq".into(),
@@ -355,26 +366,19 @@ fn capturas() -> Vec<(&'static str, Ajuste)> {
                 j.set_tela(2);
                 j.set_para_todos(true);
                 j.set_pasta(PASTA_TODOS.into());
-                j.set_opcoes(lista(vec![
-                    Opcao {
-                        nome: "Atalho na área de trabalho".into(),
-                        nota: "".into(),
-                        ligado: true,
-                        habilitada: true,
-                    },
-                    Opcao {
-                        nome: "Abrir arquivos .axarq com o Axiordos Arq".into(),
-                        nota: "".into(),
-                        ligado: true,
-                        habilitada: true,
-                    },
-                    Opcao {
-                        nome: "Motor de render final (Cycles)".into(),
-                        nota: "OPCIONAL · [tamanho]".into(),
-                        ligado: false,
-                        habilitada: true,
-                    },
-                ]));
+                j.set_opcoes(lista(
+                    fluxo_da_captura("04-local")
+                        .opcoes()
+                        .into_iter()
+                        .map(|o| Opcao {
+                            nome: o.nome.into(),
+                            nota: o.nota.into(),
+                            ligado: o.ligado,
+                            habilitada: o.disponivel,
+                            ajuda: o.ajuda.into(),
+                        })
+                        .collect::<Vec<_>>(),
+                ));
                 j.set_passos(passos(&NOMES_INSTALAR, 2));
                 j.set_rodape(RODAPE_LOCAL.into());
             }),
@@ -441,6 +445,12 @@ fn capturas() -> Vec<(&'static str, Ajuste)> {
                     "Se algo der errado, o instalador volta sozinho para a versão atual.".into(),
                 );
                 j.set_conf_aviso_verde(false);
+                j.set_conf_nota(
+                    fluxo_da_captura("09-confirmar-atualizar")
+                        .confirmacao()
+                        .nota
+                        .into(),
+                );
                 j.set_conf_botao("Atualizar agora".into());
                 j.set_conf_botao_perigo(false);
                 j.set_passos(passos(&NOMES_MANUTENCAO, 1));

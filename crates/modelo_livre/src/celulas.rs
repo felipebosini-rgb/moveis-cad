@@ -408,6 +408,13 @@ pub(crate) fn inserir_traco(
             // só o cruzamento no meio da aresta parte uma face torta (a tolerância dela vale ali); num canto
             // compartilhado, vale a do lado, como numa face plana
             let tol_base = tolerancias[i];
+            // barato primeiro: fora do teto da folga (`PLANAR` + 1 µm) não há cruzamento, e não se procura a folga da
+            // aresta. Como o cruzamento só fica mais estreito com a tolerância menor, o resultado é o mesmo; sem isso,
+            // um círculo sobre face muito dividida pagava a varredura das faces em cada aresta vizinha.
+            let teto = tol_base.max(FOLGA_PLANO + PLANAR - TOLERANCIA);
+            if cruzamento(p, q, pa, pb, teto).is_none() {
+                continue;
+            }
             let tol_max = tol_base.max(folga_da_aresta(m, ed.a, ed.b) - TOLERANCIA);
             let Some((_, y)) = cruzamento(p, q, pa, pb, tol_max) else {
                 continue;

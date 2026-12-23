@@ -21,7 +21,9 @@ pub struct Opcoes {
     pub tamanho_maximo_arquivo: u64,
     /// Conteúdo máximo de cada fluxo do arquivo, em bytes, depois de descomprimido. Passou disso,
     /// o fluxo não é lido e o projeto sai como [`Erro::ConteudoGrande`](crate::Erro::ConteudoGrande):
-    /// nunca um modelo pela metade em silêncio.
+    /// nunca um modelo pela metade em silêncio. A exceção é o fluxo que só a leitura da malha das
+    /// paredes pediu: elas ficam com o contorno calculado, com sinal em
+    /// [`Relatorio::incompleto`](crate::Relatorio::incompleto).
     pub conteudo_maximo_por_fluxo: u64,
     /// Tamanho máximo do IFC gerado, em bytes.
     pub ifc_maximo: u64,
@@ -35,6 +37,11 @@ pub struct Opcoes {
     /// `ler_bytes` e `ler_arquivo` devolvem [`Erro::Ocupado`](crate::Erro::Ocupado). Cada leitura
     /// abandonada pode segurar memória até terminar, por isso o padrão é 1; quem chama decide o valor.
     pub leituras_simultaneas_maximas: usize,
+    /// Desenha as paredes (e as lajes de patamar de escada) pela malha 3D que o Revit salvou, nos
+    /// anos em que a biblioteca lê essa malha (2023 a 2027). Padrão: ligado. Desligado, elas saem com
+    /// o contorno calculado, como antes: serve para comparar. Ver
+    /// [`Relatorio::paredes_da_malha`](crate::Relatorio::paredes_da_malha).
+    pub paredes_pela_malha: bool,
 }
 
 impl Default for Opcoes {
@@ -45,6 +52,7 @@ impl Default for Opcoes {
             ifc_maximo: IFC_MAXIMO,
             tempo_maximo: TEMPO_MAXIMO,
             leituras_simultaneas_maximas: LEITURAS_SIMULTANEAS_MAXIMAS,
+            paredes_pela_malha: true,
         }
     }
 }

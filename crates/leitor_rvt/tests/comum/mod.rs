@@ -1,12 +1,14 @@
 //! Peças comuns aos testes com arquivos estragados (`estragados`, `reais_estragados`) e aos testes
 //! com projetos reais (`reais`): as mutações de bytes com semente fixa (cada caso é uma troca,
 //! um corte, uma inserção ou campos de 32 bits absurdos), a categoria de cada erro no resumo e o
-//! pico de memória do processo.
+//! pico de memória do processo. Em `filhos`, a leitura de cada projeto real num processo filho.
 //!
 //! Cada binário de teste declara `mod comum;` e usa só parte disto: por isso o aviso de função não
 //! usada fica desligado aqui.
 
 #![allow(dead_code)]
+
+pub mod filhos;
 
 use leitor_rvt::Erro;
 use proptest::prelude::*;

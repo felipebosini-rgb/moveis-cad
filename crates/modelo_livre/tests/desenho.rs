@@ -1866,3 +1866,71 @@ fn geometria_a_partir_da_base_e_igual_a_geometria_inteira_a_cada_passo() {
         "só {mudaram} de 60 passos mudaram o modelo: a prova ficaria fraca"
     );
 }
+
+// --- Rodada 4, item 3: a divisória é só entre faces quase coplanares de verdade ------------------------------------
+
+/// Duas águas com a cumeeira em x = 0,3 m: a plana (z = 0) e a inclinada, que sobe `graus` a partir da cumeeira.
+/// Devolve o modelo e o id da aresta da cumeeira.
+fn duas_aguas(graus: f64) -> (ModeloLivre, u32) {
+    let h = 0.3 * graus.to_radians().tan();
+    let mut m = ModeloLivre::novo();
+    let mut l = |a: DVec3, b: DVec3| {
+        desenho::desenhar_linha(&mut m, None, a, b, None).expect("linha");
+    };
+    l(p(0.0, 0.0, 0.0), p(0.3, 0.0, 0.0));
+    l(p(0.3, 0.0, 0.0), p(0.3, 0.4, 0.0));
+    l(p(0.3, 0.4, 0.0), p(0.0, 0.4, 0.0));
+    l(p(0.0, 0.4, 0.0), p(0.0, 0.0, 0.0));
+    l(p(0.3, 0.0, 0.0), p(0.6, 0.0, h));
+    l(p(0.6, 0.0, h), p(0.6, 0.4, h));
+    l(p(0.6, 0.4, h), p(0.3, 0.4, 0.0));
+    let d = m.modelo();
+    let cumeeira = *d
+        .edges
+        .iter()
+        .find(|(_, e)| d.p(e.a).x == 0.3 && d.p(e.b).x == 0.3)
+        .expect("cumeeira")
+        .0;
+    (m, cumeeira)
+}
+
+#[test]
+fn apagar_a_cumeeira_de_duas_aguas_quase_coplanares_tira_as_duas_faces_e_a_aresta() {
+    // 0,5 e 1 grau e 2,5 graus: a diferença é pequena, mas são duas faces com um ângulo, não uma face só. Apagar a
+    // aresta que as separa tira as duas (regra: apagar aresta remove as faces que ela sustenta), e a aresta vai junto.
+    for graus in [0.5, 1.0, 2.5] {
+        let (mut m, cumeeira) = duas_aguas(graus);
+        assert_eq!(m.modelo().faces.len(), 2, "{graus} graus: duas águas");
+        desenho::apagar(&mut m, &[AlvoRef::Aresta(cumeeira)], None)
+            .unwrap_or_else(|e| panic!("{graus} graus: apagar recusou: {e}"));
+        assert_eq!(
+            m.modelo().faces.len(),
+            0,
+            "{graus} graus: as duas águas somem"
+        );
+        assert!(
+            !m.modelo().edges.contains_key(&cumeeira),
+            "{graus} graus: a cumeeira some junto"
+        );
+    }
+}
+
+#[test]
+fn apagar_a_aresta_de_faces_coplanares_junta_as_duas() {
+    // Duas faces no mesmo plano (0 graus): a aresta entre elas é divisória, e apagá-la junta as duas numa face só.
+    let (mut m, cumeeira) = duas_aguas(0.0);
+    assert_eq!(m.modelo().faces.len(), 2);
+    desenho::apagar(&mut m, &[AlvoRef::Aresta(cumeeira)], None).expect("apagar");
+    assert_eq!(m.modelo().faces.len(), 1, "as duas faces viram uma");
+    assert!(!m.modelo().edges.contains_key(&cumeeira));
+}
+
+#[test]
+fn apagar_a_aresta_entre_faces_a_3_e_10_graus_tira_as_duas() {
+    // Os casos que já estavam certos continuam: 3 e 10 graus tiram as duas faces e a aresta.
+    for graus in [3.0, 10.0] {
+        let (mut m, cumeeira) = duas_aguas(graus);
+        desenho::apagar(&mut m, &[AlvoRef::Aresta(cumeeira)], None).expect("apagar");
+        assert_eq!(m.modelo().faces.len(), 0, "{graus} graus");
+    }
+}

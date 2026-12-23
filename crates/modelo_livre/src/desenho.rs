@@ -602,7 +602,14 @@ fn erro_grupo_bloqueado() -> ErroDesenho {
     ))
 }
 
+/// Até que distância (m) um vértice pode ficar do plano da outra face para as duas contarem como coplanares.
+const TOLERANCIA_DO_PLANO_M: f64 = 1e-5;
+
 /// Apagar a aresta `e`, quando ela separa duas faces coplanares do mesmo lado (e não é de borda de uma face só).
+///
+/// Coplanares é o ângulo entre as normais menor que 1e-9 (cosseno), e todos os vértices de cada face a no máximo
+/// `TOLERANCIA_DO_PLANO_M` do plano da outra. Só o ângulo não basta: a 0,5 grau, 1 grau ou 2,5 grau duas águas têm
+/// cosseno acima de 0,999 e não são uma face, e a divisória as juntaria em uma só, deixando a aresta.
 fn e_divisoria(modelo: &Model, e: Id) -> bool {
     let Some(ed) = modelo.edges.get(&e) else {
         return false;
@@ -614,10 +621,32 @@ fn e_divisoria(modelo: &Model, e: Id) -> bool {
                 modelo.normal(f1).normalize_or_zero(),
                 modelo.normal(f2).normalize_or_zero(),
             );
-            n1.dot(n2) > 0.999
+            n1.dot(n2) > 1.0 - 1e-9
+                && todos_no_plano_da_outra(modelo, f1, f2, n2)
+                && todos_no_plano_da_outra(modelo, f2, f1, n1)
         }
         _ => false,
     }
+}
+
+/// Os vértices de `de` (de fora e dos furos) estão a no máximo `TOLERANCIA_DO_PLANO_M` do plano da face `sobre`, de
+/// normal `n_sobre` (um ponto dela é o plano).
+fn todos_no_plano_da_outra(modelo: &Model, de: Id, sobre: Id, n_sobre: DVec3) -> bool {
+    let Some(base) = modelo
+        .faces
+        .get(&sobre)
+        .and_then(|f| f.outer.first())
+        .map(|v| modelo.p(*v))
+    else {
+        return false;
+    };
+    let Some(face) = modelo.faces.get(&de) else {
+        return false;
+    };
+    face.loops().all(|laco| {
+        laco.iter()
+            .all(|v| (modelo.p(*v) - base).dot(n_sobre).abs() <= TOLERANCIA_DO_PLANO_M)
+    })
 }
 
 /// Tira as divisórias (arestas de `divisorias`, todas entre faces coplanares do mesmo lado) e refaz cada plano uma

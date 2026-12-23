@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use glam::{DMat4, DQuat, DVec3};
 use modelo_livre::alvos::AlvosLivres;
-use modelo_livre::desenho::{self, ErroDesenho, contexto_do_desenho};
+use modelo_livre::desenho::{self, ErroDesenho, PontoDeGrupo, contexto_do_desenho};
 use modelo_livre::{AlvoRef, ErroLivre, ModeloLivre, de_geometria, para_geometria, verificar};
 use sketchcraft::csg::{self, Poly};
 use sketchcraft::fix::FixScope;
@@ -42,6 +42,16 @@ fn com_caixa() -> (ModeloLivre, u32) {
         })
         .expect("a caixa entra");
     (m, g)
+}
+
+/// Um ponto para escolher o grupo: o alvo (se a captura pegou um) e o ponto.
+fn ponto(alvo: Option<AlvoRef>, ponto: DVec3) -> PontoDeGrupo {
+    PontoDeGrupo { alvo, ponto }
+}
+
+/// Um ponto longe de tudo (as caixas dos testes cabem em 0,6 m): só o alvo decide.
+fn longe() -> DVec3 {
+    p(9.0, 9.0, 9.0)
 }
 
 fn texto(m: &ModeloLivre) -> String {
@@ -1364,12 +1374,20 @@ fn grupo_do_alvo_do_primeiro_ponto_e_o_que_vale() {
     desenho::desenhar_linha(&mut m, None, p(2.0, 0.0, 0.0), p(2.3, 0.0, 0.0), None).expect("solta");
     let topo = faces_do_topo(&m)[0];
     assert_eq!(
-        contexto_do_desenho(&m, Some(AlvoRef::Face(topo)), None),
+        contexto_do_desenho(
+            &m,
+            ponto(Some(AlvoRef::Face(topo)), longe()),
+            ponto(None, longe())
+        ),
         Some(g)
     );
     let solta = aresta_entre(&m, p(2.0, 0.0, 0.0), p(2.3, 0.0, 0.0)).expect("a solta");
     assert_eq!(
-        contexto_do_desenho(&m, Some(AlvoRef::Aresta(solta)), Some(AlvoRef::Face(topo))),
+        contexto_do_desenho(
+            &m,
+            ponto(Some(AlvoRef::Aresta(solta)), longe()),
+            ponto(Some(AlvoRef::Face(topo)), longe())
+        ),
         None,
         "o primeiro é solto"
     );
@@ -1381,7 +1399,11 @@ fn grupo_do_alvo_do_primeiro_ponto_e_o_que_vale() {
         .map(|(id, _)| *id)
         .expect("vértice da caixa");
     assert_eq!(
-        contexto_do_desenho(&m, Some(AlvoRef::Vertice(v)), None),
+        contexto_do_desenho(
+            &m,
+            ponto(Some(AlvoRef::Vertice(v)), longe()),
+            ponto(None, longe())
+        ),
         Some(g)
     );
 }
@@ -1391,16 +1413,28 @@ fn sem_alvo_no_primeiro_usa_o_do_segundo_e_instancia_nao_da_grupo() {
     let (m, g) = com_caixa();
     let topo = faces_do_topo(&m)[0];
     assert_eq!(
-        contexto_do_desenho(&m, Some(AlvoRef::Instancia(77)), Some(AlvoRef::Face(topo))),
+        contexto_do_desenho(
+            &m,
+            ponto(Some(AlvoRef::Instancia(77)), longe()),
+            ponto(Some(AlvoRef::Face(topo)), longe())
+        ),
         Some(g)
     );
     assert_eq!(
-        contexto_do_desenho(&m, Some(AlvoRef::Instancia(77)), None),
+        contexto_do_desenho(
+            &m,
+            ponto(Some(AlvoRef::Instancia(77)), longe()),
+            ponto(None, longe())
+        ),
         None,
         "sem alvo útil: solto, mesmo com um grupo de topo único (A1)"
     );
     assert_eq!(
-        contexto_do_desenho(&m, Some(AlvoRef::Face(999_999)), Some(AlvoRef::Face(topo))),
+        contexto_do_desenho(
+            &m,
+            ponto(Some(AlvoRef::Face(999_999)), longe()),
+            ponto(Some(AlvoRef::Face(topo)), longe())
+        ),
         Some(g),
         "alvo que não existe não conta"
     );
@@ -1410,20 +1444,26 @@ fn sem_alvo_no_primeiro_usa_o_do_segundo_e_instancia_nao_da_grupo() {
 fn sem_alvo_com_geometria_solta_visivel_fica_solto() {
     let (mut m, _) = com_caixa();
     desenho::desenhar_linha(&mut m, None, p(2.0, 0.0, 0.0), p(2.3, 0.0, 0.0), None).expect("solta");
-    assert_eq!(contexto_do_desenho(&m, None, None), None);
+    assert_eq!(
+        contexto_do_desenho(&m, ponto(None, longe()), ponto(None, longe())),
+        None
+    );
 }
 
 #[test]
 fn sem_alvo_fica_solto_mesmo_com_um_grupo_de_topo() {
     // A1: sem alvo útil o desenho é solto, com um grupo de topo ou com dois (o contorno no piso não entra na caixa).
     let (mut m, _g) = com_caixa();
-    assert_eq!(contexto_do_desenho(&m, None, None), None);
+    assert_eq!(
+        contexto_do_desenho(&m, ponto(None, longe()), ponto(None, longe())),
+        None
+    );
     m.operar(None, |modelo| {
         csg::to_group(modelo, &caixa_em(1.0, 0.2, 0.2, 0.2), "Outra").map(|_| ())
     })
     .expect("outra caixa");
     assert_eq!(
-        contexto_do_desenho(&m, None, None),
+        contexto_do_desenho(&m, ponto(None, longe()), ponto(None, longe())),
         None,
         "dois grupos de topo: solto"
     );
@@ -1431,7 +1471,14 @@ fn sem_alvo_fica_solto_mesmo_com_um_grupo_de_topo() {
 
 #[test]
 fn sem_nada_no_modelo_fica_solto() {
-    assert_eq!(contexto_do_desenho(&ModeloLivre::novo(), None, None), None);
+    assert_eq!(
+        contexto_do_desenho(
+            &ModeloLivre::novo(),
+            ponto(None, longe()),
+            ponto(None, longe())
+        ),
+        None
+    );
 }
 
 /// O grupo `g` do modelo é sólido por si só (o escopo é só o grupo; a geometria solta não entra).
@@ -1443,14 +1490,96 @@ fn grupo_e_solido(m: &ModeloLivre, g: u32) -> bool {
 }
 
 #[test]
+fn ponto_sem_alvo_sobre_a_aresta_da_caixa_entra_no_grupo() {
+    // D1 (etapa 2C, parte A): a captura veio de outro objeto (sem alvo), mas o ponto cai na aresta de baixo da caixa.
+    // Vale para o primeiro ponto e para o segundo; a até 1 µm da aresta conta, a 2 µm (fora da face) não conta.
+    let (m, g) = com_caixa();
+    let sobre = p(0.3, 0.0, 0.0);
+    assert_eq!(
+        contexto_do_desenho(&m, ponto(None, sobre), ponto(None, longe())),
+        Some(g),
+        "o primeiro ponto sobre a aresta"
+    );
+    assert_eq!(
+        contexto_do_desenho(&m, ponto(None, longe()), ponto(None, sobre)),
+        Some(g),
+        "o segundo ponto sobre a aresta"
+    );
+    assert_eq!(
+        contexto_do_desenho(&m, ponto(None, p(0.3, -0.9e-6, 0.0)), ponto(None, longe())),
+        Some(g),
+        "a 0,9 µm da aresta: conta"
+    );
+    assert_eq!(
+        contexto_do_desenho(&m, ponto(None, p(0.3, -2e-6, 0.0)), ponto(None, longe())),
+        None,
+        "a 2 µm da aresta e fora da face: solto"
+    );
+}
+
+#[test]
+fn ponto_sem_alvo_sobre_a_face_da_caixa_entra_no_grupo_so_dentro_do_contorno() {
+    // D1: o ponto sobre o topo (dentro do contorno) conta a até 1 µm do plano; fora do contorno, não.
+    let (m, g) = com_caixa();
+    assert_eq!(
+        contexto_do_desenho(
+            &m,
+            ponto(None, p(0.3, 0.2, TOPO + 5e-7)),
+            ponto(None, longe())
+        ),
+        Some(g),
+        "meio micrômetro acima do topo, dentro do contorno"
+    );
+    assert_eq!(
+        contexto_do_desenho(
+            &m,
+            ponto(None, p(0.3, 0.2, TOPO + 2e-6)),
+            ponto(None, longe())
+        ),
+        None,
+        "2 µm acima do topo"
+    );
+    assert_eq!(
+        contexto_do_desenho(&m, ponto(None, p(0.7, 0.2, TOPO)), ponto(None, longe())),
+        None,
+        "no plano do topo, mas fora do contorno"
+    );
+}
+
+#[test]
+fn retangulo_no_piso_com_um_lado_sobre_a_aresta_de_baixo_da_caixa_entra_no_grupo() {
+    // D1: o retângulo no piso (z = 0) tem o lado de baixo da caixa como um dos seus lados (y = 0, de x = 0,1 a 0,4).
+    // Sem alvo, o canto sobre a aresta dá o grupo da caixa, e o retângulo entra nele. Lacuna aceita: o grupo não fica
+    // sólido, porque a aresta de baixo passa a ter três faces (a caixa, a frente e o retângulo). O mesmo acontece com a
+    // aresta capturada como alvo, que já entrava no grupo antes desta regra.
+    let (mut m, g) = com_caixa();
+    let c = retangulo(0.1, -0.2, 0.3, 0.2, 0.0);
+    let ctx = contexto_do_desenho(&m, ponto(None, c[0]), ponto(None, c[2]));
+    assert_eq!(ctx, Some(g), "o canto sobre a aresta da caixa");
+    desenho::desenhar_retangulo(&mut m, ctx, [c[0], c[1], c[2], c[3]], None)
+        .expect("retângulo no piso");
+    let no_grupo = m
+        .modelo()
+        .faces
+        .iter()
+        .filter(|(_, f)| f.group == Some(g))
+        .map(|(id, _)| m.modelo().face_area(*id))
+        .any(|a| (a - 0.06).abs() < 1e-9);
+    assert!(
+        no_grupo,
+        "o retângulo de 0,06 m² devia estar no grupo da caixa"
+    );
+}
+
+#[test]
 fn contorno_no_piso_sem_alvo_fica_solto_e_nao_abre_a_caixa() {
     // A1: caixa em grupo e retângulo no piso (z = 0), longe dela, sem alvo nenhum. O desenho sai solto; se entrasse no
     // grupo, o contorno aberto deixaria o grupo com arestas de uma face só, e ele deixaria de ser sólido.
     let (mut m, g) = com_caixa();
     assert!(grupo_e_solido(&m, g), "a caixa de partida é sólida");
-    let ctx = contexto_do_desenho(&m, None, None);
-    assert_eq!(ctx, None, "sem alvo, o desenho é solto");
     let c = retangulo(0.8, 0.0, 0.2, 0.2, 0.0);
+    let ctx = contexto_do_desenho(&m, ponto(None, c[0]), ponto(None, c[2]));
+    assert_eq!(ctx, None, "sem alvo, o desenho é solto");
     desenho::desenhar_retangulo(&mut m, ctx, [c[0], c[1], c[2], c[3]], None)
         .expect("retângulo no piso");
     assert!(
@@ -1479,7 +1608,11 @@ fn contorno_no_piso_com_canto_na_ponta_da_caixa_entra_no_grupo() {
         .find(|(_, v)| v.group == Some(g) && v.p.distance(p(0.6, 0.4, 0.0)) < 1e-9)
         .map(|(id, _)| *id)
         .expect("vértice da ponta da caixa no piso");
-    let ctx = contexto_do_desenho(&m, Some(AlvoRef::Vertice(ponta)), None);
+    let ctx = contexto_do_desenho(
+        &m,
+        ponto(Some(AlvoRef::Vertice(ponta)), longe()),
+        ponto(None, longe()),
+    );
     assert_eq!(ctx, Some(g), "o canto na ponta da caixa dá o grupo dela");
     let c = retangulo(0.6, 0.4, 0.2, 0.2, 0.0);
     let antes: BTreeSet<u32> = m.modelo().vertices.keys().copied().collect();

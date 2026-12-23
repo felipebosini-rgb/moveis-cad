@@ -6,7 +6,8 @@
 //!
 //! O grupo onde se desenha (`Contexto`, `None` é a geometria solta) é posto em `active_group` só durante a operação, e
 //! o valor de antes volta ao fim (ver `operar_desenho`). `contexto_do_desenho` diz qual grupo usar para um par de
-//! pontos: o do alvo que toca um grupo (face, aresta ou ponta); sem alvo desses, o desenho é solto (regra A1).
+//! pontos: o do alvo que toca um grupo (face, aresta ou ponta); sem alvo, o do grupo que o ponto toca a até 1 µm (D1);
+//! sem nada disso, o desenho é solto (regra A1).
 //!
 //! O método (etapa 2B, parte A, rodada 1; ver `celulas.rs`): linha, retângulo e círculo fazem dois passos. Primeiro
 //! insere só as arestas do traço, partindo cada cruzamento e reaproveitando o que já existe; depois refaz as faces
@@ -25,6 +26,11 @@
 //! Regra A1 (etapa 2C, parte A): sem alvo que pertença a um grupo (face, aresta ou ponta) no primeiro ou no segundo
 //! ponto, o desenho é solto, mesmo com um grupo de topo único. Um contorno no piso dentro do grupo deixaria o grupo com
 //! arestas de uma face só, e o sólido abriria. Com alvo, o desenho entra no grupo do alvo.
+//!
+//! Regra D1 (etapa 2C, parte A): a captura pode vir de outro objeto (sem alvo do objeto em edição), e o ponto ainda
+//! cai sobre a caixa. Então o ponto que toca a ponta (1 µm), a aresta (1 µm) ou a face (1 µm do plano, dentro do
+//! contorno e fora dos furos) de um grupo conta como alvo dele. Primeiro ponto, depois o segundo; ponta antes de aresta,
+//! aresta antes de face; empate, menor id. Ponto que não toca nada fica solto, como na A1.
 //!
 //! Lacunas aceitas (com teste que as fixa em `tests/desenho.rs`):
 //! - apagar a divisória deixa partidas as arestas da borda (o núcleo não as junta de volta);
@@ -47,6 +53,15 @@ use crate::seguro::{ErroLivre, ModeloLivre};
 
 /// O grupo onde se desenha: o id do grupo, ou `None` para a geometria solta (fora de grupo).
 pub type Contexto = Option<u32>;
+
+/// Um ponto do desenho, para escolher o grupo: o alvo que a captura pegou (`None`, se não pegou nenhum) e o ponto, em
+/// metros do sistema do objeto. Sem alvo, o ponto pode ainda tocar a ponta, a aresta ou a face de um grupo (ver
+/// `contexto_do_desenho`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PontoDeGrupo {
+    pub alvo: Option<AlvoRef>,
+    pub ponto: DVec3,
+}
 
 /// Menor comprimento de linha ou de lado, em metros: 0,01 mm.
 pub const MENOR_MEDIDA_M: f64 = 1e-5;
@@ -397,12 +412,14 @@ pub fn apagar(
 }
 
 /// O grupo onde se desenha, para o primeiro ponto e o segundo (ver a documentação do módulo). `None`: a geometria
-/// solta. Um alvo que é componente (instância) não dá grupo. Só um alvo que pertence a um grupo (face, aresta ou ponta)
-/// dá o grupo; sem ele, o desenho é solto, mesmo com um grupo de topo único (regra A1 da etapa 2C).
+/// solta. Um alvo que é componente (instância) não dá grupo. Um alvo que pertence a um grupo (face, aresta ou ponta)
+/// dá o grupo. Sem alvo, o ponto conta se toca a ponta, a aresta ou a face de um grupo a até 1 µm (D1, etapa 2C, parte
+/// A): a captura veio de outro objeto, mas o ponto cai sobre a caixa. Primeiro ponto, depois o segundo; o primeiro que
+/// decide vale. Ponto que não toca nada é solto, e sem nenhum ponto tocado o desenho é solto (A1).
 pub fn contexto_do_desenho(
     m: &ModeloLivre,
-    primeiro: Option<AlvoRef>,
-    segundo: Option<AlvoRef>,
+    primeiro: PontoDeGrupo,
+    segundo: PontoDeGrupo,
 ) -> Option<u32> {
     contexto_do_desenho_com(m, &AlvosLivres::de_modelo(m), primeiro, segundo)
 }
@@ -412,8 +429,8 @@ pub fn contexto_do_desenho(
 pub fn contexto_do_desenho_com(
     m: &ModeloLivre,
     alvos: &AlvosLivres,
-    primeiro: Option<AlvoRef>,
-    segundo: Option<AlvoRef>,
+    primeiro: PontoDeGrupo,
+    segundo: PontoDeGrupo,
 ) -> Option<u32> {
     let modelo = m.modelo();
     let grupo_do = |alvo: AlvoRef| -> Option<Option<u32>> {
@@ -427,14 +444,69 @@ pub fn contexto_do_desenho_com(
             AlvoRef::Instancia(_) => None,
         }
     };
-    // Sem alvo no primeiro nem no segundo ponto, o desenho é sempre solto (A1). Um grupo de topo único não basta: um
-    // contorno no piso dentro dele deixaria o grupo com arestas de uma face só, e o sólido abriria.
-    for alvo in [primeiro, segundo].into_iter().flatten() {
-        if let Some(grupo) = grupo_do(alvo) {
+    for ponto in [primeiro, segundo] {
+        let decidido = match ponto.alvo.and_then(grupo_do) {
+            Some(grupo) => Some(grupo),
+            None => grupo_que_o_ponto_toca(modelo, alvos, ponto.ponto),
+        };
+        if let Some(grupo) = decidido {
             return grupo;
         }
     }
     None
+}
+
+/// O grupo do que um ponto sem alvo toca (D1): a ponta a até 1 µm, senão a aresta a até 1 µm, senão a face (a até 1 µm
+/// do plano, dentro do contorno e fora dos furos). Dentro de cada tipo, vale o menor id. `None`: não toca nada de
+/// nenhum grupo. Uma varredura só, e só quando não há alvo (quem tem alvo não chega aqui).
+fn grupo_que_o_ponto_toca(modelo: &Model, alvos: &AlvosLivres, p: DVec3) -> Option<Option<u32>> {
+    let ponta = alvos
+        .vertices
+        .iter()
+        .filter(|v| v.ponto.distance(p) <= TOLERANCIA_DE_ARESTA_M)
+        .map(|v| v.id)
+        .min();
+    if let Some(id) = ponta {
+        return modelo.vertices.get(&id).map(|v| v.group);
+    }
+    let aresta = alvos
+        .arestas_escolheveis()
+        .filter(|a| ponto_no_segmento(p, a.a, a.b).0 <= TOLERANCIA_DE_ARESTA_M)
+        .min_by_key(|a| a.id);
+    if let Some(a) = aresta {
+        return Some(a.grupo);
+    }
+    alvos
+        .faces
+        .iter()
+        .filter(|f| {
+            f.triangulos
+                .iter()
+                .any(|t| toca_triangulo(p, t, TOLERANCIA_DE_ARESTA_M))
+        })
+        .min_by_key(|f| f.id)
+        .map(|f| f.grupo)
+}
+
+/// Se `p` está a até `tol` do triângulo `t`: no plano dele (a menos de `tol`) e dentro das três arestas, com a borda
+/// contada.
+fn toca_triangulo(p: DVec3, t: &[DVec3; 3], tol: f64) -> bool {
+    let normal = (t[1] - t[0]).cross(t[2] - t[0]);
+    let comprimento = normal.length();
+    if comprimento == 0.0 {
+        return false;
+    }
+    let n = normal / comprimento;
+    let altura = (p - t[0]).dot(n);
+    if altura.abs() > tol {
+        return false;
+    }
+    let q = p - n * altura;
+    (0..3).all(|i| {
+        let (a, b) = (t[i], t[(i + 1) % 3]);
+        let e = b - a;
+        e.cross(q - a).dot(n) / e.length() >= -tol
+    })
 }
 
 // ----- as operações, dentro da transação --------------------------------------------------------------------------

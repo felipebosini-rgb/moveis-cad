@@ -1,0 +1,16 @@
+[package]
+name = "ligacao"
+description = "Ligação com sistemas externos: leitura do link axiordos:// e contrato do protocolo 1 com o marceneiro.app (só o contrato por enquanto; a rede entra depois)."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+arquivo.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

@@ -782,6 +782,11 @@ impl Importacao {
         let _ = self.impressao_de_geometria();
     }
 
+    /// Se a impressão de geometria já foi calculada (a thread que prepara a importação a calcula antes de entregá-la).
+    pub fn impressao_calculada(&self) -> bool {
+        self.impressao_da_cena.get().is_some()
+    }
+
     /// Arquivo original lido (usado como `recurso_original` quando `precisa_guardar_original()`).
     pub(crate) fn arquivos(&self) -> &ArquivosDoRecurso {
         &self.arquivos

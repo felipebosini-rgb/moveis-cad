@@ -29,8 +29,23 @@ Sem a pasta `objetos/` (o ZIP instalado), o pacote não está instalado, e o pro
 - Registro completo de origem em cada item: `id`, `fonte`, `url`, `autor`, `licenca`, `obtido_em`, os
   arquivos com sha256 e tamanho, e `alterado` (o que mudou no original, nunca vazio).
 - Poly Haven: só pela API oficial. Raspar o site é proibido pelos termos deles.
+- Sweet Home 3D / BlendSwap: só o conjunto `BlendSwap-CC-0` da versão 1.9.3 do projeto oficial do Sweet Home 3D
+  (SourceForge, pasta `SweetHome3D-models`). Cada item precisa de CC0 em **todas** as fontes que existirem: o arquivo
+  de licença do próprio modelo, o cabeçalho do OBJ e o catálogo do conjunto. Se alguma disser outra licença, fica
+  de fora. A `url` é a da obra no BlendSwap; a medida confere com o catálogo do conjunto.
 - Nada de nome de marca ou fabricante em item, arquivo ou pasta.
 - Caminhos: cada pedaço usa só A-Z, a-z, 0-9, `_`, `.` e `-`; nome reservado do Windows é recusado.
+
+## Fontes
+
+- **Poly Haven**: API oficial, CC0.
+- **ambientCG**: textura `Granite001A`, CC0-1.0, usada em lugar de granito de outra origem em 5 itens do
+  Sweet Home 3D; a textura `oak_veneer_01` (Poly Haven) entra no lugar da madeira de outra origem em 10 itens.
+  Medida e troca estão no campo `alterado` de cada item.
+- **Sweet Home 3D / BlendSwap**: arquivo `3DModels-BlendSwap-CC-0-1.9.3.zip` (23.762.967 bytes; sha256
+  `f87b1689df18a1b4302446dcb51922eca4d93ae9f388cf86624eb633f3068c39`), licença do conjunto CC0 (`LICENSE.TXT`).
+  Os OBJ foram convertidos para GLB em centímetro; o que mudou em cada item (escala, giro, textura trocada) está no
+  campo `alterado`.
 
 O programa só **lê** esta pasta.
 

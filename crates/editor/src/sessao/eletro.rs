@@ -46,7 +46,9 @@ impl Sessao {
         }
         let nome = objetos::nome(&receita);
         let ambiente = self.ambiente_da_insercao(posicao, da_tela);
-        let resultado = self.inserir_parametrico_sem_mensagem(receita, posicao, ambiente, &nome);
+        let arquivo = format!("{nome}.glb");
+        let resultado =
+            self.inserir_parametrico_sem_mensagem(receita, posicao, ambiente, &nome, &arquivo);
         match &resultado {
             Ok(_) => {
                 let base = objetos::base_inicial_mm(&receita);
@@ -61,6 +63,37 @@ impl Sessao {
             }
             Err(e) => self.mensagem = format!("Não foi possível inserir {nome}: {e}"),
         }
+        resultado
+    }
+
+    /// Insere um eletrodoméstico da biblioteca da empresa, pela receita guardada, com o **nome do item** (não o
+    /// automático da receita), **numa transação de desfazer só** ("Inserir <nome do item>"). Como
+    /// [`Sessao::inserir_objeto_parametrico`] no resto: ambiente pela posição, base no tipo, projeto só para leitura
+    /// recusa.
+    pub fn inserir_objeto_parametrico_com_nome(
+        &mut self,
+        receita: ObjetoParametrico,
+        nome: &str,
+        arquivo: &str,
+        posicao: Option<PontoPlanta>,
+    ) -> Result<Id<ObjetoMalha>, ErroImportar> {
+        if self.somente_leitura {
+            return Err(ErroImportar::SomenteLeitura);
+        }
+        let ambiente = self.ambiente_da_insercao(posicao, None);
+        let base = objetos::base_inicial_mm(&receita);
+        let resultado =
+            self.inserir_parametrico_sem_mensagem(receita, posicao, ambiente, nome, arquivo);
+        self.mensagem = match &resultado {
+            Ok(_) if base == 0.0 => {
+                format!("Inserido da biblioteca: {nome} (decoração, base no piso)")
+            }
+            Ok(_) => format!(
+                "Inserido da biblioteca: {nome} (decoração, base a {} mm do piso)",
+                crate::importacao::texto_mm(base)
+            ),
+            Err(e) => format!("Não foi possível inserir {nome}: {e}"),
+        };
         resultado
     }
 
@@ -215,11 +248,13 @@ impl Sessao {
         posicao: Option<PontoPlanta>,
         ambiente: Option<Id<Ambiente>>,
         nome: &str,
+        arquivo: &str,
     ) -> Result<Id<ObjetoMalha>, ErroImportar> {
         let glb = objetos::gerar_glb(&receita)
             .map_err(|e| ErroImportar::Eletrodomestico(e.to_string()))?;
-        let mut importacao =
-            self.preparar_importacao(&glb, &format!("{nome}.glb"), &SemRecursos)?;
+        // O nome do arquivo vai para o recurso: pela inserção da biblioteca, leva o código do item (N11), para que
+        // guardado de novo o objeto ache de onde veio (crédito e apoio).
+        let mut importacao = self.preparar_importacao(&glb, arquivo, &SemRecursos)?;
         importacao.definir_nome(nome.to_owned());
         let passo = format!("Inserir {nome}");
         let base = objetos::base_inicial_mm(&receita);

@@ -71,6 +71,11 @@ pub struct Configuracao {
     /// Dados do escritório para o carimbo das pranchas (ausentes no arquivo: tudo vazio).
     #[serde(default)]
     pub escritorio: DadosDoEscritorio,
+    /// Pasta da biblioteca da empresa, se a pessoa escolheu uma. Ausente (ou vazia) = a pasta padrão deste
+    /// computador (quem resolve o caminho é o programa, não este pacote). Campo novo e opcional: quem não
+    /// escolheu não o grava.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pasta_da_biblioteca: Option<String>,
 }
 
 fn versao_atual() -> u32 {
@@ -91,7 +96,21 @@ impl Configuracao {
             esquema_mouse: None,
             modo_de_trabalho: ModoDeTrabalho::Marcenaria,
             escritorio: DadosDoEscritorio::default(),
+            pasta_da_biblioteca: None,
         }
+    }
+
+    /// A pasta da biblioteca escolhida pela pessoa, sem espaços nas pontas. `None` = a padrão.
+    pub fn pasta_da_biblioteca(&self) -> Option<&str> {
+        self.pasta_da_biblioteca
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+    }
+
+    /// Troca a pasta da biblioteca (`None` ou vazio volta à pasta padrão).
+    pub fn escolher_pasta_da_biblioteca(&mut self, pasta: Option<String>) {
+        self.pasta_da_biblioteca = pasta.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
     }
 
     /// Os dados do escritório em uso.
@@ -160,6 +179,20 @@ mod testes {
     }
 
     #[test]
+    fn pasta_da_biblioteca_e_opcional_e_vai_e_volta() {
+        let mut c = Configuracao::primeira_abertura();
+        assert!(
+            !c.para_texto().contains("pasta_da_biblioteca"),
+            "quem não escolheu a pasta não grava o campo"
+        );
+        c.escolher_pasta_da_biblioteca(Some("  /rede/biblioteca  ".into()));
+        assert_eq!(c.pasta_da_biblioteca(), Some("/rede/biblioteca"));
+        assert_eq!(Configuracao::de_texto(&c.para_texto()).unwrap(), c);
+        c.escolher_pasta_da_biblioteca(Some("   ".into()));
+        assert_eq!(c.pasta_da_biblioteca(), None, "vazio vale como a padrão");
+    }
+
+    #[test]
     fn ida_e_volta_em_texto() {
         for esquema in [
             None,
@@ -172,6 +205,7 @@ mod testes {
                     esquema_mouse: esquema,
                     modo_de_trabalho: modo,
                     escritorio: DadosDoEscritorio::default(),
+                    pasta_da_biblioteca: None,
                 };
                 assert_eq!(Configuracao::de_texto(&c.para_texto()).unwrap(), c);
             }

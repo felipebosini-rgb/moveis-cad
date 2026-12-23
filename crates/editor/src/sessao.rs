@@ -412,6 +412,18 @@ fn nome_do_recurso(recurso: &Recurso) -> String {
         )
 }
 
+/// O nome que a tela mostra para um modelo do projeto (barra de leitura, aviso de modelo ilegível ou pulado). Um
+/// item da biblioteca da empresa traz o código no nome do arquivo (`biblioteca-da-empresa-<código>.glb`): a tela
+/// mostra o nome do objeto que o usa (T5). Os outros, e um item sem objeto, mostram o nome do arquivo.
+fn nome_para_a_tela(s: &Sessao, id: Id<Recurso>, recurso: &Recurso) -> String {
+    if crate::biblioteca_empresa::id_do_item_pelo_arquivo(&recurso.nome_original).is_some()
+        && let Some((_, malha)) = s.projeto.malhas().iter().find(|(_, m)| m.recurso == id)
+    {
+        return malha.nome.clone();
+    }
+    nome_do_recurso(recurso)
+}
+
 /// Controle para pular apenas o modelo 3D que está sendo lido na abertura do projeto, seguindo
 /// para os demais modelos (ao contrário de [`Acompanhamento::cancelar`], que cancela tudo).
 #[derive(Clone, Debug, Default)]
@@ -1170,7 +1182,7 @@ impl Sessao {
                 "Lendo modelo {} de {}: {}",
                 k + 1,
                 total,
-                nome_do_recurso(&recurso)
+                nome_para_a_tela(&s, id, &recurso)
             ));
             acomp.trecho(k as f64 / total as f64, (k + 1) as f64 / total as f64);
             acomp.etapa("Preparando o modelo", 0);
@@ -1203,7 +1215,7 @@ impl Sessao {
             }
             if sinal_pulo.load(std::sync::atomic::Ordering::SeqCst) {
                 avisos.push(AvisoAoAbrir::DecoracaoPulada {
-                    nome: recurso.nome_original.clone(),
+                    nome: nome_para_a_tela(&s, id, &recurso),
                 });
                 continue;
             }
@@ -1217,7 +1229,7 @@ impl Sessao {
                     s.arquivos.insert(recurso.hash.clone(), arquivos);
                 }
                 Err(motivo) => avisos.push(AvisoAoAbrir::DecoracaoIlegivel {
-                    nome: recurso.nome_original.clone(),
+                    nome: nome_para_a_tela(&s, id, &recurso),
                     motivo,
                 }),
             }
@@ -1421,6 +1433,13 @@ impl Sessao {
     ) -> &Configuracao {
         self.configuracao
             .escolher_dados_do_escritorio(dados.aparados());
+        &self.configuracao
+    }
+
+    /// Troca a pasta da biblioteca da empresa (`None` = a padrão) e devolve a configuração para o programa
+    /// gravar. Não mexe no projeto.
+    pub fn escolher_pasta_da_biblioteca(&mut self, pasta: Option<String>) -> &Configuracao {
+        self.configuracao.escolher_pasta_da_biblioteca(pasta);
         &self.configuracao
     }
 

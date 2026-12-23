@@ -787,10 +787,29 @@ fn lixeira_que_e_link_simbolico_recusa_a_exclusao() {
 /// Um nome de pasta temporária como o de [`guardar`]: código do item em 32 hex, pid e sequência.
 const PARCIAL_DE_GUARDAR: &str = ".0123456789abcdef0123456789abcdef.4242-7.parcial";
 
+/// Põe a data de modificação de uma pasta. No Windows, abrir pasta como arquivo só dá certo com a opção de
+/// backup (FILE_FLAG_BACKUP_SEMANTICS) e o acesso de escrever atributos (FILE_WRITE_ATTRIBUTES); sem eles
+/// o sistema responde "Access is denied".
+fn mudar_data(pasta: &Path, data: SystemTime) {
+    #[cfg(windows)]
+    let aberta = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .access_mode(0x0100)
+            .custom_flags(0x0200_0000)
+            .open(pasta)
+    };
+    #[cfg(not(windows))]
+    let aberta = fs::File::open(pasta);
+    aberta.unwrap().set_modified(data).unwrap();
+}
+
 /// Põe a data de modificação de uma pasta há `dias` dias (a idade que a limpeza confere).
 fn envelhecer(pasta: &Path, dias: u64) {
-    let antes = SystemTime::now() - Duration::from_secs(dias * 24 * 3600);
-    fs::File::open(pasta).unwrap().set_modified(antes).unwrap();
+    mudar_data(
+        pasta,
+        SystemTime::now() - Duration::from_secs(dias * 24 * 3600),
+    );
 }
 
 #[test]

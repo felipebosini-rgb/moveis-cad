@@ -541,3 +541,362 @@ fn png_sem_compressao(largura: u32, altura: u32, rgba: &[u8]) -> Vec<u8> {
     bloco(&mut png, b"IEND", &[]);
     png
 }
+
+/// PR 8: uma parede de 4600 mm por tipo de folha, com três vãos (1, 2 e 4 folhas). Giro é porta; os
+/// demais, janela. Só a parede e as aberturas, com o detalhe da esquadria (material de cor padrão).
+fn projeto_das_folhas_pr8(tipo: modelo::TipoDeFolha) -> modelo::Projeto {
+    let mut projeto = modelo::Projeto::novo("folhas por tipo (PR 8)");
+    projeto
+        .transacao("folhas por tipo", |tx| {
+            let ambiente = tx.inserir(modelo::Ambiente {
+                codigo: 1,
+                nome: "Sala".into(),
+                pe_direito: 2700.0,
+                ordem: 1,
+                nivel: None,
+                etiquetas: vec![],
+            });
+            let parede = tx.inserir(modelo::Parede {
+                ambiente,
+                nivel: None,
+                inicio: PontoPlanta { x: 0.0, y: 0.0 },
+                fim: PontoPlanta { x: 4600.0, y: 0.0 },
+                espessura: 150.0,
+                altura: 2700.0,
+                lado_referencia: modelo::LadoReferencia::Esquerdo,
+                fase: modelo::Fase::Existente,
+                etiquetas: vec![],
+                material_face_esquerda: None,
+                material_face_direita: None,
+            });
+            for (k, folhas) in [1u8, 2, 4].into_iter().enumerate() {
+                let (tipo_de_vao, largura, altura, peitoril) = if tipo == modelo::TipoDeFolha::Giro
+                {
+                    (modelo::TipoAbertura::Porta, 900.0, 2100.0, 0.0)
+                } else {
+                    (modelo::TipoAbertura::Janela, 1200.0, 1000.0, 900.0)
+                };
+                tx.inserir(modelo::Abertura {
+                    parede,
+                    tipo: tipo_de_vao,
+                    posicao: 300.0 + 1500.0 * k as f64,
+                    largura,
+                    altura,
+                    peitoril,
+                    sentido: Some(modelo::SentidoAbertura {
+                        dobradica: modelo::LadoPorta::Esquerda,
+                        abre_para_referencia: true,
+                    }),
+                    detalhe: Some(modelo::DetalheDaEsquadria {
+                        folha: tipo,
+                        folhas,
+                        material: None,
+                        acabamento: String::new(),
+                        codigo: None,
+                    }),
+                    fase: modelo::Fase::Existente,
+                    etiquetas: vec![],
+                });
+            }
+            Ok(())
+        })
+        .expect("transacao");
+    projeto
+}
+
+/// PR 8: a casa de prova (6 m x 4 m, pé-direito 2,70 m) com porta e janela em cada lado, com folhas
+/// variadas. Paredes com o eixo no meio, para os cantos fecharem sem sobra grande.
+fn casa_pr8() -> modelo::Projeto {
+    let mut projeto = modelo::Projeto::novo("casa de prova (PR 8)");
+    projeto
+        .transacao("casa de prova", |tx| {
+            let ambiente = tx.inserir(modelo::Ambiente {
+                codigo: 1,
+                nome: "Sala".into(),
+                pe_direito: 2700.0,
+                ordem: 1,
+                nivel: None,
+                etiquetas: vec![],
+            });
+            let paredes = [
+                ((0.0, 0.0), (6000.0, 0.0)),
+                ((6000.0, 0.0), (6000.0, 4000.0)),
+                ((6000.0, 4000.0), (0.0, 4000.0)),
+                ((0.0, 4000.0), (0.0, 0.0)),
+            ]
+            .map(|((x0, y0), (x1, y1))| {
+                tx.inserir(modelo::Parede {
+                    ambiente,
+                    nivel: None,
+                    inicio: PontoPlanta { x: x0, y: y0 },
+                    fim: PontoPlanta { x: x1, y: y1 },
+                    espessura: 150.0,
+                    altura: 2700.0,
+                    lado_referencia: modelo::LadoReferencia::Centro,
+                    fase: modelo::Fase::Existente,
+                    etiquetas: vec![],
+                    material_face_esquerda: None,
+                    material_face_direita: None,
+                })
+            });
+            let sentido = Some(modelo::SentidoAbertura {
+                dobradica: modelo::LadoPorta::Esquerda,
+                abre_para_referencia: true,
+            });
+            let folha = |f: modelo::TipoDeFolha, n: u8| {
+                Some(modelo::DetalheDaEsquadria {
+                    folha: f,
+                    folhas: n,
+                    material: None,
+                    acabamento: String::new(),
+                    codigo: None,
+                })
+            };
+            // (parede, tipo, posição, largura, altura, peitoril, folha)
+            let aberturas = [
+                (
+                    paredes[0],
+                    modelo::TipoAbertura::Porta,
+                    800.0,
+                    900.0,
+                    2100.0,
+                    0.0,
+                    folha(modelo::TipoDeFolha::Giro, 1),
+                ),
+                (
+                    paredes[0],
+                    modelo::TipoAbertura::Janela,
+                    2600.0,
+                    1800.0,
+                    1200.0,
+                    900.0,
+                    folha(modelo::TipoDeFolha::Correr, 2),
+                ),
+                (
+                    paredes[1],
+                    modelo::TipoAbertura::Janela,
+                    1500.0,
+                    1200.0,
+                    1000.0,
+                    1000.0,
+                    folha(modelo::TipoDeFolha::Basculante, 1),
+                ),
+                (
+                    paredes[2],
+                    modelo::TipoAbertura::Janela,
+                    1500.0,
+                    1200.0,
+                    1000.0,
+                    900.0,
+                    folha(modelo::TipoDeFolha::MaximAr, 1),
+                ),
+                (
+                    paredes[3],
+                    modelo::TipoAbertura::Janela,
+                    1000.0,
+                    900.0,
+                    1200.0,
+                    900.0,
+                    folha(modelo::TipoDeFolha::Pivotante, 1),
+                ),
+            ];
+            for (parede, tipo, posicao, largura, altura, peitoril, detalhe) in aberturas {
+                tx.inserir(modelo::Abertura {
+                    parede,
+                    tipo,
+                    posicao,
+                    largura,
+                    altura,
+                    peitoril,
+                    sentido,
+                    detalhe,
+                    fase: modelo::Fase::Existente,
+                    etiquetas: vec![],
+                });
+            }
+            Ok(())
+        })
+        .expect("transacao");
+    projeto
+}
+
+/// Grava um PNG comprimido (RGB sRGB) da imagem lida da GPU.
+fn gravar_png_pr8(pasta: &std::path::Path, nome: &str, img: &ImagemCor) {
+    let rgb: Vec<u8> = img
+        .dados
+        .chunks_exact(4)
+        .flat_map(|p| [p[0], p[1], p[2]])
+        .collect();
+    let distintas: std::collections::BTreeSet<[u8; 3]> = img
+        .dados
+        .chunks_exact(4)
+        .map(|p| [p[0], p[1], p[2]])
+        .collect();
+    assert!(distintas.len() >= 3, "{nome}: {} cores", distintas.len());
+    let png = vista3d::exportacao::png::codificar_png(
+        img.largura,
+        img.altura,
+        &rgb,
+        vista3d::exportacao::png::FormatoPng::Rgb8Srgb,
+        &[],
+    )
+    .expect("codificar PNG");
+    std::fs::write(pasta.join(nome), png).expect("gravar PNG");
+}
+
+fn pasta_pr8(nome: &str) -> std::path::PathBuf {
+    let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pasta = raiz.join("target").join(nome);
+    std::fs::create_dir_all(&pasta).expect("pasta de imagens");
+    pasta
+}
+
+/// PR 8: cada tipo de folha (1, 2 e 4 folhas) na parede, em Maquete e Realista, de frente e em
+/// perspectiva. Vai para `target/imagens-esquadrias-pr8/`.
+#[test]
+fn imagens_das_folhas_por_tipo_pr8() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let pasta = pasta_pr8("imagens-esquadrias-pr8");
+    let mut r = Renderizador::novo(&device, &queue);
+    let (w, h) = (1280, 720);
+    let tipos = [
+        modelo::TipoDeFolha::Giro,
+        modelo::TipoDeFolha::Correr,
+        modelo::TipoDeFolha::Sanfonada,
+        modelo::TipoDeFolha::Basculante,
+        modelo::TipoDeFolha::MaximAr,
+        modelo::TipoDeFolha::Pivotante,
+        modelo::TipoDeFolha::Fixa,
+    ];
+    for tipo in tipos {
+        let projeto = projeto_das_folhas_pr8(tipo);
+        let cena = Arc::new(CenaVista::montar(&projeto, &Default::default()));
+        let pontos: Vec<vista3d::V3> = cena
+            .objetos
+            .iter()
+            .flat_map(|o| o.malha.posicoes.iter().copied())
+            .collect();
+        // Três vistas de frente de perto, uma por vão (centros em 750, 2400 e 3900 mm), para a peça se
+        // ler (1, 2 e 4 folhas), e a perspectiva da parede inteira.
+        let de_perto = |cx: f64| vista3d::CameraVista {
+            olho: [cx, -2200.0, 1350.0],
+            alvo: [cx, 0.0, 1350.0],
+            cima: [0.0, 0.0, 1.0],
+            projecao: modelo::Projecao::Perspectiva {
+                campo_de_visao: 40.0,
+            },
+            perto: 10.0,
+            longe: 50_000.0,
+        };
+        let vistas = [
+            ("folhas1", de_perto(750.0)),
+            ("folhas2", de_perto(2400.0)),
+            ("folhas4", de_perto(3900.0)),
+            (
+                "perspectiva",
+                camera_isometrica_para(pontos.iter().copied(), f64::from(w) / f64::from(h)),
+            ),
+        ];
+        r.definir_cena(cena, vistas[1].1.alvo);
+        let slug = format!("{tipo:?}").to_lowercase();
+        for (modo_nome, modo, fundo) in [
+            (
+                "maquete",
+                ModoVista::Maquete {
+                    variante: VarianteMaquete::Colorida,
+                },
+                FUNDO_MAQUETE,
+            ),
+            ("realista", ModoVista::Realista, [236, 238, 242]),
+        ] {
+            for (vista_nome, camera) in &vistas {
+                r.desenhar(
+                    camera,
+                    &OpcoesDesenho {
+                        modo,
+                        fundo,
+                        ..Default::default()
+                    },
+                    w,
+                    h,
+                );
+                let img = r.ler_imagem_cor().expect("imagem da GPU");
+                gravar_png_pr8(
+                    &pasta,
+                    &format!("{slug}-{modo_nome}-{vista_nome}.png"),
+                    &img,
+                );
+            }
+        }
+    }
+}
+
+/// PR 8: a casa de prova, por fora (de frente e em perspectiva) e por dentro, em Maquete e Realista.
+/// Vai para `target/imagens-esquadrias-pr8/`.
+#[test]
+fn imagens_da_casa_por_dentro_e_por_fora_pr8() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let pasta = pasta_pr8("imagens-esquadrias-pr8");
+    let mut r = Renderizador::novo(&device, &queue);
+    let (w, h) = (1280, 720);
+    let projeto = casa_pr8();
+    let cena = Arc::new(CenaVista::montar(&projeto, &Default::default()));
+    let pontos: Vec<vista3d::V3> = cena
+        .objetos
+        .iter()
+        .flat_map(|o| o.malha.posicoes.iter().copied())
+        .collect();
+    // De frente, mais perto que antes (3,3 m do alvo), para as portas e as janelas se lerem.
+    let de_fora_frente = vista3d::CameraVista {
+        olho: [3000.0, -3300.0, 1400.0],
+        alvo: [3000.0, 2000.0, 1200.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: modelo::Projecao::Perspectiva {
+            campo_de_visao: 45.0,
+        },
+        perto: 10.0,
+        longe: 60_000.0,
+    };
+    let de_fora_iso = camera_isometrica_para(pontos.iter().copied(), f64::from(w) / f64::from(h));
+    // Por dentro: do canto sudoeste, olhando a janela da parede norte.
+    let de_dentro = vista3d::CameraVista {
+        olho: [700.0, 700.0, 1450.0],
+        alvo: [2000.0, 3900.0, 1250.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: modelo::Projecao::Perspectiva {
+            campo_de_visao: 60.0,
+        },
+        perto: 10.0,
+        longe: 60_000.0,
+    };
+    r.definir_cena(cena, de_fora_iso.alvo);
+    for (modo_nome, modo, fundo) in [
+        (
+            "maquete",
+            ModoVista::Maquete {
+                variante: VarianteMaquete::Colorida,
+            },
+            FUNDO_MAQUETE,
+        ),
+        ("realista", ModoVista::Realista, [236, 238, 242]),
+    ] {
+        for (vista_nome, camera) in [
+            ("fora-frente", &de_fora_frente),
+            ("fora-iso", &de_fora_iso),
+            ("dentro", &de_dentro),
+        ] {
+            r.desenhar(
+                camera,
+                &OpcoesDesenho {
+                    modo,
+                    fundo,
+                    ..Default::default()
+                },
+                w,
+                h,
+            );
+            let img = r.ler_imagem_cor().expect("imagem da GPU");
+            gravar_png_pr8(&pasta, &format!("casa-{vista_nome}-{modo_nome}.png"), &img);
+        }
+    }
+}

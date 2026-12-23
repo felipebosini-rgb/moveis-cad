@@ -237,6 +237,7 @@ impl Sessao {
                 | ReferenciaObjeto::FerragemDesenhada { .. }
                 | ReferenciaObjeto::Bancada { .. }
                 | ReferenciaObjeto::Parede { .. }
+                | ReferenciaObjeto::Abertura { .. }
                 | ReferenciaObjeto::Pilar { .. }
                 | ReferenciaObjeto::Viga { .. }
                 | ReferenciaObjeto::Laje { .. }

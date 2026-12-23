@@ -356,3 +356,113 @@ fn a_copia_para_a_bvh_tem_a_mesma_superficie_que_o_desenho() {
         "sem afastamento, não há cópia"
     );
 }
+
+/// Uma sala com uma parede de 3000 mm e uma porta nela, cada uma com a fase dada (I2 da revisão do PR 8).
+fn parede_com_porta(fase_parede: Fase, fase_porta: Fase) -> (Projeto, Id<Parede>) {
+    let mut projeto = Projeto::novo("Porta na reforma");
+    let (parede, _) = projeto
+        .transacao("Montar", |tx| {
+            let terreo = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let sala = tx.inserir(Ambiente {
+                codigo: 0,
+                nome: "Sala".into(),
+                pe_direito: 2800.0,
+                ordem: 0,
+                nivel: Some(terreo),
+                etiquetas: vec![],
+            });
+            let parede = tx.inserir(Parede {
+                ambiente: sala,
+                nivel: None,
+                inicio: PontoPlanta::novo(0.0, 0.0),
+                fim: PontoPlanta::novo(3000.0, 0.0),
+                espessura: 150.0,
+                altura: 2600.0,
+                lado_referencia: LadoReferencia::Centro,
+                fase: fase_parede,
+                etiquetas: vec![],
+                material_face_esquerda: None,
+                material_face_direita: None,
+            });
+            tx.inserir(modelo::Abertura {
+                parede,
+                tipo: modelo::TipoAbertura::Porta,
+                posicao: 1000.0,
+                largura: 800.0,
+                altura: 2100.0,
+                peitoril: 0.0,
+                sentido: None,
+                detalhe: None,
+                fase: fase_porta,
+                etiquetas: vec![],
+            });
+            Ok(parede)
+        })
+        .expect("montar");
+    (projeto, parede)
+}
+
+/// I2 (revisão do PR 8): a porta de uma parede a demolir vai junto com a parede. Antes, com a porta
+/// "Existente", a parede sumia e a porta ficava flutuando na cena.
+#[test]
+fn porta_de_parede_a_demolir_vai_junto_mesmo_com_a_porta_existente() {
+    let (projeto, parede) = parede_com_porta(Fase::Demolir, Fase::Existente);
+    let (id_porta, _) = projeto.aberturas().iter().next().expect("a porta");
+    let porta = ReferenciaObjeto::Abertura { abertura: id_porta };
+    assert_eq!(fase_do_objeto(&projeto, &porta), Some(Fase::Demolir));
+
+    let mut escondida = CenaVista::montar(&projeto, &CenasImportadas::new());
+    aplicar_fase_da_reforma(&mut escondida, &projeto, false);
+    assert!(!tem(&escondida, ReferenciaObjeto::Parede { parede }));
+    assert!(
+        !tem(&escondida, porta),
+        "com o item desligado, a porta não fica sem a parede"
+    );
+
+    let mut mostrada = CenaVista::montar(&projeto, &CenasImportadas::new());
+    aplicar_fase_da_reforma(&mut mostrada, &projeto, true);
+    for referencia in [ReferenciaObjeto::Parede { parede }, porta] {
+        let obj = mostrada
+            .objetos
+            .iter()
+            .find(|o| o.referencia == referencia)
+            .expect("a parede e a porta aparecem");
+        let id = obj.malha.aparencias.first().copied().expect("aparência");
+        assert_eq!(mostrada.aparencias[id as usize - 1].nome, "A demolir");
+    }
+}
+
+/// Só a porta a demolir (a parede fica): o item "Mostrar o que será demolido" tem de ficar habilitado.
+/// Sem as aberturas na conta, `projeto_tem_a_demolir` devolvia falso e a porta não podia ser mostrada
+/// (defeito 3 da revisão 2 do PR 8).
+#[test]
+fn so_a_porta_a_demolir_habilita_mostrar_o_que_sera_demolido() {
+    let (so_porta, _) = parede_com_porta(Fase::Existente, Fase::Demolir);
+    assert!(
+        projeto_tem_a_demolir(&so_porta),
+        "a porta a demolir conta como algo a demolir"
+    );
+    let (nada, _) = parede_com_porta(Fase::Existente, Fase::Existente);
+    assert!(
+        !projeto_tem_a_demolir(&nada),
+        "sem nada a demolir, não conta"
+    );
+}
+
+/// A porta de parede que fica, mas com a porta a demolir, sai da cena (a fase da própria abertura).
+#[test]
+fn porta_a_demolir_em_parede_que_fica_sai_sozinha() {
+    let (projeto, parede) = parede_com_porta(Fase::Existente, Fase::Demolir);
+    let (id_porta, _) = projeto.aberturas().iter().next().expect("a porta");
+    let porta = ReferenciaObjeto::Abertura { abertura: id_porta };
+    let mut cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+    aplicar_fase_da_reforma(&mut cena, &projeto, false);
+    assert!(tem(&cena, ReferenciaObjeto::Parede { parede }));
+    assert!(!tem(&cena, porta));
+}

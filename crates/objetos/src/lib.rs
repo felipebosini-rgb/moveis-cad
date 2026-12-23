@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 mod desenho;
+pub mod esquadria;
 mod loucas;
 mod modelos;
 mod simbolo;

@@ -245,6 +245,7 @@ mod testes {
             normal: DVec3::Z,
             area_m2,
             triangulos: Vec::new(),
+            vertices: contorno.clone(),
             contorno,
         }
     }

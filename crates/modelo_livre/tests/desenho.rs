@@ -1935,6 +1935,55 @@ fn apagar_a_aresta_entre_faces_a_3_e_10_graus_tira_as_duas() {
     }
 }
 
+/// Dois quadrados de 1 m com a aresta comum em x = 1 m; o de lá termina `desvio` metros acima do plano do de cá.
+fn dois_quadrados_de_um_metro(desvio: f64) -> (ModeloLivre, u32) {
+    let mut m = ModeloLivre::novo();
+    for (a, b) in [
+        (p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0)),
+        (p(1.0, 0.0, 0.0), p(1.0, 1.0, 0.0)),
+        (p(1.0, 1.0, 0.0), p(0.0, 1.0, 0.0)),
+        (p(0.0, 1.0, 0.0), p(0.0, 0.0, 0.0)),
+        (p(1.0, 0.0, 0.0), p(2.0, 0.0, desvio)),
+        (p(2.0, 0.0, desvio), p(2.0, 1.0, desvio)),
+        (p(2.0, 1.0, desvio), p(1.0, 1.0, 0.0)),
+    ] {
+        desenho::desenhar_linha(&mut m, None, a, b, None).expect("linha");
+    }
+    let d = m.modelo();
+    let comum = *d
+        .edges
+        .iter()
+        .find(|(_, e)| d.p(e.a).x == 1.0 && d.p(e.b).x == 1.0)
+        .expect("aresta comum")
+        .0;
+    (m, comum)
+}
+
+#[test]
+fn normais_quase_iguais_com_vertice_fora_do_plano_nao_sao_divisoria() {
+    // 20 e 40 micrômetros em 1 m: 1 - cosseno fica em 2e-10 e 8e-10, dentro do limiar de 1e-9. Quem recusa a
+    // divisória é a conferência dos vértices contra o plano da outra face. Sem ela, sobram uma face e a aresta.
+    for desvio in [20e-6, 40e-6] {
+        let (mut m, comum) = dois_quadrados_de_um_metro(desvio);
+        let d = m.modelo();
+        let n: Vec<DVec3> = d.faces.keys().map(|f| d.normal(*f).normalize()).collect();
+        assert_eq!(n.len(), 2, "{desvio}: duas faces");
+        assert!(
+            n[0].dot(n[1]) > 1.0 - 1e-9,
+            "{desvio}: o limiar do ângulo sozinho aceitaria"
+        );
+        desenho::apagar(&mut m, &[AlvoRef::Aresta(comum)], None).expect("apagar");
+        let d = m.modelo();
+        assert_eq!(d.faces.len(), 0, "{desvio}: as duas faces somem");
+        assert!(
+            !d.edges
+                .values()
+                .any(|e| d.p(e.a).x == 1.0 && d.p(e.b).x == 1.0),
+            "{desvio}: a aresta comum some, sem voltar com outro id"
+        );
+    }
+}
+
 // --- Rodada 4, item 4: o círculo cabe no teto com 20 mil entidades no modelo ---------------------------------------
 
 /// Medição, não regressão: 769 caixas (19 994 entidades) e um círculo no topo da primeira, mediana de 5 cópias. Os

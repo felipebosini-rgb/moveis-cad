@@ -692,7 +692,8 @@ fn erro_grupo_bloqueado() -> ErroDesenho {
 }
 
 /// Até que distância (m) um vértice pode ficar do plano da outra face para as duas contarem como coplanares.
-const TOLERANCIA_DO_PLANO_M: f64 = 1e-5;
+/// É a mesma folga com que `celulas::refazer_plano` acha o plano: mais que isso, apagar tiraria uma face só.
+const TOLERANCIA_DO_PLANO_M: f64 = 2e-6;
 
 /// Apagar a aresta `e`, quando ela separa duas faces coplanares do mesmo lado (e não é de borda de uma face só).
 ///
@@ -975,6 +976,109 @@ mod testes_de_levar {
                 );
             }
         }
+    }
+
+    #[test]
+    fn mesmo_resultado_em_faces_inclinadas_dentro_de_um_grupo() {
+        // Caixas (faces em seis direções) giradas em torno de um eixo qualquer, num grupo, com um retângulo e um
+        // círculo desenhados numa face; ao lado, uma caixa igual em outro grupo, que não pode puxar ponto nenhum. Os
+        // pontos caem perto de vértices, arestas, faces e do furo, com desvio de 0 a 12 micrômetros em qualquer direção.
+        let mut levados = 0;
+        for semente in 0..12u64 {
+            let mut r = Sorteio(semente * 6007 + 29);
+            let eixo = DVec3::new(r.real() - 0.5, r.real() - 0.5, r.real() + 0.1).normalize();
+            // Uma em três sem giro: na face reta, a caixa dela não tem espessura, e só a folga do filtro a acha.
+            let angulo = if semente % 3 == 0 {
+                0.0
+            } else {
+                r.real() * 3.0
+            };
+            let giro = glam::DQuat::from_axis_angle(eixo, angulo);
+            let q =
+                |x: f64, y: f64, z: f64| giro * DVec3::new(x, y, z) + DVec3::new(0.4, -0.2, 0.1);
+            let caixa = |x: f64| {
+                sketchcraft::csg::prism(
+                    &[
+                        q(x, 0.0, 0.0),
+                        q(x + 0.6, 0.0, 0.0),
+                        q(x + 0.6, 0.4, 0.0),
+                        q(x, 0.4, 0.0),
+                    ],
+                    giro * DVec3::new(0.0, 0.0, 0.75),
+                    None,
+                )
+            };
+            let mut m = ModeloLivre::novo();
+            let g = m
+                .operar(None, |md| {
+                    let g = sketchcraft::csg::to_group(md, &caixa(0.0), "A")?;
+                    sketchcraft::csg::to_group(md, &caixa(0.6), "B")?;
+                    Ok(g)
+                })
+                .expect("caixas");
+            super::desenhar_retangulo(
+                &mut m,
+                Some(g),
+                [
+                    q(0.1, 0.1, 0.75),
+                    q(0.3, 0.1, 0.75),
+                    q(0.3, 0.3, 0.75),
+                    q(0.1, 0.3, 0.75),
+                ],
+                None,
+            )
+            .expect("retângulo");
+            let _ = super::desenhar_circulo(
+                &mut m,
+                Some(g),
+                q(0.45, 0.2, 0.75),
+                giro * DVec3::Z,
+                giro * DVec3::X,
+                0.08,
+                24,
+                None,
+            );
+            // lotes pequenos e grandes: a caixa do lote muda, o resultado de cada ponto não
+            for lote in [1usize, 1, 1, 1, 3, 60] {
+                let pontos: Vec<DVec3> = (0..lote)
+                    .map(|_| {
+                        let (x, y, z) = (
+                            r.ate(25) as f64 * 0.05,
+                            r.ate(9) as f64 * 0.05,
+                            r.ate(16) as f64 * 0.05,
+                        );
+                        let na_face = match r.ate(4) {
+                            // um canto de uma das duas caixas
+                            3 => q(
+                                r.ate(3) as f64 * 0.6,
+                                r.ate(2) as f64 * 0.4,
+                                r.ate(2) as f64 * 0.75,
+                            ),
+                            0 => q(x, y, 0.75),
+                            1 => q(x, 0.0, z),
+                            _ => q(0.6, y, z),
+                        };
+                        let d = DVec3::new(r.real() - 0.5, r.real() - 0.5, r.real() - 0.5)
+                            .normalize_or_zero();
+                        na_face + d * [0.0, 0.5e-6, 1.5e-6, 5e-6, 9.99e-6, 12e-6][r.ate(6) as usize]
+                    })
+                    .collect();
+                let de_uma_vez = levar_ao_plano_de_todos(m.modelo(), Some(g), &pontos);
+                for (p, novo) in pontos.iter().zip(&de_uma_vez) {
+                    let velho = levar_ao_plano_antigo(m.modelo(), Some(g), *p);
+                    levados += usize::from(velho != *p);
+                    assert_eq!(
+                        novo.to_array().map(f64::to_bits),
+                        velho.to_array().map(f64::to_bits),
+                        "semente {semente}, lote {lote}, ponto {p:?}"
+                    );
+                }
+            }
+        }
+        assert!(
+            levados > 200,
+            "só {levados} pontos foram levados: a prova ficaria fraca"
+        );
     }
 
     #[test]

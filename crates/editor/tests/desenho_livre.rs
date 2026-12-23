@@ -582,3 +582,53 @@ fn face_com_espora_aberta_com_reparo_nao_perde_a_face_ao_apagar_a_linha_solta() 
         "as 6 faces sobrevivem ao salvar e reabrir"
     );
 }
+
+// --- Rodada 4, item 6: o sólido que o corte retira não tapa a linha solta ------------------------------------------
+
+/// A caixa de 600 mm com uma linha solta de pé 300 mm atrás dela (para a câmera inicial), de z 0 a 140 mm.
+fn caixa_com_linha_atras() -> modelo::GeometriaLivre {
+    use modelo_livre::DVec3;
+    let caixa = modelo_livre::caixa_em_mm([600.0, 600.0, 600.0]).expect("caixa");
+    let (mut m, _) = de_geometria(&caixa).expect("a caixa abre");
+    modelo_livre::desenho::desenhar_linha(
+        &mut m,
+        None,
+        DVec3::new(0.3, 0.9, 0.0),
+        DVec3::new(0.3, 0.9, 0.14),
+        None,
+    )
+    .expect("linha atrás da caixa");
+    modelo_livre::para_geometria(&m).expect("a geometria grava")
+}
+
+#[test]
+fn solido_retirado_pelo_corte_nao_tapa_a_linha_e_o_que_ficou_tapa() {
+    // O clique é sempre no mesmo pixel, o da linha a 100 mm. O raio atravessa a caixa entre 249 e 600 mm de altura e
+    // só depois chega à linha. Sem corte e com o corte a 550 mm, a caixa que ficou tapa a linha. Com o corte a 150 mm,
+    // tudo o que o raio atinge na caixa sumiu: a linha está à vista e se clica. Com o corte a 50 mm, o trecho clicado
+    // também sumiu.
+    let (mut s, id) = sessao_com_geometria(caixa_com_linha_atras());
+    let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+    let p = vista3d::cena::posicao_do_modelo_livre(s.projeto(), o).aplicar([300.0, 900.0, 100.0]);
+    let (x, y) = pixel(&mut s, p);
+    for (corte, pega) in [
+        (None, false),
+        (Some(550.0), false),
+        (Some(150.0), true),
+        (Some(50.0), false),
+    ] {
+        if let Some(altura) = corte {
+            if s.corte_3d().is_none() {
+                s.alternar_corte_3d();
+            }
+            s.definir_altura_corte_3d(altura);
+        }
+        s.clicar_em(0, 5.0, 5.0, Modificadores::default());
+        s.clicar_em(0, x, y, Modificadores::default());
+        assert_eq!(
+            s.selecao().contem(editor::Item::ModeloLivre(id)),
+            pega,
+            "corte {corte:?}: a linha atrás da caixa"
+        );
+    }
+}

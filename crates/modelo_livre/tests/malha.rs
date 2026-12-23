@@ -600,3 +600,51 @@ fn soltas_tem_a_mesma_conta_do_nucleo_com_a_linha_de_borda_a_borda() {
         .count();
     assert_eq!(malha_do_modelo(&m).soltas.len(), verdade);
 }
+
+#[test]
+fn borda_de_furo_vazado_nao_e_solta_e_a_linha_dentro_de_instancia_e() {
+    use modelo_livre::AlvoRef;
+    use modelo_livre::desenho;
+    // Apagada a face do meio, as quatro arestas do furo só têm a face do topo: não são soltas. A linha é.
+    let (mut m, _) = caixa_com_retangulo_e_linha((0.2, 0.2), (0.0, 0.0));
+    let meio = *m
+        .modelo()
+        .faces
+        .iter()
+        .find(|(id, f)| {
+            f.holes.is_empty() && f.outer.len() == 4 && m.modelo().face_area(**id) < 0.05
+        })
+        .expect("a face do meio")
+        .0;
+    desenho::apagar(&mut m, &[AlvoRef::Face(meio)], None).expect("apagar a face do meio");
+    assert_eq!(malha_do_modelo(&m).soltas.len(), 1);
+
+    // Uma caixa como componente, com uma linha solta dentro da definição, posta três vezes: reta, girada e espelhada.
+    // Cada cópia leva a sua linha, e as arestas das faces continuam fora da lista.
+    let mut m = ModeloLivre::novo();
+    let g = por_grupo(&mut m, &caixa(0.0, 0.0, 0.0, 0.6, 0.6, 0.6, None), "Caixa");
+    m.operar(None, |modelo| {
+        let primeira = modelo.make_component(&[g], "Peça".to_string())?;
+        let base = modelo.instances[&primeira].clone();
+        let definicao = modelo.definitions.get_mut(&base.def).expect("definição");
+        let dentro = std::sync::Arc::make_mut(&mut definicao.model);
+        let a = dentro.vertex(p(0.2, 0.2, 0.6));
+        let b = dentro.vertex(p(0.0, 0.0, 0.6));
+        dentro.edge(a, b);
+        for (x, espelho) in [(1.7, 1.0), (3.4, -1.0)] {
+            let mut copia = base.clone();
+            copia.transform = DMat4::from_translation(p(x, 0.3, 0.1))
+                * DMat4::from_rotation_z(0.37)
+                * DMat4::from_rotation_x(0.21)
+                * DMat4::from_scale(p(espelho, 1.0, 1.0));
+            modelo.next_id += 1;
+            let id = modelo.next_id;
+            modelo.instances.insert(id, copia);
+        }
+        Ok(())
+    })
+    .expect("três cópias");
+    let malha = malha_do_modelo(&m);
+    assert_eq!(malha.arestas.len(), 3 * 13);
+    assert_eq!(malha.soltas.len(), 3);
+}

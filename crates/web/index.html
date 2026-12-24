@@ -466,6 +466,19 @@
         .cota-conferir .cota-valor { fill: #b45309; }
         .rotulo-nome { font-size: 15px; fill: #3d3d38; }
         .rotulo-area { font-size: 13px; fill: #5a5a55; }
+        /* Parede vista de frente (P2a): o título na barra, a miniatura da planta no canto de cima à direita (sem
+           toque) e os pontos de instalação. As linhas da miniatura têm espessura em px, não na medida da planta. */
+        .vista-parede .titulo-da-vista { margin: 0; min-height: 44px; max-width: 100%; display: flex; align-items: center; font-weight: 600; }
+        .desenho-da-parede { pointer-events: none; }
+        .cota-chamada { stroke: var(--texto); stroke-width: 0.8; fill: none; }
+        .ponto-da-parede circle { fill: var(--azul); stroke: #fff; stroke-width: 2; }
+        .ponto-texto { font-size: 16px; fill: var(--texto); stroke: #fff; stroke-width: 4px; paint-order: stroke; stroke-linejoin: round; }
+        .guia-da-parede { stroke: #b45309; stroke-width: 2; stroke-dasharray: 6 4; fill: none; }
+        .miniatura-da-parede { position: absolute; top: 12px; right: 12px; z-index: 1; width: 176px; height: 116px; background: #fff; border: 1px solid #d8d2c4; border-radius: 6px; pointer-events: none; }
+        .miniatura-da-parede line { vector-effect: non-scaling-stroke; }
+        .miniatura-parede { stroke: var(--azul); stroke-width: 4px; stroke-linecap: round; fill: none; }
+        .miniatura-seta { stroke: var(--azul); stroke-width: 2px; fill: none; }
+        .miniatura-ponta { fill: var(--azul); }
         /* S7: a cota que a última correção mudou: linha de 3 px e texto em --azul (o único :root com contraste no
            branco; --ouro fica abaixo de 3:1). Sem círculo: o círculo caía na parede. */
         .cota-destacada:not(.cota-edicao) .cota-linha, .cota-destacada:not(.cota-edicao) .cota-tracos { stroke: var(--azul); stroke-width: 3; }

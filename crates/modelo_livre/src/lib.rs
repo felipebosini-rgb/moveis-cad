@@ -16,6 +16,7 @@ mod celulas;
 pub mod desenho;
 pub mod geometria;
 pub mod malha;
+mod paralelo;
 pub mod puxar;
 pub mod seguro;
 pub mod unidades;

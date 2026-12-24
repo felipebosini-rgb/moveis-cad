@@ -1395,9 +1395,9 @@ export component Janela inherits Window {
                         Row {
                             Ferr {
                                 icone: @image-url("../icones/deslocar.svg");
-                                titulo: "Deslocar (F)";
+                                titulo: root.livre-editando && !root.modo-planta ? "Contorno paralelo (F)" : "Deslocar (F)";
                                 ativa: root.aceso(11, "deslocar");
-                                habilitada: root.hab(11, false);
+                                habilitada: root.hab(11, root.livre-editando);
                                 clicado => { root.clicar-ferr("deslocar", 11); }
                             }
                             Ferr {

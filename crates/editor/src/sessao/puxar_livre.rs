@@ -31,18 +31,18 @@ use crate::medida::formatar_mm;
 pub(crate) const NOME_DO_PASSO: &str = "Puxar";
 
 /// A cor da prévia do puxar: a mesma das linhas do desenho (2B).
-const COR_DA_PREVIA: [u8; 4] = [20, 90, 220, 255];
+pub(crate) const COR_DA_PREVIA: [u8; 4] = [20, 90, 220, 255];
 
 /// Zona morta do clique (B1), em pixels: até o cursor andar isto desde o clique, a distância é zero e não há lado
 /// escolhido (a medida digitada vai para fora). Vezes a escala da tela, como o limiar do arrasto.
-const ZONA_MORTA_PX: f64 = 4.0;
+pub(crate) const ZONA_MORTA_PX: f64 = 4.0;
 
 /// Abaixo deste ângulo (graus) entre o raio e a normal, o raio não mede a distância (C3, D2). Antes era 2°; a vista de
 /// topo amplifica o movimento por 1/seno do ângulo, e 15° limita essa amplificação a cerca de 4 vezes.
 const ANGULO_MINIMO_DO_RAIO_GRAUS: f64 = 15.0;
 
 /// O aviso de uma vista em que o cursor não mede a distância (D2): o raio é quase paralelo à normal.
-const MENSAGEM_NAO_MEDE: &str =
+pub(crate) const MENSAGEM_NAO_MEDE: &str =
     "Nesta vista o cursor não mede: digite a distância ou gire a câmera.";
 
 /// Folga (m) do encosto exato (B2): a distância até a face encostada só conta como encosto acima dela. Vale também
@@ -78,8 +78,11 @@ pub(crate) struct EstadoDoPuxar {
     /// Os alvos da geometria em que a pegada (ou a face sob o cursor) foi feita. Se a geometria muda (desfazer,
     /// refazer, outra gravação), a malha nova tem outro `Arc`, e o estado do puxar se larga.
     pub(crate) alvos: Option<Arc<AlvosLivres>>,
-    /// A última gravação foi recusada: o rodapé diz para escolher uma distância menor, até o próximo movimento ou tecla.
-    pub(crate) recusado: bool,
+    /// A última gravação foi recusada por uma distância que ainda serve: `ErroPuxar::Limite` com 0,05 mm ou mais (uma
+    /// menor cabe) ou `ErroPuxar::Sumiria` (uma menor não apaga a peça). Aí o rodapé convida a escolher uma distância
+    /// menor, até o próximo movimento ou tecla. As outras recusas (limite zero ou menor que 0,05 mm, pequena demais,
+    /// grupo bloqueado, parede interna, enterrada...) têm a própria frase e não convidam.
+    pub(crate) cabe_menor: bool,
     /// A última gravação deu certo: a mensagem "Puxado ..." fica na faixa até uma tecla ou uma face pega. Um movimento
     /// do cursor que não pega face não a tira (o programa manda movimento até sem o mouse mexer, ao redesenhar).
     pub(crate) gravado: bool,
@@ -152,7 +155,7 @@ pub(crate) fn numero_do_limite_mm(metros: f64) -> String {
 /// A distância do rodapé e do "Puxado ...": até 2 casas, truncada, sem sinal nem unidade. É a mesma precisão do limite,
 /// para a mesma medida não aparecer com dois números. A folga de 1e-6 mm é contra o erro de ponto flutuante (2,03 mm não
 /// vira 2,02).
-fn numero_da_distancia_mm(metros: f64) -> String {
+pub(crate) fn numero_da_distancia_mm(metros: f64) -> String {
     let centesimos = (metros.abs() * 1e5 + 1e-4).floor() as i64;
     let (inteiro, frac) = (centesimos / 100, centesimos % 100);
     match frac {
@@ -206,6 +209,17 @@ pub(crate) fn texto_da_recusa_do_limite(d: Distancia) -> String {
     }
 }
 
+/// Se a recusa deixa uma distância menor a escolher (o convite do rodapé): o limite de 0,05 mm ou mais (a frase de
+/// "no máximo ... mm" diz um número que cabe) e o `Sumiria` (uma distância menor não apaga a peça). O limite zero ou
+/// abaixo de 0,05 mm ("os lados se atravessam") não tem distância menor que sirva, e as outras recusas têm a sua frase.
+fn cabe_menor_distancia(erro: &ErroPuxar) -> bool {
+    match erro {
+        ErroPuxar::Limite { mm } => *mm >= 0.05,
+        ErroPuxar::Sumiria => true,
+        _ => false,
+    }
+}
+
 /// O limite em mm pelo mesmo arredondamento que a porta usa na mensagem (milésimo truncado).
 fn mm_do_limite_da_porta(metros: f64) -> f64 {
     // em nanômetros inteiros: truncar 2,03 mm em ponto flutuante daria 2,029
@@ -234,7 +248,7 @@ fn e_encosto_exato(pecas: &Pecas, pegada: &Pegada, c: &Captura) -> bool {
 }
 
 /// O alvo é do contorno da face (ou dos furos dela): a ponta é um vértice da face, e a aresta tem as duas pontas nela.
-fn do_contorno_da_face(pecas: &Pecas, face: u32, alvo: AlvoDaCaptura) -> bool {
+pub(crate) fn do_contorno_da_face(pecas: &Pecas, face: u32, alvo: AlvoDaCaptura) -> bool {
     let Some(f) = pecas.alvos.face(face) else {
         return false;
     };
@@ -247,11 +261,11 @@ fn do_contorno_da_face(pecas: &Pecas, face: u32, alvo: AlvoDaCaptura) -> bool {
     }
 }
 
-/// A normal da face no mundo (mm), unitária.
-fn normal_no_mundo(pecas: &Pecas, pegada: &Pegada) -> V3 {
+/// A normal de uma face (`normal` em metros do objeto) no mundo (mm), unitária. Serve ao puxar e ao contorno.
+pub(crate) fn normal_no_mundo(pecas: &Pecas, normal: DVec3) -> V3 {
     let n = pecas
         .transformacao
-        .aplicar_vetor([pegada.normal.x, pegada.normal.y, pegada.normal.z]);
+        .aplicar_vetor([normal.x, normal.y, normal.z]);
     normalizar(n)
 }
 
@@ -293,7 +307,7 @@ pub(crate) fn medida_do_cursor(
     }
     let (w, h) = pecas.viewport;
     let raio = pecas.camera.raio_do_pixel(pos.0, pos.1, w, h)?;
-    let n = normal_no_mundo(pecas, pegada);
+    let n = normal_no_mundo(pecas, pegada.normal);
     let p0 = crate::inferencia::mundo_de_metros(&pecas.transformacao, pegada.clique);
     let s = ponto_da_normal_mais_perto_do_raio(raio.origem, raio.direcao, p0, n)?;
     Some(s.round() / 1000.0)
@@ -546,7 +560,7 @@ impl Sessao {
             });
             e.puxar.sob_cursor = None;
             e.puxar.alvos = Some(Arc::clone(&pecas.alvos));
-            e.puxar.recusado = false;
+            e.puxar.cabe_menor = false;
             e.puxar.gravado = false;
         }
         self.mensagem.clear();
@@ -567,14 +581,21 @@ impl Sessao {
         else {
             return false;
         };
+        // Só a recusa em que uma distância menor serve pede outra: o erro do puxar é guardado como tal (não se compara a
+        // frase). O núcleo devolve a recusa já como texto, por isso a marca sai do próprio erro, dentro da operação.
+        let mut cabe = false;
         let resultado = self.gravar_acao_livre(objeto, NOME_DO_PASSO, |m| {
-            puxar::puxar(m, face, metros, Some(PRAZO_DA_ACAO)).map(|p| (p, p.mudou))
+            puxar::puxar(m, face, metros, Some(PRAZO_DA_ACAO))
+                .map(|p| (p, p.mudou))
+                .inspect_err(|erro| {
+                    cabe = cabe_menor_distancia(erro);
+                })
         });
         match resultado {
             Err(erro) => {
                 self.mensagem = erro.to_string();
                 if let Some(e) = self.edicao_livre.as_mut() {
-                    e.puxar.recusado = true;
+                    e.puxar.cabe_menor = cabe;
                 }
                 false
             }
@@ -712,14 +733,16 @@ impl Sessao {
     /// (vezes a escala), para a face destacar e a prévia e a distância acompanharem o cursor. O soltar grava como um
     /// clique (ver `soltar_com_desenho`). Sem aperto com captura, só move.
     pub fn arrastar_puxar(&mut self, pos: (f64, f64), limiar_px: f64) {
-        if self.ferramenta != Ferramenta::Puxar || self.edicao_livre.is_none() {
+        if !matches!(self.ferramenta, Ferramenta::Puxar | Ferramenta::Offset)
+            || self.edicao_livre.is_none()
+        {
             return;
         }
         self.mover_aviso_do_puxar();
         let aperto = self
             .edicao_livre
             .as_ref()
-            .filter(|e| e.puxar.pegada.is_none())
+            .filter(|e| e.puxar.pegada.is_none() && e.offset.pegada.is_none())
             .and_then(|e| e.desenho.aperto.map(|(p, _)| p));
         if let Some(aperto) = aperto
             && e_arrasto(aperto, pos, limiar_px)
@@ -732,12 +755,14 @@ impl Sessao {
     /// O aviso do puxar (uma recusa, uma caixa que não se lê, um pedido de clique) sai com o próximo movimento ou tecla
     /// (D6). A distância do rodapé fica. Chamada pelas teclas; o movimento do cursor usa `mover_aviso_do_puxar`.
     pub(crate) fn soltar_aviso_do_puxar(&mut self) {
-        if self.ferramenta != Ferramenta::Puxar {
+        if !matches!(self.ferramenta, Ferramenta::Puxar | Ferramenta::Offset) {
             return;
         }
         if let Some(e) = self.edicao_livre.as_mut() {
-            e.puxar.recusado = false;
+            e.puxar.cabe_menor = false;
             e.puxar.gravado = false;
+            e.offset.recusado = false;
+            e.offset.gravado = false;
         }
         self.mensagem.clear();
     }
@@ -745,7 +770,11 @@ impl Sessao {
     /// O movimento do cursor no puxar: sai com o aviso de recusa (D6), mas não com o "Puxado ..." de uma gravação feita
     /// (item 7 da rodada 2 da tela): esse fica até uma tecla ou uma face pega, como a faixa do retângulo.
     pub(crate) fn mover_aviso_do_puxar(&mut self) {
-        if self.edicao_livre.as_ref().is_some_and(|e| e.puxar.gravado) {
+        if self
+            .edicao_livre
+            .as_ref()
+            .is_some_and(|e| e.puxar.gravado || e.offset.gravado)
+        {
             return;
         }
         self.soltar_aviso_do_puxar();
@@ -757,7 +786,7 @@ impl Sessao {
             return String::new();
         };
         // Depois de uma recusa, o passo pede outra distância (D5): não convida a clicar no mesmo lugar.
-        let proximo = if e.puxar.recusado {
+        let proximo = if e.puxar.cabe_menor {
             "Escolha uma distância menor."
         } else {
             "Clique para puxar, ou digite a distância e tecle Enter. Esc cancela."
@@ -1727,7 +1756,7 @@ mod sessao_testes {
             .as_ref()
             .and_then(|e| e.puxar.pegada.clone())
             .expect("pegada");
-        let n = normal_no_mundo(&pecas, &pegada);
+        let n = normal_no_mundo(&pecas, pegada.normal);
         let (w, h) = pecas.viewport;
         let raio = pecas
             .camera
@@ -1883,10 +1912,58 @@ mod sessao_testes {
         );
     }
 
-    /// D5: depois de uma recusa, o rodapé pede outra distância e não convida a clicar no mesmo lugar. Movendo o mouse, o
-    /// aviso da recusa sai e o convite volta.
+    /// D5: depois de passar do limite, o rodapé pede outra distância e não convida a clicar no mesmo lugar. Movendo o
+    /// mouse, o aviso da recusa sai e o convite volta.
     #[test]
     fn recusa_pede_outra_distancia_e_o_aviso_sai_no_movimento() {
+        let (mut s, id) = sessao_com_caixa();
+        s.definir_ferramenta(Ferramenta::Puxar);
+        let topo = pixel_do_objeto(&mut s, id, [300.0, 280.0, 720.0]);
+        clicar(&mut s, topo);
+        s.fita_definir_texto("-800");
+        s.enter_do_rodape();
+        assert!(s.status().contains("no máximo 720 mm"), "{}", s.status());
+        assert!(
+            s.status().contains("Escolha uma distância menor."),
+            "{}",
+            s.status()
+        );
+        assert!(!s.status().contains("Clique para puxar"), "{}", s.status());
+        s.fita_mover(topo.0 + 40.0, topo.1 + 40.0);
+        assert!(
+            !s.status().contains("no máximo"),
+            "o aviso ficou: {}",
+            s.status()
+        );
+        assert!(s.status().contains("Clique para puxar"), "{}", s.status());
+    }
+
+    /// A recusa por ser pequena demais (0,02 mm) diz a própria frase e não convida a escolher uma distância menor, que a
+    /// contradiria: só a recusa por limite pede outra.
+    #[test]
+    fn distancia_pequena_demais_nao_convida_a_escolher_outra() {
+        let (mut s, id) = sessao_com_caixa();
+        s.definir_ferramenta(Ferramenta::Puxar);
+        let topo = pixel_do_objeto(&mut s, id, [300.0, 280.0, 720.0]);
+        clicar(&mut s, topo);
+        s.fita_definir_texto("0,02");
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("menor que 0,05 mm; nada foi puxado"),
+            "{}",
+            s.status()
+        );
+        assert!(
+            !s.status().contains("Escolha uma distância menor."),
+            "o convite contradiz a recusa: {}",
+            s.status()
+        );
+    }
+
+    /// A recusa "apagaria a peça inteira" diz a própria frase e convida a escolher outra distância: uma menor não apaga
+    /// a peça (o `Sumiria` é uma recusa em que a distância menor serve).
+    #[test]
+    fn sumiria_convida_a_escolher_outra_distancia() {
         let (mut s, id) = sessao_com_caixa();
         s.definir_ferramenta(Ferramenta::Puxar);
         let topo = pixel_do_objeto(&mut s, id, [300.0, 280.0, 720.0]);
@@ -1900,17 +1977,45 @@ mod sessao_testes {
         );
         assert!(
             s.status().contains("Escolha uma distância menor."),
+            "a recusa devia convidar a uma distância menor: {}",
+            s.status()
+        );
+    }
+
+    /// Limite zero (o fundo do rabo de andorinha, puxado para cima, encosta nas laterais que se estreitam): não há
+    /// distância menor que sirva. A recusa digitada diz "os lados se atravessam" e não convida a escolher outra.
+    #[test]
+    fn limite_zero_recusa_sem_convidar_a_outra_distancia() {
+        let mut s = Sessao::nova();
+        s.definir_viewport(1000.0, 800.0);
+        let id = s.inserir_modelo_livre().expect("inserir");
+        let rabo = modelo_livre::casos::geometria_rabo_de_andorinha();
+        s.gravar_geometria_livre(id, rabo, "Teste").expect("gravar");
+        s.enquadrar_tudo();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.definir_ferramenta(Ferramenta::Puxar);
+        let fundo = pixel_do_objeto(&mut s, id, [450.0, 200.0, 620.0]);
+        clicar(&mut s, fundo);
+        assert!(
+            s.edicao_livre
+                .as_ref()
+                .is_some_and(|e| e.puxar.pegada.is_some()),
+            "a face do fundo não foi pega: {}",
+            s.status()
+        );
+        s.fita_definir_texto("50");
+        s.enter_do_rodape();
+        assert!(
+            s.status()
+                .contains("Esta face não pode ir para esse lado: os lados se atravessam."),
             "{}",
             s.status()
         );
-        assert!(!s.status().contains("Clique para puxar"), "{}", s.status());
-        s.fita_mover(topo.0 + 40.0, topo.1 + 40.0);
         assert!(
-            !s.status().contains("apagaria"),
-            "o aviso ficou: {}",
+            !s.status().contains("Escolha uma distância menor."),
+            "o convite não tem distância menor que sirva: {}",
             s.status()
         );
-        assert!(s.status().contains("Clique para puxar"), "{}", s.status());
     }
 
     /// D6: a caixa que não se lê diz que não entendeu a medida, sem mostrar a distância do cursor; e a distância zero diz

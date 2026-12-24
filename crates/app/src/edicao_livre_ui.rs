@@ -154,6 +154,7 @@ pub fn ferramenta_da_letra(sessao: &Sessao, texto: &str) -> Option<Ferramenta> {
         "c" | "C" => Ferramenta::Circulo,
         "e" | "E" => Ferramenta::Borracha,
         "p" | "P" => Ferramenta::Puxar,
+        "f" | "F" => Ferramenta::Offset,
         _ => return None,
     })
 }
@@ -172,7 +173,11 @@ pub fn tecla(sessao: &mut Sessao, texto: &str) -> bool {
     // Linha, retângulo, círculo e puxar: a caixa do rodapé é do passo da ferramenta (B1). Com texto, a tecla é da caixa.
     let forma = matches!(
         sessao.ferramenta(),
-        Ferramenta::Linha | Ferramenta::Retangulo | Ferramenta::Circulo | Ferramenta::Puxar
+        Ferramenta::Linha
+            | Ferramenta::Retangulo
+            | Ferramenta::Circulo
+            | Ferramenta::Puxar
+            | Ferramenta::Offset
     );
     let seta = |k: Key| tecla_do_slint(k).to_string();
     let caixa_tem_texto = sessao
@@ -420,6 +425,7 @@ mod testes {
         assert_eq!(ferramenta_da_letra(&s, "C"), Some(Ferramenta::Circulo));
         assert_eq!(ferramenta_da_letra(&s, "e"), Some(Ferramenta::Borracha));
         assert_eq!(ferramenta_da_letra(&s, "P"), Some(Ferramenta::Puxar));
+        assert_eq!(ferramenta_da_letra(&s, "F"), Some(Ferramenta::Offset));
         assert_eq!(ferramenta_da_letra(&s, "x"), None);
         s.definir_ferramenta(Ferramenta::Retangulo);
         s.fita_definir_texto("600");
@@ -499,6 +505,7 @@ mod testes {
             Ferramenta::Retangulo,
             Ferramenta::Circulo,
             Ferramenta::Puxar,
+            Ferramenta::Offset,
         ] {
             s.definir_ferramenta(ferramenta);
             assert!(tecla(&mut s, "1"));

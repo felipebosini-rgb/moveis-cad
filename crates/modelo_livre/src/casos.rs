@@ -197,3 +197,33 @@ pub fn geometria_com_espora() -> modelo::GeometriaLivre {
             .collect(),
     }
 }
+
+/// A geometria, como o projeto a guarda, de um bloco de 0,9 x 0,4 x 0,72 m com rabo de andorinha no topo (boca de 0,3,
+/// fundo de 0,4, fundura de 0,1). O fundo do rabo, puxado para cima, encosta nas laterais que se estreitam: o limite
+/// dele é 0 (é o caso B6.8 de `tests/puxar.rs`, aqui para a sessão do editor, que não tem o núcleo de CSG).
+pub fn geometria_rabo_de_andorinha() -> modelo::GeometriaLivre {
+    use crate::geometria::para_geometria;
+    use sketchcraft::csg;
+
+    let p = |x: f64, z: f64| DVec3::new(x, 0.0, z);
+    let perfil = [
+        p(0.0, 0.0),
+        p(0.9, 0.0),
+        p(0.9, 0.72),
+        p(0.6, 0.72),
+        p(0.65, 0.62),
+        p(0.25, 0.62),
+        p(0.3, 0.72),
+        p(0.0, 0.72),
+    ];
+    let mut m = ModeloLivre::novo();
+    m.operar(None, |m| {
+        csg::to_group(
+            m,
+            &csg::prism(&perfil, DVec3::new(0.0, 0.4, 0.0), None),
+            "rabo",
+        )
+    })
+    .expect("o rabo entra");
+    para_geometria(&m).expect("o rabo grava")
+}

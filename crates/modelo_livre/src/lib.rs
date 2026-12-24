@@ -20,6 +20,7 @@ pub mod malha;
 mod paralelo;
 pub mod puxar;
 pub mod seguro;
+pub mod transformar;
 pub mod unidades;
 
 pub use alvos::{AlvoRef, AlvosLivres, Ligados};

@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use croqui::criar::{Onde, Pincel};
 use croqui::itens::{Item, ModeloDeAbertura};
-use croqui::medidas::{Alvo, Cota, Previa, Trava};
+use croqui::medidas::{Alvo, Cota, Previa, Situacao, Trava};
 use js_sys::{Array, Function, Reflect};
 use leptos::prelude::*;
 use modelo::{Abertura, Fase, Id, LadoPorta, Nivel, Parede, PontoPlanta, Projeto};
@@ -67,6 +67,8 @@ struct Trabalho {
     painel: RwSignal<Option<Painel>>,
     /// As cotas do nível (mm), recalculadas quando o projeto ou o nível mudam. A posição na tela sai da câmera.
     cotas: RwSignal<Vec<Cota>>,
+    /// A situação de cada cota, na mesma ordem de `cotas` (de onde vem o valor: cor e contador).
+    situacoes: RwSignal<Vec<Situacao>>,
     /// As medidas que uma correção mudou, em mm (destacadas por 6 s).
     destaque: RwSignal<Vec<PontoPlanta>>,
     /// Os pontos do traço em curso, em pixels da folha. Só a folha mexe neles.
@@ -90,6 +92,9 @@ struct Trabalho {
     destaque_numero: Rc<Cell<u64>>,
     /// A rolagem do miolo do painel: zerada quando um painel abre e quando surge um erro (S4).
     rolagem: Rc<Cell<i32>>,
+    /// Quando a próxima medida abriu sozinha (ms, `js_sys::Date::now`), ou `None` se a pessoa a abriu. Um "Aplicar"
+    /// logo depois não vale (ver `ct::aplicar_cedo_demais`).
+    aberta_sozinha: Rc<Cell<Option<f64>>>,
 }
 
 /// A tela do croqui da aba `id`.
@@ -109,6 +114,7 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
     let ferramenta = RwSignal::new(Ferramenta::Parede);
     let painel = RwSignal::new(None::<Painel>);
     let cotas = RwSignal::new(Vec::<Cota>::new());
+    let situacoes = RwSignal::new(Vec::<Situacao>::new());
     let rotulos = RwSignal::new(Vec::<RotuloComodo>::new());
     let destaque = RwSignal::new(Vec::<PontoPlanta>::new());
     let posicao = RwSignal::new(ct::PosicaoDoPainel {
@@ -127,6 +133,7 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
         ferramenta,
         painel,
         cotas,
+        situacoes,
         destaque,
         pontos: Rc::new(RefCell::new(Vec::new())),
         tinta,
@@ -138,6 +145,7 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
         destaque_rev,
         destaque_numero: Rc::new(Cell::new(0)),
         rolagem: Rc::clone(&rolagem),
+        aberta_sozinha: Rc::new(Cell::new(None)),
     };
     let entrada = Rc::new(RefCell::new(Entrada::nova(s.dedo.get_untracked())));
     let folha_ref = NodeRef::<leptos::svg::Svg>::new();
@@ -213,11 +221,13 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
             let efetivo = nivel
                 .or_else(|| p.vista().nivel_mais_baixo())
                 .unwrap_or(provisorio);
-            let medidas = croqui::medidas::medidas_da_planta(p, efetivo);
+            let medidas = croqui::medidas::cotas_com_situacao(p, efetivo);
             (medidas, rotulos_do_nivel(p, nivel))
         })
         .unwrap_or_default();
-        cotas.set(medidas);
+        let (lista, situacoes_da_lista): (Vec<Cota>, Vec<Situacao>) = medidas.into_iter().unzip();
+        cotas.set(lista);
+        situacoes.set(situacoes_da_lista);
         rotulos.set(comodos);
     });
 
@@ -279,6 +289,11 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
             if ajuda && !matches!(acao, ct::AcaoDoTeclado::Cancelar) {
                 return;
             }
+            // Enter segurado manda repetição: ela não confirma a medida seguinte (P0). Os dígitos repetidos valem.
+            if ev.repeat() && matches!(acao, ct::AcaoDoTeclado::Aplicar) {
+                ev.prevent_default();
+                return;
+            }
             ev.prevent_default();
             match acao {
                 ct::AcaoDoTeclado::Valor(tecla) => executar(&t, AcaoDoPainel::Tecla(tecla)),
@@ -298,6 +313,8 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
     let quando = StoredValue::new_local(quando);
     // O mesmo para o botão "Era parede" da faixa, que precisa do trabalho da folha.
     let era = StoredValue::new_local(trabalho.clone());
+    // O mesmo para o botão do contador de medidas ("Faltam N medidas"), que abre a próxima que falta.
+    let contador = StoredValue::new_local(trabalho.clone());
     // A rolagem do miolo do painel, guardada num `StoredValue` local pelo mesmo motivo (o `Rc` não entra em closure reativa).
     let rolagem_do_painel = StoredValue::new_local(Rc::clone(&rolagem));
 
@@ -640,6 +657,7 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                             let camera = s.camera.get();
                             let tela = tela.get();
                             let lista = cotas.get();
+                            let situacoes_da_lista = situacoes.get();
                             let mudadas = destaque.get();
                             cotas_visiveis(&lista, painel, camera, tela)
                                 .iter()
@@ -647,7 +665,11 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                                     let cota = &lista[c.indice];
                                     // S7: a cota que a correção mudou fica destacada (linha e texto), sem círculo.
                                     let destacada = ct::cota_destacada(cota.de, cota.ate, &mudadas);
-                                    desenhar_cota(cota, c, destacada)
+                                    let situacao = situacoes_da_lista
+                                        .get(c.indice)
+                                        .copied()
+                                        .unwrap_or(Situacao::Estimada);
+                                    desenhar_cota(cota, c, destacada, situacao)
                                 })
                                 .collect_view()
                         }}
@@ -701,6 +723,21 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                             {ct::texto_da_dica(s.dedo.get())}
                             <span class="dica-linha">{ct::TEXTO_DOS_GESTOS}</span>
                         </p>
+                    })
+                }}
+                {move || {
+                    let pares: Vec<(Cota, Situacao)> = cotas.get().into_iter().zip(situacoes.get()).collect();
+                    let texto = ct::texto_do_contador(&pares)?;
+                    let faltam = pares.iter().any(|(cota, situacao)| ct::falta_conferir(cota, *situacao));
+                    Some(view! {
+                        <button
+                            type="button"
+                            class="contador-medidas"
+                            disabled=!faltam
+                            on:click=move |_| contador.with_value(abrir_a_proxima_pelo_contador)
+                        >
+                            {texto}
+                        </button>
                     })
                 }}
             </div>
@@ -1319,14 +1356,17 @@ fn rotulo_na_folha(
 
 /// Uma cota na folha: a linha, as pontas, o valor (girado para ler de lado, nunca de cabeça para baixo). Travada
 /// tem cadeado e fundo cheio; "conferir" tem contorno de alerta e "?" no texto (não depende só da cor).
-fn desenhar_cota(cota: &Cota, c: &CotaDaTela, destacada: bool) -> AnyView {
+fn desenhar_cota(cota: &Cota, c: &CotaDaTela, destacada: bool, situacao: Situacao) -> AnyView {
     let g = c.geometria;
     let (a, b) = g.linha;
     let trava = cota.trava;
-    let base = match trava {
-        Trava::Livre => "cota",
-        Trava::Travada => "cota cota-travada",
-        Trava::Conferir => "cota cota-conferir",
+    // A medida livre mostra de onde vem o valor: palpite do desenho (cinza) ou já decidido pelas outras (cheia).
+    let base = match (trava, situacao) {
+        (Trava::Livre, Situacao::Estimada) => "cota cota-estimada",
+        (Trava::Livre, Situacao::Calculada) => "cota cota-calculada",
+        (Trava::Livre, _) => "cota",
+        (Trava::Travada, _) => "cota cota-travada",
+        (Trava::Conferir, _) => "cota cota-conferir",
     };
     // A cota que o painel está corrigindo sai destacada (linha mais grossa e texto na cor de destaque). A que
     // a última correção mudou também (S7).
@@ -1447,19 +1487,79 @@ fn destacar(t: &Trabalho, pontos: Vec<PontoPlanta>, revisao: u64) {
 }
 
 /// Abre o painel de corrigir a medida, com o valor atual. "Travar esta medida" vem marcado quando a cota
-/// pode ser travada (`ct::trava_padrao`).
-fn abrir_medida(t: &Trabalho, cota: Cota) {
+/// pode ser travada (`ct::trava_padrao`). `situacao` é de onde vem o valor (a frase do painel).
+fn abrir_medida(t: &Trabalho, cota: Cota, situacao: Situacao) {
     let rev = t.rev.get_untracked();
     let campo = CampoDeValor::com_valor(cota.valor);
+    // Quem abre é a pessoa (toque, contador): "Aplicar" vale logo. `abrir_proxima` marca a abertura sozinha depois.
+    t.aberta_sozinha.set(None);
     zerar_rolagem(t);
     t.painel.set(Some(Painel::Medida {
         rev,
         travar: ct::trava_padrao(&cota),
         cota,
+        situacao,
         campo,
         erro: None,
         pergunta: None,
     }));
+}
+
+/// Abre a próxima medida que falta conferir (`ct::proxima_a_conferir`). `confirmada`: a cota que acabou de ser
+/// travada, com o valor que ficou. As cotas são relidas do projeto (a folha só as relê no efeito seguinte, e a
+/// revisão `t.rev` já está nova). Ajusta a câmera para a cota caber na folha e posiciona o painel longe dela.
+/// Devolve `true` se abriu uma.
+fn abrir_proxima(t: &Trabalho, confirmada: Option<(&Cota, f64)>) -> bool {
+    let Some(lista) = cotas_da_folha(t) else {
+        return false;
+    };
+    let depois_de =
+        confirmada.and_then(|(antiga, valor)| ct::achar_confirmada(&lista, antiga, valor));
+    let Some(indice) = ct::proxima_a_conferir(&lista, depois_de) else {
+        return false;
+    };
+    let (cota, situacao) = lista[indice].clone();
+    let tela = t.tela.get_untracked();
+    if let Some(nova) = ct::camera_para_a_cota(&cota, t.s.camera.get_untracked(), tela) {
+        t.s.camera.set(nova);
+    }
+    let camera = t.s.camera.get_untracked();
+    posicionar(t, ct::texto_da_cota_na_folha(&cota, camera, tela));
+    abrir_medida(t, cota, situacao);
+    if confirmada.is_some() {
+        t.aberta_sozinha.set(Some(js_sys::Date::now()));
+    }
+    true
+}
+
+/// As cotas do nível da folha, com a situação de cada uma, relidas do projeto. Devolve `None` se o projeto
+/// ainda não abriu.
+fn cotas_da_folha(t: &Trabalho) -> Option<Vec<(Cota, Situacao)>> {
+    let nivel = nivel_da_folha(t);
+    abas::ler(t.ctx, t.id, |p, _| {
+        croqui::medidas::cotas_com_situacao(p, nivel)
+    })
+}
+
+/// O botão do contador ("Faltam N medidas"): abre a primeira que falta, sem confirmar nada antes. Em só leitura,
+/// avisa e nada abre.
+fn abrir_a_proxima_pelo_contador(t: &Trabalho) {
+    // Tira o foco do contador: o Enter que vier depois é do painel, e não clica de novo no contador (perdendo o
+    // que foi digitado).
+    tirar_foco_dos_controles();
+    if abas::somente_leitura(t.ctx, t.id) {
+        abas::avisar_folha(t.ctx, t.id, abas::SO_LEITURA.to_owned());
+        return;
+    }
+    // Quando a próxima abre do outro lado, o painel sai de cima do contador: um segundo toque logo depois cai nele e
+    // não pode abrir outra medida (P0).
+    let medida_aberta = t
+        .painel
+        .with_untracked(|p| matches!(p, Some(Painel::Medida { .. })));
+    if medida_aberta && ct::aplicar_cedo_demais(t.aberta_sozinha.get(), js_sys::Date::now()) {
+        return;
+    }
+    abrir_proxima(t, None);
 }
 
 /// Abre o painel de uma abertura (largura, altura e peitoril da janela).
@@ -1597,12 +1697,24 @@ fn aplicar_medida(t: &Trabalho, cota: Cota, valor: Option<f64>, travar: bool, co
     match feito {
         Ok(depois) => {
             t.painel.set(None);
-            if let Some(texto) = ct::texto_das_outras_mudancas(&depois.mudancas) {
-                abas::avisar_folha(t.ctx, t.id, texto);
-            }
+            let outras = ct::texto_das_outras_mudancas(&depois.mudancas);
             let revisao = t.rev.get_untracked();
             destacar(t, depois.mudancas.iter().map(|m| m.meio).collect(), revisao);
             reenquadrar_se_saiu(t, cabia);
+            // Confirmar (com "Travar esta medida" marcado) abre a próxima que falta. Corrigir uma já travada, ou
+            // uma cota de eixo, só fecha o painel. Sem próxima, a faixa diz que tudo foi conferido.
+            let confirmou = travar && ct::pode_travar(&cota) && cota.trava == Trava::Livre;
+            let mut avisos: Vec<String> = outras.into_iter().collect();
+            if confirmou && !abrir_proxima(t, Some((&cota, valor))) {
+                let fim = match cotas_da_folha(t) {
+                    Some(lista) => ct::frase_do_fim(&lista),
+                    None => "Todas as medidas foram conferidas.",
+                };
+                avisos.push(fim.to_owned());
+            }
+            if !avisos.is_empty() {
+                abas::avisar_folha(t.ctx, t.id, avisos.join(" "));
+            }
         }
         Err(motivo) => erro_no_painel(t, motivo),
     }
@@ -1711,6 +1823,9 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
         }),
         // Uma cota que não se corrige aqui (travada, conferir) não aplica nada: o painel só explica.
         AcaoDoPainel::Aplicar => match t.painel.get_untracked() {
+            // Um toque duplo (ou o Enter que se repete) logo depois de a próxima abrir não confirma o palpite dela.
+            Some(Painel::Medida { .. })
+                if ct::aplicar_cedo_demais(t.aberta_sozinha.get(), js_sys::Date::now()) => {}
             Some(Painel::Medida {
                 cota,
                 campo,
@@ -1740,11 +1855,14 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
                 *pergunta = None;
             }
         }),
-        AcaoDoPainel::Travar(travada) => {
-            if let Some(Painel::Medida { cota, .. }) = t.painel.get_untracked() {
-                travar_cota(t, cota.alvo, travada);
-            }
-        }
+        // "Destravar" logo depois de a próxima abrir sozinha espera, como o "Aplicar" (P0): a próxima pode ser uma
+        // "conferir", com "Destravar" no rodapé. Aberto pela pessoa, vale na hora.
+        AcaoDoPainel::Travar(travada) => match t.painel.get_untracked() {
+            Some(Painel::Medida { .. })
+                if ct::aplicar_cedo_demais(t.aberta_sozinha.get(), js_sys::Date::now()) => {}
+            Some(Painel::Medida { cota, .. }) => travar_cota(t, cota.alvo, travada),
+            _ => {}
+        },
         AcaoDoPainel::AlternarTravar => t.painel.update(|p| {
             if let Some(Painel::Medida { travar, .. }) = p.as_mut() {
                 *travar = !*travar;
@@ -1832,8 +1950,14 @@ fn tocar(t: &Trabalho, ponto: Ponto) {
                     }
                     // Editável, travada ou conferir: o painel abre (com a explicação, se não se corrige).
                     ct::ToqueNaCota::Corrigir | ct::ToqueNaCota::SoExplicar => {
+                        let situacao = t
+                            .situacoes
+                            .get_untracked()
+                            .get(indice)
+                            .copied()
+                            .unwrap_or(Situacao::Estimada);
                         posicionar(t, ponto);
-                        abrir_medida(t, cota);
+                        abrir_medida(t, cota, situacao);
                     }
                 }
                 return;

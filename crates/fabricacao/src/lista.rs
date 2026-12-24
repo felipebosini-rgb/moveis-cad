@@ -698,6 +698,8 @@ fn estilo_do_perfil(perfil: &Perfil) -> Estilo<'_> {
 /// arquivo, sempre separadas por tabulação, sem BOM e sem aspas (colar não é ler CSV). Tabulação,
 /// `\r` ou `\n` dentro de uma célula viram um espaço (`\r\n` vira um só), senão quebrariam a linha
 /// colada. Cada linha, a última inclusive, termina em `\r\n`, como o Excel copia.
+///
+/// Limite conhecido: célula que começa com =, +, - ou @ vira fórmula se for colada no Excel. O texto não é mudado, porque um apóstrofo de proteção chegaria à central como parte do nome.
 pub fn linhas_para_colar(
     projeto: &Projeto,
     perfil: &Perfil,

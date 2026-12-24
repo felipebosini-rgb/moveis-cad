@@ -2134,7 +2134,7 @@ fn saidas(lista: bool, etiquetas: bool, dxf: bool, plano: bool, orcamento: bool)
 /// 4. "CNC de exemplo (só para ver)": o 3 com uma máquina inventada. Mostra como fica, e não grava
 ///    G-code (`PF005`).
 /// 5. "Cortecloud": a lista colada, sem linha de títulos, com a medida final e milímetro inteiro.
-/// 6. "Promob Cut Pro (código de material)": a lista do Cut Pro, uma linha por peça, com os códigos
+/// 6. "Promob Cut Pro com código": a lista do Cut Pro, uma linha por peça, com os códigos
 ///    do sistema "Promob Cut Pro".
 ///
 /// O 5 e o 6 vêm **depois** do 4: o exemplo de CNC é clone do último da lista naquele ponto
@@ -2222,12 +2222,13 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
         medidas_da_central(0, SeparadorDecimal::Virgula),
         lista_da_cortecloud(),
         &[
-            "A medida da peça é a final, com a fita? Este perfil manda a final. Se a central espera a de corte, a peça sai do tamanho errado.",
+            "A medida da peça é a final, com a fita? O perfil de fábrica manda a final. Se a central espera a de corte, a peça sai do tamanho errado.",
             "As fitas C1 e C2 correm no comprimento, e L1 e L2 na largura? Confira com uma peça de fita em uma borda só de cada tipo.",
             "O comprimento segue o sentido do veio da chapa?",
             "A peça com \"Girar\" vazio fica mesmo sem girar na chapa com veio? S libera o giro.",
             "Cada nome de chapa e de fita foi ligado ao cadastro certo de lá? A lista não leva a espessura: o nome da chapa precisa dizê-la.",
-            "A lista vai em milímetro inteiro, sem casa decimal, e não leva furação nem ferragens: combine isso à parte.",
+            "O Complemento chegou inteiro? Ele leva o número de cada peça, o mesmo da etiqueta.",
+            "O perfil de fábrica escreve milímetro inteiro, sem casa decimal, e não leva furação nem ferragens: combine à parte o que a lista não levar.",
         ],
     ));
     // Cut Pro: ";" de separador, decimal com ponto, layout "simplificado com código de material" (da
@@ -2240,19 +2241,19 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
         medidas_da_central(1, SeparadorDecimal::Ponto),
         lista_do_cut_pro(),
         &[
-            "A medida da peça é a final, com a fita? Este perfil manda a final. Se o Cut Pro espera a de corte, a peça sai do tamanho errado.",
+            "A medida da peça é a final, com a fita? O perfil de fábrica manda a final. Se o Cut Pro espera a de corte, a peça sai do tamanho errado.",
             "Ao importar, escolha o layout simplificado com código de material e milímetro como unidade. Veja se a linha de títulos não virou um item.",
             "As fitas esquerda, superior, direita e inferior caíram nas bordas certas? Confira com uma peça de fita em uma borda só.",
             "A largura do item segue o sentido do veio da chapa? Confira se as peças com veio não ficaram liberadas para girar (\"Rotacionar\").",
             "Os códigos das chapas e das fitas são os do cadastro do Cut Pro? Na planilha do catálogo, escreva o sistema como \"Promob Cut Pro\"; se lá estiver diferente, duplique este perfil, escolha o sistema da lista e salve.",
             "Os acentos das descrições saíram certos?",
-            "A lista tem uma linha por peça, sem quantidade, e não leva furação nem ferragens: combine isso à parte.",
+            "O perfil de fábrica escreve uma linha por peça, sem quantidade, e não leva furação nem ferragens: combine à parte o que a lista não levar.",
         ],
     ));
     perfis
 }
 
-/// Perfil de uma central que recebe a lista colada. Nasce no formato 3, porque traz o que conferir no
+/// Perfil de uma central que recebe a lista colada ou um arquivo importado (o Cut Pro). Nasce no formato 3, porque traz o que conferir no
 /// destino (ver `Perfil::versao_necessaria`). Sem máquina, sem ficha e sem marca de teste.
 fn perfil_de_central(
     nome: &str,
@@ -2281,7 +2282,7 @@ fn perfil_de_central(
     }
 }
 
-/// Medidas das centrais de lista colada: a peça vai com a fita (medida final), que a central confere.
+/// Medidas das centrais de lista colada ou importada: a peça vai com a fita (medida final), que a central confere.
 fn medidas_da_central(casas_decimais: u8, separador_decimal: SeparadorDecimal) -> ConfigMedidas {
     ConfigMedidas {
         medida_enviada: MedidaEnviada::Final,
@@ -2370,7 +2371,7 @@ pub const NOME_DO_EXEMPLO_DE_CNC: &str = "CNC de exemplo (só para ver)";
 /// Nome do perfil de fábrica da Cortecloud. É dado do perfil: nenhuma decisão do programa olha para ele.
 pub const NOME_DA_CORTECLOUD: &str = "Cortecloud";
 /// Nome do perfil de fábrica do Cut Pro. É dado do perfil: nenhuma decisão do programa olha para ele.
-pub const NOME_DO_CUT_PRO: &str = "Promob Cut Pro (código de material)";
+pub const NOME_DO_CUT_PRO: &str = "Promob Cut Pro com código";
 
 #[cfg(test)]
 mod testes {

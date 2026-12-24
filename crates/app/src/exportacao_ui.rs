@@ -322,6 +322,11 @@ pub(crate) fn plural(n: usize, singular: &str, plural: &str) -> String {
     format!("{n} {}", if n == 1 { singular } else { plural })
 }
 
+/// Texto de uma linha só, sem controle, com até `limite` caracteres (o mesmo limite que o `perfil` confere).
+fn linha_so_ate(texto: &str, limite: usize) -> bool {
+    !texto.chars().any(char::is_control) && texto.chars().count() <= limite
+}
+
 /// O que a linha dos códigos diz, junto do botão Exportar (vazio = nada a dizer).
 pub fn texto_dos_codigos(r: &ResumoDosCodigos) -> String {
     let mut frases = Vec::new();
@@ -475,7 +480,7 @@ pub fn detalhe_do_teste(p: &Perfil) -> String {
 /// marca e tem pontos para conferir.
 fn texto_da_copia(linhas: usize, testado_ou_sem_pontos: bool) -> String {
     let mut t = format!(
-        "{}: cole no programa da central com Ctrl+V.",
+        "{}: cole com Ctrl+V no programa da central ou numa planilha.",
         plural(linhas, "linha copiada", "linhas copiadas")
     );
     if !testado_ou_sem_pontos {
@@ -855,6 +860,14 @@ impl TelaDeExportacao {
         }
         if o_que.trim().is_empty() {
             return Err("Diga o que foi testado e o que a central mostrou.".to_owned());
+        }
+        // Mesmos limites que o `perfil` confere (uma linha só, em caracteres), para a mensagem dizer
+        // o campo em vez do erro técnico de validação.
+        if !linha_so_ate(quem.trim(), 80) {
+            return Err("Quem testou: use até 80 caracteres, numa linha só.".to_owned());
+        }
+        if !linha_so_ate(o_que.trim(), 300) {
+            return Err("O que foi testado: use até 300 caracteres, numa linha só.".to_owned());
         }
         let mut perfil = self.sessao.perfil().clone();
         perfil.situacao_do_teste = Some(SituacaoDoTeste {
@@ -1972,6 +1985,38 @@ mod testes {
     }
 
     #[test]
+    fn marcar_confere_os_limites_antes_do_catalogo() {
+        let raiz = pasta_temp("marca-limites");
+        let pasta = pasta_dos_perfis_em(&raiz);
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), Some(pasta));
+        t.escolher(4).expect("Cortecloud");
+        assert_eq!(t.duplicar("Minha central"), Ok(None));
+
+        // Mensagem exata de cada campo, e o perfil continua sem marca.
+        assert_eq!(
+            t.marcar_teste(&"é".repeat(81), "colei 12 peças", "2026-12-24"),
+            Err("Quem testou: use até 80 caracteres, numa linha só.".to_owned())
+        );
+        assert_eq!(
+            t.marcar_teste("Ana", &"x".repeat(301), "2026-12-24"),
+            Err("O que foi testado: use até 300 caracteres, numa linha só.".to_owned())
+        );
+        assert_eq!(
+            t.marcar_teste("Ana", "colei\n12 peças", "2026-12-24"),
+            Err("O que foi testado: use até 300 caracteres, numa linha só.".to_owned())
+        );
+        assert!(t.perfil().situacao_do_teste.is_none());
+
+        // No limite, passa.
+        assert_eq!(
+            t.marcar_teste(&"é".repeat(80), &"é".repeat(300), "2026-12-24"),
+            Ok(None)
+        );
+        assert!(t.perfil().situacao_do_teste.is_some());
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
     fn marcar_grava_e_tirar_apaga() {
         let raiz = pasta_temp("marca-grava");
         let pasta = pasta_dos_perfis_em(&raiz);
@@ -1988,11 +2033,11 @@ mod testes {
             salvo.situacao_do_teste.as_ref().map(|s| s.quem.as_str()),
             Some("Ana")
         );
-        assert_eq!(salvo.conferir_no_destino.len(), 6);
+        assert_eq!(salvo.conferir_no_destino.len(), 7);
         assert_eq!(t.tirar_teste(), Ok(None));
         let lido = CatalogoDePerfis::carregar_de(&pasta);
         assert!(lido.empresa()[0].situacao_do_teste.is_none());
-        assert_eq!(lido.empresa()[0].conferir_no_destino.len(), 6);
+        assert_eq!(lido.empresa()[0].conferir_no_destino.len(), 7);
         let _ = std::fs::remove_dir_all(&raiz);
     }
 
@@ -2077,6 +2122,13 @@ mod testes {
             ),
             "{}",
             t.resultado
+        );
+        assert_eq!(
+            t.resultado,
+            format!(
+                "{linhas} linhas copiadas: cole com Ctrl+V no programa da central ou numa planilha. \
+                 Este perfil ainda não foi testado no destino: veja o que conferir em \"Editar perfil\"."
+            )
         );
     }
 

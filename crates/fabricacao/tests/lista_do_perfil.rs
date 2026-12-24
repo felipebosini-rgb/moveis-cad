@@ -417,7 +417,7 @@ fn os_quatro_primeiros_de_fabrica_gravam_1_e_cada_recurso_novo_grava_2() {
     for p in perfis_de_fabrica().into_iter().take(4) {
         assert_eq!(versao_no_json(&p), 1, "{}", p.identificacao.nome);
     }
-    // As centrais de lista colada têm o que conferir no destino: gravam 3 (ver perfis_das_centrais.rs).
+    // As centrais de lista colada (e o Cut Pro, que importa arquivo) têm o que conferir no destino: gravam 3 (ver perfis_das_centrais.rs).
     for p in perfis_de_fabrica().into_iter().skip(4) {
         assert_eq!(versao_no_json(&p), 3, "{}", p.identificacao.nome);
     }

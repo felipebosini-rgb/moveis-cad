@@ -7,8 +7,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use fabricacao::perfil::{
-    CampoColuna, Codificacao, Coluna, ErroPerfil, FitaComo, Perfil, SeparadorColunas,
-    perfis_de_fabrica,
+    CampoColuna, Codificacao, Coluna, ErroPerfil, FitaComo, NOME_DO_EXEMPLO_DE_CNC, Perfil,
+    SeparadorColunas, perfis_de_fabrica,
 };
 use fabricacao::perfis_da_empresa::CatalogoDePerfis;
 use fabricacao::sessao_de_exportacao::{ErroDaCopia, Motivo, SessaoDeExportacao};
@@ -177,6 +177,36 @@ fn validacao_da_marca_e_dos_pontos() {
         (
             Box::new(|p: &mut Perfil| {
                 p.situacao_do_teste = Some(SituacaoDoTeste {
+                    texto: "a\nb".to_owned(),
+                    ..teste()
+                })
+            }),
+            "situacao_do_teste.texto",
+            "use até 300 caracteres, numa linha só",
+        ),
+        (
+            Box::new(|p: &mut Perfil| {
+                p.situacao_do_teste = Some(SituacaoDoTeste {
+                    texto: "é".repeat(301),
+                    ..teste()
+                })
+            }),
+            "situacao_do_teste.texto",
+            "use até 300 caracteres, numa linha só",
+        ),
+        (
+            Box::new(|p: &mut Perfil| {
+                p.situacao_do_teste = Some(SituacaoDoTeste {
+                    quem: "é".repeat(81),
+                    ..teste()
+                })
+            }),
+            "situacao_do_teste.quem",
+            "use até 80 caracteres, numa linha só",
+        ),
+        (
+            Box::new(|p: &mut Perfil| {
+                p.situacao_do_teste = Some(SituacaoDoTeste {
                     data: "2026-12-5".to_owned(),
                     ..teste()
                 })
@@ -241,9 +271,24 @@ fn validacao_da_marca_e_dos_pontos() {
         erros_com(|p| p.conferir_no_destino = vec!["x".repeat(300)]),
         vec![]
     );
+    // Conta caracteres, não bytes: "é" tem 2 bytes e 1 caractere.
+    assert_eq!(
+        erros_com(|p| p.situacao_do_teste = Some(SituacaoDoTeste {
+            texto: "é".repeat(300),
+            ..teste()
+        })),
+        vec![]
+    );
     assert_eq!(
         erros_com(|p| p.situacao_do_teste = Some(SituacaoDoTeste {
             quem: "x".repeat(80),
+            ..teste()
+        })),
+        vec![]
+    );
+    assert_eq!(
+        erros_com(|p| p.situacao_do_teste = Some(SituacaoDoTeste {
+            quem: "é".repeat(80),
             ..teste()
         })),
         vec![]
@@ -316,19 +361,51 @@ fn mudar_a_lista_as_medidas_ou_o_sistema_tira_a_marca() {
 }
 
 #[test]
-fn mudar_nome_brocas_serra_ou_saidas_mantem_a_marca() {
+fn mudar_nome_brocas_serra_maquina_ou_saidas_mantem_a_marca() {
+    // O nome vai primeiro: só ele não roda por `salvar` (com nome novo, `salvar` cria outro perfil).
     let mudancas: Vec<Mudanca> = vec![
         Box::new(|p: &mut Perfil| p.identificacao.nome = "Outra central".to_owned()),
+        Box::new(|p: &mut Perfil| {
+            let antes = p.usinagem.brocas.clone();
+            p.usinagem.brocas.push(Medida::de_mm(8.0).expect("medida"));
+            assert_ne!(antes, p.usinagem.brocas, "as brocas tinham que mudar");
+        }),
         Box::new(|p: &mut Perfil| {
             let antes = p.plano.espessura_serra;
             p.plano.espessura_serra = Medida::de_mm(5.0).expect("medida");
             assert_ne!(antes, p.plano.espessura_serra, "a serra tinha que mudar");
         }),
         Box::new(|p: &mut Perfil| {
+            assert!(p.maquina.is_none(), "a central de teste não tem máquina");
+            p.maquina = perfis_de_fabrica()
+                .into_iter()
+                .find(|e| e.identificacao.nome == NOME_DO_EXEMPLO_DE_CNC)
+                .and_then(|e| e.maquina);
+            assert!(p.maquina.is_some(), "a máquina do exemplo de CNC");
+        }),
+        Box::new(|p: &mut Perfil| {
             p.identificacao.saidas.orcamento = !p.identificacao.saidas.orcamento
         }),
     ];
     for mudar in &mudancas {
+        // Por `substituir`, o que a tela faz ao editar (e ao renomear).
+        let mut cat = CatalogoDePerfis::novo();
+        let mut original = central();
+        original.situacao_do_teste = Some(teste());
+        cat.salvar(original).expect("salva");
+        let mut mudado = cat.buscar("Minha central").expect("existe").clone();
+        mudar(&mut mudado);
+        let gravado = cat.substituir("Minha central", mudado).expect("substitui");
+        assert_eq!(gravado.situacao_do_teste, Some(teste()));
+        assert_eq!(
+            cat.buscar(&gravado.identificacao.nome)
+                .expect("existe")
+                .situacao_do_teste,
+            Some(teste())
+        );
+    }
+    for mudar in &mudancas[1..] {
+        // Por `salvar`, com o mesmo nome.
         let mut cat = CatalogoDePerfis::novo();
         let mut original = central();
         original.situacao_do_teste = Some(teste());
@@ -501,44 +578,47 @@ fn linhas_para_colar_usa_tabulacao_e_nao_dobra_aspas() {
 
 #[test]
 fn tabulacao_e_quebra_dentro_da_celula_viram_espaco() {
-    let mut e = comum::exemplo();
-    // A chapa "Lateral esquerda" passa a ter nome com quebra de linha (o que a pessoa digitou).
-    let chapa = e
-        .projeto
-        .chapas()
-        .iter()
-        .find(|(_, c)| c.nome.as_deref() == Some("Lateral esquerda"))
-        .map(|(id, _)| id)
-        .expect("a chapa Lateral esquerda");
-    e.projeto
-        .transacao("nome com quebra", |tx| {
-            tx.alterar(chapa, |c: &mut Chapa| {
-                c.nome = Some("Lateral\r\nesquerda".into())
+    // A chapa "Lateral esquerda" recebe cada nome com quebra de linha que a pessoa pode ter digitado
+    // ou colado, e a linha colada sai sempre a mesma.
+    let texto_com_nome = |nome: &str| -> String {
+        let mut e = comum::exemplo();
+        let chapa = e
+            .projeto
+            .chapas()
+            .iter()
+            .find(|(_, c)| c.nome.as_deref() == Some("Lateral esquerda"))
+            .map(|(id, _)| id)
+            .expect("a chapa Lateral esquerda");
+        e.projeto
+            .transacao("nome com quebra", |tx| {
+                tx.alterar(chapa, |c: &mut Chapa| c.nome = Some(nome.into()))
             })
-        })
-        .expect("renomeia");
+            .expect("renomeia");
 
-    // Coluna de texto fixo com tabulação: passa na validação e não pode quebrar a linha colada.
-    let mut p = perfis_de_fabrica().remove(0);
-    p.lista.cabecalho = false;
-    p.lista.incluir_ferragens = false;
-    p.lista.colunas = vec![
-        Coluna {
-            campo: CampoColuna::TextoFixo,
-            titulo: "Obra".into(),
-            texto: Some("a\tb".into()),
-        },
-        Coluna {
-            campo: CampoColuna::Nome,
-            titulo: "Nome".into(),
-            texto: None,
-        },
-    ];
-    let pecas = pecas_do_projeto(&e.projeto, &p);
-    let ferragens = ferragens_do_projeto(&e.projeto, &p);
-    let texto = linhas_para_colar(&e.projeto, &p, &pecas, &ferragens);
-    let linhas: Vec<&str> = texto.split("\r\n").filter(|l| !l.is_empty()).collect();
-    assert!(linhas.len() > 1, "{texto}");
+        // Coluna de texto fixo com tabulação: passa na validação e não pode quebrar a linha colada.
+        let mut p = perfis_de_fabrica().remove(0);
+        p.lista.cabecalho = false;
+        p.lista.incluir_ferragens = false;
+        p.lista.colunas = vec![
+            Coluna {
+                campo: CampoColuna::TextoFixo,
+                titulo: "Obra".into(),
+                texto: Some("a\tb".into()),
+            },
+            Coluna {
+                campo: CampoColuna::Nome,
+                titulo: "Nome".into(),
+                texto: None,
+            },
+        ];
+        let pecas = pecas_do_projeto(&e.projeto, &p);
+        let ferragens = ferragens_do_projeto(&e.projeto, &p);
+        linhas_para_colar(&e.projeto, &p, &pecas, &ferragens)
+    };
+
+    let com_crlf = texto_com_nome("Lateral\r\nesquerda");
+    let linhas: Vec<&str> = com_crlf.split("\r\n").filter(|l| !l.is_empty()).collect();
+    assert!(linhas.len() > 1, "{com_crlf}");
     for l in &linhas {
         // Duas colunas, uma tabulação: a da coluna de texto fixo virou espaço.
         assert_eq!(l.matches('\t').count(), 1, "{l:?}");
@@ -546,8 +626,25 @@ fn tabulacao_e_quebra_dentro_da_celula_viram_espaco() {
     }
     assert!(
         linhas.iter().any(|l| l.ends_with("\tLateral esquerda")),
-        "{texto}"
+        "{com_crlf}"
     );
+
+    // Quebra só com `\n` ou só com `\r`: o mesmo texto colado, com as mesmas linhas e tabulações.
+    for nome in ["Lateral\nesquerda", "Lateral\resquerda"] {
+        let texto = texto_com_nome(nome);
+        assert_eq!(
+            texto.split('\n').count(),
+            com_crlf.split('\n').count(),
+            "{nome:?}: linhas"
+        );
+        assert_eq!(
+            texto.matches('\t').count(),
+            com_crlf.matches('\t').count(),
+            "{nome:?}: tabulações"
+        );
+        assert!(texto.contains("\tLateral esquerda\r\n"), "{texto:?}");
+        assert_eq!(texto, com_crlf, "{nome:?}");
+    }
 }
 
 #[test]
@@ -936,10 +1033,10 @@ fn perfis_das_centrais_dizem_que_nao_foram_testados() {
             p.validar()
         );
     }
-    assert_eq!(perfis[4].conferir_no_destino.len(), 6);
+    assert_eq!(perfis[4].conferir_no_destino.len(), 7);
     assert_eq!(perfis[5].conferir_no_destino.len(), 7);
 
-    // O resumo da Cortecloud diz que não foi testada e traz os seis pontos.
+    // O resumo da Cortecloud diz que não foi testada e traz os sete pontos.
     let e = comum::exemplo();
     let raiz = pasta_de_teste("centrais-nao-testado");
     let mut s = fabricacao::sessao_de_exportacao::SessaoDeExportacao::nova(perfis[4].clone());
@@ -972,7 +1069,7 @@ fn os_novos_vem_depois_do_exemplo_de_cnc() {
             "Fornecedor padrão (OpenCutList + DXF genérico)",
             "CNC de exemplo (só para ver)",
             "Cortecloud",
-            "Promob Cut Pro (código de material)",
+            "Promob Cut Pro com código",
         ]
     );
 }

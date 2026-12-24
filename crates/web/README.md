@@ -237,6 +237,25 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
   (`DESTAQUE_MS`), e a faixa diz quais ("Também mudou: ..."). Desfazer ou um novo ajuste limpa o destaque.
 - **Estado de ferramenta e painel:** ficam na folha. Trocar de aba (Planta, 3D) zera a ferramenta para Parede
   e fecha o painel.
+- **Situação de cada cota (P0):** `croqui::medidas::cotas_com_situacao` diz de onde vem o valor: conferida
+  (travada), calculada (livre, mas as travas e os ângulos já a determinam), estimada (palpite do desenho, em
+  cinza de linha cheia; parede solta também) ou conferir (trava que não casa mais). Sem nenhuma travada, a
+  resposta sai direta, todas estimadas. O painel diz em palavras ("Ainda não conferida. Meça e confirme.",
+  "Parede solta: a medida vale, mas não pode ser travada." (só eixo), "Esta medida vale, mas não pode ser travada
+  aqui." (aresta que não se trava), "Calculada pelas medidas já conferidas.").
+- **Contador e próxima medida (P0):** o botão "Faltam N medidas" no canto de baixo da folha conta as que faltam
+  conferir: as estimadas que podem ser travadas e as trava "conferir". Com zero, "Nada a confirmar" (sobra parede
+  solta) ou "Medidas conferidas". Confirmar uma com "Travar esta medida" abre a próxima (primeiro as do mesmo
+  cômodo, depois as do vizinho); "Cancelar" para. "Aplicar" que chega até 500 ms depois de a próxima abrir
+  sozinha não vale (toque duplo, Enter repetido, "Destravar", e o toque no contador). A câmera só muda se a cota
+  não cabe ou se o painel cobriria o valor. Sem próxima, a faixa diz "Todas as medidas foram conferidas." (ou, com
+  estimada que não se trava, a frase que explica por que ela fica cinza). Tocar no contador abre a primeira que
+  falta; em só leitura, mostra o aviso.
+- **Testes P0:** blocos "P0 ..." em `node testes/croqui.mjs`: estimada, calculada e contador; confirmar abre a
+  próxima, e desfazer; toque duplo não confirma a próxima (e Enter segurado, e o segundo toque no contador);
+  parede solta; sem travar não pula;
+  corrigir travada ou parede solta não pula; dois cômodos; próxima fora da folha (deitada e em pé); contador
+  (tamanho, lugar, teclado e só leitura). Os blocos anteriores ao P0 fecham a próxima com `fecharProximaMedida`.
 - **Teste de aceitação em Rust:** `tests/croqui_pr5b.rs` monta uma sala em L pela API do `croqui`, grava,
   reabre com o `arquivo`, confere que a planta cotada do `cad2d` sai sem avisos e que a medida corrigida está
   no arquivo.

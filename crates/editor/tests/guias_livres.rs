@@ -558,3 +558,50 @@ fn guias_aparecem_so_na_edicao_com_o_tamanho_certo() {
         "fora do modo não há guia"
     );
 }
+
+/// Tempo da captura por movimento (medição, não é teste de regressão), em release:
+/// `cargo test --release -p editor --test guias_livres -- --ignored --nocapture --test-threads=1`.
+/// Mede a mediana de 5 varreduras de 400 cursores sobre o modelo de 770 caixas (`casos::caixas_diretas`), sem guias e
+/// com 200 linhas-guia (o pior caso), e imprime a diferença por movimento.
+#[test]
+#[ignore]
+fn tempo_da_captura_com_200_guias_e_770_caixas() {
+    use std::time::{Duration, Instant};
+    let sem = modelo_livre::casos::caixas_diretas(770);
+    let mut com = modelo_livre::casos::caixas_diretas(770);
+    // 200 linhas-guia paralelas a X, de 1 mm em 1 mm em Y (o pior caso: cada uma entra no cálculo do raio).
+    for i in 0..200u32 {
+        criar_linha_guia(&mut com, v(0.0, 0.001 * i as f64, 0.72), v(1.0, 0.0, 0.0)).expect("guia");
+    }
+    assert_eq!(modelo_livre::guias::guias(com.modelo()).len(), 200);
+    let cam = {
+        let mut c = camera_de_cima();
+        c.olho = [400.0, 250.0, 6000.0];
+        c.alvo = [400.0, 250.0, 0.0];
+        c
+    };
+    let cursores: Vec<(f64, f64)> = (0..400)
+        .map(|i| ((i % 20) as f64 * 50.0 + 20.0, (i / 20) as f64 * 40.0 + 20.0))
+        .collect();
+    let medir = |m: &ModeloLivre| -> Duration {
+        let c = cena_de(identidade(), m);
+        let mut tempos = Vec::new();
+        for _ in 0..5 {
+            let t = Instant::now();
+            for cur in &cursores {
+                let _ = capturar_px(&c, &cam, *cur);
+            }
+            tempos.push(t.elapsed() / cursores.len() as u32);
+        }
+        tempos.sort();
+        tempos[2]
+    };
+    let t_sem = medir(&sem);
+    let t_com = medir(&com);
+    println!(
+        "TEMPO captura por movimento (770 caixas): sem guias {:?}, com 200 guias {:?}, diferença {:?}",
+        t_sem,
+        t_com,
+        t_com.saturating_sub(t_sem)
+    );
+}

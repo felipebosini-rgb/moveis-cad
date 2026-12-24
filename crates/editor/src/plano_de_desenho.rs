@@ -340,6 +340,22 @@ mod testes {
     }
 
     #[test]
+    fn ponto_de_guia_sai_bit_a_bit_sem_arredondar() {
+        // Um ponto de guia a 0,4 nm de um micrômetro: arredondar mudaria o ponto da guia (o teste pega isso bit a bit).
+        let p = DVec3::new(0.3000000004, 0.1000000004, 0.72);
+        assert_eq!(
+            ponto_do_desenho(None, &captura(TipoCaptura::PontoGuia, p)).to_array(),
+            p.to_array(),
+            "ponto-guia não é arredondado"
+        );
+        assert_eq!(
+            ponto_do_desenho(None, &captura(TipoCaptura::Guia, p)).to_array(),
+            p.to_array(),
+            "linha-guia não é arredondada"
+        );
+    }
+
+    #[test]
     fn captura_de_aresta_ou_face_passa_pelo_micrometro_e_pelo_eixo() {
         let inicio = DVec3::new(0.25, 0.0, 0.0);
         let bruto = DVec3::new(0.9 + 1e-13, 1e-13, -1e-13);

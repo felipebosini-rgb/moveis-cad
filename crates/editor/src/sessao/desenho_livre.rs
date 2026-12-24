@@ -1676,6 +1676,7 @@ impl Sessao {
             .is_some_and(|e| match ferramenta {
                 Ferramenta::Puxar => e.puxar.pegada.is_none(),
                 Ferramenta::Offset => e.offset.pegada.is_none(),
+                Ferramenta::Mover => e.transformar.pegada.is_none(),
                 _ => e.desenho.inicio.is_none(),
             })
     }

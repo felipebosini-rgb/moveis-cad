@@ -107,6 +107,8 @@ pub(crate) struct EdicaoLivre {
     /// O que o puxar tem: a face pega (depois do primeiro clique) e a face sob o cursor (antes dele).
     pub(crate) puxar: super::puxar_livre::EstadoDoPuxar,
     pub(crate) offset: super::offset_livre::EstadoDoOffset,
+    /// O que o Mover tem: a pegada (partida e prévia), a escolha temporária e a geometria em que vale.
+    pub(crate) transformar: super::transformar_livre::EstadoDeTransformar,
     /// A direção (unitária, no mundo) da reta que a Trena mede: a da aresta ou da linha-guia do primeiro clique. `None`
     /// quando a medida é de ponto. Só se lê por `Sessao::direcao_da_medida`, que confere a ferramenta e o ponto inicial.
     pub(crate) direcao_da_trena: Option<V3>,
@@ -188,6 +190,7 @@ impl EdicaoLivre {
             borracha: Default::default(),
             puxar: Default::default(),
             offset: Default::default(),
+            transformar: Default::default(),
             direcao_da_trena: None,
         }
     }
@@ -647,6 +650,7 @@ impl Sessao {
             e.borracha = Default::default();
             e.puxar = Default::default();
             e.offset = Default::default();
+            e.transformar = Default::default();
             e.direcao_da_trena = None;
         }
         self.garantir_captura();

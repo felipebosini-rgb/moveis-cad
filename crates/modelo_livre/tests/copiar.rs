@@ -2,7 +2,7 @@
 //! release). Cada teste diz de qual prova do contrato é. Metros, tolerância de volume e área 1e-9.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use glam::{DMat4, DVec3};
 use modelo_livre::alvos::AlvoRef;
@@ -1164,4 +1164,119 @@ fn prova_22_topo_e_base_copiados_juntos() {
         2
     );
     assert_eq!(usos(&m, None), [0, 8, 0, 0]);
+}
+
+// ------------------------------------------------------------------------------------------------- tempos (passo 16)
+
+/// Mediana e máximo, em milissegundos, de sete medidas de `f`.
+fn medir_em_ms(mut f: impl FnMut()) -> (f64, f64) {
+    let mut v: Vec<f64> = (0..7)
+        .map(|_| {
+            let inicio = Instant::now();
+            f();
+            inicio.elapsed().as_secs_f64() * 1e3
+        })
+        .collect();
+    v.sort_by(f64::total_cmp);
+    (v[3], v[6])
+}
+
+/// Passo 16 (2D-5e): 770 caixas soltas (20.020 entidades), sete medidas por caso, afirma a mediana contra a meta
+/// (copiar uma caixa, 150 ms; um retângulo na face, 300 ms; um círculo pela face, 300 ms; um círculo pelas 24
+/// arestas, 300 ms). Copiar as 770 caixas só é relatado. Cada medida inclui o clone do modelo, como no protótipo.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "tempos medidos em release: cargo test --release"
+)]
+fn tempos_de_copiar_em_release_770_caixas_soltas() {
+    let mut m = ModeloLivre::novo();
+    for i in 0..770i64 {
+        let o = p((i % 35) as f64 * 0.6, (i / 35) as f64 * 0.6, 0.0);
+        caixa_solta(&mut m, o, 0.3, 0.3, 0.3);
+    }
+    assert_eq!(m.modelo().faces.len(), 770 * 6, "770 caixas de 6 faces");
+
+    let caixa0: Vec<AlvoRef> = m
+        .modelo()
+        .faces
+        .keys()
+        .filter(|f| {
+            let c = m.modelo().center(**f);
+            c.x < 0.31 && c.y < 0.31
+        })
+        .map(|f| AlvoRef::Face(*f))
+        .collect();
+    let (caixa_ms, caixa_max) = medir_em_ms(|| {
+        let mut n = m.clone();
+        copiar(&mut n, &caixa0, t(0.0, 0.0, 0.35), None).expect("copia a caixa");
+    });
+
+    let mut r = m.clone();
+    desenho::desenhar_retangulo(&mut r, None, rect(0.02, 0.02, 0.05, 0.05, 0.3), None)
+        .expect("o retângulo na face");
+    let face_do_retangulo = [AlvoRef::Face(face_em(&r, p(0.045, 0.045, 0.3)))];
+    let (ret_ms, ret_max) = medir_em_ms(|| {
+        let mut n = r.clone();
+        assert!(
+            copiar(&mut n, &face_do_retangulo, t(0.1, 0.0, 0.0), None)
+                .expect("copia o retângulo")
+                .mudou
+        );
+    });
+
+    let mut c = m.clone();
+    desenho::desenhar_circulo(
+        &mut c,
+        None,
+        p(0.06, 0.06, 0.3),
+        DVec3::Z,
+        DVec3::X,
+        0.03,
+        24,
+        None,
+    )
+    .expect("o círculo na face");
+    let face_do_circulo = [AlvoRef::Face(face_em(&c, p(0.06, 0.06, 0.3)))];
+    let (circ_ms, circ_max) = medir_em_ms(|| {
+        let mut n = c.clone();
+        assert!(
+            copiar(&mut n, &face_do_circulo, t(0.1, 0.0, 0.0), None)
+                .expect("copia o círculo pela face")
+                .mudou
+        );
+    });
+    let arestas_do_circulo: Vec<AlvoRef> = c
+        .modelo()
+        .edges
+        .iter()
+        .filter(|(_, e)| e.curve.is_some())
+        .map(|(i, _)| AlvoRef::Aresta(*i))
+        .collect();
+    assert_eq!(arestas_do_circulo.len(), 24, "as 24 arestas do círculo");
+    let (arestas_ms, arestas_max) = medir_em_ms(|| {
+        let mut n = c.clone();
+        assert!(
+            copiar(&mut n, &arestas_do_circulo, t(0.1, 0.0, 0.0), None)
+                .expect("copia o círculo pelas arestas")
+                .mudou
+        );
+    });
+
+    let todas = todas_as_faces(&m);
+    let (tudo_ms, tudo_max) = medir_em_ms(|| {
+        let mut n = m.clone();
+        copiar(&mut n, &todas, t(0.0, 0.0, 1.0), None).expect("copia as 770 caixas");
+    });
+
+    println!(
+        "tempos (mediana; máximo, ms): copiar uma caixa {caixa_ms:.1}; {caixa_max:.1} | retângulo na face {ret_ms:.1}; {ret_max:.1} | círculo pela face {circ_ms:.1}; {circ_max:.1} | círculo pelas 24 arestas {arestas_ms:.1}; {arestas_max:.1} | as 770 caixas (só relato) {tudo_ms:.1}; {tudo_max:.1}"
+    );
+    assert!(caixa_ms <= 150.0, "copiar uma caixa: {caixa_ms:.1} ms");
+    assert!(ret_ms <= 300.0, "retângulo na face: {ret_ms:.1} ms");
+    assert!(circ_ms <= 300.0, "círculo pela face: {circ_ms:.1} ms");
+    assert!(
+        arestas_ms <= 300.0,
+        "círculo pelas arestas: {arestas_ms:.1} ms"
+    );
 }

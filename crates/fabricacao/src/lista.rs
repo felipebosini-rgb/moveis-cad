@@ -2,7 +2,8 @@
 //!
 //! # Formato
 //!
-//! - **Cabeçalho**: o título de cada coluna do perfil, na ordem do perfil.
+//! - **Cabeçalho**: o título de cada coluna do perfil, na ordem do perfil. Com `cabecalho` desligado,
+//!   não sai: a primeira linha é a primeira peça (o importador do fornecedor não aceita cabeçalho).
 //! - **Linhas de peça**: uma por grupo de peças iguais quando `agrupar_iguais` (ver abaixo)
 //!   ou uma por peça. Depois delas, uma linha por ferragem agregada por ambiente, item e
 //!   comprimento nominal (`Tipo de material = Ferragem`, medidas vazias, `Nome` e `Material`
@@ -47,6 +48,18 @@
 //! - Ferragens: só entram na lista do fornecedor se `incluir_ferragens`.
 //! - `Observação` sai vazia (reservada).
 //!
+//! # Primeiro lado
+//!
+//! Com `primeiro_lado = sentido_do_veio` e a peça de veio na largura, a linha descreve a peça
+//! **girada 90 graus**, na mesma face: o primeiro lado escrito é o do sentido do veio. Gira-se (e não
+//! troca-se os eixos) para não espelhar a peça: com fita em duas bordas vizinhas e uma só face boa,
+//! a troca poria a fita na borda errada. O ponto (x, y) vai para (largura - y, x): comprimento e
+//! largura trocam (de corte e finais), C1 passa a ser o L1 antigo, C2 o L2 antigo, L1 o C2 antigo e
+//! L2 o C1 antigo. A coluna `Veio` escreve `veio_comprimento`, porque depois da volta o veio corre no
+//! comprimento escrito. Peça com veio no comprimento ou indiferente não muda. Só a lista muda: a
+//! etiqueta e o DXF continuam com o comprimento e a largura do modelo. O orçamento usa sempre
+//! `Comprimento`.
+//!
 //! # Orçamento
 //!
 //! O `orcamento.csv` é o contrato com o Marcenaria App (que lê a lista pelo nome das colunas),
@@ -72,9 +85,10 @@ use modelo::{
 
 use crate::peca::{BordaInclinada, FerragemAgregada, FitaDaBorda, PecaFabricacao};
 use crate::perfil::{
-    CampoColuna, Codificacao, Coluna, FitaComo, MedidaEnviada, NumeroDoGrupo, Perfil,
+    CampoColuna, Codificacao, Coluna, FitaComo, MedidaEnviada, NumeroDoGrupo, Perfil, PrimeiroLado,
     TextosDaLista, arredondar_para_casas, colunas_do_orcamento,
 };
+use crate::plano_corte::{Orientacao, orientacao_do_veio};
 
 /// Fim de linha dos arquivos CSV.
 pub const FIM_DE_LINHA: &str = "\r\n";
@@ -106,6 +120,10 @@ struct Estilo<'a> {
     ferragens: bool,
     /// Textos de veio, tipo de material e símbolo da fita.
     textos: &'a TextosDaLista,
+    /// Escrever a linha de títulos.
+    cabecalho: bool,
+    /// De que lado a peça começa (ver "Primeiro lado" no módulo).
+    primeiro_lado: PrimeiroLado,
 }
 
 /// Um grupo de peças iguais (ou uma peça sozinha).
@@ -377,75 +395,185 @@ fn nome_do_grupo(g: &Grupo<'_>) -> String {
     format!("{} {}", chave.papel.descricao(), letras.join(", "))
 }
 
+/// Os lados da peça como a lista os escreve (ver "Primeiro lado" no módulo).
+pub(crate) struct LadosNaLista {
+    pub comprimento_corte: Medida,
+    pub largura_corte: Medida,
+    pub comprimento_final: Medida,
+    pub largura_final: Medida,
+    pub c1: Option<FitaDaBorda>,
+    pub c2: Option<FitaDaBorda>,
+    pub l1: Option<FitaDaBorda>,
+    pub l2: Option<FitaDaBorda>,
+    pub veio: Veio,
+}
+
+/// A peça girada 90 graus, na mesma face: o ponto (x, y) vai para (largura - y, x). Comprimento e
+/// largura trocam, e cada fita vai para a borda que ocupa depois da volta. Girar quatro vezes volta
+/// à peça original. O veio não muda aqui (ver [`lados_na_lista`]).
+fn girar_90(l: LadosNaLista) -> LadosNaLista {
+    LadosNaLista {
+        comprimento_corte: l.largura_corte,
+        largura_corte: l.comprimento_corte,
+        comprimento_final: l.largura_final,
+        largura_final: l.comprimento_final,
+        c1: l.l1,
+        c2: l.l2,
+        l1: l.c2,
+        l2: l.c1,
+        veio: l.veio,
+    }
+}
+
+/// Os lados da peça como a lista os escreve. Com `SentidoDoVeio`, a peça de veio na largura sai
+/// girada; as outras não mudam. Depois da volta o veio corre no comprimento escrito, então o veio
+/// vira `Comprimento`.
+pub(crate) fn lados_na_lista(p: &PecaFabricacao, primeiro_lado: PrimeiroLado) -> LadosNaLista {
+    let lados = LadosNaLista {
+        comprimento_corte: p.comprimento_corte,
+        largura_corte: p.largura_corte,
+        comprimento_final: p.comprimento_final,
+        largura_final: p.largura_final,
+        c1: p.fitas.c1,
+        c2: p.fitas.c2,
+        l1: p.fitas.l1,
+        l2: p.fitas.l2,
+        veio: p.veio,
+    };
+    if primeiro_lado == PrimeiroLado::SentidoDoVeio && p.veio == Veio::Largura {
+        LadosNaLista {
+            veio: Veio::Comprimento,
+            ..girar_90(lados)
+        }
+    } else {
+        lados
+    }
+}
+
+/// O cadastro da chapa do material: comprimento, largura e veio. `None` se o material não é chapa
+/// (fita, outro ou sem cadastro). Usado pela lista e pelo `FB011`.
+pub(crate) fn dados_da_chapa(
+    projeto: &Projeto,
+    id: Id<Material>,
+) -> Option<(Medida, Medida, bool)> {
+    match projeto.materiais().obter(id).map(|m| &m.tipo) {
+        Some(TipoMaterial::Chapa {
+            comprimento,
+            largura,
+            tem_veio,
+            ..
+        }) => Some((*comprimento, *largura, *tem_veio)),
+        _ => None,
+    }
+}
+
+/// O nome do material no catálogo, sempre (mesmo com código externo do sistema do perfil).
+fn nome_do_catalogo(projeto: &Projeto, id: Id<Material>) -> String {
+    projeto
+        .materiais()
+        .obter(id)
+        .map(|m| m.nome.clone())
+        .unwrap_or_default()
+}
+
 fn celula_de_peca(
     projeto: &Projeto,
-    campo: CampoColuna,
+    coluna: &Coluna,
     g: &Grupo<'_>,
     estilo: &Estilo<'_>,
 ) -> String {
     let p = g.primeira;
+    let l = lados_na_lista(p, estilo.primeiro_lado);
     let med = |m: Medida| formatar_medida(m, estilo.formato);
     let (comp, larg) = match estilo.medida_enviada {
-        MedidaEnviada::Final => (p.comprimento_final, p.largura_final),
-        MedidaEnviada::Corte => (p.comprimento_corte, p.largura_corte),
+        MedidaEnviada::Final => (l.comprimento_final, l.largura_final),
+        MedidaEnviada::Corte => (l.comprimento_corte, l.largura_corte),
     };
-    match campo {
+    match coluna.campo {
         CampoColuna::Numero => match estilo.numero_do_grupo {
             NumeroDoGrupo::Todos => g.numeros.join(" "),
             NumeroDoGrupo::Primeiro => g.numeros.first().copied().unwrap_or("").to_owned(),
         },
         CampoColuna::Nome => nome_do_grupo(g),
         CampoColuna::Quantidade => g.quantidade.to_string(),
-        CampoColuna::ComprimentoCorte => med(p.comprimento_corte),
-        CampoColuna::LarguraCorte => med(p.largura_corte),
+        CampoColuna::ComprimentoCorte => med(l.comprimento_corte),
+        CampoColuna::LarguraCorte => med(l.largura_corte),
         CampoColuna::Espessura => med(p.espessura),
         CampoColuna::Comprimento => med(comp),
         CampoColuna::Largura => med(larg),
         CampoColuna::Material => nome_do_material(projeto, p.material, estilo),
         CampoColuna::TipoMaterial => tipo_do_material(projeto, p.material, estilo),
         CampoColuna::Etiquetas | CampoColuna::Ambiente => p.nome_ambiente.clone(),
-        CampoColuna::BordaYmin => celula_de_fita(projeto, p.fitas.c1, estilo),
-        CampoColuna::BordaYmax => celula_de_fita(projeto, p.fitas.c2, estilo),
-        CampoColuna::BordaXmin => celula_de_fita(projeto, p.fitas.l1, estilo),
-        CampoColuna::BordaXmax => celula_de_fita(projeto, p.fitas.l2, estilo),
+        CampoColuna::BordaYmin => celula_de_fita(projeto, l.c1, estilo),
+        CampoColuna::BordaYmax => celula_de_fita(projeto, l.c2, estilo),
+        CampoColuna::BordaXmin => celula_de_fita(projeto, l.l1, estilo),
+        CampoColuna::BordaXmax => celula_de_fita(projeto, l.l2, estilo),
         CampoColuna::BordaInclinada => celula_de_borda_inclinada(projeto, p, estilo),
+        // Como as outras fitas: `fita_como` decide (nome, código ou símbolo). O orçamento usa nome.
         CampoColuna::FitaDaBordaInclinada => p
             .borda_inclinada_principal()
-            .map(|b| nome_do_material(projeto, b.material, estilo))
+            .map(|b| texto_da_fita(projeto, b.material, estilo))
             .unwrap_or_default(),
         CampoColuna::ComprimentoDaBordaInclinada => p
             .borda_inclinada_principal()
             .map(|b| formatar_medida(b.comprimento, estilo.formato))
             .unwrap_or_default(),
-        CampoColuna::Veio => match p.veio {
+        CampoColuna::Veio => match l.veio {
             Veio::Comprimento => estilo.textos.veio_comprimento.clone(),
             Veio::Largura => estilo.textos.veio_largura.clone(),
             Veio::Indiferente => estilo.textos.veio_indiferente.clone(),
         },
         CampoColuna::Movel => p.nome_movel.clone(),
         CampoColuna::Observacao => observacao_da_peca(projeto, p, estilo),
+        CampoColuna::NomeDoMaterial => nome_do_catalogo(projeto, p.material),
+        CampoColuna::ChapaComprimento => dados_da_chapa(projeto, p.material)
+            .map(|(c, _, _)| med(c))
+            .unwrap_or_default(),
+        CampoColuna::ChapaLargura => dados_da_chapa(projeto, p.material)
+            .map(|(_, l, _)| med(l))
+            .unwrap_or_default(),
+        CampoColuna::ChapaTemVeio => match dados_da_chapa(projeto, p.material) {
+            Some((_, _, true)) => estilo.textos.chapa_com_veio.clone(),
+            Some((_, _, false)) => estilo.textos.chapa_sem_veio.clone(),
+            None => String::new(),
+        },
+        CampoColuna::PodeGirar => {
+            // Material que não é chapa não tem veio: a peça pode girar.
+            let tem_veio = dados_da_chapa(projeto, p.material).is_some_and(|(_, _, v)| v);
+            match orientacao_do_veio(tem_veio, p.veio) {
+                Orientacao::Fixa { .. } => estilo.textos.nao_pode_girar.clone(),
+                Orientacao::Livre => estilo.textos.pode_girar.clone(),
+            }
+        }
+        CampoColuna::TextoFixo => coluna.texto.clone().unwrap_or_default(),
     }
 }
 
-/// A observação da peça da frente de um arremate: a sobra para recorte em obra (N da receita do
-/// móvel, no formato da lista) e que a borda do lado da parede/teto vai sem fita. A peça é a de
-/// `Papel::Fechamento` no índice par (`lado * 2`); o retorno (índice ímpar) não leva observação.
-/// Sem a receita a seu alcance, a frase sai sem o número.
-fn observacao_da_peca(projeto: &Projeto, p: &PecaFabricacao, estilo: &Estilo<'_>) -> String {
-    let Some(chave) = p.chave.as_ref() else {
-        return String::new();
-    };
+/// A observação da peça: o lado do arremate e o trecho da receita a que ela pertence, ou `None`
+/// se a peça não leva observação. A peça é a de `Papel::Fechamento` no índice par (`lado * 2`);
+/// o retorno (índice ímpar) não leva. Usada pela lista (`observacao_da_peca`) e pelo `FB025`
+/// (perfil sem a coluna `Observacao`), para a regra ficar em um lugar só.
+pub(crate) fn observacao_do_arremate(p: &PecaFabricacao) -> Option<(LadoDoArremate, usize)> {
+    let chave = p.chave.as_ref()?;
     if chave.papel != Papel::Fechamento || chave.indice % 2 != 0 {
-        return String::new();
+        return None;
     }
-    let Some(lado) = LadoDoArremate::de_indice(usize::from(chave.indice / 2)) else {
+    let lado = LadoDoArremate::de_indice(usize::from(chave.indice / 2))?;
+    Some((lado, usize::from(chave.trecho)))
+}
+
+/// A observação da peça da frente de um arremate: a sobra para recorte em obra (N da receita do
+/// móvel, no formato da lista) e que a borda do lado da parede/teto vai sem fita. Sem a receita a
+/// seu alcance, a frase sai sem o número.
+fn observacao_da_peca(projeto: &Projeto, p: &PecaFabricacao, estilo: &Estilo<'_>) -> String {
+    let Some((lado, trecho)) = observacao_do_arremate(p) else {
         return String::new();
     };
     let sobra = projeto
         .moveis()
         .obter(p.movel)
         .and_then(|m| m.receita.as_ref())
-        .and_then(|r| r.trecho(usize::from(chave.trecho)))
+        .and_then(|r| r.trecho(trecho))
         .and_then(|t| t.acabamentos.arremate_do_lado(lado))
         .map(|a| a.sobra.unwrap_or(SOBRA_PADRAO_DO_ARREMATE));
     let frase = "a borda do lado da parede/teto vai sem fita";
@@ -458,9 +586,9 @@ fn observacao_da_peca(projeto: &Projeto, p: &PecaFabricacao, estilo: &Estilo<'_>
     }
 }
 
-fn celula_de_ferragem(campo: CampoColuna, f: &FerragemAgregada, estilo: &Estilo<'_>) -> String {
-    match campo {
-        CampoColuna::Nome => f.nome.clone(),
+fn celula_de_ferragem(coluna: &Coluna, f: &FerragemAgregada, estilo: &Estilo<'_>) -> String {
+    match coluna.campo {
+        CampoColuna::Nome | CampoColuna::NomeDoMaterial => f.nome.clone(),
         CampoColuna::Quantidade => f.quantidade.to_string(),
         CampoColuna::Material => match (estilo.sistema, &f.codigo_externo) {
             (Some(_), Some(c)) if !c.trim().is_empty() => c.clone(),
@@ -468,6 +596,7 @@ fn celula_de_ferragem(campo: CampoColuna, f: &FerragemAgregada, estilo: &Estilo<
         },
         CampoColuna::TipoMaterial => estilo.textos.tipo_ferragem.clone(),
         CampoColuna::Etiquetas | CampoColuna::Ambiente => f.nome_ambiente.clone(),
+        CampoColuna::TextoFixo => coluna.texto.clone().unwrap_or_default(),
         _ => String::new(),
     }
 }
@@ -485,13 +614,15 @@ fn escrever(
         texto.push_str(&campos.join(&sep.to_string()));
         texto.push_str(FIM_DE_LINHA);
     };
-    linha(estilo.colunas.iter().map(|c| c.titulo.clone()).collect());
+    if estilo.cabecalho {
+        linha(estilo.colunas.iter().map(|c| c.titulo.clone()).collect());
+    }
     for g in agrupar(pecas, estilo.agrupar) {
         linha(
             estilo
                 .colunas
                 .iter()
-                .map(|c| celula_de_peca(projeto, c.campo, &g, estilo))
+                .map(|c| celula_de_peca(projeto, c, &g, estilo))
                 .collect(),
         );
     }
@@ -500,7 +631,7 @@ fn escrever(
             estilo
                 .colunas
                 .iter()
-                .map(|c| celula_de_ferragem(c.campo, f, estilo))
+                .map(|c| celula_de_ferragem(c, f, estilo))
                 .collect(),
         );
     }
@@ -538,6 +669,8 @@ pub fn escrever_lista(
         sistema: perfil.identificacao.sistema_codigo_externo.as_deref(),
         ferragens: perfil.lista.incluir_ferragens,
         textos: &perfil.lista.textos,
+        cabecalho: perfil.lista.cabecalho,
+        primeiro_lado: perfil.lista.primeiro_lado,
     };
     escrever(projeto, &estilo, pecas, ferragens)
 }
@@ -569,6 +702,8 @@ pub fn escrever_orcamento(
         sistema: None,
         ferragens: true,
         textos: &textos,
+        cabecalho: true,
+        primeiro_lado: PrimeiroLado::Comprimento,
     };
     escrever(projeto, &estilo, pecas, ferragens)
 }
@@ -576,6 +711,83 @@ pub fn escrever_orcamento(
 #[cfg(test)]
 mod testes {
     use super::*;
+    use modelo::Uuid;
+
+    /// Lados de uma peça 700 x 300, com uma fita de material diferente em cada borda: 1 em `c1`,
+    /// 2 em `c2`, 3 em `l1` e 4 em `l2`. Corte e final diferem (a fita desconta 1 mm por borda),
+    /// para que trocar uma medida pela outra apareça.
+    fn lados_de_teste() -> LadosNaLista {
+        let fita = |n: u128| {
+            Some(FitaDaBorda {
+                material: Id::de_uuid(Uuid::from_u128(n)),
+                espessura: Medida::de_um(1_000),
+                largura: Medida::de_um(22_000),
+                descontada: Medida::ZERO,
+            })
+        };
+        LadosNaLista {
+            comprimento_corte: Medida::de_um(698_000),
+            largura_corte: Medida::de_um(298_000),
+            comprimento_final: Medida::de_um(700_000),
+            largura_final: Medida::de_um(300_000),
+            c1: fita(1),
+            c2: fita(2),
+            l1: fita(3),
+            l2: fita(4),
+            veio: Veio::Largura,
+        }
+    }
+
+    fn material_da_fita(f: Option<FitaDaBorda>) -> Option<Id<Material>> {
+        f.map(|f| f.material)
+    }
+
+    /// Uma volta: comprimento e largura trocam, e a fita de cada borda vai para a borda que ela ocupa
+    /// depois da volta (C1 <- L1, C2 <- L2, L1 <- C2, L2 <- C1).
+    #[test]
+    fn girar_uma_vez_troca_medidas_e_fitas_das_bordas() {
+        let g = girar_90(lados_de_teste());
+        assert_eq!(g.comprimento_corte, Medida::de_um(298_000));
+        assert_eq!(g.largura_corte, Medida::de_um(698_000));
+        assert_eq!(g.comprimento_final, Medida::de_um(300_000));
+        assert_eq!(g.largura_final, Medida::de_um(700_000));
+        assert_eq!(
+            material_da_fita(g.c1),
+            Some(Id::de_uuid(Uuid::from_u128(3)))
+        );
+        assert_eq!(
+            material_da_fita(g.c2),
+            Some(Id::de_uuid(Uuid::from_u128(4)))
+        );
+        assert_eq!(
+            material_da_fita(g.l1),
+            Some(Id::de_uuid(Uuid::from_u128(2)))
+        );
+        assert_eq!(
+            material_da_fita(g.l2),
+            Some(Id::de_uuid(Uuid::from_u128(1)))
+        );
+    }
+
+    /// Girar quatro vezes volta à peça original (propriedade da função pura).
+    #[test]
+    fn girar_quatro_vezes_volta_a_peca_original() {
+        let original = lados_de_teste();
+        let g = girar_90(girar_90(girar_90(girar_90(lados_de_teste()))));
+        assert_eq!(g.comprimento_corte, original.comprimento_corte);
+        assert_eq!(g.largura_corte, original.largura_corte);
+        assert_eq!(g.comprimento_final, original.comprimento_final);
+        assert_eq!(g.largura_final, original.largura_final);
+        assert_eq!(g.veio, original.veio);
+        for (girada, antiga) in [
+            (g.c1, original.c1),
+            (g.c2, original.c2),
+            (g.l1, original.l1),
+            (g.l2, original.l2),
+        ] {
+            assert_eq!(material_da_fita(girada), material_da_fita(antiga));
+        }
+    }
 
     fn exato() -> FormatoMedida {
         FormatoMedida {

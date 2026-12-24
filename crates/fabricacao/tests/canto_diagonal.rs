@@ -447,6 +447,7 @@ fn lista_do_perfil_so_leva_a_coluna_se_o_perfil_pede() {
     perfil.lista.colunas.push(Coluna {
         campo: CampoColuna::BordaInclinada,
         titulo: "Borda inclinada".to_owned(),
+        texto: None,
     });
     let lista = String::from_utf8(escrever_lista(
         &projeto,

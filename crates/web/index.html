@@ -333,7 +333,7 @@
         .inicio-acoes { margin-top: 16px; }
         .novo-projeto { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; max-width: 42em; }
         .croqui-secao { display: flex; flex-direction: column; gap: 8px; flex: 1 0 auto; }
-        .croqui-barra { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+        .croqui-barra { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; }
         .croqui-barra .rotulo-curto { flex: 0 1 auto; min-width: 9em; }
         .croqui-barra select.campo { min-height: 44px; }
         .folha-caixa { position: relative; flex: 1 0 auto; min-height: 500px; }
@@ -413,6 +413,31 @@
         }
         /* Os alvos de toque da folha têm pelo menos 44 px (os botões já têm; a espessura também). */
         .croqui-barra .botao { min-height: 44px; }
+        /* T1, PR 6b: "Era parede" na faixa (o único toque da faixa, o resto deixa a caneta passar), a segunda linha
+           da dica, o "?" da barra e a ajuda "Como desenhar" (desenho de 64 x 40 px por gesto). */
+        .faixa-acao {
+            pointer-events: auto;
+            flex: 0 0 auto;
+            min-width: 44px;
+            min-height: 44px;
+            padding: 0 12px;
+            border: 2px solid var(--azul);
+            border-radius: 8px;
+            background: #fff;
+            color: var(--azul);
+            font: inherit;
+            font-weight: 600;
+            white-space: nowrap;
+            cursor: pointer;
+        }
+        .dica-linha { display: block; margin-top: 6px; font-size: 17px; }
+        .ajuda-botao { min-width: 44px; }
+        .ajuda-lista { display: flex; flex-direction: column; gap: 6px; }
+        .ajuda-linha { display: flex; align-items: center; gap: 12px; min-height: 44px; }
+        .ajuda-linha .painel-frase { flex: 1 1 auto; }
+        .ajuda-desenho { flex: 0 0 64px; width: 64px; height: 40px; }
+        .ajuda-guia { fill: none; stroke: #9a9488; stroke-width: 4; stroke-linecap: round; }
+        .ajuda-gesto { fill: none; stroke: var(--texto); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
         /* Cotas, rótulos de cômodo e painéis do croqui (T1, PR 5b). Cores do :root; alvos de toque de 44 px. */
         .ferramentas { display: flex; flex-wrap: wrap; gap: 6px; }
         /* Botões da barra: mesma fonte, padding de 12 px, e sem a borda que o navegador põe por padrão. */

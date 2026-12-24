@@ -449,10 +449,36 @@ pub fn inserir_abertura(
     let (parede_id, s, _) = rede
         .parede_perto(ponto, raio)
         .ok_or_else(|| "Toque sobre uma parede.".to_owned())?;
-    let (altura_da_parede, lado_da_parede) = match projeto.paredes().obter(parede_id) {
-        Some(p) => (p.altura, p.clone()),
-        None => return Err("Toque sobre uma parede.".to_owned()),
+    let parede = projeto
+        .paredes()
+        .obter(parede_id)
+        .ok_or_else(|| "Toque sobre uma parede.".to_owned())?;
+    let sentido = SentidoAbertura {
+        dobradica,
+        abre_para_referencia: abre_para_referencia(parede, ponto),
     };
+    inserir_abertura_na_parede(projeto, nivel, parede_id, s, modelo, Some(sentido), fase)
+}
+
+/// Insere a abertura na parede `parede_id`, com o centro em `s` (mm do início da parede), numa
+/// transação só. `sentido` vale para a porta (sem ele, a porta sai com o padrão); janela e vão não
+/// têm sentido. As conferências e as mensagens são as de [`inserir_abertura`].
+pub(crate) fn inserir_abertura_na_parede(
+    projeto: &mut Projeto,
+    nivel: Id<Nivel>,
+    parede_id: Id<Parede>,
+    s: f64,
+    modelo: &ModeloDeAbertura,
+    sentido: Option<SentidoAbertura>,
+    fase: Fase,
+) -> Result<(Id<Abertura>, Registro), String> {
+    conferir_medidas(modelo)?;
+    let rede = rede_do_nivel(projeto, nivel);
+    let altura_da_parede = projeto
+        .paredes()
+        .obter(parede_id)
+        .map(|p| p.altura)
+        .ok_or_else(|| "Toque sobre uma parede.".to_owned())?;
     conferir_topo(modelo.peitoril, modelo.altura, altura_da_parede)?;
     let trecho =
         trecho_em(&rede, parede_id, s).ok_or_else(|| "Toque sobre uma parede.".to_owned())?;
@@ -460,10 +486,10 @@ pub fn inserir_abertura(
     let ocupados = ocupados_da_parede(projeto, parede_id, None);
     let posicao = posicao_no_espaco(&espaco, modelo.tipo, modelo.largura, s, &ocupados)?;
     let posicao = arredondada(posicao, &espaco, modelo.largura, &ocupados);
-    let sentido = (modelo.tipo == TipoAbertura::Porta).then(|| SentidoAbertura {
-        dobradica,
-        abre_para_referencia: abre_para_referencia(&lado_da_parede, ponto),
-    });
+    let sentido = match modelo.tipo {
+        TipoAbertura::Porta => Some(sentido.unwrap_or_else(sentido_padrao)),
+        _ => None,
+    };
     let (id, registro) = projeto
         .transacao(nome_da_criacao(modelo.tipo), |tx| {
             Ok(tx.inserir(Abertura {

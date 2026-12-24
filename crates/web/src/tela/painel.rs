@@ -12,7 +12,7 @@ use croqui::itens::Item;
 use croqui::medidas::{Cota, Previa, Trava};
 use leptos::html;
 use leptos::prelude::*;
-use modelo::{Abertura, Id, Parede, TipoAbertura};
+use modelo::{Abertura, Id, Nivel, Parede, TipoAbertura};
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
@@ -50,14 +50,18 @@ pub(super) enum Painel {
         id: Id<Parede>,
         espessura: f64,
     },
-    /// O que sai junto ao apagar, antes de confirmar.
+    /// O que sai junto ao apagar, antes de confirmar. `traco`: o gesto que pediu o apagar (se foi a caneta),
+    /// para o "Era parede" deste painel (ver `abas::TracoDoGesto`).
     Apagar {
         rev: u64,
         item: Item,
         frases: Vec<String>,
+        traco: Option<crate::tela::abas::TracoDoGesto>,
     },
     /// A parede nova: espessura e altura da próxima parede que o traço criar.
     NovaParede,
+    /// "Como desenhar": os quatro gestos da caneta, com o desenho de cada um.
+    Ajuda,
 }
 
 impl Painel {
@@ -68,7 +72,7 @@ impl Painel {
             | Painel::Abertura { rev, .. }
             | Painel::Parede { rev, .. }
             | Painel::Apagar { rev, .. } => Some(*rev),
-            Painel::NovaParede => None,
+            Painel::NovaParede | Painel::Ajuda => None,
         }
     }
 
@@ -116,6 +120,10 @@ pub(super) enum Acao {
     Altura(Option<f64>),
     /// Abre o painel da parede nova (o botão da barra).
     AbrirNovaParede,
+    /// "Era parede" da confirmação de apagar (o gesto ainda não mudou nada).
+    EraParede,
+    /// Abre ou fecha "Como desenhar" (o botão "?" da barra).
+    AbrirAjuda,
 }
 
 /// Uma ação sem argumento de dados, como o painel a passa à folha.
@@ -187,6 +195,7 @@ pub(super) fn painel_view(
     altura_da_parede: Option<f64>,
     posicao: PosicaoDoPainel,
     rolagem: Rc<Cell<i32>>,
+    nivel_da_folha: Option<Id<Nivel>>,
 ) -> AnyView {
     match painel {
         Painel::Medida {
@@ -228,8 +237,10 @@ pub(super) fn painel_view(
             let (conteudo, acoes) = parede_partes(&quando, espessura);
             moldura("Parede", "Parede", posicao, rolagem, conteudo, acoes)
         }
-        Painel::Apagar { frases, .. } => {
-            let (conteudo, acoes) = apagar_partes(&quando, &frases);
+        Painel::Apagar { frases, traco, .. } => {
+            // "Era parede" só enquanto a folha está no nível do gesto (trocar de nível tira o botão).
+            let com_era_parede = traco.as_ref().is_some_and(|g| g.nivel == nivel_da_folha);
+            let (conteudo, acoes) = apagar_partes(&quando, &frases, com_era_parede);
             moldura(
                 "Apagar esta parede?",
                 "Confirmar apagar",
@@ -245,6 +256,17 @@ pub(super) fn painel_view(
             moldura(
                 "Parede nova",
                 "Parede nova",
+                posicao,
+                rolagem,
+                conteudo,
+                acoes,
+            )
+        }
+        Painel::Ajuda => {
+            let (conteudo, acoes) = ajuda_partes(&quando);
+            moldura(
+                "Como desenhar",
+                "Como desenhar",
                 posicao,
                 rolagem,
                 conteudo,
@@ -502,16 +524,48 @@ fn parede_partes(quando: &Quando, espessura: f64) -> (AnyView, AnyView) {
     (conteudo, acoes)
 }
 
-fn apagar_partes(quando: &Quando, frases: &[String]) -> (AnyView, AnyView) {
+fn apagar_partes(quando: &Quando, frases: &[String], com_era_parede: bool) -> (AnyView, AnyView) {
     let frases: Vec<AnyView> = frases
         .iter()
         .map(|f| view! { <p class="painel-frase">{f.clone()}</p> }.into_any())
         .collect();
     let conteudo = frases.collect_view().into_any();
+    // Com o gesto da caneta, "Era parede" cria as paredes com o mesmo traço (nada foi apagado ainda).
+    let era_parede =
+        com_era_parede.then(|| botao(quando, "Era parede", Acao::EraParede, "botao secundario"));
     let acoes = view! {
         <div class="painel-acoes">
             {botao(quando, "Cancelar", Acao::Fechar, "botao secundario")}
+            {era_parede}
             {botao(quando, "Apagar", Acao::ConfirmarApagar, "botao botao-perigo")}
+        </div>
+    }
+    .into_any();
+    (conteudo, acoes)
+}
+
+/// A ajuda "Como desenhar": uma linha por gesto, com o desenho (64 x 40 px, SVG) e a frase.
+fn ajuda_partes(quando: &Quando) -> (AnyView, AnyView) {
+    let linhas: Vec<AnyView> = ct::LINHAS_DA_AJUDA
+        .iter()
+        .map(|linha| {
+            let (guia, gesto) = ct::caminhos_do_desenho(linha.desenho);
+            view! {
+                <div class="ajuda-linha">
+                    <svg class="ajuda-desenho" viewBox="0 0 64 40" width="64" height="40" aria-hidden="true">
+                        <path class="ajuda-guia" d=guia />
+                        <path class="ajuda-gesto" d=gesto />
+                    </svg>
+                    <p class="painel-frase">{linha.texto}</p>
+                </div>
+            }
+            .into_any()
+        })
+        .collect();
+    let conteudo = view! { <div class="ajuda-lista">{linhas}</div> }.into_any();
+    let acoes = view! {
+        <div class="painel-acoes">
+            {botao(quando, "Fechar", Acao::Fechar, "botao secundario")}
         </div>
     }
     .into_any();

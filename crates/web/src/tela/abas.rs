@@ -15,19 +15,21 @@
 //!   operação (`ultima`), e "Salvar e fechar" e o fechar esperam a confirmação (`fechar_depois_de_confirmar`).
 //! - Uma aba com alteração que pode não estar no aparelho nunca fecha sem pergunta.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use arquivo::{
-    AberturaLocal, Armazenamento, DocumentoLocal, FalhaRecuperacao, Pronto, RecuperacaoLocal,
+    AberturaLocal, Armazenamento, AvisoLocal, DocumentoLocal, FalhaRecuperacao, Pronto,
+    RecuperacaoLocal,
 };
 use leptos::prelude::*;
 use leptos::reactive::owner::LocalStorage;
 use leptos::task::spawn_local;
-use modelo::Projeto;
+use modelo::{Historico, Id, Nivel, Parede, Projeto, Registro};
 
 use crate::abertos;
 use crate::abrir::LIMITES_IPAD;
+use crate::croqui_tela::Camera;
 use crate::gesto::Vista;
 use crate::guarda;
 use crate::opfs::ArmazenamentoOpfs;
@@ -66,6 +68,41 @@ pub struct Aberta {
     pub nome: RwSignal<String>,
     /// A cena 3D montada: solta quando a aba sai da frente (memória de GPU), e montada de novo na volta.
     pub cena3d: StoredValue<Cena3d, LocalStorage>,
+    /// Quantas vezes o projeto mudou nesta aba (espelha `Sessao::revisao`). A folha do croqui relê a planta
+    /// quando ele muda; as outras telas só são refeitas ao sair do croqui (ver `mudar_aba`).
+    pub revisao: RwSignal<u64>,
+    /// A vista do croqui desta aba: sobrevive a trocar de aba.
+    pub croqui: CroquiSinais,
+}
+
+/// Os sinais da folha do croqui de uma aba (todos `Copy`): câmera, nível, espessura, "desenhar com o dedo"
+/// e o aviso da faixa sobre a folha (ver `avisar_folha` e `avisar_falha`).
+#[derive(Clone, Copy)]
+pub struct CroquiSinais {
+    pub camera: RwSignal<Camera>,
+    pub nivel: RwSignal<Option<Id<Nivel>>>,
+    pub espessura: RwSignal<f64>,
+    pub dedo: RwSignal<bool>,
+    /// A pessoa ligou ou desligou "Desenhar com o dedo" à mão: a caneta não o desliga mais.
+    pub dedo_manual: RwSignal<bool>,
+    /// A câmera e o nível iniciais já foram escolhidos (na primeira vez que a folha aparece).
+    pub iniciado: RwSignal<bool>,
+    /// A informação da faixa (a recusa de um traço, um aviso do salvar que deu certo): some em 6 s.
+    pub aviso: RwSignal<Option<AvisoDaFolha>>,
+    /// A falha da faixa, com o "×": fica até o "×" ou até um salvar que dê certo. Pode aparecer junto com a
+    /// informação (outra linha).
+    pub falha: RwSignal<Option<AvisoDaFolha>>,
+    /// O erro do aparelho que a folha já mostrou. A folha pode ser montada de novo (trocar de aba, salvar): o
+    /// mesmo erro não volta a ser anunciado, nem por cima de um salvar que acabou de falhar.
+    pub erro_do_aparelho_visto: RwSignal<Option<String>>,
+}
+
+/// Um aviso da faixa da folha. `numero` identifica o aviso: o timer de 6 s só apaga o que ainda é ele. Quem
+/// guarda o aviso (`CroquiSinais::aviso` ou `CroquiSinais::falha`) diz se ele some sozinho.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AvisoDaFolha {
+    pub numero: u64,
+    pub texto: String,
 }
 
 /// Em que pé está a aba.
@@ -93,7 +130,21 @@ pub struct Sessao {
     pub avisos: Vec<String>,
     pub somente_leitura: bool,
     pub alteracoes_pendentes: bool,
+    /// Desfazer e refazer do croqui e das outras edições desta sessão (não é gravado no `.axarq`).
+    pub historico: Historico,
+    /// As paredes que o croqui criou nesta sessão: só elas podem trocar de lado (ver `criar_paredes`).
+    pub do_croqui: BTreeSet<Id<Parede>>,
+    /// Contador de mudanças do projeto nesta sessão.
+    pub revisao: u64,
 }
+
+/// Limites do histórico de cada projeto aberto (ver `Historico::com_limites`).
+const PASSOS_DO_HISTORICO: usize = 200;
+const BYTES_DO_HISTORICO: usize = 16 * 1024 * 1024;
+/// Tempo (ms) que um aviso da folha do croqui fica na faixa.
+const AVISO_DA_FOLHA_MS: i32 = 6_000;
+/// A recusa de quem só pode ler (a outra janela tem a posse).
+pub const SO_LEITURA: &str = "Aberto em outra janela deste iPad: só leitura.";
 
 /// Uma aba na faixa: o que a faixa precisa desenhar.
 #[derive(Clone, Debug, PartialEq)]
@@ -366,7 +417,7 @@ fn visiveis_em_ordem(ctx: Ctx) -> Vec<u64> {
 }
 
 /// Quantas abas aparecem (para o teto de quantidade): as que fecham durante a abertura não contam.
-fn quantas_visiveis(ctx: Ctx) -> usize {
+pub fn quantas_visiveis(ctx: Ctx) -> usize {
     visiveis_em_ordem(ctx).len()
 }
 
@@ -391,6 +442,7 @@ fn visao(aba: &Aberta) -> Estado {
             erro: erro.clone(),
         },
         Estagio::Pronta(sessao) => Estado::Aberto(Box::new(Visto {
+            revisao: sessao.revisao,
             controles: Controles {
                 id: aba.id,
                 aba: aba.aba,
@@ -470,22 +522,50 @@ fn depois_de_desmontar(tarefa: impl FnOnce() + 'static) {
 }
 
 /// Descarta uma aba que saiu: solta a cena 3D (a GPU) agora, e os sinais depois que a tela antiga desmontou.
+/// Os campos são listados todos pelo nome (sem `..`): um campo novo de `Aberta` sem destino aqui não compila.
 fn descartar_aba(aba: Aberta) {
     let Aberta {
+        id: _,
+        base: _,
+        estagio: _,
+        memoria: _,
+        ultima: _,
         aba: sinal_da_aba,
         vista,
         orbita,
         nome,
         cena3d,
-        ..
+        revisao,
+        croqui,
     } = aba;
     soltar_cena(cena3d);
+    let CroquiSinais {
+        camera,
+        nivel,
+        espessura,
+        dedo,
+        dedo_manual,
+        iniciado,
+        aviso,
+        falha,
+        erro_do_aparelho_visto,
+    } = croqui;
     depois_de_desmontar(move || {
         sinal_da_aba.dispose();
         vista.dispose();
         orbita.dispose();
         nome.dispose();
         cena3d.dispose();
+        revisao.dispose();
+        camera.dispose();
+        nivel.dispose();
+        espessura.dispose();
+        dedo.dispose();
+        dedo_manual.dispose();
+        iniciado.dispose();
+        aviso.dispose();
+        falha.dispose();
+        erro_do_aparelho_visto.dispose();
     });
 }
 
@@ -500,22 +580,39 @@ fn novo_id(ctx: Ctx) -> u64 {
 }
 
 /// Põe uma aba nova (abrindo) no fim da lista. Com `na_frente`, ela vai para a frente já agora.
-fn abrir_aba(ctx: Ctx, base: String, na_frente: bool) -> u64 {
+fn abrir_aba(ctx: Ctx, base: String, na_frente: bool, aba_inicial: Aba) -> u64 {
     let id = novo_id(ctx);
     // Fora do wasm `Cena3d` é `()` (não há vista 3D): o clippy nativo acusaria `unit_arg`.
     #[allow(clippy::unit_arg)]
     let cena3d = StoredValue::new_local(Cena3d::default());
+    // "Desenhar com o dedo" começa ligado enquanto o aparelho não viu caneta (ver `caneta_chegou`).
+    let dedo = !ctx.caneta_vista.get_untracked();
     let aba = Aberta {
         id,
         base,
         estagio: Estagio::Abrindo,
         memoria: 0,
         ultima: 0,
-        aba: RwSignal::new(Aba::Planta),
+        aba: RwSignal::new(aba_inicial),
         vista: RwSignal::new(Vista::AJUSTADA),
         orbita: RwSignal::new(Orbita::INICIAL),
         nome: RwSignal::new(String::new()),
         cena3d,
+        revisao: RwSignal::new(0),
+        croqui: CroquiSinais {
+            camera: RwSignal::new(Camera {
+                centro: modelo::PontoPlanta { x: 0.0, y: 0.0 },
+                px_por_mm: 0.1,
+            }),
+            nivel: RwSignal::new(None),
+            espessura: RwSignal::new(150.0),
+            dedo: RwSignal::new(dedo),
+            dedo_manual: RwSignal::new(false),
+            iniciado: RwSignal::new(false),
+            aviso: RwSignal::new(None),
+            falha: RwSignal::new(None),
+            erro_do_aparelho_visto: RwSignal::new(None),
+        },
     };
     ctx.abertos.update_value(|abertas| {
         abertas.push(aba);
@@ -816,6 +913,9 @@ pub fn salvar_id(ctx: Ctx, id: u64) -> Result<(), String> {
     pedir_persistencia_uma_vez(ctx);
     let mut resultado: Result<(), String> = Ok(());
     let mut gravou = false;
+    // O aviso da folha: a falha de salvar fica até o próximo salvar que dê certo; o que o salvar disse
+    // (quando deu certo) some em 6 s.
+    let mut aviso_da_folha: Option<(bool, String)> = None;
     ctx.abertos.update_value(|abertas| {
         let Some(aba) = abertas.iter_mut().find(|aba| aba.id == id) else {
             return;
@@ -831,11 +931,19 @@ pub fn salvar_id(ctx: Ctx, id: u64) -> Result<(), String> {
             Ok(avisos) => {
                 gravou = true;
                 sessao.alteracoes_pendentes = false;
+                // Sem proteção de alterações é falha mesmo com o salvar dado como feito: fica na folha.
+                let sem_protecao = avisos
+                    .iter()
+                    .any(|aviso| matches!(aviso, AvisoLocal::SemProtecao { .. }));
                 sessao.avisos = textos_dos_avisos(&avisos, false, false);
+                if !sessao.avisos.is_empty() {
+                    aviso_da_folha = Some((sem_protecao, sessao.avisos.join(" ")));
+                }
             }
             Err(erro) => {
                 let texto = format!("Não foi possível salvar: {erro}.");
                 sessao.avisos = vec![texto.clone()];
+                aviso_da_folha = Some((true, texto.clone()));
                 resultado = Err(texto);
             }
         }
@@ -846,6 +954,12 @@ pub fn salvar_id(ctx: Ctx, id: u64) -> Result<(), String> {
     });
     if gravou {
         avisar_outras_abas(ctx);
+        limpar_falha_da_folha(ctx, id);
+    }
+    match aviso_da_folha {
+        Some((true, texto)) => avisar_falha(ctx, id, texto),
+        Some((false, texto)) => avisar_folha(ctx, id, texto),
+        None => {}
     }
     atualizar_faixa(ctx);
     if ctx.frente.get_untracked() == Some(id) {
@@ -971,6 +1085,7 @@ pub fn resolver_recuperacao(ctx: Ctx, id: u64, recuperar: bool) {
             // O que foi recuperado ainda não está no arquivo: fica pendente até salvar.
             let pendentes = recuperar && passos > 0;
             abrir_pronto(ctx, id, pronto, false, pendentes, Vec::new(), None);
+            ajustar_nivel_da_folha(ctx, id);
         }
         Err(falha) => {
             let FalhaRecuperacao { recuperacao, erro } = *falha;
@@ -997,6 +1112,16 @@ pub fn resolver_recuperacao(ctx: Ctx, id: u64, recuperar: bool) {
 /// Enquanto abre, a lista fica desligada (`ocupado`): as bases que ainda estão na fila não podem ser
 /// apagadas nem abertas por outro toque, então nenhuma aba fica sem o lock da posse.
 pub fn abrir_varios(ctx: Ctx, bases: Vec<String>, frente_do_toque: Option<u64>) {
+    abrir_varios_em(ctx, bases, frente_do_toque, Aba::Planta);
+}
+
+/// Como `abrir_varios`, mas cada projeto que abre começa na aba `aba_inicial` (o projeto novo começa no croqui).
+pub fn abrir_varios_em(
+    ctx: Ctx,
+    bases: Vec<String>,
+    frente_do_toque: Option<u64>,
+    aba_inicial: Aba,
+) {
     if ctx.ocupado.get_untracked() {
         return;
     }
@@ -1023,7 +1148,7 @@ pub fn abrir_varios(ctx: Ctx, bases: Vec<String>, frente_do_toque: Option<u64>) 
                 continue;
             }
             let na_frente = !alguma_aberta && ctx.frente.get_untracked() == frente_do_toque;
-            let id = abrir_aba(ctx, base.clone(), na_frente);
+            let id = abrir_aba(ctx, base.clone(), na_frente, aba_inicial);
             match carregar(ctx, id, base.clone(), frente_do_toque).await {
                 Fim::Aberta => alguma_aberta = true,
                 Fim::PorMemoria => de_fora.push(base),
@@ -1189,6 +1314,9 @@ fn abrir_pronto(
         avisos,
         somente_leitura,
         alteracoes_pendentes,
+        historico: Historico::com_limites(PASSOS_DO_HISTORICO, BYTES_DO_HISTORICO),
+        do_croqui: BTreeSet::new(),
+        revisao: 0,
     };
     ctx.abertos.update_value(|abertas| {
         if let Some(aba) = abertas.iter_mut().find(|aba| aba.id == id) {
@@ -1246,4 +1374,426 @@ fn abrir_documento(
         avisos.push("Aberto só para leitura: a gravação não foi completada.".to_owned());
     }
     Ok((aberto, avisos))
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Croqui (T1, PR 5a): toda edição do projeto passa por `editar`, `desfazer` e `refazer`, que registram no
+// histórico da sessão e no diário. A folha do croqui lê o projeto com `ler`. Nada disso refaz a tela: a
+// folha não pode ser desmontada no meio do desenho. Quem mostra o projeto de novo é `mudar_aba` (ao sair
+// do croqui) e o salvar.
+// ---------------------------------------------------------------------------------------------------------
+
+/// Os sinais do croqui da aba `id`, se ela está aberta.
+pub fn sinais_do_croqui(ctx: Ctx, id: u64) -> Option<CroquiSinais> {
+    ctx.abertos.with_value(|abertas| {
+        abertas
+            .iter()
+            .find(|aba| aba.id == id)
+            .map(|aba| aba.croqui)
+    })
+}
+
+/// Os sinais de `revisao` da aba `id` (a folha relê a planta quando mudam).
+pub fn revisao_da_aba(ctx: Ctx, id: u64) -> Option<RwSignal<u64>> {
+    ctx.abertos.with_value(|abertas| {
+        abertas
+            .iter()
+            .find(|aba| aba.id == id)
+            .map(|aba| aba.revisao)
+    })
+}
+
+/// Lê o projeto da aba `id` (e as paredes do croqui dela) sem mudar nada. `None` se a aba não está pronta.
+pub fn ler<T>(
+    ctx: Ctx,
+    id: u64,
+    f: impl FnOnce(&Projeto, &BTreeSet<Id<Parede>>) -> T,
+) -> Option<T> {
+    ctx.abertos.with_value(|abertas| {
+        let aba = abertas.iter().find(|aba| aba.id == id)?;
+        let Estagio::Pronta(sessao) = &aba.estagio else {
+            return None;
+        };
+        Some(f(&sessao.projeto, &sessao.do_croqui))
+    })
+}
+
+/// Se a aba `id` é só leitura (outra janela tem a posse).
+pub fn somente_leitura(ctx: Ctx, id: u64) -> bool {
+    ctx.abertos.with_value(|abertas| {
+        abertas
+            .iter()
+            .find(|aba| aba.id == id)
+            .is_some_and(Aberta::so_leitura)
+    })
+}
+
+/// Se a aba `id` tem alteração não salva (o botão "Salvar alterações").
+pub fn alteracoes_pendentes(ctx: Ctx, id: u64) -> bool {
+    ctx.abertos.with_value(|abertas| {
+        abertas
+            .iter()
+            .find(|aba| aba.id == id)
+            .is_some_and(Aberta::alteracao_nao_salva)
+    })
+}
+
+/// O número de revisão do projeto da aba `id`, como a sessão o tem.
+fn revisao_da_sessao(ctx: Ctx, id: u64) -> Option<u64> {
+    ctx.abertos.with_value(|abertas| {
+        let aba = abertas.iter().find(|aba| aba.id == id)?;
+        match &aba.estagio {
+            Estagio::Pronta(sessao) => Some(sessao.revisao),
+            _ => None,
+        }
+    })
+}
+
+/// O nome do passo que "Desfazer" desfaria (`None` se não há).
+pub fn nome_do_desfazer(ctx: Ctx, id: u64) -> Option<String> {
+    com_historico(ctx, id, |h| h.proximo_desfazer().map(str::to_owned)).flatten()
+}
+
+/// O nome do passo que "Refazer" refaria (`None` se não há).
+pub fn nome_do_refazer(ctx: Ctx, id: u64) -> Option<String> {
+    com_historico(ctx, id, |h| h.proximo_refazer().map(str::to_owned)).flatten()
+}
+
+fn com_historico<T>(ctx: Ctx, id: u64, f: impl FnOnce(&Historico) -> T) -> Option<T> {
+    ctx.abertos.with_value(|abertas| {
+        let aba = abertas.iter().find(|aba| aba.id == id)?;
+        match &aba.estagio {
+            Estagio::Pronta(sessao) => Some(f(&sessao.historico)),
+            _ => None,
+        }
+    })
+}
+
+/// Mostra um aviso de informação na faixa da folha por seis segundos (ou até o próximo aviso). Cada aviso
+/// tem um número, e o timer só apaga o aviso que ainda é o mesmo. Uma falha que está na faixa não é trocada:
+/// ela fica na sua própria linha (`CroquiSinais::falha`), e a informação aparece abaixo dela.
+pub fn avisar_folha(ctx: Ctx, id: u64, texto: String) {
+    let Some(sinais) = sinais_do_croqui(ctx, id) else {
+        return;
+    };
+    let numero = novo_id(ctx);
+    sinais.aviso.set(Some(AvisoDaFolha { numero, texto }));
+    depois_de_ms(AVISO_DA_FOLHA_MS, move || {
+        let ainda_o_mesmo = sinais
+            .aviso
+            .try_with_untracked(|atual| matches!(atual, Some(aviso) if aviso.numero == numero))
+            .unwrap_or(false);
+        if ainda_o_mesmo {
+            let _ = sinais.aviso.try_set(None);
+        }
+    });
+}
+
+/// Mostra uma falha na faixa da folha. A falha não some sozinha: fica até o "×" (`fechar_aviso_da_folha`) ou
+/// até um salvar que dê certo (`limpar_falha_da_folha`). Falar explicitamente de uma falha (salvar, proteger)
+/// sempre a mostra, mesmo a que a pessoa fechou antes.
+pub fn avisar_falha(ctx: Ctx, id: u64, texto: String) {
+    let Some(sinais) = sinais_do_croqui(ctx, id) else {
+        return;
+    };
+    let numero = novo_id(ctx);
+    sinais.falha.set(Some(AvisoDaFolha { numero, texto }));
+}
+
+/// O aparelho parou de guardar (a fila não anda mais). Aparece uma vez como falha: a folha pode ser montada de
+/// novo, e o mesmo erro não volta por cima do que estiver na faixa.
+pub fn avisar_parada_do_aparelho(ctx: Ctx, id: u64, erro: String) {
+    let Some(sinais) = sinais_do_croqui(ctx, id) else {
+        return;
+    };
+    let ja_mostrado = sinais
+        .erro_do_aparelho_visto
+        .try_with_untracked(|visto| visto.as_deref() == Some(erro.as_str()))
+        .unwrap_or(false);
+    if ja_mostrado {
+        return;
+    }
+    sinais.erro_do_aparelho_visto.set(Some(erro.clone()));
+    avisar_falha(ctx, id, erro);
+}
+
+/// Fecha a falha pelo "×" da faixa. O erro do aparelho que ela mostrava não volta sozinho (ver
+/// `avisar_parada_do_aparelho`).
+pub fn fechar_aviso_da_folha(ctx: Ctx, id: u64) {
+    let Some(sinais) = sinais_do_croqui(ctx, id) else {
+        return;
+    };
+    let _ = sinais.falha.try_set(None);
+}
+
+/// Um salvar que deu certo tira a falha da folha (e esquece a que a pessoa fechou).
+pub fn limpar_falha_da_folha(ctx: Ctx, id: u64) {
+    let Some(sinais) = sinais_do_croqui(ctx, id) else {
+        return;
+    };
+    if sinais
+        .falha
+        .try_with_untracked(Option::is_some)
+        .unwrap_or(false)
+    {
+        sinais.falha.set(None);
+    }
+}
+
+/// Roda `tarefa` daqui a `ms` milissegundos (só no navegador; nos testes do Linux não há relógio de página).
+#[cfg(target_arch = "wasm32")]
+fn depois_de_ms(ms: i32, tarefa: impl FnOnce() + 'static) {
+    let Some(janela) = web_sys::window() else {
+        return;
+    };
+    let tarefa = wasm_bindgen::closure::Closure::once_into_js(tarefa);
+    let _ = janela.set_timeout_with_callback_and_timeout_and_arguments_0(
+        wasm_bindgen::JsCast::unchecked_ref(&tarefa),
+        ms,
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn depois_de_ms(_ms: i32, _tarefa: impl FnOnce() + 'static) {}
+
+/// O aparelho viu uma caneta: a partir daí "Desenhar com o dedo" só liga e desliga à mão. Desliga nas abas
+/// que a pessoa não ligou à mão.
+pub fn caneta_chegou(ctx: Ctx) {
+    if ctx.caneta_vista.get_untracked() {
+        return;
+    }
+    ctx.caneta_vista.set(true);
+    ctx.abertos.with_value(|abertas| {
+        for aba in abertas
+            .iter()
+            .filter(|aba| !aba.croqui.dedo_manual.get_untracked())
+        {
+            aba.croqui.dedo.set(false);
+        }
+    });
+}
+
+/// Troca a aba do projeto `id` (Croqui, Planta ou 3D). Sair do croqui com o projeto mudado mostra o projeto
+/// novo na planta e no 3D: a tela da aba é refeita só nesse caso (se a revisão não mudou, nada é recalculado).
+pub fn mudar_aba(ctx: Ctx, id: u64, nova: Aba) {
+    let antiga = ctx.abertos.with_value(|abertas| {
+        abertas
+            .iter()
+            .find(|aba| aba.id == id)
+            .map(|aba| aba.aba.get_untracked())
+    });
+    // A tela nova (Planta ou 3D) só monta depois que a frente já mostra o projeto mudado: refazer antes de
+    // trocar a aba evita que a 3D monte com a cena velha e só depois se corrija.
+    if antiga == Some(Aba::Croqui) && nova != Aba::Croqui && ctx.frente.get_untracked() == Some(id)
+    {
+        let mostrada = ctx.estado.with_untracked(|estado| match estado {
+            Estado::Aberto(visto) => Some(visto.revisao),
+            _ => None,
+        });
+        if mostrada != revisao_da_sessao(ctx, id) {
+            renderizar_frente(ctx);
+        }
+    }
+    ctx.abertos.with_value(|abertas| {
+        if let Some(aba) = abertas.iter().find(|aba| aba.id == id) {
+            aba.aba.set(nova);
+        }
+    });
+}
+
+/// Aplica uma edição do projeto da aba `id` e a registra (histórico e diário). `f` recebe o projeto e as
+/// paredes do croqui, e devolve o resultado e o registro. Recusa (`Err`) não muda nada. Registro vazio não
+/// conta. Se o diário não consegue guardar, a edição fica aplicada e o aviso diz que ainda não está protegida.
+/// Não refaz a tela.
+pub fn editar<T>(
+    ctx: Ctx,
+    id: u64,
+    f: impl FnOnce(&mut Projeto, &mut BTreeSet<Id<Parede>>) -> Result<(T, Registro), String>,
+) -> Result<T, String> {
+    let antes = ultima_operacao(ctx);
+    let mut resultado: Result<T, String> = Err("Este projeto ainda está abrindo.".to_owned());
+    let mut nova_revisao = None;
+    let mut cena = None;
+    let mut falha_de_protecao: Option<String> = None;
+    ctx.abertos.update_value(|abertas| {
+        let Some(aba) = abertas.iter_mut().find(|aba| aba.id == id) else {
+            return;
+        };
+        cena = Some(aba.cena3d);
+        {
+            let Estagio::Pronta(sessao) = &mut aba.estagio else {
+                return;
+            };
+            if sessao.somente_leitura {
+                resultado = Err(SO_LEITURA.to_owned());
+                return;
+            }
+            let Sessao {
+                doc,
+                projeto,
+                avisos,
+                alteracoes_pendentes,
+                historico,
+                do_croqui,
+                revisao,
+                ..
+            } = &mut **sessao;
+            match f(projeto, do_croqui) {
+                Err(motivo) => resultado = Err(motivo),
+                Ok((valor, registro)) => {
+                    resultado = Ok(valor);
+                    if !registro.e_vazio() {
+                        historico.registrar(registro.clone());
+                        *alteracoes_pendentes = true;
+                        *revisao += 1;
+                        nova_revisao = Some(*revisao);
+                        if let Err(erro) = doc.registrar(&registro) {
+                            let texto =
+                                format!("Alteração feita, mas ainda não protegido: {erro}.");
+                            *avisos = vec![texto.clone()];
+                            falha_de_protecao = Some(texto);
+                        }
+                    }
+                }
+            }
+        }
+        let depois = ultima_operacao(ctx);
+        if depois > antes {
+            aba.ultima = depois;
+        }
+    });
+    if let Some(revisao) = nova_revisao {
+        if let Some(sinal) = revisao_da_aba(ctx, id) {
+            sinal.set(revisao);
+        }
+        if let Some(cena) = cena {
+            soltar_cena(cena);
+        }
+    }
+    if let Some(texto) = falha_de_protecao {
+        avisar_falha(ctx, id, texto);
+    }
+    atualizar_faixa(ctx);
+    resultado
+}
+
+/// Desfaz (`desfazer = true`) ou refaz o último passo da aba `id`. O registro aplicado vai ao diário.
+fn passo_do_historico(ctx: Ctx, id: u64, desfazer: bool) {
+    let antes = ultima_operacao(ctx);
+    let mut recusa = None;
+    let mut nova_revisao = None;
+    let mut cena = None;
+    let mut falha_de_protecao: Option<String> = None;
+    ctx.abertos.update_value(|abertas| {
+        let Some(aba) = abertas.iter_mut().find(|aba| aba.id == id) else {
+            return;
+        };
+        cena = Some(aba.cena3d);
+        {
+            let Estagio::Pronta(sessao) = &mut aba.estagio else {
+                return;
+            };
+            if sessao.somente_leitura {
+                recusa = Some(SO_LEITURA.to_owned());
+                return;
+            }
+            let Sessao {
+                doc,
+                projeto,
+                avisos,
+                alteracoes_pendentes,
+                historico,
+                revisao,
+                ..
+            } = &mut **sessao;
+            let feito = if desfazer {
+                historico.desfazer(projeto)
+            } else {
+                historico.refazer(projeto)
+            };
+            match feito {
+                Err(erro) => {
+                    let acao = if desfazer { "desfazer" } else { "refazer" };
+                    recusa = Some(format!("Não foi possível {acao}: {erro}."));
+                }
+                Ok(None) => {}
+                Ok(Some(registro)) => {
+                    *alteracoes_pendentes = true;
+                    *revisao += 1;
+                    nova_revisao = Some(*revisao);
+                    if let Err(erro) = doc.registrar(&registro) {
+                        let texto = format!("Alteração feita, mas ainda não protegido: {erro}.");
+                        *avisos = vec![texto.clone()];
+                        falha_de_protecao = Some(texto);
+                    }
+                }
+            }
+        }
+        let depois = ultima_operacao(ctx);
+        if depois > antes {
+            aba.ultima = depois;
+        }
+    });
+    if let Some(revisao) = nova_revisao {
+        if let Some(sinal) = revisao_da_aba(ctx, id) {
+            sinal.set(revisao);
+        }
+        if let Some(cena) = cena {
+            soltar_cena(cena);
+        }
+        ajustar_nivel_da_folha(ctx, id);
+    }
+    if let Some(texto) = falha_de_protecao {
+        avisar_falha(ctx, id, texto);
+    }
+    if let Some(texto) = recusa {
+        avisar_folha(ctx, id, texto);
+    }
+    atualizar_faixa(ctx);
+}
+
+/// Depois de uma mudança que pode tirar ou trazer níveis (desfazer, refazer, recuperação), a folha passa a um
+/// nível que existe (ver `croqui_tela::nivel_depois_do_passo`). A câmera não se mexe.
+fn ajustar_nivel_da_folha(ctx: Ctx, id: u64) {
+    let Some(sinais) = sinais_do_croqui(ctx, id) else {
+        return;
+    };
+    let atual = sinais.nivel.get_untracked();
+    if let Some(novo) = ler(ctx, id, |projeto, _| {
+        crate::croqui_tela::nivel_depois_do_passo(projeto, atual)
+    }) && novo != atual
+    {
+        sinais.nivel.set(novo);
+    }
+}
+
+/// "Desfazer" do croqui (e de qualquer edição desta sessão).
+pub fn desfazer(ctx: Ctx, id: u64) {
+    passo_do_historico(ctx, id, true);
+}
+
+/// "Refazer" do croqui.
+pub fn refazer(ctx: Ctx, id: u64) {
+    passo_do_historico(ctx, id, false);
+}
+
+/// Preenche a folha com a câmera e o nível iniciais, na primeira vez que ela aparece. Com paredes, o nível
+/// é o primeiro com paredes; a câmera enquadra as paredes dele.
+pub fn iniciar_croqui(ctx: Ctx, id: u64, tela: crate::croqui_tela::Tela) {
+    let Some(sinais) = sinais_do_croqui(ctx, id) else {
+        return;
+    };
+    if sinais.iniciado.get_untracked() {
+        return;
+    }
+    let Some((nivel, camera)) = ler(ctx, id, |projeto, _| {
+        let nivel = crate::croqui_tela::nivel_inicial(projeto);
+        let caixa = crate::croqui_tela::caixa_do_nivel(projeto, nivel);
+        (nivel, Camera::enquadrar(caixa, tela))
+    }) else {
+        return;
+    };
+    sinais.nivel.set(nivel);
+    sinais.camera.set(camera);
+    sinais.iniciado.set(true);
 }

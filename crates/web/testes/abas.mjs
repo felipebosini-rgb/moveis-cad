@@ -225,19 +225,33 @@ async function irParaLista(pagina) {
   await esperarLista(pagina);
 }
 
-// A linha do projeto pelo nome-base na lista.
+// A linha do projeto pelo nome-base na lista. O localizador é pelo nome, não pelo índice: a lista reordena
+// quando um projeto é gravado, e um índice lido antes podia apontar para outro projeto.
 async function linhaDe(pagina, base) {
   const textos = await pagina.locator('article.projeto h3').allInnerTexts();
-  const i = textos.indexOf(base);
-  if (i < 0) throw new Error(`sem a linha "${base}" (a lista tem: ${textos.join(', ')})`);
-  return pagina.locator('article.projeto').nth(i);
+  if (!textos.includes(base)) throw new Error(`sem a linha "${base}" (a lista tem: ${textos.join(', ')})`);
+  return pagina.locator('article.projeto', { has: pagina.locator(`h3:text-is("${base}")`) });
 }
 
-// Abre pela lista (ou traz para a frente, se já está aberto: o botão é "Ir para o projeto").
-async function abrirDaLista(pagina, base) {
+// Espera a aba atual ser a do projeto `base` (a faixa marca a atual com a classe "atual" e aria-current).
+async function esperarAbaAtual(pagina, base) {
+  await pagina.waitForFunction(
+    (b) => {
+      const aba = document.querySelector('.projeto-aberto.atual .projeto-aberto-nome');
+      return aba?.getAttribute('aria-current') === 'page' && (aba.getAttribute('aria-label') ?? '').replace(', alterações não salvas', '') === b;
+    },
+    base,
+    { timeout: 30_000 },
+  );
+}
+
+// Abre pela lista (ou traz para a frente, se já está aberto: o botão é "Ir para o projeto"). Depois do clique
+// espera a aba atual ser a do projeto; `esperarAba: false` só nos casos em que a abertura é fechada no meio.
+async function abrirDaLista(pagina, base, { esperarAba = true } = {}) {
   await irParaLista(pagina);
   const linha = await linhaDe(pagina, base);
   await linha.getByRole('button', { name: /^(Abrir|Ir para o projeto)$/ }).click();
+  if (esperarAba) await esperarAbaAtual(pagina, base);
 }
 
 async function esperarListaCom(pagina, nomes) {
@@ -469,6 +483,9 @@ await bloco('varios e abas', async (contexto, erros) => {
     timeout: 30_000,
   });
   confere(true, 'Salvar e fechar: a aba de sala sai');
+  // A lista reordena depois da gravação: espera "sala" ser a primeira linha antes de abrir.
+  await irParaLista(pagina);
+  await pagina.waitForFunction(() => document.querySelector('article.projeto h3')?.textContent === 'sala', null, { timeout: 30_000 });
   await abrirDaLista(pagina, 'sala');
   const reaberta = await resumoDaTela(pagina);
   confere(reaberta['Projeto'] === 'Sala Nova', `Salvar e fechar: o salvo volta ao abrir (${reaberta['Projeto']})`);
@@ -618,7 +635,7 @@ await bloco('fechar durante a abertura', async (contexto, erros) => {
   await a.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
   await esperarListaCom(a, ['sala', 'quarto']);
   await testeDoWorker(a, { atrasoPosseMs: 4000 });
-  await abrirDaLista(a, 'sala');
+  await abrirDaLista(a, 'sala', { esperarAba: false });
   confere((await abasDaFaixa(a)).some((x) => x.nome === 'sala'), 'a aba de sala aparece enquanto abre');
   await fecharAba(a, 'sala');
   confere((await abasDaFaixa(a)).length === 0, 'fechar durante a abertura: a faixa deixa a aba');
@@ -642,7 +659,7 @@ await bloco('fechar durante a abertura', async (contexto, erros) => {
   await fecharAba(b, 'sala');
 
   // Fechar durante a abertura sem reabrir: a posse volta e é solta, e a base fica livre para a outra janela.
-  await abrirDaLista(a, 'quarto');
+  await abrirDaLista(a, 'quarto', { esperarAba: false });
   await fecharAba(a, 'quarto');
   await a.waitForTimeout(6_000);
   await abrirDaLista(b, 'quarto');

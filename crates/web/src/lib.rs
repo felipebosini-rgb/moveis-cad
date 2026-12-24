@@ -20,6 +20,7 @@
 
 pub mod abertos;
 pub mod abrir;
+pub mod croqui_tela;
 pub mod gesto;
 pub mod guarda;
 pub mod opfs;

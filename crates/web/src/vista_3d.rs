@@ -110,6 +110,8 @@ pub struct CenaDaVista {
     diagonal: f64,
     /// Centro do enquadramento (o "Ajustar"), usado como origem da cena no `vista3d`.
     origem: V3,
+    /// Quantas paredes o projeto tinha quando a cena foi montada (vai ao `data-paredes` do canvas).
+    paredes: usize,
 }
 
 impl CenaDaVista {
@@ -130,6 +132,7 @@ impl CenaDaVista {
             pontos: Arc::new(pontos),
             diagonal,
             origem,
+            paredes: projeto.paredes().len(),
         }
     }
 }
@@ -564,7 +567,7 @@ fn definir_orbita(q: &mut Quadro, nova: Orbita) {
 /// A vista 3D do projeto aberto. Monta o canvas e a GPU; sai da página com a aba da planta. A cena
 /// e a órbita vêm da tela do projeto, então voltar à aba não as recalcula nem perde a vista.
 #[component]
-pub fn Vista3d(cena: CenaDaVista, orbita: RwSignal<Orbita>) -> impl IntoView {
+pub fn Vista3d(cena: CenaDaVista, revisao: u64, orbita: RwSignal<Orbita>) -> impl IntoView {
     let canvas_ref = NodeRef::<html::Canvas>::new();
     let estado = RwSignal::new(EstadoVista::Iniciando);
     let CenaDaVista {
@@ -572,6 +575,7 @@ pub fn Vista3d(cena: CenaDaVista, orbita: RwSignal<Orbita>) -> impl IntoView {
         pontos,
         diagonal,
         origem,
+        paredes,
     } = cena;
 
     // Guarda a vista atual para o "Ajustar" e os gestos, e para soltar a GPU ao sair da página.
@@ -744,6 +748,8 @@ pub fn Vista3d(cena: CenaDaVista, orbita: RwSignal<Orbita>) -> impl IntoView {
                 <canvas
                     node_ref=canvas_ref
                     class="tela3d"
+                    data-revisao=revisao.to_string()
+                    data-paredes=paredes.to_string()
                     class:oculto=move || estado.get() != EstadoVista::Pronto
                     on:pointerdown=ao_pressionar
                     on:pointermove=ao_mover

@@ -19,7 +19,10 @@ use catalogo::CatalogoDaEmpresa;
 use catalogo::empresa::{SISTEMA_MARCENARIA_APP, chave_do_sistema, e_marcenaria_app};
 use editor::{ErroEdicao, ResumoDosCodigos, Sessao};
 use fabricacao::ArquivoDeMaquina;
-use fabricacao::perfil::{ErroPerfil, FitaComo, Perfil, SeparadorColunas, SituacaoDoTeste};
+use fabricacao::perfil::{
+    ErroPerfil, FitaComo, MedidaEnviada, Perfil, PrimeiroLado, SeparadorColunas, SeparadorDecimal,
+    SituacaoDoTeste, TextosDaLista,
+};
 use fabricacao::perfis_da_empresa::{CatalogoDePerfis, ErroCatalogo};
 use fabricacao::sessao_de_exportacao::{
     LinhaDaTela, Motivo, ResultadoDaExportacao, SessaoDeExportacao,
@@ -194,6 +197,50 @@ fn fita_do_indice(i: i32) -> FitaComo {
     }
 }
 
+// Índice fora da lista vale a primeira opção, como em `separador_do_indice` e `fita_do_indice`.
+
+fn indice_do_decimal(s: SeparadorDecimal) -> i32 {
+    match s {
+        SeparadorDecimal::Virgula => 0,
+        SeparadorDecimal::Ponto => 1,
+    }
+}
+
+fn decimal_do_indice(i: i32) -> SeparadorDecimal {
+    match i {
+        1 => SeparadorDecimal::Ponto,
+        _ => SeparadorDecimal::Virgula,
+    }
+}
+
+fn indice_da_medida(m: MedidaEnviada) -> i32 {
+    match m {
+        MedidaEnviada::Corte => 0,
+        MedidaEnviada::Final => 1,
+    }
+}
+
+fn medida_do_indice(i: i32) -> MedidaEnviada {
+    match i {
+        1 => MedidaEnviada::Final,
+        _ => MedidaEnviada::Corte,
+    }
+}
+
+fn indice_do_primeiro_lado(p: PrimeiroLado) -> i32 {
+    match p {
+        PrimeiroLado::Comprimento => 0,
+        PrimeiroLado::SentidoDoVeio => 1,
+    }
+}
+
+fn primeiro_lado_do_indice(i: i32) -> PrimeiroLado {
+    match i {
+        1 => PrimeiroLado::SentidoDoVeio,
+        _ => PrimeiroLado::Comprimento,
+    }
+}
+
 /// A chave com que a lista de "Sistema dos códigos" compara os sistemas: a de
 /// [`chave_do_sistema`], com os dois nomes do Marcenaria App reunidos no nome da constante (como a
 /// planilha faz ao ler).
@@ -265,13 +312,31 @@ pub fn edicao_do_perfil(p: &Perfil, sistemas: &[Option<String>]) -> EdicaoPerfil
         separador: indice_do_separador(p.lista.separador),
         serra: texto_de_mm(p.plano.espessura_serra).into(),
         brocas: texto_das_brocas(&p.usinagem.brocas).into(),
+        decimal: indice_do_decimal(p.medidas.separador_decimal),
+        medida: indice_da_medida(p.medidas.medida_enviada),
+        primeiro_lado: indice_do_primeiro_lado(p.lista.primeiro_lado),
+        titulos: p.lista.cabecalho,
+        agrupar: p.lista.agrupar_iguais,
+        txt_veio_comprimento: p.lista.textos.veio_comprimento.as_str().into(),
+        txt_veio_largura: p.lista.textos.veio_largura.as_str().into(),
+        txt_veio_indiferente: p.lista.textos.veio_indiferente.as_str().into(),
+        txt_tipo_chapa: p.lista.textos.tipo_chapa.as_str().into(),
+        txt_tipo_fita: p.lista.textos.tipo_fita.as_str().into(),
+        txt_tipo_outro: p.lista.textos.tipo_outro.as_str().into(),
+        txt_tipo_ferragem: p.lista.textos.tipo_ferragem.as_str().into(),
+        txt_simbolo_fita: p.lista.textos.simbolo_fita.as_str().into(),
+        txt_chapa_com_veio: p.lista.textos.chapa_com_veio.as_str().into(),
+        txt_chapa_sem_veio: p.lista.textos.chapa_sem_veio.as_str().into(),
+        txt_pode_girar: p.lista.textos.pode_girar.as_str().into(),
+        txt_nao_pode_girar: p.lista.textos.nao_pode_girar.as_str().into(),
     }
 }
 
-/// Aplica a edição a uma cópia de `base`. Erro = textos para mostrar ao usuário (campos que não
-/// são número e problemas de `Perfil::validar`). `sistemas` são as escolhas da lista, como em
+/// Aplica a edição a uma cópia de `base`, sem conferir com `Perfil::validar`. Erro = textos para
+/// mostrar (campos que não são número ou escolha que não existe). A prévia das colunas (F3b) usa
+/// esta, porque mostra também o que ainda não vale. `sistemas` são as escolhas da lista, como em
 /// [`edicao_do_perfil`]: o índice da edição é lido nelas.
-pub fn perfil_da_edicao(
+pub fn montar_perfil(
     base: &Perfil,
     e: &EdicaoPerfil,
     sistemas: &[Option<String>],
@@ -307,15 +372,41 @@ pub fn perfil_da_edicao(
         Ok(b) => p.usinagem.brocas = b,
         Err(m) => erros.push(m),
     }
-    if erros.is_empty() {
-        let problemas = p.validar();
-        if !problemas.is_empty() {
-            return Err(problemas.iter().map(ErroPerfil::to_string).collect());
-        }
-        Ok(p)
-    } else {
-        Err(erros)
+    p.medidas.separador_decimal = decimal_do_indice(e.decimal);
+    p.medidas.medida_enviada = medida_do_indice(e.medida);
+    p.lista.primeiro_lado = primeiro_lado_do_indice(e.primeiro_lado);
+    p.lista.cabecalho = e.titulos;
+    p.lista.agrupar_iguais = e.agrupar;
+    // Textos como vieram da tela: sem aparar, porque espaço nas pontas é do que o usuário escreveu.
+    let t: &mut TextosDaLista = &mut p.lista.textos;
+    t.veio_comprimento = e.txt_veio_comprimento.to_string();
+    t.veio_largura = e.txt_veio_largura.to_string();
+    t.veio_indiferente = e.txt_veio_indiferente.to_string();
+    t.tipo_chapa = e.txt_tipo_chapa.to_string();
+    t.tipo_fita = e.txt_tipo_fita.to_string();
+    t.tipo_outro = e.txt_tipo_outro.to_string();
+    t.tipo_ferragem = e.txt_tipo_ferragem.to_string();
+    t.simbolo_fita = e.txt_simbolo_fita.to_string();
+    t.chapa_com_veio = e.txt_chapa_com_veio.to_string();
+    t.chapa_sem_veio = e.txt_chapa_sem_veio.to_string();
+    t.pode_girar = e.txt_pode_girar.to_string();
+    t.nao_pode_girar = e.txt_nao_pode_girar.to_string();
+    if erros.is_empty() { Ok(p) } else { Err(erros) }
+}
+
+/// Aplica a edição e confere o resultado com `Perfil::validar`: o que a tela grava. Erro = textos
+/// para mostrar ao usuário (campos que não são número e problemas de `Perfil::validar`).
+pub fn perfil_da_edicao(
+    base: &Perfil,
+    e: &EdicaoPerfil,
+    sistemas: &[Option<String>],
+) -> Result<Perfil, Vec<String>> {
+    let p = montar_perfil(base, e, sistemas)?;
+    let problemas = p.validar();
+    if !problemas.is_empty() {
+        return Err(problemas.iter().map(ErroPerfil::to_string).collect());
     }
+    Ok(p)
 }
 
 pub(crate) fn plural(n: usize, singular: &str, plural: &str) -> String {
@@ -1601,6 +1692,143 @@ mod testes {
             novo.maquina, cnc.maquina,
             "o editor não mexe no cadastro da máquina"
         );
+    }
+
+    #[test]
+    fn todo_perfil_de_fabrica_vai_e_volta_igual_pela_tela() {
+        for p in fabricacao::perfis_de_fabrica() {
+            let sistemas =
+                opcoes_de_sistema(&[], p.identificacao.sistema_codigo_externo.as_deref());
+            let e = edicao_do_perfil(&p, &sistemas);
+            assert_eq!(
+                perfil_da_edicao(&p, &e, &sistemas).expect("de fábrica vale"),
+                p,
+                "{}",
+                p.identificacao.nome
+            );
+        }
+    }
+
+    #[test]
+    fn cada_opcao_da_lista_muda_so_o_seu_campo() {
+        let base = fabricacao::perfis_de_fabrica().remove(0);
+        let sistemas = opcoes_de_sistema(&[], base.identificacao.sistema_codigo_externo.as_deref());
+        let ida = edicao_do_perfil(&base, &sistemas);
+
+        let mut e = ida.clone();
+        e.decimal = 1 - ida.decimal;
+        let mut esperado = base.clone();
+        esperado.medidas.separador_decimal = SeparadorDecimal::Ponto;
+        assert_eq!(
+            perfil_da_edicao(&base, &e, &sistemas).expect("vale"),
+            esperado,
+            "decimal"
+        );
+
+        let mut e = ida.clone();
+        e.medida = 1 - ida.medida;
+        let mut esperado = base.clone();
+        esperado.medidas.medida_enviada = MedidaEnviada::Final;
+        assert_eq!(
+            perfil_da_edicao(&base, &e, &sistemas).expect("vale"),
+            esperado,
+            "medida"
+        );
+
+        let mut e = ida.clone();
+        e.primeiro_lado = 1 - ida.primeiro_lado;
+        let mut esperado = base.clone();
+        esperado.lista.primeiro_lado = PrimeiroLado::SentidoDoVeio;
+        assert_eq!(
+            perfil_da_edicao(&base, &e, &sistemas).expect("vale"),
+            esperado,
+            "primeiro lado"
+        );
+
+        let mut e = ida.clone();
+        e.titulos = !ida.titulos;
+        let mut esperado = base.clone();
+        esperado.lista.cabecalho = !base.lista.cabecalho;
+        assert_eq!(
+            perfil_da_edicao(&base, &e, &sistemas).expect("vale"),
+            esperado,
+            "títulos"
+        );
+
+        let mut e = ida.clone();
+        e.agrupar = !ida.agrupar;
+        let mut esperado = base.clone();
+        esperado.lista.agrupar_iguais = !base.lista.agrupar_iguais;
+        assert_eq!(
+            perfil_da_edicao(&base, &e, &sistemas).expect("vale"),
+            esperado,
+            "agrupar"
+        );
+    }
+
+    #[test]
+    fn os_doze_textos_vao_para_o_lugar_certo() {
+        let base = fabricacao::perfis_de_fabrica().remove(0);
+        let sistemas = opcoes_de_sistema(&[], base.identificacao.sistema_codigo_externo.as_deref());
+        let mut e = edicao_do_perfil(&base, &sistemas);
+        e.txt_veio_comprimento = "t1".into();
+        e.txt_veio_largura = "t2".into();
+        e.txt_veio_indiferente = "t3".into();
+        e.txt_tipo_chapa = "t4".into();
+        e.txt_tipo_fita = "t5".into();
+        e.txt_tipo_outro = "t6".into();
+        e.txt_tipo_ferragem = "t7".into();
+        e.txt_simbolo_fita = "t8".into();
+        e.txt_chapa_com_veio = "t9".into();
+        e.txt_chapa_sem_veio = "t10".into();
+        e.txt_pode_girar = "t11".into();
+        e.txt_nao_pode_girar = "t12".into();
+        let novo = perfil_da_edicao(&base, &e, &sistemas).expect("vale");
+        assert_eq!(
+            novo.lista.textos,
+            TextosDaLista {
+                veio_comprimento: "t1".to_owned(),
+                veio_largura: "t2".to_owned(),
+                veio_indiferente: "t3".to_owned(),
+                tipo_chapa: "t4".to_owned(),
+                tipo_fita: "t5".to_owned(),
+                tipo_outro: "t6".to_owned(),
+                tipo_ferragem: "t7".to_owned(),
+                simbolo_fita: "t8".to_owned(),
+                chapa_com_veio: "t9".to_owned(),
+                chapa_sem_veio: "t10".to_owned(),
+                pode_girar: "t11".to_owned(),
+                nao_pode_girar: "t12".to_owned(),
+            }
+        );
+        // Espaço nas pontas do que o usuário escreveu continua lá.
+        e.txt_simbolo_fita = " S ".into();
+        let novo = perfil_da_edicao(&base, &e, &sistemas).expect("vale");
+        assert_eq!(novo.lista.textos.simbolo_fita, " S ");
+    }
+
+    #[test]
+    fn indice_fora_da_lista_vale_a_primeira_opcao() {
+        let base = fabricacao::perfis_de_fabrica().remove(0);
+        let sistemas = opcoes_de_sistema(&[], base.identificacao.sistema_codigo_externo.as_deref());
+        for fora in [-1, 9] {
+            let mut e = edicao_do_perfil(&base, &sistemas);
+            e.decimal = fora;
+            e.medida = fora;
+            e.primeiro_lado = fora;
+            let novo = perfil_da_edicao(&base, &e, &sistemas).expect("vale");
+            assert_eq!(
+                novo.medidas.separador_decimal,
+                SeparadorDecimal::Virgula,
+                "{fora}"
+            );
+            assert_eq!(novo.medidas.medida_enviada, MedidaEnviada::Corte, "{fora}");
+            assert_eq!(
+                novo.lista.primeiro_lado,
+                PrimeiroLado::Comprimento,
+                "{fora}"
+            );
+        }
     }
 
     #[test]

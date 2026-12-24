@@ -40,6 +40,36 @@ export struct EdicaoPerfil {
     sistema: int,
     // Como a fita aparece na lista: 0 nome, 1 código, 2 símbolo.
     fita-como: int,
+    // Números: separador decimal (0 vírgula, 1 ponto) e a medida que vai para a lista (0 corte, 1 final).
+    decimal: int,
+    medida: int,
+    // Lado da peça que a lista escreve primeiro (0 comprimento, 1 sentido do veio).
+    primeiro-lado: int,
+    // A primeira linha traz os títulos; peças iguais do mesmo móvel saem numa linha só.
+    titulos: bool,
+    agrupar: bool,
+    // Textos fixos que a lista escreve no lugar de cada valor (ver `TextosDaLista`).
+    txt-veio-comprimento: string,
+    txt-veio-largura: string,
+    txt-veio-indiferente: string,
+    txt-tipo-chapa: string,
+    txt-tipo-fita: string,
+    txt-tipo-outro: string,
+    txt-tipo-ferragem: string,
+    txt-simbolo-fita: string,
+    txt-chapa-com-veio: string,
+    txt-chapa-sem-veio: string,
+    txt-pode-girar: string,
+    txt-nao-pode-girar: string,
+}
+
+// O texto ao lado de cada opção da lista: o que a escolha de agora faz.
+export struct NotasDoPerfil {
+    fita: string,
+    medida: string,
+    primeiro-lado: string,
+    titulos: string,
+    agrupar: string,
 }
 
 // Uma ferramenta do resumo da importação, já em texto.

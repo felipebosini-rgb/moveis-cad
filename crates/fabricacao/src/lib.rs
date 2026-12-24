@@ -76,7 +76,7 @@ pub use perfil::{
 pub use plano_corte::{
     ChapaDoPlano, ErroPlano, NestingUsado, PecaPosicionada, Plano, ResumoDoMaterial, planejar,
 };
-pub use resumo::{DadosDoResumo, escrever_resumo, sha256_do_perfil, sha256_hex};
+pub use resumo::{DadosDoResumo, FerragemQueFura, escrever_resumo, sha256_do_perfil, sha256_hex};
 pub use saida_gcode::{SaidaGcode, gcode_do_projeto};
 pub use verificacao::{Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, verificar_chapas};
 

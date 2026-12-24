@@ -42,6 +42,8 @@ mod carimbo_disco;
 mod catalogo_ui;
 mod centralizacao_janela;
 mod ceu_ui;
+#[cfg(test)]
+mod codigos_sistema_teste;
 mod conferir_planta_ui;
 mod configuracao_disco;
 mod correr_ui;

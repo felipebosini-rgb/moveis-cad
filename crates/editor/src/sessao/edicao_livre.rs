@@ -46,6 +46,10 @@ const METADE_DA_LINHA_GUIA_M: f64 = 20.0;
 /// Metade do comprimento de cada uma das três marcas de um ponto-guia, em milímetros (30 mm no total).
 const METADE_DA_MARCA_DO_PONTO_GUIA_MM: f64 = 15.0;
 
+/// Abaixo deste desvio (mm, no mundo), o ponto do segundo clique de uma medida da reta está sobre a própria reta: a
+/// guia sai sobre a aresta, e não há medida. É a mesma folga da medida digitada.
+const LIMITE_DA_RETA_SOBRE_A_ARESTA_MM: f64 = 1e-3;
+
 /// Cor da aresta que a borracha marca enquanto o botão está apertado (vermelho: é a que vai sair no soltar). Mesma
 /// faixa de 3 px das arestas escolhidas, só a cor muda.
 const COR_DA_BORRACHA: [u8; 4] = [200, 40, 40, 255];
@@ -296,6 +300,14 @@ pub(crate) fn plano_fica(corte: &Option<PlanoDeCorte>, p: V3) -> bool {
 /// direção do eixo (projetada na tela), `-1.0` do lado oposto. `None` quando não há sentido que se possa dizer: o eixo
 /// aponta para a câmera (a projeção dele some), o cursor está sobre o ponto inicial, ou está exatamente sobre a reta
 /// perpendicular. Nunca chuta: quem chama avisa.
+/// A mensagem da faixa depois de uma medida: "Linha-guia: {medida}", ou "{medida}. {aviso}" quando a guia não coube.
+fn mensagem_da_medida(medida: &Medicao, aviso: Option<String>) -> String {
+    match aviso {
+        None => format!("Linha-guia: {}", medida.texto()),
+        Some(aviso) => format!("{}. {aviso}", medida.texto()),
+    }
+}
+
 /// A frase de um erro de guia para quem usa. Montada aqui, dentro do fecho de `gravar_acao_livre`, porque depois dele o
 /// tipo do erro já não se distingue.
 fn texto_do_erro_de_guia(erro: ErroGuia) -> String {
@@ -1097,41 +1109,108 @@ impl Sessao {
         }
     }
 
-    /// Clique da fita no modo: o primeiro marca o ponto inicial; o segundo fecha a medida e guarda a linha.
+    /// Clique da fita no modo. O primeiro marca o ponto inicial e, numa aresta ou numa linha-guia, a direção da reta. O
+    /// segundo fecha a medida: se é da reta, a distância é a que há entre as duas retas paralelas e a guia sai por P;
+    /// se é de ponto, a medida é a de sempre e a guia (um ponto-guia) sai no fim, salvo nas pontas e nos pontos-guia
+    /// que o cursor marca sem projeção.
     pub(crate) fn fita_clicar_na_edicao(&mut self) {
         self.garantir_captura();
+        let Some(c) = self.edicao_livre.as_ref().and_then(|e| e.captura) else {
+            return;
+        };
+        let primeiro = self
+            .edicao_livre
+            .as_ref()
+            .is_some_and(|e| e.inferencia.ponto_inicial.is_none());
+        let da_reta = if primeiro {
+            self.pecas_da_edicao()
+                .and_then(|p| direcao_da_reta(&p, &c))
+        } else {
+            None
+        };
+        let dir_reta = self.direcao_da_medida();
         let Some(e) = self.edicao_livre.as_mut() else {
             return;
         };
-        let Some(c) = e.captura else {
+        e.inferencia.observar(&c);
+        let Some(inicio) = e.inferencia.ponto_inicial else {
+            e.inferencia.ponto_inicial = Some(c.ponto);
+            e.direcao_da_trena = da_reta;
+            e.caixa.limpar();
+            // A guia da medida anterior não fica no rodapé (N6).
+            self.mensagem.clear();
             return;
         };
-        e.inferencia.observar(&c);
-        match e.inferencia.ponto_inicial {
-            None => {
-                e.inferencia.ponto_inicial = Some(c.ponto);
-                e.caixa.limpar();
-                // A guia da medida anterior não fica no rodapé (N6).
-                self.mensagem.clear();
+        // O segundo clique no mesmo ponto não fecha uma medida de zero: a medida segue, à espera de outro ponto.
+        if distancia(inicio, c.ponto) < 1e-6 {
+            self.mensagem = "O segundo ponto é o mesmo do primeiro: escolha outro.".to_owned();
+            return;
+        }
+        if let Some(d) = dir_reta {
+            self.fechar_medida_da_reta(inicio, d, c.ponto);
+            return;
+        }
+        let medida = Medicao {
+            inicio,
+            fim: c.ponto,
+            distancia: distancia(inicio, c.ponto),
+            digitada: false,
+        };
+        e.inferencia.ponto_inicial = None;
+        e.inferencia.trava = None;
+        e.caixa.limpar();
+        e.inferencia.referencia = None;
+        e.direcao_da_trena = None;
+        // Numa ponta, numa origem ou num ponto-guia que o cursor marca sem projeção, o ponto já está ali: não cria outro.
+        let ja_e_ponto = matches!(
+            c.tipo,
+            TipoCaptura::Ponta | TipoCaptura::Origem | TipoCaptura::PontoGuia
+        ) && !c.projetada;
+        let aviso = if ja_e_ponto {
+            None
+        } else {
+            self.guardar_guia_livre(c.ponto, None)
+        };
+        self.mensagem = mensagem_da_medida(&medida, aviso);
+        self.guias.push(medida);
+    }
+
+    /// O segundo clique de uma medida da reta (`d` é a direção dela, `inicio` o primeiro ponto, `ponto` o do cursor). A
+    /// distância é a perpendicular entre as duas retas; a guia sai por `ponto` com a direção `d`. Quase sobre a própria
+    /// aresta (menos de `LIMITE_DA_RETA_SOBRE_A_ARESTA_MM`), a guia sai por `inicio` e não há medida.
+    fn fechar_medida_da_reta(&mut self, inicio: V3, d: V3, ponto: V3) {
+        let w = perpendicular_a_reta(inicio, d, ponto);
+        let tamanho = dot(w, w).sqrt();
+        if tamanho < LIMITE_DA_RETA_SOBRE_A_ARESTA_MM {
+            if self.somente_leitura {
+                self.mensagem = "Esse ponto fica sobre a própria aresta: escolha outro, ou comece numa ponta para medir ao longo dela.".to_owned();
+                return;
             }
-            // O segundo clique no mesmo ponto não fecha uma medida de zero: a medida segue, à espera de outro ponto.
-            Some(inicio) if distancia(inicio, c.ponto) < 1e-6 => {
-                self.mensagem = "O segundo ponto é o mesmo do primeiro: escolha outro.".to_owned();
-            }
-            Some(inicio) => {
-                let medida = Medicao {
-                    inicio,
-                    fim: c.ponto,
-                    distancia: distancia(inicio, c.ponto),
-                    digitada: false,
-                };
-                e.inferencia.ponto_inicial = None;
-                e.inferencia.trava = None;
-                e.caixa.limpar();
-                e.inferencia.referencia = None;
-                self.mensagem = format!("Linha-guia: {}", medida.texto());
-                self.guias.push(medida);
-            }
+            let aviso = self.guardar_guia_livre(inicio, Some(d));
+            self.mensagem = aviso.unwrap_or_else(|| "Linha-guia sobre a aresta.".to_owned());
+            self.fechar_medida_na_edicao();
+            return;
+        }
+        let medida = Medicao {
+            inicio: subtrair(ponto, w),
+            fim: ponto,
+            distancia: tamanho,
+            digitada: false,
+        };
+        let aviso = self.guardar_guia_livre(ponto, Some(d));
+        self.mensagem = mensagem_da_medida(&medida, aviso);
+        self.guias.push(medida);
+        self.fechar_medida_na_edicao();
+    }
+
+    /// Fecha a medida em andamento: o ponto inicial, a trava, a referência, a caixa e a direção da reta.
+    fn fechar_medida_na_edicao(&mut self) {
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.inferencia.ponto_inicial = None;
+            e.inferencia.trava = None;
+            e.inferencia.referencia = None;
+            e.caixa.limpar();
+            e.direcao_da_trena = None;
         }
     }
 

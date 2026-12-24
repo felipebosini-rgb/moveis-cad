@@ -1345,8 +1345,9 @@ mod testes {
     #[test]
     fn o_gcode_desligado_e_avisado_fora_do_texto_que_a_exportacao_corta() {
         let mut perfil = fabricacao::perfis_de_fabrica()
-            .pop()
-            .expect("o de exemplo é o último");
+            .into_iter()
+            .find(|p| p.identificacao.nome == fabricacao::perfil::NOME_DO_EXEMPLO_DE_CNC)
+            .expect("o de exemplo de CNC");
         perfil.identificacao.saidas.gcode = true;
         assert_eq!(aviso_do_gcode(&perfil), "");
         perfil.identificacao.saidas.gcode = false;

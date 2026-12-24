@@ -23,7 +23,7 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::arquivo_ui::Ctx;
 use crate::exportacao_ui::{
-    Compartilhada, TelaDeExportacao, agir, carregar_edicao, plural, texto_de_mm,
+    Compartilhada, TelaDeExportacao, agir, carregar_edicao, limpar_teste, plural, texto_de_mm,
     texto_do_erro_do_catalogo,
 };
 use crate::{CaminhoUi, Exportacao, FerramentaDaMaquina, Janela, ResumoDaMaquina, caminho_ui};
@@ -380,6 +380,8 @@ fn aceitar_importacao(app: &Janela, t: &mut TelaDeExportacao, nome: &str, trocar
         Ok(()) => {
             g.set_importando_maquina(false);
             carregar_edicao(app, t, None);
+            // A importação cria ou troca o perfil em uso: a marca digitada sai do editor.
+            limpar_teste(app);
         }
         // A janela continua aberta, para tentar de novo ou desistir.
         Err(motivo) => {
@@ -525,9 +527,20 @@ pub fn ligar(ctx: &Ctx, tela: &Compartilhada) {
     }
 }
 
+/// O índice do perfil de exemplo de CNC, pelo nome (não pela posição: os perfis novos de fábrica
+/// vêm depois dele). `None` se o catálogo não o tem.
+fn indice_do_exemplo(t: &TelaDeExportacao) -> Option<usize> {
+    t.catalogo
+        .todos()
+        .iter()
+        .position(|p| p.identificacao.nome == fabricacao::perfil::NOME_DO_EXEMPLO_DE_CNC)
+}
+
 /// Só nas compilações de teste, para as capturas sob Xvfb: `AXIORDOS_TESTE_EXPORTACAO=exemplo` escolhe o
 /// perfil de exemplo; `=importar` abre o resumo do arquivo de `AXIORDOS_TESTE_MAQUINA`; `=importada`
 /// também o aceita e confere o projeto; `=editar` faz isso e abre o editor do perfil.
+/// `=perfil` escolhe o perfil de nome `AXIORDOS_TESTE_PERFIL` e confere o projeto; `=perfil-editar`
+/// faz isso e abre o editor. Nome que não existe no catálogo: não faz nada.
 fn preparar_captura(ctx: &Ctx, tela: &Compartilhada) {
     let Ok(modo) = std::env::var("AXIORDOS_TESTE_EXPORTACAO") else {
         return;
@@ -537,10 +550,27 @@ fn preparar_captura(ctx: &Ctx, tela: &Compartilhada) {
         let maquina = caminho_de_teste("AXIORDOS_TESTE_MAQUINA");
         match (modo.as_str(), maquina) {
             ("exemplo", _) => {
-                let ultimo = t.rotulos().len().saturating_sub(1);
-                if t.escolher(ultimo).is_ok() {
+                if let Some(i) = indice_do_exemplo(t)
+                    && t.escolher(i).is_ok()
+                {
                     carregar_edicao(app, t, None);
                     t.verificar(projeto);
+                }
+            }
+            ("perfil" | "perfil-editar", _) => {
+                let nome = std::env::var("AXIORDOS_TESTE_PERFIL").unwrap_or_default();
+                let indice = t
+                    .catalogo
+                    .todos()
+                    .iter()
+                    .position(|p| p.identificacao.nome == nome);
+                if let Some(i) = indice
+                    && t.escolher(i).is_ok()
+                {
+                    carregar_edicao(app, t, None);
+                    t.verificar(projeto);
+                    app.global::<Exportacao>()
+                        .set_editando(modo == "perfil-editar");
                 }
             }
             ("importar", Some(caminho)) => abrir_importacao(app, t, &caminho),
@@ -587,6 +617,24 @@ mod testes {
         let caminho = pasta.join("maquina.axmaq");
         std::fs::write(&caminho, json.to_string()).expect("grava");
         caminho
+    }
+
+    #[test]
+    fn o_exemplo_de_cnc_se_acha_pelo_nome() {
+        // Com os perfis de fábrica, o exemplo é o de índice 3.
+        let t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        assert_eq!(indice_do_exemplo(&t), Some(3));
+
+        // Um perfil duplicado vai para o fim da lista; o exemplo continua achado pelo nome.
+        let mut c = CatalogoDePerfis::novo();
+        let primeiro = fabricacao::perfis_de_fabrica()[0]
+            .identificacao
+            .nome
+            .clone();
+        c.duplicar(&primeiro, "Zeta").expect("duplicar");
+        let t = TelaDeExportacao::nova(c, None);
+        assert_eq!(t.rotulos().len(), 7);
+        assert_eq!(indice_do_exemplo(&t), Some(3));
     }
 
     /// Duas peças planas, sem furo: um projeto que passa na conferência com qualquer máquina.
@@ -667,7 +715,7 @@ mod testes {
         t.abrir_maquina(&caminho).expect("lê");
         // Nada foi gravado nem mudou antes do "Importar".
         assert!(!raiz.join("perfis").exists());
-        assert_eq!(t.rotulos().len(), 4);
+        assert_eq!(t.rotulos().len(), 6);
         assert_eq!(t.destino_do_nome("Router").0, 0);
         t.aceitar_maquina("Router", false).expect("importa");
         assert_eq!(t.nome_do_perfil(), "Router");
@@ -800,7 +848,7 @@ mod testes {
             f.retain(|f| f["tipo"] == "broca");
         });
         recusa(&mut t, &furadeira, "fresa de contorno");
-        assert_eq!(t.rotulos().len(), 4);
+        assert_eq!(t.rotulos().len(), 6);
         assert!(!raiz.join("perfis").exists());
         let _ = std::fs::remove_dir_all(&raiz);
     }

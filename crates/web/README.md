@@ -90,10 +90,21 @@ A thread da página não toca no OPFS; ela conversa com o worker por mensagens.
   `move()`. Se o `move` falhar, o worker confere que o `.tmp` ainda existe (se não existe, o `move` já trocou
   e nada é apagado), apaga o destino e tenta de novo. Se o segundo `move` também falhar, o `.tmp` fica com o
   conteúdo novo inteiro. Se o `move` não existir no navegador, a escrita vai direto no arquivo definitivo.
+  Um `.tmp` que já tem exatamente os bytes pedidos (uma troca que parou antes do `move`) não é reescrito: a troca
+  segue com ele, e assim a única cópia boa nunca é cortada. Se a leitura desse `.tmp` falha, a gravação dá erro e o
+  `.tmp` fica como está (não é reescrito nem apagado). Se a escrita do `.tmp` falha, o `.tmp` cortado é
+  apagado e o erro da escrita sai. Se o próprio apagar também falhar, o erro sai do mesmo jeito e o `.tmp` cortado
+  pode ficar. Um app encerrado no meio da escrita também pode deixar um `.tmp` cortado. Enquanto o definitivo
+  existe, a promoção não o toca; quando o definitivo falta, a próxima abertura promove o `.tmp`, e um arquivo
+  cortado não abre. Esse caso não é tratado pelo código e fica em aberto. Um diário (`.recuperacao`) cuja promoção
+  falha, com o definitivo faltando, não é tratado como ausente: a abertura diz o erro, e a página não cria um diário
+  vazio por cima do temporário. Reabrir tenta a promoção de novo.
 - **Abertura com reserva:** com a posse de escrita, cada `<arquivo>.tmp` cujo arquivo falta vira o arquivo
   (`move`) antes de ser lido, então o diário de uma troca interrompida aparece com os passos. Se o `.axarq`
   sumiu ou não abre e existe um `.axarq.tmp` íntegro, a abertura usa o temporário e avisa ("cópia de
-  reserva"). Se o arquivo novo está no lugar, a troca é completada; se não, fica como estava. Exportar pela
+  reserva"). Se o arquivo novo está no lugar, a troca é completada; se não, fica como estava. Logo antes do `move`
+  a promoção confere de novo que o definitivo falta: se ele apareceu enquanto o temporário esperava, o temporário
+  fica como está. Exportar pela
   lista também usa o temporário quando só ele existe.
 - **Apagar:** remove o `.axarq`, o `.axarq.tmp`, o diário e as cópias `.recuperacao.*` do projeto.
 - **Prazos (`src/prazo.rs`, decisão pura; `src/opfs.rs` só liga os fios):** o prazo de um pedido conta a
@@ -120,11 +131,28 @@ A thread da página não toca no OPFS; ela conversa com o worker por mensagens.
   operação ainda na fila, essa última alteração pode se perder. O diário de recuperação cobre o caso
   de reabrir a aba.
 - **Suporte no Safari:** `FileSystemHandle.move` e `createSyncAccessHandle` aparecem no MDN com suporte
-  no Safari a partir da 15.2 (iOS e iPadOS). Não está confirmado no iPad real se o `move` sobrescreve
-  o destino. Por isso o caminho de falha (apagar o destino e tentar de novo) está implementado.
+  no Safari a partir da 15.2 (iOS e iPadOS). O `move` sobre destino existente está confirmado no código-fonte e no
+  teste do WebKit (LayoutTests/storage/filesystemaccess/resources/handle-move.js); falta o aparelho real. Por isso o
+  caminho de falha (apagar o destino e tentar de novo) está implementado.
+  No Safari a assinatura é `move(pasta, nome)`, os dois obrigatórios (com só o nome: "Not enough arguments"); o
+  worker chama sempre por `renomear`, e o teste imita a assinatura do WebKit no worker servido (`IMITACAO_WEBKIT` em `testes/opfs.mjs`).
+- **Worker velho no cache:** o worker é pedido como `opfs-worker.js?v=<hash>` (FNV-1a de 64 bits do arquivo, em `src/opfs.rs`),
+  então uma versão nova não pega a velha. O `sw.js` procura a URL exata, depois a rede; só sem rede cai na busca sem `?v=`.
+  Se a rede cai entre o `.wasm` e o worker, na primeira abertura de uma versão nova, a página pode receber o worker da
+  versão anterior; recarregar com internet resolve.
+- **Nome com acento:** o Safari lista "ó" como "o" + acento (NFD). O worker dá aos nomes a forma NFC (a que o app grava) ao
+  listar e ao comparar, e a página normaliza o nome escolhido e o digitado em "Novo projeto" antes de virar nome base.
+  O teste imita o NFD no worker servido (`IMITACAO_NFD` em `testes/opfs.mjs`).
+- **Escrita curta:** se o aparelho grava menos bytes que o total (sem espaço), a gravação dá erro e a troca não acontece:
+  o `.axarq` antigo fica inteiro. O `.tmp` cortado é apagado (ver "Gravação atômica"), e o
+  definitivo antigo não é tocado. No diário, o `acrescentar` desfaz o pedaço
+  (trunca ao tamanho de antes).
+- **Chamadas do sync access handle:** `truncate`, `getSize`, `flush` e `close` são aguardados (Safari antigo devolve promessa).
+- **Pasta do OPFS:** `pastaDoProjeto` pede a pasta a cada operação e não guarda a promessa: uma falha não fica presa, e o
+  Safari pode ter fechado o handle com o app em segundo plano.
 - **Testes de falha:** o worker aceita mensagens `{tipo: "teste", ...}` (atraso, falha forçada de
   operação, de `move` ou da posse, falha forçada da reserva `falharReserva`, atraso da promoção de
-  temporários `atrasoPromocaoMs`, morrer, operação presa `prenderProxima`, limite de operação parada
+  temporários `atrasoPromocaoMs`, falha da pasta `falharPasta`, escrita curta `escritaCurta`, leitura recusada `falharLeitura`, morrer, operação presa `prenderProxima`, limite de operação parada
   `limiteOcupadoMs`, salto do relógio `saltarRelogioMs`). Elas só valem quando enviadas explicitamente. O teste do navegador instala o gancho com
   `addInitScript`; o app de produção não envia essas mensagens. `limiteOcupadoMs` só faz o pong trazer
   `limiteMs`; sem ela, o limite é o padrão de 60 s.
@@ -237,6 +265,25 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
   (`DESTAQUE_MS`), e a faixa diz quais ("Também mudou: ..."). Desfazer ou um novo ajuste limpa o destaque.
 - **Estado de ferramenta e painel:** ficam na folha. Trocar de aba (Planta, 3D) zera a ferramenta para Parede
   e fecha o painel.
+- **Situação de cada cota (P0):** `croqui::medidas::cotas_com_situacao` diz de onde vem o valor: conferida
+  (travada), calculada (livre, mas as travas e os ângulos já a determinam), estimada (palpite do desenho, em
+  cinza de linha cheia; parede solta também) ou conferir (trava que não casa mais). Sem nenhuma travada, a
+  resposta sai direta, todas estimadas. O painel diz em palavras ("Ainda não conferida. Meça e confirme.",
+  "Parede solta: a medida vale, mas não pode ser travada." (só eixo), "Esta medida vale, mas não pode ser travada
+  aqui." (aresta que não se trava), "Calculada pelas medidas já conferidas.").
+- **Contador e próxima medida (P0):** o botão "Faltam N medidas" no canto de baixo da folha conta as que faltam
+  conferir: as estimadas que podem ser travadas e as trava "conferir". Com zero, "Nada a confirmar" (sobra parede
+  solta) ou "Medidas conferidas". Confirmar uma com "Travar esta medida" abre a próxima (primeiro as do mesmo
+  cômodo, depois as do vizinho); "Cancelar" para. "Aplicar" que chega até 500 ms depois de a próxima abrir
+  sozinha não vale (toque duplo, Enter repetido, "Destravar", e o toque no contador). A câmera só muda se a cota
+  não cabe ou se o painel cobriria o valor. Sem próxima, a faixa diz "Todas as medidas foram conferidas." (ou, com
+  estimada que não se trava, a frase que explica por que ela fica cinza). Tocar no contador abre a primeira que
+  falta; em só leitura, mostra o aviso.
+- **Testes P0:** blocos "P0 ..." em `node testes/croqui.mjs`: estimada, calculada e contador; confirmar abre a
+  próxima, e desfazer; toque duplo não confirma a próxima (e Enter segurado, e o segundo toque no contador);
+  parede solta; sem travar não pula;
+  corrigir travada ou parede solta não pula; dois cômodos; próxima fora da folha (deitada e em pé); contador
+  (tamanho, lugar, teclado e só leitura). Os blocos anteriores ao P0 fecham a próxima com `fecharProximaMedida`.
 - **Teste de aceitação em Rust:** `tests/croqui_pr5b.rs` monta uma sala em L pela API do `croqui`, grava,
   reabre com o `arquivo`, confere que a planta cotada do `cad2d` sai sem avisos e que a medida corrigida está
   no arquivo.

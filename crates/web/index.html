@@ -448,6 +448,12 @@
         .cota { cursor: default; }
         .cota-linha, .cota-tracos { stroke: var(--texto); stroke-width: 1.2; fill: none; }
         .cota-valor { font-size: 18px; fill: var(--texto); stroke: #fff; stroke-width: 4px; paint-order: stroke; stroke-linejoin: round; }
+        /* Medida que ainda é palpite do desenho: cinza de linha cheia (o tracejado âmbar já quer dizer "conferir"). */
+        .cota-estimada .cota-linha, .cota-estimada .cota-tracos { stroke: #6b6b66; }
+        .cota-estimada .cota-valor { fill: #6b6b66; }
+        /* O contador "Faltam N medidas": canto de baixo à esquerda da folha, fora do desenho. Desligado quando já não falta nada. */
+        .contador-medidas { position: absolute; left: 8px; bottom: 8px; z-index: 1; min-height: 44px; padding: 0 14px; background: #fff; border: 2px solid var(--azul); border-radius: 8px; color: var(--azul); font: inherit; }
+        .contador-medidas:disabled { border-color: #d8d2c4; color: #5a5a55; opacity: 1; }
         /* A cota que o painel corrige: linha de 3 px e texto na cor de destaque (o mesmo vermelho do contorno do item). */
         .cota-edicao .cota-linha, .cota-edicao .cota-tracos { stroke: #b3261e; stroke-width: 3; }
         .cota-edicao .cota-valor { fill: #b3261e; }

@@ -37,9 +37,9 @@ const NO_EIXO_MM: f64 = 1e-6;
 const COLINEAR: f64 = 1e-9;
 
 /// Limites de medida da abertura, iguais aos do desktop (`editor`).
-const LARGURA_DA_ABERTURA: (f64, f64) = (50.0, 10_000.0);
-const ALTURA_DA_ABERTURA: (f64, f64) = (50.0, 10_000.0);
-const PEITORIL: (f64, f64) = (0.0, 10_000.0);
+pub(crate) const LARGURA_DA_ABERTURA: (f64, f64) = (50.0, 10_000.0);
+pub(crate) const ALTURA_DA_ABERTURA: (f64, f64) = (50.0, 10_000.0);
+pub(crate) const PEITORIL: (f64, f64) = (0.0, 10_000.0);
 
 /// As medidas de uma abertura nova ou alterada: o que a pessoa escolhe para porta, janela ou vão.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -116,10 +116,11 @@ pub struct Apagado {
 }
 
 /// Mensagem genérica quando a transação do modelo recusa a mudança. O detalhe técnico não sai na tela.
-const MSG_RECUSA: &str = "Não foi possível fazer essa mudança: o projeto não a aceitaria.";
+pub(crate) const MSG_RECUSA: &str =
+    "Não foi possível fazer essa mudança: o projeto não a aceitaria.";
 
 /// Número como o desktop escreve nas mensagens (sem separador de milhar, vírgula decimal).
-fn numero(v: f64) -> String {
+pub(crate) fn numero(v: f64) -> String {
     if v == v.trunc() && v.abs() < 1e15 {
         format!("{v:.0}")
     } else {
@@ -131,7 +132,7 @@ fn numero(v: f64) -> String {
 }
 
 /// `Err` com a mensagem se `v` não está em `faixa` (inclusive).
-fn conferir(nome: &str, v: f64, faixa: (f64, f64)) -> Result<(), String> {
+pub(crate) fn conferir(nome: &str, v: f64, faixa: (f64, f64)) -> Result<(), String> {
     if v.is_finite() && v >= faixa.0 && v <= faixa.1 {
         return Ok(());
     }
@@ -142,14 +143,18 @@ fn conferir(nome: &str, v: f64, faixa: (f64, f64)) -> Result<(), String> {
     ))
 }
 
-fn conferir_medidas(m: &ModeloDeAbertura) -> Result<(), String> {
+pub(crate) fn conferir_medidas(m: &ModeloDeAbertura) -> Result<(), String> {
     conferir("A largura da abertura", m.largura, LARGURA_DA_ABERTURA)?;
     conferir("A altura da abertura", m.altura, ALTURA_DA_ABERTURA)?;
     conferir("O peitoril", m.peitoril, PEITORIL)
 }
 
 /// A abertura (peitoril + altura) não pode passar do topo da parede.
-fn conferir_topo(peitoril: f64, altura: f64, altura_da_parede: f64) -> Result<(), String> {
+pub(crate) fn conferir_topo(
+    peitoril: f64,
+    altura: f64,
+    altura_da_parede: f64,
+) -> Result<(), String> {
     if peitoril + altura > altura_da_parede {
         return Err(format!(
             "A abertura (peitoril {} + altura {} = {} mm) passa do topo da parede ({} mm).",
@@ -163,7 +168,7 @@ fn conferir_topo(peitoril: f64, altura: f64, altura_da_parede: f64) -> Result<()
 }
 
 /// Nome da abertura no começo da frase da recusa de espaço.
-fn sujeito(tipo: TipoAbertura) -> &'static str {
+pub(crate) fn sujeito(tipo: TipoAbertura) -> &'static str {
     match tipo {
         TipoAbertura::Porta => "Uma porta",
         TipoAbertura::Janela => "Uma janela",
@@ -279,14 +284,14 @@ fn margem_no_no(rede: &Rede, parede: Id<Parede>, no: usize, n: PontoPlanta, sigm
 }
 
 /// O espaço útil de um trecho: de `a` a `b`, em mm ao longo da parede.
-struct Espaco {
-    a: f64,
-    b: f64,
+pub(crate) struct Espaco {
+    pub(crate) a: f64,
+    pub(crate) b: f64,
 }
 
 /// O espaço útil do trecho. A margem mede a partir da ponta real do trecho (`s0` e `s1` da parede),
 /// não do nó: a divisória que começa na face de outra parede começa ali, não no eixo.
-fn espaco_do_trecho(rede: &Rede, t: Trecho) -> Espaco {
+pub(crate) fn espaco_do_trecho(rede: &Rede, t: Trecho) -> Espaco {
     let Some(w) = rede.parede(t.parede) else {
         return Espaco { a: t.s0, b: t.s1 };
     };
@@ -298,7 +303,7 @@ fn espaco_do_trecho(rede: &Rede, t: Trecho) -> Espaco {
 }
 
 /// A rede do nível. Projeto sem nível (o desktop): as paredes sem nível valem para o nível dado.
-fn rede_do_nivel(projeto: &Projeto, nivel: Id<Nivel>) -> Rede {
+pub(crate) fn rede_do_nivel(projeto: &Projeto, nivel: Id<Nivel>) -> Rede {
     Rede::do_nivel_com_mais_baixo(
         projeto,
         nivel,
@@ -308,7 +313,7 @@ fn rede_do_nivel(projeto: &Projeto, nivel: Id<Nivel>) -> Rede {
 
 /// Sentido de uma porta sem sentido (projeto antigo, ou uma que passa a ser porta): dobradiça à
 /// esquerda, abre para o lado de referência.
-fn sentido_padrao() -> SentidoAbertura {
+pub(crate) fn sentido_padrao() -> SentidoAbertura {
     SentidoAbertura {
         dobradica: LadoPorta::Esquerda,
         abre_para_referencia: true,
@@ -316,7 +321,7 @@ fn sentido_padrao() -> SentidoAbertura {
 }
 
 /// O trecho da parede que contém `s` (mm do início da parede).
-fn trecho_em(rede: &Rede, parede: Id<Parede>, s: f64) -> Option<Trecho> {
+pub(crate) fn trecho_em(rede: &Rede, parede: Id<Parede>, s: f64) -> Option<Trecho> {
     rede.trechos()
         .iter()
         .copied()
@@ -324,7 +329,7 @@ fn trecho_em(rede: &Rede, parede: Id<Parede>, s: f64) -> Option<Trecho> {
 }
 
 /// Intervalos `(início, fim)` das aberturas da parede, sem a que se está alterando.
-fn ocupados_da_parede(
+pub(crate) fn ocupados_da_parede(
     projeto: &Projeto,
     parede: Id<Parede>,
     excluir: Option<Id<Abertura>>,
@@ -338,7 +343,7 @@ fn ocupados_da_parede(
 }
 
 /// A abertura de largura `largura` começando em `p` encosta em algum intervalo ocupado.
-fn sobrepoe(p: f64, largura: f64, ocupados: &[(f64, f64)]) -> bool {
+pub(crate) fn sobrepoe(p: f64, largura: f64, ocupados: &[(f64, f64)]) -> bool {
     ocupados
         .iter()
         .any(|&(o0, o1)| p < o1 - FOLGA_MM && o0 < p + largura - FOLGA_MM)
@@ -427,7 +432,7 @@ fn abre_para_referencia(parede: &Parede, toque: PontoPlanta) -> bool {
     (cruzamento > 0.0) == esquerda_e_referencia
 }
 
-fn trocado(lado: LadoPorta) -> LadoPorta {
+pub(crate) fn trocado(lado: LadoPorta) -> LadoPorta {
     match lado {
         LadoPorta::Esquerda => LadoPorta::Direita,
         LadoPorta::Direita => LadoPorta::Esquerda,

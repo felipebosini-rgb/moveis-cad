@@ -421,7 +421,10 @@ fn ciencia_a_todos_deixa_os_avisos_do_gcode_para_um_a_um() {
 // ---------------------------------------------------------------------------------------------
 
 fn de_exemplo() -> Perfil {
-    let p = perfis_de_fabrica().pop().expect("o último de fábrica");
+    let p = perfis_de_fabrica()
+        .into_iter()
+        .find(|p| p.identificacao.nome == NOME_DO_EXEMPLO_DE_CNC)
+        .expect("o de exemplo de CNC");
     assert_eq!(p.identificacao.nome, NOME_DO_EXEMPLO_DE_CNC);
     p
 }

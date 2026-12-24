@@ -10,7 +10,11 @@
 //! - Ordem determinística: fábrica (na ordem de [`perfis_de_fabrica`]), depois os da empresa por
 //!   nome (sem distinguir maiúsculas), desempate pelo nome exato.
 //! - [`CatalogoDePerfis::carregar_de`] nunca falha: arquivo ilegível, JSON quebrado, perfil
-//!   inválido ou nome repetido é ignorado e vai para [`CatalogoDePerfis::problemas`].
+//!   inválido ou nome repetido (de outro perfil da empresa) é ignorado e vai para
+//!   [`CatalogoDePerfis::problemas`].
+//! - Perfil da empresa com nome de um perfil de fábrica entra com outro nome, `<nome> (da empresa)`,
+//!   e o aviso vai para [`CatalogoDePerfis::avisos`]. Carregar não grava nada: o arquivo muda de nome
+//!   na próxima gravação.
 //! - [`CatalogoDePerfis::gravar_em`] escreve cada perfil num temporário (`.tmp`), força o disco (`sync_all`) e
 //!   renomeia, então um corte de energia não deixa JSON pela metade. Só apaga arquivos de perfis que o próprio
 //!   catálogo conhecia e que saíram dele (removidos ou renomeados); nunca arquivos com problema.
@@ -72,6 +76,9 @@ pub struct CatalogoDePerfis {
     fabrica: Vec<Perfil>,
     empresa: Vec<Perfil>,
     problemas: Vec<ProblemaDePerfil>,
+    /// Perfis da empresa que `carregar_de` renomeou por terem nome de fábrica. Ficam até o catálogo ser
+    /// carregado de novo; gravar não os apaga.
+    avisos: Vec<String>,
     /// Arquivo de cada perfil da empresa que existe (ou existiu) em disco, pela chave do nome.
     arquivos: BTreeMap<String, String>,
     /// A memória tem mudança que o disco pode não ter: algo mudou, ou a última gravação falhou.
@@ -92,6 +99,14 @@ fn chave(nome: &str) -> String {
     nome.trim().to_lowercase()
 }
 
+/// A marca de teste vale para a lista que foi testada: se o perfil que chega escreve outra lista que a
+/// guardada, a marca cai, mesmo que o perfil que chegou traga uma marca sua.
+fn tira_marca_se_mudou_a_lista(perfil: &mut Perfil, guardado: &Perfil) {
+    if !perfil.escreve_a_mesma_lista(guardado) {
+        perfil.situacao_do_teste = None;
+    }
+}
+
 fn eh_json(nome: &str) -> bool {
     nome.to_lowercase().ends_with(".json")
 }
@@ -103,6 +118,7 @@ impl CatalogoDePerfis {
             fabrica: perfis_de_fabrica(),
             empresa: Vec::new(),
             problemas: Vec::new(),
+            avisos: Vec::new(),
             arquivos: BTreeMap::new(),
             pendente: false,
             escritos: BTreeSet::new(),
@@ -121,6 +137,12 @@ impl CatalogoDePerfis {
     /// Arquivos que `carregar_de` ignorou, em ordem de nome de arquivo.
     pub fn problemas(&self) -> &[ProblemaDePerfil] {
         &self.problemas
+    }
+
+    /// Perfis da empresa que [`carregar_de`](Self::carregar_de) entrou com outro nome, porque o nome
+    /// era de um perfil de fábrica. Até o catálogo ser carregado de novo.
+    pub fn avisos(&self) -> &[String] {
+        &self.avisos
     }
 
     /// Todos, na ordem do catálogo: fábrica e depois empresa.
@@ -172,6 +194,8 @@ impl CatalogoDePerfis {
             .cloned()
             .ok_or_else(|| ErroCatalogo::Inexistente(nome_origem.to_owned()))?;
         copia.identificacao.nome = nome_novo.to_owned();
+        // A cópia costuma ser para outra central: a marca de teste é da lista original, não dela.
+        copia.situacao_do_teste = None;
         self.salvar_novo(copia)
     }
 
@@ -213,6 +237,7 @@ impl CatalogoDePerfis {
             Some(i) => {
                 let mut perfil = perfil;
                 perfil.identificacao.nome = nome;
+                tira_marca_se_mudou_a_lista(&mut perfil, &self.empresa[i]);
                 perfil.versao_formato = perfil.versao_necessaria();
                 self.empresa[i] = perfil.clone();
                 self.pendente = true;
@@ -315,6 +340,7 @@ impl CatalogoDePerfis {
         }
         let mut perfil = perfil;
         perfil.identificacao.nome = nome;
+        tira_marca_se_mudou_a_lista(&mut perfil, &self.empresa[antigo]);
         perfil.versao_formato = perfil.versao_necessaria();
         self.empresa[antigo] = perfil.clone();
         self.pendente = true;
@@ -359,9 +385,16 @@ impl CatalogoDePerfis {
             .filter(|n| eh_json(n))
             .collect();
         nomes.sort();
+        // Perfil com nome de fábrica: só depois do laço recebe outro nome, para não tomar o de um
+        // perfil da empresa que ainda não foi lido.
+        let mut de_fabrica: Vec<(String, Perfil)> = Vec::new();
         for arquivo in nomes {
             match Self::ler_perfil(&pasta.join(&arquivo)) {
                 Ok(perfil) => {
+                    if c.e_de_fabrica(&perfil.identificacao.nome) {
+                        de_fabrica.push((arquivo, perfil));
+                        continue;
+                    }
                     let k = chave(&perfil.identificacao.nome);
                     if c.buscar(&perfil.identificacao.nome).is_some() {
                         c.problemas.push(ProblemaDePerfil {
@@ -379,8 +412,30 @@ impl CatalogoDePerfis {
                 Err(mensagem) => c.problemas.push(ProblemaDePerfil { arquivo, mensagem }),
             }
         }
+        for (arquivo, perfil) in de_fabrica {
+            c.entrar_com_outro_nome(arquivo, perfil);
+        }
         c.ordenar();
         c
+    }
+
+    /// Põe na empresa um perfil lido do disco cujo nome é de fábrica: o nome vira `<nome> (da empresa)`
+    /// (ou `2`, `3`... se esse também estiver tomado). O arquivo continua o mesmo até a próxima gravação.
+    fn entrar_com_outro_nome(&mut self, arquivo: String, mut perfil: Perfil) {
+        let original = perfil.identificacao.nome.clone();
+        let mut novo = format!("{original} (da empresa)");
+        let mut n = 2u32;
+        while self.buscar(&novo).is_some() {
+            novo = format!("{original} (da empresa {n})");
+            n += 1;
+        }
+        self.avisos.push(format!(
+            "O seu perfil \"{original}\" passou a se chamar \"{novo}\", porque o programa já traz um perfil de fábrica com esse nome. Nada mais mudou nele."
+        ));
+        perfil.identificacao.nome = novo.clone();
+        self.arquivos.insert(chave(&novo), arquivo);
+        self.empresa.push(perfil);
+        self.pendente = true;
     }
 
     fn ler_perfil(caminho: &Path) -> Result<Perfil, String> {
@@ -486,7 +541,7 @@ mod testes {
     #[test]
     fn comeca_so_com_os_de_fabrica() {
         let c = CatalogoDePerfis::novo();
-        assert_eq!(c.fabrica().len(), 4);
+        assert_eq!(c.fabrica().len(), 6);
         assert!(c.empresa().is_empty());
         assert_eq!(c.nomes()[0], nome_de_fabrica());
         assert!(c.e_de_fabrica(&nome_de_fabrica().to_uppercase()));
@@ -577,7 +632,7 @@ mod testes {
         a.identificacao.nome = "C".into();
         c.substituir("A", a).expect("renomeia");
         assert_eq!(
-            c.nomes()[4..],
+            c.nomes()[6..],
             ["B".to_owned(), "C".to_owned()],
             "ordem por nome"
         );
@@ -688,7 +743,7 @@ mod testes {
         c.substituir("B", b).expect("renomeia");
         c.gravar_em(&pasta).expect("regrava");
         let lido = CatalogoDePerfis::carregar_de(&pasta);
-        assert_eq!(lido.nomes()[4..], ["B2".to_owned()]);
+        assert_eq!(lido.nomes()[6..], ["B2".to_owned()]);
         assert!(!pasta.join("A.json").exists());
         assert!(!pasta.join("B.json").exists());
         assert!(pasta.join("B2.json").exists());
@@ -739,7 +794,7 @@ mod testes {
         ruim.identificacao.nome = "Ruim".into();
         ruim.lista.colunas.clear();
         fs::write(pasta.join("ruim.json"), ruim.para_json()).expect("r");
-        // Nome igual ao de fábrica e nome repetido.
+        // Nome igual ao de fábrica (entra com outro nome, com aviso) e nome repetido (problema).
         let mut fab = bom.clone();
         fab.identificacao.nome = nome_de_fabrica();
         fs::write(pasta.join("fab.json"), fab.para_json()).expect("f");
@@ -751,12 +806,9 @@ mod testes {
             .iter()
             .map(|p| p.identificacao.nome.as_str())
             .collect();
-        assert_eq!(nomes, ["Bom"]);
+        assert_eq!(nomes, ["Bom", "Lista OpenCutList (da empresa)"]);
         let arquivos: Vec<&str> = c.problemas().iter().map(|p| p.arquivo.as_str()).collect();
-        assert_eq!(
-            arquivos,
-            ["bom2.json", "fab.json", "quebrado.json", "ruim.json"]
-        );
+        assert_eq!(arquivos, ["bom2.json", "quebrado.json", "ruim.json"]);
         assert!(c.problemas().iter().all(|p| !p.mensagem.is_empty()));
         // Gravar não toca nos arquivos com problema nem sobrescreve o nome deles.
         c.duplicar("Bom", "quebrado").expect("dup");
@@ -767,6 +819,203 @@ mod testes {
         );
         assert!(pasta.join("quebrado-2.json").exists());
         assert!(pasta.join("ruim.json").exists());
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn perfil_com_nome_de_fabrica_entra_com_outro_nome_e_aviso() {
+        let pasta = pasta_de_teste("nome-de-fabrica");
+        fs::create_dir_all(&pasta).expect("pasta");
+        let texto = da_empresa(" cortecloud ", 3).para_json();
+        fs::write(pasta.join("Cortecloud.json"), &texto).expect("escreve");
+        let mut c = CatalogoDePerfis::carregar_de(&pasta);
+        assert!(c.problemas().is_empty(), "{:?}", c.problemas());
+        let nomes: Vec<&str> = c
+            .empresa()
+            .iter()
+            .map(|p| p.identificacao.nome.as_str())
+            .collect();
+        assert_eq!(nomes, ["cortecloud (da empresa)"]);
+        assert_eq!(c.empresa()[0].medidas.casas_decimais, 3);
+        assert_eq!(
+            c.avisos(),
+            [
+                "O seu perfil \"cortecloud\" passou a se chamar \"cortecloud (da empresa)\", porque o programa já traz um perfil de fábrica com esse nome. Nada mais mudou nele."
+                    .to_owned()
+            ]
+        );
+        // Carregar não mexe no disco: o arquivo continua igual.
+        assert_eq!(arquivos_da(&pasta), ["Cortecloud.json"]);
+        assert_eq!(
+            fs::read_to_string(pasta.join("Cortecloud.json")).expect("lê"),
+            texto
+        );
+        // Gravar troca o arquivo pelo nome novo; recarregar não dá aviso e o conteúdo é o mesmo.
+        c.gravar_em(&pasta).expect("grava");
+        assert_eq!(arquivos_da(&pasta), ["cortecloud (da empresa).json"]);
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert!(lido.problemas().is_empty(), "{:?}", lido.problemas());
+        assert!(lido.avisos().is_empty());
+        assert_eq!(lido.empresa(), c.empresa());
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn renomear_nao_toma_o_nome_de_outro_perfil() {
+        let pasta = pasta_de_teste("nome-tomado");
+        fs::create_dir_all(&pasta).expect("pasta");
+        fs::write(
+            pasta.join("a.json"),
+            da_empresa("Cortecloud", 1).para_json(),
+        )
+        .expect("a");
+        fs::write(
+            pasta.join("z.json"),
+            da_empresa("Cortecloud (da empresa)", 2).para_json(),
+        )
+        .expect("z");
+        let c = CatalogoDePerfis::carregar_de(&pasta);
+        assert!(c.problemas().is_empty(), "{:?}", c.problemas());
+        let nomes: Vec<&str> = c
+            .empresa()
+            .iter()
+            .map(|p| p.identificacao.nome.as_str())
+            .collect();
+        // O espaço vem antes do parêntese, então "2)" sai antes de ")".
+        assert_eq!(
+            nomes,
+            ["Cortecloud (da empresa 2)", "Cortecloud (da empresa)"]
+        );
+        assert_eq!(
+            c.buscar("Cortecloud (da empresa 2)")
+                .expect("a")
+                .medidas
+                .casas_decimais,
+            1
+        );
+        assert_eq!(
+            c.buscar("Cortecloud (da empresa)")
+                .expect("z")
+                .medidas
+                .casas_decimais,
+            2
+        );
+        assert_eq!(c.avisos().len(), 1);
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn renomeado_sobrevive_a_incluir_e_gravar() {
+        let pasta = pasta_de_teste("renomeado-incluir");
+        fs::create_dir_all(&pasta).expect("pasta");
+        fs::write(
+            pasta.join("Cortecloud.json"),
+            da_empresa("Cortecloud", 3).para_json(),
+        )
+        .expect("escreve");
+        let mut c = CatalogoDePerfis::carregar_de(&pasta);
+        c.incluir_e_gravar(da_empresa("Outro", 1), &pasta)
+            .expect("inclui");
+        // Gravar não apaga o aviso.
+        assert_eq!(c.avisos().len(), 1);
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert!(lido.problemas().is_empty(), "{:?}", lido.problemas());
+        let nomes: Vec<&str> = lido
+            .empresa()
+            .iter()
+            .map(|p| p.identificacao.nome.as_str())
+            .collect();
+        assert_eq!(nomes, ["Cortecloud (da empresa)", "Outro"]);
+        assert_eq!(lido.empresa()[0].medidas.casas_decimais, 3);
+        assert_eq!(lido.empresa(), c.empresa());
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn dois_arquivos_com_o_mesmo_nome_de_fabrica_entram_os_dois() {
+        let pasta = pasta_de_teste("mesmo-nome-de-fabrica");
+        fs::create_dir_all(&pasta).expect("pasta");
+        fs::write(
+            pasta.join("a.json"),
+            da_empresa("Cortecloud", 1).para_json(),
+        )
+        .expect("a");
+        fs::write(
+            pasta.join("b.json"),
+            da_empresa("Cortecloud", 3).para_json(),
+        )
+        .expect("b");
+        let mut c = CatalogoDePerfis::carregar_de(&pasta);
+        assert!(c.problemas().is_empty(), "{:?}", c.problemas());
+        let nomes: Vec<&str> = c
+            .empresa()
+            .iter()
+            .map(|p| p.identificacao.nome.as_str())
+            .collect();
+        // O espaço vem antes do parêntese, então "2)" sai antes de ")".
+        assert_eq!(
+            nomes,
+            ["Cortecloud (da empresa 2)", "Cortecloud (da empresa)"]
+        );
+        assert_eq!(
+            c.buscar("Cortecloud (da empresa)")
+                .expect("a")
+                .medidas
+                .casas_decimais,
+            1
+        );
+        assert_eq!(
+            c.buscar("Cortecloud (da empresa 2)")
+                .expect("b")
+                .medidas
+                .casas_decimais,
+            3
+        );
+        // Um aviso por arquivo, na ordem dos arquivos.
+        assert_eq!(c.avisos().len(), 2);
+        assert!(
+            c.avisos()[0].contains("\"Cortecloud (da empresa)\""),
+            "{:?}",
+            c.avisos()
+        );
+        assert!(
+            c.avisos()[1].contains("\"Cortecloud (da empresa 2)\""),
+            "{:?}",
+            c.avisos()
+        );
+        c.gravar_em(&pasta).expect("grava");
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert!(lido.problemas().is_empty(), "{:?}", lido.problemas());
+        assert!(lido.avisos().is_empty());
+        assert_eq!(lido.empresa(), c.empresa());
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn renomeado_que_nao_grava_continua_no_arquivo_antigo() {
+        let pasta = pasta_de_teste("nome-de-fabrica-sem-disco");
+        fs::create_dir_all(&pasta).expect("pasta");
+        let texto = da_empresa("Cortecloud", 3).para_json();
+        fs::write(pasta.join("Cortecloud.json"), &texto).expect("escreve");
+        let mut c = CatalogoDePerfis::carregar_de(&pasta);
+        // O temporário do nome novo não pode ser escrito: a gravação falha.
+        let no_lugar = pasta.join("Cortecloud (da empresa).json.tmp");
+        fs::create_dir(&no_lugar).expect("no lugar do temporário");
+        assert!(c.gravar_em(&pasta).is_err());
+        assert_eq!(
+            fs::read_to_string(pasta.join("Cortecloud.json")).expect("lê"),
+            texto
+        );
+        // Recarregando, o perfil volta com o nome novo e o aviso.
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert_eq!(lido.avisos().len(), 1);
+        assert!(lido.problemas().is_empty(), "{:?}", lido.problemas());
+        // Tirado o obstáculo, a gravação leva só o arquivo com o nome novo, com as 3 casas.
+        fs::remove_dir(&no_lugar).expect("o disco volta");
+        c.gravar_em(&pasta).expect("grava");
+        assert_eq!(arquivos_da(&pasta), ["Cortecloud (da empresa).json"]);
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert_eq!(lido.empresa()[0].medidas.casas_decimais, 3);
         let _ = fs::remove_dir_all(&pasta);
     }
 

@@ -28,6 +28,24 @@ export struct MedidaCatUi {
     sombreada: bool,
 }
 
+// Uma linha de uma tabela em edição: os dois textos e o que a tela deixa fazer com ela.
+export struct LinhaTabelaCatUi {
+    limite: string,
+    valor: string,
+    // Dá para tirar a linha (a tabela tem mais de uma, e não é a aberta da quantidade).
+    pode-tirar: bool,
+    // A linha aberta da quantidade: mostra "acima disso" no lugar do campo de limite.
+    acima-disso: bool,
+}
+
+// Uma tabela da regra em edição (profundidade do tambor ou quantidade).
+export struct TabelaCatUi {
+    titulo: string,
+    cabecalho-limite: string,
+    cabecalho-valor: string,
+    linhas: [LinhaTabelaCatUi],
+}
+
 export global CatalogoUi {
     in property <bool> aberta: false;
     in property <string> resumo;
@@ -52,6 +70,11 @@ export global CatalogoUi {
     in property <bool> ficha-pode-levar: false;
     in property <bool> ficha-pode-desmarcar: false;
     in property <[MedidaCatUi]> ficha-medidas;
+    // A regra da ficha tem tabela (o botão "Editar tabelas").
+    in property <bool> pode-editar-tabelas: false;
+    // Há uma edição das tabelas aberta: a caixa mostra as tabelas, e não as medidas.
+    in property <bool> tabelas-em-edicao: false;
+    in property <[TabelaCatUi]> tabelas;
 
     callback abrir-tela();
     callback abrir-planilha();
@@ -65,6 +88,13 @@ export global CatalogoUi {
     callback marcar(string);
     callback desmarcar();
     callback levar-ao-projeto();
+    callback abrir-tabelas();
+    // Tabela, linha, coluna (0 = limite, 1 = valor) e o texto digitado.
+    callback celula-mudou(int, int, int, string);
+    callback acrescentar-linha(int);
+    callback tirar-linha(int, int);
+    callback salvar-tabelas();
+    callback cancelar-tabelas();
 }
 
 component SeloDeSituacao inherits Rectangle {
@@ -73,7 +103,6 @@ component SeloDeSituacao inherits Rectangle {
     height: 22px;
     border-radius: 4px;
     background: root.situacao == 1 ? #dcebd8 : (root.situacao == 2 ? Paleta.ambar-fundo : (root.situacao == 3 ? #f3d9d3 : Paleta.hover));
-    visible: root.situacao > 0;
     Text {
         text: root.situacao == 1 ? "NOVO" : (root.situacao == 2 ? "ALTERADO" : "REMOVIDO");
         font-family: Paleta.mono;
@@ -148,9 +177,9 @@ component LinhaDoCatalogo inherits Rectangle {
     }
 }
 
-// Uma medida da ficha: o nome de ficha à esquerda (560 px), o valor (mono) logo depois, alinhado
-// à direita (200 px; mais largo só se o valor com a nota não couber). Nome sem corte: a coluna
-// cresce para o nome mais longo.
+// Uma medida da ficha: o nome de ficha à esquerda, com largura mínima de 560 px; o valor (mono)
+// logo depois, alinhado à direita, com largura mínima de 200 px. Nome sem corte: a coluna cresce
+// para o nome mais longo.
 component LinhaDaFicha inherits Rectangle {
     in property <MedidaCatUi> medida;
     height: 26px;
@@ -192,7 +221,10 @@ export component TelaCatalogo inherits Dialogo {
         init => { self.focus(); }
         key-pressed(ev) => {
             if (ev.text == Key.Escape) {
-                if (CatalogoUi.ficha-aberta) {
+                if (CatalogoUi.ficha-aberta && CatalogoUi.tabelas-em-edicao) {
+                    CatalogoUi.cancelar-tabelas();
+                    esc.focus();
+                } else if (CatalogoUi.ficha-aberta) {
                     CatalogoUi.voltar-lista();
                     // Com o campo do nome focado, o Esc não passa por aqui: o foco volta a esta tela.
                     esc.focus();
@@ -219,7 +251,7 @@ export component TelaCatalogo inherits Dialogo {
                         color: Paleta.petroleo;
                     }
                     Text {
-                        text: "Chapas, fitas e ferragens. A planilha é a fonte: o que ela não traz sai do catálogo (os projetos já feitos guardam a sua cópia).";
+                        text: "Chapas, fitas e ferragens. A planilha é a fonte: o que ela não traz sai do catálogo (os projetos já feitos guardam a sua cópia). As tabelas da furação se editam na ficha.";
                         font-family: Paleta.sans;
                         font-size: 13px;
                         color: Paleta.texto-suave;
@@ -352,7 +384,9 @@ export component TelaCatalogo inherits Dialogo {
                         overflow: elide;
                     }
                     Text {
-                        text: "Compare cada medida com a ficha técnica do fabricante. Se alguma estiver diferente, corrija na planilha antes de marcar.";
+                        text: CatalogoUi.pode-editar-tabelas
+                            ? "Compare cada medida com a ficha técnica do fabricante. Se alguma estiver diferente, corrija na planilha (ou em Editar tabelas) antes de marcar."
+                            : "Compare cada medida com a ficha técnica do fabricante. Se alguma estiver diferente, corrija na planilha antes de marcar.";
                         font-family: Paleta.sans;
                         font-size: 13px;
                         color: Paleta.texto;
@@ -376,7 +410,7 @@ export component TelaCatalogo inherits Dialogo {
                     // A contagem diz se há mais linhas do que cabe: ninguém marca achando que viu tudo.
                     // Lê o estado `ha-mais-linhas` (o ScrollView o atualiza): ler a altura do layout
                     // direto aqui fecha um laço de dependência no Slint.
-                    Text {
+                    if !CatalogoUi.tabelas-em-edicao: Text {
                         text: (CatalogoUi.ficha-medidas.length == 1 ? "1 medida" : CatalogoUi.ficha-medidas.length + " medidas") + (root.ha-mais-linhas ? "; role para ver todas" : "");
                         font-family: Paleta.sans;
                         font-size: 12px;
@@ -387,7 +421,7 @@ export component TelaCatalogo inherits Dialogo {
                         border-radius: 6px;
                         border-width: 1px;
                         border-color: Paleta.borda;
-                        sv := ScrollView {
+                        if !CatalogoUi.tabelas-em-edicao: sv := ScrollView {
                             // A barra aparece sempre que houver o que rolar.
                             vertical-scrollbar-policy: as-needed;
                             content-height: medidas.preferred-height + 12px;
@@ -401,11 +435,100 @@ export component TelaCatalogo inherits Dialogo {
                                 for m in CatalogoUi.ficha-medidas: LinhaDaFicha { medida: m; }
                             }
                         }
+                        // A edição das tabelas: a mesma caixa rolável mostra as tabelas da regra.
+                        if CatalogoUi.tabelas-em-edicao: ScrollView {
+                            horizontal-scrollbar-policy: always-off;
+                            vertical-scrollbar-policy: as-needed;
+                            content-height: tabelas-caixa.preferred-height + 12px;
+                            tabelas-caixa := VerticalLayout {
+                                padding: 6px;
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                spacing: 14px;
+                                alignment: start;
+                                for t[ti] in CatalogoUi.tabelas: VerticalLayout {
+                                    spacing: 4px;
+                                    Text {
+                                        text: t.titulo;
+                                        font-family: Paleta.sans;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: Paleta.petroleo;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        height: 20px;
+                                        Text {
+                                            width: 200px;
+                                            text: t.cabecalho-limite;
+                                            font-family: Paleta.sans;
+                                            font-size: 12px;
+                                            color: Paleta.rotulo;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            width: 200px;
+                                            text: t.cabecalho-valor;
+                                            font-family: Paleta.sans;
+                                            font-size: 12px;
+                                            color: Paleta.rotulo;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    for l[li] in t.linhas: HorizontalLayout {
+                                        spacing: 8px;
+                                        height: 36px;
+                                        if !l.acima-disso: LineEdit {
+                                            width: 200px;
+                                            text: l.limite;
+                                            edited(digitado) => { CatalogoUi.celula-mudou(ti, li, 0, digitado); }
+                                        }
+                                        if l.acima-disso: Text {
+                                            width: 200px;
+                                            text: "acima disso";
+                                            font-family: Paleta.sans;
+                                            font-size: 13px;
+                                            color: Paleta.texto-suave;
+                                            vertical-alignment: center;
+                                        }
+                                        LineEdit {
+                                            width: 200px;
+                                            text: l.valor;
+                                            edited(digitado) => { CatalogoUi.celula-mudou(ti, li, 1, digitado); }
+                                        }
+                                        if l.pode-tirar: VerticalLayout {
+                                            // Centrado na altura do campo ao lado (36 px).
+                                            alignment: center;
+                                            horizontal-stretch: 0;
+                                            Botao {
+                                                texto: "Tirar";
+                                                altura: 30px;
+                                                compacto: true;
+                                                clicado => { esc.focus(); CatalogoUi.tirar-linha(ti, li); }
+                                            }
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    // Largura do próprio texto, à esquerda: o botão não estica.
+                                    HorizontalLayout {
+                                        Botao {
+                                            horizontal-stretch: 0;
+                                            texto: "Acrescentar linha";
+                                            altura: 30px;
+                                            compacto: true;
+                                            clicado => { esc.focus(); CatalogoUi.acrescentar-linha(ti); }
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                }
+                            }
+                        }
                     }
                     // Com a ficha já conferida, não há o que marcar: somem "Quem conferiu", a data e o botão.
-                    if !CatalogoUi.ficha-conferida: HorizontalLayout {
+                    // Em edição das tabelas, somem também: a edição tem a própria barra de botões.
+                    if !CatalogoUi.ficha-conferida && !CatalogoUi.tabelas-em-edicao: HorizontalLayout {
                         spacing: 10px;
-                        height: 36px;
+                        height: 44px;
                         Text {
                             text: "Quem conferiu";
                             font-family: Paleta.sans;
@@ -413,10 +536,14 @@ export component TelaCatalogo inherits Dialogo {
                             color: Paleta.rotulo;
                             vertical-alignment: center;
                         }
-                        quem := LineEdit {
-                            width: 260px;
-                            text: CatalogoUi.ficha-quem;
-                            placeholder-text: "nome de quem conferiu";
+                        // O campo centrado na linha de 44 px, junto dos textos.
+                        VerticalLayout {
+                            alignment: center;
+                            quem := LineEdit {
+                                width: 260px;
+                                text: CatalogoUi.ficha-quem;
+                                placeholder-text: "nome de quem conferiu";
+                            }
                         }
                         Text {
                             text: "Data de hoje: " + CatalogoUi.ficha-data;
@@ -436,16 +563,29 @@ export component TelaCatalogo inherits Dialogo {
                     HorizontalLayout {
                         spacing: 8px;
                         height: 44px;
-                        if CatalogoUi.ficha-pode-desmarcar: Botao {
+                        if !CatalogoUi.tabelas-em-edicao && CatalogoUi.ficha-pode-desmarcar: Botao {
                             texto: "Desmarcar";
                             clicado => { esc.focus(); CatalogoUi.desmarcar(); }
                         }
-                        if CatalogoUi.ficha-pode-levar: Botao {
+                        if !CatalogoUi.tabelas-em-edicao && CatalogoUi.ficha-pode-levar: Botao {
                             texto: "Levar ao projeto";
                             clicado => { esc.focus(); CatalogoUi.levar-ao-projeto(); }
                         }
+                        if !CatalogoUi.tabelas-em-edicao && CatalogoUi.pode-editar-tabelas: Botao {
+                            texto: "Editar tabelas";
+                            clicado => { esc.focus(); CatalogoUi.abrir-tabelas(); }
+                        }
+                        if CatalogoUi.tabelas-em-edicao: Botao {
+                            texto: "Cancelar";
+                            clicado => { esc.focus(); CatalogoUi.cancelar-tabelas(); }
+                        }
                         Rectangle { horizontal-stretch: 1; }
-                        Botao {
+                        if CatalogoUi.tabelas-em-edicao: Botao {
+                            texto: "Salvar medidas";
+                            ativo: true;
+                            clicado => { esc.focus(); CatalogoUi.salvar-tabelas(); }
+                        }
+                        if !CatalogoUi.tabelas-em-edicao: Botao {
                             texto: "Voltar à lista";
                             clicado => { esc.focus(); CatalogoUi.voltar-lista(); }
                         }
@@ -509,7 +649,7 @@ export component TelaCatalogo inherits Dialogo {
                     habilitado: CatalogoUi.previa-muda;
                     clicado => { CatalogoUi.aplicar(); }
                 }
-                Botao {
+                if !CatalogoUi.tabelas-em-edicao: Botao {
                     texto: "Fechar";
                     clicado => { CatalogoUi.fechar(); }
                 }

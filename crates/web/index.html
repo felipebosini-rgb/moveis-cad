@@ -528,6 +528,28 @@
         .campo-medida { flex: 1 1 0; min-height: 44px; display: flex; flex-direction: column; align-items: flex-start; padding: 4px 8px; border: 2px solid #d8d2c4; border-radius: 8px; background: #fff; font-size: 14px; }
         .campo-medida.ativo { border-color: var(--azul); }
         .campo-medida strong { font-size: 28px; font-weight: 700; }
+        /* O painel de uma abertura na parede: grade de 6 colunas; cada linha leva a sua classe de largura (campo-col-N). */
+        .campos-da-parede { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+        .campos-da-parede .campo-col-6 { grid-column: span 6; }
+        .campos-da-parede .campo-col-3 { grid-column: span 3; }
+        .campos-da-parede .campo-col-2 { grid-column: span 2; }
+        /* O teclado dos painéis da vista, para caber em paisagem: 4 colunas. Os dígitos nas 3 primeiras (na ordem de
+           sempre), "⌫" na 4ª nas fileiras 1 e 2, "Limpar" na 4ª nas fileiras 3 e 4; na 4ª fileira, "," na 1ª e "0" na
+           2ª e 3ª. Posição por nth-child, só neste prefixo: `teclado()` não muda. */
+        .teclado-compacto .teclado-medida { grid-template-columns: repeat(4, minmax(44px, 1fr)); }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(1) { grid-column: 1; grid-row: 1; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(2) { grid-column: 2; grid-row: 1; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(3) { grid-column: 3; grid-row: 1; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(4) { grid-column: 1; grid-row: 2; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(5) { grid-column: 2; grid-row: 2; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(6) { grid-column: 3; grid-row: 2; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(7) { grid-column: 1; grid-row: 3; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(8) { grid-column: 2; grid-row: 3; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(9) { grid-column: 3; grid-row: 3; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(10) { grid-column: 1; grid-row: 4; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(11) { grid-column: 2 / 4; grid-row: 4; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(12) { grid-column: 4; grid-row: 1 / span 2; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(13) { grid-column: 4; grid-row: 3 / span 2; }
         .numero-do-painel { font-size: 28px; font-weight: 700; }
         .escolhas { display: flex; flex-wrap: wrap; gap: 8px; }
         .escolha { min-width: 44px; min-height: 44px; padding: 0 10px; border: 2px solid var(--azul); border-radius: 8px; background: #fff; color: var(--azul); font-size: 17px; }

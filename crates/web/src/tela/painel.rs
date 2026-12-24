@@ -137,7 +137,7 @@ pub(super) enum Acao {
 /// Uma ação sem argumento de dados, como o painel a passa à folha.
 pub(super) type Quando = Rc<dyn Fn(Acao)>;
 
-fn botao(quando: &Quando, rotulo: &str, acao: Acao, classe: &'static str) -> AnyView {
+pub(super) fn botao(quando: &Quando, rotulo: &str, acao: Acao, classe: &'static str) -> AnyView {
     let quando = Rc::clone(quando);
     let rotulo = rotulo.to_owned();
     view! {
@@ -147,7 +147,7 @@ fn botao(quando: &Quando, rotulo: &str, acao: Acao, classe: &'static str) -> Any
 }
 
 /// O teclado numérico da medida e da abertura: 0 a 9, vírgula, apagar um dígito e limpar. Botões de 44 px ou mais.
-fn teclado(quando: &Quando) -> AnyView {
+pub(super) fn teclado(quando: &Quando) -> AnyView {
     let digitos = [1u8, 2, 3, 4, 5, 6, 7, 8, 9];
     let mut teclas: Vec<AnyView> = digitos
         .iter()
@@ -293,7 +293,7 @@ pub(super) fn painel_view(
 
 /// A moldura de todo painel: o miolo (título e conteúdo, que rola) e o rodapé com as ações (sempre à vista).
 /// `titulo` aparece no topo do miolo; `aria` é o nome do diálogo.
-fn moldura(
+pub(super) fn moldura(
     titulo: &str,
     aria: &str,
     posicao: PosicaoDoPainel,

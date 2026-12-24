@@ -622,6 +622,19 @@ pub fn texto_dos_codigos(r: &ResumoDosCodigos) -> String {
             }
         ));
     }
+    // Ferragem com outra medida: a cópia do projeto se atualiza pela tela do catálogo (a chapa e a
+    // fita não, por isso a frase só aparece quando há ferragem).
+    if r.ferragens_com_outra_medida == 1 {
+        frases.push(
+            "Para a ferragem, atualize a cópia em Móveis > Catálogo da empresa > Atualizar ferragens do projeto."
+                .to_owned(),
+        );
+    } else if r.ferragens_com_outra_medida > 1 {
+        frases.push(
+            "Para as ferragens, atualize as cópias em Móveis > Catálogo da empresa > Atualizar ferragens do projeto."
+                .to_owned(),
+        );
+    }
     frases.join(" ")
 }
 
@@ -2704,6 +2717,7 @@ mod testes {
             mudam,
             perdem_codigo: perdem,
             com_outra_medida: medida,
+            ferragens_com_outra_medida: 0,
         };
         assert_eq!(
             texto_dos_codigos(&r(1, 1, 0)),
@@ -2725,11 +2739,68 @@ mod testes {
     }
 
     #[test]
+    fn texto_dos_codigos_com_uma_ferragem_aponta_a_atualizacao() {
+        let r = ResumoDosCodigos {
+            mudam: 0,
+            perdem_codigo: 0,
+            com_outra_medida: 1,
+            ferragens_com_outra_medida: 1,
+        };
+        assert_eq!(
+            texto_dos_codigos(&r),
+            "1 item tem outra medida no catálogo: o código dele não será trazido. Para a ferragem, atualize a cópia em Móveis > Catálogo da empresa > Atualizar ferragens do projeto."
+        );
+    }
+
+    #[test]
+    fn texto_dos_codigos_com_duas_ferragens_aponta_as_copias() {
+        let r = ResumoDosCodigos {
+            mudam: 0,
+            perdem_codigo: 0,
+            com_outra_medida: 2,
+            ferragens_com_outra_medida: 2,
+        };
+        assert_eq!(
+            texto_dos_codigos(&r),
+            "2 itens têm outra medida no catálogo: o código deles não será trazido. Para as ferragens, atualize as cópias em Móveis > Catálogo da empresa > Atualizar ferragens do projeto."
+        );
+    }
+
+    #[test]
+    fn texto_dos_codigos_so_com_chapa_ou_fita_continua_como_era() {
+        let r = ResumoDosCodigos {
+            mudam: 0,
+            perdem_codigo: 0,
+            com_outra_medida: 2,
+            ferragens_com_outra_medida: 0,
+        };
+        assert_eq!(
+            texto_dos_codigos(&r),
+            "2 itens têm outra medida no catálogo: o código deles não será trazido."
+        );
+    }
+
+    #[test]
+    fn texto_dos_codigos_mistura_chapa_e_ferragem_aponta_so_a_ferragem() {
+        let r = ResumoDosCodigos {
+            mudam: 0,
+            perdem_codigo: 0,
+            com_outra_medida: 3,
+            ferragens_com_outra_medida: 1,
+        };
+        assert_eq!(
+            texto_dos_codigos(&r),
+            "3 itens têm outra medida no catálogo: o código deles não será trazido. Para a ferragem, atualize a cópia em Móveis > Catálogo da empresa > Atualizar ferragens do projeto."
+        );
+    }
+
+    #[test]
     fn botao_so_com_sistema_e_so_com_mudanca() {
         let um = ResumoDosCodigos {
             mudam: 1,
             perdem_codigo: 0,
             com_outra_medida: 0,
+            ferragens_com_outra_medida: 0,
         };
         // Sem sistema no perfil, a linha e o botão não aparecem, mesmo com mudança.
         assert_eq!(
@@ -2744,6 +2815,7 @@ mod testes {
             mudam: 0,
             perdem_codigo: 0,
             com_outra_medida: 1,
+            ferragens_com_outra_medida: 0,
         };
         let (texto, mostrar, trazer) = painel_dos_codigos(true, &medida);
         assert!(mostrar && !trazer);
@@ -2762,6 +2834,7 @@ mod testes {
             mudam: 3,
             perdem_codigo: 0,
             com_outra_medida: 0,
+            ferragens_com_outra_medida: 0,
         };
         assert_eq!(
             texto_da_troca_de_codigos(&Ok(trazidos)),
@@ -2771,6 +2844,7 @@ mod testes {
             mudam: 3,
             perdem_codigo: 1,
             com_outra_medida: 0,
+            ferragens_com_outra_medida: 0,
         };
         assert_eq!(
             texto_da_troca_de_codigos(&Ok(trazidos_com_perda)),

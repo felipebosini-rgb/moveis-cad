@@ -357,6 +357,40 @@ fn apagar_a_conferencia_desfaz_e_refaz() {
 }
 
 #[test]
+fn desfazer_e_refazer_a_troca_de_regra_com_a_mesma_marca_nao_apagam_a_conferencia() {
+    let (mut p, item) = projeto_com_item_conferido();
+    let antes = p.clone();
+    // Regra nova: a marca sai, como em toda troca de regra.
+    let (_, primeira) = p
+        .transacao("regra", |tx| {
+            tx.alterar(item, |i| i.regra = RegraFuracao::cavilha())
+        })
+        .unwrap();
+    assert!(p.obter(item).unwrap().conferido_em.is_none());
+    // A mesma marca (mesma pessoa, mesmo dia) volta numa segunda transação.
+    let (_, segunda) = p
+        .transacao("conferir", |tx| {
+            tx.alterar(item, |i| i.conferido_em = Some(conferencia()))
+        })
+        .unwrap();
+    let depois = p.clone();
+    let mut registro = primeira;
+    registro
+        .fundir(segunda)
+        .expect("os dois registros se fundem");
+    // Desfazer o registro fundido volta ao projeto de antes, com a marca.
+    p.aplicar(&registro.inverso()).expect("desfaz");
+    assert_eq!(p, antes, "desfazer não pode apagar a conferência");
+    // Refazer dá o projeto de depois.
+    p.aplicar(&registro).expect("refaz");
+    assert_eq!(p, depois);
+    // O registro aplicado num clone do projeto de antes dá o de depois.
+    let mut copia = antes.clone();
+    copia.aplicar(&registro).expect("aplica no clone");
+    assert_eq!(copia, depois);
+}
+
+#[test]
 fn regra_nova_com_conferencia_renovada_na_mesma_transacao_e_respeitada() {
     let (mut p, item) = projeto_com_item_conferido();
     let mut h = Historico::novo(100);

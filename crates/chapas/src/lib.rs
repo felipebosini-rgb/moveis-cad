@@ -54,7 +54,7 @@ pub use motor::{
     PrevisaoDoMotor, chave_ferragem, chaves_previstas, geometria_dos_vaos, gerar,
 };
 pub use pendencia::{CodigoPendencia, Pendencia};
-pub use verificacao::{Achado, verificar, verificar_moveis};
+pub use verificacao::{Achado, itens_usados, verificar, verificar_moveis};
 
 /// Versão do motor de caixa. Sobe sempre que uma mudança no programa puder alterar as
 /// chapas, ferragens ou usinagens geradas para uma mesma receita. É gravada em

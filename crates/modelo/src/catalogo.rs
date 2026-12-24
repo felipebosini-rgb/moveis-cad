@@ -355,7 +355,8 @@ impl ItemFerragem {
     /// Apaga a conferência se a regra de furação é diferente da de `anterior` e a conferência
     /// não foi renovada (continua igual à de `anterior`): quem muda uma medida precisa
     /// conferir de novo. Devolve se apagou. Conferência nova, posta junto com a regra
-    /// nova, é respeitada. A transação chama esta função para todo item alterado.
+    /// nova, é respeitada. A transação chama esta função para todo item alterado pela pessoa; ao
+    /// reaplicar um registro (desfazer, refazer, recuperação), não.
     pub fn sem_conferencia_se_regra_mudou(&mut self, anterior: &ItemFerragem) -> bool {
         if self.conferido_em.is_some()
             && self.conferido_em == anterior.conferido_em

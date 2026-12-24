@@ -13,12 +13,14 @@
 //! não aparecer aqui.
 
 use modelo::{
-    Conferencia, FixacaoDeCanto, FixacaoTrilho, LadoDeReferencia, Medida, ProfundidadeTambor,
-    ReferenciaDeProfundidade, RegraCavilha, RegraCorredicaTelescopica, RegraDobradicaCaneco,
-    RegraDobradicaDeLigacao, RegraFerragemDeCanto, RegraFuracao, RegraMinifix,
-    RegraParafusoMontagem, RegraPistao, RegraPuxador, RegraSuporteCabideiro,
+    Conferencia, FixacaoDeCanto, FixacaoTrilho, ItemFerragem, LadoDeReferencia, Medida,
+    ProfundidadeTambor, ReferenciaDeProfundidade, RegraCavilha, RegraCorredicaTelescopica,
+    RegraDobradicaCaneco, RegraDobradicaDeLigacao, RegraFerragemDeCanto, RegraFuracao,
+    RegraMinifix, RegraParafusoMontagem, RegraPistao, RegraPuxador, RegraSuporteCabideiro,
     RegraSuportePrateleira, RegraTrilho, RegraTuboCabideiro, TabelaQuantidade, TipoFerragemDeCanto,
 };
+
+use crate::empresa::texto_dos_codigos_externos;
 
 /// Uma linha da ficha: o nome de ficha técnica e o valor pronto para ler.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -694,6 +696,125 @@ fn palavra_quantidade(v: &mut Vec<MedidaDaFicha>, nome: String, quantidade: u8) 
         nome,
         valor: quantidade.to_string(),
     });
+}
+
+/// Uma linha que muda de um item para outro. `None` do lado em que a linha não existe (faixa de
+/// tabela que entrou ou saiu da regra).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MudancaDaFicha {
+    pub nome: String,
+    pub antes: Option<String>,
+    pub depois: Option<String>,
+}
+
+/// O que muda de um item de ferragem para outro, como a tela o mostra. Primeiro os campos fora da
+/// regra que diferem (nome, tipo, unidade, peças por unidade, códigos em outros sistemas e forma no
+/// desenho 3D), depois as medidas da regra, casadas pelo nome. Código, revisão e conferência não
+/// entram: não são o que a ficha técnica mostra.
+pub fn mudancas_do_item(antes: &ItemFerragem, depois: &ItemFerragem) -> Vec<MudancaDaFicha> {
+    // Sem `..`: campo novo no item não compila enquanto não passar por aqui.
+    let ItemFerragem {
+        nome: nome_antes,
+        codigo: _,
+        revisao: _,
+        tipo: tipo_antes,
+        unidade: unidade_antes,
+        pecas_por_unidade: pecas_antes,
+        codigos_externos: codigos_antes,
+        regra: regra_antes,
+        conferido_em: _,
+        forma: forma_antes,
+    } = antes;
+    let ItemFerragem {
+        nome: nome_depois,
+        codigo: _,
+        revisao: _,
+        tipo: tipo_depois,
+        unidade: unidade_depois,
+        pecas_por_unidade: pecas_depois,
+        codigos_externos: codigos_depois,
+        regra: regra_depois,
+        conferido_em: _,
+        forma: forma_depois,
+    } = depois;
+
+    let mut mudancas = Vec::new();
+    troca_de_texto(
+        &mut mudancas,
+        "Nome",
+        nome_antes.clone(),
+        nome_depois.clone(),
+    );
+    troca_de_texto(
+        &mut mudancas,
+        "Tipo",
+        tipo_antes.clone(),
+        tipo_depois.clone(),
+    );
+    troca_de_texto(
+        &mut mudancas,
+        "Unidade de compra",
+        unidade_antes.clone(),
+        unidade_depois.clone(),
+    );
+    troca_de_texto(
+        &mut mudancas,
+        "Peças por unidade",
+        pecas_antes.to_string(),
+        pecas_depois.to_string(),
+    );
+    troca_de_texto(
+        &mut mudancas,
+        "Códigos em outros sistemas",
+        texto_dos_codigos_externos(codigos_antes).unwrap_or_else(|| "nenhum".to_owned()),
+        texto_dos_codigos_externos(codigos_depois).unwrap_or_else(|| "nenhum".to_owned()),
+    );
+    if forma_antes != forma_depois {
+        mudancas.push(MudancaDaFicha {
+            nome: "Forma no desenho 3D".to_owned(),
+            antes: Some("a do projeto".to_owned()),
+            depois: Some("a do catálogo".to_owned()),
+        });
+    }
+
+    let medidas_antes = medidas_da_regra(regra_antes);
+    let medidas_depois = medidas_da_regra(regra_depois);
+    for d in &medidas_depois {
+        match medidas_antes.iter().find(|a| a.nome == d.nome) {
+            Some(a) if a.valor == d.valor => {}
+            Some(a) => mudancas.push(MudancaDaFicha {
+                nome: d.nome.clone(),
+                antes: Some(a.valor.clone()),
+                depois: Some(d.valor.clone()),
+            }),
+            None => mudancas.push(MudancaDaFicha {
+                nome: d.nome.clone(),
+                antes: None,
+                depois: Some(d.valor.clone()),
+            }),
+        }
+    }
+    for a in &medidas_antes {
+        if !medidas_depois.iter().any(|d| d.nome == a.nome) {
+            mudancas.push(MudancaDaFicha {
+                nome: a.nome.clone(),
+                antes: Some(a.valor.clone()),
+                depois: None,
+            });
+        }
+    }
+    mudancas
+}
+
+/// Uma linha de texto que muda: só entra se os dois lados são diferentes.
+fn troca_de_texto(mudancas: &mut Vec<MudancaDaFicha>, nome: &str, antes: String, depois: String) {
+    if antes != depois {
+        mudancas.push(MudancaDaFicha {
+            nome: nome.to_owned(),
+            antes: Some(antes),
+            depois: Some(depois),
+        });
+    }
 }
 
 /// Confere o conferente: os espaços das pontas saem, os espaços internos e os caracteres de

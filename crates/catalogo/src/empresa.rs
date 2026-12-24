@@ -297,6 +297,39 @@ pub fn e_marcenaria_app(chave: &str) -> bool {
     chave == "marcenaria app" || chave == SISTEMA_MARCENARIA_APP
 }
 
+/// Os códigos de um item em outros sistemas, em ordem de sistema (pela chave), como "Leo (SP) L-1".
+/// O Marcenaria App aparece com o nome dele. `None` se o item não tem nenhum.
+pub fn texto_dos_codigos_externos(codigos: &BTreeMap<String, String>) -> Option<String> {
+    let mut pares: Vec<(&String, &String)> = codigos
+        .iter()
+        .filter(|(_, codigo)| !codigo.trim().is_empty())
+        .collect();
+    if pares.is_empty() {
+        return None;
+    }
+    pares.sort_by(|(a, _), (b, _)| {
+        chave_do_sistema(a)
+            .cmp(&chave_do_sistema(b))
+            .then_with(|| a.cmp(b))
+    });
+    Some(
+        pares
+            .iter()
+            .map(|(sistema, codigo)| format!("{} {codigo}", nome_do_sistema(sistema)))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+}
+
+/// O nome de um sistema como a pessoa o lê (o Marcenaria App tem o nome dele).
+pub fn nome_do_sistema(sistema: &str) -> &str {
+    if e_marcenaria_app(&chave_do_sistema(sistema)) {
+        "Marcenaria App"
+    } else {
+        sistema
+    }
+}
+
 /// Mesma medida de material: chapa com a mesma espessura, comprimento, largura e veio; fita com a
 /// mesma largura e espessura. Outro tipo não tem medida que compare. É a regra que decide se um
 /// código de outro sistema vale para o item (a planilha e o `editor` usam esta mesma).

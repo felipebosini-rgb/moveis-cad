@@ -25,6 +25,7 @@ pub mod croqui_tela;
 pub mod elevacao_tela;
 pub mod gesto;
 pub mod guarda;
+pub mod medir_parede;
 pub mod opfs;
 pub mod orbita;
 pub mod planta;

@@ -13,6 +13,7 @@ use croqui::itens::{Item, ModeloDeAbertura};
 use croqui::medidas::{Alvo, Cota, Previa, Situacao, Trava};
 use js_sys::{Array, Function, Reflect};
 use leptos::prelude::*;
+use leptos::reactive::owner::LocalStorage;
 use modelo::{Abertura, Fase, Id, LadoPorta, Nivel, Parede, PontoPlanta, Projeto};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
@@ -47,10 +48,10 @@ const BORDA_DA_FOLHA: f64 = 1.0;
 
 /// Onde a folha está na tela (já sem a borda) e o tamanho do desenho.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Medida {
-    esquerda: f64,
-    topo: f64,
-    tela: Tela,
+pub(super) struct Medida {
+    pub(super) esquerda: f64,
+    pub(super) topo: f64,
+    pub(super) tela: Tela,
 }
 
 /// O que a folha precisa para tratar um evento: o contexto, o projeto da aba, a vista e a tinta em curso.
@@ -197,13 +198,8 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
         }
     });
 
-    // A falha do aparelho (a fila parou) aparece na folha, como falha que a pessoa fecha com o "×". Cada
-    // erro aparece uma vez (ver `abas::avisar_parada_do_aparelho`), então montar a folha de novo não o repete.
-    Effect::new(move |_| {
-        if let Some(erro) = ctx.situacao.get().erro {
-            abas::avisar_parada_do_aparelho(ctx, id, super::texto_da_falha_do_aparelho(&erro));
-        }
-    });
+    // A falha do aparelho (a fila parou) aparece na folha, como falha que a pessoa fecha com o "×".
+    Effect::new(move |_| avisar_falha_do_aparelho(ctx, id));
 
     // A planta só é refeita quando o projeto muda ou o nível muda, nunca a cada movimento da câmera.
     Effect::new(move |_| {
@@ -425,42 +421,8 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                         ferramenta.set(f);
                     }),
                 )}
-                {move || {
-                    let _ = rev.get();
-                    let desfazer = abas::nome_do_desfazer(ctx, id);
-                    let rotulo = desfazer
-                        .as_ref()
-                        .map(|nome| format!("Desfazer {nome}"))
-                        .unwrap_or_else(|| "Desfazer".to_owned());
-                    view! {
-                        <button
-                            class="botao secundario"
-                            disabled=desfazer.is_none()
-                            aria-label=rotulo
-                            on:click=move |_| abas::desfazer(ctx, id)
-                        >
-                            "Desfazer"
-                        </button>
-                    }
-                }}
-                {move || {
-                    let _ = rev.get();
-                    let refazer = abas::nome_do_refazer(ctx, id);
-                    let rotulo = refazer
-                        .as_ref()
-                        .map(|nome| format!("Refazer {nome}"))
-                        .unwrap_or_else(|| "Refazer".to_owned());
-                    view! {
-                        <button
-                            class="botao secundario"
-                            disabled=refazer.is_none()
-                            aria-label=rotulo
-                            on:click=move |_| abas::refazer(ctx, id)
-                        >
-                            "Refazer"
-                        </button>
-                    }
-                }}
+                {botao_desfazer(ctx, id, rev, StoredValue::new_local(Rc::new(move || abas::desfazer(ctx, id))))}
+                {botao_refazer(ctx, id, rev)}
                 <button
                     class="botao secundario"
                     on:click=move |_| ajustar(ctx, id, s, tela.get_untracked(), provisorio)
@@ -510,37 +472,11 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                         </button>
                     }
                 }}
-                {move || {
-                    let _ = rev.get();
-                    let pendentes = abas::alteracoes_pendentes(ctx, t_salvar_id);
-                    (!abas::somente_leitura(ctx, t_salvar_id)).then(|| {
-                        view! {
-                            <button class="botao" on:click=move |_| {
-                                let _ = abas::salvar_id(ctx, t_salvar_id);
-                            }>
-                                {if pendentes { "Salvar alterações" } else { "Salvar" }}
-                            </button>
-                        }
-                    })
-                }}
+                {botao_salvar(ctx, t_salvar_id, rev)}
             </div>
             <div class="folha-caixa">
                 <div class="faixas-folha">
-                    {move || s.falha.get().map(|falha| {
-                        view! {
-                            <div class="faixa-folha faixa-falha" role="status">
-                                <span>{falha.texto}</span>
-                                <button
-                                    type="button"
-                                    class="faixa-fechar"
-                                    aria-label="Fechar aviso"
-                                    on:click=move |_| abas::fechar_aviso_da_folha(ctx, id)
-                                >
-                                    "×"
-                                </button>
-                            </div>
-                        }
-                    })}
+                    {faixa_da_falha(ctx, id, s)}
                     {move || {
                         let atual = rev.get();
                         let nivel = s.nivel.get();
@@ -744,6 +680,94 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
         </section>
     }
     .into_any()
+}
+
+/// O botão "Desfazer" da barra. `ao_clicar` é o que o clique faz: a folha desfaz; a vista da parede desfaz até o
+/// topo que ela guardou (ver `VistaDaParede`). O botão fica habilitado sempre que o projeto tem o que desfazer.
+pub(super) fn botao_desfazer(
+    ctx: Ctx,
+    id: u64,
+    rev: RwSignal<u64>,
+    ao_clicar: StoredValue<Rc<dyn Fn()>, LocalStorage>,
+) -> impl IntoView {
+    move || {
+        let _ = rev.get();
+        let desfazer = abas::nome_do_desfazer(ctx, id);
+        let rotulo = desfazer
+            .as_ref()
+            .map(|nome| format!("Desfazer {nome}"))
+            .unwrap_or_else(|| "Desfazer".to_owned());
+        view! {
+            <button
+                class="botao secundario"
+                disabled=desfazer.is_none()
+                aria-label=rotulo
+                on:click=move |_| ao_clicar.with_value(|acao| acao())
+            >
+                "Desfazer"
+            </button>
+        }
+    }
+}
+
+/// O botão "Refazer" da barra (o mesmo na folha e na vista da parede).
+pub(super) fn botao_refazer(ctx: Ctx, id: u64, rev: RwSignal<u64>) -> impl IntoView {
+    move || {
+        let _ = rev.get();
+        let refazer = abas::nome_do_refazer(ctx, id);
+        let rotulo = refazer
+            .as_ref()
+            .map(|nome| format!("Refazer {nome}"))
+            .unwrap_or_else(|| "Refazer".to_owned());
+        view! {
+            <button
+                class="botao secundario"
+                disabled=refazer.is_none()
+                aria-label=rotulo
+                on:click=move |_| abas::refazer(ctx, id)
+            >
+                "Refazer"
+            </button>
+        }
+    }
+}
+
+/// O botão "Salvar" (ou "Salvar alterações", com alteração pendente). Some em só leitura.
+pub(super) fn botao_salvar(ctx: Ctx, id: u64, rev: RwSignal<u64>) -> impl IntoView {
+    move || {
+        let _ = rev.get();
+        let pendentes = abas::alteracoes_pendentes(ctx, id);
+        (!abas::somente_leitura(ctx, id)).then(|| {
+            view! {
+                <button class="botao" on:click=move |_| {
+                    let _ = abas::salvar_id(ctx, id);
+                }>
+                    {if pendentes { "Salvar alterações" } else { "Salvar" }}
+                </button>
+            }
+        })
+    }
+}
+
+/// A falha da faixa, com o "×" (fica até o "×" ou até um salvar que dê certo). Igual na folha e na vista.
+pub(super) fn faixa_da_falha(ctx: Ctx, id: u64, s: CroquiSinais) -> impl IntoView {
+    move || {
+        s.falha.get().map(|falha| {
+            view! {
+                <div class="faixa-folha faixa-falha" role="status">
+                    <span>{falha.texto}</span>
+                    <button
+                        type="button"
+                        class="faixa-fechar"
+                        aria-label="Fechar aviso"
+                        on:click=move |_| abas::fechar_aviso_da_folha(ctx, id)
+                    >
+                        "×"
+                    </button>
+                </div>
+            }
+        })
+    }
 }
 
 /// O seletor de nível (só com mais de um nível ou com "Sem nível").
@@ -1113,7 +1137,7 @@ fn era_parede(t: &Trabalho, gesto: GestoDesfazivel) {
 
 /// Um toque na folha tira o foco de um botão, seletor ou campo que estava com ele. Assim o Enter que vier depois
 /// (do teclado físico) é da folha, e não clica no botão de antes.
-fn tirar_foco_dos_controles() {
+pub(super) fn tirar_foco_dos_controles() {
     let ativo = web_sys::window()
         .and_then(|janela| janela.document())
         .and_then(|documento| documento.active_element());
@@ -1126,12 +1150,12 @@ fn tirar_foco_dos_controles() {
 }
 
 /// O elemento que recebeu o evento de ponteiro (a folha).
-fn elemento(ev: &PointerEvent) -> Option<Element> {
+pub(super) fn elemento(ev: &PointerEvent) -> Option<Element> {
     ev.current_target()?.dyn_into::<Element>().ok()
 }
 
 /// A medida da folha pela caixa do elemento (com a borda descontada).
-fn medida_do_elemento(el: &Element) -> Medida {
+pub(super) fn medida_do_elemento(el: &Element) -> Medida {
     let caixa = el.get_bounding_client_rect();
     Medida {
         esquerda: caixa.left() + BORDA_DA_FOLHA,
@@ -1146,6 +1170,15 @@ fn medida_do_elemento(el: &Element) -> Medida {
 /// A medida que vale agora: a congelada, se há contato, ou a da caixa.
 fn medida_vigente(t: &Trabalho, el: &Element) -> Medida {
     t.medida.get().unwrap_or_else(|| medida_do_elemento(el))
+}
+
+/// A falha do aparelho (a fila parou) vira falha da faixa. Cada erro aparece uma vez (ver
+/// `abas::avisar_parada_do_aparelho`), então montar a folha ou a vista de novo não o repete. Chamada de um efeito,
+/// que a acompanha pelo estado do aparelho.
+pub(super) fn avisar_falha_do_aparelho(ctx: Ctx, id: u64) {
+    if let Some(erro) = ctx.situacao.get().erro {
+        abas::avisar_parada_do_aparelho(ctx, id, super::texto_da_falha_do_aparelho(&erro));
+    }
 }
 
 /// Um contato começou. Uma caneta sempre mede de novo, mesmo com a palma apoiada (a folha pode ter mudado de
@@ -1216,7 +1249,7 @@ fn medir(tela: RwSignal<Tela>, folha: NodeRef<leptos::svg::Svg>, entrada: &RefCe
 }
 
 /// Põe a medida da caixa do elemento no sinal da tela (só quando muda).
-fn medir_elemento(tela: RwSignal<Tela>, el: &Element) {
+pub(super) fn medir_elemento(tela: RwSignal<Tela>, el: &Element) {
     let medida = medida_do_elemento(el);
     if tela.get_untracked() != medida.tela {
         tela.set(medida.tela);
@@ -1224,7 +1257,7 @@ fn medir_elemento(tela: RwSignal<Tela>, el: &Element) {
 }
 
 /// O ponto do evento dentro da folha, em pixels, pela medida (já sem a borda).
-fn ponto_na_folha(medida: Medida, ev: &PointerEvent) -> Ponto {
+pub(super) fn ponto_na_folha(medida: Medida, ev: &PointerEvent) -> Ponto {
     Ponto {
         x: f64::from(ev.client_x()) - medida.esquerda,
         y: f64::from(ev.client_y()) - medida.topo,
@@ -1232,7 +1265,7 @@ fn ponto_na_folha(medida: Medida, ev: &PointerEvent) -> Ponto {
 }
 
 /// O tipo do ponteiro: caneta, dedo, ou mouse com o botão esquerdo. Outros botões e tipos não contam.
-fn tipo_do(ev: &PointerEvent) -> Option<Tipo> {
+pub(super) fn tipo_do(ev: &PointerEvent) -> Option<Tipo> {
     match ev.pointer_type().as_str() {
         "pen" => Some(Tipo::Caneta),
         "touch" => Some(Tipo::Dedo),
@@ -1243,7 +1276,7 @@ fn tipo_do(ev: &PointerEvent) -> Option<Tipo> {
 
 /// Os eventos coalescidos do evento (`getCoalescedEvents`, quando o navegador tem), para a tinta não sair
 /// quadrada. Sem a função, o próprio evento.
-fn eventos_coalescidos(ev: &PointerEvent) -> Vec<PointerEvent> {
+pub(super) fn eventos_coalescidos(ev: &PointerEvent) -> Vec<PointerEvent> {
     let metodo = Reflect::get(ev, &JsValue::from_str("getCoalescedEvents"))
         .ok()
         .and_then(|valor| valor.dyn_into::<Function>().ok());
@@ -1588,18 +1621,28 @@ fn abrir_abertura(t: &Trabalho, id: Id<Abertura>) {
     }));
 }
 
-/// Abre o painel de uma parede (apagar, e a espessura).
-fn abrir_parede(t: &Trabalho, id: Id<Parede>) {
-    let espessura = abas::ler(t.ctx, t.id, |p, _| {
-        p.paredes().obter(id).map(|w| w.espessura)
+/// Abre o painel de uma parede (apagar, a espessura, e "Detalhar parede" quando a parede tem face de frente). O
+/// toque (`toque`, mm) escolhe o lado; o título da vista sai da mesma face (ver `croqui::elevacao::face_no_toque`).
+fn abrir_parede(t: &Trabalho, id: Id<Parede>, toque: PontoPlanta) {
+    let nivel = nivel_da_folha(t);
+    let (espessura, detalhe, vista) = abas::ler(t.ctx, t.id, |p, _| {
+        let espessura = p.paredes().obter(id).map(|w| w.espessura).unwrap_or(0.0);
+        let detalhe = croqui::elevacao::face_no_toque(p, nivel, id, toque);
+        let vista = detalhe.and_then(|alvo| {
+            croqui::elevacao::face(p, nivel, &alvo)
+                .ok()
+                .map(|face| crate::elevacao_tela::titulo_da_face(p, &face))
+        });
+        (espessura, detalhe, vista)
     })
-    .flatten()
-    .unwrap_or(0.0);
+    .unwrap_or((0.0, None, None));
     zerar_rolagem(t);
     t.painel.set(Some(Painel::Parede {
         rev: t.rev.get_untracked(),
         id,
         espessura,
+        detalhe,
+        vista,
     }));
 }
 
@@ -1905,6 +1948,21 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
         AcaoDoPainel::TrocarDobradica => virar(t, true, false),
         AcaoDoPainel::OutroLado => virar(t, false, true),
         AcaoDoPainel::Fechar => t.painel.set(None),
+        AcaoDoPainel::DetalharParede => {
+            if let Some(Painel::Parede {
+                detalhe: Some(alvo),
+                ..
+            }) = t.painel.get_untracked()
+            {
+                t.painel.set(None);
+                let topo = abas::topo_do_historico(t.ctx, t.id);
+                t.s.detalhe.set(Some(abas::Detalhe {
+                    alvo,
+                    topo,
+                    avisado: false,
+                }));
+            }
+        }
         AcaoDoPainel::Espessura(espessura) => t.s.espessura.set(espessura),
         AcaoDoPainel::Altura(altura) => t.s.altura.set(altura),
         AcaoDoPainel::AbrirNovaParede => {
@@ -1969,7 +2027,7 @@ fn tocar(t: &Trabalho, ponto: Ponto) {
                 }
                 Some(Item::Parede(id)) => {
                     posicionar(t, ponto);
-                    abrir_parede(t, id);
+                    abrir_parede(t, id, mundo);
                 }
                 None => t.painel.set(None),
             }

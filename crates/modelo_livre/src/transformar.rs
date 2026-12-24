@@ -894,6 +894,85 @@ fn deita_no_meio(pl: &Plano, a: &Item, b: &Item) -> bool {
     })
 }
 
+/// Uma linha solta toca um triângulo. Sem ponta comum, pela distância. Com uma ponta comum, a linha deitada no triângulo
+/// além desse canto: a outra ponta cai nele, ou a linha passa do lado oposto.
+fn linha_toca(seg: &[Id], tri: &[Id], pos: &impl Fn(Id) -> DVec3) -> bool {
+    let (a, b) = (pos(seg[0]), pos(seg[1]));
+    let t = [pos(tri[0]), pos(tri[1]), pos(tri[2])];
+    let k = |v: Id| tri.iter().position(|x| *x == v);
+    let (canto, outra) = match (k(seg[0]), k(seg[1])) {
+        (None, None) => return seg_tri(a, b, &t) <= EPS,
+        (Some(_), Some(_)) => return false,
+        (Some(k), None) => (k, b),
+        (None, Some(k)) => (k, a),
+    };
+    pt_tri(outra, &t) <= EPS || seg_seg(a, b, t[(canto + 1) % 3], t[(canto + 2) % 3]) <= EPS
+}
+
+/// Duas linhas soltas se tocam: pela distância, ou, com uma ponta comum, uma deitada sobre a outra.
+fn linhas_se_tocam(a: &[Id], b: &[Id], pos: &impl Fn(Id) -> DVec3) -> bool {
+    let Some(canto) = a.iter().copied().find(|v| b.contains(v)) else {
+        return seg_seg(pos(a[0]), pos(a[1]), pos(b[0]), pos(b[1])) <= EPS;
+    };
+    let outra = |s: &[Id]| pos(if s[0] == canto { s[1] } else { s[0] });
+    let (c, p, q) = (pos(canto), outra(a), outra(b));
+    (p - c).dot(q - c) > 0.0 && pt_seg(p, c, q).min(pt_seg(q, c, p)) <= EPS
+}
+
+/// Como `linha_toca`, sem contar o pé da linha: a ponta de `pes` que só pousa no triângulo, com a outra fora do plano dele.
+fn linha_passa(seg: &[Id], tri: &[Id], pos: &impl Fn(Id) -> DVec3, pes: &[Id]) -> bool {
+    let t = [pos(tri[0]), pos(tri[1]), pos(tri[2])];
+    let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+    let inclinada = (pos(seg[1]) - pos(seg[0])).dot(n).abs() > EPS;
+    let so_pousa = inclinada && pes.iter().any(|v| pt_tri(pos(*v), &t) <= EPS);
+    !so_pousa && linha_toca(seg, tri, pos)
+}
+
+/// A linha solta que a peça inteira leva só por uma ponta (a outra fica): ela estica, e a peça pode passar por cima dela
+/// ou das linhas que a acompanham. Nada disso entra no B7, e a peça não pode ir para grupo próprio sem a linha: se a linha
+/// passa a tocar a peça além da ponta que anda com ela, é `LinhaSolta`. A que já atravessava essa face continua.
+fn conferir_linhas_presas(
+    pl: &Plano,
+    soltas: &[Id],
+    cheias: &BTreeSet<Id>,
+    acompanham: &BTreeSet<Id>,
+) -> Result<(), ErroTransformar> {
+    let (antigas, novas) = (|v: Id| pl.po(v), |v: Id| pl.pn(v));
+    for e in soltas {
+        let Some(ed) = pl.m.edges.get(e) else {
+            continue;
+        };
+        if pl.classe_aresta(ed) != Classe::Esticada {
+            continue;
+        }
+        let seg = [ed.a, ed.b];
+        let presa = [if pl.anda(ed.a) { ed.a } else { ed.b }];
+        let caixa = caixa_inflada(&pl.pts_n(&seg));
+        for f in cheias {
+            deadline::poll();
+            let Some(face) = pl.m.faces.get(f).filter(|x| x.group == ed.group) else {
+                continue;
+            };
+            if !caixas_cruzam(caixa_inflada(&pl.pts_n(&face.outer)), caixa) {
+                continue;
+            }
+            let tris = triangulos_da_face(pl, face, false)?;
+            if tris.iter().any(|t| linha_passa(&seg, t, &novas, &presa))
+                && !tris.iter().any(|t| linha_passa(&seg, t, &antigas, &seg))
+            {
+                return Err(ErroTransformar::LinhaSolta);
+            }
+        }
+        for outra in acompanham.iter().filter_map(|x| pl.m.edges.get(x)) {
+            deadline::poll();
+            if outra.group == ed.group && linhas_se_tocam(&seg, &[outra.a, outra.b], &novas) {
+                return Err(ErroTransformar::LinhaSolta);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// O erro de um par de itens, se encostam ou atravessam (ou `LinhaSolta`). Pares que não se conferem devolvem None.
 /// `pura`: só linhas soltas andam (nenhuma face, nenhuma instância); então uma linha que anda e encosta numa face é
 /// `LinhaNaFace`, e não `LinhaSolta` nem `Encosta`.
@@ -920,23 +999,16 @@ fn erro_do_par(pl: &Plano, a: &Item, b: &Item, pura: bool) -> Option<ErroTransfo
             }
         }
         (2, 2) => {
-            if a.ids.iter().any(|v| b.ids.contains(v)) {
-                return None;
-            }
-            (seg_seg(na[0], na[1], nb[0], nb[1]) <= EPS).then_some(ErroTransformar::Encosta)
+            linhas_se_tocam(&a.ids, &b.ids, &|v| pl.pn(v)).then_some(ErroTransformar::Encosta)
         }
         (ta, _) => {
             // um é triângulo e o outro, segmento (aresta solta)
-            let (tri_ids, tri_pts, seg_ids, seg_pts, face_tri) = if ta == 3 {
-                (&a.ids, &na, &b.ids, &nb, a.face)
+            let (tri_ids, seg_ids, face_tri) = if ta == 3 {
+                (&a.ids, &b.ids, a.face)
             } else {
-                (&b.ids, &nb, &a.ids, &na, b.face)
+                (&b.ids, &a.ids, b.face)
             };
-            if seg_ids.iter().any(|v| tri_ids.contains(v)) {
-                return None;
-            }
-            let t = [tri_pts[0], tri_pts[1], tri_pts[2]];
-            if seg_tri(seg_pts[0], seg_pts[1], &t) > EPS {
+            if !linha_toca(seg_ids, tri_ids, &|v| pl.pn(v)) {
                 return None;
             }
             if pura {
@@ -1295,6 +1367,8 @@ fn analisar(
     for (faces_g, soltas_g) in grupos.values() {
         conferir_grupo(m, &pl, faces_g, soltas_g, &excl_b7, pura)?;
     }
+    // e a linha que a peça cheia leva só por uma ponta, contra a própria peça
+    conferir_linhas_presas(&pl, &soltas, &excluidas, &acompanham)?;
     // B8: peça fechada com face esticada que era positiva e agora não é
     for (k, p) in pecas.iter().enumerate() {
         if cheias.contains(&k) || !fechada(m, p) {

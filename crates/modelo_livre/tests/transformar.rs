@@ -1927,6 +1927,149 @@ fn caixa_levada_por_cima_de_linha_solta_parada_troca_de_grupo() {
 }
 
 #[test]
+fn caixa_levada_por_cima_da_linha_presa_nela_recusa_como_linha_solta() {
+    // a linha sai de um canto da caixa, e a outra ponta fica: a caixa passa por cima dela, e a linha ficaria riscada na
+    // borda ou por dentro da peça, no mesmo grupo (depois o Puxar recusa por `Sobreposto`)
+    let casos = [
+        (p(0.3, 0.0, 0.0), p(0.5, 0.0, 0.0), trans(0.4, 0.0, 0.0)), // deitada na borda de baixo
+        (p(0.3, 0.0, 0.3), p(0.3, 0.0, 0.5), trans(0.0, 0.0, 0.4)), // em pé, na aresta da frente
+        (p(0.3, 0.0, 0.3), p(0.5, 0.1, 0.4), trans(0.6, 0.0, 0.25)), // por dentro da peça, furando uma face
+    ];
+    for (a, b, t) in casos {
+        let mut m = ModeloLivre::novo();
+        let caixa = caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+        desenho::desenhar_linha(&mut m, None, a, b, None).expect("a linha do canto");
+        let antes = foto(&m);
+        let r = transformar(&mut m, &alvos_faces(&caixa), t, None);
+        assert_eq!(r, Err(ErroTransformar::LinhaSolta), "{a:?} {b:?}");
+        assert_eq!(foto(&m), antes);
+        // sem passar por cima dela, a caixa anda e a linha estica
+        transformar(&mut m, &alvos_faces(&caixa), trans(-0.05, 0.0, 0.0), None).expect("estica");
+    }
+}
+
+#[test]
+fn linha_presa_que_cruza_a_que_acompanha_a_peca_recusa() {
+    // duas linhas do mesmo canto: uma é escolhida e vai com a caixa; a outra tem a ponta que fica, e deitaria nela
+    let mut m = ModeloLivre::novo();
+    let caixa = caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    let canto = p(0.3, 0.0, 0.3);
+    let vai = desenho::desenhar_linha(&mut m, None, canto, p(0.5, 0.0, 0.3), None)
+        .expect("a que vai")
+        .arestas[0];
+    desenho::desenhar_linha(&mut m, None, canto, p(0.4, -0.1, 0.3), None).expect("a que fica");
+    let mut alvos = alvos_faces(&caixa);
+    alvos.push(AlvoRef::Aresta(vai));
+    let antes = foto(&m);
+    let r = transformar(&mut m, &alvos, trans(0.0, -0.1, 0.0), None);
+    assert_eq!(r, Err(ErroTransformar::LinhaSolta));
+    assert_eq!(foto(&m), antes);
+    transformar(&mut m, &alvos, trans(0.0, 0.1, 0.0), None).expect("para o outro lado");
+}
+
+#[test]
+fn linha_em_pe_que_anda_pelo_pe_nao_prende_a_caixa() {
+    // uma linha no topo anda com a caixa (B1); a que sobe da ponta dela tem o pé no meio do topo e a outra ponta no ar. O
+    // pé anda com a caixa e só pousa na face: mover a caixa estica a linha, e não é recusa. Já a caixa que sobe além da
+    // ponta que ficou passa por cima da linha
+    let mut base = ModeloLivre::novo();
+    let caixa = caixa_desenhada(&mut base, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    let (a, pe, alto) = (p(0.1, 0.1, 0.3), p(0.2, 0.1, 0.3), p(0.2, 0.1, 0.5));
+    desenho::desenhar_linha(&mut base, None, a, pe, None).expect("a do topo");
+    desenho::desenhar_linha(&mut base, None, pe, alto, None).expect("a em pé");
+    for t in [
+        trans(0.0, 0.0, 0.02),
+        trans(0.0, 0.0, -0.02),
+        trans(0.05, 0.0, 0.0),
+    ] {
+        let mut m = base.clone();
+        transformar(&mut m, &alvos_faces(&caixa), t, None).expect("a linha estica");
+        aresta_entre(&m, t.transform_point3(pe), alto);
+    }
+    let mut m = base.clone();
+    let r = transformar(&mut m, &alvos_faces(&caixa), trans(0.0, 0.0, 0.6), None);
+    assert_eq!(r, Err(ErroTransformar::LinhaSolta));
+    assert_eq!(foto(&m), foto(&base));
+}
+
+#[test]
+fn linha_que_passa_a_furar_a_peca_recusa_e_a_que_ja_furava_continua() {
+    // o pé que fica: a caixa sobe com a ponta de cima da linha (escolhida pela linha seguinte), e o pé, que pousava no
+    // topo, fica por dentro da caixa
+    let mut m = ModeloLivre::novo();
+    let caixa = caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    let alto = p(0.2, 0.1, 0.5);
+    desenho::desenhar_linha(&mut m, None, p(0.2, 0.1, 0.3), alto, None).expect("a em pé");
+    let l = desenho::desenhar_linha(&mut m, None, alto, p(0.4, 0.1, 0.5), None)
+        .expect("a seguinte")
+        .arestas[0];
+    let mut alvos = alvos_faces(&caixa);
+    alvos.push(AlvoRef::Aresta(l));
+    let antes = foto(&m);
+    let r = transformar(&mut m, &alvos, trans(0.0, 0.0, 0.1), None);
+    assert_eq!(r, Err(ErroTransformar::LinhaSolta));
+    assert_eq!(foto(&m), antes);
+    // a linha desenhada já furando o topo, com o pé numa linha da base (que anda com ela): mover 1 mm não piora nada
+    let mut m = ModeloLivre::novo();
+    let caixa = caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    let pe = p(0.2, 0.1, 0.0);
+    desenho::desenhar_linha(&mut m, None, p(0.1, 0.1, 0.0), pe, None).expect("a da base");
+    desenho::desenhar_linha(&mut m, None, pe, alto, None).expect("a que fura");
+    transformar(&mut m, &alvos_faces(&caixa), trans(0.001, 0.0, 0.0), None).expect("como estava");
+}
+
+#[test]
+fn ponta_de_linha_presa_na_borda_recusa_igual_para_os_dois_lados() {
+    // linha da borda para dentro: a ponta presa é canto da face, e a resposta não pode depender de que lado da linha caiu
+    // a diagonal da triangulação. Numa folha sozinha não há face vizinha que acuse a linha que passa da borda
+    for topo in [false, true] {
+        let mut base = ModeloLivre::novo();
+        let z = if topo { 0.3 } else { 0.0 };
+        if topo {
+            caixa_desenhada(&mut base, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+        } else {
+            desenho::desenhar_retangulo(&mut base, None, rect(0.0, 0.0, 0.3, 0.3, 0.0), None)
+                .expect("a folha");
+        }
+        desenho::desenhar_linha(&mut base, None, p(0.15, 0.0, z), p(0.15, 0.1, z), None)
+            .expect("a linha da borda para dentro");
+        let ponta = [AlvoRef::Vertice(vertice_em(&base, p(0.15, 0.1, z)))];
+        for (x, y) in [
+            (0.05, 0.0),
+            (-0.05, 0.0),
+            (0.2, 0.1),
+            (-0.2, 0.1),
+            (0.15, -0.1),
+        ] {
+            let mut m = base.clone();
+            let r = transformar(&mut m, &ponta, trans(x, y, 0.0), None);
+            assert_eq!(r, Err(ErroTransformar::LinhaNaFace), "topo {topo} {x} {y}");
+            assert_eq!(foto(&m), foto(&base));
+        }
+        // para fora da face, e para cima, a linha só toca a face no canto dela
+        for t in [trans(0.05, -0.2, 0.0), trans(0.0, 0.0, 0.1)] {
+            transformar(&mut base.clone(), &ponta, t, None).expect("sai da face");
+        }
+    }
+}
+
+#[test]
+fn linha_dobrada_sobre_a_vizinha_encosta() {
+    // duas linhas no ar com uma ponta comum: a ponta solta de uma levada para cima da outra
+    let mut m = ModeloLivre::novo();
+    let (a, b, c) = (p(0.0, 0.0, 0.0), p(0.2, 0.0, 0.0), p(0.2, 0.2, 0.0));
+    desenho::desenhar_linha(&mut m, None, a, b, None).expect("uma");
+    desenho::desenhar_linha(&mut m, None, b, c, None).expect("outra");
+    let ponta = [AlvoRef::Vertice(vertice_em(&m, c))];
+    let antes = foto(&m);
+    let r = transformar(&mut m, &ponta, trans(-0.1, -0.2, 0.0), None);
+    assert_eq!(r, Err(ErroTransformar::Encosta));
+    assert_eq!(foto(&m), antes);
+    // na continuação da outra, só o canto é comum
+    transformar(&mut m, &ponta, trans(0.1, -0.2, 0.0), None).expect("em linha reta");
+}
+
+#[test]
 fn linha_solta_no_furo_do_topo_nao_e_apoiada() {
     // B1 (C1): a linha solta dentro do furo do topo está no plano da face e na caixa dela, mas fora dos triângulos. Não é
     // apoiada: não anda com o topo, e fica no lugar quando ele sobe (a regra é a distância ao triângulo, não ao plano)

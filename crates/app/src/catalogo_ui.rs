@@ -9,10 +9,9 @@
 //! pasta do programa), gravado por inteiro e trocado de uma vez (arquivo temporário e
 //! renomear): uma queda no meio da gravação nunca deixa o catálogo pela metade.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use catalogo::empresa::{chave_do_sistema, e_marcenaria_app};
+use catalogo::empresa::{nome_do_sistema, texto_dos_codigos_externos};
 use catalogo::{
     CatalogoDaEmpresa, ErroPlanilha, LinhaDeTabela, MedidaDaFicha, PlanilhaLida, Previa,
     RascunhoDeTabela, TipoDeItem, TipoDeTabela, exportar, fura, medidas_da_regra, modelo_em_branco,
@@ -1004,43 +1003,10 @@ fn detalhe_do_codigo(c: &CatalogoDaEmpresa, codigo: &str, tipo: TipoDeItem) -> O
             (detalhe_do_material(m), &m.codigos_externos)
         }
     };
-    Some(match codigos_do_item_texto(codigos) {
+    Some(match texto_dos_codigos_externos(codigos) {
         Some(texto) => format!("códigos: {texto} · {base}"),
         None => base,
     })
-}
-
-/// Os códigos de um item em outros sistemas, em ordem de sistema (pela chave), como "Leo (SP) L-1".
-/// O Marcenaria App aparece com o nome dele. `None` se o item não tem nenhum.
-fn codigos_do_item_texto(codigos: &BTreeMap<String, String>) -> Option<String> {
-    let mut pares: Vec<(&String, &String)> = codigos
-        .iter()
-        .filter(|(_, codigo)| !codigo.trim().is_empty())
-        .collect();
-    if pares.is_empty() {
-        return None;
-    }
-    pares.sort_by(|(a, _), (b, _)| {
-        chave_do_sistema(a)
-            .cmp(&chave_do_sistema(b))
-            .then_with(|| a.cmp(b))
-    });
-    Some(
-        pares
-            .iter()
-            .map(|(sistema, codigo)| format!("{} {codigo}", nome_do_sistema(sistema)))
-            .collect::<Vec<_>>()
-            .join(", "),
-    )
-}
-
-/// O nome de um sistema como a pessoa o lê (o Marcenaria App tem o nome dele).
-fn nome_do_sistema(sistema: &str) -> &str {
-    if e_marcenaria_app(&chave_do_sistema(sistema)) {
-        "Marcenaria App"
-    } else {
-        sistema
-    }
 }
 
 /// Uma mudança da prévia como a pessoa a lê: o código de um sistema sai como "código em Leo (SP)",
@@ -1593,6 +1559,7 @@ fn salvar_planilha(
 mod testes {
     use super::*;
     use catalogo::xlsx::{AbaParaEscrever, Celula, escrever};
+    use std::collections::BTreeMap;
 
     fn pasta_temporaria(nome: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("axiordos-cat-{nome}-{}", std::process::id()));
@@ -1916,6 +1883,7 @@ mod testes {
 #[cfg(test)]
 mod testes_da_ficha {
     use super::*;
+    use std::collections::BTreeMap;
 
     fn pasta_temporaria(nome: &str) -> PathBuf {
         let p =

@@ -58,12 +58,10 @@ fn materiais_do_vao(vao: &Vao, usados: &mut BTreeSet<Id<Material>>) {
     }
 }
 
-/// Itens de ferragem usados pelas ferragens do móvel, pela receita e pelos ajustes.
-pub(super) fn itens_usados(
-    projeto: &Projeto,
-    id: Id<Movel>,
-    movel: &Movel,
-) -> BTreeSet<Id<ItemFerragem>> {
+/// Itens de ferragem que um móvel usa: os das ferragens aplicadas, inclusive as ferragens manuais
+/// do móvel (aplicadas à mão, fora da receita), e os da receita (frentes, vãos e padrão) e dos
+/// ajustes.
+pub fn itens_usados(projeto: &Projeto, id: Id<Movel>, movel: &Movel) -> BTreeSet<Id<ItemFerragem>> {
     let mut usados: BTreeSet<Id<ItemFerragem>> = projeto
         .ferragens_do_movel(id)
         .map(|(_, f)| f.item)

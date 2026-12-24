@@ -471,20 +471,56 @@ pub struct FerragemAgregada {
     pub quantidade: u32,
 }
 
+/// Para cada item de ferragem do projeto, o identificador que representa o seu grupo. Cópias iguais
+/// em tudo menos em `conferido_em` são um grupo só, e o representante é o menor identificador: uma
+/// cópia atualizada e outra trazida depois da mesma ferragem não podem virar duas linhas de compra,
+/// porque o arredondamento por kit sairia errado.
+///
+/// Os códigos entram na comparação, ao contrário de `mesma_ferragem` do `editor`: a linha de compra
+/// leva o código, e juntar duas cópias com códigos diferentes obrigaria a escolher um dos dois no
+/// palpite. "Trazer códigos do catálogo" iguala as cópias, e então elas se juntam.
+fn representantes_dos_itens(projeto: &Projeto) -> BTreeMap<Id<ItemFerragem>, Id<ItemFerragem>> {
+    let mut itens: Vec<(Id<ItemFerragem>, &ItemFerragem)> =
+        projeto.itens_ferragem().iter().collect();
+    itens.sort_by_key(|(id, _)| *id);
+    let mut grupos: Vec<(Id<ItemFerragem>, ItemFerragem)> = Vec::new();
+    let mut representante = BTreeMap::new();
+    for (id, item) in itens {
+        let sem_conferencia = ItemFerragem {
+            conferido_em: None,
+            ..item.clone()
+        };
+        let rep = match grupos.iter().find(|(_, g)| *g == sem_conferencia) {
+            Some((rep, _)) => *rep,
+            None => {
+                grupos.push((id, sem_conferencia));
+                id
+            }
+        };
+        representante.insert(id, rep);
+    }
+    representante
+}
+
 /// Ferragens do projeto somadas por ambiente, item e comprimento nominal (corrediças de 350 e
 /// de 500 mm são linhas diferentes), em unidades de compra do item (ver
 /// [`FerragemAgregada::quantidade`]), ordenadas por ambiente (`ordem`), nome do item,
 /// comprimento e identificadores. Ferragem de móvel sem ambiente ou de item que não existe é
-/// ignorada.
+/// ignorada. Cópias iguais de um item contam como um só (ver `representantes_dos_itens`).
 pub fn ferragens_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<FerragemAgregada> {
     type Chave = (Id<Ambiente>, Id<ItemFerragem>, Option<Medida>);
+    let representante = representantes_dos_itens(projeto);
     let mut contagem: BTreeMap<Chave, u32> = BTreeMap::new();
     for (_, ferragem) in projeto.ferragens().iter() {
         let Some(movel) = projeto.moveis().obter(ferragem.movel) else {
             continue;
         };
+        let item = representante
+            .get(&ferragem.item)
+            .copied()
+            .unwrap_or(ferragem.item);
         *contagem
-            .entry((movel.ambiente, ferragem.item, ferragem.comprimento_nominal))
+            .entry((movel.ambiente, item, ferragem.comprimento_nominal))
             .or_default() += 1;
     }
     let sistema = perfil.identificacao.sistema_codigo_externo.as_deref();
@@ -544,7 +580,7 @@ pub fn ferragens_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<FerragemA
 mod testes {
     use proptest::prelude::*;
 
-    use modelo::{FerragemAplicada, Origem, OrigemUsinagem};
+    use modelo::{Conferencia, FerragemAplicada, Origem, OrigemUsinagem, RegraFuracao};
 
     use super::*;
     use crate::perfil::perfis_de_fabrica;
@@ -850,6 +886,110 @@ mod testes {
         assert_eq!(f[0].quantidade, 3);
         assert_eq!(f[0].nome_ambiente, "Cozinha");
         assert_eq!(f[0].codigo_externo, None);
+    }
+
+    /// Um item de minifix de teste; as cópias deste teste só mudam onde cada teste diz.
+    fn item_de_teste(pecas_por_unidade: u32) -> ItemFerragem {
+        ItemFerragem {
+            forma: Default::default(),
+            nome: "Minifix".into(),
+            codigo: "MINIFIX".into(),
+            revisao: 1,
+            tipo: "minifix".into(),
+            unidade: "un".into(),
+            pecas_por_unidade,
+            codigos_externos: Default::default(),
+            regra: RegraFuracao::minifix(),
+            conferido_em: None,
+        }
+    }
+
+    /// Três ferragens aplicadas do item dado, no móvel da cena.
+    fn tres_aplicadas(c: &mut Cena, item: Id<ItemFerragem>, chapas: &[Id<Chapa>]) {
+        for _ in 0..3 {
+            c.inserir(FerragemAplicada {
+                movel: c.movel,
+                item,
+                origem: Origem::Manual,
+                chapas: chapas.to_vec(),
+                posicao: Medida::ZERO,
+                afastamento: None,
+                comprimento_nominal: None,
+                etiquetas: vec![],
+            });
+        }
+    }
+
+    #[test]
+    fn copias_iguais_em_tudo_menos_na_conferencia_viram_uma_linha() {
+        let mut c = cena();
+        let ch1 = c.inserir(c.chapa(1, 700.0, 500.0, 18.0, Fitas::default()));
+        let ch2 = c.inserir(c.chapa(2, 700.0, 500.0, 18.0, Fitas::default()));
+        let velha = c.inserir(item_de_teste(2));
+        let mut conferida = item_de_teste(2);
+        conferida.conferido_em = Some(Conferencia {
+            data: "2026-12-05".into(),
+            por: "Ana".into(),
+        });
+        let nova = c.inserir(conferida);
+        tres_aplicadas(&mut c, velha, &[ch1, ch2]);
+        tres_aplicadas(&mut c, nova, &[ch1, ch2]);
+        let f = ferragens_do_projeto(&c.projeto, &perfil());
+        // Separadas dariam duas linhas de 2 unidades (2 + 2 = 4); juntas, 6 aplicadas em kits de 2.
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].aplicadas, 6);
+        assert_eq!(f[0].quantidade, 3);
+        assert_eq!(f[0].item, velha.min(nova));
+    }
+
+    #[test]
+    fn copias_com_medida_da_regra_diferente_continuam_em_duas_linhas() {
+        let mut c = cena();
+        let ch1 = c.inserir(c.chapa(1, 700.0, 500.0, 18.0, Fitas::default()));
+        let ch2 = c.inserir(c.chapa(2, 700.0, 500.0, 18.0, Fitas::default()));
+        let velha = c.inserir(item_de_teste(2));
+        let mut outra = item_de_teste(2);
+        if let RegraFuracao::Minifix(m) = &mut outra.regra {
+            m.diametro_tambor = mm(15.5);
+        }
+        let nova = c.inserir(outra);
+        tres_aplicadas(&mut c, velha, &[ch1, ch2]);
+        tres_aplicadas(&mut c, nova, &[ch1, ch2]);
+        let f = ferragens_do_projeto(&c.projeto, &perfil());
+        assert_eq!(f.len(), 2);
+        assert!(f.iter().all(|l| l.aplicadas == 3 && l.quantidade == 2));
+    }
+
+    #[test]
+    fn uma_copia_so_fica_como_antes() {
+        let mut c = cena();
+        let ch1 = c.inserir(c.chapa(1, 700.0, 500.0, 18.0, Fitas::default()));
+        let ch2 = c.inserir(c.chapa(2, 700.0, 500.0, 18.0, Fitas::default()));
+        let unica = c.inserir(item_de_teste(2));
+        tres_aplicadas(&mut c, unica, &[ch1, ch2]);
+        let f = ferragens_do_projeto(&c.projeto, &perfil());
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].item, unica);
+        assert_eq!(f[0].aplicadas, 3);
+        assert_eq!(f[0].quantidade, 2);
+    }
+
+    #[test]
+    fn copias_iguais_em_tudo_menos_nos_codigos_externos_continuam_em_duas_linhas() {
+        let mut c = cena();
+        let ch1 = c.inserir(c.chapa(1, 700.0, 500.0, 18.0, Fitas::default()));
+        let ch2 = c.inserir(c.chapa(2, 700.0, 500.0, 18.0, Fitas::default()));
+        let sem_codigo = c.inserir(item_de_teste(2));
+        let mut com_codigo = item_de_teste(2);
+        com_codigo
+            .codigos_externos
+            .insert("forn".into(), "MF-9".into());
+        let com = c.inserir(com_codigo);
+        tres_aplicadas(&mut c, sem_codigo, &[ch1, ch2]);
+        tres_aplicadas(&mut c, com, &[ch1, ch2]);
+        let f = ferragens_do_projeto(&c.projeto, &perfil());
+        assert_eq!(f.len(), 2);
+        assert!(f.iter().all(|l| l.aplicadas == 3 && l.quantidade == 2));
     }
 
     #[test]

@@ -24,6 +24,7 @@ use super::Sessao;
 use super::desenho_livre::{PRAZO_DA_ACAO, e_arrasto};
 use super::edicao_livre::Pecas;
 use crate::Ferramenta;
+use crate::fita::FOLGA_DA_BARRA;
 use crate::inferencia::{self, AlvoDaCaptura, Captura, TipoCaptura};
 use crate::medida::formatar_mm;
 
@@ -393,10 +394,6 @@ pub(crate) fn linhas_do_prisma(
     }
     linhas
 }
-
-/// Folga da barra do triângulo no teste do raio (adimensional): aceita o raio que cai numa aresta compartilhada mesmo com
-/// o arredondamento de 1e-9 px (sem ela, um canto ou aresta exatos não acertava nenhum dos dois triângulos).
-const FOLGA_DA_BARRA: f64 = 1e-9;
 
 /// Faces acertadas a menos disto (mm) do acerto mais perto contam como o mesmo ponto: num canto ou aresta, as faces
 /// que se encontram ali. Entre elas, o desempate é pela frente, não pela distância (que varia com o arredondamento).

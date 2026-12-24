@@ -772,7 +772,8 @@ pub struct NoDePosicao {
     /// Nome do pai (vazio na raiz ou sem nome).
     pub pai: String,
     pub posicao: P3,
-    /// Tem malha e pelo menos um filho visível: só esse nó entra na comparação.
+    /// Tem malha e pelo menos um filho com triângulo visível (na subárvore): só esse nó entra na
+    /// comparação.
     pub compara: bool,
 }
 
@@ -816,24 +817,71 @@ fn lista_de_posicoes(cena: &Cena, deslocamento: Option<P3>) -> Vec<NoDePosicao> 
                     cena.eixo_para_cima,
                     deslocamento,
                 ),
-                compara: n.malha.is_some() && n.filhos.iter().any(|&f| !oculto(&cena.nos[f])),
+                compara: n.malha.is_some()
+                    && n.filhos.iter().any(|&f| triangulos_visiveis(cena, f) > 0),
             }
         })
         .collect()
 }
 
-/// Casa, em ordem, os nós de `depois` com os de `antes`. Um cursor anda em `antes`: cada nó de
-/// `depois` casa com o próximo de `antes` de mesma identidade (nome, guid e nome do pai); os de
-/// `antes` pulados são os que a limpeza tirou. Um nó de `depois` sem par devolve `None`.
+/// A identidade de um nó: nome, guid e nome do pai.
+fn chave_do_no(n: &NoDePosicao) -> (&str, &str, &str) {
+    (n.nome.as_str(), n.guid.as_str(), n.pai.as_str())
+}
+
+/// A distância, em mm, entre duas posições.
+fn distancia_mm(a: P3, b: P3) -> f64 {
+    let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// Casa os nós de `depois` com os de `antes` (item 1 da correção 4). Os de `antes` pulados são os
+/// que a limpeza tirou. Um nó de `depois` sem par devolve `None`.
+///
+/// Com irmãos de mesma identidade (nome, guid e nome do pai) e um do meio tirado, o casamento em
+/// ordem casa o nó seguinte com o do meio e gera um deslocamento falso. Por isso o casamento é
+/// feito nos dois sentidos: `esq[j]` é o primeiro par possível da esquerda para a direita, e
+/// `dir[j]` o último possível da direita para a esquerda. Para cada `j`, o par é o nó de `antes`
+/// de mesma identidade no intervalo `esq[j]..=dir[j]` mais perto da posição de `depois[j]`. Sem
+/// empate, `esq == dir` e o resultado é o mesmo de antes. Os índices de `antes` vão num `BTreeMap`
+/// por identidade, e só os do grupo dentro do intervalo são percorridos.
 fn alinhar(antes: &[NoDePosicao], depois: &[NoDePosicao]) -> Option<Vec<(usize, usize)>> {
+    let mut grupos: BTreeMap<(&str, &str, &str), Vec<usize>> = BTreeMap::new();
+    for (i, a) in antes.iter().enumerate() {
+        grupos.entry(chave_do_no(a)).or_default().push(i);
+    }
+
+    // Esquerda para a direita: o primeiro índice de mesma identidade depois do anterior casado.
+    let mut esq = Vec::with_capacity(depois.len());
+    let mut inicio = 0;
+    for d in depois {
+        let grupo = grupos.get(&chave_do_no(d))?;
+        let i = *grupo.get(grupo.partition_point(|&i| i < inicio))?;
+        esq.push(i);
+        inicio = i + 1;
+    }
+
+    // Direita para a esquerda: o último índice de mesma identidade antes do seguinte casado.
+    let mut dir = vec![0; depois.len()];
+    let mut fim = antes.len();
+    for (j, d) in depois.iter().enumerate().rev() {
+        let grupo = grupos.get(&chave_do_no(d))?;
+        let k = grupo.partition_point(|&i| i < fim);
+        let i = *grupo.get(k.checked_sub(1)?)?;
+        dir[j] = i;
+        fim = i;
+    }
+
     let mut pares = Vec::with_capacity(depois.len());
-    let mut cursor = 0;
     for (j, d) in depois.iter().enumerate() {
-        let rel = antes[cursor..]
-            .iter()
-            .position(|a| a.nome == d.nome && a.guid == d.guid && a.pai == d.pai)?;
-        pares.push((cursor + rel, j));
-        cursor += rel + 1;
+        let grupo = grupos.get(&chave_do_no(d))?;
+        let ini = grupo.partition_point(|&i| i < esq[j]);
+        let fim_excl = grupo.partition_point(|&i| i <= dir[j]);
+        let melhor = grupo[ini..fim_excl].iter().copied().min_by(|&a, &b| {
+            distancia_mm(antes[a].posicao, d.posicao)
+                .total_cmp(&distancia_mm(antes[b].posicao, d.posicao))
+        })?;
+        pares.push((melhor, j));
     }
     Some(pares)
 }
@@ -844,19 +892,17 @@ fn translacao_mm(m: &Mat, mm: f64) -> P3 {
 }
 
 /// O maior deslocamento, em mm na obra, entre a leitura direta (`antes`) e a cena limpa (`depois`),
-/// as duas listas de `lista_de_posicoes`. Os nós são casados em ordem (`alinhar`); um nó de
-/// `depois` sem par devolve `None` ("não conferida"). Só se compara o nó com malha e filho visível:
-/// o escritor do `.glb` centraliza a malha de um nó longe da origem e põe o vetor na matriz dele,
-/// sem compensar os filhos, e o filho sai do lugar.
+/// as duas listas de `lista_de_posicoes`. Os nós são casados por `alinhar`; um nó de `depois` sem
+/// par devolve `None` ("não conferida"). Só se compara o nó com malha e filho com triângulo
+/// visível: o escritor do `.glb` centraliza a malha de um nó longe da origem e põe o vetor na
+/// matriz dele, sem compensar os filhos, e o filho sai do lugar.
 pub fn maior_deslocamento_de_no(antes: &[NoDePosicao], depois: &[NoDePosicao]) -> Option<f64> {
     let mut maior = 0.0_f64;
     for (i, j) in alinhar(antes, depois)? {
         if !depois[j].compara {
             continue;
         }
-        let (a, d) = (antes[i].posicao, depois[j].posicao);
-        let (dx, dy, dz) = (a[0] - d[0], a[1] - d[1], a[2] - d[2]);
-        maior = maior.max((dx * dx + dy * dy + dz * dz).sqrt());
+        maior = maior.max(distancia_mm(antes[i].posicao, depois[j].posicao));
     }
     Some(maior)
 }
@@ -1321,6 +1367,47 @@ pub(crate) mod geracao {
             grupo.close().expect("fechar o grupo")
         };
         b.add_instance(handle, &opcoes_raiz).expect("peça na raiz");
+        b.to_bytes().expect("bytes do .skp")
+    }
+
+    /// Uma peça com as próprias faces (600 x 300 x 700 mm) e uma caixa filha (200 x 100 x 100 mm)
+    /// dentro dela; o B07 tem de recentrar quando a cena fica a mais de 10 km da origem. Item 4.
+    ///
+    /// Com `longe_no_local` falso, a geometria fica perto da origem do componente (faces na origem,
+    /// filho em [100, 50, 0] mm) e a instância na raiz tem translação de 20 000 000 mm em X.
+    /// Com `longe_no_local` verdadeiro, a distância está dentro do componente (faces e filho a
+    /// 20 000 000 mm da origem dele) e a instância na raiz não tem translação: é o caso que aciona o
+    /// defeito conhecido do escritor do `.glb` (malha com vértice a mais de 100 m da origem local).
+    pub fn skp_peca_longe_com_filho(longe_no_local: bool) -> Vec<u8> {
+        const LONGE: P3 = [20_000_000.0, 0.0, 0.0];
+        // A distância vai para um lugar só: dentro do componente, ou na instância da raiz.
+        let deslocamento_local = if longe_no_local { LONGE } else { [0.0; 3] };
+        let na_raiz = Colocacao {
+            origem_mm: if longe_no_local { [0.0; 3] } else { LONGE },
+            ..Colocacao::na_origem()
+        };
+        let mut b = create();
+        let filho = definir_caixa(&mut b, "Filho", [200.0, 100.0, 100.0]);
+        let mut d = b
+            .add_component_definition("Peca longe", &DefinitionOptions::default())
+            .expect("definição da peça longe");
+        adicionar_faces_em(
+            &mut d,
+            deslocamento_local,
+            [600.0, 300.0, 700.0],
+            &FaceOptions::default(),
+        );
+        d.add_instance(
+            filho,
+            &InstanceOptions {
+                translation: em_polegadas([deslocamento_local[0] + 100.0, 50.0, 0.0]),
+                ..Default::default()
+            },
+        )
+        .expect("filho dentro da peça longe");
+        let peca = d.close().expect("fechar a peça longe");
+        b.add_instance(peca, &opcoes_da_instancia(&na_raiz))
+            .expect("peça longe na raiz");
         b.to_bytes().expect("bytes do .skp")
     }
 
@@ -1855,9 +1942,9 @@ mod testes {
         assert!(!m.pendencias.iter().any(|p| p == AVISO_DESLOCAMENTO));
     }
 
-    /// Item 3, a limpeza do programa não faz a prova desistir: componente sem faces, nó oculto,
-    /// face duplicada e peça só com triângulo degenerado somem ou encolhem na cena limpa, e a
-    /// posição ainda é comparada, sem diferença e sem pendência.
+    /// Item 3: com a cena de `skp_limpeza(false)`, a posição continua comparada (há valor, não
+    /// "não conferida"), a diferença é menor que 0,05 mm e não há pendência. Este teste não confere
+    /// que a limpeza tirou algo; isso é de `limpeza_de_verdade_encurta_a_lista_e_a_posicao_continua_conferida`.
     #[test]
     fn limpeza_sem_desvio_compara_e_nao_deixa_pendencia() {
         let bytes = geracao::skp_limpeza(false);
@@ -1951,6 +2038,250 @@ mod testes {
             no_de_posicao("c", "g3", "raiz", 0.0),
         ];
         assert_eq!(maior_deslocamento_de_no(&antes, &novo), None);
+    }
+
+    /// Item 1 da correção 4: irmãos de mesma identidade com o do meio tirado. O casamento em ordem
+    /// casava o nó de x = 2000 com o do meio (x = 1000), e o deslocamento saía falso.
+    #[test]
+    fn irmaos_de_mesma_identidade_com_o_do_meio_tirado_casam_pelo_mais_perto() {
+        let antes = [
+            no_de_posicao("G", "g", "raiz", 0.0),
+            no_de_posicao("G", "g", "raiz", 1000.0),
+            no_de_posicao("G", "g", "raiz", 2000.0),
+        ];
+        let sem_do_meio = [
+            no_de_posicao("G", "g", "raiz", 0.0),
+            no_de_posicao("G", "g", "raiz", 2000.0),
+        ];
+        let d = maior_deslocamento_de_no(&antes, &sem_do_meio).expect("casou");
+        assert!(perto(d, 0.0, TOL_MM), "{d} mm");
+        let movido = [
+            no_de_posicao("G", "g", "raiz", 0.0),
+            no_de_posicao("G", "g", "raiz", 302000.0),
+        ];
+        let d = maior_deslocamento_de_no(&antes, &movido).expect("casou");
+        assert!(perto(d, 300000.0, TOL_MM), "{d} mm");
+    }
+
+    /// Item 3 da correção 4, ponta a ponta com a cena montada à mão: três irmãos de mesma identidade
+    /// (A, D, B), com D só de triângulo degenerado; um componente vazio; um nó oculto; uma face
+    /// duplicada em B. `inspecao` tira o degenerado, a duplicata, o oculto e o vazio. A lista depois
+    /// é menor, a posição continua conferida (diferença abaixo de 0,05 mm), e um nó movido 300 m
+    /// aparece como desvio acima de 1 mm.
+    #[test]
+    fn limpeza_de_verdade_encurta_a_lista_e_a_posicao_continua_conferida() {
+        use importador::candidatas::Triangulo;
+        use importador::cena::{Formato, Malha, No};
+
+        let tri = |posicoes: [[f64; 3]; 3]| Triangulo {
+            posicoes,
+            uvs: None,
+            uv_para_veio: true,
+            material: None,
+        };
+        let cheio = tri([[0.0, 0.0, 0.0], [600.0, 0.0, 0.0], [0.0, 300.0, 0.0]]);
+        let menor = tri([[0.0, 0.0, 0.0], [300.0, 0.0, 0.0], [0.0, 200.0, 0.0]]);
+        let degenerado = tri([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [100.0, 0.0, 0.0]]);
+        let no = |nome: Option<&str>,
+                  guid: &str,
+                  pai: Option<usize>,
+                  filhos: Vec<usize>,
+                  malha: Option<usize>,
+                  x: f64,
+                  visivel: bool| {
+            let mut matriz = IDENTIDADE;
+            matriz[12] = x;
+            No {
+                indice_origem: 0,
+                nome: nome.map(str::to_string),
+                pai,
+                filhos,
+                matriz_local: matriz,
+                matriz_global: matriz,
+                malha,
+                extras: Some(json!({"skp": {"guid": guid, "visivel": visivel}})),
+                candidata: None,
+                corpos: Vec::new(),
+            }
+        };
+        let cena = Cena {
+            formato: Formato::Glb,
+            nos: vec![
+                // 0: raiz. 1, 3, 5: A, D e B, irmãos de mesma identidade. 2, 4, 6: as caixas
+                // filhas. 7: componente vazio. 8: nó oculto.
+                no(None, "", None, vec![1, 3, 5, 7, 8], None, 0.0, true),
+                no(Some("Peca"), "g-peca", Some(0), vec![2], Some(0), 0.0, true),
+                no(Some("Filho"), "fa", Some(1), Vec::new(), Some(1), 0.0, true),
+                no(
+                    Some("Peca"),
+                    "g-peca",
+                    Some(0),
+                    vec![4],
+                    Some(2),
+                    1000.0,
+                    true,
+                ),
+                no(
+                    Some("Filho"),
+                    "fd",
+                    Some(3),
+                    Vec::new(),
+                    Some(3),
+                    1000.0,
+                    true,
+                ),
+                no(
+                    Some("Peca"),
+                    "g-peca",
+                    Some(0),
+                    vec![6],
+                    Some(4),
+                    2000.0,
+                    true,
+                ),
+                no(
+                    Some("Filho"),
+                    "fb",
+                    Some(5),
+                    Vec::new(),
+                    Some(5),
+                    2000.0,
+                    true,
+                ),
+                no(Some("Vazio"), "gv", Some(0), Vec::new(), None, 0.0, true),
+                no(
+                    Some("Oculto"),
+                    "go",
+                    Some(0),
+                    Vec::new(),
+                    Some(6),
+                    0.0,
+                    false,
+                ),
+            ],
+            raizes: vec![0],
+            malhas: vec![
+                Malha {
+                    nome: None,
+                    triangulos: vec![cheio],
+                    extras: None,
+                },
+                Malha {
+                    nome: None,
+                    triangulos: vec![menor],
+                    extras: None,
+                },
+                Malha {
+                    nome: None,
+                    triangulos: vec![degenerado],
+                    extras: None,
+                },
+                Malha {
+                    nome: None,
+                    triangulos: vec![degenerado],
+                    extras: None,
+                },
+                Malha {
+                    nome: None,
+                    // Face duplicada: a mesma face duas vezes.
+                    triangulos: vec![cheio, cheio],
+                    extras: None,
+                },
+                Malha {
+                    nome: None,
+                    triangulos: vec![menor],
+                    extras: None,
+                },
+                Malha {
+                    nome: None,
+                    triangulos: vec![cheio],
+                    extras: None,
+                },
+            ],
+            materiais: Vec::new(),
+            texturas: Vec::new(),
+            mm_por_unidade: 1.0,
+            unidade_informada: true,
+            eixo_para_cima: Eixo::Z,
+            avisos: Vec::new(),
+            ocorrencias: Vec::new(),
+            gerador: None,
+            extras: None,
+            medicao_incompleta: None,
+        };
+
+        let antes = lista_de_posicoes(&cena, None);
+        let regras = inspecao::RegrasDeInspecao::padrao();
+        let laudo = inspecao::inspecionar(&cena, &regras);
+        let (limpa, feitas) = inspecao::corrigir(&cena, &laudo, &regras);
+        for codigo in [Codigo::B02, Codigo::B03, Codigo::B15] {
+            assert!(
+                feitas.iter().any(|f| f.codigo == codigo),
+                "a limpeza não fez {codigo:?}: {:?}",
+                feitas.iter().map(|f| f.codigo).collect::<Vec<_>>()
+            );
+        }
+
+        let depois = lista_de_posicoes(&limpa, None);
+        assert!(
+            depois.len() < antes.len(),
+            "{} nós depois, {} antes",
+            depois.len(),
+            antes.len()
+        );
+        let d = maior_deslocamento_de_no(&antes, &depois)
+            .expect("a limpeza não pode deixar nó sem par");
+        assert!(perto(d, 0.0, TOL_MM), "{d} mm");
+
+        let mut movida = limpa.clone();
+        let a = movida
+            .nos
+            .iter()
+            .position(|n| n.nome.as_deref() == Some("Peca") && n.malha.is_some())
+            .expect("a peça A na cena limpa");
+        movida.nos[a].matriz_global[12] += 300_000.0;
+        let depois_movida = lista_de_posicoes(&movida, None);
+        let d = maior_deslocamento_de_no(&antes, &depois_movida).expect("comparada");
+        assert!(d > 1.0, "{d} mm: um nó 300 m depois tem de aparecer");
+    }
+
+    /// Item 4 da correção 4: peça com faces próprias e um filho dentro, com a instância na raiz a
+    /// 20 000 000 mm da origem (mais de 10 km). O B07 recentra, e o pai e o filho voltam ao lugar:
+    /// sem desvio e sem aviso. A geometria do componente fica perto da origem dele.
+    #[test]
+    fn b07_com_pai_e_filho_longe_da_origem_recentra_sem_desvio_nem_aviso() {
+        let m = medir_projeto(&geracao::skp_peca_longe_com_filho(false), "projeto-1.skp")
+            .expect("medir a peça longe");
+        assert!(
+            m.recentrado,
+            "o B07 tem de recentrar a cena (mais de 10 km)"
+        );
+        let d = m.maior_deslocamento_mm.expect("a comparação foi feita");
+        assert!(d < TOL_MM, "{d} mm");
+        assert!(
+            !m.pendencias.iter().any(|p| p == AVISO_DESLOCAMENTO),
+            "{:?}",
+            m.pendencias
+        );
+        assert!(
+            !m.pendencias.iter().any(|p| p.contains("não conferida")),
+            "{:?}",
+            m.pendencias
+        );
+    }
+
+    /// A geometria do componente está a 20 000 000 mm da origem dele. O escritor do `.glb` centraliza
+    /// a malha e não compensa o filho, então o programa avisa que a posição não é confiável. O aviso
+    /// está certo em aparecer: é o defeito conhecido do escritor do `.glb`, fora do escopo da B0.
+    #[test]
+    fn b07_com_geometria_longe_no_local_do_componente_avisa() {
+        let m = medir_projeto(&geracao::skp_peca_longe_com_filho(true), "projeto-1.skp")
+            .expect("medir a peça longe no local");
+        assert!(
+            m.pendencias.iter().any(|p| p == AVISO_DESLOCAMENTO),
+            "{:?}",
+            m.pendencias
+        );
     }
 
     /// Item 8: círculo de 400 pontos. O contorno simplificado nunca se afasta mais de 0,05 mm dos

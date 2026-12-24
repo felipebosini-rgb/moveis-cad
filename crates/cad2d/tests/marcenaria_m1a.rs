@@ -104,7 +104,8 @@ fn cota_do(d: &Documento2D) -> &Cota {
 fn cada_conteudo_sai_vazio_com_o_aviso_ainda_nao_disponivel() {
     let (p, m) = com_movel(Transformacao::translacao(0.0, 0.0, 0.0));
     let chapa = chapas_de(&p, m)[0];
-    let casos: [(ConteudoDaMarcenaria, &str); 6] = [
+    // Os quadros (M4a) já são desenhados: a lista dos que ainda não estão disponíveis fica sem eles.
+    let casos: [(ConteudoDaMarcenaria, &str); 4] = [
         (
             ConteudoDaMarcenaria::Externa,
             "A vista externa do móvel ainda não está disponível nesta versão.",
@@ -119,14 +120,6 @@ fn cada_conteudo_sai_vazio_com_o_aviso_ainda_nao_disponivel() {
                 posicao: None,
             },
             "O corte do móvel ainda não está disponível nesta versão.",
-        ),
-        (
-            ConteudoDaMarcenaria::QuadroDePecas { pagina: 0 },
-            "O quadro de peças do móvel ainda não está disponível nesta versão.",
-        ),
-        (
-            ConteudoDaMarcenaria::QuadroDeFerragens { pagina: 0 },
-            "O quadro de ferragens do móvel ainda não está disponível nesta versão.",
         ),
         (
             ConteudoDaMarcenaria::FichaDePeca { chapa },

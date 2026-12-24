@@ -46,6 +46,9 @@ pub(super) enum Painel {
         campos: Vec<CampoDeValor>,
         ativo: usize,
         erro: Option<String>,
+        /// A altura ou o peitoril ainda tem a marca "A DEFINIR" (ninguém os mediu): a frase
+        /// "Medidas ainda não conferidas" aparece logo abaixo dos campos, sem erro.
+        a_conferir: bool,
     },
     /// Parede tocada, com a ferramenta Parede. `detalhe`: a face de frente (se a parede tem uma; ela abre a vista).
     /// `vista`: o título da vista ("Vista de dentro: ..."), para a segunda linha do painel.
@@ -231,9 +234,11 @@ pub(super) fn painel_view(
             campos,
             ativo,
             erro,
+            a_conferir,
             ..
         } => {
-            let (titulo, conteudo, acoes) = abertura_partes(&quando, tipo, &campos, ativo, erro);
+            let (titulo, conteudo, acoes) =
+                abertura_partes(&quando, tipo, &campos, ativo, erro, a_conferir);
             moldura(
                 titulo,
                 &format!("{titulo} na parede"),
@@ -475,6 +480,7 @@ fn abertura_partes(
     campos: &[CampoDeValor],
     ativo: usize,
     erro: Option<String>,
+    a_conferir: bool,
 ) -> (&'static str, AnyView, AnyView) {
     let (titulo, porta, janela, apagar) = match tipo {
         TipoAbertura::Porta => ("Porta", true, false, "Apagar porta"),
@@ -503,6 +509,9 @@ fn abertura_partes(
             .into_any()
         })
         .collect();
+    // Com erro, a frase não aparece: o painel não cresce duas linhas.
+    let frase = (a_conferir && erro.is_none())
+        .then(|| view! { <p class="painel-frase">{ct::FRASE_A_CONFERIR}</p> });
     let erro = erro.map(|texto| view! { <p class="painel-erro" role="alert">{texto}</p> });
     let trocar = porta.then(|| {
         view! {
@@ -515,7 +524,8 @@ fn abertura_partes(
     let conteudo = view! {
         {erro}
         <div class="campos-medida">{linhas}</div>
-        {teclado(quando)}
+        {frase}
+        <div class="teclado-compacto">{teclado(quando)}</div>
         {trocar}
     }
     .into_any();

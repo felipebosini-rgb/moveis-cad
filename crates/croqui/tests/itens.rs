@@ -1238,10 +1238,10 @@ fn virar_porta_sem_sentido_parte_do_padrao() {
     );
 }
 
-// (6) "A DEFINIR": só o campo que mudou perde a marca.
+// (6) "A DEFINIR": a planta não tira marca. A marca sai na vista da parede, quando tudo foi conferido.
 
 #[test]
-fn alterar_so_a_altura_tira_so_a_marca_da_altura() {
+fn alterar_na_planta_nao_tira_marca() {
     let mut c = casa(&centro(4000.0, 3000.0), 2700.0);
     let base = c.paredes[0];
     let ((marca_altura, marca_peitoril, outra), _) = c
@@ -1271,7 +1271,215 @@ fn alterar_so_a_altura_tira_so_a_marca_da_altura() {
     let mut so_altura = ModeloDeAbertura::janela();
     so_altura.altura = 1300.0;
     itens::alterar_abertura(&mut c.projeto, id, &so_altura).expect("altura");
-    assert_eq!(abertura(&c, id).etiquetas, vec![marca_peitoril, outra]);
+    // Mudar só a altura na planta não tira nenhuma das marcas, nem a da altura.
+    assert_eq!(
+        abertura(&c, id).etiquetas,
+        vec![marca_altura, marca_peitoril, outra]
+    );
+}
+
+// (7) "A DEFINIR" ao criar: a altura nasce marcada; a janela leva também a do peitoril.
+
+/// Nomes das etiquetas da abertura, na ordem em que ela as leva.
+fn nomes_da_abertura(c: &Casa, id: Id<Abertura>) -> Vec<String> {
+    abertura(c, id)
+        .etiquetas
+        .iter()
+        .map(|e| {
+            c.projeto
+                .etiquetas()
+                .obter(*e)
+                .expect("etiqueta")
+                .nome
+                .clone()
+        })
+        .collect()
+}
+
+/// Id da primeira etiqueta de mesmo nome que o projeto tem.
+fn id_da_etiqueta(c: &Casa, nome: &str) -> Id<Etiqueta> {
+    c.projeto
+        .etiquetas()
+        .iter()
+        .find(|(_, e)| e.nome == nome)
+        .map(|(id, _)| id)
+        .expect("etiqueta do nome")
+}
+
+#[test]
+fn porta_pelo_toque_nasce_com_a_marca_da_altura() {
+    let mut c = casa(&centro(4000.0, 3000.0), 2700.0);
+    let id = inserir(&mut c, pt(2000.0, 0.0), &ModeloDeAbertura::porta()).expect("porta");
+    assert_eq!(nomes_da_abertura(&c, id), vec![ETIQUETA_A_DEFINIR_ALTURA]);
+    let nova = c
+        .projeto
+        .etiquetas()
+        .obter(abertura(&c, id).etiquetas[0])
+        .expect("etiqueta");
+    assert_eq!(nova.cor, [230, 126, 34]);
+    assert!(!nova.visivel);
+}
+
+#[test]
+fn janela_pelo_toque_leva_altura_e_peitoril_nessa_ordem() {
+    let mut c = casa(&centro(4000.0, 3000.0), 2700.0);
+    let id = inserir(&mut c, pt(2000.0, 0.0), &ModeloDeAbertura::janela()).expect("janela");
+    assert_eq!(
+        nomes_da_abertura(&c, id),
+        vec![ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL]
+    );
+}
+
+#[test]
+fn vao_pelo_toque_leva_so_a_marca_da_altura() {
+    let mut c = casa(&centro(4000.0, 3000.0), 2700.0);
+    let id = inserir(&mut c, pt(2000.0, 0.0), &ModeloDeAbertura::vao()).expect("vão");
+    assert_eq!(nomes_da_abertura(&c, id), vec![ETIQUETA_A_DEFINIR_ALTURA]);
+}
+
+#[test]
+fn duas_portas_e_uma_janela_usam_uma_marca_de_altura_e_uma_de_peitoril() {
+    let mut c = casa(&centro(4000.0, 3000.0), 2700.0);
+    let porta_1 = inserir(&mut c, pt(500.0, 0.0), &ModeloDeAbertura::porta()).expect("porta 1");
+    let porta_2 = inserir(&mut c, pt(3000.0, 0.0), &ModeloDeAbertura::porta()).expect("porta 2");
+    let janela = inserir(&mut c, pt(2000.0, 3000.0), &ModeloDeAbertura::janela()).expect("janela");
+    let altura = id_da_etiqueta(&c, ETIQUETA_A_DEFINIR_ALTURA);
+    let peitoril = id_da_etiqueta(&c, ETIQUETA_A_DEFINIR_PEITORIL);
+    assert_eq!(
+        c.projeto
+            .etiquetas()
+            .iter()
+            .filter(|(_, e)| e.nome == ETIQUETA_A_DEFINIR_ALTURA)
+            .count(),
+        1,
+        "uma etiqueta de altura no projeto"
+    );
+    assert_eq!(
+        c.projeto
+            .etiquetas()
+            .iter()
+            .filter(|(_, e)| e.nome == ETIQUETA_A_DEFINIR_PEITORIL)
+            .count(),
+        1,
+        "uma etiqueta de peitoril no projeto"
+    );
+    assert_eq!(abertura(&c, porta_1).etiquetas, vec![altura]);
+    assert_eq!(abertura(&c, porta_2).etiquetas, vec![altura]);
+    assert_eq!(abertura(&c, janela).etiquetas, vec![altura, peitoril]);
+}
+
+#[test]
+fn etiqueta_de_altura_que_ja_existe_no_projeto_e_usada_sem_mudar() {
+    // Vem de um DWG, com outra cor. Com visibilidade falsa ou verdadeira, a regra é a mesma.
+    for visivel in [false, true] {
+        let mut c = casa(&centro(4000.0, 3000.0), 2700.0);
+        let existente = c
+            .projeto
+            .transacao("etiqueta do DWG", |tx| {
+                Ok(tx.inserir(Etiqueta {
+                    nome: ETIQUETA_A_DEFINIR_ALTURA.into(),
+                    cor: [1, 2, 3],
+                    visivel,
+                }))
+            })
+            .expect("etiqueta")
+            .0;
+        let total = c.projeto.etiquetas().iter().count();
+        let id = inserir(&mut c, pt(2000.0, 0.0), &ModeloDeAbertura::porta()).expect("porta");
+        assert_eq!(
+            abertura(&c, id).etiquetas,
+            vec![existente],
+            "visivel {visivel}"
+        );
+        assert_eq!(
+            c.projeto.etiquetas().iter().count(),
+            total,
+            "nenhuma etiqueta nova (visivel {visivel})"
+        );
+        let e = c.projeto.etiquetas().obter(existente).expect("etiqueta");
+        assert_eq!(e.cor, [1, 2, 3], "a cor não muda (visivel {visivel})");
+        assert_eq!(e.visivel, visivel, "a visibilidade não muda");
+    }
+}
+
+#[test]
+fn desfazer_a_primeira_porta_tira_a_etiqueta_e_refazer_volta() {
+    let mut c = casa(&centro(4000.0, 3000.0), 2700.0);
+    let mut historico = Historico::novo(100);
+    let antes = c.projeto.clone();
+    let (_, reg) = itens::inserir_abertura(
+        &mut c.projeto,
+        c.nivel,
+        pt(2000.0, 0.0),
+        200.0,
+        &ModeloDeAbertura::porta(),
+        LadoPorta::Esquerda,
+        Fase::Existente,
+    )
+    .expect("porta");
+    historico.registrar(reg);
+    let depois = c.projeto.clone();
+    historico.desfazer(&mut c.projeto).expect("desfazer");
+    assert!(c.projeto == antes, "desfazer: projeto idêntico ao de antes");
+    assert_eq!(
+        c.projeto.etiquetas().iter().count(),
+        0,
+        "sem etiqueta sobrando"
+    );
+    historico.refazer(&mut c.projeto).expect("refazer");
+    assert!(
+        c.projeto == depois,
+        "refazer: projeto idêntico ao de depois"
+    );
+}
+
+#[test]
+fn inserir_recusada_nao_cria_etiqueta() {
+    let mut c = casa(
+        &[(pt(0.0, 0.0), pt(700.0, 0.0), LadoReferencia::Centro, E)],
+        2700.0,
+    );
+    let antes = c.projeto.clone();
+    inserir(&mut c, pt(350.0, 0.0), &ModeloDeAbertura::porta()).expect_err("não cabe");
+    assert!(c.projeto == antes, "recusa deixa o projeto idêntico");
+}
+
+// (8) "A DEFINIR" na planta: não tira marca; o tipo que deixa de ser janela tira a do peitoril.
+
+#[test]
+fn alterar_janela_com_altura_e_peitoril_novos_mantem_as_duas_marcas() {
+    let mut c = casa(&centro(4000.0, 3000.0), 2700.0);
+    let id = inserir(&mut c, pt(2000.0, 0.0), &ModeloDeAbertura::janela()).expect("janela");
+    let mut novo = ModeloDeAbertura::janela();
+    novo.altura = 1500.0;
+    novo.peitoril = 900.0;
+    itens::alterar_abertura(&mut c.projeto, id, &novo).expect("alterar");
+    assert_eq!(
+        nomes_da_abertura(&c, id),
+        vec![ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL]
+    );
+}
+
+#[test]
+fn janela_que_vira_porta_perde_so_a_marca_do_peitoril() {
+    let mut c = casa(&centro(4000.0, 3000.0), 2700.0);
+    let id = inserir(&mut c, pt(2000.0, 0.0), &ModeloDeAbertura::janela()).expect("janela");
+    let largura = abertura(&c, id).largura;
+    let porta = ModeloDeAbertura {
+        largura,
+        ..ModeloDeAbertura::porta()
+    };
+    itens::alterar_abertura(&mut c.projeto, id, &porta).expect("vira porta");
+    assert_eq!(abertura(&c, id).tipo, TipoAbertura::Porta);
+    assert_eq!(nomes_da_abertura(&c, id), vec![ETIQUETA_A_DEFINIR_ALTURA]);
+}
+
+#[test]
+fn virar_porta_mantem_a_marca_da_altura() {
+    let mut c = casa(&centro(4000.0, 3000.0), 2700.0);
+    let id = inserir(&mut c, pt(2000.0, 0.0), &ModeloDeAbertura::porta()).expect("porta");
+    itens::virar_porta(&mut c.projeto, id, true, false).expect("vira");
+    assert_eq!(nomes_da_abertura(&c, id), vec![ETIQUETA_A_DEFINIR_ALTURA]);
 }
 
 // (1) Apagar parede do térreo não mexe no cômodo de cima com a mesma planta.

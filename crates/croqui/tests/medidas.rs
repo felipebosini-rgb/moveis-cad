@@ -2268,3 +2268,43 @@ fn aresta_em_x(p: &Planta, x: f64, y1: f64, y2: f64) -> Cota {
         })
         .unwrap_or_else(|| panic!("nenhuma aresta vertical em x={x}"))
 }
+
+// ---------------------------------------------------------------------------------------------
+// Aberturas empilhadas (PR 4b): uma sobreposição que já existia (projeto importado) não trava a
+// correção; só recusa se a sobreposição cresceu.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn aberturas_ja_sobrepostas_nao_travam_a_correcao() {
+    let mut p = planta(&retangulo_com_divisorias(4000.0, 3000.0, &[2000.0]));
+    let topo = p.paredes[2];
+    // Duas portas de 800 mm que já se sobrepõem em 300 mm (projeto importado). Ambas estão no trecho
+    // da parede que a correção desloca, então as duas andam juntas e a sobreposição não cresce.
+    let a = inserir_abertura(&mut p, porta_em(topo, 2200.0, 800.0));
+    let b = inserir_abertura(&mut p, porta_em(topo, 2700.0, 800.0));
+    let c = cota_de_aresta(&p, 3925.0, 2925.0, 1850.0);
+    medidas::definir(
+        &mut p.projeto,
+        p.nivel,
+        &alvo_de(&c),
+        1950.0,
+        false,
+        &vazio(),
+    )
+    .expect("sobreposição que já existia não recusa a correção");
+    let pa = posicao_da_abertura(&p, a);
+    let pb = posicao_da_abertura(&p, b);
+    assert!((pa - 2300.0).abs() < 1e-6, "posição de a: {pa}");
+    assert!((pb - 2800.0).abs() < 1e-6, "posição de b: {pb}");
+}
+
+/// A cota (aresta do contorno) que começa em `(x, y)` e tem o valor dado.
+fn cota_de_aresta(p: &Planta, x: f64, y: f64, valor: f64) -> Cota {
+    cotas(p)
+        .into_iter()
+        .find(|c| {
+            matches!(&c.alvo, Alvo::Aresta { de, .. } if (de.x - x).abs() < 1e-6 && (de.y - y).abs() < 1e-6)
+                && (c.valor - valor).abs() < 1e-6
+        })
+        .unwrap_or_else(|| panic!("nenhuma aresta de {valor} mm a partir de ({x}, {y})"))
+}

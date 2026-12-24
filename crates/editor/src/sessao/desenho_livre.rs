@@ -1012,6 +1012,8 @@ fn segundo_ponto_no_plano(
                 | TipoCaptura::Meio
                 | TipoCaptura::Aresta
                 | TipoCaptura::Alinhado
+                | TipoCaptura::PontoGuia
+                | TipoCaptura::Guia
         )
     {
         return Some(plano_de_desenho::projetar_no_plano(

@@ -4,8 +4,8 @@
 //! referência) → captura com o ponto no mundo (mm), o ponto no objeto (metros do núcleo), o tipo e o alvo. Nada de
 //! janela nem de GPU. A matemática e a oclusão são as da fita métrica (`fita.rs`, `pub(crate)`), que não muda.
 //!
-//! **Tipos e prioridade** (menor vence): ponta 0, origem do objeto 1, meio de aresta 2, aresta 3, alinhado à
-//! referência 4, eixo do objeto 5, face 6, piso 7. Na mesma prioridade vence o mais perto do cursor em pixels
+//! **Tipos e prioridade** (menor vence): ponta 0, origem do objeto 1, ponto-guia 2, meio de aresta 3, aresta 4, linha-guia
+//! 5, alinhado à referência 6, eixo do objeto 7, face 8, piso 9. Na mesma prioridade vence o mais perto do cursor em pixels
 //! (centésimos, para empate estável), depois o mais perto da câmera, depois a posição (ordem total). Assim, cursor
 //! parado não troca de resposta, e dois candidatos no mesmo ponto dão sempre a mesma resposta.
 //!
@@ -35,6 +35,12 @@ use crate::fita::{
 /// Distância máxima, em pixels lógicos, para capturar ou escolher vértice, aresta e eixo.
 pub const TOLERANCIA_CAPTURA_PX: f64 = 7.0;
 
+/// Cosseno em módulo acima do qual duas linhas-guia são paralelas (não têm cruzamento).
+const PARALELAS_DE_GUIA: f64 = 1.0 - 1e-12;
+
+/// Distância, em metros, abaixo da qual duas linhas-guia se cruzam (o ponto médio do trecho mais curto).
+const DISTANCIA_DE_CRUZAMENTO_M: f64 = 1e-6;
+
 /// Tipo da captura. A ordem de prioridade é a de [`TipoCaptura::prioridade`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TipoCaptura {
@@ -47,6 +53,10 @@ pub enum TipoCaptura {
     Eixo(EixoMundo),
     Face,
     Piso,
+    /// Ponto de uma guia (ponto-guia, ou cruzamento de duas linhas-guia).
+    PontoGuia,
+    /// Linha-guia: o ponto dela mais perto do cursor.
+    Guia,
 }
 
 impl TipoCaptura {
@@ -55,12 +65,14 @@ impl TipoCaptura {
         match self {
             TipoCaptura::Ponta => 0,
             TipoCaptura::Origem => 1,
-            TipoCaptura::Meio => 2,
-            TipoCaptura::Aresta => 3,
-            TipoCaptura::Alinhado => 4,
-            TipoCaptura::Eixo(_) => 5,
-            TipoCaptura::Face => 6,
-            TipoCaptura::Piso => 7,
+            TipoCaptura::PontoGuia => 2,
+            TipoCaptura::Meio => 3,
+            TipoCaptura::Aresta => 4,
+            TipoCaptura::Guia => 5,
+            TipoCaptura::Alinhado => 6,
+            TipoCaptura::Eixo(_) => 7,
+            TipoCaptura::Face => 8,
+            TipoCaptura::Piso => 9,
         }
     }
 
@@ -75,6 +87,8 @@ impl TipoCaptura {
             TipoCaptura::Eixo(e) => rotulo_do_eixo(e),
             TipoCaptura::Face => "Face",
             TipoCaptura::Piso => "Piso",
+            TipoCaptura::PontoGuia => "Ponto-guia",
+            TipoCaptura::Guia => "Guia",
         }
     }
 }
@@ -95,6 +109,8 @@ pub enum AlvoDaCaptura {
     DoObjeto(AlvoRef),
     /// Outro objeto da cena, pelo id da cena.
     OutroObjeto(u32),
+    /// Uma guia do objeto em edição, pelo id dela (no cruzamento de duas, a de menor id).
+    Guia(u32),
     /// Nenhum (eixo, piso, origem, alinhado).
     Nenhum,
 }
@@ -392,6 +408,12 @@ pub(crate) fn candidatos(
         }
     }
 
+    // 2a. As guias do objeto em edição (ponto-guia, linha-guia e cruzamento de duas linhas). Só a inferência as usa,
+    // e a oclusão vale para elas como para os outros alvos.
+    if inferir {
+        candidatos_das_guias(ctx, snap, proj, raio, cursor, tol, out);
+    }
+
     // 2. Os outros objetos da cena (vértices, meios, arestas), pelo mesmo código da fita. Só a inferência os usa:
     // a escolha pega deles só a face (ver `primeiro_acerto`).
     if inferir {
@@ -542,6 +564,121 @@ pub(crate) fn candidatos(
             reserva: false,
         });
     }
+}
+
+/// Os alvos das guias do objeto em edição (ver `candidatos`, passo 2a). Cada ponto-guia perto do cursor é `PontoGuia`;
+/// cada linha-guia entra pelo ponto dela mais perto do raio do cursor (a reta inteira), como `Guia`; e o cruzamento de
+/// duas linhas perto do cursor é `PontoGuia`, no ponto médio do trecho de menor distância entre elas, calculado no
+/// objeto. Cruzamento de guia com aresta não entra (lacuna aceita).
+#[allow(clippy::too_many_arguments)]
+fn candidatos_das_guias(
+    ctx: &Contexto,
+    snap: &ContextoSnap,
+    proj: &Projetor,
+    raio: &Raio,
+    cursor: (f64, f64),
+    tol: f64,
+    out: &mut Vec<Candidato>,
+) {
+    let t = &ctx.transformacao;
+    // (id, ponto, direção) das linhas que estão a até a tolerância do cursor, no sistema do objeto.
+    let mut perto: Vec<(u32, DVec3, DVec3)> = Vec::new();
+    for g in &ctx.alvos.guias {
+        let p = mundo_de_metros(t, g.ponto);
+        match g.direcao {
+            None => {
+                if retirado(&ctx.corte, p) {
+                    continue;
+                }
+                if let Some(px) = proj.px(p) {
+                    let d = dist2(px, cursor);
+                    if d <= tol {
+                        out.push(Candidato {
+                            ponto: p,
+                            tipo: TipoCaptura::PontoGuia,
+                            alvo: AlvoDaCaptura::Guia(g.id),
+                            exato: Some(g.ponto),
+                            px: d,
+                            prof: profundidade(snap, p),
+                            verificar: true,
+                            projetavel: true,
+                            reserva: false,
+                        });
+                    }
+                }
+            }
+            Some(dir) => {
+                let dir_mundo = normalizar(t.aplicar_vetor(dir.to_array()));
+                let Some(q) = raio_reta(raio, p, dir_mundo) else {
+                    continue;
+                };
+                if retirado(&ctx.corte, q) {
+                    continue;
+                }
+                if let Some(px) = proj.px(q) {
+                    let d = dist2(px, cursor);
+                    if d <= tol {
+                        out.push(Candidato {
+                            ponto: q,
+                            tipo: TipoCaptura::Guia,
+                            alvo: AlvoDaCaptura::Guia(g.id),
+                            exato: None,
+                            px: d,
+                            prof: profundidade(snap, q),
+                            verificar: true,
+                            projetavel: true,
+                            reserva: false,
+                        });
+                        perto.push((g.id, g.ponto, dir));
+                    }
+                }
+            }
+        }
+    }
+    // Cruzamentos só entre as linhas que estão perto do cursor. As guias vêm por id crescente: a de `a` é a menor.
+    for (i, a) in perto.iter().enumerate() {
+        for b in &perto[i + 1..] {
+            let Some(x) = cruzamento_de_guias(a.1, a.2, b.1, b.2) else {
+                continue;
+            };
+            let p = mundo_de_metros(t, x);
+            if retirado(&ctx.corte, p) {
+                continue;
+            }
+            if let Some(px) = proj.px(p) {
+                let d = dist2(px, cursor);
+                if d <= tol {
+                    out.push(Candidato {
+                        ponto: p,
+                        tipo: TipoCaptura::PontoGuia,
+                        alvo: AlvoDaCaptura::Guia(a.0),
+                        exato: Some(x),
+                        px: d,
+                        prof: profundidade(snap, p),
+                        verificar: true,
+                        projetavel: true,
+                        reserva: false,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// O ponto médio do trecho de menor distância entre duas retas (`p1 + s·d1` e `p2 + u·d2`, com `d1` e `d2` unitárias,
+/// no sistema do objeto, em metros). `None` se elas são paralelas ou passam a 1e-6 m ou mais uma da outra.
+fn cruzamento_de_guias(p1: DVec3, d1: DVec3, p2: DVec3, d2: DVec3) -> Option<DVec3> {
+    let b = d1.dot(d2);
+    if b.abs() > PARALELAS_DE_GUIA {
+        return None;
+    }
+    let w = p1 - p2;
+    let (d, e) = (d1.dot(w), d2.dot(w));
+    let denominador = 1.0 - b * b;
+    let s = (b * e - d) / denominador;
+    let u = (e - b * d) / denominador;
+    let (x, y) = (p1 + d1 * s, p2 + d2 * u);
+    ((x - y).length() < DISTANCIA_DE_CRUZAMENTO_M).then(|| (x + y) * 0.5)
 }
 
 /// O raio do ponto de vista até `p` é tapado por alguma coisa antes de `p`? O objeto em edição conta pelos triângulos

@@ -37,6 +37,8 @@ fn marca_do_tipo(tipo: TipoCaptura, alvo: AlvoDaCaptura) -> (i32, Color, String)
         }
         TipoCaptura::Alinhado => (0, cor([200, 80, 200, 255]), "alinhado".into()),
         TipoCaptura::Piso => (1, cor([130, 130, 130, 255]), "piso".into()),
+        TipoCaptura::PontoGuia => (0, cor([230, 120, 0, 255]), "ponto-guia".into()),
+        TipoCaptura::Guia => (1, cor([230, 120, 0, 255]), "guia".into()),
     }
 }
 

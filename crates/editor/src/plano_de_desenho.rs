@@ -58,9 +58,13 @@ pub fn alinhar_ao_eixo(inicio: DVec3, ponto: DVec3) -> DVec3 {
 }
 
 /// O ponto (metros do objeto) que um clique ou uma medida dá. `inicio` é o ponto anterior do mesmo trecho (`None` para
-/// o primeiro ponto). Ponto de vértice ou de origem não é arredondado nem alinhado: sai do núcleo como está.
+/// o primeiro ponto). Ponto de vértice, de origem ou de guia não é arredondado nem alinhado: sai como está (arredondar
+/// tiraria o ponto da guia).
 pub fn ponto_do_desenho(inicio: Option<DVec3>, captura: &Captura) -> DVec3 {
-    if matches!(captura.tipo, TipoCaptura::Ponta | TipoCaptura::Origem) {
+    if matches!(
+        captura.tipo,
+        TipoCaptura::Ponta | TipoCaptura::Origem | TipoCaptura::PontoGuia | TipoCaptura::Guia
+    ) {
         return captura.ponto_objeto;
     }
     let p = arredondar_se_proximo(captura.ponto_objeto);

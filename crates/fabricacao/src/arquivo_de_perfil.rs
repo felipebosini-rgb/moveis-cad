@@ -41,6 +41,43 @@ pub const NOME_DE_CAMADA_MAXIMO: usize = 100;
 pub const COLUNAS_MAXIMAS: usize = 100;
 /// Maior número de brocas e de espessuras aceitas.
 pub const ITENS_MAXIMOS: usize = 100;
+/// Maior número de ferramentas da máquina, e de usos de cada uma (são quatro: broca, fresa, rasgo, contorno).
+pub const FERRAMENTAS_MAXIMAS: usize = 100;
+pub const USOS_DA_FERRAMENTA_MAXIMOS: usize = 4;
+/// Maior ficha de exemplo: linhas e tamanho de cada linha, em caracteres.
+pub const LINHAS_DO_EXEMPLO_MAXIMAS: usize = 2000;
+pub const LINHA_DO_EXEMPLO_MAXIMA: usize = 300;
+/// Menor altura segura, em milímetros, para o arquivo de fora. Quem escreve em metros (0,015) teria o
+/// movimento rápido encostado na chapa. Só vale acima de zero: zero e negativo são de `validar`.
+const ALTURA_SEGURA_MINIMA_MM: f64 = 2.0;
+/// Maior caminho de campo que sai numa lista de campos conhecidos mas não regravados, em caracteres.
+const CAMINHO_DO_CAMPO_MAXIMO: usize = 80;
+
+/// Campos que o programa lê mas não regrava quando têm o valor padrão ou nulo (o `skip_serializing_if` de
+/// `perfil.rs`). Sem esta lista, um campo assim seria tomado por "campo que o programa não conhece". Um
+/// item de lista aparece com `[]` no lugar do índice.
+const CAMPOS_CONHECIDOS_SEM_REGRAVAR: [&str; 20] = [
+    "maquina",
+    "ficha_da_maquina",
+    "ficha_da_maquina.fabricante",
+    "ficha_da_maquina.modelo",
+    "ficha_da_maquina.comando",
+    "ficha_da_maquina.observacoes",
+    "ficha_da_maquina.exemplo_de_saida",
+    "conferir_no_destino",
+    "plano.nesting",
+    "plano.nesting.diametro_da_fresa",
+    "identificacao.saidas.chapas",
+    "identificacao.saidas.gcode",
+    "lista.cabecalho",
+    "lista.primeiro_lado",
+    "lista.textos.chapa_com_veio",
+    "lista.textos.chapa_sem_veio",
+    "lista.textos.pode_girar",
+    "lista.textos.nao_pode_girar",
+    "lista.colunas[].texto",
+    "usinagem.alivio_de_canto",
+];
 /// São seis as faces do modelo: uma lista maior só repete.
 pub const FACES_MAXIMAS: usize = 6;
 /// Maior sobra para esquadrejar, em milímetros. Só vale para o arquivo de fora (decisão 12): o maior valor
@@ -61,6 +98,9 @@ pub struct PerfilDoArquivo {
     pub tinha_marca: bool,
     /// O que o autoteste da máquina não soube julgar.
     pub avisos_da_maquina: Vec<String>,
+    /// Caminhos do perfil que o arquivo trouxe e o programa não lê nem regrava (ex.:
+    /// `usinagem.momento_da_usinagem`). Limpos e cortados em 80 caracteres. O arquivo é aceito assim mesmo.
+    pub campos_ignorados: Vec<String>,
 }
 
 /// Por que o arquivo de perfil não é aceito.
@@ -137,11 +177,7 @@ impl std::error::Error for ErroDoArquivoDePerfil {}
 /// O motivo de um JSON ruim: troca cada caractere de controle por espaço (o texto vem do arquivo) e corta
 /// em [`arquivo_de_maquina::MOTIVO_DO_JSON_MAXIMO`] caracteres. Todo `Json` passa por aqui.
 fn motivo_do_json(motivo: &str) -> ErroDoArquivoDePerfil {
-    let limpo: String = motivo
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    ErroDoArquivoDePerfil::Json(cortar(&limpo))
+    ErroDoArquivoDePerfil::Json(cortar(&limpar(motivo)))
 }
 
 /// O erro de `Perfil::de_json`: tira o prefixo e o fim ` at line …`. O último ` at line ` é o da posição
@@ -179,6 +215,94 @@ struct Envelope {
     perfil: Value,
 }
 
+/// Um caminho sem os índices: `lista.colunas[3].texto` vira `lista.colunas[].texto`.
+fn sem_indices(caminho: &str) -> String {
+    let mut saida = String::new();
+    let mut dentro_do_indice = false;
+    for c in caminho.chars() {
+        match c {
+            '[' => {
+                dentro_do_indice = true;
+                saida.push('[');
+            }
+            ']' if dentro_do_indice => {
+                dentro_do_indice = false;
+                saida.push(']');
+            }
+            _ if dentro_do_indice => {}
+            _ => saida.push(c),
+        }
+    }
+    saida
+}
+
+/// Anda pelo JSON que veio e pelo que o programa regravaria, em paralelo: objeto pela chave, lista pela
+/// posição. Chave que veio e não volta entra na lista, sem descer nela. O valor diferente não interessa.
+fn campos_ignorados_em(
+    recebido: &Value,
+    regravado: &Value,
+    caminho: &str,
+    saida: &mut Vec<String>,
+) {
+    match (recebido, regravado) {
+        (Value::Object(lidos), Value::Object(volta)) => {
+            for (chave, valor) in lidos {
+                let caminho_da_chave = if caminho.is_empty() {
+                    chave.clone()
+                } else {
+                    format!("{caminho}.{chave}")
+                };
+                match volta.get(chave) {
+                    Some(igual) => {
+                        campos_ignorados_em(valor, igual, &caminho_da_chave, saida);
+                    }
+                    None => {
+                        let conhecido = CAMPOS_CONHECIDOS_SEM_REGRAVAR
+                            .contains(&sem_indices(&caminho_da_chave).as_str());
+                        if !conhecido {
+                            saida.push(caminho_da_chave);
+                        }
+                    }
+                }
+            }
+        }
+        (Value::Array(lidos), Value::Array(volta)) => {
+            for (i, valor) in lidos.iter().enumerate() {
+                let caminho_do_item = format!("{caminho}[{i}]");
+                match volta.get(i) {
+                    Some(igual) => campos_ignorados_em(valor, igual, &caminho_do_item, saida),
+                    None => saida.push(caminho_do_item),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Os caminhos que o arquivo trouxe e o programa não lê nem regrava, limpos e cortados. Calcula-se depois
+/// de `limites` e `validar` passarem.
+fn campos_ignorados(
+    recebido: &Value,
+    perfil: &Perfil,
+) -> Result<Vec<String>, ErroDoArquivoDePerfil> {
+    let regravado = serde_json::to_value(perfil).map_err(|e| motivo_do_json(&e.to_string()))?;
+    let mut caminhos = Vec::new();
+    campos_ignorados_em(recebido, &regravado, "", &mut caminhos);
+    Ok(caminhos
+        .iter()
+        .map(|caminho| {
+            let limpo = limpar(caminho);
+            if limpo.chars().count() > CAMINHO_DO_CAMPO_MAXIMO {
+                let mut curto: String = limpo.chars().take(CAMINHO_DO_CAMPO_MAXIMO - 1).collect();
+                curto.push('…');
+                curto
+            } else {
+                limpo
+            }
+        })
+        .collect())
+}
+
 /// O envelope como é escrito, na ordem dos campos. `perfil` é a referência, para manter a ordem do
 /// [`Perfil`] (um `Value` embaralharia).
 #[derive(Serialize)]
@@ -191,7 +315,15 @@ struct EnvelopeDeEscrita<'a> {
 /// A recusa com os problemas: os [`PROBLEMAS_MAXIMO`] primeiros e a conta dos outros.
 fn recusa_de_problemas(problemas: Vec<ErroPerfil>) -> ErroDoArquivoDePerfil {
     let outros = problemas.len().saturating_sub(PROBLEMAS_MAXIMO);
-    let primeiros = problemas.into_iter().take(PROBLEMAS_MAXIMO).collect();
+    // Campo e mensagem podem trazer texto do arquivo (ex.: um nome de ferramenta): saem limpos.
+    let primeiros = problemas
+        .into_iter()
+        .take(PROBLEMAS_MAXIMO)
+        .map(|p| ErroPerfil {
+            campo: limpar(&p.campo),
+            mensagem: limpar(&p.mensagem),
+        })
+        .collect();
     ErroDoArquivoDePerfil::Problemas { primeiros, outros }
 }
 
@@ -208,19 +340,69 @@ fn e_de_controle(c: char, quebra: bool) -> bool {
     (c.is_control() && !(quebra && c == '\n')) || c == '\u{2028}' || c == '\u{2029}'
 }
 
-/// Caracteres que não se veem ou mudam a direção do texto. Um nome com um deles parece igual a outro, e
-/// seria tomado por um nome livre.
+/// Caracteres que não se veem, mudam a direção do texto ou se juntam à letra anterior. Um nome com um deles
+/// parece igual a outro, e seria tomado por um nome livre. Preenchimentos de outros alfabetos (U+3164,
+/// U+FFA0, U+2800) e seletores de variação (U+FE00 a U+FE0F, U+E0000 a U+E0FFF) também entram.
 fn e_invisivel(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
-            | '\u{180E}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
             | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{2069}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E0FFF}'
     )
+}
+
+/// O texto que vem do arquivo, pronto para uma mensagem: cada caractere de controle ou invisível vira espaço.
+/// Sem quebra de linha, nem a de `observacoes`: nenhuma mensagem nossa precisa dela.
+fn limpar(texto: &str) -> String {
+    texto
+        .chars()
+        .map(|c| {
+            if e_de_controle(c, false) || e_invisivel(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Só no nome do perfil: acento solto (U+0300 a U+036F) e espaço que não é o comum (U+0020, um de cada vez).
+/// Quem já deu controle ou invisível não dá mais um problema aqui: uma mensagem por problema.
+fn separacao_do_nome(erros: &mut Vec<ErroPerfil>, campo: &str, nome: &str) {
+    let letras: Vec<char> = nome.chars().collect();
+    if letras
+        .iter()
+        .any(|&c| ('\u{0300}'..='\u{036F}').contains(&c) && !e_invisivel(c))
+    {
+        erros.push(problema(
+            campo,
+            "tem acento separado da letra: escreva o nome de novo",
+        ));
+    }
+    let espaco_estranho = letras.iter().enumerate().any(|(i, &c)| {
+        let espaco_que_nao_e_o_comum = c.is_whitespace() && c != ' ' && !e_de_controle(c, false);
+        let dois_espacos = c == ' ' && letras.get(i + 1) == Some(&' ');
+        espaco_que_nao_e_o_comum || dois_espacos
+    });
+    if espaco_estranho {
+        erros.push(problema(campo, "tem espaço repetido ou que não é o comum"));
+    }
 }
 
 /// Um texto do arquivo: o tamanho em caracteres, e as duas conferências, uma mensagem cada.
@@ -282,6 +464,7 @@ fn limites(perfil: &Perfil) -> Vec<ErroPerfil> {
         NOME_MAXIMO,
         false,
     );
+    separacao_do_nome(&mut erros, "identificacao.nome", &identificacao.nome);
     if let Some(sistema) = &identificacao.sistema_codigo_externo {
         texto_ate(
             &mut erros,
@@ -436,6 +619,54 @@ fn limites(perfil: &Perfil) -> Vec<ErroPerfil> {
                 true,
             );
         }
+        if let Some(exemplo) = &ficha.exemplo_de_saida
+            && lista_ate(
+                &mut erros,
+                "ficha_da_maquina.exemplo_de_saida",
+                exemplo.len(),
+                LINHAS_DO_EXEMPLO_MAXIMAS,
+            )
+        {
+            for (i, linha) in exemplo.iter().enumerate() {
+                texto_ate(
+                    &mut erros,
+                    &format!("ficha_da_maquina.exemplo_de_saida[{i}]"),
+                    linha,
+                    LINHA_DO_EXEMPLO_MAXIMA,
+                    false,
+                );
+            }
+        }
+    }
+
+    if let Some(maquina) = &perfil.maquina {
+        let altura = maquina.mesa.altura_segura.mm();
+        if altura > 0.0 && altura < ALTURA_SEGURA_MINIMA_MM {
+            erros.push(problema(
+                "maquina.mesa.altura_segura",
+                format!("tem {altura} mm, e o mínimo é {ALTURA_SEGURA_MINIMA_MM} mm"),
+            ));
+        }
+        if lista_ate(
+            &mut erros,
+            "maquina.ferramentas",
+            maquina.ferramentas.len(),
+            FERRAMENTAS_MAXIMAS,
+        ) {
+            for (i, ferramenta) in maquina.ferramentas.iter().enumerate() {
+                invisivel_em(
+                    &mut erros,
+                    &format!("maquina.ferramentas[{i}].nome"),
+                    &ferramenta.nome,
+                );
+                lista_ate(
+                    &mut erros,
+                    &format!("maquina.ferramentas[{i}].usos"),
+                    ferramenta.usos.len(),
+                    USOS_DA_FERRAMENTA_MAXIMOS,
+                );
+            }
+        }
     }
 
     // Com mais de 20 pontos, `validar` já aponta a quantidade e não há o que percorrer.
@@ -507,6 +738,7 @@ pub fn ler_arquivo_de_perfil(bytes: &[u8]) -> Result<PerfilDoArquivo, ErroDoArqu
     if !problemas.is_empty() {
         return Err(recusa_de_problemas(problemas));
     }
+    let campos_ignorados = campos_ignorados(&valor, &perfil)?;
 
     // Sem `corte` ou sem `gcode` não há G-code a testar: vale só a validação acima.
     let mut avisos_da_maquina = Vec::new();
@@ -515,12 +747,15 @@ pub fn ler_arquivo_de_perfil(bytes: &[u8]) -> Result<PerfilDoArquivo, ErroDoArqu
         .as_ref()
         .is_some_and(|m| m.corte.is_some() && m.gcode.is_some());
     if com_teste {
+        // Só o erro de dentro da máquina: o "o arquivo não seria aceito de volta" é do programa, não de quem lê.
         let texto = arquivo_da_maquina(&perfil).map_err(|e| match e {
-            ErroAoSalvar::NaoSeriaAceito(erro) => ErroDoArquivoDePerfil::Maquina(erro.to_string()),
-            outro => ErroDoArquivoDePerfil::Maquina(outro.to_string()),
+            ErroAoSalvar::NaoSeriaAceito(erro) => {
+                ErroDoArquivoDePerfil::Maquina(limpar(&erro.to_string()))
+            }
+            outro => ErroDoArquivoDePerfil::Maquina(limpar(&outro.to_string())),
         })?;
         let lido = ler_arquivo_de_maquina(texto.as_bytes())
-            .map_err(|e| ErroDoArquivoDePerfil::Maquina(e.to_string()))?;
+            .map_err(|e| ErroDoArquivoDePerfil::Maquina(limpar(&e.to_string())))?;
         avisos_da_maquina = lido.avisos;
     }
 
@@ -528,6 +763,7 @@ pub fn ler_arquivo_de_perfil(bytes: &[u8]) -> Result<PerfilDoArquivo, ErroDoArqu
         perfil,
         tinha_marca,
         avisos_da_maquina,
+        campos_ignorados,
     })
 }
 
@@ -543,6 +779,13 @@ pub fn arquivo_do_perfil(perfil: &Perfil) -> Result<String, ErroDoArquivoDePerfi
         perfil: &gravado,
     })
     .map_err(|e| motivo_do_json(&e.to_string()))?;
-    ler_arquivo_de_perfil(texto.as_bytes())?;
+    let lido = ler_arquivo_de_perfil(texto.as_bytes())?;
+    // O que sai tem de voltar igual (com o nome aparado, como a leitura o deixa): se a leitura mudasse
+    // algo, o programa não grava um arquivo que não seria o mesmo perfil.
+    let mut esperado = gravado;
+    esperado.identificacao.nome = esperado.identificacao.nome.trim().to_owned();
+    if lido.perfil != esperado {
+        return Err(motivo_do_json("o perfil mudaria ao ser lido de volta"));
+    }
     Ok(texto)
 }

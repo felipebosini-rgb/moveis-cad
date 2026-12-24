@@ -7,7 +7,8 @@ use fabricacao::arquivo_de_perfil::TAMANHO_MAXIMO;
 use fabricacao::maquina::ConfigGcode;
 use fabricacao::perfil::{FichaDaMaquina, SituacaoDoTeste};
 use fabricacao::{
-    ErroDoArquivoDePerfil, Perfil, arquivo_do_perfil, ler_arquivo_de_perfil, perfis_de_fabrica,
+    ErroDoArquivoDePerfil, Perfil, PerfilDoArquivo, arquivo_do_perfil, ler_arquivo_de_perfil,
+    perfis_de_fabrica,
 };
 use modelo::Face;
 use serde_json::{Value, json};
@@ -38,14 +39,26 @@ fn recusa_com(bytes: &[u8], campo: &str, mensagem: &str) {
     }
 }
 
+/// O perfil lido de um arquivo que devia passar.
+fn le(bytes: &[u8]) -> PerfilDoArquivo {
+    ler_arquivo_de_perfil(bytes).unwrap_or_else(|e| panic!("devia passar: {e}"))
+}
+
 /// Os caracteres que não se veem e que o arquivo não pode trazer (`e_invisivel`).
 fn invisiveis() -> Vec<char> {
-    let pontos: Vec<u32> = [0x00AD, 0x061C, 0x180E, 0xFEFF]
-        .into_iter()
-        .chain(0x200B..=0x200F)
-        .chain(0x202A..=0x202E)
-        .chain(0x2060..=0x2069)
-        .collect();
+    let pontos: Vec<u32> = [
+        0x00AD, 0x034F, 0x061C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800,
+    ]
+    .into_iter()
+    .chain(0x180B..=0x180F)
+    .chain(0x200B..=0x200F)
+    .chain(0x202A..=0x202E)
+    .chain(0x2060..=0x2069)
+    .chain([0x3164, 0xFEFF, 0xFFA0])
+    .chain(0xFE00..=0xFE0F)
+    .chain(0xFFF9..=0xFFFB)
+    .chain(0xE0000..=0xE0FFF)
+    .collect();
     pontos
         .into_iter()
         .map(|c| char::from_u32(c).expect("ponto de código"))
@@ -669,4 +682,372 @@ fn os_tetos_nao_valem_para_o_perfil_da_pasta() {
         }
         outro => panic!("devia ser Problemas: {outro:?}"),
     }
+}
+
+/// Passa sem sobrar campo ignorado: o caso de um campo conhecido escrito à mão com o valor padrão.
+fn passa_sem_campos_ignorados(mudar: impl FnOnce(&mut Value)) {
+    let lido = le(&json_do(&perfil_0(), mudar));
+    assert!(
+        lido.campos_ignorados.is_empty(),
+        "{:?}",
+        lido.campos_ignorados
+    );
+}
+
+/// Um limite de tamanho não é a causa da recusa: o arquivo passa ou recusa por outro motivo.
+fn sem_erro_de_limite(bytes: &[u8], campo: &str) {
+    if let Err(ErroDoArquivoDePerfil::Problemas { primeiros, outros }) =
+        ler_arquivo_de_perfil(bytes)
+    {
+        assert!(
+            !primeiros.iter().any(|e| e.campo == campo),
+            "{primeiros:?} (e mais {outros})"
+        );
+    }
+}
+
+#[test]
+fn nome_que_se_passa_por_outro_e_recusado() {
+    // Um de cada faixa: todos recusam por invisível, uma mensagem só.
+    for c in ['\u{FE0F}', '\u{034F}', '\u{3164}', '\u{E0020}'] {
+        let nome = format!("Cortecloud{c}");
+        recusa_com(
+            &json_com(move |v| v["perfil"]["identificacao"]["nome"] = json!(nome)),
+            "identificacao.nome",
+            "tem caractere invisível",
+        );
+    }
+    // Espaço que não é o comum: U+00A0 no lugar de um espaço, e dois espaços seguidos.
+    recusa_com(
+        &json_com(|v| v["perfil"]["identificacao"]["nome"] = json!("CNC de\u{00A0}exemplo")),
+        "identificacao.nome",
+        "tem espaço repetido ou que não é o comum",
+    );
+    recusa_com(
+        &json_com(|v| v["perfil"]["identificacao"]["nome"] = json!("CNC  de exemplo")),
+        "identificacao.nome",
+        "tem espaço repetido ou que não é o comum",
+    );
+    // Acento solto depois da letra.
+    recusa_com(
+        &json_com(|v| v["perfil"]["identificacao"]["nome"] = json!("Padra\u{0303}o")),
+        "identificacao.nome",
+        "tem acento separado da letra: escreva o nome de novo",
+    );
+    // O que já deu controle não dá também o de espaço (o tab é controle e espaço).
+    recusa_com(
+        &json_com(|v| v["perfil"]["identificacao"]["nome"] = json!("Central\tNorte")),
+        "identificacao.nome",
+        "tem caractere de controle",
+    );
+    // Acentuado já pronto e espaço comum passam.
+    passa(&json_com(|v| {
+        v["perfil"]["identificacao"]["nome"] = json!("Padrão")
+    }));
+    passa(&json_com(|v| {
+        v["perfil"]["identificacao"]["nome"] = json!("Central Norte 2")
+    }));
+}
+
+#[test]
+fn piso_da_altura_segura_e_2_mm() {
+    recusa_com(
+        &json_do(&perfil_com_maquina(true), |v| {
+            v["perfil"]["maquina"]["mesa"]["altura_segura"] = json!(0.015)
+        }),
+        "maquina.mesa.altura_segura",
+        "tem 0.015 mm, e o mínimo é 2 mm",
+    );
+    recusa_com(
+        &json_do(&perfil_com_maquina(true), |v| {
+            v["perfil"]["maquina"]["mesa"]["altura_segura"] = json!(1.999)
+        }),
+        "maquina.mesa.altura_segura",
+        "tem 1.999 mm, e o mínimo é 2 mm",
+    );
+    passa(&json_do(&perfil_com_maquina(true), |v| {
+        v["perfil"]["maquina"]["mesa"]["altura_segura"] = json!(2.0)
+    }));
+    // `Perfil::validar` continua aceitando 0,015: o piso é só do arquivo de fora.
+    let mut perfil = perfil_com_maquina(false);
+    perfil.maquina.as_mut().expect("máquina").mesa.altura_segura = mm(0.015);
+    assert!(perfil.validar().is_empty(), "{:?}", perfil.validar());
+}
+
+#[test]
+fn campo_que_o_programa_nao_conhece_entra_na_lista() {
+    let lido = le(&json_do(&perfil_0(), |v| {
+        v["perfil"]["usinagem"]["momento_da_usinagem"] = json!("antes");
+        v["perfil"]["lista"]["colunas"][3]["titlo"] = json!("Extra");
+    }));
+    let mut caminhos = lido.campos_ignorados.clone();
+    caminhos.sort();
+    assert_eq!(
+        caminhos,
+        ["lista.colunas[3].titlo", "usinagem.momento_da_usinagem"]
+    );
+
+    // Os perfis de fábrica não têm campo sobrando.
+    for perfil in perfis_de_fabrica() {
+        let bytes = arquivo_do_perfil(&perfil).expect("o perfil de fábrica se salva");
+        let lido = le(bytes.as_bytes());
+        assert!(
+            lido.campos_ignorados.is_empty(),
+            "{:?}",
+            lido.campos_ignorados
+        );
+    }
+}
+
+#[test]
+fn campo_conhecido_com_valor_padrao_nao_e_campo_ignorado() {
+    passa_sem_campos_ignorados(|v| v["perfil"]["lista"]["cabecalho"] = json!(true));
+    passa_sem_campos_ignorados(|v| v["perfil"]["lista"]["primeiro_lado"] = json!("comprimento"));
+    passa_sem_campos_ignorados(|v| v["perfil"]["lista"]["textos"]["chapa_com_veio"] = json!("S"));
+    passa_sem_campos_ignorados(|v| v["perfil"]["lista"]["textos"]["chapa_sem_veio"] = json!("N"));
+    passa_sem_campos_ignorados(|v| v["perfil"]["lista"]["textos"]["pode_girar"] = json!("S"));
+    passa_sem_campos_ignorados(|v| v["perfil"]["lista"]["textos"]["nao_pode_girar"] = json!("N"));
+    passa_sem_campos_ignorados(|v| v["perfil"]["lista"]["colunas"][0]["texto"] = json!(null));
+    passa_sem_campos_ignorados(|v| v["perfil"]["usinagem"]["alivio_de_canto"] = json!(null));
+    passa_sem_campos_ignorados(|v| v["perfil"]["conferir_no_destino"] = json!([]));
+    passa_sem_campos_ignorados(|v| v["perfil"]["maquina"] = json!(null));
+    passa_sem_campos_ignorados(|v| v["perfil"]["identificacao"]["saidas"]["chapas"] = json!(false));
+    passa_sem_campos_ignorados(|v| v["perfil"]["identificacao"]["saidas"]["gcode"] = json!(false));
+    // O arranjo livre sem diâmetro é recusado por `validar`; com a fresa de contorno no cadastro, o
+    // diâmetro nulo é válido e não se regrava.
+    let lido = le(&json_do(&perfil_com_maquina(false), |v| {
+        v["perfil"]["plano"]["nesting"] = json!({"diametro_da_fresa": null, "folga": 0.0})
+    }));
+    assert!(
+        lido.campos_ignorados.is_empty(),
+        "{:?}",
+        lido.campos_ignorados
+    );
+    passa_sem_campos_ignorados(|v| {
+        v["perfil"]["plano"]["nesting"] = json!({"diametro_da_fresa": 10.0, "folga": 0.0})
+    });
+    passa_sem_campos_ignorados(|v| {
+        v["perfil"]["ficha_da_maquina"] = json!({
+            "nome": "Máquina de teste",
+            "fabricante": null,
+            "modelo": null,
+            "comando": null,
+            "observacoes": null,
+            "exemplo_de_saida": null
+        })
+    });
+}
+
+#[test]
+fn caminho_do_campo_sai_limpo_e_cortado() {
+    let lido = le(&json_do(&perfil_0(), |v| {
+        v["perfil"]["usinagem"]["x\u{202E}y"] = json!(1);
+    }));
+    assert_eq!(lido.campos_ignorados, ["usinagem.x y"]);
+
+    let longo = "a".repeat(100);
+    let lido = le(&json_do(&perfil_0(), move |v| {
+        v["perfil"]["usinagem"][longo] = json!(1);
+    }));
+    let caminho = &lido.campos_ignorados[0];
+    assert_eq!(caminho.chars().count(), 80, "{caminho}");
+    assert!(caminho.ends_with('…'), "{caminho}");
+}
+
+#[test]
+fn texto_do_arquivo_sai_limpo_nas_mensagens() {
+    // Nenhum caractere de controle, de quebra de linha ou invisível na mensagem inteira.
+    let limpo = |erro: &ErroDoArquivoDePerfil| {
+        let texto = erro.to_string();
+        let perigoso = |c: char| {
+            c.is_control() || c == '\u{2028}' || c == '\u{2029}' || invisiveis().contains(&c)
+        };
+        assert!(!texto.chars().any(perigoso), "{texto:?}");
+    };
+
+    // Valor de enumeração que o serde recusa e cita de volta.
+    for c in ['\u{202E}', '\u{2028}'] {
+        let erro = erro(&json_com(move |v| {
+            v["perfil"]["medidas"]["separador_decimal"] = json!(format!("ponto{c}"))
+        }));
+        assert!(matches!(erro, ErroDoArquivoDePerfil::Json(_)), "{erro:?}");
+        limpo(&erro);
+    }
+
+    // A linha de G-code com quebra e U+202E: a mensagem da máquina sai limpa e sem o aviso do programa.
+    let mut perfil = perfil_com_maquina(true);
+    let gcode = perfil.maquina.as_mut().unwrap().gcode.as_mut().unwrap();
+    gcode.inicio.push("G1 {a\nb\u{202E}}".to_owned());
+    let recusado = arquivo_do_perfil(&perfil).expect_err("a linha não vale");
+    limpo(&recusado);
+    assert!(
+        !recusado.to_string().contains("não seria aceito de volta"),
+        "{recusado}"
+    );
+
+    // O exemplo da ficha é recusado antes do autoteste, pelos limites: não chega à máquina.
+    let bytes = json_do(&perfil_0(), |v| {
+        v["perfil"]["ficha_da_maquina"] = json!({
+            "nome": "Máquina de teste",
+            "exemplo_de_saida": ["G0 X0\u{202E}"]
+        })
+    });
+    recusa_com(
+        &bytes,
+        "ficha_da_maquina.exemplo_de_saida[0]",
+        "tem caractere invisível",
+    );
+    limpo(&erro(&bytes));
+}
+
+#[test]
+fn limites_de_ferramentas_usos_e_exemplo() {
+    let base: Value =
+        serde_json::from_slice(&json_do(&perfil_com_maquina(true), |_| {})).expect("JSON");
+    let ferramenta = base["perfil"]["maquina"]["ferramentas"][0].clone();
+    let uso = ferramenta["usos"][0].clone();
+
+    recusa_com(
+        &json_do(&perfil_com_maquina(true), {
+            let ferramenta = ferramenta.clone();
+            move |v| v["perfil"]["maquina"]["ferramentas"] = Value::Array(vec![ferramenta; 101])
+        }),
+        "maquina.ferramentas",
+        "tem 101 itens, e o limite é 100",
+    );
+    recusa_com(
+        &json_do(&perfil_com_maquina(true), {
+            let uso = uso.clone();
+            move |v| v["perfil"]["maquina"]["ferramentas"][0]["usos"] = Value::Array(vec![uso; 5])
+        }),
+        "maquina.ferramentas[0].usos",
+        "tem 5 itens, e o limite é 4",
+    );
+    recusa_com(
+        &json_do(&perfil_com_maquina(true), |v| {
+            v["perfil"]["maquina"]["ferramentas"][0]["nome"] = json!("Broca\u{200B}3")
+        }),
+        "maquina.ferramentas[0].nome",
+        "tem caractere invisível",
+    );
+
+    // Limite de 100 ferramentas: o limite não recusa; o resto é de `validar` e do autoteste.
+    sem_erro_de_limite(
+        &json_do(&perfil_com_maquina(true), {
+            let ferramenta = ferramenta.clone();
+            move |v| v["perfil"]["maquina"]["ferramentas"] = Value::Array(vec![ferramenta; 100])
+        }),
+        "maquina.ferramentas",
+    );
+
+    // Exemplo da ficha: 2000 linhas passam no limite e 2001 não; 300 caracteres passam e 301 não.
+    let ficha =
+        |linhas: Vec<String>| json!({"nome": "Máquina de teste", "exemplo_de_saida": linhas});
+    sem_erro_de_limite(
+        &json_do(&perfil_0(), |v| {
+            v["perfil"]["ficha_da_maquina"] = ficha(vec!["G0".to_owned(); 2000])
+        }),
+        "ficha_da_maquina.exemplo_de_saida",
+    );
+    recusa_com(
+        &json_do(&perfil_0(), |v| {
+            v["perfil"]["ficha_da_maquina"] = ficha(vec!["G0".to_owned(); 2001])
+        }),
+        "ficha_da_maquina.exemplo_de_saida",
+        "tem 2001 itens, e o limite é 2000",
+    );
+    sem_erro_de_limite(
+        &json_do(&perfil_0(), |v| {
+            v["perfil"]["ficha_da_maquina"] = ficha(vec!["G".repeat(300)])
+        }),
+        "ficha_da_maquina.exemplo_de_saida[0]",
+    );
+    recusa_com(
+        &json_do(&perfil_0(), |v| {
+            v["perfil"]["ficha_da_maquina"] = ficha(vec!["G".repeat(301)])
+        }),
+        "ficha_da_maquina.exemplo_de_saida[0]",
+        "tem 301 caracteres, e o limite é 300",
+    );
+}
+
+#[test]
+fn o_que_sai_volta_igual() {
+    // Formato 1, com a lista que junta iguais e sem coluna de quantidade: a leitura põe `agrupar_iguais`
+    // em falso, então o arquivo que sairia não seria o mesmo perfil.
+    let mut v: Value = serde_json::to_value(perfil_0()).expect("JSON");
+    v["lista"]["colunas"]
+        .as_array_mut()
+        .expect("colunas")
+        .retain(|c| c["campo"] != "quantidade");
+    v["lista"]["agrupar_iguais"] = json!(true);
+    v["identificacao"]["saidas"]["lista"] = json!(true);
+    let perfil: Perfil = serde_json::from_value(v).expect("perfil");
+    assert_eq!(perfil.versao_necessaria(), 1);
+    match arquivo_do_perfil(&perfil) {
+        Err(ErroDoArquivoDePerfil::Json(_)) => {}
+        outro => panic!("devia recusar: {outro:?}"),
+    }
+    let mut junto_sem_agrupar = perfil.clone();
+    junto_sem_agrupar.lista.agrupar_iguais = false;
+    arquivo_do_perfil(&junto_sem_agrupar).expect("sem agrupar, volta igual");
+}
+
+#[test]
+fn avisos_da_maquina_chegam_a_quem_importa() {
+    // Os mesmos códigos que o `.axmaq` já avisa (`M98` e `M8`): são avisos, não recusa.
+    let mut perfil = perfil_com_maquina(true);
+    let gcode = perfil.maquina.as_mut().unwrap().gcode.as_mut().unwrap();
+    gcode.inicio.push("M98 P100".to_owned());
+    gcode.troca.push("M8".to_owned());
+    let bytes = arquivo_do_perfil(&perfil).expect("aviso não recusa");
+    let lido = le(bytes.as_bytes());
+    assert_eq!(
+        lido.avisos_da_maquina.len(),
+        2,
+        "{:?}",
+        lido.avisos_da_maquina
+    );
+    assert!(lido.avisos_da_maquina[0].contains("M98"));
+    assert!(lido.avisos_da_maquina[1].contains("M8"));
+}
+
+#[test]
+fn marca_de_teste_mal_feita_nao_recusa_o_arquivo() {
+    for marca in [json!("sim"), json!({"quem": 5})] {
+        let lido = le(&json_do(&perfil_0(), move |v| {
+            v["perfil"]["situacao_do_teste"] = marca
+        }));
+        assert!(lido.tinha_marca);
+        assert!(lido.perfil.situacao_do_teste.is_none());
+    }
+}
+
+#[test]
+fn versao_e_perfil_fora_do_formato_sao_recusados() {
+    assert!(matches!(
+        erro(&json_do(&perfil_0(), |v| {
+            v["perfil"]
+                .as_object_mut()
+                .expect("perfil")
+                .remove("versao_formato");
+        })),
+        ErroDoArquivoDePerfil::VersaoInvalida
+    ));
+    assert!(matches!(
+        erro(&json_do(&perfil_0(), |v| v["perfil"]["versao_formato"] = json!("3"))),
+        ErroDoArquivoDePerfil::VersaoInvalida
+    ));
+    assert!(matches!(
+        erro(&json_do(&perfil_0(), |v| v["perfil"]["versao_formato"] = json!(0))),
+        ErroDoArquivoDePerfil::VersaoInvalida
+    ));
+    assert!(matches!(
+        erro(&json_do(&perfil_0(), |v| v["perfil"] = json!([]))),
+        ErroDoArquivoDePerfil::Json(_)
+    ));
+    assert!(matches!(
+        erro(&json_do(&perfil_0(), |v| v["perfil"] = json!("x"))),
+        ErroDoArquivoDePerfil::Json(_)
+    ));
 }

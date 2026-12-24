@@ -764,6 +764,11 @@ fn prova_9k_onde_a_copia_desliga_e_onde_nao_liga() {
         escolher_tudo(&mut s, id);
         s.definir_ferramenta(Ferramenta::Mover);
         s.alternar_copia_livre();
+        s.definir_ferramenta(Ferramenta::Mover);
+        assert!(
+            s.copia_ligada(),
+            "{nome}: escolher Mover com o Mover ativo desligou a cópia"
+        );
         s.definir_ferramenta(Ferramenta::Selecionar);
         s.definir_ferramenta(Ferramenta::Mover);
         assert!(

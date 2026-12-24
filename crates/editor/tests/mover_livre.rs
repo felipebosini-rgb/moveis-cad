@@ -1424,3 +1424,56 @@ fn passo_9_tudo_com_distancia_fora_do_limite_e_recusada() {
         recusar(&mut s, id, "1000000", FRASE_DO_LIMITE, &nome);
     }
 }
+
+#[test]
+fn passo_10_o_meio_de_um_lado_de_circulo_pega_as_24_arestas_e_andam_100_em_x() {
+    // Círculo de raio 0,15 m na origem, 24 lados. Sem escolha, o meio de um lado (no ângulo de 7,5°) pega as 24 arestas.
+    // Clique, trava X, cursor 0,2 m adiante em X, "100": os 24 vértices andam +0,1 m em X.
+    let mut circulo = ModeloLivre::novo();
+    desenho::desenhar_circulo(
+        &mut circulo,
+        None,
+        v(0.0, 0.0, 0.0),
+        DVec3::Z,
+        DVec3::X,
+        0.15,
+        24,
+        None,
+    )
+    .expect("círculo");
+    let a = 7.5f64.to_radians();
+    let meio = v(0.15 * a.cos() * a.cos(), 0.15 * a.cos() * a.sin(), 0.0);
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &circulo);
+        let q = pixel_do_ponto(&mut s, id, meio);
+        s.definir_ferramenta(Ferramenta::Mover);
+        s.fita_mover(q.0, q.1);
+        assert_eq!(
+            s.pegos_para_mover().len(),
+            24,
+            "{nome}: o meio do lado não pegou o círculo inteiro"
+        );
+        s.clicar_em(0, q.0, q.1, Modificadores::default());
+        assert!(
+            s.mover_tem_pegada(),
+            "{nome}: o meio do lado não marcou a partida"
+        );
+        let antes = vertices_do_objeto(&s, id);
+        s.alternar_trava_na_edicao(EixoMundo::X);
+        let adiante = pixel_do_ponto(&mut s, id, meio + v(0.2, 0.0, 0.0));
+        s.fita_mover(adiante.0, adiante.1);
+        for c in "100".chars() {
+            s.fita_digitar(c);
+        }
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("Movido 100 mm."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert!(
+            deslocados(&antes, &vertices_do_objeto(&s, id), v(0.1, 0.0, 0.0)),
+            "{nome}: os 24 vértices não andaram +0,1 m em X"
+        );
+    }
+}

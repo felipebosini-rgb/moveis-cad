@@ -11,6 +11,7 @@ mod abas;
 mod faixa;
 mod folha;
 mod painel;
+mod parede;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -1178,6 +1179,10 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
     #[allow(clippy::unit_arg)]
     let cena3d =
         abas::cena_da_aba(ctx, id).unwrap_or_else(|| StoredValue::new_local(Cena3d::default()));
+    // A aba Croqui mostra a parede vista de frente quando há um detalhe aberto. Só este sinal conta: trocar de
+    // lado da parede não remonta a vista.
+    let detalhe_aberto = abas::sinais_do_croqui(ctx, id)
+        .map(|s| Memo::new(move |_| s.detalhe.with(Option::is_some)));
     view! {
         <section class="acoes-projeto" class:oculto=move || aba.get() != Aba::Planta>
             <button class="botao secundario" on:click=move |_| abas::ir_para_lista(ctx)>
@@ -1268,7 +1273,12 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
             </button>
         </nav>
         {move || match aba.get() {
-            Aba::Croqui => view! { <folha::Folha ctx=ctx id=id /> }.into_any(),
+            Aba::Croqui => match detalhe_aberto {
+                Some(aberto) if aberto.get() => {
+                    view! { <parede::VistaDaParede ctx=ctx id=id /> }.into_any()
+                }
+                _ => view! { <folha::Folha ctx=ctx id=id /> }.into_any(),
+            },
             Aba::Planta => match planta.clone() {
                 Ok(planta) => view! { <Planta planta=planta vista=vista /> }.into_any(),
                 Err(motivo) => view! { <p class="aviso">{motivo}</p> }.into_any(),

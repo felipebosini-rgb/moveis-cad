@@ -39,7 +39,7 @@ pub struct Camera {
     pub px_por_mm: f64,
 }
 
-fn limitar_escala(escala: f64) -> f64 {
+pub(crate) fn limitar_escala(escala: f64) -> f64 {
     if escala.is_finite() {
         escala.clamp(ESCALA_MINIMA, ESCALA_MAXIMA)
     } else {

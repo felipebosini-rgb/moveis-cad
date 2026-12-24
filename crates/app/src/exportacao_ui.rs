@@ -875,11 +875,12 @@ pub struct TelaDeExportacao {
     /// O rascunho da aba Colunas (F3b). `None` = as colunas do perfil salvo. Volta a `None` em
     /// `comecar_edicao` e em `usar`, senão as colunas de um perfil iriam parar em outro.
     colunas_em_edicao: Option<Vec<Coluna>>,
-    /// As peças do projeto para a prévia, já calculadas. Só guarda `pecas_do_projeto`, que lê a
-    /// sobra e o desconto da fita (campos que esta tela não edita). As ferragens não se guardam:
-    /// dependem do sistema dos códigos, que a tela edita. Voltam a `None` em `comecar_edicao`,
-    /// `usar`, `verificar` e `projeto_trocou`.
-    pecas_da_previa: Option<Vec<PecaFabricacao>>,
+    /// As peças do projeto para a prévia, já calculadas, com a versão `(trocas, versão)` do projeto
+    /// de que vieram: outro projeto, ou o mesmo depois de uma mudança, não reaproveita. Só guarda
+    /// `pecas_do_projeto`, que lê a sobra e o desconto da fita (campos que esta tela não edita). As
+    /// ferragens não se guardam: dependem do sistema dos códigos, que a tela edita. Voltam a `None`
+    /// em `comecar_edicao`, `usar`, `verificar` e `projeto_trocou`.
+    pecas_da_previa: Option<((u64, u64), Vec<PecaFabricacao>)>,
 }
 
 impl TelaDeExportacao {
@@ -970,7 +971,6 @@ impl TelaDeExportacao {
         }
     }
 
-    /// Guarda os sistemas de código do catálogo da empresa (a lista "Sistema dos códigos" sai deles).
     /// As colunas que a lista sai com: o rascunho, senão as do perfil salvo.
     pub fn colunas(&self) -> &[Coluna] {
         self.colunas_em_edicao
@@ -1063,7 +1063,7 @@ impl TelaDeExportacao {
     /// A prévia da edição `e` sobre o projeto aberto: os títulos e as três primeiras linhas, com o
     /// que está na tela, salvo ou não. As peças ficam guardadas em `pecas_da_previa`, então a cada
     /// tecla só se agrupa e se escrevem três linhas.
-    pub fn previa(&mut self, projeto: &Projeto, e: &EdicaoPerfil) -> Previa {
+    pub fn previa(&mut self, projeto: ProjetoDaPrevia<'_>, e: &EdicaoPerfil) -> Previa {
         let base = self.base_da_edicao();
         let opcoes = self.opcoes_de_sistema();
         let Ok(p) = montar_perfil(&base, e, &opcoes) else {
@@ -1079,11 +1079,17 @@ impl TelaDeExportacao {
             };
         }
         let titulos: Vec<String> = p.lista.colunas.iter().map(|c| c.titulo.clone()).collect();
-        let pecas: &[PecaFabricacao] = self
+        // As peças guardadas valem só para a versão do projeto de que vieram: outro projeto (ou o
+        // mesmo, depois de uma mudança) calcula de novo.
+        let guardadas = self
             .pecas_da_previa
-            .get_or_insert_with(|| pecas_do_projeto(projeto, &p));
-        let ferragens = ferragens_do_projeto(projeto, &p);
-        let linhas = primeiras_linhas(projeto, &p, pecas, &ferragens, 3);
+            .take()
+            .filter(|(versao, _)| *versao == projeto.versao);
+        let (_, pecas) = self.pecas_da_previa.insert(
+            guardadas.unwrap_or_else(|| (projeto.versao, pecas_do_projeto(projeto.projeto, &p))),
+        );
+        let ferragens = ferragens_do_projeto(projeto.projeto, &p);
+        let linhas = primeiras_linhas(projeto.projeto, &p, pecas, &ferragens, 3);
         let nota = if linhas.is_empty() {
             "O projeto aberto não tem peça para mostrar."
         } else if !p.identificacao.saidas.lista {
@@ -1100,6 +1106,7 @@ impl TelaDeExportacao {
         }
     }
 
+    /// Guarda os sistemas de código do catálogo da empresa (a lista "Sistema dos códigos" sai deles).
     pub fn ler_sistemas_do_catalogo(&mut self, catalogo: &CatalogoDaEmpresa) {
         self.sistemas_do_catalogo = catalogo.sistemas();
     }
@@ -1545,7 +1552,7 @@ fn espelhar(app: &Janela, t: &TelaDeExportacao, sessao: &Sessao, catalogo: &Cata
 pub(crate) fn carregar_edicao(
     app: &Janela,
     t: &mut TelaDeExportacao,
-    projeto: &Projeto,
+    projeto: ProjetoDaPrevia<'_>,
     mensagem: Option<(String, bool)>,
 ) {
     carregar_campos(app, t, mensagem);
@@ -1623,7 +1630,25 @@ pub(crate) fn agir(
 /// Dá o projeto aberto a quem não tem o estado do programa, como a edição, que roda a cada tecla
 /// (ver [`ligar`]). Chama `f` com o projeto e devolve `true`; com o estado ocupado, não chama e
 /// devolve `false`.
-pub(crate) type AcessoAoProjeto = Rc<dyn Fn(&mut dyn FnMut(&Projeto)) -> bool>;
+pub(crate) type AcessoAoProjeto = Rc<dyn Fn(&mut dyn FnMut(ProjetoDaPrevia<'_>)) -> bool>;
+
+/// O projeto aberto para a prévia, com a versão `(trocas, versão)` que o identifica, como em
+/// `caminho_ui::conferir`. A prévia guarda as peças com essa versão (ver `pecas_da_previa`).
+#[derive(Clone, Copy)]
+pub(crate) struct ProjetoDaPrevia<'a> {
+    pub(crate) projeto: &'a Projeto,
+    pub(crate) versao: (u64, u64),
+}
+
+impl<'a> ProjetoDaPrevia<'a> {
+    /// O projeto aberto do estado do programa, com a versão de agora.
+    pub(crate) fn do_estado(e: &'a Estado) -> Self {
+        Self {
+            projeto: e.projeto.sessao.projeto(),
+            versao: (e.trocas_de_projeto, e.projeto.sessao.versao_do_projeto()),
+        }
+    }
+}
 
 /// A nota da prévia quando o programa está ocupado e ela não foi refeita (ver
 /// [`espelhar_edicao_ocupada`]): o que se vê não passa por atual.
@@ -1666,13 +1691,13 @@ fn espelhar_mudanca(app: &Janela, t: &TelaDeExportacao) {
 
 /// Escreve na interface a edição em andamento, com o projeto aberto: a mudança (ver
 /// [`espelhar_mudanca`]) e, na aba Colunas, a prévia (ver [`espelhar_previa`]).
-fn espelhar_edicao(app: &Janela, t: &mut TelaDeExportacao, projeto: &Projeto) {
+fn espelhar_edicao(app: &Janela, t: &mut TelaDeExportacao, projeto: ProjetoDaPrevia<'_>) {
     espelhar_mudanca(app, t);
     espelhar_previa(app, t, projeto);
 }
 
 /// A prévia da lista na aba Colunas. Só ela a escreve: as outras abas não pagam a conta.
-fn espelhar_previa(app: &Janela, t: &mut TelaDeExportacao, projeto: &Projeto) {
+fn espelhar_previa(app: &Janela, t: &mut TelaDeExportacao, projeto: ProjetoDaPrevia<'_>) {
     let g = app.global::<Exportacao>();
     if g.get_aba_vista() != 2 {
         return;
@@ -1709,7 +1734,7 @@ fn espelhar_edicao_ocupada(app: &Janela, t: &TelaDeExportacao) {
 /// Termina uma mudança da edição: a prévia com o projeto aberto, ou, com o programa ocupado, a edição
 /// sem refazer a prévia (ver [`espelhar_edicao_ocupada`]).
 fn espelhar_com_projeto(acesso: &AcessoAoProjeto, app: &Janela, t: &mut TelaDeExportacao) {
-    if !acesso(&mut |projeto: &Projeto| espelhar_edicao(app, t, projeto)) {
+    if !acesso(&mut |projeto: ProjetoDaPrevia<'_>| espelhar_edicao(app, t, projeto)) {
         espelhar_edicao_ocupada(app, t);
     }
 }
@@ -1784,8 +1809,9 @@ pub fn ligar(ctx: &Ctx) {
     // estado emprestado, não roda: quem chamou espelha a edição sem a prévia (ver `espelhar_com_projeto`).
     let acesso: AcessoAoProjeto = {
         let ctx = ctx.clone();
-        Rc::new(move |f: &mut dyn FnMut(&Projeto)| {
-            ctx.com_estado(|e| f(e.projeto.sessao.projeto())).is_some()
+        Rc::new(move |f: &mut dyn FnMut(ProjetoDaPrevia<'_>)| {
+            ctx.com_estado(|e| f(ProjetoDaPrevia::do_estado(e)))
+                .is_some()
         })
     };
     // Só nas compilações de teste: `AXIORDOS_TESTE_EXPORTACAO` abre a tela já conferida (para
@@ -1798,7 +1824,7 @@ pub fn ligar(ctx: &Ctx) {
         g.on_abrir(move || {
             // Confere de novo ao abrir: o projeto pode ter mudado desde a última vez.
             agir(&ctx, &tela, |app, t, e| {
-                carregar_edicao(app, t, e.projeto.sessao.projeto(), None);
+                carregar_edicao(app, t, ProjetoDaPrevia::do_estado(e), None);
                 limpar_teste(app);
                 t.verificar(e.projeto.sessao.projeto());
             });
@@ -1806,7 +1832,7 @@ pub fn ligar(ctx: &Ctx) {
     }
     if abrir_ja {
         agir(ctx, &tela, |app, t, e| {
-            carregar_edicao(app, t, e.projeto.sessao.projeto(), None);
+            carregar_edicao(app, t, ProjetoDaPrevia::do_estado(e), None);
             limpar_teste(app);
             t.verificar(e.projeto.sessao.projeto());
             app.global::<Exportacao>().set_visivel(true);
@@ -1821,7 +1847,7 @@ pub fn ligar(ctx: &Ctx) {
                 carregar_edicao(
                     app,
                     t,
-                    e.projeto.sessao.projeto(),
+                    ProjetoDaPrevia::do_estado(e),
                     r.err().map(|m| (m, true)),
                 );
                 if trocou {
@@ -1937,7 +1963,7 @@ pub fn ligar(ctx: &Ctx) {
                     Err(m) => (m, true),
                 };
                 let falhou = msg.1;
-                carregar_edicao(app, t, e.projeto.sessao.projeto(), Some(msg));
+                carregar_edicao(app, t, ProjetoDaPrevia::do_estado(e), Some(msg));
                 if duplicou {
                     limpar_teste(app);
                 }
@@ -1961,7 +1987,7 @@ pub fn ligar(ctx: &Ctx) {
                     Ok(Some(aviso)) => (aviso, true),
                     Err(m) => (m, true),
                 };
-                carregar_edicao(app, t, e.projeto.sessao.projeto(), Some(msg));
+                carregar_edicao(app, t, ProjetoDaPrevia::do_estado(e), Some(msg));
                 if removeu {
                     limpar_teste(app);
                 }
@@ -1993,7 +2019,7 @@ pub fn ligar(ctx: &Ctx) {
                             g.get_teste_o_que().as_str(),
                             t.perfil(),
                         );
-                        carregar_edicao(app, t, e.projeto.sessao.projeto(), Some((msg, erro)));
+                        carregar_edicao(app, t, ProjetoDaPrevia::do_estado(e), Some((msg, erro)));
                     }
                     Err(erros) => {
                         let g = app.global::<Exportacao>();
@@ -2140,7 +2166,9 @@ fn ligar_edicao(app: &Janela, tela: &Compartilhada, acesso: &AcessoAoProjeto) {
         // ocupado, o perfil salvo volta sem a prévia, que a nota diz.
         g.on_descartar_edicao(move || {
             com_a_tela(&janela, &tela, |app, t| {
-                if !acesso(&mut |projeto: &Projeto| carregar_edicao(app, t, projeto, None)) {
+                if !acesso(&mut |projeto: ProjetoDaPrevia<'_>| {
+                    carregar_edicao(app, t, projeto, None)
+                }) {
                     carregar_campos(app, t, None);
                     espelhar_edicao_ocupada(app, t);
                 }
@@ -3998,20 +4026,20 @@ mod testes {
         assert!(t.duplicar("Central").is_ok());
         let projeto = Projeto::novo("Teste");
 
-        carregar_edicao(&app, &mut t, &projeto, None);
+        carregar_edicao(&app, &mut t, previa_de(&projeto), None);
         g.set_teste_quem("Ana".into());
         g.set_teste_o_que("colei 12 peças".into());
-        espelhar_edicao(&app, &mut t, &projeto);
+        espelhar_edicao(&app, &mut t, previa_de(&projeto));
         assert!(!g.get_ed_mudou());
 
         let mut ed = g.get_ed();
         ed.casas = "2".into();
         g.set_ed(ed);
-        espelhar_edicao(&app, &mut t, &projeto);
+        espelhar_edicao(&app, &mut t, previa_de(&projeto));
         assert!(g.get_ed_mudou());
 
         // "Descartar mudanças": volta ao salvo, e o digitado no teste continua à vista.
-        carregar_edicao(&app, &mut t, &projeto, None);
+        carregar_edicao(&app, &mut t, previa_de(&projeto), None);
         assert!(!g.get_ed_mudou());
         assert_eq!(g.get_ed().casas.as_str(), "0");
         assert_eq!(g.get_teste_quem().as_str(), "Ana");
@@ -4075,17 +4103,17 @@ mod testes {
         let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
         assert!(t.escolher(4).is_ok());
         assert!(t.duplicar("Central").is_ok());
-        carregar_edicao(&app, &mut t, &projeto, None);
+        carregar_edicao(&app, &mut t, previa_de(&projeto), None);
         g.set_aba(2);
 
         // Com o estado do programa emprestado, a edição se espelha, e a prévia não é refeita: a nota diz isso.
-        let ocupado: AcessoAoProjeto = Rc::new(|_: &mut dyn FnMut(&Projeto)| false);
+        let ocupado: AcessoAoProjeto = Rc::new(|_: &mut dyn FnMut(ProjetoDaPrevia<'_>)| false);
         espelhar_com_projeto(&ocupado, &app, &mut t);
         assert_eq!(g.get_previa_nota().as_str(), TEXTO_PREVIA_OCUPADA);
 
         // Livre, a prévia é refeita com o projeto aberto e a nota é a dela (projeto sem peça).
-        let livre: AcessoAoProjeto = Rc::new(move |f: &mut dyn FnMut(&Projeto)| {
-            f(&projeto);
+        let livre: AcessoAoProjeto = Rc::new(move |f: &mut dyn FnMut(ProjetoDaPrevia<'_>)| {
+            f(previa_de(&projeto));
             true
         });
         espelhar_com_projeto(&livre, &app, &mut t);
@@ -4117,7 +4145,7 @@ mod testes {
         assert!(t.escolher(4).is_ok());
         assert!(t.duplicar("Central").is_ok());
         let projeto = Projeto::novo("Teste");
-        carregar_edicao(&app, &mut t, &projeto, None);
+        carregar_edicao(&app, &mut t, previa_de(&projeto), None);
         assentar(&app);
         assert!(!g.get_ed_mudou());
         let salvo = g.get_ed().nome.to_string();
@@ -4125,8 +4153,8 @@ mod testes {
         // A ligação de verdade: a tela montada por `ligar_edicao`, sem `on_edicao_mudou` de teste. O
         // projeto de teste é o que o programa daria (o estado do programa não está ocupado).
         let tela: Compartilhada = Rc::new(RefCell::new(Some(t)));
-        let acesso: AcessoAoProjeto = Rc::new(move |f: &mut dyn FnMut(&Projeto)| {
-            f(&projeto);
+        let acesso: AcessoAoProjeto = Rc::new(move |f: &mut dyn FnMut(ProjetoDaPrevia<'_>)| {
+            f(previa_de(&projeto));
             true
         });
         ligar_edicao(&app, &tela, &acesso);
@@ -4170,6 +4198,76 @@ mod testes {
             voltas += 1;
             assert!(voltas < 200, "o seletor não troca depois do descarte");
         }
+    }
+
+    #[test]
+    fn a_ligacao_das_colunas_guarda_titulo_ordem_e_descarte() {
+        slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+            .expect("plataforma de teste");
+        let app = Janela::new().expect("janela de teste");
+        app.window()
+            .set_size(slint::LogicalSize::new(1366.0, 768.0));
+        app.show().expect("mostra");
+        let g = app.global::<Exportacao>();
+        let perfis: Vec<slint::SharedString> = (0..9).map(|i| format!("P{i}").into()).collect();
+        g.set_perfis(ModelRc::new(VecModel::from(perfis)));
+        g.set_perfil_indice(4);
+        g.set_perfil_de_fabrica(false);
+        g.set_editando(true);
+        g.set_visivel(true);
+        // A aba Colunas: é nela que a prévia se refaz a cada mudança.
+        g.set_aba(2);
+
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        assert!(t.escolher(4).is_ok());
+        assert!(t.duplicar("Central").is_ok());
+        let projeto = Projeto::novo("Teste");
+        carregar_edicao(&app, &mut t, previa_de(&projeto), None);
+        assentar(&app);
+        let salvas = titulos_na_tela(&app);
+        let n = salvas.len();
+
+        // A ligação de verdade, como em `a_ligacao_da_edicao...`.
+        let tela: Compartilhada = Rc::new(RefCell::new(Some(t)));
+        let acesso: AcessoAoProjeto = Rc::new(move |f: &mut dyn FnMut(ProjetoDaPrevia<'_>)| {
+            f(previa_de(&projeto));
+            true
+        });
+        ligar_edicao(&app, &tela, &acesso);
+
+        // Título: o mesmo modelo (a linha 0 troca no lugar), com o título novo, e a mudança liga.
+        let modelo = g.get_colunas();
+        g.invoke_coluna_titulo(0, "X".into());
+        assert!(g.get_colunas() == modelo, "o título refez o modelo inteiro");
+        assert_eq!(g.get_colunas().row_data(0).unwrap().titulo.as_str(), "X");
+        assert!(g.get_ed_mudou(), "o título não avisa a mudança");
+
+        // Subir: "X" vai para a linha 2 (índice 1).
+        g.invoke_coluna_mover(0, false);
+        assert_eq!(g.get_colunas().row_data(1).unwrap().titulo.as_str(), "X");
+
+        // Incluir: uma linha a mais, no fim; tirar a incluída volta ao número de antes.
+        g.invoke_coluna_incluir(0);
+        assert_eq!(g.get_colunas().row_count(), n + 1);
+        g.invoke_coluna_tirar(n as i32);
+        assert_eq!(g.get_colunas().row_count(), n);
+
+        // Com a aba 2, a prévia tem "X" na posição 2.
+        assert_eq!(g.get_previa_titulos().row_data(1).unwrap().as_str(), "X");
+
+        // Descartar: os títulos salvos voltam, na ordem salva, e a mudança desliga.
+        g.invoke_descartar_edicao();
+        assentar(&app);
+        assert_eq!(titulos_na_tela(&app), salvas);
+        assert!(!g.get_ed_mudou());
+    }
+
+    /// Os títulos que a tela mostra, na ordem.
+    fn titulos_na_tela(app: &Janela) -> Vec<String> {
+        let modelo = app.global::<Exportacao>().get_colunas();
+        (0..modelo.row_count())
+            .map(|i| modelo.row_data(i).unwrap().titulo.to_string())
+            .collect()
     }
 
     #[test]
@@ -4296,6 +4394,14 @@ mod testes {
         p.lista.colunas = colunas;
         p.lista.agrupar_iguais = false;
         p
+    }
+
+    /// O projeto dos testes da prévia, com a versão zero: um projeto só em cada teste.
+    fn previa_de(p: &Projeto) -> ProjetoDaPrevia<'_> {
+        ProjetoDaPrevia {
+            projeto: p,
+            versao: (0, 0),
+        }
     }
 
     fn titulos_de(t: &TelaDeExportacao) -> Vec<String> {
@@ -4503,17 +4609,20 @@ mod testes {
         }
         assert_eq!(t.colunas().len(), 3);
         assert_eq!(
-            t.previa(&projeto, &e).linhas,
+            t.previa(previa_de(&projeto), &e).linhas,
             vec![vec!["2", "600,0", "400,0"]]
         );
         e.agrupar = false;
         assert_eq!(
-            t.previa(&projeto, &e).linhas,
+            t.previa(previa_de(&projeto), &e).linhas,
             vec![vec!["1", "600,0", "400,0"], vec!["1", "600,0", "400,0"]]
         );
         e.agrupar = true;
         e.casas = "0".into();
-        assert_eq!(t.previa(&projeto, &e).linhas, vec![vec!["2", "600", "400"]]);
+        assert_eq!(
+            t.previa(previa_de(&projeto), &e).linhas,
+            vec![vec!["2", "600", "400"]]
+        );
         assert_eq!(
             t.perfil().lista.colunas.len(),
             18,
@@ -4526,18 +4635,18 @@ mod testes {
         let projeto = projeto_de_duas_pecas_iguais();
         let mut t = tela_com_central();
         let mut e = editar(&mut t);
-        let _ = t.previa(&projeto, &e); // guarda as peças do projeto
+        let _ = t.previa(previa_de(&projeto), &e); // guarda as peças do projeto
         t.titular_coluna(0, "Peça");
         e.casas = "0".into();
         e.agrupar = false;
-        let guardada = t.previa(&projeto, &e);
+        let guardada = t.previa(previa_de(&projeto), &e);
 
         let mut outra = tela_com_central();
         let mut f = editar(&mut outra);
         outra.titular_coluna(0, "Peça");
         f.casas = "0".into();
         f.agrupar = false;
-        assert_eq!(outra.previa(&projeto, &f), guardada);
+        assert_eq!(outra.previa(previa_de(&projeto), &f), guardada);
 
         // Outro perfil, com sobra de 10 mm: a prévia não pode usar as peças guardadas.
         let mut p = t.perfil().clone();
@@ -4551,8 +4660,70 @@ mod testes {
         t.usar(p).expect("perfil de teste");
         let nova = edicao_do_perfil(t.perfil(), &t.opcoes_de_sistema());
         assert_eq!(
-            t.previa(&projeto, &nova).linhas,
+            t.previa(previa_de(&projeto), &nova).linhas,
             vec![vec!["2", "610,0", "410,0"]]
+        );
+    }
+
+    #[test]
+    fn previa_de_outro_projeto_nao_usa_as_pecas_guardadas() {
+        // Projeto A: duas peças de 600 x 400. B: duas de 700 x 400. C: o projeto B depois de uma
+        // mudança (a versão sobe, as trocas ficam). O par `(trocas, versão)` diz de qual projeto é.
+        let a = projeto_de_duas_pecas_iguais();
+        let b = projeto_com_chapas(vec![
+            ("Base".to_owned(), 700, vec![]),
+            ("Tampo".to_owned(), 700, vec![]),
+        ]);
+        let c = projeto_com_chapas(vec![
+            ("Base".to_owned(), 800, vec![]),
+            ("Tampo".to_owned(), 800, vec![]),
+        ]);
+        let mut t = tela_com_central();
+        let e = editar(&mut t);
+        for i in (0..t.colunas().len()).rev() {
+            let manter = matches!(
+                t.colunas()[i].campo,
+                CampoColuna::Quantidade | CampoColuna::Comprimento | CampoColuna::Largura
+            );
+            if !manter {
+                t.tirar_coluna(i);
+            }
+        }
+        // Sem `comecar_edicao` daqui em diante: a prévia não pode depender de a edição ter sido reposta.
+        assert_eq!(
+            t.previa(
+                ProjetoDaPrevia {
+                    projeto: &a,
+                    versao: (0, 1)
+                },
+                &e
+            )
+            .linhas,
+            vec![vec!["2", "600,0", "400,0"]]
+        );
+        assert_eq!(
+            t.previa(
+                ProjetoDaPrevia {
+                    projeto: &b,
+                    versao: (1, 1)
+                },
+                &e
+            )
+            .linhas,
+            vec![vec!["2", "700,0", "400,0"]],
+            "outro projeto: as peças são as de B"
+        );
+        assert_eq!(
+            t.previa(
+                ProjetoDaPrevia {
+                    projeto: &c,
+                    versao: (1, 2)
+                },
+                &e
+            )
+            .linhas,
+            vec![vec!["2", "800,0", "400,0"]],
+            "mesmas trocas, versão maior: as peças são as novas"
         );
     }
 
@@ -4564,11 +4735,11 @@ mod testes {
         let projeto = projeto_com_chapas(chapas);
         let mut t = tela_com_central();
         let e = editar(&mut t);
-        let primeira = t.previa(&projeto, &e);
+        let primeira = t.previa(previa_de(&projeto), &e);
         assert_eq!(primeira.linhas.len(), 3);
         t.titular_coluna(0, "Peça nova");
         let inicio = std::time::Instant::now();
-        let depois = t.previa(&projeto, &e);
+        let depois = t.previa(previa_de(&projeto), &e);
         eprintln!("prévia de 2000 peças: {} ms", inicio.elapsed().as_millis());
         assert_eq!(depois.linhas.len(), 3);
         assert_eq!(depois.titulos[0], "Peça nova");
@@ -4582,7 +4753,7 @@ mod testes {
         let mut t = tela_com_central();
         let mut e = editar(&mut t);
         e.serra = "abc".into();
-        let p = t.previa(&duas, &e);
+        let p = t.previa(previa_de(&duas), &e);
         assert_eq!(p.nota, "Corrija o campo apontado abaixo para ver a prévia.");
         assert!(p.titulos.is_empty() && p.linhas.is_empty());
 
@@ -4591,14 +4762,14 @@ mod testes {
         for i in (0..t.colunas().len()).rev() {
             t.tirar_coluna(i);
         }
-        let p = t.previa(&duas, &e);
+        let p = t.previa(previa_de(&duas), &e);
         assert_eq!(p.nota, "Inclua uma coluna para ver a prévia.");
         assert!(p.titulos.is_empty() && p.linhas.is_empty());
 
         let mut t = tela_com_central();
         let e = editar(&mut t);
         let n_colunas = t.colunas().len();
-        let p = t.previa(&Projeto::novo("Vazio"), &e);
+        let p = t.previa(previa_de(&Projeto::novo("Vazio")), &e);
         assert_eq!(p.nota, "O projeto aberto não tem peça para mostrar.");
         assert_eq!(p.titulos.len(), n_colunas);
         assert!(p.linhas.is_empty());
@@ -4606,7 +4777,7 @@ mod testes {
         let mut t = tela_com_central();
         let mut e = editar(&mut t);
         e.lista = false;
-        let p = t.previa(&duas, &e);
+        let p = t.previa(previa_de(&duas), &e);
         assert_eq!(
             p.nota,
             "A saída \"Lista\" está desligada: este arquivo não sai neste perfil."
@@ -4617,7 +4788,7 @@ mod testes {
         let mut t = tela_com_central();
         let mut e = editar(&mut t);
         e.titulos = false;
-        let p = t.previa(&duas, &e);
+        let p = t.previa(previa_de(&duas), &e);
         assert_eq!(
             p.nota,
             "Os títulos não saem no arquivo: aqui eles só ajudam a conferir."
@@ -4627,7 +4798,7 @@ mod testes {
 
         let mut t = tela_com_central();
         let e = editar(&mut t);
-        let p = t.previa(&duas, &e);
+        let p = t.previa(previa_de(&duas), &e);
         assert_eq!(p.nota, "");
         assert_eq!(p.titulos.len(), n_colunas);
         assert!(!p.linhas.is_empty());

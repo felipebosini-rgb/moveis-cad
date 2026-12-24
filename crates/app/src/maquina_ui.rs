@@ -19,13 +19,12 @@ use fabricacao::maquina_no_perfil::{
     mudancas_da_troca, perfil_da_maquina, trocar_a_maquina,
 };
 use fabricacao::{ArquivoDeMaquina, Perfil, sanear_nome};
-use modelo::Projeto;
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::arquivo_ui::Ctx;
 use crate::exportacao_ui::{
-    Compartilhada, TelaDeExportacao, agir, carregar_edicao, limpar_teste, plural, texto_de_mm,
-    texto_do_erro_do_catalogo,
+    Compartilhada, ProjetoDaPrevia, TelaDeExportacao, agir, carregar_edicao, limpar_teste, plural,
+    texto_de_mm, texto_do_erro_do_catalogo,
 };
 use crate::{CaminhoUi, Exportacao, FerramentaDaMaquina, Janela, ResumoDaMaquina, caminho_ui};
 
@@ -378,7 +377,7 @@ fn abrir_importacao(app: &Janela, t: &mut TelaDeExportacao, caminho: &Path) {
 fn aceitar_importacao(
     app: &Janela,
     t: &mut TelaDeExportacao,
-    projeto: &Projeto,
+    projeto: ProjetoDaPrevia<'_>,
     nome: &str,
     trocar: bool,
 ) {
@@ -493,7 +492,7 @@ pub fn ligar(ctx: &Ctx, tela: &Compartilhada) {
         let (ctx, tela) = (ctx.clone(), tela.clone());
         g.on_importar_aceitar(move |nome, trocar| {
             agir(&ctx, &tela, |app, t, e| {
-                aceitar_importacao(app, t, e.projeto.sessao.projeto(), &nome, trocar);
+                aceitar_importacao(app, t, ProjetoDaPrevia::do_estado(e), &nome, trocar);
             });
         });
     }
@@ -561,7 +560,7 @@ fn preparar_captura(ctx: &Ctx, tela: &Compartilhada) {
         {
             app.global::<Exportacao>().set_aba(aba);
         }
-        let projeto = e.projeto.sessao.projeto();
+        let projeto = ProjetoDaPrevia::do_estado(e);
         let maquina = caminho_de_teste("AXIORDOS_TESTE_MAQUINA");
         match (modo.as_str(), maquina) {
             ("exemplo", _) => {
@@ -569,7 +568,7 @@ fn preparar_captura(ctx: &Ctx, tela: &Compartilhada) {
                     && t.escolher(i).is_ok()
                 {
                     carregar_edicao(app, t, projeto, None);
-                    t.verificar(projeto);
+                    t.verificar(projeto.projeto);
                 }
             }
             ("perfil" | "perfil-editar", _) => {
@@ -583,7 +582,7 @@ fn preparar_captura(ctx: &Ctx, tela: &Compartilhada) {
                     && t.escolher(i).is_ok()
                 {
                     carregar_edicao(app, t, projeto, None);
-                    t.verificar(projeto);
+                    t.verificar(projeto.projeto);
                     app.global::<Exportacao>()
                         .set_editando(modo == "perfil-editar");
                 }
@@ -593,7 +592,7 @@ fn preparar_captura(ctx: &Ctx, tela: &Compartilhada) {
                 abrir_importacao(app, t, &caminho);
                 let nome = app.global::<Exportacao>().get_imp_nome();
                 aceitar_importacao(app, t, projeto, &nome, t.destino_do_nome(&nome).0 == 1);
-                t.verificar(projeto);
+                t.verificar(projeto.projeto);
                 app.global::<Exportacao>().set_editando(modo == "editar");
             }
             _ => {}

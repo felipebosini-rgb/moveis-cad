@@ -585,18 +585,35 @@ component PainelDoPerfil inherits ScrollView {
 component PainelDasColunas inherits VerticalLayout {
     spacing: 8px;
     padding-right: 12px;
+    // A altura da lista da última vez que se olhou (ver `changed visible-height` abaixo).
+    property <length> altura-da-lista;
+    // Rola a lista até o fim: a coluna nova entra no fim, fora da vista (34px a linha, 4px entre elas).
+    function rolar-ate-o-fim() {
+        lista-das-colunas.content-y = min(0px, lista-das-colunas.visible-height - (Exportacao.colunas.length * 38px - 4px));
+    }
     if Exportacao.perfil-de-fabrica: Text {
         text: "Perfil de fábrica: não pode ser alterado. Use \"Duplicar\" e edite a cópia.";
         font-size: 13px;
         color: Paleta.ambar-texto;
         wrap: word-wrap;
     }
-    ScrollView {
+    lista-das-colunas := ScrollView {
         vertical-stretch: 1;
         min-height: 110px;
         horizontal-scrollbar-policy: always-off;
+        // Quem estava no fim da lista continua no fim quando a altura muda. Isto acontece logo depois de
+        // "Incluir coluna": aparece o aviso da edição, que encolhe a lista, e o Slint só atualiza a altura depois
+        // do clique. Quem rolou para outro lugar fica onde está.
+        changed visible-height => {
+            if (lista-das-colunas.content-y <= min(0px, root.altura-da-lista - (Exportacao.colunas.length * 38px - 4px))) {
+                root.rolar-ate-o-fim();
+            }
+            root.altura-da-lista = lista-das-colunas.visible-height;
+        }
         VerticalLayout {
             spacing: 4px;
+            // A barra de rolagem fica à direita: sem esta margem, cobre o botão "Tirar".
+            padding-right: 14px;
             for c[i] in Exportacao.colunas: HorizontalLayout {
                 height: 34px;
                 spacing: 6px;
@@ -677,7 +694,10 @@ component PainelDasColunas inherits VerticalLayout {
         Botao {
             texto: "Incluir coluna";
             altura: 32px;
-            clicado => { Exportacao.coluna-incluir(Exportacao.dado-escolhido); }
+            clicado => {
+                Exportacao.coluna-incluir(Exportacao.dado-escolhido);
+                root.rolar-ate-o-fim();
+            }
         }
     }
     // Prévia: o que a central recebe nas três primeiras linhas do projeto aberto, salvo ou não.
@@ -708,6 +728,7 @@ component PainelDasColunas inherits VerticalLayout {
             spacing: 0px;
             HorizontalLayout {
                 height: 20px;
+                spacing: 8px;
                 for titulo in Exportacao.previa-titulos: Text {
                     text: titulo;
                     width: 116px;
@@ -721,6 +742,7 @@ component PainelDasColunas inherits VerticalLayout {
             }
             for linha in Exportacao.previa-linhas: HorizontalLayout {
                 height: 20px;
+                spacing: 8px;
                 for celula in linha.celulas: Text {
                     text: celula;
                     width: 116px;
@@ -823,7 +845,13 @@ export component TelaExportacao inherits Dialogo {
             texto: Exportacao.editando ? "Ver conferência" : "Editar perfil";
             altura: 36px;
             habilitado: !Exportacao.ed-mudou;
-            clicado => { Exportacao.editando = !Exportacao.editando; }
+            // Ao voltar ao editor, a prévia se refaz: o que mudou fora dele (códigos do catálogo) aparece.
+            clicado => {
+                Exportacao.editando = !Exportacao.editando;
+                if (Exportacao.editando) {
+                    Exportacao.edicao-mudou();
+                }
+            }
         }
         Rectangle { horizontal-stretch: 1; }
         if !Exportacao.editando: Botao {

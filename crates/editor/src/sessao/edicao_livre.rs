@@ -309,7 +309,7 @@ fn mensagem_da_medida(medida: &Medicao, aviso: Option<String>) -> String {
 
 /// A frase de um erro de guia para quem usa. Montada aqui, dentro do fecho de `gravar_acao_livre`, porque depois dele o
 /// tipo do erro já não se distingue.
-fn texto_do_erro_de_guia(erro: ErroGuia) -> String {
+pub(crate) fn texto_do_erro_de_guia(erro: ErroGuia) -> String {
     match erro {
         ErroGuia::Demais => format!(
             "Há linhas-guia demais neste modelo ({MAXIMO_DE_GUIAS}): apague algumas para guardar esta."
@@ -1596,13 +1596,23 @@ impl Sessao {
         };
         let t = vista3d::cena::posicao_do_modelo_livre(&self.projeto, o);
         let eixos = inferencia::eixos_do_objeto(&t);
+        // A guia que a borracha marca sai na cor dela; as outras, na da guia.
+        let marcadas = self.edicao_livre.as_ref().map(|e| &e.borracha.guias);
+        let cor_de = |id: u32| {
+            if marcadas.is_some_and(|m| m.contains(&id)) {
+                COR_DA_BORRACHA
+            } else {
+                COR_DA_GUIA
+            }
+        };
         let mut linhas = Vec::new();
         for g in &malha.alvos.guias {
+            let cor = cor_de(g.id);
             match g.direcao {
                 Some(d) => linhas.push(vista3d::Linha3d {
                     a: inferencia::mundo_de_metros(&t, g.ponto - d * METADE_DA_LINHA_GUIA_M),
                     b: inferencia::mundo_de_metros(&t, g.ponto + d * METADE_DA_LINHA_GUIA_M),
-                    cor: COR_DA_GUIA,
+                    cor,
                 }),
                 None => {
                     let p = inferencia::mundo_de_metros(&t, g.ponto);
@@ -1611,7 +1621,7 @@ impl Sessao {
                         linhas.push(vista3d::Linha3d {
                             a: subtrair(p, meio),
                             b: somar(p, meio),
-                            cor: COR_DA_GUIA,
+                            cor,
                         });
                     }
                 }

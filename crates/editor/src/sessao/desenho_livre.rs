@@ -21,7 +21,7 @@ use vista3d::CameraVista;
 use vista3d::matematica::V3;
 
 use super::Sessao;
-use super::edicao_livre::Pecas;
+use super::edicao_livre::{Pecas, texto_do_erro_de_guia};
 
 /// Um mebibyte, para as mensagens de tamanho.
 const MIB: f64 = 1024.0 * 1024.0;
@@ -79,6 +79,8 @@ pub(crate) const PASSO_DA_BORRACHA_PX: f64 = 3.0;
 pub(crate) struct EstadoDaBorracha {
     /// As arestas marcadas (com o círculo inteiro, quando a aresta é de um círculo).
     pub(crate) marcadas: BTreeSet<AlvoRef>,
+    /// As linhas-guia e os pontos-guia marcados, pelo id no modelo. Saem com as arestas, no mesmo passo.
+    pub(crate) guias: BTreeSet<u32>,
     /// O botão está apertado com a borracha.
     pub(crate) arrastando: bool,
 }
@@ -1597,29 +1599,49 @@ pub(crate) fn arestas_do_mesmo_circulo(
 }
 
 impl Sessao {
-    /// Apaga do modelo livre os alvos dados num passo ("Apagar do modelo livre"). Sem nada que mude, avisa. A escolha
-    /// que sobra fica (`sincronizar_edicao_livre` tira o que não existe mais).
-    pub(crate) fn apagar_alvos_livres(&mut self, alvos: &[AlvoRef]) {
+    /// Apaga do modelo livre os alvos e as guias dados, num passo ("Apagar do modelo livre"). Sem nada que mude, avisa.
+    /// A escolha que sobra fica (`sincronizar_edicao_livre` tira o que não existe mais). Os alvos vazios não chamam
+    /// `desenho::apagar` (ele recusa lista vazia); as guias vazias não chamam `apagar_guias`.
+    pub(crate) fn apagar_alvos_livres(&mut self, alvos: &[AlvoRef], guias: &[u32]) {
         let Some(objeto) = self.editando_livre() else {
             return;
         };
         let resultado = self.gravar_acao_livre(objeto, "Apagar do modelo livre", |m| {
-            desenho::apagar(m, alvos, Some(PRAZO_DA_ACAO)).map(|a| {
-                let mudou = a.mudou;
-                (a, mudou)
-            })
+            let mut mudou = false;
+            let geometria = if alvos.is_empty() {
+                None
+            } else {
+                let a =
+                    desenho::apagar(m, alvos, Some(PRAZO_DA_ACAO)).map_err(|e| e.to_string())?;
+                mudou |= a.mudou;
+                Some(a)
+            };
+            let tiradas = if guias.is_empty() {
+                0
+            } else {
+                let n =
+                    modelo_livre::guias::apagar_guias(m, guias).map_err(texto_do_erro_de_guia)?;
+                mudou |= n > 0;
+                n
+            };
+            Ok::<_, String>(((geometria, tiradas), mudou))
         });
         match resultado {
             Err(erro) => self.mensagem = erro.to_string(),
             Ok(None) => self.mensagem = "Nada para apagar aqui.".to_owned(),
-            Ok(Some(a)) => {
-                let n = a.faces.len() + a.arestas.len() + a.instancias.len();
-                self.mensagem =
-                    if a.arestas.is_empty() && a.faces.is_empty() && a.instancias.is_empty() {
-                        "Apagado.".to_owned()
-                    } else {
-                        format!("Apagado: {n} item(ns) do modelo.")
-                    };
+            Ok(Some((geometria, tiradas))) => {
+                let n = geometria
+                    .map_or(0, |a| a.faces.len() + a.arestas.len() + a.instancias.len())
+                    + tiradas;
+                // Saiu alguma guia: as medidas da sessão saem junto (senão o traço ficaria onde a guia sumiu).
+                if tiradas > 0 {
+                    self.limpar_guias();
+                }
+                self.mensagem = if n == 0 {
+                    "Apagado.".to_owned()
+                } else {
+                    format!("Apagado: {n} item(ns) do modelo.")
+                };
             }
         }
     }
@@ -1636,7 +1658,7 @@ impl Sessao {
                     .to_owned();
             return;
         }
-        self.apagar_alvos_livres(&escolhidos);
+        self.apagar_alvos_livres(&escolhidos, &[]);
     }
 
     /// Com uma ferramenta de desenho, ainda não há o início do trecho: o próximo clique é o primeiro ponto (B6).
@@ -1679,19 +1701,22 @@ impl Sessao {
         }
     }
 
-    /// O botão soltou: as marcas viram um passo (uma ação, um Ctrl+Z). Sem marcas, nada muda.
+    /// O botão soltou: as marcas (arestas e guias) viram um passo (uma ação, um Ctrl+Z). Sem marcas, nada muda.
     pub fn borracha_soltar(&mut self) {
-        let marcadas: Vec<AlvoRef> = match self.edicao_livre.as_mut() {
+        let (marcadas, guias): (Vec<AlvoRef>, Vec<u32>) = match self.edicao_livre.as_mut() {
             Some(e) => {
                 e.borracha.arrastando = false;
-                std::mem::take(&mut e.borracha.marcadas)
-                    .into_iter()
-                    .collect()
+                (
+                    std::mem::take(&mut e.borracha.marcadas)
+                        .into_iter()
+                        .collect(),
+                    std::mem::take(&mut e.borracha.guias).into_iter().collect(),
+                )
             }
             None => return,
         };
-        if !marcadas.is_empty() {
-            self.apagar_alvos_livres(&marcadas);
+        if !marcadas.is_empty() || !guias.is_empty() {
+            self.apagar_alvos_livres(&marcadas, &guias);
         }
     }
 
@@ -1700,11 +1725,13 @@ impl Sessao {
     pub fn cancelar_borracha(&mut self) {
         if let Some(e) = self.edicao_livre.as_mut() {
             e.borracha.marcadas.clear();
+            e.borracha.guias.clear();
             e.borracha.arrastando = false;
         }
     }
 
-    /// Marca a aresta sob `pos` e o círculo dela (se a aresta é de um círculo).
+    /// Marca a aresta sob `pos` e o círculo dela (se a aresta é de um círculo). Sem aresta ali, marca a linha-guia ou o
+    /// ponto-guia sob o cursor (ver `guia_sob_o_cursor`).
     fn borracha_marcar_em(&mut self, pos: (f64, f64)) {
         let Some(pecas) = self.pecas_da_edicao() else {
             return;
@@ -1715,13 +1742,59 @@ impl Sessao {
         if !e.borracha.arrastando {
             return;
         }
-        let Some(aresta) = crate::escolha::aresta_sob_o_cursor(&pecas.contexto(), pos) else {
-            return;
-        };
-        for a in arestas_do_mesmo_circulo(&pecas.alvos, aresta) {
-            e.borracha.marcadas.insert(a);
+        match crate::escolha::aresta_sob_o_cursor(&pecas.contexto(), pos) {
+            Some(aresta) => {
+                for a in arestas_do_mesmo_circulo(&pecas.alvos, aresta) {
+                    e.borracha.marcadas.insert(a);
+                }
+            }
+            None => {
+                if let Some(id) = guia_sob_o_cursor(&pecas, pos) {
+                    e.borracha.guias.insert(id);
+                }
+            }
         }
     }
+}
+
+/// A linha-guia ou o ponto-guia que a borracha pega sob o cursor. A conta é a da captura (`candidatos_das_guias`): a
+/// linha pelo raio do cursor, o ponto pela projeção, dentro de `TOLERANCIA_CAPTURA_PX` (vezes a escala). Sem oclusão e
+/// sem corte: a borracha pega a guia que está atrás da peça. Entre várias: o ponto-guia antes da linha; depois a mais
+/// perto (em centésimos de pixel); depois a de menor id. `None` se nenhuma está ao alcance.
+fn guia_sob_o_cursor(pecas: &Pecas, cursor: (f64, f64)) -> Option<u32> {
+    let ctx = pecas.contexto();
+    let tol = inferencia::TOLERANCIA_CAPTURA_PX * pecas.escala;
+    let t = &pecas.transformacao;
+    inferencia::com_contexto(&ctx, cursor, |_snap, proj, raio| {
+        let mut melhor: Option<(u8, i64, u32)> = None;
+        for g in &pecas.alvos.guias {
+            let p = inferencia::mundo_de_metros(t, g.ponto);
+            let (ordem, ponto_da_guia) = match g.direcao {
+                None => (0u8, Some(p)),
+                Some(dir) => {
+                    let dir_mundo =
+                        vista3d::matematica::normalizar(t.aplicar_vetor(dir.to_array()));
+                    (1u8, crate::fita::raio_reta(raio, p, dir_mundo))
+                }
+            };
+            let Some(q) = ponto_da_guia else {
+                continue;
+            };
+            let Some(px) = proj.px(q) else {
+                continue;
+            };
+            let d = crate::fita::dist2(px, cursor);
+            if d > tol {
+                continue;
+            }
+            let chave = (ordem, (d * 100.0).round() as i64, g.id);
+            if melhor.is_none_or(|m| chave < m) {
+                melhor = Some(chave);
+            }
+        }
+        melhor.map(|(_, _, id)| id)
+    })
+    .flatten()
 }
 
 #[cfg(test)]
@@ -2090,7 +2163,7 @@ mod testes_do_modelo_vazio_e_das_linhas {
             .keys()
             .next()
             .expect("uma face");
-        s.apagar_alvos_livres(&[AlvoRef::Face(face)]);
+        s.apagar_alvos_livres(&[AlvoRef::Face(face)], &[]);
         conferir(&mut s, "apagar uma face");
         s.desfazer();
         conferir(&mut s, "desfazer");

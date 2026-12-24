@@ -713,7 +713,11 @@ fn dois_cliques_no_mesmo_ponto_da_aresta_dao_linha_sobre_a_aresta() {
         assert!(s.guias().is_empty(), "{nome}: sem medida guardada");
         let guias = guias_do_projeto(&s, id);
         assert_eq!(guias.len(), 1, "{nome}");
-        assert!(guias[0].ponto.z.abs() < 1e-9, "{nome}: z {}", guias[0].ponto.z);
+        assert!(
+            guias[0].ponto.z.abs() < 1e-9,
+            "{nome}: z {}",
+            guias[0].ponto.z
+        );
     }
 }
 
@@ -733,13 +737,25 @@ fn medir_ate_a_guia_nao_cria_outra_e_a_guia_ate_a_face_da_150() {
         assert_eq!(guias_do_projeto(&s, id).len(), 1, "{nome}");
 
         clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
-        clicar_com_desvio(&mut s, id, v(0.35, 0.0, 0.25), (2.0, 2.0), TipoCaptura::Guia);
+        clicar_com_desvio(
+            &mut s,
+            id,
+            v(0.35, 0.0, 0.25),
+            (2.0, 2.0),
+            TipoCaptura::Guia,
+        );
         let medida = s.guias().last().copied().expect("medida");
         conferir_digitada_ou_de_ponto(&medida, nome, 250.0);
         assert_eq!(guias_do_projeto(&s, id).len(), 1, "{nome}: não cria outra");
         assert_eq!(s.versao_do_projeto(), versao, "{nome}: sem passo");
 
-        clicar_com_desvio(&mut s, id, v(0.35, 0.0, 0.25), (2.0, 2.0), TipoCaptura::Guia);
+        clicar_com_desvio(
+            &mut s,
+            id,
+            v(0.35, 0.0, 0.25),
+            (2.0, 2.0),
+            TipoCaptura::Guia,
+        );
         clicar_capturando(&mut s, id, v(0.45, 0.0, 0.4), TipoCaptura::Face);
         let medida = s.guias().last().copied().expect("medida");
         conferir_digitada_ou_de_ponto(&medida, nome, 150.0);
@@ -809,7 +825,10 @@ fn previa_e_rodape_da_trena_mostram_a_medida_da_reta() {
         ];
         let eixo_x = ob.aplicar_vetor([1.0, 0.0, 0.0]);
         let paralelo = u[0] * eixo_x[0] + u[1] * eixo_x[1] + u[2] * eixo_x[2];
-        assert!(paralelo.abs() > 1.0 - 1e-9, "{nome}: paralela ao X do objeto");
+        assert!(
+            paralelo.abs() > 1.0 - 1e-9,
+            "{nome}: paralela ao X do objeto"
+        );
 
         // Com a Linha, o mesmo cursor é a distância ponto a ponto, e não há reta futura.
         // Aqui o clique é no pixel exato da aresta: com 2 px o ponto inicial saía em x = 206 mm, e o número não é 427,2.
@@ -821,6 +840,178 @@ fn previa_e_rodape_da_trena_mostram_a_medida_da_reta() {
             "{nome}: a Linha mede ponto a ponto: {}",
             s.status()
         );
-        assert!(s.linha_da_guia_futura().is_none(), "{nome}: sem reta futura fora da Trena");
+        assert!(
+            s.linha_da_guia_futura().is_none(),
+            "{nome}: sem reta futura fora da Trena"
+        );
+    }
+}
+
+/// Cria a linha-guia em z = 0,25 (paralela a X) pela Trena: aresta de baixo, cursor na face, digitada 250.
+fn criar_guia_em_250(s: &mut Sessao, id: Id<ObjetoLivre>) {
+    clicar_a_2px(s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+    mover_para(s, id, v(0.35, 0.0, 0.4));
+    digitar_e_enter(s, "250").expect("guia a 250");
+}
+
+/// O pixel, na sessão, do ponto (metros do objeto), para a borracha e os cliques.
+fn pixel_de(s: &mut Sessao, id: Id<ObjetoLivre>, p_m: DVec3) -> (f64, f64) {
+    let t = t_do_objeto(s, id);
+    pixel_da_sessao(s, mundo_de_metros(&t, p_m))
+}
+
+/// Quantas arestas o modelo gravado tem.
+fn arestas_do_projeto(s: &Sessao, id: Id<ObjetoLivre>) -> usize {
+    let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+    let (m, _) = de_geometria(&o.geometria).expect("abre");
+    m.modelo().edges.len()
+}
+
+/// Se o modelo gravado tem a aresta entre os dois pontos (metros do objeto), em qualquer ordem.
+fn tem_aresta_entre(s: &Sessao, id: Id<ObjetoLivre>, a: DVec3, b: DVec3) -> bool {
+    let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+    let (m, _) = de_geometria(&o.geometria).expect("abre");
+    let mo = m.modelo();
+    mo.edges.values().any(|e| {
+        let (pa, pb) = (mo.vertices[&e.a].p, mo.vertices[&e.b].p);
+        (pa.distance(a) < 1e-9 && pb.distance(b) < 1e-9)
+            || (pa.distance(b) < 1e-9 && pb.distance(a) < 1e-9)
+    })
+}
+
+/// B7, prova 5 (Borracha e a guia, parte 1): a borracha sobre a guia, fora da caixa, apaga só a guia num passo, as 12
+/// arestas ficam, as medidas da sessão saem junto; o Ctrl+Z devolve a guia.
+#[test]
+fn borracha_sobre_a_guia_apaga_so_ela_num_passo_e_o_ctrl_z_devolve() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |_| {});
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        criar_guia_em_250(&mut s, id);
+        assert_eq!(guias_do_projeto(&s, id).len(), 1, "{nome}");
+        assert_eq!(
+            arestas_do_projeto(&s, id),
+            12,
+            "{nome}: a caixa tem 12 arestas"
+        );
+        let versao = s.versao_do_projeto();
+
+        s.definir_ferramenta(Ferramenta::Borracha);
+        let (x, y) = pixel_de(&mut s, id, v(-0.3, 0.0, 0.25));
+        s.borracha_apertar((x, y));
+        s.borracha_soltar();
+
+        assert!(guias_do_projeto(&s, id).is_empty(), "{nome}: a guia saiu");
+        assert_eq!(
+            arestas_do_projeto(&s, id),
+            12,
+            "{nome}: as 12 arestas ficam"
+        );
+        assert!(
+            s.guias().is_empty(),
+            "{nome}: a medida da sessão saiu junto"
+        );
+        assert_eq!(s.versao_do_projeto(), versao + 1, "{nome}: um passo");
+
+        s.desfazer();
+        assert_eq!(
+            guias_do_projeto(&s, id).len(),
+            1,
+            "{nome}: Ctrl+Z devolve a guia"
+        );
+    }
+}
+
+/// B7, prova 5 (parte 2): a guia deitada sobre a aresta de baixo. Com a borracha sobre a aresta, sai a aresta e a guia
+/// fica (a aresta tem prioridade sobre a guia).
+#[test]
+fn borracha_sobre_aresta_com_guia_por_cima_apaga_so_a_aresta() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |_| {});
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        assert_eq!(
+            guias_do_projeto(&s, id).len(),
+            1,
+            "{nome}: a guia sobre a aresta"
+        );
+
+        s.definir_ferramenta(Ferramenta::Borracha);
+        let (x, y) = pixel_de(&mut s, id, v(0.2, 0.0, 0.0));
+        s.borracha_apertar((x, y));
+        s.borracha_soltar();
+
+        assert!(
+            !tem_aresta_entre(&s, id, v(0.0, 0.0, 0.0), v(0.6, 0.0, 0.0)),
+            "{nome}: a aresta de baixo saiu"
+        );
+        assert_eq!(guias_do_projeto(&s, id).len(), 1, "{nome}: a guia fica");
+        assert_eq!(arestas_do_projeto(&s, id), 11, "{nome}: só uma aresta saiu");
+    }
+}
+
+/// B7, prova 5 (parte 3): um arrasto que passa pela guia e pela aresta de baixo apaga as duas num passo.
+#[test]
+fn arrasto_que_passa_por_aresta_e_guia_apaga_as_duas_num_passo() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |_| {});
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        criar_guia_em_250(&mut s, id);
+        let versao = s.versao_do_projeto();
+
+        s.definir_ferramenta(Ferramenta::Borracha);
+        let de = pixel_de(&mut s, id, v(-0.3, 0.0, 0.25));
+        let ate = pixel_de(&mut s, id, v(0.2, 0.0, 0.0));
+        s.borracha_apertar(de);
+        s.borracha_arrastar(de, ate);
+        s.borracha_soltar();
+
+        assert!(guias_do_projeto(&s, id).is_empty(), "{nome}: a guia saiu");
+        assert!(
+            !tem_aresta_entre(&s, id, v(0.0, 0.0, 0.0), v(0.6, 0.0, 0.0)),
+            "{nome}: a aresta de baixo saiu"
+        );
+        assert_eq!(
+            s.versao_do_projeto(),
+            versao + 1,
+            "{nome}: as duas num passo"
+        );
+    }
+}
+
+/// B7, prova 5 (parte 4): com a borracha apertada sobre a guia, a guia aparece na cor da borracha; Esc no meio cancela
+/// o arrasto, e soltar depois não apaga nada.
+#[test]
+fn borracha_marca_a_guia_na_cor_da_borracha_e_esc_no_meio_cancela() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |_| {});
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        criar_guia_em_250(&mut s, id);
+        let versao = s.versao_do_projeto();
+
+        s.definir_ferramenta(Ferramenta::Borracha);
+        let (x, y) = pixel_de(&mut s, id, v(-0.3, 0.0, 0.25));
+        s.borracha_apertar((x, y));
+        assert!(
+            s.linhas_das_guias()
+                .iter()
+                .any(|l| l.cor == [200, 40, 40, 255]),
+            "{nome}: a guia marcada sai na cor da borracha"
+        );
+
+        s.esc_na_edicao_livre();
+        s.borracha_soltar();
+        assert_eq!(guias_do_projeto(&s, id).len(), 1, "{nome}: a guia fica");
+        assert_eq!(s.versao_do_projeto(), versao, "{nome}: sem passo");
+        assert!(
+            !s.linhas_das_guias()
+                .iter()
+                .any(|l| l.cor == [200, 40, 40, 255]),
+            "{nome}: sem marca depois do Esc"
+        );
     }
 }

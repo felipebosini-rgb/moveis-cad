@@ -12,9 +12,11 @@
 //!
 //! **Medidas.** A fita dentro do modo usa a inferência (`inferencia.rs`): o primeiro clique marca o ponto inicial,
 //! o segundo fecha a medida. A caixa de medidas do rodapé aceita um valor digitado, aplicado na direção travada
-//! (setas) ou na direção do cursor.
+//! (setas) ou na direção do cursor. O Mover (`transformar_livre.rs`) usa a mesma inferência: o primeiro clique marca a
+//! partida, e o segundo, ou a distância digitada, a chegada; a pegada fica até gravar ou Esc.
 //!
-//! **Esc em camadas.** Trava de eixo; medida em andamento; a fita; a escolha; e por fim sai do modo.
+//! **Esc em camadas.** Trava de eixo; caixa com texto; pegada (da face ou do Mover); medida em andamento; a fita; a
+//! escolha; e por fim sai do modo.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -1421,14 +1423,18 @@ impl Sessao {
             || e.desenho.inicio.is_some()
             || e.puxar.pegada.is_some()
             || e.offset.pegada.is_some()
+            || e.transformar.pegada.is_some()
         {
             // O aviso de recusa do puxar sai com a face (item 8): o segundo Esc o tira da faixa na hora.
-            let soltou_a_face = e.puxar.pegada.is_some() || e.offset.pegada.is_some();
+            let soltou_a_face = e.puxar.pegada.is_some()
+                || e.offset.pegada.is_some()
+                || e.transformar.pegada.is_some();
             e.inferencia.ponto_inicial = None;
             e.inferencia.referencia = None;
             e.desenho = Default::default();
             e.puxar.pegada = None;
             e.offset.pegada = None;
+            e.transformar = Default::default();
             e.offset.recusado = false;
             e.puxar.cabe_menor = false;
             e.caixa.limpar();
@@ -1452,6 +1458,9 @@ impl Sessao {
         }
         if self.ferramenta == Ferramenta::Offset {
             return Some(self.texto_do_passo_do_offset());
+        }
+        if self.ferramenta == Ferramenta::Mover {
+            return Some(self.texto_do_passo_do_mover());
         }
         let comeco = e.desenho.inicio.is_some();
         let texto = match self.ferramenta {
@@ -1513,6 +1522,19 @@ impl Sessao {
                         .is_some_and(|a| !Arc::ptr_eq(a, &alvos))
                     {
                         e.offset = Default::default();
+                    }
+                    // O Mover guarda a geometria em que pegou: uma malha nova larga a pegada (e a escolha temporária).
+                    if e.transformar
+                        .alvos
+                        .as_ref()
+                        .is_some_and(|a| !Arc::ptr_eq(a, &alvos))
+                    {
+                        let tinha_pegada = e.transformar.pegada.is_some();
+                        e.transformar = Default::default();
+                        if tinha_pegada {
+                            e.inferencia.ponto_inicial = None;
+                            e.desenho = Default::default();
+                        }
                     }
                 }
             }

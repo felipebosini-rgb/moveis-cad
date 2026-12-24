@@ -15,7 +15,8 @@ use crate::escolha::{self, Escolha};
 use crate::inferencia::Captura;
 use crate::plano_de_desenho::ponto_do_desenho;
 
-const MENSAGEM_SEM_ALVO: &str = "Clique em cima do que quer mover, ou escolha antes com Selecionar.";
+const MENSAGEM_SEM_ALVO: &str =
+    "Clique em cima do que quer mover, ou escolha antes com Selecionar.";
 
 /// O que o Mover guarda entre um clique e outro.
 #[derive(Debug, Default)]
@@ -27,6 +28,8 @@ pub(crate) struct EstadoDeTransformar {
     pub(crate) alvos: Option<Arc<AlvosLivres>>,
 }
 
+// A partida e a prévia são lidas só a partir do passo 5 (prévia e Δ): até lá, o clippy aceita o campo sem leitura.
+#[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) struct PegadaDeTransformar {
     pub(crate) alvos: Vec<AlvoRef>,
@@ -41,11 +44,9 @@ pub(crate) struct PegadaDeTransformar {
 /// (`arestas_do_mesmo_circulo`). Fora de alvo, vazio.
 pub(crate) fn sob_o_cursor(pecas: &Pecas, pos: (f64, f64)) -> BTreeSet<AlvoRef> {
     match escolha::escolher_com_captura(&pecas.contexto(), pos).0 {
-        Escolha::Alvo(alvo) => {
-            super::desenho_livre::arestas_do_mesmo_circulo(&pecas.alvos, alvo)
-                .into_iter()
-                .collect()
-        }
+        Escolha::Alvo(alvo) => super::desenho_livre::arestas_do_mesmo_circulo(&pecas.alvos, alvo)
+            .into_iter()
+            .collect(),
         Escolha::Outro(_) | Escolha::Nada => BTreeSet::new(),
     }
 }
@@ -124,7 +125,122 @@ impl Sessao {
         self.atualizar_previa_do_mover();
     }
 
+    /// O rodapé do Mover: sem pegada, o passo da partida; com ela, a distância corrente e o passo do destino. Como no
+    /// Puxar, a frase da recusa (que já é a mensagem) não se repete.
+    pub(crate) fn texto_do_passo_do_mover(&self) -> String {
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return String::new();
+        };
+        let proximo = "Clique no destino, ou digite a distância e tecle Enter. Esc cancela.";
+        match (e.transformar.pegada.is_some(), e.desenho.medidas.as_deref()) {
+            (false, _) if e.escolhidos.is_empty() => {
+                "Clique no que quer mover: o ponto do clique é a partida. Esc sai.".to_owned()
+            }
+            (false, _) => "Clique no ponto de partida. Esc sai.".to_owned(),
+            (true, Some(medidas))
+                if self.mensagem.trim_end_matches('.') == medidas.trim_end_matches('.') =>
+            {
+                proximo.to_owned()
+            }
+            (true, Some(medidas)) => {
+                // A frase de recusa já termina em ponto.
+                let ponto = if medidas.ends_with('.') { "" } else { "." };
+                format!("{medidas}{ponto} {proximo}")
+            }
+            (true, None) => proximo.to_owned(),
+        }
+    }
+
+    /// Se o Mover tem a partida marcada (a pegada), à espera do destino.
+    pub fn mover_tem_pegada(&self) -> bool {
+        self.edicao_livre
+            .as_ref()
+            .is_some_and(|e| e.transformar.pegada.is_some())
+    }
+
     pub(crate) fn enter_mover(&mut self) {}
 
     pub(crate) fn atualizar_previa_do_mover(&mut self) {}
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::sessao::Ferramenta;
+
+    /// Uma sessão com uma caixa de 600 x 560 x 720 mm, já em edição, na origem e em perspectiva.
+    fn sessao_com_caixa() -> (Sessao, modelo::Id<modelo::ObjetoLivre>) {
+        let mut s = Sessao::nova();
+        s.definir_viewport(1000.0, 800.0);
+        let id = s.inserir_modelo_livre().unwrap();
+        let modelo =
+            modelo_livre::de_geometria(&modelo_livre::caixa_em_mm([600.0, 560.0, 720.0]).unwrap())
+                .unwrap()
+                .0;
+        let geometria = modelo_livre::para_geometria(&modelo).unwrap();
+        let mut projeto = s.projeto().clone();
+        projeto
+            .transacao("t", |tx| {
+                tx.alterar(id, |o: &mut modelo::ObjetoLivre| {
+                    o.geometria = geometria.clone()
+                })?;
+                Ok(())
+            })
+            .unwrap();
+        let mut s = Sessao::com_projeto(projeto);
+        s.definir_viewport(1000.0, 800.0);
+        s.atualizar_modelos_livres();
+        let cena = s
+            .cena()
+            .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: id })
+            .unwrap();
+        s.duplo_clique(cena);
+        (s, id)
+    }
+
+    /// O pixel do centro do topo da caixa de prova (metros, no objeto: 0,3; 0,28; 0,72).
+    fn pixel_do_topo(s: &mut Sessao, id: modelo::Id<modelo::ObjetoLivre>) -> (f64, f64) {
+        let t = vista3d::cena::posicao_do_modelo_livre(
+            s.projeto(),
+            s.projeto().modelos_livres().obter(id).unwrap(),
+        );
+        let (w, h) = s.viewport();
+        let matriz = s.camera_vista().matriz_visao_projecao(w / h);
+        let (x, y, _) = vista3d::projetar_com(
+            &matriz,
+            crate::inferencia::mundo_de_metros(&t, modelo_livre::DVec3::new(0.3, 0.28, 0.72)),
+            w,
+            h,
+        )
+        .unwrap();
+        (x, y)
+    }
+
+    #[test]
+    fn geometria_nova_no_meio_do_mover_larga_a_pegada() {
+        // A pegada guarda a malha em que foi pega: uma malha nova (outra geometria no objeto) a larga, com a partida.
+        let (mut s, id) = sessao_com_caixa();
+        s.definir_ferramenta(Ferramenta::Mover);
+        let topo = pixel_do_topo(&mut s, id);
+        s.fita_mover(topo.0, topo.1);
+        s.clicar_em(0, topo.0, topo.1, crate::Modificadores::default());
+        assert!(
+            s.edicao_livre
+                .as_ref()
+                .is_some_and(|e| e.transformar.pegada.is_some()),
+            "o topo não foi pego"
+        );
+        let outra = modelo_livre::caixa_em_mm([400.0, 400.0, 400.0]).expect("caixa");
+        s.gravar_geometria_livre(id, outra, "Outra")
+            .expect("gravar");
+        let e = s.edicao_livre.as_ref().expect("modo");
+        assert!(
+            e.transformar.pegada.is_none(),
+            "a pegada sobreviveu a uma malha nova"
+        );
+        assert!(
+            e.inferencia.ponto_inicial.is_none(),
+            "a partida sobreviveu a uma malha nova"
+        );
+    }
 }

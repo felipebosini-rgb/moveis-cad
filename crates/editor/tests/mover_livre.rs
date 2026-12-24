@@ -4,10 +4,15 @@
 
 use std::collections::BTreeSet;
 
+use editor::fita::EixoMundo;
+use editor::inferencia::TipoCaptura;
 use editor::{Ferramenta, Modificadores, Sessao};
 use modelo::{Ambiente, Id, Nivel, ObjetoLivre, Transformacao};
 use modelo_livre::{AlvoRef, DVec3, ModeloLivre, caixa_em_mm, de_geometria, para_geometria};
 use vista3d::ReferenciaObjeto;
+
+/// Um tipo de alvo de prova: o nome, os pontos (metros, no objeto) e como reconhecer o alvo pego.
+type Caso = (&'static str, Vec<DVec3>, fn(&AlvoRef) -> bool);
 
 fn v(x: f64, y: f64, z: f64) -> DVec3 {
     DVec3::new(x, y, z)
@@ -41,7 +46,12 @@ fn arranjos() -> Vec<(String, Transformacao, f64, bool)> {
 
 /// Uma sessão com o modelo livre `m` posto na posição dada, no nível de `cota` (mm), em perspectiva ou paralela,
 /// já em edição.
-fn sessao(posicao: Transformacao, cota: f64, par: bool, m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
+fn sessao(
+    posicao: Transformacao,
+    cota: f64,
+    par: bool,
+    m: &ModeloLivre,
+) -> (Sessao, Id<ObjetoLivre>) {
     let mut s = Sessao::nova();
     s.definir_viewport(1000.0, 800.0);
     let id = s.inserir_modelo_livre().unwrap();
@@ -68,7 +78,10 @@ fn sessao(posicao: Transformacao, cota: f64, par: bool, m: &ModeloLivre) -> (Ses
     let mut s = Sessao::com_projeto(projeto);
     s.definir_viewport(1000.0, 800.0);
     s.atualizar_modelos_livres();
-    let cena = s.cena().id_de(ReferenciaObjeto::ModeloLivre { objeto: id }).unwrap();
+    let cena = s
+        .cena()
+        .id_de(ReferenciaObjeto::ModeloLivre { objeto: id })
+        .unwrap();
     s.duplo_clique(cena);
     assert_eq!(s.editando_livre(), Some(id));
     if par {
@@ -86,13 +99,8 @@ fn pixel_do_ponto(s: &mut Sessao, id: Id<ObjetoLivre>, p: DVec3) -> (f64, f64) {
     );
     let (w, h) = s.viewport();
     let matriz = s.camera_vista().matriz_visao_projecao(w / h);
-    let (x, y, _) = vista3d::projetar_com(
-        &matriz,
-        editor::inferencia::mundo_de_metros(&t, p),
-        w,
-        h,
-    )
-    .unwrap();
+    let (x, y, _) =
+        vista3d::projetar_com(&matriz, editor::inferencia::mundo_de_metros(&t, p), w, h).unwrap();
     (x, y)
 }
 
@@ -126,7 +134,7 @@ fn oito_desvios(q: (f64, f64)) -> Vec<(f64, f64)> {
 #[test]
 fn o_mover_pega_o_mesmo_que_o_selecionar_nos_seis_arranjos() {
     // Ponta, face e aresta da caixa de prova (ver a tabela do passo 4 do contrato 2D-4).
-    let casos: [(&str, Vec<DVec3>, fn(&AlvoRef) -> bool); 3] = [
+    let casos: [Caso; 3] = [
         (
             "vértice",
             vec![
@@ -139,11 +147,9 @@ fn o_mover_pega_o_mesmo_que_o_selecionar_nos_seis_arranjos() {
             ],
             |a| matches!(a, AlvoRef::Vertice(_)),
         ),
-        (
-            "face",
-            vec![v(0.3, 0.28, 0.72), v(0.3, 0.0, 0.36)],
-            |a| matches!(a, AlvoRef::Face(_)),
-        ),
+        ("face", vec![v(0.3, 0.28, 0.72), v(0.3, 0.0, 0.36)], |a| {
+            matches!(a, AlvoRef::Face(_))
+        }),
         (
             "aresta",
             vec![v(0.3, 0.0, 0.72), v(0.2, 0.0, 0.72), v(0.45, 0.0, 0.72)],
@@ -158,7 +164,11 @@ fn o_mover_pega_o_mesmo_que_o_selecionar_nos_seis_arranjos() {
                 let selecionar = o_que_o_selecionar_pega(&mut s, q);
                 let mover = o_que_o_mover_pega(&mut s, q);
                 assert_eq!(selecionar.len(), 1, "{nome}: {tipo} em {p:?} pega um só");
-                assert!(e_do_tipo(&selecionar[0]), "{nome}: {tipo} em {p:?} pega {:?}", selecionar[0]);
+                assert!(
+                    e_do_tipo(&selecionar[0]),
+                    "{nome}: {tipo} em {p:?} pega {:?}",
+                    selecionar[0]
+                );
                 assert_eq!(
                     mover,
                     selecionar.iter().copied().collect::<BTreeSet<_>>(),
@@ -173,7 +183,10 @@ fn o_mover_pega_o_mesmo_que_o_selecionar_nos_seis_arranjos() {
                 }
                 s.definir_ferramenta(Ferramenta::Mover);
                 s.fita_mover(q.0, q.1);
-                assert!(!s.destaques_livres().is_empty(), "{nome}: {tipo} em {p:?} sem destaque");
+                assert!(
+                    !s.destaques_livres().is_empty(),
+                    "{nome}: {tipo} em {p:?} sem destaque"
+                );
                 s.definir_ferramenta(Ferramenta::Selecionar);
             }
         }
@@ -187,14 +200,155 @@ fn sem_nada_sob_o_cursor_o_clique_do_mover_so_avisa_e_o_modo_segue() {
         let q = pixel_do_ponto(&mut s, id, v(-0.3, 0.0, 0.0));
         s.definir_ferramenta(Ferramenta::Mover);
         s.fita_mover(q.0, q.1);
-        assert!(o_que_o_mover_pega(&mut s, q).is_empty(), "{nome}: nada sob o cursor");
+        assert!(
+            o_que_o_mover_pega(&mut s, q).is_empty(),
+            "{nome}: nada sob o cursor"
+        );
         s.clicar_em(0, q.0, q.1, Modificadores::default());
         assert!(
-            s.status().contains("Clique em cima do que quer mover, ou escolha antes com Selecionar."),
+            s.status()
+                .contains("Clique em cima do que quer mover, ou escolha antes com Selecionar."),
             "{nome}: o clique diz o que falta: {}",
             s.status()
         );
         assert_eq!(s.editando_livre(), Some(id), "{nome}: o modo segue aberto");
         assert!(s.pegos_para_mover().is_empty(), "{nome}: nada foi pego");
     }
+}
+
+/// A geometria do objeto em edição, para ver se algo mudou.
+fn geometria_de(s: &Sessao, id: Id<ObjetoLivre>) -> modelo::GeometriaLivre {
+    s.projeto()
+        .modelos_livres()
+        .obter(id)
+        .unwrap()
+        .geometria
+        .clone()
+}
+
+/// Escolhe a face de cima da caixa (um clique no centro do topo) e deixa o Mover pronto para pegar.
+fn escolher_o_topo(s: &mut Sessao, id: Id<ObjetoLivre>) {
+    let topo = pixel_do_ponto(s, id, v(0.3, 0.28, 0.72));
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    s.fita_mover(topo.0, topo.1);
+    s.clicar_na_edicao_livre(topo, Modificadores::default(), 1);
+    assert_eq!(s.escolhidos_livres().len(), 1, "o topo não ficou escolhido");
+}
+
+#[test]
+fn a_marca_do_mover_na_ponta_e_a_captura_de_ponta() {
+    let (mut s, id) = sessao(Transformacao::identidade(), 0.0, false, &caixa_de_prova());
+    let q = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.72));
+    s.definir_ferramenta(Ferramenta::Mover);
+    s.fita_mover(q.0, q.1);
+    let captura = s.captura_livre().expect("sem captura");
+    assert_eq!(captura.tipo, TipoCaptura::Ponta);
+    assert!(s.marca_da_edicao_livre().is_some(), "sem marca no cursor");
+}
+
+#[test]
+fn fora_do_modo_e_so_leitura_o_mover_nao_entra() {
+    let mut s = Sessao::nova();
+    s.definir_ferramenta(Ferramenta::Mover);
+    assert!(
+        s.status()
+            .contains("Entre num modelo livre (duplo clique) para mover."),
+        "fora do modo: {}",
+        s.status()
+    );
+    let (mut s, _id) = sessao(Transformacao::identidade(), 0.0, false, &caixa_de_prova());
+    s.definir_somente_leitura(true);
+    s.definir_ferramenta(Ferramenta::Mover);
+    assert_ne!(
+        s.ferramenta(),
+        Ferramenta::Mover,
+        "só leitura trocou a ferramenta"
+    );
+    assert!(
+        s.status()
+            .contains("O projeto está aberto só para leitura: não dá para mover."),
+        "só leitura: {}",
+        s.status()
+    );
+}
+
+#[test]
+fn esc_em_camadas_com_a_pegada_do_mover() {
+    let (mut s, id) = sessao(Transformacao::identidade(), 0.0, false, &caixa_de_prova());
+    escolher_o_topo(&mut s, id);
+    let versao = s.versao_do_projeto();
+    let geometria = geometria_de(&s, id);
+    let canto = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.72));
+    s.definir_ferramenta(Ferramenta::Mover);
+    s.fita_mover(canto.0, canto.1);
+    s.clicar_em(0, canto.0, canto.1, Modificadores::default());
+    assert!(
+        s.mover_tem_pegada(),
+        "o clique na ponta não pegou o escolhido"
+    );
+    s.alternar_trava_na_edicao(EixoMundo::X);
+    s.fita_digitar('5');
+    // Esc 1: só a trava. Esc 2: só a caixa. Esc 3: só a pegada (a escolha fica).
+    s.esc_na_edicao_livre();
+    assert!(
+        s.trava_livre().is_none() && s.mover_tem_pegada(),
+        "Esc 1 saiu da trava e da pegada"
+    );
+    s.esc_na_edicao_livre();
+    assert!(
+        s.caixa_de_medidas_livre().is_none_or(|c| c.is_empty()) && s.mover_tem_pegada(),
+        "Esc 2 não limpou só a caixa"
+    );
+    s.esc_na_edicao_livre();
+    assert!(!s.mover_tem_pegada(), "Esc 3 não soltou a pegada");
+    assert_eq!(s.escolhidos_livres().len(), 1, "Esc 3 tirou a escolha");
+    // Esc 4: volta a Selecionar. Esc 5: limpa a escolha. Esc 6: sai do modo.
+    s.esc_na_edicao_livre();
+    assert_eq!(
+        s.ferramenta(),
+        Ferramenta::Selecionar,
+        "Esc 4 não voltou a Selecionar"
+    );
+    s.esc_na_edicao_livre();
+    assert!(
+        s.escolhidos_livres().is_empty(),
+        "Esc 5 não limpou a escolha"
+    );
+    s.esc_na_edicao_livre();
+    assert_eq!(s.editando_livre(), None, "Esc 6 não saiu do modo");
+    assert_eq!(
+        s.versao_do_projeto(),
+        versao,
+        "o Esc mudou a versão do projeto"
+    );
+    assert_eq!(geometria_de(&s, id), geometria, "o Esc mudou a geometria");
+}
+
+#[test]
+fn trocar_de_ferramenta_ou_sair_com_a_pegada_nao_grava_nada() {
+    let (mut s, id) = sessao(Transformacao::identidade(), 0.0, false, &caixa_de_prova());
+    escolher_o_topo(&mut s, id);
+    let versao = s.versao_do_projeto();
+    let geometria = geometria_de(&s, id);
+    let canto = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.72));
+    s.definir_ferramenta(Ferramenta::Mover);
+    s.fita_mover(canto.0, canto.1);
+    s.clicar_em(0, canto.0, canto.1, Modificadores::default());
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    assert!(!s.mover_tem_pegada(), "a pegada sobreviveu à troca");
+    assert_eq!(s.versao_do_projeto(), versao, "a troca gravou");
+    s.definir_ferramenta(Ferramenta::Mover);
+    s.fita_mover(canto.0, canto.1);
+    s.clicar_em(0, canto.0, canto.1, Modificadores::default());
+    s.sair_da_edicao_livre();
+    assert_eq!(s.editando_livre(), None, "não saiu do modo");
+    assert_eq!(s.versao_do_projeto(), versao, "sair gravou");
+    assert_eq!(geometria_de(&s, id), geometria, "sair mudou a geometria");
+    let cena = s
+        .cena()
+        .id_de(ReferenciaObjeto::ModeloLivre { objeto: id })
+        .unwrap();
+    s.duplo_clique(cena);
+    s.definir_ferramenta(Ferramenta::Mover);
+    assert!(!s.mover_tem_pegada(), "voltou com pegada");
 }

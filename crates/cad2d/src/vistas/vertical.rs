@@ -70,7 +70,13 @@ impl Olhar {
     }
 }
 
-fn texto_do_titulo(c: &mut Construtor<'_>, base: modelo::Uuid, x: f64, y: f64, titulo: &str) {
+pub(super) fn texto_do_titulo(
+    c: &mut Construtor<'_>,
+    base: modelo::Uuid,
+    x: f64,
+    y: f64,
+    titulo: &str,
+) {
     if !c.p.titulo {
         return;
     }

@@ -21,9 +21,11 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::ambiente::{Ambiente, Parede};
+use crate::chapa::Chapa;
 use crate::construcao::Nivel;
 use crate::geometria::PontoPlanta;
 use crate::id::Id;
+use crate::medida::Medida;
 use crate::movel::Movel;
 
 /// As escalas de impressão aceitas, em denominadores (1:1, 1:2, 1:5, 1:10, 1:20, 1:25, 1:50,
@@ -170,6 +172,13 @@ pub enum TipoDaVista {
         escopo: EscopoDaVista,
         conteudo: ConteudoDaPlanta,
     },
+    /// Vista de detalhamento de marcenaria do móvel (D8, formato 26): o que `conteudo` pede (ver
+    /// [`ConteudoDaMarcenaria`]). Vive ao lado do [`TipoDaVista::Detalhe`], que não muda. As
+    /// referências a `movel` e a chapa são soltas, como no resto do módulo.
+    DetalheDeMarcenaria {
+        movel: Id<Movel>,
+        conteudo: ConteudoDaMarcenaria,
+    },
 }
 
 /// O que a planta do caderno leva além das paredes, aberturas, lajes e pontos (D7). Todas saem sem
@@ -183,6 +192,40 @@ pub enum ConteudoDaPlanta {
     DemolirEConstruir,
     /// Pontos elétricos e hidráulicos: com a legenda dos tipos de ponto.
     Pontos,
+}
+
+/// O que a vista de detalhamento de marcenaria mostra (D8, formato 26). As referências a móvel,
+/// trecho e chapa são soltas: se a coisa citada some, a vista sai vazia com aviso, como no
+/// resto do módulo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum ConteudoDaMarcenaria {
+    /// A vista externa do móvel (frontal, superior e lateral, com as chapas reais).
+    Externa,
+    /// A vista interna do móvel no trecho `trecho` da receita (0 = "A", 1 = "B"...). Sem receita
+    /// só há o trecho 0.
+    Interna { trecho: u8 },
+    /// O corte do móvel no trecho `trecho`. `posicao` é a X do plano de corte no sistema reto do
+    /// trecho ([`Receita::transformacao_do_trecho`](crate::Receita::transformacao_do_trecho));
+    /// `None` = o programa escolhe (meio do primeiro vão, ou meio do móvel sem receita). Ausente
+    /// no JSON quando `None`.
+    ///
+    /// Com ou sem receita, a posição pode ser negativa (o tamponamento da esquerda fica antes da
+    /// origem). Sem receita, o X é o do sistema do próprio móvel. Um plano fora do móvel dá vista
+    /// vazia com aviso. O corte olha sempre para +X (a convenção da lateral esquerda, com a frente
+    /// à direita).
+    Corte {
+        trecho: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        posicao: Option<Medida>,
+    },
+    /// O quadro de peças do móvel, na página `pagina` (começa em 0).
+    QuadroDePecas { pagina: u16 },
+    /// O quadro de ferragens aplicadas do móvel, na página `pagina` (começa em 0).
+    QuadroDeFerragens { pagina: u16 },
+    /// A ficha de uma peça (chapa) do móvel: a chapa dona da ficha. Tem de ser uma chapa do
+    /// próprio móvel.
+    FichaDePeca { chapa: Id<Chapa> },
 }
 
 impl TipoDaVista {
@@ -199,6 +242,14 @@ impl TipoDaVista {
             TipoDaVista::PlantaDeForro { .. } => "Planta de forro",
             TipoDaVista::PaginacaoDePiso { .. } => "Paginação de piso",
             TipoDaVista::PlantaDoCaderno { .. } => "Planta do caderno",
+            TipoDaVista::DetalheDeMarcenaria { conteudo, .. } => match conteudo {
+                ConteudoDaMarcenaria::Externa => "Externa do móvel",
+                ConteudoDaMarcenaria::Interna { .. } => "Interna do móvel",
+                ConteudoDaMarcenaria::Corte { .. } => "Corte do móvel",
+                ConteudoDaMarcenaria::QuadroDePecas { .. } => "Quadro de peças",
+                ConteudoDaMarcenaria::QuadroDeFerragens { .. } => "Quadro de ferragens",
+                ConteudoDaMarcenaria::FichaDePeca { .. } => "Ficha de peça",
+            },
         }
     }
 }
@@ -237,8 +288,10 @@ pub const MODULO_MAXIMO_MM: f64 = 10_000.0;
 /// texto de usuário: sem teto, um arquivo hostil enchia a memória e o carimbo).
 pub const MAX_CARACTERES_DO_NOME: usize = 200;
 
-/// Quantas vistas um projeto aceita. Passando disso a validação recusa (arquivo hostil).
-pub const MAX_VISTAS: usize = 5_000;
+/// Quantas vistas um projeto aceita. Passando disso a validação recusa (arquivo hostil). Teto de
+/// 20.000: o caderno da marcenaria pode ter uma ficha por peça (D8, formato 26). O teto faz parte do
+/// formato 26: subir depois do lançamento faria o programa anterior recusar o arquivo que este grava.
+pub const MAX_VISTAS: usize = 20_000;
 
 #[cfg(test)]
 mod testes {

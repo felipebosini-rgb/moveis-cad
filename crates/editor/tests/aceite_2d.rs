@@ -7,7 +7,8 @@ use editor::inferencia::{TipoCaptura, mundo_de_metros};
 use editor::medida::formatar_mm;
 use editor::{Ferramenta, Medicao, Modificadores, Sessao};
 use modelo::{Ambiente, Id, Nivel, ObjetoLivre, Transformacao};
-use modelo_livre::{DVec3, caixa_em_mm, de_geometria, para_geometria};
+use modelo_livre::guias::criar_ponto_guia;
+use modelo_livre::{DVec3, caixa_em_mm, de_geometria, desenho, para_geometria};
 use vista3d::ReferenciaObjeto;
 
 const L: f64 = 1000.0;
@@ -270,5 +271,91 @@ fn aceite_guia_75_mede_75() {
             TipoCaptura::Guia,
         );
         conferir(&m, nome, 75.0);
+    }
+}
+
+/// A caixa de `LADOS` mais um retângulo solto no piso, de (0,9; 0; 0) a (1,3; 0,3; 0), e um ponto-guia em (1,3; 0; 0),
+/// postos antes de abrir a sessão. O retângulo continua plano, então mover uma ponta dele não é recusado.
+fn sessao_com_caixa_retangulo_e_ponto_guia(
+    posicao: Transformacao,
+    cota_mm: f64,
+) -> (Sessao, Id<ObjetoLivre>) {
+    let mut m = de_geometria(&caixa_em_mm(LADOS).expect("caixa"))
+        .expect("abre")
+        .0;
+    let o = v(0.9, 0.0, 0.0);
+    let cantos = [
+        o,
+        o + v(0.4, 0.0, 0.0),
+        o + v(0.4, 0.3, 0.0),
+        o + v(0.0, 0.3, 0.0),
+    ];
+    desenho::desenhar_retangulo(&mut m, None, cantos, None).expect("retângulo");
+    criar_ponto_guia(&mut m, v(1.3, 0.0, 0.0)).expect("ponto-guia");
+    let geometria = para_geometria(&m).expect("geometria");
+    let mut s = Sessao::nova();
+    s.definir_viewport(L, A);
+    let id = s.inserir_modelo_livre().expect("inserir");
+    let mut projeto = s.projeto().clone();
+    let ambiente = projeto.modelos_livres().obter(id).expect("objeto").ambiente;
+    projeto
+        .transacao("aceite 2D", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "Piso".into(),
+                elevacao: cota_mm,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: Vec::new(),
+            });
+            tx.alterar(ambiente, |a: &mut Ambiente| a.nivel = Some(nivel))?;
+            tx.alterar(id, |o: &mut ObjetoLivre| {
+                o.geometria = geometria.clone();
+                o.posicao = posicao;
+            })?;
+            Ok(())
+        })
+        .expect("transação");
+    let mut s = Sessao::com_projeto(projeto);
+    s.definir_viewport(L, A);
+    s.atualizar_modelos_livres();
+    (s, id)
+}
+
+/// Mover: a ponta (1,3; 0; 0) do retângulo vai 123,4 mm em X (sem escolha, com a trava X), e a Trena entre o ponto-guia
+/// posto antes e a ponta nova mede 123,4. A partida pode ser PontoGuia ou Ponta: é o mesmo ponto.
+#[test]
+fn aceite_mover_a_ponta_123_4_mede_123_4() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_caixa_retangulo_e_ponto_guia(t, cota);
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::Mover);
+        clicar_em_metros(&mut s, id, v(1.3, 0.0, 0.0));
+        assert!(s.mover_tem_pegada(), "{nome}: a ponta não foi pega");
+        let tipo_da_partida = s.captura_livre().map(|c| c.tipo);
+        assert!(
+            matches!(
+                tipo_da_partida,
+                Some(TipoCaptura::Ponta | TipoCaptura::PontoGuia)
+            ),
+            "{nome}: a partida é {tipo_da_partida:?}"
+        );
+        s.alternar_trava_na_edicao(EixoMundo::X);
+        mover_para(&mut s, id, v(1.45, 0.0, 0.0));
+        s.fita_definir_texto("123,4");
+        s.enter_de_desenho();
+        assert!(
+            s.status().contains("Movido 123,4 mm."),
+            "{nome}: {}",
+            s.status()
+        );
+        let m = trena(
+            &mut s,
+            id,
+            v(1.3, 0.0, 0.0),
+            TipoCaptura::PontoGuia,
+            v(1.4234, 0.0, 0.0),
+            TipoCaptura::Ponta,
+        );
+        conferir(&m, nome, 123.4);
     }
 }

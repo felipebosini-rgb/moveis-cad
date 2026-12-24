@@ -142,7 +142,7 @@ pub fn entrar_pelo_botao(sessao: &mut Sessao) -> bool {
 }
 
 /// A letra de atalho de uma ferramenta do modo, com a caixa do rodapé vazia: L (linha), R (retângulo), C (círculo), E
-/// (borracha) e P (puxar). `None` fora disso: com texto na caixa a letra é da caixa, e fora do modo ela segue como antes.
+/// (borracha), P (puxar), F (contorno) e M (mover). `None` fora disso: com texto na caixa a letra é da caixa, e fora do modo ela segue como antes.
 pub fn ferramenta_da_letra(sessao: &Sessao, texto: &str) -> Option<Ferramenta> {
     if sessao.editando_livre().is_none()
         || sessao
@@ -158,6 +158,8 @@ pub fn ferramenta_da_letra(sessao: &Sessao, texto: &str) -> Option<Ferramenta> {
         "e" | "E" => Ferramenta::Borracha,
         "p" | "P" => Ferramenta::Puxar,
         "f" | "F" => Ferramenta::Offset,
+        // M (Mover): com a caixa vazia e sem Ctrl, como as outras letras de ferramenta. Com texto, a letra é unidade.
+        "m" | "M" => Ferramenta::Mover,
         _ => return None,
     })
 }
@@ -181,6 +183,7 @@ pub fn tecla(sessao: &mut Sessao, texto: &str) -> bool {
             | Ferramenta::Circulo
             | Ferramenta::Puxar
             | Ferramenta::Offset
+            | Ferramenta::Mover
     );
     let seta = |k: Key| tecla_do_slint(k).to_string();
     let caixa_tem_texto = sessao
@@ -422,6 +425,7 @@ mod testes {
             unreachable!()
         };
         assert_eq!(ferramenta_da_letra(&s, "l"), None, "fora do modo");
+        assert_eq!(ferramenta_da_letra(&s, "m"), None, "fora do modo");
         s.entrar_na_edicao_livre(id).expect("entrar");
         assert_eq!(ferramenta_da_letra(&s, "L"), Some(Ferramenta::Linha));
         assert_eq!(ferramenta_da_letra(&s, "r"), Some(Ferramenta::Retangulo));
@@ -429,6 +433,8 @@ mod testes {
         assert_eq!(ferramenta_da_letra(&s, "e"), Some(Ferramenta::Borracha));
         assert_eq!(ferramenta_da_letra(&s, "P"), Some(Ferramenta::Puxar));
         assert_eq!(ferramenta_da_letra(&s, "F"), Some(Ferramenta::Offset));
+        assert_eq!(ferramenta_da_letra(&s, "M"), Some(Ferramenta::Mover));
+        assert_eq!(ferramenta_da_letra(&s, "m"), Some(Ferramenta::Mover));
         assert_eq!(ferramenta_da_letra(&s, "x"), None);
         s.definir_ferramenta(Ferramenta::Retangulo);
         s.fita_definir_texto("600");
@@ -436,6 +442,11 @@ mod testes {
             ferramenta_da_letra(&s, "c"),
             None,
             "com texto na caixa a letra é da caixa"
+        );
+        assert_eq!(
+            ferramenta_da_letra(&s, "m"),
+            None,
+            "com texto na caixa, o m é unidade"
         );
     }
 
@@ -495,6 +506,88 @@ mod testes {
     }
 
     #[test]
+    fn com_mover_o_numero_vai_para_a_caixa_e_a_letra_m_escolhe_a_ferramenta() {
+        // Molde do Puxar (C9): dígitos e unidade chegam à caixa; com a caixa com texto, o m é unidade ("500 mm").
+        let (mut s, item) = sessao_com_caixa();
+        let editor::Item::ModeloLivre(id) = item else {
+            unreachable!()
+        };
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.definir_ferramenta(Ferramenta::Mover);
+        assert!(tecla(&mut s, "5"), "o começo de um número é da caixa");
+        assert!(tecla(&mut s, "0"));
+        assert!(tecla(&mut s, "0"));
+        assert!(tecla(&mut s, " "), "com texto, o espaço é da caixa");
+        assert!(tecla(&mut s, "m"), "com texto, o m é unidade");
+        assert!(tecla(&mut s, "m"));
+        assert_eq!(s.caixa_de_medidas_livre(), Some("500 mm"));
+        assert_eq!(
+            s.ferramenta(),
+            Ferramenta::Mover,
+            "a ferramenta segue Mover"
+        );
+    }
+
+    #[test]
+    fn com_mover_seta_trava_x_delete_sem_texto_nao_apaga_e_enter_sem_partida_avisa() {
+        let (mut s, item) = sessao_com_caixa();
+        let editor::Item::ModeloLivre(id) = item else {
+            unreachable!()
+        };
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.definir_ferramenta(Ferramenta::Mover);
+        assert!(tecla(&mut s, &seta(Key::RightArrow)));
+        assert_eq!(
+            s.trava_livre(),
+            Some(EixoMundo::X),
+            "a seta direita trava X"
+        );
+        assert!(tecla(&mut s, "\u{7f}"), "o Delete é do modo");
+        assert!(
+            s.editando_livre().is_some(),
+            "o Delete com o Mover não pode sair do modo"
+        );
+        assert_eq!(
+            s.caixa_de_medidas_livre().filter(|t| !t.is_empty()),
+            None,
+            "com a caixa vazia, o Delete não escreve nada"
+        );
+        assert!(tecla(&mut s, "\n"), "o Enter é do modo");
+        assert!(
+            s.status()
+                .contains("Clique no ponto de partida antes de digitar a distância."),
+            "{}",
+            s.status()
+        );
+    }
+
+    #[test]
+    fn com_mover_delete_nao_apaga_o_que_esta_escolhido() {
+        // C9: o Delete com o Mover ativo não apaga nada, nem com a escolha feita antes no Selecionar.
+        let (mut s, item) = sessao_com_caixa();
+        let editor::Item::ModeloLivre(id) = item else {
+            unreachable!()
+        };
+        s.definir_viewport(1000.0, 800.0);
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.enquadrar_selecao();
+        s.selecionar_caixa_na_edicao(
+            (0.0, 0.0),
+            (1000.0, 800.0),
+            editor::Modificadores::default(),
+        );
+        let escolhidos = s.escolhidos_livres();
+        assert!(!escolhidos.is_empty(), "nada ficou escolhido");
+        let versao = s.versao_do_projeto();
+        s.definir_ferramenta(Ferramenta::Mover);
+        assert!(tecla(&mut s, "\u{7f}"), "o Delete é do modo");
+        assert!(tecla(&mut s, "\u{8}"), "o Backspace é do modo");
+        assert_eq!(s.versao_do_projeto(), versao, "o Delete apagou");
+        assert_eq!(s.escolhidos_livres(), escolhidos, "a escolha mudou");
+        assert_eq!(s.ferramenta(), Ferramenta::Mover);
+    }
+
+    #[test]
     fn esc_com_numero_na_caixa_nao_vai_para_a_caixa_e_so_limpa_a_caixa() {
         // B3 (C7): o Esc não é texto da caixa (a tecla volta para quem trata o Esc), e a primeira camada só limpa a caixa,
         // nas quatro ferramentas de forma. A ferramenta segue a mesma.
@@ -509,6 +602,7 @@ mod testes {
             Ferramenta::Circulo,
             Ferramenta::Puxar,
             Ferramenta::Offset,
+            Ferramenta::Mover,
         ] {
             s.definir_ferramenta(ferramenta);
             assert!(tecla(&mut s, "1"));

@@ -352,3 +352,89 @@ fn trocar_de_ferramenta_ou_sair_com_a_pegada_nao_grava_nada() {
     s.definir_ferramenta(Ferramenta::Mover);
     assert!(!s.mover_tem_pegada(), "voltou com pegada");
 }
+
+/// Pega a ponta (0; 0; 0,72) do objeto com o Mover (a escolha, se há, é a que anda) e devolve o pixel dela.
+fn pegar_a_ponta_do_topo(s: &mut Sessao, id: Id<ObjetoLivre>) -> (f64, f64) {
+    let q = pixel_do_ponto(s, id, v(0.0, 0.0, 0.72));
+    s.definir_ferramenta(Ferramenta::Mover);
+    s.fita_mover(q.0, q.1);
+    s.clicar_em(0, q.0, q.1, Modificadores::default());
+    assert!(s.mover_tem_pegada(), "a partida não foi marcada");
+    q
+}
+
+/// As arestas da prévia do Mover, no sistema do objeto (metros), como a tela as desenha.
+fn previa_no_objeto(s: &Sessao, id: Id<ObjetoLivre>) -> Vec<(DVec3, DVec3)> {
+    let t = vista3d::cena::posicao_do_modelo_livre(
+        s.projeto(),
+        s.projeto().modelos_livres().obter(id).unwrap(),
+    );
+    s.previa_do_desenho_livre()
+        .iter()
+        .map(|l| {
+            (
+                editor::inferencia::ponto_objeto_de_mundo(&t, l.a),
+                editor::inferencia::ponto_objeto_de_mundo(&t, l.b),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_previa_do_mover_segue_o_cursor_e_a_caixa_nos_seis_arranjos() {
+    // Prova 2 do contrato: topo escolhido, partida numa ponta, trava Z, cursor 0,23 m acima. Sem caixa, o rodapé é a
+    // distância do cursor; com "100", a distância digitada, e a prévia mostra o topo 0,10 m acima (8 linhas).
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        escolher_o_topo(&mut s, id);
+        pegar_a_ponta_do_topo(&mut s, id);
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        let alto = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.95));
+        s.fita_mover(alto.0, alto.1);
+        assert!(
+            s.status().contains("Mover: 230 mm"),
+            "{nome}: caixa vazia não mostra a distância do cursor: {}",
+            s.status()
+        );
+        let previa = previa_no_objeto(&s, id);
+        assert_eq!(previa.len(), 8, "{nome}: a prévia não tem 8 linhas");
+        for (a, b) in &previa {
+            let ok = |p: &DVec3| (p.z - 0.95).abs() < 1e-9 || p.z.abs() < 1e-9;
+            assert!(
+                ok(a) && ok(b),
+                "{nome}: ponta fora de 0 e 0,95: {a:?} {b:?}"
+            );
+        }
+        for c in "100".chars() {
+            s.fita_digitar(c);
+        }
+        assert!(
+            s.status().contains("Mover: 100 mm"),
+            "{nome}: a caixa não manda na prévia: {}",
+            s.status()
+        );
+        let previa = previa_no_objeto(&s, id);
+        assert_eq!(
+            previa.len(),
+            8,
+            "{nome}: com a caixa, a prévia não tem 8 linhas"
+        );
+        let (mut de_cima, mut de_um_lado) = (0, 0);
+        for (a, b) in &previa {
+            let no_topo = |p: &DVec3| (p.z - 0.82).abs() < 1e-9;
+            let no_piso = |p: &DVec3| p.z.abs() < 1e-9;
+            if no_topo(a) && no_topo(b) {
+                de_cima += 1;
+            } else if (no_topo(a) && no_piso(b)) || (no_piso(a) && no_topo(b)) {
+                de_um_lado += 1;
+            } else {
+                panic!("{nome}: ponta fora de 0 e 0,82: {a:?} {b:?}");
+            }
+        }
+        assert_eq!(
+            (de_cima, de_um_lado),
+            (4, 4),
+            "{nome}: a prévia não anda como o contrato"
+        );
+    }
+}

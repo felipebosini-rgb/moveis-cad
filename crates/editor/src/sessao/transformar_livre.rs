@@ -10,13 +10,18 @@ use modelo_livre::{AlvoRef, AlvosLivres, DVec3};
 use vista3d::matematica::V3;
 
 use super::Sessao;
+use super::desenho_livre::MESMO_PONTO_M;
 use super::edicao_livre::Pecas;
+use super::puxar_livre::COR_DA_PREVIA;
 use crate::escolha::{self, Escolha};
-use crate::inferencia::Captura;
-use crate::plano_de_desenho::ponto_do_desenho;
+use crate::fita::EixoMundo;
+use crate::inferencia::{self, Captura};
+use crate::medida::formatar_mm;
+use crate::plano_de_desenho::{EIXOS_DO_OBJETO, direcao_da_medida, ponto_do_desenho};
 
 const MENSAGEM_SEM_ALVO: &str =
     "Clique em cima do que quer mover, ou escolha antes com Selecionar.";
+const SEM_DIRECAO: &str = "Aponte a direção antes de digitar a distância.";
 
 /// O que o Mover guarda entre um clique e outro.
 #[derive(Debug, Default)]
@@ -28,8 +33,6 @@ pub(crate) struct EstadoDeTransformar {
     pub(crate) alvos: Option<Arc<AlvosLivres>>,
 }
 
-// A partida e a prévia são lidas só a partir do passo 5 (prévia e Δ): até lá, o clippy aceita o campo sem leitura.
-#[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) struct PegadaDeTransformar {
     pub(crate) alvos: Vec<AlvoRef>,
@@ -38,6 +41,49 @@ pub(crate) struct PegadaDeTransformar {
     pub(crate) partida: DVec3,    // metros, no objeto
     pub(crate) partida_mundo: V3, // mm, no mundo
     pub(crate) previa: Previa,    // calculada uma vez, no primeiro clique
+}
+
+/// O deslocamento do cursor, em metros do objeto. Já vem com a trava (a captura é projetada no eixo), e nasce no objeto:
+/// a captura já fez a conta da cota e da transformação, então basta a diferença de dois pontos do objeto.
+pub(crate) fn delta_do_cursor(partida: DVec3, captura: &Captura) -> DVec3 {
+    ponto_do_desenho(Some(partida), captura) - partida
+}
+
+/// O deslocamento da caixa, em metros do objeto, com o sinal da medida. `None`: não há direção. Com trava, vale o eixo
+/// do objeto no sentido em que o cursor está na tela; sem trava, a direção da partida até a captura.
+fn delta_digitado(
+    pecas: &Pecas,
+    pegada: &PegadaDeTransformar,
+    trava: Option<EixoMundo>,
+    captura: Option<&Captura>,
+    cursor: Option<(f64, f64)>,
+    mm: f64,
+) -> Option<DVec3> {
+    let direcao = match trava {
+        Some(eixo) => {
+            let d_mundo = inferencia::direcao_do_eixo(&pecas.transformacao, eixo);
+            let sentido = super::edicao_livre::sentido_do_eixo_na_tela(
+                pecas,
+                pegada.partida_mundo,
+                d_mundo,
+                cursor?,
+            )?;
+            let i = match eixo {
+                EixoMundo::X => 0,
+                EixoMundo::Y => 1,
+                EixoMundo::Z => 2,
+            };
+            EIXOS_DO_OBJETO[i] * sentido
+        }
+        None => {
+            let v = captura?.ponto_objeto - pegada.partida;
+            if v.length() < MESMO_PONTO_M {
+                return None;
+            }
+            direcao_da_medida(v)?
+        }
+    };
+    Some(direcao * (mm / 1000.0))
 }
 
 /// O que o Mover pegaria sob o cursor sem escolha: a mesma conta do clique do Selecionar, com o círculo inteiro
@@ -160,7 +206,66 @@ impl Sessao {
 
     pub(crate) fn enter_mover(&mut self) {}
 
-    pub(crate) fn atualizar_previa_do_mover(&mut self) {}
+    /// A prévia e o rodapé do Mover com a pegada. O cursor dá o deslocamento, e a caixa, se lê, manda (mesma conta do
+    /// Enter). Os segmentos da `Previa` andam só nas pontas marcadas, e saem no mundo, em mm. Sem pegada, zera tudo.
+    pub(crate) fn atualizar_previa_do_mover(&mut self) {
+        if !self.mover_tem_pegada() {
+            if let Some(e) = self.edicao_livre.as_mut() {
+                e.desenho.previa.clear();
+                e.desenho.medidas = None;
+            }
+            return;
+        }
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return;
+        };
+        let Some(pegada) = e.transformar.pegada.as_deref() else {
+            return;
+        };
+        let captura = e.captura;
+        let do_cursor = captura
+            .as_ref()
+            .map_or(DVec3::ZERO, |c| delta_do_cursor(pegada.partida, c));
+        let (delta, medidas) = if e.caixa.vazia() {
+            (
+                do_cursor,
+                format!("Mover: {}", formatar_mm(do_cursor.length() * 1000.0)),
+            )
+        } else {
+            match e.caixa.valor_com_sinal_mm() {
+                Ok(mm) => match delta_digitado(
+                    &pecas,
+                    pegada,
+                    e.inferencia.trava,
+                    captura.as_ref(),
+                    e.cursor,
+                    mm,
+                ) {
+                    Some(d) => (d, format!("Mover: {}", formatar_mm(d.length() * 1000.0))),
+                    None => (do_cursor, SEM_DIRECAO.to_owned()),
+                },
+                Err(_) => (do_cursor, "Medida não entendida.".to_owned()),
+            }
+        };
+        let t = pecas.transformacao;
+        let mut linhas = Vec::with_capacity(pegada.previa.segmentos.len());
+        for ([a, b], [anda_a, anda_b]) in &pegada.previa.segmentos {
+            let pa = if *anda_a { *a + delta } else { *a };
+            let pb = if *anda_b { *b + delta } else { *b };
+            linhas.push(vista3d::Linha3d {
+                a: inferencia::mundo_de_metros(&t, pa),
+                b: inferencia::mundo_de_metros(&t, pb),
+                cor: COR_DA_PREVIA,
+            });
+        }
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.desenho.previa = linhas;
+            e.desenho.medidas = Some(medidas);
+        }
+    }
 }
 
 #[cfg(test)]

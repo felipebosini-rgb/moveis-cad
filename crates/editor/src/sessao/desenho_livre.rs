@@ -35,7 +35,7 @@ use crate::{Ferramenta, Modificadores};
 pub(crate) const PRAZO_DA_ACAO: Duration = Duration::from_secs(5);
 
 /// Quanto dois pontos do mesmo trecho podem ficar e ainda serem o mesmo ponto (metros do objeto).
-const MESMO_PONTO_M: f64 = 1e-9;
+pub(crate) const MESMO_PONTO_M: f64 = 1e-9;
 
 /// O ponto de um trecho em andamento: em metros do objeto (exato), em mm no mundo (para a tela e a captura) e de onde
 /// veio (para o grupo do desenho).

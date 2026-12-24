@@ -29,16 +29,19 @@ pub struct CopiasNoProjeto {
     pub diferentes_conferidas: usize,
 }
 
-/// Duas ferragens são a mesma quando são iguais em tudo menos na conferência (`conferido_em`).
+/// Duas ferragens são a mesma quando são iguais em tudo menos na conferência (`conferido_em`) e nos
+/// códigos em outros sistemas (`codigos_externos`, ver `sessao::codigos_externos`): nenhum dos dois
+/// muda a peça.
 pub(crate) fn mesma_ferragem(a: &ItemFerragem, b: &ItemFerragem) -> bool {
     let mut a = a.clone();
     a.conferido_em = b.conferido_em.clone();
+    a.codigos_externos = b.codigos_externos.clone();
     a == *b
 }
 
 /// A cópia do projeto que vale para a ferragem `i` (do catálogo): a igual em tudo; na falta, a
-/// igual a menos da conferência. Assim uma marca só no catálogo, ou só na cópia, não faz uma
-/// segunda cópia do mesmo código.
+/// igual a menos da conferência e dos códigos em outros sistemas. Assim uma marca ou um código só no
+/// catálogo, ou só na cópia, não faz uma segunda cópia da mesma ferragem.
 pub(crate) fn copia_no_projeto(
     itens: &Tabela<ItemFerragem>,
     i: &ItemFerragem,

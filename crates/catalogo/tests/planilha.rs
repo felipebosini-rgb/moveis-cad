@@ -322,9 +322,10 @@ fn modelo_em_branco_importa_so_as_genericas_e_avisa_dos_exemplos() {
         corredica.forma.espessura,
         Some(Medida::de_mm(12.7).unwrap())
     );
+    // Uma linha de exemplo por aba, a das quatro (a de códigos em outros sistemas entrou depois).
     assert_eq!(
         r.avisos.iter().filter(|a| a.contains("exemplo")).count(),
-        3,
+        4,
         "{:?}",
         r.avisos
     );

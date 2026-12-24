@@ -1012,6 +1012,8 @@ fn segundo_ponto_no_plano(
                 | TipoCaptura::Meio
                 | TipoCaptura::Aresta
                 | TipoCaptura::Alinhado
+                | TipoCaptura::PontoGuia
+                | TipoCaptura::Guia
         )
     {
         return Some(plano_de_desenho::projetar_no_plano(
@@ -1036,7 +1038,8 @@ const ALCANCE_DO_DESENHO_M: f64 = 100.0;
 /// O primeiro clique no canto da caixa pode acertar a face da frente, e não a de cima: o plano guardado é o dela, e o
 /// segundo canto (no topo) cairia numa aresta. Então, sem trava, vale a face do objeto em edição que contém o ponto
 /// inicial e o segundo ponto capturado (não o projetado), quando este está fora do plano guardado. Só se procura quando
-/// o ponto inicial está numa ponta ou numa aresta, e só nas faces que tocam essa ponta ou aresta.
+/// o ponto inicial está numa ponta, numa aresta ou numa guia. Da ponta e da aresta, só nas faces que as tocam; a guia não
+/// diz em que faces está (um ponto-guia a 300 mm do canto está na aresta, e ela é de duas faces), e vale qualquer uma.
 ///
 /// Havendo mais de uma, vale a que está de frente para o observador (ver `direcao_para_o_observador`); entre as de
 /// frente, a de menor id. Se a única que contém os dois pontos está de costas, ela vale mesmo assim: é uma folha solta
@@ -1052,26 +1055,33 @@ fn normal_da_face_do_segundo_ponto(
     if (q - plano.origem).dot(plano.normal).abs() <= plano_de_desenho::TOLERANCIA_DO_PLANO_M {
         return None;
     }
-    let vertices = match alvo_do_desenho(inicio.alvo)? {
-        AlvoRef::Vertice(v) => vec![v],
-        AlvoRef::Aresta(a) => pecas.alvos.aresta(a)?.vertices.to_vec(),
-        AlvoRef::Face(_) | AlvoRef::Instancia(_) => return None,
+    let candidatas: Vec<&modelo_livre::alvos::AlvoFace> = match inicio.alvo {
+        AlvoDaCaptura::Guia(_) => pecas.alvos.faces.iter().collect(),
+        alvo => {
+            let vertices = match alvo_do_desenho(alvo)? {
+                AlvoRef::Vertice(v) => vec![v],
+                AlvoRef::Aresta(a) => pecas.alvos.aresta(a)?.vertices.to_vec(),
+                AlvoRef::Face(_) | AlvoRef::Instancia(_) => return None,
+            };
+            vertices
+                .into_iter()
+                .flat_map(|v| pecas.alvos.faces_que_tocam(v))
+                .collect()
+        }
     };
     // A chave: (de costas para o observador, id). Falso vem antes, então as de frente ganham; no empate, a de menor id.
     let para_o_observador =
         direcao_para_o_observador(&pecas.camera, &pecas.transformacao, inicio.objeto);
     let mut melhor: Option<((bool, u32), DVec3)> = None;
-    for v in vertices {
-        for f in pecas.alvos.faces_que_tocam(v) {
-            if !plano_de_desenho::esta_na_face(&f.triangulos, inicio.objeto)
-                || !plano_de_desenho::esta_na_face(&f.triangulos, q)
-            {
-                continue;
-            }
-            let chave = (f.normal.dot(para_o_observador) <= 0.0, f.id);
-            if melhor.is_none_or(|(k, _)| chave < k) {
-                melhor = Some((chave, f.normal));
-            }
+    for f in candidatas {
+        if !plano_de_desenho::esta_na_face(&f.triangulos, inicio.objeto)
+            || !plano_de_desenho::esta_na_face(&f.triangulos, q)
+        {
+            continue;
+        }
+        let chave = (f.normal.dot(para_o_observador) <= 0.0, f.id);
+        if melhor.is_none_or(|(k, _)| chave < k) {
+            melhor = Some((chave, f.normal));
         }
     }
     melhor.map(|(_, normal)| normal)

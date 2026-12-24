@@ -25,6 +25,10 @@ use crate::maquina::ConfigMaquina;
 /// [`Perfil::versao_necessaria`]).
 pub const VERSAO_FORMATO_PERFIL: u32 = 2;
 
+/// Nome do sistema do Marcenaria App em `codigos_externos` (o mesmo de `catalogo::SISTEMA_MARCENARIA_APP`).
+/// Constante própria: `fabricacao` não depende de `catalogo`, e o `app` tem um teste de que as duas são iguais.
+pub const SISTEMA_MARCENARIA_APP: &str = "marcenaria_app";
+
 /// Variáveis aceitas nos modelos de nome de camada (entre chaves).
 ///
 /// Nem toda variável vale em toda operação (ver [`variaveis_da_camada`]): `{diametro}` não
@@ -1209,6 +1213,16 @@ impl Perfil {
                 _ => {}
             }
         }
+        if fita_por_codigo_sem_sistema(
+            self.identificacao.saidas.lista,
+            l,
+            self.identificacao.sistema_codigo_externo.as_deref(),
+        ) {
+            erros.push(erro(
+                "identificacao.sistema_codigo_externo",
+                "a lista escreve a fita por código, mas o perfil não diz de qual sistema: escolha o sistema ou escreva a fita pelo nome",
+            ));
+        }
         if l.fita_como == FitaComo::Simbolo && l.textos.simbolo_fita.trim().is_empty() {
             erros.push(erro(
                 "lista.textos.simbolo_fita",
@@ -1597,6 +1611,15 @@ impl Perfil {
         {
             perfil.lista.agrupar_iguais = false;
         }
+        // Fita por código sem sistema: a lista já escrevia o nome (sem sistema não há código), então
+        // o perfil passa a dizer isso. A mesma regra que `validar` recusa em perfil montado na tela.
+        if fita_por_codigo_sem_sistema(
+            perfil.identificacao.saidas.lista,
+            &perfil.lista,
+            perfil.identificacao.sistema_codigo_externo.as_deref(),
+        ) {
+            perfil.lista.fita_como = FitaComo::Nome;
+        }
         Ok(perfil)
     }
 
@@ -1678,6 +1701,32 @@ fn erro_de_caractere_r12(c: char) -> String {
         ""
     };
     format!("caractere '{c}' não vale em camada do DXF R12, que só aceita A-Z 0-9 _ - ${dica}")
+}
+
+/// A lista escreve a fita **por código** (`fita_como = Codigo`) numa coluna de borda, com a lista ligada,
+/// mas o perfil não diz de qual sistema: sem sistema, a fita sai pelo nome do catálogo. É o caso que
+/// `validar` recusa e que a leitura de `de_json` converte para `Nome` (validação e conversão usam esta
+/// função, como `junta_sem_quantidade`).
+pub fn fita_por_codigo_sem_sistema(
+    lista_ligada: bool,
+    lista: &ConfigLista,
+    sistema: Option<&str>,
+) -> bool {
+    const COLUNAS_DE_FITA: [CampoColuna; 6] = [
+        CampoColuna::BordaYmin,
+        CampoColuna::BordaYmax,
+        CampoColuna::BordaXmin,
+        CampoColuna::BordaXmax,
+        CampoColuna::BordaInclinada,
+        CampoColuna::FitaDaBordaInclinada,
+    ];
+    lista_ligada
+        && sistema.is_none()
+        && lista.fita_como == FitaComo::Codigo
+        && lista
+            .colunas
+            .iter()
+            .any(|c| COLUNAS_DE_FITA.contains(&c.campo))
 }
 
 /// Confere o nome de camada **já escrito** (variáveis trocadas) conforme a versão do DXF.

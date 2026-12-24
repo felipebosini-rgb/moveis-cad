@@ -234,6 +234,8 @@ fn e_encosto_exato(pecas: &Pecas, pegada: &Pegada, c: &Captura) -> bool {
         TipoCaptura::Ponta | TipoCaptura::Meio | TipoCaptura::Aresta => {
             !do_contorno_da_face(pecas, pegada.face, c.alvo)
         }
+        // Puxar até uma guia (ponto ou linha) é encosto exato, como a ponta.
+        TipoCaptura::PontoGuia | TipoCaptura::Guia => true,
         TipoCaptura::Face => match c.alvo {
             AlvoDaCaptura::DoObjeto(AlvoRef::Face(f)) => {
                 f != pegada.face

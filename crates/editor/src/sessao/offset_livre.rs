@@ -113,10 +113,13 @@ fn texto_da_distancia_offset(metros: f64) -> String {
 /// Se a captura é uma ponta, um meio ou uma aresta que não é do contorno da própria face e está no plano dela: a
 /// distância dela ao contorno é exata (D2).
 fn e_captura_exata(pecas: &Pecas, pegada: &PegadaOffset, c: &Captura) -> bool {
-    matches!(
+    // Um ponto ou uma linha-guia conta sem a condição do contorno (ela não é aresta da face).
+    let guia = matches!(c.tipo, TipoCaptura::PontoGuia | TipoCaptura::Guia);
+    let ponta_meio_ou_aresta = matches!(
         c.tipo,
         TipoCaptura::Ponta | TipoCaptura::Meio | TipoCaptura::Aresta
-    ) && !do_contorno_da_face(pecas, pegada.face, c.alvo)
+    ) && !do_contorno_da_face(pecas, pegada.face, c.alvo);
+    (guia || ponta_meio_ou_aresta)
         && (c.ponto_objeto - pegada.clique).dot(pegada.normal).abs() <= TOLERANCIA_DO_PLANO_M
 }
 

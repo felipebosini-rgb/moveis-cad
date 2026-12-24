@@ -9,8 +9,10 @@
 //! pasta do programa), gravado por inteiro e trocado de uma vez (arquivo temporário e
 //! renomear): uma queda no meio da gravação nunca deixa o catálogo pela metade.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use catalogo::empresa::{chave_do_sistema, e_marcenaria_app};
 use catalogo::{
     CatalogoDaEmpresa, ErroPlanilha, LinhaDeTabela, MedidaDaFicha, PlanilhaLida, Previa,
     RascunhoDeTabela, TipoDeItem, TipoDeTabela, exportar, fura, medidas_da_regra, modelo_em_branco,
@@ -364,7 +366,12 @@ impl EstadoDoCatalogo {
             ] {
                 for l in lista {
                     let detalhe = if situacao == Situacao::Alterado && !l.mudancas.is_empty() {
-                        l.mudancas.join("; ")
+                        l.mudancas
+                            .iter()
+                            .map(String::as_str)
+                            .map(texto_da_mudanca)
+                            .collect::<Vec<_>>()
+                            .join("; ")
                     } else {
                         // Novo entra pelo catálogo da planilha; removido sai do em uso.
                         let de_onde = if situacao == Situacao::Removido {
@@ -372,7 +379,7 @@ impl EstadoDoCatalogo {
                         } else {
                             &p.lida.catalogo
                         };
-                        detalhe_do_codigo(de_onde, &l.codigo)
+                        detalhe_do_codigo(de_onde, &l.codigo, l.tipo)
                             .unwrap_or_else(|| format!("revisão {}", l.revisao))
                     };
                     linhas.push(LinhaTela {
@@ -983,12 +990,69 @@ pub fn data_para_tela(data: &str) -> String {
     }
 }
 
-/// A descrição de um item do catálogo (material ou ferragem) pelo código.
-fn detalhe_do_codigo(c: &CatalogoDaEmpresa, codigo: &str) -> Option<String> {
-    if let Some(m) = c.material(codigo) {
-        return Some(detalhe_do_material(m));
+/// A descrição de um item do catálogo pelo código, com os códigos dele em outros sistemas. O tipo
+/// da linha diz onde procurar: chapa e fita são materiais, ferragem é item. Os códigos vêm antes:
+/// a coluna corta o fim do texto, e é o código que a pessoa confere.
+fn detalhe_do_codigo(c: &CatalogoDaEmpresa, codigo: &str, tipo: TipoDeItem) -> Option<String> {
+    let (base, codigos) = match tipo {
+        TipoDeItem::Ferragem => {
+            let i = c.item(codigo)?;
+            (detalhe_da_ferragem(i), &i.codigos_externos)
+        }
+        TipoDeItem::Chapa | TipoDeItem::Fita => {
+            let m = c.material(codigo)?;
+            (detalhe_do_material(m), &m.codigos_externos)
+        }
+    };
+    Some(match codigos_do_item_texto(codigos) {
+        Some(texto) => format!("códigos: {texto} · {base}"),
+        None => base,
+    })
+}
+
+/// Os códigos de um item em outros sistemas, em ordem de sistema (pela chave), como "Leo (SP) L-1".
+/// O Marcenaria App aparece com o nome dele. `None` se o item não tem nenhum.
+fn codigos_do_item_texto(codigos: &BTreeMap<String, String>) -> Option<String> {
+    let mut pares: Vec<(&String, &String)> = codigos
+        .iter()
+        .filter(|(_, codigo)| !codigo.trim().is_empty())
+        .collect();
+    if pares.is_empty() {
+        return None;
     }
-    c.item(codigo).map(detalhe_da_ferragem)
+    pares.sort_by(|(a, _), (b, _)| {
+        chave_do_sistema(a)
+            .cmp(&chave_do_sistema(b))
+            .then_with(|| a.cmp(b))
+    });
+    Some(
+        pares
+            .iter()
+            .map(|(sistema, codigo)| format!("{} {codigo}", nome_do_sistema(sistema)))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+}
+
+/// O nome de um sistema como a pessoa o lê (o Marcenaria App tem o nome dele).
+fn nome_do_sistema(sistema: &str) -> &str {
+    if e_marcenaria_app(&chave_do_sistema(sistema)) {
+        "Marcenaria App"
+    } else {
+        sistema
+    }
+}
+
+/// Uma mudança da prévia como a pessoa a lê: o código de um sistema sai como "código em Leo (SP)",
+/// e não como o nome técnico do campo (`codigos_externos.Leo (SP)`).
+fn texto_da_mudanca(mudanca: &str) -> String {
+    match mudanca
+        .strip_prefix("codigos_externos.")
+        .and_then(|resto| resto.split_once(": "))
+    {
+        Some((sistema, troca)) => format!("código em {}: {troca}", nome_do_sistema(sistema)),
+        None => mudanca.to_owned(),
+    }
 }
 
 /// O resumo da ferragem na lista. A situação da furação vem primeiro: a coluna corta o fim do texto,
@@ -1788,13 +1852,64 @@ mod testes {
         e.ler_planilha("modelo.xlsx", &EstadoDoCatalogo::modelo_em_branco());
         // As 7 genéricas entram no catálogo vazio (a prévia muda); a linha de exemplo não.
         assert!(e.tem_previa() && e.previa_muda_algo());
-        assert_eq!(e.avisos().len(), 3, "as três linhas de exemplo");
+        assert_eq!(e.avisos().len(), 4, "as quatro linhas de exemplo");
         e.ler_planilha("a.xlsx", &planilha_com_uma_chapa("A", n("1850")));
         e.aplicar().unwrap();
         let (bytes, avisos) = e.exportar();
         assert!(avisos.is_empty());
         e.ler_planilha("volta.xlsx", &bytes);
         assert!(e.tem_previa() && !e.previa_muda_algo());
+    }
+
+    #[test]
+    fn a_mudanca_de_codigo_sai_como_codigo_em_o_sistema() {
+        assert_eq!(
+            texto_da_mudanca("codigos_externos.Leo (SP): (vazio) → L-1"),
+            "código em Leo (SP): (vazio) → L-1"
+        );
+        assert_eq!(
+            texto_da_mudanca("codigos_externos.marcenaria_app: MA-1 → MA-2"),
+            "código em Marcenaria App: MA-1 → MA-2"
+        );
+        // Outro campo sai como veio.
+        assert_eq!(texto_da_mudanca("nome: A → B"), "nome: A → B");
+    }
+
+    #[test]
+    fn o_item_novo_mostra_os_codigos_em_ordem_de_sistema() {
+        let mut c = CatalogoDaEmpresa::default();
+        c.materiais.push(Material {
+            nome: "MDF Branco 18".into(),
+            codigo: "MDF-B18".into(),
+            revisao: 1,
+            codigos_externos: BTreeMap::from([
+                ("Zeta".to_owned(), "Z-1".to_owned()),
+                ("acme".to_owned(), "A-1".to_owned()),
+                ("marcenaria_app".to_owned(), "MA-1".to_owned()),
+            ]),
+            tipo: TipoMaterial::Chapa {
+                espessura: modelo::Medida::de_decimos(180),
+                comprimento: modelo::Medida::de_decimos(27500),
+                largura: modelo::Medida::de_decimos(18500),
+                tem_veio: false,
+                refilo: modelo::Medida::ZERO,
+            },
+            cor: None,
+            textura: None,
+            aparencia: None,
+        });
+        let detalhe = detalhe_do_codigo(&c, "MDF-B18", TipoDeItem::Chapa).expect("o item existe");
+        // Os códigos vêm antes do resto, em ordem de sistema, e o texto inteiro é o que cabe na coluna.
+        assert_eq!(
+            detalhe,
+            "códigos: acme A-1, Marcenaria App MA-1, Zeta Z-1 · 18 mm · 2.750 × 1.850 mm · sem veio · revisão 1"
+        );
+        // Sem código, a descrição fica como era.
+        c.materiais[0].codigos_externos.clear();
+        assert_eq!(
+            detalhe_do_codigo(&c, "MDF-B18", TipoDeItem::Chapa).unwrap(),
+            "18 mm · 2.750 × 1.850 mm · sem veio · revisão 1"
+        );
     }
 }
 
@@ -2986,5 +3101,44 @@ mod testes_da_ficha {
         assert!(!e.mensagem().is_empty());
         e.tirar_linha(0, 1);
         assert_eq!(e.mensagem(), "", "tirar limpa a mensagem");
+    }
+
+    #[test]
+    fn o_codigo_da_chapa_e_da_ferragem_novas_vem_antes_do_resto() {
+        let mut cat = catalogo(None);
+        cat.materiais[0].codigos_externos =
+            BTreeMap::from([("Leo (SP)".to_owned(), "L-1".to_owned())]);
+        cat.itens[0].codigos_externos = BTreeMap::from([("Leo (SP)".to_owned(), "L-9".to_owned())]);
+        assert_eq!(
+            detalhe_do_codigo(&cat, "MDF-B18", TipoDeItem::Chapa).expect("a chapa"),
+            "códigos: Leo (SP) L-1 · 18 mm · 2.750 × 1.850 mm · sem veio · revisão 1"
+        );
+        assert_eq!(
+            detalhe_do_codigo(&cat, "MIN-15", TipoDeItem::Ferragem).expect("a ferragem"),
+            "códigos: Leo (SP) L-9 · furação NÃO conferida · minifix · un · revisão 1"
+        );
+        // Cada tipo procura só no seu lado: a ferragem não é achada como chapa, nem o contrário.
+        assert!(detalhe_do_codigo(&cat, "MIN-15", TipoDeItem::Chapa).is_none());
+        assert!(detalhe_do_codigo(&cat, "MDF-B18", TipoDeItem::Ferragem).is_none());
+    }
+
+    #[test]
+    fn mesmo_codigo_em_chapa_e_em_ferragem_cada_linha_mostra_o_seu() {
+        let mut cat = catalogo(None);
+        cat.materiais[0].codigo = "X-1".into();
+        cat.materiais[0].codigos_externos =
+            BTreeMap::from([("Leo (SP)".to_owned(), "L-1".to_owned())]);
+        cat.itens[0].codigo = "X-1".into();
+        cat.itens[0].codigos_externos = BTreeMap::from([("Leo (SP)".to_owned(), "L-9".to_owned())]);
+        let da_chapa = detalhe_do_codigo(&cat, "X-1", TipoDeItem::Chapa).expect("a chapa");
+        assert_eq!(
+            da_chapa,
+            "códigos: Leo (SP) L-1 · 18 mm · 2.750 × 1.850 mm · sem veio · revisão 1"
+        );
+        let da_ferragem = detalhe_do_codigo(&cat, "X-1", TipoDeItem::Ferragem).expect("a ferragem");
+        assert_eq!(
+            da_ferragem,
+            "códigos: Leo (SP) L-9 · furação NÃO conferida · minifix · un · revisão 1"
+        );
     }
 }

@@ -1143,13 +1143,14 @@ impl Sessao {
             self.mensagem.clear();
             return;
         };
+        // Medida da reta primeiro: dois cliques no mesmo lugar da aresta dão a linha-guia sobre ela, não o aviso abaixo.
+        if let Some(d) = dir_reta {
+            self.fechar_medida_da_reta(inicio, d, c.ponto);
+            return;
+        }
         // O segundo clique no mesmo ponto não fecha uma medida de zero: a medida segue, à espera de outro ponto.
         if distancia(inicio, c.ponto) < 1e-6 {
             self.mensagem = "O segundo ponto é o mesmo do primeiro: escolha outro.".to_owned();
-            return;
-        }
-        if let Some(d) = dir_reta {
-            self.fechar_medida_da_reta(inicio, d, c.ponto);
             return;
         }
         let medida = Medicao {

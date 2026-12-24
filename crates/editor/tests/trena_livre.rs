@@ -699,6 +699,24 @@ fn conferir_digitada_ou_de_ponto(medida: &Medicao, nome: &str, mm: f64) {
     assert_eq!(medida.texto(), formatar_mm(mm), "{nome}");
 }
 
+/// Correção da sentada 2D-2a, item 3: dois cliques no mesmo lugar da aresta, sem mover, dão a linha-guia sobre a aresta
+/// (e não o aviso de "mesmo ponto"), e nenhuma medida.
+#[test]
+fn dois_cliques_no_mesmo_ponto_da_aresta_dao_linha_sobre_a_aresta() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |_| {});
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        assert_eq!(s.mensagem(), "Linha-guia sobre a aresta.", "{nome}");
+        assert!(s.guias().is_empty(), "{nome}: sem medida guardada");
+        let guias = guias_do_projeto(&s, id);
+        assert_eq!(guias.len(), 1, "{nome}");
+        assert!(guias[0].ponto.z.abs() < 1e-9, "{nome}: z {}", guias[0].ponto.z);
+    }
+}
+
 /// B5, prova 2 (com a correção da sentada 2D-2a): depois da guia a 250, medir da aresta até a guia dá 250 e não cria
 /// outra; da guia até a face em z = 0,400 dá 150 e a segunda guia. O cursor da segunda parte fica em x = 0,45: em
 /// x = 0,35 cai na vertical do ponto inicial (captura `Eixo`), não na face.

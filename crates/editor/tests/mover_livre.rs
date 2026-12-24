@@ -1266,3 +1266,161 @@ fn prova_6_arrasto_curto_em_mm_de_verdade_move_os_dez_centimetros() {
         );
     }
 }
+
+// ---- Recusas e o círculo (passos 9 e 10 do contrato 2D-4) ----
+
+const FRASE_ENCOSTA: &str =
+    "Encostaria em outra parte do desenho, ou a atravessaria. Nada foi alterado.";
+const FRASE_COLAPSA: &str = "Uma aresta ou uma face ficaria sem tamanho. Nada foi alterado.";
+const FRASE_AVESSO: &str = "A peça ficaria do avesso. Nada foi alterado.";
+const FRASE_ENTORTA: &str = "Uma face deixaria de ser plana. Mova noutra direção, ou escolha a peça inteira. Nada foi alterado.";
+const FRASE_DO_LIMITE: &str = "fora do limite de ±1000 m";
+
+/// A caixa de `caixa_de_prova` e uma caixa solta de 600 x 300 x 300 mm em (0,3; 0,3; 0,7): a de cima encosta na de baixo
+/// se a face de cima da primeira subir 100 mm (passo 9, primeira linha).
+fn caixa_e_caixa_encostando() -> ModeloLivre {
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0), 0.6, 0.6, 0.6);
+    caixa_solta(&mut m, v(0.3, 0.3, 0.7), 0.6, 0.3, 0.3);
+    m
+}
+
+/// Escolhe a face sob o ponto `p` (metros, no objeto) com um clique do Selecionar, e deixa o Mover pronto.
+fn escolher_a_face_em(s: &mut Sessao, id: Id<ObjetoLivre>, p: DVec3) {
+    let q = pixel_do_ponto(s, id, p);
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    s.fita_mover(q.0, q.1);
+    s.clicar_na_edicao_livre(q, Modificadores::default(), 1);
+    assert_eq!(
+        s.escolhidos_livres().len(),
+        1,
+        "a face em {p:?} não ficou escolhida"
+    );
+    s.definir_ferramenta(Ferramenta::Mover);
+}
+
+/// Digita `texto` na caixa e tecla Enter. A recusa tem de sair inteira no `status()`, sem mudar versão nem geometria, e a
+/// pegada e a caixa ficam.
+fn recusar(s: &mut Sessao, id: Id<ObjetoLivre>, texto: &str, frase: &str, nome: &str) {
+    let versao = s.versao_do_projeto();
+    let antes = geometria_de(s, id);
+    for c in texto.chars() {
+        s.fita_digitar(c);
+    }
+    s.enter_do_rodape();
+    assert!(
+        s.status().contains(frase),
+        "{nome}: a frase não saiu inteira: {}",
+        s.status()
+    );
+    assert_eq!(s.versao_do_projeto(), versao, "{nome}: a recusa gravou");
+    assert_eq!(
+        geometria_de(s, id),
+        antes,
+        "{nome}: a recusa mudou a geometria"
+    );
+    assert!(s.mover_tem_pegada(), "{nome}: a recusa soltou a pegada");
+    assert_eq!(
+        s.caixa_de_medidas_livre(),
+        Some(texto),
+        "{nome}: a recusa limpou a caixa"
+    );
+}
+
+#[test]
+fn passo_9_encostar_recusa_e_depois_50_grava() {
+    // Topo da caixa de baixo escolhido; partida na ponta (0;0;0,6); trava Z; "100" encosta na caixa de cima. Depois,
+    // a caixa vai a "50" (o cursor segue acima da partida): grava, e o volume é 0,288.
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_e_caixa_encostando());
+        escolher_a_face_em(&mut s, id, v(0.15, 0.15, 0.6));
+        pegar_em(&mut s, id, v(0.0, 0.0, 0.6));
+        assert_eq!(
+            s.captura_livre().map(|c| c.tipo),
+            Some(TipoCaptura::Ponta),
+            "{nome}: a partida não é Ponta"
+        );
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        let cima = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.75));
+        s.fita_mover(cima.0, cima.1);
+        recusar(&mut s, id, "100", FRASE_ENCOSTA, &nome);
+        s.fita_definir_texto("");
+        for c in "50".chars() {
+            s.fita_digitar(c);
+        }
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("Movido 50 mm."),
+            "{nome}: 50 não gravou: {}",
+            s.status()
+        );
+        let volume = volume_do_objeto(&s, id);
+        assert!(
+            (volume - 0.288).abs() < 1e-6,
+            "{nome}: volume {volume} em vez de 0,288"
+        );
+    }
+}
+
+#[test]
+fn passo_9_colapsar_e_inverter_a_peca_sao_recusados_e_o_destino_seguinte_grava() {
+    // Caixa 600 x 560 x 720 com o topo escolhido; partida na ponta (0;0;0,72); trava Z; cursor acima. "-720" colapsa a
+    // caixa; "-800" a deixa do avesso. Depois, "-100" (0,62 m) grava: volume 0,208320.
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        escolher_o_topo(&mut s, id);
+        pegar_a_ponta_do_topo(&mut s, id);
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        let alto = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.95));
+        s.fita_mover(alto.0, alto.1);
+        recusar(&mut s, id, "-720", FRASE_COLAPSA, &nome);
+        s.fita_definir_texto("");
+        recusar(&mut s, id, "-800", FRASE_AVESSO, &nome);
+        s.fita_definir_texto("");
+        for c in "-100".chars() {
+            s.fita_digitar(c);
+        }
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("Movido 100 mm."),
+            "{nome}: -100 não gravou: {}",
+            s.status()
+        );
+        let volume = volume_do_objeto(&s, id);
+        assert!(
+            (volume - 0.208320).abs() < 1e-6,
+            "{nome}: volume {volume} em vez de 0,208320"
+        );
+    }
+}
+
+#[test]
+fn passo_9_uma_ponta_so_entorta_a_face_e_a_frase_sai_inteira() {
+    // Nada escolhido: a ponta (0;0;0,72) sob o cursor é a pegada. "100" com a trava Z entorta as faces de cima.
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        pegar_em(&mut s, id, v(0.0, 0.0, 0.72));
+        assert!(
+            s.pegos_para_mover().len() >= 1,
+            "{nome}: a ponta não foi pega"
+        );
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        let alto = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.95));
+        s.fita_mover(alto.0, alto.1);
+        recusar(&mut s, id, "100", FRASE_ENTORTA, &nome);
+    }
+}
+
+#[test]
+fn passo_9_tudo_com_distancia_fora_do_limite_e_recusada() {
+    // Caixa inteira escolhida, partida na ponta (0;0;0,72), trava X, "1000000" (1000 m): a frase do limite, e nada muda.
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        escolher_tudo(&mut s, id);
+        pegar_a_ponta_do_topo(&mut s, id);
+        s.alternar_trava_na_edicao(EixoMundo::X);
+        let frente = pixel_do_ponto(&mut s, id, v(0.35, 0.0, 0.72));
+        s.fita_mover(frente.0, frente.1);
+        recusar(&mut s, id, "1000000", FRASE_DO_LIMITE, &nome);
+    }
+}

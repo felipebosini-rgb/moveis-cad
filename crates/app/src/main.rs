@@ -156,6 +156,8 @@ struct Estado {
     /// Avisos do Realista que já foram para o terminal (cada um sai uma vez).
     avisos_impressos: Vec<String>,
     botoes: Botoes,
+    /// A máquina do Ctrl da cópia no Mover (2D-5): o Ctrl apertado e solto sozinho alterna a cópia.
+    ctrl_da_copia: teclado::EstadoDoCtrl,
     cursor: (f64, f64),
     pressionado_em: (f64, f64),
     camera_arrastada: bool,
@@ -796,6 +798,7 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
 }
 
 fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
+    passo_da_copia(e, teclado::EventoDoCtrl::Mouse);
     match botao {
         0 => e.botoes.esquerdo = true,
         1 => e.botoes.meio = true,
@@ -1755,6 +1758,7 @@ fn main() {
         diagnostico_no_terminal: indireta_ui::DiagnosticoNoTerminal::do_ambiente(),
         avisos_impressos: Vec::new(),
         botoes: Botoes::NENHUM,
+        ctrl_da_copia: teclado::EstadoDoCtrl::default(),
         cursor: (0.0, 0.0),
         pressionado_em: (0.0, 0.0),
         camera_arrastada: false,
@@ -1976,6 +1980,7 @@ fn main() {
         }
     });
     ligar!(on_roda, |app, e, delta, x, y| {
+        passo_da_copia(e, teclado::EventoDoCtrl::Mouse);
         if e.importacao.is_some() {
             return;
         }
@@ -2266,6 +2271,18 @@ fn main() {
         app.on_tecla(move |texto, ctrl, shift| {
             // A vista 3D tem o foco (ou a planta o tem por engano: aba da planta e o foco ficou aqui).
             tratar_tecla(&ctx, texto.as_str(), ctrl, shift, false, false);
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        app.on_tecla_solta(move |texto| ao_soltar_tecla(&ctx, texto.as_str()));
+    }
+    {
+        let ctx = ctx.clone();
+        app.on_vista_perdeu_o_foco(move || {
+            if let Ok(mut e) = ctx.estado.try_borrow_mut() {
+                passo_da_copia(&mut e, teclado::EventoDoCtrl::DialogoOuFoco);
+            }
         });
     }
     {
@@ -3296,6 +3313,51 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.global::<PranchaUi>().get_carimbo_importar_aberta()
 }
 
+/// Um passo da máquina do Ctrl da cópia: guarda o estado novo e devolve se a cópia do Mover deve alternar.
+fn passo_da_copia(e: &mut Estado, evento: teclado::EventoDoCtrl) -> bool {
+    let (novo, alterna) = teclado::passo_do_ctrl(e.ctrl_da_copia, evento);
+    e.ctrl_da_copia = novo;
+    alterna
+}
+
+/// Uma tecla foi solta na vista. Só o Ctrl conta. Se o passo manda alternar a cópia, a troca vai
+/// para um temporizador zero: a janela manda um "soltar" falso do Ctrl antes do aviso de perda de
+/// foco, e no temporizador o foco já é o de verdade (medido 5 em 5). Não use `on_winit_window_event`
+/// (ver `centralizacao_janela.rs`).
+fn ao_soltar_tecla(ctx: &arquivo_ui::Ctx, texto: &str) {
+    if !teclado::e_ctrl(texto) {
+        return;
+    }
+    let Some(app) = ctx.app.upgrade() else {
+        return;
+    };
+    let evento = match ctx.estado.try_borrow() {
+        Ok(e) if algum_dialogo_aberto(&app, &e) => teclado::EventoDoCtrl::DialogoOuFoco,
+        Ok(_) => teclado::EventoDoCtrl::CtrlSolto,
+        Err(_) => return,
+    };
+    let alterna = match ctx.estado.try_borrow_mut() {
+        Ok(mut e) => passo_da_copia(&mut e, evento),
+        Err(_) => false,
+    };
+    if alterna {
+        let ctx = ctx.clone();
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            let Some(app) = ctx.app.upgrade() else {
+                return;
+            };
+            // Se a janela perdeu o foco de verdade, o Ctrl solto não é da vista.
+            if !app.get_foco_na_vista() {
+                return;
+            }
+            if let Ok(mut e) = ctx.estado.try_borrow_mut() {
+                e.projeto.sessao.alternar_copia_livre();
+                redesenhar(&app, &mut e);
+            }
+        });
+    }
+}
+
 /// Uma tecla: para onde ela vai (a decisão é [`teclado::rotear`]) e o que acontece lá. `da_linha`
 /// diz que ela veio do campo de texto da planta (a planta tem o foco). Devolve `true` se a tecla foi
 /// tratada; `false` deixa o campo de texto da linha de comando recebê-la.
@@ -3307,6 +3369,18 @@ fn tratar_tecla(
     alt: bool,
     da_linha: bool,
 ) -> bool {
+    // A máquina do Ctrl da cópia vê toda tecla antes de qualquer `return`. Com a linha de comando
+    // com o foco, ou um diálogo aberto, a tecla não é da vista: o Ctrl não conta.
+    {
+        let app = ctx.app.upgrade();
+        let na_vista = match (&app, ctx.estado.try_borrow()) {
+            (Some(app), Ok(e)) => !da_linha && !algum_dialogo_aberto(app, &e),
+            _ => false,
+        };
+        if let Ok(mut e) = ctx.estado.try_borrow_mut() {
+            passo_da_copia(&mut e, teclado::evento_da_tecla(texto, na_vista));
+        }
+    }
     // Com a importação, o IFC ou a faxina em conta, o teclado fica parado.
     if ctx
         .com_estado(|e| e.ifc.ocupado() || e.faxina_projeto.calculando())

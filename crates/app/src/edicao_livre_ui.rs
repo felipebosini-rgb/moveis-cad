@@ -142,7 +142,7 @@ pub fn entrar_pelo_botao(sessao: &mut Sessao) -> bool {
 }
 
 /// A letra de atalho de uma ferramenta do modo, com a caixa do rodapé vazia: L (linha), R (retângulo), C (círculo), E
-/// (borracha) e P (puxar). `None` fora disso: com texto na caixa a letra é da caixa, e fora do modo ela segue como antes.
+/// (borracha), P (puxar), F (contorno) e M (mover). `None` fora disso: com texto na caixa a letra é da caixa, e fora do modo ela segue como antes.
 pub fn ferramenta_da_letra(sessao: &Sessao, texto: &str) -> Option<Ferramenta> {
     if sessao.editando_livre().is_none()
         || sessao
@@ -559,6 +559,32 @@ mod testes {
             "{}",
             s.status()
         );
+    }
+
+    #[test]
+    fn com_mover_delete_nao_apaga_o_que_esta_escolhido() {
+        // C9: o Delete com o Mover ativo não apaga nada, nem com a escolha feita antes no Selecionar.
+        let (mut s, item) = sessao_com_caixa();
+        let editor::Item::ModeloLivre(id) = item else {
+            unreachable!()
+        };
+        s.definir_viewport(1000.0, 800.0);
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.enquadrar_selecao();
+        s.selecionar_caixa_na_edicao(
+            (0.0, 0.0),
+            (1000.0, 800.0),
+            editor::Modificadores::default(),
+        );
+        let escolhidos = s.escolhidos_livres();
+        assert!(!escolhidos.is_empty(), "nada ficou escolhido");
+        let versao = s.versao_do_projeto();
+        s.definir_ferramenta(Ferramenta::Mover);
+        assert!(tecla(&mut s, "\u{7f}"), "o Delete é do modo");
+        assert!(tecla(&mut s, "\u{8}"), "o Backspace é do modo");
+        assert_eq!(s.versao_do_projeto(), versao, "o Delete apagou");
+        assert_eq!(s.escolhidos_livres(), escolhidos, "a escolha mudou");
+        assert_eq!(s.ferramenta(), Ferramenta::Mover);
     }
 
     #[test]

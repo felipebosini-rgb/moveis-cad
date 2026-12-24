@@ -508,6 +508,7 @@ impl Sessao {
         self.mover_na_edicao_livre(pos);
         if let Some(e) = self.edicao_livre.as_mut() {
             e.desenho.aperto = e.captura.map(|c| (pos, c));
+            e.arrasto_do_mover = false;
         }
     }
 
@@ -522,6 +523,16 @@ impl Sessao {
         mods: Modificadores,
         limiar_px: f64,
     ) {
+        // O arrasto do Mover que já tinha marcado a partida e a perdeu com o botão apertado (Esc, Ctrl+Z) foi cancelado:
+        // o soltar não começa outro.
+        let marcou = self
+            .edicao_livre
+            .as_mut()
+            .is_some_and(|e| std::mem::take(&mut e.arrasto_do_mover));
+        if marcou && self.ferramenta == Ferramenta::Mover && !self.mover_tem_pegada() {
+            self.fita_mover(solto.0, solto.1);
+            return;
+        }
         let limiar = limiar_px * self.escala();
         if e_arrasto(aperto, solto, limiar) && self.desenho_esperando_inicio() {
             self.clicar_no_aperto_do_desenho();

@@ -732,7 +732,8 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
             }
             return;
         }
-        // O Puxar pega a face quando o arrasto passa do limiar, e a prévia e a distância acompanham o cursor (D3).
+        // O Puxar e o Contorno pegam a face, e o Mover marca a partida, quando o arrasto passa do limiar; a prévia e a
+        // distância acompanham o cursor (D3).
         if botoes.esquerdo
             && !botoes.meio
             && !e.camera_arrastada

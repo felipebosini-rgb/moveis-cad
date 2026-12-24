@@ -1,6 +1,6 @@
 //! Mover no modo de edição (2D, parte C): pega o que está escolhido (ou o que está sob o cursor), marca a partida e a
 //! chegada, e move pela translação. A distância pode ser digitada, e cada movimento vira um passo de desfazer.
-//! Só existe dentro do modo. Esqueleto do passo 3: o primeiro clique pega e marca a partida; o destino ainda não faz nada.
+//! Só existe dentro do modo.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -122,7 +122,7 @@ impl Sessao {
     }
 
     /// O clique do Mover com a captura dada (a do cursor, ou a do aperto de um arrasto). Sem pegada, pega o escolhido
-    /// ou o que está sob o cursor e marca a partida. Com pegada, o destino (ainda não feito).
+    /// ou o que está sob o cursor e marca a partida. Com pegada, o clique é o destino e grava.
     pub(crate) fn clicar_mover_com(&mut self, pos: (f64, f64), captura: Option<Captura>) {
         if self.mover_tem_pegada() {
             // Com a partida marcada, o clique é o destino. Sem captura, não faz nada (como a Linha); o clique usa o

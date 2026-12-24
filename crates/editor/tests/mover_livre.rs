@@ -1754,3 +1754,157 @@ fn tempos_do_mover_com_770_caixas_desenhadas() {
         primeiro_clique_medido(&mut s, id, nome, "primeiro clique com tudo escolhido");
     }
 }
+
+/// Aperta em (0,7; 0; 0,6) com a segunda caixa escolhida, arrasta 60 px e devolve o aperto e o lugar do cursor.
+fn arrastar_a_segunda(s: &mut Sessao, id: Id<ObjetoLivre>) -> ((f64, f64), (f64, f64)) {
+    let aperto = pixel_do_ponto(s, id, v(0.7, 0.0, 0.6));
+    let ate = (aperto.0 + 60.0, aperto.1 + 5.0);
+    s.fita_mover(aperto.0, aperto.1);
+    s.desenho_apertar(aperto);
+    s.arrastar_puxar(ate, 4.0 * s.escala());
+    assert!(s.mover_tem_pegada(), "o arrasto não marcou a partida");
+    (aperto, ate)
+}
+
+#[test]
+fn esc_ou_desfazer_no_meio_do_arrasto_cancela_e_o_soltar_nao_marca_outra_partida() {
+    for (nome, posicao, cota, par) in arranjos() {
+        for desfazer in [false, true] {
+            let (mut s, id) = sessao(posicao, cota, par, &duas_caixas());
+            escolher_a_segunda(&mut s, id);
+            let cid = id_na_cena(&mut s, id);
+            let versao = s.versao_do_projeto();
+            let (aperto, ate) = arrastar_a_segunda(&mut s, id);
+            if desfazer {
+                s.desfazer();
+            } else {
+                s.esc_na_edicao_livre();
+            }
+            assert!(!s.mover_tem_pegada(), "{nome}: a pegada ficou");
+            // O cursor ainda anda com o botão apertado, e só depois solta.
+            let fim = (ate.0 + 8.0, ate.1);
+            s.arrastar_puxar(fim, 4.0 * s.escala());
+            s.soltar_com_desenho(cid, aperto, fim, Modificadores::default(), 4.0);
+            assert!(
+                !s.mover_tem_pegada(),
+                "{nome} desfazer={desfazer}: o soltar marcou outra partida"
+            );
+            assert!(s.previa_do_desenho_livre().is_empty(), "{nome}: prévia");
+            assert_eq!(s.versao_do_projeto(), versao, "{nome}: gravou");
+            // O arrasto seguinte vale como antes.
+            let (aperto, ate) = arrastar_a_segunda(&mut s, id);
+            s.soltar_com_desenho(cid, aperto, ate, Modificadores::default(), 4.0);
+            assert_eq!(s.versao_do_projeto(), versao + 1, "{nome}: o seguinte");
+        }
+    }
+}
+
+#[test]
+fn desfazer_e_refazer_com_a_pegada_soltam_tudo_e_a_escolha_fica() {
+    let (nome, posicao, cota, par) = arranjos().swap_remove(2);
+    let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+    escolher_tudo(&mut s, id);
+    let antes = geometria_de(&s, id);
+    let q = pegar_a_ponta_do_topo(&mut s, id);
+    s.alternar_trava_na_edicao(EixoMundo::X);
+    let adiante = pixel_do_ponto(&mut s, id, v(0.35, 0.0, 0.72));
+    s.fita_mover(adiante.0, adiante.1);
+    s.fita_definir_texto("50");
+    s.enter_do_rodape();
+    let movida = geometria_de(&s, id);
+    assert_ne!(antes, movida, "{nome}: não moveu");
+    assert_eq!(s.trava_livre(), None, "a trava solta ao gravar");
+    for refazer in [false, true] {
+        s.fita_mover(q.0, q.1);
+        s.clicar_em(0, q.0, q.1, Modificadores::default());
+        assert!(s.mover_tem_pegada(), "sem pegada (refazer={refazer})");
+        s.alternar_trava_na_edicao(EixoMundo::Y);
+        s.fita_definir_texto("12");
+        if refazer {
+            s.refazer();
+        } else {
+            s.desfazer();
+        }
+        let esperada = if refazer { &movida } else { &antes };
+        assert_eq!(&geometria_de(&s, id), esperada, "refazer={refazer}");
+        assert!(!s.mover_tem_pegada(), "a pegada ficou (refazer={refazer})");
+        assert!(s.previa_do_desenho_livre().is_empty(), "a prévia ficou");
+        assert_eq!(s.trava_livre(), None, "a trava ficou");
+        assert_eq!(s.caixa_de_medidas_livre(), Some(""), "a caixa ficou");
+        assert_eq!(s.escolhidos_livres().len(), 18, "a escolha saiu");
+        assert_eq!(s.ferramenta(), Ferramenta::Mover);
+    }
+}
+
+#[test]
+fn trava_antes_da_partida_vale_depois_e_o_numero_de_antes_sai() {
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        escolher_tudo(&mut s, id);
+        let antes = vertices_do_objeto(&s, id);
+        s.definir_ferramenta(Ferramenta::Mover);
+        s.alternar_trava_na_edicao(EixoMundo::Y);
+        s.fita_definir_texto("999");
+        let q = pixel_do_ponto(&mut s, id, v(0.6, 0.0, 0.72));
+        s.fita_mover(q.0, q.1);
+        s.clicar_em(0, q.0, q.1, Modificadores::default());
+        assert_eq!(s.caixa_de_medidas_livre(), Some(""), "{nome}: a caixa");
+        assert_eq!(s.trava_livre(), Some(EixoMundo::Y), "{nome}: a trava");
+        let q = pixel_do_ponto(&mut s, id, v(0.6, 0.3, 0.72));
+        s.fita_mover(q.0, q.1);
+        s.fita_definir_texto("250");
+        s.enter_do_rodape();
+        assert!(
+            deslocados(&antes, &vertices_do_objeto(&s, id), v(0.0, 0.25, 0.0)),
+            "{nome}: não andou 250 mm em Y: {}",
+            s.status()
+        );
+    }
+}
+
+#[test]
+fn so_leitura_no_meio_do_movimento_recusa_e_nao_grava() {
+    let (mut s, id) = sessao(Transformacao::identidade(), 0.0, false, &caixa_de_prova());
+    escolher_tudo(&mut s, id);
+    pegar_a_ponta_do_topo(&mut s, id);
+    s.definir_somente_leitura(true);
+    let (versao, antes) = (s.versao_do_projeto(), geometria_de(&s, id));
+    let q = pixel_do_ponto(&mut s, id, v(0.6, 0.0, 0.72));
+    s.fita_mover(q.0, q.1);
+    s.clicar_em(0, q.0, q.1, Modificadores::default());
+    assert!(
+        s.status().contains("só para leitura: nada foi alterado"),
+        "{}",
+        s.status()
+    );
+    assert_eq!(s.versao_do_projeto(), versao);
+    assert_eq!(geometria_de(&s, id), antes);
+}
+
+#[test]
+fn partida_e_destino_fora_do_que_esta_escolhido_movem_so_a_escolha() {
+    // C3: com algo escolhido, a partida pode ser qualquer captura (o piso, outra peça): só a escolha anda.
+    for (nome, posicao, cota, par) in arranjos() {
+        for partida in [v(-0.4, -0.3, 0.0), v(1.0, 0.3, 0.6)] {
+            let (mut s, id) = sessao(posicao, cota, par, &duas_caixas());
+            escolher_a_face_em(&mut s, id, v(0.3, 0.3, 0.6));
+            let escolhidos = s.escolhidos_livres();
+            let q = pixel_do_ponto(&mut s, id, partida);
+            s.fita_mover(q.0, q.1);
+            assert!(s.pegos_para_mover().is_empty(), "{nome}: pegou do cursor");
+            s.clicar_em(0, q.0, q.1, Modificadores::default());
+            s.alternar_trava_na_edicao(EixoMundo::Z);
+            let q = pixel_do_ponto(&mut s, id, partida + v(0.0, 0.0, 0.2));
+            s.fita_mover(q.0, q.1);
+            s.fita_definir_texto("100");
+            s.enter_do_rodape();
+            let volume = volume_do_objeto(&s, id);
+            assert!(
+                (volume - 0.468).abs() < 1e-6,
+                "{nome} {partida:?}: {volume} {}",
+                s.status()
+            );
+            assert_eq!(s.escolhidos_livres(), escolhidos, "{nome}: a escolha");
+        }
+    }
+}

@@ -752,9 +752,9 @@ impl Sessao {
         }
     }
 
-    /// O arrasto do Puxar com o botão apertado (D3): a face do aperto é pega quando o arrasto passa de `limiar_px`
-    /// (vezes a escala), para a face destacar e a prévia e a distância acompanharem o cursor. O soltar grava como um
-    /// clique (ver `soltar_com_desenho`). Sem aperto com captura, só move.
+    /// O arrasto do Puxar, do Contorno e do Mover com o botão apertado (D3): quando ele passa de `limiar_px` (vezes a
+    /// escala), a face do aperto é pega, ou a partida do Mover é marcada no aperto, e a prévia e a distância acompanham
+    /// o cursor. O soltar grava como um clique (ver `soltar_com_desenho`). Sem aperto com captura, só move.
     pub fn arrastar_puxar(&mut self, pos: (f64, f64), limiar_px: f64) {
         if !matches!(
             self.ferramenta,
@@ -777,6 +777,10 @@ impl Sessao {
             && e_arrasto(aperto, pos, limiar_px)
         {
             self.clicar_no_aperto_do_desenho();
+            let marcou = self.mover_tem_pegada();
+            if let Some(e) = self.edicao_livre.as_mut() {
+                e.arrasto_do_mover = marcou;
+            }
         }
         self.mover_na_edicao_livre(pos);
     }

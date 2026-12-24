@@ -111,6 +111,9 @@ pub(crate) struct EdicaoLivre {
     pub(crate) offset: super::offset_livre::EstadoDoOffset,
     /// O que o Mover tem: a pegada (partida e prévia), a escolha temporária e a geometria em que vale.
     pub(crate) transformar: super::transformar_livre::EstadoDeTransformar,
+    /// O arrasto em curso já marcou a partida do Mover. Se ela sair antes do soltar (Esc, Ctrl+Z), o soltar não marca
+    /// outra. Fica fora de `transformar`, que se zera justamente nesses casos.
+    pub(crate) arrasto_do_mover: bool,
     /// A direção (unitária, no mundo) da reta que a Trena mede: a da aresta ou da linha-guia do primeiro clique. `None`
     /// quando a medida é de ponto. Só se lê por `Sessao::direcao_da_medida`, que confere a ferramenta e o ponto inicial.
     pub(crate) direcao_da_trena: Option<V3>,
@@ -193,6 +196,7 @@ impl EdicaoLivre {
             puxar: Default::default(),
             offset: Default::default(),
             transformar: Default::default(),
+            arrasto_do_mover: false,
             direcao_da_trena: None,
         }
     }

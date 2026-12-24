@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use cad2d::vistas::{Escopo, EtiquetasDeComodo, ParametrosVista, gerar_planta, para_svg};
 use croqui::itens::VaiJunto;
-use croqui::medidas::{Alvo, Cota, Mudanca, Previa, Trava};
+use croqui::medidas::{Alvo, Cota, Mudanca, Previa, Situacao, Trava};
 use modelo::{Id, Nivel, Parede, PontoPlanta, Projeto, TipoAbertura};
 
 use crate::gesto::Ponto;
@@ -1519,6 +1519,223 @@ pub fn pode_travar(cota: &Cota) -> bool {
 /// desmarcado: a medida de uma obra sem cômodo ainda pode ser corrigida.
 pub fn trava_padrao(cota: &Cota) -> bool {
     pode_travar(cota)
+}
+
+/// Falta medir: a trava não casa mais (`Conferir`), ou é palpite do desenho que pode ser travada. É o que o
+/// contador conta.
+pub fn falta_conferir(cota: &Cota, situacao: Situacao) -> bool {
+    situacao == Situacao::Conferir || (situacao == Situacao::Estimada && pode_travar(cota))
+}
+
+/// "Faltam 4 medidas", "Falta 1 medida". Com zero faltando: "Nada a confirmar" se sobra alguma estimada (parede
+/// solta, que não pode ser travada), senão "Medidas conferidas". `None` se nenhuma cota pode ser travada e
+/// nenhuma está para conferir.
+pub fn texto_do_contador(cotas: &[(Cota, Situacao)]) -> Option<String> {
+    let algo_a_conferir = cotas
+        .iter()
+        .any(|(cota, situacao)| pode_travar(cota) || *situacao == Situacao::Conferir);
+    if !algo_a_conferir {
+        return None;
+    }
+    let faltam = cotas
+        .iter()
+        .filter(|(cota, situacao)| falta_conferir(cota, *situacao))
+        .count();
+    Some(match faltam {
+        0 if cotas.iter().any(|(_, s)| *s == Situacao::Estimada) => "Nada a confirmar".to_owned(),
+        0 => "Medidas conferidas".to_owned(),
+        1 => "Falta 1 medida".to_owned(),
+        n => format!("Faltam {n} medidas"),
+    })
+}
+
+/// A frase da faixa quando não sobra medida para confirmar. Com alguma estimada que não se trava, explica por que
+/// ela fica cinza: a frase longa só quando todas são de parede solta (eixo); senão, a curta. Sem estimada, diz que
+/// todas foram conferidas.
+pub fn frase_do_fim(cotas: &[(Cota, Situacao)]) -> &'static str {
+    let estimadas = || {
+        cotas
+            .iter()
+            .filter(|(_, s)| *s == Situacao::Estimada)
+            .map(|(cota, _)| cota)
+    };
+    if estimadas().any(|cota| !matches!(cota.alvo, Alvo::Eixo { .. })) {
+        "Não falta nenhuma medida para confirmar. As que estão em cinza não podem ser travadas."
+    } else if estimadas().next().is_some() {
+        "Não falta nenhuma medida para confirmar. As que estão em cinza são de parede solta e não podem ser travadas."
+    } else {
+        "Todas as medidas foram conferidas."
+    }
+}
+
+/// O ponto do meio da cota, em mm.
+fn meio_da_cota(cota: &Cota) -> PontoPlanta {
+    PontoPlanta::novo(
+        (cota.de.x + cota.ate.x) / 2.0,
+        (cota.de.y + cota.ate.y) / 2.0,
+    )
+}
+
+/// A cota que acabou de ser confirmada, na lista nova (as pontas dela podem ter andado). Casa com a antiga pelo
+/// cômodo e pela normal, tem situação `Conferida` e o valor `valor_mm` (com meio milímetro de folga). Entre
+/// várias, a de meio mais perto do meio da antiga.
+pub fn achar_confirmada(cotas: &[(Cota, Situacao)], antiga: &Cota, valor_mm: f64) -> Option<usize> {
+    let centro_antigo = meio_da_cota(antiga);
+    let mut escolhida: Option<(usize, f64)> = None;
+    for (indice, (cota, situacao)) in cotas.iter().enumerate() {
+        let mesma_parede = cota.comodo == antiga.comodo
+            && cota.normal.0 * antiga.normal.0 + cota.normal.1 * antiga.normal.1 > 0.999;
+        if *situacao != Situacao::Conferida || !mesma_parede || (cota.valor - valor_mm).abs() > 0.5
+        {
+            continue;
+        }
+        let meio = meio_da_cota(cota);
+        let distancia = (meio.x - centro_antigo.x).powi(2) + (meio.y - centro_antigo.y).powi(2);
+        if escolhida.is_none_or(|(_, melhor)| distancia < melhor) {
+            escolhida = Some((indice, distancia));
+        }
+    }
+    escolhida.map(|(indice, _)| indice)
+}
+
+/// A próxima que falta conferir. `depois_de`: o índice da que foi confirmada. Com índice, primeiro as cotas do
+/// mesmo cômodo, na ordem da lista a partir de `i + 1` e dando a volta até `i`; se nenhuma falta ali, a primeira
+/// que falta no resto da lista, na mesma ordem. Sem índice, a primeira da lista que falta.
+pub fn proxima_a_conferir(cotas: &[(Cota, Situacao)], depois_de: Option<usize>) -> Option<usize> {
+    let falta = |indice: usize| falta_conferir(&cotas[indice].0, cotas[indice].1);
+    let Some(atual) = depois_de.filter(|&indice| indice < cotas.len()) else {
+        return (0..cotas.len()).find(|&indice| falta(indice));
+    };
+    let volta: Vec<usize> = (1..=cotas.len())
+        .map(|passo| (atual + passo) % cotas.len())
+        .collect();
+    let comodo = cotas[atual].0.comodo;
+    volta
+        .iter()
+        .copied()
+        .find(|&indice| falta(indice) && cotas[indice].0.comodo == comodo)
+        .or_else(|| volta.iter().copied().find(|&indice| falta(indice)))
+}
+
+/// Largura e altura do painel de medida na folha, em pixels (o CSS `.painel-croqui`; a altura é a medida na tela,
+/// com folga).
+const PAINEL_PX: (f64, f64) = (440.0, 540.0);
+/// Margem do painel até a borda da folha (o CSS), e folga em volta do centro do valor (metade do texto).
+const MARGEM_DO_PAINEL_PX: f64 = 8.0;
+const FOLGA_DO_VALOR_PX: f64 = 40.0;
+
+/// O ponto do texto da cota na folha, em pixels (o mesmo ponto que `cotas_na_tela` usa).
+pub fn texto_da_cota_na_folha(cota: &Cota, camera: Camera, tela: Tela) -> Ponto {
+    geometria_da_cota(
+        camera.para_tela(cota.de, tela),
+        camera.para_tela(cota.ate, tela),
+        (cota.normal.0, -cota.normal.1),
+    )
+    .texto
+}
+
+/// O painel, no lugar que `posicao_do_painel` escolhe para este valor, cobre o valor? Com a folha pequena, o
+/// painel encolhe (fica 8 px da borda, dos dois lados).
+pub fn painel_cobre(valor: Ponto, tela: Tela) -> bool {
+    let p = posicao_do_painel(valor, tela);
+    let largura = PAINEL_PX.0.min(tela.largura - 2.0 * MARGEM_DO_PAINEL_PX);
+    let altura = PAINEL_PX.1.min(tela.altura - 2.0 * MARGEM_DO_PAINEL_PX);
+    let x0 = if p.esquerda {
+        MARGEM_DO_PAINEL_PX
+    } else {
+        tela.largura - MARGEM_DO_PAINEL_PX - largura
+    };
+    let y0 = if p.em_cima {
+        MARGEM_DO_PAINEL_PX
+    } else {
+        tela.altura - MARGEM_DO_PAINEL_PX - altura
+    };
+    valor.x > x0 - FOLGA_DO_VALOR_PX
+        && valor.x < x0 + largura + FOLGA_DO_VALOR_PX
+        && valor.y > y0 - FOLGA_DO_VALOR_PX
+        && valor.y < y0 + altura + FOLGA_DO_VALOR_PX
+}
+
+/// A câmera que mostra a cota e deixa o valor livre para o painel; `None` se a cota já cabe na folha e o painel
+/// não cobre o valor. Centra o meio da cota no alvo da folha (no meio, ou num terço da borda, para a folha em pé,
+/// onde o painel fica no outro terço), na escala de agora se ela couber; senão, na que faz caber. Nunca amplia.
+pub fn camera_para_a_cota(cota: &Cota, camera: Camera, tela: Tela) -> Option<Camera> {
+    if tela.largura <= 0.0 || tela.altura <= 0.0 {
+        return None;
+    }
+    let texto = texto_da_cota_na_folha(cota, camera, tela);
+    if caixa_cabe_na_tela(cota.de, cota.ate, camera, tela) && !painel_cobre(texto, tela) {
+        return None;
+    }
+    let (w, h) = (tela.largura, tela.altura);
+    let dx = (cota.ate.x - cota.de.x).abs();
+    let dy = (cota.ate.y - cota.de.y).abs();
+    let (tx, ty) = if h > w {
+        if dx >= dy {
+            (w / 2.0, h / 6.0)
+        } else {
+            (w / 6.0, h / 2.0)
+        }
+    } else {
+        (w / 2.0, h / 2.0)
+    };
+    let atual = limitar_escala(camera.px_por_mm);
+    let cabe = |s: f64| dx / 2.0 * s <= tx.min(w - tx) && dy / 2.0 * s <= ty.min(h - ty);
+    let escala = if cabe(atual) {
+        atual
+    } else {
+        // Eixo de tamanho zero não limita: a cota só tem o outro.
+        let s_x = if dx > 0.0 {
+            2.0 * tx.min(w - tx) / (dx * FOLGA_DO_ENQUADRAR)
+        } else {
+            f64::INFINITY
+        };
+        let s_y = if dy > 0.0 {
+            2.0 * ty.min(h - ty) / (dy * FOLGA_DO_ENQUADRAR)
+        } else {
+            f64::INFINITY
+        };
+        limitar_escala(s_x.min(s_y).min(atual))
+    };
+    let meio = meio_da_cota(cota);
+    Some(Camera {
+        centro: PontoPlanta::novo(
+            meio.x - (tx - w / 2.0) / escala,
+            meio.y + (ty - h / 2.0) / escala,
+        ),
+        px_por_mm: escala,
+    })
+}
+
+/// A linha do painel que diz de onde vem o valor. `None` para `Conferir`: o próprio painel já explica a trava.
+pub fn frase_da_situacao(cota: &Cota, situacao: Situacao) -> Option<&'static str> {
+    match situacao {
+        Situacao::Estimada if pode_travar(cota) => Some("Ainda não conferida. Meça e confirme."),
+        Situacao::Estimada if matches!(cota.alvo, Alvo::Eixo { .. }) => {
+            Some("Parede solta: a medida vale, mas não pode ser travada.")
+        }
+        Situacao::Estimada => Some("Esta medida vale, mas não pode ser travada aqui."),
+        Situacao::Calculada => Some("Calculada pelas medidas já conferidas."),
+        Situacao::Conferida => Some("Medida conferida."),
+        Situacao::Conferir => None,
+    }
+}
+
+/// Tempo (ms) em que a medida que acabou de abrir sozinha (a próxima) não aceita "Aplicar": um segundo toque
+/// rápido não pode confirmar um palpite do desenho.
+pub const ESPERA_DA_PROXIMA_MS: f64 = 500.0;
+
+/// `true` se a medida abriu sozinha há menos de `ESPERA_DA_PROXIMA_MS` (o toque duplo ou o Enter segurado).
+/// `aberta_sozinha_ms`: o instante (ms) em que a próxima abriu, ou `None` se foi aberta pela pessoa. Relógio que
+/// voltou (agora antes da abertura) não conta como espera: `false`.
+pub fn aplicar_cedo_demais(aberta_sozinha_ms: Option<f64>, agora_ms: f64) -> bool {
+    match aberta_sozinha_ms {
+        Some(aberta) => {
+            let passou = agora_ms - aberta;
+            (0.0..ESPERA_DA_PROXIMA_MS).contains(&passou)
+        }
+        None => false,
+    }
 }
 
 /// O que um toque numa cota faz. Corrigir: a cota se corrige aqui. Só explicar: a cota está travada ou
@@ -3698,6 +3915,476 @@ mod testes_de_medida {
             .filter(|c| c.visivel)
             .count();
         assert_eq!(visiveis, 1);
+    }
+
+    /// Uma cota de aresta de `comodo` (ou sem cômodo), de `de` a `ate` (mm), com a normal e a situação pedidas.
+    /// A trava segue a situação: `Conferida` é travada, `Conferir` é conferir, o resto é livre.
+    fn par(
+        comodo: Option<Id<modelo::Comodo>>,
+        de: (f64, f64),
+        ate: (f64, f64),
+        normal: (f64, f64),
+        situacao: Situacao,
+    ) -> (Cota, Situacao) {
+        let trava = match situacao {
+            Situacao::Conferida => Trava::Travada,
+            Situacao::Conferir => Trava::Conferir,
+            Situacao::Estimada | Situacao::Calculada => Trava::Livre,
+        };
+        let (a, b) = (
+            PontoPlanta::novo(de.0, de.1),
+            PontoPlanta::novo(ate.0, ate.1),
+        );
+        let cota = Cota {
+            alvo: Alvo::Aresta { de: a, ate: b },
+            de: a,
+            ate: b,
+            valor: (b.x - a.x).hypot(b.y - a.y),
+            comodo,
+            trava,
+            editavel: comodo.is_some(),
+            normal,
+        };
+        (cota, situacao)
+    }
+
+    /// Uma cota de eixo (parede sem cômodo): nunca se trava, então não entra na conta do contador.
+    fn par_de_eixo(situacao: Situacao) -> (Cota, Situacao) {
+        let (mut cota, _) = par(None, (0.0, 0.0), (1000.0, 0.0), (0.0, 1.0), situacao);
+        cota.alvo = Alvo::Eixo {
+            parede: Id::novo(),
+            de: cota.de,
+            ate: cota.ate,
+        };
+        (cota, situacao)
+    }
+
+    #[test]
+    fn contador_conta_so_o_que_falta_e_pode_travar() {
+        let a = Some(Id::novo());
+        let (e, c, f, k) = (
+            Situacao::Estimada,
+            Situacao::Calculada,
+            Situacao::Conferida,
+            Situacao::Conferir,
+        );
+        let cota = |s| par(a, (0.0, 0.0), (1000.0, 0.0), (0.0, 1.0), s);
+        let quatro = [cota(e), cota(e), cota(e), cota(e)];
+        assert_eq!(
+            texto_do_contador(&quatro).as_deref(),
+            Some("Faltam 4 medidas")
+        );
+        let duas = [cota(e), cota(e), cota(c), cota(f)];
+        assert_eq!(
+            texto_do_contador(&duas).as_deref(),
+            Some("Faltam 2 medidas")
+        );
+        let uma = [cota(e), cota(c), cota(f)];
+        assert_eq!(texto_do_contador(&uma).as_deref(), Some("Falta 1 medida"));
+        // "Conferir" conta: a trava gravada não casa mais e a medida tem de ser conferida de novo.
+        let conferir = [cota(e), cota(k)];
+        assert_eq!(
+            texto_do_contador(&conferir).as_deref(),
+            Some("Faltam 2 medidas")
+        );
+        let so_conferir = [cota(c), cota(k)];
+        assert_eq!(
+            texto_do_contador(&so_conferir).as_deref(),
+            Some("Falta 1 medida")
+        );
+        let zero = [cota(c), cota(f)];
+        assert_eq!(
+            texto_do_contador(&zero).as_deref(),
+            Some("Medidas conferidas")
+        );
+        // Sala conferida mais um eixo (parede solta, estimada): nada a confirmar, e o contador fica desligado.
+        let sala_e_eixo = [cota(f), cota(c), par_de_eixo(e)];
+        assert_eq!(
+            texto_do_contador(&sala_e_eixo).as_deref(),
+            Some("Nada a confirmar")
+        );
+        assert_eq!(
+            frase_do_fim(&sala_e_eixo),
+            "Não falta nenhuma medida para confirmar. As que estão em cinza são de parede solta e não podem ser travadas."
+        );
+        assert_eq!(frase_do_fim(&zero), "Todas as medidas foram conferidas.");
+        assert_eq!(texto_do_contador(&[]), None);
+        let so_eixo = [par_de_eixo(e), par_de_eixo(e)];
+        assert_eq!(texto_do_contador(&so_eixo), None);
+        assert!(falta_conferir(&cota(e).0, e));
+        assert!(falta_conferir(&cota(k).0, k));
+        assert!(!falta_conferir(&par_de_eixo(e).0, e));
+        assert!(!falta_conferir(&cota(c).0, c));
+    }
+
+    /// Só a parede solta (eixo) é "parede solta"; a aresta que não pode ser travada (sem cômodo, ou de cômodo sem
+    /// edição) é "esta medida". A faixa do fim pede a frase longa só quando todas as estimadas que sobram são de eixo.
+    #[test]
+    fn frase_da_parede_solta_so_para_o_eixo() {
+        let a = Some(Id::novo());
+        let (e, f) = (Situacao::Estimada, Situacao::Conferida);
+        let longa = "Não falta nenhuma medida para confirmar. As que estão em cinza são de parede solta e não podem ser travadas.";
+        let curta = "Não falta nenhuma medida para confirmar. As que estão em cinza não podem ser travadas.";
+        let sem_comodo = || par(None, (0.0, 0.0), (1000.0, 0.0), (0.0, 1.0), e);
+        let sem_edicao = || {
+            let (mut cota, _) = par(a, (0.0, 0.0), (1000.0, 0.0), (0.0, 1.0), e);
+            cota.editavel = false;
+            (cota, e)
+        };
+        let eixo = || par_de_eixo(e);
+        assert_eq!(
+            frase_da_situacao(&sem_comodo().0, e),
+            Some("Esta medida vale, mas não pode ser travada aqui.")
+        );
+        assert_eq!(
+            frase_da_situacao(&sem_edicao().0, e),
+            Some("Esta medida vale, mas não pode ser travada aqui.")
+        );
+        assert_eq!(
+            frase_da_situacao(&eixo().0, e),
+            Some("Parede solta: a medida vale, mas não pode ser travada.")
+        );
+        assert_eq!(frase_do_fim(&[eixo(), par_de_eixo(f)]), longa);
+        assert_eq!(frase_do_fim(&[eixo(), f_de(a, f)]), longa);
+        assert_eq!(frase_do_fim(&[sem_comodo(), par_de_eixo(f)]), curta);
+        assert_eq!(frase_do_fim(&[sem_edicao(), f_de(a, f)]), curta);
+        // Mistura: uma estimada que não é de eixo basta para a frase curta.
+        assert_eq!(frase_do_fim(&[eixo(), sem_comodo(), f_de(a, f)]), curta);
+        assert_eq!(
+            frase_do_fim(&[f_de(a, f), f_de(a, f)]),
+            "Todas as medidas foram conferidas."
+        );
+    }
+
+    /// Uma aresta de cômodo, com a situação dada (a trava combina com ela, como em `par`).
+    fn f_de(comodo: Option<Id<modelo::Comodo>>, situacao: Situacao) -> (Cota, Situacao) {
+        par(comodo, (0.0, 0.0), (1000.0, 0.0), (0.0, 1.0), situacao)
+    }
+
+    #[test]
+    fn proxima_da_a_volta_no_comodo_e_depois_vai_ao_vizinho() {
+        let a = Some(Id::novo());
+        let b = Some(Id::novo());
+        let n = (0.0, 1.0);
+        let (e, c) = (Situacao::Estimada, Situacao::Calculada);
+        let mut cotas = vec![
+            par(a, (0.0, 0.0), (1000.0, 0.0), n, e),
+            par(a, (0.0, 100.0), (1000.0, 100.0), n, e),
+            par(b, (0.0, 200.0), (1000.0, 200.0), n, e),
+            par(a, (0.0, 300.0), (1000.0, 300.0), n, c),
+            par(b, (0.0, 400.0), (1000.0, 400.0), n, e),
+        ];
+        // Depois da 1 (do cômodo A), a próxima do A é a 0, que vem dando a volta.
+        assert_eq!(proxima_a_conferir(&cotas, Some(1)), Some(0));
+        cotas[0].0.trava = Trava::Travada;
+        cotas[0].1 = Situacao::Conferida;
+        // Depois da 0, a 1 é a próxima do mesmo cômodo.
+        assert_eq!(proxima_a_conferir(&cotas, Some(0)), Some(1));
+        cotas[1].0.trava = Trava::Travada;
+        cotas[1].1 = Situacao::Conferida;
+        // O A não tem mais nada: vai ao vizinho B, a partir de depois da 1.
+        assert_eq!(proxima_a_conferir(&cotas, Some(1)), Some(2));
+    }
+
+    #[test]
+    fn proxima_sem_ponto_de_partida_e_a_primeira() {
+        let a = Some(Id::novo());
+        let n = (0.0, 1.0);
+        let cotas = [
+            par(a, (0.0, 0.0), (1000.0, 0.0), n, Situacao::Conferida),
+            par(a, (0.0, 100.0), (1000.0, 100.0), n, Situacao::Calculada),
+            par(a, (0.0, 200.0), (1000.0, 200.0), n, Situacao::Estimada),
+            par(a, (0.0, 300.0), (1000.0, 300.0), n, Situacao::Estimada),
+        ];
+        assert_eq!(proxima_a_conferir(&cotas, None), Some(2));
+        assert_eq!(proxima_a_conferir(&cotas[..2], None), None);
+        assert_eq!(proxima_a_conferir(&[], None), None);
+        // Um índice que não existe na lista vale como "sem ponto de partida".
+        assert_eq!(proxima_a_conferir(&cotas, Some(9)), Some(2));
+    }
+
+    #[test]
+    fn confirmada_e_achada_mesmo_depois_de_andar() {
+        let a = Some(Id::novo());
+        let b = Some(Id::novo());
+        let n = (0.0, 1.0);
+        let antiga = par(a, (0.0, 0.0), (2850.0, 0.0), n, Situacao::Estimada).0;
+        let mut longe = par(a, (1500.0, 0.0), (4350.0, 0.0), n, Situacao::Conferida);
+        longe.0.valor = 2850.3;
+        let mut perto = par(a, (1000.0, 40.0), (3850.0, 40.0), n, Situacao::Conferida);
+        perto.0.valor = 2850.2;
+        let mut outro_comodo = par(b, (0.0, 0.0), (2850.0, 0.0), n, Situacao::Conferida);
+        outro_comodo.0.valor = 2850.0;
+        let virada = par(
+            a,
+            (0.0, 0.0),
+            (2850.0, 0.0),
+            (0.0, -1.0),
+            Situacao::Conferida,
+        );
+        let outra_medida = par(a, (0.0, 0.0), (2900.0, 0.0), n, Situacao::Conferida);
+        let lista = [outro_comodo, longe, perto, virada, outra_medida];
+        // A de meio mais perto da antiga é a 2 (tem 2850,2), mesmo a 1 também batendo.
+        assert_eq!(achar_confirmada(&lista, &antiga, 2850.0), Some(2));
+        assert_eq!(achar_confirmada(&lista, &antiga, 2900.0), Some(4));
+        assert_eq!(achar_confirmada(&lista, &antiga, 2700.0), None);
+    }
+
+    #[test]
+    fn camera_so_muda_se_a_cota_nao_cabe() {
+        let tela = Tela {
+            largura: 1000.0,
+            altura: 500.0,
+        };
+        let camera = Camera {
+            centro: PontoPlanta::novo(0.0, 0.0),
+            px_por_mm: 0.1,
+        };
+        let n = (0.0, 1.0);
+        let a = Some(Id::novo());
+        // Cabe: 2000 mm são 200 px no centro da folha.
+        let dentro = par(a, (-1000.0, 0.0), (1000.0, 0.0), n, Situacao::Estimada).0;
+        assert_eq!(camera_para_a_cota(&dentro, camera, tela), None);
+        // Não cabe: a cota sai da folha, e a câmera passa a estar centrada nela, na mesma escala.
+        let fora = par(a, (4500.0, 0.0), (5500.0, 0.0), n, Situacao::Estimada).0;
+        let centrada =
+            camera_para_a_cota(&fora, camera, tela).expect("a cota fora da folha move a câmera");
+        assert_eq!(centrada.centro.x, 5000.0);
+        assert_eq!(centrada.px_por_mm, 0.1);
+        // Maior que a folha: a câmera enquadra a cota inteira.
+        let grande = par(a, (0.0, 0.0), (8000.0, 0.0), n, Situacao::Estimada).0;
+        let apertada = Camera {
+            centro: PontoPlanta::novo(0.0, 0.0),
+            px_por_mm: 0.2,
+        };
+        let enquadrada = camera_para_a_cota(&grande, apertada, tela)
+            .expect("a cota maior que a folha move a câmera");
+        assert!(caixa_cabe_na_tela(grande.de, grande.ate, enquadrada, tela));
+    }
+
+    #[test]
+    fn frases_da_situacao() {
+        let a = Some(Id::novo());
+        let n = (0.0, 1.0);
+        let (pode, _) = par(a, (0.0, 0.0), (1000.0, 0.0), n, Situacao::Estimada);
+        let eixo = par_de_eixo(Situacao::Estimada).0;
+        assert_eq!(
+            frase_da_situacao(&pode, Situacao::Estimada),
+            Some("Ainda não conferida. Meça e confirme.")
+        );
+        assert_eq!(
+            frase_da_situacao(&eixo, Situacao::Estimada),
+            Some("Parede solta: a medida vale, mas não pode ser travada.")
+        );
+        assert_eq!(
+            frase_da_situacao(&pode, Situacao::Calculada),
+            Some("Calculada pelas medidas já conferidas.")
+        );
+        assert_eq!(
+            frase_da_situacao(&pode, Situacao::Conferida),
+            Some("Medida conferida.")
+        );
+        assert_eq!(frase_da_situacao(&pode, Situacao::Conferir), None);
+    }
+
+    #[test]
+    fn proxima_pega_a_conferir_quando_so_ela_falta() {
+        let a = Some(Id::novo());
+        let n = (0.0, 1.0);
+        let (c, k) = (Situacao::Calculada, Situacao::Conferir);
+        // Só a do meio (trava que não casa mais) falta: é ela a próxima, a partir de qualquer ponto de partida.
+        let lista = [
+            par(a, (0.0, 0.0), (1000.0, 0.0), n, c),
+            par(a, (0.0, 0.0), (1000.0, 0.0), n, k),
+            par(a, (0.0, 0.0), (1000.0, 0.0), n, c),
+        ];
+        assert_eq!(proxima_a_conferir(&lista, None), Some(1));
+        assert_eq!(proxima_a_conferir(&lista, Some(0)), Some(1));
+        assert_eq!(proxima_a_conferir(&lista, Some(2)), Some(1));
+    }
+
+    #[test]
+    fn aplicar_cedo_demais_so_nos_500_ms_da_proxima() {
+        // Nenhuma abertura sozinha: a pessoa abriu, então "Aplicar" vale.
+        assert!(!aplicar_cedo_demais(None, 1_000.0));
+        // Aberta sozinha: 0, 499 ms e 500 ms depois. Só antes de 500 ms é cedo.
+        assert!(aplicar_cedo_demais(Some(1_000.0), 1_000.0));
+        assert!(aplicar_cedo_demais(Some(1_000.0), 1_499.0));
+        assert!(!aplicar_cedo_demais(Some(1_000.0), 1_500.0));
+        // Relógio que voltou: a diferença é negativa, e não conta como espera.
+        assert!(!aplicar_cedo_demais(Some(1_000.0), 999.0));
+        assert_eq!(ESPERA_DA_PROXIMA_MS, 500.0);
+    }
+
+    #[test]
+    fn proxima_em_pe_fica_inteira_e_fora_do_painel() {
+        // Folha em pé, 788 x 858 px, escala 0,1 px/mm, câmera em (0, 0).
+        let em_pe = Tela {
+            largura: 788.0,
+            altura: 858.0,
+        };
+        let camera = Camera {
+            centro: PontoPlanta::novo(0.0, 0.0),
+            px_por_mm: 0.1,
+        };
+        let a = Some(Id::novo());
+        // Cota horizontal de 4000 mm com o meio em (0, 0): cabe, mas o painel cobre o valor. A câmera nova
+        // mantém a escala e centra o meio em (394, 143) da folha, no terço de cima.
+        let horizontal = par(
+            a,
+            (-2000.0, 0.0),
+            (2000.0, 0.0),
+            (0.0, 1.0),
+            Situacao::Estimada,
+        )
+        .0;
+        let nova = camera_para_a_cota(&horizontal, camera, em_pe)
+            .expect("o painel cobre o valor: a câmera muda");
+        assert_eq!(nova.px_por_mm, 0.1);
+        assert!(nova.centro.x.abs() < 1e-6, "centro x: {}", nova.centro.x);
+        assert!(
+            (nova.centro.y + 2860.0).abs() < 1e-6,
+            "centro y: {}",
+            nova.centro.y
+        );
+        let texto = texto_da_cota_na_folha(&horizontal, nova, em_pe);
+        assert!(!painel_cobre(texto, em_pe));
+        assert!(caixa_cabe_na_tela(
+            horizontal.de,
+            horizontal.ate,
+            nova,
+            em_pe
+        ));
+
+        // Cota vertical de 4000 mm com o meio em (0, 0): a câmera vai para (2626,67; 0) e o meio cai em
+        // (131,33; 429), no terço da esquerda.
+        let vertical = par(
+            a,
+            (0.0, -2000.0),
+            (0.0, 2000.0),
+            (1.0, 0.0),
+            Situacao::Estimada,
+        )
+        .0;
+        let nova = camera_para_a_cota(&vertical, camera, em_pe)
+            .expect("o painel cobre o valor: a câmera muda");
+        assert_eq!(nova.px_por_mm, 0.1);
+        assert!(
+            (nova.centro.x - 2626.666).abs() < 0.01,
+            "centro x: {}",
+            nova.centro.x
+        );
+        assert!(nova.centro.y.abs() < 1e-6, "centro y: {}", nova.centro.y);
+        let texto = texto_da_cota_na_folha(&vertical, nova, em_pe);
+        assert!(!painel_cobre(texto, em_pe));
+    }
+
+    #[test]
+    fn proxima_deitada_que_cabe_nunca_mexe_na_camera() {
+        // Folha deitada, 1146 x 546 px. O painel fica sempre do lado oposto ao valor, então, com a cota cabendo,
+        // a câmera não muda em nenhum ponto da grade de 20 px.
+        let deitada = Tela {
+            largura: 1146.0,
+            altura: 546.0,
+        };
+        let camera = Camera {
+            centro: PontoPlanta::novo(0.0, 0.0),
+            px_por_mm: 0.1,
+        };
+        let a = Some(Id::novo());
+        for x in (20..=1126).step_by(20) {
+            for y in (20..=526).step_by(20) {
+                // Cota de 300 mm (30 px) cujo meio cai no ponto (x, y) da folha.
+                let meio_x = (f64::from(x) - deitada.largura / 2.0) / camera.px_por_mm;
+                let meio_y = (deitada.altura / 2.0 - f64::from(y)) / camera.px_por_mm;
+                let cota = par(
+                    a,
+                    (meio_x - 150.0, meio_y),
+                    (meio_x + 150.0, meio_y),
+                    (0.0, 1.0),
+                    Situacao::Estimada,
+                )
+                .0;
+                assert_eq!(
+                    camera_para_a_cota(&cota, camera, deitada),
+                    None,
+                    "a câmera mudou com a cota no ponto ({x}, {y})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn proxima_no_retangulo_de_verdade() {
+        use croqui::criar::{Onde, Pincel, criar_paredes, projeto_novo};
+        use croqui::medidas;
+
+        let (mut projeto, _ambiente, nivel) = projeto_novo("Retangulo");
+        let onde = Onde {
+            ambiente: None,
+            nivel: Some(nivel),
+        };
+        let contorno = [
+            PontoPlanta::novo(0.0, 0.0),
+            PontoPlanta::novo(4000.0, 0.0),
+            PontoPlanta::novo(4000.0, 3000.0),
+            PontoPlanta::novo(0.0, 3000.0),
+            PontoPlanta::novo(0.0, 0.0),
+        ];
+        criar_paredes(
+            &mut projeto,
+            &contorno,
+            1.0,
+            50.0,
+            onde,
+            &Pincel::default(),
+            &BTreeSet::new(),
+        )
+        .expect("o retângulo vira paredes");
+
+        // Quatro cotas, todas estimadas: confirmar uma resolve a oposta (4 -> 2 -> 0).
+        let antes = medidas::cotas_com_situacao(&projeto, nivel);
+        assert_eq!(
+            texto_do_contador(&antes).as_deref(),
+            Some("Faltam 4 medidas")
+        );
+        let primeira = proxima_a_conferir(&antes, None).expect("falta uma medida");
+        let antiga = antes[primeira].0.clone();
+        medidas::definir(
+            &mut projeto,
+            nivel,
+            &antiga.alvo,
+            antiga.valor,
+            true,
+            &BTreeSet::new(),
+        )
+        .expect("confirmar com o valor que já está");
+
+        let depois = medidas::cotas_com_situacao(&projeto, nivel);
+        assert_eq!(
+            texto_do_contador(&depois).as_deref(),
+            Some("Faltam 2 medidas")
+        );
+        let confirmada = achar_confirmada(&depois, &antiga, antiga.valor)
+            .expect("a medida confirmada é achada na lista nova");
+        let segunda = proxima_a_conferir(&depois, Some(confirmada)).expect("falta a segunda");
+        let cota2 = depois[segunda].0.clone();
+        medidas::definir(
+            &mut projeto,
+            nivel,
+            &cota2.alvo,
+            cota2.valor,
+            true,
+            &BTreeSet::new(),
+        )
+        .expect("confirmar a segunda");
+
+        let fim = medidas::cotas_com_situacao(&projeto, nivel);
+        assert_eq!(
+            texto_do_contador(&fim).as_deref(),
+            Some("Medidas conferidas")
+        );
+        assert_eq!(proxima_a_conferir(&fim, Some(segunda)), None);
     }
 }
 

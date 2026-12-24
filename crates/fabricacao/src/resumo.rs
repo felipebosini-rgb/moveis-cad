@@ -5,9 +5,11 @@
 //!
 //! Conteúdo, nesta ordem: obra, data, perfil (nome, versão do formato e SHA-256 do JSON do
 //! perfil usado, ver [`sha256_do_perfil`]), versão do motor de
-//! chapas, contagens, erros, avisos aceitos (código, peça e mensagem), informações, saídas
-//! bloqueadas (só as ligadas no perfil) e o SHA-256 de cada arquivo gerado, em ordem de nome. O próprio `resumo.txt`
-//! não entra na lista (um arquivo não consegue conter o próprio hash).
+//! chapas, contagens, erros, avisos aceitos (código, peça e mensagem), informações, o DXF, as
+//! etiquetas, o plano, as chapas e o G-code (quando saem), a furação das ferragens (quem conferiu
+//! cada uma, só quando alguma ferragem fura peça), saídas bloqueadas (só as ligadas no perfil) e o
+//! SHA-256 de cada arquivo gerado, em ordem de nome. O próprio `resumo.txt` não entra na lista (um
+//! arquivo não consegue conter o próprio hash).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -15,8 +17,20 @@ use std::fmt::Write as _;
 use chapas::VERSAO_MOTOR;
 use sha2::{Digest, Sha256};
 
+use modelo::{Conferencia, Id, ItemFerragem};
+
 use crate::perfil::Perfil;
 use crate::verificacao::{Nivel, Saidas, Verificacao};
+
+/// Uma ferragem do projeto que fura alguma peça: a linha "Furação das ferragens" do resumo.
+pub struct FerragemQueFura {
+    /// Identificador do item no projeto (desempate da ordem: código, nome, id).
+    pub id: Id<ItemFerragem>,
+    pub codigo: String,
+    pub nome: String,
+    /// A conferência da furação com a ficha técnica (`None` = não conferida).
+    pub conferido_em: Option<Conferencia>,
+}
 
 /// O que o resumo diz do DXF.
 pub struct ResumoDxf {
@@ -98,6 +112,8 @@ pub struct DadosDoResumo<'a> {
     pub plano: Option<&'a ResumoPlano>,
     /// Chapas (`None` = a saída de chapas não está ligada no perfil).
     pub chapas: Option<&'a ResumoChapas>,
+    /// Ferragens que furam alguma peça, conferidas ou não (vazio = a seção não sai).
+    pub ferragens_que_furam: &'a [FerragemQueFura],
     /// Arquivos gerados (caminho relativo e conteúdo), sem o próprio resumo.
     pub arquivos: &'a BTreeMap<String, Vec<u8>>,
 }
@@ -140,6 +156,31 @@ fn nomes_das_saidas(s: Saidas) -> String {
     }
 }
 
+/// Troca cada caractere de controle por um espaço: um texto de ferragem fica em uma linha só.
+fn sem_controle(texto: &str) -> String {
+    texto
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// A linha de uma ferragem da furação: código, nome e a situação da conferência.
+fn linha_da_ferragem(f: &FerragemQueFura) -> String {
+    let situacao = match &f.conferido_em {
+        Some(c) => format!(
+            "conferida em {} por {}",
+            sem_controle(&c.data),
+            sem_controle(&c.por)
+        ),
+        None => "NÃO conferida com a ficha técnica".to_owned(),
+    };
+    format!(
+        "- {} {}: {situacao}",
+        sem_controle(&f.codigo),
+        sem_controle(&f.nome)
+    )
+}
+
 fn linha_de_verificacao(v: &Verificacao) -> String {
     match &v.numero_peca {
         Some(n) => format!("- {} [{}] {}", v.codigo, n, v.mensagem),
@@ -164,7 +205,8 @@ pub fn escrever_resumo_com_gcode(d: &DadosDoResumo<'_>, gcode: Option<&ResumoGco
     let _ = writeln!(
         t,
         "Perfil: {} (formato versão {})",
-        d.perfil.identificacao.nome, d.perfil.versao_formato
+        d.perfil.identificacao.nome,
+        d.perfil.versao_necessaria()
     );
     let _ = writeln!(t, "SHA-256 do perfil: {}", sha256_do_perfil(d.perfil));
     let _ = writeln!(t, "Versão do motor: {VERSAO_MOTOR}");
@@ -283,6 +325,15 @@ pub fn escrever_resumo_com_gcode(d: &DadosDoResumo<'_>, gcode: Option<&ResumoGco
             let _ = writeln!(t, "{linha}");
         }
     }
+    if !d.ferragens_que_furam.is_empty() {
+        let mut ordenadas: Vec<&FerragemQueFura> = d.ferragens_que_furam.iter().collect();
+        ordenadas.sort_by(|a, b| (&a.codigo, &a.nome, a.id).cmp(&(&b.codigo, &b.nome, b.id)));
+        let _ = writeln!(t);
+        let _ = writeln!(t, "Furação das ferragens: {}", ordenadas.len());
+        for f in ordenadas {
+            let _ = writeln!(t, "{}", linha_da_ferragem(f));
+        }
+    }
     let _ = writeln!(t);
     let _ = writeln!(
         t,
@@ -333,6 +384,7 @@ mod testes {
                 etiquetas: None,
                 plano: None,
                 chapas: None,
+                ferragens_que_furam: &[],
                 arquivos: &arquivos,
             };
             String::from_utf8(escrever_resumo(&d)).unwrap()

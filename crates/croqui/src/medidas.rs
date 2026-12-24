@@ -662,6 +662,136 @@ pub fn medidas_da_planta(projeto: &Projeto, nivel: Id<Nivel>) -> Vec<Cota> {
         .collect()
 }
 
+/// De onde vem o valor de uma cota, para a tela.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Situacao {
+    /// Travada: alguém mediu e confirmou.
+    Conferida,
+    /// Livre, mas as travas que existem e os ângulos já a determinam.
+    Calculada,
+    /// Livre e ainda solta: é o palpite do desenho.
+    Estimada,
+    /// A trava gravada não casa mais com a parede (`Trava::Conferir`).
+    Conferir,
+}
+
+/// Semente fixa do empurrão de [`situacoes_de`]. Qualquer valor serve; fixo, para o resultado ser
+/// sempre o mesmo.
+const SEMENTE_DO_EMPURRAO: u64 = 20_261_224;
+
+/// As cotas de [`medidas_da_planta`], na mesma ordem, cada uma com a situação dela.
+///
+/// Como se decide, sem matemática: empurre a planta para um lado qualquer, respeitando os ângulos e as
+/// travas. A medida que não se mexe já está decidida, então é calculada; a que anda é só um palpite do
+/// desenho. Vale também para cota de eixo e para parede comum entre dois cômodos.
+pub fn cotas_com_situacao(projeto: &Projeto, nivel: Id<Nivel>) -> Vec<(Cota, Situacao)> {
+    let an = analisar(projeto, nivel);
+    let situacoes = situacoes_de(&an);
+    an.cotas
+        .into_iter()
+        .zip(situacoes)
+        .map(|(it, situacao)| (it.cota, situacao))
+        .collect()
+}
+
+/// Uma linha que prende a medida entre os nós `x` e `y` a não mudar de comprimento na direção `u`.
+fn linha_da_medida(n: usize, x: usize, y: usize, u: (f64, f64)) -> Option<Linha> {
+    if x == y || x >= n || y >= n {
+        return None;
+    }
+    let mut coef = vec![0.0; 2 * n];
+    coef[2 * y] += u.0;
+    coef[2 * y + 1] += u.1;
+    coef[2 * x] -= u.0;
+    coef[2 * x + 1] -= u.1;
+    Some(Linha {
+        coef,
+        alvo: 0.0,
+        tolerancia: TOL_ALVO,
+    })
+}
+
+/// A situação de cada cota de `an.cotas`, na mesma ordem.
+fn situacoes_de(an: &Analise) -> Vec<Situacao> {
+    // Sem nenhuma cota conferida, a planta inteira pode crescer ou encolher sem girar parede: nenhuma medida
+    // está decidida. Então a resposta sai direta, sem montar as linhas nem ajustar a rede.
+    if an.cotas.iter().all(|it| it.cota.trava != Trava::Travada) {
+        return an
+            .cotas
+            .iter()
+            .map(|it| match it.cota.trava {
+                Trava::Conferir => Situacao::Conferir,
+                Trava::Travada => Situacao::Conferida,
+                Trava::Livre => Situacao::Estimada,
+            })
+            .collect();
+    }
+    let n = an.rede.nos().len();
+    // Parede não gira: a normal do trecho não muda entre as pontas dele.
+    let mut linhas: Vec<Linha> = Vec::new();
+    for (j, t) in an.rede.trechos().iter().enumerate() {
+        if t.de == t.ate || t.de >= n || t.ate >= n {
+            continue;
+        }
+        let u = dir_do(
+            &an.dir,
+            an.parede_do_trecho.get(j).copied().unwrap_or(usize::MAX),
+        );
+        let m = (-u.1, u.0);
+        let mut coef = vec![0.0; 2 * n];
+        coef[2 * t.ate] += m.0;
+        coef[2 * t.ate + 1] += m.1;
+        coef[2 * t.de] -= m.0;
+        coef[2 * t.de + 1] -= m.1;
+        linhas.push(Linha {
+            coef,
+            alvo: 0.0,
+            tolerancia: TOL_ALVO,
+        });
+    }
+    // Cota conferida: o comprimento dela não muda.
+    for it in &an.cotas {
+        if it.cota.trava != Trava::Travada {
+            continue;
+        }
+        if let Some((x, y)) = it.nos {
+            linhas.extend(linha_da_medida(n, x, y, it.u));
+        }
+    }
+
+    // Empurrão: posição de cada nó (dx, dy) sorteada de semente fixa, entre 0 e 1000 mm.
+    let mut semente = SEMENTE_DO_EMPURRAO;
+    let x0: Vec<f64> = (0..2 * n)
+        .map(|_| {
+            semente = semente
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            1000.0 * ((semente >> 11) as f64 / (1u64 << 53) as f64)
+        })
+        .collect();
+    let d = ajustar(&x0, &linhas).x;
+
+    an.cotas
+        .iter()
+        .map(|it| match it.cota.trava {
+            Trava::Travada => Situacao::Conferida,
+            Trava::Conferir => Situacao::Conferir,
+            Trava::Livre => match it.nos.and_then(|(x, y)| linha_da_medida(n, x, y, it.u)) {
+                // A medida muda com o empurrão se ele anda a ponta: então ninguém a decidiu.
+                Some(linha) => {
+                    let mexe: f64 = linha.coef.iter().zip(&d).map(|(c, v)| c * v).sum();
+                    if mexe.abs() < 1e-6 {
+                        Situacao::Calculada
+                    } else {
+                        Situacao::Estimada
+                    }
+                }
+                None => Situacao::Estimada,
+            },
+        })
+        .collect()
+}
+
 /// Cômodo com o contorno e as travas depois da mudança: (cômodo, contorno, travas).
 type ComodoNovo = (Id<Comodo>, Vec<PontoPlanta>, Vec<MedidaTravada>);
 

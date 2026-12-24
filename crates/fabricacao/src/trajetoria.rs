@@ -93,7 +93,7 @@ pub struct Trajetorias {
     /// Uma entrada por chapa do plano, na ordem dele. Vazio quando algum achado bloqueia a
     /// trajetória (ver `verificacoes`).
     pub chapas: Vec<TrajetoriaDaChapa>,
-    /// As travas `FB001`..`FB019` e `CH` (com a chapa ligada, como na exportação), e as da trajetória:
+    /// As travas `FB001`..`FB019`, `FB025` e `CH` (com a chapa ligada, como na exportação), e as da trajetória:
     /// `FB020`..`FB024`, `PF001`, `PF002` e `IN001` (ver o módulo de [`verificacao`](crate::verificacao)).
     pub verificacoes: Vec<Verificacao>,
 }
@@ -189,7 +189,7 @@ pub(crate) fn colocar<'a>(
 /// Monta a trajetória de todas as chapas do projeto.
 ///
 /// Antes de montar, valida o perfil (perfil inválido não gera) e roda as travas da exportação
-/// (`FB001`..`FB019` e `CH`) como se a saída de chapas estivesse ligada: a mesma conferência de
+/// (`FB001`..`FB019`, `FB025` e `CH`) como se a saída de chapas estivesse ligada: a mesma conferência de
 /// [`verificar_exportacao`](crate::exportar::verificar_exportacao), sem copiar regra e sem os achados
 /// do G-code (que são estes: chamar a completa daqui não acabaria nunca). Sai trajetória só se nenhum erro bloqueia a
 /// usinagem, o plano ou a própria trajetória; senão `chapas` vem vazio e as verificações dizem por

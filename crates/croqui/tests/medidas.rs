@@ -2308,3 +2308,289 @@ fn cota_de_aresta(p: &Planta, x: f64, y: f64, valor: f64) -> Cota {
         })
         .unwrap_or_else(|| panic!("nenhuma aresta de {valor} mm a partir de ({x}, {y})"))
 }
+
+// ---------------------------------------------------------------------------------------------
+// Situação de cada cota (P0a): conferida, calculada ou estimada.
+// ---------------------------------------------------------------------------------------------
+
+use croqui::medidas::Situacao::{Calculada, Conferir, Estimada};
+
+fn situacoes(p: &Planta) -> Vec<(Cota, medidas::Situacao)> {
+    medidas::cotas_com_situacao(&p.projeto, p.nivel)
+}
+
+/// Quantas cotas estão (conferidas, calculadas, estimadas).
+fn contagem(p: &Planta) -> (usize, usize, usize) {
+    let s = situacoes(p);
+    let conta = |x: medidas::Situacao| s.iter().filter(|(_, v)| *v == x).count();
+    (
+        conta(medidas::Situacao::Conferida),
+        conta(Calculada),
+        conta(Estimada),
+    )
+}
+
+/// A cota de aresta cujas pontas são `a` e `b`, em qualquer ordem (a até 0,5 mm).
+fn entre(c: &Cota, a: PontoPlanta, b: PontoPlanta) -> bool {
+    matches!(c.alvo, Alvo::Aresta { .. })
+        && ((perto_de(c.de, a) && perto_de(c.ate, b)) || (perto_de(c.de, b) && perto_de(c.ate, a)))
+}
+
+fn cota_entre(p: &Planta, a: PontoPlanta, b: PontoPlanta) -> Cota {
+    cotas(p)
+        .into_iter()
+        .find(|c| entre(c, a, b))
+        .unwrap_or_else(|| panic!("nenhuma aresta entre {a:?} e {b:?}"))
+}
+
+fn situacao_entre(p: &Planta, a: PontoPlanta, b: PontoPlanta) -> medidas::Situacao {
+    situacoes(p)
+        .into_iter()
+        .find(|(c, _)| entre(c, a, b))
+        .map(|(_, s)| s)
+        .unwrap_or_else(|| panic!("nenhuma aresta entre {a:?} e {b:?}"))
+}
+
+fn travar_entre(p: &mut Planta, a: PontoPlanta, b: PontoPlanta) {
+    let c = cota_entre(p, a, b);
+    medidas::travar(&mut p.projeto, p.nivel, &alvo_de(&c), true).expect("travar medida");
+}
+
+#[test]
+fn situacao_do_retangulo_vai_de_4_a_2_a_0_estimadas() {
+    let mut p = planta(&retangulo(4000.0, 3000.0));
+    assert_eq!(contagem(&p), (0, 0, 4));
+    // Trava uma 2850 (vertical): ela fica conferida, a outra 2850 calculada, as 3850 estimadas.
+    let vertical = cota_de(&p, 2850.0);
+    medidas::travar(&mut p.projeto, p.nivel, &alvo_de(&vertical), true).expect("travar 2850");
+    assert_eq!(contagem(&p), (1, 1, 2));
+    let s = situacoes(&p);
+    let com_valor = |v: f64, sit: medidas::Situacao| {
+        s.iter()
+            .filter(|(c, x)| (c.valor - v).abs() < 1e-6 && *x == sit)
+            .count()
+    };
+    assert_eq!(com_valor(2850.0, Calculada), 1);
+    assert_eq!(com_valor(3850.0, Estimada), 2);
+    // Trava uma 3850: nenhuma estimada sobra.
+    let horizontal = cota_de(&p, 3850.0);
+    medidas::travar(&mut p.projeto, p.nivel, &alvo_de(&horizontal), true).expect("travar 3850");
+    assert_eq!(contagem(&p), (2, 2, 0));
+}
+
+#[test]
+fn situacao_do_l_precisa_de_quatro_travas() {
+    let mut p = planta(&[
+        (pt(0.0, 0.0), pt(5000.0, 0.0)),
+        (pt(5000.0, 0.0), pt(5000.0, 2000.0)),
+        (pt(5000.0, 2000.0), pt(3000.0, 2000.0)),
+        (pt(3000.0, 2000.0), pt(3000.0, 5000.0)),
+        (pt(3000.0, 5000.0), pt(0.0, 5000.0)),
+        (pt(0.0, 5000.0), pt(0.0, 0.0)),
+    ]);
+    // Paredes de 150 mm no eixo: a face de dentro fica a 75 mm dele.
+    let direita_1850 = (pt(4925.0, 75.0), pt(4925.0, 1925.0));
+    let topo_2000 = (pt(4925.0, 1925.0), pt(2925.0, 1925.0));
+    let degrau_3000 = (pt(2925.0, 1925.0), pt(2925.0, 4925.0));
+    let topo_2850 = (pt(2925.0, 4925.0), pt(75.0, 4925.0));
+    let esquerda_4850 = (pt(75.0, 75.0), pt(75.0, 4925.0));
+    let fundo_4850 = (pt(75.0, 75.0), pt(4925.0, 75.0));
+    assert_eq!(contagem(&p), (0, 0, 6));
+    travar_entre(&mut p, direita_1850.0, direita_1850.1);
+    assert_eq!(contagem(&p), (1, 0, 5));
+    travar_entre(&mut p, topo_2000.0, topo_2000.1);
+    assert_eq!(contagem(&p), (2, 0, 4));
+    travar_entre(&mut p, degrau_3000.0, degrau_3000.1);
+    // Depois da terceira, a vertical de 4850 já é decidida pelas outras.
+    assert_eq!(
+        situacao_entre(&p, esquerda_4850.0, esquerda_4850.1),
+        Calculada
+    );
+    assert_eq!(contagem(&p), (3, 1, 2));
+    travar_entre(&mut p, topo_2850.0, topo_2850.1);
+    // Depois da quarta, a horizontal de 4850 também.
+    assert_eq!(situacao_entre(&p, fundo_4850.0, fundo_4850.1), Calculada);
+    assert_eq!(contagem(&p), (4, 2, 0));
+}
+
+#[test]
+fn situacao_atravessa_a_parede_comum() {
+    let mut p = planta(&retangulo_com_divisorias(6000.0, 3000.0, &[2500.0]));
+    assert_eq!(cotas(&p).len(), 8);
+    // Trava a 2850 da esquerda: as outras três 2850 se decidem, inclusive as do outro cômodo.
+    travar_entre(&mut p, pt(75.0, 75.0), pt(75.0, 2925.0));
+    assert_eq!(contagem(&p), (1, 3, 4));
+    for (a, b) in [
+        (pt(2425.0, 75.0), pt(2425.0, 2925.0)),
+        (pt(2575.0, 75.0), pt(2575.0, 2925.0)),
+        (pt(5925.0, 75.0), pt(5925.0, 2925.0)),
+    ] {
+        assert_eq!(situacao_entre(&p, a, b), Calculada);
+    }
+    // As de 2350 e 3350 continuam estimadas.
+    for (a, b) in [
+        (pt(75.0, 75.0), pt(2425.0, 75.0)),
+        (pt(75.0, 2925.0), pt(2425.0, 2925.0)),
+        (pt(2575.0, 75.0), pt(5925.0, 75.0)),
+        (pt(2575.0, 2925.0), pt(5925.0, 2925.0)),
+    ] {
+        assert_eq!(situacao_entre(&p, a, b), Estimada);
+    }
+}
+
+#[test]
+fn situacao_com_paredes_em_linha() {
+    let mut p = planta(&[
+        (pt(0.0, 0.0), pt(2500.0, 0.0)),
+        (pt(2500.0, 0.0), pt(6000.0, 0.0)),
+        (pt(6000.0, 0.0), pt(6000.0, 3000.0)),
+        (pt(6000.0, 3000.0), pt(0.0, 3000.0)),
+        (pt(0.0, 3000.0), pt(0.0, 0.0)),
+    ]);
+    // Lado de baixo: duas cotas, 2425 e 3425.
+    let fundo_2425 = (pt(75.0, 75.0), pt(2500.0, 75.0));
+    let fundo_3425 = (pt(2500.0, 75.0), pt(5925.0, 75.0));
+    let topo_5850 = (pt(5925.0, 2925.0), pt(75.0, 2925.0));
+    assert_eq!(cotas(&p).len(), 5);
+    travar_entre(&mut p, fundo_3425.0, fundo_3425.1);
+    assert_eq!(situacao_entre(&p, fundo_2425.0, fundo_2425.1), Estimada);
+    assert_eq!(situacao_entre(&p, topo_5850.0, topo_5850.1), Estimada);
+    assert_eq!(contagem(&p), (1, 0, 4));
+    travar_entre(&mut p, topo_5850.0, topo_5850.1);
+    assert_eq!(situacao_entre(&p, fundo_2425.0, fundo_2425.1), Calculada);
+    assert_eq!(contagem(&p), (2, 1, 2));
+}
+
+#[test]
+fn situacao_da_cota_de_eixo() {
+    let p = planta(&[(pt(0.0, 0.0), pt(3000.0, 0.0))]);
+    let s = situacoes(&p);
+    assert_eq!(s.len(), 1);
+    assert!(matches!(s[0].0.alvo, Alvo::Eixo { .. }));
+    assert_eq!(s[0].1, Estimada);
+}
+
+#[test]
+fn situacao_da_trava_vencida_e_conferir() {
+    let mut p = planta(&retangulo(4000.0, 3000.0));
+    // Mesma trava vencida de `trava_vencida_vira_conferir_e_nao_atrapalha`: as pontas não existem.
+    p.projeto
+        .transacao("trava", |tx| {
+            tx.inserir(modelo::Comodo {
+                nome: "Sala".into(),
+                nivel: p.nivel,
+                ambiente: Some(p.ambiente),
+                contorno: vec![pt(0.0, 0.0), pt(10.0, 0.0), pt(10.0, 10.0)],
+                pe_direito: None,
+                etiquetas: vec![],
+                medidas_travadas: vec![modelo::MedidaTravada {
+                    de: pt(500.0, 500.0),
+                    ate: pt(1500.0, 500.0),
+                }],
+            });
+            Ok(())
+        })
+        .expect("comodo com trava");
+    let vencidas = situacoes(&p).iter().filter(|(_, s)| *s == Conferir).count();
+    assert_eq!(vencidas, 1);
+    // A trava vencida não determina nenhuma das outras: as quatro continuam estimadas.
+    assert_eq!(contagem(&p), (0, 0, 4));
+}
+
+#[test]
+fn situacao_nao_depende_do_angulo() {
+    let eixos = gira(&retangulo_com_divisorias(6000.0, 3000.0, &[2500.0]), 30.0);
+    let mut p = planta(&eixos);
+    assert_eq!(contagem(&p), (0, 0, 8));
+    let c = cota_de(&p, 2850.0);
+    medidas::travar(&mut p.projeto, p.nivel, &alvo_de(&c), true).expect("travar 2850 girada");
+    assert_eq!(contagem(&p), (1, 3, 4));
+}
+
+#[test]
+fn cotas_com_situacao_traz_as_cotas_na_ordem() {
+    let mut cenarios = vec![
+        planta(&retangulo(4000.0, 3000.0)),
+        planta_em_l(),
+        planta(&retangulo_com_divisorias(6000.0, 3000.0, &[2500.0])),
+        planta(&gira(
+            &retangulo_com_divisorias(6000.0, 3000.0, &[2500.0]),
+            30.0,
+        )),
+        planta(&[(pt(0.0, 0.0), pt(3000.0, 0.0))]),
+    ];
+    let mut travada = planta(&retangulo(4000.0, 3000.0));
+    let c = cota_de(&travada, 2850.0);
+    medidas::travar(&mut travada.projeto, travada.nivel, &alvo_de(&c), true).expect("travar");
+    cenarios.push(travada);
+    for p in &cenarios {
+        let com: Vec<Cota> = situacoes(p).into_iter().map(|(c, _)| c).collect();
+        assert_eq!(com, cotas(p));
+        let (primeira, segunda) = (situacoes(p), situacoes(p));
+        assert_eq!(primeira, segunda);
+    }
+    let vazio_p = Projeto::novo("vazio");
+    assert!(medidas::cotas_com_situacao(&vazio_p, Id::novo()).is_empty());
+    for nome in ["obra-com-moveis.axarq", "obra-sem-moveis.axarq"] {
+        let projeto = abrir_exemplo(nome);
+        let nivel = projeto
+            .niveis()
+            .iter()
+            .next()
+            .map(|(id, _)| id)
+            .unwrap_or_else(Id::novo);
+        let com: Vec<Cota> = medidas::cotas_com_situacao(&projeto, nivel)
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        assert_eq!(com, medidas::medidas_da_planta(&projeto, nivel), "{nome}");
+    }
+}
+
+#[test]
+fn situacao_de_muitas_paredes_em_tempo_razoavel() {
+    // Grade de 12 x 7 cômodos de 1000 mm: 13 paredes verticais e 8 horizontais, 84 cômodos.
+    let mut eixos: Vec<(PontoPlanta, PontoPlanta)> = Vec::new();
+    for i in 0..=12 {
+        let x = 1000.0 * f64::from(i);
+        eixos.push((pt(x, 0.0), pt(x, 7000.0)));
+    }
+    for j in 0..=7 {
+        let y = 1000.0 * f64::from(j);
+        eixos.push((pt(0.0, y), pt(12000.0, y)));
+    }
+    let p = planta(&eixos);
+    let inicio = Instant::now();
+    let s = situacoes(&p);
+    let decorrido = inicio.elapsed();
+    eprintln!("grade de 21 paredes: {} cotas em {decorrido:?}", s.len());
+    assert_eq!(s.len(), 336);
+    assert!(decorrido.as_secs_f64() < 5.0, "demorou {decorrido:?}");
+}
+
+#[test]
+fn sem_trava_a_resposta_e_direta() {
+    // Mesma grade de 12 x 7 cômodos, sem nenhuma cota travada: toda cota é palpite do desenho.
+    let mut eixos: Vec<(PontoPlanta, PontoPlanta)> = Vec::new();
+    for i in 0..=12 {
+        let x = 1000.0 * f64::from(i);
+        eixos.push((pt(x, 0.0), pt(x, 7000.0)));
+    }
+    for j in 0..=7 {
+        let y = 1000.0 * f64::from(j);
+        eixos.push((pt(0.0, y), pt(12000.0, y)));
+    }
+    let p = planta(&eixos);
+    let inicio = Instant::now();
+    let s = situacoes(&p);
+    let decorrido = inicio.elapsed();
+    eprintln!(
+        "sem trava, grade de 21 paredes: {} cotas em {decorrido:?}",
+        s.len()
+    );
+    assert_eq!(s.len(), 336);
+    assert!(
+        s.iter().all(|(_, v)| *v == Estimada),
+        "sem trava, toda cota é estimada"
+    );
+}

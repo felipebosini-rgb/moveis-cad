@@ -123,6 +123,9 @@ pub fn religar_cotas(
             ProjecaoDaVista::Situacao => TipoDeVista::Situacao,
             ProjecaoDaVista::PlantaDeForro => TipoDeVista::PlantaDeForro,
             ProjecaoDaVista::PaginacaoDePiso => TipoDeVista::PaginacaoDePiso,
+            ProjecaoDaVista::DetalheDeMarcenaria { conteudo, .. } => {
+                super::marcenaria::tipo_de_vista(*conteudo)
+            }
         };
         rederivar_ids_dos_blocos(documento, &mut Ids::novo(tipo), Some(&mudadas));
     }

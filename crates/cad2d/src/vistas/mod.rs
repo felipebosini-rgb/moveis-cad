@@ -39,6 +39,7 @@ mod estilo;
 mod forro_piso;
 mod geo;
 mod ids;
+mod marcenaria;
 mod movel;
 mod obra;
 mod parede;
@@ -70,6 +71,7 @@ pub use edicao::{
 };
 pub use estilo::{desenho_da_vista_preparado, papel_para_modelo, preparar_desenho_da_vista};
 pub use forro_piso::{gerar_paginacao_de_piso, gerar_planta_de_forro, grade_no_poligono};
+pub use marcenaria::gerar_detalhe_de_marcenaria;
 pub use parede::TOLERANCIA_DE_JUNCAO;
 pub use planta::{gerar_planta, gerar_planta_com_caixas_p99, gerar_planta_do_caderno};
 pub use religar::religar_cotas;
@@ -261,6 +263,10 @@ pub enum CodigoDeAviso {
     /// Um objeto do corte 3D ficou de fora da vista (a malha dele não serve: número que não é finito, índice fora
     /// da lista). O aviso dá o nome do objeto; o resto da vista sai.
     MalhaIgnorada,
+    /// O conteúdo de marcenaria pedido ainda não é desenhado nesta versão (D8, M1a): a vista sai
+    /// vazia, e a prancha a mostra como indisponível, com este aviso como motivo. Some quando o
+    /// conteúdo entrar (M1b a M7).
+    AindaNaoDisponivel,
 }
 
 /// Um aviso estruturado da geração de uma vista.

@@ -9,18 +9,30 @@
 //! pasta do programa), gravado por inteiro e trocado de uma vez (arquivo temporário e
 //! renomear): uma queda no meio da gravação nunca deixa o catálogo pela metade.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use catalogo::empresa::{chave_do_sistema, e_marcenaria_app};
 use catalogo::{
-    CatalogoDaEmpresa, ErroPlanilha, PlanilhaLida, Previa, TipoDeItem, exportar, modelo_em_branco,
-    planilha,
+    CatalogoDaEmpresa, ErroPlanilha, LinhaDeTabela, MedidaDaFicha, PlanilhaLida, Previa,
+    RascunhoDeTabela, TipoDeItem, TipoDeTabela, exportar, fura, medidas_da_regra, modelo_em_branco,
+    nova_conferencia, planilha, sujeito_da_quantidade, tabelas_da_regra,
 };
-use modelo::{Material, RegraFuracao, TipoMaterial};
+use editor::{CopiasNoProjeto, ErroEdicao, Sessao};
+use modelo::{Conferencia, ItemFerragem, Material, RegraFuracao, TipoMaterial};
 
+use crate::exportacao_ui::data_da_exportacao;
 use crate::formato;
 
 /// Nome do arquivo do catálogo na pasta do programa.
 pub const ARQUIVO: &str = "catalogo.json";
+
+/// O aviso de quando não há pasta de configuração (o catálogo vale só nesta sessão).
+const AVISO_SEM_PASTA: &str =
+    "Atenção: não há pasta de configuração, então o catálogo vale só nesta sessão.";
+
+/// A recusa de marcar ou de levar ao projeto enquanto a edição das tabelas está aberta.
+const EDICAO_ABERTA: &str = "Salve ou cancele a edição das tabelas antes.";
 
 /// Em que situação o item de uma linha está.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +52,55 @@ pub struct LinhaTela {
     pub nome: String,
     pub detalhe: String,
     pub situacao: Situacao,
+    /// Ferragem em uso que fura peça: tem o botão "Conferir furação" (não chapa, fita, "não fura"
+    /// nem com prévia aberta).
+    pub pode_conferir: bool,
+    /// A furação dela já está conferida com a ficha técnica.
+    pub conferida: bool,
+}
+
+/// O que a ficha de uma ferragem mostra, já em texto (ver [`EstadoDoCatalogo::ficha_tela`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FichaTela {
+    pub titulo: String,
+    pub detalhe: String,
+    pub conferida: bool,
+    pub situacao: String,
+    pub copia: String,
+    pub medidas: Vec<MedidaDaFicha>,
+    /// Quem conferiu por último no catálogo (o nome que já vem no campo).
+    pub quem: String,
+    /// A data de hoje, como a tela mostra (DD/MM/AAAA).
+    pub data: String,
+    /// A ferragem está conferida e o projeto tem cópia que ainda não recebeu a conferência.
+    pub pode_levar: bool,
+    /// Há o que desmarcar: o catálogo está conferido, ou alguma cópia de mesma regra está.
+    pub pode_desmarcar: bool,
+    /// A regra tem tabela (profundidade do tambor ou de quantidade): a ficha tem "Editar tabelas".
+    pub pode_editar_tabelas: bool,
+    /// As tabelas em edição, em texto; `None` fora da edição.
+    pub tabelas: Option<Vec<TabelaTela>>,
+}
+
+/// Uma tabela da regra em edição, pronta para a tela (ver [`EstadoDoCatalogo::ficha_tela`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabelaTela {
+    pub titulo: String,
+    pub cabecalho_limite: &'static str,
+    pub cabecalho_valor: &'static str,
+    pub tipo: TipoDeTabela,
+    pub linhas: Vec<LinhaTabelaTela>,
+}
+
+/// Uma linha de uma tabela em edição.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinhaTabelaTela {
+    pub limite: String,
+    pub valor: String,
+    /// Dá para tirar a linha: a tabela tem mais de uma, e a linha não é a aberta da quantidade.
+    pub pode_tirar: bool,
+    /// A linha aberta da quantidade ("acima disso"): não tem campo de limite.
+    pub acima_disso: bool,
 }
 
 /// Uma planilha lida que espera a confirmação.
@@ -62,6 +123,18 @@ pub struct EstadoDoCatalogo {
     /// O arquivo do disco existe mas não pôde ser lido (estragado ou de versão mais nova):
     /// antes de gravar por cima, ele é guardado ao lado.
     arquivo_ilegivel: bool,
+    /// O aviso do arquivo ilegível (o de `carregar`). Abrir a tela de novo mostra este aviso, e
+    /// não a mensagem de uso anterior; some quando o arquivo é trocado.
+    aviso_do_arquivo: String,
+    /// O código da ferragem cuja ficha está aberta (a tela mostra a ficha no lugar da lista).
+    ficha: Option<String>,
+    /// A tela foi aberta pelo atalho "Conferir esta ferragem" da exportação: ao fechar, a
+    /// exportação volta (ver [`EstadoDoCatalogo::tomar_volta_a_exportacao`]).
+    volta_a_exportacao: bool,
+    /// As tabelas da regra da ficha em edição (texto, como a pessoa digita). `None` fora da edição.
+    /// Só some pelo `salvar_tabelas` ou pelo `cancelar_tabelas`, ou quando a tela, a ficha, a
+    /// planilha ou a prévia mudam (ver os métodos que o descartam).
+    rascunho: Option<Vec<RascunhoDeTabela>>,
 }
 
 impl EstadoDoCatalogo {
@@ -78,6 +151,10 @@ impl EstadoDoCatalogo {
             erros: Vec::new(),
             mensagem: String::new(),
             arquivo_ilegivel: false,
+            aviso_do_arquivo: String::new(),
+            ficha: None,
+            volta_a_exportacao: false,
+            rascunho: None,
         };
         if let Some(c) = &estado.caminho {
             match std::fs::read_to_string(c) {
@@ -85,17 +162,19 @@ impl EstadoDoCatalogo {
                     Ok(catalogo) => estado.atual = catalogo,
                     Err(e) => {
                         estado.arquivo_ilegivel = true;
-                        estado.mensagem = format!(
+                        estado.aviso_do_arquivo = format!(
                             "Não foi possível ler o catálogo salvo ({e}). O arquivo foi mantido; \
                              importar uma planilha cria um catálogo novo e guarda o arquivo \
                              antigo ao lado (catalogo.json.anterior)."
                         );
+                        estado.mensagem = estado.aviso_do_arquivo.clone();
                     }
                 },
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => {
                     estado.arquivo_ilegivel = true;
-                    estado.mensagem = format!("Não foi possível ler o catálogo salvo: {e}");
+                    estado.aviso_do_arquivo = format!("Não foi possível ler o catálogo salvo: {e}");
+                    estado.mensagem = estado.aviso_do_arquivo.clone();
                 }
             }
         }
@@ -113,6 +192,10 @@ impl EstadoDoCatalogo {
             erros: Vec::new(),
             mensagem: String::new(),
             arquivo_ilegivel: false,
+            aviso_do_arquivo: String::new(),
+            ficha: None,
+            volta_a_exportacao: false,
+            rascunho: None,
         }
     }
 
@@ -150,29 +233,39 @@ impl EstadoDoCatalogo {
         self.pendente.as_ref().map_or("", |p| p.arquivo.as_str())
     }
 
+    /// Abre a tela. A mensagem de uso anterior sai; o aviso de arquivo ilegível (de `carregar`)
+    /// volta, se ainda vale.
     pub fn abrir(&mut self) {
         self.aberta = true;
+        self.rascunho = None;
+        self.mensagem = self.aviso_do_arquivo.clone();
     }
 
-    /// Fecha a tela e descarta uma prévia que ficou sem confirmar.
+    /// Fecha a tela e descarta uma prévia que ficou sem confirmar, e uma edição de tabelas.
     pub fn fechar(&mut self) {
         self.aberta = false;
         self.pendente = None;
         self.erros.clear();
+        self.ficha = None;
+        self.rascunho = None;
     }
 
     /// Descarta a prévia e os erros (a pessoa desistiu da planilha).
     pub fn descartar_previa(&mut self) {
+        self.rascunho = None;
         self.pendente = None;
         self.erros.clear();
+        self.ficha = None;
         self.mensagem = "Planilha descartada. O catálogo não mudou.".into();
     }
 
     /// Lê os bytes de uma planilha. Tudo ou nada: ou vira a prévia, ou os erros (e o catálogo
     /// em uso não muda).
     pub fn ler_planilha(&mut self, nome_do_arquivo: &str, bytes: &[u8]) {
+        self.rascunho = None;
         self.pendente = None;
         self.erros.clear();
+        self.ficha = None;
         // O acervo instalado (lido uma vez por processo): a coluna "Aparência" confere os ids nele.
         let acervo = crate::acervo_app::instalado().map(|a| a.manifesto_unido());
         match planilha::ler(bytes, &self.atual, acervo.as_ref()) {
@@ -201,6 +294,7 @@ impl EstadoDoCatalogo {
     /// Aplica a prévia pendente: grava o catálogo novo no disco e só então passa a usá-lo. Se
     /// a gravação falha, o catálogo em uso **não muda** e a prévia continua pendente.
     pub fn aplicar(&mut self) -> Result<(), String> {
+        self.rascunho = None;
         let Some(pendente) = self.pendente.as_ref() else {
             return Err("Não há planilha esperando confirmação.".into());
         };
@@ -212,18 +306,20 @@ impl EstadoDoCatalogo {
                 m
             })?;
             self.arquivo_ilegivel = false;
+            self.aviso_do_arquivo.clear();
         }
         let previa = self.pendente.take().map(|p| p.previa).unwrap_or_default();
         self.atual = novo;
+        self.ficha = None;
         self.mensagem = format!(
             "Catálogo atualizado: {} novos, {} alterados, {} removidos.{}",
             previa.novos.len(),
             previa.alterados.len(),
             previa.removidos.len(),
             if self.caminho.is_none() {
-                " Atenção: não há pasta de configuração, então o catálogo vale só nesta sessão."
+                format!(" {AVISO_SEM_PASTA}")
             } else {
-                ""
+                String::new()
             }
         );
         Ok(())
@@ -270,7 +366,12 @@ impl EstadoDoCatalogo {
             ] {
                 for l in lista {
                     let detalhe = if situacao == Situacao::Alterado && !l.mudancas.is_empty() {
-                        l.mudancas.join("; ")
+                        l.mudancas
+                            .iter()
+                            .map(String::as_str)
+                            .map(texto_da_mudanca)
+                            .collect::<Vec<_>>()
+                            .join("; ")
                     } else {
                         // Novo entra pelo catálogo da planilha; removido sai do em uso.
                         let de_onde = if situacao == Situacao::Removido {
@@ -278,7 +379,7 @@ impl EstadoDoCatalogo {
                         } else {
                             &p.lida.catalogo
                         };
-                        detalhe_do_codigo(de_onde, &l.codigo)
+                        detalhe_do_codigo(de_onde, &l.codigo, l.tipo)
                             .unwrap_or_else(|| format!("revisão {}", l.revisao))
                     };
                     linhas.push(LinhaTela {
@@ -287,6 +388,8 @@ impl EstadoDoCatalogo {
                         nome: l.nome.clone(),
                         detalhe,
                         situacao,
+                        pode_conferir: false,
+                        conferida: false,
                     });
                 }
             }
@@ -304,6 +407,8 @@ impl EstadoDoCatalogo {
                 nome: m.nome.clone(),
                 detalhe: detalhe_do_material(m),
                 situacao: Situacao::NoCatalogo,
+                pode_conferir: false,
+                conferida: false,
             });
         }
         for i in &self.atual.itens {
@@ -313,9 +418,299 @@ impl EstadoDoCatalogo {
                 nome: i.nome.clone(),
                 detalhe: detalhe_da_ferragem(i),
                 situacao: Situacao::NoCatalogo,
+                pode_conferir: fura(&i.regra),
+                conferida: i.conferido_em.is_some(),
             });
         }
         linhas
+    }
+
+    /// Abre a ficha da ferragem `codigo` (do catálogo em uso). Sem o código, ou para uma ferragem que
+    /// não fura nada, a lista fica e a mensagem (e o retorno) dizem por quê.
+    pub fn abrir_ficha(&mut self, codigo: &str) -> Result<(), String> {
+        self.rascunho = None;
+        let motivo = match self.atual.item(codigo) {
+            None => format!("O código {codigo:?} não está no catálogo da empresa."),
+            Some(i) if !fura(&i.regra) => format!(
+                "A ferragem {} não fura nada: não há furação a conferir.",
+                i.nome
+            ),
+            Some(_) => {
+                self.ficha = Some(codigo.to_owned());
+                self.mensagem.clear();
+                return Ok(());
+            }
+        };
+        self.mensagem = motivo.clone();
+        Err(motivo)
+    }
+
+    /// Abre o catálogo a partir da tela de exportação, na ficha da ferragem `codigo` (a `nome`
+    /// serve à mensagem). Sem o código no catálogo, a lista abre com a explicação. Ao fechar, a
+    /// exportação volta.
+    pub fn abrir_pela_exportacao(&mut self, codigo: &str, nome: &str) {
+        self.aberta = true;
+        self.volta_a_exportacao = true;
+        self.rascunho = None;
+        // O aviso do arquivo ilegível (se ainda vale) segue na mensagem, junto com o que a tela diz.
+        let aviso = self.aviso_do_arquivo.clone();
+        if self.atual.item(codigo).is_none() {
+            self.ficha = None;
+            let explicacao = format!(
+                "A ferragem {nome} ({codigo}) está no projeto e não está no catálogo da empresa. Cadastre-a na planilha para conferir a furação."
+            );
+            self.mensagem = junta_aviso(explicacao, &aviso);
+            return;
+        }
+        match self.abrir_ficha(codigo) {
+            Ok(()) => self.mensagem = aviso,
+            // `abrir_ficha` já pôs o motivo na mensagem (ferragem que não fura): o aviso vai junto.
+            Err(motivo) => self.mensagem = junta_aviso(motivo, &aviso),
+        }
+    }
+
+    /// Fecha a ficha e volta à lista (a tela do catálogo continua aberta).
+    pub fn fechar_ficha(&mut self) {
+        self.rascunho = None;
+        self.ficha = None;
+        self.mensagem.clear();
+    }
+
+    /// O código da ficha aberta, se há uma.
+    pub fn ficha_codigo(&self) -> Option<&str> {
+        self.ficha.as_deref()
+    }
+
+    /// O item da ficha aberta. `None` sem ficha, ou quando o código já não está no catálogo.
+    pub fn ficha(&self) -> Option<&ItemFerragem> {
+        self.ficha.as_deref().and_then(|c| self.atual.item(c))
+    }
+
+    /// Devolve (e zera) se a tela foi aberta pela exportação e deve voltar para ela ao fechar.
+    pub fn tomar_volta_a_exportacao(&mut self) -> bool {
+        std::mem::take(&mut self.volta_a_exportacao)
+    }
+
+    /// Marca (ou tira, com `None`) a conferência da ferragem da ficha, **no catálogo**. Monta o
+    /// catálogo novo, grava no disco e só então passa a usá-lo: se a gravação falha, nada muda e a
+    /// mensagem diz por quê. Com uma prévia pendente, a herança dela é refeita contra o catálogo
+    /// novo e a prévia é recalculada (senão "aplicar" apagaria a marca). Sem pasta de configuração,
+    /// a mensagem avisa que o catálogo vale só nesta sessão. Tirar a marca de quem já não a tem não
+    /// grava nada de novo.
+    pub fn marcar(&mut self, conferencia: Option<Conferencia>) -> Result<(), String> {
+        if self.rascunho.is_some() {
+            self.mensagem = EDICAO_ABERTA.to_owned();
+            return Err(EDICAO_ABERTA.to_owned());
+        }
+        let Some(codigo) = self.ficha.clone() else {
+            return Err("Nenhuma ferragem aberta na ficha.".into());
+        };
+        let desmarcando = conferencia.is_none();
+        let nome = self
+            .atual
+            .item(&codigo)
+            .map(|i| i.nome.clone())
+            .unwrap_or_default();
+        if desmarcando
+            && self
+                .atual
+                .item(&codigo)
+                .is_some_and(|i| i.conferido_em.is_none())
+        {
+            self.mensagem = format!(
+                "{nome} já estava sem conferência no catálogo: o catálogo não foi gravado de novo."
+            );
+            return Ok(());
+        }
+        let mut novo = self.atual.clone();
+        if let Err(m) = novo.definir_conferencia(&codigo, conferencia) {
+            self.mensagem = m.clone();
+            return Err(m);
+        }
+        self.trocar_catalogo(novo)?;
+        let texto = if desmarcando {
+            format!("A conferência de {nome} saiu do catálogo.")
+        } else {
+            format!("{nome} marcada como conferida no catálogo.")
+        };
+        self.mensagem = if self.caminho.is_none() {
+            format!("{texto} {AVISO_SEM_PASTA}")
+        } else {
+            texto
+        };
+        Ok(())
+    }
+
+    /// Grava o catálogo novo e só então passa a usá-lo: a parte comum de [`EstadoDoCatalogo::marcar`]
+    /// e de [`EstadoDoCatalogo::salvar_tabelas`]. Se a gravação falha, o catálogo em uso não muda e a
+    /// mensagem diz por quê. Com uma prévia pendente, a herança dela é refeita contra o catálogo
+    /// novo e a prévia é recalculada (senão "aplicar" apagaria a alteração).
+    fn trocar_catalogo(&mut self, novo: CatalogoDaEmpresa) -> Result<(), String> {
+        if let Some(c) = &self.caminho {
+            if let Err(e) = gravar(c, &novo, self.arquivo_ilegivel) {
+                let m = format!("Não foi possível gravar o catálogo: {e}");
+                self.mensagem = m.clone();
+                return Err(m);
+            }
+            self.arquivo_ilegivel = false;
+            self.aviso_do_arquivo.clear();
+        }
+        self.atual = novo;
+        if let Some(p) = self.pendente.as_mut() {
+            p.lida.refazer_heranca(&self.atual);
+            p.previa = Previa::entre(&self.atual, &p.lida.catalogo);
+        }
+        Ok(())
+    }
+
+    /// Abre a edição das tabelas da regra da ferragem da ficha, em texto. Sem ficha, ou para ferragem
+    /// sem tabela, não faz nada. Ao abrir, limpa a mensagem.
+    pub fn abrir_tabelas(&mut self) {
+        let Some(item) = self.ficha() else {
+            return;
+        };
+        let tabelas = tabelas_da_regra(&item.regra);
+        if tabelas.is_empty() {
+            return;
+        }
+        self.rascunho = Some(tabelas);
+        self.mensagem.clear();
+    }
+
+    /// Troca o texto de uma célula da edição: coluna 0 é o limite, 1 é o valor. Tabela, linha ou
+    /// coluna fora não fazem nada. Não grava nada e não mexe na tela (a tela só digita).
+    pub fn mudar_celula(&mut self, tabela: usize, linha: usize, coluna: usize, texto: &str) {
+        let Some(celula) = self
+            .rascunho
+            .as_mut()
+            .and_then(|r| r.get_mut(tabela))
+            .and_then(|t| t.linhas.get_mut(linha))
+        else {
+            return;
+        };
+        match coluna {
+            0 => celula.limite = texto.to_owned(),
+            1 => celula.valor = texto.to_owned(),
+            _ => {}
+        }
+    }
+
+    /// Acrescenta uma linha em branco à tabela. Na de quantidade, a linha entra antes da última (a
+    /// aberta, "acima disso", fica no fim); na do tambor, no fim. Tabela fora não faz nada. Limpa a mensagem.
+    pub fn acrescentar_linha(&mut self, tabela: usize) {
+        self.mensagem.clear();
+        let Some(t) = self.rascunho.as_mut().and_then(|r| r.get_mut(tabela)) else {
+            return;
+        };
+        let vazia = LinhaDeTabela {
+            limite: String::new(),
+            valor: String::new(),
+        };
+        match t.tipo {
+            TipoDeTabela::ProfundidadeDoTambor => t.linhas.push(vazia),
+            TipoDeTabela::Quantidade => {
+                let antes_da_ultima = t.linhas.len().saturating_sub(1);
+                t.linhas.insert(antes_da_ultima, vazia);
+            }
+        }
+    }
+
+    /// Tira a linha da tabela. Não tira a única linha; na de quantidade, não tira a última (a
+    /// aberta). Tabela ou linha fora não fazem nada. Limpa a mensagem.
+    pub fn tirar_linha(&mut self, tabela: usize, linha: usize) {
+        self.mensagem.clear();
+        let Some(t) = self.rascunho.as_mut().and_then(|r| r.get_mut(tabela)) else {
+            return;
+        };
+        let n = t.linhas.len();
+        if linha >= n || n <= 1 {
+            return;
+        }
+        if t.tipo == TipoDeTabela::Quantidade && linha == n - 1 {
+            return;
+        }
+        t.linhas.remove(linha);
+    }
+
+    /// Descarta a edição das tabelas (o catálogo não muda) e limpa a mensagem.
+    pub fn cancelar_tabelas(&mut self) {
+        self.rascunho = None;
+        self.mensagem.clear();
+    }
+
+    /// Salva as tabelas editadas no catálogo. `Ok(false)`: nada mudou; a edição fecha sem gravar.
+    /// `Ok(true)`: gravadas; a edição fecha. `Err`: nada muda e a edição continua aberta, com a
+    /// mensagem dizendo o motivo (a linha, ou a falha de gravação).
+    pub fn salvar_tabelas(&mut self) -> Result<bool, String> {
+        let (Some(rascunho), Some(codigo)) = (self.rascunho.clone(), self.ficha.clone()) else {
+            return Err("Não há edição de tabelas aberta.".to_owned());
+        };
+        let estava_conferida = self
+            .atual
+            .item(&codigo)
+            .is_some_and(|i| i.conferido_em.is_some());
+        let mut novo = self.atual.clone();
+        let mudou = match novo.editar_tabelas(&codigo, &rascunho) {
+            Ok(mudou) => mudou,
+            Err(m) => {
+                self.mensagem = m.clone();
+                return Err(m);
+            }
+        };
+        if !mudou {
+            self.rascunho = None;
+            self.mensagem = "Nenhuma medida mudou.".to_owned();
+            return Ok(false);
+        }
+        let (nome, revisao) = novo
+            .item(&codigo)
+            .map(|i| (i.nome.clone(), i.revisao))
+            .unwrap_or_default();
+        self.trocar_catalogo(novo)?;
+        self.rascunho = None;
+        let mut texto = format!("Medidas de {nome} gravadas no catálogo (revisão {revisao}).");
+        if estava_conferida {
+            texto.push_str(" A conferência saiu: confira de novo com a ficha técnica.");
+        }
+        self.mensagem = if self.caminho.is_none() {
+            format!("{texto} {AVISO_SEM_PASTA}")
+        } else {
+            texto
+        };
+        Ok(true)
+    }
+
+    /// Tudo o que a ficha mostra, já em texto. `None` sem ficha aberta.
+    pub fn ficha_tela(&self, s: &Sessao) -> Option<FichaTela> {
+        let i = self.ficha()?;
+        let copias = s.copias_da_ferragem(&i.codigo, &i.regra);
+        let conferida = i.conferido_em.is_some();
+        let sujeito = sujeito_da_quantidade(&i.regra).unwrap_or("quantidade");
+        Some(FichaTela {
+            pode_editar_tabelas: !tabelas_da_regra(&i.regra).is_empty(),
+            tabelas: self
+                .rascunho
+                .as_ref()
+                .map(|r| r.iter().map(|t| tabela_tela(t, sujeito)).collect()),
+            titulo: format!("{} · {}", i.codigo, i.nome),
+            detalhe: format!(
+                "{} · {} · revisão {}",
+                nome_do_modelo(&i.regra),
+                i.unidade,
+                i.revisao
+            ),
+            conferida,
+            situacao: match &i.conferido_em {
+                Some(c) => format!("Conferida em {} por {}", data_para_tela(&c.data), c.por),
+                None => "NÃO conferida com a ficha técnica".to_owned(),
+            },
+            copia: situacao_no_projeto(copias),
+            medidas: medidas_da_regra(&i.regra),
+            quem: self.atual.ultimo_conferente().unwrap_or("").to_owned(),
+            data: data_para_tela(&data_da_exportacao()),
+            pode_levar: conferida && copias.iguais_sem_conferencia > 0,
+            pode_desmarcar: conferida || copias.iguais > copias.iguais_sem_conferencia,
+        })
     }
 
     /// Os bytes do modelo de planilha em branco.
@@ -332,6 +727,45 @@ impl EstadoDoCatalogo {
 
     pub fn definir_mensagem(&mut self, texto: impl Into<String>) {
         self.mensagem = texto.into();
+    }
+}
+
+/// Uma tabela da edição, pronta para a tela. Na de quantidade, a última linha é a aberta: não sai
+/// da tabela e mostra "acima disso" no lugar do limite.
+fn tabela_tela(t: &RascunhoDeTabela, sujeito: &str) -> TabelaTela {
+    let n = t.linhas.len();
+    let quantidade = t.tipo == TipoDeTabela::Quantidade;
+    let (titulo, cabecalho_limite, cabecalho_valor) = match t.tipo {
+        TipoDeTabela::ProfundidadeDoTambor => (
+            "Profundidade do tambor por espessura da chapa".to_owned(),
+            "Chapa a partir de (mm)",
+            "Profundidade (mm)",
+        ),
+        TipoDeTabela::Quantidade => (
+            format!("Quantidade por {sujeito}"),
+            "Até (mm)",
+            "Quantidade",
+        ),
+    };
+    TabelaTela {
+        titulo,
+        cabecalho_limite,
+        cabecalho_valor,
+        tipo: t.tipo,
+        linhas: t
+            .linhas
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let aberta = quantidade && i + 1 == n;
+                LinhaTabelaTela {
+                    limite: l.limite.clone(),
+                    valor: l.valor.clone(),
+                    pode_tirar: n > 1 && !aberta,
+                    acima_disso: aberta,
+                }
+            })
+            .collect(),
     }
 }
 
@@ -368,26 +802,284 @@ fn nome_do_modelo(regra: &RegraFuracao) -> &'static str {
     }
 }
 
-/// A descrição de um item do catálogo (material ou ferragem) pelo código.
-fn detalhe_do_codigo(c: &CatalogoDaEmpresa, codigo: &str) -> Option<String> {
-    if let Some(m) = c.material(codigo) {
-        return Some(detalhe_do_material(m));
-    }
-    c.item(codigo).map(detalhe_da_ferragem)
+/// A ação da ficha: marca (ou tira, com `None`) a conferência **no catálogo** e, em seguida, **no
+/// projeto aberto** (as cópias com o mesmo código e a mesma regra). A mensagem diz o resultado dos
+/// dois. Se o catálogo recusa ou não grava, o projeto não é tocado.
+pub fn marcar_ferragem(
+    c: &mut EstadoDoCatalogo,
+    s: &mut Sessao,
+    conferencia: Option<Conferencia>,
+) -> Result<(), String> {
+    let codigo = c
+        .ficha_codigo()
+        .map(str::to_owned)
+        .ok_or_else(|| "Nenhuma ferragem aberta na ficha.".to_owned())?;
+    let desmarcando = conferencia.is_none();
+    c.marcar(conferencia.clone())?;
+    let no_catalogo = c.mensagem().to_owned();
+    let regra = c
+        .catalogo()
+        .item(&codigo)
+        .map(|i| i.regra.clone())
+        .ok_or_else(|| format!("o código {codigo:?} não está no catálogo"))?;
+    let copias = s.copias_da_ferragem(&codigo, &regra);
+    let no_projeto = if copias.iguais == 0 && copias.diferentes == 0 {
+        "O projeto aberto não usa esta ferragem.".to_owned()
+    } else if copias.iguais == 0 {
+        // Só cópias de regra diferente: elas nunca recebem a marca; ao desmarcar, também não saem dela.
+        if desmarcando {
+            format!(
+                "No projeto aberto, a cópia tem medidas diferentes e não mudou{}.",
+                complemento_conferida(copias.diferentes_conferidas)
+            )
+        } else {
+            "No projeto aberto, a cópia tem medidas diferentes e não recebeu a conferência."
+                .to_owned()
+        }
+    } else {
+        match s.conferir_ferragem(&codigo, &regra, conferencia) {
+            Ok(0) => "No projeto aberto, a cópia já estava assim.".to_owned(),
+            Ok(_) if desmarcando => "No projeto aberto, a conferência saiu da cópia.".to_owned(),
+            Ok(_) => "No projeto aberto, a cópia foi marcada.".to_owned(),
+            Err(ErroEdicao::SomenteLeitura) if desmarcando => {
+                "O projeto aberto está em somente leitura: a cópia continua marcada como conferida."
+                    .to_owned()
+            }
+            Err(ErroEdicao::SomenteLeitura) => {
+                "O projeto aberto está em somente leitura e não recebeu a conferência.".to_owned()
+            }
+            Err(e) if desmarcando => format!("No projeto aberto, a cópia não mudou ({e})."),
+            Err(e) => format!("No projeto aberto, a cópia não recebeu ({e})."),
+        }
+    };
+    let diferente = if copias.iguais > 0 && copias.diferentes > 0 {
+        if desmarcando {
+            format!(
+                " A cópia com medidas diferentes não mudou{}.",
+                complemento_conferida(copias.diferentes_conferidas)
+            )
+        } else {
+            " A cópia com medidas diferentes não recebeu.".to_owned()
+        }
+    } else {
+        String::new()
+    };
+    c.definir_mensagem(format!("{no_catalogo} {no_projeto}{diferente}"));
+    Ok(())
 }
 
+/// A ação "Salvar medidas" da ficha: grava as tabelas editadas **no catálogo** e, se mudaram, avisa
+/// o que acontece com a cópia do projeto aberto. O projeto não muda aqui (atualizar a cópia é de
+/// outra etapa): a cópia com as medidas antigas continua como estava, e a mensagem diz isso.
+pub fn salvar_tabelas_da_ferragem(c: &mut EstadoDoCatalogo, s: &Sessao) -> Result<(), String> {
+    let codigo = c
+        .ficha_codigo()
+        .map(str::to_owned)
+        .ok_or_else(|| "Nenhuma ferragem aberta na ficha.".to_owned())?;
+    let mudou = c.salvar_tabelas()?;
+    let mut mensagem = c.mensagem().to_owned();
+    if mudou {
+        let regra = c
+            .catalogo()
+            .item(&codigo)
+            .map(|i| i.regra.clone())
+            .ok_or_else(|| format!("o código {codigo:?} não está no catálogo"))?;
+        if s.copias_da_ferragem(&codigo, &regra).diferentes > 0 {
+            mensagem.push_str(" O projeto aberto continua com as medidas antigas na cópia dele; móvel inserido daqui em diante usa as novas.");
+        }
+    }
+    c.definir_mensagem(mensagem);
+    Ok(())
+}
+
+/// O fim da frase de uma cópia de regra diferente que segue marcada como conferida.
+fn complemento_conferida(diferentes_conferidas: usize) -> &'static str {
+    if diferentes_conferidas > 0 {
+        " e continua marcada como conferida"
+    } else {
+        ""
+    }
+}
+
+/// "Levar ao projeto": copia a conferência do catálogo (mesmo nome e data) para as cópias do
+/// projeto aberto que ainda não têm conferência. O catálogo não é gravado de novo.
+pub fn levar_ao_projeto(c: &mut EstadoDoCatalogo, s: &mut Sessao) -> Result<(), String> {
+    if c.rascunho.is_some() {
+        c.definir_mensagem(EDICAO_ABERTA);
+        return Err(EDICAO_ABERTA.to_owned());
+    }
+    let item = c
+        .ficha()
+        .cloned()
+        .ok_or_else(|| "Nenhuma ferragem aberta na ficha.".to_owned())?;
+    let recusa = |c: &mut EstadoDoCatalogo, m: String| {
+        c.definir_mensagem(m.clone());
+        Err(m)
+    };
+    let Some(conferencia) = item.conferido_em.clone() else {
+        return recusa(
+            c,
+            "A ferragem do catálogo ainda não está conferida: marque-a antes de levar ao projeto."
+                .to_owned(),
+        );
+    };
+    let copias = s.copias_da_ferragem(&item.codigo, &item.regra);
+    if copias.iguais_sem_conferencia == 0 {
+        return recusa(
+            c,
+            "Nenhuma cópia do projeto aberto espera a conferência.".to_owned(),
+        );
+    }
+    match s.conferir_ferragem(&item.codigo, &item.regra, Some(conferencia)) {
+        Ok(n) => {
+            c.definir_mensagem(format!(
+                "Conferência levada para {n} {} do projeto aberto.",
+                if n == 1 { "cópia" } else { "cópias" }
+            ));
+            Ok(())
+        }
+        Err(ErroEdicao::SomenteLeitura) => recusa(
+            c,
+            "O projeto aberto está em somente leitura e não recebeu a conferência.".to_owned(),
+        ),
+        Err(e) => recusa(
+            c,
+            format!("O projeto aberto não recebeu a conferência ({e})."),
+        ),
+    }
+}
+
+/// A situação da ferragem no projeto aberto, em uma frase (ou mais).
+fn situacao_no_projeto(c: CopiasNoProjeto) -> String {
+    if c.iguais == 0 && c.diferentes == 0 {
+        return "O projeto aberto não usa esta ferragem.".to_owned();
+    }
+    let mut partes = Vec::new();
+    if c.iguais > 0 {
+        partes.push(
+            if c.iguais_sem_conferencia == 0 {
+                "No projeto aberto, a cópia está conferida."
+            } else {
+                "No projeto aberto, a cópia NÃO está conferida."
+            }
+            .to_owned(),
+        );
+    }
+    if c.diferentes_conferidas > 0 {
+        partes.push(
+            "No projeto aberto, a cópia tem medidas diferentes das do catálogo e está marcada como \
+             conferida: a exportação usa as medidas dela."
+                .to_owned(),
+        );
+    }
+    if c.diferentes > c.diferentes_conferidas {
+        partes.push(
+            "No projeto aberto, a cópia tem medidas diferentes das do catálogo e não recebe a \
+             conferência."
+                .to_owned(),
+        );
+    }
+    partes.join(" ")
+}
+
+/// "AAAA-MM-DD" para a tela, "DD/MM/AAAA". Outra forma volta como veio.
+pub fn data_para_tela(data: &str) -> String {
+    match data.split('-').collect::<Vec<_>>().as_slice() {
+        [a, m, d] if a.len() == 4 && m.len() == 2 && d.len() == 2 => format!("{d}/{m}/{a}"),
+        _ => data.to_owned(),
+    }
+}
+
+/// A descrição de um item do catálogo pelo código, com os códigos dele em outros sistemas. O tipo
+/// da linha diz onde procurar: chapa e fita são materiais, ferragem é item. Os códigos vêm antes:
+/// a coluna corta o fim do texto, e é o código que a pessoa confere.
+fn detalhe_do_codigo(c: &CatalogoDaEmpresa, codigo: &str, tipo: TipoDeItem) -> Option<String> {
+    let (base, codigos) = match tipo {
+        TipoDeItem::Ferragem => {
+            let i = c.item(codigo)?;
+            (detalhe_da_ferragem(i), &i.codigos_externos)
+        }
+        TipoDeItem::Chapa | TipoDeItem::Fita => {
+            let m = c.material(codigo)?;
+            (detalhe_do_material(m), &m.codigos_externos)
+        }
+    };
+    Some(match codigos_do_item_texto(codigos) {
+        Some(texto) => format!("códigos: {texto} · {base}"),
+        None => base,
+    })
+}
+
+/// Os códigos de um item em outros sistemas, em ordem de sistema (pela chave), como "Leo (SP) L-1".
+/// O Marcenaria App aparece com o nome dele. `None` se o item não tem nenhum.
+fn codigos_do_item_texto(codigos: &BTreeMap<String, String>) -> Option<String> {
+    let mut pares: Vec<(&String, &String)> = codigos
+        .iter()
+        .filter(|(_, codigo)| !codigo.trim().is_empty())
+        .collect();
+    if pares.is_empty() {
+        return None;
+    }
+    pares.sort_by(|(a, _), (b, _)| {
+        chave_do_sistema(a)
+            .cmp(&chave_do_sistema(b))
+            .then_with(|| a.cmp(b))
+    });
+    Some(
+        pares
+            .iter()
+            .map(|(sistema, codigo)| format!("{} {codigo}", nome_do_sistema(sistema)))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+}
+
+/// O nome de um sistema como a pessoa o lê (o Marcenaria App tem o nome dele).
+fn nome_do_sistema(sistema: &str) -> &str {
+    if e_marcenaria_app(&chave_do_sistema(sistema)) {
+        "Marcenaria App"
+    } else {
+        sistema
+    }
+}
+
+/// Uma mudança da prévia como a pessoa a lê: o código de um sistema sai como "código em Leo (SP)",
+/// e não como o nome técnico do campo (`codigos_externos.Leo (SP)`).
+fn texto_da_mudanca(mudanca: &str) -> String {
+    match mudanca
+        .strip_prefix("codigos_externos.")
+        .and_then(|resto| resto.split_once(": "))
+    {
+        Some((sistema, troca)) => format!("código em {}: {troca}", nome_do_sistema(sistema)),
+        None => mudanca.to_owned(),
+    }
+}
+
+/// O resumo da ferragem na lista. A situação da furação vem primeiro: a coluna corta o fim do texto,
+/// e é justamente ele que não pode sumir.
 fn detalhe_da_ferragem(i: &modelo::ItemFerragem) -> String {
+    let furacao = if !fura(&i.regra) {
+        "não fura"
+    } else if i.conferido_em.is_some() {
+        "furação conferida"
+    } else {
+        "furação NÃO conferida"
+    };
     format!(
-        "{} · {} · revisão {}{}",
+        "{furacao} · {} · {} · revisão {}",
         nome_do_modelo(&i.regra),
         i.unidade,
-        i.revisao,
-        if i.conferido_em.is_some() {
-            " · furação conferida"
-        } else {
-            " · furação NÃO conferida"
-        }
+        i.revisao
     )
+}
+
+/// A mensagem com o aviso do arquivo (se há um), separados por um espaço.
+fn junta_aviso(texto: String, aviso: &str) -> String {
+    if aviso.is_empty() {
+        texto
+    } else {
+        format!("{texto} {aviso}")
+    }
 }
 
 fn detalhe_do_material(m: &Material) -> String {
@@ -479,7 +1171,19 @@ use std::rc::Rc;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::arquivo_ui::Ctx;
-use crate::{CatalogoUi, Janela, LinhaCatUi};
+use crate::{
+    CatalogoUi, Estado, Exportacao, Janela, LinhaCatUi, LinhaTabelaCatUi, MedidaCatUi, TabelaCatUi,
+};
+
+/// Volta para a tela de exportação, depois de o catálogo ter sido aberto por ela. A exportação
+/// abre de novo (confere o projeto outra vez) e aparece. Chamada fora de qualquer empréstimo do
+/// estado.
+fn voltar_a_exportacao(ctx: &Ctx) {
+    if let Some(app) = ctx.app.upgrade() {
+        app.global::<Exportacao>().invoke_abrir();
+        app.global::<Exportacao>().set_visivel(true);
+    }
+}
 
 /// Só nas compilações de teste (`debug_assertions`): faz o diálogo de arquivo usar o caminho da
 /// variável de ambiente (sob Xvfb não há diálogo do sistema).
@@ -491,6 +1195,11 @@ fn caminho_de_teste(variavel: &str) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+/// Um índice que a tela manda (um `int`): valor negativo não acha nada, e não dá pânico.
+fn indice(v: i32) -> usize {
+    usize::try_from(v).unwrap_or(usize::MAX)
 }
 
 async fn escolher_planilha() -> Option<PathBuf> {
@@ -526,11 +1235,62 @@ async fn escolher_destino_da_planilha(nome: &str) -> Option<PathBuf> {
 }
 
 /// Copia o estado da tela do catálogo para a janela.
-pub fn espelhar(app: &Janela, c: &EstadoDoCatalogo) {
+pub fn espelhar(app: &Janela, c: &EstadoDoCatalogo, s: &Sessao) {
     let ui = app.global::<CatalogoUi>();
     ui.set_aberta(c.aberta);
+    let ficha = c.ficha_tela(s);
+    // Antes do retorno por `!c.aberta`: a tecla Esc confere estes dois, e um rascunho sem ficha
+    // não pode continuar marcado como em edição.
+    ui.set_ficha_aberta(ficha.is_some());
+    ui.set_tabelas_em_edicao(ficha.as_ref().is_some_and(|f| f.tabelas.is_some()));
     if !c.aberta {
         return;
+    }
+    if let Some(f) = ficha {
+        ui.set_ficha_titulo(f.titulo.into());
+        ui.set_ficha_detalhe(f.detalhe.into());
+        ui.set_ficha_conferida(f.conferida);
+        ui.set_ficha_situacao(f.situacao.into());
+        ui.set_ficha_copia(f.copia.into());
+        ui.set_ficha_quem(f.quem.into());
+        ui.set_ficha_data(f.data.into());
+        ui.set_ficha_pode_levar(f.pode_levar);
+        ui.set_ficha_pode_desmarcar(f.pode_desmarcar);
+        ui.set_pode_editar_tabelas(f.pode_editar_tabelas);
+        let tabelas: Vec<TabelaCatUi> = f
+            .tabelas
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| TabelaCatUi {
+                titulo: t.titulo.into(),
+                cabecalho_limite: t.cabecalho_limite.into(),
+                cabecalho_valor: t.cabecalho_valor.into(),
+                linhas: ModelRc::from(Rc::new(VecModel::from(
+                    t.linhas
+                        .into_iter()
+                        .map(|l| LinhaTabelaCatUi {
+                            limite: l.limite.into(),
+                            valor: l.valor.into(),
+                            pode_tirar: l.pode_tirar,
+                            acima_disso: l.acima_disso,
+                        })
+                        .collect::<Vec<_>>(),
+                ))),
+            })
+            .collect();
+        ui.set_tabelas(ModelRc::from(Rc::new(VecModel::from(tabelas))));
+        // Linhas 1ª, 3ª, 5ª... com fundo.
+        let medidas: Vec<MedidaCatUi> = f
+            .medidas
+            .into_iter()
+            .enumerate()
+            .map(|(i, m)| MedidaCatUi {
+                nome: m.nome.into(),
+                valor: m.valor.into(),
+                sombreada: i % 2 == 0,
+            })
+            .collect();
+        ui.set_ficha_medidas(ModelRc::from(Rc::new(VecModel::from(medidas))));
     }
     ui.set_resumo(c.resumo().into());
     ui.set_mensagem(c.mensagem().into());
@@ -559,6 +1319,8 @@ pub fn espelhar(app: &Janela, c: &EstadoDoCatalogo) {
                 Situacao::Alterado => 2,
                 Situacao::Removido => 3,
             },
+            pode_conferir: l.pode_conferir,
+            conferida: l.conferida,
         })
         .collect();
     ui.set_linhas(ModelRc::from(Rc::new(VecModel::from(linhas))));
@@ -586,18 +1348,35 @@ pub fn ligar(ctx: &Ctx) {
                 let _ = e.catalogo.aplicar();
             }
         }
-        espelhar(&app, &e.catalogo);
+        espelhar(&app, &e.catalogo, &e.projeto.sessao);
     }
 
-    // Muda o estado do catálogo e atualiza a tela.
-    fn mudar(ctx: &Ctx, f: impl FnOnce(&mut EstadoDoCatalogo)) {
+    // Só em compilações de teste: abre a ficha de uma ferragem (captura sob Xvfb).
+    if cfg!(debug_assertions)
+        && let Ok(codigo) = std::env::var("AXIORDOS_TESTE_FICHA")
+        && let Ok(mut e) = ctx.estado.try_borrow_mut()
+    {
+        e.catalogo.abrir();
+        let _ = e.catalogo.abrir_ficha(&codigo);
+        // `AXIORDOS_TESTE_TABELAS=1` abre a ficha já em edição das tabelas (captura de tela).
+        if std::env::var_os("AXIORDOS_TESTE_TABELAS").is_some() {
+            e.catalogo.abrir_tabelas();
+        }
+        espelhar(&app, &e.catalogo, &e.projeto.sessao);
+    }
+
+    // Muda o estado do catálogo (e, se preciso, do projeto) e atualiza a tela.
+    fn mudar_tudo(ctx: &Ctx, f: impl FnOnce(&mut Estado)) {
         ctx.com_estado_e_janela(|app, e| {
-            f(&mut e.catalogo);
+            f(e);
             // O painel do móvel oferece os materiais do catálogo: monta de novo.
             e.painel_movel.refazer();
-            espelhar(app, &e.catalogo);
+            espelhar(app, &e.catalogo, &e.projeto.sessao);
             crate::redesenhar(app, e);
         });
+    }
+    fn mudar(ctx: &Ctx, f: impl FnOnce(&mut EstadoDoCatalogo)) {
+        mudar_tudo(ctx, |e| f(&mut e.catalogo));
     }
 
     {
@@ -606,7 +1385,107 @@ pub fn ligar(ctx: &Ctx) {
     }
     {
         let ctx = ctx.clone();
-        ui.on_fechar(move || mudar(&ctx, EstadoDoCatalogo::fechar));
+        ui.on_fechar(move || {
+            let mut volta = false;
+            mudar_tudo(&ctx, |e| {
+                volta = e.catalogo.tomar_volta_a_exportacao();
+                e.catalogo.fechar();
+            });
+            if volta {
+                voltar_a_exportacao(&ctx);
+            }
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_abrir_ficha(move |codigo| {
+            let codigo = codigo.to_string();
+            mudar(&ctx, |c| {
+                let _ = c.abrir_ficha(&codigo);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_voltar_lista(move || mudar(&ctx, EstadoDoCatalogo::fechar_ficha));
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_marcar(move |por| {
+            let por = por.to_string();
+            mudar_tudo(&ctx, |e| {
+                match nova_conferencia(&por, &data_da_exportacao()) {
+                    Ok(conferencia) => {
+                        // A mensagem diz o resultado (também a falha de gravação).
+                        let _ = marcar_ferragem(
+                            &mut e.catalogo,
+                            &mut e.projeto.sessao,
+                            Some(conferencia),
+                        );
+                    }
+                    Err(m) => e.catalogo.definir_mensagem(m),
+                }
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_desmarcar(move || {
+            mudar_tudo(&ctx, |e| {
+                let _ = marcar_ferragem(&mut e.catalogo, &mut e.projeto.sessao, None);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_levar_ao_projeto(move || {
+            mudar_tudo(&ctx, |e| {
+                let _ = levar_ao_projeto(&mut e.catalogo, &mut e.projeto.sessao);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_abrir_tabelas(move || mudar(&ctx, EstadoDoCatalogo::abrir_tabelas));
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_cancelar_tabelas(move || mudar(&ctx, EstadoDoCatalogo::cancelar_tabelas));
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_acrescentar_linha(move |tabela| {
+            mudar(&ctx, |c| c.acrescentar_linha(indice(tabela)));
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_tirar_linha(move |tabela, linha| {
+            mudar(&ctx, |c| c.tirar_linha(indice(tabela), indice(linha)));
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_salvar_tabelas(move || {
+            mudar_tudo(&ctx, |e| {
+                // A mensagem diz o resultado (também a falha de gravação: a edição continua aberta).
+                let _ = salvar_tabelas_da_ferragem(&mut e.catalogo, &e.projeto.sessao);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        // Digitar só troca o texto do rascunho: sem redesenhar a tela, o campo não perde o foco.
+        ui.on_celula_mudou(move |tabela, linha, coluna, texto| {
+            if let Ok(mut e) = ctx.estado.try_borrow_mut() {
+                e.catalogo.mudar_celula(
+                    indice(tabela),
+                    indice(linha),
+                    indice(coluna),
+                    texto.as_str(),
+                );
+            }
+        });
     }
     {
         let ctx = ctx.clone();
@@ -702,7 +1581,7 @@ fn salvar_planilha(
                 Err(erro) => format!("Não foi possível salvar a planilha: {erro}"),
             };
             e.catalogo.definir_mensagem(mensagem);
-            espelhar(app, &e.catalogo);
+            espelhar(app, &e.catalogo, &e.projeto.sessao);
         });
     });
     if lancado.is_err() {
@@ -973,12 +1852,1293 @@ mod testes {
         e.ler_planilha("modelo.xlsx", &EstadoDoCatalogo::modelo_em_branco());
         // As 7 genéricas entram no catálogo vazio (a prévia muda); a linha de exemplo não.
         assert!(e.tem_previa() && e.previa_muda_algo());
-        assert_eq!(e.avisos().len(), 3, "as três linhas de exemplo");
+        assert_eq!(e.avisos().len(), 4, "as quatro linhas de exemplo");
         e.ler_planilha("a.xlsx", &planilha_com_uma_chapa("A", n("1850")));
         e.aplicar().unwrap();
         let (bytes, avisos) = e.exportar();
         assert!(avisos.is_empty());
         e.ler_planilha("volta.xlsx", &bytes);
         assert!(e.tem_previa() && !e.previa_muda_algo());
+    }
+
+    #[test]
+    fn a_mudanca_de_codigo_sai_como_codigo_em_o_sistema() {
+        assert_eq!(
+            texto_da_mudanca("codigos_externos.Leo (SP): (vazio) → L-1"),
+            "código em Leo (SP): (vazio) → L-1"
+        );
+        assert_eq!(
+            texto_da_mudanca("codigos_externos.marcenaria_app: MA-1 → MA-2"),
+            "código em Marcenaria App: MA-1 → MA-2"
+        );
+        // Outro campo sai como veio.
+        assert_eq!(texto_da_mudanca("nome: A → B"), "nome: A → B");
+    }
+
+    #[test]
+    fn o_item_novo_mostra_os_codigos_em_ordem_de_sistema() {
+        let mut c = CatalogoDaEmpresa::default();
+        c.materiais.push(Material {
+            nome: "MDF Branco 18".into(),
+            codigo: "MDF-B18".into(),
+            revisao: 1,
+            codigos_externos: BTreeMap::from([
+                ("Zeta".to_owned(), "Z-1".to_owned()),
+                ("acme".to_owned(), "A-1".to_owned()),
+                ("marcenaria_app".to_owned(), "MA-1".to_owned()),
+            ]),
+            tipo: TipoMaterial::Chapa {
+                espessura: modelo::Medida::de_decimos(180),
+                comprimento: modelo::Medida::de_decimos(27500),
+                largura: modelo::Medida::de_decimos(18500),
+                tem_veio: false,
+                refilo: modelo::Medida::ZERO,
+            },
+            cor: None,
+            textura: None,
+            aparencia: None,
+        });
+        let detalhe = detalhe_do_codigo(&c, "MDF-B18", TipoDeItem::Chapa).expect("o item existe");
+        // Os códigos vêm antes do resto, em ordem de sistema, e o texto inteiro é o que cabe na coluna.
+        assert_eq!(
+            detalhe,
+            "códigos: acme A-1, Marcenaria App MA-1, Zeta Z-1 · 18 mm · 2.750 × 1.850 mm · sem veio · revisão 1"
+        );
+        // Sem código, a descrição fica como era.
+        c.materiais[0].codigos_externos.clear();
+        assert_eq!(
+            detalhe_do_codigo(&c, "MDF-B18", TipoDeItem::Chapa).unwrap(),
+            "18 mm · 2.750 × 1.850 mm · sem veio · revisão 1"
+        );
+    }
+}
+
+#[cfg(test)]
+mod testes_da_ficha {
+    use super::*;
+
+    fn pasta_temporaria(nome: &str) -> PathBuf {
+        let p =
+            std::env::temp_dir().join(format!("axiordos-cat-ficha-{nome}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        p
+    }
+
+    fn chapa() -> Material {
+        Material {
+            nome: "MDF Branco 18".into(),
+            codigo: "MDF-B18".into(),
+            revisao: 1,
+            codigos_externos: Default::default(),
+            tipo: TipoMaterial::Chapa {
+                espessura: modelo::Medida::de_decimos(180),
+                comprimento: modelo::Medida::de_decimos(27500),
+                largura: modelo::Medida::de_decimos(18500),
+                tem_veio: false,
+                refilo: modelo::Medida::ZERO,
+            },
+            cor: Some([200, 200, 200]),
+            textura: None,
+            aparencia: None,
+        }
+    }
+
+    fn minifix(conferido: Option<Conferencia>) -> ItemFerragem {
+        ItemFerragem {
+            forma: Default::default(),
+            nome: "Minifix 15".into(),
+            codigo: "MIN-15".into(),
+            revisao: 1,
+            tipo: "ferragem".into(),
+            unidade: "un".into(),
+            pecas_por_unidade: 1,
+            codigos_externos: Default::default(),
+            regra: RegraFuracao::minifix(),
+            conferido_em: conferido,
+        }
+    }
+
+    fn catalogo(conferido: Option<Conferencia>) -> CatalogoDaEmpresa {
+        CatalogoDaEmpresa {
+            materiais: vec![chapa()],
+            itens: vec![minifix(conferido)],
+            ..CatalogoDaEmpresa::default()
+        }
+    }
+
+    fn marca() -> Conferencia {
+        Conferencia {
+            data: "2026-12-24".into(),
+            por: "Ana".into(),
+        }
+    }
+
+    fn em_memoria(cat: CatalogoDaEmpresa) -> EstadoDoCatalogo {
+        EstadoDoCatalogo::em_memoria(cat)
+    }
+
+    /// Um projeto com a cópia do minifix trazida do catálogo `cat`.
+    fn sessao_com_copia(cat: &CatalogoDaEmpresa) -> Sessao {
+        let mut s = Sessao::nova();
+        s.trazer_item_do_catalogo(cat, "MIN-15").expect("trazer");
+        s
+    }
+
+    #[test]
+    fn marca_fecha_recarrega_da_pasta_e_continua_marcada() {
+        let pasta = pasta_temporaria("marca");
+        let mut e = EstadoDoCatalogo::carregar(Some(&pasta));
+        let (bytes, _) = exportar(&catalogo(None), None);
+        e.ler_planilha("catalogo.xlsx", &bytes);
+        e.aplicar().expect("aplicar");
+        e.abrir();
+        e.abrir_ficha("MIN-15").expect("abrir a ficha");
+        e.marcar(Some(marca())).expect("marcar");
+        assert_eq!(
+            e.catalogo().item("MIN-15").expect("item").conferido_em,
+            Some(marca())
+        );
+        e.fechar();
+        let de_novo = EstadoDoCatalogo::carregar(Some(&pasta));
+        assert_eq!(
+            de_novo
+                .catalogo()
+                .item("MIN-15")
+                .expect("item")
+                .conferido_em,
+            Some(marca())
+        );
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn falha_de_gravacao_na_marca_nao_muda_nada() {
+        let pasta = pasta_temporaria("falha");
+        // O arquivo do catálogo é uma pasta: a troca do arquivo falha.
+        std::fs::create_dir_all(pasta.join(ARQUIVO)).expect("pasta");
+        let mut e = EstadoDoCatalogo {
+            caminho: Some(pasta.join(ARQUIVO)),
+            ..em_memoria(catalogo(None))
+        };
+        e.abrir_ficha("MIN-15").expect("abrir a ficha");
+        assert!(e.marcar(Some(marca())).is_err());
+        assert_eq!(
+            e.catalogo().item("MIN-15").expect("item").conferido_em,
+            None
+        );
+        assert!(
+            e.mensagem().contains("Não foi possível gravar"),
+            "{}",
+            e.mensagem()
+        );
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn previa_aberta_nao_perde_a_marca_depois_de_aplicar() {
+        let mut e = em_memoria(catalogo(None));
+        let (bytes, _) = exportar(&catalogo(None), None);
+        e.ler_planilha("igual.xlsx", &bytes);
+        assert!(e.tem_previa());
+        e.abrir_ficha("MIN-15").expect("abrir a ficha");
+        e.marcar(Some(marca())).expect("marcar com a prévia aberta");
+        e.aplicar().expect("aplicar");
+        assert_eq!(
+            e.catalogo().item("MIN-15").expect("item").conferido_em,
+            Some(marca())
+        );
+    }
+
+    #[test]
+    fn mensagem_de_cada_caso_do_projeto() {
+        let cat = catalogo(None);
+
+        // Sem uso no projeto.
+        let mut e = em_memoria(cat.clone());
+        e.abrir_ficha("MIN-15").expect("ficha");
+        let mut s = Sessao::nova();
+        marcar_ferragem(&mut e, &mut s, Some(marca())).expect("marcar");
+        assert!(
+            e.mensagem().contains("marcada como conferida no catálogo"),
+            "{}",
+            e.mensagem()
+        );
+        assert!(
+            e.mensagem()
+                .contains("O projeto aberto não usa esta ferragem."),
+            "{}",
+            e.mensagem()
+        );
+
+        // Cópia igual: marcada na cópia.
+        let mut e = em_memoria(cat.clone());
+        e.abrir_ficha("MIN-15").expect("ficha");
+        let mut s = sessao_com_copia(&cat);
+        marcar_ferragem(&mut e, &mut s, Some(marca())).expect("marcar");
+        assert!(
+            e.mensagem().contains("a cópia foi marcada."),
+            "{}",
+            e.mensagem()
+        );
+        assert_eq!(
+            s.copias_da_ferragem("MIN-15", &RegraFuracao::minifix())
+                .iguais_sem_conferencia,
+            0
+        );
+
+        // Desmarcar: a conferência sai do catálogo e da cópia.
+        let mut e = em_memoria(catalogo(Some(marca())));
+        e.abrir_ficha("MIN-15").expect("ficha");
+        let mut s = sessao_com_copia(&catalogo(Some(marca())));
+        marcar_ferragem(&mut e, &mut s, None).expect("desmarcar");
+        assert!(
+            e.mensagem().contains("saiu do catálogo"),
+            "{}",
+            e.mensagem()
+        );
+        assert!(
+            e.mensagem().contains("a conferência saiu da cópia."),
+            "{}",
+            e.mensagem()
+        );
+
+        // Cópia com medidas (regra) diferentes: não recebe.
+        let mut cavilha = catalogo(None);
+        cavilha.itens[0].regra = RegraFuracao::cavilha();
+        let mut s = sessao_com_copia(&cavilha);
+        let mut e = em_memoria(cat.clone());
+        e.abrir_ficha("MIN-15").expect("ficha");
+        marcar_ferragem(&mut e, &mut s, Some(marca())).expect("marcar");
+        assert!(
+            e.mensagem()
+                .contains("medidas diferentes e não recebeu a conferência"),
+            "{}",
+            e.mensagem()
+        );
+
+        // Projeto em somente leitura: a cópia não recebe.
+        let mut s = sessao_com_copia(&cat);
+        s.definir_somente_leitura(true);
+        let mut e = em_memoria(cat.clone());
+        e.abrir_ficha("MIN-15").expect("ficha");
+        marcar_ferragem(&mut e, &mut s, Some(marca())).expect("marcar");
+        assert!(
+            e.mensagem().contains("somente leitura e não recebeu"),
+            "{}",
+            e.mensagem()
+        );
+        assert_eq!(
+            s.copias_da_ferragem("MIN-15", &RegraFuracao::minifix())
+                .iguais_sem_conferencia,
+            1
+        );
+    }
+
+    #[test]
+    fn levar_ao_projeto_copia_a_conferencia_sem_regravar_o_catalogo() {
+        let mut s = sessao_com_copia(&catalogo(None));
+        let mut e = em_memoria(catalogo(Some(marca())));
+        e.abrir_ficha("MIN-15").expect("ficha");
+        let antes = e.catalogo().clone();
+        levar_ao_projeto(&mut e, &mut s).expect("levar");
+        assert_eq!(
+            s.copias_da_ferragem("MIN-15", &RegraFuracao::minifix())
+                .iguais_sem_conferencia,
+            0
+        );
+        assert!(
+            e.mensagem().contains("Conferência levada para 1 cópia"),
+            "{}",
+            e.mensagem()
+        );
+        assert_eq!(e.catalogo(), &antes);
+    }
+
+    #[test]
+    fn levar_recusa_ferragem_sem_conferencia_no_catalogo() {
+        let cat = catalogo(None);
+        let mut s = sessao_com_copia(&cat);
+        let mut e = em_memoria(cat);
+        e.abrir_ficha("MIN-15").expect("ficha");
+        assert!(levar_ao_projeto(&mut e, &mut s).is_err());
+        assert_eq!(
+            s.copias_da_ferragem("MIN-15", &RegraFuracao::minifix())
+                .iguais_sem_conferencia,
+            1
+        );
+    }
+
+    #[test]
+    fn atalho_com_codigo_ausente_abre_a_lista_com_a_explicacao() {
+        let mut e = em_memoria(catalogo(None));
+        e.abrir_pela_exportacao("NAO-EXISTE", "Puxador X");
+        assert!(e.aberta);
+        assert!(e.ficha().is_none());
+        assert_eq!(
+            e.mensagem(),
+            "A ferragem Puxador X (NAO-EXISTE) está no projeto e não está no catálogo da empresa. Cadastre-a na planilha para conferir a furação."
+        );
+        assert!(e.tomar_volta_a_exportacao());
+        assert!(!e.tomar_volta_a_exportacao());
+    }
+
+    #[test]
+    fn atalho_com_codigo_presente_abre_a_ficha() {
+        let mut e = em_memoria(catalogo(None));
+        e.abrir_pela_exportacao("MIN-15", "Minifix 15");
+        assert_eq!(e.ficha_codigo(), Some("MIN-15"));
+        assert!(e.ficha().is_some());
+    }
+
+    #[test]
+    fn so_ferragem_que_fura_tem_o_botao_de_conferir() {
+        let mut cat = catalogo(None);
+        cat.itens.push(ItemFerragem {
+            codigo: "ROL".into(),
+            nome: "Roldana".into(),
+            regra: RegraFuracao::SemUsinagem,
+            ..minifix(None)
+        });
+        let e = em_memoria(cat);
+        let linhas = e.linhas();
+        let de = |c: &str| linhas.iter().find(|l| l.codigo == c).expect("linha");
+        assert!(de("MIN-15").pode_conferir);
+        assert!(!de("ROL").pode_conferir);
+        assert!(!de("MDF-B18").pode_conferir);
+        assert!(de("ROL").detalhe.contains("não fura"));
+    }
+
+    #[test]
+    fn ficha_mostra_situacao_copia_e_medidas() {
+        let cat = catalogo(Some(marca()));
+        let mut e = em_memoria(cat);
+        e.abrir_ficha("MIN-15").expect("ficha");
+        let s = Sessao::nova();
+        let f = e.ficha_tela(&s).expect("ficha aberta");
+        assert!(f.conferida);
+        assert_eq!(f.situacao, "Conferida em 24/12/2026 por Ana");
+        assert_eq!(f.copia, "O projeto aberto não usa esta ferragem.");
+        assert_eq!(f.quem, "Ana");
+        assert!(!f.pode_levar);
+        assert!(f.medidas.iter().any(|m| m.nome == "Diâmetro do tambor"));
+    }
+
+    #[test]
+    fn ficha_de_ferragem_que_nao_fura_e_recusada() {
+        let mut cat = catalogo(None);
+        cat.itens.push(ItemFerragem {
+            codigo: "ROL".into(),
+            nome: "Roldana".into(),
+            regra: RegraFuracao::SemUsinagem,
+            ..minifix(None)
+        });
+        let mut e = em_memoria(cat);
+        assert!(e.abrir_ficha("ROL").is_err());
+        assert!(e.abrir_ficha("NAO-EXISTE").is_err());
+        assert!(e.ficha().is_none());
+    }
+
+    #[test]
+    fn data_vai_para_a_tela_como_dia_mes_ano() {
+        assert_eq!(data_para_tela("2026-12-24"), "24/12/2026");
+        assert_eq!(data_para_tela("sem data"), "sem data");
+    }
+
+    /// O catálogo com o minifix trocado para a cavilha (a regra que a planilha pode trazer).
+    fn catalogo_com_cavilha() -> CatalogoDaEmpresa {
+        let mut c = catalogo(None);
+        c.itens[0].regra = RegraFuracao::cavilha();
+        c
+    }
+
+    #[test]
+    fn sem_pasta_marcar_e_desmarcar_avisam_que_vale_so_nesta_sessao() {
+        let mut e = em_memoria(catalogo(None));
+        e.abrir_ficha("MIN-15").expect("ficha");
+        e.marcar(Some(marca())).expect("marcar");
+        assert!(e.mensagem().contains(AVISO_SEM_PASTA), "{}", e.mensagem());
+        e.marcar(None).expect("desmarcar");
+        assert!(e.mensagem().contains(AVISO_SEM_PASTA), "{}", e.mensagem());
+    }
+
+    #[test]
+    fn desmarcar_com_catalogo_sem_marca_nao_regrava_e_tira_a_da_copia() {
+        let pasta = pasta_temporaria("desmarcar-sem-marca");
+        let _ = std::fs::create_dir_all(&pasta);
+        let mut e = EstadoDoCatalogo {
+            caminho: Some(pasta.join(ARQUIVO)),
+            ..em_memoria(catalogo(None))
+        };
+        e.abrir_ficha("MIN-15").expect("ficha");
+        // A cópia do projeto está marcada; o catálogo, não.
+        let mut s = sessao_com_copia(&catalogo(Some(marca())));
+        marcar_ferragem(&mut e, &mut s, None).expect("desmarcar");
+        assert!(
+            !pasta.join(ARQUIVO).exists(),
+            "o catálogo não deve ser gravado de novo"
+        );
+        assert!(
+            e.mensagem()
+                .contains("já estava sem conferência no catálogo"),
+            "{}",
+            e.mensagem()
+        );
+        assert!(
+            e.mensagem().contains("a conferência saiu da cópia."),
+            "{}",
+            e.mensagem()
+        );
+        assert_eq!(
+            s.copias_da_ferragem("MIN-15", &RegraFuracao::minifix())
+                .iguais_sem_conferencia,
+            1
+        );
+        // Desfazer devolve a marca à cópia do projeto.
+        assert!(
+            s.desfazer()
+                .expect("passo")
+                .starts_with("Desmarcar a conferência de")
+        );
+        assert_eq!(
+            s.copias_da_ferragem("MIN-15", &RegraFuracao::minifix())
+                .iguais_sem_conferencia,
+            0
+        );
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn desmarcar_aparece_so_com_copia_marcada_e_catalogo_sem_marca() {
+        let mut e = em_memoria(catalogo(None));
+        e.abrir_ficha("MIN-15").expect("ficha");
+        let s = sessao_com_copia(&catalogo(Some(marca())));
+        let f = e.ficha_tela(&s).expect("ficha aberta");
+        assert!(!f.conferida);
+        assert!(f.pode_desmarcar, "a cópia marcada deixa desmarcar");
+        assert_eq!(f.copia, "No projeto aberto, a cópia está conferida.");
+        // Sem cópia marcada e sem marca no catálogo, não há o que desmarcar.
+        let sem = Sessao::nova();
+        assert!(!e.ficha_tela(&sem).expect("ficha").pode_desmarcar);
+    }
+
+    #[test]
+    fn copia_de_regra_diferente_marcada_diz_que_a_exportacao_usa_a_dela() {
+        let cavilha = catalogo_com_cavilha();
+        let mut s = sessao_com_copia(&cavilha);
+        s.conferir_ferragem("MIN-15", &RegraFuracao::cavilha(), Some(marca()))
+            .expect("marcar a cópia de regra diferente");
+        let mut e = em_memoria(catalogo(None));
+        e.abrir_ficha("MIN-15").expect("ficha");
+        let f = e.ficha_tela(&s).expect("ficha aberta");
+        assert!(
+            f.copia.contains(
+                "tem medidas diferentes das do catálogo e está marcada como conferida: a exportação usa as medidas dela."
+            ),
+            "{}",
+            f.copia
+        );
+        assert!(!f.copia.contains("não recebe"), "{}", f.copia);
+        // Desmarcar vale só para a mesma regra: a cópia de regra diferente não entra nisso.
+        assert!(!f.pode_desmarcar);
+    }
+
+    #[test]
+    fn copia_de_regra_diferente_sem_marca_diz_que_nao_recebe() {
+        let s = sessao_com_copia(&catalogo_com_cavilha());
+        let mut e = em_memoria(catalogo(None));
+        e.abrir_ficha("MIN-15").expect("ficha");
+        let f = e.ficha_tela(&s).expect("ficha aberta");
+        assert!(
+            f.copia
+                .contains("tem medidas diferentes das do catálogo e não recebe a conferência."),
+            "{}",
+            f.copia
+        );
+        assert!(!f.pode_desmarcar);
+    }
+
+    #[test]
+    fn previa_que_muda_a_regra_marcar_e_aplicar_tira_a_marca() {
+        let mut e = em_memoria(catalogo(None));
+        let (bytes, _) = exportar(&catalogo_com_cavilha(), None);
+        e.ler_planilha("cavilha.xlsx", &bytes);
+        assert!(e.previa_muda_algo());
+        e.abrir_ficha("MIN-15").expect("ficha");
+        e.marcar(Some(marca())).expect("marcar com a prévia aberta");
+        e.aplicar().expect("aplicar");
+        let item = e.catalogo().item("MIN-15").expect("item");
+        assert_eq!(item.regra, RegraFuracao::cavilha());
+        assert_eq!(item.conferido_em, None, "a regra mudou: a marca sai");
+    }
+
+    #[test]
+    fn falha_de_gravacao_em_marcar_ferragem_nao_toca_no_projeto() {
+        let pasta = pasta_temporaria("falha-projeto");
+        // O arquivo do catálogo é uma pasta: a troca do arquivo falha.
+        std::fs::create_dir_all(pasta.join(ARQUIVO)).expect("pasta");
+        let mut e = EstadoDoCatalogo {
+            caminho: Some(pasta.join(ARQUIVO)),
+            ..em_memoria(catalogo(None))
+        };
+        e.abrir_ficha("MIN-15").expect("ficha");
+        let mut s = sessao_com_copia(&catalogo(None));
+        assert!(marcar_ferragem(&mut e, &mut s, Some(marca())).is_err());
+        assert!(
+            e.mensagem().contains("Não foi possível gravar"),
+            "{}",
+            e.mensagem()
+        );
+        assert_eq!(
+            s.copias_da_ferragem("MIN-15", &RegraFuracao::minifix())
+                .iguais_sem_conferencia,
+            1,
+            "o projeto não recebe a marca quando o catálogo não grava"
+        );
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn levar_ao_projeto_em_somente_leitura_recusa_e_nao_muda_a_copia() {
+        let mut s = sessao_com_copia(&catalogo(None));
+        s.definir_somente_leitura(true);
+        let mut e = em_memoria(catalogo(Some(marca())));
+        e.abrir_ficha("MIN-15").expect("ficha");
+        assert!(levar_ao_projeto(&mut e, &mut s).is_err());
+        assert!(
+            e.mensagem().contains("somente leitura e não recebeu"),
+            "{}",
+            e.mensagem()
+        );
+        assert_eq!(
+            s.copias_da_ferragem("MIN-15", &RegraFuracao::minifix())
+                .iguais_sem_conferencia,
+            1
+        );
+    }
+
+    #[test]
+    fn tubo_do_cabideiro_nao_tem_botao_nem_ficha() {
+        let mut cat = catalogo(None);
+        cat.itens.push(ItemFerragem {
+            codigo: "TUBO".into(),
+            nome: "Tubo do cabideiro".into(),
+            regra: RegraFuracao::tubo_cabideiro(),
+            ..minifix(None)
+        });
+        let mut e = em_memoria(cat);
+        let linhas = e.linhas();
+        let tubo = linhas.iter().find(|l| l.codigo == "TUBO").expect("linha");
+        assert!(!tubo.pode_conferir);
+        assert!(tubo.detalhe.contains("não fura"), "{}", tubo.detalhe);
+        assert!(e.abrir_ficha("TUBO").is_err());
+    }
+
+    #[test]
+    fn abrir_limpa_a_mensagem_de_uso_anterior() {
+        let mut e = em_memoria(catalogo(None));
+        e.definir_mensagem("mensagem velha");
+        e.abrir();
+        assert_eq!(e.mensagem(), "");
+    }
+
+    #[test]
+    fn abrir_mantem_o_aviso_do_arquivo_ilegivel() {
+        let pasta = pasta_temporaria("ilegivel");
+        std::fs::create_dir_all(&pasta).expect("pasta");
+        std::fs::write(pasta.join(ARQUIVO), "isto não é um catálogo").expect("escrever");
+        let mut e = EstadoDoCatalogo::carregar(Some(&pasta));
+        assert!(
+            e.mensagem()
+                .contains("Não foi possível ler o catálogo salvo")
+        );
+        e.definir_mensagem("mensagem velha");
+        e.abrir();
+        assert!(
+            e.mensagem()
+                .contains("Não foi possível ler o catálogo salvo"),
+            "{}",
+            e.mensagem()
+        );
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn desmarcar_com_copia_em_somente_leitura_diz_que_ela_continua_marcada() {
+        let mut e = em_memoria(catalogo(Some(marca())));
+        e.abrir_ficha("MIN-15").expect("ficha");
+        let mut s = sessao_com_copia(&catalogo(Some(marca())));
+        s.definir_somente_leitura(true);
+        marcar_ferragem(&mut e, &mut s, None).expect("desmarcar no catálogo");
+        assert!(
+            e.mensagem().contains(
+                "O projeto aberto está em somente leitura: a cópia continua marcada como conferida."
+            ),
+            "{}",
+            e.mensagem()
+        );
+        assert_eq!(
+            s.copias_da_ferragem("MIN-15", &RegraFuracao::minifix())
+                .iguais_sem_conferencia,
+            0,
+            "a cópia não pode ter saído da marca"
+        );
+    }
+
+    #[test]
+    fn desmarcar_so_com_copia_de_regra_diferente_diz_que_nao_mudou() {
+        let mut e = em_memoria(catalogo(None));
+        e.abrir_ficha("MIN-15").expect("ficha");
+        let mut s = sessao_com_copia(&catalogo_com_cavilha());
+        marcar_ferragem(&mut e, &mut s, None).expect("desmarcar");
+        assert!(
+            e.mensagem()
+                .contains("No projeto aberto, a cópia tem medidas diferentes e não mudou."),
+            "{}",
+            e.mensagem()
+        );
+        assert!(
+            !e.mensagem().contains("continua marcada"),
+            "{}",
+            e.mensagem()
+        );
+    }
+
+    #[test]
+    fn desmarcar_so_com_copia_de_regra_diferente_marcada_diz_que_continua_marcada() {
+        let mut e = em_memoria(catalogo(None));
+        e.abrir_ficha("MIN-15").expect("ficha");
+        let mut s = sessao_com_copia(&catalogo_com_cavilha());
+        s.conferir_ferragem("MIN-15", &RegraFuracao::cavilha(), Some(marca()))
+            .expect("marcar a cópia de regra diferente");
+        marcar_ferragem(&mut e, &mut s, None).expect("desmarcar");
+        assert!(
+            e.mensagem().contains(
+                "No projeto aberto, a cópia tem medidas diferentes e não mudou e continua marcada como conferida."
+            ),
+            "{}",
+            e.mensagem()
+        );
+        // Desmarcar mexe só na cópia de mesma regra: a de regra diferente segue marcada.
+        assert_eq!(
+            s.copias_da_ferragem("MIN-15", &RegraFuracao::cavilha())
+                .iguais_sem_conferencia,
+            0
+        );
+    }
+
+    #[test]
+    fn desmarcar_com_copias_iguais_e_diferentes_complementa_a_frase() {
+        // Uma cópia de mesma regra marcada e outra de regra diferente, também marcada.
+        let mut e = em_memoria(catalogo(Some(marca())));
+        e.abrir_ficha("MIN-15").expect("ficha");
+        let mut s = sessao_com_copia(&catalogo(Some(marca())));
+        s.trazer_item_do_catalogo(&catalogo_com_cavilha(), "MIN-15")
+            .expect("trazer a cópia de regra diferente");
+        s.conferir_ferragem("MIN-15", &RegraFuracao::cavilha(), Some(marca()))
+            .expect("marcar a de regra diferente");
+        marcar_ferragem(&mut e, &mut s, None).expect("desmarcar");
+        assert!(
+            e.mensagem().contains(
+                "A cópia com medidas diferentes não mudou e continua marcada como conferida."
+            ),
+            "{}",
+            e.mensagem()
+        );
+        assert!(
+            e.mensagem().contains("a conferência saiu da cópia."),
+            "{}",
+            e.mensagem()
+        );
+    }
+
+    #[test]
+    fn atalho_com_arquivo_ilegivel_leva_o_aviso_nos_dois_caminhos() {
+        let aviso = "Não foi possível ler o catálogo salvo: arquivo de teste.";
+        let mut e = EstadoDoCatalogo {
+            arquivo_ilegivel: true,
+            aviso_do_arquivo: aviso.into(),
+            ..em_memoria(catalogo(None))
+        };
+        // Código que não está no catálogo: a explicação e o aviso.
+        e.abrir_pela_exportacao("NAO-EXISTE", "Puxador X");
+        assert!(
+            e.mensagem().contains("não está no catálogo da empresa"),
+            "{}",
+            e.mensagem()
+        );
+        assert!(e.mensagem().contains(aviso), "{}", e.mensagem());
+        // Código que está no catálogo: a ficha abre e o aviso segue na mensagem.
+        e.abrir_pela_exportacao("MIN-15", "Minifix 15");
+        assert_eq!(e.ficha_codigo(), Some("MIN-15"));
+        assert_eq!(e.mensagem(), aviso);
+    }
+
+    #[test]
+    fn detalhe_da_ferragem_traz_a_furacao_primeiro() {
+        let linha = |e: &EstadoDoCatalogo| {
+            e.linhas()
+                .into_iter()
+                .find(|l| l.codigo == "MIN-15")
+                .expect("a linha da ferragem")
+                .detalhe
+        };
+        assert_eq!(
+            linha(&em_memoria(catalogo(None))),
+            "furação NÃO conferida · minifix · un · revisão 1"
+        );
+        assert_eq!(
+            linha(&em_memoria(catalogo(Some(marca())))),
+            "furação conferida · minifix · un · revisão 1"
+        );
+        let mut sem_furo = catalogo(None);
+        sem_furo.itens[0].regra = RegraFuracao::sem_usinagem();
+        assert_eq!(
+            linha(&em_memoria(sem_furo)),
+            "não fura · sem usinagem (roldanas) · un · revisão 1"
+        );
+    }
+
+    // ---- edição das tabelas da regra ----
+
+    /// Uma ferragem a mais, com a regra dada (para os títulos das outras regras).
+    fn item_com_regra(codigo: &str, regra: RegraFuracao) -> ItemFerragem {
+        ItemFerragem {
+            codigo: codigo.into(),
+            nome: codigo.into(),
+            regra,
+            ..minifix(None)
+        }
+    }
+
+    /// O estado com a ficha do minifix aberta e a edição das tabelas aberta.
+    fn editando(conferido: Option<Conferencia>) -> EstadoDoCatalogo {
+        let mut e = em_memoria(catalogo(conferido));
+        e.abrir_ficha("MIN-15").expect("ficha");
+        e.abrir_tabelas();
+        e
+    }
+
+    /// As linhas (limite, valor) de uma tabela da edição.
+    fn textos(e: &EstadoDoCatalogo, tabela: usize) -> Vec<(String, String)> {
+        e.rascunho.as_ref().expect("edição aberta")[tabela]
+            .linhas
+            .iter()
+            .map(|l| (l.limite.clone(), l.valor.clone()))
+            .collect()
+    }
+
+    fn par(limite: &str, valor: &str) -> (String, String) {
+        (limite.to_owned(), valor.to_owned())
+    }
+
+    #[test]
+    fn abrir_tabelas_traz_as_do_minifix_em_texto() {
+        let e = editando(None);
+        assert_eq!(textos(&e, 0), vec![par("15", "12,5"), par("18", "13,5")]);
+        assert_eq!(textos(&e, 1), vec![par("400", "2"), par("", "3")]);
+    }
+
+    #[test]
+    fn abrir_tabelas_nao_faz_nada_sem_ficha_ou_sem_tabela() {
+        let mut sem_ficha = em_memoria(catalogo(None));
+        sem_ficha.abrir_tabelas();
+        assert!(sem_ficha.rascunho.is_none());
+
+        let mut sem_tabela = em_memoria(catalogo_com_cavilha());
+        sem_tabela.abrir_ficha("MIN-15").expect("ficha");
+        sem_tabela.abrir_tabelas();
+        assert!(sem_tabela.rascunho.is_none());
+        assert!(
+            sem_tabela.mensagem().is_empty(),
+            "{}",
+            sem_tabela.mensagem()
+        );
+    }
+
+    #[test]
+    fn mudar_celula_troca_o_texto_sem_mexer_no_catalogo() {
+        let mut e = editando(None);
+        let catalogo_antes = e.catalogo().clone();
+        e.mudar_celula(0, 1, 1, "13");
+        e.mudar_celula(1, 0, 0, "300");
+        assert_eq!(textos(&e, 0)[1], par("18", "13"));
+        assert_eq!(textos(&e, 1)[0], par("300", "2"));
+        assert_eq!(e.catalogo(), &catalogo_antes);
+    }
+
+    #[test]
+    fn indices_e_colunas_fora_nao_dao_panico_nem_mudam_nada() {
+        let mut e = editando(None);
+        let antes = e.rascunho.clone();
+        e.mudar_celula(9, 0, 0, "x");
+        e.mudar_celula(0, 99, 0, "x");
+        e.mudar_celula(0, 0, 2, "x");
+        e.mudar_celula(0, 0, 5, "x");
+        e.acrescentar_linha(7);
+        e.tirar_linha(7, 0);
+        e.tirar_linha(0, 9);
+        assert_eq!(e.rascunho, antes);
+
+        // Sem edição aberta, nada disso faz nada.
+        let mut sem = em_memoria(catalogo(None));
+        sem.mudar_celula(0, 0, 0, "1");
+        sem.acrescentar_linha(0);
+        sem.tirar_linha(0, 0);
+        assert!(sem.rascunho.is_none());
+    }
+
+    #[test]
+    fn acrescentar_e_tirar_nas_posicoes_certas() {
+        let mut e = editando(None);
+        // Tambor: a linha nova vai no fim.
+        e.acrescentar_linha(0);
+        assert_eq!(
+            textos(&e, 0),
+            vec![par("15", "12,5"), par("18", "13,5"), par("", "")]
+        );
+        // Quantidade: a nova entra antes da última (a aberta segue no fim).
+        e.acrescentar_linha(1);
+        assert_eq!(
+            textos(&e, 1),
+            vec![par("400", "2"), par("", ""), par("", "3")]
+        );
+        // Quantidade: a linha do meio sai; a última (aberta) não sai.
+        e.tirar_linha(1, 1);
+        assert_eq!(textos(&e, 1), vec![par("400", "2"), par("", "3")]);
+        e.tirar_linha(1, 1);
+        assert_eq!(textos(&e, 1), vec![par("400", "2"), par("", "3")]);
+        // Tambor: a primeira sai; a última linha que sobra, a única, não sai.
+        e.tirar_linha(0, 0);
+        assert_eq!(textos(&e, 0), vec![par("18", "13,5"), par("", "")]);
+        e.tirar_linha(0, 1);
+        assert_eq!(textos(&e, 0), vec![par("18", "13,5")]);
+        e.tirar_linha(0, 0);
+        assert_eq!(textos(&e, 0), vec![par("18", "13,5")]);
+    }
+
+    #[test]
+    fn erro_de_valor_mantem_a_edicao_e_diz_a_linha() {
+        // Tambor, linha 2: profundidade 20 não cabe na espessura 18.
+        let mut e = editando(None);
+        e.mudar_celula(0, 1, 1, "20");
+        let antes = e.catalogo().clone();
+        assert!(e.salvar_tabelas().is_err());
+        assert!(e.rascunho.is_some());
+        assert_eq!(e.catalogo(), &antes);
+        assert!(
+            e.mensagem().contains("Profundidade do tambor, linha 2"),
+            "{}",
+            e.mensagem()
+        );
+        assert!(e.mensagem().contains("vaza a chapa"), "{}", e.mensagem());
+
+        // Quantidade, linha 1: zero não é quantidade.
+        let mut e = editando(None);
+        e.mudar_celula(1, 0, 1, "0");
+        assert!(e.salvar_tabelas().is_err());
+        assert!(e.rascunho.is_some());
+        assert!(
+            e.mensagem().contains("Quantidade, linha 1"),
+            "{}",
+            e.mensagem()
+        );
+    }
+
+    #[test]
+    fn salvar_tabelas_grava_e_a_tabela_continua_depois_de_recarregar() {
+        let pasta = pasta_temporaria("tabelas-salvar");
+        let mut e = EstadoDoCatalogo::carregar(Some(&pasta));
+        let (bytes, _) = exportar(&catalogo(None), None);
+        e.ler_planilha("catalogo.xlsx", &bytes);
+        e.aplicar().expect("aplicar");
+        e.abrir();
+        e.abrir_ficha("MIN-15").expect("ficha");
+        e.abrir_tabelas();
+        let (nome, revisao) = {
+            let item = e.catalogo().item("MIN-15").expect("item");
+            (item.nome.clone(), item.revisao)
+        };
+        e.mudar_celula(0, 0, 1, "11");
+        assert_eq!(e.salvar_tabelas(), Ok(true));
+        assert!(e.rascunho.is_none());
+        assert!(
+            e.mensagem().contains(&format!(
+                "Medidas de {nome} gravadas no catálogo (revisão {}).",
+                revisao + 1
+            )),
+            "{}",
+            e.mensagem()
+        );
+        let de_novo = EstadoDoCatalogo::carregar(Some(&pasta));
+        let regra = &de_novo.catalogo().item("MIN-15").expect("item").regra;
+        assert_eq!(tabelas_da_regra(regra)[0].linhas[0].valor, "11");
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn falha_de_gravacao_ao_salvar_mantem_rascunho_e_catalogo() {
+        let pasta = pasta_temporaria("tabelas-falha");
+        // O arquivo do catálogo é uma pasta: a troca do arquivo falha.
+        std::fs::create_dir_all(pasta.join(ARQUIVO)).expect("pasta");
+        let mut e = EstadoDoCatalogo {
+            caminho: Some(pasta.join(ARQUIVO)),
+            ..editando(None)
+        };
+        e.mudar_celula(0, 0, 1, "11");
+        let antes = e.catalogo().clone();
+        assert!(e.salvar_tabelas().is_err());
+        assert!(e.rascunho.is_some());
+        assert_eq!(e.catalogo(), &antes);
+        assert!(
+            e.mensagem().contains("Não foi possível gravar"),
+            "{}",
+            e.mensagem()
+        );
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn salvar_sem_mudar_nao_grava_e_o_arquivo_nao_muda() {
+        let pasta = pasta_temporaria("tabelas-igual");
+        let mut e = EstadoDoCatalogo::carregar(Some(&pasta));
+        let (bytes, _) = exportar(&catalogo(None), None);
+        e.ler_planilha("catalogo.xlsx", &bytes);
+        e.aplicar().expect("aplicar");
+        // Um arquivo com um espaço a mais: se o salvar regravasse, ele voltaria ao normal.
+        let arquivo = pasta.join(ARQUIVO);
+        let marcado = format!("{} ", std::fs::read_to_string(&arquivo).expect("arquivo"));
+        std::fs::write(&arquivo, &marcado).expect("marcar o arquivo");
+        e.abrir();
+        e.abrir_ficha("MIN-15").expect("ficha");
+        e.abrir_tabelas();
+        assert_eq!(e.salvar_tabelas(), Ok(false));
+        assert!(e.rascunho.is_none());
+        assert_eq!(e.mensagem(), "Nenhuma medida mudou.");
+        assert_eq!(std::fs::read_to_string(&arquivo).expect("arquivo"), marcado);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn previa_pendente_mantem_a_tabela_editada_depois_de_aplicar() {
+        let mut e = em_memoria(catalogo(None));
+        let (bytes, _) = exportar(&catalogo(None), None);
+        e.ler_planilha("igual.xlsx", &bytes);
+        assert!(e.tem_previa());
+        e.abrir_ficha("MIN-15").expect("ficha");
+        e.abrir_tabelas();
+        e.mudar_celula(0, 0, 1, "11");
+        assert_eq!(e.salvar_tabelas(), Ok(true));
+        e.aplicar().expect("aplicar");
+        let regra = &e.catalogo().item("MIN-15").expect("item").regra;
+        assert_eq!(tabelas_da_regra(regra)[0].linhas[0].valor, "11");
+    }
+
+    #[test]
+    fn marcar_e_levar_sao_recusados_com_a_edicao_aberta() {
+        let mut e = editando(None);
+        let antes = e.catalogo().clone();
+        assert_eq!(e.marcar(Some(marca())), Err(EDICAO_ABERTA.to_owned()));
+        assert_eq!(e.mensagem(), EDICAO_ABERTA);
+        let mut s = sessao_com_copia(&catalogo(None));
+        assert_eq!(
+            levar_ao_projeto(&mut e, &mut s),
+            Err(EDICAO_ABERTA.to_owned())
+        );
+        assert!(marcar_ferragem(&mut e, &mut s, None).is_err());
+        assert!(e.rascunho.is_some());
+        assert_eq!(e.catalogo(), &antes);
+        assert_eq!(
+            s.copias_da_ferragem("MIN-15", &RegraFuracao::minifix())
+                .iguais_sem_conferencia,
+            1
+        );
+    }
+
+    #[test]
+    fn cada_caminho_que_descarta_a_edicao_a_descarta() {
+        type Caminho = fn(&mut EstadoDoCatalogo);
+        let caminhos: [(&str, Caminho); 8] = [
+            ("cancelar", EstadoDoCatalogo::cancelar_tabelas),
+            ("fechar a ficha", EstadoDoCatalogo::fechar_ficha),
+            ("fechar a tela", EstadoDoCatalogo::fechar),
+            ("abrir a tela", EstadoDoCatalogo::abrir),
+            ("descartar a planilha", EstadoDoCatalogo::descartar_previa),
+            ("aplicar", |e| {
+                let _ = e.aplicar();
+            }),
+            ("abrir outra ficha", |e| {
+                let _ = e.abrir_ficha("MIN-20");
+            }),
+            ("ler outra planilha", |e| {
+                let (bytes, _) = exportar(&catalogo(None), None);
+                e.ler_planilha("outra.xlsx", &bytes);
+            }),
+        ];
+        for (nome, caminho) in caminhos {
+            let mut cat = catalogo(None);
+            cat.itens.push(ItemFerragem {
+                codigo: "MIN-20".into(),
+                nome: "Outra ferragem".into(),
+                ..minifix(None)
+            });
+            let mut e = em_memoria(cat);
+            e.abrir_ficha("MIN-15").expect("ficha");
+            e.abrir_tabelas();
+            caminho(&mut e);
+            assert!(e.rascunho.is_none(), "{nome} devia descartar a edição");
+        }
+        // Abrir pela exportação também descarta.
+        let mut e = editando(None);
+        e.abrir_pela_exportacao("MIN-15", "Ferragem");
+        assert!(e.rascunho.is_none());
+    }
+
+    #[test]
+    fn mensagem_do_salvar_diz_se_a_conferencia_saiu() {
+        // Sem conferência antes: a frase não aparece.
+        let mut e = editando(None);
+        e.mudar_celula(0, 0, 1, "11");
+        assert_eq!(e.salvar_tabelas(), Ok(true));
+        assert!(
+            !e.mensagem().contains("A conferência saiu"),
+            "{}",
+            e.mensagem()
+        );
+        assert!(e.mensagem().contains(AVISO_SEM_PASTA), "{}", e.mensagem());
+
+        // Com conferência antes: ela sai, e a frase manda conferir de novo.
+        let mut e = editando(Some(marca()));
+        e.mudar_celula(0, 0, 1, "11");
+        assert_eq!(e.salvar_tabelas(), Ok(true));
+        assert!(
+            e.mensagem()
+                .contains("A conferência saiu: confira de novo com a ficha técnica."),
+            "{}",
+            e.mensagem()
+        );
+        assert_eq!(
+            e.catalogo().item("MIN-15").expect("item").conferido_em,
+            None
+        );
+    }
+
+    #[test]
+    fn salvar_nao_muda_o_projeto_e_a_frase_so_aparece_com_copia_diferente() {
+        // Sem cópia no projeto: nenhuma frase sobre o projeto.
+        let mut e = editando(None);
+        e.mudar_celula(0, 0, 1, "11");
+        salvar_tabelas_da_ferragem(&mut e, &Sessao::nova()).expect("salvar");
+        assert!(
+            !e.mensagem().contains("O projeto aberto"),
+            "{}",
+            e.mensagem()
+        );
+
+        // Com a cópia de antes: ela segue igual, e a frase diz que continua com as medidas antigas.
+        let s = sessao_com_copia(&catalogo(None));
+        let mut e = editando(None);
+        e.mudar_celula(0, 0, 1, "11");
+        salvar_tabelas_da_ferragem(&mut e, &s).expect("salvar");
+        assert!(
+            e.mensagem()
+                .contains("O projeto aberto continua com as medidas antigas na cópia dele; móvel inserido daqui em diante usa as novas."),
+            "{}",
+            e.mensagem()
+        );
+        assert_eq!(
+            s.copias_da_ferragem("MIN-15", &RegraFuracao::minifix())
+                .iguais,
+            1
+        );
+    }
+
+    #[test]
+    fn ficha_mostra_o_botao_e_os_titulos_das_tres_regras() {
+        let s = Sessao::nova();
+        let mut e = em_memoria(catalogo(None));
+        e.abrir_ficha("MIN-15").expect("ficha");
+        let f = e.ficha_tela(&s).expect("ficha aberta");
+        assert!(f.pode_editar_tabelas);
+        assert!(f.tabelas.is_none());
+        e.abrir_tabelas();
+        let tabelas = e
+            .ficha_tela(&s)
+            .expect("ficha aberta")
+            .tabelas
+            .expect("em edição");
+        assert_eq!(tabelas.len(), 2);
+        assert_eq!(
+            tabelas[0].titulo,
+            "Profundidade do tambor por espessura da chapa"
+        );
+        assert_eq!(tabelas[0].cabecalho_limite, "Chapa a partir de (mm)");
+        assert_eq!(tabelas[0].cabecalho_valor, "Profundidade (mm)");
+        assert_eq!(tabelas[1].titulo, "Quantidade por profundidade da junção");
+        assert_eq!(tabelas[1].cabecalho_limite, "Até (mm)");
+        assert_eq!(tabelas[1].cabecalho_valor, "Quantidade");
+        assert!(tabelas[1].linhas[1].acima_disso);
+        assert!(!tabelas[1].linhas[0].acima_disso);
+
+        for (codigo, regra, titulo) in [
+            (
+                "CAN",
+                RegraFuracao::dobradica_caneco(),
+                "Quantidade por altura da porta",
+            ),
+            (
+                "LIG",
+                RegraFuracao::dobradica_de_ligacao(),
+                "Quantidade por altura da folha",
+            ),
+        ] {
+            let mut cat = catalogo(None);
+            cat.itens.push(item_com_regra(codigo, regra));
+            let mut e = em_memoria(cat);
+            e.abrir_ficha(codigo).expect("ficha");
+            assert!(e.ficha_tela(&s).expect("ficha").pode_editar_tabelas);
+            e.abrir_tabelas();
+            let tabelas = e.ficha_tela(&s).expect("ficha").tabelas.expect("em edição");
+            assert_eq!(tabelas.len(), 1);
+            assert_eq!(tabelas[0].titulo, titulo);
+        }
+    }
+
+    #[test]
+    fn regra_sem_tabela_nao_tem_o_botao() {
+        let mut e = em_memoria(catalogo_com_cavilha());
+        e.abrir_ficha("MIN-15").expect("ficha");
+        assert!(
+            !e.ficha_tela(&Sessao::nova())
+                .expect("ficha")
+                .pode_editar_tabelas
+        );
+        e.abrir_tabelas();
+        assert!(e.rascunho.is_none());
+    }
+
+    /// Dois minifix conferidos (MIN-A e MIN-B), com a chapa do catálogo.
+    fn catalogo_dois_minifix() -> CatalogoDaEmpresa {
+        CatalogoDaEmpresa {
+            materiais: vec![chapa()],
+            itens: vec![
+                ItemFerragem {
+                    codigo: "MIN-A".into(),
+                    nome: "Minifix A".into(),
+                    ..minifix(Some(marca()))
+                },
+                ItemFerragem {
+                    codigo: "MIN-B".into(),
+                    nome: "Minifix B".into(),
+                    ..minifix(Some(marca()))
+                },
+            ],
+            ..CatalogoDaEmpresa::default()
+        }
+    }
+
+    #[test]
+    fn editar_as_tabelas_do_segundo_minifix_na_tela_deixa_o_primeiro_intacto() {
+        let antes = catalogo_dois_minifix();
+        let mut e = em_memoria(antes.clone());
+        e.abrir_ficha("MIN-B").expect("ficha do segundo");
+        e.abrir_tabelas();
+
+        e.acrescentar_linha(1); // quantidade: entra antes da última ("acima disso")
+        e.mudar_celula(1, 1, 0, "900");
+        e.mudar_celula(1, 1, 1, "4");
+        e.mudar_celula(0, 0, 1, "13"); // tambor: 15 mm com 13 mm de profundidade
+        e.tirar_linha(0, 1); // tambor: tira a linha de 18 mm
+        assert_eq!(e.salvar_tabelas(), Ok(true));
+
+        let mut esperada = match &antes.item("MIN-B").unwrap().regra {
+            RegraFuracao::Minifix(m) => m.clone(),
+            outra => panic!("devia ser minifix, veio {outra:?}"),
+        };
+        esperada.profundidade_tambor = vec![modelo::ProfundidadeTambor {
+            espessura_minima: modelo::Medida::de_mm(15.0).unwrap(),
+            profundidade: modelo::Medida::de_mm(13.0).unwrap(),
+        }];
+        esperada.quantidade = modelo::TabelaQuantidade(vec![
+            modelo::FaixaQuantidade {
+                ate: modelo::Medida::de_mm(400.0),
+                quantidade: 2,
+            },
+            modelo::FaixaQuantidade {
+                ate: modelo::Medida::de_mm(900.0),
+                quantidade: 4,
+            },
+            modelo::FaixaQuantidade {
+                ate: None,
+                quantidade: 3,
+            },
+        ]);
+        let b = e.catalogo().item("MIN-B").expect("o segundo continua");
+        assert_eq!(b.regra, RegraFuracao::Minifix(esperada));
+        assert_eq!(b.revisao, 2);
+        assert_eq!(b.conferido_em, None);
+        assert_eq!(
+            e.catalogo().item("MIN-A"),
+            antes.item("MIN-A"),
+            "o primeiro minifix fica igual, com a conferência"
+        );
+    }
+
+    #[test]
+    fn acrescentar_e_tirar_linha_limpam_a_mensagem_do_erro_anterior() {
+        let mut e = editando(None);
+        e.mudar_celula(1, 0, 1, "0"); // quantidade zero: o salvar recusa e a mensagem cita a linha
+        assert!(e.salvar_tabelas().is_err());
+        assert!(
+            e.mensagem().contains("Quantidade, linha 1"),
+            "{}",
+            e.mensagem()
+        );
+
+        e.acrescentar_linha(0);
+        assert_eq!(e.mensagem(), "", "acrescentar limpa a mensagem");
+
+        assert!(e.salvar_tabelas().is_err());
+        assert!(!e.mensagem().is_empty());
+        e.tirar_linha(0, 1);
+        assert_eq!(e.mensagem(), "", "tirar limpa a mensagem");
+    }
+
+    #[test]
+    fn o_codigo_da_chapa_e_da_ferragem_novas_vem_antes_do_resto() {
+        let mut cat = catalogo(None);
+        cat.materiais[0].codigos_externos =
+            BTreeMap::from([("Leo (SP)".to_owned(), "L-1".to_owned())]);
+        cat.itens[0].codigos_externos = BTreeMap::from([("Leo (SP)".to_owned(), "L-9".to_owned())]);
+        assert_eq!(
+            detalhe_do_codigo(&cat, "MDF-B18", TipoDeItem::Chapa).expect("a chapa"),
+            "códigos: Leo (SP) L-1 · 18 mm · 2.750 × 1.850 mm · sem veio · revisão 1"
+        );
+        assert_eq!(
+            detalhe_do_codigo(&cat, "MIN-15", TipoDeItem::Ferragem).expect("a ferragem"),
+            "códigos: Leo (SP) L-9 · furação NÃO conferida · minifix · un · revisão 1"
+        );
+        // Cada tipo procura só no seu lado: a ferragem não é achada como chapa, nem o contrário.
+        assert!(detalhe_do_codigo(&cat, "MIN-15", TipoDeItem::Chapa).is_none());
+        assert!(detalhe_do_codigo(&cat, "MDF-B18", TipoDeItem::Ferragem).is_none());
+    }
+
+    #[test]
+    fn mesmo_codigo_em_chapa_e_em_ferragem_cada_linha_mostra_o_seu() {
+        let mut cat = catalogo(None);
+        cat.materiais[0].codigo = "X-1".into();
+        cat.materiais[0].codigos_externos =
+            BTreeMap::from([("Leo (SP)".to_owned(), "L-1".to_owned())]);
+        cat.itens[0].codigo = "X-1".into();
+        cat.itens[0].codigos_externos = BTreeMap::from([("Leo (SP)".to_owned(), "L-9".to_owned())]);
+        let da_chapa = detalhe_do_codigo(&cat, "X-1", TipoDeItem::Chapa).expect("a chapa");
+        assert_eq!(
+            da_chapa,
+            "códigos: Leo (SP) L-1 · 18 mm · 2.750 × 1.850 mm · sem veio · revisão 1"
+        );
+        let da_ferragem = detalhe_do_codigo(&cat, "X-1", TipoDeItem::Ferragem).expect("a ferragem");
+        assert_eq!(
+            da_ferragem,
+            "códigos: Leo (SP) L-9 · furação NÃO conferida · minifix · un · revisão 1"
+        );
     }
 }

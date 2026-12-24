@@ -1,4 +1,4 @@
-//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB019`, mais as `CH` do
+//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB019` e `FB025`, mais as `CH` do
 //! pacote `chapas`, num relatório só.
 //!
 //! | Código | O que confere | Nível |
@@ -9,11 +9,11 @@
 //! | FB004 | Furo com diâmetro fora das brocas do perfil | Erro só de usinagem |
 //! | FB005 | Profundidade (a que vai ao DXF, já com o desconto da fita) maior que a máxima da máquina | Erro só de usinagem |
 //! | FB006 | Usinagem numa face que a máquina não usina: vira operação de bancada | Aviso |
-//! | FB007 | Material, ferragem ou (se o perfil escreve a fita por código) fita sem código externo para o sistema do perfil | Aviso |
+//! | FB007 | Material (com a coluna `Material`), ferragem (com a coluna `Material`) ou fita (se o perfil escreve a fita por código e tem a coluna que a leva: de borda, de borda inclinada ou de fita da borda inclinada) sem código externo para o sistema do perfil | Aviso |
 //! | FB008 | Fita mais estreita que a espessura da chapa | Erro |
 //! | FB009 | Ferragem com regra de furação não conferida com a ficha técnica | Erro só de usinagem |
 //! | FB010 | Móvel gerado por versão do motor diferente da deste programa (anterior: recalcular; mais nova: atualizar o programa) | Erro |
-//! | FB011 | Medida escrita na lista (corte, final, espessura) com mais precisão que as casas do perfil | Aviso |
+//! | FB011 | Medida escrita na lista (corte, final, espessura, chapa) com mais precisão que as casas do perfil | Aviso |
 //! | FB012 | Ambiente sem código fixo, móvel sem número fixo ou chapa sem número fixo (o número da peça não é confiável) | Erro |
 //! | FB013 | Usinagem que o DXF não leva e que não é de bancada (rasgo ou rebaixo de borda, recorte sem a face principal usinada, furo de borda que não alcança a peça cortada, geometria degenerada) | Aviso |
 //! | FB014 | Furo fora do contorno de corte (círculo de face que não cabe, furo de borda além da borda): no nesting furaria a peça vizinha. Rasgo, rebaixo e recorte são recortados pelo contorno, sem erro | Erro só de usinagem |
@@ -27,6 +27,7 @@
 //! | FB022 | Peça pequena (menos de `area_da_peca_pequena` cm²) sem pele, ou com pele que não é menor que a chapa (sai sem pele): o vácuo segura pouco, uma por peça | Aviso |
 //! | FB023 | Chapa maior que a mesa, ou a fresa sai da mesa (centro fora de `0..tamanho`; com o comprimento da chapa em Y, os limites trocam): o refilo é menor que o raio da fresa, aumente o refilo | Erro (só o G-code) |
 //! | FB024 | Furo escareado na face principal: a trajetória faz reto (o escareado é de bancada), uma vez por peça, com a quantidade | Aviso |
+//! | FB025 | A lista não leva um dado da peça (borda inclinada, observação do arremate, ou veio na largura sem a coluna `Veio` e com o primeiro lado no comprimento) porque o perfil não tem a coluna: um aviso por dado, com os números das peças (até dez). Só com a lista ligada | Aviso |
 //! | PF001 | Perfil inválido (`Perfil::validar`): a trajetória não monta; a mensagem diz o campo | Erro (só o G-code) |
 //! | PF002 | Cadastro ou plano que a trajetória não tem: sem `maquina.corte`, sem arranjo livre (`plano.nesting`, a serra não tem espaço de fresa), ou plano de corte que não sai | Erro (só o G-code) |
 //! | IN001 | Erro interno: a conferência final da trajetória achou um movimento abaixo de `-(espessura + passar)` ou um rápido abaixo da altura segura. É defeito do programa, não do cadastro; a trajetória não sai | Erro (só o G-code) |
@@ -69,11 +70,13 @@ use modelo::{
 };
 
 use crate::exportar::sanear_nome;
+use crate::lista::{dados_da_chapa, lados_na_lista, observacao_do_arremate};
 use crate::peca::{PecaFabricacao, ferragens_do_projeto};
 use crate::perfil::{
-    ArquivoPor, CampoColuna, Canto, FitaComo, LadoDaPeca, MedidaEnviada, Perfil, TamanhoPeca,
+    ArquivoPor, CampoColuna, Canto, FitaComo, LadoDaPeca, MedidaEnviada, Perfil, PrimeiroLado,
+    TamanhoPeca,
 };
-use crate::plano_corte::orientacoes_que_cabem;
+use crate::plano_corte::{Orientacao, orientacao_do_veio, orientacoes_que_cabem};
 use crate::plano_dxf::{Destino, furo_de_borda, planejar};
 
 /// Gravidade de uma verificação.
@@ -185,7 +188,7 @@ impl Saidas {
 /// Um achado do relatório de fabricação (`FB...`) ou uma verificação `CH` do pacote `chapas`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verificacao {
-    /// `FB001`..`FB019`, ou `CH001`.. para as do pacote `chapas`.
+    /// `FB001`..`FB019` e `FB025`, ou `CH001`.. para as do pacote `chapas`.
     pub codigo: &'static str,
     pub nivel: Nivel,
     /// Diz o que está errado e o que fazer, com as medidas no texto.
@@ -326,7 +329,7 @@ fn medidas_enviadas(peca: &PecaFabricacao, perfil: &Perfil) -> (Medida, Medida) 
     }
 }
 
-/// Roda as verificações `FB001`..`FB019` do perfil sobre as peças e o projeto. A saída é
+/// Roda as verificações `FB001`..`FB019` e `FB025` do perfil sobre as peças e o projeto. A saída é
 /// determinística: por código e, dentro do código, na ordem das peças.
 pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -> Vec<Verificacao> {
     let mut v = Vec::new();
@@ -362,7 +365,7 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
     fb008(pecas, &mut v);
     fb009(projeto, pecas, &mut v);
     fb010(projeto, &mut v);
-    fb011(perfil, pecas, &mut v);
+    fb011(projeto, perfil, pecas, &mut v);
     fb012(pecas, &mut v);
     fb016(projeto, pecas, &mut v);
     if saidas.dxf || chapas {
@@ -371,6 +374,7 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
     if saidas.dxf {
         fb018(perfil, pecas, &mut v);
     }
+    fb025(projeto, perfil, pecas, &mut v);
     v
 }
 
@@ -777,27 +781,75 @@ fn fb019(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     }
 }
 
+/// As fitas que a lista escreve pelo código, na peça como a lista a escreve (girada, com o primeiro
+/// lado no sentido do veio). Cada coluna de borda leva só o lado dela; a coluna de borda inclinada
+/// leva todas as bordas inclinadas, e a de fita da borda inclinada só a principal. Uma coluna não
+/// puxa as fitas das outras.
+fn fitas_da_lista(perfil: &Perfil, p: &PecaFabricacao) -> Vec<Id<Material>> {
+    let tem = |campo: CampoColuna| perfil.lista.colunas.iter().any(|c| c.campo == campo);
+    let l = lados_na_lista(p, perfil.lista.primeiro_lado);
+    let lados = [
+        (CampoColuna::BordaYmin, l.c1),
+        (CampoColuna::BordaYmax, l.c2),
+        (CampoColuna::BordaXmin, l.l1),
+        (CampoColuna::BordaXmax, l.l2),
+    ];
+    let mut fitas: Vec<Id<Material>> = lados
+        .into_iter()
+        .filter(|(campo, _)| tem(*campo))
+        .filter_map(|(_, fita)| fita.map(|f| f.material))
+        .collect();
+    if tem(CampoColuna::BordaInclinada) {
+        fitas.extend(p.bordas_inclinadas.iter().map(|b| b.material));
+    }
+    if tem(CampoColuna::FitaDaBordaInclinada) {
+        fitas.extend(p.borda_inclinada_principal().map(|b| b.material));
+    }
+    fitas
+}
+
 fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     let Some(sistema) = perfil.identificacao.sistema_codigo_externo.as_deref() else {
         return;
     };
-    // O código externo só é escrito na lista (o orçamento usa os nomes do catálogo; etiqueta e
-    // DXF ainda não usam o código): com a lista desligada não há o que avisar, e aviso não
-    // aceito trava a exportação.
+    // O código externo é escrito na lista, nas etiquetas e no plano de corte; o orçamento usa os
+    // nomes do catálogo. Este aviso só olha a lista: com a lista desligada não há o que avisar (e
+    // aviso não aceito trava a exportação).
     if !perfil.identificacao.saidas.lista {
         return;
     }
+    // Onde a pessoa cadastra o código: a coluna do Marcenaria App, ou a aba da planilha do catálogo.
+    let onde = if sistema == crate::perfil::SISTEMA_MARCENARIA_APP {
+        "na coluna \"código no Marcenaria App\""
+    } else {
+        "na aba \"Códigos em outros sistemas\""
+    };
+    // O nome que a tela mostra: o do Marcenaria App como o catálogo o escreve.
+    let nome_do_sistema = if sistema == crate::perfil::SISTEMA_MARCENARIA_APP {
+        "Marcenaria App"
+    } else {
+        sistema
+    };
+    let conselho = format!(
+        "Cadastre o código {onde} da planilha do catálogo e use \"Trazer códigos do catálogo\". Se o item não é do catálogo ou tem outra medida lá, troque-o no móvel pelo do catálogo."
+    );
     // Código em branco vale como ausente: a lista também cai no nome do catálogo.
     let sem_codigo = |codigos: &BTreeMap<String, String>| {
         codigos.get(sistema).is_none_or(|c| c.trim().is_empty())
     };
-    // A fita só sai por código quando o perfil escreve a fita assim.
+    // Só avisa do que a lista escreve. O material sai por código só com a coluna `Material` (sem
+    // ela, sai o nome do catálogo, com ou sem código). A fita sai por código só com o perfil
+    // escrevendo a fita assim, e só as que a coluna de cada borda leva (ver `fitas_da_lista`).
+    let tem = |campo: CampoColuna| perfil.lista.colunas.iter().any(|c| c.campo == campo);
+    let tem_material = tem(CampoColuna::Material);
     let fita_por_codigo = perfil.lista.fita_como == FitaComo::Codigo;
     let mut usados: BTreeSet<Id<Material>> = BTreeSet::new();
     for p in pecas {
-        usados.insert(p.material);
+        if tem_material {
+            usados.insert(p.material);
+        }
         if fita_por_codigo {
-            usados.extend(p.fitas.iter().map(|(_, f)| f.material));
+            usados.extend(fitas_da_lista(perfil, p));
         }
     }
     for id in usados {
@@ -810,14 +862,14 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
                 "FB007",
                 Nivel::Aviso,
                 format!(
-                    "{tipo} \"{}\" não tem código para \"{sistema}\": sai o nome do catálogo. Cadastre o código externo para sair o do fornecedor.",
+                    "{tipo} \"{}\" não tem código para \"{nome_do_sistema}\": sai o nome do catálogo. {conselho}",
                     m.nome
                 ),
             ));
         }
     }
-    // A ferragem só leva o código na lista, e só quando o perfil inclui as ferragens nela.
-    if !perfil.lista.incluir_ferragens {
+    // A ferragem só leva o código na coluna `Material`, e só quando o perfil inclui as ferragens na lista.
+    if !perfil.lista.incluir_ferragens || !tem_material {
         return;
     }
     let itens: BTreeSet<Id<ItemFerragem>> = ferragens_do_projeto(projeto, perfil)
@@ -833,7 +885,7 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
                 "FB007",
                 Nivel::Aviso,
                 format!(
-                    "A ferragem \"{}\" não tem código para \"{sistema}\": sai o nome do catálogo. Cadastre o código externo para sair o do fornecedor.",
+                    "A ferragem \"{}\" não tem código para \"{nome_do_sistema}\": sai o nome do catálogo. {conselho}",
                     item.nome
                 ),
             );
@@ -867,9 +919,14 @@ fn fb008(pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     }
 }
 
-fn fb009(projeto: &Projeto, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
-    // item -> números das peças (sem repetir) que ele fura
-    let mut por_item: BTreeMap<Id<ItemFerragem>, Vec<&str>> = BTreeMap::new();
+/// As ferragens do projeto que furam alguma peça, conferidas ou não: item -> números das peças
+/// (sem repetir) que ele fura. Serve à trava FB009 e ao resumo (a seção de furação das
+/// ferragens).
+pub(crate) fn ferragens_que_furam<'a>(
+    projeto: &Projeto,
+    pecas: &'a [PecaFabricacao],
+) -> BTreeMap<Id<ItemFerragem>, Vec<&'a str>> {
+    let mut por_item: BTreeMap<Id<ItemFerragem>, Vec<&'a str>> = BTreeMap::new();
     for p in pecas {
         for u in &p.usinagens {
             let OrigemUsinagem::Ferragem(id) = u.origem() else {
@@ -878,17 +935,30 @@ fn fb009(projeto: &Projeto, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) 
             let Some(aplicada) = projeto.ferragens().obter(id) else {
                 continue;
             };
-            let Some(item) = projeto.itens_ferragem().obter(aplicada.item) else {
+            if projeto.itens_ferragem().obter(aplicada.item).is_none() {
                 continue;
-            };
-            if item.conferido_em.is_none() {
-                let numeros = por_item.entry(aplicada.item).or_default();
-                if !numeros.contains(&p.numero.as_str()) {
-                    numeros.push(p.numero.as_str());
-                }
+            }
+            let numeros = por_item.entry(aplicada.item).or_default();
+            if !numeros.contains(&p.numero.as_str()) {
+                numeros.push(p.numero.as_str());
             }
         }
     }
+    por_item
+}
+
+fn fb009(projeto: &Projeto, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    let por_item = ferragens_que_furam(projeto, pecas);
+    // Só as não conferidas com a ficha técnica entram no achado.
+    let por_item: BTreeMap<Id<ItemFerragem>, Vec<&str>> = por_item
+        .into_iter()
+        .filter(|(id, _)| {
+            projeto
+                .itens_ferragem()
+                .obter(*id)
+                .is_some_and(|item| item.conferido_em.is_none())
+        })
+        .collect();
     for (id, numeros) in por_item {
         let Some(item) = projeto.itens_ferragem().obter(id) else {
             continue;
@@ -903,7 +973,7 @@ fn fb009(projeto: &Projeto, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) 
             "FB009",
             Nivel::Erro,
             format!(
-                "A regra de furação de \"{}\" não foi conferida com a ficha técnica e fura {} peça(s) ({pecas_txt}). Confira no cadastro da ferragem; enquanto isso o DXF e a furação na etiqueta ficam bloqueados (lista e orçamento saem).",
+                "A regra de furação de \"{}\" não foi conferida com a ficha técnica e fura {} peça(s) ({pecas_txt}). Confira a furação no catálogo da empresa; enquanto isso o DXF e a furação na etiqueta ficam bloqueados (lista e orçamento saem).",
                 item.nome,
                 numeros.len()
             ),
@@ -940,8 +1010,9 @@ fn fb010(projeto: &Projeto, v: &mut Vec<Verificacao>) {
 }
 
 /// Toda medida que a lista do perfil escreve com menos casas do que a peça tem: colunas de
-/// corte, finais (a "enviada" do perfil) e espessura. Só quando o perfil liga a lista.
-fn fb011(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+/// corte, finais (a "enviada" do perfil), espessura e as da chapa inteira. Confere as medidas
+/// como a lista as escreve (com o primeiro lado). Só quando o perfil liga a lista.
+fn fb011(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     if !perfil.identificacao.saidas.lista {
         return;
     }
@@ -952,13 +1023,18 @@ fn fb011(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     );
     let corte = perfil.medidas.medida_enviada == MedidaEnviada::Corte;
     for p in pecas {
-        let (comp_env, larg_env) = medidas_enviadas(p, perfil);
+        // As medidas como a lista as escreve (com o primeiro lado do perfil).
+        let lados = lados_na_lista(p, perfil.lista.primeiro_lado);
+        let (comp_env, larg_env) = match perfil.medidas.medida_enviada {
+            MedidaEnviada::Final => (lados.comprimento_final, lados.largura_final),
+            MedidaEnviada::Corte => (lados.comprimento_corte, lados.largura_corte),
+        };
         let mut candidatas: Vec<(&str, Medida)> = Vec::new();
         if comp_corte {
-            candidatas.push(("comprimento de corte", p.comprimento_corte));
+            candidatas.push(("comprimento de corte", lados.comprimento_corte));
         }
         if larg_corte {
-            candidatas.push(("largura de corte", p.largura_corte));
+            candidatas.push(("largura de corte", lados.largura_corte));
         }
         // Com a medida enviada = corte, a coluna é a mesma de corte (não repete o aviso).
         // O rótulo segue a medida que a coluna escreve: com `medida_enviada = corte` a coluna
@@ -976,6 +1052,15 @@ fn fb011(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
         }
         if tem(CampoColuna::Espessura) {
             candidatas.push(("espessura", p.espessura));
+        }
+        // As da chapa inteira do cadastro, se a lista as escreve.
+        if let Some((comp_chapa, larg_chapa, _)) = dados_da_chapa(projeto, p.material) {
+            if tem(CampoColuna::ChapaComprimento) {
+                candidatas.push(("comprimento da chapa", comp_chapa));
+            }
+            if tem(CampoColuna::ChapaLargura) {
+                candidatas.push(("largura da chapa", larg_chapa));
+            }
         }
         let partes: Vec<String> = candidatas
             .into_iter()
@@ -1081,6 +1166,121 @@ fn fb018(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
             "A origem do perfil (canto {canto}, X ao longo do {eixo}) espelha a figura no DXF: a peça sai espelhada no arquivo. A máquina ou o fornecedor precisa ler com a mesma origem, senão os furos saem do lado errado. Faça uma peça de teste antes de produzir."
         ),
     ));
+}
+
+/// `FB025`: a lista não leva um dado que a peça tem. São três: a borda inclinada (canto diagonal
+/// com fita), a observação do arremate (sobra para recorte em obra) e o veio na largura, que sem a
+/// coluna `Veio` e com o primeiro lado no comprimento não aparece na lista (o fornecedor pode cortar
+/// com o veio atravessado). Um aviso por dado e por exportação (não por peça), com os números das
+/// peças (até dez, depois "e mais N"). Só com a lista ligada: sem ela não há lista que perca o dado.
+fn fb025(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    if !perfil.identificacao.saidas.lista {
+        return;
+    }
+    let tem = |campo: CampoColuna| perfil.lista.colunas.iter().any(|c| c.campo == campo);
+    // As duas colunas da borda inclinada (as do orçamento) levam só a maior borda da peça: a peça
+    // com uma borda só fica coberta por elas, a com duas ou mais não.
+    let duas_de_borda =
+        tem(CampoColuna::FitaDaBordaInclinada) && tem(CampoColuna::ComprimentoDaBordaInclinada);
+    let com_borda: Vec<&str> = if tem(CampoColuna::BordaInclinada) {
+        Vec::new()
+    } else {
+        pecas
+            .iter()
+            .filter(|p| match p.bordas_inclinadas.len() {
+                0 => false,
+                1 => !duas_de_borda,
+                _ => true,
+            })
+            .map(|p| p.numero.as_str())
+            .collect()
+    };
+    let com_observacao: Vec<&str> = if tem(CampoColuna::Observacao) {
+        Vec::new()
+    } else {
+        pecas
+            .iter()
+            .filter(|p| observacao_do_arremate(p).is_some())
+            .map(|p| p.numero.as_str())
+            .collect()
+    };
+    // Sem a coluna `Veio`, a lista só diz o sentido do veio pela ordem dos lados: com o primeiro lado
+    // no comprimento, a peça de veio na largura (chapa com veio) sai como está e o veio atravessa.
+    let na_largura: Vec<&str> =
+        if tem(CampoColuna::Veio) || perfil.lista.primeiro_lado != PrimeiroLado::Comprimento {
+            Vec::new()
+        } else {
+            pecas
+                .iter()
+                .filter(|p| {
+                    let tem_veio = dados_da_chapa(projeto, p.material)
+                        .is_some_and(|(_, _, com_veio)| com_veio);
+                    matches!(
+                        orientacao_do_veio(tem_veio, p.veio),
+                        Orientacao::Fixa { girada: true }
+                    )
+                })
+                .map(|p| p.numero.as_str())
+                .collect()
+        };
+    if !na_largura.is_empty() {
+        v.push(Verificacao::nova(
+            "FB025",
+            Nivel::Aviso,
+            format!(
+                "A lista não diz que o veio corre na largura de {} peça(s) ({}): o fornecedor pode cortar com o veio atravessado. Inclua a coluna Veio no perfil, ou use o primeiro lado no sentido do veio.",
+                na_largura.len(),
+                numeros_para_aviso(&na_largura)
+            ),
+        ));
+    }
+    // Com as duas colunas, só a peça de duas ou mais bordas fica de fora: o aviso diz que elas
+    // levam só a maior e pede a `BordaInclinada`, senão o usuário acha que a coluna já está lá.
+    let coluna_da_borda = if duas_de_borda {
+        "a coluna BordaInclinada (as colunas de fita e de comprimento da borda inclinada levam só a maior borda da peça)"
+    } else {
+        "a coluna de borda inclinada"
+    };
+    let achados = [
+        (
+            com_borda,
+            "a borda inclinada (canto diagonal com fita)",
+            coluna_da_borda,
+        ),
+        (
+            com_observacao,
+            "a observação do arremate (sobra para recorte em obra)",
+            "a coluna de observação",
+        ),
+    ];
+    for (numeros, dado, coluna) in achados {
+        if numeros.is_empty() {
+            continue;
+        }
+        v.push(Verificacao::nova(
+            "FB025",
+            Nivel::Aviso,
+            format!(
+                "A lista não leva {dado} de {} peça(s) ({}): o perfil não tem {coluna}. Inclua a coluna no perfil ou avise o fornecedor.",
+                numeros.len(),
+                numeros_para_aviso(&numeros)
+            ),
+        ));
+    }
+}
+
+/// Os números de peça de um aviso: até dez, separados por vírgula, e o resto como "e mais N".
+fn numeros_para_aviso(numeros: &[&str]) -> String {
+    let mut lista = numeros
+        .iter()
+        .take(10)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if numeros.len() > 10 {
+        lista.push_str(&format!(" e mais {}", numeros.len() - 10));
+    }
+    lista
 }
 
 fn fb012(pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {

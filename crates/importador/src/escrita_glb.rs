@@ -6,6 +6,8 @@
 //! - mantém o instanciamento de malhas compartilhadas por vários nós;
 //! - descarta nós ocultos (B15), recursos sem uso (B13) e nunca grava luzes ou emissão (B14);
 //! - converte coordenadas para metros (unidade do glTF 2.0) em `f32` indexado;
+//! - malha longe da origem (mais de 100 m) vai relativa ao centro da caixa, com o deslocamento na
+//!   matriz do nó; o filho de um nó assim leva `T(-c)`, para não andar junto com o pai;
 //! - grava `cor_base` (sRGB), `opacidade` e `vidro` em `material.extras.axiordos` para que o
 //!   leitor [`crate::gltf::ler_glb`] recupere exatamente os valores originais;
 //! - produz saída determinística byte a byte (mesma cena => mesmos bytes e mesmo SHA-256).
@@ -217,6 +219,19 @@ pub fn escrever_glb(cena: &Cena) -> Result<Vec<u8>, ErroEscritaGlb> {
     }
 
     // 5d. Nós visíveis na mesma ordem
+    // Cada filho visível de um nó deslocado por `c` recebe o compensador `T(-c)` na matriz, porque
+    // no glTF a matriz do pai vale para os filhos. Chave: índice do filho em `cena.nos`.
+    let mut compensacao: Vec<Option<[f64; 3]>> = vec![None; cena.nos.len()];
+    for &no_idx in &nos_visiveis {
+        let no = &cena.nos[no_idx];
+        if let Some(&c) = no.malha.and_then(|m| deslocamento_por_malha.get(&m)) {
+            for &f in &no.filhos {
+                if let Some(espaco) = compensacao.get_mut(f) {
+                    *espaco = Some(c);
+                }
+            }
+        }
+    }
     let mut nodes: Vec<NodeGlb> = Vec::with_capacity(nos_visiveis.len());
     for &no_idx in &nos_visiveis {
         let no = &cena.nos[no_idx];
@@ -230,6 +245,10 @@ pub fn escrever_glb(cena: &Cena) -> Result<Vec<u8>, ErroEscritaGlb> {
         let matrix = match no.malha.and_then(|m| deslocamento_por_malha.get(&m)) {
             Some(&c) => Some(com_deslocamento_da_malha(base.unwrap_or(IDENTIDADE), c)),
             None => base,
+        };
+        let matrix = match compensacao[no_idx] {
+            Some(c) => compensar_deslocamento_do_pai(matrix, c),
+            None => matrix,
         };
         nodes.push(NodeGlb {
             name: no.nome.clone(),
@@ -457,6 +476,20 @@ fn com_deslocamento_da_malha(m: [f64; 16], c: [f64; 3]) -> [f64; 16] {
         saida[12 + lin] = m[lin] * c[0] + m[4 + lin] * c[1] + m[8 + lin] * c[2] + m[12 + lin];
     }
     saida
+}
+
+/// `T(-c) · m`: o filho de um nó deslocado por `c` (metros) leva `-c` na translação, que desfaz o
+/// `T(c)` do pai. Só a translação muda, e a matriz `None` (identidade) passa a ter `T(-c)`. Sem
+/// deslocamento (`c` zero), a matriz volta igual.
+fn compensar_deslocamento_do_pai(matrix: Option<[f64; 16]>, c: [f64; 3]) -> Option<[f64; 16]> {
+    if c == [0.0; 3] {
+        return matrix;
+    }
+    let mut m = matrix.unwrap_or(IDENTIDADE);
+    for (lin, valor) in c.iter().enumerate() {
+        m[12 + lin] = normalizar_f64(m[12 + lin] - valor);
+    }
+    Some(m)
 }
 
 fn construir_malha_glb(

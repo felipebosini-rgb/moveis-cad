@@ -54,12 +54,13 @@ use crate::perfil::{ErroPerfil, Perfil};
 use crate::plano_corte::{ErroPlano, Plano, planejar};
 use crate::plano_pdf::gerar_plano_pdf;
 use crate::resumo::{
-    DadosDoResumo, FurosNaEtiqueta, ResumoChapas, ResumoDxf, ResumoEtiquetas, ResumoGcode,
-    ResumoPlano, escrever_resumo_com_gcode,
+    DadosDoResumo, FerragemQueFura, FurosNaEtiqueta, ResumoChapas, ResumoDxf, ResumoEtiquetas,
+    ResumoGcode, ResumoPlano, escrever_resumo_com_gcode,
 };
 use crate::saida_gcode::{SaidaGcode, gcode_do_projeto};
 use crate::verificacao::{
-    Nivel, Saidas, Verificacao, aviso_so_do_gcode, saidas_bloqueadas, verificar, verificar_chapas,
+    Nivel, Saidas, Verificacao, aviso_so_do_gcode, ferragens_que_furam, saidas_bloqueadas,
+    verificar, verificar_chapas,
 };
 
 /// O que foi exportado.
@@ -205,7 +206,7 @@ fn achados_com_gcode(mut verificacoes: Vec<Verificacao>) -> Vec<Verificacao> {
     verificacoes
 }
 
-/// A conferência das saídas que não são o G-code: as travas `FB001`..`FB019` e as `CH`. É a que a
+/// A conferência das saídas que não são o G-code: as travas `FB001`..`FB019`, `FB025` e as `CH`. É a que a
 /// trajetória chama ([`crate::trajetoria`]).
 pub(crate) fn verificar_sem_gcode(projeto: &Projeto, perfil: &Perfil) -> Vec<Verificacao> {
     let pecas = pecas_do_projeto(projeto, perfil);
@@ -469,6 +470,20 @@ pub fn exportar(
         .as_ref()
         .map(|saida| resumo_do_gcode(saida, &verificacoes, livres.gcode));
 
+    // As ferragens que furam peça, conferidas ou não, para a seção do resumo.
+    let furadas: Vec<FerragemQueFura> = ferragens_que_furam(projeto, &pecas)
+        .keys()
+        .filter_map(|id| {
+            let item = projeto.itens_ferragem().obter(*id)?;
+            Some(FerragemQueFura {
+                id: *id,
+                codigo: item.codigo.clone(),
+                nome: item.nome.clone(),
+                conferido_em: item.conferido_em.clone(),
+            })
+        })
+        .collect();
+
     let dados = DadosDoResumo {
         obra: &projeto.meta().nome,
         perfil,
@@ -484,6 +499,7 @@ pub fn exportar(
         etiquetas: resumo_etiquetas.as_ref(),
         plano: resumo_plano.as_ref(),
         chapas: resumo_chapas.as_ref(),
+        ferragens_que_furam: &furadas,
         arquivos: &arquivos,
     };
     let resumo = escrever_resumo_com_gcode(&dados, resumo_gcode.as_ref());

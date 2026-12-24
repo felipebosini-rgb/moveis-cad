@@ -394,8 +394,13 @@ pub fn data_valida(texto: &str) -> bool {
 // Prancha
 // ---------------------------------------------------------------------------------------
 
-/// Quantas pranchas um projeto aceita. Passando disso a validação recusa (arquivo hostil).
-pub const MAX_PRANCHAS: usize = 2_000;
+/// Quantas pranchas um projeto aceita. Passando disso a validação recusa (arquivo hostil). Teto de
+/// 5.000 porque cada prancha grava uma entrada `desenhos/<id>.json` e o leitor do `.axarq` aceita
+/// 10.000 entradas (`arquivo::Limites::max_entradas`): com 5.000 pranchas sobra metade para as vistas
+/// anotadas e os recursos. O caderno da marcenaria pode ter uma ficha por peça (D8, formato 26). O
+/// teto faz parte do formato 26: subir depois do lançamento faria o programa anterior recusar o
+/// arquivo que este grava.
+pub const MAX_PRANCHAS: usize = 5_000;
 
 /// Prancha do projeto. Mora na tabela `pranchas`.
 ///

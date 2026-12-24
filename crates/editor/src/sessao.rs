@@ -118,12 +118,16 @@ const TOLERANCIA_DO_EIXO: f64 = 0.05;
 mod a_definir;
 mod aparencia;
 mod cabideiro;
+mod codigos_externos;
+mod conferencia;
 use crate::materiais_do_acervo;
 pub use aparencia::{
     AplicacaoDoAcervo, ComodoParaRevestimento, ElegibilidadeRevestimento, MaterialDaSelecao,
 };
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
 pub use cabideiro::PainelDoCabideiro;
+pub use codigos_externos::ResumoDosCodigos;
+pub use conferencia::CopiasNoProjeto;
 pub use dados_do_projeto::DadosDoProjeto;
 pub use decoracao::{Alvo, ErroDecoracao, LIMITE_DE_POSICAO_MM, PASSO_DE_GIRO_DECORACAO_GRAUS};
 use fusivel::EstadoFusivelRender;
@@ -2899,6 +2903,7 @@ impl Sessao {
             linhas.extend(linhas_do_corte(cena, &plano));
         }
         linhas.extend(self.caixa_tracejada_da_edicao());
+        linhas.extend(self.linhas_das_guias());
         linhas.extend(self.linha_da_medida_livre());
         linhas.extend(self.linha_de_referencia_livre());
         linhas.extend(self.previa_do_desenho_livre());

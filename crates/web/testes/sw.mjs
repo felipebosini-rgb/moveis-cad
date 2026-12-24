@@ -23,12 +23,30 @@ class Request {
   constructor(entrada, init = {}) {
     this.url = new URL(entrada, BASE).href;
     this.cache = init.cache ?? 'default';
+    this.method = init.method ?? 'GET';
+    this.mode = init.mode ?? 'same-origin';
   }
 }
 
+// Uma resposta de mentira: o texto é o que a rede (ou o cache) devolveu.
+function resposta(texto) {
+  return { ok: true, texto, clone: () => resposta(texto) };
+}
+
+// O endereço sem a busca (`?v=...`), como o `ignoreSearch` do cache compara.
+function semBusca(url) {
+  const pura = new URL(url);
+  pura.search = '';
+  return pura.href;
+}
+
 // Roda o `codigo` do sw.js num ambiente de mentira. `falhar` lista os fins de URL que a rede recusa.
-function rodarServiceWorker(codigo, { falhar = [] } = {}) {
+// `guardadosIniciais`: [url, texto] já no cache da versão. `rede`: função (url) -> texto da rede; sem ela,
+// a rede está fora (cada pedido falha, como sem internet).
+function rodarServiceWorker(codigo, { falhar = [], guardadosIniciais = [], rede = null } = {}) {
   const pedidos = [];
+  const pedidosDeRede = [];
+  const guardados = new Map(guardadosIniciais.map(([url, texto]) => [url, resposta(texto)]));
   const cache = {
     addAll: async (lista) => {
       await Promise.all(
@@ -40,6 +58,18 @@ function rodarServiceWorker(codigo, { falhar = [] } = {}) {
           }
         }),
       );
+    },
+    match: async (pedido, opcoes = {}) => {
+      if (guardados.has(pedido.url)) return guardados.get(pedido.url);
+      if (opcoes.ignoreSearch) {
+        for (const [url, valor] of guardados) {
+          if (semBusca(url) === semBusca(pedido.url)) return valor;
+        }
+      }
+      return undefined;
+    },
+    put: async (pedido, valor) => {
+      guardados.set(pedido.url, valor);
     },
   };
   const ouvintes = {};
@@ -63,14 +93,29 @@ function rodarServiceWorker(codigo, { falhar = [] } = {}) {
       keys: async () => [],
       delete: async () => true,
     },
-    fetch: async () => {
-      throw new TypeError('sem rede neste teste');
+    fetch: async (pedido) => {
+      pedidosDeRede.push(pedido.url);
+      if (!rede) throw new TypeError('sem rede neste teste');
+      return resposta(rede(pedido.url));
     },
     console,
   };
   runInNewContext(codigo, contexto);
   return {
     pedidos,
+    pedidosDeRede,
+    guardados,
+    // Dispara o evento fetch de um pedido e devolve a resposta (ou o erro) que o sw.js entregou.
+    buscar: async (url) => {
+      let entregue;
+      ouvintes.fetch({
+        request: new Request(url),
+        respondWith: (promessa) => {
+          entregue = promessa;
+        },
+      });
+      return entregue;
+    },
     pulouEspera: () => pulouEspera,
     instalar: async () => {
       let espera;
@@ -123,6 +168,38 @@ try {
     await assert.rejects(sw.instalar(), /falha de rede/);
     assert.equal(sw.pulouEspera(), false, 'instalação falha: não pode assumir');
     console.log('ok: um item que falha derruba a instalação inteira');
+  }
+
+  // 3. O worker com `?v=` (hash do conteúdo) e o cache primeiro. O worker velho, sem `?v=`, está no cache.
+  const velho = [new URL('opfs-worker.js', BASE).href, 'VELHO'];
+  const comVersao = 'opfs-worker.js?v=x';
+  {
+    const sw = rodarServiceWorker(gerado, { guardadosIniciais: [velho], rede: () => 'NOVO' });
+    const recebida = await sw.buscar(comVersao);
+    assert.equal(recebida.texto, 'NOVO', 'com rede: responde o da rede, não o do cache sem ?v=');
+    assert.deepEqual(sw.pedidosDeRede, [new URL(comVersao, BASE).href]);
+    assert.equal(sw.guardados.get(new URL(comVersao, BASE).href).texto, 'NOVO', 'a rede guarda a resposta');
+    console.log('ok: com rede, opfs-worker.js?v=x vem da rede');
+  }
+  {
+    const sw = rodarServiceWorker(gerado, { guardadosIniciais: [velho] });
+    const recebida = await sw.buscar(comVersao);
+    assert.equal(recebida.texto, 'VELHO', 'sem rede: responde o que está no cache');
+    console.log('ok: sem rede, opfs-worker.js?v=x responde o do cache');
+  }
+  {
+    const sw = rodarServiceWorker(gerado);
+    await assert.rejects(sw.buscar(comVersao), /sem rede neste teste/, 'sem rede e sem nada no cache: erro');
+    console.log('ok: sem rede e sem nada no cache, erro');
+  }
+  {
+    const sw = rodarServiceWorker(gerado, { guardadosIniciais: [velho], rede: () => 'NOVO' });
+    const exato = new URL(comVersao, BASE).href;
+    sw.guardados.set(exato, resposta('EXATO'));
+    const recebida = await sw.buscar(comVersao);
+    assert.equal(recebida.texto, 'EXATO', 'com a URL exata no cache: responde dela, sem rede');
+    assert.deepEqual(sw.pedidosDeRede, [], 'a rede não é pedida quando a URL exata está no cache');
+    console.log('ok: URL exata no cache responde sem rede');
   }
 } finally {
   await rm(pasta, { recursive: true, force: true });

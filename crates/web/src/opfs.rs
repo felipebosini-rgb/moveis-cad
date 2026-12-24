@@ -35,8 +35,27 @@ use crate::guarda::{Guarda, Operacao, Saida, Situacao};
 use crate::prazo::{Acao, Acompanhamento, INTERVALO_MS, LIMITE_OCUPADO_MS, Motivo};
 use crate::projetos::EXTENSAO;
 
-/// O caminho do worker na pasta do build (o trunk o copia por `data-trunk rel="copy-file"`).
-const CAMINHO_WORKER: &str = "opfs-worker.js";
+/// FNV-1a de 64 bits: o hash do conteúdo do worker, que vai na URL (`?v=`). O nome do arquivo não muda
+/// entre versões, e sem o hash o navegador (e o cache do service worker) entregaria o worker velho.
+pub const fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut i = 0;
+    while i < bytes.len() {
+        hash ^= bytes[i] as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        i += 1;
+    }
+    hash
+}
+
+/// O hash do `opfs-worker.js` deste build (o arquivo entra no binário).
+const HASH_WORKER: u64 = fnv1a64(include_bytes!("../opfs-worker.js"));
+
+/// O caminho do worker na pasta do build: `opfs-worker.js?v=<hash de 16 dígitos>`. O trunk copia o arquivo
+/// por `data-trunk rel="copy-file"`; o `?v=` muda com o conteúdo, então uma versão nova não pega a velha.
+fn caminho_worker() -> String {
+    format!("opfs-worker.js?v={HASH_WORKER:016x}")
+}
 
 /// Prazos de um pedido, contados a partir de quando o worker o começa (não da hora em que a página o
 /// envia: o tempo na fila é coberto pelos pings, ver `crate::prazo`). A carga inicial (a lista dos
@@ -269,7 +288,7 @@ impl ArmazenamentoOpfs {
 /// Abre o armazenamento: sobe o worker e lista os projetos guardados. `on_mudanca` é chamado a cada
 /// operação enfileirada, confirmada ou falha, e quando o armazenamento para, com a situação nova.
 pub async fn abrir(on_mudanca: Rc<dyn Fn(Situacao)>) -> Result<ArmazenamentoOpfs, String> {
-    let worker = Worker::new(CAMINHO_WORKER)
+    let worker = Worker::new(&caminho_worker())
         .map_err(|_| "Este navegador não consegue guardar projetos neste iPad.".to_owned())?;
     let esperando: Rc<RefCell<HashMap<u64, Pendente>>> = Rc::new(RefCell::new(HashMap::new()));
     let guarda = Rc::new(RefCell::new(Guarda::nova(Box::new(PonteWorker {
@@ -653,4 +672,35 @@ fn objeto(pares: &[(&str, JsValue)]) -> JsValue {
 /// A propriedade `nome` de um objeto JavaScript (`undefined` se não existe).
 fn campo(valor: &JsValue, nome: &str) -> JsValue {
     Reflect::get(valor, &JsValue::from_str(nome)).unwrap_or(JsValue::UNDEFINED)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fnv1a64_do_vazio_e_o_deslocamento_inicial() {
+        assert_eq!(fnv1a64(b""), 0xcbf2_9ce4_8422_2325);
+    }
+
+    #[test]
+    fn fnv1a64_de_a() {
+        assert_eq!(fnv1a64(b"a"), 0xaf63_dc4c_8601_ec8c);
+    }
+
+    #[test]
+    fn caminho_do_worker_leva_o_hash_de_16_digitos_do_arquivo() {
+        let caminho = caminho_worker();
+        let (arquivo, hash) = caminho.split_once("?v=").expect("o caminho tem ?v=");
+        assert_eq!(arquivo, "opfs-worker.js");
+        assert_eq!(hash.len(), 16);
+        assert!(
+            hash.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        );
+        assert_eq!(
+            hash,
+            format!("{:016x}", fnv1a64(include_bytes!("../opfs-worker.js")))
+        );
+    }
 }

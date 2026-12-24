@@ -90,10 +90,21 @@ A thread da página não toca no OPFS; ela conversa com o worker por mensagens.
   `move()`. Se o `move` falhar, o worker confere que o `.tmp` ainda existe (se não existe, o `move` já trocou
   e nada é apagado), apaga o destino e tenta de novo. Se o segundo `move` também falhar, o `.tmp` fica com o
   conteúdo novo inteiro. Se o `move` não existir no navegador, a escrita vai direto no arquivo definitivo.
+  Um `.tmp` que já tem exatamente os bytes pedidos (uma troca que parou antes do `move`) não é reescrito: a troca
+  segue com ele, e assim a única cópia boa nunca é cortada. Se a leitura desse `.tmp` falha, a gravação dá erro e o
+  `.tmp` fica como está (não é reescrito nem apagado). Se a escrita do `.tmp` falha, o `.tmp` cortado é
+  apagado e o erro da escrita sai. Se o próprio apagar também falhar, o erro sai do mesmo jeito e o `.tmp` cortado
+  pode ficar. Um app encerrado no meio da escrita também pode deixar um `.tmp` cortado. Enquanto o definitivo
+  existe, a promoção não o toca; quando o definitivo falta, a próxima abertura promove o `.tmp`, e um arquivo
+  cortado não abre. Esse caso não é tratado pelo código e fica em aberto. Um diário (`.recuperacao`) cuja promoção
+  falha, com o definitivo faltando, não é tratado como ausente: a abertura diz o erro, e a página não cria um diário
+  vazio por cima do temporário. Reabrir tenta a promoção de novo.
 - **Abertura com reserva:** com a posse de escrita, cada `<arquivo>.tmp` cujo arquivo falta vira o arquivo
   (`move`) antes de ser lido, então o diário de uma troca interrompida aparece com os passos. Se o `.axarq`
   sumiu ou não abre e existe um `.axarq.tmp` íntegro, a abertura usa o temporário e avisa ("cópia de
-  reserva"). Se o arquivo novo está no lugar, a troca é completada; se não, fica como estava. Exportar pela
+  reserva"). Se o arquivo novo está no lugar, a troca é completada; se não, fica como estava. Logo antes do `move`
+  a promoção confere de novo que o definitivo falta: se ele apareceu enquanto o temporário esperava, o temporário
+  fica como está. Exportar pela
   lista também usa o temporário quando só ele existe.
 - **Apagar:** remove o `.axarq`, o `.axarq.tmp`, o diário e as cópias `.recuperacao.*` do projeto.
 - **Prazos (`src/prazo.rs`, decisão pura; `src/opfs.rs` só liga os fios):** o prazo de um pedido conta a
@@ -120,11 +131,28 @@ A thread da página não toca no OPFS; ela conversa com o worker por mensagens.
   operação ainda na fila, essa última alteração pode se perder. O diário de recuperação cobre o caso
   de reabrir a aba.
 - **Suporte no Safari:** `FileSystemHandle.move` e `createSyncAccessHandle` aparecem no MDN com suporte
-  no Safari a partir da 15.2 (iOS e iPadOS). Não está confirmado no iPad real se o `move` sobrescreve
-  o destino. Por isso o caminho de falha (apagar o destino e tentar de novo) está implementado.
+  no Safari a partir da 15.2 (iOS e iPadOS). O `move` sobre destino existente está confirmado no código-fonte e no
+  teste do WebKit (LayoutTests/storage/filesystemaccess/resources/handle-move.js); falta o aparelho real. Por isso o
+  caminho de falha (apagar o destino e tentar de novo) está implementado.
+  No Safari a assinatura é `move(pasta, nome)`, os dois obrigatórios (com só o nome: "Not enough arguments"); o
+  worker chama sempre por `renomear`, e o teste imita a assinatura do WebKit no worker servido (`IMITACAO_WEBKIT` em `testes/opfs.mjs`).
+- **Worker velho no cache:** o worker é pedido como `opfs-worker.js?v=<hash>` (FNV-1a de 64 bits do arquivo, em `src/opfs.rs`),
+  então uma versão nova não pega a velha. O `sw.js` procura a URL exata, depois a rede; só sem rede cai na busca sem `?v=`.
+  Se a rede cai entre o `.wasm` e o worker, na primeira abertura de uma versão nova, a página pode receber o worker da
+  versão anterior; recarregar com internet resolve.
+- **Nome com acento:** o Safari lista "ó" como "o" + acento (NFD). O worker dá aos nomes a forma NFC (a que o app grava) ao
+  listar e ao comparar, e a página normaliza o nome escolhido e o digitado em "Novo projeto" antes de virar nome base.
+  O teste imita o NFD no worker servido (`IMITACAO_NFD` em `testes/opfs.mjs`).
+- **Escrita curta:** se o aparelho grava menos bytes que o total (sem espaço), a gravação dá erro e a troca não acontece:
+  o `.axarq` antigo fica inteiro. O `.tmp` cortado é apagado (ver "Gravação atômica"), e o
+  definitivo antigo não é tocado. No diário, o `acrescentar` desfaz o pedaço
+  (trunca ao tamanho de antes).
+- **Chamadas do sync access handle:** `truncate`, `getSize`, `flush` e `close` são aguardados (Safari antigo devolve promessa).
+- **Pasta do OPFS:** `pastaDoProjeto` pede a pasta a cada operação e não guarda a promessa: uma falha não fica presa, e o
+  Safari pode ter fechado o handle com o app em segundo plano.
 - **Testes de falha:** o worker aceita mensagens `{tipo: "teste", ...}` (atraso, falha forçada de
   operação, de `move` ou da posse, falha forçada da reserva `falharReserva`, atraso da promoção de
-  temporários `atrasoPromocaoMs`, morrer, operação presa `prenderProxima`, limite de operação parada
+  temporários `atrasoPromocaoMs`, falha da pasta `falharPasta`, escrita curta `escritaCurta`, leitura recusada `falharLeitura`, morrer, operação presa `prenderProxima`, limite de operação parada
   `limiteOcupadoMs`, salto do relógio `saltarRelogioMs`). Elas só valem quando enviadas explicitamente. O teste do navegador instala o gancho com
   `addInitScript`; o app de produção não envia essas mensagens. `limiteOcupadoMs` só faz o pong trazer
   `limiteMs`; sem ela, o limite é o padrão de 60 s.

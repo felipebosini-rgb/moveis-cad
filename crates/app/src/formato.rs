@@ -156,6 +156,7 @@ pub fn ferramenta_do_id(id: &str) -> Option<Ferramenta> {
         "borracha" => Ferramenta::Borracha,
         "empurrar" => Ferramenta::Puxar,
         "deslocar" => Ferramenta::Offset,
+        "mover" => Ferramenta::Mover,
         _ => return None,
     })
 }
@@ -252,6 +253,18 @@ mod testes {
             (info.id, info.nome, info.medida),
             ("deslocar", "Contorno paralelo", "Distância")
         );
+    }
+
+    #[test]
+    fn mover_tem_o_id_da_paleta_e_a_medida_de_distancia() {
+        // O Mover (2D, parte C) é o botão "mover" da paleta, com a tecla M; a caixa diz "Distância".
+        assert_eq!(ferramenta_do_id("mover"), Some(Ferramenta::Mover));
+        let info = info(Ferramenta::Mover, EsquemaMouse::SketchUp);
+        assert_eq!(
+            (info.id, info.nome, info.medida),
+            ("mover", "Mover", "Distância")
+        );
+        assert!(info.dica.contains("Enter"), "{}", info.dica);
     }
 
     #[test]

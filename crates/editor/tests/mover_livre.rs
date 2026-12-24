@@ -438,3 +438,62 @@ fn a_previa_do_mover_segue_o_cursor_e_a_caixa_nos_seis_arranjos() {
         );
     }
 }
+
+/// O volume do objeto (m³), pela soma dos tetraedros das faces: só para ver que a caixa mudou de tamanho.
+fn volume_do_objeto(s: &Sessao, id: Id<ObjetoLivre>) -> f64 {
+    let m = de_geometria(&geometria_de(s, id)).unwrap().0;
+    let md = m.modelo();
+    let mut total = 0.0;
+    for f in md.faces.values() {
+        let p: Vec<DVec3> = f.outer.iter().map(|i| md.vertices[i].p).collect();
+        for k in 1..p.len() - 1 {
+            total += p[0].dot(p[k].cross(p[k + 1])) / 6.0;
+        }
+    }
+    total
+}
+
+#[test]
+fn gravar_o_mover_pelo_clique_e_um_passo_de_desfazer_nos_seis_arranjos() {
+    // Prova 2 do contrato (o destino por clique, com Δ de 100 mm): topo escolhido, partida numa ponta, trava Z. Um passo; desfazer volta à
+    // geometria de antes; refazer volta à movida. O volume da caixa passa de 0,241920 para 0,275520 m³ (0,82 m de alto).
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        escolher_o_topo(&mut s, id);
+        let versao = s.versao_do_projeto();
+        let antes = geometria_de(&s, id);
+        let volume_antes = volume_do_objeto(&s, id);
+        pegar_a_ponta_do_topo(&mut s, id);
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        // O destino é o clique em z = 0,82 (0,10 m acima da partida), com a trava Z; a caixa fica vazia.
+        let destino = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.82));
+        s.fita_mover(destino.0, destino.1);
+        s.clicar_em(0, destino.0, destino.1, Modificadores::default());
+        assert!(
+            s.status().contains("Movido 100 mm."),
+            "{nome}: sem a frase de gravado: {}",
+            s.status()
+        );
+        assert!(
+            !s.mover_tem_pegada(),
+            "{nome}: a partida sobreviveu ao gravar"
+        );
+        assert_eq!(s.escolhidos_livres().len(), 1, "{nome}: a escolha mudou");
+        assert_eq!(
+            s.versao_do_projeto(),
+            versao + 1,
+            "{nome}: não foi um passo só"
+        );
+        let depois = geometria_de(&s, id);
+        assert_ne!(depois, antes, "{nome}: a geometria não mudou");
+        let volume_depois = volume_do_objeto(&s, id);
+        assert!(
+            (volume_depois - 0.275520).abs() < 1e-6,
+            "{nome}: volume {volume_depois} em vez de 0,275520 (antes {volume_antes})"
+        );
+        s.desfazer();
+        assert_eq!(geometria_de(&s, id), antes, "{nome}: o desfazer não voltou");
+        s.refazer();
+        assert_eq!(geometria_de(&s, id), depois, "{nome}: o refazer não voltou");
+    }
+}

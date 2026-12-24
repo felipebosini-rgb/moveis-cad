@@ -5,12 +5,12 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use modelo_livre::transformar::Previa;
-use modelo_livre::{AlvoRef, AlvosLivres, DVec3};
+use modelo_livre::transformar::{Previa, transformar};
+use modelo_livre::{AlvoRef, AlvosLivres, DMat4, DVec3};
 use vista3d::matematica::V3;
 
 use super::Sessao;
-use super::desenho_livre::MESMO_PONTO_M;
+use super::desenho_livre::{MESMO_PONTO_M, PRAZO_DA_ACAO};
 use super::edicao_livre::Pecas;
 use super::puxar_livre::COR_DA_PREVIA;
 use crate::escolha::{self, Escolha};
@@ -21,7 +21,9 @@ use crate::plano_de_desenho::{EIXOS_DO_OBJETO, direcao_da_medida, ponto_do_desen
 
 const MENSAGEM_SEM_ALVO: &str =
     "Clique em cima do que quer mover, ou escolha antes com Selecionar.";
+const NOME_DO_PASSO: &str = "Mover";
 const SEM_DIRECAO: &str = "Aponte a direção antes de digitar a distância.";
+const DISTANCIA_ZERO: &str = "A distância é zero: nada foi movido.";
 
 /// O que o Mover guarda entre um clique e outro.
 #[derive(Debug, Default)]
@@ -122,15 +124,29 @@ impl Sessao {
     /// O clique do Mover com a captura dada (a do cursor, ou a do aperto de um arrasto). Sem pegada, pega o escolhido
     /// ou o que está sob o cursor e marca a partida. Com pegada, o destino (ainda não feito).
     pub(crate) fn clicar_mover_com(&mut self, pos: (f64, f64), captura: Option<Captura>) {
+        if self.mover_tem_pegada() {
+            // Com a partida marcada, o clique é o destino. Sem captura, não faz nada (como a Linha); o clique usa o
+            // cursor mesmo com número na caixa.
+            let Some(captura) = captura else {
+                return;
+            };
+            let Some(partida) = self
+                .edicao_livre
+                .as_ref()
+                .and_then(|e| e.transformar.pegada.as_deref())
+                .map(|p| p.partida)
+            else {
+                return;
+            };
+            self.gravar_mover(delta_do_cursor(partida, &captura));
+            return;
+        }
         let Some(pecas) = self.pecas_da_edicao() else {
             return;
         };
         let Some(e) = self.edicao_livre.as_ref() else {
             return;
         };
-        if e.transformar.pegada.is_some() {
-            return;
-        }
         let (alvos, temporaria): (Vec<AlvoRef>, bool) = if e.escolhidos.is_empty() {
             (sob_o_cursor(&pecas, pos).into_iter().collect(), true)
         } else {
@@ -169,6 +185,59 @@ impl Sessao {
         }
         self.mensagem.clear();
         self.atualizar_previa_do_mover();
+    }
+
+    /// Grava o Mover de `delta` (metros do objeto) sobre os alvos da pegada, num passo "Mover". Recusado, a pegada e a
+    /// caixa ficam e a mensagem diz por quê (a frase do erro, sem outra). Gravado, a partida, a caixa e a trava saem; a
+    /// escolha fica como estava e a ferramenta segue ativa.
+    fn gravar_mover(&mut self, delta: DVec3) -> bool {
+        if delta.length() < MESMO_PONTO_M {
+            self.mensagem = DISTANCIA_ZERO.to_owned();
+            return false;
+        }
+        let Some(objeto) = self.editando_livre() else {
+            return false;
+        };
+        let Some(alvos) = self
+            .edicao_livre
+            .as_ref()
+            .and_then(|e| e.transformar.pegada.as_deref())
+            .map(|p| p.alvos.clone())
+        else {
+            return false;
+        };
+        let resultado = self.gravar_acao_livre(objeto, NOME_DO_PASSO, |m| {
+            transformar(
+                m,
+                &alvos,
+                DMat4::from_translation(delta),
+                Some(PRAZO_DA_ACAO),
+            )
+            .map(|r| {
+                let mudou = r.mudou;
+                (r, mudou)
+            })
+        });
+        match resultado {
+            Err(erro) => {
+                self.mensagem = erro.to_string();
+                false
+            }
+            Ok(None) => {
+                self.mensagem = DISTANCIA_ZERO.to_owned();
+                false
+            }
+            Ok(Some(_)) => {
+                if let Some(e) = self.edicao_livre.as_mut() {
+                    e.transformar = Default::default();
+                    e.desenho = Default::default();
+                    e.inferencia = Default::default();
+                    e.caixa.limpar();
+                }
+                self.mensagem = format!("Movido {}.", formatar_mm(delta.length() * 1000.0));
+                true
+            }
+        }
     }
 
     /// O rodapé do Mover: sem pegada, o passo da partida; com ela, a distância corrente e o passo do destino. Como no

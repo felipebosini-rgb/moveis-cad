@@ -1160,7 +1160,7 @@ impl Sessao {
             e.puxar.pegada = None;
             e.offset.pegada = None;
             e.offset.recusado = false;
-            e.puxar.recusado_no_limite = false;
+            e.puxar.cabe_menor = false;
             e.caixa.limpar();
             if soltou_a_face {
                 self.mensagem.clear();

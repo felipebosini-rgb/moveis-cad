@@ -20,10 +20,11 @@ use crate::maquina::ConfigMaquina;
 /// Versão do formato JSON do perfil. Sobe quando um campo muda de sentido.
 ///
 /// A 2 é a dos campos da lista sem cabeçalho, do primeiro lado no sentido do veio, da coluna de
-/// texto fixo e das colunas e textos novos. O programa antigo os ignoraria e os apagaria ao salvar,
-/// então ele precisa recusar o arquivo. O perfil que não usa nada disso grava 1 (ver
+/// texto fixo e das colunas e textos novos. A 3 é a da marca de teste e do que conferir no destino.
+/// O programa antigo ignoraria esses campos e os apagaria ao salvar, então ele precisa recusar o
+/// arquivo (o "não testado" sumiria). O perfil que não usa nada disso grava 1 ou 2 (ver
 /// [`Perfil::versao_necessaria`]).
-pub const VERSAO_FORMATO_PERFIL: u32 = 2;
+pub const VERSAO_FORMATO_PERFIL: u32 = 3;
 
 /// Nome do sistema do Marcenaria App em `codigos_externos` (o mesmo de `catalogo::SISTEMA_MARCENARIA_APP`).
 /// Constante própria: `fabricacao` não depende de `catalogo`, e o `app` tem um teste de que as duas são iguais.
@@ -122,6 +123,25 @@ pub struct Perfil {
     /// arquivo. Nada dela entra em conta nenhuma. Não é escrito no JSON quando `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ficha_da_maquina: Option<FichaDaMaquina>,
+    /// O que só o programa de destino confirma (o formato foi montado pela documentação publicada, sem teste
+    /// lá). Um ponto por item, em frase inteira. Vazio = nada a dizer, e não é escrito no JSON.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conferir_no_destino: Vec<String>,
+    /// Quem importou a lista deste perfil no destino, quando, e o que viu. `None` = ninguém marcou. Não é
+    /// escrito no JSON quando `None`. Mudar o que a lista escreve tira a marca (ver [`Perfil::escreve_a_mesma_lista`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub situacao_do_teste: Option<SituacaoDoTeste>,
+}
+
+/// Quem testou a lista deste perfil no programa de destino, e o que aconteceu (ver [`Perfil::situacao_do_teste`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SituacaoDoTeste {
+    /// O que foi testado e o que aconteceu.
+    pub texto: String,
+    /// `AAAA-MM-DD`.
+    pub data: String,
+    pub quem: String,
 }
 
 /// O que o arquivo de máquina diz além do cadastro (ver [`crate::arquivo_de_maquina`]).
@@ -1040,6 +1060,28 @@ fn erro(campo: &str, mensagem: impl Into<String>) -> ErroPerfil {
     }
 }
 
+/// Texto de uma linha só, sem controle, com até `limite` caracteres (o `resumo.txt` tem uma linha por item).
+fn so_uma_linha_ate(texto: &str, limite: usize) -> bool {
+    !texto.chars().any(char::is_control) && texto.chars().count() <= limite
+}
+
+/// `AAAA-MM-DD`: formato, mês de 1 a 12 e dia de 1 a 31. O calendário não é conferido (31 de fevereiro passa).
+fn e_data_aaaa_mm_dd(texto: &str) -> bool {
+    let b = texto.as_bytes();
+    if b.len() != 10 {
+        return false;
+    }
+    let digitos = [0, 1, 2, 3, 5, 6, 8, 9]
+        .iter()
+        .all(|&i| b[i].is_ascii_digit());
+    if !digitos || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let mes: u32 = texto[5..7].parse().unwrap_or(0);
+    let dia: u32 = texto[8..10].parse().unwrap_or(0);
+    (1..=12).contains(&mes) && (1..=31).contains(&dia)
+}
+
 impl Perfil {
     /// Liga o que a CNC precisa: arranjo livre com a fresa do cadastro, usinagem antes da fita na face
     /// principal, rasgo com fresa e a saída de G-code. O resto do perfil fica como está, inclusive a
@@ -1099,6 +1141,7 @@ impl Perfil {
         self.validar_usinagem(&mut erros);
         self.validar_etiquetas(&mut erros);
         self.validar_plano(&mut erros);
+        self.validar_teste(&mut erros);
         if let Some(maquina) = &self.maquina {
             crate::maquina::validar(maquina, &mut erros);
         }
@@ -1341,6 +1384,49 @@ impl Perfil {
         }
     }
 
+    /// A marca de teste e o que conferir no destino (formato 3). O texto vai para o `resumo.txt`, que
+    /// tem uma linha por item: por isso nada de quebra de linha nem de controle.
+    fn validar_teste(&self, erros: &mut Vec<ErroPerfil>) {
+        if self.conferir_no_destino.len() > 20 {
+            erros.push(erro(
+                "conferir_no_destino",
+                "use no máximo 20 pontos para conferir",
+            ));
+        }
+        for (i, ponto) in self.conferir_no_destino.iter().enumerate() {
+            let campo = format!("conferir_no_destino[{i}]");
+            if ponto.trim().is_empty() {
+                erros.push(erro(&campo, "ponto vazio"));
+            } else if !so_uma_linha_ate(ponto, 300) {
+                erros.push(erro(&campo, "use até 300 caracteres, numa linha só"));
+            }
+        }
+        if let Some(situacao) = &self.situacao_do_teste {
+            if situacao.quem.trim().is_empty() {
+                erros.push(erro("situacao_do_teste.quem", "diga quem testou"));
+            } else if !so_uma_linha_ate(&situacao.quem, 80) {
+                erros.push(erro(
+                    "situacao_do_teste.quem",
+                    "use até 80 caracteres, numa linha só",
+                ));
+            }
+            if situacao.texto.trim().is_empty() {
+                erros.push(erro("situacao_do_teste.texto", "diga o que foi testado"));
+            } else if !so_uma_linha_ate(&situacao.texto, 300) {
+                erros.push(erro(
+                    "situacao_do_teste.texto",
+                    "use até 300 caracteres, numa linha só",
+                ));
+            }
+            if !e_data_aaaa_mm_dd(&situacao.data) {
+                erros.push(erro(
+                    "situacao_do_teste.data",
+                    "use a data no formato AAAA-MM-DD",
+                ));
+            }
+        }
+    }
+
     fn validar_plano(&self, erros: &mut Vec<ErroPerfil>) {
         let serra = self.plano.espessura_serra;
         if serra.e_negativa() || serra.mm() > SERRA_MAXIMA_MM {
@@ -1556,10 +1642,13 @@ impl Perfil {
         }
     }
 
-    /// A versão do formato que o conteúdo pede: 2 se o perfil usa algum campo ou valor do formato 2
-    /// (ver [`VERSAO_FORMATO_PERFIL`]), senão 1. O perfil que não usa nada novo segue abrindo no
-    /// programa antigo e mantém o SHA-256 de antes.
+    /// A versão do formato que o conteúdo pede: 3 se o perfil traz a marca de teste ou o que conferir
+    /// no destino; 2 se usa algum campo ou valor do formato 2; senão 1 (ver [`VERSAO_FORMATO_PERFIL`]).
+    /// O perfil que não usa nada novo segue abrindo no programa antigo e mantém o SHA-256 de antes.
     pub fn versao_necessaria(&self) -> u32 {
+        if !self.conferir_no_destino.is_empty() || self.situacao_do_teste.is_some() {
+            return 3;
+        }
         let lista = &self.lista;
         let usa_formato_2 = !lista.cabecalho
             || !lista.primeiro_lado.e_padrao()
@@ -1569,6 +1658,15 @@ impl Perfil {
                 .iter()
                 .any(|c| c.texto.is_some() || c.campo.e_do_formato_2());
         if usa_formato_2 { 2 } else { 1 }
+    }
+
+    /// Se os dois perfis escrevem a mesma lista: as colunas, as medidas e o sistema dos códigos. Só o que
+    /// muda isso tira a marca de teste ([`Perfil::situacao_do_teste`]); o nome, a máquina e as saídas não.
+    pub fn escreve_a_mesma_lista(&self, outro: &Perfil) -> bool {
+        self.lista == outro.lista
+            && self.medidas == outro.medidas
+            && self.identificacao.sistema_codigo_externo
+                == outro.identificacao.sistema_codigo_externo
     }
 
     /// O perfil em JSON, na forma que o `resumo.txt` usa para o SHA-256 do perfil: JSON
@@ -2050,6 +2148,8 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             plano: ConfigPlano::default(),
             maquina: None,
             ficha_da_maquina: None,
+            conferir_no_destino: Vec::new(),
+            situacao_do_teste: None,
         },
         Perfil {
             versao_formato: 1,
@@ -2066,6 +2166,8 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             plano: ConfigPlano::default(),
             maquina: None,
             ficha_da_maquina: None,
+            conferir_no_destino: Vec::new(),
+            situacao_do_teste: None,
         },
         Perfil {
             versao_formato: 1,
@@ -2082,6 +2184,8 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             plano: ConfigPlano::default(),
             maquina: None,
             ficha_da_maquina: None,
+            conferir_no_destino: Vec::new(),
+            situacao_do_teste: None,
         },
     ];
     if let Some(mut exemplo) = perfis.last().cloned() {
@@ -2815,6 +2919,19 @@ mod testes {
                 p.identificacao.nome
             );
         }
+    }
+
+    #[test]
+    fn json_do_exemplo_de_cnc_nao_muda_um_byte() {
+        // Fixado antes do F2: o exemplo de CNC é o último da lista e não pode mudar de forma por causa
+        // dos perfis novos (ver `perfis_de_fabrica`).
+        let exemplo = &perfis_de_fabrica()[3];
+        assert_eq!(
+            crate::resumo::sha256_do_perfil(exemplo),
+            "aa3d1834191228d5f2f0f761446912277521b7c82b722da31b0a3024770f62ce",
+            "{}",
+            exemplo.identificacao.nome
+        );
     }
 
     #[test]

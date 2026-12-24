@@ -490,11 +490,11 @@ fn perfil_v2_sem_cabecalho_salva_e_recarrega_igual() {
 
 #[test]
 fn versao_mais_nova_que_o_programa_e_recusada_com_mensagem_de_atualizar() {
-    // O arquivo de um programa mais novo: a versão 3 no JSON (o `para_json` não a grava assim).
+    // O arquivo de um programa mais novo: a versão 4 no JSON (o `para_json` não a grava assim).
     let mut json: serde_json::Value =
         serde_json::from_str(&perfil_de_teste().para_json()).expect("json");
-    json["versao_formato"] = serde_json::json!(3);
-    let erro = Perfil::de_json(&json.to_string()).expect_err("versão 3 não entra");
+    json["versao_formato"] = serde_json::json!(4);
+    let erro = Perfil::de_json(&json.to_string()).expect_err("versão 4 não entra");
     assert!(erro.contains("versão mais nova do programa"), "{erro}");
     assert!(erro.contains("atualize o programa"), "{erro}");
 }

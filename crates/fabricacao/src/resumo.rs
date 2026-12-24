@@ -5,7 +5,7 @@
 //!
 //! Conteúdo, nesta ordem: obra, data, perfil (nome, versão do formato e SHA-256 do JSON do
 //! perfil usado, ver [`sha256_do_perfil`]), versão do motor de
-//! chapas, contagens, erros, avisos aceitos (código, peça e mensagem), informações, o DXF, as
+//! chapas, o teste no destino (só se o perfil diz algo dele: quem testou, ou o que conferir), contagens, erros, avisos aceitos (código, peça e mensagem), informações, o DXF, as
 //! etiquetas, o plano, as chapas e o G-code (quando saem), a furação das ferragens (quem conferiu
 //! cada uma, só quando alguma ferragem fura peça), saídas bloqueadas (só as ligadas no perfil) e o
 //! SHA-256 de cada arquivo gerado, em ordem de nome. O próprio `resumo.txt` não entra na lista (um
@@ -195,6 +195,26 @@ pub fn escrever_resumo(d: &DadosDoResumo<'_>) -> Vec<u8> {
     escrever_resumo_com_gcode(d, None)
 }
 
+/// O teste no destino, quando o perfil diz algo dele: quem testou e quando, ou, sem teste, o que
+/// conferir na central. Sem uma coisa nem outra, nada sai (o resumo de hoje não muda um byte).
+fn escrever_teste_no_destino(t: &mut String, perfil: &Perfil) {
+    if let Some(s) = &perfil.situacao_do_teste {
+        let _ = writeln!(
+            t,
+            "Teste no destino: testado em {} por {}: {}",
+            s.data, s.quem, s.texto
+        );
+    } else if !perfil.conferir_no_destino.is_empty() {
+        let _ = writeln!(
+            t,
+            "Teste no destino: NÃO TESTADO. Confira na central antes de mandar o pedido:"
+        );
+        for ponto in &perfil.conferir_no_destino {
+            let _ = writeln!(t, "- {ponto}");
+        }
+    }
+}
+
 /// Como [`escrever_resumo`], com a seção do G-code (`None` = o perfil não o liga, e o texto é o mesmo
 /// de sempre).
 pub fn escrever_resumo_com_gcode(d: &DadosDoResumo<'_>, gcode: Option<&ResumoGcode>) -> Vec<u8> {
@@ -210,6 +230,9 @@ pub fn escrever_resumo_com_gcode(d: &DadosDoResumo<'_>, gcode: Option<&ResumoGco
     );
     let _ = writeln!(t, "SHA-256 do perfil: {}", sha256_do_perfil(d.perfil));
     let _ = writeln!(t, "Versão do motor: {VERSAO_MOTOR}");
+    if d.perfil.identificacao.saidas.lista {
+        escrever_teste_no_destino(&mut t, d.perfil);
+    }
     let _ = writeln!(t);
     let _ = writeln!(t, "Contagens");
     let _ = writeln!(t, "Peças: {}", d.pecas);

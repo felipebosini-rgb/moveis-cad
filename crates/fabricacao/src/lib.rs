@@ -69,8 +69,8 @@ pub use peca::{
 };
 pub use perfil::{
     CamposDaEtiqueta, ConfigEtiquetas, ConfigNesting, ConfigPlano, ErroPerfil, FichaDaMaquina,
-    FormatoEtiqueta, MomentoDaUsinagem, NumeroDoGrupo, Perfil, PrimeiroLado, SobraEm,
-    TextosDaLista, VERSAO_FORMATO_PERFIL, Variaveis, perfis_de_fabrica, renderizar_camada,
+    FormatoEtiqueta, MomentoDaUsinagem, NumeroDoGrupo, Perfil, PrimeiroLado, SituacaoDoTeste,
+    SobraEm, TextosDaLista, VERSAO_FORMATO_PERFIL, Variaveis, perfis_de_fabrica, renderizar_camada,
     renderizar_camada_para, validar_nome_de_camada,
 };
 pub use plano_corte::{

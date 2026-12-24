@@ -92,6 +92,14 @@ fn chave(nome: &str) -> String {
     nome.trim().to_lowercase()
 }
 
+/// A marca de teste vale para a lista que foi testada: se o perfil que chega escreve outra lista que a
+/// guardada, a marca cai, mesmo que o perfil que chegou traga uma marca sua.
+fn tira_marca_se_mudou_a_lista(perfil: &mut Perfil, guardado: &Perfil) {
+    if !perfil.escreve_a_mesma_lista(guardado) {
+        perfil.situacao_do_teste = None;
+    }
+}
+
 fn eh_json(nome: &str) -> bool {
     nome.to_lowercase().ends_with(".json")
 }
@@ -172,6 +180,8 @@ impl CatalogoDePerfis {
             .cloned()
             .ok_or_else(|| ErroCatalogo::Inexistente(nome_origem.to_owned()))?;
         copia.identificacao.nome = nome_novo.to_owned();
+        // A cópia costuma ser para outra central: a marca de teste é da lista original, não dela.
+        copia.situacao_do_teste = None;
         self.salvar_novo(copia)
     }
 
@@ -213,6 +223,7 @@ impl CatalogoDePerfis {
             Some(i) => {
                 let mut perfil = perfil;
                 perfil.identificacao.nome = nome;
+                tira_marca_se_mudou_a_lista(&mut perfil, &self.empresa[i]);
                 perfil.versao_formato = perfil.versao_necessaria();
                 self.empresa[i] = perfil.clone();
                 self.pendente = true;
@@ -315,6 +326,7 @@ impl CatalogoDePerfis {
         }
         let mut perfil = perfil;
         perfil.identificacao.nome = nome;
+        tira_marca_se_mudou_a_lista(&mut perfil, &self.empresa[antigo]);
         perfil.versao_formato = perfil.versao_necessaria();
         self.empresa[antigo] = perfil.clone();
         self.pendente = true;

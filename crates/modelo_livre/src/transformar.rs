@@ -59,6 +59,8 @@ pub enum ErroTransformar {
     LinhaSolta,
     /// Só linhas soltas (com as pontas) andam, e uma delas encostaria numa face que não anda: no lugar de `Encosta`.
     LinhaNaFace,
+    /// A cópia ficaria exatamente no lugar do original: nenhum ponto anda pela matriz.
+    NoMesmoLugar,
     /// Erro da porta (prazo, sólido aberto, bloqueio, etc.), com a frase do `ErroLivre`.
     Livre(ErroLivre),
 }
@@ -101,6 +103,7 @@ impl fmt::Display for ErroTransformar {
                 f,
                 "Uma linha solta não pode ser movida por cima de uma face. Apague a linha e desenhe de novo no lugar certo. Nada foi alterado."
             ),
+            ErroTransformar::NoMesmoLugar => write!(f, "A cópia ficaria em cima do original."),
             // As mesmas frases do Puxar: a mensagem do núcleo vem em inglês e não se mostra.
             ErroTransformar::Livre(ErroLivre::Operacao(_)) => write!(
                 f,
@@ -129,6 +132,15 @@ pub struct Transformado {
     /// Quantas peças foram para grupo próprio (B9).
     pub separadas: usize,
     /// Os alvos de entrada que ainda existem.
+    pub alvos: Vec<AlvoRef>,
+}
+
+/// O resultado de uma cópia gravada (`copiar`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Copiado {
+    /// Se algo nasceu. Falso só quando o que se copia já existe igual no lugar (passo 5 do contrato 2D-5).
+    pub mudou: bool,
+    /// O que nasceu: as faces novas (sem as arestas) e as instâncias novas.
     pub alvos: Vec<AlvoRef>,
 }
 
@@ -1722,6 +1734,96 @@ pub fn transformar(
         Err(ErroLivre::SolidoAvesso { .. }) => Err(ErroTransformar::Avesso),
         Err(outro) => Err(ErroTransformar::Livre(outro)),
     }
+}
+
+/// Copia o que está escolhido, na matriz `t`, e deixa o original onde está. Recusa, nesta ordem, com o modelo igual: nada
+/// escolhido (vértice não conta), grupo bloqueado, matriz inválida, e cópia que cai no mesmo lugar (`NoMesmoLugar`). Tudo
+/// é feito numa cópia do modelo, gravada só no fim pela porta `operar` (sem conferir a cópia contra o resto).
+pub fn copiar(
+    m: &mut ModeloLivre,
+    alvos: &[AlvoRef],
+    t: DMat4,
+    prazo: Option<Duration>,
+) -> Result<Copiado, ErroTransformar> {
+    let modelo = m.modelo();
+    let mut esc = Escolha::de(modelo, alvos);
+    esc.vertices.clear();
+    if esc.vazia() {
+        return Err(ErroTransformar::NadaEscolhido);
+    }
+    let grupos: BTreeSet<Option<Id>> = esc
+        .faces
+        .iter()
+        .filter_map(|f| modelo.faces.get(f).map(|x| x.group))
+        .chain(
+            esc.arestas
+                .iter()
+                .filter_map(|e| modelo.edges.get(e).map(|x| x.group)),
+        )
+        .chain(
+            esc.instancias
+                .iter()
+                .filter_map(|i| modelo.instances.get(i).map(|x| x.parent)),
+        )
+        .collect();
+    if grupos.iter().any(|g| modelo.locked_by(*g).is_some()) {
+        return Err(ErroTransformar::Livre(ErroLivre::Inconsistente(
+            MENSAGEM_GRUPO_BLOQUEADO.to_string(),
+        )));
+    }
+    if !matriz_valida(&t) {
+        return Err(ErroTransformar::MatrizInvalida);
+    }
+    // Algum ponto da escolha tem de andar: os vértices de Vm e, em cada instância, a origem e as pontas dos eixos.
+    let vm = esc.vm(modelo);
+    let mut pontos: Vec<DVec3> = vm
+        .iter()
+        .filter_map(|v| modelo.vertices.get(v).map(|x| x.p))
+        .collect();
+    for i in &esc.instancias {
+        if let Some(inst) = modelo.instances.get(i) {
+            pontos.extend(
+                [DVec3::ZERO, DVec3::X, DVec3::Y, DVec3::Z]
+                    .map(|q| inst.transform.transform_point3(q)),
+            );
+        }
+    }
+    if !pontos
+        .iter()
+        .any(|p| (t.transform_point3(*p) - *p).length() > 1e-9)
+    {
+        return Err(ErroTransformar::NoMesmoLugar);
+    }
+    // Volume (passo 2 do contrato 2D-5) e desenho (passo 5) ainda não existem: até lá, só instâncias se copiam.
+    if !esc.faces.is_empty() || !esc.arestas.is_empty() {
+        return Err(ErroTransformar::Livre(ErroLivre::Inconsistente(
+            "a cópia de faces e arestas ainda não está pronta".to_string(),
+        )));
+    }
+    let instancias: Vec<Id> = esc.instancias.iter().copied().collect();
+    let mut c = m.clone();
+    let nasceu = c
+        .operar(prazo, |r| {
+            deadline::poll_now();
+            let mut feitos = Vec::new();
+            for i in &instancias {
+                deadline::poll();
+                let Some(mut inst) = r.instances.get(i).cloned() else {
+                    continue;
+                };
+                inst.transform = t * inst.transform;
+                let id = celulas::proximo_id(r)?;
+                r.instances.insert(id, inst);
+                feitos.push(AlvoRef::Instancia(id));
+            }
+            Ok(feitos)
+        })
+        .map_err(ErroTransformar::Livre)?;
+    *m = c;
+    Ok(Copiado {
+        mudou: !nasceu.is_empty(),
+        alvos: nasceu,
+    })
 }
 
 /// Os segmentos que a tela desenha antes do clique: as arestas inteiras e esticadas, com a posição antiga de cada ponta

@@ -6,7 +6,7 @@ Tudo em português: código, comentários, telas, commits e PRs.
 
 ## Como o trabalho anda
 
-- Fable planeja, Haiku 5.5 em esforço alto programa, Opus 5.6 em esforço alto revisa. Quem planejou ou programou não revisa. Exceção que o Felipe der para uma frente específica, anotada na memória do projeto, vale sobre esta linha.
+- Fable escreve o plano com o Felipe, Opus 5.6 em esforço alto elabora os contratos consultando um Fable, Haiku 5.5 em esforço alto programa e outro Opus 5.6 em esforço alto revisa. Quem planejou, escreveu o contrato ou programou não revisa. Tabela completa em `.claude/rules/hierarchy.md`; premissas do contrato em `.claude/rules/contrato-de-tarefa.md`. Exceção que o Felipe der para uma frente específica, anotada na memória do projeto, vale sobre esta linha.
 - **Mescla (liberada pelo Felipe em 04/12 e confirmada em 22/12/2026):** dentro do plano ou do pedido que ele aprovou, a thread cria a branch, edita, faz commit e push, abre o PR e o mescla (squash) sem perguntar, quando o Opus já revisou, as correções foram aplicadas e os testes locais passaram. Não precisa esperar o GitHub Actions. Depois, avise que mesclou. PR que diz "só com o ok do Felipe" espera o ok.
 - Continuam precisando do ok dele: o plano de funcionalidade nova, antes de programar; dependência nova ou mudança em dependência fixada; publicar release; apagar dados; permissões; mudar o escopo; e tudo o que esta página não libera. Pergunte sempre por card de decisão, porque ele acompanha pelo celular.
 - Um tema por PR, pequeno e reversível, com teste junto. Se a `main` ficar vermelha depois da sua mescla (o Windows só roda lá), corrigir vem antes da próxima tarefa.

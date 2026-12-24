@@ -61,6 +61,8 @@ export struct EdicaoPerfil {
     txt-chapa-sem-veio: string,
     txt-pode-girar: string,
     txt-nao-pode-girar: string,
+    // Levar as linhas de ferragem na lista (campo `lista.incluir_ferragens`).
+    ferragens: bool,
 }
 
 // O texto ao lado de cada opção da lista: o que a escolha de agora faz.
@@ -456,6 +458,15 @@ component PainelDoPerfil inherits ScrollView {
                 CheckBox {
                     text: "Juntar numa linha só";
                     checked <=> Exportacao.ed.agrupar;
+                    enabled: !Exportacao.perfil-de-fabrica;
+                }
+            }
+            LinhaDeOpcao {
+                rotulo: "Ferragens";
+                nota: "O orçamento leva as ferragens sempre. Ligue só se a central aceita linha sem medida.";
+                CheckBox {
+                    text: "Levar as ferragens na lista";
+                    checked <=> Exportacao.ed.ferragens;
                     enabled: !Exportacao.perfil-de-fabrica;
                 }
             }

@@ -317,6 +317,7 @@ pub fn edicao_do_perfil(p: &Perfil, sistemas: &[Option<String>]) -> EdicaoPerfil
         primeiro_lado: indice_do_primeiro_lado(p.lista.primeiro_lado),
         titulos: p.lista.cabecalho,
         agrupar: p.lista.agrupar_iguais,
+        ferragens: p.lista.incluir_ferragens,
         txt_veio_comprimento: p.lista.textos.veio_comprimento.as_str().into(),
         txt_veio_largura: p.lista.textos.veio_largura.as_str().into(),
         txt_veio_indiferente: p.lista.textos.veio_indiferente.as_str().into(),
@@ -361,7 +362,7 @@ pub fn montar_perfil(
     p.identificacao.saidas.gcode = e.gcode;
     match e.casas.trim().parse::<u8>() {
         Ok(c) => p.medidas.casas_decimais = c,
-        Err(_) => erros.push("casas decimais: use um número inteiro de 0 a 3".to_owned()),
+        Err(_) => erros.push("Casas decimais: use um número inteiro de 0 a 3".to_owned()),
     }
     p.lista.separador = separador_do_indice(e.separador);
     match ler_mm(&e.serra, "espessura da serra") {
@@ -377,6 +378,7 @@ pub fn montar_perfil(
     p.lista.primeiro_lado = primeiro_lado_do_indice(e.primeiro_lado);
     p.lista.cabecalho = e.titulos;
     p.lista.agrupar_iguais = e.agrupar;
+    p.lista.incluir_ferragens = e.ferragens;
     // Textos como vieram da tela: sem aparar, porque espaço nas pontas é do que o usuário escreveu.
     let t: &mut TextosDaLista = &mut p.lista.textos;
     t.veio_comprimento = e.txt_veio_comprimento.to_string();
@@ -490,7 +492,7 @@ pub fn notas_do_perfil(base: &Perfil, e: &EdicaoPerfil) -> NotasDoPerfil {
     };
     let mut medida = match medida_do_indice(e.medida) {
         MedidaEnviada::Corte => {
-            "Colunas Comprimento e Largura já sem a fita: a central corta na medida da lista."
+            "Colunas Comprimento e Largura já com o desconto da fita: a central corta na medida da lista."
         }
         MedidaEnviada::Final => {
             "Colunas Comprimento e Largura da peça pronta, com a fita: a central é que desconta."
@@ -525,7 +527,11 @@ pub fn notas_do_perfil(base: &Perfil, e: &EdicaoPerfil) -> NotasDoPerfil {
         "Uma linha para cada peça.".to_owned()
     };
     if base.usinagem.arquivo_por == ArquivoPor::Grupo {
-        agrupar.push_str(" Vale também no DXF e nas etiquetas.");
+        agrupar.push_str(if e.agrupar {
+            " O DXF por peça também sai um por grupo, com o número da primeira. As etiquetas continuam uma por peça."
+        } else {
+            " O DXF por peça também sai um para cada peça."
+        });
     }
     NotasDoPerfil {
         fita: fita.into(),
@@ -534,6 +540,11 @@ pub fn notas_do_perfil(base: &Perfil, e: &EdicaoPerfil) -> NotasDoPerfil {
         titulos: titulos.into(),
         agrupar: agrupar.into(),
     }
+}
+
+/// Compara nomes como o catálogo: sem espaços nas pontas e sem diferença de maiúsculas.
+fn chave_do_nome(nome: &str) -> String {
+    nome.trim().to_lowercase()
 }
 
 /// O que a tela diz da edição em andamento, antes de salvar (ver [`TelaDeExportacao::retorno_da_edicao`]).
@@ -724,14 +735,14 @@ const AVISO_MARCA_SAIU: &str = " A marca de teste no destino saiu, porque o que 
 
 /// Frase que avisa, antes de salvar, que a marca de teste vai sair (com o espaço do fim, que
 /// separa da frase seguinte do aviso).
-const AVISO_QUEDA_DA_MARCA: &str = "Ao salvar, a marca de teste no destino sai, porque o que a lista escreve muda: importe de novo na central e marque outra vez. ";
+const AVISO_QUEDA_DA_MARCA: &str = "Ao salvar, a marca de teste no destino sai, porque uma opção da lista muda: importe de novo na central e marque outra vez. ";
 
 /// Frase do aviso quando salvar com o teste digitado e sem marcar.
 const AVISO_TESTE_NAO_MARCADO: &str =
     " O teste que você digitou não foi marcado: use \"Marcar como testado\".";
 
 /// Frase do aviso depois de marcar ou tirar a marca, quando a ciência dos avisos caiu.
-const AVISO_DAR_CIENCIA_DE_NOVO: &str = " Dê ciência dos avisos antes de exportar.";
+const AVISO_DAR_CIENCIA: &str = " Dê ciência dos avisos antes de exportar.";
 
 /// Soma uma frase a um aviso. Se o aviso não termina em `.`, `!` ou `?`, põe o ponto antes, para
 /// a frase não grudar no fim dele (ex.: `… (os error 13). A marca…`).
@@ -761,15 +772,16 @@ fn texto_do_perfil_salvo(brocas: &str, tirou_a_marca: bool) -> String {
 }
 
 /// Ao salvar com o teste digitado (quem ou o quê, sem contar espaços), diz que ele não foi marcado.
-/// Os dois campos vazios, ou só com espaços, não acrescentam nada. `tem_teste_na_tela` é se a
-/// seção do teste existe na tela (`detalhe_do_teste` não vazio): sem ela, o aviso mandaria usar um
-/// botão que não está lá.
+/// Os dois campos vazios, ou só com espaços, não acrescentam nada. `salvo` é o perfil já gravado:
+/// sem seção do teste na tela (saída Lista desligada, sem `detalhe_do_teste`), o aviso não sai,
+/// porque mandaria usar um botão que não está lá.
 fn com_aviso_do_teste_digitado(
     mensagem: String,
     quem: &str,
     o_que: &str,
-    tem_teste_na_tela: bool,
+    salvo: &Perfil,
 ) -> String {
+    let tem_teste_na_tela = !detalhe_do_teste(salvo).is_empty();
     if !tem_teste_na_tela || (quem.trim().is_empty() && o_que.trim().is_empty()) {
         mensagem
     } else {
@@ -777,10 +789,10 @@ fn com_aviso_do_teste_digitado(
     }
 }
 
-/// Depois de marcar ou tirar a marca: acrescenta o pedido de dar ciência de novo, se `pede`.
+/// Depois de marcar ou tirar a marca: acrescenta o pedido de dar ciência dos avisos, se `pede`.
 fn com_aviso_de_ciencia(mensagem: String, pede: bool) -> String {
     if pede {
-        somar_frase(mensagem, AVISO_DAR_CIENCIA_DE_NOVO)
+        somar_frase(mensagem, AVISO_DAR_CIENCIA)
     } else {
         mensagem
     }
@@ -872,6 +884,16 @@ impl TelaDeExportacao {
                 }
             }
             Ok(novo) => {
+                // O mesmo nome que `substituir` recusa ao salvar (sem contar maiúsculas e espaços).
+                let nome = novo.identificacao.nome.clone();
+                let renomeia = chave_do_nome(&nome) != chave_do_nome(self.nome_do_perfil());
+                if renomeia && self.catalogo.buscar(&nome).is_some() {
+                    return RetornoDaEdicao {
+                        mudou: true,
+                        problema: texto_do_erro_do_catalogo(&ErroCatalogo::NomeJaExiste(nome)),
+                        aviso: String::new(),
+                    };
+                }
                 let mut aviso = String::new();
                 if self.perfil().situacao_do_teste.is_some()
                     && !novo.escreve_a_mesma_lista(self.perfil())
@@ -1645,7 +1667,7 @@ pub fn ligar(ctx: &Ctx) {
                             msg,
                             g.get_teste_quem().as_str(),
                             g.get_teste_o_que().as_str(),
-                            !detalhe_do_teste(t.perfil()).is_empty(),
+                            t.perfil(),
                         );
                         carregar_edicao(app, t, Some((msg, erro)));
                     }
@@ -2026,6 +2048,16 @@ mod testes {
             esperado,
             "agrupar"
         );
+
+        let mut e = ida.clone();
+        e.ferragens = !ida.ferragens;
+        let mut esperado = base.clone();
+        esperado.lista.incluir_ferragens = !base.lista.incluir_ferragens;
+        assert_eq!(
+            perfil_da_edicao(&base, &e, &sistemas).expect("vale"),
+            esperado,
+            "ferragens"
+        );
     }
 
     #[test]
@@ -2067,6 +2099,69 @@ mod testes {
         e.txt_simbolo_fita = " S ".into();
         let novo = perfil_da_edicao(&base, &e, &sistemas).expect("vale");
         assert_eq!(novo.lista.textos.simbolo_fita, " S ");
+    }
+
+    /// Os campos que a tela não mostra saem do padrão, e os doze textos são diferentes entre si:
+    /// trocar dois textos de lugar na ida (ex.: `chapa_com_veio` e `pode_girar`) tem de falhar aqui.
+    #[test]
+    fn ida_e_volta_guarda_o_que_a_tela_nao_mostra() {
+        let mut p = fabricacao::perfis_de_fabrica().remove(0);
+        p.lista.textos = TextosDaLista {
+            veio_comprimento: "t1".to_owned(),
+            veio_largura: "t2".to_owned(),
+            veio_indiferente: "t3".to_owned(),
+            tipo_chapa: "t4".to_owned(),
+            tipo_fita: "t5".to_owned(),
+            tipo_outro: "t6".to_owned(),
+            tipo_ferragem: "t7".to_owned(),
+            simbolo_fita: "t8".to_owned(),
+            chapa_com_veio: "t9".to_owned(),
+            chapa_sem_veio: "t10".to_owned(),
+            pode_girar: "t11".to_owned(),
+            nao_pode_girar: "t12".to_owned(),
+        };
+        p.lista.numero_do_grupo = fabricacao::perfil::NumeroDoGrupo::Primeiro;
+        p.medidas.escrever_unidade = !p.medidas.escrever_unidade;
+        p.medidas.sobra_esquadrejar = Medida::de_mm(2.0).expect("2 mm");
+        p.medidas.peca_minima = Some(fabricacao::perfil::TamanhoPeca {
+            comprimento: Medida::de_mm(100.0).expect("100 mm"),
+            largura: Medida::de_mm(50.0).expect("50 mm"),
+        });
+        p.usinagem.arquivo_por = ArquivoPor::Grupo;
+        p.situacao_do_teste = Some(SituacaoDoTeste {
+            texto: "colei 12 peças".to_owned(),
+            data: "2026-12-24".to_owned(),
+            quem: "Ana".to_owned(),
+        });
+        let sistemas = opcoes_de_sistema(&[], p.identificacao.sistema_codigo_externo.as_deref());
+        let e = edicao_do_perfil(&p, &sistemas);
+        assert_eq!(
+            montar_perfil(&p, &e, &sistemas).expect("vale"),
+            p,
+            "a ida e a volta devolvem o mesmo perfil"
+        );
+    }
+
+    /// Ligar as ferragens na lista muda a lista: a marca de teste no destino avisa que sai, antes
+    /// de salvar (a cópia da Cortecloud nasce sem as ferragens).
+    #[test]
+    fn ligar_as_ferragens_avisa_que_a_marca_sai() {
+        let mut t = tela_com_central();
+        t.escolher(4).expect("Cortecloud de fábrica");
+        assert!(t.duplicar("Cortecloud com marca").is_ok());
+        let mut com_marca = t.perfil().clone();
+        com_marca.situacao_do_teste = perfil_com_teste(0, true).situacao_do_teste;
+        assert!(t.trocar("Cortecloud com marca", com_marca).is_ok());
+        assert!(!t.perfil().lista.incluir_ferragens);
+        let mut e = editar(&mut t);
+        e.ferragens = true;
+        assert!(
+            t.retorno_da_edicao(&e)
+                .aviso
+                .starts_with("Ao salvar, a marca de teste"),
+            "{:?}",
+            t.retorno_da_edicao(&e)
+        );
     }
 
     #[test]
@@ -2664,29 +2759,32 @@ mod testes {
     #[test]
     fn salvar_com_teste_digitado_avisa_que_nao_foi_marcado() {
         let base = "Perfil salvo. Brocas lidas: nenhuma.".to_owned();
+        let com_lista = CatalogoDePerfis::novo().todos()[4].clone();
+        let mut sem_lista = com_lista.clone();
+        sem_lista.identificacao.saidas.lista = false;
         // Nenhum campo preenchido: sem aviso.
         assert_eq!(
-            com_aviso_do_teste_digitado(base.clone(), "", "", true),
+            com_aviso_do_teste_digitado(base.clone(), "", "", &com_lista),
             base
         );
         // Só espaços: sem aviso.
         assert_eq!(
-            com_aviso_do_teste_digitado(base.clone(), "   ", " \t ", true),
+            com_aviso_do_teste_digitado(base.clone(), "   ", " \t ", &com_lista),
             base
         );
         // Só quem testou: aviso.
         assert_eq!(
-            com_aviso_do_teste_digitado(base.clone(), "Ana", "", true),
+            com_aviso_do_teste_digitado(base.clone(), "Ana", "", &com_lista),
             format!("{base}{AVISO_TESTE_NAO_MARCADO}")
         );
         // Só o que foi testado: aviso.
         assert_eq!(
-            com_aviso_do_teste_digitado(base.clone(), "  ", "colei 12 peças", true),
+            com_aviso_do_teste_digitado(base.clone(), "  ", "colei 12 peças", &com_lista),
             format!("{base}{AVISO_TESTE_NAO_MARCADO}")
         );
-        // Sem a seção do teste na tela (saída Lista desligada): nunca avisa, mesmo com texto.
+        // Saída Lista desligada (sem seção do teste na tela): nunca avisa, mesmo com texto.
         assert_eq!(
-            com_aviso_do_teste_digitado(base.clone(), "Ana", "colei 12 peças", false),
+            com_aviso_do_teste_digitado(base.clone(), "Ana", "colei 12 peças", &sem_lista),
             base
         );
         assert!(
@@ -2703,7 +2801,7 @@ mod testes {
         );
         assert_eq!(
             com_aviso_de_ciencia("Teste marcado.".to_owned(), true),
-            format!("Teste marcado.{AVISO_DAR_CIENCIA_DE_NOVO}")
+            format!("Teste marcado.{AVISO_DAR_CIENCIA}")
         );
     }
 
@@ -2998,7 +3096,7 @@ mod testes {
         let r = t.retorno_da_edicao(&e);
         assert_eq!(
             r.problema,
-            "casas decimais: use um número inteiro de 0 a 3 (mais 2 a corrigir)"
+            "Casas decimais: use um número inteiro de 0 a 3 (mais 2 a corrigir)"
         );
         assert!(r.aviso.is_empty());
     }
@@ -3071,6 +3169,32 @@ mod testes {
         assert_eq!(t.retorno_da_edicao(&e), RetornoDaEdicao::default());
     }
 
+    /// Sem `comecar_edicao`, não há o que comparar: nenhuma mudança, mesmo com um campo diferente.
+    #[test]
+    fn retorno_sem_edicao_carregada_nao_tem_mudanca() {
+        let t = tela_com_central();
+        let mut e = edicao_do_perfil(t.perfil(), &t.opcoes_de_sistema());
+        e.casas = "2".into();
+        assert_eq!(t.retorno_da_edicao(&e), RetornoDaEdicao::default());
+    }
+
+    /// Nome de outro perfil: o retorno diz o mesmo que o salvar (`substituir`), sem aviso junto.
+    #[test]
+    fn nome_de_outro_perfil_e_problema_igual_ao_do_salvar() {
+        let mut t = tela_com_central();
+        assert!(t.duplicar("Outra").is_ok());
+        let mut e = editar(&mut t);
+        e.nome = " central ".into();
+        let retorno = t.retorno_da_edicao(&e);
+        let esperado = "já existe um perfil chamado \"central\"";
+        assert_eq!(retorno.problema, esperado);
+        assert!(retorno.mudou && retorno.aviso.is_empty(), "{retorno:?}");
+        assert_eq!(t.salvar_edicao(&e), Err(vec![esperado.to_owned()]));
+        // Trocar só maiúsculas do próprio nome não é conflito.
+        e.nome = "OUTRA".into();
+        assert_eq!(t.retorno_da_edicao(&e).problema, "");
+    }
+
     #[test]
     fn notas_dizem_o_que_cada_escolha_faz() {
         let mut t = tela_com_central();
@@ -3094,7 +3218,7 @@ mod testes {
         e.medida = 0;
         assert_eq!(
             notas_do_perfil(&base, &e).medida,
-            "Colunas Comprimento e Largura já sem a fita: a central corta na medida da lista."
+            "Colunas Comprimento e Largura já com o desconto da fita: a central corta na medida da lista."
         );
         e.medida = 1;
         assert_eq!(
@@ -3109,7 +3233,7 @@ mod testes {
         e.medida = 0;
         assert_eq!(
             notas_do_perfil(&sem_colunas, &e).medida,
-            "Colunas Comprimento e Largura já sem a fita: a central corta na medida da lista. Este perfil não tem essas colunas: a lista não muda."
+            "Colunas Comprimento e Largura já com o desconto da fita: a central corta na medida da lista. Este perfil não tem essas colunas: a lista não muda."
         );
 
         e.primeiro_lado = 0;
@@ -3152,11 +3276,22 @@ mod testes {
             notas_do_perfil(&base, &e).agrupar,
             "Uma linha para cada peça."
         );
+        // Com o DXF por grupo, a nota diz o que sai no DXF e nas etiquetas, nos dois casos.
         let mut por_grupo = base.clone();
         por_grupo.usinagem.arquivo_por = ArquivoPor::Grupo;
         assert_eq!(
             notas_do_perfil(&por_grupo, &e).agrupar,
-            "Uma linha para cada peça. Vale também no DXF e nas etiquetas."
+            "Uma linha para cada peça. O DXF por peça também sai um para cada peça."
+        );
+        e.agrupar = true;
+        assert_eq!(
+            notas_do_perfil(&por_grupo, &e).agrupar,
+            "Peças iguais do mesmo móvel numa linha só, com a quantidade. O DXF por peça também sai um por grupo, com o número da primeira. As etiquetas continuam uma por peça."
+        );
+        // Sem o DXF por grupo, a nota não fala de DXF nem de etiqueta.
+        assert_eq!(
+            notas_do_perfil(&base, &e).agrupar,
+            "Peças iguais do mesmo móvel numa linha só, com a quantidade."
         );
     }
 
@@ -3225,6 +3360,36 @@ mod testes {
         );
     }
 
+    /// `somar_frase` por cada função de aviso: o ponto entra só quando falta, e a frase vem depois.
+    #[test]
+    fn somar_frase_pelas_tres_funcoes_poe_o_ponto_so_quando_falta() {
+        let com_lista = CatalogoDePerfis::novo().todos()[4].clone();
+        assert_eq!(
+            com_aviso_da_marca("Perfil salvo".to_owned(), true),
+            format!("Perfil salvo.{AVISO_MARCA_SAIU}")
+        );
+        assert_eq!(
+            com_aviso_do_teste_digitado("Perfil salvo".to_owned(), "Ana", "", &com_lista),
+            format!("Perfil salvo.{AVISO_TESTE_NAO_MARCADO}")
+        );
+        assert_eq!(
+            com_aviso_de_ciencia("Teste marcado".to_owned(), true),
+            format!("Teste marcado.{AVISO_DAR_CIENCIA}")
+        );
+        assert_eq!(
+            com_aviso_da_marca("Perfil salvo!".to_owned(), true),
+            format!("Perfil salvo!{AVISO_MARCA_SAIU}")
+        );
+        assert_eq!(
+            com_aviso_do_teste_digitado("Perfil salvo?".to_owned(), "Ana", "", &com_lista),
+            format!("Perfil salvo?{AVISO_TESTE_NAO_MARCADO}")
+        );
+        assert_eq!(
+            com_aviso_de_ciencia("Teste marcado!".to_owned(), true),
+            format!("Teste marcado!{AVISO_DAR_CIENCIA}")
+        );
+    }
+
     #[test]
     fn textos_dos_avisos_da_tela() {
         assert_eq!(
@@ -3232,7 +3397,7 @@ mod testes {
             " O teste que você digitou não foi marcado: use \"Marcar como testado\"."
         );
         assert_eq!(
-            AVISO_DAR_CIENCIA_DE_NOVO,
+            AVISO_DAR_CIENCIA,
             " Dê ciência dos avisos antes de exportar."
         );
     }

@@ -47,8 +47,10 @@
 //                                                solta no meio dele (outra aba escreveria antes da troca).
 //
 // Mensagem de teste (só a página de teste a manda, nunca a casca): {tipo:"teste", atrasoMs,
-// atrasoPosseMs, atrasoPromocaoMs, falharProxima, falharMove, falharPosse, falharReserva, morrer,
-// prenderProxima, limiteOcupadoMs, saltarRelogioMs}. Sem ela, nada disto acontece. atrasoPosseMs segura a
+// atrasoPosseMs, atrasoPromocaoMs, falharProxima, falharMove, falharPosse, falharReserva, falharPasta,
+// escritaCurta, falharLeitura, morrer, prenderProxima, limiteOcupadoMs, saltarRelogioMs}. falharLeitura: as próximas
+// n chamadas de `lerArquivo` falham (uma leitura de arquivo que não pôde ser lida, sem ser "não existe"). falharPasta: as próximas n vezes que
+// a pasta do OPFS é pedida, ela falha (uma só operação cada). escritaCurta: as próximas n escritas gravam só metade. Sem ela, nada disto acontece. atrasoPosseMs segura a
 // posse com o lock já pego (a outra aba vê o projeto como só leitura até lá). atrasoPromocaoMs segura cada
 // `move` de promoção de temporário, com a posse já pega. falharReserva faz a reserva falhar depois de pegar
 // a trava do candidato. prenderProxima: a próxima mensagem da fila nunca termina
@@ -66,7 +68,6 @@ const PASTA = "projetos";
 const SUFIXO_TEMPORARIO = ".tmp";
 const TENTATIVAS_DE_LEITURA = 3;
 
-let pastaDosProjetos = null;
 let filaDeOperacoes = Promise.resolve();
 // Posses desta aba: chave (base em minúsculas) -> { liberar: função que solta o lock do projeto,
 // obtidaPor: o `id` do pedido que o pegou }.
@@ -88,6 +89,9 @@ const teste = {
   falharMove: 0,
   falharPosse: 0,
   falharReserva: 0,
+  falharPasta: 0,
+  escritaCurta: 0,
+  falharLeitura: 0,
   prenderProxima: 0,
   limiteOcupadoMs: 0,
   saltoRelogioMs: 0,
@@ -109,13 +113,16 @@ function textoDo(erro) {
   return String((erro && erro.message) || erro);
 }
 
+// A pasta é pedida a cada chamada: uma falha não fica guardada (a próxima operação tenta de novo), e o Safari
+// fecha o handle com o app em segundo plano.
 function pastaDoProjeto() {
-  if (!pastaDosProjetos) {
-    pastaDosProjetos = navigator.storage
-      .getDirectory()
-      .then((raiz) => raiz.getDirectoryHandle(PASTA, { create: true }));
-  }
-  return pastaDosProjetos;
+  return navigator.storage.getDirectory().then((raiz) => {
+    if (teste.falharPasta > 0) {
+      teste.falharPasta -= 1;
+      throw new Error("pasta recusada pelo teste");
+    }
+    return raiz.getDirectoryHandle(PASTA, { create: true });
+  });
 }
 
 function ignorarSeAusente(erro) {
@@ -128,13 +135,18 @@ function ehDoProjeto(base, nome) {
   return nome === base + ".axarq" || nome.startsWith(base + ".");
 }
 
+// A chave de um nome: NFC e minúsculas (o Safari guarda o acento decomposto; o app usa a letra única).
 function chaveDe(base) {
-  return base.toLowerCase();
+  return base.normalize("NFC").toLowerCase();
 }
 
 // Lê o arquivo inteiro. `null` se ele não existe. Tenta de novo algumas vezes: um sync access
 // handle aberto por outra operação pode fazer a leitura recusar por um instante.
 async function lerArquivo(dir, nome) {
+  if (teste.falharLeitura > 0) {
+    teste.falharLeitura -= 1;
+    throw new Error("leitura recusada pelo teste");
+  }
   let erro = null;
   for (let tentativa = 0; tentativa < TENTATIVAS_DE_LEITURA; tentativa++) {
     try {
@@ -158,16 +170,30 @@ async function dataDe(dir, nome) {
   }
 }
 
+// Escreve `bytes` no acesso a partir de `at` e confere que entrou tudo. Se o aparelho grava menos (sem espaço),
+// o erro sai aqui, antes de qualquer troca. A mensagem de teste `escritaCurta: n` faz as próximas n escritas
+// gravarem só metade.
+function escreverTudo(acesso, bytes, at) {
+  const todos = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let parte = todos;
+  if (teste.escritaCurta > 0) {
+    teste.escritaCurta -= 1;
+    parte = todos.subarray(0, Math.floor(todos.byteLength / 2));
+  }
+  const gravados = acesso.write(parte, { at });
+  if (gravados !== todos.byteLength) throw new Error("o aparelho gravou só uma parte (sem espaço?)");
+}
+
 // Escreve os bytes inteiros no handle e fecha. O sync access handle só existe enquanto está aberto;
 // `close()` é o que libera o arquivo para o próximo passo.
 async function escreverInteiro(handle, bytes) {
   const acesso = await handle.createSyncAccessHandle();
   try {
-    acesso.truncate(0);
-    acesso.write(bytes, { at: 0 });
-    acesso.flush();
+    await acesso.truncate(0);
+    escreverTudo(acesso, bytes, 0);
+    await acesso.flush();
   } finally {
-    acesso.close();
+    await acesso.close();
   }
 }
 
@@ -182,6 +208,20 @@ async function existe(dir, nome) {
   }
 }
 
+// Dá ao handle o nome `nome`, na pasta `dir`. O Safari exige a pasta: `move(pasta, nome)`; com só o nome,
+// rejeita com "Not enough arguments". Toda troca de nome passa por aqui.
+async function renomear(dir, handle, nome) {
+  await handle.move(dir, nome);
+}
+
+// A mensagem de teste `falharMove` faz a próxima troca (`trocar`, ou a promoção de temporários) recusar o move.
+function falharMoveDeTeste() {
+  if (teste.falharMove > 0) {
+    teste.falharMove -= 1;
+    throw new Error("move recusado pelo teste");
+  }
+}
+
 // Troca o temporário pelo definitivo (`move`, que substitui o arquivo). Se o `move` recusar, apaga o
 // definitivo e tenta de novo: o temporário já tem o conteúdo novo inteiro (na abertura, a página usa
 // esse temporário se o definitivo faltar ou não abrir). Mas se o temporário já não existe, o `move`
@@ -189,11 +229,8 @@ async function existe(dir, nome) {
 async function trocar(dir, origem, destino) {
   const mover = async () => {
     const handle = await dir.getFileHandle(origem);
-    if (teste.falharMove > 0) {
-      teste.falharMove -= 1;
-      throw new Error("move recusado pelo teste");
-    }
-    await handle.move(destino);
+    falharMoveDeTeste();
+    await renomear(dir, handle, destino);
   };
   try {
     await mover();
@@ -204,11 +241,24 @@ async function trocar(dir, origem, destino) {
   }
 }
 
+// O nome por que o worker e a página veem o arquivo `nome`. O Safari guarda "ó" como "o" + acento (NFD) e lista
+// assim; o app grava com a letra única (NFC). Se o NFC existe, é ele (é o que o app usa). Senão, fica o nome
+// como está: num navegador com o arquivo NFD de verdade ele continua acessível pelo próprio nome.
+async function nomeNormal(dir, nome) {
+  const normal = nome.normalize("NFC");
+  if (normal === nome) return nome;
+  if (await existe(dir, normal)) return normal;
+  return nome;
+}
+
 // Os nomes dos arquivos do projeto `base`, em ordem (o `.axarq`, o diário, as cópias e os temporários).
 async function nomesDoProjeto(dir, base) {
   const nomes = [];
+  const baseNormal = base.normalize("NFC");
   for await (const entrada of dir.values()) {
-    if (entrada.kind === "file" && ehDoProjeto(base, entrada.name)) nomes.push(entrada.name);
+    if (entrada.kind !== "file") continue;
+    const nome = await nomeNormal(dir, entrada.name);
+    if (ehDoProjeto(baseNormal, nome.normalize("NFC"))) nomes.push(nome);
   }
   return nomes.sort();
 }
@@ -217,7 +267,9 @@ async function nomesDoProjeto(dir, base) {
 // (o `.axarq` ou o diário). Com a posse, cada `X.tmp` cujo `X` falta vira `X`, antes de qualquer
 // leitura: assim o diário recuperável aparece, e não um diário vazio que apagaria os passos. Sem
 // `move`, nada muda. Um erro deixa o temporário como está: ele continua inteiro, e a próxima abertura
-// tenta de novo. `aindaComPosse` é conferido antes de cada `move`: se a página já desistiu, para. Devolve
+// tenta de novo. Exceção: um diário (sem `.axarq`) cujo definitivo falta não pode passar por ausente,
+// porque a página criaria um diário vazio por cima do temporário; então o erro sobe e a abertura falha.
+// `aindaComPosse` é conferido antes de cada `move`: se a página já desistiu, para. Devolve
 // os nomes definitivos promovidos (a página avisa quando o `.axarq` foi).
 async function promoverTemporarios(dir, base, aindaComPosse) {
   const nomes = await nomesDoProjeto(dir, base);
@@ -231,13 +283,31 @@ async function promoverTemporarios(dir, base, aindaComPosse) {
       const handle = await dir.getFileHandle(nome);
       if (typeof handle.move !== "function") continue;
       if (teste.atrasoPromocaoMs > 0) await esperar(teste.atrasoPromocaoMs);
-      await handle.move(definitivo);
+      // O definitivo pode ter aparecido enquanto o temporário esperava: então ele fica (e o temporário também).
+      if (await existe(dir, definitivo)) continue;
+      falharMoveDeTeste();
+      await renomear(dir, handle, definitivo);
       promovidos.push(definitivo);
-    } catch (_) {
-      // Fica o temporário, com os bytes inteiros.
+    } catch (erro) {
+      // Fica o temporário, com os bytes inteiros (ver o comentário da função sobre o diário).
+      if (!definitivo.endsWith(".axarq") && !(await existe(dir, definitivo))) throw erro;
     }
   }
   return promovidos;
+}
+
+// `true` se o arquivo `nome` existe e tem exatamente os bytes dados (tamanho e conteúdo). Um erro de leitura
+// sobe, e não conta como diferente: quem chama não reescreve nem apaga um arquivo que não pôde ser lido.
+async function temOsMesmosBytes(dir, nome, bytes) {
+  const atual = await lerArquivo(dir, nome);
+  if (!atual) return false;
+  const esperado = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const lidos = new Uint8Array(atual.bytes);
+  if (lidos.byteLength !== esperado.byteLength) return false;
+  for (let i = 0; i < lidos.byteLength; i++) {
+    if (lidos[i] !== esperado[i]) return false;
+  }
+  return true;
 }
 
 // Gravação atômica: o conteúdo novo vai para `<nome>.tmp` inteiro, e só então o temporário recebe o
@@ -246,7 +316,18 @@ async function promoverTemporarios(dir, base, aindaComPosse) {
 // reserva até a próxima abertura; aí uma queda no meio pode deixar o definitivo cortado.
 async function gravarAtomico(dir, nome, bytes) {
   const temporario = nome + SUFIXO_TEMPORARIO;
-  await escreverInteiro(await dir.getFileHandle(temporario, { create: true }), bytes);
+  // Um temporário que já tem estes bytes (uma troca que parou antes do move) é a única cópia boa: não é reescrito,
+  // e uma escrita curta não chega a cortá-lo. A troca segue igual.
+  if (!(await temOsMesmosBytes(dir, temporario, bytes))) {
+    try {
+      await escreverInteiro(await dir.getFileHandle(temporario, { create: true }), bytes);
+    } catch (erro) {
+      // A escrita falhou: o temporário cortado é apagado. Se apagar também falhar, sai o erro da escrita mesmo
+      // assim, e o temporário cortado pode ficar (o README diz o que isso significa).
+      await apagar(dir, temporario).catch(() => {});
+      throw erro;
+    }
+  }
   const sabeMover = typeof (await dir.getFileHandle(temporario)).move === "function";
   if (sabeMover) {
     await trocar(dir, temporario, nome);
@@ -259,10 +340,18 @@ async function acrescentar(dir, nome, bytes) {
   const arquivo = await dir.getFileHandle(nome, { create: true });
   const acesso = await arquivo.createSyncAccessHandle();
   try {
-    acesso.write(bytes, { at: acesso.getSize() });
-    acesso.flush();
+    const antes = await acesso.getSize();
+    try {
+      escreverTudo(acesso, bytes, antes);
+    } catch (erro) {
+      // Uma gravação curta deixa um pedaço do registro no fim do diário: ele volta ao tamanho de antes.
+      await acesso.truncate(antes);
+      await acesso.flush();
+      throw erro;
+    }
+    await acesso.flush();
   } finally {
-    acesso.close();
+    await acesso.close();
   }
 }
 
@@ -336,7 +425,7 @@ function terminarPedido(id) {
 async function existeAlgumDoProjeto(dir, base) {
   const chave = chaveDe(base);
   for await (const entrada of dir.values()) {
-    if (ehDoProjeto(chave, entrada.name.toLowerCase())) return true;
+    if (ehDoProjeto(chave, chaveDe(entrada.name))) return true;
   }
   return false;
 }
@@ -379,7 +468,8 @@ async function tratar(mensagem) {
         const arquivos = [];
         for await (const entrada of dir.values()) {
           if (entrada.kind !== "file") continue;
-          arquivos.push({ nome: entrada.name, data: await dataDe(dir, entrada.name) });
+          const nome = await nomeNormal(dir, entrada.name);
+          arquivos.push({ nome, data: await dataDe(dir, nome) });
         }
         self.postMessage({ tipo: "listado", id, arquivos });
         return;
@@ -501,6 +591,9 @@ function configurarTeste(mensagem) {
   if ("falharMove" in mensagem) teste.falharMove = mensagem.falharMove;
   if ("falharPosse" in mensagem) teste.falharPosse = mensagem.falharPosse;
   if ("falharReserva" in mensagem) teste.falharReserva = mensagem.falharReserva;
+  if ("falharPasta" in mensagem) teste.falharPasta = mensagem.falharPasta;
+  if ("escritaCurta" in mensagem) teste.escritaCurta = mensagem.escritaCurta;
+  if ("falharLeitura" in mensagem) teste.falharLeitura = mensagem.falharLeitura;
   if ("prenderProxima" in mensagem) teste.prenderProxima = mensagem.prenderProxima;
   if ("limiteOcupadoMs" in mensagem) teste.limiteOcupadoMs = mensagem.limiteOcupadoMs;
   if ("saltarRelogioMs" in mensagem) teste.saltoRelogioMs += mensagem.saltarRelogioMs;

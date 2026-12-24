@@ -25,6 +25,14 @@
 //     confirmação na tela, com "Exportar agora";
 //   posse que falha depois de concedida -> a outra aba abre o projeto com a posse de escrita;
 //   só o temporário existe -> a lista exporta a cópia de reserva, e abrir completa a troca.
+//   temporário bom que ninguém reescreve: a troca recusada duas vezes responde o erro da troca (e não o da
+//     escrita curta), a cópia inteira sobrevive, a promoção recusada deixa a cópia, e a abertura seguinte completa a troca;
+//   primeira gravação curta (projeto novo): o temporário cortado é apagado, e recarregar não mostra projeto fantasma;
+//   promoção: o definitivo que aparece durante o atraso não é trocado pelo temporário;
+//   escrita curta no diário: o .recuperacao tem o mesmo conteúdo antes e depois da falha (sem recarregar);
+//   nomes com acento: um temporário com acento abre e promove; "Novo projeto" digitado decomposto vira "-2".
+//   leitura recusada de um temporário bom: a gravação responde o erro da leitura, e o temporário não é reescrito nem apagado;
+//   promoção de diário recusada (o definitivo falta): a abertura diz o erro e não cria diário vazio; reabrir oferece os 2 passos.
 //   nove operações de 2 s seguidas (18 s) -> o fechar espera o aparelho (mais de 15 s) e fecha sem aviso (o prazo
 //     do sincronizar conta da fila, não do envio);
 //   worker morto em silêncio (terminate, sem onerror) -> o aviso "não respondeu a tempo" em até 17 s (15 nominais);
@@ -94,6 +102,49 @@ const GANCHO_WORKER = `
   };
 `;
 
+// Imita a assinatura do WebKit (Safari/iPad): `FileSystemFileHandle.move` exige os dois argumentos
+// (pasta e nome). Com um só, rejeita com o mesmo erro do Safari. Entra na frente do worker, então vale
+// para todos os blocos: uma chamada com um argumento não pode voltar sem o teste acusar.
+const IMITACAO_WEBKIT = `"use strict";
+(() => {
+  const moverOriginal = FileSystemFileHandle.prototype.move;
+  if (typeof moverOriginal !== "function") return;
+  FileSystemFileHandle.prototype.move = function (...args) {
+    if (args.length < 2) return Promise.reject(new TypeError("Not enough arguments"));
+    return moverOriginal.apply(this, args);
+  };
+})();
+`;
+
+// O worker sai como `opfs-worker.js?v=<hash>` (ver src/opfs.rs): a rota casa com ou sem a busca.
+const ROTA_WORKER = /\/opfs-worker\.js(\?.*)?$/;
+
+// Imita o Safari no nome (NFD): o `values()` do worker devolve os nomes decompostos, e `getFileHandle` e
+// `removeEntry` tratam NFC e NFD como o mesmo arquivo. Entra antes do worker, só no bloco que o usa.
+const IMITACAO_NFD = `"use strict";
+(() => {
+  const ec = (s) => String(s).normalize("NFC");
+  const dir = FileSystemDirectoryHandle.prototype;
+  const valuesOriginal = dir.values;
+  dir.values = function () {
+    const original = valuesOriginal.call(this);
+    return (async function* () {
+      for await (const entrada of original) {
+        yield { kind: entrada.kind, name: entrada.name.normalize("NFD") };
+      }
+    })();
+  };
+  const obterOriginal = dir.getFileHandle;
+  dir.getFileHandle = function (nome, opcoes) {
+    return obterOriginal.call(this, ec(nome), opcoes);
+  };
+  const removerOriginal = dir.removeEntry;
+  dir.removeEntry = function (nome, opcoes) {
+    return removerOriginal.call(this, ec(nome), opcoes);
+  };
+})();
+`;
+
 function servir() {
   const servidor = createServer(async (pedido, resposta) => {
     try {
@@ -101,7 +152,8 @@ function servir() {
       let arquivo = join(DIST, caminho === '/' ? 'index.html' : caminho);
       if (arquivo !== DIST && !arquivo.startsWith(DIST + sep)) throw new Error('fora da pasta');
       if ((await stat(arquivo)).isDirectory()) arquivo = join(arquivo, 'index.html');
-      const corpo = await readFile(arquivo);
+      const original = await readFile(arquivo);
+      const corpo = caminho === '/opfs-worker.js' ? Buffer.concat([Buffer.from(IMITACAO_WEBKIT), original]) : original;
       resposta.writeHead(200, { 'content-type': TIPOS[extname(arquivo)] ?? 'application/octet-stream' });
       resposta.end(corpo);
     } catch {
@@ -230,6 +282,16 @@ async function hashNoOpfs(pagina, nome) {
   }, nome);
 }
 
+// Os bytes de um arquivo do OPFS, lidos na própria página (como uma lista de números).
+async function bytesNoOpfs(pagina, nome) {
+  return pagina.evaluate(async (n) => {
+    const raiz = await navigator.storage.getDirectory();
+    const pasta = await raiz.getDirectoryHandle('projetos');
+    const arquivo = await (await pasta.getFileHandle(n)).getFile();
+    return [...new Uint8Array(await arquivo.arrayBuffer())];
+  }, nome);
+}
+
 // Cria (ou troca) um arquivo do OPFS direto da página de teste: simula um estado deixado pela queda.
 async function escreverNoOpfs(pagina, nome, texto) {
   await pagina.evaluate(
@@ -242,6 +304,60 @@ async function escreverNoOpfs(pagina, nome, texto) {
     },
     [nome, texto],
   );
+}
+
+// Cria (ou troca) um arquivo do OPFS com bytes exatos, direto da página de teste.
+async function escreverBytesNoOpfs(pagina, nome, bytes) {
+  await pagina.evaluate(
+    async ([n, lista]) => {
+      const raiz = await navigator.storage.getDirectory();
+      const pasta = await raiz.getDirectoryHandle('projetos', { create: true });
+      const escrita = await (await pasta.getFileHandle(n, { create: true })).createWritable();
+      await escrita.write(new Uint8Array(lista));
+      await escrita.close();
+    },
+    [nome, [...bytes]],
+  );
+}
+
+// Manda ao worker uma operação `gravar` numerada (`n`) com os bytes dados, direto, sem passar pela tela.
+async function gravarPeloWorker(pagina, n, nome, bytes) {
+  await pagina.evaluate(
+    ({ n, nome, lista }) =>
+      window.__workers.at(-1).postMessage({ tipo: 'op', n, operacao: 'gravar', nome, bytes: new Uint8Array(lista) }),
+    { n, nome, lista: [...bytes] },
+  );
+}
+
+// Espera a resposta da operação numerada `n` ("feito" ou "erro") nas mensagens gravadas. `null` se não chegou.
+async function esperarOperacao(pagina, n, limiteMs = 15_000) {
+  return pagina.evaluate(
+    ({ n, limiteMs }) =>
+      new Promise((ok) => {
+        const inicio = performance.now();
+        const olhar = () => {
+          const achada = window.__mensagens.find((m) => m?.n === n && (m?.tipo === 'feito' || m?.tipo === 'erro'));
+          if (achada) return ok(achada);
+          if (performance.now() - inicio >= limiteMs) return ok(null);
+          setTimeout(olhar, 50);
+        };
+        olhar();
+      }),
+    { n, limiteMs },
+  );
+}
+
+// O SHA-256 (hex) de um texto, para comparar com `hashNoOpfs`.
+function sha256Texto(texto) {
+  return createHash('sha256').update(texto).digest('hex');
+}
+
+// Os arquivos de diário (`.recuperacao...`) do OPFS, com o SHA-256 de cada um, em ordem.
+async function hashDosRecuperacoes(pagina) {
+  const nomes = (await nomesNoOpfs(pagina)).filter((n) => n.includes('.recuperacao')).sort();
+  const hashes = [];
+  for (const nome of nomes) hashes.push(`${nome}=${await hashNoOpfs(pagina, nome)}`);
+  return hashes;
 }
 
 async function removerDoOpfs(pagina, nome) {
@@ -486,8 +602,25 @@ await bloco('importar em duas abas', async (contexto, erros) => {
   const b = await paginaNova(contexto, erros);
   await importar(a, EXEMPLO);
   await importar(b, EXEMPLO);
+  // A lista da aba A é atualizada por aviso entre abas, que pode chegar depois da leitura abaixo.
+  // Espera até 10 s; se não chegar, a asserção abaixo falha como antes.
+  await a
+    .waitForFunction(
+      (nomesEsperados) => {
+        const textos = [...document.querySelectorAll('article.projeto h3')].map((h) => h.innerText);
+        return nomesEsperados.every((n) => textos.includes(n));
+      },
+      ['exemplo-v22', 'exemplo-v22-2'],
+      { timeout: 10_000 },
+    )
+    .catch(() => {});
   const nomes = await a.locator('article.projeto h3').allInnerTexts();
   confere(nomes.includes('exemplo-v22') && nomes.includes('exemplo-v22-2'), `importar em duas abas: dois projetos (${nomes.join(', ')})`);
+  const noOpfs = await nomesNoOpfs(a);
+  confere(
+    noOpfs.includes('exemplo-v22.axarq') && noOpfs.includes('exemplo-v22-2.axarq'),
+    `importar em duas abas: os dois arquivos no OPFS (${noOpfs.join(', ')})`,
+  );
   await esperarRodape(b, 'Guardado só neste iPad');
   const texto = await b.locator('p.aviso[role=status]').innerText().catch(() => '');
   confere(texto.includes('já estava em uso'), `importar em duas abas: a segunda diz o nome novo ("${texto}")`);
@@ -828,7 +961,7 @@ await bloco('apagar e voltar', async (contexto, erros) => {
 
 // 10. O worker não sobe (404) ou não responde (prazo): a tela diz e oferece recarregar.
 await bloco('worker não sobe', async (contexto, erros) => {
-  await contexto.route('**/opfs-worker.js', (rota) => rota.fulfill({ status: 404, contentType: 'text/plain', body: 'nao encontrado' }));
+  await contexto.route(ROTA_WORKER, (rota) => rota.fulfill({ status: 404, contentType: 'text/plain', body: 'nao encontrado' }));
   const pagina = await contexto.newPage();
   ligarErros(pagina, erros);
   await pagina.goto(base, { waitUntil: 'load' });
@@ -838,7 +971,7 @@ await bloco('worker não sobe', async (contexto, erros) => {
 }, { contexto: { serviceWorkers: 'block' }, errosEsperados: true });
 
 await bloco('worker sem resposta', async (contexto, erros) => {
-  await contexto.route('**/opfs-worker.js', (rota) =>
+  await contexto.route(ROTA_WORKER, (rota) =>
     rota.fulfill({ status: 200, contentType: 'text/javascript', body: 'self.onmessage = () => {};' }),
   );
   const pagina = await contexto.newPage();
@@ -1185,6 +1318,318 @@ await bloco('reservar que falha depois de pegar a posse: a trava nao fica presa'
     !(await travasSeguradas(pagina)).includes('axiordos:reserva-w'),
     'reservar com falha: a trava do candidato foi solta',
   );
+}, {});
+
+// 22. Nome com acento (NFD) e o mesmo projeto: dois arquivos "Móveis João" dão dois projetos (o segundo com
+//     "-2"), o primeiro fica intacto; salvar e recarregar abrem o salvo; apagar um não leva o outro.
+//     O worker servido aqui tem a imitação NFD (ver IMITACAO_NFD).
+await bloco('nome com acento: NFD e NFC sao o mesmo projeto', async (contexto, erros) => {
+  await contexto.route(ROTA_WORKER, async (rota) => {
+    const original = await rota.fetch();
+    await rota.fulfill({ response: original, body: IMITACAO_NFD + (await original.text()) });
+  });
+  const pagina = await paginaNova(contexto, erros);
+  const decomposto = 'Mo\u0301veis Joa\u0303o.axarq';
+  const bytes = await readFile(EXEMPLO);
+  await importar(pagina, { name: decomposto, mimeType: 'application/octet-stream', buffer: bytes });
+  const primeiro = 'Móveis-João';
+  confere((await pagina.locator('article.projeto h3').allInnerTexts()).includes(primeiro), `acento: o NFD vira "${primeiro}" na lista`);
+  const hashPrimeiro = await hashNoOpfs(pagina, `${primeiro}.axarq`.normalize('NFC'));
+
+  await importar(pagina, { name: 'Móveis João.axarq', mimeType: 'application/octet-stream', buffer: bytes });
+  const nomes = await pagina.locator('article.projeto h3').allInnerTexts();
+  confere(nomes.filter((n) => n.startsWith('Móveis-João')).length === 2 && nomes.includes('Móveis-João-2'), `acento: o homônimo vira "Móveis-João-2" (${nomes.join(', ')})`);
+  confere((await hashNoOpfs(pagina, `${primeiro}.axarq`.normalize('NFC'))) === hashPrimeiro, 'acento: o primeiro arquivo ficou intacto');
+
+  await linhaDe(pagina, primeiro).then((linha) => linha.getByRole('button', { name: 'Abrir' }).click());
+  await resumoDaTela(pagina);
+  await renomearEEsperar(pagina, 'Obra Acento');
+  await pagina.click('button:has-text("Salvar alterações")');
+  await pagina.waitForSelector('button:has-text("Salvar alterações")', { state: 'detached', timeout: 20_000 });
+  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await pagina.reload({ waitUntil: 'load' });
+  await esperarLista(pagina);
+  await linhaDe(pagina, primeiro).then((linha) => linha.getByRole('button', { name: 'Abrir' }).click());
+  const resumo = await resumoDaTela(pagina);
+  confere(resumo['Projeto'] === 'Obra Acento', `acento: recarregar e abrir mostra o salvo (${resumo['Projeto']})`);
+  await irParaLista(pagina);
+
+  const copia = await linhaDe(pagina, 'Móveis-João-2');
+  await copia.getByRole('button', { name: 'Apagar' }).click();
+  await pagina.locator('.confirmar').getByRole('button', { name: 'Apagar' }).click();
+  await pagina.waitForFunction(() => document.querySelectorAll('article.projeto').length === 1, null, { timeout: 20_000 });
+  const depois = await pagina.locator('article.projeto h3').allInnerTexts();
+  confere(depois.length === 1 && depois[0] === primeiro, `acento: apagar um não leva o outro (${depois.join(', ')})`);
+  const noOpfs = await nomesNoOpfs(pagina);
+  confere(noOpfs.some((n) => n.startsWith(`${primeiro}.axarq`.normalize('NFC'))) && !noOpfs.some((n) => n.startsWith('Móveis-João-2.')), `acento: só os arquivos de "Móveis-João-2" saem do OPFS (${noOpfs.join(', ')})`);
+
+  // "Novo projeto" digitado decomposto, com o homônimo guardado ("Móveis-João" já existe): vira "Móveis-João-2"
+  // (o nome digitado passa por NFC na página, ver criar_projeto). O homônimo fica como estava.
+  await irParaLista(pagina);
+  const homonimoAntes = await hashNoOpfs(pagina, `${primeiro}.axarq`.normalize('NFC'));
+  await pagina.getByRole('button', { name: 'Novo projeto', exact: true }).click();
+  await pagina.locator('section.novo-projeto input.campo').fill('Mo\u0301veis-Joa\u0303o');
+  await pagina.getByRole('button', { name: 'Criar', exact: true }).click();
+  await pagina.waitForSelector('svg.folha', { timeout: 30_000 });
+  const depoisNovo = (await nomesNoOpfs(pagina)).map((n) => n.normalize('NFC'));
+  confere(depoisNovo.includes('Móveis-João-2.axarq'), `acento: "Novo projeto" decomposto vira "Móveis-João-2" (${depoisNovo.join(', ')})`);
+  confere((await hashNoOpfs(pagina, `${primeiro}.axarq`.normalize('NFC'))) === homonimoAntes, 'acento: o Novo projeto não mexe no homônimo');
+
+  // Um temporário com acento (nome NFC, como o app grava; o worker de teste lista em NFD): abre e promove.
+  await irParaLista(pagina);
+  await escreverBytesNoOpfs(pagina, 'M\u00f3veis-Sol.axarq.tmp', bytes);
+  await pagina.reload({ waitUntil: 'load' });
+  await esperarLista(pagina);
+  const comSol = await pagina.locator('article.projeto h3').allInnerTexts();
+  confere(comSol.includes('Móveis-Sol'), `acento: o temporário com acento aparece como "Móveis-Sol" (${comSol.join(', ')})`);
+  await linhaDe(pagina, 'Móveis-Sol').then((linha) => linha.getByRole('button', { name: 'Abrir' }).click());
+  await resumoDaTela(pagina);
+  const comSolNoOpfs = (await nomesNoOpfs(pagina)).map((n) => n.normalize('NFC'));
+  confere(
+    comSolNoOpfs.includes('Móveis-Sol.axarq') && !comSolNoOpfs.includes('Móveis-Sol.axarq.tmp'),
+    `acento: abrir o temporário com acento completa a troca (${comSolNoOpfs.join(', ')})`,
+  );
+}, {});
+
+// 23. Escrita curta: o aparelho grava só parte (sem espaço). O salvar mostra o aviso forte; o `.axarq` antigo
+//     fica inteiro; o temporário cortado não vira o definitivo; recarregar abre o projeto com a alteração
+//     do diário (a recuperação).
+await bloco('escrita curta: o aparelho grava so parte', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await importar(pagina, EXEMPLO);
+  await abrirPrimeiro(pagina);
+  await resumoDaTela(pagina);
+  await renomearEEsperar(pagina, 'Obra Curta');
+  const hashAntes = await hashNoOpfs(pagina, 'exemplo-v22.axarq');
+
+  await testeDoWorker(pagina, { escritaCurta: 1 });
+  await pagina.click('button:has-text("Salvar alterações")');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
+  confere(true, 'escrita curta: o salvar mostra o aviso forte');
+  confere((await hashNoOpfs(pagina, 'exemplo-v22.axarq')) === hashAntes, 'escrita curta: o .axarq antigo ficou inteiro');
+  confere(!(await nomesNoOpfs(pagina)).includes('exemplo-v22.axarq.tmp'), 'escrita curta: o temporário cortado foi apagado (não vira o definitivo)');
+
+  await pagina.reload({ waitUntil: 'load' });
+  await esperarLista(pagina);
+  await abrirPrimeiro(pagina);
+  await pagina.waitForSelector('section.recuperacao', { timeout: 30_000 });
+  const titulo = await pagina.locator('section.recuperacao h2').innerText();
+  confere(/Há 1 alteração não salva/.test(titulo), `escrita curta: recarregar abre a versão anterior com a recuperação ("${titulo}")`);
+  await pagina.click('button:has-text("Recuperar")');
+  const resumo = await resumoDaTela(pagina);
+  confere(resumo['Projeto'] === 'Obra Curta', `escrita curta: a alteração volta pela recuperação (${resumo['Projeto']})`);
+  confere(resumo['Paredes'] === '3', `escrita curta: o projeto abre inteiro (paredes ${resumo['Paredes']})`);
+}, {});
+
+// 23b. Escrita curta no diário (o acrescentar): o passo cortado sai com o aviso forte, e o diário volta ao
+//      tamanho de antes (o acrescentar desfaz o pedaço). Recarregar oferece só o passo bom (o de antes da
+//      falha) e abre com ele, sem o passo cortado.
+await bloco('escrita curta no diario: o acrescentar desfaz o pedaço', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await importar(pagina, EXEMPLO);
+  await abrirPrimeiro(pagina);
+  const original = (await resumoDaTela(pagina))['Projeto'];
+  // Um passo bom antes: o diário existe e tem conteúdo a conservar.
+  await renomearEEsperar(pagina, 'Obra Diario Um');
+  const diarioAntes = await hashDosRecuperacoes(pagina);
+  confere(diarioAntes.length > 0, `diário com escrita curta: o diário existe antes da falha (${diarioAntes.length})`);
+
+  await testeDoWorker(pagina, { escritaCurta: 1 });
+  await pagina.locator('label.rotulo-campo input.campo').fill('Obra Diario Curto');
+  await pagina.click('button:has-text("Renomear")');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
+  confere(true, 'diário com escrita curta: o aviso forte aparece');
+  // Sem recarregar: o .recuperacao tem o mesmo conteúdo de antes (o acrescentar desfez o pedaço).
+  const diarioDepois = await hashDosRecuperacoes(pagina);
+  confere(
+    JSON.stringify(diarioDepois) === JSON.stringify(diarioAntes),
+    `diário com escrita curta: o .recuperacao fica igual à falha (antes ${diarioAntes.join(' | ')}; depois ${diarioDepois.join(' | ')})`,
+  );
+
+  // Recarregar: o passo bom ("Obra Diario Um") continua no diário e é oferecido; o passo cortado não está.
+  await pagina.reload({ waitUntil: 'load' });
+  await esperarLista(pagina);
+  await abrirPrimeiro(pagina);
+  await pagina.waitForSelector('section.recuperacao', { timeout: 30_000 });
+  const titulo = await pagina.locator('section.recuperacao h2').innerText();
+  confere(/Há 1 alteração não salva/.test(titulo), `diário com escrita curta: recarregar oferece só o passo bom (${titulo})`);
+  await pagina.click('button:has-text("Recuperar")');
+  const resumo = await resumoDaTela(pagina);
+  confere(resumo['Projeto'] === 'Obra Diario Um', `diário com escrita curta: abre com o passo bom e sem o cortado (${resumo['Projeto']}, era ${original})`);
+}, {});
+
+// 24. A pasta do OPFS: uma falha ao obtê-la não fica guardada. Só a operação que falhou erra; a seguinte
+//     (a própria pasta, pedida de novo) funciona. Com a promessa guardada, toda operação seguinte falharia.
+await bloco('pasta do OPFS: uma falha nao fica guardada', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await importar(pagina, EXEMPLO);
+  await gravarMensagensDoWorker(pagina);
+
+  await testeDoWorker(pagina, { falharPasta: 1 });
+  await mandarAoWorker(pagina, { tipo: 'listar', id: 920001 });
+  const primeira = await esperarResposta(pagina, 920001, 'falha');
+  confere(primeira !== null, 'pasta: a operação com a falha responde falha');
+  await mandarAoWorker(pagina, { tipo: 'listar', id: 920002 });
+  const segunda = await esperarResposta(pagina, 920002, 'listado');
+  confere(segunda !== null, 'pasta: a operação seguinte recebe a pasta de novo (listado)');
+  confere(segunda?.arquivos?.some((a) => a.nome === 'exemplo-v22.axarq'), 'pasta: a listagem seguinte traz o projeto');
+}, {});
+
+// 25. Temporário bom que ninguém reescreve (a queda antes do move). Com a troca recusada duas vezes, o erro é o da
+//     troca, e não o da escrita curta (que, se rodasse, cortaria o temporário): a cópia inteira sobrevive. Depois de
+//     recarregar, a promoção recusada uma vez deixa a cópia (em .tmp ou .axarq), e a abertura seguinte completa a troca.
+await bloco('temporario bom: a troca nao reescreve a unica copia', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  const bytes = await readFile(EXEMPLO);
+  const hashBom = sha256Texto(bytes);
+  await escreverBytesNoOpfs(pagina, 'obra.axarq.tmp', bytes);
+  await gravarMensagensDoWorker(pagina);
+
+  await testeDoWorker(pagina, { falharMove: 2, escritaCurta: 1 });
+  await gravarPeloWorker(pagina, 930001, 'obra.axarq', bytes);
+  const resposta = await esperarOperacao(pagina, 930001);
+  confere(
+    resposta?.tipo === 'erro' && /move recusado/.test(resposta.mensagem),
+    `temporario bom: a troca recusada duas vezes responde o erro da troca (${resposta?.mensagem ?? 'sem resposta'})`,
+  );
+  confere((await hashNoOpfs(pagina, 'obra.axarq.tmp')) === hashBom, 'temporario bom: o temporário inteiro sobrevive à troca recusada');
+  confere(!(await nomesNoOpfs(pagina)).includes('obra.axarq'), 'temporario bom: ainda sem definitivo (a troca não completou)');
+
+  await pagina.reload({ waitUntil: 'load' });
+  await esperarLista(pagina);
+  await testeDoWorker(pagina, { falharMove: 1 });
+  await linhaDe(pagina, 'obra').then((linha) => linha.getByRole('button', { name: 'Abrir' }).click());
+  await resumoDaTela(pagina);
+  // Os avisos do documento ficam em `p.avisos` (escondidos fora da aba Planta): lê o texto, não a tela.
+  const aviso = (await pagina.locator('p.avisos').allTextContents()).join(' ');
+  confere(/cópia de reserva/.test(aviso), `temporario bom: a abertura avisa a cópia de reserva ("${aviso}")`);
+  await esperarRodape(pagina, 'Guardado só neste iPad');
+  const aposPromocaoRecusada = await nomesNoOpfs(pagina);
+  const copia = aposPromocaoRecusada.includes('obra.axarq') ? 'obra.axarq' : 'obra.axarq.tmp';
+  confere(
+    (await hashNoOpfs(pagina, copia)) === hashBom,
+    `temporario bom: a promoção recusada deixa a cópia inteira (${aposPromocaoRecusada.join(', ')})`,
+  );
+
+  await pagina.reload({ waitUntil: 'load' });
+  await esperarLista(pagina);
+  await linhaDe(pagina, 'obra').then((linha) => linha.getByRole('button', { name: 'Abrir' }).click());
+  await resumoDaTela(pagina);
+  const nomes = await nomesNoOpfs(pagina);
+  confere(
+    nomes.includes('obra.axarq') && !nomes.includes('obra.axarq.tmp') && (await hashNoOpfs(pagina, 'obra.axarq')) === hashBom,
+    `temporario bom: a abertura seguinte completa a troca (${nomes.join(', ')})`,
+  );
+}, {});
+
+// 26. Primeira gravação curta (projeto novo, sem definitivo): o aviso sai, o temporário cortado é apagado, e
+//     recarregar não mostra projeto fantasma.
+await bloco('primeira gravacao curta: sem projeto fantasma', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  const bytes = await readFile(EXEMPLO);
+  await gravarMensagensDoWorker(pagina);
+  await testeDoWorker(pagina, { escritaCurta: 1 });
+  await gravarPeloWorker(pagina, 930002, 'novo-curto.axarq', bytes);
+  const resposta = await esperarOperacao(pagina, 930002);
+  confere(
+    resposta?.tipo === 'erro' && /gravou só uma parte/.test(resposta.mensagem),
+    `primeira gravação curta: responde o erro de escrita curta (${resposta?.mensagem ?? 'sem resposta'})`,
+  );
+  confere(
+    !(await nomesNoOpfs(pagina)).some((n) => n.startsWith('novo-curto')),
+    `primeira gravação curta: nenhum temporário cortado sobra no OPFS (${(await nomesNoOpfs(pagina)).join(', ')})`,
+  );
+  await pagina.reload({ waitUntil: 'load' });
+  await esperarLista(pagina);
+  const nomesNaLista = await pagina.locator('article.projeto h3').allInnerTexts();
+  confere(!nomesNaLista.includes('novo-curto'), `primeira gravação curta: recarregar não mostra projeto fantasma (${nomesNaLista.join(', ') || 'lista vazia'})`);
+}, {});
+
+// 27. Promoção: o definitivo que aparece enquanto o temporário espera (atraso de promoção) não é trocado pelo
+//     temporário. A promoção confere de novo que o definitivo falta, logo antes do move; se ele existe, pula.
+await bloco('promocao: o definitivo que apareceu nao e sobrescrito', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await escreverNoOpfs(pagina, 'promo-y.axarq.tmp', 'temporario antigo');
+  await gravarMensagensDoWorker(pagina);
+  await testeDoWorker(pagina, { atrasoPromocaoMs: 2000 });
+  await mandarAoWorker(pagina, { tipo: 'posse', id: 920010, base: 'promo-y', carregar: true });
+  await pagina.waitForTimeout(500);
+  await escreverNoOpfs(pagina, 'promo-y.axarq', 'definitivo que apareceu');
+  await esperarResposta(pagina, 920010, 'posse');
+  await testeDoWorker(pagina, { atrasoPromocaoMs: 0 });
+  confere(
+    (await hashNoOpfs(pagina, 'promo-y.axarq')) === sha256Texto('definitivo que apareceu'),
+    'promocao: o definitivo que apareceu ficou (não foi trocado pelo temporário)',
+  );
+  confere(
+    (await nomesNoOpfs(pagina)).includes('promo-y.axarq.tmp') &&
+      (await hashNoOpfs(pagina, 'promo-y.axarq.tmp')) === sha256Texto('temporario antigo'),
+    'promocao: o temporário fica como estava (o definitivo já existia)',
+  );
+}, {});
+
+// 28. Leitura recusada de um temporário bom: a gravação que o encontraria responde o erro da leitura (não o da
+//     escrita). O temporário fica como está: não é reescrito (a escrita curta, se rodasse, o cortaria e o apagaria)
+//     nem apagado, e o definitivo não aparece.
+await bloco('temporario bom: leitura recusada nao reescreve nem apaga', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  const bytes = await readFile(EXEMPLO);
+  const hashBom = sha256Texto(bytes);
+  await escreverBytesNoOpfs(pagina, 'lido.axarq.tmp', bytes);
+  await gravarMensagensDoWorker(pagina);
+
+  await testeDoWorker(pagina, { falharLeitura: 1, escritaCurta: 1 });
+  await gravarPeloWorker(pagina, 930003, 'lido.axarq', bytes);
+  const resposta = await esperarOperacao(pagina, 930003);
+  confere(
+    resposta?.tipo === 'erro' && /leitura recusada/.test(resposta.mensagem),
+    `leitura recusada: a gravação responde o erro da leitura (${resposta?.mensagem ?? 'sem resposta'})`,
+  );
+  confere(
+    (await nomesNoOpfs(pagina)).includes('lido.axarq.tmp') && (await hashNoOpfs(pagina, 'lido.axarq.tmp')) === hashBom,
+    `leitura recusada: o temporário bom segue inteiro, sem ser reescrito nem apagado (${(await nomesNoOpfs(pagina)).join(', ')})`,
+  );
+  confere(!(await nomesNoOpfs(pagina)).includes('lido.axarq'), 'leitura recusada: sem definitivo (a troca não aconteceu)');
+}, {});
+
+// 29. Promoção de um diário recusada, com o definitivo faltando: a abertura diz o erro e não cria um diário vazio
+//     por cima do temporário. Só o temporário de um diário de 2 passos existe; reabrir promove e oferece os 2 passos.
+await bloco('move do diario: promocao recusada nao vira diario vazio', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await importar(pagina, EXEMPLO);
+  await abrirPrimeiro(pagina);
+  await resumoDaTela(pagina);
+  await renomearEEsperar(pagina, 'Passo Um');
+  await renomearEEsperar(pagina, 'Passo Dois');
+  const diario = 'exemplo-v22.recuperacao';
+  confere((await nomesNoOpfs(pagina)).includes(diario), 'promoção do diário: o diário existe com os 2 passos');
+  const bytesDoDiario = await bytesNoOpfs(pagina, diario);
+
+  await pagina.reload({ waitUntil: 'load' });
+  await esperarLista(pagina);
+  await escreverBytesNoOpfs(pagina, diario + '.tmp', bytesDoDiario);
+  await removerDoOpfs(pagina, diario);
+  await testeDoWorker(pagina, { falharMove: 1 });
+  await abrirPrimeiro(pagina);
+  await pagina.waitForFunction(
+    () =>
+      document.querySelector('p.erro[role="alert"]') ||
+      document.querySelector('.resumo') ||
+      document.querySelector('section.recuperacao'),
+    null,
+    { timeout: 30_000 },
+  );
+  const erroMostrado = await pagina.locator('p.erro[role="alert"]').count();
+  confere(erroMostrado > 0, `promoção do diário: a abertura diz o erro (${erroMostrado > 0 ? 'mostrado' : 'abriu sem erro'})`);
+  const nomesDepois = await nomesNoOpfs(pagina);
+  confere(!nomesDepois.includes(diario), `promoção do diário: não cria diário vazio por cima (${nomesDepois.join(', ')})`);
+
+  await pagina.reload({ waitUntil: 'load' });
+  await esperarLista(pagina);
+  await abrirPrimeiro(pagina);
+  await pagina.waitForSelector('section.recuperacao', { timeout: 30_000 });
+  const titulo = await pagina.locator('section.recuperacao h2').innerText();
+  confere(/Há 2 alterações não salvas/.test(titulo), `promoção do diário: reabrir oferece os 2 passos (${titulo})`);
 }, {});
 
 await navegador.close();

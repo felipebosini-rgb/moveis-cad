@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use croqui::itens::Item;
-use croqui::medidas::{Cota, Previa, Trava};
+use croqui::medidas::{Cota, Previa, Situacao, Trava};
 use leptos::html;
 use leptos::prelude::*;
 use modelo::{Abertura, Id, Nivel, Parede, TipoAbertura};
@@ -30,6 +30,8 @@ pub(super) enum Painel {
     Medida {
         rev: u64,
         cota: Cota,
+        /// De onde vem o valor agora (a frase "Ainda não conferida. Meça e confirme." e outras, na edição).
+        situacao: Situacao,
         campo: CampoDeValor,
         travar: bool,
         erro: Option<String>,
@@ -200,13 +202,15 @@ pub(super) fn painel_view(
     match painel {
         Painel::Medida {
             cota,
+            situacao,
             campo,
             travar,
             erro,
             pergunta,
             ..
         } => {
-            let (conteudo, acoes) = medida_partes(&quando, &cota, &campo, travar, erro, pergunta);
+            let (conteudo, acoes) =
+                medida_partes(&quando, &cota, situacao, &campo, travar, erro, pergunta);
             moldura(
                 "Corrigir medida",
                 "Corrigir medida",
@@ -339,6 +343,7 @@ fn rotulo_sem_edicao(trava: Trava) -> &'static str {
 fn medida_partes(
     quando: &Quando,
     cota: &Cota,
+    situacao: Situacao,
     campo: &CampoDeValor,
     travar: bool,
     erro: Option<String>,
@@ -407,6 +412,10 @@ fn medida_partes(
                 "numero-do-painel"
             };
             let novo = format!("{texto_do_campo} mm");
+            // De onde vem o valor (o painel diz em palavras; a folha só mostra pela cor).
+            let frase = ct::frase_da_situacao(cota, situacao).map(|texto| {
+                view! { <p class="painel-rotulo situacao-da-medida">{texto}</p> }
+            });
             // A caixa só aparece quando a cota pode ser travada (aresta de cômodo que se corrige). Travada, a
             // trava fica e o botão é "Destravar". Sem trava possível, nem caixa nem botão.
             let caixa = (cota.trava == Trava::Livre && ct::pode_travar(cota)).then(|| {
@@ -426,6 +435,7 @@ fn medida_partes(
                 <div class="painel-entrada">
                     {erro}
                     <p class="painel-atual">{"Medida atual: "}<strong class="numero-do-painel">{atual}</strong></p>
+                    {frase}
                     <p class="painel-novo">{"Nova medida: "}<strong class=classe_novo>{novo}</strong></p>
                     {caixa}
                     {teclado(quando)}

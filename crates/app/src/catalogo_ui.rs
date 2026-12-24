@@ -2329,7 +2329,7 @@ mod testes {
             aparencia: None,
         });
         let detalhe = detalhe_do_codigo(&c, "MDF-B18", TipoDeItem::Chapa).expect("o item existe");
-        // Os códigos vêm antes do resto, em ordem de sistema, e o texto inteiro é o que cabe na coluna.
+        // Os códigos vêm antes do resto, em ordem de sistema, porque a coluna corta o fim do texto.
         assert_eq!(
             detalhe,
             "códigos: acme A-1, Marcenaria App MA-1, Zeta Z-1 · 18 mm · 2.750 × 1.850 mm · sem veio · revisão 1"

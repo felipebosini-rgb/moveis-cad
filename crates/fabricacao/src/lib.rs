@@ -60,7 +60,7 @@ pub use exportar::{
     ErroExportacao, Exportacao, chave_do_aviso, exportar, gravar_pasta, sanear_nome,
     verificar_exportacao,
 };
-pub use lista::{FIM_DE_LINHA, escrever_lista, escrever_orcamento};
+pub use lista::{FIM_DE_LINHA, escrever_lista, escrever_orcamento, linhas_para_colar};
 pub use maquina::{ConfigMaquina, EixoDaMesa, Ferramenta, Mesa, TipoFerramenta, UsoDaFresa, ZeroZ};
 pub use peca::{
     BordaInclinada, FerragemAgregada, FitaDaBorda, FitasDaPeca, PecaFabricacao,
@@ -69,8 +69,8 @@ pub use peca::{
 };
 pub use perfil::{
     CamposDaEtiqueta, ConfigEtiquetas, ConfigNesting, ConfigPlano, ErroPerfil, FichaDaMaquina,
-    FormatoEtiqueta, MomentoDaUsinagem, NumeroDoGrupo, Perfil, PrimeiroLado, SobraEm,
-    TextosDaLista, VERSAO_FORMATO_PERFIL, Variaveis, perfis_de_fabrica, renderizar_camada,
+    FormatoEtiqueta, MomentoDaUsinagem, NumeroDoGrupo, Perfil, PrimeiroLado, SituacaoDoTeste,
+    SobraEm, TextosDaLista, VERSAO_FORMATO_PERFIL, Variaveis, perfis_de_fabrica, renderizar_camada,
     renderizar_camada_para, validar_nome_de_camada,
 };
 pub use plano_corte::{

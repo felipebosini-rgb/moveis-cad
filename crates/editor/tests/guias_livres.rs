@@ -420,6 +420,34 @@ fn prova_3_retangulo_entre_cruzamentos_de_guias() {
     }
 }
 
+/// A6.3 (retângulo, com o cursor fora do cruzamento): a captura é o cruzamento mesmo com o cursor 3 px ao lado dele, e
+/// os cantos saem no cruzamento, não no ponto onde o cursor caiu.
+#[test]
+fn prova_3_retangulo_com_cursor_3_px_fora_do_cruzamento_pega_o_cruzamento() {
+    let (mut s, id) = sessao_com_guias(identidade(), 0.0, quatro_guias_do_topo);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    let a = v(0.15, 0.10, 0.72);
+    let b = v(0.45, 0.40, 0.72);
+    for (alvo, outro) in [(a, (3.0, -3.0)), (b, (-3.0, 3.0))] {
+        let t = t_do_objeto(&s, id);
+        let (x, y) = pixel_da_sessao(&mut s, mundo(&t, alvo));
+        let (x, y) = (x + outro.0, y + outro.1);
+        s.fita_mover(x, y);
+        let cap = s.captura_livre().copied().expect("há captura");
+        assert_eq!(cap.tipo, TipoCaptura::PontoGuia, "{cap:?}");
+        let cid = id_na_cena(&mut s, id);
+        s.clicar_em(cid, x, y, Modificadores::default());
+    }
+    let vs = vertices_em_metros(&s, id);
+    for canto in [a, v(0.45, 0.10, 0.72), b, v(0.15, 0.40, 0.72)] {
+        assert!(
+            ha_vertice_em(&vs, canto),
+            "canto {canto:?} não está no modelo"
+        );
+    }
+}
+
 /// A6.3 (círculo): o centro num ponto-guia sai a 1e-9 m. Os vértices do furo têm média igual ao centro.
 #[test]
 fn prova_3_circulo_com_centro_no_ponto_guia() {

@@ -325,15 +325,58 @@ fn tipo_vazio_com_codigo_so_de_um_tipo_acha_o_item() {
 }
 
 #[test]
-fn sistema_e_codigo_com_espaco_nas_pontas_sao_erro() {
-    let bytes = planilha_com(Some(codigos(vec![linha("chapa", "MDF-B18", " Leo", "X")])));
-    let e = erro_de_codigos(&bytes);
-    assert_eq!(e.coluna, "sistema");
-    assert!(e.motivo.contains("espaço"), "{}", e.motivo);
+fn codigo_do_item_sistema_e_codigo_no_sistema_sao_aparados() {
+    // O espaço nas pontas não se vê no Excel: some, como nas outras abas (não é recusado).
+    let bytes = planilha_com(Some(codigos(vec![linha(
+        " chapa ",
+        " MDF-B18 ",
+        " Leo ",
+        " 00123 ",
+    )])));
+    let c = lido(&bytes, &CatalogoDaEmpresa::default());
+    let mdf = c.material("MDF-B18").unwrap();
+    assert_eq!(mdf.codigos_externos["Leo"], "00123");
+    // Além do Leo, o código do Marcenaria App da própria planilha (MA-1).
+    assert_eq!(mdf.codigos_externos.len(), 2);
+}
 
-    let bytes = planilha_com(Some(codigos(vec![linha("chapa", "MDF-B18", "Leo", "X ")])));
+#[test]
+fn linhas_que_so_diferem_no_espaco_sao_repetidas() {
+    // Sistema com espaço a mais é o mesmo sistema do item: a segunda linha repete a primeira.
+    let bytes = planilha_com(Some(codigos(vec![
+        linha("chapa", "MDF-B18", "Leo", "L-1"),
+        linha("chapa", "MDF-B18", " Leo ", "L-2"),
+    ])));
     let e = erro_de_codigos(&bytes);
-    assert_eq!(e.coluna, "código no sistema");
+    assert_eq!(e.linha, 3);
+    assert_eq!(e.coluna, "sistema");
+    assert!(e.motivo.contains("na linha 2"), "{}", e.motivo);
+
+    // Item com espaço a mais também é o mesmo item.
+    let bytes = planilha_com(Some(codigos(vec![
+        linha("chapa", "MDF-B18", "Leo", "L-1"),
+        linha("chapa", " MDF-B18", "Leo", "L-2"),
+    ])));
+    let e = erro_de_codigos(&bytes);
+    assert_eq!(e.linha, 3);
+    assert!(e.motivo.contains("na linha 2"), "{}", e.motivo);
+}
+
+#[test]
+fn codigo_no_sistema_com_espaco_e_o_mesmo_codigo() {
+    // " 00123 " e "00123" são o mesmo código: a planilha guarda "00123".
+    let bytes = planilha_com(Some(codigos(vec![linha(
+        "chapa", "MDF-B18", "Leo", "00123",
+    )])));
+    let sem = lido(&bytes, &CatalogoDaEmpresa::default());
+    let bytes = planilha_com(Some(codigos(vec![linha(
+        "chapa", "MDF-B18", "Leo", " 00123 ",
+    )])));
+    let com = lido(&bytes, &CatalogoDaEmpresa::default());
+    assert_eq!(
+        com.material("MDF-B18").unwrap().codigos_externos,
+        sem.material("MDF-B18").unwrap().codigos_externos
+    );
 }
 
 #[test]

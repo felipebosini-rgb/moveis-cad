@@ -10,12 +10,16 @@
 
 use crate::acervo_tela;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
+use catalogo::CatalogoDaEmpresa;
+use catalogo::empresa::{SISTEMA_MARCENARIA_APP, chave_do_sistema};
+use editor::{ErroEdicao, ResumoDosCodigos, Sessao};
 use fabricacao::ArquivoDeMaquina;
-use fabricacao::perfil::{ErroPerfil, Perfil, SeparadorColunas};
+use fabricacao::perfil::{ErroPerfil, FitaComo, Perfil, SeparadorColunas};
 use fabricacao::perfis_da_empresa::{CatalogoDePerfis, ErroCatalogo};
 use fabricacao::sessao_de_exportacao::{
     LinhaDaTela, Motivo, ResultadoDaExportacao, SessaoDeExportacao,
@@ -172,10 +176,80 @@ fn separador_do_indice(i: i32) -> SeparadorColunas {
     }
 }
 
-/// Os campos principais de um perfil, como a tela os edita.
-pub fn edicao_do_perfil(p: &Perfil) -> EdicaoPerfil {
+fn indice_da_fita(f: FitaComo) -> i32 {
+    match f {
+        FitaComo::Nome => 0,
+        FitaComo::Codigo => 1,
+        FitaComo::Simbolo => 2,
+    }
+}
+
+fn fita_do_indice(i: i32) -> FitaComo {
+    match i {
+        1 => FitaComo::Codigo,
+        2 => FitaComo::Simbolo,
+        _ => FitaComo::Nome,
+    }
+}
+
+/// A chave com que a lista de "Sistema dos códigos" compara os sistemas: a de
+/// [`chave_do_sistema`], com os dois nomes do Marcenaria App reunidos no nome da constante (como a
+/// planilha faz ao ler).
+fn chave_da_opcao(nome: &str) -> String {
+    let chave = chave_do_sistema(nome);
+    if chave == "marcenaria app" || chave == SISTEMA_MARCENARIA_APP {
+        SISTEMA_MARCENARIA_APP.to_owned()
+    } else {
+        chave
+    }
+}
+
+/// As escolhas da lista "Sistema dos códigos": primeiro `None` (o nome do catálogo, sem código),
+/// depois a união dos sistemas do catálogo com o do perfil, em ordem pela chave e sem repetir
+/// chave. Quando o catálogo e o perfil têm a mesma chave com outra grafia, vale a do catálogo.
+pub fn opcoes_de_sistema(do_catalogo: &[String], do_perfil: Option<&str>) -> Vec<Option<String>> {
+    let mut por_chave: BTreeMap<String, String> = BTreeMap::new();
+    for nome in do_catalogo.iter().map(String::as_str).chain(do_perfil) {
+        let chave = chave_da_opcao(nome);
+        let grafia = if chave == SISTEMA_MARCENARIA_APP {
+            SISTEMA_MARCENARIA_APP.to_owned()
+        } else {
+            nome.to_owned()
+        };
+        por_chave.entry(chave).or_insert(grafia);
+    }
+    std::iter::once(None)
+        .chain(por_chave.into_values().map(Some))
+        .collect()
+}
+
+/// O texto de uma escolha da lista "Sistema dos códigos".
+pub fn rotulo_do_sistema(escolha: &Option<String>) -> String {
+    match escolha {
+        None => "Nome do catálogo (sem código)".to_owned(),
+        Some(nome) if nome == SISTEMA_MARCENARIA_APP => "Marcenaria App".to_owned(),
+        Some(nome) => nome.clone(),
+    }
+}
+
+/// O índice, na lista, da escolha que o perfil usa (`None` do perfil = índice 0).
+fn indice_do_sistema(opcoes: &[Option<String>], do_perfil: Option<&str>) -> i32 {
+    let Some(atual) = do_perfil else { return 0 };
+    let chave = chave_da_opcao(atual);
+    let posicao = opcoes
+        .iter()
+        .position(|o| o.as_deref().is_some_and(|s| chave_da_opcao(s) == chave))
+        .unwrap_or(0);
+    i32::try_from(posicao).unwrap_or(0)
+}
+
+/// Os campos principais de um perfil, como a tela os edita. `sistemas` são as escolhas da lista
+/// "Sistema dos códigos" (ver [`opcoes_de_sistema`]).
+pub fn edicao_do_perfil(p: &Perfil, sistemas: &[Option<String>]) -> EdicaoPerfil {
     let s = &p.identificacao.saidas;
     EdicaoPerfil {
+        sistema: indice_do_sistema(sistemas, p.identificacao.sistema_codigo_externo.as_deref()),
+        fita_como: indice_da_fita(p.lista.fita_como),
         nome: p.identificacao.nome.as_str().into(),
         lista: s.lista,
         etiquetas: s.etiquetas,
@@ -193,11 +267,24 @@ pub fn edicao_do_perfil(p: &Perfil) -> EdicaoPerfil {
 }
 
 /// Aplica a edição a uma cópia de `base`. Erro = textos para mostrar ao usuário (campos que não
-/// são número e problemas de `Perfil::validar`).
-pub fn perfil_da_edicao(base: &Perfil, e: &EdicaoPerfil) -> Result<Perfil, Vec<String>> {
+/// são número e problemas de `Perfil::validar`). `sistemas` são as escolhas da lista, como em
+/// [`edicao_do_perfil`]: o índice da edição é lido nelas.
+pub fn perfil_da_edicao(
+    base: &Perfil,
+    e: &EdicaoPerfil,
+    sistemas: &[Option<String>],
+) -> Result<Perfil, Vec<String>> {
     let mut erros = Vec::new();
     let mut p = base.clone();
     p.identificacao.nome = e.nome.trim().to_owned();
+    match usize::try_from(e.sistema)
+        .ok()
+        .and_then(|i| sistemas.get(i))
+    {
+        Some(escolha) => p.identificacao.sistema_codigo_externo = escolha.clone(),
+        None => erros.push("Sistema dos códigos: escolha o sistema de novo na lista.".to_owned()),
+    }
+    p.lista.fita_como = fita_do_indice(e.fita_como);
     p.identificacao.saidas.lista = e.lista;
     p.identificacao.saidas.etiquetas = e.etiquetas;
     p.identificacao.saidas.dxf = e.dxf;
@@ -231,6 +318,70 @@ pub fn perfil_da_edicao(base: &Perfil, e: &EdicaoPerfil) -> Result<Perfil, Vec<S
 
 pub(crate) fn plural(n: usize, singular: &str, plural: &str) -> String {
     format!("{n} {}", if n == 1 { singular } else { plural })
+}
+
+/// O que a linha dos códigos diz, junto do botão Exportar (vazio = nada a dizer).
+pub fn texto_dos_codigos(r: &ResumoDosCodigos) -> String {
+    let mut frases = Vec::new();
+    if r.mudam > 0 {
+        let mut frase = format!(
+            "{} código diferente do catálogo",
+            plural(r.mudam, "item do projeto tem", "itens do projeto têm")
+        );
+        if r.perdem_codigo > 0 {
+            frase.push_str(&format!(
+                " ({} sem algum código)",
+                plural(r.perdem_codigo, "fica", "ficam")
+            ));
+        }
+        frase.push('.');
+        frases.push(frase);
+    }
+    if r.com_outra_medida > 0 {
+        frases.push(format!(
+            "{} outra medida no catálogo: o código {} não será trazido.",
+            plural(r.com_outra_medida, "item tem", "itens têm"),
+            if r.com_outra_medida == 1 {
+                "dele"
+            } else {
+                "deles"
+            }
+        ));
+    }
+    frases.join(" ")
+}
+
+/// A linha dos códigos da tela: o texto, se aparece, e se tem o botão "Trazer". Só o perfil que
+/// usa um sistema de código mostra a linha; sem mudança a conta não tem botão.
+pub fn painel_dos_codigos(usa_sistema: bool, r: &ResumoDosCodigos) -> (String, bool, bool) {
+    let texto = if usa_sistema {
+        texto_dos_codigos(r)
+    } else {
+        String::new()
+    };
+    let mostrar = !texto.is_empty();
+    (texto, mostrar, usa_sistema && r.mudam > 0)
+}
+
+/// O que o botão "Trazer códigos do catálogo" diz depois de agir.
+pub fn texto_da_troca_de_codigos(r: &Result<ResumoDosCodigos, ErroEdicao>) -> String {
+    match r {
+        Ok(r) if r.mudam == 0 => "Nenhum código a trazer.".to_owned(),
+        Ok(r) => {
+            let mut t = format!(
+                "Códigos trazidos do catálogo: {}.",
+                plural(r.mudam, "item", "itens")
+            );
+            if r.perdem_codigo > 0 {
+                t.push_str(&format!(
+                    " ({} sem algum código)",
+                    plural(r.perdem_codigo, "fica", "ficam")
+                ));
+            }
+            t
+        }
+        Err(e) => e.to_string(),
+    }
 }
 
 /// O que saiu, em palavras.
@@ -279,6 +430,9 @@ pub struct TelaDeExportacao {
     /// Quantas trocas de projeto o editor tinha quando esta tela olhou pela última vez
     /// (ver `Estado::trocas_de_projeto`).
     trocas_vistas: u64,
+    /// Os sistemas de código que o catálogo da empresa usa, como [`CatalogoDaEmpresa::sistemas`].
+    /// Lidos a cada ação da tela (`agir`), para a lista do perfil bater com o catálogo de agora.
+    sistemas_do_catalogo: Vec<String>,
 }
 
 impl TelaDeExportacao {
@@ -294,7 +448,24 @@ impl TelaDeExportacao {
             linhas: Vec::new(),
             resultado: String::new(),
             trocas_vistas: 0,
+            sistemas_do_catalogo: Vec::new(),
         }
+    }
+
+    /// Guarda os sistemas de código do catálogo da empresa (a lista "Sistema dos códigos" sai deles).
+    pub fn ler_sistemas_do_catalogo(&mut self, catalogo: &CatalogoDaEmpresa) {
+        self.sistemas_do_catalogo = catalogo.sistemas();
+    }
+
+    /// As escolhas da lista "Sistema dos códigos" para o perfil atual (ver [`opcoes_de_sistema`]).
+    pub fn opcoes_de_sistema(&self) -> Vec<Option<String>> {
+        opcoes_de_sistema(
+            &self.sistemas_do_catalogo,
+            self.perfil()
+                .identificacao
+                .sistema_codigo_externo
+                .as_deref(),
+        )
     }
 
     /// O projeto aberto trocou (novo, abrir, fechar): a conferência e as ciências eram do outro.
@@ -515,7 +686,8 @@ impl TelaDeExportacao {
                 "Perfil de fábrica não pode ser alterado: duplique-o e edite a cópia.".to_owned(),
             ]);
         }
-        let perfil = perfil_da_edicao(self.sessao.perfil(), e)?;
+        let opcoes = self.opcoes_de_sistema();
+        let perfil = perfil_da_edicao(self.sessao.perfil(), e, &opcoes)?;
         let antigo = self.nome_do_perfil().to_owned();
         self.trocar(&antigo, perfil).map_err(|m| vec![m])
     }
@@ -567,7 +739,8 @@ fn texto_do_resultado(r: &ResultadoDaExportacao) -> String {
 pub(crate) type Compartilhada = Rc<RefCell<Option<TelaDeExportacao>>>;
 
 /// Escreve na interface o que a conferência mostra (lista, resumo, botões, seletor).
-fn espelhar(app: &Janela, t: &TelaDeExportacao, projeto: &Projeto) {
+fn espelhar(app: &Janela, t: &TelaDeExportacao, sessao: &Sessao, catalogo: &CatalogoDaEmpresa) {
+    let projeto = sessao.projeto();
     let g = app.global::<Exportacao>();
     let linhas: Vec<LinhaExportacao> = t.linhas().iter().map(linha_para_ui).collect();
     g.set_linhas(ModelRc::new(VecModel::from(linhas)));
@@ -576,6 +749,13 @@ fn espelhar(app: &Janela, t: &TelaDeExportacao, projeto: &Projeto) {
     g.set_perfil_indice(i32::try_from(t.indice_do_perfil()).unwrap_or(0));
     g.set_perfil_de_fabrica(t.perfil_e_de_fabrica());
     g.set_resumo(t.resumo(projeto).into());
+    let (codigos, mostrar, trazer) = painel_dos_codigos(
+        t.perfil().identificacao.sistema_codigo_externo.is_some(),
+        &sessao.codigos_desatualizados(catalogo),
+    );
+    g.set_codigos_texto(codigos.into());
+    g.set_codigos_mostrar(mostrar);
+    g.set_codigos_trazer(trazer);
     let (pode, situacao) = t.situacao(projeto);
     g.set_pode_exportar(pode);
     let mut situacao = situacao;
@@ -592,14 +772,18 @@ fn espelhar(app: &Janela, t: &TelaDeExportacao, projeto: &Projeto) {
     maquina_ui::espelhar_maquina(app, t);
 }
 
-/// Carrega os campos do editor com o perfil atual.
+/// Carrega os campos do editor com o perfil atual. A lista vai antes dos campos: o seletor
+/// corrige o índice quando a lista muda, e o índice tem de ser o da lista nova.
 pub(crate) fn carregar_edicao(
     app: &Janela,
     t: &TelaDeExportacao,
     mensagem: Option<(String, bool)>,
 ) {
     let g = app.global::<Exportacao>();
-    g.set_ed(edicao_do_perfil(t.sessao.perfil()));
+    let opcoes = t.opcoes_de_sistema();
+    let rotulos: Vec<SharedString> = opcoes.iter().map(|o| rotulo_do_sistema(o).into()).collect();
+    g.set_sistemas_codigo(ModelRc::new(VecModel::from(rotulos)));
+    g.set_ed(edicao_do_perfil(t.sessao.perfil(), &opcoes));
     let (texto, erro) = mensagem.unwrap_or_default();
     g.set_ed_mensagem(texto.into());
     g.set_ed_erro(erro);
@@ -619,10 +803,11 @@ pub(crate) fn agir(
     };
     let t = t.get_or_insert_with(TelaDeExportacao::do_disco);
     t.projeto_trocou(e.trocas_de_projeto);
+    t.ler_sistemas_do_catalogo(e.catalogo.catalogo());
     f(&app, t, &mut e);
     // O perfil pode ter trocado: a janela "Caminho da fresa" do outro fecha.
     caminho_ui::conferir(&app, &e, Some(t.perfil()));
-    espelhar(&app, t, e.projeto.sessao.projeto());
+    espelhar(&app, t, &e.projeto.sessao, e.catalogo.catalogo());
 }
 
 /// Abre o diálogo do sistema para escolher a pasta de destino, sem travar o laço de eventos
@@ -801,6 +986,22 @@ pub fn ligar(ctx: &Ctx) {
             });
         });
     }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        // "Trazer códigos do catálogo": leva o código novo às cópias com a mesma medida. Só o código
+        // muda; a conferência é refeita e a janela principal redesenhada (desfazer e "não salvo").
+        g.on_trazer_codigos(move || {
+            agir(&ctx, &tela, |app, t, e| {
+                let r = e
+                    .projeto
+                    .sessao
+                    .atualizar_codigos_externos(e.catalogo.catalogo());
+                t.verificar(e.projeto.sessao.projeto());
+                t.resultado = texto_da_troca_de_codigos(&r);
+                crate::redesenhar(app, e);
+            });
+        });
+    }
     maquina_ui::ligar(ctx, &tela);
 }
 
@@ -963,30 +1164,34 @@ mod testes {
     fn edicao_de_ida_e_volta_e_erros_de_campo() {
         let t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
         let p = t.sessao.perfil().clone();
-        let mut e = edicao_do_perfil(&p);
-        let igual = perfil_da_edicao(&p, &e).expect("sem mudar nada vale");
+        let sistemas = t.opcoes_de_sistema();
+        let mut e = edicao_do_perfil(&p, &sistemas);
+        let igual = perfil_da_edicao(&p, &e, &sistemas).expect("sem mudar nada vale");
         assert_eq!(igual, p);
         e.casas = "9".into();
         e.serra = "abc".into();
         e.brocas = "x".into();
-        let erros = perfil_da_edicao(&p, &e).expect_err("campos ruins");
+        let erros = perfil_da_edicao(&p, &e, &sistemas).expect_err("campos ruins");
         assert_eq!(erros.len(), 2, "{erros:?}");
         e.serra = "3,2".into();
         e.brocas = "5; 8".into();
         e.separador = 2;
         e.casas = "1".into();
-        let novo = perfil_da_edicao(&p, &e).expect("vale");
+        let novo = perfil_da_edicao(&p, &e, &sistemas).expect("vale");
         assert_eq!(novo.plano.espessura_serra.mm(), 3.2);
         assert_eq!(novo.usinagem.brocas.len(), 2);
         assert_eq!(novo.lista.separador, SeparadorColunas::Tabulacao);
         // Sem máquina, a caixa do G-code não aparece; com ela, as duas caixas de CNC vão e voltam.
         assert!(!e.tem_maquina && !e.gcode);
         let cnc = fabricacao::perfis_de_fabrica().remove(3);
-        let mut e = edicao_do_perfil(&cnc);
+        let mut e = edicao_do_perfil(&cnc, &sistemas);
         assert!(e.tem_maquina && e.gcode);
-        assert_eq!(perfil_da_edicao(&cnc, &e).expect("sem mudar"), cnc);
+        assert_eq!(
+            perfil_da_edicao(&cnc, &e, &sistemas).expect("sem mudar"),
+            cnc
+        );
         (e.gcode, e.chapas) = (false, !e.chapas);
-        let novo = perfil_da_edicao(&cnc, &e).expect("vale");
+        let novo = perfil_da_edicao(&cnc, &e, &sistemas).expect("vale");
         assert!(!novo.identificacao.saidas.gcode);
         assert_ne!(
             novo.identificacao.saidas.chapas,
@@ -1004,14 +1209,14 @@ mod testes {
         let pasta = pasta_dos_perfis_em(&raiz);
         let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), Some(pasta.clone()));
         assert!(
-            t.salvar_edicao(&edicao_do_perfil(t.sessao.perfil()))
+            t.salvar_edicao(&edicao_do_perfil(t.sessao.perfil(), &t.opcoes_de_sistema()))
                 .is_err()
         );
         assert!(t.remover().is_err(), "fábrica não sai");
         assert!(t.renomear("Outro nome").is_err(), "fábrica não é renomeada");
         assert_eq!(t.duplicar("Minha serraria"), Ok(None));
         assert_eq!(t.nome_do_perfil(), "Minha serraria");
-        let mut e = edicao_do_perfil(t.sessao.perfil());
+        let mut e = edicao_do_perfil(t.sessao.perfil(), &t.opcoes_de_sistema());
         e.brocas = "5; 8".into();
         e.casas = "x".into();
         assert!(t.salvar_edicao(&e).is_err());
@@ -1056,5 +1261,173 @@ mod testes {
         );
         t.ciente_todos();
         assert!(!t.resumo(&p).contains("sem ciência"));
+    }
+
+    fn sistema_no_perfil(p: &mut Perfil, nome: Option<&str>) {
+        p.identificacao.sistema_codigo_externo = nome.map(str::to_owned);
+    }
+
+    #[test]
+    fn opcoes_do_sistema_juntam_catalogo_e_perfil_sem_repetir_a_chave() {
+        let do_catalogo = vec![
+            "Viva".to_owned(),
+            "Leo (SP)".to_owned(),
+            "leo (campinas)".to_owned(),
+        ];
+        // O perfil tem o Leo (SP) com outra grafia: fica a do catálogo, uma vez só.
+        let opcoes = opcoes_de_sistema(&do_catalogo, Some("LEO  (sp)"));
+        let rotulos: Vec<String> = opcoes.iter().map(rotulo_do_sistema).collect();
+        assert_eq!(
+            rotulos,
+            [
+                "Nome do catálogo (sem código)",
+                "leo (campinas)",
+                "Leo (SP)",
+                "Viva",
+            ]
+        );
+        // Sistema que só o perfil tem entra, na ordem da chave.
+        let opcoes = opcoes_de_sistema(&do_catalogo, Some("Ação Móveis"));
+        assert_eq!(opcoes[1].as_deref(), Some("Ação Móveis"));
+        assert_eq!(opcoes.len(), 5);
+        // Marcenaria App: a grafia do catálogo e a do perfil são a mesma opção, com o nome da constante.
+        let opcoes =
+            opcoes_de_sistema(&[SISTEMA_MARCENARIA_APP.to_owned()], Some("marcenaria app"));
+        assert_eq!(opcoes.len(), 2);
+        assert_eq!(opcoes[1].as_deref(), Some(SISTEMA_MARCENARIA_APP));
+        assert_eq!(rotulo_do_sistema(&opcoes[1]), "Marcenaria App");
+        // Sem catálogo e sem sistema no perfil, só o nenhum.
+        assert_eq!(opcoes_de_sistema(&[], None), vec![None]);
+    }
+
+    #[test]
+    fn edicao_leva_o_sistema_e_a_fita_e_volta_igual() {
+        let mut p = fabricacao::perfis_de_fabrica().remove(0);
+        p.lista.fita_como = FitaComo::Codigo;
+        sistema_no_perfil(&mut p, Some("Leo (SP)"));
+        let do_catalogo = vec!["Leo (SP)".to_owned(), "Viva".to_owned()];
+        let opcoes = opcoes_de_sistema(
+            &do_catalogo,
+            p.identificacao.sistema_codigo_externo.as_deref(),
+        );
+        let mut e = edicao_do_perfil(&p, &opcoes);
+        assert_eq!((e.sistema, e.fita_como), (1, 1));
+        assert_eq!(perfil_da_edicao(&p, &e, &opcoes).expect("igual"), p);
+        // Escolher "Nenhum" tira o sistema; a fita por código sem sistema é o erro da validação.
+        e.sistema = 0;
+        let erros = perfil_da_edicao(&p, &e, &opcoes).expect_err("código sem sistema");
+        assert!(
+            erros.iter().any(|m| m.contains("de qual sistema")),
+            "{erros:?}"
+        );
+        // Escolher a fita pelo nome, sem sistema, vale.
+        e.fita_como = 0;
+        let novo = perfil_da_edicao(&p, &e, &opcoes).expect("vale");
+        assert_eq!(novo.identificacao.sistema_codigo_externo, None);
+        assert_eq!(novo.lista.fita_como, FitaComo::Nome);
+        // Índice fora da lista: erro, não um sistema qualquer.
+        e.sistema = 9;
+        assert!(perfil_da_edicao(&p, &e, &opcoes).is_err());
+    }
+
+    #[test]
+    fn texto_dos_codigos_conta_no_singular_e_no_plural() {
+        let r = |mudam, perdem, medida| ResumoDosCodigos {
+            mudam,
+            perdem_codigo: perdem,
+            com_outra_medida: medida,
+        };
+        assert_eq!(
+            texto_dos_codigos(&r(1, 1, 0)),
+            "1 item do projeto tem código diferente do catálogo (1 fica sem algum código)."
+        );
+        assert_eq!(
+            texto_dos_codigos(&r(2, 0, 1)),
+            "2 itens do projeto têm código diferente do catálogo. 1 item tem outra medida no catálogo: o código dele não será trazido."
+        );
+        assert_eq!(
+            texto_dos_codigos(&r(0, 0, 2)),
+            "2 itens têm outra medida no catálogo: o código deles não será trazido."
+        );
+        assert_eq!(
+            texto_dos_codigos(&r(3, 2, 0)),
+            "3 itens do projeto têm código diferente do catálogo (2 ficam sem algum código)."
+        );
+        assert_eq!(texto_dos_codigos(&r(0, 0, 0)), "");
+    }
+
+    #[test]
+    fn botao_so_com_sistema_e_so_com_mudanca() {
+        let um = ResumoDosCodigos {
+            mudam: 1,
+            perdem_codigo: 0,
+            com_outra_medida: 0,
+        };
+        // Sem sistema no perfil, a linha e o botão não aparecem, mesmo com mudança.
+        assert_eq!(
+            painel_dos_codigos(false, &um),
+            (String::new(), false, false)
+        );
+        let (texto, mostrar, trazer) = painel_dos_codigos(true, &um);
+        assert!(mostrar && trazer);
+        assert!(texto.starts_with("1 item do projeto tem"));
+        // Com sistema, mas só medida diferente: a linha aparece e não há botão.
+        let medida = ResumoDosCodigos {
+            mudam: 0,
+            perdem_codigo: 0,
+            com_outra_medida: 1,
+        };
+        let (texto, mostrar, trazer) = painel_dos_codigos(true, &medida);
+        assert!(mostrar && !trazer);
+        assert!(texto.starts_with("1 item tem outra medida"));
+        // Nada a dizer: nem linha nem botão.
+        let nada = ResumoDosCodigos::default();
+        assert_eq!(
+            painel_dos_codigos(true, &nada),
+            (String::new(), false, false)
+        );
+    }
+
+    #[test]
+    fn mensagem_do_trazer_diz_quantos_mudaram() {
+        let trazidos = ResumoDosCodigos {
+            mudam: 3,
+            perdem_codigo: 0,
+            com_outra_medida: 0,
+        };
+        assert_eq!(
+            texto_da_troca_de_codigos(&Ok(trazidos)),
+            "Códigos trazidos do catálogo: 3 itens."
+        );
+        assert_eq!(
+            texto_da_troca_de_codigos(&Ok(ResumoDosCodigos::default())),
+            "Nenhum código a trazer."
+        );
+        let erro = texto_da_troca_de_codigos(&Err(ErroEdicao::SomenteLeitura));
+        assert!(erro.contains("só para leitura"), "{erro}");
+    }
+
+    #[test]
+    fn salvar_com_o_sistema_do_perfil_grava_o_mesmo_sistema() {
+        // Sem catálogo que tenha o sistema, a lista é só a do perfil: salvar mantém o nome dele.
+        let raiz = pasta_temp("perfis-sistema");
+        let pasta = pasta_dos_perfis_em(&raiz);
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), Some(pasta));
+        assert_eq!(t.duplicar("Com sistema"), Ok(None));
+        let mut perfil = t.sessao.perfil().clone();
+        sistema_no_perfil(&mut perfil, Some("leo (sp)"));
+        t.trocar("Com sistema", perfil).expect("troca");
+        t.ler_sistemas_do_catalogo(&CatalogoDaEmpresa::default());
+        let e = edicao_do_perfil(t.sessao.perfil(), &t.opcoes_de_sistema());
+        assert_eq!(e.sistema, 1);
+        assert_eq!(t.salvar_edicao(&e), Ok(None));
+        assert_eq!(
+            t.sessao
+                .perfil()
+                .identificacao
+                .sistema_codigo_externo
+                .as_deref(),
+            Some("leo (sp)")
+        );
     }
 }

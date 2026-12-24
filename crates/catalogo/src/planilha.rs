@@ -513,19 +513,21 @@ impl Linha<'_> {
         mapa
     }
 
-    /// Texto de uma coluna obrigatória da aba de códigos (`código do item`, `sistema`): as mesmas
-    /// recusas de [`motivo_de_texto`]. Vazia anota "está vazia".
+    /// Texto de uma coluna obrigatória da aba de códigos (`código do item`, `sistema`), aparado
+    /// (espaço nas pontas some, como nas outras abas), com as recusas de [`motivo_de_texto`].
+    /// Vazia anota "está vazia".
     fn texto_de_referencia(&mut self, coluna: usize) -> Option<String> {
-        let Some(c) = self.celula(coluna).cloned() else {
+        let Some(c) = self.celula(coluna) else {
             self.erro(coluna, "está vazia");
             return None;
         };
-        match motivo_de_texto(&c) {
+        let texto = c.valor.trim().to_owned();
+        match motivo_de_texto(&texto) {
             Some(motivo) => {
                 self.erro(coluna, motivo);
                 None
             }
-            None => Some(c.valor),
+            None => Some(texto),
         }
     }
 
@@ -537,12 +539,13 @@ impl Linha<'_> {
             return None;
         };
         if c.e_texto {
-            return match motivo_de_texto(&c) {
+            let texto = c.valor.trim().to_owned();
+            return match motivo_de_texto(&texto) {
                 Some(motivo) => {
                     self.erro(coluna, motivo);
                     None
                 }
-                None => Some(c.valor),
+                None => Some(texto),
             };
         }
         let digitos = c.valor.trim();
@@ -561,13 +564,9 @@ impl Linha<'_> {
     }
 }
 
-/// O que uma célula de texto de referência não pode ter (código do item, sistema, código no
-/// sistema): espaço nas pontas, mais de 64 caracteres, controle, ou um erro do Excel.
-fn motivo_de_texto(c: &Celula) -> Option<String> {
-    let t = c.valor.as_str();
-    if t != t.trim() {
-        return Some(format!("{t:?} tem espaço no começo ou no fim"));
-    }
+/// O que um texto de referência não pode ter (código do item, sistema, código no sistema), já
+/// aparado: mais de 64 caracteres, controle, ou um erro do Excel.
+fn motivo_de_texto(t: &str) -> Option<String> {
     if t.chars().count() > 64 {
         return Some("passa de 64 caracteres".to_owned());
     }

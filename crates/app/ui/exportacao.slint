@@ -34,6 +34,10 @@ export struct EdicaoPerfil {
     separador: int,
     serra: string,
     brocas: string,
+    // Índice na lista "Sistema dos códigos" (0 = nome do catálogo, sem código).
+    sistema: int,
+    // Como a fita aparece na lista: 0 nome, 1 código, 2 símbolo.
+    fita-como: int,
 }
 
 // Uma ferramenta do resumo da importação, já em texto.
@@ -82,6 +86,12 @@ export global Exportacao {
     in property <string> data;
     in property <bool> pode-exportar: false;
     in property <string> resultado;
+    // Códigos dos fornecedores: a lista do "Sistema dos códigos" (índice em `ed.sistema`), e a linha
+    // junto do Exportar, com o botão "Trazer" só quando há o que trazer.
+    in property <[string]> sistemas-codigo: [];
+    in property <string> codigos-texto;
+    in property <bool> codigos-mostrar: false;
+    in property <bool> codigos-trazer: false;
     // Editor de perfil.
     in-out property <bool> editando: false;
     in-out property <EdicaoPerfil> ed;
@@ -107,6 +117,7 @@ export global Exportacao {
     callback importar-aceitar(string, bool);
     callback importar-cancelar();
     callback salvar-maquina();
+    callback trazer-codigos();
 }
 
 component Campo inherits HorizontalLayout {
@@ -254,6 +265,40 @@ component PainelDoPerfil inherits ScrollView {
                 font-size: 12px;
                 color: Paleta.rotulo;
                 vertical-alignment: center;
+            }
+        }
+        // Os códigos de cada item saem do sistema escolhido; "Nome do catálogo" não tem código.
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Sistema dos códigos";
+                width: 190px;
+                font-size: 14px;
+                color: Paleta.texto-suave;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: Exportacao.sistemas-codigo;
+                // In-out, como o separador: o ComboBox corrige o índice quando a lista muda.
+                current-index <=> Exportacao.ed.sistema;
+                width: 360px;
+                enabled: !Exportacao.perfil-de-fabrica;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Fita na lista";
+                width: 190px;
+                font-size: 14px;
+                color: Paleta.texto-suave;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: ["Nome", "Código", "Símbolo"];
+                current-index <=> Exportacao.ed.fita-como;
+                width: 360px;
+                enabled: !Exportacao.perfil-de-fabrica;
             }
         }
         Campo {
@@ -573,6 +618,23 @@ export component TelaExportacao inherits Dialogo {
         wrap: word-wrap;
         overflow: elide;
         max-height: 88px;
+    }
+    // Códigos dos fornecedores: só com um sistema de código no perfil.
+    if Exportacao.codigos-mostrar: HorizontalLayout {
+        spacing: 10px;
+        Text {
+            text: Exportacao.codigos-texto;
+            font-size: 13px;
+            color: Paleta.ambar-texto;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if Exportacao.codigos-trazer: Botao {
+            texto: "Trazer códigos do catálogo";
+            altura: 36px;
+            clicado => { Exportacao.trazer-codigos(); }
+        }
     }
     HorizontalLayout {
         spacing: 10px;

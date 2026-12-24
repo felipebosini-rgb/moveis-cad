@@ -973,7 +973,7 @@ mod testes {
         e.ler_planilha("modelo.xlsx", &EstadoDoCatalogo::modelo_em_branco());
         // As 7 genéricas entram no catálogo vazio (a prévia muda); a linha de exemplo não.
         assert!(e.tem_previa() && e.previa_muda_algo());
-        assert_eq!(e.avisos().len(), 3, "as três linhas de exemplo");
+        assert_eq!(e.avisos().len(), 4, "as quatro linhas de exemplo");
         e.ler_planilha("a.xlsx", &planilha_com_uma_chapa("A", n("1850")));
         e.aplicar().unwrap();
         let (bytes, avisos) = e.exportar();

@@ -51,6 +51,7 @@ pub fn sincronizar(app: &Janela, sessao: &mut Sessao) {
         .map(|o| o.nome.clone())
         .unwrap_or_default();
     app.set_livre_editando(objeto.is_some());
+    app.set_livre_tem_guias(sessao.tem_guias_livres());
     app.set_livre_nome(nome.into());
     espelhar_painel(app, sessao);
     marcar(app, sessao);

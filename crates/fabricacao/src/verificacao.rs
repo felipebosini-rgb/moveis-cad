@@ -753,7 +753,10 @@ fn fb019(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
             if borda > 0 {
                 arquivos.push(format!("dxf/{nome}.dxf"));
             }
-            let grupo = if perfil.usinagem.arquivo_por == ArquivoPor::Grupo {
+            // O arquivo só é do grupo com o DXF por grupo e as peças iguais juntas na lista.
+            let grupo = if perfil.usinagem.arquivo_por == ArquivoPor::Grupo
+                && perfil.lista.agrupar_iguais
+            {
                 " (com o DXF por grupo, o arquivo é o do primeiro número do grupo)"
             } else {
                 ""

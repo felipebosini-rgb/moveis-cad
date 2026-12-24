@@ -9,7 +9,9 @@ use std::ops::Range;
 use modelo::Transformacao;
 
 use crate::cena::{CenaVista, MalhaMundo, ObjetoVista};
-use crate::matematica::{V3, distancia, escalar, relativo_f32, somar};
+use crate::matematica::{
+    Mat4, V3, distancia, escalar, lerp, recortar, relativo_f32, somar, subtrair,
+};
 use crate::simplificacao::NiveisDaCena;
 
 /// Vértice de triângulo: posição relativa, normal da face, cor RGBA (sRGB, 0..255) e id.
@@ -526,19 +528,61 @@ pub(crate) fn para_cada_vertice_de_aresta_no_intervalo(
     }
 }
 
-/// Linhas de anotação como pares de vértices, relativas a `origem`.
-pub fn montar_anotacoes(linhas: &[Linha3d], origem: V3) -> Vec<VerticeLinha> {
+/// Linhas de anotação como pares de vértices, relativas a `origem`. Cada linha é aparada na vista
+/// `vp` (a matriz dos uniformes, também relativa a `origem`): o que não cabe não gera vértice.
+pub fn montar_anotacoes(linhas: &[Linha3d], origem: V3, vp: &Mat4) -> Vec<VerticeLinha> {
     let mut v = Vec::with_capacity(linhas.len() * 2);
     for l in linhas {
-        for p in [l.a, l.b] {
+        let Some((a, b)) = aparar_na_vista(vp, subtrair(l.a, origem), subtrair(l.b, origem)) else {
+            continue;
+        };
+        for p in [a, b] {
             v.push(VerticeLinha {
-                posicao: relativo_f32(p, origem),
+                posicao: relativo_f32(p, [0.0; 3]),
                 cor: l.cor,
                 cor_face: [0; 4],
             });
         }
     }
     v
+}
+
+/// Folga, em múltiplos de `w`, além da borda da tela: a ponta aparada cai fora da tela, não na borda.
+const FOLGA_DA_TELA: f64 = 2.0;
+
+/// Corta o segmento `a`–`b` (já relativo à origem) nas faces do volume de visão, com a folga de
+/// [`FOLGA_DA_TELA`] nos lados, para nenhuma ponta ficar atrás da câmera. Uma ponta assim cai a
+/// dezenas de milhares de pixels, e o desenho por software (medido no llvmpipe) some com a linha.
+/// Devolve `None` se o trecho não cabe na vista, ou se alguma coordenada não é finita.
+fn aparar_na_vista(vp: &Mat4, a: V3, b: V3) -> Option<(V3, V3)> {
+    let ca = recortar(vp, a);
+    let cb = recortar(vp, b);
+    if !ca.iter().chain(cb.iter()).all(|c| c.is_finite()) {
+        return None;
+    }
+    // Distâncias com sinal a cada face (dentro quando ≥ 0): x e y com a folga, z entre 0 e w.
+    let faces = |c: [f64; 4]| {
+        let k = FOLGA_DA_TELA * c[3];
+        [k + c[0], k - c[0], k + c[1], k - c[1], c[2], c[3] - c[2]]
+    };
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    for (da, db) in faces(ca).into_iter().zip(faces(cb)) {
+        if da < 0.0 && db < 0.0 {
+            return None;
+        }
+        if da < 0.0 {
+            t0 = t0.max(da / (da - db));
+        } else if db < 0.0 {
+            t1 = t1.min(da / (da - db));
+        }
+    }
+    if t0 > t1 {
+        return None;
+    }
+    // Sem corte, os próprios pontos (os mesmos bits de antes).
+    let pa = if t0 == 0.0 { a } else { lerp(a, b, t0) };
+    let pb = if t1 == 1.0 { b } else { lerp(a, b, t1) };
+    Some((pa, pb))
 }
 
 /// Os vértices dos destaques (três por triângulo, em lista de triângulos), relativos à origem da malha, para o
@@ -687,7 +731,7 @@ mod testes {
             cor: [9, 9, 9, 255],
         };
         assert!(
-            montar_anotacoes(&[l], [0.0; 3])
+            montar_anotacoes(&[l], [0.0; 3], &vp_que_ve_tudo())
                 .iter()
                 .all(|x| x.cor_face[3] == 0)
         );
@@ -710,10 +754,121 @@ mod testes {
             b: [10.0, 0.0, 0.0],
             cor: [1, 2, 3, 4],
         };
-        let v = montar_anotacoes(&[l, l], [1.0, 0.0, 0.0]);
+        let v = montar_anotacoes(&[l, l], [1.0, 0.0, 0.0], &vp_que_ve_tudo());
         assert_eq!(v.len(), 4);
         assert_eq!(v[0].posicao, [-1.0, 0.0, 0.0]);
         assert_eq!(v[1].cor, [1, 2, 3, 4]);
+    }
+
+    /// Uma `vp` que não corta nada perto da origem (z = 0, |x| e |y| até 2·10⁶ mm): para os testes que
+    /// não são de corte.
+    fn vp_que_ve_tudo() -> Mat4 {
+        let mut m = [0.0; 16];
+        m[0] = 1.0;
+        m[5] = 1.0;
+        m[10] = 1.0;
+        m[15] = 1e6;
+        m
+    }
+
+    /// A `vp` de uma câmera em perspectiva de 45°, perto de 10 mm, longe de 100 000 mm, tela quadrada, olho em
+    /// (0; −1500; 1500) olhando a origem, relativa a `origem`.
+    fn vp_da_camera(origem: V3) -> Mat4 {
+        crate::CameraVista {
+            olho: [0.0, -1500.0, 1500.0],
+            alvo: [0.0; 3],
+            cima: [0.0, 0.0, 1.0],
+            projecao: modelo::Projecao::Perspectiva {
+                campo_de_visao: 45.0,
+            },
+            perto: 10.0,
+            longe: 100_000.0,
+        }
+        .matriz_visao_projecao_relativa(origem, 1.0)
+    }
+
+    fn linha_de(a: V3, b: V3) -> Linha3d {
+        Linha3d {
+            a,
+            b,
+            cor: [230, 120, 0, 255],
+        }
+    }
+
+    #[test]
+    fn anotacao_que_cabe_na_tela_sai_igual_a_antes() {
+        let origem = [50.0, 20.0, 0.0];
+        let l = linha_de([-100.0, 0.0, 0.0], [100.0, 0.0, 0.0]);
+        let v = montar_anotacoes(&[l], origem, &vp_da_camera(origem));
+        let esperado: Vec<VerticeLinha> = [l.a, l.b]
+            .into_iter()
+            .map(|p| VerticeLinha {
+                posicao: relativo_f32(p, origem),
+                cor: l.cor,
+                cor_face: [0; 4],
+            })
+            .collect();
+        assert_eq!(v, esperado);
+    }
+
+    #[test]
+    fn linha_inteira_atras_da_camera_nao_gera_vertice() {
+        // Os dois pontos estão atrás do olho (0; −1500; 1500), na direção oposta à de visão.
+        let l = linha_de([0.0, -3000.0, 3000.0], [0.0, -2000.0, 2000.0]);
+        assert!(montar_anotacoes(&[l], [0.0; 3], &vp_da_camera([0.0; 3])).is_empty());
+    }
+
+    #[test]
+    fn linha_de_40_m_com_uma_ponta_atras_da_camera_gera_dois_vertices_na_tela() {
+        let vp = vp_da_camera([0.0; 3]);
+        // 40 m a partir da origem (que está na frente): a ponta final fica atrás da câmera.
+        let d = 40_000.0 / 2.0_f64.sqrt();
+        let l = linha_de([0.0; 3], [d, -d, 0.0]);
+        let v = montar_anotacoes(&[l], [0.0; 3], &vp);
+        assert_eq!(v.len(), 2);
+        for x in &v {
+            let c = recortar(&vp, x.posicao.map(f64::from));
+            assert!(c[3] > 0.0, "ponta com w {}", c[3]);
+            assert!(c[0].abs() <= 2.001 * c[3], "x fora da tela: {c:?}");
+            assert!(c[1].abs() <= 2.001 * c[3], "y fora da tela: {c:?}");
+        }
+    }
+
+    #[test]
+    fn linha_que_passa_do_plano_distante_e_cortada_nele() {
+        let vp = vp_da_camera([0.0; 3]);
+        // Vai da origem, na frente, a 200 m pela direção de visão, pelo centro da tela: além de 100 m (longe)
+        // só o plano distante corta. A profundidade z/w satura perto de 1 (1,0001 no limite), então a
+        // conferência é em f64 e com folga de 1e-9.
+        let (a, b) = ([0.0; 3], [0.0, 141_421.4, -141_421.4]);
+        let (_, pb) = aparar_na_vista(&vp, a, b).expect("o trecho da frente cabe");
+        let c = recortar(&vp, pb);
+        assert!(
+            (-1e-9 * c[3]..=(1.0 + 1e-9) * c[3]).contains(&c[2]),
+            "profundidade fora do volume: {c:?}"
+        );
+    }
+
+    #[test]
+    fn linha_que_passa_pelo_olho_e_cortada_no_plano_de_perto() {
+        let vp = vp_da_camera([0.0; 3]);
+        // Pelo centro da tela, da origem até atrás do olho: só o plano de perto (10 mm) corta.
+        let (_, pb) = aparar_na_vista(&vp, [0.0; 3], [0.0, -3000.0, 3000.0]).expect("cabe");
+        let c = recortar(&vp, pb);
+        assert!((c[3] - 10.0).abs() < 1e-6, "ponta com w {}", c[3]);
+        assert!(c[2].abs() < 1e-6, "profundidade {}", c[2]);
+    }
+
+    #[test]
+    fn linha_fora_da_tela_a_direita_nao_gera_vertice() {
+        let l = linha_de([5_000.0, 0.0, 0.0], [6_000.0, 0.0, 0.0]);
+        assert!(montar_anotacoes(&[l], [0.0; 3], &vp_da_camera([0.0; 3])).is_empty());
+    }
+
+    #[test]
+    fn ponta_nao_finita_nao_gera_vertice() {
+        let l = linha_de([f64::NAN, 0.0, 0.0], [0.0; 3]);
+        assert!(montar_anotacoes(&[l], [0.0; 3], &vp_da_camera([0.0; 3])).is_empty());
     }
 
     fn camera_a(distancia_olho_alvo: f64, alvo: V3) -> crate::CameraVista {

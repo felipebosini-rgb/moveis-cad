@@ -130,7 +130,7 @@ pub fn info(ferramenta: Ferramenta, esquema: EsquemaMouse) -> InfoFerramenta {
         Ferramenta::Borracha => InfoFerramenta {
             id: "borracha",
             nome: "Borracha",
-            dica: "Clique numa aresta para apagá-la, ou aperte e arraste por cima das arestas. Delete apaga o escolhido.",
+            dica: "Clique numa aresta ou numa linha-guia para apagá-la, ou aperte e arraste por cima. Delete apaga o escolhido.",
             medida: "Medidas",
         },
     }
@@ -229,6 +229,12 @@ mod testes {
             );
         }
         assert_eq!(ferramenta_do_id("parede"), None);
+    }
+
+    #[test]
+    fn apagar_guias_e_comando_e_nao_ferramenta() {
+        // "Apagar guias" é um botão de comando, fora da paleta de ferramentas: não tem id de ferramenta.
+        assert_eq!(ferramenta_do_id("apagar-guias"), None);
     }
 
     #[test]

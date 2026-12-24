@@ -2905,6 +2905,7 @@ impl Sessao {
         linhas.extend(self.caixa_tracejada_da_edicao());
         linhas.extend(self.linhas_das_guias());
         linhas.extend(self.linha_da_medida_livre());
+        linhas.extend(self.linha_da_guia_futura());
         linhas.extend(self.linha_de_referencia_livre());
         linhas.extend(self.previa_do_desenho_livre());
         if let Some(l) = self.fita.linha_provisoria() {
@@ -3298,13 +3299,20 @@ impl Sessao {
 
     /// Desfaz o último passo do projeto. Devolve o nome do passo, se havia.
     pub fn desfazer(&mut self) -> Option<String> {
+        let antes = self.geometrias_livres();
         let mut nome = self.passo_do_historico(false);
         // Tirar o modelo livre que ficou vazio é o fim do passo que o esvaziou: desfazer a remoção desfaz também
-        // esse passo anterior (B8). Sem o par, o objeto voltaria vazio.
-        if nome.as_deref() == Some(crate::sessao::modelo_livre::NOME_DO_PASSO_DO_VAZIO)
-            && self.historico.proximo_desfazer().is_some()
-        {
-            nome = self.passo_do_historico(false).or(nome);
+        // esse passo anterior (B8). Sem o par, o objeto voltaria vazio. Entre os dois pode haver passos de linha-guia
+        // (criar ou apagar guia num modelo já sem geometria): eles também se desfazem, até a geometria voltar.
+        if nome.as_deref() == Some(crate::sessao::modelo_livre::NOME_DO_PASSO_DO_VAZIO) {
+            while self.historico.proximo_desfazer().is_some()
+                && self.ficou_vazio_fora_do_modo(&antes)
+            {
+                let Some(n) = self.passo_do_historico(false) else {
+                    break;
+                };
+                nome = Some(n);
+            }
         }
         self.sincronizar_edicao_livre();
         self.zerar_medida_livre();
@@ -3313,13 +3321,21 @@ impl Sessao {
 
     /// Refaz o último passo desfeito. Devolve o nome do passo, se havia.
     pub fn refazer(&mut self) -> Option<String> {
+        let antes = self.geometrias_livres();
         let mut nome = self.passo_do_historico(true);
-        // Refazer o passo que esvaziou o modelo refaz também a remoção do vazio, que vem logo depois (B8).
-        if self.historico.proximo_refazer()
-            == Some(crate::sessao::modelo_livre::NOME_DO_PASSO_DO_VAZIO)
-            && nome.as_deref() != Some(crate::sessao::modelo_livre::NOME_DO_PASSO_DO_VAZIO)
+        // Refazer o passo que esvaziou o modelo refaz também a remoção do vazio (B8), que vem logo depois ou depois dos
+        // passos de linha-guia feitos no modelo já vazio.
+        let vazio = crate::sessao::modelo_livre::NOME_DO_PASSO_DO_VAZIO;
+        while nome.is_some()
+            && nome.as_deref() != Some(vazio)
+            && (self.historico.proximo_refazer() == Some(vazio)
+                || (self.historico.proximo_refazer().is_some()
+                    && self.ficou_vazio_fora_do_modo(&antes)))
         {
-            nome = self.passo_do_historico(true).or(nome);
+            let Some(n) = self.passo_do_historico(true) else {
+                break;
+            };
+            nome = Some(n);
         }
         self.sincronizar_edicao_livre();
         self.zerar_medida_livre();

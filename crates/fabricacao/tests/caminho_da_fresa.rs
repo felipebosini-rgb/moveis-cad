@@ -546,7 +546,10 @@ fn sem_plano_so_ha_motivos() {
 
 #[test]
 fn a_maquina_de_exemplo_mostra_o_caminho_e_diz_que_nao_grava() {
-    let exemplo = perfis_de_fabrica().pop().expect("o de exemplo é o último");
+    let exemplo = perfis_de_fabrica()
+        .into_iter()
+        .find(|p| p.identificacao.nome == fabricacao::perfil::NOME_DO_EXEMPLO_DE_CNC)
+        .expect("o de exemplo de CNC");
     assert!(exemplo.maquina.as_ref().is_some_and(|m| m.de_exemplo));
     let cena = previa_com_erro(&amostra(), &exemplo);
     assert_eq!(codigos(&cena), ["PF005"]);

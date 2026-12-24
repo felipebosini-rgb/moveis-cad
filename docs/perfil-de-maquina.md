@@ -12,9 +12,9 @@ G-code não mudam por causa deste cadastro.
 
 ## Onde fica no JSON
 
-`maquina` é um campo opcional do perfil, perto do fim; depois dele só vem a ficha (`ficha_da_maquina`). Ausente (ou `null` em código) = o perfil não tem
+`maquina` é um campo opcional do perfil, perto do fim; depois dele vêm a ficha (`ficha_da_maquina`), o que conferir no destino (`conferir_no_destino`) e a marca de teste (`situacao_do_teste`). Ausente (ou `null` em código) = o perfil não tem
 cadastro de máquina, e o campo não é escrito. Por isso um perfil antigo regrava igual, byte a byte.
-A versão do formato do perfil é `2` quando o perfil usa algum campo novo (lista sem cabeçalho, primeiro lado no sentido do veio, coluna de texto fixo, colunas de material, chapa ou giro, ou textos novos); o que não usa grava `1`, como antes.
+A versão do formato do perfil é `2` quando o perfil usa algum campo novo (lista sem cabeçalho, primeiro lado no sentido do veio, coluna de texto fixo, colunas de material, chapa ou giro, ou textos novos); o que não usa grava `1`, como antes. Com a marca de teste ou com o que conferir no destino, grava `3`.
 
 Os valores de medida de comprimento vão em milímetros no JSON (`2440.0`); a precisão é de 1 µm.
 Avanço é em mm/min, rotação em rotações por minuto (rpm).

@@ -46,7 +46,7 @@ const RECUO: f64 = 7.0;
 const PASSO: f64 = 7.0;
 /// Como as cotas se empilham a partir da linha de referência (mm de papel).
 #[derive(Clone, Copy, Debug)]
-struct Afastamento {
+pub(super) struct Afastamento {
     /// Distância da linha de referência até a primeira faixa.
     recuo: f64,
     /// Distância entre duas faixas.
@@ -57,7 +57,7 @@ struct Afastamento {
 }
 
 /// Afastamento das vistas em geral (elevação, corte, detalhe e móveis).
-const AFASTAMENTO_GERAL: Afastamento = Afastamento {
+pub(super) const AFASTAMENTO_GERAL: Afastamento = Afastamento {
     recuo: RECUO,
     passo: PASSO,
     fixo: false,
@@ -82,7 +82,7 @@ pub(crate) enum Classe {
 
 /// Como a cota mede.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Sentido {
+pub(super) enum Sentido {
     /// Linear, distância horizontal (rotação 0).
     Horizontal,
     /// Linear, distância vertical (rotação 90).
@@ -93,22 +93,22 @@ enum Sentido {
 
 /// Uma ponta de cota: o ponto no desenho e o ponto do objeto que ela segue (se segue).
 #[derive(Clone, Copy, Debug)]
-struct Extremo {
-    p: P,
-    lig: Option<LigacaoObjeto>,
+pub(super) struct Extremo {
+    pub(super) p: P,
+    pub(super) lig: Option<LigacaoObjeto>,
 }
 
 /// Uma cota a empilhar.
 #[derive(Clone, Debug)]
-struct Candidata {
-    a: Extremo,
-    b: Extremo,
-    classe: Classe,
-    sentido: Sentido,
-    base: Uuid,
-    papel: String,
+pub(super) struct Candidata {
+    pub(super) a: Extremo,
+    pub(super) b: Extremo,
+    pub(super) classe: Classe,
+    pub(super) sentido: Sentido,
+    pub(super) base: Uuid,
+    pub(super) papel: String,
     /// Texto que substitui a medida quando o valor é "A DEFINIR" (X4). `None` escreve a medida.
-    texto: Option<&'static str>,
+    pub(super) texto: Option<&'static str>,
 }
 
 /// Texto da cota de um valor ainda "A DEFINIR" (veio do padrão do escritório e não foi confirmado).
@@ -117,10 +117,10 @@ const TEXTO_A_DEFINIR: &str = "A DEFINIR";
 /// A linha de referência de uma pilha: um ponto dela, a direção (unitária) e a normal (unitária)
 /// para o lado em que as cotas se empilham.
 #[derive(Clone, Copy, Debug)]
-struct Referencia {
-    origem: P,
-    dir: P,
-    normal: P,
+pub(super) struct Referencia {
+    pub(super) origem: P,
+    pub(super) dir: P,
+    pub(super) normal: P,
 }
 
 fn v3(p: P) -> Vetor3D {
@@ -159,7 +159,7 @@ fn medida(a: P, b: P, sentido: Sentido) -> f64 {
 }
 
 /// Empilha as cotas na linha de referência e as acrescenta ao documento. Devolve quantas.
-fn empilhar(
+pub(super) fn empilhar(
     c: &mut Construtor<'_>,
     r: &Referencia,
     candidatas: &[Candidata],
@@ -269,12 +269,16 @@ fn lig_movel(id: Id<Movel>, canto: [bool; 3], vista: u8) -> LigacaoObjeto {
 }
 
 /// O extremo ligado: o ponto sai do avaliador, pela projeção da vista.
-fn extremo(av: &mut Avaliador<'_>, proj: &ProjecaoDaVista, lig: LigacaoObjeto) -> Option<Extremo> {
+pub(super) fn extremo(
+    av: &mut Avaliador<'_>,
+    proj: &ProjecaoDaVista,
+    lig: LigacaoObjeto,
+) -> Option<Extremo> {
     let p = av.no_desenho(proj, &lig)?;
     Some(Extremo { p, lig: Some(lig) })
 }
 
-fn candidata(
+pub(super) fn candidata(
     a: Extremo,
     b: Extremo,
     classe: Classe,

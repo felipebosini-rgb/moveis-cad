@@ -20,9 +20,9 @@ use arquivo::*;
 use comum::*;
 use modelo::{
     Chapa, Comodo, ConteudoDaMarcenaria, Cota, CreditoDoObjeto, DefinicaoDeVista, Desenho2D,
-    Documento2D, DonoDesenho, Entidade2D, EscalaDaVista, Forma2D, Id, IdQualquer, LigacaoObjeto,
-    Medida, Movel, NomeTabela, ObjetoMalha, PontoPlanta, Projeto, ReferenciaObjeto, TipoCota,
-    TipoDaVista, Uuid, VERSAO_FORMATO, Vetor3D,
+    Documento2D, DonoDesenho, Entidade2D, EscalaDaVista, Forma2D, FormatoDaPrancha, Id, IdQualquer,
+    LigacaoObjeto, MAX_PRANCHAS, Medida, Movel, NomeTabela, ObjetoMalha, PontoPlanta, Prancha,
+    Projeto, ReferenciaObjeto, TipoCota, TipoDaVista, Uuid, VERSAO_FORMATO, Vetor3D,
 };
 use serde_json::Value;
 
@@ -307,7 +307,8 @@ fn ler_pasta(raiz: &Path) -> Vec<Entrada> {
     v
 }
 
-/// As entradas da pasta `v26` do exemplo, sem `\r` nos `.json` e com o número da versão trocado para o atual.
+/// Abre a pasta `v26` do exemplo como está gravada (sem tirar `\r` e sem trocar a versão) e confere com
+/// o projeto esperado e com a versão do formato.
 #[test]
 fn exemplo_v26_abre_e_e_igual_ao_esperado() {
     let entradas = ler_pasta(&dados("v26"));
@@ -511,6 +512,47 @@ fn projeto_v25_regrava_so_a_versao() {
     };
     assert_eq!(versao_nova(&antigo), 25);
     assert_eq!(versao_nova(&novo), u64::from(VERSAO_FORMATO));
+}
+
+/// Um projeto com `MAX_PRANCHAS` pranchas, cada uma com o seu desenho (como o programa cria: a
+/// prancha e o desenho inicial no mesmo passo, numa transação só), grava e abre com o limite padrão
+/// do leitor, e volta igual. Cada desenho vira uma entrada `desenhos/<id>.json`: o número de entradas
+/// passa de `MAX_PRANCHAS`, e o leitor aceita até `Limites::max_entradas` (10.000).
+#[test]
+fn projeto_com_o_maximo_de_pranchas_com_desenho_grava_e_abre() {
+    let mut projeto = Projeto::novo("Teto de pranchas");
+    projeto
+        .transacao("pranchas até o teto do formato 26", |tx| {
+            for n in 1..=MAX_PRANCHAS {
+                tx.criar_prancha(Prancha::nova(
+                    format!("Prancha {n}"),
+                    u32::try_from(n).expect("número de prancha cabe em u32"),
+                    FormatoDaPrancha::A3_PAISAGEM,
+                ))?;
+            }
+            Ok(())
+        })
+        .expect("um projeto no teto de pranchas é válido");
+    assert_eq!(projeto.pranchas().len(), MAX_PRANCHAS);
+    assert_eq!(projeto.desenhos().len(), MAX_PRANCHAS);
+
+    let pacote = Pacote {
+        manifesto: manifesto_fixo(),
+        projeto,
+        miniatura: None,
+        recursos: BTreeMap::new(),
+        recursos_corrompidos: Vec::new(),
+        laudos: BTreeMap::new(),
+    };
+    let entradas = pacote.para_entradas().expect("o projeto no teto grava");
+    assert!(
+        entradas.len() > MAX_PRANCHAS,
+        "{} entradas para {MAX_PRANCHAS} pranchas",
+        entradas.len()
+    );
+    let lido = Pacote::de_entradas(entradas, &Limites::default())
+        .expect("o leitor com o limite padrão abre o projeto no teto");
+    assert_eq!(lido, pacote);
 }
 
 #[test]

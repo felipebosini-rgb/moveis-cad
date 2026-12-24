@@ -265,7 +265,7 @@ pub enum CodigoDeAviso {
     MalhaIgnorada,
     /// O conteúdo de marcenaria pedido ainda não é desenhado nesta versão (D8, M1a): a vista sai
     /// vazia, e a prancha a mostra como indisponível, com este aviso como motivo. Some quando o
-    /// conteúdo entrar (M1b a M4).
+    /// conteúdo entrar (M1b a M7).
     AindaNaoDisponivel,
 }
 

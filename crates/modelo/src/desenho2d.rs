@@ -892,8 +892,9 @@ pub struct LigacaoObjeto {
     pub referencia: ReferenciaObjeto,
     /// Qual vista do desenho a ponta está: 0 na planta, na elevação e no corte; no detalhe do
     /// móvel, 0 = frontal, 1 = superior, 2 = lateral esquerda. Na marcenaria (formato 26), a vista
-    /// externa usa o mesmo 0/1/2 do detalhe; a ficha de peça usa 0 para a face principal e 1 para
-    /// a face oposta; as demais vistas usam 0.
+    /// externa usa o mesmo 0/1/2 do detalhe; a ficha de peça usa 0 para a face principal, 1 para a
+    /// face oposta, 2 para a borda C1, 3 para a borda C2, 4 para a borda L1 e 5 para a borda L2; as
+    /// demais vistas usam 0.
     #[serde(default, skip_serializing_if = "vista_zero")]
     pub vista: u8,
 }

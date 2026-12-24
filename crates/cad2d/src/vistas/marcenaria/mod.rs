@@ -52,15 +52,6 @@ pub(crate) fn tipo_de_vista(conteudo: ConteudoDaMarcenaria) -> TipoDeVista {
     }
 }
 
-/// Nome do trecho para o texto do aviso: 0 é "A", 1 é "B"...
-fn nome_do_trecho(trecho: u8) -> String {
-    if trecho < 26 {
-        char::from(b'A' + trecho).to_string()
-    } else {
-        format!("de número {trecho}")
-    }
-}
-
 /// Gera a vista de detalhamento de marcenaria do móvel. Confere, nesta ordem: o móvel existe; o trecho
 /// de `Interna` e de `Corte` existe no móvel (sem receita só há o trecho 0); a chapa da `FichaDePeca`
 /// existe e é do próprio móvel. Depois despacha para o `gerar` do conteúdo.
@@ -89,7 +80,7 @@ pub fn gerar_detalhe_de_marcenaria(
                 Some(IdQualquer::de(movel)),
                 format!(
                     "O móvel não tem o trecho {}: ele tem {trechos} trecho(s).",
-                    nome_do_trecho(trecho)
+                    modelo::nome_do_trecho(usize::from(trecho))
                 ),
             );
             return vista_vazia(c);
@@ -107,18 +98,24 @@ pub fn gerar_detalhe_de_marcenaria(
         _ => {}
     }
     match conteudo {
-        ConteudoDaMarcenaria::Externa => externa::gerar(c, movel),
-        ConteudoDaMarcenaria::Interna { .. } => interna::gerar(c, movel),
-        ConteudoDaMarcenaria::Corte { .. } => corte::gerar(c, movel),
-        ConteudoDaMarcenaria::QuadroDePecas { .. } => quadro_de_pecas::gerar(c, movel),
-        ConteudoDaMarcenaria::QuadroDeFerragens { .. } => quadro_de_ferragens::gerar(c, movel),
-        ConteudoDaMarcenaria::FichaDePeca { .. } => ficha::gerar(c, movel),
+        ConteudoDaMarcenaria::Externa => externa::gerar(c, projeto, movel),
+        ConteudoDaMarcenaria::Interna { trecho } => interna::gerar(c, projeto, movel, trecho),
+        ConteudoDaMarcenaria::Corte { trecho, posicao } => {
+            corte::gerar(c, projeto, movel, trecho, posicao)
+        }
+        ConteudoDaMarcenaria::QuadroDePecas { pagina } => {
+            quadro_de_pecas::gerar(c, projeto, movel, pagina)
+        }
+        ConteudoDaMarcenaria::QuadroDeFerragens { pagina } => {
+            quadro_de_ferragens::gerar(c, projeto, movel, pagina)
+        }
+        ConteudoDaMarcenaria::FichaDePeca { chapa } => ficha::gerar(c, projeto, movel, chapa),
     }
 }
 
 /// A projeção de uma ligação de cota no detalhamento de marcenaria do móvel. Só vale o próprio móvel
 /// e as chapas dele; qualquer outra coisa devolve `None` (a ligação é mantida). Depois despacha para o
-/// `projetar` do conteúdo (no M1a, todos devolvem `None`).
+/// `projetar` do conteúdo. No M1a, todos devolvem `None`; os quadros nem têm `projetar`.
 pub(crate) fn projetar(
     av: &mut Avaliador<'_>,
     movel: Id<Movel>,
@@ -139,12 +136,10 @@ pub(crate) fn projetar(
     }
     match conteudo {
         ConteudoDaMarcenaria::Externa => externa::projetar(av, movel, l, p),
-        ConteudoDaMarcenaria::Interna { .. } => interna::projetar(av, movel, l, p),
-        ConteudoDaMarcenaria::Corte { .. } => corte::projetar(av, movel, l, p),
-        ConteudoDaMarcenaria::QuadroDePecas { .. } => quadro_de_pecas::projetar(av, movel, l, p),
-        ConteudoDaMarcenaria::QuadroDeFerragens { .. } => {
-            quadro_de_ferragens::projetar(av, movel, l, p)
-        }
-        ConteudoDaMarcenaria::FichaDePeca { .. } => ficha::projetar(av, movel, l, p),
+        ConteudoDaMarcenaria::Interna { trecho } => interna::projetar(av, movel, trecho, l, p),
+        ConteudoDaMarcenaria::Corte { trecho, .. } => corte::projetar(av, movel, trecho, l, p),
+        ConteudoDaMarcenaria::QuadroDePecas { .. }
+        | ConteudoDaMarcenaria::QuadroDeFerragens { .. } => None,
+        ConteudoDaMarcenaria::FichaDePeca { chapa } => ficha::projetar(av, chapa, l, p),
     }
 }

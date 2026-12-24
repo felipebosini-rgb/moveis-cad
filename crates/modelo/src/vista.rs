@@ -209,6 +209,11 @@ pub enum ConteudoDaMarcenaria {
     /// trecho ([`Receita::transformacao_do_trecho`](crate::Receita::transformacao_do_trecho));
     /// `None` = o programa escolhe (meio do primeiro vão, ou meio do móvel sem receita). Ausente
     /// no JSON quando `None`.
+    ///
+    /// Com ou sem receita, a posição pode ser negativa (o tamponamento da esquerda fica antes da
+    /// origem). Sem receita, o X é o do sistema do próprio móvel. Um plano fora do móvel dá vista
+    /// vazia com aviso. O corte olha sempre para +X (a convenção da lateral esquerda, com a frente
+    /// à direita).
     Corte {
         trecho: u8,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -283,8 +288,10 @@ pub const MODULO_MAXIMO_MM: f64 = 10_000.0;
 /// texto de usuário: sem teto, um arquivo hostil enchia a memória e o carimbo).
 pub const MAX_CARACTERES_DO_NOME: usize = 200;
 
-/// Quantas vistas um projeto aceita. Passando disso a validação recusa (arquivo hostil).
-pub const MAX_VISTAS: usize = 5_000;
+/// Quantas vistas um projeto aceita. Passando disso a validação recusa (arquivo hostil). Teto de
+/// 20.000: o caderno da marcenaria pode ter uma ficha por peça (D8, formato 26). O teto faz parte do
+/// formato 26: subir depois do lançamento faria o programa anterior recusar o arquivo que este grava.
+pub const MAX_VISTAS: usize = 20_000;
 
 #[cfg(test)]
 mod testes {

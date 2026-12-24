@@ -643,7 +643,7 @@ fn nome_da_marcenaria(
     movel: Id<Movel>,
     conteudo: ConteudoDaMarcenaria,
 ) -> String {
-    let letra = |trecho: u8| char::from(b'A'.saturating_add(trecho)).to_string();
+    let letra = |trecho: u8| modelo::nome_do_trecho(usize::from(trecho));
     if let ConteudoDaMarcenaria::FichaDePeca { chapa } = conteudo {
         return projeto.obter(chapa).map_or_else(
             || tipo.rotulo().to_owned(),

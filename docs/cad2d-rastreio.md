@@ -4361,4 +4361,7 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
   indisponível com o motivo). Cada conteúdo tem o seu arquivo em `cad2d/src/vistas/marcenaria/`.
 - **Cota a chapa:** a ponta segue o canto da chapa no projeto (planta). Na projeção de detalhe (`Detalhe` e
   `DetalheDeMarcenaria`) a ligação é mantida com `LigacaoNaoAvaliavel`, sem mexer na cota.
+- **Tetos:** `MAX_VISTAS` sobe de 5.000 para 20.000 e `MAX_PRANCHAS` de 2.000 para 5.000 (cada prancha grava uma
+  entrada `desenhos/<id>.json`, e o leitor do `.axarq` aceita 10.000 entradas; sobra metade para vistas anotadas e recursos;
+  o caderno da marcenaria pode ter uma ficha por peça). Fazem parte do formato 26: subir depois do lançamento faria o programa anterior recusar o arquivo.
 - Plano: `/mnt/project-files/detalhamento-moveis/plano-d8.md`, seção 4 (decisões) e 5 (PRs).

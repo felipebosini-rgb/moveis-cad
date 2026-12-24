@@ -134,7 +134,7 @@ struct NivelAvaliado<'a> {
 /// sob demanda uma vez.
 pub(crate) struct Avaliador<'a> {
     pub projeto: &'a Projeto,
-    parametros: &'a ParametrosVista,
+    pub(super) parametros: &'a ParametrosVista,
     niveis: HashMap<Option<Id<Nivel>>, NivelAvaliado<'a>>,
     caixas: HashMap<Id<Movel>, Option<CaixaDoMovel>>,
 }
@@ -197,7 +197,7 @@ impl<'a> Avaliador<'a> {
         Some((g.clone(), v))
     }
 
-    fn caixa(&mut self, id: Id<Movel>) -> Option<CaixaDoMovel> {
+    pub(super) fn caixa(&mut self, id: Id<Movel>) -> Option<CaixaDoMovel> {
         let projeto = self.projeto;
         *self
             .caixas
@@ -373,7 +373,7 @@ impl<'a> Avaliador<'a> {
             | ProjecaoDaVista::PlantaDeForro
             | ProjecaoDaVista::PaginacaoDePiso => (p.mundo[0], p.mundo[1]),
             ProjecaoDaVista::DetalheDeMarcenaria { movel, conteudo } => {
-                return marcenaria::projetar(self, movel, conteudo, l, p);
+                marcenaria::projetar(self, movel, conteudo, l, p)?
             }
             ProjecaoDaVista::Fachada { olhando_para } => {
                 let h = match olhando_para {

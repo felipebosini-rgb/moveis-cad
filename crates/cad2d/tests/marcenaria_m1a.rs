@@ -9,19 +9,24 @@ mod comum_vistas;
 
 use cad2d::prancha::{EstadoDaVista, gerar_vista};
 use cad2d::vistas::{
-    AvisoDaVista, CodigoDeAviso, ParametrosVista, ProjecaoDaVista, Vista,
+    AvisoDaVista, CodigoDeAviso, Olhar, ParametrosVista, ProjecaoDaVista, Vista,
     gerar_detalhe_de_marcenaria, religar_cotas,
 };
 use comum_prancha::*;
 use comum_vistas::*;
 use modelo::{
-    Ambiente, Chapa, ConteudoDaMarcenaria, Cota, Documento2D, Entidade2D, Forma2D, Id, IdQualquer,
-    LigacaoObjeto, Medida, Movel, NomeTabela, Projeto, ReferenciaObjeto, TipoCota, TipoDaVista,
-    Transformacao, Vetor3D,
+    Ambiente, Base, Caixa, Canto, Chapa, Conteudo, ConteudoDaMarcenaria, Cota, Documento2D,
+    Entidade2D, Forma2D, Id, IdQualquer, Lado, LigacaoObjeto, Medida, Movel, NomeTabela,
+    PadraoConstrutivo, Passa, PontoPlanta, Projeto, Receita, ReferenciaObjeto, Tampo, TipoCota,
+    TipoDaVista, TipoDeCanto, Transformacao, Vao, Vetor3D,
 };
 
 /// Rotação de 90 graus em torno de Z (linhas da matriz, como em `Transformacao`).
 const GIRO_90: [[f64; 3]; 3] = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+
+/// Rotação de 90 graus em torno de Y: `(x, y, z)` vai para `(z, y, -x)`. Põe o Z local da chapa na
+/// horizontal (X do móvel) e o X local (o comprimento) na vertical.
+const GIRO_Y_90: [[f64; 3]; 3] = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]];
 
 /// Um ambiente e um móvel de 900 x 600 x 800 sem receita (só o trecho A), na posição dada.
 fn com_movel(posicao: Transformacao) -> (Projeto, Id<Movel>) {
@@ -325,5 +330,243 @@ fn detalhe_e_marcenaria_mantem_a_ligacao_a_chapa_sem_mexer_na_cota() {
             depois.ponto13, antes.ponto13,
             "{projecao:?}: a cota não mexe"
         );
+    }
+}
+
+/// Um móvel girado 90 graus em torno de Z, em (1000, 500), com a primeira chapa em pé: o comprimento
+/// (600, X local) vai para baixo (Z do móvel), a largura (400, Y local) fica em Y e a espessura (18,
+/// Z local) vira X do móvel. O ambiente fica no nível de cota `cota_do_nivel`, se houver.
+fn movel_com_chapa_em_pe(cota_do_nivel: Option<f64>) -> (Projeto, Id<Movel>, Id<Chapa>) {
+    let mut p = Projeto::novo("t");
+    let nivel_do_ambiente = cota_do_nivel.map(|cota| nivel(&mut p, "Nível", cota));
+    let amb = ambiente(&mut p, "A", nivel_do_ambiente);
+    let m = movel(
+        &mut p,
+        amb,
+        "Armário",
+        rot(GIRO_90, [1000.0, 500.0, 0.0]),
+        (900.0, 600.0, 800.0),
+    );
+    let chapa = chapas_de(&p, m)[0];
+    ajustar_chapa(
+        &mut p,
+        chapa,
+        rot(GIRO_Y_90, [100.0, 50.0, 600.0]),
+        (600.0, 400.0, 18.0),
+    );
+    (p, m, chapa)
+}
+
+/// Os oito cantos da chapa em pé de `movel_com_chapa_em_pe`, na Planta (x, y), em conta à mão.
+///
+/// Um canto da caixa da chapa é `q = (bx, by, bz)`: `bx` é 600 se `x_max` (comprimento), `by` é 400 se
+/// `y_max` (largura) e `bz` é 18 se `z_max` (espessura). Na chapa, `R_y90 * q + (100, 50, 600)`, com
+/// `R_y90 * q = (bz, by, -bx)`, dá `(bz + 100, by + 50, 600 - bx)`. No móvel, `R_z90 * (a, b, c) =
+/// (-b, a, c)` e a translação é `(1000, 500, 0)`, o que dá `(950 - by, 600 + bz, 600 - bx)` no
+/// ambiente. Na planta: x = 950 - by (só a largura), y = 600 + bz (só a espessura). O comprimento
+/// só mexe na altura.
+#[test]
+fn chapa_em_pe_os_oito_cantos_caem_na_planta_como_na_conta_a_mao() {
+    // [x_max (comprimento), y_max (largura), z_max (espessura)] -> (x, y) na planta.
+    let casos: [([bool; 3], (f64, f64)); 8] = [
+        ([false, false, false], (950.0, 600.0)),
+        ([false, false, true], (950.0, 618.0)),
+        ([false, true, false], (550.0, 600.0)),
+        ([false, true, true], (550.0, 618.0)),
+        ([true, false, false], (950.0, 600.0)),
+        ([true, false, true], (950.0, 618.0)),
+        ([true, true, false], (550.0, 600.0)),
+        ([true, true, true], (550.0, 618.0)),
+    ];
+    let (p, _m, chapa) = movel_com_chapa_em_pe(None);
+    let par = ParametrosVista::default();
+    for (canto, (x, y)) in casos {
+        let mut d = documento_com(cota_ligada_a_chapa(chapa, canto));
+        let avisos = religar_cotas(&p, &mut d, &ProjecaoDaVista::Planta, &par);
+        assert!(avisos.is_empty(), "{canto:?}: {avisos:?}");
+        let c = cota_do(&d);
+        assert!(
+            (c.ponto13.x - x).abs() < 1e-6 && (c.ponto13.y - y).abs() < 1e-6,
+            "{canto:?}: ponta em {:?}, esperado {:?}",
+            (c.ponto13.x, c.ponto13.y),
+            (x, y)
+        );
+    }
+}
+
+/// Na projeção de corte (plano ao longo do X, de (0, 0) a (2000, 0)), o canto de cima da chapa
+/// (`x_max` falso: Z do móvel 600) sai em `h = 950`, na altura 600 (no prédio, mais a cota do piso,
+/// 3000: 3600). O canto de baixo (`x_max` verdadeiro: Z 0) sai na altura 0 (no prédio, 3000).
+#[test]
+fn chapa_em_pe_sai_na_altura_com_a_cota_do_piso_so_no_predio() {
+    let (p, _m, chapa) = movel_com_chapa_em_pe(Some(3000.0));
+    let par = ParametrosVista::default();
+    let corte = |predio: bool| ProjecaoDaVista::Corte {
+        de: PontoPlanta::novo(0.0, 0.0),
+        ate: PontoPlanta::novo(2000.0, 0.0),
+        olhar: Olhar::ParaEsquerda,
+        predio,
+    };
+    // (canto, predio, (h, altura) esperado).
+    let casos = [
+        ([false, false, false], true, (950.0, 3600.0)),
+        ([false, false, false], false, (950.0, 600.0)),
+        ([true, false, false], true, (950.0, 3000.0)),
+        ([true, false, false], false, (950.0, 0.0)),
+    ];
+    for (canto, predio, (h, z)) in casos {
+        let mut d = documento_com(cota_ligada_a_chapa(chapa, canto));
+        let avisos = religar_cotas(&p, &mut d, &corte(predio), &par);
+        assert!(avisos.is_empty(), "{canto:?} predio {predio}: {avisos:?}");
+        let c = cota_do(&d);
+        assert!(
+            (c.ponto13.x - h).abs() < 1e-6 && (c.ponto13.y - z).abs() < 1e-6,
+            "{canto:?} predio {predio}: ponta em {:?}, esperado {:?}",
+            (c.ponto13.x, c.ponto13.y),
+            (h, z)
+        );
+    }
+}
+
+/// Um balcão de dois trechos ("A" e "B") com um canto cego entre eles: a receita mínima que a
+/// validação aceita (o segundo trecho copia o primeiro, sem frentes, com outro nó de vão).
+fn movel_de_dois_trechos() -> (Projeto, Id<Movel>) {
+    let mut p = Projeto::novo("t");
+    let amb = ambiente(&mut p, "A", None);
+    let m = movel(
+        &mut p,
+        amb,
+        "Balcão",
+        Transformacao::translacao(0.0, 0.0, 0.0),
+        (900.0, 600.0, 800.0),
+    );
+    let mat = material(&mut p);
+    let caixa = Caixa {
+        largura: mm(450.0),
+        altura: mm(720.0),
+        profundidade: mm(560.0),
+        material_caixa: mat,
+        material_fundo: mat,
+        material_frente: mat,
+        material_fita_caixa: None,
+        material_fita_frente: None,
+        tampo: Tampo::Travessas { largura: mm(80.0) },
+        base: Base::Pes {
+            altura: mm(100.0),
+            recuo_rodape: mm(50.0),
+        },
+        lateral_a_vista: [false, false],
+    };
+    let vazio = || Vao {
+        no: 0,
+        conteudo: Conteudo::Livre(Vec::new()),
+    };
+    let mut receita = Receita::um_trecho(
+        1,
+        caixa,
+        vazio(),
+        Vec::new(),
+        PadraoConstrutivo::default(),
+        1,
+    );
+    let mut segundo = receita.trechos[0].clone();
+    segundo.interior = Vao {
+        no: 101,
+        conteudo: Conteudo::Livre(Vec::new()),
+    };
+    receita.trechos.push(segundo);
+    receita.cantos = vec![Canto {
+        virada: Lado::Esquerda,
+        passa: Passa::Primeiro,
+        tipo: TipoDeCanto::Cego,
+        regua: Medida::ZERO,
+    }];
+    receita.proximo_no = 200;
+    p.transacao("receita de dois trechos", |tx| {
+        tx.alterar(m, |mv: &mut Movel| mv.receita = Some(receita))
+    })
+    .expect("receita de dois trechos");
+    (p, m)
+}
+
+#[test]
+fn movel_com_dois_trechos_aceita_o_a_e_o_b_e_recusa_o_c() {
+    let (p, m) = movel_de_dois_trechos();
+    p.validar().expect("a receita de dois trechos é válida");
+    for conteudo in [
+        ConteudoDaMarcenaria::Interna { trecho: 0 },
+        ConteudoDaMarcenaria::Interna { trecho: 1 },
+        ConteudoDaMarcenaria::Corte {
+            trecho: 0,
+            posicao: None,
+        },
+        ConteudoDaMarcenaria::Corte {
+            trecho: 1,
+            posicao: Some(mm(100.0)),
+        },
+    ] {
+        let v = gerar(&p, m, conteudo);
+        assert!(v.documento.modelo.is_empty(), "{conteudo:?}");
+        assert_eq!(v.avisos.len(), 1, "{conteudo:?}: {:?}", v.avisos);
+        assert_eq!(
+            v.avisos[0].codigo,
+            CodigoDeAviso::AindaNaoDisponivel,
+            "{conteudo:?}"
+        );
+    }
+    for conteudo in [
+        ConteudoDaMarcenaria::Interna { trecho: 2 },
+        ConteudoDaMarcenaria::Corte {
+            trecho: 2,
+            posicao: None,
+        },
+    ] {
+        let v = gerar(&p, m, conteudo);
+        assert!(v.documento.modelo.is_empty(), "{conteudo:?}");
+        assert_eq!(v.avisos.len(), 1, "{conteudo:?}: {:?}", v.avisos);
+        assert_eq!(
+            v.avisos[0].codigo,
+            CodigoDeAviso::VistaInvalida,
+            "{conteudo:?}"
+        );
+        assert_eq!(v.avisos[0].objeto, Some(IdQualquer::de(m)));
+        assert_eq!(
+            v.avisos[0].mensagem,
+            "O móvel não tem o trecho C: ele tem 2 trecho(s)."
+        );
+    }
+}
+
+#[test]
+fn na_prancha_trecho_inexistente_e_chapa_de_outro_movel_saem_indisponiveis_com_o_motivo() {
+    let mut p = Projeto::novo("t");
+    let amb = ambiente(&mut p, "A", None);
+    let a = movel_em(&mut p, amb, "A", 0.0, 0.0, (900.0, 600.0, 800.0));
+    let b = movel_em(&mut p, amb, "B", 2000.0, 0.0, (900.0, 600.0, 800.0));
+    let chapa_de_a = chapas_de(&p, a)[0];
+    let casos = [
+        (
+            TipoDaVista::DetalheDeMarcenaria {
+                movel: a,
+                conteudo: ConteudoDaMarcenaria::Interna { trecho: 1 },
+            },
+            "O móvel não tem o trecho B: ele tem 1 trecho(s).",
+        ),
+        (
+            TipoDaVista::DetalheDeMarcenaria {
+                movel: b,
+                conteudo: ConteudoDaMarcenaria::FichaDePeca { chapa: chapa_de_a },
+            },
+            "A chapa da ficha não existe no projeto ou não é do móvel dela.",
+        ),
+    ];
+    for (i, (tipo, motivo)) in casos.into_iter().enumerate() {
+        let quem = format!("{tipo:?}");
+        let v = vista_nova(&mut p, &format!("Marcenaria {i}"), 10, tipo);
+        let g = gerar_vista(&p, v, Default::default(), &Default::default());
+        match &g.estado {
+            EstadoDaVista::Indisponivel(m) => assert_eq!(m, motivo, "{quem}"),
+            outro => panic!("a vista {quem} deveria estar indisponível: {outro:?}"),
+        }
     }
 }

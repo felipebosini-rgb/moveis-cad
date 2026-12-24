@@ -88,7 +88,7 @@ pub(crate) fn defeito(g: &Guide) -> Option<&'static str> {
     }
     match g.dir {
         None => None,
-        Some(d) if !d.is_finite() => Some("direção não finita"),
+        Some(d) if !d.length().is_finite() => Some("direção não finita"),
         Some(d) if d.length() < MINIMO_DIRECAO => Some("direção de comprimento zero"),
         Some(_) => None,
     }

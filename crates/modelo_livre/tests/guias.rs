@@ -242,6 +242,23 @@ fn reparo_ao_abrir_tira_o_que_nao_vale_e_normaliza_a_direcao() {
     );
 }
 
+/// A2: uma direção de números finitos, mas de comprimento que estoura (1e200), não se normaliza (viraria zero): a guia sai
+/// com o reparo, em vez de ficar no modelo sem aparecer.
+#[test]
+fn reparo_tira_a_direcao_de_comprimento_infinito() {
+    let modelo = Model {
+        guides: vec![guia_de_teste(1, v(0.0, 0.0, 0.0), Some(v(1e200, 0.0, 0.0)))],
+        next_id: 1,
+        ..Default::default()
+    };
+    let (m, reparos) = ModeloLivre::de_model(modelo).expect("abre");
+    assert!(
+        matches!(reparos[..], [Reparo::Guia { id: 1, .. }]),
+        "{reparos:?}"
+    );
+    assert!(m.modelo().guides.is_empty(), "{:?}", m.modelo().guides);
+}
+
 /// A2: o texto do reparo segue o padrão das vizinhas.
 #[test]
 fn texto_do_reparo_de_guia() {

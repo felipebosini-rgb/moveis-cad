@@ -649,6 +649,204 @@ fn guias_aparecem_so_na_edicao_com_o_tamanho_certo() {
     );
 }
 
+/// Os oito desvios de 1e-9 px, e dois de 2 px (para cima e para baixo da aresta: o raio pega a face de cima ou a da
+/// frente).
+const DESVIOS: [(f64, f64); 10] = [
+    (1e-9, 0.0),
+    (-1e-9, 0.0),
+    (0.0, 1e-9),
+    (0.0, -1e-9),
+    (1e-9, 1e-9),
+    (-1e-9, 1e-9),
+    (1e-9, -1e-9),
+    (-1e-9, -1e-9),
+    (0.0, 2.0),
+    (0.0, -2.0),
+];
+
+/// Um ponto-guia em cima de uma aresta (a 150 mm do canto) está em duas faces, e a do primeiro clique depende do
+/// arredondamento. O retângulo dele até um ponto-guia do topo sai no topo, seja qual for a face que o raio pegou, como
+/// já saía a partir da aresta.
+#[test]
+fn retangulo_de_ponto_guia_na_aresta_vai_para_a_face_do_segundo_ponto() {
+    let a = v(0.15, 0.0, 0.72);
+    let b = v(0.45, 0.30, 0.72);
+    for desvio in DESVIOS {
+        let (mut s, id) = sessao_com_guias(identidade(), 0.0, |m| {
+            criar_ponto_guia(m, a).expect("na aresta");
+            criar_ponto_guia(m, b).expect("no topo");
+        });
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::Retangulo);
+        let t = t_do_objeto(&s, id);
+        let (x, y) = pixel_da_sessao(&mut s, mundo(&t, a));
+        let (x, y) = (x + desvio.0, y + desvio.1);
+        s.fita_mover(x, y);
+        let cap = s.captura_livre().copied().expect("há captura");
+        assert_eq!(cap.tipo, TipoCaptura::PontoGuia, "{desvio:?}: {cap:?}");
+        let cid = id_na_cena(&mut s, id);
+        s.clicar_em(cid, x, y, Modificadores::default());
+        clicar_capturando(&mut s, id, b, TipoCaptura::PontoGuia);
+        let vs = vertices_em_metros(&s, id);
+        for canto in [a, v(0.45, 0.0, 0.72), b, v(0.15, 0.30, 0.72)] {
+            assert!(
+                ha_vertice_em(&vs, canto),
+                "{desvio:?}: falta o canto {canto:?} ({})",
+                s.status()
+            );
+        }
+    }
+}
+
+/// O mesmo com o círculo: o centro num ponto-guia da aresta e o segundo clique no topo dão um círculo no topo, sem ponto
+/// nenhum na face da frente, com o cursor 2 px acima ou abaixo da aresta.
+#[test]
+fn circulo_de_ponto_guia_na_aresta_vai_para_a_face_do_segundo_ponto() {
+    for dy in [-2.0, 2.0] {
+        let (mut s, id) = sessao_com_guias(identidade(), 0.0, |m| {
+            criar_ponto_guia(m, v(0.30, 0.0, 0.72)).expect("na aresta");
+        });
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::Circulo);
+        let t = t_do_objeto(&s, id);
+        let (x, y) = pixel_da_sessao(&mut s, mundo(&t, v(0.30, 0.0, 0.72)));
+        s.fita_mover(x, y + dy);
+        let cid = id_na_cena(&mut s, id);
+        s.clicar_em(cid, x, y + dy, Modificadores::default());
+        clicar_em_metros(&mut s, id, v(0.35, 0.10, 0.72));
+        let vs = vertices_em_metros(&s, id);
+        assert!(vs.len() > 8, "dy {dy}: o círculo entrou");
+        assert!(
+            vs.iter()
+                .all(|p| (p.z - 0.72).abs() < 1e-9 || p.z.abs() < 1e-9),
+            "dy {dy}: nenhum ponto na face da frente"
+        );
+    }
+}
+
+/// Com o corte 3D ligado, o que ele retira não captura: nem o ponto-guia, nem a linha, nem o cruzamento. Do lado que
+/// fica, a guia captura.
+#[test]
+fn guia_do_lado_retirado_pelo_corte_nao_captura() {
+    let (mut s, id) = sessao_com_guias(identidade(), 0.0, |m| {
+        cruzamento_do_topo(m);
+        criar_ponto_guia(m, v(0.40, 0.30, 0.72)).expect("ponto no topo");
+        criar_linha_guia(m, v(0.10, -0.20, 0.0), v(0.0, 0.0, 1.0)).expect("de pé, na frente");
+    });
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Linha);
+    let t = t_do_objeto(&s, id);
+    let tipo_em = |s: &mut Sessao, p: DVec3| {
+        let (x, y) = pixel_da_sessao(s, mundo(&t, p));
+        s.fita_mover(x, y);
+        s.captura_livre().map(|c| c.tipo)
+    };
+    let da_guia =
+        |t: Option<TipoCaptura>| matches!(t, Some(TipoCaptura::PontoGuia | TipoCaptura::Guia));
+    let acima = [
+        v(0.15, 0.10, 0.72),
+        v(0.40, 0.30, 0.72),
+        v(0.50, 0.10, 0.72),
+        v(0.10, -0.20, 0.60),
+    ];
+    for p in acima {
+        assert!(da_guia(tipo_em(&mut s, p)), "sem corte, {p:?} é da guia");
+    }
+    s.definir_altura_corte_3d(400.0);
+    s.alternar_corte_3d();
+    for p in acima {
+        assert!(!da_guia(tipo_em(&mut s, p)), "retirado pelo corte: {p:?}");
+    }
+    assert!(
+        da_guia(tipo_em(&mut s, v(0.10, -0.20, 0.20))),
+        "o lado que fica"
+    );
+}
+
+/// A3: a cena (de onde saem o corte, a planta, a Maquete e o Realista) é a mesma com e sem guias, uma delas a 5 m.
+#[test]
+fn a_cena_e_a_mesma_com_e_sem_guias() {
+    let cena = |com: bool| {
+        let (mut s, _) = sessao_com_guias(identidade(), 0.0, |m| {
+            if com {
+                cruzamento_do_topo(m);
+                criar_ponto_guia(m, v(5.0, 5.0, 5.0)).expect("a 5 m");
+            }
+        });
+        let objetos: Vec<_> = s
+            .cena()
+            .objetos
+            .iter()
+            .map(|o| {
+                let triangulos: Vec<_> = (0..o.malha.triangulos.len())
+                    .map(|i| o.malha.vertices_do_triangulo(i))
+                    .collect();
+                (o.id, o.caixa.min, o.caixa.max, triangulos)
+            })
+            .collect();
+        objetos
+    };
+    let sem = cena(false);
+    assert!(!sem.is_empty());
+    assert_eq!(cena(true), sem);
+}
+
+/// A6.3 (Puxar) com medida quebrada: 250,25 mm até um ponto-guia. O raio do cursor arredonda para 1 mm, e por isso uma
+/// medida inteira (a prova dos 250 mm) passa mesmo sem o encosto na guia; esta não.
+#[test]
+fn prova_3_puxar_ate_ponto_guia_com_fracao_de_milimetro() {
+    let (mut s, id) = sessao_com_guias(identidade(), 0.0, |m| {
+        criar_ponto_guia(m, v(0.30, 0.28, 0.97025)).expect("250,25 mm acima do topo");
+    });
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Puxar);
+    clicar_em_metros(&mut s, id, v(0.30, 0.28, 0.72));
+    clicar_capturando(&mut s, id, v(0.30, 0.28, 0.97025), TipoCaptura::PontoGuia);
+    let vs = vertices_em_metros(&s, id);
+    let topo = vs.iter().map(|p| p.z).fold(f64::MIN, f64::max);
+    assert!((topo - 0.97025).abs() < 1e-9, "altura do topo {topo}");
+}
+
+/// A6.3 (contorno paralelo) com medida quebrada: até um ponto-guia e até uma **linha**-guia do plano, a 40,25 mm da
+/// borda, a distância é 0,04025 m (com 1e-9 m). Medida inteira passaria mesmo sem a guia, pelo arredondamento a 1 mm.
+#[test]
+fn prova_3_contorno_paralelo_ate_guia_com_fracao_de_milimetro() {
+    let d = 0.04025;
+    for tipo in [TipoCaptura::PontoGuia, TipoCaptura::Guia] {
+        let (mut s, id) = sessao_com_guias(identidade(), 0.0, |m| {
+            let nasceu = if tipo == TipoCaptura::PontoGuia {
+                criar_ponto_guia(m, v(d, 0.28, 0.72))
+            } else {
+                criar_linha_guia(m, v(d, 0.0, 0.72), v(0.0, 1.0, 0.0))
+            };
+            nasceu.expect("40,25 mm da esquerda");
+        });
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::Offset);
+        clicar_em_metros(&mut s, id, v(0.30, 0.28, 0.72));
+        clicar_capturando(&mut s, id, v(d, 0.28, 0.72), tipo);
+        let vs = vertices_em_metros(&s, id);
+        for canto in [v(d, d, 0.72), v(0.60 - d, 0.56 - d, 0.72)] {
+            assert!(ha_vertice_em(&vs, canto), "{tipo:?}: falta {canto:?}");
+        }
+    }
+}
+
+/// A4: duas linhas-guia que só parecem se cruzar na tela (passam a 5 mm uma da outra) não têm cruzamento: a captura é
+/// `Guia`, num ponto de uma delas.
+#[test]
+fn guias_reversas_nao_tem_cruzamento() {
+    let m = caixa_com(|m| {
+        criar_linha_guia(m, v(0.0, 0.10, 0.72), v(1.0, 0.0, 0.0)).expect("X no topo");
+        criar_linha_guia(m, v(0.15, 0.0, 0.725), v(0.0, 1.0, 0.0)).expect("Y 5 mm acima");
+    });
+    let c = cena_de(Transformacao::identidade(), &m);
+    let cam = camera_de_cima();
+    let p = pixel(&cam, mundo(&c.t, v(0.15, 0.10, 0.72)));
+    let cap = capturar_px(&c, &cam, p).expect("captura");
+    assert_eq!(cap.tipo, TipoCaptura::Guia, "{cap:?}");
+}
+
 /// Tempo da captura por movimento (medição, não é teste de regressão), em release:
 /// `cargo test --release -p editor --test guias_livres -- --ignored --nocapture --test-threads=1`.
 /// Mede a mediana de 5 varreduras de 400 cursores sobre o modelo de 770 caixas (`casos::caixas_diretas`), sem guias e
@@ -673,25 +871,63 @@ fn tempo_da_captura_com_200_guias_e_770_caixas() {
     let cursores: Vec<(f64, f64)> = (0..400)
         .map(|i| ((i % 20) as f64 * 50.0 + 20.0, (i / 20) as f64 * 40.0 + 20.0))
         .collect();
-    let medir = |m: &ModeloLivre| -> Duration {
+    // Mediana de 5 varreduras, por captura, de `curs` com a câmera `cam_m` sobre o modelo `m`.
+    let medir = |m: &ModeloLivre, cam_m: &CameraVista, curs: &[(f64, f64)]| -> Duration {
         let c = cena_de(identidade(), m);
         let mut tempos = Vec::new();
         for _ in 0..5 {
             let t = Instant::now();
-            for cur in &cursores {
-                let _ = capturar_px(&c, &cam, *cur);
+            for cur in curs {
+                let _ = capturar_px(&c, cam_m, *cur);
             }
-            tempos.push(t.elapsed() / cursores.len() as u32);
+            tempos.push(t.elapsed() / curs.len() as u32);
         }
         tempos.sort();
         tempos[2]
     };
-    let t_sem = medir(&sem);
-    let t_com = medir(&com);
+    let t_sem = medir(&sem, &cam, &cursores);
+    let t_com = medir(&com, &cam, &cursores);
     println!(
         "TEMPO captura por movimento (770 caixas): sem guias {:?}, com 200 guias {:?}, diferença {:?}",
         t_sem,
         t_com,
         t_com.saturating_sub(t_sem)
+    );
+    // Caso de grade (briefing): 100 guias em X e 100 em Y sobre o topo (z = 0,6 m), de 5 em 5 mm, e o cursor no meio
+    // da grade: 15 cursores a até 6 px do meio, todos dentro dela. Mediana com e sem a grade.
+    let mut grade = modelo_livre::casos::caixas_diretas(770);
+    for i in 0..100 {
+        let d = 0.005 * (i as f64 - 50.0);
+        criar_linha_guia(&mut grade, v(0.0, 0.3 + d, 0.6), v(1.0, 0.0, 0.0)).expect("X da grade");
+        criar_linha_guia(&mut grade, v(0.3 + d, 0.0, 0.6), v(0.0, 1.0, 0.0)).expect("Y da grade");
+    }
+    assert_eq!(modelo_livre::guias::guias(grade.modelo()).len(), 200);
+    let (mx, my) = pixel(&cam, mundo(&identidade(), v(0.3, 0.3, 0.6)));
+    let curs_grade: Vec<(f64, f64)> = (0..15)
+        .map(|k| {
+            (
+                mx + (k % 5) as f64 * 3.0 - 6.0,
+                my + (k / 5) as f64 * 3.0 - 3.0,
+            )
+        })
+        .collect();
+    // Sem esta conta, o caso poderia medir uma grade que o cursor nunca pega: ao menos um cursor tem de capturar guia.
+    let cena_grade = cena_de(identidade(), &grade);
+    let com_guia = curs_grade
+        .iter()
+        .filter(|c| {
+            capturar_px(&cena_grade, &cam, **c)
+                .is_some_and(|cap| matches!(cap.tipo, TipoCaptura::PontoGuia | TipoCaptura::Guia))
+        })
+        .count();
+    println!("grade: {com_guia} de 15 cursores capturam guia");
+    assert!(com_guia > 0, "nenhum cursor da grade capturou guia");
+    let g_sem = medir(&sem, &cam, &curs_grade);
+    let g_com = medir(&grade, &cam, &curs_grade);
+    println!(
+        "TEMPO captura por movimento, grade de 5 mm sobre o topo (770 caixas, câmera a 6 m): sem guias {:?}, com 200 guias em grade {:?}, diferença {:?}",
+        g_sem,
+        g_com,
+        g_com.saturating_sub(g_sem)
     );
 }

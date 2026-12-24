@@ -599,6 +599,30 @@ fn inserir_movel_depois_de_mudar_so_o_codigo_nao_duplica() {
 }
 
 #[test]
+fn codigo_e_conferencia_diferentes_ao_mesmo_tempo_nao_duplicam() {
+    // No catálogo a dobradiça ganhou o código e a marca de conferida; a cópia do projeto não tem
+    // nenhum dos dois. Continua sendo a mesma ferragem, e reaproveitar não muda a cópia.
+    let mut sessao = com_balcao(&catalogo_sem_codigos());
+    let mut novo = catalogo_com(
+        BTreeMap::new(),
+        BTreeMap::new(),
+        codigos(&[("Leo (SP)", "D-7")]),
+        BTreeMap::new(),
+    );
+    item_mut(&mut novo, "DOB-35").conferido_em = conferida();
+    sessao
+        .inserir_movel_de_partida(&pedido_balcao("Balcão 2"), &novo)
+        .expect("insere outro balcão");
+    sessao
+        .trazer_item_do_catalogo(&novo, "DOB-35")
+        .expect("traz");
+    assert_eq!(itens_com_codigo(sessao.projeto(), "DOB-35"), 1);
+    assert!(mapa_do_projeto(sessao.projeto(), "DOB-35").is_empty());
+    let copia = item_sem_codigos(sessao.projeto(), "DOB-35");
+    assert!(copia.conferido_em.is_none(), "a marca não vem de carona");
+}
+
+#[test]
 fn somente_leitura_recusa_sem_mudar_nada() {
     let inicial = catalogo_sem_codigos();
     let mut sessao = com_balcao(&inicial);

@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use modelo::{ItemFerragem, Material, Projeto, TipoMaterial};
+use modelo::{Conferencia, ItemFerragem, Material, Projeto, TipoMaterial};
 use serde::{Deserialize, Serialize};
 
 /// Versão do formato do arquivo JSON do catálogo. Sobe quando o formato muda de um jeito que
@@ -142,6 +142,40 @@ impl CatalogoDaEmpresa {
                 .then_with(|| a.cmp(b))
         });
         lista
+    }
+
+    /// Marca (ou desmarca, com `None`) a conferência da furação da ferragem de código dado. A
+    /// revisão e o resto do item não mudam. Código inexistente e ferragem que não fura
+    /// ([`crate::ficha::fura`]: sem usinagem ou tubo do cabideiro) são recusados, com a frase que
+    /// a tela mostra.
+    pub fn definir_conferencia(
+        &mut self,
+        codigo: &str,
+        conferencia: Option<Conferencia>,
+    ) -> Result<(), String> {
+        let item = self
+            .itens
+            .iter_mut()
+            .find(|i| i.codigo == codigo)
+            .ok_or_else(|| format!("o código {codigo:?} não está no catálogo"))?;
+        if !crate::ficha::fura(&item.regra) {
+            return Err(format!(
+                "a ferragem {:?} não fura nada: não há furação a conferir",
+                item.nome
+            ));
+        }
+        item.conferido_em = conferencia;
+        Ok(())
+    }
+
+    /// Quem conferiu por último: o `por` da conferência de data mais recente. Empate de data: a
+    /// última na ordem do catálogo.
+    pub fn ultimo_conferente(&self) -> Option<&str> {
+        self.itens
+            .iter()
+            .filter_map(|i| i.conferido_em.as_ref())
+            .max_by(|a, b| a.data.cmp(&b.data))
+            .map(|c| c.por.as_str())
     }
 
     /// Confere o catálogo inteiro: códigos não vazios e sem repetição, fita que combina com

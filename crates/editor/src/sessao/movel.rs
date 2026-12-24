@@ -24,6 +24,7 @@ use modelo::{
 };
 
 use super::Sessao;
+use super::conferencia::copia_no_projeto;
 use crate::edicao_movel::insercao::{
     FerramentaDaElevacao, ItensDoVao, VaoNaElevacao, conferir_posicao,
 };
@@ -1768,19 +1769,6 @@ fn frentes_com_porta_larga(projeto: &mut Projeto, movel: Id<Movel>) -> Vec<u32> 
     nos
 }
 
-/// Duas cópias de ferragem são **a mesma** quando diferem só nos `codigos_externos` (o código em outro
-/// sistema não muda a peça; ver `sessao::codigos_externos`). O resto conta, `conferido_em` inclusive: a
-/// conferência fica na cópia, e quem a tirar um dia (a thread da furação) muda esta comparação junto.
-/// Usada por `trazer_item_do_catalogo` e pela inserção do móvel (`copiar_item`), que são os dois lugares
-/// que reaproveitam a ferragem que o projeto já tem.
-fn mesma_ferragem(a: &ItemFerragem, b: &ItemFerragem) -> bool {
-    let mut a = a.clone();
-    let mut b = b.clone();
-    a.codigos_externos.clear();
-    b.codigos_externos.clear();
-    a == b
-}
-
 impl Sessao {
     /// O que o painel mostra do móvel (`None` se não existe ou é livre). A caixa mostrada é a
     /// do trecho escolhido na elevação, se ela está aberta neste móvel; senão, a do trecho A.
@@ -2578,12 +2566,9 @@ impl Sessao {
         let i = catalogo.item(codigo).ok_or_else(|| {
             ErroEdicao::Catalogo(format!("o código {codigo:?} não está no catálogo"))
         })?;
-        if let Some((id, _)) = self
-            .projeto
-            .itens_ferragem()
-            .iter()
-            .find(|(_, x)| mesma_ferragem(x, i))
-        {
+        // A cópia que o projeto já tem vale mesmo com outra conferência: a marca de uma não
+        // faz uma segunda cópia do mesmo código (e não é alterada aqui).
+        if let Some(id) = copia_no_projeto(self.projeto.itens_ferragem(), i) {
             return Ok(id);
         }
         let (id, registro) = self
@@ -3003,12 +2988,7 @@ impl Sessao {
                         if let Some(&id) = itens.get(&i.codigo) {
                             return id;
                         }
-                        let existente = tx
-                            .projeto()
-                            .itens_ferragem()
-                            .iter()
-                            .find(|(_, x)| mesma_ferragem(x, i))
-                            .map(|(id, _)| id);
+                        let existente = copia_no_projeto(tx.projeto().itens_ferragem(), i);
                         let id = existente.unwrap_or_else(|| tx.inserir(i.clone()));
                         itens.insert(i.codigo.clone(), id);
                         id

@@ -317,7 +317,7 @@ fn sessao_com_guias(
             tx.alterar(ambiente, |a: &mut Ambiente| a.nivel = Some(nivel))?;
             tx.alterar(id, |o: &mut ObjetoLivre| {
                 o.geometria = geometria.clone();
-                o.posicao = posicao.clone();
+                o.posicao = posicao;
             })?;
             Ok(())
         })

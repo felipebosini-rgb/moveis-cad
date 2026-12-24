@@ -1,0 +1,200 @@
+//! O Mover no modo de edição (2D, parte C): o que ele pega, a partida, o movimento, o rodapé e o Esc. Os arranjos são os
+//! do aceite: a origem sem giro, e girado 37° e 30° em (1234,5; −678,9) mm, na cota 2800 mm; cada um em perspectiva e
+//! paralela. A caixa é de 600 x 560 x 720 mm, com canto em (0, 0, 0) no sistema do objeto.
+
+use std::collections::BTreeSet;
+
+use editor::{Ferramenta, Modificadores, Sessao};
+use modelo::{Ambiente, Id, Nivel, ObjetoLivre, Transformacao};
+use modelo_livre::{AlvoRef, DVec3, ModeloLivre, caixa_em_mm, de_geometria, para_geometria};
+use vista3d::ReferenciaObjeto;
+
+fn v(x: f64, y: f64, z: f64) -> DVec3 {
+    DVec3::new(x, y, z)
+}
+
+fn caixa_de_prova() -> ModeloLivre {
+    de_geometria(&caixa_em_mm([600.0, 560.0, 720.0]).unwrap())
+        .unwrap()
+        .0
+}
+
+/// Os seis arranjos: parado, girado 37° e girado 30°, cada um em perspectiva e paralela.
+fn arranjos() -> Vec<(String, Transformacao, f64, bool)> {
+    let girado = |angulo: f64| {
+        let mut t = Transformacao::rotacao_z(angulo);
+        t.translacao = [1234.5, -678.9, 0.0];
+        t
+    };
+    let mut todos = Vec::new();
+    for (nome, t, cota) in [
+        ("parado", Transformacao::identidade(), 0.0),
+        ("girado 37", girado(37.0), 2800.0),
+        ("girado 30", girado(30.0), 2800.0),
+    ] {
+        for par in [false, true] {
+            todos.push((format!("{nome} paralela={par}"), t, cota, par));
+        }
+    }
+    todos
+}
+
+/// Uma sessão com o modelo livre `m` posto na posição dada, no nível de `cota` (mm), em perspectiva ou paralela,
+/// já em edição.
+fn sessao(posicao: Transformacao, cota: f64, par: bool, m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
+    let mut s = Sessao::nova();
+    s.definir_viewport(1000.0, 800.0);
+    let id = s.inserir_modelo_livre().unwrap();
+    let geometria = para_geometria(m).unwrap();
+    let mut projeto = s.projeto().clone();
+    let ambiente = projeto.modelos_livres().obter(id).unwrap().ambiente;
+    projeto
+        .transacao("t", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "P".into(),
+                elevacao: cota,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            tx.alterar(ambiente, |a: &mut Ambiente| a.nivel = Some(nivel))?;
+            tx.alterar(id, |o: &mut ObjetoLivre| {
+                o.geometria = geometria.clone();
+                o.posicao = posicao;
+            })?;
+            Ok(())
+        })
+        .unwrap();
+    let mut s = Sessao::com_projeto(projeto);
+    s.definir_viewport(1000.0, 800.0);
+    s.atualizar_modelos_livres();
+    let cena = s.cena().id_de(ReferenciaObjeto::ModeloLivre { objeto: id }).unwrap();
+    s.duplo_clique(cena);
+    assert_eq!(s.editando_livre(), Some(id));
+    if par {
+        s.alternar_projecao();
+    }
+    s.enquadrar_selecao();
+    (s, id)
+}
+
+/// O pixel (lógico) onde o ponto `p` (metros, no objeto) aparece na vista.
+fn pixel_do_ponto(s: &mut Sessao, id: Id<ObjetoLivre>, p: DVec3) -> (f64, f64) {
+    let t = vista3d::cena::posicao_do_modelo_livre(
+        s.projeto(),
+        s.projeto().modelos_livres().obter(id).unwrap(),
+    );
+    let (w, h) = s.viewport();
+    let matriz = s.camera_vista().matriz_visao_projecao(w / h);
+    let (x, y, _) = vista3d::projetar_com(
+        &matriz,
+        editor::inferencia::mundo_de_metros(&t, p),
+        w,
+        h,
+    )
+    .unwrap();
+    (x, y)
+}
+
+/// O que o Selecionar escolhe com um clique no pixel `q` (sem deixar nada escolhido depois: ver `escolher_e_limpar`).
+fn o_que_o_selecionar_pega(s: &mut Sessao, q: (f64, f64)) -> Vec<AlvoRef> {
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    s.fita_mover(q.0, q.1);
+    s.clicar_na_edicao_livre(q, Modificadores::default(), 1);
+    let escolhidos = s.escolhidos_livres();
+    s.esc_na_edicao_livre();
+    escolhidos
+}
+
+/// O que o Mover pega no pixel `q`, sem nada escolhido: o que `pegos_para_mover` mostra depois do movimento.
+fn o_que_o_mover_pega(s: &mut Sessao, q: (f64, f64)) -> BTreeSet<AlvoRef> {
+    s.definir_ferramenta(Ferramenta::Mover);
+    s.fita_mover(q.0, q.1);
+    s.pegos_para_mover()
+}
+
+/// Os oito desvios de 1e-9 px em volta de `q`: o clique tem de pegar o mesmo nas oito direções.
+fn oito_desvios(q: (f64, f64)) -> Vec<(f64, f64)> {
+    (0..8)
+        .map(|k| {
+            let a = std::f64::consts::TAU * k as f64 / 8.0;
+            (q.0 + 1e-9 * a.cos(), q.1 + 1e-9 * a.sin())
+        })
+        .collect()
+}
+
+#[test]
+fn o_mover_pega_o_mesmo_que_o_selecionar_nos_seis_arranjos() {
+    // Ponta, face e aresta da caixa de prova (ver a tabela do passo 4 do contrato 2D-4).
+    let casos: [(&str, Vec<DVec3>, fn(&AlvoRef) -> bool); 3] = [
+        (
+            "vértice",
+            vec![
+                v(0.0, 0.0, 0.72),
+                v(0.6, 0.0, 0.72),
+                v(0.6, 0.56, 0.72),
+                v(0.0, 0.56, 0.72),
+                v(0.0, 0.0, 0.0),
+                v(0.6, 0.0, 0.0),
+            ],
+            |a| matches!(a, AlvoRef::Vertice(_)),
+        ),
+        (
+            "face",
+            vec![v(0.3, 0.28, 0.72), v(0.3, 0.0, 0.36)],
+            |a| matches!(a, AlvoRef::Face(_)),
+        ),
+        (
+            "aresta",
+            vec![v(0.3, 0.0, 0.72), v(0.2, 0.0, 0.72), v(0.45, 0.0, 0.72)],
+            |a| matches!(a, AlvoRef::Aresta(_)),
+        ),
+    ];
+    for (nome, t, cota, par) in arranjos() {
+        let (mut s, id) = sessao(t, cota, par, &caixa_de_prova());
+        for (tipo, pontos, e_do_tipo) in &casos {
+            for p in pontos {
+                let q = pixel_do_ponto(&mut s, id, *p);
+                let selecionar = o_que_o_selecionar_pega(&mut s, q);
+                let mover = o_que_o_mover_pega(&mut s, q);
+                assert_eq!(selecionar.len(), 1, "{nome}: {tipo} em {p:?} pega um só");
+                assert!(e_do_tipo(&selecionar[0]), "{nome}: {tipo} em {p:?} pega {:?}", selecionar[0]);
+                assert_eq!(
+                    mover,
+                    selecionar.iter().copied().collect::<BTreeSet<_>>(),
+                    "{nome}: o Mover pega o que o Selecionar pega, em {tipo} {p:?}"
+                );
+                for dq in oito_desvios(q) {
+                    assert_eq!(
+                        o_que_o_mover_pega(&mut s, dq),
+                        mover,
+                        "{nome}: {tipo} em {p:?} muda com 1e-9 px"
+                    );
+                }
+                s.definir_ferramenta(Ferramenta::Mover);
+                s.fita_mover(q.0, q.1);
+                assert!(!s.destaques_livres().is_empty(), "{nome}: {tipo} em {p:?} sem destaque");
+                s.definir_ferramenta(Ferramenta::Selecionar);
+            }
+        }
+    }
+}
+
+#[test]
+fn sem_nada_sob_o_cursor_o_clique_do_mover_so_avisa_e_o_modo_segue() {
+    for (nome, t, cota, par) in arranjos() {
+        let (mut s, id) = sessao(t, cota, par, &caixa_de_prova());
+        let q = pixel_do_ponto(&mut s, id, v(-0.3, 0.0, 0.0));
+        s.definir_ferramenta(Ferramenta::Mover);
+        s.fita_mover(q.0, q.1);
+        assert!(o_que_o_mover_pega(&mut s, q).is_empty(), "{nome}: nada sob o cursor");
+        s.clicar_em(0, q.0, q.1, Modificadores::default());
+        assert!(
+            s.status().contains("Clique em cima do que quer mover, ou escolha antes com Selecionar."),
+            "{nome}: o clique diz o que falta: {}",
+            s.status()
+        );
+        assert_eq!(s.editando_livre(), Some(id), "{nome}: o modo segue aberto");
+        assert!(s.pegos_para_mover().is_empty(), "{nome}: nada foi pego");
+    }
+}

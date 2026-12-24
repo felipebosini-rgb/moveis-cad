@@ -998,6 +998,8 @@ impl Sessao {
         };
         let mut sob_cursor = None;
         let mut alvos_do_puxar = None;
+        let mut sob_do_mover = None;
+        let mut alvos_do_mover = None;
         let (captura, chave) = match ferramenta {
             Ferramenta::Selecionar
             | Ferramenta::FitaMetrica
@@ -1005,8 +1007,7 @@ impl Sessao {
             | Ferramenta::Retangulo
             | Ferramenta::Circulo
             | Ferramenta::Puxar
-            | Ferramenta::Offset
-            | Ferramenta::Mover => {
+            | Ferramenta::Offset => {
                 let Some(pecas) = self.pecas_da_edicao() else {
                     return;
                 };
@@ -1024,6 +1025,25 @@ impl Sessao {
                     Some(ChaveDaCaptura::de(ferramenta, &pecas, &estado)),
                 )
             }
+            Ferramenta::Mover => {
+                let Some(pecas) = self.pecas_da_edicao() else {
+                    return;
+                };
+                let captura = inferencia::capturar(&pecas.contexto(), &estado, pos);
+                // Sem nada escolhido nem pegada, a marca mostra o que o clique pegaria (a mesma conta do Selecionar).
+                let sem_escolha = self
+                    .edicao_livre
+                    .as_ref()
+                    .is_some_and(|e| e.escolhidos.is_empty() && e.transformar.pegada.is_none());
+                if sem_escolha {
+                    sob_do_mover = Some(super::transformar_livre::sob_o_cursor(&pecas, pos));
+                }
+                alvos_do_mover = Some(Arc::clone(&pecas.alvos));
+                (
+                    captura,
+                    Some(ChaveDaCaptura::de(ferramenta, &pecas, &estado)),
+                )
+            }
             _ => (None, None),
         };
         if let Some(e) = self.edicao_livre.as_mut() {
@@ -1035,6 +1055,10 @@ impl Sessao {
             e.captura = captura;
             e.cursor = Some(pos);
             e.chave_da_captura = chave;
+            if ferramenta == Ferramenta::Mover {
+                e.transformar.alvos = alvos_do_mover;
+                e.transformar.sob_o_cursor = sob_do_mover.unwrap_or_default();
+            }
             if let Some(alvos) = alvos_do_puxar {
                 if ferramenta == Ferramenta::Offset {
                     e.offset.alvos = Some(alvos);
@@ -1719,8 +1743,12 @@ impl Sessao {
     /// a posição do objeto, a vista ou a geometria. Num quadro igual ao anterior, é só entregar o que já está pronto.
     pub fn destaques_livres(&mut self) -> Arc<Vec<vista3d::Destaque3d>> {
         let puxar = self.face_do_puxar_destacada();
+        let pegos = self.pegos_para_mover();
         if self.edicao_livre.as_ref().is_none_or(|e| {
-            e.escolhidos.is_empty() && e.borracha.marcadas.is_empty() && puxar.is_none()
+            e.escolhidos.is_empty()
+                && e.borracha.marcadas.is_empty()
+                && puxar.is_none()
+                && pegos.is_empty()
         }) {
             return Arc::new(Vec::new());
         }
@@ -1730,13 +1758,19 @@ impl Sessao {
         let Some(e) = self.edicao_livre.as_mut() else {
             return Arc::new(Vec::new());
         };
+        // Com a pegada do Mover, o que se destaca é a pegada; senão, a escolha.
+        let destacados = if pegos.is_empty() {
+            &e.escolhidos
+        } else {
+            &pegos
+        };
         if let Some(c) = e.destaques.as_ref()
             && c.camera == pecas.camera
             && c.corte == pecas.corte
             && c.transformacao == pecas.transformacao
             && c.viewport == pecas.viewport
             && c.escala == pecas.escala
-            && c.escolhidos == e.escolhidos
+            && c.escolhidos == *destacados
             && c.marcadas == e.borracha.marcadas
             && c.puxar == puxar
             && Arc::ptr_eq(&c.alvos, &pecas.alvos)
@@ -1745,7 +1779,7 @@ impl Sessao {
         }
         let lista = Arc::new(montar_destaques(
             &pecas,
-            &e.escolhidos,
+            destacados,
             &e.borracha.marcadas,
             puxar,
         ));
@@ -1755,7 +1789,7 @@ impl Sessao {
             transformacao: pecas.transformacao,
             viewport: pecas.viewport,
             escala: pecas.escala,
-            escolhidos: e.escolhidos.clone(),
+            escolhidos: destacados.clone(),
             marcadas: e.borracha.marcadas.clone(),
             puxar,
             alvos: Arc::clone(&pecas.alvos),

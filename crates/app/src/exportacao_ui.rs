@@ -491,15 +491,50 @@ fn texto_da_copia(linhas: usize, testado_ou_sem_pontos: bool) -> String {
     t
 }
 
+/// Frase do aviso quando salvar tira a marca de teste. É a mesma que `texto_do_perfil_salvo` já dava.
+const AVISO_MARCA_SAIU: &str = " A marca de teste no destino saiu, porque o que a lista escreve mudou: importe de novo na central e marque outra vez.";
+
+/// Frase do aviso quando salvar com o teste digitado e sem marcar.
+const AVISO_TESTE_NAO_MARCADO: &str =
+    " O teste no destino não foi marcado: use \"Marcar como testado\".";
+
+/// Frase do aviso depois de marcar ou tirar a marca, quando a ciência dos avisos caiu.
+const AVISO_DAR_CIENCIA_DE_NOVO: &str = " Dê ciência dos avisos de novo antes de exportar.";
+
+/// Acrescenta o aviso da marca que saiu, se `tirou`.
+fn com_aviso_da_marca(mensagem: String, tirou: bool) -> String {
+    if tirou {
+        mensagem + AVISO_MARCA_SAIU
+    } else {
+        mensagem
+    }
+}
+
 /// O aviso depois de salvar o perfil: as brocas lidas e, se a marca de teste saiu, o porquê.
 fn texto_do_perfil_salvo(brocas: &str, tirou_a_marca: bool) -> String {
-    let mut t = format!("Perfil salvo. Brocas lidas: {brocas}.");
-    if tirou_a_marca {
-        t.push_str(
-            " A marca de teste no destino saiu, porque o que a lista escreve mudou: importe de novo na central e marque outra vez.",
-        );
+    com_aviso_da_marca(
+        format!("Perfil salvo. Brocas lidas: {brocas}."),
+        tirou_a_marca,
+    )
+}
+
+/// Ao salvar com o teste digitado (quem ou o quê, sem contar espaços), diz que ele não foi marcado.
+/// Os dois campos vazios, ou só com espaços, não acrescentam nada.
+fn com_aviso_do_teste_digitado(mensagem: String, quem: &str, o_que: &str) -> String {
+    if quem.trim().is_empty() && o_que.trim().is_empty() {
+        mensagem
+    } else {
+        mensagem + AVISO_TESTE_NAO_MARCADO
     }
-    t
+}
+
+/// Depois de marcar ou tirar a marca: acrescenta o pedido de dar ciência de novo, se `pede`.
+fn com_aviso_de_ciencia(mensagem: String, pede: bool) -> String {
+    if pede {
+        mensagem + AVISO_DAR_CIENCIA_DE_NOVO
+    } else {
+        mensagem
+    }
 }
 
 /// O que a tela diz depois de marcar ou tirar a marca: a mensagem, se é erro e se a mudança valeu.
@@ -986,8 +1021,8 @@ fn espelhar(app: &Janela, t: &TelaDeExportacao, sessao: &Sessao, catalogo: &Cata
 }
 
 /// Carrega os campos do editor com o perfil atual. A lista vai antes dos campos: o seletor
-/// corrige o índice quando a lista muda, e o índice tem de ser o da lista nova. Também limpa o
-/// que estava digitado na marca de teste.
+/// corrige o índice quando a lista muda, e o índice tem de ser o da lista nova. Não mexe no que
+/// está digitado na marca de teste: quem chama limpa com [`limpar_teste`] quando o perfil muda.
 pub(crate) fn carregar_edicao(
     app: &Janela,
     t: &TelaDeExportacao,
@@ -1003,13 +1038,21 @@ pub(crate) fn carregar_edicao(
     g.set_ed_erro(erro);
     g.set_modo_nome("".into());
     g.set_confirmar_remocao(false);
+}
+
+/// Limpa o que foi digitado na marca de teste ("Quem testou" e "O que foi testado"). Só se chama
+/// quando o perfil em uso passa a ser outro (a tela abre, escolher, duplicar com sucesso, remover,
+/// importar máquina) ou quando a marca valeu. Salvar, renomear, nome recusado e tirar a marca não limpam.
+pub(crate) fn limpar_teste(app: &Janela) {
+    let g = app.global::<Exportacao>();
     g.set_teste_quem("".into());
     g.set_teste_o_que("".into());
 }
 
-/// Escreve no editor a resposta de marcar ou tirar a marca. Se a mudança valeu, limpa o que foi
-/// digitado na marca e refaz a conferência, se ela estava em dia (ver
-/// [`TelaDeExportacao::conferir_de_novo_depois_da_marca`]). Se não valeu, o digitado fica.
+/// Escreve no editor a resposta de marcar ou tirar a marca. Se a mudança valeu, refaz a conferência,
+/// se ela estava em dia (ver [`TelaDeExportacao::conferir_de_novo_depois_da_marca`]), e diz se a
+/// ciência dos avisos caiu. Não limpa o digitado: quem chamou limpa só quando a marca valeu, e
+/// devolve `valeu`.
 fn responder_ao_teste(
     app: &Janela,
     t: &mut TelaDeExportacao,
@@ -1017,16 +1060,14 @@ fn responder_ao_teste(
     estava_em_dia: bool,
     r: Result<Option<String>, String>,
     feito: &str,
-) {
+) -> bool {
     let (msg, erro, valeu) = resposta_do_teste(r, feito);
     t.conferir_de_novo_depois_da_marca(projeto, estava_em_dia, valeu);
+    let pede_ciencia = valeu && estava_em_dia && t.sessao.avisos_pendentes() > 0;
     let g = app.global::<Exportacao>();
-    if valeu {
-        g.set_teste_quem("".into());
-        g.set_teste_o_que("".into());
-    }
-    g.set_ed_mensagem(msg.into());
+    g.set_ed_mensagem(com_aviso_de_ciencia(msg, pede_ciencia).into());
     g.set_ed_erro(erro);
+    valeu
 }
 
 /// Roda `f` com a janela, a tela (criada na primeira vez) e o estado do editor.
@@ -1080,6 +1121,7 @@ pub fn ligar(ctx: &Ctx) {
             // Confere de novo ao abrir: o projeto pode ter mudado desde a última vez.
             agir(&ctx, &tela, |app, t, e| {
                 carregar_edicao(app, t, None);
+                limpar_teste(app);
                 t.verificar(e.projeto.sessao.projeto());
             });
         });
@@ -1087,6 +1129,7 @@ pub fn ligar(ctx: &Ctx) {
     if abrir_ja {
         agir(ctx, &tela, |app, t, e| {
             carregar_edicao(app, t, None);
+            limpar_teste(app);
             t.verificar(e.projeto.sessao.projeto());
             app.global::<Exportacao>().set_visivel(true);
         });
@@ -1096,7 +1139,11 @@ pub fn ligar(ctx: &Ctx) {
         g.on_escolher_perfil(move |i| {
             agir(&ctx, &tela, |app, t, _| {
                 let r = t.escolher(usize::try_from(i).unwrap_or(0));
+                let trocou = r.is_ok();
                 carregar_edicao(app, t, r.err().map(|m| (m, true)));
+                if trocou {
+                    limpar_teste(app);
+                }
             });
         });
     }
@@ -1191,6 +1238,8 @@ pub fn ligar(ctx: &Ctx) {
                 } else {
                     t.renomear(nome.trim())
                 };
+                // Só a cópia troca o perfil em uso; renomear o mesmo perfil não limpa a marca digitada.
+                let duplicou = modo == "duplicar" && r.is_ok();
                 let msg = match r {
                     Ok(None) => (
                         if modo == "duplicar" {
@@ -1206,6 +1255,9 @@ pub fn ligar(ctx: &Ctx) {
                 };
                 let falhou = msg.1;
                 carregar_edicao(app, t, Some(msg));
+                if duplicou {
+                    limpar_teste(app);
+                }
                 if falhou {
                     // Mantém o pedido de nome aberto para tentar outro.
                     let g = app.global::<Exportacao>();
@@ -1219,12 +1271,17 @@ pub fn ligar(ctx: &Ctx) {
         let (ctx, tela) = (ctx.clone(), tela.clone());
         g.on_remover(move || {
             agir(&ctx, &tela, |app, t, _| {
-                let msg = match t.remover() {
+                let r = t.remover();
+                let removeu = r.is_ok();
+                let msg = match r {
                     Ok(None) => ("Perfil removido.".to_owned(), false),
                     Ok(Some(aviso)) => (aviso, true),
                     Err(m) => (m, true),
                 };
                 carregar_edicao(app, t, Some(msg));
+                if removeu {
+                    limpar_teste(app);
+                }
             });
         });
     }
@@ -1235,13 +1292,24 @@ pub fn ligar(ctx: &Ctx) {
                 // Salvar pode tirar a marca (o que a lista escreve mudou): compara antes e depois.
                 let tinha_marca = t.perfil().situacao_do_teste.is_some();
                 match t.salvar_edicao(&edicao) {
-                    Ok(None) => {
-                        let lidas = descricao_das_brocas(&t.perfil().usinagem.brocas);
+                    Ok(gravou) => {
                         let tirou = tinha_marca && t.perfil().situacao_do_teste.is_none();
-                        let msg = texto_do_perfil_salvo(&lidas, tirou);
-                        carregar_edicao(app, t, Some((msg, false)));
+                        let (msg, erro) = match gravou {
+                            None => {
+                                let lidas = descricao_das_brocas(&t.perfil().usinagem.brocas);
+                                (texto_do_perfil_salvo(&lidas, tirou), false)
+                            }
+                            Some(aviso) => (com_aviso_da_marca(aviso, tirou), true),
+                        };
+                        // O digitado na marca fica no editor: se havia teste, avisa que ele não foi marcado.
+                        let g = app.global::<Exportacao>();
+                        let msg = com_aviso_do_teste_digitado(
+                            msg,
+                            g.get_teste_quem().as_str(),
+                            g.get_teste_o_que().as_str(),
+                        );
+                        carregar_edicao(app, t, Some((msg, erro)));
                     }
-                    Ok(Some(aviso)) => carregar_edicao(app, t, Some((aviso, true))),
                     Err(erros) => {
                         let g = app.global::<Exportacao>();
                         g.set_ed_mensagem(erros.join("\n").into());
@@ -1260,7 +1328,10 @@ pub fn ligar(ctx: &Ctx) {
                 let projeto = e.projeto.sessao.projeto();
                 let estava_em_dia = t.conferido_em(projeto);
                 let r = t.marcar_teste(quem.as_str(), o_que.as_str(), &data_da_exportacao());
-                responder_ao_teste(app, t, projeto, estava_em_dia, r, "Teste marcado.");
+                // Só a marca que valeu limpa o digitado; recusa e erro de gravação deixam o texto.
+                if responder_ao_teste(app, t, projeto, estava_em_dia, r, "Teste marcado.") {
+                    limpar_teste(app);
+                }
             });
         });
     }
@@ -1271,6 +1342,7 @@ pub fn ligar(ctx: &Ctx) {
                 let projeto = e.projeto.sessao.projeto();
                 let estava_em_dia = t.conferido_em(projeto);
                 let r = t.tirar_teste();
+                // Tirar a marca não mexe no digitado.
                 responder_ao_teste(app, t, projeto, estava_em_dia, r, "Marca de teste tirada.");
             });
         });
@@ -2086,6 +2158,58 @@ mod testes {
     }
 
     #[test]
+    fn aviso_de_gravacao_que_tira_a_marca_usa_a_mesma_frase() {
+        // "Perfil salvo" e "salvou, mas não gravou" dizem a mesma coisa sobre a marca.
+        assert_eq!(
+            com_aviso_da_marca("Não gravou.".to_owned(), true),
+            format!("Não gravou.{AVISO_MARCA_SAIU}")
+        );
+        assert_eq!(
+            com_aviso_da_marca("Não gravou.".to_owned(), false),
+            "Não gravou."
+        );
+        assert!(texto_do_perfil_salvo("nenhuma", true).ends_with(AVISO_MARCA_SAIU));
+    }
+
+    #[test]
+    fn salvar_com_teste_digitado_avisa_que_nao_foi_marcado() {
+        let base = "Perfil salvo. Brocas lidas: nenhuma.".to_owned();
+        // Nenhum campo preenchido: sem aviso.
+        assert_eq!(com_aviso_do_teste_digitado(base.clone(), "", ""), base);
+        // Só espaços: sem aviso.
+        assert_eq!(
+            com_aviso_do_teste_digitado(base.clone(), "   ", " \t "),
+            base
+        );
+        // Só quem testou: aviso.
+        assert_eq!(
+            com_aviso_do_teste_digitado(base.clone(), "Ana", ""),
+            format!("{base}{AVISO_TESTE_NAO_MARCADO}")
+        );
+        // Só o que foi testado: aviso.
+        assert_eq!(
+            com_aviso_do_teste_digitado(base.clone(), "  ", "colei 12 peças"),
+            format!("{base}{AVISO_TESTE_NAO_MARCADO}")
+        );
+        assert!(
+            AVISO_TESTE_NAO_MARCADO.ends_with("use \"Marcar como testado\"."),
+            "{AVISO_TESTE_NAO_MARCADO}"
+        );
+    }
+
+    #[test]
+    fn aviso_de_ciencia_so_aparece_quando_pede() {
+        assert_eq!(
+            com_aviso_de_ciencia("Teste marcado.".to_owned(), false),
+            "Teste marcado."
+        );
+        assert_eq!(
+            com_aviso_de_ciencia("Teste marcado.".to_owned(), true),
+            format!("Teste marcado.{AVISO_DAR_CIENCIA_DE_NOVO}")
+        );
+    }
+
+    #[test]
     fn copiar_diz_quantas_linhas_e_por_que_nao_copiou() {
         let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
         let p = projeto_de_pecas_para_copia();
@@ -2197,9 +2321,16 @@ mod testes {
         t.escolher(4).expect("Cortecloud");
         assert_eq!(t.duplicar("Minha central"), Ok(None));
 
-        // Com a conferência em dia, marcar vale e a conferência é refeita com o mesmo projeto.
+        // Com a conferência em dia e a ciência dada, a exportação pode sair.
         t.verificar(&p);
+        t.ciente_todos();
         assert!(t.conferido_em(&p));
+        assert!(
+            t.sessao.pode_exportar(&p).is_ok(),
+            "com a ciência dada, a exportação tem de poder sair"
+        );
+
+        // Com a conferência em dia, marcar vale e a conferência é refeita com o mesmo projeto.
         let estava = t.conferido_em(&p);
         let r = t.marcar_teste("Ana", "colei 12 peças e a central confirmou", "2026-12-24");
         let valeu = resposta_do_teste(r, "Teste marcado.").2;
@@ -2210,13 +2341,23 @@ mod testes {
             "a marca não pode derrubar a conferência em dia"
         );
         assert!(t.perfil().situacao_do_teste.is_some());
+        // A ciência caiu com a conferência refeita: a exportação volta a pedir ciência.
+        assert!(
+            matches!(t.sessao.pode_exportar(&p), Err(Motivo::AvisosPendentes(n)) if n > 0),
+            "depois de marcar, a exportação volta a pedir ciência"
+        );
+        t.ciente_todos();
 
-        // Tirar a marca, também com a conferência em dia.
+        // Tirar a marca, também com a conferência em dia: a ciência cai de novo.
         let estava = t.conferido_em(&p);
         let valeu = t.tirar_teste().is_ok();
         t.conferir_de_novo_depois_da_marca(&p, estava, valeu);
         assert!(t.conferido_em(&p));
         assert!(t.perfil().situacao_do_teste.is_none());
+        assert!(
+            matches!(t.sessao.pode_exportar(&p), Err(Motivo::AvisosPendentes(n)) if n > 0),
+            "depois de tirar, a exportação volta a pedir ciência"
+        );
 
         // Recusa (quem vazio): nada muda, e a conferência continua em dia.
         let estava = t.conferido_em(&p);

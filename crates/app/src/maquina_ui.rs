@@ -23,7 +23,7 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::arquivo_ui::Ctx;
 use crate::exportacao_ui::{
-    Compartilhada, TelaDeExportacao, agir, carregar_edicao, plural, texto_de_mm,
+    Compartilhada, TelaDeExportacao, agir, carregar_edicao, limpar_teste, plural, texto_de_mm,
     texto_do_erro_do_catalogo,
 };
 use crate::{CaminhoUi, Exportacao, FerramentaDaMaquina, Janela, ResumoDaMaquina, caminho_ui};
@@ -380,6 +380,8 @@ fn aceitar_importacao(app: &Janela, t: &mut TelaDeExportacao, nome: &str, trocar
         Ok(()) => {
             g.set_importando_maquina(false);
             carregar_edicao(app, t, None);
+            // A importação cria ou troca o perfil em uso: a marca digitada sai do editor.
+            limpar_teste(app);
         }
         // A janela continua aberta, para tentar de novo ou desistir.
         Err(motivo) => {

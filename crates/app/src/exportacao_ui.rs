@@ -1387,6 +1387,7 @@ mod testes {
             mudam,
             perdem_codigo: perdem,
             com_outra_medida: medida,
+            ferragens_com_outra_medida: 0,
         };
         assert_eq!(
             texto_dos_codigos(&r(1, 1, 0)),
@@ -1413,6 +1414,7 @@ mod testes {
             mudam: 1,
             perdem_codigo: 0,
             com_outra_medida: 0,
+            ferragens_com_outra_medida: 0,
         };
         // Sem sistema no perfil, a linha e o botão não aparecem, mesmo com mudança.
         assert_eq!(
@@ -1427,6 +1429,7 @@ mod testes {
             mudam: 0,
             perdem_codigo: 0,
             com_outra_medida: 1,
+            ferragens_com_outra_medida: 0,
         };
         let (texto, mostrar, trazer) = painel_dos_codigos(true, &medida);
         assert!(mostrar && !trazer);
@@ -1445,6 +1448,7 @@ mod testes {
             mudam: 3,
             perdem_codigo: 0,
             com_outra_medida: 0,
+            ferragens_com_outra_medida: 0,
         };
         assert_eq!(
             texto_da_troca_de_codigos(&Ok(trazidos)),
@@ -1454,6 +1458,7 @@ mod testes {
             mudam: 3,
             perdem_codigo: 1,
             com_outra_medida: 0,
+            ferragens_com_outra_medida: 0,
         };
         assert_eq!(
             texto_da_troca_de_codigos(&Ok(trazidos_com_perda)),

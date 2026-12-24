@@ -27,6 +27,8 @@ pub struct ResumoDosCodigos {
     pub perdem_codigo: usize,
     /// Itens com código diferente no catálogo, mas com outra medida ou outro tipo: não mudam.
     pub com_outra_medida: usize,
+    /// Dos `com_outra_medida`, as ferragens: estas podem ser atualizadas pelo catálogo; chapa e fita não.
+    pub ferragens_com_outra_medida: usize,
 }
 
 /// As trocas que a atualização faria: o resumo e, por cópia, o mapa de códigos novo.
@@ -139,6 +141,7 @@ impl Sessao {
             }
             if !mesma_medida_ferragem(i, do_catalogo) {
                 plano.resumo.com_outra_medida += 1;
+                plano.resumo.ferragens_com_outra_medida += 1;
                 continue;
             }
             plano.resumo.mudam += 1;

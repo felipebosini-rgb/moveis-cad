@@ -474,10 +474,23 @@ pub fn contexto_do_desenho_com(
 /// do plano, dentro do contorno e fora dos furos). Dentro de cada tipo, vale o menor id. `None`: não toca nada de
 /// nenhum grupo. Uma varredura só, e só quando não há alvo (quem tem alvo não chega aqui).
 fn grupo_que_o_ponto_toca(modelo: &Model, alvos: &AlvosLivres, p: DVec3) -> Option<Option<u32>> {
+    grupo_tocado(modelo, alvos, p, None)
+}
+
+/// `grupo_que_o_ponto_toca` com filtro: com `so` (um grupo), só a ponta, a aresta e a face desse grupo contam. Com `None`,
+/// é a regra de sempre.
+fn grupo_tocado(
+    modelo: &Model,
+    alvos: &AlvosLivres,
+    p: DVec3,
+    so: Option<Contexto>,
+) -> Option<Option<u32>> {
+    let serve = |g: Contexto| so.is_none_or(|s| s == g);
     let ponta = alvos
         .vertices
         .iter()
         .filter(|v| v.ponto.distance(p) <= TOLERANCIA_DE_ARESTA_M)
+        .filter(|v| modelo.vertices.get(&v.id).is_some_and(|x| serve(x.group)))
         .map(|v| v.id)
         .min();
     if let Some(id) = ponta {
@@ -485,7 +498,7 @@ fn grupo_que_o_ponto_toca(modelo: &Model, alvos: &AlvosLivres, p: DVec3) -> Opti
     }
     let aresta = alvos
         .arestas_escolheveis()
-        .filter(|a| ponto_no_segmento(p, a.a, a.b).0 <= TOLERANCIA_DE_ARESTA_M)
+        .filter(|a| serve(a.grupo) && ponto_no_segmento(p, a.a, a.b).0 <= TOLERANCIA_DE_ARESTA_M)
         .min_by_key(|a| a.id);
     if let Some(a) = aresta {
         return Some(a.grupo);
@@ -494,9 +507,10 @@ fn grupo_que_o_ponto_toca(modelo: &Model, alvos: &AlvosLivres, p: DVec3) -> Opti
         .faces
         .iter()
         .filter(|f| {
-            f.triangulos
-                .iter()
-                .any(|t| toca_triangulo(p, t, TOLERANCIA_DE_ARESTA_M))
+            serve(f.grupo)
+                && f.triangulos
+                    .iter()
+                    .any(|t| toca_triangulo(p, t, TOLERANCIA_DE_ARESTA_M))
         })
         .min_by_key(|f| f.id)
         .map(|f| f.grupo)

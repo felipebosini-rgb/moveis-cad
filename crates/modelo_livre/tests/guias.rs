@@ -177,13 +177,15 @@ fn apagar_guias_por_id_e_todas() {
 /// válidas por id crescente, com a direção unitária.
 #[test]
 fn guias_le_so_as_validas_por_id_crescente() {
-    let mut m = Model::default();
-    m.guides = vec![
-        guia_de_teste(7, v(0.0, 0.0, 0.0), Some(v(1.0, 0.0, 0.0))),
-        guia_de_teste(3, v(0.1, 0.0, 0.0), Some(v(2.0, 0.0, 0.0))),
-        guia_de_teste(7, v(0.2, 0.0, 0.0), None),
-        guia_de_teste(5, v(0.3, 0.0, 0.0), None),
-    ];
+    let m = Model {
+        guides: vec![
+            guia_de_teste(7, v(0.0, 0.0, 0.0), Some(v(1.0, 0.0, 0.0))),
+            guia_de_teste(3, v(0.1, 0.0, 0.0), Some(v(2.0, 0.0, 0.0))),
+            guia_de_teste(7, v(0.2, 0.0, 0.0), None),
+            guia_de_teste(5, v(0.3, 0.0, 0.0), None),
+        ],
+        ..Default::default()
+    };
     let lidas = guias(&m);
     let ids: Vec<u32> = lidas.iter().map(|g| g.id).collect();
     assert_eq!(ids, vec![5, 7]);
@@ -266,10 +268,12 @@ fn texto_do_reparo_de_guia() {
 /// A2: um modelo com mais de 200 guias válidas abre com a reparação: saem as de maior id (uma por guia que sobra).
 #[test]
 fn reparo_ao_abrir_recorta_acima_do_teto_pelas_de_menor_id() {
-    let mut modelo = Model::default();
-    modelo.guides = (1..=(MAXIMO_DE_GUIAS as u32 + 1))
-        .map(|id| guia_de_teste(id, v(id as f64 * 0.001, 0.0, 0.0), None))
-        .collect();
+    let modelo = Model {
+        guides: (1..=(MAXIMO_DE_GUIAS as u32 + 1))
+            .map(|id| guia_de_teste(id, v(id as f64 * 0.001, 0.0, 0.0), None))
+            .collect(),
+        ..Default::default()
+    };
     let (m, reparos) = ModeloLivre::de_model(modelo).expect("abre");
     let sobrou: Vec<&Reparo> = reparos
         .iter()

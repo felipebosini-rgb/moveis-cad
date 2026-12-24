@@ -194,6 +194,7 @@ impl CatalogoDePerfis {
             return Err(ErroCatalogo::NomeJaExiste(nome));
         }
         perfil.identificacao.nome = nome;
+        perfil.versao_formato = perfil.versao_necessaria();
         self.empresa.push(perfil.clone());
         self.pendente = true;
         self.ordenar();
@@ -212,6 +213,7 @@ impl CatalogoDePerfis {
             Some(i) => {
                 let mut perfil = perfil;
                 perfil.identificacao.nome = nome;
+                perfil.versao_formato = perfil.versao_necessaria();
                 self.empresa[i] = perfil.clone();
                 self.pendente = true;
                 self.ordenar();
@@ -313,6 +315,7 @@ impl CatalogoDePerfis {
         }
         let mut perfil = perfil;
         perfil.identificacao.nome = nome;
+        perfil.versao_formato = perfil.versao_necessaria();
         self.empresa[antigo] = perfil.clone();
         self.pendente = true;
         self.ordenar();
@@ -383,8 +386,7 @@ impl CatalogoDePerfis {
     fn ler_perfil(caminho: &Path) -> Result<Perfil, String> {
         let texto =
             fs::read_to_string(caminho).map_err(|e| format!("não foi possível ler: {e}"))?;
-        let mut perfil: Perfil =
-            serde_json::from_str(&texto).map_err(|e| format!("JSON inválido: {e}"))?;
+        let mut perfil = Perfil::de_json(&texto)?;
         let nome = perfil.identificacao.nome.trim().to_owned();
         if nome.is_empty() {
             return Err("o perfil não tem nome".to_owned());

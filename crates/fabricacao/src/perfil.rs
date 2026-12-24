@@ -1645,8 +1645,9 @@ impl Perfil {
     }
 
     /// A versão do formato que o conteúdo pede: 3 se o perfil traz a marca de teste ou o que conferir
-    /// no destino; 2 se usa algum campo ou valor do formato 2; senão 1 (ver [`VERSAO_FORMATO_PERFIL`]).
-    /// O perfil que não usa nada novo segue abrindo no programa antigo e mantém o SHA-256 de antes.
+    /// no destino (os perfis de Cortecloud e Cut Pro, de fábrica, caem aqui); 2 se usa algum campo ou
+    /// valor do formato 2; senão 1 (ver [`VERSAO_FORMATO_PERFIL`]). O perfil que não usa nada novo segue
+    /// abrindo no programa antigo e mantém o SHA-256 de antes.
     pub fn versao_necessaria(&self) -> u32 {
         if !self.conferir_no_destino.is_empty() || self.situacao_do_teste.is_some() {
             return 3;
@@ -2132,8 +2133,15 @@ fn saidas(lista: bool, etiquetas: bool, dxf: bool, plano: bool, orcamento: bool)
 ///    perfil real do fornecedor dela.
 /// 4. "CNC de exemplo (só para ver)": o 3 com uma máquina inventada. Mostra como fica, e não grava
 ///    G-code (`PF005`).
+/// 5. "Cortecloud": a lista colada, sem linha de títulos, com a medida final e milímetro inteiro.
+/// 6. "Promob Cut Pro (código de material)": a lista do Cut Pro, uma linha por peça, com os códigos
+///    do sistema "Promob Cut Pro".
+///
+/// O 5 e o 6 vêm **depois** do 4: o exemplo de CNC é clone do último da lista naquele ponto
+/// (`perfis.last()`), e um perfil novo antes dele faria o exemplo sair como clone da central.
 pub fn perfis_de_fabrica() -> Vec<Perfil> {
-    // Versão 1: nenhum deles usa campo do formato 2 (ver `Perfil::versao_necessaria`).
+    // Versão 1: os três primeiros não usam campo do formato 2 (ver `Perfil::versao_necessaria`); o
+    // 4 é cópia do terceiro. Os 5 e 6 são formato 3: têm o que conferir no destino.
     let mut perfis = vec![
         Perfil {
             versao_formato: 1,
@@ -2204,13 +2212,165 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
         exemplo.ajustar_para_cnc();
         perfis.push(exemplo);
     }
+    // Depois do exemplo de CNC, de propósito (ver o comentário da função).
+    // Fontes: só o endereço da ajuda; nada foi copiado delas. Cortecloud: colar sem cabeçalho; "S" ou
+    // "1" em "Girar" libera o giro; o modelo de planilha que a página oferece.
+    // https://ajuda.cortecloud.com.br/help/como-importar-lista-de-pecas-do-excel-para-o-cortecloud
+    perfis.push(perfil_de_central(
+        NOME_DA_CORTECLOUD,
+        None,
+        medidas_da_central(0, SeparadorDecimal::Virgula),
+        lista_da_cortecloud(),
+        &[
+            "A medida da peça é a final, com a fita? Este perfil manda a final. Se a central espera a de corte, a peça sai do tamanho errado.",
+            "As fitas C1 e C2 correm no comprimento, e L1 e L2 na largura? Confira com uma peça de fita em uma borda só de cada tipo.",
+            "O comprimento segue o sentido do veio da chapa?",
+            "A peça com \"Girar\" vazio fica mesmo sem girar na chapa com veio? S libera o giro.",
+            "Cada nome de chapa e de fita foi ligado ao cadastro certo de lá? A lista não leva a espessura: o nome da chapa precisa dizê-la.",
+            "A lista vai em milímetro inteiro, sem casa decimal, e não leva furação nem ferragens: combine isso à parte.",
+        ],
+    ));
+    // Cut Pro: ";" de separador, decimal com ponto, layout "simplificado com código de material" (da
+    // configuração Completa). Sem a coluna `AlinhamentoVeioItem`, o veio segue a `LarguraItem`, que é o
+    // nosso comprimento: por isso `SentidoDoVeio`. Títulos só no arquivo de exemplo.
+    // https://suporte.promob.com/hc/pt-br/articles/31121864703761-Cut-Pro-Importar-arquivos
+    perfis.push(perfil_de_central(
+        NOME_DO_CUT_PRO,
+        Some("Promob Cut Pro"),
+        medidas_da_central(1, SeparadorDecimal::Ponto),
+        lista_do_cut_pro(),
+        &[
+            "A medida da peça é a final, com a fita? Este perfil manda a final. Se o Cut Pro espera a de corte, a peça sai do tamanho errado.",
+            "Ao importar, escolha o layout simplificado com código de material e milímetro como unidade. Veja se a linha de títulos não virou um item.",
+            "As fitas esquerda, superior, direita e inferior caíram nas bordas certas? Confira com uma peça de fita em uma borda só.",
+            "A largura do item segue o sentido do veio da chapa? Confira se as peças com veio não ficaram liberadas para girar (\"Rotacionar\").",
+            "Os códigos das chapas e das fitas são os do cadastro do Cut Pro? Na planilha do catálogo, escreva o sistema como \"Promob Cut Pro\"; se lá estiver diferente, duplique este perfil, escolha o sistema da lista e salve.",
+            "Os acentos das descrições saíram certos?",
+            "A lista tem uma linha por peça, sem quantidade, e não leva furação nem ferragens: combine isso à parte.",
+        ],
+    ));
     perfis
+}
+
+/// Perfil de uma central que recebe a lista colada. Nasce no formato 3, porque traz o que conferir no
+/// destino (ver `Perfil::versao_necessaria`). Sem máquina, sem ficha e sem marca de teste.
+fn perfil_de_central(
+    nome: &str,
+    sistema: Option<&str>,
+    medidas: ConfigMedidas,
+    lista: ConfigLista,
+    conferir: &[&str],
+) -> Perfil {
+    Perfil {
+        versao_formato: 3,
+        identificacao: Identificacao {
+            nome: nome.to_owned(),
+            tipo: TipoPerfil::Fornecedor,
+            saidas: saidas(true, true, false, false, true),
+            sistema_codigo_externo: sistema.map(str::to_owned),
+        },
+        medidas,
+        lista,
+        usinagem: usinagem_de_fabrica(),
+        etiquetas: ConfigEtiquetas::default(),
+        plano: ConfigPlano::default(),
+        maquina: None,
+        ficha_da_maquina: None,
+        conferir_no_destino: conferir.iter().map(|p| (*p).to_owned()).collect(),
+        situacao_do_teste: None,
+    }
+}
+
+/// Medidas das centrais de lista colada: a peça vai com a fita (medida final), que a central confere.
+fn medidas_da_central(casas_decimais: u8, separador_decimal: SeparadorDecimal) -> ConfigMedidas {
+    ConfigMedidas {
+        medida_enviada: MedidaEnviada::Final,
+        casas_decimais,
+        separador_decimal,
+        ..medidas_de_fabrica()
+    }
+}
+
+/// Uma coluna por par (campo, título), sem texto fixo.
+fn colunas_de(pares: &[(CampoColuna, &str)]) -> Vec<Coluna> {
+    pares
+        .iter()
+        .map(|(campo, titulo)| Coluna {
+            campo: *campo,
+            titulo: (*titulo).to_owned(),
+            texto: None,
+        })
+        .collect()
+}
+
+/// Lista da Cortecloud: 11 colunas, sem linha de títulos (a central cola a lista como está), tabulação e
+/// `Girar` vazio quando a peça não pode girar (a ajuda diz que S ou 1 libera o giro; vazio é o lado seguro).
+fn lista_da_cortecloud() -> ConfigLista {
+    ConfigLista {
+        colunas: colunas_de(&[
+            (CampoColuna::Quantidade, "Quantidade"),
+            (CampoColuna::Comprimento, "Comprimento"),
+            (CampoColuna::Largura, "Largura"),
+            (CampoColuna::Nome, "Função"),
+            (CampoColuna::BordaYmin, "Fita C1"),
+            (CampoColuna::BordaYmax, "Fita C2"),
+            (CampoColuna::BordaXmin, "Fita L1"),
+            (CampoColuna::BordaXmax, "Fita L2"),
+            (CampoColuna::Material, "Material"),
+            // "Complemento" é o número da peça da etiqueta: liga a peça devolvida à etiqueta.
+            (CampoColuna::Numero, "Complemento"),
+            (CampoColuna::PodeGirar, "Girar"),
+        ]),
+        separador: SeparadorColunas::Tabulacao,
+        codificacao: Codificacao::Utf8,
+        agrupar_iguais: true,
+        numero_do_grupo: NumeroDoGrupo::Todos,
+        fita_como: FitaComo::Nome,
+        incluir_ferragens: false,
+        textos: TextosDaLista {
+            nao_pode_girar: String::new(),
+            ..TextosDaLista::default()
+        },
+        cabecalho: false,
+        primeiro_lado: PrimeiroLado::SentidoDoVeio,
+    }
+}
+
+/// Lista do Cut Pro: 8 colunas com títulos, `;` de separador, uma linha por peça (sem quantidade) e o
+/// código da chapa e da fita no lugar do nome. A "largura" do Cut Pro é a horizontal: o nosso comprimento.
+fn lista_do_cut_pro() -> ConfigLista {
+    ConfigLista {
+        colunas: colunas_de(&[
+            (CampoColuna::Nome, "Descrição Item"),
+            (CampoColuna::Comprimento, "Largura Item"),
+            (CampoColuna::Largura, "Profundidade Item"),
+            (CampoColuna::Material, "Código Chapa"),
+            // L1 é a borda da esquerda; C2, a de cima; L2, a da direita; C1, a de baixo.
+            (CampoColuna::BordaXmin, "Fita Lateral Esquerda"),
+            (CampoColuna::BordaYmax, "Fita Superior"),
+            (CampoColuna::BordaXmax, "Fita Lateral Direita"),
+            (CampoColuna::BordaYmin, "Fita Inferior"),
+        ]),
+        separador: SeparadorColunas::PontoEVirgula,
+        codificacao: Codificacao::Utf8,
+        agrupar_iguais: false,
+        numero_do_grupo: NumeroDoGrupo::Todos,
+        fita_como: FitaComo::Codigo,
+        incluir_ferragens: false,
+        textos: TextosDaLista::default(),
+        cabecalho: true,
+        primeiro_lado: PrimeiroLado::SentidoDoVeio,
+    }
 }
 
 /// Nome do perfil de fábrica de onde parte o de uma máquina importada.
 pub(crate) const NOME_DO_FORNECEDOR_PADRAO: &str = "Fornecedor padrão (OpenCutList + DXF genérico)";
 /// Nome do perfil de fábrica com a máquina inventada.
 pub const NOME_DO_EXEMPLO_DE_CNC: &str = "CNC de exemplo (só para ver)";
+/// Nome do perfil de fábrica da Cortecloud. É dado do perfil: nenhuma decisão do programa olha para ele.
+pub const NOME_DA_CORTECLOUD: &str = "Cortecloud";
+/// Nome do perfil de fábrica do Cut Pro. É dado do perfil: nenhuma decisão do programa olha para ele.
+pub const NOME_DO_CUT_PRO: &str = "Promob Cut Pro (código de material)";
 
 #[cfg(test)]
 mod testes {
@@ -2227,7 +2387,7 @@ mod testes {
     #[test]
     fn perfis_de_fabrica_sao_validos() {
         let perfis = perfis_de_fabrica();
-        assert_eq!(perfis.len(), 4);
+        assert_eq!(perfis.len(), 6);
         for p in &perfis {
             assert_eq!(p.validar(), vec![], "{}", p.identificacao.nome);
         }

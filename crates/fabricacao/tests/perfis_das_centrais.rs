@@ -13,9 +13,13 @@ use fabricacao::perfil::{
 use fabricacao::perfis_da_empresa::CatalogoDePerfis;
 use fabricacao::sessao_de_exportacao::{ErroDaCopia, Motivo, SessaoDeExportacao};
 use fabricacao::{
-    SituacaoDoTeste, escrever_lista, ferragens_do_projeto, linhas_para_colar, pecas_do_projeto,
+    SituacaoDoTeste, Verificacao, escrever_lista, ferragens_do_projeto, linhas_para_colar,
+    pecas_do_projeto, verificar,
 };
-use modelo::{Chapa, Medida, Projeto};
+use modelo::{
+    Ambiente, Chapa, Fitas, Id, Material, Medida, Movel, Origem, Papel, Projeto, TipoMaterial,
+    Transformacao, Veio,
+};
 
 const DATA: &str = "2026-12-24";
 
@@ -621,4 +625,354 @@ fn copiar_sem_lista_ligada_ou_sem_peca_e_erro() {
     let mut s = SessaoDeExportacao::nova(perfis_de_fabrica().remove(0));
     s.verificar(&vazio);
     assert_eq!(s.linhas_para_colar(&vazio), Err(ErroDaCopia::SemLinhas));
+}
+
+// ---- Provas do formato das centrais de fábrica (F2, parte C-1) ----
+// Os esperados são escritos à mão. As fontes são só os endereços da ajuda de cada central, no
+// comentário de `perfis_de_fabrica`; nada foi copiado delas.
+
+fn mm(v: f64) -> Medida {
+    Medida::de_mm(v).expect("medida de teste")
+}
+
+fn material_fita(nome: &str) -> Material {
+    Material {
+        nome: nome.into(),
+        codigo: nome.to_uppercase().replace(' ', "-"),
+        revisao: 1,
+        codigos_externos: Default::default(),
+        tipo: TipoMaterial::Fita {
+            largura: mm(22.0),
+            espessura: mm(1.0),
+            combina_com: None,
+        },
+        cor: None,
+        textura: None,
+        aparencia: None,
+    }
+}
+
+/// Um projeto com a chapa "MDF Teste" (18 mm, 2750 x 1850, `tem_veio`) e uma peça "Base" de
+/// `comprimento` x 300 mm com `veio`. Fitas: "Fita 1" em C1, "Fita 2" em C2, "Fita 3" em L1 e
+/// "Fita 4" em L2.
+fn projeto(tem_veio: bool, comprimento: f64, veio: Veio) -> Projeto {
+    let mut p = Projeto::novo("Centrais");
+    p.transacao("peça de teste", |tx| {
+        let mdf = tx.inserir(Material {
+            nome: "MDF Teste".into(),
+            codigo: "MDF-TESTE".into(),
+            revisao: 1,
+            codigos_externos: Default::default(),
+            tipo: TipoMaterial::Chapa {
+                espessura: mm(18.0),
+                comprimento: mm(2750.0),
+                largura: mm(1850.0),
+                tem_veio,
+                refilo: mm(10.0),
+            },
+            cor: None,
+            textura: None,
+            aparencia: None,
+        });
+        let f1 = tx.inserir(material_fita("Fita 1"));
+        let f2 = tx.inserir(material_fita("Fita 2"));
+        let f3 = tx.inserir(material_fita("Fita 3"));
+        let f4 = tx.inserir(material_fita("Fita 4"));
+        let ambiente = tx.inserir(Ambiente {
+            codigo: 1,
+            nivel: None,
+            nome: "Sala".into(),
+            pe_direito: 2600.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        let movel = tx.inserir_movel(Movel {
+            proximo_numero_peca: 1,
+            ambiente,
+            nome: "Armário".into(),
+            posicao: Transformacao::identidade(),
+            receita: None,
+            ajustes: vec![],
+            encostado_em: None,
+            etiquetas: vec![],
+            numero: 0,
+            bancada: None,
+        });
+        tx.inserir(Chapa {
+            numero: 0,
+            movel,
+            nome: Some("Base".into()),
+            origem: Origem::Manual,
+            papel: Papel::Base,
+            comprimento: mm(comprimento),
+            largura: mm(300.0),
+            espessura: mm(18.0),
+            material: mdf,
+            veio,
+            fitas: Fitas {
+                c1: Some(f1),
+                c2: Some(f2),
+                l1: Some(f3),
+                l2: Some(f4),
+            },
+            usinagens: vec![],
+            posicao: Transformacao::identidade(),
+            etiquetas: vec![],
+        });
+        Ok(())
+    })
+    .expect("montar o projeto de teste");
+    p
+}
+
+/// Os códigos do sistema "Promob Cut Pro": chapa `10018`, Fita 1 `F1` ... Fita 4 `F4`.
+fn com_codigos_do_cut_pro(mut p: Projeto) -> Projeto {
+    let materiais: Vec<(Id<Material>, String)> = p
+        .materiais()
+        .iter()
+        .map(|(id, m)| (id, m.nome.clone()))
+        .collect();
+    p.transacao("códigos do Cut Pro", |tx| {
+        for (id, nome) in &materiais {
+            let codigo = match nome.as_str() {
+                "MDF Teste" => "10018",
+                "Fita 1" => "F1",
+                "Fita 2" => "F2",
+                "Fita 3" => "F3",
+                "Fita 4" => "F4",
+                _ => continue,
+            };
+            tx.alterar(*id, |m| {
+                m.codigos_externos
+                    .insert("Promob Cut Pro".into(), codigo.into());
+            })?;
+        }
+        Ok(())
+    })
+    .expect("os códigos entram no projeto");
+    p
+}
+
+/// O texto da lista como o programa a escreve.
+fn texto_da_lista(projeto: &Projeto, perfil: &fabricacao::perfil::Perfil) -> String {
+    let pecas = pecas_do_projeto(projeto, perfil);
+    let ferragens = ferragens_do_projeto(projeto, perfil);
+    String::from_utf8(escrever_lista(projeto, perfil, &pecas, &ferragens)).expect("utf-8")
+}
+
+/// As células da primeira linha do texto.
+fn primeira_linha(texto: &str) -> Vec<String> {
+    texto
+        .lines()
+        .next()
+        .expect("uma linha")
+        .split('\t')
+        .map(str::to_owned)
+        .collect()
+}
+
+fn achados(
+    projeto: &Projeto,
+    perfil: &fabricacao::perfil::Perfil,
+    codigo: &str,
+) -> Vec<Verificacao> {
+    let pecas = pecas_do_projeto(projeto, perfil);
+    verificar(projeto, perfil, &pecas)
+        .into_iter()
+        .filter(|v| v.codigo == codigo)
+        .collect()
+}
+
+#[test]
+fn cortecloud_escreve_as_onze_colunas_na_ordem_publicada() {
+    // Formato da ajuda da Cortecloud: 11 colunas, sem títulos, tabulação, `\r\n`, sem BOM.
+    // Aqui `|` é a tabulação.
+    let e = comum::exemplo();
+    let perfil = perfis_de_fabrica().remove(4);
+    let esperado_linhas = [
+        "1|720|560|Lateral esquerda|Fita Branca 1||||MDF Branco 18|A-01-01|S",
+        "1|720|560|Lateral direita|Fita Branca 1||||MDF Branco 18|A-01-02|S",
+        "1|564|560|Base|Fita Branca 1||Fita Branca 1|Fita Branca 045|MDF Branco 18|A-01-03|S",
+        "2|564|540|Prateleira|Fita Branca 1||||MDF Branco 18|A-01-04 A-01-05|S",
+        "1|700|540|Fundo|||||MDF Branco 15|A-01-06|S",
+        "1|400|300|Lateral|Fita Branca 1||||MDF Branco 18|A-02-01|S",
+        "1|600|400|Porta|Fita Carvalho 1|Fita Carvalho 1|Fita Carvalho 1|Fita Carvalho 1|MDF Carvalho 18|A-02-02|S",
+        "1|450|900|Tampo|Fita Carvalho 1|Fita Carvalho 1|Fita Carvalho 1|Fita Carvalho 1|MDF Carvalho 18|B-03-01|S",
+        "1|880|200|\"Frente; gaveta \"\"grande\"\"\"|Fita Branca 045|Fita Branca 045|Fita Branca 045|Fita Branca 045|MDF Carvalho 18|B-03-02|S",
+    ];
+    let esperado: String = esperado_linhas
+        .iter()
+        .map(|l| format!("{}\r\n", l.replace('|', "\t")))
+        .collect();
+    let pecas = pecas_do_projeto(&e.projeto, &perfil);
+    let ferragens = ferragens_do_projeto(&e.projeto, &perfil);
+    let escrito = escrever_lista(&e.projeto, &perfil, &pecas, &ferragens);
+    assert_eq!(String::from_utf8(escrito).expect("utf-8"), esperado);
+
+    // Para colar: os mesmos bytes, menos a última linha, que sai sem as aspas de CSV.
+    let colar = linhas_para_colar(&e.projeto, &perfil, &pecas, &ferragens);
+    let mut esperado_colar: String = esperado_linhas[..8]
+        .iter()
+        .map(|l| format!("{}\r\n", l.replace('|', "\t")))
+        .collect();
+    esperado_colar.push_str(
+        "1\t880\t200\tFrente; gaveta \"grande\"\tFita Branca 045\tFita Branca 045\tFita Branca 045\tFita Branca 045\tMDF Carvalho 18\tB-03-02\tS\r\n",
+    );
+    assert_eq!(colar, esperado_colar);
+}
+
+#[test]
+fn cortecloud_com_veio_gira_a_linha_e_deixa_girar_vazio() {
+    // "Girar" vazio quando a peça não pode girar: a ajuda diz que S ou 1 libera o giro.
+    let perfil = perfis_de_fabrica().remove(4);
+    // Cada caso: (veio, células 1 a 8 esperadas, célula 11 esperada). A célula 1 é a quantidade.
+    let casos: [(Veio, [&str; 8], &str); 3] = [
+        (
+            Veio::Comprimento,
+            [
+                "1", "700", "300", "Base", "Fita 1", "Fita 2", "Fita 3", "Fita 4",
+            ],
+            "",
+        ),
+        (
+            Veio::Largura,
+            [
+                "1", "300", "700", "Base", "Fita 3", "Fita 4", "Fita 2", "Fita 1",
+            ],
+            "",
+        ),
+        (
+            Veio::Indiferente,
+            [
+                "1", "700", "300", "Base", "Fita 1", "Fita 2", "Fita 3", "Fita 4",
+            ],
+            "S",
+        ),
+    ];
+    for (veio, celulas, girar) in casos {
+        let p = projeto(true, 700.0, veio);
+        let linha = primeira_linha(&texto_da_lista(&p, &perfil));
+        assert_eq!(&linha[..8], celulas, "{veio:?}");
+        assert_eq!(linha[10], girar, "{veio:?}");
+    }
+}
+
+#[test]
+fn cortecloud_arredonda_para_milimetro_e_avisa() {
+    // Sem casa decimal: 716,5 mm sai 717 e o FB011 avisa uma vez; 716 mm sai 716 e não avisa.
+    let perfil = perfis_de_fabrica().remove(4);
+    let com_fracao = projeto(false, 716.5, Veio::Indiferente);
+    let linha = primeira_linha(&texto_da_lista(&com_fracao, &perfil));
+    assert_eq!(linha[1], "717");
+    assert_eq!(linha[2], "300");
+    assert_eq!(achados(&com_fracao, &perfil, "FB011").len(), 1);
+
+    let inteiro = projeto(false, 716.0, Veio::Indiferente);
+    let linha = primeira_linha(&texto_da_lista(&inteiro, &perfil));
+    assert_eq!(linha[1], "716");
+    assert!(achados(&inteiro, &perfil, "FB011").is_empty());
+}
+
+#[test]
+fn cut_pro_escreve_as_oito_colunas_com_os_codigos() {
+    // Layout "simplificado com código de material": ";" de separador, títulos, decimal com ponto,
+    // sem BOM. Sem FB007, porque cada chapa e cada fita tem código no sistema "Promob Cut Pro".
+    let perfil = perfis_de_fabrica().remove(5);
+    let cabecalho = "Descrição Item;Largura Item;Profundidade Item;Código Chapa;Fita Lateral Esquerda;Fita Superior;Fita Lateral Direita;Fita Inferior\r\n";
+
+    let no_comprimento = com_codigos_do_cut_pro(projeto(true, 700.0, Veio::Comprimento));
+    assert_eq!(
+        texto_da_lista(&no_comprimento, &perfil),
+        format!("{cabecalho}Base;700.0;300.0;10018;F3;F2;F4;F1\r\n")
+    );
+    assert!(achados(&no_comprimento, &perfil, "FB007").is_empty());
+
+    let na_largura = com_codigos_do_cut_pro(projeto(true, 700.0, Veio::Largura));
+    assert_eq!(
+        texto_da_lista(&na_largura, &perfil),
+        format!("{cabecalho}Base;300.0;700.0;10018;F2;F4;F1;F3\r\n")
+    );
+}
+
+#[test]
+fn cut_pro_nao_agrupa_e_nao_leva_ferragem() {
+    // Sem coluna de quantidade: uma linha por peça. As duas prateleiras do exemplo saem em duas linhas.
+    // O exemplo não tem código, então o FB007 cita o sistema "Promob Cut Pro".
+    let e = comum::exemplo();
+    let perfil = perfis_de_fabrica().remove(5);
+    let texto = texto_da_lista(&e.projeto, &perfil);
+    let linhas: Vec<&str> = texto.lines().collect();
+    assert_eq!(linhas.len(), 11, "{texto}");
+    assert_eq!(
+        linhas
+            .iter()
+            .filter(|l| l.starts_with("Prateleira;"))
+            .count(),
+        2,
+        "{texto}"
+    );
+    let fb007 = achados(&e.projeto, &perfil, "FB007");
+    assert!(
+        fb007.iter().any(|v| v.mensagem.contains("Promob Cut Pro")),
+        "{fb007:?}"
+    );
+}
+
+#[test]
+fn perfis_das_centrais_dizem_que_nao_foram_testados() {
+    let perfis = perfis_de_fabrica();
+    for p in [&perfis[4], &perfis[5]] {
+        assert!(
+            !p.conferir_no_destino.is_empty(),
+            "{}",
+            p.identificacao.nome
+        );
+        assert_eq!(p.situacao_do_teste, None, "{}", p.identificacao.nome);
+        assert_eq!(versao_no_json(p), 3, "{}", p.identificacao.nome);
+        assert!(
+            p.validar().is_empty(),
+            "{}: {:?}",
+            p.identificacao.nome,
+            p.validar()
+        );
+    }
+    assert_eq!(perfis[4].conferir_no_destino.len(), 6);
+    assert_eq!(perfis[5].conferir_no_destino.len(), 7);
+
+    // O resumo da Cortecloud diz que não foi testada e traz os seis pontos.
+    let e = comum::exemplo();
+    let raiz = pasta_de_teste("centrais-nao-testado");
+    let mut s = fabricacao::sessao_de_exportacao::SessaoDeExportacao::nova(perfis[4].clone());
+    s.verificar(&e.projeto);
+    s.aceitar_todos();
+    let r = s.exportar(&e.projeto, &raiz, DATA).expect("exporta");
+    let resumo = fs::read_to_string(r.pasta.join("resumo.txt")).expect("resumo");
+    assert!(
+        resumo.contains("Teste no destino: NÃO TESTADO."),
+        "{resumo}"
+    );
+    for ponto in &perfis[4].conferir_no_destino {
+        assert!(resumo.contains(&format!("- {ponto}")), "{resumo}");
+    }
+    let _ = fs::remove_dir_all(&raiz);
+}
+
+#[test]
+fn os_novos_vem_depois_do_exemplo_de_cnc() {
+    let perfis = perfis_de_fabrica();
+    let nomes: Vec<&str> = perfis
+        .iter()
+        .map(|p| p.identificacao.nome.as_str())
+        .collect();
+    assert_eq!(
+        nomes,
+        [
+            "Lista OpenCutList",
+            "DXF genérico de furos",
+            "Fornecedor padrão (OpenCutList + DXF genérico)",
+            "CNC de exemplo (só para ver)",
+            "Cortecloud",
+            "Promob Cut Pro (código de material)",
+        ]
+    );
 }

@@ -498,7 +498,7 @@ mod testes {
     #[test]
     fn comeca_so_com_os_de_fabrica() {
         let c = CatalogoDePerfis::novo();
-        assert_eq!(c.fabrica().len(), 4);
+        assert_eq!(c.fabrica().len(), 6);
         assert!(c.empresa().is_empty());
         assert_eq!(c.nomes()[0], nome_de_fabrica());
         assert!(c.e_de_fabrica(&nome_de_fabrica().to_uppercase()));
@@ -589,7 +589,7 @@ mod testes {
         a.identificacao.nome = "C".into();
         c.substituir("A", a).expect("renomeia");
         assert_eq!(
-            c.nomes()[4..],
+            c.nomes()[6..],
             ["B".to_owned(), "C".to_owned()],
             "ordem por nome"
         );
@@ -700,7 +700,7 @@ mod testes {
         c.substituir("B", b).expect("renomeia");
         c.gravar_em(&pasta).expect("regrava");
         let lido = CatalogoDePerfis::carregar_de(&pasta);
-        assert_eq!(lido.nomes()[4..], ["B2".to_owned()]);
+        assert_eq!(lido.nomes()[6..], ["B2".to_owned()]);
         assert!(!pasta.join("A.json").exists());
         assert!(!pasta.join("B.json").exists());
         assert!(pasta.join("B2.json").exists());

@@ -613,7 +613,7 @@ mod testes {
             .clone();
         c.duplicar(&primeiro, "Zeta").expect("duplicar");
         let t = TelaDeExportacao::nova(c, None);
-        assert_eq!(t.rotulos().len(), 5);
+        assert_eq!(t.rotulos().len(), 7);
         assert_eq!(indice_do_exemplo(&t), Some(3));
     }
 
@@ -695,7 +695,7 @@ mod testes {
         t.abrir_maquina(&caminho).expect("lê");
         // Nada foi gravado nem mudou antes do "Importar".
         assert!(!raiz.join("perfis").exists());
-        assert_eq!(t.rotulos().len(), 4);
+        assert_eq!(t.rotulos().len(), 6);
         assert_eq!(t.destino_do_nome("Router").0, 0);
         t.aceitar_maquina("Router", false).expect("importa");
         assert_eq!(t.nome_do_perfil(), "Router");
@@ -828,7 +828,7 @@ mod testes {
             f.retain(|f| f["tipo"] == "broca");
         });
         recusa(&mut t, &furadeira, "fresa de contorno");
-        assert_eq!(t.rotulos().len(), 4);
+        assert_eq!(t.rotulos().len(), 6);
         assert!(!raiz.join("perfis").exists());
         let _ = std::fs::remove_dir_all(&raiz);
     }

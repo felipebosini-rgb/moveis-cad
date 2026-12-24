@@ -413,9 +413,13 @@ fn perfil_v1_com_agrupar_sem_quantidade_carrega_desligado_e_sem_problema() {
 }
 
 #[test]
-fn perfil_de_fabrica_grava_versao_1_e_cada_recurso_novo_grava_2() {
-    for p in perfis_de_fabrica() {
+fn os_quatro_primeiros_de_fabrica_gravam_1_e_cada_recurso_novo_grava_2() {
+    for p in perfis_de_fabrica().into_iter().take(4) {
         assert_eq!(versao_no_json(&p), 1, "{}", p.identificacao.nome);
+    }
+    // As centrais de lista colada têm o que conferir no destino: gravam 3 (ver perfis_das_centrais.rs).
+    for p in perfis_de_fabrica().into_iter().skip(4) {
+        assert_eq!(versao_no_json(&p), 3, "{}", p.identificacao.nome);
     }
     type Mudanca = fn(&mut Perfil);
     let recursos: Vec<(&str, Mudanca)> = vec![

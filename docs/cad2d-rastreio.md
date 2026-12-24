@@ -4437,7 +4437,9 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
 - **Externa desenhada.** `ConteudoDaMarcenaria::Externa` sai com frontal, superior e lateral esquerda, no 1º diedro,
   na mesma conta do `Detalhe` (`avaliador::posicao_no_detalhe`, que os dois usam). Contorno geral em `AX-MOVEL`; cada
   chapa em `AX-CHAPA` com `Id` por `c.id(id da chapa, "externa.{quadro}", k)`. Título do quadro e `{número} {NOME}`
-  acima da cota de largura (`titulo_do_movel`, em `marcenaria/mod.rs`; número 0 sai como "A DEFINIR").
+  acima da cota de largura (`titulo_do_movel`, em `marcenaria/mod.rs`). O número é o do móvel com a letra do ambiente
+  (`A-03 ARMÁRIO`), o mesmo de `numero_do_movel_ou_a_definir` nos quadros de peças e de ferragens. Sem o código do
+  ambiente (0) ou sem o número do móvel, sai "A DEFINIR ARMÁRIO".
 - **Peças** (`marcenaria/pecas.rs`). Cada chapa gravada, com as partes reais de `Chapa::partes_poligonais`. A caixa é
   a dos oito cantos da chapa inteira, como na caixa do móvel e na cena 3D: um canto chanfrado não encolhe a caixa.
   A medida sai só das chapas; a receita entra só para o trecho (`Some(t)`, ainda sem uso na externa).
@@ -4475,7 +4477,8 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
 - **Bancada** (`marcenaria/bancada.rs`). Cópia da regra de `vista3d/src/cena.rs`; o `vista3d` não mudou. Só desenhada,
   fora da caixa do móvel e sem tapar nem ser tapada. Teste em `editor/tests/marcenaria_externa.rs`: a caixa de cada
   quadro é a da cena 3D, em móvel reto e em L.
-- **Testes.** `cad2d/tests/marcenaria_externa.rs` (28): frontal com e sem porta em conjunto exato; fundo no rasgo não
+- **Testes.** `cad2d/tests/marcenaria_externa.rs` (30): título "A-01" depois de numerar o ambiente, "A DEFINIR" sem o código
+  do ambiente, e o mesmo "A-03" do título e do quadro de peças; frontal com e sem porta em conjunto exato; fundo no rasgo não
   aparece; portas de correr (a da frente tapa a de trás, nada em x = 440); porta a 45° em X e em Z (aviso); chanfro
   sozinho (5 lados na superior); peça encostada; prateleira em L; 915,5 mm com 1 casa e vírgula; casas ao religar (a
   sequência acima); cota do detalhe religada sem ajustes, e com o 271 posto à mão, que não muda (916 nas duas); cota da

@@ -78,18 +78,19 @@ pub(crate) fn ainda_nao_disponivel(
     vista_vazia(c)
 }
 
-/// O título de um móvel no desenho: o número com dois dígitos e o nome em maiúsculas ("03 ARMÁRIO").
-/// Número 0 (o móvel ainda não tem número) sai como "A DEFINIR". Uma função só, para que as vistas
-/// e as pranchas digam a mesma coisa.
+/// O título de um móvel no desenho: o número do móvel com a letra do ambiente e o nome em maiúsculas
+/// ("A-03 ARMÁRIO"). Sem o código do ambiente ou sem o número, sai "A DEFINIR ARMÁRIO". É o mesmo
+/// número dos quadros de peças e de ferragens (`numero_do_movel_ou_a_definir`), para que o desenho
+/// e os quadros digam a mesma coisa.
 pub(super) fn titulo_do_movel(projeto: &Projeto, movel: Id<Movel>) -> String {
     let Some(m) = projeto.obter(movel) else {
         return String::new();
     };
-    let numero = if m.numero == 0 {
-        "A DEFINIR".to_owned()
-    } else {
-        format!("{:02}", m.numero)
-    };
+    let codigo = projeto
+        .ambientes()
+        .obter(m.ambiente)
+        .map_or(0, |a| a.codigo);
+    let (numero, _) = numero_do_movel_ou_a_definir(codigo, m.numero);
     format!("{numero} {}", m.nome.to_uppercase())
 }
 

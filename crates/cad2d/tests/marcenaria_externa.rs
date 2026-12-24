@@ -1057,11 +1057,91 @@ fn titulo_leva_o_numero_do_movel_e_a_definir_sem_numero() {
         Ok(())
     })
     .expect("numerar");
+    // O ambiente do helper já nasce com o código 1 (a transação dá o código), então o número é A-01.
     let com_numero = externa(&p, m);
     assert!(
-        textos(&com_numero).contains(&"01 ARMÁRIO".to_owned()),
+        textos(&com_numero).contains(&"A-01 ARMÁRIO".to_owned()),
         "{:?}",
         textos(&com_numero)
+    );
+}
+
+/// O projeto com o código de todo ambiente em 0, como um arquivo antigo o guardou (a transação não
+/// deixa; o mesmo truque de `marcenaria_quadros.rs`).
+fn com_codigo_do_ambiente_zero(p: &Projeto) -> Projeto {
+    let mut json = serde_json::to_value(p).expect("serializa");
+    let ambientes = json["ambientes"]
+        .as_object_mut()
+        .expect("ambientes é um objeto");
+    for ambiente in ambientes.values_mut() {
+        ambiente["codigo"] = serde_json::json!(0);
+    }
+    serde_json::from_value(json).expect("o arquivo antigo abre")
+}
+
+#[test]
+fn titulo_com_numero_e_ambiente_sem_codigo_sai_a_definir() {
+    let mut p = Projeto::novo("t");
+    let amb = ambiente(&mut p, "A", None);
+    let m = movel(
+        &mut p,
+        amb,
+        "Armário",
+        Transformacao::identidade(),
+        (900.0, 600.0, 800.0),
+    );
+    p.transacao("número do móvel", |tx| {
+        tx.alterar_meta(|meta| meta.proximo_numero_movel = 4);
+        tx.alterar(m, |mv: &mut Movel| mv.numero = 3)
+    })
+    .expect("número do móvel");
+    let p = com_codigo_do_ambiente_zero(&p);
+    let v = externa(&p, m);
+    assert!(
+        textos(&v).contains(&"A DEFINIR ARMÁRIO".to_owned()),
+        "{:?}",
+        textos(&v)
+    );
+}
+
+#[test]
+fn titulo_da_externa_e_o_quadro_de_pecas_comecam_com_o_mesmo_numero() {
+    let mut p = Projeto::novo("t");
+    let amb = ambiente(&mut p, "A", None);
+    p.transacao("código do ambiente", |tx| {
+        tx.alterar(amb, |a: &mut Ambiente| a.codigo = 1)
+    })
+    .expect("código do ambiente");
+    let m = movel(
+        &mut p,
+        amb,
+        "Armário",
+        Transformacao::identidade(),
+        (900.0, 600.0, 800.0),
+    );
+    p.transacao("número do móvel", |tx| {
+        tx.alterar_meta(|meta| meta.proximo_numero_movel = 4);
+        tx.alterar(m, |mv: &mut Movel| mv.numero = 3)
+    })
+    .expect("número do móvel");
+    let titulo = textos(&externa(&p, m))
+        .into_iter()
+        .find(|t| t.ends_with("ARMÁRIO"))
+        .expect("título da externa");
+    let numero = titulo.split(' ').next().expect("número").to_owned();
+    assert_eq!(numero, "A-03");
+    let quadro = gerar_detalhe_de_marcenaria(
+        &p,
+        m,
+        ConteudoDaMarcenaria::QuadroDePecas { pagina: 0 },
+        &ParametrosVista::default(),
+    );
+    assert!(
+        textos(&quadro)
+            .iter()
+            .any(|t| t.starts_with(&format!("PEÇAS DO MÓVEL {numero} "))),
+        "{:?}",
+        textos(&quadro)
     );
 }
 

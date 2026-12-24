@@ -106,12 +106,10 @@ fn cada_conteudo_sai_vazio_com_o_aviso_ainda_nao_disponivel() {
     let chapa = chapas_de(&p, m)[0];
     // A externa saiu desta lista no M1b (ela é desenhada): ver `marcenaria_externa.rs`. A interna e o
     // corte saíram no M2 e no M3: passam para `marcenaria_interna.rs` e `marcenaria_corte.rs`.
-    let casos: [(ConteudoDaMarcenaria, &str); 1] = [
-        (
-            ConteudoDaMarcenaria::FichaDePeca { chapa },
-            "A ficha de peça ainda não está disponível nesta versão.",
-        ),
-    ];
+    let casos: [(ConteudoDaMarcenaria, &str); 1] = [(
+        ConteudoDaMarcenaria::FichaDePeca { chapa },
+        "A ficha de peça ainda não está disponível nesta versão.",
+    )];
     for (conteudo, texto) in casos {
         let v = gerar(&p, m, conteudo);
         assert!(v.documento.modelo.is_empty(), "{conteudo:?} sai vazio");

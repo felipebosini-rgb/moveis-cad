@@ -38,6 +38,11 @@ use crate::medida::{ErroMedida, formatar_mm, ler_medida};
 /// tela para chegar aos pixels físicos da imagem).
 pub const TOLERANCIA_PADRAO_PX: f64 = 12.0;
 
+/// Folga da barra no teste raio-triângulo (adimensional). Aceita o raio que cai numa aresta compartilhada por dois
+/// triângulos mesmo com o arredondamento de 1e-9 px: sem ela, 5% dos raios mirados numa aresta comum (a diagonal de
+/// uma face retangular, onde cai o centro dela) não acertavam nenhum dos dois. Em comprimento, é 1e-9 da aresta.
+pub(crate) const FOLGA_DA_BARRA: f64 = 1e-9;
+
 /// Eixo coordenado do mundo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EixoMundo {
@@ -161,7 +166,8 @@ pub(crate) fn raio_caixa(r: &Raio, min: V3, max: V3) -> Option<f64> {
     Some(t0)
 }
 
-/// Möller–Trumbore, dos dois lados. Devolve a distância ao longo do raio.
+/// Möller–Trumbore, dos dois lados. Devolve a distância ao longo do raio. As bordas do triângulo valem com a
+/// [`FOLGA_DA_BARRA`] (o raio que cai numa aresta comum acerta um dos dois triângulos).
 pub(crate) fn raio_triangulo(r: &Raio, v: &[V3; 3]) -> Option<f64> {
     let (e1, e2) = (subtrair(v[1], v[0]), subtrair(v[2], v[0]));
     let p = cruz(r.direcao, e2);
@@ -172,12 +178,12 @@ pub(crate) fn raio_triangulo(r: &Raio, v: &[V3; 3]) -> Option<f64> {
     let inv = 1.0 / det;
     let s = subtrair(r.origem, v[0]);
     let u = dot(s, p) * inv;
-    if !(0.0..=1.0).contains(&u) {
+    if !(-FOLGA_DA_BARRA..=1.0 + FOLGA_DA_BARRA).contains(&u) {
         return None;
     }
     let q = cruz(s, e1);
     let w = dot(r.direcao, q) * inv;
-    if w < 0.0 || u + w > 1.0 {
+    if w < -FOLGA_DA_BARRA || u + w > 1.0 + FOLGA_DA_BARRA {
         return None;
     }
     let t = dot(e2, q) * inv;
@@ -1224,5 +1230,73 @@ mod testes {
         assert_eq!(raio_triangulo(&fora, &tri), None);
         assert!(raio_caixa(&r, [0.0; 3], [1.0, 1.0, 1.0]).is_some());
         assert!(raio_caixa(&fora, [0.0; 3], [0.5, 0.5, 1.0]).is_none());
+    }
+
+    /// Gerador congruencial de semente fixa (sem dependência): a mesma sequência em toda máquina.
+    struct Sorteio(u64);
+
+    impl Sorteio {
+        /// Número em 0..1.
+        fn proximo(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// Quadrado de 1000 mm em Z = 0, partido pela diagonal (0,0)-(1000,1000) em dois triângulos.
+    fn quadrado_partido() -> ([V3; 3], [V3; 3]) {
+        (
+            [[0.0, 0.0, 0.0], [L, 0.0, 0.0], [L, L, 0.0]],
+            [[0.0, 0.0, 0.0], [L, L, 0.0], [0.0, L, 0.0]],
+        )
+    }
+
+    #[test]
+    fn raio_mirado_na_aresta_comum_acerta_um_dos_triangulos() {
+        let (t1, t2) = quadrado_partido();
+        let mut s = Sorteio(0x2D00_0000_0000_0001);
+        let mut falhas = 0usize;
+        for _ in 0..300_000 {
+            let origem = [
+                -3000.0 + 6000.0 * s.proximo(),
+                -3000.0 + 6000.0 * s.proximo(),
+                2000.0,
+            ];
+            let t = s.proximo();
+            let alvo = [L * t, L * t, 0.0];
+            let r = Raio {
+                origem,
+                direcao: subtrair(alvo, origem),
+            };
+            if raio_triangulo(&r, &t1).is_none() && raio_triangulo(&r, &t2).is_none() {
+                falhas += 1;
+            }
+        }
+        assert_eq!(
+            falhas, 0,
+            "raios mirados na aresta comum sem acertar nenhum triângulo"
+        );
+    }
+
+    #[test]
+    fn folga_da_barra_nao_engorda_a_peca() {
+        let (t1, t2) = quadrado_partido();
+        let para_baixo = [0.0, 0.0, -1.0];
+        // Borda de baixo de t1 (w = 0), deslocada 1e-6 da barra para fora: y = 1000 w = -1e-3 mm. Não acerta.
+        let fora = Raio {
+            origem: [L * 0.5 - 0.001, -0.001, 2000.0],
+            direcao: para_baixo,
+        };
+        assert_eq!(raio_triangulo(&fora, &t1), None);
+        assert_eq!(raio_triangulo(&fora, &t2), None);
+        // Dentro da folga (w = -1e-10): acerta, o que mostra que a folga é a de FOLGA_DA_BARRA.
+        let dentro = Raio {
+            origem: [L * 0.5 - 1e-7, -1e-7, 2000.0],
+            direcao: para_baixo,
+        };
+        assert!(raio_triangulo(&dentro, &t1).is_some());
     }
 }

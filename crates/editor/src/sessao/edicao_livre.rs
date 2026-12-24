@@ -691,6 +691,34 @@ impl Sessao {
             .is_some_and(|(m, _)| m.vazio())
     }
 
+    /// A geometria de cada modelo livre do projeto (cópias rasas), para saber depois o que um passo mudou.
+    pub(crate) fn geometrias_livres(&self) -> Vec<(Id<ObjetoLivre>, modelo::GeometriaLivre)> {
+        self.projeto
+            .modelos_livres()
+            .iter()
+            .map(|(id, o)| (id, o.geometria.clone()))
+            .collect()
+    }
+
+    /// Se algum modelo livre que voltou ou mudou desde `antes` está sem geometria e não é o que está em edição. Um
+    /// objeto assim não aparece na vista, e não pode ficar no projeto (ver `sair_da_edicao_livre`).
+    pub(crate) fn ficou_vazio_fora_do_modo(
+        &mut self,
+        antes: &[(Id<ObjetoLivre>, modelo::GeometriaLivre)],
+    ) -> bool {
+        let em_edicao = self.editando_livre();
+        // Os modelos já abertos do cache: a malha do que mudou se refaria de qualquer modo no próximo quadro.
+        self.atualizar_malhas_livres();
+        self.projeto.modelos_livres().iter().any(|(id, o)| {
+            Some(id) != em_edicao
+                && !antes.iter().any(|(i, g)| *i == id && *g == o.geometria)
+                && self
+                    .malhas_livres
+                    .get(&id)
+                    .is_some_and(|m| m.modelo.vazio())
+        })
+    }
+
     /// O ponto único de saída do modo para as ações que põem algo no projeto (I4): inserir modelo livre, móvel,
     /// eletrodoméstico, objeto do acervo, importar (todos os formatos). Cada uma chama esta função **antes** de agir:
     /// o modo não sobrevive a uma inserção. Sem modo aberto, não faz nada. Abrir e criar projeto usam `fechar_modo`.
@@ -1410,7 +1438,7 @@ impl Sessao {
             }
             Ferramenta::Circulo => "Clique no raio, ou digite o raio e Enter. Esc volta.",
             Ferramenta::Borracha => {
-                "Clique numa aresta para apagá-la, ou aperte e arraste. Delete apaga o escolhido. Esc sai."
+                "Clique numa aresta ou numa linha-guia para apagá-la, ou aperte e arraste. Delete apaga o escolhido. Esc sai."
             }
             _ => return None,
         };
@@ -1512,7 +1540,10 @@ impl Sessao {
     /// está alinhado com `a` numa delas. `None` se não anda em eixo nenhum.
     fn eixo_da_medida_livre(&self, a: V3, b: V3) -> Option<EixoMundo> {
         let e = self.edicao_livre.as_ref()?;
-        if let Some(eixo) = e.inferencia.trava {
+        // Na medida da reta, o trecho é a perpendicular a ela: com a trava e uma reta inclinada, ele não anda no eixo.
+        if let Some(eixo) = e.inferencia.trava
+            && self.direcao_da_medida().is_none()
+        {
             return Some(eixo);
         }
         let objeto = self.editando_livre()?;

@@ -3713,9 +3713,6 @@ mod testes {
         assert_eq!(legenda_da_selecao(&s), "1 modelo livre selecionado");
     }
 
-    /// B2: todo overlay da raiz do `principal.slint` (uma linha `    if <tela>: Tela/Painel/Dialogo`) tem de estar na
-    /// checagem `algum_dialogo_aberto`, que decide se a vista 3D e a planta recebem as teclas. Um diálogo novo sem a
-    /// checagem falha aqui, em vez de deixar o Delete apagar o objeto atrás dele.
     /// O botão "Apagar guias" da tela chama o callback `apagar-guias`, e o `main.rs` o liga ao comando.
     #[test]
     fn apagar_guias_do_botao_chega_ao_comando() {
@@ -3727,6 +3724,9 @@ mod testes {
         assert!(codigo.contains("ligar!(on_apagar_guias"));
     }
 
+    /// B2: todo overlay da raiz do `principal.slint` (uma linha `    if <tela>: Tela/Painel/Dialogo`) tem de estar na
+    /// checagem `algum_dialogo_aberto`, que decide se a vista 3D e a planta recebem as teclas. Um diálogo novo sem a
+    /// checagem falha aqui, em vez de deixar o Delete apagar o objeto atrás dele.
     #[test]
     fn todo_overlay_da_raiz_do_principal_esta_na_checagem_de_dialogo() {
         let principal = include_str!("../ui/principal.slint");

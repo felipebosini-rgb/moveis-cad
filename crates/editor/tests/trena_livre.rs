@@ -1173,3 +1173,241 @@ fn tempo_de_tem_guias_livres_com_770_caixas_e_3_guias() {
         "a média {media:?} passa de 0,05 ms"
     );
 }
+
+/// Uma sessão no modo, com a Trena na mão e as guias de `guias_de` já no modelo.
+fn com_a_trena(
+    t: Transformacao,
+    cota: f64,
+    guias_de: impl FnOnce(&mut ModeloLivre),
+) -> (Sessao, Id<ObjetoLivre>) {
+    let (mut s, id) = sessao_com_guias(t, cota, guias_de);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    (s, id)
+}
+
+/// Apaga toda a geometria do modelo em edição, como quem usa: Selecionar, a caixa por cima de tudo e Delete.
+fn apagar_a_geometria(s: &mut Sessao, id: Id<ObjetoLivre>) {
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    s.selecionar_caixa_na_edicao((0.0, 0.0), (L, A), Modificadores::default());
+    s.apagar_escolhidos_livres();
+    assert_eq!(arestas_do_projeto(s, id), 0, "a geometria saiu");
+}
+
+/// Apagar a geometria, mexer nas guias do modelo já vazio e sair: o Ctrl+Z traz o objeto de volta **com** a geometria, e
+/// o Ctrl+Y o tira de novo. O objeto nunca fica no projeto vazio e fora do modo, onde ninguém o vê.
+#[test]
+fn desfazer_a_saida_do_modelo_vazio_passa_pelos_passos_de_guia() {
+    for (nome, t, cota) in arranjos() {
+        for apagar in [true, false] {
+            let (mut s, id) = com_a_trena(t, cota, |_| {});
+            criar_guia_em_250(&mut s, id);
+            apagar_a_geometria(&mut s, id);
+            if apagar {
+                s.apagar_guias_livres();
+            } else {
+                // Outra guia, a partir da que ficou no modelo sem geometria.
+                s.definir_ferramenta(Ferramenta::FitaMetrica);
+                clicar_capturando(&mut s, id, v(0.3, 0.0, 0.25), TipoCaptura::Guia);
+                mover_para(&mut s, id, v(0.3, 0.0, 0.6));
+                digitar_e_enter(&mut s, "100").expect("mede");
+            }
+            s.sair_da_edicao_livre();
+            let existe = |s: &Sessao| s.projeto().modelos_livres().obter(id).is_some();
+            assert!(!existe(&s), "{nome}: o vazio sai do projeto");
+
+            s.desfazer();
+            assert!(existe(&s), "{nome}: o objeto volta");
+            assert_eq!(arestas_do_projeto(&s, id), 12, "{nome}: com a geometria");
+            assert_eq!(guias_do_projeto(&s, id).len(), 1, "{nome}: e com a guia");
+
+            s.refazer();
+            assert!(!existe(&s), "{nome}: refazer tira o objeto de novo");
+            s.desfazer();
+            assert_eq!(arestas_do_projeto(&s, id), 12, "{nome}: e desfazer o traz");
+        }
+    }
+}
+
+/// Dentro do modo, o modelo vazio é o que se está editando: Ctrl+Z e Ctrl+Y andam um passo por vez.
+#[test]
+fn no_modo_o_modelo_vazio_desfaz_e_refaz_um_passo_por_vez() {
+    let (mut s, id) = com_a_trena(identidade(), 0.0, |_| {});
+    criar_guia_em_250(&mut s, id);
+    apagar_a_geometria(&mut s, id);
+    s.apagar_guias_livres();
+    s.desfazer();
+    assert_eq!(arestas_do_projeto(&s, id), 0);
+    assert_eq!(guias_do_projeto(&s, id).len(), 1);
+    s.desfazer();
+    assert_eq!(arestas_do_projeto(&s, id), 12);
+    s.refazer();
+    assert_eq!(arestas_do_projeto(&s, id), 0);
+    assert_eq!(
+        guias_do_projeto(&s, id).len(),
+        1,
+        "um passo só: a guia ainda está"
+    );
+    assert_eq!(s.editando_livre(), Some(id));
+}
+
+/// Com a trava, o sentido é o do cursor: da aresta de cima da frente (z = 0,72), o cursor embaixo leva a guia para
+/// baixo. A medida guardada é o trecho perpendicular.
+#[test]
+fn digitada_com_trava_z_para_baixo_guia_em_z_470() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = com_a_trena(t, cota, |_| {});
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.72), TipoCaptura::Aresta);
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        mover_para(&mut s, id, v(0.35, 0.0, 0.4));
+        let medida = digitar_e_enter(&mut s, "250").expect("mede");
+        conferir_digitada(&medida, nome, 250.0);
+        conferir_guia_da_aresta(&s, id, nome, 0.47);
+    }
+}
+
+/// O limite da trava é 15°: contra uma reta a 14° do X, a trava de X não tem lado; a 16°, tem, e a distância é a
+/// perpendicular. O trecho não anda no eixo travado, e por isso não sai na cor dele.
+#[test]
+fn trava_a_14_graus_da_reta_pede_o_lado_e_a_16_mede() {
+    for (nome, t, cota) in arranjos() {
+        for (graus, mede) in [(14.0_f64, false), (16.0, true)] {
+            let (sen, cos) = graus.to_radians().sin_cos();
+            let (mut s, id) = com_a_trena(t, cota, |m| {
+                criar_linha_guia(m, v(0.2, 0.0, 0.3), v(cos, 0.0, sen)).expect("inclinada");
+            });
+            let inicio = v(0.2 + 0.1 * cos, 0.0, 0.3 + 0.1 * sen);
+            clicar_capturando(&mut s, id, inicio, TipoCaptura::Guia);
+            s.alternar_trava_na_edicao(EixoMundo::X);
+            mover_para(&mut s, id, v(0.5, 0.0, inicio.z));
+            let trecho = s.linha_da_medida_livre().expect("trecho");
+            assert_ne!(
+                trecho.cor,
+                EixoMundo::X.cor(),
+                "{nome} {graus}: o trecho é perpendicular à reta, não anda no X"
+            );
+            match digitar_e_enter(&mut s, "100") {
+                Ok(medida) => {
+                    assert!(mede, "{nome} {graus}: devia pedir o lado");
+                    conferir_digitada(&medida, nome, 100.0);
+                    let g = guias_do_projeto(&s, id)[1];
+                    let d = g.direcao.expect("reta");
+                    let w = g.ponto - v(0.2, 0.0, 0.3);
+                    let distancia = (w - d * w.dot(d)).length();
+                    assert!((distancia - 0.1).abs() < 1e-9, "{nome}: {distancia}");
+                    assert!(w.dot(v(sen, 0.0, -cos)) > 0.0, "{nome}: do lado do cursor");
+                }
+                Err(erro) => {
+                    assert!(!mede, "{nome} {graus}: devia medir");
+                    assert_eq!(erro, ErroFita::SemDirecao, "{nome}");
+                    assert_eq!(guias_do_projeto(&s, id).len(), 1, "{nome}");
+                }
+            }
+        }
+    }
+}
+
+/// O meio de uma aresta e o cruzamento de duas linhas-guia são pontos, embora o alvo deles seja a aresta e a guia: a
+/// medida é a de ponto a ponto, e o fim deixa um ponto-guia.
+#[test]
+fn do_meio_e_do_cruzamento_a_medida_e_de_ponto() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = com_a_trena(t, cota, |m| {
+            criar_linha_guia(m, v(0.0, 0.0, 0.5), v(1.0, 0.0, 0.0)).expect("deitada");
+            criar_linha_guia(m, v(0.2, 0.0, 0.0), v(0.0, 0.0, 1.0)).expect("em pé");
+        });
+        for (inicio, tipo) in [
+            (v(0.3, 0.0, 0.0), TipoCaptura::Meio),
+            (v(0.2, 0.0, 0.5), TipoCaptura::PontoGuia),
+        ] {
+            let fim = v(0.42, 0.0, 0.3);
+            let antes = guias_do_projeto(&s, id).len();
+            clicar_capturando(&mut s, id, inicio, tipo);
+            assert!(s.linha_da_guia_futura().is_none(), "{nome} {tipo:?}");
+            clicar_capturando(&mut s, id, fim, TipoCaptura::Face);
+            let medida = s.guias().last().copied().expect("medida");
+            let esperado = (fim - inicio).length() * 1000.0;
+            assert!(
+                (medida.distancia - esperado).abs() < 1e-6,
+                "{nome} {tipo:?}: {} ≠ {esperado}",
+                medida.distancia
+            );
+            let guias = guias_do_projeto(&s, id);
+            assert_eq!(guias.len(), antes + 1, "{nome} {tipo:?}");
+            assert!(guias[antes].direcao.is_none(), "{nome} {tipo:?}: é ponto");
+            s.desfazer();
+        }
+        // Terminar no cruzamento não cria um ponto-guia por cima dele.
+        let versao = s.versao_do_projeto();
+        clicar_a_2px(&mut s, id, v(0.0, 0.0, 0.72), TipoCaptura::Ponta);
+        clicar_capturando(&mut s, id, v(0.2, 0.0, 0.5), TipoCaptura::PontoGuia);
+        assert_eq!(s.versao_do_projeto(), versao, "{nome}: sem passo");
+    }
+}
+
+/// A medida guardada de uma reta é o trecho perpendicular: de (0,35; 0; 0) a (0,35; 0; 0,4), não do ponto do primeiro
+/// clique.
+#[test]
+fn a_medida_guardada_da_reta_e_o_trecho_perpendicular() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = com_a_trena(t, cota, |_| {});
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        clicar_capturando(&mut s, id, v(0.35, 0.0, 0.4), TipoCaptura::Face);
+        let medida = s.guias().last().copied().expect("medida");
+        let ob = t_do_objeto(&s, id);
+        assert!(
+            dist3(medida.inicio, mundo_de_metros(&ob, v(0.35, 0.0, 0.0))) < 1e-6
+                && dist3(medida.fim, mundo_de_metros(&ob, v(0.35, 0.0, 0.4))) < 1e-6,
+            "{nome}: {medida:?}"
+        );
+    }
+}
+
+/// Em só leitura não nasce guia, e a prévia da reta futura não a promete.
+#[test]
+fn so_leitura_nao_mostra_a_reta_futura() {
+    let (mut s, id) = com_a_trena(identidade(), 0.0, |_| {});
+    s.definir_somente_leitura(true);
+    clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+    mover_para(&mut s, id, v(0.35, 0.0, 0.4));
+    assert!(s.linha_da_medida_livre().is_some());
+    assert!(s.linha_da_guia_futura().is_none());
+}
+
+/// Várias guias sob a borracha: sai uma por clique, o ponto-guia antes das linhas, e entre as linhas a de menor id.
+#[test]
+fn borracha_com_varias_guias_tira_uma_por_clique_e_o_ponto_primeiro() {
+    for (nome, t, cota) in arranjos() {
+        let p = v(-0.3, 0.0, 0.3);
+        let mut ids = [0; 3];
+        let (mut s, id) = com_a_trena(t, cota, |m| {
+            ids[0] = criar_linha_guia(m, p, v(1.0, 0.0, 0.0)).expect("x").0;
+            ids[1] = criar_linha_guia(m, p, v(0.0, 0.0, 1.0)).expect("z").0;
+            ids[2] = criar_ponto_guia(m, p).expect("ponto").0;
+        });
+        s.definir_ferramenta(Ferramenta::Borracha);
+        assert!(s.status().contains("linha-guia"), "{nome}: {}", s.status());
+        for sobram in [vec![ids[0], ids[1]], vec![ids[1]], vec![]] {
+            let pos = pixel_de(&mut s, id, p);
+            s.borracha_apertar(pos);
+            s.borracha_soltar();
+            let restam: Vec<u32> = guias_do_projeto(&s, id).iter().map(|g| g.id).collect();
+            assert_eq!(restam, sobram, "{nome}");
+            assert_eq!(s.mensagem(), "Apagado: 1 item(ns) do modelo.", "{nome}");
+        }
+    }
+}
+
+/// A Borracha que só tira aresta não mexe nas medidas da sessão: elas saem só com uma guia.
+#[test]
+fn borracha_so_na_aresta_deixa_as_medidas_da_sessao() {
+    let (mut s, id) = com_a_trena(identidade(), 0.0, |_| {});
+    clicar_a_2px(&mut s, id, v(0.0, 0.0, 0.72), TipoCaptura::Ponta);
+    clicar_a_2px(&mut s, id, v(0.6, 0.0, 0.72), TipoCaptura::Ponta);
+    s.definir_ferramenta(Ferramenta::Borracha);
+    let pos = pixel_de(&mut s, id, v(0.2, 0.0, 0.0));
+    s.borracha_apertar(pos);
+    s.borracha_soltar();
+    assert_eq!(arestas_do_projeto(&s, id), 11);
+    assert_eq!(s.guias().len(), 1);
+}

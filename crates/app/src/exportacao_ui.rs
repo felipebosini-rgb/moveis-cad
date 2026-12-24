@@ -18,7 +18,6 @@ use std::time::SystemTime;
 use catalogo::CatalogoDaEmpresa;
 use catalogo::empresa::{SISTEMA_MARCENARIA_APP, chave_do_sistema, e_marcenaria_app};
 use editor::{ErroEdicao, ResumoDosCodigos, Sessao};
-use fabricacao::ArquivoDeMaquina;
 use fabricacao::perfil::{
     ArquivoPor, CampoColuna, Codificacao, Coluna, ErroPerfil, FitaComo, MedidaEnviada, Perfil,
     PrimeiroLado, SeparadorColunas, SeparadorDecimal, SituacaoDoTeste, TextosDaLista,
@@ -28,6 +27,7 @@ use fabricacao::sessao_de_exportacao::{
     LinhaDaTela, Motivo, ResultadoDaExportacao, SessaoDeExportacao,
 };
 use fabricacao::verificacao::{Nivel, Saidas};
+use fabricacao::{ArquivoDeMaquina, PerfilDoArquivo};
 use fabricacao::{PecaFabricacao, ferragens_do_projeto, pecas_do_projeto, primeiras_linhas};
 use modelo::{Medida, Projeto};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -859,6 +859,8 @@ pub struct TelaDeExportacao {
     pub(crate) pasta: Option<PathBuf>,
     /// O arquivo de máquina lido, à espera do "Importar" (ver [`crate::maquina_ui`]).
     pub(crate) importacao: Option<ArquivoDeMaquina>,
+    /// O perfil lido de um `.axperfil`, à espera do "Importar" (ver [`crate::perfil_arquivo_ui`]).
+    pub(crate) importacao_de_perfil: Option<PerfilDoArquivo>,
     sessao: SessaoDeExportacao,
     linhas: Vec<LinhaDaTela>,
     /// Texto do último resultado (exportação feita ou recusada).
@@ -892,6 +894,7 @@ impl TelaDeExportacao {
             catalogo,
             pasta,
             importacao: None,
+            importacao_de_perfil: None,
             sessao: SessaoDeExportacao::nova(primeiro),
             linhas: Vec::new(),
             resultado: String::new(),
@@ -1120,6 +1123,14 @@ impl TelaDeExportacao {
                 .sistema_codigo_externo
                 .as_deref(),
         )
+    }
+
+    /// O sistema com a grafia do catálogo da empresa: o código se busca por texto exato, e o arquivo traz a grafia
+    /// de quem o gerou. Sem o sistema no catálogo, fica a do arquivo.
+    pub(crate) fn grafia_do_sistema(&self, sistema: Option<&str>) -> Option<String> {
+        let opcoes = opcoes_de_sistema(&self.sistemas_do_catalogo, sistema);
+        let i = usize::try_from(indice_do_sistema(&opcoes, sistema)).unwrap_or(0);
+        opcoes.get(i).cloned().flatten()
     }
 
     /// O projeto aberto trocou (novo, abrir, fechar): a conferência e as ciências eram do outro.

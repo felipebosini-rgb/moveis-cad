@@ -349,6 +349,19 @@ pub fn texto_dos_codigos(r: &ResumoDosCodigos) -> String {
             }
         ));
     }
+    // Ferragem com outra medida: a cópia do projeto se atualiza pela tela do catálogo (a chapa e a
+    // fita não, por isso a frase só aparece quando há ferragem).
+    if r.ferragens_com_outra_medida == 1 {
+        frases.push(
+            "Para a ferragem, atualize a cópia em Móveis > Catálogo > Atualizar ferragens do projeto."
+                .to_owned(),
+        );
+    } else if r.ferragens_com_outra_medida > 1 {
+        frases.push(
+            "Para as ferragens, atualize as cópias em Móveis > Catálogo > Atualizar ferragens do projeto."
+                .to_owned(),
+        );
+    }
     frases.join(" ")
 }
 
@@ -1406,6 +1419,62 @@ mod testes {
             "3 itens do projeto têm código diferente do catálogo (2 ficam sem algum código)."
         );
         assert_eq!(texto_dos_codigos(&r(0, 0, 0)), "");
+    }
+
+    #[test]
+    fn texto_dos_codigos_com_uma_ferragem_aponta_a_atualizacao() {
+        let r = ResumoDosCodigos {
+            mudam: 0,
+            perdem_codigo: 0,
+            com_outra_medida: 1,
+            ferragens_com_outra_medida: 1,
+        };
+        assert_eq!(
+            texto_dos_codigos(&r),
+            "1 item tem outra medida no catálogo: o código dele não será trazido. Para a ferragem, atualize a cópia em Móveis > Catálogo > Atualizar ferragens do projeto."
+        );
+    }
+
+    #[test]
+    fn texto_dos_codigos_com_duas_ferragens_aponta_as_copias() {
+        let r = ResumoDosCodigos {
+            mudam: 0,
+            perdem_codigo: 0,
+            com_outra_medida: 2,
+            ferragens_com_outra_medida: 2,
+        };
+        assert_eq!(
+            texto_dos_codigos(&r),
+            "2 itens têm outra medida no catálogo: o código deles não será trazido. Para as ferragens, atualize as cópias em Móveis > Catálogo > Atualizar ferragens do projeto."
+        );
+    }
+
+    #[test]
+    fn texto_dos_codigos_so_com_chapa_ou_fita_continua_como_era() {
+        let r = ResumoDosCodigos {
+            mudam: 0,
+            perdem_codigo: 0,
+            com_outra_medida: 2,
+            ferragens_com_outra_medida: 0,
+        };
+        assert_eq!(
+            texto_dos_codigos(&r),
+            "2 itens têm outra medida no catálogo: o código deles não será trazido."
+        );
+    }
+
+    #[test]
+    fn texto_dos_codigos_mistura_chapa_e_ferragem_aponta_so_a_ferragem() {
+        let r = ResumoDosCodigos {
+            mudam: 0,
+            perdem_codigo: 0,
+            com_outra_medida: 3,
+            ferragens_com_outra_medida: 1,
+        };
+        assert_eq!(
+            texto_dos_codigos(&r),
+            "3 itens têm outra medida no catálogo: o código deles não será trazido. Para a ferragem, atualize a cópia em Móveis > Catálogo > Atualizar ferragens do projeto."
+        );
     }
 
     #[test]

@@ -11,10 +11,10 @@ use editor::{
     PedidoDeInsercao, PontoDePartida, ResumoDosCodigos, Sessao,
 };
 use modelo::{
-    Ajuste, Alvo, Campo, Chapa, Conferencia, Face, FerragemAplicada, Id, ItemFerragem, Material,
-    Medida, Movel, Mudanca, Origem, OrigemUsinagem, Papel, ProfundidadeTambor, Projeto,
-    RegraCorredicaTelescopica, RegraDobradicaCaneco, RegraFuracao, RegraMinifix, Sentido,
-    TipoMaterial, Usinagem, Valor,
+    Ajuste, Alvo, Campo, Chapa, Conferencia, Face, FaixaQuantidade, FerragemAplicada, Id,
+    ItemFerragem, Material, Medida, Movel, Mudanca, Origem, OrigemUsinagem, Papel,
+    ProfundidadeTambor, Projeto, RegraCorredicaTelescopica, RegraDobradicaCaneco, RegraFuracao,
+    RegraMinifix, Sentido, TabelaQuantidade, TipoMaterial, Usinagem, Valor,
 };
 
 fn chapa(codigo: &str, espessura_mm: i32) -> Material {
@@ -1096,4 +1096,410 @@ fn ferragem_posta_a_mao_sem_furo_recusa_com_a_frase_fixa_e_projeto_fica_igual() 
         Err(ErroEdicao::AtualizarFerragens(_))
     ));
     assert_eq!(*s.projeto(), antes, "o projeto fica como estava");
+}
+
+/// O catálogo com a dobradiça de `calco` e a marca `data` na ficha.
+fn catalogo_com_marca(calco: f64, data: &str) -> CatalogoDaEmpresa {
+    let mut d = dobradica(calco, 1, "Dobradiça de caneco", &[]);
+    d.conferido_em = Some(marca(data));
+    catalogo(d)
+}
+
+#[test]
+fn regra_trocada_com_a_mesma_marca_desfaz_e_refaz_sem_apagar_a_conferencia() {
+    let cat37 = catalogo(dobradica(37.0, 1, "Dobradiça de caneco", &[]));
+    let (mut s, _) = sessao(&cat37);
+    let _ = s.tomar_registros();
+    let sem_marca = s.projeto().clone();
+    assert_eq!(
+        s.conferir_ferragem("DOB-35", &regra(37.0), Some(marca("2026-12-24"))),
+        Ok(1)
+    );
+    let conferida = s.projeto().clone();
+    let cat41 = catalogo_com_marca(41.0, "2026-12-24");
+    let ensaio = s
+        .ensaiar_atualizacao_das_ferragens(&cat41, &AlvoDaAtualizacao::Todas)
+        .expect("a prévia");
+    assert_eq!(
+        s.atualizar_ferragens(&cat41, &AlvoDaAtualizacao::Todas, &ensaio),
+        Ok(1)
+    );
+    let atualizada = s.projeto().clone();
+    assert_eq!(conferidos(&s, "DOB-35"), vec![Some(marca("2026-12-24"))]);
+    assert_eq!(copias(&s, "DOB-35")[0].regra, regra(41.0));
+
+    // Desfazer o passo de atualizar: a conferência fica, o projeto volta como estava antes dele.
+    assert!(s.desfazer().is_some());
+    assert_eq!(
+        *s.projeto(),
+        conferida,
+        "desfazer não pode apagar a conferência"
+    );
+    assert!(s.refazer().is_some());
+    assert_eq!(*s.projeto(), atualizada, "refazer dá o projeto de depois");
+
+    // Desfazer os dois passos (atualizar e conferir) e refazer os dois.
+    assert!(s.desfazer().is_some());
+    assert!(s.desfazer().is_some());
+    assert_eq!(*s.projeto(), sem_marca);
+    assert!(s.refazer().is_some());
+    assert!(s.refazer().is_some());
+    assert_eq!(*s.projeto(), atualizada);
+}
+
+#[test]
+fn visto_diferente_com_a_mesma_marca_recusa_e_o_projeto_fica_igual() {
+    let cat37 = catalogo(dobradica(37.0, 1, "Dobradiça de caneco", &[]));
+    let (mut s, _) = sessao(&cat37);
+    assert_eq!(
+        s.conferir_ferragem("DOB-35", &regra(37.0), Some(marca("2026-12-24"))),
+        Ok(1)
+    );
+    let antes = s.projeto().clone();
+    let cat41 = catalogo_com_marca(41.0, "2026-12-24");
+    assert!(matches!(
+        s.atualizar_ferragens(
+            &cat41,
+            &AlvoDaAtualizacao::Todas,
+            &EnsaioDaAtualizacao::default()
+        ),
+        Err(ErroEdicao::AtualizarFerragens(_))
+    ));
+    assert_eq!(*s.projeto(), antes, "o projeto fica como estava");
+}
+
+#[test]
+fn registros_da_fila_aplicados_na_ordem_dao_o_projeto_de_depois() {
+    let cat37 = catalogo(dobradica(37.0, 1, "Dobradiça de caneco", &[]));
+    let (mut s, _) = sessao(&cat37);
+    let _ = s.tomar_registros();
+    let antes = s.projeto().clone();
+    assert_eq!(
+        s.conferir_ferragem("DOB-35", &regra(37.0), Some(marca("2026-12-24"))),
+        Ok(1)
+    );
+    let cat41 = catalogo_com_marca(41.0, "2026-12-24");
+    let ensaio = s
+        .ensaiar_atualizacao_das_ferragens(&cat41, &AlvoDaAtualizacao::Todas)
+        .expect("a prévia");
+    assert_eq!(
+        s.atualizar_ferragens(&cat41, &AlvoDaAtualizacao::Todas, &ensaio),
+        Ok(1)
+    );
+    let registros = s.tomar_registros();
+    let mut copia = antes;
+    for r in &registros {
+        copia.aplicar(r).expect("o registro confere na ordem");
+    }
+    assert_eq!(copia, *s.projeto());
+}
+
+/// A dobradiça de caneco com a quantidade de furos dada em toda altura.
+fn dobradica_com_quantidade(quantidade: u8) -> ItemFerragem {
+    let mut d = dobradica(37.0, 1, "Dobradiça de caneco", &[]);
+    if let RegraFuracao::DobradicaCaneco(r) = &mut d.regra {
+        r.quantidade = TabelaQuantidade(vec![FaixaQuantidade {
+            ate: None,
+            quantidade,
+        }]);
+    }
+    d
+}
+
+#[test]
+fn ferragem_posta_a_mao_que_ja_estava_sem_furo_nao_trava_a_troca_da_dobradica() {
+    let cat37 = catalogo(dobradica(37.0, 1, "Dobradiça de caneco", &[]));
+    let (s0, m) = sessao(&cat37);
+    let mut p = s0.projeto().clone();
+    let minifix = p
+        .itens_ferragem()
+        .iter()
+        .find(|(_, i)| i.codigo == "MINIFIX")
+        .map(|(id, _)| id)
+        .expect("o minifix no projeto");
+    let gerada = p
+        .ferragens_do_movel(m)
+        .find(|(_, f)| f.item == minifix)
+        .map(|(_, f)| f.clone())
+        .expect("o minifix gerado");
+    // Com a regra que só serve a partir de 25 mm, o minifix posto à mão já nasce sem furo.
+    let so_25 = minifix_so_a_partir_de_25();
+    p.transacao("Regra do minifix", |tx| {
+        tx.alterar(minifix, |i| i.regra = so_25.clone())
+    })
+    .expect("a regra");
+    let manual = FerragemAplicada {
+        origem: Origem::Manual,
+        posicao: Medida::de_mm(300.0).expect("medida válida"),
+        comprimento_nominal: None,
+        etiquetas: Vec::new(),
+        ..gerada
+    };
+    let (id_manual, _) = p
+        .transacao("Ferragem posta à mão", |tx| Ok(tx.inserir(manual)))
+        .expect("a ferragem à mão");
+    // Recalcular um clone mostra a pendência da ferragem à mão, que não tem furo.
+    let mut recalculado = p.clone();
+    let (resumo, _) =
+        chapas::recalcular_movel(&mut recalculado, m, &mut IdsAleatorios).expect("recalcula");
+    assert!(
+        resumo
+            .pendencias
+            .iter()
+            .any(|x| x.codigo == CodigoPendencia::RegraNaoServe
+                && x.alvo.is_none()
+                && x.mensagem.contains(&id_manual.to_string())),
+        "a ferragem à mão sem furo: {:?}",
+        resumo.pendencias
+    );
+
+    let mut s = Sessao::com_projeto(p);
+    let novo = CatalogoDaEmpresa {
+        materiais: vec![chapa("MDF-B18", 18), chapa("MDF-B06", 6)],
+        itens: vec![
+            item("MINIFIX", 1, minifix_so_a_partir_de_25()),
+            dobradica(41.0, 1, "Dobradiça de caneco", &[]),
+        ],
+        ..CatalogoDaEmpresa::default()
+    };
+    let ensaio = s
+        .ensaiar_atualizacao_das_ferragens(&novo, &AlvoDaAtualizacao::Todas)
+        .expect("a prévia não recusa: a ferragem à mão já estava sem furo");
+    assert_eq!(ensaio.ferragens.len(), 1, "só a dobradiça muda");
+    assert_eq!(ensaio.ferragens[0].codigo, "DOB-35");
+    let id_texto = id_manual.to_string();
+    assert!(
+        ensaio
+            .moveis
+            .iter()
+            .flat_map(|m| &m.pendencias_novas)
+            .all(|linha| !linha.contains(&id_texto)),
+        "nenhuma linha traz o id da ferragem: {:?}",
+        ensaio.moveis
+    );
+    assert_eq!(
+        s.atualizar_ferragens(&novo, &AlvoDaAtualizacao::Todas, &ensaio),
+        Ok(1)
+    );
+    assert_eq!(copias(&s, "DOB-35")[0].regra, regra(41.0));
+}
+
+#[test]
+fn ajuste_na_terceira_dobradica_deixa_de_valer_quando_a_tabela_passa_de_3_para_2() {
+    let cat3 = catalogo(dobradica_com_quantidade(3));
+    let (s0, m) = sessao(&cat3);
+    let mut p = s0.projeto().clone();
+    let terceira = p
+        .ferragens_do_movel(m)
+        .find(|(_, f)| {
+            p.obter(f.item).is_some_and(|i| i.codigo == "DOB-35")
+                && f.chave().is_some_and(|k| k.indice == 2)
+        })
+        .and_then(|(_, f)| f.chave().cloned())
+        .expect("a terceira dobradiça");
+    let mut movel = p.obter(m).expect("o móvel").clone();
+    movel.ajustes.push(Ajuste {
+        alvo: Alvo::Ferragem(terceira),
+        mudanca: Mudanca::Deslocar {
+            dx: Medida::ZERO,
+            dy: Medida::de_mm(1.0).expect("medida válida"),
+            dz: Medida::ZERO,
+        },
+    });
+    p.transacao("Ajustar a terceira dobradiça", |tx| {
+        tx.substituir(m, movel)
+    })
+    .expect("o ajuste");
+    chapas::recalcular_movel(&mut p, m, &mut IdsAleatorios).expect("recalcula com o ajuste");
+    let mut s = Sessao::com_projeto(p);
+    let cat2 = catalogo(dobradica_com_quantidade(2));
+    let ensaio = s
+        .ensaiar_atualizacao_das_ferragens(&cat2, &AlvoDaAtualizacao::Todas)
+        .expect("a prévia");
+    assert_eq!(ensaio.moveis.len(), 1, "{:?}", ensaio.moveis);
+    assert_eq!(
+        ensaio.moveis[0].ajustes_sem_efeito, 1,
+        "{:?}",
+        ensaio.moveis
+    );
+    assert_eq!(
+        s.atualizar_ferragens(&cat2, &AlvoDaAtualizacao::Todas, &ensaio),
+        Ok(1)
+    );
+}
+
+#[test]
+fn revisao_menor_com_a_marca_do_catalogo_leva_a_marca_e_fica_na_revisao_do_projeto() {
+    let rev3 = catalogo(dobradica(37.0, 3, "Dobradiça de caneco", &[]));
+    let mut d1 = dobradica(37.0, 1, "Dobradiça de caneco", &[]);
+    d1.conferido_em = Some(marca("2026-12-24"));
+    let rev1 = catalogo(d1);
+    let (mut s, _) = sessao(&rev3);
+    assert_eq!(conferidos(&s, "DOB-35"), vec![None]);
+    let ensaio = s
+        .ensaiar_atualizacao_das_ferragens(&rev1, &AlvoDaAtualizacao::Todas)
+        .expect("a prévia");
+    assert_eq!(ensaio.ferragens.len(), 1);
+    assert_eq!(
+        (
+            ensaio.ferragens[0].revisao_antes,
+            ensaio.ferragens[0].revisao_depois
+        ),
+        (3, 3),
+        "a revisão do projeto não desce"
+    );
+    assert_eq!(
+        s.atualizar_ferragens(&rev1, &AlvoDaAtualizacao::Todas, &ensaio),
+        Ok(1)
+    );
+    assert_eq!(copias(&s, "DOB-35")[0].revisao, 3);
+    assert_eq!(conferidos(&s, "DOB-35"), vec![Some(marca("2026-12-24"))]);
+}
+
+#[test]
+fn ferragem_que_une_chapas_de_dois_moveis_fica_de_fora_pelo_livre() {
+    let cat37 = catalogo(dobradica(37.0, 1, "Dobradiça de caneco", &[]));
+    let mut s = Sessao::nova();
+    let (m1, _) = s
+        .inserir_movel_com_medidas(&pedido(), &cat37, [None; 2])
+        .expect("o primeiro móvel");
+    let (m2, _) = s
+        .inserir_movel_com_medidas(&pedido(), &cat37, [None; 2])
+        .expect("o segundo móvel");
+    let mut p = s.projeto().clone();
+    let gerada = p
+        .ferragens_do_movel(m1)
+        .find(|(_, f)| p.obter(f.item).is_some_and(|i| i.codigo == "DOB-35"))
+        .map(|(_, f)| f.clone())
+        .expect("a dobradiça do primeiro móvel");
+    let chapa_do_segundo = p
+        .chapas_do_movel(m2)
+        .map(|(id, _)| id)
+        .next()
+        .expect("uma chapa do segundo móvel");
+    // Uma dobradiça posta à mão une a lateral do primeiro móvel a uma chapa do segundo.
+    let manual = FerragemAplicada {
+        origem: Origem::Manual,
+        movel: m1,
+        chapas: vec![gerada.chapas[0], chapa_do_segundo],
+        ..gerada
+    };
+    p.transacao("Dobradiça posta à mão", |tx| {
+        tx.inserir(manual);
+        Ok(())
+    })
+    .expect("a dobradiça à mão");
+    // O segundo móvel fica livre: as peças e ferragens dele viram manuais, e a receita sai.
+    let chapas2: Vec<_> = p.chapas_do_movel(m2).map(|(id, _)| id).collect();
+    let ferragens2: Vec<_> = p.ferragens_do_movel(m2).map(|(id, _)| id).collect();
+    p.transacao("Tornar livre", |tx| {
+        for f in &ferragens2 {
+            tx.alterar(*f, |f: &mut FerragemAplicada| f.origem = Origem::Manual)?;
+        }
+        for c in &chapas2 {
+            tx.alterar(*c, |c: &mut Chapa| c.origem = Origem::Manual)?;
+        }
+        tx.alterar(m2, |mv: &mut Movel| mv.receita = None)?;
+        Ok(())
+    })
+    .expect("o móvel livre");
+    let nome_do_livre = p.obter(m2).expect("o móvel").nome.clone();
+    let s = Sessao::com_projeto(p);
+    let cat41 = catalogo(dobradica(41.0, 1, "Dobradiça de caneco", &[]));
+    let ensaio = s
+        .ensaiar_atualizacao_das_ferragens(&cat41, &AlvoDaAtualizacao::Todas)
+        .expect("a prévia");
+    assert!(
+        ensaio
+            .de_fora
+            .iter()
+            .any(|f| f.codigo == "DOB-35"
+                && f.motivo == MotivoDeFora::MovelLivre(nome_do_livre.clone())),
+        "{:?}",
+        ensaio.de_fora
+    );
+    assert!(ensaio.ferragens.is_empty(), "a dobradiça fica de fora");
+}
+
+#[test]
+fn duas_ferragens_de_codigos_diferentes_atualizam_num_passo_so() {
+    let cat = catalogo(dobradica(37.0, 1, "Dobradiça de caneco", &[]));
+    let (mut s, _) = sessao(&cat);
+    let antes = s.projeto().clone();
+    let novo = CatalogoDaEmpresa {
+        materiais: vec![chapa("MDF-B18", 18), chapa("MDF-B06", 6)],
+        itens: vec![
+            ItemFerragem {
+                nome: "Minifix novo".into(),
+                ..item("MINIFIX", 1, RegraFuracao::minifix())
+            },
+            ItemFerragem {
+                nome: "Dobradiça nova".into(),
+                ..dobradica(37.0, 1, "Dobradiça de caneco", &[])
+            },
+        ],
+        ..CatalogoDaEmpresa::default()
+    };
+    let ensaio = s
+        .ensaiar_atualizacao_das_ferragens(&novo, &AlvoDaAtualizacao::Todas)
+        .expect("a prévia");
+    assert_eq!(ensaio.ferragens.len(), 2);
+    assert_eq!(
+        s.atualizar_ferragens(&novo, &AlvoDaAtualizacao::Todas, &ensaio),
+        Ok(2)
+    );
+    assert_eq!(copias(&s, "MINIFIX")[0].nome, "Minifix novo");
+    assert_eq!(copias(&s, "DOB-35")[0].nome, "Dobradiça nova");
+    assert!(s.desfazer().is_some());
+    assert_eq!(*s.projeto(), antes, "um desfazer volta as duas");
+}
+
+#[test]
+fn ferragem_de_canto_que_troca_de_tipo_fica_de_fora_como_outro_modelo() {
+    let mut p = Projeto::novo("teste");
+    p.transacao("Ferragem de canto", |tx| {
+        tx.inserir(item("CAR-1", 1, RegraFuracao::carrossel()));
+        Ok(())
+    })
+    .expect("o item");
+    let s = Sessao::com_projeto(p);
+    let novo = CatalogoDaEmpresa {
+        itens: vec![item("CAR-1", 1, RegraFuracao::meia_lua())],
+        ..CatalogoDaEmpresa::default()
+    };
+    let ensaio = s
+        .ensaiar_atualizacao_das_ferragens(&novo, &AlvoDaAtualizacao::Todas)
+        .expect("a prévia");
+    assert!(
+        ensaio
+            .de_fora
+            .iter()
+            .any(|f| f.codigo == "CAR-1" && f.motivo == MotivoDeFora::OutroModelo),
+        "{:?}",
+        ensaio.de_fora
+    );
+    assert!(ensaio.ferragens.is_empty());
+}
+
+#[test]
+fn motor_anterior_marca_a_receita_gerada_por_um_motor_menor() {
+    let cat37 = catalogo(dobradica(37.0, 1, "Dobradiça de caneco", &[]));
+    let cat41 = catalogo(dobradica(41.0, 1, "Dobradiça de caneco", &[]));
+    for (motor, esperado) in [
+        (chapas::VERSAO_MOTOR - 1, true),
+        (chapas::VERSAO_MOTOR, false),
+    ] {
+        let (s0, m) = sessao(&cat37);
+        let mut p = s0.projeto().clone();
+        let mut movel = p.obter(m).expect("o móvel").clone();
+        movel.receita.as_mut().expect("o móvel tem receita").motor = motor;
+        p.transacao("Versão do motor da receita", |tx| tx.substituir(m, movel))
+            .expect("a receita");
+        let s = Sessao::com_projeto(p);
+        let ensaio = s
+            .ensaiar_atualizacao_das_ferragens(&cat41, &AlvoDaAtualizacao::Todas)
+            .expect("a prévia");
+        assert_eq!(ensaio.moveis.len(), 1);
+        assert_eq!(ensaio.moveis[0].motor_anterior, esperado, "motor {motor}");
+    }
 }

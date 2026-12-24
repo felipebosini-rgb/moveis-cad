@@ -72,6 +72,7 @@ pub fn itens_usados(projeto: &Projeto, id: Id<Movel>, movel: &Movel) -> BTreeSet
                 usados.extend(frente.dobradica);
                 usados.extend(frente.puxador);
                 usados.extend(frente.pistao);
+                usados.extend(frente.ligacao);
                 if let Some(correr) = &frente.correr {
                     usados.extend(correr.trilho);
                     usados.extend(correr.roldanas);
@@ -110,7 +111,10 @@ fn itens_do_vao(vao: &Vao, usados: &mut BTreeSet<Id<ItemFerragem>>) {
                         usados.insert(*tubo);
                         usados.extend(*suporte);
                     }
-                    _ => {}
+                    Item::FerragemDeCanto { item, .. } => {
+                        usados.insert(*item);
+                    }
+                    Item::PrateleiraFixa { .. } | Item::PrateleirasRegulaveis { .. } => {}
                 }
             }
         }

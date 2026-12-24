@@ -17,7 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use catalogo::{CatalogoDaEmpresa, MudancaDaFicha, mudancas_do_item};
 use chapas::{CodigoPendencia, Geracao, IdsAleatorios, Pendencia, ResumoGeracao};
 use modelo::{
-    Chapa, Conferencia, FerragemAplicada, Id, ItemFerragem, Movel, Projeto, Registro, RegraFuracao,
+    Chapa, Conferencia, FerragemAplicada, Id, ItemFerragem, Movel, Origem, OrigemUsinagem, Projeto,
+    Registro, RegraFuracao,
 };
 
 use super::Sessao;
@@ -88,7 +89,11 @@ pub struct MovelAtualizado {
     pub ferragens_de_outro_comprimento: usize,
     pub manuais_removidos: usize,
     pub avisos_aceitos_removidos: usize,
-    /// Mensagens das pendências que o recálculo traz e o móvel de antes não tinha.
+    /// Ajustes feitos à mão que deixam de valer: a peça ou a ferragem deles não existe mais. Os que
+    /// já eram órfãos antes da troca não contam.
+    pub ajustes_sem_efeito: usize,
+    /// Mensagens das pendências que o recálculo traz e o móvel de antes não tinha. Sem as de
+    /// ferragem posta à mão sem furo: a mensagem delas traz o identificador interno.
     pub pendencias_novas: Vec<String>,
 }
 
@@ -140,18 +145,29 @@ fn atualizar_no(
     }
     // O "antes" dos móveis sai de antes da troca: depois dela, o motor geraria a regra nova.
     let antes = antes_dos_moveis(projeto, &moveis);
+    let manuais = manuais_com_furo(projeto, &moveis);
     let nome = nome_do_passo(alvo, &trocas);
     let mut registro = aplicar_ferragens(projeto, &trocas, &nome)?;
-    match recalcular_e_conferir(projeto, &mut registro, &antes) {
+    match recalcular_e_conferir(projeto, &mut registro, &antes, &manuais) {
         Ok(resumos) => {
             ensaio.moveis = resumos;
             Ok((ensaio, Some(registro)))
         }
         Err(e) => {
-            let _ = projeto.aplicar(&registro.inverso());
+            desfazer_o_feito(projeto, &registro);
             Err(e)
         }
     }
+}
+
+/// Desfaz, pelo inverso, o que a atualização já aplicou ao projeto e não vai levar adiante (recusa
+/// ou falha depois). O inverso de um passo que o projeto aceitou tem de conferir.
+fn desfazer_o_feito(projeto: &mut Projeto, registro: &Registro) {
+    let desfeito = projeto.aplicar(&registro.inverso());
+    debug_assert!(
+        desfeito.is_ok(),
+        "o inverso de um passo recusado não confere"
+    );
 }
 
 /// O que a atualização faria, sem mudar nada.
@@ -185,9 +201,17 @@ fn planejar(
         if novo.conferido_em.is_none() && novo.regra == copia.regra {
             novo.conferido_em = copia.conferido_em.clone();
         }
-        // Em dia: não aparece em lista nenhuma e não muda. Isso vale também para a revisão menor
-        // do catálogo que só difere na revisão, com `Todas` (a revisão do projeto não desce à toa).
-        if novo == *copia || revisao_menor_so_na_revisao(alvo, copia, &novo) {
+        // Com `Todas`, revisão menor do catálogo sem mudança de ficha (regra igual) não desce a
+        // revisão do projeto: a cópia recebe o que faltar (a conferência) e fica na revisão dela.
+        if matches!(alvo, AlvoDaAtualizacao::Todas)
+            && novo.regra == copia.regra
+            && novo.revisao < copia.revisao
+            && mudancas_do_item(copia, &novo).is_empty()
+        {
+            novo.revisao = copia.revisao;
+        }
+        // Em dia: não aparece em lista nenhuma e não muda.
+        if novo == *copia {
             continue;
         }
         // Passo 3: o que fica de fora, nesta ordem.
@@ -226,21 +250,6 @@ fn planejar(
     p
 }
 
-/// Com `Todas`, o catálogo tem revisão menor e o item novo é a cópia em tudo menos na revisão: a
-/// cópia fica como está, sem aparecer em lista nenhuma.
-fn revisao_menor_so_na_revisao(
-    alvo: &AlvoDaAtualizacao,
-    copia: &ItemFerragem,
-    novo: &ItemFerragem,
-) -> bool {
-    matches!(alvo, AlvoDaAtualizacao::Todas)
-        && novo.revisao < copia.revisao
-        && ItemFerragem {
-            revisao: copia.revisao,
-            ..novo.clone()
-        } == *copia
-}
-
 /// O motivo de a cópia ficar de fora pela própria ficha (passo 3), se houver.
 fn motivo_de_fora_da_copia(
     alvo: &AlvoDaAtualizacao,
@@ -256,8 +265,8 @@ fn motivo_de_fora_da_copia(
         return Some(MotivoDeFora::OutroModelo);
     }
     // Com `Todas`, revisão menor do catálogo com mudança de ficha fica de fora. Com `Uma`, a pessoa
-    // escolheu a ferragem e ela é atualizada. Se só a revisão difere, a cópia nem chega aqui
-    // (ver `revisao_menor_so_na_revisao`, em `planejar`).
+    // escolheu a ferragem e ela é atualizada. Com `Todas` e regra igual, a revisão menor sem
+    // mudança de ficha já volta para a revisão da cópia no passo 2 de `planejar`, e não chega aqui.
     let revisao_mais_nova =
         novo.revisao < copia.revisao && !mudancas_do_item(copia, novo).is_empty();
     (matches!(alvo, AlvoDaAtualizacao::Todas) && revisao_mais_nova).then_some(
@@ -308,6 +317,36 @@ fn motivo_de_fora_dos_moveis(
                 .is_some_and(|r| r.motor > chapas::VERSAO_MOTOR)
         })
         .map(|m| MotivoDeFora::MotorMaisNovo(m.nome.clone()))
+}
+
+/// As ferragens postas à mão (origem `Manual`) que têm furo hoje em alguma das chapas que unem, e
+/// que ligam um dos móveis a recalcular (o móvel da ferragem ou o de uma chapa que ela une). Só
+/// estas podem travar a troca: uma que já não tinha furo antes não trava.
+fn manuais_com_furo(projeto: &Projeto, moveis: &BTreeSet<Id<Movel>>) -> Vec<Id<FerragemAplicada>> {
+    let do_movel = |c: &Id<Chapa>| {
+        projeto
+            .obter(*c)
+            .is_some_and(|ch| moveis.contains(&ch.movel))
+    };
+    let mut ids = Vec::new();
+    for (id, f) in projeto.ferragens().iter() {
+        if f.origem != Origem::Manual
+            || !(moveis.contains(&f.movel) || f.chapas.iter().any(do_movel))
+        {
+            continue;
+        }
+        let tem_furo = f.chapas.iter().any(|c| {
+            projeto.obter(*c).is_some_and(|ch| {
+                ch.usinagens
+                    .iter()
+                    .any(|u| matches!(u.origem(), OrigemUsinagem::Ferragem(o) if o == id))
+            })
+        });
+        if tem_furo {
+            ids.push(id);
+        }
+    }
+    ids
 }
 
 /// O que cada móvel que será recalculado tem antes da troca.
@@ -390,13 +429,13 @@ fn aplicar_ferragens(
     match segunda {
         Ok(((), seguinte)) => {
             if let Err(e) = registro.fundir(seguinte) {
-                let _ = projeto.aplicar(&registro.inverso());
+                desfazer_o_feito(projeto, &registro);
                 return Err(ErroEdicao::Projeto(e));
             }
             Ok(registro)
         }
         Err(e) => {
-            let _ = projeto.aplicar(&registro.inverso());
+            desfazer_o_feito(projeto, &registro);
             Err(ErroEdicao::Projeto(e))
         }
     }
@@ -413,6 +452,7 @@ fn recalcular_e_conferir(
     projeto: &mut Projeto,
     registro: &mut Registro,
     antes: &[(Id<Movel>, MovelAntes)],
+    manuais: &[Id<FerragemAplicada>],
 ) -> Result<Vec<MovelAtualizado>, ErroEdicao> {
     let mut resumos: Vec<ResumoGeracao> = Vec::with_capacity(antes.len());
     for (id, a) in antes {
@@ -420,6 +460,24 @@ fn recalcular_e_conferir(
             .map_err(|e| recusa(&a.movel.nome, &e.to_string()))?;
         registro.fundir(seguinte).map_err(ErroEdicao::Projeto)?;
         resumos.push(resumo);
+    }
+    // Depois de recalcular todos os móveis: a ferragem posta à mão que tinha furo não pode ficar sem
+    // ele. A que foi removida não está mais no projeto e conta em `manuais_removidos`. A frase da
+    // recusa é fixa: a mensagem técnica traz o identificador interno da peça.
+    for id in manuais {
+        let Some(ferragem) = projeto.obter(*id) else {
+            continue;
+        };
+        if chapas::usinagens_da_ferragem(projeto.vista(), *id, ferragem).is_err() {
+            let nome = projeto
+                .obter(ferragem.movel)
+                .map(|m| m.nome.clone())
+                .unwrap_or_default();
+            return Err(recusa(
+                &nome,
+                "uma ferragem posta à mão ficaria sem furo com a medida nova",
+            ));
+        }
     }
     let mut moveis = Vec::with_capacity(antes.len());
     for ((id, a), resumo) in antes.iter().zip(&resumos) {
@@ -431,22 +489,6 @@ fn recalcular_e_conferir(
             a.geracao.as_ref(),
         ) {
             return Err(recusa(&a.movel.nome, &frase));
-        }
-        let pendencias_de_antes: &[Pendencia] = a
-            .geracao
-            .as_ref()
-            .map(|g| g.pendencias.as_slice())
-            .unwrap_or(&[]);
-        // A mensagem da pendência traz o identificador interno da peça: a pessoa não o conhece. Por
-        // isso a frase da recusa é fixa.
-        let manual_sem_furo = pendencias_novas(&resumo.pendencias, pendencias_de_antes)
-            .into_iter()
-            .any(|p| p.codigo == CodigoPendencia::RegraNaoServe && p.alvo.is_none());
-        if manual_sem_furo {
-            return Err(recusa(
-                &a.movel.nome,
-                "uma ferragem posta à mão ficaria sem furo com a medida nova",
-            ));
         }
         moveis.push(movel_atualizado(projeto, *id, a, resumo));
     }
@@ -518,6 +560,11 @@ fn movel_atualizado(
         .as_ref()
         .map(|g| g.pendencias.as_slice())
         .unwrap_or(&[]);
+    let ajustes_de_antes: &[usize] = a
+        .geracao
+        .as_ref()
+        .map(|g| g.ajustes_orfaos.as_slice())
+        .unwrap_or(&[]);
     MovelAtualizado {
         nome: a.movel.nome.clone(),
         motor_anterior: a
@@ -534,8 +581,14 @@ fn movel_atualizado(
         ferragens_de_outro_comprimento,
         manuais_removidos: resumo.manuais_removidos.len(),
         avisos_aceitos_removidos: resumo.avisos_aceitos_removidos.len(),
+        ajustes_sem_efeito: resumo
+            .ajustes_orfaos
+            .iter()
+            .filter(|i| !ajustes_de_antes.contains(i))
+            .count(),
         pendencias_novas: pendencias_novas(&resumo.pendencias, pendencias_de_antes)
             .into_iter()
+            .filter(|p| !(p.codigo == CodigoPendencia::RegraNaoServe && p.alvo.is_none()))
             .map(|p| p.mensagem.clone())
             .collect(),
     }
@@ -592,7 +645,7 @@ impl Sessao {
             return Ok(0);
         };
         if ensaio != *visto {
-            let _ = self.projeto.aplicar(&registro.inverso());
+            desfazer_o_feito(&mut self.projeto, &registro);
             return Err(ErroEdicao::AtualizarFerragens(
                 "O projeto ou o catálogo mudou desde a prévia. Abra a prévia de novo; nada foi mudado."
                     .to_string(),

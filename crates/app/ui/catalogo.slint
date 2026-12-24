@@ -38,6 +38,15 @@ export struct LinhaTabelaCatUi {
     acima-disso: bool,
 }
 
+// Uma linha da prévia da atualização das ferragens do projeto: 0 = título, 1 = medida (nome, antes
+// e depois), 2 = nota, 3 = aviso. Antes e depois só valem na medida.
+export struct LinhaAtualizacaoCatUi {
+    tipo: int,
+    texto: string,
+    antes: string,
+    depois: string,
+}
+
 // Uma tabela da regra em edição (profundidade do tambor ou quantidade).
 export struct TabelaCatUi {
     titulo: string,
@@ -75,6 +84,13 @@ export global CatalogoUi {
     // Há uma edição das tabelas aberta: a caixa mostra as tabelas, e não as medidas.
     in property <bool> tabelas-em-edicao: false;
     in property <[TabelaCatUi]> tabelas;
+    // A ficha tem cópia no projeto com outra furação: o botão "Atualizar no projeto".
+    in property <bool> ficha-pode-atualizar: false;
+    // A prévia da atualização das ferragens do projeto pelo catálogo: ocupa o lugar da lista ou da ficha.
+    in property <bool> atualizacao-aberta: false;
+    in property <[LinhaAtualizacaoCatUi]> atualizacao-linhas;
+    // Há ferragem a mudar: sem isso a prévia não tem o botão de confirmar.
+    in property <bool> atualizacao-pode-confirmar: false;
 
     callback abrir-tela();
     callback abrir-planilha();
@@ -95,6 +111,10 @@ export global CatalogoUi {
     callback tirar-linha(int, int);
     callback salvar-tabelas();
     callback cancelar-tabelas();
+    callback abrir-atualizacao();
+    callback atualizar-uma();
+    callback confirmar-atualizacao();
+    callback cancelar-atualizacao();
 }
 
 component SeloDeSituacao inherits Rectangle {
@@ -209,6 +229,68 @@ component LinhaDaFicha inherits Rectangle {
     }
 }
 
+// Uma linha da prévia da atualização: o título em destaque; a medida em três colunas (nome, antes e,
+// com a seta, depois); a nota normal; o aviso em âmbar. Nota e aviso quebram linha.
+component LinhaDaAtualizacao inherits VerticalLayout {
+    in property <LinhaAtualizacaoCatUi> linha;
+    spacing: 2px;
+    if root.linha.tipo == 0: Text {
+        text: root.linha.texto;
+        font-family: Paleta.sans;
+        font-size: 14px;
+        font-weight: 600;
+        color: Paleta.petroleo;
+        wrap: word-wrap;
+    }
+    if root.linha.tipo == 1: HorizontalLayout {
+        spacing: 12px;
+        Text {
+            min-width: 300px;
+            horizontal-stretch: 1;
+            text: root.linha.texto;
+            font-family: Paleta.sans;
+            font-size: 13px;
+            color: Paleta.texto;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        Text {
+            min-width: 180px;
+            text: root.linha.antes;
+            font-family: Paleta.mono;
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        Text {
+            min-width: 200px;
+            text: "→ " + root.linha.depois;
+            font-family: Paleta.mono;
+            font-size: 13px;
+            font-weight: 500;
+            color: Paleta.texto;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    if root.linha.tipo == 2: Text {
+        text: root.linha.texto;
+        font-family: Paleta.sans;
+        font-size: 13px;
+        color: Paleta.texto;
+        wrap: word-wrap;
+    }
+    if root.linha.tipo == 3: Text {
+        text: root.linha.texto;
+        font-family: Paleta.sans;
+        font-size: 13px;
+        color: Paleta.ambar-texto;
+        wrap: word-wrap;
+    }
+}
+
 export component TelaCatalogo inherits Dialogo {
     largura: 1040px;
     altura: 720px;
@@ -221,7 +303,10 @@ export component TelaCatalogo inherits Dialogo {
         init => { self.focus(); }
         key-pressed(ev) => {
             if (ev.text == Key.Escape) {
-                if (CatalogoUi.ficha-aberta && CatalogoUi.tabelas-em-edicao) {
+                if (CatalogoUi.atualizacao-aberta) {
+                    CatalogoUi.cancelar-atualizacao();
+                    esc.focus();
+                } else if (CatalogoUi.ficha-aberta && CatalogoUi.tabelas-em-edicao) {
                     CatalogoUi.cancelar-tabelas();
                     esc.focus();
                 } else if (CatalogoUi.ficha-aberta) {
@@ -265,7 +350,7 @@ export component TelaCatalogo inherits Dialogo {
             }
 
             // ---- ações da planilha (somem com a ficha aberta)
-            if !CatalogoUi.ficha-aberta: HorizontalLayout {
+            if !CatalogoUi.ficha-aberta && !CatalogoUi.atualizacao-aberta: HorizontalLayout {
                 spacing: 8px;
                 height: 40px;
                 Botao {
@@ -283,6 +368,11 @@ export component TelaCatalogo inherits Dialogo {
                     texto: "Exportar catálogo atual";
                     altura: 40px;
                     clicado => { CatalogoUi.exportar(); }
+                }
+                if !CatalogoUi.tem-previa: Botao {
+                    texto: "Atualizar ferragens do projeto";
+                    altura: 40px;
+                    clicado => { esc.focus(); CatalogoUi.abrir-atualizacao(); }
                 }
                 Rectangle { horizontal-stretch: 1; }
             }
@@ -359,8 +449,68 @@ export component TelaCatalogo inherits Dialogo {
                 }
             }
 
+            // ---- prévia da atualização das ferragens do projeto (ocupa o lugar da lista ou da ficha)
+            if CatalogoUi.atualizacao-aberta: Rectangle {
+                vertical-stretch: 1;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Paleta.borda;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    Text {
+                        text: "Atualizar as ferragens do projeto pelo catálogo";
+                        font-family: Paleta.titulo;
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: Paleta.petroleo;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "Nada muda até você confirmar. O projeto inteiro volta com Desfazer.";
+                        font-family: Paleta.sans;
+                        font-size: 13px;
+                        color: Paleta.texto;
+                        wrap: word-wrap;
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Paleta.borda;
+                        ScrollView {
+                            horizontal-scrollbar-policy: always-off;
+                            vertical-scrollbar-policy: as-needed;
+                            content-height: previa-caixa.preferred-height + 12px;
+                            previa-caixa := VerticalLayout {
+                                padding: 6px;
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                spacing: 8px;
+                                alignment: start;
+                                for l in CatalogoUi.atualizacao-linhas: LinhaDaAtualizacao { linha: l; }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 44px;
+                        Botao {
+                            texto: "Cancelar";
+                            clicado => { esc.focus(); CatalogoUi.cancelar-atualizacao(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        if CatalogoUi.atualizacao-pode-confirmar: Botao {
+                            texto: "Atualizar o projeto";
+                            ativo: true;
+                            clicado => { esc.focus(); CatalogoUi.confirmar-atualizacao(); }
+                        }
+                    }
+                }
+            }
+
             // ---- ficha da ferragem (ocupa o lugar da lista)
-            if CatalogoUi.ficha-aberta: Rectangle {
+            if CatalogoUi.ficha-aberta && !CatalogoUi.atualizacao-aberta: Rectangle {
                 vertical-stretch: 1;
                 border-radius: 8px;
                 border-width: 1px;
@@ -575,6 +725,10 @@ export component TelaCatalogo inherits Dialogo {
                             texto: "Editar tabelas";
                             clicado => { esc.focus(); CatalogoUi.abrir-tabelas(); }
                         }
+                        if !CatalogoUi.tabelas-em-edicao && CatalogoUi.ficha-pode-atualizar: Botao {
+                            texto: "Atualizar no projeto";
+                            clicado => { esc.focus(); CatalogoUi.atualizar-uma(); }
+                        }
                         if CatalogoUi.tabelas-em-edicao: Botao {
                             texto: "Cancelar";
                             clicado => { esc.focus(); CatalogoUi.cancelar-tabelas(); }
@@ -594,7 +748,7 @@ export component TelaCatalogo inherits Dialogo {
             }
 
             // ---- lista (catálogo em uso ou prévia)
-            if CatalogoUi.erros.length == 0 && !CatalogoUi.ficha-aberta: Rectangle {
+            if CatalogoUi.erros.length == 0 && !CatalogoUi.ficha-aberta && !CatalogoUi.atualizacao-aberta: Rectangle {
                 vertical-stretch: 1;
                 border-radius: 8px;
                 border-width: 1px;
@@ -639,17 +793,17 @@ export component TelaCatalogo inherits Dialogo {
                 spacing: 10px;
                 height: 44px;
                 Rectangle { horizontal-stretch: 1; }
-                if !CatalogoUi.ficha-aberta && (CatalogoUi.tem-previa || CatalogoUi.erros.length > 0): Botao {
+                if !CatalogoUi.ficha-aberta && !CatalogoUi.atualizacao-aberta && (CatalogoUi.tem-previa || CatalogoUi.erros.length > 0): Botao {
                     texto: "Descartar planilha";
                     clicado => { CatalogoUi.descartar(); }
                 }
-                if !CatalogoUi.ficha-aberta && CatalogoUi.tem-previa: Botao {
+                if !CatalogoUi.ficha-aberta && !CatalogoUi.atualizacao-aberta && CatalogoUi.tem-previa: Botao {
                     texto: "Aplicar ao catálogo";
                     ativo: true;
                     habilitado: CatalogoUi.previa-muda;
                     clicado => { CatalogoUi.aplicar(); }
                 }
-                if !CatalogoUi.tabelas-em-edicao: Botao {
+                if !CatalogoUi.tabelas-em-edicao && !CatalogoUi.atualizacao-aberta: Botao {
                     texto: "Fechar";
                     clicado => { CatalogoUi.fechar(); }
                 }

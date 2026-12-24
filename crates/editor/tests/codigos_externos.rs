@@ -220,6 +220,8 @@ fn contar_separa_o_que_muda_o_que_perde_e_o_que_tem_outra_medida() {
     assert_eq!(resumo.mudam, 2);
     assert_eq!(resumo.perdem_codigo, 0);
     assert_eq!(resumo.com_outra_medida, 1);
+    // A chapa de outra medida conta só como chapa: a ferragem não entra nessa conta.
+    assert_eq!(resumo.ferragens_com_outra_medida, 0);
     // Nada muda ao contar.
     assert!(mapa_do_projeto(sessao.projeto(), "MDF-B18").is_empty());
     assert!(mapa_do_projeto(sessao.projeto(), "DOB-35").is_empty());

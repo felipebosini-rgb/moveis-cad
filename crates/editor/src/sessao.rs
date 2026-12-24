@@ -121,6 +121,7 @@ const TOLERANCIA_DO_EIXO: f64 = 0.05;
 
 mod a_definir;
 mod aparencia;
+mod atualizar_ferragens;
 mod cabideiro;
 mod codigos_externos;
 mod conferencia;
@@ -129,6 +130,10 @@ pub use aparencia::{
     AplicacaoDoAcervo, ComodoParaRevestimento, ElegibilidadeRevestimento, MaterialDaSelecao,
 };
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
+pub use atualizar_ferragens::{
+    AlvoDaAtualizacao, EnsaioDaAtualizacao, FerragemAtualizada, FerragemDeFora, MotivoDeFora,
+    MovelAtualizado,
+};
 pub use cabideiro::PainelDoCabideiro;
 pub use codigos_externos::ResumoDosCodigos;
 pub use conferencia::CopiasNoProjeto;

@@ -135,6 +135,10 @@ pub use sessao::{
     TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame, buscar_recurso_por_impressao_de_geometria,
     deduplicar_recurso_por_geometria, estourou_limiar_fusivel,
 };
+pub use sessao::{
+    AlvoDaAtualizacao, EnsaioDaAtualizacao, FerragemAtualizada, FerragemDeFora, MotivoDeFora,
+    MovelAtualizado,
+};
 pub use sessao::{LinhaADefinir, LinhaDaPrevia, PreviaDoCaderno, aviso_de_versao_anterior};
 pub use simplificacao_bloco::{
     LIMIAR_FRACAO_DO_PEDIDO, MENSAGEM_QUASE_NAO_ALIVIA, NivelDeReducao, PedidoDeSimplificacao,

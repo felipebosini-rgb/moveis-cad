@@ -3329,3 +3329,426 @@ fn um_passo_de_desfazer_por_operacao() {
     let depois = p.projeto.clone();
     um_passo(&mut p.projeto, registro, &antes, &depois);
 }
+
+// ---------------------------------------------------------------------------------------------
+// P2b: a distância medida do canto direito, e aplicar sem tirar as marcas "A DEFINIR".
+
+/// Modo com a distância medida do canto direito (as marcas saem como sempre).
+fn do_direito() -> croqui::elevacao::ModoDaMudanca {
+    croqui::elevacao::ModoDaMudanca {
+        canto: croqui::elevacao::Canto::Direito,
+        manter_marcas: false,
+    }
+}
+
+/// Como `mexer`, com o modo.
+fn mexer_com(
+    p: &mut Planta,
+    alvo: &AlvoDaFace,
+    id: Id<Abertura>,
+    mudanca: MudancaDaAbertura,
+    modo: croqui::elevacao::ModoDaMudanca,
+) {
+    croqui::elevacao::definir_abertura_com(&mut p.projeto, p.nivel, alvo, id, &mudanca, modo)
+        .expect("a mudança cabe");
+}
+
+/// Como `recusa`, com o modo.
+fn recusa_com(
+    p: &mut Planta,
+    alvo: &AlvoDaFace,
+    id: Id<Abertura>,
+    mudanca: MudancaDaAbertura,
+    modo: croqui::elevacao::ModoDaMudanca,
+) -> String {
+    croqui::elevacao::definir_abertura_com(&mut p.projeto, p.nivel, alvo, id, &mudanca, modo)
+        .expect_err("a mudança é recusada")
+}
+
+/// Distância da borda direita da abertura ao canto direito da face, como a face lê agora.
+fn distancia_pela_direita(p: &Planta, alvo: &AlvoDaFace, id: Id<Abertura>) -> f64 {
+    let largura_da_face = face(&p.projeto, p.nivel, alvo)
+        .expect("a face existe")
+        .largura;
+    largura_da_face - distancia_lida(p, alvo, id) - abertura(p, id).largura
+}
+
+/// Nomes das etiquetas da abertura `id`.
+fn nomes_das_etiquetas(p: &Planta, id: Id<Abertura>) -> Vec<String> {
+    abertura(p, id)
+        .etiquetas
+        .iter()
+        .map(|e| {
+            p.projeto
+                .etiquetas()
+                .obter(*e)
+                .expect("a etiqueta existe")
+                .nome
+                .clone()
+        })
+        .collect()
+}
+
+/// Janela de 1200 × 1200, peitoril 900, com as marcas "A DEFINIR" de altura e de peitoril.
+fn janela_com_marcas(p: &mut Planta, parede: Id<Parede>) -> Id<Abertura> {
+    p.projeto
+        .transacao("janela com as duas marcas", |tx| {
+            let marca_altura = tx.inserir(Etiqueta {
+                nome: ETIQUETA_A_DEFINIR_ALTURA.into(),
+                cor: [0, 0, 0],
+                visivel: true,
+            });
+            let marca_peitoril = tx.inserir(Etiqueta {
+                nome: ETIQUETA_A_DEFINIR_PEITORIL.into(),
+                cor: [0, 0, 0],
+                visivel: true,
+            });
+            Ok(tx.inserir(Abertura {
+                parede,
+                tipo: TipoAbertura::Janela,
+                posicao: 1000.0,
+                largura: 1200.0,
+                altura: 1200.0,
+                peitoril: 900.0,
+                sentido: None,
+                detalhe: None,
+                fase: Fase::Existente,
+                etiquetas: vec![marca_altura, marca_peitoril],
+            }))
+        })
+        .expect("janela com marcas")
+        .0
+}
+
+#[test]
+fn distancia_pelo_canto_direito_nas_seis_montagens() {
+    // Nas seis montagens e nos dois lados da parede comum: medida pela direita, a face lê o mesmo
+    // número (largura − distância − largura da abertura = 1000).
+    for caso in SEIS {
+        for (toque, lado) in [(COZ, "cozinha"), (CORR, "corredor")] {
+            let mut p = cozinha_e_corredor(&caso, 0.0, &[]);
+            let comum = p.comum;
+            porta_em(&mut p, comum, posicao_da_porta(&caso));
+            let id = abertura_id(&p);
+            let alvo = alvo_no(&p, toque);
+            mexer_com(&mut p, &alvo, id, so_distancia(1000.0), do_direito());
+            confere(
+                distancia_pela_direita(&p, &alvo, id),
+                1000.0,
+                &format!("{lado}, {caso:?}: medida pela direita"),
+            );
+        }
+    }
+}
+
+#[test]
+fn distancia_pelo_canto_direito_com_largura_nova_juntas() {
+    // Face de 4000 (cozinha), porta de 800 indo para 900 de largura, com 1000 pela direita: a borda
+    // esquerda fica em 4000 − 1000 − 900 = 2100, e a distância pela direita continua 1000.
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let comum = p.comum;
+    porta_em(&mut p, comum, 475.0);
+    let id = abertura_id(&p);
+    let alvo = alvo_no(&p, COZ);
+    mexer_com(
+        &mut p,
+        &alvo,
+        id,
+        MudancaDaAbertura {
+            distancia: Some(1000.0),
+            largura: Some(900.0),
+            ..Default::default()
+        },
+        do_direito(),
+    );
+    confere(abertura(&p, id).largura, 900.0, "largura nova");
+    confere(
+        distancia_lida(&p, &alvo, id),
+        2100.0,
+        "distância pela esquerda",
+    );
+    confere(
+        distancia_pela_direita(&p, &alvo, id),
+        1000.0,
+        "pela direita",
+    );
+}
+
+#[test]
+fn distancia_que_nao_cabe_diz_o_canto_pedido() {
+    // Cozinha de 4000, porta de 800: a faixa é de 0 a 3200 nos dois cantos. Pela esquerda, a frase
+    // é a de sempre; pela direita, a mesma faixa com "do canto direito.".
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let comum = p.comum;
+    porta_em(&mut p, comum, 475.0);
+    let id = abertura_id(&p);
+    let alvo = alvo_no(&p, COZ);
+    let antes = p.projeto.clone();
+
+    assert_eq!(
+        recusa(&mut p, &alvo, id, so_distancia(3300.0)),
+        "Com essa distância a porta não cabe: neste trecho da parede, ela pode ficar de 0 a 3200 mm do canto esquerdo."
+    );
+    assert_eq!(
+        recusa_com(&mut p, &alvo, id, so_distancia(3300.0), do_direito()),
+        "Com essa distância a porta não cabe: neste trecho da parede, ela pode ficar de 0 a 3200 mm do canto direito."
+    );
+    assert!(p.projeto == antes, "recusas pela direita: projeto idêntico");
+
+    // Os números da faixa, digitados de volta pela direita, são aceitos: 0 põe a borda em 3200 e
+    // 3200 põe a borda em 0.
+    mexer_com(&mut p, &alvo, id, so_distancia(0.0), do_direito());
+    confere(
+        distancia_lida(&p, &alvo, id),
+        3200.0,
+        "0 pela direita: borda em 3200",
+    );
+    mexer_com(&mut p, &alvo, id, so_distancia(3200.0), do_direito());
+    confere(
+        distancia_lida(&p, &alvo, id),
+        0.0,
+        "3200 pela direita: borda em 0",
+    );
+}
+
+#[test]
+fn distancia_negativa_ou_nan_pela_direita_recusa_sem_mudar() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let comum = p.comum;
+    porta_em(&mut p, comum, 475.0);
+    let id = abertura_id(&p);
+    let alvo = alvo_no(&p, COZ);
+    let antes = p.projeto.clone();
+    assert_eq!(
+        recusa_com(&mut p, &alvo, id, so_distancia(-5.0), do_direito()),
+        "A distância precisa estar entre 0 e 3200 mm."
+    );
+    assert!(
+        p.projeto == antes,
+        "distância −5 pela direita: projeto idêntico"
+    );
+    assert_eq!(
+        recusa_com(&mut p, &alvo, id, so_distancia(f64::NAN), do_direito()),
+        "A distância precisa estar entre 0 e 3200 mm."
+    );
+    assert!(
+        p.projeto == antes,
+        "distância NaN pela direita: projeto idêntico"
+    );
+}
+
+#[test]
+fn manter_marcas_muda_o_valor_e_deixa_as_duas_marcas() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let comum = p.comum;
+    let id = janela_com_marcas(&mut p, comum);
+    let alvo = alvo_no(&p, COZ);
+    let manter = croqui::elevacao::ModoDaMudanca {
+        canto: croqui::elevacao::Canto::Esquerdo,
+        manter_marcas: true,
+    };
+    mexer_com(&mut p, &alvo, id, so_altura(1100.0), manter);
+    confere(
+        abertura(&p, id).altura,
+        1100.0,
+        "altura nova com manter_marcas",
+    );
+    assert_eq!(
+        nomes_das_etiquetas(&p, id),
+        vec![ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL],
+        "as duas marcas ficam"
+    );
+
+    // Depois, a mesma altura sem manter: só a marca da altura sai.
+    mexer(&mut p, &alvo, id, so_altura(1100.0));
+    assert_eq!(
+        nomes_das_etiquetas(&p, id),
+        vec![ETIQUETA_A_DEFINIR_PEITORIL],
+        "sem manter, a altura confirmada tira só a sua marca"
+    );
+}
+
+#[test]
+fn manter_marcas_com_valores_iguais_recusa() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let comum = p.comum;
+    let id = janela_com_marcas(&mut p, comum);
+    let alvo = alvo_no(&p, COZ);
+    let manter = croqui::elevacao::ModoDaMudanca {
+        canto: croqui::elevacao::Canto::Esquerdo,
+        manter_marcas: true,
+    };
+    let antes = p.projeto.clone();
+    assert_eq!(
+        recusa_com(&mut p, &alvo, id, so_altura(1200.0), manter),
+        "Essa medida já é essa."
+    );
+    assert!(
+        p.projeto == antes,
+        "valores iguais com manter_marcas: projeto idêntico"
+    );
+}
+
+#[test]
+fn distancia_pelo_canto_direito_desfaz_e_refaz() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let comum = p.comum;
+    porta_em(&mut p, comum, 475.0);
+    let id = abertura_id(&p);
+    let alvo = alvo_no(&p, COZ);
+    let mut historico = Historico::novo(100);
+    let antes = p.projeto.clone();
+    let registro = croqui::elevacao::definir_abertura_com(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        id,
+        &so_distancia(1000.0),
+        do_direito(),
+    )
+    .expect("a distância pela direita cabe");
+    historico.registrar(registro);
+    let depois = p.projeto.clone();
+    historico
+        .desfazer(&mut p.projeto)
+        .expect("desfazer a distância pela direita");
+    assert!(p.projeto == antes, "desfazer volta ao projeto de antes");
+    historico
+        .refazer(&mut p.projeto)
+        .expect("refazer a distância pela direita");
+    assert!(p.projeto == depois, "refazer volta ao projeto de depois");
+}
+
+#[test]
+fn faixa_assimetrica_pela_direita_espelha_a_da_esquerda() {
+    // Face de 5850, como `face` lê. P1 cobre de 0 a 3425
+    // dela; P0 cobre de 3425 a 5850. Porta de 800 em P0 (posição 500): a faixa da borda esquerda é
+    // só a de P0, de 3425 (encosta na emenda) a 5850 − 800 = 5050.
+    // Pela direita, a mesma faixa é espelhada: lo_dir = 5850 − 800 − 5050 = 0 e
+    // hi_dir = 5850 − 800 − 3425 = 1625, do canto direito.
+    // A distância digitada pela direita para 3300 pela esquerda é 5850 − 800 − 3300 = 1750.
+    let mut p = paredes_em_linha(LadoReferencia::Centro, LadoReferencia::Centro);
+    let p0 = p.paredes[3];
+    inserir_abertura(&mut p, p0, TipoAbertura::Porta, 500.0, 800.0, 2100.0, 0.0);
+    let id = abertura_id(&p);
+    let alvo = alvo_em(&p, p0, (1000.0, 50.0));
+    let largura_da_face = face(&p.projeto, p.nivel, &alvo)
+        .expect("a face existe")
+        .largura;
+    confere(largura_da_face, 5850.0, "a face tem 5850 mm");
+    let antes = p.projeto.clone();
+
+    assert_eq!(
+        recusa(&mut p, &alvo, id, so_distancia(3300.0)),
+        "Com essa distância a porta não cabe: neste trecho da parede, ela pode ficar de 3425 a 5050 mm do canto esquerdo."
+    );
+    assert_eq!(
+        recusa_com(&mut p, &alvo, id, so_distancia(1750.0), do_direito()),
+        "Com essa distância a porta não cabe: neste trecho da parede, ela pode ficar de 0 a 1625 mm do canto direito."
+    );
+    assert!(p.projeto == antes, "recusas: projeto idêntico");
+
+    // Os dois limites da frase da direita, digitados de volta, são aceitos. 0 põe a borda esquerda
+    // em 5850 − 800 − 0 = 5050; 1625 põe em 5850 − 800 − 1625 = 3425.
+    mexer_com(&mut p, &alvo, id, so_distancia(0.0), do_direito());
+    confere(
+        distancia_lida(&p, &alvo, id),
+        5050.0,
+        "0 pela direita: borda esquerda em 5050",
+    );
+    mexer_com(&mut p, &alvo, id, so_distancia(1625.0), do_direito());
+    confere(
+        distancia_lida(&p, &alvo, id),
+        3425.0,
+        "1625 pela direita: borda esquerda em 3425",
+    );
+}
+
+#[test]
+fn distancia_pela_direita_maior_que_a_face_recusa_sem_mudar() {
+    // Cozinha de 4000 (`SEIS[0]`), porta de 800: pela direita, a distância vai de 0 a 4000 − 800 =
+    // 3200. Digitar 4300 deixa a borda esquerda em −1100 (fora da face), e a recusa diz a faixa, com
+    // os limites 0 e 3200 (`conferir` cita só os limites, não o número digitado).
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let comum = p.comum;
+    porta_em(&mut p, comum, 475.0);
+    let id = abertura_id(&p);
+    let alvo = alvo_no(&p, COZ);
+    let antes = p.projeto.clone();
+    assert_eq!(
+        recusa_com(&mut p, &alvo, id, so_distancia(4300.0), do_direito()),
+        "A distância precisa estar entre 0 e 3200 mm."
+    );
+    assert!(
+        p.projeto == antes,
+        "distância 4300 pela direita: projeto idêntico"
+    );
+}
+
+#[test]
+fn canto_direito_sem_distancia_mantem_a_borda_esquerda() {
+    // Cozinha, linha 1: porta com distância 2800 da borda esquerda. Canto direito pedido, sem
+    // distância digitada, e largura 900: o canto não tem efeito, a borda esquerda fica em 2800.
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let comum = p.comum;
+    porta_em(&mut p, comum, 475.0);
+    let id = abertura_id(&p);
+    let alvo = alvo_no(&p, COZ);
+    let modo = croqui::elevacao::ModoDaMudanca {
+        canto: croqui::elevacao::Canto::Direito,
+        manter_marcas: false,
+    };
+    croqui::elevacao::definir_abertura_com(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        id,
+        &so_largura(900.0),
+        modo,
+    )
+    .expect("a largura cabe");
+    confere(
+        abertura(&p, id).largura,
+        900.0,
+        "canto direito sem distância: largura",
+    );
+    confere(
+        distancia_lida(&p, &alvo, id),
+        2800.0,
+        "canto direito sem distância: a borda esquerda fica em 2800",
+    );
+}
+
+#[test]
+fn largura_maior_que_a_face_recusa_com_a_frase_da_parede_mesmo_pelo_direito() {
+    // Sala em T, lado esquerdo: face de 2350 mm. Largura 2500 pela direita, com distância 100: a
+    // recusa é a da largura (não cabe nesta parede, que tem 2350 mm), não a da distância.
+    let mut s = sala_em_t();
+    let comum = s.comum;
+    let esquerda = alvo_em(&s, comum, (1000.0, 50.0));
+    porta_em(&mut s, comum, 1525.0);
+    let porta = abertura_id(&s);
+    let antes = s.projeto.clone();
+    let modo = croqui::elevacao::ModoDaMudanca {
+        canto: croqui::elevacao::Canto::Direito,
+        manter_marcas: false,
+    };
+    let erro = croqui::elevacao::definir_abertura_com(
+        &mut s.projeto,
+        s.nivel,
+        &esquerda,
+        porta,
+        &MudancaDaAbertura {
+            distancia: Some(100.0),
+            largura: Some(2500.0),
+            ..Default::default()
+        },
+        modo,
+    )
+    .expect_err("a mudança é recusada");
+    assert_eq!(
+        erro,
+        "Uma porta de 2500 mm não cabe nesta parede, que tem 2350 mm."
+    );
+    assert!(s.projeto == antes, "recusa: projeto idêntico");
+}

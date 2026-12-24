@@ -638,6 +638,8 @@ pub enum ErroEdicao {
     Acervo(String),
     /// O recálculo das chapas falhou (nada mudou).
     Recalculo(ErroAplicacao),
+    /// A atualização das ferragens pelo catálogo não pode ser feita: a frase diz o porquê (nada mudou).
+    AtualizarFerragens(String),
     /// O modelo do projeto recusou a mudança (nada mudou).
     Projeto(modelo::Erro),
 }
@@ -691,7 +693,8 @@ impl fmt::Display for ErroEdicao {
             | ErroEdicao::PortasDeCorrer(m)
             | ErroEdicao::Cabideiro(m)
             | ErroEdicao::Tamponamento(m)
-            | ErroEdicao::Arremate(m) => f.write_str(m),
+            | ErroEdicao::Arremate(m)
+            | ErroEdicao::AtualizarFerragens(m) => f.write_str(m),
             ErroEdicao::FrenteSemVao => f.write_str("a frente precisa cobrir pelo menos um vão"),
             ErroEdicao::ForaDosLimites(m) => f.write_str(m),
             ErroEdicao::LoteSoDeVaos { posicao } => write!(

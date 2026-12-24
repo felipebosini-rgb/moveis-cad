@@ -753,7 +753,10 @@ fn fb019(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
             if borda > 0 {
                 arquivos.push(format!("dxf/{nome}.dxf"));
             }
-            let grupo = if perfil.usinagem.arquivo_por == ArquivoPor::Grupo {
+            // O arquivo só é do grupo com o DXF por grupo e as peças iguais juntas na lista.
+            let grupo = if perfil.usinagem.arquivo_por == ArquivoPor::Grupo
+                && perfil.lista.agrupar_iguais
+            {
                 " (com o DXF por grupo, o arquivo é o do primeiro número do grupo)"
             } else {
                 ""
@@ -830,8 +833,15 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
     } else {
         sistema
     };
+    let cadastro = format!(
+        "Cadastre o código {onde} da planilha do catálogo e use \"Trazer códigos do catálogo\"."
+    );
     let conselho = format!(
-        "Cadastre o código {onde} da planilha do catálogo e use \"Trazer códigos do catálogo\". Se o item não é do catálogo ou tem outra medida lá, troque-o no móvel pelo do catálogo."
+        "{cadastro} Se o item não é do catálogo ou tem outra medida lá, troque-o no móvel pelo do catálogo."
+    );
+    // A ferragem tem outro último conselho: a atualização é pelo catálogo da empresa, não pelo móvel.
+    let conselho_da_ferragem = format!(
+        "{cadastro} Se ela tem outra medida no catálogo, use \"Atualizar ferragens do projeto\" em Móveis > Catálogo da empresa; se não é do catálogo, troque-a no móvel."
     );
     // Código em branco vale como ausente: a lista também cai no nome do catálogo.
     let sem_codigo = |codigos: &BTreeMap<String, String>| {
@@ -885,7 +895,7 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
                 "FB007",
                 Nivel::Aviso,
                 format!(
-                    "A ferragem \"{}\" não tem código para \"{nome_do_sistema}\": sai o nome do catálogo. {conselho}",
+                    "A ferragem \"{}\" não tem código para \"{nome_do_sistema}\": sai o nome do catálogo. {conselho_da_ferragem}",
                     item.nome
                 ),
             );

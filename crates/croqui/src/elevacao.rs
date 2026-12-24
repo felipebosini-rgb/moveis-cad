@@ -1041,6 +1041,32 @@ pub struct MudancaDaAbertura {
     pub peitoril: Option<f64>,
 }
 
+/// De que canto da face, de quem olha, a distância foi medida.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Canto {
+    #[default]
+    Esquerdo,
+    Direito,
+}
+
+/// Como aplicar uma [`MudancaDaAbertura`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModoDaMudanca {
+    /// `Direito`: `MudancaDaAbertura::distancia` vai do canto direito da face à borda direita da abertura.
+    pub canto: Canto,
+    /// `true`: os valores entram e nenhuma marca "A DEFINIR" sai (a pessoa ainda não conferiu tudo).
+    pub manter_marcas: bool,
+}
+
+/// A distância pedida, já lida: `esquerda` é a que vai para a abertura (do canto esquerdo da face);
+/// `digitada` é a que a pessoa escreveu, do canto `canto`.
+#[derive(Clone, Copy, Debug)]
+struct DistanciaPedida {
+    esquerda: f64,
+    digitada: f64,
+    canto: Canto,
+}
+
 /// Diferença, em mm, abaixo da qual duas medidas são a mesma (a de `itens`).
 const MESMA_MEDIDA: f64 = 1e-9;
 
@@ -1061,8 +1087,9 @@ fn no_trecho(p: &ParedeDaFace, centro: f64) -> bool {
     centro >= p.x0 - FOLGA && centro <= p.x1 + FOLGA
 }
 
-/// Frase da distância que não cabe. Porta e janela: "ela"; vão: "ele".
-fn frase_da_distancia(tipo: TipoAbertura, lo: f64, hi: f64) -> String {
+/// Frase da distância que não cabe, com a faixa `lo`..`hi` já no `canto` pedido (do direito, a
+/// faixa é a espelhada da do esquerdo). Porta e janela: "ela"; vão: "ele".
+fn frase_da_distancia_no_canto(tipo: TipoAbertura, canto: Canto, lo: f64, hi: f64) -> String {
     let (coisa, pronome) = match tipo {
         TipoAbertura::Porta => ("a porta", "ela"),
         TipoAbertura::Janela => ("a janela", "ela"),
@@ -1080,8 +1107,12 @@ fn frase_da_distancia(tipo: TipoAbertura, lo: f64, hi: f64) -> String {
             uma_casa((hi * 10.0 - 1e-6).ceil() / 10.0),
         )
     };
+    let lado = match canto {
+        Canto::Esquerdo => "esquerdo",
+        Canto::Direito => "direito",
+    };
     format!(
-        "Com essa distância {coisa} não cabe: neste trecho da parede, {pronome} pode ficar de {de} a {ate} mm do canto esquerdo."
+        "Com essa distância {coisa} não cabe: neste trecho da parede, {pronome} pode ficar de {de} a {ate} mm do canto {lado}."
     )
 }
 
@@ -1100,9 +1131,10 @@ fn posicao_pedida(
     fa: &Face,
     id: Id<Abertura>,
     atual: &Abertura,
-    distancia: f64,
+    pedida: DistanciaPedida,
     largura: f64,
 ) -> Result<(ParedeDaFace, f64), String> {
+    let distancia = pedida.esquerda;
     let centro = distancia + largura / 2.0;
     let dest = fa
         .paredes
@@ -1111,7 +1143,7 @@ fn posicao_pedida(
         .or_else(|| fa.paredes.iter().find(|p| no_trecho(p, centro)))
         .copied();
     let Some(dest) = dest else {
-        conferir("A distância", distancia, (0.0, fa.largura - largura))?;
+        conferir("A distância", pedida.digitada, (0.0, fa.largura - largura))?;
         return Err("Não há parede nessa distância.".to_owned());
     };
 
@@ -1134,7 +1166,18 @@ fn posicao_pedida(
     let pb = dest.distancia_da_abertura(espaco.b - largura, largura);
     let (lo, hi) = (pa.min(pb), pa.max(pb));
     if distancia < lo - FOLGA || distancia > hi + FOLGA {
-        return Err(frase_da_distancia(atual.tipo, lo, hi));
+        // Do canto direito, a faixa é a espelhada: a borda direita vai de `fa.largura - largura`
+        // menos o fim da faixa até menos o começo.
+        let (lo, hi) = match pedida.canto {
+            Canto::Esquerdo => (lo, hi),
+            Canto::Direito => (fa.largura - largura - hi, fa.largura - largura - lo),
+        };
+        return Err(frase_da_distancia_no_canto(
+            atual.tipo,
+            pedida.canto,
+            lo,
+            hi,
+        ));
     }
 
     let ocupados = ocupados_da_parede(projeto, dest.parede, Some(id));
@@ -1155,6 +1198,19 @@ pub fn definir_abertura(
     alvo: &AlvoDaFace,
     id: Id<Abertura>,
     mudanca: &MudancaDaAbertura,
+) -> Result<Registro, String> {
+    definir_abertura_com(projeto, nivel, alvo, id, mudanca, ModoDaMudanca::default())
+}
+
+/// [`definir_abertura`] com o modo: a distância pode ser medida do canto direito, e as marcas
+/// "A DEFINIR" podem ficar (`manter_marcas`). Com `ModoDaMudanca::default()`, é a mesma conta.
+pub fn definir_abertura_com(
+    projeto: &mut Projeto,
+    nivel: Id<Nivel>,
+    alvo: &AlvoDaFace,
+    id: Id<Abertura>,
+    mudanca: &MudancaDaAbertura,
+    modo: ModoDaMudanca,
 ) -> Result<Registro, String> {
     if mudanca.distancia.is_none()
         && mudanca.largura.is_none()
@@ -1190,7 +1246,20 @@ pub fn definir_abertura(
         conferir("O peitoril", peitoril, PEITORIL)?;
     }
 
-    let distancia_pedida = mudanca.distancia.unwrap_or(na_face.distancia);
+    // Com canto direito, a distância digitada é da borda direita da face à direita da abertura: a
+    // conta é pela esquerda, com a largura nova. Sem distância digitada, o canto não tem efeito.
+    let canto = if mudanca.distancia.is_some() {
+        modo.canto
+    } else {
+        Canto::Esquerdo
+    };
+    let distancia_digitada = mudanca.distancia.unwrap_or(na_face.distancia);
+    let distancia_pedida = match canto {
+        Canto::Direito if distancia_digitada.is_finite() && distancia_digitada >= 0.0 => {
+            fa.largura - distancia_digitada - largura
+        }
+        _ => distancia_digitada,
+    };
     let distancia_mudou =
         mudanca.distancia.is_some() && !mesma(distancia_pedida, na_face.distancia);
     let largura_mudou = mudanca.largura.is_some() && !mesma(largura, atual.largura);
@@ -1205,9 +1274,23 @@ pub fn definir_abertura(
             numero(fa.largura)
         ));
     }
+    // Do canto direito, a distância digitada tem de ser um número de 0 para cima. Antes de converter,
+    // recusa o que não é (a faixa é a do digitado, de 0 até o que sobra da face).
+    if canto == Canto::Direito && !(distancia_digitada.is_finite() && distancia_digitada >= 0.0) {
+        conferir(
+            "A distância",
+            distancia_digitada,
+            (0.0, fa.largura - largura),
+        )?;
+    }
 
     let (dest, posicao) = if distancia_mudou || largura_mudou {
-        posicao_pedida(projeto, nivel, &fa, id, &atual, distancia_pedida, largura)?
+        let pedida = DistanciaPedida {
+            esquerda: distancia_pedida,
+            digitada: distancia_digitada,
+            canto,
+        };
+        posicao_pedida(projeto, nivel, &fa, id, &atual, pedida, largura)?
     } else {
         let no_lugar = fa
             .paredes
@@ -1257,7 +1340,12 @@ pub fn definir_abertura(
     if mudanca.peitoril.is_some() {
         campos.push(ETIQUETA_A_DEFINIR_PEITORIL);
     }
-    let marcas = projeto.marcas_a_definir(&atual.etiquetas, &campos);
+    // `manter_marcas`: os valores entram e nenhuma marca sai.
+    let marcas = if modo.manter_marcas {
+        Vec::new()
+    } else {
+        projeto.marcas_a_definir(&atual.etiquetas, &campos)
+    };
 
     let muda = parede_nova != atual.parede
         || !mesma(posicao, atual.posicao)
@@ -1473,6 +1561,11 @@ pub fn apagar_ponto(projeto: &mut Projeto, id: Id<Ponto>) -> Result<Registro, St
 #[cfg(test)]
 mod testes_da_frase {
     use super::*;
+
+    /// Frase da distância que não cabe, do canto esquerdo (a de sempre).
+    fn frase_da_distancia(tipo: TipoAbertura, lo: f64, hi: f64) -> String {
+        frase_da_distancia_no_canto(tipo, Canto::Esquerdo, lo, hi)
+    }
 
     #[test]
     fn frase_da_distancia_com_inteiros_e_com_virgula() {

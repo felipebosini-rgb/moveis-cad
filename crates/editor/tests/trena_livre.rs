@@ -7,9 +7,9 @@
 use editor::fita::EixoMundo;
 use editor::inferencia::{TipoCaptura, mundo_de_metros};
 use editor::medida::formatar_mm;
-use editor::{Ferramenta, Modificadores, Sessao};
+use editor::{ErroFita, Ferramenta, Medicao, Modificadores, Sessao};
 use modelo::{Ambiente, Id, Nivel, ObjetoLivre, Transformacao};
-use modelo_livre::guias::{GuiaLivre, criar_linha_guia};
+use modelo_livre::guias::{GuiaLivre, criar_linha_guia, criar_ponto_guia};
 use modelo_livre::{DVec3, ModeloLivre, caixa_em_mm, de_geometria, para_geometria};
 use vista3d::ReferenciaObjeto;
 
@@ -118,10 +118,9 @@ fn clicar_capturando(s: &mut Sessao, id: Id<ObjetoLivre>, p_m: DVec3, esperado: 
 
 /// Move o cursor até o ponto (metros do objeto) e clica nele, como a tela: movimento, depois o clique.
 fn clicar_em_metros(s: &mut Sessao, id: Id<ObjetoLivre>, p_m: DVec3) {
+    mover_para(s, id, p_m);
     let t = t_do_objeto(s, id);
-    let mm = mundo_de_metros(&t, p_m);
-    let (x, y) = pixel_da_sessao(s, mm);
-    s.fita_mover(x, y);
+    let (x, y) = pixel_da_sessao(s, mundo_de_metros(&t, p_m));
     let cid = id_na_cena(s, id);
     s.clicar_em(cid, x, y, Modificadores::default());
 }
@@ -181,8 +180,31 @@ fn puxar_ate_linha_deitada_no_plano_e_exato() {
     }
 }
 
-/// Move o cursor até o ponto (metros do objeto), deslocado `desvio` px, e clica. Confere o tipo da captura antes: a prova
-/// de que o clique pegou o alvo, e não a face que está embaixo dele.
+/// Move o cursor até o ponto (metros do objeto), deslocado `desvio` px, e confere o tipo da captura. Devolve o pixel.
+fn mirar(
+    s: &mut Sessao,
+    id: Id<ObjetoLivre>,
+    p_m: DVec3,
+    desvio: (f64, f64),
+    tipo: TipoCaptura,
+) -> (f64, f64) {
+    let t = t_do_objeto(s, id);
+    let (x, y) = pixel_da_sessao(s, mundo_de_metros(&t, p_m));
+    let (x, y) = (x + desvio.0, y + desvio.1);
+    s.fita_mover(x, y);
+    let cap = s.captura_livre().copied().expect("há captura");
+    assert_eq!(cap.tipo, tipo, "o cursor em {p_m:?} pega {:?}", cap.tipo);
+    (x, y)
+}
+
+/// Move o cursor até o ponto (metros do objeto), sem conferir a captura: para as posições em que a trava a muda.
+fn mover_para(s: &mut Sessao, id: Id<ObjetoLivre>, p_m: DVec3) {
+    let t = t_do_objeto(s, id);
+    let (x, y) = pixel_da_sessao(s, mundo_de_metros(&t, p_m));
+    s.fita_mover(x, y);
+}
+
+/// Move o cursor até o ponto, deslocado `desvio` px, confere o tipo da captura e clica.
 fn clicar_com_desvio(
     s: &mut Sessao,
     id: Id<ObjetoLivre>,
@@ -190,14 +212,15 @@ fn clicar_com_desvio(
     desvio: (f64, f64),
     tipo: TipoCaptura,
 ) {
-    let t = t_do_objeto(s, id);
-    let (x, y) = pixel_da_sessao(s, mundo_de_metros(&t, p_m));
-    let (x, y) = (x + desvio.0, y + desvio.1);
-    s.fita_mover(x, y);
-    let cap = s.captura_livre().copied().expect("há captura");
-    assert_eq!(cap.tipo, tipo, "o clique em {p_m:?} pega {:?}", cap.tipo);
+    let (x, y) = mirar(s, id, p_m, desvio, tipo);
     let cid = id_na_cena(s, id);
     s.clicar_em(cid, x, y, Modificadores::default());
+}
+
+/// Digita a medida no rodapé e dá Enter, como quem usa.
+fn digitar_e_enter(s: &mut Sessao, texto: &str) -> Result<Medicao, ErroFita> {
+    s.fita_definir_texto(texto);
+    s.fita_enter()
 }
 
 /// O clique 2 px ao lado do alvo (aresta, ponta ou guia), com o tipo conferido.
@@ -314,7 +337,13 @@ fn ponta_com_trava_x_ate_vertice_projetado_deixa_ponto_guia_na_reta() {
         s.definir_ferramenta(Ferramenta::FitaMetrica);
         clicar_a_2px(&mut s, id, v(0.0, 0.0, 0.72), TipoCaptura::Ponta);
         s.alternar_trava_na_edicao(EixoMundo::X);
-        clicar_com_desvio(&mut s, id, v(0.6, 0.56, 0.72), (0.0, 0.0), TipoCaptura::Ponta);
+        clicar_com_desvio(
+            &mut s,
+            id,
+            v(0.6, 0.56, 0.72),
+            (0.0, 0.0),
+            TipoCaptura::Ponta,
+        );
         assert!(
             s.captura_livre().is_some_and(|c| c.projetada),
             "{nome}: a captura é projetada"
@@ -343,11 +372,27 @@ fn dois_cliques_na_mesma_aresta_dao_linha_sobre_a_aresta_sem_medida() {
         assert!(s.guias().is_empty(), "{nome}: sem medida guardada");
         let guias = guias_do_projeto(&s, id);
         assert_eq!(guias.len(), 1, "{nome}");
-        assert!(guias[0].ponto.z.abs() < 1e-9, "{nome}: z {}", guias[0].ponto.z);
+        assert!(
+            guias[0].ponto.z.abs() < 1e-9,
+            "{nome}: z {}",
+            guias[0].ponto.z
+        );
         let versao = s.versao_do_projeto();
         // O mesmo gesto de novo: a guia já existe, então não há passo novo.
-        clicar_com_desvio(&mut s, id, v(0.2, 0.0, 0.0), (2.0, 2.0), TipoCaptura::Aresta);
-        clicar_com_desvio(&mut s, id, v(0.45, 0.0, 0.0), (2.0, 2.0), TipoCaptura::Aresta);
+        clicar_com_desvio(
+            &mut s,
+            id,
+            v(0.2, 0.0, 0.0),
+            (2.0, 2.0),
+            TipoCaptura::Aresta,
+        );
+        clicar_com_desvio(
+            &mut s,
+            id,
+            v(0.45, 0.0, 0.0),
+            (2.0, 2.0),
+            TipoCaptura::Aresta,
+        );
         assert_eq!(s.mensagem(), "Linha-guia sobre a aresta.", "{nome}");
         assert_eq!(s.versao_do_projeto(), versao, "{nome}: sem passo");
         assert_eq!(guias_do_projeto(&s, id).len(), 1, "{nome}");
@@ -377,7 +422,11 @@ fn so_leitura_clique_sobre_a_propria_aresta_diz_a_frase_e_a_medida_segue() {
         clicar_capturando(&mut s, id, v(0.35, 0.0, 0.4), TipoCaptura::Face);
         let medida = s.guias().last().copied().expect("há medida");
         assert!((medida.distancia - 400.0).abs() < 1e-6, "{nome}");
-        assert_eq!(s.mensagem(), format!("Linha-guia: {}", formatar_mm(400.0)), "{nome}");
+        assert_eq!(
+            s.mensagem(),
+            format!("Linha-guia: {}", formatar_mm(400.0)),
+            "{nome}"
+        );
         assert!(guias_do_projeto(&s, id).is_empty(), "{nome}: sem guia");
     }
 }
@@ -407,3 +456,245 @@ fn clique_na_aresta_com_desvio_de_1e9_px_da_a_mesma_guia_nas_oito_direcoes() {
     }
 }
 
+/// B5, tabela da digitada, linha 1: sem trava, da aresta até o cursor na face (0,2; 0; 0,4) com 250 dá a guia em z = 0,250,
+/// na direção X, e a medida é a digitada.
+#[test]
+fn digitada_sem_trava_da_aresta_com_cursor_na_face_guia_em_z_250() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |_| {});
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        mover_para(&mut s, id, v(0.2, 0.0, 0.4));
+        let medida = digitar_e_enter(&mut s, "250").expect("mede");
+        conferir_guia_da_aresta(&s, id, nome, 0.25);
+        conferir_digitada(&medida, nome, 250.0);
+    }
+}
+
+/// B5, tabela, linha 2: sem trava, cursor (0,35; 0; 0,4) e 250,25 dá a guia em z = 0,25025 e a distância 250,25.
+#[test]
+fn digitada_sem_trava_com_decimal_sai_em_z_025025() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |_| {});
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        mover_para(&mut s, id, v(0.35, 0.0, 0.4));
+        let medida = digitar_e_enter(&mut s, "250,25").expect("mede");
+        conferir_guia_da_aresta(&s, id, nome, 0.25025);
+        conferir_digitada(&medida, nome, 250.25);
+    }
+}
+
+/// B5, tabela, linha 3: cursor quase ao longo da aresta, (0,5; 0; 0,05), com 250: a guia sai em z = 0,250.
+#[test]
+fn digitada_com_cursor_quase_ao_longo_da_aresta_guia_em_z_250() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |_| {});
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        mover_para(&mut s, id, v(0.5, 0.0, 0.05));
+        let medida = digitar_e_enter(&mut s, "250").expect("mede");
+        conferir_guia_da_aresta(&s, id, nome, 0.25);
+        conferir_digitada(&medida, nome, 250.0);
+    }
+}
+
+/// B5, tabela, linha 4: cursor em cima da própria aresta (captura `Aresta`): "Aponte para o lado…"; a caixa e o ponto
+/// inicial ficam, e o cursor na face depois faz a medida com o mesmo 250.
+#[test]
+fn digitada_em_cima_da_propria_aresta_pede_o_lado_e_o_inicio_fica() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |_| {});
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        mirar(
+            &mut s,
+            id,
+            v(0.45, 0.0, 0.0),
+            (0.0, 0.0),
+            TipoCaptura::Aresta,
+        );
+        let erro = digitar_e_enter(&mut s, "250").expect_err("sem lado");
+        assert_eq!(erro, ErroFita::SemDirecao, "{nome}");
+        assert_eq!(
+            s.mensagem(),
+            "Aponte para o lado da aresta antes de digitar a medida.",
+            "{nome}"
+        );
+        assert!(guias_do_projeto(&s, id).is_empty(), "{nome}: sem guia");
+        mover_para(&mut s, id, v(0.35, 0.0, 0.4));
+        let medida = s.fita_enter().expect("a medida segue");
+        conferir_guia_da_aresta(&s, id, nome, 0.25);
+        conferir_digitada(&medida, nome, 250.0);
+    }
+}
+
+/// B5, tabela, linha 5: com a trava de X (paralela à aresta), qualquer cursor: "Aponte para o lado…".
+#[test]
+fn digitada_com_trava_x_paralela_a_aresta_pede_o_lado() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |_| {});
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        s.alternar_trava_na_edicao(EixoMundo::X);
+        mover_para(&mut s, id, v(0.35, 0.0, 0.4));
+        let erro = digitar_e_enter(&mut s, "250").expect_err("paralela");
+        assert_eq!(erro, ErroFita::SemDirecao, "{nome}");
+        assert_eq!(
+            s.mensagem(),
+            "Aponte para o lado da aresta antes de digitar a medida.",
+            "{nome}"
+        );
+        assert!(guias_do_projeto(&s, id).is_empty(), "{nome}");
+    }
+}
+
+/// B5, tabela, linha 6: com a trava de Z, cursor (0,35; 0; 0,4) e 250: a guia sai em z = 0,250.
+#[test]
+fn digitada_com_trava_z_guia_em_z_250() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |_| {});
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        mover_para(&mut s, id, v(0.35, 0.0, 0.4));
+        let medida = digitar_e_enter(&mut s, "250").expect("mede");
+        conferir_guia_da_aresta(&s, id, nome, 0.25);
+        conferir_digitada(&medida, nome, 250.0);
+    }
+}
+
+/// B5, prova 3: com a trava de X, da ponta (0; 0; 0,72) e o cursor na face, 300 põe um ponto-guia em (0,3; 0; 0,72).
+#[test]
+fn digitada_com_trava_x_da_ponta_deixa_ponto_guia_em_x_0_3() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |_| {});
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        clicar_a_2px(&mut s, id, v(0.0, 0.0, 0.72), TipoCaptura::Ponta);
+        s.alternar_trava_na_edicao(EixoMundo::X);
+        mover_para(&mut s, id, v(0.35, 0.0, 0.4));
+        let medida = digitar_e_enter(&mut s, "300").expect("mede");
+        conferir_digitada_ou_de_ponto(&medida, nome, 300.0);
+        let guias = guias_do_projeto(&s, id);
+        assert_eq!(guias.len(), 1, "{nome}");
+        assert!(guias[0].direcao.is_none(), "{nome}: ponto-guia");
+        assert!(
+            mesmo_ponto(guias[0].ponto, v(0.3, 0.0, 0.72)),
+            "{nome}: {:?}",
+            guias[0].ponto
+        );
+    }
+}
+
+/// B5, prova 7 (só leitura): a digitada de 250 mede 250, a mensagem é a de "Linha-guia: …", a versão não muda e não há guia.
+#[test]
+fn so_leitura_a_digitada_de_250_mede_e_nao_cria_guia() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |_| {});
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        s.definir_somente_leitura(true);
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        mover_para(&mut s, id, v(0.35, 0.0, 0.4));
+        let versao = s.versao_do_projeto();
+        let medida = digitar_e_enter(&mut s, "250").expect("mede");
+        conferir_digitada(&medida, nome, 250.0);
+        assert_eq!(
+            s.mensagem(),
+            format!("Linha-guia: {}", formatar_mm(250.0)),
+            "{nome}"
+        );
+        assert_eq!(s.versao_do_projeto(), versao, "{nome}");
+        assert!(guias_do_projeto(&s, id).is_empty(), "{nome}: sem guia");
+    }
+}
+
+/// B5, prova 8: com 200 pontos-guia, a digitada de 250 mede, guarda a medida e avisa "demais"; e um ponto longe demais
+/// (2000000 mm, com a trava de X) também mede e avisa.
+#[test]
+fn limite_de_200_guias_avisa_e_a_medida_existe() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |m| {
+            for i in 0..200 {
+                criar_ponto_guia(m, v(10.0 + f64::from(i), 500.0, 0.0)).expect("ponto");
+            }
+        });
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        mover_para(&mut s, id, v(0.35, 0.0, 0.4));
+        let medida = digitar_e_enter(&mut s, "250").expect("mede");
+        conferir_digitada(&medida, nome, 250.0);
+        assert_eq!(
+            s.mensagem(),
+            format!(
+                "{}. Há linhas-guia demais neste modelo (200): apague algumas para guardar esta.",
+                formatar_mm(250.0)
+            ),
+            "{nome}"
+        );
+        assert_eq!(s.guias().len(), 1, "{nome}");
+        assert_eq!(guias_do_projeto(&s, id).len(), 200, "{nome}");
+
+        clicar_a_2px(&mut s, id, v(0.0, 0.0, 0.72), TipoCaptura::Ponta);
+        s.alternar_trava_na_edicao(EixoMundo::X);
+        mover_para(&mut s, id, v(0.35, 0.0, 0.4));
+        let longe = digitar_e_enter(&mut s, "2000000").expect("mede");
+        conferir_digitada_ou_de_ponto(&longe, nome, 2_000_000.0);
+        assert_eq!(
+            s.mensagem(),
+            format!(
+                "{}. O ponto fica longe demais para guardar a linha-guia.",
+                formatar_mm(2_000_000.0)
+            ),
+            "{nome}"
+        );
+        assert_eq!(s.guias().len(), 2, "{nome}: o Medicao existe");
+        assert_eq!(guias_do_projeto(&s, id).len(), 200, "{nome}");
+    }
+}
+
+/// Uma guia de aresta (linha em X) no nível `z` (metros), a única do modelo.
+fn conferir_guia_da_aresta(s: &Sessao, id: Id<ObjetoLivre>, nome: &str, z: f64) {
+    let guias = guias_do_projeto(s, id);
+    assert_eq!(guias.len(), 1, "{nome}: uma linha-guia");
+    let g = &guias[0];
+    assert!(
+        (g.ponto.z - z).abs() < 1e-9,
+        "{nome}: z {} ≠ {z}",
+        g.ponto.z
+    );
+    let d = g.direcao.expect("linha-guia tem direção");
+    assert!(
+        (d.x.abs() - 1.0).abs() < 1e-9 && d.y.abs() < 1e-9 && d.z.abs() < 1e-9,
+        "{nome}: direção {d:?}"
+    );
+}
+
+/// A medida digitada: a distância em mm (1e-6), o texto igual ao de `formatar_mm` e a marca de digitada.
+fn conferir_digitada(medida: &Medicao, nome: &str, mm: f64) {
+    assert!(medida.digitada, "{nome}: marcada como digitada");
+    assert!(
+        (medida.distancia - mm).abs() < 1e-6,
+        "{nome}: distância {} ≠ {mm}",
+        medida.distancia
+    );
+    assert_eq!(medida.texto(), formatar_mm(mm), "{nome}");
+}
+
+/// A distância de uma medida, mesmo que ela não seja digitada (1e-6 mm) e o texto igual.
+fn conferir_digitada_ou_de_ponto(medida: &Medicao, nome: &str, mm: f64) {
+    assert!(
+        (medida.distancia - mm).abs() < 1e-6,
+        "{nome}: distância {} ≠ {mm}",
+        medida.distancia
+    );
+    assert_eq!(medida.texto(), formatar_mm(mm), "{nome}");
+}

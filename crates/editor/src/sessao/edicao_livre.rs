@@ -50,6 +50,9 @@ const METADE_DA_MARCA_DO_PONTO_GUIA_MM: f64 = 15.0;
 /// guia sai sobre a aresta, e não há medida. É a mesma folga da medida digitada.
 const LIMITE_DA_RETA_SOBRE_A_ARESTA_MM: f64 = 1e-3;
 
+/// Com a trava de um eixo, a medida da reta só tem lado se o eixo faz pelo menos este ângulo (graus) com a reta.
+const ANGULO_MINIMO_DA_TRAVA_GRAUS: f64 = 15.0;
+
 /// Cor da aresta que a borracha marca enquanto o botão está apertado (vermelho: é a que vai sair no soltar). Mesma
 /// faixa de 3 px das arestas escolhidas, só a cor muda.
 const COR_DA_BORRACHA: [u8; 4] = [200, 40, 40, 255];
@@ -1123,8 +1126,7 @@ impl Sessao {
             .as_ref()
             .is_some_and(|e| e.inferencia.ponto_inicial.is_none());
         let da_reta = if primeiro {
-            self.pecas_da_edicao()
-                .and_then(|p| direcao_da_reta(&p, &c))
+            self.pecas_da_edicao().and_then(|p| direcao_da_reta(&p, &c))
         } else {
             None
         };
@@ -1240,11 +1242,16 @@ impl Sessao {
     }
 
     /// Enter na caixa de medidas do modo: aplica o valor digitado a partir do ponto inicial, na direção da trava
-    /// (no sentido do cursor) ou na direção do cursor.
+    /// (no sentido do cursor) ou na direção do cursor. Numa medida da reta, a direção é a perpendicular à reta.
     pub(crate) fn fita_enter_na_edicao(&mut self) -> Result<Medicao, ErroFita> {
         let resultado = self.aplicar_medida_na_edicao();
         if let Err(erro) = &resultado {
-            self.mensagem = erro.to_string();
+            self.mensagem =
+                if matches!(erro, ErroFita::SemDirecao) && self.direcao_da_medida().is_some() {
+                    "Aponte para o lado da aresta antes de digitar a medida.".to_owned()
+                } else {
+                    erro.to_string()
+                };
         }
         resultado
     }
@@ -1252,6 +1259,7 @@ impl Sessao {
     fn aplicar_medida_na_edicao(&mut self) -> Result<Medicao, ErroFita> {
         self.garantir_captura();
         let pecas = self.pecas_da_edicao().ok_or(ErroFita::SemPontoInicial)?;
+        let reta = self.direcao_da_medida();
         let e = self
             .edicao_livre
             .as_mut()
@@ -1260,8 +1268,30 @@ impl Sessao {
             .inferencia
             .ponto_inicial
             .ok_or(ErroFita::SemPontoInicial)?;
-        let direcao = match e.inferencia.trava {
-            Some(eixo) => {
+        let direcao = match (reta, e.inferencia.trava) {
+            // Medida da reta com trava: a parte do eixo perpendicular à reta, no sentido do cursor na tela. Eixo quase
+            // paralelo à reta (menos de `ANGULO_MINIMO_DA_TRAVA_GRAUS`) não tem esse lado.
+            (Some(d), Some(eixo)) => {
+                let e_eixo = inferencia::direcao_do_eixo(&pecas.transformacao, eixo);
+                if dot(e_eixo, d).abs() > ANGULO_MINIMO_DA_TRAVA_GRAUS.to_radians().cos() {
+                    return Err(ErroFita::SemDirecao);
+                }
+                let cursor = e.cursor.ok_or(ErroFita::SemDirecao)?;
+                let perp = normalizar(perpendicular_a_reta([0.0; 3], d, e_eixo));
+                let sentido = sentido_do_eixo_na_tela(&pecas, inicio, perp, cursor)
+                    .ok_or(ErroFita::SemDirecao)?;
+                escalar(perp, sentido)
+            }
+            // Medida da reta sem trava: a perpendicular do cursor à reta. Quase sobre a reta, não há lado.
+            (Some(d), None) => {
+                let c = e.captura.ok_or(ErroFita::SemDirecao)?;
+                let w = perpendicular_a_reta(inicio, d, c.ponto);
+                if dot(w, w).sqrt() < LIMITE_DA_RETA_SOBRE_A_ARESTA_MM {
+                    return Err(ErroFita::SemDirecao);
+                }
+                normalizar(w)
+            }
+            (None, Some(eixo)) => {
                 // O sentido vem do cursor na tela, nunca da projeção (que pode cair no próprio ponto inicial).
                 let d = inferencia::direcao_do_eixo(&pecas.transformacao, eixo);
                 let cursor = e.cursor.ok_or(ErroFita::SemDirecao)?;
@@ -1269,7 +1299,7 @@ impl Sessao {
                     .ok_or(ErroFita::SemDirecao)?;
                 [d[0] * sentido, d[1] * sentido, d[2] * sentido]
             }
-            None => {
+            (None, None) => {
                 let c = e.captura.ok_or(ErroFita::SemDirecao)?;
                 let v = subtrair(c.ponto, inicio);
                 if distancia(inicio, c.ponto) <= 1e-9 {
@@ -1292,10 +1322,15 @@ impl Sessao {
             distancia: distancia(inicio, fim),
             digitada: true,
         };
-        e.inferencia.ponto_inicial = None;
-        e.inferencia.trava = None;
-        e.inferencia.referencia = None;
-        self.mensagem = format!("Linha-guia: {}", medida.texto());
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.inferencia.ponto_inicial = None;
+            e.inferencia.trava = None;
+            e.inferencia.referencia = None;
+            e.direcao_da_trena = None;
+        }
+        // Com medida da reta, a guia sai por `fim` na direção dela; sem ela, é um ponto-guia em `fim`.
+        let aviso = self.guardar_guia_livre(fim, reta);
+        self.mensagem = mensagem_da_medida(&medida, aviso);
         self.guias.push(medida);
         Ok(medida)
     }

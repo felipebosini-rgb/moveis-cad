@@ -11,7 +11,10 @@ use std::collections::BTreeSet;
 use cad2d::vistas::{Escopo, EtiquetasDeComodo, ParametrosVista, gerar_planta, para_svg};
 use croqui::itens::VaiJunto;
 use croqui::medidas::{Alvo, Cota, Mudanca, Previa, Situacao, Trava};
-use modelo::{Id, Nivel, Parede, PontoPlanta, Projeto, TipoAbertura};
+use modelo::{
+    Abertura, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL, Id, Nivel, Parede,
+    PontoPlanta, Projeto, TipoAbertura,
+};
 
 use crate::gesto::Ponto;
 use crate::planta::contar_formas;
@@ -2231,6 +2234,19 @@ impl Ferramenta {
             Ferramenta::Parede | Ferramenta::Apagar => None,
         }
     }
+}
+
+/// A linha do painel da planta para a abertura que ainda tem medida "A DEFINIR" (ninguém a mediu).
+pub const FRASE_A_CONFERIR: &str = "Medidas ainda não conferidas. Confira em Detalhar parede.";
+
+/// Diz se a abertura `id` ainda leva a marca "A DEFINIR" da altura ou do peitoril (o valor veio do padrão
+/// e a vista da parede ainda não o confirmou). Abertura que não existe: `false`.
+pub fn abertura_a_conferir(projeto: &Projeto, id: Id<Abertura>) -> bool {
+    let Some(ab) = projeto.aberturas().obter(id) else {
+        return false;
+    };
+    projeto.campo_a_definir(&ab.etiquetas, ETIQUETA_A_DEFINIR_ALTURA)
+        || projeto.campo_a_definir(&ab.etiquetas, ETIQUETA_A_DEFINIR_PEITORIL)
 }
 
 #[cfg(test)]
@@ -4474,5 +4490,131 @@ mod testes_de_gestos {
             LINHAS_DA_AJUDA[3].texto,
             "Rabisco (vaivém, 5 passadas ou mais) sobre a parede ou a abertura: apaga."
         );
+    }
+}
+
+#[cfg(test)]
+mod testes_de_a_conferir {
+    use super::*;
+    use croqui::itens::{self, ModeloDeAbertura};
+    use modelo::{Ambiente, Etiqueta, Fase, LadoPorta, LadoReferencia};
+
+    /// Sala de 4000 x 3000 (interior) com quatro paredes; devolve o projeto e o nível.
+    fn sala() -> (Projeto, Id<Nivel>) {
+        let p = PontoPlanta::novo;
+        let trechos = [
+            (p(-75.0, -75.0), p(4075.0, -75.0)),
+            (p(4075.0, -75.0), p(4075.0, 3075.0)),
+            (p(4075.0, 3075.0), p(-75.0, 3075.0)),
+            (p(-75.0, 3075.0), p(-75.0, -75.0)),
+        ];
+        let mut projeto = Projeto::novo("teste");
+        let nivel = Id::novo();
+        let ambiente = Id::novo();
+        projeto
+            .transacao("montar", |tx| {
+                tx.inserir_com_id(
+                    nivel,
+                    Nivel {
+                        nome: "Térreo".into(),
+                        elevacao: 0.0,
+                        pe_direito: 2700.0,
+                        ordem: 0,
+                        etiquetas: vec![],
+                    },
+                )?;
+                tx.inserir_com_id(
+                    ambiente,
+                    Ambiente {
+                        nome: "Ambiente".into(),
+                        pe_direito: 2700.0,
+                        ordem: 0,
+                        nivel: Some(nivel),
+                        etiquetas: vec![],
+                        codigo: 0,
+                    },
+                )?;
+                for (inicio, fim) in trechos {
+                    tx.inserir(Parede {
+                        ambiente,
+                        nivel: None,
+                        inicio,
+                        fim,
+                        espessura: 150.0,
+                        altura: 2700.0,
+                        lado_referencia: LadoReferencia::Centro,
+                        fase: Fase::Existente,
+                        etiquetas: vec![],
+                        material_face_esquerda: None,
+                        material_face_direita: None,
+                    });
+                }
+                Ok(())
+            })
+            .expect("sala de teste");
+        (projeto, nivel)
+    }
+
+    /// Insere a abertura pelo `itens::inserir_abertura`, no toque (2000, 0), na parede de baixo.
+    fn inserir(projeto: &mut Projeto, nivel: Id<Nivel>, modelo: &ModeloDeAbertura) -> Id<Abertura> {
+        itens::inserir_abertura(
+            projeto,
+            nivel,
+            PontoPlanta::novo(2000.0, 0.0),
+            200.0,
+            modelo,
+            LadoPorta::Esquerda,
+            Fase::Existente,
+        )
+        .expect("abertura de teste")
+        .0
+    }
+
+    fn marca(projeto: &Projeto, nome: &str) -> Id<Etiqueta> {
+        projeto
+            .etiquetas()
+            .iter()
+            .find(|(_, e)| e.nome == nome)
+            .map(|(id, _)| id)
+            .expect("marca A DEFINIR")
+    }
+
+    #[test]
+    fn porta_recem_inserida_esta_a_conferir() {
+        let (mut projeto, nivel) = sala();
+        let porta = inserir(&mut projeto, nivel, &ModeloDeAbertura::porta());
+        assert!(abertura_a_conferir(&projeto, porta));
+    }
+
+    #[test]
+    fn com_as_marcas_tiradas_nao_esta_mais_a_conferir() {
+        let (mut projeto, nivel) = sala();
+        let janela = inserir(&mut projeto, nivel, &ModeloDeAbertura::janela());
+        assert!(abertura_a_conferir(&projeto, janela));
+        projeto
+            .transacao("confirmar", |tx| {
+                tx.alterar(janela, |a| a.etiquetas.clear())
+            })
+            .expect("tirar as marcas");
+        assert!(!abertura_a_conferir(&projeto, janela));
+    }
+
+    #[test]
+    fn abertura_que_nao_existe_nao_esta_a_conferir() {
+        let (projeto, _) = sala();
+        assert!(!abertura_a_conferir(&projeto, Id::novo()));
+    }
+
+    #[test]
+    fn so_a_marca_do_peitoril_tambem_conta() {
+        let (mut projeto, nivel) = sala();
+        let janela = inserir(&mut projeto, nivel, &ModeloDeAbertura::janela());
+        let altura = marca(&projeto, ETIQUETA_A_DEFINIR_ALTURA);
+        projeto
+            .transacao("tirar a marca da altura", |tx| {
+                tx.alterar(janela, |a| a.etiquetas.retain(|e| *e != altura))
+            })
+            .expect("tirar a marca da altura");
+        assert!(abertura_a_conferir(&projeto, janela));
     }
 }

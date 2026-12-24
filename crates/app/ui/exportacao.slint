@@ -94,6 +94,19 @@ export struct ResumoDaMaquina {
     autoteste: string,
 }
 
+// Uma coluna da lista, no editor. `tem-texto`: é a de texto fixo (a que leva `texto`).
+export struct ColunaDoPerfil {
+    dado: string,
+    titulo: string,
+    texto: string,
+    tem-texto: bool,
+}
+
+// Uma linha da prévia da lista: uma célula por coluna, já como a central a recebe.
+export struct LinhaDaPrevia {
+    celulas: [string],
+}
+
 export global Exportacao {
     in-out property <bool> visivel: false;
     // Perfil.
@@ -159,6 +172,20 @@ export global Exportacao {
     in-out property <bool> pedindo-saida: false;
     callback edicao-mudou();
     callback descartar-edicao();
+    // Aba 2 (Colunas): as colunas da lista (`ColunaDoPerfil`), o dado escolhido para incluir (índice em
+    // `dados-rotulos`, na ordem de `CampoColuna::TODOS`) e a prévia: os títulos, as linhas e a nota.
+    in property <[ColunaDoPerfil]> colunas: [];
+    in property <[string]> dados-rotulos: [];
+    in property <[string]> dados-explicacoes: [];
+    in-out property <int> dado-escolhido: 0;
+    in property <[string]> previa-titulos: [];
+    in property <[LinhaDaPrevia]> previa-linhas: [];
+    in property <string> previa-nota;
+    callback coluna-incluir(int);
+    callback coluna-tirar(int);
+    callback coluna-mover(int, bool);
+    callback coluna-titulo(int, string);
+    callback coluna-texto(int, string);
 
     callback abrir();
     callback escolher-perfil(int);
@@ -358,7 +385,7 @@ component PainelDoPerfil inherits ScrollView {
                 habilitado: !Exportacao.perfil-de-fabrica;
             }
             Text {
-                text: "As colunas, as camadas do DXF e as etiquetas ficam no arquivo JSON do perfil, na pasta de perfis da empresa.";
+                text: "As camadas do DXF e as etiquetas ficam no arquivo JSON do perfil, na pasta de perfis da empresa.";
                 font-size: 12px;
                 color: Paleta.rotulo;
                 wrap: word-wrap;
@@ -553,6 +580,189 @@ component PainelDoPerfil inherits ScrollView {
     }
 }
 
+// A aba Colunas: as colunas da lista (subir, descer, tirar, título e texto fixo), o que se inclui e a prévia
+// com as três primeiras linhas do projeto aberto. Perfil de fábrica: só se vê.
+component PainelDasColunas inherits VerticalLayout {
+    spacing: 8px;
+    padding-right: 12px;
+    // A altura da lista da última vez que se olhou (ver `changed visible-height` abaixo).
+    property <length> altura-da-lista;
+    // Verdadeiro só entre o clique em "Incluir coluna" com a edição limpa e a próxima mudança de altura da lista.
+    property <bool> incluiu;
+    // Rola a lista até o fim: a coluna nova entra no fim, fora da vista (34px a linha, 4px entre elas).
+    function rolar-ate-o-fim() {
+        lista-das-colunas.content-y = min(0px, lista-das-colunas.visible-height - (Exportacao.colunas.length * 38px - 4px));
+    }
+    if Exportacao.perfil-de-fabrica: Text {
+        text: "Perfil de fábrica: não pode ser alterado. Use \"Duplicar\" e edite a cópia.";
+        font-size: 13px;
+        color: Paleta.ambar-texto;
+        wrap: word-wrap;
+    }
+    lista-das-colunas := ScrollView {
+        vertical-stretch: 1;
+        min-height: 110px;
+        horizontal-scrollbar-policy: always-off;
+        // Só logo depois de "Incluir coluna" com a edição limpa (`incluiu`), quem estava no fim da lista continua no
+        // fim quando a altura muda: aparece o aviso da edição, que encolhe a lista, e o Slint só atualiza a altura
+        // depois do clique. Qualquer outra mudança de altura (por exemplo, a primeira letra num título, que também
+        // mostra o aviso) não rola a lista: quem rolou para outro lugar fica onde está, e a linha digitada não sai
+        // da vista. Mesmo quando não rola, a próxima mudança já não conta como a da inclusão.
+        changed visible-height => {
+            if (root.incluiu && lista-das-colunas.content-y <= min(0px, root.altura-da-lista - (Exportacao.colunas.length * 38px - 4px))) {
+                root.rolar-ate-o-fim();
+            }
+            root.incluiu = false;
+            root.altura-da-lista = lista-das-colunas.visible-height;
+        }
+        VerticalLayout {
+            spacing: 4px;
+            // A barra de rolagem fica à direita: sem esta margem, cobre o botão "Tirar".
+            padding-right: 14px;
+            for c[i] in Exportacao.colunas: HorizontalLayout {
+                height: 34px;
+                spacing: 6px;
+                Text {
+                    text: "\{i + 1}";
+                    width: 28px;
+                    font-family: Paleta.mono;
+                    font-size: 13px;
+                    color: Paleta.rotulo;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: c.dado;
+                    width: 190px;
+                    font-size: 13px;
+                    color: Paleta.texto;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                LineEdit {
+                    text: c.titulo;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    font-size: 13px;
+                    enabled: !Exportacao.perfil-de-fabrica;
+                    edited(t) => { Exportacao.coluna-titulo(i, t); }
+                }
+                if c.tem-texto: LineEdit {
+                    text: c.texto;
+                    width: 160px;
+                    font-size: 13px;
+                    placeholder-text: "texto fixo";
+                    enabled: !Exportacao.perfil-de-fabrica;
+                    edited(t) => { Exportacao.coluna-texto(i, t); }
+                }
+                Botao {
+                    texto: "Subir";
+                    altura: 30px;
+                    compacto: true;
+                    habilitado: !Exportacao.perfil-de-fabrica && i > 0;
+                    clicado => { Exportacao.coluna-mover(i, true); }
+                }
+                Botao {
+                    texto: "Descer";
+                    altura: 30px;
+                    compacto: true;
+                    habilitado: !Exportacao.perfil-de-fabrica && i < Exportacao.colunas.length - 1;
+                    clicado => { Exportacao.coluna-mover(i, false); }
+                }
+                Botao {
+                    texto: "Tirar";
+                    altura: 30px;
+                    compacto: true;
+                    habilitado: !Exportacao.perfil-de-fabrica;
+                    clicado => { Exportacao.coluna-tirar(i); }
+                }
+            }
+        }
+    }
+    // Incluir: o dado (na ordem do sistema, com a explicação ao lado). O dado de uma coluna não se troca:
+    // tira-se uma e inclui-se outra.
+    if !Exportacao.perfil-de-fabrica: HorizontalLayout {
+        spacing: 8px;
+        ComboBox {
+            model: Exportacao.dados-rotulos;
+            current-index <=> Exportacao.dado-escolhido;
+            width: 260px;
+        }
+        Text {
+            text: Exportacao.dados-explicacoes[Exportacao.dado-escolhido];
+            font-size: 12px;
+            color: Paleta.rotulo;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            overflow: elide;
+        }
+        Botao {
+            texto: "Incluir coluna";
+            altura: 32px;
+            clicado => {
+                root.incluiu = !Exportacao.ed-mudou;
+                Exportacao.coluna-incluir(Exportacao.dado-escolhido);
+                root.rolar-ate-o-fim();
+            }
+        }
+    }
+    // Prévia: o que a central recebe nas três primeiras linhas do projeto aberto, salvo ou não.
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: "Como a lista sai (3 primeiras linhas do projeto aberto)";
+            font-size: 13px;
+            font-weight: 600;
+            color: Paleta.texto;
+            vertical-alignment: center;
+        }
+        Text {
+            text: Exportacao.previa-nota;
+            font-size: 12px;
+            color: Paleta.ambar-texto;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            vertical-alignment: center;
+        }
+    }
+    if Exportacao.previa-titulos.length > 0: ScrollView {
+        height: 100px;
+        horizontal-scrollbar-policy: as-needed;
+        vertical-scrollbar-policy: always-off;
+        VerticalLayout {
+            spacing: 0px;
+            HorizontalLayout {
+                height: 20px;
+                spacing: 8px;
+                for titulo in Exportacao.previa-titulos: Text {
+                    text: titulo;
+                    width: 116px;
+                    font-size: 12px;
+                    font-weight: 600;
+                    font-family: Paleta.mono;
+                    color: Paleta.texto;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            for linha in Exportacao.previa-linhas: HorizontalLayout {
+                height: 20px;
+                spacing: 8px;
+                for celula in linha.celulas: Text {
+                    text: celula;
+                    width: 116px;
+                    font-size: 12px;
+                    font-family: Paleta.mono;
+                    color: Paleta.texto;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}
+
 export component TelaExportacao inherits Dialogo {
     largura: 960px;
     altura: 800px;
@@ -641,7 +851,13 @@ export component TelaExportacao inherits Dialogo {
             texto: Exportacao.editando ? "Ver conferência" : "Editar perfil";
             altura: 36px;
             habilitado: !Exportacao.ed-mudou;
-            clicado => { Exportacao.editando = !Exportacao.editando; }
+            // Ao voltar ao editor, a prévia se refaz: o que mudou fora dele (códigos do catálogo) aparece.
+            clicado => {
+                Exportacao.editando = !Exportacao.editando;
+                if (Exportacao.editando) {
+                    Exportacao.edicao-mudou();
+                }
+            }
         }
         Rectangle { horizontal-stretch: 1; }
         if !Exportacao.editando: Botao {
@@ -765,7 +981,8 @@ export component TelaExportacao inherits Dialogo {
         VerticalLayout {
             padding: 12px;
             spacing: 8px;
-            // As abas do editor. A de teste só aparece com algo para testar; a 2 fica para "Colunas".
+            // As abas do editor. A de teste só aparece com algo para testar. A de Colunas põe a prévia na
+            // hora: o clique chama `edicao-mudou`, que a escreve (ver `espelhar_edicao` no Rust).
             HorizontalLayout {
                 spacing: 8px;
                 alignment: start;
@@ -782,6 +999,12 @@ export component TelaExportacao inherits Dialogo {
                     clicado => { Exportacao.aba = 1; }
                 }
                 Botao {
+                    texto: "Colunas";
+                    altura: 32px;
+                    ativo: Exportacao.aba-vista == 2;
+                    clicado => { Exportacao.aba = 2; Exportacao.edicao-mudou(); }
+                }
+                Botao {
                     texto: "Textos";
                     altura: 32px;
                     ativo: Exportacao.aba-vista == 3;
@@ -794,7 +1017,8 @@ export component TelaExportacao inherits Dialogo {
                     clicado => { Exportacao.aba = 4; }
                 }
             }
-            PainelDoPerfil { vertical-stretch: 1; }
+            if Exportacao.aba-vista != 2: PainelDoPerfil { vertical-stretch: 1; }
+            if Exportacao.aba-vista == 2: PainelDasColunas { vertical-stretch: 1; }
             // O que a tela diz da edição: o problema, a mensagem da última ação ou o aviso. Fica fora da
             // rolagem, à vista em qualquer ponto dela.
             if Exportacao.ed-problema != "" || Exportacao.ed-mensagem != "" || Exportacao.ed-aviso != "": Text {
@@ -835,12 +1059,12 @@ export component TelaExportacao inherits Dialogo {
             }
             // Pedido de nome (duplicar ou renomear) e confirmação de remoção.
             // Com mudança não salva, a linha só diz por quê e tem o "Cancelar": sem o campo de nome e sem
-            // o "Confirmar", nada que estava digitado se perde (fica em novo-nome) e o segundo clique no
-            // "Cancelar" não cai sobre "Descartar mudanças".
+            // o "Confirmar", e o segundo clique no "Cancelar" não cai sobre "Descartar mudanças". Reabrir o
+            // pedido refaz o nome.
             if !Exportacao.pedindo-saida && !Exportacao.confirmar-remocao && Exportacao.modo-nome != "": HorizontalLayout {
                 spacing: 8px;
                 Text {
-                    text: Exportacao.ed-mudou ? "Salve ou descarte as mudanças antes." : Exportacao.modo-nome == "duplicar" ? "Nome da cópia" : "Novo nome";
+                    text: Exportacao.ed-mudou ? "Há mudanças não salvas: cancele e salve ou descarte antes." : Exportacao.modo-nome == "duplicar" ? "Nome da cópia" : "Novo nome";
                     font-size: 14px;
                     color: Paleta.texto-suave;
                     vertical-alignment: center;

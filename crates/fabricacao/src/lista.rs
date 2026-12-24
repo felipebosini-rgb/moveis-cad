@@ -604,27 +604,33 @@ fn celula_de_ferragem(coluna: &Coluna, f: &FerragemAgregada, estilo: &Estilo<'_>
 
 /// As linhas da lista (títulos, se o estilo pede; peças; ferragens), com as células como são:
 /// sem escape, sem separador e sem fim de linha. Quem escreve o arquivo e quem copia para colar
-/// partem daqui.
+/// partem daqui. `limite` conta linhas de dados (a de títulos não conta): primeiro as peças,
+/// depois as ferragens, até completar. O agrupamento é o do projeto inteiro, senão a quantidade
+/// sairia errada.
 fn montar_linhas(
     projeto: &Projeto,
     estilo: &Estilo<'_>,
     pecas: &[PecaFabricacao],
     ferragens: &[FerragemAgregada],
+    limite: usize,
 ) -> Vec<Vec<String>> {
     let mut linhas: Vec<Vec<String>> = Vec::new();
     if estilo.cabecalho {
         linhas.push(estilo.colunas.iter().map(|c| c.titulo.clone()).collect());
     }
-    for g in agrupar(pecas, estilo.agrupar) {
+    let mut de_pecas = 0usize;
+    for g in agrupar(pecas, estilo.agrupar).iter().take(limite) {
         linhas.push(
             estilo
                 .colunas
                 .iter()
-                .map(|c| celula_de_peca(projeto, c, &g, estilo))
+                .map(|c| celula_de_peca(projeto, c, g, estilo))
                 .collect(),
         );
+        de_pecas += 1;
     }
-    for f in ferragens.iter().filter(|_| estilo.ferragens) {
+    let restam = limite.saturating_sub(de_pecas);
+    for f in ferragens.iter().filter(|_| estilo.ferragens).take(restam) {
         linhas.push(
             estilo
                 .colunas
@@ -644,7 +650,7 @@ fn escrever(
 ) -> Vec<u8> {
     let sep = estilo.separador;
     let mut texto = String::new();
-    for celulas in montar_linhas(projeto, estilo, pecas, ferragens) {
+    for celulas in montar_linhas(projeto, estilo, pecas, ferragens, usize::MAX) {
         let campos: Vec<String> = celulas.iter().map(|c| escapar(c, sep)).collect();
         texto.push_str(&campos.join(&sep.to_string()));
         texto.push_str(FIM_DE_LINHA);
@@ -707,12 +713,35 @@ pub fn linhas_para_colar(
     ferragens: &[FerragemAgregada],
 ) -> String {
     let mut texto = String::new();
-    for celulas in montar_linhas(projeto, &estilo_do_perfil(perfil), pecas, ferragens) {
+    for celulas in montar_linhas(
+        projeto,
+        &estilo_do_perfil(perfil),
+        pecas,
+        ferragens,
+        usize::MAX,
+    ) {
         let campos: Vec<String> = celulas.iter().map(|c| sem_quebra(c)).collect();
         texto.push_str(&campos.join("\t"));
         texto.push_str(FIM_DE_LINHA);
     }
     texto
+}
+
+/// As primeiras `quantas` linhas de dados da lista (peças e depois ferragens, sem a linha de
+/// títulos), célula por célula, sem escape: a prévia da tela. O perfil pode ainda não passar em
+/// `validar`.
+pub fn primeiras_linhas(
+    projeto: &Projeto,
+    perfil: &Perfil,
+    pecas: &[PecaFabricacao],
+    ferragens: &[FerragemAgregada],
+    quantas: usize,
+) -> Vec<Vec<String>> {
+    let estilo = Estilo {
+        cabecalho: false,
+        ..estilo_do_perfil(perfil)
+    };
+    montar_linhas(projeto, &estilo, pecas, ferragens, quantas)
 }
 
 /// Célula para colar: tabulação e quebras de linha viram espaço; `\r\n` vira um só.

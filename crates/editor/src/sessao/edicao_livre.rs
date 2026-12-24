@@ -1528,18 +1528,18 @@ impl Sessao {
             .find(|eixo| dot(u, inferencia::direcao_do_eixo(&t, *eixo)).abs() > 1.0 - 1e-9)
     }
 
-    /// Se o modelo em edição tem linha-guia ou ponto-guia gravado. `false` se o modelo não abre ou não existe.
-    fn modelo_tem_guias(&self, objeto: Id<ObjetoLivre>) -> bool {
-        self.projeto
-            .modelos_livres()
-            .obter(objeto)
-            .and_then(|o| de_geometria(&o.geometria).ok())
-            .is_some_and(|(m, _)| !modelo_livre::guias::guias(m.modelo()).is_empty())
+    /// Se o modelo em edição tem linha-guia ou ponto-guia gravado. Lê os alvos já prontos (`atualizar_malhas_livres`
+    /// refaz só as malhas que mudaram), sem abrir o modelo a cada chamada. `false` se o modelo não abre ou não existe.
+    fn modelo_tem_guias(&mut self, objeto: Id<ObjetoLivre>) -> bool {
+        self.atualizar_malhas_livres();
+        self.malhas_livres
+            .get(&objeto)
+            .is_some_and(|m| !m.alvos.guias.is_empty())
     }
 
     /// Se o botão "Apagar guias" fica habilitado: dentro do modo, com medida de guia na sessão, ou com guia gravada no
     /// modelo que o projeto pode apagar (fora de só leitura). Fora do modo, `false`.
-    pub fn tem_guias_livres(&self) -> bool {
+    pub fn tem_guias_livres(&mut self) -> bool {
         let Some(objeto) = self.editando_livre() else {
             return false;
         };

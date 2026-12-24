@@ -6,7 +6,7 @@
 
 use vista3d::matematica::{V3, escalar, normalizar, somar};
 
-use crate::medida::{ErroMedida, ler_medida};
+use crate::medida::{ErroMedida, ler_medida, ler_posicao};
 
 /// Por que a caixa não confirmou.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +79,12 @@ impl CaixaDeMedidas {
     /// O valor digitado, em mm (vírgula decimal, "m", "cm", "mm" como a fita de sempre).
     pub fn valor_mm(&self) -> Result<f64, ErroCaixa> {
         ler_medida(&self.texto).map_err(ErroCaixa::Medida)
+    }
+
+    /// O valor digitado com sinal, em mm: zero e negativo valem (o puxar leva a distância para dentro com o sinal). A
+    /// mesma leitura de `valor_mm` nas unidades e no milhar.
+    pub fn valor_com_sinal_mm(&self) -> Result<f64, ErroCaixa> {
+        ler_posicao(&self.texto).map_err(ErroCaixa::Medida)
     }
 
     /// O ponto a `valor` mm do `inicio`, na direção `dir` (qualquer comprimento; só importa o sentido). Com sucesso,

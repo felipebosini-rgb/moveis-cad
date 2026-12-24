@@ -60,6 +60,8 @@ export component Ferr inherits Rectangle {
     in property <bool> habilitada: true;
     in property <bool> dica-abaixo: false;
     in property <bool> compacto: false;
+    // A dica de uma ferramenta desabilitada ganha "· em breve", salvo quando o próprio título já diz onde ela vale.
+    in property <bool> sem-em-breve: false;
     callback clicado();
     width: root.compacto ? 36px : 44px;
     height: root.compacto ? 36px : 44px;
@@ -88,7 +90,7 @@ export component Ferr inherits Rectangle {
         }
         changed has-hover => {
             if (self.has-hover) {
-                Dica.texto = root.habilitada ? root.titulo : root.titulo + " · em breve";
+                Dica.texto = root.habilitada || root.sem-em-breve ? root.titulo : root.titulo + " · em breve";
                 if (root.dica-abaixo) {
                     Dica.x = root.absolute-position.x;
                     Dica.y = root.absolute-position.y + root.height + 4px;

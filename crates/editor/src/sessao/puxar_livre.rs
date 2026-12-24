@@ -228,14 +228,27 @@ fn mm_do_limite_da_porta(metros: f64) -> f64 {
 }
 
 /// Se a captura do cursor é um encosto exato (C3): uma ponta, um meio ou uma aresta que não é do contorno da própria
-/// face, ou uma face paralela à puxada que não é ela. Uma face de outro objeto não tem a normal aqui: vai pelo raio.
+/// face, ou uma face paralela à puxada que não é ela, ou um ponto-guia, ou uma linha-guia no plano da puxada. Uma face de
+/// outro objeto não tem a normal aqui: vai pelo raio.
 fn e_encosto_exato(pecas: &Pecas, pegada: &Pegada, c: &Captura) -> bool {
     match c.tipo {
         TipoCaptura::Ponta | TipoCaptura::Meio | TipoCaptura::Aresta => {
             !do_contorno_da_face(pecas, pegada.face, c.alvo)
         }
-        // Puxar até uma guia (ponto ou linha) é encosto exato, como a ponta.
-        TipoCaptura::PontoGuia | TipoCaptura::Guia => true,
+        // Puxar até um ponto-guia é encosto exato, como a ponta. Até uma linha-guia, só se ela está no plano da puxada
+        // (a direção é perpendicular à normal da face): a reta deitada define a altura. A em pé não define plano, e a
+        // face cai na conta do raio, no milímetro.
+        TipoCaptura::PontoGuia => true,
+        TipoCaptura::Guia => match c.alvo {
+            AlvoDaCaptura::Guia(id) => pecas
+                .alvos
+                .guias
+                .iter()
+                .find(|g| g.id == id)
+                .and_then(|g| g.direcao)
+                .is_some_and(|d| d.dot(pegada.normal).abs() < 1e-6),
+            _ => false,
+        },
         TipoCaptura::Face => match c.alvo {
             AlvoDaCaptura::DoObjeto(AlvoRef::Face(f)) => {
                 f != pegada.face
@@ -273,7 +286,8 @@ pub(crate) fn normal_no_mundo(pecas: &Pecas, normal: DVec3) -> V3 {
 }
 
 /// A distância que o cursor dá (C3), em metros com sinal, sem limite. Dentro da zona morta do clique (B1), zero. Encosto
-/// exato (B2: só se a distância passa da folga): a distância do ponto capturado ao plano do clique. Senão, o ponto da
+/// exato (B2: só se a distância passa da folga): a distância do ponto capturado ao plano do clique. Linha-guia em pé ou
+/// inclinada: a distância do ponto marcado na guia ao plano do clique, arredondada para 1 mm. Senão, o ponto da
 /// normal da face mais perto do raio do cursor, arredondado para 1 mm. `None` se o raio é quase paralelo à normal
 /// (menos de `ANGULO_MINIMO_DO_RAIO_GRAUS`) ou não há raio: quem chama mantém a última.
 pub(crate) fn distancia_do_cursor(
@@ -306,6 +320,16 @@ pub(crate) fn medida_do_cursor(
         // Face do mesmo plano, ou captura que já está na altura do clique: não é encosto (B2), vale o raio.
         if d.abs() > FOLGA_DO_ENCOSTO_M {
             return Some(d);
+        }
+    }
+    // Linha-guia em pé ou inclinada (não foi encosto exato): a altura é a do ponto que o cursor marca na guia, no
+    // milímetro. Pelo raio, o topo ficava longe do que se via (0,798 com o cursor marcado em 0,970).
+    if let Some(c) = captura
+        && c.tipo == TipoCaptura::Guia
+    {
+        let d = (c.ponto_objeto - pegada.clique).dot(pegada.normal);
+        if d.abs() > FOLGA_DO_ENCOSTO_M {
+            return Some((d * 1000.0).round() / 1000.0);
         }
     }
     let (w, h) = pecas.viewport;

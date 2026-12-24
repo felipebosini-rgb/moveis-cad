@@ -24,7 +24,10 @@ mod tabelas;
 pub mod xlsx;
 
 pub use empresa::{CatalogoDaEmpresa, ErroCatalogo, SISTEMA_MARCENARIA_APP, VERSAO_DO_FORMATO};
-pub use ficha::{MedidaDaFicha, fura, medidas_da_regra, nova_conferencia, sujeito_da_quantidade};
+pub use ficha::{
+    MedidaDaFicha, MudancaDaFicha, fura, medidas_da_regra, mudancas_do_item, nova_conferencia,
+    sujeito_da_quantidade,
+};
 pub use planilha::{ErroDeLinha, ErroPlanilha, PlanilhaLida, exportar, modelo_em_branco};
 pub use previa::{LinhaDaPrevia, Previa, TipoDeItem};
 pub use tabelas::{

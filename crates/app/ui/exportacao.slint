@@ -834,21 +834,22 @@ export component TelaExportacao inherits Dialogo {
                 Rectangle { horizontal-stretch: 1; }
             }
             // Pedido de nome (duplicar ou renomear) e confirmação de remoção.
+            // Com mudança não salva, a linha só diz por quê e tem o "Cancelar": sem o campo de nome e sem
+            // o "Confirmar", nada que estava digitado se perde (fica em novo-nome) e o segundo clique no
+            // "Cancelar" não cai sobre "Descartar mudanças".
             if !Exportacao.pedindo-saida && !Exportacao.confirmar-remocao && Exportacao.modo-nome != "": HorizontalLayout {
                 spacing: 8px;
                 Text {
-                    // Com mudança não salva, o "Confirmar" está travado: a linha diz por quê.
                     text: Exportacao.ed-mudou ? "Salve ou descarte as mudanças antes." : Exportacao.modo-nome == "duplicar" ? "Nome da cópia" : "Novo nome";
                     font-size: 14px;
                     color: Paleta.texto-suave;
                     vertical-alignment: center;
                 }
-                LineEdit { text <=> Exportacao.novo-nome; font-size: 14px; max-width: 360px; }
-                Botao {
+                if !Exportacao.ed-mudou: LineEdit { text <=> Exportacao.novo-nome; font-size: 14px; max-width: 360px; }
+                if !Exportacao.ed-mudou: Botao {
                     texto: "Confirmar";
                     altura: 34px;
                     ativo: true;
-                    habilitado: !Exportacao.ed-mudou;
                     clicado => { Exportacao.confirmar-nome(Exportacao.modo-nome, Exportacao.novo-nome); }
                 }
                 Botao {

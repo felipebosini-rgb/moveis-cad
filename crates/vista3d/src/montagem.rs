@@ -551,8 +551,8 @@ pub fn montar_anotacoes(linhas: &[Linha3d], origem: V3, vp: &Mat4) -> Vec<Vertic
 const FOLGA_DA_TELA: f64 = 2.0;
 
 /// Corta o segmento `a`–`b` (já relativo à origem) nas faces do volume de visão, com a folga de
-/// [`FOLGA_DA_TELA`] nos lados, para nenhuma ponta ficar atrás da câmera. A placa não desenha pontos
-/// a dezenas de milhares de pixels: sem o corte, uma ponta assim faz a linha inteira sumir.
+/// [`FOLGA_DA_TELA`] nos lados, para nenhuma ponta ficar atrás da câmera. Uma ponta assim cai a
+/// dezenas de milhares de pixels, e o desenho por software (medido no llvmpipe) some com a linha.
 /// Devolve `None` se o trecho não cabe na vista, ou se alguma coordenada não é finita.
 fn aparar_na_vista(vp: &Mat4, a: V3, b: V3) -> Option<(V3, V3)> {
     let ca = recortar(vp, a);
@@ -847,6 +847,16 @@ mod testes {
             (-1e-9 * c[3]..=(1.0 + 1e-9) * c[3]).contains(&c[2]),
             "profundidade fora do volume: {c:?}"
         );
+    }
+
+    #[test]
+    fn linha_que_passa_pelo_olho_e_cortada_no_plano_de_perto() {
+        let vp = vp_da_camera([0.0; 3]);
+        // Pelo centro da tela, da origem até atrás do olho: só o plano de perto (10 mm) corta.
+        let (_, pb) = aparar_na_vista(&vp, [0.0; 3], [0.0, -3000.0, 3000.0]).expect("cabe");
+        let c = recortar(&vp, pb);
+        assert!((c[3] - 10.0).abs() < 1e-6, "ponta com w {}", c[3]);
+        assert!(c[2].abs() < 1e-6, "profundidade {}", c[2]);
     }
 
     #[test]

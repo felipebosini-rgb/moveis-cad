@@ -1,5 +1,6 @@
 //! Modo de edição do modelo livre (PR 2A): entrar por dentro de um modelo livre, escolher faces, arestas e
-//! pontas, marcar medidas e sair. **Nada muda a geometria nesta etapa**: o desenho é da 2B e o puxar, da 2C.
+//! pontas, marcar medidas e sair. **A geometria não muda nesta etapa**: o desenho é da 2B e o puxar, da 2C. A Trena,
+//! dentro do modo, cria linhas-guia e pontos-guia: ficam gravados no modelo, mas não são geometria.
 //!
 //! **Entrada.** Duplo clique num modelo livre com a ferramenta Selecionar (`duplo_clique`). Entrar, escolher e
 //! sair não passam pelo histórico e não mudam a versão do projeto.
@@ -1525,6 +1526,49 @@ impl Sessao {
         EixoMundo::TODOS
             .into_iter()
             .find(|eixo| dot(u, inferencia::direcao_do_eixo(&t, *eixo)).abs() > 1.0 - 1e-9)
+    }
+
+    /// Se o modelo em edição tem linha-guia ou ponto-guia gravado. `false` se o modelo não abre ou não existe.
+    fn modelo_tem_guias(&self, objeto: Id<ObjetoLivre>) -> bool {
+        self.projeto
+            .modelos_livres()
+            .obter(objeto)
+            .and_then(|o| de_geometria(&o.geometria).ok())
+            .is_some_and(|(m, _)| !modelo_livre::guias::guias(m.modelo()).is_empty())
+    }
+
+    /// Se o botão "Apagar guias" fica habilitado: dentro do modo, com medida de guia na sessão, ou com guia gravada no
+    /// modelo que o projeto pode apagar (fora de só leitura). Fora do modo, `false`.
+    pub fn tem_guias_livres(&self) -> bool {
+        let Some(objeto) = self.editando_livre() else {
+            return false;
+        };
+        !self.guias.is_empty() || (!self.somente_leitura && self.modelo_tem_guias(objeto))
+    }
+
+    /// O comando "Apagar guias": tira do modelo em edição todas as linhas-guia e pontos-guia, num passo, e as medidas da
+    /// sessão. Sem modo aberto, não faz nada. A medida em andamento não muda. Em só leitura, o modelo não é mexido: as
+    /// medidas saem, e a frase diz que as guias dele ficam.
+    pub fn apagar_guias_livres(&mut self) {
+        let Some(objeto) = self.editando_livre() else {
+            return;
+        };
+        self.mensagem.clear();
+        self.limpar_guias();
+        if self.somente_leitura {
+            if self.modelo_tem_guias(objeto) {
+                self.mensagem =
+                    "Projeto só para leitura: as linhas-guia do modelo ficam.".to_owned();
+            }
+            return;
+        }
+        if let Err(erro) = self.gravar_acao_livre(objeto, "Apagar guias", |m| {
+            modelo_livre::guias::apagar_todas_as_guias(m)
+                .map(|n| (n, n > 0))
+                .map_err(texto_do_erro_de_guia)
+        }) {
+            self.mensagem = erro.to_string();
+        }
     }
 
     /// A linha pontilhada da referência até a medida em andamento, quando a captura é um alinhado (ela anda na reta

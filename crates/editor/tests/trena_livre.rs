@@ -1015,3 +1015,77 @@ fn borracha_marca_a_guia_na_cor_da_borracha_e_esc_no_meio_cancela() {
         );
     }
 }
+
+/// B8, prova 6 ("Apagar guias"): com três guias (duas linhas e um ponto-guia), o comando tira as três num passo; o
+/// Ctrl+Z devolve as três; sem guia, não há passo. `tem_guias_livres` é verdadeiro antes, falso depois e falso fora do
+/// modo.
+#[test]
+fn apagar_guias_tira_as_tres_num_passo_e_o_ctrl_z_devolve() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |_| {});
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        criar_guia_em_250(&mut s, id);
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        clicar_capturando(&mut s, id, v(0.45, 0.0, 0.4), TipoCaptura::Face);
+        clicar_a_2px(&mut s, id, v(0.0, 0.0, 0.72), TipoCaptura::Ponta);
+        clicar_capturando(&mut s, id, v(0.5, 0.0, 0.6), TipoCaptura::Face);
+        assert_eq!(guias_do_projeto(&s, id).len(), 3, "{nome}: três guias");
+        assert!(s.tem_guias_livres(), "{nome}: tem guia antes");
+
+        let versao = s.versao_do_projeto();
+        s.apagar_guias_livres();
+        assert!(guias_do_projeto(&s, id).is_empty(), "{nome}: as três saem");
+        assert!(s.guias().is_empty(), "{nome}: as medidas da sessão saem");
+        assert_eq!(s.versao_do_projeto(), versao + 1, "{nome}: um passo");
+        assert!(!s.tem_guias_livres(), "{nome}: sem guia depois");
+
+        s.desfazer();
+        assert_eq!(
+            guias_do_projeto(&s, id).len(),
+            3,
+            "{nome}: o Ctrl+Z devolve as três"
+        );
+
+        s.apagar_guias_livres();
+        let versao = s.versao_do_projeto();
+        s.apagar_guias_livres();
+        assert_eq!(s.versao_do_projeto(), versao, "{nome}: sem guia, sem passo");
+
+        s.fechar_modo();
+        assert!(!s.tem_guias_livres(), "{nome}: fora do modo, falso");
+    }
+}
+
+/// B8, prova 7 (resto, com só leitura): com guia já gravada no modelo, "Apagar guias" não a tira, limpa as medidas da
+/// sessão e a frase diz que as guias do modelo ficam; depois disso `tem_guias_livres` é falso.
+#[test]
+fn so_leitura_apagar_guias_nao_tira_a_guia_do_modelo() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |_| {});
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        criar_guia_em_250(&mut s, id);
+        assert_eq!(guias_do_projeto(&s, id).len(), 1, "{nome}");
+        s.definir_somente_leitura(true);
+        let versao = s.versao_do_projeto();
+
+        s.apagar_guias_livres();
+        assert_eq!(
+            guias_do_projeto(&s, id).len(),
+            1,
+            "{nome}: a guia do modelo fica"
+        );
+        assert!(s.guias().is_empty(), "{nome}: as medidas da sessão saem");
+        assert_eq!(
+            s.mensagem(),
+            "Projeto só para leitura: as linhas-guia do modelo ficam.",
+            "{nome}"
+        );
+        assert_eq!(s.versao_do_projeto(), versao, "{nome}: sem passo");
+        assert!(
+            !s.tem_guias_livres(),
+            "{nome}: sem medida e só leitura, falso"
+        );
+    }
+}

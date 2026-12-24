@@ -2049,6 +2049,10 @@ fn main() {
         e.projeto.sessao.sair_da_edicao_livre();
         redesenhar(&app, e);
     });
+    ligar!(on_apagar_guias, |app, e| {
+        e.projeto.sessao.apagar_guias_livres();
+        redesenhar(&app, e);
+    });
     ligar!(on_concluir_edicao, |app, e| {
         e.elevacao.sair(&mut e.projeto.sessao);
         depois_da_edicao(&app, e);
@@ -3712,6 +3716,17 @@ mod testes {
     /// B2: todo overlay da raiz do `principal.slint` (uma linha `    if <tela>: Tela/Painel/Dialogo`) tem de estar na
     /// checagem `algum_dialogo_aberto`, que decide se a vista 3D e a planta recebem as teclas. Um diálogo novo sem a
     /// checagem falha aqui, em vez de deixar o Delete apagar o objeto atrás dele.
+    /// O botão "Apagar guias" da tela chama o callback `apagar-guias`, e o `main.rs` o liga ao comando.
+    #[test]
+    fn apagar_guias_do_botao_chega_ao_comando() {
+        let principal = include_str!("../ui/principal.slint");
+        let codigo = include_str!("main.rs");
+        assert!(principal.contains("callback apagar-guias();"));
+        assert!(principal.contains("root.apagar-guias();"));
+        assert!(principal.contains("in property <bool> livre-tem-guias;"));
+        assert!(codigo.contains("ligar!(on_apagar_guias"));
+    }
+
     #[test]
     fn todo_overlay_da_raiz_do_principal_esta_na_checagem_de_dialogo() {
         let principal = include_str!("../ui/principal.slint");

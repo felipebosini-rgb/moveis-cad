@@ -497,7 +497,7 @@ await bloco('croqui', async (contexto, erros) => {
   confere(await botaoDaFaixa(pagina, 'Projeto-novo').isVisible(), 'o projeto novo aparece na faixa como "Projeto-novo"');
   await pagina.waitForSelector('p.dica-folha', { timeout: 20_000 });
   // A dica é a da caneta, ou a da caneta e do dedo quando "Desenhar com o dedo" está ligado (ver S2, abaixo).
-  confere(/^Desenhe as paredes com a caneta( ou o dedo)?\. Elas saem retas\.$/.test((await pagina.innerText('p.dica-folha')).trim()), 'a dica do projeto vazio aparece na folha');
+  confere(/^Desenhe as paredes com a caneta( ou o dedo)?\. Elas saem retas\.\nArco na parede vira porta, retângulo vira janela, rabisco apaga\.$/.test((await pagina.innerText('p.dica-folha')).trim()), 'a dica do projeto vazio aparece na folha, com a segunda linha dos gestos (PR 6b)');
   await esperarRodape(pagina, 'Guardado só neste iPad');
   await capturar(pagina, 'croqui-vazio.png');
 
@@ -1419,8 +1419,9 @@ await bloco('dica do dedo', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina);
   const botao = pagina.getByRole('button', { name: 'Desenhar com o dedo', exact: true });
-  const SO_CANETA = 'Desenhe as paredes com a caneta. Elas saem retas.';
-  const COM_DEDO = 'Desenhe as paredes com a caneta ou o dedo. Elas saem retas.';
+  const GESTOS = 'Arco na parede vira porta, retângulo vira janela, rabisco apaga.';
+  const SO_CANETA = `Desenhe as paredes com a caneta. Elas saem retas.\n${GESTOS}`;
+  const COM_DEDO = `Desenhe as paredes com a caneta ou o dedo. Elas saem retas.\n${GESTOS}`;
   const conferir = async (rotulo) => {
     const pressionado = (await botao.getAttribute('aria-pressed')) === 'true';
     const dica = await pagina.locator('p.dica-folha').innerText().catch(() => null);
@@ -2628,6 +2629,571 @@ await bloco('C2 S8: painel com erro de 4 linhas, deitado e em pé', async (conte
   await pagina.setViewportSize({ width: 820, height: 1180 });
   await pagina.waitForTimeout(400);
   await capturar(pagina, 'c2-s8-erro-em-pe.png');
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// PR 6b: gestos da caneta na ferramenta Parede. Arco na parede vira porta, retângulo na parede vira janela,
+// rabisco apaga; "Era parede" desfaz a leitura errada com um toque; a dica e a ajuda "Como desenhar".
+// Os traços são de caneta (`pen`), salvo o bloco do dedo. Os arcos e os rabiscos são gerados em mm.
+// ---------------------------------------------------------------------------------------------------------
+
+// Um arco de `a` a `b` (mm) que passa a `altura` da corda, do lado da normal positiva (`paraMais`) ou do outro.
+// A mesma conta do arco do teste de `croqui::gestos`: as pontas são exatas e a amostra é a cada 10 graus.
+function arcoEntre(a, b, altura, paraMais) {
+  const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+  const c = Math.hypot(dx, dy);
+  const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  let n = [-dy / c, dx / c];
+  if ((n[1] < 0) === paraMais) n = [-n[0], -n[1]];
+  const apice = [m[0] + n[0] * altura, m[1] + n[1] * altura];
+  const r = (c * c / 4 + altura * altura) / (2 * altura);
+  const centro = [apice[0] - n[0] * r, apice[1] - n[1] * r];
+  const ang = (p) => Math.atan2(p[1] - centro[1], p[0] - centro[0]);
+  const tau = 2 * Math.PI;
+  const mod = (v) => ((v % tau) + tau) % tau;
+  const [ta, tb, tm] = [ang(a), ang(b), ang(apice)];
+  const ccw = mod(tb - ta);
+  const varredura = mod(tm - ta) <= ccw ? ccw : ccw - tau;
+  const passos = 2 * Math.max(1, Math.ceil((Math.abs(varredura) * 180) / Math.PI / 10));
+  const saida = [];
+  for (let i = 0; i <= passos; i++) {
+    if (i === 0) saida.push(a);
+    else if (i === passos) saida.push(b);
+    else {
+      const t = ta + (varredura * i) / passos;
+      saida.push([centro[0] + r * Math.cos(t), centro[1] + r * Math.sin(t)]);
+    }
+  }
+  return saida;
+}
+
+// Um rabisco de `passadas` trechos (7): os vértices vão de `inicio` a `fim` e alternam `amplitude` para um e
+// para o outro lado do vetor `eixo`. Cada trecho cruza a parede que está no caminho.
+function rabisco(inicio, fim, eixo, amplitude, passadas = 7) {
+  const saida = [];
+  for (let i = 0; i <= passadas; i++) {
+    const t = i / passadas;
+    const sinal = i % 2 === 0 ? 1 : -1;
+    saida.push([
+      inicio[0] + (fim[0] - inicio[0]) * t + eixo[0] * amplitude * sinal,
+      inicio[1] + (fim[1] - inicio[1]) * t + eixo[1] * amplitude * sinal,
+    ]);
+  }
+  return saida;
+}
+
+// Contagens do projeto exportado (o que um gesto muda: paredes e aberturas).
+const contagemDoArquivo = (exportado) => ({
+  paredes: Object.keys(exportado.paredes).length,
+  aberturas: Object.keys(exportado.aberturas ?? {}).length,
+});
+const mesmaContagem = (a, b) => a.paredes === b.paredes && a.aberturas === b.aberturas;
+const botaoEraParede = (pagina) => pagina.locator('.faixa-acao', { hasText: 'Era parede' });
+const desfazer = (pagina) => pagina.getByRole('button', { name: /^Desfazer/ }).click();
+
+// Espera o painel "Porta na parede" (ou janela) e fecha com "Fechar", para a folha ficar limpa.
+async function fecharPainelDaAbertura(pagina) {
+  await pagina.getByRole('button', { name: 'Fechar', exact: true }).click().catch(() => {});
+  await pagina.waitForSelector('section[aria-label$="na parede"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+}
+
+// Sala de 4 x 3 m: o arco de 900 mm na parede de baixo, para dentro da sala (y = -1500, x de -1100 a -200).
+const ARCO_PORTA_DENTRO = () => arcoEntre([-1100, -1500], [-200, -1500], 270, true);
+// O retângulo de uma janela sobre a parede `w` do arquivo: 1200 mm ao longo, centrado no corpo da parede (o
+// corpo fica do lado que `lado_referencia` diz: "esquerdo" é à direita do sentido início -> fim), e `margem`
+// mm além de cada face. Com o retângulo centrado no traço, o reconhecedor recusa (o centro sai do corpo).
+function retanguloSobre(w, aoLongo = 1200, margem = 80) {
+  const [dx, dy] = [w.fim.x - w.inicio.x, w.fim.y - w.inicio.y];
+  const comp = Math.hypot(dx, dy);
+  const u = [dx / comp, dy / comp];
+  const direita = [dy / comp, -dx / comp];
+  const sinal = w.lado_referencia === 'esquerdo' ? 1 : w.lado_referencia === 'direito' ? -1 : 0;
+  const meio = [
+    (w.inicio.x + w.fim.x) / 2 + direita[0] * sinal * (w.espessura / 2),
+    (w.inicio.y + w.fim.y) / 2 + direita[1] * sinal * (w.espessura / 2),
+  ];
+  const ponto = (s, n) => [meio[0] + u[0] * s + direita[0] * n, meio[1] + u[1] * s + direita[1] * n];
+  const [s, n] = [aoLongo / 2, w.espessura / 2 + margem];
+  return [ponto(-s, -n), ponto(s, -n), ponto(s, n), ponto(-s, n), ponto(-s, -n)];
+}
+const RABISCO_NA_PORTA = () => rabisco([-1000, -1500], [-300, -1500], [0, 1], 300);
+const RABISCO_NA_PAREDE_SEM_PORTA = () => rabisco([300, -1500], [1000, -1500], [0, 1], 300);
+
+await bloco('PR6b arco vira porta: faixa, painel, lado e dobradiça no arquivo, e um Desfazer', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Gesto-porta');
+  await salaComDivisoria(pagina, { divisoria: false });
+  const antes = contagemDoArquivo(await exportarProjeto(pagina));
+  await tracar(pagina, ARCO_PORTA_DENTRO());
+  confere(await esperarAvisoDaFolha(pagina, 'Porta de 900 mm.'), '(PR6b) o arco na parede vira porta, e a faixa diz "Porta de 900 mm."');
+  confere((await pagina.locator('section[aria-label="Porta na parede"]').count()) === 1, '(PR6b) a porta abre o painel dela, selecionada');
+  confere(await botaoEraParede(pagina).isVisible(), '(PR6b) a faixa oferece "Era parede" ao lado da frase');
+  const botaoFaixa = await botaoEraParede(pagina).evaluate((e) => ({ alvo: e.getBoundingClientRect().height, toque: getComputedStyle(e).pointerEvents, faixa: getComputedStyle(e.closest('.faixa-folha')).pointerEvents }));
+  confere(botaoFaixa.alvo >= 44 && botaoFaixa.toque === 'auto' && botaoFaixa.faixa === 'none', `(PR6b) "Era parede" tem 44 px e só ele recebe toque (${JSON.stringify(botaoFaixa)})`);
+  await capturar(pagina, 'pr6b-porta-por-arco.png');
+  const com = await exportarProjeto(pagina);
+  const portas = Object.values(com.aberturas);
+  confere(portas.length === 1 && portas[0].tipo === 'porta' && portas[0].largura === 900, `(PR6b) a porta entra no arquivo com 900 mm (${JSON.stringify(portas.map((a) => [a.tipo, a.largura]))})`);
+  const sentidoA = portas[0].sentido;
+  await fecharPainelDaAbertura(pagina);
+  await desfazer(pagina);
+  confere(mesmaContagem(contagemDoArquivo(await exportarProjeto(pagina)), antes), '(PR6b) um Desfazer tira a porta inteira e volta às paredes de antes');
+  // Mesmo arco, traçado ao contrário: a dobradiça tem de trocar de ponta, e o lado em que a porta abre não.
+  await tracar(pagina, arcoEntre([-200, -1500], [-1100, -1500], 270, true), { id: 2 });
+  confere(await esperarAvisoDaFolha(pagina, 'Porta de 900 mm.'), '(PR6b) o mesmo arco ao contrário também vira porta');
+  const ao_contrario = Object.values((await exportarProjeto(pagina)).aberturas)[0].sentido;
+  confere(ao_contrario.dobradica !== sentidoA.dobradica && ao_contrario.abre_para_referencia === sentidoA.abre_para_referencia, `(PR6b) traçado ao contrário: a dobradiça troca de lado e o lado de abrir fica (${JSON.stringify(sentidoA)} -> ${JSON.stringify(ao_contrario)})`);
+  await fecharPainelDaAbertura(pagina);
+  await desfazer(pagina);
+  // Arco do outro lado da parede (para fora da sala): o lado em que a porta abre tem de trocar.
+  await tracar(pagina, arcoEntre([-1100, -1500], [-200, -1500], 270, false), { id: 3 });
+  confere(await esperarAvisoDaFolha(pagina, 'Porta de 900 mm.'), '(PR6b) o arco para fora da sala também vira porta');
+  const para_fora = Object.values((await exportarProjeto(pagina)).aberturas)[0].sentido;
+  confere(para_fora.abre_para_referencia !== sentidoA.abre_para_referencia && para_fora.dobradica === sentidoA.dobradica, `(PR6b) arco do outro lado: o lado de abrir troca e a dobradiça fica (${JSON.stringify(sentidoA)} -> ${JSON.stringify(para_fora)})`);
+});
+
+await bloco('PR6b Era parede da porta, da janela e do apagar', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Era-parede');
+  await salaComDivisoria(pagina, { divisoria: false });
+  const antes = contagemDoArquivo(await exportarProjeto(pagina));
+  // Porta lida por engano: "Era parede" tira a porta e cria as paredes com o mesmo traço.
+  await tracar(pagina, ARCO_PORTA_DENTRO());
+  await esperarAvisoDaFolha(pagina, 'Porta de 900 mm.');
+  await fecharPainelDaAbertura(pagina);
+  await botaoEraParede(pagina).click();
+  await pagina.waitForTimeout(300);
+  const depoisPorta = contagemDoArquivo(await exportarProjeto(pagina));
+  confere(depoisPorta.aberturas === 0 && depoisPorta.paredes > antes.paredes, `(PR6b) Era parede da porta: sem porta e com paredes novas (${JSON.stringify(antes)} -> ${JSON.stringify(depoisPorta)})`);
+  confere((await botaoEraParede(pagina).count()) === 0, '(PR6b) depois do Era parede o botão some');
+  // Um Desfazer volta ao que era antes: o passo da porta saiu, e as paredes do Era parede são o passo seguinte.
+  await desfazer(pagina);
+  confere(mesmaContagem(contagemDoArquivo(await exportarProjeto(pagina)), antes), '(PR6b) um Desfazer depois do Era parede volta ao que era antes da porta');
+  // Janela lida por engano: o mesmo.
+  const sala_antes = await exportarProjeto(pagina);
+  const parede_leste = Object.values(sala_antes.paredes).find((w) => Math.abs(w.fim.x - w.inicio.x) < 1 && Math.abs(w.fim.y - w.inicio.y) >= 3000);
+  confere(Boolean(parede_leste), '(PR6b) a sala tem uma parede de 3 m ou mais, para a janela');
+  await tracar(pagina, retanguloSobre(parede_leste), { id: 2 });
+  confere(await esperarAvisoDaFolha(pagina, 'Janela de 1200 mm.'), '(PR6b) o retângulo na parede vira janela, e a faixa diz "Janela de 1200 mm."');
+  await capturar(pagina, 'pr6b-janela-por-retangulo.png');
+  const janela = Object.values((await exportarProjeto(pagina)).aberturas);
+  confere(janela.length === 1 && janela[0].tipo === 'janela' && janela[0].largura === 1200, `(PR6b) a janela entra no arquivo com 1200 mm (${JSON.stringify(janela.map((a) => [a.tipo, a.largura]))})`);
+  await botaoEraParede(pagina).click();
+  await pagina.waitForTimeout(300);
+  // O Era parede desfaz a janela (sem passo novo para trás). O retângulo sobre a parede que já existe não cria
+  // parede: a faixa diz o motivo do croqui, e a sala fica como antes da janela (a janela não volta por desfazer).
+  confere(Object.keys((await exportarProjeto(pagina)).aberturas).length === 0, '(PR6b) Era parede da janela tira a janela');
+  confere(await esperarAvisoDaFolha(pagina, 'Era parede: a abertura saiu. Traço curto demais: a parede precisa ter pelo menos 100 mm.'), '(PR6b) o Era parede da janela diz que a abertura saiu e o motivo do croqui (o retângulo fino não vira parede)');
+  confere(mesmaContagem(contagemDoArquivo(await exportarProjeto(pagina)), antes), '(PR6b) o Era parede da janela volta à sala: sem janela e sem parede nova');
+  // Apagar lido por engano: um traço solto, apagado pelo rabisco, volta com "Era parede".
+  await tracar(pagina, [[-1000, -1000], [-1000, -200]], { id: 3 });
+  const com_parede_solta = contagemDoArquivo(await exportarProjeto(pagina));
+  await tracar(pagina, rabisco([-1000, -950], [-1000, -250], [1, 0], 300), { id: 4 });
+  confere(await esperarAvisoDaFolha(pagina, 'Parede apagada.'), '(PR6b) o rabisco sobre a parede solta apaga e a faixa diz "Parede apagada."');
+  const apagada = contagemDoArquivo(await exportarProjeto(pagina));
+  confere(apagada.paredes === com_parede_solta.paredes - 1, `(PR6b) a parede solta sai (${com_parede_solta.paredes} -> ${apagada.paredes})`);
+  await botaoEraParede(pagina).click();
+  await pagina.waitForTimeout(300);
+  const volta = contagemDoArquivo(await exportarProjeto(pagina));
+  confere(volta.paredes > apagada.paredes, `(PR6b) Era parede do apagar: a parede volta e o traço vira paredes (${apagada.paredes} -> ${volta.paredes})`);
+  confere((await botaoEraParede(pagina).count()) === 0, '(PR6b) depois do Era parede do apagar o botão some');
+  // Um Desfazer depois do Era parede tira só as paredes novas: a contagem volta à de com a parede solta.
+  await desfazer(pagina);
+  await pagina.waitForTimeout(300);
+  const desfeito = contagemDoArquivo(await exportarProjeto(pagina));
+  confere(mesmaContagem(desfeito, com_parede_solta), `(PR6b) um Desfazer depois do Era parede do apagar volta à contagem de com a parede solta (${JSON.stringify(com_parede_solta)} -> ${JSON.stringify(desfeito)})`);
+});
+
+await bloco('PR6b rabisco em parede com porta: pergunta, Cancelar não muda, Era parede no painel', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Rabisco-pergunta');
+  await salaComDivisoria(pagina, { divisoria: true });
+  await ferramenta(pagina, 'Porta').click();
+  await tocarMm(pagina, 0, 0);
+  await fecharPainelDaAbertura(pagina);
+  await ferramenta(pagina, 'Parede').click();
+  const antes = contagemDoArquivo(await exportarProjeto(pagina));
+  confere(antes.aberturas === 1, `(PR6b) a porta na divisória está lá (${antes.aberturas})`);
+  // Rabisco na divisória, fora do vão da porta (y de -1000 a -600): a parede é o alvo, e ela tem uma porta.
+  await tracar(pagina, rabisco([0, -1000], [0, -600], [1, 0], 300), { id: 5 });
+  confere(await pagina.waitForSelector('section[aria-label="Confirmar apagar"]', { timeout: 5_000 }).then(() => true, () => false), '(PR6b) rabisco em parede com porta pergunta antes de apagar');
+  const frases = await pagina.$$eval('section[aria-label="Confirmar apagar"] .painel-frase', (els) => els.map((e) => e.textContent));
+  confere(frases.includes('1 abertura sai junto.'), `(PR6b) a pergunta diz que a porta sai junto (${JSON.stringify(frases)})`);
+  await capturar(pagina, 'pr6b-rabisco-perguntando.png');
+  await pagina.getByRole('button', { name: 'Cancelar', exact: true }).click();
+  confere(mesmaContagem(contagemDoArquivo(await exportarProjeto(pagina)), antes), '(PR6b) Cancelar não muda nada');
+  await tracar(pagina, rabisco([0, -1000], [0, -600], [1, 0], 300), { id: 6 });
+  await pagina.waitForSelector('section[aria-label="Confirmar apagar"]', { timeout: 5_000 });
+  await pagina.locator('section[aria-label="Confirmar apagar"]').getByRole('button', { name: 'Era parede', exact: true }).click();
+  await pagina.waitForTimeout(300);
+  const depois = contagemDoArquivo(await exportarProjeto(pagina));
+  confere(depois.aberturas === 1 && depois.paredes > antes.paredes, `(PR6b) "Era parede" no painel não apaga nada e cria as paredes do traço (${JSON.stringify(antes)} -> ${JSON.stringify(depois)})`);
+});
+
+await bloco('PR6b Apagar do painel leva a porta, e um Desfazer volta tudo', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Apagar-porta');
+  await salaComDivisoria(pagina, { divisoria: true });
+  await ferramenta(pagina, 'Porta').click();
+  await tocarMm(pagina, 0, 0);
+  await fecharPainelDaAbertura(pagina);
+  await ferramenta(pagina, 'Parede').click();
+  const antes = contagemDoArquivo(await exportarProjeto(pagina));
+  await tracar(pagina, rabisco([0, -1000], [0, -600], [1, 0], 300), { id: 7 });
+  await pagina.waitForSelector('section[aria-label="Confirmar apagar"]', { timeout: 5_000 });
+  await pagina.locator('section[aria-label="Confirmar apagar"]').getByRole('button', { name: 'Apagar', exact: true }).click();
+  await pagina.waitForTimeout(300);
+  confere(await esperarAvisoDaFolha(pagina, 'Parede apagada.'), '(PR6b) Apagar da pergunta: a faixa diz "Parede apagada."');
+  const depois = contagemDoArquivo(await exportarProjeto(pagina));
+  confere(depois.paredes === antes.paredes - 1 && depois.aberturas === 0, `(PR6b) a parede e a porta que saía junto somem (${JSON.stringify(antes)} -> ${JSON.stringify(depois)})`);
+  await desfazer(pagina);
+  confere(mesmaContagem(contagemDoArquivo(await exportarProjeto(pagina)), antes), '(PR6b) um Desfazer volta a parede e a porta');
+});
+
+await bloco('PR6b rabisco sobre a porta apaga a porta, e Era parede a devolve', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Apagar-so-a-porta');
+  await salaComDivisoria(pagina, { divisoria: false });
+  await tracar(pagina, ARCO_PORTA_DENTRO());
+  await esperarAvisoDaFolha(pagina, 'Porta de 900 mm.');
+  await fecharPainelDaAbertura(pagina);
+  const com = contagemDoArquivo(await exportarProjeto(pagina));
+  await tracar(pagina, RABISCO_NA_PORTA(), { id: 8 });
+  confere(await esperarAvisoDaFolha(pagina, 'Porta apagada.'), '(PR6b) rabisco sobre a porta apaga a porta: "Porta apagada."');
+  const sem = contagemDoArquivo(await exportarProjeto(pagina));
+  confere(sem.aberturas === 0 && sem.paredes === com.paredes, `(PR6b) só a porta sai, as paredes ficam (${JSON.stringify(com)} -> ${JSON.stringify(sem)})`);
+  await botaoEraParede(pagina).click();
+  await pagina.waitForTimeout(300);
+  const de_volta = contagemDoArquivo(await exportarProjeto(pagina));
+  confere(de_volta.aberturas === 1, `(PR6b) Era parede devolve a porta com o desfazer do apagar (${JSON.stringify(de_volta)})`);
+});
+
+await bloco('PR6b recusa: gesto que não cabe não muda nada e não cria parede', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Recusa-gesto');
+  await salaComDivisoria(pagina, { divisoria: false });
+  // Um traço solto de 800 mm (parede) e um arco de 900 mm de corda sobre ele: a porta não cabe no trecho.
+  await tracar(pagina, [[-1000, -1000], [-1000, -200]]);
+  const com = contagemDoArquivo(await exportarProjeto(pagina));
+  await tracar(pagina, arcoEntre([-1000, -1050], [-1000, -150], 270, false), { id: 2 });
+  await pagina.waitForTimeout(400);
+  const aviso = await avisoDaFolha(pagina);
+  confere(aviso !== null && aviso.includes('não cabe nesse trecho'), `(PR6b) o gesto que não cabe mostra a frase da recusa (${JSON.stringify(aviso)})`);
+  confere((await botaoEraParede(pagina).count()) === 1, '(S1) a recusa também oferece "Era parede"');
+  const depois = contagemDoArquivo(await exportarProjeto(pagina));
+  confere(mesmaContagem(depois, com), `(PR6b) a recusa não muda nada (${JSON.stringify(com)} -> ${JSON.stringify(depois)})`);
+});
+
+await bloco('PR6b sala desenhada continua sala; com a ferramenta Porta, o traço segue como hoje', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Sala-continua');
+  await tracar(pagina, RETANGULO);
+  await ajustar(pagina);
+  await pagina.waitForSelector('g.cotas g.cota', { timeout: 10_000 });
+  const sala = await contagem(pagina);
+  confere(sala.paredes === 4 && sala.comodos === 1, `(PR6b) um retângulo desenhado continua sala: 4 paredes e 1 cômodo (${sala.paredes} e ${sala.comodos})`);
+  await tracar(pagina, DIVISORIA, { id: 2 });
+  const dividida = await contagem(pagina);
+  confere(dividida.paredes === 5 && dividida.comodos === 2, `(PR6b) a divisória continua parede: 5 paredes e 2 cômodos (${dividida.paredes} e ${dividida.comodos})`);
+  // Exportar vai à Planta e volta zerando a ferramenta (ver o README): a ferramenta Porta é escolhida depois.
+  const antes = contagemDoArquivo(await exportarProjeto(pagina));
+  await ferramenta(pagina, 'Porta').click();
+  await tracar(pagina, ARCO_PORTA_DENTRO(), { id: 3 });
+  confere(await esperarAvisoDaFolha(pagina, 'Toque na parede em que a porta fica.'), '(PR6b) com a ferramenta Porta ligada, o traço não vira porta: a faixa diz o que fazer como antes');
+  const depois = contagemDoArquivo(await exportarProjeto(pagina));
+  confere(mesmaContagem(depois, antes), `(PR6b) com a ferramenta Porta, o traço não cria nada (${JSON.stringify(antes)} -> ${JSON.stringify(depois)})`);
+});
+
+await bloco('PR6b obra do desktop sem nível: arco vira porta sem criar nível', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setInputFiles('input[type=file]', [arquivo('obra.axarq', OBRA_BYTES)]);
+  await esperarTexto(pagina, 'guardado neste iPad', 30_000).catch(() => {});
+  await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
+  await pagina.locator('article.projeto', { has: pagina.locator('h3:text-is("obra")') }).getByRole('button', { name: /^Abrir/ }).click();
+  await pagina.waitForSelector('nav.abas', { timeout: 30_000 });
+  await clicarAba(pagina, 'Croqui');
+  await pagina.waitForSelector('svg.folha');
+  await ajustar(pagina);
+  await pagina.waitForSelector('g.cotas g.cota', { timeout: 10_000 });
+  const antes = await exportarProjeto(pagina);
+  confere(semNivel(antes), '(PR6b) a obra do desktop começa sem nível');
+  // Uma parede com pelo menos 1,5 m: o arco de 900 mm vai no meio dela, para o lado da normal positiva.
+  const parede = Object.values(antes.paredes).find((w) => Math.hypot(w.fim.x - w.inicio.x, w.fim.y - w.inicio.y) >= 1500);
+  confere(Boolean(parede), '(PR6b) a obra tem uma parede de 1,5 m ou mais para o arco');
+  const tamanho = Math.hypot(parede.fim.x - parede.inicio.x, parede.fim.y - parede.inicio.y);
+  const u = [(parede.fim.x - parede.inicio.x) / tamanho, (parede.fim.y - parede.inicio.y) / tamanho];
+  const meio = [parede.inicio.x + (u[0] * tamanho) / 2, parede.inicio.y + (u[1] * tamanho) / 2];
+  const p1 = [meio[0] - (u[0] * 450), meio[1] - (u[1] * 450)];
+  const p2 = [meio[0] + (u[0] * 450), meio[1] + (u[1] * 450)];
+  await tracar(pagina, arcoEntre(p1, p2, 270, true));
+  confere(await esperarAvisoDaFolha(pagina, 'Porta de 900 mm.'), '(PR6b) na obra sem nível, o arco vira porta');
+  const depois = await exportarProjeto(pagina);
+  confere(semNivel(depois), '(PR6b) o gesto não cria nível (a obra continua sem nível)');
+  const [c_antes, c_depois] = [contagemDoArquivo(antes), contagemDoArquivo(depois)];
+  confere(c_depois.aberturas === c_antes.aberturas + 1 && c_depois.paredes === c_antes.paredes, `(PR6b) a obra ganha só a porta (${JSON.stringify(c_antes)} -> ${JSON.stringify(c_depois)})`);
+});
+
+await bloco('PR6b dica, ajuda "Como desenhar" e a barra numa linha', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Ajuda');
+  await pagina.waitForSelector('p.dica-folha', { timeout: 20_000 });
+  await capturar(pagina, 'pr6b-folha-vazia.png');
+  const dica = (await pagina.innerText('p.dica-folha')).trim();
+  confere(dica.split('\n').length === 2 && dica.endsWith('Arco na parede vira porta, retângulo vira janela, rabisco apaga.'), `(PR6b) a folha vazia tem a segunda linha dos gestos (${JSON.stringify(dica)})`);
+  const botao = pagina.getByRole('button', { name: 'Como desenhar', exact: true });
+  const caixa = await botao.boundingBox();
+  confere(caixa && Math.round(caixa.width) >= 44 && Math.round(caixa.height) >= 44, `(PR6b) o "?" tem 44 px ou mais (${JSON.stringify(caixa)})`);
+  await botao.click();
+  await pagina.waitForSelector('section[aria-label="Como desenhar"]', { timeout: 5_000 });
+  const linhas = await pagina.$$eval('section[aria-label="Como desenhar"] .ajuda-linha', (els) =>
+    els.map((el) => ({
+      texto: el.querySelector('p')?.textContent ?? '',
+      svg: [el.querySelector('svg.ajuda-desenho')?.getAttribute('viewBox'), el.querySelector('svg.ajuda-desenho')?.getBoundingClientRect().width, el.querySelector('svg.ajuda-desenho')?.getBoundingClientRect().height],
+    })),
+  );
+  confere(linhas.length === 4, `(PR6b) a ajuda tem quatro linhas (${linhas.length})`);
+  confere(linhas.every((l) => l.svg[0] === '0 0 64 40' && l.svg[1] === 64 && l.svg[2] === 40), `(PR6b) cada desenho é de 64 x 40 px (${JSON.stringify(linhas.map((l) => l.svg))})`);
+  confere(linhas.map((l) => l.texto).join('|').includes('Traço') && linhas.map((l) => l.texto).join('|').includes('Arco na parede') && linhas.map((l) => l.texto).join('|').includes('Retângulo na parede') && linhas.map((l) => l.texto).join('|').includes('Rabisco'), `(PR6b) a ajuda diz traço, arco, retângulo e rabisco (${JSON.stringify(linhas.map((l) => l.texto))})`);
+  await capturar(pagina, 'pr6b-ajuda.png');
+  await pagina.locator('section[aria-label="Como desenhar"]').getByRole('button', { name: 'Fechar', exact: true }).click();
+  await pagina.waitForSelector('section[aria-label="Como desenhar"]', { state: 'detached', timeout: 5_000 });
+  // Um projeto de um nível, deitado: a barra continua em uma linha, com a frase "Salvar alterações" depois de um traço.
+  await tracar(pagina, RETANGULO);
+  await ajustar(pagina);
+  await pagina.waitForSelector('g.cotas g.cota', { timeout: 10_000 });
+  const altura = await pagina.evaluate(() => Math.round(document.querySelector('.croqui-barra').getBoundingClientRect().height));
+  confere(altura <= 44, `(PR6b) deitado, com um nível e alteração pendente, a barra segue em uma linha (${altura} px)`);
+  await pagina.setViewportSize({ width: 820, height: 1180 });
+  await pagina.waitForTimeout(400);
+  await capturar(pagina, 'pr6b-em-pe.png');
+});
+
+await bloco('PR6b dedo com "Desenhar com o dedo" ligado também faz gesto', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Dedo-gesto');
+  await salaComDivisoria(pagina, { divisoria: false });
+  await pagina.getByRole('button', { name: 'Desenhar com o dedo', exact: true }).click();
+  confere((await pagina.getByRole('button', { name: 'Desenhar com o dedo', exact: true }).getAttribute('aria-pressed')) === 'true', '(PR6b) "Desenhar com o dedo" ligado');
+  await tracar(pagina, ARCO_PORTA_DENTRO(), { tipo: 'touch', id: 3 });
+  confere(await esperarAvisoDaFolha(pagina, 'Porta de 900 mm.'), '(PR6b) o arco feito com o dedo (com "Dedo" ligado) vira porta');
+  const portas = Object.values((await exportarProjeto(pagina)).aberturas);
+  confere(portas.length === 1 && portas[0].tipo === 'porta', `(PR6b) a porta do dedo entra no arquivo (${JSON.stringify(portas.map((a) => a.tipo))})`);
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// Correções dos gestos (correcoes-gestos.md): S1 recusa com "Era parede"; S7 dois toques e só leitura; S3, S5 e S6
+// (ajuda, Esc e dica); C3 zoom e nível; C4 parede direita; C1 reforço da divisória.
+// ---------------------------------------------------------------------------------------------------------
+
+// Os paredes do arquivo exportado, em uma linha por parede (mm arredondados), em ordem: para comparar duas salas.
+async function paredesDoArquivo(pagina) {
+  const exportado = await exportarProjeto(pagina);
+  return Object.values(exportado.paredes)
+    .map((w) => [w.inicio.x, w.inicio.y, w.fim.x, w.fim.y].map((v) => Math.round(v)).join(','))
+    .sort();
+}
+
+// O id do nível de nome `nome` no arquivo exportado (aceita a tabela como objeto ou como lista).
+function idDoNivel(exportado, nome) {
+  const niveis = exportado.niveis ?? {};
+  const pares = Array.isArray(niveis) ? niveis.map((n) => [n.id, n]) : Object.entries(niveis);
+  return pares.find(([, n]) => n.nome === nome)?.[0];
+}
+
+// Dois dedos que se afastam no meio da folha: a planta amplia, sem desenhar.
+async function pinçarParaFora(pagina) {
+  const meio = await meioDaFolha(pagina);
+  await enviar(pagina, [
+    { t: 'pointerdown', id: 21, tipo: 'touch', x: meio[0] - 30, y: meio[1] },
+    { t: 'pointerdown', id: 22, tipo: 'touch', x: meio[0] + 30, y: meio[1] },
+  ]);
+  await enviar(pagina, [{ t: 'pointermove', id: 22, tipo: 'touch', x: meio[0] + 160, y: meio[1] }]);
+  await enviar(pagina, [
+    { t: 'pointerup', id: 21, tipo: 'touch', x: meio[0] - 30, y: meio[1] },
+    { t: 'pointerup', id: 22, tipo: 'touch', x: meio[0] + 160, y: meio[1] },
+  ]);
+  await pagina.waitForTimeout(200);
+}
+
+// Uma sala com a divisória, e um rabisco sobre ela. Apagar a divisória leva o cômodo 2 junto, então o rabisco
+// pergunta (C5: pergunta só quando algo sai junto), e o "Era parede" fica no painel da pergunta.
+async function divisoriaApagadaComEraParede(pagina) {
+  await salaComDivisoria(pagina, { divisoria: true });
+  await tracar(pagina, rabisco([0, -1000], [0, -600], [1, 0], 300), { id: 2 });
+  await pagina.waitForSelector('section[aria-label="Confirmar apagar"]', { timeout: 5_000 }).catch(() => {});
+  const frases = await pagina.$$eval('section[aria-label="Confirmar apagar"] .painel-frase', (els) => els.map((e) => e.textContent));
+  confere(frases.includes('O Cômodo 2 deixa de existir.'), `(C3) o rabisco sobre a divisória pergunta: o cômodo 2 sai junto (${JSON.stringify(frases)})`);
+}
+const botaoEraParedeDoPainel = (pagina) =>
+  pagina.locator('section[aria-label="Confirmar apagar"]').getByRole('button', { name: 'Era parede', exact: true });
+
+// O arco é o espelhado do que ficaria dentro da sala: a corda (900 mm) passa 50 mm de cada ponta da parede (800 mm,
+// de y -1000 a -200), então o gesto é recusado. Com paraMais, o ápice cai do lado da normal positiva (x = -1270);
+// o arco do outro lado (paraMais false) teria o ápice em x = -730. "Era parede" não recria a corda nem um arco
+// ideal: usa o traço original que o gesto desenhou, com a tolerância e o encaixe do momento, e cria as paredes dele.
+await bloco('S1 Era parede da recusa cria as paredes', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Recusa-era');
+  await salaComDivisoria(pagina, { divisoria: false });
+  await tracar(pagina, [[-1000, -1000], [-1000, -200]]);
+  const com = contagemDoArquivo(await exportarProjeto(pagina));
+  await tracar(pagina, arcoEntre([-1000, -1050], [-1000, -150], 270, true), { id: 2 });
+  confere(await esperarAvisoDaFolha(pagina, 'não cabe nesse trecho'), '(S1) o arco que não cabe é recusado com a frase');
+  await botaoEraParede(pagina).click();
+  await pagina.waitForTimeout(300);
+  const depois = contagemDoArquivo(await exportarProjeto(pagina));
+  confere(depois.aberturas === 0 && depois.paredes > com.paredes, `(S1) "Era parede" da recusa cria as paredes e nenhuma porta (${JSON.stringify(com)} -> ${JSON.stringify(depois)})`);
+  confere((await botaoEraParede(pagina).count()) === 0, '(S1) depois do Era parede o botão some');
+});
+
+await bloco('S7 dois toques rápidos em "Era parede" são um passo só', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Dois-toques');
+  await salaComDivisoria(pagina, { divisoria: false });
+  const antes = contagemDoArquivo(await exportarProjeto(pagina));
+  await tracar(pagina, ARCO_PORTA_DENTRO());
+  await esperarAvisoDaFolha(pagina, 'Porta de 900 mm.');
+  await fecharPainelDaAbertura(pagina);
+  await pagina.evaluate(() => {
+    const botao = [...document.querySelectorAll('.faixa-acao')].find((e) => e.textContent.trim() === 'Era parede');
+    botao?.click();
+    botao?.click();
+  });
+  await pagina.waitForTimeout(300);
+  const depois = contagemDoArquivo(await exportarProjeto(pagina));
+  confere(depois.aberturas === 0 && depois.paredes > antes.paredes, `(S7) dois toques: a porta sai e as paredes entram (${JSON.stringify(antes)} -> ${JSON.stringify(depois)})`);
+  await desfazer(pagina);
+  confere(mesmaContagem(contagemDoArquivo(await exportarProjeto(pagina)), antes), '(S7) um Desfazer depois dos dois toques volta à sala: não houve segundo passo');
+});
+
+await bloco('S7 gesto em outra janela só leitura: o aviso, e nada muda', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'So-leitura-gesto');
+  await salaComDivisoria(pagina, { divisoria: false });
+  await pagina.getByRole('button', { name: /^Salvar/ }).click();
+  await esperarRodape(pagina, 'Guardado só neste iPad');
+  const outra = await contexto.newPage();
+  ligarErros(outra, erros);
+  await outra.goto(base, { waitUntil: 'load' });
+  await esperarLista(outra);
+  await outra.locator('article.projeto', { has: outra.locator('h3:text-is("So-leitura-gesto")') })
+    .getByRole('button', { name: /^Abrir$/ })
+    .click();
+  await outra.waitForSelector('p.aviso:has-text("só leitura")', { timeout: 30_000 });
+  await clicarAba(outra, 'Croqui');
+  await outra.waitForSelector('svg.folha');
+  const antes = await paredesDoArquivo(pagina);
+  await tracar(outra, ARCO_PORTA_DENTRO(), { tipo: 'pen', id: 6 });
+  confere(await esperarAvisoDaFolha(outra, 'só leitura'), '(S7) o gesto em só leitura mostra o aviso de só leitura');
+  confere((await outra.locator('.faixa-acao', { hasText: 'Era parede' }).count()) === 0, '(S7) o gesto em só leitura não oferece "Era parede"');
+  confere(JSON.stringify(await paredesDoArquivo(pagina)) === JSON.stringify(antes), '(S7) o gesto em só leitura não muda o projeto');
+});
+
+await bloco('S3 S5 S6 ajuda: o rabisco com vaivém, Esc fecha, a dica da folha vazia sai com o painel', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Ajuda-esc');
+  await pagina.waitForSelector('p.dica-folha', { timeout: 20_000 });
+  await pagina.getByRole('button', { name: 'Como desenhar', exact: true }).click();
+  await pagina.waitForSelector('section[aria-label="Como desenhar"]', { timeout: 5_000 });
+  confere((await pagina.locator('p.dica-folha').count()) === 0, '(S6) com a ajuda aberta, a dica da folha vazia sai');
+  const linhas = await pagina.$$eval('section[aria-label="Como desenhar"] .ajuda-linha p', (els) => els.map((e) => e.textContent));
+  confere(linhas.includes('Rabisco (vaivém, 5 passadas ou mais) sobre a parede ou a abertura: apaga.'), `(S3) a ajuda diz o vaivém de 5 passadas (${JSON.stringify(linhas)})`);
+  await pagina.keyboard.press('Escape');
+  const fechou = await pagina.waitForSelector('section[aria-label="Como desenhar"]', { state: 'detached', timeout: 5_000 }).then(() => true, () => false);
+  confere(fechou, '(S5) Esc fecha a ajuda');
+  confere(await pagina.waitForSelector('p.dica-folha', { timeout: 5_000 }).then(() => true, () => false), '(S6) fechada a ajuda, a dica da folha vazia volta');
+});
+
+await bloco('C3 Era parede depois de zoom: a mesma parede que sairia sem o zoom', async (contexto, erros) => {
+  const resultado = async (nome, comZoom) => {
+    const pagina = await paginaNova(contexto, erros);
+    await novoProjeto(pagina, nome);
+    await divisoriaApagadaComEraParede(pagina);
+    const antes = await camera(pagina);
+    if (comZoom) await pinçarParaFora(pagina);
+    if (comZoom) {
+      const depois = await camera(pagina);
+      confere(depois.a > antes.a * 1.2, `(C3) o zoom mudou (${antes.a.toFixed(3)} -> ${depois.a.toFixed(3)})`);
+    }
+    await botaoEraParedeDoPainel(pagina).click();
+    await pagina.waitForTimeout(300);
+    return paredesDoArquivo(pagina);
+  };
+  const semZoom = await resultado('Zoom-sem', false);
+  const comZoom = await resultado('Zoom-com', true);
+  confere(semZoom.length > 0, `(C3) o Era parede cria paredes (${semZoom.length})`);
+  confere(JSON.stringify(comZoom) === JSON.stringify(semZoom), `(C3) com zoom entre o gesto e o Era parede, as mesmas paredes saem (${semZoom.length} e ${comZoom.length})`);
+});
+
+await bloco('C3 trocar de nível tira o "Era parede"', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  const DOIS = await readFile(join(AQUI, 'dados', 'dois-niveis.axarq'));
+  await pagina.setInputFiles('input[type=file]', [arquivo('dois-niveis.axarq', DOIS)]);
+  await esperarTexto(pagina, 'guardado neste iPad', 30_000).catch(() => {});
+  await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
+  await pagina.locator('article.projeto', { has: pagina.locator('h3:text-is("dois-niveis")') }).getByRole('button', { name: /^Abrir/ }).click();
+  await pagina.waitForSelector('nav.abas', { timeout: 30_000 });
+  await clicarAba(pagina, 'Croqui');
+  await pagina.waitForSelector('svg.folha');
+  await ajustar(pagina);
+  await pagina.waitForSelector('g.cotas g.cota', { timeout: 10_000 });
+  const exportado = await exportarProjeto(pagina);
+  const terreo = idDoNivel(exportado, 'Térreo');
+  // A parede leva o nível pelo ambiente (o arquivo não grava o nível na parede).
+  const nivelDaParede = (w) => w.nivel ?? exportado.ambientes?.[w.ambiente]?.nivel;
+  const parede = Object.values(exportado.paredes).find(
+    (w) => nivelDaParede(w) === terreo && Math.hypot(w.fim.x - w.inicio.x, w.fim.y - w.inicio.y) >= 1000,
+  );
+  confere(Boolean(parede), '(C3) o Térreo tem uma parede de 1 m ou mais para o rabisco');
+  if (!parede) return;
+  const tamanho = Math.hypot(parede.fim.x - parede.inicio.x, parede.fim.y - parede.inicio.y);
+  const u = [(parede.fim.x - parede.inicio.x) / tamanho, (parede.fim.y - parede.inicio.y) / tamanho];
+  const meio = [(parede.inicio.x + parede.fim.x) / 2, (parede.inicio.y + parede.fim.y) / 2];
+  await tracar(pagina, rabisco([meio[0] - u[0] * 300, meio[1] - u[1] * 300], [meio[0] + u[0] * 300, meio[1] + u[1] * 300], [-u[1], u[0]], 300), { id: 2 });
+  // O rabisco ou apaga a parede ou pergunta (se algo sai junto): nos dois casos, o "Era parede" está na tela.
+  await pagina.waitForSelector('section[aria-label="Confirmar apagar"], .faixa-folha', { timeout: 5_000 }).catch(() => {});
+  confere((await pagina.getByRole('button', { name: 'Era parede', exact: true }).count()) === 1, '(C3) no Térreo, o gesto de apagar oferece "Era parede"');
+  await pagina.locator('label.rotulo-campo select.campo').selectOption({ label: 'Superior' });
+  await pagina.waitForTimeout(300);
+  confere((await pagina.getByRole('button', { name: 'Era parede', exact: true }).count()) === 0, '(C3) trocar de nível tira o "Era parede"');
+});
+
+await bloco('C4 apagar pela parede direita: o painel abre do lado oposto ao traço', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Parede-direita');
+  await salaComDivisoria(pagina, { divisoria: false });
+  await tracar(pagina, arcoEntre([2000, -450], [2000, 450], 270, true));
+  await esperarAvisoDaFolha(pagina, 'Porta de 900 mm.');
+  await fecharPainelDaAbertura(pagina);
+  // Abrir e fechar a ajuda "Como desenhar" antes do rabisco não pode mudar de lado o painel.
+  await pagina.getByRole('button', { name: 'Como desenhar', exact: true }).click();
+  await pagina.waitForSelector('section[aria-label="Como desenhar"]', { timeout: 5_000 });
+  await pagina.locator('section[aria-label="Como desenhar"]').getByRole('button', { name: 'Fechar', exact: true }).click();
+  await pagina.waitForSelector('section[aria-label="Como desenhar"]', { state: 'detached', timeout: 5_000 });
+  await tracar(pagina, rabisco([2000, -1000], [2000, -600], [1, 0], 300), { id: 2 });
+  const painel = await pagina.waitForSelector('section[aria-label="Confirmar apagar"]', { timeout: 5_000 }).then(
+    () => pagina.locator('section[aria-label="Confirmar apagar"]').boundingBox(),
+    () => null,
+  );
+  confere(painel !== null, '(C4) o rabisco na parede direita, com porta, pergunta antes de apagar');
+  const [px] = naTela(await camera(pagina), 2000, -800);
+  confere(painel !== null && painel.x + painel.width / 2 < px, `(C4) o painel abre do lado oposto ao traço (painel de ${Math.round(painel?.x ?? 0)} a ${Math.round((painel?.x ?? 0) + (painel?.width ?? 0))}, traço em ${Math.round(px)})`);
+});
+
+await bloco('C1 reforço da divisória, na mesma linha, não a apaga', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Reforco-divisoria');
+  await salaComDivisoria(pagina, { divisoria: true });
+  const antes = await exportarProjeto(pagina);
+  const divisoria = Object.entries(antes.paredes).find(([, w]) => Math.abs(w.inicio.x) < 1 && Math.abs(w.fim.x) < 1);
+  confere(Boolean(divisoria), '(C1) a sala tem a divisória de x = 0');
+  // Sete passadas sobre a mesma linha da divisória: atravessam sempre no mesmo lugar, e não apagam.
+  await tracar(pagina, rabisco([0, -800], [0, -800], [1, 0], 300), { id: 2 });
+  await pagina.waitForTimeout(300);
+  confere(!(await avisoDaFolha(pagina))?.includes('apagada.'), '(C1) o reforço não apaga nada');
+  confere((await pagina.locator('section[aria-label="Confirmar apagar"]').count()) === 0, '(C1) o reforço não abre a pergunta de apagar');
+  const depois = await exportarProjeto(pagina);
+  confere(Boolean(divisoria) && Boolean(depois.paredes[divisoria[0]]), '(C1) a divisória reforçada continua no projeto, com o mesmo id');
 });
 
 await navegador.close();

@@ -221,6 +221,33 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
 - **Testes:** `cargo test -p web` e, no navegador, `node testes/croqui.mjs` (blocos "T1 ...").
 - **Dependência:** nenhuma nova. A feature `KeyboardEvent` do `web-sys` foi ligada (teclado físico no painel).
 
+## Croqui (T1, PR 6b): gestos
+
+- **Gestos na Parede:** ao soltar o traço, `croqui::gestos::reconhecer` decide o que ele é antes de criar
+  parede. Traço vira parede (como antes). Arco sobre a parede vira porta, retângulo sobre a parede vira janela
+  (`inserir` dentro de um `editar`, um passo de desfazer). Rabisco apaga: se cair sobre a porta ou janela, apaga
+  só a abertura; se cair sobre a parede, apaga direto quando nada sai junto, e pergunta antes só quando algo sai
+  junto (um cômodo, uma abertura, um móvel, uma vista), com "Cancelar", "Era parede" e "Apagar".
+  Gesto que não cabe (ex.: arco de 900 mm num trecho de 800 mm livres) recusa com a frase do `croqui` e não muda
+  nada. A faixa mostra o resultado ("Porta de 900 mm.", "Janela de 1200 mm.", "Porta apagada.").
+- **Era parede:** botão de 44 px na faixa, por 6 s após o gesto. Um caminho só, para porta, janela e apagar: se o
+  gesto deixou um passo, ele se desfaz (`desfazer`, nunca `refazer`), e o mesmo traço cria as paredes como um
+  passo novo, com a tolerância e o encaixe do gesto. A faixa diz o motivo do `croqui` (ex.: "Traço curto demais",
+  "Esse traço já existe como parede"); no apagar, antes disso, "Era parede: nada foi apagado."; e quando o gesto
+  criou porta ou janela e nenhuma parede nasce, "Era parede: a abertura saiu." antes do motivo (a abertura já
+  saiu, pelo passo que se desfez). Vale só enquanto a
+  revisão e o nível são os do gesto (`era_parede_vale` em `src/croqui_tela.rs`). Também aparece na pergunta do
+  Apagar, e na recusa de porta ou janela.
+- **Ferramenta Porta:** continua como antes; o traço não vira gesto.
+- **Dica e ajuda:** a folha vazia diz "Arco na parede vira porta, retângulo vira janela, rabisco apaga." (texto em
+  `TEXTO_DOS_GESTOS`). O botão "?" (44 px, "Como desenhar") abre o painel com quatro linhas e um desenho de
+  64×40 px cada (traço, arco, retângulo, rabisco; `LINHAS_DA_AJUDA`).
+- **Dedo:** com "Desenhar com o dedo" ligado, o dedo também faz gesto, do mesmo jeito que a caneta.
+- **Barra:** `.croqui-barra` tem `gap: 6px` (era 8). Com o "?" e "Salvar alterações", a barra continua em uma linha
+  no iPad na horizontal (1180×820); na vertical quebra em duas, como já era permitido.
+- **Testes:** `cargo test -p web` (lógica pura de `src/croqui_tela.rs`, módulo `testes_de_gestos`) e, no
+  navegador, `node testes/croqui.mjs` (blocos "PR6b ...").
+
 ## Onde fica o quê
 
 - `src/abrir.rs`: bytes do `.axarq` → projeto (`DocumentoLocal::importar` + `abrir` em memória), com os limites do iPad.

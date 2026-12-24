@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use cad2d::vistas::{Escopo, EtiquetasDeComodo, ParametrosVista, gerar_planta, para_svg};
 use croqui::itens::VaiJunto;
 use croqui::medidas::{Alvo, Cota, Mudanca, Previa, Trava};
-use modelo::{Id, Nivel, Parede, PontoPlanta, Projeto};
+use modelo::{Id, Nivel, Parede, PontoPlanta, Projeto, TipoAbertura};
 
 use crate::gesto::Ponto;
 use crate::planta::contar_formas;
@@ -737,6 +737,93 @@ pub fn texto_da_dica(dedo_desenha: bool) -> &'static str {
         "Desenhe as paredes com a caneta ou o dedo. Elas saem retas."
     } else {
         "Desenhe as paredes com a caneta. Elas saem retas."
+    }
+}
+
+/// A segunda linha da dica do projeto vazio: os gestos da caneta (ver `croqui::gestos`).
+pub const TEXTO_DOS_GESTOS: &str =
+    "Arco na parede vira porta, retângulo vira janela, rabisco apaga.";
+
+/// A frase de um apagar feito pelo gesto ou pela ferramenta: "Parede apagada.", "Porta apagada.", "Janela
+/// apagada." ou "Vão apagado.". `None` é parede.
+pub fn frase_do_apagado(tipo: Option<TipoAbertura>) -> &'static str {
+    match tipo {
+        None => "Parede apagada.",
+        Some(TipoAbertura::Porta) => "Porta apagada.",
+        Some(TipoAbertura::Janela) => "Janela apagada.",
+        Some(TipoAbertura::Vao) => "Vão apagado.",
+    }
+}
+
+/// O desenho de uma linha da ajuda "Como desenhar".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Desenho {
+    Traco,
+    Arco,
+    Retangulo,
+    Rabisco,
+}
+
+/// Uma linha da ajuda: o desenho e a frase do que o gesto vira.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinhaDaAjuda {
+    pub desenho: Desenho,
+    pub texto: &'static str,
+}
+
+/// As quatro linhas da ajuda, na ordem da tela: traço, arco, retângulo, rabisco.
+pub const LINHAS_DA_AJUDA: [LinhaDaAjuda; 4] = [
+    LinhaDaAjuda {
+        desenho: Desenho::Traco,
+        texto: "Traço: vira parede.",
+    },
+    LinhaDaAjuda {
+        desenho: Desenho::Arco,
+        texto: "Arco na parede: vira porta.",
+    },
+    LinhaDaAjuda {
+        desenho: Desenho::Retangulo,
+        texto: "Retângulo na parede: vira janela.",
+    },
+    LinhaDaAjuda {
+        desenho: Desenho::Rabisco,
+        texto: "Rabisco (vaivém, 5 passadas ou mais) sobre a parede ou a abertura: apaga.",
+    },
+];
+
+/// Os caminhos SVG do desenho da ajuda, num quadro de 64 x 40: a guia (a parede, em cinza) e o gesto
+/// (em tinta). A guia do traço é vazia: o traço é o próprio desenho.
+pub fn caminhos_do_desenho(desenho: Desenho) -> (&'static str, &'static str) {
+    match desenho {
+        Desenho::Traco => ("", "M6 26 C 20 14, 40 30, 58 14"),
+        Desenho::Arco => ("M4 34 H60", "M12 34 A 24 24 0 0 1 60 34"),
+        Desenho::Retangulo => ("M4 20 H60", "M14 8 H50 V32 H14 Z"),
+        Desenho::Rabisco => ("M4 20 H60", "M8 6 L18 34 L28 6 L38 34 L48 6 L56 34"),
+    }
+}
+
+/// O "Era parede" da faixa e do painel vale só enquanto o projeto ainda está na revisão em que o gesto o deixou
+/// (outra mudança, como desfazer, outro traço ou recuperação, tira o botão) e a folha ainda está no nível dele
+/// (trocar de nível tira o botão).
+pub fn era_parede_vale(
+    rev_do_gesto: u64,
+    rev_atual: u64,
+    nivel_do_gesto: Option<Id<Nivel>>,
+    nivel_atual: Option<Id<Nivel>>,
+) -> bool {
+    rev_do_gesto == rev_atual && nivel_do_gesto == nivel_atual
+}
+
+/// A frase que vem antes do motivo no "Era parede", conforme o que o gesto tirou: no apagar, "Era parede: nada foi
+/// apagado."; em porta ou janela com passo, "Era parede: a abertura saiu." (o passo se desfez); na recusa, nada saiu
+/// e não há frase.
+pub fn frase_do_era_parede(apagou: bool, passo: bool) -> &'static str {
+    if apagou {
+        "Era parede: nada foi apagado. "
+    } else if passo {
+        "Era parede: a abertura saiu. "
+    } else {
+        ""
     }
 }
 
@@ -1963,6 +2050,23 @@ mod testes {
             tela: TELA,
             agora,
         }
+    }
+
+    #[test]
+    fn frase_do_era_parede_diz_o_que_saiu() {
+        assert_eq!(
+            frase_do_era_parede(true, true),
+            "Era parede: nada foi apagado. "
+        );
+        assert_eq!(
+            frase_do_era_parede(true, false),
+            "Era parede: nada foi apagado. "
+        );
+        assert_eq!(
+            frase_do_era_parede(false, true),
+            "Era parede: a abertura saiu. "
+        );
+        assert_eq!(frase_do_era_parede(false, false), "");
     }
 
     #[test]
@@ -3594,5 +3698,94 @@ mod testes_de_medida {
             .filter(|c| c.visivel)
             .count();
         assert_eq!(visiveis, 1);
+    }
+}
+
+#[cfg(test)]
+mod testes_de_gestos {
+    use super::*;
+
+    #[test]
+    fn frase_do_apagado_por_tipo() {
+        assert_eq!(frase_do_apagado(None), "Parede apagada.");
+        assert_eq!(
+            frase_do_apagado(Some(TipoAbertura::Porta)),
+            "Porta apagada."
+        );
+        assert_eq!(
+            frase_do_apagado(Some(TipoAbertura::Janela)),
+            "Janela apagada."
+        );
+        assert_eq!(frase_do_apagado(Some(TipoAbertura::Vao)), "Vão apagado.");
+    }
+
+    #[test]
+    fn dica_dos_gestos_e_a_frase_da_tela() {
+        assert_eq!(
+            TEXTO_DOS_GESTOS,
+            "Arco na parede vira porta, retângulo vira janela, rabisco apaga."
+        );
+    }
+
+    #[test]
+    fn ajuda_tem_quatro_linhas_na_ordem_da_tela() {
+        let ordem: Vec<Desenho> = LINHAS_DA_AJUDA.iter().map(|l| l.desenho).collect();
+        assert_eq!(
+            ordem,
+            vec![
+                Desenho::Traco,
+                Desenho::Arco,
+                Desenho::Retangulo,
+                Desenho::Rabisco
+            ]
+        );
+        assert!(LINHAS_DA_AJUDA.iter().all(|l| !l.texto.is_empty()));
+    }
+
+    #[test]
+    fn cada_desenho_da_ajuda_tem_gesto_em_caminho_svg() {
+        for linha in LINHAS_DA_AJUDA.iter() {
+            let (guia, gesto) = caminhos_do_desenho(linha.desenho);
+            assert!(
+                gesto.starts_with('M'),
+                "{:?}: gesto sem M: {gesto}",
+                linha.desenho
+            );
+            assert!(
+                guia.is_empty() || guia.starts_with('M'),
+                "{:?}: guia sem M: {guia}",
+                linha.desenho
+            );
+        }
+        // O traço não tem guia: o próprio gesto é o desenho.
+        assert_eq!(caminhos_do_desenho(Desenho::Traco).0, "");
+    }
+
+    #[test]
+    fn era_parede_so_vale_na_revisao_e_no_nivel_do_gesto() {
+        let (a, b) = (Id::novo(), Id::novo());
+        assert!(era_parede_vale(7, 7, Some(a), Some(a)));
+        assert!(
+            !era_parede_vale(7, 8, Some(a), Some(a)),
+            "outra mudança tira o botão"
+        );
+        assert!(!era_parede_vale(7, 6, Some(a), Some(a)));
+        assert!(
+            !era_parede_vale(7, 7, Some(a), Some(b)),
+            "trocar de nível tira o botão"
+        );
+        assert!(!era_parede_vale(7, 7, None, Some(a)));
+        assert!(
+            era_parede_vale(7, 7, None, None),
+            "obra sem nível: o gesto e a folha ficam sem nível"
+        );
+    }
+
+    #[test]
+    fn ajuda_do_rabisco_diz_o_vaivem_de_cinco_passadas() {
+        assert_eq!(
+            LINHAS_DA_AJUDA[3].texto,
+            "Rabisco (vaivém, 5 passadas ou mais) sobre a parede ou a abertura: apaga."
+        );
     }
 }

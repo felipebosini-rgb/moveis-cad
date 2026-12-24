@@ -104,23 +104,9 @@ fn cota_do(d: &Documento2D) -> &Cota {
 fn cada_conteudo_sai_vazio_com_o_aviso_ainda_nao_disponivel() {
     let (p, m) = com_movel(Transformacao::translacao(0.0, 0.0, 0.0));
     let chapa = chapas_de(&p, m)[0];
-    // Os quadros (M4a) já são desenhados: a lista dos que ainda não estão disponíveis fica sem eles.
-    let casos: [(ConteudoDaMarcenaria, &str); 4] = [
-        (
-            ConteudoDaMarcenaria::Externa,
-            "A vista externa do móvel ainda não está disponível nesta versão.",
-        ),
-        (
-            ConteudoDaMarcenaria::Interna { trecho: 0 },
-            "A vista interna do móvel ainda não está disponível nesta versão.",
-        ),
-        (
-            ConteudoDaMarcenaria::Corte {
-                trecho: 0,
-                posicao: None,
-            },
-            "O corte do móvel ainda não está disponível nesta versão.",
-        ),
+    // A externa saiu desta lista no M1b (ela é desenhada): ver `marcenaria_externa.rs`. A interna e o
+    // corte saíram no M2 e no M3: passam para `marcenaria_interna.rs` e `marcenaria_corte.rs`.
+    let casos: [(ConteudoDaMarcenaria, &str); 1] = [
         (
             ConteudoDaMarcenaria::FichaDePeca { chapa },
             "A ficha de peça ainda não está disponível nesta versão.",
@@ -212,20 +198,21 @@ fn ficha_de_chapa_de_outro_movel_sai_com_objeto_inexistente() {
 #[test]
 fn na_prancha_a_vista_de_marcenaria_fica_indisponivel_com_o_motivo() {
     let (mut p, m) = com_movel(Transformacao::translacao(0.0, 0.0, 0.0));
+    let chapa = chapas_de(&p, m)[0];
     let v = vista_nova(
         &mut p,
-        "Externa de Armário",
+        "Ficha de Armário",
         10,
         TipoDaVista::DetalheDeMarcenaria {
             movel: m,
-            conteudo: ConteudoDaMarcenaria::Externa,
+            conteudo: ConteudoDaMarcenaria::FichaDePeca { chapa },
         },
     );
     let g = gerar_vista(&p, v, Default::default(), &Default::default());
     match &g.estado {
         EstadoDaVista::Indisponivel(motivo) => assert_eq!(
             motivo,
-            "A vista externa do móvel ainda não está disponível nesta versão."
+            "A ficha de peça ainda não está disponível nesta versão."
         ),
         outro => panic!("a vista deveria estar indisponível: {outro:?}"),
     }
@@ -299,9 +286,11 @@ fn detalhe_e_marcenaria_mantem_a_ligacao_a_chapa_sem_mexer_na_cota() {
     let chapa = chapas_de(&p, m)[0];
     let projecoes = [
         ProjecaoDaVista::Detalhe,
+        // A externa já projeta (M1b): a ligação dela é avaliada, e a prova está em `marcenaria_externa.rs`.
+        // A ficha ainda não projeta: a interna e o corte entram no M2 e no M3 (o teste deles repete isto).
         ProjecaoDaVista::DetalheDeMarcenaria {
             movel: m,
-            conteudo: ConteudoDaMarcenaria::Externa,
+            conteudo: ConteudoDaMarcenaria::FichaDePeca { chapa },
         },
     ];
     for projecao in projecoes {
@@ -498,13 +487,15 @@ fn movel_com_dois_trechos_aceita_o_a_e_o_b_e_recusa_o_c() {
             posicao: Some(mm(100.0)),
         },
     ] {
+        // Trechos A e B existem: a vista não recusa o trecho (o desenho da interna e do corte é do M2 e
+        // do M3, que repetem esta prova com a vista desenhada).
         let v = gerar(&p, m, conteudo);
-        assert!(v.documento.modelo.is_empty(), "{conteudo:?}");
-        assert_eq!(v.avisos.len(), 1, "{conteudo:?}: {:?}", v.avisos);
-        assert_eq!(
-            v.avisos[0].codigo,
-            CodigoDeAviso::AindaNaoDisponivel,
-            "{conteudo:?}"
+        assert!(
+            v.avisos
+                .iter()
+                .all(|a| a.codigo != CodigoDeAviso::VistaInvalida),
+            "{conteudo:?}: {:?}",
+            v.avisos
         );
     }
     for conteudo in [

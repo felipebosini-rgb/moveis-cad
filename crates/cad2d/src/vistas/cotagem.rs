@@ -29,8 +29,8 @@ use std::collections::{HashMap, HashSet};
 
 use modelo::{
     Abertura, Ambiente, Cobertura, Comodo, Cota, ETIQUETA_A_DEFINIR_ALTURA,
-    ETIQUETA_A_DEFINIR_PEITORIL, Forro, Id, IdQualquer, Laje, LigacaoObjeto, Movel, Nivel, Parede,
-    PontoPlanta, Projeto, ReferenciaObjeto, TipoCota, Uuid, Vetor3D,
+    ETIQUETA_A_DEFINIR_PEITORIL, Forro, Id, IdQualquer, Laje, LigacaoObjeto, Medida, Movel, Nivel,
+    Parede, PontoPlanta, Projeto, ReferenciaObjeto, TipoCota, Uuid, VariavelCota, Vetor3D,
 };
 
 use super::avaliador::{Avaliador, ProjecaoDaVista};
@@ -41,9 +41,9 @@ use super::parede::{ParedeGeo, TOLERANCIA_DE_JUNCAO, Vao, intervalos_dos_vaos};
 use super::vertical::Olhar;
 
 /// Distância, em mm de papel, da linha de referência até a primeira cota.
-const RECUO: f64 = 7.0;
+pub(super) const RECUO: f64 = 7.0;
 /// Distância, em mm de papel, entre duas cotas empilhadas.
-const PASSO: f64 = 7.0;
+pub(super) const PASSO: f64 = 7.0;
 /// Como as cotas se empilham a partir da linha de referência (mm de papel).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Afastamento {
@@ -109,6 +109,9 @@ pub(super) struct Candidata {
     pub(super) papel: String,
     /// Texto que substitui a medida quando o valor é "A DEFINIR" (X4). `None` escreve a medida.
     pub(super) texto: Option<&'static str>,
+    /// Casas decimais fixas da cota (M1b, marcenaria). `None` = as do estilo, como hoje; `Some(n)`
+    /// grava a variável 271 (DIMDEC) na própria cota.
+    pub(super) casas: Option<u8>,
 }
 
 /// Texto da cota de um valor ainda "A DEFINIR" (veio do padrão do escritório e não foi confirmado).
@@ -128,7 +131,7 @@ fn v3(p: P) -> Vetor3D {
 }
 
 /// A cota (sem bloco) entre `a` e `b`, com a linha de cota passando por `linha`.
-fn montar(a: Extremo, b: Extremo, linha: P, sentido: Sentido) -> Cota {
+pub(super) fn montar(a: Extremo, b: Extremo, linha: P, sentido: Sentido) -> Cota {
     let mut c = Cota {
         tipo: match sentido {
             Sentido::Alinhada => TipoCota::Alinhada,
@@ -150,7 +153,7 @@ fn montar(a: Extremo, b: Extremo, linha: P, sentido: Sentido) -> Cota {
 }
 
 /// Quanto a cota mede (para descartar a de comprimento nulo).
-fn medida(a: P, b: P, sentido: Sentido) -> f64 {
+pub(super) fn medida(a: P, b: P, sentido: Sentido) -> f64 {
     match sentido {
         Sentido::Horizontal => (b.0 - a.0).abs(),
         Sentido::Vertical => (b.1 - a.1).abs(),
@@ -225,10 +228,7 @@ pub(super) fn empilhar(
         let pe = soma(r.origem, mul(r.dir, dot(sub(meio, r.origem), r.dir)));
         let distancia = recuo + camada as f64 * passo;
         let linha = soma(pe, mul(r.normal, distancia));
-        let mut cota = montar(k.a, k.b, linha, k.sentido);
-        if let Some(texto) = k.texto {
-            cota.texto = texto.to_owned();
-        }
+        let cota = cota_da_candidata(k, linha);
         if c.cota(k.base, &k.papel, 0, cota) {
             feitas += 1;
         }
@@ -294,7 +294,28 @@ pub(super) fn candidata(
         base,
         papel,
         texto: None,
+        casas: None,
     }
+}
+
+/// A cota de uma candidata na linha `linha`: o texto marcado como "A DEFINIR", ou as casas fixas.
+pub(super) fn cota_da_candidata(k: &Candidata, linha: P) -> Cota {
+    let mut cota = montar(k.a, k.b, linha, k.sentido);
+    if let Some(texto) = k.texto {
+        cota.texto = texto.to_owned();
+    }
+    if let Some(n) = k.casas {
+        cota.ajustes.push(VariavelCota {
+            codigo: 271,
+            valor: n.to_string(),
+        });
+        // 278 = "44": a vírgula é o separador decimal desta cota (só a da marcenaria, que tem `casas`).
+        cota.ajustes.push(VariavelCota {
+            codigo: 278,
+            valor: "44".to_owned(),
+        });
+    }
+    cota
 }
 
 /// Marca a cota como "A DEFINIR" quando o valor que ela mede ainda não foi confirmado (X4).
@@ -1238,12 +1259,34 @@ pub(crate) fn cotas_do_detalhe(
     caixa: &CaixaDoMovel,
     folga: f64,
 ) -> usize {
+    cotas_do_detalhe_com_projecao(
+        c,
+        projeto,
+        movel,
+        caixa,
+        folga,
+        ProjecaoDaVista::Detalhe,
+        None,
+    )
+}
+
+/// As 5 cotas gerais do detalhe, numa projeção dada (o `Detalhe`, ou a externa de marcenaria, que
+/// põe as mesmas cotas nos mesmos lugares). `casas`: a função que dá as casas de cada cota pela
+/// medida dela (M1b: `cadeia::casas_da_cadeia`); `None` = como hoje, sem variável de casas.
+pub(crate) fn cotas_do_detalhe_com_projecao(
+    c: &mut Construtor<'_>,
+    projeto: &Projeto,
+    movel: Id<Movel>,
+    caixa: &CaixaDoMovel,
+    folga: f64,
+    proj: ProjecaoDaVista,
+    casas: Option<fn(&[Medida]) -> u8>,
+) -> usize {
     if !c.p.cotas {
         return 0;
     }
     let parametros = c.p;
     let mut av = Avaliador::novo(projeto, parametros);
-    let proj = ProjecaoDaVista::Detalhe;
     let (w, d, h) = (
         caixa.max[0] - caixa.min[0],
         caixa.max[1] - caixa.min[1],
@@ -1308,7 +1351,7 @@ pub(crate) fn cotas_do_detalhe(
         let Some((a, b)) = par_no_extremo(&cantos, eixo, maximo) else {
             continue;
         };
-        let cand = candidata(
+        let mut cand = candidata(
             a,
             b,
             Classe::Total,
@@ -1316,6 +1359,11 @@ pub(crate) fn cotas_do_detalhe(
             base,
             format!("cota.{papel}.{vista}.{k}"),
         );
+        // Casas pela medida desta cota (a da própria cota, não a do desenho inteiro).
+        cand.casas = casas.and_then(|f| {
+            let m = Medida::de_mm(medida(a.p, b.p, sentido))?;
+            Some(f(&[m]))
+        });
         empilhar(c, &referencia, &[cand], AFASTAMENTO_GERAL);
     }
     c.fechar_cotas()

@@ -4431,3 +4431,90 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
 - **Id das células:** o `Id` vem da chapa (peça) ou do móvel + item e comprimento (ferragem), não da posição na folha:
   uma linha nova não muda o `Id` das outras.
 - **Fora deste PR:** balões (M4b), cota nova nas vistas, e o quadro na prancha da tela (vem com M6).
+
+### D8, M1b: vista externa da marcenaria
+
+- **Externa desenhada.** `ConteudoDaMarcenaria::Externa` sai com frontal, superior e lateral esquerda, no 1º diedro,
+  na mesma conta do `Detalhe` (`avaliador::posicao_no_detalhe`, que os dois usam). Contorno geral em `AX-MOVEL`; cada
+  chapa em `AX-CHAPA` com `Id` por `c.id(id da chapa, "externa.{quadro}", k)`. Título do quadro e `{número} {NOME}`
+  acima da cota de largura (`titulo_do_movel`, em `marcenaria/mod.rs`; número 0 sai como "A DEFINIR").
+- **Peças** (`marcenaria/pecas.rs`). Cada chapa gravada, com as partes reais de `Chapa::partes_poligonais`. A caixa é
+  a dos oito cantos da chapa inteira, como na caixa do móvel e na cena 3D: um canto chanfrado não encolhe a caixa.
+  A medida sai só das chapas; a receita entra só para o trecho (`Some(t)`, ainda sem uso na externa).
+- **Linhas tapadas** (`marcenaria/projecao.rs`). A silhueta de cada parte é o fecho convexo dos pontos dela nas duas
+  faces. A regra de tapar é por **parte** da peça O, que está à frente. Peça alinhada, sem recorte que
+  `partes_poligonais` ignora, tapa a peça de trás, S, assim: se a parte é vista de face ou retangular, quando a
+  profundidade mínima dela + `TOL` fica à frente da profundidade de S; se é chanfro visto de topo, só com o pedaço dela
+  que fica à frente de S (`frente_da_parte`, 5b). Motivo: o fundo encaixado no rasgo (7 mm, dentro da lateral, da base
+  e do tampo) saía riscado por cima delas, porque a regra antiga exigia a caixa inteira de O à frente de S.
+  `Papel::Fundo` não tem exceção. A fronteira conta como tapada, e pedaço menor que `TOL` some.
+  **S também conta por parte** (`profundidade_do_pedaco`): a profundidade de cada pedaço do contorno de S é a menor
+  entre as partes dela que contêm o pedaço, não a menor da peça inteira. Motivo: no canto com porta em L, a aba da
+  prateleira vem 321 mm à frente, e a prateleira inteira saía riscada por cima das duas folhas. O `contorno_da_uniao`
+  já corta a aresta onde outra parte começa ou acaba, então cada pedaço tem uma profundidade só.
+  O orçamento é de 4.000.000 de comparações por vista (`ORCAMENTO_DE_COMPARACOES`); estourado, nada mais é escondido e
+  sai `LimiteDeTrabalho`. Sem orçamento, o contorno geral sai como os 4 lados do retângulo da caixa, com `false`.
+  Peça que não tapa e tem peça atrás com caixa sobreposta gera **um** `LinhaNaoOcultada` por vista, com a contagem de
+  peças.
+- **Cadeias** (`marcenaria/cadeia.rs`). `casas_da_cadeia` dá o menor número de casas (0 a 3) que escreve todos os
+  valores sem arredondar; `cotar_cadeia` e `cotar_total` põem a cadeia numa faixa só, com as casas da cadeia inteira
+  (pares e total, somados em `Medida`). A casa vai em `Cota::ajustes` como `VariavelCota { codigo: 271 }`.
+  `Candidata` ganhou `casas: Option<u8>` (`None` = como hoje). As 5 cotas gerais saem com casas por valor, por
+  `cotas_do_detalhe_com_projecao`; o `cotas_do_detalhe` do `Detalhe` segue igual.
+  A vírgula: a cota da marcenaria com casas leva também a 278 = "44" (`cota_da_candidata`), sempre depois da 271. O
+  `Detalhe` não muda. **Casas ao religar** (`marcenaria/mod.rs`, `ajustar_casas_ao_religar`, chamada por `religar_cotas`
+  só na projeção de marcenaria): o 271 só sobe, nunca é criado, e a medida é a projeção do vão da cota na direção dela.
+  Base de 900 religada em sequência: 915,5 → "915,5" (271 = 1); 900 → "900" (fica 1); 900,25 → "900,25" (2); 915,5 →
+  "915,5" (fica 2). Limite: a cota religada pode ficar com mais casas que as vizinhas da cadeia até a vista ser regerada.
+- **Limites.** O degrau de uma prateleira em L (recorte reto) e a quina de um chanfro visto de topo não ganham linha
+  vertical na frontal, porque o contorno é o da união das partes (`contorno_da_uniao`). No degrau, a aresta
+  comprida sai em duas linhas que se encostam, em vez de uma.
+  Com peça entre a aba e o resto de um L, a aba sai sem a linha que a fecharia (vale na frontal e na lateral). E
+  `sem_tapar` (`marcenaria/projecao.rs`) compara a menor profundidade da peça inteira, então peça inclinada entre a aba
+  e o resto pode riscar sem contar no aviso.
+- **Bancada** (`marcenaria/bancada.rs`). Cópia da regra de `vista3d/src/cena.rs`; o `vista3d` não mudou. Só desenhada,
+  fora da caixa do móvel e sem tapar nem ser tapada. Teste em `editor/tests/marcenaria_externa.rs`: a caixa de cada
+  quadro é a da cena 3D, em móvel reto e em L.
+- **Testes.** `cad2d/tests/marcenaria_externa.rs` (28): frontal com e sem porta em conjunto exato; fundo no rasgo não
+  aparece; portas de correr (a da frente tapa a de trás, nada em x = 440); porta a 45° em X e em Z (aviso); chanfro
+  sozinho (5 lados na superior); peça encostada; prateleira em L; 915,5 mm com 1 casa e vírgula; casas ao religar (a
+  sequência acima); cota do detalhe religada sem ajustes, e com o 271 posto à mão, que não muda (916 nas duas); cota da
+  externa sem ajustes, que continua sem; detalhe antigo fixado (26 entidades, 5 cotas, 3 títulos); cota ligada à chapa
+  religada nas três vistas, e mantida com `LigacaoNaoAvaliavel` (outro móvel, vista 3); bancada com avanço de 20 a 1:10
+  e 1:15 (título e placa), e sem bancada a -775,5; `Id` únicos; DXF de cota gerada com 900 e religada para 915,5;
+  determinismo; sem chapas; NaN; um aviso por vista.
+  Unitários em `marcenaria/` (`pecas`, `projecao` e `cadeia`): trecho de um L, eixo da espessura, chapa sem corpo,
+  orçamento, contorno sem orçamento, réguas no chanfro (vazio, atrás, dentro, encaixada, cruzando a linha), L de topo,
+  painel na frente da base em L (no vazio, na aba e cruzando o degrau), profundidade do pedaço, casas da cadeia e
+  faixas de cota. Unitários em `marcenaria/trecho.rs` (`testes`, 16): `papeis_caem_nas_classes_do_trecho`,
+  `limites_e_colunas_do_exemplo_de_900_por_800`, `divisoria_divide_a_coluna_em_duas`,
+  `vao_de_exatamente_50_mm_nao_e_coluna_e_50_001_e`, `peca_que_so_encosta_na_altura_nao_entra`,
+  `projetar_no_trecho_acerta_o_plano_e_arredonda_ao_micrometro`, `ponta_escolhe_o_canto_mais_perto_do_alvo_e_o_mais_a_frente`
+  (com lateral em -Y, prova a profundidade), `peca_horizontal_que_so_encosta_no_x_varrido_nao_entra` (os dois lados),
+  `tabela_do_b1_cobre_gaveta_frente_fundo_e_fechamento` (com gaveta e fundo deitados), `ponta_em_cada_valor_da_altura_400_tem_face_la`,
+  `so_chapa_projeta_no_trecho`, `tubo_sai_entre_as_chapas_com_o_eixo_da_chapa_da_direita`, `tubo_sem_furos_conta_como_nao_desenhado`,
+  `titulo_do_trecho_so_leva_o_trecho_quando_o_movel_tem_mais_de_um` e `ressalvas_zeradas_nao_avisam_e_as_ligadas_avisam_na_ordem`.
+  `editor/tests/marcenaria_externa.rs` (6): cotas gerais em todos os pontos de partida; bancada da
+  cena em reto e em L; fundo fora do quadro lateral nos retos (ao menos 8 pontos com fundo); nos três diagonais, fundo
+  só nos vãos; prateleira do canto com porta em L fora das duas folhas; `Id` únicos em todos. No `marcenaria_m1a.rs` a
+  externa saiu da lista de "ainda não disponível", e a prova de prancha e de ligação mantida passou para a ficha de
+  peça.
+- **Pendências.** Nenhuma nesta correção.
+
+### D8, M2 e M3: vista interna e corte do móvel
+
+- **Estado.** No M1b só existem as ferramentas de `trecho.rs`; a interna entra no M2 e o corte no M3.
+- **Coordenadas**: sistema reto do trecho, sem somar caixa nem folga (interna h = x, v = z; corte h = -y, v = z),
+  arredondadas ao µm em `trecho::projetar_no_trecho`. Só `Chapa` projeta; ligação a `Movel` é mantida.
+- **Cadeias**: limites em µm, lidos das chapas gravadas; pontas da caixa do trecho mais as faces das peças que cruzam
+  a linha; por isso a soma fecha. Frentes e `Fechamento` fora da caixa; `Regua` dentro.
+- **Texto curto**: regra do A3 (279 = 2, `texto_movido`). Religar carrega o texto e aumenta as casas da cota que
+  andou, mas não refaz a escolha do lugar nem as casas das vizinhas: regerar refaz.
+- **Interna**: a regra de tapar é a da externa, sem exceção para o `Fundo`. Peça com chanfro tapa só com o pedaço que
+  fica à frente da outra. Uma cadeia por coluna com divisão própria; a última coluna sai à direita.
+- **Corte**: posição vazia = meio do primeiro vão; se ali o plano não corta nenhuma frente e há frente à direita no
+  mesmo vão, entra 5 mm nela (borda lida da chapa gravada). Sem frente à direita, fica no meio. Posição à mão é exata,
+  e o campo continua vazio no arquivo. Rasgo reto e rebaixo retangular tiram o entalhe; furo é ignorado.
+- **Tubo do cabideiro**: lido dos furos do suporte da chapa da direita, sem o motor.
+- **Pendências**: gaveta de coluna do meio tem a linha de extensão cruzando a coluna vizinha; correr por fora não foi
+  conferido.

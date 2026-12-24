@@ -277,6 +277,17 @@ pub enum CodigoDeAviso {
     /// Texto de Material ou de Fita que não coube na coluna do quadro de peças e saiu cortado com "…":
     /// o aviso lista as peças da folha.
     TextoCortado,
+    /// Peça inclinada, ou com recorte que a regra de tapar não conhece, tem peça atrás com a caixa
+    /// sobreposta: a linha que ela deveria esconder ficou visível (M1b). Um aviso por vista.
+    LinhaNaoOcultada,
+    /// Chapa com número inválido ou sem corpo, ou tubo de cabideiro sem suporte, que ficou fora do
+    /// desenho (D8, M2 e M3).
+    PecaNaoDesenhada,
+    /// Alguma medida ficou fora das cadeias: peça inclinada, ponta sem chapa, ou cadeias diferentes
+    /// demais (D8, M2 e M3).
+    CotasIncompletas,
+    /// Chapa cortada desenhada sem o rasgo ou o rebaixo (D8, M3).
+    SecaoSimplificada,
 }
 
 /// Um aviso estruturado da geração de uma vista.

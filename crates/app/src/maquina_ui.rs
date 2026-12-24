@@ -19,6 +19,7 @@ use fabricacao::maquina_no_perfil::{
     mudancas_da_troca, perfil_da_maquina, trocar_a_maquina,
 };
 use fabricacao::{ArquivoDeMaquina, Perfil, sanear_nome};
+use modelo::Projeto;
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::arquivo_ui::Ctx;
@@ -374,12 +375,18 @@ fn abrir_importacao(app: &Janela, t: &mut TelaDeExportacao, caminho: &Path) {
     g.set_importando_maquina(true);
 }
 
-fn aceitar_importacao(app: &Janela, t: &mut TelaDeExportacao, nome: &str, trocar: bool) {
+fn aceitar_importacao(
+    app: &Janela,
+    t: &mut TelaDeExportacao,
+    projeto: &Projeto,
+    nome: &str,
+    trocar: bool,
+) {
     let g = app.global::<Exportacao>();
     match t.aceitar_maquina(nome, trocar) {
         Ok(()) => {
             g.set_importando_maquina(false);
-            carregar_edicao(app, t, None);
+            carregar_edicao(app, t, projeto, None);
             // A importação cria ou troca o perfil em uso: a marca digitada sai do editor.
             limpar_teste(app);
         }
@@ -485,8 +492,8 @@ pub fn ligar(ctx: &Ctx, tela: &Compartilhada) {
     {
         let (ctx, tela) = (ctx.clone(), tela.clone());
         g.on_importar_aceitar(move |nome, trocar| {
-            agir(&ctx, &tela, |app, t, _| {
-                aceitar_importacao(app, t, &nome, trocar);
+            agir(&ctx, &tela, |app, t, e| {
+                aceitar_importacao(app, t, e.projeto.sessao.projeto(), &nome, trocar);
             });
         });
     }
@@ -561,7 +568,7 @@ fn preparar_captura(ctx: &Ctx, tela: &Compartilhada) {
                 if let Some(i) = indice_do_exemplo(t)
                     && t.escolher(i).is_ok()
                 {
-                    carregar_edicao(app, t, None);
+                    carregar_edicao(app, t, projeto, None);
                     t.verificar(projeto);
                 }
             }
@@ -575,7 +582,7 @@ fn preparar_captura(ctx: &Ctx, tela: &Compartilhada) {
                 if let Some(i) = indice
                     && t.escolher(i).is_ok()
                 {
-                    carregar_edicao(app, t, None);
+                    carregar_edicao(app, t, projeto, None);
                     t.verificar(projeto);
                     app.global::<Exportacao>()
                         .set_editando(modo == "perfil-editar");
@@ -585,7 +592,7 @@ fn preparar_captura(ctx: &Ctx, tela: &Compartilhada) {
             ("importada" | "editar", Some(caminho)) => {
                 abrir_importacao(app, t, &caminho);
                 let nome = app.global::<Exportacao>().get_imp_nome();
-                aceitar_importacao(app, t, &nome, t.destino_do_nome(&nome).0 == 1);
+                aceitar_importacao(app, t, projeto, &nome, t.destino_do_nome(&nome).0 == 1);
                 t.verificar(projeto);
                 app.global::<Exportacao>().set_editando(modo == "editar");
             }

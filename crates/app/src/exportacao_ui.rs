@@ -30,13 +30,13 @@ use fabricacao::sessao_de_exportacao::{
 use fabricacao::verificacao::{Nivel, Saidas};
 use fabricacao::{PecaFabricacao, ferragens_do_projeto, pecas_do_projeto, primeiras_linhas};
 use modelo::{Medida, Projeto};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::arquivo_ui::Ctx;
 use crate::catalogo_ui::data_para_tela;
 use crate::{
-    EdicaoPerfil, Estado, Exportacao, Janela, LinhaExportacao, NotasDoPerfil, caminho_ui,
-    configuracao_disco, maquina_ui,
+    ColunaDoPerfil, EdicaoPerfil, Estado, Exportacao, Janela, LinhaDaPrevia, LinhaExportacao,
+    NotasDoPerfil, caminho_ui, configuracao_disco, maquina_ui,
 };
 
 /// Nome da subpasta dos perfis da empresa, dentro da pasta de configuração.
@@ -1528,11 +1528,20 @@ fn espelhar(app: &Janela, t: &TelaDeExportacao, sessao: &Sessao, catalogo: &Cata
 /// corrige o índice quando a lista muda, e o índice tem de ser o da lista nova. Não mexe no que
 /// está digitado na marca de teste: quem chama limpa com [`limpar_teste`] quando o perfil muda.
 /// A edição posta aqui vira a carregada: a partir dela, mudar um campo é mudança não salva.
+/// `projeto` é o aberto, para a prévia da aba Colunas (ver [`espelhar_edicao`]).
 pub(crate) fn carregar_edicao(
     app: &Janela,
     t: &mut TelaDeExportacao,
+    projeto: &Projeto,
     mensagem: Option<(String, bool)>,
 ) {
+    carregar_campos(app, t, mensagem);
+    espelhar_edicao(app, t, projeto);
+}
+
+/// Os campos do editor com o perfil salvo, sem a prévia (ver [`carregar_edicao`]). Sem o projeto, só a
+/// quem não o tem, como a edição que roda com o programa ocupado (ver [`espelhar_edicao_ocupada`]).
+fn carregar_campos(app: &Janela, t: &mut TelaDeExportacao, mensagem: Option<(String, bool)>) {
     let g = app.global::<Exportacao>();
     let opcoes = t.opcoes_de_sistema();
     let rotulos: Vec<SharedString> = opcoes.iter().map(|o| rotulo_do_sistema(o).into()).collect();
@@ -1540,13 +1549,13 @@ pub(crate) fn carregar_edicao(
     let edicao = edicao_do_perfil(t.sessao.perfil(), &opcoes);
     g.set_ed(edicao.clone());
     t.comecar_edicao(edicao);
+    espelhar_colunas(app, t);
     g.set_pedindo_saida(false);
     let (texto, erro) = mensagem.unwrap_or_default();
     g.set_ed_mensagem(texto.into());
     g.set_ed_erro(erro);
     g.set_modo_nome("".into());
     g.set_confirmar_remocao(false);
-    espelhar_edicao(app, t);
 }
 
 /// Limpa o que foi digitado na marca de teste ("Quem testou" e "O que foi testado"). Só se chama
@@ -1598,24 +1607,35 @@ pub(crate) fn agir(
     espelhar(&app, t, &e.projeto.sessao, e.catalogo.catalogo());
 }
 
+/// Dá o projeto aberto a quem não tem o estado do programa, como a edição, que roda a cada tecla
+/// (ver [`ligar`]). Chama `f` com o projeto e devolve `true`; com o estado ocupado, não chama e
+/// devolve `false`.
+pub(crate) type AcessoAoProjeto = Rc<dyn Fn(&mut dyn FnMut(&Projeto)) -> bool>;
+
+/// A nota da prévia quando o programa está ocupado e ela não foi refeita (ver
+/// [`espelhar_edicao_ocupada`]): o que se vê não passa por atual.
+const TEXTO_PREVIA_OCUPADA: &str = "A prévia não foi atualizada agora: o programa estava ocupado. Ela volta a atualizar com a próxima mudança.";
+
 /// Roda `f` com a janela e a tela já criada, sem criá-la, sem ler o catálogo e sem [`espelhar`]:
 /// roda a cada mudança de campo da edição, e `espelhar` compara o projeto inteiro. Sai calada se
 /// a tela está ocupada (quem a ocupa, como `agir` ou `carregar_edicao`, refaz o que for preciso).
 fn com_a_tela(
     janela: &slint::Weak<Janela>,
     tela: &Compartilhada,
-    f: impl FnOnce(&Janela, &TelaDeExportacao),
+    f: impl FnOnce(&Janela, &mut TelaDeExportacao),
 ) {
     let Some(app) = janela.upgrade() else { return };
-    let Ok(t) = tela.try_borrow() else { return };
-    let Some(t) = t.as_ref() else { return };
+    let Ok(mut t) = tela.try_borrow_mut() else {
+        return;
+    };
+    let Some(t) = t.as_mut() else { return };
     f(&app, t);
 }
 
 /// Escreve na interface o que a edição em andamento diz (ver [`TelaDeExportacao::retorno_da_edicao`]):
 /// a marca de mudança, o problema, o aviso e o texto ao lado das opções. Só com mudança apaga a
 /// mensagem, que é da última ação: o "Perfil salvo" não pode sumir quando a gravação recarrega os campos.
-fn espelhar_edicao(app: &Janela, t: &TelaDeExportacao) {
+fn espelhar_mudanca(app: &Janela, t: &TelaDeExportacao) {
     let g = app.global::<Exportacao>();
     let ed = g.get_ed();
     let r = t.retorno_da_edicao(&ed);
@@ -1628,6 +1648,88 @@ fn espelhar_edicao(app: &Janela, t: &TelaDeExportacao) {
     } else {
         // Sem mudança, a pergunta de saída não se aplica mais (a pessoa pode ter desfeito a mudança à mão).
         g.set_pedindo_saida(false);
+    }
+}
+
+/// Escreve na interface a edição em andamento, com o projeto aberto: a mudança (ver
+/// [`espelhar_mudanca`]) e, na aba Colunas, a prévia (ver [`espelhar_previa`]).
+fn espelhar_edicao(app: &Janela, t: &mut TelaDeExportacao, projeto: &Projeto) {
+    espelhar_mudanca(app, t);
+    espelhar_previa(app, t, projeto);
+}
+
+/// A prévia da lista na aba Colunas. Só ela a escreve: as outras abas não pagam a conta.
+fn espelhar_previa(app: &Janela, t: &mut TelaDeExportacao, projeto: &Projeto) {
+    let g = app.global::<Exportacao>();
+    if g.get_aba_vista() != 2 {
+        return;
+    }
+    let previa = t.previa(projeto, &g.get_ed());
+    let titulos: Vec<SharedString> = previa.titulos.into_iter().map(Into::into).collect();
+    let linhas: Vec<LinhaDaPrevia> = previa
+        .linhas
+        .into_iter()
+        .map(|celulas| LinhaDaPrevia {
+            celulas: ModelRc::new(VecModel::from(
+                celulas
+                    .into_iter()
+                    .map(Into::into)
+                    .collect::<Vec<SharedString>>(),
+            )),
+        })
+        .collect();
+    g.set_previa_titulos(ModelRc::new(VecModel::from(titulos)));
+    g.set_previa_linhas(ModelRc::new(VecModel::from(linhas)));
+    g.set_previa_nota(previa.nota.into());
+}
+
+/// Com o programa ocupado, a edição se espelha sem refazer a prévia: a que está na tela fica, e a
+/// nota diz que ela não foi atualizada. Não falha calada.
+fn espelhar_edicao_ocupada(app: &Janela, t: &TelaDeExportacao) {
+    espelhar_mudanca(app, t);
+    let g = app.global::<Exportacao>();
+    if g.get_aba_vista() == 2 {
+        g.set_previa_nota(TEXTO_PREVIA_OCUPADA.into());
+    }
+}
+
+/// Termina uma mudança da edição: a prévia com o projeto aberto, ou, com o programa ocupado, a edição
+/// sem refazer a prévia (ver [`espelhar_edicao_ocupada`]).
+fn espelhar_com_projeto(acesso: &AcessoAoProjeto, app: &Janela, t: &mut TelaDeExportacao) {
+    if !acesso(&mut |projeto: &Projeto| espelhar_edicao(app, t, projeto)) {
+        espelhar_edicao_ocupada(app, t);
+    }
+}
+
+/// A coluna como a tela a mostra: o dado pelo rótulo, o título, e o texto só na de texto fixo.
+fn coluna_para_ui(c: &Coluna) -> ColunaDoPerfil {
+    ColunaDoPerfil {
+        dado: c.campo.rotulo().into(),
+        titulo: c.titulo.as_str().into(),
+        texto: c.texto.as_deref().unwrap_or_default().into(),
+        tem_texto: c.campo == CampoColuna::TextoFixo,
+    }
+}
+
+/// Escreve na interface as colunas do rascunho (ou do perfil salvo). É um modelo novo: é o que muda
+/// quando se inclui, tira ou sobe uma coluna, e refaz as linhas com o título certo.
+fn espelhar_colunas(app: &Janela, t: &TelaDeExportacao) {
+    let linhas: Vec<ColunaDoPerfil> = t.colunas().iter().map(coluna_para_ui).collect();
+    app.global::<Exportacao>()
+        .set_colunas(ModelRc::new(VecModel::from(linhas)));
+}
+
+/// Troca só a linha `i` do modelo que a tela já tem, para o campo que se digita não perder o foco
+/// (ver [`ligar_edicao`]). Sem a linha no modelo, refaz a lista inteira.
+fn atualizar_linha_da_coluna(app: &Janela, t: &TelaDeExportacao, i: usize) {
+    let Some(c) = t.colunas().get(i) else {
+        return;
+    };
+    let modelo = app.global::<Exportacao>().get_colunas();
+    if i < modelo.row_count() {
+        modelo.set_row_data(i, coluna_para_ui(c));
+    } else {
+        espelhar_colunas(app, t);
     }
 }
 
@@ -1652,6 +1754,27 @@ pub fn ligar(ctx: &Ctx) {
     let Some(app) = ctx.app.upgrade() else { return };
     let tela: Compartilhada = Rc::new(RefCell::new(None));
     let g = app.global::<Exportacao>();
+    // Os dados da aba Colunas, na ordem de `CampoColuna::TODOS` (o índice que a tela devolve).
+    g.set_dados_rotulos(ModelRc::new(VecModel::from(
+        CampoColuna::TODOS
+            .iter()
+            .map(|c| SharedString::from(c.rotulo()))
+            .collect::<Vec<_>>(),
+    )));
+    g.set_dados_explicacoes(ModelRc::new(VecModel::from(
+        CampoColuna::TODOS
+            .iter()
+            .map(|c| SharedString::from(c.explicacao()))
+            .collect::<Vec<_>>(),
+    )));
+    // O projeto aberto para a edição, que roda a cada tecla e não tem o estado do programa. Com o
+    // estado emprestado, não roda: quem chamou espelha a edição sem a prévia (ver `espelhar_com_projeto`).
+    let acesso: AcessoAoProjeto = {
+        let ctx = ctx.clone();
+        Rc::new(move |f: &mut dyn FnMut(&Projeto)| {
+            ctx.com_estado(|e| f(e.projeto.sessao.projeto())).is_some()
+        })
+    };
     // Só nas compilações de teste: `AXIORDOS_TESTE_EXPORTACAO` abre a tela já conferida (para
     // tirar captura sob Xvfb, onde não há mouse).
     let abrir_ja = cfg!(debug_assertions)
@@ -1662,7 +1785,7 @@ pub fn ligar(ctx: &Ctx) {
         g.on_abrir(move || {
             // Confere de novo ao abrir: o projeto pode ter mudado desde a última vez.
             agir(&ctx, &tela, |app, t, e| {
-                carregar_edicao(app, t, None);
+                carregar_edicao(app, t, e.projeto.sessao.projeto(), None);
                 limpar_teste(app);
                 t.verificar(e.projeto.sessao.projeto());
             });
@@ -1670,7 +1793,7 @@ pub fn ligar(ctx: &Ctx) {
     }
     if abrir_ja {
         agir(ctx, &tela, |app, t, e| {
-            carregar_edicao(app, t, None);
+            carregar_edicao(app, t, e.projeto.sessao.projeto(), None);
             limpar_teste(app);
             t.verificar(e.projeto.sessao.projeto());
             app.global::<Exportacao>().set_visivel(true);
@@ -1679,10 +1802,15 @@ pub fn ligar(ctx: &Ctx) {
     {
         let (ctx, tela) = (ctx.clone(), tela.clone());
         g.on_escolher_perfil(move |i| {
-            agir(&ctx, &tela, |app, t, _| {
+            agir(&ctx, &tela, |app, t, e| {
                 let r = t.escolher(usize::try_from(i).unwrap_or(0));
                 let trocou = r.is_ok();
-                carregar_edicao(app, t, r.err().map(|m| (m, true)));
+                carregar_edicao(
+                    app,
+                    t,
+                    e.projeto.sessao.projeto(),
+                    r.err().map(|m| (m, true)),
+                );
                 if trocou {
                     limpar_teste(app);
                 }
@@ -1774,7 +1902,7 @@ pub fn ligar(ctx: &Ctx) {
     {
         let (ctx, tela) = (ctx.clone(), tela.clone());
         g.on_confirmar_nome(move |modo, nome| {
-            agir(&ctx, &tela, |app, t, _| {
+            agir(&ctx, &tela, |app, t, e| {
                 let r = if modo == "duplicar" {
                     t.duplicar(nome.trim())
                 } else {
@@ -1796,7 +1924,7 @@ pub fn ligar(ctx: &Ctx) {
                     Err(m) => (m, true),
                 };
                 let falhou = msg.1;
-                carregar_edicao(app, t, Some(msg));
+                carregar_edicao(app, t, e.projeto.sessao.projeto(), Some(msg));
                 if duplicou {
                     limpar_teste(app);
                 }
@@ -1812,7 +1940,7 @@ pub fn ligar(ctx: &Ctx) {
     {
         let (ctx, tela) = (ctx.clone(), tela.clone());
         g.on_remover(move || {
-            agir(&ctx, &tela, |app, t, _| {
+            agir(&ctx, &tela, |app, t, e| {
                 let r = t.remover();
                 let removeu = r.is_ok();
                 let msg = match r {
@@ -1820,7 +1948,7 @@ pub fn ligar(ctx: &Ctx) {
                     Ok(Some(aviso)) => (aviso, true),
                     Err(m) => (m, true),
                 };
-                carregar_edicao(app, t, Some(msg));
+                carregar_edicao(app, t, e.projeto.sessao.projeto(), Some(msg));
                 if removeu {
                     limpar_teste(app);
                 }
@@ -1830,7 +1958,7 @@ pub fn ligar(ctx: &Ctx) {
     {
         let (ctx, tela) = (ctx.clone(), tela.clone());
         g.on_salvar_perfil(move |edicao| {
-            agir(&ctx, &tela, |app, t, _| {
+            agir(&ctx, &tela, |app, t, e| {
                 // Salvar pode tirar a marca (o que a lista escreve mudou): compara antes e depois.
                 let tinha_marca = t.perfil().situacao_do_teste.is_some();
                 match t.salvar_edicao(&edicao) {
@@ -1852,7 +1980,7 @@ pub fn ligar(ctx: &Ctx) {
                             g.get_teste_o_que().as_str(),
                             t.perfil(),
                         );
-                        carregar_edicao(app, t, Some((msg, erro)));
+                        carregar_edicao(app, t, e.projeto.sessao.projeto(), Some((msg, erro)));
                     }
                     Err(erros) => {
                         let g = app.global::<Exportacao>();
@@ -1920,32 +2048,90 @@ pub fn ligar(ctx: &Ctx) {
             });
         });
     }
-    ligar_edicao(&app, &tela);
+    ligar_edicao(&app, &tela, &acesso);
     maquina_ui::ligar(ctx, &tela);
 }
 
 /// Liga o aviso de mudança não salva da edição: a cada campo mudado, `on_edicao_mudou` (ver
 /// `espelhar_edicao`), e "Descartar mudanças" e "Fechar sem salvar", que voltam ao perfil salvo.
 /// Não precisa do estado do programa, só da janela e da tela, para o teste rodar a ligação de verdade.
-fn ligar_edicao(app: &Janela, tela: &Compartilhada) {
+fn ligar_edicao(app: &Janela, tela: &Compartilhada, acesso: &AcessoAoProjeto) {
     let g = app.global::<Exportacao>();
     let janela = app.as_weak();
     {
-        let (janela, tela) = (janela.clone(), tela.clone());
-        // A cada mudança de campo da edição: só a faixa de mudança não salva (ver `espelhar_edicao`).
-        g.on_edicao_mudou(move || com_a_tela(&janela, &tela, espelhar_edicao));
+        let (janela, tela, acesso) = (janela.clone(), tela.clone(), acesso.clone());
+        // A cada mudança de campo da edição: a faixa de mudança não salva e, na aba Colunas, a prévia.
+        g.on_edicao_mudou(move || {
+            com_a_tela(&janela, &tela, |app, t| {
+                espelhar_com_projeto(&acesso, app, t)
+            });
+        });
     }
     {
-        let (janela, tela) = (janela.clone(), tela.clone());
-        // O digitado na marca de teste fica como está (quem limpa é só `limpar_teste`).
+        let (janela, tela, acesso) = (janela.clone(), tela.clone(), acesso.clone());
+        g.on_coluna_incluir(move |i| {
+            com_a_tela(&janela, &tela, |app, t| {
+                t.incluir_coluna(usize::try_from(i).unwrap_or(usize::MAX));
+                espelhar_colunas(app, t);
+                espelhar_com_projeto(&acesso, app, t);
+            });
+        });
+    }
+    {
+        let (janela, tela, acesso) = (janela.clone(), tela.clone(), acesso.clone());
+        g.on_coluna_tirar(move |i| {
+            com_a_tela(&janela, &tela, |app, t| {
+                t.tirar_coluna(usize::try_from(i).unwrap_or(usize::MAX));
+                espelhar_colunas(app, t);
+                espelhar_com_projeto(&acesso, app, t);
+            });
+        });
+    }
+    {
+        let (janela, tela, acesso) = (janela.clone(), tela.clone(), acesso.clone());
+        g.on_coluna_mover(move |i, para_cima| {
+            com_a_tela(&janela, &tela, |app, t| {
+                t.mover_coluna(usize::try_from(i).unwrap_or(usize::MAX), para_cima);
+                espelhar_colunas(app, t);
+                espelhar_com_projeto(&acesso, app, t);
+            });
+        });
+    }
+    {
+        let (janela, tela, acesso) = (janela.clone(), tela.clone(), acesso.clone());
+        // Título e texto a cada tecla: troca só a linha (ver `atualizar_linha_da_coluna`), para o campo
+        // não perder o foco. Não refaz o modelo inteiro.
+        g.on_coluna_titulo(move |i, titulo| {
+            com_a_tela(&janela, &tela, |app, t| {
+                let i = usize::try_from(i).unwrap_or(usize::MAX);
+                t.titular_coluna(i, titulo.as_str());
+                atualizar_linha_da_coluna(app, t, i);
+                espelhar_com_projeto(&acesso, app, t);
+            });
+        });
+    }
+    {
+        let (janela, tela, acesso) = (janela.clone(), tela.clone(), acesso.clone());
+        g.on_coluna_texto(move |i, texto| {
+            com_a_tela(&janela, &tela, |app, t| {
+                let i = usize::try_from(i).unwrap_or(usize::MAX);
+                t.escrever_na_coluna(i, texto.as_str());
+                atualizar_linha_da_coluna(app, t, i);
+                espelhar_com_projeto(&acesso, app, t);
+            });
+        });
+    }
+    {
+        let (janela, tela, acesso) = (janela.clone(), tela.clone(), acesso.clone());
+        // O digitado na marca de teste fica como está (quem limpa é só `limpar_teste`). Com o programa
+        // ocupado, o perfil salvo volta sem a prévia, que a nota diz.
         g.on_descartar_edicao(move || {
-            let Some(app) = janela.upgrade() else { return };
-            let Ok(mut t) = tela.try_borrow_mut() else {
-                return;
-            };
-            if let Some(t) = t.as_mut() {
-                carregar_edicao(&app, t, None);
-            }
+            com_a_tela(&janela, &tela, |app, t| {
+                if !acesso(&mut |projeto: &Projeto| carregar_edicao(app, t, projeto, None)) {
+                    carregar_campos(app, t, None);
+                    espelhar_edicao_ocupada(app, t);
+                }
+            });
         });
     }
 }
@@ -3736,25 +3922,103 @@ mod testes {
         let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
         assert!(t.escolher(4).is_ok());
         assert!(t.duplicar("Central").is_ok());
+        let projeto = Projeto::novo("Teste");
 
-        carregar_edicao(&app, &mut t, None);
+        carregar_edicao(&app, &mut t, &projeto, None);
         g.set_teste_quem("Ana".into());
         g.set_teste_o_que("colei 12 peças".into());
-        espelhar_edicao(&app, &t);
+        espelhar_edicao(&app, &mut t, &projeto);
         assert!(!g.get_ed_mudou());
 
         let mut ed = g.get_ed();
         ed.casas = "2".into();
         g.set_ed(ed);
-        espelhar_edicao(&app, &t);
+        espelhar_edicao(&app, &mut t, &projeto);
         assert!(g.get_ed_mudou());
 
         // "Descartar mudanças": volta ao salvo, e o digitado no teste continua à vista.
-        carregar_edicao(&app, &mut t, None);
+        carregar_edicao(&app, &mut t, &projeto, None);
         assert!(!g.get_ed_mudou());
         assert_eq!(g.get_ed().casas.as_str(), "0");
         assert_eq!(g.get_teste_quem().as_str(), "Ana");
         assert_eq!(g.get_teste_o_que().as_str(), "colei 12 peças");
+    }
+
+    #[test]
+    fn pedido_de_nome_com_mudanca_so_cancela_e_nao_descarta_nem_salva() {
+        use std::cell::Cell;
+
+        slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+            .expect("plataforma de teste");
+        let app = Janela::new().expect("janela de teste");
+        app.window()
+            .set_size(slint::LogicalSize::new(1366.0, 768.0));
+        app.show().expect("mostra");
+        let g = app.global::<Exportacao>();
+        let perfis: Vec<slint::SharedString> = (0..9).map(|i| format!("P{i}").into()).collect();
+        g.set_perfis(ModelRc::new(VecModel::from(perfis)));
+        g.set_perfil_indice(4);
+        g.set_perfil_de_fabrica(false);
+        g.set_editando(true);
+        g.set_visivel(true);
+        let descartou = Rc::new(Cell::new(0));
+        let salvou = Rc::new(Cell::new(0));
+        {
+            let descartou = descartou.clone();
+            g.on_descartar_edicao(move || descartou.set(descartou.get() + 1));
+        }
+        {
+            let salvou = salvou.clone();
+            g.on_salvar_perfil(move |_| salvou.set(salvou.get() + 1));
+        }
+        // Com mudança não salva e o pedido de nome aberto (a linha só diz por quê e tem o "Cancelar").
+        g.set_ed_mudou(true);
+        g.set_modo_nome("renomear".into());
+        assentar(&app);
+
+        // O centro do "Cancelar" a 1366 x 768 (medido: x de 624 a 708, y de 678 a 708).
+        clique(&app, 666.0, 693.0);
+        assert!(
+            g.get_modo_nome().is_empty(),
+            "o Cancelar não fechou o pedido de nome"
+        );
+        clique(&app, 666.0, 693.0);
+        assert_eq!(
+            descartou.get(),
+            0,
+            "um clique no Cancelar chamou Descartar mudanças"
+        );
+        assert_eq!(salvou.get(), 0, "um clique no Cancelar chamou Salvar");
+    }
+
+    #[test]
+    fn previa_com_o_programa_ocupado_diz_que_nao_foi_refeita() {
+        slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+            .expect("plataforma de teste");
+        let app = Janela::new().expect("janela de teste");
+        let g = app.global::<Exportacao>();
+        let projeto = Projeto::novo("Teste");
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        assert!(t.escolher(4).is_ok());
+        assert!(t.duplicar("Central").is_ok());
+        carregar_edicao(&app, &mut t, &projeto, None);
+        g.set_aba(2);
+
+        // Com o estado do programa emprestado, a edição se espelha, e a prévia não é refeita: a nota diz isso.
+        let ocupado: AcessoAoProjeto = Rc::new(|_: &mut dyn FnMut(&Projeto)| false);
+        espelhar_com_projeto(&ocupado, &app, &mut t);
+        assert_eq!(g.get_previa_nota().as_str(), TEXTO_PREVIA_OCUPADA);
+
+        // Livre, a prévia é refeita com o projeto aberto e a nota é a dela (projeto sem peça).
+        let livre: AcessoAoProjeto = Rc::new(move |f: &mut dyn FnMut(&Projeto)| {
+            f(&projeto);
+            true
+        });
+        espelhar_com_projeto(&livre, &app, &mut t);
+        assert_eq!(
+            g.get_previa_nota().as_str(),
+            "O projeto aberto não tem peça para mostrar."
+        );
     }
 
     #[test]
@@ -3778,14 +4042,20 @@ mod testes {
         let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
         assert!(t.escolher(4).is_ok());
         assert!(t.duplicar("Central").is_ok());
-        carregar_edicao(&app, &mut t, None);
+        let projeto = Projeto::novo("Teste");
+        carregar_edicao(&app, &mut t, &projeto, None);
         assentar(&app);
         assert!(!g.get_ed_mudou());
         let salvo = g.get_ed().nome.to_string();
 
-        // A ligação de verdade: a tela montada por `ligar_edicao`, sem `on_edicao_mudou` de teste.
+        // A ligação de verdade: a tela montada por `ligar_edicao`, sem `on_edicao_mudou` de teste. O
+        // projeto de teste é o que o programa daria (o estado do programa não está ocupado).
         let tela: Compartilhada = Rc::new(RefCell::new(Some(t)));
-        ligar_edicao(&app, &tela);
+        let acesso: AcessoAoProjeto = Rc::new(move |f: &mut dyn FnMut(&Projeto)| {
+            f(&projeto);
+            true
+        });
+        ligar_edicao(&app, &tela, &acesso);
 
         // Digitar uma letra no "Nome" pelo teclado avisa a mudança: o Tab leva ao campo, e a
         // tecla que muda o nome é a que prova o caminho.

@@ -1,13 +1,15 @@
 //! Copiar (contrato 2D-5, parte D1): as recusas da porta, as cópias de volume, de desenho e de instância, e os tempos (em
 //! release). Cada teste diz de qual prova do contrato é. Metros, tolerância de volume e área 1e-9.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DMat4, DVec3};
 use modelo_livre::alvos::AlvoRef;
 use modelo_livre::transformar::{ErroTransformar, copiar};
 use modelo_livre::{ModeloLivre, caixa_em_mm, de_geometria};
-use sketchcraft::model::{Definition, Id, Instance};
+use sketchcraft::fix::FixScope;
+use sketchcraft::geom;
+use sketchcraft::model::{Definition, Id, Instance, Model};
 
 fn p(x: f64, y: f64, z: f64) -> DVec3 {
     DVec3::new(x, y, z)
@@ -26,6 +28,72 @@ fn caixa_do_programa() -> ModeloLivre {
 /// Todas as faces do modelo, como alvos.
 fn todas_as_faces(m: &ModeloLivre) -> Vec<AlvoRef> {
     m.modelo().faces.keys().map(|f| AlvoRef::Face(*f)).collect()
+}
+
+/// Todas as arestas do modelo, como alvos.
+fn todas_as_arestas(m: &ModeloLivre) -> Vec<AlvoRef> {
+    m.modelo()
+        .edges
+        .keys()
+        .map(|e| AlvoRef::Aresta(*e))
+        .collect()
+}
+
+/// Vértices, arestas e faces do modelo inteiro.
+fn contagem(m: &ModeloLivre) -> (usize, usize, usize) {
+    let md = m.modelo();
+    (md.vertices.len(), md.edges.len(), md.faces.len())
+}
+
+/// O modelo é sólido fechado.
+fn solido(m: &ModeloLivre) -> bool {
+    m.modelo().solid_check(&FixScope::all()).solid
+}
+
+/// Volume (m³) das faces de um grupo, pelos tetraedros das faces trianguladas.
+fn volume_do_grupo(m: &ModeloLivre, g: Option<Id>) -> f64 {
+    let md: &Model = m.modelo();
+    let mut soma = 0.0;
+    for f in md.faces.values().filter(|f| f.group == g) {
+        let ext = md.pts(&f.outer);
+        let furos: Vec<Vec<DVec3>> = f.holes.iter().map(|h| md.pts(h)).collect();
+        for tri in geom::triangulate(&ext, &furos, geom::newell(&ext)) {
+            soma += tri[0].dot(tri[1].cross(tri[2])) / 6.0;
+        }
+    }
+    soma
+}
+
+/// Quantas arestas do grupo têm 0, 1, 2 e 3 ou mais faces usando-as.
+fn usos(m: &ModeloLivre, g: Option<Id>) -> [usize; 4] {
+    let md = m.modelo();
+    let mut u: BTreeMap<(Id, Id), usize> = BTreeMap::new();
+    for e in md.edges.values().filter(|e| e.group == g) {
+        u.insert((e.a.min(e.b), e.a.max(e.b)), 0);
+    }
+    for f in md.faces.values().filter(|f| f.group == g) {
+        for l in f.loops() {
+            for i in 0..l.len() {
+                let (a, b) = (l[i], l[(i + 1) % l.len()]);
+                *u.entry((a.min(b), a.max(b))).or_default() += 1;
+            }
+        }
+    }
+    let mut r = [0; 4];
+    for n in u.values() {
+        r[(*n).min(3)] += 1;
+    }
+    r
+}
+
+/// Os grupos que existem agora e não existiam antes (a cópia).
+fn grupos_novos(antes: &[Id], m: &ModeloLivre) -> Vec<Id> {
+    m.modelo()
+        .groups
+        .keys()
+        .copied()
+        .filter(|g| !antes.contains(g))
+        .collect()
 }
 
 /// A instância de um componente de uma caixa do programa, no grupo de topo, com a matriz de `transform`.
@@ -176,4 +244,62 @@ fn prova_18_instancia_copiada_e_recusada_no_mesmo_lugar() {
         Err(ErroTransformar::NoMesmoLugar)
     );
     assert_eq!(serde_json::to_string(m.modelo()).unwrap(), antes);
+}
+
+// ------------------------------------------------------------------------------------------- volume (1, 1b)
+
+/// Prova 1: a caixa do programa copiada +1 X, +0,6 X (encosta) e +0,3 X (sobrepõe). Em cada uma: 16/24/12, dois grupos,
+/// cada um com volume 0,241920 m³ e usos [0,0,12,0]; sólido; os alvos são as seis faces novas.
+#[test]
+fn prova_1_caixa_copiada_em_tres_posicoes() {
+    for dx in [1.0, 0.6, 0.3] {
+        let mut m = caixa_do_programa();
+        let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+        let originais: BTreeSet<Id> = m.modelo().faces.keys().copied().collect();
+        let g0 = m.modelo().faces.values().next().expect("uma face").group;
+        let faces = todas_as_faces(&m);
+        let c = copiar(&mut m, &faces, t(dx, 0.0, 0.0), None).expect("a caixa copia");
+        assert!(c.mudou, "dx {dx}");
+        assert_eq!(c.alvos.len(), 6, "dx {dx}: seis faces novas");
+        for alvo in &c.alvos {
+            let AlvoRef::Face(f) = alvo else {
+                panic!("dx {dx}: os alvos são faces");
+            };
+            assert!(!originais.contains(f), "dx {dx}: a face é nova");
+        }
+        assert_eq!(contagem(&m), (16, 24, 12), "dx {dx}");
+        let novo = grupos_novos(&antes, &m);
+        assert_eq!(novo.len(), 1, "dx {dx}: um grupo novo");
+        for g in [g0, Some(novo[0])] {
+            assert!(
+                (volume_do_grupo(&m, g) - 0.241920).abs() <= 1e-9,
+                "dx {dx}: volume de cada caixa"
+            );
+            assert_eq!(usos(&m, g), [0, 0, 12, 0], "dx {dx}");
+        }
+        assert_eq!(
+            m.modelo().groups[&novo[0]].name,
+            m.modelo().groups[&g0.expect("grupo da caixa")].name,
+            "dx {dx}: a cópia leva o nome do original"
+        );
+        assert!(solido(&m), "dx {dx}");
+    }
+}
+
+/// Prova 1b: a mesma caixa, escolhida com as seis faces e as doze arestas: igual à 1, e os alvos são só as seis faces.
+#[test]
+fn prova_1b_faces_e_arestas_juntas_dao_o_mesmo() {
+    let mut m = caixa_do_programa();
+    let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+    let mut alvos = todas_as_faces(&m);
+    alvos.extend(todas_as_arestas(&m));
+    let c = copiar(&mut m, &alvos, t(1.0, 0.0, 0.0), None).expect("copia");
+    assert_eq!(c.alvos.len(), 6);
+    assert!(c.alvos.iter().all(|a| matches!(a, AlvoRef::Face(_))));
+    assert_eq!(contagem(&m), (16, 24, 12));
+    let novo = grupos_novos(&antes, &m);
+    assert_eq!(novo.len(), 1);
+    assert!((volume_do_grupo(&m, Some(novo[0])) - 0.241920).abs() <= 1e-9);
+    assert_eq!(usos(&m, Some(novo[0])), [0, 0, 12, 0]);
+    assert!(solido(&m));
 }

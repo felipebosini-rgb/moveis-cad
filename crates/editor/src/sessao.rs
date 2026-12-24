@@ -118,12 +118,14 @@ const TOLERANCIA_DO_EIXO: f64 = 0.05;
 mod a_definir;
 mod aparencia;
 mod cabideiro;
+mod codigos_externos;
 use crate::materiais_do_acervo;
 pub use aparencia::{
     AplicacaoDoAcervo, ComodoParaRevestimento, ElegibilidadeRevestimento, MaterialDaSelecao,
 };
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
 pub use cabideiro::PainelDoCabideiro;
+pub use codigos_externos::ResumoDosCodigos;
 pub use dados_do_projeto::DadosDoProjeto;
 pub use decoracao::{Alvo, ErroDecoracao, LIMITE_DE_POSICAO_MM, PASSO_DE_GIRO_DECORACAO_GRAUS};
 use fusivel::EstadoFusivelRender;

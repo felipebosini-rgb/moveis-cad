@@ -1588,3 +1588,159 @@ fn fb007_da_ferragem_so_com_a_coluna_material() {
             .any(|v| v.mensagem.starts_with("A ferragem"))
     );
 }
+
+/// Um perfil que escreve a fita por código numa coluna de borda, sem sistema escolhido.
+fn perfil_com_fita_por_codigo_sem_sistema() -> Perfil {
+    let mut perfil = perfil_de_teste();
+    perfil.identificacao.sistema_codigo_externo = None;
+    perfil.lista.fita_como = FitaComo::Codigo;
+    perfil.lista.colunas = vec![
+        col(CampoColuna::Comprimento, "Comprimento"),
+        col(CampoColuna::BordaYmin, "C1"),
+    ];
+    perfil
+}
+
+fn erro_do_sistema(perfil: &Perfil) -> bool {
+    perfil
+        .validar()
+        .iter()
+        .any(|e| e.campo == "identificacao.sistema_codigo_externo")
+}
+
+#[test]
+fn fita_por_codigo_sem_sistema_e_erro_so_com_a_lista_ligada_e_coluna_de_borda() {
+    let mut perfil = perfil_com_fita_por_codigo_sem_sistema();
+    let erro = perfil
+        .validar()
+        .into_iter()
+        .find(|e| e.campo == "identificacao.sistema_codigo_externo")
+        .expect("a fita por código sem sistema é erro");
+    assert!(
+        erro.mensagem
+            .contains("escolha o sistema ou escreva a fita pelo nome"),
+        "{}",
+        erro.mensagem
+    );
+    // Escolhido o sistema, ou a fita pelo nome, não há erro.
+    perfil.identificacao.sistema_codigo_externo = Some("Leo (SP)".into());
+    assert!(!erro_do_sistema(&perfil));
+    perfil.identificacao.sistema_codigo_externo = None;
+    perfil.lista.fita_como = FitaComo::Nome;
+    assert!(!erro_do_sistema(&perfil));
+    // Lista desligada não escreve a fita: nada a recusar.
+    perfil.lista.fita_como = FitaComo::Codigo;
+    perfil.identificacao.saidas.lista = false;
+    assert!(!erro_do_sistema(&perfil));
+    // Sem coluna de borda a lista não leva a fita: nada a recusar.
+    perfil.identificacao.saidas.lista = true;
+    perfil.lista.colunas = vec![col(CampoColuna::Comprimento, "Comprimento")];
+    assert!(!erro_do_sistema(&perfil));
+}
+
+#[test]
+fn fita_por_codigo_sem_sistema_carrega_como_nome_e_a_lista_sai_igual_nos_dois_formatos() {
+    let proj = projeto(true, &[(700.0, 300.0, Veio::Comprimento)]);
+    for versao in [1u64, 2] {
+        let perfil = perfil_com_fita_por_codigo_sem_sistema();
+        // Antes da conversão, a lista já escrevia o nome (sem sistema não há código).
+        let antes = texto_da_lista(&proj, &perfil);
+        let mut json: serde_json::Value = serde_json::from_str(&perfil.para_json()).expect("json");
+        json["versao_formato"] = serde_json::json!(versao);
+        let lido = Perfil::de_json(&json.to_string()).expect("o perfil antigo abre");
+        assert_eq!(lido.lista.fita_como, FitaComo::Nome, "formato {versao}");
+        assert!(!erro_do_sistema(&lido), "formato {versao}");
+        assert_eq!(
+            texto_da_lista(&proj, &lido),
+            antes,
+            "a lista sai igual antes e depois da conversão (formato {versao})"
+        );
+    }
+}
+
+#[test]
+fn fita_por_codigo_com_sistema_continua_por_codigo_ao_carregar() {
+    let mut perfil = perfil_com_fita_por_codigo_sem_sistema();
+    perfil.identificacao.sistema_codigo_externo = Some("Leo (SP)".into());
+    let lido = Perfil::de_json(&perfil.para_json()).expect("carrega");
+    assert_eq!(lido.lista.fita_como, FitaComo::Codigo);
+}
+
+#[test]
+fn perfil_duplicado_com_sistema_e_fita_por_codigo_salva_e_sai_com_o_codigo_da_chapa_e_da_fita() {
+    let mut proj = projeto(true, &[(700.0, 300.0, Veio::Comprimento)]);
+    let materiais: Vec<(Id<Material>, String)> = proj
+        .materiais()
+        .iter()
+        .map(|(id, m)| (id, m.nome.clone()))
+        .collect();
+    proj.transacao("códigos do fornecedor", |tx| {
+        for (id, nome) in &materiais {
+            let codigo = match nome.as_str() {
+                "MDF Teste" => "COD-CHAPA",
+                "Fita 1" => "COD-FITA",
+                _ => continue,
+            };
+            tx.alterar(*id, |m| {
+                m.codigos_externos.insert("Leo (SP)".into(), codigo.into());
+            })?;
+        }
+        Ok(())
+    })
+    .expect("os códigos entram no projeto");
+
+    // Duplicado o de fábrica, escolhido o sistema e a fita por código, com a chapa e a fita na lista.
+    let mut perfil = perfil_de_teste();
+    perfil.identificacao.sistema_codigo_externo = Some("Leo (SP)".into());
+    perfil.lista.fita_como = FitaComo::Codigo;
+    perfil.lista.colunas = vec![
+        col(CampoColuna::Comprimento, "Comprimento"),
+        col(CampoColuna::Material, "Material"),
+        col(CampoColuna::BordaYmin, "C1"),
+    ];
+    // Salvar e reabrir: é o perfil salvo que sai.
+    let salvo = Perfil::de_json(&perfil.para_json()).expect("salva e reabre");
+    assert!(!erro_do_sistema(&salvo));
+    let texto = texto_da_lista(&proj, &salvo);
+    assert!(texto.contains("COD-CHAPA"), "{texto}");
+    assert!(texto.contains("COD-FITA"), "{texto}");
+    assert!(!texto.contains("MDF Teste"), "{texto}");
+    assert!(achados(&proj, &salvo, "FB007").is_empty());
+}
+
+#[test]
+fn fb007_diz_onde_cadastrar_o_codigo_e_que_fazer_com_o_item_fora_do_catalogo() {
+    let proj = projeto(true, &[(700.0, 300.0, Veio::Comprimento)]);
+    let mut perfil = perfil_com_fita_por_codigo_sem_sistema();
+    perfil.identificacao.sistema_codigo_externo = Some("Leo (SP)".into());
+    perfil.lista.colunas = vec![
+        col(CampoColuna::Material, "Material"),
+        col(CampoColuna::BordaYmin, "C1"),
+    ];
+    let avisos = achados(&proj, &perfil, "FB007");
+    assert!(!avisos.is_empty());
+    for aviso in &avisos {
+        let msg = &aviso.mensagem;
+        assert!(
+            msg.contains("na aba \"Códigos em outros sistemas\" da planilha do catálogo"),
+            "{msg}"
+        );
+        assert!(msg.contains("\"Trazer códigos do catálogo\""), "{msg}");
+        assert!(
+            msg.ends_with(
+                "Se o item não é do catálogo ou tem outra medida lá, troque-o no móvel pelo do catálogo."
+            ),
+            "{msg}"
+        );
+    }
+    perfil.identificacao.sistema_codigo_externo =
+        Some(fabricacao::perfil::SISTEMA_MARCENARIA_APP.into());
+    let avisos = achados(&proj, &perfil, "FB007");
+    assert!(
+        avisos[0]
+            .mensagem
+            .contains("na coluna \"código no Marcenaria App\" da planilha do catálogo"),
+        "{}",
+        avisos[0].mensagem
+    );
+}

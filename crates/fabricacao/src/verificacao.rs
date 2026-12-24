@@ -812,12 +812,21 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
     let Some(sistema) = perfil.identificacao.sistema_codigo_externo.as_deref() else {
         return;
     };
-    // O código externo só é escrito na lista (o orçamento usa os nomes do catálogo; etiqueta e
-    // DXF ainda não usam o código): com a lista desligada não há o que avisar, e aviso não
-    // aceito trava a exportação.
+    // O código externo é escrito na lista, nas etiquetas e no plano de corte; o orçamento usa os
+    // nomes do catálogo. Este aviso só olha a lista: com a lista desligada não há o que avisar (e
+    // aviso não aceito trava a exportação).
     if !perfil.identificacao.saidas.lista {
         return;
     }
+    // Onde a pessoa cadastra o código: a coluna do Marcenaria App, ou a aba da planilha do catálogo.
+    let onde = if sistema == crate::perfil::SISTEMA_MARCENARIA_APP {
+        "na coluna \"código no Marcenaria App\""
+    } else {
+        "na aba \"Códigos em outros sistemas\""
+    };
+    let conselho = format!(
+        "Cadastre o código {onde} da planilha do catálogo e use \"Trazer códigos do catálogo\". Se o item não é do catálogo ou tem outra medida lá, troque-o no móvel pelo do catálogo."
+    );
     // Código em branco vale como ausente: a lista também cai no nome do catálogo.
     let sem_codigo = |codigos: &BTreeMap<String, String>| {
         codigos.get(sistema).is_none_or(|c| c.trim().is_empty())
@@ -847,7 +856,7 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
                 "FB007",
                 Nivel::Aviso,
                 format!(
-                    "{tipo} \"{}\" não tem código para \"{sistema}\": sai o nome do catálogo. Cadastre o código externo para sair o do fornecedor.",
+                    "{tipo} \"{}\" não tem código para \"{sistema}\": sai o nome do catálogo. {conselho}",
                     m.nome
                 ),
             ));
@@ -870,7 +879,7 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
                 "FB007",
                 Nivel::Aviso,
                 format!(
-                    "A ferragem \"{}\" não tem código para \"{sistema}\": sai o nome do catálogo. Cadastre o código externo para sair o do fornecedor.",
+                    "A ferragem \"{}\" não tem código para \"{sistema}\": sai o nome do catálogo. {conselho}",
                     item.nome
                 ),
             );

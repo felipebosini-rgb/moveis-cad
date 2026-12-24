@@ -119,6 +119,31 @@ impl CatalogoDaEmpresa {
         self.materiais.iter().filter(|m| m.e_fita())
     }
 
+    /// Os sistemas de código que algum item usa (chapa, fita ou ferragem), sem repetir, em ordem
+    /// alfabética pela chave ([`chave_do_sistema`]). Um sistema com código em branco não conta.
+    /// A grafia é a que os itens usam; dois itens com grafias diferentes da mesma chave dão duas
+    /// entradas (quem mostra a lista escolhe a do catálogo).
+    pub fn sistemas(&self) -> Vec<String> {
+        let nomes: BTreeSet<&str> = self
+            .materiais
+            .iter()
+            .map(|m| &m.codigos_externos)
+            .chain(self.itens.iter().map(|i| &i.codigos_externos))
+            .flat_map(|mapa| {
+                mapa.iter()
+                    .filter(|(_, codigo)| !codigo.trim().is_empty())
+                    .map(|(sistema, _)| sistema.as_str())
+            })
+            .collect();
+        let mut lista: Vec<String> = nomes.into_iter().map(str::to_owned).collect();
+        lista.sort_by(|a, b| {
+            chave_do_sistema(a)
+                .cmp(&chave_do_sistema(b))
+                .then_with(|| a.cmp(b))
+        });
+        lista
+    }
+
     /// Confere o catálogo inteiro: códigos não vazios e sem repetição, fita que combina com
     /// uma chapa que existe, e cada item aceito pelo modelo do projeto (a mesma conferência
     /// que a transação faz ao copiar o item para o projeto).
@@ -162,6 +187,41 @@ impl CatalogoDaEmpresa {
         }
         Ok(())
     }
+}
+
+/// A chave com que dois nomes de sistema de código são o mesmo sistema: sem espaço nas pontas,
+/// com os espaços repetidos juntados, em minúsculas e sem acento. Parênteses e pontuação ficam:
+/// `Leo (SP)` e `Leo (Campinas)` são sistemas diferentes. (Não é a [`normalizar`] da planilha, que
+/// apaga os parênteses.)
+///
+/// [`normalizar`]: crate::planilha::normalizar
+pub fn chave_do_sistema(nome: &str) -> String {
+    nome.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+        .chars()
+        .map(sem_acento)
+        .collect()
+}
+
+/// A letra sem acento (minúscula; quem chama já a pôs em minúscula).
+pub(crate) fn sem_acento(c: char) -> char {
+    match c {
+        'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'ç' => 'c',
+        c => c,
+    }
+}
+
+/// A chave que é o Marcenaria App (`marcenaria app` ou `marcenaria_app`): a que vale
+/// [`SISTEMA_MARCENARIA_APP`] na planilha.
+pub(crate) fn e_marcenaria_app(chave: &str) -> bool {
+    chave == "marcenaria app" || chave == SISTEMA_MARCENARIA_APP
 }
 
 /// O modelo do projeto aceita este material? (Insere num projeto de rascunho.)

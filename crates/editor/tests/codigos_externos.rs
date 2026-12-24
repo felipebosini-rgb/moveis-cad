@@ -1,0 +1,393 @@
+//! Os códigos em outros sistemas no projeto aberto: contar, atualizar (com desfazer e refazer), o que
+//! não muda, e a inserção de móvel que reaproveita a cópia mesmo depois de o código mudar.
+
+use std::collections::BTreeMap;
+
+use catalogo::CatalogoDaEmpresa;
+use editor::{PedidoDeInsercao, PontoDePartida, Sessao};
+use modelo::{Chapa, Id, ItemFerragem, Material, Medida, Projeto, RegraFuracao, TipoMaterial};
+
+fn codigos(pares: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pares
+        .iter()
+        .map(|(s, c)| ((*s).to_owned(), (*c).to_owned()))
+        .collect()
+}
+
+fn chapa(codigo: &str, espessura_mm: i32, mapa: BTreeMap<String, String>) -> Material {
+    Material {
+        nome: codigo.into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        codigos_externos: mapa,
+        tipo: TipoMaterial::Chapa {
+            espessura: Medida::de_decimos(espessura_mm * 10),
+            comprimento: Medida::de_decimos(27500),
+            largura: Medida::de_decimos(18500),
+            tem_veio: false,
+            refilo: Medida::ZERO,
+        },
+        cor: Some([200, 200, 200]),
+        textura: None,
+        aparencia: None,
+    }
+}
+
+fn fita(codigo: &str) -> Material {
+    Material {
+        nome: "Fita branca".into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        codigos_externos: Default::default(),
+        tipo: TipoMaterial::Fita {
+            largura: Medida::de_decimos(220),
+            espessura: Medida::de_um(450),
+            combina_com: None,
+        },
+        cor: Some([240, 240, 240]),
+        textura: None,
+        aparencia: None,
+    }
+}
+
+fn item(codigo: &str, regra: RegraFuracao, mapa: BTreeMap<String, String>) -> ItemFerragem {
+    ItemFerragem {
+        forma: Default::default(),
+        nome: codigo.into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        tipo: "ferragem".into(),
+        unidade: "un".into(),
+        pecas_por_unidade: 1,
+        codigos_externos: mapa,
+        regra,
+        conferido_em: None,
+    }
+}
+
+/// O catálogo de partida: sem nenhum código em outro sistema.
+fn catalogo_sem_codigos() -> CatalogoDaEmpresa {
+    catalogo_com(
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    )
+}
+
+/// O catálogo com os mapas dados para MDF-B18, MDF-M18 (chapa de 18 mm), DOB-35 e FITA-B.
+fn catalogo_com(
+    b18: BTreeMap<String, String>,
+    m18: BTreeMap<String, String>,
+    dob: BTreeMap<String, String>,
+    fita_: BTreeMap<String, String>,
+) -> CatalogoDaEmpresa {
+    let mut fita_c = fita("FITA-B");
+    fita_c.codigos_externos = fita_;
+    CatalogoDaEmpresa {
+        materiais: vec![
+            chapa("MDF-B18", 18, b18),
+            chapa("MDF-B06", 6, BTreeMap::new()),
+            chapa("MDF-M18", 18, m18),
+            fita_c,
+        ],
+        itens: vec![
+            item("MINIFIX", RegraFuracao::minifix(), BTreeMap::new()),
+            item("CAVILHA", RegraFuracao::cavilha(), BTreeMap::new()),
+            item(
+                "SUPORTE",
+                RegraFuracao::suporte_prateleira(),
+                BTreeMap::new(),
+            ),
+            item("DOB-35", RegraFuracao::dobradica_caneco(), dob),
+            item("PUX-128", RegraFuracao::puxador(), BTreeMap::new()),
+            item(
+                "COR-45",
+                RegraFuracao::corredica_telescopica(),
+                BTreeMap::new(),
+            ),
+            item("PIS-80", RegraFuracao::pistao(), BTreeMap::new()),
+            item("TRILHO-2", RegraFuracao::trilho(), BTreeMap::new()),
+            item("ROLDANA", RegraFuracao::sem_usinagem(), BTreeMap::new()),
+            item(
+                "LIGACAO",
+                RegraFuracao::dobradica_de_ligacao(),
+                BTreeMap::new(),
+            ),
+        ],
+        ..CatalogoDaEmpresa::default()
+    }
+}
+
+fn pedido_balcao(nome: &str) -> PedidoDeInsercao {
+    PedidoDeInsercao {
+        partida: PontoDePartida::BalcaoDePia,
+        nome: Some(nome.into()),
+        ambiente: None,
+        material_caixa: "MDF-B18".into(),
+        material_fundo: "MDF-B06".into(),
+        material_frente: "MDF-M18".into(),
+        fita_caixa: Some("FITA-B".into()),
+        fita_frente: Some("FITA-B".into()),
+        minifix: Some("MINIFIX".into()),
+        cavilha: Some("CAVILHA".into()),
+        parafuso: None,
+        suporte_prateleira: Some("SUPORTE".into()),
+        dobradica: Some("DOB-35".into()),
+        puxador: Some("PUX-128".into()),
+        pistao: Some("PIS-80".into()),
+        corredica: Some("COR-45".into()),
+        trilho: Some("TRILHO-2".into()),
+        ligacao: Some("LIGACAO".into()),
+        ferragem_de_canto: None,
+        roldanas: Some("ROLDANA".into()),
+        larguras: [None; 3],
+    }
+}
+
+/// Um projeto com um balcão inserido pelo catálogo `inicial`.
+fn com_balcao(inicial: &CatalogoDaEmpresa) -> Sessao {
+    let mut sessao = Sessao::com_projeto(Projeto::novo("Cozinha"));
+    sessao
+        .inserir_movel_de_partida(&pedido_balcao("Balcão"), inicial)
+        .expect("insere o balcão");
+    sessao
+}
+
+fn materiais_com_codigo(projeto: &Projeto, codigo: &str) -> usize {
+    projeto
+        .materiais()
+        .iter()
+        .filter(|(_, m)| m.codigo == codigo)
+        .count()
+}
+
+fn itens_com_codigo(projeto: &Projeto, codigo: &str) -> usize {
+    projeto
+        .itens_ferragem()
+        .iter()
+        .filter(|(_, i)| i.codigo == codigo)
+        .count()
+}
+
+fn chapas_do_projeto(projeto: &Projeto) -> Vec<(Id<Chapa>, Chapa)> {
+    projeto
+        .chapas()
+        .iter()
+        .map(|(id, c)| (id, c.clone()))
+        .collect()
+}
+
+fn mapa_do_projeto(projeto: &Projeto, codigo: &str) -> BTreeMap<String, String> {
+    projeto
+        .materiais()
+        .iter()
+        .find(|(_, m)| m.codigo == codigo)
+        .map(|(_, m)| m.codigos_externos.clone())
+        .or_else(|| {
+            projeto
+                .itens_ferragem()
+                .iter()
+                .find(|(_, i)| i.codigo == codigo)
+                .map(|(_, i)| i.codigos_externos.clone())
+        })
+        .expect("o item está no projeto")
+}
+
+#[test]
+fn contar_separa_o_que_muda_o_que_perde_e_o_que_tem_outra_medida() {
+    let inicial = catalogo_sem_codigos();
+    let sessao = com_balcao(&inicial);
+    // O catálogo novo: MDF-B18 e DOB-35 ganham código (a mesma medida); MDF-M18 virou chapa de 15 mm.
+    let novo = catalogo_com(
+        codigos(&[("Leo (SP)", "L-1")]),
+        BTreeMap::new(),
+        codigos(&[("Leo (SP)", "D-7")]),
+        BTreeMap::new(),
+    );
+    let mut novo = novo;
+    novo.materiais[2] = chapa("MDF-M18", 15, codigos(&[("Leo (SP)", "M-3")]));
+    let resumo = sessao.codigos_desatualizados(&novo);
+    assert_eq!(resumo.mudam, 2);
+    assert_eq!(resumo.perdem_codigo, 0);
+    assert_eq!(resumo.com_outra_medida, 1);
+    // Nada muda ao contar.
+    assert!(mapa_do_projeto(sessao.projeto(), "MDF-B18").is_empty());
+    assert!(mapa_do_projeto(sessao.projeto(), "DOB-35").is_empty());
+}
+
+#[test]
+fn perder_codigo_conta_o_sistema_que_some_ou_fica_em_branco() {
+    let com_dois = catalogo_com(
+        codigos(&[("Leo", "L-1"), ("Acme", "A-1")]),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    );
+    let mut sessao = com_balcao(&com_dois);
+    // O catálogo novo tira o Leo do MDF-B18.
+    let sem_leo = catalogo_com(
+        codigos(&[("Acme", "A-1")]),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    );
+    // O item já tem o Acme e o Leo; o catálogo novo só tem o Acme: um sistema some.
+    let resumo = sessao.codigos_desatualizados(&sem_leo);
+    assert_eq!(resumo.mudam, 1);
+    assert_eq!(resumo.perdem_codigo, 1);
+
+    // O catálogo novo deixa o Leo em branco: também perde.
+    let em_branco = catalogo_com(
+        codigos(&[("Leo", "  "), ("Acme", "A-1")]),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    );
+    let resumo = sessao.codigos_desatualizados(&em_branco);
+    assert_eq!(resumo.perdem_codigo, 1);
+
+    // Atualizar: o código apagado some do projeto, e a conta de desfazer volta com ele.
+    let antes = mapa_do_projeto(sessao.projeto(), "MDF-B18");
+    assert!(antes.contains_key("Leo"));
+    sessao
+        .atualizar_codigos_externos(&sem_leo)
+        .expect("atualiza");
+    assert!(!mapa_do_projeto(sessao.projeto(), "MDF-B18").contains_key("Leo"));
+    sessao.desfazer().expect("desfaz");
+    assert!(mapa_do_projeto(sessao.projeto(), "MDF-B18").contains_key("Leo"));
+}
+
+#[test]
+fn atualizar_leva_so_os_codigos_e_desfaz_e_refaz() {
+    let inicial = catalogo_sem_codigos();
+    let mut sessao = com_balcao(&inicial);
+    let chapas_antes = chapas_do_projeto(sessao.projeto());
+    let novo = catalogo_com(
+        codigos(&[("Leo (SP)", "L-1")]),
+        BTreeMap::new(),
+        codigos(&[("Leo (SP)", "D-7")]),
+        BTreeMap::new(),
+    );
+    let revisao_antes = sessao
+        .projeto()
+        .materiais()
+        .iter()
+        .find(|(_, m)| m.codigo == "MDF-B18")
+        .map(|(_, m)| m.revisao)
+        .unwrap();
+
+    let resumo = sessao.atualizar_codigos_externos(&novo).expect("atualiza");
+    assert_eq!(resumo.mudam, 2);
+    assert_eq!(
+        mapa_do_projeto(sessao.projeto(), "MDF-B18")["Leo (SP)"],
+        "L-1"
+    );
+    assert_eq!(
+        mapa_do_projeto(sessao.projeto(), "DOB-35")["Leo (SP)"],
+        "D-7"
+    );
+    // Só o código: nem revisão, nem chapas (que ficam idênticas), nem conferência mudam.
+    let revisao_depois = sessao
+        .projeto()
+        .materiais()
+        .iter()
+        .find(|(_, m)| m.codigo == "MDF-B18")
+        .map(|(_, m)| m.revisao)
+        .unwrap();
+    assert_eq!(revisao_depois, revisao_antes);
+    assert_eq!(chapas_do_projeto(sessao.projeto()), chapas_antes);
+
+    sessao.desfazer().expect("desfaz");
+    assert!(mapa_do_projeto(sessao.projeto(), "MDF-B18").is_empty());
+    assert!(mapa_do_projeto(sessao.projeto(), "DOB-35").is_empty());
+    sessao.refazer().expect("refaz");
+    assert_eq!(
+        mapa_do_projeto(sessao.projeto(), "DOB-35")["Leo (SP)"],
+        "D-7"
+    );
+}
+
+#[test]
+fn zero_mudancas_nao_faz_passo() {
+    let inicial = catalogo_sem_codigos();
+    let mut sessao = com_balcao(&inicial);
+    let resumo = sessao
+        .atualizar_codigos_externos(&inicial)
+        .expect("atualiza sem nada");
+    assert_eq!(resumo.mudam, 0);
+    // O único passo de desfazer é o da inserção do balcão: desfazer o tira, e não há outro a desfazer.
+    let depois_de_desfazer = sessao.desfazer();
+    assert!(depois_de_desfazer.is_some(), "a inserção é um passo");
+    assert!(sessao.desfazer().is_none(), "não houve passo de códigos");
+}
+
+#[test]
+fn item_fora_do_catalogo_nao_muda() {
+    let com_acme = catalogo_com(
+        codigos(&[("Acme", "A-1")]),
+        codigos(&[("Acme", "M-9")]),
+        codigos(&[("Acme", "D-9")]),
+        BTreeMap::new(),
+    );
+    let mut sessao = com_balcao(&com_acme);
+    // O catálogo novo não tem o MDF-M18 (saiu) e tem o MDF-B18 com outro código.
+    let mut sem_m18 = catalogo_com(
+        codigos(&[("Acme", "A-2")]),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    );
+    sem_m18.materiais.retain(|m| m.codigo != "MDF-M18");
+    sessao
+        .atualizar_codigos_externos(&sem_m18)
+        .expect("atualiza");
+    assert_eq!(mapa_do_projeto(sessao.projeto(), "MDF-M18")["Acme"], "M-9");
+    assert_eq!(mapa_do_projeto(sessao.projeto(), "MDF-B18")["Acme"], "A-2");
+}
+
+#[test]
+fn inserir_movel_depois_de_mudar_so_o_codigo_nao_duplica() {
+    // O catálogo ganha o código, e o projeto ainda não foi atualizado: a cópia do projeto (sem código)
+    // é a mesma que a do catálogo novo, então o móvel novo reaproveita material e ferragem.
+    let inicial = catalogo_sem_codigos();
+    let mut sessao = com_balcao(&inicial);
+    let novo = catalogo_com(
+        codigos(&[("Leo (SP)", "L-1")]),
+        BTreeMap::new(),
+        codigos(&[("Leo (SP)", "D-7")]),
+        BTreeMap::new(),
+    );
+    sessao
+        .inserir_movel_de_partida(&pedido_balcao("Balcão 2"), &novo)
+        .expect("insere outro balcão");
+    assert_eq!(materiais_com_codigo(sessao.projeto(), "MDF-B18"), 1);
+    assert_eq!(itens_com_codigo(sessao.projeto(), "DOB-35"), 1);
+    let id_antes = sessao
+        .projeto()
+        .itens_ferragem()
+        .iter()
+        .find(|(_, i)| i.codigo == "DOB-35")
+        .map(|(id, _)| id)
+        .unwrap();
+    let id_depois = sessao
+        .trazer_item_do_catalogo(&novo, "DOB-35")
+        .expect("traz");
+    assert_eq!(id_depois, id_antes);
+    assert_eq!(itens_com_codigo(sessao.projeto(), "DOB-35"), 1);
+}
+
+#[test]
+fn somente_leitura_recusa_sem_mudar_nada() {
+    let inicial = catalogo_sem_codigos();
+    let mut sessao = com_balcao(&inicial);
+    sessao.definir_somente_leitura(true);
+    let novo = catalogo_com(
+        codigos(&[("Leo (SP)", "L-1")]),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    );
+    assert!(sessao.atualizar_codigos_externos(&novo).is_err());
+    assert!(mapa_do_projeto(sessao.projeto(), "MDF-B18").is_empty());
+}

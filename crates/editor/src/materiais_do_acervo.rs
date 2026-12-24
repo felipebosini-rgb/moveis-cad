@@ -139,23 +139,27 @@ pub(crate) fn origem_de(copia: &Material) -> Option<&OrigemAcervo> {
     copia.aparencia.as_ref().and_then(|a| a.acervo.as_ref())
 }
 
-/// Duas cópias do catálogo são **a mesma** quando diferem só na **aparência**: `textura` e toda a
-/// `aparencia` (origem no acervo, tamanho, valores, mapas e padrão). A aparência é o que o projeto
-/// pode trocar depois de trazer a cópia (ver `Sessao::aplicar_acervo_nas_selecionadas`), e o projeto
-/// guarda a sua cópia: uma cópia que já foi trocada continua sendo a do catálogo, e reinserir o móvel
-/// a reaproveita em vez de criar outro material. Também não conta a origem no acervo: a mesma chapa,
-/// na mesma revisão, sai sem imagens quando o acervo não está instalado (ou está com outra revisão),
-/// e nem por isso é outro material. Compara-se o código, a revisão, o nome, o tipo, a cor e os
-/// códigos externos, tudo como está no material.
+/// Duas cópias do catálogo são **a mesma** quando diferem só na **aparência** e nos **códigos em outros
+/// sistemas**: `textura` e toda a `aparencia` (origem no acervo, tamanho, valores, mapas e padrão). A
+/// aparência é o que o projeto pode trocar depois de trazer a cópia (ver
+/// `Sessao::aplicar_acervo_nas_selecionadas`), e o projeto guarda a sua cópia: uma cópia que já foi
+/// trocada continua sendo a do catálogo, e reinserir o móvel a reaproveita em vez de criar outro
+/// material. Os códigos em outros sistemas também não contam: o código não muda a peça, e a cópia
+/// do projeto leva o código novo pelo `Sessao::atualizar_codigos_externos`, sem virar outro material.
+/// Também não conta a origem no acervo: a mesma chapa, na mesma revisão, sai sem imagens quando o acervo
+/// não está instalado (ou está com outra revisão), e nem por isso é outro material. Compara-se o código,
+/// a revisão, o nome, o tipo e a cor, tudo como está no material.
 pub(crate) fn mesma_copia_do_catalogo(a: &Material, b: &Material) -> bool {
     sem_aparencia(a) == sem_aparencia(b)
 }
 
-/// A cópia sem a aparência (a textura e a `aparencia` inteira, que o projeto pode trocar).
+/// A cópia sem a aparência (a textura e a `aparencia` inteira, que o projeto pode trocar) e sem os
+/// códigos em outros sistemas (que o catálogo pode mudar sem mudar a peça).
 fn sem_aparencia(copia: &Material) -> Material {
     let mut semi = copia.clone();
     semi.textura = None;
     semi.aparencia = None;
+    semi.codigos_externos.clear();
     semi
 }
 
@@ -413,5 +417,18 @@ mod testes {
         let mut outra_cor = base.clone();
         outra_cor.cor = Some([1, 2, 3]);
         assert!(!mesma_copia_do_catalogo(&base, &outra_cor));
+    }
+
+    /// Código em outro sistema não diferencia a cópia: o catálogo que ganha o código não cria um
+    /// segundo material igual no projeto.
+    #[test]
+    fn mesma_copia_ignora_os_codigos_externos() {
+        let base = carvalho_do_catalogo();
+        let mut com_codigo = base.clone();
+        com_codigo
+            .codigos_externos
+            .insert("Leo (SP)".into(), "L-1".into());
+        assert!(mesma_copia_do_catalogo(&base, &com_codigo));
+        assert!(mesma_copia_do_catalogo(&com_codigo, &base));
     }
 }

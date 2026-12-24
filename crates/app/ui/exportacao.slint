@@ -145,6 +145,18 @@ export global Exportacao {
     in-out property <string> modo-nome: "";
     in-out property <string> novo-nome;
     in-out property <bool> confirmar-remocao: false;
+    // Editor: a aba (0 Geral, 1 Lista, 3 Textos, 4 Teste no destino) e o que dizer da edição antes de salvar.
+    in-out property <int> aba: 0;
+    // A aba do teste some com a lista desligada: aí vale a Geral.
+    out property <int> aba-vista: self.aba == 4 && self.teste-detalhe == "" ? 0 : self.aba;
+    in property <bool> ed-mudou: false;
+    in property <string> ed-problema;
+    in property <string> ed-aviso;
+    in property <NotasDoPerfil> ed-notas;
+    // "Fechar" com mudança não salva: pergunta antes.
+    in-out property <bool> pedindo-saida: false;
+    callback edicao-mudou();
+    callback descartar-edicao();
 
     callback abrir();
     callback escolher-perfil(int);
@@ -417,11 +429,13 @@ component PainelDoPerfil inherits ScrollView {
                 Botao {
                     texto: "Marcar como testado";
                     altura: 34px;
+                    habilitado: !Exportacao.ed-mudou;
                     clicado => { Exportacao.marcar-teste(Exportacao.teste-quem, Exportacao.teste-o-que); }
                 }
                 if Exportacao.teste-feito: Botao {
                     texto: "Tirar a marca";
                     altura: 34px;
+                    habilitado: !Exportacao.ed-mudou;
                     clicado => { Exportacao.tirar-teste(); }
                 }
             }
@@ -430,12 +444,6 @@ component PainelDoPerfil inherits ScrollView {
             text: "Os campos avançados (colunas, camadas do DXF, etiquetas, textos) ficam no arquivo JSON do perfil, na pasta de perfis da empresa.";
             font-size: 12px;
             color: Paleta.rotulo;
-            wrap: word-wrap;
-        }
-        if Exportacao.ed-mensagem != "": Text {
-            text: Exportacao.ed-mensagem;
-            font-size: 13px;
-            color: Exportacao.ed-erro ? #9b2c24 : Paleta.petroleo;
             wrap: word-wrap;
         }
     }
@@ -479,7 +487,16 @@ export component TelaExportacao inherits Dialogo {
         Botao {
             texto: "Fechar";
             altura: 36px;
-            clicado => { Exportacao.visivel = false; }
+            clicado => {
+                if (Exportacao.editando && Exportacao.ed-mudou) {
+                    Exportacao.modo-nome = "";
+                    Exportacao.confirmar-remocao = false;
+                    Exportacao.pedindo-saida = true;
+                } else {
+                    Exportacao.editando = false;
+                    Exportacao.visivel = false;
+                }
+            }
         }
     }
 
@@ -510,11 +527,13 @@ export component TelaExportacao inherits Dialogo {
             model: Exportacao.perfis;
             current-index <=> Exportacao.perfil-indice;
             width: 360px;
+            enabled: !Exportacao.ed-mudou;
             selected(_) => { Exportacao.escolher-perfil(self.current-index); }
         }
         Botao {
             texto: Exportacao.editando ? "Ver conferência" : "Editar perfil";
             altura: 36px;
+            habilitado: !Exportacao.ed-mudou;
             clicado => { Exportacao.editando = !Exportacao.editando; }
         }
         Rectangle { horizontal-stretch: 1; }
@@ -579,6 +598,7 @@ export component TelaExportacao inherits Dialogo {
                 Botao {
                     texto: "Importar máquina…";
                     altura: 36px;
+                    habilitado: !Exportacao.ed-mudou;
                     clicado => { Exportacao.importar-maquina(); }
                 }
             }
@@ -631,12 +651,50 @@ export component TelaExportacao inherits Dialogo {
         border-width: 1px;
         border-color: Paleta.borda;
         background: Paleta.papel;
+        // Qualquer campo da edição muda esta cópia: é o aviso de mudança não salva.
+        property <EdicaoPerfil> copia: Exportacao.ed;
+        changed copia => { Exportacao.edicao-mudou(); }
         VerticalLayout {
             padding: 12px;
             spacing: 8px;
             PainelDoPerfil { vertical-stretch: 1; }
+            // O que a tela diz da edição: o problema, a mensagem da última ação ou o aviso. Fica fora da
+            // rolagem, à vista em qualquer ponto dela.
+            if Exportacao.ed-problema != "" || Exportacao.ed-mensagem != "" || Exportacao.ed-aviso != "": Text {
+                text: Exportacao.ed-problema != "" ? Exportacao.ed-problema : Exportacao.ed-mensagem != "" ? Exportacao.ed-mensagem : Exportacao.ed-aviso;
+                font-size: 13px;
+                color: Exportacao.ed-problema != "" ? Paleta.erro-texto : Exportacao.ed-mensagem != "" ? (Exportacao.ed-erro ? #9b2c24 : Paleta.petroleo) : Paleta.ambar-texto;
+                wrap: word-wrap;
+                overflow: elide;
+                max-height: 52px;
+            }
+            // Uma linha por vez: a saída pesa mais que a remoção, e esta mais que o pedido de nome e os botões.
+            if Exportacao.pedindo-saida: HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "As mudanças deste perfil não foram salvas.";
+                    font-size: 14px;
+                    color: Paleta.erro-texto;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Botao {
+                    texto: "Fechar sem salvar";
+                    altura: 34px;
+                    clicado => {
+                        Exportacao.descartar-edicao();
+                        Exportacao.editando = false;
+                        Exportacao.visivel = false;
+                    }
+                }
+                Botao {
+                    texto: "Continuar editando";
+                    altura: 34px;
+                    clicado => { Exportacao.pedindo-saida = false; }
+                }
+            }
             // Pedido de nome (duplicar ou renomear) e confirmação de remoção.
-            if Exportacao.modo-nome != "": HorizontalLayout {
+            if !Exportacao.pedindo-saida && !Exportacao.confirmar-remocao && Exportacao.modo-nome != "": HorizontalLayout {
                 spacing: 8px;
                 Text {
                     text: Exportacao.modo-nome == "duplicar" ? "Nome da cópia" : "Novo nome";
@@ -649,6 +707,7 @@ export component TelaExportacao inherits Dialogo {
                     texto: "Confirmar";
                     altura: 34px;
                     ativo: true;
+                    habilitado: !Exportacao.ed-mudou;
                     clicado => { Exportacao.confirmar-nome(Exportacao.modo-nome, Exportacao.novo-nome); }
                 }
                 Botao {
@@ -657,7 +716,7 @@ export component TelaExportacao inherits Dialogo {
                     clicado => { Exportacao.modo-nome = ""; }
                 }
             }
-            if Exportacao.confirmar-remocao: HorizontalLayout {
+            if !Exportacao.pedindo-saida && Exportacao.confirmar-remocao: HorizontalLayout {
                 spacing: 8px;
                 Text {
                     text: "Remover este perfil da empresa? O arquivo dele será apagado.";
@@ -677,23 +736,24 @@ export component TelaExportacao inherits Dialogo {
                     clicado => { Exportacao.confirmar-remocao = false; }
                 }
             }
-            if Exportacao.modo-nome == "" && !Exportacao.confirmar-remocao: HorizontalLayout {
+            if !Exportacao.pedindo-saida && Exportacao.modo-nome == "" && !Exportacao.confirmar-remocao: HorizontalLayout {
                 spacing: 8px;
                 Botao {
                     texto: "Duplicar…";
                     altura: 34px;
+                    habilitado: !Exportacao.ed-mudou;
                     clicado => { Exportacao.novo-nome = ""; Exportacao.modo-nome = "duplicar"; }
                 }
                 Botao {
                     texto: "Renomear…";
                     altura: 34px;
-                    habilitado: !Exportacao.perfil-de-fabrica;
+                    habilitado: !Exportacao.perfil-de-fabrica && !Exportacao.ed-mudou;
                     clicado => { Exportacao.novo-nome = Exportacao.ed.nome; Exportacao.modo-nome = "renomear"; }
                 }
                 Botao {
                     texto: "Remover…";
                     altura: 34px;
-                    habilitado: !Exportacao.perfil-de-fabrica;
+                    habilitado: !Exportacao.perfil-de-fabrica && !Exportacao.ed-mudou;
                     clicado => { Exportacao.confirmar-remocao = true; }
                 }
                 Botao {
@@ -703,6 +763,11 @@ export component TelaExportacao inherits Dialogo {
                     clicado => { Exportacao.salvar-maquina(); }
                 }
                 Rectangle { horizontal-stretch: 1; }
+                if Exportacao.ed-mudou: Botao {
+                    texto: "Descartar mudanças";
+                    altura: 34px;
+                    clicado => { Exportacao.descartar-edicao(); }
+                }
                 Botao {
                     texto: "Salvar";
                     altura: 34px;
@@ -846,7 +911,7 @@ export component TelaImportarMaquina inherits Dialogo {
         spacing: 12px;
         Rectangle {
             // O texto de baixo tem a altura que precisa (a troca lista o que muda no perfil); o resumo fica com o resto.
-            height: max(180px, root.altura-util - 174px - situacao.preferred-height);
+            height: max(180px, root.altura-util - 174px - situacao.preferred-height - (Exportacao.ed-mudou ? 28px : 0px));
             border-width: 1px;
             border-color: Paleta.borda;
             background: Paleta.creme;
@@ -913,6 +978,12 @@ export component TelaImportarMaquina inherits Dialogo {
             wrap: word-wrap;
         }
     }
+    if !root.recusado && Exportacao.ed-mudou: Text {
+        text: "Há mudanças não salvas neste perfil: cancele, salve ou descarte, e importe de novo.";
+        font-size: 13px;
+        color: Paleta.erro-texto;
+        wrap: word-wrap;
+    }
     HorizontalLayout {
         spacing: 10px;
         alignment: end;
@@ -925,7 +996,7 @@ export component TelaImportarMaquina inherits Dialogo {
             texto: Exportacao.imp-destino == 1 ? "Trocar a máquina deste perfil" : "Importar";
             altura: 40px;
             ativo: Exportacao.imp-destino != 2;
-            habilitado: Exportacao.imp-destino != 2;
+            habilitado: Exportacao.imp-destino != 2 && !Exportacao.ed-mudou;
             clicado => { Exportacao.importar-aceitar(Exportacao.imp-nome, Exportacao.imp-destino == 1); }
         }
     }

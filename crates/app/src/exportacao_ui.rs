@@ -1327,21 +1327,26 @@ fn espelhar(app: &Janela, t: &TelaDeExportacao, sessao: &Sessao, catalogo: &Cata
 /// Carrega os campos do editor com o perfil atual. A lista vai antes dos campos: o seletor
 /// corrige o índice quando a lista muda, e o índice tem de ser o da lista nova. Não mexe no que
 /// está digitado na marca de teste: quem chama limpa com [`limpar_teste`] quando o perfil muda.
+/// A edição posta aqui vira a carregada: a partir dela, mudar um campo é mudança não salva.
 pub(crate) fn carregar_edicao(
     app: &Janela,
-    t: &TelaDeExportacao,
+    t: &mut TelaDeExportacao,
     mensagem: Option<(String, bool)>,
 ) {
     let g = app.global::<Exportacao>();
     let opcoes = t.opcoes_de_sistema();
     let rotulos: Vec<SharedString> = opcoes.iter().map(|o| rotulo_do_sistema(o).into()).collect();
     g.set_sistemas_codigo(ModelRc::new(VecModel::from(rotulos)));
-    g.set_ed(edicao_do_perfil(t.sessao.perfil(), &opcoes));
+    let edicao = edicao_do_perfil(t.sessao.perfil(), &opcoes);
+    g.set_ed(edicao.clone());
+    t.comecar_edicao(edicao);
+    g.set_pedindo_saida(false);
     let (texto, erro) = mensagem.unwrap_or_default();
     g.set_ed_mensagem(texto.into());
     g.set_ed_erro(erro);
     g.set_modo_nome("".into());
     g.set_confirmar_remocao(false);
+    espelhar_edicao(app, t);
 }
 
 /// Limpa o que foi digitado na marca de teste ("Quem testou" e "O que foi testado"). Só se chama
@@ -1391,6 +1396,34 @@ pub(crate) fn agir(
     // O perfil pode ter trocado: a janela "Caminho da fresa" do outro fecha.
     caminho_ui::conferir(&app, &e, Some(t.perfil()));
     espelhar(&app, t, &e.projeto.sessao, e.catalogo.catalogo());
+}
+
+/// Roda `f` com a janela e a tela já criada, sem criá-la, sem ler o catálogo e sem [`espelhar`]:
+/// roda a cada mudança de campo da edição, e `espelhar` compara o projeto inteiro. Sai calada se
+/// a tela está ocupada (quem a ocupa, como `agir` ou `carregar_edicao`, refaz o que for preciso).
+fn com_a_tela(ctx: &Ctx, tela: &Compartilhada, f: impl FnOnce(&Janela, &TelaDeExportacao)) {
+    let Some(app) = ctx.app.upgrade() else { return };
+    let (Ok(_estado), Ok(t)) = (ctx.estado.try_borrow(), tela.try_borrow()) else {
+        return;
+    };
+    let Some(t) = t.as_ref() else { return };
+    f(&app, t);
+}
+
+/// Escreve na interface o que a edição em andamento diz (ver [`TelaDeExportacao::retorno_da_edicao`]):
+/// a marca de mudança, o problema, o aviso e o texto ao lado das opções. Só com mudança apaga a
+/// mensagem, que é da última ação: o "Perfil salvo" não pode sumir quando a gravação recarrega os campos.
+fn espelhar_edicao(app: &Janela, t: &TelaDeExportacao) {
+    let g = app.global::<Exportacao>();
+    let ed = g.get_ed();
+    let r = t.retorno_da_edicao(&ed);
+    g.set_ed_mudou(r.mudou);
+    g.set_ed_problema(r.problema.into());
+    g.set_ed_aviso(r.aviso.into());
+    g.set_ed_notas(notas_do_perfil(t.perfil(), &ed));
+    if r.mudou {
+        g.set_ed_mensagem("".into());
+    }
 }
 
 /// Abre o diálogo do sistema para escolher a pasta de destino, sem travar o laço de eventos
@@ -1680,6 +1713,19 @@ pub fn ligar(ctx: &Ctx) {
                 t.resultado = texto_da_troca_de_codigos(&r);
                 crate::redesenhar(app, e);
             });
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        // A cada mudança de campo da edição: só a faixa de mudança não salva (ver `espelhar_edicao`).
+        g.on_edicao_mudou(move || com_a_tela(&ctx, &tela, espelhar_edicao));
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        // "Descartar mudanças" e "Fechar sem salvar": volta ao perfil salvo. O digitado na marca de
+        // teste fica como está (quem limpa é só `limpar_teste`).
+        g.on_descartar_edicao(move || {
+            agir(&ctx, &tela, |app, t, _| carregar_edicao(app, t, None));
         });
     }
     maquina_ui::ligar(ctx, &tela);
@@ -3189,5 +3235,163 @@ mod testes {
             AVISO_DAR_CIENCIA_DE_NOVO,
             " Dê ciência dos avisos antes de exportar."
         );
+    }
+
+    // --------------------------------------------------------------------------------------
+    // A edição na janela de verdade, sem desenhar (o molde é o de `caminho_ui`).
+    // --------------------------------------------------------------------------------------
+
+    struct Plataforma(std::time::Instant);
+
+    impl slint::platform::Platform for Plataforma {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+            Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+        }
+
+        fn duration_since_start(&self) -> std::time::Duration {
+            self.0.elapsed()
+        }
+    }
+
+    /// Cria o que os `if` da tela pedem e roda os `changed` e os `init`.
+    fn assentar(app: &Janela) {
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+            // Um evento sem efeito: antes de entregá-lo o Slint monta o que falta na tela.
+            app.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                    position: slint::LogicalPosition::new(1.0, 1.0),
+                });
+        }
+    }
+
+    fn tecla(app: &Janela, texto: impl Into<slint::SharedString>) {
+        use slint::platform::WindowEvent;
+        let text = texto.into();
+        app.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        assentar(app);
+    }
+
+    fn clique(app: &Janela, x: f32, y: f32) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        app.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        app.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        assentar(app);
+    }
+
+    #[test]
+    fn mudar_um_campo_avisa_e_o_fechar_pergunta() {
+        use slint::platform::Key;
+        use std::cell::Cell;
+
+        slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+            .expect("plataforma de teste");
+        let app = Janela::new().expect("janela de teste");
+        app.window()
+            .set_size(slint::LogicalSize::new(1366.0, 768.0));
+        app.show().expect("mostra");
+        let g = app.global::<Exportacao>();
+        let perfis: Vec<slint::SharedString> = (0..9).map(|i| format!("P{i}").into()).collect();
+        g.set_perfis(ModelRc::new(VecModel::from(perfis)));
+        g.set_perfil_indice(4);
+        g.set_perfil_de_fabrica(false);
+        g.set_editando(true);
+        g.set_visivel(true);
+        let mudou = Rc::new(Cell::new(0));
+        {
+            let mudou = mudou.clone();
+            g.on_edicao_mudou(move || mudou.set(mudou.get() + 1));
+        }
+        assentar(&app);
+        mudou.set(0);
+
+        // Um campo mudado chama o aviso uma vez.
+        let mut ed = g.get_ed();
+        ed.casas = "2".into();
+        g.set_ed(ed);
+        assentar(&app);
+        assert_eq!(mudou.get(), 1);
+
+        // O teclado chega ao seletor de perfil: o Tab e a seta o trocam.
+        let perfil = || g.get_perfil_indice();
+        let mut voltas = 0;
+        while perfil() == 4 {
+            tecla(&app, Key::Tab);
+            tecla(&app, Key::DownArrow);
+            voltas += 1;
+            assert!(voltas < 200, "o Tab não chega ao seletor de perfil");
+        }
+        g.set_perfil_indice(4);
+        assentar(&app);
+
+        // Com mudança não salva, o seletor não troca o perfil, por mais teclas que passem.
+        g.set_ed_mudou(true);
+        assentar(&app);
+        for _ in 0..80 {
+            tecla(&app, Key::Tab);
+            tecla(&app, Key::DownArrow);
+        }
+        assert_eq!(perfil(), 4);
+
+        // "Fechar" com mudança não salva pergunta antes de sair, e tira o pedido de nome aberto.
+        g.set_modo_nome("renomear".into());
+        let perguntou = (1040..1140).step_by(10).any(|x| {
+            clique(&app, x as f32, 62.0);
+            g.get_pedindo_saida()
+        });
+        assert!(perguntou, "o Fechar não pergunta antes de sair");
+        assert!(g.get_visivel(), "a pergunta não deve fechar a tela");
+        assert!(g.get_modo_nome().is_empty());
+
+        // Sem mudança não salva, o "Fechar" fecha sem perguntar.
+        g.set_pedindo_saida(false);
+        g.set_ed_mudou(false);
+        assentar(&app);
+        let fechou = (1040..1140).step_by(10).any(|x| {
+            clique(&app, x as f32, 62.0);
+            !g.get_visivel()
+        });
+        assert!(fechou, "o Fechar sem mudança não fecha a tela");
+        assert!(!g.get_editando());
+    }
+
+    #[test]
+    fn descartar_nao_apaga_o_que_se_digitou_no_teste() {
+        slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+            .expect("plataforma de teste");
+        let app = Janela::new().expect("janela de teste");
+        let g = app.global::<Exportacao>();
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        assert!(t.escolher(4).is_ok());
+        assert!(t.duplicar("Central").is_ok());
+
+        carregar_edicao(&app, &mut t, None);
+        g.set_teste_quem("Ana".into());
+        g.set_teste_o_que("colei 12 peças".into());
+        espelhar_edicao(&app, &t);
+        assert!(!g.get_ed_mudou());
+
+        let mut ed = g.get_ed();
+        ed.casas = "2".into();
+        g.set_ed(ed);
+        espelhar_edicao(&app, &t);
+        assert!(g.get_ed_mudou());
+
+        // "Descartar mudanças": volta ao salvo, e o digitado no teste continua à vista.
+        carregar_edicao(&app, &mut t, None);
+        assert!(!g.get_ed_mudou());
+        assert_eq!(g.get_ed().casas.as_str(), "0");
+        assert_eq!(g.get_teste_quem().as_str(), "Ana");
+        assert_eq!(g.get_teste_o_que().as_str(), "colei 12 peças");
     }
 }

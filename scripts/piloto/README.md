@@ -1,0 +1,24 @@
+# Piloto simulado: ensaio no Windows (etapa A1)
+
+**O que prova** (no runner `windows-latest`): os instaladores 0.1.0 e 0.1.1 instalam, atualizam,
+reparam e desinstalam nos dois escopos (todos os usuários e só para mim); o programa abre um
+projeto, salva pela janela nativa de salvar e fecha; a pasta de instalação e o registro somem na
+desinstalação e a configuração do usuário fica; nenhuma DLL do Visual C++ é exigida.
+
+**Como rodar:** na aba Actions, workflow "Piloto simulado (ensaio Windows)", botão "Run workflow".
+Ele também roda sozinho quando muda o próprio workflow ou `scripts/piloto/`. A saída vem no
+artefato `piloto-saida` (capturas PNG, `resultado-todos.json`, `resultado-mim.json`, `dlls.txt`).
+Rodar aqui no Linux: não roda; os scripts são só para o Windows.
+
+**Arquivos:** `dlls.ps1` (dependências via dumpbin), `ensaio.ps1 -Escopo todos|mim` (o escopo mim
+cria o usuário comum `João Marceneiro`, com senha aleatória que nunca é impressa, e o apaga no fim).
+
+**O que não cobre:** placa de vídeo real (o runner usa a CPU, `SLINT_WGPU_CPU=1`, quando o
+programa não abre pela GPU); Windows 10/11 de casa (o runner é Windows Server, com Visual Studio
+e runtimes); SmartScreen; escala 125%/150%; resolução 1366x768; região e acento real do cliente;
+clique do usuário no programa (só a janela de salvar é guiada por teclas); impressora; a CNC.
+Os dois pacotes levam o mesmo `axiordos-arq.exe`: o teste prova a instalação e a atualização,
+não uma diferença de comportamento entre as versões.
+
+**Como ler o resultado:** cada conferência vira uma linha na tabela do resumo do job. `nao_coberto`
+significa que a janela não abriu como o usuário comum e não é aprovação; `registro` é só registro.

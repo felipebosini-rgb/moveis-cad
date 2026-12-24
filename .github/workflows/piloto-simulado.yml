@@ -1,0 +1,141 @@
+name: Piloto simulado (ensaio Windows)
+
+# Ensaio do instalador e do programa no Windows (etapa A1 do piloto simulado).
+# Roda sob pedido ou quando mudam este arquivo e scripts/piloto/. Ver scripts/piloto/README.md.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/piloto-simulado.yml"
+      - "scripts/piloto/**"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  ensaio-windows:
+    name: Ensaio do instalador no Windows (x86_64)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Instalar Rust 1.97
+        shell: bash
+        run: |
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
+          rustc --version
+          cargo --version
+
+      - name: Cache do cargo e do target (release)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release
+          key: piloto-windows-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+
+      # Uma etapa por `cargo build`: o pwsh só olha o código de saída do último comando da etapa.
+      - name: Compilar programa (release)
+        shell: pwsh
+        run: |
+          Remove-Item Env:AXARQ_PACOTE_INSTALADOR -ErrorAction SilentlyContinue
+          cargo build --release --locked -p app
+          if ($LASTEXITCODE -ne 0) { throw "cargo build do app falhou com código $LASTEXITCODE" }
+
+      - name: Compilar instalador e empacotador (release)
+        shell: pwsh
+        run: |
+          Remove-Item Env:AXARQ_PACOTE_INSTALADOR -ErrorAction SilentlyContinue
+          cargo build --release --locked -p instalador --bin axiordos-arq-instalador --bin empacotar
+          if ($LASTEXITCODE -ne 0) { throw "cargo build do instalador falhou com código $LASTEXITCODE" }
+
+      - name: Testes do arquivo no Windows
+        shell: pwsh
+        run: |
+          cargo test -p arquivo --locked --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { throw "cargo test -p arquivo falhou com código $LASTEXITCODE" }
+
+      - name: Montar as pastas de programa e os instaladores de ensaio
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dist = Join-Path $PWD "dist"
+          if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+
+          $exe = Join-Path $PWD "target\release\axiordos-arq.exe"
+          $base = Join-Path $PWD "target\release\axiordos-arq-instalador.exe"
+          $empacotar = Join-Path $PWD "target\release\empacotar.exe"
+          $licOpenSkp = Join-Path $PWD "third_party\openskp\LICENSE"
+          $licSketch = Join-Path $PWD "third_party\sketchcraft-core\LICENSE"
+          $aviso = "Pacote de ensaio, não distribuir."
+
+          $p010 = Join-Path $dist "p010"
+          $p011 = Join-Path $dist "p011"
+          foreach ($pasta in @($p010, $p011)) {
+            New-Item -ItemType Directory -Force -Path $pasta | Out-Null
+            Copy-Item $exe (Join-Path $pasta "axiordos-arq.exe")
+            Copy-Item $licOpenSkp (Join-Path $pasta "LICENSE-OpenSKP.txt")
+            Copy-Item $licSketch (Join-Path $pasta "LICENSE-SketchCraft.txt")
+            Set-Content -Path (Join-Path $pasta "LICENCAS-DE-TERCEIROS.txt") -Value $aviso -Encoding utf8
+          }
+          Set-Content -Path (Join-Path $p010 "so-na-010.txt") -Value "Arquivo só da 0.1.0." -Encoding utf8
+          Set-Content -Path (Join-Path $p011 "novidade-011.txt") -Value "Arquivo só da 0.1.1." -Encoding utf8
+
+          $inst010 = Join-Path $dist "instalador-0.1.0.exe"
+          $inst011 = Join-Path $dist "instalador-0.1.1.exe"
+          & $empacotar --programa $p010 --versao 0.1.0 --anexar-em $base --saida $inst010
+          if ($LASTEXITCODE -ne 0) { throw "empacotar 0.1.0 falhou com código $LASTEXITCODE" }
+          & $empacotar --programa $p011 --versao 0.1.1 --anexar-em $base --saida $inst011
+          if ($LASTEXITCODE -ne 0) { throw "empacotar 0.1.1 falhou com código $LASTEXITCODE" }
+
+          foreach ($instalador in @($inst010, $inst011)) {
+            & $instalador info
+            if ($LASTEXITCODE -ne 0) { throw "info de $instalador falhou com código $LASTEXITCODE" }
+          }
+
+          $sha010 = (Get-FileHash -Algorithm SHA256 -Path $inst010).Hash.ToLowerInvariant()
+          $sha011 = (Get-FileHash -Algorithm SHA256 -Path $inst011).Hash.ToLowerInvariant()
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Value "SHA-256 dos instaladores de ensaio:"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Value "- instalador-0.1.0.exe: $sha010"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Value "- instalador-0.1.1.exe: $sha011"
+
+      # Os três passos abaixo rodam sempre (if: always), para um defeito não esconder o outro.
+      - name: Conferir as DLLs dos executáveis
+        if: always()
+        shell: pwsh
+        run: |
+          & (Join-Path $PWD "scripts\piloto\dlls.ps1")
+          if ($LASTEXITCODE -ne 0) { throw "dlls.ps1 falhou com código $LASTEXITCODE" }
+
+      - name: Ensaio do instalador e do programa (todos os usuários)
+        if: always()
+        shell: pwsh
+        run: |
+          & (Join-Path $PWD "scripts\piloto\ensaio.ps1") -Escopo todos
+          if ($LASTEXITCODE -ne 0) { throw "ensaio (todos) falhou com código $LASTEXITCODE" }
+
+      - name: Ensaio do instalador e do programa (só para mim, usuário comum)
+        if: always()
+        shell: pwsh
+        run: |
+          & (Join-Path $PWD "scripts\piloto\ensaio.ps1") -Escopo mim
+          if ($LASTEXITCODE -ne 0) { throw "ensaio (mim) falhou com código $LASTEXITCODE" }
+
+      - name: Guardar a saída do ensaio (capturas, logs e resultados)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: piloto-saida
+          path: piloto-saida
+          retention-days: 14
+          if-no-files-found: warn

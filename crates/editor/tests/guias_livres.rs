@@ -2,12 +2,13 @@
 //! fazem com elas (A5 e as provas 2 a 6 do A6). As guias são criadas com `modelo_livre::guias` (o PR 2 é que as cria pela
 //! tela). A caixa é de 600 x 560 x 720 mm, com canto em (0, 0, 0) no sistema do objeto.
 
+use arquivo::{Abertura, Configuracao as ConfigArquivo, Documento};
 use editor::inferencia::{
     AlvoDaCaptura, Captura, Contexto, EstadoDaInferencia, TipoCaptura, capturar, mundo_de_metros,
 };
 use editor::{Ferramenta, Modificadores, Sessao};
 use modelo::{Ambiente, Id, Nivel, ObjetoLivre, Projecao, Transformacao};
-use modelo_livre::guias::{criar_linha_guia, criar_ponto_guia};
+use modelo_livre::guias::{criar_linha_guia, criar_ponto_guia, guias};
 use modelo_livre::{
     AlvosLivres, DVec3, ModeloLivre, caixa_em_mm, de_geometria, malha_do_modelo, para_geometria,
 };
@@ -542,6 +543,67 @@ fn prova_6_objeto_girado_com_cota_do_nivel() {
         cap.ponto_objeto
     );
     assert!((cap.ponto[2] - 3520.0).abs() < 1e-6, "{:?}", cap.ponto);
+}
+
+/// A6.6 (retângulo girado): o mesmo retângulo entre dois cruzamentos, com o objeto girado 37° e a cota de 2800 mm. Os
+/// cantos saem a 1e-9 m no sistema do objeto.
+#[test]
+fn prova_6_retangulo_girado_com_cota_do_nivel() {
+    let mut posicao = Transformacao::rotacao_z(37.0);
+    posicao.translacao = [1234.5, -678.9, 0.0];
+    let (mut s, id) = sessao_com_guias(posicao, 2800.0, quatro_guias_do_topo);
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    let a = v(0.15, 0.10, 0.72);
+    let b = v(0.45, 0.40, 0.72);
+    clicar_capturando(&mut s, id, a, TipoCaptura::PontoGuia);
+    clicar_capturando(&mut s, id, b, TipoCaptura::PontoGuia);
+    let vs = vertices_em_metros(&s, id);
+    for canto in [a, v(0.45, 0.10, 0.72), b, v(0.15, 0.40, 0.72)] {
+        assert!(
+            ha_vertice_em(&vs, canto),
+            "canto {canto:?} não está no modelo"
+        );
+    }
+}
+
+/// A6.7: salvar e abrir pelo `arquivo` (o `.axarq` de verdade, no disco) devolve as mesmas guias, sem reparo.
+#[test]
+fn prova_7_salvar_e_abrir_pelo_arquivo_devolve_as_mesmas_guias() {
+    let (s, id) = sessao_com_guias(identidade(), 0.0, quatro_guias_do_topo);
+    let antes = {
+        let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+        let (m, _) = de_geometria(&o.geometria).expect("abre");
+        guias(m.modelo())
+    };
+    assert_eq!(antes.len(), 4, "as quatro guias entram no objeto");
+    let pasta = std::env::temp_dir().join(format!(
+        "axiordos-2d1-prova7-{}-{}",
+        std::process::id(),
+        modelo::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&pasta).expect("pasta temporária");
+    let caminho = pasta.join("obra.axarq");
+    let mut doc = Documento::novo(s.projeto(), ConfigArquivo::padrao()).expect("doc novo");
+    doc.salvar_como(&caminho, s.projeto()).expect("salvar");
+    doc.fechar().expect("fechar o documento que gravou");
+    let aberto = match Documento::abrir(&caminho, ConfigArquivo::padrao()).expect("abrir") {
+        Abertura::Aberto(a) => a,
+        _ => panic!("esperava Abertura::Aberto"),
+    };
+    let o = aberto
+        .projeto
+        .modelos_livres()
+        .obter(id)
+        .expect("o objeto volta do arquivo");
+    let (m, reparos) = de_geometria(&o.geometria).expect("abre a geometria");
+    assert!(reparos.is_empty(), "sem reparo: {reparos:?}");
+    assert_eq!(guias(m.modelo()), antes, "as mesmas guias, no mesmo lugar");
+    aberto
+        .documento
+        .fechar()
+        .expect("fechar o documento aberto");
+    let _ = std::fs::remove_dir_all(&pasta);
 }
 
 /// A5: as guias do objeto em edição aparecem na vista (linhas de 40 m, pontos em três marcas de 30 mm, cor da guia); fora

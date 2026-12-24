@@ -745,7 +745,18 @@ fn duas_caixas_em_grupos() -> ModeloLivre {
 
 /// Caixa do programa com duas linhas no topo (x = 0,12 e x = 0,36, de y = 0 a 0,56) e a faixa do meio puxada 80.
 fn perfil_em_t() -> ModeloLivre {
-    let mut m = caixa_do_programa();
+    perfil_em_t_sobre(caixa_do_programa())
+}
+
+/// O mesmo T sobre uma caixa desenhada (retângulo e Puxar): o topo dela fica em 0,7199999999999999 e as linhas em 0,72,
+/// como na tela. É esse último bit que faz a triangulação do núcleo passar uma diagonal rente aos degraus.
+fn perfil_em_t_desenhado() -> ModeloLivre {
+    let mut m = ModeloLivre::novo();
+    caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.6, 0.56, 0.72);
+    perfil_em_t_sobre(m)
+}
+
+fn perfil_em_t_sobre(mut m: ModeloLivre) -> ModeloLivre {
     let topo = face_em(&m, p(0.3, 0.28, 0.72));
     let grupo = grupo_de(&m, topo);
     desenho::desenhar_linha(&mut m, grupo, p(0.12, 0.0, 0.72), p(0.12, 0.56, 0.72), None)
@@ -986,6 +997,7 @@ fn um(q: DVec3) -> [i64; 3] {
 /// Uma face convertida para o conferidor: contorno e furos em µm, triângulos em µm, e as áreas (m²) do polígono e
 /// da soma dos triângulos.
 struct FaceEmUm {
+    ids: Vec<Vec<Id>>,
     ext: Vec<[i64; 3]>,
     furos: Vec<Vec<[i64; 3]>>,
     tris: Vec<[[i64; 3]; 3]>,
@@ -1012,6 +1024,7 @@ fn faces_em_um(md: &Model, pos: &dyn Fn(Id) -> DVec3) -> Vec<FaceEmUm> {
                 .map(|t| (t[1] - t[0]).cross(t[2] - t[0]).length() * 0.5)
                 .sum();
             FaceEmUm {
+                ids: face.loops().cloned().collect(),
                 ext: ext.iter().map(|q| um(*q)).collect(),
                 furos: furos
                     .iter()
@@ -1039,11 +1052,58 @@ fn conferir_modelo(md: &Model, pos: &dyn Fn(Id) -> DVec3) -> (bool, bool, bool) 
         if conferidor::poligono_exato(&f.ext, &f.furos) != Some(true) {
             plano = false;
         }
-        lista.push((f.ext.clone(), f.furos.clone(), peca_de[fid]));
+        lista.push((f.ext.clone(), f.furos.clone(), peca_de[fid], f.ids.clone()));
         tris.push(f.tris.clone());
     }
     let v = conferidor::conferir(&lista, &tris, &fechadas);
     (v.cruza, v.avesso, plano)
+}
+
+/// As arestas que nenhuma face usa: (id, ponta, ponta).
+fn linhas_soltas(md: &Model) -> Vec<(Id, Id, Id)> {
+    let mut usados: BTreeSet<(Id, Id)> = BTreeSet::new();
+    for laco in md.faces.values().flat_map(|f| f.loops()) {
+        for i in 0..laco.len() {
+            let (a, b) = (laco[i], laco[(i + 1) % laco.len()]);
+            usados.insert((a.min(b), a.max(b)));
+        }
+    }
+    md.edges
+        .iter()
+        .filter(|(_, e)| !usados.contains(&(e.a.min(e.b), e.a.max(e.b))))
+        .map(|(id, e)| (*id, e.a, e.b))
+        .collect()
+}
+
+/// A face (plana) no conferidor, com as posições do modelo.
+fn plana(md: &Model, f: Id) -> conferidor::Plana {
+    conferidor::Plana::nova(
+        md.faces[&f]
+            .loops()
+            .map(|l| l.iter().map(|v| (*v, um(md.p(*v)))).collect())
+            .collect(),
+    )
+}
+
+/// Alguma linha solta toca uma face, ou outra linha (que não partilha ponta com ela).
+fn linha_toca(md: &Model) -> bool {
+    let soltas = linhas_soltas(md);
+    let ponta = |v: Id| (v, um(md.p(v)));
+    soltas.iter().enumerate().any(|(i, (_, a, b))| {
+        md.faces
+            .keys()
+            .any(|f| plana(md, *f).toca_segmento(ponta(*a), ponta(*b)))
+            || soltas[i + 1..].iter().any(|(_, c, d)| {
+                // por amostra, com folga: só serve para não contar como indevida a recusa por uma linha
+                let (p0, u) = (md.p(*a), md.p(*b) - md.p(*a));
+                (0..=1000).any(|k| {
+                    let q = p0 + u * (k as f64 / 1000.0);
+                    let (r, w) = (md.p(*c), md.p(*d) - md.p(*c));
+                    let s = ((q - r).dot(w) / w.length_squared()).clamp(0.0, 1.0);
+                    q.distance(r + w * s) < 2e-3
+                })
+            })
+    })
 }
 
 /// Uma cena da campanha (escolhida pelo caso): o modelo e o nome da cena.
@@ -1147,7 +1207,37 @@ fn cena(g: &mut Lcg, k: u64) -> ModeloLivre {
         }
         // (vii) perfil em T (prova 17)
         6 => {
-            m = perfil_em_t();
+            m = if g.n(2) == 0 {
+                perfil_em_t()
+            } else {
+                perfil_em_t_desenhado()
+            };
+        }
+        // (ix) duas caixas soltas com linhas soltas: uma no topo da primeira, uma no topo da segunda (às vezes da mesma
+        // altura), uma no chão, longe, e uma em pé
+        8 => {
+            let h = g.entre(5, 40) * 10;
+            let h2 = if g.n(2) == 0 { h } else { g.entre(5, 40) * 10 };
+            caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, mm(h));
+            caixa_desenhada(&mut m, p(0.5, 0.0, 0.0), 0.3, 0.3, mm(h2));
+            for (a, b) in [
+                (p(0.05, 0.05, mm(h)), p(0.15, 0.2, mm(h))),
+                (p(0.55, 0.05, mm(h2)), p(0.65, 0.2, mm(h2))),
+                (p(0.0, 2.0, 0.0), p(1.0, 2.0, 0.0)),
+                (p(0.25, 0.25, mm(h)), p(0.25, 0.25, mm(h + 100))),
+            ] {
+                desenho::desenhar_linha(&mut m, None, a, b, None).expect("a linha solta");
+            }
+        }
+        // (x) bloco com um braço rente à base
+        9 => {
+            let (alto, longe) = (g.entre(2, 10) * 10, g.entre(5, 20) * 10);
+            caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.1, 0.14, 0.12);
+            let (a, b) = (p(0.0, 0.04, 0.0), p(0.0, 0.12, 0.0));
+            let z = p(0.0, 0.0, mm(alto));
+            desenho::desenhar_retangulo(&mut m, None, [a, b, b + z, a + z], None).expect("a faixa");
+            let faixa = face_em(&m, p(0.0, 0.08, mm(alto) / 2.0));
+            puxar(&mut m, faixa, mm(longe), None).expect("o braço sai");
         }
         // (viii) caixa com linhas de borda a borda no topo e na frente (pontos de emenda)
         _ => {
@@ -1172,7 +1262,7 @@ fn b13_16_campanha_contra_o_conferidor_independente() {
     let (mut aceitos, mut recusados, mut recusa_sem_cruzar, mut sem_plano, mut outros) =
         (0usize, 0usize, 0usize, 0usize, 0usize);
     for caso in 0..total {
-        let mut m = cena(&mut g, (caso % 8) as u64);
+        let mut m = cena(&mut g, (caso % 10) as u64);
         let faces: Vec<Id> = m.modelo().faces.keys().copied().collect();
         let f = faces[g.n(faces.len() as u64) as usize];
         // a escolha: a face, uma aresta da face ou um canto dela
@@ -1204,6 +1294,23 @@ fn b13_16_campanha_contra_o_conferidor_independente() {
                 }
             }
         };
+        // a linha solta com as duas pontas numa face que anda inteira anda com ela (B1); exato, pelo conferidor
+        let mut vm = vm;
+        {
+            let md = m.modelo();
+            let inteiras: Vec<conferidor::Plana> = md
+                .faces
+                .iter()
+                .filter(|(_, f)| f.loops().flatten().all(|v| vm.contains(v)))
+                .map(|(id, _)| plana(md, *id))
+                .collect();
+            for (_, a, b) in linhas_soltas(md) {
+                let em = |f: &conferidor::Plana| f.contem(um(md.p(a))) && f.contem(um(md.p(b)));
+                if inteiras.iter().any(em) {
+                    vm.extend([a, b]);
+                }
+            }
+        }
         // o centro da escolha, arredondado a 25 mm: o giro e a escala são em torno dele
         let centro = {
             let md = m.modelo();
@@ -1296,7 +1403,7 @@ fn b13_16_campanha_contra_o_conferidor_independente() {
                     let (cruza, avesso, plano) = conferir_modelo(&cand, &|v| cand.p(v));
                     if !plano {
                         sem_plano += 1;
-                    } else if !(cruza || avesso) {
+                    } else if !(cruza || avesso || linha_toca(&cand)) {
                         recusa_sem_cruzar += 1;
                     }
                 }
@@ -1309,6 +1416,459 @@ fn b13_16_campanha_contra_o_conferidor_independente() {
     assert!(
         recusa_sem_cruzar <= total / 1000,
         "recusas sem cruzamento no conferidor: {recusa_sem_cruzar} de {total}"
+    );
+}
+
+// ------------------------------------------------------------------------------------ revisão: cenários dirigidos
+
+/// Caixa feita como o usuário faz: retângulo no chão e Puxar para cima. Devolve as faces dela.
+fn caixa_desenhada(m: &mut ModeloLivre, o: DVec3, w: f64, d: f64, h: f64) -> Vec<Id> {
+    let antes: BTreeSet<Id> = m.modelo().faces.keys().copied().collect();
+    let base = desenho::desenhar_retangulo(m, None, rect(o.x, o.y, w, d, o.z), None)
+        .expect("o retângulo entra")
+        .faces[0];
+    let sinal = m.modelo().normal(base).z.signum();
+    puxar(m, base, h * sinal, None).expect("a caixa sobe");
+    m.modelo()
+        .faces
+        .keys()
+        .copied()
+        .filter(|f| !antes.contains(f))
+        .collect()
+}
+
+fn alvos_faces(faces: &[Id]) -> Vec<AlvoRef> {
+    faces.iter().map(|f| AlvoRef::Face(*f)).collect()
+}
+
+/// Nenhuma aresta ou face tem ponto de outro grupo.
+fn grupos_coerentes(m: &ModeloLivre) -> bool {
+    let md = m.modelo();
+    let g = |v: &Id| md.vertices[v].group;
+    md.edges
+        .values()
+        .all(|e| g(&e.a) == e.group && g(&e.b) == e.group)
+        && md
+            .faces
+            .values()
+            .all(|f| f.loops().flatten().all(|v| g(v) == f.group))
+}
+
+#[test]
+fn linha_no_mesmo_plano_mas_fora_da_face_nao_anda_nem_recusa() {
+    // B1: apoiada é perto de um triângulo da face, e não do plano dela (que não tem fim)
+    let mut m = ModeloLivre::novo();
+    caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    caixa_desenhada(&mut m, p(1.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    let (a, b) = (p(1.1, 0.1, 0.3), p(1.2, 0.2, 0.3));
+    desenho::desenhar_linha(&mut m, None, a, b, None).expect("a linha no topo da segunda");
+    // e uma linha no chão, a um metro da caixa
+    let (c, d) = (p(0.0, 2.0, 0.0), p(1.0, 2.0, 0.0));
+    desenho::desenhar_linha(&mut m, None, c, d, None).expect("a linha no chão");
+    for (centro, t) in [
+        (p(0.15, 0.15, 0.3), trans(0.0, 0.0, 0.1)), // o topo da primeira sobe
+        (p(0.3, 0.15, 0.15), trans(0.1, 0.0, 0.0)), // o lado da primeira anda, o topo e a base esticam
+        (p(0.15, 0.15, 0.0), trans(0.0, 0.0, -0.1)), // a base desce
+    ] {
+        let mut x = m.clone();
+        let f = face_em(&x, centro);
+        transformar(&mut x, &alvo_face(f), t, None).expect("a linha não tem nada com a face");
+        aresta_entre(&x, a, b); // as linhas ficaram onde estavam
+        aresta_entre(&x, c, d);
+    }
+}
+
+#[test]
+fn cadeia_de_linhas_troca_de_grupo_inteira_ou_recusa() {
+    // B9: uma linha sai da peça e outra continua dela, no ar. A peça troca de grupo: a cadeia vai toda, ou LinhaSolta
+    let mut m = ModeloLivre::novo();
+    caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    let segunda = caixa_desenhada(&mut m, p(0.4, 0.0, 0.0), 0.3, 0.3, 0.3);
+    let (a, b, c) = (p(0.7, 0.0, 0.3), p(0.7, 0.0, 0.5), p(0.9, 0.1, 0.5));
+    let l1 = desenho::desenhar_linha(&mut m, None, a, b, None)
+        .expect("a primeira")
+        .arestas[0];
+    let l2 = desenho::desenhar_linha(&mut m, None, b, c, None)
+        .expect("a segunda")
+        .arestas[0];
+    let mut alvos = alvos_faces(&segunda);
+    alvos.push(AlvoRef::Aresta(l1));
+    let antes = foto(&m);
+    // só a primeira linha: a segunda prende a peça ao que ficou
+    let r = transformar(&mut m, &alvos, trans(-0.1, 0.0, 0.0), None);
+    assert_eq!(r, Err(ErroTransformar::LinhaSolta));
+    assert_eq!(foto(&m), antes);
+    // as duas: vão com a peça
+    alvos.push(AlvoRef::Aresta(l2));
+    let r = transformar(&mut m, &alvos, trans(-0.1, 0.0, 0.0), None).expect("a cadeia toda");
+    assert_eq!(r.separadas, 1);
+    let novo = grupo_de(&m, segunda[0]);
+    assert!(novo.is_some());
+    assert_eq!(m.modelo().edges[&l1].group, novo);
+    assert_eq!(m.modelo().edges[&l2].group, novo);
+    assert!(grupos_coerentes(&m));
+}
+
+#[test]
+fn linha_que_prende_a_peca_a_um_desenho_que_nao_troca_de_grupo_recusa() {
+    let mut m = ModeloLivre::novo();
+    caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    let mut faces = caixa_desenhada(&mut m, p(0.4, 0.0, 0.0), 0.3, 0.3, 0.3);
+    let l = desenho::desenhar_linha(&mut m, None, p(0.7, 0.0, 0.3), p(1.0, 0.0, 0.4), None)
+        .expect("a linha")
+        .arestas[0];
+    let r = desenho::desenhar_retangulo(&mut m, None, rect(1.0, 0.0, 0.2, 0.2, 0.4), None)
+        .expect("o retângulo");
+    faces.extend(r.faces);
+    let mut alvos = alvos_faces(&faces);
+    alvos.push(AlvoRef::Aresta(l));
+    let antes = foto(&m);
+    let r = transformar(&mut m, &alvos, trans(-0.1, 0.0, 0.0), None);
+    assert_eq!(r, Err(ErroTransformar::LinhaSolta));
+    assert_eq!(foto(&m), antes);
+    // longe de tudo, sem troca de grupo, o conjunto anda junto
+    transformar(&mut m, &alvos, trans(1.0, 0.0, 0.0), None).expect("anda junto");
+    assert!(grupos_coerentes(&m));
+}
+
+#[test]
+fn linha_que_acompanha_conta_na_caixa_da_peca() {
+    // a linha que sai da peça entra na vizinha, e a peça não chega perto: a linha não passa pelo B7, então a peça tem
+    // de ir para grupo próprio (senão a linha ficaria atravessada na vizinha, no mesmo grupo)
+    let mut m = ModeloLivre::novo();
+    caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    let segunda = caixa_desenhada(&mut m, p(1.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    let l = desenho::desenhar_linha(&mut m, None, p(1.0, 0.0, 0.3), p(0.6, 0.15, 0.15), None)
+        .expect("a linha")
+        .arestas[0];
+    let mut alvos = alvos_faces(&segunda);
+    alvos.push(AlvoRef::Aresta(l));
+    let r = transformar(&mut m, &alvos, trans(-0.4, 0.0, 0.0), None).expect("aceita");
+    assert_eq!(r.separadas, 1);
+    assert!(grupos_coerentes(&m));
+}
+
+#[test]
+fn tudo_junto_nao_troca_de_grupo() {
+    // B9: compara só com peça que não anda inteira. Uma caixa com um desenho solto dentro da caixa envolvente dela, os
+    // dois escolhidos, andam juntos e ficam no mesmo grupo
+    let mut m = ModeloLivre::novo();
+    caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    let topo = face_em(&m, p(0.15, 0.15, 0.3));
+    desenho::apagar(&mut m, &[AlvoRef::Face(topo)], None).expect("sem a tampa");
+    desenho::desenhar_retangulo(&mut m, None, rect(0.1, 0.1, 0.1, 0.1, 0.15), None)
+        .expect("o desenho dentro");
+    let alvos = todas_as_faces(&m);
+    let r = transformar(&mut m, &alvos, trans(1.0, 0.0, 0.0), None).expect("aceita");
+    assert_eq!(r.separadas, 0);
+    assert!(m.modelo().faces.values().all(|f| f.group.is_none()));
+}
+
+#[test]
+fn ponto_de_linha_em_grupo_bloqueado_nao_anda() {
+    let mut m = ModeloLivre::novo();
+    let g = caixa_em(&mut m, 0.0, 0.0, 0.0, 0.3, 0.3, 0.3);
+    let l = desenho::desenhar_linha(&mut m, Some(g), p(1.0, 0.0, 0.0), p(2.0, 0.0, 0.0), None)
+        .expect("a linha")
+        .arestas[0];
+    let ponta = m.modelo().edges[&l].a;
+    m.operar(None, |md| {
+        if let Some(grupo) = md.groups.get_mut(&g) {
+            grupo.locked = true;
+        }
+        Ok(())
+    })
+    .expect("bloqueia");
+    let antes = foto(&m);
+    let r = transformar(
+        &mut m,
+        &[AlvoRef::Vertice(ponta)],
+        trans(0.0, 0.1, 0.0),
+        None,
+    );
+    assert!(
+        matches!(&r, Err(ErroTransformar::Livre(ErroLivre::Inconsistente(t))) if t == "o grupo está bloqueado"),
+        "{r:?}"
+    );
+    assert_eq!(foto(&m), antes);
+}
+
+#[test]
+fn linha_que_ja_tocava_a_face_recusa_como_linha_solta() {
+    // B7: a linha em pé no meio do topo não é apoiada (só uma ponta toca). O topo que sobe passa por ela: a frase tem de
+    // mandar apagar a linha
+    let mut m = ModeloLivre::novo();
+    caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    desenho::desenhar_linha(&mut m, None, p(0.15, 0.15, 0.3), p(0.15, 0.15, 0.5), None)
+        .expect("a linha em pé");
+    let topo = face_em(&m, p(0.15, 0.15, 0.3));
+    let r = transformar(&mut m, &alvo_face(topo), trans(0.0, 0.0, 0.1), None);
+    assert_eq!(r, Err(ErroTransformar::LinhaSolta));
+}
+
+#[test]
+fn espelho_leva_as_cores_dos_cantos() {
+    // B3: inverter o laço inverte também o que a face guarda por canto
+    let mut m = caixa_do_programa();
+    let topo = face_em(&m, p(0.3, 0.28, 0.72));
+    m.operar(None, |md| {
+        let Some(face) = md.faces.get_mut(&topo) else {
+            return Ok(());
+        };
+        let uv = (0..face.outer.len()).map(|i| [i as f32, 0.0]).collect();
+        face.uv = Some(sketchcraft::model::FaceUv {
+            outer: uv,
+            holes: Vec::new(),
+        });
+        Ok(())
+    })
+    .expect("a textura entra");
+    let por_canto = |m: &ModeloLivre| -> BTreeMap<Id, i64> {
+        let f = &m.modelo().faces[&topo];
+        let uv = f.uv.as_ref().expect("a textura fica");
+        f.outer
+            .iter()
+            .copied()
+            .zip(uv.outer.iter().map(|x| x[0] as i64))
+            .collect()
+    };
+    let antes = por_canto(&m);
+    let alvos = todas_as_faces(&m);
+    transformar(
+        &mut m,
+        &alvos,
+        escalar_em(p(0.3, 0.28, 0.36), p(-1.0, 1.0, 1.0)),
+        None,
+    )
+    .expect("o espelho da peça inteira");
+    assert_eq!(por_canto(&m), antes, "cada canto com a sua coordenada");
+}
+
+#[test]
+fn previa_mostra_a_linha_que_anda_com_a_face() {
+    let mut m = ModeloLivre::novo();
+    caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    desenho::desenhar_linha(&mut m, None, p(0.1, 0.1, 0.3), p(0.2, 0.2, 0.3), None)
+        .expect("a linha no topo");
+    let topo = face_em(&m, p(0.15, 0.15, 0.3));
+    let pr = previa(&m, &alvo_face(topo));
+    // 4 do topo, 4 em pé e a linha
+    assert_eq!(pr.segmentos.len(), 9);
+    assert_eq!(
+        pr.segmentos.iter().filter(|(_, a)| *a == [true; 2]).count(),
+        5
+    );
+}
+
+#[test]
+fn b7_so_o_par_de_faces_esticadas_pega_dois_paineis_em_x() {
+    // mutação "sem os pares (esticada, esticada)": o topo de um painel e a base do outro andam +200 em X, e os dois
+    // painéis se cruzam em X no meio da altura. Tudo o que se cruza é parede esticada; topos e bases não encostam
+    let mut m = ModeloLivre::novo();
+    caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.018, 0.3, 0.3);
+    caixa_desenhada(&mut m, p(0.1, 0.0, 0.0), 0.018, 0.3, 0.3);
+    let topo = face_em(&m, p(0.009, 0.15, 0.3));
+    let base = face_em(&m, p(0.109, 0.15, 0.0));
+    let antes = foto(&m);
+    let r = transformar(
+        &mut m,
+        &alvos_faces(&[topo, base]),
+        trans(0.2, 0.0, 0.0),
+        None,
+    );
+    assert_eq!(r, Err(ErroTransformar::Encosta));
+    assert_eq!(foto(&m), antes);
+    // cada um sozinho não cruza o outro a +50
+    transformar(&mut m, &alvo_face(topo), trans(0.05, 0.0, 0.0), None).expect("inclina 50");
+}
+
+#[test]
+fn b7_so_o_par_com_um_vertice_comum_pega_dois_retangulos_canto_a_canto() {
+    // mutação "sem os pares com um vértice comum": dois retângulos que se tocam só no canto (100; 100). Um canto do
+    // primeiro entra no segundo, sem passar da diagonal dele: todo par de triângulos que se cruza tem o canto comum
+    let mut m = ModeloLivre::novo();
+    desenho::desenhar_retangulo(&mut m, None, rect(0.0, 0.0, 0.1, 0.1, 0.0), None).expect("um");
+    desenho::desenhar_retangulo(&mut m, None, rect(0.1, 0.1, 0.1, 0.1, 0.0), None).expect("outro");
+    assert_eq!(contagem(&m), (7, 8, 2), "o canto é um ponto só");
+    let canto = vertice_em(&m, p(0.1, 0.0, 0.0));
+    let antes = foto(&m);
+    let r = transformar(
+        &mut m,
+        &[AlvoRef::Vertice(canto)],
+        trans(0.05, 0.12, 0.0),
+        None,
+    );
+    assert_eq!(r, Err(ErroTransformar::Encosta));
+    assert_eq!(foto(&m), antes);
+}
+
+#[test]
+fn b7_so_o_par_com_aresta_comum_pega_dois_triangulos_dobrados() {
+    // mutação "sem os pares com aresta comum": um retângulo partido pela diagonal, e o canto de um triângulo levado, no
+    // plano, para dentro do outro. São só dois triângulos, com a diagonal em comum
+    let mut m = ModeloLivre::novo();
+    desenho::desenhar_retangulo(&mut m, None, rect(0.0, 0.0, 0.1, 0.1, 0.0), None).expect("um");
+    desenho::desenhar_linha(&mut m, None, p(0.0, 0.0, 0.0), p(0.1, 0.1, 0.0), None)
+        .expect("a diagonal");
+    assert_eq!(contagem(&m), (4, 5, 2));
+    let canto = vertice_em(&m, p(0.1, 0.0, 0.0));
+    let antes = foto(&m);
+    let r = transformar(
+        &mut m,
+        &[AlvoRef::Vertice(canto)],
+        trans(-0.08, 0.06, 0.0),
+        None,
+    );
+    assert_eq!(r, Err(ErroTransformar::Encosta));
+    assert_eq!(foto(&m), antes);
+}
+
+#[test]
+fn b8_pega_a_peca_do_avesso_no_vao_de_outra() {
+    // mutação "sem o B8": a porta toma a casca negativa dentro da caixa envolvente de outra casca fechada do mesmo grupo
+    // por uma cavidade, e deixa passar. Aqui a caixinha está no vão de um L, sem tocar: é peça, e fica do avesso
+    let mut m = ModeloLivre::novo();
+    let perfil = [
+        p(0.0, 0.0, 0.0),
+        p(0.6, 0.0, 0.0),
+        p(0.6, 0.0, 0.1),
+        p(0.1, 0.0, 0.1),
+        p(0.1, 0.0, 0.6),
+        p(0.0, 0.0, 0.6),
+    ];
+    let mut polys = csg::prism(&perfil, p(0.0, 0.3, 0.0), None);
+    polys.extend(csg::prism(
+        &rect(0.3, 0.1, 0.1, 0.1, 0.3),
+        p(0.0, 0.0, 0.1),
+        None,
+    ));
+    m.operar(None, |m| csg::to_group(m, &polys, "l"))
+        .expect("as duas peças entram");
+    let topo = face_em(&m, p(0.35, 0.15, 0.4));
+    let antes = foto(&m);
+    let r = transformar(&mut m, &alvo_face(topo), trans(0.0, 0.0, -0.15), None);
+    assert_eq!(r, Err(ErroTransformar::Avesso));
+    assert_eq!(foto(&m), antes);
+}
+
+#[test]
+fn b13_17_perfil_em_t_sobre_a_caixa_desenhada() {
+    // mutação "sem a passada conforme": a caixa do programa tem as medidas exatas, e a triangulação dela já sai conforme.
+    // A desenhada não (ver `perfil_em_t_desenhado`): sem a passada, os cinco esticares são recusados
+    let casos: [(DVec3, DMat4, f64); 5] = [
+        (p(0.0, 0.28, 0.36), trans(-0.1, 0.0, 0.0), 0.292992),
+        (p(0.0, 0.28, 0.36), trans(0.05, 0.0, 0.0), 0.232512),
+        (p(0.6, 0.28, 0.36), trans(0.1, 0.0, 0.0), 0.292992),
+        (p(0.3, 0.28, 0.0), trans(0.0, 0.0, -0.1), 0.286272),
+        (p(0.3, 0.0, 0.36), trans(0.0, -0.1, 0.0), 0.297792),
+    ];
+    let base = perfil_em_t_desenhado();
+    assert_eq!(contagem(&base), (16, 24, 10));
+    let mut recusas = Vec::new();
+    for (centro, t, v) in casos {
+        let mut m = base.clone();
+        let f = face_em(&m, centro);
+        match transformar(&mut m, &alvo_face(f), t, None) {
+            Ok(_) => assert!(perto(volume(&m), v, 1e-6), "{centro:?}: {}", volume(&m)),
+            Err(e) => recusas.push((centro, e)),
+        }
+    }
+    assert!(recusas.is_empty(), "{recusas:?}");
+}
+
+#[test]
+fn b7_base_que_passa_do_topo_do_braco_nao_vira_a_peca_do_avesso_por_partes() {
+    // bloco 240x140x120 com um braço rente à base (faixa de 80 no meio do lado esquerdo, 40 de altura, puxada 140). A
+    // base inteira sobe 80 e passa do topo do braço (40): o braço ficaria do avesso, preso a um bloco direito. O volume
+    // total continua positivo e a peça fechada; quem cruza são a base e o lado, por uma diagonal comum às duas
+    let mut m = ModeloLivre::novo();
+    caixa_desenhada(&mut m, p(0.14, 0.0, 0.0), 0.1, 0.14, 0.12);
+    let (a, b) = (p(0.14, 0.04, 0.0), p(0.14, 0.12, 0.0));
+    let alto = p(0.0, 0.0, 0.04);
+    desenho::desenhar_retangulo(&mut m, None, [a, b, b + alto, a + alto], None)
+        .expect("a faixa no lado");
+    let faixa = face_em(&m, p(0.14, 0.08, 0.02));
+    puxar(&mut m, faixa, 0.14, None).expect("o braço sai");
+    assert!(fechado(&m));
+    assert!(perto(volume(&m), 0.001_68 + 0.000_448, 1e-9));
+    let base = face_em(&m, p(0.12, 0.07, 0.0));
+    let antes = foto(&m);
+    let r = transformar(&mut m, &alvo_face(base), trans(0.0, 0.0, 0.08), None);
+    assert_eq!(r, Err(ErroTransformar::Encosta));
+    assert_eq!(foto(&m), antes);
+    transformar(&mut m, &alvo_face(base), trans(0.0, 0.0, 0.02), None).expect("sobe 20");
+    assert!(perto(volume(&m), 0.001_4 + 0.000_224, 1e-9));
+}
+
+#[test]
+fn b7_lado_que_cai_no_meio_de_outra_face_com_as_pontas_em_cantos_dela() {
+    // caixa com um recorte na base, na borda do lado direito, sem a face do recorte (peça aberta). O lado direito passa
+    // para lá do fundo do recorte: o recorte vira uma aba, e o lado fica em pé no meio da base. Os dois triângulos têm
+    // dois cantos comuns e não são coplanares: sem a regra da diagonal, isso era aceito
+    let mut m = ModeloLivre::novo();
+    caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.26, 0.16, 0.14);
+    desenho::desenhar_retangulo(&mut m, None, rect(0.14, 0.02, 0.12, 0.06, 0.0), None)
+        .expect("o retângulo na borda da base");
+    let recorte = face_em(&m, p(0.2, 0.05, 0.0));
+    desenho::apagar(&mut m, &[AlvoRef::Face(recorte)], None).expect("sem o recorte");
+    let lado = face_em(&m, p(0.26, 0.08, 0.07));
+    let antes = foto(&m);
+    let r = transformar(&mut m, &alvo_face(lado), trans(-0.24, 0.0, 0.0), None);
+    assert_eq!(r, Err(ErroTransformar::Encosta));
+    assert_eq!(foto(&m), antes);
+    // e até antes do fundo do recorte, aceito
+    transformar(&mut m, &alvo_face(lado), trans(-0.05, 0.0, 0.0), None).expect("encurta 50");
+}
+
+#[test]
+fn b6_furo_que_toca_o_contorno_num_canto_estica() {
+    // dois retângulos canto a canto no topo, um deles na quina: o furo partilha um canto com o contorno. Esse canto está
+    // na borda, e não pode ser ele a dizer se o furo está dentro (o espelho da peça troca o começo do laço)
+    let mut m = ModeloLivre::novo();
+    caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    for q in [0.0, 0.1] {
+        desenho::desenhar_retangulo(&mut m, None, rect(q, q, 0.1, 0.1, 0.3), None)
+            .expect("o retângulo no topo");
+    }
+    let anel = *m
+        .modelo()
+        .faces
+        .iter()
+        .find(|(_, f)| !f.holes.is_empty())
+        .expect("o topo tem um furo")
+        .0;
+    for k in 0..4 {
+        let mut x = m.clone();
+        x.operar(None, |md| {
+            if let Some(f) = md.faces.get_mut(&anel) {
+                f.holes[0].rotate_left(k);
+            }
+            Ok(())
+        })
+        .expect("o mesmo furo, com outro começo");
+        let lado = face_em(&x, p(0.3, 0.15, 0.15));
+        let r = transformar(&mut x, &alvo_face(lado), trans(0.1, 0.0, 0.0), None);
+        assert!(r.is_ok(), "começo {k}: {r:?}");
+        assert!(perto(volume(&x), 0.4 * 0.3 * 0.3, 1e-9));
+    }
+}
+
+#[test]
+fn frases_da_porta_sao_as_do_puxar() {
+    let frase = |e: ErroLivre| ErroTransformar::Livre(e).to_string();
+    assert_eq!(
+        frase(ErroLivre::Operacao("that would leave a gap".to_string())),
+        "A forma pedida não cabe no modelo; o modelo continua como estava"
+    );
+    assert_eq!(
+        frase(ErroLivre::Interno("index out of bounds".to_string())),
+        "Falha interna; o modelo continua como estava"
+    );
+    assert_eq!(
+        frase(ErroLivre::Inconsistente(
+            "o grupo está bloqueado".to_string()
+        )),
+        "o grupo está bloqueado; o modelo continua como estava"
     );
 }
 

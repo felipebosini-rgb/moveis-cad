@@ -14,7 +14,7 @@ use std::fmt;
 use std::time::Duration;
 
 use anyhow::anyhow;
-use glam::{DMat4, DVec3};
+use glam::{DMat4, DVec2, DVec3};
 use sketchcraft::deadline;
 use sketchcraft::geom;
 use sketchcraft::model::{Edge, Face, Group, Id, Model};
@@ -95,6 +95,19 @@ impl fmt::Display for ErroTransformar {
                 f,
                 "Há uma linha solta sobre uma face que mudaria de forma. Apague a linha ou complete o desenho antes."
             ),
+            // As mesmas frases do Puxar: a mensagem do núcleo vem em inglês e não se mostra.
+            ErroTransformar::Livre(ErroLivre::Operacao(_)) => write!(
+                f,
+                "A forma pedida não cabe no modelo; o modelo continua como estava"
+            ),
+            ErroTransformar::Livre(ErroLivre::Interno(_)) => {
+                write!(f, "Falha interna; o modelo continua como estava")
+            }
+            ErroTransformar::Livre(ErroLivre::Inconsistente(motivo))
+                if motivo == MENSAGEM_GRUPO_BLOQUEADO =>
+            {
+                write!(f, "{motivo}; o modelo continua como estava")
+            }
             ErroTransformar::Livre(e) => write!(f, "{e}"),
         }
     }
@@ -124,9 +137,6 @@ pub struct Previa {
 
 /// Limite da prévia completa; acima dele, só a caixa.
 const LIMITE_DA_PREVIA: usize = 2000;
-
-/// Face preparada para a escrita: id, grupo, arestas (posições antigas e novas) e a área antiga.
-type Preparada = (Id, Option<Id>, Vec<(DVec3, DVec3)>, f64);
 
 /// Classe de uma face ou aresta: nenhum vértice anda (parada), todos andam (inteira) ou só alguns (esticada).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -445,6 +455,7 @@ fn conformar(tris: Vec<[Id; 3]>, ids: &[Id], pos: &impl Fn(Id) -> DVec3) -> Vec<
         let mut mudou = false;
         let mut saida = Vec::with_capacity(t.len());
         for tri in t {
+            deadline::poll();
             let p = tri.map(pos);
             let sobre_oposto = (0..3).any(|k| sobre_lado(p[(k + 2) % 3], p[k], p[(k + 1) % 3]));
             if sobre_oposto {
@@ -566,6 +577,7 @@ fn checar_esticada(pl: &Plano, face: &Face) -> Result<(), ErroTransformar> {
         .flat_map(|l| (0..l.len()).map(move |i| (l[i], l[(i + 1) % l.len()])))
         .collect();
     for i in 0..lados.len() {
+        deadline::poll();
         for j in i + 1..lados.len() {
             let ((a, b), (c, d)) = (lados[i], lados[j]);
             if a == c || a == d || b == c || b == d {
@@ -576,17 +588,24 @@ fn checar_esticada(pl: &Plano, face: &Face) -> Result<(), ErroTransformar> {
             }
         }
     }
-    // (b) cada furo: um canto dentro do contorno e fora dos outros furos
+    // (b) cada furo: um canto dentro do contorno e fora dos outros furos. O canto que o furo partilha com o outro laço
+    // (dois retângulos desenhados canto a canto) está na borda dele, e não diz nada: vale o primeiro que não é comum
+    let canto_proprio = |h: &[Id], outro: &[Id]| {
+        let k = h.iter().position(|v| !outro.contains(v)).unwrap_or(0);
+        pl.pn(h[k])
+    };
     let (bu, bv) = geom::basis(nn);
     let contorno2 = geom::to2d(&ext_n, bu, bv);
-    for (hi, h) in fur_n.iter().enumerate() {
+    for (hi, h) in face.holes.iter().enumerate() {
         deadline::poll();
-        let q = geom::to2d(&h[..1], bu, bv)[0];
-        if !geom::inside(q, &contorno2) {
+        let dentro = |outro: &[Id], laco2: &[DVec2]| {
+            geom::inside(geom::to2d(&[canto_proprio(h, outro)], bu, bv)[0], laco2)
+        };
+        if !dentro(&face.outer, &contorno2) {
             return Err(ErroTransformar::Encosta);
         }
-        for (hj, g) in fur_n.iter().enumerate() {
-            if hi != hj && geom::inside(q, &geom::to2d(g, bu, bv)) {
+        for (hj, g) in face.holes.iter().enumerate() {
+            if hi != hj && dentro(g, &geom::to2d(&fur_n[hj], bu, bv)) {
                 return Err(ErroTransformar::Encosta);
             }
         }
@@ -618,58 +637,81 @@ fn pares_usados(m: &Model) -> BTreeSet<(Id, Id)> {
     usados
 }
 
-/// Pares (aresta solta, face) em que as duas pontas, nas posições antigas, ficam a até a folga do plano de algum
-/// triângulo da face. Só faces do mesmo grupo da aresta.
+fn arestas_soltas(m: &Model) -> Vec<Id> {
+    let usados = pares_usados(m);
+    m.edges
+        .iter()
+        .filter(|(_, e)| !usados.contains(&(e.a.min(e.b), e.a.max(e.b))))
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+/// Vm com as pontas de toda aresta solta apoiada numa face inteira, uma vez só (a linha desenhada anda com a face).
+fn vm_com_linhas_apoiadas(m: &Model, mut vm: BTreeSet<Id>, soltas: &[Id]) -> BTreeSet<Id> {
+    if soltas.is_empty() {
+        return vm;
+    }
+    let inteiras: Vec<Id> = m
+        .faces
+        .iter()
+        .filter(|(_, f)| f.loops().flatten().all(|v| vm.contains(v)))
+        .map(|(id, _)| *id)
+        .collect();
+    for (e, _) in apoiadas(m, soltas, &inteiras) {
+        if let Some(ed) = m.edges.get(&e) {
+            vm.insert(ed.a);
+            vm.insert(ed.b);
+        }
+    }
+    vm
+}
+
+/// Pares (aresta solta, face) em que as duas pontas, nas posições antigas, ficam a até a folga do plano da face **de
+/// algum triângulo dela**. Não basta o plano: uma linha noutra peça da mesma altura, ou no mesmo chão, está no plano da
+/// face e não tem nada com ela. Só faces do mesmo grupo da aresta, e no máximo uma face por aresta.
 fn apoiadas(m: &Model, soltas: &[Id], faces: &[Id]) -> Vec<(Id, Id)> {
     if soltas.is_empty() {
         return Vec::new();
     }
-    let pl = Plano {
-        m,
-        t: DMat4::IDENTITY,
-        vm: BTreeSet::new(),
-    };
-    let grupos: BTreeSet<Option<Id>> = soltas
+    let mut pendentes: Vec<(Id, Option<Id>, [DVec3; 2])> = soltas
         .iter()
-        .filter_map(|e| m.edges.get(e).map(|ed| ed.group))
+        .filter_map(|e| {
+            let ed = m.edges.get(e)?;
+            let (a, b) = (m.vertices.get(&ed.a)?, m.vertices.get(&ed.b)?);
+            Some((*e, ed.group, [a.p, b.p]))
+        })
         .collect();
-    let mut preparadas: Vec<Preparada> = Vec::new();
-    for f in faces {
-        let Some(face) = m.faces.get(f) else { continue };
-        if !grupos.contains(&face.group) {
-            continue;
-        }
-        let ext = pl.pts_o(&face.outer);
-        let n = geom::newell(&ext);
-        if n == DVec3::ZERO {
-            continue;
-        }
-        let furos: Vec<Vec<DVec3>> = face.holes.iter().map(|h| pl.pts_o(h)).collect();
-        let planos: Vec<(DVec3, DVec3)> = geom::triangulate(&ext, &furos, n)
-            .into_iter()
-            .filter_map(|t| {
-                let nt = (t[1] - t[0]).cross(t[2] - t[0]);
-                let l = nt.length();
-                (l > 0.0).then(|| (t[0], nt / l))
-            })
-            .collect();
-        preparadas.push((*f, face.group, planos, celulas::folga_do_plano(m, *f)));
-    }
     let mut saida = Vec::new();
-    for e in soltas {
-        let Some(ed) = m.edges.get(e) else { continue };
-        let (pa, pb) = (pl.po(ed.a), pl.po(ed.b));
-        for (f, grupo, planos, folga) in &preparadas {
-            if *grupo != ed.group {
-                continue;
+    for f in faces {
+        deadline::poll();
+        let Some(face) = m.faces.get(f) else { continue };
+        let ext = m.pts(&face.outer);
+        // a caixa da face, com folga de sobra: a triangulação só é feita se alguma linha cabe nela
+        let caixa = caixa_inflada(&ext);
+        let folga = celulas::folga_do_plano(m, *f);
+        let perto = |q: DVec3| {
+            let sobra = DVec3::splat(folga);
+            q.cmpge(caixa.0 - sobra).all() && q.cmple(caixa.1 + sobra).all()
+        };
+        let mut tris: Option<Vec<[DVec3; 3]>> = None;
+        pendentes.retain(|(e, grupo, pontas)| {
+            if *grupo != face.group || !pontas.iter().all(|q| perto(*q)) {
+                return true;
             }
-            let sobre = planos.iter().any(|(a, n)| {
-                (pa - *a).dot(*n).abs() <= *folga && (pb - *a).dot(*n).abs() <= *folga
+            let tris = tris.get_or_insert_with(|| {
+                let furos: Vec<Vec<DVec3>> = face.holes.iter().map(|h| m.pts(h)).collect();
+                geom::triangulate(&ext, &furos, geom::newell(&ext))
             });
+            let sobre = pontas
+                .iter()
+                .all(|q| tris.iter().any(|t| pt_tri(*q, t) <= folga));
             if sobre {
                 saida.push((*e, *f));
-                break;
             }
+            !sobre
+        });
+        if pendentes.is_empty() {
+            break;
         }
     }
     saida
@@ -804,17 +846,46 @@ fn caixas_cruzam(a: (DVec3, DVec3), b: (DVec3, DVec3)) -> bool {
     a.0.cmple(b.1).all() && b.0.cmple(a.1).all()
 }
 
-/// Se a aresta solta, nas posições antigas, já ficava a até a folga do plano do triângulo (então é `LinhaSolta`).
-fn linha_ja_sobre_o_plano(pl: &Plano, tri: &[Id], face: Id, seg: &[Id]) -> bool {
-    let a = pl.po(tri[0]);
-    let nt = (pl.po(tri[1]) - a).cross(pl.po(tri[2]) - a);
-    let l = nt.length();
-    if l == 0.0 {
+/// Se a aresta solta, nas posições antigas, já ficava a até a folga do plano desse triângulo (então é `LinhaSolta`: a
+/// linha já tocava a face, e a frase manda apagar a linha).
+fn linha_ja_tocava(pl: &Plano, tri: &[Id], face: Id, seg: &[Id]) -> bool {
+    let t = [pl.po(tri[0]), pl.po(tri[1]), pl.po(tri[2])];
+    seg_tri(pl.po(seg[0]), pl.po(seg[1]), &t) <= celulas::folga_do_plano(pl.m, face)
+}
+
+/// Dois triângulos com dois cantos comuns, em que a aresta comum não é lado das duas faces: ela é uma diagonal de uma
+/// delas, ou seja, o lado de uma face cai no meio da outra, com as pontas em cantos dela. Conta se antes não era assim.
+fn deita_no_meio(pl: &Plano, a: &Item, b: &Item) -> bool {
+    let comuns: Vec<Id> = a
+        .ids
+        .iter()
+        .copied()
+        .filter(|v| b.ids.contains(v))
+        .collect();
+    let (&[p, q], Some(fa), Some(fb)) = (&comuns[..], a.face, b.face) else {
         return false;
-    }
-    let nt = nt / l;
-    let folga = celulas::folga_do_plano(pl.m, face);
-    seg.iter().all(|v| (pl.po(*v) - a).dot(nt).abs() <= folga)
+    };
+    let meio = (pl.po(p) + pl.po(q)) * 0.5;
+    [fa, fb].iter().any(|f| {
+        let Some(face) = pl.m.faces.get(f) else {
+            return false;
+        };
+        let lado = face.loops().any(|l| {
+            (0..l.len()).any(|i| {
+                let par = (l[i], l[(i + 1) % l.len()]);
+                par == (p, q) || par == (q, p)
+            })
+        });
+        if lado {
+            return false;
+        }
+        let ext = pl.pts_o(&face.outer);
+        let furos: Vec<Vec<DVec3>> = face.holes.iter().map(|h| pl.pts_o(h)).collect();
+        let folga = celulas::folga_do_plano(pl.m, *f);
+        !geom::triangulate(&ext, &furos, geom::newell(&ext))
+            .iter()
+            .any(|t| pt_tri(meio, t) <= folga)
+    })
 }
 
 /// O erro de um par de itens, se encostam ou atravessam (ou `LinhaSolta`). Pares que não se conferem devolvem None.
@@ -834,7 +905,7 @@ fn erro_do_par(pl: &Plano, a: &Item, b: &Item) -> Option<ErroTransformar> {
         (3, 3) => {
             let x = [na[0], na[1], na[2]];
             let y = [nb[0], nb[1], nb[2]];
-            if tri_encosta(&a.ids, &b.ids, &x, &y) {
+            if tri_encosta(&a.ids, &b.ids, &x, &y) || deita_no_meio(pl, a, b) {
                 Some(ErroTransformar::Encosta)
             } else {
                 None
@@ -861,7 +932,7 @@ fn erro_do_par(pl: &Plano, a: &Item, b: &Item) -> Option<ErroTransformar> {
                 return None;
             }
             let face = face_tri.unwrap_or(0);
-            if linha_ja_sobre_o_plano(pl, tri_ids, face, seg_ids) {
+            if linha_ja_tocava(pl, tri_ids, face, seg_ids) {
                 Some(ErroTransformar::LinhaSolta)
             } else {
                 Some(ErroTransformar::Encosta)
@@ -1023,7 +1094,6 @@ struct Separacao {
     vertices: BTreeSet<Id>,
     arestas: Vec<Id>,
     origem: Option<Id>,
-    pecas: usize,
 }
 
 fn analisar(
@@ -1032,32 +1102,8 @@ fn analisar(
     t: DMat4,
 ) -> Result<(Calculo, BTreeSet<Id>), ErroTransformar> {
     let vm0 = esc.vm(m);
-    let usados = pares_usados(m);
-    let soltas: Vec<Id> = m
-        .edges
-        .iter()
-        .filter(|(_, e)| !usados.contains(&(e.a.min(e.b), e.a.max(e.b))))
-        .map(|(id, _)| *id)
-        .collect();
-    // B1: as pontas de aresta solta apoiada numa face inteira entram em Vm, uma vez só
-    let pl0 = Plano {
-        m,
-        t,
-        vm: vm0.clone(),
-    };
-    let inteiras0: Vec<Id> = m
-        .faces
-        .iter()
-        .filter(|(_, f)| pl0.classe_face(f) == Classe::Inteira)
-        .map(|(id, _)| *id)
-        .collect();
-    let mut vm = vm0.clone();
-    for (e, _) in apoiadas(m, &soltas, &inteiras0) {
-        if let Some(ed) = m.edges.get(&e) {
-            vm.insert(ed.a);
-            vm.insert(ed.b);
-        }
-    }
+    let soltas = arestas_soltas(m);
+    let vm = vm_com_linhas_apoiadas(m, vm0, &soltas);
     let pl = Plano {
         m,
         t,
@@ -1173,7 +1219,31 @@ fn analisar(
             acompanha.push((*e, primeiro));
         }
     }
-    let acompanham: BTreeSet<Id> = acompanha.iter().map(|(e, _)| *e).collect();
+    // e a solta ligada a uma que acompanha vai junto (uma cadeia de linhas): senão, na troca de grupo, o ponto comum
+    // ficaria num grupo e a linha noutro
+    let mut acompanham: BTreeSet<Id> = acompanha.iter().map(|(e, _)| *e).collect();
+    let mut dono_na_cadeia: HashMap<Id, usize> = HashMap::new();
+    let mut novas = acompanha.clone();
+    while !novas.is_empty() {
+        for (e, k) in novas.drain(..) {
+            for v in m.edges.get(&e).map_or([0; 2], |ed| [ed.a, ed.b]) {
+                let outro = *dono_na_cadeia.entry(v).or_insert(k);
+                let (a, b) = (raiz(&mut pai, outro), raiz(&mut pai, k));
+                pai[a] = b;
+            }
+        }
+        for e in &ambas_em_vm {
+            deadline::poll();
+            let Some(ed) = m.edges.get(e).filter(|_| !acompanham.contains(e)) else {
+                continue;
+            };
+            if let Some(k) = [ed.a, ed.b].iter().find_map(|v| dono_na_cadeia.get(v)) {
+                novas.push((*e, *k));
+                acompanham.insert(*e);
+            }
+        }
+        acompanha.extend(novas.iter().copied());
+    }
     // B6: faces esticadas (fora das peças cheias)
     for f in m.faces.keys() {
         if excluidas.contains(f) {
@@ -1239,10 +1309,11 @@ fn analisar(
         let r = raiz(&mut pai, *k);
         arestas_por_raiz.entry(r).or_default().push(*e);
     }
-    let nao_cheias: Vec<usize> = (0..pecas.len()).filter(|i| !cheias.contains(i)).collect();
-    let caixas_nao: Vec<((DVec3, DVec3), Option<Id>)> = nao_cheias
+    // só as peças que não andam inteiras: as inteiras (com ou sem volume) andaram com a mesma matriz
+    let caixas_nao: Vec<((DVec3, DVec3), Option<Id>)> = pecas
         .iter()
-        .map(|i| (caixa_pn(&pecas[*i]), pecas[*i].grupo))
+        .filter(|p| !p.vertices.iter().all(|v| pl.anda(*v)))
+        .map(|p| (caixa_pn(p), p.grupo))
         .collect();
     let mut separar: Vec<Separacao> = Vec::new();
     for (r, membros) in &super_pecas {
@@ -1255,6 +1326,17 @@ fn analisar(
                 Some((lo, hi)) => (lo.min(c.0), hi.max(c.1)),
             });
         }
+        // as linhas que acompanham contam na caixa: elas não passam pelo B7
+        let arestas: Vec<Id> = arestas_por_raiz.get(r).cloned().unwrap_or_default();
+        let pontas: BTreeSet<Id> = arestas
+            .iter()
+            .filter_map(|e| m.edges.get(e))
+            .flat_map(|ed| [ed.a, ed.b])
+            .collect();
+        for v in &pontas {
+            let c = caixa_inflada(&[pl.pn(*v)]);
+            caixa_s = caixa_s.map(|(lo, hi)| (lo.min(c.0), hi.max(c.1)));
+        }
         let Some(caixa_s) = caixa_s else { continue };
         let cruza = caixas_nao
             .iter()
@@ -1262,20 +1344,26 @@ fn analisar(
         if !cruza {
             continue;
         }
-        let vertices: BTreeSet<Id> = membros
+        let mut vertices: BTreeSet<Id> = membros
             .iter()
             .flat_map(|i| pecas[*i].vertices.iter().copied())
             .collect();
-        // B9: aresta solta com uma ponta na peça e a outra fora de Vm: LinhaSolta
-        for e in &soltas {
-            let Some(ed) = m.edges.get(e) else { continue };
-            let na_peca = vertices.contains(&ed.a) || vertices.contains(&ed.b);
-            let fora = !(pl.anda(ed.a) && pl.anda(ed.b));
-            if na_peca && fora {
-                return Err(ErroTransformar::LinhaSolta);
-            }
+        vertices.extend(pontas);
+        // B9: aresta solta que prende o que troca de grupo ao que não troca (uma ponta parada, ou presa a um desenho que
+        // fica): LinhaSolta. Nada pode ficar com um ponto em cada grupo
+        let vai: BTreeSet<Id> = arestas.iter().copied().collect();
+        let presa_por_aresta = soltas
+            .iter()
+            .filter(|e| !vai.contains(e))
+            .filter_map(|e| m.edges.get(e))
+            .any(|ed| vertices.contains(&ed.a) || vertices.contains(&ed.b));
+        let presa_por_face = pecas
+            .iter()
+            .enumerate()
+            .any(|(i, p)| !membros.contains(&i) && p.vertices.iter().any(|v| vertices.contains(v)));
+        if presa_por_aresta || presa_por_face {
+            return Err(ErroTransformar::LinhaSolta);
         }
-        let arestas: Vec<Id> = arestas_por_raiz.get(r).cloned().unwrap_or_default();
         separar.push(Separacao {
             faces: membros
                 .iter()
@@ -1284,7 +1372,6 @@ fn analisar(
             vertices,
             arestas,
             origem: grupo,
-            pecas: membros.len(),
         });
     }
     // B10: curva que deixa de ser curva (aresta de fora de Vm, ou matriz que não é rígida nem uniforme)
@@ -1339,10 +1426,8 @@ fn aplicar(
             .collect();
         for id in inteiras {
             if let Some(face) = rascunho.faces.get_mut(&id) {
-                face.outer.reverse();
-                for h in &mut face.holes {
-                    h.reverse();
-                }
+                // o do núcleo: leva junto o que é por canto (textura, cores)
+                face.reverse();
             }
         }
     }
@@ -1408,7 +1493,7 @@ fn aplicar(
                 vertice.group = Some(novo_id);
             }
         }
-        separadas += sep.pecas;
+        separadas += 1;
     }
     for i in &esc.instancias {
         if let Some(inst) = rascunho.instances.get_mut(i) {
@@ -1448,7 +1533,8 @@ pub fn transformar(
         return Err(ErroTransformar::NadaEscolhido);
     }
     let vm = esc.vm(modelo);
-    // bloqueio: grupo de qualquer face que tenha um canto em Vm, de cada aresta, vértice e instância escolhida
+    // bloqueio: grupo de qualquer face que tenha um canto em Vm, de cada ponto que anda, e de cada aresta e
+    // instância escolhida
     let mut grupos_tocados: BTreeSet<Option<Id>> = BTreeSet::new();
     for face in modelo.faces.values() {
         if face.loops().flatten().any(|v| vm.contains(v)) {
@@ -1458,6 +1544,11 @@ pub fn transformar(
     for e in &esc.arestas {
         if let Some(ed) = modelo.edges.get(e) {
             grupos_tocados.insert(ed.group);
+        }
+    }
+    for v in &vm {
+        if let Some(x) = modelo.vertices.get(v) {
+            grupos_tocados.insert(x.group);
         }
     }
     for i in &esc.instancias {
@@ -1532,13 +1623,13 @@ pub fn transformar(
 pub fn previa(m: &ModeloLivre, alvos: &[AlvoRef]) -> Previa {
     let modelo = m.modelo();
     let esc = Escolha::de(modelo, alvos);
-    let vm = esc.vm(modelo);
+    // com as linhas desenhadas sobre as faces que andam inteiras (B1), para a tela mostrar o que vai acontecer
+    let vm = vm_com_linhas_apoiadas(modelo, esc.vm(modelo), &arestas_soltas(modelo));
     let pl = Plano {
         m: modelo,
         t: DMat4::IDENTITY,
         vm: vm.clone(),
     };
-    // (sem mudança: a prévia mostra as posições antigas)
     let mut segmentos: Vec<([DVec3; 2], [bool; 2])> = Vec::new();
     for e in modelo.edges.values() {
         if e.soft {
@@ -1548,6 +1639,7 @@ pub fn previa(m: &ModeloLivre, alvos: &[AlvoRef]) -> Previa {
             segmentos.push(([pl.po(e.a), pl.po(e.b)], [pl.anda(e.a), pl.anda(e.b)]));
         }
     }
+    let mut do_resumo: Vec<DVec3> = vm.iter().map(|v| pl.po(*v)).collect();
     for i in &esc.instancias {
         let Some(inst) = modelo.instances.get(i) else {
             continue;
@@ -1568,13 +1660,13 @@ pub fn previa(m: &ModeloLivre, alvos: &[AlvoRef]) -> Previa {
             (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)),
             |(lo, hi), p| (lo.min(*p), hi.max(*p)),
         );
+        do_resumo.extend([lo, hi]);
         for aresta in arestas_da_caixa(lo, hi) {
             segmentos.push((aresta, [true, true]));
         }
     }
-    if segmentos.len() > LIMITE_DA_PREVIA && !vm.is_empty() {
-        let pts: Vec<DVec3> = vm.iter().map(|v| pl.po(*v)).collect();
-        let (lo, hi) = pts.iter().fold(
+    if segmentos.len() > LIMITE_DA_PREVIA {
+        let (lo, hi) = do_resumo.iter().fold(
             (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)),
             |(lo, hi), p| (lo.min(*p), hi.max(*p)),
         );

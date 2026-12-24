@@ -140,6 +140,8 @@ const TOL_PONTA: f64 = 0.5;
 const TOL_FACE: f64 = 0.5;
 /// Sobreposição mínima, ao longo da parede, para uma aresta contar como face dela (mm).
 const SOBREPOSICAO_MM: f64 = 1.0;
+/// Quanto uma sobreposição de aberturas que já existia pode crescer numa correção sem ser recusada (mm).
+const AUMENTO_DA_SOBREPOSICAO_MM: f64 = 0.01;
 /// Direções a menos deste ângulo (graus) são a mesma.
 const GRUPO_GRAUS: f64 = 0.05;
 /// Tolerância das linhas de fechamento e do alvo (mm).
@@ -1394,8 +1396,8 @@ fn geometria(projeto: &Projeto, an: &Analise, mov: &Mov) -> Result<Plano, String
 
     // Aberturas e pontos de parede: a distância ao início do trecho em que estão é a que se mantém.
     let vista = projeto.vista();
-    // (parede, posição nova, largura, mudou)
-    let mut colocadas: Vec<(usize, f64, f64, bool)> = Vec::new();
+    // (parede, posição antiga, posição nova, largura, mudou)
+    let mut colocadas: Vec<(usize, f64, f64, f64, bool)> = Vec::new();
     for (aid, ab) in vista.aberturas().iter() {
         let Some(wi) = rede.paredes().iter().position(|p| p.id == ab.parede) else {
             continue;
@@ -1408,7 +1410,7 @@ fn geometria(projeto: &Projeto, an: &Analise, mov: &Mov) -> Result<Plano, String
         let dir = rede.paredes()[wi].direcao;
         // Posição é medida do início da parede: se o início andou, a abertura anda mesmo com o trecho parado.
         if !mov.andou[t.de] && !mov.andou[t.ate] && ini_fim[wi].0 == rede.paredes()[wi].inicio {
-            colocadas.push((wi, ab.posicao, ab.largura, false));
+            colocadas.push((wi, ab.posicao, ab.posicao, ab.largura, false));
             continue;
         }
         let nova = posicao_no_trecho(an, mov, ini_fim[wi].0, dir, j, c_antigo, ab.largura)
@@ -1417,15 +1419,19 @@ fn geometria(projeto: &Projeto, an: &Analise, mov: &Mov) -> Result<Plano, String
         if mudou {
             plano.aberturas.push((aid, nova));
         }
-        colocadas.push((wi, nova, ab.largura, mudou));
+        colocadas.push((wi, ab.posicao, nova, ab.largura, mudou));
     }
     for (i, a) in colocadas.iter().enumerate() {
         for b in &colocadas[i + 1..] {
-            if a.0 != b.0 || !(a.3 || b.3) {
+            if a.0 != b.0 || !(a.4 || b.4) {
                 continue;
             }
-            let sobra = (a.1 + a.2).min(b.1 + b.2) - a.1.max(b.1);
-            if sobra > 1e-6 {
+            let sobra = (a.2 + a.3).min(b.2 + b.3) - a.2.max(b.2);
+            let sobra_antes = (a.1 + a.3).min(b.1 + b.3) - a.1.max(b.1);
+            // Sobreposição nova recusa. Uma que já existia (projeto importado) só recusa se cresceu
+            // mais que AUMENTO_DA_SOBREPOSICAO_MM.
+            let ja_havia = sobra_antes > 1e-6;
+            if sobra > 1e-6 && (!ja_havia || sobra - sobra_antes > AUMENTO_DA_SOBREPOSICAO_MM) {
                 return Err(MSG_SOBREPOSTA.into());
             }
         }

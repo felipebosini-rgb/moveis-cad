@@ -1423,11 +1423,13 @@ pub(crate) fn agir(
 /// Roda `f` com a janela e a tela já criada, sem criá-la, sem ler o catálogo e sem [`espelhar`]:
 /// roda a cada mudança de campo da edição, e `espelhar` compara o projeto inteiro. Sai calada se
 /// a tela está ocupada (quem a ocupa, como `agir` ou `carregar_edicao`, refaz o que for preciso).
-fn com_a_tela(ctx: &Ctx, tela: &Compartilhada, f: impl FnOnce(&Janela, &TelaDeExportacao)) {
-    let Some(app) = ctx.app.upgrade() else { return };
-    let (Ok(_estado), Ok(t)) = (ctx.estado.try_borrow(), tela.try_borrow()) else {
-        return;
-    };
+fn com_a_tela(
+    janela: &slint::Weak<Janela>,
+    tela: &Compartilhada,
+    f: impl FnOnce(&Janela, &TelaDeExportacao),
+) {
+    let Some(app) = janela.upgrade() else { return };
+    let Ok(t) = tela.try_borrow() else { return };
     let Some(t) = t.as_ref() else { return };
     f(&app, t);
 }
@@ -1445,6 +1447,9 @@ fn espelhar_edicao(app: &Janela, t: &TelaDeExportacao) {
     g.set_ed_notas(notas_do_perfil(t.perfil(), &ed));
     if r.mudou {
         g.set_ed_mensagem("".into());
+    } else {
+        // Sem mudança, a pergunta de saída não se aplica mais (a pessoa pode ter desfeito a mudança à mão).
+        g.set_pedindo_saida(false);
     }
 }
 
@@ -1737,20 +1742,34 @@ pub fn ligar(ctx: &Ctx) {
             });
         });
     }
+    ligar_edicao(&app, &tela);
+    maquina_ui::ligar(ctx, &tela);
+}
+
+/// Liga o aviso de mudança não salva da edição: a cada campo mudado, `on_edicao_mudou` (ver
+/// `espelhar_edicao`), e "Descartar mudanças" e "Fechar sem salvar", que voltam ao perfil salvo.
+/// Não precisa do estado do programa, só da janela e da tela, para o teste rodar a ligação de verdade.
+fn ligar_edicao(app: &Janela, tela: &Compartilhada) {
+    let g = app.global::<Exportacao>();
+    let janela = app.as_weak();
     {
-        let (ctx, tela) = (ctx.clone(), tela.clone());
+        let (janela, tela) = (janela.clone(), tela.clone());
         // A cada mudança de campo da edição: só a faixa de mudança não salva (ver `espelhar_edicao`).
-        g.on_edicao_mudou(move || com_a_tela(&ctx, &tela, espelhar_edicao));
+        g.on_edicao_mudou(move || com_a_tela(&janela, &tela, espelhar_edicao));
     }
     {
-        let (ctx, tela) = (ctx.clone(), tela.clone());
-        // "Descartar mudanças" e "Fechar sem salvar": volta ao perfil salvo. O digitado na marca de
-        // teste fica como está (quem limpa é só `limpar_teste`).
+        let (janela, tela) = (janela.clone(), tela.clone());
+        // O digitado na marca de teste fica como está (quem limpa é só `limpar_teste`).
         g.on_descartar_edicao(move || {
-            agir(&ctx, &tela, |app, t, _| carregar_edicao(app, t, None));
+            let Some(app) = janela.upgrade() else { return };
+            let Ok(mut t) = tela.try_borrow_mut() else {
+                return;
+            };
+            if let Some(t) = t.as_mut() {
+                carregar_edicao(&app, t, None);
+            }
         });
     }
-    maquina_ui::ligar(ctx, &tela);
 }
 
 #[cfg(test)]
@@ -3558,6 +3577,77 @@ mod testes {
         assert_eq!(g.get_ed().casas.as_str(), "0");
         assert_eq!(g.get_teste_quem().as_str(), "Ana");
         assert_eq!(g.get_teste_o_que().as_str(), "colei 12 peças");
+    }
+
+    #[test]
+    fn a_ligacao_da_edicao_avisa_a_mudanca_pelo_teclado_e_o_descarte_destrava_o_seletor() {
+        use slint::platform::Key;
+
+        slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+            .expect("plataforma de teste");
+        let app = Janela::new().expect("janela de teste");
+        app.window()
+            .set_size(slint::LogicalSize::new(1366.0, 768.0));
+        app.show().expect("mostra");
+        let g = app.global::<Exportacao>();
+        let perfis: Vec<slint::SharedString> = (0..9).map(|i| format!("P{i}").into()).collect();
+        g.set_perfis(ModelRc::new(VecModel::from(perfis)));
+        g.set_perfil_indice(4);
+        g.set_perfil_de_fabrica(false);
+        g.set_editando(true);
+        g.set_visivel(true);
+
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        assert!(t.escolher(4).is_ok());
+        assert!(t.duplicar("Central").is_ok());
+        carregar_edicao(&app, &mut t, None);
+        assentar(&app);
+        assert!(!g.get_ed_mudou());
+        let salvo = g.get_ed().nome.to_string();
+
+        // A ligação de verdade: a tela montada por `ligar_edicao`, sem `on_edicao_mudou` de teste.
+        let tela: Compartilhada = Rc::new(RefCell::new(Some(t)));
+        ligar_edicao(&app, &tela);
+
+        // Digitar uma letra no "Nome" pelo teclado avisa a mudança: o Tab leva ao campo, e a
+        // tecla que muda o nome é a que prova o caminho.
+        let nome_antes = || g.get_ed().nome.to_string();
+        let mut voltas = 0;
+        loop {
+            let antes = nome_antes();
+            tecla(&app, Key::Tab);
+            tecla(&app, "x");
+            if nome_antes() != antes {
+                break;
+            }
+            voltas += 1;
+            assert!(voltas < 60, "o Tab não chega ao campo Nome");
+        }
+        assert!(g.get_ed_mudou(), "digitar no Nome não avisa a mudança");
+        assert!(nome_antes().ends_with('x'));
+
+        // Com mudança não salva, o seletor de perfil não troca por tecla.
+        let perfil = || g.get_perfil_indice();
+        for _ in 0..80 {
+            tecla(&app, Key::Tab);
+            tecla(&app, Key::DownArrow);
+        }
+        assert_eq!(perfil(), 4);
+
+        // "Descartar mudanças" volta ao perfil salvo e zera o aviso.
+        g.invoke_descartar_edicao();
+        assentar(&app);
+        assert_eq!(nome_antes(), salvo);
+        assert!(!g.get_ed_mudou());
+
+        // Sem mudança, o seletor volta a trocar o perfil pelo teclado.
+        let mut voltas = 0;
+        while perfil() == 4 {
+            tecla(&app, Key::Tab);
+            tecla(&app, Key::DownArrow);
+            voltas += 1;
+            assert!(voltas < 200, "o seletor não troca depois do descarte");
+        }
     }
 
     #[test]

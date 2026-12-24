@@ -714,6 +714,7 @@ export component TelaExportacao inherits Dialogo {
                 Botao {
                     texto: "Ver caminho da fresa…";
                     altura: 36px;
+                    habilitado: !Exportacao.ed-mudou;
                     clicado => { CaminhoUi.abrir(); }
                 }
             }
@@ -805,6 +806,9 @@ export component TelaExportacao inherits Dialogo {
                 max-height: 52px;
             }
             // Uma linha por vez: a saída pesa mais que a remoção, e esta mais que o pedido de nome e os botões.
+            // Os botões ficam logo depois do texto, e o espaço que estica vai para o fim: embaixo deles,
+            // na mesma altura, ficam "Descartar mudanças" e "Salvar". Um segundo clique num botão desta
+            // linha não pode cair sobre eles.
             if Exportacao.pedindo-saida: HorizontalLayout {
                 spacing: 8px;
                 Text {
@@ -812,7 +816,11 @@ export component TelaExportacao inherits Dialogo {
                     font-size: 14px;
                     color: Paleta.erro-texto;
                     vertical-alignment: center;
-                    horizontal-stretch: 1;
+                }
+                Botao {
+                    texto: "Continuar editando";
+                    altura: 34px;
+                    clicado => { Exportacao.pedindo-saida = false; }
                 }
                 Botao {
                     texto: "Fechar sem salvar";
@@ -823,22 +831,19 @@ export component TelaExportacao inherits Dialogo {
                         Exportacao.visivel = false;
                     }
                 }
-                Botao {
-                    texto: "Continuar editando";
-                    altura: 34px;
-                    clicado => { Exportacao.pedindo-saida = false; }
-                }
+                Rectangle { horizontal-stretch: 1; }
             }
             // Pedido de nome (duplicar ou renomear) e confirmação de remoção.
             if !Exportacao.pedindo-saida && !Exportacao.confirmar-remocao && Exportacao.modo-nome != "": HorizontalLayout {
                 spacing: 8px;
                 Text {
-                    text: Exportacao.modo-nome == "duplicar" ? "Nome da cópia" : "Novo nome";
+                    // Com mudança não salva, o "Confirmar" está travado: a linha diz por quê.
+                    text: Exportacao.ed-mudou ? "Salve ou descarte as mudanças antes." : Exportacao.modo-nome == "duplicar" ? "Nome da cópia" : "Novo nome";
                     font-size: 14px;
                     color: Paleta.texto-suave;
                     vertical-alignment: center;
                 }
-                LineEdit { text <=> Exportacao.novo-nome; font-size: 14px; }
+                LineEdit { text <=> Exportacao.novo-nome; font-size: 14px; max-width: 360px; }
                 Botao {
                     texto: "Confirmar";
                     altura: 34px;
@@ -851,6 +856,7 @@ export component TelaExportacao inherits Dialogo {
                     altura: 34px;
                     clicado => { Exportacao.modo-nome = ""; }
                 }
+                Rectangle { horizontal-stretch: 1; }
             }
             if !Exportacao.pedindo-saida && Exportacao.confirmar-remocao: HorizontalLayout {
                 spacing: 8px;
@@ -859,18 +865,18 @@ export component TelaExportacao inherits Dialogo {
                     font-size: 14px;
                     color: #9b2c24;
                     vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
-                Botao {
-                    texto: "Remover";
-                    altura: 34px;
-                    clicado => { Exportacao.confirmar-remocao = false; Exportacao.remover(); }
                 }
                 Botao {
                     texto: "Manter";
                     altura: 34px;
                     clicado => { Exportacao.confirmar-remocao = false; }
                 }
+                Botao {
+                    texto: "Remover";
+                    altura: 34px;
+                    clicado => { Exportacao.confirmar-remocao = false; Exportacao.remover(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
             }
             if !Exportacao.pedindo-saida && Exportacao.modo-nome == "" && !Exportacao.confirmar-remocao: HorizontalLayout {
                 spacing: 8px;

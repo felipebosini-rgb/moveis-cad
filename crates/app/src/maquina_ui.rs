@@ -512,7 +512,7 @@ pub fn ligar(ctx: &Ctx, tela: &Compartilhada) {
             let tela = tela.clone();
             let escolha = escolher_destino_da_maquina(maquina.nome.clone());
             com_dialogo(&ctx, escolha, move |ctx, c| {
-                // Na linha do resultado, que está sempre à vista (a mensagem do editor rola com ele).
+                // Na linha do resultado, que está sempre à vista (a mensagem do editor fica fora da rolagem).
                 agir(ctx, &tela, |_, t, _| {
                     t.resultado = match maquina.gravar(&c) {
                         Ok(onde) => format!("Máquina salva em {}.", onde.display()),

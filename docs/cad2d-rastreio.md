@@ -4404,3 +4404,29 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
 - **Testes novos (`caderno_nucleo_m5a.rs`):** vista de mesmo nome (cinco casos), papel por prancha, selo com os dois
   cadernos e uma prancha à mão, vista compartilhada nos dois sentidos, nome de vista igual, prancha editada com campos
   novos, assinatura antiga (DaP5) só na arquitetura, e desfazer com vistas e desenhos.
+
+### D8, M4a: número e nomes no `modelo`; quadros de peças e de ferragens
+
+- **Número e nome num lugar só:** `modelo::numeracao` (funções puras) tem `letra_do_ambiente`, `numero_do_movel`
+  (`A-03`), `numero_da_peca`, `peca_numerada`, `nome_da_peca_no_movel`, `nome_da_ferragem` e `medida_exata`. O
+  `fabricacao` reexporta pelos mesmos caminhos; a saída dele não muda.
+- **Quadro de peças** (`quadro_de_pecas.rs`): uma linha por chapa, na ordem de `pecas_do_projeto` dentro do móvel
+  (mesma ordem para as peças numeradas; a peça sem número, que na lista de corte sai primeiro, aqui sai por último). Medida final, material, fita por borda ("C1, L1: Branca; L2: Preta"), veio. Número sem
+  dado e material sem cadastro saem "A DEFINIR".
+- **Quadro de ferragens** (`quadro_de_ferragens.rs`): uma linha por (item, comprimento) aplicado no móvel; a
+  quantidade é o número de peças aplicadas, não o kit de compra. Móvel sem ferragem: linha "Sem ferragem aplicada.".
+- **Páginas:** 28 linhas (`LINHAS_POR_PAGINA_DO_QUADRO`); `paginas_do_quadro_de_pecas` e
+  `paginas_do_quadro_de_ferragens` dão o total (uma folha, mesmo sem linha). Folha além da última: vista vazia com
+  `VistaInvalida`.
+- **Número do móvel "A DEFINIR":** `marcenaria/mod.rs` tem uma função só (`numero_do_movel_ou_a_definir`): sem o código
+  do ambiente ou sem o número do móvel, o título e as mensagens dizem "A DEFINIR", nunca "A-00".
+- **Corte do texto:** `tabela.rs` corta com "…" só as colunas de texto livre, medindo como o visor desenha
+  (`exibicao::mtexto::trecho_do_texto_simples`: `\` e `{}` contam); número e medidas nunca são cortados (a largura
+  das colunas é a que cabe). O título corta só o nome do móvel; a folha fica inteira.
+- **Aviso de dado:** `CodigoDeAviso::DadoADefinir`, um por folha, com a contagem das linhas com "A DEFINIR" naquela
+  folha. Vale ainda para o móvel sem número, mesmo sem linha pendente.
+- **Aviso de corte:** `CodigoDeAviso::TextoCortado`, um por folha, no quadro de peças: lista as peças cujo material ou
+  fita saiu cortado com "…" (a peça sem número entra como "A DEFINIR (nome)"). Nome de peça cortado não avisa.
+- **Id das células:** o `Id` vem da chapa (peça) ou do móvel + item e comprimento (ferragem), não da posição na folha:
+  uma linha nova não muda o `Id` das outras.
+- **Fora deste PR:** balões (M4b), cota nova nas vistas, e o quadro na prancha da tela (vem com M6).

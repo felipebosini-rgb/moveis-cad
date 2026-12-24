@@ -287,19 +287,6 @@ fn formatar_medida(medida: Medida, f: FormatoMedida) -> String {
     s
 }
 
-/// Medida exata em milímetros, sem unidade: vírgula decimal, até 3 casas, sem zeros à direita
-/// (`350`, `716,5`). Usada em nomes de linha.
-pub(crate) fn medida_exata(medida: Medida) -> String {
-    formatar_medida(
-        medida,
-        FormatoMedida {
-            casas: None,
-            separador: ',',
-            unidade: false,
-        },
-    )
-}
-
 /// Campo CSV com o escape do separador, aspas e quebras de linha.
 fn escapar(campo: &str, separador: char) -> String {
     if campo.contains([separador, '"', '\n', '\r']) {
@@ -991,5 +978,27 @@ mod testes {
         assert_eq!(formatar_medida(Medida::de_um(716_450), exato()), "716,45");
         assert_eq!(formatar_medida(Medida::de_um(716_001), exato()), "716,001");
         assert_eq!(formatar_medida(Medida::ZERO, exato()), "0");
+    }
+
+    /// A medida exata da lista é a mesma do `modelo` (o quadro de peças usa a dele): mesmo texto para
+    /// zero, inteiro, fração com zeros a direita, negativo.
+    #[test]
+    fn formatar_medida_exata_bate_com_o_modelo() {
+        let casos = [
+            (0, "0"),
+            (18_000, "18"),
+            (716_500, "716,5"),
+            (716_001, "716,001"),
+            (-1_250, "-1,25"),
+            (-18_000, "-18"),
+        ];
+        for (um, texto) in casos {
+            let medida = Medida::de_um(um);
+            assert_eq!(
+                formatar_medida(medida, exato()),
+                modelo::medida_exata(medida)
+            );
+            assert_eq!(formatar_medida(medida, exato()), texto);
+        }
     }
 }

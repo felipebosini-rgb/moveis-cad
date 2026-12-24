@@ -56,10 +56,10 @@ use std::collections::BTreeMap;
 
 use modelo::{
     Ambiente, Borda, Chapa, Chave, Face, Fitas, Id, ItemFerragem, Material, Medida, Movel,
-    PadraoConstrutivo, Ponto2, Projeto, TipoMaterial, Usinagem, Veio,
+    PadraoConstrutivo, Ponto2, Projeto, TipoMaterial, Usinagem, Veio, nome_da_ferragem,
+    nome_da_peca_no_movel,
 };
 
-use crate::lista::medida_exata;
 use crate::perfil::{DescontoFita, Perfil};
 
 /// Fita de uma borda da peça.
@@ -234,31 +234,8 @@ pub fn usinagem_em_coordenadas_de_corte(
     nova
 }
 
-/// Letra do ambiente a partir do código fixo: bijetiva em base 26 (1 = A, 26 = Z, 27 = AA,
-/// 28 = AB...). Código 0 (ambiente sem código) vira `?`.
-pub fn letra_do_ambiente(codigo: u32) -> String {
-    if codigo == 0 {
-        return "?".to_owned();
-    }
-    let mut n = u64::from(codigo);
-    let mut letras = Vec::new();
-    while n > 0 {
-        n -= 1;
-        letras.push(char::from(b'A' + (n % 26) as u8));
-        n /= 26;
-    }
-    letras.iter().rev().collect()
-}
-
-/// Número de uma peça: `<letra>-<móvel 2 dígitos>-<peça 2 dígitos>`.
-pub fn numero_da_peca(codigo_ambiente: u32, numero_movel: u32, numero_na_peca: u32) -> String {
-    format!(
-        "{}-{:02}-{:02}",
-        letra_do_ambiente(codigo_ambiente),
-        numero_movel,
-        numero_na_peca
-    )
-}
+// Número da peça e letra do ambiente: moram no `modelo` (D8, M4a); reexportados aqui, no caminho de sempre.
+pub use modelo::{letra_do_ambiente, numero_da_peca};
 
 fn fita_da_borda(
     projeto: &Projeto,
@@ -394,14 +371,7 @@ pub fn pecas_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<PecaFabricaca
                 nome_ambiente: ambiente.nome.clone(),
                 nome_movel: movel.nome.clone(),
                 nome_do_usuario: chapa.nome.is_some(),
-                nome: match chapa.chave() {
-                    Some(chave) if varios_trechos && chapa.nome.is_none() => format!(
-                        "{} {}",
-                        chapa.nome_exibido(),
-                        modelo::nome_do_trecho(usize::from(chave.trecho))
-                    ),
-                    _ => chapa.nome_exibido().to_owned(),
-                },
+                nome: nome_da_peca_no_movel(chapa, varios_trechos),
                 chave: chapa.chave().cloned(),
                 material: chapa.material,
                 espessura: chapa.espessura,
@@ -496,10 +466,7 @@ pub fn ferragens_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<FerragemA
         ) else {
             continue;
         };
-        let nome = match comprimento {
-            Some(c) => format!("{} {}", item.nome, medida_exata(c)),
-            None => item.nome.clone(),
-        };
+        let nome = nome_da_ferragem(item, comprimento);
         saida.push((
             ambiente.ordem,
             FerragemAgregada {

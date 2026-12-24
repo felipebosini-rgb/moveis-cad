@@ -68,6 +68,8 @@ mod importacao_ui;
 mod indireta_ui;
 mod inserir_ui;
 mod maquina_ui;
+#[cfg(test)]
+mod marcenaria_quadros_teste;
 mod miniatura_objeto;
 #[cfg(test)]
 mod modelos_de_canto_teste;

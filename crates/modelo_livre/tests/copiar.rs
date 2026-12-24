@@ -596,3 +596,46 @@ fn prova_8e_prazo_zero_e_recusado() {
     assert_eq!(r, Err(ErroTransformar::Livre(ErroLivre::PrazoEstourado)));
     assert_eq!(serde_json::to_string(m.modelo()).unwrap(), antes);
 }
+
+// ---------------------------------------------------------------------------------------- desenhos (5, 8g)
+
+/// Prova 5: o topo da caixa copiado +0,5 Z vira uma face solta (usos [0,4,0,0]); a caixa segue com 0,241920 m³ e
+/// [0,0,12,0]. De novo, `mudou` é falso e o modelo fica igual.
+#[test]
+fn prova_5_topo_copiado_para_cima_vira_face_solta() {
+    let mut m = caixa_do_programa();
+    let topo = face_em(&m, p(0.3, 0.28, 0.72));
+    let g = m.modelo().faces[&topo].group;
+    let c = copiar(&mut m, &[AlvoRef::Face(topo)], t(0.0, 0.0, 0.5), None).expect("o topo copia");
+    assert_eq!(contagem(&m), (12, 16, 7));
+    assert_eq!(c.alvos.len(), 1);
+    assert_eq!(usos(&m, None), [0, 4, 0, 0]);
+    assert!((volume_do_grupo(&m, g) - 0.241920).abs() <= 1e-9);
+    assert_eq!(usos(&m, g), [0, 0, 12, 0]);
+    let antes = serde_json::to_string(m.modelo()).unwrap();
+    let de_novo = copiar(&mut m, &[AlvoRef::Face(topo)], t(0.0, 0.0, 0.5), None).expect("de novo");
+    assert!(!de_novo.mudou);
+    assert!(de_novo.alvos.is_empty());
+    assert_eq!(serde_json::to_string(m.modelo()).unwrap(), antes);
+}
+
+/// Prova 8g: a caixa do programa e uma linha solta de (0,9; 0; 0) a (1,3; 0; 0). A linha copiada +0,2 Y: 12/14/6, e o
+/// alvo é uma aresta.
+#[test]
+fn prova_8g_linha_solta_copiada_para_o_lado() {
+    let mut m = caixa_do_programa();
+    desenho::desenhar_linha(&mut m, None, p(0.9, 0.0, 0.0), p(1.3, 0.0, 0.0), None)
+        .expect("a linha");
+    let linha = m
+        .modelo()
+        .edges
+        .iter()
+        .find(|(_, e)| e.group.is_none())
+        .map(|(id, _)| *id)
+        .expect("a linha solta");
+    let c =
+        copiar(&mut m, &[AlvoRef::Aresta(linha)], t(0.0, 0.2, 0.0), None).expect("a linha copia");
+    assert_eq!(contagem(&m), (12, 14, 6));
+    assert_eq!(c.alvos.len(), 1);
+    assert!(matches!(c.alvos[0], AlvoRef::Aresta(_)));
+}

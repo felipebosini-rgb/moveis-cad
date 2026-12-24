@@ -38,6 +38,12 @@
 //!   mudou.
 //! - Linha cujo código começa com `EXEMPLO` é a linha de exemplo do modelo de planilha: é
 //!   ignorada, com um aviso.
+//! - **Códigos em outros sistemas (aba opcional, [`ABA_CODIGOS`]).** Cada linha diz o código que
+//!   um item tem numa central ou sistema (`sistema`, `código no sistema`). O item é procurado nas
+//!   três abas desta planilha; o `tipo` (chapa, fita ou ferragem) é obrigatório só quando o mesmo
+//!   código existe em mais de um tipo. Quem mantém a central escolhe o nome do sistema: duas grafias
+//!   da mesma chave ([`chave_do_sistema`]) são o mesmo sistema. A aba ausente mantém os códigos que o
+//!   catálogo atual tem; a aba presente é a fonte (vazia apaga). Código não sobe a revisão do item.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -49,7 +55,11 @@ use modelo::{
 };
 use serde_json::Value;
 
-use crate::empresa::{CatalogoDaEmpresa, SISTEMA_MARCENARIA_APP, validar_item, validar_material};
+use crate::empresa::{
+    CatalogoDaEmpresa, SISTEMA_MARCENARIA_APP, chave_do_sistema, e_marcenaria_app,
+    mesma_medida_ferragem, mesma_medida_material, sem_acento, validar_item, validar_material,
+};
+use crate::previa::TipoDeItem;
 use crate::xlsx::{self, Aba, AbaParaEscrever, Celula, ErroXlsx, Limites};
 
 /// Nome da aba de chapas.
@@ -58,6 +68,19 @@ pub const ABA_CHAPAS: &str = "Chapas";
 pub const ABA_FITAS: &str = "Fitas";
 /// Nome da aba de ferragens.
 pub const ABA_FERRAGENS: &str = "Ferragens";
+/// Nome da aba opcional dos códigos em outros sistemas.
+pub const ABA_CODIGOS: &str = "Códigos em outros sistemas";
+
+/// Erros do Excel que nunca são código: uma fórmula quebrada não pode virar código de item.
+const ERROS_DO_EXCEL: &[&str] = &[
+    "#N/A", "#N/D", "#REF!", "#VALUE!", "#VALOR!", "#NAME?", "#NOME?", "#DIV/0!", "#NUM!", "#NÚM!",
+    "#NULL!", "#NULO!",
+];
+
+/// Aviso de aba ausente: os códigos dos outros sistemas do catálogo atual ficam.
+const AVISO_SEM_ABA_DE_CODIGOS: &str = "A planilha não tem a aba \"Códigos em outros sistemas\": \
+     os códigos dos outros sistemas que o catálogo atual tem ficam nos itens que continuam; para \
+     trocá-los, inclua a aba (a exportação a escreve)";
 
 /// Quantos erros de linha a recusa lista (o resto vem como "e mais N").
 const MAXIMO_DE_ERROS: usize = 200;
@@ -144,6 +167,19 @@ pub struct PlanilhaLida {
     pub catalogo: CatalogoDaEmpresa,
     /// Coisas que não impedem a importação mas que a pessoa precisa saber.
     pub avisos: Vec<String>,
+}
+
+impl PlanilhaLida {
+    /// Roda de novo a herança (revisão e conferência) contra o catálogo `atual`, para a prévia
+    /// que já estava aberta acompanhar uma mudança feita no catálogo depois da leitura (por
+    /// exemplo, marcar uma ferragem como conferida). Dá o mesmo que ler a planilha de novo contra
+    /// `atual`, inclusive a revisão, porque a herança parte do que a planilha traz e não do
+    /// resultado de uma passagem anterior. Essa igualdade vale para a mudança que a tela faz (a
+    /// conferência no catálogo) e para a planilha que a prévia já lê; se o `atual` mudar de outro
+    /// jeito (outra planilha aplicada), a prévia não deve ser refeita por aqui: a tela descarta.
+    pub fn refazer_heranca(&mut self, atual: &CatalogoDaEmpresa) {
+        herdar_do_atual(&mut self.catalogo, atual);
+    }
 }
 
 // ------------------------------------------------------------------ colunas
@@ -234,6 +270,13 @@ const COLUNAS_FERRAGENS: &[Coluna] = &[
     ),
 ];
 
+const COLUNAS_CODIGOS: &[Coluna] = &[
+    col("tipo (chapa, fita ou ferragem)", &["tipo"], false),
+    col("código do item", &["codigo do item"], true),
+    col("sistema", &["sistema"], true),
+    col("código no sistema", &["codigo no sistema"], true),
+];
+
 /// Cabeçalho sem acento, sem maiúscula, sem o que está entre parênteses e com espaços
 /// simples: `Espessura (mm)` → `espessura`.
 pub fn normalizar(texto: &str) -> String {
@@ -250,15 +293,7 @@ pub fn normalizar(texto: &str) -> String {
     let mut saida = String::with_capacity(sem_parenteses.len());
     let mut separador = true;
     for c in sem_parenteses.chars().flat_map(char::to_lowercase) {
-        let c = match c {
-            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            'í' | 'ì' | 'î' | 'ï' => 'i',
-            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
-            'ú' | 'ù' | 'û' | 'ü' => 'u',
-            'ç' => 'c',
-            c => c,
-        };
+        let c = sem_acento(c);
         if c.is_alphanumeric() {
             saida.push(c);
             separador = false;
@@ -285,7 +320,11 @@ fn mapear(aba: &Aba, nome_da_aba: &'static str, colunas: &[Coluna]) -> Result<Ma
         .position(|l| l.iter().any(|c| !c.valor.trim().is_empty()))
         .ok_or(ErroPlanilha::ColunaAusente {
             aba: nome_da_aba,
-            coluna: colunas[0].titulo,
+            coluna: colunas
+                .iter()
+                .find(|c| c.obrigatoria)
+                .unwrap_or(&colunas[0])
+                .titulo,
         })?;
     let nomes: Vec<String> = aba.linhas[cabecalho]
         .iter()
@@ -486,6 +525,522 @@ impl Linha<'_> {
         }
         mapa
     }
+
+    /// Texto de uma coluna obrigatória da aba de códigos (`código do item`, `sistema`), aparado
+    /// (espaço nas pontas some, como nas outras abas), com as recusas de [`motivo_de_texto`].
+    /// Vazia anota "está vazia".
+    fn texto_de_referencia(&mut self, coluna: usize) -> Option<String> {
+        let Some(c) = self.celula(coluna) else {
+            self.erro(coluna, "está vazia");
+            return None;
+        };
+        let texto = c.valor.trim().to_owned();
+        match motivo_de_texto(&texto) {
+            Some(motivo) => {
+                self.erro(coluna, motivo);
+                None
+            }
+            None => Some(texto),
+        }
+    }
+
+    /// `código no sistema`: texto com as recusas de [`motivo_de_texto`]; número só se tiver até 15
+    /// dígitos (sem o zero à esquerda, que o Excel perde: quem quiser zero digita a célula como texto).
+    fn codigo_no_sistema(&mut self, coluna: usize) -> Option<String> {
+        let Some(c) = self.celula(coluna).cloned() else {
+            self.erro(coluna, "está vazia");
+            return None;
+        };
+        if c.e_texto {
+            let texto = c.valor.trim().to_owned();
+            return match motivo_de_texto(&texto) {
+                Some(motivo) => {
+                    self.erro(coluna, motivo);
+                    None
+                }
+                None => Some(texto),
+            };
+        }
+        let digitos = c.valor.trim();
+        if !digitos.is_empty() && digitos.len() <= 15 && digitos.chars().all(|d| d.is_ascii_digit())
+        {
+            return Some(digitos.to_owned());
+        }
+        self.erro(
+            coluna,
+            format!(
+                "{} não é só dígitos (até 15): formate a coluna como texto",
+                c.valor.trim()
+            ),
+        );
+        None
+    }
+}
+
+/// O que um texto de referência não pode ter (código do item, sistema, código no sistema), já
+/// aparado: mais de 64 caracteres, controle, ou um erro do Excel.
+fn motivo_de_texto(t: &str) -> Option<String> {
+    if t.chars().count() > 64 {
+        return Some("passa de 64 caracteres".to_owned());
+    }
+    if t.chars().any(char::is_control) {
+        return Some("tem caractere de controle".to_owned());
+    }
+    if ERROS_DO_EXCEL.contains(&t.to_uppercase().as_str()) {
+        return Some(format!(
+            "{t:?} é um erro de fórmula do Excel, não um valor: confira a célula"
+        ));
+    }
+    None
+}
+
+/// O texto da coluna (sem espaço nas pontas), ou `None` se a célula está vazia.
+fn texto_da_coluna(celulas: &[Celula], mapa: &Mapa, coluna: usize) -> Option<String> {
+    mapa.posicao[coluna]
+        .and_then(|i| celulas.get(i))
+        .map(|c| c.valor.trim())
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+}
+
+/// A linha de exemplo, pelo código (a coluna dada, que nem sempre é a primeira).
+fn e_exemplo_na_coluna(celulas: &[Celula], mapa: &Mapa, coluna: usize) -> bool {
+    mapa.posicao[coluna]
+        .and_then(|i| celulas.get(i))
+        .is_some_and(|c| normalizar(&c.valor).starts_with("exemplo"))
+}
+
+/// Os textos de código que cada aba tem (das linhas que não são de exemplo, mesmo as que têm erro):
+/// a aba de códigos acha o item por aqui, para não dar um segundo erro ao item que já tem o dele.
+#[derive(Default)]
+struct Brutos {
+    chapas: BTreeSet<String>,
+    fitas: BTreeSet<String>,
+    ferragens: BTreeSet<String>,
+}
+
+/// Uma linha válida da aba de códigos em outros sistemas.
+struct CodigoExterno {
+    linha: usize,
+    tipo: TipoDeItem,
+    codigo: String,
+    /// O sistema como a planilha escreveu.
+    sistema: String,
+    /// A chave do sistema ([`chave_do_sistema`]); o Marcenaria App vira [`SISTEMA_MARCENARIA_APP`].
+    chave: String,
+    valor: String,
+}
+
+/// O tipo que a coluna `tipo` da aba de códigos aceita.
+fn tipo_da_planilha(texto: &str) -> Option<TipoDeItem> {
+    match normalizar(texto).as_str() {
+        "chapa" => Some(TipoDeItem::Chapa),
+        "fita" => Some(TipoDeItem::Fita),
+        "ferragem" => Some(TipoDeItem::Ferragem),
+        _ => None,
+    }
+}
+
+/// O tipo de um material do catálogo (chapa ou fita).
+fn tipo_de_material(m: &Material) -> TipoDeItem {
+    match m.tipo {
+        TipoMaterial::Fita { .. } => TipoDeItem::Fita,
+        _ => TipoDeItem::Chapa,
+    }
+}
+
+/// De que tipo é o item do código: o declarado (que tem de existir na aba desse tipo), ou, sem
+/// declaração, o único tipo que tem esse código. Código em mais de um tipo pede o tipo.
+fn tipo_do_item(
+    brutos: &Brutos,
+    codigo: &str,
+    declarado: Option<TipoDeItem>,
+) -> Result<TipoDeItem, String> {
+    let em = |t: TipoDeItem| match t {
+        TipoDeItem::Chapa => brutos.chapas.contains(codigo),
+        TipoDeItem::Fita => brutos.fitas.contains(codigo),
+        TipoDeItem::Ferragem => brutos.ferragens.contains(codigo),
+    };
+    let nome = |t: TipoDeItem| match t {
+        TipoDeItem::Chapa => "chapa",
+        TipoDeItem::Fita => "fita",
+        TipoDeItem::Ferragem => "ferragem",
+    };
+    let tipos = [TipoDeItem::Chapa, TipoDeItem::Fita, TipoDeItem::Ferragem];
+    let nao_achou = format!(
+        "o item {codigo:?} não está nas abas {ABA_CHAPAS}, {ABA_FITAS} e {ABA_FERRAGENS} desta planilha"
+    );
+    match declarado {
+        Some(t) if em(t) => Ok(t),
+        Some(t) => match tipos.into_iter().find(|o| em(*o)) {
+            Some(outro) => Err(format!(
+                "o item {codigo:?} é {} nesta planilha, não {}",
+                nome(outro),
+                nome(t)
+            )),
+            None => Err(nao_achou),
+        },
+        None => {
+            let achados: Vec<TipoDeItem> = tipos.into_iter().filter(|t| em(*t)).collect();
+            match achados.as_slice() {
+                [unico] => Ok(*unico),
+                [] => Err(nao_achou),
+                _ => Err(format!(
+                    "o código {codigo:?} existe em mais de um tipo (chapa, fita ou ferragem): \
+                     escreva o tipo na coluna \"tipo\""
+                )),
+            }
+        }
+    }
+}
+
+/// Lê as linhas da aba de códigos. Só devolve as linhas que valem; cada erro vai para `erros`
+/// (a planilha inteira é recusada se houver algum). O item é conferido depois, em `anexar_codigos`.
+fn ler_codigos_externos(
+    aba: &Aba,
+    mapa: &Mapa,
+    brutos: &Brutos,
+    erros: &mut Erros,
+    avisos: &mut Vec<String>,
+) -> Vec<CodigoExterno> {
+    let mut lidos = Vec::new();
+    let mut vistos: BTreeMap<(TipoDeItem, String, String), usize> = BTreeMap::new();
+    let mut digitados_como_numero = Vec::new();
+    let linhas = aba
+        .linhas
+        .iter()
+        .enumerate()
+        .skip(mapa.cabecalho + 1)
+        .filter(|(_, l)| l.iter().any(|c| !c.valor.trim().is_empty()))
+        .map(|(i, l)| (i + 1, l));
+    for (numero, celulas) in linhas {
+        if e_exemplo_na_coluna(celulas, mapa, 1) {
+            avisos.push(format!(
+                "Aba {ABA_CODIGOS}, linha {numero}: linha de exemplo ignorada"
+            ));
+            continue;
+        }
+        let mut l = Linha {
+            aba: ABA_CODIGOS,
+            numero,
+            celulas,
+            mapa,
+            erros: &mut *erros,
+            com_erro: false,
+        };
+        // `tipo` é opcional; `None` externo = a célula tem um tipo que não existe.
+        let declarado: Option<Option<TipoDeItem>> = match l.texto(0, false) {
+            None => Some(None),
+            Some(t) => match tipo_da_planilha(&t) {
+                Some(tipo) => Some(Some(tipo)),
+                None => {
+                    l.erro(0, format!("{t:?} não é chapa, fita nem ferragem"));
+                    None
+                }
+            },
+        };
+        let codigo = l.texto_de_referencia(1);
+        let sistema = l.texto_de_referencia(2);
+        let numero_sem_texto = l.celula(3).is_some_and(|c| !c.e_texto);
+        let valor = l.codigo_no_sistema(3);
+        let tipo = match (&codigo, declarado) {
+            (Some(c), Some(d)) => match tipo_do_item(brutos, c, d) {
+                Ok(t) => Some(t),
+                Err(motivo) => {
+                    l.erro(1, motivo);
+                    None
+                }
+            },
+            _ => None,
+        };
+        if l.com_erro {
+            continue;
+        }
+        let (Some(codigo), Some(sistema), Some(valor), Some(tipo)) = (codigo, sistema, valor, tipo)
+        else {
+            continue;
+        };
+        if numero_sem_texto {
+            digitados_como_numero.push(numero);
+        }
+        let chave = chave_do_sistema(&sistema);
+        let chave = if e_marcenaria_app(&chave) {
+            SISTEMA_MARCENARIA_APP.to_owned()
+        } else {
+            chave
+        };
+        if let Some(antes) = vistos.insert((tipo, codigo.clone(), chave.clone()), numero) {
+            erros.adicionar(ErroDeLinha {
+                aba: ABA_CODIGOS.to_owned(),
+                linha: numero,
+                coluna: "sistema".into(),
+                motivo: format!(
+                    "o item {codigo:?} já tem código no sistema {sistema:?} (na linha {antes})"
+                ),
+            });
+            continue;
+        }
+        lidos.push(CodigoExterno {
+            linha: numero,
+            tipo,
+            codigo,
+            sistema,
+            chave,
+            valor,
+        });
+    }
+    if !digitados_como_numero.is_empty() {
+        avisos.push(aviso_de_codigos_como_numero(&digitados_como_numero));
+    }
+    lidos
+}
+
+/// Quantas linhas o aviso dos códigos digitados como número cita, antes do "e mais N".
+const LINHAS_CITADAS: usize = 10;
+
+/// O aviso dos códigos da aba que vieram como número: a linha (ou as linhas, até [`LINHAS_CITADAS`]).
+/// O Excel tira o zero à esquerda e troca por número o que parece data ou potência.
+fn aviso_de_codigos_como_numero(linhas: &[usize]) -> String {
+    const MOTIVO: &str = "confira, porque o Excel tira os zeros à esquerda e troca por número o que \
+         parece data (12/05) ou potência (1E5)";
+    match linhas {
+        [unica] => format!("código digitado como número na linha {unica}: {MOTIVO}"),
+        _ => format!(
+            "códigos digitados como número nas linhas {}: {MOTIVO}",
+            lista_com_e_mais(linhas.iter().map(usize::to_string).collect())
+        ),
+    }
+}
+
+/// Os itens numa frase (`A, B e C`). Passando de [`LINHAS_CITADAS`], cita os primeiros e diz
+/// `e mais N`.
+fn lista_com_e_mais(itens: Vec<String>) -> String {
+    let total = itens.len();
+    if total > LINHAS_CITADAS {
+        let primeiros: Vec<String> = itens.into_iter().take(LINHAS_CITADAS).collect();
+        return format!("{} e mais {}", primeiros.join(", "), total - LINHAS_CITADAS);
+    }
+    match itens.split_last() {
+        Some((ultimo, [])) => ultimo.clone(),
+        Some((ultimo, resto)) => format!("{} e {ultimo}", resto.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// A grafia de cada sistema: a que o catálogo atual já usa para a chave; se ele não tem, a
+/// primeira da planilha. (O Marcenaria App não tem grafia: é sempre [`SISTEMA_MARCENARIA_APP`].)
+fn grafias_dos_sistemas(
+    lidos: &[CodigoExterno],
+    atual: &CatalogoDaEmpresa,
+) -> BTreeMap<String, String> {
+    let mut grafias = BTreeMap::new();
+    let mapas = atual
+        .materiais
+        .iter()
+        .map(|m| &m.codigos_externos)
+        .chain(atual.itens.iter().map(|i| &i.codigos_externos));
+    for mapa in mapas {
+        for sistema in mapa.keys().filter(|s| s.as_str() != SISTEMA_MARCENARIA_APP) {
+            grafias
+                .entry(chave_do_sistema(sistema))
+                .or_insert_with(|| sistema.clone());
+        }
+    }
+    for c in lidos.iter().filter(|c| c.chave != SISTEMA_MARCENARIA_APP) {
+        grafias
+            .entry(c.chave.clone())
+            .or_insert_with(|| c.sistema.clone());
+    }
+    grafias
+}
+
+/// Põe os códigos lidos nos itens (o mapa de cada um). Conferências: o Marcenaria App da coluna do
+/// item e o da aba não podem ser dois valores; e a grafia trocada avisa. Um item que não entrou
+/// (erro na aba dele) fica de fora, sem segundo erro.
+fn anexar_codigos(
+    lidos: &[CodigoExterno],
+    grafias: &BTreeMap<String, String>,
+    atual: &CatalogoDaEmpresa,
+    materiais: &mut [(usize, &'static str, Material)],
+    itens: &mut [(usize, ItemFerragem)],
+    erros: &mut Erros,
+    avisos: &mut Vec<String>,
+) {
+    // Um aviso por grafia trocada (na ordem em que aparece na planilha), com as linhas que a usam.
+    let mut trocadas: Vec<GrafiaTrocada> = Vec::new();
+    for c in lidos {
+        let marcenaria = c.chave == SISTEMA_MARCENARIA_APP;
+        let sistema = if marcenaria {
+            SISTEMA_MARCENARIA_APP.to_owned()
+        } else {
+            grafias
+                .get(&c.chave)
+                .cloned()
+                .unwrap_or_else(|| c.sistema.clone())
+        };
+        if !marcenaria && sistema != c.sistema {
+            match trocadas.iter_mut().find(|g| g.lida == c.sistema) {
+                Some(g) => g.linhas += 1,
+                None => trocadas.push(GrafiaTrocada {
+                    lida: c.sistema.clone(),
+                    usada: sistema.clone(),
+                    do_catalogo: grafia_do_catalogo(atual, &c.chave),
+                    linhas: 1,
+                }),
+            }
+        }
+        let alvo = match c.tipo {
+            TipoDeItem::Ferragem => itens
+                .iter_mut()
+                .find(|(_, i)| i.codigo == c.codigo)
+                .map(|(_, i)| &mut i.codigos_externos),
+            tipo => materiais
+                .iter_mut()
+                .find(|(_, _, m)| m.codigo == c.codigo && tipo_de_material(m) == tipo)
+                .map(|(_, _, m)| &mut m.codigos_externos),
+        };
+        let Some(mapa) = alvo else {
+            continue;
+        };
+        let antes = mapa.get(&sistema).cloned();
+        match antes {
+            Some(antes) if marcenaria && antes != c.valor => erros.adicionar(ErroDeLinha {
+                aba: ABA_CODIGOS.to_owned(),
+                linha: c.linha,
+                coluna: "sistema".into(),
+                motivo: format!(
+                    "o item {:?} tem o código no Marcenaria App {antes:?} na coluna dele e {:?} \
+                     aqui: deixe um só",
+                    c.codigo, c.valor
+                ),
+            }),
+            Some(_) if marcenaria => {}
+            _ => {
+                mapa.insert(sistema, c.valor.clone());
+            }
+        }
+    }
+    for g in trocadas {
+        let de_onde = if g.do_catalogo {
+            "o nome que o catálogo já usa"
+        } else {
+            "a primeira grafia dele nesta planilha"
+        };
+        avisos.push(format!(
+            "o sistema {:?} foi lido como {:?}, {de_onde} ({})",
+            g.lida,
+            g.usada,
+            if g.linhas == 1 {
+                "1 linha".to_owned()
+            } else {
+                format!("{} linhas", g.linhas)
+            }
+        ));
+    }
+}
+
+/// Uma grafia da planilha que a importação trocou pela do sistema (ver [`anexar_codigos`]).
+struct GrafiaTrocada {
+    /// Como a planilha escreveu.
+    lida: String,
+    /// A que vale.
+    usada: String,
+    /// Se a grafia que vale é a do catálogo atual (senão, a primeira da planilha).
+    do_catalogo: bool,
+    linhas: usize,
+}
+
+/// O catálogo atual já usa este sistema (chave) com alguma grafia, fora o Marcenaria App.
+fn grafia_do_catalogo(atual: &CatalogoDaEmpresa, chave: &str) -> bool {
+    atual
+        .materiais
+        .iter()
+        .map(|m| &m.codigos_externos)
+        .chain(atual.itens.iter().map(|i| &i.codigos_externos))
+        .flat_map(|mapa| mapa.keys())
+        .any(|s| s.as_str() != SISTEMA_MARCENARIA_APP && chave_do_sistema(s) == chave)
+}
+
+/// Aba de códigos ausente: os códigos dos outros sistemas do catálogo atual ficam nos itens que
+/// continuam (casados por material ou ferragem e código). Devolve se o catálogo atual tinha algum
+/// desses códigos (só então vale o aviso).
+fn manter_codigos_do_atual(
+    materiais: &mut [(usize, &'static str, Material)],
+    itens: &mut [(usize, ItemFerragem)],
+    atual: &CatalogoDaEmpresa,
+) -> bool {
+    let fora_do_marcenaria = |mapa: &BTreeMap<String, String>| {
+        mapa.iter()
+            .filter(|(s, _)| s.as_str() != SISTEMA_MARCENARIA_APP)
+            .map(|(s, v)| (s.clone(), v.clone()))
+            .collect::<Vec<_>>()
+    };
+    for (_, _, m) in materiais.iter_mut() {
+        if let Some(antigo) = atual.material(&m.codigo) {
+            m.codigos_externos
+                .extend(fora_do_marcenaria(&antigo.codigos_externos));
+        }
+    }
+    for (_, i) in itens.iter_mut() {
+        if let Some(antigo) = atual.item(&i.codigo) {
+            i.codigos_externos
+                .extend(fora_do_marcenaria(&antigo.codigos_externos));
+        }
+    }
+    atual
+        .materiais
+        .iter()
+        .map(|m| &m.codigos_externos)
+        .chain(atual.itens.iter().map(|i| &i.codigos_externos))
+        .any(|mapa| mapa.keys().any(|s| s.as_str() != SISTEMA_MARCENARIA_APP))
+}
+
+/// Os códigos dos itens que mudaram de medida e que a aba ausente **mantém** (o catálogo atual
+/// tem para eles código de outro sistema). Só entram os que vão ficar com o código de antes.
+fn codigos_com_medida_mudada(
+    materiais: &[(usize, &'static str, Material)],
+    itens: &[(usize, ItemFerragem)],
+    atual: &CatalogoDaEmpresa,
+) -> Vec<String> {
+    let tem_codigo_de_fora =
+        |mapa: &BTreeMap<String, String>| mapa.keys().any(|s| s.as_str() != SISTEMA_MARCENARIA_APP);
+    let mut codigos = Vec::new();
+    for (_, _, m) in materiais {
+        if let Some(antigo) = atual.material(&m.codigo)
+            && tem_codigo_de_fora(&antigo.codigos_externos)
+            && !mesma_medida_material(antigo, m)
+        {
+            codigos.push(m.codigo.clone());
+        }
+    }
+    for (_, i) in itens {
+        if let Some(antigo) = atual.item(&i.codigo)
+            && tem_codigo_de_fora(&antigo.codigos_externos)
+            && !mesma_medida_ferragem(antigo, i)
+        {
+            codigos.push(i.codigo.clone());
+        }
+    }
+    codigos
+}
+
+/// O aviso dos itens que mudaram de medida e mantiveram o código (até [`LINHAS_CITADAS`] citados).
+fn aviso_de_medida_mudada(codigos: &[String]) -> Option<String> {
+    if codigos.is_empty() {
+        return None;
+    }
+    let lista = lista_com_e_mais(codigos.to_vec());
+    Some(if codigos.len() == 1 {
+        format!(
+            "mudou de medida e manteve o código de outros sistemas: {lista}. Confira se o código \
+             ainda serve"
+        )
+    } else {
+        format!(
+            "mudaram de medida e mantiveram o código de outros sistemas: {lista}. Confira se o \
+             código ainda serve"
+        )
+    })
 }
 
 fn numero_curto(v: f64) -> String {
@@ -564,14 +1119,22 @@ pub fn ler(
     let mapa_chapas = mapear(aba_chapas, ABA_CHAPAS, COLUNAS_CHAPAS)?;
     let mapa_fitas = mapear(aba_fitas, ABA_FITAS, COLUNAS_FITAS)?;
     let mapa_ferragens = mapear(aba_ferragens, ABA_FERRAGENS, COLUNAS_FERRAGENS)?;
+    let aba_codigos = pasta.aba(ABA_CODIGOS);
+    let mapa_codigos = aba_codigos
+        .map(|aba| mapear(aba, ABA_CODIGOS, COLUNAS_CODIGOS))
+        .transpose()?;
 
     let mut erros = Erros::novo();
     let mut avisos = Vec::new();
-    for (nome, mapa) in [
+    let mut abas_com_sobras = vec![
         (ABA_CHAPAS, &mapa_chapas),
         (ABA_FITAS, &mapa_fitas),
         (ABA_FERRAGENS, &mapa_ferragens),
-    ] {
+    ];
+    if let Some(mapa) = &mapa_codigos {
+        abas_com_sobras.push((ABA_CODIGOS, mapa));
+    }
+    for (nome, mapa) in abas_com_sobras {
         for s in &mapa.sobras {
             avisos.push(format!(
                 "Aba {nome}: a coluna {s:?} não é do catálogo e foi ignorada"
@@ -581,6 +1144,8 @@ pub fn ler(
 
     let mut materiais: Vec<(usize, &'static str, Material)> = Vec::new();
     let mut itens: Vec<(usize, ItemFerragem)> = Vec::new();
+    // Os códigos de cada aba, para achar o item da aba de códigos (mesmo o de linha com erro).
+    let mut brutos = Brutos::default();
 
     let linhas_de_dados = |aba: &Aba, mapa: &Mapa| -> Vec<(usize, Vec<Celula>)> {
         aba.linhas
@@ -604,6 +1169,9 @@ pub fn ler(
             ));
             continue;
         }
+        brutos
+            .chapas
+            .extend(texto_da_coluna(&celulas, &mapa_chapas, 0));
         let mut l = Linha {
             aba: ABA_CHAPAS,
             numero,
@@ -659,6 +1227,9 @@ pub fn ler(
             ));
             continue;
         }
+        brutos
+            .fitas
+            .extend(texto_da_coluna(&celulas, &mapa_fitas, 0));
         let mut l = Linha {
             aba: ABA_FITAS,
             numero,
@@ -710,6 +1281,9 @@ pub fn ler(
             ));
             continue;
         }
+        brutos
+            .ferragens
+            .extend(texto_da_coluna(&celulas, &mapa_ferragens, 0));
         let mut l = Linha {
             aba: ABA_FERRAGENS,
             numero,
@@ -871,6 +1445,33 @@ pub fn ler(
         }
     }
 
+    // Os códigos em outros sistemas: a aba é a fonte quando existe; sem ela, o catálogo atual
+    // mantém os seus. Depois das três abas, porque o item é procurado nelas.
+    match (aba_codigos, &mapa_codigos) {
+        (Some(aba), Some(mapa)) => {
+            let lidos = ler_codigos_externos(aba, mapa, &brutos, &mut erros, &mut avisos);
+            let grafias = grafias_dos_sistemas(&lidos, atual);
+            anexar_codigos(
+                &lidos,
+                &grafias,
+                atual,
+                &mut materiais,
+                &mut itens,
+                &mut erros,
+                &mut avisos,
+            );
+        }
+        _ => {
+            let com_medida_mudada = codigos_com_medida_mudada(&materiais, &itens, atual);
+            if manter_codigos_do_atual(&mut materiais, &mut itens, atual) {
+                avisos.push(AVISO_SEM_ABA_DE_CODIGOS.to_owned());
+            }
+            if let Some(aviso) = aviso_de_medida_mudada(&com_medida_mudada) {
+                avisos.push(aviso);
+            }
+        }
+    }
+
     if !erros.lista.is_empty() {
         return Err(ErroPlanilha::Linhas {
             erros: erros.lista,
@@ -961,6 +1562,10 @@ fn aparencia_de_item(item: &Item) -> AparenciaMaterial {
 /// Revisão e conferência: o que já existe no catálogo atual com o mesmo código fica com a
 /// revisão dele, e sobe um quando mudou algum campo. Um código que saiu e voltou continua da
 /// última revisão que teve (a revisão nunca desce nem repete).
+///
+/// Os códigos em outros sistemas **não** contam para a revisão: código não muda a peça, e uma
+/// revisão nova faria o projeto ganhar um segundo material igual (a mesma chapa partida em dois no
+/// plano de corte). O catálogo novo leva os códigos novos com a revisão antiga.
 fn herdar_do_atual(novo: &mut CatalogoDaEmpresa, atual: &CatalogoDaEmpresa) {
     let mut removidos = atual.revisoes_de_removidos.clone();
     for m in &mut novo.materiais {
@@ -969,13 +1574,19 @@ fn herdar_do_atual(novo: &mut CatalogoDaEmpresa, atual: &CatalogoDaEmpresa) {
             removidos.remove(&chave);
             let mut igual = m.clone();
             igual.revisao = antes.revisao;
+            igual.codigos_externos = antes.codigos_externos.clone();
             m.revisao = if &igual == antes {
                 antes.revisao
             } else {
                 antes.revisao.saturating_add(1)
             };
-        } else if let Some(ultima) = removidos.remove(&chave) {
-            m.revisao = ultima.saturating_add(1);
+        } else {
+            // Não está em `atual`: entra como item novo, com a revisão que uma leitura nova daria
+            // (a última de quando saiu, mais um, ou 1). Sem isto, a revisão de quando ele estava
+            // no catálogo antigo ficaria para trás.
+            m.revisao = removidos
+                .remove(&chave)
+                .map_or(1, |ultima| ultima.saturating_add(1));
         }
     }
     for i in &mut novo.itens {
@@ -986,13 +1597,19 @@ fn herdar_do_atual(novo: &mut CatalogoDaEmpresa, atual: &CatalogoDaEmpresa) {
             i.sem_conferencia_se_regra_mudou(antes);
             let mut igual = i.clone();
             igual.revisao = antes.revisao;
+            igual.codigos_externos = antes.codigos_externos.clone();
             i.revisao = if &igual == antes {
                 antes.revisao
             } else {
                 antes.revisao.saturating_add(1)
             };
-        } else if let Some(ultima) = removidos.remove(&chave) {
-            i.revisao = ultima.saturating_add(1);
+        } else {
+            // Não está em `atual`: sai da herança como item novo. A conferência é zerada (um item
+            // novo não traz marca) e a revisão é a que uma leitura nova daria (ver o ramo acima).
+            i.conferido_em = None;
+            i.revisao = removidos
+                .remove(&chave)
+                .map_or(1, |ultima| ultima.saturating_add(1));
         }
     }
     // O que estava no catálogo e saiu: guarda a revisão para o caso de voltar.
@@ -1366,8 +1983,14 @@ fn cabecalho(colunas: &[Coluna]) -> Vec<Celula> {
 const LARGURAS_CHAPAS: &[f64] = &[16.0, 28.0, 15.0, 17.0, 14.0, 18.0, 12.0, 26.0, 24.0, 22.0];
 const LARGURAS_FITAS: &[f64] = &[16.0, 28.0, 14.0, 15.0, 26.0, 30.0, 24.0, 22.0];
 const LARGURAS_FERRAGENS: &[f64] = &[16.0, 28.0, 16.0, 10.0, 24.0, 48.0, 30.0, 18.0, 24.0];
+const LARGURAS_CODIGOS: &[f64] = &[24.0, 20.0, 28.0, 22.0];
 
-fn montar(chapas: &[Vec<Celula>], fitas: &[Vec<Celula>], ferragens: &[Vec<Celula>]) -> Vec<u8> {
+fn montar(
+    chapas: &[Vec<Celula>],
+    fitas: &[Vec<Celula>],
+    ferragens: &[Vec<Celula>],
+    codigos: &[Vec<Celula>],
+) -> Vec<u8> {
     xlsx::escrever(&[
         AbaParaEscrever {
             nome: ABA_CHAPAS,
@@ -1384,7 +2007,24 @@ fn montar(chapas: &[Vec<Celula>], fitas: &[Vec<Celula>], ferragens: &[Vec<Celula
             linhas: ferragens,
             larguras: LARGURAS_FERRAGENS,
         },
+        AbaParaEscrever {
+            nome: ABA_CODIGOS,
+            linhas: codigos,
+            larguras: LARGURAS_CODIGOS,
+        },
     ])
+}
+
+/// Os códigos de um item na ordem dos sistemas pela chave ([`chave_do_sistema`]), como o catálogo
+/// os lista (e não pela ordem dos bytes do nome, em que "acme" vem depois de "Zeta").
+fn em_ordem_de_sistema(mapa: &BTreeMap<String, String>) -> Vec<(&String, &String)> {
+    let mut pares: Vec<(&String, &String)> = mapa.iter().collect();
+    pares.sort_by(|(a, _), (b, _)| {
+        chave_do_sistema(a)
+            .cmp(&chave_do_sistema(b))
+            .then_with(|| a.cmp(b))
+    });
+    pares
 }
 
 /// Célula de texto, ou em branco quando o texto é vazio.
@@ -1438,6 +2078,15 @@ pub fn modelo_em_branco() -> Vec<u8> {
         num("1"),
         txt("MA-0003"),
     ]);
+    let codigos = vec![
+        cabecalho(COLUNAS_CODIGOS),
+        vec![
+            txt("chapa"),
+            txt("EXEMPLO-MDF18"),
+            txt("Central de corte (exemplo)"),
+            txt("EXEMPLO-0001"),
+        ],
+    ];
     // Colunas: código, nome, tipo, unidade, modelo de regra, medidas, forma, peças, código no
     // Marcenaria App.
     let genericas: [[&str; 6]; 7] = [
@@ -1521,7 +2170,7 @@ pub fn modelo_em_branco() -> Vec<u8> {
             Celula::default(),
         ]);
     }
-    montar(&chapas, &fitas, &ferragens)
+    montar(&chapas, &fitas, &ferragens, &codigos)
 }
 
 /// A célula "Aparência" do material: o id do item do acervo, quando a cópia tem origem nele.
@@ -1682,7 +2331,37 @@ pub fn exportar(
             externo(&i.codigos_externos),
         ]);
     }
-    (montar(&chapas, &fitas, &ferragens), avisos)
+    // Códigos em outros sistemas: chapas, depois fitas, depois ferragens, na ordem do catálogo; o
+    // Marcenaria App segue na coluna dele, e um valor em branco não vai (a leitura o recusaria).
+    let mut codigos = vec![cabecalho(COLUNAS_CODIGOS)];
+    let itens_com_codigo = catalogo
+        .chapas()
+        .chain(catalogo.fitas())
+        .map(|m| {
+            (
+                if m.e_fita() { "fita" } else { "chapa" },
+                &m.codigo,
+                &m.codigos_externos,
+            )
+        })
+        .chain(
+            catalogo
+                .itens
+                .iter()
+                .map(|i| ("ferragem", &i.codigo, &i.codigos_externos)),
+        );
+    for (tipo, codigo, mapa) in itens_com_codigo {
+        for (sistema, valor) in em_ordem_de_sistema(mapa) {
+            if sistema == SISTEMA_MARCENARIA_APP
+                || sistema.trim().is_empty()
+                || valor.trim().is_empty()
+            {
+                continue;
+            }
+            codigos.push(vec![txt(tipo), txt(codigo), txt(sistema), txt(valor)]);
+        }
+    }
+    (montar(&chapas, &fitas, &ferragens, &codigos), avisos)
 }
 
 #[cfg(test)]

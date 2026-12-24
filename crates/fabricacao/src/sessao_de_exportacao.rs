@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use modelo::{Chapa, Id, Movel, Projeto};
+use modelo::{Chapa, Id, ItemFerragem, Movel, Projeto};
 
 use crate::exportar::{
     ErroExportacao, atinge, chave_do_aviso, exportar, gravar_pasta, livres, saidas_ligadas,
@@ -122,6 +122,8 @@ pub struct LinhaDaTela {
     /// Para "levar até a peça": a chapa e o móvel a selecionar.
     pub chapa: Option<Id<Chapa>>,
     pub movel: Option<Id<Movel>>,
+    /// Para o atalho "Conferir esta ferragem" da linha do FB009: o item do projeto envolvido.
+    pub ferragem: Option<Id<ItemFerragem>>,
     /// Chave estável do aviso, para [`SessaoDeExportacao::aceitar_chave`].
     pub chave: String,
     /// Só aviso pede ciência.
@@ -413,6 +415,7 @@ impl SessaoDeExportacao {
                 numero_peca: v.numero_peca,
                 chapa: v.chapa,
                 movel: v.movel,
+                ferragem: v.ferragem,
                 bloqueia: v.bloqueia,
                 mensagem: v.mensagem,
             })

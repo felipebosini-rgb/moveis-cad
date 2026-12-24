@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use modelo::{ItemFerragem, Material, Projeto, TipoMaterial};
+use modelo::{Conferencia, ItemFerragem, Material, Projeto, TipoMaterial};
 use serde::{Deserialize, Serialize};
 
 /// Versão do formato do arquivo JSON do catálogo. Sobe quando o formato muda de um jeito que
@@ -119,6 +119,65 @@ impl CatalogoDaEmpresa {
         self.materiais.iter().filter(|m| m.e_fita())
     }
 
+    /// Os sistemas de código que algum item usa (chapa, fita ou ferragem), sem repetir, em ordem
+    /// alfabética pela chave ([`chave_do_sistema`]). Um sistema com código em branco não conta.
+    /// A grafia é a que os itens usam; dois itens com grafias diferentes da mesma chave dão duas
+    /// entradas (quem mostra a lista escolhe a do catálogo).
+    pub fn sistemas(&self) -> Vec<String> {
+        let nomes: BTreeSet<&str> = self
+            .materiais
+            .iter()
+            .map(|m| &m.codigos_externos)
+            .chain(self.itens.iter().map(|i| &i.codigos_externos))
+            .flat_map(|mapa| {
+                mapa.iter()
+                    .filter(|(_, codigo)| !codigo.trim().is_empty())
+                    .map(|(sistema, _)| sistema.as_str())
+            })
+            .collect();
+        let mut lista: Vec<String> = nomes.into_iter().map(str::to_owned).collect();
+        lista.sort_by(|a, b| {
+            chave_do_sistema(a)
+                .cmp(&chave_do_sistema(b))
+                .then_with(|| a.cmp(b))
+        });
+        lista
+    }
+
+    /// Marca (ou desmarca, com `None`) a conferência da furação da ferragem de código dado. A
+    /// revisão e o resto do item não mudam. Código inexistente e ferragem que não fura
+    /// ([`crate::ficha::fura`]: sem usinagem ou tubo do cabideiro) são recusados, com a frase que
+    /// a tela mostra.
+    pub fn definir_conferencia(
+        &mut self,
+        codigo: &str,
+        conferencia: Option<Conferencia>,
+    ) -> Result<(), String> {
+        let item = self
+            .itens
+            .iter_mut()
+            .find(|i| i.codigo == codigo)
+            .ok_or_else(|| format!("o código {codigo:?} não está no catálogo"))?;
+        if !crate::ficha::fura(&item.regra) {
+            return Err(format!(
+                "a ferragem {:?} não fura nada: não há furação a conferir",
+                item.nome
+            ));
+        }
+        item.conferido_em = conferencia;
+        Ok(())
+    }
+
+    /// Quem conferiu por último: o `por` da conferência de data mais recente. Empate de data: a
+    /// última na ordem do catálogo.
+    pub fn ultimo_conferente(&self) -> Option<&str> {
+        self.itens
+            .iter()
+            .filter_map(|i| i.conferido_em.as_ref())
+            .max_by(|a, b| a.data.cmp(&b.data))
+            .map(|c| c.por.as_str())
+    }
+
     /// Confere o catálogo inteiro: códigos não vazios e sem repetição, fita que combina com
     /// uma chapa que existe, e cada item aceito pelo modelo do projeto (a mesma conferência
     /// que a transação faz ao copiar o item para o projeto).
@@ -162,6 +221,84 @@ impl CatalogoDaEmpresa {
         }
         Ok(())
     }
+}
+
+/// A chave com que dois nomes de sistema de código são o mesmo sistema: sem espaço nas pontas,
+/// com os espaços repetidos juntados, em minúsculas e sem acento. Parênteses e pontuação ficam:
+/// `Leo (SP)` e `Leo (Campinas)` são sistemas diferentes. (Não é a [`normalizar`] da planilha, que
+/// apaga os parênteses.)
+///
+/// [`normalizar`]: crate::planilha::normalizar
+pub fn chave_do_sistema(nome: &str) -> String {
+    nome.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+        .chars()
+        .map(sem_acento)
+        .collect()
+}
+
+/// A letra sem acento (minúscula; quem chama já a pôs em minúscula).
+pub(crate) fn sem_acento(c: char) -> char {
+    match c {
+        'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'ç' => 'c',
+        c => c,
+    }
+}
+
+/// A chave que é o Marcenaria App (`marcenaria app` ou `marcenaria_app`): a que vale
+/// [`SISTEMA_MARCENARIA_APP`] na planilha.
+pub fn e_marcenaria_app(chave: &str) -> bool {
+    chave == "marcenaria app" || chave == SISTEMA_MARCENARIA_APP
+}
+
+/// Mesma medida de material: chapa com a mesma espessura, comprimento, largura e veio; fita com a
+/// mesma largura e espessura. Outro tipo não tem medida que compare. É a regra que decide se um
+/// código de outro sistema vale para o item (a planilha e o `editor` usam esta mesma).
+pub fn mesma_medida_material(a: &Material, b: &Material) -> bool {
+    match (&a.tipo, &b.tipo) {
+        (
+            TipoMaterial::Chapa {
+                espessura: e1,
+                comprimento: c1,
+                largura: l1,
+                tem_veio: v1,
+                ..
+            },
+            TipoMaterial::Chapa {
+                espessura: e2,
+                comprimento: c2,
+                largura: l2,
+                tem_veio: v2,
+                ..
+            },
+        ) => e1 == e2 && c1 == c2 && l1 == l2 && v1 == v2,
+        (
+            TipoMaterial::Fita {
+                largura: l1,
+                espessura: e1,
+                ..
+            },
+            TipoMaterial::Fita {
+                largura: l2,
+                espessura: e2,
+                ..
+            },
+        ) => l1 == l2 && e1 == e2,
+        (TipoMaterial::Outro, TipoMaterial::Outro) => true,
+        _ => false,
+    }
+}
+
+/// Mesma ferragem quanto à medida: regra de furação, unidade e peças por unidade.
+pub fn mesma_medida_ferragem(a: &ItemFerragem, b: &ItemFerragem) -> bool {
+    a.regra == b.regra && a.unidade == b.unidade && a.pecas_por_unidade == b.pecas_por_unidade
 }
 
 /// O modelo do projeto aceita este material? (Insere num projeto de rascunho.)

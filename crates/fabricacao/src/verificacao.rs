@@ -812,12 +812,27 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
     let Some(sistema) = perfil.identificacao.sistema_codigo_externo.as_deref() else {
         return;
     };
-    // O código externo só é escrito na lista (o orçamento usa os nomes do catálogo; etiqueta e
-    // DXF ainda não usam o código): com a lista desligada não há o que avisar, e aviso não
-    // aceito trava a exportação.
+    // O código externo é escrito na lista, nas etiquetas e no plano de corte; o orçamento usa os
+    // nomes do catálogo. Este aviso só olha a lista: com a lista desligada não há o que avisar (e
+    // aviso não aceito trava a exportação).
     if !perfil.identificacao.saidas.lista {
         return;
     }
+    // Onde a pessoa cadastra o código: a coluna do Marcenaria App, ou a aba da planilha do catálogo.
+    let onde = if sistema == crate::perfil::SISTEMA_MARCENARIA_APP {
+        "na coluna \"código no Marcenaria App\""
+    } else {
+        "na aba \"Códigos em outros sistemas\""
+    };
+    // O nome que a tela mostra: o do Marcenaria App como o catálogo o escreve.
+    let nome_do_sistema = if sistema == crate::perfil::SISTEMA_MARCENARIA_APP {
+        "Marcenaria App"
+    } else {
+        sistema
+    };
+    let conselho = format!(
+        "Cadastre o código {onde} da planilha do catálogo e use \"Trazer códigos do catálogo\". Se o item não é do catálogo ou tem outra medida lá, troque-o no móvel pelo do catálogo."
+    );
     // Código em branco vale como ausente: a lista também cai no nome do catálogo.
     let sem_codigo = |codigos: &BTreeMap<String, String>| {
         codigos.get(sistema).is_none_or(|c| c.trim().is_empty())
@@ -847,7 +862,7 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
                 "FB007",
                 Nivel::Aviso,
                 format!(
-                    "{tipo} \"{}\" não tem código para \"{sistema}\": sai o nome do catálogo. Cadastre o código externo para sair o do fornecedor.",
+                    "{tipo} \"{}\" não tem código para \"{nome_do_sistema}\": sai o nome do catálogo. {conselho}",
                     m.nome
                 ),
             ));
@@ -870,7 +885,7 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
                 "FB007",
                 Nivel::Aviso,
                 format!(
-                    "A ferragem \"{}\" não tem código para \"{sistema}\": sai o nome do catálogo. Cadastre o código externo para sair o do fornecedor.",
+                    "A ferragem \"{}\" não tem código para \"{nome_do_sistema}\": sai o nome do catálogo. {conselho}",
                     item.nome
                 ),
             );
@@ -904,9 +919,14 @@ fn fb008(pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     }
 }
 
-fn fb009(projeto: &Projeto, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
-    // item -> números das peças (sem repetir) que ele fura
-    let mut por_item: BTreeMap<Id<ItemFerragem>, Vec<&str>> = BTreeMap::new();
+/// As ferragens do projeto que furam alguma peça, conferidas ou não: item -> números das peças
+/// (sem repetir) que ele fura. Serve à trava FB009 e ao resumo (a seção de furação das
+/// ferragens).
+pub(crate) fn ferragens_que_furam<'a>(
+    projeto: &Projeto,
+    pecas: &'a [PecaFabricacao],
+) -> BTreeMap<Id<ItemFerragem>, Vec<&'a str>> {
+    let mut por_item: BTreeMap<Id<ItemFerragem>, Vec<&'a str>> = BTreeMap::new();
     for p in pecas {
         for u in &p.usinagens {
             let OrigemUsinagem::Ferragem(id) = u.origem() else {
@@ -915,17 +935,30 @@ fn fb009(projeto: &Projeto, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) 
             let Some(aplicada) = projeto.ferragens().obter(id) else {
                 continue;
             };
-            let Some(item) = projeto.itens_ferragem().obter(aplicada.item) else {
+            if projeto.itens_ferragem().obter(aplicada.item).is_none() {
                 continue;
-            };
-            if item.conferido_em.is_none() {
-                let numeros = por_item.entry(aplicada.item).or_default();
-                if !numeros.contains(&p.numero.as_str()) {
-                    numeros.push(p.numero.as_str());
-                }
+            }
+            let numeros = por_item.entry(aplicada.item).or_default();
+            if !numeros.contains(&p.numero.as_str()) {
+                numeros.push(p.numero.as_str());
             }
         }
     }
+    por_item
+}
+
+fn fb009(projeto: &Projeto, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    let por_item = ferragens_que_furam(projeto, pecas);
+    // Só as não conferidas com a ficha técnica entram no achado.
+    let por_item: BTreeMap<Id<ItemFerragem>, Vec<&str>> = por_item
+        .into_iter()
+        .filter(|(id, _)| {
+            projeto
+                .itens_ferragem()
+                .obter(*id)
+                .is_some_and(|item| item.conferido_em.is_none())
+        })
+        .collect();
     for (id, numeros) in por_item {
         let Some(item) = projeto.itens_ferragem().obter(id) else {
             continue;
@@ -940,7 +973,7 @@ fn fb009(projeto: &Projeto, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) 
             "FB009",
             Nivel::Erro,
             format!(
-                "A regra de furação de \"{}\" não foi conferida com a ficha técnica e fura {} peça(s) ({pecas_txt}). Confira no cadastro da ferragem; enquanto isso o DXF e a furação na etiqueta ficam bloqueados (lista e orçamento saem).",
+                "A regra de furação de \"{}\" não foi conferida com a ficha técnica e fura {} peça(s) ({pecas_txt}). Confira a furação no catálogo da empresa; enquanto isso o DXF e a furação na etiqueta ficam bloqueados (lista e orçamento saem).",
                 item.nome,
                 numeros.len()
             ),

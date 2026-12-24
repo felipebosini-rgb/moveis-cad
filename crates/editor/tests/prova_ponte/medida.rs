@@ -187,16 +187,19 @@ pub struct Medicao {
     pub decisoes: BTreeMap<String, usize>,
     /// Avisos da cena (sem nomes): raízes fora do esperado, medição incompleta.
     pub pendencias: Vec<String>,
-    /// O maior deslocamento, em mm, de um nó com malha e filhos entre a leitura direta do `.skp` e
-    /// a cena limpa (item 3). `None` quando não dá para comparar (a leitura direta falhou ou um nó
-    /// da cena limpa não tem par na leitura direta).
+    /// O maior desvio, em mm, de um nó com triângulo próprio entre a leitura direta do `.skp` e a
+    /// cena limpa (item 3). `None` quando não dá para comparar (a leitura direta falhou, um nó da
+    /// cena limpa não tem par na leitura direta, ou nenhum par tem caixa dos dois lados).
     pub maior_deslocamento_mm: Option<f64>,
 }
 
-/// O aviso do item 3, sem números: o programa desloca peças de arquivo longe da origem.
-pub const AVISO_DESLOCAMENTO: &str = "posição e caixa não confiáveis: o programa desloca peças de arquivo com geometria longe da origem";
+/// O aviso do item 3, sem números: a posição ou a caixa de um nó saiu do lugar. O defeito que ele
+/// vigiava (peças de dentro de um nó longe da origem saíam do lugar na importação) foi corrigido
+/// no `escrita_glb`; o aviso ficou como vigia e só aparece se o mesmo acontecer de novo.
+pub const AVISO_DESLOCAMENTO: &str =
+    "posição e caixa não confiáveis: a limpeza tirou peças do lugar";
 
-/// Acima disto, em mm, um nó com filhos saiu do lugar (item 3).
+/// Acima disto, em mm, a posição ou a caixa de um nó saiu do lugar (item 3).
 const LIMITE_DESLOCAMENTO_MM: f64 = 1.0;
 
 /// Categoria de um erro: o nome da variante, sem o texto (que pode trazer nomes de arquivo).
@@ -763,6 +766,9 @@ pub fn ler_direto(bytes: &[u8]) -> Result<Cena, String> {
     .map_err(|e| categoria(&e))
 }
 
+/// Caixa (mínimo e máximo por eixo, nesta ordem), em mm na obra.
+pub type Caixa = [f64; 6];
+
 /// Um nó da lista leve de posição (item 3): só o que a comparação usa, sem a cena. A identidade
 /// é nome, guid e nome do pai; a posição é a translação global, em mm na obra.
 #[derive(Clone, Debug, PartialEq)]
@@ -771,9 +777,14 @@ pub struct NoDePosicao {
     pub guid: String,
     /// Nome do pai (vazio na raiz ou sem nome).
     pub pai: String,
+    /// A translação global do nó, em mm na obra. Só serve para escolher entre candidatos quando
+    /// algum dos lados não tem caixa.
     pub posicao: P3,
-    /// Tem malha e pelo menos um filho com triângulo visível (na subárvore): só esse nó entra na
-    /// comparação.
+    /// Caixa dos triângulos próprios do nó (os da malha dele, sem os dos filhos), em mm na obra,
+    /// sem os degenerados. `None` quando não sobra nenhum.
+    pub caixa: Option<Caixa>,
+    /// Tem triângulo próprio não degenerado. Só esse nó entra na comparação, e só quando o
+    /// outro lado também o tem.
     pub compara: bool,
 }
 
@@ -805,6 +816,7 @@ fn lista_de_posicoes(cena: &Cena, deslocamento: Option<P3>) -> Vec<NoDePosicao> 
         .into_iter()
         .map(|no| {
             let n = &cena.nos[no];
+            let caixa = caixa_propria(cena, n, deslocamento);
             NoDePosicao {
                 nome: n.nome.clone().unwrap_or_default(),
                 guid: extra_texto(n, "guid"),
@@ -817,11 +829,81 @@ fn lista_de_posicoes(cena: &Cena, deslocamento: Option<P3>) -> Vec<NoDePosicao> 
                     cena.eixo_para_cima,
                     deslocamento,
                 ),
-                compara: n.malha.is_some()
-                    && n.filhos.iter().any(|&f| triangulos_visiveis(cena, f) > 0),
+                caixa,
+                compara: caixa.is_some(),
             }
         })
         .collect()
+}
+
+/// A área, em mm², de um triângulo de três pontos em mm.
+fn area_mm2(a: P3, b: P3, c: P3) -> f64 {
+    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let produto = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    0.5 * (produto[0] * produto[0] + produto[1] * produto[1] + produto[2] * produto[2]).sqrt()
+}
+
+/// A caixa (mínimo e máximo por eixo) dos triângulos próprios de `no`, no mundo, em mm na obra.
+/// Usa só a malha do nó (os filhos ficam de fora) e ignora os degenerados, com a área mínima das
+/// regras de inspeção. `None` se o nó não tem malha ou se não sobra triângulo.
+fn caixa_propria(
+    cena: &Cena,
+    no: &importador::cena::No,
+    deslocamento: Option<P3>,
+) -> Option<Caixa> {
+    let m = no.malha?;
+    let area_minima = inspecao::RegrasDeInspecao::padrao().area_minima_mm2;
+    let mut caixa: Option<Caixa> = None;
+    for tri in &cena.malhas[m].triangulos {
+        let pontos = tri.posicoes.map(|p| {
+            let w = transforma(&no.matriz_global, p);
+            para_obra(
+                [
+                    w[0] * cena.mm_por_unidade,
+                    w[1] * cena.mm_por_unidade,
+                    w[2] * cena.mm_por_unidade,
+                ],
+                cena.eixo_para_cima,
+                deslocamento,
+            )
+        });
+        if area_mm2(pontos[0], pontos[1], pontos[2]) < area_minima {
+            continue;
+        }
+        let c = caixa.get_or_insert([
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ]);
+        for p in pontos {
+            for eixo in 0..3 {
+                c[eixo] = c[eixo].min(p[eixo]);
+                c[3 + eixo] = c[3 + eixo].max(p[eixo]);
+            }
+        }
+    }
+    caixa
+}
+
+/// O desvio, em mm, de um nó entre as duas listas: a maior diferença entre os seis números da
+/// caixa própria. Sem caixa de um dos lados, a distância entre as origens.
+fn desvio_do_no(antes: &NoDePosicao, depois: &NoDePosicao) -> f64 {
+    match (antes.caixa, depois.caixa) {
+        (Some(a), Some(b)) => a
+            .iter()
+            .zip(b.iter())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f64::max),
+        _ => distancia_mm(antes.posicao, depois.posicao),
+    }
 }
 
 /// A identidade de um nó: nome, guid e nome do pai.
@@ -835,16 +917,22 @@ fn distancia_mm(a: P3, b: P3) -> f64 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
-/// Casa os nós de `depois` com os de `antes` (item 1 da correção 4). Os de `antes` pulados são os
-/// que a limpeza tirou. Um nó de `depois` sem par devolve `None`.
+/// Casa os nós de `depois` com os de `antes`. Os de `antes` pulados são os que a limpeza tirou.
+/// Um nó de `depois` sem par devolve `None`.
 ///
 /// Com irmãos de mesma identidade (nome, guid e nome do pai) e um do meio tirado, o casamento em
 /// ordem casa o nó seguinte com o do meio e gera um deslocamento falso. Por isso o casamento é
 /// feito nos dois sentidos: `esq[j]` é o primeiro par possível da esquerda para a direita, e
-/// `dir[j]` o último possível da direita para a esquerda. Para cada `j`, o par é o nó de `antes`
-/// de mesma identidade no intervalo `esq[j]..=dir[j]` mais perto da posição de `depois[j]`. Sem
-/// empate, `esq == dir` e o resultado é o mesmo de antes. Os índices de `antes` vão num `BTreeMap`
-/// por identidade, e só os do grupo dentro do intervalo são percorridos.
+/// `dir[j]` o último possível da direita para a esquerda. Para cada `j`, o par é um nó de `antes`
+/// de mesma identidade no intervalo `max(esq[j], anterior + 1)..=dir[j]`, em que `anterior` é o
+/// índice escolhido para `j - 1` (no `j = 0`, o piso é `esq[0]`). Assim dois nós de `depois` nunca
+/// casam com o mesmo nó de `antes`, e a escolha segue a ordem. O intervalo nunca fica vazio:
+/// `dir[j]` está nele, porque `esq[j] <= dir[j]` e `anterior <= dir[j - 1] < dir[j]`.
+/// Dentro do intervalo, o par é o nó com o mesmo tipo de caixa que `depois[j]` (com caixa ou
+/// sem), e entre eles o de menor desvio (`desvio_do_no`); no empate, o primeiro índice. Só se não
+/// houver nenhum desse tipo, vale o de menor desvio entre os outros. Sem empate, `esq == dir` e o
+/// resultado é o mesmo de antes. Os índices de `antes` vão num `BTreeMap` por identidade, e só os
+/// do grupo dentro do intervalo são percorridos.
 fn alinhar(antes: &[NoDePosicao], depois: &[NoDePosicao]) -> Option<Vec<(usize, usize)>> {
     let mut grupos: BTreeMap<(&str, &str, &str), Vec<usize>> = BTreeMap::new();
     for (i, a) in antes.iter().enumerate() {
@@ -873,15 +961,22 @@ fn alinhar(antes: &[NoDePosicao], depois: &[NoDePosicao]) -> Option<Vec<(usize, 
     }
 
     let mut pares = Vec::with_capacity(depois.len());
+    let mut anterior: Option<usize> = None;
     for (j, d) in depois.iter().enumerate() {
         let grupo = grupos.get(&chave_do_no(d))?;
-        let ini = grupo.partition_point(|&i| i < esq[j]);
+        // Piso do intervalo: `esq[j]`, e nunca o índice que o par anterior já usou.
+        let piso = anterior.map_or(esq[j], |a| esq[j].max(a + 1));
+        let ini = grupo.partition_point(|&i| i < piso);
         let fim_excl = grupo.partition_point(|&i| i <= dir[j]);
+        // Mesmo tipo de caixa que `d` vem antes; dentro do tipo, o menor desvio.
+        let mesmo_tipo = |a: usize| antes[a].caixa.is_some() == d.caixa.is_some();
         let melhor = grupo[ini..fim_excl].iter().copied().min_by(|&a, &b| {
-            distancia_mm(antes[a].posicao, d.posicao)
-                .total_cmp(&distancia_mm(antes[b].posicao, d.posicao))
+            (!mesmo_tipo(a))
+                .cmp(&!mesmo_tipo(b))
+                .then_with(|| desvio_do_no(&antes[a], d).total_cmp(&desvio_do_no(&antes[b], d)))
         })?;
         pares.push((melhor, j));
+        anterior = Some(melhor);
     }
     Some(pares)
 }
@@ -891,20 +986,62 @@ fn translacao_mm(m: &Mat, mm: f64) -> P3 {
     [m[12] * mm, m[13] * mm, m[14] * mm]
 }
 
-/// O maior deslocamento, em mm na obra, entre a leitura direta (`antes`) e a cena limpa (`depois`),
-/// as duas listas de `lista_de_posicoes`. Os nós são casados por `alinhar`; um nó de `depois` sem
-/// par devolve `None` ("não conferida"). Só se compara o nó com malha e filho com triângulo
-/// visível: o escritor do `.glb` centraliza a malha de um nó longe da origem e põe o vetor na
-/// matriz dele, sem compensar os filhos, e o filho sai do lugar.
+/// O maior desvio, em mm na obra, entre a leitura direta (`antes`) e a cena limpa (`depois`), as
+/// duas listas de `lista_de_posicoes`. Os nós são casados por `alinhar`; um nó de `depois` sem par
+/// devolve `None` ("não conferida"). Um nó de `depois` sem caixa própria (`compara` falso) fica de
+/// fora. Um nó de `depois` com caixa pareado com um de `antes` sem caixa própria também devolve
+/// `None`: não há o que comparar, e não sai um desvio parcial. Se nenhum par conta, o resultado é
+/// `None` (não sai "conferido, zero"). A medida é a caixa (`desvio_do_no`), não a origem do nó: a
+/// origem pode andar sem que a peça ande (o `.glb` põe o deslocamento da malha longe na matriz do nó).
 pub fn maior_deslocamento_de_no(antes: &[NoDePosicao], depois: &[NoDePosicao]) -> Option<f64> {
-    let mut maior = 0.0_f64;
+    let mut maior: Option<f64> = None;
     for (i, j) in alinhar(antes, depois)? {
         if !depois[j].compara {
             continue;
         }
-        maior = maior.max(distancia_mm(antes[i].posicao, depois[j].posicao));
+        if !antes[i].compara {
+            return None;
+        }
+        let desvio = desvio_do_no(&antes[i], &depois[j]);
+        maior = Some(maior.map_or(desvio, |m| m.max(desvio)));
     }
-    Some(maior)
+    maior
+}
+
+/// A pendência de posição (item 3) para o maior desvio da comparação. `None` quando não há
+/// pendência; "não conferida" quando a comparação não saiu; o aviso, sem número, quando o desvio
+/// passa de `LIMITE_DESLOCAMENTO_MM`. Nenhum texto traz algarismo de medida.
+fn pendencia_de_posicao(desvio_mm: Option<f64>) -> Option<String> {
+    match desvio_mm {
+        None => Some(
+            "posição não conferida: os nós visíveis da leitura direta e da cena limpa não batem"
+                .to_string(),
+        ),
+        Some(d) if d > LIMITE_DESLOCAMENTO_MM => Some(AVISO_DESLOCAMENTO.to_string()),
+        Some(_) => None,
+    }
+}
+
+/// A posição de um projeto, montada inteira: o maior desvio (para a `Medicao`) e as pendências de
+/// posição. `antes` é a leitura direta, lida no começo; `depois` é a lista da cena limpa. Se a
+/// leitura direta falhou, a pendência diz isso com a categoria do erro, e o desvio sai `None`.
+/// Senão, vale `pendencia_de_posicao` sobre o maior desvio.
+fn posicao_da_medicao(
+    antes: &Result<Vec<NoDePosicao>, String>,
+    depois: &[NoDePosicao],
+) -> (Option<f64>, Vec<String>) {
+    match antes {
+        Err(categoria) => (
+            None,
+            vec![format!(
+                "posição não conferida: a leitura direta falhou ({categoria})"
+            )],
+        ),
+        Ok(lista) => {
+            let maior = maior_deslocamento_de_no(lista, depois);
+            (maior, pendencia_de_posicao(maior).into_iter().collect())
+        }
+    }
 }
 
 /// Tamanho de um `ConteinerZip` com estas entradas, escrito em memória.
@@ -1004,25 +1141,11 @@ pub fn medir_projeto(bytes: &[u8], nome: &str) -> Result<Medicao, String> {
     if cena.medicao_incompleta.is_some() {
         pendencias.push("medição incompleta na cena".to_string());
     }
-    // Item 3: a posição de antes (lista lida no começo) e de depois (cena limpa). Sem números no
-    // aviso.
-    let maior_deslocamento_mm = antes
-        .as_ref()
-        .ok()
-        .and_then(|a| maior_deslocamento_de_no(a, &posicoes_depois));
-    match (&antes, maior_deslocamento_mm) {
-        (Err(categoria), _) => pendencias.push(format!(
-            "posição não conferida: a leitura direta falhou ({categoria})"
-        )),
-        (Ok(_), None) => pendencias.push(
-            "posição não conferida: os nós visíveis da leitura direta e da cena limpa não batem"
-                .to_string(),
-        ),
-        (Ok(_), Some(d)) if d > LIMITE_DESLOCAMENTO_MM => {
-            pendencias.push(AVISO_DESLOCAMENTO.to_string())
-        }
-        (Ok(_), Some(_)) => {}
-    }
+    // A posição de antes (lista lida no começo) contra a de depois (cena limpa). Sem números no
+    // aviso; a montagem está em `posicao_da_medicao`.
+    let (maior_deslocamento_mm, pendencias_de_posicao) =
+        posicao_da_medicao(&antes, &posicoes_depois);
+    pendencias.extend(pendencias_de_posicao);
 
     let vista_triangulos: u64 = vista
         .objetos
@@ -1195,7 +1318,7 @@ pub(crate) mod geracao {
     }
 
     /// Uma caixa de 600 x 300 x 700 mm perto da origem e, na raiz, uma face de 100 x 100 mm a
-    /// 300 m (300 000 mm) da origem: o caso do escritor do `.glb` (item 3).
+    /// 300 m (300 000 mm) da origem: o caso que o escritor do `.glb` tratava mal (item 3; corrigido).
     pub fn skp_face_longe_e_caixa_perto() -> Vec<u8> {
         let mut b = create();
         let caixa = definir_caixa(&mut b, "Caixa perto", [600.0, 300.0, 700.0]);
@@ -1219,7 +1342,7 @@ pub(crate) mod geracao {
     /// A cena da limpeza sem desvio: uma caixa perto da origem; um componente sem faces próprias,
     /// com uma peça dentro; um nó oculto; um componente com a mesma face duas vezes; uma face com
     /// vértice repetido (a limpeza tira o triângulo degenerado, bit a bit). Com `face_longe`, a
-    /// raiz ganha uma face a 300 m da origem, que faz a caixa sair do lugar (o caso do item 3).
+    /// raiz ganha uma face a 300 m da origem, o caso do item 3 (corrigido no escritor do `.glb`).
     /// Com isso a contagem de triângulos muda entre a leitura direta e a cena limpa.
     pub fn skp_limpeza(face_longe: bool) -> Vec<u8> {
         let mut b = create();
@@ -1376,8 +1499,9 @@ pub(crate) mod geracao {
     /// Com `longe_no_local` falso, a geometria fica perto da origem do componente (faces na origem,
     /// filho em [100, 50, 0] mm) e a instância na raiz tem translação de 20 000 000 mm em X.
     /// Com `longe_no_local` verdadeiro, a distância está dentro do componente (faces e filho a
-    /// 20 000 000 mm da origem dele) e a instância na raiz não tem translação: é o caso que aciona o
-    /// defeito conhecido do escritor do `.glb` (malha com vértice a mais de 100 m da origem local).
+    /// 20 000 000 mm da origem dele) e a instância na raiz não tem translação: é o caso que aciona a
+    /// malha longe do escritor do `.glb` (vértice a mais de 100 m da origem local), corrigido no
+    /// escritor; o filho dela fica no lugar.
     pub fn skp_peca_longe_com_filho(longe_no_local: bool) -> Vec<u8> {
         const LONGE: P3 = [20_000_000.0, 0.0, 0.0];
         // A distância vai para um lugar só: dentro do componente, ou na instância da raiz.
@@ -1907,26 +2031,18 @@ mod testes {
         assert_eq!(categoria_importar(&sem_leitor), "Arquivo/SkpPeloLeitorSkp");
     }
 
-    /// Item 3: a face solta a 300 m na raiz faz o componente perto da origem sair do lugar, e o
-    /// aviso sai sem número. O deslocamento medido vai para a saída (é o número do relatório).
+    /// Item 3: a face solta a 300 m na raiz não faz o componente perto da origem sair do lugar
+    /// (o defeito do `.glb` foi corrigido), e não há aviso. O aviso fica como vigia.
     #[test]
-    fn face_solta_longe_na_raiz_desloca_o_componente_e_avisa() {
+    fn face_solta_longe_na_raiz_nao_desloca_o_componente_nem_avisa() {
         let bytes = skp_face_longe_e_caixa_perto();
         let m = medir_projeto(&bytes, "projeto-1.skp").expect("medir");
         let deslocamento = m.maior_deslocamento_mm.expect("a comparação foi feita");
-        println!("componente andou {deslocamento:.1} mm (face solta a 300 m na raiz)");
+        assert!(deslocamento < 0.05, "o componente andou {deslocamento} mm");
         assert!(
-            (deslocamento - 300_000.0).abs() < 1_000.0,
-            "o componente andou {deslocamento} mm, perto de 300 000"
-        );
-        assert!(
-            m.pendencias.iter().any(|p| p == AVISO_DESLOCAMENTO),
+            !m.pendencias.iter().any(|p| p == AVISO_DESLOCAMENTO),
             "{:?}",
             m.pendencias
-        );
-        assert!(
-            !m.pendencias.iter().any(|p| p.contains("300")),
-            "o aviso não traz número"
         );
     }
 
@@ -1956,15 +2072,16 @@ mod testes {
         assert!(m.pendencias.is_empty(), "{:?}", m.pendencias);
     }
 
-    /// O mesmo, com a face solta a 300 m na raiz: a caixa sai do lugar e o aviso sai sem número.
+    /// O mesmo, com a face solta a 300 m na raiz: a caixa não sai do lugar, a limpeza não deixa
+    /// nó sem par e não há aviso (o defeito do `.glb` foi corrigido).
     #[test]
-    fn limpeza_com_no_deslocado_em_300_m_avisa_sem_numero() {
+    fn limpeza_com_no_longe_nao_desloca_nem_avisa() {
         let bytes = geracao::skp_limpeza(true);
         let m = medir_projeto(&bytes, "projeto-1.skp").expect("medir");
         let d = m.maior_deslocamento_mm.expect("comparada");
-        assert!((d - 300_000.0).abs() < 1_000.0, "{d} mm");
+        assert!(d < 0.05, "{d} mm");
         assert!(
-            m.pendencias.iter().any(|p| p == AVISO_DESLOCAMENTO),
+            !m.pendencias.iter().any(|p| p == AVISO_DESLOCAMENTO),
             "{:?}",
             m.pendencias
         );
@@ -1975,12 +2092,14 @@ mod testes {
         );
     }
 
+    /// Um nó com triângulo próprio, de caixa reduzida a um ponto em `x` (mm).
     fn no_de_posicao(nome: &str, guid: &str, pai: &str, x: f64) -> NoDePosicao {
         NoDePosicao {
             nome: nome.into(),
             guid: guid.into(),
             pai: pai.into(),
             posicao: [x, 0.0, 0.0],
+            caixa: Some([x, 0.0, 0.0, x, 0.0, 0.0]),
             compara: true,
         }
     }
@@ -2038,6 +2157,130 @@ mod testes {
             no_de_posicao("c", "g3", "raiz", 0.0),
         ];
         assert_eq!(maior_deslocamento_de_no(&antes, &novo), None);
+    }
+
+    /// Um nó `G` com a origem em `origem_x` (mm) e, se houver, caixa de um ponto em `caixa_x`.
+    /// Sem `caixa_x`, é o nó sem triângulo próprio (`compara` falso).
+    fn no_g(origem_x: f64, caixa_x: Option<f64>) -> NoDePosicao {
+        NoDePosicao {
+            nome: "G".into(),
+            guid: "g".into(),
+            pai: "raiz".into(),
+            posicao: [origem_x, 0.0, 0.0],
+            caixa: caixa_x.map(|x| [x, 0.0, 0.0, x, 0.0, 0.0]),
+            compara: caixa_x.is_some(),
+        }
+    }
+
+    /// `antes` tem um G sem caixa (origem em x = 1000) e um G com caixa em
+    /// x = 2000. O nó de `depois` tem caixa em x = -298 000 e a mesma origem do G sem caixa. Pela
+    /// origem o par seria o G sem caixa e o desvio sairia 0; o certo é casar com o que tem caixa e
+    /// medir a caixa: 300 000 mm.
+    #[test]
+    fn no_com_caixa_em_depois_casa_com_o_que_tem_caixa_e_mede_a_caixa() {
+        let antes = [no_g(1000.0, None), no_g(2000.0, Some(2000.0))];
+        let depois = [no_g(1000.0, Some(-298_000.0))];
+        assert_eq!(alinhar(&antes, &depois), Some(vec![(1, 0)]));
+        let d = maior_deslocamento_de_no(&antes, &depois).expect("comparado");
+        assert!(perto(d, 300_000.0, TOL_MM), "{d} mm");
+    }
+
+    /// O simétrico: `depois` sem caixa prefere o candidato sem caixa, mesmo que o de caixa tenha
+    /// a origem mais perto.
+    #[test]
+    fn no_sem_caixa_em_depois_casa_com_o_que_nao_tem_caixa() {
+        let antes = [no_g(0.0, Some(0.0)), no_g(1000.0, None)];
+        let depois = [no_g(0.0, None)];
+        assert_eq!(alinhar(&antes, &depois), Some(vec![(1, 0)]));
+    }
+
+    /// Um par com caixa de um lado só não mede nada: sem nenhum par que conte, o resultado é
+    /// `None` ("não conferida"), e não zero.
+    #[test]
+    fn par_com_caixa_de_um_lado_so_nao_conta_e_sem_par_que_conte_da_none() {
+        let antes = [no_g(0.0, None)];
+        let depois = [no_g(0.0, Some(0.0))];
+        assert_eq!(alinhar(&antes, &depois), Some(vec![(0, 0)]));
+        assert_eq!(maior_deslocamento_de_no(&antes, &depois), None);
+    }
+
+    /// Um nó de `depois` com caixa pareado com um de `antes` sem caixa dá `None`, mesmo com outro
+    /// par que conta: não sai um desvio parcial. (Antes da correção, o par que não contava era
+    /// pulado e o outro dava `Some(0)`.)
+    #[test]
+    fn no_com_caixa_pareado_com_no_sem_caixa_da_none_mesmo_com_outro_par_que_conta() {
+        let mut antes = [
+            no_de_posicao("a", "g1", "raiz", 0.0),
+            no_de_posicao("b", "g2", "raiz", 0.0),
+        ];
+        antes[1].caixa = None;
+        antes[1].compara = false;
+        let depois = [
+            no_de_posicao("a", "g1", "raiz", 0.0),
+            no_de_posicao("b", "g2", "raiz", 0.0),
+        ];
+        assert_eq!(alinhar(&antes, &depois), Some(vec![(0, 0), (1, 1)]));
+        assert_eq!(maior_deslocamento_de_no(&antes, &depois), None);
+    }
+
+    /// Dois nós de `depois` não casam com o mesmo nó de `antes`: o segundo escolhe depois do
+    /// primeiro. Com o do meio tirado, o deslocamento sai o do nó movido, e não um falso zero.
+    #[test]
+    fn dois_nos_de_depois_nao_casam_com_o_mesmo_no_de_antes() {
+        let antes = [
+            no_g(0.0, None),
+            no_g(0.0, Some(0.0)),
+            no_g(300_000.0, Some(300_000.0)),
+        ];
+        let depois = [no_g(0.0, Some(0.0)), no_g(0.0, Some(0.0))];
+        assert_eq!(alinhar(&antes, &depois), Some(vec![(1, 0), (2, 1)]));
+        let d = maior_deslocamento_de_no(&antes, &depois).expect("comparado");
+        assert!(perto(d, 300_000.0, TOL_MM), "{d} mm");
+    }
+
+    /// A posição do projeto, montada inteira. Um nó movido 300 m dá o aviso e o maior desvio; um
+    /// nó parado não dá pendência; com a leitura direta em erro, sai a pendência de sempre e o
+    /// desvio fica `None`.
+    #[test]
+    fn posicao_da_medicao_avisa_no_movido_e_pendencia_de_sempre_com_leitura_em_erro() {
+        let antes = Ok(vec![no_de_posicao("a", "g1", "raiz", 0.0)]);
+        let movido = [no_de_posicao("a", "g1", "raiz", 300_000.0)];
+        let (maior, pendencias) = posicao_da_medicao(&antes, &movido);
+        assert!(maior.is_some_and(|d| perto(d, 300_000.0, TOL_MM)));
+        assert_eq!(pendencias, vec![AVISO_DESLOCAMENTO.to_string()]);
+        let parado = [no_de_posicao("a", "g1", "raiz", 0.0)];
+        let (_, pendencias) = posicao_da_medicao(&antes, &parado);
+        assert!(pendencias.is_empty(), "{pendencias:?}");
+        let falhou: Result<Vec<NoDePosicao>, String> = Err("abrir: erro de leitura".to_string());
+        let (maior, pendencias) = posicao_da_medicao(&falhou, &movido);
+        assert_eq!(maior, None);
+        assert_eq!(
+            pendencias,
+            vec![
+                "posição não conferida: a leitura direta falhou (abrir: erro de leitura)"
+                    .to_string()
+            ]
+        );
+    }
+
+    /// A decisão de pendência de posição, dado só o maior desvio. Acima do limite dá o aviso; até
+    /// o limite, nada; sem comparação, "não conferida". Nenhum texto traz algarismo de medida.
+    #[test]
+    fn pendencia_de_posicao_avisa_so_acima_do_limite_e_nao_traz_numero() {
+        assert_eq!(
+            pendencia_de_posicao(Some(300_000.0)),
+            Some(AVISO_DESLOCAMENTO.to_string())
+        );
+        assert_eq!(pendencia_de_posicao(Some(0.05)), None);
+        assert_eq!(pendencia_de_posicao(Some(LIMITE_DESLOCAMENTO_MM)), None);
+        let nao_conferida = pendencia_de_posicao(None).expect("sem comparação, há pendência");
+        assert!(nao_conferida.contains("não conferida"), "{nao_conferida}");
+        for texto in [AVISO_DESLOCAMENTO.to_string(), nao_conferida] {
+            assert!(
+                !texto.chars().any(|c| c.is_ascii_digit()),
+                "o texto traz número: {texto}"
+            );
+        }
     }
 
     /// Item 1 da correção 4: irmãos de mesma identidade com o do meio tirado. O casamento em ordem
@@ -2271,14 +2514,16 @@ mod testes {
     }
 
     /// A geometria do componente está a 20 000 000 mm da origem dele. O escritor do `.glb` centraliza
-    /// a malha e não compensa o filho, então o programa avisa que a posição não é confiável. O aviso
-    /// está certo em aparecer: é o defeito conhecido do escritor do `.glb`, fora do escopo da B0.
+    /// a malha e compensa o filho (o defeito que fazia o filho sair do lugar foi corrigido), então a
+    /// peça não anda: o desvio fica abaixo de 0,05 mm e não há aviso. O aviso fica como vigia.
     #[test]
-    fn b07_com_geometria_longe_no_local_do_componente_avisa() {
+    fn b07_com_geometria_longe_no_local_do_componente_nao_avisa() {
         let m = medir_projeto(&geracao::skp_peca_longe_com_filho(true), "projeto-1.skp")
             .expect("medir a peça longe no local");
+        let d = m.maior_deslocamento_mm.expect("a comparação foi feita");
+        assert!(d < 0.05, "{d} mm");
         assert!(
-            m.pendencias.iter().any(|p| p == AVISO_DESLOCAMENTO),
+            !m.pendencias.iter().any(|p| p == AVISO_DESLOCAMENTO),
             "{:?}",
             m.pendencias
         );

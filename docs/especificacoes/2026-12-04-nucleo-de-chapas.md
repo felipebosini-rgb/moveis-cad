@@ -225,19 +225,21 @@ O padrão construtivo é o jeito de montar da empresa, cadastrado uma vez e copi
 
 As linhas marcadas como proposta são valores de fábrica do programa. O Felipe ajusta no cadastro quando for usar, sem precisar decidir agora.
 
-**Cadastro por planilha.** O catálogo da empresa entra por um arquivo Excel com três abas. O código é a chave: importar de novo atualiza o item e sobe a revisão dele.
+**Cadastro por planilha.** O catálogo da empresa entra por um arquivo Excel com três abas (e uma quarta, opcional, de códigos em outros sistemas). O código é a chave: importar de novo atualiza o item e sobe a revisão dele.
 
 | Aba | Colunas |
 | --- | --- |
 | Chapas | código, nome, espessura (mm), comprimento e largura da chapa inteira (mm), tem veio (sim/não), refilo (mm), cor ou arquivo de textura, código no Marcenaria App |
 | Fitas | código, nome, largura (mm), espessura (mm), cor ou arquivo de textura, código da chapa com que combina, código no Marcenaria App |
 | Ferragens | código, nome, tipo, unidade, modelo de regra, medidas da regra que diferem do valor inicial, código no Marcenaria App |
+| Códigos em outros sistemas (opcional) | tipo (chapa, fita ou ferragem; obrigatório só se o código existe em mais de um tipo), código do item, sistema, código no sistema |
 
 - **Importação inteira ou nada.** Uma linha com erro recusa a planilha toda e mostra a lista de erros por linha e coluna.
 - **Prévia antes de gravar.** O programa mostra o que entra, o que muda e o que some, e o usuário confirma.
 - **Projeto antigo não muda.** Ele guarda a cópia do item com a revisão, como a especificação do modelo já define.
 - **Modelo de planilha pronto.** O programa gera a planilha em branco com os cabeçalhos certos e uma linha de exemplo em cada aba.
 - **Preço fica de fora.** A coluna de código no Marcenaria App é o que casa cada item com o preço das notas de compra.
+- **Códigos em outros sistemas.** Cada central de corte ou sistema pode ter o seu código de um item. O sistema é escolhido na planilha: duas grafias da mesma chave (sem acento, sem maiúscula, espaços juntados; parênteses contam) são o mesmo sistema, e vale a grafia que o catálogo já usa. O código do Marcenaria App segue na coluna dele. Aba ausente mantém os códigos do catálogo atual, com aviso; aba presente é a fonte (vazia apaga). Código não sobe a revisão do item: só a medida e os outros campos sobem. No projeto aberto, o código novo chega à cópia do item pelo botão "Trazer códigos do catálogo", com a mesma medida, sem mudar revisão, conferência ou móvel.
 
 ## Verificações de fabricação
 

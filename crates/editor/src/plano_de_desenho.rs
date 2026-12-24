@@ -58,9 +58,13 @@ pub fn alinhar_ao_eixo(inicio: DVec3, ponto: DVec3) -> DVec3 {
 }
 
 /// O ponto (metros do objeto) que um clique ou uma medida dá. `inicio` é o ponto anterior do mesmo trecho (`None` para
-/// o primeiro ponto). Ponto de vértice ou de origem não é arredondado nem alinhado: sai do núcleo como está.
+/// o primeiro ponto). Ponto de vértice, de origem ou de guia não é arredondado nem alinhado: sai como está (arredondar
+/// tiraria o ponto da guia).
 pub fn ponto_do_desenho(inicio: Option<DVec3>, captura: &Captura) -> DVec3 {
-    if matches!(captura.tipo, TipoCaptura::Ponta | TipoCaptura::Origem) {
+    if matches!(
+        captura.tipo,
+        TipoCaptura::Ponta | TipoCaptura::Origem | TipoCaptura::PontoGuia | TipoCaptura::Guia
+    ) {
         return captura.ponto_objeto;
     }
     let p = arredondar_se_proximo(captura.ponto_objeto);
@@ -332,6 +336,22 @@ mod testes {
         assert_eq!(
             ponto_do_desenho(None, &captura(TipoCaptura::Origem, p)).to_array(),
             p.to_array()
+        );
+    }
+
+    #[test]
+    fn ponto_de_guia_sai_bit_a_bit_sem_arredondar() {
+        // Um ponto de guia a 0,4 nm de um micrômetro: arredondar mudaria o ponto da guia (o teste pega isso bit a bit).
+        let p = DVec3::new(0.3000000004, 0.1000000004, 0.72);
+        assert_eq!(
+            ponto_do_desenho(None, &captura(TipoCaptura::PontoGuia, p)).to_array(),
+            p.to_array(),
+            "ponto-guia não é arredondado"
+        );
+        assert_eq!(
+            ponto_do_desenho(None, &captura(TipoCaptura::Guia, p)).to_array(),
+            p.to_array(),
+            "linha-guia não é arredondada"
         );
     }
 

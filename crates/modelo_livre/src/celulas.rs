@@ -319,7 +319,7 @@ fn chave(a: Id, b: Id) -> (Id, Id) {
     (a.min(b), a.max(b))
 }
 
-fn proximo_id(m: &mut Model) -> anyhow::Result<Id> {
+pub(crate) fn proximo_id(m: &mut Model) -> anyhow::Result<Id> {
     let id = m
         .next_id
         .checked_add(1)

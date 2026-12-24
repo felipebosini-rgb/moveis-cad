@@ -493,7 +493,11 @@ impl Sessao {
         if self.edicao_livre.is_none()
             || !matches!(
                 self.ferramenta,
-                Ferramenta::Linha | Ferramenta::Retangulo | Ferramenta::Circulo | Ferramenta::Puxar
+                Ferramenta::Linha
+                    | Ferramenta::Retangulo
+                    | Ferramenta::Circulo
+                    | Ferramenta::Puxar
+                    | Ferramenta::Offset
             )
         {
             return;
@@ -540,6 +544,7 @@ impl Sessao {
                 self.clicar_retangulo_ou_circulo_com(pos, captura)
             }
             Ferramenta::Puxar => self.clicar_puxar_com(pos, Some(captura)),
+            Ferramenta::Offset => self.clicar_offset_com(pos, Some(captura)),
             _ => {}
         }
     }
@@ -551,6 +556,7 @@ impl Sessao {
             Ferramenta::Linha => self.enter_linha_de_desenho(),
             Ferramenta::Retangulo | Ferramenta::Circulo => self.enter_retangulo_ou_circulo(),
             Ferramenta::Puxar => self.enter_puxar(),
+            Ferramenta::Offset => self.enter_offset(),
             Ferramenta::Selecionar
             | Ferramenta::FitaMetrica
             | Ferramenta::Orbitar
@@ -1399,6 +1405,10 @@ impl Sessao {
             self.atualizar_previa_do_puxar();
             return;
         }
+        if self.ferramenta == Ferramenta::Offset {
+            self.atualizar_previa_do_offset();
+            return;
+        }
         let Some(e) = self.edicao_livre.as_ref() else {
             return;
         };
@@ -1621,14 +1631,14 @@ impl Sessao {
 
     /// Com uma ferramenta de desenho, ainda não há o início do trecho: o próximo clique é o primeiro ponto (B6).
     pub fn desenho_esperando_inicio(&self) -> bool {
-        let puxar = self.ferramenta == Ferramenta::Puxar;
-        self.edicao_livre.as_ref().is_some_and(|e| {
-            if puxar {
-                e.puxar.pegada.is_none()
-            } else {
-                e.desenho.inicio.is_none()
-            }
-        })
+        let ferramenta = self.ferramenta;
+        self.edicao_livre
+            .as_ref()
+            .is_some_and(|e| match ferramenta {
+                Ferramenta::Puxar => e.puxar.pegada.is_none(),
+                Ferramenta::Offset => e.offset.pegada.is_none(),
+                _ => e.desenho.inicio.is_none(),
+            })
     }
 
     /// O botão da borracha apertado no pixel `pos`: marca a aresta sob o cursor (com o círculo dela). Cancelada, não

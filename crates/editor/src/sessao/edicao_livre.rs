@@ -88,6 +88,7 @@ pub(crate) struct EdicaoLivre {
     pub(crate) borracha: super::desenho_livre::EstadoDaBorracha,
     /// O que o puxar tem: a face pega (depois do primeiro clique) e a face sob o cursor (antes dele).
     pub(crate) puxar: super::puxar_livre::EstadoDoPuxar,
+    pub(crate) offset: super::offset_livre::EstadoDoOffset,
 }
 
 /// O que a captura depende, fora o cursor: a câmera, o corte, a posição do objeto, a vista, a geometria (os alvos) e
@@ -165,6 +166,7 @@ impl EdicaoLivre {
             desenho: Default::default(),
             borracha: Default::default(),
             puxar: Default::default(),
+            offset: Default::default(),
         }
     }
 }
@@ -535,7 +537,7 @@ impl Sessao {
             .obter(objeto)
             .map(|o| o.nome.clone())
             .unwrap_or_default();
-        self.edicao_livre = Some(EdicaoLivre::nova(objeto));
+        self.edicao_livre = Some(Box::new(EdicaoLivre::nova(objeto)));
         self.zerar_fita_de_fora();
         self.selecao.selecionar_so(Item::ModeloLivre(objeto));
         self.mensagem = format!("Editando: {nome}.");
@@ -561,6 +563,7 @@ impl Sessao {
             e.desenho = Default::default();
             e.borracha = Default::default();
             e.puxar = Default::default();
+            e.offset = Default::default();
         }
         self.garantir_captura();
     }
@@ -880,7 +883,8 @@ impl Sessao {
             | Ferramenta::Linha
             | Ferramenta::Retangulo
             | Ferramenta::Circulo
-            | Ferramenta::Puxar => {
+            | Ferramenta::Puxar
+            | Ferramenta::Offset => {
                 let Some(pecas) = self.pecas_da_edicao() else {
                     return;
                 };
@@ -889,7 +893,7 @@ impl Sessao {
                 } else {
                     inferencia::capturar(&pecas.contexto(), &estado, pos)
                 };
-                if ferramenta == Ferramenta::Puxar {
+                if matches!(ferramenta, Ferramenta::Puxar | Ferramenta::Offset) {
                     sob_cursor = super::puxar_livre::face_do_clique(&pecas, pos).map(|(f, _)| f);
                     alvos_do_puxar = Some(Arc::clone(&pecas.alvos));
                 }
@@ -910,12 +914,21 @@ impl Sessao {
             e.cursor = Some(pos);
             e.chave_da_captura = chave;
             if let Some(alvos) = alvos_do_puxar {
-                e.puxar.alvos = Some(alvos);
-                e.puxar.sob_cursor = if e.puxar.pegada.is_none() {
-                    sob_cursor
+                if ferramenta == Ferramenta::Offset {
+                    e.offset.alvos = Some(alvos);
+                    e.offset.sob_cursor = if e.offset.pegada.is_none() {
+                        sob_cursor
+                    } else {
+                        None
+                    };
                 } else {
-                    None
-                };
+                    e.puxar.alvos = Some(alvos);
+                    e.puxar.sob_cursor = if e.puxar.pegada.is_none() {
+                        sob_cursor
+                    } else {
+                        None
+                    };
+                }
             }
         }
         self.atualizar_previa_do_desenho();
@@ -961,7 +974,7 @@ impl Sessao {
     pub fn alternar_trava_na_edicao(&mut self, eixo: EixoMundo) {
         self.mensagem.clear();
         // O puxar anda na normal da face: a trava de eixo não entra nele (as setas não fazem nada ali).
-        if self.ferramenta == Ferramenta::Puxar {
+        if matches!(self.ferramenta, Ferramenta::Puxar | Ferramenta::Offset) {
             return;
         }
         if let Some(e) = self.edicao_livre.as_mut() {
@@ -1137,14 +1150,17 @@ impl Sessao {
         } else if e.inferencia.ponto_inicial.is_some()
             || e.desenho.inicio.is_some()
             || e.puxar.pegada.is_some()
+            || e.offset.pegada.is_some()
         {
             // O aviso de recusa do puxar sai com a face (item 8): o segundo Esc o tira da faixa na hora.
-            let soltou_a_face = e.puxar.pegada.is_some();
+            let soltou_a_face = e.puxar.pegada.is_some() || e.offset.pegada.is_some();
             e.inferencia.ponto_inicial = None;
             e.inferencia.referencia = None;
             e.desenho = Default::default();
             e.puxar.pegada = None;
-            e.puxar.recusado = false;
+            e.offset.pegada = None;
+            e.offset.recusado = false;
+            e.puxar.cabe_menor = false;
             e.caixa.limpar();
             if soltou_a_face {
                 self.mensagem.clear();
@@ -1163,6 +1179,9 @@ impl Sessao {
     fn texto_do_passo_de_desenho(&self, e: &EdicaoLivre) -> Option<String> {
         if self.ferramenta == Ferramenta::Puxar {
             return Some(self.texto_do_passo_do_puxar());
+        }
+        if self.ferramenta == Ferramenta::Offset {
+            return Some(self.texto_do_passo_do_offset());
         }
         let comeco = e.desenho.inicio.is_some();
         let texto = match self.ferramenta {
@@ -1217,6 +1236,13 @@ impl Sessao {
                         .is_some_and(|a| !Arc::ptr_eq(a, &alvos))
                     {
                         e.puxar = Default::default();
+                    }
+                    if e.offset
+                        .alvos
+                        .as_ref()
+                        .is_some_and(|a| !Arc::ptr_eq(a, &alvos))
+                    {
+                        e.offset = Default::default();
                     }
                 }
             }
@@ -1383,6 +1409,8 @@ impl Sessao {
                 .as_ref()
                 .map(|p| p.face)
                 .or(e.puxar.sob_cursor)
+                .or(e.offset.pegada.as_ref().map(|p| p.face))
+                .or(e.offset.sob_cursor)
         })
     }
 

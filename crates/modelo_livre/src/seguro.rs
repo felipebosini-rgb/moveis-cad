@@ -268,6 +268,12 @@ pub enum Reparo {
     /// Faces abaixo de `LARGURA_MINIMA_M` que já estavam no arquivo. O arquivo abre; operações que deixem alguma face
     /// mais estreita são recusadas. `metros` é a da mais estreita (a face `id`); `quantas`, quantas são.
     FaceEstreitaAntiga { id: Id, metros: f64, quantas: usize },
+    /// Linha-guia ou ponto-guia retirado (`motivo`: ponto ou direção que não valem, id repetido, ou demais guias).
+    Guia {
+        id: Id,
+        motivo: &'static str,
+        onde: String,
+    },
 }
 
 impl fmt::Display for Reparo {
@@ -332,6 +338,9 @@ impl fmt::Display for Reparo {
                 LARGURA_MINIMA_M * 1e6,
                 metros * 1e6
             ),
+            Reparo::Guia { id, motivo, onde } => {
+                write!(f, "linha-guia {id} retirada: {motivo}{onde}")
+            }
         }
     }
 }
@@ -1568,6 +1577,7 @@ struct Raiz {
 
 /// Conserta o que dá para consertar num modelo que se abre e relata cada conserto. Não mexe em nada que já é são.
 fn reparar_nivel(m: &mut Model, raiz: &Raiz, onde: &str, out: &mut Vec<Reparo>) {
+    crate::guias::reparar_guias(m, onde, out);
     if let Some(g) = m.active_group.filter(|g| !m.groups.contains_key(g)) {
         m.active_group = None;
         out.push(Reparo::GrupoAtivo { id: g });

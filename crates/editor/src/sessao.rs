@@ -2903,6 +2903,7 @@ impl Sessao {
             linhas.extend(linhas_do_corte(cena, &plano));
         }
         linhas.extend(self.caixa_tracejada_da_edicao());
+        linhas.extend(self.linhas_das_guias());
         linhas.extend(self.linha_da_medida_livre());
         linhas.extend(self.linha_de_referencia_livre());
         linhas.extend(self.previa_do_desenho_livre());

@@ -10,6 +10,8 @@ use std::fmt;
 use modelo::{Conferencia, ItemFerragem, Material, Projeto, TipoMaterial};
 use serde::{Deserialize, Serialize};
 
+use crate::tabelas::{RascunhoDeTabela, regra_com_tabelas, tabelas_da_regra};
+
 /// Versão do formato do arquivo JSON do catálogo. Sobe quando o formato muda de um jeito que
 /// um programa antigo leria errado.
 pub const VERSAO_DO_FORMATO: u32 = 1;
@@ -166,6 +168,43 @@ impl CatalogoDaEmpresa {
         }
         item.conferido_em = conferencia;
         Ok(())
+    }
+
+    /// Troca as tabelas da regra do item de código dado (a profundidade do tambor e as de
+    /// quantidade), no formato da tela ([`tabelas_da_regra`]). Igual ao que já está, `Ok(false)`
+    /// sem validar nada: catálogo antigo com valor fora dos limites abre e fecha sem erro. Mudou:
+    /// a revisão sobe, a conferência se apaga e o resto do item não muda (`Ok(true)`). Código
+    /// inexistente, ferragem sem tabela e linha recusada devolvem `Err` e não mudam nada.
+    pub fn editar_tabelas(
+        &mut self,
+        codigo: &str,
+        rascunho: &[RascunhoDeTabela],
+    ) -> Result<bool, String> {
+        let item = self
+            .itens
+            .iter_mut()
+            .find(|i| i.codigo == codigo)
+            .ok_or_else(|| format!("o código {codigo:?} não está no catálogo"))?;
+        if tabelas_da_regra(&item.regra).is_empty() {
+            return Err(format!(
+                "a ferragem {:?} não tem tabela a editar",
+                item.nome
+            ));
+        }
+        if rascunho == tabelas_da_regra(&item.regra).as_slice() {
+            return Ok(false);
+        }
+        let regra = regra_com_tabelas(&item.regra, rascunho)?;
+        if regra == item.regra {
+            return Ok(false);
+        }
+        let mut novo = item.clone();
+        novo.regra = regra;
+        validar_item(&novo)?;
+        novo.revisao = item.revisao.saturating_add(1);
+        novo.conferido_em = None;
+        *item = novo;
+        Ok(true)
     }
 
     /// Quem conferiu por último: o `por` da conferência de data mais recente. Empate de data: a

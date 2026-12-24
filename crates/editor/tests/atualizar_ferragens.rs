@@ -1730,8 +1730,8 @@ fn ferragem_que_so_a_uniao_entre_moveis_usa_fica_de_fora_pelo_livre() {
 #[test]
 fn ferragem_posta_a_mao_que_ja_nao_serve_recusa_com_a_frase_de_corrigir_e_projeto_fica_igual() {
     // Gaveteiro com corrediça (COR-45). A corrediça gerada vira "posta à mão" (origem Manual): o furo
-    // dela, gravado nas laterais da gaveta, fica como está. Só a corrediça tem regra que recusa
-    // posição fora da peça (`SemFuros`, quando nenhum furo cabe), e é nela que a peça afastada se vê.
+    // dela, gravado nas laterais da gaveta, fica como está. O minifix e a dobradiça não conferem a
+    // posição; a corrediça confere (`SemFuros`, quando nenhum furo cabe), e nela a peça afastada se vê.
     let base = catalogo_com_gaveta(5000.0, RegraFuracao::minifix());
     let (s0, m) = com_gaveteiro(&base);
     let mut p = s0.projeto().clone();

@@ -35,8 +35,11 @@
 //  27. largura 900 e depois o canto direito (no painel): as cotas da vista são as que o painel mostrava;
 //  28. toque com tremor (3 px) na porta: o painel abre e a câmera não se mexe;
 //  29. caneta com o dedo apoiado: o dedo arrasta e fica; a caneta abre a porta, e a câmera é a do arrasto;
-//  30. nenhum erro no console (por último).
-// Capturas nos blocos 1, 2, 7, 8, 13, 14, 16, 18, 20, 21 e 23 (AXIORDOS_CAPTURAS). O bloco 7 tem porta a 97 mm do canto e janela.
+//  30. a porta (ou a janela) nasce "A DEFINIR": a frase na planta, a marca que só sai na vista com todas as medidas tocadas;
+//  30b. o painel da porta na planta cabe em tela baixa (1180 x 746 e 820 x 1180): "Abrir para o outro lado" inteiro
+//      no miolo, sem rolagem, folha de 500 px ou mais, teclas de 44 px ou mais;
+//  31. nenhum erro no console (por último).
+// Capturas nos blocos 1, 2, 7, 8, 13, 14, 16, 18, 20, 21, 23, 30 e 30b (AXIORDOS_CAPTURAS). O bloco 7 tem porta a 97 mm do canto e janela.
 //
 // Uso (depois de `trunk build --release` em crates/web):
 //   NODE_PATH=/opt/node-tools/node_modules node crates/web/testes/parede.mjs
@@ -994,6 +997,15 @@ async function painelSumiu(pagina) {
     .then(() => true, () => false);
 }
 
+// Tocar num campo confirma a medida dele; com todas tocadas, "Confirmar" tira a marca e fecha.
+async function conferirCampos(pagina, nomes) {
+  for (const nome of nomes) await campoDoPainel(pagina, nome).click();
+}
+
+// As marcas "A DEFINIR" da primeira abertura do projeto exportado (os nomes, em ordem).
+const marcasDaAbertura = (projeto) =>
+  (Object.values(projeto.aberturas)[0]?.etiquetas ?? []).map((id) => projeto.etiquetas?.[id]?.nome ?? '').sort();
+
 // Sala retangular (sem divisória), uma porta ou janela tocada na parede de baixo em `x` mm, e a vista aberta por dentro.
 async function salaComAbertura(pagina, nome, x) {
   await salaComDivisoria(pagina, { divisoria: false });
@@ -1017,7 +1029,19 @@ await bloco('14 corrigir a porta', async (contexto, erros) => {
   await digitarNoTeclado(pagina, '1000');
   await capturar(pagina, 'parede-14-porta.png');
   await botaoDoPainel(pagina, 'Confirmar').click();
-  confere(await painelSumiu(pagina), '14. "Confirmar" fecha o painel');
+  // A porta nasce "A DEFINIR": com a largura e a altura por tocar, "Confirmar" aplica o 1000 e o painel fica.
+  await pagina.waitForTimeout(300);
+  confere((await painelDaVista(pagina).count()) === 1, '14. "Confirmar" com medidas por tocar mantém o painel aberto');
+  confere(
+    (await textoDoPainel(pagina)).includes('Toque em cada medida para confirmar. Falta: largura, altura.'),
+    '14. o painel diz o que falta',
+  );
+  confere(
+    (await botaoDoPainel(pagina, 'Fechar').count()) === 1 && (await botaoDoPainel(pagina, 'Cancelar').count()) === 0,
+    '14. o painel tem "Fechar" e não tem "Cancelar"',
+  );
+  await botaoDoPainel(pagina, 'Fechar').click();
+  confere(await painelSumiu(pagina), '14. "Fechar" fecha o painel');
   const trecho = (await cotasDe(pagina, 'trecho'))[0].valor;
   confere(Math.abs(trecho - 1000) <= 1, `14. a cota do canto esquerdo passa a 1000 (${trecho})`);
   const cotas = await cotasDaVista(pagina);
@@ -1056,6 +1080,7 @@ await bloco('15 largura e altura juntas pelo corpo da porta', async (contexto, e
   confere(Math.abs(larg - 900) <= 1, `15. na vista, a largura é 900 (${larg})`);
   confere(Math.abs(alt - 2000) <= 1, `15. na vista, a altura é 2000 (${alt})`);
   const projeto = await exportarProjeto(pagina);
+  confere(marcasDaAbertura(projeto).length === 0, '15. com as três medidas digitadas, a porta perde a marca');
   const aberturas = Object.values(projeto.aberturas ?? {});
   const ab = aberturas[0];
   confere(aberturas.length === 1, `15. o projeto tem uma abertura (${aberturas.length})`);
@@ -1119,6 +1144,7 @@ await bloco('16 pelo canto direito', async (contexto, erros) => {
   await tocarCota(pagina, 'trecho', direito.length - 1);
   await esperarPainel(pagina);
   await digitarNoTeclado(pagina, '700');
+  await conferirCampos(pagina, ['Largura', 'Altura']);
   await botaoDoPainel(pagina, 'Confirmar').click();
   confere(await painelSumiu(pagina), '16. com a largura travada, "Confirmar" fecha o painel');
   const trechoDireito = (await cotasDe(pagina, 'trecho')).at(-1)?.valor ?? NaN;
@@ -1227,8 +1253,11 @@ await bloco('19 explicações e fechar', async (contexto, erros) => {
   await tocarCota(pagina, 'trecho', 0);
   await esperarPainel(pagina);
   await digitarNoTeclado(pagina, '600');
+  // O trecho 0 abre a janela, não a porta (o painel diz "Janela"): ela tem peitoril "A DEFINIR", e o "Confirmar"
+  // só fecha com as três medidas tocadas.
+  await conferirCampos(pagina, ['Largura', 'Altura', 'Peitoril']);
   await botaoDoPainel(pagina, 'Confirmar').click();
-  await painelSumiu(pagina);
+  confere(await painelSumiu(pagina), '19. "Confirmar" com 600 fecha o painel');
   await tocarCota(pagina, 'largura');
   await esperarPainel(pagina);
   await botaoDaVista(pagina, 'Desfazer').click();
@@ -1258,6 +1287,7 @@ await bloco('20 janela e gestos', async (contexto, erros) => {
   confere((await tituloDoPainel(pagina)) === 'Janela', `20. tocar no corpo abre "Janela" (${await tituloDoPainel(pagina)})`);
   await campoDoPainel(pagina, 'Peitoril').click();
   await digitarNoTeclado(pagina, '1100');
+  await conferirCampos(pagina, ['Do canto esquerdo', 'Largura', 'Altura']);
   await botaoDoPainel(pagina, 'Confirmar').click();
   confere(await painelSumiu(pagina), '20. "Confirmar" fecha o painel');
   const pei = (await cotasDe(pagina, 'abertura-peitoril'))[0]?.valor ?? NaN;
@@ -1350,9 +1380,16 @@ await bloco('22 teclado físico', async (contexto, erros) => {
   await pagina.waitForTimeout(200);
   confere((await valorDoCampo(pagina, 'Do canto esquerdo')) === '123', `22. os dígitos do teclado físico entram no campo (${await valorDoCampo(pagina, 'Do canto esquerdo')})`);
   await pagina.keyboard.press('Enter');
-  confere(await painelSumiu(pagina), '22. Enter confirma');
+  await pagina.waitForTimeout(300);
+  // Largura e altura ainda por tocar: o Enter aplica os 123 mm, e o painel fica dizendo o que falta.
+  confere(
+    (await painelDaVista(pagina).count()) === 1 && (await textoDoPainel(pagina)).includes('Falta: largura, altura.'),
+    '22. Enter com a medida pela metade mantém o painel e diz o que falta',
+  );
   const trecho = (await cotasDe(pagina, 'trecho'))[0]?.valor ?? NaN;
   confere(Math.abs(trecho - 123) <= 1, `22. o Enter aplica 123 mm (${trecho})`);
+  await pagina.keyboard.press('Escape');
+  confere(await painelSumiu(pagina), '22. Esc fecha o painel');
   await tocarCota(pagina, 'largura');
   await esperarPainel(pagina);
   await pagina.keyboard.press('Enter');
@@ -1497,6 +1534,7 @@ await bloco('26 desfazer com o painel aberto', async (contexto, erros) => {
   await tocarCota(pagina, 'trecho', 0);
   await esperarPainel(pagina);
   await digitarNoTeclado(pagina, '1000');
+  await conferirCampos(pagina, ['Largura', 'Altura']);
   await botaoDoPainel(pagina, 'Confirmar').click();
   confere(await painelSumiu(pagina), '26. o 1000 aplicado fecha o painel');
   await tocarCota(pagina, 'trecho', 0);
@@ -1526,6 +1564,7 @@ await bloco('27 largura 900 e depois o canto direito', async (contexto, erros) =
     largura: Number(await valorDoCampo(pagina, 'Largura')),
     direito: Number(await valorDoCampo(pagina, 'Do canto direito')),
   };
+  await conferirCampos(pagina, ['Altura']);
   await botaoDoPainel(pagina, 'Confirmar').click();
   confere(await painelSumiu(pagina), '27. "Confirmar" fecha o painel');
   const esq = (await cotasDe(pagina, 'trecho'))[0]?.valor ?? NaN;
@@ -1588,6 +1627,147 @@ await bloco('29 caneta com o dedo apoiado', async (contexto, erros) => {
   await pagina.waitForTimeout(200);
   confere((await transformacaoDaVista(pagina)) === cameraComDedo, '29. soltar o dedo não mexe na câmera');
   confere((await painelDaVista(pagina).count()) === 1, '29. o painel continua aberto depois de soltar o dedo');
+});
+
+await bloco('30 a porta nasce a definir', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'A definir');
+  await salaComAbertura(pagina, 'Janela', 0);
+  const marcas = ['A DEFINIR: altura', 'A DEFINIR: peitoril'];
+  const FRASE = 'Medidas ainda não conferidas. Confira em Detalhar parede.';
+
+  // 1. na vista, as cotas da janela saem estimadas: a largura, a altura e o peitoril vêm do padrão.
+  const cotas = await cotasDaVista(pagina);
+  const de = (qual) => cotas.find((c) => c.qual === qual);
+  confere(
+    ['abertura-largura', 'abertura-altura', 'abertura-peitoril'].every((qual) => de(qual)?.estimada === true),
+    '30. as cotas da janela saem estimadas',
+  );
+  // 2. no projeto, a janela leva as duas marcas "A DEFINIR".
+  let projeto = await exportarProjeto(pagina);
+  confere(
+    isDeepStrictEqual(marcasDaAbertura(projeto), marcas),
+    `30. a janela nasce com as marcas da altura e do peitoril (${JSON.stringify(marcasDaAbertura(projeto))})`,
+  );
+  // 3. na planta, tocar na janela mostra a frase; "Aplicar" com a largura 1100 não tira a marca.
+  await botaoDaVista(pagina, 'Voltar para a planta').click();
+  await pagina.waitForSelector('section.vista-parede', { state: 'detached', timeout: 5_000 });
+  await tocarMm(pagina, 0, -1500);
+  await esperarPainel(pagina);
+  confere(
+    (await pagina.locator('section[aria-label="Janela na parede"]').count()) === 1,
+    '30. tocar na janela na planta abre "Janela na parede"',
+  );
+  confere((await fraseDoPainel(pagina)) === FRASE, `30. o painel da planta mostra a frase (${await fraseDoPainel(pagina)})`);
+  await capturar(pagina, 'parede-30-planta.png');
+  await digitarNoTeclado(pagina, '1100');
+  await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
+  confere(await painelSumiu(pagina), '30. "Aplicar" fecha o painel da janela');
+  projeto = await exportarProjeto(pagina);
+  const janela = Object.values(projeto.aberturas)[0];
+  confere(Math.abs(janela.largura - 1100) <= 1, `30. "Aplicar" muda a largura para 1100 (${janela.largura})`);
+  confere(isDeepStrictEqual(marcasDaAbertura(projeto), marcas), '30. "Aplicar" com a largura 1100 não tira a marca');
+  await tocarMm(pagina, 0, -1500);
+  await esperarPainel(pagina);
+  confere((await fraseDoPainel(pagina)) === FRASE, '30. reaberta, a janela continua com a frase');
+  await pagina.keyboard.press('Escape');
+  confere(await painelSumiu(pagina), '30. Esc fecha o painel da janela');
+
+  // 4. na vista, tocar nas quatro medidas e "Confirmar" tira a marca e fecha; as três cotas saem em cor cheia.
+  await abrirVistaEm(pagina, -900, -1470);
+  await pagina.waitForTimeout(300);
+  await tocarCorpoDaAbertura(pagina);
+  await esperarPainel(pagina);
+  await conferirCampos(pagina, ['Do canto esquerdo', 'Largura', 'Altura', 'Peitoril']);
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '30. com as medidas tocadas, "Confirmar" fecha o painel');
+  const confirmadas = await cotasDaVista(pagina);
+  confere(
+    ['abertura-largura', 'abertura-altura', 'abertura-peitoril'].every(
+      (qual) => confirmadas.find((c) => c.qual === qual)?.estimada === false,
+    ),
+    '30. as três cotas da janela saem em cor cheia',
+  );
+  projeto = await exportarProjeto(pagina);
+  confere(marcasDaAbertura(projeto).length === 0, '30. a janela não tem mais marca "A DEFINIR"');
+
+  // 5. de volta à planta, tocar na janela não mostra a frase.
+  await botaoDaVista(pagina, 'Voltar para a planta').click();
+  await pagina.waitForSelector('section.vista-parede', { state: 'detached', timeout: 5_000 });
+  await tocarMm(pagina, 0, -1500);
+  await esperarPainel(pagina);
+  confere(
+    (await pagina.locator('section[aria-label="Janela na parede"]').count()) === 1 &&
+      !(await textoDoPainel(pagina)).includes('Medidas ainda não conferidas'),
+    '30. sem a marca, a planta não mostra a frase',
+  );
+  await pagina.keyboard.press('Escape');
+  await painelSumiu(pagina);
+
+  // 6. "Desfazer" na planta tira a última mudança, que foi a confirmação da vista: as duas marcas voltam.
+  // (A vista não desfaz o que foi feito antes de ela abrir; por isso, a planta.)
+  await pagina.getByRole('button', { name: /^Desfazer/ }).first().click();
+  await pagina.waitForTimeout(300);
+  projeto = await exportarProjeto(pagina);
+  confere(isDeepStrictEqual(marcasDaAbertura(projeto), marcas), '30. "Desfazer" traz as duas marcas de volta');
+});
+
+// 30b. O painel da porta cabe em tela baixa (1180 x 746, o iPad com a barra; e 820 x 1180): com a frase e o teclado,
+// "Abrir para o outro lado" fica inteiro no miolo, sem rolagem, a folha tem 500 px ou mais, e as teclas têm 44 px.
+await bloco('30b painel da porta cabe em tela baixa', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Tela baixa');
+  await salaComAbertura(pagina, 'Porta', -1519);
+  await botaoDaVista(pagina, 'Voltar para a planta').click();
+  await pagina.waitForSelector('section.vista-parede', { state: 'detached', timeout: 5_000 });
+  for (const [largura, altura, captura] of [
+    [1180, 746, 'parede-30b-porta-baixa.png'],
+    [820, 1180, null],
+  ]) {
+    const rotulo = `30b. ${largura}x${altura}`;
+    await pagina.setViewportSize({ width: largura, height: altura });
+    await pagina.waitForTimeout(600);
+    await tocarMm(pagina, -1519, -1500);
+    await esperarPainel(pagina);
+    confere(
+      (await pagina.locator('section[aria-label="Porta na parede"]').count()) === 1,
+      `${rotulo}: tocar na porta na planta abre "Porta na parede"`,
+    );
+    const miolo = await painelDaVista(pagina)
+      .locator('.painel-miolo')
+      .evaluate((el) => {
+        const q = el.getBoundingClientRect();
+        return { sh: el.scrollHeight, ch: el.clientHeight, t: q.top, b: q.bottom };
+      });
+    const botao = await botaoDoPainel(pagina, 'Abrir para o outro lado').boundingBox();
+    const folha = await pagina.locator('.folha-caixa').boundingBox();
+    const teclas = await painelDaVista(pagina)
+      .locator('.tecla')
+      .evaluateAll((els) =>
+        els.map((el) => {
+          const q = el.getBoundingClientRect();
+          return { w: q.width, h: q.height };
+        }),
+      );
+    confere(
+      miolo.sh <= miolo.ch + 1,
+      `${rotulo}: o miolo do painel não rola (scrollHeight ${miolo.sh}, clientHeight ${miolo.ch})`,
+    );
+    confere(
+      botao !== null && botao.y >= miolo.t - 1 && botao.y + botao.height <= miolo.b + 1 && botao.y + botao.height <= altura + 1,
+      `${rotulo}: "Abrir para o outro lado" está inteiro no miolo e na tela (${JSON.stringify(botao)})`,
+    );
+    confere(folha !== null && folha.height >= 500, `${rotulo}: a folha tem 500 px ou mais (${folha?.height})`);
+    confere(
+      teclas.length === 13 && teclas.every((t) => t.w >= 44 && t.h >= 44),
+      `${rotulo}: as 13 teclas têm 44 px ou mais (${teclas.length} teclas, menor ${JSON.stringify(
+        teclas.reduce((m, t) => (t.w * t.h < m.w * m.h ? t : m), teclas[0] ?? { w: 0, h: 0 }),
+      )})`,
+    );
+    if (captura) await capturar(pagina, captura);
+    await pagina.keyboard.press('Escape');
+    confere(await painelSumiu(pagina), `${rotulo}: Esc fecha o painel`);
+  }
 });
 
 await navegador.close();

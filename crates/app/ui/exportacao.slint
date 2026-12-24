@@ -16,6 +16,8 @@ export struct LinhaExportacao {
     pede-ciencia: bool,
     aceito: bool,
     tem-peca: bool,
+    // A linha da furação (FB009) com a ferragem do projeto: leva ao catálogo para conferir.
+    tem-ferragem: bool,
 }
 
 // Os campos principais de um perfil. O resto fica no arquivo JSON do perfil.
@@ -97,6 +99,7 @@ export global Exportacao {
     callback ciente(int, bool);
     callback ciente-todos();
     callback ver-peca(int);
+    callback conferir-ferragem(int);
     callback exportar();
     callback confirmar-nome(string, string);
     callback remover();
@@ -136,6 +139,7 @@ component LinhaDeAchado inherits Rectangle {
     in property <int> indice;
     callback ciente(bool);
     callback ver-peca();
+    callback conferir-ferragem();
     // A altura acompanha o texto da mensagem (mínimo de 56px): nada fica cortado.
     height: max(56px, msg.preferred-height + 16px);
     background: root.linha.nivel == 0 ? #f8e4e0 : root.linha.nivel == 1 ? Paleta.ambar-fundo : Paleta.papel;
@@ -199,6 +203,11 @@ component LinhaDeAchado inherits Rectangle {
                 texto: "Ver peça";
                 altura: 34px;
                 clicado => { root.ver-peca(); }
+            }
+            if root.linha.tem-ferragem: Botao {
+                texto: "Conferir esta ferragem";
+                altura: 34px;
+                clicado => { root.conferir-ferragem(); }
             }
         }
     }
@@ -454,6 +463,7 @@ export component TelaExportacao inherits Dialogo {
                 indice: i;
                 ciente(v) => { Exportacao.ciente(i, v); }
                 ver-peca => { Exportacao.ver-peca(i); }
+                conferir-ferragem => { Exportacao.conferir-ferragem(i); }
             }
         }
     }

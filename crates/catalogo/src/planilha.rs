@@ -146,6 +146,19 @@ pub struct PlanilhaLida {
     pub avisos: Vec<String>,
 }
 
+impl PlanilhaLida {
+    /// Roda de novo a herança (revisão e conferência) contra o catálogo `atual`, para a prévia
+    /// que já estava aberta acompanhar uma mudança feita no catálogo depois da leitura (por
+    /// exemplo, marcar uma ferragem como conferida). Dá o mesmo que ler a planilha de novo contra
+    /// `atual`, inclusive a revisão, porque a herança parte do que a planilha traz e não do
+    /// resultado de uma passagem anterior. Essa igualdade vale para a mudança que a tela faz (a
+    /// conferência no catálogo) e para a planilha que a prévia já lê; se o `atual` mudar de outro
+    /// jeito (outra planilha aplicada), a prévia não deve ser refeita por aqui: a tela descarta.
+    pub fn refazer_heranca(&mut self, atual: &CatalogoDaEmpresa) {
+        herdar_do_atual(&mut self.catalogo, atual);
+    }
+}
+
 // ------------------------------------------------------------------ colunas
 
 struct Coluna {
@@ -974,8 +987,13 @@ fn herdar_do_atual(novo: &mut CatalogoDaEmpresa, atual: &CatalogoDaEmpresa) {
             } else {
                 antes.revisao.saturating_add(1)
             };
-        } else if let Some(ultima) = removidos.remove(&chave) {
-            m.revisao = ultima.saturating_add(1);
+        } else {
+            // Não está em `atual`: entra como item novo, com a revisão que uma leitura nova daria
+            // (a última de quando saiu, mais um, ou 1). Sem isto, a revisão de quando ele estava
+            // no catálogo antigo ficaria para trás.
+            m.revisao = removidos
+                .remove(&chave)
+                .map_or(1, |ultima| ultima.saturating_add(1));
         }
     }
     for i in &mut novo.itens {
@@ -991,8 +1009,13 @@ fn herdar_do_atual(novo: &mut CatalogoDaEmpresa, atual: &CatalogoDaEmpresa) {
             } else {
                 antes.revisao.saturating_add(1)
             };
-        } else if let Some(ultima) = removidos.remove(&chave) {
-            i.revisao = ultima.saturating_add(1);
+        } else {
+            // Não está em `atual`: sai da herança como item novo. A conferência é zerada (um item
+            // novo não traz marca) e a revisão é a que uma leitura nova daria (ver o ramo acima).
+            i.conferido_em = None;
+            i.revisao = removidos
+                .remove(&chave)
+                .map_or(1, |ultima| ultima.saturating_add(1));
         }
     }
     // O que estava no catálogo e saiu: guarda a revisão para o caso de voltar.

@@ -24,6 +24,7 @@ use modelo::{
 };
 
 use super::Sessao;
+use super::conferencia::copia_no_projeto;
 use crate::edicao_movel::insercao::{
     FerramentaDaElevacao, ItensDoVao, VaoNaElevacao, conferir_posicao,
 };
@@ -2565,7 +2566,9 @@ impl Sessao {
         let i = catalogo.item(codigo).ok_or_else(|| {
             ErroEdicao::Catalogo(format!("o código {codigo:?} não está no catálogo"))
         })?;
-        if let Some((id, _)) = self.projeto.itens_ferragem().iter().find(|(_, x)| *x == i) {
+        // A cópia que o projeto já tem vale mesmo com outra conferência: a marca de uma não
+        // faz uma segunda cópia do mesmo código (e não é alterada aqui).
+        if let Some(id) = copia_no_projeto(self.projeto.itens_ferragem(), i) {
             return Ok(id);
         }
         let (id, registro) = self
@@ -2985,12 +2988,7 @@ impl Sessao {
                         if let Some(&id) = itens.get(&i.codigo) {
                             return id;
                         }
-                        let existente = tx
-                            .projeto()
-                            .itens_ferragem()
-                            .iter()
-                            .find(|(_, x)| *x == i)
-                            .map(|(id, _)| id);
+                        let existente = copia_no_projeto(tx.projeto().itens_ferragem(), i);
                         let id = existente.unwrap_or_else(|| tx.inserir(i.clone()));
                         itens.insert(i.codigo.clone(), id);
                         id

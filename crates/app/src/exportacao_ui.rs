@@ -90,6 +90,7 @@ pub fn linha_para_ui(l: &LinhaDaTela) -> LinhaExportacao {
         pede_ciencia: l.pede_ciencia,
         aceito: l.aceito,
         tem_peca: l.chapa.is_some() && l.movel.is_some(),
+        tem_ferragem: l.codigo == "FB009" && l.ferragem.is_some(),
     }
 }
 
@@ -717,6 +718,28 @@ pub fn ligar(ctx: &Ctx) {
     }
     {
         let (ctx, tela) = (ctx.clone(), tela.clone());
+        // "Conferir esta ferragem" (linha da furação, FB009): esconde a exportação e abre o catálogo
+        // na ficha da ferragem do projeto. Ao fechar o catálogo, a exportação volta e confere de novo.
+        g.on_conferir_ferragem(move |i| {
+            agir(&ctx, &tela, |app, t, e| {
+                let id = t
+                    .linhas()
+                    .get(usize::try_from(i).unwrap_or(usize::MAX))
+                    .and_then(|l| l.ferragem);
+                let Some((codigo, nome)) = id
+                    .and_then(|id| e.projeto.sessao.projeto().itens_ferragem().obter(id))
+                    .map(|item| (item.codigo.clone(), item.nome.clone()))
+                else {
+                    return;
+                };
+                app.global::<Exportacao>().set_visivel(false);
+                e.catalogo.abrir_pela_exportacao(&codigo, &nome);
+                crate::catalogo_ui::espelhar(app, &e.catalogo, &e.projeto.sessao);
+            });
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
         g.on_exportar(move || {
             if ctx.com_estado(|e| e.dialogo.is_some()).unwrap_or(true) || ctx.ocupado.replace(true)
             {
@@ -926,6 +949,28 @@ mod testes {
     }
 
     #[test]
+    fn linha_do_fb009_com_ferragem_mostra_o_atalho_de_conferir() {
+        let mut l = LinhaDaTela {
+            nivel: Nivel::Erro,
+            codigo: "FB009",
+            mensagem: "texto".to_owned(),
+            numero_peca: None,
+            chapa: None,
+            movel: None,
+            ferragem: None,
+            chave: "k".to_owned(),
+            pede_ciencia: false,
+            aceito: false,
+            bloqueia: Saidas::default(),
+        };
+        assert!(!linha_para_ui(&l).tem_ferragem);
+        l.ferragem = Some(modelo::Id::novo());
+        assert!(linha_para_ui(&l).tem_ferragem);
+        l.codigo = "FB004";
+        assert!(!linha_para_ui(&l).tem_ferragem);
+    }
+
+    #[test]
     fn linha_vira_modelo_da_interface() {
         let l = LinhaDaTela {
             nivel: Nivel::Aviso,
@@ -934,6 +979,7 @@ mod testes {
             numero_peca: Some("A-01-02".to_owned()),
             chapa: None,
             movel: None,
+            ferragem: None,
             chave: "k".to_owned(),
             pede_ciencia: true,
             aceito: false,

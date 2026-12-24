@@ -8,7 +8,9 @@ use editor::fita::EixoMundo;
 use editor::inferencia::TipoCaptura;
 use editor::{Ferramenta, Modificadores, Sessao};
 use modelo::{Ambiente, Id, Nivel, ObjetoLivre, Transformacao};
-use modelo_livre::{AlvoRef, DVec3, ModeloLivre, caixa_em_mm, de_geometria, para_geometria};
+use modelo_livre::{
+    AlvoRef, DVec3, ModeloLivre, caixa_em_mm, de_geometria, desenho, para_geometria, puxar,
+};
 use vista3d::ReferenciaObjeto;
 
 /// Um tipo de alvo de prova: o nome, os pontos (metros, no objeto) e como reconhecer o alvo pego.
@@ -572,8 +574,8 @@ fn enter_sem_direcao_recusa_e_a_pegada_e_a_caixa_ficam() {
 }
 
 #[test]
-fn enter_com_zero_nao_grava_e_medida_ilegivel_avisa() {
-    // 7b e 7e do contrato, com a caixa inteira escolhida e a partida na ponta (0; 0; 0,72), trava X.
+fn enter_com_zero_nao_grava() {
+    // 7b do contrato: a caixa inteira escolhida, a partida na ponta (0; 0; 0,72), trava X: "0" não grava.
     for (nome, posicao, cota, par) in arranjos() {
         let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
         escolher_tudo(&mut s, id);
@@ -593,9 +595,31 @@ fn enter_com_zero_nao_grava_e_medida_ilegivel_avisa() {
             s.status()
         );
         assert!(s.mover_tem_pegada(), "{nome}: a pegada saiu no zero");
+        assert_eq!(
+            geometria_de(&s, id),
+            antes,
+            "{nome}: o zero mudou a geometria"
+        );
         assert_eq!(s.versao_do_projeto(), versao, "{nome}: o zero gravou");
-        // A caixa com letra não se lê: rodapé "Medida não entendida.", e o Enter não grava.
-        s.fita_digitar('x');
+    }
+}
+
+#[test]
+fn enter_com_medida_ilegivel_avisa_e_nao_grava() {
+    // 7e do contrato: tudo, partida (0; 0; 0,72), trava X, cursor (0,35; 0; 0,72), "5x": rodapé "Medida não
+    // entendida.", e o Enter não grava.
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        escolher_tudo(&mut s, id);
+        let versao = s.versao_do_projeto();
+        let antes = geometria_de(&s, id);
+        pegar_a_ponta_do_topo(&mut s, id);
+        s.alternar_trava_na_edicao(EixoMundo::X);
+        let frente = pixel_do_ponto(&mut s, id, v(0.35, 0.0, 0.72));
+        s.fita_mover(frente.0, frente.1);
+        for c in "5x".chars() {
+            s.fita_digitar(c);
+        }
         assert!(
             s.status().contains("Medida não entendida."),
             "{nome}: a caixa ilegível não avisou: {}",
@@ -635,6 +659,610 @@ fn enter_com_a_caixa_vazia_vale_como_o_clique_no_cursor() {
             s.versao_do_projeto(),
             versao + 1,
             "{nome}: não foi um passo"
+        );
+    }
+}
+
+// ---- Provas do movimento (passo 8 do contrato 2D-4) ----
+
+/// Os vértices do objeto, em metros, como estão na geometria.
+fn vertices_do_objeto(s: &Sessao, id: Id<ObjetoLivre>) -> Vec<DVec3> {
+    let m = de_geometria(&geometria_de(s, id)).unwrap().0;
+    m.modelo().vertices.values().map(|x| x.p).collect()
+}
+
+/// Cada vértice de `antes` tem um igual a ele mais `delta` em `depois` (1e-9 m), e os dois têm a mesma contagem.
+fn deslocados(antes: &[DVec3], depois: &[DVec3], delta: DVec3) -> bool {
+    antes.len() == depois.len()
+        && antes
+            .iter()
+            .all(|a| depois.iter().any(|d| (*d - (*a + delta)).length() < 1e-9))
+}
+
+/// Os vértices da segunda caixa de `duas_caixas` (x acima de 0,65 m) de `antes` existem em `depois` deslocados por
+/// `delta`: só ela anda, e a primeira não pode ser comparada com o deslocamento.
+fn segunda_andou(antes: &[DVec3], depois: &[DVec3], delta: DVec3) -> bool {
+    antes
+        .iter()
+        .filter(|a| a.x > 0.65)
+        .all(|a| depois.iter().any(|d| (*d - (*a + delta)).length() < 1e-9))
+}
+
+/// O grupo de cada face, como texto (`-` quando não há grupo).
+fn grupos_de_faces(s: &Sessao, id: Id<ObjetoLivre>) -> Vec<String> {
+    let m = de_geometria(&geometria_de(s, id)).unwrap().0;
+    m.modelo()
+        .faces
+        .values()
+        .map(|f| match f.group {
+            Some(g) => format!("{g:?}"),
+            None => "-".to_owned(),
+        })
+        .collect()
+}
+
+/// Pega o ponto `p` (metros) com o Mover, sem trava: confere que a captura é a Ponta pedida. Devolve o pixel.
+fn pegar_em(s: &mut Sessao, id: Id<ObjetoLivre>, p: DVec3) -> (f64, f64) {
+    let q = pixel_do_ponto(s, id, p);
+    s.definir_ferramenta(Ferramenta::Mover);
+    s.fita_mover(q.0, q.1);
+    s.clicar_em(0, q.0, q.1, Modificadores::default());
+    assert!(s.mover_tem_pegada(), "a partida em {p:?} não foi marcada");
+    q
+}
+
+/// Uma caixa solta de `w x d x h` metros em `o`, feita como o desenho do usuário: o retângulo e o puxar.
+fn caixa_solta(m: &mut ModeloLivre, o: DVec3, w: f64, d: f64, h: f64) {
+    let r = [o, o + v(w, 0.0, 0.0), o + v(w, d, 0.0), o + v(0.0, d, 0.0)];
+    let f = desenho::desenhar_retangulo(m, None, r, None).unwrap().faces[0];
+    let sinal = m.modelo().normal(f).z.signum();
+    puxar::puxar(m, f, h * sinal, None).unwrap();
+}
+
+/// Duas caixas soltas de 600 mm: a primeira de x 0 a 0,6 e a segunda de x 0,7 a 1,3 (encostam se a segunda andar 0,1).
+fn duas_caixas() -> ModeloLivre {
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0), 0.6, 0.6, 0.6);
+    caixa_solta(&mut m, v(0.7, 0.0, 0.0), 0.6, 0.6, 0.6);
+    m
+}
+
+/// Escolhe a segunda caixa de `duas_caixas` inteira: três cliques no topo dela (18 alvos).
+fn escolher_a_segunda(s: &mut Sessao, id: Id<ObjetoLivre>) {
+    let topo = pixel_do_ponto(s, id, v(1.0, 0.3, 0.6));
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    s.fita_mover(topo.0, topo.1);
+    for k in 1..=3 {
+        s.clicar_na_edicao_livre(topo, Modificadores::default(), k);
+    }
+    assert_eq!(
+        s.escolhidos_livres().len(),
+        18,
+        "a segunda caixa não ficou toda escolhida"
+    );
+    s.definir_ferramenta(Ferramenta::Mover);
+}
+
+/// O id da cena do objeto (o que o arrasto recebe como imagem sob o cursor).
+fn id_na_cena(s: &mut Sessao, id: Id<ObjetoLivre>) -> u32 {
+    s.cena()
+        .id_de(ReferenciaObjeto::ModeloLivre { objeto: id })
+        .expect("o modelo livre está na cena")
+}
+
+#[test]
+fn prova_1_caixa_inteira_com_a_trava_x_e_500_com_um_passo() {
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        escolher_tudo(&mut s, id);
+        let versao = s.versao_do_projeto();
+        let geometria_antes = geometria_de(&s, id);
+        let antes = vertices_do_objeto(&s, id);
+        pegar_a_ponta_do_topo(&mut s, id);
+        s.alternar_trava_na_edicao(EixoMundo::X);
+        let frente = pixel_do_ponto(&mut s, id, v(0.35, 0.0, 0.72));
+        s.fita_mover(frente.0, frente.1);
+        for c in "500".chars() {
+            s.fita_digitar(c);
+        }
+        assert_eq!(
+            s.previa_do_desenho_livre().len(),
+            12,
+            "{nome}: a prévia da caixa inteira não tem 12 linhas"
+        );
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("Movido 500 mm."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert_eq!(
+            s.versao_do_projeto(),
+            versao + 1,
+            "{nome}: não foi um passo"
+        );
+        let depois = vertices_do_objeto(&s, id);
+        assert!(
+            deslocados(&antes, &depois, v(0.5, 0.0, 0.0)),
+            "{nome}: nem toda ponta andou +0,5 em X"
+        );
+        assert!(
+            (volume_do_objeto(&s, id) - 0.241920).abs() < 1e-6,
+            "{nome}: o volume mudou"
+        );
+        assert_eq!(s.escolhidos_livres().len(), 18, "{nome}: a escolha mudou");
+        assert!(
+            s.previa_do_desenho_livre().is_empty(),
+            "{nome}: a prévia ficou depois de gravar"
+        );
+        let geometria_depois = geometria_de(&s, id);
+        s.desfazer();
+        assert_eq!(geometria_de(&s, id), geometria_antes, "{nome}: o desfazer");
+        s.refazer();
+        assert_eq!(geometria_de(&s, id), geometria_depois, "{nome}: o refazer");
+    }
+}
+
+#[test]
+fn prova_1_os_destinos_sem_digitar_seguem_a_trava_e_o_cursor() {
+    for (nome, posicao, cota, par) in arranjos() {
+        // 1b: com a trava X, o cursor (0,6; 0,56; 0,72) projeta no eixo: Δ (0,6; 0; 0), não (0,6; 0,56; 0).
+        {
+            let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+            escolher_tudo(&mut s, id);
+            let antes = vertices_do_objeto(&s, id);
+            pegar_a_ponta_do_topo(&mut s, id);
+            s.alternar_trava_na_edicao(EixoMundo::X);
+            let q = pixel_do_ponto(&mut s, id, v(0.6, 0.56, 0.72));
+            s.fita_mover(q.0, q.1);
+            assert!(
+                s.captura_livre().is_some_and(|c| c.projetada),
+                "{nome} 1b: a captura não foi projetada no eixo"
+            );
+            s.clicar_em(0, q.0, q.1, Modificadores::default());
+            assert!(
+                s.status().contains("Movido 600 mm."),
+                "{nome} 1b: {}",
+                s.status()
+            );
+            assert!(
+                deslocados(&antes, &vertices_do_objeto(&s, id), v(0.6, 0.0, 0.0)),
+                "{nome} 1b: o Δ não foi (0,6; 0; 0)"
+            );
+        }
+        // 1c: trava X, cursor do lado negativo (−0,3; 0; 0,72), digita 500: Δ (−0,5; 0; 0).
+        {
+            let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+            escolher_tudo(&mut s, id);
+            let antes = vertices_do_objeto(&s, id);
+            pegar_a_ponta_do_topo(&mut s, id);
+            s.alternar_trava_na_edicao(EixoMundo::X);
+            let q = pixel_do_ponto(&mut s, id, v(-0.3, 0.0, 0.72));
+            s.fita_mover(q.0, q.1);
+            for c in "500".chars() {
+                s.fita_digitar(c);
+            }
+            s.enter_do_rodape();
+            assert!(
+                s.status().contains("Movido 500 mm."),
+                "{nome} 1c: {}",
+                s.status()
+            );
+            assert!(
+                deslocados(&antes, &vertices_do_objeto(&s, id), v(-0.5, 0.0, 0.0)),
+                "{nome} 1c: o sentido não foi o contrário"
+            );
+        }
+        // 1d: sem trava, cursor (0,6; 0,56; 0,72) na ponta: Δ (0,6; 0,56; 0).
+        {
+            let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+            escolher_tudo(&mut s, id);
+            let antes = vertices_do_objeto(&s, id);
+            pegar_a_ponta_do_topo(&mut s, id);
+            let q = pixel_do_ponto(&mut s, id, v(0.6, 0.56, 0.72));
+            s.fita_mover(q.0, q.1);
+            assert_eq!(
+                s.captura_livre().map(|c| c.tipo),
+                Some(TipoCaptura::Ponta),
+                "{nome} 1d: a captura não é Ponta"
+            );
+            s.clicar_em(0, q.0, q.1, Modificadores::default());
+            assert!(
+                s.status().contains("Movido 820,7 mm."),
+                "{nome} 1d: {}",
+                s.status()
+            );
+            assert!(
+                deslocados(&antes, &vertices_do_objeto(&s, id), v(0.6, 0.56, 0.0)),
+                "{nome} 1d: o Δ não foi (0,6; 0,56; 0)"
+            );
+        }
+    }
+}
+
+#[test]
+fn prova_2_topo_com_trava_z_e_100_e_depois_230_pelo_clique() {
+    for (nome, posicao, cota, par) in arranjos() {
+        // Digita 100: o volume passa a 0,275520 m³.
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        escolher_o_topo(&mut s, id);
+        pegar_a_ponta_do_topo(&mut s, id);
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        let alto = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.95));
+        s.fita_mover(alto.0, alto.1);
+        for c in "100".chars() {
+            s.fita_digitar(c);
+        }
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("Movido 100 mm."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert!(
+            (volume_do_objeto(&s, id) - 0.275520).abs() < 1e-6,
+            "{nome}: volume {}",
+            volume_do_objeto(&s, id)
+        );
+        // Pelo clique: o topo vai a 230 mm, e o volume a 0,319200 m³.
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        escolher_o_topo(&mut s, id);
+        pegar_a_ponta_do_topo(&mut s, id);
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        let alto = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.95));
+        s.fita_mover(alto.0, alto.1);
+        s.clicar_em(0, alto.0, alto.1, Modificadores::default());
+        assert!(
+            s.status().contains("Movido 230 mm."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert!(
+            (volume_do_objeto(&s, id) - 0.319200).abs() < 1e-6,
+            "{nome}: volume do clique {}",
+            volume_do_objeto(&s, id)
+        );
+    }
+}
+
+#[test]
+fn prova_3_aresta_sem_escolha_com_trava_y_e_200_some_a_escolha_temporaria() {
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        let meio = pixel_do_ponto(&mut s, id, v(0.3, 0.0, 0.72));
+        s.definir_ferramenta(Ferramenta::Mover);
+        s.fita_mover(meio.0, meio.1);
+        assert!(
+            !s.pegos_para_mover().is_empty(),
+            "{nome}: nada sob o cursor na aresta do meio"
+        );
+        s.clicar_em(0, meio.0, meio.1, Modificadores::default());
+        assert!(s.mover_tem_pegada(), "{nome}: a aresta não foi pega");
+        assert_eq!(
+            s.captura_livre().map(|c| c.tipo),
+            Some(TipoCaptura::Meio),
+            "{nome}: a partida não é Meio"
+        );
+        s.alternar_trava_na_edicao(EixoMundo::Y);
+        let alto = pixel_do_ponto(&mut s, id, v(0.3, 0.2, 0.72));
+        s.fita_mover(alto.0, alto.1);
+        for c in "200".chars() {
+            s.fita_digitar(c);
+        }
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("Movido 200 mm."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert!(
+            (volume_do_objeto(&s, id) - 0.198720).abs() < 1e-6,
+            "{nome}: volume {}",
+            volume_do_objeto(&s, id)
+        );
+        assert!(
+            s.escolhidos_livres().is_empty(),
+            "{nome}: a temporária virou escolha"
+        );
+        assert!(s.pegos_para_mover().is_empty(), "{nome}: sobrou pegada");
+    }
+}
+
+#[test]
+fn prova_7c_e_7d_sentido_contrario_e_mesmo_ponto() {
+    for (nome, posicao, cota, par) in arranjos() {
+        // 7c: tudo, sem trava, cursor (−0,3; 0; 0,72) e "−200": Δ (+0,2; 0; 0).
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        escolher_tudo(&mut s, id);
+        let antes = vertices_do_objeto(&s, id);
+        pegar_a_ponta_do_topo(&mut s, id);
+        let q = pixel_do_ponto(&mut s, id, v(-0.3, 0.0, 0.72));
+        s.fita_mover(q.0, q.1);
+        for c in "-200".chars() {
+            s.fita_digitar(c);
+        }
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("Movido 200 mm."),
+            "{nome} 7c: {}",
+            s.status()
+        );
+        assert!(
+            deslocados(&antes, &vertices_do_objeto(&s, id), v(0.2, 0.0, 0.0)),
+            "{nome} 7c: o sinal negativo não foi o contrário"
+        );
+        // 7d: topo, o clique no mesmo pixel da partida: distância zero, a pegada fica e nada grava.
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        escolher_o_topo(&mut s, id);
+        let versao = s.versao_do_projeto();
+        let q = pegar_a_ponta_do_topo(&mut s, id);
+        s.clicar_em(0, q.0, q.1, Modificadores::default());
+        assert!(
+            s.status().contains("A distância é zero: nada foi movido."),
+            "{nome} 7d: {}",
+            s.status()
+        );
+        assert!(s.mover_tem_pegada(), "{nome} 7d: a pegada saiu");
+        assert_eq!(s.versao_do_projeto(), versao, "{nome} 7d: gravou");
+    }
+}
+
+#[test]
+fn prova_5_a_segunda_caixa_encosta_na_primeira_e_ganha_grupo_proprio() {
+    for (nome, posicao, cota, par) in arranjos() {
+        // Partida (0,7; 0; 0,6) e clique em (0,6; 0; 0,6): Δ (−0,1; 0; 0).
+        let (mut s, id) = sessao(posicao, cota, par, &duas_caixas());
+        escolher_a_segunda(&mut s, id);
+        let versao = s.versao_do_projeto();
+        let antes = vertices_do_objeto(&s, id);
+        let grupos_antes = grupos_de_faces(&s, id);
+        assert_eq!(
+            grupos_antes.iter().filter(|g| *g == "-").count(),
+            12,
+            "{nome}: grupos de antes"
+        );
+        pegar_em(&mut s, id, v(0.7, 0.0, 0.6));
+        assert_eq!(
+            s.captura_livre().map(|c| c.tipo),
+            Some(TipoCaptura::Ponta),
+            "{nome}: partida não é Ponta"
+        );
+        let destino = pixel_do_ponto(&mut s, id, v(0.6, 0.0, 0.6));
+        s.fita_mover(destino.0, destino.1);
+        s.clicar_em(0, destino.0, destino.1, Modificadores::default());
+        assert!(
+            s.status().contains("Movido 100 mm."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert_eq!(
+            s.versao_do_projeto(),
+            versao + 1,
+            "{nome}: não foi um passo"
+        );
+        let depois = vertices_do_objeto(&s, id);
+        // A primeira caixa (x até 0,6) não muda: todos os vértices dela continuam lá.
+        let primeira: Vec<DVec3> = antes
+            .iter()
+            .copied()
+            .filter(|p| p.x <= 0.6 + 1e-9)
+            .collect();
+        assert!(
+            primeira
+                .iter()
+                .all(|a| depois.iter().any(|d| (*d - *a).length() < 1e-9)),
+            "{nome}: a primeira caixa mudou"
+        );
+        // A segunda andou −0,1 em X, encosta na primeira e fica num grupo próprio (6 faces, todas com o mesmo grupo).
+        let grupos = grupos_de_faces(&s, id);
+        assert_eq!(
+            grupos.iter().filter(|g| *g == "-").count(),
+            6,
+            "{nome}: a primeira caixa mudou de grupo"
+        );
+        let com_grupo: Vec<&String> = grupos.iter().filter(|g| *g != "-").collect();
+        assert_eq!(
+            com_grupo.len(),
+            6,
+            "{nome}: a segunda caixa não tem 6 faces com grupo"
+        );
+        assert!(
+            com_grupo.iter().all(|g| *g == com_grupo[0]),
+            "{nome}: grupos diferentes na segunda"
+        );
+        assert!(
+            (volume_do_objeto(&s, id) - 0.432).abs() < 1e-6,
+            "{nome}: volume {}",
+            volume_do_objeto(&s, id)
+        );
+        assert_eq!(s.escolhidos_livres().len(), 18, "{nome}: a escolha mudou");
+        // Desfazer devolve a posição e o grupo.
+        s.desfazer();
+        assert!(
+            grupos_de_faces(&s, id).iter().all(|g| g == "-"),
+            "{nome}: o desfazer não voltou o grupo"
+        );
+        assert!(
+            antes.len() == vertices_do_objeto(&s, id).len()
+                && deslocados(&antes, &vertices_do_objeto(&s, id), v(0.0, 0.0, 0.0)),
+            "{nome}: o desfazer não voltou a posição"
+        );
+        // O mesmo com a trava X, cursor (0,6; 0; 0,6) e 100: igual.
+        let (mut s, id) = sessao(posicao, cota, par, &duas_caixas());
+        escolher_a_segunda(&mut s, id);
+        pegar_em(&mut s, id, v(0.7, 0.0, 0.6));
+        s.alternar_trava_na_edicao(EixoMundo::X);
+        let destino = pixel_do_ponto(&mut s, id, v(0.6, 0.0, 0.6));
+        s.fita_mover(destino.0, destino.1);
+        for c in "100".chars() {
+            s.fita_digitar(c);
+        }
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("Movido 100 mm."),
+            "{nome} trava: {}",
+            s.status()
+        );
+        assert!(
+            (volume_do_objeto(&s, id) - 0.432).abs() < 1e-6,
+            "{nome} trava: volume {}",
+            volume_do_objeto(&s, id)
+        );
+    }
+}
+
+#[test]
+fn prova_6_arrasto_move_do_aperto_a_soltura() {
+    for (nome, posicao, cota, par) in arranjos() {
+        // Aperto em (0,7; 0; 0,6) e soltura em (1,3; 0; 0,6): Δ (+0,6; 0; 0).
+        let (mut s, id) = sessao(posicao, cota, par, &duas_caixas());
+        escolher_a_segunda(&mut s, id);
+        let cid = id_na_cena(&mut s, id);
+        let antes = vertices_do_objeto(&s, id);
+        let aperto = pixel_do_ponto(&mut s, id, v(0.7, 0.0, 0.6));
+        let solto = pixel_do_ponto(&mut s, id, v(1.3, 0.0, 0.6));
+        s.fita_mover(aperto.0, aperto.1);
+        s.desenho_apertar(aperto);
+        s.fita_mover(solto.0, solto.1);
+        s.soltar_com_desenho(cid, aperto, solto, Modificadores::default(), 4.0);
+        assert!(
+            s.status().contains("Movido 600 mm."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert!(
+            segunda_andou(&antes, &vertices_do_objeto(&s, id), v(0.6, 0.0, 0.0)),
+            "{nome}: o arrasto não moveu +0,6"
+        );
+    }
+}
+
+#[test]
+fn prova_6_arrasto_curto_nao_pega_e_o_clique_seguinte_grava() {
+    for (nome, posicao, cota, par) in arranjos() {
+        // Apertar em (0,7; 0; 0,6) e soltar 3 px ao lado: não é arrasto, então o soltar pega a ponta e não grava.
+        let (mut s, id) = sessao(posicao, cota, par, &duas_caixas());
+        escolher_a_segunda(&mut s, id);
+        let cid = id_na_cena(&mut s, id);
+        let versao = s.versao_do_projeto();
+        let aperto = pixel_do_ponto(&mut s, id, v(0.7, 0.0, 0.6));
+        let solto = (aperto.0 + 3.0, aperto.1);
+        s.fita_mover(aperto.0, aperto.1);
+        s.desenho_apertar(aperto);
+        s.fita_mover(solto.0, solto.1);
+        s.soltar_com_desenho(cid, aperto, solto, Modificadores::default(), 4.0);
+        assert_eq!(
+            s.versao_do_projeto(),
+            versao,
+            "{nome}: o soltar curto gravou"
+        );
+        assert!(
+            !s.desenho_esperando_inicio(),
+            "{nome}: o soltar curto não marcou a partida"
+        );
+        let destino = pixel_do_ponto(&mut s, id, v(0.6, 0.0, 0.6));
+        s.fita_mover(destino.0, destino.1);
+        s.clicar_em(0, destino.0, destino.1, Modificadores::default());
+        assert!(
+            s.status().contains("Movido 100 mm."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert_eq!(
+            s.versao_do_projeto(),
+            versao + 1,
+            "{nome}: o clique seguinte não gravou uma vez"
+        );
+    }
+}
+
+#[test]
+fn prova_6_arrasto_com_partida_vale_so_o_soltar() {
+    for (nome, posicao, cota, par) in arranjos() {
+        // Partida por clique em (0,7; 0; 0,6); depois, aperto em (1,3; 0; 0,6) e soltura em (0,6; 0; 0,6): Δ (−0,1; 0; 0),
+        // e não +0,6.
+        let (mut s, id) = sessao(posicao, cota, par, &duas_caixas());
+        escolher_a_segunda(&mut s, id);
+        let cid = id_na_cena(&mut s, id);
+        let antes = vertices_do_objeto(&s, id);
+        pegar_em(&mut s, id, v(0.7, 0.0, 0.6));
+        let aperto = pixel_do_ponto(&mut s, id, v(1.3, 0.0, 0.6));
+        let solto = pixel_do_ponto(&mut s, id, v(0.6, 0.0, 0.6));
+        s.fita_mover(aperto.0, aperto.1);
+        s.desenho_apertar(aperto);
+        s.fita_mover(solto.0, solto.1);
+        s.soltar_com_desenho(cid, aperto, solto, Modificadores::default(), 4.0);
+        assert!(
+            s.status().contains("Movido 100 mm."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert!(
+            segunda_andou(&antes, &vertices_do_objeto(&s, id), v(-0.1, 0.0, 0.0)),
+            "{nome}: o arrasto não usou o soltar como chegada"
+        );
+    }
+}
+
+#[test]
+fn prova_6_arrasto_no_vazio_pega_o_que_esta_no_soltar() {
+    // Sem nada escolhido, apertar no vazio não pega nada; soltar sobre a face de cima da primeira caixa pega essa face.
+    // É o que a Linha faz: não é para corrigir.
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &duas_caixas());
+        let cid = id_na_cena(&mut s, id);
+        let versao = s.versao_do_projeto();
+        let geometria = geometria_de(&s, id);
+        s.definir_ferramenta(Ferramenta::Mover);
+        let aperto = (5.0, 5.0);
+        let solto = pixel_do_ponto(&mut s, id, v(0.3, 0.3, 0.6));
+        s.fita_mover(aperto.0, aperto.1);
+        s.desenho_apertar(aperto);
+        s.fita_mover(solto.0, solto.1);
+        s.soltar_com_desenho(cid, aperto, solto, Modificadores::default(), 4.0);
+        assert!(
+            s.mover_tem_pegada(),
+            "{nome}: o soltar sobre a face não pegou"
+        );
+        assert!(
+            s.pegos_para_mover()
+                .iter()
+                .any(|a| matches!(a, AlvoRef::Face(_))),
+            "{nome}: o que foi pego não é a face"
+        );
+        assert_eq!(s.versao_do_projeto(), versao, "{nome}: gravou");
+        assert_eq!(geometria_de(&s, id), geometria, "{nome}: a geometria mudou");
+    }
+}
+
+#[test]
+fn prova_6_arrasto_curto_em_mm_de_verdade_move_os_dez_centimetros() {
+    // 6b do contrato: aperto em (0,7; 0; 0,6) e soltura em (0,6; 0; 0,6), mais de 4 px um do outro: Δ (−0,1; 0; 0).
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &duas_caixas());
+        escolher_a_segunda(&mut s, id);
+        let cid = id_na_cena(&mut s, id);
+        let antes = vertices_do_objeto(&s, id);
+        let aperto = pixel_do_ponto(&mut s, id, v(0.7, 0.0, 0.6));
+        let solto = pixel_do_ponto(&mut s, id, v(0.6, 0.0, 0.6));
+        let distancia = (aperto.0 - solto.0).hypot(aperto.1 - solto.1);
+        // Acima do limiar do arrasto (4 px): é arrasto. Medido nos seis arranjos: 33,8 a 39,5 px.
+        assert!(
+            distancia > 4.0,
+            "{nome}: o aperto e a soltura estão a {distancia:.1} px, abaixo do limiar do arrasto"
+        );
+        s.fita_mover(aperto.0, aperto.1);
+        s.desenho_apertar(aperto);
+        s.fita_mover(solto.0, solto.1);
+        s.soltar_com_desenho(cid, aperto, solto, Modificadores::default(), 4.0);
+        assert!(
+            s.status().contains("Movido 100 mm."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert!(
+            segunda_andou(&antes, &vertices_do_objeto(&s, id), v(-0.1, 0.0, 0.0)),
+            "{nome}: o Δ não foi (−0,1; 0; 0)"
         );
     }
 }

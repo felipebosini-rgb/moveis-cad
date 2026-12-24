@@ -132,7 +132,9 @@ pub fn etiquetas_da_prancha_do_caderno(prancha: &Prancha) -> Option<EtiquetasDeC
 
 fn texto_do_modo(etiquetas: EtiquetasDeComodo) -> &'static str {
     match etiquetas {
-        EtiquetasDeComodo::Caderno | EtiquetasDeComodo::Ambiente => MODO_CADERNO_PLANTA,
+        EtiquetasDeComodo::Caderno
+        | EtiquetasDeComodo::Ambiente
+        | EtiquetasDeComodo::SoAmbienteSemComodo => MODO_CADERNO_PLANTA,
         EtiquetasDeComodo::PisoDoCaderno => MODO_CADERNO_PISO,
     }
 }

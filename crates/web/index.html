@@ -78,6 +78,7 @@
             font-size: 17px;
             cursor: pointer;
             overflow: hidden;
+            border: 0;
         }
         .botao.secundario {
             background: transparent;
@@ -358,14 +359,13 @@
         .faixas-folha {
             position: absolute;
             top: 8px;
-            left: 50%;
-            transform: translateX(-50%);
+            left: 8px;
             z-index: 1;
             display: flex;
             flex-direction: column;
             gap: 6px;
             width: max-content;
-            max-width: calc(100% - 16px);
+            max-width: min(420px, calc(100% - 16px));
             pointer-events: none;
         }
         .faixa-folha {
@@ -413,6 +413,81 @@
         }
         /* Os alvos de toque da folha têm pelo menos 44 px (os botões já têm; a espessura também). */
         .croqui-barra .botao { min-height: 44px; }
+        /* Cotas, rótulos de cômodo e painéis do croqui (T1, PR 5b). Cores do :root; alvos de toque de 44 px. */
+        .ferramentas { display: flex; flex-wrap: wrap; gap: 6px; }
+        /* Botões da barra: mesma fonte, padding de 12 px, e sem a borda que o navegador põe por padrão. */
+        .croqui-barra button, .croqui-barra select { font: inherit; padding: 0 12px; }
+        .ferramentas .ferramenta { border: 0; }
+        .ferramentas .ferramenta { min-width: 44px; min-height: 44px; }
+        .ferramentas .ferramenta[aria-checked="true"] { background: var(--azul); color: var(--creme); }
+        .cota { cursor: default; }
+        .cota-linha, .cota-tracos { stroke: var(--texto); stroke-width: 1.2; fill: none; }
+        .cota-valor { font-size: 18px; fill: var(--texto); stroke: #fff; stroke-width: 4px; paint-order: stroke; stroke-linejoin: round; }
+        /* A cota que o painel corrige: linha de 3 px e texto na cor de destaque (o mesmo vermelho do contorno do item). */
+        .cota-edicao .cota-linha, .cota-edicao .cota-tracos { stroke: #b3261e; stroke-width: 3; }
+        .cota-edicao .cota-valor { fill: #b3261e; }
+        .item-selecionado { fill: none; stroke: #b3261e; stroke-width: 3; stroke-linejoin: round; }
+        .cota-fundo { fill: #fff; stroke: var(--azul); stroke-width: 1; }
+        .cota-cadeado rect { fill: var(--azul); }
+        .cota-cadeado path { fill: none; stroke: var(--azul); stroke-width: 1.4; }
+        .cota-alerta { fill: none; stroke: #b45309; stroke-width: 2; stroke-dasharray: 4 2; }
+        .cota-conferir .cota-linha, .cota-conferir .cota-tracos { stroke: #b45309; stroke-dasharray: 5 3; }
+        .cota-conferir .cota-valor { fill: #b45309; }
+        .rotulo-nome { font-size: 15px; fill: #3d3d38; }
+        .rotulo-area { font-size: 13px; fill: #5a5a55; }
+        /* S7: a cota que a última correção mudou: linha de 3 px e texto em --azul (o único :root com contraste no
+           branco; --ouro fica abaixo de 3:1). Sem círculo: o círculo caía na parede. */
+        .cota-destacada:not(.cota-edicao) .cota-linha, .cota-destacada:not(.cota-edicao) .cota-tracos { stroke: var(--azul); stroke-width: 3; }
+        .cota-destacada:not(.cota-edicao) .cota-valor { fill: var(--azul); }
+        /* S6: o valor que o painel ainda não recebeu (recém-aberto, ou o campo vazio "–"): cinza. */
+        .painel-cinza { color: #6b6b66; }
+        /* O painel fica sobre a folha, do lado oposto ao item (classes da folha). Só o miolo rola; as ações ficam
+           no rodapé, sempre à vista. */
+        .painel-croqui {
+            position: absolute;
+            right: 8px;
+            bottom: 8px;
+            left: auto;
+            top: auto;
+            z-index: 2;
+            width: min(440px, calc(100% - 16px));
+            max-height: calc(100% - 16px);
+            overflow: hidden;
+            box-sizing: border-box;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            padding: 12px;
+            background: #fff;
+            border: 1px solid #d8d2c4;
+            border-radius: 12px;
+            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+        }
+        .painel-croqui.painel-esquerda { left: 8px; right: auto; }
+        .painel-croqui.painel-em-cima { top: 8px; bottom: auto; }
+        .painel-miolo { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1 1 auto; overflow-y: auto; }
+        .painel-rodape { flex: 0 0 auto; }
+        .botao-perigo { background: #9b2c2c; color: #fff; border-color: #9b2c2c; }
+        .painel-titulo { margin: 0; font-size: 19px; }
+        .painel-atual, .painel-novo, .painel-frase, .painel-aviso, .painel-pergunta p, .painel-rotulo { margin: 0; font-size: 17px; }
+        .painel-rotulo { color: #5a5a55; font-size: 15px; }
+        .painel-erro { margin: 0; color: #9b2c2c; font-size: 17px; font-weight: 600; }
+        .painel-check { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 17px; }
+        .painel-check input { width: 26px; height: 26px; }
+        .painel-acoes { display: flex; flex-wrap: wrap; gap: 8px; }
+        .painel-entrada { display: flex; flex-direction: column; gap: 8px; }
+        .painel-acoes .botao { min-height: 44px; }
+        .teclado-medida { display: grid; grid-template-columns: repeat(3, minmax(44px, 1fr)); gap: 8px; }
+        .tecla { min-height: 44px; min-width: 44px; font-size: 20px; border: 1px solid #d8d2c4; border-radius: 8px; background: #fff; color: var(--texto); }
+        .tecla-larga { grid-column: 1 / -1; }
+        .campos-medida { display: flex; gap: 8px; }
+        .campo-medida { flex: 1 1 0; min-height: 44px; display: flex; flex-direction: column; align-items: flex-start; padding: 4px 8px; border: 2px solid #d8d2c4; border-radius: 8px; background: #fff; font-size: 14px; }
+        .campo-medida.ativo { border-color: var(--azul); }
+        .campo-medida strong { font-size: 28px; font-weight: 700; }
+        .numero-do-painel { font-size: 28px; font-weight: 700; }
+        .escolhas { display: flex; flex-wrap: wrap; gap: 8px; }
+        .escolha { min-width: 44px; min-height: 44px; padding: 0 10px; border: 2px solid var(--azul); border-radius: 8px; background: #fff; color: var(--azul); font-size: 17px; }
+        .escolha[aria-pressed="true"] { background: var(--azul); color: var(--creme); }
         .rodape {
             position: fixed;
             left: 0;

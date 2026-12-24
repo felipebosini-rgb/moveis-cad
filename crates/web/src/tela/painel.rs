@@ -1,0 +1,618 @@
+//! Os painéis da folha do croqui (T1, PR 5b): corrigir uma medida (com o teclado próprio e a confirmação do que
+//! mais muda), a porta, a janela ou o vão, a parede (apagar), a confirmação de apagar e a parede nova. A folha
+//! guarda o estado e executa as ações (`Acao`); aqui só se desenha e se devolve o que a pessoa tocou.
+//!
+//! Cada painel tem um miolo, que rola, e um rodapé com as ações, que fica sempre à vista. O lado em que ele
+//! aparece sobre a folha vem de `ct::posicao_do_painel` (decidido quando o painel abre).
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use croqui::itens::Item;
+use croqui::medidas::{Cota, Previa, Trava};
+use leptos::html;
+use leptos::prelude::*;
+use modelo::{Abertura, Id, Parede, TipoAbertura};
+use wasm_bindgen::JsCast;
+use web_sys::Element;
+
+use crate::croqui_tela::{
+    self as ct, AVISO_DA_TRAVA_QUE_NAO_CASA, CampoDeValor, Ferramenta, PosicaoDoPainel,
+    TeclaDoValor,
+};
+
+/// O painel aberto sobre a folha. Cada um guarda a revisão do projeto em que foi aberto: uma mudança de outro
+/// caminho (desfazer, recuperação) fecha o painel.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Painel {
+    /// Corrigir uma cota. `pergunta`: a prévia que espera a confirmação do que mais muda. Uma cota que não se
+    /// corrige aqui (travada, conferir ou livre sem edição) mostra só a explicação (ver `medida_partes`).
+    Medida {
+        rev: u64,
+        cota: Cota,
+        campo: CampoDeValor,
+        travar: bool,
+        erro: Option<String>,
+        pergunta: Option<Previa>,
+    },
+    /// Porta, janela ou vão já na parede. Os campos são largura, altura e peitoril (nesta ordem).
+    Abertura {
+        rev: u64,
+        id: Id<Abertura>,
+        tipo: TipoAbertura,
+        campos: Vec<CampoDeValor>,
+        ativo: usize,
+        erro: Option<String>,
+    },
+    /// Parede tocada, com a ferramenta Parede.
+    Parede {
+        rev: u64,
+        id: Id<Parede>,
+        espessura: f64,
+    },
+    /// O que sai junto ao apagar, antes de confirmar.
+    Apagar {
+        rev: u64,
+        item: Item,
+        frases: Vec<String>,
+    },
+    /// A parede nova: espessura e altura da próxima parede que o traço criar.
+    NovaParede,
+}
+
+impl Painel {
+    /// A revisão em que o painel foi aberto (`None` para a parede nova, que não depende do projeto).
+    pub(super) fn rev(&self) -> Option<u64> {
+        match self {
+            Painel::Medida { rev, .. }
+            | Painel::Abertura { rev, .. }
+            | Painel::Parede { rev, .. }
+            | Painel::Apagar { rev, .. } => Some(*rev),
+            Painel::NovaParede => None,
+        }
+    }
+
+    /// O campo numérico que o teclado mexe agora (`None` se o painel não tem campo, ou se a cota não se corrige
+    /// aqui).
+    pub(super) fn campo_ativo_mut(&mut self) -> Option<&mut CampoDeValor> {
+        match self {
+            Painel::Medida {
+                campo,
+                pergunta,
+                cota,
+                ..
+            } if pergunta.is_none() && cota.editavel => Some(campo),
+            Painel::Abertura { campos, ativo, .. } => campos.get_mut(*ativo),
+            _ => None,
+        }
+    }
+}
+
+/// O que a pessoa tocou num painel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Acao {
+    Tecla(TeclaDoValor),
+    /// Escolhe o campo que o teclado mexe (abertura).
+    Campo(usize),
+    /// "Aplicar" da medida ou da abertura.
+    Aplicar,
+    /// "Aplicar assim mesmo", depois da pergunta.
+    AplicarAssim,
+    /// "Voltar", da pergunta.
+    Voltar,
+    /// "Travar" (`true`) ou "Destravar" (`false`) a cota, sem mudar o valor.
+    Travar(bool),
+    /// A caixa "Travar esta medida".
+    AlternarTravar,
+    /// "Apagar" da abertura ou da parede (pergunta se houver o que sai junto).
+    Apagar,
+    /// "Apagar" da confirmação.
+    ConfirmarApagar,
+    TrocarDobradica,
+    OutroLado,
+    Fechar,
+    /// A parede nova: espessura e altura.
+    Espessura(f64),
+    Altura(Option<f64>),
+    /// Abre o painel da parede nova (o botão da barra).
+    AbrirNovaParede,
+}
+
+/// Uma ação sem argumento de dados, como o painel a passa à folha.
+pub(super) type Quando = Rc<dyn Fn(Acao)>;
+
+fn botao(quando: &Quando, rotulo: &str, acao: Acao, classe: &'static str) -> AnyView {
+    let quando = Rc::clone(quando);
+    let rotulo = rotulo.to_owned();
+    view! {
+        <button type="button" class=classe on:click=move |_| quando(acao)>{rotulo}</button>
+    }
+    .into_any()
+}
+
+/// O teclado numérico da medida e da abertura: 0 a 9, vírgula, apagar um dígito e limpar. Botões de 44 px ou mais.
+fn teclado(quando: &Quando) -> AnyView {
+    let digitos = [1u8, 2, 3, 4, 5, 6, 7, 8, 9];
+    let mut teclas: Vec<AnyView> = digitos
+        .iter()
+        .map(|d| {
+            botao(
+                quando,
+                &d.to_string(),
+                Acao::Tecla(TeclaDoValor::Digito(*d)),
+                "tecla",
+            )
+        })
+        .collect();
+    teclas.push(botao(
+        quando,
+        ",",
+        Acao::Tecla(TeclaDoValor::Virgula),
+        "tecla",
+    ));
+    teclas.push(botao(
+        quando,
+        "0",
+        Acao::Tecla(TeclaDoValor::Digito(0)),
+        "tecla",
+    ));
+    let quando_apagar = Rc::clone(quando);
+    teclas.push(
+        view! {
+            <button type="button" class="tecla" aria-label="Apagar dígito" title="Apagar dígito"
+                on:click=move |_| quando_apagar(Acao::Tecla(TeclaDoValor::Apagar))>
+                "⌫"
+            </button>
+        }
+        .into_any(),
+    );
+    view! {
+        <div class="teclado-medida" role="group" aria-label="Teclado da medida">
+            {teclas}
+            <button type="button" class="tecla tecla-larga" on:click={
+                let quando = Rc::clone(quando);
+                move |_| quando(Acao::Tecla(TeclaDoValor::Limpar))
+            }>"Limpar"</button>
+        </div>
+    }
+    .into_any()
+}
+
+/// O painel inteiro, na posição dele sobre a folha. `posicao` diz o lado (ver `ct::posicao_do_painel`);
+/// `rolagem` guarda onde o miolo estava, para a rolagem não voltar ao topo a cada tecla.
+pub(super) fn painel_view(
+    painel: Painel,
+    quando: Quando,
+    espessura_da_parede: f64,
+    altura_da_parede: Option<f64>,
+    posicao: PosicaoDoPainel,
+    rolagem: Rc<Cell<i32>>,
+) -> AnyView {
+    match painel {
+        Painel::Medida {
+            cota,
+            campo,
+            travar,
+            erro,
+            pergunta,
+            ..
+        } => {
+            let (conteudo, acoes) = medida_partes(&quando, &cota, &campo, travar, erro, pergunta);
+            moldura(
+                "Corrigir medida",
+                "Corrigir medida",
+                posicao,
+                rolagem,
+                conteudo,
+                acoes,
+            )
+        }
+        Painel::Abertura {
+            tipo,
+            campos,
+            ativo,
+            erro,
+            ..
+        } => {
+            let (titulo, conteudo, acoes) = abertura_partes(&quando, tipo, &campos, ativo, erro);
+            moldura(
+                titulo,
+                &format!("{titulo} na parede"),
+                posicao,
+                rolagem,
+                conteudo,
+                acoes,
+            )
+        }
+        Painel::Parede { espessura, .. } => {
+            let (conteudo, acoes) = parede_partes(&quando, espessura);
+            moldura("Parede", "Parede", posicao, rolagem, conteudo, acoes)
+        }
+        Painel::Apagar { frases, .. } => {
+            let (conteudo, acoes) = apagar_partes(&quando, &frases);
+            moldura(
+                "Apagar esta parede?",
+                "Confirmar apagar",
+                posicao,
+                rolagem,
+                conteudo,
+                acoes,
+            )
+        }
+        Painel::NovaParede => {
+            let (conteudo, acoes) =
+                nova_parede_partes(&quando, espessura_da_parede, altura_da_parede);
+            moldura(
+                "Parede nova",
+                "Parede nova",
+                posicao,
+                rolagem,
+                conteudo,
+                acoes,
+            )
+        }
+    }
+}
+
+/// A moldura de todo painel: o miolo (título e conteúdo, que rola) e o rodapé com as ações (sempre à vista).
+/// `titulo` aparece no topo do miolo; `aria` é o nome do diálogo.
+fn moldura(
+    titulo: &str,
+    aria: &str,
+    posicao: PosicaoDoPainel,
+    rolagem: Rc<Cell<i32>>,
+    conteudo: AnyView,
+    acoes: AnyView,
+) -> AnyView {
+    let mut classe = String::from("painel-croqui");
+    if posicao.esquerda {
+        classe.push_str(" painel-esquerda");
+    }
+    if posicao.em_cima {
+        classe.push_str(" painel-em-cima");
+    }
+    let miolo_ref = NodeRef::<html::Div>::new();
+    // O miolo volta à rolagem que tinha: o painel é refeito a cada tecla, e isto evita pular ao topo.
+    let guardada = Rc::clone(&rolagem);
+    Effect::new(move |_| {
+        if let Some(el) = miolo_ref.get() {
+            el.set_scroll_top(guardada.get());
+        }
+    });
+    let titulo = titulo.to_owned();
+    let aria = aria.to_owned();
+    view! {
+        <section class=classe role="dialog" aria-label=aria>
+            <div
+                class="painel-miolo"
+                node_ref=miolo_ref
+                on:scroll=move |ev| {
+                    if let Some(el) = ev
+                        .target()
+                        .and_then(|alvo| alvo.dyn_into::<Element>().ok())
+                    {
+                        rolagem.set(el.scroll_top());
+                    }
+                }
+            >
+                <h2 class="painel-titulo">{titulo}</h2>
+                {conteudo}
+            </div>
+            <div class="painel-rodape">{acoes}</div>
+        </section>
+    }
+    .into_any()
+}
+
+/// O rótulo do valor de uma medida que não se corrige (D5). Na "conferir" a medida continua travada.
+fn rotulo_sem_edicao(trava: Trava) -> &'static str {
+    if trava == Trava::Conferir {
+        "Medida travada: "
+    } else {
+        "Medida atual: "
+    }
+}
+
+/// O conteúdo e as ações de corrigir uma medida.
+fn medida_partes(
+    quando: &Quando,
+    cota: &Cota,
+    campo: &CampoDeValor,
+    travar: bool,
+    erro: Option<String>,
+    pergunta: Option<Previa>,
+) -> (AnyView, AnyView) {
+    let atual = format!("{} mm", ct::valor_da_cota_no_painel(cota.valor));
+    let erro = erro.map(|texto| view! { <p class="painel-erro" role="alert">{texto}</p> });
+    if !cota.editavel {
+        // Travada ou "conferir": a explicação, com "Destravar" e "Fechar". Livre e sem edição não chega aqui
+        // (a folha só avisa na faixa).
+        let motivo = if cota.trava == Trava::Conferir {
+            AVISO_DA_TRAVA_QUE_NAO_CASA
+        } else {
+            "Esta medida está travada. Destrave-a para corrigir."
+        };
+        let conteudo = view! {
+            <div class="painel-entrada">
+                <p class="painel-atual">{rotulo_sem_edicao(cota.trava)}<strong class="numero-do-painel">{atual}</strong></p>
+                <p class="painel-aviso">{motivo}</p>
+                {erro}
+            </div>
+        }
+        .into_any();
+        let mut acoes = Vec::new();
+        if cota.trava != Trava::Livre {
+            acoes.push(botao(
+                quando,
+                "Destravar",
+                Acao::Travar(false),
+                "botao secundario",
+            ));
+        }
+        acoes.push(botao(quando, "Fechar", Acao::Fechar, "botao secundario"));
+        return (
+            conteudo,
+            view! { <div class="painel-acoes">{acoes}</div> }.into_any(),
+        );
+    }
+    match pergunta {
+        Some(previa) => {
+            let novo = campo.valor().unwrap_or(cota.valor);
+            let frases = ct::frases_da_previa(&previa);
+            let conteudo = view! {
+                <div class="painel-pergunta">
+                    <p class="painel-rotulo">"Confira antes de aplicar:"</p>
+                    <p class="painel-frase">{ct::frase_da_medida(cota.valor, novo)}</p>
+                    {frases.into_iter().map(|f| view! { <p class="painel-frase">{f}</p> }).collect_view()}
+                </div>
+            }
+            .into_any();
+            let acoes = view! {
+                <div class="painel-acoes">
+                    {botao(quando, "Voltar", Acao::Voltar, "botao secundario")}
+                    {botao(quando, "Aplicar assim mesmo", Acao::AplicarAssim, "botao")}
+                </div>
+            }
+            .into_any();
+            (conteudo, acoes)
+        }
+        None => {
+            // S6: o campo vazio mostra "–" em cinza; o valor recém-aberto (até o primeiro dígito) sai em cinza.
+            let (texto_do_campo, cinza) = campo.aparencia();
+            let classe_novo = if cinza {
+                "numero-do-painel painel-cinza"
+            } else {
+                "numero-do-painel"
+            };
+            let novo = format!("{texto_do_campo} mm");
+            // A caixa só aparece quando a cota pode ser travada (aresta de cômodo que se corrige). Travada, a
+            // trava fica e o botão é "Destravar". Sem trava possível, nem caixa nem botão.
+            let caixa = (cota.trava == Trava::Livre && ct::pode_travar(cota)).then(|| {
+                let quando_trava = Rc::clone(quando);
+                view! {
+                    <label class="painel-check">
+                        <input
+                            type="checkbox"
+                            prop:checked=travar
+                            on:change=move |_| quando_trava(Acao::AlternarTravar)
+                        />
+                        "Travar esta medida"
+                    </label>
+                }
+            });
+            let conteudo = view! {
+                <div class="painel-entrada">
+                    {erro}
+                    <p class="painel-atual">{"Medida atual: "}<strong class="numero-do-painel">{atual}</strong></p>
+                    <p class="painel-novo">{"Nova medida: "}<strong class=classe_novo>{novo}</strong></p>
+                    {caixa}
+                    {teclado(quando)}
+                </div>
+            }
+            .into_any();
+            let destravar = (cota.trava == Trava::Travada)
+                .then(|| botao(quando, "Destravar", Acao::Travar(false), "botao secundario"));
+            let acoes = view! {
+                <div class="painel-acoes">
+                    {destravar}
+                    {botao(quando, "Cancelar", Acao::Fechar, "botao secundario")}
+                    {botao(quando, "Aplicar", Acao::Aplicar, "botao")}
+                </div>
+            }
+            .into_any();
+            (conteudo, acoes)
+        }
+    }
+}
+
+/// O título, o conteúdo e as ações de uma porta, janela ou vão.
+fn abertura_partes(
+    quando: &Quando,
+    tipo: TipoAbertura,
+    campos: &[CampoDeValor],
+    ativo: usize,
+    erro: Option<String>,
+) -> (&'static str, AnyView, AnyView) {
+    let (titulo, porta, janela, apagar) = match tipo {
+        TipoAbertura::Porta => ("Porta", true, false, "Apagar porta"),
+        TipoAbertura::Janela => ("Janela", false, true, "Apagar janela"),
+        _ => ("Vão", false, false, "Apagar vão"),
+    };
+    let nomes: &[&str] = if janela {
+        &["Largura", "Altura", "Peitoril"]
+    } else {
+        &["Largura", "Altura"]
+    };
+    let linhas: Vec<AnyView> = nomes
+        .iter()
+        .enumerate()
+        .map(|(i, nome)| {
+            let texto = campos.get(i).map(|c| c.texto().to_owned()).unwrap_or_default();
+            let classe = if i == ativo { "campo-medida ativo" } else { "campo-medida" };
+            let quando = Rc::clone(quando);
+            view! {
+                <button type="button" class=classe aria-pressed=if i == ativo { "true" } else { "false" }
+                    on:click=move |_| quando(Acao::Campo(i))>
+                    <span>{format!("{nome} (mm)")}</span>
+                    <strong>{texto}</strong>
+                </button>
+            }
+            .into_any()
+        })
+        .collect();
+    let erro = erro.map(|texto| view! { <p class="painel-erro" role="alert">{texto}</p> });
+    let trocar = porta.then(|| {
+        view! {
+            <div class="painel-acoes">
+                {botao(quando, "Trocar dobradiça", Acao::TrocarDobradica, "botao secundario")}
+                {botao(quando, "Abrir para o outro lado", Acao::OutroLado, "botao secundario")}
+            </div>
+        }
+    });
+    let conteudo = view! {
+        {erro}
+        <div class="campos-medida">{linhas}</div>
+        {teclado(quando)}
+        {trocar}
+    }
+    .into_any();
+    let acoes = view! {
+        <div class="painel-acoes">
+            {botao(quando, apagar, Acao::Apagar, "botao secundario")}
+            {botao(quando, "Fechar", Acao::Fechar, "botao secundario")}
+            {botao(quando, "Aplicar", Acao::Aplicar, "botao")}
+        </div>
+    }
+    .into_any();
+    (titulo, conteudo, acoes)
+}
+
+fn parede_partes(quando: &Quando, espessura: f64) -> (AnyView, AnyView) {
+    let conteudo = view! {
+        <p class="painel-frase">{ct::frase_da_espessura(espessura)}</p>
+    }
+    .into_any();
+    let acoes = view! {
+        <div class="painel-acoes">
+            {botao(quando, "Apagar parede", Acao::Apagar, "botao")}
+            {botao(quando, "Fechar", Acao::Fechar, "botao secundario")}
+        </div>
+    }
+    .into_any();
+    (conteudo, acoes)
+}
+
+fn apagar_partes(quando: &Quando, frases: &[String]) -> (AnyView, AnyView) {
+    let frases: Vec<AnyView> = frases
+        .iter()
+        .map(|f| view! { <p class="painel-frase">{f.clone()}</p> }.into_any())
+        .collect();
+    let conteudo = frases.collect_view().into_any();
+    let acoes = view! {
+        <div class="painel-acoes">
+            {botao(quando, "Cancelar", Acao::Fechar, "botao secundario")}
+            {botao(quando, "Apagar", Acao::ConfirmarApagar, "botao botao-perigo")}
+        </div>
+    }
+    .into_any();
+    (conteudo, acoes)
+}
+
+fn nova_parede_partes(quando: &Quando, espessura: f64, altura: Option<f64>) -> (AnyView, AnyView) {
+    let espessuras: Vec<AnyView> = crate::tela::folha::ESPESSURAS
+        .iter()
+        .map(|e| {
+            let e = *e;
+            let quando = Rc::clone(quando);
+            let pressionado = if e == espessura { "true" } else { "false" };
+            view! {
+                <button type="button" class="escolha" aria-pressed=pressionado
+                    on:click=move |_| quando(Acao::Espessura(e))>
+                    {ct::texto_do_valor(e, false)}
+                </button>
+            }
+            .into_any()
+        })
+        .collect();
+    let mut alturas: Vec<AnyView> = Vec::new();
+    for opcao in std::iter::once(None).chain(ct::ALTURAS_DA_PAREDE_NOVA.iter().map(|h| Some(*h))) {
+        let quando = Rc::clone(quando);
+        let rotulo = match opcao {
+            Some(h) => ct::texto_do_valor(h, false),
+            None => "A do nível".to_owned(),
+        };
+        let pressionado = if opcao == altura { "true" } else { "false" };
+        alturas.push(
+            view! {
+                <button type="button" class="escolha" aria-pressed=pressionado
+                    on:click=move |_| quando(Acao::Altura(opcao))>
+                    {rotulo}
+                </button>
+            }
+            .into_any(),
+        );
+    }
+    let conteudo = view! {
+        <p class="painel-rotulo">"Espessura (mm)"</p>
+        <div class="escolhas">{espessuras}</div>
+        <p class="painel-rotulo">"Altura (mm)"</p>
+        <div class="escolhas">{alturas}</div>
+    }
+    .into_any();
+    let acoes = view! {
+        <div class="painel-acoes">
+            {botao(quando, "Fechar", Acao::Fechar, "botao secundario")}
+        </div>
+    }
+    .into_any();
+    (conteudo, acoes)
+}
+
+/// A ferramenta da barra (um botão ligado por vez, `role="radiogroup"`).
+pub(super) fn barra_de_ferramentas(
+    ferramenta: RwSignal<Ferramenta>,
+    escolher: Rc<dyn Fn(Ferramenta)>,
+) -> AnyView {
+    let botoes: Vec<AnyView> = Ferramenta::TODAS
+        .iter()
+        .map(|f| {
+            let f = *f;
+            let escolher = Rc::clone(&escolher);
+            view! {
+                <button
+                    type="button"
+                    class="botao secundario ferramenta"
+                    role="radio"
+                    aria-checked=move || if ferramenta.get() == f { "true" } else { "false" }
+                    on:click=move |_| escolher(f)
+                >
+                    {f.rotulo()}
+                </button>
+            }
+            .into_any()
+        })
+        .collect();
+    view! { <div class="ferramentas" role="radiogroup" aria-label="Ferramenta">{botoes}</div> }
+        .into_any()
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn campo_vazio_e_o_valor_recem_aberto_saem_em_cinza() {
+        let mut campo = crate::croqui_tela::CampoDeValor::com_valor(3250.0);
+        assert_eq!(campo.aparencia(), ("3250", true));
+        campo.tecla(crate::croqui_tela::TeclaDoValor::Digito(4));
+        assert_eq!(campo.aparencia(), ("4", false));
+        campo.tecla(crate::croqui_tela::TeclaDoValor::Limpar);
+        assert_eq!(campo.aparencia(), ("–", true));
+    }
+
+    #[test]
+    fn conferir_diz_medida_travada_e_a_travada_diz_atual() {
+        assert_eq!(rotulo_sem_edicao(Trava::Conferir), "Medida travada: ");
+        assert_eq!(rotulo_sem_edicao(Trava::Travada), "Medida atual: ");
+    }
+}

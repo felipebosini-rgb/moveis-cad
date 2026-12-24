@@ -9,20 +9,37 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use croqui::criar::{Onde, Pincel};
+use croqui::itens::{Item, ModeloDeAbertura};
+use croqui::medidas::{Alvo, Cota, Previa, Trava};
 use js_sys::{Array, Function, Reflect};
 use leptos::prelude::*;
-use modelo::{Fase, PontoPlanta};
+use modelo::{Abertura, Fase, Id, LadoPorta, Nivel, Parede, PontoPlanta, Projeto};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{Element, PointerEvent, ResizeObserver};
+use web_sys::{Element, KeyboardEvent, PointerEvent, ResizeObserver};
 
 use super::Ctx;
 use super::abas::{self, CroquiSinais};
-use crate::croqui_tela::{self as ct, Acao, Camera, Entrada, OpcaoDeNivel, Quadro, Tela, Tipo};
+use super::painel::{Acao as AcaoDoPainel, Painel, Quando, barra_de_ferramentas, painel_view};
+use crate::croqui_tela::{
+    self as ct, Acao, Camera, CampoDeValor, CotaDaTela, Entrada, Ferramenta, OpcaoDeNivel, Quadro,
+    Tela, Tipo,
+};
 use crate::gesto::Ponto;
 
 /// As espessuras que a barra oferece (mm).
-const ESPESSURAS: [f64; 6] = [90.0, 100.0, 120.0, 150.0, 200.0, 250.0];
+pub(super) const ESPESSURAS: [f64; 6] = [90.0, 100.0, 120.0, 150.0, 200.0, 250.0];
+
+/// Quanto tempo as outras medidas que uma correção mudou ficam destacadas na folha (ms).
+const DESTAQUE_MS: u64 = 6_000;
+
+/// A etiqueta de um cômodo na folha: o nome e a área (em mm²), e o contorno (mm) para achar o ponto e o lugar.
+#[derive(Clone, Debug, PartialEq)]
+struct RotuloComodo {
+    nome: String,
+    area_mm2: f64,
+    contorno: Vec<PontoPlanta>,
+}
 
 /// A borda de 1 px da folha (`.folha` em index.html): o desenho começa dentro dela, então a posição e o
 /// tamanho medidos pela caixa descontam a borda.
@@ -43,6 +60,15 @@ struct Trabalho {
     id: u64,
     s: CroquiSinais,
     tela: RwSignal<Tela>,
+    /// A revisão do projeto (a que o painel guarda ao abrir).
+    rev: RwSignal<u64>,
+    /// A ferramenta da barra e o painel aberto sobre a folha.
+    ferramenta: RwSignal<Ferramenta>,
+    painel: RwSignal<Option<Painel>>,
+    /// As cotas do nível (mm), recalculadas quando o projeto ou o nível mudam. A posição na tela sai da câmera.
+    cotas: RwSignal<Vec<Cota>>,
+    /// As medidas que uma correção mudou, em mm (destacadas por 6 s).
+    destaque: RwSignal<Vec<PontoPlanta>>,
     /// Os pontos do traço em curso, em pixels da folha. Só a folha mexe neles.
     pontos: Rc<RefCell<Vec<Ponto>>>,
     /// A tinta na tela. Atualizada no máximo uma vez por quadro (ver `agendar_tinta`).
@@ -53,6 +79,17 @@ struct Trabalho {
     /// A medida que vale para o gesto em curso (ver `medida_do_contato`). Só o começo de um gesto e a caneta
     /// a trocam; é solta quando o último contato sai.
     medida: Rc<Cell<Option<Medida>>>,
+    /// Onde o painel abre sobre a folha (decidido ao tocar; ver `ct::posicao_do_painel`).
+    posicao: RwSignal<ct::PosicaoDoPainel>,
+    /// O nível de id provisório do projeto sem nível (a obra antiga do desktop). Só serve para ler cotas e itens:
+    /// nunca é gravado.
+    provisorio: Id<Nivel>,
+    /// A revisão em que a última correção destacou as medidas que ela mudou.
+    destaque_rev: RwSignal<u64>,
+    /// O número do último destaque: um destaque mais antigo não apaga o novo.
+    destaque_numero: Rc<Cell<u64>>,
+    /// A rolagem do miolo do painel: zerada quando um painel abre e quando surge um erro (S4).
+    rolagem: Rc<Cell<i32>>,
 }
 
 /// A tela do croqui da aba `id`.
@@ -69,16 +106,38 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
     let planta = RwSignal::new(None::<ct::PlantaDoCroqui>);
     let tinta = RwSignal::new(Vec::<Ponto>::new());
     let ativos = Rc::new(RefCell::new(BTreeSet::new()));
+    let ferramenta = RwSignal::new(Ferramenta::Parede);
+    let painel = RwSignal::new(None::<Painel>);
+    let cotas = RwSignal::new(Vec::<Cota>::new());
+    let rotulos = RwSignal::new(Vec::<RotuloComodo>::new());
+    let destaque = RwSignal::new(Vec::<PontoPlanta>::new());
+    let posicao = RwSignal::new(ct::PosicaoDoPainel {
+        esquerda: false,
+        em_cima: false,
+    });
+    let provisorio = Id::<Nivel>::novo();
+    let destaque_rev = RwSignal::new(0_u64);
+    let rolagem = Rc::new(Cell::new(0_i32));
     let trabalho = Trabalho {
         ctx,
         id,
         s,
         tela,
+        rev,
+        ferramenta,
+        painel,
+        cotas,
+        destaque,
         pontos: Rc::new(RefCell::new(Vec::new())),
         tinta,
         pendente: Rc::new(Cell::new(false)),
         ativos: Rc::clone(&ativos),
         medida: Rc::new(Cell::new(None)),
+        posicao,
+        provisorio,
+        destaque_rev,
+        destaque_numero: Rc::new(Cell::new(0)),
+        rolagem: Rc::clone(&rolagem),
     };
     let entrada = Rc::new(RefCell::new(Entrada::nova(s.dedo.get_untracked())));
     let folha_ref = NodeRef::<leptos::svg::Svg>::new();
@@ -145,10 +204,99 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
         planta.set(abas::ler(ctx, id, |p, _| ct::planta_do_nivel(p, nivel)).flatten());
     });
 
+    // As cotas e os nomes dos cômodos também só mudam com o projeto ou o nível. A posição deles na tela sai
+    // da câmera, a cada quadro (ver a view abaixo).
+    Effect::new(move |_| {
+        let _ = rev.get();
+        let nivel = s.nivel.get();
+        let (medidas, comodos) = abas::ler(ctx, id, |p, _| {
+            let efetivo = nivel
+                .or_else(|| p.vista().nivel_mais_baixo())
+                .unwrap_or(provisorio);
+            let medidas = croqui::medidas::medidas_da_planta(p, efetivo);
+            (medidas, rotulos_do_nivel(p, nivel))
+        })
+        .unwrap_or_default();
+        cotas.set(medidas);
+        rotulos.set(comodos);
+    });
+
+    // Um painel de outra revisão (desfazer, recuperação, outra janela) fecha: o que ele mostrava já não vale.
+    // O painel que a própria folha acabou de aplicar também fecha (ver `executar`).
+    Effect::new(move |_| {
+        let atual = rev.get();
+        painel.update(|aberto| {
+            if aberto
+                .as_ref()
+                .and_then(Painel::rev)
+                .is_some_and(|r| r != atual)
+            {
+                *aberto = None;
+            }
+        });
+    });
+
+    // O destaque das medidas corrigidas só vale na revisão em que a correção saiu. Outra revisão (desfazer,
+    // recuperação, outra janela) o limpa.
+    Effect::new(move |_| {
+        if rev.get() != destaque_rev.get_untracked() {
+            destaque.set(Vec::new());
+        }
+    });
+
+    // Teclado físico: vale enquanto um painel com campo (ou de apagar e parede) está aberto. Enter aplica, Esc fecha.
+    let teclado_ouvinte = {
+        let t = trabalho.clone();
+        leptos::prelude::window_event_listener(leptos::ev::keydown, move |ev: KeyboardEvent| {
+            let aberto = t.painel.with_untracked(|p| match p {
+                Some(Painel::Medida { pergunta, .. }) => pergunta.is_none(),
+                Some(Painel::Abertura { .. }) => true,
+                Some(Painel::Apagar { .. } | Painel::Parede { .. }) => true,
+                _ => false,
+            });
+            if !aberto {
+                return;
+            }
+            // Com Ctrl, Cmd ou Alt a tecla é do navegador ou do sistema: a folha não a usa.
+            if ev.ctrl_key() || ev.meta_key() || ev.alt_key() {
+                return;
+            }
+            // Com o foco num botão, seletor ou campo, o Enter é do controle (ele age), não da folha.
+            let no_controle = ev
+                .target()
+                .and_then(|alvo| alvo.dyn_into::<Element>().ok())
+                .is_some_and(|el| ct::tecla_e_do_controle(&ev.key(), &el.tag_name()));
+            if no_controle {
+                return;
+            }
+            let Some(acao) = ct::tecla_do_teclado(&ev.key()) else {
+                return;
+            };
+            ev.prevent_default();
+            match acao {
+                ct::AcaoDoTeclado::Valor(tecla) => executar(&t, AcaoDoPainel::Tecla(tecla)),
+                ct::AcaoDoTeclado::Aplicar => executar(&t, AcaoDoPainel::Aplicar),
+                ct::AcaoDoTeclado::Cancelar => executar(&t, AcaoDoPainel::Fechar),
+            }
+        })
+    };
+    on_cleanup(move || teclado_ouvinte.remove());
+
+    // O que os painéis pedem à folha (ver `executar`).
+    let quando: Quando = {
+        let t = trabalho.clone();
+        Rc::new(move |acao| executar(&t, acao))
+    };
+    // Guardado num `StoredValue` local: as closures reativas da view não podem carregar um `Rc` direto.
+    let quando = StoredValue::new_local(quando);
+    // A rolagem do miolo do painel, guardada num `StoredValue` local pelo mesmo motivo (o `Rc` não entra em closure reativa).
+    let rolagem_do_painel = StoredValue::new_local(Rc::clone(&rolagem));
+
     let ao_pressionar = {
         let t = trabalho.clone();
         let entrada = Rc::clone(&entrada);
         move |ev: PointerEvent| {
+            tirar_foco_dos_controles();
             let Some(el) = elemento(&ev) else { return };
             let Some(tipo) = tipo_do(&ev) else { return };
             let _ = el.set_pointer_capture(ev.pointer_id());
@@ -242,8 +390,15 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                     let _ = rev.get();
                     let atual = s.nivel.get();
                     let opcoes = abas::ler(ctx, id, |p, _| ct::opcoes_de_nivel(p)).unwrap_or_default();
-                    (opcoes.len() > 1).then(|| seletor_de_nivel(ctx, id, s, tela, opcoes, atual))
+                    (opcoes.len() > 1).then(|| seletor_de_nivel(ctx, id, s, tela, opcoes, atual, painel, provisorio))
                 }}
+                {barra_de_ferramentas(
+                    ferramenta,
+                    Rc::new(move |f: Ferramenta| {
+                        painel.set(None);
+                        ferramenta.set(f);
+                    }),
+                )}
                 {move || {
                     let _ = rev.get();
                     let desfazer = abas::nome_do_desfazer(ctx, id);
@@ -282,46 +437,37 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                 }}
                 <button
                     class="botao secundario"
-                    on:click=move |_| ajustar(ctx, id, s, tela.get_untracked())
+                    on:click=move |_| ajustar(ctx, id, s, tela.get_untracked(), provisorio)
                 >
                     "Ajustar"
                 </button>
                 <button
                     class="botao secundario"
                     aria-pressed=move || if s.dedo.get() { "true" } else { "false" }
+                    aria-label="Desenhar com o dedo"
+                    title="Desenhar com o dedo"
                     on:click=move |_| {
                         s.dedo.update(|ligado| *ligado = !*ligado);
                         s.dedo_manual.set(true);
                     }
                 >
-                    "Desenhar com o dedo"
+                    "Dedo"
                 </button>
-                <label class="rotulo-campo rotulo-curto">
-                    "Espessura (mm)"
-                    <select
-                        class="campo"
-                        on:change=move |ev| {
-                            if let Ok(valor) = event_target_value(&ev).parse::<f64>() {
-                                s.espessura.set(valor);
-                            }
-                        }
-                    >
-                        {ESPESSURAS
-                            .iter()
-                            .map(|valor| {
-                                let valor = *valor;
-                                view! {
-                                    <option
-                                        value=valor.to_string()
-                                        selected=move || s.espessura.get() == valor
-                                    >
-                                        {valor.to_string()}
-                                    </option>
-                                }
-                            })
-                            .collect_view()}
-                    </select>
-                </label>
+                {move || {
+                    let quando = quando.get_value();
+                    let rotulo = ct::rotulo_da_parede_nova(s.espessura.get(), s.altura.get());
+                    let aberto = painel.with(|p| matches!(p, Some(Painel::NovaParede)));
+                    view! {
+                        <button
+                            type="button"
+                            class="botao secundario"
+                            aria-pressed=if aberto { "true" } else { "false" }
+                            on:click=move |_| quando(AcaoDoPainel::AbrirNovaParede)
+                        >
+                            {rotulo}
+                        </button>
+                    }
+                }}
                 {move || {
                     let _ = rev.get();
                     let pendentes = abas::alteracoes_pendentes(ctx, t_salvar_id);
@@ -432,8 +578,74 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                                 .join(" ")
                         }
                     />
-                    <g class="cotas"></g>
+                    <g class="rotulos-comodo">
+                        {move || {
+                            let camera = s.camera.get();
+                            let tela = tela.get();
+                            let cotas_na_tela = cotas_visiveis(&cotas.get(), painel, camera, tela);
+                            let ocupadas: Vec<ct::CotaNaTela> = cotas_na_tela.iter().map(|c| c.na_tela).collect();
+                            rotulos
+                                .get()
+                                .iter()
+                                .filter_map(|r| rotulo_na_folha(r, camera, tela, &ocupadas))
+                                .collect_view()
+                        }}
+                    </g>
+                    <g class="cotas">
+                        {move || {
+                            let camera = s.camera.get();
+                            let tela = tela.get();
+                            let lista = cotas.get();
+                            let mudadas = destaque.get();
+                            cotas_visiveis(&lista, painel, camera, tela)
+                                .iter()
+                                .map(|c| {
+                                    let cota = &lista[c.indice];
+                                    // S7: a cota que a correção mudou fica destacada (linha e texto), sem círculo.
+                                    let destacada = ct::cota_destacada(cota.de, cota.ate, &mudadas);
+                                    desenhar_cota(cota, c, destacada)
+                                })
+                                .collect_view()
+                        }}
+                    </g>
+                    <g class="selecao">
+                        {move || {
+                            let camera = s.camera.get();
+                            let tela = tela.get();
+                            let item = painel.with(|p| match p {
+                                Some(Painel::Abertura { id, .. }) => Some(Item::Abertura(*id)),
+                                Some(Painel::Parede { id, .. }) => Some(Item::Parede(*id)),
+                                Some(Painel::Apagar { item, .. }) => Some(*item),
+                                _ => None,
+                            });
+                            let contorno = item.and_then(|item| {
+                                abas::ler(ctx, id, |p, _| ct::contorno_do_item(p, item)).flatten()
+                            })?;
+                            let pontos: String = contorno
+                                .iter()
+                                .map(|q| {
+                                    let t = camera.para_tela(*q, tela);
+                                    format!("{},{}", t.x, t.y)
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            Some(view! { <polygon class="item-selecionado" points=pontos /> })
+                        }}
+                    </g>
                 </svg>
+                {move || {
+                    let quando = quando.get_value();
+                    painel.get().map(|aberto| {
+                        painel_view(
+                            aberto,
+                            Rc::clone(&quando),
+                            s.espessura.get(),
+                            s.altura.get(),
+                            posicao.get(),
+                            rolagem_do_painel.get_value(),
+                        )
+                    })
+                }}
                 {move || {
                     let _ = rev.get();
                     let vazio = abas::ler(ctx, id, |p, _| p.paredes().is_empty()).unwrap_or(false);
@@ -448,6 +660,7 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
 }
 
 /// O seletor de nível (só com mais de um nível ou com "Sem nível").
+#[allow(clippy::too_many_arguments)]
 fn seletor_de_nivel(
     ctx: Ctx,
     id: u64,
@@ -455,6 +668,8 @@ fn seletor_de_nivel(
     tela: RwSignal<Tela>,
     opcoes: Vec<OpcaoDeNivel>,
     atual: Option<modelo::Id<modelo::Nivel>>,
+    painel: RwSignal<Option<Painel>>,
+    provisorio: Id<Nivel>,
 ) -> AnyView {
     let posicoes: Vec<Option<modelo::Id<modelo::Nivel>>> = opcoes.iter().map(|o| o.nivel).collect();
     view! {
@@ -469,8 +684,10 @@ fn seletor_de_nivel(
                     let Some(nivel) = posicoes.get(indice).copied() else {
                         return;
                     };
+                    // Trocar de nível fecha o painel: ele mostrava o nível de antes.
+                    painel.set(None);
                     s.nivel.set(nivel);
-                    ajustar(ctx, id, s, tela.get_untracked());
+                    ajustar(ctx, id, s, tela.get_untracked(), provisorio);
                 }
             >
                 {opcoes
@@ -490,11 +707,67 @@ fn seletor_de_nivel(
     .into_any()
 }
 
-/// "Ajustar": a câmera enquadra as paredes do nível (ou 8 x 6 m, sem paredes).
-fn ajustar(ctx: Ctx, id: u64, s: CroquiSinais, tela: Tela) {
+/// "Ajustar": a câmera enquadra as paredes do nível, os arcos das portas e as cotas (ou 8 x 6 m, sem paredes).
+fn ajustar(ctx: Ctx, id: u64, s: CroquiSinais, tela: Tela, provisorio: Id<Nivel>) {
     let nivel = s.nivel.get_untracked();
-    let caixa = abas::ler(ctx, id, |p, _| ct::caixa_do_nivel(p, nivel)).flatten();
+    let efetivo = abas::ler(ctx, id, |p, _| {
+        nivel.or_else(|| p.vista().nivel_mais_baixo())
+    })
+    .flatten()
+    .unwrap_or(provisorio);
+    let caixa = caixa_da_folha(ctx, id, nivel, efetivo);
     s.camera.set(Camera::enquadrar(caixa, tela));
+}
+
+/// O enquadramento do nível da folha: paredes, arcos e cotas (`efetivo` é o nível que as cotas leem).
+fn caixa_da_folha(
+    ctx: Ctx,
+    id: u64,
+    nivel: Option<Id<Nivel>>,
+    efetivo: Id<Nivel>,
+) -> Option<(PontoPlanta, PontoPlanta)> {
+    abas::ler(ctx, id, |p, _| {
+        let cotas = croqui::medidas::medidas_da_planta(p, efetivo);
+        ct::enquadramento_do_nivel(p, nivel, &cotas)
+    })
+    .flatten()
+}
+
+/// A planta (com cotas) cabe na folha com a câmera atual? Medido ANTES de corrigir: a câmera de quem ampliou
+/// a planta não pode mudar só porque a correção a deixou maior.
+fn cabe_na_folha(t: &Trabalho) -> bool {
+    let camera = t.s.camera.get_untracked();
+    let tela = t.tela.get_untracked();
+    match caixa_da_folha(t.ctx, t.id, t.s.nivel.get_untracked(), nivel_da_folha(t)) {
+        Some((de, ate)) => ct::caixa_cabe_na_tela(de, ate, camera, tela),
+        None => true,
+    }
+}
+
+/// Depois de corrigir uma medida, a câmera só se mexe se a planta cabia antes e deixou de caber (o que a
+/// pessoa ampliou fica).
+fn reenquadrar_se_saiu(t: &Trabalho, cabia_antes: bool) {
+    let camera = t.s.camera.get_untracked();
+    let tela = t.tela.get_untracked();
+    let Some((de, ate)) = caixa_da_folha(t.ctx, t.id, t.s.nivel.get_untracked(), nivel_da_folha(t))
+    else {
+        return;
+    };
+    let cabe_agora = ct::caixa_cabe_na_tela(de, ate, camera, tela);
+    if ct::deve_reenquadrar(cabia_antes, cabe_agora) {
+        t.s.camera.set(Camera::enquadrar(Some((de, ate)), tela));
+    }
+}
+
+/// Um painel que abre, ou um erro que surge, começa do topo do miolo (S4).
+fn zerar_rolagem(t: &Trabalho) {
+    t.rolagem.set(0);
+}
+
+/// Decide de que lado o painel abre, pelo toque (ver `ct::posicao_do_painel`).
+fn posicionar(t: &Trabalho, ponto: Ponto) {
+    t.posicao
+        .set(ct::posicao_do_painel(ponto, t.tela.get_untracked()));
 }
 
 /// Aplica as ações da máquina na folha.
@@ -531,8 +804,7 @@ fn aplicar(t: &Trabalho, acoes: Vec<Acao>) {
                 concluir_traco(t, mundo);
             }
             Acao::Camera(nova) => t.s.camera.set(nova),
-            // Na T1 (5a) o toque não faz nada: a ferramenta de porta, janela e apagar vem no PR 6b.
-            Acao::Toque(_) => {}
+            Acao::Toque(ponto) => tocar(t, ponto),
         }
     }
 }
@@ -554,8 +826,17 @@ fn agendar_tinta(t: &Trabalho) {
     }
 }
 
-/// O traço vira parede: `editar` com `criar_paredes`. Recusa ou aviso aparecem na faixa da folha.
+/// O traço vira parede: `editar` com `criar_paredes`. Recusa ou aviso aparecem na faixa da folha. Com outra
+/// ferramenta que não a Parede, o traço não cria nada: a faixa diz em que parede tocar.
 fn concluir_traco(t: &Trabalho, mundo: Vec<PontoPlanta>) {
+    let ferramenta = t.ferramenta.get_untracked();
+    if ferramenta != Ferramenta::Parede {
+        let aviso = ferramenta
+            .aviso_fora_da_parede()
+            .unwrap_or("Toque na parede ou na abertura que quer apagar.");
+        abas::avisar_folha(t.ctx, t.id, aviso.to_owned());
+        return;
+    }
     let camera = t.s.camera.get_untracked();
     let tolerancia = ct::tolerancia_mm(camera.px_por_mm);
     let encaixe = ct::encaixe_mm(camera.px_por_mm);
@@ -565,7 +846,7 @@ fn concluir_traco(t: &Trabalho, mundo: Vec<PontoPlanta>) {
     };
     let pincel = Pincel {
         espessura: t.s.espessura.get_untracked(),
-        altura: None,
+        altura: t.s.altura.get_untracked(),
         fase: Fase::Existente,
     };
     let resultado = abas::editar(t.ctx, t.id, |projeto, do_croqui| {
@@ -592,6 +873,20 @@ fn concluir_traco(t: &Trabalho, mundo: Vec<PontoPlanta>) {
             }
         }
         Err(motivo) => abas::avisar_folha(t.ctx, t.id, motivo),
+    }
+}
+
+/// Um toque na folha tira o foco de um botão, seletor ou campo que estava com ele. Assim o Enter que vier depois
+/// (do teclado físico) é da folha, e não clica no botão de antes.
+fn tirar_foco_dos_controles() {
+    let ativo = web_sys::window()
+        .and_then(|janela| janela.document())
+        .and_then(|documento| documento.active_element());
+    let Some(el) = ativo else { return };
+    if ct::tecla_e_do_controle("Enter", &el.tag_name())
+        && let Ok(html) = el.dyn_into::<web_sys::HtmlElement>()
+    {
+        let _ = html.blur();
     }
 }
 
@@ -730,4 +1025,617 @@ fn eventos_coalescidos(ev: &PointerEvent) -> Vec<PointerEvent> {
         }
     }
     vec![ev.clone()]
+}
+
+/// A mensagem que `croqui::itens::inserir_abertura` devolve quando o toque não cai numa parede. É a frase do
+/// próprio `croqui` (não há código para ela): a folha a troca pela frase da ferramenta.
+const MSG_FORA_DA_PAREDE: &str = "Toque sobre uma parede.";
+
+/// A faixa diz isto quando a pessoa toca numa medida que não se corrige aqui (livre e sem edição).
+const MSG_SEM_EDICAO: &str = "Essa medida não pode ser corrigida aqui.";
+
+/// As cotas visíveis agora. Quem desenha e quem toca usa esta mesma conta (a cota em edição sempre entra).
+fn cotas_visiveis(
+    cotas: &[Cota],
+    painel: RwSignal<Option<Painel>>,
+    camera: Camera,
+    tela: Tela,
+) -> Vec<CotaDaTela> {
+    let em_edicao = painel.with(|p| match p {
+        Some(Painel::Medida { cota, .. }) => Some(cota.alvo.clone()),
+        _ => None,
+    });
+    ct::cotas_na_tela(cotas, camera, tela, em_edicao.as_ref())
+        .into_iter()
+        .filter(|c| c.visivel)
+        .collect()
+}
+
+/// Os cômodos do nível para a folha (sem nível, todos, como a planta).
+fn rotulos_do_nivel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> Vec<RotuloComodo> {
+    projeto
+        .comodos()
+        .iter()
+        .filter(|(_, c)| {
+            nivel.is_none_or(|n| c.nivel == n)
+                && c.contorno.len() >= 3
+                && c.contorno.iter().all(|p| p.e_finito())
+        })
+        .map(|(_, c)| RotuloComodo {
+            nome: c.nome.clone(),
+            area_mm2: c.area(),
+            contorno: c.contorno.clone(),
+        })
+        .collect()
+}
+
+/// A caixa que envolve os pontos da tela.
+fn caixa_de_pontos(pontos: &[Ponto]) -> Option<ct::Caixa> {
+    let primeiro = *pontos.first()?;
+    let mut caixa = ct::Caixa::envolve(primeiro, primeiro);
+    for p in &pontos[1..] {
+        caixa = caixa.uniao(&ct::Caixa::envolve(*p, *p));
+    }
+    Some(caixa)
+}
+
+/// O nome e a área de um cômodo na folha, no centro do cômodo. Some se não cabe ou se uma cota está por cima
+/// (a cota tem prioridade). Só o nome se a área não cabe; nada se nem o nome cabe.
+fn rotulo_na_folha(
+    r: &RotuloComodo,
+    camera: Camera,
+    tela: Tela,
+    cotas: &[ct::CotaNaTela],
+) -> Option<AnyView> {
+    let contorno_na_tela: Vec<Ponto> = r
+        .contorno
+        .iter()
+        .map(|q| camera.para_tela(*q, tela))
+        .collect();
+    let caixa_do_comodo = caixa_de_pontos(&contorno_na_tela)?;
+    let folga_mm = ct::ALTURA_DO_NOME_PX / camera.px_por_mm;
+    let (cx, cy) = cad2d::vistas::ponto_da_etiqueta(&r.contorno, folga_mm);
+    let centro = camera.para_tela(PontoPlanta::novo(cx, cy), tela);
+    let area = ct::texto_da_area(r.area_mm2);
+    let tipo = ct::rotulo_do_comodo(caixa_do_comodo, &r.nome, &area);
+    let caixa = ct::caixa_do_rotulo(centro, &r.nome, &area, tipo)?;
+    if cotas.iter().any(|c| ct::rotulo_colide_com_cota(caixa, c)) {
+        return None;
+    }
+    let nome = r.nome.clone();
+    Some(match tipo {
+        ct::RotuloDoComodo::NomeEArea => view! {
+            <g class="rotulo-comodo-item">
+                <text class="rotulo-nome" x=centro.x y=centro.y - 8.0 text-anchor="middle" dominant-baseline="central">{nome}</text>
+                <text class="rotulo-area" x=centro.x y=centro.y + 8.0 text-anchor="middle" dominant-baseline="central">{area}</text>
+            </g>
+        }
+        .into_any(),
+        ct::RotuloDoComodo::SoNome => view! {
+            <text class="rotulo-nome" x=centro.x y=centro.y text-anchor="middle" dominant-baseline="central">{nome}</text>
+        }
+        .into_any(),
+        ct::RotuloDoComodo::Nada => return None,
+    })
+}
+
+/// Uma cota na folha: a linha, as pontas, o valor (girado para ler de lado, nunca de cabeça para baixo). Travada
+/// tem cadeado e fundo cheio; "conferir" tem contorno de alerta e "?" no texto (não depende só da cor).
+fn desenhar_cota(cota: &Cota, c: &CotaDaTela, destacada: bool) -> AnyView {
+    let g = c.geometria;
+    let (a, b) = g.linha;
+    let trava = cota.trava;
+    let base = match trava {
+        Trava::Livre => "cota",
+        Trava::Travada => "cota cota-travada",
+        Trava::Conferir => "cota cota-conferir",
+    };
+    // A cota que o painel está corrigindo sai destacada (linha mais grossa e texto na cor de destaque). A que
+    // a última correção mudou também (S7).
+    let mut classe = base.to_owned();
+    if c.na_tela.em_edicao {
+        classe.push_str(" cota-edicao");
+    }
+    if destacada {
+        classe.push_str(" cota-destacada");
+    }
+    let texto = if trava == Trava::Conferir {
+        format!("{} ?", c.texto)
+    } else {
+        c.texto.clone()
+    };
+    let largura = ct::largura_do_texto_px(&texto, ct::ALTURA_DO_VALOR_PX);
+    let altura = ct::ALTURA_DO_VALOR_PX;
+    let (x, y) = (g.texto.x, g.texto.y);
+    let tracos: String = g
+        .tracos
+        .iter()
+        .map(|(p, q)| format!("M{} {} L{} {}", p.x, p.y, q.x, q.y))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let transformacao = format!("rotate({} {} {})", g.angulo, x, y);
+    let fundo = (trava != Trava::Livre).then(|| {
+        view! {
+            <rect class="cota-fundo" x=x - largura / 2.0 y=y - altura / 2.0 width=largura height=altura />
+        }
+    });
+    let cadeado = (trava == Trava::Travada).then(|| {
+        let cx = x - largura / 2.0 - 12.0;
+        view! {
+            <g class="cota-cadeado">
+                <rect x=cx - 4.0 y=y - 1.0 width="8" height="7" rx="1" />
+                <path d=format!("M{} {} v-3 a3 3 0 0 1 6 0 v3", cx - 3.0, y - 1.0) fill="none" />
+            </g>
+        }
+    });
+    let alerta = (trava == Trava::Conferir).then(|| {
+        view! { <rect class="cota-alerta" x=x - largura / 2.0 - 2.0 y=y - altura / 2.0 - 2.0 width=largura + 4.0 height=altura + 4.0 /> }
+    });
+    view! {
+        <g class=classe data-indice=c.indice.to_string()>
+            <line class="cota-linha" x1=a.x y1=a.y x2=b.x y2=b.y />
+            <path class="cota-tracos" d=tracos />
+            <g transform=transformacao>
+                {fundo}
+                {alerta}
+                {cadeado}
+                <text class="cota-valor" x=x y=y text-anchor="middle" dominant-baseline="central">{texto}</text>
+            </g>
+        </g>
+    }
+    .into_any()
+}
+
+/// O nível que a folha usa agora: o escolhido, ou o mais baixo do projeto. Sem nível nenhum (a obra antiga do
+/// desktop), o provisório: ele só serve para ler as cotas e os itens, e nunca é gravado.
+fn nivel_da_folha(t: &Trabalho) -> Id<Nivel> {
+    let escolhido = t.s.nivel.get_untracked();
+    abas::ler(t.ctx, t.id, |p, _| {
+        escolhido.or_else(|| p.vista().nivel_mais_baixo())
+    })
+    .flatten()
+    .unwrap_or(t.provisorio)
+}
+
+/// Uma abertura ou parede sob o toque (a mais perto, dentro do raio).
+fn item_sob(t: &Trabalho, nivel: Id<Nivel>, mundo: PontoPlanta, raio: f64) -> Option<Item> {
+    abas::ler(t.ctx, t.id, |p, _| {
+        croqui::itens::item_em(p, nivel, mundo, raio)
+    })
+    .flatten()
+}
+
+/// Um erro de correção fica no painel (que continua aberto); sem painel de campo, vai para a faixa.
+fn erro_no_painel(t: &Trabalho, texto: String) {
+    let tem_campo = t.painel.with_untracked(|p| {
+        matches!(
+            p,
+            Some(Painel::Medida { .. }) | Some(Painel::Abertura { .. })
+        )
+    });
+    if tem_campo {
+        zerar_rolagem(t);
+        t.painel.update(|p| match p.as_mut() {
+            Some(Painel::Medida { erro, .. }) | Some(Painel::Abertura { erro, .. }) => {
+                *erro = Some(texto);
+            }
+            _ => {}
+        });
+    } else {
+        abas::avisar_folha(t.ctx, t.id, texto);
+    }
+}
+
+/// Destaca as medidas que uma correção mudou, por seis segundos. O destaque é numerado, como o aviso da faixa:
+/// um destaque mais antigo não apaga o novo. `revisao` é a do projeto depois da correção.
+fn destacar(t: &Trabalho, pontos: Vec<PontoPlanta>, revisao: u64) {
+    if pontos.is_empty() {
+        return;
+    }
+    let numero = t.destaque_numero.get() + 1;
+    t.destaque_numero.set(numero);
+    t.destaque_rev.set(revisao);
+    let destaque = t.destaque;
+    destaque.set(pontos);
+    let numero_do_destaque = Rc::clone(&t.destaque_numero);
+    leptos::prelude::set_timeout(
+        move || {
+            if numero_do_destaque.get() == numero {
+                let _ = destaque.try_set(Vec::new());
+            }
+        },
+        std::time::Duration::from_millis(DESTAQUE_MS),
+    );
+}
+
+/// Abre o painel de corrigir a medida, com o valor atual. "Travar esta medida" vem marcado quando a cota
+/// pode ser travada (`ct::trava_padrao`).
+fn abrir_medida(t: &Trabalho, cota: Cota) {
+    let rev = t.rev.get_untracked();
+    let campo = CampoDeValor::com_valor(cota.valor);
+    zerar_rolagem(t);
+    t.painel.set(Some(Painel::Medida {
+        rev,
+        travar: ct::trava_padrao(&cota),
+        cota,
+        campo,
+        erro: None,
+        pergunta: None,
+    }));
+}
+
+/// Abre o painel de uma abertura (largura, altura e peitoril da janela).
+fn abrir_abertura(t: &Trabalho, id: Id<Abertura>) {
+    let dados = abas::ler(t.ctx, t.id, |p, _| {
+        p.aberturas()
+            .obter(id)
+            .map(|a| (a.tipo, a.largura, a.altura, a.peitoril))
+    })
+    .flatten();
+    let Some((tipo, largura, altura, peitoril)) = dados else {
+        return;
+    };
+    zerar_rolagem(t);
+    t.painel.set(Some(Painel::Abertura {
+        rev: t.rev.get_untracked(),
+        id,
+        tipo,
+        campos: vec![
+            CampoDeValor::com_valor(largura),
+            CampoDeValor::com_valor(altura),
+            CampoDeValor::com_valor(peitoril),
+        ],
+        ativo: 0,
+        erro: None,
+    }));
+}
+
+/// Abre o painel de uma parede (apagar, e a espessura).
+fn abrir_parede(t: &Trabalho, id: Id<Parede>) {
+    let espessura = abas::ler(t.ctx, t.id, |p, _| {
+        p.paredes().obter(id).map(|w| w.espessura)
+    })
+    .flatten()
+    .unwrap_or(0.0);
+    zerar_rolagem(t);
+    t.painel.set(Some(Painel::Parede {
+        rev: t.rev.get_untracked(),
+        id,
+        espessura,
+    }));
+}
+
+/// Apaga direto se nada sai junto; senão abre a confirmação com o que sai.
+fn apagar_ou_perguntar(t: &Trabalho, item: Item) {
+    let vai = abas::ler(t.ctx, t.id, |p, _| croqui::itens::vai_junto(p, item)).unwrap_or_default();
+    if ct::apagar_sem_perguntar(&vai) {
+        apagar_item(t, item);
+    } else {
+        zerar_rolagem(t);
+        t.painel.set(Some(Painel::Apagar {
+            rev: t.rev.get_untracked(),
+            item,
+            frases: ct::frases_do_apagar(&vai),
+        }));
+    }
+}
+
+/// Apaga a parede ou a abertura (`croqui::itens::apagar`), numa edição só. Os avisos vão para a faixa.
+fn apagar_item(t: &Trabalho, item: Item) {
+    // A parede apagada continua sendo "desenhada nesta sessão" (o conjunto `dc` não muda): apagar e desfazer
+    // não pode mudar a origem dela.
+    let feito = abas::editar(t.ctx, t.id, |p, _| croqui::itens::apagar(p, item));
+    t.painel.set(None);
+    match feito {
+        Ok(apagado) => {
+            if !apagado.avisos.is_empty() {
+                abas::avisar_folha(t.ctx, t.id, apagado.avisos.join(" "));
+            }
+        }
+        Err(motivo) => abas::avisar_folha(t.ctx, t.id, motivo),
+    }
+}
+
+/// Corrige a medida: a prévia primeiro (se ela mexe em móvel, parede do projeto ou cômodo que não acompanha,
+/// pergunta antes); depois `definir`, numa edição só. Erro fica no painel.
+fn aplicar_medida(t: &Trabalho, cota: Cota, valor: Option<f64>, travar: bool, confirmado: bool) {
+    let Some(valor) = valor else {
+        erro_no_painel(t, "Digite a nova medida.".to_owned());
+        return;
+    };
+    let nivel = nivel_da_folha(t);
+    let previa = abas::ler(t.ctx, t.id, |p, dc| {
+        croqui::medidas::prever(p, nivel, &cota.alvo, valor, dc)
+    })
+    .unwrap_or_else(|| Err("Este projeto ainda está abrindo.".to_owned()));
+    let previa: Previa = match previa {
+        Ok(previa) => previa,
+        Err(motivo) => {
+            erro_no_painel(t, motivo);
+            return;
+        }
+    };
+    if !confirmado && ct::precisa_perguntar(&previa) {
+        zerar_rolagem(t);
+        t.painel.update(|p| {
+            if let Some(Painel::Medida { pergunta, erro, .. }) = p.as_mut() {
+                *pergunta = Some(previa);
+                *erro = None;
+            }
+        });
+        return;
+    }
+    let cabia = cabe_na_folha(t);
+    let feito = abas::editar(t.ctx, t.id, |p, dc| {
+        croqui::medidas::definir(p, nivel, &cota.alvo, valor, travar, dc)
+    });
+    match feito {
+        Ok(depois) => {
+            t.painel.set(None);
+            if let Some(texto) = ct::texto_das_outras_mudancas(&depois.mudancas) {
+                abas::avisar_folha(t.ctx, t.id, texto);
+            }
+            let revisao = t.rev.get_untracked();
+            destacar(t, depois.mudancas.iter().map(|m| m.meio).collect(), revisao);
+            reenquadrar_se_saiu(t, cabia);
+        }
+        Err(motivo) => erro_no_painel(t, motivo),
+    }
+}
+
+/// Trava ou destrava a cota, sem mudar o valor.
+fn travar_cota(t: &Trabalho, alvo: Alvo, travada: bool) {
+    let nivel = nivel_da_folha(t);
+    match abas::editar(t.ctx, t.id, |p, _| {
+        croqui::medidas::travar(p, nivel, &alvo, travada).map(|r| ((), r))
+    }) {
+        Ok(()) => t.painel.set(None),
+        Err(motivo) => erro_no_painel(t, motivo),
+    }
+}
+
+/// Aplica largura, altura e peitoril (janela) à abertura, pelo `croqui`.
+fn aplicar_abertura(
+    t: &Trabalho,
+    id: Id<Abertura>,
+    tipo: modelo::TipoAbertura,
+    campos: &[CampoDeValor],
+) {
+    let Some(largura) = campos.first().and_then(|c| c.valor()) else {
+        erro_no_painel(t, "Digite a largura.".to_owned());
+        return;
+    };
+    let Some(altura) = campos.get(1).and_then(|c| c.valor()) else {
+        erro_no_painel(t, "Digite a altura.".to_owned());
+        return;
+    };
+    let janela = tipo == modelo::TipoAbertura::Janela;
+    let peitoril = if janela {
+        match campos.get(2).and_then(|c| c.valor()) {
+            Some(valor) => valor,
+            None => {
+                erro_no_painel(t, "Digite o peitoril.".to_owned());
+                return;
+            }
+        }
+    } else {
+        abas::ler(t.ctx, t.id, |p, _| {
+            p.aberturas().obter(id).map(|a| a.peitoril)
+        })
+        .flatten()
+        .unwrap_or(0.0)
+    };
+    let modelo = ModeloDeAbertura {
+        tipo,
+        largura,
+        altura,
+        peitoril,
+    };
+    match abas::editar(t.ctx, t.id, |p, _| {
+        croqui::itens::alterar_abertura(p, id, &modelo).map(|r| ((), r))
+    }) {
+        Ok(()) => t.painel.set(None),
+        Err(motivo) => erro_no_painel(t, motivo),
+    }
+}
+
+/// Troca a dobradiça e/ou o lado da porta do painel.
+fn virar(t: &Trabalho, dobradica: bool, lado: bool) {
+    let Some(Painel::Abertura { id, .. }) = t.painel.get_untracked() else {
+        return;
+    };
+    match abas::editar(t.ctx, t.id, |p, _| {
+        croqui::itens::virar_porta(p, id, dobradica, lado).map(|r| ((), r))
+    }) {
+        // O painel continua aberto, com os campos que a pessoa digitou, na revisão nova (a porta já virada).
+        Ok(()) => {
+            let nova = t.rev.get_untracked();
+            t.painel.update(|p| {
+                if let Some(Painel::Abertura { rev, erro, .. }) = p.as_mut() {
+                    *rev = nova;
+                    *erro = None;
+                }
+            });
+        }
+        Err(motivo) => erro_no_painel(t, motivo),
+    }
+}
+
+/// Digitar ou mudar de campo zera o erro do painel: ele era da tentativa anterior.
+fn limpar_erro(painel: &mut Option<Painel>) {
+    match painel.as_mut() {
+        Some(Painel::Medida { erro, .. }) | Some(Painel::Abertura { erro, .. }) => *erro = None,
+        _ => {}
+    }
+}
+
+/// Aplica a ação de um painel.
+fn executar(t: &Trabalho, acao: AcaoDoPainel) {
+    match acao {
+        AcaoDoPainel::Tecla(tecla) => t.painel.update(|p| {
+            limpar_erro(p);
+            if let Some(campo) = p.as_mut().and_then(Painel::campo_ativo_mut) {
+                campo.tecla(tecla);
+            }
+        }),
+        AcaoDoPainel::Campo(indice) => t.painel.update(|p| {
+            limpar_erro(p);
+            if let Some(Painel::Abertura { ativo, .. }) = p.as_mut() {
+                *ativo = indice;
+            }
+        }),
+        // Uma cota que não se corrige aqui (travada, conferir) não aplica nada: o painel só explica.
+        AcaoDoPainel::Aplicar => match t.painel.get_untracked() {
+            Some(Painel::Medida {
+                cota,
+                campo,
+                travar,
+                ..
+            }) if cota.editavel => {
+                aplicar_medida(t, cota, campo.valor(), travar, false);
+            }
+            Some(Painel::Abertura {
+                id, tipo, campos, ..
+            }) => aplicar_abertura(t, id, tipo, &campos),
+            _ => {}
+        },
+        AcaoDoPainel::AplicarAssim => {
+            if let Some(Painel::Medida {
+                cota,
+                campo,
+                travar,
+                ..
+            }) = t.painel.get_untracked()
+            {
+                aplicar_medida(t, cota, campo.valor(), travar, true);
+            }
+        }
+        AcaoDoPainel::Voltar => t.painel.update(|p| {
+            if let Some(Painel::Medida { pergunta, .. }) = p.as_mut() {
+                *pergunta = None;
+            }
+        }),
+        AcaoDoPainel::Travar(travada) => {
+            if let Some(Painel::Medida { cota, .. }) = t.painel.get_untracked() {
+                travar_cota(t, cota.alvo, travada);
+            }
+        }
+        AcaoDoPainel::AlternarTravar => t.painel.update(|p| {
+            if let Some(Painel::Medida { travar, .. }) = p.as_mut() {
+                *travar = !*travar;
+            }
+        }),
+        AcaoDoPainel::Apagar => match t.painel.get_untracked() {
+            Some(Painel::Parede { id, .. }) => apagar_ou_perguntar(t, Item::Parede(id)),
+            Some(Painel::Abertura { id, .. }) => apagar_ou_perguntar(t, Item::Abertura(id)),
+            _ => {}
+        },
+        AcaoDoPainel::ConfirmarApagar => {
+            if let Some(Painel::Apagar { item, .. }) = t.painel.get_untracked() {
+                apagar_item(t, item);
+            }
+        }
+        AcaoDoPainel::TrocarDobradica => virar(t, true, false),
+        AcaoDoPainel::OutroLado => virar(t, false, true),
+        AcaoDoPainel::Fechar => t.painel.set(None),
+        AcaoDoPainel::Espessura(espessura) => t.s.espessura.set(espessura),
+        AcaoDoPainel::Altura(altura) => t.s.altura.set(altura),
+        AcaoDoPainel::AbrirNovaParede => {
+            zerar_rolagem(t);
+            t.painel.update(|p| {
+                *p = if matches!(p, Some(Painel::NovaParede)) {
+                    None
+                } else {
+                    Some(Painel::NovaParede)
+                };
+            });
+        }
+    }
+}
+
+/// O toque conforme a ferramenta. Parede: cota (corrigir), depois abertura ou parede (painel). Porta, janela
+/// ou vão: abre a abertura na parede tocada, ou avisa. Apagar: apaga ou pergunta.
+fn tocar(t: &Trabalho, ponto: Ponto) {
+    if abas::somente_leitura(t.ctx, t.id) {
+        abas::avisar_folha(t.ctx, t.id, abas::SO_LEITURA.to_owned());
+        return;
+    }
+    let camera = t.s.camera.get_untracked();
+    let tela = t.tela.get_untracked();
+    let mundo = camera.para_mundo(ponto, tela);
+    let nivel = nivel_da_folha(t);
+    let raio = ct::raio_do_toque_mm(camera.px_por_mm);
+    let ferramenta = t.ferramenta.get_untracked();
+    match ferramenta {
+        Ferramenta::Parede => {
+            let cotas = t.cotas.get_untracked();
+            let em_edicao = t.painel.with_untracked(|p| match p {
+                Some(Painel::Medida { cota, .. }) => Some(cota.alvo.clone()),
+                _ => None,
+            });
+            let na_tela = ct::cotas_na_tela(&cotas, camera, tela, em_edicao.as_ref());
+            if let Some(indice) = ct::cota_no_toque(&na_tela, ponto) {
+                let cota = cotas[indice].clone();
+                match ct::toque_na_cota(&cota) {
+                    // Livre e sem edição: a faixa diz o motivo, e nada abre.
+                    ct::ToqueNaCota::SemEdicao => {
+                        abas::avisar_folha(t.ctx, t.id, MSG_SEM_EDICAO.to_owned());
+                    }
+                    // Editável, travada ou conferir: o painel abre (com a explicação, se não se corrige).
+                    ct::ToqueNaCota::Corrigir | ct::ToqueNaCota::SoExplicar => {
+                        posicionar(t, ponto);
+                        abrir_medida(t, cota);
+                    }
+                }
+                return;
+            }
+            match item_sob(t, nivel, mundo, raio) {
+                Some(Item::Abertura(id)) => {
+                    posicionar(t, ponto);
+                    abrir_abertura(t, id);
+                }
+                Some(Item::Parede(id)) => {
+                    posicionar(t, ponto);
+                    abrir_parede(t, id);
+                }
+                None => t.painel.set(None),
+            }
+        }
+        Ferramenta::Porta | Ferramenta::Janela | Ferramenta::Vao => {
+            let Some(modelo) = ferramenta.modelo_de_abertura() else {
+                return;
+            };
+            let feito = abas::editar(t.ctx, t.id, |p, _| {
+                croqui::itens::inserir_abertura(
+                    p,
+                    nivel,
+                    mundo,
+                    raio,
+                    &modelo,
+                    LadoPorta::Esquerda,
+                    Fase::Existente,
+                )
+            });
+            match feito {
+                Ok(id) => {
+                    t.ferramenta.set(Ferramenta::Parede);
+                    posicionar(t, ponto);
+                    abrir_abertura(t, id);
+                }
+                Err(motivo) => {
+                    let aviso = match ferramenta.aviso_fora_da_parede() {
+                        Some(frase) if motivo == MSG_FORA_DA_PAREDE => frase.to_owned(),
+                        _ => motivo,
+                    };
+                    abas::avisar_folha(t.ctx, t.id, aviso);
+                }
+            }
+        }
+        Ferramenta::Apagar => {
+            if let Some(item) = item_sob(t, nivel, mundo, raio) {
+                posicionar(t, ponto);
+                apagar_ou_perguntar(t, item);
+            }
+        }
+    }
 }

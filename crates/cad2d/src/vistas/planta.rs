@@ -295,7 +295,13 @@ pub fn gerar_planta_com_caixas_p99(
             etiqueta_do_ambiente(projeto, a, &desenhadas, esc, &mut etiquetas);
         }
     }
-    if parametros.etiquetas != EtiquetasDeComodo::Ambiente {
+    // Só o caderno escreve as etiquetas de cômodo (nome, área, nível e piso). O modo novo
+    // (`SoAmbienteSemComodo`) não entra aqui: ele só nomeia ambiente sem cômodo, logo abaixo.
+    let do_caderno = matches!(
+        parametros.etiquetas,
+        EtiquetasDeComodo::Caderno | EtiquetasDeComodo::PisoDoCaderno
+    );
+    if do_caderno {
         let nivel_txt = texto_do_nivel(projeto, nivel);
         for (cid, comodo) in projeto.comodos().iter() {
             // R5: sem nível (planta de ambiente sem nível), vale o cômodo de qualquer nível dos
@@ -328,9 +334,23 @@ pub fn gerar_planta_com_caixas_p99(
             }
         }
     }
+    // Modo da tela do croqui: nome só dos ambientes sem cômodo no nível (os cômodos são
+    // nomeados pela tela, com área). Nível `None` conta cômodo de qualquer nível, como R5.
+    if parametros.etiquetas == EtiquetasDeComodo::SoAmbienteSemComodo {
+        for &a in &ambientes {
+            let tem_comodo_no_nivel = projeto.comodos().iter().any(|(_, k)| {
+                k.ambiente == Some(a)
+                    && nivel.is_none_or(|n| k.nivel == n)
+                    && k.contorno.iter().all(|p| p.e_finito())
+            });
+            if !tem_comodo_no_nivel {
+                etiqueta_do_ambiente_sem_comodo(projeto, a, &desenhadas, esc, &mut etiquetas);
+            }
+        }
+    }
     // Código de cada abertura (J1, P1): só nas plantas do caderno. A planta da tela e a da
     // marcenaria não o levam, como antes do PR (S6).
-    if parametros.etiquetas != EtiquetasDeComodo::Ambiente {
+    if do_caderno {
         etiquetas_das_aberturas(projeto, &desenhadas, &vaos, esc, &mut etiquetas);
     }
     escrever_etiquetas(&mut c, &etiquetas);

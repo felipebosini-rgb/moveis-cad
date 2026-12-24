@@ -10,6 +10,7 @@
 mod abas;
 mod faixa;
 mod folha;
+mod painel;
 
 use std::cell::RefCell;
 use std::rc::Rc;

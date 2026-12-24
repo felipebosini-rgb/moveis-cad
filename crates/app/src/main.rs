@@ -3799,6 +3799,63 @@ mod testes {
         assert!(codigo.contains("ligar!(on_apagar_guias"));
     }
 
+    /// 2D-5, passo 14: a máquina do Ctrl da cópia está ligada na janela. O `Estado` não se monta em teste, então
+    /// a prova é de fonte: cada corpo é lido até o fim da sua função (o do próprio teste também está no arquivo).
+    #[test]
+    fn a_maquina_do_ctrl_da_copia_esta_ligada_na_janela() {
+        let principal = include_str!("../ui/principal.slint");
+        let codigo = include_str!("main.rs");
+        // O primeiro `return` de código (o texto de comentário que cita a palavra não conta).
+        let primeiro_return = |corpo: &str| {
+            ["return;", "return "]
+                .iter()
+                .filter_map(|p| corpo.find(p))
+                .min()
+        };
+        let fim_de_funcao = |assinatura: &str| -> &str {
+            let inicio = codigo
+                .find(assinatura)
+                .unwrap_or_else(|| panic!("{assinatura} não existe"));
+            let resto = &codigo[inicio..];
+            &resto[..resto.find("\n}\n").expect("o fim da função")]
+        };
+        // tratar_tecla: o evento do Ctrl sai antes do primeiro `return`.
+        let tecla = fim_de_funcao("fn tratar_tecla(");
+        let evento = tecla
+            .find("teclado::evento_da_tecla(")
+            .expect("tratar_tecla passa a tecla pela máquina do Ctrl");
+        assert!(
+            primeiro_return(tecla).is_none_or(|r| evento < r),
+            "o Ctrl vem depois de um return de tratar_tecla"
+        );
+        // ao_apertar: clique desarma o Ctrl, antes do primeiro `return`.
+        let apertar = fim_de_funcao("fn ao_apertar(");
+        let mouse = apertar
+            .find("teclado::EventoDoCtrl::Mouse")
+            .expect("ao_apertar desarma o Ctrl");
+        assert!(primeiro_return(apertar).is_none_or(|r| mouse < r));
+        // A roda da vista também desarma o Ctrl, na primeira linha do corpo.
+        let roda = codigo
+            .split("    ligar!(on_roda, |app, e, delta, x, y| {\n")
+            .nth(1)
+            .and_then(|r| r.split("\n    });\n").next())
+            .expect("o on_roda da vista");
+        assert!(
+            roda.trim_start()
+                .starts_with("passo_da_copia(e, teclado::EventoDoCtrl::Mouse);")
+        );
+        // A soltura e a perda de foco chegam à máquina; a troca vai para um temporizador zero.
+        assert!(codigo.contains("app.on_tecla_solta(move |texto|"));
+        assert!(codigo.contains("app.on_vista_perdeu_o_foco(move ||"));
+        assert!(fim_de_funcao("fn ao_soltar_tecla(").contains("single_shot(Duration::ZERO"));
+        // A janela: o foco da vista avisa a perda, e a tecla solta chega ao Slint.
+        assert!(principal.contains("callback tecla-solta(string);"));
+        assert!(principal.contains("callback vista-perdeu-o-foco();"));
+        assert!(principal.contains("out property <bool> foco-na-vista: foco.has-focus;"));
+        assert!(principal.contains("key-released(evento) => {"));
+        assert!(principal.contains("changed has-focus => {"));
+    }
+
     /// B2: todo overlay da raiz do `principal.slint` (uma linha `    if <tela>: Tela/Painel/Dialogo`) tem de estar na
     /// checagem `algum_dialogo_aberto`, que decide se a vista 3D e a planta recebem as teclas. Um diálogo novo sem a
     /// checagem falha aqui, em vez de deixar o Delete apagar o objeto atrás dele.

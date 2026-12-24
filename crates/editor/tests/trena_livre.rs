@@ -39,13 +39,22 @@ fn sessao_com_guias(
     cota_mm: f64,
     guias_de: impl FnOnce(&mut ModeloLivre),
 ) -> (Sessao, Id<ObjetoLivre>) {
-    let mut s = Sessao::nova();
-    s.definir_viewport(L, A);
-    let id = s.inserir_modelo_livre().expect("inserir");
     let mut m = de_geometria(&caixa_em_mm(LADOS).expect("caixa"))
         .expect("abre")
         .0;
     guias_de(&mut m);
+    sessao_com_modelo(m, posicao, cota_mm)
+}
+
+/// A mesma sessão de `sessao_com_guias`, com o modelo `m` no lugar da caixa (o passo 11 usa o modelo de 770 caixas).
+fn sessao_com_modelo(
+    m: ModeloLivre,
+    posicao: Transformacao,
+    cota_mm: f64,
+) -> (Sessao, Id<ObjetoLivre>) {
+    let mut s = Sessao::nova();
+    s.definir_viewport(L, A);
+    let id = s.inserir_modelo_livre().expect("inserir");
     let geometria = para_geometria(&m).expect("geometria");
     let mut projeto = s.projeto().clone();
     let ambiente = projeto.modelos_livres().obter(id).expect("objeto").ambiente;
@@ -1088,4 +1097,79 @@ fn so_leitura_apagar_guias_nao_tira_a_guia_do_modelo() {
             "{nome}: sem medida e só leitura, falso"
         );
     }
+}
+
+/// Passo 11 (medição, só faz sentido em release): o clique que cria o ponto-guia, com o modelo de 770 caixas
+/// (`casos::caixas_diretas`). Cada medida: a ponta do topo de uma caixa e, depois, o centro do topo da mesma caixa; o
+/// segundo clique cria o ponto-guia. São 20 cliques; imprime média e máximo do segundo.
+/// `cargo test --release -p editor --test trena_livre -- --ignored --nocapture tempo_do_clique_que_cria_guia`.
+#[test]
+#[ignore = "medição: rode em release com --ignored --nocapture"]
+fn tempo_do_clique_que_cria_guia_com_770_caixas() {
+    use std::time::{Duration, Instant};
+    let modelo = modelo_livre::casos::caixas_diretas(770);
+    let (mut s, id) = sessao_com_modelo(modelo, identidade(), 0.0);
+    // Os 770 caixas ocupam 70 m: numa tela de 1000 px, a caixa tem 8 px e a ponta vence o centro do topo. Tela de 8000 px
+    // deixa a caixa com uns 70 px, e o clique no centro do topo pega a face.
+    s.definir_viewport(8000.0, 6400.0);
+    s.entrar_na_edicao_livre(id).expect("entrar");
+    s.enquadrar_selecao();
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    let cid = id_na_cena(&mut s, id);
+    let mut tempos = Vec::new();
+    for i in 0..20usize {
+        let x0 = (i % 100) as f64 * 0.7;
+        let y0 = (i / 100) as f64 * 0.7;
+        let ponta = v(x0, y0, 0.6);
+        let centro = v(x0 + 0.3, y0 + 0.3, 0.6);
+        clicar_a_2px(&mut s, id, ponta, TipoCaptura::Ponta);
+        mover_para(&mut s, id, centro);
+        let (x, y) = pixel_de(&mut s, id, centro);
+        let antes = guias_do_projeto(&s, id).len();
+        let t = Instant::now();
+        s.clicar_em(cid, x, y, Modificadores::default());
+        tempos.push(t.elapsed());
+        assert_eq!(
+            guias_do_projeto(&s, id).len(),
+            antes + 1,
+            "o clique {i} cria o ponto-guia"
+        );
+    }
+    let total: Duration = tempos.iter().sum();
+    let maximo = tempos.iter().max().copied().unwrap_or_default();
+    println!(
+        "TEMPO clique que cria guia (770 caixas, 20 cliques): média {:?}, máximo {maximo:?}",
+        total / 20
+    );
+}
+
+/// Passo 11, correção 2 (medição, só release): `tem_guias_livres` chamado 1 000 vezes com o modelo de 770 caixas e 3
+/// linhas-guia. A média tem de ficar abaixo de 0,05 ms.
+/// `cargo test --release -p editor --test trena_livre -- --ignored --nocapture tempo_de_tem_guias_livres`.
+#[test]
+#[ignore = "medição: rode em release com --ignored --nocapture"]
+fn tempo_de_tem_guias_livres_com_770_caixas_e_3_guias() {
+    use std::time::{Duration, Instant};
+    let mut modelo = modelo_livre::casos::caixas_diretas(770);
+    for y in [0.1, 0.2, 0.3] {
+        criar_linha_guia(&mut modelo, v(0.0, y, 0.6), v(1.0, 0.0, 0.0)).expect("guia");
+    }
+    let (mut s, id) = sessao_com_modelo(modelo, identidade(), 0.0);
+    s.entrar_na_edicao_livre(id).expect("entrar");
+    assert!(
+        s.tem_guias_livres(),
+        "com 3 guias no modelo, o botão fica habilitado"
+    );
+    let mut total = Duration::ZERO;
+    for _ in 0..1000 {
+        let t = Instant::now();
+        let _ = s.tem_guias_livres();
+        total += t.elapsed();
+    }
+    let media = total / 1000;
+    println!("TEMPO tem_guias_livres (770 caixas, 3 guias): média {media:?} em 1000 chamadas");
+    assert!(
+        media < Duration::from_micros(50),
+        "a média {media:?} passa de 0,05 ms"
+    );
 }

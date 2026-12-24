@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use modelo::{Id, ObjetoLivre, Transformacao};
+use modelo_livre::guias::{ErroGuia, MAXIMO_DE_GUIAS, criar_linha_guia, criar_ponto_guia};
 use modelo_livre::{AlvoRef, AlvosLivres, DVec3, de_geometria};
 use vista3d::matematica::{V3, cruz, distancia, dot, escalar, normalizar, somar, subtrair};
 use vista3d::{CameraVista, CenaVista, PlanoDeCorte, ReferenciaObjeto};
@@ -295,6 +296,18 @@ pub(crate) fn plano_fica(corte: &Option<PlanoDeCorte>, p: V3) -> bool {
 /// direção do eixo (projetada na tela), `-1.0` do lado oposto. `None` quando não há sentido que se possa dizer: o eixo
 /// aponta para a câmera (a projeção dele some), o cursor está sobre o ponto inicial, ou está exatamente sobre a reta
 /// perpendicular. Nunca chuta: quem chama avisa.
+/// A frase de um erro de guia para quem usa. Montada aqui, dentro do fecho de `gravar_acao_livre`, porque depois dele o
+/// tipo do erro já não se distingue.
+fn texto_do_erro_de_guia(erro: ErroGuia) -> String {
+    match erro {
+        ErroGuia::Demais => format!(
+            "Há linhas-guia demais neste modelo ({MAXIMO_DE_GUIAS}): apague algumas para guardar esta."
+        ),
+        ErroGuia::Invalida => "O ponto fica longe demais para guardar a linha-guia.".to_owned(),
+        ErroGuia::Livre(e) => e.to_string(),
+    }
+}
+
 /// A parte de `p - p1` perpendicular à reta (`p1`, `d`), no mundo (mm). Com `d` unitária, é o vetor da distância entre
 /// as duas retas paralelas: `p1` (200; 0; 0), `d` = X e `p` (350; 0; 400) dão (0; 0; 400).
 fn perpendicular_a_reta(p1: V3, d: V3, p: V3) -> V3 {
@@ -1049,6 +1062,39 @@ impl Sessao {
             e.inferencia.trava = None;
         }
         self.garantir_captura();
+    }
+
+    /// Guarda no modelo em edição uma linha-guia (com `direcao`, no mundo) ou um ponto-guia (sem ela), num passo
+    /// "Linha-guia". Devolve o aviso para quem usa, ou `None` quando não há o que avisar (inclusive se a guia já existia).
+    /// Em só leitura não chama `gravar_acao_livre`: a medida segue, sem guia e sem erro.
+    fn guardar_guia_livre(&mut self, ponto: V3, direcao: Option<V3>) -> Option<String> {
+        if self.somente_leitura {
+            return None;
+        }
+        let Some(objeto) = self.editando_livre() else {
+            return Some("Não há modelo em edição: a guia não foi guardada.".to_owned());
+        };
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return Some("Não há malha do modelo em edição: a guia não foi guardada.".to_owned());
+        };
+        let t = pecas.transformacao;
+        let p = inferencia::ponto_objeto_de_mundo(&t, ponto);
+        let resultado = match direcao {
+            Some(d) => {
+                let d = normalizar(t.inversa().aplicar_vetor(d));
+                let d = DVec3::new(d[0], d[1], d[2]);
+                self.gravar_acao_livre(objeto, "Linha-guia", |m| {
+                    criar_linha_guia(m, p, d).map_err(texto_do_erro_de_guia)
+                })
+            }
+            None => self.gravar_acao_livre(objeto, "Linha-guia", |m| {
+                criar_ponto_guia(m, p).map_err(texto_do_erro_de_guia)
+            }),
+        };
+        match resultado {
+            Ok(_) => None,
+            Err(erro) => Some(erro.to_string()),
+        }
     }
 
     /// Clique da fita no modo: o primeiro marca o ponto inicial; o segundo fecha a medida e guarda a linha.

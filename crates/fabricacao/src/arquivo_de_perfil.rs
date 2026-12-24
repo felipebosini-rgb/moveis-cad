@@ -17,9 +17,11 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use modelo::Medida;
+
 use crate::arquivo_de_maquina::{self, PROBLEMAS_MAXIMO, cortar, ler_arquivo_de_maquina};
 use crate::maquina_no_perfil::{ErroAoSalvar, arquivo_da_maquina};
-use crate::perfil::{ErroPerfil, Perfil, VERSAO_FORMATO_PERFIL};
+use crate::perfil::{DIAMETRO_MAXIMO_DA_FRESA_MM, ErroPerfil, Perfil, VERSAO_FORMATO_PERFIL};
 
 /// O valor do campo `tipo`: diz que o JSON é um arquivo de perfil.
 pub const TIPO_DO_ARQUIVO: &str = "axiordos_perfil";
@@ -29,6 +31,26 @@ pub const VERSAO_DO_ARQUIVO: u64 = 1;
 pub const TAMANHO_MAXIMO: usize = crate::arquivo_de_maquina::TAMANHO_MAXIMO;
 /// Maior nome de perfil, de sistema de códigos e de ficha, em caracteres.
 pub const NOME_MAXIMO: usize = 80;
+/// Maior título de coluna e maior texto de `lista.textos`, em caracteres.
+pub const TEXTO_DA_LISTA_MAXIMO: usize = 80;
+/// Maior texto de uma coluna de texto fixo, em caracteres.
+pub const TEXTO_DA_COLUNA_MAXIMO: usize = 300;
+/// Maior nome de camada do DXF e maior código de etiqueta, em caracteres. O R12 aceita menos (31): isso é de `validar`.
+pub const NOME_DE_CAMADA_MAXIMO: usize = 100;
+/// Maior número de colunas da lista.
+pub const COLUNAS_MAXIMAS: usize = 100;
+/// Maior número de brocas e de espessuras aceitas.
+pub const ITENS_MAXIMOS: usize = 100;
+/// São seis as faces do modelo: uma lista maior só repete.
+pub const FACES_MAXIMAS: usize = 6;
+/// Maior sobra para esquadrejar, em milímetros. Só vale para o arquivo de fora (decisão 12): o maior valor
+/// do código, dos testes e dos perfis de fábrica é 10 mm, e um perfil da pasta acima disso continua abrindo.
+pub const SOBRA_MAXIMA_MM: f64 = 100.0;
+/// Maior alívio de canto (raio), em milímetros: metade do maior diâmetro de fresa. Só vale para o arquivo de
+/// fora (decisão 12). Um raio de 500 mm viraria um círculo de 1000 mm no DXF, sem aviso.
+pub const ALIVIO_MAXIMO_MM: f64 = DIAMETRO_MAXIMO_DA_FRESA_MM / 2.0;
+/// Quantos pontos de conferir no destino o perfil leva. É o mesmo de `Perfil::validar`.
+const PONTOS_PARA_CONFERIR_MAXIMO: usize = 20;
 
 /// Um perfil lido de um arquivo, já conferido, e o que dizer dele.
 #[derive(Clone, Debug, PartialEq)]
@@ -166,6 +188,266 @@ struct EnvelopeDeEscrita<'a> {
     perfil: &'a Perfil,
 }
 
+/// A recusa com os problemas: os [`PROBLEMAS_MAXIMO`] primeiros e a conta dos outros.
+fn recusa_de_problemas(problemas: Vec<ErroPerfil>) -> ErroDoArquivoDePerfil {
+    let outros = problemas.len().saturating_sub(PROBLEMAS_MAXIMO);
+    let primeiros = problemas.into_iter().take(PROBLEMAS_MAXIMO).collect();
+    ErroDoArquivoDePerfil::Problemas { primeiros, outros }
+}
+
+fn problema(campo: &str, mensagem: impl Into<String>) -> ErroPerfil {
+    ErroPerfil {
+        campo: campo.to_owned(),
+        mensagem: mensagem.into(),
+    }
+}
+
+/// Controle e quebra de linha: não cabem num texto de uma linha. A quebra passa só onde `quebra` for
+/// verdadeiro (a observação da ficha, que tem várias linhas).
+fn e_de_controle(c: char, quebra: bool) -> bool {
+    (c.is_control() && !(quebra && c == '\n')) || c == '\u{2028}' || c == '\u{2029}'
+}
+
+/// Caracteres que não se veem ou mudam a direção do texto. Um nome com um deles parece igual a outro, e
+/// seria tomado por um nome livre.
+fn e_invisivel(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+/// Um texto do arquivo: o tamanho em caracteres, e as duas conferências, uma mensagem cada.
+fn texto_ate(erros: &mut Vec<ErroPerfil>, campo: &str, texto: &str, maximo: usize, quebra: bool) {
+    let tamanho = texto.chars().count();
+    if tamanho > maximo {
+        erros.push(problema(
+            campo,
+            format!("tem {tamanho} caracteres, e o limite é {maximo}"),
+        ));
+    }
+    if texto.chars().any(|c| e_de_controle(c, quebra)) {
+        erros.push(problema(campo, "tem caractere de controle"));
+    }
+    invisivel_em(erros, campo, texto);
+}
+
+/// Só a conferência de caractere invisível. Os pontos de `conferir_no_destino` já têm a de controle em
+/// `validar`, então não se repete aqui.
+fn invisivel_em(erros: &mut Vec<ErroPerfil>, campo: &str, texto: &str) {
+    if texto.chars().any(e_invisivel) {
+        erros.push(problema(campo, "tem caractere invisível"));
+    }
+}
+
+/// Uma lista do arquivo. Acima do limite, aponta só a lista: os itens não são percorridos. Devolve se
+/// pode percorrer os itens.
+fn lista_ate(erros: &mut Vec<ErroPerfil>, campo: &str, quantidade: usize, maximo: usize) -> bool {
+    if quantidade > maximo {
+        erros.push(problema(
+            campo,
+            format!("tem {quantidade} itens, e o limite é {maximo}"),
+        ));
+        return false;
+    }
+    true
+}
+
+/// Um tamanho em milímetro que só olha para cima: zero e negativo já são de `validar`.
+fn mm_ate(erros: &mut Vec<ErroPerfil>, campo: &str, medida: Medida, maximo: f64) {
+    if medida.mm() > maximo {
+        erros.push(problema(
+            campo,
+            format!("tem {} mm, e o limite é {maximo} mm", medida.mm()),
+        ));
+    }
+}
+
+/// Os limites do arquivo de fora (parte A-2): tamanho de texto e de lista, caracteres que não se veem e os
+/// dois tetos em milímetro. Junta todos os problemas, sem parar no primeiro.
+fn limites(perfil: &Perfil) -> Vec<ErroPerfil> {
+    let mut erros = Vec::new();
+
+    let identificacao = &perfil.identificacao;
+    texto_ate(
+        &mut erros,
+        "identificacao.nome",
+        &identificacao.nome,
+        NOME_MAXIMO,
+        false,
+    );
+    if let Some(sistema) = &identificacao.sistema_codigo_externo {
+        texto_ate(
+            &mut erros,
+            "identificacao.sistema_codigo_externo",
+            sistema,
+            NOME_MAXIMO,
+            false,
+        );
+    }
+
+    let lista = &perfil.lista;
+    if lista_ate(
+        &mut erros,
+        "lista.colunas",
+        lista.colunas.len(),
+        COLUNAS_MAXIMAS,
+    ) {
+        for (i, coluna) in lista.colunas.iter().enumerate() {
+            texto_ate(
+                &mut erros,
+                &format!("lista.colunas[{i}].titulo"),
+                &coluna.titulo,
+                TEXTO_DA_LISTA_MAXIMO,
+                false,
+            );
+            if let Some(texto) = &coluna.texto {
+                texto_ate(
+                    &mut erros,
+                    &format!("lista.colunas[{i}].texto"),
+                    texto,
+                    TEXTO_DA_COLUNA_MAXIMO,
+                    false,
+                );
+            }
+        }
+    }
+    let textos = &lista.textos;
+    for (campo, texto) in [
+        ("veio_comprimento", &textos.veio_comprimento),
+        ("veio_largura", &textos.veio_largura),
+        ("veio_indiferente", &textos.veio_indiferente),
+        ("tipo_chapa", &textos.tipo_chapa),
+        ("tipo_fita", &textos.tipo_fita),
+        ("tipo_outro", &textos.tipo_outro),
+        ("tipo_ferragem", &textos.tipo_ferragem),
+        ("simbolo_fita", &textos.simbolo_fita),
+        ("chapa_com_veio", &textos.chapa_com_veio),
+        ("chapa_sem_veio", &textos.chapa_sem_veio),
+        ("pode_girar", &textos.pode_girar),
+        ("nao_pode_girar", &textos.nao_pode_girar),
+    ] {
+        texto_ate(
+            &mut erros,
+            &format!("lista.textos.{campo}"),
+            texto,
+            TEXTO_DA_LISTA_MAXIMO,
+            false,
+        );
+    }
+
+    let usinagem = &perfil.usinagem;
+    let camadas = &usinagem.camadas;
+    for (campo, modelo) in [
+        ("furo_face", &camadas.furo_face),
+        ("furo_escareado", &camadas.furo_escareado),
+        ("furo_borda", &camadas.furo_borda),
+        ("rasgo", &camadas.rasgo),
+        ("rebaixo", &camadas.rebaixo),
+        ("recorte", &camadas.recorte),
+        ("contorno", &camadas.contorno),
+    ] {
+        texto_ate(
+            &mut erros,
+            &format!("usinagem.camadas.{campo}"),
+            modelo,
+            NOME_DE_CAMADA_MAXIMO,
+            false,
+        );
+    }
+    lista_ate(
+        &mut erros,
+        "usinagem.brocas",
+        usinagem.brocas.len(),
+        ITENS_MAXIMOS,
+    );
+    lista_ate(
+        &mut erros,
+        "usinagem.faces_usinadas",
+        usinagem.faces_usinadas.len(),
+        FACES_MAXIMAS,
+    );
+    if let Some(alivio) = usinagem.alivio_de_canto {
+        mm_ate(
+            &mut erros,
+            "usinagem.alivio_de_canto",
+            alivio,
+            ALIVIO_MAXIMO_MM,
+        );
+    }
+
+    texto_ate(
+        &mut erros,
+        "etiquetas.conteudo_do_codigo",
+        &perfil.etiquetas.conteudo_do_codigo,
+        NOME_DE_CAMADA_MAXIMO,
+        false,
+    );
+
+    let medidas = &perfil.medidas;
+    mm_ate(
+        &mut erros,
+        "medidas.sobra_esquadrejar",
+        medidas.sobra_esquadrejar,
+        SOBRA_MAXIMA_MM,
+    );
+    lista_ate(
+        &mut erros,
+        "medidas.espessuras_aceitas",
+        medidas.espessuras_aceitas.len(),
+        ITENS_MAXIMOS,
+    );
+
+    if let Some(ficha) = &perfil.ficha_da_maquina {
+        texto_ate(
+            &mut erros,
+            "ficha_da_maquina.nome",
+            &ficha.nome,
+            NOME_MAXIMO,
+            false,
+        );
+        for (campo, texto) in [
+            ("fabricante", &ficha.fabricante),
+            ("modelo", &ficha.modelo),
+            ("comando", &ficha.comando),
+        ] {
+            if let Some(texto) = texto {
+                texto_ate(
+                    &mut erros,
+                    &format!("ficha_da_maquina.{campo}"),
+                    texto,
+                    NOME_MAXIMO,
+                    false,
+                );
+            }
+        }
+        if let Some(observacoes) = &ficha.observacoes {
+            texto_ate(
+                &mut erros,
+                "ficha_da_maquina.observacoes",
+                observacoes,
+                arquivo_de_maquina::OBSERVACOES_MAXIMO,
+                true,
+            );
+        }
+    }
+
+    // Com mais de 20 pontos, `validar` já aponta a quantidade e não há o que percorrer.
+    if perfil.conferir_no_destino.len() <= PONTOS_PARA_CONFERIR_MAXIMO {
+        for (i, ponto) in perfil.conferir_no_destino.iter().enumerate() {
+            invisivel_em(&mut erros, &format!("conferir_no_destino[{i}]"), ponto);
+        }
+    }
+
+    erros
+}
+
 /// Lê, valida e testa um arquivo de perfil. Só devolve um perfil que passou em tudo (ver o módulo).
 pub fn ler_arquivo_de_perfil(bytes: &[u8]) -> Result<PerfilDoArquivo, ErroDoArquivoDePerfil> {
     if bytes.len() > TAMANHO_MAXIMO {
@@ -215,16 +497,15 @@ pub fn ler_arquivo_de_perfil(bytes: &[u8]) -> Result<PerfilDoArquivo, ErroDoArqu
     let mut perfil = Perfil::de_json(&valor.to_string()).map_err(motivo_do_perfil)?;
     perfil.identificacao.nome = perfil.identificacao.nome.trim().to_owned();
     perfil.versao_formato = perfil.versao_necessaria();
-    // Os limites do arquivo de fora entram aqui (parte A-2).
+    // Os limites vêm antes de `validar`, que compara título com título e ficaria lento com milhares de colunas.
+    let fora_do_limite = limites(&perfil);
+    if !fora_do_limite.is_empty() {
+        return Err(recusa_de_problemas(fora_do_limite));
+    }
 
     let problemas = perfil.validar();
     if !problemas.is_empty() {
-        let outros = problemas.len().saturating_sub(PROBLEMAS_MAXIMO);
-        let primeiros = problemas
-            .into_iter()
-            .take(PROBLEMAS_MAXIMO)
-            .collect::<Vec<_>>();
-        return Err(ErroDoArquivoDePerfil::Problemas { primeiros, outros });
+        return Err(recusa_de_problemas(problemas));
     }
 
     // Sem `corte` ou sem `gcode` não há G-code a testar: vale só a validação acima.

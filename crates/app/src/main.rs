@@ -57,6 +57,7 @@ mod edicao_movel_ui;
 mod eletro_ui;
 mod exportacao_ui;
 mod faxina_projeto_ui;
+mod filtro_da_janela;
 mod formato;
 mod gaveteiro_ui;
 #[cfg(test)]
@@ -1738,8 +1739,6 @@ fn main() {
         cfg!(debug_assertions) && std::env::var_os("AXIORDOS_TESTE_JANELA").is_some();
     if !captura_com_tamanho_fixo {
         app.window().set_maximized(true);
-        // Depois de restaurada pela primeira vez, a janela é centralizada (uma única vez).
-        centralizacao_janela::ligar(app.window());
     }
     // A tela Sobre põe o crédito da OpenSKP só quando o programa leva o leitor de .skp.
     app.set_leitor_skp_presente(cfg!(feature = "skp"));
@@ -1838,6 +1837,9 @@ fn main() {
         app: app.as_weak(),
         ocupado: Rc::new(Cell::new(false)),
     };
+    // Os atalhos do arquivo valem com o foco em qualquer campo (ver `filtro_da_janela`). A primeira
+    // vez restaurada também é tratada no mesmo filtro, e só fora da captura de testes.
+    filtro_da_janela::ligar(&ctx, !captura_com_tamanho_fixo);
 
     prancha_ui::ligar(&ctx);
     app.set_mostrar_escolha(primeira_abertura);

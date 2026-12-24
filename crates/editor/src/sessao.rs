@@ -75,6 +75,9 @@ pub enum Ferramenta {
     /// No modo de edição (2C, parte D): contorno paralelo da face (para dentro ou para fora), por clique ou digitado.
     /// Clique na face e clique de novo (ou digite a distância e tecle Enter). Só existe dentro do modo.
     Offset,
+    /// No modo de edição (2D, parte C): move o que está escolhido, ou o que está sob o cursor, da partida à chegada.
+    /// Só existe dentro do modo.
+    Mover,
     /// Apaga arestas, faces ou componentes do modo de edição, por clique ou arrasto.
     Borracha,
 }
@@ -104,6 +107,7 @@ impl Ferramenta {
                 | Ferramenta::Borracha
                 | Ferramenta::Puxar
                 | Ferramenta::Offset
+                | Ferramenta::Mover
         )
     }
 }
@@ -162,6 +166,7 @@ mod desenho_livre;
 mod edicao_livre;
 mod offset_livre;
 mod puxar_livre;
+mod transformar_livre;
 pub use desenho_livre::ErroDesenhoLivre;
 pub use edicao_livre::ErroEdicaoLivre;
 mod eletro;
@@ -2041,6 +2046,7 @@ impl Sessao {
                 | Ferramenta::Circulo
                 | Ferramenta::Puxar
                 | Ferramenta::Offset
+                | Ferramenta::Mover
                 | Ferramenta::Borracha => AcaoCamera::Nada,
             };
         }
@@ -2112,6 +2118,7 @@ impl Sessao {
             | Ferramenta::Circulo
             | Ferramenta::Puxar
             | Ferramenta::Offset
+            | Ferramenta::Mover
             | Ferramenta::Borracha => {}
         }
         self.manter_o_contexto_da_edicao();
@@ -2133,6 +2140,7 @@ impl Sessao {
                 }
                 Ferramenta::Puxar => self.clicar_puxar((x, y)),
                 Ferramenta::Offset => self.clicar_offset((x, y)),
+                Ferramenta::Mover => self.clicar_mover((x, y)),
                 Ferramenta::Borracha => {}
                 Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
             }
@@ -2165,6 +2173,7 @@ impl Sessao {
             | Ferramenta::Circulo
             | Ferramenta::Puxar
             | Ferramenta::Offset
+            | Ferramenta::Mover
             | Ferramenta::Borracha => {}
         }
         self.manter_o_contexto_da_edicao();
@@ -2736,6 +2745,7 @@ impl Sessao {
             let verbo = match ferramenta {
                 Ferramenta::Puxar => "puxar",
                 Ferramenta::Offset => "fazer o contorno paralelo",
+                Ferramenta::Mover => "mover",
                 _ => "desenhar",
             };
             if self.edicao_livre.is_none() {
@@ -2762,6 +2772,7 @@ impl Sessao {
             | Ferramenta::Circulo
             | Ferramenta::Puxar
             | Ferramenta::Offset
+            | Ferramenta::Mover
             | Ferramenta::Borracha => self.fita.desativar(),
         }
         // No modo, trocar de ferramenta zera a medida em andamento (ponto, trava, referência e caixa).

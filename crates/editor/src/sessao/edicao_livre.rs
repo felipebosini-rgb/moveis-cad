@@ -1001,7 +1001,8 @@ impl Sessao {
             | Ferramenta::Retangulo
             | Ferramenta::Circulo
             | Ferramenta::Puxar
-            | Ferramenta::Offset => {
+            | Ferramenta::Offset
+            | Ferramenta::Mover => {
                 let Some(pecas) = self.pecas_da_edicao() else {
                     return;
                 };

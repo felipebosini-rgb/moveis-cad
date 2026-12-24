@@ -127,6 +127,12 @@ pub fn info(ferramenta: Ferramenta, esquema: EsquemaMouse) -> InfoFerramenta {
             dica: "Clique na face e clique de novo, ou digite a distância e tecle Enter. Positivo vai para o lado do cursor; negativo, para o contrário.",
             medida: "Distância",
         },
+        Ferramenta::Mover => InfoFerramenta {
+            id: "mover",
+            nome: "Mover",
+            dica: "Clique na partida e clique no destino, ou digite a distância e tecle Enter. Sem nada escolhido, move o que está sob o cursor.",
+            medida: "Distância",
+        },
         Ferramenta::Borracha => InfoFerramenta {
             id: "borracha",
             nome: "Borracha",

@@ -500,6 +500,7 @@ impl Sessao {
                     | Ferramenta::Circulo
                     | Ferramenta::Puxar
                     | Ferramenta::Offset
+                    | Ferramenta::Mover
             )
         {
             return;
@@ -547,6 +548,7 @@ impl Sessao {
             }
             Ferramenta::Puxar => self.clicar_puxar_com(pos, Some(captura)),
             Ferramenta::Offset => self.clicar_offset_com(pos, Some(captura)),
+            Ferramenta::Mover => self.clicar_mover_com(pos, Some(captura)),
             _ => {}
         }
     }
@@ -559,6 +561,7 @@ impl Sessao {
             Ferramenta::Retangulo | Ferramenta::Circulo => self.enter_retangulo_ou_circulo(),
             Ferramenta::Puxar => self.enter_puxar(),
             Ferramenta::Offset => self.enter_offset(),
+            Ferramenta::Mover => self.enter_mover(),
             Ferramenta::Selecionar
             | Ferramenta::FitaMetrica
             | Ferramenta::Orbitar
@@ -1419,6 +1422,10 @@ impl Sessao {
         }
         if self.ferramenta == Ferramenta::Offset {
             self.atualizar_previa_do_offset();
+            return;
+        }
+        if self.ferramenta == Ferramenta::Mover {
+            self.atualizar_previa_do_mover();
             return;
         }
         let Some(e) = self.edicao_livre.as_ref() else {

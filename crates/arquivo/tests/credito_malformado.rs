@@ -12,20 +12,20 @@ use comum::*;
 use modelo::{Id, LIMITE_TEXTO_DO_CREDITO, ObjetoMalha, Uuid};
 use serde_json::{Value, json};
 
-/// O objeto de malha do exemplo v25 que leva o crédito (ver `formato_v25.rs`).
+/// O objeto de malha do exemplo v26 que leva o crédito (ver `formato_v26.rs`).
 fn id_do_objeto() -> Id<ObjetoMalha> {
     Id::de_uuid(Uuid::from_u128(0x3c))
 }
 
 const CHAVE_DO_OBJETO: &str = "00000000-0000-0000-0000-00000000003c";
 
-/// As entradas do exemplo v25 (o arquivo real, que não é regravado), com o crédito do objeto trocado
+/// As entradas do exemplo v26 (o arquivo real, que não é regravado), com o crédito do objeto trocado
 /// por `credito` no `projeto.json`.
 fn arquivo_com_credito(credito: Value) -> Vec<Entrada> {
-    let bytes = fs::read(dados("exemplo-v25.axarq")).expect("o exemplo v25 existe");
+    let bytes = fs::read(dados("exemplo-v26.axarq")).expect("o exemplo v26 existe");
     let mut entradas = ConteinerZip
         .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
-        .expect("o ZIP do exemplo v25 abre");
+        .expect("o ZIP do exemplo v26 abre");
     let projeto = entradas
         .iter_mut()
         .find(|e| e.nome == "projeto.json")

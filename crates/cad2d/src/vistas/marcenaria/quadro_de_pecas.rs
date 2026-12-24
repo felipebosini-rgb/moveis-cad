@@ -65,9 +65,7 @@ const COLUNAS: &[Coluna] = &[
 const COLUNA_MATERIAL: usize = 5;
 const COLUNA_FITA: usize = 6;
 
-/// As chapas do móvel na ordem de `fabricacao::pecas_do_projeto` dentro do móvel: o número (a peça
-/// sem número, 0, sai primeiro na lista de corte); depois a chave e o `Id` (desempate). Aqui, para as
-/// peças numeradas, a mesma ordem da lista de corte; a peça sem número sai por último.
+/// Peças numeradas na ordem da lista de corte; as sem número, por último.
 fn chapas_na_ordem(projeto: &Projeto, movel: Id<Movel>) -> Vec<(Id<Chapa>, &Chapa)> {
     let mut chapas: Vec<(Id<Chapa>, &Chapa)> = projeto.chapas_do_movel(movel).collect();
     chapas.sort_by(|(ia, a), (ib, b)| {

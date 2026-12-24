@@ -4411,7 +4411,8 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
   (`A-03`), `numero_da_peca`, `peca_numerada`, `nome_da_peca_no_movel`, `nome_da_ferragem` e `medida_exata`. O
   `fabricacao` reexporta pelos mesmos caminhos; a saída dele não muda.
 - **Quadro de peças** (`quadro_de_pecas.rs`): uma linha por chapa, na ordem de `pecas_do_projeto` dentro do móvel
-  (mesma ordem para as peças numeradas; a peça sem número, que na lista de corte sai primeiro, aqui sai por último). Medida final, material, fita por borda ("C1, L1: Branca; L2: Preta"), veio. Número sem
+  (mesma ordem para as peças numeradas; a peça sem número, que na lista de corte sai primeiro, aqui sai
+  por último). Medida final, material, fita por borda ("C1, L1: Branca; L2: Preta"), veio. Número sem
   dado e material sem cadastro saem "A DEFINIR".
 - **Quadro de ferragens** (`quadro_de_ferragens.rs`): uma linha por (item, comprimento) aplicado no móvel; a
   quantidade é o número de peças aplicadas, não o kit de compra. Móvel sem ferragem: linha "Sem ferragem aplicada.".

@@ -462,6 +462,30 @@ fn movel_sem_chapa_sai_com_aviso_e_uma_folha() {
 }
 
 #[test]
+fn movel_sem_chapas_e_sem_numero_da_dois_avisos_e_a_definir() {
+    let (mut p, m) = movel_a03();
+    let ids: Vec<Id<Chapa>> = p.chapas_do_movel(m).map(|(id, _)| id).collect();
+    p.transacao("tirar as chapas e o número", |tx| {
+        for id in ids {
+            tx.remover(id)?;
+        }
+        tx.alterar(m, |mv: &mut Movel| mv.numero = 0)
+    })
+    .expect("tirar chapas e número");
+    assert_eq!(paginas_do_quadro_de_pecas(&p, m), 1);
+    let v = quadro_de_pecas(&p, m, 0);
+    let (titulo, _) = titulo_e_cabecalho(&v);
+    assert_eq!(
+        titulo,
+        "PEÇAS DO MÓVEL A DEFINIR Armário (medida final, em mm)"
+    );
+    assert!(dados(&v).is_empty());
+    assert_eq!(v.avisos.len(), 2, "{:?}", v.avisos);
+    assert_eq!(avisos_de(&v, CodigoDeAviso::MovelSemChapas).len(), 1);
+    assert_eq!(avisos_de(&v, CodigoDeAviso::DadoADefinir).len(), 1);
+}
+
+#[test]
 fn quadro_de_ferragens_de_movel_sem_ferragem_tem_a_linha_de_aviso_e_uma_pagina() {
     let (p, m) = movel_a03();
     assert_eq!(paginas_do_quadro_de_ferragens(&p, m), 1);
@@ -772,6 +796,9 @@ fn nenhum_texto_invade_a_coluna_vizinha_com_nome_comprido() {
     p.transacao("fita da base", |tx| {
         tx.alterar(base, |ch: &mut Chapa| {
             ch.fitas.definir(modelo::Borda::C1, Some(fita_id));
+            ch.fitas.definir(modelo::Borda::C2, Some(fita_id));
+            ch.fitas.definir(modelo::Borda::L1, Some(fita_id));
+            ch.fitas.definir(modelo::Borda::L2, Some(fita_id));
         })
     })
     .expect("fita");

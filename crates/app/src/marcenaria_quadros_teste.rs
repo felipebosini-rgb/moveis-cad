@@ -10,7 +10,7 @@ use cad2d::vistas::{
     paginas_do_quadro_de_pecas,
 };
 use editor::{PedidoDeInsercao, PontoDePartida, Sessao};
-use fabricacao::PecaFabricacao;
+use fabricacao::{PecaFabricacao, Perfil};
 use modelo::{
     Borda, ConteudoDaMarcenaria, Forma2D, Id, Material, Movel, Projeto, TipoMaterial, Veio,
     medida_exata,
@@ -237,6 +237,16 @@ fn quadro_de_pecas_bate_com_a_lista_de_corte_em_todos_os_pontos_de_partida() {
     );
 }
 
+/// As quantidades aplicadas do projeto somadas por nome: dois itens de mesmo nome se somam, não se
+/// sobrescrevem.
+fn esperado_por_nome(projeto: &Projeto, perfil: &Perfil) -> BTreeMap<String, u32> {
+    let mut soma = BTreeMap::new();
+    for f in fabricacao::ferragens_do_projeto(projeto, perfil) {
+        *soma.entry(f.nome).or_insert(0) += f.aplicadas;
+    }
+    soma
+}
+
 #[test]
 fn quadro_de_ferragens_soma_as_aplicadas_do_projeto_num_movel_so() {
     let c = catalogo();
@@ -247,11 +257,7 @@ fn quadro_de_ferragens_soma_as_aplicadas_do_projeto_num_movel_so() {
             .inserir_movel_de_partida(&pedido_do_ponto(partida), &c)
             .unwrap();
         let quadro = quadro_de_ferragens(s.projeto(), m);
-        let esperado: BTreeMap<String, u32> =
-            fabricacao::ferragens_do_projeto(s.projeto(), &perfil)
-                .into_iter()
-                .map(|f| (f.nome, f.aplicadas))
-                .collect();
+        let esperado = esperado_por_nome(s.projeto(), &perfil);
         assert!(!esperado.is_empty(), "{partida:?}");
         assert_eq!(quantidades_do_quadro(&quadro), esperado, "{partida:?}");
     }
@@ -270,10 +276,7 @@ fn quadro_de_ferragens_soma_dois_moveis_do_mesmo_ambiente() {
     let segundo = s.inserir_movel_de_partida(&pedido, &c).unwrap();
     let mut quadro = quadro_de_ferragens(s.projeto(), primeiro);
     quadro.extend(quadro_de_ferragens(s.projeto(), segundo));
-    let esperado: BTreeMap<String, u32> = fabricacao::ferragens_do_projeto(s.projeto(), &perfil)
-        .into_iter()
-        .map(|f| (f.nome, f.aplicadas))
-        .collect();
+    let esperado = esperado_por_nome(s.projeto(), &perfil);
     assert!(!esperado.is_empty());
     assert_eq!(quantidades_do_quadro(&quadro), esperado);
 }

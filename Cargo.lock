@@ -7463,6 +7463,7 @@ version = "0.1.0"
 dependencies = [
  "arquivo",
  "cad2d",
+ "croqui",
  "js-sys",
  "leptos",
  "modelo",

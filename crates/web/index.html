@@ -182,6 +182,8 @@
             cursor: pointer;
         }
         .aba[aria-selected="true"] { background: var(--azul); color: var(--creme); }
+        /* Um botão de ligar e desligar ligado (a "Desenhar com o dedo") mostra o estado com o fundo cheio. */
+        .botao.secundario[aria-pressed="true"] { background: var(--azul); color: var(--creme); }
         /* O canvas da vista 3D enche a área do palco; só ele recebe os gestos de órbita. */
         .tela3d {
             position: absolute;
@@ -326,6 +328,91 @@
         .aviso-lista { display: flex; flex-direction: column; gap: 8px; }
         .aviso-lista p { margin: 0; }
         .aviso-lista .botao { align-self: flex-start; }
+        /* Croqui (T1, PR 5a): a folha ocupa a altura que sobra (500 px ou mais). Só a folha recebe os gestos. */
+        .inicio-acoes { margin-top: 16px; }
+        .novo-projeto { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; max-width: 42em; }
+        .croqui-secao { display: flex; flex-direction: column; gap: 8px; flex: 1 0 auto; }
+        .croqui-barra { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+        .croqui-barra .rotulo-curto { flex: 0 1 auto; min-width: 9em; }
+        .croqui-barra select.campo { min-height: 44px; }
+        .folha-caixa { position: relative; flex: 1 0 auto; min-height: 500px; }
+        .folha {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            background: #fff;
+            border: 1px solid #d8d2c4;
+            border-radius: 10px;
+            touch-action: none;
+            -webkit-user-select: none;
+            user-select: none;
+            overflow: hidden;
+        }
+        .grade-fina { stroke: #e6e1d6; stroke-width: 1; }
+        .grade-forte { stroke: #cfc6b2; stroke-width: 1.5; }
+        .planta-croqui { pointer-events: none; }
+        .tinta { pointer-events: none; }
+        /* As faixas flutuam sobre a folha: mostrar um aviso não empurra o desenho. A caixa delas tem a largura do
+           conteúdo (centrada no topo), e não recebe toque (o traço passa por baixo); só o "×" da falha recebe. */
+        .faixas-folha {
+            position: absolute;
+            top: 8px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 1;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            width: max-content;
+            max-width: calc(100% - 16px);
+            pointer-events: none;
+        }
+        .faixa-folha {
+            pointer-events: none;
+            box-sizing: border-box;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin: 0;
+            padding: 10px 14px;
+            background: #fff;
+            border-left: 6px solid var(--azul);
+            border-radius: 8px;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+            font-size: 17px;
+        }
+        .faixa-folha.faixa-falha { border-left-color: #9b2c2c; }
+        .faixa-fechar {
+            pointer-events: auto;
+            flex: 0 0 auto;
+            min-width: 44px;
+            min-height: 44px;
+            margin-left: auto;
+            padding: 0 12px;
+            border: 2px solid var(--azul);
+            border-radius: 8px;
+            background: #fff;
+            color: var(--azul);
+            font-size: 22px;
+            line-height: 1;
+            cursor: pointer;
+        }
+        .dica-folha {
+            position: absolute;
+            left: 50%;
+            top: 50%;
+            transform: translate(-50%, -50%);
+            margin: 0;
+            padding: 12px 16px;
+            max-width: 90%;
+            text-align: center;
+            font-size: 19px;
+            color: #5a5a55;
+            pointer-events: none;
+        }
+        /* Os alvos de toque da folha têm pelo menos 44 px (os botões já têm; a espessura também). */
+        .croqui-barra .botao { min-height: 44px; }
         .rodape {
             position: fixed;
             left: 0;

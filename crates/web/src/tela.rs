@@ -11,6 +11,7 @@ mod abas;
 mod faixa;
 mod folha;
 mod painel;
+mod painel_da_parede;
 mod parede;
 
 use std::cell::RefCell;

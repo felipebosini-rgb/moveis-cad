@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use modelo::{GeometriaLivre, Id, ObjetoLivre, Transformacao};
-use modelo_livre::desenho::{self, Contexto as GrupoDoDesenho, Desenhado};
+use modelo_livre::desenho::{self, Contexto as GrupoDoDesenho, Desenhado, PontoDeGrupo};
 use modelo_livre::{AlvoRef, AlvosLivres, DVec3, ModeloLivre, de_geometria, para_geometria};
 use vista3d::CameraVista;
 use vista3d::matematica::V3;
@@ -136,16 +136,36 @@ pub(crate) fn e_arrasto(aperto: (f64, f64), solto: (f64, f64), limiar: f64) -> b
     (aperto.0 - solto.0).hypot(aperto.1 - solto.1) > limiar
 }
 
-/// O grupo de um desenho pelos alvos do modelo: com os que o cache já tem (quando estão em dia), ou montando-os.
+/// O grupo de um desenho pelos alvos do modelo: com os que o cache já tem (quando estão em dia), ou montando-os. Os
+/// dois pontos vão junto: sem alvo, o ponto que toca a caixa também dá o grupo (D1).
 fn contexto_de_alvos(
     m: &ModeloLivre,
     alvos: Option<&AlvosLivres>,
-    primeiro: Option<AlvoRef>,
-    segundo: Option<AlvoRef>,
+    primeiro: PontoDeGrupo,
+    segundo: PontoDeGrupo,
 ) -> Option<u32> {
     match alvos {
         Some(alvos) => desenho::contexto_do_desenho_com(m, alvos, primeiro, segundo),
         None => desenho::contexto_do_desenho(m, primeiro, segundo),
+    }
+}
+
+/// Um ponto da captura para o grupo do desenho: o alvo, se é do objeto em edição, e o ponto no objeto.
+fn ponto_de_grupo(alvo: AlvoDaCaptura, ponto: DVec3) -> PontoDeGrupo {
+    PontoDeGrupo {
+        alvo: alvo_do_desenho(alvo),
+        ponto,
+    }
+}
+
+/// Os dois pontos que definem uma forma, para o grupo: os cantos de um retângulo (o primeiro e o oposto), ou o centro
+/// e um ponto do contorno (o centro mais o raio na direção de `u`).
+fn pontos_da_forma(forma: &Forma) -> (DVec3, DVec3) {
+    match forma {
+        Forma::Retangulo(cantos) => (cantos[0], cantos[2]),
+        Forma::Circulo {
+            centro, u, raio, ..
+        } => (*centro, *centro + *u * *raio),
     }
 }
 
@@ -393,12 +413,16 @@ impl Sessao {
             return false;
         };
         let grupo_da_sequencia = self.edicao_livre.as_ref().and_then(|e| e.desenho.grupo);
-        let alvo_a = alvo_do_desenho(a.alvo);
-        let alvo_b_ref = alvo_do_desenho(alvo_b);
         let alvos = self.alvos_em_dia(objeto);
         let resultado = self.gravar_acao_livre(objeto, "Desenhar linha", |m| {
-            let grupo = grupo_da_sequencia
-                .unwrap_or_else(|| contexto_de_alvos(m, alvos.as_deref(), alvo_a, alvo_b_ref));
+            let grupo = grupo_da_sequencia.unwrap_or_else(|| {
+                contexto_de_alvos(
+                    m,
+                    alvos.as_deref(),
+                    ponto_de_grupo(a.alvo, a.objeto),
+                    ponto_de_grupo(alvo_b, b),
+                )
+            });
             desenho::desenhar_linha(m, grupo, a.objeto, b, Some(PRAZO_DA_ACAO)).map(
                 |d: Desenhado| {
                     let mudou = d.mudou;
@@ -1255,12 +1279,17 @@ impl Sessao {
             Forma::Circulo { .. } => ("Desenhar círculo", "círculo", "Círculo"),
         };
         let grupo_da_sequencia = self.edicao_livre.as_ref().and_then(|e| e.desenho.grupo);
-        let alvo_a = alvo_do_desenho(inicio.alvo);
-        let alvo_b = alvo_do_desenho(alvo_p2);
+        let (ponto_a, ponto_b) = pontos_da_forma(&forma);
         let alvos = self.alvos_em_dia(objeto);
         let resultado = self.gravar_acao_livre(objeto, nome, |m| {
-            let grupo = grupo_da_sequencia
-                .unwrap_or_else(|| contexto_de_alvos(m, alvos.as_deref(), alvo_a, alvo_b));
+            let grupo = grupo_da_sequencia.unwrap_or_else(|| {
+                contexto_de_alvos(
+                    m,
+                    alvos.as_deref(),
+                    ponto_de_grupo(inicio.alvo, ponto_a),
+                    ponto_de_grupo(alvo_p2, ponto_b),
+                )
+            });
             let r = match forma {
                 Forma::Retangulo(cantos) => {
                     desenho::desenhar_retangulo(m, grupo, cantos, Some(PRAZO_DA_ACAO))
@@ -2108,14 +2137,22 @@ mod testes_do_modelo_vazio_e_das_linhas {
                 let mut lido = s.modelo_livre_do_projeto(id).expect("abre");
                 ler.push(ms(t));
                 let t = Instant::now();
-                let g = desenho::contexto_do_desenho(&lido, None, None);
-                let _ = desenho::desenhar_linha(
-                    &mut lido,
-                    g,
+                let (a, b) = (
                     DVec3::new(0.02, 0.02 + (k as f64) * 0.001, 0.75),
                     DVec3::new(0.3, 0.02 + (k as f64) * 0.001, 0.75),
-                    Some(PRAZO_DA_ACAO),
                 );
+                let g = desenho::contexto_do_desenho(
+                    &lido,
+                    PontoDeGrupo {
+                        alvo: None,
+                        ponto: a,
+                    },
+                    PontoDeGrupo {
+                        alvo: None,
+                        ponto: b,
+                    },
+                );
+                let _ = desenho::desenhar_linha(&mut lido, g, a, b, Some(PRAZO_DA_ACAO));
                 operar.push(ms(t));
                 let t = Instant::now();
                 let geo = para_geometria(&lido).expect("volta");
@@ -2213,6 +2250,113 @@ mod testes_do_modelo_vazio_e_das_linhas {
                 .iter()
                 .any(|i| matches!(i, crate::selecao::Item::ModeloLivre(o) if *o == so_linhas)),
             "a linha da frente é escolhida: {escolhidos:?}"
+        );
+    }
+
+    /// A1, pela sessão: a caixa gravada e um retângulo clicado no piso, longe dela, sem alvo. O retângulo sai solto e
+    /// as seis faces da caixa seguem no grupo dela (um contorno aberto ali deixaria o sólido aberto).
+    #[test]
+    fn retangulo_clicado_no_piso_longe_da_caixa_sai_solto() {
+        let (mut s, id) = sessao_com_caixa();
+        let caixa = modelo_livre::caixa_em_mm([600.0, 400.0, 750.0]).expect("caixa");
+        s.gravar_geometria_livre(id, caixa, "Teste")
+            .expect("gravar");
+        s.enquadrar_tudo();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.definir_ferramenta(Ferramenta::Retangulo);
+        clicar_no_mundo(&mut s, id, [900.0, 0.0, 0.0]);
+        clicar_no_mundo(&mut s, id, [1100.0, 200.0, 0.0]);
+        let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+        let (m, _) = de_geometria(&o.geometria).expect("abre");
+        let modelo = m.modelo();
+        let no_grupo = modelo.faces.values().filter(|f| f.group.is_some()).count();
+        let soltas = modelo.faces.values().filter(|f| f.group.is_none()).count();
+        assert_eq!(no_grupo, 6, "as seis faces da caixa: {}", s.status());
+        assert_eq!(soltas, 1, "o retângulo saiu solto: {}", s.status());
+    }
+
+    /// D1, pela sessão: o início da linha veio de outro objeto (sem alvo do objeto em edição), mas o ponto cai na aresta
+    /// de baixo da caixa. A linha que sai dele entra no grupo da caixa, e as seis faces seguem nele.
+    #[test]
+    fn linha_que_comeca_na_aresta_da_caixa_vinda_de_outro_objeto_entra_no_grupo() {
+        let (mut s, id) = sessao_com_caixa();
+        let caixa = modelo_livre::caixa_em_mm([600.0, 400.0, 750.0]).expect("caixa");
+        s.gravar_geometria_livre(id, caixa, "Teste")
+            .expect("gravar");
+        s.enquadrar_tudo();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        let inicio = PontoDoDesenho {
+            objeto: DVec3::new(0.3, 0.0, 0.0),
+            mundo: mundo_do_objeto(&mut s, id, [300.0, 0.0, 0.0]),
+            alvo: AlvoDaCaptura::OutroObjeto(7),
+        };
+        let fim = DVec3::new(0.3, -0.2, 0.0);
+        assert!(
+            s.fechar_trecho_de_desenho(inicio, fim, AlvoDaCaptura::Nenhum),
+            "{}",
+            s.status()
+        );
+        let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+        let (m, _) = de_geometria(&o.geometria).expect("abre");
+        let modelo = m.modelo();
+        let grupo = modelo
+            .faces
+            .values()
+            .find_map(|f| f.group)
+            .expect("a caixa tem grupo");
+        assert_eq!(
+            modelo
+                .faces
+                .values()
+                .filter(|f| f.group == Some(grupo))
+                .count(),
+            6,
+            "as seis faces da caixa seguem no grupo"
+        );
+        assert!(
+            modelo.edges.values().any(|e| e.group == Some(grupo)
+                && (modelo.p(e.a).distance(fim) < 1e-9 || modelo.p(e.b).distance(fim) < 1e-9)),
+            "a linha devia estar no grupo da caixa: {}",
+            s.status()
+        );
+    }
+
+    /// D1, pela sessão: um retângulo no piso com o lado de baixo sobre a aresta da caixa, sem alvo do objeto em edição.
+    /// O retângulo entra no grupo da caixa (o grupo não fica sólido: lacuna, ver `tests/desenho.rs`).
+    #[test]
+    fn retangulo_no_piso_sobre_a_aresta_da_caixa_entra_no_grupo() {
+        let (mut s, id) = sessao_com_caixa();
+        let caixa = modelo_livre::caixa_em_mm([600.0, 400.0, 750.0]).expect("caixa");
+        s.gravar_geometria_livre(id, caixa, "Teste")
+            .expect("gravar");
+        s.enquadrar_tudo();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        let cantos = [
+            DVec3::new(0.1, -0.2, 0.0),
+            DVec3::new(0.4, -0.2, 0.0),
+            DVec3::new(0.4, 0.0, 0.0),
+            DVec3::new(0.1, 0.0, 0.0),
+        ];
+        let inicio = PontoDoDesenho {
+            objeto: cantos[0],
+            mundo: mundo_do_objeto(&mut s, id, [100.0, -200.0, 0.0]),
+            alvo: AlvoDaCaptura::Nenhum,
+        };
+        s.gravar_forma(Forma::Retangulo(cantos), inicio, AlvoDaCaptura::Nenhum);
+        let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+        let (m, _) = de_geometria(&o.geometria).expect("abre");
+        let modelo = m.modelo();
+        let grupo = modelo
+            .faces
+            .values()
+            .find_map(|f| f.group)
+            .expect("a caixa tem grupo");
+        assert!(
+            modelo.faces.iter().any(
+                |(id, f)| f.group == Some(grupo) && (modelo.face_area(*id) - 0.06).abs() < 1e-9
+            ),
+            "o retângulo devia estar no grupo da caixa: {}",
+            s.status()
         );
     }
 

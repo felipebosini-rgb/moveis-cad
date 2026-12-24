@@ -9,12 +9,16 @@
 //! `to_group` em cada caixa é quadrática e levava minutos.
 
 use glam::{DMat4, DVec3};
-use modelo_livre::{ModeloLivre, verificar};
+use modelo_livre::desenho::desenhar_circulo;
+use modelo_livre::{ModeloLivre, contar_entidades, verificar};
 use sketchcraft::csg::{self, Poly};
-use sketchcraft::model::{Definition, Id, Instance, Model};
+use sketchcraft::model::{Definition, Face, Id, Instance, Model};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// O prazo da ação no app (`PRAZO_DA_ACAO` do editor): 5 s, conferido só no fim da operação.
+const PRAZO: Duration = Duration::from_secs(5);
 
 fn caixa(x: f64, y: f64, w: f64, d: f64, h: f64) -> Vec<Poly> {
     let base = vec![
@@ -204,4 +208,82 @@ fn tempo_da_porta_com_19_niveis_de_duas_copias() {
     com_componentes(&mut m, 19, 2);
     let mut livre = ModeloLivre::de_model(m).expect("o modelo abre").0;
     medir("197 mil, 19 níveis x2", &mut livre, grupos[3_800]);
+}
+
+/// Uma grade de `k` x `k` quadrados de `l` metros no chão (z = 0): uma face muito dividida, de cerca de 20 mil
+/// entidades com `k` = 71. É o cenário do círculo sobre face dividida (etapa 2C, parte A, B1).
+fn grade(k: usize, l: f64) -> ModeloLivre {
+    let mut m = ModeloLivre::novo();
+    m.operar(None, |x| {
+        let v: Vec<Id> = (0..(k + 1) * (k + 1))
+            .map(|i| {
+                x.vertex(DVec3::new(
+                    (i % (k + 1)) as f64 * l,
+                    (i / (k + 1)) as f64 * l,
+                    0.0,
+                ))
+            })
+            .collect();
+        x.next_id += 1;
+        for j in 0..k {
+            for i in 0..k {
+                let a = j * (k + 1) + i;
+                let c = vec![v[a], v[a + 1], v[a + k + 2], v[a + k + 1]];
+                for q in 0..4 {
+                    x.edge(c[q], c[(q + 1) % 4]);
+                }
+                x.next_id += 1;
+                let id = x.next_id;
+                x.faces.insert(
+                    id,
+                    Face {
+                        outer: c,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        Ok(())
+    })
+    .expect("a grade abre");
+    m
+}
+
+/// Um círculo sobre a face muito dividida (20 mil entidades, malha de 20 mm): tem de caber no prazo de 5 s. Sobre a
+/// face, um círculo de 360 lados cancelava (5,1 s) antes de a folga da aresta ser procurada só quando há cruzamento.
+#[test]
+#[ignore]
+fn circulo_sobre_face_muito_dividida_cabe_no_prazo() {
+    let (k, l) = (71usize, 0.02);
+    let base = grade(k, l);
+    let entidades = contar_entidades(base.modelo());
+    let centro = DVec3::new(
+        k as f64 * l * 0.5 + l * 0.31,
+        k as f64 * l * 0.5 + l * 0.37,
+        0.0,
+    );
+    let raio = k as f64 * l * 0.32;
+    for lados in [24usize, 360] {
+        let mut m = base.clone();
+        let t = Instant::now();
+        let r = desenhar_circulo(
+            &mut m,
+            None,
+            centro,
+            DVec3::Z,
+            DVec3::X,
+            raio,
+            lados,
+            Some(PRAZO),
+        );
+        eprintln!(
+            "[círculo {lados}, {entidades} entidades, malha de 20 mm] {:?} (prazo 5 s): {:?}",
+            t.elapsed(),
+            r.as_ref().map(|d| d.faces.len())
+        );
+        assert!(
+            r.is_ok(),
+            "o círculo de {lados} lados não coube no prazo: {r:?}"
+        );
+    }
 }

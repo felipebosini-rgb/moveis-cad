@@ -6,7 +6,8 @@
 //!
 //! O grupo onde se desenha (`Contexto`, `None` é a geometria solta) é posto em `active_group` só durante a operação, e
 //! o valor de antes volta ao fim (ver `operar_desenho`). `contexto_do_desenho` diz qual grupo usar para um par de
-//! pontos.
+//! pontos: o do alvo que toca um grupo (face, aresta ou ponta); sem alvo, o do grupo que o ponto toca a até 1 µm (D1);
+//! sem nada disso, o desenho é solto (regra A1).
 //!
 //! O método (etapa 2B, parte A, rodada 1; ver `celulas.rs`): linha, retângulo e círculo fazem dois passos. Primeiro
 //! insere só as arestas do traço, partindo cada cruzamento e reaproveitando o que já existe; depois refaz as faces
@@ -19,11 +20,31 @@
 //! - apagar: aresta entre duas faces coplanares do mesmo lado sai com o refazer do plano (materiais diferentes: fica o
 //!   da face de maior sobreposição); as demais seguem as regras do núcleo (some a face; furo aberto fecha a face).
 //! - grupo bloqueado: desenhar e apagar recusam com "o grupo está bloqueado", sem mudar nada.
+//! - folgas (etapa 2C, parte A2): o plano de uma face torta (de até 10 µm de desvio) tem a folga dela, não a de 2 µm
+//!   de uma face plana (ver `celulas::folga_do_plano`). A divisória e o cruzamento usam a mesma regra.
 //!
-//! Lacunas aceitas (com teste que as fixa em `tests/desenho.rs`):
+//! Regra A1 (etapa 2C, parte A): sem alvo que pertença a um grupo (face, aresta ou ponta) no primeiro ou no segundo
+//! ponto, o desenho é solto, mesmo com um grupo de topo único. Um contorno no piso dentro do grupo deixaria o grupo com
+//! arestas de uma face só, e o sólido abriria. Com alvo, o desenho entra no grupo do alvo.
+//!
+//! Regra D1 (etapa 2C, parte A): a captura pode vir de outro objeto (sem alvo do objeto em edição), e o ponto ainda
+//! cai sobre a caixa. Então o ponto que toca a ponta (1 µm), a aresta (1 µm) ou a face (1 µm do plano, dentro do
+//! contorno e fora dos furos) de um grupo conta como alvo dele. Primeiro ponto, depois o segundo; ponta antes de aresta,
+//! aresta antes de face; empate, menor id. Ponto que não toca nada fica solto, como na A1.
+//!
+//! Lacunas aceitas (quando há teste, ele está em `tests/desenho.rs`; a D2 e a corda só estão registradas aqui):
 //! - apagar a divisória deixa partidas as arestas da borda (o núcleo não as junta de volta);
 //! - um furo ligado à borda por uma linha não vira face sem furo: a linha fica como aresta solta, porque uma face sem
 //!   furo não tem como guardar uma fenda.
+//! - (etapa 2C, parte A) D2: o grupo de uma sequência é escolhido no primeiro trecho, e dura até a sequência acabar.
+//!   Uma sequência que começa com dois pontos no ar (sem alvo) fica solta, mesmo que depois toque a caixa: ar, ar, ponta
+//!   da caixa, e fecha, a face nasce solta. Duas linhas no ar, ligadas às pontas da caixa depois, não fecham face.
+//! - (etapa 2C, parte A) corda solta 1 a 2 µm atrás de uma faceta torta: a linha que cruza a faceta, agora com a folga
+//!   dela, pode passar a cruzar essa corda e ser puxada para ela (cilindro de raio 14 mm, semente 46: 16 arestas de uma
+//!   face só, onde a base ficava fechada). Limitar a folga às arestas do mesmo plano não melhorou o total.
+//! - (etapa 2C, parte A) retângulo no piso encostado numa aresta da caixa, com um lado sobre ela: o grupo fica não
+//!   sólido, porque a aresta passa a ter três faces (teste em `tests/desenho.rs`). Com a aresta capturada como alvo,
+//!   já era assim antes da regra D1.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f64::consts::TAU;
@@ -42,12 +63,21 @@ use crate::seguro::{ErroLivre, ModeloLivre};
 /// O grupo onde se desenha: o id do grupo, ou `None` para a geometria solta (fora de grupo).
 pub type Contexto = Option<u32>;
 
+/// Um ponto do desenho, para escolher o grupo: o alvo que a captura pegou (`None`, se não pegou nenhum) e o ponto, em
+/// metros do sistema do objeto. Sem alvo, o ponto pode ainda tocar a ponta, a aresta ou a face de um grupo (ver
+/// `contexto_do_desenho`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PontoDeGrupo {
+    pub alvo: Option<AlvoRef>,
+    pub ponto: DVec3,
+}
+
 /// Menor comprimento de linha ou de lado, em metros: 0,01 mm.
 pub const MENOR_MEDIDA_M: f64 = 1e-5;
 
 /// Desvio máximo, em metros, de um ponto do traço para o plano de uma face que ele toca: o `PLANAR` do núcleo (10 µm).
 /// Dentro disso, o ponto vai para o plano antes de entrar no modelo (ver `levar_ao_plano`).
-pub const DESVIO_DE_PLANO_M: f64 = 1e-5;
+pub const DESVIO_DE_PLANO_M: f64 = sketchcraft::model::PLANAR;
 
 /// Distância para dar um ponto como sobre um vértice ou aresta já existente, em metros (1 µm).
 const TOLERANCIA_DE_ARESTA_M: f64 = 1e-6;
@@ -391,11 +421,14 @@ pub fn apagar(
 }
 
 /// O grupo onde se desenha, para o primeiro ponto e o segundo (ver a documentação do módulo). `None`: a geometria
-/// solta. Um alvo que é componente (instância) não dá grupo.
+/// solta. Um alvo que é componente (instância) não dá grupo. Um alvo que pertence a um grupo (face, aresta ou ponta)
+/// dá o grupo. Sem alvo, o ponto conta se toca a ponta, a aresta ou a face de um grupo a até 1 µm (D1, etapa 2C, parte
+/// A): a captura veio de outro objeto, mas o ponto cai sobre a caixa. Primeiro ponto, depois o segundo; o primeiro que
+/// decide vale. Ponto que não toca nada é solto, e sem nenhum ponto tocado o desenho é solto (A1).
 pub fn contexto_do_desenho(
     m: &ModeloLivre,
-    primeiro: Option<AlvoRef>,
-    segundo: Option<AlvoRef>,
+    primeiro: PontoDeGrupo,
+    segundo: PontoDeGrupo,
 ) -> Option<u32> {
     contexto_do_desenho_com(m, &AlvosLivres::de_modelo(m), primeiro, segundo)
 }
@@ -405,8 +438,8 @@ pub fn contexto_do_desenho(
 pub fn contexto_do_desenho_com(
     m: &ModeloLivre,
     alvos: &AlvosLivres,
-    primeiro: Option<AlvoRef>,
-    segundo: Option<AlvoRef>,
+    primeiro: PontoDeGrupo,
+    segundo: PontoDeGrupo,
 ) -> Option<u32> {
     let modelo = m.modelo();
     let grupo_do = |alvo: AlvoRef| -> Option<Option<u32>> {
@@ -420,26 +453,69 @@ pub fn contexto_do_desenho_com(
             AlvoRef::Instancia(_) => None,
         }
     };
-    for alvo in [primeiro, segundo].into_iter().flatten() {
-        if let Some(grupo) = grupo_do(alvo) {
+    for ponto in [primeiro, segundo] {
+        let decidido = match ponto.alvo.and_then(grupo_do) {
+            Some(grupo) => Some(grupo),
+            None => grupo_que_o_ponto_toca(modelo, alvos, ponto.ponto),
+        };
+        if let Some(grupo) = decidido {
             return grupo;
         }
     }
-    let solta_visivel = alvos.faces.iter().any(|f| f.grupo.is_none())
-        || alvos.arestas.iter().any(|a| a.grupo.is_none());
-    if solta_visivel {
-        return None;
-    }
-    let topo: Vec<u32> = modelo
-        .groups
+    None
+}
+
+/// O grupo do que um ponto sem alvo toca (D1): a ponta a até 1 µm, senão a aresta a até 1 µm, senão a face (a até 1 µm
+/// do plano, dentro do contorno e fora dos furos). Dentro de cada tipo, vale o menor id. `None`: não toca nada de
+/// nenhum grupo. Uma varredura só, e só quando não há alvo (quem tem alvo não chega aqui).
+fn grupo_que_o_ponto_toca(modelo: &Model, alvos: &AlvosLivres, p: DVec3) -> Option<Option<u32>> {
+    let ponta = alvos
+        .vertices
         .iter()
-        .filter(|(_, g)| g.parent.is_none() && !g.hidden)
-        .map(|(id, _)| *id)
-        .collect();
-    match topo.as_slice() {
-        [unico] => Some(*unico),
-        _ => None,
+        .filter(|v| v.ponto.distance(p) <= TOLERANCIA_DE_ARESTA_M)
+        .map(|v| v.id)
+        .min();
+    if let Some(id) = ponta {
+        return modelo.vertices.get(&id).map(|v| v.group);
     }
+    let aresta = alvos
+        .arestas_escolheveis()
+        .filter(|a| ponto_no_segmento(p, a.a, a.b).0 <= TOLERANCIA_DE_ARESTA_M)
+        .min_by_key(|a| a.id);
+    if let Some(a) = aresta {
+        return Some(a.grupo);
+    }
+    alvos
+        .faces
+        .iter()
+        .filter(|f| {
+            f.triangulos
+                .iter()
+                .any(|t| toca_triangulo(p, t, TOLERANCIA_DE_ARESTA_M))
+        })
+        .min_by_key(|f| f.id)
+        .map(|f| f.grupo)
+}
+
+/// Se `p` está a até `tol` do triângulo `t`: no plano dele (a menos de `tol`) e dentro das três arestas, com a borda
+/// contada.
+fn toca_triangulo(p: DVec3, t: &[DVec3; 3], tol: f64) -> bool {
+    let normal = (t[1] - t[0]).cross(t[2] - t[0]);
+    let comprimento = normal.length();
+    if comprimento == 0.0 {
+        return false;
+    }
+    let n = normal / comprimento;
+    let altura = (p - t[0]).dot(n);
+    if altura.abs() > tol {
+        return false;
+    }
+    let q = p - n * altura;
+    (0..3).all(|i| {
+        let (a, b) = (t[i], t[(i + 1) % 3]);
+        let e = b - a;
+        e.cross(q - a).dot(n) / e.length() >= -tol
+    })
 }
 
 // ----- as operações, dentro da transação --------------------------------------------------------------------------
@@ -671,11 +747,11 @@ fn contorno(modelo: &mut Model, pontos: &[DVec3]) -> anyhow::Result<celulas::Tra
 /// Refaz cada plano da lista, uma vez.
 fn refazer_planos(
     modelo: &mut Model,
-    planos: &[(DVec3, DVec3)],
+    planos: &[celulas::Plano],
     traco: &celulas::Traco,
 ) -> anyhow::Result<()> {
-    for (p0, n) in planos {
-        celulas::refazer_plano(modelo, *p0, *n, traco)?;
+    for plano in planos {
+        celulas::refazer_plano(modelo, plano, traco)?;
     }
     Ok(())
 }
@@ -691,15 +767,12 @@ fn erro_grupo_bloqueado() -> ErroDesenho {
     ))
 }
 
-/// Até que distância (m) um vértice pode ficar do plano da outra face para as duas contarem como coplanares.
-/// É a mesma folga com que `celulas::refazer_plano` acha o plano: mais que isso, apagar tiraria uma face só.
-const TOLERANCIA_DO_PLANO_M: f64 = 2e-6;
-
 /// Apagar a aresta `e`, quando ela separa duas faces coplanares do mesmo lado (e não é de borda de uma face só).
 ///
-/// Coplanares é o ângulo entre as normais menor que 1e-9 (cosseno), e todos os vértices de cada face a no máximo
-/// `TOLERANCIA_DO_PLANO_M` do plano da outra. Só o ângulo não basta: a 0,5 grau, 1 grau ou 2,5 grau duas águas têm
-/// cosseno acima de 0,999 e não são uma face, e a divisória as juntaria em uma só, deixando a aresta.
+/// Coplanares é o ângulo entre as normais menor que 1e-9 (cosseno), e todos os vértices de cada face a no máximo a
+/// folga de plano da outra (`celulas::folga_do_plano`, 2 µm numa face plana). Só o ângulo não basta: a 0,5 grau,
+/// 1 grau ou 2,5 grau, duas águas têm cosseno acima de 0,999 e não são uma face. A divisória as juntaria em uma
+/// só, deixando a aresta.
 fn e_divisoria(modelo: &Model, e: Id) -> bool {
     let Some(ed) = modelo.edges.get(&e) else {
         return false;
@@ -719,8 +792,8 @@ fn e_divisoria(modelo: &Model, e: Id) -> bool {
     }
 }
 
-/// Os vértices de `de` (de fora e dos furos) estão a no máximo `TOLERANCIA_DO_PLANO_M` do plano da face `sobre`, de
-/// normal `n_sobre` (um ponto dela é o plano).
+/// Os vértices de `de` (de fora e dos furos) estão a no máximo a folga de plano de `sobre` do plano dela, de normal
+/// `n_sobre` (um ponto dela é o plano).
 fn todos_no_plano_da_outra(modelo: &Model, de: Id, sobre: Id, n_sobre: DVec3) -> bool {
     let Some(base) = modelo
         .faces
@@ -733,9 +806,10 @@ fn todos_no_plano_da_outra(modelo: &Model, de: Id, sobre: Id, n_sobre: DVec3) ->
     let Some(face) = modelo.faces.get(&de) else {
         return false;
     };
+    let folga = celulas::folga_do_plano(modelo, sobre);
     face.loops().all(|laco| {
         laco.iter()
-            .all(|v| (modelo.p(*v) - base).dot(n_sobre).abs() <= TOLERANCIA_DO_PLANO_M)
+            .all(|v| (modelo.p(*v) - base).dot(n_sobre).abs() <= folga)
     })
 }
 
@@ -743,7 +817,7 @@ fn todos_no_plano_da_outra(modelo: &Model, de: Id, sobre: Id, n_sobre: DVec3) ->
 /// vez, no grupo da aresta (o grupo ativo é posto em cada uma e volta ao fim). O plano é o da primeira face que usa a
 /// aresta; uma aresta sem face só sai.
 fn tirar_divisorias(modelo: &mut Model, divisorias: &[Id]) -> anyhow::Result<()> {
-    let mut planos: Vec<(Option<Id>, DVec3, DVec3)> = Vec::new();
+    let mut planos: Vec<(Option<Id>, celulas::Plano)> = Vec::new();
     let mut tocados = BTreeSet::new();
     for e in divisorias {
         let Some(ed) = modelo.edges.get(e).cloned() else {
@@ -756,11 +830,13 @@ fn tirar_divisorias(modelo: &mut Model, divisorias: &[Id]) -> anyhow::Result<()>
         };
         let n = modelo.normal(f).normalize_or_zero();
         let p0 = modelo.p(modelo.faces[&f].outer[0]);
-        let repetido = planos.iter().any(|(g1, p1, n1)| {
-            *g1 == ed.group && n1.dot(n).abs() > 1.0 - 1e-9 && (p0 - *p1).dot(*n1).abs() < 1e-6
-        });
-        if !repetido {
-            planos.push((ed.group, p0, n));
+        let folga = celulas::folga_do_plano(modelo, f);
+        match planos.iter_mut().find(|(g1, pl)| {
+            *g1 == ed.group && pl.n.dot(n).abs() > 1.0 - 1e-9 && (p0 - pl.p0).dot(pl.n).abs() < 1e-6
+        }) {
+            // o mesmo plano de outra divisória: vale a maior folga
+            Some((_, pl)) => pl.folga = pl.folga.max(folga),
+            None => planos.push((ed.group, celulas::Plano { p0, n, folga })),
         }
     }
     for e in divisorias {
@@ -770,9 +846,9 @@ fn tirar_divisorias(modelo: &mut Model, divisorias: &[Id]) -> anyhow::Result<()>
     let mut vazio = celulas::Traco::vazio();
     vazio.tocados = tocados;
     let antes = modelo.active_group;
-    for (grupo, p0, n) in planos {
+    for (grupo, plano) in planos {
         modelo.active_group = grupo;
-        celulas::refazer_plano(modelo, p0, n, &vazio)?;
+        celulas::refazer_plano(modelo, &plano, &vazio)?;
     }
     modelo.active_group = antes;
     Ok(())

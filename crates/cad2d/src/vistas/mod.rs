@@ -71,7 +71,10 @@ pub use edicao::{
 };
 pub use estilo::{desenho_da_vista_preparado, papel_para_modelo, preparar_desenho_da_vista};
 pub use forro_piso::{gerar_paginacao_de_piso, gerar_planta_de_forro, grade_no_poligono};
-pub use marcenaria::gerar_detalhe_de_marcenaria;
+pub use marcenaria::{
+    LINHAS_POR_PAGINA_DO_QUADRO, gerar_detalhe_de_marcenaria, paginas_do_quadro_de_ferragens,
+    paginas_do_quadro_de_pecas,
+};
 pub use parede::TOLERANCIA_DE_JUNCAO;
 pub use planta::{gerar_planta, gerar_planta_com_caixas_p99, gerar_planta_do_caderno};
 pub use religar::religar_cotas;
@@ -267,6 +270,13 @@ pub enum CodigoDeAviso {
     /// vazia, e a prancha a mostra como indisponível, com este aviso como motivo. Some quando o
     /// conteúdo entrar (M1b a M7).
     AindaNaoDisponivel,
+    /// Quadro da marcenaria com peça ou ferragem sem dado (número, material, item do catálogo): sai
+    /// com "A DEFINIR" na célula, e este aviso diz quantas linhas da folha estão nessa situação. Vale
+    /// ainda para o móvel sem número, mesmo sem linha pendente.
+    DadoADefinir,
+    /// Texto de Material ou de Fita que não coube na coluna do quadro de peças e saiu cortado com "…":
+    /// o aviso lista as peças da folha.
+    TextoCortado,
 }
 
 /// Um aviso estruturado da geração de uma vista.

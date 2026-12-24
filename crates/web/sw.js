@@ -63,11 +63,22 @@ async function navegacao(pedido) {
 
 async function cachePrimeiro(pedido) {
   const cache = await caches.open(VERSAO_DO_CACHE);
+  // Primeiro a URL exata no cache; se não está, a rede (e guarda). A busca sem `?v=` só entra quando a
+  // rede falha: antes dela, um `opfs-worker.js?v=<hash novo>` pegaria o worker velho de outra versão.
   const guardado = await cache.match(pedido);
   if (guardado) {
     return guardado;
   }
-  const resposta = await fetch(pedido);
+  let resposta;
+  try {
+    resposta = await fetch(pedido);
+  } catch (erro) {
+    const parecido = await cache.match(pedido, { ignoreSearch: true });
+    if (parecido) {
+      return parecido;
+    }
+    throw erro;
+  }
   if (resposta.ok) {
     await cache.put(pedido, resposta.clone());
   }

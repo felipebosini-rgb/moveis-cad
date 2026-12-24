@@ -1872,6 +1872,60 @@ fn frases_da_porta_sao_as_do_puxar() {
     );
 }
 
+#[test]
+fn linha_solta_movida_por_cima_da_face_recusa_com_frase_propria() {
+    // decisão 1 do diretor: a linha desenhada no meio do topo, movida sozinha por cima da face, encosta nela: `LinhaNaFace`
+    // (a face não muda de forma). Só uma ponta, do mesmo jeito. Para fora da face (+100 em Z), aceita
+    let mut m = ModeloLivre::novo();
+    caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    let l = desenho::desenhar_linha(&mut m, None, p(0.1, 0.15, 0.3), p(0.2, 0.15, 0.3), None)
+        .expect("a linha no meio do topo")
+        .arestas[0];
+    let ponta = m.modelo().edges[&l].a;
+    let antes = foto(&m);
+    let r = transformar(&mut m, &[AlvoRef::Aresta(l)], trans(0.05, 0.0, 0.0), None);
+    assert_eq!(r, Err(ErroTransformar::LinhaNaFace));
+    assert_eq!(foto(&m), antes);
+    let r = transformar(
+        &mut m,
+        &[AlvoRef::Vertice(ponta)],
+        trans(0.05, 0.0, 0.0),
+        None,
+    );
+    assert_eq!(r, Err(ErroTransformar::LinhaNaFace));
+    assert_eq!(foto(&m), antes);
+    transformar(&mut m, &[AlvoRef::Aresta(l)], trans(0.0, 0.0, 0.1), None)
+        .expect("a linha sai da face e fica aceita");
+    assert!(perto(m.modelo().vertices[&ponta].p.z, 0.4, 1e-9));
+}
+
+#[test]
+fn caixa_levada_por_cima_de_linha_solta_parada_troca_de_grupo() {
+    // decisão 2 do diretor: a linha solta parada também conta na caixa do B9. Caixa solta de 300, e a 1 m dela uma linha
+    // solta no chão; a caixa inteira levada por cima da linha: aceita, separadas 1, a linha no grupo antigo (solto)
+    let mut m = ModeloLivre::novo();
+    let caixa = caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    let l = desenho::desenhar_linha(&mut m, None, p(1.1, 0.0, 0.0), p(1.1, 0.3, 0.0), None)
+        .expect("a linha no chão")
+        .arestas[0];
+    let r = transformar(&mut m, &alvos_faces(&caixa), trans(1.0, 0.0, 0.0), None)
+        .expect("a caixa passa por cima da linha");
+    assert_eq!(r.separadas, 1);
+    assert_eq!(
+        m.modelo().edges[&l].group,
+        None,
+        "a linha fica no grupo antigo"
+    );
+    assert!(
+        grupo_de(&m, caixa[0]).is_some(),
+        "a caixa foi para grupo próprio"
+    );
+    assert!(grupos_coerentes(&m));
+    let topo = face_em(&m, p(1.15, 0.15, 0.3));
+    puxar(&mut m, topo, 0.02, None).expect("o topo sobe 20 na caixa nova");
+    assert!(perto(volume(&m), 0.3 * 0.3 * 0.32, 1e-9));
+}
+
 // ------------------------------------------------------------------------------------------------- tempos e prévia
 
 #[test]

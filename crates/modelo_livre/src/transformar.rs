@@ -57,6 +57,8 @@ pub enum ErroTransformar {
     Avesso,
     /// Uma linha solta, apoiada numa face que muda de forma, ficaria para trás ou por dentro da peça.
     LinhaSolta,
+    /// Só linhas soltas (com as pontas) andam, e uma delas encostaria numa face que não anda: no lugar de `Encosta`.
+    LinhaNaFace,
     /// Erro da porta (prazo, sólido aberto, bloqueio, etc.), com a frase do `ErroLivre`.
     Livre(ErroLivre),
 }
@@ -94,6 +96,10 @@ impl fmt::Display for ErroTransformar {
             ErroTransformar::LinhaSolta => write!(
                 f,
                 "Há uma linha solta sobre uma face que mudaria de forma. Apague a linha ou complete o desenho antes."
+            ),
+            ErroTransformar::LinhaNaFace => write!(
+                f,
+                "Uma linha solta não pode ser movida por cima de uma face. Apague a linha e desenhe de novo no lugar certo. Nada foi alterado."
             ),
             // As mesmas frases do Puxar: a mensagem do núcleo vem em inglês e não se mostra.
             ErroTransformar::Livre(ErroLivre::Operacao(_)) => write!(
@@ -889,7 +895,9 @@ fn deita_no_meio(pl: &Plano, a: &Item, b: &Item) -> bool {
 }
 
 /// O erro de um par de itens, se encostam ou atravessam (ou `LinhaSolta`). Pares que não se conferem devolvem None.
-fn erro_do_par(pl: &Plano, a: &Item, b: &Item) -> Option<ErroTransformar> {
+/// `pura`: só linhas soltas andam (nenhuma face, nenhuma instância); então uma linha que anda e encosta numa face é
+/// `LinhaNaFace`, e não `LinhaSolta` nem `Encosta`.
+fn erro_do_par(pl: &Plano, a: &Item, b: &Item, pura: bool) -> Option<ErroTransformar> {
     if matches!(
         (a.classe, b.classe),
         (Classe::Parada, Classe::Parada) | (Classe::Inteira, Classe::Inteira)
@@ -931,6 +939,9 @@ fn erro_do_par(pl: &Plano, a: &Item, b: &Item) -> Option<ErroTransformar> {
             if seg_tri(seg_pts[0], seg_pts[1], &t) > EPS {
                 return None;
             }
+            if pura {
+                return Some(ErroTransformar::LinhaNaFace);
+            }
             let face = face_tri.unwrap_or(0);
             if linha_ja_tocava(pl, tri_ids, face, seg_ids) {
                 Some(ErroTransformar::LinhaSolta)
@@ -949,6 +960,7 @@ fn conferir_grupo(
     faces: &[Id],
     soltas: &[Id],
     excluidas: &BTreeSet<Id>,
+    pura: bool,
 ) -> Result<(), ErroTransformar> {
     let mut itens: Vec<Item> = Vec::new();
     let mut mudanca: Option<(DVec3, DVec3)> = None;
@@ -1071,7 +1083,7 @@ fn conferir_grupo(
             if a.lo.y > b.hi.y || b.lo.y > a.hi.y || a.lo.z > b.hi.z || b.lo.z > a.hi.z {
                 continue;
             }
-            if let Some(erro) = erro_do_par(pl, a, b) {
+            if let Some(erro) = erro_do_par(pl, a, b, pura) {
                 return Err(erro);
             }
         }
@@ -1268,8 +1280,20 @@ fn analisar(
         }
     }
     let excl_b7: BTreeSet<Id> = excluidas.clone();
+    // pura: só linhas soltas (com as pontas) andam; nenhuma face tem canto em Vm
+    let pontas_soltas: BTreeSet<Id> = soltas
+        .iter()
+        .filter_map(|e| m.edges.get(e))
+        .flat_map(|ed| [ed.a, ed.b])
+        .collect();
+    let pura = esc.faces.is_empty()
+        && esc.instancias.is_empty()
+        && vm.iter().all(|v| pontas_soltas.contains(v))
+        && m.faces
+            .values()
+            .all(|f| f.loops().flatten().all(|v| !vm.contains(v)));
     for (faces_g, soltas_g) in grupos.values() {
-        conferir_grupo(m, &pl, faces_g, soltas_g, &excl_b7)?;
+        conferir_grupo(m, &pl, faces_g, soltas_g, &excl_b7, pura)?;
     }
     // B8: peça fechada com face esticada que era positiva e agora não é
     for (k, p) in pecas.iter().enumerate() {
@@ -1310,11 +1334,19 @@ fn analisar(
         arestas_por_raiz.entry(r).or_default().push(*e);
     }
     // só as peças que não andam inteiras: as inteiras (com ou sem volume) andaram com a mesma matriz
-    let caixas_nao: Vec<((DVec3, DVec3), Option<Id>)> = pecas
+    let mut caixas_nao: Vec<((DVec3, DVec3), Option<Id>)> = pecas
         .iter()
         .filter(|p| !p.vertices.iter().all(|v| pl.anda(*v)))
         .map(|p| (caixa_pn(p), p.grupo))
         .collect();
+    // a linha solta parada também conta na caixa: a peça que chega perto dela vai para grupo próprio, e a linha fica no
+    // grupo antigo (a linha que prende a peça já deu `LinhaSolta` acima)
+    for e in &soltas {
+        let Some(ed) = m.edges.get(e) else { continue };
+        if pl.classe_aresta(ed) == Classe::Parada {
+            caixas_nao.push((caixa_inflada(&[pl.pn(ed.a), pl.pn(ed.b)]), ed.group));
+        }
+    }
     let mut separar: Vec<Separacao> = Vec::new();
     for (r, membros) in &super_pecas {
         let grupo = pecas[membros[0]].grupo;

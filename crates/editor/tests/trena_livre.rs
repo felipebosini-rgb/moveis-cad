@@ -698,3 +698,38 @@ fn conferir_digitada_ou_de_ponto(medida: &Medicao, nome: &str, mm: f64) {
     );
     assert_eq!(medida.texto(), formatar_mm(mm), "{nome}");
 }
+
+/// B5, prova 2 (com a correção da sentada 2D-2a): depois da guia a 250, medir da aresta até a guia dá 250 e não cria
+/// outra; da guia até a face em z = 0,400 dá 150 e a segunda guia. O cursor da segunda parte fica em x = 0,45: em
+/// x = 0,35 cai na vertical do ponto inicial (captura `Eixo`), não na face.
+#[test]
+fn medir_ate_a_guia_nao_cria_outra_e_a_guia_ate_a_face_da_150() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |_| {});
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        mover_para(&mut s, id, v(0.35, 0.0, 0.4));
+        digitar_e_enter(&mut s, "250").expect("guia a 250");
+        let versao = s.versao_do_projeto();
+        assert_eq!(guias_do_projeto(&s, id).len(), 1, "{nome}");
+
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        clicar_com_desvio(&mut s, id, v(0.35, 0.0, 0.25), (2.0, 2.0), TipoCaptura::Guia);
+        let medida = s.guias().last().copied().expect("medida");
+        conferir_digitada_ou_de_ponto(&medida, nome, 250.0);
+        assert_eq!(guias_do_projeto(&s, id).len(), 1, "{nome}: não cria outra");
+        assert_eq!(s.versao_do_projeto(), versao, "{nome}: sem passo");
+
+        clicar_com_desvio(&mut s, id, v(0.35, 0.0, 0.25), (2.0, 2.0), TipoCaptura::Guia);
+        clicar_capturando(&mut s, id, v(0.45, 0.0, 0.4), TipoCaptura::Face);
+        let medida = s.guias().last().copied().expect("medida");
+        conferir_digitada_ou_de_ponto(&medida, nome, 150.0);
+        let guias = guias_do_projeto(&s, id);
+        assert_eq!(guias.len(), 2, "{nome}: a segunda guia");
+        assert!(
+            guias.iter().any(|g| (g.ponto.z - 0.4).abs() < 1e-9),
+            "{nome}: uma guia em z = 0,400"
+        );
+    }
+}

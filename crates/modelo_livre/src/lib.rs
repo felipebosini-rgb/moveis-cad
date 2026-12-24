@@ -25,9 +25,9 @@ pub mod unidades;
 pub use alvos::{AlvoRef, AlvosLivres, Ligados};
 pub use arvore::ArvoreDeTriangulos;
 pub use geometria::{caixa_em_mm, de_geometria, para_geometria, para_geometria_a_partir};
-pub use guias::{GuiaLivre, MAXIMO_DE_GUIAS};
 /// O vetor de `f64` que o núcleo usa (reexportado: quem usa o modelo livre não declara `glam` à parte).
 pub use glam::DVec3;
+pub use guias::{GuiaLivre, MAXIMO_DE_GUIAS};
 pub use malha::{MalhaLivre, MaterialLivre, TrianguloLivre, malha_do_modelo, medidas_do_modelo_mm};
 
 pub use seguro::{

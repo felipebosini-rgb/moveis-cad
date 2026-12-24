@@ -80,7 +80,10 @@ fn criar_recusa_ponto_e_direcao_que_nao_valem() {
         Err(ErroGuia::Invalida)
     );
     assert!(guias(m.modelo()).is_empty(), "nada entrou");
-    assert_eq!(criar_ponto_guia(&mut m, v(1000.0, -1000.0, 0.0)).map(|r| r.1), Ok(true));
+    assert_eq!(
+        criar_ponto_guia(&mut m, v(1000.0, -1000.0, 0.0)).map(|r| r.1),
+        Ok(true)
+    );
 }
 
 /// A6.1: a guia paralela à aresta de baixo da frente, a 0,250 m, fica a 0,250 m dela; a mesma guia com a direção
@@ -93,7 +96,9 @@ fn prova_1_distancia_da_aresta_e_guia_repetida_nao_nasce() {
     let aresta = alvos
         .arestas
         .iter()
-        .find(|a| a.a.y.abs() < 1e-12 && a.a.z.abs() < 1e-12 && a.b.y.abs() < 1e-12 && a.b.z.abs() < 1e-12)
+        .find(|a| {
+            a.a.y.abs() < 1e-12 && a.a.z.abs() < 1e-12 && a.b.y.abs() < 1e-12 && a.b.z.abs() < 1e-12
+        })
         .expect("aresta de baixo da frente");
     let pa = aresta.a;
     let d = (aresta.b - aresta.a).normalize();
@@ -228,7 +233,11 @@ fn reparo_ao_abrir_tira_o_que_nao_vale_e_normaliza_a_direcao() {
     let d = lidas[1].direcao.expect("linha");
     assert!((d - v(1.0, 0.0, 0.0)).length() < 1e-12);
     // a direção de comprimento 2 não gera relato: nada sobre a 1004 entre os reparos
-    assert!(!reparos.iter().any(|r| matches!(r, Reparo::Guia { id: 1004, .. })));
+    assert!(
+        !reparos
+            .iter()
+            .any(|r| matches!(r, Reparo::Guia { id: 1004, .. }))
+    );
 }
 
 /// A2: o texto do reparo segue o padrão das vizinhas.
@@ -287,11 +296,21 @@ fn nan_em_memoria_abre_com_reparo() {
     assert_eq!(
         reparos
             .iter()
-            .filter(|r| matches!(r, Reparo::Guia { id: 1, motivo: "ponto não finito", .. }))
+            .filter(|r| matches!(
+                r,
+                Reparo::Guia {
+                    id: 1,
+                    motivo: "ponto não finito",
+                    ..
+                }
+            ))
             .count(),
         1
     );
-    assert_eq!(guias(m.modelo()).iter().map(|g| g.id).collect::<Vec<_>>(), vec![2]);
+    assert_eq!(
+        guias(m.modelo()).iter().map(|g| g.id).collect::<Vec<_>>(),
+        vec![2]
+    );
 }
 
 /// A6.7 (a ida e a volta da geometria, que é o que o arquivo guarda): as mesmas guias e nenhum reparo ao abrir.
@@ -319,7 +338,10 @@ fn guia_nao_muda_contagem_malha_medidas_nem_vazio() {
     criar_linha_guia(&mut com, v(0.0, 0.25, 0.0), v(1.0, 0.0, 0.0)).expect("b");
     criar_linha_guia(&mut com, v(5.0, 0.0, 0.0), v(0.0, 0.0, 1.0)).expect("c: a 5 m");
     assert_eq!(guias(com.modelo()).len(), 3);
-    assert_eq!(contar_entidades(sem.modelo()), contar_entidades(com.modelo()));
+    assert_eq!(
+        contar_entidades(sem.modelo()),
+        contar_entidades(com.modelo())
+    );
     assert_eq!(sem.vazio(), com.vazio());
     assert_eq!(malha_do_modelo(&sem), malha_do_modelo(&com));
     assert_eq!(medidas_do_modelo_mm(&sem), medidas_do_modelo_mm(&com));
@@ -360,7 +382,11 @@ fn desenho_puxar_apagar_e_contorno_nao_mexem_nas_guias() {
         .find(|f| f.normal.z > 0.999)
         .map(|f| f.id)
         .expect("face de cima");
-    let aresta = alvos.arestas_escolheveis().next().map(|a| a.id).expect("aresta");
+    let aresta = alvos
+        .arestas_escolheveis()
+        .next()
+        .map(|a| a.id)
+        .expect("aresta");
 
     desenho::desenhar_linha(&mut m, None, v(0.05, 0.05, 0.72), v(0.3, 0.05, 0.72), None)
         .expect("desenha");
@@ -389,4 +415,53 @@ fn ponto_e_linha_no_mesmo_lugar_nao_se_repetem() {
     let (_, nova) = criar_linha_guia(&mut m, v(0.1, 0.1, 0.1), v(0.0, 0.0, 1.0)).expect("linha");
     assert!(nova);
     assert_eq!(guias(m.modelo()).len(), 2);
+}
+
+/// A6.7 (arquivo montado à mão): a geometria como o arquivo a guarda (JSON), com id de guia repetido, direção zero, ponto
+/// a 2000 m e direção de comprimento 2. Abre com um `Reparo::Guia` para cada ruim (a direção de comprimento 2 é
+/// normalizada sem relato), e as boas ficam.
+#[test]
+fn arquivo_montado_a_mao_com_guia_ruim_abre_com_reparo_por_guia() {
+    let texto = serde_json::json!({
+        "formato": 1,
+        "next_id": 9,
+        "vertices": {
+            "1": {"p": [0.0, 0.0, 0.0]},
+            "2": {"p": [1.0, 0.0, 0.0]},
+            "3": {"p": [1.0, 1.0, 0.0]},
+            "4": {"p": [0.0, 1.0, 0.0]}
+        },
+        "edges": {"5": {"a": 1, "b": 2}},
+        "faces": {"6": {"outer": [1, 2, 3, 4], "holes": [], "material": "madeira"}},
+        "groups": {"7": {"name": "tampo"}},
+        "materials": {"madeira": {"color": [0.6, 0.4, 0.2], "opacity": 1.0}},
+        "active_group": null,
+        "units": "m",
+        "guides": [
+            {"id": 1, "p": [0.1, 0.2, 0.3], "dir": [1.0, 0.0, 0.0]},
+            {"id": 1, "p": [0.4, 0.4, 0.4], "dir": null},
+            {"id": 2, "p": [0.5, 0.5, 0.5], "dir": [0.0, 0.0, 0.0]},
+            {"id": 3, "p": [2000.0, 0.0, 0.0], "dir": null},
+            {"id": 4, "p": [0.6, 0.6, 0.6], "dir": [2.0, 0.0, 0.0]}
+        ]
+    });
+    let geo: modelo::GeometriaLivre = serde_json::from_value(texto).expect("geometria à mão");
+    let (m, reparos) = de_geometria(&geo).expect("abre");
+    let motivos: Vec<(u32, &str)> = reparos
+        .iter()
+        .filter_map(|r| match r {
+            Reparo::Guia { id, motivo, .. } => Some((*id, *motivo)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        motivos,
+        vec![
+            (1, "id repetido"),
+            (2, "direção de comprimento zero"),
+            (3, "ponto fora do limite"),
+        ]
+    );
+    let ids: Vec<u32> = guias(m.modelo()).iter().map(|g| g.id).collect();
+    assert_eq!(ids, vec![1, 4]);
 }

@@ -58,10 +58,7 @@ impl fmt::Display for ErroGuia {
                 f,
                 "a guia não vale: o ponto ou a direção não são finitos, estão fora de ±{LIMITE_COORDENADA_M} m, ou a direção é zero"
             ),
-            ErroGuia::Demais => write!(
-                f,
-                "o modelo já tem {MAXIMO_DE_GUIAS} guias, o máximo"
-            ),
+            ErroGuia::Demais => write!(f, "o modelo já tem {MAXIMO_DE_GUIAS} guias, o máximo"),
             ErroGuia::Livre(e) => write!(f, "{e}"),
         }
     }
@@ -70,7 +67,10 @@ impl fmt::Display for ErroGuia {
 impl std::error::Error for ErroGuia {}
 
 fn dentro_do_limite(p: DVec3) -> bool {
-    p.is_finite() && [p.x, p.y, p.z].iter().all(|c| c.abs() <= LIMITE_COORDENADA_M)
+    p.is_finite()
+        && [p.x, p.y, p.z]
+            .iter()
+            .all(|c| c.abs() <= LIMITE_COORDENADA_M)
 }
 
 fn comprimento_unitario(d: DVec3) -> bool {

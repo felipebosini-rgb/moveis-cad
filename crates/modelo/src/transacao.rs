@@ -57,6 +57,11 @@ impl Projeto {
     /// um registro ([`Projeto::aplicar`]: desfazer, refazer, recuperação) **não** numera: o
     /// registro já traz os números e os contadores, e o "antes" do passo seguinte precisa
     /// conferir com o que o passo anterior deixou.
+    ///
+    /// A regra que apaga a conferência vencida (troca de regra com a mesma marca) roda só na
+    /// mudança da pessoa, junto com a numeração. Reaplicar não a roda: o registro já traz a
+    /// conferência como ficou, inclusive apagada. Se a regra rodasse de novo, desfazer um passo com
+    /// a mesma marca apagaria a conferência que ele tinha, e refazer falharia.
     pub(crate) fn transacao_com<R>(
         &mut self,
         nome: &str,
@@ -72,8 +77,8 @@ impl Projeto {
             concluida: false,
         };
         let r = f(&mut tx)?;
-        tx.apagar_conferencias_vencidas();
         if numerar {
+            tx.apagar_conferencias_vencidas();
             tx.numerar_tocados();
         }
         tx.calcular_diferencas();

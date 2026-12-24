@@ -1003,6 +1003,39 @@ fn aba_ausente_e_ferragem_marcada_no_catalogo_refaz_a_heranca_com_codigo_revisao
 }
 
 #[test]
+fn aba_ausente_com_tabela_editada_depois_da_leitura_refaz_a_heranca_igual_a_ler_de_novo() {
+    // A planilha sem a aba é lida primeiro, contra o catálogo que tem o código da DOB-35. Depois a
+    // tabela da DOB-35 é editada no catálogo atual (como a tela faz) e a herança é refeita.
+    let mut atual = lido(
+        &planilha_com(Some(codigos(vec![linha(
+            "ferragem", "DOB-35", "Leo (SP)", "D-7",
+        )]))),
+        &CatalogoDaEmpresa::default(),
+    );
+    let (chapas, fitas, ferragens) = abas_base();
+    let bytes = planilha_sem_aba_de_codigos(&chapas, &fitas, &ferragens);
+    let mut lida = ler(&bytes, &atual).expect("planilha boa");
+    let mut tabelas = catalogo::tabelas_da_regra(&atual.item("DOB-35").unwrap().regra);
+    tabelas[0].linhas[0].valor = "3".into();
+    assert_eq!(atual.editar_tabelas("DOB-35", &tabelas), Ok(true));
+    let editada = catalogo::tabelas_da_regra(&atual.item("DOB-35").unwrap().regra);
+    let revisao = atual.item("DOB-35").unwrap().revisao;
+    lida.refazer_heranca(&atual);
+
+    // O resultado é o mesmo que ler a planilha de novo contra o catálogo atual.
+    let direto = ler(&bytes, &atual).expect("planilha boa");
+    assert_eq!(lida.catalogo, direto.catalogo);
+    let dob = lida.catalogo.item("DOB-35").unwrap();
+    assert_eq!(dob.codigos_externos["Leo (SP)"], "D-7", "o código fica");
+    assert_eq!(
+        catalogo::tabelas_da_regra(&dob.regra),
+        editada,
+        "a tabela é a editada"
+    );
+    assert_eq!(dob.revisao, revisao, "a revisão é a do catálogo atual");
+}
+
+#[test]
 fn codigos_saem_na_ordem_dos_sistemas_pela_chave() {
     // "acme" vem antes de "Zeta" pela chave (pelos bytes, "Zeta" viria antes).
     let c = lido(

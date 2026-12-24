@@ -1592,6 +1592,18 @@ fn fb007_da_ferragem_so_com_a_coluna_material() {
             .iter()
             .any(|v| v.mensagem.starts_with("A ferragem"))
     );
+    // O último conselho da ferragem manda atualizar pelo catálogo da empresa, não trocar no móvel.
+    let msg = com_coluna
+        .iter()
+        .find(|v| v.mensagem.starts_with("A ferragem"))
+        .map(|v| v.mensagem.clone())
+        .expect("o aviso da ferragem");
+    assert!(
+        msg.ends_with(
+            "Se ela tem outra medida no catálogo, use \"Atualizar ferragens do projeto\" em Móveis > Catálogo da empresa; se não é do catálogo, troque-a no móvel."
+        ),
+        "{msg}"
+    );
 }
 
 /// Um perfil que escreve a fita por código numa coluna de borda, sem sistema escolhido.
@@ -1736,12 +1748,13 @@ fn fb007_diz_onde_cadastrar_o_codigo_e_que_fazer_com_o_item_fora_do_catalogo() {
             "{msg}"
         );
         assert!(msg.contains("\"Trazer códigos do catálogo\""), "{msg}");
-        assert!(
-            msg.ends_with(
-                "Se o item não é do catálogo ou tem outra medida lá, troque-o no móvel pelo do catálogo."
-            ),
-            "{msg}"
-        );
+        // A ferragem tem o seu último conselho; material e fita, o de sempre.
+        let fim = if msg.starts_with("A ferragem") {
+            "Se ela tem outra medida no catálogo, use \"Atualizar ferragens do projeto\" em Móveis > Catálogo da empresa; se não é do catálogo, troque-a no móvel."
+        } else {
+            "Se o item não é do catálogo ou tem outra medida lá, troque-o no móvel pelo do catálogo."
+        };
+        assert!(msg.ends_with(fim), "{msg}");
     }
     perfil.identificacao.sistema_codigo_externo =
         Some(fabricacao::perfil::SISTEMA_MARCENARIA_APP.into());

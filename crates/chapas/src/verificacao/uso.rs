@@ -58,12 +58,10 @@ fn materiais_do_vao(vao: &Vao, usados: &mut BTreeSet<Id<Material>>) {
     }
 }
 
-/// Itens de ferragem usados pelas ferragens do móvel, pela receita e pelos ajustes.
-pub(super) fn itens_usados(
-    projeto: &Projeto,
-    id: Id<Movel>,
-    movel: &Movel,
-) -> BTreeSet<Id<ItemFerragem>> {
+/// Itens de ferragem que um móvel usa: os das ferragens aplicadas, inclusive as ferragens manuais
+/// do móvel (aplicadas à mão, fora da receita), e os da receita (frentes, vãos e padrão) e dos
+/// ajustes.
+pub fn itens_usados(projeto: &Projeto, id: Id<Movel>, movel: &Movel) -> BTreeSet<Id<ItemFerragem>> {
     let mut usados: BTreeSet<Id<ItemFerragem>> = projeto
         .ferragens_do_movel(id)
         .map(|(_, f)| f.item)
@@ -74,6 +72,7 @@ pub(super) fn itens_usados(
                 usados.extend(frente.dobradica);
                 usados.extend(frente.puxador);
                 usados.extend(frente.pistao);
+                usados.extend(frente.ligacao);
                 if let Some(correr) = &frente.correr {
                     usados.extend(correr.trilho);
                     usados.extend(correr.roldanas);
@@ -112,7 +111,10 @@ fn itens_do_vao(vao: &Vao, usados: &mut BTreeSet<Id<ItemFerragem>>) {
                         usados.insert(*tubo);
                         usados.extend(*suporte);
                     }
-                    _ => {}
+                    Item::FerragemDeCanto { item, .. } => {
+                        usados.insert(*item);
+                    }
+                    Item::PrateleiraFixa { .. } | Item::PrateleirasRegulaveis { .. } => {}
                 }
             }
         }

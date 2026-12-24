@@ -10,6 +10,7 @@
 //! troca de ferragem do catálogo precisam achar a cópia do projeto sem criar outra, mesmo quando
 //! a marca de conferência é diferente.
 
+use catalogo::mudancas_do_item;
 use modelo::{Conferencia, Id, ItemFerragem, RegraFuracao, Tabela};
 
 use super::Sessao;
@@ -74,6 +75,15 @@ impl Sessao {
             }
         }
         c
+    }
+
+    /// Se alguma cópia do projeto, do mesmo código que `item` (do catálogo), tem alguma mudança na
+    /// ficha (`mudancas_do_item`: nome, regra, medidas e o resto que a ficha mostra). Revisão e
+    /// conferência não contam: a tela usa isso para liberar "Atualizar no projeto".
+    pub fn copia_diferente_do_catalogo(&self, item: &ItemFerragem) -> bool {
+        self.projeto.itens_ferragem().iter().any(|(_, copia)| {
+            copia.codigo == item.codigo && !mudancas_do_item(copia, item).is_empty()
+        })
     }
 
     /// Põe (ou tira, com `None`) a conferência da furação em cada cópia do projeto com o código e a

@@ -220,7 +220,7 @@ pub(crate) fn sem_acento(c: char) -> char {
 
 /// A chave que é o Marcenaria App (`marcenaria app` ou `marcenaria_app`): a que vale
 /// [`SISTEMA_MARCENARIA_APP`] na planilha.
-pub(crate) fn e_marcenaria_app(chave: &str) -> bool {
+pub fn e_marcenaria_app(chave: &str) -> bool {
     chave == "marcenaria app" || chave == SISTEMA_MARCENARIA_APP
 }
 

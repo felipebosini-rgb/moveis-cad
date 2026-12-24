@@ -9,8 +9,10 @@
 //! pasta do programa), gravado por inteiro e trocado de uma vez (arquivo temporário e
 //! renomear): uma queda no meio da gravação nunca deixa o catálogo pela metade.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use catalogo::empresa::{chave_do_sistema, e_marcenaria_app};
 use catalogo::{
     CatalogoDaEmpresa, ErroPlanilha, PlanilhaLida, Previa, TipoDeItem, exportar, modelo_em_branco,
     planilha,
@@ -270,7 +272,12 @@ impl EstadoDoCatalogo {
             ] {
                 for l in lista {
                     let detalhe = if situacao == Situacao::Alterado && !l.mudancas.is_empty() {
-                        l.mudancas.join("; ")
+                        l.mudancas
+                            .iter()
+                            .map(String::as_str)
+                            .map(texto_da_mudanca)
+                            .collect::<Vec<_>>()
+                            .join("; ")
                     } else {
                         // Novo entra pelo catálogo da planilha; removido sai do em uso.
                         let de_onde = if situacao == Situacao::Removido {
@@ -368,12 +375,64 @@ fn nome_do_modelo(regra: &RegraFuracao) -> &'static str {
     }
 }
 
-/// A descrição de um item do catálogo (material ou ferragem) pelo código.
+/// A descrição de um item do catálogo (material ou ferragem) pelo código, com os códigos dele em
+/// outros sistemas.
 fn detalhe_do_codigo(c: &CatalogoDaEmpresa, codigo: &str) -> Option<String> {
-    if let Some(m) = c.material(codigo) {
-        return Some(detalhe_do_material(m));
+    let (base, codigos) = if let Some(m) = c.material(codigo) {
+        (detalhe_do_material(m), &m.codigos_externos)
+    } else {
+        let i = c.item(codigo)?;
+        (detalhe_da_ferragem(i), &i.codigos_externos)
+    };
+    Some(match codigos_do_item_texto(codigos) {
+        Some(texto) => format!("{base} · códigos: {texto}"),
+        None => base,
+    })
+}
+
+/// Os códigos de um item em outros sistemas, em ordem de sistema (pela chave), como "Leo (SP) L-1".
+/// O Marcenaria App aparece com o nome dele. `None` se o item não tem nenhum.
+fn codigos_do_item_texto(codigos: &BTreeMap<String, String>) -> Option<String> {
+    let mut pares: Vec<(&String, &String)> = codigos
+        .iter()
+        .filter(|(_, codigo)| !codigo.trim().is_empty())
+        .collect();
+    if pares.is_empty() {
+        return None;
     }
-    c.item(codigo).map(detalhe_da_ferragem)
+    pares.sort_by(|(a, _), (b, _)| {
+        chave_do_sistema(a)
+            .cmp(&chave_do_sistema(b))
+            .then_with(|| a.cmp(b))
+    });
+    Some(
+        pares
+            .iter()
+            .map(|(sistema, codigo)| format!("{} {codigo}", nome_do_sistema(sistema)))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+}
+
+/// O nome de um sistema como a pessoa o lê (o Marcenaria App tem o nome dele).
+fn nome_do_sistema(sistema: &str) -> &str {
+    if e_marcenaria_app(&chave_do_sistema(sistema)) {
+        "Marcenaria App"
+    } else {
+        sistema
+    }
+}
+
+/// Uma mudança da prévia como a pessoa a lê: o código de um sistema sai como "código em Leo (SP)",
+/// e não como o nome técnico do campo (`codigos_externos.Leo (SP)`).
+fn texto_da_mudanca(mudanca: &str) -> String {
+    match mudanca
+        .strip_prefix("codigos_externos.")
+        .and_then(|resto| resto.split_once(": "))
+    {
+        Some((sistema, troca)) => format!("código em {}: {troca}", nome_do_sistema(sistema)),
+        None => mudanca.to_owned(),
+    }
 }
 
 fn detalhe_da_ferragem(i: &modelo::ItemFerragem) -> String {
@@ -980,5 +1039,56 @@ mod testes {
         assert!(avisos.is_empty());
         e.ler_planilha("volta.xlsx", &bytes);
         assert!(e.tem_previa() && !e.previa_muda_algo());
+    }
+
+    #[test]
+    fn a_mudanca_de_codigo_sai_como_codigo_em_o_sistema() {
+        assert_eq!(
+            texto_da_mudanca("codigos_externos.Leo (SP): (vazio) → L-1"),
+            "código em Leo (SP): (vazio) → L-1"
+        );
+        assert_eq!(
+            texto_da_mudanca("codigos_externos.marcenaria_app: MA-1 → MA-2"),
+            "código em Marcenaria App: MA-1 → MA-2"
+        );
+        // Outro campo sai como veio.
+        assert_eq!(texto_da_mudanca("nome: A → B"), "nome: A → B");
+    }
+
+    #[test]
+    fn o_item_novo_mostra_os_codigos_em_ordem_de_sistema() {
+        let mut c = CatalogoDaEmpresa::default();
+        c.materiais.push(Material {
+            nome: "MDF Branco 18".into(),
+            codigo: "MDF-B18".into(),
+            revisao: 1,
+            codigos_externos: BTreeMap::from([
+                ("Zeta".to_owned(), "Z-1".to_owned()),
+                ("acme".to_owned(), "A-1".to_owned()),
+                ("marcenaria_app".to_owned(), "MA-1".to_owned()),
+            ]),
+            tipo: TipoMaterial::Chapa {
+                espessura: modelo::Medida::de_decimos(180),
+                comprimento: modelo::Medida::de_decimos(27500),
+                largura: modelo::Medida::de_decimos(18500),
+                tem_veio: false,
+                refilo: modelo::Medida::ZERO,
+            },
+            cor: None,
+            textura: None,
+            aparencia: None,
+        });
+        let detalhe = detalhe_do_codigo(&c, "MDF-B18").expect("o item existe");
+        assert!(
+            detalhe.ends_with("· códigos: acme A-1, Marcenaria App MA-1, Zeta Z-1"),
+            "{detalhe}"
+        );
+        // Sem código, a descrição fica como era.
+        c.materiais[0].codigos_externos.clear();
+        assert!(
+            !detalhe_do_codigo(&c, "MDF-B18")
+                .unwrap()
+                .contains("códigos:")
+        );
     }
 }

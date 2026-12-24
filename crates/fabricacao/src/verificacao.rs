@@ -824,6 +824,12 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
     } else {
         "na aba \"Códigos em outros sistemas\""
     };
+    // O nome que a tela mostra: o do Marcenaria App como o catálogo o escreve.
+    let nome_do_sistema = if sistema == crate::perfil::SISTEMA_MARCENARIA_APP {
+        "Marcenaria App"
+    } else {
+        sistema
+    };
     let conselho = format!(
         "Cadastre o código {onde} da planilha do catálogo e use \"Trazer códigos do catálogo\". Se o item não é do catálogo ou tem outra medida lá, troque-o no móvel pelo do catálogo."
     );
@@ -856,7 +862,7 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
                 "FB007",
                 Nivel::Aviso,
                 format!(
-                    "{tipo} \"{}\" não tem código para \"{sistema}\": sai o nome do catálogo. {conselho}",
+                    "{tipo} \"{}\" não tem código para \"{nome_do_sistema}\": sai o nome do catálogo. {conselho}",
                     m.nome
                 ),
             ));
@@ -879,7 +885,7 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
                 "FB007",
                 Nivel::Aviso,
                 format!(
-                    "A ferragem \"{}\" não tem código para \"{sistema}\": sai o nome do catálogo. {conselho}",
+                    "A ferragem \"{}\" não tem código para \"{nome_do_sistema}\": sai o nome do catálogo. {conselho}",
                     item.nome
                 ),
             );

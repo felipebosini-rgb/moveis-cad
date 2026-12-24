@@ -1676,36 +1676,41 @@ fn perfil_duplicado_com_sistema_e_fita_por_codigo_salva_e_sai_com_o_codigo_da_ch
         .collect();
     proj.transacao("códigos do fornecedor", |tx| {
         for (id, nome) in &materiais {
+            // Todas as fitas da lista de fábrica têm código (senão o FB007 avisaria delas).
             let codigo = match nome.as_str() {
-                "MDF Teste" => "COD-CHAPA",
-                "Fita 1" => "COD-FITA",
+                "MDF Teste" => "COD-CHAPA".to_owned(),
+                "Fita 1" => "COD-FITA".to_owned(),
+                outro if outro.starts_with("Fita ") => format!("COD-F{}", &outro[5..]),
                 _ => continue,
             };
             tx.alterar(*id, |m| {
-                m.codigos_externos.insert("Leo (SP)".into(), codigo.into());
+                m.codigos_externos.insert("Leo (SP)".into(), codigo.clone());
             })?;
         }
         Ok(())
     })
     .expect("os códigos entram no projeto");
 
-    // Duplicado o de fábrica, escolhido o sistema e a fita por código, com a chapa e a fita na lista.
-    let mut perfil = perfil_de_teste();
+    // Duplicado o de fábrica (com as colunas dele, sem mexer em nenhuma), escolhido o sistema e a fita
+    // por código. O perfil que sai é o salvo: salvar e reabrir.
+    let de_fabrica = perfis_de_fabrica().remove(2);
+    let mut catalogo = CatalogoDePerfis::novo();
+    let mut perfil = catalogo
+        .duplicar(&de_fabrica.identificacao.nome, "Fornecedor Leo")
+        .expect("duplica o de fábrica");
     perfil.identificacao.sistema_codigo_externo = Some("Leo (SP)".into());
     perfil.lista.fita_como = FitaComo::Codigo;
-    perfil.lista.colunas = vec![
-        col(CampoColuna::Comprimento, "Comprimento"),
-        col(CampoColuna::Material, "Material"),
-        col(CampoColuna::BordaYmin, "C1"),
-    ];
-    // Salvar e reabrir: é o perfil salvo que sai.
     let salvo = Perfil::de_json(&perfil.para_json()).expect("salva e reabre");
     assert!(!erro_do_sistema(&salvo));
     let texto = texto_da_lista(&proj, &salvo);
     assert!(texto.contains("COD-CHAPA"), "{texto}");
     assert!(texto.contains("COD-FITA"), "{texto}");
     assert!(!texto.contains("MDF Teste"), "{texto}");
-    assert!(achados(&proj, &salvo, "FB007").is_empty());
+    let fb007: Vec<String> = achados(&proj, &salvo, "FB007")
+        .iter()
+        .map(|v| v.mensagem.clone())
+        .collect();
+    assert!(fb007.is_empty(), "{fb007:?}");
 }
 
 #[test]
@@ -1743,4 +1748,13 @@ fn fb007_diz_onde_cadastrar_o_codigo_e_que_fazer_com_o_item_fora_do_catalogo() {
         "{}",
         avisos[0].mensagem
     );
+    // O nome que a tela mostra é "Marcenaria App", não a chave `marcenaria_app`.
+    assert!(
+        avisos[0]
+            .mensagem
+            .contains("não tem código para \"Marcenaria App\""),
+        "{}",
+        avisos[0].mensagem
+    );
+    assert!(!avisos[0].mensagem.contains("marcenaria_app"));
 }

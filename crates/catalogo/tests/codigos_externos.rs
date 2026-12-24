@@ -418,7 +418,7 @@ fn codigo_digitado_como_numero_entra_com_aviso_e_numero_com_ponto_e_erro() {
     assert!(
         avisos
             .iter()
-            .any(|a| a.contains("perdem os zeros à esquerda")),
+            .any(|a| a.contains("código digitado como número na linha 2: confira")),
         "{avisos:?}"
     );
     let c = lido(&bytes, &CatalogoDaEmpresa::default());
@@ -594,7 +594,132 @@ fn grafia_do_catalogo_atual_e_mantida_com_aviso() {
     assert!(
         avisos
             .iter()
-            .any(|a| a.contains("trocado por \"Leo (SP)\"")),
+            .any(|a| a.contains("foi lido como \"Leo (SP)\", o nome que o catálogo já usa")),
+        "{avisos:?}"
+    );
+}
+
+#[test]
+fn grafia_trocada_avisa_uma_vez_com_as_linhas() {
+    let atual = lido(
+        &planilha_com(Some(codigos(vec![linha(
+            "chapa", "MDF-B18", "Leo (SP)", "L-1",
+        )]))),
+        &CatalogoDaEmpresa::default(),
+    );
+    // Três linhas com a mesma grafia trocada: um aviso só, com a contagem.
+    let bytes = planilha_com(Some(codigos(vec![
+        linha("chapa", "MDF-B18", "LEO (SP)", "L-2"),
+        linha("fita", "FITA-B22", "LEO (SP)", "F-2"),
+        linha("ferragem", "DOB-35", "LEO (SP)", "D-2"),
+    ])));
+    let avisos = avisos_de(&bytes, &atual);
+    let trocas: Vec<&String> = avisos
+        .iter()
+        .filter(|a| a.contains("foi lido como"))
+        .collect();
+    assert_eq!(trocas.len(), 1, "{avisos:?}");
+    assert_eq!(
+        trocas[0],
+        "o sistema \"LEO (SP)\" foi lido como \"Leo (SP)\", o nome que o catálogo já usa (3 linhas)"
+    );
+}
+
+#[test]
+fn duas_grafias_trocadas_avisam_duas_vezes_na_ordem_da_planilha() {
+    let atual = lido(
+        &planilha_com(Some(codigos(vec![linha(
+            "chapa", "MDF-B18", "Leo (SP)", "L-1",
+        )]))),
+        &CatalogoDaEmpresa::default(),
+    );
+    let bytes = planilha_com(Some(codigos(vec![
+        linha("chapa", "MDF-B18", "leo (sp)", "L-2"),
+        linha("fita", "FITA-B22", "LEO (SP)", "F-2"),
+        linha("ferragem", "DOB-35", "leo (sp)", "D-2"),
+    ])));
+    let avisos = avisos_de(&bytes, &atual);
+    let trocas: Vec<&String> = avisos
+        .iter()
+        .filter(|a| a.contains("foi lido como"))
+        .collect();
+    assert_eq!(trocas.len(), 2, "{avisos:?}");
+    assert!(
+        trocas[0].starts_with("o sistema \"leo (sp)\"") && trocas[0].ends_with("(2 linhas)"),
+        "{}",
+        trocas[0]
+    );
+    assert!(
+        trocas[1].starts_with("o sistema \"LEO (SP)\"") && trocas[1].ends_with("(1 linha)"),
+        "{}",
+        trocas[1]
+    );
+}
+
+#[test]
+fn grafia_trocada_sem_catalogo_diz_que_e_a_da_planilha() {
+    let bytes = planilha_com(Some(codigos(vec![
+        linha("chapa", "MDF-B18", "LEO", "L-1"),
+        linha("fita", "FITA-B22", "Leo", "F-1"),
+    ])));
+    let avisos = avisos_de(&bytes, &CatalogoDaEmpresa::default());
+    assert!(
+        avisos.iter().any(|a| a.contains(
+            "o sistema \"Leo\" foi lido como \"LEO\", a primeira grafia dele nesta planilha (1 linha)"
+        )),
+        "{avisos:?}"
+    );
+}
+
+/// Uma aba de códigos com `total` linhas de dados para o MDF-B18 (chapa), uma por sistema
+/// (`S1`, `S2`...). As linhas em `numeros` (número da linha no Excel) trazem o código como número.
+fn aba_com_numeros_nas_linhas(numeros: &[usize], total: usize) -> Vec<Vec<Celula>> {
+    let mut aba = vec![cab_codigos()];
+    for k in 1..=total {
+        let numero = k + 1;
+        let valor = if numeros.contains(&numero) {
+            n(&format!("{k}00"))
+        } else {
+            t(&format!("L{k}"))
+        };
+        aba.push(vec![t("chapa"), t("MDF-B18"), t(&format!("S{k}")), valor]);
+    }
+    aba
+}
+
+#[test]
+fn codigos_como_numero_citam_as_linhas_no_singular_e_no_plural() {
+    // Uma linha: singular, com a linha citada.
+    let um = planilha_com(Some(aba_com_numeros_nas_linhas(&[5], 6)));
+    let avisos = avisos_de(&um, &CatalogoDaEmpresa::default());
+    assert!(
+        avisos.iter().any(|a| a.starts_with(
+            "código digitado como número na linha 5: confira, porque o Excel tira os zeros à \
+             esquerda e troca por número o que parece data (12/05) ou potência (1E5)"
+        )),
+        "{avisos:?}"
+    );
+
+    // Três linhas: plural, com as três citadas.
+    let tres = planilha_com(Some(aba_com_numeros_nas_linhas(&[5, 9, 12], 12)));
+    let avisos = avisos_de(&tres, &CatalogoDaEmpresa::default());
+    assert!(
+        avisos.iter().any(|a| a.starts_with(
+            "códigos digitados como número nas linhas 5, 9 e 12: confira, porque o Excel tira os \
+             zeros à esquerda"
+        )),
+        "{avisos:?}"
+    );
+
+    // Doze linhas: as dez primeiras e "e mais 2".
+    let doze: Vec<usize> = (2..=13).collect();
+    let muitas = planilha_com(Some(aba_com_numeros_nas_linhas(&doze, 12)));
+    let avisos = avisos_de(&muitas, &CatalogoDaEmpresa::default());
+    assert!(
+        avisos.iter().any(|a| a.starts_with(
+            "códigos digitados como número nas linhas 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 e mais 2: \
+             confira"
+        )),
         "{avisos:?}"
     );
 }
@@ -653,6 +778,96 @@ fn sem_aba_e_sem_codigos_no_atual_nao_ha_aviso() {
         avisos.iter().all(|a| !a.contains("não tem a aba")),
         "{avisos:?}"
     );
+}
+
+/// As três abas de [`abas_base`] (já alteradas pelo teste), sem a aba de códigos.
+fn planilha_sem_aba_de_codigos(chapas: &Linhas, fitas: &Linhas, ferragens: &Linhas) -> Vec<u8> {
+    escrever(&[
+        AbaParaEscrever {
+            nome: ABA_CHAPAS,
+            linhas: chapas,
+            larguras: &[],
+        },
+        AbaParaEscrever {
+            nome: ABA_FITAS,
+            linhas: fitas,
+            larguras: &[],
+        },
+        AbaParaEscrever {
+            nome: ABA_FERRAGENS,
+            linhas: ferragens,
+            larguras: &[],
+        },
+    ])
+}
+
+#[test]
+fn aba_ausente_com_medida_mudada_avisa_o_codigo_que_ficou() {
+    let atual = lido(
+        &planilha_com(Some(codigos(vec![linha(
+            "chapa", "MDF-B18", "Leo (SP)", "L-1",
+        )]))),
+        &CatalogoDaEmpresa::default(),
+    );
+    // A planilha antiga, sem a aba, troca a MDF-B18 de 18 para 15 mm.
+    let (mut chapas, fitas, ferragens) = abas_base();
+    chapas[1][2] = n("15");
+    let bytes = planilha_sem_aba_de_codigos(&chapas, &fitas, &ferragens);
+    let r = ler(&bytes, &atual).expect("planilha boa");
+    // Continua mantendo o código.
+    assert_eq!(
+        r.catalogo.material("MDF-B18").unwrap().codigos_externos["Leo (SP)"],
+        "L-1"
+    );
+    assert!(
+        r.avisos.iter().any(|a| a
+            == "mudou de medida e manteve o código de outros sistemas: MDF-B18. Confira se o \
+                código ainda serve"),
+        "{:?}",
+        r.avisos
+    );
+}
+
+#[test]
+fn aba_ausente_so_com_nome_mudado_nao_avisa_medida() {
+    let atual = lido(
+        &planilha_com(Some(codigos(vec![linha(
+            "chapa", "MDF-B18", "Leo (SP)", "L-1",
+        )]))),
+        &CatalogoDaEmpresa::default(),
+    );
+    let (mut chapas, fitas, ferragens) = abas_base();
+    chapas[1][1] = t("MDF Branco 18 TX");
+    let bytes = planilha_sem_aba_de_codigos(&chapas, &fitas, &ferragens);
+    let r = ler(&bytes, &atual).expect("planilha boa");
+    assert!(
+        r.avisos.iter().all(|a| !a.contains("de medida")),
+        "{:?}",
+        r.avisos
+    );
+}
+
+#[test]
+fn codigos_saem_na_ordem_dos_sistemas_pela_chave() {
+    // "acme" vem antes de "Zeta" pela chave (pelos bytes, "Zeta" viria antes).
+    let c = lido(
+        &planilha_com(Some(codigos(vec![
+            linha("chapa", "MDF-B18", "Zeta", "Z-1"),
+            linha("chapa", "MDF-B18", "acme", "A-1"),
+        ]))),
+        &CatalogoDaEmpresa::default(),
+    );
+    let (exportada, _) = exportar(&c, None);
+    let pasta = catalogo::xlsx::ler(&exportada, &Default::default()).unwrap();
+    let aba = pasta.aba(ABA_CODIGOS).expect("a aba sai sempre");
+    let sistemas: Vec<&str> = aba
+        .linhas
+        .iter()
+        .skip(1)
+        .filter(|l| l[1].valor == "MDF-B18")
+        .map(|l| l[2].valor.as_str())
+        .collect();
+    assert_eq!(sistemas, vec!["acme", "Zeta"]);
 }
 
 #[test]
@@ -736,7 +951,7 @@ fn exportar_sem_codigos_escreve_a_aba_so_com_cabecalho() {
 }
 
 #[test]
-fn so_o_codigo_nao_sobe_a_revisao_nem_a_conferencia_fica() {
+fn codigo_novo_nao_sobe_a_revisao_mas_entra_na_previa_e_a_conferencia_fica() {
     let mut atual = lido(&planilha_com(None), &CatalogoDaEmpresa::default());
     for i in &mut atual.itens {
         i.conferido_em = Some(modelo::Conferencia {

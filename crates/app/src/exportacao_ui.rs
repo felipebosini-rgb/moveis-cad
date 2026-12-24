@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::time::SystemTime;
 
 use catalogo::CatalogoDaEmpresa;
-use catalogo::empresa::{SISTEMA_MARCENARIA_APP, chave_do_sistema};
+use catalogo::empresa::{SISTEMA_MARCENARIA_APP, chave_do_sistema, e_marcenaria_app};
 use editor::{ErroEdicao, ResumoDosCodigos, Sessao};
 use fabricacao::ArquivoDeMaquina;
 use fabricacao::perfil::{ErroPerfil, FitaComo, Perfil, SeparadorColunas};
@@ -197,7 +197,7 @@ fn fita_do_indice(i: i32) -> FitaComo {
 /// planilha faz ao ler).
 fn chave_da_opcao(nome: &str) -> String {
     let chave = chave_do_sistema(nome);
-    if chave == "marcenaria app" || chave == SISTEMA_MARCENARIA_APP {
+    if e_marcenaria_app(&chave) {
         SISTEMA_MARCENARIA_APP.to_owned()
     } else {
         chave
@@ -369,7 +369,7 @@ pub fn texto_da_troca_de_codigos(r: &Result<ResumoDosCodigos, ErroEdicao>) -> St
         Ok(r) if r.mudam == 0 => "Nenhum código a trazer.".to_owned(),
         Ok(r) => {
             let mut t = format!(
-                "Códigos trazidos do catálogo: {}.",
+                "Códigos trazidos do catálogo: {}",
                 plural(r.mudam, "item", "itens")
             );
             if r.perdem_codigo > 0 {
@@ -378,6 +378,7 @@ pub fn texto_da_troca_de_codigos(r: &Result<ResumoDosCodigos, ErroEdicao>) -> St
                     plural(r.perdem_codigo, "fica", "ficam")
                 ));
             }
+            t.push('.');
             t
         }
         Err(e) => e.to_string(),
@@ -749,10 +750,14 @@ fn espelhar(app: &Janela, t: &TelaDeExportacao, sessao: &Sessao, catalogo: &Cata
     g.set_perfil_indice(i32::try_from(t.indice_do_perfil()).unwrap_or(0));
     g.set_perfil_de_fabrica(t.perfil_e_de_fabrica());
     g.set_resumo(t.resumo(projeto).into());
-    let (codigos, mostrar, trazer) = painel_dos_codigos(
-        t.perfil().identificacao.sistema_codigo_externo.is_some(),
-        &sessao.codigos_desatualizados(catalogo),
-    );
+    // A conta só serve ao perfil que usa um sistema de código: sem ele, nem se faz.
+    let usa_sistema = t.perfil().identificacao.sistema_codigo_externo.is_some();
+    let contagem = if usa_sistema {
+        sessao.codigos_desatualizados(catalogo)
+    } else {
+        ResumoDosCodigos::default()
+    };
+    let (codigos, mostrar, trazer) = painel_dos_codigos(usa_sistema, &contagem);
     g.set_codigos_texto(codigos.into());
     g.set_codigos_mostrar(mostrar);
     g.set_codigos_trazer(trazer);
@@ -1399,6 +1404,15 @@ mod testes {
             texto_da_troca_de_codigos(&Ok(trazidos)),
             "Códigos trazidos do catálogo: 3 itens."
         );
+        let trazidos_com_perda = ResumoDosCodigos {
+            mudam: 3,
+            perdem_codigo: 1,
+            com_outra_medida: 0,
+        };
+        assert_eq!(
+            texto_da_troca_de_codigos(&Ok(trazidos_com_perda)),
+            "Códigos trazidos do catálogo: 3 itens (1 fica sem algum código)."
+        );
         assert_eq!(
             texto_da_troca_de_codigos(&Ok(ResumoDosCodigos::default())),
             "Nenhum código a trazer."
@@ -1428,6 +1442,78 @@ mod testes {
                 .sistema_codigo_externo
                 .as_deref(),
             Some("leo (sp)")
+        );
+    }
+
+    /// Um catálogo com uma chapa (MDF-B18) que tem código no sistema dado.
+    fn catalogo_com_sistema(sistema: &str) -> CatalogoDaEmpresa {
+        CatalogoDaEmpresa {
+            materiais: vec![modelo::Material {
+                nome: "MDF Branco 18".into(),
+                codigo: "MDF-B18".into(),
+                revisao: 1,
+                codigos_externos: BTreeMap::from([(sistema.to_owned(), "L-1".to_owned())]),
+                tipo: modelo::TipoMaterial::Chapa {
+                    espessura: Medida::de_decimos(180),
+                    comprimento: Medida::de_decimos(27500),
+                    largura: Medida::de_decimos(18500),
+                    tem_veio: false,
+                    refilo: Medida::ZERO,
+                },
+                cor: None,
+                textura: None,
+                aparencia: None,
+            }],
+            ..CatalogoDaEmpresa::default()
+        }
+    }
+
+    #[test]
+    fn salvar_com_grafia_diferente_da_do_catalogo_grava_a_do_catalogo() {
+        let raiz = pasta_temp("perfis-grafia-do-catalogo");
+        let pasta = pasta_dos_perfis_em(&raiz);
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), Some(pasta));
+        assert_eq!(t.duplicar("Grafia"), Ok(None));
+        let mut perfil = t.sessao.perfil().clone();
+        sistema_no_perfil(&mut perfil, Some("leo (sp)"));
+        t.trocar("Grafia", perfil).expect("troca");
+        // O catálogo usa "Leo (SP)": a lista mostra essa grafia, já escolhida, e salvar a grava.
+        t.ler_sistemas_do_catalogo(&catalogo_com_sistema("Leo (SP)"));
+        let e = edicao_do_perfil(t.sessao.perfil(), &t.opcoes_de_sistema());
+        assert_eq!(e.sistema, 1);
+        assert_eq!(t.salvar_edicao(&e), Ok(None));
+        assert_eq!(
+            t.sessao
+                .perfil()
+                .identificacao
+                .sistema_codigo_externo
+                .as_deref(),
+            Some("Leo (SP)")
+        );
+    }
+
+    #[test]
+    fn duplicar_o_de_fabrica_escolher_sistema_e_fita_por_codigo_e_salvar() {
+        let raiz = pasta_temp("perfis-fabrica-com-codigo");
+        let pasta = pasta_dos_perfis_em(&raiz);
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), Some(pasta));
+        assert!(t.perfil_e_de_fabrica(), "começa no de fábrica");
+        assert_eq!(t.duplicar("Fornecedor"), Ok(None));
+        t.ler_sistemas_do_catalogo(&catalogo_com_sistema("Leo (SP)"));
+        let mut e = edicao_do_perfil(t.sessao.perfil(), &t.opcoes_de_sistema());
+        e.sistema = 1;
+        e.fita_como = indice_da_fita(FitaComo::Codigo);
+        assert_eq!(t.salvar_edicao(&e), Ok(None));
+        let salvo = t.sessao.perfil();
+        assert_eq!(
+            salvo.identificacao.sistema_codigo_externo.as_deref(),
+            Some("Leo (SP)")
+        );
+        assert_eq!(salvo.lista.fita_como, FitaComo::Codigo);
+        // As colunas são as de fábrica (a tela não mexe nelas).
+        assert_eq!(
+            salvo.lista.colunas,
+            fabricacao::perfil::colunas_opencutlist()
         );
     }
 }

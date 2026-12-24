@@ -692,7 +692,7 @@ fn ler_codigos_externos(
 ) -> Vec<CodigoExterno> {
     let mut lidos = Vec::new();
     let mut vistos: BTreeMap<(TipoDeItem, String, String), usize> = BTreeMap::new();
-    let mut digitado_como_numero = false;
+    let mut digitados_como_numero = Vec::new();
     let linhas = aba
         .linhas
         .iter()
@@ -748,7 +748,7 @@ fn ler_codigos_externos(
             continue;
         };
         if numero_sem_texto {
-            digitado_como_numero = true;
+            digitados_como_numero.push(numero);
         }
         let chave = chave_do_sistema(&sistema);
         let chave = if e_marcenaria_app(&chave) {
@@ -776,12 +776,42 @@ fn ler_codigos_externos(
             valor,
         });
     }
-    if digitado_como_numero {
-        avisos.push(format!(
-            "Aba {ABA_CODIGOS}: códigos digitados como número perdem os zeros à esquerda: confira"
-        ));
+    if !digitados_como_numero.is_empty() {
+        avisos.push(aviso_de_codigos_como_numero(&digitados_como_numero));
     }
     lidos
+}
+
+/// Quantas linhas o aviso dos códigos digitados como número cita, antes do "e mais N".
+const LINHAS_CITADAS: usize = 10;
+
+/// O aviso dos códigos da aba que vieram como número: a linha (ou as linhas, até [`LINHAS_CITADAS`]).
+/// O Excel tira o zero à esquerda e troca por número o que parece data ou potência.
+fn aviso_de_codigos_como_numero(linhas: &[usize]) -> String {
+    const MOTIVO: &str = "confira, porque o Excel tira os zeros à esquerda e troca por número o que \
+         parece data (12/05) ou potência (1E5)";
+    match linhas {
+        [unica] => format!("código digitado como número na linha {unica}: {MOTIVO}"),
+        _ => format!(
+            "códigos digitados como número nas linhas {}: {MOTIVO}",
+            lista_com_e_mais(linhas.iter().map(usize::to_string).collect())
+        ),
+    }
+}
+
+/// Os itens numa frase (`A, B e C`). Passando de [`LINHAS_CITADAS`], cita os primeiros e diz
+/// `e mais N`.
+fn lista_com_e_mais(itens: Vec<String>) -> String {
+    let total = itens.len();
+    if total > LINHAS_CITADAS {
+        let primeiros: Vec<String> = itens.into_iter().take(LINHAS_CITADAS).collect();
+        return format!("{} e mais {}", primeiros.join(", "), total - LINHAS_CITADAS);
+    }
+    match itens.split_last() {
+        Some((ultimo, [])) => ultimo.clone(),
+        Some((ultimo, resto)) => format!("{} e {ultimo}", resto.join(", ")),
+        None => String::new(),
+    }
 }
 
 /// A grafia de cada sistema: a que o catálogo atual já usa para a chave; se ele não tem, a
@@ -817,11 +847,14 @@ fn grafias_dos_sistemas(
 fn anexar_codigos(
     lidos: &[CodigoExterno],
     grafias: &BTreeMap<String, String>,
+    atual: &CatalogoDaEmpresa,
     materiais: &mut [(usize, &'static str, Material)],
     itens: &mut [(usize, ItemFerragem)],
     erros: &mut Erros,
     avisos: &mut Vec<String>,
 ) {
+    // Um aviso por grafia trocada (na ordem em que aparece na planilha), com as linhas que a usam.
+    let mut trocadas: Vec<GrafiaTrocada> = Vec::new();
     for c in lidos {
         let marcenaria = c.chave == SISTEMA_MARCENARIA_APP;
         let sistema = if marcenaria {
@@ -833,11 +866,15 @@ fn anexar_codigos(
                 .unwrap_or_else(|| c.sistema.clone())
         };
         if !marcenaria && sistema != c.sistema {
-            avisos.push(format!(
-                "Aba {ABA_CODIGOS}, linha {}: o sistema {:?} foi trocado por {sistema:?} (a grafia \
-                 que o catálogo já usa, ou a da primeira linha desse sistema)",
-                c.linha, c.sistema
-            ));
+            match trocadas.iter_mut().find(|g| g.lida == c.sistema) {
+                Some(g) => g.linhas += 1,
+                None => trocadas.push(GrafiaTrocada {
+                    lida: c.sistema.clone(),
+                    usada: sistema.clone(),
+                    do_catalogo: grafia_do_catalogo(atual, &c.chave),
+                    linhas: 1,
+                }),
+            }
         }
         let alvo = match c.tipo {
             TipoDeItem::Ferragem => itens
@@ -870,6 +907,45 @@ fn anexar_codigos(
             }
         }
     }
+    for g in trocadas {
+        let de_onde = if g.do_catalogo {
+            "o nome que o catálogo já usa"
+        } else {
+            "a primeira grafia dele nesta planilha"
+        };
+        avisos.push(format!(
+            "o sistema {:?} foi lido como {:?}, {de_onde} ({})",
+            g.lida,
+            g.usada,
+            if g.linhas == 1 {
+                "1 linha".to_owned()
+            } else {
+                format!("{} linhas", g.linhas)
+            }
+        ));
+    }
+}
+
+/// Uma grafia da planilha que a importação trocou pela do sistema (ver [`anexar_codigos`]).
+struct GrafiaTrocada {
+    /// Como a planilha escreveu.
+    lida: String,
+    /// A que vale.
+    usada: String,
+    /// Se a grafia que vale é a do catálogo atual (senão, a primeira da planilha).
+    do_catalogo: bool,
+    linhas: usize,
+}
+
+/// O catálogo atual já usa este sistema (chave) com alguma grafia, fora o Marcenaria App.
+fn grafia_do_catalogo(atual: &CatalogoDaEmpresa, chave: &str) -> bool {
+    atual
+        .materiais
+        .iter()
+        .map(|m| &m.codigos_externos)
+        .chain(atual.itens.iter().map(|i| &i.codigos_externos))
+        .flat_map(|mapa| mapa.keys())
+        .any(|s| s.as_str() != SISTEMA_MARCENARIA_APP && chave_do_sistema(s) == chave)
 }
 
 /// Aba de códigos ausente: os códigos dos outros sistemas do catálogo atual ficam nos itens que
@@ -904,6 +980,97 @@ fn manter_codigos_do_atual(
         .map(|m| &m.codigos_externos)
         .chain(atual.itens.iter().map(|i| &i.codigos_externos))
         .any(|mapa| mapa.keys().any(|s| s.as_str() != SISTEMA_MARCENARIA_APP))
+}
+
+/// Mesma medida de material: chapa com a mesma espessura, comprimento, largura e veio; fita com a
+/// mesma largura e espessura. Outro tipo não tem medida que compare (o mesmo critério do `editor`
+/// ao trazer os códigos para o projeto).
+fn mesma_medida_material(a: &Material, b: &Material) -> bool {
+    match (&a.tipo, &b.tipo) {
+        (
+            TipoMaterial::Chapa {
+                espessura: e1,
+                comprimento: c1,
+                largura: l1,
+                tem_veio: v1,
+                ..
+            },
+            TipoMaterial::Chapa {
+                espessura: e2,
+                comprimento: c2,
+                largura: l2,
+                tem_veio: v2,
+                ..
+            },
+        ) => e1 == e2 && c1 == c2 && l1 == l2 && v1 == v2,
+        (
+            TipoMaterial::Fita {
+                largura: l1,
+                espessura: e1,
+                ..
+            },
+            TipoMaterial::Fita {
+                largura: l2,
+                espessura: e2,
+                ..
+            },
+        ) => l1 == l2 && e1 == e2,
+        (TipoMaterial::Outro, TipoMaterial::Outro) => true,
+        _ => false,
+    }
+}
+
+/// Mesma ferragem quanto à medida: regra de furação, unidade e peças por unidade.
+fn mesma_medida_item(a: &ItemFerragem, b: &ItemFerragem) -> bool {
+    a.regra == b.regra && a.unidade == b.unidade && a.pecas_por_unidade == b.pecas_por_unidade
+}
+
+/// Os códigos dos itens que mudaram de medida e que a aba ausente **mantém** (o catálogo atual
+/// tem para eles código de outro sistema). Só entram os que vão ficar com o código de antes.
+fn codigos_com_medida_mudada(
+    materiais: &[(usize, &'static str, Material)],
+    itens: &[(usize, ItemFerragem)],
+    atual: &CatalogoDaEmpresa,
+) -> Vec<String> {
+    let tem_codigo_de_fora =
+        |mapa: &BTreeMap<String, String>| mapa.keys().any(|s| s.as_str() != SISTEMA_MARCENARIA_APP);
+    let mut codigos = Vec::new();
+    for (_, _, m) in materiais {
+        if let Some(antigo) = atual.material(&m.codigo)
+            && tem_codigo_de_fora(&antigo.codigos_externos)
+            && !mesma_medida_material(antigo, m)
+        {
+            codigos.push(m.codigo.clone());
+        }
+    }
+    for (_, i) in itens {
+        if let Some(antigo) = atual.item(&i.codigo)
+            && tem_codigo_de_fora(&antigo.codigos_externos)
+            && !mesma_medida_item(antigo, i)
+        {
+            codigos.push(i.codigo.clone());
+        }
+    }
+    codigos
+}
+
+/// O aviso dos itens que mudaram de medida e mantiveram o código (até [`LINHAS_CITADAS`] citados).
+fn aviso_de_medida_mudada(codigos: &[String]) -> Option<String> {
+    if codigos.is_empty() {
+        return None;
+    }
+    let lista = lista_com_e_mais(codigos.to_vec());
+    Some(if codigos.len() == 1 {
+        format!(
+            "mudou de medida e manteve o código de outros sistemas: {lista}. Confira se o código \
+             ainda serve"
+        )
+    } else {
+        format!(
+            "mudaram de medida e mantiveram o código de outros sistemas: {lista}. Confira se o \
+             código ainda serve"
+        )
+    })
 }
 
 fn numero_curto(v: f64) -> String {
@@ -1317,6 +1484,7 @@ pub fn ler(
             anexar_codigos(
                 &lidos,
                 &grafias,
+                atual,
                 &mut materiais,
                 &mut itens,
                 &mut erros,
@@ -1324,8 +1492,12 @@ pub fn ler(
             );
         }
         _ => {
+            let com_medida_mudada = codigos_com_medida_mudada(&materiais, &itens, atual);
             if manter_codigos_do_atual(&mut materiais, &mut itens, atual) {
                 avisos.push(AVISO_SEM_ABA_DE_CODIGOS.to_owned());
+            }
+            if let Some(aviso) = aviso_de_medida_mudada(&com_medida_mudada) {
+                avisos.push(aviso);
             }
         }
     }
@@ -1863,6 +2035,18 @@ fn montar(
     ])
 }
 
+/// Os códigos de um item na ordem dos sistemas pela chave ([`chave_do_sistema`]), como o catálogo
+/// os lista (e não pela ordem dos bytes do nome, em que "acme" vem depois de "Zeta").
+fn em_ordem_de_sistema(mapa: &BTreeMap<String, String>) -> Vec<(&String, &String)> {
+    let mut pares: Vec<(&String, &String)> = mapa.iter().collect();
+    pares.sort_by(|(a, _), (b, _)| {
+        chave_do_sistema(a)
+            .cmp(&chave_do_sistema(b))
+            .then_with(|| a.cmp(b))
+    });
+    pares
+}
+
 /// Célula de texto, ou em branco quando o texto é vazio.
 fn texto_ou_vazio(texto: &str) -> Celula {
     if texto.is_empty() {
@@ -2187,7 +2371,7 @@ pub fn exportar(
                 .map(|i| ("ferragem", &i.codigo, &i.codigos_externos)),
         );
     for (tipo, codigo, mapa) in itens_com_codigo {
-        for (sistema, valor) in mapa {
+        for (sistema, valor) in em_ordem_de_sistema(mapa) {
             if sistema == SISTEMA_MARCENARIA_APP
                 || sistema.trim().is_empty()
                 || valor.trim().is_empty()

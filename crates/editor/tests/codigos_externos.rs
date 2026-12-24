@@ -154,6 +154,15 @@ fn com_balcao(inicial: &CatalogoDaEmpresa) -> Sessao {
     sessao
 }
 
+/// O item de ferragem de código dado no catálogo de teste (para mudar uma medida dele).
+fn item_mut<'c>(catalogo: &'c mut CatalogoDaEmpresa, codigo: &str) -> &'c mut ItemFerragem {
+    catalogo
+        .itens
+        .iter_mut()
+        .find(|i| i.codigo == codigo)
+        .expect("o item está no catálogo de teste")
+}
+
 fn materiais_com_codigo(projeto: &Projeto, codigo: &str) -> usize {
     projeto
         .materiais()
@@ -258,24 +267,59 @@ fn perder_codigo_conta_o_sistema_que_some_ou_fica_em_branco() {
     assert!(mapa_do_projeto(sessao.projeto(), "MDF-B18").contains_key("Leo"));
 }
 
+/// O item de ferragem do projeto, sem o mapa de códigos: para comparar o resto do item.
+fn item_sem_codigos(projeto: &Projeto, codigo: &str) -> ItemFerragem {
+    let mut item = projeto
+        .itens_ferragem()
+        .iter()
+        .find(|(_, i)| i.codigo == codigo)
+        .map(|(_, i)| i.clone())
+        .expect("o item está no projeto");
+    item.codigos_externos.clear();
+    item
+}
+
+fn revisao_do_projeto(projeto: &Projeto, codigo: &str) -> u32 {
+    projeto
+        .materiais()
+        .iter()
+        .find(|(_, m)| m.codigo == codigo)
+        .map(|(_, m)| m.revisao)
+        .or_else(|| {
+            projeto
+                .itens_ferragem()
+                .iter()
+                .find(|(_, i)| i.codigo == codigo)
+                .map(|(_, i)| i.revisao)
+        })
+        .expect("o item está no projeto")
+}
+
+fn conferida() -> Option<modelo::Conferencia> {
+    Some(modelo::Conferencia {
+        data: "2026-12-05".into(),
+        por: "Felipe".into(),
+    })
+}
+
 #[test]
 fn atualizar_leva_so_os_codigos_e_desfaz_e_refaz() {
-    let inicial = catalogo_sem_codigos();
+    // A dobradiça está conferida: o item inteiro, menos o mapa de códigos, tem de ficar igual
+    // antes, depois, desfeito e refeito.
+    let mut inicial = catalogo_sem_codigos();
+    item_mut(&mut inicial, "DOB-35").conferido_em = conferida();
     let mut sessao = com_balcao(&inicial);
     let chapas_antes = chapas_do_projeto(sessao.projeto());
-    let novo = catalogo_com(
+    let dob_antes = item_sem_codigos(sessao.projeto(), "DOB-35");
+    assert!(dob_antes.conferido_em.is_some(), "a cópia vem conferida");
+    let mut novo = catalogo_com(
         codigos(&[("Leo (SP)", "L-1")]),
         BTreeMap::new(),
         codigos(&[("Leo (SP)", "D-7")]),
         BTreeMap::new(),
     );
-    let revisao_antes = sessao
-        .projeto()
-        .materiais()
-        .iter()
-        .find(|(_, m)| m.codigo == "MDF-B18")
-        .map(|(_, m)| m.revisao)
-        .unwrap();
+    item_mut(&mut novo, "DOB-35").conferido_em = conferida();
+    let revisao_antes = revisao_do_projeto(sessao.projeto(), "MDF-B18");
 
     let resumo = sessao.atualizar_codigos_externos(&novo).expect("atualiza");
     assert_eq!(resumo.mudam, 2);
@@ -288,24 +332,201 @@ fn atualizar_leva_so_os_codigos_e_desfaz_e_refaz() {
         "D-7"
     );
     // Só o código: nem revisão, nem chapas (que ficam idênticas), nem conferência mudam.
-    let revisao_depois = sessao
-        .projeto()
-        .materiais()
-        .iter()
-        .find(|(_, m)| m.codigo == "MDF-B18")
-        .map(|(_, m)| m.revisao)
-        .unwrap();
-    assert_eq!(revisao_depois, revisao_antes);
+    assert_eq!(
+        revisao_do_projeto(sessao.projeto(), "MDF-B18"),
+        revisao_antes
+    );
     assert_eq!(chapas_do_projeto(sessao.projeto()), chapas_antes);
+    assert_eq!(item_sem_codigos(sessao.projeto(), "DOB-35"), dob_antes);
 
     sessao.desfazer().expect("desfaz");
     assert!(mapa_do_projeto(sessao.projeto(), "MDF-B18").is_empty());
     assert!(mapa_do_projeto(sessao.projeto(), "DOB-35").is_empty());
+    assert_eq!(item_sem_codigos(sessao.projeto(), "DOB-35"), dob_antes);
     sessao.refazer().expect("refaz");
     assert_eq!(
         mapa_do_projeto(sessao.projeto(), "DOB-35")["Leo (SP)"],
         "D-7"
     );
+    assert_eq!(item_sem_codigos(sessao.projeto(), "DOB-35"), dob_antes);
+}
+
+#[test]
+fn chapa_de_outra_espessura_nao_recebe_e_a_igual_recebe() {
+    let mut sessao = com_balcao(&catalogo_sem_codigos());
+    let mut novo = catalogo_com(
+        codigos(&[("Leo (SP)", "L-1")]),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    );
+    // A MDF-M18 virou chapa de 15 mm: a do projeto (18 mm) não recebe o código dela.
+    novo.materiais[2] = chapa("MDF-M18", 15, codigos(&[("Leo (SP)", "M-3")]));
+    let resumo = sessao.atualizar_codigos_externos(&novo).expect("atualiza");
+    assert_eq!(resumo.mudam, 1);
+    assert_eq!(resumo.com_outra_medida, 1);
+    assert_eq!(
+        mapa_do_projeto(sessao.projeto(), "MDF-B18")["Leo (SP)"],
+        "L-1"
+    );
+    assert!(mapa_do_projeto(sessao.projeto(), "MDF-M18").is_empty());
+}
+
+#[test]
+fn chapa_que_so_difere_no_veio_ou_no_tamanho_nao_recebe() {
+    let mut sessao = com_balcao(&catalogo_sem_codigos());
+    let mut novo = catalogo_com(
+        codigos(&[("Leo (SP)", "L-1")]),
+        codigos(&[("Leo (SP)", "M-3")]),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    );
+    // A MDF-B18 só tem veio; a MDF-M18 só tem outra largura.
+    if let TipoMaterial::Chapa { tem_veio, .. } = &mut novo.materiais[0].tipo {
+        *tem_veio = true;
+    }
+    if let TipoMaterial::Chapa { largura, .. } = &mut novo.materiais[2].tipo {
+        *largura = Medida::de_decimos(19000);
+    }
+    let resumo = sessao.atualizar_codigos_externos(&novo).expect("atualiza");
+    assert_eq!(resumo.mudam, 0);
+    assert_eq!(resumo.com_outra_medida, 2);
+    assert!(mapa_do_projeto(sessao.projeto(), "MDF-B18").is_empty());
+    assert!(mapa_do_projeto(sessao.projeto(), "MDF-M18").is_empty());
+}
+
+#[test]
+fn fita_com_outra_largura_ou_espessura_nao_recebe() {
+    for (nova, quer) in [
+        (
+            TipoMaterial::Fita {
+                largura: Medida::de_decimos(160),
+                espessura: Medida::de_um(450),
+                combina_com: None,
+            },
+            "largura",
+        ),
+        (
+            TipoMaterial::Fita {
+                largura: Medida::de_decimos(220),
+                espessura: Medida::de_um(600),
+                combina_com: None,
+            },
+            "espessura",
+        ),
+    ] {
+        let mut sessao = com_balcao(&catalogo_sem_codigos());
+        let mut novo = catalogo_com(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            codigos(&[("Leo (SP)", "F-1")]),
+        );
+        novo.materiais[3].tipo = nova;
+        let resumo = sessao.atualizar_codigos_externos(&novo).expect("atualiza");
+        assert_eq!(resumo.mudam, 0, "fita com outra {quer}");
+        assert_eq!(resumo.com_outra_medida, 1, "fita com outra {quer}");
+        assert!(
+            mapa_do_projeto(sessao.projeto(), "FITA-B").is_empty(),
+            "fita com outra {quer}"
+        );
+    }
+}
+
+/// Atualiza com a dobradiça do catálogo mudada por `mudar`. Devolve (mudam, com outra medida, o mapa
+/// de códigos da dobradiça no projeto).
+fn dob_mudada_no_catalogo(
+    mudar: impl FnOnce(&mut ItemFerragem),
+) -> (usize, usize, BTreeMap<String, String>) {
+    let mut sessao = com_balcao(&catalogo_sem_codigos());
+    let mut novo = catalogo_com(
+        BTreeMap::new(),
+        BTreeMap::new(),
+        codigos(&[("Leo (SP)", "D-7")]),
+        BTreeMap::new(),
+    );
+    mudar(item_mut(&mut novo, "DOB-35"));
+    let resumo = sessao.atualizar_codigos_externos(&novo).expect("atualiza");
+    (
+        resumo.mudam,
+        resumo.com_outra_medida,
+        mapa_do_projeto(sessao.projeto(), "DOB-35"),
+    )
+}
+
+#[test]
+fn ferragem_com_outra_regra_unidade_ou_pecas_nao_recebe() {
+    // Controle: a mesma ferragem recebe.
+    let (mudam, outra, mapa) = dob_mudada_no_catalogo(|_| {});
+    assert_eq!((mudam, outra), (1, 0));
+    assert_eq!(mapa["Leo (SP)"], "D-7");
+
+    let (mudam, outra, mapa) = dob_mudada_no_catalogo(|i| i.regra = RegraFuracao::pistao());
+    assert_eq!((mudam, outra), (0, 1), "outra regra");
+    assert!(mapa.is_empty(), "outra regra");
+
+    let (mudam, outra, mapa) = dob_mudada_no_catalogo(|i| i.unidade = "par".into());
+    assert_eq!((mudam, outra), (0, 1), "outra unidade");
+    assert!(mapa.is_empty(), "outra unidade");
+
+    let (mudam, outra, mapa) = dob_mudada_no_catalogo(|i| i.pecas_por_unidade = 2);
+    assert_eq!((mudam, outra), (0, 1), "outras peças por unidade");
+    assert!(mapa.is_empty(), "outras peças por unidade");
+}
+
+#[test]
+fn revisao_diferente_com_medida_igual_recebe_e_a_revisao_do_projeto_fica() {
+    let mut sessao = com_balcao(&catalogo_sem_codigos());
+    let mut novo = catalogo_com(
+        codigos(&[("Leo (SP)", "L-1")]),
+        BTreeMap::new(),
+        codigos(&[("Leo (SP)", "D-7")]),
+        BTreeMap::new(),
+    );
+    novo.materiais[0].revisao = 5;
+    item_mut(&mut novo, "DOB-35").revisao = 4;
+    let resumo = sessao.atualizar_codigos_externos(&novo).expect("atualiza");
+    assert_eq!(resumo.mudam, 2);
+    assert_eq!(resumo.com_outra_medida, 0);
+    assert_eq!(
+        mapa_do_projeto(sessao.projeto(), "MDF-B18")["Leo (SP)"],
+        "L-1"
+    );
+    assert_eq!(
+        mapa_do_projeto(sessao.projeto(), "DOB-35")["Leo (SP)"],
+        "D-7"
+    );
+    assert_eq!(revisao_do_projeto(sessao.projeto(), "MDF-B18"), 1);
+    assert_eq!(revisao_do_projeto(sessao.projeto(), "DOB-35"), 1);
+}
+
+#[test]
+fn codigo_corrigido_no_catalogo_e_copia_reaproveitada_continua_contada() {
+    // O catálogo tinha o código da dobradiça errado ("D-70"); a pessoa corrige para "D-7" e insere
+    // outro balcão. A ferragem é reaproveitada: a cópia ainda tem o código errado, e a conta diz isso.
+    let errado = catalogo_com(
+        BTreeMap::new(),
+        BTreeMap::new(),
+        codigos(&[("Leo (SP)", "D-70")]),
+        BTreeMap::new(),
+    );
+    let mut sessao = com_balcao(&errado);
+    let corrigido = catalogo_com(
+        BTreeMap::new(),
+        BTreeMap::new(),
+        codigos(&[("Leo (SP)", "D-7")]),
+        BTreeMap::new(),
+    );
+    sessao
+        .inserir_movel_de_partida(&pedido_balcao("Balcão 2"), &corrigido)
+        .expect("insere outro balcão");
+    assert_eq!(itens_com_codigo(sessao.projeto(), "DOB-35"), 1);
+    assert_eq!(
+        mapa_do_projeto(sessao.projeto(), "DOB-35")["Leo (SP)"],
+        "D-70"
+    );
+    let resumo = sessao.codigos_desatualizados(&corrigido);
+    assert_eq!(resumo.mudam, 1, "a cópia reaproveitada continua acusada");
 }
 
 #[test]

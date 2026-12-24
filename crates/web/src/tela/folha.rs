@@ -1172,10 +1172,6 @@ fn medida_vigente(t: &Trabalho, el: &Element) -> Medida {
     t.medida.get().unwrap_or_else(|| medida_do_elemento(el))
 }
 
-/// Um contato começou. Uma caneta sempre mede de novo, mesmo com a palma apoiada (a folha pode ter mudado de
-/// lugar desde a palma). Um dedo, o mouse ou um toque sem gesto em curso também medem e congelam a medida
-/// (`em_gesto` é false). Com um gesto em curso, a medida do começo dele vale e a tela não se mexe: a folha
-/// não pula no meio do gesto. A medida só é solta quando o último contato sai (ver `contato_saiu`).
 /// A falha do aparelho (a fila parou) vira falha da faixa. Cada erro aparece uma vez (ver
 /// `abas::avisar_parada_do_aparelho`), então montar a folha ou a vista de novo não o repete. Chamada de um efeito,
 /// que a acompanha pelo estado do aparelho.
@@ -1185,6 +1181,10 @@ pub(super) fn avisar_falha_do_aparelho(ctx: Ctx, id: u64) {
     }
 }
 
+/// Um contato começou. Uma caneta sempre mede de novo, mesmo com a palma apoiada (a folha pode ter mudado de
+/// lugar desde a palma). Um dedo, o mouse ou um toque sem gesto em curso também medem e congelam a medida
+/// (`em_gesto` é false). Com um gesto em curso, a medida do começo dele vale e a tela não se mexe: a folha
+/// não pula no meio do gesto. A medida só é solta quando o último contato sai (ver `contato_saiu`).
 fn medida_do_contato(
     t: &Trabalho,
     el: &Element,

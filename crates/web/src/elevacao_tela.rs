@@ -797,7 +797,7 @@ pub fn miniatura(
         (esquerdo.y + direito.y) / 2.0,
     );
     let t = 0.22 * caixa.2.max(caixa.3);
-    // Com outra parede à frente, a seta fica dentro do cômodo, sem passar do meio dele.
+    // Com outra parede à frente, a seta começa a no máximo a 0,7 da profundidade até ela.
     let (longe, perto) = match profundidade_na_direcao(projeto, nivel, meio, (nx, ny)) {
         Some(d) => ((1.2 * t).min(0.7 * d), (0.2 * t).min(0.1 * d)),
         None => (1.2 * t, 0.2 * t),
@@ -827,7 +827,7 @@ fn profundidade_na_direcao(
     let cruzado = |a: (f64, f64), b: (f64, f64)| a.0 * b.1 - a.1 * b.0;
     let mut menor: Option<f64> = None;
     for (id, parede) in projeto.paredes().iter() {
-        if projeto.nivel_efetivo_parede(id) != nivel {
+        if ct::nivel_da_parede_na_folha(projeto, id) != nivel {
             continue;
         }
         let e = (
@@ -958,29 +958,45 @@ mod testes {
         nome: &str,
         pe_direito: Option<f64>,
     ) -> Quadro {
+        montar_em(trechos, nome, pe_direito, true, true)
+    }
+
+    /// Como `montar`. `com_nivel`: o projeto tem o nível "Térreo". `ambiente_com_nivel`: o ambiente
+    /// (e o cômodo) leva esse nível; senão, as paredes ficam com `nivel: None` e seguem o ambiente.
+    /// Sem nível no projeto, `Quadro::nivel` é um `Id` que não existe nele.
+    fn montar_em(
+        trechos: &[(PontoPlanta, PontoPlanta)],
+        nome: &str,
+        pe_direito: Option<f64>,
+        com_nivel: bool,
+        ambiente_com_nivel: bool,
+    ) -> Quadro {
         let mut projeto = Projeto::novo("teste");
         let nivel = Id::novo();
         let ambiente = Id::novo();
+        let nivel_do_ambiente = ambiente_com_nivel.then_some(nivel);
         let mut paredes = Vec::new();
         projeto
             .transacao("montar", |tx| {
-                tx.inserir_com_id(
-                    nivel,
-                    Nivel {
-                        nome: "Térreo".into(),
-                        elevacao: 0.0,
-                        pe_direito: 2700.0,
-                        ordem: 0,
-                        etiquetas: vec![],
-                    },
-                )?;
+                if com_nivel {
+                    tx.inserir_com_id(
+                        nivel,
+                        Nivel {
+                            nome: "Térreo".into(),
+                            elevacao: 0.0,
+                            pe_direito: 2700.0,
+                            ordem: 0,
+                            etiquetas: vec![],
+                        },
+                    )?;
+                }
                 tx.inserir_com_id(
                     ambiente,
                     Ambiente {
                         nome: "Ambiente".into(),
                         pe_direito: 2700.0,
                         ordem: 0,
-                        nivel: Some(nivel),
+                        nivel: nivel_do_ambiente,
                         etiquetas: vec![],
                         codigo: 0,
                     },
@@ -1003,7 +1019,12 @@ mod testes {
                 Ok(())
             })
             .expect("paredes de teste");
-        let contornos = projeto.detectar_contornos_de_ambiente(ambiente);
+        // Cômodo exige nível (`Comodo::nivel` é obrigatório): sem nível no projeto, não há cômodo.
+        let contornos = if com_nivel {
+            projeto.detectar_contornos_de_ambiente(ambiente)
+        } else {
+            Vec::new()
+        };
         projeto
             .transacao("comodos", |tx| {
                 for contorno in &contornos {
@@ -1044,18 +1065,19 @@ mod testes {
 
     /// Cozinha (y de 0 a 3000) e corredor (y de −1350 a −150) separados pela parede comum (índice 4).
     fn cozinha_e_corredor() -> Quadro {
+        montar(&trechos_cozinha_e_corredor(), "Cômodo", None)
+    }
+
+    /// As paredes de `cozinha_e_corredor`: a comum é a de índice 4 (y = −75).
+    fn trechos_cozinha_e_corredor() -> Vec<(PontoPlanta, PontoPlanta)> {
         let p = PontoPlanta::novo;
-        montar(
-            &[
-                (p(-75.0, -1425.0), p(-75.0, 3075.0)),
-                (p(4075.0, -1425.0), p(4075.0, 3075.0)),
-                (p(-75.0, 3075.0), p(4075.0, 3075.0)),
-                (p(-75.0, -1425.0), p(4075.0, -1425.0)),
-                (p(-75.0, -75.0), p(4075.0, -75.0)),
-            ],
-            "Cômodo",
-            None,
-        )
+        vec![
+            (p(-75.0, -1425.0), p(-75.0, 3075.0)),
+            (p(4075.0, -1425.0), p(4075.0, 3075.0)),
+            (p(-75.0, 3075.0), p(4075.0, 3075.0)),
+            (p(-75.0, -1425.0), p(4075.0, -1425.0)),
+            (p(-75.0, -75.0), p(4075.0, -75.0)),
+        ]
     }
 
     fn face_em(q: &Quadro, parede: Id<Parede>, toque: (f64, f64)) -> Face {
@@ -1625,6 +1647,37 @@ mod testes {
             ..face_com(0.0, 2700.0, vec![])
         };
         assert!(miniatura(&q.projeto, Some(q.nivel), &degenerada.alvo).is_none());
+    }
+
+    /// Parede sem nível segue o nível do ambiente, e este segue o mais baixo do projeto (ou não há
+    /// nível). Com (a) projeto sem nível e (b) projeto com nível e ambiente `nivel: None`, a seta
+    /// do corredor (x de 0 a 4000, y de −1350 a −150) começa dentro dele, como a folha mostra.
+    #[test]
+    fn seta_do_corredor_com_parede_sem_nivel() {
+        for com_nivel in [false, true] {
+            let q = montar_em(
+                &trechos_cozinha_e_corredor(),
+                "Cômodo",
+                None,
+                com_nivel,
+                false,
+            );
+            let nivel_da_vista = com_nivel.then_some(q.nivel);
+            let alvo = face_no_toque(
+                &q.projeto,
+                q.nivel,
+                q.paredes[4],
+                PontoPlanta::novo(2000.0, -100.0),
+            )
+            .expect("alvo do corredor");
+            let m = miniatura(&q.projeto, nivel_da_vista, &alvo).expect("miniatura do corredor");
+            // Volta a seta do SVG para o mundo (y = −y do SVG).
+            let (x, y) = (m.seta.0.x, -m.seta.0.y);
+            assert!(
+                (0.0..=4000.0).contains(&x) && (-1350.0..=-150.0).contains(&y),
+                "com_nivel = {com_nivel}: início da seta em ({x:.1}, {y:.1}) fora do corredor"
+            );
+        }
     }
 
     /// O `url` de um `desenho_da_face` decodificado para o SVG.

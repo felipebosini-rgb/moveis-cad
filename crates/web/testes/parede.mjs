@@ -6,6 +6,8 @@
 //      de cotas soma a largura (±1), há pé-direito e altura de abertura, e só a janela tem peitoril;
 //   2. espelho: o primeiro trecho de um lado é o último do outro (±1), e os dois lados são diferentes;
 //   3. "Voltar para a planta" devolve a câmera da planta como estava; trocar de aba com a vista aberta a mantém;
+//      (a) ampliada, trocar de aba e voltar: a câmera é a mesma; (b) "Ajustar", trocar de aba e voltar: a câmera
+//      é a do enquadramento; (c) numa sala com divisória, "Ver do outro lado" mostra de novo o aviso de largura;
 //   4. "Desfazer" na vista, sem mudança feita depois de abrir, mostra o limite e não muda a planta;
 //   5. largura estimada: aviso e cota cinza; depois de travar a medida na planta, cota cheia e sem aviso;
 //   6. um dedo arrasta, a pinça amplia, a caneta não cria nada, "Ajustar" volta ao enquadramento;
@@ -18,7 +20,7 @@
 //  12. a câmera ampliada sobrevive a "Salvar", e o aviso da abertura não repete;
 //  13. parede solta: título "Parede solta", cota com "eixo" e o aviso do eixo;
 //  14. nenhum erro no console.
-// Capturas em cada um dos blocos 1, 2, 7 e 8 (AXIORDOS_CAPTURAS). O bloco 7 tem porta a 97 mm do canto e janela.
+// Capturas em cada um dos blocos 1, 2, 7, 8 e 13 (AXIORDOS_CAPTURAS). O bloco 7 tem porta a 97 mm do canto e janela.
 //
 // Uso (depois de `trunk build --release` em crates/web):
 //   NODE_PATH=/opt/node-tools/node_modules node crates/web/testes/parede.mjs
@@ -357,6 +359,8 @@ const SOLTA = [
 ];
 // A mensagem do limite do "Desfazer" da vista.
 const MSG_LIMITE = 'Nada mais para desfazer nesta parede. O resto se desfaz na planta.';
+// O aviso da largura estimada (a faixa da vista).
+const AVISO_ESTIMADA = 'A largura desta parede ainda é estimada. Confira na planta.';
 
 // Dois toques de dedo que se afastam sobre a vista: a pinça amplia.
 async function pincaNaVista(pagina) {
@@ -499,6 +503,64 @@ await bloco('3 voltar para a planta e trocar de aba', async (contexto, erros) =>
   await clicarAba(pagina, 'Croqui');
   await pagina.waitForSelector('section.vista-parede', { timeout: 5_000 }).catch(() => {});
   confere((await pagina.locator('section.vista-parede').count()) === 1, '3. trocar para a Planta e voltar ao Croqui mantém a vista aberta');
+  await pagina.getByRole('button', { name: 'Voltar para a planta', exact: true }).click();
+  await pagina.waitForSelector('svg.folha', { timeout: 5_000 });
+
+  // (a) Ampliada, trocar de aba e voltar: a câmera é a mesma.
+  await abrirVistaEm(pagina, ...POR_DENTRO_DA_PAREDE_DE_BAIXO);
+  const enquadrada = await transformacaoDaVista(pagina);
+  await pincaNaVista(pagina);
+  await pagina.waitForTimeout(200);
+  const ampliada = await transformacaoDaVista(pagina);
+  confere(escalaDe(ampliada) > escalaDe(enquadrada), `3a. a pinça amplia a vista antes de trocar de aba (${escalaDe(enquadrada)} para ${escalaDe(ampliada)})`);
+  await clicarAba(pagina, 'Planta');
+  await pagina.waitForTimeout(300);
+  await clicarAba(pagina, 'Croqui');
+  await pagina.waitForSelector('section.vista-parede', { timeout: 5_000 }).catch(() => {});
+  confere(
+    (await pagina.locator('section.vista-parede').count()) === 1 && (await transformacaoDaVista(pagina)) === ampliada,
+    '3a. ampliar, trocar para a Planta e voltar ao Croqui mantém a câmera ampliada',
+  );
+  await pagina.getByRole('button', { name: 'Voltar para a planta', exact: true }).click();
+  await pagina.waitForSelector('svg.folha', { timeout: 5_000 });
+
+  // (b) "Ajustar" depois de ampliar, trocar de aba e voltar: a câmera é a do enquadramento, não a ampliada.
+  await abrirVistaEm(pagina, ...POR_DENTRO_DA_PAREDE_DE_BAIXO);
+  const enquadradaB = await transformacaoDaVista(pagina);
+  await pincaNaVista(pagina);
+  await pagina.waitForTimeout(200);
+  const ampliadaB = await transformacaoDaVista(pagina);
+  confere(ampliadaB !== enquadradaB, '3b. a pinça muda a câmera antes de "Ajustar"');
+  await ajustarVista(pagina);
+  await pagina.waitForTimeout(300);
+  confere((await transformacaoDaVista(pagina)) === enquadradaB, '3b. "Ajustar" volta ao enquadramento');
+  await clicarAba(pagina, 'Planta');
+  await pagina.waitForTimeout(300);
+  await clicarAba(pagina, 'Croqui');
+  await pagina.waitForSelector('section.vista-parede', { timeout: 5_000 }).catch(() => {});
+  confere(
+    (await pagina.locator('section.vista-parede').count()) === 1 && (await transformacaoDaVista(pagina)) === enquadradaB,
+    '3b. "Ajustar", trocar de aba e voltar: a câmera é a do enquadramento, não a ampliada',
+  );
+});
+
+// (c) Numa sala com divisória, "Ver do outro lado" mostra de novo o aviso de largura estimada: o primeiro sai
+// antes (6 s), então o que aparece depois é um aviso novo.
+await bloco('3c ver do outro lado mostra o aviso de novo', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Aviso do outro lado');
+  await salaComDivisoria(pagina, { divisoria: true });
+  await pagina.waitForTimeout(200);
+  await abrirVistaEm(pagina, -40, -900);
+  await pagina.waitForTimeout(300);
+  const primeiro = (await avisoDaVista(pagina)) ?? '';
+  confere(primeiro.includes(AVISO_ESTIMADA), `3c. a divisória mostra o aviso de largura estimada ao abrir (${primeiro})`);
+  await pagina.waitForTimeout(7_000);
+  confere(!((await avisoDaVista(pagina)) ?? '').includes(AVISO_ESTIMADA), '3c. o primeiro aviso sai depois de 6 s');
+  await pagina.getByRole('button', { name: 'Ver do outro lado', exact: true }).click();
+  await pagina.waitForTimeout(300);
+  const depois = (await avisoDaVista(pagina)) ?? '';
+  confere(depois.includes(AVISO_ESTIMADA), `3c. "Ver do outro lado" mostra de novo o aviso de largura estimada (${depois})`);
 });
 
 await bloco('4 desfazer na vista tem limite', async (contexto, erros) => {
@@ -840,6 +902,7 @@ await bloco('13 parede solta', async (contexto, erros) => {
   confere(textos.some((t) => t.includes('eixo')), `13. a cota da largura leva "eixo" (${textos.join(' | ')})`);
   const cinza = (await cotasDaVista(pagina)).find((c) => c.qual === 'largura');
   confere(cinza?.estimada === true, '13. a cota da solta sai cinza');
+  await capturar(pagina, 'parede-13-solta.png');
 });
 
 await navegador.close();

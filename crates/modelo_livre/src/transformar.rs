@@ -95,7 +95,7 @@ impl fmt::Display for ErroTransformar {
             }
             ErroTransformar::LinhaSolta => write!(
                 f,
-                "Há uma linha solta sobre uma face que mudaria de forma. Apague a linha ou complete o desenho antes."
+                "Há uma linha solta presa à peça ou sobre uma face que mudaria de forma. Apague a linha ou complete o desenho antes."
             ),
             ErroTransformar::LinhaNaFace => write!(
                 f,

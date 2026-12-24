@@ -1503,3 +1503,354 @@ fn motor_anterior_marca_a_receita_gerada_por_um_motor_menor() {
         assert_eq!(ensaio.moveis[0].motor_anterior, esperado, "motor {motor}");
     }
 }
+
+/// A corrediça (`COR-45`) com a faixa de `minimo_mm` a `maximo_mm`.
+fn corredica_na_faixa(minimo_mm: f64, maximo_mm: f64) -> ItemFerragem {
+    let regra = RegraCorredicaTelescopica {
+        comprimento_minimo: Medida::de_mm(minimo_mm).expect("medida válida"),
+        comprimento_maximo: Medida::de_mm(maximo_mm).expect("medida válida"),
+        ..RegraCorredicaTelescopica::default()
+    };
+    ItemFerragem {
+        nome: "Corrediça telescópica".into(),
+        tipo: "corrediça".into(),
+        ..item("COR-45", 1, RegraFuracao::CorredicaTelescopica(regra))
+    }
+}
+
+/// O catálogo do móvel com gaveteiro e a corrediça de `minimo_mm` a `maximo_mm`.
+fn catalogo_com_corredica_na_faixa(minimo_mm: f64, maximo_mm: f64) -> CatalogoDaEmpresa {
+    CatalogoDaEmpresa {
+        materiais: vec![chapa("MDF-B18", 18), chapa("MDF-B06", 6)],
+        itens: vec![
+            item("MINIFIX", 1, RegraFuracao::minifix()),
+            dobradica(37.0, 1, "Dobradiça de caneco", &[]),
+            corredica_na_faixa(minimo_mm, maximo_mm),
+        ],
+        ..CatalogoDaEmpresa::default()
+    }
+}
+
+/// Quantas ferragens postas à mão o projeto tem.
+fn manuais(p: &Projeto) -> usize {
+    p.ferragens()
+        .iter()
+        .filter(|(_, f)| f.origem == Origem::Manual)
+        .count()
+}
+
+#[test]
+fn ferragem_posta_a_mao_numa_caixa_que_nao_cabe_mais_sai_com_a_chapa_e_o_desfazer_a_devolve() {
+    let base = catalogo_com_gaveta(5000.0, RegraFuracao::minifix());
+    let (s0, m) = com_gaveteiro(&base);
+    // Nenhum minifix gerado une duas peças da caixa da gaveta: a ferragem à mão une a lateral e a
+    // contrafrente da gaveta de índice 0.
+    let mut p = s0.projeto().clone();
+    let lateral = p
+        .chapas_do_movel(m)
+        .find(|(_, c)| {
+            c.chave()
+                .is_some_and(|k| k.papel == Papel::LateralGaveta && k.indice == 0)
+        })
+        .map(|(id, _)| id)
+        .expect("a lateral 0 da gaveta");
+    let contrafrente = p
+        .chapas_do_movel(m)
+        .find(|(_, c)| {
+            c.chave()
+                .is_some_and(|k| k.papel == Papel::ContrafrenteGaveta && k.indice == 0)
+        })
+        .map(|(id, _)| id)
+        .expect("a contrafrente 0 da gaveta");
+    let minifix = p
+        .itens_ferragem()
+        .iter()
+        .find(|(_, i)| i.codigo == "MINIFIX")
+        .map(|(id, _)| id)
+        .expect("o minifix no projeto");
+    let gerada = p
+        .ferragens_do_movel(m)
+        .find(|(_, f)| f.item == minifix)
+        .map(|(_, f)| f.clone())
+        .expect("o minifix gerado");
+    let manual = FerragemAplicada {
+        origem: Origem::Manual,
+        chapas: vec![lateral, contrafrente],
+        posicao: Medida::de_mm(300.0).expect("medida válida"),
+        comprimento_nominal: None,
+        etiquetas: Vec::new(),
+        ..gerada
+    };
+    p.transacao("Ferragem posta à mão na caixa da gaveta", |tx| {
+        tx.inserir(manual);
+        Ok(())
+    })
+    .expect("a ferragem à mão");
+    chapas::recalcular_movel(&mut p, m, &mut IdsAleatorios)
+        .expect("recalcula com a ferragem à mão");
+
+    let mut s = Sessao::com_projeto(p);
+    assert_eq!(manuais(s.projeto()), 1, "a ferragem à mão está no projeto");
+    let antes = s.projeto().clone();
+
+    // A corrediça de 900 a 1000 mm não cabe na profundidade do vão: o motor não gera a caixa da
+    // gaveta, as chapas saem e a ferragem à mão, que une duas delas, sai junto.
+    let novo = catalogo_com_corredica_na_faixa(900.0, 1000.0);
+    let ensaio = s
+        .ensaiar_atualizacao_das_ferragens(&novo, &AlvoDaAtualizacao::Todas)
+        .expect("a prévia é Ok: a pendência não recusa e a ferragem à mão sai com a chapa");
+    assert_eq!(ensaio.moveis.len(), 1, "{:?}", ensaio.moveis);
+    let movel = &ensaio.moveis[0];
+    assert!(movel.chapas_removidas > 0, "{movel:?}");
+    assert_eq!(movel.manuais_removidos, 1, "{movel:?}");
+    assert!(!movel.pendencias_novas.is_empty(), "{movel:?}");
+
+    assert_eq!(
+        s.atualizar_ferragens(&novo, &AlvoDaAtualizacao::Todas, &ensaio),
+        Ok(1)
+    );
+    assert_eq!(manuais(s.projeto()), 0, "a ferragem à mão saiu com a chapa");
+    assert_eq!(
+        s.desfazer().as_deref(),
+        Some("Atualizar as ferragens pelo catálogo")
+    );
+    assert_eq!(
+        *s.projeto(),
+        antes,
+        "o desfazer devolve o projeto igual, com a ferragem à mão de volta"
+    );
+    assert_eq!(manuais(s.projeto()), 1);
+}
+
+/// O catálogo com o minifix, a dobradiça de 37 mm e o `MIN-MANUAL` (um minifix que só a ferragem
+/// posta à mão usa), com o diâmetro do tambor dado.
+fn catalogo_com_minifix_manual(diametro_tambor_mm: f64) -> CatalogoDaEmpresa {
+    let regra = RegraMinifix {
+        diametro_tambor: Medida::de_mm(diametro_tambor_mm).expect("medida válida"),
+        ..RegraMinifix::default()
+    };
+    CatalogoDaEmpresa {
+        materiais: vec![chapa("MDF-B18", 18), chapa("MDF-B06", 6)],
+        itens: vec![
+            item("MINIFIX", 1, RegraFuracao::minifix()),
+            dobradica(37.0, 1, "Dobradiça de caneco", &[]),
+            item("MIN-MANUAL", 1, RegraFuracao::Minifix(regra)),
+        ],
+        ..CatalogoDaEmpresa::default()
+    }
+}
+
+#[test]
+fn ferragem_que_so_a_uniao_entre_moveis_usa_fica_de_fora_pelo_livre() {
+    let cat = catalogo_com_minifix_manual(15.0);
+    let mut s = Sessao::nova();
+    let (m1, _) = s
+        .inserir_movel_com_medidas(&pedido(), &cat, [None; 2])
+        .expect("o primeiro móvel, com receita");
+    let (m2, _) = s
+        .inserir_movel_com_medidas(&pedido(), &cat, [None; 2])
+        .expect("o segundo móvel");
+    let min_manual = s
+        .trazer_item_do_catalogo(&cat, "MIN-MANUAL")
+        .expect("o MIN-MANUAL no projeto");
+    let mut p = s.projeto().clone();
+    let gerada = p
+        .ferragens_do_movel(m1)
+        .find(|(_, f)| p.obter(f.item).is_some_and(|i| i.codigo == "DOB-35"))
+        .map(|(_, f)| f.clone())
+        .expect("a dobradiça do primeiro móvel");
+    let chapa_do_primeiro = p
+        .chapas_do_movel(m1)
+        .map(|(id, _)| id)
+        .next()
+        .expect("uma chapa do primeiro móvel");
+    let chapa_do_segundo = p
+        .chapas_do_movel(m2)
+        .map(|(id, _)| id)
+        .next()
+        .expect("uma chapa do segundo móvel");
+    // Só a ferragem posta à mão usa o MIN-MANUAL: ela une uma chapa do móvel com receita a uma do
+    // móvel que vai ficar livre.
+    let manual = FerragemAplicada {
+        origem: Origem::Manual,
+        movel: m1,
+        item: min_manual,
+        chapas: vec![chapa_do_primeiro, chapa_do_segundo],
+        ..gerada
+    };
+    p.transacao("Minifix posto à mão entre móveis", |tx| {
+        tx.inserir(manual);
+        Ok(())
+    })
+    .expect("o minifix à mão");
+    // O segundo móvel fica livre: a receita sai e as peças e ferragens viram manuais.
+    let chapas2: Vec<_> = p.chapas_do_movel(m2).map(|(id, _)| id).collect();
+    let ferragens2: Vec<_> = p.ferragens_do_movel(m2).map(|(id, _)| id).collect();
+    p.transacao("Tornar livre", |tx| {
+        for f in &ferragens2 {
+            tx.alterar(*f, |f: &mut FerragemAplicada| f.origem = Origem::Manual)?;
+        }
+        for c in &chapas2 {
+            tx.alterar(*c, |c: &mut Chapa| c.origem = Origem::Manual)?;
+        }
+        tx.alterar(m2, |mv: &mut Movel| mv.receita = None)?;
+        Ok(())
+    })
+    .expect("o móvel livre");
+    let nome_do_livre = p.obter(m2).expect("o móvel").nome.clone();
+
+    // O MIN-MANUAL muda de tambor. Nenhum móvel com receita o usa: só a união com o móvel livre o
+    // liga a um móvel, e por isso ele fica de fora por causa do livre.
+    let mut s = Sessao::com_projeto(p);
+    let antes = s.projeto().clone();
+    let novo = catalogo_com_minifix_manual(16.0);
+    let ensaio = s
+        .ensaiar_atualizacao_das_ferragens(&novo, &AlvoDaAtualizacao::Todas)
+        .expect("a prévia");
+    assert_eq!(
+        ensaio.de_fora.len(),
+        1,
+        "só o MIN-MANUAL muda: {:?}",
+        ensaio.de_fora
+    );
+    assert!(
+        ensaio.de_fora.iter().any(|f| f.codigo == "MIN-MANUAL"
+            && f.motivo == MotivoDeFora::MovelLivre(nome_do_livre.clone())),
+        "{:?}",
+        ensaio.de_fora
+    );
+    assert!(ensaio.ferragens.is_empty(), "{:?}", ensaio.ferragens);
+    assert_eq!(
+        s.atualizar_ferragens(&novo, &AlvoDaAtualizacao::Todas, &ensaio),
+        Ok(0)
+    );
+    assert_eq!(*s.projeto(), antes, "nada muda");
+}
+
+#[test]
+fn ferragem_posta_a_mao_que_ja_nao_serve_recusa_com_a_frase_de_corrigir_e_projeto_fica_igual() {
+    // Gaveteiro com corrediça (COR-45). A corrediça gerada vira "posta à mão" (origem Manual): o furo
+    // dela, gravado nas laterais da gaveta, fica como está. Só a corrediça tem regra que recusa
+    // posição fora da peça (`SemFuros`, quando nenhum furo cabe), e é nela que a peça afastada se vê.
+    let base = catalogo_com_gaveta(5000.0, RegraFuracao::minifix());
+    let (s0, m) = com_gaveteiro(&base);
+    let mut p = s0.projeto().clone();
+    let id_manual = p
+        .ferragens_do_movel(m)
+        .find(|(_, f)| p.obter(f.item).is_some_and(|i| i.codigo == "COR-45"))
+        .map(|(id, _)| id)
+        .expect("a corrediça gerada");
+    p.transacao("Corrediça posta à mão", |tx| {
+        tx.alterar(id_manual, |f: &mut FerragemAplicada| {
+            f.origem = Origem::Manual;
+        })?;
+        Ok(())
+    })
+    .expect("a corrediça posta à mão");
+
+    // A peça dela é afastada por transação, sem recalcular: o furo continua gravado, mas a ferragem
+    // já não serve no lugar em que está.
+    p.transacao("Afastar a ferragem à mão", |tx| {
+        tx.alterar(id_manual, |f: &mut FerragemAplicada| {
+            f.posicao = Medida::de_mm(5000.0).expect("medida válida");
+        })?;
+        Ok(())
+    })
+    .expect("afasta a ferragem");
+    let ferragem = p.obter(id_manual).expect("a ferragem à mão");
+    assert!(
+        chapas::usinagens_da_ferragem(p.vista(), id_manual, ferragem).is_err(),
+        "afastada, a ferragem já não tem furo que sirva"
+    );
+
+    // Troca a dobradiça (calço de 37 para 41): a recusa diz que é preciso corrigir ou tirar a ferragem.
+    let mut s = Sessao::com_projeto(p);
+    let antes = s.projeto().clone();
+    let nome = s.projeto().obter(m).expect("o móvel").nome.clone();
+    let novo = CatalogoDaEmpresa {
+        materiais: vec![chapa("MDF-B18", 18), chapa("MDF-B06", 6)],
+        itens: vec![
+            item("MINIFIX", 1, RegraFuracao::minifix()),
+            dobradica(41.0, 2, "Dobradiça de caneco", &[]),
+            corredica(5000.0),
+        ],
+        ..CatalogoDaEmpresa::default()
+    };
+    let frase = match s.ensaiar_atualizacao_das_ferragens(&novo, &AlvoDaAtualizacao::Todas) {
+        Err(ErroEdicao::AtualizarFerragens(frase)) => frase,
+        outro => panic!("a prévia devia recusar, veio {outro:?}"),
+    };
+    assert_eq!(
+        frase,
+        format!(
+            "O móvel {nome} não pôde ser recalculado: uma ferragem posta à mão já não serve no lugar em que está e perderia o furo; corrija ou tire essa ferragem antes. Nada foi mudado."
+        )
+    );
+    assert!(matches!(
+        s.atualizar_ferragens(
+            &novo,
+            &AlvoDaAtualizacao::Todas,
+            &EnsaioDaAtualizacao::default()
+        ),
+        Err(ErroEdicao::AtualizarFerragens(_))
+    ));
+    assert_eq!(*s.projeto(), antes, "o projeto fica como estava");
+}
+
+#[test]
+fn fura_vem_da_regra_do_catalogo_e_da_copia_quando_o_item_sumiu() {
+    let cat37 = catalogo(dobradica(37.0, 1, "Dobradiça de caneco", &[]));
+    let (s, _m) = sessao(&cat37);
+
+    // Dobradiça com calço mudando: a cópia leva e a dobradiça fura.
+    let novo = catalogo(dobradica(41.0, 2, "Dobradiça de caneco", &[]));
+    let ensaio = s
+        .ensaiar_atualizacao_das_ferragens(&novo, &AlvoDaAtualizacao::Todas)
+        .expect("a prévia");
+    assert_eq!(ensaio.ferragens.len(), 1, "{ensaio:?}");
+    assert!(ensaio.ferragens[0].fura, "{ensaio:?}");
+    assert!(ensaio.de_fora.is_empty(), "{ensaio:?}");
+
+    // O código sumiu do catálogo: a cópia fica de fora, e vale a regra dela (ela fura).
+    let sem_dobradica = CatalogoDaEmpresa {
+        materiais: vec![chapa("MDF-B18", 18), chapa("MDF-B06", 6)],
+        itens: vec![item("MINIFIX", 1, RegraFuracao::minifix())],
+        ..CatalogoDaEmpresa::default()
+    };
+    let ensaio = s
+        .ensaiar_atualizacao_das_ferragens(&sem_dobradica, &AlvoDaAtualizacao::Todas)
+        .expect("a prévia");
+    assert_eq!(ensaio.de_fora.len(), 1, "{ensaio:?}");
+    assert!(ensaio.de_fora[0].fura, "{ensaio:?}");
+
+    // O catálogo tirou a furação do código: outro modelo, e a ferragem já não fura.
+    let sem_furo = catalogo(item("DOB-35", 2, RegraFuracao::SemUsinagem));
+    let ensaio = s
+        .ensaiar_atualizacao_das_ferragens(&sem_furo, &AlvoDaAtualizacao::Todas)
+        .expect("a prévia");
+    assert_eq!(ensaio.de_fora.len(), 1, "{ensaio:?}");
+    assert_eq!(ensaio.de_fora[0].motivo, MotivoDeFora::OutroModelo);
+    assert!(!ensaio.de_fora[0].fura, "{ensaio:?}");
+}
+
+#[test]
+fn copia_diferente_do_catalogo_conta_nome_e_regra_e_ignora_revisao_conferencia_e_codigo_ausente() {
+    let cat = catalogo(dobradica(37.0, 1, "Dobradiça de caneco", &[]));
+    let (s, _m) = sessao(&cat);
+    // Igual à cópia: nada diferente.
+    assert!(!s.copia_diferente_do_catalogo(&dobradica(37.0, 1, "Dobradiça de caneco", &[])));
+    // Só a revisão muda: não.
+    assert!(!s.copia_diferente_do_catalogo(&dobradica(37.0, 2, "Dobradiça de caneco", &[])));
+    // Só a conferência muda: não.
+    let conferida = ItemFerragem {
+        conferido_em: Some(marca("2026-12-24")),
+        ..dobradica(37.0, 1, "Dobradiça de caneco", &[])
+    };
+    assert!(!s.copia_diferente_do_catalogo(&conferida));
+    // O nome muda: sim.
+    assert!(s.copia_diferente_do_catalogo(&dobradica(37.0, 1, "Dobradiça nova", &[])));
+    // A regra de furação muda: sim.
+    assert!(s.copia_diferente_do_catalogo(&dobradica(41.0, 1, "Dobradiça de caneco", &[])));
+    // Um código que o projeto não tem: não.
+    assert!(!s.copia_diferente_do_catalogo(&item("OUTRO", 1, RegraFuracao::minifix())));
+}

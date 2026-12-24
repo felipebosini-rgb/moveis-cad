@@ -61,6 +61,8 @@ pub struct FerragemAtualizada {
     pub mudancas: Vec<MudancaDaFicha>,
     pub conferida_antes: bool,
     pub conferida_depois: bool,
+    /// A ferragem fura peça (ver `catalogo::fura`), pela regra do item do catálogo.
+    pub fura: bool,
 }
 
 /// Uma cópia do projeto que não é atualizada, e o porquê. O nome é o da cópia.
@@ -69,6 +71,8 @@ pub struct FerragemDeFora {
     pub codigo: String,
     pub nome: String,
     pub motivo: MotivoDeFora,
+    /// A ferragem fura peça, pela regra do item do catálogo; sem item no catálogo, pela da cópia.
+    pub fura: bool,
 }
 
 /// O que muda num móvel recalculado. Um por móvel, na ordem do id.
@@ -193,6 +197,7 @@ fn planejar(
                 codigo: copia.codigo.clone(),
                 nome: copia.nome.clone(),
                 motivo: MotivoDeFora::ForaDoCatalogo,
+                fura: catalogo::fura(&copia.regra),
             });
             continue;
         };
@@ -220,6 +225,7 @@ fn planejar(
                 codigo: copia.codigo.clone(),
                 nome: copia.nome.clone(),
                 motivo,
+                fura: catalogo::fura(&novo.regra),
             });
             continue;
         }
@@ -231,6 +237,7 @@ fn planejar(
                     codigo: copia.codigo.clone(),
                     nome: copia.nome.clone(),
                     motivo,
+                    fura: catalogo::fura(&novo.regra),
                 });
                 continue;
             }
@@ -244,6 +251,7 @@ fn planejar(
             mudancas: mudancas_do_item(copia, &novo),
             conferida_antes: copia.conferido_em.is_some(),
             conferida_depois: novo.conferido_em.is_some(),
+            fura: catalogo::fura(&novo.regra),
         });
         p.trocas.push(Troca { id, depois: novo });
     }
@@ -321,8 +329,12 @@ fn motivo_de_fora_dos_moveis(
 
 /// As ferragens postas à mão (origem `Manual`) que têm furo hoje em alguma das chapas que unem, e
 /// que ligam um dos móveis a recalcular (o móvel da ferragem ou o de uma chapa que ela une). Só
-/// estas podem travar a troca: uma que já não tinha furo antes não trava.
-fn manuais_com_furo(projeto: &Projeto, moveis: &BTreeSet<Id<Movel>>) -> Vec<Id<FerragemAplicada>> {
+/// estas podem travar a troca: uma que já não tinha furo antes não trava. Com cada uma, se ela já
+/// servia antes da troca (`chapas::usinagens_da_ferragem` sem erro): a frase da recusa depende disso.
+fn manuais_com_furo(
+    projeto: &Projeto,
+    moveis: &BTreeSet<Id<Movel>>,
+) -> Vec<(Id<FerragemAplicada>, bool)> {
     let do_movel = |c: &Id<Chapa>| {
         projeto
             .obter(*c)
@@ -343,7 +355,8 @@ fn manuais_com_furo(projeto: &Projeto, moveis: &BTreeSet<Id<Movel>>) -> Vec<Id<F
             })
         });
         if tem_furo {
-            ids.push(id);
+            let servia_antes = chapas::usinagens_da_ferragem(projeto.vista(), id, f).is_ok();
+            ids.push((id, servia_antes));
         }
     }
     ids
@@ -452,7 +465,7 @@ fn recalcular_e_conferir(
     projeto: &mut Projeto,
     registro: &mut Registro,
     antes: &[(Id<Movel>, MovelAntes)],
-    manuais: &[Id<FerragemAplicada>],
+    manuais: &[(Id<FerragemAplicada>, bool)],
 ) -> Result<Vec<MovelAtualizado>, ErroEdicao> {
     let mut resumos: Vec<ResumoGeracao> = Vec::with_capacity(antes.len());
     for (id, a) in antes {
@@ -463,8 +476,9 @@ fn recalcular_e_conferir(
     }
     // Depois de recalcular todos os móveis: a ferragem posta à mão que tinha furo não pode ficar sem
     // ele. A que foi removida não está mais no projeto e conta em `manuais_removidos`. A frase da
-    // recusa é fixa: a mensagem técnica traz o identificador interno da peça.
-    for id in manuais {
+    // recusa é fixa: a mensagem técnica traz o identificador interno da peça. Se ela já não servia
+    // antes da troca (a peça dela foi afastada sem recalcular), a frase diz que corrigir é preciso.
+    for (id, servia_antes) in manuais {
         let Some(ferragem) = projeto.obter(*id) else {
             continue;
         };
@@ -473,10 +487,12 @@ fn recalcular_e_conferir(
                 .obter(ferragem.movel)
                 .map(|m| m.nome.clone())
                 .unwrap_or_default();
-            return Err(recusa(
-                &nome,
-                "uma ferragem posta à mão ficaria sem furo com a medida nova",
-            ));
+            let motivo = if *servia_antes {
+                "uma ferragem posta à mão ficaria sem furo com a medida nova"
+            } else {
+                "uma ferragem posta à mão já não serve no lugar em que está e perderia o furo; corrija ou tire essa ferragem antes"
+            };
+            return Err(recusa(&nome, motivo));
         }
     }
     let mut moveis = Vec::with_capacity(antes.len());

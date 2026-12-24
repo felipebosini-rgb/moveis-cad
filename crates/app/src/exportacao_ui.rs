@@ -359,12 +359,12 @@ pub fn texto_dos_codigos(r: &ResumoDosCodigos) -> String {
     // fita não, por isso a frase só aparece quando há ferragem).
     if r.ferragens_com_outra_medida == 1 {
         frases.push(
-            "Para a ferragem, atualize a cópia em Móveis > Catálogo > Atualizar ferragens do projeto."
+            "Para a ferragem, atualize a cópia em Móveis > Catálogo da empresa > Atualizar ferragens do projeto."
                 .to_owned(),
         );
     } else if r.ferragens_com_outra_medida > 1 {
         frases.push(
-            "Para as ferragens, atualize as cópias em Móveis > Catálogo > Atualizar ferragens do projeto."
+            "Para as ferragens, atualize as cópias em Móveis > Catálogo da empresa > Atualizar ferragens do projeto."
                 .to_owned(),
         );
     }
@@ -1780,7 +1780,7 @@ mod testes {
         };
         assert_eq!(
             texto_dos_codigos(&r),
-            "1 item tem outra medida no catálogo: o código dele não será trazido. Para a ferragem, atualize a cópia em Móveis > Catálogo > Atualizar ferragens do projeto."
+            "1 item tem outra medida no catálogo: o código dele não será trazido. Para a ferragem, atualize a cópia em Móveis > Catálogo da empresa > Atualizar ferragens do projeto."
         );
     }
 
@@ -1794,7 +1794,7 @@ mod testes {
         };
         assert_eq!(
             texto_dos_codigos(&r),
-            "2 itens têm outra medida no catálogo: o código deles não será trazido. Para as ferragens, atualize as cópias em Móveis > Catálogo > Atualizar ferragens do projeto."
+            "2 itens têm outra medida no catálogo: o código deles não será trazido. Para as ferragens, atualize as cópias em Móveis > Catálogo da empresa > Atualizar ferragens do projeto."
         );
     }
 
@@ -1822,7 +1822,7 @@ mod testes {
         };
         assert_eq!(
             texto_dos_codigos(&r),
-            "3 itens têm outra medida no catálogo: o código deles não será trazido. Para a ferragem, atualize a cópia em Móveis > Catálogo > Atualizar ferragens do projeto."
+            "3 itens têm outra medida no catálogo: o código deles não será trazido. Para a ferragem, atualize a cópia em Móveis > Catálogo da empresa > Atualizar ferragens do projeto."
         );
     }
 

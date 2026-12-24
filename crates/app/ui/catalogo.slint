@@ -91,6 +91,9 @@ export global CatalogoUi {
     in property <[LinhaAtualizacaoCatUi]> atualizacao-linhas;
     // Há ferragem a mudar: sem isso a prévia não tem o botão de confirmar.
     in property <bool> atualizacao-pode-confirmar: false;
+    // O alto da prévia: o resumo, e embaixo o alerta em âmbar (vazio quando não há).
+    in property <string> atualizacao-resumo;
+    in property <string> atualizacao-alerta;
 
     callback abrir-tela();
     callback abrir-planilha();
@@ -369,7 +372,8 @@ export component TelaCatalogo inherits Dialogo {
                     altura: 40px;
                     clicado => { CatalogoUi.exportar(); }
                 }
-                if !CatalogoUi.tem-previa: Botao {
+                // Com planilha recusada na lista, a atualização não se abre (ver `abrir_atualizacao`).
+                if !CatalogoUi.tem-previa && CatalogoUi.erros.length == 0: Botao {
                     texto: "Atualizar ferragens do projeto";
                     altura: 40px;
                     clicado => { esc.focus(); CatalogoUi.abrir-atualizacao(); }
@@ -467,10 +471,17 @@ export component TelaCatalogo inherits Dialogo {
                         overflow: elide;
                     }
                     Text {
-                        text: "Nada muda até você confirmar. O projeto inteiro volta com Desfazer.";
+                        text: CatalogoUi.atualizacao-resumo;
                         font-family: Paleta.sans;
                         font-size: 13px;
                         color: Paleta.texto;
+                        wrap: word-wrap;
+                    }
+                    if CatalogoUi.atualizacao-alerta != "": Text {
+                        text: CatalogoUi.atualizacao-alerta;
+                        font-family: Paleta.sans;
+                        font-size: 13px;
+                        color: Paleta.ambar-texto;
                         wrap: word-wrap;
                     }
                     Rectangle {
@@ -496,7 +507,8 @@ export component TelaCatalogo inherits Dialogo {
                         spacing: 8px;
                         height: 44px;
                         Botao {
-                            texto: "Cancelar";
+                            // Sem nada para confirmar, a mesma ação se chama "Fechar".
+                            texto: CatalogoUi.atualizacao-pode-confirmar ? "Cancelar" : "Fechar";
                             clicado => { esc.focus(); CatalogoUi.cancelar-atualizacao(); }
                         }
                         Rectangle { horizontal-stretch: 1; }

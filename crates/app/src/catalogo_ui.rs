@@ -780,7 +780,7 @@ impl EstadoDoCatalogo {
             data: data_para_tela(&data_da_exportacao()),
             pode_levar: conferida && copias.iguais_sem_conferencia > 0,
             pode_desmarcar: conferida || copias.iguais > copias.iguais_sem_conferencia,
-            pode_atualizar: copias.diferentes > 0,
+            pode_atualizar: s.copia_diferente_do_catalogo(i),
         })
     }
 
@@ -940,8 +940,9 @@ pub fn marcar_ferragem(
 }
 
 /// A ação "Salvar medidas" da ficha: grava as tabelas editadas **no catálogo** e, se mudaram, avisa
-/// o que acontece com a cópia do projeto aberto. O projeto não muda aqui (atualizar a cópia é de
-/// outra etapa): a cópia com as medidas antigas continua como estava, e a mensagem diz isso.
+/// o que acontece com a cópia do projeto aberto. O projeto não muda aqui: a cópia com as medidas
+/// antigas continua como estava, e a mensagem diz que o comando "Atualizar no projeto" (da ficha ou
+/// da lista) a troca.
 pub fn salvar_tabelas_da_ferragem(c: &mut EstadoDoCatalogo, s: &Sessao) -> Result<(), String> {
     let codigo = c
         .ficha_codigo()
@@ -1033,8 +1034,9 @@ fn frase_de_iguais(alvo: &AlvoDaAtualizacao) -> &'static str {
 }
 
 /// Abre a prévia da atualização das ferragens do projeto pelo catálogo, para `alvo`. Recusa, com a
-/// frase na faixa, com a edição das tabelas aberta, com uma planilha esperando confirmação, ou quando
-/// não há o que mudar nem o que dizer. Com só itens que ficam de fora, abre, sem o botão de confirmar.
+/// frase na faixa, com a edição das tabelas aberta, com uma planilha esperando confirmação, com uma
+/// planilha recusada na tela, ou quando não há o que mudar nem o que dizer. Com só itens que ficam
+/// de fora, abre, sem o botão de confirmar.
 pub fn abrir_atualizacao(
     c: &mut EstadoDoCatalogo,
     s: &Sessao,
@@ -1045,6 +1047,9 @@ pub fn abrir_atualizacao(
     }
     if c.pendente.is_some() {
         return Err(c.recusar(PLANILHA_PENDENTE));
+    }
+    if !c.erros().is_empty() {
+        return Err(c.recusar("Descarte a planilha recusada antes de atualizar o projeto."));
     }
     let ensaio = match s.ensaiar_atualizacao_das_ferragens(c.catalogo(), &alvo) {
         Ok(ensaio) => ensaio,
@@ -1212,7 +1217,7 @@ pub fn linhas_da_atualizacao(e: &EnsaioDaAtualizacao) -> Vec<LinhaDaAtualizacao>
                 "O catálogo ainda não foi conferido com a ficha técnica: a cópia do projeto perde a conferência e a exportação da furação fica bloqueada até você conferir."
                     .to_owned(),
             ));
-        } else if !f.conferida_antes && !f.conferida_depois {
+        } else if !f.conferida_antes && !f.conferida_depois && f.fura {
             linhas.push(linha_de_texto(
                 TipoDeLinha::Nota,
                 "Ainda não conferida com a ficha técnica.".to_owned(),
@@ -1268,11 +1273,63 @@ pub fn linhas_da_atualizacao(e: &EnsaioDaAtualizacao) -> Vec<LinhaDaAtualizacao>
         for d in &e.de_fora {
             linhas.push(linha_de_texto(
                 TipoDeLinha::Nota,
-                format!("{} · {}: {}", d.codigo, d.nome, texto_do_motivo(&d.motivo)),
+                format!(
+                    "{} · {}: {}",
+                    d.codigo,
+                    d.nome,
+                    texto_do_motivo(&d.motivo, d.fura)
+                ),
             ));
         }
     }
     linhas
+}
+
+/// O alto da prévia: o resumo (a conta das ferragens e dos móveis, e que nada muda até confirmar) e
+/// o alerta em âmbar (os avisos da lista; vazio quando não há). `somente_leitura` é o do projeto
+/// aberto: a prévia então só mostra o que mudaria e não tem confirmação.
+pub fn alto_da_previa(e: &EnsaioDaAtualizacao, somente_leitura: bool) -> (String, String) {
+    if e.ferragens.is_empty() {
+        return (
+            "Nada a atualizar: as ferragens abaixo ficam como estão.".to_owned(),
+            String::new(),
+        );
+    }
+    let avisos = linhas_da_atualizacao(e)
+        .iter()
+        .filter(|l| l.tipo == TipoDeLinha::Aviso)
+        .count();
+    let alerta_dos_avisos = match avisos {
+        0 => String::new(),
+        1 => "1 aviso em âmbar na lista: role até o fim para ver.".to_owned(),
+        n => format!("{n} avisos em âmbar na lista: role até o fim para ver todos."),
+    };
+    let ferragens = match (e.ferragens.len(), somente_leitura) {
+        (1, false) => "1 ferragem muda".to_owned(),
+        (n, false) => format!("{n} ferragens mudam"),
+        (1, true) => "1 ferragem mudaria".to_owned(),
+        (n, true) => format!("{n} ferragens mudariam"),
+    };
+    let moveis = match (e.moveis.len(), somente_leitura) {
+        (0, _) => String::new(),
+        (1, false) => ", 1 móvel é recalculado".to_owned(),
+        (n, false) => format!(", {n} móveis são recalculados"),
+        (1, true) => ", 1 móvel seria recalculado".to_owned(),
+        (n, true) => format!(", {n} móveis seriam recalculados"),
+    };
+    if somente_leitura {
+        let alerta = "O projeto aberto está em somente leitura: esta lista é só para conferir.";
+        let alerta = if alerta_dos_avisos.is_empty() {
+            alerta.to_owned()
+        } else {
+            format!("{alerta} {alerta_dos_avisos}")
+        };
+        return (format!("{ferragens}{moveis}."), alerta);
+    }
+    (
+        format!("{ferragens}{moveis}. Nada muda até você confirmar, e Desfazer volta tudo."),
+        alerta_dos_avisos,
+    )
 }
 
 /// "NOME: 2 chapas com outra furação, 1 ferragem nova"; sem nada, "NOME: nada muda nas peças".
@@ -1323,13 +1380,21 @@ fn texto_do_movel(m: &MovelAtualizado) -> String {
     }
 }
 
-/// O motivo de uma ferragem que fica de fora, em uma frase.
-fn texto_do_motivo(motivo: &MotivoDeFora) -> String {
+/// O motivo de uma ferragem que fica de fora, em uma frase. O convite a "Atualizar no projeto" na
+/// ficha só vale com `fura`: a ficha de ferragem que não fura não abre.
+fn texto_do_motivo(motivo: &MotivoDeFora, fura: bool) -> String {
     match motivo {
         MotivoDeFora::ForaDoCatalogo => "não está no catálogo da empresa".to_owned(),
-        MotivoDeFora::RevisaoMaisNovaNoProjeto { projeto, catalogo } => format!(
-            "a cópia do projeto é de uma revisão mais nova ({projeto}) que a do catálogo ({catalogo}); para trocar mesmo assim, use Atualizar no projeto na ficha dela"
-        ),
+        MotivoDeFora::RevisaoMaisNovaNoProjeto { projeto, catalogo } => {
+            let frase = format!(
+                "a cópia do projeto é de uma revisão mais nova ({projeto}) que a do catálogo ({catalogo})"
+            );
+            if fura {
+                format!("{frase}; para trocar mesmo assim, use Atualizar no projeto na ficha dela")
+            } else {
+                frase
+            }
+        }
         MotivoDeFora::OutroModelo => {
             "o catálogo trocou o modelo de regra; troque a ferragem no painel do móvel".to_owned()
         }
@@ -1672,7 +1737,15 @@ pub fn espelhar(app: &Janela, c: &EstadoDoCatalogo, s: &Sessao) {
         })
         .collect();
     ui.set_atualizacao_linhas(ModelRc::from(Rc::new(VecModel::from(previa_do_projeto))));
-    ui.set_atualizacao_pode_confirmar(c.atualizacao_tem_o_que_mudar());
+    let (alto_resumo, alto_alerta) = c
+        .atualizacao
+        .as_ref()
+        .map(|a| alto_da_previa(&a.ensaio, s.somente_leitura()))
+        .unwrap_or_default();
+    ui.set_atualizacao_resumo(alto_resumo.into());
+    ui.set_atualizacao_alerta(alto_alerta.into());
+    // Sem confirmar em somente leitura: a prévia só mostra o que mudaria.
+    ui.set_atualizacao_pode_confirmar(c.atualizacao_tem_o_que_mudar() && !s.somente_leitura());
     ui.set_resumo(c.resumo().into());
     ui.set_mensagem(c.mensagem().into());
     ui.set_tem_previa(c.tem_previa());
@@ -3953,6 +4026,7 @@ mod testes_da_atualizacao {
                     ],
                     conferida_antes: true,
                     conferida_depois: false,
+                    fura: true,
                 },
                 FerragemAtualizada {
                     codigo: "MIN-15".into(),
@@ -3962,6 +4036,7 @@ mod testes_da_atualizacao {
                     mudancas: Vec::new(),
                     conferida_antes: false,
                     conferida_depois: false,
+                    fura: true,
                 },
                 FerragemAtualizada {
                     codigo: "CAB-1".into(),
@@ -3971,6 +4046,7 @@ mod testes_da_atualizacao {
                     mudancas: Vec::new(),
                     conferida_antes: true,
                     conferida_depois: true,
+                    fura: false,
                 },
             ],
             de_fora: vec![
@@ -3978,6 +4054,7 @@ mod testes_da_atualizacao {
                     codigo: "MIN-99".into(),
                     nome: "Puxador antigo".into(),
                     motivo: MotivoDeFora::ForaDoCatalogo,
+                    fura: true,
                 },
                 FerragemDeFora {
                     codigo: "CAB-2".into(),
@@ -3986,21 +4063,25 @@ mod testes_da_atualizacao {
                         projeto: 3,
                         catalogo: 2,
                     },
+                    fura: true,
                 },
                 FerragemDeFora {
                     codigo: "DOB-40".into(),
                     nome: "Corrediça".into(),
                     motivo: MotivoDeFora::OutroModelo,
+                    fura: true,
                 },
                 FerragemDeFora {
                     codigo: "COR-1".into(),
                     nome: "Corrediça 2".into(),
                     motivo: MotivoDeFora::MovelLivre("Estante livre".into()),
+                    fura: true,
                 },
                 FerragemDeFora {
                     codigo: "PUX-2".into(),
                     nome: "Puxador".into(),
                     motivo: MotivoDeFora::MotorMaisNovo("Armário 3".into()),
+                    fura: true,
                 },
             ],
             moveis: vec![
@@ -4085,19 +4166,182 @@ mod testes_da_atualizacao {
     }
 
     #[test]
-    fn pode_atualizar_so_com_copia_de_furacao_diferente() {
+    fn pode_atualizar_so_com_copia_com_mudanca_na_ficha() {
         let s = sessao(&catalogo("Minifix 15", None));
-        // Mesma regra (só o nome muda): a ficha não tem o botão; a lista tem.
-        let mut e = EstadoDoCatalogo::em_memoria(catalogo_novo());
-        e.abrir_ficha("MIN-15").expect("ficha");
-        assert!(!e.ficha_tela(&s).expect("ficha").pode_atualizar);
+        let pode = |cat: CatalogoDaEmpresa| {
+            let mut e = EstadoDoCatalogo::em_memoria(cat);
+            e.abrir_ficha("MIN-15").expect("ficha");
+            e.ficha_tela(&s).expect("ficha").pode_atualizar
+        };
+        // Só a revisão e a conferência mudam: a ficha não tem o botão (a lista também não tem).
+        let mut so_revisao = item("Minifix 15", RegraFuracao::minifix(), Some(marca()));
+        so_revisao.revisao = 2;
+        assert!(!pode(CatalogoDaEmpresa {
+            itens: vec![so_revisao],
+            ..CatalogoDaEmpresa::default()
+        }));
+        // Nome diferente: a ficha tem o botão.
+        assert!(pode(catalogo_novo()));
         // Regra de furação diferente no catálogo: a ficha tem o botão.
-        let com_outra_regra = CatalogoDaEmpresa {
+        assert!(pode(CatalogoDaEmpresa {
             itens: vec![item("Cavilha", RegraFuracao::cavilha(), None)],
             ..CatalogoDaEmpresa::default()
+        }));
+    }
+
+    #[test]
+    fn nota_de_conferencia_e_convite_da_ficha_so_com_fura() {
+        let sem_fura = EnsaioDaAtualizacao {
+            ferragens: vec![FerragemAtualizada {
+                codigo: "CAB-1".into(),
+                nome: "Cabideiro".into(),
+                revisao_antes: 1,
+                revisao_depois: 1,
+                mudancas: Vec::new(),
+                conferida_antes: false,
+                conferida_depois: false,
+                fura: false,
+            }],
+            de_fora: vec![FerragemDeFora {
+                codigo: "CAB-2".into(),
+                nome: "Tubo".into(),
+                motivo: MotivoDeFora::RevisaoMaisNovaNoProjeto {
+                    projeto: 3,
+                    catalogo: 2,
+                },
+                fura: false,
+            }],
+            moveis: Vec::new(),
         };
-        let mut e = EstadoDoCatalogo::em_memoria(com_outra_regra);
-        e.abrir_ficha("MIN-15").expect("ficha");
-        assert!(e.ficha_tela(&s).expect("ficha").pode_atualizar);
+        let textos: Vec<String> = linhas_da_atualizacao(&sem_fura)
+            .into_iter()
+            .map(|l| l.texto)
+            .collect();
+        assert!(
+            !textos.iter().any(|t| t.contains("Ainda não conferida")),
+            "{textos:?}"
+        );
+        assert!(
+            textos.contains(
+                &"CAB-2 · Tubo: a cópia do projeto é de uma revisão mais nova (3) que a do catálogo (2)"
+                    .to_owned()
+            ),
+            "{textos:?}"
+        );
+    }
+
+    /// Uma prévia com `ferragens` a mudar, `moveis` a recalcular, `avisos` avisos em âmbar (as
+    /// pendências novas do primeiro móvel) e `de_fora` que ficam como estão.
+    fn ensaio(
+        ferragens: usize,
+        moveis: usize,
+        avisos: usize,
+        de_fora: usize,
+    ) -> EnsaioDaAtualizacao {
+        let ferragem = |n: usize| FerragemAtualizada {
+            codigo: format!("F-{n}"),
+            nome: format!("Ferragem {n}"),
+            revisao_antes: 1,
+            revisao_depois: 1,
+            mudancas: Vec::new(),
+            conferida_antes: false,
+            conferida_depois: false,
+            fura: true,
+        };
+        let mut e = EnsaioDaAtualizacao {
+            ferragens: (0..ferragens).map(ferragem).collect(),
+            de_fora: (0..de_fora)
+                .map(|n| FerragemDeFora {
+                    codigo: format!("D-{n}"),
+                    nome: "Fora".into(),
+                    motivo: MotivoDeFora::ForaDoCatalogo,
+                    fura: true,
+                })
+                .collect(),
+            moveis: (0..moveis).map(|n| movel(&format!("Móvel {n}"))).collect(),
+        };
+        if let Some(primeiro) = e.moveis.first_mut() {
+            primeiro.pendencias_novas = (0..avisos).map(|n| format!("pendência {n}")).collect();
+        }
+        e
+    }
+
+    #[test]
+    fn alto_da_previa_cobre_todas_as_frases() {
+        let nada_muda = "Nada muda até você confirmar, e Desfazer volta tudo.";
+        let so = "O projeto aberto está em somente leitura: esta lista é só para conferir.";
+        let par = |resumo: &str, alerta: &str| (resumo.to_owned(), alerta.to_owned());
+        let de_fora = "Nada a atualizar: as ferragens abaixo ficam como estão.";
+        // Com ferragem a mudar, singular e plural.
+        assert_eq!(
+            alto_da_previa(&ensaio(1, 0, 0, 0), false),
+            par(&format!("1 ferragem muda. {nada_muda}"), "")
+        );
+        assert_eq!(
+            alto_da_previa(&ensaio(1, 1, 0, 0), false),
+            par(
+                &format!("1 ferragem muda, 1 móvel é recalculado. {nada_muda}"),
+                ""
+            )
+        );
+        assert_eq!(
+            alto_da_previa(&ensaio(2, 1, 0, 0), false),
+            par(
+                &format!("2 ferragens mudam, 1 móvel é recalculado. {nada_muda}"),
+                ""
+            )
+        );
+        assert_eq!(
+            alto_da_previa(&ensaio(1, 3, 1, 0), false),
+            par(
+                &format!("1 ferragem muda, 3 móveis são recalculados. {nada_muda}"),
+                "1 aviso em âmbar na lista: role até o fim para ver."
+            )
+        );
+        assert_eq!(
+            alto_da_previa(&ensaio(2, 1, 3, 0), false),
+            par(
+                &format!("2 ferragens mudam, 1 móvel é recalculado. {nada_muda}"),
+                "3 avisos em âmbar na lista: role até o fim para ver todos."
+            )
+        );
+        // Só itens que ficam de fora.
+        assert_eq!(alto_da_previa(&ensaio(0, 0, 0, 2), false), par(de_fora, ""));
+        // Somente leitura, com a conta no futuro.
+        assert_eq!(
+            alto_da_previa(&ensaio(2, 1, 0, 0), true),
+            par("2 ferragens mudariam, 1 móvel seria recalculado.", so)
+        );
+        assert_eq!(
+            alto_da_previa(&ensaio(1, 0, 0, 0), true),
+            par("1 ferragem mudaria.", so)
+        );
+        assert_eq!(
+            alto_da_previa(&ensaio(1, 2, 1, 0), true),
+            par(
+                "1 ferragem mudaria, 2 móveis seriam recalculados.",
+                &format!("{so} 1 aviso em âmbar na lista: role até o fim para ver.")
+            )
+        );
+        assert_eq!(alto_da_previa(&ensaio(0, 0, 0, 1), true), par(de_fora, ""));
+    }
+
+    #[test]
+    fn planilha_recusada_na_tela_impede_abrir_a_atualizacao_ate_descartar() {
+        let s = sessao(&catalogo("Minifix 15", None));
+        let mut e = EstadoDoCatalogo::em_memoria(catalogo_novo());
+        e.ler_planilha("texto.csv", b"a;b");
+        assert!(!e.erros().is_empty(), "{:?}", e.erros());
+        assert_eq!(
+            abrir_atualizacao(&mut e, &s, AlvoDaAtualizacao::Todas),
+            Err("Descarte a planilha recusada antes de atualizar o projeto.".to_owned())
+        );
+        assert!(!e.atualizacao_aberta());
+        e.descartar_previa();
+        assert_eq!(
+            abrir_atualizacao(&mut e, &s, AlvoDaAtualizacao::Todas),
+            Ok(())
+        );
+        assert!(e.atualizacao_aberta());
     }
 }

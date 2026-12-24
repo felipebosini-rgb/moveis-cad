@@ -874,6 +874,14 @@ pub enum ReferenciaObjeto {
     /// Cobertura (formato 22): a base do telhado (pé-direito do nível, `topo` falso) ou a cumeeira
     /// (topo da maior água mais a espessura do telhado), na ponta `fim` do corte. Só vale no corte.
     Cobertura { topo: bool, fim: bool },
+    /// Chapa (D8, formato 26): um canto da caixa da chapa no sistema LOCAL dela (X comprimento, Y
+    /// largura, Z espessura; `x_max`: o lado de maior X, e assim por diante). O objeto é o da
+    /// tabela `Chapas`. A posição sai da chapa no móvel e do móvel no projeto.
+    Chapa {
+        x_max: bool,
+        y_max: bool,
+        z_max: bool,
+    },
 }
 
 /// A ligação de uma ponta de cota a um ponto de um objeto do projeto.
@@ -883,7 +891,9 @@ pub struct LigacaoObjeto {
     pub objeto: crate::objeto::IdQualquer,
     pub referencia: ReferenciaObjeto,
     /// Qual vista do desenho a ponta está: 0 na planta, na elevação e no corte; no detalhe do
-    /// móvel, 0 = frontal, 1 = superior, 2 = lateral esquerda.
+    /// móvel, 0 = frontal, 1 = superior, 2 = lateral esquerda. Na marcenaria (formato 26), a vista
+    /// externa usa o mesmo 0/1/2 do detalhe; a ficha de peça usa 0 para a face principal e 1 para
+    /// a face oposta; as demais vistas usam 0.
     #[serde(default, skip_serializing_if = "vista_zero")]
     pub vista: u8,
 }

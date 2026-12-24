@@ -19,6 +19,14 @@ pub(crate) enum TipoDeVista {
     Situacao = 7,
     PlantaDeForro = 8,
     PaginacaoDePiso = 9,
+    /// Detalhamento de marcenaria (D8, formato 26): um valor por conteúdo, para que cada vista
+    /// tenha o próprio `Id`.
+    MarcenariaExterna = 10,
+    MarcenariaInterna = 11,
+    MarcenariaCorte = 12,
+    MarcenariaPecas = 13,
+    MarcenariaFerragens = 14,
+    MarcenariaFicha = 15,
 }
 
 pub(crate) struct Ids {

@@ -10,8 +10,11 @@
 //! - [`ArmazenamentoOpfs::concluir`]: espera o worker chegar até aqui (com a situação da fila). É
 //!   assim que a importação e o apagar sabem se deram certo.
 //! - Se o worker morre ou falha uma gravação, a guarda para (ver [`crate::guarda`]) e o
-//!   `on_mudanca` leva o motivo para a tela. Um pedido que não responde a tempo só falha ele: a
-//!   gravação continua, porque o worker pode estar atrás de uma gravação lenta.
+//!   `on_mudanca` leva o motivo para a tela. Um pedido só falha ele: a gravação continua. O prazo de
+//!   um pedido conta do início dele no worker (a mensagem `comecou`); enquanto ele espera na fila, a página
+//!   pergunta ao worker com `ping` (a cada 5 s) e só desiste se o worker não responde a um ping por 10 s,
+//!   ou se a gravação na frente está parada há mais de 60 s (ver [`crate::prazo`]). Uma posse ou reserva
+//!   que desiste manda `desistir` ao worker, para ele não pegar a posse depois.
 //!
 //! Compila em todos os alvos (o `web-sys` é o mesmo); só roda no navegador.
 
@@ -19,7 +22,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use arquivo::Armazenamento;
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
@@ -29,17 +32,19 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{ErrorEvent, MessageEvent, Worker};
 
 use crate::guarda::{Guarda, Operacao, Saida, Situacao};
+use crate::prazo::{Acao, Acompanhamento, INTERVALO_MS, LIMITE_OCUPADO_MS, Motivo};
 use crate::projetos::EXTENSAO;
 
 /// O caminho do worker na pasta do build (o trunk o copia por `data-trunk rel="copy-file"`).
 const CAMINHO_WORKER: &str = "opfs-worker.js";
 
-/// Prazo da primeira resposta do worker (a lista dos projetos): se passar disso, o armazenamento
-/// não subiu e a tela diz para recarregar.
-const PRAZO_CARGA_MS: i32 = 10_000;
-/// Prazo das demais respostas. A posse carrega os arquivos do projeto, então tem mais folga.
-const PRAZO_MS: i32 = 15_000;
-const PRAZO_POSSE_MS: i32 = 60_000;
+/// Prazos de um pedido, contados a partir de quando o worker o começa (não da hora em que a página o
+/// envia: o tempo na fila é coberto pelos pings, ver `crate::prazo`). A carga inicial (a lista dos
+/// projetos) tem 10 s: passado isso, o armazenamento não subiu e a tela diz para recarregar. As demais
+/// têm 15 s. A posse carrega os arquivos do projeto, então tem 60 s.
+const PRAZO_CARGA_MS: u64 = 10_000;
+const PRAZO_MS: u64 = 15_000;
+const PRAZO_POSSE_MS: u64 = 60_000;
 
 /// O que a posse de um projeto trouxe: se esta aba pode escrever, se a troca do `.axarq` estava
 /// parada (ver [`ArmazenamentoOpfs::abrir_projeto`]), e o tamanho do `.axarq` (para a memória estimada
@@ -266,7 +271,7 @@ impl ArmazenamentoOpfs {
 pub async fn abrir(on_mudanca: Rc<dyn Fn(Situacao)>) -> Result<ArmazenamentoOpfs, String> {
     let worker = Worker::new(CAMINHO_WORKER)
         .map_err(|_| "Este navegador não consegue guardar projetos neste iPad.".to_owned())?;
-    let esperando: Rc<RefCell<HashMap<u64, Function>>> = Rc::new(RefCell::new(HashMap::new()));
+    let esperando: Rc<RefCell<HashMap<u64, Pendente>>> = Rc::new(RefCell::new(HashMap::new()));
     let guarda = Rc::new(RefCell::new(Guarda::nova(Box::new(PonteWorker {
         worker: worker.clone(),
     }))));
@@ -340,11 +345,19 @@ pub fn avisar_outras_abas(canal: &web_sys::BroadcastChannel) {
     let _ = canal.post_message(&JsValue::from_str("mudou"));
 }
 
+/// Um pedido sem resposta: a `resolve` da promessa de quem pediu, o intervalo do relógio da página
+/// que confere o prazo dele, e o acompanhamento (fase, prazo, último pong; ver `crate::prazo`).
+struct Pendente {
+    resolve: Function,
+    intervalo: i32,
+    acompanhamento: Acompanhamento,
+}
+
 /// A ligação com o worker: manda mensagens e espera as respostas que têm `id`.
 struct Canal {
     worker: Worker,
-    /// Respostas pendentes, pelo `id` da mensagem: a `resolve` da promessa de quem pediu.
-    esperando: Rc<RefCell<HashMap<u64, Function>>>,
+    /// Pedidos sem resposta, pelo `id` da mensagem.
+    esperando: Rc<RefCell<HashMap<u64, Pendente>>>,
     proximo_id: Cell<u64>,
     guarda: Rc<RefCell<Guarda>>,
     aviso: Rc<dyn Fn(Situacao)>,
@@ -364,45 +377,73 @@ impl Canal {
         let _ = self.worker.post_message(&objeto(pares));
     }
 
-    /// Manda um pedido com `id` e espera a resposta, no máximo `prazo_ms`. `Err` se o worker
-    /// respondeu `falha`, se não respondeu a tempo ou se a mensagem não saiu. Um prazo vencido não
-    /// para a gravação: o worker pode estar só atrás de uma gravação lenta, e o disco continua
-    /// certo. Só a falha de uma gravação (`erro` ou morte do worker) para a guarda.
+    /// Manda um pedido com `id` e espera a resposta. `Err` se o worker respondeu `falha`, se não deu
+    /// sinal de vida (ver `crate::prazo`), se a operação dele ficou parada numa gravação, se o prazo
+    /// venceu depois de ele começar, ou se a mensagem não saiu. Nenhuma dessas falhas para a gravação:
+    /// o worker pode estar só atrás de uma gravação lenta, e o disco continua certo. Só a falha de uma
+    /// gravação (`erro` ou morte do worker) para a guarda. A resposta atrasada de um pedido já vencido
+    /// não chega a ninguém: o pedido saiu da espera antes.
     async fn pedir(
         &self,
         tipo: &str,
         extra: &[(&str, JsValue)],
-        prazo_ms: i32,
+        prazo_ms: u64,
     ) -> Result<JsValue, String> {
         let id = self.proximo_id.get() + 1;
         self.proximo_id.set(id);
-        let esperando = Rc::clone(&self.esperando);
-        let resposta = Promise::new(&mut |resolve, _rejeitar| {
-            esperando.borrow_mut().insert(id, resolve);
+        let mut resolve_guardada: Option<Function> = None;
+        let resposta = Promise::new(&mut |resolve, _rejeitar| resolve_guardada = Some(resolve));
+        let resolve =
+            resolve_guardada.ok_or_else(|| "a promessa do pedido não nasceu".to_owned())?;
+        // O relógio da página: a cada 5 s confere o pedido (ping na fila, prazo depois de começar).
+        // O closure vive aqui, no `pedir`: sai de cena quando o pedido termina, junto com o relógio.
+        let relogio = Closure::<dyn FnMut()>::new({
+            let esperando = Rc::downgrade(&self.esperando);
+            let worker = self.worker.clone();
+            move || tique_do_pedido(&esperando, &worker, id)
         });
         let janela = web_sys::window().ok_or_else(|| "sem janela".to_owned())?;
-        let prazo = Promise::new(&mut |resolve, _rejeitar| {
-            let fim = falha_de("prazo", "o armazenamento não respondeu a tempo");
-            let _ = janela
-                .set_timeout_with_callback_and_timeout_and_arguments_1(&resolve, prazo_ms, &fim);
-        });
+        let intervalo = janela
+            .set_interval_with_callback_and_timeout_and_arguments_0(
+                relogio.as_ref().unchecked_ref(),
+                INTERVALO_MS as i32,
+            )
+            .map_err(|_| "o navegador não aceitou o relógio do pedido".to_owned())?;
+        self.esperando.borrow_mut().insert(
+            id,
+            Pendente {
+                resolve,
+                intervalo,
+                acompanhamento: Acompanhamento::novo(agora(), prazo_ms),
+            },
+        );
         let mut pares: Vec<(&str, JsValue)> = vec![
             ("tipo", JsValue::from_str(tipo)),
             ("id", JsValue::from_f64(id as f64)),
         ];
         pares.extend(extra.iter().map(|(k, v)| (*k, v.clone())));
         if self.worker.post_message(&objeto(&pares)).is_err() {
-            self.esperando.borrow_mut().remove(&id);
+            tirar_pedido(&self.esperando, id);
             return Err("o navegador não aceitou o pedido ao armazenamento".to_owned());
         }
-        let corrida = Promise::race(&Array::of2(&resposta, &prazo));
-        let chegou = JsFuture::from(corrida).await;
-        self.esperando.borrow_mut().remove(&id);
+        let chegou = JsFuture::from(resposta).await;
+        // Ou a resposta chegou, ou o pedido foi dado como falho e já saiu da espera: o relógio para aqui.
+        tirar_pedido(&self.esperando, id);
         let resposta = chegou.map_err(|_| "o armazenamento não respondeu".to_owned())?;
         match campo(&resposta, "tipo").as_string().as_deref() {
-            Some("prazo") => Err(campo(&resposta, "mensagem")
-                .as_string()
-                .unwrap_or_else(|| "o armazenamento não respondeu".to_owned())),
+            Some("prazo") => {
+                // Uma posse ou reserva vencida pode ainda rodar no worker e pegar o lock depois: `desistir`
+                // faz o worker soltar o que este pedido pegou (ou não rodá-lo, se ainda está na fila).
+                if matches!(tipo, "posse" | "reservar") {
+                    let _ = self.worker.post_message(&objeto(&[
+                        ("tipo", JsValue::from_str("desistir")),
+                        ("id", JsValue::from_f64(id as f64)),
+                    ]));
+                }
+                Err(campo(&resposta, "mensagem")
+                    .as_string()
+                    .unwrap_or_else(|| "o armazenamento não respondeu".to_owned()))
+            }
             Some("falha") => Err(campo(&resposta, "mensagem")
                 .as_string()
                 .unwrap_or_else(|| "falha no armazenamento".to_owned())),
@@ -443,11 +484,12 @@ impl Saida for PonteWorker {
     }
 }
 
-/// Trata uma mensagem do worker: confirma ou falha uma operação, ou entrega a uma espera.
+/// Trata uma mensagem do worker: confirma ou falha uma operação, ou entrega a uma espera. `comecou` e
+/// `pong` não entregam nada: são sinais para o acompanhamento do pedido (ver `crate::prazo`).
 fn tratar_mensagem(
     dados: &JsValue,
     guarda: &RefCell<Guarda>,
-    esperando: &RefCell<HashMap<u64, Function>>,
+    esperando: &RefCell<HashMap<u64, Pendente>>,
     aviso: &Rc<dyn Fn(Situacao)>,
 ) {
     match campo(dados, "tipo").as_string().as_deref() {
@@ -467,25 +509,108 @@ fn tratar_mensagem(
         }
         // Depois de uma falha, o worker recusa as seguintes: a falha já está na guarda.
         Some("recusada") => {}
+        Some("comecou") => {
+            let id = campo(dados, "id").as_f64().unwrap_or(0.0) as u64;
+            if let Some(pendente) = esperando.borrow_mut().get_mut(&id) {
+                pendente.acompanhamento.comecou(agora());
+            }
+        }
+        Some("pong") => {
+            let id = campo(dados, "id").as_f64().unwrap_or(0.0) as u64;
+            let ocupado = campo(dados, "ocupadoHaMs").as_f64().unwrap_or(0.0) as u64;
+            let limite = campo(dados, "limiteMs")
+                .as_f64()
+                .map_or(LIMITE_OCUPADO_MS, |ms| ms as u64);
+            // Calcula dentro de um bloco: o empréstimo do mapa acaba antes de a espera ser tirada.
+            let acao = esperando
+                .borrow_mut()
+                .get_mut(&id)
+                .map(|pendente| pendente.acompanhamento.pong(ocupado, limite));
+            if let Some(Acao::Falhar(motivo)) = acao {
+                concluir_pedido(esperando, id, &falha_de("prazo", texto_do_motivo(motivo)));
+            }
+        }
         Some("listado") | Some("posse") | Some("reservado") | Some("lido")
         | Some("sincronizado") | Some("falha") => {
             let id = campo(dados, "id").as_f64().unwrap_or(0.0) as u64;
-            // Tira do mapa antes de chamar: a `resolve` não pode segurar o empréstimo.
-            let espera = esperando.borrow_mut().remove(&id);
-            if let Some(resolve) = espera {
-                let _ = resolve.call1(&JsValue::NULL, dados);
-            }
+            concluir_pedido(esperando, id, dados);
         }
         _ => {}
     }
 }
 
-/// Entrega uma falha a todas as esperas em curso (o worker morreu ou não carregou).
-fn rejeitar_esperas(esperando: &RefCell<HashMap<u64, Function>>, motivo: &str) {
-    let pendentes: Vec<Function> = esperando.borrow_mut().drain().map(|(_, r)| r).collect();
-    for resolve in pendentes {
-        let _ = resolve.call1(&JsValue::NULL, &falha_de("falha", motivo));
+/// O relógio da página para o pedido `id`: pergunta ao acompanhamento o que fazer e age (ping ou falha).
+/// Se o pedido já saiu da espera (ou a casca já não existe), não faz nada.
+fn tique_do_pedido(esperando: &Weak<RefCell<HashMap<u64, Pendente>>>, worker: &Worker, id: u64) {
+    let Some(esperando) = esperando.upgrade() else {
+        return;
+    };
+    let acao = esperando
+        .borrow_mut()
+        .get_mut(&id)
+        .map(|pendente| pendente.acompanhamento.tique(agora()));
+    match acao {
+        Some(Acao::Pingar) => {
+            let _ = worker.post_message(&objeto(&[
+                ("tipo", JsValue::from_str("ping")),
+                ("id", JsValue::from_f64(id as f64)),
+            ]));
+        }
+        Some(Acao::Falhar(motivo)) => {
+            concluir_pedido(&esperando, id, &falha_de("prazo", texto_do_motivo(motivo)));
+        }
+        Some(Acao::Esperar) | None => {}
     }
+}
+
+/// Tira o pedido `id` da espera e para o relógio dele. Não entrega nada: quem pediu já saiu, ou nunca
+/// chegou a sair (o envio falhou).
+fn tirar_pedido(esperando: &RefCell<HashMap<u64, Pendente>>, id: u64) {
+    let pendente = esperando.borrow_mut().remove(&id);
+    if let Some(pendente) = pendente {
+        parar_relogio(pendente.intervalo);
+    }
+}
+
+/// Tira o pedido `id` da espera e entrega `valor` a quem pediu. O relógio para antes da entrega.
+fn concluir_pedido(esperando: &RefCell<HashMap<u64, Pendente>>, id: u64, valor: &JsValue) {
+    // Tira do mapa antes de chamar: a `resolve` não pode segurar o empréstimo.
+    let pendente = esperando.borrow_mut().remove(&id);
+    if let Some(pendente) = pendente {
+        parar_relogio(pendente.intervalo);
+        let _ = pendente.resolve.call1(&JsValue::NULL, valor);
+    }
+}
+
+/// Entrega uma falha a todas as esperas em curso (o worker morreu ou não carregou).
+fn rejeitar_esperas(esperando: &RefCell<HashMap<u64, Pendente>>, motivo: &str) {
+    let pendentes: Vec<Pendente> = esperando.borrow_mut().drain().map(|(_, p)| p).collect();
+    for pendente in pendentes {
+        parar_relogio(pendente.intervalo);
+        let _ = pendente
+            .resolve
+            .call1(&JsValue::NULL, &falha_de("falha", motivo));
+    }
+}
+
+/// Para o relógio de um pedido (`clearInterval`).
+fn parar_relogio(intervalo: i32) {
+    if let Some(janela) = web_sys::window() {
+        janela.clear_interval_with_handle(intervalo);
+    }
+}
+
+/// A mensagem da tela para um pedido que a página deu como falho pelo acompanhamento.
+fn texto_do_motivo(motivo: Motivo) -> &'static str {
+    match motivo {
+        Motivo::SemPong | Motivo::PrazoVencido => "o armazenamento não respondeu a tempo",
+        Motivo::Parado => "o armazenamento está parado há mais de um minuto; exporte o projeto",
+    }
+}
+
+/// O instante atual do relógio da página, em milissegundos.
+fn agora() -> u64 {
+    js_sys::Date::now() as u64
 }
 
 /// Um objeto `{tipo, mensagem}`, a resposta de falha de um pedido.

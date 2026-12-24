@@ -18,7 +18,12 @@ use serde::{Deserialize, Serialize};
 use crate::maquina::ConfigMaquina;
 
 /// Versão do formato JSON do perfil. Sobe quando um campo muda de sentido.
-pub const VERSAO_FORMATO_PERFIL: u32 = 1;
+///
+/// A 2 é a dos campos da lista sem cabeçalho, do primeiro lado no sentido do veio, da coluna de
+/// texto fixo e das colunas e textos novos. O programa antigo os ignoraria e os apagaria ao salvar,
+/// então ele precisa recusar o arquivo. O perfil que não usa nada disso grava 1 (ver
+/// [`Perfil::versao_necessaria`]).
+pub const VERSAO_FORMATO_PERFIL: u32 = 2;
 
 /// Variáveis aceitas nos modelos de nome de camada (entre chaves).
 ///
@@ -371,10 +376,53 @@ pub struct ConfigLista {
     /// Textos escritos fixos na lista (veio, tipo de material, símbolo da fita).
     #[serde(default)]
     pub textos: TextosDaLista,
+    /// Escrever a linha de títulos. Desligado, a primeira linha é a primeira peça (fornecedor cujo
+    /// importador não aceita cabeçalho). Ausente no JSON vale ligado.
+    #[serde(default = "verdadeiro", skip_serializing_if = "e_verdadeiro")]
+    pub cabecalho: bool,
+    /// De que lado a peça começa na lista (ver [`PrimeiroLado`]). Ausente no JSON vale `comprimento`.
+    #[serde(default, skip_serializing_if = "PrimeiroLado::e_padrao")]
+    pub primeiro_lado: PrimeiroLado,
+}
+
+impl ConfigLista {
+    /// A lista junta peças iguais e não tem coluna `Quantidade` (e a lista está ligada): as repetidas
+    /// se perderiam. É o caso que `validar` recusa e que a conversão do formato 1 desliga.
+    pub fn junta_sem_quantidade(&self, lista_ligada: bool) -> bool {
+        lista_ligada
+            && self.agrupar_iguais
+            && !self
+                .colunas
+                .iter()
+                .any(|c| c.campo == CampoColuna::Quantidade)
+    }
 }
 
 fn verdadeiro() -> bool {
     true
+}
+
+fn e_verdadeiro(valor: &bool) -> bool {
+    *valor
+}
+
+/// De que lado a peça começa na lista. Com `SentidoDoVeio`, a peça de veio na largura sai girada
+/// 90 graus, para que o primeiro lado seja o do sentido do veio (ver o módulo [`crate::lista`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrimeiroLado {
+    /// Como sempre foi: o comprimento da peça é o primeiro lado.
+    #[default]
+    Comprimento,
+    /// O primeiro lado é o do sentido do veio: a peça de veio na largura sai girada.
+    SentidoDoVeio,
+}
+
+impl PrimeiroLado {
+    /// Padrão, não escrito no JSON.
+    pub fn e_padrao(&self) -> bool {
+        *self == PrimeiroLado::Comprimento
+    }
 }
 
 /// Textos que a lista escreve no lugar de um valor de enumeração. Cada fornecedor usa os
@@ -400,6 +448,45 @@ pub struct TextosDaLista {
     pub tipo_ferragem: String,
     /// Texto das colunas de borda quando `fita_como = simbolo`. Padrão `X`.
     pub simbolo_fita: String,
+    /// Coluna `ChapaTemVeio` de chapa com veio. Padrão `S`. Não é escrito no JSON quando é o padrão.
+    #[serde(default = "sim_padrao", skip_serializing_if = "texto_sim_padrao")]
+    pub chapa_com_veio: String,
+    /// Coluna `ChapaTemVeio` de chapa sem veio. Padrão `N`. Não é escrito no JSON quando é o padrão.
+    #[serde(default = "nao_padrao", skip_serializing_if = "texto_nao_padrao")]
+    pub chapa_sem_veio: String,
+    /// Coluna `PodeGirar` de peça que pode girar. Padrão `S`. Não é escrito no JSON quando é o padrão.
+    #[serde(default = "sim_padrao", skip_serializing_if = "texto_sim_padrao")]
+    pub pode_girar: String,
+    /// Coluna `PodeGirar` de peça que não pode girar (veio fixo). Padrão `N`. Não é escrito no JSON
+    /// quando é o padrão.
+    #[serde(default = "nao_padrao", skip_serializing_if = "texto_nao_padrao")]
+    pub nao_pode_girar: String,
+}
+
+fn sim_padrao() -> String {
+    "S".to_owned()
+}
+
+fn nao_padrao() -> String {
+    "N".to_owned()
+}
+
+fn texto_sim_padrao(texto: &String) -> bool {
+    texto == "S"
+}
+
+fn texto_nao_padrao(texto: &String) -> bool {
+    texto == "N"
+}
+
+impl TextosDaLista {
+    /// Algum dos quatro textos do formato 2 (veio de chapa e de giro) está fora do padrão.
+    fn usa_textos_do_formato_2(&self) -> bool {
+        !texto_sim_padrao(&self.chapa_com_veio)
+            || !texto_nao_padrao(&self.chapa_sem_veio)
+            || !texto_sim_padrao(&self.pode_girar)
+            || !texto_nao_padrao(&self.nao_pode_girar)
+    }
 }
 
 impl Default for TextosDaLista {
@@ -413,6 +500,10 @@ impl Default for TextosDaLista {
             tipo_outro: "Outro".to_owned(),
             tipo_ferragem: "Ferragem".to_owned(),
             simbolo_fita: "X".to_owned(),
+            chapa_com_veio: sim_padrao(),
+            chapa_sem_veio: nao_padrao(),
+            pode_girar: sim_padrao(),
+            nao_pode_girar: nao_padrao(),
         }
     }
 }
@@ -422,6 +513,10 @@ impl Default for TextosDaLista {
 pub struct Coluna {
     pub campo: CampoColuna,
     pub titulo: String,
+    /// O texto escrito em cada linha: só a coluna de `TextoFixo` usa (ver [`CampoColuna::TextoFixo`]).
+    /// Ausente no JSON, não é escrito.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texto: Option<String>,
 }
 
 /// Dados que uma coluna pode trazer.
@@ -455,11 +550,38 @@ pub enum CampoColuna {
     /// Borda inclinada do canto diagonal: `<fita> <comprimento>` por material (várias separadas
     /// por ` + `), vazia sem borda inclinada. Não entra nas colunas padrão dos perfis.
     BordaInclinada,
-    /// Fita da borda inclinada de maior comprimento da peça (nome do material). Só no orçamento
-    /// ([`colunas_do_orcamento`]).
+    /// Fita da borda inclinada de maior comprimento da peça, escrita como as outras fitas
+    /// (`FitaComo`: nome, código ou símbolo). O orçamento a usa com o nome ([`colunas_do_orcamento`]).
     FitaDaBordaInclinada,
     /// Comprimento da borda inclinada de maior comprimento da peça, em mm. Só no orçamento.
     ComprimentoDaBordaInclinada,
+    /// Nome do material no catálogo, mesmo com `sistema_codigo_externo` (na ferragem, o nome dela).
+    NomeDoMaterial,
+    /// Comprimento da chapa inteira do cadastro (vazio se o material não é chapa).
+    ChapaComprimento,
+    /// Largura da chapa inteira do cadastro (vazio se o material não é chapa).
+    ChapaLargura,
+    /// Se a chapa tem veio (`TextosDaLista::chapa_com_veio` ou `chapa_sem_veio`); vazio se não é chapa.
+    ChapaTemVeio,
+    /// Se a peça pode girar na chapa, pelo veio (`TextosDaLista::pode_girar` ou `nao_pode_girar`).
+    PodeGirar,
+    /// O texto da coluna (`Coluna::texto`), igual em toda linha.
+    TextoFixo,
+}
+
+impl CampoColuna {
+    /// Campos que só existem a partir do formato 2 (ver [`VERSAO_FORMATO_PERFIL`]).
+    pub const fn e_do_formato_2(self) -> bool {
+        matches!(
+            self,
+            CampoColuna::NomeDoMaterial
+                | CampoColuna::ChapaComprimento
+                | CampoColuna::ChapaLargura
+                | CampoColuna::ChapaTemVeio
+                | CampoColuna::PodeGirar
+                | CampoColuna::TextoFixo
+        )
+    }
 }
 
 /// Separador de colunas do arquivo.
@@ -948,11 +1070,11 @@ impl Perfil {
     /// Confere o perfil inteiro. Lista vazia = perfil bom para salvar.
     pub fn validar(&self) -> Vec<ErroPerfil> {
         let mut erros = Vec::new();
-        if self.versao_formato != VERSAO_FORMATO_PERFIL {
+        if self.versao_formato == 0 || self.versao_formato > VERSAO_FORMATO_PERFIL {
             erros.push(erro(
                 "versao_formato",
                 format!(
-                    "versão {} não é a {} que este programa entende",
+                    "versão {} não é uma que este programa entende (de 1 a {})",
                     self.versao_formato, VERSAO_FORMATO_PERFIL
                 ),
             ));
@@ -1043,6 +1165,13 @@ impl Perfil {
                 "a lista precisa de pelo menos uma coluna",
             ));
         }
+        // Peça agrupada sem a coluna de quantidade perderia as repetidas em silêncio.
+        if l.junta_sem_quantidade(self.identificacao.saidas.lista) {
+            erros.push(erro(
+                "lista.agrupar_iguais",
+                "a lista junta peças iguais numa linha, mas não tem a coluna de quantidade: as peças repetidas se perderiam. Inclua a coluna Quantidade ou desligue o agrupamento",
+            ));
+        }
         let mut vistos: Vec<String> = Vec::new();
         for (i, c) in l.colunas.iter().enumerate() {
             let campo = format!("lista.colunas[{i}].titulo");
@@ -1058,6 +1187,26 @@ impl Perfil {
                     erros.push(erro(&campo, format!("título repetido: {}", c.titulo)));
                 }
                 vistos.push(chave);
+            }
+            let campo_do_texto = format!("lista.colunas[{i}].texto");
+            match (c.campo, c.texto.as_deref()) {
+                (CampoColuna::TextoFixo, None) => erros.push(erro(
+                    &campo_do_texto,
+                    "a coluna de texto fixo precisa de um texto",
+                )),
+                (CampoColuna::TextoFixo, Some(t)) if t.trim().is_empty() => {
+                    erros.push(erro(&campo_do_texto, "o texto fixo está vazio"));
+                }
+                (CampoColuna::TextoFixo, Some(t)) if t.contains(['\n', '\r']) => {
+                    erros.push(erro(&campo_do_texto, "texto com quebra de linha"));
+                }
+                (campo_da_coluna, Some(_)) if campo_da_coluna != CampoColuna::TextoFixo => {
+                    erros.push(erro(
+                        &campo_do_texto,
+                        "só a coluna de texto fixo usa o texto",
+                    ));
+                }
+                _ => {}
             }
         }
         if l.fita_como == FitaComo::Simbolo && l.textos.simbolo_fita.trim().is_empty() {
@@ -1076,6 +1225,10 @@ impl Perfil {
             ("tipo_outro", &t.tipo_outro),
             ("tipo_ferragem", &t.tipo_ferragem),
             ("simbolo_fita", &t.simbolo_fita),
+            ("chapa_com_veio", &t.chapa_com_veio),
+            ("chapa_sem_veio", &t.chapa_sem_veio),
+            ("pode_girar", &t.pode_girar),
+            ("nao_pode_girar", &t.nao_pode_girar),
         ] {
             if texto.contains(['\n', '\r']) {
                 erros.push(erro(
@@ -1083,6 +1236,21 @@ impl Perfil {
                     "texto com quebra de linha",
                 ));
             }
+        }
+        // Sim e não iguais: a coluna não diz nada, e a peça pode sair com o veio atravessado. Um
+        // vazio e um preenchido são diferentes (há importador que usa vazio como "não").
+        let tem = |campo: CampoColuna| l.colunas.iter().any(|c| c.campo == campo);
+        if tem(CampoColuna::PodeGirar) && t.pode_girar.trim() == t.nao_pode_girar.trim() {
+            erros.push(erro(
+                "lista.textos.nao_pode_girar",
+                "a coluna PodeGirar escreve o mesmo texto para sim e para não: a lista não diz se a peça pode girar",
+            ));
+        }
+        if tem(CampoColuna::ChapaTemVeio) && t.chapa_com_veio.trim() == t.chapa_sem_veio.trim() {
+            erros.push(erro(
+                "lista.textos.chapa_sem_veio",
+                "a coluna ChapaTemVeio escreve o mesmo texto para chapa com e sem veio: a lista não diz se a chapa tem veio",
+            ));
         }
         if l.separador.caractere() == self.medidas.separador_decimal.caractere() {
             erros.push(erro(
@@ -1374,12 +1542,62 @@ impl Perfil {
         }
     }
 
+    /// A versão do formato que o conteúdo pede: 2 se o perfil usa algum campo ou valor do formato 2
+    /// (ver [`VERSAO_FORMATO_PERFIL`]), senão 1. O perfil que não usa nada novo segue abrindo no
+    /// programa antigo e mantém o SHA-256 de antes.
+    pub fn versao_necessaria(&self) -> u32 {
+        let lista = &self.lista;
+        let usa_formato_2 = !lista.cabecalho
+            || !lista.primeiro_lado.e_padrao()
+            || lista.textos.usa_textos_do_formato_2()
+            || lista
+                .colunas
+                .iter()
+                .any(|c| c.texto.is_some() || c.campo.e_do_formato_2());
+        if usa_formato_2 { 2 } else { 1 }
+    }
+
     /// O perfil em JSON, na forma que o `resumo.txt` usa para o SHA-256 do perfil: JSON
     /// indentado de `serde_json::to_string_pretty`, campos na ordem da estrutura. Gravar o
-    /// perfil com essa função e tirar o SHA-256 do arquivo reproduz o hash do resumo.
+    /// perfil com essa função e tirar o SHA-256 do arquivo reproduz o hash do resumo. A versão
+    /// gravada é a que o conteúdo pede ([`Perfil::versao_necessaria`]), não a da memória.
     pub fn para_json(&self) -> String {
+        let mut gravado = self.clone();
+        gravado.versao_formato = self.versao_necessaria();
         // Só texto, números e enumerações: a serialização não falha.
-        serde_json::to_string_pretty(self).unwrap_or_default()
+        serde_json::to_string_pretty(&gravado).unwrap_or_default()
+    }
+
+    /// Lê o perfil do JSON (a porta de leitura do catálogo). A versão vem antes do resto: uma mais
+    /// nova que a deste programa é recusada com a mensagem de atualizar. Perfil de formato 1 que
+    /// junta peças iguais sem coluna de quantidade sai com o agrupamento desligado: o programa
+    /// antigo não conferia isso, e uma linha por peça é a saída que não perde peça (a tela não
+    /// esconderia o perfil que o cliente já usa). Com `arquivo_por = grupo`, o DXF e as etiquetas
+    /// também passam a sair por peça, porque seguem o agrupamento da lista. Quem chama confere o
+    /// resto com `validar`.
+    pub fn de_json(texto: &str) -> Result<Perfil, String> {
+        #[derive(Deserialize)]
+        struct SoVersao {
+            versao_formato: u32,
+        }
+        let versao = serde_json::from_str::<SoVersao>(texto)
+            .map_err(|e| format!("JSON inválido: {e}"))?
+            .versao_formato;
+        if versao > VERSAO_FORMATO_PERFIL {
+            return Err(format!(
+                "perfil feito por uma versão mais nova do programa (formato {versao}; este programa entende até o {VERSAO_FORMATO_PERFIL}): atualize o programa"
+            ));
+        }
+        let mut perfil: Perfil =
+            serde_json::from_str(texto).map_err(|e| format!("JSON inválido: {e}"))?;
+        if versao == 1
+            && perfil
+                .lista
+                .junta_sem_quantidade(perfil.identificacao.saidas.lista)
+        {
+            perfil.lista.agrupar_iguais = false;
+        }
+        Ok(perfil)
     }
 
     /// Arredonda uma medida às casas decimais do perfil (ver [`arredondar_para_casas`]).
@@ -1659,6 +1877,7 @@ pub fn colunas_opencutlist() -> Vec<Coluna> {
     .map(|(campo, titulo)| Coluna {
         campo,
         titulo: titulo.to_owned(),
+        texto: None,
     })
     .collect()
 }
@@ -1677,6 +1896,7 @@ pub fn colunas_do_orcamento() -> Vec<Coluna> {
         colunas.push(Coluna {
             campo,
             titulo: titulo.to_owned(),
+            texto: None,
         });
     }
     colunas
@@ -1708,6 +1928,8 @@ fn lista_de_fabrica() -> ConfigLista {
         fita_como: FitaComo::Nome,
         incluir_ferragens: true,
         textos: TextosDaLista::default(),
+        cabecalho: true,
+        primeiro_lado: PrimeiroLado::default(),
     }
 }
 
@@ -1762,9 +1984,10 @@ fn saidas(lista: bool, etiquetas: bool, dxf: bool, plano: bool, orcamento: bool)
 /// 4. "CNC de exemplo (só para ver)": o 3 com uma máquina inventada. Mostra como fica, e não grava
 ///    G-code (`PF005`).
 pub fn perfis_de_fabrica() -> Vec<Perfil> {
+    // Versão 1: nenhum deles usa campo do formato 2 (ver `Perfil::versao_necessaria`).
     let mut perfis = vec![
         Perfil {
-            versao_formato: VERSAO_FORMATO_PERFIL,
+            versao_formato: 1,
             identificacao: Identificacao {
                 nome: "Lista OpenCutList".to_owned(),
                 tipo: TipoPerfil::Fornecedor,
@@ -1780,7 +2003,7 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             ficha_da_maquina: None,
         },
         Perfil {
-            versao_formato: VERSAO_FORMATO_PERFIL,
+            versao_formato: 1,
             identificacao: Identificacao {
                 nome: "DXF genérico de furos".to_owned(),
                 tipo: TipoPerfil::Maquina,
@@ -1796,7 +2019,7 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             ficha_da_maquina: None,
         },
         Perfil {
-            versao_formato: VERSAO_FORMATO_PERFIL,
+            versao_formato: 1,
             identificacao: Identificacao {
                 nome: NOME_DO_FORNECEDOR_PADRAO.to_owned(),
                 tipo: TipoPerfil::Fornecedor,
@@ -2012,6 +2235,8 @@ mod testes {
     #[test]
     fn sem_coluna_ou_titulo_repetido_e_erro() {
         let mut p = base();
+        // Sem colunas não há coluna de quantidade: o agrupamento (ligado no padrão) acusaria também.
+        p.lista.agrupar_iguais = false;
         p.lista.colunas.clear();
         assert_eq!(campos(&p.validar()), ["lista.colunas"]);
         let mut p = base();

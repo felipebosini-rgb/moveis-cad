@@ -198,6 +198,10 @@ debug-assertions = false
 [profile.dev.package.fabricacao]
 opt-level = 2
 
+# Os testes de gestos do `croqui` rodam milhares de reconhecimentos com tremor; em debug a suíte levava mais de 2 minutos.
+[profile.dev.package.croqui]
+opt-level = 2
+
 # Build do PWA do iPad (crates/web, `trunk build --release`): o `.wasm` com LTO e uma unidade de geração
 # de código, otimizado por tamanho (opt-level "z"). Ligado pelo `data-cargo-profile` no `index.html` do web,
 # então o app desktop (perfil `release`) não muda. Medido: 8,31 -> 6,27 MB cru e 3,50 -> 2,89 MB gzip (gzip -9), com

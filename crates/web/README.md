@@ -96,10 +96,26 @@ A thread da página não toca no OPFS; ela conversa com o worker por mensagens.
   reserva"). Se o arquivo novo está no lugar, a troca é completada; se não, fica como estava. Exportar pela
   lista também usa o temporário quando só ele existe.
 - **Apagar:** remove o `.axarq`, o `.axarq.tmp`, o diário e as cópias `.recuperacao.*` do projeto.
-- **Falhas de comunicação:** o worker tem `onerror`. A carga inicial tem prazo de 10 s; passado o prazo, a
-  tela mostra o aviso forte com "Recarregar". As outras respostas têm 15 s. Um prazo vencido só falha aquele
-  pedido (uma leitura da lista, por exemplo): não para a gravação e não marca o armazenamento como parado.
-  Só a falha de uma gravação, ou a morte do worker, para a guarda.
+- **Prazos (`src/prazo.rs`, decisão pura; `src/opfs.rs` só liga os fios):** o prazo de um pedido conta a
+  partir de quando o worker o tira da fila (`comecou`), não da hora em que a página o envia. Enquanto o
+  pedido espera na fila, a página manda `ping` a cada 5 s, e o worker responde `pong` na hora, fora da fila.
+  O `ocupadoHaMs` do pong é o tempo acordado da operação atual: enquanto ela roda, um pulso de 1 s soma no
+  máximo 2 s, então o tempo em que o iPad ficou suspenso não conta. Com `ocupadoHaMs` acima de 60 s, o pedido
+  da fila falha com "parado há mais de um minuto; exporte o projeto". Sem pong: os 10 s contam do primeiro
+  ping sem resposta (o pong zera a contagem), então um worker morto falha em 15 s com "não respondeu a
+  tempo". Depois de começar, o prazo é o do pedido: 10 s na carga inicial, 15 s nas demais, 60 s na posse.
+  Um tique do relógio da página que chega mais de 10 s depois do anterior (o iPad suspenso), ou um relógio
+  que voltou, recomeça a contagem do ping e do prazo, sem falhar nada. Pedido curto (menos de 5 s) não manda
+  ping.
+  Um prazo vencido ou um pong de parada só falha aquele pedido (uma leitura da lista, por exemplo): não para
+  a gravação e não marca o armazenamento como parado. A resposta atrasada de um pedido já vencido é ignorada.
+  Só a falha de uma gravação, ou a morte do worker avisada pelo `onerror`, para a guarda.
+- **Desistir de posse e reserva:** uma posse ou uma reserva que vence o prazo manda `{tipo:"desistir", id}`
+  ao worker, fora da fila. Se o pedido ainda está na fila, ele não roda; se está rodando ou já terminou, o
+  worker solta a posse que ESSE pedido pegou (a posse que a aba já tinha antes fica). Assim, uma posse atrasada
+  não fica presa na aba, e outra aba consegue o projeto. Enquanto a posse promove temporários (o `move` de
+  cada um, com `carregar`), o `desistir` não a solta: ela sai quando o último `move` acaba, e nenhuma
+  outra aba ganha o projeto antes disso.
 - **Pagehide:** não há tratamento de `pagehide` nem de `visibilitychange`. Se a aba for fechada com uma
   operação ainda na fila, essa última alteração pode se perder. O diário de recuperação cobre o caso
   de reabrir a aba.
@@ -107,20 +123,26 @@ A thread da página não toca no OPFS; ela conversa com o worker por mensagens.
   no Safari a partir da 15.2 (iOS e iPadOS). Não está confirmado no iPad real se o `move` sobrescreve
   o destino. Por isso o caminho de falha (apagar o destino e tentar de novo) está implementado.
 - **Testes de falha:** o worker aceita mensagens `{tipo: "teste", ...}` (atraso, falha forçada de
-  operação, de `move` ou da posse, morrer). Elas só valem quando enviadas explicitamente. O teste do navegador
-  instala o gancho com `addInitScript`; o app de produção não envia essas mensagens.
+  operação, de `move` ou da posse, falha forçada da reserva `falharReserva`, atraso da promoção de
+  temporários `atrasoPromocaoMs`, morrer, operação presa `prenderProxima`, limite de operação parada
+  `limiteOcupadoMs`, salto do relógio `saltarRelogioMs`). Elas só valem quando enviadas explicitamente. O teste do navegador instala o gancho com
+  `addInitScript`; o app de produção não envia essas mensagens. `limiteOcupadoMs` só faz o pong trazer
+  `limiteMs`; sem ela, o limite é o padrão de 60 s.
 
 **Pendências conhecidas (limites do armazenamento, ainda sem correção):**
 
-- **Morte silenciosa do worker:** se o navegador encerra o worker sem disparar `onerror` (o Safari pode
-  fazer isso), nada avisa. O rodapé fica em "Guardando…" e as gravações seguintes respondem como enviadas, até
-  algum pedido vencer o prazo. Próximo passo: um `ping` fora da fila quando há pendentes por mais de alguns
-  segundos.
-- **Leitura atrás de gravação lenta:** `listar`, `ler`, `posse` e `sincronizar` esperam na mesma fila das
-  gravações. Um prazo vencido só falha o pedido (ver acima), mas a lista pode ficar desatualizada até a
-  próxima atualização. Um `concluir` de importação grande (15 s) pode mostrar "Não foi possível guardar este
-  arquivo" embora o arquivo tenha sido guardado; uma nova importação então cria um "-2". Próximo passo: o
-  prazo contado a partir do início do pedido no worker, ou um `ping` fora da fila.
+- **Morte silenciosa do worker com gravação pendente:** os prazos acima avisam quando um pedido espera e o
+  worker não responde (o fechar da aba, por exemplo). Uma gravação pendente, sem nenhum pedido em espera, só
+  aparece na próxima ação que espera o aparelho. Por isso o rodapé pode ficar em "Guardando…" até lá.
+- **Pedido que espera uma gravação longa:** o prazo do pedido só começa quando o worker o tira da fila, e
+  enquanto ele espera a página pergunta ao worker com `ping`. Por isso uma gravação grande na frente não faz
+  o pedido vencer sem começar. O que ainda falha: (a) uma operação que trava de verdade por mais de um
+  minuto falha os pedidos que esperam (a gravação continua); (b) uma posse que carrega um projeto muito grande
+  e leva mais de 60 s depois de começar vence o prazo; (c) os tempos (suspensão, pings, relógio) foram testados
+  só no Chromium, com mensagens de teste, e não no iPad real; (d) `write` e `flush` são síncronos e seguram o
+  worker: enquanto um deles bloqueia, o pong não sai. Um bloqueio de mais de 10 s depois do primeiro ping dá o
+  aviso "o armazenamento não respondeu a tempo" com o worker vivo (só ocupado numa gravação): o pedido que
+  espera falha, e a gravação continua.
 - **Carga com cópias:** a posse traz também os bytes das cópias `.recuperacao.*` e do temporário, que o diário
   só precisa pelo nome; o envio copia os bytes para o `postMessage` sem transferir o buffer. Próximo passo:
   carregar só os nomes dessas cópias e transferir o buffer.
@@ -220,6 +242,33 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
   no arquivo.
 - **Testes:** `cargo test -p web` e, no navegador, `node testes/croqui.mjs` (blocos "T1 ...").
 - **Dependência:** nenhuma nova. A feature `KeyboardEvent` do `web-sys` foi ligada (teclado físico no painel).
+
+## Croqui (T1, PR 6b): gestos
+
+- **Gestos na Parede:** ao soltar o traço, `croqui::gestos::reconhecer` decide o que ele é antes de criar
+  parede. Traço vira parede (como antes). Arco sobre a parede vira porta, retângulo sobre a parede vira janela
+  (`inserir` dentro de um `editar`, um passo de desfazer). Rabisco apaga: se cair sobre a porta ou janela, apaga
+  só a abertura; se cair sobre a parede, apaga direto quando nada sai junto, e pergunta antes só quando algo sai
+  junto (um cômodo, uma abertura, um móvel, uma vista), com "Cancelar", "Era parede" e "Apagar".
+  Gesto que não cabe (ex.: arco de 900 mm num trecho de 800 mm livres) recusa com a frase do `croqui` e não muda
+  nada. A faixa mostra o resultado ("Porta de 900 mm.", "Janela de 1200 mm.", "Porta apagada.").
+- **Era parede:** botão de 44 px na faixa, por 6 s após o gesto. Um caminho só, para porta, janela e apagar: se o
+  gesto deixou um passo, ele se desfaz (`desfazer`, nunca `refazer`), e o mesmo traço cria as paredes como um
+  passo novo, com a tolerância e o encaixe do gesto. A faixa diz o motivo do `croqui` (ex.: "Traço curto demais",
+  "Esse traço já existe como parede"); no apagar, antes disso, "Era parede: nada foi apagado."; e quando o gesto
+  criou porta ou janela e nenhuma parede nasce, "Era parede: a abertura saiu." antes do motivo (a abertura já
+  saiu, pelo passo que se desfez). Vale só enquanto a
+  revisão e o nível são os do gesto (`era_parede_vale` em `src/croqui_tela.rs`). Também aparece na pergunta do
+  Apagar, e na recusa de porta ou janela.
+- **Ferramenta Porta:** continua como antes; o traço não vira gesto.
+- **Dica e ajuda:** a folha vazia diz "Arco na parede vira porta, retângulo vira janela, rabisco apaga." (texto em
+  `TEXTO_DOS_GESTOS`). O botão "?" (44 px, "Como desenhar") abre o painel com quatro linhas e um desenho de
+  64×40 px cada (traço, arco, retângulo, rabisco; `LINHAS_DA_AJUDA`).
+- **Dedo:** com "Desenhar com o dedo" ligado, o dedo também faz gesto, do mesmo jeito que a caneta.
+- **Barra:** `.croqui-barra` tem `gap: 6px` (era 8). Com o "?" e "Salvar alterações", a barra continua em uma linha
+  no iPad na horizontal (1180×820); na vertical quebra em duas, como já era permitido.
+- **Testes:** `cargo test -p web` (lógica pura de `src/croqui_tela.rs`, módulo `testes_de_gestos`) e, no
+  navegador, `node testes/croqui.mjs` (blocos "PR6b ...").
 
 ## Onde fica o quê
 

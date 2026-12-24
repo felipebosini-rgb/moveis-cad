@@ -8,11 +8,13 @@
 //! - [`traco`]: simplificação do traço e cantos.
 //! - [`retificar`]: ângulos retos e pontas presas em nós e eixos.
 //! - [`criar`]: a transação que cria as paredes e atualiza os cômodos.
+//! - [`gestos`]: o traço reconhecido vira porta, janela, apagar ou parede (e grava porta e janela).
 //! - [`itens`]: porta, janela e vão no toque, virar a porta, e apagar parede ou abertura por toque.
 //! - [`medidas`]: corrige uma cota e a planta acompanha (mínimos quadrados com travas).
 #![forbid(unsafe_code)]
 
 pub mod criar;
+pub mod gestos;
 pub mod itens;
 pub mod linear;
 pub mod medidas;

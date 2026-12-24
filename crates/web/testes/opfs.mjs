@@ -16,15 +16,28 @@
 //   falha do `move` (uma vez: o caminho de reserva apaga e tenta de novo; duas: o temporário abre na
 //     próxima vez e a troca é completada);
 //   "Voltar à lista" na recuperação deixa o diário como estava;
-//   worker que não sobe (404) ou não responde (prazo de 10 s) -> mensagem e "Recarregar";
+//   worker que não sobe (404) ou não responde (sem pong em 10 s, desde o primeiro ping: 15 s) -> mensagem e "Recarregar";
 //   worker que morre depois de carregar -> o mesmo aviso forte da falha de gravação;
 //   o `move` do diário falha duas vezes depois de guardado -> ao recarregar, a recuperação (com os 2
 //     passos) ou o nome novo; nunca o antigo sem recuperação;
-//   leitura atrasada 16,5 s -> o prazo vence só a leitura: nenhum "Não foi possível guardar";
+//   leitura atrasada 16,5 s -> a leitura espera na fila sem prazo (só ping): nenhum "Não foi possível guardar";
 //   gravação parada -> Projetos vai à lista sem perguntar (a alteração volta com a aba); Recarregar pede
 //     confirmação na tela, com "Exportar agora";
 //   posse que falha depois de concedida -> a outra aba abre o projeto com a posse de escrita;
 //   só o temporário existe -> a lista exporta a cópia de reserva, e abrir completa a troca.
+//   nove operações de 2 s seguidas (18 s) -> o fechar espera o aparelho (mais de 15 s) e fecha sem aviso (o prazo
+//     do sincronizar conta da fila, não do envio);
+//   worker morto em silêncio (terminate, sem onerror) -> o aviso "não respondeu a tempo" em até 17 s (15 nominais);
+//   operação presa (prenderProxima) -> "parado há mais de um minuto" depois do limite de teste (3 s);
+//   ping com a fila ocupada -> o pong vem na hora e diz há quanto a gravação roda;
+//   pedido curto (menos de 5 s na fila) -> nenhum ping enviado;
+//   salto de relógio de 90 s no meio de uma gravação -> o pong não conta o tempo dormido;
+//   posse atrasada 70 s -> a aba desiste no prazo (60 s, tique de 65 s), e outra aba abre o projeto para escrever;
+//   desistir só solta o que o pedido pegou (ids altos, direto ao worker, conferido com navigator.locks):
+//     reserva desistida solta o livre e deixa o aberto; posse atrasada de um projeto aberto não solta a trava
+//     dele; posse na fila desistida nem começa;
+//   desistir durante a promoção de temporários segura a trava até o move acabar, e solta depois;
+//   reservar que falha depois de pegar a posse não deixa a trava presa.
 //
 // Uso (depois de `trunk build --release` em crates/web):
 //   NODE_PATH=/opt/node-tools/node_modules node crates/web/testes/opfs.mjs
@@ -655,8 +668,9 @@ await bloco('move do diário duas vezes', async (contexto, erros) => {
   confere(resumo['Projeto'] === 'Passo Dois', `recarregar: o nome novo fica (${resumo['Projeto']})`);
 }, {});
 
-// 8d. Uma leitura (a lista, ao voltar aos projetos) atrás de uma gravação de 16,5 s: o prazo vence só
-//     a leitura. Nenhum "Não foi possível guardar": a gravação continua e chega ao aparelho.
+// 8d. Uma leitura (a lista, ao voltar aos projetos) atrás de uma gravação de 16,5 s: a leitura espera na
+//     fila, sem prazo (só os pings), e a gravação termina sem aviso. Nenhum "Não foi possível guardar":
+//     a gravação continua e chega ao aparelho.
 await bloco('leitura atrasada não para a gravação', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await importar(pagina, EXEMPLO);
@@ -666,7 +680,8 @@ await bloco('leitura atrasada não para a gravação', async (contexto, erros) =
   await pagina.locator('label.rotulo-campo input.campo').fill('Obra Lenta');
   await pagina.click('button:has-text("Renomear")');
   await pagina.locator('button:has-text("Projetos")').first().click();
-  // A leitura da lista espera atrás da gravação e vence o prazo de 15 s; a gravação termina depois.
+  // A leitura da lista espera atrás da gravação. Na fila ela não tem prazo (o pedido só recebe ping, e o
+  // pong diz que a gravação roda há menos de 60 s); a gravação termina em 16,5 s e a lista sai sem aviso.
   await pagina.waitForTimeout(16_000);
   const forte = await pagina.locator('.erro-forte').count();
   confere(forte === 0, 'leitura atrasada: nenhum aviso forte "Não foi possível guardar"');
@@ -851,6 +866,326 @@ await bloco('worker morre', async (contexto, erros) => {
   ]);
   confere(await ehZip((await baixarBytes(download)).bytes), 'worker morreu: "Exportar agora" entrega o .axarq');
 }, { errosEsperados: true });
+
+// Salvar e espera a gravação aparecer como "Guardando…" (ela foi para a fila; o aparelho ainda não confirmou).
+async function renomearESalvar(pagina, nome) {
+  await pagina.locator('label.rotulo-campo input.campo').fill(nome);
+  await pagina.click('button:has-text("Renomear")');
+  await pagina.waitForSelector('button:has-text("Salvar alterações")', { timeout: 20_000 });
+  await pagina.click('button:has-text("Salvar alterações")');
+  await esperarRodape(pagina, 'Guardando…', 5_000);
+}
+
+// Espera a aba "base" sair da faixa (o fechar pode levar o tempo que o aparelho levar).
+async function esperarFechada(pagina, base, limiteMs) {
+  await pagina.waitForFunction(
+    (b) => ![...document.querySelectorAll('button.projeto-aberto-fechar')].some((e) => e.getAttribute('aria-label') === `Fechar ${b}`),
+    base,
+    { timeout: limiteMs },
+  );
+}
+
+// 12. Nove operações seguidas (três renomeações, cada uma com o salvar), cada uma atrasada 2 s: 18 s no
+//     total, contando as nove juntas. O fechar espera o aparelho confirmar tudo; a conta é de 18 s, e o
+//     teste só exige 17 s (folga de 1 s). O limite de espera é 60 s. O prazo do sincronizar conta a partir
+//     de quando o worker o tira da fila, então a aba fecha sem aviso e o último salvo é o que volta.
+await bloco('gravacoes seguidas com atraso: o prazo conta da fila', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await importar(pagina, EXEMPLO);
+  await abrirPrimeiro(pagina);
+  await resumoDaTela(pagina);
+  await testeDoWorker(pagina, { atrasoMs: 2000 });
+  for (const nome of ['Atraso Um', 'Atraso Dois', 'Atraso Tres']) await renomearESalvar(pagina, nome);
+  const inicio = Date.now();
+  await pagina.getByRole('button', { name: 'Fechar exemplo-v22', exact: true }).click();
+  await esperarFechada(pagina, 'exemplo-v22', 60_000);
+  const decorrido = Date.now() - inicio;
+  confere(decorrido >= 17_000, `nove operações de 2 s: o fechar esperou o aparelho (${Math.round(decorrido / 1000)} s)`);
+  confere(!(await pagina.locator('body').innerText()).includes('não foi fechado'), 'nove operações de 2 s: nenhum aviso "não foi fechado"');
+  await testeDoWorker(pagina, { atrasoMs: 0 });
+  await esperarLista(pagina);
+  await abrirPrimeiro(pagina);
+  const resumo = await resumoDaTela(pagina);
+  confere(resumo['Projeto'] === 'Atraso Tres', `nove operações de 2 s: o último salvo é o que abre (${resumo['Projeto']})`);
+}, {});
+
+// 13. Worker morto em silêncio (o navegador o encerra sem disparar `onerror`): a aba que espera o aparelho
+//     desiste em até 17 s (15 nominais: 10 s sem pong, contados do primeiro ping), com o aviso. As gravações foram para um worker que não existe mais.
+await bloco('worker morto em silencio', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await importar(pagina, EXEMPLO);
+  await abrirPrimeiro(pagina);
+  await resumoDaTela(pagina);
+  await pagina.evaluate(() => window.__workers.at(-1).terminate());
+  await renomearESalvar(pagina, 'Obra Morta');
+  const inicio = Date.now();
+  await pagina.getByRole('button', { name: 'Fechar exemplo-v22', exact: true }).click();
+  await pagina.waitForFunction(() => document.body.innerText.includes('não respondeu a tempo'), null, { timeout: 30_000 });
+  const decorrido = Date.now() - inicio;
+  confere(decorrido <= 17_000, `worker morto: o aviso sai em ${Math.round(decorrido / 1000)} s (até 17 s)`);
+  confere((await pagina.locator('body').innerText()).includes('não foi fechado'), 'worker morto: a aba diz que não foi fechada');
+}, { errosEsperados: true });
+
+// 14. Operação presa: a próxima gravação nunca termina. O fechar espera atrás dela; o pong diz há quanto ela
+//     roda, e a página desiste quando passa do limite. O limite de 3 s vale só para este teste (mensagem de
+//     teste), e o padrão de 60 s continua no código.
+await bloco('operacao presa: o limite conta so a parada', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await importar(pagina, EXEMPLO);
+  await abrirPrimeiro(pagina);
+  await resumoDaTela(pagina);
+  await testeDoWorker(pagina, { prenderProxima: 1, limiteOcupadoMs: 3000 });
+  await renomearESalvar(pagina, 'Obra Presa');
+  const inicio = Date.now();
+  await pagina.getByRole('button', { name: 'Fechar exemplo-v22', exact: true }).click();
+  await pagina.waitForFunction(() => document.body.innerText.includes('parado há mais de um minuto'), null, { timeout: 30_000 });
+  const decorrido = Date.now() - inicio;
+  confere(decorrido >= 3_000 && decorrido <= 15_000, `operacao presa: o fechar desiste depois do limite (${Math.round(decorrido / 1000)} s)`);
+  confere((await pagina.locator('body').innerText()).includes('não foi fechado'), 'operacao presa: a aba diz que não foi fechada');
+}, { errosEsperados: true });
+
+// 15. Ping com a fila ocupada: o worker responde na hora, fora da fila, e diz há quanto a gravação roda.
+await bloco('ping com a fila ocupada', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await importar(pagina, EXEMPLO);
+  await abrirPrimeiro(pagina);
+  await resumoDaTela(pagina);
+  await testeDoWorker(pagina, { atrasoMs: 4000 });
+  await pagina.locator('label.rotulo-campo input.campo').fill('Obra Ocupada');
+  await pagina.click('button:has-text("Renomear")');
+  await esperarRodape(pagina, 'Guardando…', 3_000);
+  await pagina.waitForTimeout(500);
+  const pong = await pagina.evaluate(() => new Promise((ok) => {
+    const worker = window.__workers.at(-1);
+    const inicio = performance.now();
+    const ouvir = (evento) => {
+      if (evento.data?.tipo !== 'pong' || evento.data.id !== 424242) return;
+      worker.removeEventListener('message', ouvir);
+      ok({ tempo: performance.now() - inicio, ocupado: evento.data.ocupadoHaMs });
+    };
+    worker.addEventListener('message', ouvir);
+    worker.postMessage({ tipo: 'ping', id: 424242 });
+    setTimeout(() => ok(null), 3_000);
+  }));
+  confere(pong !== null && pong.tempo < 1_000, `ping com a fila ocupada: o pong vem na hora (${pong ? Math.round(pong.tempo) : 'sem pong'} ms)`);
+  confere(pong !== null && pong.ocupado > 0, `ping: o pong diz que a gravação roda há ${pong?.ocupado} ms`);
+  await esperarRodape(pagina, 'Guardado só neste iPad', 20_000);
+  await testeDoWorker(pagina, { atrasoMs: 0 });
+}, {});
+
+// 16. Pedido curto não manda ping: um sincronizar que espera menos de 5 s na fila não gera nenhum. A
+//     gravação atrasada em 800 ms; a espera é medida, e o teste exige que tenha ficado abaixo de 5 s.
+await bloco('pedido curto nao manda ping', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await importar(pagina, EXEMPLO);
+  await abrirPrimeiro(pagina);
+  await resumoDaTela(pagina);
+  await pagina.evaluate(() => {
+    const worker = window.__workers.at(-1);
+    window.__enviados = [];
+    const enviar = worker.postMessage.bind(worker);
+    worker.postMessage = (...args) => {
+      window.__enviados.push(args[0]?.tipo);
+      return enviar(...args);
+    };
+  });
+  await testeDoWorker(pagina, { atrasoMs: 800 });
+  await renomearESalvar(pagina, 'Obra Curta');
+  const inicio = Date.now();
+  await pagina.getByRole('button', { name: 'Fechar exemplo-v22', exact: true }).click();
+  await esperarFechada(pagina, 'exemplo-v22', 20_000);
+  const decorrido = Date.now() - inicio;
+  const enviados = await pagina.evaluate(() => window.__enviados);
+  confere(enviados.includes('sincronizar'), 'pedido curto: o sincronizar foi enviado');
+  confere(decorrido < 5_000, `pedido curto: o fechar ficou abaixo de 5 s na fila (${decorrido} ms)`);
+  confere(!enviados.includes('ping'), `pedido curto: nenhum ping (enviados: ${[...new Set(enviados)].join(', ')})`);
+  await testeDoWorker(pagina, { atrasoMs: 0 });
+}, {});
+
+// 17. Suspensão: o iPad dorme no meio de uma gravação (o relógio do worker dá um salto de 90 s). O pong não
+//     pode dizer que a gravação está parada: o tempo dormido não conta (pulsos de 1 s, no máximo 2 s por vez).
+await bloco('suspensao: o tempo dormido nao conta como parado', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await importar(pagina, EXEMPLO);
+  await abrirPrimeiro(pagina);
+  await resumoDaTela(pagina);
+  await testeDoWorker(pagina, { atrasoMs: 4000 });
+  await pagina.locator('label.rotulo-campo input.campo').fill('Obra Dormida');
+  await pagina.click('button:has-text("Renomear")');
+  await esperarRodape(pagina, 'Guardando…', 3_000);
+  await testeDoWorker(pagina, { saltarRelogioMs: 90_000 });
+  await pagina.waitForTimeout(1_500);
+  const pong = await pagina.evaluate(() => new Promise((ok) => {
+    const worker = window.__workers.at(-1);
+    const ouvir = (evento) => {
+      if (evento.data?.tipo !== 'pong' || evento.data.id !== 434343) return;
+      worker.removeEventListener('message', ouvir);
+      ok({ ocupado: evento.data.ocupadoHaMs });
+    };
+    worker.addEventListener('message', ouvir);
+    worker.postMessage({ tipo: 'ping', id: 434343 });
+    setTimeout(() => ok(null), 3_000);
+  }));
+  confere(pong !== null && pong.ocupado > 0, `suspensao: a gravação ainda roda (pong: ${pong?.ocupado} ms)`);
+  confere(pong !== null && pong.ocupado < 10_000, `suspensao: o pong não conta o tempo dormido (${pong?.ocupado} ms, salto de 90 s)`);
+  await esperarRodape(pagina, 'Guardado só neste iPad', 30_000);
+  confere(!(await pagina.locator('body').innerText()).includes('parado'), 'suspensao: nenhum aviso de armazenamento parado');
+  await testeDoWorker(pagina, { atrasoMs: 0 });
+}, {});
+
+// 18. Posse atrasada que vence: a aba B pega o lock e a posse demora 70 s. O prazo da posse é de 60 s, contado
+//     de quando o worker começa; a página confere a cada 5 s, então desiste no tique de 65 s. Ela manda
+//     `desistir`, e o worker solta a posse nesse momento. A aba C abre o projeto para escrever, em vez de
+//     ficar só de leitura por causa da posse presa (sem `desistir`, a posse só voltaria aos 70 s, e nunca
+//     para a aba C, que a pediria antes).
+await bloco('posse atrasada que vence: a outra janela escreve depois', async (contexto, erros) => {
+  const a = await paginaNova(contexto, erros);
+  await importar(a, EXEMPLO);
+  await abrirPrimeiro(a);
+  await resumoDaTela(a);
+  await fecharAba(a, 'exemplo-v22');
+
+  const b = await paginaNova(contexto, erros);
+  await testeDoWorker(b, { atrasoPosseMs: 70_000 });
+  await abrirPrimeiro(b);
+  await b.waitForFunction(() => document.body.innerText.includes('não respondeu a tempo'), null, { timeout: 90_000 });
+  confere(true, 'posse atrasada: a aba B desiste no prazo da posse (60 s, no tique de 65 s)');
+
+  const c = await paginaNova(contexto, erros);
+  await abrirPrimeiro(c);
+  await c.waitForSelector('.resumo', { timeout: 30_000 });
+  confere((await c.locator('p.aviso:has-text("só leitura")').count()) === 0, 'posse atrasada: a aba C abre com a posse de escrita (B desistiu)');
+  confere((await c.locator('button:has-text("Renomear")').count()) === 1, 'posse atrasada: a aba C pode renomear');
+}, {});
+
+// Os nomes das travas (Web Locks) que o navegador segura agora nesta origem: é o que vale de verdade.
+async function travasSeguradas(pagina) {
+  return pagina.evaluate(async () => (await navigator.locks.query()).held.map((trava) => trava.name));
+}
+
+// Manda uma mensagem direto ao worker da página, sem passar pela tela.
+async function mandarAoWorker(pagina, mensagem) {
+  await pagina.evaluate((m) => window.__workers.at(-1).postMessage(m), mensagem);
+}
+
+// Guarda, daqui em diante, todas as mensagens que o worker da página manda (em `window.__mensagens`).
+async function gravarMensagensDoWorker(pagina) {
+  await pagina.evaluate(() => {
+    window.__mensagens = [];
+    window.__workers.at(-1).addEventListener('message', (evento) => window.__mensagens.push(evento.data));
+  });
+}
+
+// Espera o worker responder ao pedido `id` com `tipo`, olhando as mensagens gravadas (assim a resposta que
+// chegou antes da espera também conta). `null` se não respondeu no limite.
+async function esperarResposta(pagina, id, tipo, limiteMs = 15_000) {
+  return pagina.evaluate(
+    ({ id, tipo, limiteMs }) =>
+      new Promise((ok) => {
+        const inicio = performance.now();
+        const olhar = () => {
+          const achada = window.__mensagens.find((m) => m?.id === id && m?.tipo === tipo);
+          if (achada) return ok(achada);
+          if (performance.now() - inicio >= limiteMs) return ok(null);
+          setTimeout(olhar, 50);
+        };
+        olhar();
+      }),
+    { id, tipo, limiteMs },
+  );
+}
+
+// 19. `desistir` só solta o que o próprio pedido pegou. Os pedidos vão direto ao worker, com ids altos
+//     (900000 para cima), e a trava é conferida no navigator.locks.query().
+//     (a) uma reserva pega `livre-x` (exemplo-v22 está aberto nesta aba): o desistir solta `livre-x` e deixa
+//         `exemplo-v22`, que é de outro pedido;
+//     (b) uma posse de exemplo-v22 (já aberto) atrasada: o desistir no meio não solta a trava dele;
+//     (c) uma posse na fila atrás de uma gravação de 3 s: o desistir faz o pedido nem começar (nenhum
+//         `comecou` dele, nenhuma trava).
+await bloco('desistir so solta o que o pedido pegou', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await importar(pagina, EXEMPLO);
+  await abrirPrimeiro(pagina);
+  await resumoDaTela(pagina);
+  await gravarMensagensDoWorker(pagina);
+
+  // (a)
+  await mandarAoWorker(pagina, { tipo: 'reservar', id: 900001, candidatos: ['exemplo-v22', 'livre-x'] });
+  const reservado = await esperarResposta(pagina, 900001, 'reservado');
+  confere(reservado?.base === 'livre-x', `desistir (a): a reserva pegou livre-x (${reservado?.base})`);
+  const antes = await travasSeguradas(pagina);
+  confere(antes.includes('axiordos:livre-x'), 'desistir (a): antes do desistir, livre-x está presa');
+  await mandarAoWorker(pagina, { tipo: 'desistir', id: 900001 });
+  await pagina.waitForTimeout(300);
+  const depois = await travasSeguradas(pagina);
+  confere(!depois.includes('axiordos:livre-x'), 'desistir (a): depois do desistir, livre-x foi solta');
+  confere(depois.includes('axiordos:exemplo-v22'), 'desistir (a): exemplo-v22 (aberto, de outro pedido) segue presa');
+
+  // (b)
+  await testeDoWorker(pagina, { atrasoPosseMs: 3000 });
+  await mandarAoWorker(pagina, { tipo: 'posse', id: 900002, base: 'exemplo-v22', carregar: false });
+  await pagina.waitForTimeout(800);
+  await mandarAoWorker(pagina, { tipo: 'desistir', id: 900002 });
+  await pagina.waitForTimeout(3000);
+  confere(
+    (await travasSeguradas(pagina)).includes('axiordos:exemplo-v22'),
+    'desistir (b): a posse atrasada de exemplo-v22 não solta a trava que a aba já tinha',
+  );
+  await testeDoWorker(pagina, { atrasoPosseMs: 0 });
+
+  // (c)
+  await testeDoWorker(pagina, { atrasoMs: 3000 });
+  await mandarAoWorker(pagina, { tipo: 'op', n: 910, operacao: 'apagar', nome: 'nao-existe.axarq' });
+  await mandarAoWorker(pagina, { tipo: 'posse', id: 900003, base: 'fila-y', carregar: false });
+  await mandarAoWorker(pagina, { tipo: 'desistir', id: 900003 });
+  await pagina.waitForTimeout(4000);
+  await testeDoWorker(pagina, { atrasoMs: 0 });
+  const mensagens = await pagina.evaluate(() => window.__mensagens);
+  confere(mensagens.some((m) => m.tipo === 'feito' && m.n === 910), 'desistir (c): a gravação da frente terminou');
+  confere(!mensagens.some((m) => m.id === 900003), 'desistir (c): a posse na fila não começou nem respondeu (nenhum comecou)');
+  confere(!(await travasSeguradas(pagina)).includes('axiordos:fila-y'), 'desistir (c): nenhuma trava para fila-y');
+}, {});
+
+// 20. `desistir` no meio da promoção de temporários: o `move` roda com a posse, e a trava só sai depois dele.
+//     O temporário do projeto `promo-x` existe sem o definitivo, então a posse com `carregar` o promove; a
+//     mensagem de teste `atrasoPromocaoMs` segura o move, e o desistir chega antes de ele terminar.
+await bloco('desistir no meio da promocao: a trava fica ate o move acabar', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await escreverNoOpfs(pagina, 'promo-x.axarq.tmp', 'conteudo do temporario');
+  await testeDoWorker(pagina, { atrasoPromocaoMs: 3000 });
+  await mandarAoWorker(pagina, { tipo: 'posse', id: 920001, base: 'promo-x', carregar: true });
+  await pagina.waitForTimeout(800);
+  await mandarAoWorker(pagina, { tipo: 'desistir', id: 920001 });
+  await pagina.waitForTimeout(500);
+  confere(
+    (await travasSeguradas(pagina)).includes('axiordos:promo-x'),
+    'promocao: o desistir no meio do move não solta a trava (ainda promovendo)',
+  );
+  await pagina.waitForTimeout(3500);
+  confere(
+    !(await travasSeguradas(pagina)).includes('axiordos:promo-x'),
+    'promocao: a trava é solta quando o move acaba',
+  );
+  const nomes = await nomesNoOpfs(pagina);
+  confere(nomes.includes('promo-x.axarq') && !nomes.includes('promo-x.axarq.tmp'), `promocao: o temporário virou o definitivo (${nomes.join(', ')})`);
+  await testeDoWorker(pagina, { atrasoPromocaoMs: 0 });
+}, {});
+
+// 21. `reservar` que falha depois de pegar a trava do candidato (mensagem de teste `falharReserva`): a trava
+//     volta, e não fica presa nesta aba.
+await bloco('reservar que falha depois de pegar a posse: a trava nao fica presa', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await gravarMensagensDoWorker(pagina);
+  await testeDoWorker(pagina, { falharReserva: 1 });
+  await mandarAoWorker(pagina, { tipo: 'reservar', id: 930001, candidatos: ['reserva-w'] });
+  const falha = await esperarResposta(pagina, 930001, 'falha');
+  confere(falha !== null, 'reservar com falha: o worker responde falha');
+  await pagina.waitForTimeout(300);
+  confere(
+    !(await travasSeguradas(pagina)).includes('axiordos:reserva-w'),
+    'reservar com falha: a trava do candidato foi solta',
+  );
+}, {});
 
 await navegador.close();
 servidor.close();

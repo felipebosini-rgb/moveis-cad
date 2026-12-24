@@ -25,7 +25,7 @@ use arquivo::{
 use leptos::prelude::*;
 use leptos::reactive::owner::LocalStorage;
 use leptos::task::spawn_local;
-use modelo::{Historico, Id, Nivel, Parede, Projeto, Registro};
+use modelo::{Historico, Id, Nivel, Parede, PontoPlanta, Projeto, Registro};
 
 use crate::abertos;
 use crate::abrir::LIMITES_IPAD;
@@ -105,6 +105,30 @@ pub struct CroquiSinais {
 pub struct AvisoDaFolha {
     pub numero: u64,
     pub texto: String,
+    /// O gesto da caneta que o aviso comenta: a faixa oferece "Era parede" enquanto a revisão for a dele.
+    pub gesto: Option<GestoDesfazivel>,
+}
+
+/// O traço da caneta, com o que o croqui usou para lê-lo: o nível da folha, a tolerância e o encaixe do zoom do
+/// momento. O "Era parede" cria as paredes com isto, não com o zoom de agora (mesma parede que sairia no gesto).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TracoDoGesto {
+    pub pontos: Vec<PontoPlanta>,
+    pub nivel: Option<Id<Nivel>>,
+    pub tolerancia: f64,
+    pub encaixe: f64,
+}
+
+/// Um gesto da caneta que "Era parede" pode desfazer: a revisão do projeto depois dele (o botão só vale nela), o
+/// traço (ver `TracoDoGesto`), e se o gesto deixou um passo no histórico (porta, janela ou apagar; a recusa não
+/// deixa, e o "Era parede" só cria as paredes). `apagou`: o gesto foi apagar, e a faixa diz que nada foi apagado
+/// quando nenhuma parede nasce.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GestoDesfazivel {
+    pub rev: u64,
+    pub traco: TracoDoGesto,
+    pub passo: bool,
+    pub apagou: bool,
 }
 
 /// Em que pé está a aba.
@@ -1478,11 +1502,24 @@ fn com_historico<T>(ctx: Ctx, id: u64, f: impl FnOnce(&Historico) -> T) -> Optio
 /// tem um número, e o timer só apaga o aviso que ainda é o mesmo. Uma falha que está na faixa não é trocada:
 /// ela fica na sua própria linha (`CroquiSinais::falha`), e a informação aparece abaixo dela.
 pub fn avisar_folha(ctx: Ctx, id: u64, texto: String) {
+    mostrar_aviso(ctx, id, texto, None);
+}
+
+/// Como `avisar_folha`, e com o gesto que o aviso comenta (ver `GestoDesfazivel`).
+pub fn avisar_gesto(ctx: Ctx, id: u64, texto: String, gesto: GestoDesfazivel) {
+    mostrar_aviso(ctx, id, texto, Some(gesto));
+}
+
+fn mostrar_aviso(ctx: Ctx, id: u64, texto: String, gesto: Option<GestoDesfazivel>) {
     let Some(sinais) = sinais_do_croqui(ctx, id) else {
         return;
     };
     let numero = novo_id(ctx);
-    sinais.aviso.set(Some(AvisoDaFolha { numero, texto }));
+    sinais.aviso.set(Some(AvisoDaFolha {
+        numero,
+        texto,
+        gesto,
+    }));
     depois_de_ms(AVISO_DA_FOLHA_MS, move || {
         let ainda_o_mesmo = sinais
             .aviso
@@ -1502,7 +1539,11 @@ pub fn avisar_falha(ctx: Ctx, id: u64, texto: String) {
         return;
     };
     let numero = novo_id(ctx);
-    sinais.falha.set(Some(AvisoDaFolha { numero, texto }));
+    sinais.falha.set(Some(AvisoDaFolha {
+        numero,
+        texto,
+        gesto: None,
+    }));
 }
 
 /// O aparelho parou de guardar (a fila não anda mais). Aparece uma vez como falha: a folha pode ser montada de

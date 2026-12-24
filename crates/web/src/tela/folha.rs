@@ -19,7 +19,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Element, KeyboardEvent, PointerEvent, ResizeObserver};
 
 use super::Ctx;
-use super::abas::{self, CroquiSinais};
+use super::abas::{self, CroquiSinais, GestoDesfazivel, TracoDoGesto};
 use super::painel::{Acao as AcaoDoPainel, Painel, Quando, barra_de_ferramentas, painel_view};
 use crate::croqui_tela::{
     self as ct, Acao, Camera, CampoDeValor, CotaDaTela, Entrada, Ferramenta, OpcaoDeNivel, Quadro,
@@ -251,7 +251,7 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
             let aberto = t.painel.with_untracked(|p| match p {
                 Some(Painel::Medida { pergunta, .. }) => pergunta.is_none(),
                 Some(Painel::Abertura { .. }) => true,
-                Some(Painel::Apagar { .. } | Painel::Parede { .. }) => true,
+                Some(Painel::Apagar { .. } | Painel::Parede { .. } | Painel::Ajuda) => true,
                 _ => false,
             });
             if !aberto {
@@ -272,6 +272,13 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
             let Some(acao) = ct::tecla_do_teclado(&ev.key()) else {
                 return;
             };
+            // A ajuda só responde a Esc (que a fecha): Enter e os dígitos são de um painel com campo.
+            let ajuda = t
+                .painel
+                .with_untracked(|p| matches!(p, Some(Painel::Ajuda)));
+            if ajuda && !matches!(acao, ct::AcaoDoTeclado::Cancelar) {
+                return;
+            }
             ev.prevent_default();
             match acao {
                 ct::AcaoDoTeclado::Valor(tecla) => executar(&t, AcaoDoPainel::Tecla(tecla)),
@@ -289,6 +296,8 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
     };
     // Guardado num `StoredValue` local: as closures reativas da view não podem carregar um `Rc` direto.
     let quando = StoredValue::new_local(quando);
+    // O mesmo para o botão "Era parede" da faixa, que precisa do trabalho da folha.
+    let era = StoredValue::new_local(trabalho.clone());
     // A rolagem do miolo do painel, guardada num `StoredValue` local pelo mesmo motivo (o `Rc` não entra em closure reativa).
     let rolagem_do_painel = StoredValue::new_local(Rc::clone(&rolagem));
 
@@ -469,6 +478,22 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                     }
                 }}
                 {move || {
+                    let quando = quando.get_value();
+                    let aberto = painel.with(|p| matches!(p, Some(Painel::Ajuda)));
+                    view! {
+                        <button
+                            type="button"
+                            class="botao secundario ajuda-botao"
+                            aria-pressed=if aberto { "true" } else { "false" }
+                            aria-label="Como desenhar"
+                            title="Como desenhar"
+                            on:click=move |_| quando(AcaoDoPainel::AbrirAjuda)
+                        >
+                            "?"
+                        </button>
+                    }
+                }}
+                {move || {
                     let _ = rev.get();
                     let pendentes = abas::alteracoes_pendentes(ctx, t_salvar_id);
                     (!abas::somente_leitura(ctx, t_salvar_id)).then(|| {
@@ -499,13 +524,32 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                             </div>
                         }
                     })}
-                    {move || s.aviso.get().map(|aviso| {
-                        view! {
-                            <div class="faixa-folha" role="status">
-                                <span>{aviso.texto}</span>
-                            </div>
-                        }
-                    })}
+                    {move || {
+                        let atual = rev.get();
+                        let nivel = s.nivel.get();
+                        s.aviso.get().map(|aviso| {
+                            // "Era parede" só enquanto a revisão e o nível são os do gesto (ver `ct::era_parede_vale`).
+                            let gesto = aviso.gesto.clone().filter(|g| {
+                                ct::era_parede_vale(g.rev, atual, g.traco.nivel, nivel)
+                            });
+                            view! {
+                                <div class="faixa-folha" role="status">
+                                    <span>{aviso.texto}</span>
+                                    {gesto.map(|g| {
+                                        view! {
+                                            <button
+                                                type="button"
+                                                class="faixa-acao"
+                                                on:click=move |_| era.with_value(|t| era_parede(t, g.clone()))
+                                            >
+                                                "Era parede"
+                                            </button>
+                                        }
+                                    })}
+                                </div>
+                            }
+                        })
+                    }}
                 </div>
                 <svg
                     class="folha"
@@ -643,14 +687,20 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                             s.altura.get(),
                             posicao.get(),
                             rolagem_do_painel.get_value(),
+                            s.nivel.get(),
                         )
                     })
                 }}
                 {move || {
                     let _ = rev.get();
                     let vazio = abas::ler(ctx, id, |p, _| p.paredes().is_empty()).unwrap_or(false);
-                    vazio.then(|| view! {
-                        <p class="dica-folha">{ct::texto_da_dica(s.dedo.get())}</p>
+                    // Com um painel aberto, a dica sai: a ajuda tapava metade dela (S6).
+                    let com_painel = painel.with(|p| p.is_some());
+                    (vazio && !com_painel).then(|| view! {
+                        <p class="dica-folha">
+                            {ct::texto_da_dica(s.dedo.get())}
+                            <span class="dica-linha">{ct::TEXTO_DOS_GESTOS}</span>
+                        </p>
                     })
                 }}
             </div>
@@ -826,8 +876,8 @@ fn agendar_tinta(t: &Trabalho) {
     }
 }
 
-/// O traço vira parede: `editar` com `criar_paredes`. Recusa ou aviso aparecem na faixa da folha. Com outra
-/// ferramenta que não a Parede, o traço não cria nada: a faixa diz em que parede tocar.
+/// O traço da ferramenta Parede vira o que `croqui::gestos::reconhecer` diz: parede, porta, janela ou apagar.
+/// Com outra ferramenta, o traço não cria nada: a faixa diz em que parede tocar. Só leitura avisa antes de tudo.
 fn concluir_traco(t: &Trabalho, mundo: Vec<PontoPlanta>) {
     let ferramenta = t.ferramenta.get_untracked();
     if ferramenta != Ferramenta::Parede {
@@ -837,43 +887,191 @@ fn concluir_traco(t: &Trabalho, mundo: Vec<PontoPlanta>) {
         abas::avisar_folha(t.ctx, t.id, aviso.to_owned());
         return;
     }
+    if abas::somente_leitura(t.ctx, t.id) {
+        abas::avisar_folha(t.ctx, t.id, abas::SO_LEITURA.to_owned());
+        return;
+    }
     let camera = t.s.camera.get_untracked();
     let tolerancia = ct::tolerancia_mm(camera.px_por_mm);
     let encaixe = ct::encaixe_mm(camera.px_por_mm);
+    let nivel = nivel_da_folha(t);
+    let gesto = abas::ler(t.ctx, t.id, |p, _| {
+        croqui::gestos::reconhecer(p, nivel, &mundo, tolerancia, encaixe)
+    })
+    .unwrap_or(croqui::gestos::Gesto::Parede);
+    // O traço com o nível, a tolerância e o encaixe do momento: o "Era parede" usa estes, não os de depois.
+    let traco = TracoDoGesto {
+        pontos: mundo,
+        nivel: t.s.nivel.get_untracked(),
+        tolerancia,
+        encaixe,
+    };
+    match gesto {
+        croqui::gestos::Gesto::Parede => match criar_traco(t, &traco) {
+            Ok(avisos) => {
+                if !avisos.is_empty() {
+                    abas::avisar_folha(t.ctx, t.id, avisos.join(" "));
+                }
+            }
+            Err(motivo) => abas::avisar_folha(t.ctx, t.id, motivo),
+        },
+        croqui::gestos::Gesto::Porta { .. } | croqui::gestos::Gesto::Janela { .. } => {
+            abrir_gesto(t, nivel, &gesto, traco)
+        }
+        croqui::gestos::Gesto::Apagar { item } => {
+            // O painel do apagar abre do lado oposto ao centro do traço, como o da abertura por toque.
+            posicionar(t, centro_do_traco_na_tela(t, &traco.pontos));
+            apagar_ou_perguntar(t, item, Some(traco))
+        }
+    }
+}
+
+/// O centro da caixa do traço, na tela (para pôr o painel do lado oposto ao traço).
+fn centro_do_traco_na_tela(t: &Trabalho, pontos: &[PontoPlanta]) -> Ponto {
+    let (x0, x1, y0, y1) = pontos.iter().fold(
+        (
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ),
+        |(x0, x1, y0, y1), p| (x0.min(p.x), x1.max(p.x), y0.min(p.y), y1.max(p.y)),
+    );
+    let centro = PontoPlanta::novo((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    t.s.camera
+        .get_untracked()
+        .para_tela(centro, t.tela.get_untracked())
+}
+
+/// O traço vira paredes (`editar` com `criar_paredes`), com o nível, a tolerância e o encaixe do próprio traço.
+/// `Err` é o motivo do croqui. `Ok` traz os avisos da criação, e a folha passa ao nível da parede nova.
+fn criar_traco(t: &Trabalho, traco: &TracoDoGesto) -> Result<Vec<String>, String> {
     let onde = Onde {
         ambiente: None,
-        nivel: t.s.nivel.get_untracked(),
+        nivel: traco.nivel,
     };
     let pincel = Pincel {
         espessura: t.s.espessura.get_untracked(),
         altura: t.s.altura.get_untracked(),
         fase: Fase::Existente,
     };
-    let resultado = abas::editar(t.ctx, t.id, |projeto, do_croqui| {
+    let mundo = traco.pontos.clone();
+    let (tolerancia, encaixe) = (traco.tolerancia, traco.encaixe);
+    let feito = abas::editar(t.ctx, t.id, |projeto, do_croqui| {
         let (feito, registro) = croqui::criar::criar_paredes(
             projeto, &mundo, tolerancia, encaixe, onde, &pincel, do_croqui,
         )?;
         do_croqui.extend(feito.paredes.iter().copied());
         Ok((feito, registro))
+    })?;
+    // Depois do primeiro traço, o nível escolhido é o da parede criada.
+    if let Some(primeira) = feito.paredes.first().copied() {
+        let nivel = abas::ler(t.ctx, t.id, |p, _| {
+            ct::nivel_da_parede_na_folha(p, primeira)
+        })
+        .flatten();
+        if nivel.is_some() {
+            t.s.nivel.set(nivel);
+        }
+    }
+    Ok(feito.avisos)
+}
+
+/// Porta ou janela pelo gesto (`croqui::gestos::inserir`), numa edição só. O painel da abertura abre do lado que
+/// não a cobre, como no toque; a faixa diz a frase devolvida e oferece "Era parede". Recusa: o motivo na faixa,
+/// nada muda, e a faixa também oferece "Era parede" (que então só cria as paredes).
+fn abrir_gesto(t: &Trabalho, nivel: Id<Nivel>, gesto: &croqui::gestos::Gesto, traco: TracoDoGesto) {
+    let centro = match gesto {
+        croqui::gestos::Gesto::Porta { centro, .. }
+        | croqui::gestos::Gesto::Janela { centro, .. } => *centro,
+        croqui::gestos::Gesto::Parede | croqui::gestos::Gesto::Apagar { .. } => return,
+    };
+    let feito = abas::editar(t.ctx, t.id, |p, _| {
+        croqui::gestos::inserir(p, nivel, gesto, Fase::Existente)
+            .map(|(id, frase, registro)| ((id, frase), registro))
     });
-    match resultado {
-        Ok(feito) => {
-            // Depois do primeiro traço, o nível escolhido é o da parede criada.
-            if let Some(primeira) = feito.paredes.first().copied() {
-                let nivel = abas::ler(t.ctx, t.id, |p, _| {
-                    ct::nivel_da_parede_na_folha(p, primeira)
-                })
-                .flatten();
-                if nivel.is_some() {
-                    t.s.nivel.set(nivel);
-                }
-            }
-            if !feito.avisos.is_empty() {
-                abas::avisar_folha(t.ctx, t.id, feito.avisos.join(" "));
+    let rev = t.rev.get_untracked();
+    match feito {
+        Ok((id, frase)) => {
+            let ponto =
+                t.s.camera
+                    .get_untracked()
+                    .para_tela(centro, t.tela.get_untracked());
+            posicionar(t, ponto);
+            abrir_abertura(t, id);
+            let rev = t.rev.get_untracked();
+            abas::avisar_gesto(
+                t.ctx,
+                t.id,
+                frase,
+                GestoDesfazivel {
+                    rev,
+                    traco,
+                    passo: true,
+                    apagou: false,
+                },
+            );
+        }
+        Err(motivo) => abas::avisar_gesto(
+            t.ctx,
+            t.id,
+            motivo,
+            GestoDesfazivel {
+                rev,
+                traco,
+                passo: false,
+                apagou: false,
+            },
+        ),
+    }
+}
+
+/// Cria as paredes de um gesto lido errado (o passo dele, se houve, já se desfez). Se nenhuma parede nasce, a faixa
+/// diz `prefixo` (a frase do que saiu, se algo saiu) e o motivo do croqui.
+fn paredes_do_traco(t: &Trabalho, traco: &TracoDoGesto, prefixo: &str) {
+    let antes = t.rev.get_untracked();
+    t.s.aviso.set(None);
+    match criar_traco(t, traco) {
+        Ok(avisos) if t.rev.get_untracked() != antes => {
+            if !avisos.is_empty() {
+                abas::avisar_folha(t.ctx, t.id, avisos.join(" "));
             }
         }
-        Err(motivo) => abas::avisar_folha(t.ctx, t.id, motivo),
+        Ok(_) => abas::avisar_folha(
+            t.ctx,
+            t.id,
+            format!("{prefixo}Não há parede nova neste traço."),
+        ),
+        Err(motivo) => abas::avisar_folha(t.ctx, t.id, format!("{prefixo}{motivo}")),
     }
+}
+
+/// "Era parede": o gesto foi lido errado, e o traço vira parede com um toque. Um caminho só, para porta, janela e
+/// apagar: se o gesto deixou um passo, ele se desfaz (`desfazer`; nunca `refazer`), e o mesmo traço cria as
+/// paredes como um passo novo, com a tolerância e o encaixe do gesto. Só vale enquanto a revisão e o nível são os do
+/// gesto (ver `ct::era_parede_vale`).
+fn era_parede(t: &Trabalho, gesto: GestoDesfazivel) {
+    let antes = t.rev.get_untracked();
+    if !ct::era_parede_vale(
+        gesto.rev,
+        antes,
+        gesto.traco.nivel,
+        t.s.nivel.get_untracked(),
+    ) {
+        return;
+    }
+    if gesto.passo {
+        abas::desfazer(t.ctx, t.id);
+        // Se o desfazer não andou (a faixa já diz o motivo), não cria nada.
+        if t.rev.get_untracked() == antes {
+            return;
+        }
+    }
+    paredes_do_traco(
+        t,
+        &gesto.traco,
+        ct::frase_do_era_parede(gesto.apagou, gesto.passo),
+    );
 }
 
 /// Um toque na folha tira o foco de um botão, seletor ou campo que estava com ele. Assim o Enter que vier depois
@@ -1305,33 +1503,60 @@ fn abrir_parede(t: &Trabalho, id: Id<Parede>) {
     }));
 }
 
-/// Apaga direto se nada sai junto; senão abre a confirmação com o que sai.
-fn apagar_ou_perguntar(t: &Trabalho, item: Item) {
+/// Apaga direto se nada sai junto; senão abre a confirmação com o que sai. `traco` é o gesto da caneta que
+/// pediu o apagar (`None` pela ferramenta Apagar): ele leva a "Era parede" na faixa e no painel.
+fn apagar_ou_perguntar(t: &Trabalho, item: Item, traco: Option<TracoDoGesto>) {
     let vai = abas::ler(t.ctx, t.id, |p, _| croqui::itens::vai_junto(p, item)).unwrap_or_default();
     if ct::apagar_sem_perguntar(&vai) {
-        apagar_item(t, item);
+        apagar_item(t, item, traco);
     } else {
         zerar_rolagem(t);
         t.painel.set(Some(Painel::Apagar {
             rev: t.rev.get_untracked(),
             item,
             frases: ct::frases_do_apagar(&vai),
+            traco,
         }));
     }
 }
 
-/// Apaga a parede ou a abertura (`croqui::itens::apagar`), numa edição só. Os avisos vão para a faixa.
-fn apagar_item(t: &Trabalho, item: Item) {
+/// Apaga a parede ou a abertura (`croqui::itens::apagar`), numa edição só. Os avisos vão para a faixa. Pelo
+/// gesto (`traco` é `Some`), a faixa diz "Parede apagada." (ou a abertura) e oferece "Era parede".
+fn apagar_item(t: &Trabalho, item: Item, traco: Option<TracoDoGesto>) {
+    // O tipo se lê antes de apagar: depois, a abertura já não está no projeto.
+    let tipo = abas::ler(t.ctx, t.id, |p, _| match item {
+        Item::Parede(_) => None,
+        Item::Abertura(id) => p.aberturas().obter(id).map(|a| a.tipo),
+    })
+    .flatten();
     // A parede apagada continua sendo "desenhada nesta sessão" (o conjunto `dc` não muda): apagar e desfazer
     // não pode mudar a origem dela.
     let feito = abas::editar(t.ctx, t.id, |p, _| croqui::itens::apagar(p, item));
     t.painel.set(None);
     match feito {
-        Ok(apagado) => {
-            if !apagado.avisos.is_empty() {
-                abas::avisar_folha(t.ctx, t.id, apagado.avisos.join(" "));
+        Ok(apagado) => match traco {
+            Some(traco) => {
+                let mut partes = vec![ct::frase_do_apagado(tipo).to_owned()];
+                partes.extend(apagado.avisos);
+                let rev = t.rev.get_untracked();
+                abas::avisar_gesto(
+                    t.ctx,
+                    t.id,
+                    partes.join(" "),
+                    GestoDesfazivel {
+                        rev,
+                        traco,
+                        passo: true,
+                        apagou: true,
+                    },
+                );
             }
-        }
+            None => {
+                if !apagado.avisos.is_empty() {
+                    abas::avisar_folha(t.ctx, t.id, apagado.avisos.join(" "));
+                }
+            }
+        },
         Err(motivo) => abas::avisar_folha(t.ctx, t.id, motivo),
     }
 }
@@ -1526,14 +1751,38 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
             }
         }),
         AcaoDoPainel::Apagar => match t.painel.get_untracked() {
-            Some(Painel::Parede { id, .. }) => apagar_ou_perguntar(t, Item::Parede(id)),
-            Some(Painel::Abertura { id, .. }) => apagar_ou_perguntar(t, Item::Abertura(id)),
+            Some(Painel::Parede { id, .. }) => apagar_ou_perguntar(t, Item::Parede(id), None),
+            Some(Painel::Abertura { id, .. }) => apagar_ou_perguntar(t, Item::Abertura(id), None),
             _ => {}
         },
         AcaoDoPainel::ConfirmarApagar => {
-            if let Some(Painel::Apagar { item, .. }) = t.painel.get_untracked() {
-                apagar_item(t, item);
+            if let Some(Painel::Apagar { item, traco, .. }) = t.painel.get_untracked() {
+                apagar_item(t, item, traco);
             }
+        }
+        // O apagar da caneta ainda não mudou nada: "Era parede" só fecha a pergunta e cria as paredes.
+        AcaoDoPainel::EraParede => {
+            if let Some(Painel::Apagar {
+                traco: Some(traco), ..
+            }) = t.painel.get_untracked()
+            {
+                t.painel.set(None);
+                paredes_do_traco(t, &traco, ct::frase_do_era_parede(true, false));
+            }
+        }
+        AcaoDoPainel::AbrirAjuda => {
+            zerar_rolagem(t);
+            t.posicao.set(ct::PosicaoDoPainel {
+                esquerda: false,
+                em_cima: false,
+            });
+            t.painel.update(|p| {
+                *p = if matches!(p, Some(Painel::Ajuda)) {
+                    None
+                } else {
+                    Some(Painel::Ajuda)
+                };
+            });
         }
         AcaoDoPainel::TrocarDobradica => virar(t, true, false),
         AcaoDoPainel::OutroLado => virar(t, false, true),
@@ -1634,7 +1883,7 @@ fn tocar(t: &Trabalho, ponto: Ponto) {
         Ferramenta::Apagar => {
             if let Some(item) = item_sob(t, nivel, mundo, raio) {
                 posicionar(t, ponto);
-                apagar_ou_perguntar(t, item);
+                apagar_ou_perguntar(t, item, None);
             }
         }
     }

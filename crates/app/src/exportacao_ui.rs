@@ -19,7 +19,7 @@ use catalogo::CatalogoDaEmpresa;
 use catalogo::empresa::{SISTEMA_MARCENARIA_APP, chave_do_sistema, e_marcenaria_app};
 use editor::{ErroEdicao, ResumoDosCodigos, Sessao};
 use fabricacao::ArquivoDeMaquina;
-use fabricacao::perfil::{ErroPerfil, FitaComo, Perfil, SeparadorColunas};
+use fabricacao::perfil::{ErroPerfil, FitaComo, Perfil, SeparadorColunas, SituacaoDoTeste};
 use fabricacao::perfis_da_empresa::{CatalogoDePerfis, ErroCatalogo};
 use fabricacao::sessao_de_exportacao::{
     LinhaDaTela, Motivo, ResultadoDaExportacao, SessaoDeExportacao,
@@ -29,6 +29,7 @@ use modelo::{Medida, Projeto};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::arquivo_ui::Ctx;
+use crate::catalogo_ui::data_para_tela;
 use crate::{
     EdicaoPerfil, Estado, Exportacao, Janela, LinhaExportacao, caminho_ui, configuracao_disco,
     maquina_ui,
@@ -415,6 +416,87 @@ pub(crate) fn texto_do_erro_do_catalogo(e: &ErroCatalogo) -> String {
     }
 }
 
+/// Recusa de marcar ou tirar a marca de teste de um perfil de fábrica.
+const RECUSA_DE_FABRICA_NA_MARCA: &str =
+    "Perfil de fábrica não pode ser marcado: duplique-o e marque a cópia.";
+
+/// A frase do teste marcado, igual na linha e no editor.
+fn texto_do_teste_marcado(t: &SituacaoDoTeste) -> String {
+    format!(
+        "Testado no destino em {} por {}: {}",
+        data_para_tela(&t.data),
+        t.quem,
+        t.texto
+    )
+}
+
+/// A linha do teste no destino, na lista de perfis. Vazia com a lista desligada e quando não há
+/// marca nem pontos para conferir.
+pub fn linha_do_teste(p: &Perfil) -> String {
+    if !p.identificacao.saidas.lista {
+        return String::new();
+    }
+    if let Some(t) = &p.situacao_do_teste {
+        return texto_do_teste_marcado(t);
+    }
+    if p.conferir_no_destino.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Não testado no destino: {} para conferir antes de mandar. Veja em \"Editar perfil\".",
+        plural(p.conferir_no_destino.len(), "ponto", "pontos")
+    )
+}
+
+/// O teste no destino no editor: a marca, ou os pontos para conferir em uma linha cada.
+pub fn detalhe_do_teste(p: &Perfil) -> String {
+    if !p.identificacao.saidas.lista {
+        return String::new();
+    }
+    if let Some(t) = &p.situacao_do_teste {
+        return texto_do_teste_marcado(t);
+    }
+    if p.conferir_no_destino.is_empty() {
+        return "Ninguém marcou um teste no destino para este perfil.".to_owned();
+    }
+    let mut linhas = vec![
+        "Não testado no destino. Confira no programa da central antes de mandar o pedido:"
+            .to_owned(),
+    ];
+    linhas.extend(
+        p.conferir_no_destino
+            .iter()
+            .map(|ponto| format!("• {ponto}")),
+    );
+    linhas.join("\n")
+}
+
+/// O que a tela diz depois de copiar. O aviso de "não testado" só sai quando o perfil não tem
+/// marca e tem pontos para conferir.
+fn texto_da_copia(linhas: usize, testado_ou_sem_pontos: bool) -> String {
+    let mut t = format!(
+        "{}: cole no programa da central com Ctrl+V.",
+        plural(linhas, "linha copiada", "linhas copiadas")
+    );
+    if !testado_ou_sem_pontos {
+        t.push_str(
+            " Este perfil ainda não foi testado no destino: veja o que conferir em \"Editar perfil\".",
+        );
+    }
+    t
+}
+
+/// O aviso depois de salvar o perfil: as brocas lidas e, se a marca de teste saiu, o porquê.
+fn texto_do_perfil_salvo(brocas: &str, tirou_a_marca: bool) -> String {
+    let mut t = format!("Perfil salvo. Brocas lidas: {brocas}.");
+    if tirou_a_marca {
+        t.push_str(
+            " A marca de teste no destino saiu, porque o que a lista escreve mudou: importe de novo na central e marque outra vez.",
+        );
+    }
+    t
+}
+
 // ------------------------------------------------------------------------------------------
 // Estado da tela.
 // ------------------------------------------------------------------------------------------
@@ -531,15 +613,18 @@ impl TelaDeExportacao {
     }
 
     /// Avisos sobre arquivos de perfil que não puderam ser lidos.
+    /// Os avisos (perfil da empresa que levou outro nome) vêm primeiro, depois os arquivos ignorados.
     pub fn problemas_do_catalogo(&self) -> Option<String> {
+        let mut partes: Vec<String> = self.catalogo.avisos().to_vec();
         let p = self.catalogo.problemas();
-        (!p.is_empty()).then(|| {
+        if !p.is_empty() {
             let itens: Vec<String> = p
                 .iter()
                 .map(|x| format!("{}: {}", x.arquivo, x.mensagem))
                 .collect();
-            format!("Perfis ignorados: {}", itens.join("; "))
-        })
+            partes.push(format!("Perfis ignorados: {}", itens.join("; ")));
+        }
+        (!partes.is_empty()).then(|| partes.join(" "))
     }
 
     pub fn escolher(&mut self, indice: usize) -> Result<(), String> {
@@ -712,6 +797,74 @@ impl TelaDeExportacao {
         let primeiro = self.catalogo.todos()[0].clone();
         self.usar(primeiro)?;
         Ok(self.gravar().err())
+    }
+
+    /// Copia as linhas da lista para colar no programa da central. Devolve o texto (vazio quando não
+    /// copiou) e diz em `resultado` quantas linhas saíram, ou por que não saíram.
+    pub fn copiar_linhas(&mut self, projeto: &Projeto) -> String {
+        match self.sessao.linhas_para_colar(projeto) {
+            Ok(c) => {
+                let p = self.perfil();
+                let testado_ou_sem_pontos =
+                    p.situacao_do_teste.is_some() || p.conferir_no_destino.is_empty();
+                self.resultado = texto_da_copia(c.linhas, testado_ou_sem_pontos);
+                c.texto
+            }
+            Err(e) => {
+                self.resultado = format!("As linhas não foram copiadas: {e}.");
+                String::new()
+            }
+        }
+    }
+
+    /// (aparece, vale): o botão "Copiar linhas" aparece com a saída Lista ligada e vale quando a
+    /// exportação pode sair agora (as mesmas travas de [`exportar`](Self::exportar)).
+    pub fn copia(&self, projeto: &Projeto) -> (bool, bool) {
+        let aparece = self.perfil().identificacao.saidas.lista;
+        let vale = aparece
+            && self
+                .sessao
+                .pode_exportar(projeto)
+                .is_ok_and(|l| l.saidas.lista);
+        (aparece, vale)
+    }
+
+    /// Marca no perfil atual (só da empresa) quem testou no destino, o que foi visto e a data
+    /// (`AAAA-MM-DD`). O `Option` é o aviso de gravação, como nas outras ações.
+    pub fn marcar_teste(
+        &mut self,
+        quem: &str,
+        o_que: &str,
+        data: &str,
+    ) -> Result<Option<String>, String> {
+        if self.perfil_e_de_fabrica() {
+            return Err(RECUSA_DE_FABRICA_NA_MARCA.to_owned());
+        }
+        if quem.trim().is_empty() {
+            return Err("Diga quem testou.".to_owned());
+        }
+        if o_que.trim().is_empty() {
+            return Err("Diga o que foi testado e o que a central mostrou.".to_owned());
+        }
+        let mut perfil = self.sessao.perfil().clone();
+        perfil.situacao_do_teste = Some(SituacaoDoTeste {
+            texto: o_que.trim().to_owned(),
+            data: data.to_owned(),
+            quem: quem.trim().to_owned(),
+        });
+        let antigo = self.nome_do_perfil().to_owned();
+        self.trocar(&antigo, perfil)
+    }
+
+    /// Tira a marca de teste do perfil atual (só da empresa). Os pontos para conferir ficam.
+    pub fn tirar_teste(&mut self) -> Result<Option<String>, String> {
+        if self.perfil_e_de_fabrica() {
+            return Err(RECUSA_DE_FABRICA_NA_MARCA.to_owned());
+        }
+        let mut perfil = self.sessao.perfil().clone();
+        perfil.situacao_do_teste = None;
+        let antigo = self.nome_do_perfil().to_owned();
+        self.trocar(&antigo, perfil)
     }
 }
 
@@ -1037,6 +1190,10 @@ pub fn ligar(ctx: &Ctx) {
 mod testes {
     use super::*;
     use configuracao_disco::{Sistema, pasta_a_partir_do_ambiente};
+    use modelo::{
+        Ambiente, Chapa, Fitas, Material, Medida, Movel, Origem, Papel, TipoMaterial,
+        Transformacao, Veio,
+    };
 
     #[test]
     fn a_pasta_dos_perfis_fica_dentro_da_pasta_de_configuracao() {
@@ -1561,5 +1718,298 @@ mod testes {
             salvo.lista.colunas,
             fabricacao::perfil::colunas_opencutlist()
         );
+    }
+
+    /// A Cortecloud de fábrica (índice 4), com `pontos` para conferir e, se `marca`, a marca de teste.
+    fn perfil_com_teste(pontos: usize, marca: bool) -> Perfil {
+        let mut p = CatalogoDePerfis::novo().todos()[4].clone();
+        p.conferir_no_destino = (1..=pontos).map(|i| format!("ponto {i}")).collect();
+        p.situacao_do_teste = marca.then(|| SituacaoDoTeste {
+            texto: "colei 12 peças e a central confirmou".to_owned(),
+            data: "2026-12-24".to_owned(),
+            quem: "Ana".to_owned(),
+        });
+        p
+    }
+
+    /// Duas peças planas numa chapa sem veio, sem furo: passa na conferência com o perfil 0 e com a
+    /// Cortecloud. (O projeto de exemplo tem erros que travam o perfil 0.) Molde: `projeto_de_pecas`
+    /// de `maquina_ui.rs`, que é privado daquele módulo.
+    fn projeto_de_pecas_para_copia() -> Projeto {
+        let mm = |v: i32| Medida::de_um(v * 1000);
+        let mut p = Projeto::novo("Peças");
+        p.transacao("peças", |tx| {
+            let material = tx.inserir(Material {
+                nome: "MDF Branco 18".into(),
+                codigo: "MDF-18".into(),
+                revisao: 1,
+                codigos_externos: Default::default(),
+                tipo: TipoMaterial::Chapa {
+                    espessura: mm(18),
+                    comprimento: mm(2750),
+                    largura: mm(1850),
+                    tem_veio: false,
+                    refilo: mm(10),
+                },
+                cor: None,
+                textura: None,
+                aparencia: None,
+            });
+            let ambiente = tx.inserir(Ambiente {
+                codigo: 1,
+                nivel: None,
+                nome: "Sala".into(),
+                pe_direito: 2600.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let movel = tx.inserir_movel(Movel {
+                proximo_numero_peca: 1,
+                ambiente,
+                nome: "Armário".into(),
+                posicao: Transformacao::identidade(),
+                receita: None,
+                ajustes: vec![],
+                encostado_em: None,
+                etiquetas: vec![],
+                numero: 0,
+                bancada: None,
+            });
+            // Medidas diferentes: as duas peças não viram uma linha com quantidade 2.
+            for (nome, comprimento) in [("Base", 600), ("Tampo", 500)] {
+                tx.inserir(Chapa {
+                    numero: 0,
+                    movel,
+                    nome: Some(nome.into()),
+                    origem: Origem::Manual,
+                    papel: Papel::Base,
+                    comprimento: mm(comprimento),
+                    largura: mm(400),
+                    espessura: mm(18),
+                    material,
+                    veio: Veio::Indiferente,
+                    fitas: Fitas::default(),
+                    usinagens: vec![],
+                    posicao: Transformacao::identidade(),
+                    etiquetas: vec![],
+                });
+            }
+            Ok(())
+        })
+        .expect("projeto de teste");
+        p
+    }
+
+    #[test]
+    fn textos_do_teste_no_destino() {
+        // Lista desligada: nada a dizer.
+        let mut p = perfil_com_teste(6, false);
+        p.identificacao.saidas.lista = false;
+        assert_eq!(linha_do_teste(&p), "");
+        assert_eq!(detalhe_do_teste(&p), "");
+        // Com marca: a mesma frase na linha e no editor.
+        let marcado =
+            "Testado no destino em 24/12/2026 por Ana: colei 12 peças e a central confirmou";
+        let p = perfil_com_teste(6, true);
+        assert_eq!(linha_do_teste(&p), marcado);
+        assert_eq!(detalhe_do_teste(&p), marcado);
+        // Sem marca, 6 pontos.
+        let p = perfil_com_teste(6, false);
+        assert_eq!(
+            linha_do_teste(&p),
+            "Não testado no destino: 6 pontos para conferir antes de mandar. Veja em \"Editar perfil\"."
+        );
+        assert_eq!(
+            detalhe_do_teste(&p),
+            "Não testado no destino. Confira no programa da central antes de mandar o pedido:\n\
+             • ponto 1\n• ponto 2\n• ponto 3\n• ponto 4\n• ponto 5\n• ponto 6"
+        );
+        // 1 ponto, no singular.
+        let p = perfil_com_teste(1, false);
+        assert_eq!(
+            linha_do_teste(&p),
+            "Não testado no destino: 1 ponto para conferir antes de mandar. Veja em \"Editar perfil\"."
+        );
+        // Sem marca e sem pontos.
+        let p = perfil_com_teste(0, false);
+        assert_eq!(linha_do_teste(&p), "");
+        assert_eq!(
+            detalhe_do_teste(&p),
+            "Ninguém marcou um teste no destino para este perfil."
+        );
+    }
+
+    #[test]
+    fn marcar_pede_nome_e_texto_e_nao_marca_o_de_fabrica() {
+        let raiz = pasta_temp("marca-pede");
+        let pasta = pasta_dos_perfis_em(&raiz);
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), Some(pasta));
+        let recusa =
+            Err("Perfil de fábrica não pode ser marcado: duplique-o e marque a cópia.".to_owned());
+        assert_eq!(
+            t.marcar_teste("Ana", "colei 12 peças", "2026-12-24"),
+            recusa
+        );
+        assert_eq!(t.tirar_teste(), recusa);
+        assert_eq!(t.duplicar("Minha central"), Ok(None));
+        assert_eq!(
+            t.marcar_teste("  ", "colei 12 peças", "2026-12-24"),
+            Err("Diga quem testou.".to_owned())
+        );
+        assert_eq!(
+            t.marcar_teste("Ana", " \t ", "2026-12-24"),
+            Err("Diga o que foi testado e o que a central mostrou.".to_owned())
+        );
+        assert!(t.perfil().situacao_do_teste.is_none());
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn marcar_grava_e_tirar_apaga() {
+        let raiz = pasta_temp("marca-grava");
+        let pasta = pasta_dos_perfis_em(&raiz);
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), Some(pasta.clone()));
+        t.escolher(4).expect("Cortecloud");
+        assert_eq!(t.duplicar("Minha central"), Ok(None));
+        assert_eq!(
+            t.marcar_teste("Ana", "colei 12 peças e a central confirmou", "2026-12-24"),
+            Ok(None)
+        );
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        let salvo = &lido.empresa()[0];
+        assert_eq!(
+            salvo.situacao_do_teste.as_ref().map(|s| s.quem.as_str()),
+            Some("Ana")
+        );
+        assert_eq!(salvo.conferir_no_destino.len(), 6);
+        assert_eq!(t.tirar_teste(), Ok(None));
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert!(lido.empresa()[0].situacao_do_teste.is_none());
+        assert_eq!(lido.empresa()[0].conferir_no_destino.len(), 6);
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn salvar_edicao_que_muda_as_casas_tira_a_marca_e_so_o_nome_nao() {
+        let raiz = pasta_temp("marca-edicao");
+        let pasta = pasta_dos_perfis_em(&raiz);
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), Some(pasta));
+        t.escolher(4).expect("Cortecloud");
+        assert_eq!(t.duplicar("Minha central"), Ok(None));
+        assert_eq!(
+            t.marcar_teste("Ana", "colei 12 peças e a central confirmou", "2026-12-24"),
+            Ok(None)
+        );
+        let mut e = edicao_do_perfil(t.perfil(), &t.opcoes_de_sistema());
+        e.nome = "Outro nome".into();
+        assert_eq!(t.salvar_edicao(&e), Ok(None));
+        assert!(
+            t.perfil().situacao_do_teste.is_some(),
+            "só o nome mudou: a marca fica"
+        );
+        let mut e = edicao_do_perfil(t.perfil(), &t.opcoes_de_sistema());
+        e.casas = "1".into();
+        assert_eq!(t.salvar_edicao(&e), Ok(None));
+        assert!(
+            t.perfil().situacao_do_teste.is_none(),
+            "casas mudaram: a marca sai"
+        );
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn texto_do_perfil_salvo_avisa_quando_a_marca_sai() {
+        assert_eq!(
+            texto_do_perfil_salvo("5 mm e 8 mm", false),
+            "Perfil salvo. Brocas lidas: 5 mm e 8 mm."
+        );
+        let com_aviso = texto_do_perfil_salvo("nenhuma", true);
+        assert!(
+            com_aviso.starts_with(
+                "Perfil salvo. Brocas lidas: nenhuma. A marca de teste no destino saiu"
+            ),
+            "{com_aviso}"
+        );
+        assert!(com_aviso.ends_with("importe de novo na central e marque outra vez."));
+    }
+
+    #[test]
+    fn copiar_diz_quantas_linhas_e_por_que_nao_copiou() {
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        let p = projeto_de_pecas_para_copia();
+        // Sem verificar: não copia e diz por quê.
+        assert_eq!(t.copiar_linhas(&p), "");
+        assert!(t.resultado.contains("confira o projeto"), "{}", t.resultado);
+        // Perfil 0 tem a linha de títulos: uma linha a mais que o número da mensagem.
+        t.verificar(&p);
+        t.ciente_todos();
+        let texto = t.copiar_linhas(&p);
+        let linhas = texto.lines().count();
+        assert!(
+            t.resultado
+                .starts_with(&format!("{} linhas copiadas:", linhas - 1)),
+            "{}",
+            t.resultado
+        );
+        // Cortecloud (sem títulos): o mesmo número, e o aviso de não testado no destino.
+        t.escolher(4).expect("Cortecloud");
+        t.verificar(&p);
+        t.ciente_todos();
+        let texto = t.copiar_linhas(&p);
+        assert!(!texto.contains('\u{feff}'));
+        let linhas = texto.lines().count();
+        assert!(
+            t.resultado
+                .starts_with(&format!("{linhas} linhas copiadas:")),
+            "{}",
+            t.resultado
+        );
+        assert!(
+            t.resultado.ends_with(
+                "Este perfil ainda não foi testado no destino: veja o que conferir em \"Editar perfil\"."
+            ),
+            "{}",
+            t.resultado
+        );
+    }
+
+    #[test]
+    fn copia_aparece_so_com_a_lista_ligada() {
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        let p = projeto_de_pecas_para_copia();
+        // Com a lista ligada, aparece; só vale depois da conferência e da ciência.
+        assert_eq!(t.copia(&p), (true, false));
+        t.verificar(&p);
+        t.ciente_todos();
+        assert_eq!(t.copia(&p), (true, true));
+        // Lista desligada: o botão nem aparece.
+        let mut perfil = t.perfil().clone();
+        perfil.identificacao.saidas.lista = false;
+        t.usar(perfil).expect("perfil válido");
+        assert_eq!(t.copia(&p), (false, false));
+    }
+
+    #[test]
+    fn aviso_de_perfil_renomeado_vem_antes_dos_ignorados() {
+        let raiz = pasta_temp("aviso-antes");
+        let pasta = pasta_dos_perfis_em(&raiz);
+        // Um perfil da empresa com o nome de um de fábrica: grava com outro nome e troca o nome no texto.
+        let mut c = CatalogoDePerfis::novo();
+        c.duplicar("Cortecloud", "Teste").expect("duplica");
+        c.gravar_em(&pasta).expect("grava");
+        for entrada in std::fs::read_dir(&pasta).expect("pasta") {
+            let caminho = entrada.expect("entrada").path();
+            let texto = std::fs::read_to_string(&caminho).expect("lê");
+            std::fs::write(&caminho, texto.replace("\"Teste\"", "\"Cortecloud\"")).expect("troca");
+        }
+        std::fs::write(pasta.join("quebrado.json"), "{ isso não é json").expect("quebrado");
+        let t = TelaDeExportacao::nova(CatalogoDePerfis::carregar_de(&pasta), Some(pasta.clone()));
+        let texto = t.problemas_do_catalogo().expect("há o que dizer");
+        let aviso = texto.find("passou a se chamar").expect("aviso");
+        let ignorados = texto
+            .find("Perfis ignorados: quebrado.json")
+            .expect("ignorado");
+        assert!(aviso < ignorados, "{texto}");
+        let _ = std::fs::remove_dir_all(&raiz);
     }
 }

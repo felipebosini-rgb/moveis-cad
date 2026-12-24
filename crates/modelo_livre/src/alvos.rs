@@ -23,6 +23,7 @@ use glam::DVec3;
 use sketchcraft::geom;
 
 use crate::arvore::ArvoreDeTriangulos;
+use crate::guias::{self, GuiaLivre};
 use crate::seguro::ModeloLivre;
 
 /// Uma face do modelo (do próprio modelo, não de instância).
@@ -100,6 +101,8 @@ pub struct AlvosLivres {
     pub arestas: Vec<AlvoAresta>,
     pub vertices: Vec<AlvoVertice>,
     pub instancias: Vec<AlvoInstancia>,
+    /// As linhas-guia e pontos-guia válidos do objeto (ver `guias::guias`). Só a captura e o desenho os leem.
+    pub guias: Vec<GuiaLivre>,
     /// Os triângulos de faces (por id) e depois de instâncias (por id), com o alvo de cada um. A posição é o índice
     /// da árvore: a ordem é a da varredura, então o desempate é o mesmo.
     triangulos: Vec<(AlvoRef, [DVec3; 3])>,
@@ -197,7 +200,9 @@ impl AlvosLivres {
             })
             .collect();
 
-        AlvosLivres::montar(faces, arestas, vertices, instancias)
+        let mut alvos = AlvosLivres::montar(faces, arestas, vertices, instancias);
+        alvos.guias = guias::guias(modelo);
+        alvos
     }
 
     /// Os alvos a partir das listas (já ordenadas por id): calcula a lista de triângulos e a árvore de caixas.
@@ -231,6 +236,7 @@ impl AlvosLivres {
             arestas,
             vertices,
             instancias,
+            guias: Vec::new(),
             triangulos,
             arvore,
             faces_do_vertice,

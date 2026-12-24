@@ -1,11 +1,14 @@
 //! A parede vista de frente ("Detalhar parede", P2a): a face que `croqui::elevacao` lê, desenhada como quem está
-//! dentro do cômodo a vê. Nesta entrega a vista só mostra: a parede e os móveis (o desenho de `elevacao_tela`), a
-//! corrente de cotas, o pé-direito, a altura e o peitoril de cada abertura, os pontos de instalação e a miniatura
-//! da planta. Corrigir é o P2b. Os gestos são os da folha (um dedo arrasta, dois ampliam), sem traço; a câmera é
-//! só desta vista, e a da planta não muda. Quem decide a face é o `croqui`; aqui só se desenha.
+//! dentro do cômodo a vê. A vista mostra a parede e os móveis (o desenho de `elevacao_tela`), a corrente de cotas,
+//! o pé-direito, a altura e o peitoril de cada abertura, os pontos de instalação e a miniatura da planta. Corrigir
+//! é o P2b: um toque numa cota, ou no corpo de uma porta, janela ou vão, abre um painel
+//! (`painel_da_parede.rs`, com a decisão em `medir_parede`) onde se digitam as medidas da trena; o toque no
+//! pé-direito corrige o do cômodo. Os gestos são os da folha (um dedo arrasta, dois ampliam), sem traço; a câmera
+//! é só desta vista, e a da planta não muda. Quem decide a face é o `croqui`; aqui só se desenha e se repassa o
+//! que a pessoa toca.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use croqui::elevacao::{self, AlvoDaFace, Face};
@@ -14,17 +17,25 @@ use leptos::prelude::*;
 use modelo::{Id, Nivel, PontoPlanta, Projeto};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
-use web_sys::{Element, PointerEvent, ResizeObserver};
+use web_sys::{Element, KeyboardEvent, PointerEvent, ResizeObserver};
 
 use super::Ctx;
 use super::abas::{self, CroquiSinais};
 use super::folha::{self, Medida};
-use crate::croqui_tela::{Acao, Camera, Entrada, Quadro, Tela};
+use super::painel::{Acao as AcaoDoPainel, Quando};
+use super::painel_da_parede::painel_da_parede_view;
+use crate::croqui_tela::{
+    self as ct, Acao, Camera, Entrada, PosicaoDoPainel, Quadro, TeclaDoValor, Tela,
+};
 use crate::elevacao_tela::{
-    self as vista, CotaDaFace, CotaNaVista, DesenhoDaFace, MINIATURA_PX, Miniatura, PontoNaVista,
-    QualCota,
+    self as vista, CotaDaFace, CotaNaVista, DesenhoDaFace, Estimados, MINIATURA_PX, Miniatura,
+    PontoNaVista, QualCota,
 };
 use crate::gesto::Ponto;
+use crate::medir_parede::{
+    self as medir, PainelDaAbertura, PainelDaVista, PainelDoPeDireito, Pedido, frase_do_pe_direito,
+    frase_do_que_falta,
+};
 
 /// A faixa diz isto quando a parede sai do desenho (a vista volta à planta).
 const MSG_SAIU: &str = "Esta parede saiu do desenho. Voltamos para a planta.";
@@ -44,7 +55,7 @@ struct Dados {
     face: Face,
     cotas: Vec<CotaDaFace>,
     faixas: usize,
-    largura_estimada: bool,
+    estimados: Estimados,
     desenho: DesenhoDaFace,
     titulo: String,
     miniatura: Option<Miniatura>,
@@ -74,7 +85,7 @@ fn ler_dados(
         Ok(Dados {
             alvo,
             faixas: vista::quantas_faixas(&cotas),
-            largura_estimada: estimados.largura,
+            estimados,
             desenho: vista::desenho_da_face(p, &face),
             titulo: vista::titulo_da_face(p, &face),
             miniatura: vista::miniatura(p, escolhido, &alvo),
@@ -275,6 +286,241 @@ fn miniatura_view(m: &Miniatura) -> AnyView {
     .into_any()
 }
 
+/// O que o painel da parede precisa: a aba (`ctx`, `id`) e os sinais da vista (`s`), a revisão, a câmera, a
+/// tela, o painel e o lado em que ele aparece. Tudo `Copy`, para cada manipulador levar uma cópia; a rolagem do
+/// miolo é um `Rc` e vai à parte.
+#[derive(Clone, Copy)]
+struct Vista {
+    ctx: Ctx,
+    id: u64,
+    s: CroquiSinais,
+    rev: RwSignal<u64>,
+    dados: RwSignal<Option<Dados>>,
+    camera: RwSignal<Camera>,
+    tela: RwSignal<Tela>,
+    /// O painel aberto e a revisão do projeto em que ele vale (uma revisão nova o fecha).
+    painel: RwSignal<Option<(u64, PainelDaVista)>>,
+    posicao: RwSignal<PosicaoDoPainel>,
+    /// O nível de reserva da vista (ver `nivel_da_vista`).
+    provisorio: Id<Nivel>,
+}
+
+impl Vista {
+    /// A parede aberta nesta vista, se há uma.
+    fn alvo(self) -> Option<AlvoDaFace> {
+        self.s.detalhe.with_untracked(|d| d.map(|d| d.alvo))
+    }
+
+    /// A face da parede aberta, relida do projeto (`None` se ela não pôde ser lida).
+    fn ler_face(self) -> Option<Face> {
+        let alvo = self.alvo()?;
+        abas::ler(self.ctx, self.id, |p, _| {
+            elevacao::face(
+                p,
+                nivel_da_vista(p, self.s.nivel.get_untracked(), self.provisorio),
+                &alvo,
+            )
+        })
+        .and_then(Result::ok)
+    }
+
+    /// Fecha o painel, sem aplicar nada.
+    fn fechar(self) {
+        self.painel.set(None);
+    }
+
+    /// Volta à planta: o painel, a câmera guardada e a parede aberta vão embora.
+    fn voltar(self) {
+        self.painel.set(None);
+        self.s.camera_da_parede.set(None);
+        self.s.detalhe.set(None);
+    }
+
+    /// O que o painel pede (teclado, campo, "Confirmar", "Cancelar"). As outras ações não existem aqui.
+    fn executar(self, acao: AcaoDoPainel, rolagem: &Cell<i32>) {
+        match acao {
+            AcaoDoPainel::Tecla(tecla) => self.tecla(tecla),
+            AcaoDoPainel::Campo(i) => self.escolher(i),
+            AcaoDoPainel::Aplicar => self.confirmar(rolagem),
+            AcaoDoPainel::Fechar => self.fechar(),
+            _ => {}
+        }
+    }
+
+    /// Uma tecla no campo ativo (da abertura, ou do pé-direito).
+    fn tecla(self, tecla: TeclaDoValor) {
+        self.painel.update(|p| match p {
+            Some((_, PainelDaVista::Abertura(a))) => a.tecla(tecla),
+            Some((_, PainelDaVista::PeDireito(pe))) => pe.tecla(tecla),
+            _ => {}
+        });
+    }
+
+    /// Dá o foco a um campo da abertura.
+    fn escolher(self, i: usize) {
+        self.painel.update(|p| {
+            if let Some((_, PainelDaVista::Abertura(a))) = p {
+                a.escolher(i);
+            }
+        });
+    }
+
+    /// Mostra o erro no painel aberto (o que foi digitado fica). A rolagem volta ao topo, para o erro estar à vista.
+    fn erro_no_painel(self, texto: String, rolagem: &Cell<i32>) {
+        rolagem.set(0);
+        self.painel.update(|p| match p {
+            Some((_, PainelDaVista::Abertura(a))) => a.erro = Some(texto),
+            Some((_, PainelDaVista::PeDireito(pe))) => pe.erro = Some(texto),
+            _ => {}
+        });
+    }
+
+    /// "Confirmar": pede ao `croqui` o que o painel mostra.
+    fn confirmar(self, rolagem: &Cell<i32>) {
+        let Some((_, aberto)) = self.painel.get_untracked() else {
+            return;
+        };
+        match aberto {
+            PainelDaVista::Abertura(a) => self.confirmar_abertura(&a, rolagem),
+            PainelDaVista::PeDireito(pe) => self.confirmar_pe_direito(&pe, rolagem),
+            PainelDaVista::Explicacao { .. } => {}
+        }
+    }
+
+    /// "Confirmar" de uma porta, janela ou vão. Aplicada, o painel fica aberto (com as marcas que sobraram) se a
+    /// abertura ainda tem "a definir"; senão, fecha.
+    fn confirmar_abertura(self, a: &PainelDaAbertura, rolagem: &Cell<i32>) {
+        let pedido = match a.pedido() {
+            Ok(pedido) => pedido,
+            Err(motivo) => return self.erro_no_painel(motivo, rolagem),
+        };
+        match pedido {
+            Pedido::Nada => self.fechar(),
+            Pedido::Faltam => {
+                rolagem.set(0);
+                self.painel.update(|p| {
+                    if let Some((_, PainelDaVista::Abertura(x))) = p {
+                        let falta = x.falta();
+                        x.aviso = frase_do_que_falta(&falta);
+                    }
+                })
+            }
+            Pedido::Aplicar { mudanca, modo } => {
+                let Some(alvo) = self.alvo() else {
+                    return self.fechar();
+                };
+                let escolhido = self.s.nivel.get_untracked();
+                let id = a.id;
+                let resultado = abas::editar(self.ctx, self.id, |p, _| {
+                    let nivel = nivel_da_vista(p, escolhido, self.provisorio);
+                    elevacao::definir_abertura_com(p, nivel, &alvo, id, &mudanca, modo)
+                        .map(|r| ((), r))
+                });
+                match resultado {
+                    Err(motivo) => self.erro_no_painel(motivo, rolagem),
+                    Ok(()) => match self.ler_face() {
+                        None => self.fechar(),
+                        Some(face) => {
+                            let mut seguinte = a.clone();
+                            if seguinte.depois_de_aplicar(&face) {
+                                self.fechar();
+                            } else {
+                                // A revisão é a nova (o `croqui` acabou de mudar): o painel vale para ela.
+                                self.painel.set(Some((
+                                    self.rev.get_untracked(),
+                                    PainelDaVista::Abertura(seguinte),
+                                )));
+                                rolagem.set(0);
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+
+    /// "Confirmar" do pé-direito do cômodo. Sem mudança, só fecha; com uma, o `croqui` ajusta as paredes e a
+    /// faixa conta o que aconteceu.
+    fn confirmar_pe_direito(self, pe: &PainelDoPeDireito, rolagem: &Cell<i32>) {
+        let valor = match pe.pedido() {
+            Ok(Some(valor)) => valor,
+            Ok(None) => return self.fechar(),
+            Err(motivo) => return self.erro_no_painel(motivo, rolagem),
+        };
+        let Some(alvo) = self.alvo() else {
+            return self.fechar();
+        };
+        let antes = self
+            .dados
+            .with_untracked(|d| d.as_ref().map(|d| d.face.clone()));
+        let escolhido = self.s.nivel.get_untracked();
+        let resultado = abas::editar(self.ctx, self.id, |p, _| {
+            let nivel = nivel_da_vista(p, escolhido, self.provisorio);
+            elevacao::definir_pe_direito(p, nivel, &alvo, valor)
+        });
+        match resultado {
+            Err(motivo) => self.erro_no_painel(motivo, rolagem),
+            Ok(feito) => {
+                self.fechar();
+                if let (Some(antes), Some(depois)) = (antes, self.ler_face()) {
+                    let frase = frase_do_pe_direito(&antes, &depois, valor, feito);
+                    abas::avisar_folha(self.ctx, self.id, frase);
+                }
+            }
+        }
+    }
+
+    /// Um toque curto na vista. Só com leitura, nada abre. Senão, a cota ou o corpo tocado abre o painel dele
+    /// (trocando o que estava aberto); o vazio fecha, a não ser que o painel tenha medida digitada.
+    fn tocar(self, ponto: Ponto, rolagem: &Cell<i32>) {
+        if abas::somente_leitura(self.ctx, self.id) {
+            abas::avisar_folha(self.ctx, self.id, abas::SO_LEITURA.to_owned());
+            return;
+        }
+        let (camera, tela) = (self.camera.get_untracked(), self.tela.get_untracked());
+        let novo = self.dados.with_untracked(|d| {
+            let d = d.as_ref()?;
+            let na_vista = vista::cotas_na_vista(&d.cotas, camera, tela);
+            let toque = medir::toque_na_vista(&d.face, &d.cotas, &na_vista, camera, tela, ponto)?;
+            medir::abrir(toque, &d.face, d.estimados)
+        });
+        match novo {
+            None => {
+                // O vazio fecha o painel, a não ser que haja medida digitada (ela se perderia).
+                let digitado = self.painel.with_untracked(|p| {
+                    p.as_ref().is_some_and(|(_, aberto)| aberto.tem_digitado())
+                });
+                if !digitado {
+                    self.fechar();
+                }
+            }
+            Some(painel) => {
+                // Numa porta, janela ou vão, o lado do painel sai do centro da abertura, não do toque: tocar na cota
+                // do trecho não pode pôr o painel sobre a abertura. Nos outros painéis, vale o toque.
+                let lugar = match &painel {
+                    PainelDaVista::Abertura(a) => self
+                        .dados
+                        .with_untracked(|d| {
+                            let ab = d.as_ref()?.face.aberturas.iter().find(|ab| ab.id == a.id)?;
+                            Some(camera.para_tela(
+                                PontoPlanta::novo(
+                                    ab.distancia + ab.largura / 2.0,
+                                    ab.peitoril + ab.altura / 2.0,
+                                ),
+                                tela,
+                            ))
+                        })
+                        .unwrap_or(ponto),
+                    _ => ponto,
+                };
+                self.painel.set(Some((self.rev.get_untracked(), painel)));
+                self.posicao.set(ct::posicao_do_painel(lugar, tela));
+                rolagem.set(0);
+            }
+        }
+    }
+}
+
 /// A parede vista de frente, no lugar da folha (ver `ProjetoAberto`). Só existe com um detalhe aberto.
 #[component]
 pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
@@ -298,6 +544,46 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
     let medida = Rc::new(Cell::new(None::<Medida>));
     let entrada = Rc::new(RefCell::new(Entrada::nova(false)));
     let folha_ref = NodeRef::<leptos::svg::Svg>::new();
+
+    // O painel da parede (no máximo um): o que ele mostra, o lado em que aparece e a rolagem do miolo.
+    let painel = RwSignal::new(None::<(u64, PainelDaVista)>);
+    let posicao = RwSignal::new(PosicaoDoPainel {
+        esquerda: false,
+        em_cima: false,
+    });
+    let rolagem = Rc::new(Cell::new(0_i32));
+    // O estado da câmera quando cada contato encostou (a chave é o `pointer_id`): a câmera, `movida` e a câmera
+    // guardada. Um toque (que não mexe na câmera) as devolve a este contato, para um dedo que treme não mudar a vista
+    // nem uma caneta que toca com o dedo apoiado.
+    let inicio = Rc::new(RefCell::new(HashMap::<
+        i32,
+        (Camera, bool, Option<(AlvoDaFace, Camera)>),
+    >::new()));
+    let vista_do_painel = Vista {
+        ctx,
+        id,
+        s,
+        rev,
+        dados,
+        camera,
+        tela,
+        painel,
+        posicao,
+        provisorio,
+    };
+    // O que o painel e a vista pedem: uma ação do painel (com a rolagem do miolo), e um toque na vista.
+    let executar: Quando = {
+        let rolagem = Rc::clone(&rolagem);
+        Rc::new(move |acao: AcaoDoPainel| vista_do_painel.executar(acao, &rolagem))
+    };
+    let tocar: Rc<dyn Fn(Ponto)> = {
+        let rolagem = Rc::clone(&rolagem);
+        Rc::new(move |ponto: Ponto| vista_do_painel.tocar(ponto, &rolagem))
+    };
+    let voltar: Rc<dyn Fn()> = Rc::new(move || vista_do_painel.voltar());
+    let executar = StoredValue::new_local(executar);
+    let voltar = StoredValue::new_local(voltar);
+    let rolagem_guardada = StoredValue::new_local(Rc::clone(&rolagem));
 
     // O tamanho da vista: medido a cada mudança da caixa (menos no meio de um gesto), como a folha.
     let observador = {
@@ -355,7 +641,7 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                 let alvo = novos.alvo;
                 let mensagem = match alvo {
                     AlvoDaFace::Solta { .. } => Some(MSG_SOLTA),
-                    AlvoDaFace::Aresta { .. } if novos.largura_estimada => Some(MSG_ESTIMADA),
+                    AlvoDaFace::Aresta { .. } if novos.estimados.largura => Some(MSG_ESTIMADA),
                     AlvoDaFace::Aresta { .. } => None,
                 };
                 dados.set(Some(novos));
@@ -401,6 +687,15 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         }
     });
 
+    // Mudou o projeto por outro caminho (desfazer, recuperação, outra aba): o painel aberto sobre a revisão antiga
+    // fecha. Aplicar pelo próprio painel atualiza a revisão do painel antes deste efeito rodar.
+    Effect::new(move |_| {
+        let atual = rev.get();
+        if painel.with_untracked(|p| p.as_ref().is_some_and(|(r, _)| *r != atual)) {
+            painel.set(None);
+        }
+    });
+
     // A falha do aparelho aparece aqui também (a folha a mostra, uma vez por erro).
     Effect::new(move |_| folha::avisar_falha_do_aparelho(ctx, id));
 
@@ -412,12 +707,58 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         }
     });
 
+    // Teclado físico: só com um painel aberto. Dígitos, vírgula, Backspace, Enter e Esc (ver `ct::tecla_do_teclado`).
+    // A explicação só responde a Esc. A folha da planta não está montada enquanto esta vista está, então só este
+    // ouvinte existe.
+    let teclado_ouvinte = {
+        let executar = executar.get_value();
+        leptos::prelude::window_event_listener(leptos::ev::keydown, move |ev: KeyboardEvent| {
+            let Some(so_esc) = painel.with_untracked(|p| {
+                p.as_ref()
+                    .map(|(_, aberto)| matches!(aberto, PainelDaVista::Explicacao { .. }))
+            }) else {
+                return;
+            };
+            // Com Ctrl, Cmd ou Alt a tecla é do navegador ou do sistema.
+            if ev.ctrl_key() || ev.meta_key() || ev.alt_key() {
+                return;
+            }
+            // Com o foco num botão, seletor ou campo, o Enter é do controle (ele age), não do painel.
+            let no_controle = ev
+                .target()
+                .and_then(|alvo| alvo.dyn_into::<Element>().ok())
+                .is_some_and(|el| ct::tecla_e_do_controle(&ev.key(), &el.tag_name()));
+            if no_controle {
+                return;
+            }
+            let Some(acao) = ct::tecla_do_teclado(&ev.key()) else {
+                return;
+            };
+            if so_esc && !matches!(acao, ct::AcaoDoTeclado::Cancelar) {
+                return;
+            }
+            // Enter segurado manda repetição: ela não confirma a medida seguinte.
+            if ev.repeat() && matches!(acao, ct::AcaoDoTeclado::Aplicar) {
+                ev.prevent_default();
+                return;
+            }
+            ev.prevent_default();
+            match acao {
+                ct::AcaoDoTeclado::Valor(tecla) => executar(AcaoDoPainel::Tecla(tecla)),
+                ct::AcaoDoTeclado::Aplicar => executar(AcaoDoPainel::Aplicar),
+                ct::AcaoDoTeclado::Cancelar => executar(AcaoDoPainel::Fechar),
+            }
+        })
+    };
+    on_cleanup(move || teclado_ouvinte.remove());
+
     // Os gestos: a mesma máquina da folha, sem traço ("dedo desenha" sempre desligado). Um dedo arrasta, dois
-    // ampliam, a caneta e a palma não fazem nada.
+    // ampliam, e a caneta toca (abre o que foi tocado, sem traço).
     let ao_pressionar = {
         let entrada = Rc::clone(&entrada);
         let ativos = Rc::clone(&ativos);
         let medida = Rc::clone(&medida);
+        let inicio = Rc::clone(&inicio);
         move |evento: PointerEvent| {
             folha::tirar_foco_dos_controles();
             let Some(el) = folha::elemento(&evento) else {
@@ -427,6 +768,9 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                 return;
             };
             let _ = el.set_pointer_capture(evento.pointer_id());
+            if ativos.borrow().is_empty() {
+                inicio.borrow_mut().clear();
+            }
             ativos.borrow_mut().insert(evento.pointer_id());
             // Sem gesto em curso, a medida é de agora (como `medida_do_contato` da folha).
             let m = match medida.get() {
@@ -454,6 +798,15 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
             if aplicar(acoes, camera, movida) {
                 guardar_camera(s, camera);
             }
+            // O estado deste contato é o de agora, depois das ações: a palma recente pode ter devolvido a câmera.
+            inicio.borrow_mut().insert(
+                evento.pointer_id(),
+                (
+                    camera.get_untracked(),
+                    movida.get_untracked(),
+                    s.camera_da_parede.get_untracked(),
+                ),
+            );
         }
     };
 
@@ -489,6 +842,8 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         let entrada = Rc::clone(&entrada);
         let ativos = Rc::clone(&ativos);
         let medida = Rc::clone(&medida);
+        let inicio = Rc::clone(&inicio);
+        let tocar = Rc::clone(&tocar);
         move |evento: PointerEvent| {
             let Some(el) = folha::elemento(&evento) else {
                 return;
@@ -503,10 +858,29 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                 agora: evento.time_stamp(),
             };
             let acoes = entrada.borrow_mut().soltar(evento.pointer_id(), quadro);
-            if aplicar(acoes, camera, movida) {
-                guardar_camera(s, camera);
+            // Um toque curto (dedo, caneta ou mouse) abre o que foi tocado. Um tremor de alguns px antes dele
+            // pode ter mexido na câmera: ela volta ao que era quando ESTE contato encostou.
+            let toque = acoes.iter().find_map(|acao| match acao {
+                Acao::Toque(ponto) => Some(*ponto),
+                _ => None,
+            });
+            let antes = inicio.borrow_mut().remove(&evento.pointer_id());
+            match (toque, antes) {
+                (Some(_), Some((cam, mov, guardada))) => {
+                    camera.set(cam);
+                    movida.set(mov);
+                    s.camera_da_parede.set(guardada);
+                }
+                _ => {
+                    if aplicar(acoes, camera, movida) {
+                        guardar_camera(s, camera);
+                    }
+                }
             }
             contato_saiu(&entrada, &ativos, &medida, &el, evento.pointer_id(), tela);
+            if let Some(ponto) = toque {
+                tocar(ponto);
+            }
         }
     };
 
@@ -515,6 +889,7 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         let entrada = Rc::clone(&entrada);
         let ativos = Rc::clone(&ativos);
         let medida = Rc::clone(&medida);
+        let inicio = Rc::clone(&inicio);
         move |evento: PointerEvent| {
             let Some(el) = folha::elemento(&evento) else {
                 return;
@@ -528,6 +903,7 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                 agora: evento.time_stamp(),
             };
             let acoes = entrada.borrow_mut().cancelar(evento.pointer_id(), quadro);
+            inicio.borrow_mut().remove(&evento.pointer_id());
             if aplicar(acoes, camera, movida) {
                 guardar_camera(s, camera);
             }
@@ -544,6 +920,8 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         let outro = dados.with_untracked(|d| d.as_ref().and_then(|d| d.outro_lado));
         if let Some(alvo) = outro {
             // Trocar de lado mantém o topo do histórico que a vista guardou ao abrir, e apaga a câmera e o aviso.
+            // O painel era da parede de antes: fecha.
+            vista_do_painel.fechar();
             s.camera_da_parede.set(None);
             s.detalhe.update(|d| {
                 if let Some(d) = d {
@@ -560,8 +938,8 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                 <button
                     class="botao"
                     on:click=move |_| {
-                        s.camera_da_parede.set(None);
-                        s.detalhe.set(None);
+                        let voltar = voltar.get_value();
+                        voltar();
                     }
                 >
                     "Voltar para a planta"
@@ -658,6 +1036,37 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                             })
                         }}
                     </g>
+                    <g class="selecao">
+                        {move || {
+                            let c = camera.get();
+                            let t = tela.get();
+                            let id_da_abertura = painel.with(|p| match p {
+                                Some((_, PainelDaVista::Abertura(a))) => Some(a.id),
+                                _ => None,
+                            })?;
+                            dados.with(|d| {
+                                let ab = d
+                                    .as_ref()?
+                                    .face
+                                    .aberturas
+                                    .iter()
+                                    .find(|ab| ab.id == id_da_abertura)?;
+                                let a = c.para_tela(
+                                    PontoPlanta::novo(ab.distancia, ab.peitoril + ab.altura),
+                                    t,
+                                );
+                                let b = c.para_tela(
+                                    PontoPlanta::novo(ab.distancia + ab.largura, ab.peitoril),
+                                    t,
+                                );
+                                let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                                let (w, h) = ((a.x - b.x).abs(), (a.y - b.y).abs());
+                                Some(view! {
+                                    <rect class="item-selecionado" x=x y=y width=w height=h />
+                                })
+                            })
+                        }}
+                    </g>
                     <g class="cotas">
                         {move || {
                             let c = camera.get();
@@ -680,6 +1089,15 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                     dados.with(|d| {
                         d.as_ref()
                             .and_then(|d| d.miniatura.as_ref().map(miniatura_view))
+                    })
+                }}
+                {move || {
+                    let quando = executar.get_value();
+                    let ir_para_a_planta = voltar.get_value();
+                    let rolagem = rolagem_guardada.get_value();
+                    let lugar = posicao.get();
+                    painel.get().map(|(_, aberto)| {
+                        painel_da_parede_view(&aberto, quando, ir_para_a_planta, lugar, rolagem)
                     })
                 }}
             </div>

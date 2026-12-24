@@ -1,6 +1,6 @@
-// Teste de navegador da parede vista de frente (P2a, "Detalhar parede") no iPad: a vista abre pelo painel da
-// parede, mostra as cotas, o espelho dos dois lados, a volta à planta, o desfazer com limite, a largura estimada,
-// os gestos, o layout nas duas orientações e um projeto do desktop com móveis.
+// Teste de navegador da parede vista de frente no iPad: ver a parede (P2a, "Detalhar parede") e corrigir medidas
+// nela (P2b). A vista abre pelo painel da parede, mostra as cotas, o espelho dos dois lados, a volta à planta, o
+// desfazer com limite, a largura estimada, os gestos, o layout nas duas orientações e um projeto do desktop com móveis.
 // Serve o dist do trunk, abre a página num iPad (1180x820, com toque, escala 1) e confere:
 //   1. a parede tocada por dentro abre o painel "Vista de dentro: ..."; "Detalhar parede" abre a vista; a corrente
 //      de cotas soma a largura (±1), há pé-direito e altura de abertura, e só a janela tem peitoril;
@@ -19,8 +19,24 @@
 //  11. (o mesmo de 10, numa sala com divisória, com "Ver do outro lado" no meio);
 //  12. a câmera ampliada sobrevive a "Salvar", e o aviso da abertura não repete;
 //  13. parede solta: título "Parede solta", cota com "eixo" e o aviso do eixo;
-//  14. nenhum erro no console.
-// Capturas em cada um dos blocos 1, 2, 7, 8 e 13 (AXIORDOS_CAPTURAS). O bloco 7 tem porta a 97 mm do canto e janela.
+//  14. corrigir a porta: 1000 no canto esquerdo; "Desfazer" volta, e o segundo mostra o limite;
+//  15. largura e altura juntas pelo corpo da porta (500, 900 e 2000), na vista e no projeto;
+//  16. pelo canto direito: com a largura estimada, a frase, "Ir para a planta" e sem teclado; travada na planta, 700;
+//  17. não cabe: distância que não cabe (3400) dá erro, o projeto não muda, e "Cancelar" fecha;
+//  18. pé-direito: 2600 vale para o cômodo e as 4 paredes; 1500 com porta de 2100 dá erro e nada muda;
+//  19. explicações e fechar: largura, entre aberturas, Esc, o vazio, "Desfazer" e "Ver do outro lado";
+//  20. janela: peitoril 1100; um dedo arrasta com o painel aberto; a caneta abre o painel;
+//  21. layout com o painel e o erro de "não cabe", nas duas orientações;
+//  22. teclado físico: dígitos, Enter confirma, Enter não confirma na explicação;
+//  23. parede solta com porta: sem "Do canto direito"; o pé-direito dela explica;
+//  24. nada gravado sem "Confirmar": Cancelar, Esc e o toque no vazio com 1000 digitado;
+//  25. só leitura: numa aba só leitura, tocar na parede (na planta) mostra o aviso e a vista não abre;
+//  26. "Desfazer" com o painel aberto e um valor digitado: o painel fecha e o projeto é o de antes do passo desfeito;
+//  27. largura 900 e depois o canto direito (no painel): as cotas da vista são as que o painel mostrava;
+//  28. toque com tremor (3 px) na porta: o painel abre e a câmera não se mexe;
+//  29. caneta com o dedo apoiado: o dedo arrasta e fica; a caneta abre a porta, e a câmera é a do arrasto;
+//  30. nenhum erro no console (por último).
+// Capturas nos blocos 1, 2, 7, 8, 13, 14, 16, 18, 20, 21 e 23 (AXIORDOS_CAPTURAS). O bloco 7 tem porta a 97 mm do canto e janela.
 //
 // Uso (depois de `trunk build --release` em crates/web):
 //   NODE_PATH=/opt/node-tools/node_modules node crates/web/testes/parede.mjs
@@ -903,6 +919,675 @@ await bloco('13 parede solta', async (contexto, erros) => {
   const cinza = (await cotasDaVista(pagina)).find((c) => c.qual === 'largura');
   confere(cinza?.estimada === true, '13. a cota da solta sai cinza');
   await capturar(pagina, 'parede-13-solta.png');
+});
+
+// ---- Blocos 14 a 23: corrigir na vista (P2b). Os ajudantes ficam aqui, antes do primeiro bloco que os usa. ----
+
+// O ponto da tela de (x, z) na parede, em mm: x a partir do canto esquerdo visto de dentro, z do piso.
+async function naVista(pagina, x, z) {
+  return pagina.evaluate(
+    ([px, pz]) => {
+      const svg = document.querySelector('svg.vista-da-parede');
+      const r = svg.getBoundingClientRect();
+      const [a, , , , e, f] = svg
+        .querySelector('g.camera')
+        .getAttribute('transform')
+        .replace(/matrix\(|\)/g, '')
+        .trim()
+        .split(/\s+/)
+        .map(Number);
+      return [r.left + e + a * px, r.top + f - a * pz];
+    },
+    [x, z],
+  );
+}
+
+// As cotas de um tipo na vista, da esquerda para a direita: o valor e o centro do texto na tela.
+async function cotasDe(pagina, qual) {
+  const lista = await pagina.$$eval(`section.vista-parede g.cotas g.cota[data-cota="${qual}"] text.cota-valor`, (els) =>
+    els.map((e) => {
+      const r = e.getBoundingClientRect();
+      return { texto: e.textContent, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }),
+  );
+  return lista
+    .map((c) => ({ ...c, valor: Number(c.texto.replace(',', '.').replace(/[^0-9.-]/g, '')) }))
+    .sort((a, b) => a.x - b.x);
+}
+
+// Toca no centro do texto de uma cota (a de número `ordem`, da esquerda para a direita).
+async function tocarCota(pagina, qual, ordem = 0) {
+  const cota = (await cotasDe(pagina, qual))[ordem];
+  if (!cota) throw new Error(`não há a cota "${qual}" de número ${ordem} na vista`);
+  await tocarPx(pagina, cota.x, cota.y);
+}
+
+// Toca no meio do corpo da primeira abertura da vista (a distância, a largura e a altura vêm das cotas).
+async function tocarCorpoDaAbertura(pagina) {
+  const d = (await cotasDe(pagina, 'trecho'))[0].valor;
+  const l = (await cotasDe(pagina, 'abertura-largura'))[0].valor;
+  const p = (await cotasDe(pagina, 'abertura-peitoril'))[0]?.valor ?? 0;
+  const h = (await cotasDe(pagina, 'abertura-altura'))[0].valor;
+  const [x, y] = await naVista(pagina, d + l / 2, p + h / 2);
+  await tocarPx(pagina, x, y);
+}
+
+const painelDaVista = (pagina) => pagina.locator('section.painel-croqui');
+const campoDoPainel = (pagina, nome) =>
+  painelDaVista(pagina).locator('button.campo-medida').filter({ hasText: `${nome} (mm)` });
+const botaoDoPainel = (pagina, nome) => painelDaVista(pagina).getByRole('button', { name: nome, exact: true });
+const tituloDoPainel = (pagina) => painelDaVista(pagina).locator('.painel-titulo').innerText().catch(() => '');
+const campoAtivo = (pagina) => painelDaVista(pagina).locator('button.campo-medida.ativo span').innerText().catch(() => '');
+const valorDoCampo = (pagina, nome) => campoDoPainel(pagina, nome).locator('strong').innerText();
+const erroDoPainel = (pagina) => painelDaVista(pagina).locator('.painel-erro').innerText().catch(() => '');
+const textoDoPainel = (pagina) => painelDaVista(pagina).innerText().catch(() => '');
+const fraseDoPainel = (pagina) => painelDaVista(pagina).locator('.painel-frase').innerText().catch(() => '');
+
+async function esperarPainel(pagina) {
+  await pagina.waitForSelector('section.painel-croqui', { timeout: 5_000 });
+}
+
+// `true` se o painel fecha (ou já estava fechado) em até 3 s.
+async function painelSumiu(pagina) {
+  return pagina
+    .waitForSelector('section.painel-croqui', { state: 'detached', timeout: 3_000 })
+    .then(() => true, () => false);
+}
+
+// Sala retangular (sem divisória), uma porta ou janela tocada na parede de baixo em `x` mm, e a vista aberta por dentro.
+async function salaComAbertura(pagina, nome, x) {
+  await salaComDivisoria(pagina, { divisoria: false });
+  await ferramenta(pagina, nome).click();
+  await tocarMm(pagina, x, -1500);
+  await pagina.keyboard.press('Escape');
+  await pagina.waitForTimeout(200);
+  await abrirVistaEm(pagina, -900, -1470);
+  await pagina.waitForTimeout(300);
+}
+
+await bloco('14 corrigir a porta', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Corrigir porta');
+  await salaComAbertura(pagina, 'Porta', -1519);
+  const antes = (await cotasDe(pagina, 'trecho'))[0].valor;
+  await tocarCota(pagina, 'trecho', 0);
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Porta', `14. o painel é "Porta" (${await tituloDoPainel(pagina)})`);
+  confere((await campoAtivo(pagina)).includes('Do canto esquerdo'), '14. "Do canto esquerdo" está ativo');
+  await digitarNoTeclado(pagina, '1000');
+  await capturar(pagina, 'parede-14-porta.png');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '14. "Confirmar" fecha o painel');
+  const trecho = (await cotasDe(pagina, 'trecho'))[0].valor;
+  confere(Math.abs(trecho - 1000) <= 1, `14. a cota do canto esquerdo passa a 1000 (${trecho})`);
+  const cotas = await cotasDaVista(pagina);
+  const largura = cotas.find((c) => c.qual === 'largura')?.valor ?? NaN;
+  const soma = correnteDe(cotas).reduce((s, c) => s + c.valor, 0);
+  confere(Math.abs(soma - largura) <= 1, `14. a corrente soma a largura (${soma} de ${largura})`);
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  const volta = (await cotasDe(pagina, 'trecho'))[0].valor;
+  confere(Math.abs(volta - antes) <= 1, `14. "Desfazer" volta ao valor de antes (${volta} de ${antes})`);
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere(((await avisoDaVista(pagina)) ?? '').includes(MSG_LIMITE), '14. um segundo "Desfazer" mostra o limite (era uma mudança só)');
+  const depois = (await cotasDe(pagina, 'trecho'))[0].valor;
+  confere(Math.abs(depois - antes) <= 1, `14. o limite não muda a porta (${depois} de ${antes})`);
+});
+
+await bloco('15 largura e altura juntas pelo corpo da porta', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Corpo da porta');
+  await salaComAbertura(pagina, 'Porta', -1519);
+  await tocarCorpoDaAbertura(pagina);
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Porta', `15. tocar no corpo abre "Porta" (${await tituloDoPainel(pagina)})`);
+  await digitarNoTeclado(pagina, '500');
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '900');
+  await campoDoPainel(pagina, 'Altura').click();
+  await digitarNoTeclado(pagina, '2000');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '15. "Confirmar" fecha o painel');
+  const dist = (await cotasDe(pagina, 'trecho'))[0]?.valor ?? NaN;
+  const larg = (await cotasDe(pagina, 'abertura-largura'))[0]?.valor ?? NaN;
+  const alt = (await cotasDe(pagina, 'abertura-altura'))[0]?.valor ?? NaN;
+  confere(Math.abs(dist - 500) <= 1, `15. na vista, a distância é 500 (${dist})`);
+  confere(Math.abs(larg - 900) <= 1, `15. na vista, a largura é 900 (${larg})`);
+  confere(Math.abs(alt - 2000) <= 1, `15. na vista, a altura é 2000 (${alt})`);
+  const projeto = await exportarProjeto(pagina);
+  const aberturas = Object.values(projeto.aberturas ?? {});
+  const ab = aberturas[0];
+  confere(aberturas.length === 1, `15. o projeto tem uma abertura (${aberturas.length})`);
+  confere(ab && Math.abs(ab.largura - 900) <= 1, `15. no projeto, a largura é 900 (${ab?.largura})`);
+  confere(ab && Math.abs(ab.altura - 2000) <= 1, `15. no projeto, a altura é 2000 (${ab?.altura})`);
+  // `posicao` conta a partir do `inicio` da parede, que pode ser a ponta direita vista de dentro: então são 500 mm
+  // do canto esquerdo da vista, ou o comprimento da parede menos 500 e menos 900.
+  const parede = ab ? projeto.paredes?.[ab.parede] : undefined;
+  const comprimento = parede ? Math.hypot(parede.fim.x - parede.inicio.x, parede.fim.y - parede.inicio.y) : NaN;
+  const esperadas = [500, comprimento - 500 - 900];
+  confere(
+    esperadas.some((v) => Math.abs(ab?.posicao - v) <= 1),
+    `15. no projeto, a distância (posicao ${ab?.posicao}) bate com 500 mm da esquerda da vista (parede de ${comprimento} mm)`,
+  );
+});
+
+await bloco('16 pelo canto direito', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Canto direito');
+  // A largura da sala é estimada (não foi travada na planta): o canto direito não aceita.
+  await salaComAbertura(pagina, 'Porta', -1519);
+  const trechos = await cotasDe(pagina, 'trecho');
+  await tocarCota(pagina, 'trecho', trechos.length - 1);
+  await esperarPainel(pagina);
+  confere((await campoAtivo(pagina)).includes('Do canto direito'), '16. "Do canto direito" está ativo');
+  confere(
+    (await textoDoPainel(pagina)).includes('Confira a largura desta parede na planta antes de medir pelo canto direito.'),
+    '16. a frase da largura aparece',
+  );
+  confere((await botaoDoPainel(pagina, 'Ir para a planta').count()) === 1, '16. "Ir para a planta" aparece');
+  confere((await painelDaVista(pagina).locator('.teclado-medida').count()) === 0, '16. sem teclado');
+  const antes = await valorDoCampo(pagina, 'Do canto direito');
+  await pagina.keyboard.press('7');
+  await pagina.waitForTimeout(200);
+  confere(
+    (await valorDoCampo(pagina, 'Do canto direito')) === antes && (await painelDaVista(pagina).count()) === 1,
+    '16. digitar no teclado físico não muda o canto direito',
+  );
+  await capturar(pagina, 'parede-16-canto-direito.png');
+  await botaoDoPainel(pagina, 'Ir para a planta').click();
+  await pagina.waitForSelector('section.vista-parede', { state: 'detached', timeout: 5_000 });
+  confere(true, '16. "Ir para a planta" volta à planta');
+
+  // Depois de conferir a largura na planta (como no bloco 5): trava a medida da parede de baixo.
+  let caixa = null;
+  for (const texto of await pagina.locator('g.cotas g.cota text.cota-valor').filter({ hasText: /^400\d$/ }).all()) {
+    const b = await texto.boundingBox();
+    if (b && (!caixa || b.y > caixa.y)) caixa = b;
+  }
+  if (!caixa) throw new Error('a cota da parede de baixo (400x mm) não está na folha');
+  await tocarPx(pagina, caixa.x + caixa.width / 2, caixa.y + caixa.height / 2);
+  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { timeout: 5_000 });
+  await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
+  await pagina.waitForTimeout(400);
+  await pagina.keyboard.press('Escape');
+  await pagina.waitForTimeout(200);
+  await abrirVistaEm(pagina, -900, -1470);
+  await pagina.waitForTimeout(300);
+
+  const direito = await cotasDe(pagina, 'trecho');
+  await tocarCota(pagina, 'trecho', direito.length - 1);
+  await esperarPainel(pagina);
+  await digitarNoTeclado(pagina, '700');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '16. com a largura travada, "Confirmar" fecha o painel');
+  const trechoDireito = (await cotasDe(pagina, 'trecho')).at(-1)?.valor ?? NaN;
+  confere(Math.abs(trechoDireito - 700) <= 1, `16. o trecho direito mostra 700 (${trechoDireito})`);
+});
+
+await bloco('17 não cabe', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Não cabe');
+  await salaComAbertura(pagina, 'Porta', -1519);
+  const antes = await exportarProjeto(pagina);
+  // 3400 mm: o centro da porta (3400 + 400) fica dentro da face, mas a porta sai pela ponta: não cabe.
+  await tocarCota(pagina, 'trecho', 0);
+  await esperarPainel(pagina);
+  await digitarNoTeclado(pagina, '3400');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+  const erro = await erroDoPainel(pagina);
+  confere(erro.includes('não cabe') && erro.includes('canto esquerdo'), `17. o erro diz que não cabe, pelo canto esquerdo (${erro})`);
+  confere((await painelDaVista(pagina).count()) === 1, '17. o painel fica aberto');
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  confere(await painelSumiu(pagina), '17. "Cancelar" fecha o painel');
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '17. o projeto exportado não muda');
+  // 3900 mm, à parte: a distância sai da faixa da parede, e a frase diz a faixa.
+  await tocarCota(pagina, 'trecho', 0);
+  await esperarPainel(pagina);
+  await digitarNoTeclado(pagina, '3900');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+  confere((await erroDoPainel(pagina)).includes('A distância precisa estar entre 0 e'), '17. 3900 diz a faixa da distância');
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  confere(await painelSumiu(pagina), '17. "Cancelar" fecha o painel (3900)');
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '17. o projeto exportado não muda (3900)');
+});
+
+await bloco('18 pé-direito', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Pé-direito');
+  await salaComAbertura(pagina, 'Porta', -1519);
+  await tocarCota(pagina, 'pe-direito', 0);
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Pé-direito', `18. o painel é "Pé-direito" (${await tituloDoPainel(pagina)})`);
+  confere((await painelDaVista(pagina).getAttribute('aria-label')) === 'Pé-direito do cômodo', '18. o diálogo é "Pé-direito do cômodo"');
+  await digitarNoTeclado(pagina, '2600');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '18. "Confirmar" fecha o painel');
+  const cota = (await cotasDaVista(pagina)).find((c) => c.qual === 'pe-direito');
+  confere(Math.abs((cota?.valor ?? NaN) - 2600) <= 1 && cota?.estimada === false, `18. a cota vira 2600 em cor cheia (${cota?.valor}, estimada=${cota?.estimada})`);
+  const faixa = await textoDaFaixa(pagina);
+  confere(faixa.includes('Pé-direito do cômodo: 2600 mm. 4 paredes acompanharam.'), `18. a faixa diz que 4 paredes acompanharam (${faixa})`);
+  const projeto = await exportarProjeto(pagina);
+  confere(Object.values(projeto.comodos ?? {}).some((c) => c.pe_direito === 2600), '18. o cômodo no projeto tem pé-direito 2600');
+  const paredes = Object.values(projeto.paredes ?? {});
+  confere(paredes.length === 4 && paredes.every((p) => p.altura === 2600), `18. as 4 paredes têm altura 2600 (${paredes.map((p) => p.altura).join(', ')})`);
+
+  // 1500 com a porta de 2100: não dá, e nada muda.
+  await tocarCota(pagina, 'pe-direito', 0);
+  await esperarPainel(pagina);
+  await botaoDoPainel(pagina, 'Limpar').click();
+  await digitarNoTeclado(pagina, '1500');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+  const erro = await erroDoPainel(pagina);
+  confere(erro.includes('Não dá para usar o pé-direito'), `18. 1500 com a porta de 2100 dá o erro de pé-direito (${erro})`);
+  await capturar(pagina, 'parede-18-pe-direito.png');
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  const depois = await exportarProjeto(pagina);
+  confere(isDeepStrictEqual(projeto, depois), '18. o erro não muda o projeto');
+});
+
+await bloco('19 explicações e fechar', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Explicações');
+  await salaComDivisoria(pagina, { divisoria: false });
+  await ferramenta(pagina, 'Porta').click();
+  await tocarMm(pagina, -1519, -1500);
+  await pagina.keyboard.press('Escape');
+  await ferramenta(pagina, 'Janela').click();
+  await tocarMm(pagina, 0, -1500);
+  await pagina.keyboard.press('Escape');
+  await pagina.waitForTimeout(200);
+  await abrirVistaEm(pagina, -900, -1470);
+  await pagina.waitForTimeout(300);
+
+  await tocarCota(pagina, 'largura');
+  await esperarPainel(pagina);
+  confere((await fraseDoPainel(pagina)) === 'A largura da parede se corrige na planta.', `19. a largura diz que se corrige na planta (${await fraseDoPainel(pagina)})`);
+  await pagina.keyboard.press('Escape');
+  confere(await painelSumiu(pagina), '19. Esc fecha a explicação');
+
+  const entre = await cotasDe(pagina, 'trecho');
+  await tocarCota(pagina, 'trecho', 1);
+  await esperarPainel(pagina);
+  confere((await fraseDoPainel(pagina)).includes('Medida calculada.'), `19. entre duas aberturas, "Medida calculada." (${await fraseDoPainel(pagina)})`);
+  await pagina.keyboard.press('Escape');
+  confere(await painelSumiu(pagina), '19. Esc fecha a medida calculada');
+  confere(entre.length >= 2, '19. há um trecho entre as duas aberturas');
+
+  await tocarCota(pagina, 'largura');
+  await esperarPainel(pagina);
+  const [vx, vy] = await naVista(pagina, 1000, 2600);
+  await tocarPx(pagina, vx, vy);
+  confere(await painelSumiu(pagina), '19. tocar no vazio da folha fecha o painel');
+
+  // "Desfazer" com o painel aberto: primeiro uma mudança, depois o painel aberto e o "Desfazer".
+  await tocarCota(pagina, 'trecho', 0);
+  await esperarPainel(pagina);
+  await digitarNoTeclado(pagina, '600');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await painelSumiu(pagina);
+  await tocarCota(pagina, 'largura');
+  await esperarPainel(pagina);
+  await botaoDaVista(pagina, 'Desfazer').click();
+  confere(await painelSumiu(pagina), '19. "Desfazer" com o painel aberto fecha o painel');
+
+  // "Ver do outro lado" só existe na parede que tem outro lado (a de uma divisória, como no bloco 3c).
+  const outra = await paginaNova(contexto, erros);
+  await novoProjeto(outra, 'Outro lado');
+  await salaComDivisoria(outra, { divisoria: true });
+  await outra.waitForTimeout(200);
+  await abrirVistaEm(outra, -40, -900);
+  await outra.waitForTimeout(300);
+  await tocarCota(outra, 'largura');
+  await esperarPainel(outra);
+  const verDoOutro = outra.locator('section.vista-parede').getByRole('button', { name: 'Ver do outro lado', exact: true });
+  confere((await verDoOutro.count()) === 1, '19. a parede com outro lado mostra "Ver do outro lado" na barra');
+  await verDoOutro.click();
+  confere(await painelSumiu(outra), '19. "Ver do outro lado" fecha o painel');
+});
+
+await bloco('20 janela e gestos', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Janela e gestos');
+  await salaComAbertura(pagina, 'Janela', 0);
+  await tocarCorpoDaAbertura(pagina);
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Janela', `20. tocar no corpo abre "Janela" (${await tituloDoPainel(pagina)})`);
+  await campoDoPainel(pagina, 'Peitoril').click();
+  await digitarNoTeclado(pagina, '1100');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '20. "Confirmar" fecha o painel');
+  const pei = (await cotasDe(pagina, 'abertura-peitoril'))[0]?.valor ?? NaN;
+  confere(Math.abs(pei - 1100) <= 1, `20. o peitoril da janela vira 1100 (${pei})`);
+  const projeto = await exportarProjeto(pagina);
+  confere(Object.values(projeto.aberturas ?? {}).some((a) => Math.abs(a.peitoril - 1100) <= 1), '20. o projeto tem o peitoril 1100');
+
+  // Com o painel aberto, um dedo arrasta a câmera e o painel continua.
+  await tocarCorpoDaAbertura(pagina);
+  await esperarPainel(pagina);
+  const camaraAntes = await transformacaoDaVista(pagina);
+  const caixa = await pagina.locator('svg.vista-da-parede').boundingBox();
+  const de = [caixa.x + 60, caixa.y + 60];
+  const ate = [de[0] + 150, de[1] + 60];
+  await enviar(pagina, [...arrastePx(1, 'touch', de, ate), { t: 'pointerup', id: 1, tipo: 'touch', x: ate[0], y: ate[1] }]);
+  await pagina.waitForTimeout(200);
+  confere((await transformacaoDaVista(pagina)) !== camaraAntes, '20. um dedo arrasta a câmera com o painel aberto');
+  confere((await painelDaVista(pagina).count()) === 1, '20. o painel continua aberto depois do arrasto');
+  await capturar(pagina, 'parede-20-janela.png');
+  await pagina.keyboard.press('Escape');
+  confere(await painelSumiu(pagina), '20. Esc fecha o painel da janela');
+
+  // A caneta também abre o painel com um toque.
+  const cota = (await cotasDe(pagina, 'abertura-largura'))[0];
+  await tocarPx(pagina, cota.x, cota.y, 'pen');
+  await pagina.waitForTimeout(300);
+  confere((await painelDaVista(pagina).count()) === 1, '20. a caneta abre o painel com um toque');
+});
+
+await bloco('21 layout com o painel e o erro de não cabe', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Layout do painel');
+  await salaComAbertura(pagina, 'Janela', 0);
+  await tocarCorpoDaAbertura(pagina);
+  await esperarPainel(pagina);
+  await digitarNoTeclado(pagina, '3000');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+  const erro = await erroDoPainel(pagina);
+  confere(erro.includes('não cabe') && erro.includes('canto esquerdo'), `21. o erro "não cabe", com a frase longa, aparece (${erro})`);
+  for (const [largura, altura, captura] of [
+    [1180, 820, 'parede-21-paisagem.png'],
+    [820, 1180, 'parede-21-retrato.png'],
+  ]) {
+    await pagina.setViewportSize({ width: largura, height: altura });
+    await pagina.waitForTimeout(600);
+    const folha = await pagina.locator('section.vista-parede .folha-caixa').boundingBox();
+    const painel = await painelDaVista(pagina).boundingBox();
+    const confirmar = await botaoDoPainel(pagina, 'Confirmar').boundingBox();
+    const abertura = await pagina.locator('section.vista-parede rect.item-selecionado').boundingBox();
+    const rolagem = await pagina.evaluate(() => {
+      const m = document.querySelector('section.painel-croqui .painel-miolo');
+      return m ? { sh: m.scrollHeight, ch: m.clientHeight } : null;
+    });
+    const dentro = (a, b) =>
+      Boolean(a && b) &&
+      a.x >= b.x - 1 &&
+      a.y >= b.y - 1 &&
+      a.x + a.width <= b.x + b.width + 1 &&
+      a.y + a.height <= b.y + b.height + 1;
+    confere(dentro(painel, folha), `21. ${largura}x${altura}: o painel inteiro dentro da folha`);
+    confere(
+      Boolean(confirmar) && dentro(confirmar, folha) && confirmar.y + confirmar.height <= altura,
+      `21. ${largura}x${altura}: "Confirmar" visível`,
+    );
+    confere(
+      rolagem !== null && rolagem.sh <= rolagem.ch + 1,
+      `21. ${largura}x${altura}: o miolo sem rolagem (scrollHeight ${rolagem?.sh}, clientHeight ${rolagem?.ch})`,
+    );
+    if (largura > altura && abertura && painel) {
+      const sobre = !(
+        abertura.x + abertura.width <= painel.x ||
+        painel.x + painel.width <= abertura.x ||
+        abertura.y + abertura.height <= painel.y ||
+        painel.y + painel.height <= abertura.y
+      );
+      confere(!sobre, `21. em paisagem, a abertura não fica debaixo do painel (abertura ${JSON.stringify(abertura)}, painel ${JSON.stringify(painel)})`);
+    }
+    await capturar(pagina, captura);
+  }
+});
+
+await bloco('22 teclado físico', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Teclado físico');
+  await salaComAbertura(pagina, 'Porta', -1519);
+  await tocarCota(pagina, 'trecho', 0);
+  await esperarPainel(pagina);
+  for (const tecla of ['1', '2', '3']) await pagina.keyboard.press(tecla);
+  await pagina.waitForTimeout(200);
+  confere((await valorDoCampo(pagina, 'Do canto esquerdo')) === '123', `22. os dígitos do teclado físico entram no campo (${await valorDoCampo(pagina, 'Do canto esquerdo')})`);
+  await pagina.keyboard.press('Enter');
+  confere(await painelSumiu(pagina), '22. Enter confirma');
+  const trecho = (await cotasDe(pagina, 'trecho'))[0]?.valor ?? NaN;
+  confere(Math.abs(trecho - 123) <= 1, `22. o Enter aplica 123 mm (${trecho})`);
+  await tocarCota(pagina, 'largura');
+  await esperarPainel(pagina);
+  await pagina.keyboard.press('Enter');
+  await pagina.waitForTimeout(200);
+  confere((await painelDaVista(pagina).count()) === 1, '22. Enter não fecha a explicação');
+  await pagina.keyboard.press('Escape');
+  confere(await painelSumiu(pagina), '22. Esc fecha a explicação');
+});
+
+await bloco('23 parede solta com porta', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Solta com porta');
+  await tracar(pagina, SOLTA);
+  await ajustar(pagina);
+  await pagina.waitForTimeout(200);
+  await ferramenta(pagina, 'Porta').click();
+  await tocarMm(pagina, 5750, 0);
+  await pagina.keyboard.press('Escape');
+  await pagina.waitForTimeout(200);
+  await abrirVistaEm(pagina, 6350, 0);
+  await pagina.waitForTimeout(300);
+  await tocarCota(pagina, 'trecho', 0);
+  await esperarPainel(pagina);
+  confere(
+    (await painelDaVista(pagina).locator('button.campo-medida').filter({ hasText: 'Do canto direito' }).count()) === 0,
+    '23. a parede solta não tem "Do canto direito"',
+  );
+  confere(
+    (await textoDoPainel(pagina)).includes('Parede solta: meça a partir da ponta esquerda.'),
+    '23. o painel diz "Parede solta: meça a partir da ponta esquerda."',
+  );
+  await capturar(pagina, 'parede-23-solta.png');
+  await pagina.keyboard.press('Escape');
+  confere(await painelSumiu(pagina), '23. Esc fecha o painel da porta');
+  await tocarCota(pagina, 'pe-direito', 0);
+  await esperarPainel(pagina);
+  confere((await fraseDoPainel(pagina)) === 'Parede solta não tem pé-direito de cômodo.', `23. o pé-direito da solta explica (${await fraseDoPainel(pagina)})`);
+  await pagina.keyboard.press('Escape');
+});
+
+// ---- Blocos 24 a 28: a vista não grava sem "Confirmar", só lê na outra aba, desfaz com o painel aberto, mede
+// a largura e o canto direito juntos, e não se move com o tremor do dedo. ----
+
+// Um ponto da vista sem cota e sem abertura (o vazio); `null` se não acha.
+async function pontoVazioDaVista(pagina) {
+  return pagina.evaluate(() => {
+    const svg = document.querySelector('svg.vista-da-parede');
+    const r = svg.getBoundingClientRect();
+    for (let fy = 0.15; fy < 0.9; fy += 0.05) {
+      for (let fx = 0.05; fx < 0.95; fx += 0.05) {
+        const x = r.left + r.width * fx;
+        const y = r.top + r.height * fy;
+        const el = document.elementFromPoint(x, y);
+        if (!el || el.closest('.painel-croqui, g.cotas, g.selecao')) continue;
+        if (el === svg || el.tagName === 'image') return [x, y];
+      }
+    }
+    return null;
+  });
+}
+
+// Trava a largura da parede de baixo na planta (como o bloco 16): a cota de 400x mm, "Aplicar" e Esc.
+async function travarLargura(pagina) {
+  let caixa = null;
+  for (const texto of await pagina.locator('g.cotas g.cota text.cota-valor').filter({ hasText: /^400\d$/ }).all()) {
+    const b = await texto.boundingBox();
+    if (b && (!caixa || b.y > caixa.y)) caixa = b;
+  }
+  if (!caixa) throw new Error('a cota da parede de baixo (400x mm) não está na folha');
+  await tocarPx(pagina, caixa.x + caixa.width / 2, caixa.y + caixa.height / 2);
+  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { timeout: 5_000 });
+  await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
+  await pagina.waitForTimeout(400);
+  await pagina.keyboard.press('Escape');
+  await pagina.waitForTimeout(200);
+}
+
+await bloco('24 nada gravado sem Confirmar', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Sem confirmar');
+  await salaComAbertura(pagina, 'Porta', -1519);
+  const antes = await exportarProjeto(pagina);
+  // "Cancelar" com 1000 digitado.
+  await tocarCota(pagina, 'trecho', 0);
+  await esperarPainel(pagina);
+  await digitarNoTeclado(pagina, '1000');
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  confere(await painelSumiu(pagina), '24. "Cancelar" fecha o painel');
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '24. "Cancelar" com 1000 digitado não grava nada');
+  // Esc com 1000 digitado.
+  await tocarCota(pagina, 'trecho', 0);
+  await esperarPainel(pagina);
+  await digitarNoTeclado(pagina, '1000');
+  await pagina.keyboard.press('Escape');
+  confere(await painelSumiu(pagina), '24. Esc fecha o painel');
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '24. Esc com 1000 digitado não grava nada');
+  // Toque no vazio com 1000 digitado: o painel fica, com 1000; depois "Cancelar".
+  await tocarCota(pagina, 'trecho', 0);
+  await esperarPainel(pagina);
+  await digitarNoTeclado(pagina, '1000');
+  const vazio = await pontoVazioDaVista(pagina);
+  confere(vazio !== null, '24. há um ponto vazio na vista');
+  if (vazio) await tocarPx(pagina, vazio[0], vazio[1]);
+  await pagina.waitForTimeout(300);
+  confere((await painelDaVista(pagina).count()) === 1, '24. o toque no vazio com 1000 digitado não fecha o painel');
+  confere((await valorDoCampo(pagina, 'Do canto esquerdo')) === '1000', '24. o painel mostra 1000 depois do toque no vazio');
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  confere(await painelSumiu(pagina), '24. "Cancelar" fecha o painel depois do vazio');
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '24. nada gravado no fim');
+});
+
+await bloco('25 só leitura na vista', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'So-leitura-parede');
+  await salaComAbertura(pagina, 'Porta', -1519);
+  await pagina.getByRole('button', { name: 'Salvar', exact: false }).first().click().catch(() => {});
+  await pagina.waitForTimeout(500);
+  const outra = await contexto.newPage();
+  ligarErros(outra, erros);
+  await outra.goto(base, { waitUntil: 'load' });
+  await esperarLista(outra);
+  await outra.locator('article.projeto', { has: outra.locator('h3:text-is("So-leitura-parede")') }).getByRole('button', { name: /^Abrir$/ }).click();
+  await outra.waitForSelector('p.aviso:has-text("só leitura")', { timeout: 30_000 });
+  await clicarAba(outra, 'Croqui');
+  await ajustar(outra);
+  // A vista não abre numa aba só leitura (a planta devolve o aviso antes de abrir a parede): o toque na parede
+  // mostra o aviso, e nenhum painel nem a vista aparecem.
+  await tocarMm(outra, -900, -1470);
+  await outra.waitForTimeout(400);
+  confere((await outra.locator('section[aria-label="Parede"]').count()) === 0, '25. tocar na parede numa aba só leitura não abre o painel da parede');
+  confere((await outra.locator('section.vista-parede').count()) === 0, '25. a vista não abre numa aba só leitura');
+  confere((await outra.locator('section[aria-label="Corrigir medida"]').count()) === 0, '25. nenhum painel de medida abre');
+  confere(((await avisoDaFolha(outra)) ?? '').includes('só leitura'), '25. o toque mostra o aviso de só leitura');
+  await outra.close();
+});
+
+await bloco('26 desfazer com o painel aberto', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Desfazer com painel');
+  await salaComAbertura(pagina, 'Porta', -1519);
+  const antes = await exportarProjeto(pagina);
+  await tocarCota(pagina, 'trecho', 0);
+  await esperarPainel(pagina);
+  await digitarNoTeclado(pagina, '1000');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '26. o 1000 aplicado fecha o painel');
+  await tocarCota(pagina, 'trecho', 0);
+  await esperarPainel(pagina);
+  await digitarNoTeclado(pagina, '500');
+  await botaoDaVista(pagina, 'Desfazer').click();
+  confere(await painelSumiu(pagina), '26. "Desfazer" com 500 digitado fecha o painel');
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '26. o projeto é o de antes do passo desfeito');
+});
+
+await bloco('27 largura 900 e depois o canto direito', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Largura e direito');
+  // Porta a 500 mm do canto esquerdo (a 1085 da planta): 500 + 800 + 2700 pelo direito, como no contrato.
+  await salaComAbertura(pagina, 'Porta', 1085);
+  await botaoDaVista(pagina, 'Voltar para a planta').click();
+  await pagina.waitForSelector('section.vista-parede', { state: 'detached', timeout: 5_000 });
+  await travarLargura(pagina);
+  await abrirVistaEm(pagina, -900, -1470);
+  await tocarCorpoDaAbertura(pagina);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '900');
+  await campoDoPainel(pagina, 'Do canto direito').click();
+  const mostrado = {
+    esquerdo: Number(await valorDoCampo(pagina, 'Do canto esquerdo')),
+    largura: Number(await valorDoCampo(pagina, 'Largura')),
+    direito: Number(await valorDoCampo(pagina, 'Do canto direito')),
+  };
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '27. "Confirmar" fecha o painel');
+  const esq = (await cotasDe(pagina, 'trecho'))[0]?.valor ?? NaN;
+  const dir = (await cotasDe(pagina, 'trecho')).at(-1)?.valor ?? NaN;
+  const larg = (await cotasDe(pagina, 'abertura-largura'))[0]?.valor ?? NaN;
+  confere(Math.abs(esq - mostrado.esquerdo) <= 1, `27. a cota do canto esquerdo é a do painel (${esq} de ${mostrado.esquerdo})`);
+  confere(Math.abs(larg - mostrado.largura) <= 1, `27. a largura da vista é a do painel (${larg} de ${mostrado.largura})`);
+  confere(Math.abs(dir - mostrado.direito) <= 1, `27. a cota do canto direito é a do painel (${dir} de ${mostrado.direito})`);
+});
+
+await bloco('28 toque com tremor não mexe na câmera', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Tremor');
+  await salaComAbertura(pagina, 'Porta', -1519);
+  const camera = await transformacaoDaCamera(pagina);
+  const d = (await cotasDe(pagina, 'trecho'))[0].valor;
+  const l = (await cotasDe(pagina, 'abertura-largura'))[0].valor;
+  const h = (await cotasDe(pagina, 'abertura-altura'))[0].valor;
+  const [x, y] = await naVista(pagina, d + l / 2, h / 2);
+  // Um dedo que treme 3 px: pointerdown, um pointermove de 3 px e pointerup.
+  await enviar(pagina, [
+    { t: 'pointerdown', id: 1, tipo: 'touch', x, y },
+    { t: 'pointermove', id: 1, tipo: 'touch', x: x + 3, y: y + 3 },
+    { t: 'pointerup', id: 1, tipo: 'touch', x: x + 3, y: y + 3 },
+  ]);
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Porta', `28. o tremor abre o painel da porta (${await tituloDoPainel(pagina)})`);
+  confere((await transformacaoDaCamera(pagina)) === camera, '28. o transform da câmera é o mesmo depois do toque com tremor');
+});
+
+await bloco('29 caneta com o dedo apoiado', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Caneta e dedo');
+  await salaComAbertura(pagina, 'Porta', -1519);
+  const vazio = await pontoVazioDaVista(pagina);
+  if (vazio === null) throw new Error('não há ponto vazio na vista');
+  const [vx, vy] = vazio;
+  const cameraAntes = await transformacaoDaVista(pagina);
+  // 1. um dedo encosta num ponto vazio e arrasta 40 px para a direita, sem soltar.
+  await enviar(pagina, arrastePx(5, 'touch', [vx, vy], [vx + 40, vy], 8));
+  // 2. o dedo fica apoiado por 400 ms.
+  await pagina.waitForTimeout(400);
+  // 3. a câmera mudou com o arrasto (em relação à de antes do dedo).
+  const cameraComDedo = await transformacaoDaVista(pagina);
+  confere(cameraComDedo !== cameraAntes, '29. o dedo apoiado já arrastou a câmera');
+  // 4. a caneta toca a cota de largura da porta, na posição depois do arrasto.
+  const cota = (await cotasDe(pagina, 'abertura-largura'))[0];
+  if (!cota) throw new Error('não há a cota de largura da porta na vista');
+  await enviar(pagina, [
+    { t: 'pointerdown', id: 6, tipo: 'pen', x: cota.x, y: cota.y },
+    { t: 'pointerup', id: 6, tipo: 'pen', x: cota.x, y: cota.y },
+  ]);
+  await pagina.waitForTimeout(300);
+  // 5. o painel da porta abre, e a câmera é a mesma de depois do arrasto (não a de antes do dedo).
+  confere((await painelDaVista(pagina).count()) === 1, '29. a caneta abre o painel com o dedo apoiado');
+  confere((await tituloDoPainel(pagina)) === 'Porta', `29. o painel aberto é o da porta (${await tituloDoPainel(pagina)})`);
+  confere((await transformacaoDaVista(pagina)) === cameraComDedo, '29. a caneta não devolve a câmera de antes do dedo');
+  // 6. o dedo solta: a câmera e o painel continuam como estavam.
+  await enviar(pagina, [{ t: 'pointerup', id: 5, tipo: 'touch', x: vx + 40, y: vy }]);
+  await pagina.waitForTimeout(200);
+  confere((await transformacaoDaVista(pagina)) === cameraComDedo, '29. soltar o dedo não mexe na câmera');
+  confere((await painelDaVista(pagina).count()) === 1, '29. o painel continua aberto depois de soltar o dedo');
 });
 
 await navegador.close();

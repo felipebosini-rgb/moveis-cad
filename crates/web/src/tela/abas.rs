@@ -22,6 +22,7 @@ use arquivo::{
     AberturaLocal, Armazenamento, AvisoLocal, DocumentoLocal, FalhaRecuperacao, Pronto,
     RecuperacaoLocal,
 };
+use croqui::elevacao::AlvoDaFace;
 use leptos::prelude::*;
 use leptos::reactive::owner::LocalStorage;
 use leptos::task::spawn_local;
@@ -75,6 +76,16 @@ pub struct Aberta {
     pub croqui: CroquiSinais,
 }
 
+/// A parede vista de frente (`VistaDaParede`), aberta sobre a folha: a face e a revisão do topo do histórico
+/// quando a vista abriu (o "Desfazer" da vista não passa dali; ver `topo_do_historico`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Detalhe {
+    pub alvo: AlvoDaFace,
+    pub topo: Option<u64>,
+    /// O aviso de medida estimada (ou de parede solta) já saiu nesta entrada. Volta a `false` ao trocar de lado.
+    pub avisado: bool,
+}
+
 /// Os sinais da folha do croqui de uma aba (todos `Copy`): câmera, nível, espessura, "desenhar com o dedo"
 /// e o aviso da faixa sobre a folha (ver `avisar_folha` e `avisar_falha`).
 #[derive(Clone, Copy)]
@@ -97,6 +108,11 @@ pub struct CroquiSinais {
     /// O erro do aparelho que a folha já mostrou. A folha pode ser montada de novo (trocar de aba, salvar): o
     /// mesmo erro não volta a ser anunciado, nem por cima de um salvar que acabou de falhar.
     pub erro_do_aparelho_visto: RwSignal<Option<String>>,
+    /// A parede vista de frente, se a pessoa abriu uma ("Detalhar parede"). Sobrevive a trocar de aba.
+    pub detalhe: RwSignal<Option<Detalhe>>,
+    /// A câmera que a pessoa deixou na vista, com a parede: a vista montada de novo (salvar, trocar de aba) a usa.
+    /// Apagada no "Ajustar", ao trocar de lado e ao voltar para a planta.
+    pub camera_da_parede: RwSignal<Option<(AlvoDaFace, Camera)>>,
 }
 
 /// Um aviso da faixa da folha. `numero` identifica o aviso: o timer de 6 s só apaga o que ainda é ele. Quem
@@ -576,6 +592,8 @@ fn descartar_aba(aba: Aberta) {
         aviso,
         falha,
         erro_do_aparelho_visto,
+        detalhe,
+        camera_da_parede,
     } = croqui;
     depois_de_desmontar(move || {
         sinal_da_aba.dispose();
@@ -594,6 +612,8 @@ fn descartar_aba(aba: Aberta) {
         aviso.dispose();
         falha.dispose();
         erro_do_aparelho_visto.dispose();
+        detalhe.dispose();
+        camera_da_parede.dispose();
     });
 }
 
@@ -641,6 +661,8 @@ fn abrir_aba(ctx: Ctx, base: String, na_frente: bool, aba_inicial: Aba) -> u64 {
             aviso: RwSignal::new(None),
             falha: RwSignal::new(None),
             erro_do_aparelho_visto: RwSignal::new(None),
+            detalhe: RwSignal::new(None),
+            camera_da_parede: RwSignal::new(None),
         },
     };
     ctx.abertos.update_value(|abertas| {
@@ -1486,6 +1508,12 @@ pub fn nome_do_desfazer(ctx: Ctx, id: u64) -> Option<String> {
 /// O nome do passo que "Refazer" refaria (`None` se não há).
 pub fn nome_do_refazer(ctx: Ctx, id: u64) -> Option<String> {
     com_historico(ctx, id, |h| h.proximo_refazer().map(str::to_owned)).flatten()
+}
+
+/// O passo do topo do histórico da aba `id` (`None` se não há passo). A vista da parede guarda o do momento em
+/// que abriu: o "Desfazer" dela não passa daí.
+pub fn topo_do_historico(ctx: Ctx, id: u64) -> Option<u64> {
+    com_historico(ctx, id, |h| h.id_do_topo()).flatten()
 }
 
 fn com_historico<T>(ctx: Ctx, id: u64, f: impl FnOnce(&Historico) -> T) -> Option<T> {

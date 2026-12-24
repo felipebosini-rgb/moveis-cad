@@ -317,6 +317,22 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
 - **Testes:** `cargo test -p web` (lógica pura de `src/croqui_tela.rs`, módulo `testes_de_gestos`) e, no
   navegador, `node testes/croqui.mjs` (blocos "PR6b ...").
 
+## Parede vista de frente (P2a)
+
+Tocar numa parede do croqui e apertar "Detalhar parede" (no painel) abre a vista de frente, como quem está
+dentro do cômodo: a parede e os móveis, a corrente de cotas (com a largura), o pé-direito, a altura e o peitoril
+de cada abertura, os pontos de instalação, e a miniatura da planta com a seta. Nesta entrega a vista só mostra;
+corrigir é o P2b. A vista troca com a folha em `ProjetoAberto` pelo `Detalhe` da aba (sobrevive a trocar de aba).
+A câmera da vista é própria, e a da planta não muda. A câmera que a pessoa deixou na parede volta se a vista for
+montada de novo (salvar, trocar de aba) e se apaga no "Ajustar", ao trocar de lado e ao voltar à planta. "Desfazer"
+na vista não passa do topo do histórico que ela guardou ao abrir. Parede solta mede pelo eixo (a faixa avisa), e a
+seta da miniatura nasce dentro do cômodo, até a parede vizinha. Regras de contagem e de desenho: `src/elevacao_tela.rs`
+(sem `web_sys`, testado no Linux).
+
+- **Testes:** `cargo test -p web`, e no navegador `NODE_PATH=/opt/node-tools/node_modules node testes/parede.mjs`
+  (depois de `trunk build --release`). Os blocos de cota, espelho, desfazer, saiu do desenho, câmera, parede solta,
+  gestos e layout ficam nele.
+
 ## Onde fica o quê
 
 - `src/abrir.rs`: bytes do `.axarq` → projeto (`DocumentoLocal::importar` + `abrir` em memória), com os limites do iPad.
@@ -328,6 +344,7 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
 - `src/relogio.rs`: relógio do navegador (`Date.now()`, `performance.now()`).
 - `src/abertos.rs`: as regras das abas (ordem, quem fica na frente ao fechar, nome repetido, teto de quantidade e de memória). Função pura.
 - `src/tela/folha.rs`: a folha do croqui (svg, pointer events, barra, dica e faixa de avisos). `testes/croqui.mjs`: o teste de navegador do croqui.
+- `src/tela/parede.rs`: a parede vista de frente (`VistaDaParede`: a barra, a câmera própria, o desenho, as cotas, os pontos e a miniatura). `src/elevacao_tela.rs`: as contas dela (cotas, enquadramento, silhueta, desenho do `cad2d`). `testes/parede.mjs`: o teste de navegador da vista.
 - `src/tela.rs`: as telas em Leptos (a lista, a importação, o projeto aberto, a recuperação). `src/tela/abas.rs`: os projetos abertos (estado, abrir, fechar, teto, confirmação do aparelho); `src/tela/faixa.rs`: a faixa e as perguntas de fechar e exportar.
 - `index.html`: casca, CSS, meta viewport do iPad, registro do service worker.
 - `sw.js`: service worker. O bloco entre os marcadores `@@BUILD` é reescrito pelo gancho.

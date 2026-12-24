@@ -9,6 +9,7 @@
 
 mod abas;
 mod faixa;
+mod folha;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -25,6 +26,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{BroadcastChannel, Element, MessageEvent, PointerEvent};
 
+use crate::abertos;
 use crate::abrir::{LIMITES_IPAD, texto_do_aviso, texto_do_aviso_com_reserva, verificar_tamanho};
 use crate::gesto::{Gestos, Ponto, Vista};
 use crate::guarda::Situacao;
@@ -85,6 +87,8 @@ struct Fechamento {
 /// (em `Arc`) para a vista 3D, que monta a cena dele quando a aba é escolhida.
 #[derive(Clone, Debug)]
 struct Visto {
+    /// A revisão do projeto quando este `Visto` foi feito (ver `abas::mudar_aba`).
+    revisao: u64,
     controles: Controles,
     somente_leitura: bool,
     alteracoes_pendentes: bool,
@@ -185,6 +189,10 @@ struct Ctx {
     persistencia: RwSignal<Option<bool>>,
     /// As abas da faixa: nome, "•" e só leitura, na ordem de abertura.
     faixa: RwSignal<Vec<Faixa>>,
+    /// O nome do projeto novo, enquanto a tela pergunta (`None`: a pergunta está fechada).
+    novo: RwSignal<Option<String>>,
+    /// O aparelho já viu uma caneta nesta página (a partir daí "Desenhar com o dedo" não liga sozinho).
+    caneta_vista: RwSignal<bool>,
     /// A aba da frente (o id), ou `None` quando a lista está na frente.
     frente: RwSignal<Option<u64>>,
     guarda: StoredValue<Option<ArmazenamentoOpfs>, LocalStorage>,
@@ -195,9 +203,10 @@ struct Ctx {
     canal: StoredValue<Option<BroadcastChannel>, LocalStorage>,
 }
 
-/// Qual vista do projeto aberto está na tela.
+/// Qual vista do projeto aberto está na tela. A ordem da faixa é Croqui, Planta e 3D.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Aba {
+    Croqui,
     Planta,
     Tres,
 }
@@ -207,10 +216,10 @@ fn marca(selecionada: bool) -> &'static str {
     if selecionada { "true" } else { "false" }
 }
 
-/// A cena 3D do projeto aberto: montada na primeira ida à aba 3D e guardada até a aba sair da frente
-/// (não se remonta a cada volta). Fora do navegador não há vista 3D, então não há cena.
+/// A cena 3D do projeto aberto, com a revisão do projeto de que foi montada: montada na primeira ida à aba 3D
+/// e guardada até a revisão mudar (aí é montada de novo). Fora do navegador não há vista 3D, então não há cena.
 #[cfg(target_arch = "wasm32")]
-type Cena3d = Option<crate::vista_3d::CenaDaVista>;
+type Cena3d = Option<(u64, crate::vista_3d::CenaDaVista)>;
 #[cfg(not(target_arch = "wasm32"))]
 type Cena3d = ();
 
@@ -229,23 +238,27 @@ fn texto_modelos_livres_no_ipad(quantos: usize) -> Option<String> {
 #[cfg(target_arch = "wasm32")]
 fn corpo_3d(
     projeto: &Projeto,
+    revisao: u64,
     cena: StoredValue<Cena3d, LocalStorage>,
     orbita: RwSignal<Orbita>,
 ) -> AnyView {
+    // A cena guardada só vale para a revisão em que foi montada: se o projeto mudou (um traço, um desfazer),
+    // a cena é montada de novo com o projeto atual.
     let pronta = match cena.get_value() {
-        Some(pronta) => pronta,
-        None => {
+        Some((montada_em, pronta)) if montada_em == revisao => pronta,
+        _ => {
             let nova = crate::vista_3d::CenaDaVista::montar(projeto);
-            cena.set_value(Some(nova.clone()));
+            cena.set_value(Some((revisao, nova.clone())));
             nova
         }
     };
-    view! { <crate::vista_3d::Vista3d cena=pronta orbita=orbita /> }.into_any()
+    view! { <crate::vista_3d::Vista3d cena=pronta revisao=revisao orbita=orbita /> }.into_any()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn corpo_3d(
     _projeto: &Projeto,
+    _revisao: u64,
     _cena: StoredValue<Cena3d, LocalStorage>,
     _orbita: RwSignal<Orbita>,
 ) -> AnyView {
@@ -294,10 +307,15 @@ fn data_local(ms: f64) -> String {
     )
 }
 
+/// A falha do aparelho em português (o rodapé e a folha do croqui usam este texto).
+pub(super) fn texto_da_falha_do_aparelho(erro: &str) -> String {
+    format!("Não foi possível guardar: {erro}. Exporte para não perder.")
+}
+
 /// O rodapé: o que está no aparelho e o que ainda está sendo guardado.
 fn texto_do_rodape(situacao: &Situacao) -> String {
     if let Some(erro) = &situacao.erro {
-        return format!("Não foi possível guardar: {erro}. Exporte para não perder.");
+        return texto_da_falha_do_aparelho(erro);
     }
     if situacao.pendentes > 0 {
         "Guardando…".to_owned()
@@ -695,6 +713,8 @@ pub fn App() -> impl IntoView {
         situacao: RwSignal::new(Situacao::default()),
         persistencia: RwSignal::new(None),
         faixa: RwSignal::new(Vec::new()),
+        novo: RwSignal::new(None),
+        caneta_vista: RwSignal::new(false),
         frente: RwSignal::new(None),
         guarda: StoredValue::new_local(None),
         abertos: StoredValue::new_local(Vec::new()),
@@ -844,7 +864,121 @@ pub fn App() -> impl IntoView {
     }
 }
 
-/// A tela inicial: os projetos deste iPad, com abrir, exportar e apagar.
+/// Cria um projeto novo (com o nome que a pessoa deu) e o abre na aba Croqui. Antes de criar, recusa se o
+/// teto de abas não deixa abrir mais um. Segue o caminho da importação: reserva o nome, grava, espera o
+/// aparelho confirmar, solta a posse e abre pela via normal.
+fn criar_projeto(ctx: Ctx, nome: String) {
+    // Um toque de "Criar" já em andamento segue: o segundo toque (antes de o botão desligar) não cria outro.
+    if ctx.ocupado.get_untracked() {
+        return;
+    }
+    let nome = nome.trim().to_owned();
+    if nome.is_empty() {
+        aviso_erro(ctx, "Dê um nome ao projeto.");
+        return;
+    }
+    if !abertos::cabe(abas::quantas_visiveis(ctx), 0, 0) {
+        aviso_erro(
+            ctx,
+            format!(
+                "Há projetos demais abertos para a memória do iPad. Feche um para criar “{nome}”."
+            ),
+        );
+        return;
+    }
+    ctx.aviso.set(None);
+    ctx.ocupado.set(true);
+    let pedido = nome_base_seguro(&nome);
+    spawn_local(async move {
+        let resultado = criar_no_armazenamento(ctx, &nome).await;
+        ctx.ocupado.set(false);
+        match resultado {
+            Ok(base) => {
+                ctx.novo.set(None);
+                avisar_outras_abas(ctx);
+                atualizar_lista(ctx);
+                pedir_persistencia_uma_vez(ctx);
+                abas::abrir_varios_em(
+                    ctx,
+                    vec![base.clone()],
+                    ctx.frente.get_untracked(),
+                    Aba::Croqui,
+                );
+                // O nome pedido já existia: o projeto ficou com outro nome, e a pessoa é avisada disso.
+                if base != pedido {
+                    aviso_ok(
+                        ctx,
+                        format!("Já havia um projeto com esse nome: guardei este como “{base}”."),
+                    );
+                }
+            }
+            Err(motivo) => aviso_erro(ctx, motivo),
+        }
+    });
+}
+
+/// A gravação do projeto novo: `Ok(base)` com o nome em que ficou guardado.
+async fn criar_no_armazenamento(ctx: Ctx, nome: &str) -> Result<String, String> {
+    let mut guarda = ctx.guarda.get_value().ok_or_else(|| {
+        "O armazenamento deste iPad ainda está subindo. Tente de novo em instantes.".to_owned()
+    })?;
+    let (projeto, _ambiente, _nivel) = croqui::criar::projeto_novo(nome);
+    let primeiro = nome_base_seguro(nome);
+    let candidatos: Vec<String> = candidatos_de(&primeiro)
+        .into_iter()
+        .filter(|candidato| abas::aberta_de_base(ctx, candidato).is_none())
+        .collect();
+    let base = guarda
+        .reservar(&candidatos)
+        .await?
+        .ok_or_else(|| "Não há nome livre para guardar este projeto.".to_owned())?;
+    let gravado = DocumentoLocal::novo(guarda.clone(), &base, &projeto, relogio())
+        .map(|_| ())
+        .map_err(|erro| format!("Não foi possível criar o projeto: {erro}."));
+    if gravado.is_err() {
+        apagar_arquivos_da_base(&mut guarda, &base);
+    }
+    let concluido = guarda.concluir().await;
+    guarda.soltar(&base);
+    gravado?;
+    concluido.map_err(|motivo| format!("Não foi possível criar o projeto: {motivo}."))?;
+    Ok(base)
+}
+
+/// A pergunta do nome do projeto novo: o campo já vem com "Projeto novo"; "Criar" e "Cancelar".
+#[component]
+fn NovoProjeto(ctx: Ctx) -> impl IntoView {
+    view! {
+        <section class="novo-projeto" aria-label="Novo projeto">
+            <label class="rotulo-campo">
+                "Nome do projeto"
+                <input
+                    type="text"
+                    class="campo"
+                    prop:value=move || ctx.novo.get().unwrap_or_default()
+                    on:input=move |ev| ctx.novo.set(Some(event_target_value(&ev)))
+                />
+            </label>
+            <div class="acoes">
+                <button
+                    class="botao"
+                    disabled=move || ctx.ocupado.get()
+                    on:click=move |_| {
+                        let nome = ctx.novo.get_untracked().unwrap_or_default();
+                        criar_projeto(ctx, nome);
+                    }
+                >
+                    "Criar"
+                </button>
+                <button class="botao secundario" on:click=move |_| ctx.novo.set(None)>
+                    "Cancelar"
+                </button>
+            </div>
+        </section>
+    }
+}
+
+/// A tela inicial: os projetos deste iPad, com abrir, exportar e apagar, e o "Novo projeto".
 #[component]
 fn Inicio(ctx: Ctx) -> impl IntoView {
     view! {
@@ -853,6 +987,17 @@ fn Inicio(ctx: Ctx) -> impl IntoView {
                 "Os projetos ficam guardados neste iPad. Escolha um ou mais arquivos .axarq para "
                 "trazê-los para cá, ou abra um dos projetos da lista."
             </p>
+            <div class="inicio-acoes">
+                {move || match ctx.novo.get() {
+                    None => view! {
+                        <button class="botao" on:click=move |_| ctx.novo.set(Some("Projeto novo".to_owned()))>
+                            "Novo projeto"
+                        </button>
+                    }
+                    .into_any(),
+                    Some(_) => view! { <NovoProjeto ctx=ctx /> }.into_any(),
+                }}
+            </div>
         </section>
         <section class="projetos">
             <h2>"Projetos neste iPad"</h2>
@@ -1012,6 +1157,7 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
     let avisos = visto.avisos;
     let planta = visto.planta;
     let projeto = visto.projeto;
+    let revisao = visto.revisao;
     let somente_leitura = visto.somente_leitura;
     let alteracoes_pendentes = visto.alteracoes_pendentes;
     let Controles {
@@ -1026,7 +1172,7 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
     let cena3d =
         abas::cena_da_aba(ctx, id).unwrap_or_else(|| StoredValue::new_local(Cena3d::default()));
     view! {
-        <section class="acoes-projeto" class:oculto=move || aba.get() == Aba::Tres>
+        <section class="acoes-projeto" class:oculto=move || aba.get() != Aba::Planta>
             <button class="botao secundario" on:click=move |_| abas::ir_para_lista(ctx)>
                 "Projetos"
             </button>
@@ -1045,7 +1191,7 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
             <p class="aviso" role="status">"Aberto em outra janela deste iPad: só leitura."</p>
         })}
         {(!somente_leitura).then(|| view! {
-            <section class="renomear" class:oculto=move || aba.get() == Aba::Tres>
+            <section class="renomear" class:oculto=move || aba.get() != Aba::Planta>
                 <label class="rotulo-campo">
                     "Nome do projeto"
                     <input
@@ -1064,7 +1210,7 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
             </section>
         })}
         {move || aviso_da_tela(ctx)}
-        <section class="resumo" class:oculto=move || aba.get() == Aba::Tres>
+        <section class="resumo" class:oculto=move || aba.get() != Aba::Planta>
             <h2>"Resumo"</h2>
             <dl>
                 {linhas
@@ -1082,7 +1228,7 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
         </section>
         {(!avisos.is_empty()).then(|| {
             view! {
-                <p class="avisos" class:oculto=move || aba.get() == Aba::Tres>{avisos.join(" ")}</p>
+                <p class="avisos" class:oculto=move || aba.get() != Aba::Planta>{avisos.join(" ")}</p>
             }
         })}
         <nav class="abas" role="tablist" aria-label="Vista do projeto">
@@ -1090,8 +1236,17 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
                 type="button"
                 role="tab"
                 class="aba"
+                aria-selected=move || marca(aba.get() == Aba::Croqui)
+                on:click=move |_| abas::mudar_aba(ctx, id, Aba::Croqui)
+            >
+                "Croqui"
+            </button>
+            <button
+                type="button"
+                role="tab"
+                class="aba"
                 aria-selected=move || marca(aba.get() == Aba::Planta)
-                on:click=move |_| aba.set(Aba::Planta)
+                on:click=move |_| abas::mudar_aba(ctx, id, Aba::Planta)
             >
                 "Planta"
             </button>
@@ -1100,12 +1255,13 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
                 role="tab"
                 class="aba"
                 aria-selected=move || marca(aba.get() == Aba::Tres)
-                on:click=move |_| aba.set(Aba::Tres)
+                on:click=move |_| abas::mudar_aba(ctx, id, Aba::Tres)
             >
                 "3D"
             </button>
         </nav>
         {move || match aba.get() {
+            Aba::Croqui => view! { <folha::Folha ctx=ctx id=id /> }.into_any(),
             Aba::Planta => match planta.clone() {
                 Ok(planta) => view! { <Planta planta=planta vista=vista /> }.into_any(),
                 Err(motivo) => view! { <p class="aviso">{motivo}</p> }.into_any(),
@@ -1114,11 +1270,11 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
                 Some(texto) => view! {
                     <div>
                         <p class="aviso" role="status">{texto}</p>
-                        {corpo_3d(&projeto, cena3d, orbita)}
+                        {corpo_3d(&projeto, revisao, cena3d, orbita)}
                     </div>
                 }
                 .into_any(),
-                None => corpo_3d(&projeto, cena3d, orbita),
+                None => corpo_3d(&projeto, revisao, cena3d, orbita),
             },
         }}
     }

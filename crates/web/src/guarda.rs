@@ -194,7 +194,7 @@ impl Guarda {
         validar_nome_local(nome)?;
         if let Some(motivo) = &self.fila.erro {
             return Err(io::Error::other(format!(
-                "o armazenamento parou ({motivo}); recarregue a página"
+                "o armazenamento parou ({motivo}); exporte o projeto antes de recarregar"
             )));
         }
         match self.posses.get(base_do_arquivo(nome)) {
@@ -384,6 +384,21 @@ mod testes {
         assert_eq!(g.ler("obra.axarq").unwrap(), Some(b"antigo".to_vec()));
         assert!(saida.enviadas.borrow().is_empty());
         assert_eq!(g.situacao(), Situacao::default());
+    }
+
+    #[test]
+    fn armazenamento_parado_manda_exportar_antes_de_recarregar() {
+        // D3: a alteração pode estar só na memória; recarregar a perderia, então o texto manda exportar.
+        let (mut g, saida) = guarda();
+        g.falhar("falha provocada".to_owned());
+        let erro = g.gravar("obra.axarq", b"x").unwrap_err();
+        let texto = erro.to_string();
+        assert!(
+            texto.contains("exporte o projeto antes de recarregar"),
+            "{texto}"
+        );
+        assert!(!texto.contains("recarregue a página"), "{texto}");
+        assert!(saida.enviadas.borrow().is_empty());
     }
 
     #[test]

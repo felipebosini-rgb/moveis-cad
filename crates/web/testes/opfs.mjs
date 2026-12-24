@@ -178,12 +178,12 @@ async function abrirPrimeiro(pagina) {
   await pagina.locator('article.projeto').first().getByRole('button', { name: 'Abrir' }).click();
 }
 
-// A linha do projeto pelo nome na lista.
+// A linha do projeto pelo nome na lista. O localizador é pelo nome, não pelo índice: a lista reordena
+// quando um projeto é gravado, e um índice lido antes podia apontar para outro projeto.
 async function linhaDe(pagina, base) {
   const textos = await pagina.locator('article.projeto h3').allInnerTexts();
-  const i = textos.indexOf(base);
-  if (i < 0) throw new Error(`sem a linha "${base}" (a lista tem: ${textos.join(', ')})`);
-  return pagina.locator('article.projeto').nth(i);
+  if (!textos.includes(base)) throw new Error(`sem a linha "${base}" (a lista tem: ${textos.join(', ')})`);
+  return pagina.locator('article.projeto', { has: pagina.locator(`h3:text-is("${base}")`) });
 }
 
 async function importar(pagina, caminhoOuArquivo) {

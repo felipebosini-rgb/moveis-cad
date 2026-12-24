@@ -165,15 +165,45 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
 - **Testes:** `cargo test -p web` (módulos `abertos` e `guarda`) e, no navegador,
   `NODE_PATH=/opt/node-tools/node_modules node testes/abas.mjs` (com WebGPU por software, como o `abrir.mjs`).
 
+## Croqui (T1, PR 5a)
+
+- **Aba "Croqui":** a primeira aba do projeto (antes de "Planta" e "3D"). A folha é um `svg` com a planta por
+  `<image>` (a mesma SVG do `cad2d`, com `gerar_planta`), grade de 10 mm a 5 m (só aparece quando cabe, 16 px
+  ou mais) e a tinta do traço por cima. Câmera própria por aba: "Ajustar" enquadra o nível (8 x 6 m se vazio).
+- **Caneta desenha; dedo navega.** A caneta (`pointerType` `pen`) desenha uma parede por traço; o dedo arrasta
+  e pinça a câmera. Com a caneta encostada, o dedo que vier (a palma) não mexe na câmera, e a câmera volta ao
+  que era se ele mexeu nos 100 ms antes. "Desenhar com o dedo" liga o dedo para desenhar (fica desligado
+  sozinho quando a primeira caneta chega, a não ser que a pessoa o ligue à mão). Um toque curto não cria nada.
+- **Espessura:** 90, 100, 120, 150, 200 ou 250 mm (padrão 150). O traço vira paredes pelo `criar_paredes` do
+  `croqui`: tolerância de 4 px na tela (limitada a 5..100 mm) e encaixe de 18 px (15..300 mm).
+- **Desfazer e refazer:** o histórico do projeto (`Historico` do `modelo`, 200 passos ou 16 MiB) e os botões
+  com o nome do passo ("Refazer Desenhar parede"). Cada passo passa por `abas::editar`, que grava no diário
+  antes de mudar a memória (regra do `aplicar`).
+- **Recusa:** um traço que já existe como parede não cria nada e mostra o motivo na faixa `role="status"`
+  (some em 6 s). Mesma faixa para o aviso de "Alteração feita, mas ainda não protegido".
+- **Só leitura:** com o projeto aberto em outra janela deste iPad, a folha mostra e navega, e desenhar mostra
+  "Aberto em outra janela deste iPad: só leitura.".
+- **Projeto novo:** "Novo projeto" em `Inicio` pede o nome (padrão "Projeto novo"), cria e abre no Croqui.
+- **Lógica pura** (sem `web_sys`, testada no Linux): `src/croqui_tela.rs` (câmera, tolerâncias, grade, máquina
+  de gestos `Entrada`, níveis). A tela é `src/tela/folha.rs`; o estado por aba (câmera, nível, espessura,
+  dedo) é `CroquiSinais` em `src/tela/abas.rs`.
+- **Testes:** `cargo test -p web` (módulo `croqui_tela`) e, no navegador,
+  `NODE_PATH=/opt/node-tools/node_modules node testes/croqui.mjs` (com WebGPU por software, como o `abas.mjs`).
+  Confere o retângulo (4 paredes e 1 cômodo), a divisória, desfazer e refazer, o dedo e a palma, a recusa,
+  planta e 3D, salvar e recuperar, duas abas, a outra janela só leitura, a folha com 500 px ou mais, e o
+  traço numa obra do desktop. As capturas vão para `AXIORDOS_CAPTURAS`.
+
 ## Onde fica o quê
 
 - `src/abrir.rs`: bytes do `.axarq` → projeto (`DocumentoLocal::importar` + `abrir` em memória), com os limites do iPad.
+- `src/croqui_tela.rs`: o croqui (T1, PR 5a) sem `web_sys`: câmera, tolerâncias, grade, níveis e a máquina de gestos (caneta, dedo, palma). Função pura, testada no Linux.
 - `src/resumo.rs`, `src/planta.rs`: números do projeto e planta em SVG (sem `web_sys`).
 - `src/gesto.rs`: zoom e arrasto pelo toque (um dedo desloca, dois dedos pinçam).
 - `src/orbita.rs`: giro, zoom e deslocamento da vista 3D pelo toque, e o tamanho do alvo do desenho (lógica pura, testada no Linux).
 - `src/vista_3d.rs`: a vista 3D (T0-c2): o `vista3d` desenha com WebGPU numa textura e um passe copia para o `<canvas>`. Só no alvo do navegador (wasm). A cena é leve: chapas e obra, sem decorações importadas, sombreado com arestas (sem Realista nem luz indireta).
 - `src/relogio.rs`: relógio do navegador (`Date.now()`, `performance.now()`).
 - `src/abertos.rs`: as regras das abas (ordem, quem fica na frente ao fechar, nome repetido, teto de quantidade e de memória). Função pura.
+- `src/tela/folha.rs`: a folha do croqui (svg, pointer events, barra, dica e faixa de avisos). `testes/croqui.mjs`: o teste de navegador do croqui.
 - `src/tela.rs`: as telas em Leptos (a lista, a importação, o projeto aberto, a recuperação). `src/tela/abas.rs`: os projetos abertos (estado, abrir, fechar, teto, confirmação do aparelho); `src/tela/faixa.rs`: a faixa e as perguntas de fechar e exportar.
 - `index.html`: casca, CSS, meta viewport do iPad, registro do service worker.
 - `sw.js`: service worker. O bloco entre os marcadores `@@BUILD` é reescrito pelo gancho.

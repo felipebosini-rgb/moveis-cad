@@ -1908,3 +1908,60 @@ fn partida_e_destino_fora_do_que_esta_escolhido_movem_so_a_escolha() {
         }
     }
 }
+
+#[test]
+fn com_a_trava_a_borda_do_que_anda_nao_prende_o_movimento_em_zero() {
+    // Topo escolhido, trava Z, cursor subindo do canto de 5 em 5 mm: a borda do próprio topo, sob o cursor, projeta no
+    // ponto da partida. Longe dele na tela (mais de 8 px), a distância é a do cursor no eixo, nunca zero.
+    for (nome, posicao, cota, par) in arranjos() {
+        for partida in [v(0.31, 0.27, 0.72), v(0.0, 0.0, 0.72), v(0.6, 0.0, 0.72)] {
+            let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+            escolher_o_topo(&mut s, id);
+            let q0 = pegar_em(&mut s, id, partida);
+            s.alternar_trava_na_edicao(EixoMundo::Z);
+            for k in 1..100 {
+                let h = 0.005 * f64::from(k);
+                let q = pixel_do_ponto(&mut s, id, partida + v(0.0, 0.0, h));
+                if (q.0 - q0.0).hypot(q.1 - q0.1) <= 8.0 {
+                    continue;
+                }
+                s.fita_mover(q.0, q.1);
+                assert!(
+                    !s.status().contains("Mover: 0 mm"),
+                    "{nome}: preso em zero a {:.0} mm de {partida:?}",
+                    h * 1000.0
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn com_a_trava_a_linha_tambem_nao_prende_em_zero_na_borda() {
+    // A mesma conta serve à Linha: da ponta do topo, trava Z, o cursor subindo. Longe da partida na tela, a captura anda
+    // no eixo; a 1 px dela, continua valendo a própria ponta.
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        s.definir_ferramenta(Ferramenta::Linha);
+        let partida = v(0.6, 0.0, 0.72);
+        let q0 = pixel_do_ponto(&mut s, id, partida);
+        s.fita_mover(q0.0, q0.1);
+        s.clicar_em(0, q0.0, q0.1, Modificadores::default());
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        let andou = |s: &Sessao| {
+            let c = s.captura_livre().expect("captura");
+            (c.ponto_objeto - partida).length()
+        };
+        s.fita_mover(q0.0 + 1.0, q0.1);
+        assert!(andou(&s) < 1e-9, "{nome}: perto da partida, {}", andou(&s));
+        for k in 1..100 {
+            let h = 0.005 * f64::from(k);
+            let q = pixel_do_ponto(&mut s, id, partida + v(0.0, 0.0, h));
+            if (q.0 - q0.0).hypot(q.1 - q0.1) <= 8.0 {
+                continue;
+            }
+            s.fita_mover(q.0, q.1);
+            assert!(andou(&s) > 1e-3, "{nome}: preso em zero a {h} m");
+        }
+    }
+}

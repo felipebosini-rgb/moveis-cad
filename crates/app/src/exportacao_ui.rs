@@ -497,6 +497,16 @@ fn texto_do_perfil_salvo(brocas: &str, tirou_a_marca: bool) -> String {
     t
 }
 
+/// O que a tela diz depois de marcar ou tirar a marca: a mensagem, se é erro e se a mudança valeu.
+/// `Ok(None)`: valeu, sem aviso. `Ok(Some(aviso))`: valeu, mas o arquivo não foi gravado. `Err`: nada mudou.
+fn resposta_do_teste(r: Result<Option<String>, String>, feito: &str) -> (String, bool, bool) {
+    match r {
+        Ok(None) => (feito.to_owned(), false, true),
+        Ok(Some(aviso)) => (aviso, true, true),
+        Err(m) => (m, true, false),
+    }
+}
+
 // ------------------------------------------------------------------------------------------
 // Estado da tela.
 // ------------------------------------------------------------------------------------------
@@ -866,6 +876,29 @@ impl TelaDeExportacao {
         let antigo = self.nome_do_perfil().to_owned();
         self.trocar(&antigo, perfil)
     }
+
+    /// A conferência está em dia com `projeto`: a última `verificar` foi dele e o perfil não mudou
+    /// depois. Não vale para "nunca conferido" nem para "o projeto mudou".
+    pub fn conferido_em(&self, projeto: &Projeto) -> bool {
+        !matches!(
+            self.sessao.pode_exportar(projeto),
+            Err(Motivo::NaoVerificado | Motivo::ProjetoMudou | Motivo::PerfilInvalido(_))
+        )
+    }
+
+    /// Depois de marcar ou tirar a marca. Trocar o perfil descarta a conferência e a ciência: se a
+    /// mudança valeu e a conferência estava em dia, confere de novo com o mesmo projeto. Sem
+    /// conferência antes, não confere: a tela continua pedindo "Verificar".
+    pub fn conferir_de_novo_depois_da_marca(
+        &mut self,
+        projeto: &Projeto,
+        estava_em_dia: bool,
+        valeu: bool,
+    ) {
+        if valeu && estava_em_dia {
+            self.verificar(projeto);
+        }
+    }
 }
 
 fn texto_do_resultado(r: &ResultadoDaExportacao) -> String {
@@ -928,11 +961,20 @@ fn espelhar(app: &Janela, t: &TelaDeExportacao, sessao: &Sessao, catalogo: &Cata
     g.set_situacao(situacao.into());
     g.set_resultado(t.resultado.as_str().into());
     g.set_data(data_da_exportacao().into());
+    // O teste no destino (linha e editor) e o copiar as linhas: o que a tela mostra junto da lista.
+    let perfil = t.perfil();
+    g.set_teste_linha(linha_do_teste(perfil).into());
+    g.set_teste_detalhe(detalhe_do_teste(perfil).into());
+    g.set_teste_feito(perfil.situacao_do_teste.is_some());
+    let (copiar_mostrar, copiar_pode) = t.copia(projeto);
+    g.set_copiar_mostrar(copiar_mostrar);
+    g.set_copiar_pode(copiar_pode);
     maquina_ui::espelhar_maquina(app, t);
 }
 
 /// Carrega os campos do editor com o perfil atual. A lista vai antes dos campos: o seletor
-/// corrige o índice quando a lista muda, e o índice tem de ser o da lista nova.
+/// corrige o índice quando a lista muda, e o índice tem de ser o da lista nova. Também limpa o
+/// que estava digitado na marca de teste.
 pub(crate) fn carregar_edicao(
     app: &Janela,
     t: &TelaDeExportacao,
@@ -948,6 +990,30 @@ pub(crate) fn carregar_edicao(
     g.set_ed_erro(erro);
     g.set_modo_nome("".into());
     g.set_confirmar_remocao(false);
+    g.set_teste_quem("".into());
+    g.set_teste_o_que("".into());
+}
+
+/// Escreve no editor a resposta de marcar ou tirar a marca. Se a mudança valeu, limpa o que foi
+/// digitado na marca e refaz a conferência, se ela estava em dia (ver
+/// [`TelaDeExportacao::conferir_de_novo_depois_da_marca`]). Se não valeu, o digitado fica.
+fn responder_ao_teste(
+    app: &Janela,
+    t: &mut TelaDeExportacao,
+    projeto: &Projeto,
+    estava_em_dia: bool,
+    r: Result<Option<String>, String>,
+    feito: &str,
+) {
+    let (msg, erro, valeu) = resposta_do_teste(r, feito);
+    t.conferir_de_novo_depois_da_marca(projeto, estava_em_dia, valeu);
+    let g = app.global::<Exportacao>();
+    if valeu {
+        g.set_teste_quem("".into());
+        g.set_teste_o_que("".into());
+    }
+    g.set_ed_mensagem(msg.into());
+    g.set_ed_erro(erro);
 }
 
 /// Roda `f` com a janela, a tela (criada na primeira vez) e o estado do editor.
@@ -1152,19 +1218,60 @@ pub fn ligar(ctx: &Ctx) {
     {
         let (ctx, tela) = (ctx.clone(), tela.clone());
         g.on_salvar_perfil(move |edicao| {
-            agir(&ctx, &tela, |app, t, _| match t.salvar_edicao(&edicao) {
-                Ok(None) => {
-                    let lidas = descricao_das_brocas(&t.sessao.perfil().usinagem.brocas);
-                    let msg = format!("Perfil salvo. Brocas lidas: {lidas}.");
-                    carregar_edicao(app, t, Some((msg, false)));
-                }
-                Ok(Some(aviso)) => carregar_edicao(app, t, Some((aviso, true))),
-                Err(erros) => {
-                    let g = app.global::<Exportacao>();
-                    g.set_ed_mensagem(erros.join("\n").into());
-                    g.set_ed_erro(true);
+            agir(&ctx, &tela, |app, t, _| {
+                // Salvar pode tirar a marca (o que a lista escreve mudou): compara antes e depois.
+                let tinha_marca = t.perfil().situacao_do_teste.is_some();
+                match t.salvar_edicao(&edicao) {
+                    Ok(None) => {
+                        let lidas = descricao_das_brocas(&t.perfil().usinagem.brocas);
+                        let tirou = tinha_marca && t.perfil().situacao_do_teste.is_none();
+                        let msg = texto_do_perfil_salvo(&lidas, tirou);
+                        carregar_edicao(app, t, Some((msg, false)));
+                    }
+                    Ok(Some(aviso)) => carregar_edicao(app, t, Some((aviso, true))),
+                    Err(erros) => {
+                        let g = app.global::<Exportacao>();
+                        g.set_ed_mensagem(erros.join("\n").into());
+                        g.set_ed_erro(true);
+                    }
                 }
             });
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        // Marcar e tirar a marca usam o perfil salvo: não chamam `carregar_edicao`, para o que está
+        // digitado no editor não sumir.
+        g.on_marcar_teste(move |quem, o_que| {
+            agir(&ctx, &tela, |app, t, e| {
+                let projeto = e.projeto.sessao.projeto();
+                let estava_em_dia = t.conferido_em(projeto);
+                let r = t.marcar_teste(quem.as_str(), o_que.as_str(), &data_da_exportacao());
+                responder_ao_teste(app, t, projeto, estava_em_dia, r, "Teste marcado.");
+            });
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        g.on_tirar_teste(move || {
+            agir(&ctx, &tela, |app, t, e| {
+                let projeto = e.projeto.sessao.projeto();
+                let estava_em_dia = t.conferido_em(projeto);
+                let r = t.tirar_teste();
+                responder_ao_teste(app, t, projeto, estava_em_dia, r, "Marca de teste tirada.");
+            });
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        // "Copiar linhas": o texto sai devolvido para o campo da tela, que o põe na área de transferência
+        // (ver `exportacao.slint`). Devolve "" quando não copiou; o motivo fica em `resultado`.
+        g.on_copiar_linhas(move || {
+            let mut texto = String::new();
+            agir(&ctx, &tela, |_, t, e| {
+                texto = t.copiar_linhas(e.projeto.sessao.projeto());
+            });
+            texto.into()
         });
     }
     {
@@ -2010,6 +2117,87 @@ mod testes {
             .find("Perfis ignorados: quebrado.json")
             .expect("ignorado");
         assert!(aviso < ignorados, "{texto}");
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn resposta_do_teste_so_limpa_os_campos_quando_a_marca_valeu() {
+        assert_eq!(
+            resposta_do_teste(Ok(None), "Teste marcado."),
+            ("Teste marcado.".to_owned(), false, true)
+        );
+        assert_eq!(
+            resposta_do_teste(Ok(Some("não gravou".to_owned())), "Teste marcado."),
+            ("não gravou".to_owned(), true, true)
+        );
+        assert_eq!(
+            resposta_do_teste(Err("Diga quem testou.".to_owned()), "Teste marcado."),
+            ("Diga quem testou.".to_owned(), true, false)
+        );
+    }
+
+    #[test]
+    fn marca_refaz_a_conferencia_so_quando_ela_estava_em_dia() {
+        let raiz = pasta_temp("marca-conferencia");
+        let pasta = pasta_dos_perfis_em(&raiz);
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), Some(pasta));
+        let p = projeto_de_pecas_para_copia();
+        t.escolher(4).expect("Cortecloud");
+        assert_eq!(t.duplicar("Minha central"), Ok(None));
+
+        // Com a conferência em dia, marcar vale e a conferência é refeita com o mesmo projeto.
+        t.verificar(&p);
+        assert!(t.conferido_em(&p));
+        let estava = t.conferido_em(&p);
+        let r = t.marcar_teste("Ana", "colei 12 peças e a central confirmou", "2026-12-24");
+        let valeu = resposta_do_teste(r, "Teste marcado.").2;
+        assert!(valeu);
+        t.conferir_de_novo_depois_da_marca(&p, estava, valeu);
+        assert!(
+            t.conferido_em(&p),
+            "a marca não pode derrubar a conferência em dia"
+        );
+        assert!(t.perfil().situacao_do_teste.is_some());
+
+        // Tirar a marca, também com a conferência em dia.
+        let estava = t.conferido_em(&p);
+        let valeu = t.tirar_teste().is_ok();
+        t.conferir_de_novo_depois_da_marca(&p, estava, valeu);
+        assert!(t.conferido_em(&p));
+        assert!(t.perfil().situacao_do_teste.is_none());
+
+        // Recusa (quem vazio): nada muda, e a conferência continua em dia.
+        let estava = t.conferido_em(&p);
+        let r = t.marcar_teste("  ", "colei 12 peças", "2026-12-24");
+        let valeu = resposta_do_teste(r, "Teste marcado.").2;
+        assert!(!valeu);
+        t.conferir_de_novo_depois_da_marca(&p, estava, valeu);
+        assert!(t.conferido_em(&p), "recusa não pode tirar a conferência");
+
+        // Projeto mudou desde a conferência: a marca vale, mas não pode parecer conferida.
+        let outro = Projeto::novo("Outro");
+        let estava = t.conferido_em(&outro);
+        assert!(!estava);
+        let valeu = t
+            .marcar_teste("Ana", "colei 12 peças", "2026-12-24")
+            .is_ok();
+        t.conferir_de_novo_depois_da_marca(&outro, estava, valeu);
+        assert!(!t.conferido_em(&outro));
+        assert!(
+            !t.conferido_em(&p),
+            "a troca de perfil descartou a conferência"
+        );
+
+        // Nunca conferido: marcar não faz a tela dizer que conferiu.
+        let mut nova = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        nova.escolher(4).expect("Cortecloud");
+        nova.duplicar("Outra").expect("duplica");
+        let estava = nova.conferido_em(&p);
+        let valeu = nova
+            .marcar_teste("Ana", "colei 12 peças", "2026-12-24")
+            .is_ok();
+        nova.conferir_de_novo_depois_da_marca(&p, estava, valeu);
+        assert!(!nova.conferido_em(&p));
         let _ = std::fs::remove_dir_all(&raiz);
     }
 }

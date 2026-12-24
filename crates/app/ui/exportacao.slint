@@ -94,6 +94,19 @@ export global Exportacao {
     in property <string> codigos-texto;
     in property <bool> codigos-mostrar: false;
     in property <bool> codigos-trazer: false;
+    // Teste no destino: a linha da tela, o texto do editor e se há marca. Linha vazia = nada a dizer.
+    in property <string> teste-linha;
+    in property <string> teste-detalhe;
+    in property <bool> teste-feito: false;
+    in-out property <string> teste-quem;
+    in-out property <string> teste-o-que;
+    callback marcar-teste(string, string);
+    callback tirar-teste();
+    // Copiar as linhas da lista: o botão aparece com a lista ligada e vale com a lista liberada.
+    in property <bool> copiar-mostrar: false;
+    in property <bool> copiar-pode: false;
+    // Devolve o texto para a área de transferência ("" = não copiou; o motivo vai em `resultado`).
+    callback copiar-linhas() -> string;
     // Editor de perfil.
     in-out property <bool> editando: false;
     in-out property <EdicaoPerfil> ed;
@@ -340,6 +353,49 @@ component PainelDoPerfil inherits ScrollView {
             valor <=> Exportacao.ed.brocas;
             habilitado: !Exportacao.perfil-de-fabrica;
         }
+        // Teste no destino: a marca (quem, o quê, quando) ou os pontos para conferir (ver `detalhe_do_teste`).
+        if Exportacao.teste-detalhe != "": VerticalLayout {
+            spacing: 6px;
+            Text {
+                text: "Teste no destino";
+                font-size: 14px;
+                font-weight: 600;
+                color: Paleta.texto;
+            }
+            Text {
+                text: Exportacao.teste-detalhe;
+                font-size: 13px;
+                color: Paleta.texto;
+                wrap: word-wrap;
+            }
+            if Exportacao.perfil-de-fabrica: Text {
+                text: "Para marcar o teste, duplique o perfil e use a cópia.";
+                font-size: 12px;
+                color: Paleta.rotulo;
+            }
+            if !Exportacao.perfil-de-fabrica: Campo {
+                rotulo: "Quem testou";
+                valor <=> Exportacao.teste-quem;
+            }
+            if !Exportacao.perfil-de-fabrica: Campo {
+                rotulo: "O que foi testado";
+                valor <=> Exportacao.teste-o-que;
+            }
+            if !Exportacao.perfil-de-fabrica: HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Botao {
+                    texto: "Marcar como testado";
+                    altura: 34px;
+                    clicado => { Exportacao.marcar-teste(Exportacao.teste-quem, Exportacao.teste-o-que); }
+                }
+                if Exportacao.teste-feito: Botao {
+                    texto: "Tirar a marca";
+                    altura: 34px;
+                    clicado => { Exportacao.tirar-teste(); }
+                }
+            }
+        }
         Text {
             text: "Os campos avançados (colunas, camadas do DXF, etiquetas, textos) ficam no arquivo JSON do perfil, na pasta de perfis da empresa.";
             font-size: 12px;
@@ -359,7 +415,8 @@ export component TelaExportacao inherits Dialogo {
     largura: 960px;
     altura: 800px;
     // A lista fica com o que sobra: em 1366 x 768 tudo cabe sem rolar.
-    property <length> altura-da-lista: max(180px, root.altura-util - 420px);
+    // A linha do teste no destino (quando há) tira 48px da lista.
+    property <length> altura-da-lista: max(180px, root.altura-util - 420px - (Exportacao.teste-linha != "" ? 48px : 0px));
 
     // Título e fechar.
     HorizontalLayout {
@@ -371,6 +428,22 @@ export component TelaExportacao inherits Dialogo {
             color: Paleta.petroleo;
             vertical-alignment: center;
             horizontal-stretch: 1;
+        }
+        // O campo que leva as linhas à área de transferência. Largura zero: não ocupa lugar no título.
+        // `enabled: false` tira o campo do Tab; `select-all()` e `copy()` funcionam mesmo assim (ver
+        // `copiar-linhas` no botão "Copiar linhas").
+        Rectangle {
+            width: 0px;
+            copia-das-linhas := TextInput {
+                x: 0px;
+                y: 0px;
+                width: 1px;
+                height: 1px;
+                opacity: 0;
+                read-only: true;
+                single-line: false;
+                enabled: false;
+            }
         }
         Botao {
             texto: "Fechar";
@@ -487,6 +560,16 @@ export component TelaExportacao inherits Dialogo {
                 }
             }
         }
+    }
+
+    // Teste no destino, uma linha: a marca, ou que o perfil ainda não foi testado (ver `linha_do_teste`).
+    if Exportacao.teste-linha != "": Text {
+        text: Exportacao.teste-linha;
+        font-size: 13px;
+        color: Exportacao.teste-feito ? Paleta.petroleo : Paleta.ambar-texto;
+        wrap: word-wrap;
+        overflow: elide;
+        max-height: 36px;
     }
 
     // Corpo: conferência ou editor do perfil.
@@ -653,6 +736,21 @@ export component TelaExportacao inherits Dialogo {
             texto: "Dar ciência a todos os avisos";
             altura: 40px;
             clicado => { Exportacao.ciente-todos(); }
+        }
+        // Copia as linhas da lista para colar na central. O texto vai para o campo `copia-das-linhas`
+        // (no título), que o põe na área de transferência; o campo some na tela.
+        if Exportacao.copiar-mostrar: Botao {
+            texto: "Copiar linhas";
+            altura: 40px;
+            habilitado: Exportacao.copiar-pode;
+            clicado => {
+                copia-das-linhas.text = Exportacao.copiar-linhas();
+                if (copia-das-linhas.text != "") {
+                    copia-das-linhas.select-all();
+                    copia-das-linhas.copy();
+                    copia-das-linhas.text = "";
+                }
+            }
         }
         Botao {
             texto: "Exportar…";

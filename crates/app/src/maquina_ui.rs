@@ -537,6 +537,8 @@ fn indice_do_exemplo(t: &TelaDeExportacao) -> Option<usize> {
 /// Só nas compilações de teste, para as capturas sob Xvfb: `AXIORDOS_TESTE_EXPORTACAO=exemplo` escolhe o
 /// perfil de exemplo; `=importar` abre o resumo do arquivo de `AXIORDOS_TESTE_MAQUINA`; `=importada`
 /// também o aceita e confere o projeto; `=editar` faz isso e abre o editor do perfil.
+/// `=perfil` escolhe o perfil de nome `AXIORDOS_TESTE_PERFIL` e confere o projeto; `=perfil-editar`
+/// faz isso e abre o editor. Nome que não existe no catálogo: não faz nada.
 fn preparar_captura(ctx: &Ctx, tela: &Compartilhada) {
     let Ok(modo) = std::env::var("AXIORDOS_TESTE_EXPORTACAO") else {
         return;
@@ -551,6 +553,22 @@ fn preparar_captura(ctx: &Ctx, tela: &Compartilhada) {
                 {
                     carregar_edicao(app, t, None);
                     t.verificar(projeto);
+                }
+            }
+            ("perfil" | "perfil-editar", _) => {
+                let nome = std::env::var("AXIORDOS_TESTE_PERFIL").unwrap_or_default();
+                let indice = t
+                    .catalogo
+                    .todos()
+                    .iter()
+                    .position(|p| p.identificacao.nome == nome);
+                if let Some(i) = indice
+                    && t.escolher(i).is_ok()
+                {
+                    carregar_edicao(app, t, None);
+                    t.verificar(projeto);
+                    app.global::<Exportacao>()
+                        .set_editando(modo == "perfil-editar");
                 }
             }
             ("importar", Some(caminho)) => abrir_importacao(app, t, &caminho),

@@ -899,6 +899,71 @@ fn aba_ausente_com_pecas_por_unidade_da_ferragem_mudadas_avisa_o_codigo_que_fico
     );
 }
 
+#[test]
+fn aba_ausente_com_a_tabela_editada_no_catalogo_nao_avisa_medida() {
+    // A quantidade da dobradiça é editada no catálogo atual (como a tela faz). A planilha sem a
+    // aba não traz tabela, então a tabela da planilha é a de fábrica: nada mudou de medida.
+    let mut atual = lido(
+        &planilha_com(Some(codigos(vec![linha(
+            "ferragem", "DOB-35", "Leo (SP)", "D-7",
+        )]))),
+        &CatalogoDaEmpresa::default(),
+    );
+    let mut tabelas = catalogo::tabelas_da_regra(&atual.item("DOB-35").unwrap().regra);
+    tabelas[0].linhas[0].valor = "3".into();
+    assert_eq!(atual.editar_tabelas("DOB-35", &tabelas), Ok(true));
+    let editada = catalogo::tabelas_da_regra(&atual.item("DOB-35").unwrap().regra);
+    let revisao = atual.item("DOB-35").unwrap().revisao;
+
+    let (chapas, fitas, ferragens) = abas_base();
+    let bytes = planilha_sem_aba_de_codigos(&chapas, &fitas, &ferragens);
+    let r = ler(&bytes, &atual).expect("planilha boa");
+    assert!(
+        !r.avisos.iter().any(|a| a.contains("de medida")),
+        "{:?}",
+        r.avisos
+    );
+    let dob = r.catalogo.item("DOB-35").unwrap();
+    assert_eq!(dob.codigos_externos["Leo (SP)"], "D-7", "o código fica");
+    assert_eq!(
+        catalogo::tabelas_da_regra(&dob.regra),
+        editada,
+        "a tabela lida é a editada"
+    );
+    assert_eq!(dob.revisao, revisao, "a revisão é a do catálogo atual");
+}
+
+#[test]
+fn aba_ausente_com_a_tabela_editada_e_outra_medida_mudada_avisa() {
+    let mut atual = lido(
+        &planilha_com(Some(codigos(vec![linha(
+            "ferragem", "DOB-35", "Leo (SP)", "D-7",
+        )]))),
+        &CatalogoDaEmpresa::default(),
+    );
+    let mut tabelas = catalogo::tabelas_da_regra(&atual.item("DOB-35").unwrap().regra);
+    tabelas[0].linhas[0].valor = "3".into();
+    assert_eq!(atual.editar_tabelas("DOB-35", &tabelas), Ok(true));
+
+    // Além da tabela editada, a planilha muda as peças por unidade (eram 1): essa é a mudança real.
+    let (chapas, fitas, mut ferragens) = abas_base();
+    ferragens[1][6] = n("2");
+    let bytes = planilha_sem_aba_de_codigos(&chapas, &fitas, &ferragens);
+    let r = ler(&bytes, &atual).expect("planilha boa");
+    let de_medida: Vec<&str> = r
+        .avisos
+        .iter()
+        .map(String::as_str)
+        .filter(|a| a.contains("de medida"))
+        .collect();
+    assert_eq!(
+        de_medida,
+        [
+            "mudou de medida e manteve o código de outros sistemas: DOB-35. Confira se o código ainda serve"
+        ]
+    );
+}
+
 /// A conferência de uma ferragem no catálogo, como a tela a grava.
 fn marca(data: &str, por: &str) -> modelo::Conferencia {
     modelo::Conferencia {

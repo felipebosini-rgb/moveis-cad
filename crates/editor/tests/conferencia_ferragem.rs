@@ -433,10 +433,11 @@ fn furos_da_ferragem(c: &Chapa, f: Id<FerragemAplicada>) -> Vec<(Face, f64, f64)
         .collect()
 }
 
-/// O catálogo com a dobradiça de caneco do calço a 37 mm (a medida da proposta), e as chapas.
+/// O catálogo com a dobradiça de caneco do calço a 41 mm (a inicial é 37 mm; 41 prova que o valor
+/// vem da regra), e as chapas.
 fn catalogo_com_dobradica() -> CatalogoDaEmpresa {
     let regra = RegraDobradicaCaneco {
-        distancia_calco_borda: Medida::de_mm(37.0).expect("medida válida"),
+        distancia_calco_borda: Medida::de_mm(41.0).expect("medida válida"),
         ..RegraDobradicaCaneco::default()
     };
     CatalogoDaEmpresa {
@@ -519,9 +520,9 @@ fn medir_calco(p: &Projeto) -> (Vec<f64>, Vec<f64>, f64) {
 }
 
 #[test]
-fn calco_da_dobradica_fica_a_37_da_face_interna_da_porta_na_sobreposta_e_na_embutida() {
+fn calco_da_dobradica_fica_a_41_da_face_interna_da_porta_na_sobreposta_e_na_embutida() {
     let cat = catalogo_com_dobradica();
-    // O nome que a ficha mostra para o calço tem de ser a medida que o motor usa: 37 mm.
+    // O nome que a ficha mostra para o calço tem de ser a medida que o motor usa: 41 mm.
     let regra = cat
         .item("DOB-35")
         .expect("a dobradiça no catálogo")
@@ -532,7 +533,7 @@ fn calco_da_dobradica_fica_a_37_da_face_interna_da_porta_na_sobreposta_e_na_embu
         .iter()
         .find(|l| l.nome == "Linha dos furos do calço até a face interna da porta")
         .expect("a ficha diz a linha do calço pelo nome novo");
-    assert_eq!(linha.valor, "37 mm");
+    assert_eq!(linha.valor, "41 mm");
 
     let mut s = Sessao::nova();
     let pedido_com_dobradica = PedidoDeInsercao {
@@ -549,31 +550,68 @@ fn calco_da_dobradica_fica_a_37_da_face_interna_da_porta_na_sobreposta_e_na_embu
     let (dentro, da_frente, _) = medir_calco(&total);
     for d in &dentro {
         assert!(
-            (d - 37.0).abs() < 0.01,
+            (d - 41.0).abs() < 0.01,
             "sobreposta: calço a {d:.3} mm da face interna"
         );
     }
     for d in &da_frente {
         assert!(
-            (d - 37.0).abs() < 0.01,
+            (d - 41.0).abs() < 0.01,
             "sobreposta: calço a {d:.3} mm da frente da lateral"
         );
     }
 
-    // Porta embutida: o calço recua a espessura da porta, então fica a 37 + espessura da frente.
+    // Porta embutida: o calço recua a espessura da porta, então fica a 41 + espessura da frente.
     let embutida = com_sobreposicao(s.projeto(), m, "embutida");
     let (dentro, da_frente, espessura) = medir_calco(&embutida);
     for d in &dentro {
         assert!(
-            (d - 37.0).abs() < 0.01,
+            (d - 41.0).abs() < 0.01,
             "embutida: calço a {d:.3} mm da face interna"
         );
     }
     for d in &da_frente {
         assert!(
-            (d - (37.0 + espessura)).abs() < 0.01,
+            (d - (41.0 + espessura)).abs() < 0.01,
             "embutida: calço a {d:.3} mm da frente, esperado {:.3}",
-            37.0 + espessura
+            41.0 + espessura
         );
     }
+}
+
+/// Quantas dobradiças de caneco (código `DOB-35`) o móvel do pedido leva, com o catálogo dado.
+fn dobradicas_do_movel(cat: &CatalogoDaEmpresa, pedido: &PedidoDeInsercao) -> usize {
+    let mut s = Sessao::nova();
+    s.inserir_movel_com_medidas(pedido, cat, [None; 2])
+        .expect("o móvel com porta insere");
+    let p = s.projeto();
+    p.ferragens()
+        .iter()
+        .filter(|(_, f)| p.obter(f.item).is_some_and(|i| i.codigo == "DOB-35"))
+        .count()
+}
+
+#[test]
+fn dobradica_com_tabela_editada_no_catalogo_gera_a_quantidade_nova() {
+    let mut cat = catalogo_com_dobradica();
+    let pedido_com_dobradica = PedidoDeInsercao {
+        partida: PontoDePartida::Balcao,
+        dobradica: Some("DOB-35".into()),
+        ..pedido()
+    };
+    let inicial = dobradicas_do_movel(&cat, &pedido_com_dobradica);
+
+    // A tabela de quantidade da dobradiça: até 900 mm, 2 dobradiças por porta; a edição põe 3.
+    // Com o móvel do pedido, a contagem vai de 4 para 6: a mesma proporção de 2 para 3.
+    let mut tabelas = catalogo::tabelas_da_regra(&cat.item("DOB-35").expect("a dobradiça").regra);
+    assert_eq!(tabelas[0].linhas[0].limite, "900");
+    tabelas[0].linhas[0].valor = "3".into();
+    assert_eq!(cat.editar_tabelas("DOB-35", &tabelas), Ok(true));
+
+    let editada = dobradicas_do_movel(&cat, &pedido_com_dobradica);
+    assert_eq!(
+        (inicial, editada),
+        (4, 6),
+        "a edição da tabela tem de chegar ao móvel novo (2 para 3 em cada porta)"
+    );
 }

@@ -138,9 +138,8 @@ pub fn entrar_pelo_botao(sessao: &mut Sessao) -> bool {
     entrar_pelo_enter(sessao)
 }
 
-/// A letra de atalho de uma ferramenta de desenho, dentro do modo e com a caixa do rodapé vazia: L (linha), R
-/// (retângulo), C (círculo), E (borracha). `None` fora disso: com texto na caixa a letra é da caixa, e fora do modo
-/// ela segue como antes.
+/// A letra de atalho de uma ferramenta do modo, com a caixa do rodapé vazia: L (linha), R (retângulo), C (círculo), E
+/// (borracha) e P (puxar). `None` fora disso: com texto na caixa a letra é da caixa, e fora do modo ela segue como antes.
 pub fn ferramenta_da_letra(sessao: &Sessao, texto: &str) -> Option<Ferramenta> {
     if sessao.editando_livre().is_none()
         || sessao
@@ -154,6 +153,7 @@ pub fn ferramenta_da_letra(sessao: &Sessao, texto: &str) -> Option<Ferramenta> {
         "r" | "R" => Ferramenta::Retangulo,
         "c" | "C" => Ferramenta::Circulo,
         "e" | "E" => Ferramenta::Borracha,
+        "p" | "P" => Ferramenta::Puxar,
         _ => return None,
     })
 }
@@ -169,10 +169,10 @@ pub fn tecla(sessao: &mut Sessao, texto: &str) -> bool {
         return false;
     }
     let fita = sessao.ferramenta() == Ferramenta::FitaMetrica;
-    // Linha, retângulo e círculo: a caixa do rodapé é do passo de desenho (B1). Com texto, a tecla é da caixa.
+    // Linha, retângulo, círculo e puxar: a caixa do rodapé é do passo da ferramenta (B1). Com texto, a tecla é da caixa.
     let forma = matches!(
         sessao.ferramenta(),
-        Ferramenta::Linha | Ferramenta::Retangulo | Ferramenta::Circulo
+        Ferramenta::Linha | Ferramenta::Retangulo | Ferramenta::Circulo | Ferramenta::Puxar
     );
     let seta = |k: Key| tecla_do_slint(k).to_string();
     let caixa_tem_texto = sessao
@@ -212,6 +212,10 @@ pub fn tecla(sessao: &mut Sessao, texto: &str) -> bool {
             return false;
         };
         if forma {
+            // Tecla de controle (Esc) não é da caixa: vai para o Esc, que limpa a caixa antes de soltar a face (B3).
+            if c.is_control() {
+                return false;
+            }
             // Com texto na caixa, toda letra, `;` e espaço são dela (o que não cabe, a caixa ignora). Sem texto,
             // só o começo de um número é: a letra é atalho de ferramenta (L, R, C, E) e o espaço é o de Selecionar.
             let numero = c.is_ascii_digit() || matches!(c, ',' | '.' | '-' | '+');
@@ -415,6 +419,7 @@ mod testes {
         assert_eq!(ferramenta_da_letra(&s, "r"), Some(Ferramenta::Retangulo));
         assert_eq!(ferramenta_da_letra(&s, "C"), Some(Ferramenta::Circulo));
         assert_eq!(ferramenta_da_letra(&s, "e"), Some(Ferramenta::Borracha));
+        assert_eq!(ferramenta_da_letra(&s, "P"), Some(Ferramenta::Puxar));
         assert_eq!(ferramenta_da_letra(&s, "x"), None);
         s.definir_ferramenta(Ferramenta::Retangulo);
         s.fita_definir_texto("600");
@@ -443,6 +448,77 @@ mod testes {
         assert!(tecla(&mut s, "r"), "com texto na caixa, a letra é da caixa");
         s.fita_definir_texto("");
         assert!(!tecla(&mut s, "r"), "com caixa vazia, a letra é atalho");
+    }
+
+    #[test]
+    fn com_puxar_o_numero_vai_para_a_caixa_e_a_letra_p_escolhe_a_ferramenta() {
+        // C4: os dígitos e o sinal chegam à caixa do rodapé com o Puxar; a letra P é o atalho dele com a caixa vazia.
+        let (mut s, item) = sessao_com_caixa();
+        let editor::Item::ModeloLivre(id) = item else {
+            unreachable!()
+        };
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        assert_eq!(ferramenta_da_letra(&s, "p"), Some(Ferramenta::Puxar));
+        s.definir_ferramenta(Ferramenta::Puxar);
+        assert_eq!(s.ferramenta(), Ferramenta::Puxar);
+        assert!(tecla(&mut s, "1"), "o começo de um número é da caixa");
+        assert!(tecla(&mut s, "0"));
+        assert!(tecla(&mut s, "0"));
+        assert!(tecla(&mut s, "-"), "o sinal entra na caixa");
+        assert_eq!(s.caixa_de_medidas_livre(), Some("100-"));
+        assert!(tecla(&mut s, "\n"), "o Enter é do modo");
+        assert!(
+            s.status()
+                .contains("Clique na face antes de digitar a distância"),
+            "{}",
+            s.status()
+        );
+        assert_eq!(
+            s.caixa_de_medidas_livre(),
+            Some("100-"),
+            "sem face pega, o número segue na caixa"
+        );
+        assert_eq!(
+            ferramenta_da_letra(&s, "r"),
+            None,
+            "com a caixa com texto, a letra é da caixa"
+        );
+    }
+
+    #[test]
+    fn esc_com_numero_na_caixa_nao_vai_para_a_caixa_e_so_limpa_a_caixa() {
+        // B3 (C7): o Esc não é texto da caixa (a tecla volta para quem trata o Esc), e a primeira camada só limpa a caixa,
+        // nas quatro ferramentas de forma. A ferramenta segue a mesma.
+        let (mut s, item) = sessao_com_caixa();
+        let editor::Item::ModeloLivre(id) = item else {
+            unreachable!()
+        };
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        for ferramenta in [
+            Ferramenta::Linha,
+            Ferramenta::Retangulo,
+            Ferramenta::Circulo,
+            Ferramenta::Puxar,
+        ] {
+            s.definir_ferramenta(ferramenta);
+            assert!(tecla(&mut s, "1"));
+            assert!(tecla(&mut s, "0"));
+            assert!(
+                !tecla(&mut s, "\u{1b}"),
+                "{ferramenta:?}: o Esc é do modo, não da caixa"
+            );
+            assert_eq!(s.caixa_de_medidas_livre(), Some("10"), "{ferramenta:?}");
+            s.esc_na_edicao_livre();
+            assert!(
+                s.caixa_de_medidas_livre().is_none_or(|t| t.is_empty()),
+                "{ferramenta:?}: a caixa ficou"
+            );
+            assert_eq!(
+                s.ferramenta(),
+                ferramenta,
+                "{ferramenta:?}: trocou de ferramenta"
+            );
+        }
     }
 
     #[test]

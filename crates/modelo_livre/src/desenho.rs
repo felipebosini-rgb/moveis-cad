@@ -758,7 +758,7 @@ fn refazer_planos(
 
 /// Frase da recusa para grupo bloqueado (desenhar e apagar): o núcleo não a tem, então ela vai como `Inconsistente`
 /// e o `Display` abaixo a mostra sem o texto do núcleo.
-const MENSAGEM_GRUPO_BLOQUEADO: &str = "o grupo está bloqueado";
+pub(crate) const MENSAGEM_GRUPO_BLOQUEADO: &str = "o grupo está bloqueado";
 
 /// Recusa para grupo bloqueado: a mesma frase para desenhar e para apagar, antes de qualquer mudança.
 fn erro_grupo_bloqueado() -> ErroDesenho {

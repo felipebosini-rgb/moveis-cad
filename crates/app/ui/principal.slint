@@ -1259,6 +1259,7 @@ export component Janela inherits Window {
                             Ferr {
                                 icone: @image-url("../icones/borracha.svg");
                                 titulo: root.livre-editando || root.modo-planta ? "Borracha (E)" : "Borracha (E): dentro de um modelo livre";
+                                sem-em-breve: !root.modo-planta;
                                 ativa: root.aceso(1, "borracha");
                                 habilitada: root.hab(1, root.livre-editando);
                                 clicado => { root.clicar-ferr("borracha", 1); }
@@ -1321,6 +1322,7 @@ export component Janela inherits Window {
                             Ferr {
                                 icone: @image-url("../icones/linha.svg");
                                 titulo: root.livre-editando || root.modo-planta ? "Linha (L)" : "Linha (L): dentro de um modelo livre";
+                                sem-em-breve: !root.modo-planta;
                                 ativa: root.aceso(4, "linha");
                                 habilitada: root.hab(4, root.livre-editando);
                                 clicado => { root.clicar-ferr("linha", 4); }
@@ -1337,6 +1339,7 @@ export component Janela inherits Window {
                             Ferr {
                                 icone: @image-url("../icones/retangulo.svg");
                                 titulo: root.livre-editando || root.modo-planta ? "Retângulo (R)" : "Retângulo (R): dentro de um modelo livre";
+                                sem-em-breve: !root.modo-planta;
                                 ativa: root.aceso(6, "retangulo");
                                 habilitada: root.hab(6, root.livre-editando);
                                 clicado => { root.clicar-ferr("retangulo", 6); }
@@ -1344,6 +1347,7 @@ export component Janela inherits Window {
                             Ferr {
                                 icone: @image-url("../icones/circulo.svg");
                                 titulo: root.livre-editando || root.modo-planta ? "Círculo (C)" : "Círculo (C): dentro de um modelo livre";
+                                sem-em-breve: !root.modo-planta;
                                 ativa: root.aceso(7, "circulo");
                                 habilitada: root.hab(7, root.livre-editando);
                                 clicado => { root.clicar-ferr("circulo", 7); }
@@ -1358,9 +1362,10 @@ export component Janela inherits Window {
                         Row {
                             Ferr {
                                 icone: @image-url("../icones/empurrar.svg");
-                                titulo: "Empurrar/Puxar (P)";
+                                titulo: root.livre-editando || root.modo-planta ? "Empurrar/Puxar (P)" : "Empurrar/Puxar (P): dentro de um modelo livre";
+                                sem-em-breve: !root.modo-planta;
                                 ativa: !root.modo-planta && root.ferramenta-id == "empurrar";
-                                habilitada: !root.modo-planta && false;
+                                habilitada: !root.modo-planta && root.livre-editando;
                                 clicado => { root.escolher-ferramenta("empurrar"); }
                             }
                             Ferr {

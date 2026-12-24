@@ -69,6 +69,9 @@ pub enum Ferramenta {
     Retangulo,
     /// Desenho no modo de edição: círculo, pelo centro e pelo raio (ou pelo raio digitado).
     Circulo,
+    /// No modo de edição (2C, parte C): puxa uma face para fora ou para dentro do modelo. Clique na face e clique de
+    /// novo (ou digite a distância e tecle Enter). Só existe dentro do modo, como as de desenho.
+    Puxar,
     /// Apaga arestas, faces ou componentes do modo de edição, por clique ou arrasto.
     Borracha,
 }
@@ -87,12 +90,16 @@ impl Ferramenta {
         )
     }
 
-    /// Se é uma ferramenta de desenho do modo de edição do modelo livre (linha, retângulo, círculo e borracha). Só
-    /// existe dentro do modo: fora dele, `definir_ferramenta` não a aceita.
+    /// Se é uma ferramenta do modo de edição do modelo livre que desenha ou muda a geometria (linha, retângulo, círculo,
+    /// borracha e puxar). Só existe dentro do modo: fora dele, `definir_ferramenta` não a aceita.
     pub const fn e_de_desenho(self) -> bool {
         matches!(
             self,
-            Ferramenta::Linha | Ferramenta::Retangulo | Ferramenta::Circulo | Ferramenta::Borracha
+            Ferramenta::Linha
+                | Ferramenta::Retangulo
+                | Ferramenta::Circulo
+                | Ferramenta::Borracha
+                | Ferramenta::Puxar
         )
     }
 }
@@ -145,6 +152,7 @@ mod dados_do_projeto;
 mod decoracao;
 mod desenho_livre;
 mod edicao_livre;
+mod puxar_livre;
 pub use desenho_livre::ErroDesenhoLivre;
 pub use edicao_livre::ErroEdicaoLivre;
 mod eletro;
@@ -2020,6 +2028,7 @@ impl Sessao {
                 | Ferramenta::Linha
                 | Ferramenta::Retangulo
                 | Ferramenta::Circulo
+                | Ferramenta::Puxar
                 | Ferramenta::Borracha => AcaoCamera::Nada,
             };
         }
@@ -2089,6 +2098,7 @@ impl Sessao {
             | Ferramenta::Linha
             | Ferramenta::Retangulo
             | Ferramenta::Circulo
+            | Ferramenta::Puxar
             | Ferramenta::Borracha => {}
         }
         self.manter_o_contexto_da_edicao();
@@ -2108,6 +2118,7 @@ impl Sessao {
                 Ferramenta::Retangulo | Ferramenta::Circulo => {
                     self.clicar_retangulo_ou_circulo((x, y))
                 }
+                Ferramenta::Puxar => self.clicar_puxar((x, y)),
                 Ferramenta::Borracha => {}
                 Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
             }
@@ -2138,6 +2149,7 @@ impl Sessao {
             | Ferramenta::Linha
             | Ferramenta::Retangulo
             | Ferramenta::Circulo
+            | Ferramenta::Puxar
             | Ferramenta::Borracha => {}
         }
         self.manter_o_contexto_da_edicao();
@@ -2706,13 +2718,18 @@ impl Sessao {
         // As ferramentas de desenho só existem dentro do modo de edição do modelo livre, e não num projeto só para
         // leitura: fora disso a troca não acontece e a mensagem diz por quê.
         if ferramenta.e_de_desenho() {
+            let verbo = if ferramenta == Ferramenta::Puxar {
+                "puxar"
+            } else {
+                "desenhar"
+            };
             if self.edicao_livre.is_none() {
-                self.mensagem = "Entre num modelo livre (duplo clique) para desenhar.".to_owned();
+                self.mensagem = format!("Entre num modelo livre (duplo clique) para {verbo}.");
                 return;
             }
             if self.somente_leitura {
                 self.mensagem =
-                    "O projeto está aberto só para leitura: não dá para desenhar.".to_owned();
+                    format!("O projeto está aberto só para leitura: não dá para {verbo}.");
                 return;
             }
         }
@@ -2728,6 +2745,7 @@ impl Sessao {
             | Ferramenta::Linha
             | Ferramenta::Retangulo
             | Ferramenta::Circulo
+            | Ferramenta::Puxar
             | Ferramenta::Borracha => self.fita.desativar(),
         }
         // No modo, trocar de ferramenta zera a medida em andamento (ponto, trava, referência e caixa).

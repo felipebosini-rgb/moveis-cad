@@ -119,11 +119,11 @@ impl fmt::Display for ErroDesenhoLivre {
             ErroDesenhoLivre::SomenteLeitura => {
                 write!(
                     f,
-                    "O projeto está aberto só para leitura: nada foi desenhado."
+                    "O projeto está aberto só para leitura: nada foi alterado."
                 )
             }
             ErroDesenhoLivre::Inexistente => {
-                write!(f, "O modelo livre não está no projeto: nada foi desenhado.")
+                write!(f, "O modelo livre não está no projeto: nada foi alterado.")
             }
             ErroDesenhoLivre::Recusado(motivo) => write!(f, "{motivo}"),
             ErroDesenhoLivre::Projeto(motivo) => write!(f, "{motivo}"),
@@ -291,7 +291,7 @@ impl Sessao {
             let limite = limites.max_total_json;
             if total > limite {
                 return Err(ErroDesenhoLivre::Projeto(format!(
-                    "Não há espaço no arquivo para esta forma: com ela, o projeto teria {:.1} MiB de JSON, e o limite é {:.0} MiB. Apague um desenho ou um modelo livre antes. Nada foi desenhado.",
+                    "Não há espaço no arquivo para esta forma: com ela, o projeto teria {:.1} MiB de JSON, e o limite é {:.0} MiB. Apague um desenho ou um modelo livre antes. Nada foi alterado.",
                     total as f64 / MIB,
                     limite as f64 / MIB,
                 )));
@@ -339,7 +339,7 @@ impl Sessao {
         let total = arquivo::ocupacao_json_com_modelo_livre(&self.projeto, atual)
             .map_err(|erro| {
                 ErroDesenhoLivre::Projeto(format!(
-                    "Não foi possível medir o projeto no arquivo: {erro}. Nada foi desenhado."
+                    "Não foi possível medir o projeto no arquivo: {erro}. Nada foi alterado."
                 ))
             })?
             .total;
@@ -493,7 +493,7 @@ impl Sessao {
         if self.edicao_livre.is_none()
             || !matches!(
                 self.ferramenta,
-                Ferramenta::Linha | Ferramenta::Retangulo | Ferramenta::Circulo
+                Ferramenta::Linha | Ferramenta::Retangulo | Ferramenta::Circulo | Ferramenta::Puxar
             )
         {
             return;
@@ -539,6 +539,7 @@ impl Sessao {
             Ferramenta::Retangulo | Ferramenta::Circulo => {
                 self.clicar_retangulo_ou_circulo_com(pos, captura)
             }
+            Ferramenta::Puxar => self.clicar_puxar_com(pos, Some(captura)),
             _ => {}
         }
     }
@@ -549,6 +550,7 @@ impl Sessao {
         match self.ferramenta {
             Ferramenta::Linha => self.enter_linha_de_desenho(),
             Ferramenta::Retangulo | Ferramenta::Circulo => self.enter_retangulo_ou_circulo(),
+            Ferramenta::Puxar => self.enter_puxar(),
             Ferramenta::Selecionar
             | Ferramenta::FitaMetrica
             | Ferramenta::Orbitar
@@ -1393,6 +1395,10 @@ impl Sessao {
     /// A prévia de um retângulo ou círculo: a forma até o cursor, ou a da medida digitada (quando ela se lê). Sem
     /// início, ou sem plano, não há prévia. Refeita a cada movimento e a cada tecla da caixa.
     pub(crate) fn atualizar_previa_do_desenho(&mut self) {
+        if self.ferramenta == Ferramenta::Puxar {
+            self.atualizar_previa_do_puxar();
+            return;
+        }
         let Some(e) = self.edicao_livre.as_ref() else {
             return;
         };
@@ -1615,9 +1621,14 @@ impl Sessao {
 
     /// Com uma ferramenta de desenho, ainda não há o início do trecho: o próximo clique é o primeiro ponto (B6).
     pub fn desenho_esperando_inicio(&self) -> bool {
-        self.edicao_livre
-            .as_ref()
-            .is_some_and(|e| e.desenho.inicio.is_none())
+        let puxar = self.ferramenta == Ferramenta::Puxar;
+        self.edicao_livre.as_ref().is_some_and(|e| {
+            if puxar {
+                e.puxar.pegada.is_none()
+            } else {
+                e.desenho.inicio.is_none()
+            }
+        })
     }
 
     /// O botão da borracha apertado no pixel `pos`: marca a aresta sob o cursor (com o círculo dela). Cancelada, não

@@ -387,6 +387,10 @@ impl ModeloLivre {
     /// passar do prazo ou o resultado não passar em `verificar`, o modelo fica como estava e o erro diz o motivo.
     ///
     /// Para confirmar uma ação, não para cada quadro de um arraste (ver a documentação do módulo).
+    ///
+    /// O Puxar passa por aqui, e não por `operar_mantendo_solido`: a conferência própria dele (em `puxar.rs`, passo 6 do
+    /// briefing) substitui o `keep_closed`, que conta a folha como parte do sólido e recusaria operação legítima (empurrar
+    /// a parede interna de um anel).
     pub fn operar<T>(
         &mut self,
         prazo: Option<Duration>,
@@ -395,7 +399,8 @@ impl ModeloLivre {
         self.porta(prazo, false, Caminho::Curto, f)
     }
 
-    /// Porta para Puxar, Mover, Girar e Escala: a mesma de `operar`, com `f` dentro de `Model::keep_closed`. Um sólido
+    /// Porta para Mover, Girar e Escala (o Puxar não usa esta: ver `operar`): a mesma de `operar`, com `f` dentro de
+    /// `Model::keep_closed`. Um sólido
     /// fechado que ficaria aberto é recusado (`SolidoAberto`), e uma casca fechada que ficaria do avesso também
     /// (`SolidoAvesso`). Espelho continua aceito.
     pub fn operar_mantendo_solido<T>(

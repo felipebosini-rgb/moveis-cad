@@ -21,8 +21,10 @@
 //! - **Ferragens.** `modelo de regra` escolhe o modelo de furação e `medidas` traz só o que
 //!   difere do valor inicial do modelo, no formato `campo=valor; campo=valor` (por exemplo
 //!   `diametro_caneco=35; distancia_caneco_borda=22,5`). Os nomes dos campos são os do
-//!   arquivo do projeto. Tabelas (quantidade por altura, profundidade do tambor) não se
-//!   editam pela planilha: ficam com o valor inicial do modelo.
+//!   arquivo do projeto. Tabelas (quantidade por altura, profundidade do tambor) não vêm da
+//!   planilha: reimportar mantém as do catálogo atual; a edição delas é em "Editar tabelas", na
+//!   ficha da ferragem. Item que sai do catálogo e volta recomeça com a tabela inicial do modelo
+//!   e sem conferência (a trava segura).
 //! - **Ferragem conferida continua conferida** se nenhuma medida da regra mudou; mudou, a
 //!   conferência com a ficha técnica se apaga (como no modelo).
 //! - **Forma (opcional, só do desenho 3D).** A coluna `forma` da aba Ferragens traz as medidas de
@@ -148,12 +150,13 @@ pub struct PlanilhaLida {
 
 impl PlanilhaLida {
     /// Roda de novo a herança (revisão e conferência) contra o catálogo `atual`, para a prévia
-    /// que já estava aberta acompanhar uma mudança feita no catálogo depois da leitura (por
-    /// exemplo, marcar uma ferragem como conferida). Dá o mesmo que ler a planilha de novo contra
-    /// `atual`, inclusive a revisão, porque a herança parte do que a planilha traz e não do
-    /// resultado de uma passagem anterior. Essa igualdade vale para a mudança que a tela faz (a
-    /// conferência no catálogo) e para a planilha que a prévia já lê; se o `atual` mudar de outro
-    /// jeito (outra planilha aplicada), a prévia não deve ser refeita por aqui: a tela descarta.
+    /// que já estava aberta acompanhar uma mudança feita no catálogo depois da leitura (a
+    /// conferência de uma ferragem, ou as tabelas dela editadas na ficha). Dá o mesmo que ler a
+    /// planilha de novo contra `atual`, inclusive a revisão, porque a herança parte do que a
+    /// planilha traz e não do resultado de uma passagem anterior. Essa igualdade vale para as
+    /// mudanças que a tela faz no catálogo (a conferência e as tabelas) e para a planilha que a
+    /// prévia já lê; se o `atual` mudar de outro jeito (outra planilha aplicada), a prévia não
+    /// deve ser refeita por aqui: a tela descarta.
     pub fn refazer_heranca(&mut self, atual: &CatalogoDaEmpresa) {
         herdar_do_atual(&mut self.catalogo, atual);
     }
@@ -519,7 +522,7 @@ fn ler_sim_nao(texto: &str) -> Option<bool> {
 
 /// Lê uma medida em milímetros de uma célula. Aceita `18`, `18,5`, `18.5`, `1.234,5` e o `mm`
 /// no fim. Texto como `2.750` (um ponto e três dígitos, sem vírgula) é ambíguo e é recusado.
-fn ler_mm(celula: &Celula) -> Result<f64, String> {
+pub(crate) fn ler_mm(celula: &Celula) -> Result<f64, String> {
     let bruto = celula.valor.trim();
     let sem_unidade = bruto
         .strip_suffix("mm")
@@ -973,7 +976,10 @@ fn aparencia_de_item(item: &Item) -> AparenciaMaterial {
 
 /// Revisão e conferência: o que já existe no catálogo atual com o mesmo código fica com a
 /// revisão dele, e sobe um quando mudou algum campo. Um código que saiu e voltou continua da
-/// última revisão que teve (a revisão nunca desce nem repete).
+/// última revisão que teve (a revisão nunca desce nem repete). As tabelas da regra (que a
+/// planilha não traz) vêm do catálogo atual antes da comparação, para que só o que a planilha
+/// muda conte. Item que saiu do catálogo e voltou recomeça com a tabela inicial do modelo e sem
+/// conferência: é a trava segura.
 fn herdar_do_atual(novo: &mut CatalogoDaEmpresa, atual: &CatalogoDaEmpresa) {
     let mut removidos = atual.revisoes_de_removidos.clone();
     for m in &mut novo.materiais {
@@ -1000,6 +1006,7 @@ fn herdar_do_atual(novo: &mut CatalogoDaEmpresa, atual: &CatalogoDaEmpresa) {
         let chave = format!("f:{}", i.codigo);
         if let Some(antes) = atual.item(&i.codigo) {
             removidos.remove(&chave);
+            crate::tabelas::herdar_tabelas(&mut i.regra, &antes.regra);
             i.conferido_em = antes.conferido_em.clone();
             i.sem_conferencia_se_regra_mudou(antes);
             let mut igual = i.clone();
@@ -1177,8 +1184,9 @@ fn regra_da_planilha(modelo: &str, medidas: Option<&str>) -> Result<RegraFuracao
                 return Err((
                     5,
                     format!(
-                        "{nome}: tabelas não se editam pela planilha (fica o valor inicial do \
-                         modelo; os campos editáveis são: {})",
+                        "{nome}: tabelas não se editam pela planilha (ficam as do catálogo; \
+                         edite em Editar tabelas, na ficha da ferragem; os campos editáveis \
+                         são: {})",
                         editaveis()
                     ),
                 ));
@@ -1594,10 +1602,10 @@ fn ajustado_fora_do_acervo(m: &Material, acervo: Option<&Manifesto>) -> bool {
 }
 
 /// O catálogo atual como planilha (para editar e importar de novo). O segundo valor lista o
-/// que a planilha **não** consegue carregar (tabelas de regra diferentes do valor inicial,
-/// textura por arquivo, aparência do render, ajustes de tamanho e valores em relação ao acervo):
-/// importar essa planilha devolveria o valor inicial. `acervo` é o manifesto instalado (`None` se
-/// não há), para avisar dos ajustes.
+/// que a planilha **não** consegue carregar (tabelas de regra, textura por arquivo, aparência do
+/// render, ajustes de tamanho e valores em relação ao acervo). Tabela diferente da inicial não
+/// vai na planilha: relida neste catálogo ela continua (a herança a mantém); em outro catálogo,
+/// valem as iniciais. `acervo` é o manifesto instalado (`None` se não há), para avisar dos ajustes.
 pub fn exportar(
     catalogo: &CatalogoDaEmpresa,
     acervo: Option<&Manifesto>,
@@ -1678,8 +1686,8 @@ pub fn exportar(
         let (medidas, so_escalares) = medidas_da_regra(&i.regra);
         if !so_escalares {
             avisos.push(format!(
-                "A ferragem {:?} tem tabela de regra diferente do valor inicial, que a planilha \
-                 não carrega",
+                "A ferragem {:?} tem tabela de regra diferente do valor inicial: a planilha não a \
+                 leva; relida neste catálogo ela continua, e em outro catálogo valem as iniciais",
                 i.codigo
             ));
         }

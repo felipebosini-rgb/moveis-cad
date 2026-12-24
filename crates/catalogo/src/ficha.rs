@@ -84,7 +84,11 @@ pub fn medidas_da_regra(regra: &RegraFuracao) -> Vec<MedidaDaFicha> {
             mm(&mut v, "Profundidade do furo da haste", *profundidade_haste);
             mm(&mut v, "Diâmetro do furo do pino", *diametro_pino);
             mm(&mut v, "Profundidade do furo do pino", *profundidade_pino);
-            faixas(&mut v, "profundidade da junção", quantidade);
+            faixas(
+                &mut v,
+                sujeito_da_quantidade(regra).expect("a regra com tabela de quantidade tem sujeito"),
+                quantidade,
+            );
             mm(
                 &mut v,
                 "Primeiro e último minifix até a ponta da junção",
@@ -167,7 +171,11 @@ pub fn medidas_da_regra(regra: &RegraFuracao) -> Vec<MedidaDaFicha> {
                     modelo::Sobreposicao::Embutida => "embutida",
                 },
             );
-            faixas(&mut v, "altura da porta", quantidade);
+            faixas(
+                &mut v,
+                sujeito_da_quantidade(regra).expect("a regra com tabela de quantidade tem sujeito"),
+                quantidade,
+            );
             mm(
                 &mut v,
                 "Distância das dobradiças extremas até a ponta",
@@ -448,7 +456,11 @@ pub fn medidas_da_regra(regra: &RegraFuracao) -> Vec<MedidaDaFicha> {
                 "Distância entre os 2 furos da base",
                 *distancia_entre_furos_base,
             );
-            faixas(&mut v, "altura da folha", quantidade);
+            faixas(
+                &mut v,
+                sujeito_da_quantidade(regra).expect("a regra com tabela de quantidade tem sujeito"),
+                quantidade,
+            );
             mm(
                 &mut v,
                 "Distância das dobradiças extremas até a ponta",
@@ -619,6 +631,27 @@ fn profundidade_do_tambor(v: &mut Vec<MedidaDaFicha>, p: &ProfundidadeTambor) {
         ),
         valor: texto_mm(*profundidade),
     });
+}
+
+/// Pelo quê a tabela de quantidade da regra varia, com as palavras que a ficha usa. `None` para as
+/// regras sem tabela de quantidade. Sem `_`: regra nova não compila até ser classificada aqui.
+pub fn sujeito_da_quantidade(regra: &RegraFuracao) -> Option<&'static str> {
+    match regra {
+        RegraFuracao::Minifix(_) => Some("profundidade da junção"),
+        RegraFuracao::DobradicaCaneco(_) => Some("altura da porta"),
+        RegraFuracao::DobradicaDeLigacao(_) => Some("altura da folha"),
+        RegraFuracao::Cavilha(_)
+        | RegraFuracao::ParafusoMontagem(_)
+        | RegraFuracao::CorredicaTelescopica(_)
+        | RegraFuracao::SuportePrateleira(_)
+        | RegraFuracao::Puxador(_)
+        | RegraFuracao::Pistao(_)
+        | RegraFuracao::Trilho(_)
+        | RegraFuracao::FerragemDeCanto(_)
+        | RegraFuracao::TuboCabideiro(_)
+        | RegraFuracao::SuporteCabideiro(_)
+        | RegraFuracao::SemUsinagem => None,
+    }
 }
 
 /// As faixas de uma tabela de quantidade, uma linha por faixa. `sujeito` diz pelo quê a

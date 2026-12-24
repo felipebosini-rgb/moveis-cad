@@ -290,6 +290,10 @@ mod testes {
     #[test]
     fn logotipo_fica_em_cache_ate_o_arquivo_mudar() {
         let caminho = png("cache", 20, 10);
+        // Mesma data de modificação nos dois arquivos: a chave muda só pelo tamanho em bytes.
+        let data = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        fixar_data(&caminho, data);
+        let tamanho_antigo = std::fs::metadata(&caminho).unwrap().len();
         let antes = DECODIFICACOES.load(Ordering::SeqCst);
         let primeiro = carregar_logotipo(&caminho).expect("carrega");
         let segundo = carregar_logotipo(&caminho).expect("carrega de novo");
@@ -299,12 +303,35 @@ mod testes {
             1,
             "a segunda leitura vem do cache"
         );
-        // Outro arquivo no mesmo caminho, com outro tamanho: a chave muda e o logotipo é lido de novo.
-        image::RgbaImage::from_pixel(40, 10, image::Rgba([200, 0, 0, 255]))
-            .save(&caminho)
-            .unwrap();
+        // Outro arquivo no mesmo caminho, com a mesma data e outro tamanho: a chave muda e o logotipo é lido
+        // de novo. Pixels variados, por posição: um liso comprime tanto que pode ter o mesmo tamanho do antigo.
+        image::RgbaImage::from_fn(40, 10, |x, y| {
+            image::Rgba([
+                ((x * 37) + (y * 11)) as u8,
+                ((x * 5) ^ (y * 29)) as u8,
+                ((x * x) + (y * 7)) as u8,
+                255,
+            ])
+        })
+        .save(&caminho)
+        .unwrap();
+        fixar_data(&caminho, data);
+        let tamanho_novo = std::fs::metadata(&caminho).unwrap().len();
+        assert_ne!(
+            tamanho_antigo, tamanho_novo,
+            "os dois arquivos precisam ter tamanhos em bytes diferentes"
+        );
         let depois = carregar_logotipo(&caminho).expect("carrega o novo");
         assert_eq!((depois.largura_px, depois.altura_px), (40, 10));
         assert_eq!(DECODIFICACOES.load(Ordering::SeqCst) - antes, 2);
+    }
+
+    fn fixar_data(caminho: &Path, data: SystemTime) {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(caminho)
+            .unwrap()
+            .set_modified(data)
+            .unwrap();
     }
 }

@@ -1563,7 +1563,7 @@ impl Renderizador {
             },
         );
 
-        let anotacoes = montar_anotacoes(opcoes.anotacoes, self.origem);
+        let anotacoes = montar_anotacoes(opcoes.anotacoes, self.origem, &vp);
         let buffer_anotacoes = (!anotacoes.is_empty()).then(|| {
             self.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {

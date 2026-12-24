@@ -319,24 +319,25 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
 
 ## Parede vista de frente (P2a)
 
-Tocar numa parede do croqui e apertar "Detalhar parede" (no painel) abre a vista de frente, como quem está
-dentro do cômodo: a parede e os móveis, a corrente de cotas (com a largura), o pé-direito, a altura e o peitoril
-de cada abertura, os pontos de instalação, e a miniatura da planta com a seta. Corrigir é o P2b: um toque numa cota,
-ou no corpo de uma porta, janela ou vão, abre um painel (`src/tela/painel_da_parede.rs`; a decisão está em
+Tocar numa parede do croqui e apertar "Detalhar parede" (no painel) abre a vista de frente, como quem está dentro
+do cômodo: a parede e os móveis, a corrente de cotas (com a largura), o pé-direito, a altura e o peitoril de cada
+abertura, os pontos de instalação, e a miniatura da planta com a seta. Corrigir é o P2b: um toque numa cota, ou no
+corpo de uma porta, janela ou vão, abre um painel (`src/tela/painel_da_parede.rs`; a decisão está em
 `src/medir_parede.rs`) onde se digitam as medidas da trena, e "Confirmar" grava; o toque no pé-direito corrige o do
 cômodo. Numa abertura, o painel se põe do lado oposto ao centro dela, e o miolo do painel (não a vista) rola para o
-topo ao mostrar um erro ou um aviso. O toque no vazio da vista fecha o painel, mas não quando há algo digitado nele:
-a medida digitada não se perde por um toque sem querer. Com o canto direito bloqueado (largura ainda estimada), não há teclado: a medida se trava na planta. A
-vista troca com a folha em `ProjetoAberto` pelo `Detalhe` da aba (sobrevive a trocar de aba).
-A câmera da vista é própria, e a da planta não muda. A câmera que a pessoa deixou na parede volta se a vista for
-montada de novo (salvar, trocar de aba) e se apaga no "Ajustar", ao trocar de lado e ao voltar à planta. "Desfazer"
-na vista não passa do topo do histórico que ela guardou ao abrir. Parede solta mede pelo eixo (a faixa avisa), e a
-seta da miniatura nasce dentro do cômodo, até a parede vizinha. Regras de contagem e de desenho: `src/elevacao_tela.rs`
-(sem `web_sys`, testado no Linux).
+topo ao mostrar um erro ou um aviso. O toque no vazio da vista fecha o painel, mas não quando há algo digitado
+nele: a medida digitada não se perde por um toque sem querer. Com o canto direito bloqueado (largura ainda
+estimada), não há teclado: a medida se trava na planta. A porta e a janela desenhadas nascem "A DEFINIR", e a marca
+só sai na vista, com todas as medidas tocadas. A vista troca com a folha em `ProjetoAberto` pelo `Detalhe` da aba
+(sobrevive a trocar de aba). A câmera da vista é própria, e a da planta não muda. A câmera que a pessoa deixou na
+parede volta se a vista for montada de novo (salvar, trocar de aba) e se apaga no "Ajustar", ao trocar de lado e ao
+voltar à planta. "Desfazer" na vista não passa do topo do histórico que ela guardou ao abrir. Parede solta mede
+pelo eixo (a faixa avisa), e a seta da miniatura nasce dentro do cômodo, até a parede vizinha. Regras de contagem e
+de desenho: `src/elevacao_tela.rs` (sem `web_sys`, testado no Linux).
 
 - **Testes:** `cargo test -p web`, e no navegador `NODE_PATH=/opt/node-tools/node_modules node testes/parede.mjs`
   (depois de `trunk build --release`). Os blocos de cota, espelho, desfazer, saiu do desenho, câmera, parede solta,
-  gestos e layout ficam nele. A correção pelo painel (P2b) fica nos blocos 14 a 28.
+  gestos e layout ficam nele. A correção pelo painel (P2b) fica nos blocos 14 a 30b.
 
 ## Onde fica o quê
 

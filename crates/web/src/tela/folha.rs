@@ -1606,6 +1606,7 @@ fn abrir_abertura(t: &Trabalho, id: Id<Abertura>) {
     let Some((tipo, largura, altura, peitoril)) = dados else {
         return;
     };
+    let a_conferir = abas::ler(t.ctx, t.id, |p, _| ct::abertura_a_conferir(p, id)).unwrap_or(false);
     zerar_rolagem(t);
     t.painel.set(Some(Painel::Abertura {
         rev: t.rev.get_untracked(),
@@ -1618,6 +1619,7 @@ fn abrir_abertura(t: &Trabalho, id: Id<Abertura>) {
         ],
         ativo: 0,
         erro: None,
+        a_conferir,
     }));
 }
 

@@ -69,6 +69,9 @@ pub struct Conversao {
 ///   ausente nos arquivos antigos; só sobe a versão ([`de_23_para_24`]).
 /// - 24 → 25: as medidas travadas do cômodo (`Comodo::medidas_travadas`): campo opcional, ausente
 ///   nos arquivos antigos; só sobe a versão ([`de_24_para_25`]).
+/// - 25 → 26: a vista de detalhamento de marcenaria (`TipoDaVista::DetalheDeMarcenaria`) e a
+///   referência de cota a chapa (`ReferenciaObjeto::Chapa`): nenhum arquivo antigo as tem; só sobe a
+///   versão ([`de_25_para_26`]).
 ///
 /// Um arquivo da versão 1 passa por todas, em cadeia.
 ///
@@ -174,6 +177,10 @@ pub const CONVERSOES: &[Conversao] = &[
     Conversao {
         de: 24,
         converter: de_24_para_25,
+    },
+    Conversao {
+        de: 25,
+        converter: de_25_para_26,
     },
 ];
 
@@ -332,6 +339,11 @@ pub const CONVERSOES_DE_DIARIO: &[ConversaoDeDiario] = &[
         de: 24,
         registro: de_24_para_25_registro,
         base: de_24_para_25_base,
+    },
+    ConversaoDeDiario {
+        de: 25,
+        registro: de_25_para_26_registro,
+        base: de_25_para_26_base,
     },
 ];
 
@@ -1904,6 +1916,50 @@ pub fn de_24_para_25_base(projeto: &mut Value) -> Result<(), String> {
         desenhos: Map::new(),
     };
     let resultado = de_24_para_25(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
+
+/// 25 → 26 (vista de detalhamento de marcenaria, `TipoDaVista::DetalheDeMarcenaria`, e cota ligada a
+/// chapa, `ReferenciaObjeto::Chapa`): nenhum arquivo da versão 25 as tem, então nenhum dado muda, só a
+/// versão sobe. Exige `meta.versao_formato == 25`; falha sem mexer em nada se não confere.
+pub fn de_25_para_26(dados: &mut DadosJson) -> Result<(), String> {
+    let meta = dados
+        .projeto
+        .get_mut("meta")
+        .and_then(Value::as_object_mut)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(25) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 25, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 25, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    meta.insert("versao_formato".into(), Value::from(26));
+    Ok(())
+}
+
+/// 25 → 26 sobre um registro do diário.
+pub fn de_25_para_26_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 25)
+}
+
+/// 25 → 26 sobre o projeto de partida do cabeçalho do diário.
+pub fn de_25_para_26_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_25_para_26(&mut dados);
     *projeto = dados.projeto;
     resultado
 }

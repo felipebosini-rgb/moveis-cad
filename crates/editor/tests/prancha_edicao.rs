@@ -283,3 +283,137 @@ fn esc_cancela_o_comando_antes_de_sair_da_vista_e_o_clique_na_janela_travada_nao
     c.s.prancha_com(|e, m| e.tecla(m, TeclaDeComando::Delete));
     assert_eq!(janelas_da_prancha(c.s.projeto(), prancha).len(), 1);
 }
+
+/// D8 (M1a): o nome e a escala padrão de cada conteúdo de marcenaria. Com um trecho só o corte e a
+/// interna não levam o trecho no nome; com dois levam, e a letra começa em A. Móvel ou chapa que sumiu
+/// sai com o `rotulo()` do tipo.
+#[test]
+fn vista_de_marcenaria_tem_nome_e_escala_padrao_de_cada_conteudo() {
+    use modelo::{ConteudoDaMarcenaria as C, Movel};
+    let mut p = editor::exemplo::projeto_de_exemplo();
+    let balcao: Id<Movel> = p
+        .moveis()
+        .iter()
+        .find(|(_, m)| m.nome == "Balcão")
+        .map(|(id, _)| id)
+        .expect("o exemplo tem o Balcão");
+    let chapa = p
+        .chapas_do_movel(balcao)
+        .next()
+        .map(|(id, _)| id)
+        .expect("o Balcão tem chapas");
+    let tipo = |c: C| TipoDaVista::DetalheDeMarcenaria {
+        movel: balcao,
+        conteudo: c,
+    };
+    let nome = |p: &Projeto, c: C| operacoes::nome_padrao_da_vista(p, &tipo(c));
+    let escala = |c: C| operacoes::escala_padrao_da_vista(&tipo(c)).denominador();
+
+    // Um trecho só (o Balcão do exemplo).
+    assert_eq!(nome(&p, C::Externa), "Externa de Balcão");
+    assert_eq!(nome(&p, C::Interna { trecho: 0 }), "Interna de Balcão");
+    assert_eq!(
+        nome(
+            &p,
+            C::Corte {
+                trecho: 0,
+                posicao: None
+            }
+        ),
+        "Corte de Balcão"
+    );
+    assert_eq!(nome(&p, C::QuadroDePecas { pagina: 0 }), "Peças de Balcão");
+    assert_eq!(
+        nome(&p, C::QuadroDePecas { pagina: 1 }),
+        "Peças de Balcão, folha 2"
+    );
+    assert_eq!(
+        nome(&p, C::QuadroDeFerragens { pagina: 0 }),
+        "Ferragens de Balcão"
+    );
+    assert_eq!(
+        nome(&p, C::QuadroDeFerragens { pagina: 2 }),
+        "Ferragens de Balcão, folha 3"
+    );
+    let nome_da_chapa = p
+        .chapas()
+        .obter(chapa)
+        .expect("a chapa existe")
+        .nome_exibido()
+        .to_owned();
+    assert_eq!(
+        nome(&p, C::FichaDePeca { chapa }),
+        format!("Ficha de {nome_da_chapa}")
+    );
+
+    // Escala padrão: externa, interna e corte 1:10; ficha 1:5; quadros 1:1.
+    assert_eq!(escala(C::Externa), 10);
+    assert_eq!(escala(C::Interna { trecho: 0 }), 10);
+    assert_eq!(
+        escala(C::Corte {
+            trecho: 0,
+            posicao: None
+        }),
+        10
+    );
+    assert_eq!(escala(C::FichaDePeca { chapa }), 5);
+    assert_eq!(escala(C::QuadroDePecas { pagina: 0 }), 1);
+    assert_eq!(escala(C::QuadroDeFerragens { pagina: 0 }), 1);
+
+    // Com dois trechos, o corte e a interna levam ", trecho A" e ", trecho B".
+    p.transacao("dois trechos no Balcão", |tx| {
+        tx.alterar(balcao, |m: &mut Movel| {
+            if let Some(r) = m.receita.as_mut() {
+                // Um trecho vazio (sem frentes e com um vão só, de nó novo) para não repetir nós.
+                let mut t = r.trechos[0].clone();
+                t.frentes.clear();
+                t.interior = modelo::Vao {
+                    no: r.proximo_no,
+                    conteudo: modelo::Conteudo::Livre(Vec::new()),
+                };
+                r.proximo_no += 1;
+                r.trechos.push(t);
+                r.cantos.push(modelo::Canto {
+                    virada: modelo::Lado::Esquerda,
+                    passa: modelo::Passa::Primeiro,
+                    tipo: modelo::TipoDeCanto::Cego,
+                    regua: modelo::Medida::ZERO,
+                });
+            }
+        })
+    })
+    .expect("acrescentar trecho");
+    assert_eq!(
+        nome(&p, C::Interna { trecho: 0 }),
+        "Interna de Balcão, trecho A"
+    );
+    assert_eq!(
+        nome(
+            &p,
+            C::Corte {
+                trecho: 1,
+                posicao: None
+            }
+        ),
+        "Corte de Balcão, trecho B"
+    );
+    assert_eq!(nome(&p, C::Externa), "Externa de Balcão");
+
+    // Móvel e chapa que sumiram: o rotulo() do tipo.
+    p.transacao("remover o Balcão", |tx| {
+        tx.remover_movel_em_cascata(balcao)
+    })
+    .expect("remover móvel");
+    assert_eq!(nome(&p, C::Externa), "Externa do móvel");
+    assert_eq!(
+        nome(
+            &p,
+            C::Corte {
+                trecho: 0,
+                posicao: None
+            }
+        ),
+        "Corte do móvel"
+    );
+    assert_eq!(nome(&p, C::FichaDePeca { chapa }), "Ficha de peça");
+}

@@ -34,7 +34,12 @@ use crate::vista::DefinicaoDeVista;
 /// A versão 25 traz as medidas travadas do cômodo (`Comodo::medidas_travadas`, as medidas conferidas
 /// na obra). Um programa antigo ignoraria o campo e o apagaria ao salvar, sem aviso, e a conferência
 /// da obra se perderia.
-pub const VERSAO_FORMATO: u32 = 25;
+///
+/// A versão 26 traz a vista de detalhamento de marcenaria (`TipoDaVista::DetalheDeMarcenaria`, com
+/// `ConteudoDaMarcenaria`) e a ligação de cota a um canto de chapa (`ReferenciaObjeto::Chapa`). Um
+/// programa antigo não conhece a vista nem a referência e recusaria o JSON; a subida faz a recusa
+/// ser clara, pela versão.
+pub const VERSAO_FORMATO: u32 = 26;
 
 /// Dados gerais do projeto.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

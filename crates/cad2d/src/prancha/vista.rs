@@ -9,9 +9,10 @@ use modelo::{
 use crate::exibicao::{Exibicao, OpcoesExibicao};
 use crate::vistas::{
     AvisoDaVista, CodigoDeAviso, Escopo, EtiquetasDeComodo, LimitesDaVista, Olhar, ParametrosVista,
-    ProjecaoDaVista, Vista, gerar_cobertura, gerar_corte, gerar_detalhe_do_movel, gerar_elevacao,
-    gerar_fachada, gerar_paginacao_de_piso, gerar_planta, gerar_planta_de_forro,
-    gerar_planta_do_caderno, gerar_situacao, preparar_desenho_da_vista, religar_cotas,
+    ProjecaoDaVista, Vista, gerar_cobertura, gerar_corte, gerar_detalhe_de_marcenaria,
+    gerar_detalhe_do_movel, gerar_elevacao, gerar_fachada, gerar_paginacao_de_piso, gerar_planta,
+    gerar_planta_de_forro, gerar_planta_do_caderno, gerar_situacao, preparar_desenho_da_vista,
+    religar_cotas,
 };
 
 /// Como se resolveu a vista.
@@ -238,6 +239,10 @@ fn gerar(
             gerar_paginacao_de_piso(projeto, escopo(e), largura_mm, altura_mm, parametros),
             ProjecaoDaVista::PaginacaoDePiso,
         ),
+        TipoDaVista::DetalheDeMarcenaria { movel, conteudo } => (
+            gerar_detalhe_de_marcenaria(projeto, movel, conteudo, parametros),
+            ProjecaoDaVista::DetalheDeMarcenaria { movel, conteudo },
+        ),
     }
 }
 
@@ -413,7 +418,9 @@ fn construir(
         .find(|a| {
             matches!(
                 a.codigo,
-                CodigoDeAviso::ObjetoInexistente | CodigoDeAviso::VistaInvalida
+                CodigoDeAviso::ObjetoInexistente
+                    | CodigoDeAviso::VistaInvalida
+                    | CodigoDeAviso::AindaNaoDisponivel
             ) || (
                 // O plano de corte que não existe (dois pontos iguais, ou fora do limite): o
                 // aviso sem objeto do corte. Sem a vista, as anotações ficariam soltas.

@@ -26,10 +26,10 @@ use cad2d::prancha::{
 };
 use cad2d::vistas::{Escopo, LimitesDaVista, Olhar};
 use modelo::{
-    CampoAutomatico, DefinicaoDeVista, Desenho2D, DirecaoCardeal, Documento2D, Entidade2D,
-    EscalaDaVista, EscopoDaVista, Forma2D, FormatoDaPrancha, Id, Janela, LadoDoOlhar,
-    MAX_CARACTERES_DA_REVISAO, MargensDaPrancha, ModeloDoCarimbo, Ponto2D, PontoPlanta, Prancha,
-    Projeto, TipoDaVista, Vetor3D, data_valida,
+    CampoAutomatico, ConteudoDaMarcenaria, DefinicaoDeVista, Desenho2D, DirecaoCardeal,
+    Documento2D, Entidade2D, EscalaDaVista, EscopoDaVista, Forma2D, FormatoDaPrancha, Id, Janela,
+    LadoDoOlhar, MAX_CARACTERES_DA_REVISAO, MargensDaPrancha, ModeloDoCarimbo, Movel, Ponto2D,
+    PontoPlanta, Prancha, Projeto, TipoDaVista, Vetor3D, data_valida,
 };
 
 use super::carimbo_empresa::CarimboDaEmpresa;
@@ -620,8 +620,70 @@ pub fn escala_padrao_da_vista(tipo: &TipoDaVista) -> EscalaDaVista {
         TipoDaVista::Detalhe { .. } => 10,
         TipoDaVista::Fachada { .. } | TipoDaVista::Cobertura => 50,
         TipoDaVista::Situacao => 100,
+        // Marcenaria (D8): externa, interna e corte 1:10; ficha 1:5; quadros 1:1.
+        TipoDaVista::DetalheDeMarcenaria { conteudo, .. } => match conteudo {
+            ConteudoDaMarcenaria::Externa
+            | ConteudoDaMarcenaria::Interna { .. }
+            | ConteudoDaMarcenaria::Corte { .. } => 10,
+            ConteudoDaMarcenaria::FichaDePeca { .. } => 5,
+            ConteudoDaMarcenaria::QuadroDePecas { .. }
+            | ConteudoDaMarcenaria::QuadroDeFerragens { .. } => 1,
+        },
     };
     EscalaDaVista::nova(d).unwrap_or_default()
+}
+
+/// O nome sugerido de uma vista de marcenaria (D8): "Externa de <móvel>", "Interna de <móvel>",
+/// "Corte de <móvel>" (com ", trecho B" quando a receita tem mais de um trecho), "Peças de <móvel>"
+/// e "Ferragens de <móvel>" (com ", folha 2" quando a página é a segunda ou depois), "Ficha de
+/// <chapa>". Móvel ou chapa que sumiu: o `rotulo()` do tipo.
+fn nome_da_marcenaria(
+    projeto: &Projeto,
+    tipo: &TipoDaVista,
+    movel: Id<Movel>,
+    conteudo: ConteudoDaMarcenaria,
+) -> String {
+    let letra = |trecho: u8| modelo::nome_do_trecho(usize::from(trecho));
+    if let ConteudoDaMarcenaria::FichaDePeca { chapa } = conteudo {
+        return projeto.obter(chapa).map_or_else(
+            || tipo.rotulo().to_owned(),
+            |c| format!("Ficha de {}", c.nome_exibido()),
+        );
+    }
+    let Some(m) = projeto.obter(movel) else {
+        return tipo.rotulo().to_owned();
+    };
+    let trechos = m.receita.as_ref().map_or(1, |r| r.trechos.len());
+    let do_trecho = |trecho: u8| {
+        if trechos > 1 {
+            format!(", trecho {}", letra(trecho))
+        } else {
+            String::new()
+        }
+    };
+    let da_folha = |pagina: u16| {
+        if pagina > 0 {
+            format!(", folha {}", u32::from(pagina) + 1)
+        } else {
+            String::new()
+        }
+    };
+    match conteudo {
+        ConteudoDaMarcenaria::Externa => format!("Externa de {}", m.nome),
+        ConteudoDaMarcenaria::Interna { trecho } => {
+            format!("Interna de {}{}", m.nome, do_trecho(trecho))
+        }
+        ConteudoDaMarcenaria::Corte { trecho, .. } => {
+            format!("Corte de {}{}", m.nome, do_trecho(trecho))
+        }
+        ConteudoDaMarcenaria::QuadroDePecas { pagina } => {
+            format!("Peças de {}{}", m.nome, da_folha(pagina))
+        }
+        ConteudoDaMarcenaria::QuadroDeFerragens { pagina } => {
+            format!("Ferragens de {}{}", m.nome, da_folha(pagina))
+        }
+        ConteudoDaMarcenaria::FichaDePeca { .. } => tipo.rotulo().to_owned(),
+    }
 }
 
 /// O nome sugerido: "Planta baixa", "Elevação Norte", "Corte A-A", "Detalhe de <móvel>"; com um
@@ -649,6 +711,9 @@ pub fn nome_padrao_da_vista(projeto: &Projeto, tipo: &TipoDaVista) -> String {
         TipoDaVista::Fachada { olhando_para } => format!("Fachada {:?}", olhando_para),
         TipoDaVista::Cobertura => "Planta de cobertura".to_owned(),
         TipoDaVista::Situacao => "Planta de situação".to_owned(),
+        TipoDaVista::DetalheDeMarcenaria { movel, conteudo } => {
+            nome_da_marcenaria(projeto, tipo, *movel, *conteudo)
+        }
     };
     let existe = |n: &str| projeto.vistas().iter().any(|(_, v)| v.nome == n);
     if !existe(&base) {

@@ -4350,3 +4350,18 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
   escala escolhidas. Pranchas sem a marca mantêm o texto de antes.
 - **Dados do escritório (R15 b):** sem arquivo de configuração, o painel fica aberto com o aviso de que os dados
   valem só até fechar o programa; "gravados" só sai quando foi para o disco.
+
+### D8, M1a: formato 26 e vista de marcenaria vazia
+
+- **Formato 26:** `TipoDaVista::DetalheDeMarcenaria { movel, conteudo }` (com `ConteudoDaMarcenaria`: externa,
+  interna por trecho, corte com posição opcional, quadros de peças e de ferragens por página, ficha de peça por
+  chapa) e `ReferenciaObjeto::Chapa` (canto da caixa da chapa no sistema local dela). O `Detalhe` antigo não muda.
+  Conversão só de versão (25 para 26, projeto e diário); exemplo `exemplo-v26.axarq` congelado.
+- **Sem desenho ainda:** cada conteúdo gera a vista vazia com o aviso `AindaNaoDisponivel` (a prancha mostra a vista
+  indisponível com o motivo). Cada conteúdo tem o seu arquivo em `cad2d/src/vistas/marcenaria/`.
+- **Cota a chapa:** a ponta segue o canto da chapa no projeto (planta). Na projeção de detalhe (`Detalhe` e
+  `DetalheDeMarcenaria`) a ligação é mantida com `LigacaoNaoAvaliavel`, sem mexer na cota.
+- **Tetos:** `MAX_VISTAS` sobe de 5.000 para 20.000 e `MAX_PRANCHAS` de 2.000 para 5.000 (cada prancha grava uma
+  entrada `desenhos/<id>.json`, e o leitor do `.axarq` aceita 10.000 entradas; sobra metade para vistas anotadas e recursos;
+  o caderno da marcenaria pode ter uma ficha por peça). Fazem parte do formato 26: subir depois do lançamento faria o programa anterior recusar o arquivo.
+- Plano: `/mnt/project-files/detalhamento-moveis/plano-d8.md`, seção 4 (decisões) e 5 (PRs).

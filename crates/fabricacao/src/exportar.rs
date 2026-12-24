@@ -206,7 +206,7 @@ fn achados_com_gcode(mut verificacoes: Vec<Verificacao>) -> Vec<Verificacao> {
     verificacoes
 }
 
-/// A conferência das saídas que não são o G-code: as travas `FB001`..`FB019` e as `CH`. É a que a
+/// A conferência das saídas que não são o G-code: as travas `FB001`..`FB019`, `FB025` e as `CH`. É a que a
 /// trajetória chama ([`crate::trajetoria`]).
 pub(crate) fn verificar_sem_gcode(projeto: &Projeto, perfil: &Perfil) -> Vec<Verificacao> {
     let pecas = pecas_do_projeto(projeto, perfil);

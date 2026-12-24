@@ -14,7 +14,7 @@ G-code não mudam por causa deste cadastro.
 
 `maquina` é um campo opcional do perfil, perto do fim; depois dele só vem a ficha (`ficha_da_maquina`). Ausente (ou `null` em código) = o perfil não tem
 cadastro de máquina, e o campo não é escrito. Por isso um perfil antigo regrava igual, byte a byte.
-A versão do formato do perfil continua `1`.
+A versão do formato do perfil é `2` quando o perfil usa algum campo novo (lista sem cabeçalho, primeiro lado no sentido do veio, coluna de texto fixo, colunas de material, chapa ou giro, ou textos novos); o que não usa grava `1`, como antes.
 
 Os valores de medida de comprimento vão em milímetros no JSON (`2440.0`); a precisão é de 1 µm.
 Avanço é em mm/min, rotação em rotações por minuto (rpm).
@@ -194,7 +194,7 @@ máquina. Os valores abaixo são ilustrativos.
 | `area_da_peca_pequena` | cm² | Peça (ou miolo de recorte) menor que isto é pequena: o vácuo segura pouco. Miolo pequeno é varrido inteiro, para não virar peça solta. `0` desliga | 0 ou mais |
 | `pele` | mm | Peça pequena deixa esta espessura presa à chapa no contorno, e uma volta leve a solta no fim. `0` não deixa pele: sai o aviso `FB022`. A pele fica presa pela espessura dela, `espessura − pele`, e o `passar_da_chapa` não entra nela. Pele que não é menor que a chapa sai sem pele, com `FB022` | de 0 a 5 |
 
-Códigos da trajetória (além das travas `FB001`..`FB019` e `CH`, que rodam com a saída de chapas ligada):
+Códigos da trajetória (além das travas `FB001`..`FB019`, `FB025` e `CH`, que rodam com a saída de chapas ligada):
 `FB020` falta ferramenta; `FB021` geometria que a fresa não faz (fresa larga demais, gargalo, raio
 maior que o espaço entre peças na ponta aberta, recorte que divide a peça); `FB022` peça pequena sem
 pele (aviso); `FB023` chapa ou fresa fora da mesa; `FB024` escareado de bancada (aviso); `PF001` perfil

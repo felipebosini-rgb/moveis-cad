@@ -509,9 +509,10 @@ fn celula_de_peca(
         CampoColuna::BordaXmin => celula_de_fita(projeto, l.l1, estilo),
         CampoColuna::BordaXmax => celula_de_fita(projeto, l.l2, estilo),
         CampoColuna::BordaInclinada => celula_de_borda_inclinada(projeto, p, estilo),
+        // Como as outras fitas: `fita_como` decide (nome, código ou símbolo). O orçamento usa nome.
         CampoColuna::FitaDaBordaInclinada => p
             .borda_inclinada_principal()
-            .map(|b| nome_do_material(projeto, b.material, estilo))
+            .map(|b| texto_da_fita(projeto, b.material, estilo))
             .unwrap_or_default(),
         CampoColuna::ComprimentoDaBordaInclinada => p
             .borda_inclinada_principal()

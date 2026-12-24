@@ -550,8 +550,8 @@ pub enum CampoColuna {
     /// Borda inclinada do canto diagonal: `<fita> <comprimento>` por material (várias separadas
     /// por ` + `), vazia sem borda inclinada. Não entra nas colunas padrão dos perfis.
     BordaInclinada,
-    /// Fita da borda inclinada de maior comprimento da peça (nome do material). Só no orçamento
-    /// ([`colunas_do_orcamento`]).
+    /// Fita da borda inclinada de maior comprimento da peça, escrita como as outras fitas
+    /// (`FitaComo`: nome, código ou símbolo). O orçamento a usa com o nome ([`colunas_do_orcamento`]).
     FitaDaBordaInclinada,
     /// Comprimento da borda inclinada de maior comprimento da peça, em mm. Só no orçamento.
     ComprimentoDaBordaInclinada,

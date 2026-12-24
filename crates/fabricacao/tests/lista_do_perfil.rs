@@ -913,8 +913,9 @@ fn celulas_de_ferragem_das_colunas_de_chapa_e_de_giro_ficam_vazias() {
 // a borda inclinada com duas colunas, a validação dos textos, o `NomeDoMaterial` com código, o
 // `resumo.txt` e o catálogo com o formato 2, o agrupamento girado e o `FB007` por coluna.
 
-/// Uma peça 700 x 300 com dois cantos diagonais, cada um com a fita de um material: duas bordas
-/// inclinadas de materiais diferentes na mesma peça.
+/// Uma peça 700 x 300 com dois recortes diagonais, cada um com a fita de um material: duas bordas
+/// inclinadas de materiais diferentes na mesma peça. O primeiro está no canto (0, 0); o segundo, em
+/// x = 400, é um entalhe no meio da borda de baixo, não um canto.
 fn projeto_com_duas_bordas_inclinadas() -> Projeto {
     let mut p = Projeto::novo("Duas bordas");
     p.transacao("duas bordas", |tx| {
@@ -956,7 +957,8 @@ fn projeto_com_duas_bordas_inclinadas() -> Projeto {
             numero: 0,
             bancada: None,
         });
-        // Um triângulo de 100 mm com a fita na aresta diagonal, em cada um dos dois cantos.
+        // Um triângulo de 100 mm com a fita na aresta diagonal. O segundo é um entalhe na borda de
+        // baixo (x = 400), não um canto: o teste só precisa de duas bordas inclinadas.
         let triangulo = |x: f64, fita: Id<Material>| Usinagem::Recorte {
             contorno: vec![
                 Ponto2::novo(mm(x), mm(0.0)),
@@ -1092,6 +1094,14 @@ fn fb025_borda_com_as_duas_colunas_da_borda_so_cobre_a_peca_com_uma_borda() {
     );
     assert!(
         avisos[0].mensagem.contains("borda inclinada"),
+        "{}",
+        avisos[0].mensagem
+    );
+    // Com as duas colunas presentes, o aviso não diz que falta a coluna que já está lá: diz que elas
+    // levam só a maior e pede a BordaInclinada.
+    assert!(
+        avisos[0].mensagem.contains("a coluna BordaInclinada")
+            && avisos[0].mensagem.contains("levam só a maior borda"),
         "{}",
         avisos[0].mensagem
     );
@@ -1324,8 +1334,19 @@ fn catalogo_substitui_e_grava_o_perfil_v2_que_le_de_volta() {
     let mut perfil = perfil_de_teste();
     perfil.identificacao.nome = "Fornecedor sem cabeçalho".into();
     catalogo.salvar(perfil.clone()).expect("salvar");
-    // Edita o mesmo perfil (sem cabeçalho) pelo substituir.
+    // Salvar sobre o perfil que já existe (o da empresa com o mesmo nome) também recalcula a versão.
     perfil.lista.cabecalho = false;
+    let por_cima = catalogo
+        .salvar(perfil.clone())
+        .expect("salvar por cima do perfil existente");
+    assert_eq!(por_cima.versao_formato, 2);
+    assert_eq!(
+        catalogo
+            .buscar("Fornecedor sem cabeçalho")
+            .map(|p| p.versao_formato),
+        Some(2)
+    );
+    // Edita o mesmo perfil (sem cabeçalho) pelo substituir.
     let trocado = catalogo
         .substituir("Fornecedor sem cabeçalho", perfil)
         .expect("substituir");
@@ -1385,7 +1406,7 @@ fn fb007_so_avisa_do_que_a_lista_escreve_com_codigo() {
         .len(),
         1
     );
-    // Com a coluna de borda e a fita por código, avisa de cada uma das quatro fitas.
+    // Com só a coluna C1 e a fita por código, avisa só da fita de C1 ("Fita 1"), não das outras três.
     assert_eq!(
         achados(
             &proj,
@@ -1393,6 +1414,18 @@ fn fb007_so_avisa_do_que_a_lista_escreve_com_codigo() {
             "FB007"
         )
         .len(),
+        1
+    );
+    // Com as quatro colunas de borda e a fita por código, avisa de cada uma das quatro fitas.
+    let quatro_bordas = vec![
+        comprimento(),
+        borda(),
+        col(CampoColuna::BordaYmax, "C2"),
+        col(CampoColuna::BordaXmin, "L1"),
+        col(CampoColuna::BordaXmax, "L2"),
+    ];
+    assert_eq!(
+        achados(&proj, &com(quatro_bordas, FitaComo::Codigo), "FB007").len(),
         4
     );
     // Com a fita pelo nome, a coluna de borda não usa código.
@@ -1404,7 +1437,7 @@ fn fb007_so_avisa_do_que_a_lista_escreve_com_codigo() {
         )
         .is_empty()
     );
-    // Material e quatro fitas: um aviso do material e um de cada fita.
+    // Material e a fita de C1: um aviso do material e um da fita.
     assert_eq!(
         achados(
             &proj,
@@ -1412,8 +1445,119 @@ fn fb007_so_avisa_do_que_a_lista_escreve_com_codigo() {
             "FB007"
         )
         .len(),
-        5
+        2
     );
+}
+
+#[test]
+fn fb007_de_fita_segue_o_lado_que_a_lista_escreve_na_peca_girada() {
+    // Peça 700 x 300 com veio na largura: com o primeiro lado no sentido do veio, sai girada, e a
+    // coluna C1 escreve a fita que era a L1 ("Fita 3"). Sem o giro, C1 é a "Fita 1".
+    let proj = projeto(true, &[(700.0, 300.0, Veio::Largura)]);
+    let com = |primeiro_lado: PrimeiroLado| {
+        let mut perfil = perfil_de_teste();
+        perfil.identificacao.sistema_codigo_externo = Some("forn".into());
+        perfil.lista.colunas = vec![
+            col(CampoColuna::Comprimento, "Comprimento"),
+            col(CampoColuna::BordaYmin, "C1"),
+        ];
+        perfil.lista.fita_como = FitaComo::Codigo;
+        perfil.lista.primeiro_lado = primeiro_lado;
+        perfil
+    };
+    let girada = achados(&proj, &com(PrimeiroLado::SentidoDoVeio), "FB007");
+    assert_eq!(girada.len(), 1, "{girada:?}");
+    assert!(
+        girada[0].mensagem.contains("\"Fita 3\""),
+        "{}",
+        girada[0].mensagem
+    );
+    let comprimento = achados(&proj, &com(PrimeiroLado::Comprimento), "FB007");
+    assert_eq!(comprimento.len(), 1, "{comprimento:?}");
+    assert!(
+        comprimento[0].mensagem.contains("\"Fita 1\""),
+        "{}",
+        comprimento[0].mensagem
+    );
+}
+
+#[test]
+fn fb007_de_fita_da_borda_inclinada_so_com_a_coluna_que_a_leva() {
+    // Só fita no canto diagonal: "Fita 1" e "Fita 2" em dois recortes, nenhuma borda reta.
+    let proj = projeto_com_duas_bordas_inclinadas();
+    let com = |colunas: Vec<Coluna>| {
+        let mut perfil = perfil_de_teste();
+        perfil.identificacao.sistema_codigo_externo = Some("forn".into());
+        perfil.lista.colunas = colunas;
+        perfil.lista.fita_como = FitaComo::Codigo;
+        perfil
+    };
+    let comprimento = || col(CampoColuna::Comprimento, "Comprimento");
+    // Sem coluna de borda inclinada, a lista não escreve a fita: nada a avisar.
+    assert!(achados(&proj, &com(vec![comprimento()]), "FB007").is_empty());
+    // Com a coluna BordaInclinada, avisa de cada uma das duas fitas.
+    assert_eq!(
+        achados(
+            &proj,
+            &com(vec![
+                comprimento(),
+                col(CampoColuna::BordaInclinada, "Borda")
+            ]),
+            "FB007"
+        )
+        .len(),
+        2
+    );
+    // Com a coluna de fita da borda inclinada, só a principal. A "Fita 1" tem 141 mm de aresta
+    // inclinada (a diagonal do canto). A "Fita 2" tem 241 mm: a diagonal e a aresta de 100 mm do
+    // entalhe, que não está na borda da chapa. Então a principal é a "Fita 2".
+    let principal = achados(
+        &proj,
+        &com(vec![
+            comprimento(),
+            col(CampoColuna::FitaDaBordaInclinada, "Fita da borda inclinada"),
+        ]),
+        "FB007",
+    );
+    assert_eq!(principal.len(), 1, "{principal:?}");
+    assert!(
+        principal[0].mensagem.contains("\"Fita 2\""),
+        "{}",
+        principal[0].mensagem
+    );
+}
+
+#[test]
+fn fita_da_borda_inclinada_escreve_como_as_outras_fitas() {
+    let mut proj = projeto_com_duas_bordas_inclinadas();
+    // "Fita 2" é a principal (241 mm de aresta inclinada, ver o teste anterior) e ganha o código do
+    // fornecedor; "Fita 1" fica sem código.
+    let fita_2 = proj
+        .materiais()
+        .iter()
+        .find(|(_, m)| m.nome == "Fita 2")
+        .map(|(id, _)| id)
+        .expect("a Fita 2 do projeto");
+    proj.transacao("codigo da fita 2", |tx| {
+        tx.alterar(fita_2, |m: &mut Material| {
+            m.codigos_externos.insert("forn".into(), "COD-2".into());
+        })
+    })
+    .expect("pôr o código na fita");
+    let escrita = |fita_como: FitaComo| {
+        let mut perfil = perfil_de_teste();
+        perfil.identificacao.sistema_codigo_externo = Some("forn".into());
+        perfil.lista.colunas = vec![col(
+            CampoColuna::FitaDaBordaInclinada,
+            "Fita da borda inclinada",
+        )];
+        perfil.lista.fita_como = fita_como;
+        // Linha 0 é o título; a linha 1 é a única peça.
+        linhas_da(&proj, &perfil)[1][0].clone()
+    };
+    assert_eq!(escrita(FitaComo::Nome), "Fita 2");
+    assert_eq!(escrita(FitaComo::Codigo), "COD-2");
+    assert_eq!(escrita(FitaComo::Simbolo), "X");
 }
 
 #[test]

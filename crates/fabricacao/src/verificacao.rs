@@ -9,7 +9,7 @@
 //! | FB004 | Furo com diâmetro fora das brocas do perfil | Erro só de usinagem |
 //! | FB005 | Profundidade (a que vai ao DXF, já com o desconto da fita) maior que a máxima da máquina | Erro só de usinagem |
 //! | FB006 | Usinagem numa face que a máquina não usina: vira operação de bancada | Aviso |
-//! | FB007 | Material (com a coluna `Material`), ferragem (com a coluna `Material`) ou fita (se o perfil escreve a fita por código e tem coluna de borda) sem código externo para o sistema do perfil | Aviso |
+//! | FB007 | Material (com a coluna `Material`), ferragem (com a coluna `Material`) ou fita (se o perfil escreve a fita por código e tem a coluna que a leva: de borda, de borda inclinada ou de fita da borda inclinada) sem código externo para o sistema do perfil | Aviso |
 //! | FB008 | Fita mais estreita que a espessura da chapa | Erro |
 //! | FB009 | Ferragem com regra de furação não conferida com a ficha técnica | Erro só de usinagem |
 //! | FB010 | Móvel gerado por versão do motor diferente da deste programa (anterior: recalcular; mais nova: atualizar o programa) | Erro |
@@ -781,6 +781,33 @@ fn fb019(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     }
 }
 
+/// As fitas que a lista escreve pelo código, na peça como a lista a escreve (girada, com o primeiro
+/// lado no sentido do veio). Cada coluna de borda leva só o lado dela; a coluna de borda inclinada
+/// leva todas as bordas inclinadas, e a de fita da borda inclinada só a principal. Uma coluna não
+/// puxa as fitas das outras.
+fn fitas_da_lista(perfil: &Perfil, p: &PecaFabricacao) -> Vec<Id<Material>> {
+    let tem = |campo: CampoColuna| perfil.lista.colunas.iter().any(|c| c.campo == campo);
+    let l = lados_na_lista(p, perfil.lista.primeiro_lado);
+    let lados = [
+        (CampoColuna::BordaYmin, l.c1),
+        (CampoColuna::BordaYmax, l.c2),
+        (CampoColuna::BordaXmin, l.l1),
+        (CampoColuna::BordaXmax, l.l2),
+    ];
+    let mut fitas: Vec<Id<Material>> = lados
+        .into_iter()
+        .filter(|(campo, _)| tem(*campo))
+        .filter_map(|(_, fita)| fita.map(|f| f.material))
+        .collect();
+    if tem(CampoColuna::BordaInclinada) {
+        fitas.extend(p.bordas_inclinadas.iter().map(|b| b.material));
+    }
+    if tem(CampoColuna::FitaDaBordaInclinada) {
+        fitas.extend(p.borda_inclinada_principal().map(|b| b.material));
+    }
+    fitas
+}
+
 fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     let Some(sistema) = perfil.identificacao.sistema_codigo_externo.as_deref() else {
         return;
@@ -797,27 +824,17 @@ fn fb007(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
     };
     // Só avisa do que a lista escreve. O material sai por código só com a coluna `Material` (sem
     // ela, sai o nome do catálogo, com ou sem código). A fita sai por código só com o perfil
-    // escrevendo a fita assim e com alguma coluna de borda.
+    // escrevendo a fita assim, e só as que a coluna de cada borda leva (ver `fitas_da_lista`).
     let tem = |campo: CampoColuna| perfil.lista.colunas.iter().any(|c| c.campo == campo);
     let tem_material = tem(CampoColuna::Material);
-    let tem_borda = [
-        CampoColuna::BordaYmin,
-        CampoColuna::BordaYmax,
-        CampoColuna::BordaXmin,
-        CampoColuna::BordaXmax,
-        CampoColuna::BordaInclinada,
-        CampoColuna::FitaDaBordaInclinada,
-    ]
-    .into_iter()
-    .any(tem);
-    let fita_por_codigo = perfil.lista.fita_como == FitaComo::Codigo && tem_borda;
+    let fita_por_codigo = perfil.lista.fita_como == FitaComo::Codigo;
     let mut usados: BTreeSet<Id<Material>> = BTreeSet::new();
     for p in pecas {
         if tem_material {
             usados.insert(p.material);
         }
         if fita_por_codigo {
-            usados.extend(p.fitas.iter().map(|(_, f)| f.material));
+            usados.extend(fitas_da_lista(perfil, p));
         }
     }
     for id in usados {
@@ -1184,11 +1201,18 @@ fn fb025(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
             ),
         ));
     }
+    // Com as duas colunas, só a peça de duas ou mais bordas fica de fora: o aviso diz que elas
+    // levam só a maior e pede a `BordaInclinada`, senão o usuário acha que a coluna já está lá.
+    let coluna_da_borda = if duas_de_borda {
+        "a coluna BordaInclinada (as colunas de fita e de comprimento da borda inclinada levam só a maior borda da peça)"
+    } else {
+        "a coluna de borda inclinada"
+    };
     let achados = [
         (
             com_borda,
             "a borda inclinada (canto diagonal com fita)",
-            "a coluna de borda inclinada",
+            coluna_da_borda,
         ),
         (
             com_observacao,

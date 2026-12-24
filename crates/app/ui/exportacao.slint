@@ -587,6 +587,8 @@ component PainelDasColunas inherits VerticalLayout {
     padding-right: 12px;
     // A altura da lista da última vez que se olhou (ver `changed visible-height` abaixo).
     property <length> altura-da-lista;
+    // Verdadeiro só entre o clique em "Incluir coluna" com a edição limpa e a próxima mudança de altura da lista.
+    property <bool> incluiu;
     // Rola a lista até o fim: a coluna nova entra no fim, fora da vista (34px a linha, 4px entre elas).
     function rolar-ate-o-fim() {
         lista-das-colunas.content-y = min(0px, lista-das-colunas.visible-height - (Exportacao.colunas.length * 38px - 4px));
@@ -601,13 +603,16 @@ component PainelDasColunas inherits VerticalLayout {
         vertical-stretch: 1;
         min-height: 110px;
         horizontal-scrollbar-policy: always-off;
-        // Quem estava no fim da lista continua no fim quando a altura muda. Isto acontece logo depois de
-        // "Incluir coluna": aparece o aviso da edição, que encolhe a lista, e o Slint só atualiza a altura depois
-        // do clique. Quem rolou para outro lugar fica onde está.
+        // Só logo depois de "Incluir coluna" com a edição limpa (`incluiu`), quem estava no fim da lista continua no
+        // fim quando a altura muda: aparece o aviso da edição, que encolhe a lista, e o Slint só atualiza a altura
+        // depois do clique. Qualquer outra mudança de altura (por exemplo, a primeira letra num título, que também
+        // mostra o aviso) não rola a lista: quem rolou para outro lugar fica onde está, e a linha digitada não sai
+        // da vista. Mesmo quando não rola, a próxima mudança já não conta como a da inclusão.
         changed visible-height => {
-            if (lista-das-colunas.content-y <= min(0px, root.altura-da-lista - (Exportacao.colunas.length * 38px - 4px))) {
+            if (root.incluiu && lista-das-colunas.content-y <= min(0px, root.altura-da-lista - (Exportacao.colunas.length * 38px - 4px))) {
                 root.rolar-ate-o-fim();
             }
+            root.incluiu = false;
             root.altura-da-lista = lista-das-colunas.visible-height;
         }
         VerticalLayout {
@@ -695,6 +700,7 @@ component PainelDasColunas inherits VerticalLayout {
             texto: "Incluir coluna";
             altura: 32px;
             clicado => {
+                root.incluiu = !Exportacao.ed-mudou;
                 Exportacao.coluna-incluir(Exportacao.dado-escolhido);
                 root.rolar-ate-o-fim();
             }

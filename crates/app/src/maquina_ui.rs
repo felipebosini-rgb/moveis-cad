@@ -540,12 +540,20 @@ fn indice_do_exemplo(t: &TelaDeExportacao) -> Option<usize> {
 /// perfil de exemplo; `=importar` abre o resumo do arquivo de `AXIORDOS_TESTE_MAQUINA`; `=importada`
 /// também o aceita e confere o projeto; `=editar` faz isso e abre o editor do perfil.
 /// `=perfil` escolhe o perfil de nome `AXIORDOS_TESTE_PERFIL` e confere o projeto; `=perfil-editar`
-/// faz isso e abre o editor. Nome que não existe no catálogo: não faz nada.
+/// faz isso e abre o editor. Nome que não existe no catálogo: não faz nada. `AXIORDOS_TESTE_ABA` (número)
+/// põe a aba do editor antes de tudo; ausente ou inválido, não faz nada.
 fn preparar_captura(ctx: &Ctx, tela: &Compartilhada) {
     let Ok(modo) = std::env::var("AXIORDOS_TESTE_EXPORTACAO") else {
         return;
     };
     agir(ctx, tela, |app, t, e| {
+        // `AXIORDOS_TESTE_ABA` (número da aba do editor) vem antes do resto; ausente ou inválido, não faz nada.
+        if let Some(aba) = std::env::var("AXIORDOS_TESTE_ABA")
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+        {
+            app.global::<Exportacao>().set_aba(aba);
+        }
         let projeto = e.projeto.sessao.projeto();
         let maquina = caminho_de_teste("AXIORDOS_TESTE_MAQUINA");
         match (modo.as_str(), maquina) {

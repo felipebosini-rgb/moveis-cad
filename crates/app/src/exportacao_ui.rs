@@ -3394,4 +3394,21 @@ mod testes {
         assert_eq!(g.get_teste_quem().as_str(), "Ana");
         assert_eq!(g.get_teste_o_que().as_str(), "colei 12 peças");
     }
+
+    #[test]
+    fn a_aba_do_teste_vale_a_geral_quando_nao_ha_o_que_testar() {
+        slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+            .expect("plataforma de teste");
+        let app = Janela::new().expect("janela de teste");
+        let g = app.global::<Exportacao>();
+
+        // Sem detalhe do teste, a aba 4 cai para a Geral.
+        g.set_aba(4);
+        assert_eq!(g.get_aba_vista(), 0);
+        g.set_teste_detalhe("Teste: colado no destino.".into());
+        assert_eq!(g.get_aba_vista(), 4);
+        g.set_aba(1);
+        g.set_teste_detalhe("".into());
+        assert_eq!(g.get_aba_vista(), 1);
+    }
 }

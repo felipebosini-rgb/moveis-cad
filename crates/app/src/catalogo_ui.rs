@@ -339,7 +339,7 @@ impl EstadoDoCatalogo {
                         } else {
                             &p.lida.catalogo
                         };
-                        detalhe_do_codigo(de_onde, &l.codigo)
+                        detalhe_do_codigo(de_onde, &l.codigo, l.tipo)
                             .unwrap_or_else(|| format!("revisão {}", l.revisao))
                     };
                     linhas.push(LinhaTela {
@@ -743,17 +743,22 @@ pub fn data_para_tela(data: &str) -> String {
     }
 }
 
-/// A descrição de um item do catálogo (material ou ferragem) pelo código, com os códigos dele em
-/// outros sistemas.
-fn detalhe_do_codigo(c: &CatalogoDaEmpresa, codigo: &str) -> Option<String> {
-    let (base, codigos) = if let Some(m) = c.material(codigo) {
-        (detalhe_do_material(m), &m.codigos_externos)
-    } else {
-        let i = c.item(codigo)?;
-        (detalhe_da_ferragem(i), &i.codigos_externos)
+/// A descrição de um item do catálogo pelo código, com os códigos dele em outros sistemas. O tipo
+/// da linha diz onde procurar: chapa e fita são materiais, ferragem é item. Os códigos vêm antes:
+/// a coluna corta o fim do texto, e é o código que a pessoa confere.
+fn detalhe_do_codigo(c: &CatalogoDaEmpresa, codigo: &str, tipo: TipoDeItem) -> Option<String> {
+    let (base, codigos) = match tipo {
+        TipoDeItem::Ferragem => {
+            let i = c.item(codigo)?;
+            (detalhe_da_ferragem(i), &i.codigos_externos)
+        }
+        TipoDeItem::Chapa | TipoDeItem::Fita => {
+            let m = c.material(codigo)?;
+            (detalhe_do_material(m), &m.codigos_externos)
+        }
     };
     Some(match codigos_do_item_texto(codigos) {
-        Some(texto) => format!("{base} · códigos: {texto}"),
+        Some(texto) => format!("códigos: {texto} · {base}"),
         None => base,
     })
 }
@@ -1566,17 +1571,17 @@ mod testes {
             textura: None,
             aparencia: None,
         });
-        let detalhe = detalhe_do_codigo(&c, "MDF-B18").expect("o item existe");
-        assert!(
-            detalhe.ends_with("· códigos: acme A-1, Marcenaria App MA-1, Zeta Z-1"),
-            "{detalhe}"
+        let detalhe = detalhe_do_codigo(&c, "MDF-B18", TipoDeItem::Chapa).expect("o item existe");
+        // Os códigos vêm antes do resto, em ordem de sistema, e o texto inteiro é o que cabe na coluna.
+        assert_eq!(
+            detalhe,
+            "códigos: acme A-1, Marcenaria App MA-1, Zeta Z-1 · 18 mm · 2.750 × 1.850 mm · sem veio · revisão 1"
         );
         // Sem código, a descrição fica como era.
         c.materiais[0].codigos_externos.clear();
-        assert!(
-            !detalhe_do_codigo(&c, "MDF-B18")
-                .unwrap()
-                .contains("códigos:")
+        assert_eq!(
+            detalhe_do_codigo(&c, "MDF-B18", TipoDeItem::Chapa).unwrap(),
+            "18 mm · 2.750 × 1.850 mm · sem veio · revisão 1"
         );
     }
 }
@@ -2263,6 +2268,45 @@ mod testes_da_ficha {
         assert_eq!(
             linha(&em_memoria(sem_furo)),
             "não fura · sem usinagem (roldanas) · un · revisão 1"
+        );
+    }
+
+    #[test]
+    fn o_codigo_da_chapa_e_da_ferragem_novas_vem_antes_do_resto() {
+        let mut cat = catalogo(None);
+        cat.materiais[0].codigos_externos =
+            BTreeMap::from([("Leo (SP)".to_owned(), "L-1".to_owned())]);
+        cat.itens[0].codigos_externos = BTreeMap::from([("Leo (SP)".to_owned(), "L-9".to_owned())]);
+        assert_eq!(
+            detalhe_do_codigo(&cat, "MDF-B18", TipoDeItem::Chapa).expect("a chapa"),
+            "códigos: Leo (SP) L-1 · 18 mm · 2.750 × 1.850 mm · sem veio · revisão 1"
+        );
+        assert_eq!(
+            detalhe_do_codigo(&cat, "MIN-15", TipoDeItem::Ferragem).expect("a ferragem"),
+            "códigos: Leo (SP) L-9 · furação NÃO conferida · minifix · un · revisão 1"
+        );
+        // Cada tipo procura só no seu lado: a ferragem não é achada como chapa, nem o contrário.
+        assert!(detalhe_do_codigo(&cat, "MIN-15", TipoDeItem::Chapa).is_none());
+        assert!(detalhe_do_codigo(&cat, "MDF-B18", TipoDeItem::Ferragem).is_none());
+    }
+
+    #[test]
+    fn mesmo_codigo_em_chapa_e_em_ferragem_cada_linha_mostra_o_seu() {
+        let mut cat = catalogo(None);
+        cat.materiais[0].codigo = "X-1".into();
+        cat.materiais[0].codigos_externos =
+            BTreeMap::from([("Leo (SP)".to_owned(), "L-1".to_owned())]);
+        cat.itens[0].codigo = "X-1".into();
+        cat.itens[0].codigos_externos = BTreeMap::from([("Leo (SP)".to_owned(), "L-9".to_owned())]);
+        let da_chapa = detalhe_do_codigo(&cat, "X-1", TipoDeItem::Chapa).expect("a chapa");
+        assert_eq!(
+            da_chapa,
+            "códigos: Leo (SP) L-1 · 18 mm · 2.750 × 1.850 mm · sem veio · revisão 1"
+        );
+        let da_ferragem = detalhe_do_codigo(&cat, "X-1", TipoDeItem::Ferragem).expect("a ferragem");
+        assert_eq!(
+            da_ferragem,
+            "códigos: Leo (SP) L-9 · furação NÃO conferida · minifix · un · revisão 1"
         );
     }
 }

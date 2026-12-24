@@ -848,6 +848,96 @@ fn aba_ausente_so_com_nome_mudado_nao_avisa_medida() {
 }
 
 #[test]
+fn aba_ausente_com_largura_da_fita_mudada_avisa_o_codigo_que_ficou() {
+    let atual = lido(
+        &planilha_com(Some(codigos(vec![linha(
+            "fita", "FITA-B22", "Leo (SP)", "F-1",
+        )]))),
+        &CatalogoDaEmpresa::default(),
+    );
+    // A planilha antiga, sem a aba, troca a largura da FITA-B22 de 22 para 25 mm.
+    let (chapas, mut fitas, ferragens) = abas_base();
+    fitas[1][2] = n("25");
+    let bytes = planilha_sem_aba_de_codigos(&chapas, &fitas, &ferragens);
+    let r = ler(&bytes, &atual).expect("planilha boa");
+    assert_eq!(
+        r.catalogo.material("FITA-B22").unwrap().codigos_externos["Leo (SP)"],
+        "F-1"
+    );
+    assert!(
+        r.avisos.iter().any(|a| a
+            == "mudou de medida e manteve o código de outros sistemas: FITA-B22. Confira se o \
+                código ainda serve"),
+        "{:?}",
+        r.avisos
+    );
+}
+
+#[test]
+fn aba_ausente_com_pecas_por_unidade_da_ferragem_mudadas_avisa_o_codigo_que_ficou() {
+    let atual = lido(
+        &planilha_com(Some(codigos(vec![linha(
+            "ferragem", "DOB-35", "Leo (SP)", "D-7",
+        )]))),
+        &CatalogoDaEmpresa::default(),
+    );
+    // A planilha antiga, sem a aba, passa a pedir 2 peças por unidade na DOB-35 (eram 1).
+    let (chapas, fitas, mut ferragens) = abas_base();
+    ferragens[1][6] = n("2");
+    let bytes = planilha_sem_aba_de_codigos(&chapas, &fitas, &ferragens);
+    let r = ler(&bytes, &atual).expect("planilha boa");
+    assert_eq!(
+        r.catalogo.item("DOB-35").unwrap().codigos_externos["Leo (SP)"],
+        "D-7"
+    );
+    assert!(
+        r.avisos.iter().any(|a| a
+            == "mudou de medida e manteve o código de outros sistemas: DOB-35. Confira se o \
+                código ainda serve"),
+        "{:?}",
+        r.avisos
+    );
+}
+
+/// A conferência de uma ferragem no catálogo, como a tela a grava.
+fn marca(data: &str, por: &str) -> modelo::Conferencia {
+    modelo::Conferencia {
+        data: data.into(),
+        por: por.into(),
+    }
+}
+
+#[test]
+fn aba_ausente_e_ferragem_marcada_no_catalogo_refaz_a_heranca_com_codigo_revisao_e_marca() {
+    let mut atual = lido(
+        &planilha_com(Some(codigos(vec![linha(
+            "ferragem", "DOB-35", "Leo (SP)", "D-7",
+        )]))),
+        &CatalogoDaEmpresa::default(),
+    );
+    // A planilha antiga, sem a aba, lida contra o catálogo que tem o código da DOB-35.
+    let (chapas, fitas, ferragens) = abas_base();
+    let bytes = planilha_sem_aba_de_codigos(&chapas, &fitas, &ferragens);
+    let mut lida = ler(&bytes, &atual).expect("planilha boa");
+    let dob = lida.catalogo.item("DOB-35").unwrap();
+    assert_eq!(dob.codigos_externos["Leo (SP)"], "D-7");
+    assert_eq!(dob.revisao, 1);
+    assert_eq!(dob.conferido_em, None);
+    // A ferragem é marcada como conferida no catálogo (como a tela faz) e a herança é refeita.
+    atual
+        .definir_conferencia("DOB-35", Some(marca("2026-12-24", "Ana")))
+        .unwrap();
+    lida.refazer_heranca(&atual);
+    let dob = lida.catalogo.item("DOB-35").unwrap();
+    assert_eq!(dob.codigos_externos["Leo (SP)"], "D-7", "o código fica");
+    assert_eq!(dob.revisao, 1, "marcar não sobe a revisão");
+    assert_eq!(dob.conferido_em, Some(marca("2026-12-24", "Ana")));
+    // E é o que ler de novo contra o catálogo marcado daria.
+    let direto = ler(&bytes, &atual).expect("planilha boa");
+    assert_eq!(lida.catalogo, direto.catalogo);
+}
+
+#[test]
 fn codigos_saem_na_ordem_dos_sistemas_pela_chave() {
     // "acme" vem antes de "Zeta" pela chave (pelos bytes, "Zeta" viria antes).
     let c = lido(
@@ -1031,19 +1121,22 @@ fn codigo_e_outro_campo_sobem_a_revisao() {
 fn sistemas_em_ordem_e_sem_repetir() {
     let c = lido(
         &planilha_com(Some(codigos(vec![
-            linha("chapa", "MDF-B18", "Leo (SP)", "L-1"),
-            linha("chapa", "MDF-B18", "Leo (Campinas)", "C-9"),
-            linha("ferragem", "DOB-35", "Acme", "A-1"),
+            linha("chapa", "MDF-B18", "Zeta", "Z-1"),
+            linha("chapa", "MDF-B18", "Árvore", "A-2"),
+            linha("ferragem", "DOB-35", "acme", "A-1"),
+            linha("ferragem", "DOB-35", "Zeta", "Z-2"),
         ]))),
         &CatalogoDaEmpresa::default(),
     );
+    // Pela chave (sem acento, minúscula): acme, arvore, marcenaria_app, zeta. Pelos bytes, Zeta
+    // viria antes de acme e Árvore por último, então o teste separa as duas ordens.
     assert_eq!(
         c.sistemas(),
         vec![
-            "Acme".to_owned(),
-            "Leo (Campinas)".to_owned(),
-            "Leo (SP)".to_owned(),
+            "acme".to_owned(),
+            "Árvore".to_owned(),
             SISTEMA_MARCENARIA_APP.to_owned(),
+            "Zeta".to_owned(),
         ]
     );
     assert!(CatalogoDaEmpresa::default().sistemas().is_empty());

@@ -258,6 +258,49 @@ pub fn e_marcenaria_app(chave: &str) -> bool {
     chave == "marcenaria app" || chave == SISTEMA_MARCENARIA_APP
 }
 
+/// Mesma medida de material: chapa com a mesma espessura, comprimento, largura e veio; fita com a
+/// mesma largura e espessura. Outro tipo não tem medida que compare. É a regra que decide se um
+/// código de outro sistema vale para o item (a planilha e o `editor` usam esta mesma).
+pub fn mesma_medida_material(a: &Material, b: &Material) -> bool {
+    match (&a.tipo, &b.tipo) {
+        (
+            TipoMaterial::Chapa {
+                espessura: e1,
+                comprimento: c1,
+                largura: l1,
+                tem_veio: v1,
+                ..
+            },
+            TipoMaterial::Chapa {
+                espessura: e2,
+                comprimento: c2,
+                largura: l2,
+                tem_veio: v2,
+                ..
+            },
+        ) => e1 == e2 && c1 == c2 && l1 == l2 && v1 == v2,
+        (
+            TipoMaterial::Fita {
+                largura: l1,
+                espessura: e1,
+                ..
+            },
+            TipoMaterial::Fita {
+                largura: l2,
+                espessura: e2,
+                ..
+            },
+        ) => l1 == l2 && e1 == e2,
+        (TipoMaterial::Outro, TipoMaterial::Outro) => true,
+        _ => false,
+    }
+}
+
+/// Mesma ferragem quanto à medida: regra de furação, unidade e peças por unidade.
+pub fn mesma_medida_ferragem(a: &ItemFerragem, b: &ItemFerragem) -> bool {
+    a.regra == b.regra && a.unidade == b.unidade && a.pecas_por_unidade == b.pecas_por_unidade
+}
+
 /// O modelo do projeto aceita este material? (Insere num projeto de rascunho.)
 pub fn validar_material(material: &Material) -> Result<(), String> {
     let mut rascunho = Projeto::novo("validação");

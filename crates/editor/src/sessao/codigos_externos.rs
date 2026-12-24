@@ -12,8 +12,8 @@
 use std::collections::BTreeMap;
 
 use catalogo::CatalogoDaEmpresa;
-use catalogo::empresa::chave_do_sistema;
-use modelo::{Id, ItemFerragem, Material, TipoMaterial};
+use catalogo::empresa::{chave_do_sistema, mesma_medida_ferragem, mesma_medida_material};
+use modelo::{Id, ItemFerragem, Material};
 
 use super::Sessao;
 use crate::movel::ErroEdicao;
@@ -35,50 +35,6 @@ struct Plano {
     resumo: ResumoDosCodigos,
     materiais: Vec<(Id<Material>, BTreeMap<String, String>)>,
     itens: Vec<(Id<ItemFerragem>, BTreeMap<String, String>)>,
-}
-
-/// Chapa com a mesma espessura, comprimento, largura e veio; fita com a mesma largura e espessura.
-/// Outro tipo de material não tem medida que compare.
-fn mesma_medida_material(projeto: &Material, catalogo: &Material) -> bool {
-    match (&projeto.tipo, &catalogo.tipo) {
-        (
-            TipoMaterial::Chapa {
-                espessura: e1,
-                comprimento: c1,
-                largura: l1,
-                tem_veio: v1,
-                ..
-            },
-            TipoMaterial::Chapa {
-                espessura: e2,
-                comprimento: c2,
-                largura: l2,
-                tem_veio: v2,
-                ..
-            },
-        ) => e1 == e2 && c1 == c2 && l1 == l2 && v1 == v2,
-        (
-            TipoMaterial::Fita {
-                largura: l1,
-                espessura: e1,
-                ..
-            },
-            TipoMaterial::Fita {
-                largura: l2,
-                espessura: e2,
-                ..
-            },
-        ) => l1 == l2 && e1 == e2,
-        (TipoMaterial::Outro, TipoMaterial::Outro) => true,
-        _ => false,
-    }
-}
-
-/// Mesma regra de furação, mesma unidade e mesmas peças por unidade (o que faz a ferragem ser a mesma).
-fn mesma_medida_ferragem(projeto: &ItemFerragem, catalogo: &ItemFerragem) -> bool {
-    projeto.regra == catalogo.regra
-        && projeto.unidade == catalogo.unidade
-        && projeto.pecas_por_unidade == catalogo.pecas_por_unidade
 }
 
 /// Algum sistema que o projeto tinha com código some do catálogo, ou fica em branco nele. A chave do

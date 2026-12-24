@@ -56,8 +56,8 @@ use modelo::{
 use serde_json::Value;
 
 use crate::empresa::{
-    CatalogoDaEmpresa, SISTEMA_MARCENARIA_APP, chave_do_sistema, e_marcenaria_app, sem_acento,
-    validar_item, validar_material,
+    CatalogoDaEmpresa, SISTEMA_MARCENARIA_APP, chave_do_sistema, e_marcenaria_app,
+    mesma_medida_ferragem, mesma_medida_material, sem_acento, validar_item, validar_material,
 };
 use crate::previa::TipoDeItem;
 use crate::xlsx::{self, Aba, AbaParaEscrever, Celula, ErroXlsx, Limites};
@@ -995,49 +995,6 @@ fn manter_codigos_do_atual(
         .any(|mapa| mapa.keys().any(|s| s.as_str() != SISTEMA_MARCENARIA_APP))
 }
 
-/// Mesma medida de material: chapa com a mesma espessura, comprimento, largura e veio; fita com a
-/// mesma largura e espessura. Outro tipo não tem medida que compare (o mesmo critério do `editor`
-/// ao trazer os códigos para o projeto).
-fn mesma_medida_material(a: &Material, b: &Material) -> bool {
-    match (&a.tipo, &b.tipo) {
-        (
-            TipoMaterial::Chapa {
-                espessura: e1,
-                comprimento: c1,
-                largura: l1,
-                tem_veio: v1,
-                ..
-            },
-            TipoMaterial::Chapa {
-                espessura: e2,
-                comprimento: c2,
-                largura: l2,
-                tem_veio: v2,
-                ..
-            },
-        ) => e1 == e2 && c1 == c2 && l1 == l2 && v1 == v2,
-        (
-            TipoMaterial::Fita {
-                largura: l1,
-                espessura: e1,
-                ..
-            },
-            TipoMaterial::Fita {
-                largura: l2,
-                espessura: e2,
-                ..
-            },
-        ) => l1 == l2 && e1 == e2,
-        (TipoMaterial::Outro, TipoMaterial::Outro) => true,
-        _ => false,
-    }
-}
-
-/// Mesma ferragem quanto à medida: regra de furação, unidade e peças por unidade.
-fn mesma_medida_item(a: &ItemFerragem, b: &ItemFerragem) -> bool {
-    a.regra == b.regra && a.unidade == b.unidade && a.pecas_por_unidade == b.pecas_por_unidade
-}
-
 /// Os códigos dos itens que mudaram de medida e que a aba ausente **mantém** (o catálogo atual
 /// tem para eles código de outro sistema). Só entram os que vão ficar com o código de antes.
 fn codigos_com_medida_mudada(
@@ -1059,7 +1016,7 @@ fn codigos_com_medida_mudada(
     for (_, i) in itens {
         if let Some(antigo) = atual.item(&i.codigo)
             && tem_codigo_de_fora(&antigo.codigos_externos)
-            && !mesma_medida_item(antigo, i)
+            && !mesma_medida_ferragem(antigo, i)
         {
             codigos.push(i.codigo.clone());
         }

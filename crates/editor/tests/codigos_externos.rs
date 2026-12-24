@@ -312,13 +312,12 @@ fn atualizar_leva_so_os_codigos_e_desfaz_e_refaz() {
     let chapas_antes = chapas_do_projeto(sessao.projeto());
     let dob_antes = item_sem_codigos(sessao.projeto(), "DOB-35");
     assert!(dob_antes.conferido_em.is_some(), "a cópia vem conferida");
-    let mut novo = catalogo_com(
+    let novo = catalogo_com(
         codigos(&[("Leo (SP)", "L-1")]),
         BTreeMap::new(),
         codigos(&[("Leo (SP)", "D-7")]),
         BTreeMap::new(),
     );
-    item_mut(&mut novo, "DOB-35").conferido_em = conferida();
     let revisao_antes = revisao_do_projeto(sessao.projeto(), "MDF-B18");
 
     let resumo = sessao.atualizar_codigos_externos(&novo).expect("atualiza");

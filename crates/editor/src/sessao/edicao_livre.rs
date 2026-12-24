@@ -36,6 +36,15 @@ use crate::selecao::{Item, ModoSelecao, Retangulo};
 /// laranja do contorno de "selecionado").
 const COR_CAIXA_DA_EDICAO: [u8; 4] = [40, 60, 80, 255];
 
+/// Cor das linhas-guia e dos pontos-guia na vista (PR 1 do 2D, A5).
+const COR_DA_GUIA: [u8; 4] = [230, 120, 0, 255];
+
+/// Metade do comprimento de uma linha-guia desenhada, em metros: a reta vai de 20 m para cada lado do ponto dela.
+const METADE_DA_LINHA_GUIA_M: f64 = 20.0;
+
+/// Metade do comprimento de cada uma das três marcas de um ponto-guia, em milímetros (30 mm no total).
+const METADE_DA_MARCA_DO_PONTO_GUIA_MM: f64 = 15.0;
+
 /// Cor da aresta que a borracha marca enquanto o botão está apertado (vermelho: é a que vai sair no soltar). Mesma
 /// faixa de 3 px das arestas escolhidas, só a cor muda.
 const COR_DA_BORRACHA: [u8; 4] = [200, 40, 40, 255];
@@ -1345,6 +1354,45 @@ impl Sessao {
             inferencia::mundo_de_metros(&t, p)
         });
         vista3d::linhas_da_caixa_tracejada(&cantos, COR_CAIXA_DA_EDICAO)
+    }
+
+    /// As linhas-guia e os pontos-guia do objeto em edição, para a vista (PR 1 do 2D, A5). Só com o objeto em edição e só
+    /// as guias dele. Linha: uma reta de 20 m para cada lado do ponto, no mundo. Ponto: três marcas de 30 mm, cruzadas
+    /// nele, nos eixos do objeto. Não entra na malha da cena (o corte 2D e a fita medem nela).
+    pub fn linhas_das_guias(&self) -> Vec<vista3d::Linha3d> {
+        let Some(objeto) = self.editando_livre() else {
+            return Vec::new();
+        };
+        let (Some(malha), Some(o)) = (
+            self.malhas_livres.get(&objeto),
+            self.projeto.modelos_livres().obter(objeto),
+        ) else {
+            return Vec::new();
+        };
+        let t = vista3d::cena::posicao_do_modelo_livre(&self.projeto, o);
+        let eixos = inferencia::eixos_do_objeto(&t);
+        let mut linhas = Vec::new();
+        for g in &malha.alvos.guias {
+            match g.direcao {
+                Some(d) => linhas.push(vista3d::Linha3d {
+                    a: inferencia::mundo_de_metros(&t, g.ponto - d * METADE_DA_LINHA_GUIA_M),
+                    b: inferencia::mundo_de_metros(&t, g.ponto + d * METADE_DA_LINHA_GUIA_M),
+                    cor: COR_DA_GUIA,
+                }),
+                None => {
+                    let p = inferencia::mundo_de_metros(&t, g.ponto);
+                    for e in eixos {
+                        let meio = escalar(e, METADE_DA_MARCA_DO_PONTO_GUIA_MM);
+                        linhas.push(vista3d::Linha3d {
+                            a: subtrair(p, meio),
+                            b: somar(p, meio),
+                            cor: COR_DA_GUIA,
+                        });
+                    }
+                }
+            }
+        }
+        linhas
     }
 
     /// Os destaques do que está escolhido no modo, para a vista 3D: a face em azul translúcido (o fundo aparece), a

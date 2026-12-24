@@ -101,8 +101,8 @@ fn planos_das_faces(m: &Model, grupo: Option<Id>) -> Vec<Plano> {
 /// A folga de uma aresta do grupo entre duas faces quase coplanares (cosseno das normais > 1 − 1e-9, o mesmo critério
 /// das divisórias): a torção do par, isto é, o maior desvio dos vértices de cada face ao plano da outra, mais 2 µm. Uma
 /// face torta que um traço já partiu em triângulos (planos) guarda aqui a folga que tinha. Qualquer outra aresta: 2 µm.
-fn folga_da_aresta(m: &Model, a: Id, b: Id) -> f64 {
-    let faces = m.faces_using_edge(a, b);
+fn folga_da_aresta(m: &Model, grade: &mut Grade, a: Id, b: Id) -> f64 {
+    let faces = grade.faces_que_usam(m, a, b);
     let [f1, f2] = faces[..] else {
         return FOLGA_PLANO;
     };
@@ -139,8 +139,12 @@ fn tolerancia_do_lado(planos: &[Plano], p: DVec3, q: DVec3) -> f64 {
         .fold(TOLERANCIA, |tol, pl| tol.max(pl.folga - TOLERANCIA))
 }
 
-/// Lado de uma célula da grade de busca, em metros.
-const LADO_CELULA: f64 = 0.2;
+/// Lado de uma célula da grade de busca do desenho, em metros. O Puxar usa grade com lado próprio (`do_grupo_com_lado`).
+pub(crate) const LADO_CELULA: f64 = 0.2;
+
+/// Margem, em metros, da janela de `Grade::do_grupo_com_lado`: além da caixa, a grade também guarda o que está a esta
+/// distância (bem acima de qualquer tolerância de ponto ou de plano).
+const MARGEM_DA_JANELA: f64 = 0.01;
 
 /// Um item guardado na grade: um vértice ou uma aresta do grupo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -151,17 +155,25 @@ enum Item {
 
 type Celula3 = (i64, i64, i64);
 
-fn celula_de(p: DVec3) -> Celula3 {
+fn celula_de(p: DVec3, lado: f64) -> Celula3 {
     (
-        (p.x / LADO_CELULA).floor() as i64,
-        (p.y / LADO_CELULA).floor() as i64,
-        (p.z / LADO_CELULA).floor() as i64,
+        (p.x / lado).floor() as i64,
+        (p.y / lado).floor() as i64,
+        (p.z / lado).floor() as i64,
     )
 }
 
 /// Número de amostras de um trecho: uma a cada meia célula, com as pontas.
-fn passos_do_trecho(p: DVec3, q: DVec3) -> usize {
-    ((p.distance(q) / (LADO_CELULA / 2.0)).ceil() as usize).max(1)
+fn passos_do_trecho(p: DVec3, q: DVec3, lado: f64) -> usize {
+    ((p.distance(q) / (lado / 2.0)).ceil() as usize).max(1)
+}
+
+/// Se o trecho de `a` a `b` toca a caixa de `lo` a `hi`, com a margem.
+fn toca_a_janela(a: DVec3, b: DVec3, (lo, hi): (DVec3, DVec3)) -> bool {
+    let m = DVec3::splat(MARGEM_DA_JANELA);
+    let (lo, hi) = (lo - m, hi + m);
+    let (tmin, tmax) = (a.min(b), a.max(b));
+    tmin.cmple(hi).all() && tmax.cmpge(lo).all()
 }
 
 /// Grade de busca de um grupo: cada célula guarda os vértices e as arestas que passam por ela.
@@ -171,24 +183,43 @@ fn passos_do_trecho(p: DVec3, q: DVec3) -> usize {
 /// velhas (uma aresta partida some do modelo): quem consulta confere se o item ainda existe.
 pub(crate) struct Grade {
     grupo: Option<Id>,
+    lado: f64,
     celulas: HashMap<Celula3, Vec<Item>>,
+    /// As faces de cada vértice (para `folga_da_aresta`): montadas na primeira consulta, e atualizadas quando uma
+    /// partição de aresta põe um vértice nos laços das faces (`vertice_sobre`). Nenhuma face nasce no traço, então
+    /// o índice não precisa de mais nada.
+    faces_de_vertice: Option<HashMap<Id, Vec<Id>>>,
 }
 
 impl Grade {
-    /// A grade de todos os vértices e arestas do grupo `grupo`.
-    fn do_grupo(m: &Model, grupo: Option<Id>) -> Grade {
+    /// A grade de todos os vértices e arestas do grupo `grupo`, com o lado do desenho.
+    pub(crate) fn do_grupo(m: &Model, grupo: Option<Id>) -> Grade {
+        Grade::do_grupo_com_lado(m, grupo, LADO_CELULA, None)
+    }
+
+    /// A grade do grupo `grupo` com o lado `lado` de célula. Com `janela` (uma caixa de `lo` a `hi`), guarda só os
+    /// vértices e as arestas que tocam essa caixa com a margem: a consulta de um trecho dentro da caixa não perde nada.
+    pub(crate) fn do_grupo_com_lado(
+        m: &Model,
+        grupo: Option<Id>,
+        lado: f64,
+        janela: Option<(DVec3, DVec3)>,
+    ) -> Grade {
         let mut grade = Grade {
             grupo,
+            lado,
             celulas: HashMap::new(),
+            faces_de_vertice: None,
         };
         for (&id, v) in &m.vertices {
-            if v.group == grupo {
+            if v.group == grupo && janela.is_none_or(|j| toca_a_janela(v.p, v.p, j)) {
                 grade.inserir_vertice(id, v.p);
             }
         }
         for (&id, e) in &m.edges {
-            if e.group == grupo {
-                grade.inserir_aresta(id, m.p(e.a), m.p(e.b));
+            let (a, b) = (m.p(e.a), m.p(e.b));
+            if e.group == grupo && janela.is_none_or(|j| toca_a_janela(a, b, j)) {
+                grade.inserir_aresta(id, a, b);
             }
         }
         grade
@@ -196,15 +227,15 @@ impl Grade {
 
     fn inserir_vertice(&mut self, id: Id, p: DVec3) {
         self.celulas
-            .entry(celula_de(p))
+            .entry(celula_de(p, self.lado))
             .or_default()
             .push(Item::Vertice(id));
     }
 
     fn inserir_aresta(&mut self, id: Id, a: DVec3, b: DVec3) {
-        let passos = passos_do_trecho(a, b);
+        let passos = passos_do_trecho(a, b, self.lado);
         for k in 0..=passos {
-            let c = celula_de(a.lerp(b, k as f64 / passos as f64));
+            let c = celula_de(a.lerp(b, k as f64 / passos as f64), self.lado);
             let lista = self.celulas.entry(c).or_default();
             if lista.last() != Some(&Item::Aresta(id)) {
                 lista.push(Item::Aresta(id));
@@ -214,10 +245,10 @@ impl Grade {
 
     /// Os itens nas células em volta de um trecho de `p` a `q`, sem repetição e em ordem fixa.
     fn perto(&self, p: DVec3, q: DVec3) -> Vec<Item> {
-        let passos = passos_do_trecho(p, q);
+        let passos = passos_do_trecho(p, q, self.lado);
         let mut saida = Vec::new();
         for k in 0..=passos {
-            let (x, y, z) = celula_de(p.lerp(q, k as f64 / passos as f64));
+            let (x, y, z) = celula_de(p.lerp(q, k as f64 / passos as f64), self.lado);
             for dx in -1..=1 {
                 for dy in -1..=1 {
                     for dz in -1..=1 {
@@ -236,6 +267,31 @@ impl Grade {
         saida.sort_unstable();
         saida.dedup();
         saida
+    }
+
+    /// As faces do modelo que usam a aresta `a`-`b`, na mesma ordem de `Model::faces_using_edge` (por id). Só olha as
+    /// faces que têm `a` num laço, em vez de todas as faces do modelo a cada consulta.
+    fn faces_que_usam(&mut self, m: &Model, a: Id, b: Id) -> Vec<Id> {
+        let indice = self.faces_de_vertice.get_or_insert_with(|| {
+            let mut idx: HashMap<Id, Vec<Id>> = HashMap::new();
+            for (&fid, f) in &m.faces {
+                for laco in f.loops() {
+                    for v in laco {
+                        let lista = idx.entry(*v).or_default();
+                        if lista.last() != Some(&fid) {
+                            lista.push(fid);
+                        }
+                    }
+                }
+            }
+            idx
+        });
+        indice.get(&a).map_or_else(Vec::new, |fs| {
+            fs.iter()
+                .copied()
+                .filter(|fid| m.faces[fid].uses_edge(a, b))
+                .collect()
+        })
     }
 }
 
@@ -336,7 +392,14 @@ fn vertice_sobre(m: &mut Model, grade: &mut Grade, p: DVec3) -> anyhow::Result<I
     }
     if let Some(e) = no_meio {
         let antes = m.next_id;
+        let (ea, eb) = (m.edges[&e].a, m.edges[&e].b);
+        // as faces que usam a aresta partida são as que ganham `v` nos laços (`split_edge`): o índice ganha a entrada de
+        // `v` com elas, sem reler o modelo; as de `ea` e `eb` continuam as mesmas
+        let que_usam = grade.faces_que_usam(m, ea, eb);
         let v = m.split_edge(e, p);
+        if let Some(indice) = grade.faces_de_vertice.as_mut() {
+            indice.insert(v, que_usam);
+        }
         sincronizar(m, grade, antes);
         return Ok(v);
     }
@@ -377,20 +440,49 @@ pub(crate) fn inserir_traco(
     pontos: &[DVec3],
     fecha: bool,
 ) -> anyhow::Result<(Traco, Grade)> {
-    let grupo = m.active_group;
-    let mut grade = Grade::do_grupo(m, grupo);
+    let mut grade = Grade::do_grupo(m, m.active_group);
+    let traco = inserir_traco_em(m, &mut grade, pontos, fecha)?;
+    Ok((traco, grade))
+}
+
+/// `inserir_traco` com a grade do grupo já montada, para inserir vários traços seguidos (o contorno de cima e as
+/// arestas verticais do prisma da ferramenta Puxar) sem refazer a grade a cada um. A grade é atualizada com o que
+/// nasce. O grupo é o da grade.
+pub(crate) fn inserir_traco_em(
+    m: &mut Model,
+    grade: &mut Grade,
+    pontos: &[DVec3],
+    fecha: bool,
+) -> anyhow::Result<Traco> {
+    let planos = planos_das_faces(m, grade.grupo);
+    inserir_traco_com_planos(m, grade, pontos, fecha, &planos)
+}
+
+/// Os planos das faces do grupo (as tolerâncias de `inserir_traco_em`), para calcular uma vez quando se insere muitos
+/// traços sem criar face entre eles (o puxar insere o prisma inteiro assim).
+pub(crate) fn planos_do_grupo(m: &Model, grupo: Option<Id>) -> Vec<Plano> {
+    planos_das_faces(m, grupo)
+}
+
+/// `inserir_traco_em` com os planos do grupo já calculados por `planos_do_grupo` (valem enquanto nenhuma face mudar).
+pub(crate) fn inserir_traco_com_planos(
+    m: &mut Model,
+    grade: &mut Grade,
+    pontos: &[DVec3],
+    fecha: bool,
+    planos_do_grupo: &[Plano],
+) -> anyhow::Result<Traco> {
     let n = pontos.len();
     let lados = if fecha { n } else { n - 1 };
 
     let mut cantos = Vec::with_capacity(n);
     for p in pontos {
-        cantos.push(vertice_sobre(m, &mut grade, *p)?);
+        cantos.push(vertice_sobre(m, grade, *p)?);
     }
 
     // a tolerância de cada lado: a das faces do grupo em cujo plano ele está (1 µm, numa face plana)
-    let planos_do_grupo = planos_das_faces(m, grupo);
     let tolerancias: Vec<f64> = (0..lados)
-        .map(|i| tolerancia_do_lado(&planos_do_grupo, pontos[i], pontos[(i + 1) % n]))
+        .map(|i| tolerancia_do_lado(planos_do_grupo, pontos[i], pontos[(i + 1) % n]))
         .collect();
     // a tolerância que cada lado usa para passar pelos vértices: sobe com os cruzamentos dele (abaixo)
     let mut tolerancias_lado = tolerancias.clone();
@@ -415,7 +507,7 @@ pub(crate) fn inserir_traco(
             if cruzamento(p, q, pa, pb, teto).is_none() {
                 continue;
             }
-            let tol_max = tol_base.max(folga_da_aresta(m, ed.a, ed.b) - TOLERANCIA);
+            let tol_max = tol_base.max(folga_da_aresta(m, grade, ed.a, ed.b) - TOLERANCIA);
             let Some((_, y)) = cruzamento(p, q, pa, pb, tol_max) else {
                 continue;
             };
@@ -429,7 +521,7 @@ pub(crate) fn inserir_traco(
             }
         }
         for (x, _) in xs {
-            vertice_sobre(m, &mut grade, x)?;
+            vertice_sobre(m, grade, x)?;
         }
     }
 
@@ -466,7 +558,7 @@ pub(crate) fn inserir_traco(
             let (a, b) = (w[0], w[1]);
             traco.tocados.insert(a);
             traco.tocados.insert(b);
-            if aresta_entre(m, &grade, a, b).is_none() {
+            if aresta_entre(m, grade, a, b).is_none() {
                 let id = proximo_id(m)?;
                 let grupo_da_aresta = m.vertices.get(&a).and_then(|va| va.group);
                 m.edges.insert(
@@ -486,7 +578,7 @@ pub(crate) fn inserir_traco(
             }
         }
     }
-    Ok((traco, grade))
+    Ok(traco)
 }
 
 /// Planos onde o traço pode fechar ou partir algo: o do contorno (se é forma fechada); os das faces do grupo que
@@ -606,13 +698,13 @@ fn caixa_de(pontos: &[DVec3]) -> (DVec3, DVec3) {
 
 /// Uma célula do grafo do plano: um contorno externo positivo (`fora`), os furos que o núcleo do contorno tem dentro
 /// (`furos`) e a área com sinal positivo.
-struct Celula {
-    fora: Vec<Id>,
-    furos: Vec<Vec<Id>>,
-    area: f64,
-    pol: Vec<DVec2>,
+pub(crate) struct Celula {
+    pub(crate) fora: Vec<Id>,
+    pub(crate) furos: Vec<Vec<Id>>,
+    pub(crate) area: f64,
+    pub(crate) pol: Vec<DVec2>,
     /// Caixa envolvente de `pol`, para pular a célula antes do teste de ponto.
-    caixa: (DVec2, DVec2),
+    pub(crate) caixa: (DVec2, DVec2),
 }
 
 type Percursos = (Vec<Vec<Id>>, HashMap<(Id, Id), usize>);
@@ -709,34 +801,38 @@ fn laços_simples(percurso: Vec<Id>) -> Vec<Vec<Id>> {
     saida
 }
 
-/// Refaz as faces do grupo ativo que estão no plano `plano` (com a folga dele), pelas células do grafo de arestas do
-/// plano.
-///
-/// Só se mexe nas células que têm vértice de `traco.tocados` no contorno ou num furo, e nas faces antigas que têm
-/// vértice tocado no contorno. Célula dentro de uma face antiga herda dela (a de maior sobreposição, por triângulos);
-/// célula vazia vira face só se tiver aresta do traço no contorno, com a orientação da face do plano (ou para cima, se
-/// o plano é horizontal solto). Faces antigas tocadas que ficaram sem célula saem.
-pub(crate) fn refazer_plano(m: &mut Model, plano: &Plano, traco: &Traco) -> anyhow::Result<()> {
+/// Uma aresta com a posição das duas pontas, para testar muitas arestas contra muitos planos sem procurar os vértices.
+pub(crate) type ArestaNoEspaco = (Id, Id, DVec3, DVec3);
+
+/// As arestas do grupo `g`, com as pontas, na ordem do modelo.
+pub(crate) fn arestas_do_grupo(m: &Model, g: Option<Id>) -> Vec<ArestaNoEspaco> {
+    m.edges
+        .values()
+        .filter(|e| e.group == g)
+        .map(|e| (e.a, e.b, m.p(e.a), m.p(e.b)))
+        .collect()
+}
+
+/// As células do grafo do plano `plano`: o grafo das `arestas` do grupo (de `arestas_do_grupo`; valem enquanto nenhuma
+/// aresta mudar) com as duas pontas no plano, podado, e os contornos achados (a área com sinal positiva é célula; a
+/// negativa, furo que vai para a célula mais justa que o contém). Só lê; `refazer_plano` e a ferramenta Puxar usam o
+/// mesmo grafo.
+pub(crate) fn celulas_do_plano(arestas: &[ArestaNoEspaco], plano: &Plano) -> Vec<Celula> {
     let Plano { p0, n, folga } = *plano;
-    let g = m.active_group;
     let (u, v) = geom::basis(n);
-    let no_plano = |m: &Model, id: Id| (m.p(id) - p0).dot(n).abs() < folga;
-    let coord = |m: &Model, id: Id| {
-        let x = m.p(id) - p0;
-        DVec2::new(x.dot(u), x.dot(v))
-    };
+    let no_plano = |p: DVec3| (p - p0).dot(n).abs() < folga;
+    let coord = |p: DVec3| DVec2::new((p - p0).dot(u), (p - p0).dot(v));
 
     // 1. o grafo do plano: as arestas do grupo com as duas pontas no plano
     let mut viz: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
-    for e in m.edges.values() {
-        if e.group == g && no_plano(m, e.a) && no_plano(m, e.b) {
-            viz.entry(e.a).or_default().push(e.b);
-            viz.entry(e.b).or_default().push(e.a);
-        }
-    }
     let mut pos: HashMap<Id, DVec2> = HashMap::new();
-    for k in viz.keys() {
-        pos.insert(*k, coord(m, *k));
+    for &(a, b, pa, pb) in arestas {
+        if no_plano(pa) && no_plano(pb) {
+            viz.entry(a).or_default().push(b);
+            viz.entry(b).or_default().push(a);
+            pos.insert(a, coord(pa));
+            pos.insert(b, coord(pb));
+        }
     }
 
     // 2. podar e achar as células
@@ -817,6 +913,21 @@ pub(crate) fn refazer_plano(m: &mut Model, plano: &Plano, traco: &Traco) -> anyh
             celulas[i].furos.push(buraco);
         }
     }
+    celulas
+}
+
+/// Refaz as faces do grupo ativo que estão no plano `plano` (com a folga dele), pelas células do grafo de arestas do
+/// plano.
+///
+/// Só se mexe nas células que têm vértice de `traco.tocados` no contorno ou num furo, e nas faces antigas que têm
+/// vértice tocado no contorno. Célula dentro de uma face antiga herda dela (a de maior sobreposição, por triângulos);
+/// célula vazia vira face só se tiver aresta do traço no contorno, com a orientação da face do plano (ou para cima, se
+/// o plano é horizontal solto). Faces antigas tocadas que ficaram sem célula saem.
+pub(crate) fn refazer_plano(m: &mut Model, plano: &Plano, traco: &Traco) -> anyhow::Result<()> {
+    let Plano { p0, n, folga } = *plano;
+    let g = m.active_group;
+    let no_plano = |m: &Model, id: Id| (m.p(id) - p0).dot(n).abs() < folga;
+    let celulas = celulas_do_plano(&arestas_do_grupo(m, g), plano);
 
     // 3. as faces antigas do plano e as tocadas: as que têm vértice mexido no contorno ou num furo, e as que contêm um
     // vértice mexido por dentro (um traço que corta a face por dentro, ou um círculo que sai dela)

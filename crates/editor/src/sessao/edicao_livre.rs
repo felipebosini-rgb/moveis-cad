@@ -86,6 +86,8 @@ pub(crate) struct EdicaoLivre {
     pub(crate) desenho: super::desenho_livre::EstadoDoDesenho,
     /// O que a borracha marcou no arrasto em curso.
     pub(crate) borracha: super::desenho_livre::EstadoDaBorracha,
+    /// O que o puxar tem: a face pega (depois do primeiro clique) e a face sob o cursor (antes dele).
+    pub(crate) puxar: super::puxar_livre::EstadoDoPuxar,
 }
 
 /// O que a captura depende, fora o cursor: a câmera, o corte, a posição do objeto, a vista, a geometria (os alvos) e
@@ -142,6 +144,8 @@ struct CacheDosDestaques {
     escolhidos: BTreeSet<AlvoRef>,
     /// As arestas que a borracha marca no arrasto (ver `EstadoDaBorracha`): mudam a lista como a escolha muda.
     marcadas: BTreeSet<AlvoRef>,
+    /// A face que o puxar destaca (pega, ou sob o cursor antes do clique).
+    puxar: Option<u32>,
     alvos: Arc<AlvosLivres>,
     lista: Arc<Vec<vista3d::Destaque3d>>,
 }
@@ -160,6 +164,7 @@ impl EdicaoLivre {
             destaques: None,
             desenho: Default::default(),
             borracha: Default::default(),
+            puxar: Default::default(),
         }
     }
 }
@@ -172,9 +177,9 @@ pub(crate) struct Pecas {
     pub(crate) alvos: Arc<AlvosLivres>,
     pub(crate) transformacao: Transformacao,
     id_cena: u32,
-    corte: Option<PlanoDeCorte>,
+    pub(crate) corte: Option<PlanoDeCorte>,
     pub(crate) viewport: (f64, f64),
-    escala: f64,
+    pub(crate) escala: f64,
     /// Altura do piso do ambiente do objeto, em mm (a cota do nível), não a base do objeto (M2).
     piso_mm: f64,
 }
@@ -267,7 +272,7 @@ pub(crate) fn no_quadro((x, y, z): (f64, f64, f64), w: f64, h: f64) -> bool {
     (0.0..=w).contains(&x) && (0.0..=h).contains(&y) && (-1.0..=1.0).contains(&z)
 }
 
-fn plano_fica(corte: &Option<PlanoDeCorte>, p: V3) -> bool {
+pub(crate) fn plano_fica(corte: &Option<PlanoDeCorte>, p: V3) -> bool {
     corte.as_ref().is_none_or(|c| c.fica(p))
 }
 
@@ -323,6 +328,16 @@ fn segmento_do_lado_que_fica(a: V3, b: V3, corte: &Option<PlanoDeCorte>) -> Opti
     }
 }
 
+/// Para onde um destaque sai da superfície, na direção do observador: de `ponto` ao olho na perspectiva; na paralela,
+/// o contrário da direção de visão, igual para todo ponto. Olho menos ponto erra com zoom na paralela: o olho sai da
+/// reta de visão do ponto, e o destaque iria para o lado de trás da face (ver `direcao_para_o_observador`, do desenho).
+pub(crate) fn direcao_ao_observador(camera: &CameraVista, ponto: V3) -> V3 {
+    match camera.projecao {
+        modelo::Projecao::Perspectiva { .. } => normalizar(subtrair(camera.olho, ponto)),
+        modelo::Projecao::Ortogonal { .. } => escalar(camera.direcao_de_visao(), -1.0),
+    }
+}
+
 /// A lista de destaques de uma escolha e das arestas que a borracha marca (ver `destaques_livres`). Cada alvo sai pelo
 /// id, em busca binária (`AlvosLivres` mantém as listas ordenadas por id): o custo cresce com a escolha, não com o
 /// modelo inteiro. A borracha só marca arestas: uma aresta marcada sai em `COR_DA_BORRACHA`, mesmo que também esteja
@@ -331,6 +346,7 @@ fn montar_destaques(
     pecas: &Pecas,
     escolhidos: &BTreeSet<AlvoRef>,
     marcadas: &BTreeSet<AlvoRef>,
+    puxar: Option<u32>,
 ) -> Vec<vista3d::Destaque3d> {
     let t = pecas.transformacao;
     let (w, h) = pecas.viewport;
@@ -349,7 +365,10 @@ fn montar_destaques(
         let d = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
         (d > 1e-9).then_some(d)
     };
-    let a_desenhar: BTreeSet<AlvoRef> = escolhidos.union(marcadas).copied().collect();
+    let mut a_desenhar: BTreeSet<AlvoRef> = escolhidos.union(marcadas).copied().collect();
+    if let Some(face) = puxar {
+        a_desenhar.insert(AlvoRef::Face(face));
+    }
     for alvo in a_desenhar {
         match alvo {
             AlvoRef::Face(id) | AlvoRef::Instancia(id) => {
@@ -367,7 +386,7 @@ fn montar_destaques(
                         // para o destaque vencer a profundidade dela.
                         let n = normalizar(cruz(subtrair(v[1], v[0]), subtrair(v[2], v[0])));
                         let centro = escalar(somar(somar(v[0], v[1]), v[2]), 1.0 / 3.0);
-                        let lado = if dot(n, subtrair(camera.olho, centro)) >= 0.0 {
+                        let lado = if dot(n, direcao_ao_observador(camera, centro)) >= 0.0 {
                             0.5
                         } else {
                             -0.5
@@ -395,7 +414,7 @@ fn montar_destaques(
                 };
                 let meio = escalar(somar(pa, pb), 0.5);
                 let dir_aresta = normalizar(subtrair(pb, pa));
-                let vista = normalizar(subtrair(camera.olho, meio));
+                let vista = direcao_ao_observador(camera, meio);
                 let lateral = normalizar(cruz(dir_aresta, vista));
                 // A meia largura sai em cada ponta (a perspectiva muda o tamanho de 1 mm de uma ponta para a outra):
                 // a faixa tem a mesma largura na tela do começo ao fim.
@@ -436,7 +455,7 @@ fn montar_destaques(
                 if !fica(p) {
                     continue;
                 }
-                let vista = normalizar(subtrair(camera.olho, p));
+                let vista = direcao_ao_observador(camera, p);
                 let direita = normalizar(cruz(vista, camera.cima));
                 let acima = normalizar(cruz(direita, vista));
                 let (Some(kd), Some(ka)) = (px_por_mm(p, direita), px_por_mm(p, acima)) else {
@@ -541,6 +560,7 @@ impl Sessao {
             e.caixa.limpar();
             e.desenho = Default::default();
             e.borracha = Default::default();
+            e.puxar = Default::default();
         }
         self.garantir_captura();
     }
@@ -847,16 +867,20 @@ impl Sessao {
     /// (`escolha::escolher_com_captura`): a marca mostra o que o clique pega, e só aparece sobre alvo do objeto.
     /// Com outra ferramenta não há marca.
     pub(crate) fn mover_na_edicao_livre(&mut self, pos: (f64, f64)) {
+        self.mover_aviso_do_puxar();
         let ferramenta = self.ferramenta;
         let Some(estado) = self.edicao_livre.as_ref().map(|e| e.inferencia) else {
             return;
         };
+        let mut sob_cursor = None;
+        let mut alvos_do_puxar = None;
         let (captura, chave) = match ferramenta {
             Ferramenta::Selecionar
             | Ferramenta::FitaMetrica
             | Ferramenta::Linha
             | Ferramenta::Retangulo
-            | Ferramenta::Circulo => {
+            | Ferramenta::Circulo
+            | Ferramenta::Puxar => {
                 let Some(pecas) = self.pecas_da_edicao() else {
                     return;
                 };
@@ -865,6 +889,10 @@ impl Sessao {
                 } else {
                     inferencia::capturar(&pecas.contexto(), &estado, pos)
                 };
+                if ferramenta == Ferramenta::Puxar {
+                    sob_cursor = super::puxar_livre::face_do_clique(&pecas, pos).map(|(f, _)| f);
+                    alvos_do_puxar = Some(Arc::clone(&pecas.alvos));
+                }
                 (
                     captura,
                     Some(ChaveDaCaptura::de(ferramenta, &pecas, &estado)),
@@ -881,6 +909,14 @@ impl Sessao {
             e.captura = captura;
             e.cursor = Some(pos);
             e.chave_da_captura = chave;
+            if let Some(alvos) = alvos_do_puxar {
+                e.puxar.alvos = Some(alvos);
+                e.puxar.sob_cursor = if e.puxar.pegada.is_none() {
+                    sob_cursor
+                } else {
+                    None
+                };
+            }
         }
         self.atualizar_previa_do_desenho();
     }
@@ -924,6 +960,10 @@ impl Sessao {
     /// Alterna a trava de um eixo do objeto (seta). A mesma seta de novo solta. Sem modo aberto, não faz nada.
     pub fn alternar_trava_na_edicao(&mut self, eixo: EixoMundo) {
         self.mensagem.clear();
+        // O puxar anda na normal da face: a trava de eixo não entra nele (as setas não fazem nada ali).
+        if self.ferramenta == Ferramenta::Puxar {
+            return;
+        }
         if let Some(e) = self.edicao_livre.as_mut() {
             e.inferencia.trava = if e.inferencia.trava == Some(eixo) {
                 None
@@ -983,6 +1023,7 @@ impl Sessao {
 
     /// Digitação na caixa de medidas do rodapé (no modo, sem clicar antes).
     pub(crate) fn fita_digitar_na_edicao(&mut self, c: char) {
+        self.soltar_aviso_do_puxar();
         if let Some(e) = self.edicao_livre.as_mut() {
             e.caixa.digitar(c);
         }
@@ -990,6 +1031,7 @@ impl Sessao {
     }
 
     pub(crate) fn fita_apagar_na_edicao(&mut self) {
+        self.soltar_aviso_do_puxar();
         if let Some(e) = self.edicao_livre.as_mut() {
             e.caixa.apagar();
         }
@@ -997,6 +1039,7 @@ impl Sessao {
     }
 
     pub(crate) fn fita_definir_texto_na_edicao(&mut self, texto: &str) {
+        self.soltar_aviso_do_puxar();
         if let Some(e) = self.edicao_livre.as_mut() {
             e.caixa.definir(texto);
         }
@@ -1087,14 +1130,25 @@ impl Sessao {
         };
         if e.inferencia.trava.is_some() {
             e.inferencia.trava = None;
+        } else if !e.caixa.vazia() {
+            // B3: com número na caixa, a primeira tecla só limpa a caixa; a face pega (ou o início) sai na seguinte.
+            e.caixa.limpar();
+            self.atualizar_previa_do_desenho();
         } else if e.inferencia.ponto_inicial.is_some()
-            || !e.caixa.vazia()
             || e.desenho.inicio.is_some()
+            || e.puxar.pegada.is_some()
         {
+            // O aviso de recusa do puxar sai com a face (item 8): o segundo Esc o tira da faixa na hora.
+            let soltou_a_face = e.puxar.pegada.is_some();
             e.inferencia.ponto_inicial = None;
             e.inferencia.referencia = None;
             e.desenho = Default::default();
+            e.puxar.pegada = None;
+            e.puxar.recusado = false;
             e.caixa.limpar();
+            if soltou_a_face {
+                self.mensagem.clear();
+            }
         } else if self.ferramenta == Ferramenta::FitaMetrica || self.ferramenta.e_de_desenho() {
             self.definir_ferramenta(Ferramenta::Selecionar);
         } else if !e.escolhidos.is_empty() {
@@ -1107,6 +1161,9 @@ impl Sessao {
     /// O que dizer no rodapé com uma ferramenta de desenho (a linha tem o texto do passo da medida, então só o início
     /// dela sai daqui). `None` para as outras ferramentas.
     fn texto_do_passo_de_desenho(&self, e: &EdicaoLivre) -> Option<String> {
+        if self.ferramenta == Ferramenta::Puxar {
+            return Some(self.texto_do_passo_do_puxar());
+        }
         let comeco = e.desenho.inicio.is_some();
         let texto = match self.ferramenta {
             // Antes do primeiro ponto, o rodapé só pede o ponto: a medida digitada é do passo seguinte (o Enter a
@@ -1153,6 +1210,14 @@ impl Sessao {
             (true, Some(alvos)) => {
                 if let Some(e) = self.edicao_livre.as_mut() {
                     e.escolhidos.retain(|a| alvos.contem(*a));
+                    // O puxar guarda a face e os limites da geometria em que foi pego: uma malha nova larga o estado.
+                    if e.puxar
+                        .alvos
+                        .as_ref()
+                        .is_some_and(|a| !Arc::ptr_eq(a, &alvos))
+                    {
+                        e.puxar = Default::default();
+                    }
                 }
             }
             // O objeto sumiu: o modo fecha sem tirar nada (não há o que apagar).
@@ -1264,11 +1329,10 @@ impl Sessao {
     /// A lista sai guardada entre quadros: só se refaz quando muda a escolha, as marcas da borracha, a câmera, o corte,
     /// a posição do objeto, a vista ou a geometria. Num quadro igual ao anterior, é só entregar o que já está pronto.
     pub fn destaques_livres(&mut self) -> Arc<Vec<vista3d::Destaque3d>> {
-        if self
-            .edicao_livre
-            .as_ref()
-            .is_none_or(|e| e.escolhidos.is_empty() && e.borracha.marcadas.is_empty())
-        {
+        let puxar = self.face_do_puxar_destacada();
+        if self.edicao_livre.as_ref().is_none_or(|e| {
+            e.escolhidos.is_empty() && e.borracha.marcadas.is_empty() && puxar.is_none()
+        }) {
             return Arc::new(Vec::new());
         }
         let Some(pecas) = self.pecas_da_edicao() else {
@@ -1285,6 +1349,7 @@ impl Sessao {
             && c.escala == pecas.escala
             && c.escolhidos == e.escolhidos
             && c.marcadas == e.borracha.marcadas
+            && c.puxar == puxar
             && Arc::ptr_eq(&c.alvos, &pecas.alvos)
         {
             return Arc::clone(&c.lista);
@@ -1293,6 +1358,7 @@ impl Sessao {
             &pecas,
             &e.escolhidos,
             &e.borracha.marcadas,
+            puxar,
         ));
         e.destaques = Some(CacheDosDestaques {
             camera: pecas.camera,
@@ -1302,10 +1368,22 @@ impl Sessao {
             escala: pecas.escala,
             escolhidos: e.escolhidos.clone(),
             marcadas: e.borracha.marcadas.clone(),
+            puxar,
             alvos: Arc::clone(&pecas.alvos),
             lista: Arc::clone(&lista),
         });
         lista
+    }
+
+    /// A face que o puxar destaca: a pega, ou a que está sob o cursor antes do clique.
+    fn face_do_puxar_destacada(&self) -> Option<u32> {
+        self.edicao_livre.as_ref().and_then(|e| {
+            e.puxar
+                .pegada
+                .as_ref()
+                .map(|p| p.face)
+                .or(e.puxar.sob_cursor)
+        })
     }
 
     /// O texto digitado na caixa de medidas do modo, ainda não aplicado (Enter aplica).
@@ -1326,7 +1404,50 @@ impl Sessao {
 
 #[cfg(test)]
 mod testes {
-    use super::no_quadro;
+    use super::{direcao_ao_observador, no_quadro};
+    use crate::Sessao;
+    use vista3d::matematica::{cruz, dot, escalar, normalizar, somar, subtrair};
+
+    /// Na paralela, `olho - ponto` sai da reta de visão quando o ponto está longe do eixo (com zoom, o olho fica a uma
+    /// distância que não cobre o canto): o destaque iria para trás da face e sumia. A direção ao observador é o contrário
+    /// da visão, igual para todo ponto. O teste põe o ponto a 0,9 da distância do olho, para fora do eixo.
+    #[test]
+    fn destaque_na_paralela_vai_para_o_observador_mesmo_longe_do_eixo() {
+        let mut s = Sessao::nova();
+        s.definir_viewport(1000.0, 800.0);
+        s.alternar_projecao();
+        let cam = s.camera_vista();
+        assert!(matches!(cam.projecao, modelo::Projecao::Ortogonal { .. }));
+        let visao = cam.direcao_de_visao();
+        let para_o_olho = escalar(visao, -1.0);
+        let distancia = subtrair(cam.olho, cam.alvo);
+        let lateral = normalizar(cruz(visao, cam.cima));
+        let meio_lado = (dot(distancia, distancia)).sqrt() * 0.9;
+        let ponto = somar(cam.alvo, escalar(lateral, meio_lado));
+        let obtido = direcao_ao_observador(&cam, ponto);
+        assert!(
+            dot(obtido, para_o_olho) > 1.0 - 1e-9,
+            "na paralela, o contrário da visão: {obtido:?}"
+        );
+        // O caso que a conta antiga errava: `olho - ponto` não aponta para o observador aqui.
+        let antiga = normalizar(subtrair(cam.olho, ponto));
+        assert!(
+            dot(antiga, para_o_olho) < 0.99,
+            "o caso do teste: {antiga:?}"
+        );
+    }
+
+    /// Na perspectiva, o destaque vai do ponto para o olho (a conta de sempre).
+    #[test]
+    fn destaque_na_perspectiva_vai_para_o_olho() {
+        let mut s = Sessao::nova();
+        s.definir_viewport(1000.0, 800.0);
+        let cam = s.camera_vista();
+        assert!(matches!(cam.projecao, modelo::Projecao::Perspectiva { .. }));
+        let ponto = somar(cam.alvo, [100.0, -50.0, 20.0]);
+        let esperado = normalizar(subtrair(cam.olho, ponto));
+        assert!(dot(direcao_ao_observador(&cam, ponto), esperado) > 1.0 - 1e-12);
+    }
 
     #[test]
     fn no_quadro_inclui_as_bordas_e_exclui_o_que_sai() {

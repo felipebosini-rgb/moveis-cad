@@ -115,6 +115,12 @@ pub fn info(ferramenta: Ferramenta, esquema: EsquemaMouse) -> InfoFerramenta {
             dica: "Clique no centro e clique no raio. Ou digite o raio e tecle Enter. Digite 32l para mudar o número de lados.",
             medida: "Raio",
         },
+        Ferramenta::Puxar => InfoFerramenta {
+            id: "empurrar",
+            nome: "Puxar",
+            dica: "Clique na face que vai puxar e clique de novo, ou digite a distância e tecle Enter. Positivo vai no sentido do cursor; negativo, no contrário.",
+            medida: "Distância",
+        },
         Ferramenta::Borracha => InfoFerramenta {
             id: "borracha",
             nome: "Borracha",
@@ -136,6 +142,7 @@ pub fn ferramenta_do_id(id: &str) -> Option<Ferramenta> {
         "retangulo" => Ferramenta::Retangulo,
         "circulo" => Ferramenta::Circulo,
         "borracha" => Ferramenta::Borracha,
+        "empurrar" => Ferramenta::Puxar,
         _ => return None,
     })
 }
@@ -215,5 +222,17 @@ mod testes {
             );
         }
         assert_eq!(ferramenta_do_id("parede"), None);
+    }
+
+    #[test]
+    fn puxar_tem_o_id_da_paleta_e_a_medida_de_distancia() {
+        // A paleta chama o puxar pelo id "empurrar" (o nome antigo do botão); a caixa do rodapé diz "Distância".
+        assert_eq!(ferramenta_do_id("empurrar"), Some(Ferramenta::Puxar));
+        let info = info(Ferramenta::Puxar, EsquemaMouse::SketchUp);
+        assert_eq!(
+            (info.id, info.nome, info.medida),
+            ("empurrar", "Puxar", "Distância")
+        );
+        assert!(info.dica.contains("Enter"), "{}", info.dica);
     }
 }

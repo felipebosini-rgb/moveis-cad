@@ -10,10 +10,11 @@
 //! - [`tela`]: as telas em Leptos (só montam na página do navegador).
 //! - [`projetos`]: nomes dos projetos guardados (nome base seguro, nome livre).
 //! - [`guarda`]: o espelho em memória e a fila de gravação (sem web_sys).
+//! - [`prazo`]: os prazos dos pedidos ao worker do armazenamento: fila, pings, suspensão (sem web_sys).
 //! - [`opfs`]: o armazenamento do iPad, ligado ao worker `opfs-worker.js` (só no navegador).
 //!
 //! Só a lógica roda fora do navegador (`abrir`, `gesto`, `orbita`, `planta`, `projetos`, `guarda`,
-//! `resumo`); o `cargo test -p web` cobre essa parte. Os projetos ficam guardados no OPFS do
+//! `prazo`, `resumo`); o `cargo test -p web` cobre essa parte. Os projetos ficam guardados no OPFS do
 //! aparelho (T0-c3); o espelho em memória da aba é o que as telas leem.
 
 #![forbid(unsafe_code)]
@@ -26,6 +27,7 @@ pub mod guarda;
 pub mod opfs;
 pub mod orbita;
 pub mod planta;
+pub mod prazo;
 pub mod projetos;
 pub mod relogio;
 pub mod resumo;

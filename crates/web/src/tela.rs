@@ -629,14 +629,18 @@ async fn importar_arquivo(ctx: Ctx, arquivo: &web_sys::File) -> Result<Importado
     Ok(Importado { primeiro, base })
 }
 
-/// O nome do arquivo escolhido em NFC: o iPad às vezes entrega o nome decomposto (letra e acento
-/// separados), e a limpeza do nome trocaria o acento por `-`.
-fn nome_normalizado(arquivo: &web_sys::File) -> String {
-    let nome = arquivo.name();
-    JsString::from(nome.as_str())
+/// O texto em NFC (a letra única, como o app grava). O iPad às vezes entrega o nome decomposto (letra e
+/// acento separados), e a limpeza do nome trocaria o acento por `-`; e o Safari guarda assim.
+fn em_nfc(texto: &str) -> String {
+    JsString::from(texto)
         .normalize("NFC")
         .as_string()
-        .unwrap_or(nome)
+        .unwrap_or_else(|| texto.to_owned())
+}
+
+/// O nome do arquivo escolhido em NFC.
+fn nome_normalizado(arquivo: &web_sys::File) -> String {
+    em_nfc(&arquivo.name())
 }
 
 /// Apaga do espelho os arquivos de `base` (o que uma importação que falhou deixou para trás).
@@ -869,6 +873,8 @@ pub fn App() -> impl IntoView {
 /// teto de abas não deixa abrir mais um. Segue o caminho da importação: reserva o nome, grava, espera o
 /// aparelho confirmar, solta a posse e abre pela via normal.
 fn criar_projeto(ctx: Ctx, nome: String) {
+    // O nome digitado também em NFC: o que o teclado do iPad manda pode vir decomposto.
+    let nome = em_nfc(&nome);
     // Um toque de "Criar" já em andamento segue: o segundo toque (antes de o botão desligar) não cria outro.
     if ctx.ocupado.get_untracked() {
         return;

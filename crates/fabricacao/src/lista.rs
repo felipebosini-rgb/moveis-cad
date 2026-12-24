@@ -14,7 +14,8 @@
 //!   da última linha. O perfil não escolhe o fim de linha (os leitores de planilha aceitam
 //!   CRLF; o `resumo.txt` é que usa LF).
 //! - **Escape**: campo com separador, aspas, CR ou LF vai entre aspas, com as aspas duplicadas.
-//! - **Codificação**: UTF-8, com BOM (`EF BB BF`) ou sem, conforme o perfil.
+//! - **Codificação**: UTF-8, com BOM (`EF BB BF`) ou sem, conforme o perfil. Sem a linha de
+//!   títulos não sai BOM, mesmo que o perfil o peça: ele grudaria na primeira célula.
 //!
 //! # Peças iguais
 //!
@@ -601,24 +602,21 @@ fn celula_de_ferragem(coluna: &Coluna, f: &FerragemAgregada, estilo: &Estilo<'_>
     }
 }
 
-fn escrever(
+/// As linhas da lista (títulos, se o estilo pede; peças; ferragens), com as células como são:
+/// sem escape, sem separador e sem fim de linha. Quem escreve o arquivo e quem copia para colar
+/// partem daqui.
+fn montar_linhas(
     projeto: &Projeto,
     estilo: &Estilo<'_>,
     pecas: &[PecaFabricacao],
     ferragens: &[FerragemAgregada],
-) -> Vec<u8> {
-    let sep = estilo.separador;
-    let mut texto = String::new();
-    let mut linha = |celulas: Vec<String>| {
-        let campos: Vec<String> = celulas.iter().map(|c| escapar(c, sep)).collect();
-        texto.push_str(&campos.join(&sep.to_string()));
-        texto.push_str(FIM_DE_LINHA);
-    };
+) -> Vec<Vec<String>> {
+    let mut linhas: Vec<Vec<String>> = Vec::new();
     if estilo.cabecalho {
-        linha(estilo.colunas.iter().map(|c| c.titulo.clone()).collect());
+        linhas.push(estilo.colunas.iter().map(|c| c.titulo.clone()).collect());
     }
     for g in agrupar(pecas, estilo.agrupar) {
-        linha(
+        linhas.push(
             estilo
                 .colunas
                 .iter()
@@ -627,13 +625,29 @@ fn escrever(
         );
     }
     for f in ferragens.iter().filter(|_| estilo.ferragens) {
-        linha(
+        linhas.push(
             estilo
                 .colunas
                 .iter()
                 .map(|c| celula_de_ferragem(c, f, estilo))
                 .collect(),
         );
+    }
+    linhas
+}
+
+fn escrever(
+    projeto: &Projeto,
+    estilo: &Estilo<'_>,
+    pecas: &[PecaFabricacao],
+    ferragens: &[FerragemAgregada],
+) -> Vec<u8> {
+    let sep = estilo.separador;
+    let mut texto = String::new();
+    for celulas in montar_linhas(projeto, estilo, pecas, ferragens) {
+        let campos: Vec<String> = celulas.iter().map(|c| escapar(c, sep)).collect();
+        texto.push_str(&campos.join(&sep.to_string()));
+        texto.push_str(FIM_DE_LINHA);
     }
     let mut bytes = Vec::with_capacity(texto.len() + 3);
     if estilo.bom {
@@ -653,10 +667,16 @@ pub fn escrever_lista(
     pecas: &[PecaFabricacao],
     ferragens: &[FerragemAgregada],
 ) -> Vec<u8> {
-    let estilo = Estilo {
+    escrever(projeto, &estilo_do_perfil(perfil), pecas, ferragens)
+}
+
+/// O estilo da lista do perfil: o que o arquivo e a cópia para colar escrevem.
+fn estilo_do_perfil(perfil: &Perfil) -> Estilo<'_> {
+    Estilo {
         colunas: &perfil.lista.colunas,
         separador: perfil.lista.separador.caractere(),
-        bom: perfil.lista.codificacao == Codificacao::Utf8ComBom,
+        // Sem a linha de títulos o BOM grudaria na primeira célula: não sai (ver "Codificação").
+        bom: perfil.lista.codificacao == Codificacao::Utf8ComBom && perfil.lista.cabecalho,
         agrupar: perfil.lista.agrupar_iguais,
         numero_do_grupo: perfil.lista.numero_do_grupo,
         fita_como: perfil.lista.fita_como,
@@ -671,8 +691,33 @@ pub fn escrever_lista(
         textos: &perfil.lista.textos,
         cabecalho: perfil.lista.cabecalho,
         primeiro_lado: perfil.lista.primeiro_lado,
-    };
-    escrever(projeto, &estilo, pecas, ferragens)
+    }
+}
+
+/// As linhas da lista para colar numa planilha ou no programa da central: as mesmas células do
+/// arquivo, sempre separadas por tabulação, sem BOM e sem aspas (colar não é ler CSV). Tabulação,
+/// `\r` ou `\n` dentro de uma célula viram um espaço (`\r\n` vira um só), senão quebrariam a linha
+/// colada. Cada linha, a última inclusive, termina em `\r\n`, como o Excel copia.
+///
+/// Limite conhecido: célula que começa com =, +, - ou @ vira fórmula se for colada no Excel. O texto não é mudado, porque um apóstrofo de proteção chegaria à central como parte do nome.
+pub fn linhas_para_colar(
+    projeto: &Projeto,
+    perfil: &Perfil,
+    pecas: &[PecaFabricacao],
+    ferragens: &[FerragemAgregada],
+) -> String {
+    let mut texto = String::new();
+    for celulas in montar_linhas(projeto, &estilo_do_perfil(perfil), pecas, ferragens) {
+        let campos: Vec<String> = celulas.iter().map(|c| sem_quebra(c)).collect();
+        texto.push_str(&campos.join("\t"));
+        texto.push_str(FIM_DE_LINHA);
+    }
+    texto
+}
+
+/// Célula para colar: tabulação e quebras de linha viram espaço; `\r\n` vira um só.
+fn sem_quebra(celula: &str) -> String {
+    celula.replace("\r\n", " ").replace(['\t', '\r', '\n'], " ")
 }
 
 /// Escreve o `orcamento.csv`: lista no modelo OpenCutList com ferragens e ambiente, em formato

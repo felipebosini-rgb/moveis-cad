@@ -13,6 +13,8 @@
 //! 4. [`pode_exportar`](SessaoDeExportacao::pode_exportar) diz se o botão vale e se a exportação
 //!    será parcial (só usinagem bloqueada).
 //! 5. [`exportar`](SessaoDeExportacao::exportar) gera e grava a pasta (nunca sobrescreve).
+//! 6. [`linhas_para_colar`](SessaoDeExportacao::linhas_para_colar) devolve o texto da lista para
+//!    colar no programa da central, com as mesmas travas da exportação e sem gravar nada.
 //!
 //! A ciência vale por "este aviso nesta peça" (a chave de [`chave_do_aviso`]) e fica no
 //! `resumo.txt` pela própria [`exportar`](crate::exportar::exportar).
@@ -27,6 +29,8 @@ use crate::exportar::{
     ErroExportacao, atinge, chave_do_aviso, exportar, gravar_pasta, livres, saidas_ligadas,
     verificar_exportacao,
 };
+use crate::lista::{linhas_da_lista, linhas_para_colar};
+use crate::peca::{ferragens_do_projeto, pecas_do_projeto};
 use crate::perfil::{ErroPerfil, Perfil};
 use crate::verificacao::{Nivel, Saidas, Verificacao, ciencia_um_a_um, saidas_bloqueadas};
 
@@ -94,6 +98,41 @@ impl fmt::Display for ErroDaSessao {
         }
     }
 }
+
+/// A lista copiada para colar no programa da central (ver [`SessaoDeExportacao::linhas_para_colar`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinhasCopiadas {
+    /// Tabulação entre as células e `\r\n` no fim de cada linha.
+    pub texto: String,
+    /// Linhas de peça e de ferragem, sem a de títulos.
+    pub linhas: usize,
+}
+
+/// Por que as linhas não foram copiadas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ErroDaCopia {
+    /// As mesmas travas da exportação (ver [`Motivo`]).
+    NaoPode(Motivo),
+    /// A saída "Lista" não sai neste perfil (desligada, ou bloqueada por erro).
+    ListaNaoSai,
+    /// O projeto não tem nenhuma linha de peça ou de ferragem.
+    SemLinhas,
+}
+
+impl fmt::Display for ErroDaCopia {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ErroDaCopia::NaoPode(m) => write!(f, "{m}"),
+            ErroDaCopia::ListaNaoSai => write!(
+                f,
+                "a lista não sai neste perfil: ligue a saída Lista ou corrija os erros"
+            ),
+            ErroDaCopia::SemLinhas => write!(f, "o projeto não tem peça para copiar"),
+        }
+    }
+}
+
+impl std::error::Error for ErroDaCopia {}
 
 impl std::error::Error for ErroDaSessao {}
 
@@ -397,6 +436,26 @@ impl SessaoDeExportacao {
             parcial: e.geradas != ligadas,
             arquivos: e.arquivos.len(),
             falhas,
+        })
+    }
+
+    /// As linhas da lista para colar no programa da central (ver
+    /// [`linhas_para_colar`](crate::lista::linhas_para_colar)). Passa pelas mesmas travas da
+    /// exportação ([`pode_exportar`](Self::pode_exportar)) e não grava nada em disco.
+    pub fn linhas_para_colar(&self, projeto: &Projeto) -> Result<LinhasCopiadas, ErroDaCopia> {
+        let liberacao = self.pode_exportar(projeto).map_err(ErroDaCopia::NaoPode)?;
+        if !liberacao.saidas.lista {
+            return Err(ErroDaCopia::ListaNaoSai);
+        }
+        let pecas = pecas_do_projeto(projeto, &self.perfil);
+        let ferragens = ferragens_do_projeto(projeto, &self.perfil);
+        let linhas = linhas_da_lista(&self.perfil, &pecas, &ferragens);
+        if linhas == 0 {
+            return Err(ErroDaCopia::SemLinhas);
+        }
+        Ok(LinhasCopiadas {
+            texto: linhas_para_colar(projeto, &self.perfil, &pecas, &ferragens),
+            linhas,
         })
     }
 

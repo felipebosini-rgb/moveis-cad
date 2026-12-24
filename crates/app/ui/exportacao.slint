@@ -40,6 +40,38 @@ export struct EdicaoPerfil {
     sistema: int,
     // Como a fita aparece na lista: 0 nome, 1 código, 2 símbolo.
     fita-como: int,
+    // Números: separador decimal (0 vírgula, 1 ponto) e a medida que vai para a lista (0 corte, 1 final).
+    decimal: int,
+    medida: int,
+    // Lado da peça que a lista escreve primeiro (0 comprimento, 1 sentido do veio).
+    primeiro-lado: int,
+    // A primeira linha traz os títulos; peças iguais do mesmo móvel saem numa linha só.
+    titulos: bool,
+    agrupar: bool,
+    // Textos fixos que a lista escreve no lugar de cada valor (ver `TextosDaLista`).
+    txt-veio-comprimento: string,
+    txt-veio-largura: string,
+    txt-veio-indiferente: string,
+    txt-tipo-chapa: string,
+    txt-tipo-fita: string,
+    txt-tipo-outro: string,
+    txt-tipo-ferragem: string,
+    txt-simbolo-fita: string,
+    txt-chapa-com-veio: string,
+    txt-chapa-sem-veio: string,
+    txt-pode-girar: string,
+    txt-nao-pode-girar: string,
+    // Levar as linhas de ferragem na lista (campo `lista.incluir_ferragens`).
+    ferragens: bool,
+}
+
+// O texto ao lado de cada opção da lista: o que a escolha de agora faz.
+export struct NotasDoPerfil {
+    fita: string,
+    medida: string,
+    primeiro-lado: string,
+    titulos: string,
+    agrupar: string,
 }
 
 // Uma ferramenta do resumo da importação, já em texto.
@@ -115,6 +147,18 @@ export global Exportacao {
     in-out property <string> modo-nome: "";
     in-out property <string> novo-nome;
     in-out property <bool> confirmar-remocao: false;
+    // Editor: a aba (0 Geral, 1 Lista, 3 Textos, 4 Teste no destino) e o que dizer da edição antes de salvar.
+    in-out property <int> aba: 0;
+    // A aba do teste some com a lista desligada: aí vale a Geral.
+    out property <int> aba-vista: self.aba == 4 && self.teste-detalhe == "" ? 0 : self.aba;
+    in property <bool> ed-mudou: false;
+    in property <string> ed-problema;
+    in property <string> ed-aviso;
+    in property <NotasDoPerfil> ed-notas;
+    // "Fechar" com mudança não salva: pergunta antes.
+    in-out property <bool> pedindo-saida: false;
+    callback edicao-mudou();
+    callback descartar-edicao();
 
     callback abrir();
     callback escolher-perfil(int);
@@ -237,7 +281,18 @@ component LinhaDeAchado inherits Rectangle {
     }
 }
 
+// Uma opção da lista: o nome, o controle e, ao lado, o que a escolha faz.
+component LinhaDeOpcao inherits HorizontalLayout {
+    in property <string> rotulo;
+    in property <string> nota;
+    spacing: 8px;
+    Text { text: root.rotulo; width: 190px; font-size: 14px; color: Paleta.texto-suave; vertical-alignment: center; }
+    HorizontalLayout { width: 270px; @children }
+    Text { text: root.nota; horizontal-stretch: 1; min-width: 0px; font-size: 12px; color: Paleta.rotulo; wrap: word-wrap; vertical-alignment: center; }
+}
+
 component PainelDoPerfil inherits ScrollView {
+    horizontal-scrollbar-policy: always-off;
     VerticalLayout {
         spacing: 8px;
         padding-right: 12px;
@@ -249,112 +304,209 @@ component PainelDoPerfil inherits ScrollView {
             color: Exportacao.perfil-de-fabrica ? Paleta.ambar-texto : Paleta.texto-suave;
             wrap: word-wrap;
         }
-        Campo {
-            rotulo: "Nome";
-            valor <=> Exportacao.ed.nome;
-            habilitado: !Exportacao.perfil-de-fabrica;
-        }
-        HorizontalLayout {
+        // Geral: o nome, as saídas e a máquina. As opções da lista estão na aba Lista.
+        if Exportacao.aba-vista == 0: VerticalLayout {
             spacing: 8px;
-            Text {
-                text: "Saídas ligadas";
-                width: 190px;
-                font-size: 14px;
-                color: Paleta.texto-suave;
-                vertical-alignment: center;
+            Campo {
+                rotulo: "Nome";
+                valor <=> Exportacao.ed.nome;
+                habilitado: !Exportacao.perfil-de-fabrica;
             }
-            CheckBox { text: "Lista"; checked <=> Exportacao.ed.lista; enabled: !Exportacao.perfil-de-fabrica; }
-            CheckBox { text: "Orçamento"; checked <=> Exportacao.ed.orcamento; enabled: !Exportacao.perfil-de-fabrica; }
-            CheckBox { text: "DXF"; checked <=> Exportacao.ed.dxf; enabled: !Exportacao.perfil-de-fabrica; }
-            CheckBox { text: "Etiquetas"; checked <=> Exportacao.ed.etiquetas; enabled: !Exportacao.perfil-de-fabrica; }
-            CheckBox { text: "Plano de corte"; checked <=> Exportacao.ed.plano; enabled: !Exportacao.perfil-de-fabrica; }
-        }
-        HorizontalLayout {
-            spacing: 30px;
-            alignment: start;
-            Text {
-                text: "Saídas para CNC";
-                // O mesmo começo das caixas da linha de cima (190 + 8), com o espaço maior desta.
-                width: 168px;
-                font-size: 14px;
-                color: Paleta.texto-suave;
-                vertical-alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "Saídas ligadas";
+                    width: 190px;
+                    font-size: 14px;
+                    color: Paleta.texto-suave;
+                    vertical-alignment: center;
+                }
+                CheckBox { text: "Lista"; checked <=> Exportacao.ed.lista; enabled: !Exportacao.perfil-de-fabrica; }
+                CheckBox { text: "Orçamento"; checked <=> Exportacao.ed.orcamento; enabled: !Exportacao.perfil-de-fabrica; }
+                CheckBox { text: "DXF"; checked <=> Exportacao.ed.dxf; enabled: !Exportacao.perfil-de-fabrica; }
+                CheckBox { text: "Etiquetas"; checked <=> Exportacao.ed.etiquetas; enabled: !Exportacao.perfil-de-fabrica; }
+                CheckBox { text: "Plano de corte"; checked <=> Exportacao.ed.plano; enabled: !Exportacao.perfil-de-fabrica; }
             }
-            CheckBox { text: "G-code"; checked <=> Exportacao.ed.gcode; enabled: !Exportacao.perfil-de-fabrica && Exportacao.ed.tem-maquina; }
-            CheckBox { text: "DXF por chapa"; checked <=> Exportacao.ed.chapas; enabled: !Exportacao.perfil-de-fabrica; }
-            if !Exportacao.ed.tem-maquina: Text {
-                text: "O G-code precisa de uma máquina: use \"Importar máquina…\".";
+            HorizontalLayout {
+                spacing: 30px;
+                alignment: start;
+                Text {
+                    text: "Saídas para CNC";
+                    // O mesmo começo das caixas da linha de cima (190 + 8), com o espaço maior desta.
+                    width: 168px;
+                    font-size: 14px;
+                    color: Paleta.texto-suave;
+                    vertical-alignment: center;
+                }
+                CheckBox { text: "G-code"; checked <=> Exportacao.ed.gcode; enabled: !Exportacao.perfil-de-fabrica && Exportacao.ed.tem-maquina; }
+                CheckBox { text: "DXF por chapa"; checked <=> Exportacao.ed.chapas; enabled: !Exportacao.perfil-de-fabrica; }
+                if !Exportacao.ed.tem-maquina: Text {
+                    text: "O G-code precisa de uma máquina: use \"Importar máquina…\".";
+                    font-size: 12px;
+                    color: Paleta.rotulo;
+                    vertical-alignment: center;
+                }
+            }
+            Campo {
+                rotulo: "Espessura da serra (mm)";
+                valor <=> Exportacao.ed.serra;
+                habilitado: !Exportacao.perfil-de-fabrica;
+            }
+            Campo {
+                rotulo: "Brocas (mm, ex.: 5; 8; 15; 35)";
+                valor <=> Exportacao.ed.brocas;
+                habilitado: !Exportacao.perfil-de-fabrica;
+            }
+            Text {
+                text: "As colunas, as camadas do DXF e as etiquetas ficam no arquivo JSON do perfil, na pasta de perfis da empresa.";
                 font-size: 12px;
                 color: Paleta.rotulo;
-                vertical-alignment: center;
+                wrap: word-wrap;
             }
         }
-        // Os códigos de cada item saem do sistema escolhido; "Nome do catálogo" não tem código.
-        HorizontalLayout {
+        // Lista: o que a central recebe. Cada opção diz ao lado o que a escolha faz.
+        if Exportacao.aba-vista == 1: VerticalLayout {
+            spacing: 8px;
+            if !Exportacao.ed.lista: Text {
+                text: "A saída \"Lista\" está desligada na aba Geral: o arquivo da lista não sai neste perfil.";
+                font-size: 13px;
+                color: Paleta.ambar-texto;
+                wrap: word-wrap;
+            }
+            // Os códigos de cada item saem do sistema escolhido; "Nome do catálogo" não tem código.
+            LinhaDeOpcao {
+                rotulo: "Sistema dos códigos";
+                ComboBox {
+                    model: Exportacao.sistemas-codigo;
+                    // In-out, como o separador: o ComboBox corrige o índice quando a lista muda.
+                    current-index <=> Exportacao.ed.sistema;
+                    width: 270px;
+                    enabled: !Exportacao.perfil-de-fabrica;
+                }
+            }
+            LinhaDeOpcao {
+                rotulo: "Fita na lista";
+                nota: Exportacao.ed-notas.fita;
+                ComboBox {
+                    model: ["Nome", "Código", "Símbolo"];
+                    current-index <=> Exportacao.ed.fita-como;
+                    width: 270px;
+                    enabled: !Exportacao.perfil-de-fabrica;
+                }
+            }
+            LinhaDeOpcao {
+                rotulo: "Separador de colunas";
+                ComboBox {
+                    model: ["Ponto e vírgula ( ; )", "Vírgula ( , )", "Tabulação"];
+                    current-index <=> Exportacao.ed.separador;
+                    width: 270px;
+                    enabled: !Exportacao.perfil-de-fabrica;
+                }
+            }
+            LinhaDeOpcao {
+                rotulo: "Separador decimal";
+                nota: "Vale também nas etiquetas.";
+                ComboBox {
+                    model: ["Vírgula ( , )", "Ponto ( . )"];
+                    current-index <=> Exportacao.ed.decimal;
+                    width: 270px;
+                    enabled: !Exportacao.perfil-de-fabrica;
+                }
+            }
+            LinhaDeOpcao {
+                rotulo: "Casas decimais (0 a 3)";
+                nota: "Vale também nas etiquetas.";
+                LineEdit {
+                    text <=> Exportacao.ed.casas;
+                    width: 270px;
+                    font-size: 14px;
+                    enabled: !Exportacao.perfil-de-fabrica;
+                }
+            }
+            LinhaDeOpcao {
+                rotulo: "Medida enviada";
+                nota: Exportacao.ed-notas.medida;
+                ComboBox {
+                    model: ["De corte (sem a fita)", "Final (com a fita)"];
+                    current-index <=> Exportacao.ed.medida;
+                    width: 270px;
+                    enabled: !Exportacao.perfil-de-fabrica;
+                }
+            }
+            LinhaDeOpcao {
+                rotulo: "Primeiro lado";
+                nota: Exportacao.ed-notas.primeiro-lado;
+                ComboBox {
+                    model: ["Comprimento da peça", "Sentido do veio"];
+                    current-index <=> Exportacao.ed.primeiro-lado;
+                    width: 270px;
+                    enabled: !Exportacao.perfil-de-fabrica;
+                }
+            }
+            LinhaDeOpcao {
+                rotulo: "Linha de títulos";
+                nota: Exportacao.ed-notas.titulos;
+                CheckBox {
+                    text: "Escrever os títulos";
+                    checked <=> Exportacao.ed.titulos;
+                    enabled: !Exportacao.perfil-de-fabrica;
+                }
+            }
+            LinhaDeOpcao {
+                rotulo: "Peças iguais";
+                nota: Exportacao.ed-notas.agrupar;
+                CheckBox {
+                    text: "Juntar numa linha só";
+                    checked <=> Exportacao.ed.agrupar;
+                    enabled: !Exportacao.perfil-de-fabrica;
+                }
+            }
+            LinhaDeOpcao {
+                rotulo: "Ferragens";
+                nota: "O orçamento leva as ferragens sempre. Ligue só se a central aceita linha sem medida.";
+                CheckBox {
+                    text: "Levar as ferragens na lista";
+                    checked <=> Exportacao.ed.ferragens;
+                    enabled: !Exportacao.perfil-de-fabrica;
+                }
+            }
+        }
+        // Textos: o que a lista escreve no lugar de cada valor. Vazio vale: a célula sai vazia.
+        if Exportacao.aba-vista == 3: VerticalLayout {
             spacing: 8px;
             Text {
-                text: "Sistema dos códigos";
-                width: 190px;
-                font-size: 14px;
+                text: "O que a lista escreve em cada caso. Vazio também vale: a célula sai vazia.";
+                font-size: 13px;
                 color: Paleta.texto-suave;
-                vertical-alignment: center;
+                wrap: word-wrap;
             }
-            ComboBox {
-                model: Exportacao.sistemas-codigo;
-                // In-out, como o separador: o ComboBox corrige o índice quando a lista muda.
-                current-index <=> Exportacao.ed.sistema;
-                width: 360px;
-                enabled: !Exportacao.perfil-de-fabrica;
+            HorizontalLayout {
+                spacing: 16px;
+                VerticalLayout {
+                    spacing: 8px;
+                    horizontal-stretch: 1;
+                    Campo { rotulo: "Veio no comprimento"; valor <=> Exportacao.ed.txt-veio-comprimento; largura-rotulo: 170px; habilitado: !Exportacao.perfil-de-fabrica; }
+                    Campo { rotulo: "Veio na largura"; valor <=> Exportacao.ed.txt-veio-largura; largura-rotulo: 170px; habilitado: !Exportacao.perfil-de-fabrica; }
+                    Campo { rotulo: "Sem veio"; valor <=> Exportacao.ed.txt-veio-indiferente; largura-rotulo: 170px; habilitado: !Exportacao.perfil-de-fabrica; }
+                    Campo { rotulo: "Chapa com veio"; valor <=> Exportacao.ed.txt-chapa-com-veio; largura-rotulo: 170px; habilitado: !Exportacao.perfil-de-fabrica; }
+                    Campo { rotulo: "Chapa sem veio"; valor <=> Exportacao.ed.txt-chapa-sem-veio; largura-rotulo: 170px; habilitado: !Exportacao.perfil-de-fabrica; }
+                    Campo { rotulo: "Símbolo da fita"; valor <=> Exportacao.ed.txt-simbolo-fita; largura-rotulo: 170px; habilitado: !Exportacao.perfil-de-fabrica; }
+                }
+                VerticalLayout {
+                    spacing: 8px;
+                    horizontal-stretch: 1;
+                    Campo { rotulo: "Pode girar"; valor <=> Exportacao.ed.txt-pode-girar; largura-rotulo: 170px; habilitado: !Exportacao.perfil-de-fabrica; }
+                    Campo { rotulo: "Não pode girar"; valor <=> Exportacao.ed.txt-nao-pode-girar; largura-rotulo: 170px; habilitado: !Exportacao.perfil-de-fabrica; }
+                    Campo { rotulo: "Tipo: chapa"; valor <=> Exportacao.ed.txt-tipo-chapa; largura-rotulo: 170px; habilitado: !Exportacao.perfil-de-fabrica; }
+                    Campo { rotulo: "Tipo: fita"; valor <=> Exportacao.ed.txt-tipo-fita; largura-rotulo: 170px; habilitado: !Exportacao.perfil-de-fabrica; }
+                    Campo { rotulo: "Tipo: outro material"; valor <=> Exportacao.ed.txt-tipo-outro; largura-rotulo: 170px; habilitado: !Exportacao.perfil-de-fabrica; }
+                    Campo { rotulo: "Tipo: ferragem"; valor <=> Exportacao.ed.txt-tipo-ferragem; largura-rotulo: 170px; habilitado: !Exportacao.perfil-de-fabrica; }
+                }
             }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: "Fita na lista";
-                width: 190px;
-                font-size: 14px;
-                color: Paleta.texto-suave;
-                vertical-alignment: center;
-            }
-            ComboBox {
-                model: ["Nome", "Código", "Símbolo"];
-                current-index <=> Exportacao.ed.fita-como;
-                width: 360px;
-                enabled: !Exportacao.perfil-de-fabrica;
-            }
-        }
-        Campo {
-            rotulo: "Casas decimais (0 a 3)";
-            valor <=> Exportacao.ed.casas;
-            habilitado: !Exportacao.perfil-de-fabrica;
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: "Separador de colunas";
-                width: 190px;
-                font-size: 14px;
-                color: Paleta.texto-suave;
-                vertical-alignment: center;
-            }
-            ComboBox {
-                model: ["Ponto e vírgula ( ; )", "Vírgula ( , )", "Tabulação"];
-                current-index <=> Exportacao.ed.separador;
-                enabled: !Exportacao.perfil-de-fabrica;
-            }
-        }
-        Campo {
-            rotulo: "Espessura da serra (mm)";
-            valor <=> Exportacao.ed.serra;
-            habilitado: !Exportacao.perfil-de-fabrica;
-        }
-        Campo {
-            rotulo: "Brocas (mm, ex.: 5; 8; 15; 35)";
-            valor <=> Exportacao.ed.brocas;
-            habilitado: !Exportacao.perfil-de-fabrica;
         }
         // Teste no destino: a marca (quem, o quê, quando) ou os pontos para conferir (ver `detalhe_do_teste`).
-        if Exportacao.teste-detalhe != "": VerticalLayout {
+        // A resposta de "Marcar como testado" sai no rodapé do editor, fora da rolagem.
+        if Exportacao.aba-vista == 4: VerticalLayout {
             spacing: 6px;
             Text {
                 text: "Teste no destino";
@@ -387,26 +539,16 @@ component PainelDoPerfil inherits ScrollView {
                 Botao {
                     texto: "Marcar como testado";
                     altura: 34px;
+                    habilitado: !Exportacao.ed-mudou;
                     clicado => { Exportacao.marcar-teste(Exportacao.teste-quem, Exportacao.teste-o-que); }
                 }
                 if Exportacao.teste-feito: Botao {
                     texto: "Tirar a marca";
                     altura: 34px;
+                    habilitado: !Exportacao.ed-mudou;
                     clicado => { Exportacao.tirar-teste(); }
                 }
             }
-        }
-        Text {
-            text: "Os campos avançados (colunas, camadas do DXF, etiquetas, textos) ficam no arquivo JSON do perfil, na pasta de perfis da empresa.";
-            font-size: 12px;
-            color: Paleta.rotulo;
-            wrap: word-wrap;
-        }
-        if Exportacao.ed-mensagem != "": Text {
-            text: Exportacao.ed-mensagem;
-            font-size: 13px;
-            color: Exportacao.ed-erro ? #9b2c24 : Paleta.petroleo;
-            wrap: word-wrap;
         }
     }
 }
@@ -417,6 +559,9 @@ export component TelaExportacao inherits Dialogo {
     // A lista fica com o que sobra: em 1366 x 768 tudo cabe sem rolar.
     // A linha do teste no destino (quando há) tira 48px da lista.
     property <length> altura-da-lista: max(180px, root.altura-util - 420px - (Exportacao.teste-linha != "" ? 48px : 0px));
+    // O editor toma o lugar da conferência: 100px são o título, a linha do perfil e os espaços; 72px a faixa
+    // da máquina, só na aba Geral; 48px o resultado.
+    property <length> altura-do-editor: max(240px, root.altura-util - 100px - (Exportacao.aba-vista == 0 ? 72px : 0px) - (Exportacao.resultado != "" ? 48px : 0px));
 
     // Título e fechar.
     HorizontalLayout {
@@ -449,7 +594,16 @@ export component TelaExportacao inherits Dialogo {
         Botao {
             texto: "Fechar";
             altura: 36px;
-            clicado => { Exportacao.visivel = false; }
+            clicado => {
+                if (Exportacao.editando && Exportacao.ed-mudou) {
+                    Exportacao.modo-nome = "";
+                    Exportacao.confirmar-remocao = false;
+                    Exportacao.pedindo-saida = true;
+                } else {
+                    Exportacao.editando = false;
+                    Exportacao.visivel = false;
+                }
+            }
         }
     }
 
@@ -480,15 +634,17 @@ export component TelaExportacao inherits Dialogo {
             model: Exportacao.perfis;
             current-index <=> Exportacao.perfil-indice;
             width: 360px;
+            enabled: !Exportacao.ed-mudou;
             selected(_) => { Exportacao.escolher-perfil(self.current-index); }
         }
         Botao {
             texto: Exportacao.editando ? "Ver conferência" : "Editar perfil";
             altura: 36px;
+            habilitado: !Exportacao.ed-mudou;
             clicado => { Exportacao.editando = !Exportacao.editando; }
         }
         Rectangle { horizontal-stretch: 1; }
-        Botao {
+        if !Exportacao.editando: Botao {
             texto: "Verificar";
             altura: 36px;
             ativo: true;
@@ -496,8 +652,8 @@ export component TelaExportacao inherits Dialogo {
         }
     }
 
-    // Máquina CNC do perfil escolhido.
-    Rectangle {
+    // Máquina CNC do perfil escolhido. Com o editor aberto, só na aba Geral.
+    if !Exportacao.editando || Exportacao.aba-vista == 0: Rectangle {
         height: 60px;
         border-radius: 6px;
         border-width: 1px;
@@ -549,6 +705,7 @@ export component TelaExportacao inherits Dialogo {
                 Botao {
                     texto: "Importar máquina…";
                     altura: 36px;
+                    habilitado: !Exportacao.ed-mudou;
                     clicado => { Exportacao.importar-maquina(); }
                 }
             }
@@ -557,6 +714,7 @@ export component TelaExportacao inherits Dialogo {
                 Botao {
                     texto: "Ver caminho da fresa…";
                     altura: 36px;
+                    habilitado: !Exportacao.ed-mudou;
                     clicado => { CaminhoUi.abrir(); }
                 }
             }
@@ -564,7 +722,7 @@ export component TelaExportacao inherits Dialogo {
     }
 
     // Teste no destino, uma linha: a marca, ou que o perfil ainda não foi testado (ver `linha_do_teste`).
-    if Exportacao.teste-linha != "": Text {
+    if Exportacao.teste-linha != "" && !Exportacao.editando: Text {
         text: Exportacao.teste-linha;
         font-size: 13px;
         color: Exportacao.teste-feito ? Paleta.petroleo : Paleta.ambar-texto;
@@ -597,25 +755,98 @@ export component TelaExportacao inherits Dialogo {
         }
     }
     if Exportacao.editando: Rectangle {
-        height: root.altura-da-lista;
+        height: root.altura-do-editor;
         border-width: 1px;
         border-color: Paleta.borda;
         background: Paleta.papel;
+        // Qualquer campo da edição muda esta cópia: é o aviso de mudança não salva.
+        property <EdicaoPerfil> copia: Exportacao.ed;
+        changed copia => { Exportacao.edicao-mudou(); }
         VerticalLayout {
             padding: 12px;
             spacing: 8px;
+            // As abas do editor. A de teste só aparece com algo para testar; a 2 fica para "Colunas".
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Botao {
+                    texto: "Geral";
+                    altura: 32px;
+                    ativo: Exportacao.aba-vista == 0;
+                    clicado => { Exportacao.aba = 0; }
+                }
+                Botao {
+                    texto: "Lista";
+                    altura: 32px;
+                    ativo: Exportacao.aba-vista == 1;
+                    clicado => { Exportacao.aba = 1; }
+                }
+                Botao {
+                    texto: "Textos";
+                    altura: 32px;
+                    ativo: Exportacao.aba-vista == 3;
+                    clicado => { Exportacao.aba = 3; }
+                }
+                if Exportacao.teste-detalhe != "": Botao {
+                    texto: "Teste no destino";
+                    altura: 32px;
+                    ativo: Exportacao.aba-vista == 4;
+                    clicado => { Exportacao.aba = 4; }
+                }
+            }
             PainelDoPerfil { vertical-stretch: 1; }
-            // Pedido de nome (duplicar ou renomear) e confirmação de remoção.
-            if Exportacao.modo-nome != "": HorizontalLayout {
+            // O que a tela diz da edição: o problema, a mensagem da última ação ou o aviso. Fica fora da
+            // rolagem, à vista em qualquer ponto dela.
+            if Exportacao.ed-problema != "" || Exportacao.ed-mensagem != "" || Exportacao.ed-aviso != "": Text {
+                text: Exportacao.ed-problema != "" ? Exportacao.ed-problema : Exportacao.ed-mensagem != "" ? Exportacao.ed-mensagem : Exportacao.ed-aviso;
+                font-size: 13px;
+                color: Exportacao.ed-problema != "" ? Paleta.erro-texto : Exportacao.ed-mensagem != "" ? (Exportacao.ed-erro ? #9b2c24 : Paleta.petroleo) : Paleta.ambar-texto;
+                wrap: word-wrap;
+                overflow: elide;
+                max-height: 52px;
+            }
+            // Uma linha por vez: a saída pesa mais que a remoção, e esta mais que o pedido de nome e os botões.
+            // Os botões ficam logo depois do texto, e o espaço que estica vai para o fim: embaixo deles,
+            // na mesma altura, ficam "Descartar mudanças" e "Salvar". Um segundo clique num botão desta
+            // linha não pode cair sobre eles.
+            if Exportacao.pedindo-saida: HorizontalLayout {
                 spacing: 8px;
                 Text {
-                    text: Exportacao.modo-nome == "duplicar" ? "Nome da cópia" : "Novo nome";
+                    text: "As mudanças deste perfil não foram salvas.";
+                    font-size: 14px;
+                    color: Paleta.erro-texto;
+                    vertical-alignment: center;
+                }
+                Botao {
+                    texto: "Continuar editando";
+                    altura: 34px;
+                    clicado => { Exportacao.pedindo-saida = false; }
+                }
+                Botao {
+                    texto: "Fechar sem salvar";
+                    altura: 34px;
+                    clicado => {
+                        Exportacao.descartar-edicao();
+                        Exportacao.editando = false;
+                        Exportacao.visivel = false;
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            // Pedido de nome (duplicar ou renomear) e confirmação de remoção.
+            // Com mudança não salva, a linha só diz por quê e tem o "Cancelar": sem o campo de nome e sem
+            // o "Confirmar", nada que estava digitado se perde (fica em novo-nome) e o segundo clique no
+            // "Cancelar" não cai sobre "Descartar mudanças".
+            if !Exportacao.pedindo-saida && !Exportacao.confirmar-remocao && Exportacao.modo-nome != "": HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: Exportacao.ed-mudou ? "Salve ou descarte as mudanças antes." : Exportacao.modo-nome == "duplicar" ? "Nome da cópia" : "Novo nome";
                     font-size: 14px;
                     color: Paleta.texto-suave;
                     vertical-alignment: center;
                 }
-                LineEdit { text <=> Exportacao.novo-nome; font-size: 14px; }
-                Botao {
+                if !Exportacao.ed-mudou: LineEdit { text <=> Exportacao.novo-nome; font-size: 14px; max-width: 360px; }
+                if !Exportacao.ed-mudou: Botao {
                     texto: "Confirmar";
                     altura: 34px;
                     ativo: true;
@@ -626,44 +857,46 @@ export component TelaExportacao inherits Dialogo {
                     altura: 34px;
                     clicado => { Exportacao.modo-nome = ""; }
                 }
+                Rectangle { horizontal-stretch: 1; }
             }
-            if Exportacao.confirmar-remocao: HorizontalLayout {
+            if !Exportacao.pedindo-saida && Exportacao.confirmar-remocao: HorizontalLayout {
                 spacing: 8px;
                 Text {
                     text: "Remover este perfil da empresa? O arquivo dele será apagado.";
                     font-size: 14px;
                     color: #9b2c24;
                     vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
-                Botao {
-                    texto: "Remover";
-                    altura: 34px;
-                    clicado => { Exportacao.confirmar-remocao = false; Exportacao.remover(); }
                 }
                 Botao {
                     texto: "Manter";
                     altura: 34px;
                     clicado => { Exportacao.confirmar-remocao = false; }
                 }
+                Botao {
+                    texto: "Remover";
+                    altura: 34px;
+                    clicado => { Exportacao.confirmar-remocao = false; Exportacao.remover(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
             }
-            if Exportacao.modo-nome == "" && !Exportacao.confirmar-remocao: HorizontalLayout {
+            if !Exportacao.pedindo-saida && Exportacao.modo-nome == "" && !Exportacao.confirmar-remocao: HorizontalLayout {
                 spacing: 8px;
                 Botao {
                     texto: "Duplicar…";
                     altura: 34px;
+                    habilitado: !Exportacao.ed-mudou;
                     clicado => { Exportacao.novo-nome = ""; Exportacao.modo-nome = "duplicar"; }
                 }
                 Botao {
                     texto: "Renomear…";
                     altura: 34px;
-                    habilitado: !Exportacao.perfil-de-fabrica;
+                    habilitado: !Exportacao.perfil-de-fabrica && !Exportacao.ed-mudou;
                     clicado => { Exportacao.novo-nome = Exportacao.ed.nome; Exportacao.modo-nome = "renomear"; }
                 }
                 Botao {
                     texto: "Remover…";
                     altura: 34px;
-                    habilitado: !Exportacao.perfil-de-fabrica;
+                    habilitado: !Exportacao.perfil-de-fabrica && !Exportacao.ed-mudou;
                     clicado => { Exportacao.confirmar-remocao = true; }
                 }
                 Botao {
@@ -673,6 +906,11 @@ export component TelaExportacao inherits Dialogo {
                     clicado => { Exportacao.salvar-maquina(); }
                 }
                 Rectangle { horizontal-stretch: 1; }
+                if Exportacao.ed-mudou: Botao {
+                    texto: "Descartar mudanças";
+                    altura: 34px;
+                    clicado => { Exportacao.descartar-edicao(); }
+                }
                 Botao {
                     texto: "Salvar";
                     altura: 34px;
@@ -684,20 +922,20 @@ export component TelaExportacao inherits Dialogo {
         }
     }
 
-    // Resumo e situação da exportação.
-    Text {
+    // Resumo e situação da exportação. Com o editor aberto, só o resultado (ele diz "Máquina salva em…").
+    if !Exportacao.editando: Text {
         text: Exportacao.resumo;
         font-size: 14px;
         font-weight: 500;
         color: Paleta.texto;
         wrap: word-wrap;
     }
-    if Exportacao.data != "": Text {
+    if !Exportacao.editando && Exportacao.data != "": Text {
         text: "Data da exportação: " + Exportacao.data;
         font-size: 12px;
         color: Paleta.texto;
     }
-    if Exportacao.situacao != "": Text {
+    if !Exportacao.editando && Exportacao.situacao != "": Text {
         text: Exportacao.situacao;
         font-size: 13px;
         color: Paleta.ambar-texto;
@@ -711,10 +949,10 @@ export component TelaExportacao inherits Dialogo {
         color: Paleta.petroleo;
         wrap: word-wrap;
         overflow: elide;
-        max-height: 88px;
+        max-height: Exportacao.editando ? 36px : 88px;
     }
-    // Códigos dos fornecedores: só com um sistema de código no perfil.
-    if Exportacao.codigos-mostrar: HorizontalLayout {
+    // Códigos dos fornecedores: só com um sistema de código no perfil, e fora do editor.
+    if Exportacao.codigos-mostrar && !Exportacao.editando: HorizontalLayout {
         spacing: 10px;
         Text {
             text: Exportacao.codigos-texto;
@@ -730,7 +968,7 @@ export component TelaExportacao inherits Dialogo {
             clicado => { Exportacao.trazer-codigos(); }
         }
     }
-    HorizontalLayout {
+    if !Exportacao.editando: HorizontalLayout {
         spacing: 10px;
         alignment: end;
         Botao {
@@ -816,7 +1054,7 @@ export component TelaImportarMaquina inherits Dialogo {
         spacing: 12px;
         Rectangle {
             // O texto de baixo tem a altura que precisa (a troca lista o que muda no perfil); o resumo fica com o resto.
-            height: max(180px, root.altura-util - 174px - situacao.preferred-height);
+            height: max(180px, root.altura-util - 174px - situacao.preferred-height - (Exportacao.ed-mudou ? 28px : 0px));
             border-width: 1px;
             border-color: Paleta.borda;
             background: Paleta.creme;
@@ -883,6 +1121,12 @@ export component TelaImportarMaquina inherits Dialogo {
             wrap: word-wrap;
         }
     }
+    if !root.recusado && Exportacao.ed-mudou: Text {
+        text: "Há mudanças não salvas neste perfil: cancele, salve ou descarte, e importe de novo.";
+        font-size: 13px;
+        color: Paleta.erro-texto;
+        wrap: word-wrap;
+    }
     HorizontalLayout {
         spacing: 10px;
         alignment: end;
@@ -895,7 +1139,7 @@ export component TelaImportarMaquina inherits Dialogo {
             texto: Exportacao.imp-destino == 1 ? "Trocar a máquina deste perfil" : "Importar";
             altura: 40px;
             ativo: Exportacao.imp-destino != 2;
-            habilitado: Exportacao.imp-destino != 2;
+            habilitado: Exportacao.imp-destino != 2 && !Exportacao.ed-mudou;
             clicado => { Exportacao.importar-aceitar(Exportacao.imp-nome, Exportacao.imp-destino == 1); }
         }
     }

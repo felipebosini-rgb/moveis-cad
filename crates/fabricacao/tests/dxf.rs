@@ -1963,6 +1963,51 @@ fn fita_que_nao_desconta_sai_igual_ao_recorte_sem_fita() {
     );
 }
 
+/// FB019: a frase "o arquivo é o do primeiro número do grupo" só vale com o DXF por grupo
+/// (`arquivo_por = Grupo`) e com as peças iguais juntas na lista. Sem o agrupamento, cada peça
+/// tem o seu arquivo, e a frase seria falsa.
+#[test]
+fn fb019_so_diz_o_arquivo_do_grupo_com_o_agrupamento_ligado() {
+    let mut p = perfil();
+    p.identificacao.saidas.dxf = true;
+    p.identificacao.saidas.chapas = true;
+    p.plano.nesting = Some(fabricacao::perfil::ConfigNesting {
+        diametro_da_fresa: Some(mm(6.0)),
+        folga: Medida::ZERO,
+    });
+    p.usinagem.arquivo_por = ArquivoPor::Grupo;
+    let pc = peca(
+        "A-01-01",
+        (600.0, 400.0),
+        FitasDaPeca::default(),
+        0.0,
+        vec![furo(Face::Verso, 100.0, 50.0, 5.0, 10.0)],
+    );
+    let aviso_019 = |perfil: &Perfil| -> String {
+        let fb: Vec<_> = verificar(&Projeto::novo("Obra"), perfil, std::slice::from_ref(&pc))
+            .into_iter()
+            .filter(|v| v.codigo == "FB019")
+            .collect();
+        assert_eq!(fb.len(), 1, "{fb:?}");
+        fb[0].mensagem.clone()
+    };
+    let mut sem_agrupar = p.clone();
+    sem_agrupar.lista.agrupar_iguais = false;
+    let m = aviso_019(&sem_agrupar);
+    assert!(!m.contains("primeiro número do grupo"), "{m}");
+    assert!(m.contains("No DXF por peça elas estão em dxf/"), "{m}");
+    let mut agrupado = p.clone();
+    agrupado.lista.agrupar_iguais = true;
+    let m = aviso_019(&agrupado);
+    assert!(
+        m.contains("(com o DXF por grupo, o arquivo é o do primeiro número do grupo)"),
+        "{m}"
+    );
+    let mut por_peca = agrupado.clone();
+    por_peca.usinagem.arquivo_por = ArquivoPor::Peca;
+    assert!(!aviso_019(&por_peca).contains("primeiro número do grupo"));
+}
+
 /// MEN-2: "passa pela fita" é do recorte que já passava do contorno de corte. Com o desconto da
 /// borda inclinada, um recorte que passa continua com a observação; sem passar, não aparece.
 #[test]

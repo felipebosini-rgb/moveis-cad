@@ -121,6 +121,12 @@ pub fn info(ferramenta: Ferramenta, esquema: EsquemaMouse) -> InfoFerramenta {
             dica: "Clique na face que vai puxar e clique de novo, ou digite a distância e tecle Enter. Positivo vai no sentido do cursor; negativo, no contrário.",
             medida: "Distância",
         },
+        Ferramenta::Offset => InfoFerramenta {
+            id: "deslocar",
+            nome: "Contorno paralelo",
+            dica: "Clique na face e clique de novo, ou digite a distância e tecle Enter. Positivo vai para o lado do cursor; negativo, para o contrário.",
+            medida: "Distância",
+        },
         Ferramenta::Borracha => InfoFerramenta {
             id: "borracha",
             nome: "Borracha",
@@ -143,6 +149,7 @@ pub fn ferramenta_do_id(id: &str) -> Option<Ferramenta> {
         "circulo" => Ferramenta::Circulo,
         "borracha" => Ferramenta::Borracha,
         "empurrar" => Ferramenta::Puxar,
+        "deslocar" => Ferramenta::Offset,
         _ => return None,
     })
 }
@@ -222,6 +229,17 @@ mod testes {
             );
         }
         assert_eq!(ferramenta_do_id("parede"), None);
+    }
+
+    #[test]
+    fn deslocar_tem_o_id_da_paleta_e_a_medida_de_distancia() {
+        // O contorno paralelo (2C, parte D) é o botão "deslocar" da paleta, com a tecla F; a caixa diz "Distância".
+        assert_eq!(ferramenta_do_id("deslocar"), Some(Ferramenta::Offset));
+        let info = info(Ferramenta::Offset, EsquemaMouse::SketchUp);
+        assert_eq!(
+            (info.id, info.nome, info.medida),
+            ("deslocar", "Contorno paralelo", "Distância")
+        );
     }
 
     #[test]

@@ -52,12 +52,13 @@ use std::fmt;
 use std::time::Duration;
 
 use anyhow::anyhow;
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use sketchcraft::geom;
 use sketchcraft::model::{Id, Model, pairs};
 
 use crate::alvos::{AlvoRef, AlvosLivres};
 use crate::celulas;
+use crate::paralelo;
 use crate::seguro::{ErroLivre, ModeloLivre};
 
 /// O grupo onde se desenha: o id do grupo, ou `None` para a geometria solta (fora de grupo).
@@ -96,6 +97,9 @@ pub enum ErroDesenho {
     NadaParaApagar,
     /// Uma medida que não serve (NaN, infinito, raio não positivo, lados fora de 3 a 360, normal zero).
     Medida(&'static str),
+    /// Contorno paralelo que não cabe no contorno (etapa 2C, parte D): lados que se encontram, cruzamento ou menos de
+    /// três lados.
+    NaoCabe,
     /// O núcleo ou a porta recusou a alteração; o modelo continua como estava.
     Nucleo(ErroLivre),
 }
@@ -114,6 +118,7 @@ impl fmt::Display for ErroDesenho {
                 "não há nada para apagar: escolha uma aresta, uma face ou um componente"
             ),
             ErroDesenho::Medida(motivo) => write!(f, "{motivo}; nada foi desenhado"),
+            ErroDesenho::NaoCabe => write!(f, "Essa distância não cabe neste contorno."),
             // A mensagem do núcleo vem em inglês e tem os pontos do desenho: não se mostra.
             ErroDesenho::Nucleo(ErroLivre::Operacao(_)) => write!(
                 f,
@@ -862,6 +867,200 @@ fn proximo_id(modelo: &mut Model) -> anyhow::Result<Id> {
         .ok_or_else(|| anyhow!("sem id livre no modelo"))?;
     modelo.next_id = id;
     Ok(id)
+}
+
+// ----- contorno paralelo (etapa 2C, parte D) -------------------------------------------------------------------------
+
+/// Contorno paralelo de `face` (só o contorno externo; os furos não entram): o contorno deslocado `distancia` metros,
+/// para dentro se positiva e para fora se negativa. Grava com o mesmo caminho do retângulo (`contorno`), no grupo da
+/// face. Cada lado anda paralelo; cada canto é a interseção dos lados vizinhos. As arestas de uma curva ganham uma
+/// `curve` nova por curva de origem, para que apagar uma apague a curva inteira.
+///
+/// Recusa (`NaoCabe`) quando a distância não cabe no contorno (ver `paralelo.rs`). Distância menor que 0,01 mm não é
+/// desenho: recusa com `Medida`.
+pub fn contorno_paralelo(
+    m: &mut ModeloLivre,
+    face: Id,
+    distancia: f64,
+    prazo: Option<Duration>,
+) -> Result<Desenhado, ErroDesenho> {
+    if !distancia.is_finite() {
+        return Err(ErroDesenho::Medida(
+            "há uma medida que não é um número (NaN ou infinito)",
+        ));
+    }
+    if distancia.abs() < MENOR_MEDIDA_M {
+        return Err(ErroDesenho::Medida("a distância é menor que 0,01 mm"));
+    }
+    let (contexto, pontos_e_origens, curvas_de_entrada) = {
+        let modelo = m.modelo();
+        let f = modelo.faces.get(&face).ok_or_else(sem_face)?;
+        let contorno_entrada = modelo.pts(&f.outer);
+        let deslocado = deslocar_contorno(&contorno_entrada, distancia)?;
+        let curvas = curvas_das_arestas(modelo, &f.outer);
+        (f.group, deslocado, curvas)
+    };
+    conferir_grupo(m, contexto)?;
+    let curva_do_lado: Vec<Option<Id>> = pontos_e_origens
+        .origens
+        .iter()
+        .map(|k| curvas_de_entrada[*k])
+        .collect();
+    let pontos = pontos_e_origens.pontos;
+    operar_desenho(m, contexto, prazo, |modelo| {
+        let traco = contorno(modelo, &pontos)?;
+        // Meio de cada aresta nova: ela está sobre um lado do contorno deslocado (ou sobre um pedaço dele).
+        let meios: Vec<(Id, DVec3)> = traco
+            .nascidas
+            .iter()
+            .filter_map(|id| {
+                let e = modelo.edges.get(id)?;
+                Some((*id, (modelo.p(e.a) + modelo.p(e.b)) * 0.5))
+            })
+            .collect();
+        let mut curva_nova: BTreeMap<Id, Id> = BTreeMap::new();
+        for (id, meio) in meios {
+            let lado = (0..pontos.len()).find(|j| {
+                ponto_no_segmento(meio, pontos[*j], pontos[(*j + 1) % pontos.len()]).0
+                    < TOLERANCIA_DE_ARESTA_M
+            });
+            let Some(origem) = lado.and_then(|j| curva_do_lado[j]) else {
+                continue;
+            };
+            let curva = match curva_nova.get(&origem) {
+                Some(c) => *c,
+                None => {
+                    let c = proximo_id(modelo)?;
+                    curva_nova.insert(origem, c);
+                    c
+                }
+            };
+            if let Some(e) = modelo.edges.get_mut(&id) {
+                e.curve = Some(curva);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Os pontos do contorno paralelo de `face` (ver `contorno_paralelo`), em metros, na ordem dos lados. A prévia e a
+/// gravação usam esta mesma conta.
+pub fn pontos_do_contorno_paralelo(
+    m: &ModeloLivre,
+    face: Id,
+    distancia: f64,
+) -> Result<Vec<DVec3>, ErroDesenho> {
+    let modelo = m.modelo();
+    let f = modelo.faces.get(&face).ok_or_else(sem_face)?;
+    Ok(deslocar_contorno(&modelo.pts(&f.outer), distancia)?.pontos)
+}
+
+/// O mesmo que `pontos_do_contorno_paralelo`, para um contorno já tirado do modelo (`contorno`, na ordem dos lados, em
+/// metros). É o que a tela guarda ao pegar a face, para a prévia não refazer a cópia do modelo a cada movimento.
+pub fn pontos_do_contorno_paralelo_de(
+    contorno: &[DVec3],
+    distancia: f64,
+) -> Result<Vec<DVec3>, ErroDesenho> {
+    Ok(deslocar_contorno(contorno, distancia)?.pontos)
+}
+
+/// A distância de `ponto` ao contorno externo `contorno` (na ordem dos lados, metros), no plano dele: sem sinal, e se o
+/// ponto está dentro. `None` se o contorno não tem três pontos ou não tem plano.
+pub fn distancia_ao_contorno(contorno: &[DVec3], ponto: DVec3) -> Option<(f64, bool)> {
+    let n = contorno.len();
+    if n < 3 {
+        return None;
+    }
+    let normal = geom::newell(contorno);
+    if normal == DVec3::ZERO {
+        return None;
+    }
+    let (u, v) = geom::basis(normal);
+    let poli = geom::to2d(contorno, u, v);
+    let q = geom::to2d(&[ponto], u, v)[0];
+    let perto = (0..n)
+        .map(|i| distancia_2d_ao_segmento(q, poli[i], poli[(i + 1) % n]))
+        .fold(f64::INFINITY, f64::min);
+    perto.is_finite().then(|| (perto, geom::inside(q, &poli)))
+}
+
+/// Os pontos deslocados de um contorno, e o índice do lado de origem de cada um.
+struct Deslocado {
+    pontos: Vec<DVec3>,
+    origens: Vec<usize>,
+}
+
+/// A conta do contorno paralelo, no plano do contorno: o plano é o da normal de Newell, a origem é o primeiro vértice.
+fn deslocar_contorno(contorno: &[DVec3], distancia: f64) -> Result<Deslocado, ErroDesenho> {
+    if !distancia.is_finite() || !contorno.iter().all(|p| p.is_finite()) {
+        return Err(ErroDesenho::Medida(
+            "há uma medida que não é um número (NaN ou infinito)",
+        ));
+    }
+    if contorno.len() < 3 {
+        return Err(ErroDesenho::NaoCabe);
+    }
+    let normal = geom::newell(contorno);
+    if normal == DVec3::ZERO {
+        return Err(ErroDesenho::NaoCabe);
+    }
+    let (u, v) = geom::basis(normal);
+    let o = contorno[0];
+    let plano: Vec<DVec2> = contorno
+        .iter()
+        .map(|p| {
+            let r = *p - o;
+            DVec2::new(r.dot(u), r.dot(v))
+        })
+        .collect();
+    let saida = paralelo::deslocar(&plano, distancia).map_err(|_| ErroDesenho::NaoCabe)?;
+    // Um lado de até 1 µm não chega ao modelo: o núcleo solda as pontas dele, e o contorno gravado não seria o da
+    // prévia (um quadrado de 1 µm virava uma aresta perdida; um círculo de 360 lados, um de 60).
+    let n = saida.len();
+    if (0..n).any(|i| saida[i].0.distance(saida[(i + 1) % n].0) <= 2.0 * TOLERANCIA_DE_ARESTA_M) {
+        return Err(ErroDesenho::NaoCabe);
+    }
+    Ok(Deslocado {
+        pontos: saida.iter().map(|(q, _)| o + u * q.x + v * q.y).collect(),
+        origens: saida.iter().map(|(_, k)| *k).collect(),
+    })
+}
+
+/// A curva de cada lado do contorno (`contorno` são os ids dos vértices, na ordem), `None` nos lados retos.
+fn curvas_das_arestas(modelo: &Model, contorno: &[Id]) -> Vec<Option<Id>> {
+    let n = contorno.len();
+    let mut curva_de: HashMap<(Id, Id), Id> = HashMap::new();
+    for e in modelo.edges.values() {
+        if let Some(c) = e.curve {
+            curva_de.insert(chave(e.a, e.b), c);
+        }
+    }
+    (0..n)
+        .map(|k| {
+            curva_de
+                .get(&chave(contorno[k], contorno[(k + 1) % n]))
+                .copied()
+        })
+        .collect()
+}
+
+/// Distância de `q` ao segmento `a`-`b`, no plano (2D).
+fn distancia_2d_ao_segmento(q: DVec2, a: DVec2, b: DVec2) -> f64 {
+    let ab = b - a;
+    let len2 = ab.length_squared();
+    let t = if len2 == 0.0 {
+        0.0
+    } else {
+        ((q - a).dot(ab) / len2).clamp(0.0, 1.0)
+    };
+    q.distance(a + ab * t)
+}
+
+/// A face que não existe mais (o id não está no modelo).
+fn sem_face() -> ErroDesenho {
+    ErroDesenho::Nucleo(ErroLivre::Inconsistente(
+        "a face escolhida não existe mais".to_string(),
+    ))
 }
 
 // ----- auxiliares ----------------------------------------------------------------------------------------------

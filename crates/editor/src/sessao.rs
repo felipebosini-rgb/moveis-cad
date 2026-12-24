@@ -72,6 +72,9 @@ pub enum Ferramenta {
     /// No modo de edição (2C, parte C): puxa uma face para fora ou para dentro do modelo. Clique na face e clique de
     /// novo (ou digite a distância e tecle Enter). Só existe dentro do modo, como as de desenho.
     Puxar,
+    /// No modo de edição (2C, parte D): contorno paralelo da face (para dentro ou para fora), por clique ou digitado.
+    /// Clique na face e clique de novo (ou digite a distância e tecle Enter). Só existe dentro do modo.
+    Offset,
     /// Apaga arestas, faces ou componentes do modo de edição, por clique ou arrasto.
     Borracha,
 }
@@ -100,6 +103,7 @@ impl Ferramenta {
                 | Ferramenta::Circulo
                 | Ferramenta::Borracha
                 | Ferramenta::Puxar
+                | Ferramenta::Offset
         )
     }
 }
@@ -152,6 +156,7 @@ mod dados_do_projeto;
 mod decoracao;
 mod desenho_livre;
 mod edicao_livre;
+mod offset_livre;
 mod puxar_livre;
 pub use desenho_livre::ErroDesenhoLivre;
 pub use edicao_livre::ErroEdicaoLivre;
@@ -2029,6 +2034,7 @@ impl Sessao {
                 | Ferramenta::Retangulo
                 | Ferramenta::Circulo
                 | Ferramenta::Puxar
+                | Ferramenta::Offset
                 | Ferramenta::Borracha => AcaoCamera::Nada,
             };
         }
@@ -2099,6 +2105,7 @@ impl Sessao {
             | Ferramenta::Retangulo
             | Ferramenta::Circulo
             | Ferramenta::Puxar
+            | Ferramenta::Offset
             | Ferramenta::Borracha => {}
         }
         self.manter_o_contexto_da_edicao();
@@ -2119,6 +2126,7 @@ impl Sessao {
                     self.clicar_retangulo_ou_circulo((x, y))
                 }
                 Ferramenta::Puxar => self.clicar_puxar((x, y)),
+                Ferramenta::Offset => self.clicar_offset((x, y)),
                 Ferramenta::Borracha => {}
                 Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
             }
@@ -2150,6 +2158,7 @@ impl Sessao {
             | Ferramenta::Retangulo
             | Ferramenta::Circulo
             | Ferramenta::Puxar
+            | Ferramenta::Offset
             | Ferramenta::Borracha => {}
         }
         self.manter_o_contexto_da_edicao();
@@ -2718,10 +2727,10 @@ impl Sessao {
         // As ferramentas de desenho só existem dentro do modo de edição do modelo livre, e não num projeto só para
         // leitura: fora disso a troca não acontece e a mensagem diz por quê.
         if ferramenta.e_de_desenho() {
-            let verbo = if ferramenta == Ferramenta::Puxar {
-                "puxar"
-            } else {
-                "desenhar"
+            let verbo = match ferramenta {
+                Ferramenta::Puxar => "puxar",
+                Ferramenta::Offset => "fazer o contorno paralelo",
+                _ => "desenhar",
             };
             if self.edicao_livre.is_none() {
                 self.mensagem = format!("Entre num modelo livre (duplo clique) para {verbo}.");
@@ -2746,6 +2755,7 @@ impl Sessao {
             | Ferramenta::Retangulo
             | Ferramenta::Circulo
             | Ferramenta::Puxar
+            | Ferramenta::Offset
             | Ferramenta::Borracha => self.fita.desativar(),
         }
         // No modo, trocar de ferramenta zera a medida em andamento (ponto, trava, referência e caixa).

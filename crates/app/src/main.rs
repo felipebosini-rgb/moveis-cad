@@ -734,7 +734,10 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
         if botoes.esquerdo
             && !botoes.meio
             && !e.camera_arrastada
-            && e.projeto.sessao.ferramenta() == Ferramenta::Puxar
+            && matches!(
+                e.projeto.sessao.ferramenta(),
+                Ferramenta::Puxar | Ferramenta::Offset
+            )
         {
             e.projeto.sessao.arrastar_puxar(pos, LIMIAR_DE_ARRASTO * k);
             redesenhar(app, e);

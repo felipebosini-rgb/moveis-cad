@@ -273,7 +273,56 @@ impl Sessao {
             .is_some_and(|e| e.transformar.pegada.is_some())
     }
 
-    pub(crate) fn enter_mover(&mut self) {}
+    /// O Enter do Mover. Sem partida, pede o clique antes. Com a caixa vazia, vale como o clique no cursor. Com número,
+    /// é a distância na direção (ou no eixo travado) e grava. Zero e direção ausente têm frase própria.
+    pub(crate) fn enter_mover(&mut self) {
+        self.garantir_captura();
+        if !self.mover_tem_pegada() {
+            self.mensagem = "Clique no ponto de partida antes de digitar a distância.".to_owned();
+            return;
+        }
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return;
+        };
+        let Some(pegada) = e.transformar.pegada.as_deref() else {
+            return;
+        };
+        if e.caixa.vazia() {
+            // Sem número, o Enter é o clique no cursor (como no Puxar). Sem cursor ou captura, não há direção.
+            let (Some(pos), Some(captura)) = (e.cursor, e.captura) else {
+                self.mensagem = SEM_DIRECAO.to_owned();
+                return;
+            };
+            self.clicar_mover_com(pos, Some(captura));
+            return;
+        }
+        let mm = match e.caixa.valor_com_sinal_mm() {
+            Ok(mm) => mm,
+            Err(erro) => {
+                self.mensagem = erro.to_string();
+                return;
+            }
+        };
+        if mm.abs() < 1e-6 {
+            self.mensagem = DISTANCIA_ZERO.to_owned();
+            return;
+        }
+        let Some(delta) = delta_digitado(
+            &pecas,
+            pegada,
+            e.inferencia.trava,
+            e.captura.as_ref(),
+            e.cursor,
+            mm,
+        ) else {
+            self.mensagem = SEM_DIRECAO.to_owned();
+            return;
+        };
+        self.gravar_mover(delta);
+    }
 
     /// A prévia e o rodapé do Mover com a pegada. O cursor dá o deslocamento, e a caixa, se lê, manda (mesma conta do
     /// Enter). Os segmentos da `Previa` andam só nas pontas marcadas, e saem no mundo, em mm. Sem pegada, zera tudo.

@@ -497,3 +497,144 @@ fn gravar_o_mover_pelo_clique_e_um_passo_de_desfazer_nos_seis_arranjos() {
         assert_eq!(geometria_de(&s, id), depois, "{nome}: o refazer não voltou");
     }
 }
+
+/// Escolhe a caixa inteira: três cliques no topo (1, 2 e 3 vezes), como no contrato (18 alvos).
+fn escolher_tudo(s: &mut Sessao, id: Id<ObjetoLivre>) {
+    let topo = pixel_do_ponto(s, id, v(0.3, 0.28, 0.72));
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    s.fita_mover(topo.0, topo.1);
+    for k in 1..=3 {
+        s.clicar_na_edicao_livre(topo, Modificadores::default(), k);
+    }
+    assert_eq!(
+        s.escolhidos_livres().len(),
+        18,
+        "a caixa não ficou toda escolhida"
+    );
+}
+
+const SEM_DIRECAO_DO_MOVER: &str = "Aponte a direção antes de digitar a distância.";
+
+#[test]
+fn enter_sem_partida_pede_o_clique_e_a_caixa_fica() {
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        escolher_o_topo(&mut s, id);
+        s.definir_ferramenta(Ferramenta::Mover);
+        for c in "500".chars() {
+            s.fita_digitar(c);
+        }
+        s.enter_do_rodape();
+        assert!(
+            s.status()
+                .contains("Clique no ponto de partida antes de digitar a distância."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert_eq!(
+            s.caixa_de_medidas_livre(),
+            Some("500"),
+            "{nome}: o Enter sem partida limpou a caixa"
+        );
+        assert!(!s.mover_tem_pegada(), "{nome}: o Enter marcou uma partida");
+    }
+}
+
+#[test]
+fn enter_sem_direcao_recusa_e_a_pegada_e_a_caixa_ficam() {
+    // 7a do contrato: a partida é o próprio cursor (sem trava, sem direção): "500" não grava e a frase sai uma vez.
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        escolher_o_topo(&mut s, id);
+        let versao = s.versao_do_projeto();
+        let antes = geometria_de(&s, id);
+        let q = pegar_a_ponta_do_topo(&mut s, id);
+        s.fita_mover(q.0, q.1);
+        for c in "500".chars() {
+            s.fita_digitar(c);
+        }
+        s.enter_do_rodape();
+        assert_eq!(
+            s.status().matches(SEM_DIRECAO_DO_MOVER).count(),
+            1,
+            "{nome}: a frase de direção não aparece uma vez: {}",
+            s.status()
+        );
+        assert_eq!(
+            s.caixa_de_medidas_livre(),
+            Some("500"),
+            "{nome}: a caixa não ficou"
+        );
+        assert!(s.mover_tem_pegada(), "{nome}: a pegada saiu");
+        assert_eq!(s.versao_do_projeto(), versao, "{nome}: gravou");
+        assert_eq!(geometria_de(&s, id), antes, "{nome}: a geometria mudou");
+    }
+}
+
+#[test]
+fn enter_com_zero_nao_grava_e_medida_ilegivel_avisa() {
+    // 7b e 7e do contrato, com a caixa inteira escolhida e a partida na ponta (0; 0; 0,72), trava X.
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        escolher_tudo(&mut s, id);
+        let versao = s.versao_do_projeto();
+        let antes = geometria_de(&s, id);
+        pegar_a_ponta_do_topo(&mut s, id);
+        s.alternar_trava_na_edicao(EixoMundo::X);
+        let frente = pixel_do_ponto(&mut s, id, v(0.35, 0.0, 0.72));
+        s.fita_mover(frente.0, frente.1);
+        for c in "0".chars() {
+            s.fita_digitar(c);
+        }
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("A distância é zero: nada foi movido."),
+            "{nome}: zero não avisou: {}",
+            s.status()
+        );
+        assert!(s.mover_tem_pegada(), "{nome}: a pegada saiu no zero");
+        assert_eq!(s.versao_do_projeto(), versao, "{nome}: o zero gravou");
+        // A caixa com letra não se lê: rodapé "Medida não entendida.", e o Enter não grava.
+        s.fita_digitar('x');
+        assert!(
+            s.status().contains("Medida não entendida."),
+            "{nome}: a caixa ilegível não avisou: {}",
+            s.status()
+        );
+        s.enter_do_rodape();
+        assert_eq!(
+            s.versao_do_projeto(),
+            versao,
+            "{nome}: a caixa ilegível gravou"
+        );
+        assert_eq!(geometria_de(&s, id), antes, "{nome}: a geometria mudou");
+        assert!(
+            s.mover_tem_pegada(),
+            "{nome}: a pegada saiu na caixa ilegível"
+        );
+    }
+}
+
+#[test]
+fn enter_com_a_caixa_vazia_vale_como_o_clique_no_cursor() {
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        escolher_o_topo(&mut s, id);
+        let versao = s.versao_do_projeto();
+        pegar_a_ponta_do_topo(&mut s, id);
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        let destino = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.82));
+        s.fita_mover(destino.0, destino.1);
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("Movido 100 mm."),
+            "{nome}: o Enter com a caixa vazia não moveu: {}",
+            s.status()
+        );
+        assert_eq!(
+            s.versao_do_projeto(),
+            versao + 1,
+            "{nome}: não foi um passo"
+        );
+    }
+}

@@ -297,7 +297,10 @@ export component Janela inherits Window {
     in property <color> livre-marca-cor;
     in property <string> livre-marca-rotulo;
     in property <bool> livre-marca-rotulo-a-esquerda;
+    // Há linha-guia ou ponto-guia para o botão "Apagar guias" (ver `Sessao::tem_guias_livres`).
+    in property <bool> livre-tem-guias;
     callback concluir-edicao-livre();
+    callback apagar-guias();
     in property <bool> pode-editar-movel;
     in property <image> elevacao-textura;
     in property <[string]> elevacao-trechos;
@@ -1423,14 +1426,22 @@ export component Janela inherits Window {
                                 clicado => { root.escolher-ferramenta("fita"); }
                             }
                             Ferr {
+                                icone: @image-url("../icones/apagar-guias.svg");
+                                titulo: root.livre-editando ? "Apagar guias" : "Apagar guias: dentro de um modelo livre";
+                                ativa: false;
+                                habilitada: !root.modo-planta && root.livre-editando && root.livre-tem-guias;
+                                sem-em-breve: true;
+                                clicado => { root.apagar-guias(); }
+                            }
+                        }
+                        Row {
+                            Ferr {
                                 icone: @image-url("../icones/cota.svg");
                                 titulo: "Cota (D)";
                                 ativa: root.aceso(12, "cota");
                                 habilitada: root.hab(12, false);
                                 clicado => { root.clicar-ferr("cota", 12); }
                             }
-                        }
-                        Row {
                             Ferr {
                                 icone: @image-url("../icones/texto.svg");
                                 titulo: "Texto (X)";

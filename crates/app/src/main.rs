@@ -2049,6 +2049,10 @@ fn main() {
         e.projeto.sessao.sair_da_edicao_livre();
         redesenhar(&app, e);
     });
+    ligar!(on_apagar_guias, |app, e| {
+        e.projeto.sessao.apagar_guias_livres();
+        redesenhar(&app, e);
+    });
     ligar!(on_concluir_edicao, |app, e| {
         e.elevacao.sair(&mut e.projeto.sessao);
         depois_da_edicao(&app, e);
@@ -3707,6 +3711,17 @@ mod testes {
         let mut s = Sessao::nova();
         s.inserir_modelo_livre().expect("inserir");
         assert_eq!(legenda_da_selecao(&s), "1 modelo livre selecionado");
+    }
+
+    /// O botão "Apagar guias" da tela chama o callback `apagar-guias`, e o `main.rs` o liga ao comando.
+    #[test]
+    fn apagar_guias_do_botao_chega_ao_comando() {
+        let principal = include_str!("../ui/principal.slint");
+        let codigo = include_str!("main.rs");
+        assert!(principal.contains("callback apagar-guias();"));
+        assert!(principal.contains("root.apagar-guias();"));
+        assert!(principal.contains("in property <bool> livre-tem-guias;"));
+        assert!(codigo.contains("ligar!(on_apagar_guias"));
     }
 
     /// B2: todo overlay da raiz do `principal.slint` (uma linha `    if <tela>: Tela/Painel/Dialogo`) tem de estar na

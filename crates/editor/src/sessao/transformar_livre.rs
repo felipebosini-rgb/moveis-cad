@@ -314,7 +314,9 @@ impl Sessao {
                 self.mensagem = COPIA_REPETIDA.to_owned();
                 false
             }
-            Ok(Some(Copiado { alvos: nascidos, .. })) => {
+            Ok(Some(Copiado {
+                alvos: nascidos, ..
+            })) => {
                 // A gravação já largou o estado pelo `Default` (a cópia se desliga): a escolha nova entra depois.
                 if let Some(e) = self.edicao_livre.as_mut() {
                     e.transformar = Default::default();
@@ -335,11 +337,17 @@ impl Sessao {
         let Some(e) = self.edicao_livre.as_ref() else {
             return String::new();
         };
+        let copia = e.transformar.copia;
         let proximo = "Clique no destino, ou digite a distância e tecle Enter. Esc cancela.";
-        match (e.transformar.pegada.is_some(), e.desenho.medidas.as_deref()) {
+        let texto = match (e.transformar.pegada.is_some(), e.desenho.medidas.as_deref()) {
+            (false, _) if copia && e.escolhidos.is_empty() => {
+                "Copiar: clique no que quer copiar. O ponto do clique é a partida. Esc sai."
+                    .to_owned()
+            }
             (false, _) if e.escolhidos.is_empty() => {
                 "Clique no que quer mover: o ponto do clique é a partida. Esc sai.".to_owned()
             }
+            (false, _) if copia => "Copiar: clique no ponto de partida. Esc sai.".to_owned(),
             (false, _) => "Clique no ponto de partida. Esc sai.".to_owned(),
             (true, Some(medidas))
                 if self.mensagem.trim_end_matches('.') == medidas.trim_end_matches('.') =>
@@ -352,7 +360,14 @@ impl Sessao {
                 format!("{medidas}{ponto} {proximo}")
             }
             (true, None) => proximo.to_owned(),
-        }
+        };
+        // Cada frase diz o que o Ctrl faz a seguir: copiar, ou mover de volta com a cópia ligada.
+        let ctrl = if copia {
+            "Ctrl: mover."
+        } else {
+            "Ctrl: copiar."
+        };
+        format!("{texto} {ctrl}")
     }
 
     /// Se o Mover tem a partida marcada (a pegada), à espera do destino.
@@ -433,13 +448,16 @@ impl Sessao {
             return;
         };
         let captura = e.captura;
+        // Com a cópia, o original não estica: só os segmentos com as duas pontas marcadas aparecem [P2].
+        let copia = e.transformar.copia;
+        let verbo = if copia { "Copiar" } else { "Mover" };
         let do_cursor = captura
             .as_ref()
             .map_or(DVec3::ZERO, |c| delta_do_cursor(pegada.partida, c));
         let (delta, medidas) = if e.caixa.vazia() {
             (
                 do_cursor,
-                format!("Mover: {}", formatar_mm(do_cursor.length() * 1000.0)),
+                format!("{verbo}: {}", formatar_mm(do_cursor.length() * 1000.0)),
             )
         } else {
             match e.caixa.valor_com_sinal_mm() {
@@ -451,7 +469,7 @@ impl Sessao {
                     e.cursor,
                     mm,
                 ) {
-                    Some(d) => (d, format!("Mover: {}", formatar_mm(d.length() * 1000.0))),
+                    Some(d) => (d, format!("{verbo}: {}", formatar_mm(d.length() * 1000.0))),
                     None => (do_cursor, SEM_DIRECAO.to_owned()),
                 },
                 Err(_) => (do_cursor, "Medida não entendida.".to_owned()),
@@ -460,6 +478,9 @@ impl Sessao {
         let t = pecas.transformacao;
         let mut linhas = Vec::with_capacity(pegada.previa.segmentos.len());
         for ([a, b], [anda_a, anda_b]) in &pegada.previa.segmentos {
+            if copia && !(*anda_a && *anda_b) {
+                continue;
+            }
             let pa = if *anda_a { *a + delta } else { *a };
             let pb = if *anda_b { *b + delta } else { *b };
             linhas.push(vista3d::Linha3d {

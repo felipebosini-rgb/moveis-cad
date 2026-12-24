@@ -164,7 +164,8 @@ pub fn escrever_resumo_com_gcode(d: &DadosDoResumo<'_>, gcode: Option<&ResumoGco
     let _ = writeln!(
         t,
         "Perfil: {} (formato versão {})",
-        d.perfil.identificacao.nome, d.perfil.versao_formato
+        d.perfil.identificacao.nome,
+        d.perfil.versao_necessaria()
     );
     let _ = writeln!(t, "SHA-256 do perfil: {}", sha256_do_perfil(d.perfil));
     let _ = writeln!(t, "Versão do motor: {VERSAO_MOTOR}");

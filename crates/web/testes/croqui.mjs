@@ -1554,7 +1554,7 @@ await bloco('T1 corrigir medida e o arquivo', async (contexto, erros) => {
   await capturar(pagina, 'croqui-painel-medida.png');
   await digitarNoTeclado(pagina, '3250');
   await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
-  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+  await fecharProximaMedida(pagina);
   const depois = await valoresDasCotas(pagina);
   confere(depois.includes('3250'), `(b) a cota lê 3250 depois de corrigir (${JSON.stringify(depois)})`);
   const projeto = await exportarProjeto(pagina);
@@ -1576,12 +1576,12 @@ await bloco('T1 travada não muda ao corrigir outra', async (contexto, erros) =>
   await abrirCota(pagina, horizontal);
   await digitarNoTeclado(pagina, '3250');
   await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
-  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+  await fecharProximaMedida(pagina);
   // A cota corrigida (3250) ficou travada: a outra cota muda sem ela mudar.
   await abrirCota(pagina, vertical);
   await digitarNoTeclado(pagina, '2500');
   await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
-  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+  await fecharProximaMedida(pagina);
   const valores = await valoresDasCotas(pagina);
   confere(valores.includes('3250') && valores.includes('2500'), `(c) a travada (3250) não muda quando a outra vira 2500 (${JSON.stringify(valores)})`);
 });
@@ -1594,7 +1594,7 @@ await bloco('T1 travas que não fecham', async (contexto, erros) => {
   await abrirCota(pagina, alvo);
   await digitarNoTeclado(pagina, '3250');
   await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
-  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+  await fecharProximaMedida(pagina);
   // A cota corrigida (3250) fica travada, e a oposta (a mesma parede) também lê 3250. Corrigir a oposta
   // para 2000 não fecha com a trava: a recusa aparece no painel e nada muda.
   const antes = await valoresDasCotas(pagina);
@@ -1646,7 +1646,7 @@ await bloco('T1 obra com móveis pergunta antes', async (contexto, erros) => {
   confere(JSON.stringify(await valoresDasCotas(pagina)) === JSON.stringify(valoresAntes) && (await pagina.locator('.painel-pergunta').count()) === 0, '(e) "Voltar" não muda nada e volta ao campo');
   await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
   await pagina.getByRole('button', { name: 'Aplicar assim mesmo', exact: true }).click();
-  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+  await fecharProximaMedida(pagina);
   const depois = await exportarProjeto(pagina);
   confere(!isDeepStrictEqual(antes, depois), '(e) "Aplicar assim mesmo" muda o projeto');
   confere(Object.keys(depois.niveis ?? {}).length === Object.keys(antes.niveis ?? {}).length, '(e) a obra sem nível não ganha nível novo');
@@ -1740,7 +1740,7 @@ await bloco('T1 desfazer e refazer: um passo por ação', async (contexto, erros
   await abrirCota(pagina, original[0]);
   await digitarNoTeclado(pagina, '3250');
   await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
-  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+  await fecharProximaMedida(pagina);
   const corrigida = await valoresDasCotas(pagina);
   confere(corrigida.includes('3250'), '(h) a correção aparece');
   await pagina.getByRole('button', { name: /^Desfazer/ }).click();
@@ -1779,7 +1779,7 @@ await bloco('T1 teclado físico', async (contexto, erros) => {
   const [valor] = await valoresDasCotas(pagina);
   await abrirCota(pagina, valor);
   for (const tecla of ['3', '2', '5', '0', 'Enter']) await pagina.keyboard.press(tecla);
-  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+  await fecharProximaMedida(pagina);
   confere((await valoresDasCotas(pagina)).includes('3250'), '(j) digitar 3250 e Enter aplica pelo teclado físico');
   const [outra] = await valoresDasCotas(pagina);
   await abrirCota(pagina, outra);
@@ -1837,11 +1837,11 @@ await bloco('T1 sala em L salva e reaberta', async (contexto, erros) => {
   await abrirCota(pagina, primeira);
   await digitarNoTeclado(pagina, String(Number(primeira) - 300));
   await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
-  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+  await fecharProximaMedida(pagina);
   await abrirCota(pagina, segunda);
   await digitarNoTeclado(pagina, String(Number(segunda) - 200));
   await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
-  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+  await fecharProximaMedida(pagina);
   const antes = await valoresDasCotas(pagina);
   await capturar(pagina, 'croqui-l-pronta.png');
   await pagina.getByRole('button', { name: /^Salvar/ }).click();
@@ -2144,7 +2144,7 @@ await bloco('C1 obra do desktop sem nível e sem traço (10)', async (contexto, 
   if ((await pagina.locator('.painel-pergunta').count()) > 0) {
     await pagina.getByRole('button', { name: 'Aplicar assim mesmo', exact: true }).click();
   }
-  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+  await fecharProximaMedida(pagina);
   const depois = await exportarProjeto(pagina);
   confere(!isDeepStrictEqual(antes, depois), '(10) a correção grava na obra sem nível');
   confere(semNivel(depois), '(10) o exportado não ganha nível novo');
@@ -2196,7 +2196,7 @@ await bloco('C1 a caixa de trava só aparece onde se pode travar (13)', async (c
   confere((await pagina.getByRole('button', { name: 'Travar', exact: true }).count()) === 0, '(13) cota livre não tem o botão "Travar"');
   await digitarNoTeclado(pagina, valor);
   await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
-  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+  await fecharProximaMedida(pagina);
   confere((await pagina.locator('g.cota.cota-travada').count()) >= 1, '(13) aplicar o mesmo valor com a caixa marcada trava a medida');
   confere(!(await esperarAvisoDaFolha(pagina, 'já é essa', 1_000)), '(13) sem "já é essa"');
   await abrirCota(pagina, valor);
@@ -2385,13 +2385,27 @@ async function ampliar(pagina) {
   ]);
 }
 
+// Depois de "Aplicar" com a trava marcada, o app já abre a próxima medida (P0). Os blocos anteriores ao P0 conferem
+// só a medida que corrigiram: fecham a próxima com "Cancelar". Pergunta ou erro no painel não é fechado aqui.
+async function fecharProximaMedida(pagina) {
+  await pagina.waitForTimeout(300);
+  const painel = pagina.locator('section[aria-label="Corrigir medida"]');
+  const aberto = (await painel.count()) > 0;
+  const comErro = aberto && (await painel.locator('[role=alert]').count()) > 0;
+  const perguntando = (await pagina.locator('.painel-pergunta').count()) > 0;
+  if (aberto && !comErro && !perguntando) {
+    await painel.getByRole('button', { name: 'Cancelar', exact: true }).click().catch(() => {});
+  }
+  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+}
+
 // Aplica o que está no painel de medida; se a previsão pergunta, confirma com "Aplicar assim mesmo".
 async function aplicarMedida(pagina) {
   await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
   if ((await pagina.locator('.painel-pergunta').count()) > 0) {
     await pagina.getByRole('button', { name: 'Aplicar assim mesmo', exact: true }).click();
   }
-  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+  await fecharProximaMedida(pagina);
   await pagina.waitForTimeout(300);
 }
 
@@ -2431,6 +2445,8 @@ await bloco('C2 D3: corrigir com a planta ampliada não mexe na câmera', async 
   await abrirCota(pagina, valor);
   const atual = Number(valor.replace(/\s.*$/, '').replace(',', '.'));
   await digitarNoTeclado(pagina, String(atual + 1000));
+  // A próxima medida pode mexer na câmera (P0): aqui se mede só a correção, então a trava fica desmarcada.
+  await pagina.getByRole('checkbox', { name: 'Travar esta medida' }).uncheck();
   await aplicarMedida(pagina);
   const depois = await transformacaoDaCamera(pagina);
   confere((await valoresDasCotas(pagina)).includes(String(atual + 1000)), '(D3) a correção aplicou');
@@ -3194,6 +3210,445 @@ await bloco('C1 reforço da divisória, na mesma linha, não a apaga', async (co
   confere((await pagina.locator('section[aria-label="Confirmar apagar"]').count()) === 0, '(C1) o reforço não abre a pergunta de apagar');
   const depois = await exportarProjeto(pagina);
   confere(Boolean(divisoria) && Boolean(depois.paredes[divisoria[0]]), '(C1) a divisória reforçada continua no projeto, com o mesmo id');
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// P0 (croqui): a situação de cada cota (estimada, calculada, conferida), o contador "Faltam N medidas", a
+// próxima medida que abre sozinha depois de confirmar (com "Cancelar" para parar) e a medida que sai da folha.
+//  (1) estimada, calculada e contador; (2) confirmar abre a próxima, e desfazer; (3) sem travar não pula;
+//  (4) dois cômodos: acaba um antes de ir ao outro; (5) próxima fora da folha; (6) contador: tamanho, lugar,
+//  toque e só leitura, nas duas orientações.
+// ---------------------------------------------------------------------------------------------------------
+
+// A situação de cada cota da folha, na ordem da folha: classes, posição do texto (px) e x em mm.
+async function situacoesDasCotas(pagina) {
+  const cam = await camera(pagina);
+  const itens = await pagina.$$eval('g.cotas g.cota', (els) =>
+    els.map((e) => {
+      const texto = e.querySelector('text.cota-valor') ?? e;
+      const r = texto.getBoundingClientRect();
+      return { classe: e.getAttribute('class') ?? '', x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    }),
+  );
+  return itens.map((i, indice) => ({
+    indice,
+    estimada: i.classe.includes('cota-estimada'),
+    calculada: i.classe.includes('cota-calculada'),
+    travada: i.classe.includes('cota-travada'),
+    emEdicao: i.classe.includes('cota-edicao'),
+    x: i.x,
+    y: i.y,
+    xmm: (i.x - cam.esquerda - cam.e) / cam.a,
+  }));
+}
+
+// De que lado da divisória (x = 0, em mm) fica a cota: a da esquerda, a da direita, ou o meio (a própria divisória).
+const ladoDaCota = (xmm) => (xmm < -500 ? 'esq' : xmm > 500 ? 'dir' : 'meio');
+
+// O contador da folha: o texto e se o botão está desligado; `null` se a folha não tem contador.
+async function contadorDaFolha(pagina) {
+  const botao = pagina.locator('button.contador-medidas');
+  if ((await botao.count()) === 0) return null;
+  return { texto: (await botao.innerText()).trim(), desligado: await botao.isDisabled() };
+}
+
+// Espera o contador mostrar `texto`; devolve se mostra.
+async function esperarContador(pagina, texto, limiteMs = 5_000) {
+  await pagina.waitForFunction((t) => document.querySelector('button.contador-medidas')?.textContent.trim() === t, texto, { timeout: limiteMs }).catch(() => {});
+  return (await contadorDaFolha(pagina))?.texto === texto;
+}
+
+const painelDeMedida = (pagina) => pagina.locator('section[aria-label="Corrigir medida"]');
+
+// Uma caixa (px) dentro da folha (com 1 px de folga), e duas caixas que se cruzam.
+const dentroDaFolha = (caixa, folha) =>
+  caixa.x >= folha.x - 1 && caixa.y >= folha.y - 1 && caixa.x + caixa.width <= folha.x + folha.width + 1 && caixa.y + caixa.height <= folha.y + folha.height + 1;
+const sobrepoe = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+await bloco('P0 estimada, calculada e contador', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'P0-estimada');
+  await salaComDivisoria(pagina, { divisoria: false });
+  const inicio = await situacoesDasCotas(pagina);
+  confere(inicio.length === 4 && inicio.every((c) => c.estimada), `P0 a sala de 4 x 3 m tem 4 cotas, todas estimadas (${inicio.length}, ${inicio.filter((c) => c.estimada).length} estimadas)`);
+  const estilo = await pagina.$eval('g.cota.cota-estimada', (e) => {
+    const linha = getComputedStyle(e.querySelector('.cota-linha'));
+    const valor = getComputedStyle(e.querySelector('.cota-valor'));
+    return { traco: linha.stroke, tracejado: linha.strokeDasharray, texto: valor.fill };
+  });
+  confere(estilo.traco === 'rgb(107, 107, 102)' && estilo.texto === 'rgb(107, 107, 102)', `P0 a estimada sai em cinza (traço ${estilo.traco}, texto ${estilo.texto})`);
+  confere(estilo.tracejado === 'none', `P0 a estimada sai em linha cheia (stroke-dasharray ${estilo.tracejado})`);
+  confere(JSON.stringify(await contadorDaFolha(pagina)) === JSON.stringify({ texto: 'Faltam 4 medidas', desligado: false }), 'P0 o contador diz "Faltam 4 medidas" e está ligado');
+  await capturar(pagina, 'p0-estimadas.png');
+  // Confirma uma com o valor que está lá: a oposta fica calculada, e sobram duas estimadas.
+  const [valor] = await valoresDasCotas(pagina);
+  await abrirCota(pagina, valor);
+  await aplicarMedida(pagina);
+  const depois = await situacoesDasCotas(pagina);
+  const conta = (campo) => depois.filter((c) => c[campo]).length;
+  confere(conta('travada') === 1 && conta('calculada') === 1 && conta('estimada') === 2, `P0 confirmada uma: 1 conferida, 1 calculada e 2 estimadas (${conta('travada')}, ${conta('calculada')}, ${conta('estimada')})`);
+  confere(await esperarContador(pagina, 'Faltam 2 medidas'), 'P0 confirmada uma: o contador diz "Faltam 2 medidas"');
+});
+
+await bloco('P0 confirmar abre a próxima, e desfazer volta', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'P0-proxima');
+  await salaComDivisoria(pagina, { divisoria: false });
+  const [primeira] = await valoresDasCotas(pagina);
+  await abrirCota(pagina, primeira);
+  await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
+  await pagina.waitForSelector('g.cotas g.cota.cota-edicao', { timeout: 5_000 });
+  const depois = await situacoesDasCotas(pagina);
+  const proxima = depois.find((c) => c.emEdicao);
+  confere((await painelDeMedida(pagina).count()) === 1 && proxima !== undefined && proxima.indice !== 0 && proxima.estimada, `P0 confirmar abre a próxima: o painel segue com outra cota estimada (cota ${proxima?.indice})`);
+  confere(depois[0].travada, 'P0 a cota confirmada ficou conferida');
+  confere(depois.filter((c) => c.calculada).length === 1 && depois.filter((c) => c.estimada).length === 2, 'P0 na próxima: 1 calculada e 2 estimadas');
+  confere(await esperarContador(pagina, 'Faltam 2 medidas'), 'P0 na próxima: o contador diz "Faltam 2 medidas"');
+  await capturar(pagina, 'p0-conferida-calculada-proxima.png');
+  // Confirma a segunda: não há próxima, o painel fecha, e a faixa e o contador dizem que acabou. A próxima abriu
+  // sozinha: o "Aplicar" espera 600 ms (um toque antes de 500 ms não vale, P0).
+  await pagina.waitForTimeout(600);
+  await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
+  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+  confere((await painelDeMedida(pagina).count()) === 0, 'P0 confirmar a última: o painel fecha, sem próxima');
+  confere(await esperarAvisoDaFolha(pagina, 'Todas as medidas foram conferidas.'), 'P0 confirmar a última: a faixa diz "Todas as medidas foram conferidas."');
+  confere(await esperarContador(pagina, 'Medidas conferidas'), 'P0 confirmar a última: o contador diz "Medidas conferidas"');
+  confere((await contadorDaFolha(pagina))?.desligado === true, 'P0 com tudo conferido, o contador fica desligado');
+  await capturar(pagina, 'p0-tudo-conferido.png');
+  // Desfazer é um passo só: a segunda confirmação volta de uma vez.
+  await pagina.getByRole('button', { name: /^Desfazer/ }).click();
+  confere(await esperarContador(pagina, 'Faltam 2 medidas'), 'P0 desfazer volta a "Faltam 2 medidas" (um passo só)');
+});
+
+await bloco('P0 sem travar não pula', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'P0-sem-travar');
+  await salaComDivisoria(pagina, { divisoria: false });
+  const antes = await contadorDaFolha(pagina);
+  const [valor] = await valoresDasCotas(pagina);
+  await abrirCota(pagina, valor);
+  await pagina.getByRole('checkbox', { name: 'Travar esta medida' }).uncheck();
+  await digitarNoTeclado(pagina, '3250');
+  await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
+  await pagina.waitForTimeout(400);
+  confere((await painelDeMedida(pagina).count()) === 0, 'P0 sem travar: o painel fecha e a próxima não abre');
+  confere(JSON.stringify(await contadorDaFolha(pagina)) === JSON.stringify(antes), `P0 sem travar: o contador não muda (${JSON.stringify(antes)})`);
+  confere((await valoresDasCotas(pagina)).includes('3250'), 'P0 sem travar: a medida mudou para 3250');
+  confere((await situacoesDasCotas(pagina)).filter((c) => c.estimada).length === 4, 'P0 sem travar: as quatro continuam estimadas');
+});
+
+await bloco('P0 dois cômodos: acaba um cômodo antes de ir ao outro', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'P0-dois-comodos');
+  await salaComDivisoria(pagina, { divisoria: true });
+  const inicial = await situacoesDasCotas(pagina);
+  const primeira = inicial.find((c) => c.estimada && ladoDaCota(c.xmm) === 'esq');
+  confere(primeira !== undefined, 'P0 dois cômodos: a sala tem uma cota estimada no cômodo da esquerda');
+  if (!primeira) return;
+  await tocarPx(pagina, primeira.x, primeira.y);
+  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { timeout: 5_000 });
+  const lados = [];
+  let trocas = 0;
+  let pendenteAoTrocar = false;
+  let anterior = null;
+  for (let passo = 0; passo < 20; passo++) {
+    if ((await painelDeMedida(pagina).count()) === 0) break;
+    const cotas = await situacoesDasCotas(pagina);
+    const atual = cotas.find((c) => c.emEdicao);
+    if (!atual) break;
+    const lado = ladoDaCota(atual.xmm);
+    if (lado !== 'meio') {
+      if (anterior !== null && lado !== anterior) {
+        trocas++;
+        if (cotas.some((c) => c.estimada && ladoDaCota(c.xmm) === anterior)) pendenteAoTrocar = true;
+      }
+      anterior = lado;
+    }
+    lados.push(lado);
+    // Cada próxima abriu sozinha: o "Aplicar" espera 600 ms (P0).
+    await pagina.waitForTimeout(600);
+    await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
+    await pagina.waitForTimeout(400);
+  }
+  confere(trocas === 1 && !pendenteAoTrocar && lados.includes('esq') && lados.includes('dir'), `P0 dois cômodos: a próxima fica no cômodo até acabar (lados ${lados.join(' ')}; trocas ${trocas}; saiu com pendência: ${pendenteAoTrocar})`);
+  confere((await painelDeMedida(pagina).count()) === 0, 'P0 dois cômodos: ao confirmar a última, o painel fecha');
+  confere(await esperarContador(pagina, 'Medidas conferidas'), 'P0 dois cômodos: no fim, o contador diz "Medidas conferidas"');
+});
+
+// Bloco 5 do P0: a próxima medida que sai da folha. Roda deitada (1180 x 820) e em pé (820 x 1180): nas duas, a
+// cota em edição fica inteira na folha e o valor não cruza o painel.
+async function proximaForaDaFolha(contexto, erros, { largura, altura, nome, captura }) {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setViewportSize({ width: largura, height: altura });
+  await pagina.waitForTimeout(300);
+  await novoProjeto(pagina, nome);
+  await salaComDivisoria(pagina, { divisoria: false });
+  await ampliar(pagina);
+  await pagina.waitForTimeout(300);
+  // Com o zoom, a folha mostra só o miolo da sala: as cotas dos lados ficam fora dela. Tenta cada cota estimada
+  // (a que o toque não abre o painel é pulada). Confirma uma; se a próxima não sai da folha, cancela a próxima,
+  // desfaz a confirmação e tenta a seguinte: a folha volta ao ponto de partida, e a câmera só muda quando a
+  // próxima não cabe.
+  let reenquadrou = false;
+  const estimadas = (await situacoesDasCotas(pagina)).filter((c) => c.estimada);
+  for (const cota of estimadas) {
+    await tocarPx(pagina, cota.x, cota.y);
+    const abriu = await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { timeout: 3_000 }).then(() => true, () => false);
+    if (!abriu) continue;
+    const antes = await transformacaoDaCamera(pagina);
+    await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
+    await pagina.waitForTimeout(500);
+    const depois = await transformacaoDaCamera(pagina);
+    console.log(`  P0 fora da folha: a cota ${cota.indice} confirmada, a câmera ${depois === antes ? 'não mudou' : 'mudou'}`);
+    if (depois !== antes && (await painelDeMedida(pagina).count()) > 0) {
+      reenquadrou = true;
+      const folha = await pagina.locator('svg.folha').boundingBox();
+      const caixa = await pagina.locator('g.cota.cota-edicao').first().boundingBox();
+      const painel = await painelDeMedida(pagina).boundingBox();
+      confere(caixa !== null && folha !== null && dentroDaFolha(caixa, folha), `P0 a próxima, que estava fora, aparece inteira na folha (${JSON.stringify(caixa)} em ${JSON.stringify(folha)})`);
+      // O que se lê e se toca é o valor. O traço da cota pode passar debaixo do painel (ele é mais comprido que a
+      // parte da folha que sobra ao lado): o que o teste exige é que o valor não fique debaixo dele.
+      const valor = await pagina.locator('g.cota.cota-edicao text.cota-valor').first().boundingBox();
+      confere(valor !== null && painel !== null && !sobrepoe(valor, painel), `P0 o painel não cobre o valor da cota em edição (valor ${JSON.stringify(valor)}, painel ${JSON.stringify(painel)})`);
+      await capturar(pagina, captura);
+      break;
+    }
+    if ((await painelDeMedida(pagina).count()) > 0) {
+      await painelDeMedida(pagina).getByRole('button', { name: 'Cancelar', exact: true }).click();
+      await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+    }
+    await pagina.getByRole('button', { name: /^Desfazer/ }).click();
+    await pagina.waitForTimeout(300);
+  }
+  confere(reenquadrou, `P0 ${largura} x ${altura}: a próxima saiu da folha e a câmera mudou (o caso foi exercido)`);
+}
+
+await bloco('P0 próxima fora da folha: a câmera a traz, e o painel não a cobre', (contexto, erros) =>
+  proximaForaDaFolha(contexto, erros, { largura: 1180, altura: 820, nome: 'P0-fora-da-folha', captura: 'p0-proxima-fora-da-folha.png' }),
+);
+await bloco('P0 próxima fora da folha em pé: a cota inteira na folha, o valor fora do painel', (contexto, erros) =>
+  proximaForaDaFolha(contexto, erros, { largura: 820, altura: 1180, nome: 'P0-fora-em-pe', captura: 'p0-proxima-em-pe.png' }),
+);
+
+await bloco('P0 contador: tamanho, lugar, toque e só leitura', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'P0-contador');
+  await salaComDivisoria(pagina, { divisoria: false });
+  for (const [rotulo, largura, altura] of [['1180 x 820', 1180, 820], ['820 x 1180 (em pé)', 820, 1180]]) {
+    await pagina.setViewportSize({ width: largura, height: altura });
+    await pagina.waitForTimeout(300);
+    await ajustar(pagina);
+    await pagina.waitForTimeout(300);
+    const botao = await pagina.locator('button.contador-medidas').boundingBox();
+    confere(botao !== null && botao.height >= 44, `P0 contador ${rotulo}: tem 44 px ou mais de altura (${botao?.height.toFixed(0)})`);
+    if (largura === 820) await capturar(pagina, 'p0-retrato-contador.png');
+    const estimadas = (await situacoesDasCotas(pagina)).filter((c) => c.estimada);
+    const ultima = estimadas[estimadas.length - 1];
+    await tocarPx(pagina, ultima.x, ultima.y);
+    await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { timeout: 5_000 });
+    const painel = await painelDeMedida(pagina).boundingBox();
+    const botaoComPainel = await pagina.locator('button.contador-medidas').boundingBox();
+    confere(botaoComPainel !== null && painel !== null && !sobrepoe(botaoComPainel, painel), `P0 contador ${rotulo}: não cruza o painel aberto (contador ${JSON.stringify(botaoComPainel)}, painel ${JSON.stringify(painel)})`);
+    await pagina.getByRole('button', { name: 'Cancelar', exact: true }).click();
+    await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+    const primeira = (await situacoesDasCotas(pagina)).find((c) => c.estimada);
+    await pagina.locator('button.contador-medidas').click();
+    await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { timeout: 5_000 });
+    const emEdicao = (await situacoesDasCotas(pagina)).find((c) => c.emEdicao);
+    confere(primeira !== undefined && emEdicao?.indice === primeira.indice, `P0 contador ${rotulo}: tocar nele abre a primeira que falta (cota ${emEdicao?.indice}, esperada ${primeira?.indice})`);
+    await pagina.getByRole('button', { name: 'Cancelar', exact: true }).click();
+    await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 }).catch(() => {});
+  }
+  // O contador abre a primeira que falta e tira o foco de si: o teclado físico digita no painel, e o Enter aplica.
+  // Sem tirar o foco, o Enter clicaria no contador de novo e apagaria o que foi digitado.
+  await pagina.locator('button.contador-medidas').click();
+  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { timeout: 5_000 });
+  await pagina.keyboard.type('3250');
+  await pagina.keyboard.press('Enter');
+  await pagina.waitForTimeout(300);
+  confere((await valoresDasCotas(pagina)).includes('3250'), 'P0 contador: tocar nele, digitar 3250 pelo teclado físico e Enter faz a medida virar 3250');
+  await fecharProximaMedida(pagina);
+  // Outra janela deste iPad, só leitura: o contador mostra o aviso e nada abre.
+  await pagina.getByRole('button', { name: 'Salvar', exact: false }).first().click().catch(() => {});
+  await esperarRodape(pagina, 'Guardado só neste iPad').catch(() => {});
+  const outra = await contexto.newPage();
+  ligarErros(outra, erros);
+  await outra.goto(base, { waitUntil: 'load' });
+  await esperarLista(outra);
+  await outra.locator('article.projeto', { has: outra.locator('h3:text-is("P0-contador")') }).getByRole('button', { name: /^Abrir$/ }).click();
+  await outra.waitForSelector('p.aviso:has-text("só leitura")', { timeout: 30_000 });
+  await clicarAba(outra, 'Croqui');
+  await outra.waitForSelector('svg.folha');
+  await outra.waitForSelector('button.contador-medidas', { timeout: 10_000 });
+  await outra.locator('button.contador-medidas').click();
+  confere((await outra.locator('section[aria-label="Corrigir medida"]').count()) === 0, 'P0 só leitura: o contador não abre o painel');
+  confere(await esperarAvisoDaFolha(outra, 'só leitura'), 'P0 só leitura: o contador mostra o aviso de só leitura');
+  await outra.close();
+});
+
+await bloco('P0 toque duplo não confirma a próxima', async (contexto, erros) => {
+  let pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'P0-toque-duplo');
+  await salaComDivisoria(pagina, { divisoria: false });
+  const [primeira] = await valoresDasCotas(pagina);
+  await abrirCota(pagina, primeira);
+  // Dois toques seguidos em "Aplicar" (cada um acha o botão no momento do toque): o segundo cai no "Aplicar" da
+  // próxima, que acabou de abrir sozinha, e não confirma.
+  const aplicar = pagina.getByRole('button', { name: 'Aplicar', exact: true });
+  await aplicar.click();
+  await aplicar.click();
+  await pagina.waitForTimeout(300);
+  const depois = await situacoesDasCotas(pagina);
+  const conta = (campo) => depois.filter((c) => c[campo]).length;
+  confere(conta('travada') === 1 && conta('calculada') === 1 && conta('estimada') === 2, `P0 toque duplo: 1 conferida, 1 calculada e 2 estimadas (${conta('travada')}, ${conta('calculada')}, ${conta('estimada')})`);
+  confere((await painelDeMedida(pagina).count()) === 1, 'P0 toque duplo: o painel segue aberto na próxima');
+  confere(await esperarContador(pagina, 'Faltam 2 medidas'), 'P0 toque duplo: o contador diz "Faltam 2 medidas"');
+  // Depois de 700 ms, um "Aplicar" vale: a próxima é confirmada.
+  await pagina.waitForTimeout(700);
+  await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
+  confere(await esperarContador(pagina, 'Medidas conferidas'), 'P0 toque duplo: depois dos 700 ms, o "Aplicar" vale e o contador diz "Medidas conferidas"');
+
+  // Uma cota da metade direita da folha (o painel vai à esquerda). `toque`: 'duplo' (dblclick em "Aplicar"),
+  // 'um' (um toque), ou 'contador' (um toque em "Aplicar", e o segundo toque cai no contador, que a próxima deixa
+  // a descoberto ao abrir do outro lado; depois, uma sonda de "Aplicar" dentro da espera de 500 ms).
+  async function abreAPartirDaDireita(nome, toque) {
+    const sala = await paginaNova(contexto, erros);
+    await novoProjeto(sala, nome);
+    await salaComDivisoria(sala, { divisoria: false });
+    const folha = await sala.locator('svg.folha').boundingBox();
+    const direita = (await situacoesDasCotas(sala)).find((c) => c.estimada && c.x > folha.x + folha.width / 2);
+    confere(direita !== undefined, `P0 toque duplo no contador (${nome}): a sala tem uma cota estimada na metade direita`);
+    if (!direita) return null;
+    await tocarPx(sala, direita.x, direita.y);
+    await sala.waitForSelector('section[aria-label="Corrigir medida"]', { timeout: 5_000 });
+    const aplicar = sala.getByRole('button', { name: 'Aplicar', exact: true });
+    if (toque === 'duplo') await aplicar.dblclick();
+    else await aplicar.click();
+    if (toque === 'contador') {
+      await sala.locator('button.contador-medidas').click();
+      await aplicar.click();
+    }
+    await sala.waitForTimeout(300);
+    const depois = await situacoesDasCotas(sala);
+    return {
+      travadas: depois.filter((c) => c.travada).length,
+      emEdicao: depois.find((c) => c.emEdicao)?.indice ?? null,
+      painel: await painelDeMedida(sala).count(),
+    };
+  }
+  const comDuplo = await abreAPartirDaDireita('P0-duplo-no-contador-a', 'duplo');
+  const comUm = await abreAPartirDaDireita('P0-duplo-no-contador-b', 'um');
+  if (comDuplo && comUm) {
+    confere(comDuplo.travadas === 1, `P0 toque duplo na metade direita: 1 medida conferida (${comDuplo.travadas})`);
+    confere(comDuplo.emEdicao !== null && comDuplo.emEdicao === comUm.emEdicao, `P0 toque duplo na metade direita: a medida em edição é a mesma que abre com um toque (${comDuplo.emEdicao}, ${comUm.emEdicao})`);
+    confere(comDuplo.painel === 1 && comUm.painel === 1, 'P0 toque duplo na metade direita: o painel segue aberto na próxima');
+  }
+  // O dblclick cai no centro do "Aplicar", que fica acima do contador: esse toque duplo não o alcança (o caso real
+  // do segundo toque no contador é o da sala seguinte).
+  const noContador = await abreAPartirDaDireita('P0-segundo-toque-no-contador', 'contador');
+  if (comUm && noContador) {
+    confere(noContador.travadas === 1, `P0 segundo toque no contador, logo depois da próxima: não confirma nada (${noContador.travadas} conferida(s))`);
+    confere(noContador.emEdicao === comUm.emEdicao && noContador.painel === 1, `P0 segundo toque no contador: a próxima segue a mesma, com o painel aberto (${noContador.emEdicao}, ${comUm.emEdicao})`);
+  }
+
+  // Enter segurado, em outra sala: a primeira tecla confirma. Depois de 700 ms (fora da espera de 500 ms), as
+  // repetições que o Playwright marca (sem o up entre elas) não confirmam a próxima: é o `ev.repeat()` que as barra.
+  pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'P0-enter-repetido');
+  await salaComDivisoria(pagina, { divisoria: false });
+  const [valor] = await valoresDasCotas(pagina);
+  await abrirCota(pagina, valor);
+  await pagina.keyboard.down('Enter');
+  await pagina.waitForTimeout(700);
+  for (let i = 0; i < 4; i++) {
+    await pagina.keyboard.down('Enter');
+    await pagina.waitForTimeout(100);
+  }
+  await pagina.keyboard.up('Enter');
+  await pagina.waitForTimeout(300);
+  const apos = await situacoesDasCotas(pagina);
+  confere(apos.filter((c) => c.travada).length === 1, `P0 Enter segurado: só 1 medida conferida (${apos.filter((c) => c.travada).length})`);
+  await capturar(pagina, 'p0-toque-duplo.png');
+});
+
+// Toca na cota de parede solta (eixo): o texto dela é "1997 eixo", então `abrirCota` por valor não casa.
+async function tocarCotaDeEixo(pagina) {
+  const caixa = await pagina.locator('g.cotas g.cota text.cota-valor', { hasText: 'eixo' }).first().boundingBox();
+  if (!caixa) throw new Error('a cota de parede solta não está na folha');
+  await tocarPx(pagina, caixa.x + caixa.width / 2, caixa.y + caixa.height / 2);
+  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { timeout: 5_000 });
+}
+
+await bloco('P0 parede solta: nada a confirmar e a faixa diz por quê', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'P0-parede-solta');
+  await salaComDivisoria(pagina, { divisoria: false });
+  // Uma parede solta, fora da sala: sem cômodo, a medida dela vale, mas não se trava.
+  await tracar(pagina, [[3000, -1000], [3000, 1000]], { id: 2 });
+  await ajustar(pagina);
+  await pagina.waitForTimeout(300);
+  const inicio = await situacoesDasCotas(pagina);
+  confere(inicio.length === 5 && inicio.every((c) => c.estimada), `P0 parede solta: 4 cotas da sala e 1 da parede, todas estimadas (${inicio.length})`);
+  confere(await esperarContador(pagina, 'Faltam 4 medidas'), 'P0 parede solta: o contador conta só as da sala ("Faltam 4 medidas")');
+  // Confirma a sala: duas confirmações bastam. Cada próxima abre sozinha, e o "Aplicar" espera 600 ms.
+  // A medida lida pela folha pode diferir da do projeto em 1 mm (o traço tem tremor): pega a que a folha mostra.
+  const [primeira] = (await valoresDasCotas(pagina)).filter((v) => !v.includes('eixo'));
+  await abrirCota(pagina, primeira);
+  for (let passo = 0; passo < 4 && (await painelDeMedida(pagina).count()) > 0; passo++) {
+    await pagina.waitForTimeout(600);
+    await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
+    await pagina.waitForTimeout(400);
+  }
+  confere((await painelDeMedida(pagina).count()) === 0, 'P0 parede solta: ao acabar a sala, o painel fecha');
+  const fim = await situacoesDasCotas(pagina);
+  confere(fim.filter((c) => c.travada).length === 2 && fim.filter((c) => c.estimada).length === 1, `P0 parede solta: 2 conferidas e a parede solta estimada (${fim.filter((c) => c.travada).length}, ${fim.filter((c) => c.estimada).length})`);
+  confere(await esperarContador(pagina, 'Nada a confirmar'), 'P0 parede solta: o contador diz "Nada a confirmar"');
+  confere((await contadorDaFolha(pagina))?.desligado === true, 'P0 parede solta: o contador fica desligado');
+  confere(await esperarAvisoDaFolha(pagina, 'Não falta nenhuma medida para confirmar. As que estão em cinza são de parede solta e não podem ser travadas.'), 'P0 parede solta: a faixa diz a frase longa');
+  await capturar(pagina, 'p0-parede-solta.png');
+});
+
+await bloco('P0 corrigir travada não pula', async (contexto, erros) => {
+  let pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'P0-corrigir-travada');
+  await salaComDivisoria(pagina, { divisoria: false });
+  // Confirma uma e cancela a próxima: a sequência para ali.
+  const [primeira] = await valoresDasCotas(pagina);
+  await abrirCota(pagina, primeira);
+  await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
+  await pagina.waitForSelector('g.cotas g.cota.cota-edicao', { timeout: 5_000 });
+  await pagina.getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { state: 'detached', timeout: 5_000 });
+  const antes = await situacoesDasCotas(pagina);
+  confere(antes.filter((c) => c.travada).length === 1 && antes.filter((c) => c.estimada).length === 2, `P0 cancelar a próxima: 1 conferida e 2 estimadas (${antes.filter((c) => c.travada).length}, ${antes.filter((c) => c.estimada).length})`);
+  // Toca na travada, corrige o valor e aplica: o painel fecha e a próxima NÃO abre (corrigir uma já travada só fecha).
+  const travada = antes.find((c) => c.travada);
+  await tocarPx(pagina, travada.x, travada.y);
+  await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { timeout: 5_000 });
+  await digitarNoTeclado(pagina, '3250');
+  await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
+  if ((await pagina.locator('.painel-pergunta').count()) > 0) {
+    await pagina.getByRole('button', { name: 'Aplicar assim mesmo', exact: true }).click();
+  }
+  await pagina.waitForTimeout(400);
+  confere((await painelDeMedida(pagina).count()) === 0, 'P0 corrigir travada: o painel fecha e a próxima não abre');
+  const depois = await situacoesDasCotas(pagina);
+  confere((await valoresDasCotas(pagina)).includes('3250'), 'P0 corrigir travada: a medida vira 3250');
+  confere(depois.filter((c) => c.estimada).length === 2, `P0 corrigir travada: sobram 2 estimadas (${depois.filter((c) => c.estimada).length})`);
+
+  // Parede solta, com a sala ainda por conferir: corrigir a cota de eixo também só fecha o painel.
+  pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'P0-corrigir-solta');
+  await salaComDivisoria(pagina, { divisoria: false });
+  await tracar(pagina, [[3000, -1000], [3000, 1000]], { id: 2 });
+  await ajustar(pagina);
+  await pagina.waitForTimeout(300);
+  await tocarCotaDeEixo(pagina);
+  await digitarNoTeclado(pagina, '2500');
+  await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
+  await pagina.waitForTimeout(400);
+  confere((await painelDeMedida(pagina).count()) === 0, 'P0 corrigir a parede solta: o painel fecha e a próxima não abre');
+  confere(await esperarContador(pagina, 'Faltam 4 medidas'), 'P0 corrigir a parede solta: a sala continua com "Faltam 4 medidas"');
 });
 
 await navegador.close();

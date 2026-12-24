@@ -1704,6 +1704,43 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
     });
 }
 
+/// Junta dois textos de aviso da faixa, cada um vazio ou não, com um espaço entre eles.
+fn juntar_faixa(atual: &str, novo: &str) -> String {
+    match (atual.is_empty(), novo.is_empty()) {
+        (true, _) => novo.to_string(),
+        (false, true) => atual.to_string(),
+        (false, false) => format!("{atual} {novo}"),
+    }
+}
+
+/// Mostra o motivo de o programa não abrir e sai com código 1. No programa entregue
+/// (`windows_subsystem = "windows"`) o `eprintln!` ninguém vê; no Windows, por isso, também abre
+/// uma janela de mensagem.
+fn avisar_e_sair(titulo: &str, texto: &str) -> ! {
+    eprintln!("{texto}");
+    #[cfg(windows)]
+    {
+        let _ = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title(titulo)
+            .set_description(texto)
+            .show();
+    }
+    #[cfg(not(windows))]
+    let _ = titulo;
+    std::process::exit(1);
+}
+
+/// Sai com o aviso de que o programa não conseguiu iniciar a vista 3D ou a janela.
+fn falha_ao_abrir(erro: impl std::fmt::Display) -> ! {
+    avisar_e_sair(
+        "Axiordos Arq",
+        &format!(
+            "O programa não conseguiu iniciar a vista 3D neste computador. Atualize o driver da placa de vídeo e tente de novo.\n\nDetalhe técnico: {erro}"
+        ),
+    )
+}
+
 fn main() {
     let configuracao_arquivo = configuracao_disco::caminho_do_arquivo();
     let configuracao = configuracao_disco::carregar(configuracao_arquivo.as_deref());
@@ -1714,13 +1751,12 @@ fn main() {
     if let Some(aviso) = &abertura.aviso {
         eprintln!("{aviso}");
     }
+    // Antes do `select`: o Slint lê a variável nesse momento.
+    abertura_gpu::liberar_processador(abertura.sem_placa);
     slint::BackendSelector::new()
         .require_wgpu_30(abertura.configuracao)
         .select()
-        .unwrap_or_else(|erro| {
-            eprintln!("Não foi possível iniciar a vista 3D (wgpu): {erro}");
-            std::process::exit(1);
-        });
+        .unwrap_or_else(|erro| falha_ao_abrir(erro));
 
     // O projeto (e a recuperação dele) só nascem depois de a vista 3D ter iniciado: sair antes
     // não deixa arquivos para trás.
@@ -1728,8 +1764,17 @@ fn main() {
     let (mut projeto, aviso_inicial) =
         ProjetoAberto::novo(projeto_de_exemplo_com_obra(), &cfg_arquivo);
     projeto.sessao.definir_configuracao(configuracao);
+    // Sem placa, o aviso vai para a faixa inicial, depois do aviso que já houver.
+    let faixa_inicial = juntar_faixa(
+        &aviso_inicial.unwrap_or_default(),
+        if abertura.sem_placa {
+            abertura_gpu::AVISO_SEM_PLACA
+        } else {
+            ""
+        },
+    );
 
-    let app = Janela::new().expect("Não foi possível criar a janela");
+    let app = Janela::new().unwrap_or_else(|erro| falha_ao_abrir(erro));
     // A janela nasce no tamanho preferido (1440×900 lógicos), sem ser centralizada. Em tela com
     // escala de 125% ela já passa da área de trabalho e parece solta. Maximizada, o sistema a põe
     // na área útil do monitor, desde que ela comporte o tamanho mínimo (1280×620 lógicos). Não vale
@@ -1769,7 +1814,7 @@ fn main() {
         realista: OpcoesRealista::default(),
         cfg: cfg_arquivo,
         dialogo: None,
-        faixa: aviso_inicial.unwrap_or_default(),
+        faixa: faixa_inicial,
         renovada_em: Instant::now(),
         trava_perdida_pendente: None,
         importacao: None,
@@ -1830,7 +1875,7 @@ fn main() {
             caminho_do_carimbo.as_deref(),
         ));
         if !avisos.is_empty() {
-            e.faixa = avisos.join(" ");
+            e.faixa = juntar_faixa(&e.faixa, &avisos.join(" "));
         }
     }
     let ctx = arquivo_ui::Ctx {
@@ -2815,7 +2860,7 @@ fn main() {
             });
         }
     }
-    app.run().expect("Falha ao executar a janela");
+    app.run().unwrap_or_else(|erro| falha_ao_abrir(erro));
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.
     let _ = estado.borrow_mut().projeto.encerrar(false);
     drop(tique);
@@ -3678,6 +3723,14 @@ fn desenhar_elevacao(app: &Janela, e: &mut Estado) {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn juntar_faixa_nao_perde_o_aviso_que_ja_estava() {
+        assert_eq!(juntar_faixa("", ""), "");
+        assert_eq!(juntar_faixa("um", ""), "um");
+        assert_eq!(juntar_faixa("", "dois"), "dois");
+        assert_eq!(juntar_faixa("um", "dois"), "um dois");
+    }
 
     #[test]
     fn o_botao_de_compatibilidade_passa_pelos_tres_modos_e_volta() {

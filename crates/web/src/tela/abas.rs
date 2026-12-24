@@ -82,6 +82,8 @@ pub struct CroquiSinais {
     pub camera: RwSignal<Camera>,
     pub nivel: RwSignal<Option<Id<Nivel>>>,
     pub espessura: RwSignal<f64>,
+    /// Altura das paredes novas (mm); `None` é a altura do nível (o padrão).
+    pub altura: RwSignal<Option<f64>>,
     pub dedo: RwSignal<bool>,
     /// A pessoa ligou ou desligou "Desenhar com o dedo" à mão: a caneta não o desliga mais.
     pub dedo_manual: RwSignal<bool>,
@@ -543,6 +545,7 @@ fn descartar_aba(aba: Aberta) {
         camera,
         nivel,
         espessura,
+        altura,
         dedo,
         dedo_manual,
         iniciado,
@@ -560,6 +563,7 @@ fn descartar_aba(aba: Aberta) {
         camera.dispose();
         nivel.dispose();
         espessura.dispose();
+        altura.dispose();
         dedo.dispose();
         dedo_manual.dispose();
         iniciado.dispose();
@@ -606,6 +610,7 @@ fn abrir_aba(ctx: Ctx, base: String, na_frente: bool, aba_inicial: Aba) -> u64 {
             }),
             nivel: RwSignal::new(None),
             espessura: RwSignal::new(150.0),
+            altura: RwSignal::new(None),
             dedo: RwSignal::new(dedo),
             dedo_manual: RwSignal::new(false),
             iniciado: RwSignal::new(false),

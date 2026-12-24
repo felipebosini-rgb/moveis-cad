@@ -11,6 +11,53 @@ use modelo::{
 
 const E: f64 = 150.0;
 
+/// Apaga pelo `itens::apagar` e confere que o previsto (`vai_junto`) é o que aconteceu: os cômodos que
+/// sumiram são `saem`, os que mudaram de contorno são `crescem`, e os de `ficam` continuam iguais.
+fn apagar_conferido(
+    projeto: &mut Projeto,
+    item: Item,
+) -> Result<(itens::Apagado, modelo::Registro), String> {
+    let antes = projeto.clone();
+    let previsto = itens::vai_junto(projeto, item);
+    let resultado = itens::apagar(projeto, item)?;
+    let mut saiu = Vec::new();
+    let mut cresceu = Vec::new();
+    let mut ficou = Vec::new();
+    for (id, antigo) in antes.comodos().iter() {
+        match projeto.comodos().obter(id) {
+            None => saiu.push(antigo.nome.clone()),
+            Some(novo) if novo.contorno != antigo.contorno => cresceu.push(antigo.nome.clone()),
+            Some(_) => ficou.push(antigo.nome.clone()),
+        }
+    }
+    let ordenado = |v: &[String]| {
+        let mut v = v.to_vec();
+        v.sort();
+        v
+    };
+    assert_eq!(
+        ordenado(&previsto.saem),
+        ordenado(&saiu),
+        "saem: o previsto e o feito"
+    );
+    assert_eq!(
+        ordenado(&previsto.crescem),
+        ordenado(&cresceu),
+        "crescem: o previsto e o feito"
+    );
+    for nome in &previsto.ficam {
+        assert!(
+            !saiu.contains(nome) && !cresceu.contains(nome),
+            "{nome} fica como estava, mas mudou"
+        );
+        assert!(
+            ficou.contains(nome),
+            "{nome} ficou como estava: confere o nome"
+        );
+    }
+    Ok(resultado)
+}
+
 fn pt(x: f64, y: f64) -> PontoPlanta {
     PontoPlanta::novo(x, y)
 }
@@ -547,9 +594,9 @@ fn apagar_divisoria_junta_os_comodos_no_maior() {
         .expect("esquerda")
         .nome
         .clone();
-    assert_eq!(junto.comodos, vec![nome_da_esquerda], "sai só o menor");
+    assert_eq!(junto.saem, vec![nome_da_esquerda], "sai só o menor");
 
-    let (apagado, _) = itens::apagar(&mut c.projeto, Item::Parede(divisoria)).expect("apagar");
+    let (apagado, _) = apagar_conferido(&mut c.projeto, Item::Parede(divisoria)).expect("apagar");
     assert!(apagado.avisos.is_empty());
     assert_eq!(
         c.projeto.comodos().len(),
@@ -604,7 +651,7 @@ fn divisoria_com_piso_em_um_dos_comodos_nao_muda_o_grupo() {
         .expect("piso");
     let antes_comodos = c.projeto.comodos().clone();
     let divisoria = c.paredes[4];
-    let (apagado, _) = itens::apagar(&mut c.projeto, Item::Parede(divisoria)).expect("apagar");
+    let (apagado, _) = apagar_conferido(&mut c.projeto, Item::Parede(divisoria)).expect("apagar");
     assert_eq!(
         apagado.avisos,
         vec![format!(
@@ -633,8 +680,8 @@ fn apagar_parede_externa_remove_o_comodo_que_abriu() {
         .clone();
     let topo = c.paredes[2];
     let junto = itens::vai_junto(&c.projeto, Item::Parede(topo));
-    assert_eq!(junto.comodos, vec![nome]);
-    let (apagado, _) = itens::apagar(&mut c.projeto, Item::Parede(topo)).expect("apagar");
+    assert_eq!(junto.saem, vec![nome]);
+    let (apagado, _) = apagar_conferido(&mut c.projeto, Item::Parede(topo)).expect("apagar");
     assert!(apagado.avisos.is_empty());
     assert!(c.projeto.comodos().is_empty(), "cômodo sem contorno sai");
 }
@@ -661,7 +708,8 @@ fn comodo_com_piso_fica_como_estava_com_aviso() {
         })
         .expect("piso");
     let antes_comodos = c.projeto.comodos().clone();
-    let (apagado, _) = itens::apagar(&mut c.projeto, Item::Parede(c.paredes[2])).expect("apagar");
+    let (apagado, _) =
+        apagar_conferido(&mut c.projeto, Item::Parede(c.paredes[2])).expect("apagar");
     assert_eq!(
         apagado.avisos,
         vec![format!(
@@ -711,7 +759,7 @@ fn ponto_na_parede_sai_com_ela_e_movel_encostado_fica_solto() {
         let (id, m) = c.projeto.moveis().iter().next().expect("móvel");
         (id, m.clone())
     };
-    itens::apagar(&mut c.projeto, Item::Parede(topo)).expect("apagar");
+    apagar_conferido(&mut c.projeto, Item::Parede(topo)).expect("apagar");
     assert!(c.projeto.pontos().is_empty(), "o ponto da parede sai");
     let depois = c.projeto.moveis().iter().next().expect("móvel continua").1;
     assert_eq!(depois.encostado_em, None);
@@ -737,7 +785,7 @@ fn vista_de_elevacao_da_parede_e_contada_e_fica() {
         })
         .expect("vista");
     assert_eq!(itens::vai_junto(&c.projeto, Item::Parede(topo)).vistas, 1);
-    itens::apagar(&mut c.projeto, Item::Parede(topo)).expect("apagar");
+    apagar_conferido(&mut c.projeto, Item::Parede(topo)).expect("apagar");
     assert_eq!(c.projeto.vistas().len(), 1, "a vista não é apagada");
 }
 
@@ -746,7 +794,7 @@ fn apagar_abertura_so_a_remove() {
     let mut c = casa(&centro(4000.0, 3000.0), 2700.0);
     let id = inserir(&mut c, pt(2000.0, 0.0), &ModeloDeAbertura::porta()).expect("porta");
     let paredes_antes = c.projeto.paredes().len();
-    let (apagado, _) = itens::apagar(&mut c.projeto, Item::Abertura(id)).expect("apagar");
+    let (apagado, _) = apagar_conferido(&mut c.projeto, Item::Abertura(id)).expect("apagar");
     assert!(apagado.avisos.is_empty());
     assert!(!c.projeto.aberturas().contem(id));
     assert_eq!(c.projeto.paredes().len(), paredes_antes);
@@ -801,7 +849,7 @@ fn desfazer_devolve_o_projeto_identico_em_todas_as_acoes() {
     assert!(c.projeto == antes_alterar, "virar");
 
     let antes_abertura = c.projeto.clone();
-    let (_, reg) = itens::apagar(&mut c.projeto, Item::Abertura(id2)).expect("apagar abertura");
+    let (_, reg) = apagar_conferido(&mut c.projeto, Item::Abertura(id2)).expect("apagar abertura");
     historico.registrar(reg);
     historico
         .desfazer(&mut c.projeto)
@@ -811,7 +859,7 @@ fn desfazer_devolve_o_projeto_identico_em_todas_as_acoes() {
 
     let antes_parede = c.projeto.clone();
     let (_, reg) =
-        itens::apagar(&mut c.projeto, Item::Parede(c.paredes[4])).expect("apagar parede");
+        apagar_conferido(&mut c.projeto, Item::Parede(c.paredes[4])).expect("apagar parede");
     historico.registrar(reg);
     historico
         .desfazer(&mut c.projeto)
@@ -912,7 +960,7 @@ fn exemplos_da_obra_inserir_porta_e_apagar_parede_nao_mexem_no_resto() {
             .map(|(id, p)| (id, p.clone()))
             .expect("outra parede");
         let antes_apagar = projeto.clone();
-        itens::apagar(&mut projeto, Item::Parede(alvo))
+        apagar_conferido(&mut projeto, Item::Parede(alvo))
             .unwrap_or_else(|e| panic!("{nome}: apagar: {e}"));
         assert!(!projeto.paredes().contem(alvo));
         for (id, p) in antes_apagar.paredes().iter() {
@@ -1369,14 +1417,14 @@ fn apagar_parede_do_terreo_nao_mexe_no_comodo_de_cima() {
             ambiente: amb_terreo,
             paredes: paredes_terreo.clone(),
         };
-        itens::apagar(&mut c.projeto, Item::Parede(divisoria)).expect("divisória");
+        apagar_conferido(&mut c.projeto, Item::Parede(divisoria)).expect("divisória");
         for id in &de_cima {
             assert!(
                 c.projeto.comodos().obter(*id) == antes.comodos().obter(*id),
                 "mesmo ambiente = {mesmo_ambiente}: cômodo de cima mudou depois da divisória"
             );
         }
-        itens::apagar(&mut c.projeto, Item::Parede(topo)).expect("parede externa");
+        apagar_conferido(&mut c.projeto, Item::Parede(topo)).expect("parede externa");
         for id in &de_cima {
             assert!(
                 c.projeto.comodos().obter(*id) == antes.comodos().obter(*id),
@@ -1428,11 +1476,15 @@ fn a_4000_b_2000_com_piso_c_3000_b_nao_sai_e_avisa() {
     let antes = c.projeto.clone();
     let divisoria_ab = c.paredes[4];
     let junto = itens::vai_junto(&c.projeto, Item::Parede(divisoria_ab));
-    let mut nomes = junto.comodos.clone();
+    let mut nomes = junto.ficam.clone();
     nomes.sort();
     assert_eq!(nomes, vec!["Sala A".to_owned(), "Sala B".to_owned()]);
+    assert!(
+        junto.saem.is_empty() && junto.crescem.is_empty(),
+        "com piso, nada muda"
+    );
     let (apagado, _) =
-        itens::apagar(&mut c.projeto, Item::Parede(divisoria_ab)).expect("apagar A|B");
+        apagar_conferido(&mut c.projeto, Item::Parede(divisoria_ab)).expect("apagar A|B");
     assert_eq!(
         apagado.avisos,
         vec!["O cômodo \"Sala B\" tem piso, forro ou ponto e ficou como estava. Confira o contorno dele."
@@ -1449,7 +1501,7 @@ fn a_4000_b_2000_com_piso_c_3000_b_nao_sai_e_avisa() {
     // para crescer até 0–9000, por cima de A, que fica como estava.
     let divisoria_bc = c.paredes[5];
     let (apagado, _) =
-        itens::apagar(&mut c.projeto, Item::Parede(divisoria_bc)).expect("apagar B|C");
+        apagar_conferido(&mut c.projeto, Item::Parede(divisoria_bc)).expect("apagar B|C");
     assert_eq!(
         apagado.avisos,
         vec!["O cômodo \"Sala C\" ficou como estava, porque já há outro cômodo no lugar. Confira o contorno dele."
@@ -1489,7 +1541,7 @@ fn travas_dos_comodos_que_se_juntam_vao_para_o_que_fica_sem_repetir() {
             Ok(())
         })
         .expect("travas");
-    itens::apagar(&mut c.projeto, Item::Parede(c.paredes[4])).expect("apagar divisória");
+    apagar_conferido(&mut c.projeto, Item::Parede(c.paredes[4])).expect("apagar divisória");
     let (_, unico) = c.projeto.comodos().iter().next().expect("um cômodo");
     assert_eq!(
         unico.medidas_travadas.len(),
@@ -1548,7 +1600,7 @@ fn exemplos_sem_nivel_tocar_inserir_alterar_virar_e_apagar() {
             .unwrap_or_else(|e| panic!("{nome}: alterar: {e}"));
         itens::virar_porta(&mut projeto, porta, true, true)
             .unwrap_or_else(|e| panic!("{nome}: virar: {e}"));
-        itens::apagar(&mut projeto, Item::Abertura(porta))
+        apagar_conferido(&mut projeto, Item::Abertura(porta))
             .unwrap_or_else(|e| panic!("{nome}: apagar abertura: {e}"));
         let outra = projeto
             .paredes()
@@ -1556,7 +1608,7 @@ fn exemplos_sem_nivel_tocar_inserir_alterar_virar_e_apagar() {
             .find(|(id, _)| *id != maior_id)
             .map(|(id, _)| id)
             .expect("outra parede");
-        itens::apagar(&mut projeto, Item::Parede(outra))
+        apagar_conferido(&mut projeto, Item::Parede(outra))
             .unwrap_or_else(|e| panic!("{nome}: apagar parede: {e}"));
     }
 }
@@ -1645,7 +1697,8 @@ fn bloco_dividido_apagar_a_divisoria_junta_p_e_q_no_tamanho_do_bloco() {
     let esperada = (caixa_p.0, caixa_q.1, caixa_p.2, caixa_p.3);
     let antes = c.projeto.clone();
     let divisoria = c.paredes[8];
-    let (apagado, _) = itens::apagar(&mut c.projeto, Item::Parede(divisoria)).expect("apagar P|Q");
+    let (apagado, _) =
+        apagar_conferido(&mut c.projeto, Item::Parede(divisoria)).expect("apagar P|Q");
     assert!(apagado.avisos.is_empty(), "{:?}", apagado.avisos);
     assert!(
         c.projeto.comodos().obter(sala) == antes.comodos().obter(sala),
@@ -1671,7 +1724,7 @@ fn bloco_com_um_comodo_apagar_parede_externa_remove_o_comodo_do_bloco() {
     let antes = c.projeto.clone();
     let externa = c.paredes[4];
     let (apagado, _) =
-        itens::apagar(&mut c.projeto, Item::Parede(externa)).expect("apagar parede externa");
+        apagar_conferido(&mut c.projeto, Item::Parede(externa)).expect("apagar parede externa");
     assert!(apagado.avisos.is_empty(), "{:?}", apagado.avisos);
     assert!(
         c.projeto.comodos().obter(bloco).is_none(),
@@ -1699,7 +1752,7 @@ fn bloco_dividido_sem_comodo_da_sala_p_nao_cresce_ate_a_sala() {
         .transacao("sala sem cômodo", |tx| tx.remover(sala).map(|_| ()))
         .expect("remover o cômodo da sala");
     let (apagado, _) =
-        itens::apagar(&mut c.projeto, Item::Parede(c.paredes[8])).expect("apagar P|Q");
+        apagar_conferido(&mut c.projeto, Item::Parede(c.paredes[8])).expect("apagar P|Q");
     assert!(apagado.avisos.is_empty(), "{:?}", apagado.avisos);
     assert_eq!(c.projeto.comodos().len(), 1, "P e Q viram um");
     let (_, unico) = c.projeto.comodos().iter().next().expect("cômodo");
@@ -1747,7 +1800,7 @@ fn lavabo_solto_dentro_de_comodo_que_sai_nao_impede_a_juncao() {
         .0;
     let antes = c.projeto.clone();
     let (apagado, _) =
-        itens::apagar(&mut c.projeto, Item::Parede(c.paredes[4])).expect("apagar X|Y");
+        apagar_conferido(&mut c.projeto, Item::Parede(c.paredes[4])).expect("apagar X|Y");
     assert!(apagado.avisos.is_empty(), "{:?}", apagado.avisos);
     assert!(c.projeto.comodos().obter(x).is_none(), "X sai junto");
     assert!(
@@ -1794,7 +1847,7 @@ fn duas_paredes_no_mesmo_eixo_de_100_e_200_apagar_a_da_face_refaz_o_comodo() {
             .espessura,
         100.0
     );
-    let (apagado, _) = itens::apagar(&mut c.projeto, Item::Parede(da_face)).expect("apagar");
+    let (apagado, _) = apagar_conferido(&mut c.projeto, Item::Parede(da_face)).expect("apagar");
     assert!(apagado.avisos.is_empty(), "{:?}", apagado.avisos);
     let refeito = c
         .projeto

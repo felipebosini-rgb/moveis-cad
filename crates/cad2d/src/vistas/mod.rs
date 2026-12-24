@@ -60,7 +60,7 @@ pub(crate) use planta::{
     pontos_do_nivel,
 };
 
-use modelo::{Ambiente, Documento2D, Entidade2D, Id, IdQualquer, Nivel};
+use modelo::{Ambiente, Documento2D, Entidade2D, Id, IdQualquer, Nivel, PontoPlanta};
 
 pub use arquitetura::{CAMADA_REF_TERRENO, gerar_cobertura, gerar_fachada, gerar_situacao};
 pub use dxf::para_dxf;
@@ -141,6 +141,18 @@ pub enum EtiquetasDeComodo {
     Caderno,
     /// Planta de piso do caderno: só o nome do cômodo e o acabamento do piso (ou A DEFINIR).
     PisoDoCaderno,
+    /// Só o nome dos ambientes do nível que não têm cômodo nenhum nele. Os cômodos não levam
+    /// etiqueta: quem os nomeia é a tela do croqui (nome e área de cada cômodo), e assim um
+    /// ambiente dividido em dois cômodos não fica sem nome. Não há cotas, aberturas nem legenda
+    /// nesse modo: o que a planta escreve fora daqui não muda.
+    SoAmbienteSemComodo,
+}
+
+/// Ponto onde o rótulo de um cômodo (nome e área) vai: o mesmo `ponto_interno` que a planta usa,
+/// para a tela do croqui escrever no mesmo lugar que o desenho. `folga_minima` é a altura do texto,
+/// em mm.
+pub fn ponto_da_etiqueta(contorno: &[PontoPlanta], folga_minima: f64) -> (f64, f64) {
+    arquitetura::ponto_interno(contorno, folga_minima)
 }
 
 /// Parâmetros das vistas.

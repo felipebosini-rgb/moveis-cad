@@ -193,6 +193,34 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
   planta e 3D, salvar e recuperar, duas abas, a outra janela só leitura, a folha com 500 px ou mais, e o
   traço numa obra do desktop. As capturas vão para `AXIORDOS_CAPTURAS`.
 
+## Croqui (T1, PR 5b): cotas, medidas, aberturas e apagar
+
+- **Cômodos:** cada cômodo leva o nome e a área (m², 2 casas, vírgula), escritos pela folha. A planta do `cad2d`
+  (`EtiquetasDeComodo::SoAmbienteSemComodo`) escreve só o nome dos ambientes que não têm cômodo no nível.
+- **Cotas na folha:** `croqui::medidas::medidas_da_planta` por nível. Ficam 26 px para dentro da parede, com o
+  valor em 18 px (cadeado para a travada, "?" para a que pede conferir). Duas cotas se escondem quando os
+  textos se cruzam, ou quando as linhas paralelas se sobrepõem; as perpendiculares que se cruzam nos cantos
+  ficam (`cotas_se_cobrem` em `src/croqui_tela.rs`). Entre cotas que se cobrem, a travada ou a de conferir
+  ganha da livre, mesmo mais curta (`CotaNaTela::importante`). Tocar a cota abre o painel "Corrigir medida".
+  Uma cota para conferir não se corrige ali: o painel explica e oferece "Destravar" (e "Fechar").
+- **Corrigir medida:** o painel tem o teclado próprio (ou o físico), "Travar esta medida" e os botões
+  "Cancelar" e "Aplicar". `prever` e `definir` do `croqui` conferem a mudança; se ela mexe em móvel, o painel
+  diz o que muda ("Voltar" e "Aplicar assim mesmo"). As outras medidas que mudaram aparecem em "Também mudou".
+  Quem decide é o `croqui`: a tela só mostra.
+- **Ferramentas:** Parede, Porta, Janela, Vão e Apagar (radiogroup). Porta, janela e vão são colocados por
+  toque sobre a parede; depois de criar uma, a ferramenta volta a Parede e o painel da abertura abre. Apagar
+  pergunta antes só se algo sai junto (aberturas, pontos, móveis, vistas ou cômodos).
+- **Parede nova:** o botão "Parede …" abre o painel com espessura e altura (2400 a 3000 mm).
+- **Destaque:** as outras medidas que a correção mudou ficam marcadas (círculos `destaque-ponto`) por 6 s
+  (`DESTAQUE_MS`), e a faixa diz quais ("Também mudou: ..."). Desfazer ou um novo ajuste limpa o destaque.
+- **Estado de ferramenta e painel:** ficam na folha. Trocar de aba (Planta, 3D) zera a ferramenta para Parede
+  e fecha o painel.
+- **Teste de aceitação em Rust:** `tests/croqui_pr5b.rs` monta uma sala em L pela API do `croqui`, grava,
+  reabre com o `arquivo`, confere que a planta cotada do `cad2d` sai sem avisos e que a medida corrigida está
+  no arquivo.
+- **Testes:** `cargo test -p web` e, no navegador, `node testes/croqui.mjs` (blocos "T1 ...").
+- **Dependência:** nenhuma nova. A feature `KeyboardEvent` do `web-sys` foi ligada (teclado físico no painel).
+
 ## Onde fica o quê
 
 - `src/abrir.rs`: bytes do `.axarq` → projeto (`DocumentoLocal::importar` + `abrir` em memória), com os limites do iPad.

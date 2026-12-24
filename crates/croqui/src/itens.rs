@@ -100,8 +100,13 @@ pub struct VaiJunto {
     pub moveis: usize,
     /// Vistas de elevação que apontam para a parede (ficam vazias, com aviso).
     pub vistas: usize,
-    /// Cômodos que saem, ou que ficam sem o contorno que tinham.
-    pub comodos: Vec<String>,
+    /// Cômodos que deixam de existir (somem junto com a parede).
+    pub saem: Vec<String>,
+    /// Cômodos que passam a ocupar o espaço: o contorno deles cresce até a parede que some.
+    pub crescem: Vec<String>,
+    /// Cômodos que ficam como estavam, sem acompanhar as paredes (piso, forro ou ponto impedem, ou já há
+    /// outro cômodo no lugar).
+    pub ficam: Vec<String>,
 }
 
 /// O que o apagar deixa para a tela dizer depois.
@@ -707,7 +712,9 @@ enum Acao {
 struct PlanoDosComodos {
     acoes: Vec<Acao>,
     avisos: Vec<String>,
-    nomes: Vec<String>,
+    saem: Vec<String>,
+    crescem: Vec<String>,
+    ficam: Vec<String>,
 }
 
 /// As duas travas são a mesma medida (nas duas direções), com a tolerância de vértice.
@@ -862,10 +869,11 @@ fn plano_do_grupo(
     saem: &[(Id<Comodo>, Comodo)],
     plano: &mut PlanoDosComodos,
 ) {
-    let nomes_do_grupo = |plano: &mut PlanoDosComodos| {
-        plano.nomes.extend(saem.iter().map(|(_, c)| c.nome.clone()));
+    // O grupo que não muda: os que sairiam e o guardião continuam como estavam.
+    let ficam_como_estavam = |plano: &mut PlanoDosComodos| {
+        plano.ficam.extend(saem.iter().map(|(_, c)| c.nome.clone()));
         if let Some((_, g, _)) = guarda {
-            plano.nomes.push(g.nome.clone());
+            plano.ficam.push(g.nome.clone());
         }
     };
     let bloqueia = saem.iter().any(|(id, _)| tem_coisas(vista, *id));
@@ -878,7 +886,7 @@ fn plano_do_grupo(
                 ));
             }
         }
-        nomes_do_grupo(plano);
+        ficam_como_estavam(plano);
         return;
     }
     if let Some((gid, g, contorno)) = guarda
@@ -888,12 +896,12 @@ fn plano_do_grupo(
             "O cômodo \"{}\" ficou como estava, porque já há outro cômodo no lugar. Confira o contorno dele.",
             g.nome
         ));
-        nomes_do_grupo(plano);
+        ficam_como_estavam(plano);
         return;
     }
     for (id, c) in saem {
         plano.acoes.push(Acao::Remover(*id));
-        plano.nomes.push(c.nome.clone());
+        plano.saem.push(c.nome.clone());
     }
     if let Some((gid, g, contorno)) = guarda {
         plano.acoes.push(Acao::Refazer {
@@ -901,6 +909,7 @@ fn plano_do_grupo(
             contorno: contorno.to_vec(),
             travadas: travas_do_grupo(g, saem, contorno),
         });
+        plano.crescem.push(g.nome.clone());
     }
 }
 
@@ -936,9 +945,7 @@ pub fn vai_junto(projeto: &Projeto, item: Item) -> VaiJunto {
     match item {
         Item::Abertura(_) => VaiJunto::default(),
         Item::Parede(p) => {
-            let comodos = plano_da_parede(projeto, p)
-                .map(|plano| plano.nomes)
-                .unwrap_or_default();
+            let plano = plano_da_parede(projeto, p).unwrap_or_default();
             VaiJunto {
                 aberturas: projeto
                     .aberturas()
@@ -960,7 +967,9 @@ pub fn vai_junto(projeto: &Projeto, item: Item) -> VaiJunto {
                     .iter()
                     .filter(|(_, v)| matches!(v.tipo, TipoDaVista::Elevacao { parede, .. } if parede == p))
                     .count(),
-                comodos,
+                saem: plano.saem,
+                crescem: plano.crescem,
+                ficam: plano.ficam,
             }
         }
     }

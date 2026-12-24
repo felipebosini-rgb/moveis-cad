@@ -8,25 +8,25 @@
 //! Todas as rotinas geométricas e de planejamento são **puras e determinísticas**: a mesma
 //! entrada produz sempre o mesmo plano e o mesmo desenho, sem relógio nem sorteio.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use modelo::{
-    ApoioDoPonto, Bloco, COR_POR_CAMADA, Camada, Carimbo, Comodo, ConteudoDaPlanta,
-    DefinicaoDeVista, Desenho2D, DirecaoCardeal, Documento2D, ESCALAS_NORMALIZADAS,
-    ESPESSURA_POR_CAMADA, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA,
-    ETIQUETA_A_DEFINIR_NIVEL, ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO,
-    ETIQUETA_A_DEFINIR_PEITORIL, Entidade2D, EscalaDaVista, EscopoDaVista, Etiqueta, Fase, Folha,
-    Forma2D, FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha,
-    ModeloDoCarimbo, Nivel, Orientacao, Parede, Polilinha, PontoPlanta, Prancha, Projeto,
-    Propriedades, SerieDePapel, Texto, TipoAbertura, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
+    ApoioDoPonto, COR_POR_CAMADA, Camada, Carimbo, Comodo, ConteudoDaPlanta, DefinicaoDeVista,
+    DirecaoCardeal, Documento2D, ESCALAS_NORMALIZADAS, ESPESSURA_POR_CAMADA,
+    ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL,
+    ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL,
+    Entidade2D, EscalaDaVista, EscopoDaVista, Etiqueta, Fase, Forma2D, FormatoDaPrancha, Id,
+    IdQualquer, LadoDoOlhar, Linha, MargensDaPrancha, ModeloDoCarimbo, Nivel, Orientacao, Parede,
+    Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, SerieDePapel, Texto, TipoAbertura,
+    TipoDaVista, Uuid, Vetor3D,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::penas::tabelas_prontas;
 use crate::prancha::{
     CacheDeVistas, ExibicaoDaPrancha, IdentidadeDoProjeto, OpcoesDaPrancha, VersaoDoModelo,
-    gerar_documentos_da_vista_com_etiquetas, incorporar_carimbo, montar_prancha,
+    gerar_documentos_da_vista_com_etiquetas, montar_prancha,
 };
 use crate::saida::pdf::{ErroDoPdf, OpcoesDoPdf, PaginaDoPdf, SaidaDoPdf, gerar_pdf};
 use crate::vistas::{
@@ -35,15 +35,19 @@ use crate::vistas::{
 
 mod carimbo;
 mod logotipo;
+mod nucleo;
 pub use logotipo::{
     ImagemDoLogotipo, LADO_MAXIMO_DO_LOGOTIPO_PX, caixa_do_logotipo_no_papel, carregar_logotipo,
     imagens_do_logotipo, logotipo_e_do_escritorio, pode_decodificar, usa_carimbo_de_arquitetura,
 };
+pub use nucleo::{
+    TipoDeCaderno, aplicar_caderno, caderno_da_prancha, pendencias_do_caderno,
+    pranchas_editadas_do_caderno,
+};
 
-use crate::prancha::carimbo::NOME_DO_BLOCO_ARQUITETURA;
 use carimbo::{
-    AlturaDoCarimbo, atualizar_campos_do_caderno, campos_do_caderno, modelo_do_carimbo,
-    pacote_de_arquitetura, registro_do_caderno, registro_dos_campos,
+    AlturaDoCarimbo, campos_do_caderno, modelo_do_carimbo, pacote_de_arquitetura,
+    registro_dos_campos,
 };
 pub use carimbo::{
     CAMPO_DO_CADERNO, CarimboPlanejado, DadosDoCarimboDoCaderno, fase_das_pranchas_do_caderno,
@@ -91,12 +95,12 @@ pub fn e_campo_interno_do_caderno(etiqueta: &str) -> bool {
             | CAMPO_NAO_CABE_FIXA
             | CAMPO_ASSINATURA
             | CAMPO_DO_CADERNO
-    )
+    ) || nucleo::CAMPOS_INTERNOS_MOVEIS.contains(&etiqueta)
 }
 const MODO_CADERNO_PLANTA: &str = "planta";
 const MODO_CADERNO_PISO: &str = "piso";
 
-/// Prancha do caderno: a que a geração escreveu (`ETIQUETA_GERADO`) e também a que a pessoa editou
+/// Prancha do caderno da arquitetura: a que a geração escreveu (`ETIQUETA_GERADO`) e também a que a pessoa editou
 /// depois (`ETIQUETA_EDITADO`), desde que ainda traga a impressão digital ou o modo do caderno (só a
 /// geração escreve essas chaves). A edição troca só a origem; o modo das etiquetas e as pendências
 /// continuam valendo (S1 e S2 da 2ª revisão do PR 142). Prancha feita à mão fica de fora.
@@ -112,7 +116,8 @@ pub fn e_prancha_do_caderno(carimbo: &Carimbo) -> bool {
 }
 
 /// As etiquetas de cômodo que a prancha gerada pelo caderno leva. `None` se a prancha não é do
-/// caderno: a planta dela segue a regra comum (ver `prancha::etiquetas_da_vista`).
+/// caderno: a planta dela segue a regra comum (ver `prancha::etiquetas_da_vista`). Só da arquitetura:
+/// o caderno dos móveis não tem cômodos.
 pub fn etiquetas_da_prancha_do_caderno(prancha: &Prancha) -> Option<EtiquetasDeComodo> {
     if !e_prancha_do_caderno(&prancha.carimbo) {
         return None;
@@ -910,7 +915,8 @@ fn pendencias_nas_pranchas_do_plano(
         .collect()
 }
 
-/// Percorre o projeto e devolve a lista determinística de pendências em aberto.
+/// Percorre o projeto e devolve a lista determinística das pendências em aberto do caderno da arquitetura
+/// (cômodo sem piso, caimento etc.). As da marcenaria são de [`pendencias_do_caderno`].
 pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
     let mut lista = Vec::new();
 
@@ -1269,6 +1275,7 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
     // R4: prancha do caderno com vista que não cabe (marcada pela geração) é pendência. T6: numa
     // prancha editada pela pessoa, a marca pode estar velha (a vista mudou de conteúdo, de escala
     // ou a folha mudou), então a conta é refeita com o conteúdo atual.
+    let so_da_marcenaria = nucleo::vistas_so_da_marcenaria(projeto.vista());
     for (id, prancha_obj) in projeto.pranchas().iter() {
         let caderno = e_prancha_do_caderno(&prancha_obj.carimbo);
         if let (true, Some(vista)) = (caderno, prancha_obj.carimbo.campos.get(CAMPO_NAO_CABE)) {
@@ -1281,16 +1288,14 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
             // Sem a vista para medir, a pendência fica (o PDF final continua recusado).
             let reserva = AlturaDoCarimbo::da_prancha(projeto, id, prancha_obj);
             if editada
-                && !vista_nao_cabe_agora(projeto, prancha_obj, reserva, vista).unwrap_or(true)
+                && !vista_nao_cabe_agora(projeto, prancha_obj, reserva, vista, &so_da_marcenaria)
+                    .unwrap_or(true)
             {
                 continue;
             }
             // R15: com escala fixa, a escala não desce: o motivo é a folha e a escala escolhidas.
             let fixa = prancha_obj.carimbo.campos.contains_key(CAMPO_NAO_CABE_FIXA);
-            let escala = projeto
-                .vistas()
-                .iter()
-                .find(|(_, d)| d.nome == *vista)
+            let escala = vista_da_arquitetura(projeto, vista, &so_da_marcenaria)
                 .map(|(_, d)| d.escala.denominador());
             let (motivo, descricao) = match (fixa, escala) {
                 (true, Some(den)) => (
@@ -1344,125 +1349,24 @@ pub enum ErroExportacaoCaderno {
     Pdf(ErroDoPdf),
 }
 
-/// O bloco tem o atributo `etiqueta` (um ATTDEF com essa etiqueta).
-fn bloco_tem_atributo(bloco: &Bloco, etiqueta: &str) -> bool {
-    bloco
-        .entidades
-        .iter()
-        .any(|e| matches!(&e.forma, Forma2D::DefinicaoAtributo(d) if d.etiqueta == etiqueta))
-}
-
-/// S4 (2ª revisão): a prancha leva um carimbo da empresa cujo bloco não tem OBSERVACOES, onde o selo CONFERIR
-/// iria. Pelo bloco no desenho da prancha; `false` se o bloco não está lá (fica como antes).
-fn bloco_da_empresa_sem_observacoes(projeto: &Projeto, id: Id<Prancha>, prancha: &Prancha) -> bool {
-    let ModeloDoCarimbo::Bloco { nome } = &prancha.carimbo.modelo else {
-        return false;
-    };
-    if nome == NOME_DO_BLOCO_ARQUITETURA {
-        return false;
-    }
-    projeto
-        .vista()
-        .desenho_da_prancha(id)
-        .and_then(|(_, des)| des.documento.bloco(nome))
-        .is_some_and(|bloco| !bloco_tem_atributo(bloco, "OBSERVACOES"))
-}
-
-/// O selo do carimbo na exportação (A10): CONFERIR enquanto houver pendência e a fase padrão
-/// quando não houver. Só troca o que o caderno escreveu; o que a pessoa digitou fica.
-/// S4: com o carimbo da empresa sem OBSERVACOES (`sem_observacoes`), o selo vai na FASE, qualquer que seja a fase.
-fn selo_da_exportacao(carimbo: &Carimbo, com_pendencia: bool, sem_observacoes: bool) -> Carimbo {
-    let mut c = carimbo.clone();
-    let fase = c.campos.get(CAMPO_FASE_CADERNO).cloned();
-    if com_pendencia && sem_observacoes {
-        c.campos
-            .insert(CAMPO_FASE_CADERNO.to_owned(), CARIMBO_PENDENCIA.to_owned());
-    } else if com_pendencia {
-        if fase.as_deref() == Some(FASE_PADRAO_CADERNO) {
-            c.campos
-                .insert(CAMPO_FASE_CADERNO.to_owned(), CARIMBO_PENDENCIA.to_owned());
-        }
-        let vazia = c
-            .campos
-            .get("OBSERVACOES")
-            .is_none_or(|o| o.trim().is_empty());
-        if vazia {
-            c.campos
-                .insert("OBSERVACOES".to_owned(), CARIMBO_PENDENCIA.to_owned());
-        }
-        // A FASE foi digitada e as observações também: o CONFERIR vai à frente das observações, só
-        // na cópia da exportação (o que a pessoa escreveu fica).
-        let mostra = |campo: &str| {
-            c.campos
-                .get(campo)
-                .is_some_and(|v| v.contains(CARIMBO_PENDENCIA))
-        };
-        if !mostra(CAMPO_FASE_CADERNO) && !mostra("OBSERVACOES") {
-            let obs = c.campos.get("OBSERVACOES").cloned().unwrap_or_default();
-            c.campos.insert(
-                "OBSERVACOES".to_owned(),
-                format!("{CARIMBO_PENDENCIA} - {obs}"),
-            );
-        }
-    } else {
-        if fase.as_deref() == Some(CARIMBO_PENDENCIA) {
-            c.campos.insert(
-                CAMPO_FASE_CADERNO.to_owned(),
-                FASE_PADRAO_CADERNO.to_owned(),
-            );
-        }
-        if c.campos.get("OBSERVACOES").map(String::as_str) == Some(CARIMBO_PENDENCIA) {
-            c.campos.remove("OBSERVACOES");
-        }
-    }
-    c
-}
-
 /// O carimbo que a exportação do caderno usa para a prancha: o da geração, com o selo recalculado
-/// pelas pendências de agora. `None` se a prancha não existe.
+/// pelas pendências do caderno dela (a prancha feita à mão segue as da arquitetura, como antes). `None`
+/// se a prancha não existe.
 pub fn selo_da_prancha_na_exportacao(projeto: &Projeto, prancha: Id<Prancha>) -> Option<Carimbo> {
     let p = projeto.obter(prancha)?;
-    Some(selo_da_exportacao(
+    let tipo = caderno_da_prancha(&p.carimbo).unwrap_or(TipoDeCaderno::Arquitetura);
+    Some(nucleo::selo_da_exportacao(
         &p.carimbo,
-        !pendencias(projeto).is_empty(),
-        bloco_da_empresa_sem_observacoes(projeto, prancha, p),
+        !pendencias_do_caderno(projeto, tipo).is_empty(),
+        nucleo::bloco_da_empresa_sem_observacoes(projeto, prancha, p),
     ))
 }
 
-/// Cópia do projeto com o selo da exportação gravado nas pranchas pedidas (só na cópia).
-fn projeto_com_selo(
-    projeto: &Projeto,
-    pranchas: &[Id<Prancha>],
-    com_pendencia: bool,
-) -> Option<Projeto> {
-    let ajuste: Vec<(Id<Prancha>, Carimbo)> = pranchas
-        .iter()
-        .filter_map(|&id| {
-            projeto.obter(id).map(|p| {
-                let sem_observacoes = bloco_da_empresa_sem_observacoes(projeto, id, p);
-                (
-                    id,
-                    selo_da_exportacao(&p.carimbo, com_pendencia, sem_observacoes),
-                )
-            })
-        })
-        .collect();
-    let mut copia = projeto.clone();
-    copia
-        .transacao("selo do caderno na exportação", |tx| {
-            for (id, carimbo) in ajuste {
-                tx.alterar(id, |p: &mut Prancha| p.carimbo = carimbo)?;
-            }
-            Ok(())
-        })
-        .ok()?;
-    Some(copia)
-}
-
-/// Cópia do projeto com o selo da exportação nas pranchas do caderno entre `pranchas` (as que têm
-/// `ORIGEM_CADERNO`; as feitas à mão ficam como estão). É o que `exportar_pdf_caderno` faz, para o PDF
-/// do editor (R7). `None` se não há prancha do caderno ou a cópia falha: quem chama segue com o
-/// projeto como está.
+/// Cópia do projeto com o selo da exportação nas pranchas de caderno entre `pranchas` (as que têm a
+/// origem de um dos cadernos, da arquitetura ou da marcenaria; as feitas à mão ficam como estão). Cada
+/// prancha é tratada pelas pendências do caderno dela. É o que `exportar_pdf_caderno` faz, para o PDF do
+/// editor (R7). `None` se não há prancha de caderno ou a cópia falha: quem chama segue com o projeto como
+/// está.
 pub fn projeto_com_selo_da_exportacao(
     projeto: &Projeto,
     pranchas: &[Id<Prancha>],
@@ -1473,21 +1377,17 @@ pub fn projeto_com_selo_da_exportacao(
         .filter(|id| {
             projeto
                 .obter(*id)
-                .is_some_and(|p| p.carimbo.campos.contains_key(CAMPO_ORIGEM_CADERNO))
+                .is_some_and(|p| caderno_da_prancha(&p.carimbo).is_some())
         })
         .collect();
     if do_caderno.is_empty() {
         return None;
     }
-    projeto_com_selo(projeto, &do_caderno, !pendencias(projeto).is_empty())
+    nucleo::projeto_com_selo(projeto, &do_caderno)
 }
 
-/// Exporta o caderno em PDF vetorial.
-///
-/// - Se `rascunho == false` (PDF final) e houver pendências em aberto, devolve
-///   `Err(ErroExportacaoCaderno::PendenciasEmAberto(_))`.
-/// - Se `rascunho == true`, nunca bloqueia: exporta normalmente (as pranchas geradas com
-///   pendências já carregam o carimbo `"CONFERIR"`).
+/// Exporta o caderno da arquitetura em PDF vetorial. Igual a [`exportar_pdf_do_caderno`] com
+/// `TipoDeCaderno::Arquitetura`.
 pub fn exportar_pdf_caderno(
     projeto: &Projeto,
     pranchas: &[Id<Prancha>],
@@ -1495,7 +1395,33 @@ pub fn exportar_pdf_caderno(
     opcoes_pdf: &OpcoesDoPdf,
     rascunho: bool,
 ) -> Result<SaidaDoPdf, ErroExportacaoCaderno> {
-    let pends = pendencias(projeto);
+    exportar_pdf_do_caderno(
+        projeto,
+        TipoDeCaderno::Arquitetura,
+        pranchas,
+        opcoes_prancha,
+        opcoes_pdf,
+        rascunho,
+    )
+}
+
+/// Exporta o caderno `tipo` em PDF vetorial.
+///
+/// - As pendências são as do caderno (ver [`pendencias_do_caderno`]): um cômodo sem piso recusa só o PDF
+///   da arquitetura.
+/// - Se `rascunho == false` (PDF final) e houver pendências em aberto, devolve
+///   `Err(ErroExportacaoCaderno::PendenciasEmAberto(_))`.
+/// - Se `rascunho == true`, nunca bloqueia: exporta normalmente (as pranchas geradas com
+///   pendências já carregam o carimbo `"CONFERIR"`).
+pub fn exportar_pdf_do_caderno(
+    projeto: &Projeto,
+    tipo: TipoDeCaderno,
+    pranchas: &[Id<Prancha>],
+    opcoes_prancha: &OpcoesDaPrancha,
+    opcoes_pdf: &OpcoesDoPdf,
+    rascunho: bool,
+) -> Result<SaidaDoPdf, ErroExportacaoCaderno> {
+    let pends = pendencias_do_caderno(projeto, tipo);
     if !rascunho && !pends.is_empty() {
         return Err(ErroExportacaoCaderno::PendenciasEmAberto(pends));
     }
@@ -2045,15 +1971,28 @@ fn cabe_na_janela(caixa: Option<[f64; 4]>, den: u32, janela: (f64, f64)) -> bool
         && (c[3] - c[1]) / d <= FOLGA_DA_ESCALA_AUTOMATICA * janela.1
 }
 
+/// A primeira vista de nome `nome` (na ordem da tabela), pulando as que só a marcenaria mostra.
+fn vista_da_arquitetura<'a>(
+    projeto: &'a Projeto,
+    nome: &str,
+    so_da_marcenaria: &HashSet<Id<DefinicaoDeVista>>,
+) -> Option<(Id<DefinicaoDeVista>, &'a DefinicaoDeVista)> {
+    projeto
+        .vistas()
+        .iter()
+        .find(|(id, d)| d.nome == nome && !so_da_marcenaria.contains(id))
+}
+
 /// T6: se a vista de nome `nome` não cabe na folha atual da prancha, com o conteúdo e a escala que
-/// ela tem agora. `None` se o projeto não tem a vista.
+/// ela tem agora. `None` se o projeto não tem a vista (fora as que só a marcenaria mostra).
 fn vista_nao_cabe_agora(
     projeto: &Projeto,
     prancha: &Prancha,
     reserva: AlturaDoCarimbo,
     nome: &str,
+    so_da_marcenaria: &HashSet<Id<DefinicaoDeVista>>,
 ) -> Option<bool> {
-    let (id, definicao) = projeto.vistas().iter().find(|(_, d)| d.nome == nome)?;
+    let (id, definicao) = vista_da_arquitetura(projeto, nome, so_da_marcenaria)?;
     let etiquetas = etiquetas_da_prancha_do_caderno(prancha).unwrap_or(EtiquetasDeComodo::Caderno);
     let documento =
         gerar_documentos_da_vista_com_etiquetas(projeto, id, LimitesDaVista::default(), etiquetas);
@@ -3281,8 +3220,8 @@ pub fn gerar_com_dados(
     avisos.extend(avisos_do_carimbo);
     // S4 (2ª revisão): o carimbo da empresa sem FASE nem OBSERVACOES não tem onde pôr o selo CONFERIR.
     if let Some(pacote) = &dados.carimbo_da_empresa
-        && !bloco_tem_atributo(&pacote.bloco, "FASE")
-        && !bloco_tem_atributo(&pacote.bloco, "OBSERVACOES")
+        && !nucleo::bloco_tem_atributo(&pacote.bloco, "FASE")
+        && !nucleo::bloco_tem_atributo(&pacote.bloco, "OBSERVACOES")
     {
         avisos.push(
             "O carimbo da empresa não tem campo para o selo CONFERIR (nem FASE nem OBSERVACOES): \
@@ -3976,324 +3915,39 @@ fn enquadrar_na_celula(caixa: [f64; 4], jw: f64, jh: f64, den0: u32) -> ((f64, f
     (centro, den)
 }
 
-/// Chave do carimbo com a impressão digital da prancha como o caderno a deixou (ver
-/// [`assinatura_da_prancha`]). Não entra na própria impressão digital.
+/// Chave do carimbo com a impressão digital da prancha como o caderno da arquitetura a deixou. Não entra na
+/// própria impressão digital. A da marcenaria é [`TipoDeCaderno::campo_assinatura`].
 const CAMPO_ASSINATURA: &str = "ASSINATURA_CADERNO";
 
-/// FNV-1a de 64 bits: estável entre execuções e versões do Rust, ao contrário do `DefaultHasher`.
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
-}
-
-/// Como a impressão digital da prancha é calculada. A de agora ([`Self::Atual`]) deixa de fora os campos do
-/// carimbo, a revisão e a data (S2 da 2ª revisão do PR 144): editar um deles não torna a prancha editada, e a
-/// regeneração a substitui, levando o que a pessoa mudou (ver [`edicoes_a_mao`]). As outras duas conferem
-/// as pranchas gravadas pelas versões anteriores, para que elas não pareçam mudadas só por isso.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FormatoDaImpressao {
-    /// Sem os campos, a revisão nem a data (S2).
-    Atual,
-    /// Sem os campos, com a revisão e a data (P5 da 1ª revisão, branch).
-    DaP5,
-    /// Com os campos do carimbo, menos os internos (antes da P5).
-    DeAntesDaP5,
-}
-
-/// Impressão digital da prancha: nome, número, formato, margens, modelo do carimbo e desenho. Muda com
-/// qualquer outra edição.
-fn assinatura_da_prancha(projeto: VistaProjeto<'_>, id_pr: Id<Prancha>) -> Option<String> {
-    impressao_digital(projeto, id_pr, FormatoDaImpressao::Atual)
-}
-
-fn impressao_digital(
-    projeto: VistaProjeto<'_>,
-    id_pr: Id<Prancha>,
-    formato: FormatoDaImpressao,
-) -> Option<String> {
-    let prancha = projeto.obter(id_pr)?;
-    let (_, desenho) = projeto
-        .desenhos()
-        .iter()
-        .find(|(_, d)| d.dono == modelo::DonoDesenho::Prancha { prancha: id_pr })?;
-    let mut carimbo = prancha.carimbo.clone();
-    match formato {
-        FormatoDaImpressao::Atual => {
-            carimbo.campos.clear();
-            carimbo.revisao.clear();
-            carimbo.data = None;
-        }
-        FormatoDaImpressao::DaP5 => carimbo.campos.clear(),
-        FormatoDaImpressao::DeAntesDaP5 => {
-            carimbo.campos.remove(CAMPO_ORIGEM_CADERNO);
-            carimbo.campos.remove(CAMPO_MODO_CADERNO);
-            carimbo.campos.remove(CAMPO_ASSINATURA);
-            carimbo.campos.remove(CAMPO_DO_CADERNO);
-        }
-    }
-    let texto = serde_json::to_string(&(
-        &prancha.nome,
-        prancha.numero,
-        &prancha.formato,
-        &prancha.margens,
-        &carimbo,
-        &desenho.documento,
-    ))
-    .ok()?;
-    Some(format!("{:016x}", fnv1a(texto.as_bytes())))
-}
-
-/// Vistas que cada prancha mostra (pelas janelas do desenho dela).
-fn vistas_das_pranchas(
-    projeto: VistaProjeto<'_>,
-) -> HashMap<Id<Prancha>, Vec<Id<DefinicaoDeVista>>> {
-    let mut mapa: HashMap<Id<Prancha>, Vec<Id<DefinicaoDeVista>>> = HashMap::new();
-    for (_, des) in projeto.desenhos().iter() {
-        let modelo::DonoDesenho::Prancha { prancha } = des.dono else {
-            continue;
-        };
-        for folha in &des.documento.folhas {
-            for ent in &folha.entidades {
-                if let Forma2D::Janela(j) = &ent.forma
-                    && let Some(id_v) = j.vista
-                {
-                    mapa.entry(prancha).or_default().push(id_v);
-                }
-            }
-        }
-    }
-    mapa
-}
-
-/// B8: o que a regeneração tira, com o nome de cada item: as pranchas do caderno que não mudaram e
-/// as vistas delas que nenhuma prancha preservada mostra e que não têm desenho livre. É o mesmo
-/// critério de [`aplicar_com_registro`], calculado antes da transação.
-#[allow(clippy::type_complexity)]
-fn ids_que_saem(
-    projeto: &Projeto,
-    nomes_do_plano: &std::collections::BTreeSet<String>,
-) -> (
-    Vec<(String, Id<Prancha>)>,
-    Vec<(String, Id<DefinicaoDeVista>)>,
-) {
-    let vista = projeto.vista();
-    let vistas_por_prancha = vistas_das_pranchas(vista);
-    let mut pranchas = Vec::new();
-    let mut preservadas: std::collections::HashSet<Id<DefinicaoDeVista>> =
-        std::collections::HashSet::new();
-    for (id, _num, automatica, mudou) in classificar_pranchas(vista) {
-        match projeto.pranchas().obter(id) {
-            Some(p) if sai_na_regeneracao(p, automatica, mudou, nomes_do_plano) => {
-                pranchas.push((p.nome.clone(), id));
-            }
-            _ => {
-                preservadas.extend(vistas_por_prancha.get(&id).into_iter().flatten().copied());
-            }
-        }
-    }
-    let com_desenho_proprio: std::collections::HashSet<Id<DefinicaoDeVista>> = vista
-        .desenhos()
-        .iter()
-        .filter_map(|(_, des)| match des.dono {
-            modelo::DonoDesenho::Vista { vista } => Some(vista),
-            _ => None,
-        })
-        .collect();
-    let mut vistas: Vec<(String, Id<DefinicaoDeVista>)> = Vec::new();
-    for (_, id_pr) in &pranchas {
-        for &v in vistas_por_prancha.get(id_pr).into_iter().flatten() {
-            if preservadas.contains(&v) || com_desenho_proprio.contains(&v) {
-                continue;
-            }
-            if vistas.iter().any(|(_, x)| *x == v) {
-                continue;
-            }
-            if let Some(def) = projeto.vistas().obter(v) {
-                vistas.push((def.nome.clone(), v));
-            }
-        }
-    }
-    (pranchas, vistas)
-}
-
-/// S1 (2ª revisão): as FASEs que o caderno antigo, sem o registro dos campos, gravava numa prancha. Numa
-/// prancha sem registro, a FASE com um desses valores é do caderno, não uma edição à mão.
-const FASES_DO_CADERNO_ANTIGO: [&str; 2] = [FASE_PADRAO_CADERNO, CARIMBO_PENDENCIA];
-
-/// As edições à mão de uma prancha do caderno que a regeneração leva à prancha nova (P5 e S2).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct EdicoesDoCarimbo {
-    /// Os campos: `(campo, Some(valor))` para o valor novo, `(campo, None)` para o campo apagado.
-    campos: Vec<(String, Option<String>)>,
-    /// A revisão, se é diferente da que o caderno escreve (`R00`).
-    revisao: Option<String>,
-    /// A data, se a pessoa a escolheu (o caderno a deixa em branco).
-    data: Option<String>,
-}
-
-impl EdicoesDoCarimbo {
-    fn nenhuma(&self) -> bool {
-        self.campos.is_empty() && self.revisao.is_none() && self.data.is_none()
-    }
-}
-
-/// P5 e S2: as edições que a pessoa fez à mão no carimbo de uma prancha do caderno (campos, revisão e
-/// data), para levá-las à prancha que a regeneração põe no lugar dela. O que o caderno escreve (o registro,
-/// os internos, o selo CONFERIR gerado, a revisão `R00` e a data em branco) não entra: o plano novo decide.
-fn edicoes_a_mao(carimbo: &Carimbo) -> EdicoesDoCarimbo {
-    let registro = registro_do_caderno(carimbo);
-    let sem_registro = registro.is_none();
-    let gravados = registro.unwrap_or_default();
-    let mut edicoes = EdicoesDoCarimbo {
-        revisao: (carimbo.revisao != Carimbo::default().revisao).then(|| carimbo.revisao.clone()),
-        data: carimbo.data.clone(),
-        ..EdicoesDoCarimbo::default()
-    };
-    for (chave, valor) in &carimbo.campos {
-        if e_campo_interno_do_caderno(chave)
-            || (chave == "OBSERVACOES" && valor == CARIMBO_PENDENCIA)
-        {
-            continue;
-        }
-        // S1: a prancha de antes do registro traz a FASE que o caderno antigo gravou; não é edição à mão.
-        if sem_registro
-            && chave == CAMPO_FASE_CADERNO
-            && FASES_DO_CADERNO_ANTIGO.contains(&valor.as_str())
-        {
-            continue;
-        }
-        if gravados.get(chave) != Some(valor) {
-            edicoes.campos.push((chave.clone(), Some(valor.clone())));
-        }
-    }
-    for chave in gravados.keys() {
-        if !carimbo.campos.contains_key(chave) {
-            edicoes.campos.push((chave.clone(), None));
-        }
-    }
-    edicoes
-}
-
-/// P5: a prancha automática que não mudou além dos campos do carimbo sai na regeneração. Se ela tem campos
-/// editados à mão, sai só quando o plano tem uma prancha do mesmo nome para levá-los; senão fica no projeto.
-fn sai_na_regeneracao(
-    prancha: &Prancha,
-    automatica: bool,
-    mudou: bool,
-    nomes_do_plano: &std::collections::BTreeSet<String>,
-) -> bool {
-    automatica
-        && !mudou
-        && (edicoes_a_mao(&prancha.carimbo).nenhuma() || nomes_do_plano.contains(&prancha.nome))
-}
-
-/// P5 e S2: o carimbo da prancha nova, com as edições à mão da prancha que ela substitui (ver [`edicoes_a_mao`]).
-fn carimbo_com_edicoes(carimbo: &Carimbo, edicoes: Option<&EdicoesDoCarimbo>) -> Carimbo {
-    let mut c = carimbo.clone();
-    let Some(edicoes) = edicoes else {
-        return c;
-    };
-    for (chave, valor) in &edicoes.campos {
-        match valor {
-            Some(v) => {
-                c.campos.insert(chave.clone(), v.clone());
-            }
-            None => {
-                c.campos.remove(chave);
-            }
-        }
-    }
-    if let Some(revisao) = &edicoes.revisao {
-        c.revisao = revisao.clone();
-    }
-    if let Some(data) = &edicoes.data {
-        c.data = Some(data.clone());
-    }
-    c
-}
-
-/// Classifica as pranchas para a regeneração: `(id, número, é do caderno, foi mudada)`. Mudada é
-/// a prancha do caderno cuja impressão digital não confere (ou que não tem uma), ou que mostra
-/// uma vista com desenho livre.
-fn classificar_pranchas(projeto: VistaProjeto<'_>) -> Vec<(Id<Prancha>, u32, bool, bool)> {
-    let vistas_por_prancha = vistas_das_pranchas(projeto);
-    let vistas_anotadas: std::collections::HashSet<Id<DefinicaoDeVista>> = projeto
-        .desenhos()
-        .iter()
-        .filter_map(|(_, des)| match des.dono {
-            modelo::DonoDesenho::Vista { vista } => Some(vista),
-            _ => None,
-        })
-        .collect();
-    projeto
-        .pranchas()
-        .iter()
-        .map(|(id, p)| {
-            let automatica = p
-                .carimbo
-                .campos
-                .get(CAMPO_ORIGEM_CADERNO)
-                .map(String::as_str)
-                == Some(ETIQUETA_GERADO);
-            let assinatura_confere = match p.carimbo.campos.get(CAMPO_ASSINATURA) {
-                Some(gravada) => [
-                    FormatoDaImpressao::Atual,
-                    FormatoDaImpressao::DaP5,
-                    FormatoDaImpressao::DeAntesDaP5,
-                ]
-                .into_iter()
-                .any(|f| impressao_digital(projeto, id, f).as_deref() == Some(gravada.as_str())),
-                // Prancha do caderno sem impressão digital (gerada por versão anterior): não dá
-                // para saber se foi editada, então ela é preservada.
-                None => false,
-            };
-            let vista_anotada = vistas_por_prancha
-                .get(&id)
-                .is_some_and(|vs| vs.iter().any(|v| vistas_anotadas.contains(v)));
-            let mudou = automatica && (!assinatura_confere || vista_anotada);
-            (id, p.numero, automatica, mudou)
-        })
-        .collect()
-}
-
-/// Pranchas geradas pelo caderno que foram mudadas depois da geração (anotação, linha, carimbo
-/// ou vista anotada). A próxima geração as preserva e gera a nova ao lado. A tela pode usar a
-/// lista para avisar.
+/// Pranchas da arquitetura que foram mudadas depois da geração (anotação, linha, carimbo ou vista anotada).
+/// A próxima geração as preserva e gera a nova ao lado. Só do caderno da arquitetura: para a marcenaria,
+/// ver [`pranchas_editadas_do_caderno`].
 pub fn pranchas_editadas(projeto: &Projeto) -> Vec<Id<Prancha>> {
-    classificar_pranchas(projeto.vista())
-        .into_iter()
-        .filter(|(_, _, automatica, mudou)| *automatica && *mudou)
-        .map(|(id, _, _, _)| id)
-        .collect()
+    pranchas_editadas_do_caderno(projeto, TipoDeCaderno::Arquitetura)
 }
 
 /// Marca a prancha como editada pela pessoa **dentro da transação da edição** (um só passo de
 /// desfazer). Só age sobre prancha do caderno automático ainda não editada: prancha manual já
-/// é preservada, e a marca não aparece nela.
+/// é preservada, e a marca não aparece nela. A marca vai na origem do caderno a que a prancha pertence.
 pub fn marcar_editada_na_transacao(
     tx: &mut modelo::Tx<'_>,
     prancha: Id<Prancha>,
 ) -> Result<(), modelo::Erro> {
     tx.alterar(prancha, |p: &mut Prancha| {
-        if p.carimbo
-            .campos
-            .get(CAMPO_ORIGEM_CADERNO)
-            .map(String::as_str)
-            == Some(ETIQUETA_GERADO)
-        {
-            p.carimbo
-                .campos
-                .insert(CAMPO_ORIGEM_CADERNO.to_owned(), ETIQUETA_EDITADO.to_owned());
+        for tipo in [TipoDeCaderno::Arquitetura, TipoDeCaderno::Marcenaria] {
+            let chave = tipo.campo_origem();
+            if p.carimbo.campos.get(chave).map(String::as_str) == Some(ETIQUETA_GERADO) {
+                p.carimbo
+                    .campos
+                    .insert(chave.to_owned(), ETIQUETA_EDITADO.to_owned());
+            }
         }
     })
 }
 
 /// Marca uma prancha como editada manualmente pelo usuário, garantindo que ela será preservada
-/// intacta em futuras regenerações do caderno.
+/// intacta em futuras regenerações do caderno. A prancha dos móveis leva a marca na chave dela; as demais
+/// (da arquitetura ou feitas à mão) na de sempre.
 pub fn marcar_prancha_editada(
     projeto: &mut Projeto,
     id_prancha: Id<Prancha>,
@@ -4301,9 +3955,10 @@ pub fn marcar_prancha_editada(
     projeto
         .transacao("Marcar prancha como editada", |tx| {
             tx.alterar(id_prancha, |p| {
+                let tipo = caderno_da_prancha(&p.carimbo).unwrap_or(TipoDeCaderno::Arquitetura);
                 p.carimbo
                     .campos
-                    .insert(CAMPO_ORIGEM_CADERNO.to_owned(), ETIQUETA_EDITADO.to_owned());
+                    .insert(tipo.campo_origem().to_owned(), ETIQUETA_EDITADO.to_owned());
             })
         })
         .map(|_| ())
@@ -4322,8 +3977,9 @@ pub fn aplicar(
         .map_err(|e| format!("{e}"))
 }
 
-/// Aplica o [`PlanoDoCaderno`] ao projeto em uma **única transação** (um passo de desfazer) e
-/// devolve também o [`Registro`](modelo::Registro) dela, para a sessão registrar o passo.
+/// Aplica o [`PlanoDoCaderno`] da arquitetura ao projeto em uma **única transação** (um passo de desfazer)
+/// e devolve também o [`Registro`](modelo::Registro) dela, para a sessão registrar o passo. Quem põe os
+/// quadros no papel de cada prancha é esta função; a regra comum está em [`aplicar_caderno`].
 ///
 /// Na regeneração:
 /// - pranchas criadas anteriormente pelo caderno e não editadas são substituídas;
@@ -4334,305 +3990,20 @@ pub fn aplicar_com_registro(
 ) -> Result<(ResultadoAplicacao, modelo::Registro), modelo::Erro> {
     let (xmin, xmax, ymin, ymax) = caixa_modelo_xy(projeto);
     let centro_modelo = ((xmin + xmax) * 0.5, (ymin + ymax) * 0.5);
-    let quadros_doc = gerar_quadros_arquitetura(projeto, (35.0, 270.0), 1.0);
-    // R12: pranchas do caderno sem impressão digital (versão anterior) que a regeneração mantém.
-    let de_versao_anterior: Vec<Id<Prancha>> = classificar_pranchas(projeto.vista())
-        .into_iter()
-        .filter(|(id, _, automatica, mudou)| {
-            *automatica
-                && *mudou
-                && projeto
-                    .pranchas()
-                    .obter(*id)
-                    .is_some_and(|p| !p.carimbo.campos.contains_key(CAMPO_ASSINATURA))
-        })
-        .map(|(id, ..)| id)
-        .collect();
-
-    // A1: cada janela enquadra a própria vista. As vistas são medidas antes da transação, numa
-    // cópia do projeto com as vistas planejadas (com ids escolhidos aqui), para saber a caixa do
-    // desenho de cada uma e a escala que a faz caber na célula da prancha.
-    // B8: a vista planejada com o nome de uma vista automática que sai na regeneração herda o id
-    // dela, para o id não mudar a cada geração.
-    let nomes_do_plano: std::collections::BTreeSet<String> =
-        plano.pranchas.iter().map(|pp| pp.nome.clone()).collect();
-    let (pranchas_que_saem, vistas_que_saem) = ids_que_saem(projeto, &nomes_do_plano);
-    // P5: as edições à mão de cada prancha que sai, para a prancha nova de mesmo nome.
-    let edicoes_do_plano: std::collections::BTreeMap<String, EdicoesDoCarimbo> = pranchas_que_saem
-        .iter()
-        .filter_map(|(nome, id)| {
-            let edicoes = edicoes_a_mao(&projeto.pranchas().obter(*id)?.carimbo);
-            (!edicoes.nenhuma()).then(|| (nome.clone(), edicoes))
-        })
-        .collect();
-    let mut vistas_livres = vistas_que_saem;
-    let ids_vistas: Vec<Id<DefinicaoDeVista>> = plano
-        .vistas
-        .iter()
-        .map(|vp| {
-            match vistas_livres
-                .iter()
-                .position(|(nome, _)| *nome == vp.definicao.nome)
-            {
-                Some(i) => vistas_livres.remove(i).1,
-                None => Id::novo(),
-            }
-        })
-        .collect();
-    let caixas = caixas_das_vistas_planejadas(projeto, &plano.vistas)?;
-    let mut enquadramentos: Vec<Option<((f64, f64), u32)>> = vec![None; plano.vistas.len()];
-    for pp in &plano.pranchas {
-        for celula in
-            celulas_da_prancha(pp, &caixas, &plano.vistas, reserva_do_plano(&plano.carimbo))
-        {
-            let Some(caixa) = caixas.get(celula.v_idx).copied().flatten() else {
-                continue;
-            };
-            let den0 = plano
-                .vistas
-                .get(celula.v_idx)
-                .map_or(50, |v| v.definicao.escala.denominador());
-            enquadramentos[celula.v_idx] =
-                Some(enquadrar_na_celula(caixa, celula.jw, celula.jh, den0));
-        }
-    }
-
-    let mut pranchas_livres = pranchas_que_saem;
-    let (res, registro) = projeto.transacao("Gerar caderno de arquitetura", |tx| {
-        // A2/A3: prancha gerada só é substituída se continua como o caderno a deixou. Prancha
-        // com conteúdo mudado (anotação, linha, carimbo) ou com vista anotada (desenho livre) vira
-        // "editado" e é preservada, com as vistas dela.
-        let mut preservadas = Vec::new();
-        let mut removidas = Vec::new();
-        let mut marcar_editadas = Vec::new();
-        let mut numeros_ocupados = std::collections::HashSet::new();
-        for (id, num, automatica, mudou) in classificar_pranchas(tx.projeto()) {
-            let sai = tx
-                .projeto()
-                .pranchas()
-                .obter(id)
-                .is_some_and(|p| sai_na_regeneracao(p, automatica, mudou, &nomes_do_plano));
-            if sai {
-                removidas.push(id);
+    let quadros = gerar_quadros_arquitetura(projeto, (35.0, 270.0), 1.0).modelo;
+    aplicar_caderno(
+        projeto,
+        TipoDeCaderno::Arquitetura,
+        plano,
+        |_, pp| {
+            if pp.incluir_quadros {
+                quadros.clone()
             } else {
-                preservadas.push(id);
-                numeros_ocupados.insert(num);
-                // Mudada, ou automática com campos editados sem prancha no plano que os leve (P5): fica
-                // como editada.
-                if automatica {
-                    marcar_editadas.push(id);
-                }
+                Vec::new()
             }
-        }
-        for id in marcar_editadas {
-            tx.alterar(id, |p: &mut Prancha| {
-                p.carimbo
-                    .campos
-                    .insert(CAMPO_ORIGEM_CADERNO.to_owned(), ETIQUETA_EDITADO.to_owned());
-            })?;
-        }
-
-        // PR 9b, item 4: nas pranchas preservadas, os campos que o caderno escreveu recebem os valores
-        // novos, menos os que a pessoa mudou à mão (ver `atualizar_campos_do_caderno`).
-        for id in &preservadas {
-            let tem_registro = tx
-                .projeto()
-                .obter(*id)
-                .is_some_and(|p| registro_do_caderno(&p.carimbo).is_some());
-            if tem_registro {
-                tx.alterar(*id, |p: &mut Prancha| {
-                    atualizar_campos_do_caderno(&mut p.carimbo, &plano.carimbo.campos);
-                })?;
-            }
-        }
-        let vistas_por_prancha = vistas_das_pranchas(tx.projeto());
-        let mut vistas_em_preservadas = std::collections::HashSet::new();
-        let mut vistas_em_removidas = std::collections::BTreeSet::new();
-        for id in &preservadas {
-            vistas_em_preservadas.extend(vistas_por_prancha.get(id).into_iter().flatten().copied());
-        }
-        for id in &removidas {
-            vistas_em_removidas.extend(vistas_por_prancha.get(id).into_iter().flatten().copied());
-        }
-        // Uma vista que tem desenho próprio (anotações feitas na vista pela planta) não pode ser
-        // removida: `remover` recusa, e as anotações se perderiam. Fica no projeto.
-        let vistas_com_desenho_proprio: std::collections::HashSet<Id<DefinicaoDeVista>> = tx
-            .projeto()
-            .desenhos()
-            .iter()
-            .filter_map(|(_, des)| match des.dono {
-                modelo::DonoDesenho::Vista { vista } => Some(vista),
-                _ => None,
-            })
-            .collect();
-        let vistas_para_remover: Vec<Id<DefinicaoDeVista>> = vistas_em_removidas
-            .into_iter()
-            .filter(|v| !vistas_em_preservadas.contains(v))
-            .filter(|v| !vistas_com_desenho_proprio.contains(v))
-            .collect();
-
-        for id in removidas {
-            tx.remover_prancha_em_cascata(id)?;
-        }
-        for id_vista in vistas_para_remover {
-            if tx.projeto().obter(id_vista).is_some() {
-                tx.remover(id_vista)?;
-            }
-        }
-
-        // Insere todas as definições de vista planejadas (com a escala que faz o desenho caber).
-        let mut vistas_criadas = Vec::with_capacity(plano.vistas.len());
-        for (k, vp) in plano.vistas.iter().enumerate() {
-            let mut definicao = vp.definicao.clone();
-            if let Some((_, den)) = enquadramentos[k]
-                && let Some(escala) = EscalaDaVista::nova(den)
-            {
-                definicao.escala = escala;
-            }
-            tx.inserir_com_id(ids_vistas[k], definicao)?;
-            vistas_criadas.push(ids_vistas[k]);
-        }
-
-        // Insere pranchas com janelas posicionadas dentro da área útil.
-        let mut pranchas_criadas = Vec::with_capacity(plano.pranchas.len());
-        let mut prox_num = 1u32;
-        for pp in &plano.pranchas {
-            while numeros_ocupados.contains(&prox_num) {
-                prox_num += 1;
-            }
-            let numero = prox_num;
-            numeros_ocupados.insert(numero);
-            prox_num += 1;
-
-            let prancha = Prancha {
-                nome: pp.nome.clone(),
-                numero,
-                formato: pp.formato,
-                margens: pp.margens,
-                carimbo: carimbo_com_edicoes(&pp.carimbo, edicoes_do_plano.get(&pp.nome)),
-                tabela_de_penas: None,
-            };
-            // B8: a prancha automática de mesmo nome que saiu leva o seu id.
-            let id_pr = match pranchas_livres
-                .iter()
-                .position(|(nome, _)| *nome == pp.nome)
-            {
-                Some(i) => {
-                    let (_, id) = pranchas_livres.remove(i);
-                    tx.inserir_com_id(id, prancha)?;
-                    tx.garantir_desenho_da_prancha(id)?;
-                    id
-                }
-                None => tx.criar_prancha(prancha)?,
-            };
-            let id_des = tx.garantir_desenho_da_prancha(id_pr)?;
-            if let ModeloDoCarimbo::Bloco { .. } = pp.carimbo.modelo {
-                // O bloco entra na tabela de blocos do desenho da prancha (o desenho é novo, sem conflito).
-                let nome_do_bloco = tx.alterar(id_des, |des: &mut Desenho2D| {
-                    incorporar_carimbo(&mut des.documento, &plano.carimbo.pacote).nome_do_bloco
-                })?;
-                tx.alterar(id_pr, |p: &mut Prancha| {
-                    p.carimbo.modelo = ModeloDoCarimbo::Bloco {
-                        nome: nome_do_bloco,
-                    };
-                })?;
-            }
-
-            let celulas =
-                celulas_da_prancha(pp, &caixas, &plano.vistas, reserva_do_plano(&plano.carimbo));
-
-            tx.alterar(id_des, |des| {
-                if des.documento.folhas.is_empty() {
-                    des.documento.folhas.push(Folha::nova("Folha"));
-                    des.documento.folha_ativa = Some(0);
-                }
-                let folha = &mut des.documento.folhas[0];
-
-                for celula in &celulas {
-                    let Some(&id_v) = vistas_criadas.get(celula.v_idx) else {
-                        continue;
-                    };
-                    let k = celula.k;
-                    let (jw, jh) = (celula.jw, celula.jh);
-                    let (cx, cy) = (celula.cx, celula.cy);
-                    // A1: a janela mira o centro da própria vista, com a escala que cabe o desenho.
-                    let (centro_da_vista, denom) = enquadramentos
-                        .get(celula.v_idx)
-                        .copied()
-                        .flatten()
-                        .unwrap_or_else(|| {
-                            let den = plano
-                                .vistas
-                                .get(celula.v_idx)
-                                .map_or(50, |v| v.definicao.escala.denominador());
-                            (centro_modelo, den)
-                        });
-                    let denom = f64::from(denom);
-
-                    let janela = Janela {
-                        centro: Vetor3D::novo(cx, cy, 0.0),
-                        largura: jw,
-                        altura: jh,
-                        centro_vista: Vetor3D::novo(centro_da_vista.0, centro_da_vista.1, 0.0),
-                        alvo: Vetor3D::default(),
-                        altura_vista: jh * denom,
-                        giro: 0.0,
-                        numero: (k + 2) as i32,
-                        vista: Some(id_v),
-                        travada: false,
-                        ..Janela::default()
-                    };
-                    folha.entidades.push(Entidade2D {
-                        id: Id::novo(),
-                        comuns: Propriedades::default(),
-                        forma: Forma2D::Janela(janela),
-                    });
-                }
-
-                // Quadros na camada AX-QUADRO diretamente no papel da prancha.
-                if pp.incluir_quadros {
-                    if !des
-                        .documento
-                        .camadas
-                        .iter()
-                        .any(|c| c.nome == camadas::QUADRO)
-                    {
-                        let mut cq = Camada::nova(camadas::QUADRO);
-                        cq.cor = 7;
-                        cq.espessura = 18;
-                        des.documento.camadas.push(cq);
-                    }
-                    for ent in &quadros_doc.modelo {
-                        folha.entidades.push(ent.clone());
-                    }
-                }
-            })?;
-            // A2: impressão digital da prancha como o caderno a deixou.
-            let assinatura = assinatura_da_prancha(tx.projeto(), id_pr).unwrap_or_default();
-            tx.alterar(id_pr, |p: &mut Prancha| {
-                p.carimbo
-                    .campos
-                    .insert(CAMPO_ASSINATURA.to_owned(), assinatura);
-            })?;
-
-            pranchas_criadas.push(id_pr);
-        }
-
-        Ok((vistas_criadas, pranchas_criadas, preservadas))
-    })?;
-
-    let (vistas_criadas, pranchas_criadas, pranchas_preservadas) = res;
-    Ok((
-        ResultadoAplicacao {
-            vistas_criadas,
-            pranchas_criadas,
-            pranchas_preservadas,
-            pranchas_de_versao_anterior: de_versao_anterior,
-            pendencias: plano.pendencias.clone(),
-            avisos: plano.avisos.clone(),
         },
-        registro,
-    ))
+        centro_modelo,
+    )
 }
 
 #[cfg(test)]

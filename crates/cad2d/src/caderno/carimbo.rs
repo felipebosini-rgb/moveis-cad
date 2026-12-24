@@ -479,8 +479,8 @@ pub fn registro_dos_campos(campos: &BTreeMap<String, String>) -> String {
 }
 
 /// A FASE do caderno do projeto (R12 da revisão do PR 144): a que está no carimbo das pranchas que o
-/// caderno gerou, na ordem das pranchas (a primeira que tem). `None` se o projeto não tem prancha do
-/// caderno; a tela usa então a do caderno.json.
+/// caderno da arquitetura gerou, na ordem das pranchas (a primeira que tem). `None` se o projeto não tem
+/// prancha do caderno; a tela usa então a do caderno.json. Só da arquitetura.
 pub fn fase_das_pranchas_do_caderno(projeto: &Projeto) -> Option<String> {
     projeto
         .vista()
@@ -495,21 +495,38 @@ pub fn fase_das_pranchas_do_caderno(projeto: &Projeto) -> Option<String> {
         })
 }
 
-/// Os campos que o caderno escreveu numa prancha, pelo registro dela. `None` se a prancha não tem
-/// registro (criada à mão, ou por versão anterior do caderno).
+/// Os campos que o caderno da arquitetura escreveu numa prancha, pelo registro dela. `None` se a prancha
+/// não tem registro (criada à mão, ou por versão anterior do caderno).
 pub fn registro_do_caderno(carimbo: &Carimbo) -> Option<BTreeMap<String, String>> {
-    let texto = carimbo.campos.get(CAMPO_DO_CADERNO)?;
+    registro_do_caderno_de(carimbo, CAMPO_DO_CADERNO)
+}
+
+/// Como [`registro_do_caderno`], com a chave do registro do caderno que se quer ler (o do M5a: a arquitetura
+/// usa `CAMPOS_DO_CADERNO`, a marcenaria a chave com `_MOVEIS`).
+pub fn registro_do_caderno_de(carimbo: &Carimbo, chave: &str) -> Option<BTreeMap<String, String>> {
+    let texto = carimbo.campos.get(chave)?;
     serde_json::from_str(texto).ok()
 }
 
-/// Atualiza os campos do caderno de uma prancha: um campo cujo valor ainda é o registrado recebe o
-/// valor novo (ou sai, se o novo não o tem); um campo que a pessoa mudou à mão fica. Grava o registro
-/// novo. `false` se a prancha não tem registro (não mexe em nada).
+/// Atualiza os campos do caderno da arquitetura de uma prancha (ver [`atualizar_campos_do_caderno_de`]).
+/// Só os testes deste módulo usam esta forma; o núcleo chama a `_de`.
+#[cfg(test)]
 pub fn atualizar_campos_do_caderno(
     carimbo: &mut Carimbo,
     novos: &BTreeMap<String, String>,
 ) -> bool {
-    let Some(gravados) = registro_do_caderno(carimbo) else {
+    atualizar_campos_do_caderno_de(carimbo, novos, CAMPO_DO_CADERNO)
+}
+
+/// Atualiza os campos de um caderno numa prancha: um campo cujo valor ainda é o registrado (na chave
+/// `chave`) recebe o valor novo (ou sai, se o novo não o tem); um campo que a pessoa mudou à mão fica.
+/// Grava o registro novo na mesma chave. `false` se a prancha não tem registro (não mexe em nada).
+pub fn atualizar_campos_do_caderno_de(
+    carimbo: &mut Carimbo,
+    novos: &BTreeMap<String, String>,
+    chave: &str,
+) -> bool {
+    let Some(gravados) = registro_do_caderno_de(carimbo, chave) else {
         return false;
     };
     let chaves: BTreeSet<&String> = gravados.keys().chain(novos.keys()).collect();
@@ -528,7 +545,7 @@ pub fn atualizar_campos_do_caderno(
     }
     carimbo
         .campos
-        .insert(CAMPO_DO_CADERNO.to_owned(), registro_dos_campos(novos));
+        .insert(chave.to_owned(), registro_dos_campos(novos));
     true
 }
 

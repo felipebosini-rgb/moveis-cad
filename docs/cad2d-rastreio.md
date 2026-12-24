@@ -4365,3 +4365,42 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
   entrada `desenhos/<id>.json`, e o leitor do `.axarq` aceita 10.000 entradas; sobra metade para vistas anotadas e recursos;
   o caderno da marcenaria pode ter uma ficha por peça). Fazem parte do formato 26: subir depois do lançamento faria o programa anterior recusar o arquivo.
 - Plano: `/mnt/project-files/detalhamento-moveis/plano-d8.md`, seção 4 (decisões) e 5 (PRs).
+
+### D8, M5a: núcleo comum do caderno
+
+- **O que é:** `crates/cad2d/src/caderno/nucleo.rs`. O que o caderno de arquitetura fazia de genérico (aplicar o
+  plano num passo só, reconhecer prancha editada, preservar, selo CONFERIR, exportação) passou para o núcleo,
+  recebendo um `TipoDeCaderno` (`Arquitetura` ou `Marcenaria`). O núcleo não conhece ambiente, nível nem cobertura:
+  as entidades de papel (os quadros, na arquitetura) vêm de quem chama, e o centro usado sem caixa também.
+- **Chaves por caderno:** `TipoDeCaderno` diz a origem, a assinatura, o registro dos campos, o "não coube" e a
+  escala fixa de cada um. A arquitetura grava as mesmas chaves de antes (`ORIGEM_CADERNO`, `ASSINATURA_CADERNO`,
+  `CAMPOS_DO_CADERNO`, `NAO_CABE`, `NAO_CABE_FIXA`, `MODO_CADERNO`); a marcenaria usa as com `_MOVEIS` e não tem modo.
+- **Isolamento:** a prancha do outro caderno é tratada como prancha feita à mão (preservada, com o número ocupado,
+  sem marca de editada nem campo atualizado). O casamento por nome só olha as pranchas do próprio caderno.
+  `caderno_da_prancha` diz a qual caderno a prancha pertence pela chave de origem.
+- **Pendências por caderno:** `pendencias_do_caderno(projeto, tipo)`. A arquitetura usa `pendencias`; a marcenaria
+  devolve lista vazia por enquanto (o M5b a preenche). `exportar_pdf_do_caderno(projeto, tipo, ...)` recusa o PDF
+  final só com pendência do próprio caderno; `exportar_pdf_caderno` é igual a antes, com `Arquitetura`.
+- **Selo:** cada prancha leva o CONFERIR pelas pendências do caderno dela.
+- **Impressão digital:** os formatos antigos (`DaP5`, `DeAntesDaP5`), as FASEs de versão anterior e a lista
+  `pranchas_de_versao_anterior` valem só para a arquitetura. A marcenaria só conhece o formato `Atual`.
+- **API pública nova** (reexportada em `caderno`): `TipoDeCaderno`, `aplicar_caderno`, `pranchas_editadas_do_caderno`,
+  `exportar_pdf_do_caderno`, `caderno_da_prancha`, `pendencias_do_caderno`. As funções de hoje mantêm a assinatura.
+- **Sem mudança de saída:** nenhum byte gerado, gravado ou exportado da arquitetura muda; os testes de ouro do D7 e os
+  `caderno_*`, `saida_pdf_*`, `prancha_*` e `ouro_*` passam sem mudança. Formato e motor não mudam (26 e 14).
+- **Testes:** `crates/cad2d/tests/caderno_nucleo_m5a.rs` (isolamento nas duas ordens, regeneração com prancha editada,
+  nome igual nos dois cadernos, pendência e selo, marca de editada, chaves fixas, desfazer).
+- **Vista de mesmo nome (A1):** a arquitetura acha a vista pelo nome, então pula as que só a marcenaria mostra
+  (`vistas_so_da_marcenaria`: as que aparecem em prancha da marcenaria e em nenhuma outra). Vista que também está em
+  prancha de outro caderno, ou em nenhuma, não sai da conta. A escala do "não cabe" e a conta de cabe usam
+  `vista_da_arquitetura`.
+- **Entidades de papel em toda prancha (A2):** `entidades_de_papel(k, prancha)` é chamada para toda prancha do plano.
+  A camada `AX-QUADRO` é criada só onde há papel ou `incluir_quadros`. Quem chama manda as entidades já nessa camada.
+  A arquitetura devolve os quadros só para prancha com `incluir_quadros`, como antes.
+- **Registro obrigatório (A5.1):** a prancha do plano tem de trazer a chave do registro do caderno (`CAMPOS_DO_CADERNO`
+  ou `CAMPOS_DO_CADERNO_MOVEIS`) com o JSON dos campos. Sem ele, todo campo parece mudado à mão.
+- **Origem só na marcenaria (A3) e selo sem conta à toa (A4):** a origem da prancha nova é forçada só para a marcenaria,
+  e o selo da exportação calcula as pendências só dos cadernos presentes entre as pranchas pedidas.
+- **Testes novos (`caderno_nucleo_m5a.rs`):** vista de mesmo nome (cinco casos), papel por prancha, selo com os dois
+  cadernos e uma prancha à mão, vista compartilhada nos dois sentidos, nome de vista igual, prancha editada com campos
+  novos, assinatura antiga (DaP5) só na arquitetura, e desfazer com vistas e desenhos.

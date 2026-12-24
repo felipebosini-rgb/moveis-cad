@@ -756,8 +756,10 @@ impl Sessao {
     /// (vezes a escala), para a face destacar e a prévia e a distância acompanharem o cursor. O soltar grava como um
     /// clique (ver `soltar_com_desenho`). Sem aperto com captura, só move.
     pub fn arrastar_puxar(&mut self, pos: (f64, f64), limiar_px: f64) {
-        if !matches!(self.ferramenta, Ferramenta::Puxar | Ferramenta::Offset)
-            || self.edicao_livre.is_none()
+        if !matches!(
+            self.ferramenta,
+            Ferramenta::Puxar | Ferramenta::Offset | Ferramenta::Mover
+        ) || self.edicao_livre.is_none()
         {
             return;
         }
@@ -765,7 +767,11 @@ impl Sessao {
         let aperto = self
             .edicao_livre
             .as_ref()
-            .filter(|e| e.puxar.pegada.is_none() && e.offset.pegada.is_none())
+            .filter(|e| {
+                e.puxar.pegada.is_none()
+                    && e.offset.pegada.is_none()
+                    && e.transformar.pegada.is_none()
+            })
             .and_then(|e| e.desenho.aperto.map(|(p, _)| p));
         if let Some(aperto) = aperto
             && e_arrasto(aperto, pos, limiar_px)

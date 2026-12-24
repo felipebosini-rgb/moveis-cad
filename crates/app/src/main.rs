@@ -738,7 +738,7 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
             && !e.camera_arrastada
             && matches!(
                 e.projeto.sessao.ferramenta(),
-                Ferramenta::Puxar | Ferramenta::Offset
+                Ferramenta::Puxar | Ferramenta::Offset | Ferramenta::Mover
             )
         {
             e.projeto.sessao.arrastar_puxar(pos, LIMIAR_DE_ARRASTO * k);

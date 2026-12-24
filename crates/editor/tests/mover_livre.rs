@@ -1477,3 +1477,77 @@ fn passo_10_o_meio_de_um_lado_de_circulo_pega_as_24_arestas_e_andam_100_em_x() {
         );
     }
 }
+
+#[test]
+fn passo_12b_o_arrasto_do_mover_mostra_a_previa_e_grava_uma_vez() {
+    // Cena da prova 6: aperto em (0,7; 0; 0,6), arrasto até (1,3; 0; 0,6) passando do limiar. Antes de soltar, a prévia
+    // não está vazia e o rodapé diz "Mover: 600 mm"; soltar grava uma vez, com Δ +0,6. Um arrasto de 3 px não pega nada.
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &duas_caixas());
+        escolher_a_segunda(&mut s, id);
+        let cid = id_na_cena(&mut s, id);
+        let versao = s.versao_do_projeto();
+        let antes = vertices_do_objeto(&s, id);
+        let aperto = pixel_do_ponto(&mut s, id, v(0.7, 0.0, 0.6));
+        let ate = pixel_do_ponto(&mut s, id, v(1.3, 0.0, 0.6));
+        s.fita_mover(aperto.0, aperto.1);
+        s.desenho_apertar(aperto);
+        s.fita_mover(ate.0, ate.1);
+        s.arrastar_puxar(ate, 4.0 * s.escala());
+        assert!(
+            s.mover_tem_pegada(),
+            "{nome}: o arrasto não marcou a partida"
+        );
+        assert!(
+            !s.previa_do_desenho_livre().is_empty(),
+            "{nome}: a prévia do arrasto está vazia"
+        );
+        assert!(
+            s.status().contains("Mover: 600 mm"),
+            "{nome}: o rodapé do arrasto: {}",
+            s.status()
+        );
+        assert_eq!(
+            s.versao_do_projeto(),
+            versao,
+            "{nome}: gravou antes de soltar"
+        );
+        s.soltar_com_desenho(cid, aperto, ate, Modificadores::default(), 4.0);
+        assert!(
+            s.status().contains("Movido 600 mm."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert_eq!(
+            s.versao_do_projeto(),
+            versao + 1,
+            "{nome}: não foi um passo"
+        );
+        assert!(
+            segunda_andou(&antes, &vertices_do_objeto(&s, id), v(0.6, 0.0, 0.0)),
+            "{nome}: o arrasto não moveu +0,6"
+        );
+    }
+}
+
+#[test]
+fn passo_12b_arrasto_curto_de_3_px_nao_pega_nada() {
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &duas_caixas());
+        escolher_a_segunda(&mut s, id);
+        let aperto = pixel_do_ponto(&mut s, id, v(0.7, 0.0, 0.6));
+        let curto = (aperto.0 + 3.0, aperto.1);
+        s.fita_mover(aperto.0, aperto.1);
+        s.desenho_apertar(aperto);
+        s.fita_mover(curto.0, curto.1);
+        s.arrastar_puxar(curto, 4.0 * s.escala());
+        assert!(
+            !s.mover_tem_pegada(),
+            "{nome}: o arrasto de 3 px pegou a partida"
+        );
+        assert!(
+            s.desenho_esperando_inicio(),
+            "{nome}: o arrasto de 3 px não deixou o início pendente"
+        );
+    }
+}

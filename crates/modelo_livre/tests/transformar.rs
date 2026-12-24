@@ -1926,6 +1926,41 @@ fn caixa_levada_por_cima_de_linha_solta_parada_troca_de_grupo() {
     assert!(perto(volume(&m), 0.3 * 0.3 * 0.32, 1e-9));
 }
 
+#[test]
+fn linha_solta_no_furo_do_topo_nao_e_apoiada() {
+    // B1 (C1): a linha solta dentro do furo do topo está no plano da face e na caixa dela, mas fora dos triângulos. Não é
+    // apoiada: não anda com o topo, e fica no lugar quando ele sobe (a regra é a distância ao triângulo, não ao plano)
+    let mut m = ModeloLivre::novo();
+    caixa_desenhada(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    desenho::desenhar_retangulo(&mut m, None, rect(0.1, 0.1, 0.1, 0.1, 0.3), None)
+        .expect("o retângulo no topo");
+    // a tampa do furo é a face sem furo no plano do topo (face_em pegaria o topo, que tem o furo)
+    let tampa = {
+        let md = m.modelo();
+        *md.faces
+            .iter()
+            .find(|(_, f)| {
+                f.holes.is_empty() && f.outer.iter().all(|v| (md.p(*v).z - 0.3).abs() < 1e-9)
+            })
+            .expect("a tampa do furo")
+            .0
+    };
+    desenho::apagar(&mut m, &[AlvoRef::Face(tampa)], None).expect("sem a tampa do furo");
+    let l = desenho::desenhar_linha(&mut m, None, p(0.12, 0.12, 0.3), p(0.18, 0.18, 0.3), None)
+        .expect("a linha dentro do furo")
+        .arestas[0];
+    let (a, b) = (m.modelo().edges[&l].a, m.modelo().edges[&l].b);
+    let topo = face_em(&m, p(0.15, 0.15, 0.3));
+    assert!(
+        !m.modelo().faces[&topo].holes.is_empty(),
+        "o topo tem o furo"
+    );
+    transformar(&mut m, &alvo_face(topo), trans(0.0, 0.0, 0.1), None)
+        .expect("o topo sobe; a linha não está apoiada e fica no lugar");
+    assert!(perto(m.modelo().vertices[&a].p.z, 0.3, 1e-9));
+    assert!(perto(m.modelo().vertices[&b].p.z, 0.3, 1e-9));
+}
+
 // ------------------------------------------------------------------------------------------------- tempos e prévia
 
 #[test]

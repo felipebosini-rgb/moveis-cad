@@ -953,6 +953,11 @@ fn exemplo_v5_tem_todas_as_variantes() {
             escopo: EscopoDaVista::Nivel { nivel: None },
             conteudo: ConteudoDaPlanta::SemMoveis,
         } => TipoDaVista::PlantaDoCaderno { .. },
+        // Formato 26: fica de fora deste exemplo v5 (ver o filtro abaixo), como as vistas novas.
+        TipoDaVista::DetalheDeMarcenaria {
+            movel: id(1),
+            conteudo: ConteudoDaMarcenaria::Externa,
+        } => TipoDaVista::DetalheDeMarcenaria { .. },
     ]
     .into_iter()
     .filter(|v| {
@@ -964,6 +969,7 @@ fn exemplo_v5_tem_todas_as_variantes() {
                 | TipoDaVista::PlantaDeForro { .. }
                 | TipoDaVista::PaginacaoDePiso { .. }
                 | TipoDaVista::PlantaDoCaderno { .. }
+                | TipoDaVista::DetalheDeMarcenaria { .. }
         )
     })
     .collect();
@@ -1399,6 +1405,14 @@ fn toda_variante_dos_tipos_novos_faz_ida_e_volta() {
             escopo: EscopoDaVista::Nivel { nivel: None },
             conteudo: ConteudoDaPlanta::Pontos,
         },
+        // Formato 26 (ainda não lançado): a vista de marcenaria também sai com a etiqueta do tipo.
+        TipoDaVista::DetalheDeMarcenaria {
+            movel: id(4),
+            conteudo: ConteudoDaMarcenaria::Corte {
+                trecho: 0,
+                posicao: None,
+            },
+        },
     ] {
         let json = volta(t);
         let esperado = match t {
@@ -1412,6 +1426,7 @@ fn toda_variante_dos_tipos_novos_faz_ida_e_volta() {
             TipoDaVista::PlantaDeForro { .. } => "planta_de_forro",
             TipoDaVista::PaginacaoDePiso { .. } => "paginacao_de_piso",
             TipoDaVista::PlantaDoCaderno { .. } => "planta_do_caderno",
+            TipoDaVista::DetalheDeMarcenaria { .. } => "detalhe_de_marcenaria",
         };
         assert_eq!(json["tipo"], esperado);
     }

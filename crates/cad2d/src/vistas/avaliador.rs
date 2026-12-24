@@ -8,11 +8,12 @@
 use std::collections::HashMap;
 
 use modelo::{
-    Abertura, Ambiente, Cobertura, DirecaoCardeal, Forro, Id, Laje, LigacaoObjeto, Movel, Nivel,
-    NomeTabela, Parede, PontoPlanta, Projeto, ReferenciaObjeto,
+    Abertura, Ambiente, Chapa, Cobertura, ConteudoDaMarcenaria, DirecaoCardeal, Forro, Id, Laje,
+    LigacaoObjeto, Movel, Nivel, NomeTabela, Parede, PontoPlanta, Projeto, ReferenciaObjeto,
 };
 
 use super::geo::{P, TOL, dist, dot, sub};
+use super::marcenaria;
 use super::movel::{CaixaDoMovel, caixa_do_movel};
 use super::obra::ESPESSURA_TELHADO_MM;
 use super::parede::{ParedeGeo, Vao, paredes_do_nivel, vaos_por_parede};
@@ -50,12 +51,19 @@ pub enum ProjecaoDaVista {
     PlantaDeForro,
     /// Paginação de piso (B5): projeção horizontal `x, y`, como a planta.
     PaginacaoDePiso,
+    /// Detalhamento de marcenaria do móvel (D8, formato 26): a projeção de cada conteúdo fica no
+    /// arquivo dele, em `marcenaria` (no M1a, todos devolvem `None`: a ligação é mantida).
+    DetalheDeMarcenaria {
+        movel: Id<Movel>,
+        conteudo: ConteudoDaMarcenaria,
+    },
 }
 
-/// Um ponto de objeto: no sistema do ambiente (`mundo`) e no do próprio objeto (`local`, que no
-/// móvel é o sistema dele e, na parede e na abertura, é igual ao `mundo`). A altura (`z`) é sempre
-/// relativa ao piso do nível do objeto; `piso` é a cota absoluta desse piso (mm), que o corte do
-/// prédio soma.
+/// Um ponto de objeto: no sistema do ambiente (`mundo`) e no do próprio objeto (`local`). No móvel,
+/// o `local` é o sistema dele; na chapa (formato 26), é o sistema do **móvel** (a posição da chapa
+/// dentro dele, com o canto da caixa dela); na parede e na abertura, é igual ao `mundo`. A altura
+/// (`z`) é sempre relativa ao piso do nível do objeto; `piso` é a cota absoluta desse piso (mm), que o
+/// corte do prédio soma.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Ponto3 {
     pub mundo: [f64; 3],
@@ -126,7 +134,7 @@ struct NivelAvaliado<'a> {
 /// sob demanda uma vez.
 pub(crate) struct Avaliador<'a> {
     pub projeto: &'a Projeto,
-    parametros: &'a ParametrosVista,
+    pub(super) parametros: &'a ParametrosVista,
     niveis: HashMap<Option<Id<Nivel>>, NivelAvaliado<'a>>,
     caixas: HashMap<Id<Movel>, Option<CaixaDoMovel>>,
 }
@@ -189,7 +197,7 @@ impl<'a> Avaliador<'a> {
         Some((g.clone(), v))
     }
 
-    fn caixa(&mut self, id: Id<Movel>) -> Option<CaixaDoMovel> {
+    pub(super) fn caixa(&mut self, id: Id<Movel>) -> Option<CaixaDoMovel> {
         let projeto = self.projeto;
         *self
             .caixas
@@ -240,6 +248,29 @@ impl<'a> Avaliador<'a> {
                 let m = projeto.obter(id)?;
                 let caixa = self.caixa(id)?;
                 let local = caixa.canto([x_max, y_max, z_max]);
+                let mundo = m.posicao.aplicar(local);
+                let piso = cota_do_ambiente(projeto, m.ambiente);
+                return (mundo.iter().all(|v| v.is_finite()) && piso.is_finite())
+                    .then_some(Ponto3 { mundo, local, piso });
+            }
+            // Chapa (formato 26): um canto da caixa da chapa, no sistema do móvel (`local`) e no do
+            // ambiente (`mundo`). O canto é pelo lado de maior ou menor valor em cada eixo local da chapa.
+            (
+                ReferenciaObjeto::Chapa {
+                    x_max,
+                    y_max,
+                    z_max,
+                },
+                NomeTabela::Chapas,
+            ) => {
+                let chapa = projeto.obter(Id::<Chapa>::de_uuid(uuid))?;
+                let m = projeto.obter(chapa.movel)?;
+                let canto = [
+                    if x_max { chapa.comprimento.mm() } else { 0.0 },
+                    if y_max { chapa.largura.mm() } else { 0.0 },
+                    if z_max { chapa.espessura.mm() } else { 0.0 },
+                ];
+                let local = chapa.posicao.aplicar(canto);
                 let mundo = m.posicao.aplicar(local);
                 let piso = cota_do_ambiente(projeto, m.ambiente);
                 return (mundo.iter().all(|v| v.is_finite()) && piso.is_finite())
@@ -341,6 +372,9 @@ impl<'a> Avaliador<'a> {
             | ProjecaoDaVista::Situacao
             | ProjecaoDaVista::PlantaDeForro
             | ProjecaoDaVista::PaginacaoDePiso => (p.mundo[0], p.mundo[1]),
+            ProjecaoDaVista::DetalheDeMarcenaria { movel, conteudo } => {
+                marcenaria::projetar(self, movel, conteudo, l, p)?
+            }
             ProjecaoDaVista::Fachada { olhando_para } => {
                 let h = match olhando_para {
                     DirecaoCardeal::Norte => p.mundo[0],

@@ -299,10 +299,6 @@ pub(crate) fn plano_fica(corte: &Option<PlanoDeCorte>, p: V3) -> bool {
     corte.as_ref().is_none_or(|c| c.fica(p))
 }
 
-/// O sentido, na tela, em que o cursor está do ponto inicial ao longo do eixo travado: `1.0` se o cursor fica do lado da
-/// direção do eixo (projetada na tela), `-1.0` do lado oposto. `None` quando não há sentido que se possa dizer: o eixo
-/// aponta para a câmera (a projeção dele some), o cursor está sobre o ponto inicial, ou está exatamente sobre a reta
-/// perpendicular. Nunca chuta: quem chama avisa.
 /// A mensagem da faixa depois de uma medida: "Linha-guia: {medida}", ou "{medida}. {aviso}" quando a guia não coube.
 fn mensagem_da_medida(medida: &Medicao, aviso: Option<String>) -> String {
     match aviso {
@@ -353,6 +349,10 @@ fn direcao_da_reta(pecas: &Pecas, c: &Captura) -> Option<V3> {
     }
 }
 
+/// O sentido, na tela, em que o cursor está do ponto inicial ao longo do eixo travado: `1.0` se o cursor fica do lado da
+/// direção do eixo (projetada na tela), `-1.0` do lado oposto. `None` quando não há sentido que se possa dizer: o eixo
+/// aponta para a câmera (a projeção dele some), o cursor está sobre o ponto inicial, ou está exatamente sobre a reta
+/// perpendicular. Nunca chuta: quem chama avisa.
 pub(crate) fn sentido_do_eixo_na_tela(
     pecas: &Pecas,
     inicio: V3,

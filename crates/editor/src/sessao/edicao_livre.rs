@@ -1159,11 +1159,7 @@ impl Sessao {
             distancia: distancia(inicio, c.ponto),
             digitada: false,
         };
-        e.inferencia.ponto_inicial = None;
-        e.inferencia.trava = None;
-        e.caixa.limpar();
-        e.inferencia.referencia = None;
-        e.direcao_da_trena = None;
+        self.fechar_medida_na_edicao();
         // Numa ponta, numa origem ou num ponto-guia que o cursor marca sem projeção, o ponto já está ali: não cria outro.
         let ja_e_ponto = matches!(
             c.tipo,
@@ -1323,12 +1319,7 @@ impl Sessao {
             distancia: distancia(inicio, fim),
             digitada: true,
         };
-        if let Some(e) = self.edicao_livre.as_mut() {
-            e.inferencia.ponto_inicial = None;
-            e.inferencia.trava = None;
-            e.inferencia.referencia = None;
-            e.direcao_da_trena = None;
-        }
+        self.fechar_medida_na_edicao();
         // Com medida da reta, a guia sai por `fim` na direção dela; sem ela, é um ponto-guia em `fim`.
         let aviso = self.guardar_guia_livre(fim, reta);
         self.mensagem = mensagem_da_medida(&medida, aviso);

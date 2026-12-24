@@ -751,3 +751,76 @@ fn medir_ate_a_guia_nao_cria_outra_e_a_guia_ate_a_face_da_150() {
         );
     }
 }
+
+/// Distância entre dois pontos (mm, no mundo) e se dois pontos são o mesmo a `tol`.
+fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// B6, passo 6 (prévia e rodapé): com a Trena, a aresta em (0,2; 0; 0) e o cursor em (0,35; 0; 0,4), o rodapé diz
+/// "Distância: 400 mm" (ponto a ponto seria 427,2); o trecho da medida vai de (0,35; 0; 0) a (0,35; 0; 0,4); a reta
+/// futura tem 40 000 mm, é paralela ao eixo X do objeto e passa por z = 0,4. Com a Linha, o mesmo cursor mede 427,2 e
+/// não há reta futura.
+#[test]
+fn previa_e_rodape_da_trena_mostram_a_medida_da_reta() {
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_guias(t, cota, |_| {});
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        clicar_a_2px(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        mover_para(&mut s, id, v(0.35, 0.0, 0.4));
+        let rodape = s.status();
+        assert!(
+            rodape.contains(&format!("Distância: {}", formatar_mm(400.0))),
+            "{nome}: rodapé {rodape}"
+        );
+        assert!(
+            !rodape.contains(&formatar_mm(427.2)),
+            "{nome}: o rodapé não é o ponto a ponto: {rodape}"
+        );
+
+        let ob = t_do_objeto(&s, id);
+        let ponta = mundo_de_metros(&ob, v(0.35, 0.0, 0.0));
+        let topo = mundo_de_metros(&ob, v(0.35, 0.0, 0.4));
+        let trecho = s.linha_da_medida_livre().expect("trecho da medida");
+        assert!(
+            dist3(trecho.a, ponta) < 1e-6 && dist3(trecho.b, topo) < 1e-6,
+            "{nome}: trecho {:?} → {:?}",
+            trecho.a,
+            trecho.b
+        );
+
+        let futura = s.linha_da_guia_futura().expect("reta futura");
+        assert!(
+            (dist3(futura.a, futura.b) - 40_000.0).abs() < 1e-6,
+            "{nome}: comprimento {}",
+            dist3(futura.a, futura.b)
+        );
+        let meio = [
+            (futura.a[0] + futura.b[0]) / 2.0,
+            (futura.a[1] + futura.b[1]) / 2.0,
+            (futura.a[2] + futura.b[2]) / 2.0,
+        ];
+        assert!(dist3(meio, topo) < 1e-6, "{nome}: a reta passa pelo cursor");
+        let u = [
+            (futura.b[0] - futura.a[0]) / 40_000.0,
+            (futura.b[1] - futura.a[1]) / 40_000.0,
+            (futura.b[2] - futura.a[2]) / 40_000.0,
+        ];
+        let eixo_x = ob.aplicar_vetor([1.0, 0.0, 0.0]);
+        let paralelo = u[0] * eixo_x[0] + u[1] * eixo_x[1] + u[2] * eixo_x[2];
+        assert!(paralelo.abs() > 1.0 - 1e-9, "{nome}: paralela ao X do objeto");
+
+        // Com a Linha, o mesmo cursor é a distância ponto a ponto, e não há reta futura.
+        // Aqui o clique é no pixel exato da aresta: com 2 px o ponto inicial saía em x = 206 mm, e o número não é 427,2.
+        s.definir_ferramenta(Ferramenta::Linha);
+        clicar_capturando(&mut s, id, v(0.2, 0.0, 0.0), TipoCaptura::Aresta);
+        mover_para(&mut s, id, v(0.35, 0.0, 0.4));
+        assert!(
+            s.status().contains(&formatar_mm(427.2)),
+            "{nome}: a Linha mede ponto a ponto: {}",
+            s.status()
+        );
+        assert!(s.linha_da_guia_futura().is_none(), "{nome}: sem reta futura fora da Trena");
+    }
+}

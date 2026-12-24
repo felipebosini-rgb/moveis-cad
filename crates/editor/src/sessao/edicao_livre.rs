@@ -715,10 +715,15 @@ impl Sessao {
             let corrente = self
                 .captura_livre()
                 .map(|c| {
-                    format!(
-                        "Distância: {}. ",
-                        crate::medida::formatar_mm(distancia(inicio, c.ponto))
-                    )
+                    // Medida da reta: a distância é |w|, a que há entre as duas retas paralelas.
+                    let mm = match self.direcao_da_medida() {
+                        Some(d) => {
+                            let w = perpendicular_a_reta(inicio, d, c.ponto);
+                            dot(w, w).sqrt()
+                        }
+                        None => distancia(inicio, c.ponto),
+                    };
+                    format!("Distância: {}. ", crate::medida::formatar_mm(mm))
                 })
                 .unwrap_or_default();
             let proximo = if !e.caixa.vazia() {
@@ -1471,13 +1476,35 @@ impl Sessao {
         if self.ferramenta != Ferramenta::FitaMetrica && self.ferramenta != Ferramenta::Linha {
             return None;
         }
-        let a = e.inferencia.ponto_inicial?;
-        let b = e.captura.as_ref()?.ponto;
+        let inicio = e.inferencia.ponto_inicial?;
+        let p = e.captura.as_ref()?.ponto;
+        // Medida da reta: o trecho é a perpendicular entre as duas retas, de P - w a P (a distância que a medida mostra).
+        let (a, b) = match self.direcao_da_medida() {
+            Some(d) => (subtrair(p, perpendicular_a_reta(inicio, d, p)), p),
+            None => (inicio, p),
+        };
         let cor = match self.eixo_da_medida_livre(a, b) {
             Some(eixo) => eixo.cor(),
             None => [20, 90, 220, 255],
         };
         Some(vista3d::Linha3d { a, b, cor })
+    }
+
+    /// A reta que a guia da Trena vai ter se o clique for agora: por P, na direção da reta medida, com
+    /// `METADE_DA_LINHA_GUIA_M` (em mm, 20 000) para cada lado. Só existe com a medida da reta e uma captura; em só
+    /// leitura, não há guia para prever.
+    pub fn linha_da_guia_futura(&self) -> Option<vista3d::Linha3d> {
+        if self.somente_leitura {
+            return None;
+        }
+        let d = self.direcao_da_medida()?;
+        let p = self.captura_livre()?.ponto;
+        let meia = METADE_DA_LINHA_GUIA_M * 1000.0;
+        Some(vista3d::Linha3d {
+            a: subtrair(p, escalar(d, meia)),
+            b: somar(p, escalar(d, meia)),
+            cor: super::puxar_livre::COR_DA_PREVIA,
+        })
     }
 
     /// O eixo do objeto em que a medida de `a` a `b` anda: a trava, ou a direção de um dos eixos do objeto quando `b`

@@ -1401,7 +1401,7 @@ fn passo_9_uma_ponta_so_entorta_a_face_e_a_frase_sai_inteira() {
         let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
         pegar_em(&mut s, id, v(0.0, 0.0, 0.72));
         assert!(
-            s.pegos_para_mover().len() >= 1,
+            !s.pegos_para_mover().is_empty(),
             "{nome}: a ponta não foi pega"
         );
         s.alternar_trava_na_edicao(EixoMundo::Z);

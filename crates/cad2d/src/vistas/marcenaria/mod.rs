@@ -4,8 +4,8 @@
 //! Cada conteúdo tem o seu arquivo ao lado (`externa.rs`, `interna.rs`, `corte.rs`,
 //! `quadro_de_pecas.rs`, `quadro_de_ferragens.rs`, `ficha.rs`). Esta parte confere o que vale para
 //! todos (o móvel existe, o trecho existe, a chapa da ficha é do móvel) e despacha. Cada etapa
-//! mexe só no seu arquivo. No M1a nenhum conteúdo é desenhado: cada um dá a vista vazia com o aviso
-//! [`CodigoDeAviso::AindaNaoDisponivel`].
+//! mexe só no seu arquivo. Os quadros são desenhados desde o M4a; os outros conteúdos dão a vista
+//! vazia com o aviso [`CodigoDeAviso::AindaNaoDisponivel`] até a etapa deles.
 
 mod corte;
 mod externa;
@@ -13,9 +13,11 @@ mod ficha;
 mod interna;
 mod quadro_de_ferragens;
 mod quadro_de_pecas;
+mod tabela;
 
 use modelo::{
     Chapa, ConteudoDaMarcenaria, Id, IdQualquer, LigacaoObjeto, Movel, NomeTabela, Projeto,
+    numero_do_movel,
 };
 
 use super::avaliador::{Avaliador, Ponto3};
@@ -24,6 +26,27 @@ use super::ids::TipoDeVista;
 use super::planta::vista_vazia;
 use super::{CodigoDeAviso, ParametrosVista, Vista};
 use crate::vistas::geo::P;
+
+pub use quadro_de_ferragens::paginas_do_quadro_de_ferragens;
+pub use quadro_de_pecas::paginas_do_quadro_de_pecas;
+pub use tabela::LINHAS_POR_PAGINA_DO_QUADRO;
+
+/// O texto de uma célula que não tem dado (o número, o material ou o item ainda não existem).
+pub(super) const A_DEFINIR: &str = "A DEFINIR";
+
+/// O número do móvel nos títulos e nas mensagens da marcenaria ("A-03"), e se ele é de verdade. Sem o
+/// código do ambiente ou sem o número do móvel, o número INTEIRO vira "A DEFINIR": "A-00" pareceria
+/// um número bom.
+pub(super) fn numero_do_movel_ou_a_definir(
+    codigo_ambiente: u32,
+    numero_movel: u32,
+) -> (String, bool) {
+    if codigo_ambiente == 0 || numero_movel == 0 {
+        (A_DEFINIR.to_owned(), false)
+    } else {
+        (numero_do_movel(codigo_ambiente, numero_movel), true)
+    }
+}
 
 /// O aviso de cada conteúdo que ainda não é desenhado nesta versão. O motivo aparece na janela da
 /// prancha (a vista sai indisponível).
@@ -115,7 +138,7 @@ pub fn gerar_detalhe_de_marcenaria(
 
 /// A projeção de uma ligação de cota no detalhamento de marcenaria do móvel. Só vale o próprio móvel
 /// e as chapas dele; qualquer outra coisa devolve `None` (a ligação é mantida). Depois despacha para o
-/// `projetar` do conteúdo. No M1a, todos devolvem `None`; os quadros nem têm `projetar`.
+/// `projetar` do conteúdo. Os que ainda não são desenhados devolvem `None`; os quadros nem têm `projetar`.
 pub(crate) fn projetar(
     av: &mut Avaliador<'_>,
     movel: Id<Movel>,

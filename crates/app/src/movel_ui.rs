@@ -1380,6 +1380,37 @@ fn linhas_do_vao(
                     ));
                 }
             }
+            // Com a frente cobrindo o vão, "Porta" e "Gaveteiro 3" somem: a linha diz como liberar.
+            // Vão sem frente que já tem itens (ex.: a prateleira de fábrica) e sem gaveteiro também
+            // esconde "Gaveteiro 3" e "Número de gavetas": a linha diz o que tirar. Uma exclui a outra.
+            // Cada dica são duas linhas só de título (o texto da tela cortava quando era uma).
+            if coberto {
+                linhas.extend(Construtor::linhas(
+                    "Para pôr gaveta ou outra porta,",
+                    "",
+                    nivel + 1,
+                    Vec::new(),
+                ));
+                linhas.extend(Construtor::linhas(
+                    "clique antes em \"Remover frente\".",
+                    "",
+                    nivel + 1,
+                    Vec::new(),
+                ));
+            } else if !itens.is_empty() && !tem_gaveteiro {
+                linhas.extend(Construtor::linhas(
+                    "Para pôr gaveta, tire antes o que há",
+                    "",
+                    nivel + 1,
+                    Vec::new(),
+                ));
+                linhas.extend(Construtor::linhas(
+                    "no vão, ou divida o vão.",
+                    "",
+                    nivel + 1,
+                    Vec::new(),
+                ));
+            }
             linhas
         }
     }
@@ -3125,6 +3156,157 @@ pub(crate) mod testes {
         // Grande demais para o programa: não é "informe uma medida positiva".
         let erro = medida_positiva("99999999999999m").unwrap_err();
         assert!(erro.contains("fora do que o programa aceita"), "{erro}");
+    }
+
+    /// A dica que o vão coberto mostra no lugar de "Porta" e "Gaveteiro 3".
+    const DICA_DO_VAO_COBERTO: &str = "Para pôr gaveta ou outra porta,";
+    /// A dica que o vão livre com itens (ex.: a prateleira de fábrica) mostra no lugar de
+    /// "Gaveteiro 3" e "Número de gavetas".
+    const DICA_DO_VAO_COM_ITENS: &str = "Para pôr gaveta, tire antes o que há";
+
+    /// As linhas de uma seção do painel.
+    fn linhas_da_secao<'a>(p: &'a Painel, secao: &str) -> Vec<&'a LinhaDoPainel> {
+        p.secoes
+            .iter()
+            .filter(|s| s.titulo == secao)
+            .flat_map(|s| &s.linhas)
+            .collect()
+    }
+
+    #[test]
+    fn vao_coberto_diz_como_liberar_o_vao_para_gaveta_ou_porta() {
+        let (mut s, m, c) = com_balcao();
+        // O par de portas cobre o vão: a dica aparece uma vez, sem botão nem campo, e "Porta" e
+        // "Gaveteiro 3" somem.
+        let p = montar(&s, &c, m).unwrap();
+        let vaos = linhas_da_secao(&p, "VÃOS");
+        let dicas: Vec<_> = vaos
+            .iter()
+            .filter(|l| l.titulo == DICA_DO_VAO_COBERTO)
+            .collect();
+        assert_eq!(dicas.len(), 1, "a dica sai uma vez na seção VÃOS");
+        // A segunda linha da dica diz o botão a clicar, sem botão nem campo.
+        let pos = vaos
+            .iter()
+            .position(|l| l.titulo == DICA_DO_VAO_COBERTO)
+            .unwrap();
+        assert_eq!(vaos[pos + 1].titulo, "clique antes em \"Remover frente\".");
+        assert!(dicas[0].botoes.is_empty() && dicas[0].campo.is_none());
+        assert!(vaos[pos + 1].botoes.is_empty() && vaos[pos + 1].campo.is_none());
+        assert!(
+            !vaos
+                .iter()
+                .any(|l| l.botoes.iter().any(|b| b.texto == "Porta"))
+        );
+        assert!(
+            !vaos
+                .iter()
+                .any(|l| l.botoes.iter().any(|b| b.texto == "Gaveteiro 3"))
+        );
+
+        // Depois de "Remover frente", a dica some e a porta volta.
+        clicar(
+            &mut s,
+            &c,
+            m,
+            &p,
+            botao(&p, "FRENTES", "Sobreposição", "Remover frente"),
+        );
+        let p = montar(&s, &c, m).unwrap();
+        let vaos = linhas_da_secao(&p, "VÃOS");
+        assert!(!vaos.iter().any(|l| l.titulo == DICA_DO_VAO_COBERTO));
+        assert!(
+            vaos.iter()
+                .any(|l| l.botoes.iter().any(|b| b.texto == "Porta"))
+        );
+        // Sem a frente, o vão tem a prateleira de fábrica: a dica manda tirá-la antes de pôr gaveta.
+        assert_eq!(
+            vaos.iter()
+                .filter(|l| l.titulo == DICA_DO_VAO_COM_ITENS)
+                .count(),
+            1
+        );
+        assert!(vaos.iter().any(|l| l.titulo == "no vão, ou divida o vão."));
+        // A gaveta só se põe em vão vazio, e o balcão de partida tem uma prateleira: tira-se ela
+        // antes, e então "Gaveteiro 3" e "Número de gavetas" voltam.
+        clicar(
+            &mut s,
+            &c,
+            m,
+            &p,
+            botao(&p, "VÃOS", "1 prateleira", "Tirar"),
+        );
+        let p = montar(&s, &c, m).unwrap();
+        let vaos = linhas_da_secao(&p, "VÃOS");
+        assert!(!vaos.iter().any(|l| l.titulo == DICA_DO_VAO_COM_ITENS));
+        assert!(
+            vaos.iter()
+                .any(|l| l.botoes.iter().any(|b| b.texto == "Gaveteiro 3"))
+        );
+        assert!(vaos.iter().any(|l| l.titulo == "Número de gavetas"));
+    }
+
+    #[test]
+    fn vao_com_gaveteiro_nao_mostra_a_dica_de_tirar_os_itens() {
+        let c = catalogo();
+        let mut s = Sessao::nova();
+        let mut p = pedido();
+        p.partida = PontoDePartida::Gaveteiro;
+        let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+        let painel = montar(&s, &c, m).unwrap();
+        let vaos = linhas_da_secao(&painel, "VÃOS");
+        // O vão tem itens (o gaveteiro) e é o caso que a dica não pode cobrir.
+        assert!(vaos.iter().any(|l| l.titulo == "Gaveteiro de 3 gavetas"));
+        assert!(!vaos.iter().any(|l| l.titulo == DICA_DO_VAO_COM_ITENS));
+    }
+
+    #[test]
+    fn vao_dividido_coberto_mostra_a_dica_so_nas_partes_livres() {
+        let (mut s, m, c) = com_balcao();
+        // A frente cobre o vão inteiro. Dividido em duas partes, a dica sai uma vez em cada parte
+        // e não no vão dividido, que tem só "Juntar".
+        let p = montar(&s, &c, m).unwrap();
+        clicar(&mut s, &c, m, &p, botao(&p, "VÃOS", "Vão", "Dividir ┃ 2"));
+        let p = montar(&s, &c, m).unwrap();
+        let vaos = linhas_da_secao(&p, "VÃOS");
+        assert_eq!(
+            vaos.iter()
+                .filter(|l| l.titulo == DICA_DO_VAO_COBERTO)
+                .count(),
+            2
+        );
+        let juntar = vaos
+            .iter()
+            .position(|l| l.botoes.iter().any(|b| b.texto == "Juntar"))
+            .unwrap();
+        assert_ne!(vaos[juntar + 1].titulo, DICA_DO_VAO_COBERTO);
+    }
+
+    #[test]
+    fn frente_aberta_nao_cobre_o_vao_e_a_dica_nao_aparece() {
+        let (mut s, m, c) = com_balcao();
+        let p = montar(&s, &c, m).unwrap();
+        clicar(
+            &mut s,
+            &c,
+            m,
+            &p,
+            botao(&p, "FRENTES", "Sobreposição", "Remover frente"),
+        );
+        let p = montar(&s, &c, m).unwrap();
+        clicar(&mut s, &c, m, &p, botao(&p, "VÃOS", "Vão", "Porta"));
+        // A frente da porta vira "Aberto": ela não cobre o vão, então a dica não aparece.
+        let p = montar(&s, &c, m).unwrap();
+        let no = s.parametros_do_movel(m).unwrap().frentes[0].no;
+        let titulo = format!("Frente {no}:");
+        clicar(&mut s, &c, m, &p, botao(&p, "FRENTES", &titulo, "Aberto"));
+        let p = montar(&s, &c, m).unwrap();
+        let vaos = linhas_da_secao(&p, "VÃOS");
+        assert!(!vaos.iter().any(|l| l.titulo == DICA_DO_VAO_COBERTO));
+        assert!(
+            vaos.iter()
+                .any(|l| l.botoes.iter().any(|b| b.texto == "Porta"))
+        );
     }
 
     #[test]

@@ -38,6 +38,11 @@ use crate::medida::{ErroMedida, formatar_mm, ler_medida};
 /// tela para chegar aos pixels físicos da imagem).
 pub const TOLERANCIA_PADRAO_PX: f64 = 12.0;
 
+/// Folga da barra no teste raio-triângulo (adimensional). Aceita o raio que cai numa aresta compartilhada por dois
+/// triângulos: sem ela, de 5% a 10% dos raios sintéticos mirados exatamente na aresta comum não acertavam nenhum dos
+/// dois (a diagonal de uma face retangular, onde cai o centro dela). Em comprimento, é 1e-9 da aresta.
+pub(crate) const FOLGA_DA_BARRA: f64 = 1e-9;
+
 /// Eixo coordenado do mundo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EixoMundo {
@@ -161,7 +166,8 @@ pub(crate) fn raio_caixa(r: &Raio, min: V3, max: V3) -> Option<f64> {
     Some(t0)
 }
 
-/// Möller–Trumbore, dos dois lados. Devolve a distância ao longo do raio.
+/// Möller–Trumbore, dos dois lados. Devolve a distância ao longo do raio. As bordas do triângulo valem com a
+/// [`FOLGA_DA_BARRA`] (o raio que cai numa aresta comum acerta um dos dois triângulos).
 pub(crate) fn raio_triangulo(r: &Raio, v: &[V3; 3]) -> Option<f64> {
     let (e1, e2) = (subtrair(v[1], v[0]), subtrair(v[2], v[0]));
     let p = cruz(r.direcao, e2);
@@ -172,12 +178,12 @@ pub(crate) fn raio_triangulo(r: &Raio, v: &[V3; 3]) -> Option<f64> {
     let inv = 1.0 / det;
     let s = subtrair(r.origem, v[0]);
     let u = dot(s, p) * inv;
-    if !(0.0..=1.0).contains(&u) {
+    if !(-FOLGA_DA_BARRA..=1.0 + FOLGA_DA_BARRA).contains(&u) {
         return None;
     }
     let q = cruz(s, e1);
     let w = dot(r.direcao, q) * inv;
-    if w < 0.0 || u + w > 1.0 {
+    if w < -FOLGA_DA_BARRA || u + w > 1.0 + FOLGA_DA_BARRA {
         return None;
     }
     let t = dot(e2, q) * inv;
@@ -1224,5 +1230,132 @@ mod testes {
         assert_eq!(raio_triangulo(&fora, &tri), None);
         assert!(raio_caixa(&r, [0.0; 3], [1.0, 1.0, 1.0]).is_some());
         assert!(raio_caixa(&fora, [0.0; 3], [0.5, 0.5, 1.0]).is_none());
+    }
+
+    /// Gerador congruencial de semente fixa (sem dependência): a mesma sequência em toda máquina.
+    struct Sorteio(u64);
+
+    impl Sorteio {
+        /// Número em 0..1.
+        fn proximo(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// Quadrado de 1000 mm em Z = 0, partido pela diagonal (0,0)-(1000,1000) em dois triângulos.
+    fn quadrado_partido() -> ([V3; 3], [V3; 3]) {
+        (
+            [[0.0, 0.0, 0.0], [L, 0.0, 0.0], [L, L, 0.0]],
+            [[0.0, 0.0, 0.0], [L, L, 0.0], [0.0, L, 0.0]],
+        )
+    }
+
+    /// Os quatro arranjos da mesma diagonal (0,0)-(1000,1000), com o nome e a quantidade de raios de cada um: o atual
+    /// (u = 0 em t1 e w = 0 em t2) e três com os vértices de cada triângulo girados, para a aresta comum cair em
+    /// u = 0 nos dois, em w = 0 nos dois e em u + w = 1 nos dois. Girado, cada teste da barra pega a sua borda.
+    fn arranjos_da_diagonal() -> [(&'static str, usize, [V3; 3], [V3; 3]); 4] {
+        [
+            (
+                "atual (u = 0 em t1, w = 0 em t2)",
+                300_000,
+                [[0.0, 0.0, 0.0], [L, 0.0, 0.0], [L, L, 0.0]],
+                [[0.0, 0.0, 0.0], [L, L, 0.0], [0.0, L, 0.0]],
+            ),
+            (
+                "u = 0 nos dois",
+                100_000,
+                [[0.0, 0.0, 0.0], [L, 0.0, 0.0], [L, L, 0.0]],
+                [[L, L, 0.0], [0.0, L, 0.0], [0.0, 0.0, 0.0]],
+            ),
+            (
+                "w = 0 nos dois",
+                100_000,
+                [[0.0, 0.0, 0.0], [L, L, 0.0], [L, 0.0, 0.0]],
+                [[0.0, 0.0, 0.0], [L, L, 0.0], [0.0, L, 0.0]],
+            ),
+            (
+                "u + w = 1 nos dois",
+                100_000,
+                [[L, 0.0, 0.0], [0.0, 0.0, 0.0], [L, L, 0.0]],
+                [[0.0, L, 0.0], [0.0, 0.0, 0.0], [L, L, 0.0]],
+            ),
+        ]
+    }
+
+    #[test]
+    fn raio_mirado_na_aresta_comum_acerta_um_dos_triangulos() {
+        for (arranjo, quantos, t1, t2) in arranjos_da_diagonal() {
+            // Mesma semente em cada arranjo: os mesmos raios, só a triangulação muda.
+            let mut s = Sorteio(0x2D00_0000_0000_0001);
+            let mut falhas = 0usize;
+            for _ in 0..quantos {
+                let origem = [
+                    -3000.0 + 6000.0 * s.proximo(),
+                    -3000.0 + 6000.0 * s.proximo(),
+                    2000.0,
+                ];
+                let t = s.proximo();
+                let alvo = [L * t, L * t, 0.0];
+                let r = Raio {
+                    origem,
+                    direcao: subtrair(alvo, origem),
+                };
+                if raio_triangulo(&r, &t1).is_none() && raio_triangulo(&r, &t2).is_none() {
+                    falhas += 1;
+                }
+            }
+            assert_eq!(
+                falhas, 0,
+                "arranjo {arranjo}: raios mirados na aresta comum sem acertar nenhum triângulo"
+            );
+        }
+    }
+
+    /// Triângulo (0,0), (1000,0), (0,1000) em Z = 0: u = 0 é o lado x = 0, w = 0 é o lado y = 0 e u + w = 1 é a
+    /// hipotenusa. Um raio de cima 1e-6 (em u, w ou u + w) para fora da borda não acerta; 1e-10 para fora acerta.
+    #[test]
+    fn folga_nas_tres_bordas_do_triangulo() {
+        let t = [[0.0, 0.0, 0.0], [L, 0.0, 0.0], [0.0, L, 0.0]];
+        let para_baixo = [0.0, 0.0, -1.0];
+        let meio = L * 0.5;
+        // (nome, ponto no meio da borda, direção de fora: a mudança de u, w ou u + w é eps por cada L de passo)
+        let bordas = [
+            ("u = 0", [0.0, meio], [-1.0, 0.0]),
+            ("w = 0", [meio, 0.0], [0.0, -1.0]),
+            ("u + w = 1", [meio, meio], [0.5, 0.5]),
+        ];
+        for (nome, p, dir) in bordas {
+            for (eps, acerta) in [(1e-6, false), (1e-10, true)] {
+                let r = Raio {
+                    origem: [p[0] + eps * L * dir[0], p[1] + eps * L * dir[1], 2000.0],
+                    direcao: para_baixo,
+                };
+                let acertou = raio_triangulo(&r, &t).is_some();
+                assert_eq!(acertou, acerta, "borda {nome}, {eps} para fora da barra");
+            }
+        }
+    }
+
+    #[test]
+    fn folga_da_barra_nao_engorda_a_peca() {
+        let (t1, t2) = quadrado_partido();
+        let para_baixo = [0.0, 0.0, -1.0];
+        // Borda de baixo de t1 (w = 0), deslocada 1e-6 da barra para fora: y = 1000 w = -1e-3 mm. Não acerta.
+        let fora = Raio {
+            origem: [L * 0.5 - 0.001, -0.001, 2000.0],
+            direcao: para_baixo,
+        };
+        assert_eq!(raio_triangulo(&fora, &t1), None);
+        assert_eq!(raio_triangulo(&fora, &t2), None);
+        // Dentro da folga (w = -1e-10): acerta, o que mostra que a folga é a de FOLGA_DA_BARRA.
+        let dentro = Raio {
+            origem: [L * 0.5 - 1e-7, -1e-7, 2000.0],
+            direcao: para_baixo,
+        };
+        assert!(raio_triangulo(&dentro, &t1).is_some());
     }
 }

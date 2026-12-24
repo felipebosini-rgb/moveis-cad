@@ -867,8 +867,10 @@ pub struct Sessao {
     prancha: crate::prancha::EstadoDaPrancha,
     /// A edição do móvel (elevação frontal 2D com seleção ligada ao 3D), se aberta.
     edicao_movel: Option<EdicaoDaElevacao>,
-    /// O modo de edição do modelo livre, aberto (ver `edicao_livre`).
-    edicao_livre: Option<edicao_livre::EdicaoLivre>,
+    /// O modo de edição do modelo livre, aberto (ver `edicao_livre`). Numa `Box`: a `Sessao` é
+    /// passada por valor, e o estado grande por valor estourava a pilha de 512 KiB do CI (ver
+    /// `.github/workflows/ci.yml`, passo "Testes com pilha reduzida").
+    edicao_livre: Option<Box<edicao_livre::EdicaoLivre>>,
     /// A frontal da edição já gerada, com a chave `(versão do projeto, móvel, frentes
     /// ocultas, trecho)`: gera-se uma vez por mudança, não por quadro nem por clique.
     frontal_em_cache: Option<(ChaveDaFrontal, Arc<FrontalDeEdicao>)>,

@@ -537,7 +537,7 @@ impl Sessao {
             .obter(objeto)
             .map(|o| o.nome.clone())
             .unwrap_or_default();
-        self.edicao_livre = Some(EdicaoLivre::nova(objeto));
+        self.edicao_livre = Some(Box::new(EdicaoLivre::nova(objeto)));
         self.zerar_fita_de_fora();
         self.selecao.selecionar_so(Item::ModeloLivre(objeto));
         self.mensagem = format!("Editando: {nome}.");

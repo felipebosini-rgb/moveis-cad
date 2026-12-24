@@ -27,7 +27,7 @@ use super::{Ferramenta, Sessao};
 use crate::caixa_de_medidas::{CaixaDeMedidas, ErroCaixa};
 use crate::escolha::{self, Escolha};
 use crate::fita::{EixoMundo, ErroFita, Medicao};
-use crate::inferencia::{self, Captura, Contexto, EstadoDaInferencia};
+use crate::inferencia::{self, AlvoDaCaptura, Captura, Contexto, EstadoDaInferencia, TipoCaptura};
 use crate::mouse::Modificadores;
 use crate::painel_da_escolha::resumo_da_escolha;
 use crate::selecao::{Item, ModoSelecao, Retangulo};
@@ -98,6 +98,9 @@ pub(crate) struct EdicaoLivre {
     /// O que o puxar tem: a face pega (depois do primeiro clique) e a face sob o cursor (antes dele).
     pub(crate) puxar: super::puxar_livre::EstadoDoPuxar,
     pub(crate) offset: super::offset_livre::EstadoDoOffset,
+    /// A direção (unitária, no mundo) da reta que a Trena mede: a da aresta ou da linha-guia do primeiro clique. `None`
+    /// quando a medida é de ponto. Só se lê por `Sessao::direcao_da_medida`, que confere a ferramenta e o ponto inicial.
+    pub(crate) direcao_da_trena: Option<V3>,
 }
 
 /// O que a captura depende, fora o cursor: a câmera, o corte, a posição do objeto, a vista, a geometria (os alvos) e
@@ -176,6 +179,7 @@ impl EdicaoLivre {
             borracha: Default::default(),
             puxar: Default::default(),
             offset: Default::default(),
+            direcao_da_trena: None,
         }
     }
 }
@@ -291,6 +295,36 @@ pub(crate) fn plano_fica(corte: &Option<PlanoDeCorte>, p: V3) -> bool {
 /// direção do eixo (projetada na tela), `-1.0` do lado oposto. `None` quando não há sentido que se possa dizer: o eixo
 /// aponta para a câmera (a projeção dele some), o cursor está sobre o ponto inicial, ou está exatamente sobre a reta
 /// perpendicular. Nunca chuta: quem chama avisa.
+/// A parte de `p - p1` perpendicular à reta (`p1`, `d`), no mundo (mm). Com `d` unitária, é o vetor da distância entre
+/// as duas retas paralelas: `p1` (200; 0; 0), `d` = X e `p` (350; 0; 400) dão (0; 0; 400).
+fn perpendicular_a_reta(p1: V3, d: V3, p: V3) -> V3 {
+    let v = subtrair(p, p1);
+    subtrair(v, escalar(d, dot(v, d)))
+}
+
+/// A direção, no mundo e unitária, da reta que a Trena mede a partir da captura do primeiro clique: a da aresta do
+/// próprio objeto, ou a da linha-guia (com direção). `None` para qualquer outra captura, e para aresta sem comprimento.
+fn direcao_da_reta(pecas: &Pecas, c: &Captura) -> Option<V3> {
+    let t = &pecas.transformacao;
+    match (c.tipo, c.alvo) {
+        (TipoCaptura::Aresta, AlvoDaCaptura::DoObjeto(AlvoRef::Aresta(id))) => {
+            let a = pecas.alvos.aresta(id)?;
+            let pa = inferencia::mundo_de_metros(t, a.a);
+            let pb = inferencia::mundo_de_metros(t, a.b);
+            let d = subtrair(pb, pa);
+            if dot(d, d) <= 1e-18 {
+                return None;
+            }
+            Some(normalizar(d))
+        }
+        (TipoCaptura::Guia, AlvoDaCaptura::Guia(id)) => {
+            let dir = pecas.alvos.guias.iter().find(|g| g.id == id)?.direcao?;
+            Some(normalizar(t.aplicar_vetor(dir.to_array())))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn sentido_do_eixo_na_tela(
     pecas: &Pecas,
     inicio: V3,
@@ -563,6 +597,17 @@ impl Sessao {
         }
     }
 
+    /// A direção da reta que a Trena mede agora. `None` se a ferramenta não é a Trena ou não há ponto inicial: todo uso
+    /// da direção passa por aqui.
+    pub(crate) fn direcao_da_medida(&self) -> Option<V3> {
+        if self.ferramenta != Ferramenta::FitaMetrica {
+            return None;
+        }
+        let e = self.edicao_livre.as_ref()?;
+        e.inferencia.ponto_inicial?;
+        e.direcao_da_trena
+    }
+
     /// Zera a medida em andamento do modo: o ponto inicial, a trava, a referência e a caixa de texto. A captura refaz-se
     /// a partir do cursor (com o estado novo). Chamada ao trocar de ferramenta, e depois de desfazer e refazer.
     pub(crate) fn zerar_medida_livre(&mut self) {
@@ -573,6 +618,7 @@ impl Sessao {
             e.borracha = Default::default();
             e.puxar = Default::default();
             e.offset = Default::default();
+            e.direcao_da_trena = None;
         }
         self.garantir_captura();
     }
@@ -1480,9 +1526,18 @@ impl Sessao {
 
 #[cfg(test)]
 mod testes {
-    use super::{direcao_ao_observador, no_quadro};
+    use super::{direcao_ao_observador, no_quadro, perpendicular_a_reta};
     use crate::Sessao;
     use vista3d::matematica::{cruz, dot, escalar, normalizar, somar, subtrair};
+
+    /// A perpendicular tira a parte da reta: p1 (200; 0; 0), d = X, p (350; 0; 400) dá (0; 0; 400).
+    #[test]
+    fn perpendicular_a_reta_tira_a_parte_ao_longo_dela() {
+        let w = perpendicular_a_reta([200.0, 0.0, 0.0], [1.0, 0.0, 0.0], [350.0, 0.0, 400.0]);
+        for (a, b) in w.iter().zip([0.0, 0.0, 400.0]) {
+            assert!((a - b).abs() < 1e-9, "{w:?}");
+        }
+    }
 
     /// Na paralela, `olho - ponto` sai da reta de visão quando o ponto está longe do eixo (com zoom, o olho fica a uma
     /// distância que não cobre o canto): o destaque iria para trás da face e sumia. A direção ao observador é o contrário

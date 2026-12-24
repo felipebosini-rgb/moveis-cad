@@ -2,11 +2,14 @@
 //! release). Cada teste diz de qual prova do contrato é. Metros, tolerância de volume e área 1e-9.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use glam::{DMat4, DVec3};
 use modelo_livre::alvos::AlvoRef;
+use modelo_livre::desenho;
+use modelo_livre::puxar::{limite_do_puxar, puxar};
 use modelo_livre::transformar::{ErroTransformar, copiar};
-use modelo_livre::{ModeloLivre, caixa_em_mm, de_geometria};
+use modelo_livre::{ErroLivre, ModeloLivre, caixa_em_mm, de_geometria};
 use sketchcraft::fix::FixScope;
 use sketchcraft::geom;
 use sketchcraft::model::{Definition, Id, Instance, Model};
@@ -37,6 +40,54 @@ fn todas_as_arestas(m: &ModeloLivre) -> Vec<AlvoRef> {
         .keys()
         .map(|e| AlvoRef::Aresta(*e))
         .collect()
+}
+
+/// Retângulo (metros) no plano z = `z`, anti-horário visto de cima.
+fn rect(x: f64, y: f64, w: f64, d: f64, z: f64) -> [DVec3; 4] {
+    [
+        p(x, y, z),
+        p(x + w, y, z),
+        p(x + w, y + d, z),
+        p(x, y + d, z),
+    ]
+}
+
+/// A face cujo centro está mais perto de `c`.
+fn face_em(m: &ModeloLivre, c: DVec3) -> Id {
+    let md = m.modelo();
+    md.faces
+        .keys()
+        .copied()
+        .min_by(|a, b| {
+            md.center(*a)
+                .distance(c)
+                .total_cmp(&md.center(*b).distance(c))
+        })
+        .expect("uma face")
+}
+
+/// A face do grupo `g` cujo centro está mais perto de `c`.
+fn face_em_do_grupo(m: &ModeloLivre, g: Option<Id>, c: DVec3) -> Id {
+    let md = m.modelo();
+    md.faces
+        .iter()
+        .filter(|(_, f)| f.group == g)
+        .map(|(id, _)| *id)
+        .min_by(|a, b| {
+            md.center(*a)
+                .distance(c)
+                .total_cmp(&md.center(*b).distance(c))
+        })
+        .expect("uma face do grupo")
+}
+
+/// Caixa solta (grupo `None`) de `w` x `d` x `h` metros a partir de `o`: o piso desenhado e puxado para cima.
+fn caixa_solta(m: &mut ModeloLivre, o: DVec3, w: f64, d: f64, h: f64) {
+    let piso = desenho::desenhar_retangulo(m, None, rect(o.x, o.y, w, d, o.z), None)
+        .expect("o piso da caixa")
+        .faces[0];
+    let s = m.modelo().normal(piso).z.signum();
+    puxar(m, piso, h * s, None).expect("a caixa sobe");
 }
 
 /// Vértices, arestas e faces do modelo inteiro.
@@ -302,4 +353,246 @@ fn prova_1b_faces_e_arestas_juntas_dao_o_mesmo() {
     assert!((volume_do_grupo(&m, Some(novo[0])) - 0.241920).abs() <= 1e-9);
     assert_eq!(usos(&m, Some(novo[0])), [0, 0, 12, 0]);
     assert!(solido(&m));
+}
+
+/// Prova 1c: caixa solta de 600 x 560 x 720 mm, copiada +1 X: a cópia nasce no grupo "Peça" e as faces do original
+/// continuam sem grupo.
+#[test]
+fn prova_1c_caixa_solta_copia_vai_para_peca() {
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, p(0.0, 0.0, 0.0), 0.6, 0.56, 0.72);
+    let originais = todas_as_faces(&m);
+    let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+    let c = copiar(&mut m, &originais, t(1.0, 0.0, 0.0), None).expect("a caixa solta copia");
+    assert_eq!(c.alvos.len(), 6);
+    let novo = grupos_novos(&antes, &m);
+    assert_eq!(novo.len(), 1);
+    assert_eq!(m.modelo().groups[&novo[0]].name, "Peça");
+    for alvo in &originais {
+        let AlvoRef::Face(f) = alvo else {
+            panic!("as originais são faces");
+        };
+        assert_eq!(m.modelo().faces[f].group, None, "o original fica solto");
+    }
+    assert!((volume_do_grupo(&m, Some(novo[0])) - 0.241920).abs() <= 1e-9);
+    assert!((volume_do_grupo(&m, None) - 0.241920).abs() <= 1e-9);
+}
+
+// ------------------------------------------------------------------------------- volume encostado e puxado (2, 2b)
+
+/// Prova 2: a caixa copiada +0,6 X (prova 1). A face direita do original não enxerga a cópia (`limite_do_puxar` dá
+/// `None`); puxada +0,1, o original fica com 0,282240 m³ e a cópia com 0,241920 m³.
+#[test]
+fn prova_2_face_do_original_nao_enxerga_a_copia_encostada() {
+    let mut m = caixa_do_programa();
+    let g0 = m.modelo().faces.values().next().expect("uma face").group;
+    let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+    let faces = todas_as_faces(&m);
+    copiar(&mut m, &faces, t(0.6, 0.0, 0.0), None).expect("a caixa copia");
+    let g2 = Some(grupos_novos(&antes, &m)[0]);
+    let direita = face_em_do_grupo(&m, g0, p(0.6, 0.28, 0.36));
+    assert!(matches!(limite_do_puxar(&m, direita, true), Ok(None)));
+    puxar(&mut m, direita, 0.1, None).expect("a face do original puxa");
+    assert!((volume_do_grupo(&m, g0) - 0.282240).abs() <= 1e-9);
+    assert!((volume_do_grupo(&m, g2) - 0.241920).abs() <= 1e-9);
+}
+
+/// Prova 2b: depois da 2, um retângulo (0,8; 0,1) 0,1 x 0,1 m em z 0,72 no grupo da cópia, puxado −0,05: a cópia perde
+/// 0,0005 m³ (0,241420) e o original fica com 0,282240. Sólido.
+#[test]
+fn prova_2b_retangulo_no_topo_da_copia_puxado_para_dentro() {
+    let mut m = caixa_do_programa();
+    let g0 = m.modelo().faces.values().next().expect("uma face").group;
+    let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+    let faces = todas_as_faces(&m);
+    copiar(&mut m, &faces, t(0.6, 0.0, 0.0), None).expect("a caixa copia");
+    let g2 = Some(grupos_novos(&antes, &m)[0]);
+    let direita = face_em_do_grupo(&m, g0, p(0.6, 0.28, 0.36));
+    puxar(&mut m, direita, 0.1, None).expect("puxa o original");
+    desenho::desenhar_retangulo(&mut m, g2, rect(0.8, 0.1, 0.1, 0.1, 0.72), None)
+        .expect("o retângulo no topo da cópia");
+    let retangulo = face_em_do_grupo(&m, g2, p(0.85, 0.15, 0.72));
+    puxar(&mut m, retangulo, -0.05, None).expect("puxa para dentro");
+    assert!((volume_do_grupo(&m, g0) - 0.282240).abs() <= 1e-9);
+    assert!((volume_do_grupo(&m, g2) - 0.241420).abs() <= 1e-9);
+    assert!(solido(&m));
+}
+
+// ---------------------------------------------------------------------------------- caixa sem tampa, linha, espelho
+
+/// Prova 7: caixa solta de 300 mm sem o topo (5 faces), copiada +1 X: 16/24/10, o grupo novo "Peça" com usos [0,4,8,0];
+/// a boca da cópia fechada por um retângulo no grupo dela: 6 faces, 0,027 m³, usos [0,0,12,0].
+#[test]
+fn prova_7_caixa_sem_tampa_copiada_e_fechada_pela_boca() {
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    let topo = face_em(&m, p(0.15, 0.15, 0.3));
+    desenho::apagar(&mut m, &[AlvoRef::Face(topo)], None).expect("apaga o topo");
+    assert_eq!(m.modelo().faces.len(), 5);
+    let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+    let faces = todas_as_faces(&m);
+    copiar(&mut m, &faces, t(1.0, 0.0, 0.0), None).expect("a caixa sem tampa copia");
+    assert_eq!(contagem(&m), (16, 24, 10));
+    let novo = Some(grupos_novos(&antes, &m)[0]);
+    assert_eq!(usos(&m, novo), [0, 4, 8, 0]);
+    desenho::desenhar_retangulo(&mut m, novo, rect(1.0, 0.0, 0.3, 0.3, 0.3), None)
+        .expect("a boca fecha");
+    assert_eq!(
+        m.modelo()
+            .faces
+            .values()
+            .filter(|f| f.group == novo)
+            .count(),
+        6
+    );
+    assert!((volume_do_grupo(&m, novo) - 0.027).abs() <= 1e-9);
+    assert_eq!(usos(&m, novo), [0, 0, 12, 0]);
+}
+
+/// Prova 13: caixa solta de 300 mm com uma linha apoiada no topo, de (0,15; 0; 0,3) a (0,15; 0,15; 0,3). Só as faces
+/// escolhidas, copiadas +0,5 X: a linha vai junto, nos dois lados (usos [1,0,13,0]).
+#[test]
+fn prova_13_linha_apoiada_vai_junto_com_as_faces() {
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    desenho::desenhar_linha(&mut m, None, p(0.15, 0.0, 0.3), p(0.15, 0.15, 0.3), None)
+        .expect("a linha no topo");
+    let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+    let faces = todas_as_faces(&m);
+    copiar(&mut m, &faces, t(0.5, 0.0, 0.0), None).expect("copia");
+    assert_eq!(contagem(&m), (20, 28, 12));
+    let novo = Some(grupos_novos(&antes, &m)[0]);
+    assert_eq!(usos(&m, None), [1, 0, 13, 0]);
+    assert_eq!(usos(&m, novo), [1, 0, 13, 0]);
+}
+
+/// Prova 15: a caixa do programa espelhada (translação 1,6 m em X, depois escala −1 em X). O volume sai positivo nas duas.
+#[test]
+fn prova_15_espelho_da_caixa_tem_volume_positivo() {
+    let mut m = caixa_do_programa();
+    let g0 = m.modelo().faces.values().next().expect("uma face").group;
+    let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+    let faces = todas_as_faces(&m);
+    let espelho = DMat4::from_translation(p(1.6, 0.0, 0.0)) * DMat4::from_scale(p(-1.0, 1.0, 1.0));
+    copiar(&mut m, &faces, espelho, None).expect("espelha");
+    let novo = Some(grupos_novos(&antes, &m)[0]);
+    assert!((volume_do_grupo(&m, g0) - 0.241920).abs() <= 1e-9);
+    assert!((volume_do_grupo(&m, novo) - 0.241920).abs() <= 1e-9);
+    assert!(solido(&m));
+}
+
+/// Prova 16: a face da frente e a do topo da caixa do programa, copiadas +1 X: 14/19/8, um grupo novo com duas faces e
+/// usos [0,6,1,0] (a aresta que as duas dividem tem dois usos, as outras seis têm um).
+#[test]
+fn prova_16_duas_faces_viram_um_grupo_com_a_borda_solta() {
+    let mut m = caixa_do_programa();
+    let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+    let frente = face_em(&m, p(0.3, 0.0, 0.36));
+    let topo = face_em(&m, p(0.3, 0.28, 0.72));
+    copiar(
+        &mut m,
+        &[AlvoRef::Face(frente), AlvoRef::Face(topo)],
+        t(1.0, 0.0, 0.0),
+        None,
+    )
+    .expect("as duas faces copiam");
+    assert_eq!(contagem(&m), (14, 19, 8));
+    let novo = Some(grupos_novos(&antes, &m)[0]);
+    assert_eq!(
+        m.modelo()
+            .faces
+            .values()
+            .filter(|f| f.group == novo)
+            .count(),
+        2
+    );
+    assert_eq!(usos(&m, novo), [0, 6, 1, 0]);
+}
+
+/// Prova 17: a caixa copiada +0,7 X, e os alvos dessa cópia copiados mais +0,7 X: 24/36/18, três grupos, sólido.
+#[test]
+fn prova_17_copia_da_copia_da_tres_grupos() {
+    let mut m = caixa_do_programa();
+    let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+    let faces = todas_as_faces(&m);
+    let primeira = copiar(&mut m, &faces, t(0.7, 0.0, 0.0), None).expect("a primeira");
+    copiar(&mut m, &primeira.alvos, t(0.7, 0.0, 0.0), None).expect("a segunda");
+    assert_eq!(contagem(&m), (24, 36, 18));
+    assert_eq!(m.modelo().groups.len(), antes.len() + 2);
+    assert!(solido(&m));
+}
+
+/// Prova 11: puxador (retângulo 0,1 x 0,1 m no topo da caixa, puxado +0,03 m), copiado +0,3 X: 24/36/16, um grupo novo com
+/// as cinco faces do puxador e usos [0,4,8,0]; a caixa segue com 0,242220 m³ e usos [0,0,24,0]. Depois, `puxar` +0,01 no
+/// topo da caixa e no topo da cópia: `Ok`, e a caixa passa a 0,245480 m³.
+#[test]
+fn prova_11_puxador_copiado_com_volume() {
+    let mut m = caixa_do_programa();
+    let topo = face_em(&m, p(0.3, 0.28, 0.72));
+    let g0 = m.modelo().faces[&topo].group;
+    desenho::desenhar_retangulo(&mut m, g0, rect(0.05, 0.05, 0.1, 0.1, 0.72), None)
+        .expect("o retângulo no topo");
+    let retangulo = face_em(&m, p(0.1, 0.1, 0.72));
+    puxar(&mut m, retangulo, 0.03, None).expect("o puxador sobe");
+    assert_eq!(contagem(&m), (16, 24, 11));
+    let puxador: Vec<AlvoRef> = m
+        .modelo()
+        .faces
+        .keys()
+        .copied()
+        .filter(|f| {
+            let c = m.modelo().center(*f);
+            c.x < 0.151 && c.x > 0.049 && c.y > 0.049 && c.y < 0.151 && c.z > 0.7201
+        })
+        .map(AlvoRef::Face)
+        .collect();
+    assert_eq!(puxador.len(), 5, "as cinco faces do puxador");
+    let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+    copiar(&mut m, &puxador, t(0.3, 0.0, 0.0), None).expect("o puxador copia");
+    assert_eq!(contagem(&m), (24, 36, 16));
+    let novo = Some(grupos_novos(&antes, &m)[0]);
+    assert_eq!(
+        m.modelo()
+            .faces
+            .values()
+            .filter(|f| f.group == novo)
+            .count(),
+        5
+    );
+    assert_eq!(usos(&m, novo), [0, 4, 8, 0]);
+    assert!((volume_do_grupo(&m, g0) - 0.242220).abs() <= 1e-9);
+    assert_eq!(usos(&m, g0), [0, 0, 24, 0]);
+    let topo_da_caixa = face_em_do_grupo(&m, g0, p(0.3, 0.28, 0.72));
+    assert!(puxar(&mut m, topo_da_caixa, 0.01, None).is_ok());
+    assert!((volume_do_grupo(&m, g0) - 0.245480).abs() <= 1e-9);
+    assert_eq!(usos(&m, g0), [0, 0, 24, 0]);
+    let topo_da_copia = face_em_do_grupo(&m, novo, p(0.4, 0.1, 0.75));
+    assert!(puxar(&mut m, topo_da_copia, 0.01, None).is_ok());
+}
+
+// ------------------------------------------------------------------------------------- recusas do Livre (8d, 8e)
+
+/// Prova 8d: a cópia +1000 m em X sai do limite de coordenada: recusa do núcleo, modelo igual.
+#[test]
+fn prova_8d_fora_do_limite_e_recusada() {
+    let mut m = caixa_do_programa();
+    let faces = todas_as_faces(&m);
+    let antes = serde_json::to_string(m.modelo()).unwrap();
+    let r = copiar(&mut m, &faces, t(1000.0, 0.0, 0.0), None);
+    assert!(matches!(
+        r,
+        Err(ErroTransformar::Livre(ErroLivre::ForaDoLimite { .. }))
+    ));
+    assert_eq!(serde_json::to_string(m.modelo()).unwrap(), antes);
+}
+
+/// Prova 8e: prazo zero: `PrazoEstourado`, modelo igual.
+#[test]
+fn prova_8e_prazo_zero_e_recusado() {
+    let mut m = caixa_do_programa();
+    let faces = todas_as_faces(&m);
+    let antes = serde_json::to_string(m.modelo()).unwrap();
+    let r = copiar(&mut m, &faces, t(1.0, 0.0, 0.0), Some(Duration::ZERO));
+    assert_eq!(r, Err(ErroTransformar::Livre(ErroLivre::PrazoEstourado)));
+    assert_eq!(serde_json::to_string(m.modelo()).unwrap(), antes);
 }

@@ -632,6 +632,8 @@ impl SeparadorColunas {
 #[serde(rename_all = "snake_case")]
 pub enum Codificacao {
     Utf8,
+    /// Com BOM (`EF BB BF`), só se a lista tem a linha de títulos: sem ela o BOM grudaria na
+    /// primeira célula e a central leria a primeira quantidade errada (ver `lista.rs`).
     Utf8ComBom,
 }
 

@@ -525,6 +525,15 @@ pub fn ligar(ctx: &Ctx, tela: &Compartilhada) {
     }
 }
 
+/// O índice do perfil de exemplo de CNC, pelo nome (não pela posição: os perfis novos de fábrica
+/// vêm depois dele). `None` se o catálogo não o tem.
+fn indice_do_exemplo(t: &TelaDeExportacao) -> Option<usize> {
+    t.catalogo
+        .todos()
+        .iter()
+        .position(|p| p.identificacao.nome == fabricacao::perfil::NOME_DO_EXEMPLO_DE_CNC)
+}
+
 /// Só nas compilações de teste, para as capturas sob Xvfb: `AXIORDOS_TESTE_EXPORTACAO=exemplo` escolhe o
 /// perfil de exemplo; `=importar` abre o resumo do arquivo de `AXIORDOS_TESTE_MAQUINA`; `=importada`
 /// também o aceita e confere o projeto; `=editar` faz isso e abre o editor do perfil.
@@ -537,8 +546,9 @@ fn preparar_captura(ctx: &Ctx, tela: &Compartilhada) {
         let maquina = caminho_de_teste("AXIORDOS_TESTE_MAQUINA");
         match (modo.as_str(), maquina) {
             ("exemplo", _) => {
-                let ultimo = t.rotulos().len().saturating_sub(1);
-                if t.escolher(ultimo).is_ok() {
+                if let Some(i) = indice_do_exemplo(t)
+                    && t.escolher(i).is_ok()
+                {
                     carregar_edicao(app, t, None);
                     t.verificar(projeto);
                 }
@@ -587,6 +597,24 @@ mod testes {
         let caminho = pasta.join("maquina.axmaq");
         std::fs::write(&caminho, json.to_string()).expect("grava");
         caminho
+    }
+
+    #[test]
+    fn o_exemplo_de_cnc_se_acha_pelo_nome() {
+        // Com os perfis de fábrica, o exemplo é o de índice 3.
+        let t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        assert_eq!(indice_do_exemplo(&t), Some(3));
+
+        // Um perfil duplicado vai para o fim da lista; o exemplo continua achado pelo nome.
+        let mut c = CatalogoDePerfis::novo();
+        let primeiro = fabricacao::perfis_de_fabrica()[0]
+            .identificacao
+            .nome
+            .clone();
+        c.duplicar(&primeiro, "Zeta").expect("duplicar");
+        let t = TelaDeExportacao::nova(c, None);
+        assert_eq!(t.rotulos().len(), 5);
+        assert_eq!(indice_do_exemplo(&t), Some(3));
     }
 
     /// Duas peças planas, sem furo: um projeto que passa na conferência com qualquer máquina.

@@ -6,11 +6,16 @@ mod comum;
 use std::fs;
 use std::path::PathBuf;
 
-use fabricacao::SituacaoDoTeste;
-use fabricacao::perfil::{ErroPerfil, Perfil, SeparadorColunas, perfis_de_fabrica};
+use fabricacao::perfil::{
+    CampoColuna, Codificacao, Coluna, ErroPerfil, FitaComo, Perfil, SeparadorColunas,
+    perfis_de_fabrica,
+};
 use fabricacao::perfis_da_empresa::CatalogoDePerfis;
-use fabricacao::sessao_de_exportacao::SessaoDeExportacao;
-use modelo::Medida;
+use fabricacao::sessao_de_exportacao::{ErroDaCopia, Motivo, SessaoDeExportacao};
+use fabricacao::{
+    SituacaoDoTeste, escrever_lista, ferragens_do_projeto, linhas_para_colar, pecas_do_projeto,
+};
+use modelo::{Chapa, Medida, Projeto};
 
 const DATA: &str = "2026-12-24";
 
@@ -429,4 +434,191 @@ fn resumo_diz_testado_nao_testado_ou_nada() {
     );
 
     let _ = fs::remove_dir_all(&raiz);
+}
+
+#[test]
+fn lista_sem_titulos_sai_sem_bom() {
+    // Com a linha de títulos, o perfil que pede BOM o escreve, na frente do arquivo.
+    let e = comum::exemplo();
+    let mut p = perfis_de_fabrica().remove(0);
+    p.lista.codificacao = Codificacao::Utf8ComBom;
+    p.lista.cabecalho = true;
+    let pecas = pecas_do_projeto(&e.projeto, &p);
+    let ferragens = ferragens_do_projeto(&e.projeto, &p);
+    let com = escrever_lista(&e.projeto, &p, &pecas, &ferragens);
+    assert!(com.starts_with(&[0xEF, 0xBB, 0xBF]), "{:x?}", &com[..4]);
+
+    // Sem a linha de títulos, o BOM grudaria na primeira célula: não sai, e o arquivo começa
+    // pela primeira peça (`A-01`).
+    p.lista.cabecalho = false;
+    let pecas = pecas_do_projeto(&e.projeto, &p);
+    let ferragens = ferragens_do_projeto(&e.projeto, &p);
+    let sem = escrever_lista(&e.projeto, &p, &pecas, &ferragens);
+    assert!(!sem.starts_with(&[0xEF, 0xBB, 0xBF]), "{:x?}", &sem[..4]);
+    assert!(sem.starts_with(b"A-01"), "{:x?}", &sem[..4]);
+}
+
+#[test]
+fn linhas_para_colar_usa_tabulacao_e_nao_dobra_aspas() {
+    let e = comum::exemplo();
+    let mut p = perfis_de_fabrica().remove(0);
+    p.lista.colunas = vec![
+        Coluna {
+            campo: CampoColuna::Quantidade,
+            titulo: "Quantidade".into(),
+            texto: None,
+        },
+        Coluna {
+            campo: CampoColuna::Nome,
+            titulo: "Nome".into(),
+            texto: None,
+        },
+    ];
+    p.lista.incluir_ferragens = false;
+    p.lista.cabecalho = false;
+    let pecas = pecas_do_projeto(&e.projeto, &p);
+    let ferragens = ferragens_do_projeto(&e.projeto, &p);
+    let texto = linhas_para_colar(&e.projeto, &p, &pecas, &ferragens);
+    // A aspa fica como está (sem dobrar), e a linha termina em CRLF.
+    assert!(
+        texto.contains("1\tFrente; gaveta \"grande\"\r\n"),
+        "{texto}"
+    );
+    assert!(texto.ends_with("\r\n"), "{texto:?}");
+    assert!(!texto.contains('\u{feff}'), "{texto:?}");
+
+    // Com a linha de títulos, ela vem primeiro, com a mesma tabulação.
+    p.lista.cabecalho = true;
+    let pecas = pecas_do_projeto(&e.projeto, &p);
+    let ferragens = ferragens_do_projeto(&e.projeto, &p);
+    let texto = linhas_para_colar(&e.projeto, &p, &pecas, &ferragens);
+    assert!(texto.starts_with("Quantidade\tNome\r\n"), "{texto}");
+}
+
+#[test]
+fn tabulacao_e_quebra_dentro_da_celula_viram_espaco() {
+    let mut e = comum::exemplo();
+    // A chapa "Lateral esquerda" passa a ter nome com quebra de linha (o que a pessoa digitou).
+    let chapa = e
+        .projeto
+        .chapas()
+        .iter()
+        .find(|(_, c)| c.nome.as_deref() == Some("Lateral esquerda"))
+        .map(|(id, _)| id)
+        .expect("a chapa Lateral esquerda");
+    e.projeto
+        .transacao("nome com quebra", |tx| {
+            tx.alterar(chapa, |c: &mut Chapa| {
+                c.nome = Some("Lateral\r\nesquerda".into())
+            })
+        })
+        .expect("renomeia");
+
+    // Coluna de texto fixo com tabulação: passa na validação e não pode quebrar a linha colada.
+    let mut p = perfis_de_fabrica().remove(0);
+    p.lista.cabecalho = false;
+    p.lista.incluir_ferragens = false;
+    p.lista.colunas = vec![
+        Coluna {
+            campo: CampoColuna::TextoFixo,
+            titulo: "Obra".into(),
+            texto: Some("a\tb".into()),
+        },
+        Coluna {
+            campo: CampoColuna::Nome,
+            titulo: "Nome".into(),
+            texto: None,
+        },
+    ];
+    let pecas = pecas_do_projeto(&e.projeto, &p);
+    let ferragens = ferragens_do_projeto(&e.projeto, &p);
+    let texto = linhas_para_colar(&e.projeto, &p, &pecas, &ferragens);
+    let linhas: Vec<&str> = texto.split("\r\n").filter(|l| !l.is_empty()).collect();
+    assert!(linhas.len() > 1, "{texto}");
+    for l in &linhas {
+        // Duas colunas, uma tabulação: a da coluna de texto fixo virou espaço.
+        assert_eq!(l.matches('\t').count(), 1, "{l:?}");
+        assert!(l.starts_with("a b\t"), "{l:?}");
+    }
+    assert!(
+        linhas.iter().any(|l| l.ends_with("\tLateral esquerda")),
+        "{texto}"
+    );
+}
+
+#[test]
+fn copiar_pede_as_mesmas_travas_da_exportacao() {
+    let e = comum::exemplo();
+    let p = perfis_de_fabrica().remove(0);
+
+    // Sem conferir: nada a copiar.
+    let mut s = SessaoDeExportacao::nova(p.clone());
+    assert_eq!(
+        s.linhas_para_colar(&e.projeto),
+        Err(ErroDaCopia::NaoPode(Motivo::NaoVerificado))
+    );
+
+    // Conferido e com ciência: 14 linhas de peça, e a de títulos (15 linhas no texto).
+    s.verificar(&e.projeto);
+    s.aceitar_todos();
+    let copia = s.linhas_para_colar(&e.projeto).expect("copia");
+    assert_eq!(copia.linhas, 14);
+    assert_eq!(copia.texto.matches("\r\n").count(), 15);
+
+    // O projeto mudou depois da conferência.
+    let mut mudado = e.projeto.clone();
+    let chapa = mudado
+        .chapas()
+        .iter()
+        .next()
+        .map(|(id, _)| id)
+        .expect("uma chapa");
+    mudado
+        .transacao("mudou", |tx| {
+            tx.alterar(chapa, |c: &mut Chapa| c.nome = Some("Outra".into()))
+        })
+        .expect("muda");
+    assert_eq!(
+        s.linhas_para_colar(&mudado),
+        Err(ErroDaCopia::NaoPode(Motivo::ProjetoMudou))
+    );
+
+    // Um aviso sem ciência: o exemplo não tem código no sistema, e a cópia pede a ciência.
+    let mut com_aviso = p.clone();
+    com_aviso.identificacao.sistema_codigo_externo = Some("Central X".into());
+    com_aviso.lista.fita_como = FitaComo::Codigo;
+    let mut s = SessaoDeExportacao::nova(com_aviso);
+    s.verificar(&e.projeto);
+    assert!(
+        matches!(
+            s.linhas_para_colar(&e.projeto),
+            Err(ErroDaCopia::NaoPode(Motivo::AvisosPendentes(_)))
+        ),
+        "{:?}",
+        s.linhas_para_colar(&e.projeto)
+    );
+    s.aceitar_todos();
+    assert!(s.linhas_para_colar(&e.projeto).is_ok());
+}
+
+#[test]
+fn copiar_sem_lista_ligada_ou_sem_peca_e_erro() {
+    let e = comum::exemplo();
+
+    // Lista desligada: a cópia não sai.
+    let mut sem_lista = perfis_de_fabrica().remove(0);
+    sem_lista.identificacao.saidas.lista = false;
+    let mut s = SessaoDeExportacao::nova(sem_lista);
+    s.verificar(&e.projeto);
+    s.aceitar_todos();
+    assert_eq!(
+        s.linhas_para_colar(&e.projeto),
+        Err(ErroDaCopia::ListaNaoSai)
+    );
+
+    // Projeto vazio, conferido: nenhuma linha de peça.
+    let vazio = Projeto::novo("Vazio");
+    let mut s = SessaoDeExportacao::nova(perfis_de_fabrica().remove(0));
+    s.verificar(&vazio);
+    assert_eq!(s.linhas_para_colar(&vazio), Err(ErroDaCopia::SemLinhas));
 }

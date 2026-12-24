@@ -639,3 +639,529 @@ fn prova_8g_linha_solta_copiada_para_o_lado() {
     assert_eq!(c.alvos.len(), 1);
     assert!(matches!(c.alvos[0], AlvoRef::Aresta(_)));
 }
+
+// ---------------------------------------------------------------------------------------------- provas de desenho
+
+/// Área total (m²) das faces, com os furos descontados.
+fn area_total(m: &ModeloLivre) -> f64 {
+    let md = m.modelo();
+    md.faces
+        .values()
+        .map(|f| {
+            geom::area(&md.pts(&f.outer))
+                - f.holes.iter().map(|h| geom::area(&md.pts(h))).sum::<f64>()
+        })
+        .sum()
+}
+
+/// Quantas arestas tem cada curva (só as que têm curva).
+fn curvas_contadas(m: &ModeloLivre) -> BTreeMap<Id, usize> {
+    let mut n = BTreeMap::new();
+    for e in m.modelo().edges.values() {
+        if let Some(c) = e.curve {
+            *n.entry(c).or_insert(0) += 1;
+        }
+    }
+    n
+}
+
+/// As posições, as arestas e as faces do modelo por posição (micrômetros), sem ids: para comparar duas geometrias.
+type Assinatura = (Vec<[i64; 3]>, Vec<([i64; 3], [i64; 3])>, Vec<Vec<[i64; 3]>>);
+
+fn assinatura(m: &ModeloLivre) -> Assinatura {
+    let md = m.modelo();
+    let q = |v: DVec3| {
+        [
+            (v.x * 1e6).round() as i64,
+            (v.y * 1e6).round() as i64,
+            (v.z * 1e6).round() as i64,
+        ]
+    };
+    let mut vertices: Vec<[i64; 3]> = md.vertices.values().map(|v| q(v.p)).collect();
+    vertices.sort();
+    let mut arestas: Vec<([i64; 3], [i64; 3])> = md
+        .edges
+        .values()
+        .map(|e| {
+            let (a, b) = (q(md.vertices[&e.a].p), q(md.vertices[&e.b].p));
+            (a.min(b), a.max(b))
+        })
+        .collect();
+    arestas.sort();
+    let mut faces: Vec<Vec<[i64; 3]>> = md
+        .faces
+        .values()
+        .map(|f| {
+            let mut v: Vec<[i64; 3]> = f.loops().flatten().map(|id| q(md.vertices[id].p)).collect();
+            v.sort();
+            v
+        })
+        .collect();
+    faces.sort();
+    (vertices, arestas, faces)
+}
+
+/// A caixa do programa com o retângulo (0,05; 0,05) 0,1 x 0,1 m em z 0,72, no grupo da caixa (cena R).
+fn cena_r() -> ModeloLivre {
+    let mut m = caixa_do_programa();
+    let topo = face_em(&m, p(0.3, 0.28, 0.72));
+    let g = m.modelo().faces[&topo].group;
+    desenho::desenhar_retangulo(&mut m, g, rect(0.05, 0.05, 0.1, 0.1, 0.72), None)
+        .expect("o retângulo da cena R");
+    m
+}
+
+/// A caixa do programa com um círculo de 24 lados, raio 0,05 m, em (0,15; 0,15; 0,72), no grupo da caixa (cena C).
+fn cena_c() -> ModeloLivre {
+    let mut m = caixa_do_programa();
+    let topo = face_em(&m, p(0.3, 0.28, 0.72));
+    let g = m.modelo().faces[&topo].group;
+    desenho::desenhar_circulo(
+        &mut m,
+        g,
+        p(0.15, 0.15, 0.72),
+        DVec3::Z,
+        DVec3::X,
+        0.05,
+        24,
+        None,
+    )
+    .expect("o círculo da cena C");
+    m
+}
+
+/// A caixa do programa com uma linha solta de (0,9; 0; 0) a (1,3; 0; 0), e o id dela.
+fn caixa_com_linha() -> (ModeloLivre, u32) {
+    let mut m = caixa_do_programa();
+    desenho::desenhar_linha(&mut m, None, p(0.9, 0.0, 0.0), p(1.3, 0.0, 0.0), None)
+        .expect("a linha");
+    let linha = m
+        .modelo()
+        .edges
+        .iter()
+        .find(|(_, e)| e.group.is_none())
+        .map(|(id, _)| *id)
+        .expect("a linha solta");
+    (m, linha)
+}
+
+/// Prova 3: cena R, a face de dentro copiada três vezes, sempre a original: +0,15; +0,30; +0,45 X. Depois de cada uma:
+/// 16/20/8, 20/24/9, 24/29/10; sólido, área 2,342400, toda aresta com dois usos, tudo no grupo da caixa, a original viva,
+/// e um alvo. A de +0,15 de novo: `mudou` falso e modelo igual.
+#[test]
+fn prova_3_face_de_dentro_copiada_tres_vezes() {
+    let mut m = cena_r();
+    let original = face_em(&m, p(0.1, 0.1, 0.72));
+    let g = m.modelo().faces[&original].group;
+    for (dx, esperado) in [
+        (0.15, (16, 20, 8)),
+        (0.30, (20, 24, 9)),
+        (0.45, (24, 29, 10)),
+    ] {
+        let c = copiar(&mut m, &[AlvoRef::Face(original)], t(dx, 0.0, 0.0), None)
+            .expect("a face copia");
+        assert_eq!(c.alvos.len(), 1, "dx {dx}");
+        assert_eq!(contagem(&m), esperado, "dx {dx}");
+        assert!(solido(&m), "dx {dx}");
+        assert!((area_total(&m) - 2.342400).abs() <= 1e-9, "dx {dx}");
+        let u = usos(&m, g);
+        assert_eq!(u[0] + u[1] + u[3], 0, "dx {dx}: toda aresta com dois usos");
+        assert!(m.modelo().faces.values().all(|f| f.group == g), "dx {dx}");
+        assert!(m.modelo().faces.contains_key(&original), "dx {dx}");
+    }
+    let antes = serde_json::to_string(m.modelo()).unwrap();
+    let de_novo =
+        copiar(&mut m, &[AlvoRef::Face(original)], t(0.15, 0.0, 0.0), None).expect("de novo");
+    assert!(!de_novo.mudou);
+    assert!(de_novo.alvos.is_empty());
+    assert_eq!(serde_json::to_string(m.modelo()).unwrap(), antes);
+}
+
+/// Prova 3c: depois da prova 3, `puxar` −0,03 na cópia de centro (0,25; 0,1): 28/37/14, sólido, 0,241620 m³.
+#[test]
+fn prova_3c_puxar_uma_copia_de_dentro_do_topo() {
+    let mut m = cena_r();
+    let original = face_em(&m, p(0.1, 0.1, 0.72));
+    let g = m.modelo().faces[&original].group;
+    for dx in [0.15, 0.30, 0.45] {
+        copiar(&mut m, &[AlvoRef::Face(original)], t(dx, 0.0, 0.0), None).expect("copia");
+    }
+    let copia = face_em(&m, p(0.25, 0.1, 0.72));
+    puxar(&mut m, copia, -0.03, None).expect("puxa a cópia para dentro");
+    assert_eq!(contagem(&m), (28, 37, 14));
+    assert!(solido(&m));
+    assert!((volume_do_grupo(&m, g) - 0.241620).abs() <= 1e-9);
+}
+
+/// Prova 4: cena R, a face copiada +0,5 X (passa 50 mm da borda): 18/24/9, usos [0,3,20,1], dois alvos. O resultado é igual
+/// ao do retângulo desenhado no mesmo lugar: mesmas posições, arestas e faces, e o mesmo sólido.
+#[test]
+fn prova_4_copia_que_passa_da_borda_e_igual_ao_retangulo_desenhado() {
+    let mut m = cena_r();
+    let original = face_em(&m, p(0.1, 0.1, 0.72));
+    let g = m.modelo().faces[&original].group;
+    let c = copiar(&mut m, &[AlvoRef::Face(original)], t(0.5, 0.0, 0.0), None).expect("copia");
+    assert_eq!(contagem(&m), (18, 24, 9));
+    assert_eq!(usos(&m, g), [0, 3, 20, 1]);
+    assert_eq!(c.alvos.len(), 2);
+    let mut desenhada = cena_r();
+    let g2 = desenhada.modelo().faces[&face_em(&desenhada, p(0.1, 0.1, 0.72))].group;
+    desenho::desenhar_retangulo(&mut desenhada, g2, rect(0.55, 0.05, 0.1, 0.1, 0.72), None)
+        .expect("o retângulo desenhado no mesmo lugar");
+    assert_eq!(assinatura(&m), assinatura(&desenhada));
+    assert_eq!(solido(&m), solido(&desenhada));
+}
+
+/// Prova 6: cena C, a face do círculo copiada +0,15 X: 56/60/8, sólido, área 2,342400, um alvo; 24 arestas com uma curva
+/// nova e 24 com a antiga.
+#[test]
+fn prova_6_circulo_copiado_leva_a_curva_nova() {
+    let mut m = cena_c();
+    let circulo = face_em(&m, p(0.15, 0.15, 0.72));
+    let c = copiar(&mut m, &[AlvoRef::Face(circulo)], t(0.15, 0.0, 0.0), None).expect("copia");
+    assert_eq!(contagem(&m), (56, 60, 8));
+    assert!(solido(&m));
+    assert!((area_total(&m) - 2.342400).abs() <= 1e-9);
+    assert_eq!(c.alvos.len(), 1);
+    let curvas = curvas_contadas(&m);
+    assert_eq!(curvas.len(), 2);
+    assert!(curvas.values().all(|n| *n == 24));
+}
+
+/// Prova 6b: cena C, as 24 arestas do círculo copiadas +0,15 X [P1]: o mesmo da prova 6 (um alvo, a face).
+#[test]
+fn prova_6b_arestas_do_circulo_copiadas_viram_um_contorno() {
+    let mut m = cena_c();
+    let arestas: Vec<AlvoRef> = m
+        .modelo()
+        .edges
+        .iter()
+        .filter(|(_, e)| e.curve.is_some())
+        .map(|(id, _)| AlvoRef::Aresta(*id))
+        .collect();
+    assert_eq!(arestas.len(), 24);
+    let c = copiar(&mut m, &arestas, t(0.15, 0.0, 0.0), None).expect("copia");
+    assert_eq!(contagem(&m), (56, 60, 8));
+    assert!(solido(&m));
+    assert!((area_total(&m) - 2.342400).abs() <= 1e-9);
+    assert_eq!(c.alvos.len(), 1);
+    assert!(matches!(c.alvos[0], AlvoRef::Face(_)));
+    let curvas = curvas_contadas(&m);
+    assert_eq!(curvas.len(), 2);
+    assert!(curvas.values().all(|n| *n == 24));
+}
+
+/// Prova 6c: cena C, a face do círculo com translação +0,3 X e escala (1,2; 1; 1): 56/60/8, e nenhuma aresta nova com curva.
+#[test]
+fn prova_6c_circulo_esticado_nao_ganha_curva() {
+    let mut m = cena_c();
+    let circulo = face_em(&m, p(0.15, 0.15, 0.72));
+    let mat = DMat4::from_translation(p(0.3, 0.0, 0.0)) * DMat4::from_scale(p(1.2, 1.0, 1.0));
+    copiar(&mut m, &[AlvoRef::Face(circulo)], mat, None).expect("copia");
+    assert_eq!(contagem(&m), (56, 60, 8));
+    let curvas = curvas_contadas(&m);
+    assert_eq!(curvas.len(), 1, "só a curva do original");
+    assert_eq!(curvas.values().sum::<usize>(), 24);
+}
+
+/// Prova 6d: cena C, o anel (topo com furo) copiado +0,5 Z: 60/64/9, nascem as duas faces, o anel e a de dentro, e
+/// ambas são alvos.
+#[test]
+fn prova_6d_anel_copiado_nasce_com_as_duas_faces() {
+    let mut m = cena_c();
+    let anel = m
+        .modelo()
+        .faces
+        .iter()
+        .find(|(_, f)| !f.holes.is_empty())
+        .map(|(id, _)| *id)
+        .expect("o anel");
+    let c = copiar(&mut m, &[AlvoRef::Face(anel)], t(0.0, 0.0, 0.5), None).expect("copia");
+    assert_eq!(contagem(&m), (60, 64, 9));
+    assert_eq!(c.alvos.len(), 2);
+    assert!(c.alvos.iter().all(|a| matches!(a, AlvoRef::Face(_))));
+}
+
+/// Prova 8h: a linha de (0,9; 0; 0) a (1,3; 0; 0) copiada sobre ela mesma +0,2 X: dá certo e os alvos são duas arestas.
+#[test]
+fn prova_8h_linha_copiada_sobre_ela_mesma() {
+    let (mut m, linha) = caixa_com_linha();
+    let c = copiar(&mut m, &[AlvoRef::Aresta(linha)], t(0.2, 0.0, 0.0), None)
+        .expect("a linha sobre ela mesma copia");
+    assert_eq!(c.alvos.len(), 2);
+    assert!(c.alvos.iter().all(|a| matches!(a, AlvoRef::Aresta(_))));
+}
+
+/// Prova 8i: com prazo zero, a linha (+0,2 Y) e o topo (+1 Z) dão `PrazoEstourado`, e o modelo fica igual.
+#[test]
+fn prova_8i_prazo_zero_na_linha_e_no_topo() {
+    let (mut m, linha) = caixa_com_linha();
+    let antes = serde_json::to_string(m.modelo()).unwrap();
+    assert_eq!(
+        copiar(
+            &mut m,
+            &[AlvoRef::Aresta(linha)],
+            t(0.0, 0.2, 0.0),
+            Some(Duration::ZERO)
+        ),
+        Err(ErroTransformar::Livre(ErroLivre::PrazoEstourado))
+    );
+    assert_eq!(serde_json::to_string(m.modelo()).unwrap(), antes);
+    let topo = face_em(&m, p(0.3, 0.28, 0.72));
+    assert_eq!(
+        copiar(
+            &mut m,
+            &[AlvoRef::Face(topo)],
+            t(0.0, 0.0, 1.0),
+            Some(Duration::ZERO)
+        ),
+        Err(ErroTransformar::Livre(ErroLivre::PrazoEstourado))
+    );
+    assert_eq!(serde_json::to_string(m.modelo()).unwrap(), antes);
+}
+
+/// Prova 8j: a linha movida (−0,8; 0,1; 0,72) cai no topo da caixa; com o grupo da caixa bloqueado, a recusa é a frase do
+/// grupo, e o modelo fica igual.
+#[test]
+fn prova_8j_linha_que_cai_no_grupo_bloqueado() {
+    let (mut m, linha) = caixa_com_linha();
+    let topo = face_em(&m, p(0.3, 0.28, 0.72));
+    let g = m.modelo().faces[&topo].group.expect("a caixa tem grupo");
+    m.operar(None, |r| {
+        r.groups.get_mut(&g).expect("o grupo").locked = true;
+        Ok(())
+    })
+    .expect("bloqueia");
+    let antes = serde_json::to_string(m.modelo()).unwrap();
+    let r = copiar(&mut m, &[AlvoRef::Aresta(linha)], t(-0.8, 0.1, 0.72), None);
+    let Err(erro) = r else {
+        panic!("o grupo bloqueado tinha de recusar");
+    };
+    assert_eq!(
+        erro.to_string(),
+        "o grupo está bloqueado; o modelo continua como estava"
+    );
+    assert_eq!(serde_json::to_string(m.modelo()).unwrap(), antes);
+}
+
+/// Prova 12: A é a caixa; B é a cópia +0,6 X. Um retângulo no topo de B, copiado −0,2 X até a borda de A: 24/33/14, B com
+/// 8 faces e [0,0,21,0], A com 6 e [0,0,12,0], sólido.
+#[test]
+fn prova_12_retangulo_no_topo_de_b_copiado_ate_a_borda_de_a() {
+    let mut m = caixa_do_programa();
+    let a = m.modelo().faces[&face_em(&m, p(0.3, 0.28, 0.72))].group;
+    let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+    let faces = todas_as_faces(&m);
+    copiar(&mut m, &faces, t(0.6, 0.0, 0.0), None).expect("B");
+    let b = Some(grupos_novos(&antes, &m)[0]);
+    desenho::desenhar_retangulo(&mut m, b, rect(0.8, 0.1, 0.1, 0.1, 0.72), None)
+        .expect("o retângulo no topo de B");
+    let retangulo = face_em_do_grupo(&m, b, p(0.85, 0.15, 0.72));
+    copiar(&mut m, &[AlvoRef::Face(retangulo)], t(-0.2, 0.0, 0.0), None)
+        .expect("copia até a borda");
+    assert_eq!(contagem(&m), (24, 33, 14));
+    assert_eq!(
+        m.modelo().faces.values().filter(|f| f.group == b).count(),
+        8
+    );
+    assert_eq!(usos(&m, b), [0, 0, 21, 0]);
+    assert_eq!(
+        m.modelo().faces.values().filter(|f| f.group == a).count(),
+        6
+    );
+    assert_eq!(usos(&m, a), [0, 0, 12, 0]);
+    assert!(solido(&m));
+}
+
+/// Prova 12b: o mesmo, com o retângulo no topo de A (0,3; 0,1) copiado +0,2 X: o espelhado, A com 8 faces e B com 6.
+#[test]
+fn prova_12b_o_espelhado_retangulo_no_topo_de_a() {
+    let mut m = caixa_do_programa();
+    let a = m.modelo().faces[&face_em(&m, p(0.3, 0.28, 0.72))].group;
+    let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+    let faces = todas_as_faces(&m);
+    copiar(&mut m, &faces, t(0.6, 0.0, 0.0), None).expect("B");
+    let b = Some(grupos_novos(&antes, &m)[0]);
+    desenho::desenhar_retangulo(&mut m, a, rect(0.3, 0.1, 0.1, 0.1, 0.72), None)
+        .expect("o retângulo no topo de A");
+    let retangulo = face_em_do_grupo(&m, a, p(0.35, 0.15, 0.72));
+    copiar(&mut m, &[AlvoRef::Face(retangulo)], t(0.2, 0.0, 0.0), None).expect("copia");
+    assert_eq!(
+        m.modelo().faces.values().filter(|f| f.group == a).count(),
+        8
+    );
+    assert_eq!(
+        m.modelo().faces.values().filter(|f| f.group == b).count(),
+        6
+    );
+    assert!(solido(&m));
+}
+
+/// Prova 14: caixa solta de 300 mm com uma haste de (0,3; 0,3; 0,3) a (0,3; 0,3; 0,5). Copiadas as faces e a haste, +0,5 X:
+/// 18/26/12, a haste no grupo da cópia, e os alvos são 6 faces e 1 aresta.
+#[test]
+fn prova_14_haste_copiada_com_as_faces_vai_para_o_grupo_da_copia() {
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    desenho::desenhar_linha(&mut m, None, p(0.3, 0.3, 0.3), p(0.3, 0.3, 0.5), None)
+        .expect("a haste");
+    let haste = m
+        .modelo()
+        .edges
+        .iter()
+        .find(|(_, e)| {
+            let md = m.modelo();
+            md.vertices[&e.a].p.z > 0.45 || md.vertices[&e.b].p.z > 0.45
+        })
+        .map(|(id, _)| *id)
+        .expect("a haste");
+    let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+    let mut alvos = todas_as_faces(&m);
+    alvos.push(AlvoRef::Aresta(haste));
+    let c = copiar(&mut m, &alvos, t(0.5, 0.0, 0.0), None).expect("copia");
+    assert_eq!(contagem(&m), (18, 26, 12));
+    assert_eq!(c.alvos.len(), 7);
+    assert_eq!(
+        c.alvos
+            .iter()
+            .filter(|a| matches!(a, AlvoRef::Face(_)))
+            .count(),
+        6
+    );
+    let novo = Some(grupos_novos(&antes, &m)[0]);
+    let md = m.modelo();
+    // a haste copiada: x = 0,8, y = 0,3, de z 0,3 a z 0,5 (a aresta vertical do canto da cópia não entra)
+    let ponta = |v: u32| md.vertices[&v].p;
+    let haste_nova: Vec<_> = md
+        .edges
+        .values()
+        .filter(|e| {
+            let (a, b) = (ponta(e.a), ponta(e.b));
+            let x_e_y = |p: DVec3| (p.x - 0.8).abs() < 1e-9 && (p.y - 0.3).abs() < 1e-9;
+            x_e_y(a)
+                && x_e_y(b)
+                && ((a.z - 0.3).abs() < 1e-9 && (b.z - 0.5).abs() < 1e-9
+                    || (a.z - 0.5).abs() < 1e-9 && (b.z - 0.3).abs() < 1e-9)
+        })
+        .collect();
+    assert_eq!(haste_nova.len(), 1, "uma haste copiada");
+    assert_eq!(haste_nova[0].group, novo, "a haste está no grupo da cópia");
+}
+
+/// Prova 19: cena R mais um retângulo solto (0,9; 0) 0,1 x 0,1 m em z 0; as duas faces copiadas +0,15 X: 24/28/10; a caixa
+/// com 8 faces e [0,0,20,0]; as soltas, 2 faces e [0,8,0,0].
+#[test]
+fn prova_19_retangulo_solto_e_face_da_caixa_copiados_juntos() {
+    let mut m = cena_r();
+    desenho::desenhar_retangulo(&mut m, None, rect(0.9, 0.0, 0.1, 0.1, 0.0), None)
+        .expect("o solto");
+    let topo = face_em(&m, p(0.1, 0.1, 0.72));
+    let g = m.modelo().faces[&topo].group;
+    let solto = face_em(&m, p(0.95, 0.05, 0.0));
+    copiar(
+        &mut m,
+        &[AlvoRef::Face(topo), AlvoRef::Face(solto)],
+        t(0.15, 0.0, 0.0),
+        None,
+    )
+    .expect("copia");
+    assert_eq!(contagem(&m), (24, 28, 10));
+    assert_eq!(
+        m.modelo().faces.values().filter(|f| f.group == g).count(),
+        8
+    );
+    assert_eq!(usos(&m, g), [0, 0, 20, 0]);
+    assert_eq!(
+        m.modelo()
+            .faces
+            .values()
+            .filter(|f| f.group.is_none())
+            .count(),
+        2
+    );
+    assert_eq!(usos(&m, None), [0, 8, 0, 0]);
+}
+
+/// Prova 20: a aresta de cima da frente da caixa copiada +0,1 Y parte o topo (10/15/7, sólido); copiada −0,2 Y, fica solta
+/// (10/13/6, uma aresta sem uso).
+#[test]
+fn prova_20_aresta_de_cima_da_frente_copiada_para_dentro_e_para_fora() {
+    let m0 = caixa_do_programa();
+    let aresta = m0
+        .modelo()
+        .edges
+        .iter()
+        .find(|(_, e)| {
+            let md = m0.modelo();
+            let (a, b) = (md.vertices[&e.a].p, md.vertices[&e.b].p);
+            (a.z - 0.72).abs() < 1e-9
+                && (b.z - 0.72).abs() < 1e-9
+                && a.y.abs() < 1e-9
+                && b.y.abs() < 1e-9
+        })
+        .map(|(id, _)| *id)
+        .expect("a aresta de cima da frente");
+    let mut dentro = m0.clone();
+    copiar(
+        &mut dentro,
+        &[AlvoRef::Aresta(aresta)],
+        t(0.0, 0.1, 0.0),
+        None,
+    )
+    .expect("para dentro");
+    assert_eq!(contagem(&dentro), (10, 15, 7));
+    assert!(solido(&dentro));
+    let mut fora = m0.clone();
+    copiar(
+        &mut fora,
+        &[AlvoRef::Aresta(aresta)],
+        t(0.0, -0.2, 0.0),
+        None,
+    )
+    .expect("para fora");
+    assert_eq!(contagem(&fora), (10, 13, 6));
+    assert_eq!(usos(&fora, None), [1, 0, 0, 0]);
+}
+
+/// Prova 21: um retângulo solto (0,9; 0,1) 0,1 x 0,1 m em z 0, copiado (−0,6; 0; 0,72): entra no grupo da caixa, com 7 faces
+/// e [0,0,16,0]; o do piso fica.
+#[test]
+fn prova_21_retangulo_solto_copiado_para_o_topo_entra_na_caixa() {
+    let mut m = caixa_do_programa();
+    let g = m.modelo().faces[&face_em(&m, p(0.3, 0.28, 0.72))].group;
+    desenho::desenhar_retangulo(&mut m, None, rect(0.9, 0.1, 0.1, 0.1, 0.0), None)
+        .expect("o solto no piso");
+    let solto = face_em(&m, p(0.95, 0.15, 0.0));
+    copiar(&mut m, &[AlvoRef::Face(solto)], t(-0.6, 0.0, 0.72), None).expect("copia");
+    assert_eq!(
+        m.modelo().faces.values().filter(|f| f.group == g).count(),
+        7
+    );
+    assert_eq!(usos(&m, g), [0, 0, 16, 0]);
+    assert!(m.modelo().faces.contains_key(&solto));
+}
+
+/// Prova 22: o topo e a base da caixa copiados juntos +1 X: 16/20/8; duas faces soltas, usos [0,8,0,0].
+#[test]
+fn prova_22_topo_e_base_copiados_juntos() {
+    let mut m = caixa_do_programa();
+    let topo = face_em(&m, p(0.3, 0.28, 0.72));
+    let base = face_em(&m, p(0.3, 0.28, 0.0));
+    copiar(
+        &mut m,
+        &[AlvoRef::Face(topo), AlvoRef::Face(base)],
+        t(1.0, 0.0, 0.0),
+        None,
+    )
+    .expect("copia");
+    assert_eq!(contagem(&m), (16, 20, 8));
+    assert_eq!(
+        m.modelo()
+            .faces
+            .values()
+            .filter(|f| f.group.is_none())
+            .count(),
+        2
+    );
+    assert_eq!(usos(&m, None), [0, 8, 0, 0]);
+}

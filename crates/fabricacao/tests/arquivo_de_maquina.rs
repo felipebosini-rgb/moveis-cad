@@ -200,6 +200,55 @@ fn problemas_do_cadastro_vem_todos_juntos() {
 }
 
 #[test]
+fn piso_da_altura_segura_e_2_mm() {
+    // Quem escreve em metros (0,015) ou em centímetros (1,5) ganha folga quase nula: o piso recusa.
+    for (altura, mostrado) in [(0.015, "0.015"), (1.999, "1.999")] {
+        let p = problemas(&json_com(|v| {
+            v["maquina"]["mesa"]["altura_segura"] = json!(altura)
+        }));
+        let linha = format!("maquina.mesa.altura_segura: tem {mostrado} mm, e o mínimo é 2 mm");
+        assert!(p.contains(&linha), "{altura}: {p:?}");
+    }
+    let mut aceita = generica();
+    aceita.maquina.mesa.altura_segura = mm(2.0);
+    assert!(ler(&aceita).is_ok());
+    // Zero é de `validar`, uma vez só: o piso não repete o recado.
+    let p = problemas(&json_com(|v| {
+        v["maquina"]["mesa"]["altura_segura"] = json!(0.0)
+    }));
+    let da_altura: Vec<&String> = p
+        .iter()
+        .filter(|m| m.starts_with("maquina.mesa.altura_segura"))
+        .collect();
+    assert_eq!(da_altura.len(), 1, "{p:?}");
+    assert!(
+        da_altura[0].contains("use mais que 0 e até 500 mm"),
+        "{p:?}"
+    );
+}
+
+#[test]
+fn arquivo_da_maquina_com_altura_de_1_5_mm_nao_sai() {
+    let mut arquivo = generica();
+    arquivo.exemplo_de_saida = None;
+    let catalogo = fabricacao::perfis_da_empresa::CatalogoDePerfis::novo();
+    let mut perfil =
+        fabricacao::maquina_no_perfil::perfil_da_maquina(&arquivo, &catalogo, "Oficina de teste")
+            .expect("importa");
+    perfil.maquina.as_mut().expect("máquina").mesa.altura_segura = mm(1.5);
+    let erro = fabricacao::maquina_no_perfil::arquivo_da_maquina(&perfil)
+        .expect_err("altura de 1,5 mm não pode sair");
+    assert!(
+        matches!(
+            erro,
+            fabricacao::maquina_no_perfil::ErroAoSalvar::NaoSeriaAceito(_)
+        ),
+        "{erro}"
+    );
+    assert!(erro.to_string().contains("o mínimo é 2 mm"), "{erro}");
+}
+
+#[test]
 fn autoteste_passa_nos_quatro_cantos_nos_dois_arcos_e_nos_dois_zeros() {
     for origem in [
         Canto::InferiorEsquerdo,

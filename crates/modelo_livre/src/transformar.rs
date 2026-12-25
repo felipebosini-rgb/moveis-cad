@@ -1780,6 +1780,7 @@ fn existe(m: &Model, alvo: AlvoRef) -> bool {
         AlvoRef::Aresta(id) => m.edges.contains_key(&id),
         AlvoRef::Vertice(id) => m.vertices.contains_key(&id),
         AlvoRef::Instancia(id) => m.instances.contains_key(&id),
+        AlvoRef::Grupo(id) => m.groups.contains_key(&id),
     }
 }
 
@@ -1792,6 +1793,12 @@ pub fn transformar(
     t: DMat4,
     prazo: Option<Duration>,
 ) -> Result<Transformado, ErroTransformar> {
+    // um grupo na lista não é expandido aqui: quem chama o expande antes
+    if alvos.iter().any(|a| matches!(a, AlvoRef::Grupo(_))) {
+        return Err(ErroTransformar::Livre(ErroLivre::Inconsistente(
+            "grupo sem expandir".to_string(),
+        )));
+    }
     let modelo = m.modelo();
     let esc = Escolha::de(modelo, alvos);
     if esc.vazia() {
@@ -1894,6 +1901,12 @@ pub fn copiar(
     t: DMat4,
     prazo: Option<Duration>,
 ) -> Result<Copiado, ErroTransformar> {
+    // um grupo na lista não é expandido aqui: quem chama o expande antes
+    if alvos.iter().any(|a| matches!(a, AlvoRef::Grupo(_))) {
+        return Err(ErroTransformar::Livre(ErroLivre::Inconsistente(
+            "grupo sem expandir".to_string(),
+        )));
+    }
     let modelo = m.modelo();
     let mut esc = Escolha::de(modelo, alvos);
     esc.vertices.clear();

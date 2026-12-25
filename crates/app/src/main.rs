@@ -35,6 +35,8 @@ mod biblioteca_ui;
 mod build_icone;
 #[cfg(test)]
 mod cabideiro_teste;
+#[cfg(test)]
+mod caixa_de_opcoes_teste;
 mod caminho_ui;
 #[cfg(test)]
 mod capturas_canto_teste;

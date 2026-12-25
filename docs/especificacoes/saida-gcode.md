@@ -81,6 +81,7 @@ em cada uma, vêm à parte (`SaidaGcode::onde_dos_avisos`).
 
 JSON em UTF-8, até 1 MB, só com dados: nada nele é executado. Campo desconhecido é recusado. Um arquivo com
 muitos problemas mostra os 20 primeiros e "e mais N"; o motivo de um JSON ruim vai até 300 caracteres.
+Altura segura (`maquina.mesa.altura_segura`): mais que 0 e até 500 mm; em arquivo que se importa ou se salva (`.axmaq`, `.axperfil`), no mínimo 2 mm.
 
 | Campo | Obrigatório | Exemplo | O que é |
 |---|---|---|---|

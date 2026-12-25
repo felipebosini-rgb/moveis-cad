@@ -4,10 +4,15 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-/// Tamanho máximo do arquivo em disco: 200 MB (base 1024). Escolha provisória, a rever com os
-/// arquivos reais (ver `docs/leitor-skp-achados.md`): a OpenSKP lê o arquivo inteiro na memória e
-/// monta o modelo em seguida, então o pico de memória é um múltiplo do tamanho.
-pub const TAMANHO_MAXIMO_ARQUIVO: u64 = 200 * 1024 * 1024;
+/// Tamanho máximo do arquivo em disco: 256 MB (base 1024). Não sobe sem subir também o limite do
+/// `.axarq` (`arquivo::Limites::max_entrada`, 256 MB por recurso): o .skp original é gravado dentro
+/// do projeto quando a limpeza muda o visual, e acima desse limite a importação falharia só na
+/// confirmação. O teste em `crates/editor/tests/limite_do_skp.rs` amarra os dois limites: quem
+/// subir um sobe o outro. Três arquivos reais de 161 a 229 MB ficam abaixo dele (ver
+/// `docs/leitor-skp-achados.md`). A OpenSKP lê o arquivo inteiro na memória e monta o modelo em
+/// seguida, e o pico de memória cresce com o conteúdo descomprimido: esse pico (3,4 a 6,7 GB na
+/// importação completa) é a pendência que fica para baixar.
+pub const TAMANHO_MAXIMO_ARQUIVO: u64 = 256 * 1024 * 1024;
 /// Tempo máximo de leitura de um arquivo (depois que ele está na memória).
 pub const TEMPO_MAXIMO: Duration = Duration::from_secs(30);
 /// Leituras ao mesmo tempo no processo, contando as que o chamador já abandonou por tempo esgotado
@@ -30,8 +35,12 @@ pub const TEXTURAS_MAXIMAS: u64 = 1_000;
 pub const BYTES_TEXTURAS_MAXIMOS: u64 = 512 * 1024 * 1024;
 /// Bytes descomprimidos somados de todas as entradas de um arquivo VFF (o ZIP interno), conferidos
 /// pelos tamanhos **declarados** antes de a OpenSKP descomprimir qualquer coisa: 1 GB (base 1024).
-/// Escolha provisória: o maior fixture declara 17 MB; a razão de até 1000:1 que a OpenSKP aceita
-/// faz um arquivo de 1 MB declarar 1 GB. Ver `docs/leitor-skp-achados.md`.
+/// Ele barra a bomba de descompressão e vale só para VFF (SketchUp 2021 ou mais novo): o clássico
+/// (até 2020) não passa por esta conta, e nenhum clássico grande foi medido. Três arquivos reais de
+/// 161 a 229 MB declaram de 460 MB a 761 MB, abaixo do limite (ver `docs/leitor-skp-achados.md`). A
+/// razão de até 1000:1 que a OpenSKP aceita faz um arquivo pequeno declarar 1 GB; essa recusa é a
+/// proteção contra a bomba. No limite, o pico de memória projetado na importação completa é de
+/// uns 9 GB (estimativa: 9 vezes o declarado), e ele cresce com o conteúdo descomprimido.
 pub const BYTES_DESCOMPRIMIDOS_MAXIMOS: u64 = 1024 * 1024 * 1024;
 
 /// Opções de leitura. O [`Default`] traz os limites do produto.

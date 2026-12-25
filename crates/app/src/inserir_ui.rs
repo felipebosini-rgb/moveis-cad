@@ -403,6 +403,15 @@ impl EstadoDeInsercao {
         self.campos.get(CAIXA).is_none_or(|c| c.opcoes.is_empty())
     }
 
+    /// O aviso que o diálogo mostra junto dos botões quando não há chapas no catálogo; vazio se há.
+    pub fn aviso_sem_chapas(&self) -> &'static str {
+        if self.sem_chapas() {
+            "O catálogo da empresa ainda não tem chapas, e o móvel sai delas. Cancele e traga a sua planilha em Móveis > Catálogo da empresa."
+        } else {
+            ""
+        }
+    }
+
     /// Passa para a opção seguinte (`+1`) ou anterior (`-1`) do campo. Os campos opcionais têm
     /// "(nenhum)" entre a última e a primeira opção.
     pub fn ciclar(&mut self, campo: usize, passo: i32) {
@@ -644,6 +653,7 @@ pub fn espelhar(app: &Janela, i: &EstadoDeInsercao) {
     ui.set_rotulo_largura(i.rotulo_da_largura().into());
     ui.set_trechos(i.partida().trechos() as i32);
     ui.set_sem_chapas(i.sem_chapas());
+    ui.set_aviso_sem_chapas(i.aviso_sem_chapas().into());
 }
 
 /// Repõe a lista de ambientes do campo com os do projeto. O inicial é o ambiente do móvel
@@ -923,6 +933,7 @@ mod testes {
         let mut e = EstadoDeInsercao::default();
         e.abrir(&catalogo());
         assert!(e.aberta && !e.sem_chapas());
+        assert_eq!(e.aviso_sem_chapas(), "", "com chapas, não há aviso");
         let p = e.pedido().unwrap();
         assert_eq!(p.partida, PontoDePartida::Balcao);
         assert_eq!(p.nome, None);
@@ -1152,6 +1163,10 @@ mod testes {
         let mut vazio = EstadoDeInsercao::default();
         vazio.abrir(&CatalogoDaEmpresa::default());
         assert!(vazio.sem_chapas());
+        assert_eq!(
+            vazio.aviso_sem_chapas(),
+            "O catálogo da empresa ainda não tem chapas, e o móvel sai delas. Cancele e traga a sua planilha em Móveis > Catálogo da empresa."
+        );
         let erro = vazio.pedido().unwrap_err();
         assert!(erro.contains("Importe"), "{erro}");
         assert_eq!(vazio.campos()[CAIXA].valor, "(o catálogo não tem opções)");

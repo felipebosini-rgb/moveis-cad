@@ -335,9 +335,8 @@ impl Sessao {
                 };
                 let graus = valor.or(do_cursor).unwrap_or(0.0);
                 let m = matriz_do_giro(p.partida, n, graus);
-                let mut linhas = linhas_da_previa(&t, &p.previa, e.transformar.copia, |q| {
-                    m.transform_point3(q)
-                });
+                let mut linhas =
+                    linhas_da_previa(&t, p, e.transformar.copia, |q| m.transform_point3(q));
                 if let Some(p1) = p.segundo {
                     let p1 = projetar_no_plano(p1, p.partida, n);
                     linhas.push(linha_no_mundo(&t, p.partida, p1));

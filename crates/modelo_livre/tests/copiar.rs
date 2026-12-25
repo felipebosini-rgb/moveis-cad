@@ -2,7 +2,7 @@
 //! release). Cada teste diz de qual prova do contrato é. Metros, tolerância de volume e área 1e-9.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use glam::{DMat4, DVec3};
 use modelo_livre::alvos::AlvoRef;
@@ -1164,4 +1164,455 @@ fn prova_22_topo_e_base_copiados_juntos() {
         2
     );
     assert_eq!(usos(&m, None), [0, 8, 0, 0]);
+}
+
+// ------------------------------------------------------------------------------------------------- tempos (passo 16)
+
+/// Mediana e máximo, em milissegundos, de sete medidas de `f`.
+fn medir_em_ms(mut f: impl FnMut()) -> (f64, f64) {
+    let mut v: Vec<f64> = (0..7)
+        .map(|_| {
+            let inicio = Instant::now();
+            f();
+            inicio.elapsed().as_secs_f64() * 1e3
+        })
+        .collect();
+    v.sort_by(f64::total_cmp);
+    (v[3], v[6])
+}
+
+/// Passo 16 (2D-5e): 770 caixas soltas (20.020 entidades), sete medidas por caso, afirma a mediana contra a meta
+/// (copiar uma caixa, 150 ms; um retângulo na face, 300 ms; um círculo pela face, 300 ms; um círculo pelas 24
+/// arestas, 300 ms). Copiar as 770 caixas só é relatado. Cada medida inclui o clone do modelo, como no protótipo.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "tempos medidos em release: cargo test --release"
+)]
+fn tempos_de_copiar_em_release_770_caixas_soltas() {
+    let mut m = ModeloLivre::novo();
+    for i in 0..770i64 {
+        let o = p((i % 35) as f64 * 0.6, (i / 35) as f64 * 0.6, 0.0);
+        caixa_solta(&mut m, o, 0.3, 0.3, 0.3);
+    }
+    assert_eq!(m.modelo().faces.len(), 770 * 6, "770 caixas de 6 faces");
+
+    let caixa0: Vec<AlvoRef> = m
+        .modelo()
+        .faces
+        .keys()
+        .filter(|f| {
+            let c = m.modelo().center(**f);
+            c.x < 0.31 && c.y < 0.31
+        })
+        .map(|f| AlvoRef::Face(*f))
+        .collect();
+    let (caixa_ms, caixa_max) = medir_em_ms(|| {
+        let mut n = m.clone();
+        copiar(&mut n, &caixa0, t(0.0, 0.0, 0.35), None).expect("copia a caixa");
+    });
+
+    let mut r = m.clone();
+    desenho::desenhar_retangulo(&mut r, None, rect(0.02, 0.02, 0.05, 0.05, 0.3), None)
+        .expect("o retângulo na face");
+    let face_do_retangulo = [AlvoRef::Face(face_em(&r, p(0.045, 0.045, 0.3)))];
+    let (ret_ms, ret_max) = medir_em_ms(|| {
+        let mut n = r.clone();
+        assert!(
+            copiar(&mut n, &face_do_retangulo, t(0.1, 0.0, 0.0), None)
+                .expect("copia o retângulo")
+                .mudou
+        );
+    });
+
+    let mut c = m.clone();
+    desenho::desenhar_circulo(
+        &mut c,
+        None,
+        p(0.06, 0.06, 0.3),
+        DVec3::Z,
+        DVec3::X,
+        0.03,
+        24,
+        None,
+    )
+    .expect("o círculo na face");
+    let face_do_circulo = [AlvoRef::Face(face_em(&c, p(0.06, 0.06, 0.3)))];
+    let (circ_ms, circ_max) = medir_em_ms(|| {
+        let mut n = c.clone();
+        assert!(
+            copiar(&mut n, &face_do_circulo, t(0.1, 0.0, 0.0), None)
+                .expect("copia o círculo pela face")
+                .mudou
+        );
+    });
+    let arestas_do_circulo: Vec<AlvoRef> = c
+        .modelo()
+        .edges
+        .iter()
+        .filter(|(_, e)| e.curve.is_some())
+        .map(|(i, _)| AlvoRef::Aresta(*i))
+        .collect();
+    assert_eq!(arestas_do_circulo.len(), 24, "as 24 arestas do círculo");
+    let (arestas_ms, arestas_max) = medir_em_ms(|| {
+        let mut n = c.clone();
+        assert!(
+            copiar(&mut n, &arestas_do_circulo, t(0.1, 0.0, 0.0), None)
+                .expect("copia o círculo pelas arestas")
+                .mudou
+        );
+    });
+
+    let todas = todas_as_faces(&m);
+    let (tudo_ms, tudo_max) = medir_em_ms(|| {
+        let mut n = m.clone();
+        copiar(&mut n, &todas, t(0.0, 0.0, 1.0), None).expect("copia as 770 caixas");
+    });
+
+    println!(
+        "tempos (mediana; máximo, ms): copiar uma caixa {caixa_ms:.1}; {caixa_max:.1} | retângulo na face {ret_ms:.1}; {ret_max:.1} | círculo pela face {circ_ms:.1}; {circ_max:.1} | círculo pelas 24 arestas {arestas_ms:.1}; {arestas_max:.1} | as 770 caixas (só relato) {tudo_ms:.1}; {tudo_max:.1}"
+    );
+    assert!(caixa_ms <= 150.0, "copiar uma caixa: {caixa_ms:.1} ms");
+    assert!(ret_ms <= 300.0, "retângulo na face: {ret_ms:.1} ms");
+    assert!(circ_ms <= 300.0, "círculo pela face: {circ_ms:.1} ms");
+    assert!(
+        arestas_ms <= 300.0,
+        "círculo pelas arestas: {arestas_ms:.1} ms"
+    );
+}
+
+// ----------------------------------------------------------------- revisão independente (24/12/2026)
+
+/// Um rótulo de tudo o que há numa face ou aresta além da geometria, para comparar a cópia com o original.
+fn pintar_e_marcar(m: &mut ModeloLivre) {
+    m.operar(None, |r| {
+        r.materials.insert("Carvalho".into(), Default::default());
+        let f = *r.faces.keys().next().expect("uma face");
+        r.faces.get_mut(&f).expect("a face").material = Some("Carvalho".into());
+        let es: Vec<Id> = r.edges.keys().copied().take(3).collect();
+        r.edges.get_mut(&es[0]).expect("aresta").soft = true;
+        r.edges.get_mut(&es[1]).expect("aresta").hidden = true;
+        r.edges.get_mut(&es[2]).expect("aresta").seam = true;
+        Ok(())
+    })
+    .expect("marca");
+}
+
+/// Quantas faces com material, e quantas arestas `soft`, `hidden` e `seam`, há no grupo.
+fn marcas(m: &ModeloLivre, g: Option<Id>) -> [usize; 4] {
+    let md = m.modelo();
+    let faces = md.faces.values().filter(|f| f.group == g);
+    let arestas = || md.edges.values().filter(|e| e.group == g);
+    [
+        faces.filter(|f| f.material.is_some()).count(),
+        arestas().filter(|e| e.soft).count(),
+        arestas().filter(|e| e.hidden).count(),
+        arestas().filter(|e| e.seam).count(),
+    ]
+}
+
+/// A peça copiada leva o material das faces e as marcas das arestas (`soft`, `hidden`, `seam`), e o grupo novo fica no
+/// mesmo grupo de cima, sem os eixos próprios do original.
+#[test]
+fn a_peca_copiada_leva_material_marcas_das_arestas_e_o_grupo_de_cima() {
+    let mut m = caixa_do_programa();
+    let g = m.modelo().faces.values().next().expect("uma face").group;
+    pintar_e_marcar(&mut m);
+    let pai = m
+        .operar(None, |r| {
+            r.next_id += 1;
+            let pai = r.next_id;
+            r.groups.insert(pai, Default::default());
+            let grupo = r.groups.get_mut(&g.expect("grupo")).expect("o grupo");
+            grupo.parent = Some(pai);
+            grupo.axes = Some([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+            Ok(pai)
+        })
+        .expect("o grupo de cima");
+    assert_eq!(marcas(&m, g), [1, 1, 1, 1]);
+    let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+    let faces = todas_as_faces(&m);
+    copiar(&mut m, &faces, t(1.0, 0.0, 0.0), None).expect("copia");
+    let novo = grupos_novos(&antes, &m)[0];
+    assert_eq!(marcas(&m, Some(novo)), [1, 1, 1, 1]);
+    assert_eq!(marcas(&m, g), [1, 1, 1, 1], "o original não mudou");
+    assert_eq!(m.modelo().groups[&novo].parent, Some(pai));
+    assert_eq!(m.modelo().groups[&novo].axes, None);
+}
+
+/// Um cilindro solto de raio 0,1 m e 24 lados, com 0,2 m de altura.
+fn cilindro() -> ModeloLivre {
+    let mut m = ModeloLivre::novo();
+    let f = desenho::desenhar_circulo(
+        &mut m,
+        None,
+        p(0.0, 0.0, 0.0),
+        DVec3::Z,
+        DVec3::X,
+        0.1,
+        24,
+        None,
+    )
+    .expect("o círculo")
+    .faces[0];
+    let s = m.modelo().normal(f).z.signum();
+    puxar(&mut m, f, 0.2 * s, None).expect("o cilindro sobe");
+    m
+}
+
+/// O cilindro copiado tem duas curvas novas (a do original não é repartida); esticado só em X, a cópia não tem curva.
+#[test]
+fn o_cilindro_copiado_tem_curvas_novas_e_esticado_nao_tem_curva() {
+    let m0 = cilindro();
+    let antes = curvas_contadas(&m0);
+    assert_eq!(antes.values().copied().collect::<Vec<_>>(), vec![24, 24]);
+    let faces = todas_as_faces(&m0);
+    let mut m = m0.clone();
+    copiar(&mut m, &faces, t(1.0, 0.0, 0.0), None).expect("copia");
+    let depois = curvas_contadas(&m);
+    assert_eq!(depois.values().copied().collect::<Vec<_>>(), vec![24; 4]);
+    assert!(antes.keys().all(|c| depois.contains_key(c)));
+    let mut m = m0.clone();
+    let esticada = t(1.0, 0.0, 0.0) * DMat4::from_scale(p(1.5, 1.0, 1.0));
+    copiar(&mut m, &faces, esticada, None).expect("copia esticada");
+    assert_eq!(curvas_contadas(&m), antes, "a cópia esticada não tem curva");
+}
+
+/// Tudo ou nada: uma caixa solta e um retângulo solto copiados juntos, e o retângulo cai no topo de um grupo bloqueado.
+/// A caixa copiada não fica para trás.
+#[test]
+fn se_o_desenho_e_recusado_o_volume_copiado_junto_nao_fica() {
+    let mut m = caixa_do_programa();
+    let g = m.modelo().faces.values().next().expect("uma face").group;
+    caixa_solta(&mut m, p(2.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    desenho::desenhar_retangulo(&mut m, None, rect(1.0, 0.1, 0.1, 0.1, 0.72), None)
+        .expect("o retângulo solto");
+    m.operar(None, |r| {
+        r.groups
+            .get_mut(&g.expect("grupo"))
+            .expect("o grupo")
+            .locked = true;
+        Ok(())
+    })
+    .expect("bloqueia");
+    let soltas: Vec<AlvoRef> = m
+        .modelo()
+        .faces
+        .iter()
+        .filter(|(_, f)| f.group.is_none())
+        .map(|(id, _)| AlvoRef::Face(*id))
+        .collect();
+    assert_eq!(soltas.len(), 7);
+    let antes = serde_json::to_string(m.modelo()).unwrap();
+    let r = copiar(&mut m, &soltas, t(-0.8, 0.0, 0.0), None);
+    assert!(matches!(
+        r,
+        Err(ErroTransformar::Livre(ErroLivre::Inconsistente(_)))
+    ));
+    assert_eq!(serde_json::to_string(m.modelo()).unwrap(), antes);
+}
+
+/// Instância girada 90° em Z e posta em (2; 0; 0), copiada +1 X: a cópia fica em (3; 0; 0) com o mesmo giro (a matriz
+/// entra pela esquerda). Dentro de um grupo bloqueado, a cópia é recusada.
+#[test]
+fn instancia_girada_anda_no_eixo_do_objeto_e_a_de_grupo_bloqueado_e_recusada() {
+    let colocada = t(2.0, 0.0, 0.0) * DMat4::from_rotation_z(std::f64::consts::FRAC_PI_2);
+    let mut m = com_instancia(colocada);
+    let i = *m.modelo().instances.keys().next().expect("a instância");
+    let c = copiar(&mut m, &[AlvoRef::Instancia(i)], t(1.0, 0.0, 0.0), None).expect("copia");
+    let AlvoRef::Instancia(nova) = c.alvos[0] else {
+        panic!("tem de ser instância");
+    };
+    let esperada = t(1.0, 0.0, 0.0) * colocada;
+    assert!(
+        m.modelo().instances[&nova]
+            .transform
+            .abs_diff_eq(esperada, 1e-12)
+    );
+    m.operar(None, |r| {
+        r.next_id += 1;
+        let g = r.next_id;
+        r.groups.insert(
+            g,
+            sketchcraft::model::Group {
+                locked: true,
+                ..Default::default()
+            },
+        );
+        r.instances.get_mut(&i).expect("a instância").parent = Some(g);
+        Ok(())
+    })
+    .expect("bloqueia");
+    let r = copiar(&mut m, &[AlvoRef::Instancia(i)], t(5.0, 0.0, 0.0), None);
+    assert!(matches!(
+        r,
+        Err(ErroTransformar::Livre(ErroLivre::Inconsistente(_)))
+    ));
+}
+
+/// A linha escolhida que liga por dentro dois cantos da peça (a diagonal da caixa) vai no grupo da cópia, com os
+/// vértices dela.
+#[test]
+fn a_diagonal_escolhida_vai_no_grupo_da_peca_copiada() {
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    desenho::desenhar_linha(&mut m, None, p(0.0, 0.0, 0.0), p(0.3, 0.3, 0.3), None)
+        .expect("a diagonal");
+    let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+    let mut alvos = todas_as_faces(&m);
+    alvos.extend(todas_as_arestas(&m));
+    copiar(&mut m, &alvos, t(0.3, 0.0, 0.0), None).expect("copia");
+    assert_eq!(contagem(&m), (16, 26, 12));
+    let novo = Some(grupos_novos(&antes, &m)[0]);
+    assert_eq!(usos(&m, novo), [1, 0, 12, 0]);
+    assert_eq!(usos(&m, None), [1, 0, 12, 0]);
+}
+
+/// A haste no canto da peça vai no grupo da cópia também quando a cópia encosta no original (+0,3 m) ou entra nele
+/// (+0,2 m), e o original não muda. A cópia inteira (faces e haste) anda depois.
+#[test]
+fn a_haste_vai_com_a_copia_encostada_e_o_original_nao_muda() {
+    let mut m0 = ModeloLivre::novo();
+    caixa_solta(&mut m0, p(0.0, 0.0, 0.0), 0.3, 0.3, 0.3);
+    desenho::desenhar_linha(&mut m0, None, p(0.0, 0.0, 0.3), p(0.0, 0.0, 0.5), None)
+        .expect("a haste");
+    let mut alvos = todas_as_faces(&m0);
+    alvos.extend(todas_as_arestas(&m0));
+    for dx in [0.5, 0.3, 0.2] {
+        let mut m = m0.clone();
+        let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+        let c = copiar(&mut m, &alvos, t(dx, 0.0, 0.0), None).expect("copia");
+        let novo = Some(grupos_novos(&antes, &m)[0]);
+        assert_eq!(contagem(&m), (18, 26, 12), "dx {dx}");
+        assert_eq!(usos(&m, None), [1, 0, 12, 0], "dx {dx}: o original mudou");
+        assert_eq!(usos(&m, novo), [1, 0, 12, 0], "dx {dx}: a haste da cópia");
+        assert_eq!(c.alvos.len(), 7, "dx {dx}");
+        modelo_livre::transformar::transformar(&mut m, &c.alvos, t(0.0, 1.0, 0.0), None)
+            .expect("a cópia anda inteira");
+        assert_eq!(contagem(&m), (18, 26, 12), "dx {dx}: depois de andar");
+    }
+}
+
+/// A linha desenhada no meio de um retângulo solto, sem tocar a borda, vai com a face copiada (só a face escolhida), e
+/// fica no mesmo grupo dela quando o par cai no topo da caixa.
+#[test]
+fn a_linha_apoiada_numa_face_plana_vai_com_ela() {
+    let mut m = caixa_do_programa();
+    let g = m.modelo().faces.values().next().expect("uma face").group;
+    let f = desenho::desenhar_retangulo(&mut m, None, rect(1.0, 0.1, 0.2, 0.2, 0.0), None)
+        .expect("o retângulo")
+        .faces[0];
+    desenho::desenhar_linha(&mut m, None, p(1.05, 0.15, 0.0), p(1.15, 0.25, 0.0), None)
+        .expect("a linha");
+    assert_eq!(usos(&m, None), [1, 4, 0, 0]);
+    let mut ao_lado = m.clone();
+    let c = copiar(&mut ao_lado, &[AlvoRef::Face(f)], t(1.0, 0.0, 0.0), None).expect("copia");
+    assert_eq!(usos(&ao_lado, None), [2, 8, 0, 0]);
+    assert_eq!(c.alvos.len(), 2, "a face e a linha");
+    // de lado para fora, com um lado só na borda do topo: a linha, que não toca a caixa, vai com a face
+    let mut na_borda = m.clone();
+    copiar(&mut na_borda, &[AlvoRef::Face(f)], t(-0.4, 0.0, 0.72), None).expect("copia na borda");
+    assert_eq!(usos(&na_borda, None), [1, 4, 0, 0]);
+    assert_eq!(usos(&na_borda, g)[0], 1, "a linha está no grupo da caixa");
+    copiar(&mut m, &[AlvoRef::Face(f)], t(-0.8, 0.0, 0.72), None).expect("copia para o topo");
+    assert_eq!(usos(&m, g), [1, 0, 16, 0], "a linha foi para a caixa");
+    assert_eq!(usos(&m, None), [1, 4, 0, 0], "o original não mudou");
+}
+
+/// A prévia da cópia mostra só o que nasce. Com o topo e a base da caixa: 8 arestas, sem as 4 verticais (a do Mover
+/// mostra as 12). Cada segmento, levado ao destino, é uma aresta do resultado.
+#[test]
+fn a_previa_da_copia_mostra_so_o_que_nasce() {
+    let mut m = caixa_do_programa();
+    let g = m.modelo().faces.values().next().expect("uma face").group;
+    desenho::desenhar_linha(&mut m, g, p(0.1, 0.1, 0.72), p(0.2, 0.2, 0.72), None)
+        .expect("a linha no topo");
+    let topo = face_em(&m, p(0.3, 0.28, 0.72));
+    let base = face_em(&m, p(0.3, 0.28, 0.0));
+    let alvos = [AlvoRef::Face(topo), AlvoRef::Face(base)];
+    let previa = modelo_livre::transformar::previa_da_copia(&m, &alvos);
+    assert_eq!(
+        modelo_livre::transformar::previa(&m, &alvos)
+            .segmentos
+            .len(),
+        13
+    );
+    assert_eq!(previa.segmentos.len(), 9, "4 do topo, 4 da base e a linha");
+    let antes = m.modelo().edges.len();
+    copiar(&mut m, &alvos, t(1.0, 0.0, 0.0), None).expect("copia");
+    assert_eq!(m.modelo().edges.len(), antes + 9);
+    let md = m.modelo();
+    for ([a, b], pontas) in &previa.segmentos {
+        assert_eq!(*pontas, [true, true]);
+        let (a, b) = (*a + p(1.0, 0.0, 0.0), *b + p(1.0, 0.0, 0.0));
+        assert!(
+            md.edges.values().any(|e| {
+                let (x, y) = (md.vertices[&e.a].p, md.vertices[&e.b].p);
+                (x.distance(a) < 1e-9 && y.distance(b) < 1e-9)
+                    || (x.distance(b) < 1e-9 && y.distance(a) < 1e-9)
+            }),
+            "a prévia mostra {a} a {b}, que não nasceu"
+        );
+    }
+    let ponto = AlvoRef::Vertice(*md.vertices.keys().next().expect("um vértice"));
+    let vazia = modelo_livre::transformar::previa_da_copia(&m, &[ponto]);
+    assert!(vazia.segmentos.is_empty(), "um ponto só não se copia");
+}
+
+/// Um laço de duas curvas (dois arcos de 12 lados) não vira uma curva só na cópia.
+#[test]
+fn laco_com_duas_curvas_copiado_nao_vira_uma_curva_so() {
+    let mut m = cena_c();
+    m.operar(None, |r| {
+        r.next_id += 1;
+        let nova = r.next_id;
+        let metade: Vec<Id> = r
+            .edges
+            .iter()
+            .filter(|(_, e)| e.curve.is_some())
+            .map(|(id, _)| *id)
+            .take(12)
+            .collect();
+        for e in metade {
+            r.edges.get_mut(&e).expect("aresta").curve = Some(nova);
+        }
+        Ok(())
+    })
+    .expect("duas curvas");
+    let antes = curvas_contadas(&m);
+    assert_eq!(antes.values().copied().collect::<Vec<_>>(), vec![12, 12]);
+    let f = face_em(&m, p(0.15, 0.15, 0.72));
+    copiar(&mut m, &[AlvoRef::Face(f)], t(0.15, 0.0, 0.0), None).expect("copia");
+    assert_eq!(curvas_contadas(&m), antes);
+}
+
+/// Reduzir a cópia até um lado ficar menor que 0,01 mm é recusado (`Colapsa`), e nada muda.
+#[test]
+fn copia_reduzida_abaixo_da_menor_medida_e_recusada() {
+    let mut m = cena_r();
+    let f = face_em(&m, p(0.1, 0.1, 0.72));
+    let antes = serde_json::to_string(m.modelo()).unwrap();
+    let r = copiar(
+        &mut m,
+        &[AlvoRef::Face(f)],
+        t(0.0, 0.0, 1.0) * DMat4::from_scale(p(5e-5, 1.0, 1.0)),
+        None,
+    );
+    assert_eq!(r, Err(ErroTransformar::Colapsa));
+    assert_eq!(serde_json::to_string(m.modelo()).unwrap(), antes);
+}
+
+/// A caixa e um retângulo solto posto em cima dela, copiados juntos: a imagem do retângulo cai no topo da cópia, que já
+/// existe quando o grupo do desenho é escolhido, e o parte.
+#[test]
+fn o_desenho_copiado_junto_cai_na_peca_que_acabou_de_nascer() {
+    let mut m = caixa_do_programa();
+    desenho::desenhar_retangulo(&mut m, None, rect(0.1, 0.1, 0.1, 0.1, 0.72), None)
+        .expect("o retângulo solto");
+    let antes: Vec<Id> = m.modelo().groups.keys().copied().collect();
+    let faces = todas_as_faces(&m);
+    copiar(&mut m, &faces, t(1.0, 0.0, 0.0), None).expect("copia");
+    let novo = Some(grupos_novos(&antes, &m)[0]);
+    assert_eq!(usos(&m, novo), [0, 0, 16, 0]);
+    assert_eq!(usos(&m, None), [0, 4, 0, 0]);
 }

@@ -4,22 +4,37 @@
 //! Cada conteúdo tem o seu arquivo ao lado (`externa.rs`, `interna.rs`, `corte.rs`,
 //! `quadro_de_pecas.rs`, `quadro_de_ferragens.rs`, `ficha.rs`). Esta parte confere o que vale para
 //! todos (o móvel existe, o trecho existe, a chapa da ficha é do móvel) e despacha. Cada etapa
-//! mexe só no seu arquivo. Os quadros são desenhados desde o M4a; os outros conteúdos dão a vista
-//! vazia com o aviso [`CodigoDeAviso::AindaNaoDisponivel`] até a etapa deles.
+//! mexe só no seu arquivo. Conteúdo que ainda não tem desenho dá a vista vazia com o aviso
+//! [`CodigoDeAviso::AindaNaoDisponivel`].
+//!
+//! Ferramentas comuns (M1b, usadas também por M2 e M3): `pecas` (as chapas do móvel com as partes
+//! reais), `projecao` (os quadros, a regra de tapar e o contorno), `cadeia` (casas das cadeias de
+//! cotas e as cotas de uma faixa), `bancada` (as placas da bancada, como na cena 3D) e `trecho`
+//! (D8, M2 e M3: o sistema reto de um trecho, os limites das cadeias, as pontas, o tubo do cabideiro
+//! e os avisos comuns).
 
+#[cfg(test)]
+mod apoio_de_teste;
+mod bancada;
+mod cadeia;
 mod corte;
 mod externa;
 mod ficha;
 mod interna;
+mod pecas;
+mod projecao;
 mod quadro_de_ferragens;
 mod quadro_de_pecas;
 mod tabela;
+#[allow(dead_code)] // usado pela interna (M2) e pelo corte (M3): tirar quando os dois entrarem
+mod trecho;
 
 use modelo::{
-    Chapa, ConteudoDaMarcenaria, Id, IdQualquer, LigacaoObjeto, Movel, NomeTabela, Projeto,
-    numero_do_movel,
+    Chapa, ConteudoDaMarcenaria, Cota, Id, IdQualquer, LigacaoObjeto, Medida, Movel, NomeTabela,
+    Projeto, numero_do_movel,
 };
 
+use super::super::edicao::cota::direcao_da_cota;
 use super::avaliador::{Avaliador, Ponto3};
 use super::construtor::Construtor;
 use super::ids::TipoDeVista;
@@ -61,6 +76,22 @@ pub(crate) fn ainda_nao_disponivel(
         mensagem,
     );
     vista_vazia(c)
+}
+
+/// O título de um móvel no desenho: o número do móvel com a letra do ambiente e o nome em maiúsculas
+/// ("A-03 ARMÁRIO"). Sem o código do ambiente ou sem o número, sai "A DEFINIR ARMÁRIO". É o mesmo
+/// número dos quadros de peças e de ferragens (`numero_do_movel_ou_a_definir`), para que o desenho
+/// e os quadros digam a mesma coisa.
+pub(super) fn titulo_do_movel(projeto: &Projeto, movel: Id<Movel>) -> String {
+    let Some(m) = projeto.obter(movel) else {
+        return String::new();
+    };
+    let codigo = projeto
+        .ambientes()
+        .obter(m.ambiente)
+        .map_or(0, |a| a.codigo);
+    let (numero, _) = numero_do_movel_ou_a_definir(codigo, m.numero);
+    format!("{numero} {}", m.nome.to_uppercase())
 }
 
 /// O tipo de vista de um conteúdo (entra no `Id` das entidades geradas).
@@ -138,7 +169,8 @@ pub fn gerar_detalhe_de_marcenaria(
 
 /// A projeção de uma ligação de cota no detalhamento de marcenaria do móvel. Só vale o próprio móvel
 /// e as chapas dele; qualquer outra coisa devolve `None` (a ligação é mantida). Depois despacha para o
-/// `projetar` do conteúdo. Os que ainda não são desenhados devolvem `None`; os quadros nem têm `projetar`.
+/// `projetar` do conteúdo. Cada conteúdo decide a sua projeção; o conteúdo sem desenho dá a vista
+/// vazia com o aviso, e a ligação é mantida.
 pub(crate) fn projetar(
     av: &mut Avaliador<'_>,
     movel: Id<Movel>,
@@ -164,5 +196,29 @@ pub(crate) fn projetar(
         ConteudoDaMarcenaria::QuadroDePecas { .. }
         | ConteudoDaMarcenaria::QuadroDeFerragens { .. } => None,
         ConteudoDaMarcenaria::FichaDePeca { chapa } => ficha::projetar(av, chapa, l, p),
+    }
+}
+
+/// Ao religar uma cota da marcenaria, o ajuste 271 (casas) nunca diminui: vira o maior entre o
+/// gravado e o que a medida nova pede. A medida é a projeção do vão da cota na direção dela. Cota
+/// sem o ajuste 271 não ganha um (o ajuste nasce só em `cota_da_candidata`).
+pub(crate) fn ajustar_casas_ao_religar(cota: &mut Cota) {
+    let (dx, dy) = (
+        cota.ponto14.x - cota.ponto13.x,
+        cota.ponto14.y - cota.ponto13.y,
+    );
+    let (ux, uy) = direcao_da_cota(cota.tipo, cota.rotacao, cota.ponto13, cota.ponto14);
+    let Some(medida) = Medida::de_mm((dx * ux + dy * uy).abs()) else {
+        return;
+    };
+    let Some(ajuste) = cota.ajustes.iter_mut().find(|v| v.codigo == 271) else {
+        return;
+    };
+    let Ok(atual) = ajuste.valor.parse::<u8>() else {
+        return;
+    };
+    let nova = cadeia::casas_da_cadeia(&[medida]);
+    if atual < nova {
+        ajuste.valor = nova.to_string();
     }
 }

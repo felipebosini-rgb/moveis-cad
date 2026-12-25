@@ -56,6 +56,7 @@ pub(crate) struct PegadaDeTransformar {
     /// O segundo ponto (metros, no objeto): a direção inicial do Girar, a referência da Escala.
     pub(crate) segundo: Option<DVec3>,
     pub(crate) previa: Previa, // calculada uma vez, no primeiro clique
+    pub(crate) previa_da_copia: Previa, // idem: o que aparece com a cópia ligada
 }
 
 /// O que uma ação diz: o nome do passo de desfazer e as frases do rodapé.
@@ -118,18 +119,22 @@ pub(crate) fn com_o_ctrl(texto: &str, copia: bool, verbo: &str) -> String {
     format!("{texto} Ctrl: {ctrl}.")
 }
 
-/// As linhas da prévia, no mundo (mm): `leva` move só as pontas marcadas. Com a cópia, o original não estica: só os
-/// segmentos com as duas pontas marcadas aparecem.
+/// As linhas da prévia, no mundo (mm): `leva` move só as pontas marcadas. Com a cópia, o original não estica: só
+/// aparece o que vai ser copiado.
 pub(crate) fn linhas_da_previa(
     t: &modelo::Transformacao,
-    previa: &Previa,
+    pegada: &PegadaDeTransformar,
     copia: bool,
     leva: impl Fn(DVec3) -> DVec3,
 ) -> Vec<vista3d::Linha3d> {
+    let previa = if copia {
+        &pegada.previa_da_copia
+    } else {
+        &pegada.previa
+    };
     previa
         .segmentos
         .iter()
-        .filter(|(_, [a, b])| !copia || (*a && *b))
         .map(|([a, b], [anda_a, anda_b])| {
             linha_no_mundo(
                 t,
@@ -294,6 +299,7 @@ impl Sessao {
         let partida = ponto_do_desenho(None, &captura);
         let partida_mundo = captura.ponto;
         let previa = modelo_livre::transformar::previa(&modelo, &alvos);
+        let previa_da_copia = modelo_livre::transformar::previa_da_copia(&modelo, &alvos);
         if let Some(e) = self.edicao_livre.as_mut() {
             e.transformar.pegada = Some(Box::new(PegadaDeTransformar {
                 alvos,
@@ -304,6 +310,7 @@ impl Sessao {
                 plano: super::girar_escala_livre::plano_do_giro(&pecas, pos, &captura),
                 segundo: None,
                 previa,
+                previa_da_copia,
             }));
             e.transformar.sob_o_cursor.clear();
             e.caixa.limpar();
@@ -510,7 +517,7 @@ impl Sessao {
             return;
         };
         let captura = e.captura;
-        // Com a cópia, o original não estica: só os segmentos com as duas pontas marcadas aparecem [P2].
+        // Com a cópia, o original não estica: só aparece o que vai ser copiado.
         let copia = e.transformar.copia;
         let verbo = if copia { "Copiar" } else { "Mover" };
         let do_cursor = captura
@@ -537,7 +544,7 @@ impl Sessao {
                 Err(_) => (do_cursor, "Medida não entendida.".to_owned()),
             }
         };
-        let linhas = linhas_da_previa(&pecas.transformacao, &pegada.previa, copia, |p| p + delta);
+        let linhas = linhas_da_previa(&pecas.transformacao, &pegada, copia, |p| p + delta);
         if let Some(e) = self.edicao_livre.as_mut() {
             e.desenho.previa = linhas;
             e.desenho.medidas = Some(medidas);

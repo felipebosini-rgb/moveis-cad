@@ -35,6 +35,9 @@ use crate::perfil::{Canto, ErroPerfil};
 pub const MESA_MAXIMA_MM: f64 = 20_000.0;
 /// Maior altura segura acima do topo da chapa, em mm.
 pub const ALTURA_SEGURA_MAXIMA_MM: f64 = 500.0;
+/// Menor altura segura, em milímetros, para o arquivo de fora. Quem escreve em metros (0,015) teria o
+/// movimento rápido encostado na chapa. Só vale acima de zero: zero e negativo são de `validar`.
+pub(crate) const ALTURA_SEGURA_MINIMA_MM: f64 = 2.0;
 /// Maior entrada da ferramenta na mesa de sacrifício, em mm. Acima disso é engano de unidade.
 pub const ENTRADA_MAXIMA_NA_MESA_MM: f64 = 5.0;
 /// Maior diâmetro de ferramenta, em mm.
@@ -743,6 +746,18 @@ pub(crate) fn validar(cfg: &ConfigMaquina, erros: &mut Vec<ErroPerfil>) {
         }
         posicoes.push(f.posicao);
     }
+}
+
+/// A altura segura baixa demais para o arquivo de fora: `Some` quando ela é maior que zero e menor que
+/// [`ALTURA_SEGURA_MINIMA_MM`]. Zero e negativo ficam com `validar`, para não dar dois recados.
+pub(crate) fn altura_segura_baixa(mesa: &Mesa) -> Option<ErroPerfil> {
+    let altura = mesa.altura_segura.mm();
+    (altura > 0.0 && altura < ALTURA_SEGURA_MINIMA_MM).then(|| {
+        erro(
+            "maquina.mesa.altura_segura",
+            format!("tem {altura} mm, e o mínimo é {ALTURA_SEGURA_MINIMA_MM} mm"),
+        )
+    })
 }
 
 fn validar_mesa(m: &Mesa, erros: &mut Vec<ErroPerfil>) {

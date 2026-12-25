@@ -867,6 +867,10 @@ mod testes {
             f.retain(|f| f["tipo"] == "broca");
         });
         recusa(&mut t, &furadeira, "fresa de contorno");
+        let baixa = arquivo_com(&raiz, |j| {
+            j["maquina"]["mesa"]["altura_segura"] = 1.5_f64.into();
+        });
+        recusa(&mut t, &baixa, "o mínimo é 2 mm");
         assert_eq!(t.rotulos().len(), 6);
         assert!(!raiz.join("perfis").exists());
         let _ = std::fs::remove_dir_all(&raiz);

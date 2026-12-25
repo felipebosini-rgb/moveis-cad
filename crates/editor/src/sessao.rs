@@ -151,6 +151,7 @@ pub use importar::{
     deduplicar_recurso_por_geometria,
 };
 pub use modelo_livre::ErroModeloLivre;
+pub(crate) use obra::nome_de_ambiente_sugerido;
 pub use obra::{DadosDeForro, DadosDeNivel, DadosDePiso};
 pub use obra_objetos::{DadosDeLaje, DadosDePilar, DadosDePonto, DadosDeViga};
 use quarentena::PassoSessao;

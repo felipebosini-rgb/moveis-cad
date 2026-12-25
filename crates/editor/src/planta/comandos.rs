@@ -78,6 +78,7 @@ impl Planta {
     /// menu ou pelo 3D): tira da seleção o que não existe mais e refaz os caches.
     pub fn sincronizar(&mut self, mundo: &Mundo<'_>) {
         self.mudancas += 1;
+        self.voltar_se_o_nivel_sumiu(mundo.projeto);
         self.filtrar_selecao(mundo);
     }
 
@@ -644,6 +645,7 @@ impl Planta {
             Ok(Some(nome)) => {
                 self.mudancas += 1;
                 self.linha.info(format!("Desfeito: {nome}."));
+                self.voltar_se_o_nivel_sumiu(mundo.projeto);
                 self.filtrar_selecao(mundo);
             }
             Ok(None) => self.linha.aviso("Não há o que desfazer."),
@@ -657,6 +659,7 @@ impl Planta {
             Ok(Some(nome)) => {
                 self.mudancas += 1;
                 self.linha.info(format!("Refeito: {nome}."));
+                self.voltar_se_o_nivel_sumiu(mundo.projeto);
                 self.filtrar_selecao(mundo);
             }
             Ok(None) => self.linha.aviso("Não há o que refazer."),

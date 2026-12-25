@@ -547,7 +547,7 @@ impl Sessao {
                 Err(_) => (do_cursor, "Medida não entendida.".to_owned()),
             }
         };
-        let linhas = linhas_da_previa(&pecas.transformacao, &pegada, copia, |p| p + delta);
+        let linhas = linhas_da_previa(&pecas.transformacao, pegada, copia, |p| p + delta);
         if let Some(e) = self.edicao_livre.as_mut() {
             e.desenho.previa = linhas;
             e.desenho.medidas = Some(medidas);

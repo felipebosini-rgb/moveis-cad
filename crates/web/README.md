@@ -336,16 +336,20 @@ pelo eixo (a faixa avisa), e a seta da miniatura nasce dentro do cômodo, até a
 de desenho: `src/elevacao_tela.rs` (sem `web_sys`, testado no Linux).
 
 Marcar pontos (P3): "Marcar ponto" abre a grade com os tipos em três grupos; escolhido um, ele fica armado, e um
-toque na parede, no x tocado, abre um ponto novo. A distância se confirma tocando ou digitando (arredondada a 10 mm);
-sem altura, o ponto nasce com "altura?". Tocar num ponto abre a correção (distância, altura, "Apagar", e "Desfazer"
+toque na parede, no x tocado, abre um ponto novo. A distância se confirma tocando ou digitando (só a distância do
+toque é arredondada a 10 mm; a digitada vale como foi digitada); sem altura, o ponto nasce com "altura?". Tocar num ponto abre a correção (distância, altura, "Apagar", e "Desfazer"
 traz de volta). O contador "Faltam N medidas nesta parede", no canto da vista, abre a primeira medida que falta.
-Desarma pelo botão do tipo, por Esc sem painel, ao voltar à planta e ao trocar de aba. Código em
+Desarma pelo botão do tipo, por Esc sem painel, ao salvar, ao voltar à planta e ao trocar de aba.
+Medida digitada e não confirmada (regras 11 a 15): "Salvar", um toque na parede, o contador e "Marcar ponto" não a
+perdem e não salvam nem trocam o painel. Com painel aberto, a frase de recusa aparece dentro dele, no lugar do aviso;
+sem painel, na faixa. Um toque numa cota da própria abertura leva o foco à linha dela, sem perder nada; no corpo dela
+e no pé-direito, nada acontece. A frase some na próxima ação do painel e quando ele fecha. Código em
 `src/ponto_da_parede.rs` (as contas) e `src/tela/painel_da_parede.rs` (a grade e o painel do ponto).
 
 - **Testes:** `cargo test -p web`, e no navegador `NODE_PATH=/opt/node-tools/node_modules node testes/parede.mjs`
   (depois de `trunk build --release`). Os blocos de cota, espelho, desfazer, saiu do desenho, câmera, parede solta,
   gestos e layout ficam nele. A correção pelo painel (P2b) fica nos blocos 14 a 30b; a marcação de pontos (P3), nos
-  blocos 31 a 38.
+  blocos 31 a 39.
 
 ## Onde fica o quê
 

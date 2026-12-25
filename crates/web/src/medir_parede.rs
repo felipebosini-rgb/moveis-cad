@@ -492,6 +492,14 @@ impl PainelDaAbertura {
         self.refazer_aviso();
     }
 
+    /// Dá o foco ao campo `campo` (o mesmo que tocar a linha dele). Se a abertura não tem essa linha, não faz nada.
+    /// O que já foi digitado nas outras linhas fica como está.
+    pub fn escolher_campo(&mut self, campo: Campo) {
+        if let Some(i) = self.linhas.iter().position(|l| l.campo == campo) {
+            self.escolher(i);
+        }
+    }
+
     /// Uma tecla no campo ativo. Canto bloqueado: nada. Distância digitada passa o canto para ela.
     /// Só a OUTRA distância é recalculada, quando se digita uma distância ou a largura.
     pub fn tecla(&mut self, tecla: TeclaDoValor) {
@@ -915,6 +923,31 @@ mod testes {
             };
             p.tecla(tecla);
         }
+    }
+
+    /// Com a largura digitada, tocar na altura leva o foco a ela e a largura digitada continua.
+    #[test]
+    fn escolher_campo_mantem_a_largura_digitada() {
+        let (face, id) = exemplo();
+        let mut p = painel(corpo(id), &face, FIRME);
+        escolhe(&mut p, Campo::Largura);
+        digita(&mut p, "900");
+        p.escolher_campo(Campo::Altura);
+        assert_eq!(texto(&p, Campo::Largura), "900");
+        assert!(p.linhas[indice(&p, Campo::Largura)].digitado);
+        assert_eq!(p.ativo, indice(&p, Campo::Altura));
+    }
+
+    /// Uma linha que a abertura não tem (a porta não tem peitoril) não muda o foco nem a digitação.
+    #[test]
+    fn escolher_campo_sem_linha_nao_faz_nada() {
+        let (face, id) = exemplo();
+        let mut p = painel(corpo(id), &face, FIRME);
+        escolhe(&mut p, Campo::Largura);
+        digita(&mut p, "900");
+        let antes = p.clone();
+        p.escolher_campo(Campo::Peitoril);
+        assert_eq!(p, antes);
     }
 
     fn pedido_aplicar(p: &PainelDaAbertura) -> (MudancaDaAbertura, ModoDaMudanca) {

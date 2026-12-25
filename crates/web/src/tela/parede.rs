@@ -70,6 +70,8 @@ enum Resposta {
     Ocupado,
     /// Abre este painel.
     Abrir(PainelDaVista),
+    /// Com medida digitada, o toque numa cota da própria abertura aberta: o foco vai para este campo (decisão 14).
+    Foco(medir::Campo),
 }
 
 /// O que a vista mostra e que não muda quando só a câmera anda: a face e o que sai dela. Refeito quando o projeto
@@ -331,6 +333,9 @@ struct Vista {
     provisorio: Id<Nivel>,
     /// O tipo de ponto armado para marcar na parede (P3). Local da vista: sair dela desarma.
     armado: RwSignal<Option<TipoDePonto>>,
+    /// A frase de recusa que aparece dentro do painel aberto, no lugar do aviso dele (decisões 11, 12 e 15). Some
+    /// em qualquer ação do painel, e quando ele fecha ou outro abre.
+    recado: RwSignal<Option<&'static str>>,
 }
 
 impl Vista {
@@ -352,14 +357,27 @@ impl Vista {
         .and_then(Result::ok)
     }
 
-    /// Desarma a marcação de ponto (botão, Esc, voltar) e tira a faixa que pedia o toque na parede.
+    /// Desarma a marcação de ponto (botão, Esc, voltar, salvar, sair da vista) e tira a faixa que pedia o toque na
+    /// parede. Usa as formas `try_` porque a limpeza da vista pode rodar depois de um sinal já descartado (sem
+    /// aviso no console).
     fn desarmar(self) {
-        self.armado.set(None);
-        self.s.aviso.update(|aviso| {
+        self.armado.try_update(|armado| *armado = None);
+        self.s.aviso.try_update(|aviso| {
             if aviso.as_ref().is_some_and(|a| a.texto == MSG_MARCAR) {
                 *aviso = None;
             }
         });
+    }
+
+    /// Uma frase de recusa (decisões 11, 12 e 15). Com painel aberto, ela vai para dentro do painel, no lugar do aviso
+    /// dele, e o miolo volta ao topo para ela estar à vista. Sem painel, vai para a faixa da folha.
+    fn recusar(self, frase: &'static str, rolagem: &Cell<i32>) {
+        if self.painel.with_untracked(Option::is_some) {
+            self.recado.set(Some(frase));
+            rolagem.set(0);
+        } else {
+            abas::avisar_folha(self.ctx, self.id, frase.to_owned());
+        }
     }
 
     /// Se algum painel da vista tem medida digitada (a que se perderia com um toque que troca o painel).
@@ -370,30 +388,35 @@ impl Vista {
 
     /// "Salvar" da vista: com medida digitada em qualquer painel, não salva e a faixa diz por quê. Senão, salva
     /// como a planta (`abas::salvar_id`).
-    fn salvar(self) {
+    fn salvar(self, rolagem: &Cell<i32>) {
         if self.tem_medida_digitada() {
-            abas::avisar_folha(self.ctx, self.id, MSG_ANTES_DE_SALVAR.to_owned());
+            self.recusar(MSG_ANTES_DE_SALVAR, rolagem);
             return;
         }
+        // Salva como a planta; a marcação armada não sobra na faixa depois de salvar.
+        self.desarmar();
         let _ = abas::salvar_id(self.ctx, self.id);
     }
 
-    /// Fecha o painel, sem aplicar nada.
+    /// Fecha o painel, sem aplicar nada. O recado vai com ele.
     fn fechar(self) {
+        self.recado.set(None);
         self.painel.set(None);
     }
 
     /// Volta à planta: o painel, a câmera guardada, a parede aberta e a marcação de ponto vão embora.
     fn voltar(self) {
         self.desarmar();
+        self.recado.set(None);
         self.painel.set(None);
         self.s.camera_da_parede.set(None);
         self.s.detalhe.set(None);
     }
 
-    /// O que o painel pede (teclado, campo, "Confirmar", "Cancelar", "Apagar", um tipo da grade). As outras ações não
-    /// existem aqui.
+    /// O que o painel pede (teclado, campo, "Confirmar", "Cancelar", "Apagar", um tipo da grade). Qualquer uma delas
+    /// tira o recado do painel. As outras ações não existem aqui.
     fn executar(self, acao: AcaoDoPainel, rolagem: &Cell<i32>) {
+        self.recado.set(None);
         match acao {
             AcaoDoPainel::Tecla(tecla) => self.tecla(tecla),
             AcaoDoPainel::Campo(i) => self.escolher(i),
@@ -415,7 +438,7 @@ impl Vista {
         });
     }
 
-    /// Dá o foco a um campo da abertura ou do ponto.
+    /// Dá o foco a um campo da abertura ou do ponto. (Um toque na cota, com medida digitada, vai por `tocar`.)
     fn escolher(self, i: usize) {
         self.painel.update(|p| match p {
             Some((_, PainelDaVista::Abertura(a))) => a.escolher(i),
@@ -437,14 +460,15 @@ impl Vista {
 
     /// Abre `painel` sobre a revisão atual, do lado `posicao`, com o miolo no topo.
     fn abrir_painel(self, painel: PainelDaVista, posicao: PosicaoDoPainel, rolagem: &Cell<i32>) {
+        self.recado.set(None);
         self.painel.set(Some((self.rev.get_untracked(), painel)));
         self.posicao.set(posicao);
         rolagem.set(0);
     }
 
-    /// De que lado o painel aparece. Numa porta, janela ou vão, sai do centro dela; num ponto, do lugar dele na
-    /// parede (a distância e a metade do pé-direito), para o painel não cobrir o ponto; senão, vale o toque. Sem
-    /// toque (o contador abriu a medida), o pé-direito e o resto ficam à direita.
+    /// De que lado o painel aparece. Numa porta, janela ou vão, sai do centro dela; num ponto, do x dele e da altura
+    /// (ou do meio do pé-direito, sem altura), para o painel não cobrir o ponto; nos outros, vale o toque. Sem toque
+    /// (o contador ou a primeira falta abriram a medida), o painel fica à direita.
     fn lado_do_painel(
         self,
         painel: &PainelDaVista,
@@ -594,13 +618,13 @@ impl Vista {
     }
 
     /// O botão "Marcar ponto" (ou o tipo armado, com "×"). Tira o foco. Armado, desarma, e um ponto novo que ainda
-    /// não foi gravado fecha. Desarmado, só leitura avisa; com medida digitada no painel, não faz nada; com a grade
-    /// aberta, fecha; senão, abre a grade.
+    /// não foi gravado fecha, a não ser que tenha medida digitada (fica, e o "Confirmar" ainda o cria). Desarmado,
+    /// só leitura avisa; com medida digitada no painel, recusa (`recusar`) e não abre a grade; com a grade aberta,
+    /// fecha; senão, abre a grade.
     fn botao_de_marcar(self, rolagem: &Cell<i32>) {
         folha::tirar_foco_dos_controles();
         if self.armado.get_untracked().is_some() {
             self.desarmar();
-            // Ponto novo com medida digitada fica no painel (o "Confirmar" ainda o cria); sem medida, fecha.
             let novo = self.painel.with_untracked(
                 |p| matches!(p, Some((_, PainelDaVista::Ponto(q))) if q.id.is_none()),
             );
@@ -614,11 +638,8 @@ impl Vista {
             return;
         }
         // Medida digitada no painel não se perde para abrir a grade (como no contador).
-        let digitado = self
-            .painel
-            .with_untracked(|p| p.as_ref().is_some_and(|(_, aberto)| aberto.tem_digitado()));
-        if digitado {
-            abas::avisar_folha(self.ctx, self.id, MSG_CONFIRME_PRIMEIRO.to_owned());
+        if self.tem_medida_digitada() {
+            self.recusar(MSG_CONFIRME_PRIMEIRO, rolagem);
             return;
         }
         let grade_aberta = self
@@ -640,18 +661,15 @@ impl Vista {
 
     /// O botão "Faltam N medidas": abre a primeira que falta (aberturas, pontos sem altura, pé-direito), sem
     /// confirmar nada antes e sem emendar na seguinte. Tira o foco. Em só leitura, avisa; com medida digitada no
-    /// painel, a faixa pede para confirmar ou cancelar antes.
+    /// painel, recusa (`recusar`) para confirmar ou cancelar antes.
     fn abrir_a_primeira_falta(self, rolagem: &Cell<i32>) {
         folha::tirar_foco_dos_controles();
         if abas::somente_leitura(self.ctx, self.id) {
             abas::avisar_folha(self.ctx, self.id, abas::SO_LEITURA.to_owned());
             return;
         }
-        let digitado = self
-            .painel
-            .with_untracked(|p| p.as_ref().is_some_and(|(_, aberto)| aberto.tem_digitado()));
-        if digitado {
-            abas::avisar_folha(self.ctx, self.id, MSG_CONFIRME_PRIMEIRO.to_owned());
+        if self.tem_medida_digitada() {
+            self.recusar(MSG_CONFIRME_PRIMEIRO, rolagem);
             return;
         }
         let (camera, tela) = (self.camera.get_untracked(), self.tela.get_untracked());
@@ -775,7 +793,8 @@ impl Vista {
     /// Um toque curto na vista. Só com leitura, nada abre. Senão, o que foi tocado abre o painel dele, trocando o
     /// que estava aberto: um ponto (`PainelDoPonto::existente`); com um tipo armado, um ponto novo no x tocado (sem
     /// armado, o toque na parede é o de sempre); a cota ou o corpo de uma abertura (`medir_parede`). O vazio fecha o
-    /// painel, a não ser que ele tenha medida digitada. Um ponto novo também não troca um painel com medida digitada.
+    /// painel, a não ser que ele tenha medida digitada. Com medida digitada, nenhum toque troca o painel: é o que
+    /// `toque_com_digitado` decide (foco na própria abertura, nada, ou a recusa).
     fn tocar(self, ponto: Ponto, rolagem: &Cell<i32>) {
         if abas::somente_leitura(self.ctx, self.id) {
             abas::avisar_folha(self.ctx, self.id, abas::SO_LEITURA.to_owned());
@@ -804,6 +823,7 @@ impl Vista {
             match alvo {
                 // Com medida digitada, nem um ponto gravado nem um novo troca o painel (a medida se perderia).
                 AlvoDoToque::Ponto(_) | AlvoDoToque::Novo { .. } if digitado => Resposta::Ocupado,
+                AlvoDoToque::Vista(toque) if digitado => self.toque_com_digitado(toque),
                 AlvoDoToque::Ponto(id) => PainelDoPonto::existente(id, &d.face, d.estimados)
                     .map_or(Resposta::Nada, |p| Resposta::Abrir(PainelDaVista::Ponto(p))),
                 AlvoDoToque::Novo { x } => match armado {
@@ -826,14 +846,43 @@ impl Vista {
                     self.fechar();
                 }
             }
-            Resposta::Ocupado => {
-                abas::avisar_folha(self.ctx, self.id, MSG_CONFIRME_PRIMEIRO.to_owned());
+            Resposta::Ocupado => self.recusar(MSG_CONFIRME_PRIMEIRO, rolagem),
+            // O foco vai para o campo tocado; o recado (se houver) sai, como em qualquer campo do painel.
+            Resposta::Foco(campo) => {
+                self.recado.set(None);
+                self.painel.update(|p| {
+                    if let Some((_, PainelDaVista::Abertura(a))) = p {
+                        a.escolher_campo(campo);
+                    }
+                });
             }
             Resposta::Abrir(painel) => {
                 let posicao = self.lado_do_painel(&painel, Some(ponto), camera, tela);
                 self.abrir_painel(painel, posicao, rolagem);
             }
         }
+    }
+
+    /// Um toque na vista com medida digitada (decisão 14). Numa cota da própria abertura aberta, o foco vai para o
+    /// campo dela, sem perder nada; no corpo dela (sem campo) ou no pé-direito com o painel do pé-direito aberto, nada
+    /// acontece; qualquer outro toque é recusado (`Ocupado`).
+    fn toque_com_digitado(self, toque: ToqueNaVista) -> Resposta {
+        self.painel.with_untracked(|p| match (toque, p) {
+            (
+                ToqueNaVista::Abertura {
+                    id,
+                    campo: Some(campo),
+                },
+                Some((_, PainelDaVista::Abertura(a))),
+            ) if a.id == id => Resposta::Foco(campo),
+            (ToqueNaVista::Abertura { id, campo: None }, Some((_, PainelDaVista::Abertura(a))))
+                if a.id == id =>
+            {
+                Resposta::Nada
+            }
+            (ToqueNaVista::PeDireito, Some((_, PainelDaVista::PeDireito(_)))) => Resposta::Nada,
+            _ => Resposta::Ocupado,
+        })
     }
 }
 
@@ -862,6 +911,8 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
     let folha_ref = NodeRef::<leptos::svg::Svg>::new();
     // O tipo armado para marcar pontos (P3). Vive só nesta vista: trocar de aba ou sair dela o desarma.
     let armado = RwSignal::new(None::<TipoDePonto>);
+    // O recado de recusa que o painel mostra (decisões 11, 12 e 15); sem painel aberto, a faixa é que fala.
+    let recado = RwSignal::new(None::<&'static str>);
 
     // O painel da parede (no máximo um): o que ele mostra, o lado em que aparece e a rolagem do miolo.
     let painel = RwSignal::new(None::<(u64, PainelDaVista)>);
@@ -889,6 +940,7 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         posicao,
         provisorio,
         armado,
+        recado,
     };
     // O que o painel e a vista pedem: uma ação do painel (com a rolagem do miolo), e um toque na vista.
     let executar: Quando = {
@@ -902,9 +954,14 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
     let voltar: Rc<dyn Fn()> = Rc::new(move || vista_do_painel.voltar());
     let executar = StoredValue::new_local(executar);
     let voltar = StoredValue::new_local(voltar);
-    let salvar: Rc<dyn Fn()> = Rc::new(move || vista_do_painel.salvar());
+    let salvar: Rc<dyn Fn()> = {
+        let rolagem = Rc::clone(&rolagem);
+        Rc::new(move || vista_do_painel.salvar(&rolagem))
+    };
     let salvar = StoredValue::new_local(salvar);
     let rolagem_guardada = StoredValue::new_local(Rc::clone(&rolagem));
+    // Ao sair da vista (salvar, trocar de aba), a marcação armada desarma e a faixa que a pedia some.
+    on_cleanup(move || vista_do_painel.desarmar());
 
     // O tamanho da vista: medido a cada mudança da caixa (menos no meio de um gesto), como a folha.
     let observador = {
@@ -1014,6 +1071,7 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         let atual = rev.get();
         if painel.with_untracked(|p| p.as_ref().is_some_and(|(r, _)| *r != atual)) {
             painel.set(None);
+            recado.set(None);
         }
     });
 
@@ -1400,7 +1458,9 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                             })?;
                             dados.with(|d| {
                                 let d = d.as_ref()?;
-                                if !(0.0..=d.face.largura).contains(&x) {
+                                // Com a folga do digitado, uma medida na borda (ou um dígito a mais) ainda tem prévia.
+                                let folga = medir::TOLERANCIA_DO_DIGITADO_MM;
+                                if !(-folga..=d.face.largura + folga).contains(&x) {
                                     return None;
                                 }
                                 let a = c.para_tela(PontoPlanta::novo(x, 0.0), t);
@@ -1506,8 +1566,16 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                     let ir_para_a_planta = voltar.get_value();
                     let rolagem = rolagem_guardada.get_value();
                     let lugar = posicao.get();
+                    let recado_do_painel = recado.get();
                     painel.get().map(|(_, aberto)| {
-                        painel_da_parede_view(&aberto, quando, ir_para_a_planta, lugar, rolagem)
+                        painel_da_parede_view(
+                            &aberto,
+                            quando,
+                            ir_para_a_planta,
+                            lugar,
+                            rolagem,
+                            recado_do_painel,
+                        )
                     })
                 }}
             </div>

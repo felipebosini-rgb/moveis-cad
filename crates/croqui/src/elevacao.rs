@@ -1529,10 +1529,10 @@ pub fn mover_ponto(
 }
 
 /// Muda a distância e/ou a altura do ponto de parede `id` da face `alvo`, numa transação só. Sem
-/// `distancia`, a parede, a posição e o lado ficam como estão gravados. A altura final é conferida
-/// contra a parede de destino só quando foi pedida ou quando a parede mudou: obra importada pode ter
-/// ponto acima da altura da parede, e a correção só da distância, na mesma parede, passa. Uma
-/// transação, de nome "Alterar ponto".
+/// `distancia`, a parede, a posição e o lado ficam como estão gravados. A altura só é validada
+/// quando muda: quando foi pedida ou quando a parede de destino é outra (uma correção só da
+/// distância, na mesma parede, não a confere). O modelo garante o resto. Uma transação, de nome
+/// "Alterar ponto".
 pub fn alterar_ponto(
     projeto: &mut Projeto,
     nivel: Id<Nivel>,

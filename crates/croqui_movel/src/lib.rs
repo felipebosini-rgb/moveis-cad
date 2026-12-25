@@ -42,8 +42,8 @@ pub use avisos::{AvisoDoMovel, avisos};
 pub use corrigir::{MudancaDoMovel, corrigir_movel};
 pub use na_face::{MovelDaFace, moveis_da_face};
 pub use pecas::{
-    IdDaPeca, MSG_DENTRO, PecaDoMovel, PecaPosta, PecasNaFace, corrigir_peca, pecas_da_face,
-    pecas_do_movel, por_peca, tirar_peca,
+    ContornoDeDentro, IdDaPeca, LevaJunto, MSG_DENTRO, PecaDoMovel, PecaPosta, PecasNaFace,
+    corrigir_peca, pecas_da_face, pecas_do_movel, por_peca, tirar_peca,
 };
 pub use risco::{Risco, ler_risco, palpite};
 pub use situacao::{SituacaoDoMovel, encostados_fora, situacao_do_movel};

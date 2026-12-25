@@ -161,6 +161,8 @@ struct Estado {
     /// Avisos do Realista que já foram para o terminal (cada um sai uma vez).
     avisos_impressos: Vec<String>,
     botoes: Botoes,
+    /// A máquina do Ctrl da cópia no Mover (2D-5): o Ctrl apertado e solto sozinho alterna a cópia.
+    ctrl_da_copia: teclado::EstadoDoCtrl,
     cursor: (f64, f64),
     pressionado_em: (f64, f64),
     camera_arrastada: bool,
@@ -804,6 +806,7 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
 }
 
 fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
+    passo_da_copia(e, teclado::EventoDoCtrl::Mouse);
     match botao {
         0 => e.botoes.esquerdo = true,
         1 => e.botoes.meio = true,
@@ -853,6 +856,8 @@ fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
 }
 
 fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Modificadores) {
+    // Soltar o botão com o Ctrl apertado também o desarma: o Ctrl segurado no fim de um arrasto não liga a cópia depois.
+    passo_da_copia(e, teclado::EventoDoCtrl::Mouse);
     match botao {
         0 => e.botoes.esquerdo = false,
         1 => e.botoes.meio = false,
@@ -1799,6 +1804,7 @@ fn main() {
         diagnostico_no_terminal: indireta_ui::DiagnosticoNoTerminal::do_ambiente(),
         avisos_impressos: Vec::new(),
         botoes: Botoes::NENHUM,
+        ctrl_da_copia: teclado::EstadoDoCtrl::default(),
         cursor: (0.0, 0.0),
         pressionado_em: (0.0, 0.0),
         camera_arrastada: false,
@@ -2026,6 +2032,7 @@ fn main() {
         }
     });
     ligar!(on_roda, |app, e, delta, x, y| {
+        passo_da_copia(e, teclado::EventoDoCtrl::Mouse);
         if e.importacao.is_some() {
             return;
         }
@@ -2316,6 +2323,18 @@ fn main() {
         app.on_tecla(move |texto, ctrl, shift| {
             // A vista 3D tem o foco (ou a planta o tem por engano: aba da planta e o foco ficou aqui).
             tratar_tecla(&ctx, texto.as_str(), ctrl, shift, false, false);
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        app.on_tecla_solta(move |texto| ao_soltar_tecla(&ctx, texto.as_str()));
+    }
+    {
+        let ctx = ctx.clone();
+        app.on_vista_perdeu_o_foco(move || {
+            if let Ok(mut e) = ctx.estado.try_borrow_mut() {
+                passo_da_copia(&mut e, teclado::EventoDoCtrl::DialogoOuFoco);
+            }
         });
     }
     {
@@ -3354,6 +3373,51 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.global::<PranchaUi>().get_carimbo_importar_aberta()
 }
 
+/// Um passo da máquina do Ctrl da cópia: guarda o estado novo e devolve se a cópia do Mover deve alternar.
+fn passo_da_copia(e: &mut Estado, evento: teclado::EventoDoCtrl) -> bool {
+    let (novo, alterna) = teclado::passo_do_ctrl(e.ctrl_da_copia, evento);
+    e.ctrl_da_copia = novo;
+    alterna
+}
+
+/// Uma tecla foi solta na vista. Só o Ctrl conta. Se o passo manda alternar a cópia, a troca vai
+/// para um temporizador zero: a janela manda um "soltar" falso do Ctrl antes do aviso de perda de
+/// foco, e no temporizador o foco já é o de verdade (medido 5 em 5). Não use `on_winit_window_event`
+/// (ver `centralizacao_janela.rs`).
+fn ao_soltar_tecla(ctx: &arquivo_ui::Ctx, texto: &str) {
+    if !teclado::e_ctrl(texto) {
+        return;
+    }
+    let Some(app) = ctx.app.upgrade() else {
+        return;
+    };
+    let evento = match ctx.estado.try_borrow() {
+        Ok(e) if algum_dialogo_aberto(&app, &e) => teclado::EventoDoCtrl::DialogoOuFoco,
+        Ok(_) => teclado::EventoDoCtrl::CtrlSolto,
+        Err(_) => return,
+    };
+    let alterna = match ctx.estado.try_borrow_mut() {
+        Ok(mut e) => passo_da_copia(&mut e, evento),
+        Err(_) => false,
+    };
+    if alterna {
+        let ctx = ctx.clone();
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            let Some(app) = ctx.app.upgrade() else {
+                return;
+            };
+            // Se a janela perdeu o foco de verdade, o Ctrl solto não é da vista.
+            if !app.get_foco_na_vista() {
+                return;
+            }
+            if let Ok(mut e) = ctx.estado.try_borrow_mut() {
+                e.projeto.sessao.alternar_copia_livre();
+                redesenhar(&app, &mut e);
+            }
+        });
+    }
+}
+
 /// Uma tecla: para onde ela vai (a decisão é [`teclado::rotear`]) e o que acontece lá. `da_linha`
 /// diz que ela veio do campo de texto da planta (a planta tem o foco). Devolve `true` se a tecla foi
 /// tratada; `false` deixa o campo de texto da linha de comando recebê-la.
@@ -3365,6 +3429,18 @@ fn tratar_tecla(
     alt: bool,
     da_linha: bool,
 ) -> bool {
+    // A máquina do Ctrl da cópia vê toda tecla antes de qualquer `return`. Com a linha de comando
+    // com o foco, ou um diálogo aberto, a tecla não é da vista: o Ctrl não conta.
+    {
+        let app = ctx.app.upgrade();
+        let na_vista = match (&app, ctx.estado.try_borrow()) {
+            (Some(app), Ok(e)) => !da_linha && !algum_dialogo_aberto(app, &e),
+            _ => false,
+        };
+        if let Ok(mut e) = ctx.estado.try_borrow_mut() {
+            passo_da_copia(&mut e, teclado::evento_da_tecla(texto, na_vista));
+        }
+    }
     // Com a importação, o IFC ou a faxina em conta, o teclado fica parado.
     if ctx
         .com_estado(|e| e.ifc.ocupado() || e.faxina_projeto.calculando())
@@ -3805,6 +3881,69 @@ mod testes {
         assert!(principal.contains("root.apagar-guias();"));
         assert!(principal.contains("in property <bool> livre-tem-guias;"));
         assert!(codigo.contains("ligar!(on_apagar_guias"));
+    }
+
+    /// 2D-5, passo 14: a máquina do Ctrl da cópia está ligada na janela. O `Estado` não se monta em teste, então
+    /// a prova é de fonte: cada corpo é lido até o fim da sua função (o do próprio teste também está no arquivo).
+    #[test]
+    fn a_maquina_do_ctrl_da_copia_esta_ligada_na_janela() {
+        let principal = include_str!("../ui/principal.slint");
+        let codigo = include_str!("main.rs");
+        // O primeiro `return` de código (o texto de comentário que cita a palavra não conta).
+        let primeiro_return = |corpo: &str| {
+            ["return;", "return "]
+                .iter()
+                .filter_map(|p| corpo.find(p))
+                .min()
+        };
+        let fim_de_funcao = |assinatura: &str| -> &str {
+            let inicio = codigo
+                .find(assinatura)
+                .unwrap_or_else(|| panic!("{assinatura} não existe"));
+            let resto = &codigo[inicio..];
+            &resto[..resto.find("\n}\n").expect("o fim da função")]
+        };
+        // tratar_tecla: o evento do Ctrl sai antes do primeiro `return`.
+        let tecla = fim_de_funcao("fn tratar_tecla(");
+        let evento = tecla
+            .find("teclado::evento_da_tecla(")
+            .expect("tratar_tecla passa a tecla pela máquina do Ctrl");
+        assert!(
+            primeiro_return(tecla).is_none_or(|r| evento < r),
+            "o Ctrl vem depois de um return de tratar_tecla"
+        );
+        // ao_apertar: clique desarma o Ctrl, antes do primeiro `return`.
+        let apertar = fim_de_funcao("fn ao_apertar(");
+        let mouse = apertar
+            .find("teclado::EventoDoCtrl::Mouse")
+            .expect("ao_apertar desarma o Ctrl");
+        assert!(primeiro_return(apertar).is_none_or(|r| mouse < r));
+        // ao_soltar: o Ctrl apertado no meio do arrasto e solto depois do botão não liga a cópia.
+        let soltar = fim_de_funcao("fn ao_soltar(");
+        let mouse = soltar
+            .find("teclado::EventoDoCtrl::Mouse")
+            .expect("ao_soltar desarma o Ctrl");
+        assert!(primeiro_return(soltar).is_none_or(|r| mouse < r));
+        // A roda da vista também desarma o Ctrl, na primeira linha do corpo.
+        let roda = codigo
+            .split("    ligar!(on_roda, |app, e, delta, x, y| {\n")
+            .nth(1)
+            .and_then(|r| r.split("\n    });\n").next())
+            .expect("o on_roda da vista");
+        assert!(
+            roda.trim_start()
+                .starts_with("passo_da_copia(e, teclado::EventoDoCtrl::Mouse);")
+        );
+        // A soltura e a perda de foco chegam à máquina; a troca vai para um temporizador zero.
+        assert!(codigo.contains("app.on_tecla_solta(move |texto|"));
+        assert!(codigo.contains("app.on_vista_perdeu_o_foco(move ||"));
+        assert!(fim_de_funcao("fn ao_soltar_tecla(").contains("single_shot(Duration::ZERO"));
+        // A janela: o foco da vista avisa a perda, e a tecla solta chega ao Slint.
+        assert!(principal.contains("callback tecla-solta(string);"));
+        assert!(principal.contains("callback vista-perdeu-o-foco();"));
+        assert!(principal.contains("out property <bool> foco-na-vista: foco.has-focus;"));
+        assert!(principal.contains("key-released(evento) => {"));
+        assert!(principal.contains("changed has-focus => {"));
     }
 
     /// B2: todo overlay da raiz do `principal.slint` (uma linha `    if <tela>: Tela/Painel/Dialogo`) tem de estar na

@@ -267,6 +267,91 @@ pub fn desenhar_circulo(
     })
 }
 
+/// Um contorno a refazer numa cópia (`copiar`): os pontos já na posição nova. `curva`: o laço é de uma curva que a
+/// matriz preserva, e as arestas nascidas recebem uma `curve` nova, como em `desenhar_circulo`.
+#[derive(Debug, Clone)]
+pub(crate) struct ContornoDaCopia {
+    pub pontos: Vec<DVec3>,
+    pub curva: bool,
+}
+
+/// O grupo onde se refaz a cópia de uma forma: o grupo de origem `origem` se algum ponto toca a origem; senão, o grupo do
+/// primeiro ponto que toca outra coisa; senão `None` (solto).
+pub(crate) fn contexto_dos_pontos(
+    modelo: &Model,
+    alvos: &AlvosLivres,
+    origem: Contexto,
+    pontos: &[DVec3],
+) -> Contexto {
+    if pontos
+        .iter()
+        .any(|p| grupo_tocado(modelo, alvos, *p, Some(origem)).is_some())
+    {
+        return origem;
+    }
+    pontos
+        .iter()
+        .find_map(|p| grupo_tocado(modelo, alvos, *p, None))
+        .flatten()
+}
+
+/// Refaz, no grupo `contexto`, contornos e linhas que uma cópia leva para outra posição. Confere as medidas e o grupo,
+/// leva os pontos ao plano de quem toca, e grava tudo numa só operação: se uma falha, nada muda.
+pub(crate) fn desenhar_formas(
+    m: &mut ModeloLivre,
+    contexto: Contexto,
+    contornos: &[ContornoDaCopia],
+    linhas: &[[DVec3; 2]],
+    prazo: Option<Duration>,
+) -> Result<Desenhado, ErroDesenho> {
+    for c in contornos {
+        medidas_finitas(&c.pontos)?;
+        for i in 0..c.pontos.len() {
+            if c.pontos[i].distance(c.pontos[(i + 1) % c.pontos.len()]) < MENOR_MEDIDA_M {
+                return Err(ErroDesenho::Curto);
+            }
+        }
+    }
+    for l in linhas {
+        medidas_finitas(l)?;
+        if l[0].distance(l[1]) < MENOR_MEDIDA_M {
+            return Err(ErroDesenho::Curto);
+        }
+    }
+    conferir_grupo(m, contexto)?;
+    let contornos: Vec<ContornoDaCopia> = contornos
+        .iter()
+        .map(|c| ContornoDaCopia {
+            pontos: levar_ao_plano_de_todos(m.modelo(), contexto, &c.pontos),
+            curva: c.curva,
+        })
+        .collect();
+    let linhas: Vec<Vec<DVec3>> = linhas
+        .iter()
+        .map(|l| levar_ao_plano_de_todos(m.modelo(), contexto, l))
+        .collect();
+    operar_desenho(m, contexto, prazo, |modelo| {
+        sketchcraft::deadline::poll_now();
+        for c in &contornos {
+            sketchcraft::deadline::poll();
+            let traco = contorno(modelo, &c.pontos)?;
+            if c.curva && !traco.nascidas.is_empty() {
+                let curva = proximo_id(modelo)?;
+                for id in traco.nascidas {
+                    if let Some(e) = modelo.edges.get_mut(&id) {
+                        e.curve = Some(curva);
+                    }
+                }
+            }
+        }
+        for l in &linhas {
+            sketchcraft::deadline::poll();
+            linha(modelo, l[0], l[1])?;
+        }
+        Ok(())
+    })
+}
+
 /// Apaga os alvos (ver a documentação do módulo). Faces e instâncias saem primeiro; depois as arestas, com a curva
 /// inteira. Id que já não existe é ignorado. Só vértices (ou lista vazia) dá `NadaParaApagar`.
 pub fn apagar(
@@ -474,10 +559,23 @@ pub fn contexto_do_desenho_com(
 /// do plano, dentro do contorno e fora dos furos). Dentro de cada tipo, vale o menor id. `None`: não toca nada de
 /// nenhum grupo. Uma varredura só, e só quando não há alvo (quem tem alvo não chega aqui).
 fn grupo_que_o_ponto_toca(modelo: &Model, alvos: &AlvosLivres, p: DVec3) -> Option<Option<u32>> {
+    grupo_tocado(modelo, alvos, p, None)
+}
+
+/// `grupo_que_o_ponto_toca` com filtro: com `so` (um grupo), só a ponta, a aresta e a face desse grupo contam. Com `None`,
+/// é a regra de sempre.
+fn grupo_tocado(
+    modelo: &Model,
+    alvos: &AlvosLivres,
+    p: DVec3,
+    so: Option<Contexto>,
+) -> Option<Option<u32>> {
+    let serve = |g: Contexto| so.is_none_or(|s| s == g);
     let ponta = alvos
         .vertices
         .iter()
         .filter(|v| v.ponto.distance(p) <= TOLERANCIA_DE_ARESTA_M)
+        .filter(|v| modelo.vertices.get(&v.id).is_some_and(|x| serve(x.group)))
         .map(|v| v.id)
         .min();
     if let Some(id) = ponta {
@@ -485,7 +583,7 @@ fn grupo_que_o_ponto_toca(modelo: &Model, alvos: &AlvosLivres, p: DVec3) -> Opti
     }
     let aresta = alvos
         .arestas_escolheveis()
-        .filter(|a| ponto_no_segmento(p, a.a, a.b).0 <= TOLERANCIA_DE_ARESTA_M)
+        .filter(|a| serve(a.grupo) && ponto_no_segmento(p, a.a, a.b).0 <= TOLERANCIA_DE_ARESTA_M)
         .min_by_key(|a| a.id);
     if let Some(a) = aresta {
         return Some(a.grupo);
@@ -494,9 +592,10 @@ fn grupo_que_o_ponto_toca(modelo: &Model, alvos: &AlvosLivres, p: DVec3) -> Opti
         .faces
         .iter()
         .filter(|f| {
-            f.triangulos
-                .iter()
-                .any(|t| toca_triangulo(p, t, TOLERANCIA_DE_ARESTA_M))
+            serve(f.grupo)
+                && f.triangulos
+                    .iter()
+                    .any(|t| toca_triangulo(p, t, TOLERANCIA_DE_ARESTA_M))
         })
         .min_by_key(|f| f.id)
         .map(|f| f.grupo)

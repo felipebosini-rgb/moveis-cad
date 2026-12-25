@@ -5,10 +5,11 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use modelo_livre::transformar::{Previa, transformar};
+use modelo_livre::transformar::{Copiado, Previa, copiar, transformar};
 use modelo_livre::{AlvoRef, AlvosLivres, DMat4, DVec3};
 use vista3d::matematica::V3;
 
+use super::Ferramenta;
 use super::Sessao;
 use super::desenho_livre::{MESMO_PONTO_M, PRAZO_DA_ACAO};
 use super::edicao_livre::Pecas;
@@ -22,8 +23,13 @@ use crate::plano_de_desenho::{EIXOS_DO_OBJETO, direcao_da_medida, ponto_do_desen
 const MENSAGEM_SEM_ALVO: &str =
     "Clique em cima do que quer mover, ou escolha antes com Selecionar.";
 const NOME_DO_PASSO: &str = "Mover";
+const NOME_DO_PASSO_DA_COPIA: &str = "Copiar";
 const SEM_DIRECAO: &str = "Aponte a direção antes de digitar a distância.";
 const DISTANCIA_ZERO: &str = "A distância é zero: nada foi movido.";
+const COPIA_NO_MESMO_LUGAR: &str = "A cópia ficaria em cima do original.";
+const COPIA_REPETIDA: &str = "Já existe um desenho igual nesse lugar. Nada foi copiado.";
+const PONTO_NAO_SE_COPIA: &str =
+    "Um ponto só não se copia: escolha uma face, uma aresta ou a peça inteira.";
 
 /// O que o Mover guarda entre um clique e outro.
 #[derive(Debug, Default)]
@@ -33,6 +39,9 @@ pub(crate) struct EstadoDeTransformar {
     pub(crate) pegada: Option<Box<PegadaDeTransformar>>,
     /// A geometria em que o estado vale: malha nova larga tudo.
     pub(crate) alvos: Option<Arc<AlvosLivres>>,
+    /// Com a cópia ligada (Ctrl apertado e solto sozinho), o destino cria uma cópia em vez de mover. Cai com o resto
+    /// do estado em toda troca por `Default`, inclusive ao gravar.
+    pub(crate) copia: bool,
 }
 
 #[derive(Debug)]
@@ -40,9 +49,10 @@ pub(crate) struct PegadaDeTransformar {
     pub(crate) alvos: Vec<AlvoRef>,
     /// Veio do cursor, e não da escolha: some ao gravar ou largar.
     pub(crate) temporaria: bool,
-    pub(crate) partida: DVec3,    // metros, no objeto
-    pub(crate) partida_mundo: V3, // mm, no mundo
-    pub(crate) previa: Previa,    // calculada uma vez, no primeiro clique
+    pub(crate) partida: DVec3,          // metros, no objeto
+    pub(crate) partida_mundo: V3,       // mm, no mundo
+    pub(crate) previa: Previa,          // calculada uma vez, no primeiro clique
+    pub(crate) previa_da_copia: Previa, // idem: o que aparece com a cópia ligada
 }
 
 /// O deslocamento do cursor, em metros do objeto. Já vem com a trava (a captura é projetada no eixo), e nasce no objeto:
@@ -114,6 +124,35 @@ impl Sessao {
         }
     }
 
+    /// Se a cópia está ligada no Mover (o Ctrl apertado e solto sozinho liga e desliga).
+    pub fn copia_ligada(&self) -> bool {
+        self.edicao_livre
+            .as_ref()
+            .is_some_and(|e| e.transformar.copia)
+    }
+
+    /// Liga ou desliga a cópia. Só faz algo no modo, com a ferramenta Mover; vale antes e depois do primeiro clique.
+    pub fn alternar_copia_livre(&mut self) {
+        if self.ferramenta != Ferramenta::Mover {
+            return;
+        }
+        let Some(e) = self.edicao_livre.as_mut() else {
+            return;
+        };
+        e.transformar.copia = !e.transformar.copia;
+        self.mensagem.clear();
+        self.atualizar_previa_do_mover();
+    }
+
+    /// A frase de distância zero: com a cópia ligada, a cópia cairia em cima do original.
+    fn frase_da_distancia_zero(&self) -> &'static str {
+        if self.copia_ligada() {
+            COPIA_NO_MESMO_LUGAR
+        } else {
+            DISTANCIA_ZERO
+        }
+    }
+
     /// Um clique com Mover: a captura é a do cursor.
     pub(crate) fn clicar_mover(&mut self, pos: (f64, f64)) {
         self.garantir_captura();
@@ -171,6 +210,7 @@ impl Sessao {
         let partida = ponto_do_desenho(None, &captura);
         let partida_mundo = captura.ponto;
         let previa = modelo_livre::transformar::previa(&modelo, &alvos);
+        let previa_da_copia = modelo_livre::transformar::previa_da_copia(&modelo, &alvos);
         if let Some(e) = self.edicao_livre.as_mut() {
             e.transformar.pegada = Some(Box::new(PegadaDeTransformar {
                 alvos,
@@ -178,6 +218,7 @@ impl Sessao {
                 partida,
                 partida_mundo,
                 previa,
+                previa_da_copia,
             }));
             e.transformar.sob_o_cursor.clear();
             e.inferencia.ponto_inicial = Some(partida_mundo);
@@ -192,7 +233,7 @@ impl Sessao {
     /// escolha fica como estava e a ferramenta segue ativa.
     fn gravar_mover(&mut self, delta: DVec3) -> bool {
         if delta.length() < MESMO_PONTO_M {
-            self.mensagem = DISTANCIA_ZERO.to_owned();
+            self.mensagem = self.frase_da_distancia_zero().to_owned();
             return false;
         }
         let Some(objeto) = self.editando_livre() else {
@@ -206,6 +247,9 @@ impl Sessao {
         else {
             return false;
         };
+        if self.copia_ligada() {
+            return self.gravar_copia(objeto, &alvos, delta);
+        }
         let resultado = self.gravar_acao_livre(objeto, NOME_DO_PASSO, |m| {
             transformar(
                 m,
@@ -240,17 +284,73 @@ impl Sessao {
         }
     }
 
+    /// Grava a cópia de `delta` (metros do objeto) sobre os alvos da pegada, num passo "Copiar". Recusada ou repetida,
+    /// a pegada, a caixa e a cópia ficam; gravada, a escolha passa a ser o que nasceu e a cópia se desliga.
+    fn gravar_copia(
+        &mut self,
+        objeto: modelo::Id<modelo::ObjetoLivre>,
+        alvos: &[AlvoRef],
+        delta: DVec3,
+    ) -> bool {
+        if alvos.iter().all(|a| matches!(a, AlvoRef::Vertice(_))) {
+            self.mensagem = PONTO_NAO_SE_COPIA.to_owned();
+            return false;
+        }
+        let resultado = self.gravar_acao_livre(objeto, NOME_DO_PASSO_DA_COPIA, |m| {
+            copiar(
+                m,
+                alvos,
+                DMat4::from_translation(delta),
+                Some(PRAZO_DA_ACAO),
+            )
+            .map(|r| {
+                let mudou = r.mudou;
+                (r, mudou)
+            })
+        });
+        match resultado {
+            Err(erro) => {
+                self.mensagem = erro.to_string();
+                false
+            }
+            Ok(None) => {
+                self.mensagem = COPIA_REPETIDA.to_owned();
+                false
+            }
+            Ok(Some(Copiado {
+                alvos: nascidos, ..
+            })) => {
+                // A gravação já largou o estado pelo `Default` (a cópia se desliga): a escolha nova entra depois.
+                if let Some(e) = self.edicao_livre.as_mut() {
+                    e.transformar = Default::default();
+                    e.desenho = Default::default();
+                    e.inferencia = Default::default();
+                    e.caixa.limpar();
+                    e.escolhidos = nascidos.into_iter().collect();
+                }
+                self.mensagem = format!("Copiado a {}.", formatar_mm(delta.length() * 1000.0));
+                true
+            }
+        }
+    }
+
     /// O rodapé do Mover: sem pegada, o passo da partida; com ela, a distância corrente e o passo do destino. Como no
     /// Puxar, a frase da recusa (que já é a mensagem) não se repete.
     pub(crate) fn texto_do_passo_do_mover(&self) -> String {
         let Some(e) = self.edicao_livre.as_ref() else {
             return String::new();
         };
+        let copia = e.transformar.copia;
         let proximo = "Clique no destino, ou digite a distância e tecle Enter. Esc cancela.";
-        match (e.transformar.pegada.is_some(), e.desenho.medidas.as_deref()) {
+        let texto = match (e.transformar.pegada.is_some(), e.desenho.medidas.as_deref()) {
+            (false, _) if copia && e.escolhidos.is_empty() => {
+                "Copiar: clique no que quer copiar. O ponto do clique é a partida. Esc sai."
+                    .to_owned()
+            }
             (false, _) if e.escolhidos.is_empty() => {
                 "Clique no que quer mover: o ponto do clique é a partida. Esc sai.".to_owned()
             }
+            (false, _) if copia => "Copiar: clique no ponto de partida. Esc sai.".to_owned(),
             (false, _) => "Clique no ponto de partida. Esc sai.".to_owned(),
             (true, Some(medidas))
                 if self.mensagem.trim_end_matches('.') == medidas.trim_end_matches('.') =>
@@ -263,7 +363,14 @@ impl Sessao {
                 format!("{medidas}{ponto} {proximo}")
             }
             (true, None) => proximo.to_owned(),
-        }
+        };
+        // Cada frase diz o que o Ctrl faz a seguir: copiar, ou mover de volta com a cópia ligada.
+        let ctrl = if copia {
+            "Ctrl: mover."
+        } else {
+            "Ctrl: copiar."
+        };
+        format!("{texto} {ctrl}")
     }
 
     /// Se o Mover tem a partida marcada (a pegada), à espera do destino.
@@ -307,7 +414,7 @@ impl Sessao {
             }
         };
         if mm.abs() < 1e-6 {
-            self.mensagem = DISTANCIA_ZERO.to_owned();
+            self.mensagem = self.frase_da_distancia_zero().to_owned();
             return;
         }
         let Some(delta) = delta_digitado(
@@ -344,13 +451,16 @@ impl Sessao {
             return;
         };
         let captura = e.captura;
+        // Com a cópia, o original não estica: só aparece o que vai ser copiado.
+        let copia = e.transformar.copia;
+        let verbo = if copia { "Copiar" } else { "Mover" };
         let do_cursor = captura
             .as_ref()
             .map_or(DVec3::ZERO, |c| delta_do_cursor(pegada.partida, c));
         let (delta, medidas) = if e.caixa.vazia() {
             (
                 do_cursor,
-                format!("Mover: {}", formatar_mm(do_cursor.length() * 1000.0)),
+                format!("{verbo}: {}", formatar_mm(do_cursor.length() * 1000.0)),
             )
         } else {
             match e.caixa.valor_com_sinal_mm() {
@@ -362,15 +472,20 @@ impl Sessao {
                     e.cursor,
                     mm,
                 ) {
-                    Some(d) => (d, format!("Mover: {}", formatar_mm(d.length() * 1000.0))),
+                    Some(d) => (d, format!("{verbo}: {}", formatar_mm(d.length() * 1000.0))),
                     None => (do_cursor, SEM_DIRECAO.to_owned()),
                 },
                 Err(_) => (do_cursor, "Medida não entendida.".to_owned()),
             }
         };
         let t = pecas.transformacao;
-        let mut linhas = Vec::with_capacity(pegada.previa.segmentos.len());
-        for ([a, b], [anda_a, anda_b]) in &pegada.previa.segmentos {
+        let previa = if copia {
+            &pegada.previa_da_copia
+        } else {
+            &pegada.previa
+        };
+        let mut linhas = Vec::with_capacity(previa.segmentos.len());
+        for ([a, b], [anda_a, anda_b]) in &previa.segmentos {
             let pa = if *anda_a { *a + delta } else { *a };
             let pb = if *anda_b { *b + delta } else { *b };
             linhas.push(vista3d::Linha3d {

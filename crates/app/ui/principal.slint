@@ -370,6 +370,10 @@ export component Janela inherits Window {
     callback elevacao-aplicar-selecionadas();
     callback elevacao-mouse-saiu();
     callback tecla(string, bool, bool);
+    // Soltar uma tecla e a janela perder o foco: a máquina do Ctrl da cópia no Mover (2D-5).
+    callback tecla-solta(string);
+    callback vista-perdeu-o-foco();
+    out property <bool> foco-na-vista: foco.has-focus;
     callback escolher-ferramenta(string);
     callback escolher-vista(int);
     callback alternar-projecao();
@@ -1882,6 +1886,15 @@ export component Janela inherits Window {
                         key-pressed(evento) => {
                             root.tecla(evento.text, evento.modifiers.control, evento.modifiers.shift);
                             accept
+                        }
+                        key-released(evento) => {
+                            root.tecla-solta(evento.text);
+                            accept
+                        }
+                        changed has-focus => {
+                            if (!self.has-focus) {
+                                root.vista-perdeu-o-foco();
+                            }
                         }
                         toque := TouchArea {
                             mouse-cursor: root.ferramenta-id == "fita" ? MouseCursor.crosshair

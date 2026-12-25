@@ -177,6 +177,18 @@ impl Arco {
         self.ponto_em(self.inicio + self.varre / 2.0)
     }
 
+    /// Ponto do quadrante `k` (a cada 90°, a partir de 0°): centro mais ou menos o raio nos
+    /// eixos. Sem seno nem cosseno, para sair exato (`k % 4`).
+    pub fn quadrante(&self, k: u32) -> Ponto2D {
+        let (cx, cy, r) = (self.centro.x, self.centro.y, self.raio);
+        match k % 4 {
+            0 => pt(cx + r, cy),
+            1 => pt(cx, cy + r),
+            2 => pt(cx - r, cy),
+            _ => pt(cx, cy - r),
+        }
+    }
+
     /// O ângulo está na varredura (com uma folga angular `eps` nas pontas)?
     pub fn contem_angulo(&self, ang: f64, eps: f64) -> bool {
         if self.e_circulo() {

@@ -30,9 +30,10 @@ use modelo::{Historico, Id, Nivel, Parede, PontoPlanta, Projeto, Registro};
 
 use crate::abertos;
 use crate::abrir::LIMITES_IPAD;
-use crate::croqui_tela::Camera;
+use crate::croqui_tela::{Camera, PosicaoDoPainel};
 use crate::gesto::Vista;
 use crate::guarda;
+use crate::movel_na_parede::PainelDoMovelNovo;
 use crate::opfs::ArmazenamentoOpfs;
 use crate::orbita::Orbita;
 use crate::planta;
@@ -86,6 +87,18 @@ pub struct Detalhe {
     pub avisado: bool,
 }
 
+/// A prévia do "Móvel novo" que estava aberta quando "Salvar" na vista da parede salvou. A vista que o salvar monta
+/// de novo a põe de volta (ver `VistaDaParede`), se é da mesma parede e da mesma revisão. Sai com qualquer outro
+/// caminho que fecha o painel (`fechar`, `abrir_painel`, `voltar`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviaGuardada {
+    pub alvo: AlvoDaFace,
+    /// A revisão em que a prévia valia (a do painel).
+    pub rev: u64,
+    pub painel: PainelDoMovelNovo,
+    pub posicao: PosicaoDoPainel,
+}
+
 /// Os sinais da folha do croqui de uma aba (todos `Copy`): câmera, nível, espessura, "desenhar com o dedo"
 /// e o aviso da faixa sobre a folha (ver `avisar_folha` e `avisar_falha`).
 #[derive(Clone, Copy)]
@@ -113,6 +126,9 @@ pub struct CroquiSinais {
     /// A câmera que a pessoa deixou na vista, com a parede: a vista montada de novo (salvar, trocar de aba) a usa.
     /// Apagada no "Ajustar", ao trocar de lado e ao voltar para a planta.
     pub camera_da_parede: RwSignal<Option<(AlvoDaFace, Camera)>>,
+    /// A prévia do "Móvel novo" que o "Salvar" da vista da parede deixou para a vista montada de novo (ver
+    /// `PreviaGuardada`). Só existe entre o salvar e a montagem seguinte.
+    pub previa_guardada: RwSignal<Option<PreviaGuardada>>,
     /// A passagem pedida ou em curso entre a planta e a parede (só desenho; ver `tela/passagem.rs`).
     pub passagem: RwSignal<Option<super::passagem::Passagem>>,
     /// A câmera de agora da vista da parede, para a passagem saber onde chegar. `None` sem vista montada e medida.
@@ -598,6 +614,7 @@ fn descartar_aba(aba: Aberta) {
         erro_do_aparelho_visto,
         detalhe,
         camera_da_parede,
+        previa_guardada,
         passagem,
         camera_da_vista,
     } = croqui;
@@ -620,6 +637,7 @@ fn descartar_aba(aba: Aberta) {
         erro_do_aparelho_visto.dispose();
         detalhe.dispose();
         camera_da_parede.dispose();
+        previa_guardada.dispose();
         passagem.dispose();
         camera_da_vista.dispose();
     });
@@ -671,6 +689,7 @@ fn abrir_aba(ctx: Ctx, base: String, na_frente: bool, aba_inicial: Aba) -> u64 {
             erro_do_aparelho_visto: RwSignal::new(None),
             detalhe: RwSignal::new(None),
             camera_da_parede: RwSignal::new(None),
+            previa_guardada: RwSignal::new(None),
             passagem: RwSignal::new(None),
             camera_da_vista: RwSignal::new(None),
         },

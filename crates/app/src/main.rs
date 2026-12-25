@@ -1004,8 +1004,25 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
         redesenhar(app, e);
         return;
     }
+    // G agrupa e Shift + G desagrupa, no modo e com a caixa vazia. Vale com qualquer ferramenta: com uma operação no
+    // meio, a sessão não faz nada.
+    if let Some(c) = edicao_livre_ui::comando_de_grupo(&e.projeto.sessao, texto, shift)
+        && !ctrl
+    {
+        match c {
+            edicao_livre_ui::ComandoDeGrupo::Agrupar => {
+                e.projeto.sessao.agrupar_escolhidos_livres()
+            }
+            edicao_livre_ui::ComandoDeGrupo::Desagrupar => {
+                e.projeto.sessao.desagrupar_escolhidos_livres()
+            }
+        }
+        redesenhar(app, e);
+        return;
+    }
     // No modo de edição, com a caixa vazia e sem Ctrl, L, R, C, E, P, F, M, Q e S trocam de ferramenta (linha,
-    // retângulo, círculo, borracha, puxar, contorno, mover, girar e escala). O Ctrl+S é o de salvar, e não entra aqui.
+    // retângulo, círculo, borracha, puxar, contorno, mover, girar e escala). G e Shift + G são de grupo, e vêm antes.
+    // O Ctrl+S é o de salvar, e não entra aqui.
     if let Some(f) = edicao_livre_ui::ferramenta_da_letra(&e.projeto.sessao, texto)
         && !ctrl
     {
@@ -4022,6 +4039,24 @@ mod testes",
         assert!(principal.contains("out property <bool> foco-na-vista: foco.has-focus;"));
         assert!(principal.contains("key-released(evento) => {"));
         assert!(principal.contains("changed has-focus => {"));
+    }
+
+    /// 2D-6c (G): o `ao_digitar` chama `comando_de_grupo` com o Shift, e só sem Ctrl. Prova de fonte, como a de Q e S.
+    #[test]
+    fn g_chama_o_comando_de_grupo_com_shift_e_sem_ctrl() {
+        let codigo = include_str!("main.rs");
+        let inicio = codigo.find("fn ao_digitar(").expect("ao_digitar existe");
+        let resto = &codigo[inicio..];
+        let digitar = &resto[..resto.find("\n}\n").expect("o fim da função")];
+        let chamada = digitar
+            .find("edicao_livre_ui::comando_de_grupo(&e.projeto.sessao, texto, shift)")
+            .expect("ao_digitar chama comando_de_grupo com o Shift");
+        let condicao = &digitar[chamada..];
+        let condicao = &condicao[..condicao.find(" {\n").expect("o corpo do if")];
+        assert!(
+            condicao.contains("&& !ctrl"),
+            "o G vale com Ctrl: {condicao}"
+        );
     }
 
     /// 2D-6c (Q e S): o `ao_digitar` só chama `ferramenta_da_letra` sem Ctrl, para o Ctrl+S ser o de salvar; e o

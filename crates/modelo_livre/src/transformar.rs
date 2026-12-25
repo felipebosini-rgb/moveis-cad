@@ -818,7 +818,7 @@ pub(crate) struct Peca {
     pub(crate) grupo: Option<Id>,
 }
 
-fn raiz(pai: &mut [usize], mut x: usize) -> usize {
+pub(crate) fn raiz(pai: &mut [usize], mut x: usize) -> usize {
     while pai[x] != x {
         pai[x] = pai[pai[x]];
         x = pai[x];
@@ -931,14 +931,14 @@ struct Item {
     hi: DVec3,
 }
 
-fn caixa_inflada(pts: &[DVec3]) -> (DVec3, DVec3) {
+pub(crate) fn caixa_inflada(pts: &[DVec3]) -> (DVec3, DVec3) {
     let f = DVec3::splat(MENOR_MEDIDA_M);
     let lo = pts.iter().fold(DVec3::splat(f64::MAX), |a, p| a.min(*p));
     let hi = pts.iter().fold(DVec3::splat(f64::MIN), |a, p| a.max(*p));
     (lo - f, hi + f)
 }
 
-fn caixas_cruzam(a: (DVec3, DVec3), b: (DVec3, DVec3)) -> bool {
+pub(crate) fn caixas_cruzam(a: (DVec3, DVec3), b: (DVec3, DVec3)) -> bool {
     a.0.cmple(b.1).all() && b.0.cmple(a.1).all()
 }
 
@@ -1268,11 +1268,11 @@ struct Calculo {
 }
 
 /// Peças que vão para um grupo próprio (B9): as faces e os vértices delas, e as arestas soltas que acompanham.
-struct Separacao {
-    faces: Vec<Id>,
-    vertices: BTreeSet<Id>,
-    arestas: Vec<Id>,
-    origem: Option<Id>,
+pub(crate) struct Separacao {
+    pub(crate) faces: Vec<Id>,
+    pub(crate) vertices: BTreeSet<Id>,
+    pub(crate) arestas: Vec<Id>,
+    pub(crate) origem: Option<Id>,
 }
 
 fn analisar(
@@ -1634,6 +1634,57 @@ fn analisar(
     ))
 }
 
+/// Põe a peça `sep` num grupo novo (B9): cria o grupo a partir da origem e passa para ele as faces, as arestas das
+/// faces (só as do grupo de origem), as arestas soltas e os vértices. Devolve o id do grupo novo.
+pub(crate) fn por_em_grupo_novo(r: &mut Model, sep: &Separacao) -> anyhow::Result<Id> {
+    let novo_id = celulas::proximo_id(r)?;
+    let grupo = grupo_novo_a_partir_de(r, sep.origem);
+    r.groups.insert(novo_id, grupo);
+    let pares: BTreeSet<(Id, Id)> = {
+        let mut p = BTreeSet::new();
+        for f in &sep.faces {
+            if let Some(face) = r.faces.get(f) {
+                for laco in face.loops() {
+                    for i in 0..laco.len() {
+                        let (a, b) = (laco[i], laco[(i + 1) % laco.len()]);
+                        p.insert((a.min(b), a.max(b)));
+                    }
+                }
+            }
+        }
+        p
+    };
+    for f in &sep.faces {
+        if let Some(face) = r.faces.get_mut(f) {
+            face.group = Some(novo_id);
+        }
+    }
+    let ids_arestas: Vec<Id> = r
+        .edges
+        .iter()
+        .filter(|(_, e)| e.group == sep.origem && pares.contains(&(e.a.min(e.b), e.a.max(e.b))))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids_arestas.iter().chain(sep.arestas.iter()) {
+        if let Some(e) = r.edges.get_mut(id) {
+            e.group = Some(novo_id);
+        }
+    }
+    let mut vertices = sep.vertices.clone();
+    for e in &sep.arestas {
+        if let Some(ed) = r.edges.get(e) {
+            vertices.insert(ed.a);
+            vertices.insert(ed.b);
+        }
+    }
+    for v in vertices {
+        if let Some(vertice) = r.vertices.get_mut(&v) {
+            vertice.group = Some(novo_id);
+        }
+    }
+    Ok(novo_id)
+}
+
 /// Aplica a transformação no rascunho da porta: posições, espelho, curvas, grupos e instâncias. Devolve as peças que
 /// foram para grupo próprio.
 fn aplicar(
@@ -1672,52 +1723,8 @@ fn aplicar(
     }
     let mut separadas = 0;
     for sep in &calculo.separar {
-        let novo_id = celulas::proximo_id(rascunho)
+        por_em_grupo_novo(rascunho, sep)
             .map_err(|e| ErroTransformar::Livre(ErroLivre::Operacao(format!("{e:#}"))))?;
-        let grupo = grupo_novo_a_partir_de(rascunho, sep.origem);
-        rascunho.groups.insert(novo_id, grupo);
-        let pares: BTreeSet<(Id, Id)> = {
-            let mut p = BTreeSet::new();
-            for f in &sep.faces {
-                if let Some(face) = rascunho.faces.get(f) {
-                    for laco in face.loops() {
-                        for i in 0..laco.len() {
-                            let (a, b) = (laco[i], laco[(i + 1) % laco.len()]);
-                            p.insert((a.min(b), a.max(b)));
-                        }
-                    }
-                }
-            }
-            p
-        };
-        for f in &sep.faces {
-            if let Some(face) = rascunho.faces.get_mut(f) {
-                face.group = Some(novo_id);
-            }
-        }
-        let ids_arestas: Vec<Id> = rascunho
-            .edges
-            .iter()
-            .filter(|(_, e)| pares.contains(&(e.a.min(e.b), e.a.max(e.b))))
-            .map(|(id, _)| *id)
-            .collect();
-        for id in ids_arestas.iter().chain(sep.arestas.iter()) {
-            if let Some(e) = rascunho.edges.get_mut(id) {
-                e.group = Some(novo_id);
-            }
-        }
-        let mut vertices = sep.vertices.clone();
-        for e in &sep.arestas {
-            if let Some(ed) = rascunho.edges.get(e) {
-                vertices.insert(ed.a);
-                vertices.insert(ed.b);
-            }
-        }
-        for v in vertices {
-            if let Some(vertice) = rascunho.vertices.get_mut(&v) {
-                vertice.group = Some(novo_id);
-            }
-        }
         separadas += 1;
     }
     for i in &esc.instancias {

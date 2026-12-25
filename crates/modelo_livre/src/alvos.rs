@@ -112,6 +112,9 @@ pub struct AlvosLivres {
     pub guias: Vec<GuiaLivre>,
     /// Os grupos do usuário de cima, com o que há dentro (ver `grupos.rs`). `de_modelo` preenche; `montar` deixa vazio.
     pub grupos: GruposDoUsuario,
+    /// As linhas soltas visíveis: arestas que não são lado de nenhuma face do modelo. Só se preenche quando há grupo do
+    /// usuário (sem ele, fica vazio e não custa nada). É o que um grupo leva junto das peças. `montar` deixa vazio.
+    pub soltas: BTreeSet<u32>,
     /// Os triângulos de faces (por id) e depois de instâncias (por id), com o alvo de cada um. A posição é o índice
     /// da árvore: a ordem é a da varredura, então o desempate é o mesmo.
     triangulos: Vec<(AlvoRef, [DVec3; 3])>,
@@ -223,6 +226,9 @@ impl AlvosLivres {
         let mut alvos = AlvosLivres::montar(faces, arestas, vertices, instancias);
         alvos.guias = guias::guias(modelo);
         alvos.grupos = grupos;
+        if !alvos.grupos.vazia() {
+            alvos.soltas = soltas_do_modelo(modelo, &alvos.arestas);
+        }
         alvos
     }
 
@@ -260,6 +266,7 @@ impl AlvosLivres {
             instancias,
             guias: Vec::new(),
             grupos: GruposDoUsuario::default(),
+            soltas: BTreeSet::new(),
             triangulos,
             arvore,
             faces_do_vertice,
@@ -460,6 +467,30 @@ fn acumula(caixas: &mut BTreeMap<u32, (DVec3, DVec3)>, p: u32, q: DVec3) {
             *hi = hi.max(q);
         })
         .or_insert((q, q));
+}
+
+/// As arestas de `arestas` que não são lado de nenhuma face do modelo (linhas soltas), por id. Um lado é o par de
+/// vértices vizinhos de um contorno ou de um furo, em qualquer sentido.
+fn soltas_do_modelo(modelo: &sketchcraft::model::Model, arestas: &[AlvoAresta]) -> BTreeSet<u32> {
+    let mut lados: BTreeSet<(u32, u32)> = BTreeSet::new();
+    for f in modelo.faces.values() {
+        for laco in f.loops() {
+            let n = laco.len();
+            for i in 0..n {
+                lados.insert(par_ordenado(laco[i], laco[(i + 1) % n]));
+            }
+        }
+    }
+    arestas
+        .iter()
+        .filter(|a| !lados.contains(&par_ordenado(a.vertices[0], a.vertices[1])))
+        .map(|a| a.id)
+        .collect()
+}
+
+/// Um par de vértices em ordem crescente, para a aresta não depender do sentido.
+fn par_ordenado(a: u32, b: u32) -> (u32, u32) {
+    (a.min(b), a.max(b))
 }
 
 /// Chave de uma aresta no grupo: as duas pontas em ordem crescente, para a aresta não depender do sentido.

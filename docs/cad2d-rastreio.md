@@ -2644,8 +2644,8 @@ de software: a aparência é a do programa, não a medida de velocidade.
   A medida e o ângulo continuam sendo digitados na linha de comando.
 - **Menu do botão direito sem comando** (o botão direito só faz Enter).
 - **Comando `DIST`** (medir distância); `PEDIT` continua "não feito".
-- **Criar um ambiente pela tela**: a primeira parede já cria o ambiente (Felipe, card de
-  25/12/2026); o botão de criar e renomear na lista de ambientes ainda não está na tela.
+- **Criar um ambiente pela tela**: feito: a primeira parede cria o ambiente, e o bloco
+  Ambientes do painel cria e renomeia (Felipe, card de 25/12/2026).
 - **Tab** não faz nada (no AutoCAD alterna campos da entrada dinâmica).
 - **Rastro do F11** (OTRACK) só liga o modo; o desenho do rastro não foi feito.
 - A cota desenhada à mão usa o estilo **Standard**, não o `AX-COTA` das vistas geradas.

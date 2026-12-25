@@ -35,6 +35,7 @@ mod biblioteca_ui;
 mod build_icone;
 #[cfg(test)]
 mod cabideiro_teste;
+mod caderno_moveis_ui;
 #[cfg(test)]
 mod caixa_de_opcoes_teste;
 mod caminho_ui;
@@ -209,6 +210,8 @@ struct Estado {
     /// A importação de IFC (leitura em segundo plano e a tela de níveis e diferenças).
     ifc: ifc_ui::EstadoIfc,
     saidas: saidas_arquitetura_ui::EstadoSaidas,
+    /// O caderno dos móveis (M6b): a tela, a prévia em segundo plano e o pronto para aplicar.
+    caderno_moveis: caderno_moveis_ui::EstadoDoCadernoMoveis,
     a_definir: a_definir_ui::EstadoADefinir,
     planta_dwg: conferir_planta_ui::EstadoPlantaDwg,
     /// O segundo `Renderizador`, o da prévia 3D da tela de importação.
@@ -1851,6 +1854,7 @@ fn main() {
         arquivo_nao_abre: None,
         ifc: ifc_ui::EstadoIfc::default(),
         saidas: saidas_arquitetura_ui::EstadoSaidas::default(),
+        caderno_moveis: caderno_moveis_ui::EstadoDoCadernoMoveis::default(),
         a_definir: a_definir_ui::EstadoADefinir::default(),
         planta_dwg: conferir_planta_ui::EstadoPlantaDwg::default(),
         render_previa: None,
@@ -2783,6 +2787,7 @@ fn main() {
     caminho_ui::ligar(&ctx);
     exportacao_ui::ligar(&ctx);
     saidas_arquitetura_ui::ligar(&ctx);
+    caderno_moveis_ui::ligar(&ctx);
     a_definir_ui::ligar(&ctx);
     {
         let ctx = ctx.clone();
@@ -3401,6 +3406,7 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.global::<SimplificacaoUi>().get_aberta()
         || app.global::<SaidasArquitetura>().get_aberta()
         || app.global::<SaidasArquitetura>().get_caderno_aberto()
+        || app.global::<CadernoMoveisUi>().get_aberta()
         || app.global::<QuarentenaUi>().get_aberto()
         || app.global::<PropriedadesObjetoUi>().get_aberto()
         || app.global::<ADefinirUi>().get_aberto()

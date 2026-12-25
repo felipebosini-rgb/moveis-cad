@@ -34,9 +34,13 @@ pub fn notas_do_dxf(base: &Perfil, e: &EdicaoPerfil) -> NotasDoDxf {
         SO_CHAPA.to_owned()
     } else {
         let (a, b) = bordas_do_zero(origem.canto, u.virar_em_torno_de);
-        let mut t = format!(
-            "Na face principal, o zero fica no canto das bordas {a}. No arquivo do verso, com a peça virada, ele fica no canto das bordas {b}."
-        );
+        let mut t = format!("Na face principal, o zero fica no canto das bordas {a}.");
+        // Sem o verso que sai, a frase do arquivo do verso não se aplica.
+        if verso_conta(u, so_chapa) {
+            t.push_str(&format!(
+                " No arquivo do verso, com a peça virada, ele fica no canto das bordas {b}."
+            ));
+        }
         // O aviso FB018 só existe com o DXF por peça: sem ele, a figura espelhada não sai.
         let espelha = e.dxf && origem.espelha_a_figura();
         if espelha {
@@ -81,6 +85,10 @@ pub fn notas_do_dxf(base: &Perfil, e: &EdicaoPerfil) -> NotasDoDxf {
         cam_recorte: camada("recorte"),
         cam_contorno: camada("contorno"),
         aviso_camadas: aviso_das_camadas(u, e).into(),
+        rasgo_com: nota_do_rasgo(u).into(),
+        faces: nota_das_faces(u).into(),
+        furo_de_borda: nota_do_furo_de_borda(e, u).into(),
+        virar: nota_da_virada(e, u).into(),
     }
 }
 
@@ -132,9 +140,62 @@ fn nota_do_momento(i: i32, so_chapa: bool) -> String {
     }
 }
 
+/// O rasgo de fresa ou de serra: o que a ferramenta escolhida faz no arquivo.
+fn nota_do_rasgo(u: &ConfigUsinagem) -> String {
+    match u.rasgo {
+        FerramentaRasgo::Fresa => "O rasgo sai como um retângulo com a largura dele.".to_owned(),
+        FerramentaRasgo::Serra => "O rasgo sai como uma linha no meio dele: a largura só vai no nome da camada. Não vale com o DXF por chapa nem com o G-code.".to_owned(),
+    }
+}
+
+/// O verso conta no DXF da edição: marcado, e não só o DXF por chapa (que não leva o verso).
+fn verso_conta(u: &ConfigUsinagem, so_chapa: bool) -> bool {
+    !so_chapa && u.faces_usinadas.contains(&Face::Verso)
+}
+
+/// As faces que saem, pelas marcadas. Nenhuma marcada: o DXF sai só com o contorno da peça.
+fn nota_das_faces(u: &ConfigUsinagem) -> String {
+    if Face::TODAS.iter().all(|f| !u.faces_usinadas.contains(f)) {
+        return "Nenhuma face marcada: o DXF sai só com o contorno da peça.".to_owned();
+    }
+    let mut t = "Furo, rasgo e rebaixo em face desmarcada ficam fora do DXF e do G-code: viram operação de bancada, com aviso na conferência (FB006).".to_owned();
+    if !u.faces_usinadas.contains(&Face::Principal) {
+        t.push_str(" Sem a face principal, o recorte também não sai (FB013), e o DXF por chapa e o G-code não valem.");
+    }
+    if !u.faces_usinadas.contains(&Face::Verso) {
+        t.push_str(" Sem o verso, o arquivo do verso não sai.");
+    }
+    t
+}
+
+/// O furo de borda: sem borda marcada, ligá-lo não tira furo nenhum, e a nota diz o que falta.
+fn nota_do_furo_de_borda(e: &EdicaoPerfil, u: &ConfigUsinagem) -> String {
+    if !e.furo_de_borda {
+        "O furo de borda fica fora do DXF: vira operação de bancada, com aviso na conferência (FB006).".to_owned()
+    } else if !u.faces_usinadas.iter().any(|f| f.borda().is_some()) {
+        "Falta marcar em \"Bordas usinadas\" a borda que a máquina fura: sem ela, nenhum furo de borda sai.".to_owned()
+    } else {
+        "O furo de borda sai no DXF por peça, nas bordas marcadas. O DXF por chapa e o G-code não o levam.".to_owned()
+    }
+}
+
+/// A virada do verso. Sem o verso marcado, ou só com o DXF por chapa, ela não vale, e a nota diz.
+fn nota_da_virada(e: &EdicaoPerfil, u: &ConfigUsinagem) -> String {
+    if !u.faces_usinadas.contains(&Face::Verso) {
+        "Só vale para o verso, que está desmarcado em \"Faces usinadas\".".to_owned()
+    } else if !e.dxf && e.chapas {
+        "Só vale no DXF por peça, que está desligado.".to_owned()
+    } else {
+        match u.virar_em_torno_de {
+            LadoDaPeca::Largura => "A peça vira como a página de um livro: no arquivo do verso, a posição no comprimento se conta da outra ponta.".to_owned(),
+            LadoDaPeca::Comprimento => "A peça vira em torno do comprimento: no arquivo do verso, a posição na largura se conta da outra ponta.".to_owned(),
+        }
+    }
+}
+
 /// Faz furo de borda quando a máquina o aceita e o perfil usina alguma borda: as mesmas duas
-/// condições de `decidir` (em `fabricacao::plano_dxf`).
-fn faz_furo_de_borda(u: &ConfigUsinagem) -> bool {
+/// condições de `decidir` (em `fabricacao::plano_dxf`). Também usada pela troca que pede a peça de teste.
+pub(crate) fn faz_furo_de_borda(u: &ConfigUsinagem) -> bool {
     u.aceita_furo_de_borda && u.faces_usinadas.iter().any(|f| f.borda().is_some())
 }
 
@@ -164,7 +225,8 @@ fn rotulo_da_camada(campo: &str) -> &'static str {
 /// quando há, e as variáveis que ela aceita.
 fn nota_da_camada(campo: &str, e: &EdicaoPerfil, u: &ConfigUsinagem, versao: VersaoDxf) -> String {
     let mut t = o_que_e_a_camada(campo, e, u);
-    if let Some(exemplo) = exemplo_da_camada(campo, modelo_da_camada(e, campo), versao, u) {
+    let verso = verso_conta(u, !e.dxf && e.chapas);
+    if let Some(exemplo) = exemplo_da_camada(campo, modelo_da_camada(e, campo), versao, u, verso) {
         t.push_str(&format!(" Ex.: {exemplo}."));
     }
     let aceitas: Vec<String> = variaveis_da_camada(campo)
@@ -188,9 +250,26 @@ fn o_que_e_a_camada(campo: &str, e: &EdicaoPerfil, u: &ConfigUsinagem) -> String
             texto.to_owned()
         }
     };
+    let principal = u.faces_usinadas.contains(&Face::Principal);
+    let verso = verso_conta(u, so_chapa);
     match campo {
-        "furo_face" => "Círculo de cada furo das faces principal e verso.".to_owned(),
-        "furo_escareado" => "Furo escareado, de face ou de borda, separado dos outros.".to_owned(),
+        // Só as faces que saem entram no texto.
+        "furo_face" => match (principal, verso) {
+            (true, true) => "Círculo de cada furo das faces principal e verso.",
+            (true, false) => "Círculo de cada furo da face principal.",
+            (false, true) => "Círculo de cada furo da face do verso.",
+            (false, false) => "Círculo de cada furo de face. As faces principal e verso estão desmarcadas: a camada não sai.",
+        }
+        .to_owned(),
+        "furo_escareado" => {
+            if so_chapa {
+                "Furo escareado da face principal, separado dos outros.".to_owned()
+            } else if faz_furo_de_borda(u) {
+                "Furo escareado, de face ou de borda, separado dos outros.".to_owned()
+            } else {
+                "Furo escareado de face, separado dos outros.".to_owned()
+            }
+        }
         "furo_borda" => {
             let mut t =
                 "Linha do furo de borda, da borda até o fundo, com a altura no Z.".to_owned();
@@ -213,11 +292,13 @@ fn o_que_e_a_camada(campo: &str, e: &EdicaoPerfil, u: &ConfigUsinagem) -> String
 
 /// Um nome de camada de exemplo, com os valores de uma peça de referência. Não sai quando o
 /// modelo não passa na validação desta versão, ou usa uma variável que esta camada não tem.
+/// `verso`: o verso sai, então o rasgo de exemplo é o do verso; senão, o da principal.
 fn exemplo_da_camada(
     campo: &str,
     modelo: &str,
     versao: VersaoDxf,
     u: &ConfigUsinagem,
+    verso: bool,
 ) -> Option<String> {
     validar_modelo_de_camada(modelo, versao).ok()?;
     let aceitas = variaveis_da_camada(campo);
@@ -255,7 +336,7 @@ fn exemplo_da_camada(
         "rasgo" => Variaveis {
             largura: mm(6),
             profundidade: mm(8),
-            face: Some(Face::Verso),
+            face: Some(if verso { Face::Verso } else { Face::Principal }),
             ferramenta: texto(match u.rasgo {
                 FerramentaRasgo::Serra => "SERRA",
                 FerramentaRasgo::Fresa => "FRESA",
@@ -288,6 +369,9 @@ fn nomes_no_modelo(modelo: &str) -> Vec<&str> {
         .filter_map(|resto| resto.split_once('}').map(|(nome, _)| nome))
         .collect()
 }
+
+/// O que faz duas camadas repetirem: o nome, o que `{ferramenta}` põe nele e o que `{face}` põe.
+type ChaveDaCamada<'a> = (&'a str, &'static str, &'static str);
 
 /// Os avisos das camadas, uma linha por item que vale. Só com DXF (por peça ou por chapa). Não
 /// impedem salvar nem exportar: há máquina que tem a profundidade cadastrada nela.
@@ -330,9 +414,11 @@ fn aviso_das_camadas(u: &ConfigUsinagem, e: &EdicaoPerfil) -> String {
         );
     }
 
-    // Nomes iguais (exatos, como digitados) agrupados na ordem da primeira camada. A de furo de
-    // borda só entra se ela sai; nome vazio não conta.
-    let mut grupos: Vec<(&str, Vec<&str>)> = Vec::new();
+    // Camadas que saem com o mesmo nome agrupadas na ordem da primeira. A chave é o nome mais o que
+    // `{ferramenta}` e `{face}` põem nele: duas camadas só se repetem se o nome sai igual nas duas.
+    // A de furo de borda só entra se ela sai; nome vazio não conta.
+    let escareado = modelo_da_camada(e, "furo_escareado");
+    let mut grupos: Vec<(ChaveDaCamada, Vec<&str>)> = Vec::new();
     for (campo, rotulo) in CAMADAS {
         if campo == "furo_borda" && !borda_sai {
             continue;
@@ -341,9 +427,14 @@ fn aviso_das_camadas(u: &ConfigUsinagem, e: &EdicaoPerfil) -> String {
         if nome.is_empty() {
             continue;
         }
-        match grupos.iter_mut().find(|(n, _)| *n == nome) {
+        let chave = (
+            nome,
+            ferramenta_da_camada(campo, nome, u),
+            lugar_da_camada(campo, nome, escareado),
+        );
+        match grupos.iter_mut().find(|(k, _)| *k == chave) {
             Some((_, rotulos)) => rotulos.push(rotulo),
-            None => grupos.push((nome, vec![rotulo])),
+            None => grupos.push((chave, vec![rotulo])),
         }
     }
     let repetidos: Vec<String> = grupos
@@ -359,6 +450,34 @@ fn aviso_das_camadas(u: &ConfigUsinagem, e: &EdicaoPerfil) -> String {
     }
 
     linhas.join("\n")
+}
+
+/// O que `{ferramenta}` põe no nome da camada `campo`: vazio se o nome não tem a variável.
+fn ferramenta_da_camada(campo: &str, nome: &str, u: &ConfigUsinagem) -> &'static str {
+    if !nome.contains("{ferramenta}") {
+        return "";
+    }
+    match campo {
+        "furo_face" | "furo_escareado" | "furo_borda" => "BROCA",
+        "rasgo" => match u.rasgo {
+            FerramentaRasgo::Serra => "SERRA",
+            FerramentaRasgo::Fresa => "FRESA",
+        },
+        _ => "FRESA",
+    }
+}
+
+/// O que `{face}` põe no nome da camada `campo`: a borda no furo de borda, a face nas outras. Se o
+/// furo escareado tem o mesmo nome, ele sai em qualquer face, e então o lugar não separa nada.
+fn lugar_da_camada(campo: &str, nome: &str, escareado: &str) -> &'static str {
+    if !nome.contains("{face}") || nome == escareado {
+        return "";
+    }
+    if campo == "furo_borda" {
+        "borda"
+    } else {
+        "face"
+    }
 }
 
 /// As bordas do zero, `(face principal, verso)`, para cada canto. O verso sai com a peça virada
@@ -392,7 +511,7 @@ mod testes {
     };
 
     use super::notas_do_dxf;
-    use crate::exportacao_ui::{TelaDeExportacao, edicao_do_perfil};
+    use crate::exportacao_ui::{TelaDeExportacao, edicao_do_perfil, opcoes_de_sistema};
     use crate::{EdicaoPerfil, NotasDoDxf};
 
     const DATA: &str = "2026-12-24";
@@ -1131,7 +1250,7 @@ mod testes {
         );
         assert_eq!(
             n.cam_furo_escareado.as_str(),
-            "Furo escareado, de face ou de borda, separado dos outros. Ex.: ESCAREADO_D5_P18. Aceita {diametro}, {profundidade}, {face}, {ferramenta}, {passante}."
+            "Furo escareado de face, separado dos outros. Ex.: ESCAREADO_D5_P18. Aceita {diametro}, {profundidade}, {face}, {ferramenta}, {passante}."
         );
         assert_eq!(
             n.cam_furo_borda.as_str(),
@@ -1312,6 +1431,294 @@ mod testes {
             .aviso_camadas
             .as_str(),
             ""
+        );
+    }
+
+    #[test]
+    fn mesmo_nome_so_quando_o_nome_sai_igual() {
+        let t = tela_com(|_| {});
+        // `{ferramenta}` põe BROCA nos furos e FRESA ou SERRA no rasgo: com fresa, rasgo e rebaixo
+        // saem com o mesmo nome; com serra, não.
+        let ferramenta = "{ferramenta}_P{profundidade}";
+        let n = notas_de(&t, |e| {
+            e.cam_furo_face = ferramenta.into();
+            e.cam_rasgo = ferramenta.into();
+        });
+        assert!(
+            !n.aviso_camadas.contains("Mesmo nome"),
+            "{}",
+            n.aviso_camadas
+        );
+        let n = notas_de(&t, |e| {
+            e.cam_rasgo = ferramenta.into();
+            e.cam_rebaixo = ferramenta.into();
+        });
+        assert!(
+            n.aviso_camadas.contains(
+                "Mesmo nome para Rasgo, Rebaixo: pela camada, a máquina não distingue uma operação da outra."
+            ),
+            "{}",
+            n.aviso_camadas
+        );
+        let serra = tela_com(|p| p.usinagem.rasgo = FerramentaRasgo::Serra);
+        let n = notas_de(&serra, |e| {
+            e.cam_rasgo = ferramenta.into();
+            e.cam_rebaixo = ferramenta.into();
+        });
+        assert!(
+            !n.aviso_camadas.contains("Mesmo nome"),
+            "{}",
+            n.aviso_camadas
+        );
+
+        // `{face}` põe a borda no furo de borda e a face nas outras: o mesmo nome não repete.
+        // O furo escareado, com o mesmo nome, sai em qualquer face: aí repete com os três.
+        let com_borda = tela_com(|p| {
+            p.usinagem.aceita_furo_de_borda = true;
+            p.usinagem.faces_usinadas.push(Face::C1);
+        });
+        let igual = "FURO_{face}_D{diametro}_P{profundidade}";
+        let n = notas_de(&com_borda, |e| {
+            e.cam_furo_face = igual.into();
+            e.cam_furo_borda = igual.into();
+        });
+        assert!(
+            !n.aviso_camadas.contains("Mesmo nome"),
+            "{}",
+            n.aviso_camadas
+        );
+        let n = notas_de(&com_borda, |e| {
+            e.cam_furo_face = igual.into();
+            e.cam_furo_escareado = igual.into();
+            e.cam_furo_borda = igual.into();
+        });
+        assert!(
+            n.aviso_camadas.contains(
+                "Mesmo nome para Furo de face, Furo escareado, Furo de borda: pela camada, a máquina não distingue uma operação da outra."
+            ),
+            "{}",
+            n.aviso_camadas
+        );
+
+        // Prova que faltava: só com o DXF por chapa, a borda não sai, e o nome dela não entra no aviso.
+        let n = notas_de(&com_borda, |e| {
+            e.dxf = false;
+            e.chapas = true;
+            e.cam_furo_face = igual.into();
+            e.cam_furo_borda = igual.into();
+        });
+        assert!(
+            !n.aviso_camadas.contains("Mesmo nome"),
+            "{}",
+            n.aviso_camadas
+        );
+        let n = notas_de(&com_borda, |e| {
+            e.dxf = false;
+            e.chapas = true;
+            e.cam_furo_borda = "FURO_BORDA_P{profundidade}".into();
+        });
+        assert!(
+            !n.aviso_camadas.contains("Sem {diametro}"),
+            "{}",
+            n.aviso_camadas
+        );
+
+        // Laço: nenhum perfil de fábrica tem aviso de camada.
+        for p in fabricacao::perfis_de_fabrica() {
+            let sistemas =
+                opcoes_de_sistema(&[], p.identificacao.sistema_codigo_externo.as_deref());
+            let e = edicao_do_perfil(&p, &sistemas);
+            let aviso = notas_do_dxf(&p, &e).aviso_camadas;
+            assert!(aviso.is_empty(), "{}: {aviso}", p.identificacao.nome);
+        }
+    }
+
+    #[test]
+    fn notas_seguem_as_faces_usinadas() {
+        let t = tela_com(|_| {});
+        // Furo de face: só as faces que saem entram no texto.
+        let furo = |e: &mut EdicaoPerfil| e.face_verso = false;
+        assert!(
+            notas_de(&t, furo)
+                .cam_furo_face
+                .starts_with("Círculo de cada furo da face principal. Ex.:")
+        );
+        assert!(
+            notas_de(&t, |e| e.face_principal = false)
+                .cam_furo_face
+                .starts_with("Círculo de cada furo da face do verso. Ex.:")
+        );
+        assert!(
+            notas_de(&t, |e| {
+                e.face_principal = false;
+                e.face_verso = false;
+            })
+            .cam_furo_face
+            .starts_with(
+                "Círculo de cada furo de face. As faces principal e verso estão desmarcadas: a camada não sai. Ex.:"
+            )
+        );
+        // Furo escareado: a frase depende de ser só a chapa e de haver furo de borda.
+        let so_chapa = notas_de(&t, |e| {
+            e.dxf = false;
+            e.chapas = true;
+        });
+        assert!(
+            so_chapa
+                .cam_furo_escareado
+                .starts_with("Furo escareado da face principal, separado dos outros.")
+        );
+        let com_borda = tela_com(|p| {
+            p.usinagem.aceita_furo_de_borda = true;
+            p.usinagem.faces_usinadas.push(Face::C1);
+        });
+        assert!(
+            notas_de(&com_borda, |_| {})
+                .cam_furo_escareado
+                .starts_with("Furo escareado, de face ou de borda, separado dos outros.")
+        );
+        assert!(
+            notas_de(&t, |_| {})
+                .cam_furo_escareado
+                .starts_with("Furo escareado de face, separado dos outros.")
+        );
+        // Exemplo do rasgo: é do verso só quando o verso sai.
+        let rasgo = "RASGO_{face}_P{profundidade}";
+        assert!(
+            notas_de(&t, |e| e.cam_rasgo = rasgo.into())
+                .cam_rasgo
+                .contains("Ex.: RASGO_VERSO_P8.")
+        );
+        assert!(
+            notas_de(&t, |e| {
+                e.cam_rasgo = rasgo.into();
+                e.face_verso = false;
+            })
+            .cam_rasgo
+            .contains("Ex.: RASGO_PRINCIPAL_P8.")
+        );
+        assert!(
+            notas_de(&t, |e| {
+                e.cam_rasgo = rasgo.into();
+                e.dxf = false;
+                e.chapas = true;
+            })
+            .cam_rasgo
+            .contains("Ex.: RASGO_PRINCIPAL_P8.")
+        );
+        // Canto: sem o verso, a frase do arquivo do verso não sai.
+        let sem_verso = notas_de(&t, |e| e.face_verso = false).canto;
+        assert_eq!(
+            sem_verso.as_str(),
+            "Na face principal, o zero fica no canto das bordas L1 e C1."
+        );
+        assert!(!sem_verso.contains("verso"), "{sem_verso}");
+    }
+
+    #[test]
+    fn notas_da_usinagem_dizem_o_que_muda() {
+        const FACES: &str = "Furo, rasgo e rebaixo em face desmarcada ficam fora do DXF e do G-code: viram operação de bancada, com aviso na conferência (FB006).";
+        let t = tela_com(|_| {});
+        // Rasgo: a nota da ferramenta, e o nome da camada de rasgo com serra.
+        assert_eq!(
+            notas_de(&t, |_| {}).rasgo_com.as_str(),
+            "O rasgo sai como um retângulo com a largura dele."
+        );
+        let serra = notas_de(&t, |e| e.rasgo_com = 1);
+        assert_eq!(
+            serra.rasgo_com.as_str(),
+            "O rasgo sai como uma linha no meio dele: a largura só vai no nome da camada. Não vale com o DXF por chapa nem com o G-code."
+        );
+        assert!(serra.cam_rasgo.starts_with("Linha do meio do rasgo."));
+
+        // Faces: de cada caso, o texto inteiro, com as duas somas juntas.
+        assert_eq!(notas_de(&t, |_| {}).faces.as_str(), FACES);
+        let sem_principal = notas_de(&t, |e| e.face_principal = false);
+        assert_eq!(
+            sem_principal.faces.as_str(),
+            format!("{FACES} Sem a face principal, o recorte também não sai (FB013), e o DXF por chapa e o G-code não valem.").as_str()
+        );
+        let sem_verso = notas_de(&t, |e| e.face_verso = false);
+        assert_eq!(
+            sem_verso.faces.as_str(),
+            format!("{FACES} Sem o verso, o arquivo do verso não sai.").as_str()
+        );
+        let sem_as_duas = notas_de(&t, |e| {
+            e.face_principal = false;
+            e.face_verso = false;
+            e.face_c1 = true;
+        });
+        assert_eq!(
+            sem_as_duas.faces.as_str(),
+            format!("{FACES} Sem a face principal, o recorte também não sai (FB013), e o DXF por chapa e o G-code não valem. Sem o verso, o arquivo do verso não sai.").as_str()
+        );
+        // Nenhuma das seis marcada: a nota é só esta frase, sem as somas.
+        let nenhuma = notas_de(&t, |e| {
+            e.face_principal = false;
+            e.face_verso = false;
+        });
+        assert_eq!(
+            nenhuma.faces.as_str(),
+            "Nenhuma face marcada: o DXF sai só com o contorno da peça."
+        );
+
+        // Furo de borda: desligado, ligado sem borda, e ligado com borda marcada.
+        assert_eq!(
+            notas_de(&t, |_| {}).furo_de_borda.as_str(),
+            "O furo de borda fica fora do DXF: vira operação de bancada, com aviso na conferência (FB006)."
+        );
+        assert_eq!(
+            notas_de(&t, |e| e.furo_de_borda = true)
+                .furo_de_borda
+                .as_str(),
+            "Falta marcar em \"Bordas usinadas\" a borda que a máquina fura: sem ela, nenhum furo de borda sai."
+        );
+        assert_eq!(
+            notas_de(&t, |e| {
+                e.furo_de_borda = true;
+                e.face_c1 = true;
+            })
+            .furo_de_borda
+            .as_str(),
+            "O furo de borda sai no DXF por peça, nas bordas marcadas. O DXF por chapa e o G-code não o levam."
+        );
+
+        // Virada: verso desmarcado, só a chapa, e as duas posições.
+        assert_eq!(
+            notas_de(&t, |e| {
+                e.face_verso = false;
+                e.virar = 1;
+            })
+            .virar
+            .as_str(),
+            "Só vale para o verso, que está desmarcado em \"Faces usinadas\"."
+        );
+        assert_eq!(
+            notas_de(&t, |e| {
+                e.dxf = false;
+                e.chapas = true;
+                e.virar = 1;
+            })
+            .virar
+            .as_str(),
+            "Só vale no DXF por peça, que está desligado."
+        );
+        assert_eq!(
+            notas_de(&t, |e| e.virar = 0).virar.as_str(),
+            "A peça vira como a página de um livro: no arquivo do verso, a posição no comprimento se conta da outra ponta."
+        );
+        let em_torno_do_comprimento = notas_de(&t, |e| e.virar = 1);
+        assert_eq!(
+            em_torno_do_comprimento.virar.as_str(),
+            "A peça vira em torno do comprimento: no arquivo do verso, a posição na largura se conta da outra ponta."
+        );
+        // Com a virada, o canto do verso sai na outra borda (canto 0, virada em torno do comprimento).
+        assert!(
+            em_torno_do_comprimento
+                .canto
+                .contains("ele fica no canto das bordas L1 e C2"),
+            "{}",
+            em_torno_do_comprimento.canto
         );
     }
 

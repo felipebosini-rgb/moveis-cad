@@ -123,6 +123,10 @@ export struct NotasDoDxf {
     cam-recorte: string,
     cam-contorno: string,
     aviso-camadas: string,
+    rasgo-com: string,
+    faces: string,
+    furo-de-borda: string,
+    virar: string,
 }
 
 // Uma ferramenta do resumo da importação, já em texto.
@@ -392,6 +396,17 @@ component LinhaDeOpcao inherits HorizontalLayout {
     Text { text: root.nota; horizontal-stretch: 1; min-width: 0px; font-size: 12px; color: Paleta.rotulo; wrap: word-wrap; vertical-alignment: center; }
 }
 
+// Uma camada do DXF: o campo é mais largo que o das outras opções, para o modelo inteiro caber.
+component LinhaDeCamada inherits HorizontalLayout {
+    in property <string> rotulo;
+    in property <string> nota;
+    in-out property <string> modelo;
+    spacing: 8px;
+    Text { text: root.rotulo; width: 190px; font-size: 14px; color: Paleta.texto-suave; vertical-alignment: center; }
+    LineEdit { text <=> root.modelo; width: 390px; font-size: 14px; enabled: !Exportacao.perfil-de-fabrica; }
+    Text { text: root.nota; horizontal-stretch: 1; min-width: 0px; font-size: 12px; color: Paleta.rotulo; wrap: word-wrap; vertical-alignment: center; }
+}
+
 // A aba DXF e furação: a origem, a unidade e as camadas do DXF de fabricação. Cada opção diz ao lado o
 // que muda no arquivo (ver `notas_do_dxf`). Brocas e profundidade só travam a saída: não mudam o desenho.
 component OpcoesDoDxf inherits VerticalLayout {
@@ -408,17 +423,18 @@ component OpcoesDoDxf inherits VerticalLayout {
         HorizontalLayout {
             spacing: 8px;
             alignment: start;
-            Text {
-                text: Exportacao.ed.versao-dxf == 1 ? "R2000" : "R12";
-                font-size: 14px;
-                color: Paleta.texto;
-                vertical-alignment: center;
-            }
+            // O botão vem antes do texto, para não cair debaixo da aba num clique duplo.
             if Exportacao.ed.versao-dxf == 1: Botao {
                 texto: "Usar R12";
                 altura: 30px;
                 habilitado: !Exportacao.perfil-de-fabrica;
                 clicado => { Exportacao.ed.versao-dxf = 0; }
+            }
+            Text {
+                text: Exportacao.ed.versao-dxf == 1 ? "R2000" : "R12";
+                font-size: 14px;
+                color: Paleta.texto;
+                vertical-alignment: center;
             }
         }
     }
@@ -463,6 +479,51 @@ component OpcoesDoDxf inherits VerticalLayout {
         }
     }
     LinhaDeOpcao {
+        rotulo: "Ferramenta do rasgo";
+        nota: Exportacao.ed-notas-dxf.rasgo-com;
+        ComboBox {
+            model: ["Fresa", "Serra"];
+            current-index <=> Exportacao.ed.rasgo-com;
+            width: 270px;
+            enabled: !Exportacao.perfil-de-fabrica;
+        }
+    }
+    LinhaDeOpcao {
+        rotulo: "Faces usinadas";
+        nota: Exportacao.ed-notas-dxf.faces;
+        HorizontalLayout {
+            spacing: 12px;
+            CheckBox { text: "Principal"; checked <=> Exportacao.ed.face-principal; enabled: !Exportacao.perfil-de-fabrica; }
+            CheckBox { text: "Verso"; checked <=> Exportacao.ed.face-verso; enabled: !Exportacao.perfil-de-fabrica; }
+        }
+    }
+    LinhaDeOpcao {
+        rotulo: "Bordas usinadas";
+        nota: "C1 e C2 correm no comprimento; L1 e L2, na largura.";
+        HorizontalLayout {
+            spacing: 8px;
+            CheckBox { text: "C1"; checked <=> Exportacao.ed.face-c1; enabled: !Exportacao.perfil-de-fabrica; }
+            CheckBox { text: "C2"; checked <=> Exportacao.ed.face-c2; enabled: !Exportacao.perfil-de-fabrica; }
+            CheckBox { text: "L1"; checked <=> Exportacao.ed.face-l1; enabled: !Exportacao.perfil-de-fabrica; }
+            CheckBox { text: "L2"; checked <=> Exportacao.ed.face-l2; enabled: !Exportacao.perfil-de-fabrica; }
+        }
+    }
+    LinhaDeOpcao {
+        rotulo: "Furo de borda";
+        nota: Exportacao.ed-notas-dxf.furo-de-borda;
+        CheckBox { text: "A máquina faz furo de borda"; checked <=> Exportacao.ed.furo-de-borda; enabled: !Exportacao.perfil-de-fabrica; }
+    }
+    LinhaDeOpcao {
+        rotulo: "Virar para o verso";
+        nota: Exportacao.ed-notas-dxf.virar;
+        ComboBox {
+            model: ["Em torno da largura", "Em torno do comprimento"];
+            current-index <=> Exportacao.ed.virar;
+            width: 270px;
+            enabled: !Exportacao.perfil-de-fabrica;
+        }
+    }
+    LinhaDeOpcao {
         rotulo: "Brocas (mm)";
         nota: "Não muda o desenho. Com a lista preenchida (5; 8; 35), furo de outro diâmetro vira erro: DXF, G-code e furos da etiqueta não saem (FB004). Vazio: vale qualquer diâmetro.";
         LineEdit {
@@ -494,49 +555,21 @@ component OpcoesDoDxf inherits VerticalLayout {
         color: Paleta.rotulo;
         wrap: word-wrap;
     }
-    LinhaDeOpcao {
-        rotulo: "Furo de face";
-        nota: Exportacao.ed-notas-dxf.cam-furo-face;
-        LineEdit { text <=> Exportacao.ed.cam-furo-face; width: 270px; font-size: 14px; enabled: !Exportacao.perfil-de-fabrica; }
-    }
-    LinhaDeOpcao {
-        rotulo: "Furo escareado";
-        nota: Exportacao.ed-notas-dxf.cam-furo-escareado;
-        LineEdit { text <=> Exportacao.ed.cam-furo-escareado; width: 270px; font-size: 14px; enabled: !Exportacao.perfil-de-fabrica; }
-    }
-    LinhaDeOpcao {
-        rotulo: "Furo de borda";
-        nota: Exportacao.ed-notas-dxf.cam-furo-borda;
-        LineEdit { text <=> Exportacao.ed.cam-furo-borda; width: 270px; font-size: 14px; enabled: !Exportacao.perfil-de-fabrica; }
-    }
-    LinhaDeOpcao {
-        rotulo: "Rasgo";
-        nota: Exportacao.ed-notas-dxf.cam-rasgo;
-        LineEdit { text <=> Exportacao.ed.cam-rasgo; width: 270px; font-size: 14px; enabled: !Exportacao.perfil-de-fabrica; }
-    }
-    LinhaDeOpcao {
-        rotulo: "Rebaixo";
-        nota: Exportacao.ed-notas-dxf.cam-rebaixo;
-        LineEdit { text <=> Exportacao.ed.cam-rebaixo; width: 270px; font-size: 14px; enabled: !Exportacao.perfil-de-fabrica; }
-    }
-    LinhaDeOpcao {
-        rotulo: "Recorte";
-        nota: Exportacao.ed-notas-dxf.cam-recorte;
-        LineEdit { text <=> Exportacao.ed.cam-recorte; width: 270px; font-size: 14px; enabled: !Exportacao.perfil-de-fabrica; }
-    }
-    LinhaDeOpcao {
-        rotulo: "Contorno";
-        nota: Exportacao.ed-notas-dxf.cam-contorno;
-        LineEdit { text <=> Exportacao.ed.cam-contorno; width: 270px; font-size: 14px; enabled: !Exportacao.perfil-de-fabrica; }
-    }
     if Exportacao.ed-notas-dxf.aviso-camadas != "": Text {
         text: Exportacao.ed-notas-dxf.aviso-camadas;
         font-size: 13px;
         color: Paleta.ambar-texto;
         wrap: word-wrap;
     }
+    LinhaDeCamada { rotulo: "Furo de face"; nota: Exportacao.ed-notas-dxf.cam-furo-face; modelo <=> Exportacao.ed.cam-furo-face; }
+    LinhaDeCamada { rotulo: "Furo escareado"; nota: Exportacao.ed-notas-dxf.cam-furo-escareado; modelo <=> Exportacao.ed.cam-furo-escareado; }
+    LinhaDeCamada { rotulo: "Furo de borda"; nota: Exportacao.ed-notas-dxf.cam-furo-borda; modelo <=> Exportacao.ed.cam-furo-borda; }
+    LinhaDeCamada { rotulo: "Rasgo"; nota: Exportacao.ed-notas-dxf.cam-rasgo; modelo <=> Exportacao.ed.cam-rasgo; }
+    LinhaDeCamada { rotulo: "Rebaixo"; nota: Exportacao.ed-notas-dxf.cam-rebaixo; modelo <=> Exportacao.ed.cam-rebaixo; }
+    LinhaDeCamada { rotulo: "Recorte"; nota: Exportacao.ed-notas-dxf.cam-recorte; modelo <=> Exportacao.ed.cam-recorte; }
+    LinhaDeCamada { rotulo: "Contorno"; nota: Exportacao.ed-notas-dxf.cam-contorno; modelo <=> Exportacao.ed.cam-contorno; }
     Text {
-        text: "Rasgo de serra ou fresa, faces usinadas, furo de borda, eixo de virar o verso, arquivo por peça ou grupo, contorno no verso e alívio de canto ficam no arquivo JSON do perfil, na pasta de perfis da empresa.";
+        text: "Arquivo por peça ou grupo, contorno no verso e alívio de canto ficam no arquivo JSON do perfil, na pasta de perfis da empresa.";
         font-size: 12px;
         color: Paleta.rotulo;
         wrap: word-wrap;

@@ -36,6 +36,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::arquivo_ui::Ctx;
 use crate::catalogo_ui::data_para_tela;
+use crate::perfil_dxf_ui::faz_furo_de_borda;
 use crate::{
     ColunaDoPerfil, EdicaoPerfil, Estado, Exportacao, Janela, LinhaDaPrevia, LinhaExportacao,
     NotasDoPerfil, caminho_ui, configuracao_disco, maquina_ui,
@@ -1003,9 +1004,10 @@ const AVISO_QUEDA_DA_MARCA: &str = "Ao salvar, a marca de teste no destino sai, 
 const AVISO_TESTE_NAO_MARCADO: &str =
     " O teste que você digitou não foi marcado: use \"Marcar como testado\".";
 
-/// Frase do aviso depois de marcar ou tirar a marca, quando a ciência dos avisos caiu.
+/// Frase do aviso quando a mudança não salva altera o desenho do DXF (ver `desenho_muda`).
 const AVISO_DESENHO_MUDOU: &str =
     " O DXF sai diferente: faça uma peça de teste na máquina antes de produzir.";
+/// Frase do aviso depois de marcar ou tirar a marca, quando a ciência dos avisos caiu.
 const AVISO_DAR_CIENCIA: &str = " Dê ciência dos avisos antes de exportar.";
 
 /// Soma uma frase a um aviso. Se o aviso não termina em `.`, `!` ou `?`, põe o ponto antes, para
@@ -1108,6 +1110,47 @@ pub struct TelaDeExportacao {
     pecas_da_previa: Option<((u64, u64), Vec<PecaFabricacao>)>,
 }
 
+/// Se a mudança de `antes` para `depois` muda o desenho do DXF. As saídas são as de `depois`. Conta
+/// o que vai ao arquivo, não o texto da tela: as faces valem como conjunto (a ordem não muda nada),
+/// e a virada só conta se o verso sai num dos dois lados. Com o DXF por chapa, só a unidade, as
+/// camadas e o rasgo valem (ver `dxf_da_chapa`, em `fabricacao::dxf`).
+fn desenho_muda(antes: &Perfil, depois: &Perfil) -> bool {
+    let (a, d) = (&antes.usinagem, &depois.usinagem);
+    let saidas = &depois.identificacao.saidas;
+    // O furo de borda só entra na conta se sai num dos dois lados: sem ele, a camada não vale.
+    let borda_sai = saidas.dxf && (faz_furo_de_borda(a) || faz_furo_de_borda(d));
+    let mut camadas_d = d.camadas.clone();
+    if !borda_sai {
+        camadas_d.furo_borda = a.camadas.furo_borda.clone();
+    }
+    let camadas_mudaram = a.camadas != camadas_d;
+    let faces_a = faces_que_valem(a);
+    let faces_d = faces_que_valem(d);
+    let verso_vale = faces_a.contains(&Face::Verso) || faces_d.contains(&Face::Verso);
+    let dxf = saidas.dxf
+        && (a.unidade != d.unidade
+            || a.momento != d.momento
+            || camadas_mudaram
+            || a.origem != d.origem
+            || a.rasgo != d.rasgo
+            || faces_a != faces_d
+            || (verso_vale && a.virar_em_torno_de != d.virar_em_torno_de));
+    let chapas = saidas.chapas && (a.unidade != d.unidade || camadas_mudaram || a.rasgo != d.rasgo);
+    dxf || chapas
+}
+
+/// As faces que valem no DXF: principal e verso, se marcadas; as bordas, só com o furo de borda.
+fn faces_que_valem(u: &ConfigUsinagem) -> Vec<Face> {
+    Face::TODAS
+        .iter()
+        .copied()
+        .filter(|f| match f.borda() {
+            None => u.faces_usinadas.contains(f),
+            Some(_) => u.aceita_furo_de_borda && u.faces_usinadas.contains(f),
+        })
+        .collect()
+}
+
 impl TelaDeExportacao {
     /// Começa no primeiro perfil do catálogo. `pasta` é onde os perfis da empresa são gravados
     /// (`None` = sem pasta de configuração: mudanças só valem nesta sessão).
@@ -1188,19 +1231,7 @@ impl TelaDeExportacao {
                 aviso.push_str(
                     "Mudanças não salvas: a conferência e a exportação usam o perfil salvo.",
                 );
-                // Unidade, momento, camadas e origem (esta só no DXF por peça) mudam o desenho:
-                // a máquina precisa de uma peça de teste. O DXF por chapa usa só a unidade e as
-                // camadas (`dxf_da_chapa`, em `fabricacao::dxf`).
-                let antes = &self.perfil().usinagem;
-                let depois = &novo.usinagem;
-                let desenho_muda = (novo.identificacao.saidas.dxf
-                    && (antes.unidade != depois.unidade
-                        || antes.momento != depois.momento
-                        || antes.camadas != depois.camadas
-                        || antes.origem != depois.origem))
-                    || (novo.identificacao.saidas.chapas
-                        && (antes.unidade != depois.unidade || antes.camadas != depois.camadas));
-                if desenho_muda {
+                if desenho_muda(self.perfil(), &novo) {
                     aviso.push_str(AVISO_DESENHO_MUDOU);
                 }
                 RetornoDaEdicao {
@@ -3096,16 +3127,44 @@ mod testes {
                 "cam_rasgo",
                 Box::new(|e| e.cam_rasgo = "RASGO_P{profundidade}".into()),
             ),
+            ("rasgo_com", Box::new(|e| e.rasgo_com = 1)),
+            ("face_verso", Box::new(|e| e.face_verso = false)),
+            ("virar", Box::new(|e| e.virar = 1)),
+            (
+                "furo de borda com face_c1",
+                Box::new(|e| {
+                    e.furo_de_borda = true;
+                    e.face_c1 = true;
+                }),
+            ),
+            (
+                "furo de borda, face_c1 e cam_furo_borda",
+                Box::new(|e| {
+                    e.furo_de_borda = true;
+                    e.face_c1 = true;
+                    e.cam_furo_borda = "BORDA_D{diametro}_P{profundidade}".into();
+                }),
+            ),
         ];
         for (nome, mudar) in &desenho {
             let aviso = aviso_com(mudar.as_ref());
             assert!(aviso.ends_with(PECA_DE_TESTE), "{nome}: {aviso}");
         }
-        // Brocas, profundidade e só o nome não mudam o desenho.
+        // Brocas, profundidade e só o nome não mudam o desenho. Nem o furo de borda sem borda
+        // marcada, nem a camada do furo de borda, nem a face de borda sem o furo: nada sai.
         let sem_desenho: Vec<(&str, Mudanca)> = vec![
             ("brocas", Box::new(|e| e.brocas = "8".into())),
             ("profundidade", Box::new(|e| e.profundidade = "15".into())),
             ("nome", Box::new(|e| e.nome = "Outra".into())),
+            (
+                "furo_de_borda sem borda",
+                Box::new(|e| e.furo_de_borda = true),
+            ),
+            (
+                "cam_furo_borda sozinha",
+                Box::new(|e| e.cam_furo_borda = "BORDA_D{diametro}_P{profundidade}".into()),
+            ),
+            ("face_c1 sem furo de borda", Box::new(|e| e.face_c1 = true)),
         ];
         for (nome, mudar) in &sem_desenho {
             let aviso = aviso_com(mudar.as_ref());
@@ -3119,7 +3178,8 @@ mod testes {
         assert!(!desligado.contains("peça de teste"), "{desligado}");
 
         // Só o DXF por chapa (perfil 3, com arranjo livre): a unidade e a camada pedem a peça de
-        // teste; o canto não, porque a chapa não usa a origem.
+        // teste; o canto não, porque a chapa não usa a origem; o furo de borda e a virada não,
+        // porque a chapa não os leva.
         let so_chapa = |mudar: &dyn Fn(&mut EdicaoPerfil)| {
             let mut t = tela_com_copia_de(3);
             let mut e = editar(&mut t);
@@ -3134,6 +3194,25 @@ mod testes {
         assert!(aviso_camada.ends_with(PECA_DE_TESTE), "{aviso_camada}");
         let aviso_canto = so_chapa(&|e| e.canto = 3);
         assert!(!aviso_canto.contains("peça de teste"), "{aviso_canto}");
+        let aviso_borda =
+            so_chapa(&|e| e.cam_furo_borda = "BORDA_D{diametro}_P{profundidade}".into());
+        assert!(!aviso_borda.contains("peça de teste"), "{aviso_borda}");
+        let aviso_virada = so_chapa(&|e| e.virar = 1);
+        assert!(!aviso_virada.contains("peça de teste"), "{aviso_virada}");
+
+        // Verso desmarcado no perfil salvo (o perfil é trocado antes, como a E-2 faz): a virada não
+        // vale nem antes nem depois, então não pede a peça de teste.
+        let mut t = tela_com_copia_de(1);
+        let mut salvo = t.perfil().clone();
+        salvo.usinagem.faces_usinadas.retain(|f| *f != Face::Verso);
+        t.trocar("Central", salvo).expect("troca");
+        let mut e = editar(&mut t);
+        e.virar = 1;
+        let aviso_virar_sem_verso = t.retorno_da_edicao(&e).aviso;
+        assert!(
+            !aviso_virar_sem_verso.contains("peça de teste"),
+            "{aviso_virar_sem_verso}"
+        );
     }
 
     #[test]

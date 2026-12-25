@@ -5,10 +5,13 @@
 //! **Entrada.** Duplo clique num modelo livre com a ferramenta Selecionar (`duplo_clique`). Entrar, escolher e
 //! sair não passam pelo histórico e não mudam a versão do projeto.
 //!
-//! **Escolha.** Um clique escolhe o alvo sob o cursor (ponta, aresta ou face; ver `escolha.rs`). Dois cliques
-//! seguidos levam também o que está ligado a ele; três, o que o núcleo liga. Ctrl soma, Shift alterna, Ctrl+Shift
-//! tira. Uma caixa de seleção (`selecionar_caixa_na_edicao`) escolhe pela regra de `selecao.rs`: da esquerda para a
-//! direita, o que está inteiro dentro; da direita para a esquerda, o que toca.
+//! **Escolha.** Um clique escolhe o alvo sob o cursor (ponta, aresta ou face; ver `escolha.rs`). Uma face escolhe a
+//! superfície inteira (`AlvosLivres::superficie`: as faces ligadas por aresta macia do mesmo grupo, como a lateral de
+//! um cilindro). Dois cliques seguidos numa face levam também as arestas de toda a superfície; três, o que o núcleo
+//! liga à face clicada. Ctrl soma, Shift alterna, Ctrl+Shift tira. Uma caixa de seleção (`selecionar_caixa_na_edicao`)
+//! escolhe pela regra de `selecao.rs`: da esquerda para a direita, o que está inteiro dentro; da direita para a
+//! esquerda, o que toca. Uma superfície entra inteira: da esquerda para a direita, só se toda ela está dentro (o que o
+//! corte retira não conta); da direita para a esquerda, basta uma face tocar.
 //!
 //! **Medidas.** A fita dentro do modo usa a inferência (`inferencia.rs`): o primeiro clique marca o ponto inicial,
 //! o segundo fecha a medida. A caixa de medidas do rodapé aceita um valor digitado, aplicado na direção travada
@@ -117,6 +120,9 @@ pub(crate) struct EdicaoLivre {
     /// A direção (unitária, no mundo) da reta que a Trena mede: a da aresta ou da linha-guia do primeiro clique. `None`
     /// quando a medida é de ponto. Só se lê por `Sessao::direcao_da_medida`, que confere a ferramenta e o ponto inicial.
     pub(crate) direcao_da_trena: Option<V3>,
+    /// A geometria (os alvos) em que a escolha foi completada pela superfície inteira por último. A sincronização roda a
+    /// cada movimento do mouse: só refaz essa conta quando a geometria mudou desde então.
+    superficies_completas_de: Option<Arc<AlvosLivres>>,
 }
 
 /// O que a captura depende, fora o cursor: a câmera, o corte, a posição do objeto, a vista, a geometria (os alvos) e
@@ -198,6 +204,7 @@ impl EdicaoLivre {
             transformar: Default::default(),
             arrasto_do_mover: false,
             direcao_da_trena: None,
+            superficies_completas_de: None,
         }
     }
 }
@@ -232,6 +239,36 @@ impl Pecas {
             escala: self.escala,
         }
     }
+}
+
+/// As arestas não macias que são lado (contorno ou furo) de alguma das faces dadas. Uma passada pelas arestas (o
+/// `ligados` por face refazia a varredura inteira a cada face).
+fn arestas_da_superficie(
+    alvos: &modelo_livre::AlvosLivres,
+    modelo: &modelo_livre::ModeloLivre,
+    faces: &[AlvoRef],
+) -> Vec<AlvoRef> {
+    let mut lados: BTreeSet<(Option<u32>, u32, u32)> = BTreeSet::new();
+    for alvo in faces {
+        let AlvoRef::Face(id) = alvo else { continue };
+        let (Some(af), Some(f)) = (alvos.face(*id), modelo.modelo().faces.get(id)) else {
+            continue;
+        };
+        for laco in std::iter::once(&f.outer).chain(f.holes.iter()) {
+            for i in 0..laco.len() {
+                let (x, y) = (laco[i], laco[(i + 1) % laco.len()]);
+                lados.insert((af.grupo, x.min(y), x.max(y)));
+            }
+        }
+    }
+    alvos
+        .arestas_escolheveis()
+        .filter(|a| {
+            let (x, y) = (a.vertices[0], a.vertices[1]);
+            lados.contains(&(a.grupo, x.min(y), x.max(y)))
+        })
+        .map(|a| AlvoRef::Aresta(a.id))
+        .collect()
 }
 
 fn dentro(p: (f64, f64), r: &Retangulo) -> bool {
@@ -826,8 +863,9 @@ impl Sessao {
         de_geometria(geometria).ok().map(|(m, _)| m)
     }
 
-    /// Um clique (com `contagem` cliques seguidos, de 1 a 3) no pixel `pos`, no modo. Um clique escolhe o alvo;
-    /// dois levam também o ligado a ele; três, o que o núcleo liga. Clique no vazio sem modificador limpa a escolha.
+    /// Um clique (com `contagem` cliques seguidos, de 1 a 3) no pixel `pos`, no modo. Um clique escolhe o alvo (numa
+    /// face, a superfície inteira: `alvos_do_clique`); dois levam também o ligado a ele (numa face, o de toda a
+    /// superfície); três, o que o núcleo liga à face clicada. Clique no vazio sem modificador limpa a escolha.
     /// Devolve `true` quando o clique foi em **outro** objeto: o modo saiu e o outro ficou selecionado (quem chama
     /// usa isso para contar um duplo clique seguinte, ver `duplo_clique`).
     pub fn clicar_na_edicao_livre(
@@ -851,14 +889,35 @@ impl Sessao {
         }
         match escolha::escolher(&pecas.contexto(), pos) {
             Escolha::Alvo(a) => {
-                // Uma aresta de círculo escolhe o círculo inteiro (B5): é o que o Delete vai apagar.
-                let mut grupo = super::desenho_livre::arestas_do_mesmo_circulo(&pecas.alvos, a);
+                // Uma face escolhe a superfície inteira; uma aresta de círculo, o círculo inteiro (B5). É o que o
+                // Delete vai apagar.
+                let mut grupo = super::desenho_livre::alvos_do_clique(&pecas.alvos, a);
                 if contagem >= 2
                     && let Some(modelo) = self.modelo_da_edicao()
-                    && let Some(ligados) = pecas.alvos.ligados(&modelo, a, contagem >= 3)
                 {
-                    grupo.extend(ligados.faces.into_iter().map(AlvoRef::Face));
-                    grupo.extend(ligados.arestas.into_iter().map(AlvoRef::Aresta));
+                    // Duplo clique numa face leva as arestas de toda a superfície, numa passada só; o triplo, o que a
+                    // face clicada liga, como antes. Aresta clicada: como antes; as faces que ela liga vêm com a
+                    // superfície inteira (o laço abaixo).
+                    if contagem == 2 && matches!(a, AlvoRef::Face(_)) {
+                        grupo.extend(arestas_da_superficie(&pecas.alvos, &modelo, &grupo));
+                    } else if let Some(ligados) = pecas.alvos.ligados(&modelo, a, contagem >= 3) {
+                        grupo.extend(ligados.faces.into_iter().map(AlvoRef::Face));
+                        grupo.extend(ligados.arestas.into_iter().map(AlvoRef::Aresta));
+                    }
+                    // Cada face do grupo traz a superfície dela; a superfície já trazida não se refaz.
+                    let mut vistas: BTreeSet<u32> = BTreeSet::new();
+                    for alvo in grupo.clone() {
+                        if let AlvoRef::Face(f) = alvo
+                            && !vistas.contains(&f)
+                        {
+                            for g in pecas.alvos.superficie(f) {
+                                vistas.insert(g);
+                                grupo.push(AlvoRef::Face(g));
+                            }
+                        }
+                    }
+                    grupo.sort_unstable();
+                    grupo.dedup();
                 }
                 self.aplicar_escolha(grupo, modo);
                 false
@@ -906,7 +965,9 @@ impl Sessao {
     }
 
     /// A caixa de seleção no modo, em pixels. Da esquerda para a direita (`fim.0 >= inicio.0`), pega o que está
-    /// inteiro dentro; da direita para a esquerda, pega o que toca. Pontas e arestas são testadas sem oclusão:
+    /// inteiro dentro; da direita para a esquerda, pega o que toca. Face de superfície curva entra com a superfície
+    /// inteira, pela mesma regra; o que o corte retira não conta (uma face que ele tira inteira não impede a entrada).
+    /// Pontas e arestas são testadas sem oclusão:
     /// a caixa pega também o que está escondido atrás de outra face (limite desta etapa). Faces e peças usam os
     /// triângulos (com furos).
     pub fn selecionar_caixa_na_edicao(
@@ -967,6 +1028,25 @@ impl Sessao {
             }
             polys
         };
+        // Faces: primeiro quais acertaram (a conta de sempre); depois a regra da superfície. Da esquerda para a
+        // direita, a superfície entra só se toda ela está dentro; da direita para a esquerda, uma face que toca basta
+        // e leva a superfície inteira. Cada superfície é montada uma vez, não uma por face.
+        // Faixa que o corte retira inteira: nenhum triângulo tem parte que fica. Não é "polys vazio", que também
+        // acontece com ponta atrás da câmera. Só a janela precisa: a regra de tocar não olha a superfície inteira.
+        let mut retiradas: BTreeSet<u32> = BTreeSet::new();
+        if janela {
+            for f in &pecas.alvos.faces {
+                let sem_parte = !f.triangulos.is_empty()
+                    && f.triangulos.iter().all(|tri| {
+                        let mundo = tri.map(|q| inferencia::mundo_de_metros(t, q));
+                        partes_que_ficam(mundo, &pecas.corte).is_empty()
+                    });
+                if sem_parte {
+                    retiradas.insert(f.id);
+                }
+            }
+        }
+        let mut acertadas: BTreeSet<u32> = BTreeSet::new();
         for f in &pecas.alvos.faces {
             let polys = partes_projetadas(&f.triangulos);
             let acertou = if janela {
@@ -975,7 +1055,26 @@ impl Sessao {
                 polys.iter().any(|poly| poligono_toca(poly, &r))
             };
             if acertou {
-                achados.push(AlvoRef::Face(f.id));
+                acertadas.insert(f.id);
+            }
+        }
+        let mut vistas: BTreeSet<u32> = BTreeSet::new();
+        for f in &pecas.alvos.faces {
+            if vistas.contains(&f.id) {
+                continue;
+            }
+            let superficie = pecas.alvos.superficie(f.id);
+            let entra = if janela {
+                superficie
+                    .iter()
+                    .all(|id| acertadas.contains(id) || retiradas.contains(id))
+                    && superficie.iter().any(|id| acertadas.contains(id))
+            } else {
+                superficie.iter().any(|id| acertadas.contains(id))
+            };
+            vistas.extend(superficie.iter().copied());
+            if entra {
+                achados.extend(superficie.into_iter().map(AlvoRef::Face));
             }
         }
         for i in &pecas.alvos.instancias {
@@ -1523,6 +1622,35 @@ impl Sessao {
             (true, Some(alvos)) => {
                 if let Some(e) = self.edicao_livre.as_mut() {
                     e.escolhidos.retain(|a| alvos.contem(*a));
+                    // Uma face que sobrou leva a superfície dela, como no clique: o desfazer e o refazer não deixam
+                    // uma faixa só. Esta função roda a cada movimento do mouse: a conta só se refaz quando a geometria
+                    // mudou (o `Arc` é outro), senão um cilindro de 360 lados custava a cada movimento.
+                    let ja_completada = e
+                        .superficies_completas_de
+                        .as_ref()
+                        .is_some_and(|a| Arc::ptr_eq(a, &alvos));
+                    if !ja_completada {
+                        let faces: Vec<u32> = e
+                            .escolhidos
+                            .iter()
+                            .filter_map(|a| match a {
+                                AlvoRef::Face(f) => Some(*f),
+                                _ => None,
+                            })
+                            .collect();
+                        // Uma superfície monta uma vez: as outras faces dela já estão em `vistas`.
+                        let mut vistas: BTreeSet<u32> = BTreeSet::new();
+                        for f in faces {
+                            if vistas.contains(&f) {
+                                continue;
+                            }
+                            for g in alvos.superficie(f) {
+                                vistas.insert(g);
+                                e.escolhidos.insert(AlvoRef::Face(g));
+                            }
+                        }
+                        e.superficies_completas_de = Some(Arc::clone(&alvos));
+                    }
                     // O puxar guarda a face e os limites da geometria em que foi pego: uma malha nova larga o estado.
                     if e.puxar
                         .alvos

@@ -139,6 +139,12 @@ pub fn info(ferramenta: Ferramenta, esquema: EsquemaMouse) -> InfoFerramenta {
             dica: "Clique no centro, clique na direção de onde o giro começa e clique na direção final, ou digite o ângulo em graus e tecle Enter. Positivo é anti-horário. As setas escolhem o eixo. Ctrl, apertado e solto sozinho, copia em vez de girar.",
             medida: "Ângulo",
         },
+        Ferramenta::Escala => InfoFerramenta {
+            id: "escala",
+            nome: "Escala",
+            dica: "Clique no ponto fixo, clique num ponto de referência e clique no tamanho, ou digite o fator (2) ou a medida (900mm) e tecle Enter. As setas escalam num eixo só. Ctrl, apertado e solto sozinho, copia em vez de escalar.",
+            medida: "Fator ou medida",
+        },
         Ferramenta::Borracha => InfoFerramenta {
             id: "borracha",
             nome: "Borracha",

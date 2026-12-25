@@ -758,7 +758,11 @@ impl Sessao {
     pub fn arrastar_puxar(&mut self, pos: (f64, f64), limiar_px: f64) {
         if !matches!(
             self.ferramenta,
-            Ferramenta::Puxar | Ferramenta::Offset | Ferramenta::Mover | Ferramenta::Girar
+            Ferramenta::Puxar
+                | Ferramenta::Offset
+                | Ferramenta::Mover
+                | Ferramenta::Girar
+                | Ferramenta::Escala
         ) || self.edicao_livre.is_none()
         {
             return;

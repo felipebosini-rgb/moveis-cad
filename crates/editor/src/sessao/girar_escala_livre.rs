@@ -389,6 +389,58 @@ impl Sessao {
     }
 }
 
+impl Sessao {
+    /// Um clique com Escala: a captura é a do cursor. (Passo 5: só o ponto fixo; a referência e o tamanho vêm no passo 6.)
+    pub(crate) fn clicar_escala(&mut self, pos: (f64, f64)) {
+        self.garantir_captura();
+        let captura = self.edicao_livre.as_ref().and_then(|e| e.captura);
+        self.clicar_escala_com(pos, captura);
+    }
+
+    /// O clique da Escala com a captura dada: sem pegada, pega o ponto fixo. Com pegada, ainda não faz nada.
+    pub(crate) fn clicar_escala_com(&mut self, pos: (f64, f64), captura: Option<Captura>) {
+        if !self.mover_tem_pegada() && self.pegar_o_alvo(pos, captura) {
+            self.atualizar_previa_da_escala();
+        }
+    }
+
+    /// O Enter da Escala. (Passo 5: nada ainda; o passo 6 põe a conta.)
+    pub(crate) fn enter_escala(&mut self) {
+        self.garantir_captura();
+    }
+
+    /// A prévia da Escala. (Passo 5: só zera a prévia sem pegada; o passo 6 põe a conta.)
+    pub(crate) fn atualizar_previa_da_escala(&mut self) {
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.desenho.previa.clear();
+            e.desenho.medidas = None;
+        }
+    }
+
+    /// O rodapé da Escala. (Passo 5: só o rodapé sem pegada; o passo 6 põe os outros.)
+    pub(crate) fn texto_do_passo_da_escala(&self) -> String {
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return String::new();
+        };
+        let copia = e.transformar.copia;
+        let texto = match e.transformar.pegada.as_deref() {
+            None if e.escolhidos.is_empty() && copia => {
+                "Copiar: clique no que quer copiar. O ponto do clique é o ponto fixo. Esc sai."
+                    .to_owned()
+            }
+            None if e.escolhidos.is_empty() => {
+                "Clique no que quer escalar: o ponto do clique é o ponto fixo. Esc sai.".to_owned()
+            }
+            None if copia => "Copiar: clique no ponto fixo da escala. Esc sai.".to_owned(),
+            None => "Clique no ponto fixo da escala. Esc sai.".to_owned(),
+            Some(_) => {
+                "Clique no ponto de referência. Setas escalam num eixo só. Esc cancela.".to_owned()
+            }
+        };
+        com_o_ctrl(&texto, copia, "escalar")
+    }
+}
+
 /// A linha do primeiro ponto até o cursor, enquanto o segundo não vem.
 fn linha_ate_o_cursor(
     t: &modelo::Transformacao,

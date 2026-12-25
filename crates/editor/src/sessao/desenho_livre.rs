@@ -502,6 +502,7 @@ impl Sessao {
                     | Ferramenta::Offset
                     | Ferramenta::Mover
                     | Ferramenta::Girar
+                    | Ferramenta::Escala
             )
         {
             return;
@@ -562,6 +563,7 @@ impl Sessao {
             Ferramenta::Offset => self.clicar_offset_com(pos, Some(captura)),
             Ferramenta::Mover => self.clicar_mover_com(pos, Some(captura)),
             Ferramenta::Girar => self.clicar_girar_com(pos, Some(captura)),
+            Ferramenta::Escala => self.clicar_escala_com(pos, Some(captura)),
             _ => {}
         }
     }
@@ -576,6 +578,7 @@ impl Sessao {
             Ferramenta::Offset => self.enter_offset(),
             Ferramenta::Mover => self.enter_mover(),
             Ferramenta::Girar => self.enter_girar(),
+            Ferramenta::Escala => self.enter_escala(),
             Ferramenta::Selecionar
             | Ferramenta::FitaMetrica
             | Ferramenta::Orbitar
@@ -1702,7 +1705,9 @@ impl Sessao {
             .is_some_and(|e| match ferramenta {
                 Ferramenta::Puxar => e.puxar.pegada.is_none(),
                 Ferramenta::Offset => e.offset.pegada.is_none(),
-                Ferramenta::Mover | Ferramenta::Girar => e.transformar.pegada.is_none(),
+                Ferramenta::Mover | Ferramenta::Girar | Ferramenta::Escala => {
+                    e.transformar.pegada.is_none()
+                }
                 _ => e.desenho.inicio.is_none(),
             })
     }

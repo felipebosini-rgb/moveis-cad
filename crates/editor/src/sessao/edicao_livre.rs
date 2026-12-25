@@ -1031,7 +1031,7 @@ impl Sessao {
                     Some(ChaveDaCaptura::de(ferramenta, &pecas, &estado)),
                 )
             }
-            Ferramenta::Mover | Ferramenta::Girar => {
+            Ferramenta::Mover | Ferramenta::Girar | Ferramenta::Escala => {
                 let Some(pecas) = self.pecas_da_edicao() else {
                     return;
                 };

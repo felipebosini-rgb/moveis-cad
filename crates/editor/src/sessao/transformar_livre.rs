@@ -204,6 +204,7 @@ impl Sessao {
     pub(crate) fn atualizar_previa_da_transformacao(&mut self) {
         match self.ferramenta {
             Ferramenta::Girar => self.atualizar_previa_do_girar(),
+            Ferramenta::Escala => self.atualizar_previa_da_escala(),
             _ => self.atualizar_previa_do_mover(),
         }
     }
@@ -212,6 +213,7 @@ impl Sessao {
     pub(crate) fn texto_do_passo_da_transformacao(&self) -> String {
         match self.ferramenta {
             Ferramenta::Girar => self.texto_do_passo_do_girar(),
+            Ferramenta::Escala => self.texto_do_passo_da_escala(),
             _ => self.texto_do_passo_do_mover(),
         }
     }
@@ -278,6 +280,7 @@ impl Sessao {
         if alvos.is_empty() {
             let verbo = match self.ferramenta {
                 Ferramenta::Girar => "girar",
+                Ferramenta::Escala => "escalar",
                 _ => "mover",
             };
             self.mensagem =

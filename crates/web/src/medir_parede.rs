@@ -18,6 +18,7 @@ use crate::elevacao_tela::{CotaDaFace, CotaNaVista, Estimados, QualCota};
 use crate::gesto::Ponto;
 use crate::movel_na_parede::PainelDoMovelNovo;
 use crate::movel_tocado::PainelDoMovel;
+use crate::peca_tocada::PainelDaPeca;
 use crate::ponto_da_parede::PainelDoPonto;
 
 /// Quanto um valor digitado pode diferir do exato e ainda contar como não mudado, em mm.
@@ -116,6 +117,8 @@ pub enum PainelDaVista {
     MovelNovo(PainelDoMovelNovo),
     /// Um móvel tocado na parede (M3b-1): as medidas dele, os avisos e as pendências.
     Movel(Box<PainelDoMovel>),
+    /// Uma divisória ou prateleira tocada na parede (M3b-2): o painel dela.
+    Peca(Box<PainelDaPeca>),
     Explicacao {
         titulo: &'static str,
         texto: &'static str,
@@ -131,6 +134,7 @@ impl PainelDaVista {
             PainelDaVista::PeDireito(p) => p.digitado,
             PainelDaVista::Ponto(p) => p.tem_digitado(),
             PainelDaVista::Movel(p) => p.tem_digitado(),
+            PainelDaVista::Peca(p) => p.digitado,
             PainelDaVista::Tipos
             | PainelDaVista::Explicacao { .. }
             | PainelDaVista::MovelNovo(_) => false,

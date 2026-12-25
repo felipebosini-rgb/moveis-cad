@@ -407,8 +407,8 @@ mod testes {
             z0: 0.0,
             z1: 700.0,
             livre,
-            leva_junto: 0,
-            frentes_que_saem: 0,
+            leva: croqui_movel::LevaJunto::default(),
+            cabe: true,
         }
     }
 
@@ -485,7 +485,7 @@ mod testes {
         use croqui_movel::{IdsAleatorios, criar_movel, por_peca};
 
         let (mut projeto, face) = sala_e_face_de_baixo();
-        assert!(pecas_dos_moveis(&projeto, &face).is_empty());
+        assert!(pecas_dos_moveis(&projeto, &face).pecas.is_empty());
 
         criar_movel(
             &mut projeto,
@@ -503,7 +503,11 @@ mod testes {
         )
         .expect("a divisória é posta");
 
-        let pecas = pecas_dos_moveis(&projeto, &face);
+        let pecas: Vec<PecaDoMovel> = pecas_dos_moveis(&projeto, &face)
+            .pecas
+            .into_iter()
+            .map(|n| n.peca)
+            .collect();
         assert_eq!(pecas.len(), 1, "uma divisória, e nada mais: {pecas:?}");
         let d = &pecas[0];
         assert!(matches!(d.peca, IdDaPeca::Divisoria { .. }));
@@ -594,7 +598,7 @@ mod testes {
             pecas_do_movel(&projeto, &face, livre).expect("a lista do livre"),
             Vec::new()
         );
-        assert!(pecas_dos_moveis(&projeto, &face).is_empty());
+        assert!(pecas_dos_moveis(&projeto, &face).pecas.is_empty());
 
         // Só há tampos (z de 0 a 18 e de 852 a 870): o risco deitado em z 9, sobre o tampo de baixo, cai dentro do
         // móvel (um risco em pé em z 500 não cairia em volume nenhum, e a frase seria a de "Contorne").
@@ -655,7 +659,7 @@ mod testes {
         .expect("o nicho encolhe");
 
         assert!(
-            pecas_dos_moveis(&projeto, &face).is_empty(),
+            pecas_dos_moveis(&projeto, &face).pecas.is_empty(),
             "a divisória fora do nicho não aparece na tela"
         );
         assert_eq!(
@@ -697,7 +701,7 @@ mod testes {
             .expect("a prateleira é posta");
         }
         assert_eq!(
-            pecas_dos_moveis(&projeto, &face).len(),
+            pecas_dos_moveis(&projeto, &face).pecas.len(),
             2,
             "as duas prateleiras estão à vista antes de encolher"
         );
@@ -718,7 +722,11 @@ mod testes {
         )
         .expect("o nicho encolhe para 500 de altura");
 
-        let visiveis = pecas_dos_moveis(&projeto, &face);
+        let visiveis: Vec<PecaDoMovel> = pecas_dos_moveis(&projeto, &face)
+            .pecas
+            .into_iter()
+            .map(|n| n.peca)
+            .collect();
         assert_eq!(
             visiveis.len(),
             1,

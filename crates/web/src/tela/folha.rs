@@ -1962,6 +1962,8 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
                 paredes_do_traco(t, &traco, ct::frase_do_era_parede(true, false));
             }
         }
+        // As ações do painel da peça e do móvel (M3b-2) não fazem nada na folha.
+        AcaoDoPainel::VerMovel | AcaoDoPainel::VerPeca(_) => {}
         AcaoDoPainel::AbrirAjuda => {
             zerar_rolagem(t);
             t.posicao.set(ct::PosicaoDoPainel {

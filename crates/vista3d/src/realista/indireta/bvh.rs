@@ -1003,13 +1003,12 @@ pub fn montar_cancelavel_sem_objetos(
             &bvh.triangulos,
             maxima,
             opcoes.triangulos_por_folha.clamp(1, 8),
-        );
+            &parar,
+        )
+        .ok_or(ErroBvh::Cancelada)?;
         bvh.nos = nos;
         bvh.triangulos = triangulos;
         (profundidade, folhas, nos_alcancados, nas_folhas) = medir_a_arvore(&bvh);
-        if parar() {
-            return Err(ErroBvh::Cancelada);
-        }
     }
     if profundidade as usize > PILHA_MAXIMA {
         return Err(ErroBvh::ProfundidadeExcessiva { profundidade });
@@ -1078,14 +1077,21 @@ fn permutar_no_lugar<T: Copy>(v: &mut [T], indices: &[u32]) -> bool {
 /// folhas passam de `por_folha`. Cortar a árvore e juntar o resto numa folha seria mais simples, mas em
 /// cena real dá folhas de centenas de triângulos, que travam a travessia. Nenhum triângulo é repetido
 /// ou perdido, e cada folha continua contígua. A recursão vai no máximo a `maxima` níveis; o que
-/// percorre a árvore de entrada (que pode ter centenas de níveis) usa pilha própria.
+/// percorre a árvore de entrada (que pode ter centenas de níveis) usa pilha própria. `None` se `parar`
+/// pedir: ele é consultado antes de cada subárvore grande refeita e no fim.
 fn limitar_a_profundidade(
     nos: &[NoBvh],
     triangulos: &[TrianguloBvh],
     maxima: u32,
     por_folha: u32,
-) -> (Vec<NoBvh>, Vec<TrianguloBvh>) {
+    parar: &dyn Fn() -> bool,
+) -> Option<(Vec<NoBvh>, Vec<TrianguloBvh>)> {
+    /// A partir de quantos triângulos vale consultar `parar` antes de dividir.
+    const MUITOS: usize = 10_000;
     struct Limite<'a> {
+        parar: &'a dyn Fn() -> bool,
+        /// `parar` já pediu: nada mais é refeito, e a saída é jogada fora.
+        parou: bool,
         nos: &'a [NoBvh],
         triangulos: &'a [TrianguloBvh],
         maxima: u32,
@@ -1137,6 +1143,10 @@ fn limitar_a_profundidade(
             } else if altura > restam + 1
                 && restam <= divisoes_para_equilibrar(quantos as usize, self.por_folha)
             {
+                self.parou = self.parou || (self.parar)();
+                if self.parou {
+                    return;
+                }
                 let mut juntos = self.juntar(i);
                 self.equilibrar(&mut juntos, nivel, posicao);
             } else {
@@ -1152,6 +1162,10 @@ fn limitar_a_profundidade(
 
         /// Escreve uma árvore equilibrada com `tris`, a partir do nível `nivel`, em `posicao`.
         fn equilibrar(&mut self, tris: &mut [TrianguloBvh], nivel: u32, posicao: usize) {
+            self.parou = self.parou || (tris.len() >= MUITOS && (self.parar)());
+            if self.parou {
+                return;
+            }
             let mut no = caixa_dos_triangulos(tris);
             if tris.len() <= self.por_folha || nivel >= self.maxima {
                 no.contagem = tris.len() as u32;
@@ -1184,9 +1198,11 @@ fn limitar_a_profundidade(
         }
     }
     if nos.is_empty() {
-        return (Vec::new(), Vec::new());
+        return Some((Vec::new(), Vec::new()));
     }
     let mut l = Limite {
+        parar,
+        parou: false,
         nos,
         triangulos,
         maxima,
@@ -1197,7 +1213,7 @@ fn limitar_a_profundidade(
     };
     l.saida_nos.push(NoBvh::default());
     l.emitir(0, 1, 0);
-    (l.saida_nos, l.saida_tris)
+    (!l.parou && !parar()).then_some((l.saida_nos, l.saida_tris))
 }
 
 /// Quantas vezes é preciso dividir `n` triângulos ao meio para cada parte ter até `por_folha`.
@@ -1578,7 +1594,7 @@ mod testes_internos {
                 (medidas[0].0, medidas[0].1)
             };
             assert_eq!(medir(&nos), (n, n), "a corrente do teste");
-            let (nos, saida) = limitar_a_profundidade(&nos, &tris, maxima, 4);
+            let (nos, saida) = limitar_a_profundidade(&nos, &tris, maxima, 4, &|| false).unwrap();
             let (quantos, niveis) = medir(&nos);
             assert_eq!(quantos, n);
             assert!(niveis <= maxima, "{n} em {maxima}: {niveis} níveis");
@@ -1619,10 +1635,25 @@ mod testes_internos {
         for t in &mut tris {
             t.v0 = [1.0, 2.0, 3.0];
         }
-        let (nos, saida) = limitar_a_profundidade(&nos, &tris, 64, 4);
+        let (nos, saida) = limitar_a_profundidade(&nos, &tris, 64, 4, &|| false).unwrap();
         assert_eq!(saida.len(), 1000);
         assert!(medir_as_subarvores(&nos)[0].1 <= 64);
         assert!(nos.iter().all(|n| n.contagem <= 4));
+    }
+
+    #[test]
+    fn refazer_a_arvore_funda_para_no_meio_quando_pedem() {
+        let (nos, tris) = corrente(12_000);
+        // Para na n-ésima consulta: antes de refazer e no meio das divisões.
+        for n in [1, 3] {
+            let consultas = std::cell::Cell::new(0);
+            let parar = || {
+                consultas.set(consultas.get() + 1);
+                consultas.get() >= n
+            };
+            assert!(limitar_a_profundidade(&nos, &tris, 64, 4, &parar).is_none());
+            assert_eq!(consultas.get(), n, "continuou depois do pedido");
+        }
     }
 
     #[test]

@@ -1247,10 +1247,12 @@ impl RenderRealista {
                         );
                     }
                     SeNaoCouber::Desistir => {
-                        r.fase = FaseDaBvh::Indisponivel(if e.e_falta_de_memoria() {
-                            e.to_string()
-                        } else {
-                            format!("a cena não cabe na memória da placa ({e})")
+                        r.fase = FaseDaBvh::Indisponivel(match e {
+                            ErroDeEnvio::NaoCabe { .. } => {
+                                format!("a cena não cabe na memória da placa ({e})")
+                            }
+                            // A falta de memória e a árvore funda demais já dizem o motivo inteiro.
+                            _ => e.to_string(),
                         });
                     }
                 }

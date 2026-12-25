@@ -99,8 +99,8 @@ pub enum PilhaDaIndireta {
     /// limita a ocupação (a pilha do B3a, mas sem zerar a cada travessia).
     Privada,
     /// `var<workgroup>`, 32 níveis (8 KiB por grupo de 64), com a BVH limitada a 32 níveis na
-    /// montagem (`OpcoesBvh::profundidade_maxima`): o dobro de grupos residentes. As folhas do
-    /// fundo ficam com mais triângulos.
+    /// montagem (`OpcoesBvh::profundidade_maxima`): o dobro de grupos residentes. O que passa dos 32
+    /// níveis é refeito equilibrado, com as folhas do mesmo tamanho.
     Grupo32,
 }
 
@@ -264,8 +264,9 @@ pub fn grupo_de_trabalho(pedido: Option<&str>) -> (u32, u32) {
 }
 /// A maior profundidade de BVH que a pilha **padrão** da GPU guarda (64 níveis; as variantes da
 /// pilha têm a sua, [`profundidade_maxima_na_gpu`]). A BVH do
-/// apartamento de 2,8 milhões de triângulos tem 46 níveis; mais que isto, o envio é recusado e a vista
-/// tenta os níveis de detalhe ([`ErroDeEnvio::ProfundaDemais`]).
+/// apartamento de 2,8 milhões de triângulos tem 46 níveis. A vista já monta a árvore dentro do limite
+/// (`OpcoesBvh::profundidade_maxima`); uma mais funda, montada sem ele, é recusada no envio
+/// ([`ErroDeEnvio::ProfundaDemais`]).
 pub const PROFUNDIDADE_MAXIMA_NA_GPU: u32 = 64;
 /// Invocações da fusão por grupo (`@workgroup_size(8, 8)` de `fundir`: o dispositivo da vista abre
 /// com grupos de no máximo 8 x 8).

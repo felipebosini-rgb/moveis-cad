@@ -2182,6 +2182,13 @@ pub fn copiar(
             linhas.extend(d.linhas);
         }
         for (ctx, (contornos, linhas)) in por_contexto {
+            let antes: HashMap<Id, Face> = c
+                .modelo()
+                .faces
+                .iter()
+                .filter(|(_, f)| f.group == ctx)
+                .map(|(id, f)| (*id, f.clone()))
+                .collect();
             let r =
                 desenhar_formas(&mut c, ctx, &contornos, &linhas, prazo).map_err(|e| match e {
                     ErroDesenho::Nucleo(e) => ErroTransformar::Livre(e),
@@ -2204,11 +2211,21 @@ pub fn copiar(
                     .iter()
                     .any(|l| pt_seg(q, l[0], l[1]) <= EPS)
             };
-            for f in &r.faces {
-                let Some(face) = md.faces.get(f) else {
+            // a face nova ou recortada (uma das partes fica com o id da antiga) que está sobre os lados de um contorno, ou
+            // dentro dele: a cópia que cai em parte sobre outro desenho vem inteira
+            for (f, face) in &md.faces {
+                deadline::poll();
+                if face.group != ctx
+                    || antes
+                        .get(f)
+                        .is_some_and(|a| a.outer == face.outer && a.holes == face.holes)
+                {
                     continue;
-                };
-                if face.outer.iter().all(|v| sobre(md.vertices[v].p)) {
+                }
+                let nova = !antes.contains_key(f);
+                if (nova && face.outer.iter().all(|v| sobre(md.vertices[v].p)))
+                    || contornos.iter().any(|x| face_dentro(md, face, &x.pontos))
+                {
                     nasceu.push(AlvoRef::Face(*f));
                 }
             }
@@ -2231,6 +2248,30 @@ pub fn copiar(
         mudou,
         alvos: nasceu,
     })
+}
+
+/// Se a face está dentro do contorno (no plano dele). O desenho parte as faces pelo contorno: uma face está toda dentro ou
+/// toda fora, e um ponto de dentro dela (o meio do maior triângulo) decide.
+fn face_dentro(m: &Model, face: &Face, contorno: &[DVec3]) -> bool {
+    let n = geom::newell(contorno);
+    let ext = m.pts(&face.outer);
+    if ext
+        .iter()
+        .any(|q| (*q - contorno[0]).dot(n).abs() > MENOR_MEDIDA_M)
+    {
+        return false;
+    }
+    let furos: Vec<Vec<DVec3>> = face.holes.iter().map(|h| m.pts(h)).collect();
+    let area = |t: &[DVec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).length();
+    let Some(maior) = geom::triangulate(&ext, &furos, geom::newell(&ext))
+        .into_iter()
+        .max_by(|a, b| area(a).total_cmp(&area(b)))
+    else {
+        return false;
+    };
+    let (u, v) = geom::basis(n);
+    let meio = (maior[0] + maior[1] + maior[2]) / 3.0;
+    geom::inside(geom::to2d(&[meio], u, v)[0], &geom::to2d(contorno, u, v))
 }
 
 /// Um conjunto de desenho a refazer na cópia: os contornos e as linhas (já na posição nova), o grupo de origem e o

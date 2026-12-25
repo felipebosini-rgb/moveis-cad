@@ -1246,6 +1246,12 @@ fn tempos_de_copiar_em_release_770_caixas_soltas() {
                 .mudou
         );
     });
+    let (parte_ms, parte_max) = medir_em_ms(|| {
+        let mut n = c.clone();
+        let r = copiar(&mut n, &face_do_circulo, t(0.03, 0.0, 0.0), None);
+        let r = r.expect("copia o círculo em parte sobre ele mesmo");
+        assert_eq!(r.alvos.len(), 2, "a lente e a lua");
+    });
     let arestas_do_circulo: Vec<AlvoRef> = c
         .modelo()
         .edges
@@ -1270,11 +1276,15 @@ fn tempos_de_copiar_em_release_770_caixas_soltas() {
     });
 
     println!(
-        "tempos (mediana; máximo, ms): copiar uma caixa {caixa_ms:.1}; {caixa_max:.1} | retângulo na face {ret_ms:.1}; {ret_max:.1} | círculo pela face {circ_ms:.1}; {circ_max:.1} | círculo pelas 24 arestas {arestas_ms:.1}; {arestas_max:.1} | as 770 caixas (só relato) {tudo_ms:.1}; {tudo_max:.1}"
+        "tempos (mediana; máximo, ms): copiar uma caixa {caixa_ms:.1}; {caixa_max:.1} | retângulo na face {ret_ms:.1}; {ret_max:.1} | círculo pela face {circ_ms:.1}; {circ_max:.1} | círculo em parte sobre ele mesmo {parte_ms:.1}; {parte_max:.1} | círculo pelas 24 arestas {arestas_ms:.1}; {arestas_max:.1} | as 770 caixas (só relato) {tudo_ms:.1}; {tudo_max:.1}"
     );
     assert!(caixa_ms <= 150.0, "copiar uma caixa: {caixa_ms:.1} ms");
     assert!(ret_ms <= 300.0, "retângulo na face: {ret_ms:.1} ms");
     assert!(circ_ms <= 300.0, "círculo pela face: {circ_ms:.1} ms");
+    assert!(
+        parte_ms <= 300.0,
+        "círculo em parte sobre ele mesmo: {parte_ms:.1} ms"
+    );
     assert!(
         arestas_ms <= 300.0,
         "círculo pelas arestas: {arestas_ms:.1} ms"
@@ -1615,4 +1625,84 @@ fn o_desenho_copiado_junto_cai_na_peca_que_acabou_de_nascer() {
     let novo = Some(grupos_novos(&antes, &m)[0]);
     assert_eq!(usos(&m, novo), [0, 0, 16, 0]);
     assert_eq!(usos(&m, None), [0, 4, 0, 0]);
+}
+
+/// Copia, por `dx` em X, o círculo de raio 0,05 (24 lados) ou o quadrado de 0,1 com centro em (0,2; 0,2), solto ou no topo da
+/// caixa, e devolve quantas faces nasceram escolhidas e a soma das áreas delas (sem furos).
+fn copia_em_parte_sobre_o_original(no_topo: bool, circulo: bool, dx: f64) -> (usize, f64) {
+    let mut m = ModeloLivre::novo();
+    let (mut z, mut g) = (0.0, None);
+    if no_topo {
+        m = caixa_do_programa();
+        z = 0.72;
+        g = m.modelo().faces[&face_em(&m, p(0.3, 0.28, z))].group;
+    }
+    let centro = p(0.2, 0.2, z);
+    let f = if circulo {
+        desenho::desenhar_circulo(&mut m, g, centro, DVec3::Z, DVec3::X, 0.05, 24, None)
+    } else {
+        desenho::desenhar_retangulo(&mut m, g, rect(0.15, 0.15, 0.1, 0.1, z), None)
+    }
+    .expect("o desenho")
+    .faces[0];
+    let c = copiar(&mut m, &[AlvoRef::Face(f)], t(dx, 0.0, 0.0), None).expect("copia");
+    let md = m.modelo();
+    let area = |a: &AlvoRef| match a {
+        AlvoRef::Face(f) => geom::area(&md.pts(&md.faces[f].outer)),
+        outro => panic!("{outro:?} não é face"),
+    };
+    (c.alvos.len(), c.alvos.iter().map(area).sum())
+}
+
+/// S2 da revisão do 2D-5: a cópia que cai em parte sobre o original nasce em duas partes (uma delas com o id de antes), e as
+/// duas ficam escolhidas: juntas têm a área do desenho copiado.
+#[test]
+fn copia_em_parte_sobre_o_original_escolhe_a_copia_inteira() {
+    let disco = 12.0 * 0.05f64.powi(2) * 15f64.to_radians().sin();
+    for no_topo in [false, true] {
+        for (circulo, dx, partes) in [
+            (true, 0.03, 2),
+            (true, 0.05, 2),
+            (true, 0.08, 2),
+            (true, 0.12, 1),
+            (false, 0.03, 2),
+            (false, 0.12, 1),
+        ] {
+            let (n, area) = copia_em_parte_sobre_o_original(no_topo, circulo, dx);
+            let nome = format!("topo {no_topo}, círculo {circulo}, {dx}");
+            assert_eq!(n, partes, "{nome}");
+            let inteira = if circulo { disco } else { 0.01 };
+            assert!((area - inteira).abs() < 1e-9, "{nome}: área {area}");
+        }
+    }
+}
+
+/// Dois desenhos em alturas diferentes copiados juntos: um parte uma folha, e o outro passa por cima dela. A sobra da folha
+/// mudou, mas não está no plano do outro desenho: não fica escolhida.
+#[test]
+fn a_sobra_que_a_copia_partiu_noutra_altura_nao_fica_escolhida() {
+    let mut m = ModeloLivre::novo();
+    let mut desenhar = |r| {
+        desenho::desenhar_retangulo(&mut m, None, r, None)
+            .expect("um")
+            .faces[0]
+    };
+    desenhar(rect(0.0, 0.0, 1.0, 1.0, 0.0));
+    let a = desenhar(rect(0.1, 0.1, 0.1, 0.1, 0.3));
+    let b = desenhar(rect(-0.5, -0.5, 2.0, 2.0, 0.7));
+    let alvos = [AlvoRef::Face(a), AlvoRef::Face(b)];
+    let c = copiar(&mut m, &alvos, t(0.0, 0.0, -0.3), None).expect("copia");
+    assert_eq!((c.alvos.len(), m.modelo().faces.len()), (2, 5));
+}
+
+/// A face de outro grupo que está por baixo da cópia, no mesmo plano, não fica escolhida.
+#[test]
+fn a_face_de_outro_grupo_embaixo_da_copia_nao_fica_escolhida() {
+    let mut m = caixa_do_programa();
+    let r = rect(2.0, -0.2, 1.0, 1.0, 0.72);
+    let f = desenho::desenhar_retangulo(&mut m, None, r, None)
+        .expect("o solto")
+        .faces[0];
+    let c = copiar(&mut m, &[AlvoRef::Face(f)], t(-2.2, 0.0, 0.0), None).expect("copia");
+    assert_eq!((c.alvos.len(), contagem(&m)), (1, (16, 20, 8)));
 }

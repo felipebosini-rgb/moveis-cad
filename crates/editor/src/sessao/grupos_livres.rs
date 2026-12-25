@@ -207,14 +207,10 @@ impl Sessao {
         }
     }
 
-    /// Há uma operação em andamento (a pegada do Mover, do Puxar ou do Deslocar, ou um trecho de desenho já marcado).
-    /// Agrupar e desagrupar não mexem nela: fazem nada.
+    /// Há uma operação no meio. É a mesma lista que o Juntar espera (`pode_juntar_livres`), num lugar só: pegada do
+    /// Mover, do Girar, da Escala, do Puxar ou do Contorno, primeiro ponto de desenho ou de medida, borracha arrastando.
+    /// Agrupar, desagrupar e escolher o grupo não mexem nela: fazem nada.
     fn operacao_em_andamento(&self) -> bool {
-        self.edicao_livre.as_ref().is_some_and(|e| {
-            e.transformar.pegada.is_some()
-                || e.puxar.pegada.is_some()
-                || e.offset.pegada.is_some()
-                || e.desenho.inicio.is_some()
-        })
+        self.edicao_livre.is_some() && !self.pode_juntar_livres()
     }
 }

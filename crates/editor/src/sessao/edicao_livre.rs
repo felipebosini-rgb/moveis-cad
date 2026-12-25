@@ -987,8 +987,17 @@ impl Sessao {
                     if contagem == 2 && matches!(a, AlvoRef::Face(_)) {
                         grupo.extend(arestas_da_superficie(&pecas.alvos, &modelo, &grupo));
                     } else if let Some(ligados) = pecas.alvos.ligados(&modelo, a, contagem >= 3) {
-                        grupo.extend(ligados.faces.into_iter().map(AlvoRef::Face));
-                        grupo.extend(ligados.arestas.into_iter().map(AlvoRef::Aresta));
+                        let mut de_ligados: std::collections::BTreeSet<AlvoRef> = ligados
+                            .faces
+                            .into_iter()
+                            .map(AlvoRef::Face)
+                            .chain(ligados.arestas.into_iter().map(AlvoRef::Aresta))
+                            .collect();
+                        // Com grupo aberto, o que vem de fora de P não entra na escolha (item 5 do G4).
+                        if aberto.is_some() {
+                            de_ligados = normalizar_escolha(&pecas.alvos, aberto, &de_ligados).1;
+                        }
+                        grupo.extend(de_ligados);
                     }
                     // Cada face do grupo traz a superfície dela; a superfície já trazida não se refaz.
                     let mut vistas: BTreeSet<u32> = BTreeSet::new();

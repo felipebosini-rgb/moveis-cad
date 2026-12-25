@@ -1,0 +1,32 @@
+name: Janela (prova temporária)
+# TEMPORÁRIO: sai do PR antes da mescla.
+on:
+  pull_request:
+    paths: [".github/workflows/janela-prova.yml"]
+permissions: { contents: read, actions: read }
+jobs:
+  prova:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { run-id: 51731606458, github-token: "${{ github.token }}", path: velho, merge-multiple: true }
+      - uses: actions/download-artifact@v4
+        with: { run-id: 51785033481, github-token: "${{ github.token }}", path: novo, merge-multiple: true }
+      - shell: pwsh
+        run: |
+          foreach ($n in 'velho','novo') { python -I -c "import zipfile,sys;zipfile.ZipFile(sys.argv[1]+'/axiordos-arq-instalador.exe').extractall('prog-'+sys.argv[1])" $n }
+          $src = Get-Content -Raw scripts/piloto/janela.ps1
+          $m = [regex]::Match($src, "(?s)\`$CodigoNativo = @'\r?\n(.*?)\r?\n'@")
+          Add-Type -TypeDefinition $m.Groups[1].Value -Language CSharp
+          [PilotoJanela.Resolucao]::Trocar(1920,1080)
+          foreach ($passo in 1, 0) {
+            [PilotoJanela.Escala]::Aplicar($passo); Start-Sleep 2
+            foreach ($n in 'velho','novo') {
+              $exe = (Get-ChildItem "prog-$n" -Recurse -Filter axiordos-arq.exe)[0].FullName
+              pwsh -File scripts/piloto/janela-diag.ps1 -Exe $exe -Nome "$n passo$passo"
+            }
+          }
+          exit 0

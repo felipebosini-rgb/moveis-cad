@@ -2360,7 +2360,9 @@ aplicados à fila do arquivo (`tomar_registros`).
    texto. Linha de mais de 512 caracteres é cortada; caractere de controle é descartado.
 10. **PAREDE e ABERTURA.** Cada comando é uma transação. A parede entra no ambiente escolhido
     (`definir_ambiente_de_construcao`), senão no do escopo da planta gerada, senão no primeiro por
-    ordem; **sem ambiente a ferramenta recusa** e diz para criar um. A abertura acha a parede mais
+    ordem; **sem ambiente, a primeira parede cria um** ("Ambiente N", com o nome sugerido, no nível da
+    planta na tela e com o pé-direito dele), na mesma transação da parede: um desfazer tira os dois
+    (Felipe, card de 25/12/2026). A abertura acha a parede mais
     perto do clique (até meia espessura mais a mira), fica centrada na projeção do clique no eixo
     (empurrada para dentro se passaria da ponta), e é recusada se for maior que a parede ou cair
     sobre outra abertura. Só a porta leva `SentidoAbertura` (o segundo clique diz o lado; sem ele, o
@@ -2421,7 +2423,8 @@ entra na seleção, nada muda).
 
 ### [CONFERIR] com o Felipe
 
-1. **Sem ambiente, `PAREDE` recusa** em vez de criar um "Ambiente 1".
+1. **Sem ambiente, `PAREDE` cria um** ("Ambiente N") em vez de recusar: decidido pelo Felipe (card de
+   25/12/2026).
 2. **Esc no `LINE` e no `PLINE` descarta todos os segmentos ainda não gravados** (um comando, um
    passo); o AutoCAD mantém os segmentos já desenhados.
 3. **Estilo da cota no desenho livre** (`Standard`, 2,5 mm) contra `AX-COTA` (1:50).
@@ -2641,7 +2644,8 @@ de software: a aparência é a do programa, não a medida de velocidade.
   A medida e o ângulo continuam sendo digitados na linha de comando.
 - **Menu do botão direito sem comando** (o botão direito só faz Enter).
 - **Comando `DIST`** (medir distância); `PEDIT` continua "não feito".
-- **Criar um ambiente pela tela**: a planta pede um ambiente já existente no projeto.
+- **Criar um ambiente pela tela**: feito: a primeira parede cria o ambiente, e o bloco
+  Ambientes do painel cria e renomeia (Felipe, card de 25/12/2026).
 - **Tab** não faz nada (no AutoCAD alterna campos da entrada dinâmica).
 - **Rastro do F11** (OTRACK) só liga o modo; o desenho do rastro não foi feito.
 - A cota desenhada à mão usa o estilo **Standard**, não o `AX-COTA` das vistas geradas.
@@ -2655,7 +2659,8 @@ de software: a aparência é a do programa, não a medida de velocidade.
 2. **Entrada dinâmica**: quer digitar nas caixinhas perto do cursor (como no AutoCAD) ou a linha de
    comando embaixo basta?
 3. **Estilo da cota** desenhada à mão: Standard (como está) ou o `AX-COTA` das vistas?
-4. **Ambiente**: criar pela tela (qual botão?) ou continua vindo do projeto?
+4. **Ambiente**: decidido pelo Felipe (card de 25/12/2026): botões simples na lista de ambientes para
+   criar e renomear; a primeira parede cria o ambiente sozinha.
 5. **Menu do botão direito** (Enter, repetir, últimos comandos) e **DIST**: entram na próxima fatia?
 6. Esquema de mouse: o escolhido na primeira abertura vale para a Planta e para o 3D. Confere com o
    jeito de trabalhar dele?
@@ -2697,8 +2702,8 @@ Revisão independente (Opus, 2026-12-07, `/mnt/project-files/cad2d-etapa5/revisa
    escolhas minhas, ver [CONFERIR]; `Projeto::validar` continua só pedindo finito e não negativo: pôr
    isso lá é fora deste PR.)
 6. **[M] Parede no ambiente de outro nível.** Com a planta de um nível na tela, a parede vai para o
-   primeiro ambiente (ordem, código) **desse nível**; nível sem ambiente recusa («Não há ambiente
-   neste nível...»).
+   primeiro ambiente (ordem, código) **desse nível**; nível sem ambiente: a parede cria o ambiente
+   nesse nível, com o pé-direito dele (Felipe, card de 25/12/2026).
 7. **[M] Cache refeito duas vezes.** `Sessao` guarda a versão que a planta já viu
    (`planta_em_dia`, `sincronizar_planta`): a mudança da própria planta não conta como «de fora». A
    tela só sincroniza depois de desfazer/refazer pela barra ou pelo 3D. **Medida** (release, 100 mil

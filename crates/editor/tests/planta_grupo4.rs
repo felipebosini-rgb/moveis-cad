@@ -75,16 +75,21 @@ fn parede_fecha_e_muda_a_espessura() {
 }
 
 #[test]
-fn sem_ambiente_a_parede_e_recusada_com_motivo() {
+fn sem_ambiente_a_parede_cria_o_ambiente() {
     let mut b = Banca::nova();
     b.digitar_tudo(&["PAR", "0,0", "1000,0", ""]);
+    assert_eq!(b.projeto.paredes().len(), 1, "{}", b.mensagens());
+    assert_eq!(b.projeto.ambientes().len(), 1, "{}", b.mensagens());
+    let (id, a) = b.projeto.ambientes().iter().next().unwrap();
+    assert_eq!(a.nome, "Ambiente 1");
+    let (_, w) = b.projeto.paredes().iter().next().unwrap();
+    assert_eq!(w.ambiente, id);
     assert!(
-        b.mensagens().contains("crie um ambiente"),
+        b.mensagens().contains("Criado o Ambiente 1"),
         "{}",
         b.mensagens()
     );
-    assert_eq!(b.projeto.paredes().len(), 0);
-    assert_eq!(b.passos_de_desfazer(), 0);
+    assert_eq!(b.passos_de_desfazer(), 1, "parede e ambiente, um passo");
 }
 
 #[test]

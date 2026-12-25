@@ -65,7 +65,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-1.97-v2-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          key: ${{ runner.os }}-cargo-1.97-v2-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
 
       - name: Formatação
         if: runner.os == 'Linux'
@@ -147,7 +147,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: vista3d-${{ runner.os }}-cargo-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          key: vista3d-${{ runner.os }}-cargo-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
 
       - name: Testes do vista3d
         run: cargo test -p vista3d --locked --no-fail-fast
@@ -183,7 +183,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: leitor-dwg-${{ runner.os }}-cargo-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          key: leitor-dwg-${{ runner.os }}-cargo-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
 
       - name: Testes do leitor_dwg
         run: cargo test -p leitor_dwg --locked
@@ -226,7 +226,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: leitor-ifc-${{ runner.os }}-cargo-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          key: leitor-ifc-${{ runner.os }}-cargo-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
 
       - name: Testes do leitor_ifc
         run: cargo test -p leitor_ifc --locked
@@ -269,7 +269,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: leitor-rvt-${{ runner.os }}-cargo-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          key: leitor-rvt-${{ runner.os }}-cargo-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
 
       - name: Testes do leitor_rvt
         run: cargo test -p leitor_rvt --locked

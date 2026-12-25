@@ -39,8 +39,8 @@ mod estilo;
 mod forro_piso;
 mod geo;
 mod ids;
-mod marcenaria;
-mod movel;
+pub(crate) mod marcenaria;
+pub(crate) mod movel;
 mod obra;
 mod parede;
 mod planta;
@@ -273,9 +273,9 @@ pub enum CodigoDeAviso {
     /// vazia, e a prancha a mostra como indisponível, com este aviso como motivo. Some quando o
     /// conteúdo entrar (M1b a M7).
     AindaNaoDisponivel,
-    /// Quadro da marcenaria com peça ou ferragem sem dado (número, material, item do catálogo): sai
-    /// com "A DEFINIR" na célula, e este aviso diz quantas linhas da folha estão nessa situação. Vale
-    /// ainda para o móvel sem número, mesmo sem linha pendente.
+    /// Quadro da marcenaria com dado a definir: a célula sai com "A DEFINIR". Um aviso por vista; ele diz
+    /// quantas linhas da folha estão nessa situação, quando há alguma. Sem número no móvel, sai sempre,
+    /// mesmo sem linha pendente.
     DadoADefinir,
     /// Texto de Material ou de Fita que não coube na coluna do quadro de peças e saiu cortado com "…":
     /// o aviso lista as peças da folha.

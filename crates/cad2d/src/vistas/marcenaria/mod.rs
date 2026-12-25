@@ -26,7 +26,7 @@ mod pecas;
 mod projecao;
 mod quadro_de_ferragens;
 mod quadro_de_pecas;
-mod tabela;
+pub(crate) mod tabela;
 mod trecho;
 
 use modelo::{

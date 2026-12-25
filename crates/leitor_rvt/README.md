@@ -15,7 +15,7 @@ dentro de limites de tamanho, memória e tempo, e entrega o projeto como IFC4 em
 
 ## O que não é
 
-- **Prova; o programa não usa.** Nenhum outro pacote depende deste, e o `app` não o liga.
+- **Prova; o programa entregue não usa.** Só o `app` depende deste, e só com a chave `rvt`, desligada por padrão ([docs/leitor-rvt-processo.md](../../docs/leitor-rvt-processo.md)).
 - Não grava RVT, não lê famílias `.rfa`, não lê parâmetros com nome e não lê instalações (MEP).
 - Não mede fidelidade por conta própria: a confiança de cada versão é o que a matriz da `rvt` declara, não uma medição daqui.
 

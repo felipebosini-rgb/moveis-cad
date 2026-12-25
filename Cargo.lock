@@ -342,6 +342,7 @@ dependencies = [
  "importador",
  "inspecao",
  "leitor_dwg",
+ "leitor_rvt",
  "modelo",
  "objetos",
  "quantitativos",
@@ -352,6 +353,7 @@ dependencies = [
  "slint-build",
  "vista3d",
  "vista_corte",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

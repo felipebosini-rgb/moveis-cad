@@ -276,3 +276,76 @@ fn aereo_800_x_700_sai_igual_ao_do_editor() {
         "ferragens"
     );
 }
+
+#[test]
+fn balcao_corrigido_pela_cota_sai_igual_ao_do_editor() {
+    let (base, parede, nivel) = sala_com_balcao_do_editor();
+
+    // (a) O editor, com 900 de largura, 850 de altura total e 500 de profundidade; sem frente e sem
+    // prateleiras.
+    let mut s = Sessao::com_projeto(base.clone());
+    let ped = pedido(PontoDePartida::Balcao, [Some(mm(900.0)), None, None]);
+    let (no_editor, _) = s
+        .inserir_movel_com_medidas(&ped, &catalogo(), [None, None])
+        .expect("o editor insere o balcão");
+    s.editar_movel(
+        no_editor,
+        EdicaoDoMovel::Dimensoes {
+            trecho: 0,
+            largura: Some(mm(900.0)),
+            altura: None,
+            profundidade: Some(mm(500.0)),
+        },
+    )
+    .expect("o editor muda largura e profundidade");
+    s.editar_movel(
+        no_editor,
+        EdicaoDoMovel::AlturaTotal {
+            trecho: 0,
+            altura: mm(850.0),
+        },
+    )
+    .expect("o editor muda a altura total");
+    tirar_frente_e_prateleiras(&mut s, no_editor);
+
+    // (b) O retângulo de x 500..1300 e topo 870, depois corrigido pela cota para 900, 850 e 500.
+    let mut p = base;
+    let criado = criar_pelo_retangulo(
+        &mut p,
+        parede,
+        nivel,
+        TipoDeMovel::Base,
+        ret(500.0, 1300.0, 40.0, 870.0),
+    );
+    assert!(
+        !chapas_do(&p, criado).is_empty(),
+        "a lista de chapas não pode estar vazia"
+    );
+    let alvo = face_no_toque(&p, nivel, parede, PontoPlanta::novo(2000.0, 50.0)).expect("toque");
+    let f = face(&p, nivel, &alvo).expect("face");
+    croqui_movel::corrigir_movel(
+        &mut p,
+        &f,
+        criado,
+        &croqui_movel::MudancaDoMovel {
+            largura: Some(900.0),
+            altura: Some(850.0),
+            profundidade: Some(500.0),
+            ..Default::default()
+        },
+        croqui::elevacao::Canto::Esquerdo,
+        &mut IdsAleatorios,
+    )
+    .expect("a correção pela cota");
+
+    assert_eq!(
+        chapas_do(s.projeto(), no_editor),
+        chapas_do(&p, criado),
+        "chapas"
+    );
+    assert_eq!(
+        ferragens_do(s.projeto(), no_editor),
+        ferragens_do(&p, criado),
+        "ferragens"
+    );
+}

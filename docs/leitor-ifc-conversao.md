@@ -159,14 +159,14 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `SemPavimento` | Parede ou cômodo sem nível identificado |
 | `AberturasDemaisNaParede` | Parede com mais aberturas que o limite (256); a parede inteira vai para referência (`IR014`) |
 | `AberturasDemaisNaLaje` | Laje com mais vãos que `MAX_ABERTURAS_POR_LAJE` (256) ou mais de 5000 pontos somados nos vãos: a laje vai para referência. O teto é da criação e da edição pelo usuário (`modelo`, M6); ao abrir um arquivo antigo ele não vale, e a validação dos vãos (sobreposição) usa caixas e varredura de arestas |
-| `MalhaDoVaoComFacesDemais` | Só com `aceitar_furos_do_revit`, como os sete seguintes: a malha do vão passa de 1.024 cantos de face, ou um registro dela passa de 128 KiB |
+| `MalhaDoVaoComFacesDemais` | Só com `aceitar_furos_do_revit`, como os sete seguintes: a malha do vão passa de 1.024 cantos de face ou de 1.024 pontos, ou os registros dela somam mais de 128 KiB |
 | `MalhaDoVaoAberta` | A malha do vão não é fechada, ou se cruza ou se dobra |
 | `MalhaDoVaoComVariosFuros` | A malha do vão são dois ou mais corpos separados |
 | `LateraisDoVaoNaoRetas` | As laterais do vão não são duas, planas e perpendiculares ao comprimento da parede (arco, lateral inclinada, vão girado) |
 | `TopoDoVaoNaoHorizontal` | Topo do vão inclinado ou em degrau, dentro da parede |
 | `PerfilDoVaoComRecorte` | Numa mesma linha da espessura há mais de um trecho aberto, ou a lateral tem um buraco |
 | `FundoDoVaoSemTrechoPlano` | O fundo do vão é todo inclinado |
-| `FundoDoVaoIrregular` | O fundo do vão tem trecho plano, mas não é plano de um lado e uma rampa que desce até o outro (degrau, dois trechos planos, rampa que sobe) |
+| `FundoDoVaoIrregular` | O fundo do vão tem trecho plano, mas não é plano de um lado e uma rampa que desce até o outro (degrau, dois trechos planos, rampa que sobe), ou o trecho plano tem menos de 20 mm |
 | `ParedeHospedeiraNaoNativa` | Vão cuja parede não virou nativa |
 | `VaoNaoAtravessa` | Vão que não atravessa a espessura inteira da parede (recesso) |
 | `VaoNaoNativoNaParede` | Parede com vão que não virou nativo: a parede vai para referência (`IR018`) |
@@ -370,11 +370,12 @@ No Revit o fundo do furo da janela desce para o lado de fora, para a água escor
 - **Regra do peitoril: vale a altura do trecho plano, o do lado de dentro.** O fundo é aceito quando é todo plano, ou quando é plano a
   partir de uma face da parede e daí desce numa **única** rampa reta até a outra face. Nessa forma só há um candidato: o trecho plano
   encosta numa face e fica acima de todo o resto. O lado de dentro é o do trecho plano; o arquivo não diz qual é.
-- **O trecho plano ocupa ao menos metade da espessura da parede.** Nas 244 malhas medidas com rampa dentro da parede, ele vai de 77% a 91%
-  da espessura (de 262 a 520 mm, em paredes de 341 a 570 mm). A metade deixa folga e recusa o fundo que é quase todo rampa. Antes de medir,
+- **O trecho plano tem ao menos 20 mm de largura.** Isso barra a lasca que sobra na quina de um fundo todo inclinado. O mínimo não
+  acompanha a parede porque a rampa também não acompanha: nas 244 malhas medidas ela tem de 50 a 90 mm, e o trecho plano, de 262 a 520 mm.
+  Todas são de paredes de 341 a 570 mm; não houve amostra com rampa em parede fina. Antes de medir,
   os trechos na mesma reta são juntados (folga de 0,01 mm): um ponto a mais no contorno não cria nem alarga um trecho plano.
 - **O que não dá certeza vai para referência**, com o motivo: fundo todo inclinado (`FundoDoVaoSemTrechoPlano`); degrau, dois trechos
-  planos, rampa que sobe ou trecho plano com menos da metade da espessura (`FundoDoVaoIrregular`).
+  planos, rampa que sobe ou trecho plano com menos de 20 mm (`FundoDoVaoIrregular`).
 - **Queda** é a distância, na vertical, do trecho plano ao ponto mais baixo do fundo **dentro da parede**. O que desce abaixo da base da
   parede não a corta e não conta. Acima de 0,1 mm sai o `IR031`, e a abertura entra em `peitoris_simplificados`.
 - **Porta** com o trecho plano na base da parede continua com peitoril zero, como sempre.

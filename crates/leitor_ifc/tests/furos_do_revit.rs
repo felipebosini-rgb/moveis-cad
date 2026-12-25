@@ -537,7 +537,7 @@ fn os_bytes_da_malha_somam_por_vao() {
 }
 
 #[test]
-fn muitos_vaos_com_a_mesma_lista_gigante_sao_recusados_sem_ler_a_lista() {
+fn muitos_vaos_com_a_mesma_lista_gigante_sao_recusados() {
     // Cada vão tem a malha pequena e certa, e todos citam a mesma lista de dez pontos inflada até 1 MB. Lida em
     // cada um, a lista daria cem aberturas nativas; com o teto, nenhuma.
     let n = 100;

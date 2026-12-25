@@ -23,10 +23,10 @@ pub(super) struct Malha {
     pub faces: Vec<Vec<usize>>,
 }
 
-/// Parte da espessura da parede que o trecho plano do fundo inclinado tem de ocupar, no mínimo. Nas malhas
-/// medidas o trecho mais estreito ocupa 77% (`docs/leitor-ifc-conversao.md`, "Opções do Revit"). Abaixo da
-/// metade, a maior parte do fundo é rampa, e a altura do trecho plano não diz onde a janela assenta.
-const PARTE_MINIMA_DO_TRECHO_PLANO: f64 = 0.5;
+/// Largura mínima, em mm, do trecho plano de um fundo inclinado. Barra a lasca de décimos de milímetro que
+/// sobra na quina de um fundo todo inclinado. É fixa, e não parte da espessura, porque a rampa medida tem de 50
+/// a 90 mm em qualquer parede: numa de 150 mm sobram 60, e o peitoril continua um só.
+const LARGURA_MINIMA_DO_TRECHO_PLANO_MM: f64 = 20.0;
 
 /// Quanto um ponto pode sair da reta entre os vizinhos, em mm, e ainda ser um ponto a mais nela. É o
 /// arredondamento de quem escreveu o arquivo, bem menor que [`TOLERANCIA_MM`], para não engolir uma quina.
@@ -348,8 +348,8 @@ fn fundo_e_topo(
 /// A cota do trecho plano do fundo e a do ponto mais baixo.
 ///
 /// O fundo é aceito quando é todo plano, ou quando é plano a partir de uma face da parede (a de dentro) e, daí
-/// até a outra face, **uma** rampa reta que desce. O trecho plano ocupa ao menos metade da espessura
-/// ([`PARTE_MINIMA_DO_TRECHO_PLANO`]). É a única forma em que ele não é um palpite: há um só, encosta numa face e
+/// até a outra face, **uma** rampa reta que desce. O trecho plano tem uma largura mínima
+/// ([`LARGURA_MINIMA_DO_TRECHO_PLANO_MM`]). É a única forma em que ele não é um palpite: há um só, encosta numa face e
 /// fica acima de tudo.
 fn trecho_plano(fundo: &[Trecho]) -> Result<(f64, f64), MotivoReferencia> {
     let fundo = &juntar_em_linha(fundo);
@@ -369,8 +369,7 @@ fn trecho_plano(fundo: &[Trecho]) -> Result<(f64, f64), MotivoReferencia> {
         let rampa = &fundo[planos..];
         let (primeiro, ultimo) = (rampa.first()?, rampa.last()?);
         let desce = ultimo.z1 < piso;
-        let (plano, espessura) = (primeiro.n0 - fundo[0].n0, ultimo.n1 - fundo[0].n0);
-        let largo = plano >= espessura * PARTE_MINIMA_DO_TRECHO_PLANO - TOLERANCIA_MM;
+        let largo = primeiro.n0 - fundo[0].n0 >= LARGURA_MINIMA_DO_TRECHO_PLANO_MM - TOLERANCIA_MM;
         let (a, b) = ([primeiro.n0, piso], [ultimo.n1, ultimo.z1]);
         (desce && largo && em_linha(rampa, a, b, TOLERANCIA_MM)).then_some((piso, ultimo.z1))
     };
@@ -577,9 +576,11 @@ mod testes {
                 "{n0}"
             );
         }
-        // O trecho plano tem de ocupar metade da espessura da parede (200 mm).
-        assert_eq!(ler_perfil(&rampa(100.0)).map(|f| f.piso), Ok(900.0));
-        for n0 in [20.0, 99.0] {
+        // O trecho plano tem de ter 20 mm, seja qual for a espessura da parede.
+        for n0 in [20.0, 70.0, 100.0] {
+            assert_eq!(ler_perfil(&rampa(n0)).map(|f| f.piso), Ok(900.0), "{n0}");
+        }
+        for n0 in [0.5, 19.0] {
             assert_eq!(ler_perfil(&rampa(n0)), Err(FundoDoVaoIrregular), "{n0}");
         }
     }

@@ -1,12 +1,18 @@
 //! Compara um IFC de teste com o IFC de referência (exportado pelo Revit do mesmo arquivo). Uso:
 //!
-//! `comparar <teste.ifc|teste.rvt> <referencia.ifc> [aproximados.txt] [--formato texto|json]`
+//! `comparar <teste.ifc|teste.rvt> <referencia.ifc> [aproximados.txt] [--formato texto|json]
+//! [--paredes conferida|malha|calculada]`
 //!
 //! Com `.rvt` no primeiro argumento (sem diferenciar maiúsculas), o arquivo é lido pelo `leitor_rvt`
 //! e o IFC gerado é o teste. A lista de aproximados vem do próprio relatório da leitura, então
 //! `aproximados.txt` não é aceito junto com `.rvt`. O topo da saída (e o objeto `leitura_rvt` do JSON)
 //! traz o ano, a confiança declarada, as contagens, as fontes, os sinais de leitura incompleta e o
 //! tempo da leitura.
+//!
+//! `--paredes` escolhe de onde sai a forma das paredes do `.rvt` ([`Paredes`]): `conferida` (o padrão do
+//! leitor: contorno calculado, conferido pela malha salva), `malha` ou `calculada` (sem conferir). Com
+//! `conferida`, a saída diz quantas das paredes erradas pela medida antiga a lista "a conferir" aponta, e
+//! quantas certas ela aponta à toa (objeto `conferencia` do JSON).
 //!
 //! As paredes são aprovadas pela medida "mesmo espaço" (seção própria da saída, objeto `mesmo_espaco` do
 //! JSON). A medida antiga, parede por parede, sai como informação.
@@ -21,12 +27,11 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use leitor_ifc::{Conversao, Leitura, Opcoes, OpcoesConversao, converter, ler_arquivo, ler_bytes};
-use leitor_rvt::Confianca;
 use leitor_rvt::comparacao::{LISTA_MAXIMA, Lado, Resultado, Tolerancias, comparar};
 use leitor_rvt::mesmo_espaco::TOLERANCIA_MM;
+use leitor_rvt::{Confianca, MotivoDeConferir, ParedeAConferir, Paredes};
 
-const USO: &str =
-    "uso: comparar <teste.ifc|teste.rvt> <referencia.ifc> [aproximados.txt] [--formato texto|json]";
+const USO: &str = "uso: comparar <teste.ifc|teste.rvt> <referencia.ifc> [aproximados.txt] [--formato texto|json] [--paredes conferida|malha|calculada]";
 
 fn main() -> ExitCode {
     match executar() {
@@ -47,10 +52,18 @@ fn main() -> ExitCode {
 fn executar() -> Result<bool, String> {
     let mut posicionais = Vec::new();
     let mut formato = "texto".to_string();
+    let mut paredes = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--formato" {
             formato = args.next().ok_or(USO)?;
+        } else if a == "--paredes" {
+            paredes = Some(match args.next().as_deref() {
+                Some("conferida") => Paredes::CalculadaConferida,
+                Some("malha") => Paredes::PelaMalha,
+                Some("calculada") => Paredes::SoCalculada,
+                _ => return Err(USO.to_string()),
+            });
         } else {
             posicionais.push(a);
         }
@@ -67,8 +80,12 @@ fn executar() -> Result<bool, String> {
         );
     }
 
+    if !rvt && paredes.is_some() {
+        return Err("--paredes só vale quando o teste é um .rvt".to_string());
+    }
+
     let (leitura_teste, conversao_teste, info_rvt) = if rvt {
-        let (leitura, info) = ler_rvt(&posicionais[0])?;
+        let (leitura, info) = ler_rvt(&posicionais[0], paredes.unwrap_or_default())?;
         let conversao = converter_leitura(&leitura)?;
         (leitura, conversao, Some(info))
     } else {
@@ -168,15 +185,24 @@ struct InfoRvt {
     fontes: BTreeMap<String, usize>,
     /// Sinais, em português, de que o modelo pode estar incompleto (`Relatorio::incompleto`).
     incompleto: Vec<String>,
-    /// Paredes desenhadas pela malha salva, com contorno calculado, e com malha que difere do cálculo.
+    /// De onde saiu a forma das paredes.
+    paredes: Paredes,
+    /// Paredes desenhadas pela malha salva, com contorno calculado, e desenhadas com malha que difere do
+    /// cálculo.
     paredes_malha: [usize; 3],
+    /// Paredes que o leitor manda conferir.
+    a_conferir: Vec<ParedeAConferir>,
     tempo_total: Duration,
 }
 
 /// Lê o `.rvt` com o `leitor_rvt` e confere o IFC gerado pelo `leitor_ifc`, com as mesmas opções do IFC.
-fn ler_rvt(caminho: &str) -> Result<(Leitura, InfoRvt), String> {
-    let lido = leitor_rvt::ler_arquivo(caminho, &leitor_rvt::Opcoes::default())
-        .map_err(|e| format!("leitura do Revit: {e}"))?;
+fn ler_rvt(caminho: &str, paredes: Paredes) -> Result<(Leitura, InfoRvt), String> {
+    let opcoes = leitor_rvt::Opcoes {
+        paredes,
+        ..leitor_rvt::Opcoes::default()
+    };
+    let lido =
+        leitor_rvt::ler_arquivo(caminho, &opcoes).map_err(|e| format!("leitura do Revit: {e}"))?;
     let r = &lido.relatorio;
     let info = InfoRvt {
         ano: r.ano,
@@ -198,6 +224,8 @@ fn ler_rvt(caminho: &str) -> Result<(Leitura, InfoRvt), String> {
             r.paredes_calculadas.len(),
             r.paredes_com_malha_divergente.len(),
         ],
+        paredes,
+        a_conferir: r.paredes_a_conferir.clone(),
         tempo_total: r.tempo_total,
     };
     let leitura =
@@ -210,6 +238,74 @@ fn confianca_txt(c: Confianca) -> &'static str {
         Confianca::Parcial => "parcial",
         Confianca::Experimental => "experimental",
     }
+}
+
+/// O nome do modo na linha de comando.
+fn paredes_txt(p: Paredes) -> &'static str {
+    match p {
+        Paredes::CalculadaConferida => "conferida",
+        Paredes::PelaMalha => "malha",
+        Paredes::SoCalculada => "calculada",
+    }
+}
+
+/// Quantas paredes a conferir há por motivo.
+fn a_conferir_por_motivo(info: &InfoRvt) -> BTreeMap<String, usize> {
+    let mut por_motivo = BTreeMap::new();
+    for parede in &info.a_conferir {
+        *por_motivo
+            .entry(parede.motivo.texto().to_string())
+            .or_default() += 1;
+    }
+    por_motivo
+}
+
+/// O que a lista "a conferir" vale contra a referência, pela medida antiga.
+struct Conferencia {
+    /// Por motivo: quantas paredes a lista aponta e, dessas, quantas estão mesmo erradas.
+    por_motivo: BTreeMap<MotivoDeConferir, [usize; 2]>,
+    /// Todas as paredes erradas, apontadas ou não.
+    erradas: usize,
+}
+
+impl Conferencia {
+    /// Apontadas, e dessas as erradas, somando só os motivos que `vale` aceita.
+    fn soma(&self, vale: impl Fn(MotivoDeConferir) -> bool) -> [usize; 2] {
+        self.por_motivo
+            .iter()
+            .filter(|(motivo, _)| vale(**motivo))
+            .fold([0; 2], |soma, (_, n)| [soma[0] + n[0], soma[1] + n[1]])
+    }
+
+    /// Só as paredes que a malha salva contradiz: nas outras não houve comparação.
+    fn contraditas(&self) -> [usize; 2] {
+        self.soma(|m| !matches!(m, MotivoDeConferir::SemMalha | MotivoDeConferir::JaEmMalha))
+    }
+}
+
+/// `None` quando o leitor não conferiu as paredes, ou quando a lista de erros foi cortada em
+/// [`LISTA_MAXIMA`] e a conta sairia errada.
+fn conferencia(r: &Resultado, info: &InfoRvt) -> Option<Conferencia> {
+    let completa = r.erros_silenciosos.len() == r.erros_silenciosos_total;
+    if info.paredes != Paredes::CalculadaConferida || !completa {
+        return None;
+    }
+    let erradas: BTreeSet<&str> = r
+        .erros_silenciosos
+        .iter()
+        .filter(|e| e.classe == "parede")
+        .map(|e| e.guid.as_str())
+        .collect();
+    let mut por_motivo: BTreeMap<MotivoDeConferir, [usize; 2]> = BTreeMap::new();
+    for parede in info.a_conferir.iter().filter(|p| !p.global_id.is_empty()) {
+        let [apontadas, certas] = por_motivo.entry(parede.motivo).or_default();
+        *apontadas += 1;
+        *certas += usize::from(erradas.contains(parede.global_id.as_str()));
+    }
+    Some(Conferencia {
+        por_motivo,
+        erradas: erradas.len(),
+    })
 }
 
 /// Topo da saída de texto, quando o teste veio de um `.rvt`.
@@ -241,9 +337,18 @@ fn texto_rvt(s: &mut String, info: &InfoRvt) {
     let [da_malha, calculadas, divergentes] = info.paredes_malha;
     let _ = writeln!(
         s,
-        "  paredes: {da_malha} pela malha salva (comprimento a conferir), {calculadas} com contorno \
-         calculado; a malha difere do cálculo em {divergentes}"
+        "  paredes (modo {}): {da_malha} pela malha salva (comprimento a conferir; a malha difere do \
+         cálculo em {divergentes}), {calculadas} com contorno calculado",
+        paredes_txt(info.paredes)
     );
+    if info.paredes == Paredes::CalculadaConferida {
+        let _ = writeln!(
+            s,
+            "  paredes a conferir: {} ({})",
+            info.a_conferir.len(),
+            motivos_txt(&a_conferir_por_motivo(info))
+        );
+    }
     let _ = writeln!(s, "  tempo total: {} ms", info.tempo_total.as_millis());
     let _ = writeln!(s);
 }
@@ -265,7 +370,7 @@ fn motivos_txt(m: &BTreeMap<String, usize>) -> String {
 }
 
 /// Paredes pelo espaço que ocupam: a medida que aprova ou reprova.
-fn texto_mesmo_espaco(s: &mut String, r: &Resultado) {
+fn texto_mesmo_espaco(s: &mut String, r: &Resultado, rvt: Option<&InfoRvt>) {
     let m = &r.mesmo_espaco;
     let _ = writeln!(
         s,
@@ -346,6 +451,36 @@ fn texto_mesmo_espaco(s: &mut String, r: &Resultado) {
             g.casados, g.referencia, g.fora_envelope, r.envelope_mm
         );
     }
+    if let Some(c) = rvt.and_then(|info| conferencia(r, info)) {
+        for (quais, [apontadas, erradas]) in [
+            ("as que a malha contradiz", c.contraditas()),
+            (
+                "essas mais as já em malha",
+                c.soma(|m| m != MotivoDeConferir::SemMalha),
+            ),
+            ("a lista inteira", c.soma(|_| true)),
+        ] {
+            let _ = writeln!(
+                s,
+                "  lista \"a conferir\", {quais}: aponta {erradas} das {} paredes erradas pela medida antiga, e {} certa(s) à toa",
+                c.erradas,
+                apontadas - erradas
+            );
+        }
+    }
+    for p in rvt
+        .iter()
+        .flat_map(|info| &info.a_conferir)
+        .take(LISTA_MAXIMA)
+    {
+        let mm = p.diferenca_mm.map_or("-".to_string(), |mm| mm.to_string());
+        let _ = writeln!(
+            s,
+            "  a conferir: {} | {mm} mm | {}",
+            p.global_id,
+            p.motivo.texto()
+        );
+    }
 }
 
 fn texto(r: &Resultado, motivos: &[String], rvt: Option<&InfoRvt>) -> String {
@@ -402,7 +537,7 @@ fn texto(r: &Resultado, motivos: &[String], rvt: Option<&InfoRvt>) -> String {
         );
     }
 
-    texto_mesmo_espaco(&mut s, r);
+    texto_mesmo_espaco(&mut s, r, rvt);
 
     let _ = writeln!(s, "\nContagem por tipo IFC (teste / referência):");
     for (k, (t, rf)) in &r.contagens {
@@ -572,7 +707,7 @@ fn json_rvt(info: Option<&InfoRvt>) -> String {
         return "null".to_string();
     };
     format!(
-        "{{\"ano\":{},\"confianca\":{},\"elementos\":{},\"elementos_com_forma\":{},\"niveis\":{},\"aproximados\":{},\"aproximados_com_guid\":{},\"fontes\":{},\"paredes_malha\":{},\"paredes_calculadas\":{},\"paredes_divergentes\":{},\"tempo_total_ms\":{},\"incompleto\":[{}]}}",
+        "{{\"ano\":{},\"confianca\":{},\"elementos\":{},\"elementos_com_forma\":{},\"niveis\":{},\"aproximados\":{},\"aproximados_com_guid\":{},\"fontes\":{},\"paredes_malha\":{},\"paredes_calculadas\":{},\"paredes_divergentes\":{},\"modo_paredes\":{},\"paredes_a_conferir\":{},\"tempo_total_ms\":{},\"incompleto\":[{}]}}",
         i.ano,
         json_str(confianca_txt(i.confianca)),
         i.elementos,
@@ -584,9 +719,29 @@ fn json_rvt(info: Option<&InfoRvt>) -> String {
         i.paredes_malha[0],
         i.paredes_malha[1],
         i.paredes_malha[2],
+        json_str(paredes_txt(i.paredes)),
+        mapa_json(&a_conferir_por_motivo(i)),
         i.tempo_total.as_millis(),
         lista(i.incompleto.iter().map(|s| json_str(s)))
     )
+}
+
+/// Objeto `conferencia` do JSON; `null` quando não houve conferência a medir.
+fn json_conferencia(r: &Resultado, info: Option<&InfoRvt>) -> String {
+    info.and_then(|i| conferencia(r, i))
+        .map_or("null".to_string(), |c| {
+            let [apontadas, apontadas_erradas] = c.contraditas();
+            let por_motivo = lista(c.por_motivo.iter().map(|(motivo, [apontadas, erradas])| {
+                format!(
+                    "{}:{{\"apontadas\":{apontadas},\"apontadas_erradas\":{erradas}}}",
+                    json_str(motivo.texto())
+                )
+            }));
+            format!(
+                "{{\"apontadas\":{apontadas},\"apontadas_erradas\":{apontadas_erradas},\"erradas\":{},\"por_motivo\":{{{por_motivo}}}}}",
+                c.erradas
+            )
+        })
 }
 
 /// Objeto `mesmo_espaco` do JSON.
@@ -697,6 +852,7 @@ fn json(r: &Resultado, motivos: &[String], info_rvt: Option<&InfoRvt>) -> String
     }));
     let fontes = mapa_json(&r.erros_silenciosos_por_fonte);
     let mesmo_espaco = json_mesmo_espaco(r);
+    let conferencia = json_conferencia(r, info_rvt);
     let pendentes_teste = mapa_json(&r.paredes.pendentes_teste);
     let pendentes_referencia = mapa_json(&r.paredes.pendentes_referencia);
     let d = &r.distribuicao;
@@ -704,7 +860,7 @@ fn json(r: &Resultado, motivos: &[String], info_rvt: Option<&InfoRvt>) -> String
     let p = &r.paredes;
     let a = &r.aproximados;
     format!(
-        "{{\"aprovado\":{},\"leitura_rvt\":{rvt},\"reprovacoes\":[{motivos_j}],\"avisos\":[{avisos_j}],\"pavimentos_divergentes\":[{pavs}],\"pavimentos\":[{tabela}],\"atributos_elevacao\":{{\"batem\":{},\"de\":{}}},\"grupos\":[{grupos}],\"mesmo_espaco\":{mesmo_espaco},\"ausentes_total\":{},\"ausentes\":[{ausentes}],\"erros_silenciosos_total\":{},\"erros_silenciosos_que_reprovam\":{},\"erros_silenciosos\":[{erros}],\"erros_silenciosos_por_fonte\":{fontes},\"aproximados\":{{\"total\":{},\"casados_ate_5mm\":{},\"sem_par\":{}}},\"distribuicao\":{{\"ate_1\":{},\"de_1_a_5\":{},\"de_5_a_10\":{},\"de_10_a_50\":{},\"acima_de_50\":{},\"maximo\":{},\"mediana\":{mediana}}},\"paredes\":{{\"nas_dois\":{},\"so_teste\":{},\"so_referencia\":{},\"malha_nos_dois\":{},\"fora_de_tolerancia\":{},\"pendentes_teste\":{pendentes_teste},\"pendentes_referencia\":{pendentes_referencia},\"diferencas\":[{paredes}]}}}}\n",
+        "{{\"aprovado\":{},\"leitura_rvt\":{rvt},\"reprovacoes\":[{motivos_j}],\"avisos\":[{avisos_j}],\"pavimentos_divergentes\":[{pavs}],\"pavimentos\":[{tabela}],\"atributos_elevacao\":{{\"batem\":{},\"de\":{}}},\"grupos\":[{grupos}],\"mesmo_espaco\":{mesmo_espaco},\"conferencia\":{conferencia},\"ausentes_total\":{},\"ausentes\":[{ausentes}],\"erros_silenciosos_total\":{},\"erros_silenciosos_que_reprovam\":{},\"erros_silenciosos\":[{erros}],\"erros_silenciosos_por_fonte\":{fontes},\"aproximados\":{{\"total\":{},\"casados_ate_5mm\":{},\"sem_par\":{}}},\"distribuicao\":{{\"ate_1\":{},\"de_1_a_5\":{},\"de_5_a_10\":{},\"de_10_a_50\":{},\"acima_de_50\":{},\"maximo\":{},\"mediana\":{mediana}}},\"paredes\":{{\"nas_dois\":{},\"so_teste\":{},\"so_referencia\":{},\"malha_nos_dois\":{},\"fora_de_tolerancia\":{},\"pendentes_teste\":{pendentes_teste},\"pendentes_referencia\":{pendentes_referencia},\"diferencas\":[{paredes}]}}}}\n",
         motivos.is_empty(),
         r.atributos_elevacao.batem,
         r.atributos_elevacao.de,

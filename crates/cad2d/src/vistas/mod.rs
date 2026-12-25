@@ -189,6 +189,8 @@ pub struct ParametrosVista {
     /// Etiqueta de cada cômodo (D7). Padrão: a de antes do caderno (`Ambiente`). O caderno liga as
     /// etiquetas novas nas pranchas dele.
     pub etiquetas: EtiquetasDeComodo,
+    /// Balão com o número de cada peça nas vistas de marcenaria. A prancha liga (M4b).
+    pub baloes: bool,
 }
 
 impl Default for ParametrosVista {
@@ -205,6 +207,7 @@ impl Default for ParametrosVista {
             titulo: true,
             limites: LimitesDaVista::default(),
             etiquetas: EtiquetasDeComodo::Ambiente,
+            baloes: false,
         }
     }
 }
@@ -311,7 +314,9 @@ pub struct Vista {
     pub moveis: usize,
     pub cotas: usize,
     /// De qual objeto do modelo veio cada entidade do documento (o `uuid` que deu o `Id` da
-    /// entidade). Só a planta (`gerar_planta`) preenche; nas outras vistas fica vazio. A tela
-    /// usa isso para que um clique numa entidade gerada selecione o objeto do modelo.
+    /// entidade). Só a planta (`gerar_planta`) preenche; nas vistas de marcenaria, só o texto de cada
+    /// balão que foi mesmo desenhado, com a chapa dele; nas outras fica vazio. A tela da planta usa isso
+    /// para que um clique numa entidade gerada selecione o objeto do modelo. A tela ainda não usa isso
+    /// nas vistas de marcenaria: o clique nelas não seleciona a peça.
     pub origens: std::collections::BTreeMap<Id<Entidade2D>, modelo::Uuid>,
 }

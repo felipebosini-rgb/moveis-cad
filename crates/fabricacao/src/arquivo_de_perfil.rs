@@ -20,6 +20,7 @@ use serde_json::Value;
 use modelo::Medida;
 
 use crate::arquivo_de_maquina::{self, PROBLEMAS_MAXIMO, cortar, ler_arquivo_de_maquina};
+use crate::maquina::altura_segura_baixa;
 use crate::maquina_no_perfil::{ErroAoSalvar, arquivo_da_maquina};
 use crate::perfil::{DIAMETRO_MAXIMO_DA_FRESA_MM, ErroPerfil, Perfil, VERSAO_FORMATO_PERFIL};
 
@@ -47,9 +48,6 @@ pub const USOS_DA_FERRAMENTA_MAXIMOS: usize = 4;
 /// Maior ficha de exemplo: linhas e tamanho de cada linha, em caracteres.
 pub const LINHAS_DO_EXEMPLO_MAXIMAS: usize = 2000;
 pub const LINHA_DO_EXEMPLO_MAXIMA: usize = 300;
-/// Menor altura segura, em milímetros, para o arquivo de fora. Quem escreve em metros (0,015) teria o
-/// movimento rápido encostado na chapa. Só vale acima de zero: zero e negativo são de `validar`.
-const ALTURA_SEGURA_MINIMA_MM: f64 = 2.0;
 /// Maior caminho de campo que o programa não conhece e que sai na lista, em caracteres.
 const CAMINHO_DO_CAMPO_MAXIMO: usize = 80;
 
@@ -675,13 +673,7 @@ fn limites(perfil: &Perfil) -> Vec<ErroPerfil> {
     }
 
     if let Some(maquina) = &perfil.maquina {
-        let altura = maquina.mesa.altura_segura.mm();
-        if altura > 0.0 && altura < ALTURA_SEGURA_MINIMA_MM {
-            erros.push(problema(
-                "maquina.mesa.altura_segura",
-                format!("tem {altura} mm, e o mínimo é {ALTURA_SEGURA_MINIMA_MM} mm"),
-            ));
-        }
+        erros.extend(altura_segura_baixa(&maquina.mesa));
         if lista_ate(
             &mut erros,
             "maquina.ferramentas",

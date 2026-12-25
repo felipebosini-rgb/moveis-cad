@@ -1094,10 +1094,10 @@ export component TelaExportacao inherits Dialogo {
             font-size: 14px;
             color: Paleta.texto-suave;
             vertical-alignment: center;
-            // Fechada a janela "Caminho da fresa" ou a de importar perfil, o foco volta para cá: o Tab vai ao Perfil,
-            // e nenhuma seta troca o perfil sem querer. Sem isto o foco se perderia, e o Tab andaria no que está
-            // atrás desta tela.
-            property <bool> janela-aberta: CaminhoUi.aberta || Exportacao.importando-perfil;
+            // Fechada a janela "Caminho da fresa", a de importar perfil ou a de importar máquina, o foco volta para
+            // cá: o Tab vai ao Perfil, e nenhuma seta troca o perfil sem querer. Sem isto o foco se perderia, e o
+            // Tab andaria no que está atrás desta tela.
+            property <bool> janela-aberta: CaminhoUi.aberta || Exportacao.importando-perfil || Exportacao.importando-maquina;
             changed janela-aberta => {
                 if (!self.janela-aberta) {
                     volta-do-caminho.focus();
@@ -1532,7 +1532,7 @@ component CelulaDaFerramenta inherits Text {
 
 // O resumo do arquivo `.axmaq` antes de aceitar. Nada é gravado antes do "Importar". Fica por cima da tela
 // de exportação.
-export component TelaImportarMaquina inherits Dialogo {
+component CartaoImportarMaquina inherits Dialogo {
     largura: 860px;
     altura: 680px;
     property <bool> recusado: Exportacao.imp.erro != "";
@@ -1632,9 +1632,11 @@ export component TelaImportarMaquina inherits Dialogo {
         color: Paleta.erro-texto;
         wrap: word-wrap;
     }
+    // À esquerda, como na janela de perfil: à direita, o "Importar" cai sobre "Descartar mudanças" e "Salvar",
+    // que ficam na mesma altura embaixo da tela, e um segundo clique num dos botões chega a eles.
     HorizontalLayout {
         spacing: 10px;
-        alignment: end;
+        alignment: start;
         Botao {
             texto: root.recusado ? "Fechar" : "Cancelar";
             altura: 40px;
@@ -1648,6 +1650,24 @@ export component TelaImportarMaquina inherits Dialogo {
             clicado => { Exportacao.importar-aceitar(Exportacao.imp-nome, Exportacao.imp-destino == 1); }
         }
     }
+}
+
+// A janela "Importar máquina" com o teclado e a roda: como a de perfil, enquanto ela está aberta, a tecla e a
+// roda são dela, e a tela de baixo (a de exportação) não muda. Toda tecla para aqui, inclusive o Tab; o Esc
+// cancela. O cartão é o `CartaoImportarMaquina`.
+export component TelaImportarMaquina inherits FocusScope {
+    init => { self.focus(); }
+    key-pressed(ev) => {
+        if (ev.text == Key.Escape) {
+            Exportacao.importar-cancelar();
+        }
+        accept
+    }
+    // Por baixo do cartão: a roda que o desenho e as listas não usam para aqui.
+    TouchArea {
+        scroll-event(_) => { accept }
+    }
+    CartaoImportarMaquina { }
 }
 
 // O resumo do arquivo `.axperfil` antes de aceitar. Nada é gravado antes do "Importar". Fica por cima da tela

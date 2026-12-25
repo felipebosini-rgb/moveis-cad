@@ -87,6 +87,10 @@ fn ler_e_abrir_o_ifc(n: usize, caminho: &Path) -> Vec<String> {
         r.tempo_escrever.as_secs_f64(),
     );
     println!(
+        "arquivo {n}: elementos fora do IFC por não terem desenho próprio: {}",
+        r.sem_desenho_proprio
+    );
+    println!(
         "arquivo {n}: sinais de modelo incompleto: {}",
         r.incompleto.len()
     );

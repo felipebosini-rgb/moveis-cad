@@ -1,6 +1,6 @@
 # leitor_rvt
 
-Leitura de projetos do Revit (`.rvt`), só leitura. Abre o arquivo com a biblioteca `rvt` (Apache-2.0, fixada em `=0.29.0`),
+Leitura de projetos do Revit (`.rvt`), só leitura. Abre o arquivo com a biblioteca `rvt` (Apache-2.0, fixada em `=0.31.0`),
 dentro de limites de tamanho, memória e tempo, e entrega o projeto como IFC4 em memória, que o `leitor_ifc` lê.
 
 ## O que é
@@ -10,7 +10,7 @@ dentro de limites de tamanho, memória e tempo, e entrega o projeto como IFC4 em
   acima do limite viram erro com mensagem em português.
 - Faltas que a biblioteca informa (orçamento de trabalho, limite de varredura, gráficos salvos, tabela de elementos,
   pavimentos, áreas, fases ou escadas de vários pavimentos não lidos, registros de
-  elemento sem dono declarado) não viram erro: entram em `incompleto`, em português, e a leitura segue `Ok`. Parada que
+  elemento sem dono declarado, guarda-corpos e terrenos deixados sem forma) não viram erro: entram em `incompleto`, em português, e a leitura segue `Ok`. Parada que
   a biblioteca não informa não aparece em lugar nenhum.
 
 ## O que não é
@@ -19,41 +19,71 @@ dentro de limites de tamanho, memória e tempo, e entrega o projeto como IFC4 em
 - Não grava RVT, não lê famílias `.rfa`, não lê parâmetros com nome e não lê instalações (MEP).
 - Não mede fidelidade por conta própria: a confiança de cada versão é o que a matriz da `rvt` declara, não uma medição daqui.
 
-## Paredes pela malha salva
+## Paredes: calculadas e conferidas pela malha salva
 
-A `rvt` calcula o contorno da parede pelo eixo e pelas regras de encontro, e às vezes erra o canto. O arquivo também guarda
-a malha 3D que o Revit desenhou por último. Depois da exportação, uma segunda passada troca o corpo das paredes e das
-lajes de patamar de escada por essa malha (`src/malha_salva.rs`). Ligada por padrão; `Opcoes::paredes_pela_malha = false`
-desliga e devolve o contorno calculado, para comparar.
+A `rvt` calcula o contorno da parede pelo eixo e pelas regras de encontro, e às vezes erra. O arquivo também guarda a malha
+3D que o Revit desenhou por último. Depois da exportação, uma segunda passada lê essa malha (`src/malha_salva.rs`).
+`Opcoes::paredes` diz para quê:
 
-- **Anos:** só onde a biblioteca lê a malha, de 2023 a 2027. Nos outros nada muda. **Só o 2024 foi comparado com o IFC do
-  Revit**; em 2023 e de 2025 a 2027 o relatório traz um aviso de "não medido".
+| `Paredes` | O que faz |
+|---|---|
+| `CalculadaConferida` (padrão) | A parede fica com o contorno calculado. A malha só confere, e o que não confere vai para `paredes_a_conferir`. |
+| `PelaMalha` | Paredes e lajes de patamar em `partition_landing_slab` são desenhadas pela malha. |
+| `SoCalculada` | A malha não é lida de novo. Serve para comparar. |
+
+O padrão mudou com a 0.31.0. Nos 7 projetos grandes de 2024 comparados com o IFC do Revit, parede por parede, o cálculo
+acerta 95,6% dentro de 5 mm, e a malha 67,1%, porque reparte os cantos de outro jeito. Pelo espaço ocupado as duas ficam
+perto (93,4% e 94,9%). Números, por projeto: [docs/leitor-rvt-resultado-v031.md](../../docs/leitor-rvt-resultado-v031.md).
+
+- **`paredes_a_conferir`** traz o GlobalId, o motivo e a diferença em mm: base, topo ou espessura diferente da malha,
+  comprimento que a repartição do canto não explica, parede sem malha para conferir, ou parede que a exportação já desenhou
+  pela malha. A regra está no topo de `malha_salva.rs`. O que ela vale, nos 11 pares:
+
+  | Motivos | Precisão | Cobertura | Precisão, sem repetir a parede | Cobertura, sem repetir a parede |
+  |---|---:|---:|---:|---:|
+  | A malha contradiz o cálculo (altura, espessura ou comprimento) | 83% (87 de 105) | 61% (87 de 142) | 89% (47 de 53) | 54% (47 de 87) |
+  | A lista inteira | 41% (96 de 232) | 68% (96 de 142) | 44% (55 de 125) | 63% (55 de 87) |
+
+  "Sem repetir" conta uma vez só a parede (mesmo GlobalId) que está em várias versões do mesmo prédio. **Estar fora da lista
+  não é garantia:** 46 das 142 erradas foram comparadas e passaram.
+- **Anos:** a biblioteca lê a malha de 2015 a 2027. Nos outros anos os três modos dão o mesmo modelo, e no padrão toda
+  parede calculada sai "sem malha para conferir". **Só o 2024 foi comparado com o IFC do Revit**; nos outros o relatório
+  traz um aviso de "não medido".
+- **Algumas paredes já saem da exportação em malha**, em qualquer modo. Elas estão em `paredes_da_malha`, com o
+  **comprimento a conferir**: uma sozinha não serve para orçar nem para cortar. As outras estão em `paredes_calculadas`.
+  `paredes_com_malha_divergente` lista as da malha em que base, topo ou espessura diferem do cálculo em mais de 5 mm (a
+  malha pode estar desatualizada).
+- **Vãos.** A malha já vem com o furo, então o corte (`IfcRelVoidsElement`) das paredes da malha sai do IFC. O vão e a
+  ligação dele com a porta (`IfcRelFillsElement`) ficam, e o vínculo parede, vão e porta está em `vinculos_de_vaos`. Quem lê
+  só o IFC não chega da porta a essas paredes. A parede calculada continua com o corte normal.
+- **Falha no meio**, ou fluxo que não seja lido inteiro (limite de tamanho ou arquivo cortado) só na segunda passada: o projeto não se perde, e as paredes
+  ficam como a exportação as deixou. No padrão é um aviso, e todas entram em `paredes_a_conferir`; com
+  `PelaMalha` é também um sinal em `incompleto`. Tempo esgotado continua sendo erro, e fluxo acima do limite na exportação
+  também.
+- **Panic ao medir uma parede** na conferência: só ela fica sem conferência, com aviso no relatório.
+- **Limite declarado:** se a biblioteca gastar o orçamento de trabalho dela dentro da segunda passada, isso não aparece no
+  diagnóstico. A parede afetada sai como parede sem malha.
+
+Só com `PelaMalha`:
+
 - **Quem não recebe malha fica exatamente como era.** Ficam de fora a parede sem malha inteira e as peças que dividem o
   mesmo ElementId (pedaços da mesma parede, patamar copiado nos andares de uma escada).
-- **Nem toda parede fica no espaço certo.** Nos 11 projetos de 2024 comparados com o IFC do Revit, cerca de 5% das paredes
-  não ocupam o mesmo espaço (até 9,5% num projeto). O relatório da leitura não sabe dizer quais.
-- **Comprimento a conferir.** A malha divide os cantos de outro jeito que o IFC do Revit: mesmo no espaço certo, uma parede
-  sozinha não serve para orçar nem para cortar. A lista está em `paredes_da_malha`; as outras paredes, em
-  `paredes_calculadas`.
-- **Malha que pode estar desatualizada.** `paredes_com_malha_divergente` lista aquelas em que base, topo ou espessura
-  diferem do cálculo em mais de 5 mm.
-- **Vãos.** A malha já vem com o furo, então o corte (`IfcRelVoidsElement`) dessas paredes sai do IFC. O vão e a ligação
-  dele com a porta (`IfcRelFillsElement`) ficam, e o vínculo parede, vão e porta está em `vinculos_de_vaos`. Quem lê só o
-  IFC não chega da porta à parede. A parede calculada continua com o corte normal.
-- **Falha no meio**, ou fluxo que passe do limite de tamanho só na segunda passada: o projeto não se perde. As paredes ficam
-  como a exportação as deixou, com um sinal em `incompleto`. A exportação já põe em malha algumas paredes, e o corte dos vãos
-  delas sai do IFC do mesmo jeito. Tempo esgotado continua sendo erro, e fluxo acima do limite na exportação também.
-- **Limite declarado:** se a biblioteca gastar o orçamento de trabalho dela dentro da segunda passada, isso não aparece no
-  diagnóstico. A parede afetada fica com o contorno calculado e entra em `paredes_calculadas`.
 - **Quantidades (`Qto_WallBaseQuantities`) e materiais** são os da exportação; a segunda passada não mexe neles:
   - `Length` vem da curva da parede, não da malha, e só sai quando a biblioteca tem certeza dele: falta na maioria;
   - `Height` é a altura do corpo calculado, que a biblioteca tira quando a malha mede outra;
   - `NetVolume` é o da malha, quando ela é fechada, de faces planas e de uma peça só. Sem isso a biblioteca só o escreve em
     parede reta sem nenhum corte, pela caixa, o que não apareceu nos projetos medidos.
 
-  Contado nos 7 pares grandes, nas 3.229 paredes da malha: `NetVolume` em 3.047, nenhum diferente da malha (a maior diferença é
+  Contado com a 0.29.0 nos 7 pares grandes, nas 3.229 paredes da malha: `NetVolume` em 3.047, nenhum diferente da malha (a maior diferença é
   de 0,005%); `Length` em 303, um diferente (18 mm, os outros a menos de 0,01 mm); `Height` em 2.354, nenhum diferente. As 105
   paredes de malha aberta ou em pedaços saíram sem `NetVolume`.
+
+## Caixas no lugar da forma
+
+Todo elemento que a `rvt` desenha como caixa (reta, girada ou inclinada) está em `aproximados`, com a fonte. Guarda-corpo e
+terreno que só teriam a caixa do registro saem **sem forma** desde a 0.31.0, com sinal em `incompleto`.
+
+A família cujo desenho salvo é vazio sai do IFC. É contada em `sem_desenho_proprio`, com um aviso que não é sinal de falta.
 
 ## Limites (padrão de `Opcoes`)
 
@@ -100,10 +130,10 @@ saída inteira de um arquivo, rode o teste com `LEITOR_RVT_FILHO` no número del
   com 1 s de tempo máximo tem que dar `TempoEsgotado`, e a conta de leituras tem que voltar a zero em menos de 180 s
   (os dois testes do binário rodam um de cada vez).
 - `reais_estragados`: 40 casos estragados (`LEITOR_RVT_CASOS`) sobre o menor `.rvt` da pasta em que a segunda passada rodou e
-  pôs parede em malha. Só informa quantos casos abertos têm menos elementos que o original e nenhum sinal de `incompleto`.
-- `malha_salva_reais`: lê cada `.rvt` com e sem a malha e compara os dois IFC. Só podem mudar as paredes da malha e as
-  lajes calculadas como patamar, nenhum vínculo de vão pode se perder, e fora de 2023 a 2027 nada pode mudar. O pico da leitura
-  sem a malha, a segunda do filho, inclui o que sobrou da primeira. Roda à parte:
+  pôs parede em malha, cada um lido no padrão e com `PelaMalha`. Só informa quantas leituras abertas têm menos elementos que o original e nenhum sinal de `incompleto`.
+- `malha_salva_reais`: lê cada `.rvt` nos três modos e compara os IFC com o de `SoCalculada`. Com `PelaMalha` só podem mudar
+  as paredes da malha e as lajes calculadas como patamar; no padrão, nenhuma peça. Nenhum vínculo de vão pode se perder, e
+  fora de 2015 a 2027 nada pode mudar. O pico da segunda e da terceira leitura do filho inclui o que sobrou da primeira. Roda à parte:
 
 ```
 LEITOR_RVT_REAIS=/caminho/da/pasta cargo test -p leitor_rvt --release --locked --test malha_salva_reais -- --ignored --nocapture
@@ -117,7 +147,7 @@ Compara um IFC de teste com o IFC de referência exportado pelo Revit do mesmo a
 `.rvt` ou o próprio `.rvt`:
 
 ```
-cargo run -p leitor_rvt --example comparar -- <teste.ifc|teste.rvt> <referencia.ifc> [aproximados.txt] [--formato texto|json]
+cargo run -p leitor_rvt --example comparar -- <teste.ifc|teste.rvt> <referencia.ifc> [aproximados.txt] [--formato texto|json] [--paredes conferida|malha|calculada]
 ```
 
 - As **paredes** são aprovadas pela medida "mesmo espaço" (`src/mesmo_espaco.rs`): base e topo dentro de 5 mm, e nenhuma falta
@@ -126,6 +156,8 @@ cargo run -p leitor_rvt --example comparar -- <teste.ifc|teste.rvt> <referencia.
 - Com `.rvt` no primeiro argumento (sem diferenciar maiúsculas), o arquivo é lido pelo `leitor_rvt` e o IFC gerado é o teste.
   A lista de aproximados vem do relatório da leitura (só os que têm GlobalId), então `aproximados.txt` não é aceito junto
   com `.rvt`.
+- `--paredes` escolhe o modo das paredes do `.rvt`; sem ele vale o padrão, `conferida`. Nesse modo a saída lista as paredes a
+  conferir e diz, por grupo de motivos, quantas das erradas a lista aponta, e quantas certas ela aponta à toa (objeto `conferencia` do JSON).
 - O topo da saída (texto) e o objeto `leitura_rvt` (JSON) trazem o ano, a confiança que a `rvt` declara, elementos, com
   forma, níveis, aproximados, fontes por `BodySource` e o tempo da leitura. Com `.ifc`, `leitura_rvt` é `null` no JSON.
 
@@ -139,6 +171,7 @@ mesma pasta, byte a byte.
 
 ## Documentos das provas
 
-- Paredes pela malha salva (R0b), com os números atuais: [docs/leitor-rvt-resultado-r0b.md](../../docs/leitor-rvt-resultado-r0b.md)
+- Versão 0.31.0 e o padrão novo das paredes, com os números atuais: [docs/leitor-rvt-resultado-v031.md](../../docs/leitor-rvt-resultado-v031.md)
+- Paredes pela malha salva (R0b): [docs/leitor-rvt-resultado-r0b.md](../../docs/leitor-rvt-resultado-r0b.md)
 - Resultado da prova R0, com as tabelas por par e os critérios: [docs/leitor-rvt-resultado-r0.md](../../docs/leitor-rvt-resultado-r0.md)
 - Licenças das dependências novas e pontos para o parecer: [docs/leitor-rvt-licencas.md](../../docs/leitor-rvt-licencas.md)

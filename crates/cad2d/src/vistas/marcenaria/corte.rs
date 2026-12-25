@@ -15,6 +15,7 @@ use super::super::cotagem::{Classe, Extremo, PASSO, RECUO, Referencia, Sentido};
 use super::super::geo::{P, Poligono, TOL, caixa_dos_pontos, contorno_da_uniao};
 use super::super::planta::vista_vazia;
 use super::super::{CodigoDeAviso, Vista};
+use super::baloes::{self, FOLGA_NO_CORTE, Folgas, Visao};
 use super::cadeia::{cotar_cadeia, cotar_total};
 use super::pecas::{Peca, pecas_do_movel};
 use super::projecao::{
@@ -189,6 +190,17 @@ pub(super) fn gerar(
     };
     ressalvas.avisar(&mut c, movel, "vista do corte");
     let cotas = c.fechar_cotas();
+    // As seções desenhadas são as partes dos balões: nenhum movimento as mudou desde a hachura.
+    let visoes = [Visao::Secoes {
+        cortadas: &partes.cortadas,
+        secoes: &partes.secoes,
+    }];
+    // Nada tapa a seção, então a folga é só contra a própria silhueta.
+    let folgas = Folgas {
+        tapam: FOLGA_NO_CORTE,
+        silhueta: FOLGA_NO_CORTE,
+    };
+    let origens = baloes::escrever(&mut c, movel, "vista do corte", folgas, &visoes);
     Vista {
         documento: c.doc,
         avisos: c.avisos,
@@ -196,7 +208,7 @@ pub(super) fn gerar(
         aberturas: 0,
         moveis: 1,
         cotas,
-        origens: Default::default(),
+        origens,
     }
 }
 

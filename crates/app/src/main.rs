@@ -81,6 +81,7 @@ mod niveis_ui;
 mod obra_objetos_ui;
 mod obra_ui;
 mod peca_ui;
+mod perfil_arquivo_ui;
 mod peso_projeto_ui;
 mod planta_botoes;
 #[cfg(test)]
@@ -3321,6 +3322,7 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.get_abrindo()
         || app.global::<Exportacao>().get_visivel()
         || app.global::<Exportacao>().get_importando_maquina()
+        || app.global::<Exportacao>().get_importando_perfil()
         || app.global::<CaminhoUi>().get_aberta()
         || app.global::<ImportacaoUi>().get_aberta()
         || app.global::<ImportacaoUi>().get_b18_visivel()

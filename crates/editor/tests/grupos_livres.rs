@@ -291,6 +291,31 @@ fn s7_com_pegada_do_mover_em_andamento_agrupar_nao_faz_nada() {
     assert!(s.desfazer().is_none(), "nenhum passo");
 }
 
+/// S10: com o Puxar ativo, a frase do Agrupar fica no rodapé depois do movimento do cursor, como a do Juntar.
+#[test]
+fn s10_com_o_puxar_ativo_a_frase_do_agrupar_fica_depois_do_cursor() {
+    let (mut s, id) = sessao_com(&duas_pecas_separadas());
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    clicar(&mut s, id, v(2.3, 0.3, 0.6), ctrl());
+    s.definir_ferramenta(Ferramenta::Puxar);
+    let perto = pixel_do_ponto(&mut s, id, v(1.0, 0.0, 0.0));
+    s.fita_mover(perto.0, perto.1);
+    s.agrupar_escolhidos_livres();
+    assert!(
+        s.mensagem().contains("Grupo criado"),
+        "a mensagem: {}",
+        s.mensagem()
+    );
+    let _ = s.marca_da_edicao_livre();
+    let outro = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.0));
+    s.fita_mover(outro.0, outro.1);
+    assert!(
+        s.status().contains("Grupo criado"),
+        "o movimento do cursor apagou a frase: {}",
+        s.status()
+    );
+}
+
 #[test]
 fn s9_painel_do_grupo_nos_casos_da_escolha() {
     // P1 com duas peças (x 0 e x 2), P2 com uma (x 4) e uma caixa solta (x 6).

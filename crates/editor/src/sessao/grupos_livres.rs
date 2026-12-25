@@ -124,13 +124,17 @@ impl Sessao {
         let escolhidos = self.escolhidos_livres();
         if escolhidos.is_empty() {
             self.mensagem = "Escolha uma peça para agrupar.".to_owned();
+            self.guardar_aviso_do_comando();
             return;
         }
         let resultado = self.gravar_acao_livre(objeto, "Agrupar", |m| {
             agrupar(m, &escolhidos, Some(PRAZO_DA_ACAO)).map(|a| (a, true))
         });
         match resultado {
-            Err(erro) => self.mensagem = erro.to_string(),
+            Err(erro) => {
+                self.mensagem = erro.to_string();
+                self.guardar_aviso_do_comando();
+            }
             Ok(None) => {}
             Ok(Some(feito)) => {
                 let juntos = self
@@ -142,6 +146,7 @@ impl Sessao {
                     e.escolhidos = juntos;
                 }
                 self.mensagem = frase_do_agrupar(feito.pecas, feito.linhas);
+                self.guardar_aviso_do_comando();
             }
         }
     }
@@ -166,19 +171,24 @@ impl Sessao {
         };
         if grupos.is_empty() {
             self.mensagem = "Escolha um grupo para desagrupar.".to_owned();
+            self.guardar_aviso_do_comando();
             return;
         }
         let resultado = self.gravar_acao_livre(objeto, "Desagrupar", |m| {
             desagrupar(m, &grupos, Some(PRAZO_DA_ACAO)).map(|d| (d, true))
         });
         match resultado {
-            Err(erro) => self.mensagem = erro.to_string(),
+            Err(erro) => {
+                self.mensagem = erro.to_string();
+                self.guardar_aviso_do_comando();
+            }
             Ok(None) => {}
             Ok(Some(feito)) => {
                 if let Some(e) = self.edicao_livre.as_mut() {
                     e.escolhidos.clear();
                 }
                 self.mensagem = frase_do_desagrupar(feito.grupos, feito.separadas);
+                self.guardar_aviso_do_comando();
             }
         }
     }

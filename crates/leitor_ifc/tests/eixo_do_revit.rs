@@ -313,12 +313,12 @@ fn porta_janela_e_vao_acompanham_a_parede_trocada() {
         [2550.0, 300.0, 100.0, 500.0]
     );
     // A porta tem o Y local no X negativo da parede, que é a esquerda de quem vai do início ao fim: o
-    // lado de referência da parede de eixo no centro. A dobradiça segue a regra de hoje, que tem defeito
-    // conhecido quando a porta abre para a referência (docs/leitor-ifc-conversao.md, pendência 4).
+    // lado de referência da parede de eixo no centro. Como a porta abre para a referência, a
+    // esquerda do IFC é a direita de quem olha de lá (tests/dobradica_da_porta.rs).
     assert_eq!(
         de(TipoAbertura::Porta).sentido,
         Some(SentidoAbertura {
-            dobradica: LadoPorta::Esquerda,
+            dobradica: LadoPorta::Direita,
             abre_para_referencia: true,
         })
     );

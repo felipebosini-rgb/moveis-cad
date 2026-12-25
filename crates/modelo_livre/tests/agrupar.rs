@@ -1282,7 +1282,9 @@ fn prazo_zero_recusa_agrupar_e_desagrupar_sem_mudar_nada() {
     let erro = agrupar(&mut m, &alvos, Some(Duration::ZERO)).expect_err("prazo zero");
     assert_eq!(erro, ErroAgrupar::Livre(ErroLivre::PrazoEstourado));
     assert_eq!(fotografia(&m), antes);
-    let grupo = agrupar(&mut m, &alvos, None).expect("agrupa sem prazo").grupo;
+    let grupo = agrupar(&mut m, &alvos, None)
+        .expect("agrupa sem prazo")
+        .grupo;
     let depois = fotografia(&m);
     let erro = desagrupar(&mut m, &[grupo], Some(Duration::ZERO)).expect_err("prazo zero");
     assert_eq!(erro, ErroDesagrupar::Livre(ErroLivre::PrazoEstourado));

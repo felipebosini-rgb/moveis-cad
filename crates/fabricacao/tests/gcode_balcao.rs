@@ -6,18 +6,32 @@
 //! mesmos de `gabarito_balcao.rs`. Nada esperado é lido do programa: nem a lista de peças, nem o plano
 //! de corte, nem a trajetória, nem os comentários do G-code.
 //!
+//! Duas medidas têm origem mais fraca que as outras:
+//! - **Prateleira.** `a.json` diz 306 e 506 de largura (sem a folga do rasgo). Os 305,8 e 505,8 daqui são
+//!   o ajuste feito depois de comparar com o programa: 305,75 e 505,75, arredondados ao décimo.
+//! - **Porta.** `a.json` a deixa fora do gabarito e só dá 444,5 × (largura − 3) como hipótese:
+//!   sobreposição total, travessa deitada e folga de 3 no meio da divisória. É essa hipótese que se confere.
+//!
 //! Como a prova anda:
 //! 1. [`ler_programa`] lê o texto, com um leitor próprio, e devolve os movimentos de cada ferramenta.
 //! 2. As peças são achadas pela forma do contorno que atravessa a chapa.
-//! 3. O simulador de remoção (`comum::simulador`) corta a chapa nas janelas que interessam, e o que
+//! 3. As peças de cada programa cabem na área útil, com uma fresa entre elas, e nenhum corte até o fundo
+//!    entra numa peça, fora o furo passante de broca.
+//! 4. A posição dos furos e a largura do rasgo saem por conta, dos números do texto.
+//! 5. O simulador de remoção (`comum::simulador`) corta a chapa nas janelas que interessam, e o que
 //!    sobrou é comparado com o gabarito. A peça pode estar girada na chapa, nunca espelhada.
+//!
+//! **O que a porta não prova: a mão.** Os dois canecos ficam a 100 de cada ponta, então a porta à direita,
+//! que é o espelho, tem os mesmos canecos da porta à esquerda girada de meia volta. Só o puxador
+//! distingue uma da outra, e o gabarito não calculou o furo dele. Prova-se que os canecos estão na borda
+//! certa (na altura da porta, não na largura), não de que lado a porta abre.
 //!
 //! Só a face de cima. Fora daqui, porque o G-code não faz: o verso (o rasgo e os tambores da travessa
 //! traseira, os tambores da travessa frontal e da divisória, os furos da lateral da gaveta) e os furos
 //! de borda (haste do minifix e cavilha), que são de bancada. Fora daqui, porque o gabarito não
 //! calculou: os outros furos da face de cima (pinos das travessas e da divisória, cavilha, corrediça, calço,
-//! suporte, puxador, tambor da base e caneco de cima) e a medida das outras peças (fundo, rodapé, divisória, porta, frente e
-//! caixa da gaveta).
+//! suporte, puxador, tambor da base e caneco de cima) e a medida das outras peças (fundo, rodapé, divisória, frente e caixa da
+//! gaveta). Dessas só se confere que são tantas quantas o balcão tem.
 
 #![allow(dead_code)]
 
@@ -59,6 +73,18 @@ const PROFUNDIDADE_DO_RASGO: f64 = 8.0;
 /// Pino do minifix: Ø5 × 11, no eixo da base de 15 (7,5 da ponta de baixo da lateral).
 const PINO: (f64, f64) = (5.0, 11.0);
 const PINO_X: f64 = 7.5;
+/// Altura da porta na peça final, hipótese de `a.json`: 444,5. É o comprimento dela.
+const ALTURA_DA_PORTA: f64 = 444.5;
+/// Folga da porta na largura: 1,5 de cada lado do móvel.
+const FOLGA_DA_PORTA: f64 = 3.0;
+/// Peças que saem na chapa sem medida no gabarito: fundo, rodapé, divisória, porta (só hipótese), frente
+/// de gaveta, duas laterais de gaveta, contrafrente e traseira.
+const SEM_GABARITO: usize = 9;
+
+/// Área útil da chapa de 2750 × 1850 com refilo de 10 (µm): x de 10 a 2740, y de 10 a 1840.
+const UTIL_X: (i64, i64) = (10_000, 2_740_000);
+const UTIL_Y: (i64, i64) = (10_000, 1_840_000);
+
 /// Caneco da dobradiça de baixo: Ø35 × 12,5, a 100 da ponta de baixo e 22,5 da borda das dobradiças.
 const CANECO: (f64, f64) = (35.0, 12.5);
 const CANECO_X: f64 = 100.0;
@@ -71,7 +97,8 @@ struct Gabarito {
     largura: f64,
     profundidade: f64,
     base: f64,
-    /// Comprimento e largura. A largura exata é profundidade − 44,25 e o motor arredonda ao décimo.
+    /// Comprimento e largura. `a.json` diz profundidade − 44 (306 e 506). Aqui vale o ajuste posterior à
+    /// comparação com o programa: profundidade − 44,25, arredondada ao décimo pelo motor.
     prateleira: (f64, f64),
     fundo_da_gaveta: (f64, f64),
     /// Eixo do rasgo a partir da frente: profundidade − 18 (recuo) − 3,25 (meia largura), ao décimo.
@@ -85,7 +112,7 @@ const PEQUENO: Gabarito = Gabarito {
     largura: 400.0,
     profundidade: 350.0,
     base: 370.0,
-    prateleira: (368.0, 305.8),
+    prateleira: (368.0, 305.8), // 305,75; a.json: 306
     fundo_da_gaveta: (344.6, 300.0),
     eixo_do_rasgo: 328.8, // 328,75
     pinos: &[50.0, 300.0],
@@ -95,7 +122,7 @@ const MEDIO: Gabarito = Gabarito {
     largura: 800.0,
     profundidade: 550.0,
     base: 770.0,
-    prateleira: (768.0, 505.8),
+    prateleira: (768.0, 505.8), // 505,75; a.json: 506
     fundo_da_gaveta: (744.6, 500.0),
     eixo_do_rasgo: 528.8, // 528,75
     pinos: &[50.0, 275.0, 500.0],
@@ -105,7 +132,7 @@ const LARGO: Gabarito = Gabarito {
     largura: 2700.0,
     profundidade: 550.0,
     base: 2670.0,
-    prateleira: (2668.0, 505.8),
+    prateleira: (2668.0, 505.8), // 505,75; a.json: 506
     fundo_da_gaveta: (2644.6, 500.0),
     eixo_do_rasgo: 528.8, // 528,75
     pinos: &[50.0, 275.0, 500.0],
@@ -171,8 +198,15 @@ fn esperadas(g: &Gabarito) -> Vec<Esperada> {
             rasgo,
             ..peca("Base", g.base, g.profundidade - FITA, 15.0)
         },
-        peca("Travessa frontal", g.base, 80.0 - FITA, 15.0),
-        peca("Travessa traseira", g.base, 80.0 - FITA, 15.0),
+        // Os tambores e o rasgo das travessas são no verso: a face de cima fica intacta.
+        Esperada {
+            lisa: true,
+            ..peca("Travessa frontal", g.base, 80.0 - FITA, 15.0)
+        },
+        Esperada {
+            lisa: true,
+            ..peca("Travessa traseira", g.base, 80.0 - FITA, 15.0)
+        },
         // Os suportes da prateleira furam as laterais, não ela.
         Esperada {
             lisa: true,
@@ -317,12 +351,18 @@ fn diametro_da_ferramenta(t: u32) -> f64 {
     }
 }
 
+/// T2 e T3 são brocas; as outras são fresas.
+fn e_broca(t: u32) -> bool {
+    matches!(t, 2 | 3)
+}
+
 /// Um movimento lido, com o ponto de onde a ferramenta vem e o diâmetro dela, em micrômetros.
 #[derive(Clone, Copy, Debug)]
 struct Passo {
     de: (i64, i64, i64),
     movimento: Movimento,
     diametro: i64,
+    broca: bool,
 }
 
 impl Passo {
@@ -336,6 +376,82 @@ impl Passo {
 
     fn rapido(&self) -> bool {
         matches!(self.movimento, Movimento::Rapido { .. })
+    }
+
+    /// O z mais fundo do passo.
+    fn mais_fundo(&self) -> i64 {
+        self.de.2.min(self.ate().2)
+    }
+
+    /// Quanto o arco gira, em radianos, no sentido que o texto manda (horário é negativo). Começo igual ao
+    /// fim é a volta inteira. Zero para reta.
+    fn varredura(&self) -> f64 {
+        let Movimento::Arco {
+            x,
+            y,
+            cx,
+            cy,
+            horario,
+            ..
+        } = self.movimento
+        else {
+            return 0.0;
+        };
+        let angulo = |x: i64, y: i64| ((y - cy) as f64).atan2((x - cx) as f64);
+        let giro = angulo(x, y) - angulo(self.de.0, self.de.1);
+        match horario {
+            true if giro >= 0.0 => giro - 2.0 * PI,
+            false if giro <= 0.0 => giro + 2.0 * PI,
+            _ => giro,
+        }
+    }
+
+    /// O centro da ferramenta (µm) na fração `t` do passo, de 0 a 1.
+    fn em(&self, t: f64) -> (f64, f64) {
+        let ((x0, y0, _), (x, y, _)) = (self.de, self.ate());
+        if let Movimento::Arco { cx, cy, .. } = self.movimento {
+            let (dx, dy) = ((x0 - cx) as f64, (y0 - cy) as f64);
+            let (sen, cos) = (self.varredura() * t).sin_cos();
+            return (
+                cx as f64 + dx * cos - dy * sen,
+                cy as f64 + dx * sen + dy * cos,
+            );
+        }
+        (
+            x0 as f64 + (x - x0) as f64 * t,
+            y0 as f64 + (y - y0) as f64 * t,
+        )
+    }
+
+    /// A menor distância (µm) do centro da ferramenta ao retângulo da peça; zero é dentro dela.
+    fn distancia(&self, s: &Solta) -> f64 {
+        let em = |t: f64| {
+            let (x, y) = self.em(t);
+            s.distancia(x, y)
+        };
+        if matches!(self.movimento, Movimento::Arco { .. }) {
+            // Um ponto por grau, no máximo: num raio de 20 mm, erra menos de 1 µm.
+            let n = self.varredura().abs().to_degrees().ceil().max(1.0);
+            return (0..=n as u32)
+                .map(|k| em(f64::from(k) / n))
+                .fold(f64::INFINITY, f64::min);
+        }
+        // Na reta, a distância a um retângulo é convexa: a busca ternária acha o mínimo.
+        let (mut a, mut b) = (0.0, 1.0);
+        for _ in 0..60 {
+            let (m1, m2) = (a + (b - a) / 3.0, b - (b - a) / 3.0);
+            if em(m1) <= em(m2) {
+                b = m2;
+            } else {
+                a = m1;
+            }
+        }
+        em((a + b) / 2.0).min(em(0.0)).min(em(1.0))
+    }
+
+    /// O disco da ferramenta entra no retângulo da peça.
+    fn entra_em(&self, s: &Solta) -> bool {
+        self.distancia(s) < (self.diametro / 2 - FOLGA_DA_MEDIDA) as f64
     }
 
     /// (x0, y0, x1, y1) por onde o centro passa. No arco, o círculo inteiro.
@@ -429,6 +545,11 @@ fn ler_programa(texto: &str) -> Vec<Passo> {
         let ([Some(x0), Some(y0), Some(z0)], [Some(x), Some(y), Some(z)]) = (de, pos) else {
             // Depois da troca, a ferramenta ainda não tem lugar conhecido: só pode andar em rápido.
             assert_eq!(modo, 0, "corte sem posição conhecida, {onde}");
+            // Abaixo do topo da chapa sem se saber onde: pode estar dentro do material.
+            assert!(
+                [de[2], pos[2]].into_iter().flatten().all(|z| z >= 0),
+                "rápido abaixo do topo sem posição conhecida, {onde}"
+            );
             continue;
         };
         let t = ferramenta.unwrap_or_else(|| panic!("sem ferramenta, {onde}"));
@@ -463,6 +584,7 @@ fn ler_programa(texto: &str) -> Vec<Passo> {
             de: (x0, y0, z0),
             movimento,
             diametro: micras(diametro_da_ferramenta(t)),
+            broca: e_broca(t),
         });
     }
     assert!(acabou, "programa sem M30");
@@ -487,6 +609,16 @@ struct Solta {
     ly: i64,
     /// O z mais fundo do contorno.
     fundo: i64,
+    /// Diâmetro da fresa do contorno.
+    fresa: i64,
+}
+
+impl Solta {
+    /// Distância (µm) do ponto ao retângulo; zero dentro dele.
+    fn distancia(&self, x: f64, y: f64) -> f64 {
+        let fora = |v: f64, de: i64, l: i64| (de as f64 - v).max(v - (de + l) as f64).max(0.0);
+        fora(x, self.x, self.lx).hypot(fora(y, self.y, self.ly))
+    }
 }
 
 /// Os contornos do programa: cada volta fechada da ferramenta por fora de um retângulo. Uma volta são
@@ -515,6 +647,7 @@ fn pecas_soltas(programa: usize, passos: &[Passo], erros: &mut Vec<String>) -> V
             lx: x1 - x0 - d,
             ly: y1 - y0 - d,
             fundo,
+            fresa: d,
         };
         if let Err(e) = volta_por_fora(&s, &ultima) {
             erros.push(format!("contorno {s:?}: {e}"));
@@ -528,32 +661,26 @@ fn pecas_soltas(programa: usize, passos: &[Passo], erros: &mut Vec<String>) -> V
 /// paralelas aos lados e arcos de um raio nos cantos. O comprimento andado prova que nada foi pulado.
 fn volta_por_fora(s: &Solta, volta: &[&Passo]) -> Result<(), String> {
     let raio = volta[0].diametro as f64 / 2.0;
-    let distancia = |x: i64, y: i64| {
-        let fora = |v: i64, de: i64, l: i64| (de - v).max(v - de - l).max(0) as f64;
-        fora(x, s.x, s.lx).hypot(fora(y, s.y, s.ly))
-    };
     let mut andado = 0.0;
     for p in volta {
         let ((x0, y0, _), (x, y, _)) = (p.de, p.ate());
-        let mut pontos = vec![(x, y), ((x0 + x) / 2, (y0 + y) / 2)];
         if let Movimento::Arco { cx, cy, .. } = p.movimento {
-            let r = ((x - cx) as f64).hypot((y - cy) as f64);
-            let corda = ((x - x0) as f64).hypot((y - y0) as f64);
-            andado += 2.0 * r * (corda / (2.0 * r)).min(1.0).asin();
-            pontos.pop();
-            // O meio do arco de canto: a um raio do centro, para longe da peça.
-            let (mx, my) = (
-                (x0 + x) as f64 / 2.0 - cx as f64,
-                (y0 + y) as f64 / 2.0 - cy as f64,
-            );
-            let k = r / mx.hypot(my).max(1.0);
-            pontos.push((cx + (mx * k).round() as i64, cy + (my * k).round() as i64));
+            let giro = p.varredura().abs();
+            // Pouco mais de meio grau de folga para as 3 casas do texto.
+            if giro > PI / 2.0 + 0.01 {
+                return Err(format!(
+                    "arco de canto de {:.0}° até ({x}, {y})",
+                    giro.to_degrees()
+                ));
+            }
+            andado += giro * ((x - cx) as f64).hypot((y - cy) as f64);
         } else {
             andado += ((x - x0) as f64).hypot((y - y0) as f64);
         }
-        for (x, y) in pontos {
-            if (distancia(x, y) - raio).abs() > 3.0 {
-                return Err(format!("({x}, {y}) não está a um raio da peça"));
+        for t in [0.5, 1.0] {
+            let (x, y) = p.em(t);
+            if (s.distancia(x, y) - raio).abs() > 3.0 {
+                return Err(format!("({x:.0}, {y:.0}) não está a um raio da peça"));
             }
         }
     }
@@ -676,6 +803,10 @@ impl Contagem {
 /// O furo tem o diâmetro, o fundo e o lugar do gabarito, e nada em volta (1 mm) foi tocado.
 fn conferir_furo(passos: &[Passo], q: &Quadro, f: &Furo, erros: &mut Vec<String>) {
     let (cx, cy) = q.na_chapa(f.x, f.y);
+    let o_que = format!(
+        "furo Ø{} × {} em x {}, y {} da peça",
+        f.diametro, f.profundidade, f.x, f.y
+    );
     let celula = if f.diametro > 10.0 { MEDIA } else { FINA };
     let meia = micras(f.diametro / 2.0 + 1.0);
     let grade = cortar(
@@ -684,6 +815,7 @@ fn conferir_furo(passos: &[Passo], q: &Quadro, f: &Furo, erros: &mut Vec<String>
         (cx + meia, cy + meia),
         celula,
     );
+    conferir_centro(passos, (cx, cy), f, &o_que, erros);
     let (raio, fundo) = (f.diametro * 500.0, -micras(f.profundidade));
     let mut c = Contagem::default();
     for (x, y, z) in grade.celulas() {
@@ -697,15 +829,121 @@ fn conferir_furo(passos: &[Passo], q: &Quadro, f: &Furo, erros: &mut Vec<String>
             });
         }
     }
-    let o_que = format!(
-        "furo Ø{} × {} em x {}, y {} da peça",
-        f.diametro, f.profundidade, f.x, f.y
-    );
     c.fechar(&o_que, &grade, erros);
 }
 
+/// O centro e o diâmetro do furo, pelos números do texto: a caixa de tudo o que corta dentro do círculo
+/// dele, com 2 µm de folga. A grade só vê erro maior que uma célula.
+fn conferir_centro(
+    passos: &[Passo],
+    (cx, cy): (i64, i64),
+    f: &Furo,
+    o_que: &str,
+    erros: &mut Vec<String>,
+) {
+    let raio = micras(f.diametro / 2.0);
+    let mut caixa: Option<[i64; 4]> = None;
+    for p in passos.iter().filter(|p| p.mais_fundo() < 0) {
+        let r = p.diametro / 2;
+        let [x0, y0, x1, y1] = p.caixa();
+        let fora = |c: i64, a: i64, b: i64| (a - c).max(c - b).max(0) as f64;
+        if fora(cx, x0, x1).hypot(fora(cy, y0, y1)) >= (raio + r - FOLGA_DA_MEDIDA) as f64 {
+            continue;
+        }
+        let nova = [x0 - r, y0 - r, x1 + r, y1 + r];
+        let c = caixa.get_or_insert(nova);
+        *c = [
+            c[0].min(nova[0]),
+            c[1].min(nova[1]),
+            c[2].max(nova[2]),
+            c[3].max(nova[3]),
+        ];
+    }
+    let Some([x0, y0, x1, y1]) = caixa else {
+        erros.push(format!("{o_que}: nada corta ali"));
+        return;
+    };
+    // Vezes 2, para não perder meio micrômetro na divisão.
+    let (dx, dy) = (x0 + x1 - 2 * cx, y0 + y1 - 2 * cy);
+    if dx.abs().max(dy.abs()) > 2 * FOLGA_DA_MEDIDA {
+        erros.push(format!(
+            "{o_que}: o centro está a ({}, {}) µm do lugar",
+            dx as f64 / 2.0,
+            dy as f64 / 2.0
+        ));
+    }
+    if (x1 - x0 - 2 * raio).abs().max((y1 - y0 - 2 * raio).abs()) > 2 * FOLGA_DA_MEDIDA {
+        erros.push(format!("{o_que}: abre {} x {} µm", x1 - x0, y1 - y0));
+    }
+}
+
+/// A largura do rasgo por conta, na peça inteira: nenhum corte que encosta nele passa de meia largura do
+/// eixo, e os cortes no fundo chegam às duas bordas de ponta a ponta.
+fn conferir_largura_do_rasgo(
+    passos: &[Passo],
+    q: &Quadro,
+    comprimento: f64,
+    eixo: f64,
+    erros: &mut Vec<String>,
+) {
+    let o_que = format!("rasgo no eixo y {eixo}, largura");
+    let meia = LARGURA_DO_RASGO / 2.0;
+    let folga = FOLGA_DA_MEDIDA as f64 / 1000.0;
+    let fundo = -micras(PROFUNDIDADE_DO_RASGO);
+    // Trechos de x em que um corte no fundo faz a borda da frente e a de trás.
+    let mut bordas: [Vec<(f64, f64)>; 2] = [vec![], vec![]];
+    for p in passos.iter().filter(|p| p.mais_fundo() < 0) {
+        let raio = p.diametro as f64 / 2000.0;
+        let [ax, ay, bx, by] = p.caixa();
+        let (a, b) = (q.na_peca(ax, ay), q.na_peca(bx, by));
+        let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
+        let (y0, y1) = (a.1.min(b.1) - raio, a.1.max(b.1) + raio);
+        // O contorno anda por fora da peça; o que não encosta na faixa não é do rasgo.
+        if x1 < -folga
+            || x0 > comprimento + folga
+            || y1 <= eixo - meia + folga
+            || y0 >= eixo + meia - folga
+        {
+            continue;
+        }
+        if y0 < eixo - meia - folga || y1 > eixo + meia + folga {
+            erros.push(format!(
+                "{o_que}: o corte de x {x0:.3} a {x1:.3} abre de {:.3} a {:.3} do eixo",
+                y0 - eixo,
+                y1 - eixo
+            ));
+            return;
+        }
+        // Só a reta paralela ao rasgo, no fundo, faz borda.
+        if p.de.2 == fundo && p.ate().2 == fundo && y1 - y0 - 2.0 * raio <= folga {
+            if y0 <= eixo - meia + folga {
+                bordas[0].push((x0, x1));
+            }
+            if y1 >= eixo + meia - folga {
+                bordas[1].push((x0, x1));
+            }
+        }
+    }
+    for (lado, mut trechos) in ["da frente", "de trás"].into_iter().zip(bordas) {
+        trechos.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut feito = 0.0;
+        for (x0, x1) in trechos {
+            if x0 > feito + folga {
+                break;
+            }
+            feito = x1.max(feito);
+        }
+        if feito < comprimento - folga {
+            erros.push(format!(
+                "{o_que}: a borda {lado} não é cortada em x {feito:.3}"
+            ));
+        }
+    }
+}
+
 /// O rasgo vai de ponta a ponta, com a largura, o fundo e o eixo do gabarito, e nada em volta (1 mm)
-/// foi tocado. A peça inteira com célula grossa, e as pontas e o meio com célula fina.
+/// foi tocado. A largura exata sai por conta; a grade prova que não sobrou material. A peça inteira com
+/// célula grossa, e as pontas e o meio com célula fina.
 fn conferir_rasgo(
     passos: &[Passo],
     q: &Quadro,
@@ -713,6 +951,7 @@ fn conferir_rasgo(
     eixo: f64,
     erros: &mut Vec<String>,
 ) {
+    conferir_largura_do_rasgo(passos, q, comprimento, eixo, erros);
     let trechos = [
         (0.0, comprimento, GROSSA),
         (0.0, 10.0, FINA),
@@ -794,20 +1033,41 @@ fn conferir_borda(passos: &[Passo], q: &Quadro, e: &Esperada, erros: &mut Vec<St
 
 /// A peça lisa: nenhum corte por dentro dela, em nenhum passo do programa.
 fn conferir_lisa(passos: &[Passo], q: &Quadro, erros: &mut Vec<String>) {
-    let s = &q.solta;
-    for p in passos.iter().filter(|p| p.ate().2 < 0 || p.de.2 < 0) {
-        let [x0, y0, x1, y1] = p.caixa();
-        let r = p.diametro / 2 - FOLGA_DA_MEDIDA;
-        // O círculo inteiro do arco de canto entra na peça; a volta de fora já foi conferida.
-        let arco_de_canto = matches!(p.movimento, Movimento::Arco { .. }) && x1 - x0 == p.diametro;
-        if !arco_de_canto
-            && x1 + r > s.x
-            && x0 - r < s.x + s.lx
-            && y1 + r > s.y
-            && y0 - r < s.y + s.ly
+    let corte = passos
+        .iter()
+        .find(|p| p.mais_fundo() < 0 && p.entra_em(&q.solta));
+    if let Some(p) = corte {
+        erros.push(format!("peça lisa cortada por {p:?}"));
+    }
+}
+
+/// As peças de um programa na chapa: todas na área útil, com uma fresa entre duas quaisquer, e nenhum
+/// corte até o fundo dentro delas, fora o furo passante de broca.
+fn conferir_chapa(passos: &[Passo], soltas: &[Solta], erros: &mut Vec<String>) {
+    let folga = FOLGA_DA_MEDIDA;
+    for (i, s) in soltas.iter().enumerate() {
+        if s.x < UTIL_X.0 - folga
+            || s.y < UTIL_Y.0 - folga
+            || s.x + s.lx > UTIL_X.1 + folga
+            || s.y + s.ly > UTIL_Y.1 + folga
         {
-            erros.push(format!("peça lisa cortada por {p:?}"));
-            return;
+            erros.push(format!("peça fora da área útil: {s:?}"));
+        }
+        for o in &soltas[i + 1..] {
+            let vao = |a: i64, la: i64, b: i64, lb: i64| (b - a - la).max(a - b - lb);
+            let entre = vao(s.x, s.lx, o.x, o.lx).max(vao(s.y, s.ly, o.y, o.ly));
+            if entre < s.fresa.max(o.fresa) - folga {
+                erros.push(format!("só {entre} µm entre as peças {s:?} e {o:?}"));
+            }
+        }
+        // O contorno passa da chapa; até a face de baixo já é corte até o fundo.
+        let face_de_baixo = s.fundo + micras(PASSAR_DA_CHAPA);
+        let atravessa = passos.iter().find(|p| {
+            let reto = (p.de.0, p.de.1) == (p.ate().0, p.ate().1);
+            p.mais_fundo() <= face_de_baixo + FOLGA_DO_FUNDO && !(p.broca && reto) && p.entra_em(s)
+        });
+        if let Some(p) = atravessa {
+            erros.push(format!("corte até o fundo dentro da peça {s:?}: {p:?}"));
         }
     }
 }
@@ -849,9 +1109,12 @@ fn conferir(g: &Gabarito, textos: &[String]) -> Resultado {
     let programas: Vec<Vec<Passo>> = textos.iter().map(|t| ler_programa(t)).collect();
     let mut soltas: Vec<Solta> = vec![];
     for (i, passos) in programas.iter().enumerate() {
-        soltas.extend(pecas_soltas(i, passos, &mut r.erros));
+        let do_programa = pecas_soltas(i, passos, &mut r.erros);
+        conferir_chapa(passos, &do_programa, &mut r.erros);
+        soltas.extend(do_programa);
     }
-    for e in esperadas(g) {
+    let esperadas = esperadas(g);
+    for e in &esperadas {
         let fundo = -micras(e.espessura + PASSAR_DA_CHAPA);
         // Das peças soltas com esta medida e esta espessura, a que menos erra. Cada uma serve uma vez:
         // a lateral esquerda e a direita têm a mesma medida e só uma pode ser cada uma.
@@ -859,7 +1122,7 @@ fn conferir(g: &Gabarito, textos: &[String]) -> Resultado {
             .iter()
             .enumerate()
             .filter(|(_, s)| s.fundo == fundo && !quadros(s, e.comprimento, e.largura).is_empty())
-            .map(|(i, s)| (i, conferir_peca(&programas[s.programa], s, &e)))
+            .map(|(i, s)| (i, conferir_peca(&programas[s.programa], s, e)))
             .min_by_key(|(_, (erros, _))| erros.len());
         let Some((i, (erros, q))) = melhor else {
             r.erros.push(format!(
@@ -871,7 +1134,7 @@ fn conferir(g: &Gabarito, textos: &[String]) -> Resultado {
         let s = soltas.remove(i);
         let passos = &programas[s.programa];
         let mut erros = erros;
-        conferir_borda(passos, &q, &e, &mut erros);
+        conferir_borda(passos, &q, e, &mut erros);
         r.erros
             .extend(erros.into_iter().map(|m| format!("{}: {m}", e.nome)));
         r.contornos += 1;
@@ -881,43 +1144,73 @@ fn conferir(g: &Gabarito, textos: &[String]) -> Resultado {
             r.furos.push((e.nome, s.programa, x, y));
         }
     }
-    conferir_porta(&programas, &soltas, &mut r);
+    conferir_porta(g, &programas, &soltas, &mut r);
+    conferir_sobras(&esperadas, &soltas, &mut r.erros);
     r.sem_gabarito = soltas.len();
     r
 }
 
-/// O gabarito dá o caneco de baixo da porta, mas não a medida dela. A porta é a peça de 18 mm em que ele
-/// aparece no lugar certo a partir de um canto, em qualquer dos quatro giros.
-fn conferir_porta(programas: &[Vec<Passo>], soltas: &[Solta], r: &mut Resultado) {
-    let fundo = -micras(18.0 + PASSAR_DA_CHAPA);
-    // Na peça de corte, 1 mm a menos em cada borda: 100 − 1 = 99 e 22,5 − 1 = 21,5.
-    let caneco = Furo {
-        x: CANECO_X - FITA,
-        y: CANECO_Y - FITA,
-        diametro: CANECO.0,
-        profundidade: CANECO.1,
-    };
-    let mut menos: Option<Vec<String>> = None;
-    for s in soltas.iter().filter(|s| s.fundo == fundo) {
-        for quartos in 0..4 {
-            let q = Quadro { solta: *s, quartos };
-            let mut erros = vec![];
-            conferir_furo(&programas[s.programa], &q, &caneco, &mut erros);
-            if erros.is_empty() {
-                let (x, y) = q.na_chapa(caneco.x, caneco.y);
-                r.furos.push(("Porta", s.programa, x, y));
-                return;
+/// O que sobrou é só o que o gabarito não mede, na quantidade do balcão, e nada com a medida de uma peça
+/// que ele mede (seria uma peça a mais).
+fn conferir_sobras(esperadas: &[Esperada], soltas: &[Solta], erros: &mut Vec<String>) {
+    if soltas.len() != SEM_GABARITO {
+        erros.push(format!(
+            "sobraram {} peças sem medida no gabarito, e são {SEM_GABARITO}",
+            soltas.len()
+        ));
+    }
+    for s in soltas {
+        for e in esperadas {
+            if s.fundo == -micras(e.espessura + PASSAR_DA_CHAPA)
+                && !quadros(s, e.comprimento, e.largura).is_empty()
+            {
+                erros.push(format!("sobra com a medida de {}: {s:?}", e.nome));
             }
-            menos.get_or_insert(erros);
         }
     }
-    r.erros.push(format!(
-        "Porta: nenhuma peça de 18 mm tem o caneco: {menos:?}"
-    ));
+}
+
+/// A porta é a peça de 18 mm com a medida da hipótese de `a.json` e o caneco de baixo no lugar, num dos
+/// dois giros em que a medida bate. De que lado ela abre não se prova (ver o topo do arquivo).
+fn conferir_porta(g: &Gabarito, programas: &[Vec<Passo>], soltas: &[Solta], r: &mut Resultado) {
+    // Na peça de corte, 1 mm a menos em cada borda: 444,5 − 2 = 442,5; 400 − 3 − 2 = 395; 100 − 1 = 99;
+    // 22,5 − 1 = 21,5.
+    let porta = Esperada {
+        nome: "Porta",
+        comprimento: ALTURA_DA_PORTA - 2.0 * FITA,
+        largura: g.largura - FOLGA_DA_PORTA - 2.0 * FITA,
+        espessura: 18.0,
+        furos: vec![Furo {
+            x: CANECO_X - FITA,
+            y: CANECO_Y - FITA,
+            diametro: CANECO.0,
+            profundidade: CANECO.1,
+        }],
+        rasgo: None,
+        lisa: false,
+    };
+    let fundo = -micras(porta.espessura + PASSAR_DA_CHAPA);
+    let melhor = soltas
+        .iter()
+        .filter(|s| s.fundo == fundo && !quadros(s, porta.comprimento, porta.largura).is_empty())
+        .map(|s| conferir_peca(&programas[s.programa], s, &porta))
+        .min_by_key(|(erros, _)| erros.len());
+    let Some((mut erros, q)) = melhor else {
+        r.erros.push(format!(
+            "Porta: nenhum contorno solta {} x {} x {} mm",
+            porta.comprimento, porta.largura, porta.espessura
+        ));
+        return;
+    };
+    conferir_borda(&programas[q.solta.programa], &q, &porta, &mut erros);
+    r.erros
+        .extend(erros.into_iter().map(|m| format!("Porta: {m}")));
+    let (x, y) = q.na_chapa(porta.furos[0].x, porta.furos[0].y);
+    r.furos.push(("Porta", q.solta.programa, x, y));
 }
 
 /// Confere um tamanho e exige que tudo tenha sido conferido: 7 contornos, 3 rasgos, os pinos das duas
-/// laterais e o caneco da porta.
+/// laterais e o caneco da porta. As sobras já são contadas em [`conferir_sobras`].
 fn provar(g: &Gabarito, frente_com_veio: bool) {
     let r = conferir(g, &textos(g, frente_com_veio));
     assert!(r.erros.is_empty(), "{}:\n{}", g.nome, r.erros.join("\n"));
@@ -1001,4 +1294,306 @@ fn rasgo_raso_no_texto_e_acusado() {
             "{nome}: {erros:?}"
         );
     }
+}
+
+// Daqui para baixo, os testes das correções da revisão (M1 a M5, B1, B2 e B4): cada um muda só o texto, com
+// um erro que a primeira versão desta prova deixava passar. A exceção é a das peças perto demais, que ela
+// acusava só pela borda da vizinha.
+
+/// Um trecho do texto: do rápido em X e Y até o próximo, ou até um comentário ou a subida de troca. É um
+/// furo, um rasgo ou um contorno.
+struct Trecho {
+    linhas: std::ops::Range<usize>,
+    /// (x0, y0, x1, y1) dos pontos escritos nele, em µm.
+    caixa: [i64; 4],
+}
+
+/// X e Y escritos na linha, em µm.
+fn ponto(linha: &str) -> Option<(i64, i64)> {
+    let eixo = |letra: char| {
+        linha
+            .split_whitespace()
+            .find_map(|p| p.strip_prefix(letra)?.parse().ok())
+            .map(micras)
+    };
+    Some((eixo('X')?, eixo('Y')?))
+}
+
+fn escrito(x: i64, y: i64) -> String {
+    format!("X{:.3} Y{:.3}", x as f64 / 1000.0, y as f64 / 1000.0)
+}
+
+fn trechos(texto: &str) -> Vec<Trecho> {
+    let linhas: Vec<&str> = texto.lines().collect();
+    let mut v = vec![];
+    let mut i = 0;
+    while i < linhas.len() {
+        let inicio = i;
+        i += 1;
+        if !linhas[inicio].starts_with("G0 X") {
+            continue;
+        }
+        while i < linhas.len()
+            && !["G0 X", "(", "G0 Z50"]
+                .iter()
+                .any(|fim| linhas[i].starts_with(fim))
+        {
+            i += 1;
+        }
+        let mut caixa = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+        for (x, y) in linhas[inicio..i].iter().filter_map(|l| ponto(l)) {
+            caixa = [
+                caixa[0].min(x),
+                caixa[1].min(y),
+                caixa[2].max(x),
+                caixa[3].max(y),
+            ];
+        }
+        v.push(Trecho {
+            linhas: inicio..i,
+            caixa,
+        });
+    }
+    v
+}
+
+/// Troca cada trecho escolhido pelas linhas que `muda` devolve. Tem de achar pelo menos um.
+fn mudar(
+    texto: &str,
+    escolhe: impl Fn(&Trecho) -> bool,
+    muda: impl Fn(&[&str]) -> Vec<String>,
+) -> String {
+    let linhas: Vec<&str> = texto.lines().collect();
+    let escolhidos: Vec<Trecho> = trechos(texto).into_iter().filter(|t| escolhe(t)).collect();
+    assert!(!escolhidos.is_empty(), "nenhum trecho para mudar");
+    let mut saida: Vec<String> = vec![];
+    let mut i = 0;
+    for t in escolhidos {
+        saida.extend(linhas[i..t.linhas.start].iter().map(|l| l.to_string()));
+        saida.extend(muda(&linhas[t.linhas.clone()]));
+        i = t.linhas.end;
+    }
+    saida.extend(linhas[i..].iter().map(|l| l.to_string()));
+    saida.join("\n")
+}
+
+/// As linhas com cada ponto trocado por `f`.
+fn com_pontos(linhas: &[&str], f: impl Fn(i64, i64) -> (i64, i64)) -> Vec<String> {
+    linhas
+        .iter()
+        .map(|l| match ponto(l) {
+            Some((x, y)) => {
+                let (nx, ny) = f(x, y);
+                l.replace(&escrito(x, y), &escrito(nx, ny))
+            }
+            None => l.to_string(),
+        })
+        .collect()
+}
+
+/// O trecho é o contorno da peça.
+fn contorno_de(s: &Solta) -> impl Fn(&Trecho) -> bool {
+    let r = s.fresa / 2;
+    let caixa = [s.x - r, s.y - r, s.x + s.lx + r, s.y + s.ly + r];
+    move |t| t.caixa == caixa
+}
+
+/// Os textos do balcão pequeno e a peça solta de lados `a` e `b` (mm, em qualquer giro) e espessura `e`.
+fn textos_e_peca(a: f64, b: f64, e: f64) -> (Vec<String>, Solta) {
+    let t = textos(&PEQUENO, true);
+    let s = t
+        .iter()
+        .enumerate()
+        .flat_map(|(i, t)| pecas_soltas(i, &ler_programa(t), &mut vec![]))
+        .find(|s| s.fundo == -micras(e + PASSAR_DA_CHAPA) && !quadros(s, a, b).is_empty())
+        .expect("a peça está no texto");
+    (t, s)
+}
+
+/// Um mergulho da última fresa do programa em (x, y) até `z`, tudo em µm, depois do último corte.
+fn com_mergulho(texto: &str, x: i64, y: i64, z: i64) -> String {
+    let onde = texto.rfind("G0 Z50.000").expect("subida final");
+    let p = escrito(x, y);
+    let z = z as f64 / 1000.0;
+    format!(
+        "{}G0 {p}\nG1 {p} Z{z:.3} F3000\nG0 Z10.000\n{}",
+        &texto[..onde],
+        &texto[onde..]
+    )
+}
+
+fn acusa(textos: &[String], pedacos: &[&str]) {
+    let erros = conferir(&PEQUENO, textos).erros;
+    assert!(
+        erros.iter().any(|e| pedacos.iter().all(|p| e.contains(p))),
+        "nenhum erro com {pedacos:?}: {erros:#?}"
+    );
+}
+
+/// M1: a porta 0,2 mm mais alta não é a porta.
+#[test]
+fn porta_fora_da_medida_e_acusada() {
+    let (mut t, s) = textos_e_peca(442.5, 395.0, 18.0);
+    let meio = s.x + s.lx / 2;
+    let i = s.programa;
+    t[i] = mudar(&t[i], contorno_de(&s), |l| {
+        com_pontos(l, |x, y| (if x > meio { x + 200 } else { x }, y))
+    });
+    acusa(&t, &["Porta: nenhum contorno solta 442.5 x 395 x 18"]);
+}
+
+/// M1: o caneco a 21,5 da ponta da porta, e não da borda da altura. Num quarto de volta ele cairia no
+/// lugar, mas a medida da porta não.
+#[test]
+fn caneco_na_borda_errada_da_porta_e_acusado() {
+    let (mut t, s) = textos_e_peca(442.5, 395.0, 18.0);
+    let (_, i, cx, cy) = *conferir(&PEQUENO, &t).furos.last().expect("caneco");
+    assert_eq!(i, s.programa);
+    let q = Quadro {
+        solta: s,
+        quartos: 3,
+    };
+    let (nx, ny) = q.na_chapa(CANECO_X - FITA, CANECO_Y - FITA);
+    let no_caneco = |t: &Trecho| {
+        let c = t.caixa;
+        c[0] > cx - 17_500 && c[2] < cx + 17_500 && c[1] > cy - 17_500 && c[3] < cy + 17_500
+    };
+    t[i] = mudar(&t[i], no_caneco, |l| {
+        com_pontos(l, |x, y| (x - cx + nx, y - cy + ny))
+    });
+    acusa(&t, &["Porta: furo Ø35 × 12.5"]);
+}
+
+/// M2: o rasgo com um dente de 0,2 mm para fora, e depois para dentro, longe das pontas e do meio. O
+/// programa dá duas voltas no fundo do rasgo: o dente vai nas duas, senão a segunda tira o que a primeira
+/// deixou.
+#[test]
+fn dente_na_borda_do_rasgo_e_acusado() {
+    let original = textos(&PEQUENO, true);
+    let linhas: Vec<&str> = original[0].lines().collect();
+    // As passadas compridas no fundo do rasgo, ao longo de X.
+    let passadas: Vec<_> = (1..linhas.len())
+        .filter(|&i| {
+            linhas[i].starts_with("G1") && linhas[i - 1..=i].iter().all(|l| l.contains("Z-8.000"))
+        })
+        .filter_map(|i| Some((i, ponto(linhas[i - 1])?, ponto(linhas[i])?)))
+        .filter(|(_, a, b)| a.1 == b.1 && (a.0 - b.0).abs() > 500_000)
+        .collect();
+    let &(primeira, a, b) = passadas.first().expect("passada do rasgo");
+    let trecho = trechos(&original[0])
+        .into_iter()
+        .find(|t| t.linhas.contains(&primeira))
+        .expect("trecho");
+    // As duas bordas do rasgo são feitas por passadas a 0,5 mm uma da outra.
+    let para_fora = if a.1 == trecho.caixa[3] { 1 } else { -1 };
+    let quarto = a.0 + (b.0 - a.0) / 4;
+    let passo = (b.0 - a.0).signum() * 5_000;
+    for (dente, erro) in [(200, "abre de"), (-200, "não é cortada")] {
+        let mut novas: Vec<String> = linhas.iter().map(|l| l.to_string()).collect();
+        let iguais = passadas.iter().filter(|p| (p.1, p.2) == (a, b));
+        assert_eq!(iguais.clone().count(), 2, "as duas voltas");
+        for &(i, ..) in iguais.rev() {
+            let desvio = [
+                (quarto, a.1),
+                (quarto + passo, a.1 + para_fora * dente),
+                (quarto + 2 * passo, a.1),
+            ]
+            .map(|(x, y)| format!("G1 {} Z-8.000 F6000", escrito(x, y)));
+            novas.splice(i..i, desvio);
+        }
+        let mut t = original.clone();
+        t[0] = novas.join("\n");
+        acusa(&t, &["Lateral", "rasgo", "largura", erro]);
+    }
+}
+
+/// M3: o fundo da gaveta 1 mm mais perto do fundo do móvel: entre os dois a fresa de 6 não cabe.
+#[test]
+fn pecas_perto_demais_sao_acusadas() {
+    let (mut t, s) = textos_e_peca(344.6, 300.0, 6.0);
+    let i = s.programa;
+    t[i] = mudar(&t[i], contorno_de(&s), |l| {
+        com_pontos(l, |x, y| (x, y - 1_000))
+    });
+    acusa(&t, &["só 5000 µm entre as peças"]);
+}
+
+/// M3: o fundo do móvel, que o gabarito não mede, 1 mm para dentro do refilo.
+#[test]
+fn peca_fora_da_area_util_e_acusada() {
+    let (mut t, s) = textos_e_peca(604.0, 384.0, 6.0);
+    let i = s.programa;
+    t[i] = mudar(&t[i], contorno_de(&s), |l| {
+        com_pontos(l, |x, y| (x - 1_000, y))
+    });
+    acusa(&t, &["peça fora da área útil"]);
+}
+
+/// M3: a fresa atravessa o fundo do móvel, que o gabarito não mede.
+#[test]
+fn corte_que_atravessa_a_peca_e_acusado() {
+    let (mut t, s) = textos_e_peca(604.0, 384.0, 6.0);
+    let i = s.programa;
+    t[i] = com_mergulho(&t[i], s.x + s.lx / 2, s.y + s.ly / 2, s.fundo);
+    acusa(&t, &["corte até o fundo dentro da peça"]);
+}
+
+/// M4: um furo de 3 mm na face de cima da travessa.
+#[test]
+fn travessa_furada_por_cima_e_acusada() {
+    let (mut t, s) = textos_e_peca(370.0, 79.0, 15.0);
+    let i = s.programa;
+    t[i] = com_mergulho(&t[i], s.x + s.lx / 2, s.y + s.ly / 2, -3_000);
+    acusa(&t, &["Travessa", "peça lisa cortada"]);
+}
+
+/// M5: a prateleira cortada duas vezes, e o fundo do móvel que não é cortado.
+#[test]
+fn peca_a_mais_ou_a_menos_e_acusada() {
+    let (mut t, s) = textos_e_peca(368.0, 304.8, 15.0);
+    let original = t.clone();
+    let i = s.programa;
+    // Na parte livre da chapa: nenhuma peça dela passa de y 735.
+    t[i] = mudar(&t[i], contorno_de(&s), |l| {
+        let mut v: Vec<String> = l.iter().map(|l| l.to_string()).collect();
+        v.extend(com_pontos(l, |x, y| (x, y + 400_000)));
+        v
+    });
+    acusa(&t, &["sobra com a medida de Prateleira regulável"]);
+    acusa(&t, &["sobraram 10 peças"]);
+
+    let mut t = original;
+    let (_, s) = textos_e_peca(604.0, 384.0, 6.0);
+    let i = s.programa;
+    t[i] = mudar(&t[i], contorno_de(&s), |_| vec![]);
+    acusa(&t, &["sobraram 8 peças"]);
+}
+
+/// B1: um pino 0,02 mm fora do lugar, menos que uma célula da grade.
+#[test]
+fn furo_vinte_micrometros_fora_e_acusado() {
+    let mut t = textos(&PEQUENO, true);
+    let (nome, i, x, y) = conferir(&PEQUENO, &t).furos[0];
+    let torto = t[i].replace(&escrito(x, y), &escrito(x + 20, y));
+    assert_ne!(torto, t[i], "o furo está no texto");
+    t[i] = torto;
+    acusa(&t, &[nome, "furo Ø5 × 11", "o centro está a"]);
+}
+
+/// B2: o canto do contorno no sentido contrário, três quartos de volta por dentro da peça.
+#[test]
+fn canto_no_sentido_contrario_e_acusado() {
+    let (mut t, s) = textos_e_peca(604.0, 384.0, 6.0);
+    let i = s.programa;
+    t[i] = mudar(&t[i], contorno_de(&s), |l| {
+        l.iter().map(|l| l.replace("G2 ", "G3 ")).collect()
+    });
+    acusa(&t, &["contorno", "arco de canto de 270°"]);
+}
+
+/// B4: a ferramenta desce em rápido abaixo do topo antes de se saber em que X e Y está.
+#[test]
+#[should_panic(expected = "rápido abaixo do topo sem posição conhecida")]
+fn rapido_fundo_sem_posicao_e_recusado() {
+    ler_programa("G21\nG17\nG90\nM6 T1\nG43 H1\nS18000 M3\nG0 Z-5.000\nG0 X10.000 Y10.000\nM30");
 }

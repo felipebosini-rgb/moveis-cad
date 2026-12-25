@@ -525,8 +525,8 @@ impl Sessao {
         mods: Modificadores,
         limiar_px: f64,
     ) {
-        // O arrasto do Mover que já tinha marcado a partida e a perdeu com o botão apertado (Esc, Ctrl+Z) foi cancelado:
-        // o soltar não começa outro.
+        // O arrasto do Mover, do Girar ou da Escala que já tinha marcado o primeiro ponto e o perdeu com o botão apertado
+        // (Esc, Ctrl+Z) foi cancelado: o soltar não começa outro.
         let marcou = self
             .edicao_livre
             .as_mut()

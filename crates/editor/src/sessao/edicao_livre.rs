@@ -1417,6 +1417,17 @@ impl Sessao {
         let Some(e) = self.edicao_livre.as_mut() else {
             return;
         };
+        // Com o botão apertado no Mover, no Girar ou na Escala, o Esc cancela a operação inteira, como o da borracha. Por
+        // camadas ele tiraria só a trava (ou o número), e o soltar gravaria o que a pessoa acabou de cancelar. O
+        // `arrasto_do_mover` fica: é ele que faz o soltar não marcar outro ponto.
+        if e.arrasto_do_mover && e.transformar.pegada.is_some() {
+            e.inferencia = Default::default();
+            e.desenho = Default::default();
+            e.transformar = Default::default();
+            e.caixa.limpar();
+            self.mensagem.clear();
+            return;
+        }
         if e.inferencia.trava.is_some() {
             e.inferencia.trava = None;
         } else if !e.caixa.vazia() {

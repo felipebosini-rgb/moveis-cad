@@ -1060,25 +1060,26 @@ fn e8b_referencia_fora_do_eixo_mede_no_eixo_com_a_trava() {
 }
 
 #[test]
-fn e8f_meio_da_borda_de_cima_nao_prende_o_fator_em_1() {
-    // Com a trava Z, F na base (0;0;0) e R no topo (0;0;0,72): o meio da borda de cima (0,3;0;0,72) é uma captura exata
-    // que cai sobre a reta, mas a referência fica longe do cursor. Como no Mover, a captura não prende: o fator vem do raio.
+fn e8f_o_cursor_na_borda_da_propria_peca_nao_prende_o_fator() {
+    // Com a trava Z, a borda de cima (z 0,72) daria fator 1, e a de baixo (z 0) daria 0, com o cursor longe da
+    // referência e do ponto fixo: a captura não diz aonde ir, e vale o raio do cursor.
     nos_arranjos(&caixa_de_prova(), |s, id, nome| {
-        tudo_com_a_escala(s, id);
-        fixo_e_referencia(
-            s,
-            id,
-            v(0.0, 0.0, 0.0),
-            v(0.0, 0.0, 0.72),
-            Some(EixoMundo::Z),
-        );
-        cursor_em(s, id, v(0.3, 0.0, 0.72));
-        assert!(s.status().contains("Escala: "), "{nome}: {}", s.status());
-        assert!(
-            !s.status().contains("Escala: 1 ("),
-            "{nome}: a captura do meio prendeu o fator em 1: {}",
-            s.status()
-        );
+        for (cursor, preso) in [
+            (v(0.3, 0.0, 0.72), "Escala: 1 ("),
+            (v(0.3, 0.0, 0.0), "Escala: 0 ("),
+        ] {
+            tudo_com_a_escala(s, id);
+            fixo_e_referencia(
+                s,
+                id,
+                v(0.0, 0.0, 0.0),
+                v(0.0, 0.0, 0.72),
+                Some(EixoMundo::Z),
+            );
+            cursor_em(s, id, cursor);
+            assert!(s.status().contains("Escala: "), "{nome}: {}", s.status());
+            assert!(!s.status().contains(preso), "{nome}: {}", s.status());
+        }
     });
 }
 
@@ -2000,4 +2001,277 @@ fn tempos_do_girar_e_da_escala_com_770_caixas_desenhadas() {
             );
         }
     }
+}
+
+// ------------------------------------------------------------------------ Provas da revisão independente
+
+#[test]
+fn esc_com_o_botao_apertado_cancela_tudo_mesmo_com_trava_ou_numero() {
+    // O Esc por camadas tiraria só a trava (ou o número), e o soltar gravaria a operação que a pessoa cancelou: na Escala,
+    // com a trava solta, até em outro eixo. Com o botão apertado, o Esc cancela tudo e o soltar não faz nada.
+    let pontos_do_clique = [v(0.0, 0.0, 0.0), v(0.6, 0.0, 0.0), v(0.9, 0.5, 0.0)];
+    for f in [Ferramenta::Mover, Ferramenta::Girar, Ferramenta::Escala] {
+        let cliques = if f == Ferramenta::Mover { 2 } else { 3 };
+        for feitos in 0..cliques {
+            for com_trava in [true, false] {
+                nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+                    let nome = format!("{f:?} {nome} feitos={feitos} trava={com_trava}");
+                    escolher_tudo(s, id);
+                    s.definir_ferramenta(f);
+                    for p in &pontos_do_clique[..feitos] {
+                        clicar(s, id, *p);
+                    }
+                    let versao = s.versao_do_projeto();
+                    let a = pontos_do_clique[feitos];
+                    let (pa, pb) = apertar_e_arrastar(s, id, a, a + v(0.2, 0.1, 0.0));
+                    if com_trava {
+                        s.alternar_trava_na_edicao(EixoMundo::X);
+                    } else {
+                        digitar(s, "7");
+                    }
+                    s.alternar_copia_livre();
+                    assert!(s.copia_ligada(), "{nome}: a cópia não ligou");
+                    s.esc_na_edicao_livre();
+                    assert!(!s.copia_ligada(), "{nome}: a cópia ficou ligada");
+                    assert!(!s.mover_tem_pegada(), "{nome}: a pegada ficou");
+                    assert!(s.previa_do_desenho_livre().is_empty(), "{nome}: a prévia");
+                    assert!(s.trava_livre().is_none(), "{nome}: a trava ficou");
+                    let cid = id_na_cena(s, id);
+                    s.soltar_com_desenho(cid, pa, pb, Modificadores::default(), 4.0);
+                    assert!(!s.mover_tem_pegada(), "{nome}: o soltar marcou um ponto");
+                    assert_eq!(s.versao_do_projeto(), versao, "{nome}: o soltar gravou");
+                    assert_eq!(s.ferramenta(), f, "{nome}: a ferramenta saiu");
+                    // O Esc seguinte, já com o botão solto, volta às camadas de sempre.
+                    clicar(s, id, v(0.0, 0.0, 0.0));
+                    s.alternar_trava_na_edicao(EixoMundo::X);
+                    s.esc_na_edicao_livre();
+                    assert!(s.mover_tem_pegada(), "{nome}: o Esc solto pulou camadas");
+                });
+            }
+        }
+    }
+}
+
+/// Onde fica a ponta (0,4; 0; 0) do retângulo solto girada `graus` em volta de +Z pela origem.
+fn ponta_girada(graus: f64) -> DVec3 {
+    let a = graus.to_radians();
+    v(0.4 * a.cos(), 0.4 * a.sin(), 0.0)
+}
+
+#[test]
+fn com_a_trava_e_a_camera_por_baixo_o_positivo_ainda_e_anti_horario_na_tela() {
+    // A G3 prova sem trava. Com a trava Z a normal é a do eixo, e também vira para quem olha.
+    for (elevacao, sentido) in [(60.0, 1.0), (-60.0, -1.0)] {
+        nos_arranjos(&retangulo_solto(), |s, id, nome| {
+            s.definir_elevacao_da_camera(elevacao);
+            escolher_tudo_do_retangulo(s, id);
+            centro_e_direcao_do_retangulo(s, id, Some(EixoMundo::Z));
+            digitar(s, "30");
+            s.enter_do_rodape();
+            assert!(s.status().contains("Girado 30°."), "{nome}: {}", s.status());
+            let p = ponta_girada(30.0 * sentido);
+            assert!(
+                tem_vertice(s, id, p, 1e-9),
+                "{nome} elevacao={elevacao}: sem a ponta {p:?}"
+            );
+        });
+    }
+}
+
+/// Centro e direção do giro em dois cantos do retângulo solto (que se veem por cima e por baixo), com a trava dada.
+fn centro_e_direcao_do_retangulo(s: &mut Sessao, id: Id<ObjetoLivre>, trava: Option<EixoMundo>) {
+    clicar(s, id, v(0.0, 0.0, 0.0));
+    if let Some(eixo) = trava {
+        s.alternar_trava_na_edicao(eixo);
+    }
+    clicar(s, id, v(0.4, 0.0, 0.0));
+}
+
+#[test]
+fn a_orbita_entre_os_cliques_vira_o_sentido_na_hora() {
+    // O centro e a direção marcados por cima; a câmera passa para baixo e só então vem o número. O sentido é o de quem
+    // olha agora, e a prévia redesenhada (a marca do cursor refaz a captura) mostra o que se grava.
+    nos_arranjos(&retangulo_solto(), |s, id, nome| {
+        s.definir_elevacao_da_camera(60.0);
+        escolher_tudo_do_retangulo(s, id);
+        centro_e_direcao_do_retangulo(s, id, None);
+        digitar(s, "30");
+        s.definir_elevacao_da_camera(-60.0);
+        let _ = s.marca_da_edicao_livre();
+        let p = ponta_girada(-30.0);
+        assert!(ponta_na_previa(s, id, p), "{nome}: a prévia não virou");
+        s.enter_do_rodape();
+        assert!(tem_vertice(s, id, p, 1e-9), "{nome}: sem a ponta {p:?}");
+    });
+}
+
+#[test]
+fn na_vista_paralela_com_zoom_o_sentido_vem_da_direcao_de_visao() {
+    // Na paralela o olho sai da reta de visão quando o zoom anda até um canto: `olho - centro` daria o outro lado do
+    // plano. Vale a direção de visão.
+    for (nome, posicao, cota, par) in arranjos() {
+        if !par {
+            continue;
+        }
+        let (mut s, id) = sessao(posicao, cota, par, &retangulo_solto());
+        s.definir_elevacao_da_camera(20.0);
+        escolher_tudo_do_retangulo(&mut s, id);
+        let perto = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.0));
+        // Aproxima muito na beira de baixo da vista: o alvo, e o olho com ele, descem para longe do objeto.
+        for _ in 0..12 {
+            s.roda(1.0, (perto.0, 799.0));
+        }
+        for _ in 0..12 {
+            s.roda(-1.0, (perto.0, 1.0));
+        }
+        let olho = s.camera_vista().olho;
+        assert!(
+            olho[2] < cota,
+            "{nome}: a cena não prova nada, olho {olho:?}"
+        );
+        centro_e_direcao_do_retangulo(&mut s, id, None);
+        digitar(&mut s, "30");
+        s.enter_do_rodape();
+        assert!(s.status().contains("Girado 30°."), "{nome}: {}", s.status());
+        let p = ponta_girada(30.0);
+        assert!(tem_vertice(&s, id, p, 1e-9), "{nome}: sem a ponta {p:?}");
+    }
+}
+
+#[test]
+fn numero_antes_da_direcao_ou_da_referencia_pede_o_clique() {
+    for (f, frase) in [
+        (
+            Ferramenta::Girar,
+            "Clique no centro e na direção antes de digitar o ângulo.",
+        ),
+        (
+            Ferramenta::Escala,
+            "Clique no ponto fixo e na referência antes de digitar.",
+        ),
+    ] {
+        nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+            escolher_tudo(s, id);
+            s.definir_ferramenta(f);
+            let versao = s.versao_do_projeto();
+            let antes = geometria(s, id);
+            clicar(s, id, v(0.0, 0.0, 0.0));
+            digitar(s, "30");
+            s.enter_do_rodape();
+            confere_recusa(s, id, versao, &antes, frase, nome);
+            // A frase da recusa sai quando o segundo clique dá certo.
+            clicar(s, id, v(0.6, 0.0, 0.0));
+            assert!(!s.status().contains(frase), "{nome}: {}", s.status());
+        });
+    }
+}
+
+#[test]
+fn o_passo_de_desfazer_tem_o_nome_da_ferramenta() {
+    for (f, copia, passo) in [
+        (Ferramenta::Girar, false, "Girar"),
+        (Ferramenta::Escala, false, "Escala"),
+        (Ferramenta::Girar, true, "Copiar"),
+        (Ferramenta::Escala, true, "Copiar"),
+    ] {
+        let (mut s, id) = sessao(Transformacao::identidade(), 0.0, false, &caixa_de_prova());
+        escolher_tudo(&mut s, id);
+        s.definir_ferramenta(f);
+        if copia {
+            s.alternar_copia_livre();
+        }
+        clicar(&mut s, id, v(0.0, 0.0, 0.0));
+        clicar(&mut s, id, v(0.6, 0.0, 0.0));
+        digitar(&mut s, "2");
+        s.enter_do_rodape();
+        assert_eq!(s.desfazer().as_deref(), Some(passo), "{f:?} copia={copia}");
+    }
+}
+
+#[test]
+fn o_rodape_diz_o_passo_e_o_que_o_ctrl_faz() {
+    let casos = [
+        (
+            Ferramenta::Girar,
+            [
+                "Clique no que quer girar: o ponto do clique é o centro. Esc sai. Ctrl: copiar.",
+                "Copiar: clique no que quer copiar. O ponto do clique é o centro do giro. Esc sai. Ctrl: girar.",
+                "Clique no centro do giro. Esc sai. Ctrl: copiar.",
+                "Copiar: clique no centro do giro. Esc sai. Ctrl: girar.",
+            ],
+            "Clique em cima do que quer girar, ou escolha antes com Selecionar.",
+        ),
+        (
+            Ferramenta::Escala,
+            [
+                "Clique no que quer escalar: o ponto do clique é o ponto fixo. Esc sai. Ctrl: copiar.",
+                "Copiar: clique no que quer copiar. O ponto do clique é o ponto fixo. Esc sai. Ctrl: escalar.",
+                "Clique no ponto fixo da escala. Esc sai. Ctrl: copiar.",
+                "Copiar: clique no ponto fixo da escala. Esc sai. Ctrl: escalar.",
+            ],
+            "Clique em cima do que quer escalar, ou escolha antes com Selecionar.",
+        ),
+    ];
+    for (f, textos, sem_alvo) in casos {
+        let (mut s, id) = sessao(Transformacao::identidade(), 0.0, false, &caixa_de_prova());
+        for (k, texto) in textos.iter().enumerate() {
+            if k == 2 {
+                escolher_tudo(&mut s, id);
+            }
+            s.definir_ferramenta(Ferramenta::Selecionar);
+            s.definir_ferramenta(f);
+            if k % 2 == 1 {
+                s.alternar_copia_livre();
+            }
+            assert_eq!(s.status(), *texto, "{f:?} caso {k}");
+        }
+        let (mut s, id) = sessao(Transformacao::identidade(), 0.0, false, &caixa_de_prova());
+        s.definir_ferramenta(f);
+        clicar(&mut s, id, v(-0.3, 0.0, 0.0));
+        assert!(s.status().contains(sem_alvo), "{f:?}: {}", s.status());
+    }
+}
+
+#[test]
+fn sem_escolha_o_que_esta_sob_o_cursor_aparece_destacado() {
+    for f in [Ferramenta::Girar, Ferramenta::Escala] {
+        nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+            s.definir_ferramenta(f);
+            cursor_em(s, id, v(0.3, 0.28, 0.72));
+            assert_eq!(s.pegos_para_mover().len(), 1, "{f:?} {nome}: sem destaque");
+        });
+    }
+}
+
+#[test]
+fn a_direcao_final_no_proprio_centro_e_recusada() {
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_o_girar(s, id);
+        centro_e_direcao(s, id, Some(EixoMundo::Z));
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        clicar(s, id, v(0.0, 0.0, 0.0));
+        confere_recusa(
+            s,
+            id,
+            versao,
+            &antes,
+            "Esse ponto é o próprio centro: escolha outro.",
+            nome,
+        );
+    });
+}
+
+#[test]
+fn fator_negativo_mostra_a_medida_sem_sinal() {
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_a_escala(s, id);
+        fixo_e_referencia(s, id, v(0.0, 0.0, 0.0), v(0.6, 0.0, 0.0), None);
+        digitar(s, "-0,5");
+        assert!(
+            s.status().contains("Escala: -0,5 (300 mm)"),
+            "{nome}: {}",
+            s.status()
+        );
+    });
 }

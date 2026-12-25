@@ -1,6 +1,7 @@
-//! Girar no modo de edição (2D, parte E), em três cliques: o centro, a direção de onde o giro começa e a direção final
-//! (ou o ângulo digitado). O que é pego, a prévia, a gravação, a cópia e o Esc são os do Mover (`transformar_livre.rs`).
-//! Só dentro do modo.
+//! Girar e Escala no modo de edição (2D, parte E), em três cliques. Girar: o centro, a direção de onde o giro começa e a
+//! direção final (ou o ângulo digitado). Escala: o ponto fixo, a referência e o tamanho (ou o fator, ou a medida
+//! final). O que é pego, a prévia, a gravação, a cópia e o Esc são os do Mover (`transformar_livre.rs`). Só dentro do
+//! modo.
 
 use modelo_livre::{DMat4, DVec3};
 

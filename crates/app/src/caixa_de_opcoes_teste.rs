@@ -103,8 +103,8 @@ fn assentar(app: &Janela) {
 /// Deixa o relógio real andar por `ms`, em quadros de 16 ms, como uma tela aberta: os timers e as
 /// animações avançam a cada quadro.
 fn deixar_correr(app: &Janela, ms: u64) {
-    let fim = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-    while std::time::Instant::now() < fim {
+    // Conta quadros, e não o relógio: uma travada da máquina só alonga o teste.
+    for _ in 0..ms.div_ceil(16) {
         std::thread::sleep(std::time::Duration::from_millis(16));
         assentar(app);
     }

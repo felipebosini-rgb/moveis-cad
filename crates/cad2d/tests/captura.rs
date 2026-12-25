@@ -942,7 +942,7 @@ fn empate_de_menos_de_2_px_usa_a_ordem_classica() {
     perto(r.ponto, 3.0, 0.0);
 }
 
-/// Círculo (155,22) raio 56 e linha (99,16)-(0,0), cursor a 3 px de escala: o quadrante (99,22)
+/// Círculo (155,22) raio 56 e linha (99,16)-(0,0), escala 3 (2 px = 6 mm): o quadrante (99,22)
 /// e a ponta (99,16) estão a 6 mm, no limite de 2 px; no limite empata e vale a ordem clássica,
 /// que dá a ponta. Com só o quadrante ligado, os quatro quadrantes saem exatos.
 #[test]

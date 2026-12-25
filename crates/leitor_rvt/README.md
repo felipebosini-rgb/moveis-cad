@@ -86,7 +86,10 @@ Nas paredes desenhadas pela malha, com `PelaMalha` ou por serem contraditas:
 - **Quantidades (`Qto_WallBaseQuantities`) e materiais** são os da exportação; a segunda passada não mexe neles:
   - `Length` vem da curva da parede, não da malha, e só sai quando a biblioteca tem certeza dele: falta na maioria;
   - `Height` é a altura do corpo calculado, que a biblioteca tira quando a malha mede outra. Na malha que ela não consegue medir, a altura
-    fica: nas 161 paredes contraditas dos arquivos medidos com a 0.31.0, aconteceu em 1, com 864 mm de diferença;
+    fica, diferente da malha. Nas 161 paredes contraditas dos arquivos medidos com a 0.31.0, só 50 trazem `Height`, e entre as
+    que puderam ser comparadas aconteceu em 1, com 864 mm de diferença. As 18 em `IfcMappedItem` não foram comparadas;
+  - `Width` é a espessura do tipo da parede, e nunca muda: na parede contradita pela espessura, difere da malha. Não foi
+    comparado. `GrossVolume` depende dele;
   - `NetVolume` é o da malha, quando ela é fechada, de faces planas e de uma peça só. Sem isso a biblioteca só o escreve em
     parede reta sem nenhum corte, pela caixa, o que não apareceu nos projetos medidos.
 

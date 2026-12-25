@@ -449,8 +449,8 @@ impl Malha {
     }
 }
 
-/// Lê a malha salva das paredes para conferir (e desenhar as contraditas) ou para desenhar todas, conforme as opções, quando a biblioteca
-/// lê a malha do ano do projeto.
+/// Lê a malha salva das paredes para conferir (e desenhar as contraditas) ou para desenhar todas,
+/// conforme as opções, quando a biblioteca lê a malha do ano do projeto.
 ///
 /// A passada relê o arquivo. Se um fluxo não for lido inteiro **só nela** (limite de tamanho ou fluxo
 /// cortado), a malha pode ter saído pela metade, mas a exportação já leu tudo de que precisava: a
@@ -578,8 +578,8 @@ fn avisar_da_malha(
 }
 
 /// Lista as paredes que a malha salva contradiz (inclusive as que por isso passaram a ser desenhadas por
-/// ela), as que não têm malha para conferir e as que a exportação já desenhou pela malha. Só no modo que confere; com a passada que falhou ou não
-/// rodou, toda calculada fica sem conferência.
+/// ela), as que não têm malha para conferir e as que a exportação já desenhou pela malha. Só no modo que
+/// confere; com a passada que falhou ou não rodou, toda calculada fica sem conferência.
 fn anotar_a_conferir(
     relatorio: &mut Relatorio,
     modelo: &IfcModel,

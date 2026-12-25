@@ -61,7 +61,7 @@ struct Eixo {
 /// tamanho máximo do IFC, em bytes. Devolve quantos pavimentos subiram ou desceram.
 ///
 /// O IFC é o que a `rvt` acabou de escrever: uma entidade por linha, `#12=TIPO(...);`. A troca é feita no
-/// próprio `ifc`, sem uma segunda cópia dele.
+/// próprio `ifc`; crescer o buffer pode realocá-lo.
 pub(crate) fn levar_a_altura(
     ifc: &mut Vec<u8>,
     limite: u64,

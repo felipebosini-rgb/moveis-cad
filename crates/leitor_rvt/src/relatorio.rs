@@ -74,7 +74,7 @@ impl MotivoDeConferir {
     pub fn texto(self) -> &'static str {
         match self {
             Self::AlturaOuEspessura => {
-                "a base, o topo ou a espessura calculada não bate com o último desenho salvo pelo Revit"
+                "base, topo ou espessura calculada diferente do último desenho salvo pelo Revit: vale o desenho, que não garante o comprimento"
             }
             Self::Comprimento => "comprimento diferente do último desenho salvo pelo Revit",
             Self::SemMalha => "sem desenho salvo pelo Revit para conferir",
@@ -134,8 +134,8 @@ pub struct Relatorio {
     /// contradiz ou que não têm malha para comparar; e todas as `paredes_da_malha`. A que passou para a
     /// malha por causa da altura ou da espessura traz esse motivo e a diferença em mm. Só com
     /// [`Paredes::CalculadaConferida`](crate::Paredes::CalculadaConferida); nos outros modos sai vazia.
-    /// **Estar fora da lista não é garantia:** nos projetos comparados ficou de fora cerca de 1 em
-    /// cada 3 paredes erradas (`docs/leitor-rvt-resultado-v031.md`).
+    /// **Estar fora da lista não é garantia:** nos projetos comparados ficaram de fora cerca de 4 em
+    /// cada 10 paredes que seguem erradas (`docs/leitor-rvt-resultado-v031.md`).
     pub paredes_a_conferir: Vec<ParedeAConferir>,
     /// Das `paredes_da_malha`, os GlobalIds daquelas em que a malha difere do cálculo em mais de 5 mm
     /// na base, no topo ou na espessura (no padrão, todas as que passaram para a malha por isso). A malha

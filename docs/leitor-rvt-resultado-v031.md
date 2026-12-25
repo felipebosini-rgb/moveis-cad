@@ -162,7 +162,8 @@ Medido em 25/12/2026, nos mesmos 11 pares e 12 amostras. O Revit 2024 **continua
 
 - Nos 11 pares, todos os pavimentos têm a mesma cota do IFC do Revit.
 - Nenhum elemento saiu do lugar: 67.131 com malha nos 23 arquivos, diferença zero na caixa.
-- O `leitor_ifc` passou a reconhecer paredes nativas do nosso IFC, porque a base delas agora está no piso do pavimento: 241 de 607 no Office_Concrete_As-Built e 158 de 369 no Housing_Concrete_As-Built, onde antes não achava nenhuma. Falta conferir eixo e comprimento, porque o IFC do Revit não dá com o que comparar.
+- O `leitor_ifc` passou a reconhecer paredes nativas do nosso IFC, porque a base delas agora está no piso do pavimento: 241 de 607 no Office_Concrete_As-Built e 158 de 369 no Housing_Concrete_As-Built, onde antes não achava nenhuma. **Reconhecida não quer dizer certa:** 70 dessas 158 saem com o comprimento e a espessura trocados (41 de 88 no Office_Timber_As-Built), porque a `rvt` grava parte das paredes com a espessura no X. O conserto é uma opção do `leitor_ifc`, em outro PR.
+- Usar o desenho salvo nas contraditas (abaixo) tira 4 nativas nas amostras: Snowdon Architectural 91 para 89, DACH 8 para 7, Facades 3 para 2.
 - Custa até 0,7 s nos arquivos maiores, sem subir o pico de memória.
 
 **Paredes contraditas.** A parede em que o desenho salvo contradiz a base, o topo ou a espessura calculada sai pelo desenho salvo. São 65 nos 11 pares, e as que ficam com a caixa certa passam de 1 para 33. Nenhum projeto piorou em nenhuma das duas medidas:
@@ -180,6 +181,6 @@ Medido em 25/12/2026, nos mesmos 11 pares e 12 amostras. O Revit 2024 **continua
 | Terrenos (4) | 0 | 32/32 | 32/32 | 28/32 | 28/32 |
 
 - **Casadas:** de 3.133 para 3.173 nos 7 projetos. Entre as casadas, as fora de 5 mm sobem de 32 para 40: nos dois Housing_Concrete, paredes que nem casavam agora casam, ainda com erro.
-- **A lista de paredes a conferir não mudou**, mas agora aponta mais parede certa: pelos motivos 1 e 2, são 105 apontadas e 55 delas erradas (52%), contra 87 (83%) antes. Das 110 que ainda estão erradas, ela pega 55 (50%), e 32 das trocadas estão entre elas.
+- **A lista de paredes a conferir não mudou**, mas agora aponta mais parede certa: pelos motivos 1 e 2, são 105 apontadas e 55 delas erradas (52%), contra 87 (83%) antes. Das 110 que ainda estão erradas, ela pega 55 (50%), e 32 das trocadas estão entre elas. A lista inteira deixa de fora 46 das 110, cerca de 4 em cada 10.
 - **Vãos sem corte no IFC:** 11, em 8 paredes dos pares (5 com porta, nenhum com janela, 6 sem nada). Nas amostras da Autodesk são 10, em 8 paredes (2 com porta, 7 com janela, 1 sem nada). A malha já traz o furo, e o vínculo está no relatório.
-- Nas amostras da Autodesk são 96 trocadas, 92 delas nos arquivos 6 e 7. Sem o IFC do Revit, não dá para dizer se melhoraram.
+- Nas amostras da Autodesk são 96 trocadas, 92 delas nos arquivos 6 e 7. Sem o IFC do Revit, não dá para dizer se melhoraram. No arquivo 7 a seção 4 já suspeitava de alarme falso em parede em arco ou de seção afunilada, e essas também são trocadas.

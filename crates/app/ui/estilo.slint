@@ -525,6 +525,7 @@ export component CaixaDeOpcoes inherits Rectangle {
         && (root.absolute-position.y - 2px - root.altura-lista >= 0px);
 
     min-width: 160px;
+    preferred-width: 160px;
     min-height: 32px;
     preferred-height: 32px;
     horizontal-stretch: 1;
@@ -540,9 +541,53 @@ export component CaixaDeOpcoes inherits Rectangle {
     accessible-value: root.current-value;
     accessible-expandable: root.enabled;
     accessible-expanded: root.aberta;
-    accessible-action-expand => { root.abrir(); }
+    accessible-action-expand => { fs.focus(); root.abrir(); }
 
-    changed model => { root.ajusta-indice(); }
+    // Com a lista aberta, uma troca de opções fecha a lista antes de prender o índice.
+    changed model => {
+        root.fechar();
+        root.ajusta-indice();
+    }
+
+    // Se a caixa muda de lugar (a tela rola ou muda de tamanho) com a lista aberta, o popup não se
+    // move sozinho: mostra de novo e devolve o foco à caixa, para as teclas continuarem nela.
+    // Isso roda uma vez, quando a caixa para, e não a cada quadro: cada `show` recria a lista e
+    // recomeça a rolagem, e um clique dado no meio-tempo se perdia. Por isso a mudança só arma o
+    // timer, que chama `acompanha-a-caixa` 60 ms depois da última mudança de posição.
+    property <length> posicao-x: root.absolute-position.x;
+    property <length> posicao-y: root.absolute-position.y;
+    changed posicao-x => {
+        if (root.aberta) {
+            acomoda.running = true;
+            acomoda.restart();
+        }
+    }
+    changed posicao-y => {
+        if (root.aberta) {
+            acomoda.running = true;
+            acomoda.restart();
+        }
+    }
+    // Fechar a lista desliga o timer: um disparo tardio não mostra o popup de novo.
+    changed aberta => {
+        if (!root.aberta) {
+            acomoda.running = false;
+        }
+    }
+    acomoda := Timer {
+        interval: 60ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.acompanha-a-caixa();
+        }
+    }
+    function acompanha-a-caixa() {
+        if (root.aberta) {
+            popup.show();
+            fs.focus();
+        }
+    }
 
     // Prende o índice em 0 .. tamanho-1 (lista vazia: 0). Não chama `selected`.
     function ajusta-indice() {
@@ -566,7 +611,8 @@ export component CaixaDeOpcoes inherits Rectangle {
         if (!root.enabled || root.model.length == 0) {
             return;
         }
-        root.realce = root.current-index;
+        // O realce nunca sai da lista: fica no índice atual, preso a 0 .. tamanho-1.
+        root.realce = max(0, min(root.current-index, root.model.length - 1));
         root.rolagem = 0px;
         popup.show();
         // Mostrar o popup tira o foco da caixa. Ela volta a ter o foco para receber as teclas da
@@ -599,6 +645,11 @@ export component CaixaDeOpcoes inherits Rectangle {
         enabled: root.enabled;
         key-pressed(ev) => {
             if (root.aberta) {
+                // O Tab fecha a lista sem mudar o valor e segue para o próximo controle.
+                if (ev.text == Key.Tab || ev.text == Key.Backtab) {
+                    root.fechar();
+                    return reject;
+                }
                 if (ev.text == Key.UpArrow) {
                     if (root.realce > 0) {
                         root.realce -= 1;
@@ -621,7 +672,8 @@ export component CaixaDeOpcoes inherits Rectangle {
                     root.fechar();
                     return accept;
                 }
-                return reject;
+                // Com a lista aberta, as outras teclas não passam para a tela de trás.
+                return accept;
             }
             if (ev.text == Key.UpArrow) {
                 if (root.current-index > 0) {
@@ -681,6 +733,8 @@ export component CaixaDeOpcoes inherits Rectangle {
         y: root.abre-para-cima ? -(root.altura-lista + 2px) : root.height + 2px;
         width: root.width;
         height: root.altura-lista;
+        // Só o clique fora fecha: a barra de rolagem da lista, que fica dentro do popup, serve com o mouse.
+        close-policy: PopupClosePolicy.close-on-click-outside;
         Rectangle {
             width: root.width;
             height: root.altura-lista;
@@ -701,14 +755,18 @@ export component CaixaDeOpcoes inherits Rectangle {
                     width: root.width - 12px;
                     height: root.altura-linha;
                     border-radius: 4px;
-                    background: (linha.has-hover || i == root.realce) ? Paleta.hover : transparent;
+                    background: i == root.realce ? Paleta.hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: opcao;
+                    accessible-item-selected: i == root.realce;
+                    accessible-action-default => { root.escolher(i); }
                     HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        spacing: 8px;
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        spacing: 4px;
                         Text {
                             text: i == root.current-index ? "●" : "";
-                            width: 14px;
+                            width: 10px;
                             font-size: 9px;
                             color: Paleta.petroleo;
                             vertical-alignment: center;
@@ -728,6 +786,13 @@ export component CaixaDeOpcoes inherits Rectangle {
                         width: parent.width;
                         height: parent.height;
                         clicked => { root.escolher(i); }
+                        // O ponteiro que entra na linha passa o realce para ela (sem rolar a lista). Só a entrada
+                        // conta: as setas não são desfeitas pelo ponteiro parado.
+                        changed has-hover => {
+                            if (self.has-hover) {
+                                root.realce = i;
+                            }
+                        }
                     }
                 }
             }

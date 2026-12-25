@@ -1514,6 +1514,17 @@ mod testes {
         }
         assert_eq!(perfil(), 5);
         let onde: f32 = 112.0;
+        // Confere o lugar de `onde` antes do resto: um clique ali abre a lista (a seta para baixo só
+        // move o realce, sem trocar o perfil); Esc fecha, e a seta para baixo troca de 1 em 1. Depois
+        // a seta para cima volta ao perfil 5, e os números seguintes continuam valendo.
+        clique(&app, 400.0, onde);
+        tecla(&app, Key::DownArrow);
+        assert_eq!(perfil(), 5, "o clique em (400, onde) não abriu a lista");
+        tecla(&app, Key::Escape);
+        tecla(&app, Key::DownArrow);
+        assert_eq!(perfil(), 6, "Esc e seta para baixo não trocaram de 1 em 1");
+        tecla(&app, Key::UpArrow);
+        assert_eq!(perfil(), 5);
         for y in (0..768).step_by(8) {
             roda(&app, 400.0, y as f32);
         }

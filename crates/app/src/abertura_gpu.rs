@@ -15,8 +15,8 @@
 use slint::wgpu_30::{WGPUConfiguration, WGPUSettings};
 use vista3d::abertura::{DispositivoAberto, ErroDeAbertura, abrir_dispositivo};
 
-/// Aviso mostrado quando o programa abriu pelo processador (sem placa de vídeo com driver).
-pub const AVISO_SEM_PLACA: &str = "Não achei placa de vídeo com driver neste computador: o programa abriu usando o processador, e a vista 3D fica lenta. Instale ou atualize o driver da placa de vídeo.";
+/// Aviso mostrado quando o programa abriu pelo processador (sem placa de vídeo que ele consiga usar).
+pub const AVISO_SEM_PLACA: &str = "Vista 3D lenta: o programa não conseguiu usar uma placa de vídeo neste computador e abriu pelo processador. Se há placa, instale ou atualize o driver dela.";
 
 /// O que o `main` entrega ao Slint e o que mostrar ao usuário.
 pub struct Abertura {
@@ -25,7 +25,7 @@ pub struct Abertura {
     pub indireta_disponivel: bool,
     /// Aviso discreto (uma linha) quando a luz indireta não está disponível.
     pub aviso: Option<String>,
-    /// O adaptador aberto é o de processador: não há placa de vídeo com driver neste computador.
+    /// O adaptador aberto é o de processador: o programa não conseguiu usar uma placa de vídeo.
     pub sem_placa: bool,
 }
 

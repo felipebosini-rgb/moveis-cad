@@ -110,6 +110,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::arquivo_ui::{faixa_da_troca, juntar_faixa};
 use crate::importacao_ui::{AchadoTela, Pedido, TelaArquivoNaoAbre, TelaDeImportacao};
 use crate::projeto_aberto::ProjetoAberto;
 use crate::teclado::{
@@ -184,6 +185,9 @@ struct Estado {
     dialogo: Option<arquivo_ui::DialogoAtivo>,
     /// Aviso discreto sob as abas (some ao ser dispensado).
     faixa: String,
+    /// O programa abriu pelo processador (sem placa de vídeo usável): o aviso volta a cada troca
+    /// de projeto, primeiro na faixa.
+    aviso_sem_placa: bool,
     /// Quando a trava da recuperação pendente foi renovada pela última vez.
     renovada_em: Instant,
     /// A trava foi perdida enquanto outro diálogo estava aberto: o aviso espera ele fechar.
@@ -1704,15 +1708,6 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
     });
 }
 
-/// Junta dois textos de aviso da faixa, cada um vazio ou não, com um espaço entre eles.
-fn juntar_faixa(atual: &str, novo: &str) -> String {
-    match (atual.is_empty(), novo.is_empty()) {
-        (true, _) => novo.to_string(),
-        (false, true) => atual.to_string(),
-        (false, false) => format!("{atual} {novo}"),
-    }
-}
-
 /// Mostra o motivo de o programa não abrir e sai com código 1. No programa entregue
 /// (`windows_subsystem = "windows"`) o `eprintln!` ninguém vê; no Windows, por isso, também abre
 /// uma janela de mensagem.
@@ -1764,14 +1759,10 @@ fn main() {
     let (mut projeto, aviso_inicial) =
         ProjetoAberto::novo(projeto_de_exemplo_com_obra(), &cfg_arquivo);
     projeto.sessao.definir_configuracao(configuracao);
-    // Sem placa, o aviso vai para a faixa inicial, depois do aviso que já houver.
-    let faixa_inicial = juntar_faixa(
-        &aviso_inicial.unwrap_or_default(),
-        if abertura.sem_placa {
-            abertura_gpu::AVISO_SEM_PLACA
-        } else {
-            ""
-        },
+    // Sem placa, o aviso vem primeiro na faixa inicial, depois o que já houver.
+    let faixa_inicial = faixa_da_troca(
+        abertura.sem_placa,
+        &aviso_inicial.into_iter().collect::<Vec<String>>(),
     );
 
     let app = Janela::new().unwrap_or_else(|erro| falha_ao_abrir(erro));
@@ -1815,6 +1806,7 @@ fn main() {
         cfg: cfg_arquivo,
         dialogo: None,
         faixa: faixa_inicial,
+        aviso_sem_placa: abertura.sem_placa,
         renovada_em: Instant::now(),
         trava_perdida_pendente: None,
         importacao: None,
@@ -1944,7 +1936,7 @@ fn main() {
                 }
                 _ => {}
             })
-            .expect("Não foi possível registrar o desenho da vista 3D");
+            .unwrap_or_else(|erro| falha_ao_abrir(erro));
     }
 
     // ---- eventos
@@ -2860,7 +2852,19 @@ fn main() {
             });
         }
     }
-    app.run().unwrap_or_else(|erro| falha_ao_abrir(erro));
+    if let Err(erro) = app.run() {
+        // Sair sem `encerrar` deixaria o que não foi salvo sem a recuperação. Se a memória do
+        // programa estiver emprestada agora, não há como encerrar: a mensagem sai mesmo assim.
+        if let Ok(mut e) = estado.try_borrow_mut() {
+            let _ = e.projeto.encerrar(false);
+        }
+        avisar_e_sair(
+            "Axiordos Arq",
+            &format!(
+                "O programa precisou fechar por um problema na tela. O que não foi salvo ficou guardado e será oferecido na próxima abertura.\n\nDetalhe técnico: {erro}"
+            ),
+        );
+    }
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.
     let _ = estado.borrow_mut().projeto.encerrar(false);
     drop(tique);

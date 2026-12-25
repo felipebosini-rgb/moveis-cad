@@ -28,7 +28,7 @@ impl Confianca {
 }
 
 /// Elemento que saiu **aproximado**: a `rvt` não reconstruiu a forma dele e desenhou uma caixa
-/// (ou uma caixa girada) no lugar. O IFC marca a origem em `BodySource`.
+/// (reta, girada ou inclinada) no lugar. O IFC marca a origem em `BodySource`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Aproximado {
     /// GlobalId do elemento no IFC gerado. Vazio quando o elemento não tem GlobalId.
@@ -51,6 +51,51 @@ pub struct VinculoDeVao {
     pub preenchimento: Option<String>,
 }
 
+/// Por que uma parede calculada pede conferência (ver [`Relatorio::paredes_a_conferir`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MotivoDeConferir {
+    /// Base, topo ou espessura da malha salva a mais de 5 mm do cálculo.
+    AlturaOuEspessura,
+    /// Uma ponta da malha salva a mais de 5 mm da calculada, sem que a repartição normal do canto
+    /// explique (a regra está no topo de `malha_salva.rs`).
+    Comprimento,
+    /// Não houve conferência: a parede não tem malha salva inteira, a leitura dela falhou ou não deu
+    /// para medir as duas.
+    SemMalha,
+    /// A própria exportação já desenhou a parede pela malha salva: a conferência de comprimento não se
+    /// aplica a ela. A diferença de altura ou espessura para o corpo do registro está em
+    /// [`Relatorio::paredes_com_malha_divergente`].
+    JaEmMalha,
+}
+
+impl MotivoDeConferir {
+    /// Texto para a pessoa.
+    pub fn texto(self) -> &'static str {
+        match self {
+            Self::AlturaOuEspessura => {
+                "base, topo ou espessura diferente do último desenho salvo pelo Revit"
+            }
+            Self::Comprimento => "comprimento diferente do último desenho salvo pelo Revit",
+            Self::SemMalha => "sem desenho salvo pelo Revit para conferir",
+            Self::JaEmMalha => {
+                "desenhada pelo último desenho salvo pelo Revit, que não garante o comprimento"
+            }
+        }
+    }
+}
+
+/// Parede que a pessoa deve conferir.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParedeAConferir {
+    /// GlobalId da parede no IFC gerado. Vazio quando ela não tem GlobalId.
+    pub global_id: String,
+    /// Só o primeiro que valer, na ordem de [`MotivoDeConferir`].
+    pub motivo: MotivoDeConferir,
+    /// A maior diferença do motivo, em mm inteiros. `None` quando não houve comparação
+    /// ([`MotivoDeConferir::SemMalha`] e [`MotivoDeConferir::JaEmMalha`]).
+    pub diferenca_mm: Option<u32>,
+}
+
 /// Contagens e tempos de uma leitura.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Relatorio {
@@ -70,41 +115,58 @@ pub struct Relatorio {
     pub aproximados: Vec<Aproximado>,
     /// Quantos elementos saíram de cada origem de forma (`BodySource`).
     pub fontes: BTreeMap<String, usize>,
+    /// Elementos que a biblioteca tirou do IFC porque o desenho salvo deles é vazio: a família feita só
+    /// de outras famílias, que saem cada uma por si, e a que só recorta. Não entram em `elementos`, e
+    /// segundo a biblioteca o IFC do Revit também não os traz. É aviso, não sinal de incompleto.
+    pub sem_desenho_proprio: usize,
     /// GlobalIds das paredes desenhadas pela malha salva do Revit. O **comprimento delas é "a
-    /// conferir"**: a malha divide os cantos de outro jeito que o IFC do Revit, então uma parede
-    /// sozinha não serve para orçar nem para cortar. E cerca de 5% delas (até 9,5% num projeto, nos
-    /// de 2024 comparados) nem ocupam o mesmo espaço que no IFC do Revit, sem que se saiba quais.
+    /// conferir" em qualquer modo**: a malha divide os cantos de outro jeito que o IFC do Revit, então
+    /// uma parede sozinha não serve para orçar nem para cortar. Com
+    /// [`Paredes::PelaMalha`](crate::Paredes::PelaMalha) são quase todas; nos outros modos, só as que a
+    /// própria exportação põe em malha.
     pub paredes_da_malha: Vec<String>,
     /// GlobalIds das paredes com forma que **não** vieram da malha: ficaram com o contorno calculado
     /// (ou com a caixa do registro; nesse caso estão também em `aproximados`).
     pub paredes_calculadas: Vec<String>,
+    /// As paredes que pedem conferência, com o motivo: das `paredes_calculadas`, as que a malha salva
+    /// contradiz ou que não têm malha para comparar; e todas as `paredes_da_malha`. Só com
+    /// [`Paredes::CalculadaConferida`](crate::Paredes::CalculadaConferida); nos outros modos sai vazia.
+    /// **Estar fora da lista não é garantia:** nos projetos comparados ficou de fora cerca de 1 em
+    /// cada 3 paredes erradas (`docs/leitor-rvt-resultado-v031.md`).
+    pub paredes_a_conferir: Vec<ParedeAConferir>,
     /// Das `paredes_da_malha`, os GlobalIds daquelas em que a malha difere do cálculo em mais de 5 mm
     /// na base, no topo ou na espessura. A malha é o último desenho salvo e pode estar desatualizada:
     /// a conferir.
     pub paredes_com_malha_divergente: Vec<String>,
     /// Vãos das peças que vieram da malha (ver [`VinculoDeVao`]). É por aqui que a porta ou a janela
-    /// chega à parede, porque o IFC gerado não traz esse corte.
+    /// chega à parede, porque o IFC gerado não traz esse corte. O corte da parede calculada continua
+    /// no IFC.
     pub vinculos_de_vaos: Vec<VinculoDeVao>,
     /// Avisos da biblioteca e da exportação, como a `rvt` os escreve (em inglês; este leitor não os
     /// traduz). O nome do arquivo salvo, quando a `rvt` o informa, sai trocado por `(arquivo)`. No
-    /// fim podem vir avisos deste leitor sobre a malha salva, em português.
+    /// fim podem vir avisos deste leitor, em português: elementos sem desenho próprio e malha salva.
     pub avisos: Vec<String>,
     /// O que indica que o modelo pode estar **incompleto**, em português. Vazio = nada indica falta.
     /// Preenchido por: paradas no orçamento de trabalho da `rvt`, limite de varredura do leitor
     /// (`walker-max-*`), gráficos salvos não lidos, registros de elemento que não foram exportados
     /// por falta de ElementId declarado, nenhum pavimento recuperado, tabela de elementos não
-    /// reconhecida, registros que a busca de áreas não interpretou, fases não lidas, e escadas de
-    /// vários pavimentos que não puderam ser lidas ou ficaram sem cópia dos andares de cima.
-    /// Também quando a malha salva das paredes não pôde ser lida, inclusive por um limite de tamanho
-    /// passado só nessa etapa: elas ficam com o contorno calculado. Uma parte que a exportação deixou
-    /// de ler por limite de tamanho não chega aqui: vira erro
-    /// ([`Erro::ConteudoGrande`](crate::Erro::ConteudoGrande)). A leitura continua `Ok`.
+    /// reconhecida, registros que a busca de áreas não interpretou, fases não lidas, escadas de
+    /// vários pavimentos que não puderam ser lidas ou ficaram sem cópia dos andares de cima, e
+    /// guarda-corpos e terrenos que a biblioteca deixou sem forma.
+    /// Com [`Paredes::PelaMalha`](crate::Paredes::PelaMalha), também quando a malha salva não pôde ser
+    /// lida, inclusive por um limite de tamanho passado só nessa etapa: as paredes ficam com o contorno
+    /// calculado. No modo padrão isso é só aviso, e elas entram em `paredes_a_conferir`. Uma parte que
+    /// a exportação deixou de ler não chega aqui: vira erro
+    /// ([`Erro::ConteudoGrande`](crate::Erro::ConteudoGrande) pelo limite de tamanho,
+    /// [`Erro::Danificado`](crate::Erro::Danificado) quando o arquivo está cortado). A leitura
+    /// continua `Ok`.
     pub incompleto: Vec<String>,
     /// Tempo de abrir o contêiner e conferir que é projeto do Revit.
     pub tempo_abrir: Duration,
     /// Tempo de montar o modelo (a exportação da `rvt`), sem a segunda passada.
     pub tempo_converter: Duration,
-    /// Tempo da segunda passada, que põe a malha salva nas paredes. Zero quando ela não rodou.
+    /// Tempo da segunda passada, que confere ou desenha as paredes pela malha salva. Zero quando ela
+    /// não rodou.
     pub tempo_malha: Duration,
     /// Tempo de escrever o IFC.
     pub tempo_escrever: Duration,

@@ -8,7 +8,7 @@ use editor::medida::formatar_mm;
 use editor::{Ferramenta, Medicao, Modificadores, Sessao};
 use modelo::{Ambiente, Id, Nivel, ObjetoLivre, Transformacao};
 use modelo_livre::guias::criar_ponto_guia;
-use modelo_livre::{DVec3, caixa_em_mm, de_geometria, desenho, para_geometria};
+use modelo_livre::{DVec3, ModeloLivre, caixa_em_mm, de_geometria, desenho, para_geometria, puxar};
 use vista3d::ReferenciaObjeto;
 
 const L: f64 = 1000.0;
@@ -357,5 +357,161 @@ fn aceite_mover_a_ponta_123_4_mede_123_4() {
             TipoCaptura::Ponta,
         );
         conferir(&m, nome, 123.4);
+    }
+}
+
+/// Uma sessão com o modelo `m` posto com `posicao`, no nível de `cota_mm` do ambiente dele, já aberta na sessão.
+fn sessao_com_modelo(
+    m: &ModeloLivre,
+    posicao: Transformacao,
+    cota_mm: f64,
+) -> (Sessao, Id<ObjetoLivre>) {
+    let geometria = para_geometria(m).expect("geometria");
+    let mut s = Sessao::nova();
+    s.definir_viewport(L, A);
+    let id = s.inserir_modelo_livre().expect("inserir");
+    let mut projeto = s.projeto().clone();
+    let ambiente = projeto.modelos_livres().obter(id).expect("objeto").ambiente;
+    projeto
+        .transacao("aceite 2D", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "Piso".into(),
+                elevacao: cota_mm,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: Vec::new(),
+            });
+            tx.alterar(ambiente, |a: &mut Ambiente| a.nivel = Some(nivel))?;
+            tx.alterar(id, |o: &mut ObjetoLivre| {
+                o.geometria = geometria.clone();
+                o.posicao = posicao;
+            })?;
+            Ok(())
+        })
+        .expect("transação");
+    let mut s = Sessao::com_projeto(projeto);
+    s.definir_viewport(L, A);
+    s.atualizar_modelos_livres();
+    (s, id)
+}
+
+/// Girar: a caixa mais um retângulo solto de (0,9; 0) a (1,3; 0,3) no piso, com pontos-guia em (0,9; 0; 0) e (1,3; 0; 0),
+/// postos antes de abrir a sessão. Escolhe a face do retângulo, gira 30° pelo centro (0,9; 0; 0), com a trava Z e a
+/// direção (1,3; 0; 0). A Trena mede as duas retas (uma guia-ponta, a outra ponta-ponta): o ângulo entre elas é 30°.
+#[test]
+fn aceite_girar_30_o_angulo_entre_duas_medidas_e_30() {
+    for (nome, t, cota) in arranjos() {
+        let mut m = de_geometria(&caixa_em_mm(LADOS).expect("caixa"))
+            .expect("abre")
+            .0;
+        let o = v(0.9, 0.0, 0.0);
+        let cantos = [
+            o,
+            o + v(0.4, 0.0, 0.0),
+            o + v(0.4, 0.3, 0.0),
+            o + v(0.0, 0.3, 0.0),
+        ];
+        desenho::desenhar_retangulo(&mut m, None, cantos, None).expect("retângulo");
+        criar_ponto_guia(&mut m, v(0.9, 0.0, 0.0)).expect("ponto-guia do centro");
+        criar_ponto_guia(&mut m, v(1.3, 0.0, 0.0)).expect("ponto-guia da direção");
+        let (mut s, id) = sessao_com_modelo(&m, t, cota);
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::Selecionar);
+        clicar_em_metros(&mut s, id, v(1.1, 0.15, 0.0));
+        assert_eq!(
+            s.escolhidos_livres().len(),
+            1,
+            "{nome}: a face não ficou escolhida"
+        );
+        s.definir_ferramenta(Ferramenta::Girar);
+        clicar_em_metros(&mut s, id, v(0.9, 0.0, 0.0));
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        clicar_em_metros(&mut s, id, v(1.3, 0.0, 0.0));
+        s.fita_definir_texto("30");
+        s.enter_de_desenho();
+        assert!(s.status().contains("Girado 30°."), "{nome}: {}", s.status());
+        s.enquadrar_selecao();
+        // O centro (0,9; 0; 0) é a quina do retângulo e o ponto-guia: a captura é a Ponta (é o mesmo ponto, como no Mover).
+        let antes = trena(
+            &mut s,
+            id,
+            v(0.9, 0.0, 0.0),
+            TipoCaptura::Ponta,
+            v(1.3, 0.0, 0.0),
+            TipoCaptura::PontoGuia,
+        );
+        let depois = trena(
+            &mut s,
+            id,
+            v(0.9, 0.0, 0.0),
+            TipoCaptura::Ponta,
+            v(0.9 + 0.4 * 30f64.to_radians().cos(), 0.2, 0.0),
+            TipoCaptura::Ponta,
+        );
+        let u = [
+            antes.fim[0] - antes.inicio[0],
+            antes.fim[1] - antes.inicio[1],
+        ];
+        let w = [
+            depois.fim[0] - depois.inicio[0],
+            depois.fim[1] - depois.inicio[1],
+        ];
+        let angulo = (u[0] * w[1] - u[1] * w[0])
+            .atan2(u[0] * w[0] + u[1] * w[1])
+            .to_degrees();
+        assert!((angulo - 30.0).abs() < 1e-9, "{nome}: o ângulo é {angulo}");
+    }
+}
+
+/// Escala: uma caixa solta de 300 mm (o retângulo e o puxar), toda escolhida com três cliques no topo. Ponto fixo
+/// (0; 0; 0,3), referência (0,3; 0; 0,3) e 600 mm: a Trena entre as duas pontas mede 600.
+#[test]
+fn aceite_escala_600_mede_600() {
+    for (nome, t, cota) in arranjos() {
+        let mut m = ModeloLivre::novo();
+        let r = [
+            v(0.0, 0.0, 0.0),
+            v(0.3, 0.0, 0.0),
+            v(0.3, 0.3, 0.0),
+            v(0.0, 0.3, 0.0),
+        ];
+        let f = desenho::desenhar_retangulo(&mut m, None, r, None)
+            .expect("retângulo")
+            .faces[0];
+        let sinal = m.modelo().normal(f).z.signum();
+        puxar::puxar(&mut m, f, 0.3 * sinal, None).expect("puxar");
+        let (mut s, id) = sessao_com_modelo(&m, t, cota);
+        entrar(&mut s, id);
+        let t_mundo = t_do_objeto(&s, id);
+        let topo = pixel_da_sessao(&mut s, mundo_de_metros(&t_mundo, v(0.15, 0.15, 0.3)));
+        s.definir_ferramenta(Ferramenta::Selecionar);
+        for k in 1..=3 {
+            s.clicar_na_edicao_livre(topo, Modificadores::default(), k);
+        }
+        assert_eq!(
+            s.escolhidos_livres().len(),
+            18,
+            "{nome}: a caixa não ficou toda escolhida"
+        );
+        s.definir_ferramenta(Ferramenta::Escala);
+        clicar_em_metros(&mut s, id, v(0.0, 0.0, 0.3));
+        clicar_em_metros(&mut s, id, v(0.3, 0.0, 0.3));
+        s.fita_definir_texto("600mm");
+        s.enter_de_desenho();
+        assert!(
+            s.status().contains("Escala de 2 aplicada."),
+            "{nome}: {}",
+            s.status()
+        );
+        s.enquadrar_selecao();
+        let m = trena(
+            &mut s,
+            id,
+            v(0.0, 0.0, 0.3),
+            TipoCaptura::Ponta,
+            v(0.6, 0.0, 0.3),
+            TipoCaptura::Ponta,
+        );
+        conferir(&m, nome, 600.0);
     }
 }

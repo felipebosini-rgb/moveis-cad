@@ -1031,7 +1031,7 @@ impl Sessao {
                     Some(ChaveDaCaptura::de(ferramenta, &pecas, &estado)),
                 )
             }
-            Ferramenta::Mover => {
+            Ferramenta::Mover | Ferramenta::Girar => {
                 let Some(pecas) = self.pecas_da_edicao() else {
                     return;
                 };
@@ -1061,7 +1061,7 @@ impl Sessao {
             e.captura = captura;
             e.cursor = Some(pos);
             e.chave_da_captura = chave;
-            if ferramenta == Ferramenta::Mover {
+            if ferramenta.e_de_transformacao() {
                 e.transformar.alvos = alvos_do_mover;
                 e.transformar.sob_o_cursor = sob_do_mover.unwrap_or_default();
             }
@@ -1463,8 +1463,8 @@ impl Sessao {
         if self.ferramenta == Ferramenta::Offset {
             return Some(self.texto_do_passo_do_offset());
         }
-        if self.ferramenta == Ferramenta::Mover {
-            return Some(self.texto_do_passo_do_mover());
+        if self.ferramenta.e_de_transformacao() {
+            return Some(self.texto_do_passo_da_transformacao());
         }
         let comeco = e.desenho.inicio.is_some();
         let texto = match self.ferramenta {

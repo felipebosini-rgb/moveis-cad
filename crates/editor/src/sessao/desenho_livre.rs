@@ -501,6 +501,7 @@ impl Sessao {
                     | Ferramenta::Puxar
                     | Ferramenta::Offset
                     | Ferramenta::Mover
+                    | Ferramenta::Girar
             )
         {
             return;
@@ -508,7 +509,7 @@ impl Sessao {
         self.mover_na_edicao_livre(pos);
         if let Some(e) = self.edicao_livre.as_mut() {
             e.desenho.aperto = e.captura.map(|c| (pos, c));
-            e.arrasto_do_mover = false;
+            e.arrasto_do_mover = e.transformar.pegada.is_some();
         }
     }
 
@@ -529,7 +530,7 @@ impl Sessao {
             .edicao_livre
             .as_mut()
             .is_some_and(|e| std::mem::take(&mut e.arrasto_do_mover));
-        if marcou && self.ferramenta == Ferramenta::Mover && !self.mover_tem_pegada() {
+        if marcou && self.ferramenta.e_de_transformacao() && !self.mover_tem_pegada() {
             self.fita_mover(solto.0, solto.1);
             return;
         }
@@ -560,6 +561,7 @@ impl Sessao {
             Ferramenta::Puxar => self.clicar_puxar_com(pos, Some(captura)),
             Ferramenta::Offset => self.clicar_offset_com(pos, Some(captura)),
             Ferramenta::Mover => self.clicar_mover_com(pos, Some(captura)),
+            Ferramenta::Girar => self.clicar_girar_com(pos, Some(captura)),
             _ => {}
         }
     }
@@ -573,6 +575,7 @@ impl Sessao {
             Ferramenta::Puxar => self.enter_puxar(),
             Ferramenta::Offset => self.enter_offset(),
             Ferramenta::Mover => self.enter_mover(),
+            Ferramenta::Girar => self.enter_girar(),
             Ferramenta::Selecionar
             | Ferramenta::FitaMetrica
             | Ferramenta::Orbitar
@@ -1447,8 +1450,8 @@ impl Sessao {
             self.atualizar_previa_do_offset();
             return;
         }
-        if self.ferramenta == Ferramenta::Mover {
-            self.atualizar_previa_do_mover();
+        if self.ferramenta.e_de_transformacao() {
+            self.atualizar_previa_da_transformacao();
             return;
         }
         let Some(e) = self.edicao_livre.as_ref() else {
@@ -1699,7 +1702,7 @@ impl Sessao {
             .is_some_and(|e| match ferramenta {
                 Ferramenta::Puxar => e.puxar.pegada.is_none(),
                 Ferramenta::Offset => e.offset.pegada.is_none(),
-                Ferramenta::Mover => e.transformar.pegada.is_none(),
+                Ferramenta::Mover | Ferramenta::Girar => e.transformar.pegada.is_none(),
                 _ => e.desenho.inicio.is_none(),
             })
     }

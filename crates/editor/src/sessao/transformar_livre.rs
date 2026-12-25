@@ -11,17 +11,15 @@ use vista3d::matematica::V3;
 
 use super::Ferramenta;
 use super::Sessao;
-use super::desenho_livre::{MESMO_PONTO_M, PRAZO_DA_ACAO};
+use super::desenho_livre::{MESMO_PONTO_M, PRAZO_DA_ACAO, PlanoDoClique};
 use super::edicao_livre::Pecas;
 use super::puxar_livre::COR_DA_PREVIA;
 use crate::escolha::{self, Escolha};
 use crate::fita::EixoMundo;
-use crate::inferencia::{self, Captura};
+use crate::inferencia::{self, AlvoDaCaptura, Captura};
 use crate::medida::formatar_mm;
 use crate::plano_de_desenho::{EIXOS_DO_OBJETO, direcao_da_medida, ponto_do_desenho};
 
-const MENSAGEM_SEM_ALVO: &str =
-    "Clique em cima do que quer mover, ou escolha antes com Selecionar.";
 const NOME_DO_PASSO: &str = "Mover";
 const NOME_DO_PASSO_DA_COPIA: &str = "Copiar";
 const SEM_DIRECAO: &str = "Aponte a direção antes de digitar a distância.";
@@ -51,7 +49,13 @@ pub(crate) struct PegadaDeTransformar {
     pub(crate) temporaria: bool,
     pub(crate) partida: DVec3,    // metros, no objeto
     pub(crate) partida_mundo: V3, // mm, no mundo
-    pub(crate) previa: Previa,    // calculada uma vez, no primeiro clique
+    /// O que o primeiro clique capturou (o plano do segundo ponto do Girar depende disso).
+    pub(crate) alvo: AlvoDaCaptura,
+    /// O plano do primeiro clique, sem a trava: o do giro (os outros não o leem).
+    pub(crate) plano: PlanoDoClique,
+    /// O segundo ponto (metros, no objeto): a direção inicial do Girar, a referência da Escala.
+    pub(crate) segundo: Option<DVec3>,
+    pub(crate) previa: Previa, // calculada uma vez, no primeiro clique
 }
 
 /// O que uma ação diz: o nome do passo de desfazer e as frases do rodapé.
@@ -180,7 +184,7 @@ impl Sessao {
 
     /// Liga ou desliga a cópia. Só faz algo no modo, com a ferramenta Mover; vale antes e depois do primeiro clique.
     pub fn alternar_copia_livre(&mut self) {
-        if self.ferramenta != Ferramenta::Mover {
+        if !self.ferramenta.e_de_transformacao() {
             return;
         }
         let Some(e) = self.edicao_livre.as_mut() else {
@@ -188,7 +192,23 @@ impl Sessao {
         };
         e.transformar.copia = !e.transformar.copia;
         self.mensagem.clear();
-        self.atualizar_previa_do_mover();
+        self.atualizar_previa_da_transformacao();
+    }
+
+    /// A prévia da ferramenta ativa (Mover ou Girar).
+    pub(crate) fn atualizar_previa_da_transformacao(&mut self) {
+        match self.ferramenta {
+            Ferramenta::Girar => self.atualizar_previa_do_girar(),
+            _ => self.atualizar_previa_do_mover(),
+        }
+    }
+
+    /// O rodapé da ferramenta ativa (Mover ou Girar).
+    pub(crate) fn texto_do_passo_da_transformacao(&self) -> String {
+        match self.ferramenta {
+            Ferramenta::Girar => self.texto_do_passo_do_girar(),
+            _ => self.texto_do_passo_do_mover(),
+        }
     }
 
     /// A frase de distância zero: com a cópia ligada, a cópia cairia em cima do original.
@@ -251,7 +271,12 @@ impl Sessao {
             (e.escolhidos.iter().copied().collect(), false)
         };
         if alvos.is_empty() {
-            self.mensagem = MENSAGEM_SEM_ALVO.to_owned();
+            let verbo = match self.ferramenta {
+                Ferramenta::Girar => "girar",
+                _ => "mover",
+            };
+            self.mensagem =
+                format!("Clique em cima do que quer {verbo}, ou escolha antes com Selecionar.");
             return false;
         }
         // Sem captura, o clique não faz nada (como a Linha).
@@ -275,6 +300,9 @@ impl Sessao {
                 temporaria,
                 partida,
                 partida_mundo,
+                alvo: captura.alvo,
+                plano: super::girar_escala_livre::plano_do_giro(&pecas, pos, &captura),
+                segundo: None,
                 previa,
             }));
             e.transformar.sob_o_cursor.clear();

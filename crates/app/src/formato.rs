@@ -133,6 +133,12 @@ pub fn info(ferramenta: Ferramenta, esquema: EsquemaMouse) -> InfoFerramenta {
             dica: "Clique na partida e clique no destino, ou digite a distância e tecle Enter. Sem nada escolhido, move o que está sob o cursor. Ctrl, apertado e solto sozinho, copia em vez de mover.",
             medida: "Distância",
         },
+        Ferramenta::Girar => InfoFerramenta {
+            id: "girar",
+            nome: "Girar",
+            dica: "Clique no centro, clique na direção de onde o giro começa e clique na direção final, ou digite o ângulo em graus e tecle Enter. Positivo é anti-horário. As setas escolhem o eixo. Ctrl, apertado e solto sozinho, copia em vez de girar.",
+            medida: "Ângulo",
+        },
         Ferramenta::Borracha => InfoFerramenta {
             id: "borracha",
             nome: "Borracha",

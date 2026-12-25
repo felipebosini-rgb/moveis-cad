@@ -74,6 +74,8 @@ fn espelhar_painel(app: &Janela, sessao: &Sessao) {
         ui.set_grupo_texto("".into());
         ui.set_grupo_pode_escolher_todo(false);
         ui.set_pode_agrupar(false);
+        ui.set_grupo_aberto_texto("".into());
+        ui.set_pode_abrir_grupo(false);
         return;
     };
     ui.set_em_edicao_livre(true);
@@ -91,6 +93,14 @@ fn espelhar_painel(app: &Janela, sessao: &Sessao) {
     }
     if ui.get_pode_agrupar() != painel.pode_agrupar {
         ui.set_pode_agrupar(painel.pode_agrupar);
+    }
+    // O grupo aberto e o botão Abrir (G4b): com um grupo aberto, o texto dele; com a escolha de um grupo, o Abrir.
+    let aberto = painel.aberto.clone().unwrap_or_default();
+    if ui.get_grupo_aberto_texto().as_str() != aberto.as_str() {
+        ui.set_grupo_aberto_texto(aberto.into());
+    }
+    if ui.get_pode_abrir_grupo() != painel.pode_abrir_grupo {
+        ui.set_pode_abrir_grupo(painel.pode_abrir_grupo);
     }
     if ui.get_escolha_titulo().as_str() != painel.titulo {
         ui.set_escolha_titulo(painel.titulo.into());
@@ -860,5 +870,24 @@ mod testes {
         s.definir_ferramenta(Ferramenta::Linha);
         assert!(tecla(&mut s, &seta(Key::UpArrow)));
         assert_eq!(s.trava_livre(), Some(EixoMundo::Z));
+    }
+
+    /// Prova de fonte (G4b): o painel preenche e limpa o grupo aberto e o botão Abrir; fora do modo, nada fica.
+    #[test]
+    fn painel_preenche_e_limpa_o_grupo_aberto() {
+        let codigo = include_str!("edicao_livre_ui.rs");
+        let inicio = codigo
+            .find("fn espelhar_painel(")
+            .expect("espelhar_painel existe");
+        let resto = &codigo[inicio..];
+        let corpo = &resto[..resto.find("\n}\n").expect("fim de espelhar_painel")];
+        for trecho in [
+            "ui.set_grupo_aberto_texto(aberto.into());",
+            "ui.set_pode_abrir_grupo(painel.pode_abrir_grupo);",
+            "ui.set_grupo_aberto_texto(\"\".into());",
+            "ui.set_pode_abrir_grupo(false);",
+        ] {
+            assert!(corpo.contains(trecho), "espelhar_painel não tem `{trecho}`");
+        }
     }
 }

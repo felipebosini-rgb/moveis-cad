@@ -32,6 +32,10 @@ pub struct PainelDaEscolha {
     pub grupo: Option<LinhaDoGrupo>,
     /// A escolha tem o que o Agrupar junta: algo que não é só instância, e não é exatamente um grupo inteiro.
     pub pode_agrupar: bool,
+    /// A escolha é um `Grupo` só e nenhum grupo está aberto: dá para abrir (duplo clique ou o botão Abrir, G4b).
+    pub pode_abrir_grupo: bool,
+    /// Com um grupo aberto, a linha dele: "Grupo aberto: 2 peças" (singular "1 peça"). `None` sem grupo aberto.
+    pub aberto: Option<String>,
 }
 
 /// A linha do grupo do usuário no painel: o texto ("Grupo: 2 peças", "Na escolha: 2 grupos") e se dá para escolher o
@@ -47,7 +51,7 @@ pub fn formatar_m2(m2: f64) -> String {
     format!("{m2:.2} m²").replace('.', ",")
 }
 
-fn plural(n: usize, um: &str, varios: &str) -> String {
+pub(crate) fn plural(n: usize, um: &str, varios: &str) -> String {
     if n == 1 {
         format!("1 {um}")
     } else {
@@ -193,20 +197,52 @@ fn grupo_e_agrupar(
     )
 }
 
-/// O painel do modo para a escolha dada, sobre os alvos do objeto em edição. Só lê: não muda nada.
-pub fn painel(alvos: &AlvosLivres, escolhidos: &BTreeSet<AlvoRef>) -> PainelDaEscolha {
+/// O painel do modo para a escolha dada, sobre os alvos do objeto em edição, e o grupo aberto (`aberto`, G4b). Só lê:
+/// não muda nada. Com grupo aberto, a linha do grupo e o Agrupar saem: o que se faz é dentro do grupo.
+pub fn painel(
+    alvos: &AlvosLivres,
+    escolhidos: &BTreeSet<AlvoRef>,
+    aberto: Option<u32>,
+) -> PainelDaEscolha {
     let titulo = resumo_da_escolha(escolhidos);
-    let (grupo, pode_agrupar) = grupo_e_agrupar(alvos, escolhidos);
+    let (grupo, pode_agrupar) = if aberto.is_some() {
+        (None, false)
+    } else {
+        grupo_e_agrupar(alvos, escolhidos)
+    };
+    // Só um `Grupo` escolhido, sem grupo aberto: dá para abrir (duplo clique ou o botão Abrir).
+    let pode_abrir_grupo = aberto.is_none()
+        && escolhidos.len() == 1
+        && matches!(escolhidos.iter().next(), Some(AlvoRef::Grupo(_)));
+    let aberto_texto = aberto.map(|p| {
+        let pecas = alvos.grupos.grupo(p).map_or(0, |g| g.numero_de_pecas());
+        format!("Grupo aberto: {}", plural(pecas, "peça", "peças"))
+    });
     if escolhidos.is_empty() {
+        let dica = if aberto.is_some() {
+            "Clique numa peça do grupo. Esc fecha o grupo."
+        } else {
+            "Clique numa face, aresta ou ponta para ver as medidas."
+        };
         return PainelDaEscolha {
             titulo,
             linhas: Vec::new(),
-            dica: "Clique numa face, aresta ou ponta para ver as medidas.".to_owned(),
+            dica: dica.to_owned(),
             grupo,
             pode_agrupar,
+            pode_abrir_grupo,
+            aberto: aberto_texto,
         };
     }
-    let dica = "Ctrl soma, Shift alterna. Esc limpa a escolha, e de novo sai do modo.".to_owned();
+    // Com grupo aberto, o Esc que sobra fecha o grupo; sem ele, sai do modo.
+    let dica = if aberto.is_some() {
+        "Ctrl soma, Shift alterna. Esc limpa a escolha, e de novo fecha o grupo."
+    } else if pode_abrir_grupo {
+        "Duplo clique abre o grupo. Ctrl soma, Shift alterna. Esc limpa a escolha."
+    } else {
+        "Ctrl soma, Shift alterna. Esc limpa a escolha, e de novo sai do modo."
+    }
+    .to_owned();
     let (mut faces, mut arestas, mut pontas, mut pecas) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for a in escolhidos {
@@ -256,6 +292,8 @@ pub fn painel(alvos: &AlvosLivres, escolhidos: &BTreeSet<AlvoRef>) -> PainelDaEs
             dica,
             grupo,
             pode_agrupar,
+            pode_abrir_grupo,
+            aberto: aberto_texto,
         };
     }
     if let [face] = faces.as_slice() {
@@ -326,6 +364,8 @@ pub fn painel(alvos: &AlvosLivres, escolhidos: &BTreeSet<AlvoRef>) -> PainelDaEs
         dica,
         grupo,
         pode_agrupar,
+        pode_abrir_grupo,
+        aberto: aberto_texto,
     }
 }
 
@@ -333,6 +373,11 @@ pub fn painel(alvos: &AlvosLivres, escolhidos: &BTreeSet<AlvoRef>) -> PainelDaEs
 mod testes {
     use super::*;
     use modelo_livre::alvos::{AlvoAresta, AlvoInstancia, AlvoVertice};
+
+    /// Os testes de antes do grupo aberto (G4b): o painel sem grupo aberto.
+    fn painel(a: &AlvosLivres, e: &BTreeSet<AlvoRef>) -> PainelDaEscolha {
+        super::painel(a, e, None)
+    }
 
     /// Uma face de contorno dado (ids dos cantos), com a área que o núcleo daria e dois triângulos de apoio.
     fn face(id: u32, contorno: Vec<u32>, area_m2: f64) -> AlvoFace {

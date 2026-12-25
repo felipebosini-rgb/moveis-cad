@@ -12,6 +12,10 @@
 //!   reduziu menos de 5%), a prévia marca `quase_nao_alivia = true` com a mensagem exata
 //!   [`MENSAGEM_QUASE_NAO_ALIVIA`] e [`Sessao::aplicar_simplificacao_do_bloco`] /
 //!   [`Sessao::aplicar_simplificacao_do_recurso`] recusam aplicar.
+//! - **Limite de deformação por malha:** nenhuma malha sai mais de [`limite_de_deformacao_mm`] do
+//!   lugar. A redução pedida é uma meta: a malha que não chega a ela sem passar do limite para
+//!   antes, e a que não tem o que tirar (uma caixa de 12 triângulos) fica como veio. Sem isso, num
+//!   ambiente inteiro as peças simples perdiam os mesmos 50% que as densas e saíam deformadas.
 //! - **Aplicação:** grava nova versão limpa em GLB compacto pelo Q3
 //!   ([`importador::escrita_glb::escrever_glb`]) e atualiza os blocos via `trocar_recurso`
 //!   preservando `recurso_original` (simplificar **sempre** muda o visual — Decisão 1), tudo numa
@@ -30,7 +34,8 @@ use importador::{Acompanhamento, Formato, Opcoes, Progresso};
 use inspecao::RegrasDeInspecao;
 use modelo::{ChaveDoLaudo, Id, ObjetoMalha, Recurso};
 use vista3d::simplificacao::{
-    AMOSTRAS_DA_MEDIDA, FATIA_DE_COLAPSOS, Parada, Simplificador, medir_desvio_cancelavel,
+    AMOSTRAS_DA_MEDIDA, ERRO_MAXIMO_RELATIVO, FATIA_DE_COLAPSOS, Parada, Simplificador,
+    medir_desvio_cancelavel,
 };
 use vista3d::{CenaVista, ChaveCena, MalhaMundo, ReferenciaObjeto, partes_da_importada};
 
@@ -42,6 +47,45 @@ pub const MENSAGEM_QUASE_NAO_ALIVIA: &str = "Este bloco quase não fica mais lev
 
 /// Fração mínima do pedido que precisa ser reduzida para permitir a aplicação (10% do pedido).
 pub const LIMIAR_FRACAO_DO_PEDIDO: f64 = 0.10;
+
+/// Teto da deformação de uma malha, em mm, por maior que ela seja. Uma chapa fina soldada na mesma
+/// malha de uma peça grande ainda pode afinar até este tanto; a chapa em malha própria, não.
+pub const DEFORMACAO_MAXIMA_MM: f64 = 5.0;
+
+/// Fração do lado mais fino da malha que a deformação pode alcançar.
+const FRACAO_DO_LADO_MAIS_FINO: f64 = 0.1;
+
+/// Lado menor que isto (mm) é de malha plana: não há espessura a proteger.
+const LADO_SEM_ESPESSURA_MM: f64 = 0.01;
+
+/// Quanto uma malha de caixa `lados_mm` pode se deformar ao simplificar: o menor entre 2% da
+/// diagonal ([`ERRO_MAXIMO_RELATIVO`], o mesmo dos níveis de detalhe da vista), 10% do lado mais
+/// fino e [`DEFORMACAO_MAXIMA_MM`].
+pub fn limite_de_deformacao_mm(lados_mm: [f64; 3]) -> f64 {
+    if !lados_mm.iter().all(|l| l.is_finite()) {
+        return 0.0;
+    }
+    let diagonal = lados_mm.iter().map(|l| l * l).sum::<f64>().sqrt();
+    let mais_fino = lados_mm
+        .into_iter()
+        .filter(|l| *l > LADO_SEM_ESPESSURA_MM)
+        .fold(f64::INFINITY, f64::min);
+    (ERRO_MAXIMO_RELATIVO * diagonal)
+        .min(FRACAO_DO_LADO_MAIS_FINO * mais_fino)
+        .min(DEFORMACAO_MAXIMA_MM)
+}
+
+/// Os três lados da caixa envolvente da malha. Sem vértice, não são finitos.
+fn lados_da_malha(malha: &MalhaMundo) -> [f64; 3] {
+    let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in &malha.posicoes {
+        for e in 0..3 {
+            min[e] = min[e].min(p[e]);
+            max[e] = max[e].max(p[e]);
+        }
+    }
+    std::array::from_fn(|e| max[e] - min[e])
+}
 
 /// Quantidade de consultas de distância por lote na medição de desvio cancelável.
 const LOTE_MEDIDA_DESVIO: usize = 8_192;
@@ -389,9 +433,12 @@ pub fn calcular_previa_simplificacao(
             continue;
         }
 
-        let alvo = ((n_orig as f64) * nivel.fracao_mantida())
-            .round()
-            .clamp(4.0, n_orig as f64) as usize;
+        let alvo_do = |n: NivelDeReducao| {
+            ((n_orig as f64) * n.fracao_mantida())
+                .round()
+                .clamp(4.0, n_orig as f64) as usize
+        };
+        let alvo = alvo_do(nivel);
         if alvo >= n_orig {
             continue;
         }
@@ -409,19 +456,33 @@ pub fn calcular_previa_simplificacao(
             orig_validos.saturating_sub(alvo) as u64,
         );
 
+        let limite_mm = limite_de_deformacao_mm(lados_da_malha(&malha_mm));
         let mut simp = Simplificador::novo(&malha_mm);
         let a_remover = simp.triangulos_originais().saturating_sub(alvo);
-        loop {
-            if acomp.cancelado() {
-                return None;
+        // Guarda a malha em cada nível até o pedido: se o mais forte deformar demais, vale o anterior,
+        // e pedir mais redução nunca alivia menos.
+        let mut candidatas: Vec<(MalhaMundo, f64)> = Vec::new();
+        let mut menor = orig_validos;
+        for etapa in NivelDeReducao::TODOS
+            .into_iter()
+            .filter(|n| n.indice() <= nivel.indice())
+        {
+            loop {
+                if acomp.cancelado() {
+                    return None;
+                }
+                let parada = simp.avancar(alvo_do(etapa), limite_mm, FATIA_DE_COLAPSOS);
+                let removidos = simp
+                    .triangulos_originais()
+                    .saturating_sub(simp.triangulos_vivos());
+                acomp.avancar(removidos.min(a_remover) as u64);
+                if parada != Parada::Orcamento {
+                    break;
+                }
             }
-            let parada = simp.avancar(alvo, f64::INFINITY, FATIA_DE_COLAPSOS);
-            let removidos = simp
-                .triangulos_originais()
-                .saturating_sub(simp.triangulos_vivos());
-            acomp.avancar(removidos.min(a_remover) as u64);
-            if parada != Parada::Orcamento {
-                break;
+            if simp.triangulos_vivos() < menor {
+                menor = simp.triangulos_vivos();
+                candidatas.push((simp.extrair(), simp.erro_mm()));
             }
         }
 
@@ -429,30 +490,33 @@ pub fn calcular_previa_simplificacao(
             return None;
         }
 
-        let saida_mm = simp.extrair();
-        if saida_mm.triangulos.len() >= orig_validos {
-            continue;
-        }
-
+        // O desvio medido manda: vale a malha mais leve que não passa do limite.
         acomp.trecho(meio_trecho, fim_trecho);
-        acomp.etapa("Medindo erro geométrico", 100);
-        let desvio_medido = medir_desvio_cancelavel(
-            &malha_mm,
-            &saida_mm,
-            AMOSTRAS_DA_MEDIDA,
-            LOTE_MEDIDA_DESVIO,
-            || acomp.cancelado(),
-            |feitas, total| {
-                if total > 0 {
-                    acomp.avancar(((feitas as u64) * 100 / total as u64).min(100));
-                }
-            },
-        )?;
-
-        let erro_malha = simp.erro_mm().max(desvio_medido);
-        if erro_malha.is_finite() {
-            erro_maximo_mm = erro_maximo_mm.max(erro_malha);
+        let mut escolhida = None;
+        while let Some((saida_mm, erro_estimado)) = candidatas.pop() {
+            acomp.etapa("Medindo erro geométrico", 100);
+            let desvio_medido = medir_desvio_cancelavel(
+                &malha_mm,
+                &saida_mm,
+                AMOSTRAS_DA_MEDIDA,
+                LOTE_MEDIDA_DESVIO,
+                || acomp.cancelado(),
+                |feitas, total| {
+                    if total > 0 {
+                        acomp.avancar(((feitas as u64) * 100 / total as u64).min(100));
+                    }
+                },
+            )?;
+            let erro_malha = erro_estimado.max(desvio_medido);
+            if erro_malha.is_finite() && erro_malha <= limite_mm * 1.0001 {
+                escolhida = Some((saida_mm, erro_malha));
+                break;
+            }
         }
+        let Some((saida_mm, erro_malha)) = escolhida else {
+            continue;
+        };
+        erro_maximo_mm = erro_maximo_mm.max(erro_malha);
 
         let malha_nova = malha_mundo_para_importador(
             &saida_mm,

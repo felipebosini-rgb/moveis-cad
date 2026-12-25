@@ -18,6 +18,17 @@ Rodar aqui no Linux: não roda; os scripts são só para o Windows.
 **Arquivos:** `dlls.ps1` (dependências via dumpbin), `ensaio.ps1 -Escopo todos|mim` (o escopo mim
 cria o usuário comum `João Marceneiro`, com senha aleatória que nunca é impressa, e o apaga no fim).
 
+**`janela.ps1 -Exe <caminho> [-Nome janela] [-Escala 125]`** (contrato JAN-1, Windows PowerShell 5.1 e
+pwsh 7): põe a tela em 1920×1080 e a escala pedida (pela API não documentada do DisplayConfig; se
+ela não pegar, confere o DPI da janela e usa a variável `SLINT_SCALE_FACTOR`), abre o programa com o
+perfil normal do usuário e confere que ele abre maximizado e ocupando a área útil do monitor (cada borda
+a até 24 px dela). Depois restaura a janela (tem de sair da maximização e começar dentro da tela),
+maximiza de novo, fecha pelo `CloseMainWindow` (com `Stop-Process` só no processo que abriu se não
+fechar em 15 s) e devolve a escala e a resolução anteriores. Grava `piloto-saida\<Nome>.json` e as
+capturas `<Nome>-aberta.png`, `<Nome>-restaurada.png` e `<Nome>-de-novo.png` na raiz do repositório, e
+sai com 1 se alguma conferência reprovar. Não roda no Linux nem em máquina sem Windows; não cobre placa
+de vídeo, o instalador nem o usuário comum.
+
 **O que não cobre:** placa de vídeo real (o runner usa a CPU, `SLINT_WGPU_CPU=1`, quando o
 programa não abre pela GPU); Windows 10/11 de casa (o runner é Windows Server, com Visual Studio
 e runtimes); SmartScreen; escala 125%/150%; resolução 1366x768; região e acento real do cliente;

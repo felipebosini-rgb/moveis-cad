@@ -1,8 +1,8 @@
 //! Trata a janela principal na primeira vez em que ela deixa de estar maximizada.
 //!
-//! A janela nasce maximizada (`main.rs`). Quando a pessoa a restaura, ela aparece no canto. Aqui
-//! essa primeira vez é tratada uma única vez, e depois disso nunca mais a janela é reposicionada
-//! ou redimensionada: vale onde a pessoa a puser.
+//! A janela nasce maximizada (`main.rs`), exceto no Windows (ver abaixo). Quando a pessoa a restaura,
+//! ela aparece no canto. Aqui essa primeira vez é tratada uma única vez, e depois disso nunca mais a
+//! janela é reposicionada ou redimensionada: vale onde a pessoa a puser.
 //!
 //! - Se o tamanho restaurado for o tamanho normal com que a janela foi criada (1440×900 lógicos),
 //!   ela encolhe, se não couber no monitor (sem passar do mínimo 1280×620 lógicos), e é centralizada.
@@ -11,6 +11,11 @@
 //!
 //! Não se reposiciona uma janela maximizada: no Windows, `set_outer_position` tira a maximização
 //! (winit 0.30). Em Wayland a posição é ignorada pelo protocolo, sem erro.
+//!
+//! No Windows a ordem é outra: a janela é mostrada restaurada, centralizada e só então maximizada.
+//! Maximizar antes de mostrar não serve: no primeiro `show` o Slint chama `resize_window` com o
+//! tamanho preferido, e isso desfaz a maximização. Por isso, lá, `filtro` espera a janela aparecer
+//! (`deve_maximizar`) e só então centraliza e maximiza. Nos outros sistemas continua como antes.
 //!
 //! As decisões e as contas são funções puras (`deve_agir`, `planejar`, `tamanho_que_cabe`,
 //! `posicao_centralizada`), testadas abaixo. Só `filtro` toca na janela.
@@ -55,6 +60,23 @@ fn fisico(logico: (f64, f64), escala: f64) -> (u32, u32) {
 /// Se o evento deve ser tratado: só na primeira vez em que a janela fica restaurada, com tamanho.
 pub fn deve_agir(ja_agiu: bool, maximizada: bool, minimizada: bool, interno: (u32, u32)) -> bool {
     !ja_agiu && !maximizada && !minimizada && interno.0 > 0 && interno.1 > 0
+}
+
+/// Se a janela deve ser centralizada e maximizada agora (só no Windows, na primeira vez em que ela
+/// está visível, não minimizada e com tamanho). `no_windows`: se o programa roda no Windows.
+pub fn deve_maximizar(
+    no_windows: bool,
+    ja_abriu: bool,
+    visivel: Option<bool>,
+    minimizada: bool,
+    interno: (u32, u32),
+) -> bool {
+    no_windows
+        && !ja_abriu
+        && visivel == Some(true)
+        && !minimizada
+        && interno.0 > 0
+        && interno.1 > 0
 }
 
 /// Se o tamanho interno é o tamanho normal (com que a janela foi criada), a menos da tolerância.
@@ -111,16 +133,72 @@ pub fn planejar(interno: (u32, u32), moldura: (u32, u32), monitor: Monitor, esca
     }
 }
 
+/// Centraliza a janela no monitor atual, na posição que `planejar` decide (encolhendo o tamanho se
+/// não couber). Não mexe na maximização: quem chama decide.
+fn centralizar(w: &winit::window::Window, escala: f64) {
+    let interno = w.inner_size();
+    let interno = (interno.width, interno.height);
+    let externo = w.outer_size();
+    let moldura = (
+        externo.width.saturating_sub(interno.0),
+        externo.height.saturating_sub(interno.1),
+    );
+    let Some(monitor) = w.current_monitor() else {
+        return;
+    };
+    let monitor: Monitor = (
+        (monitor.position().x, monitor.position().y),
+        (monitor.size().width, monitor.size().height),
+    );
+    if let Ajuste::Centralizar {
+        interno: novo,
+        posicao,
+    } = planejar(interno, moldura, monitor, escala)
+    {
+        if novo != interno {
+            // Some(_) quando o tamanho já foi aplicado; None quando chega depois, como evento.
+            // A posição usa o tamanho pedido de qualquer forma.
+            let _ = w.request_inner_size(PhysicalSize::new(novo.0, novo.1));
+        }
+        w.set_outer_position(PhysicalPosition::new(posicao.0, posicao.1));
+    }
+}
+
 /// O tratamento da primeira vez restaurada, como filtro de eventos da janela principal. Olha os
 /// eventos de redimensionamento (ver a documentação do módulo). Os eventos seguintes são ignorados
 /// sem efeito. Quem o registra é `filtro_da_janela::ligar`, uma vez, logo depois de criar a janela.
+///
+/// No Windows, antes da primeira vez, olha qualquer evento: quando `deve_maximizar` diz que a janela
+/// já apareceu, centraliza e só então maximiza (o tamanho restaurado já fica centralizado e cabendo).
 pub fn filtro() -> impl FnMut(&slint::Window, &winit::event::WindowEvent) {
     let mut ja_agiu = false;
+    let mut ja_abriu = !cfg!(target_os = "windows");
     move |janela, evento| {
+        let escala = f64::from(janela.scale_factor());
+        if !ja_abriu {
+            janela.with_winit_window(|w| {
+                let interno = w.inner_size();
+                let minimizada = w.is_minimized() == Some(true);
+                if !deve_maximizar(
+                    cfg!(target_os = "windows"),
+                    ja_abriu,
+                    w.is_visible(),
+                    minimizada,
+                    (interno.width, interno.height),
+                ) {
+                    return;
+                }
+                // Marca antes de mexer, como no caminho de redimensionar abaixo.
+                ja_abriu = true;
+                ja_agiu = true;
+                centralizar(w, escala);
+                w.set_maximized(true);
+            });
+            return;
+        }
         if ja_agiu || !matches!(evento, winit::event::WindowEvent::Resized(_)) {
             return;
         }
-        let escala = f64::from(janela.scale_factor());
         janela.with_winit_window(|w| {
             let interno = w.inner_size();
             let interno = (interno.width, interno.height);
@@ -131,30 +209,7 @@ pub fn filtro() -> impl FnMut(&slint::Window, &winit::event::WindowEvent) {
             // Marca antes de mexer: o tratamento acontece uma única vez, mesmo que o redimensionar
             // dispare novos eventos, e um tamanho de encaixe também conta como tratado.
             ja_agiu = true;
-            let externo = w.outer_size();
-            let moldura = (
-                externo.width.saturating_sub(interno.0),
-                externo.height.saturating_sub(interno.1),
-            );
-            let Some(monitor) = w.current_monitor() else {
-                return;
-            };
-            let monitor: Monitor = (
-                (monitor.position().x, monitor.position().y),
-                (monitor.size().width, monitor.size().height),
-            );
-            if let Ajuste::Centralizar {
-                interno: novo,
-                posicao,
-            } = planejar(interno, moldura, monitor, escala)
-            {
-                if novo != interno {
-                    // Some(_) quando o tamanho já foi aplicado; None quando chega depois, como evento.
-                    // A posição usa o tamanho pedido de qualquer forma.
-                    let _ = w.request_inner_size(PhysicalSize::new(novo.0, novo.1));
-                }
-                w.set_outer_position(PhysicalPosition::new(posicao.0, posicao.1));
-            }
+            centralizar(w, escala);
         });
     }
 }
@@ -162,7 +217,8 @@ pub fn filtro() -> impl FnMut(&slint::Window, &winit::event::WindowEvent) {
 #[cfg(test)]
 mod testes {
     use super::{
-        Ajuste, deve_agir, e_tamanho_normal, planejar, posicao_centralizada, tamanho_que_cabe,
+        Ajuste, deve_agir, deve_maximizar, e_tamanho_normal, planejar, posicao_centralizada,
+        tamanho_que_cabe,
     };
 
     /// Moldura típica do Windows (borda invisível e barra de título), em pixels físicos a 150%.
@@ -239,6 +295,49 @@ mod testes {
         assert!(!deve_agir(false, false, false, (0, 900)));
         // Primeira vez restaurada com tamanho: age.
         assert!(deve_agir(false, false, false, (1440, 900)));
+    }
+
+    #[test]
+    fn deve_maximizar_no_windows_visivel_restaurada_com_tamanho() {
+        // Windows, visível, não minimizada, com tamanho e ainda não tratada: maximiza.
+        assert!(deve_maximizar(true, false, Some(true), false, (1440, 900)));
+    }
+
+    #[test]
+    fn deve_maximizar_nunca_fora_do_windows() {
+        // Fora do Windows a janela já nasce maximizada (main.rs): este tratamento não entra.
+        assert!(!deve_maximizar(
+            false,
+            false,
+            Some(true),
+            false,
+            (1440, 900)
+        ));
+    }
+
+    #[test]
+    fn deve_maximizar_so_uma_vez() {
+        assert!(!deve_maximizar(true, true, Some(true), false, (1440, 900)));
+    }
+
+    #[test]
+    fn deve_maximizar_espera_a_janela_aparecer() {
+        // Ainda não mostrada (Some(false)) ou sem informação (None): não é a vez.
+        assert!(!deve_maximizar(
+            true,
+            false,
+            Some(false),
+            false,
+            (1440, 900)
+        ));
+        assert!(!deve_maximizar(true, false, None, false, (1440, 900)));
+    }
+
+    #[test]
+    fn deve_maximizar_nao_com_minimizada_nem_tamanho_zero() {
+        assert!(!deve_maximizar(true, false, Some(true), true, (1440, 900)));
+        assert!(!deve_maximizar(true, false, Some(true), false, (0, 900)));
+        assert!(!deve_maximizar(true, false, Some(true), false, (1440, 0)));
     }
 
     #[test]

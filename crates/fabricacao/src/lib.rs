@@ -24,9 +24,11 @@
 //! - [`saida_gcode`]: junta trajetória, gerador e conferidor: os programas do projeto, um por chapa.
 //! - [`caminho_da_fresa`]: a cena da janela "Caminho da fresa" (peças, cortes, tempo), sem interface.
 //! - [`arquivo_de_maquina`]: o arquivo `.axmaq`, o cadastro de uma CNC para instalar em outro computador.
+//! - [`arquivo_de_perfil`]: o arquivo `.axperfil`, o perfil inteiro (com a máquina) para levar a outra empresa ou central.
 //! - [`maquina_no_perfil`]: importar o `.axmaq` para um perfil da empresa e salvar a máquina de volta.
 
 pub mod arquivo_de_maquina;
+pub mod arquivo_de_perfil;
 pub mod caminho_da_fresa;
 pub(crate) mod code128;
 pub mod conferidor;
@@ -55,6 +57,9 @@ pub mod verificacao;
 mod testes_comuns;
 
 pub use arquivo_de_maquina::{ArquivoDeMaquina, ErroDoArquivo, ler_arquivo_de_maquina};
+pub use arquivo_de_perfil::{
+    ErroDoArquivoDePerfil, PerfilDoArquivo, arquivo_do_perfil, ler_arquivo_de_perfil,
+};
 pub use dxf::{DxfDaPeca, SaidaDxf};
 pub use exportar::{
     ErroExportacao, Exportacao, chave_do_aviso, exportar, gravar_pasta, sanear_nome,

@@ -1442,3 +1442,79 @@ fn carimbo_padrao_axiordos_tem_os_campos_pedidos_pelo_plano() {
             .any(|c| c.origem == OrigemDoCampo::Livre)
     );
 }
+
+// ---- Folha de cada grupo (D8, M5b) ----------------------------------------------------------
+
+/// A prancha com a origem do caderno dos móveis (qualquer valor vale) ou sem ela.
+fn prancha_do_grupo(numero: u32, origem: Option<&str>) -> Prancha {
+    let mut p = prancha(numero);
+    if let Some(valor) = origem {
+        p.carimbo
+            .campos
+            .insert(CAMPO_ORIGEM_CADERNO_MOVEIS.to_owned(), valor.to_owned());
+    }
+    p
+}
+
+#[test]
+fn folha_das_pranchas_dos_moveis_conta_so_o_proprio_grupo() {
+    let mut p = Projeto::novo("Casa");
+    // Três da arquitetura (1, 2, 3), duas dos móveis (4 e 5, com valores diferentes) e uma à mão (6).
+    let ids = p
+        .transacao("pranchas", |tx| {
+            let mut ids = Vec::new();
+            for (numero, origem) in [
+                (1, None),
+                (2, None),
+                (3, None),
+                (4, Some("GERADO")),
+                (5, Some("EDITADO")),
+                (6, None),
+            ] {
+                ids.push(tx.criar_prancha(prancha_do_grupo(numero, origem))?);
+            }
+            Ok(ids)
+        })
+        .unwrap()
+        .0;
+    let folhas: Vec<String> = ids
+        .iter()
+        .map(|id| {
+            let v = valores_automaticos(p.vista(), *id, "2030-01-01").unwrap();
+            valor(&v, CampoAutomatico::Folha).to_owned()
+        })
+        .collect();
+    assert_eq!(
+        folhas,
+        [
+            "1 de 4",
+            "2 de 4",
+            "3 de 4",
+            "M-01 de 2",
+            "M-02 de 2",
+            "4 de 4"
+        ]
+    );
+}
+
+#[test]
+fn so_pranchas_dos_moveis_contam_em_m_zero_um() {
+    let mut p = Projeto::novo("Casa");
+    let ids = p
+        .transacao("pranchas dos móveis", |tx| {
+            Ok(vec![
+                tx.criar_prancha(prancha_do_grupo(1, Some("GERADO")))?,
+                tx.criar_prancha(prancha_do_grupo(2, Some("GERADO")))?,
+            ])
+        })
+        .unwrap()
+        .0;
+    let folhas: Vec<String> = ids
+        .iter()
+        .map(|id| {
+            let v = valores_automaticos(p.vista(), *id, "2030-01-01").unwrap();
+            valor(&v, CampoAutomatico::Folha).to_owned()
+        })
+        .collect();
+    assert_eq!(folhas, ["M-01 de 2", "M-02 de 2"]);
+}

@@ -10,7 +10,8 @@ use super::super::CodigoDeAviso;
 use super::super::Vista;
 use super::super::construtor::Construtor;
 use super::tabela::{
-    self, Coluna, Linha, Quadro, Titulo, avisar_dado_a_definir, desenhar, folhas, sufixo_de_folha,
+    Coluna, Linha, Quadro, Titulo, avisar_dado_a_definir, desenhar, folhas, paginar,
+    sufixo_de_folha,
 };
 use super::{A_DEFINIR, numero_do_movel_ou_a_definir};
 
@@ -20,21 +21,25 @@ const COLUNAS: &[Coluna] = &[
         titulo: "Código",
         largura: 60.0,
         cortavel: true,
+        quebravel: false,
     },
     Coluna {
         titulo: "Ferragem",
         largura: 160.0,
         cortavel: true,
+        quebravel: false,
     },
     Coluna {
         titulo: "Tipo",
         largura: 60.0,
         cortavel: true,
+        quebravel: false,
     },
     Coluna {
         titulo: "Quantidade",
         largura: 40.0,
         cortavel: false,
+        quebravel: false,
     },
 ];
 
@@ -110,7 +115,8 @@ fn papel_da_ferragem(a: &Agregada) -> String {
 
 /// Quantas folhas tem o quadro de ferragens do móvel (uma, mesmo sem ferragem).
 pub fn paginas_do_quadro_de_ferragens(projeto: &Projeto, movel: Id<Movel>) -> u16 {
-    folhas(agregadas(projeto, movel).len())
+    // Cada linha de ferragem ocupa uma unidade: a mesma paginação de 28 linhas de sempre.
+    folhas(&vec![1; agregadas(projeto, movel).len()])
 }
 
 /// O desenho deste conteúdo: as linhas da folha pedida, com a grade e o título.
@@ -124,7 +130,7 @@ pub(super) fn gerar(
         return super::super::planta::vista_vazia(c);
     };
     let todas = agregadas(projeto, movel);
-    let total_de_folhas = folhas(todas.len());
+    let total_de_folhas = folhas(&vec![1; todas.len()]);
     if pagina >= total_de_folhas {
         c.aviso(
             CodigoDeAviso::VistaInvalida,
@@ -151,9 +157,11 @@ pub(super) fn gerar(
         };
         (vec![linha], 0)
     } else {
-        let inicio = usize::from(pagina) * tabela::LINHAS_POR_PAGINA_DO_QUADRO;
-        let fim = (inicio + tabela::LINHAS_POR_PAGINA_DO_QUADRO).min(todas.len());
-        let fatia = todas.get(inicio..fim).unwrap_or(&[]);
+        let intervalo = paginar(&vec![1; todas.len()])
+            .get(usize::from(pagina))
+            .cloned()
+            .unwrap_or(0..0);
+        let fatia = todas.get(intervalo).unwrap_or(&[]);
         let pendentes = fatia.iter().filter(|a| a.pendente).count();
         let linhas = fatia
             .iter()

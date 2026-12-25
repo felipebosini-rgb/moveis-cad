@@ -422,6 +422,25 @@ pub fn campos_do_caderno(
     fase: &str,
     dados: &DadosDoCarimboDoCaderno,
 ) -> (BTreeMap<String, String>, Vec<String>) {
+    let (mut campos, avisos_do_basico) = campos_do_caderno_sem_areas(projeto, fase, dados);
+    campos.insert(
+        "AREA_TERRENO".to_owned(),
+        texto_da_area(area_do_terreno_m2(projeto)),
+    );
+    let (area_construida, mut avisos) = area_construida_m2(projeto);
+    campos.insert("AREA_CONSTRUIDA".to_owned(), texto_da_area(area_construida));
+    avisos.extend(avisos_do_basico);
+    (campos, avisos)
+}
+
+/// Os campos do carimbo sem as áreas (terreno e construída): o escritório, o arquiteto, o registro, o
+/// contato e a FASE. Com os avisos de cliente e endereço vazios. É o carimbo do caderno dos móveis
+/// (D8, M5b), que não tem área. `campos_do_caderno` é esta mais as áreas.
+pub fn campos_do_caderno_sem_areas(
+    projeto: &Projeto,
+    fase: &str,
+    dados: &DadosDoCarimboDoCaderno,
+) -> (BTreeMap<String, String>, Vec<String>) {
     let meta = projeto.meta();
     let mut avisos = Vec::new();
     let texto = |v: Option<&str>| v.map(limpar).unwrap_or_default();
@@ -451,13 +470,6 @@ pub fn campos_do_caderno(
     campos.insert("REGISTRO".to_owned(), registro);
     campos.insert("CONTATO".to_owned(), contato.join(" · "));
     campos.insert("FASE".to_owned(), limpar(fase));
-    campos.insert(
-        "AREA_TERRENO".to_owned(),
-        texto_da_area(area_do_terreno_m2(projeto)),
-    );
-    let (area_construida, avisos_da_area) = area_construida_m2(projeto);
-    campos.insert("AREA_CONSTRUIDA".to_owned(), texto_da_area(area_construida));
-    avisos.extend(avisos_da_area);
     if limpar(meta.cliente.as_deref().unwrap_or("")).is_empty() {
         avisos.push(
             "O projeto não tem cliente: o carimbo das pranchas do caderno sai com CLIENTE em branco."

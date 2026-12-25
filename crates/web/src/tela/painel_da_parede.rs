@@ -17,7 +17,9 @@ use crate::medir_parede::{
     VALE_PARA_O_COMODO,
 };
 use crate::movel_na_parede::{CRIAR, PainelDoMovelNovo};
-use crate::movel_tocado::{CampoDoMovel, MATERIAL_A_DEFINIR, MEDIDAS_NO_WINDOWS, PainelDoMovel};
+use crate::movel_tocado::{
+    CampoDoMovel, MATERIAL_A_DEFINIR, MEDIDAS_NO_WINDOWS, PERGUNTA_DE_APAGAR, PainelDoMovel,
+};
 use crate::ponto_da_parede::{ATE_O_CENTRO, CampoDoPonto, GRUPOS_DE_TIPOS, PainelDoPonto};
 
 use super::painel::{Acao, Quando, botao, moldura, teclado};
@@ -459,6 +461,17 @@ fn conteudo_do_movel_tocado(
         .erro
         .clone()
         .map(|texto| view! { <p class="painel-erro" role="alert">{texto}</p> });
+    // Com a pergunta de "Apagar" na tela, o miolo mostra só ela, com o erro (se o apagar falhou) e o recado da vista
+    // (uma recusa de toque, com medida digitada) acima dela.
+    if movel.apagando {
+        let recado_da_vista = aviso_do_miolo(recado, None);
+        return view! {
+            {erro}
+            {recado_da_vista}
+            <p class="painel-frase">{PERGUNTA_DE_APAGAR}</p>
+        }
+        .into_any();
+    }
     let aviso = aviso_do_miolo(recado, None);
     let bloqueado = movel.bloqueado();
     let bloqueio = aviso_do_bloqueio(bloqueado, ir_para_a_planta);
@@ -567,11 +580,22 @@ fn conteudo_do_movel_tocado(
     .into_any()
 }
 
-/// O rodapé de um móvel tocado: "Cancelar" e "Confirmar"; sem nenhuma linha de medida, só "Fechar".
+/// O rodapé de um móvel tocado: "Apagar", "Cancelar" e "Confirmar" (como o do ponto); sem nenhuma linha de medida,
+/// "Apagar" e "Fechar". Com a pergunta de "Apagar" na tela: "Voltar" e, por último, "Apagar" (a confirmação). "Voltar"
+/// vem primeiro porque o segundo toque de um toque duplo, no "Apagar" do rodapé normal, cai nele, e não na confirmação.
 fn acoes_do_movel_tocado(movel: &PainelDoMovel, quando: &Quando) -> AnyView {
-    if movel.linhas.is_empty() {
+    if movel.apagando {
         view! {
             <div class="painel-acoes">
+                {botao(quando, "Voltar", Acao::Voltar, "botao secundario")}
+                {botao(quando, "Apagar", Acao::ConfirmarApagar, "botao botao-perigo")}
+            </div>
+        }
+        .into_any()
+    } else if movel.linhas.is_empty() {
+        view! {
+            <div class="painel-acoes">
+                {botao(quando, "Apagar", Acao::Apagar, "botao secundario")}
                 {botao(quando, "Fechar", Acao::Fechar, "botao")}
             </div>
         }
@@ -579,6 +603,7 @@ fn acoes_do_movel_tocado(movel: &PainelDoMovel, quando: &Quando) -> AnyView {
     } else {
         view! {
             <div class="painel-acoes">
+                {botao(quando, "Apagar", Acao::Apagar, "botao secundario")}
                 {botao(quando, "Cancelar", Acao::Fechar, "botao secundario")}
                 {botao(quando, "Confirmar", Acao::Aplicar, "botao")}
             </div>

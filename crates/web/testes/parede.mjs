@@ -78,6 +78,15 @@
 //  44f (contrato L2) aviso ao abrir a parede, pelo caminho do iPad: com o balcão fora da parede corrigida para 2500, a frase
 //      aparece, sai em 6 s, não volta com "Salvar", e não fica na faixa da planta quando se volta antes dos 6 s; a parede
 //      vizinha não tem aviso. É o último bloco e exige o `trunk build` refeito depois do `croqui_movel`;
+//  45 a 45d (M3b-2, "Apagar" no painel do móvel): o balcão some na hora, com a faixa "Balcão apagado. Desfazer volta
+//      atrás.", as formas do desenho da parede diminuem e voltam com "Desfazer", e "Refazer" na vista (45); com 900 digitado, "Apagar" apaga e "Desfazer" volta com 800 (45b);
+//      apagar, "Salvar", recarregar e reabrir: o "Desfazer" da planta começa desabilitado, "Apagar" pelo painel tira o
+//      balcão e "Desfazer" o devolve com 800 (45c); o rodapé com "Apagar", "Cancelar" e "Confirmar" inteiro e numa linha
+//      em três telas, com a captura parede-45-apagar-820.png (45d); o balcão em L do arquivo `parede-do-windows.axarq`
+//      (não simples): "Apagar" põe a pergunta, sem campo nem teclado; "5", Enter e Esc não tiram nada, "Voltar" volta,
+//      dois cliques seguidos no "Apagar" do rodapé não tiram o L, nas três telas (45e);
+//      e a segunda "Apagar" tira o L com a faixa certa; "Desfazer" devolve o projeto igual (45e, captura
+//      parede-45-pergunta-820.png);
 //  43e, acréscimo (1024 x 768, com o aéreo): o "0" e a vírgula são conferidos rolando o miolo (`conferirRolagem43e`);
 //  os blocos 3, 14 e 28 também rodam "(com movimento)", com o mesmo corpo (a passagem anima de verdade);
 //  por último: nenhum erro no console.
@@ -5457,6 +5466,273 @@ await bloco('44f aviso ao abrir: o balcão fora da parede corrigida mostra a fra
   await abrirVistaEm(pagina, -1989, -900);
   await pagina.waitForTimeout(300);
   confere(!(await textoDaFaixa(pagina)).includes(FRASE_FORA_DA_PAREDE), '44f. a parede vizinha abre sem a frase do balcão');
+});
+
+// "Apagar" no painel de um móvel (M3b-2). O balcão, que é simples, some na hora; a faixa diz a frase com o desfazer.
+const FRASE_DO_APAGADO = 'Balcão apagado. Desfazer volta atrás.';
+
+// O rodapé do móvel tocado com "Apagar", "Cancelar" e "Confirmar": os três inteiros dentro da janela, numa linha só, e
+// nenhum coberto por outra coisa.
+async function conferirRodape45d(pagina, tamanho, rotulo) {
+  const nomes = ['Apagar', 'Cancelar', 'Confirmar'];
+  const caixas = await Promise.all(nomes.map((nome) => botaoDoPainel(pagina, nome).boundingBox()));
+  confere(
+    caixas.every((c) => c !== null && c.x >= 0 && c.y >= 0 && c.x + c.width <= tamanho.width && c.y + c.height <= tamanho.height),
+    `45d. ${rotulo}: os três botões inteiros dentro da janela (${JSON.stringify(caixas)})`,
+  );
+  confere(
+    caixas.every((c) => c !== null && Math.abs(c.y - caixas[0].y) <= 1),
+    `45d. ${rotulo}: os três botões numa linha só (y ${caixas.map((c) => (c ? Math.round(c.y) : 'sem caixa')).join(', ')})`,
+  );
+  for (const nome of nomes) {
+    const cobertoPor = await pagina.evaluate((texto) => {
+      const b = [...document.querySelectorAll('section.painel-croqui button')].find((e) => e.textContent.trim() === texto);
+      if (!b) return 'sem o botão';
+      const r = b.getBoundingClientRect();
+      const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!el) return 'fora da tela';
+      return el === b || b.contains(el) ? 'ok' : `coberto por ${el.tagName}.${el.className}`;
+    }, nome);
+    confere(cobertoPor === 'ok', `45d. ${rotulo}: no centro de "${nome}" está o próprio botão (${cobertoPor})`);
+  }
+}
+
+await bloco('45 balcão criado: "Apagar" tira o balcão; "Desfazer" o devolve igual; "Refazer" apaga de novo', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Apagar balcao');
+  await balcaoNaSala(pagina);
+  const antes = await exportarProjeto(pagina);
+  confere(dadosDoMovel(antes).quantos === 1, '45. o balcão está no projeto antes de apagar');
+  await tocarNoBalcao(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Balcão', `45. tocar no balcão abre o painel "Balcão" (${await tituloDoPainel(pagina)})`);
+  // As formas do desenho da parede antes de apagar (com o balcão nele).
+  const formasAntes = await formasDaVista(pagina);
+  await botaoDoPainel(pagina, 'Apagar').click();
+  confere(await painelSumiu(pagina), '45. "Apagar" fecha o painel');
+  const faixa = (await avisoDaFolha(pagina)) ?? '';
+  confere(faixa.startsWith(FRASE_DO_APAGADO), `45. a faixa diz "${FRASE_DO_APAGADO}" (${faixa})`);
+  confere((await pagina.locator('section.vista-parede g.cotas-do-movel g.cota').count()) === 0, '45. nenhuma cota do balcão na vista');
+  confere((await pagina.locator('section.vista-parede g.movel-tocado > *').count()) === 0, '45. nenhum contorno do balcão na vista');
+  // O móvel saiu do desenho da parede: as formas da imagem diminuem.
+  await pagina.waitForTimeout(300);
+  const formasDepois = await formasDaVista(pagina);
+  confere(formasDepois < formasAntes, `45. "Apagar" tira o balcão do desenho da parede: formas de ${formasAntes} para ${formasDepois}`);
+  confere(moveisDoProjeto(await exportarProjeto(pagina)).length === 0, '45. o projeto exportado fica com 0 móveis');
+
+  // "Desfazer" na vista devolve o balcão à vista, e o projeto exportado é o de antes.
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere((await formasDaVista(pagina)) === formasAntes, `45. "Desfazer" devolve as formas do desenho (${await formasDaVista(pagina)}, esperado ${formasAntes})`);
+  await tocarNoBalcao(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Balcão', `45. "Desfazer" devolve o balcão à vista (${await tituloDoPainel(pagina)})`);
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await painelSumiu(pagina);
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '45. "Desfazer" devolve o projeto exportado igual ao de antes');
+
+  // "Refazer" apaga de novo.
+  await botaoDaVista(pagina, /^Refazer/).click();
+  await pagina.waitForTimeout(300);
+  confere(moveisDoProjeto(await exportarProjeto(pagina)).length === 0, '45. "Refazer" apaga o balcão de novo');
+});
+
+await bloco('45b com 900 digitado na largura, "Apagar" apaga; "Desfazer" volta o balcão com 800', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Apagar balcao 900');
+  await balcaoNaSala(pagina);
+  await tocarNoBalcao(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '900');
+  confere(Math.abs((await numeroDoCampo(pagina, 'Largura')) - 900) <= 1, '45b. a largura digitada é 900 no painel');
+  await botaoDoPainel(pagina, 'Apagar').click();
+  confere(await painelSumiu(pagina), '45b. "Apagar" com 900 digitado fecha o painel');
+  confere(moveisDoProjeto(await exportarProjeto(pagina)).length === 0, '45b. o balcão sai com 900 digitado e sem "Confirmar"');
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  const volta = dadosDoMovel(await exportarProjeto(pagina));
+  confere(volta.quantos === 1 && Math.abs(volta.largura - 800) <= 1, `45b. "Desfazer" volta o balcão com 800 (${volta.largura})`);
+});
+
+await bloco('45c balcão salvo, recarregado e reaberto: o "Desfazer" da planta começa desabilitado; "Apagar" pelo painel tira o balcão; "Desfazer" o devolve com 800', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Apagar salvo');
+  await balcaoNaSala(pagina);
+  confere(dadosDoMovel(await exportarProjeto(pagina)).quantos === 1, '45c. o balcão está no projeto antes de salvar');
+  // Com o apagar ainda não gravado, o botão diz "Salvar alterações" (o nome começa por "Salvar").
+  await pagina.locator('section.vista-parede').getByRole('button', { name: /^Salvar/ }).click();
+  await pagina.waitForTimeout(500);
+  await pagina.reload({ waitUntil: 'load' });
+  await esperarLista(pagina);
+  await pagina.getByRole('button', { name: 'Abrir', exact: true }).first().click();
+  await pagina.waitForSelector('nav.abas', { timeout: 30_000 });
+  await clicarAba(pagina, 'Croqui');
+  await pagina.waitForSelector('svg.folha', { timeout: 30_000 });
+  await ajustar(pagina);
+  await pagina.waitForTimeout(300);
+  confere(dadosDoMovel(await exportarProjeto(pagina)).quantos === 1, '45c. depois de reabrir, o balcão segue no projeto');
+  // Ao reabrir, o histórico não vem: o "Desfazer" da planta não está ligado (é o que o programa faz para todo passo).
+  const desfazer = pagina.getByRole('button', { name: 'Desfazer', exact: false }).first();
+  const ligado = (await desfazer.count()) > 0 && (await desfazer.isEnabled());
+  confere(!ligado, '45c. ao reabrir, o "Desfazer" da planta está desabilitado');
+
+  // "Apagar" pelo painel, na vista da parede: o projeto fica com 0 móveis e a faixa diz a frase do apagado.
+  await abrirVistaEm(pagina, ...POR_DENTRO_DA_PAREDE_DE_BAIXO);
+  await tocarNoBalcao(pagina);
+  await botaoDoPainel(pagina, 'Apagar').click();
+  confere(await painelSumiu(pagina), '45c. "Apagar" pelo painel fecha o painel');
+  confere(moveisDoProjeto(await exportarProjeto(pagina)).length === 0, '45c. o projeto exportado fica com 0 móveis');
+  const faixa = (await avisoDaFolha(pagina)) ?? '';
+  confere(faixa.startsWith(FRASE_DO_APAGADO), `45c. a faixa diz "${FRASE_DO_APAGADO}" (${faixa})`);
+
+  // "Desfazer" na vista devolve o balcão com 800.
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  const volta = dadosDoMovel(await exportarProjeto(pagina));
+  confere(volta.quantos === 1 && Math.abs(volta.largura - 800) <= 1, `45c. "Desfazer" devolve o balcão com 800 (${volta.largura})`);
+});
+
+await bloco('45d rodapé com "Apagar", "Cancelar" e "Confirmar" inteiros e numa linha, em três telas', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Rodape apagar');
+  await balcaoNaSala(pagina);
+  await tocarNoBalcao(pagina);
+  for (const tamanho of TELAS_43E) {
+    const rotulo = `${tamanho.width} x ${tamanho.height}`;
+    await pagina.setViewportSize(tamanho);
+    await pagina.waitForTimeout(400);
+    await conferirRodape45d(pagina, tamanho, rotulo);
+    if (tamanho.width === 820) await capturar(pagina, 'parede-45-apagar-820.png');
+  }
+});
+
+
+// 45e: o balcão em L do arquivo `testes/dados/parede-do-windows.axarq` (gerado por `croqui_movel/tests/fixture_web.rs`).
+// Na parede de baixo ele não é simples: "Apagar" põe a pergunta. Na vista, o L tem a distância 500 e a largura 1500 (x),
+// a altura 820 (z); o toque vai no meio dele. Na de cima há um balcão simples com uma divisória que não cabe.
+const PAREDE_DO_WINDOWS = join(AQUI, 'dados', 'parede-do-windows.axarq');
+const PERGUNTA_DE_APAGAR = 'Este móvel tem partes feitas no Axiordos do Windows. Apagar mesmo assim?';
+const TOQUE_NO_L = [1250, 410];
+// O L é o móvel de posição (3500, 560) no projeto do arquivo (ver `balcao_em_l` em `tests/comum/mod.rs`).
+const ehOL = (m) => m.posicao?.translacao?.[0] === 3500 && m.posicao?.translacao?.[1] === 560;
+
+// Abre o painel do L: toca nele na vista da parede de baixo.
+async function abrirPainelDoL(pagina) {
+  await tocarNaVista(pagina, ...TOQUE_NO_L);
+  await esperarPainel(pagina);
+}
+
+// Exportar troca para a Planta e fecha o painel (a vista pode sair junto): volta à vista, se ela saiu, e abre o L.
+async function voltarAoPainelDoL(pagina) {
+  if ((await pagina.locator('section.vista-parede').count()) === 0) await abrirVistaEm(pagina, 2000, -45);
+  await abrirPainelDoL(pagina);
+}
+
+const estaNaPergunta = async (pagina) => (await textoDoPainel(pagina)).includes(PERGUNTA_DE_APAGAR);
+
+await bloco('45e balcão em L (não simples): "Apagar" põe a pergunta; "5", Enter e Esc não tiram nada; "Voltar" volta; a segunda "Apagar" tira o L; "Desfazer" devolve o projeto igual', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setInputFiles('input[type=file]', [arquivo('parede-do-windows.axarq', await readFile(PAREDE_DO_WINDOWS))]);
+  await esperarTexto(pagina, 'guardado neste iPad', 30_000).catch(() => {});
+  await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
+  await pagina.locator('article.projeto').first().getByRole('button', { name: /^Abrir/ }).click();
+  await pagina.waitForSelector('nav.abas', { timeout: 30_000 });
+  await clicarAba(pagina, 'Croqui');
+  await pagina.waitForSelector('svg.folha', { timeout: 30_000 });
+  await ajustar(pagina);
+  await pagina.waitForTimeout(300);
+
+  const antes = await exportarProjeto(pagina);
+  const moveisAntes = moveisDoProjeto(antes);
+  confere(moveisAntes.length === 2, `45e. o arquivo tem os 2 móveis (balcão em L e balcão de cima): ${moveisAntes.length}`);
+  confere(moveisAntes.some(ehOL), '45e. o balcão em L está no arquivo');
+
+  await abrirVistaEm(pagina, 2000, -45);
+  await abrirPainelDoL(pagina);
+  confere(!(await temTeclado(pagina)), '45e. tocar no L não abre o teclado');
+
+  // "Apagar" põe a pergunta: sem campo, sem teclado, com "Voltar".
+  await botaoDoPainel(pagina, 'Apagar').click();
+  await pagina.waitForTimeout(300);
+  confere(await estaNaPergunta(pagina), `45e. "Apagar" no L põe a pergunta (${(await textoDoPainel(pagina)).slice(0, 120)})`);
+  confere((await painelDaVista(pagina).locator('button.campo-medida').count()) === 0, '45e. com a pergunta, não há campo de medida');
+  confere(!(await temTeclado(pagina)), '45e. com a pergunta, não há teclado');
+  confere((await botaoDoPainel(pagina, 'Voltar').count()) === 1, '45e. com a pergunta, há "Voltar"');
+
+  // "5" e Enter não mudam nada. O foco sai do botão antes: com o foco no "Apagar" da pergunta, o Enter o aciona.
+  await pagina.evaluate(() => document.activeElement?.blur?.());
+  await pagina.keyboard.press('5');
+  await pagina.keyboard.press('Enter');
+  await pagina.waitForTimeout(300);
+  confere(await estaNaPergunta(pagina), '45e. "5" e Enter não tiram a pergunta');
+  // Conferir o projeto exporta, e exportar fecha o painel: por isso a conferência vem depois da pergunta.
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '45e. "5" e Enter não mudam o projeto');
+  await voltarAoPainelDoL(pagina);
+
+  // Esc sai da pergunta e volta ao painel do L.
+  await botaoDoPainel(pagina, 'Apagar').click();
+  await pagina.waitForTimeout(300);
+  confere(await estaNaPergunta(pagina), '45e. de novo "Apagar" põe a pergunta');
+  await pagina.keyboard.press('Escape');
+  await pagina.waitForTimeout(300);
+  confere(!(await estaNaPergunta(pagina)), '45e. Esc tira a pergunta');
+  confere((await painelDaVista(pagina).count()) === 1 && (await botaoDoPainel(pagina, 'Apagar').count()) === 1, '45e. Esc volta ao painel do L');
+
+  // "Voltar" também sai da pergunta e deixa o painel do L aberto.
+  await botaoDoPainel(pagina, 'Apagar').click();
+  await pagina.waitForTimeout(300);
+  await botaoDoPainel(pagina, 'Voltar').click();
+  await pagina.waitForTimeout(300);
+  confere(!(await estaNaPergunta(pagina)), '45e. "Voltar" tira a pergunta');
+  confere((await painelDaVista(pagina).count()) === 1, '45e. "Voltar" deixa o painel do L aberto');
+
+  // Dois cliques seguidos no mesmo ponto do "Apagar" do rodapé normal (sem espera): o segundo cai no "Voltar" da
+  // pergunta, e o L fica no projeto. Nas três telas, porque o rodapé muda de lugar com o tamanho.
+  for (const tamanho of TELAS_43E) {
+    const rotulo = `${tamanho.width} x ${tamanho.height}`;
+    await pagina.setViewportSize(tamanho);
+    await pagina.waitForTimeout(400);
+    await voltarAoPainelDoL(pagina);
+    const caixa = await botaoDoPainel(pagina, 'Apagar').boundingBox();
+    confere(
+      caixa !== null && caixa.x >= 0 && caixa.y >= 0 && caixa.x + caixa.width <= tamanho.width && caixa.y + caixa.height <= tamanho.height,
+      `45e. ${rotulo}: o "Apagar" do rodapé está inteiro na tela (${JSON.stringify(caixa)})`,
+    );
+    const x = caixa.x + caixa.width / 2;
+    const y = caixa.y + caixa.height / 2;
+    await pagina.mouse.click(x, y);
+    await pagina.mouse.click(x, y);
+    await pagina.waitForTimeout(300);
+    const projetoDepois = await exportarProjeto(pagina);
+    confere(moveisDoProjeto(projetoDepois).some(ehOL), `45e. ${rotulo}: dois cliques seguidos no "Apagar" não tiram o L do projeto`);
+  }
+  // Exportar fecha o painel: ele volta ao L para o resto do bloco.
+  await voltarAoPainelDoL(pagina);
+
+  // A captura: a pergunta na tela no iPad em pé (820 x 1180).
+  await pagina.setViewportSize({ width: 820, height: 1180 });
+  await pagina.waitForTimeout(400);
+  await botaoDoPainel(pagina, 'Apagar').click();
+  await pagina.waitForTimeout(300);
+  confere(await estaNaPergunta(pagina), '45e. a pergunta está na tela para a captura (820 x 1180)');
+  await capturar(pagina, 'parede-45-pergunta-820.png');
+
+  // A segunda "Apagar" tira o L: a faixa diz a frase do apagado, e no projeto sobra só o balcão de cima, igual.
+  await botaoDoPainel(pagina, 'Apagar').click();
+  confere(await painelSumiu(pagina), '45e. a segunda "Apagar" fecha o painel');
+  const faixa = (await avisoDaFolha(pagina)) ?? '';
+  confere(faixa.startsWith(FRASE_DO_APAGADO), `45e. a faixa diz "${FRASE_DO_APAGADO}" (${faixa})`);
+  const depois = moveisDoProjeto(await exportarProjeto(pagina));
+  confere(!depois.some(ehOL), '45e. no projeto exportado não há mais o balcão em L');
+  confere(depois.length === moveisAntes.length - 1, `45e. sobra só o outro móvel (${depois.length} de ${moveisAntes.length})`);
+  confere(
+    depois.length === 1 && isDeepStrictEqual(depois[0], moveisAntes.find((m) => !ehOL(m))),
+    '45e. o balcão de cima sai igual ao do arquivo',
+  );
+
+  // "Desfazer" na vista devolve o projeto igual ao do arquivo.
+  if ((await pagina.locator('section.vista-parede').count()) === 0) await abrirVistaEm(pagina, 2000, -45);
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '45e. "Desfazer" devolve o projeto igual ao do arquivo');
 });
 
 await navegador.close();

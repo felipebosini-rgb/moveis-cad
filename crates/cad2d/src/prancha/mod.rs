@@ -92,6 +92,7 @@ pub use importar::{
     PacoteDoCarimbo, casar_etiqueta, chave_da_etiqueta, importar_carimbo_dxf, limpar_nome_de_bloco,
 };
 pub use incorporar::{Incorporacao, incorporar_carimbo};
+pub(crate) use vista::parametros_da_prancha;
 pub use vista::{
     DocumentosDaVista, EstadoDaVista, VistaDaPrancha, avisos_da_vista_com_etiquetas,
     estado_e_documentos_da_vista, etiquetas_da_vista, gerar_documentos_da_vista,
@@ -105,6 +106,15 @@ use crate::vistas::LimitesDaVista;
 /// Quantos avisos de uma mesma vista entram nos avisos da prancha (o resto vira uma linha de
 /// resumo): uma vista com milhares de cotas soltas não pode encher a lista.
 pub const MAX_AVISOS_POR_VISTA: usize = 20;
+
+/// "e mais 1 aviso." ou "e mais N avisos.": o aviso que conta o que ficou de fora de uma lista.
+pub(crate) fn e_mais_avisos(n: usize) -> String {
+    if n == 1 {
+        "e mais 1 aviso.".to_owned()
+    } else {
+        format!("e mais {n} avisos.")
+    }
+}
 
 /// Diferença relativa (1 parte em mil) a partir da qual a escala gravada na janela é dita
 /// diferente da da vista.
@@ -442,14 +452,19 @@ pub fn montar_prancha(
                             d.nome.clone()
                         }
                     });
-                    titulos.push(titulos::TituloDeJanela {
-                        centro_x: j.centro.x * mm_do_papel,
-                        y_baixo: (j.centro.y - j.altura / 2.0) * mm_do_papel,
-                        largura: j.largura * mm_do_papel,
-                        altura: j.altura * mm_do_papel,
-                        nome: nome.unwrap_or_default(),
-                        escala: format!("ESC. 1:{denominador}"),
-                    });
+                    let quadro = projeto
+                        .obter(v)
+                        .is_some_and(|d| d.tipo.e_quadro_de_marcenaria());
+                    if !quadro {
+                        titulos.push(titulos::TituloDeJanela {
+                            centro_x: j.centro.x * mm_do_papel,
+                            y_baixo: (j.centro.y - j.altura / 2.0) * mm_do_papel,
+                            largura: j.largura * mm_do_papel,
+                            altura: j.altura * mm_do_papel,
+                            nome: nome.unwrap_or_default(),
+                            escala: format!("ESC. 1:{denominador}"),
+                        });
+                    }
                     SituacaoDaJanela::Desenhada
                 }
             },
@@ -482,8 +497,8 @@ pub fn montar_prancha(
                 janela: None,
                 vista: Some(*id),
                 mensagem: format!(
-                    "Vista «{nome}»: e mais {} avisos.",
-                    v.avisos.len() - MAX_AVISOS_POR_VISTA
+                    "Vista «{nome}»: {}",
+                    e_mais_avisos(v.avisos.len() - MAX_AVISOS_POR_VISTA)
                 ),
             });
         }

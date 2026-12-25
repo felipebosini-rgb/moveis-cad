@@ -33,12 +33,15 @@ let resumo = projeto.transacao("importar IFC", |tx| {
 - `RelatorioConversao { unidade, mm_por_unidade, deslocamento_mm, zero_vertical_mm, altitude_do_site_mm, origem_do_deslocamento, tempo, contagens }`.
   `contagens` é um `BTreeMap` por tipo IFC com `Contagem { lidos, nativos, para_referencia, ignorados }`. O deslocamento
   (x, y) e o zero vertical (z) estão em "Regra de deslocamento".
-- `AvisoIfc { codigo, global_id, nome, texto }`: o código `IR001`...`IR030` (tabela abaixo), o objeto e o texto em português.
+- `AvisoIfc { codigo, global_id, nome, texto }`: o código `IR001`...`IR032` (tabela abaixo), o objeto e o texto em português.
 - `Conversao::paredes_simplificadas`: uma `ParedeSimplificada { parede, global_id, inicio, fim, trecho_cheio_mm, espessura_mm }` por
   parede nativa com a ponta em degrau simplificada (as do `IR030`), para a tela marcar o que conferir. Vazia sem a opção do Revit.
   Cada ponta é uma `PontaDaParede`: `Reta`, `Degrau(mm)` ou `CorteObliquo`. `tem_degrau_e_corte_obliquo()`,
   `trecho_cheio_menor_que_a_espessura()` e `tem_degrau_grande()` respondem uma condição cada; a conversão não marca nada (ver "O que
   conferir", em "Opções do Revit").
+- `Conversao::peitoris_simplificados`: um `PeitorilSimplificado { abertura, parede, global_id, queda_mm }` por abertura nativa cujo furo
+  tinha o fundo inclinado (as do `IR031`). `tem_queda_grande()` responde se a queda passa de `QUEDA_GRANDE_MM` (50 mm). Vazia sem a
+  opção do Revit.
 - `PendenteDeReferencia { id_express, global_id, tipo_ifc, nome, motivo }`: o que não virou objeto nativo, e por quê.
 - `ResumoAplicacao { niveis, ambientes, comodos, paredes, aberturas, pisos, forros, referencias, recursos, reatribuidos, avisos }`.
   `aplicar(tx, registrar)` devolve `ErroAplicacao<E>`: `Modelo(modelo::Erro)` ou `Registro(E)`, o erro do registrador.
@@ -137,7 +140,7 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `VariosItensNoCorpo` / `SemRepresentacaoDeCorpo` | Representação com mais de um item que não forma um bloco (os sólidos se sobrepõem, ou deixam lacuna maior que 0,1 mm na caixa que os envolve: vão em L ou T), ou sem corpo. Vão com vários itens só vira abertura pela envolvente quando é um paralelepípedo. Acima de 32 itens (`ITENS_MAXIMOS_DO_VAO`), o vão vai para referência sem conta de cobertura: um vão real tem de 1 a 3 itens. O hospedeiro desse vão sai da malha sem os vazios (aviso com `Relatorio::elementos_sem_vazios_por_itens`) |
 | `ItemBooleano` | `IfcBooleanResult` ou `IfcBooleanClippingResult` |
 | `ItemMapeado` | `IfcMappedItem` |
-| `GeometriaNaoSuportada(tipo)` | Malha, BRep, `IfcFaceBasedSurfaceModel`... (malhas são do PR 3) |
+| `GeometriaNaoSuportada(tipo)` | Malha, BRep, `IfcFaceBasedSurfaceModel`... (malhas são do PR 3). Com `aceitar_furos_do_revit`, a malha fechada de um vão é lida |
 | `PerfilNaoSuportado(tipo)` | Perfil que não é retângulo nem polilinha fechada (`IfcCompositeCurve`...) |
 | `ExtrusaoInclinada` | Direção da extrusão não é vertical (parede) ou não é a normal da parede (vão) |
 | `PlanoDoPerfilInclinado` | Plano do perfil não é horizontal (parede) |
@@ -156,6 +159,14 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `SemPavimento` | Parede ou cômodo sem nível identificado |
 | `AberturasDemaisNaParede` | Parede com mais aberturas que o limite (256); a parede inteira vai para referência (`IR014`) |
 | `AberturasDemaisNaLaje` | Laje com mais vãos que `MAX_ABERTURAS_POR_LAJE` (256) ou mais de 5000 pontos somados nos vãos: a laje vai para referência. O teto é da criação e da edição pelo usuário (`modelo`, M6); ao abrir um arquivo antigo ele não vale, e a validação dos vãos (sobreposição) usa caixas e varredura de arestas |
+| `MalhaDoVaoComFacesDemais` | Só com `aceitar_furos_do_revit`, como os sete seguintes: a malha do vão passa de 1.024 cantos de face ou de 1.024 pontos, ou os registros dela somam mais de 128 KiB |
+| `MalhaDoVaoAberta` | A malha do vão não é fechada, ou se cruza ou se dobra |
+| `MalhaDoVaoComVariosFuros` | A malha do vão são dois ou mais corpos separados |
+| `LateraisDoVaoNaoRetas` | As laterais do vão não são duas, planas e perpendiculares ao comprimento da parede (arco, lateral inclinada, vão girado) |
+| `TopoDoVaoNaoHorizontal` | Topo do vão inclinado ou em degrau, dentro da parede |
+| `PerfilDoVaoComRecorte` | Numa mesma linha da espessura há mais de um trecho aberto, ou a lateral tem um buraco |
+| `FundoDoVaoSemTrechoPlano` | O fundo do vão é todo inclinado |
+| `FundoDoVaoIrregular` | O fundo do vão tem trecho plano, mas não é plano de um lado e uma rampa que desce até o outro (degrau, dois trechos planos, rampa que sobe), ou o trecho plano tem menos de 20 mm |
 | `ParedeHospedeiraNaoNativa` | Vão cuja parede não virou nativa |
 | `VaoNaoAtravessa` | Vão que não atravessa a espessura inteira da parede (recesso) |
 | `VaoNaoNativoNaParede` | Parede com vão que não virou nativo: a parede vai para referência (`IR018`) |
@@ -205,6 +216,8 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `IR028` | Reimportação: o elemento que o arquivo agora traz como malha de referência é nativo no projeto (mesmo UUID de parede, abertura, pilar, viga, laje, cobertura, escada, cômodo, piso ou forro). Fica o nativo; a malha não entra, para não haver duas cópias, e a geometria do arquivo para esse objeto é descartada (o aviso diz qual objeto é, e que o do projeto pode estar desatualizado: para trazer a versão do arquivo, apagar o objeto e reimportar). A prévia conta como **conflito**, não como mudança |
 | `IR029` | Só com `OpcoesDoRevit::eixo_pela_espessura`: o arquivo não diz qual lado da parede é a espessura. O lado maior entra como comprimento; com os lados iguais (0,1 mm), o X do placement. Só para parede que fica nativa |
 | `IR030` | Só com `OpcoesDoRevit::aceitar_pontas_em_degrau`: a parede entrou reta até o ponto mais distante da ponta em degrau. O texto traz a forma da ponta do início e da do fim (ponta reta, degrau de N mm ou corte oblíquo). Só para parede que fica nativa |
+| `IR031` | Só com `OpcoesDoRevit::aceitar_furos_do_revit`: o fundo do furo é inclinado, e o peitoril entrou pela altura do trecho plano. O texto traz a queda, em mm. Só para abertura que fica nativa |
+| `IR032` | Só com `OpcoesDoRevit::aceitar_furos_do_revit`: vão sem porta nem janela que só encosta na parede e não a corta: ignorado, e a parede segue nativa. Só para parede que fica nativa |
 
 ## Opções do Revit
 
@@ -342,6 +355,76 @@ O leitor não estica o eixo para tocar no outro, porque isso mudaria o comprimen
 
 **Se alguém ligar num IFC comum:** no corpus pequeno nenhuma parede muda. No grande, entram mais 12 no Clinic (3 com `IR030`; as outras
 são retângulo ou trapézio com ponto a mais no contorno) e 4 no Duplex; no Esplanades nada muda.
+
+### `aceitar_furos_do_revit`
+
+No Revit o fundo do furo da janela desce para o lado de fora, para a água escorrer, e o corpo do vão sai como **malha fechada**
+(`IfcTriangulatedFaceSet` ou `IfcPolygonalFaceSet`), e não como bloco. Sem a opção, o vão é `GeometriaNaoSuportada`, a janela é
+`VaoNaoNativo` e a parede inteira vai para referência. Com ela (`furo.rs`):
+
+- **O que é lido:** a malha fechada, de um corpo só, que é um prisma ao longo do comprimento da parede: duas laterais planas e
+  perpendiculares a ela, e todas as outras faces paralelas a ela. O bloco reto em malha entra pela mesma leitura e dá a mesma abertura
+  que em extrusão. A folga é de 0,1 mm em tudo.
+- **Só conta o que está entre as faces da parede.** A malha da `rvt` passa das faces (até 500 mm de cada lado nos projetos medidos), e
+  o que passa não tira material. Topo e fundo são conferidos só no trecho de dentro.
+- **Regra do peitoril: vale a altura do trecho plano, o do lado de dentro.** O fundo é aceito quando é todo plano, ou quando é plano a
+  partir de uma face da parede e daí desce numa **única** rampa reta até a outra face. Nessa forma só há um candidato: o trecho plano
+  encosta numa face e fica acima de todo o resto. O lado de dentro é o do trecho plano; o arquivo não diz qual é.
+- **O trecho plano tem ao menos 20 mm de largura.** Isso barra a lasca que sobra na quina de um fundo todo inclinado. O mínimo não
+  acompanha a parede porque a rampa também não acompanha: nas 244 malhas medidas ela tem de 50 a 90 mm, e o trecho plano, de 262 a 520 mm.
+  Todas são de paredes de 341 a 570 mm; não houve amostra com rampa em parede fina. Antes de medir,
+  os trechos na mesma reta são juntados (folga de 0,01 mm): um ponto a mais no contorno não cria nem alarga um trecho plano.
+- **O que não dá certeza vai para referência**, com o motivo: fundo todo inclinado (`FundoDoVaoSemTrechoPlano`); degrau, dois trechos
+  planos, rampa que sobe ou trecho plano com menos de 20 mm (`FundoDoVaoIrregular`).
+- **Queda** é a distância, na vertical, do trecho plano ao ponto mais baixo do fundo **dentro da parede**. O que desce abaixo da base da
+  parede não a corta e não conta. Acima de 0,1 mm sai o `IR031`, e a abertura entra em `peitoris_simplificados`.
+- **Porta** com o trecho plano na base da parede continua com peitoril zero, como sempre.
+- **Custo limitado:** 1.024 cantos de face por malha (a maior medida tem 64 triângulos, ou 192 cantos), 1.024 pontos na lista e
+  128 KiB de texto por malha, somando cada registro a cada vez que é citado. Acima disso, `MalhaDoVaoComFacesDemais`, sem análise. O vão é
+  lido no máximo duas vezes (o furo e a caixa do `IR032`), e o tempo máximo e o cancelamento são conferidos a cada vão. `PnIndex` e face com furos não são lidos (`GeometriaNaoSuportada`).
+- **Vão no trecho do degrau:** a mesma regra de `aceitar_pontas_em_degrau`. O furo tem de atravessar a espessura cheia da parede.
+
+**Vão que não corta nada.** A `rvt` também escreve vãos vazios que só encostam na face da parede. A caixa do vão toca a da parede, e o
+que as duas têm em comum numa das direções é zero (até 0,1 mm). Sem porta nem janela, ele é ignorado com `IR032` e a parede segue nativa.
+Com porta ou janela, continua levando a parede para referência. Se a parede tem uma **ponta em corte oblíquo**, encostar no fim do
+comprimento não basta, só na espessura ou na altura: o comprimento para no meio do corte, e a parede de verdade vai até o bico. Se a parede
+cai por causa de outro vão, o `IR032` não sai, e o vão vai com ela (`ParedeHospedeiraNaoNativa`). O vão **afastado** da parede também
+continua: a posição de um dos dois pode estar errada. O nicho (não atravessa) e o vão que passa da ponta continuam em referência, e nada é aparado.
+
+**Resultado** (medido em 25/12/2026, direto do `.rvt`; antes = as outras duas opções ligadas). Paredes que "batem" seguem o critério de
+`aceitar_pontas_em_degrau`.
+
+| Projeto | Paredes nativas, antes | Agora | Batem | Janelas, antes | Agora | Portas, antes | Agora | Vãos vazios | `IR031` | `IR032` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Habitação de concreto As-Built | 245 | 263 | 247 | 0 | 42 | 47 | 48 | 4 | 37 | 0 |
+| Habitação de concreto, licença | 247 | 268 | 268 | 0 | 42 | 47 | 48 | 4 | 37 | 3 |
+| Habitação de madeira As-Built | 237 | 249 | 235 | 0 | 23 | 42 | 42 | 7 | 23 | 0 |
+| Habitação de madeira, licença | 229 | 241 | 230 | 0 | 23 | 41 | 41 | 7 | 23 | 0 |
+| Escritório de concreto As-Built | 408 | 426 | 423 | 0 | 4 | 147 | 152 | 57 | 0 | 17 |
+| Escritório de concreto, licença | 400 | 426 | 423 | 0 | 0 | 142 | 146 | 50 | 0 | 27 |
+| Escritório de madeira As-Built | 354 | 371 | 364 | 0 | 66 | 113 | 119 | 40 | 0 | 14 |
+| Casa de amostra 2023 | 20 | 20 | | 0 | 0 | 10 | 10 | 2 | 0 | 0 |
+| Snowdon, arquitetura | 462 | 462 | | 0 | 0 | 73 | 73 | 44 | 0 | 0 |
+
+Nenhuma parede nem abertura que já era nativa se perdeu ou mudou de medida. Das 124 paredes que entraram, 11 não batem no comprimento: são
+as de corte oblíquo na outra ponta, com a meia espessura exata já explicada acima. As 960 aberturas nativas com malha no IFC do Revit (200
+janelas e 17 portas novas) batem em 5 mm na posição, na largura, na altura e no peitoril; a maior diferença é de 0,01 mm. O peitoril do
+IFC do Revit foi lido na malha do próprio vão dele, como a cota mais frequente do fundo em 41 linhas ao longo da espessura da parede: é a
+mesma regra do trecho plano, e não um campo escrito pelo Revit.
+
+**Tamanho da queda.** Habitação de concreto: 34 de 46 mm e 3 de 23 mm em cada versão. Habitação de madeira: 23 de 46 mm em cada versão.
+Nos escritórios o trecho plano está na base da parede, e a rampa desce por fora dela: queda zero. Na casa e no Snowdon não há malha de
+fundo inclinado lida. O máximo é 46 mm; `QUEDA_GRANDE_MM` (50 mm) fica logo acima e hoje não marca nenhuma. A conversão entrega o dado e não
+recusa nada por ele.
+
+**O que ainda segura a parede:** o nicho (700 × 700 × 50 mm na maioria), o vão que passa da ponta da parede e 27 portas com
+`LateraisDoVaoNaoRetas`. Em 24 delas a malha traz a marca de 1 mm de altura do giro da folha; as outras 3 são uma mesma porta com rebaixo de
+verdade em toda a volta. A marca de 1 mm segue recusada: aceitar ou não é uma decisão em aberto. Um furo com degrau no topo entra quando o degrau está fora da parede, e
+é `TopoDoVaoNaoHorizontal` quando está dentro.
+
+**Se alguém ligar num IFC comum:** no corpus pequeno nada muda (`ligada_no_corpus_publico_nao_muda_nada`). No grande, entram mais 2 paredes
+no Clinic, cada uma com um vão que só encosta (`IR032`), e no Duplex e no Esplanades nada muda. A regra não depende de o arquivo
+ter vindo de um `.rvt`: o vão em malha fechada e reta de outro programa também passaria a entrar.
 
 ## Regra de Ids
 

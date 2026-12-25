@@ -28,6 +28,7 @@ mod degrau;
 mod espacos;
 mod estrutura;
 mod forma;
+mod furo;
 mod geom;
 mod glb;
 mod guid;
@@ -42,8 +43,9 @@ pub use reimportacao::{Comparacao, TipoObjeto};
 pub use tipos::{
     ABERTURAS_MAXIMAS_POR_PAREDE, AvisoIfc, Contagem, Conversao, DEGRAU_GRANDE_MM, ErroAplicacao,
     MotivoReferencia, OpcoesConversao, OpcoesDoRevit, PE_DIREITO_DO_ULTIMO_NIVEL_MM,
-    PONTOS_MAXIMOS_POLILINHA, ParedeSimplificada, PendenteDeReferencia, PontaDaParede,
-    ReferenciaLida, RelatorioConversao, ResumoAplicacao, TEMPO_MAXIMO_CONVERSAO,
+    PONTOS_MAXIMOS_POLILINHA, ParedeSimplificada, PeitorilSimplificado, PendenteDeReferencia,
+    PontaDaParede, QUEDA_GRANDE_MM, ReferenciaLida, RelatorioConversao, ResumoAplicacao,
+    TEMPO_MAXIMO_CONVERSAO,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -143,6 +145,10 @@ fn converter_no_texto(
     cx.avisar_eixos_presumidos(&paredes);
     // E a que teve a ponta em degrau simplificada (IR030, também só com as opções do Revit).
     let paredes_simplificadas = cx.avisar_pontas_simplificadas(&paredes);
+    // E o furo de fundo inclinado, que entrou com o peitoril do trecho plano (IR031, idem).
+    let peitoris_simplificados = cx.avisar_peitoris_simplificados(&resultado_vaos.aberturas);
+    // E o vão que não corta a parede (IR032, idem).
+    cx.avisar_vaos_que_so_encostam(&resultado_vaos);
     cx.contar_preenchedores(&resultado_vaos)?;
 
     let comodos = cx.ler_comodos(&niveis, &nivel_de)?;
@@ -384,6 +390,7 @@ fn converter_no_texto(
         avisos: cx.avisos,
         relatorio,
         paredes_simplificadas,
+        peitoris_simplificados,
         paredes_sem_fase,
         aberturas_sem_fase,
         pisos_sem_fase,
@@ -412,6 +419,7 @@ fn vazia(inicio: Instant, avisos: Vec<Aviso>) -> Conversao {
         referencias: Vec::new(),
         avisos,
         paredes_simplificadas: Vec::new(),
+        peitoris_simplificados: Vec::new(),
         paredes_sem_fase: HashSet::new(),
         aberturas_sem_fase: HashSet::new(),
         pisos_sem_fase: HashSet::new(),

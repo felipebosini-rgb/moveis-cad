@@ -867,6 +867,10 @@ mod testes {
             f.retain(|f| f["tipo"] == "broca");
         });
         recusa(&mut t, &furadeira, "fresa de contorno");
+        let baixa = arquivo_com(&raiz, |j| {
+            j["maquina"]["mesa"]["altura_segura"] = 1.5_f64.into();
+        });
+        recusa(&mut t, &baixa, "o mínimo é 2 mm");
         assert_eq!(t.rotulos().len(), 6);
         assert!(!raiz.join("perfis").exists());
         let _ = std::fs::remove_dir_all(&raiz);
@@ -965,5 +969,154 @@ mod testes {
         assert!(!t.resultado.contains("parcial"), "{}", t.resultado);
         assert!(t.resultado.contains("não foi validado"), "{}", t.resultado);
         let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    // --------------------------------------------------------------------------------------
+    // A janela de importar máquina de verdade, sem desenhar (o molde é o de `perfil_arquivo_ui`).
+    // --------------------------------------------------------------------------------------
+
+    /// Y do meio do campo "Nome do perfil" na janela de importar máquina, em 1366x768 (o campo vai de 558 a 593).
+    const CLIQUE_NOME_Y: f32 = 576.0;
+
+    struct Plataforma(std::time::Instant);
+
+    impl slint::platform::Platform for Plataforma {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<std::rc::Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+            Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+        }
+
+        fn duration_since_start(&self) -> std::time::Duration {
+            self.0.elapsed()
+        }
+    }
+
+    /// Cria o que os `if` da tela pedem e roda os `changed` e os `init`.
+    fn assentar(app: &Janela) {
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+            // Um evento sem efeito: antes de entregá-lo o Slint monta o que falta na tela.
+            app.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                    position: slint::LogicalPosition::new(1.0, 1.0),
+                });
+        }
+    }
+
+    fn tecla(app: &Janela, texto: impl Into<slint::SharedString>) {
+        use slint::platform::WindowEvent;
+        let text = texto.into();
+        app.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        assentar(app);
+    }
+
+    fn clique(app: &Janela, x: f32, y: f32) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        app.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        app.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        assentar(app);
+    }
+
+    #[test]
+    fn teclado_na_janela_de_importar_maquina() {
+        use slint::platform::Key;
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+            .expect("plataforma de teste");
+        let app = Janela::new().expect("janela de teste");
+        app.window()
+            .set_size(slint::LogicalSize::new(1366.0, 768.0));
+        app.show().expect("mostra");
+        let g = app.global::<Exportacao>();
+        let perfis: Vec<slint::SharedString> = (0..9).map(|i| format!("P{i}").into()).collect();
+        g.set_perfis(ModelRc::new(VecModel::from(perfis)));
+        g.set_perfil_indice(4);
+        g.set_perfil_de_fabrica(false);
+        g.set_editando(true);
+        g.set_visivel(true);
+
+        let escolheu = Rc::new(Cell::new(0));
+        {
+            let escolheu = escolheu.clone();
+            g.on_escolher_perfil(move |_| escolheu.set(escolheu.get() + 1));
+        }
+        let cancelou = Rc::new(Cell::new(0));
+        {
+            let cancelou = cancelou.clone();
+            g.on_importar_cancelar(move || cancelou.set(cancelou.get() + 1));
+        }
+
+        g.set_importando_maquina(true);
+        g.set_imp_destino(0);
+        g.set_imp_nome("Router".into());
+        assentar(&app);
+
+        // Um clique no campo do nome põe o foco nele. Y no meio do campo, em 1366x768.
+        clique(&app, 600.0, CLIQUE_NOME_Y);
+        tecla(&app, Key::Tab);
+        tecla(&app, "z");
+        assert_eq!(
+            g.get_imp_nome().as_str(),
+            "Routerz",
+            "o Tab e a letra não chegaram ao campo do nome"
+        );
+        assert_eq!(
+            g.get_perfil_indice(),
+            4,
+            "o Tab ou a letra trocaram o perfil"
+        );
+        assert_eq!(escolheu.get(), 0, "o seletor recebeu o teclado");
+
+        // O Esc cancela a janela, uma vez.
+        tecla(&app, Key::Escape);
+        assert_eq!(cancelou.get(), 1, "o Esc não cancelou a janela");
+
+        // Fechada a janela, a seta para baixo não troca o perfil.
+        g.set_importando_maquina(false);
+        assentar(&app);
+        tecla(&app, Key::DownArrow);
+        assert_eq!(
+            g.get_perfil_indice(),
+            4,
+            "a seta trocou o perfil depois de fechar a janela"
+        );
+        // O foco voltou ao lugar certo: o Tab vai ao Perfil, e aí a seta troca o perfil.
+        tecla(&app, Key::Tab);
+        tecla(&app, Key::DownArrow);
+        assert_eq!(
+            g.get_perfil_indice(),
+            5,
+            "o Tab não foi ao Perfil depois de fechar a janela"
+        );
+
+        // A janela de recusa (arquivo que não serve): o teclado também não sai dela.
+        g.set_perfil_indice(4);
+        g.set_imp(ResumoDaMaquina {
+            erro: "arquivo recusado".into(),
+            ..Default::default()
+        });
+        g.set_importando_maquina(true);
+        assentar(&app);
+        tecla(&app, Key::DownArrow);
+        tecla(&app, Key::Tab);
+        tecla(&app, Key::DownArrow);
+        assert_eq!(
+            g.get_perfil_indice(),
+            4,
+            "a seta trocou o perfil com a janela de recusa aberta"
+        );
+        tecla(&app, Key::Escape);
+        assert_eq!(cancelou.get(), 2, "o Esc não cancelou a janela de recusa");
     }
 }

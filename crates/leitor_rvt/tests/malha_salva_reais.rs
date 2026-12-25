@@ -1,22 +1,28 @@
 //! Paredes pela malha salva em projetos reais: cada `.rvt` direto na pasta de `LEITOR_RVT_REAIS` é lido
-//! duas vezes, sem e com `Opcoes::paredes_pela_malha`, e os dois IFC são comparados.
+//! uma vez em cada modo de `Opcoes::paredes`, e os IFC são comparados com o de `Paredes::SoCalculada`.
 //!
 //! `#[ignore]`: só roda quando pedido, por exemplo
 //! `LEITOR_RVT_REAIS=/caminho/da/pasta cargo test -p leitor_rvt --release --test malha_salva_reais -- --ignored --nocapture`.
 //! Sem a variável, o teste avisa que NÃO rodou. A saída traz só números, nunca nome de arquivo.
 //!
-//! O que tem que valer em cada arquivo:
+//! O que tem que valer em cada arquivo, com `Paredes::PelaMalha`:
 //! - só mudam as paredes que o relatório diz que vieram da malha e as lajes que a biblioteca calculou
 //!   como patamar de escada (`BodySource`); outra laje alterada reprova. O resto do IFC, inclusive toda quantidade (`IfcElementQuantity`) e todo material, sai igual;
 //! - do IFC só somem os cortes (`IfcRelVoidsElement`), e os vínculos de antes são os do IFC de depois
 //!   mais os do relatório;
 //! - nenhuma parede em malha continua com corte no IFC;
 //! - as paredes da malha e as calculadas somam as paredes com forma de antes;
-//! - fora de 2023 a 2027 nada muda;
-//! - as duas leituras ficam abaixo de 180 s e de 2 GB.
+//! - fora de 2015 a 2027 nada muda.
 //!
-//! Cada arquivo roda num processo filho, um de cada vez (ver `comum/filhos.rs`), com a leitura ligada
-//! (o padrão do produto) primeiro: o pico da desligada inclui o que sobrou dela, então é por excesso.
+//! Com `Paredes::CalculadaConferida`, o padrão do produto, tudo isso e mais:
+//! - nenhuma peça muda: do IFC só somem os cortes das paredes que a própria exportação pôs em malha;
+//! - `paredes_a_conferir` traz cada parede no máximo uma vez: todas as que já saíram em malha, com esse
+//!   motivo, e só calculadas com os outros. Em ano sem malha traz todas as calculadas, sem malha para
+//!   conferir.
+//!
+//! As três leituras ficam abaixo de 180 s e de 2 GB. Cada arquivo roda num processo filho, um de cada
+//! vez (ver `comum/filhos.rs`), com o padrão do produto primeiro: o pico das outras inclui o que sobrou
+//! dele, então é por excesso.
 
 mod comum;
 
@@ -26,7 +32,7 @@ use std::hash::{Hash, Hasher};
 use std::path::Path;
 
 use comum::filhos::{MB, arquivos_rvt, ler_medindo, numero_do_filho, rodar_filhos, ser_filho};
-use leitor_rvt::{Opcoes, Relatorio, VinculoDeVao};
+use leitor_rvt::{MotivoDeConferir, Opcoes, Paredes, Relatorio, VinculoDeVao};
 
 /// O que interessa de um IFC, para soltar o texto antes da leitura seguinte.
 struct Resumo {
@@ -302,7 +308,7 @@ fn conferir(antes: &Resumo, depois: &Resumo, r0: &Relatorio, r1: &Relatorio) -> 
         r0.tempo_malha.is_zero() && r0.vinculos_de_vaos.is_empty(),
         "a passada rodou desligada".into(),
     );
-    if !(2023..=2027).contains(&r1.ano) {
+    if !(2015..=2027).contains(&r1.ano) {
         exigir(
             antes.raizes == depois.raizes && r1.tempo_malha.is_zero(),
             format!("mudou um projeto de {}, ano sem malha", r1.ano),
@@ -311,43 +317,119 @@ fn conferir(antes: &Resumo, depois: &Resumo, r0: &Relatorio, r1: &Relatorio) -> 
     problemas
 }
 
-/// Lê o arquivo com e sem a malha e compara os dois IFC. Roda no processo filho; devolve os problemas.
+/// O que tem que valer no modo padrão, que confere e não desenha.
+fn conferir_padrao(antes: &Resumo, depois: &Resumo, r0: &Relatorio, r1: &Relatorio) -> Vec<String> {
+    let mut problemas = conferir(antes, depois, r0, r1);
+    let mut exigir = |vale: bool, texto: &str| {
+        if !vale {
+            problemas.push(format!("padrão: {texto}"));
+        }
+    };
+    exigir(
+        depois
+            .raizes
+            .iter()
+            .all(|(k, v)| antes.raizes.get(k) == Some(v)),
+        "a conferência mudou o IFC",
+    );
+    exigir(
+        r0.paredes_da_malha == r1.paredes_da_malha
+            && r0.paredes_calculadas == r1.paredes_calculadas,
+        "a conferência trocou parede de lista",
+    );
+    let calculadas: BTreeSet<&str> = r1.paredes_calculadas.iter().map(String::as_str).collect();
+    let da_malha: BTreeSet<&str> = r1.paredes_da_malha.iter().map(String::as_str).collect();
+    let com_motivo = |ja_em_malha: bool| -> BTreeSet<&str> {
+        r1.paredes_a_conferir
+            .iter()
+            .filter(|p| (p.motivo == MotivoDeConferir::JaEmMalha) == ja_em_malha)
+            .map(|p| p.global_id.as_str())
+            .collect()
+    };
+    let (a_conferir, em_malha) = (com_motivo(false), com_motivo(true));
+    exigir(
+        a_conferir.is_subset(&calculadas),
+        "parede a conferir que não é calculada",
+    );
+    exigir(
+        em_malha == da_malha,
+        "parede que já saiu em malha fora da lista, ou outra com esse motivo",
+    );
+    exigir(
+        a_conferir.len() + em_malha.len() == r1.paredes_a_conferir.len(),
+        "parede a conferir repetida",
+    );
+    exigir(
+        r1.paredes_a_conferir.iter().all(|p| {
+            matches!(
+                p.motivo,
+                MotivoDeConferir::SemMalha | MotivoDeConferir::JaEmMalha
+            ) == p.diferenca_mm.is_none()
+        }),
+        "diferença sem comparação, ou comparação sem diferença",
+    );
+    if r1.tempo_malha.is_zero() {
+        exigir(
+            a_conferir == calculadas,
+            "sem a malha, toda parede calculada fica a conferir",
+        );
+    }
+    problemas
+}
+
+/// Lê o arquivo nos três modos e compara os IFC. Roda no processo filho; devolve os problemas.
 fn ler_e_comparar(n: usize, caminho: &Path) -> Vec<String> {
-    let ler = |paredes_pela_malha: bool| {
+    let ler = |paredes: Paredes| {
         let opcoes = Opcoes {
-            paredes_pela_malha,
+            paredes,
             ..Opcoes::default()
         };
         let (resultado, medidas) = ler_medindo(caminho, &opcoes);
         let leitura = resultado.map_err(|e| vec![format!("não abriu ({e})")])?;
         let r = leitura.relatorio;
+        let motivos = [
+            MotivoDeConferir::AlturaOuEspessura,
+            MotivoDeConferir::Comprimento,
+            MotivoDeConferir::SemMalha,
+            MotivoDeConferir::JaEmMalha,
+        ]
+        .map(|motivo| {
+            r.paredes_a_conferir
+                .iter()
+                .filter(|p| p.motivo == motivo)
+                .count()
+        });
         println!(
-            "arquivo {n}: malha {}, ano {}, {medidas} (passada {:.1} s), IFC {:.0} MB; paredes: {} da malha, {} calculadas, {} divergentes; {} vínculos; {} sinais de incompleto",
-            if paredes_pela_malha {
-                "ligada"
-            } else {
-                "desligada"
-            },
+            "arquivo {n}: {paredes:?}, ano {}, {medidas} (passada {:.1} s), IFC {:.0} MB; paredes: {} da malha ({} divergentes), {} calculadas, a conferir {} por altura ou espessura, {} por comprimento, {} sem malha e {} já em malha; {} vínculos; {} sinais de incompleto",
             r.ano,
             r.tempo_malha.as_secs_f64(),
             leitura.ifc.len() as f64 / MB,
             r.paredes_da_malha.len(),
-            r.paredes_calculadas.len(),
             r.paredes_com_malha_divergente.len(),
+            r.paredes_calculadas.len(),
+            motivos[0],
+            motivos[1],
+            motivos[2],
+            motivos[3],
             r.vinculos_de_vaos.len(),
             r.incompleto.len(),
         );
         Ok((resumir(leitura.ifc), r))
     };
-    let lidos = ler(true).and_then(|depois| Ok((ler(false)?, depois)));
+    let lidos = ler(Paredes::CalculadaConferida).and_then(|padrao| {
+        let pela_malha = ler(Paredes::PelaMalha)?;
+        Ok((ler(Paredes::SoCalculada)?, padrao, pela_malha))
+    });
     match lidos {
-        Ok(((antes, r0), (depois, r1))) => {
+        Ok(((antes, r0), (padrao, rp), (depois, r1))) => {
             let [paredes, lajes] = mudancas(&antes, &depois);
             println!(
-                "arquivo {n}: mudaram {paredes} paredes e {lajes} lajes; patamares calculados: {}",
+                "arquivo {n}: pela malha mudaram {paredes} paredes e {lajes} lajes; patamares calculados: {}",
                 antes.patamares.len()
             );
-            conferir(&antes, &depois, &r0, &r1)
+            let mut problemas = conferir(&antes, &depois, &r0, &r1);
+            problemas.extend(conferir_padrao(&antes, &padrao, &r0, &rp));
+            problemas
         }
         Err(problemas) => problemas,
     }
@@ -404,7 +486,7 @@ fn com_a_malha_so_mudam_as_paredes_e_nenhum_vinculo_se_perde() {
     let problemas = rodar_filhos(
         "com_a_malha_so_mudam_as_paredes_e_nenhum_vinculo_se_perde",
         quantos,
-        2,
+        3,
     );
     println!(
         "resumo: {quantos} arquivos, {} problema(s)",

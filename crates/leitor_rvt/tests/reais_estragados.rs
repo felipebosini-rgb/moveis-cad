@@ -1,7 +1,8 @@
 //! Arquivos estragados a partir do menor `.rvt` da pasta indicada em `LEITOR_RVT_REAIS` **em que a
 //! segunda passada rodou** e pôs parede em malha (um projeto real de pessoa ou de parceiro: nada dele
 //! entra no repositório, e a saída não traz o nome). Num arquivo de ano sem malha, a passada não seria
-//! posta à prova.
+//! posta à prova. Cada arquivo estragado é lido nos dois modos que usam a malha: o padrão, que só
+//! confere, e `Paredes::PelaMalha`, que também escolhe a base.
 //!
 //! `#[ignore]`: só roda quando pedido, por exemplo
 //! `LEITOR_RVT_REAIS=/caminho/da/pasta cargo test -p leitor_rvt --release --test reais_estragados -- --ignored --nocapture`.
@@ -26,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use comum::filhos::arquivos_rvt;
 use comum::{aplicar, categoria, mutacao, pico_de_memoria, posicoes_de_metadados, zerar_pico};
-use leitor_rvt::{Erro, Opcoes, Relatorio, ler_bytes};
+use leitor_rvt::{Erro, MotivoDeConferir, Opcoes, Paredes, Relatorio, ler_bytes};
 use proptest::prelude::*;
 use proptest::test_runner::{TestCaseError, TestRunner};
 
@@ -43,8 +44,9 @@ fn casos() -> u32 {
         .unwrap_or(CASOS_PADRAO)
 }
 
-fn opcoes() -> Opcoes {
+fn opcoes(paredes: Paredes) -> Opcoes {
     Opcoes {
+        paredes,
         tempo_maximo: TEMPO_MAXIMO,
         leituras_simultaneas_maximas: 64,
         ..Opcoes::default()
@@ -65,7 +67,7 @@ fn menor_com_malha(pasta: &str) -> Option<Base> {
     arquivos.iter().enumerate().find_map(|(i, caminho)| {
         let n = i + 1;
         let bytes = std::fs::read(caminho).expect("ler o arquivo real");
-        match ler_bytes(bytes.clone(), &opcoes()) {
+        match ler_bytes(bytes.clone(), &opcoes(Paredes::PelaMalha)) {
             Ok(leitura) => {
                 let relatorio = leitura.relatorio;
                 println!(
@@ -121,6 +123,7 @@ fn menor_projeto_real_estragado_nao_cai_nem_passa_do_tempo() {
     let sem_sinal_com_menos_elementos = AtomicUsize::new(0);
     let com_parede_em_malha = AtomicUsize::new(0);
     let com_falha_na_malha = AtomicUsize::new(0);
+    let conferidas = AtomicUsize::new(0);
     let config = ProptestConfig {
         cases: casos(),
         failure_persistence: None,
@@ -130,54 +133,75 @@ fn menor_projeto_real_estragado_nao_cai_nem_passa_do_tempo() {
     };
     let mut executor = TestRunner::new(config);
     let resultado = executor.run(&mutacao(base.len(), &metadados), |m| {
-        let bytes = aplicar(&base, &m);
-        let inicio = Instant::now();
-        let r = ler_bytes(bytes, &opcoes());
-        let tempo = inicio.elapsed();
-        {
-            let mut mt = maior_tempo.lock().unwrap_or_else(PoisonError::into_inner);
-            *mt = (*mt).max(tempo);
-        }
-        {
-            let mut c = contagem.lock().unwrap_or_else(PoisonError::into_inner);
-            let chave = match &r {
-                Ok(_) => "Ok",
-                Err(e) => categoria(e),
-            };
-            *c.entry(chave).or_default() += 1;
-        }
-        match &r {
-            Ok(leitura) => {
-                if leitura.relatorio.elementos < elementos_original
-                    && leitura.relatorio.incompleto.is_empty()
-                {
-                    sem_sinal_com_menos_elementos.fetch_add(1, Ordering::SeqCst);
-                }
-                if !leitura.relatorio.paredes_da_malha.is_empty() {
-                    com_parede_em_malha.fetch_add(1, Ordering::SeqCst);
-                }
-                if leitura
-                    .relatorio
-                    .incompleto
-                    .iter()
-                    .any(|sinal| sinal.starts_with("A malha salva das paredes"))
-                {
-                    com_falha_na_malha.fetch_add(1, Ordering::SeqCst);
-                }
-                Ok(())
+        let estragado = aplicar(&base, &m);
+        for paredes in [Paredes::CalculadaConferida, Paredes::PelaMalha] {
+            let inicio = Instant::now();
+            let r = ler_bytes(estragado.clone(), &opcoes(paredes));
+            let tempo = inicio.elapsed();
+            {
+                let mut mt = maior_tempo.lock().unwrap_or_else(PoisonError::into_inner);
+                *mt = (*mt).max(tempo);
             }
-            Err(Erro::TempoEsgotado { limite }) => Err(TestCaseError::fail(format!(
-                "passou do tempo máximo de {limite:?}"
-            ))),
-            Err(e) => {
-                let texto = e.to_string();
-                prop_assert!(
-                    !texto.contains('/') && !texto.contains("rvt"),
-                    "mensagem de erro com caminho ou termo interno: {texto}"
-                );
-                Ok(())
+            {
+                let mut c = contagem.lock().unwrap_or_else(PoisonError::into_inner);
+                let chave = match &r {
+                    Ok(_) => "Ok",
+                    Err(e) => categoria(e),
+                };
+                *c.entry(chave).or_default() += 1;
+            }
+            match &r {
+                Ok(leitura) => {
+                    if leitura.relatorio.elementos < elementos_original
+                        && leitura.relatorio.incompleto.is_empty()
+                    {
+                        sem_sinal_com_menos_elementos.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let calculadas = leitura.relatorio.paredes_calculadas.len();
+                    let a_conferir = &leitura.relatorio.paredes_a_conferir;
+                    if paredes == Paredes::PelaMalha {
+                        prop_assert!(a_conferir.is_empty());
+                    } else {
+                        let em_malha = a_conferir
+                            .iter()
+                            .filter(|p| p.motivo == MotivoDeConferir::JaEmMalha)
+                            .count();
+                        prop_assert_eq!(em_malha, leitura.relatorio.paredes_da_malha.len());
+                        let das_calculadas = a_conferir.len() - em_malha;
+                        prop_assert!(das_calculadas <= calculadas);
+                        if das_calculadas < calculadas {
+                            conferidas.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                    if paredes == Paredes::PelaMalha
+                        && !leitura.relatorio.paredes_da_malha.is_empty()
+                    {
+                        com_parede_em_malha.fetch_add(1, Ordering::SeqCst);
+                    }
+                    if leitura
+                        .relatorio
+                        .avisos
+                        .iter()
+                        .any(|aviso| aviso.starts_with("A malha salva das paredes"))
+                    {
+                        com_falha_na_malha.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                Err(Erro::TempoEsgotado { limite }) => {
+                    return Err(TestCaseError::fail(format!(
+                        "passou do tempo máximo de {limite:?}"
+                    )));
+                }
+                Err(e) => {
+                    let texto = e.to_string();
+                    prop_assert!(
+                        !texto.contains('/') && !texto.contains("rvt"),
+                        "mensagem de erro com caminho ou termo interno: {texto}"
+                    );
+                }
             }
         }
+        Ok(())
     });
 
     let contagem = contagem
@@ -188,19 +212,21 @@ fn menor_projeto_real_estragado_nao_cai_nem_passa_do_tempo() {
         .unwrap_or_else(PoisonError::into_inner);
     let total: u64 = contagem.values().sum();
     println!(
-        "estragados do arquivo 1 (semente {SEMENTE:#x}): {total} casos, maior tempo {:.2} s",
+        "estragados do arquivo 1 (semente {SEMENTE:#x}): {total} leituras ({} estragos, dois modos), maior tempo {:.2} s",
+        total / 2,
         maior.as_secs_f64()
     );
     for (categoria, n) in &contagem {
         println!("  {categoria}: {n}");
     }
     println!(
-        "arquivo 1: casos abertos com menos elementos que o original e sem sinal de incompleto: {} (só informa)",
+        "arquivo 1: leituras abertas com menos elementos que o original e sem sinal de incompleto: {} (só informa)",
         sem_sinal_com_menos_elementos.load(Ordering::SeqCst)
     );
     println!(
-        "arquivo 1: casos abertos com parede em malha: {}; com falha na passada da malha: {} (só informa)",
+        "arquivo 1: leituras abertas com parede desenhada pela malha: {}, com parede conferida por ela: {}, com falha na passada da malha: {} (só informa)",
         com_parede_em_malha.load(Ordering::SeqCst),
+        conferidas.load(Ordering::SeqCst),
         com_falha_na_malha.load(Ordering::SeqCst)
     );
     if let Err(e) = resultado {

@@ -30,7 +30,7 @@ pub(super) fn painel_da_parede_view(
     ir_para_a_planta: Rc<dyn Fn()>,
     posicao: PosicaoDoPainel,
     rolagem: Rc<Cell<i32>>,
-    recado: Option<&'static str>,
+    recado: Option<&str>,
 ) -> AnyView {
     match painel {
         PainelDaVista::Abertura(abertura) => {
@@ -179,7 +179,7 @@ fn aviso_do_bloqueio(bloqueado: bool, ir_para_a_planta: &Rc<dyn Fn()>) -> Option
 
 /// O aviso do miolo: o recado da vista, se há um (ele ocupa o lugar do aviso do painel), senão o aviso do próprio
 /// painel. Vira um parágrafo `painel-aviso`.
-fn aviso_do_miolo(recado: Option<&'static str>, aviso: Option<&String>) -> Option<AnyView> {
+fn aviso_do_miolo(recado: Option<&str>, aviso: Option<&String>) -> Option<AnyView> {
     recado
         .map(str::to_owned)
         .or_else(|| aviso.cloned())
@@ -193,7 +193,7 @@ fn conteudo_da_abertura(
     abertura: &PainelDaAbertura,
     quando: &Quando,
     ir_para_a_planta: &Rc<dyn Fn()>,
-    recado: Option<&'static str>,
+    recado: Option<&str>,
 ) -> AnyView {
     let erro = abertura
         .erro
@@ -281,7 +281,7 @@ fn acoes_da_abertura(abertura: &PainelDaAbertura, quando: &Quando) -> AnyView {
 fn conteudo_do_pe_direito(
     pe_direito: &PainelDoPeDireito,
     quando: &Quando,
-    recado: Option<&'static str>,
+    recado: Option<&str>,
 ) -> AnyView {
     let erro = pe_direito
         .erro
@@ -318,7 +318,7 @@ fn conteudo_do_ponto(
     ponto: &PainelDoPonto,
     quando: &Quando,
     ir_para_a_planta: &Rc<dyn Fn()>,
-    recado: Option<&'static str>,
+    recado: Option<&str>,
 ) -> AnyView {
     let erro = ponto
         .erro
@@ -430,22 +430,18 @@ fn conteudo_da_grade(quando: &Quando) -> AnyView {
     view! { {grupos} }.into_any()
 }
 
-/// O miolo do "Móvel novo": o erro, ou a recusa da prévia, em `painel-erro` (com `role="alert"`); sem um nem outro, o
-/// recado da vista em `painel-aviso`. Depois a grade dos quatro tipos (o escolhido marcado) e as medidas da prévia.
+/// O miolo do "Móvel novo": o erro, ou a recusa da prévia, em `painel-erro` (com `role="alert"`). Depois, o recado da
+/// vista em `painel-aviso`, sempre que há um, também com a prévia recusada: a recusa de um risco com o painel aberto
+/// ("Crie ou cancele o móvel novo primeiro.") chega por aí, e não pode sumir atrás do erro. Depois a grade dos quatro
+/// tipos (o escolhido marcado) e as medidas da prévia.
 fn conteudo_do_movel_novo(
     movel: &PainelDoMovelNovo,
     quando: &Quando,
-    recado: Option<&'static str>,
+    recado: Option<&str>,
 ) -> AnyView {
     let impede = movel.impede().map(str::to_owned);
-    let erro = impede
-        .clone()
-        .map(|texto| view! { <p class="painel-erro" role="alert">{texto}</p> });
-    let aviso = if impede.is_none() {
-        aviso_do_miolo(recado, None)
-    } else {
-        None
-    };
+    let erro = impede.map(|texto| view! { <p class="painel-erro" role="alert">{texto}</p> });
+    let aviso = aviso_do_miolo(recado, None);
     let botoes: Vec<AnyView> = TipoDeMovel::TODOS
         .iter()
         .map(|&tipo| {

@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 use crate::conferidor::sem_comentarios;
 use crate::gcode::Programa;
 use crate::maquina::{
-    ConfigCorte, ConfigGcode, ConfigMaquina, EixoDaMesa, Ferramenta, TipoFerramenta, validar,
+    ConfigCorte, ConfigGcode, ConfigMaquina, EixoDaMesa, Ferramenta, TipoFerramenta,
+    altura_segura_baixa, validar,
 };
 use crate::saida_gcode::{Falha, escrever_e_conferir};
 use crate::trajetoria::{Movimento, Operacao, TipoDeOperacao};
@@ -399,6 +400,8 @@ impl ArquivoDeMaquina {
         let mut erros = Vec::new();
         validar(&self.maquina, &mut erros);
         problemas.extend(erros.iter().map(ToString::to_string));
+        // Piso da altura segura: o arquivo de fora não entra com altura entre zero e 2 mm.
+        problemas.extend(altura_segura_baixa(&self.maquina.mesa).map(|e| e.to_string()));
         let a_mais = problemas.len().saturating_sub(PROBLEMAS_MAXIMO);
         if a_mais > 0 {
             problemas.truncate(PROBLEMAS_MAXIMO);

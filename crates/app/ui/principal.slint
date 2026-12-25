@@ -8,8 +8,8 @@ import {
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
     SeletorDeVista, BotaoModo, BotaoLista,
 } from "estilo.slint";
-import { Exportacao, TelaExportacao, TelaImportarMaquina } from "exportacao.slint";
-export { Exportacao, LinhaExportacao, EdicaoPerfil, NotasDoPerfil, FerramentaDaMaquina, ResumoDaMaquina, ColunaDoPerfil, LinhaDaPrevia } from "exportacao.slint";
+import { Exportacao, TelaExportacao, TelaImportarMaquina, TelaImportarPerfil } from "exportacao.slint";
+export { Exportacao, LinhaExportacao, EdicaoPerfil, NotasDoPerfil, FerramentaDaMaquina, ResumoDaMaquina, ResumoDoPerfil, ColunaDoPerfil, LinhaDaPrevia } from "exportacao.slint";
 import { TelaCaminho, CaminhoUi } from "caminho.slint";
 export { CaminhoUi, PecaCaminhoUi, FerramentaCaminhoUi, MotivoCaminhoUi } from "caminho.slint";
 import { TelaImportacao, TelaArquivoNaoAbre, ImportacaoUi, LinhaImpUi, AchadoSaudeUi } from "importacao.slint";
@@ -370,6 +370,10 @@ export component Janela inherits Window {
     callback elevacao-aplicar-selecionadas();
     callback elevacao-mouse-saiu();
     callback tecla(string, bool, bool);
+    // Soltar uma tecla e a janela perder o foco: a máquina do Ctrl da cópia no Mover (2D-5).
+    callback tecla-solta(string);
+    callback vista-perdeu-o-foco();
+    out property <bool> foco-na-vista: foco.has-focus;
     callback escolher-ferramenta(string);
     callback escolher-vista(int);
     callback alternar-projecao();
@@ -1883,6 +1887,15 @@ export component Janela inherits Window {
                             root.tecla(evento.text, evento.modifiers.control, evento.modifiers.shift);
                             accept
                         }
+                        key-released(evento) => {
+                            root.tecla-solta(evento.text);
+                            accept
+                        }
+                        changed has-focus => {
+                            if (!self.has-focus) {
+                                root.vista-perdeu-o-foco();
+                            }
+                        }
                         toque := TouchArea {
                             mouse-cursor: root.ferramenta-id == "fita" ? MouseCursor.crosshair
                                 : root.ferramenta-id == "orbitar" ? MouseCursor.grab
@@ -2914,6 +2927,7 @@ export component Janela inherits Window {
     if Exportacao.visivel: TelaExportacao { }
     if CaminhoUi.aberta: TelaCaminho { }
     if Exportacao.importando-maquina: TelaImportarMaquina { }
+    if Exportacao.importando-perfil: TelaImportarPerfil { }
 
     // ---- saídas da arquitetura (quantitativos e IFC4; o caderno é direto pelo menu)
     if SaidasArquitetura.aberta: TelaSaidasArquitetura { }

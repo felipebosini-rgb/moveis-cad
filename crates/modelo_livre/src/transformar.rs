@@ -17,11 +17,14 @@ use anyhow::anyhow;
 use glam::{DMat4, DVec2, DVec3};
 use sketchcraft::deadline;
 use sketchcraft::geom;
-use sketchcraft::model::{Edge, Face, Group, Id, Model};
+use sketchcraft::model::{Edge, Face, Group, Id, Model, Vertex};
 
-use crate::alvos::AlvoRef;
+use crate::alvos::{AlvoRef, AlvosLivres};
 use crate::celulas;
-use crate::desenho::MENSAGEM_GRUPO_BLOQUEADO;
+use crate::desenho::{
+    Contexto, ContornoDaCopia, ErroDesenho, MENSAGEM_GRUPO_BLOQUEADO, contexto_dos_pontos,
+    desenhar_formas,
+};
 use crate::seguro::{ErroLivre, ModeloLivre};
 
 /// Aresta mais curta que isto some (B4), e a caixa de poda cresce por isto (B7).
@@ -59,6 +62,8 @@ pub enum ErroTransformar {
     LinhaSolta,
     /// Só linhas soltas (com as pontas) andam, e uma delas encostaria numa face que não anda: no lugar de `Encosta`.
     LinhaNaFace,
+    /// A cópia ficaria exatamente no lugar do original: nenhum ponto anda pela matriz.
+    NoMesmoLugar,
     /// Erro da porta (prazo, sólido aberto, bloqueio, etc.), com a frase do `ErroLivre`.
     Livre(ErroLivre),
 }
@@ -101,6 +106,7 @@ impl fmt::Display for ErroTransformar {
                 f,
                 "Uma linha solta não pode ser movida por cima de uma face. Apague a linha e desenhe de novo no lugar certo. Nada foi alterado."
             ),
+            ErroTransformar::NoMesmoLugar => write!(f, "A cópia ficaria em cima do original."),
             // As mesmas frases do Puxar: a mensagem do núcleo vem em inglês e não se mostra.
             ErroTransformar::Livre(ErroLivre::Operacao(_)) => write!(
                 f,
@@ -129,6 +135,15 @@ pub struct Transformado {
     /// Quantas peças foram para grupo próprio (B9).
     pub separadas: usize,
     /// Os alvos de entrada que ainda existem.
+    pub alvos: Vec<AlvoRef>,
+}
+
+/// O resultado de uma cópia gravada (`copiar`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Copiado {
+    /// Se algo nasceu. Falso só quando o que se copia já existe igual no lugar.
+    pub mudou: bool,
+    /// O que nasceu: as faces novas (sem as arestas delas), as linhas novas e as instâncias novas.
     pub alvos: Vec<AlvoRef>,
 }
 
@@ -741,7 +756,11 @@ fn raiz(pai: &mut [usize], mut x: usize) -> usize {
 }
 
 fn pecas(m: &Model) -> Vec<Peca> {
-    let ids: Vec<Id> = m.faces.keys().copied().collect();
+    pecas_de(m, m.faces.keys().copied().collect())
+}
+
+/// As peças só das faces `ids` (a união pelos vértices comuns é entre elas).
+fn pecas_de(m: &Model, ids: Vec<Id>) -> Vec<Peca> {
     let mut pai: Vec<usize> = (0..ids.len()).collect();
     let mut dono: HashMap<(Option<Id>, Id), usize> = HashMap::new();
     for (i, f) in ids.iter().enumerate() {
@@ -1724,6 +1743,515 @@ pub fn transformar(
     }
 }
 
+/// Copia o que está escolhido, na matriz `t`, e deixa o original onde está. Recusa, nesta ordem, com o modelo igual: nada
+/// escolhido (vértice não conta), grupo bloqueado, matriz inválida, e cópia que cai no mesmo lugar (`NoMesmoLugar`). Tudo
+/// é feito numa cópia do modelo, gravada só no fim pela porta `operar` (sem conferir a cópia contra o resto).
+pub fn copiar(
+    m: &mut ModeloLivre,
+    alvos: &[AlvoRef],
+    t: DMat4,
+    prazo: Option<Duration>,
+) -> Result<Copiado, ErroTransformar> {
+    let modelo = m.modelo();
+    let mut esc = Escolha::de(modelo, alvos);
+    esc.vertices.clear();
+    if esc.vazia() {
+        return Err(ErroTransformar::NadaEscolhido);
+    }
+    let grupos: BTreeSet<Option<Id>> = esc
+        .faces
+        .iter()
+        .filter_map(|f| modelo.faces.get(f).map(|x| x.group))
+        .chain(
+            esc.arestas
+                .iter()
+                .filter_map(|e| modelo.edges.get(e).map(|x| x.group)),
+        )
+        .chain(
+            esc.instancias
+                .iter()
+                .filter_map(|i| modelo.instances.get(i).map(|x| x.parent)),
+        )
+        .collect();
+    if grupos.iter().any(|g| modelo.locked_by(*g).is_some()) {
+        return Err(ErroTransformar::Livre(ErroLivre::Inconsistente(
+            MENSAGEM_GRUPO_BLOQUEADO.to_string(),
+        )));
+    }
+    if !matriz_valida(&t) {
+        return Err(ErroTransformar::MatrizInvalida);
+    }
+    // Algum ponto da escolha tem de andar: os vértices de Vm e, em cada instância, a origem e as pontas dos eixos.
+    let vm = esc.vm(modelo);
+    let mut pontos: Vec<DVec3> = vm
+        .iter()
+        .filter_map(|v| modelo.vertices.get(v).map(|x| x.p))
+        .collect();
+    for i in &esc.instancias {
+        if let Some(inst) = modelo.instances.get(i) {
+            pontos.extend(
+                [DVec3::ZERO, DVec3::X, DVec3::Y, DVec3::Z]
+                    .map(|q| inst.transform.transform_point3(q)),
+            );
+        }
+    }
+    if !pontos
+        .iter()
+        .any(|p| (t.transform_point3(*p) - *p).length() > 1e-9)
+    {
+        return Err(ErroTransformar::NoMesmoLugar);
+    }
+    let rigida = rigida_ou_uniforme(&t);
+    let espelho = determinante3(&t) < 0.0;
+    let pl = Plano { m: modelo, t, vm };
+    let (cheios, planos): (Vec<Peca>, Vec<Peca>) =
+        pecas_de(modelo, esc.faces.iter().copied().collect())
+            .into_iter()
+            .partition(|p| tem_volume(&pl, p));
+    let todas_soltas = arestas_soltas(modelo);
+    let mut volumes: Vec<Volume> = Vec::new();
+    // arestas soltas que algum volume levou (as que um desenho não pode pegar de novo)
+    let mut levadas: BTreeSet<Id> = BTreeSet::new();
+    for p in &cheios {
+        let mut soltas: BTreeSet<Id> = apoiadas(modelo, &todas_soltas, &p.faces)
+            .into_iter()
+            .map(|(e, _)| e)
+            .collect();
+        for e in &todas_soltas {
+            let Some(ed) = modelo.edges.get(e) else {
+                continue;
+            };
+            if esc.arestas.contains(e)
+                && ed.group == p.grupo
+                && p.vertices.contains(&ed.a)
+                && p.vertices.contains(&ed.b)
+            {
+                soltas.insert(*e);
+            }
+        }
+        levadas.extend(soltas.iter().copied());
+        volumes.push(Volume {
+            faces: p.faces.clone(),
+            soltas: soltas.into_iter().collect(),
+            origem: p.grupo,
+        });
+    }
+    // As soltas desenhadas sobre uma face plana escolhida vão com ela, escolhidas ou não, como no volume e como a prévia
+    // mostra: a aresta e a face em que ela se apoia.
+    let faces_planas: Vec<Id> = planos.iter().flat_map(|p| p.faces.clone()).collect();
+    let apoio: BTreeMap<Id, Id> = apoiadas(modelo, &todas_soltas, &faces_planas)
+        .into_iter()
+        .collect();
+    let mut lados: BTreeSet<(Option<Id>, Id, Id)> = BTreeSet::new();
+    for f in &esc.faces {
+        let Some(face) = modelo.faces.get(f) else {
+            continue;
+        };
+        for laco in face.loops() {
+            for i in 0..laco.len() {
+                let (a, b) = (laco[i], laco[(i + 1) % laco.len()]);
+                lados.insert((face.group, a.min(b), a.max(b)));
+            }
+        }
+    }
+    // Arestas que sobram: nem lado de face escolhida, nem levadas por um volume. Uma volta fechada de um mesmo círculo
+    // vira um contorno só; o resto é linha.
+    let candidatas: BTreeSet<Id> = esc.arestas.iter().chain(apoio.keys()).copied().collect();
+    let sozinhas: Vec<Id> = candidatas
+        .into_iter()
+        .filter(|e| {
+            let Some(ed) = modelo.edges.get(e) else {
+                return false;
+            };
+            !levadas.contains(e) && !lados.contains(&(ed.group, ed.a.min(ed.b), ed.a.max(ed.b)))
+        })
+        .collect();
+    let mut por_curva: BTreeMap<(Option<Id>, Id), Vec<Id>> = BTreeMap::new();
+    for e in &sozinhas {
+        let Some(ed) = modelo.edges.get(e) else {
+            continue;
+        };
+        if let Some(curva) = ed.curve {
+            por_curva.entry((ed.group, curva)).or_default().push(*e);
+        }
+    }
+    let mut voltas: Vec<Volta> = Vec::new();
+    for ((grupo, _), arestas) in por_curva {
+        if let Some(pontos) = volta_fechada(modelo, &arestas) {
+            voltas.push(Volta {
+                grupo,
+                arestas,
+                pontos,
+            });
+        }
+    }
+    let em_volta: BTreeSet<Id> = voltas
+        .iter()
+        .flat_map(|v| v.arestas.iter().copied())
+        .collect();
+    let linhas_soltas: Vec<Id> = sozinhas
+        .into_iter()
+        .filter(|e| !em_volta.contains(e))
+        .collect();
+    // Componentes: conjuntos planos, voltas e linhas que se tocam por um vértice comum. Cada um vira um desenho.
+    let (np, nv) = (planos.len(), voltas.len());
+    let n = np + nv + linhas_soltas.len();
+    let mut pai: Vec<usize> = (0..n).collect();
+    let mut dono: HashMap<Id, usize> = HashMap::new();
+    for k in 0..n {
+        let vs: Vec<Id> = if k < np {
+            planos[k].vertices.iter().copied().collect()
+        } else if k < np + nv {
+            voltas[k - np].pontos.clone()
+        } else {
+            match modelo.edges.get(&linhas_soltas[k - np - nv]) {
+                Some(ed) => vec![ed.a, ed.b],
+                None => Vec::new(),
+            }
+        };
+        for v in vs {
+            let o = *dono.entry(v).or_insert(k);
+            let (a, b) = (raiz(&mut pai, o), raiz(&mut pai, k));
+            pai[a] = b;
+        }
+    }
+    // a linha apoiada numa face plana é do desenho dela, mesmo sem vértice comum
+    let plano_da_face: HashMap<Id, usize> = planos
+        .iter()
+        .enumerate()
+        .flat_map(|(k, p)| p.faces.iter().map(move |f| (*f, k)))
+        .collect();
+    for (i, e) in linhas_soltas.iter().enumerate() {
+        if let Some(o) = apoio.get(e).and_then(|f| plano_da_face.get(f)) {
+            let (a, b) = (raiz(&mut pai, *o), raiz(&mut pai, np + nv + i));
+            pai[a] = b;
+        }
+    }
+    // o desenho preso por um vértice a um volume copiado (uma haste no canto da peça) vai para o grupo novo dele
+    let volume_do_vertice: HashMap<Id, usize> = cheios
+        .iter()
+        .enumerate()
+        .flat_map(|(k, p)| p.vertices.iter().map(move |v| (*v, k)))
+        .collect();
+    let mut volume_do_desenho: BTreeMap<usize, usize> = BTreeMap::new();
+    for (v, k) in &dono {
+        if let Some(volume) = volume_do_vertice.get(v) {
+            let r = raiz(&mut pai, *k);
+            let menor = volume_do_desenho.entry(r).or_insert(*volume);
+            *menor = (*menor).min(*volume);
+        }
+    }
+    // a curva de cada aresta, pelo par de vértices: diz se um laço plano inteiro é de uma curva só
+    let curva_de: HashMap<(Id, Id), Option<Id>> = if planos.is_empty() {
+        HashMap::new()
+    } else {
+        modelo
+            .edges
+            .values()
+            .map(|e| ((e.a.min(e.b), e.a.max(e.b)), e.curve))
+            .collect()
+    };
+    // tudo o que se copia anda inteiro, também a linha apoiada, que não está em Vm
+    let novo = |v: Id| t.transform_point3(pl.po(v));
+    let mut desenhos: BTreeMap<usize, Desenho> = BTreeMap::new();
+    for k in 0..n {
+        let r = raiz(&mut pai, k);
+        let d = desenhos.entry(r).or_default();
+        d.volume = volume_do_desenho.get(&r).copied();
+        if k < np {
+            d.origem = planos[k].grupo;
+            for f in &planos[k].faces {
+                let Some(face) = modelo.faces.get(f) else {
+                    continue;
+                };
+                for laco in face.loops() {
+                    let cs: BTreeSet<Option<Id>> = (0..laco.len())
+                        .map(|i| {
+                            let (a, b) = (laco[i], laco[(i + 1) % laco.len()]);
+                            curva_de.get(&(a.min(b), a.max(b))).copied().flatten()
+                        })
+                        .collect();
+                    let curva = rigida && cs.len() == 1 && !cs.contains(&None);
+                    d.contornos.push(ContornoDaCopia {
+                        pontos: laco.iter().map(|v| novo(*v)).collect(),
+                        curva,
+                    });
+                }
+            }
+        } else if k < np + nv {
+            let v = &voltas[k - np];
+            d.origem = v.grupo;
+            d.contornos.push(ContornoDaCopia {
+                pontos: v.pontos.iter().map(|x| novo(*x)).collect(),
+                curva: rigida,
+            });
+        } else {
+            let Some(ed) = modelo.edges.get(&linhas_soltas[k - np - nv]) else {
+                continue;
+            };
+            d.origem = ed.group;
+            d.linhas.push([novo(ed.a), novo(ed.b)]);
+        }
+    }
+    let instancias: Vec<Id> = esc.instancias.iter().copied().collect();
+    let mut c = m.clone();
+    let (mut nasceu, grupos_dos_volumes) = c
+        .operar(prazo, |r| {
+            deadline::poll_now();
+            let mut feitos = Vec::new();
+            let mut grupos = Vec::with_capacity(volumes.len());
+            for v in &volumes {
+                grupos.push(copiar_volume(r, v, t, espelho, rigida, &mut feitos)?);
+            }
+            for i in &instancias {
+                deadline::poll();
+                let Some(mut inst) = r.instances.get(i).cloned() else {
+                    continue;
+                };
+                inst.transform = t * inst.transform;
+                let id = celulas::proximo_id(r)?;
+                r.instances.insert(id, inst);
+                feitos.push(AlvoRef::Instancia(id));
+            }
+            Ok((feitos, grupos))
+        })
+        .map_err(ErroTransformar::Livre)?;
+    let mut mudou = !nasceu.is_empty();
+    if !desenhos.is_empty() {
+        // o grupo de cada desenho sai do modelo que já tem os volumes novos
+        let vivos = AlvosLivres::de_modelo(&c);
+        let mut por_contexto: BTreeMap<Contexto, (Vec<ContornoDaCopia>, Vec<[DVec3; 2]>)> =
+            BTreeMap::new();
+        for d in desenhos.into_values() {
+            let pontos: Vec<DVec3> = d
+                .contornos
+                .iter()
+                .flat_map(|x| x.pontos.iter().copied())
+                .chain(d.linhas.iter().flatten().copied())
+                .collect();
+            let ctx = match d.volume {
+                Some(k) => Some(grupos_dos_volumes[k]),
+                None => contexto_dos_pontos(c.modelo(), &vivos, d.origem, &pontos),
+            };
+            let (contornos, linhas) = por_contexto.entry(ctx).or_default();
+            contornos.extend(d.contornos);
+            linhas.extend(d.linhas);
+        }
+        for (ctx, (contornos, linhas)) in por_contexto {
+            let r =
+                desenhar_formas(&mut c, ctx, &contornos, &linhas, prazo).map_err(|e| match e {
+                    ErroDesenho::Nucleo(e) => ErroTransformar::Livre(e),
+                    _ => ErroTransformar::Colapsa,
+                })?;
+            mudou |= r.mudou;
+            // alvos: faces nascidas com o contorno de fora sobre os lados dos contornos; arestas nascidas com as duas
+            // pontas sobre uma linha
+            let md = c.modelo();
+            let lados_dos_contornos: Vec<[DVec3; 2]> = contornos
+                .iter()
+                .flat_map(|x| {
+                    (0..x.pontos.len())
+                        .map(|i| [x.pontos[i], x.pontos[(i + 1) % x.pontos.len()]])
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let sobre = |q: DVec3| {
+                lados_dos_contornos
+                    .iter()
+                    .any(|l| pt_seg(q, l[0], l[1]) <= EPS)
+            };
+            for f in &r.faces {
+                let Some(face) = md.faces.get(f) else {
+                    continue;
+                };
+                if face.outer.iter().all(|v| sobre(md.vertices[v].p)) {
+                    nasceu.push(AlvoRef::Face(*f));
+                }
+            }
+            for e in &r.arestas {
+                let Some(ed) = md.edges.get(e) else {
+                    continue;
+                };
+                let (a, b) = (md.vertices[&ed.a].p, md.vertices[&ed.b].p);
+                if linhas
+                    .iter()
+                    .any(|l| pt_seg(a, l[0], l[1]) <= EPS && pt_seg(b, l[0], l[1]) <= EPS)
+                {
+                    nasceu.push(AlvoRef::Aresta(*e));
+                }
+            }
+        }
+    }
+    *m = c;
+    Ok(Copiado {
+        mudou,
+        alvos: nasceu,
+    })
+}
+
+/// Um conjunto de desenho a refazer na cópia: os contornos e as linhas (já na posição nova), o grupo de origem e o
+/// volume copiado a que ele está preso por um vértice, se há.
+#[derive(Default)]
+struct Desenho {
+    origem: Option<Id>,
+    volume: Option<usize>,
+    contornos: Vec<ContornoDaCopia>,
+    linhas: Vec<[DVec3; 2]>,
+}
+
+/// Uma volta fechada de arestas de um mesmo círculo escolhido: as arestas e os vértices na ordem da volta.
+struct Volta {
+    grupo: Option<Id>,
+    arestas: Vec<Id>,
+    pontos: Vec<Id>,
+}
+
+/// Os vértices, na ordem, da volta que estas arestas fecham: cada vértice em duas arestas, e uma volta só.
+fn volta_fechada(m: &Model, arestas: &[Id]) -> Option<Vec<Id>> {
+    let mut viz: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+    for e in arestas {
+        let ed = m.edges.get(e)?;
+        viz.entry(ed.a).or_default().push(ed.b);
+        viz.entry(ed.b).or_default().push(ed.a);
+    }
+    if arestas.len() < 3 || viz.values().any(|v| v.len() != 2) {
+        return None;
+    }
+    let inicio = *viz.keys().next()?;
+    let (mut antes, mut aqui, mut volta) = (inicio, viz[&inicio][0], vec![inicio]);
+    while aqui != inicio {
+        volta.push(aqui);
+        let v = &viz[&aqui];
+        let prox = if v[0] == antes { v[1] } else { v[0] };
+        antes = aqui;
+        aqui = prox;
+    }
+    (volta.len() == arestas.len()).then_some(volta)
+}
+
+/// Um conjunto com volume a copiar: as faces escolhidas dele, as arestas soltas que vão junto e o grupo de origem.
+struct Volume {
+    faces: Vec<Id>,
+    soltas: Vec<Id>,
+    origem: Option<Id>,
+}
+
+/// Copia um conjunto com volume para um grupo novo (B9): as faces, as arestas que são lado delas e as soltas que vão
+/// junto, com vértices, arestas e faces novos. Nada é conferido contra o resto do modelo: a cópia pode encostar.
+/// Devolve o grupo novo.
+fn copiar_volume(
+    r: &mut Model,
+    v: &Volume,
+    t: DMat4,
+    espelho: bool,
+    rigida: bool,
+    feitos: &mut Vec<AlvoRef>,
+) -> anyhow::Result<Id> {
+    let grupo_id = celulas::proximo_id(r)?;
+    let grupo = match v.origem.and_then(|g| r.groups.get(&g).cloned()) {
+        Some(origem) => Group {
+            axes: None,
+            ..origem
+        },
+        None => Group {
+            name: "Peça".to_string(),
+            ..Default::default()
+        },
+    };
+    r.groups.insert(grupo_id, grupo);
+    let mut pares: BTreeSet<(Id, Id)> = BTreeSet::new();
+    let mut verts: BTreeSet<Id> = BTreeSet::new();
+    for f in &v.faces {
+        let Some(face) = r.faces.get(f) else {
+            continue;
+        };
+        for laco in face.loops() {
+            for i in 0..laco.len() {
+                let (a, b) = (laco[i], laco[(i + 1) % laco.len()]);
+                pares.insert((a.min(b), a.max(b)));
+                verts.insert(a);
+                verts.insert(b);
+            }
+        }
+    }
+    let soltas: BTreeSet<Id> = v.soltas.iter().copied().collect();
+    let arestas: Vec<Edge> = r
+        .edges
+        .iter()
+        .filter(|(id, e)| {
+            soltas.contains(id)
+                || (e.group == v.origem && pares.contains(&(e.a.min(e.b), e.a.max(e.b))))
+        })
+        .map(|(_, e)| e.clone())
+        .collect();
+    for e in &arestas {
+        verts.insert(e.a);
+        verts.insert(e.b);
+    }
+    let mut mapa: HashMap<Id, Id> = HashMap::new();
+    for antigo in &verts {
+        let p = t.transform_point3(
+            r.vertices
+                .get(antigo)
+                .ok_or_else(|| anyhow!("vértice sumiu da cópia"))?
+                .p,
+        );
+        let id = celulas::proximo_id(r)?;
+        r.vertices.insert(
+            id,
+            Vertex {
+                p,
+                group: Some(grupo_id),
+            },
+        );
+        mapa.insert(*antigo, id);
+    }
+    // uma curva nova por curva de origem; sem curva se a matriz não é translação, giro ou escala uniforme (B10)
+    let mut curvas: HashMap<Id, Id> = HashMap::new();
+    for e in arestas {
+        let curve = match e.curve {
+            Some(antiga) if rigida => match curvas.get(&antiga) {
+                Some(nova) => Some(*nova),
+                None => {
+                    let nova = celulas::proximo_id(r)?;
+                    curvas.insert(antiga, nova);
+                    Some(nova)
+                }
+            },
+            _ => None,
+        };
+        let id = celulas::proximo_id(r)?;
+        r.edges.insert(
+            id,
+            Edge {
+                a: mapa[&e.a],
+                b: mapa[&e.b],
+                group: Some(grupo_id),
+                curve,
+                ..e
+            },
+        );
+    }
+    for f in &v.faces {
+        deadline::poll();
+        let Some(original) = r.faces.get(f) else {
+            continue;
+        };
+        let mut face = original.clone();
+        for x in face.outer.iter_mut().chain(face.holes.iter_mut().flatten()) {
+            *x = mapa[&*x];
+        }
+        face.group = Some(grupo_id);
+        if espelho {
+            face.reverse();
+        }
+        let id = celulas::proximo_id(r)?;
+        r.faces.insert(id, face);
+        feitos.push(AlvoRef::Face(id));
+    }
+    Ok(grupo_id)
+}
+
 /// Os segmentos que a tela desenha antes do clique: as arestas inteiras e esticadas, com a posição antiga de cada ponta
 /// e a marca de quais andam. Para instância, as 12 arestas da caixa dela (ver B12).
 pub fn previa(m: &ModeloLivre, alvos: &[AlvoRef]) -> Previa {
@@ -1745,7 +2273,58 @@ pub fn previa(m: &ModeloLivre, alvos: &[AlvoRef]) -> Previa {
             segmentos.push(([pl.po(e.a), pl.po(e.b)], [pl.anda(e.a), pl.anda(e.b)]));
         }
     }
-    let mut do_resumo: Vec<DVec3> = vm.iter().map(|v| pl.po(*v)).collect();
+    fechar_previa(
+        modelo,
+        &esc,
+        segmentos,
+        vm.iter().map(|v| pl.po(*v)).collect(),
+    )
+}
+
+/// A prévia de uma cópia (`copiar`): só o que nasce. São as arestas das faces escolhidas, as arestas escolhidas e as
+/// linhas desenhadas sobre essas faces, todas com as duas pontas marcadas. Uma aresta que só liga dois pontos escolhidos
+/// (as verticais, com o topo e a base de uma caixa escolhidos) não entra, porque não é copiada.
+pub fn previa_da_copia(m: &ModeloLivre, alvos: &[AlvoRef]) -> Previa {
+    let modelo = m.modelo();
+    let mut esc = Escolha::de(modelo, alvos);
+    esc.vertices.clear();
+    let faces: Vec<Id> = esc.faces.iter().copied().collect();
+    let sobre: BTreeSet<Id> = apoiadas(modelo, &arestas_soltas(modelo), &faces)
+        .into_iter()
+        .map(|(e, _)| e)
+        .collect();
+    let mut lados: BTreeSet<(Option<Id>, Id, Id)> = BTreeSet::new();
+    for face in faces.iter().filter_map(|f| modelo.faces.get(f)) {
+        for laco in face.loops() {
+            for i in 0..laco.len() {
+                let (a, b) = (laco[i], laco[(i + 1) % laco.len()]);
+                lados.insert((face.group, a.min(b), a.max(b)));
+            }
+        }
+    }
+    let ponto = |v: Id| modelo.vertices.get(&v).map_or(DVec3::ZERO, |x| x.p);
+    let segmentos: Vec<([DVec3; 2], [bool; 2])> = modelo
+        .edges
+        .iter()
+        .filter(|(id, e)| {
+            !e.soft
+                && (esc.arestas.contains(id)
+                    || sobre.contains(id)
+                    || lados.contains(&(e.group, e.a.min(e.b), e.a.max(e.b))))
+        })
+        .map(|(_, e)| ([ponto(e.a), ponto(e.b)], [true, true]))
+        .collect();
+    let pontos = segmentos.iter().flat_map(|(s, _)| *s).collect();
+    fechar_previa(modelo, &esc, segmentos, pontos)
+}
+
+/// Junta aos segmentos as caixas das instâncias escolhidas e, acima do limite, troca tudo pela caixa envolvente.
+fn fechar_previa(
+    modelo: &Model,
+    esc: &Escolha,
+    mut segmentos: Vec<([DVec3; 2], [bool; 2])>,
+    mut do_resumo: Vec<DVec3>,
+) -> Previa {
     for i in &esc.instancias {
         let Some(inst) = modelo.instances.get(i) else {
             continue;

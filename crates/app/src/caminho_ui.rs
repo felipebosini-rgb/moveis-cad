@@ -1424,6 +1424,64 @@ mod testes {
         assentar(app);
     }
 
+    /// 2D-5, passo 14: o Ctrl chega à vista como tecla apertada e como tecla solta, nessa ordem, e a janela
+    /// que perde o foco avisa a vista (a máquina do Ctrl trata a perda de foco como soltura).
+    #[test]
+    fn o_ctrl_chega_a_vista_e_a_perda_de_foco_avisa() {
+        use slint::platform::{Key, WindowEvent};
+        use std::cell::RefCell;
+
+        slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+            .expect("plataforma de teste");
+        let app = Janela::new().expect("janela de teste");
+        app.window()
+            .set_size(slint::LogicalSize::new(1366.0, 768.0));
+        app.show().expect("mostra");
+        // A aba 3D (1) leva o foco à vista; a planta (0) o levaria à linha de comando.
+        app.set_aba_ativa(1);
+        app.invoke_focar_vista();
+        assentar(&app);
+        assert!(app.get_foco_na_vista(), "a vista não ganhou o foco");
+
+        let eventos: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        {
+            let eventos = eventos.clone();
+            app.on_tecla(move |texto, _, _| eventos.borrow_mut().push(format!("aperta {texto}")));
+        }
+        {
+            let eventos = eventos.clone();
+            app.on_tecla_solta(move |texto| eventos.borrow_mut().push(format!("solta {texto}")));
+        }
+        let perdeu = Rc::new(std::cell::Cell::new(0));
+        {
+            let perdeu = perdeu.clone();
+            app.on_vista_perdeu_o_foco(move || perdeu.set(perdeu.get() + 1));
+        }
+
+        let ctrl = char::from(Key::Control).to_string();
+        assert_eq!(ctrl, "\u{11}");
+        app.window().dispatch_event(WindowEvent::KeyPressed {
+            text: ctrl.clone().into(),
+        });
+        app.window().dispatch_event(WindowEvent::KeyReleased {
+            text: ctrl.clone().into(),
+        });
+        assentar(&app);
+        assert_eq!(
+            *eventos.borrow(),
+            vec![format!("aperta {ctrl}"), format!("solta {ctrl}")]
+        );
+        assert_eq!(perdeu.get(), 0, "sem perder o foco, nada avisa");
+
+        app.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        app.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(false));
+        assentar(&app);
+        assert!(!app.get_foco_na_vista(), "a janela perdeu o foco");
+        assert_eq!(perdeu.get(), 1, "a perda de foco avisa a vista uma vez");
+    }
+
     #[test]
     fn com_a_janela_aberta_o_teclado_e_a_roda_sao_so_dela() {
         use crate::Exportacao;

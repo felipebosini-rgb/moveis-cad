@@ -11,6 +11,7 @@ use modelo::{
     Transformacao, Uuid, Viga,
 };
 
+use super::geom::TOLERANCIA_MM;
 use crate::opcoes::{Opcoes, PROFUNDIDADE_MAXIMA_REFERENCIAS};
 
 /// Pontos de uma polilinha de contorno (cômodo, cobertura, perfil): o teto do modelo.
@@ -373,26 +374,80 @@ pub struct ReferenciaLida {
     pub agregador_nativo: Option<AgregadorNativo>,
 }
 
-/// Uma parede nativa cuja ponta em degrau foi simplificada: ela entrou reta até o ponto mais distante
-/// (`OpcoesDoRevit::aceitar_pontas_em_degrau`). Os tamanhos são o que a simplificação pode ter acrescentado
-/// ao comprimento de uma camada, em mm.
+/// Degrau, em mm, acima do qual [`ParedeSimplificada::tem_degrau_grande`] responde que sim.
+pub const DEGRAU_GRANDE_MM: f64 = 300.0;
+
+/// A forma de uma ponta da parede no contorno do arquivo.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PontaDaParede {
+    /// Reta e perpendicular às faces: entrou como está.
+    Reta,
+    /// Em degrau, com o tamanho dele em mm: do ponto mais distante até onde a espessura é cheia. A parede
+    /// entrou reta até o ponto mais distante, então é o máximo que uma camada pode ter ganhado ali.
+    Degrau(f64),
+    /// Uma linha só, inclinada: a parede entrou reta até o meio dela, como em
+    /// `OpcoesConversao::aceitar_pontas_em_angulo`.
+    CorteObliquo,
+}
+
+impl PontaDaParede {
+    /// Tamanho do degrau, em mm. Zero na ponta reta e no corte oblíquo.
+    pub fn degrau_mm(self) -> f64 {
+        match self {
+            Self::Degrau(tamanho) => tamanho,
+            Self::Reta | Self::CorteObliquo => 0.0,
+        }
+    }
+}
+
+impl fmt::Display for PontaDaParede {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Reta => f.write_str("ponta reta"),
+            Self::Degrau(tamanho) => write!(f, "degrau de {tamanho:.0} mm"),
+            Self::CorteObliquo => f.write_str("corte oblíquo"),
+        }
+    }
+}
+
+/// Uma parede nativa em que ao menos uma ponta em degrau foi simplificada
+/// (`OpcoesDoRevit::aceitar_pontas_em_degrau`). A conversão não marca nada: os três métodos de condição são
+/// para quem decide o que conferir (números em `docs/leitor-ifc-conversao.md`, "O que conferir").
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParedeSimplificada {
     /// A parede, em `Conversao::paredes`.
     pub parede: Id<Parede>,
     /// GlobalId da parede, como está no arquivo.
     pub global_id: String,
-    /// Degrau na ponta do início da parede: do ponto mais distante até onde a espessura é cheia. Zero se
-    /// essa ponta é reta ou um corte oblíquo simples (que segue a regra do meio da ponta).
-    pub degrau_no_inicio_mm: f64,
-    /// Degrau na ponta do fim da parede.
-    pub degrau_no_fim_mm: f64,
+    /// A ponta do início da parede.
+    pub inicio: PontaDaParede,
+    /// A ponta do fim da parede.
+    pub fim: PontaDaParede,
+    /// Comprimento, no arquivo, do trecho entre as duas pontas em que a parede tem a espessura cheia, em mm.
+    pub trecho_cheio_mm: f64,
+    /// Espessura da parede, em mm.
+    pub espessura_mm: f64,
 }
 
 impl ParedeSimplificada {
     /// O maior dos dois degraus, em mm.
     pub fn maior_degrau_mm(&self) -> f64 {
-        self.degrau_no_inicio_mm.max(self.degrau_no_fim_mm)
+        self.inicio.degrau_mm().max(self.fim.degrau_mm())
+    }
+
+    /// Uma ponta tem degrau e a outra é um corte oblíquo, que entrou só até o meio.
+    pub fn tem_degrau_e_corte_obliquo(&self) -> bool {
+        [self.inicio, self.fim].contains(&PontaDaParede::CorteObliquo)
+    }
+
+    /// O trecho de espessura cheia é mais curto que a espessura: quase toda a parede é ponta.
+    pub fn trecho_cheio_menor_que_a_espessura(&self) -> bool {
+        self.trecho_cheio_mm < self.espessura_mm - TOLERANCIA_MM
+    }
+
+    /// Algum degrau passa de [`DEGRAU_GRANDE_MM`].
+    pub fn tem_degrau_grande(&self) -> bool {
+        self.maior_degrau_mm() > DEGRAU_GRANDE_MM + TOLERANCIA_MM
     }
 }
 

@@ -40,10 +40,10 @@ mod tipos;
 pub use geom::Deslocamento;
 pub use reimportacao::{Comparacao, TipoObjeto};
 pub use tipos::{
-    ABERTURAS_MAXIMAS_POR_PAREDE, AvisoIfc, Contagem, Conversao, ErroAplicacao, MotivoReferencia,
-    OpcoesConversao, OpcoesDoRevit, PE_DIREITO_DO_ULTIMO_NIVEL_MM, PONTOS_MAXIMOS_POLILINHA,
-    ParedeSimplificada, PendenteDeReferencia, ReferenciaLida, RelatorioConversao, ResumoAplicacao,
-    TEMPO_MAXIMO_CONVERSAO,
+    ABERTURAS_MAXIMAS_POR_PAREDE, AvisoIfc, Contagem, Conversao, DEGRAU_GRANDE_MM, ErroAplicacao,
+    MotivoReferencia, OpcoesConversao, OpcoesDoRevit, PE_DIREITO_DO_ULTIMO_NIVEL_MM,
+    PONTOS_MAXIMOS_POLILINHA, ParedeSimplificada, PendenteDeReferencia, PontaDaParede,
+    ReferenciaLida, RelatorioConversao, ResumoAplicacao, TEMPO_MAXIMO_CONVERSAO,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

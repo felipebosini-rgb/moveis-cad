@@ -13,7 +13,7 @@ use modelo::{PontoPlanta, poligono_simples};
 
 use super::forma::{ANGULO_MAXIMO_DA_PONTA_GRAUS, Retangulo, retangulo_de_pontas_em_angulo};
 use super::geom::{TOLERANCIA_MM, proximo};
-use super::tipos::MotivoReferencia;
+use super::tipos::{MotivoReferencia, PontaDaParede};
 
 /// Pontos do contorno de uma parede (sem os repetidos) até os quais ele é analisado. Conferir que o
 /// contorno não se cruza custa o quadrado dos pontos, e a conversão não para no meio de uma parede. O
@@ -28,10 +28,17 @@ pub(super) struct PontasLidas {
     pub retangulo: Retangulo,
     /// Alguma ponta é um corte oblíquo simples: o eixo é o da linha do meio.
     pub em_angulo: bool,
-    /// Tamanho do degrau na ponta de menor X e na de maior X, em mm: do ponto mais distante da ponta até
-    /// onde a parede tem a espessura cheia. Zero na ponta reta e no corte oblíquo simples. `None` se
-    /// nenhuma ponta foi simplificada.
-    pub degraus: Option<[f64; 2]>,
+    /// `None` se nenhuma ponta tem degrau.
+    pub simplificada: Option<PontasSimplificadas>,
+}
+
+/// As pontas de uma parede em que ao menos uma tem degrau.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct PontasSimplificadas {
+    /// A ponta de menor X e a de maior X.
+    pub pontas: [PontaDaParede; 2],
+    /// Comprimento do trecho entre as duas pontas em que a parede tem a espessura cheia, em mm.
+    pub trecho_cheio: f64,
 }
 
 /// Uma ponta do contorno, de uma face à outra.
@@ -40,6 +47,8 @@ struct Ponta {
     fora: f64,
     /// Onde a espessura cheia começa.
     dentro: f64,
+    /// X em que a ponta encontra cada face: a de menor Y e a de maior Y.
+    nas_faces: [f64; 2],
     /// Os dois cantos, se a ponta é uma linha só de uma face à outra.
     cantos: Option<([f64; 3], [f64; 3])>,
 }
@@ -85,40 +94,56 @@ pub(super) fn ler_pontas(contorno: &[[f64; 3]]) -> Result<PontasLidas, MotivoRef
                     y1,
                 },
                 em_angulo: false,
-                degraus: None,
+                simplificada: None,
             });
         }
         return retangulo_de_pontas_em_angulo(&[a, b, c, d])
             .map(|retangulo| PontasLidas {
                 retangulo,
                 em_angulo: true,
-                degraus: None,
+                simplificada: None,
             })
             .ok_or(MotivoReferencia::PerfilNaoRetangular);
     }
     // Sem um trecho do meio com a espessura cheia, não há parede reta a que o degrau pertença.
-    if direita.dentro - esquerda.dentro <= TOLERANCIA_MM {
+    let trecho_cheio = direita.dentro - esquerda.dentro;
+    if trecho_cheio <= TOLERANCIA_MM {
         return Err(MotivoReferencia::RecorteForaDasPontas);
     }
     let limite_do_corte = espessura * ANGULO_MAXIMO_DA_PONTA_GRAUS.to_radians().tan();
-    // Fim da parede naquela ponta, tamanho do degrau e se é corte oblíquo simples.
-    let ler = |p: &Ponta| -> Result<(f64, f64, bool), MotivoReferencia> {
+    // Fim da parede naquela ponta e a forma dela.
+    let ler = |p: &Ponta| -> Result<(f64, PontaDaParede), MotivoReferencia> {
         let tamanho = (p.fora - p.dentro).abs();
         if tamanho <= TOLERANCIA_MM {
-            return Ok((p.fora, 0.0, false));
+            return Ok((p.fora, PontaDaParede::Reta));
         }
         match p.cantos {
-            Some(_) if tamanho <= limite_do_corte => Ok(((p.fora + p.dentro) / 2.0, 0.0, true)),
+            Some(_) if tamanho <= limite_do_corte => {
+                Ok(((p.fora + p.dentro) / 2.0, PontaDaParede::CorteObliquo))
+            }
             Some(_) => Err(MotivoReferencia::PerfilNaoRetangular),
-            None if tamanho <= espessura + TOLERANCIA_MM => Ok((p.fora, tamanho, false)),
+            None if tamanho <= espessura + TOLERANCIA_MM => {
+                Ok((p.fora, PontaDaParede::Degrau(tamanho)))
+            }
             None => Err(MotivoReferencia::DegrauMaiorQueAEspessura),
         }
     };
+    // Com um corte oblíquo, vale também a regra do trapézio: cada face tem pelo menos a espessura. O
+    // comprimento não precisa de conta própria, porque nunca é menor que a média das duas faces.
+    let face_curta = (0..2).any(|f| direita.nas_faces[f] - esquerda.nas_faces[f] < espessura);
     match (ler(&esquerda), ler(&direita)) {
-        (Ok((x0, inicio, corte_a)), Ok((x1, fim, corte_b))) => Ok(PontasLidas {
+        (Ok((_, inicio)), Ok((_, fim)))
+            if face_curta && [inicio, fim].contains(&PontaDaParede::CorteObliquo) =>
+        {
+            Err(MotivoReferencia::PerfilNaoRetangular)
+        }
+        (Ok((x0, inicio)), Ok((x1, fim))) => Ok(PontasLidas {
             retangulo: Retangulo { x0, x1, y0, y1 },
-            em_angulo: corte_a || corte_b,
-            degraus: Some([inicio, fim]),
+            em_angulo: [inicio, fim].contains(&PontaDaParede::CorteObliquo),
+            simplificada: Some(PontasSimplificadas {
+                pontas: [inicio, fim],
+                trecho_cheio,
+            }),
         }),
         // Passa da espessura dos dois lados: a espessura cheia é só um ressalto no meio da parede.
         (
@@ -219,6 +244,11 @@ fn ponta(
     Ok(Ponta {
         fora,
         dentro,
+        nas_faces: if sobe > 0.0 {
+            [a[0], b[0]]
+        } else {
+            [b[0], a[0]]
+        },
         cantos: em_linha.then_some((a, b)),
     })
 }
@@ -227,6 +257,7 @@ fn ponta(
 mod testes {
     use super::*;
     use MotivoReferencia::*;
+    use PontaDaParede::*;
 
     fn ler(pontos: &[(f64, f64)]) -> Result<PontasLidas, MotivoReferencia> {
         let pontos: Vec<[f64; 3]> = pontos.iter().map(|&(x, y)| [x, y, 0.0]).collect();
@@ -253,7 +284,10 @@ mod testes {
     fn aceita(pontos: &[(f64, f64)]) -> (f64, f64, Option<[f64; 2]>) {
         let p = ler(pontos).expect("aceita");
         assert_eq!((p.retangulo.y0, p.retangulo.y1), (0.0, 200.0));
-        (p.retangulo.x0, p.retangulo.x1, p.degraus)
+        let degraus = p
+            .simplificada
+            .map(|s| s.pontas.map(PontaDaParede::degrau_mm));
+        (p.retangulo.x0, p.retangulo.x1, degraus)
     }
 
     /// Parede de 0 a 3.000 mm com a camada de baixo (50 mm) `degrau` mais curta no fim.
@@ -475,7 +509,7 @@ mod testes {
             (200.0, 200.0),
         ];
         let p = ler(&trapezio).expect("trapézio");
-        assert!(p.em_angulo && p.degraus.is_none());
+        assert!(p.em_angulo && p.simplificada.is_none());
         assert_eq!((p.retangulo.x0, p.retangulo.x1), (100.0, 2900.0));
         // Uma ponta de cada: o corte vai até o meio dele, o degrau até o ponto mais distante.
         let mista = |corte: f64| {
@@ -491,12 +525,78 @@ mod testes {
         let p = ler(&mista(300.0)).expect("mista");
         assert!(p.em_angulo);
         assert_eq!((p.retangulo.x0, p.retangulo.x1), (150.0, 3000.0));
-        assert_eq!(p.degraus, Some([0.0, 120.0]));
+        let pontas = [CorteObliquo, Degrau(120.0)];
+        let trecho_cheio = 2580.0; // De 300 a 2.880.
+        assert_eq!(
+            p.simplificada,
+            Some(PontasSimplificadas {
+                pontas,
+                trecho_cheio
+            })
+        );
         // Acima de 60° com a normal (346 mm), como no trapézio.
         assert_eq!(ler(&mista(347.0)), Err(PerfilNaoRetangular));
+        // Cada face com pelo menos uma espessura, como no trapézio.
+        let curta = |fim_da_face: f64| {
+            [
+                (0.0, 0.0),
+                (fim_da_face, 0.0),
+                (fim_da_face, 50.0),
+                (390.0, 50.0),
+                (390.0, 200.0),
+                (100.0, 200.0),
+            ]
+        };
+        assert_eq!(aceita(&curta(200.0)), (50.0, 390.0, Some([0.0, 190.0])));
+        assert_eq!(ler(&curta(199.8)), Err(PerfilNaoRetangular));
+        let curta_em_cima = |comeco_da_face: f64| {
+            [
+                (0.0, 0.0),
+                (340.0, 0.0),
+                (340.0, 50.0),
+                (400.0, 50.0),
+                (400.0, 200.0),
+                (comeco_da_face, 200.0),
+            ]
+        };
+        let (x0, x1, _) = aceita(&curta_em_cima(200.0));
+        assert_eq!((x0, x1), (100.0, 400.0));
+        assert_eq!(ler(&curta_em_cima(200.2)), Err(PerfilNaoRetangular));
         // Dois cortes paralelos sem trecho cheio nenhum: também é da regra do trapézio.
         let faixa = [(0.0, 0.0), (300.0, 0.0), (610.0, 200.0), (310.0, 200.0)];
         assert_eq!(ler(&faixa), Err(PerfilNaoRetangular));
+    }
+
+    /// Decisão registrada em `docs/leitor-ifc-conversao.md`: a ponta arredondada (facetada) e a em bico são
+    /// degrau como os outros, e a parede vai reta até o ponto mais distante.
+    #[test]
+    fn ponta_arredondada_ou_em_bico_entra_como_degrau() {
+        // Meia-volta de raio 100 mm em 16 segmentos.
+        let mut redonda = vec![(0.0, 200.0), (0.0, 0.0)];
+        for k in 0..=16 {
+            let a = (f64::from(k) / 16.0 - 0.5) * std::f64::consts::PI;
+            redonda.push((2900.0 + 100.0 * a.cos(), 100.0 + 100.0 * a.sin()));
+        }
+        let p = ler(&redonda).expect("redonda");
+        assert!((p.retangulo.x1 - 3000.0).abs() < 1e-9 && !p.em_angulo);
+        let s = p.simplificada.expect("simplificada");
+        assert_eq!(s.pontas[0], Reta);
+        assert!((s.pontas[1].degrau_mm() - 100.0).abs() < 1e-9, "{s:?}");
+        assert!((s.trecho_cheio - 2900.0).abs() < 1e-9);
+
+        let bico = |x: f64| {
+            [
+                (0.0, 0.0),
+                (2900.0, 0.0),
+                (x, 100.0),
+                (2900.0, 200.0),
+                (0.0, 200.0),
+            ]
+        };
+        assert_eq!(aceita(&bico(3000.0)), (0.0, 3000.0, Some([0.0, 100.0])));
+        // Vale o mesmo limite de uma espessura.
+        assert_eq!(aceita(&bico(3100.0)), (0.0, 3100.0, Some([0.0, 200.0])));
+        assert_eq!(ler(&bico(3100.2)), Err(DegrauMaiorQueAEspessura));
     }
 
     #[test]

@@ -8,8 +8,11 @@ use comum::eixo::{
     Folha, ParedeTeste, Uso, VaoTeste, avisos, cantos, comprimento, converter_com, guid_da_parede,
     ifc_de_paredes, mesma_conversao, perto, trocar, unica,
 };
-use comum::{aplicar_em_memoria, arquivos_publicos};
-use leitor_ifc::{Conversao, MotivoReferencia, OpcoesConversao, OpcoesDoRevit};
+use comum::{aplicar_em_memoria, arquivos_publicos, opcoes};
+use leitor_ifc::{
+    Conversao, DEGRAU_GRANDE_MM, MotivoReferencia, OpcoesConversao, OpcoesDoRevit, PontaDaParede,
+    converter_bytes,
+};
 use modelo::{LadoReferencia, Parede, PontoPlanta, Projeto, TipoAbertura};
 
 fn ligada(paredes: &[ParedeTeste]) -> Conversao {
@@ -85,8 +88,11 @@ fn entra_reta_ate_o_ponto_mais_distante_com_o_degrau_de_cada_ponta() {
     };
     assert_eq!(s.parede, c.paredes[0].0);
     assert_eq!(s.global_id, guid_da_parede(0));
-    assert!(perto(s.degrau_no_inicio_mm, 60.0) && perto(s.degrau_no_fim_mm, 150.0));
+    assert!(perto(s.inicio.degrau_mm(), 60.0) && perto(s.fim.degrau_mm(), 150.0));
     assert!(perto(s.maior_degrau_mm(), 150.0));
+    assert!(perto(s.trecho_cheio_mm, 2790.0) && perto(s.espessura_mm, 200.0));
+    assert!(!s.tem_degrau_e_corte_obliquo());
+    assert!(!s.trecho_cheio_menor_que_a_espessura() && !s.tem_degrau_grande());
 
     let a: Vec<_> = c.avisos.iter().filter(|a| a.codigo == "IR030").collect();
     assert_eq!(a.len(), 1);
@@ -96,6 +102,158 @@ fn entra_reta_ate_o_ponto_mais_distante_com_o_degrau_de_cada_ponta() {
         "{}",
         a[0].texto
     );
+}
+
+/// Início em corte oblíquo de 45°, fim com a camada de baixo 120 mm mais curta, faces em y = 0 e y = 200. A
+/// linha X do placement é a face de baixo.
+fn mista() -> ParedeTeste {
+    com_contorno(
+        &[
+            (0.0, 0.0),
+            (2880.0, 0.0),
+            (2880.0, 50.0),
+            (3000.0, 50.0),
+            (3000.0, 200.0),
+            (200.0, 200.0),
+        ],
+        "AXIS2",
+    )
+}
+
+/// O corte oblíquo leva o eixo para a linha do meio, mesmo com o placement na face; as faces ficam.
+#[test]
+fn corte_obliquo_de_um_lado_e_degrau_do_outro() {
+    let porta = Folha::Porta("SINGLE_SWING_LEFT", 0.0);
+    let mut teste = mista().com_vao(vao(1500.0, 800.0, (-50.0, 250.0), porta));
+    // O `Axis` do Revit na linha do placement, que é uma face.
+    teste.axis = Some([(0.0, 0.0), (2900.0, 0.0)]);
+    let c = ligada(std::slice::from_ref(&teste));
+    let p = unica(&c);
+    assert_eq!(p.lado_referencia, LadoReferencia::Centro);
+    // O corte vai até o meio dele (100), o degrau até o ponto mais distante (3.000).
+    assert!(perto(p.inicio.x, 100.0) && perto(p.fim.x, 3000.0), "{p:?}");
+    assert!(perto(p.inicio.y, 100.0) && perto(p.fim.y, 100.0), "{p:?}");
+    let ys: Vec<f64> = cantos(p).iter().map(|c| c[1]).collect();
+    assert!(ys.iter().all(|y| perto(*y, 0.0) || perto(*y, 200.0)));
+    assert!(perto(p.espessura, 200.0));
+
+    // A porta vai de 1.100 a 1.900 no arquivo: a posição conta do início da parede, que é 100.
+    assert_eq!(c.aberturas.len(), 1, "{:?}", c.avisos);
+    let a = &c.aberturas[0].1;
+    assert_eq!(a.tipo, TipoAbertura::Porta);
+    assert!(perto(a.posicao, 1000.0) && perto(a.largura, 800.0), "{a:?}");
+
+    let s = &c.paredes_simplificadas[0];
+    assert_eq!(s.inicio, PontaDaParede::CorteObliquo);
+    assert!(matches!(s.fim, PontaDaParede::Degrau(d) if perto(d, 120.0)));
+    assert!(s.tem_degrau_e_corte_obliquo() && perto(s.trecho_cheio_mm, 2680.0));
+    let a: Vec<_> = c.avisos.iter().filter(|a| a.codigo == "IR030").collect();
+    assert_eq!(a.len(), 1);
+    assert!(
+        a[0].texto
+            .contains("corte oblíquo no início e degrau de 120 mm no fim"),
+        "{}",
+        a[0].texto
+    );
+
+    // O `Axis` numa face ou na linha do meio confere; fora delas, sai o aviso.
+    for (y, esperado) in [(0.0, 0), (100.0, 0), (200.0, 0), (50.0, 1), (-30.0, 1)] {
+        teste.axis = Some([(0.0, y), (2900.0, y)]);
+        let c = ligada(std::slice::from_ref(&teste));
+        assert_eq!(avisos(&c, "IR005"), esperado, "Axis em y = {y}");
+    }
+}
+
+/// As três condições que quem mostra a parede usa para marcar "a conferir", no limite de cada uma.
+#[test]
+fn cada_condicao_a_conferir_tem_o_seu_metodo() {
+    // Faces em y = 0 e y = `e`; a camada de baixo termina `degrau` antes do fim.
+    let ler = |l: f64, e: f64, degrau: f64| {
+        let contorno = [
+            (0.0, 0.0),
+            (l - degrau, 0.0),
+            (l - degrau, 50.0),
+            (l, 50.0),
+            (l, e),
+            (0.0, e),
+        ];
+        let c = ligada(&[com_contorno(&contorno, "AXIS2")]);
+        let s = c.paredes_simplificadas[0].clone();
+        assert!(!s.tem_degrau_e_corte_obliquo());
+        assert!(perto(s.trecho_cheio_mm, l - degrau) && perto(s.espessura_mm, e));
+        (
+            s.trecho_cheio_menor_que_a_espessura(),
+            s.tem_degrau_grande(),
+        )
+    };
+    assert_eq!(DEGRAU_GRANDE_MM, 300.0);
+    // Trecho cheio de uma espessura exata, e 1 mm menos.
+    assert_eq!(ler(300.0, 200.0, 100.0), (false, false));
+    assert_eq!(ler(299.0, 200.0, 100.0), (true, false));
+    // Degrau de 300 mm exatos, e 1 mm mais.
+    assert_eq!(ler(3000.0, 400.0, 300.0), (false, false));
+    assert_eq!(ler(3000.0, 400.0, 301.0), (false, true));
+}
+
+/// Com `aceitar_pontas_em_angulo` desligada, a opção do degrau não traz o corte oblíquo de volta.
+#[test]
+fn sem_pontas_em_angulo_o_corte_obliquo_continua_referencia() {
+    let converter = |teste: ParedeTeste| {
+        let oc = OpcoesConversao {
+            leituras_simultaneas_maximas: usize::MAX,
+            aceitar_pontas_em_angulo: false,
+            revit: OpcoesDoRevit::ligadas(),
+            ..OpcoesConversao::default()
+        };
+        converter_bytes(ifc_de_paredes(&[teste]), &opcoes(false), &oc).expect("converter")
+    };
+    let trapezio = [(0.0, 0.0), (3000.0, 0.0), (2800.0, 200.0), (200.0, 200.0)];
+    // O mesmo, com um ponto no meio de uma ponta: passa pela leitura do degrau.
+    let com_ponto_a_mais = [
+        (0.0, 0.0),
+        (3000.0, 0.0),
+        (2900.0, 100.0),
+        (2800.0, 200.0),
+        (200.0, 200.0),
+    ];
+    for (caso, teste) in [
+        ("mista", mista()),
+        ("trapézio", com_contorno(&trapezio, "AXIS2")),
+        (
+            "trapézio de cinco pontos",
+            com_contorno(&com_ponto_a_mais, "AXIS2"),
+        ),
+    ] {
+        assert_eq!(
+            ligada(std::slice::from_ref(&teste)).paredes.len(),
+            1,
+            "{caso}"
+        );
+        let c = converter(teste);
+        assert!(c.paredes.is_empty(), "{caso}");
+        assert!(c.paredes_simplificadas.is_empty(), "{caso}");
+        assert_eq!(
+            motivos(&c),
+            [MotivoReferencia::PerfilNaoRetangular],
+            "{caso}"
+        );
+        assert_eq!(avisos(&c, "IR030"), 0, "{caso}");
+    }
+    // O degrau sem corte oblíquo não depende dela.
+    assert_eq!(converter(em_degrau()).paredes_simplificadas.len(), 1);
+}
+
+/// Retângulo girado dentro do placement: a opção não troca o motivo, que diz melhor o que houve.
+#[test]
+fn retangulo_girado_no_placement_mantem_o_motivo() {
+    let (s, c) = 10f64.to_radians().sin_cos();
+    let girado = [(0.0, 0.0), (3000.0, 0.0), (3000.0, 200.0), (0.0, 200.0)]
+        .map(|(x, y)| (x * c - y * s, x * s + y * c));
+    for revit in [sem_o_degrau(), OpcoesDoRevit::ligadas()] {
+        let c = converter_com(ifc_de_paredes(&[com_contorno(&girado, "AXIS2")]), revit);
+        assert!(c.paredes.is_empty());
+        assert_eq!(motivos(&c), [MotivoReferencia::RetanguloGiradoNoPlacement]);
+    }
 }
 
 /// O eixo continua o da linha X do placement quando ela é uma face, como na parede retangular.
@@ -156,8 +314,8 @@ fn trocada_girada_e_invertida_da_o_mesmo() {
             mesma_conversao(&c, &d, &caso);
             for c in [&c, &d] {
                 let s = &c.paredes_simplificadas[0];
-                assert!(perto(s.degrau_no_inicio_mm, 60.0), "{caso}: {s:?}");
-                assert!(perto(s.degrau_no_fim_mm, 150.0), "{caso}: {s:?}");
+                assert!(perto(s.inicio.degrau_mm(), 60.0), "{caso}: {s:?}");
+                assert!(perto(s.fim.degrau_mm(), 150.0), "{caso}: {s:?}");
                 // O `Axis` do Revit para antes do ponto mais distante: conferido pela reta.
                 assert_eq!(avisos(c, "IR005"), 0, "{caso}");
             }
@@ -449,6 +607,78 @@ fn canto_em_l_fecha_sem_mudar_a_largura_livre() {
     assert!((area - 3800.0 * 2800.0).abs() < 1.0, "{area}");
 }
 
+/// Os contornos que `modelo::detectar_contornos_de_paredes` acha entre os eixos: a área de cada um, em mm².
+fn areas_dos_comodos(c: &Conversao) -> Vec<f64> {
+    let eixos: Vec<(PontoPlanta, PontoPlanta)> =
+        c.paredes.iter().map(|(_, p)| (p.inicio, p.fim)).collect();
+    modelo::detectar_contornos_de_paredes(&eixos)
+        .iter()
+        .map(|contorno| modelo::area_poligono(contorno).round())
+        .collect()
+}
+
+/// **Limitação registrada**, e não o comportamento desejado: a detecção exige que os eixos se toquem, e a
+/// parede que para antes do eixo da outra não fecha o cômodo, embora as paredes fechem o canto. Se um dia
+/// passar a fechar, atualize "Cômodo a partir das paredes" em `docs/leitor-ifc-conversao.md`.
+#[test]
+fn limitacao_comodo_so_e_achado_se_os_eixos_se_tocam() {
+    // A mesma sala, com a linha do placement em outro lugar da espessura. As faces não mudam.
+    let com_a_linha_em = |dy: f64| {
+        let mut testes = sala();
+        for (i, t) in testes.iter_mut().enumerate() {
+            // A deitada tem a espessura no Y, a em pé no X; a origem anda ao contrário do contorno.
+            let (s, c) = t.graus.to_radians().sin_cos();
+            let d = if i % 2 == 0 { (0.0, dy) } else { (dy, 0.0) };
+            for p in &mut t.contorno {
+                *p = (p.0 + d.0, p.1 + d.1);
+            }
+            t.origem.0 -= d.0 * c - d.1 * s;
+            t.origem.1 -= d.0 * s + d.1 * c;
+        }
+        let c = ligada(&testes);
+        assert_eq!(c.paredes.len(), 4, "{:?}", c.avisos);
+        let (falta, sobra) = comparar_na_planta(&sala(), &c, [-50.0, 4050.0, -50.0, 3050.0], 10.0);
+        assert_eq!(
+            (falta, sobra.len()),
+            (0.0, 0),
+            "os cantos continuam fechados"
+        );
+        areas_dos_comodos(&c)
+    };
+    // Canto em L: no meio e na face de dentro os eixos se cruzam.
+    assert_eq!(com_a_linha_em(0.0), [3800.0 * 2800.0]);
+    assert_eq!(com_a_linha_em(-100.0), [3600.0 * 2600.0]);
+    // Na face de fora, a parede em pé começa 20 mm depois do eixo da deitada: nenhum cômodo.
+    assert!(com_a_linha_em(100.0).is_empty());
+
+    // Em T: a divisória para na camada do meio da outra (y = 180 e 2.820), a 80 mm do eixo do meio. As duas
+    // salas saem como uma só.
+    let mut testes = sala();
+    testes.push(
+        com_contorno(
+            &[
+                (-50.0, 200.0),
+                (-30.0, 200.0),
+                (-30.0, 180.0),
+                (30.0, 180.0),
+                (30.0, 200.0),
+                (50.0, 200.0),
+                (50.0, 2800.0),
+                (30.0, 2800.0),
+                (30.0, 2820.0),
+                (-30.0, 2820.0),
+                (-30.0, 2800.0),
+                (-50.0, 2800.0),
+            ],
+            "AXIS1",
+        )
+        .em(2000.0, 0.0, 0.0),
+    );
+    let c = ligada(&testes);
+    assert_eq!(c.paredes.len(), 5, "{:?}", c.avisos);
+    assert_eq!(areas_dos_comodos(&c), [3800.0 * 2800.0]);
+}
+
 /// A parede que chega em T entra na camada de fora da outra: a ponta reta fica dentro da parede que passa.
 #[test]
 fn canto_em_t_fecha_sem_sobra() {
@@ -565,7 +795,7 @@ fn ponta_solta_avanca_no_maximo_o_degrau_informado() {
     assert!(
         sobra
             .iter()
-            .all(|p| p[0] < s.degrau_no_inicio_mm || p[0] > 3000.0 - s.degrau_no_fim_mm)
+            .all(|p| p[0] < s.inicio.degrau_mm() || p[0] > 3000.0 - s.fim.degrau_mm())
     );
 }
 

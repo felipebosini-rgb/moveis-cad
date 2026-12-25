@@ -424,11 +424,14 @@ component OpcoesDoDxf inherits VerticalLayout {
             spacing: 8px;
             alignment: start;
             // O botão vem antes do texto, para não cair debaixo da aba num clique duplo.
-            if Exportacao.ed.versao-dxf == 1: Botao {
-                texto: "Usar R12";
-                altura: 30px;
-                habilitado: !Exportacao.perfil-de-fabrica;
-                clicado => { Exportacao.ed.versao-dxf = 0; }
+            if Exportacao.ed.versao-dxf == 1: VerticalLayout {
+                alignment: center;
+                Botao {
+                    texto: "Usar R12";
+                    altura: 30px;
+                    habilitado: !Exportacao.perfil-de-fabrica;
+                    clicado => { Exportacao.ed.versao-dxf = 0; }
+                }
             }
             Text {
                 text: Exportacao.ed.versao-dxf == 1 ? "R2000" : "R12";

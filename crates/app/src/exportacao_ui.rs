@@ -3150,6 +3150,22 @@ mod testes {
             let aviso = aviso_com(mudar.as_ref());
             assert!(aviso.ends_with(PECA_DE_TESTE), "{nome}: {aviso}");
         }
+        // Perfil salvo com furo de borda e a face C1: a camada do furo de borda sai, e só mudar o
+        // nome dela pede a peça de teste (`desenho_muda` só olha essa camada quando ela sai).
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        t.escolher(1).expect("perfil 1 de fábrica");
+        assert!(t.duplicar("Central").is_ok());
+        let mut salvo = t.perfil().clone();
+        salvo.usinagem.aceita_furo_de_borda = true;
+        salvo.usinagem.faces_usinadas.push(Face::C1);
+        assert!(t.trocar("Central", salvo).is_ok());
+        let mut e = editar(&mut t);
+        e.cam_furo_borda = "BORDA_D{diametro}_P{profundidade}".into();
+        let aviso = t.retorno_da_edicao(&e).aviso;
+        assert!(
+            aviso.ends_with(PECA_DE_TESTE),
+            "furo de borda salvo, só a camada muda: {aviso}"
+        );
         // Brocas, profundidade e só o nome não mudam o desenho. Nem o furo de borda sem borda
         // marcada, nem a camada do furo de borda, nem a face de borda sem o furo: nada sai.
         let sem_desenho: Vec<(&str, Mudanca)> = vec![

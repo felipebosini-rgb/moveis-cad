@@ -1172,10 +1172,9 @@ fn mesma_posicao(a: &Transformacao, b: &Transformacao) -> bool {
             .all(|(x, y)| (x - y).abs() < 1e-6)
 }
 
-/// Os vãos que já têm frente (de verdade, não "aberto") neles ou num vão acima: pôr porta ou
-/// gaveteiro ali faria duas frentes sobre o mesmo lugar, e o motor só gera uma.
-/// A frente que cobre o vão (direta ou de um vão acima), com o tipo dela. Se há mais de uma, a de
-/// correr ou a de canto ganha.
+/// A frente que cobre cada vão (direta ou de um vão acima), com o tipo dela. Frente "aberto" não
+/// conta. Se há mais de uma, a de correr ou a de canto ganha. Pôr porta ou gaveteiro num vão já
+/// coberto faria duas frentes sobre o mesmo lugar, e o motor só gera uma.
 fn vaos_cobertos(p: &ParametrosDoMovel) -> std::collections::HashMap<u32, TipoFrente> {
     let mut diretos: std::collections::HashMap<u32, TipoFrente> = std::collections::HashMap::new();
     for f in p.frentes.iter().filter(|f| f.tipo != TipoFrente::Aberto) {
@@ -3430,6 +3429,25 @@ pub(crate) mod testes {
         let vaos = linhas_da_secao(&p, "VÃOS");
         assert!(vaos.iter().any(|l| l.titulo == "Gaveteiro de 3 gavetas"));
         assert!(!tem_dica_do_vao(&p));
+        // Porta de verdade sobre o vão do gaveteiro, pela edição que o botão "Porta" usa.
+        let no = s.parametros_do_movel(m).unwrap().vaos[0].no;
+        let titulo = format!("Vão {no}");
+        clicar(&mut s, &c, m, &p, botao(&p, "VÃOS", &titulo, "Porta"));
+        let params = s.parametros_do_movel(m).unwrap();
+        assert!(
+            params
+                .frentes
+                .iter()
+                .any(|f| f.tipo != TipoFrente::Aberto && f.cobre.contains(&no))
+        );
+        // Com a porta por cima, a dica continua sem aparecer.
+        let p = montar(&s, &c, m).unwrap();
+        assert!(!tem_dica_do_vao(&p));
+        assert!(
+            linhas_da_secao(&p, "VÃOS")
+                .iter()
+                .any(|l| l.titulo == "Gaveteiro de 3 gavetas")
+        );
     }
 
     #[test]

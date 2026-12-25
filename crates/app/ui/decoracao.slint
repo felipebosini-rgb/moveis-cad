@@ -51,6 +51,12 @@ export global DecoracaoUi {
     callback agrupar();
     callback desagrupar();
     callback escolher-grupo-todo();
+    // Abrir o grupo, quando a escolha é um grupo só; fechar, quando há grupo aberto (G4b). O texto do grupo aberto
+    // aparece logo abaixo do título da escolha.
+    in property <bool> pode-abrir-grupo: false;
+    in property <string> grupo-aberto-texto: "";
+    callback abrir-grupo();
+    callback fechar-grupo();
     // Abre o diálogo "Guardar na biblioteca da empresa" para a decoração selecionada (biblioteca_ui.rs).
     callback guardar-na-biblioteca();
 }
@@ -119,6 +125,13 @@ export component PainelDaDecoracao inherits VerticalLayout {
             color: Paleta.petroleo;
             wrap: word-wrap;
         }
+        if DecoracaoUi.grupo-aberto-texto != "": Text {
+            text: DecoracaoUi.grupo-aberto-texto;
+            font-family: Paleta.mono;
+            font-size: 14px;
+            color: Paleta.texto;
+            wrap: word-wrap;
+        }
         for linha in DecoracaoUi.escolha-linhas: Text {
             text: linha;
             font-family: Paleta.mono;
@@ -144,6 +157,19 @@ export component PainelDaDecoracao inherits VerticalLayout {
             Botao {
                 texto: "Juntar";
                 clicado => { DecoracaoUi.juntar(); }
+            }
+            Rectangle { }
+        }
+        // Abrir e fechar ficam numa linha própria, antes do Agrupar e do Desagrupar: no máximo dois botões por linha (280 px).
+        if DecoracaoUi.pode-abrir-grupo || DecoracaoUi.grupo-aberto-texto != "": HorizontalLayout {
+            spacing: 8px;
+            if DecoracaoUi.pode-abrir-grupo: Botao {
+                texto: "Abrir o grupo";
+                clicado => { DecoracaoUi.abrir-grupo(); }
+            }
+            if DecoracaoUi.grupo-aberto-texto != "": Botao {
+                texto: "Fechar o grupo";
+                clicado => { DecoracaoUi.fechar-grupo(); }
             }
             Rectangle { }
         }

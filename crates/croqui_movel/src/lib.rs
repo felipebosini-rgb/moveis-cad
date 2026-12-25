@@ -9,17 +9,30 @@
 //! depois parede e materiais são achados; medidas (arredondadas a 10 mm) e limites da caixa são
 //! conferidos, e só então sai a recusa de parede sem trecho na face; por fim posição e gravação.
 //! Em qualquer `Err` o projeto fica como estava.
+//!
+//! [`corrigir_movel`] faz o mesmo pela cota: a pessoa digita a distância do canto, a largura, a
+//! altura, a altura da base ou a profundidade do móvel que já está na parede, e a conta é refeita
+//! aqui (sem tela). [`moveis_da_face`] e [`avisos`] leem a parede como quem olha a vê.
 
 #![forbid(unsafe_code)]
+
+mod avisos;
+mod corrigir;
+mod na_face;
+
+pub use avisos::{AvisoDoMovel, avisos};
+pub use corrigir::{MudancaDoMovel, corrigir_movel};
+pub use na_face::{MovelDaFace, moveis_da_face};
 
 use chapas::limites::LimitesDaCaixa;
 use chapas::pontos_de_partida::{self, FerragensPartida, MateriaisPartida};
 use chapas::{FonteIds, Pendencia, recalcular_movel};
-use croqui::elevacao::{AlvoDaFace, Face, ParedeDaFace};
+use croqui::elevacao::{Face, ParedeDaFace};
 use modelo::{
-    Ambiente, Conteudo, Fundo, Id, LadoReferencia, Material, Medida, Movel, PontoPlanta, Projeto,
-    Receita, Registro, TipoMaterial, Transformacao,
+    Ambiente, Conteudo, Fundo, Id, Material, Medida, Movel, Projeto, Receita, Registro,
+    TipoMaterial, Transformacao,
 };
+use na_face::{quadro, refazer};
 
 /// Mensagem quando o desenho não tem medida válida (e quando a caixa não é uma chapa).
 const MSG_DESENHO: &str = "O desenho do móvel não é válido. Desenhe de novo.";
@@ -109,8 +122,7 @@ pub fn criar_movel(
     }
     // A face é refeita do projeto: a que a pessoa tocou pode ter ficado para trás se a parede
     // andou. Os campos da `face` recebida não são usados daqui em diante.
-    let face_atual = croqui::elevacao::face(projeto, face.nivel, &face.alvo)
-        .map_err(|_| MSG_MUDOU.to_string())?;
+    let face_atual = refazer(projeto, face)?;
     let face = &face_atual;
 
     let (x_a, x_b) = ordenar(retangulo.x0, retangulo.x1);
@@ -165,36 +177,15 @@ pub fn criar_movel(
     let parede_da_face: ParedeDaFace = candidato.ok_or(MSG_MUDOU)?;
     let parede_id = parede_da_face.parede;
     let ambiente = projeto.obter(parede_id).ok_or(MSG_MUDOU)?.ambiente;
-    let elevacao = projeto.obter(face.nivel).ok_or(MSG_MUDOU)?.elevacao;
 
-    // Posição. A reta da face vai de E (esquerdo) a D (direito), com a normal N para
-    // dentro do cômodo.
-    let (e_eixo, d_eixo) = match face.alvo {
-        AlvoDaFace::Aresta {
-            esquerdo, direito, ..
-        }
-        | AlvoDaFace::Solta {
-            esquerdo, direito, ..
-        } => (esquerdo, direito),
-    };
-    let (r, n) = eixos(e_eixo, d_eixo).ok_or(MSG_MUDOU)?;
-    let deslocamento = match face.alvo {
-        AlvoDaFace::Aresta { .. } => 0.0,
-        AlvoDaFace::Solta { parede, .. } => {
-            let p = projeto.obter(parede).ok_or(MSG_MUDOU)?;
-            match p.lado_referencia {
-                LadoReferencia::Centro => p.espessura / 2.0,
-                LadoReferencia::Esquerdo | LadoReferencia::Direito => 0.0,
-            }
-        }
-    };
-    let e_face = PontoPlanta::novo(
-        e_eixo.x + n[0] * deslocamento,
-        e_eixo.y + n[1] * deslocamento,
-    );
+    // Posição. A reta da face vai de E (esquerdo) a D (direito), com a normal N para dentro do
+    // cômodo; `quadro` já traz E com o deslocamento da parede solta.
+    let q = quadro(projeto, face).ok_or(MSG_MUDOU)?;
+    let (r, n) = (q.r, q.n);
+    let elevacao = q.elevacao;
     // A traseira nasce encostada na face da parede: sem afastamento, só a profundidade para dentro.
-    let px = e_face.x + r[0] * esquerda + n[0] * profundidade;
-    let py = e_face.y + r[1] * esquerda + n[1] * profundidade;
+    let px = q.e.x + r[0] * esquerda + n[0] * profundidade;
+    let py = q.e.y + r[1] * esquerda + n[1] * profundidade;
 
     // A altura é relativa ao nível da face; o móvel é relativo ao piso do ambiente.
     let pz = z + elevacao - projeto.cota_do_ambiente(ambiente);
@@ -255,19 +246,13 @@ pub fn criar_movel(
         })
         .map_err(|e| format!("Não foi possível criar o móvel: {e}"))?;
 
-    let (resumo, registro_chapas) = match recalcular_movel(projeto, movel_id, ids) {
-        Ok(par) => par,
-        Err(e) => {
-            desfazer(projeto, &registro);
-            return Err(format!("Não foi possível criar o móvel: {e}"));
-        }
-    };
-    let copia_das_chapas = registro_chapas.clone();
-    if let Err(e) = registro.fundir(registro_chapas) {
-        desfazer(projeto, &copia_das_chapas);
-        desfazer(projeto, &registro);
-        return Err(format!("Não foi possível criar o móvel: {e}"));
-    }
+    let pendencias = recalcular_no_registro(
+        projeto,
+        movel_id,
+        &mut registro,
+        ids,
+        "Não foi possível criar o móvel",
+    )?;
 
     Ok((
         MovelCriado {
@@ -275,10 +260,35 @@ pub fn criar_movel(
             parede: parede_id,
             ambiente,
             ambiente_da_parede,
-            pendencias: resumo.pendencias,
+            pendencias,
         },
         registro,
     ))
+}
+
+/// Recalcula as chapas do móvel e funde o registro delas no `registro` da transação, para o passo
+/// de desfazer ser um só. Se algo falha, desfaz o que a transação fez e devolve `falha: {erro}`.
+fn recalcular_no_registro(
+    projeto: &mut Projeto,
+    movel: Id<Movel>,
+    registro: &mut Registro,
+    ids: &mut dyn FonteIds,
+    falha: &str,
+) -> Result<Vec<Pendencia>, String> {
+    let (resumo, registro_chapas) = match recalcular_movel(projeto, movel, ids) {
+        Ok(par) => par,
+        Err(e) => {
+            desfazer(projeto, registro);
+            return Err(format!("{falha}: {e}"));
+        }
+    };
+    let copia_das_chapas = registro_chapas.clone();
+    if let Err(e) = registro.fundir(registro_chapas) {
+        desfazer(projeto, &copia_das_chapas);
+        desfazer(projeto, registro);
+        return Err(format!("{falha}: {e}"));
+    }
+    Ok(resumo.pendencias)
 }
 
 /// Um material do plano: já no projeto, ou novo (inserido na transação que cria o móvel).
@@ -349,30 +359,6 @@ fn escolher_parede(face: &Face, esquerda: f64, direita: f64) -> Option<ParedeDaF
         }
     }
     melhor.map(|(_, p)| p)
-}
-
-/// Direção `r` do canto esquerdo `e` ao direito `d`, e a normal `N = (r.y, -r.x)` (para dentro).
-/// Componentes a menos de 1e-12 de 0, ±1 viram exatos.
-fn eixos(e: PontoPlanta, d: PontoPlanta) -> Option<([f64; 2], [f64; 2])> {
-    let (dx, dy) = (d.x - e.x, d.y - e.y);
-    let c = dx.hypot(dy);
-    if !c.is_finite() || c <= 0.0 {
-        return None;
-    }
-    let r = [limpa(dx / c), limpa(dy / c)];
-    Some((r, [r[1], -r[0]]))
-}
-
-fn limpa(v: f64) -> f64 {
-    if v.abs() < 1e-12 {
-        0.0
-    } else if (v - 1.0).abs() < 1e-12 {
-        1.0
-    } else if (v + 1.0).abs() < 1e-12 {
-        -1.0
-    } else {
-        v
-    }
 }
 
 /// O material está no projeto e não é a marca "A definir".

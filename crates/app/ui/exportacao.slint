@@ -1094,10 +1094,10 @@ export component TelaExportacao inherits Dialogo {
             font-size: 14px;
             color: Paleta.texto-suave;
             vertical-alignment: center;
-            // Fechada a janela "Caminho da fresa" ou a de importar perfil, o foco volta para cá: o Tab vai ao Perfil,
-            // e nenhuma seta troca o perfil sem querer. Sem isto o foco se perderia, e o Tab andaria no que está
-            // atrás desta tela.
-            property <bool> janela-aberta: CaminhoUi.aberta || Exportacao.importando-perfil;
+            // Fechada a janela "Caminho da fresa", a de importar perfil ou a de importar máquina, o foco volta para
+            // cá: o Tab vai ao Perfil, e nenhuma seta troca o perfil sem querer. Sem isto o foco se perderia, e o
+            // Tab andaria no que está atrás desta tela.
+            property <bool> janela-aberta: CaminhoUi.aberta || Exportacao.importando-perfil || Exportacao.importando-maquina;
             changed janela-aberta => {
                 if (!self.janela-aberta) {
                     volta-do-caminho.focus();

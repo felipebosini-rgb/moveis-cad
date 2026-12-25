@@ -236,12 +236,16 @@ fn arquivo_da_maquina_com_altura_de_1_5_mm_nao_sai() {
         fabricacao::maquina_no_perfil::perfil_da_maquina(&arquivo, &catalogo, "Oficina de teste")
             .expect("importa");
     perfil.maquina.as_mut().expect("máquina").mesa.altura_segura = mm(1.5);
-    assert!(matches!(
-        fabricacao::maquina_no_perfil::arquivo_da_maquina(&perfil),
-        Err(fabricacao::maquina_no_perfil::ErroAoSalvar::NaoSeriaAceito(
-            _
-        ))
-    ));
+    let erro = fabricacao::maquina_no_perfil::arquivo_da_maquina(&perfil)
+        .expect_err("altura de 1,5 mm não pode sair");
+    assert!(
+        matches!(
+            erro,
+            fabricacao::maquina_no_perfil::ErroAoSalvar::NaoSeriaAceito(_)
+        ),
+        "{erro}"
+    );
+    assert!(erro.to_string().contains("o mínimo é 2 mm"), "{erro}");
 }
 
 #[test]

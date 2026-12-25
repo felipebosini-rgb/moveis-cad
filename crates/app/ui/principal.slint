@@ -6,7 +6,7 @@ import { AboutSlint, CheckBox, LineEdit, ScrollView } from "std-widgets.slint";
 import {
     Paleta, Dica, Digitacao, Ferr, Botao, Aba, RotuloGrupo, Divisor, Selo, CampoLeitura, Secao,
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
-    SeletorDeVista, BotaoModo, BotaoLista,
+    SeletorDeVista, BotaoModo, BotaoLista, MedidaDaJanela,
 } from "estilo.slint";
 import { Exportacao, TelaExportacao, TelaImportarMaquina, TelaImportarPerfil } from "exportacao.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil, NotasDoPerfil, NotasDoDxf, FerramentaDaMaquina, ResumoDaMaquina, ResumoDoPerfil, ColunaDoPerfil, LinhaDaPrevia } from "exportacao.slint";
@@ -140,6 +140,9 @@ export component Janela inherits Window {
     background: Paleta.creme;
     default-font-family: Paleta.sans;
     default-font-size: 15px;
+    // A altura da janela, para a caixa de opções saber se a lista cabe embaixo (ela abre para cima se não couber).
+    init => { MedidaDaJanela.altura = root.height; }
+    changed height => { MedidaDaJanela.altura = root.height; }
 
     // ---- estado vindo do Rust
     in property <image> textura;

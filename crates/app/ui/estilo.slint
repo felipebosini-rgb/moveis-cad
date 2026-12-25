@@ -498,6 +498,12 @@ export component SeletorDeVista inherits Rectangle {
     }
 }
 
+// Altura da janela principal, escrita por `Janela` (principal.slint). A caixa de opções a lê para abrir a lista
+// para cima quando ela não cabe embaixo.
+export global MedidaDaJanela {
+    in-out property <length> altura: 100000px;
+}
+
 // Caixa de opções, no lugar do ComboBox do Slint. O ComboBox troca o valor com a roda do mouse
 // quando tem o foco, e o Slint não deixa desligar isso: quem rolava a tela trocava a escolha sem
 // perceber. Aqui a roda só rola a tela; a troca vem do clique, da lista aberta ou das setas.
@@ -514,6 +520,9 @@ export component CaixaDeOpcoes inherits Rectangle {
     property <length> altura-linha: 32px;
     property <int> linhas-na-lista: root.model.length > 6 ? 6 : root.model.length;
     property <length> altura-lista: root.linhas-na-lista * root.altura-linha + 12px;
+    // A lista abre para cima quando embaixo dela não cabe e em cima cabe. A posição da caixa vem da janela.
+    property <bool> abre-para-cima: (root.absolute-position.y + root.height + 2px + root.altura-lista > MedidaDaJanela.altura)
+        && (root.absolute-position.y - 2px - root.altura-lista >= 0px);
 
     min-width: 160px;
     min-height: 32px;
@@ -533,7 +542,6 @@ export component CaixaDeOpcoes inherits Rectangle {
     accessible-expanded: root.aberta;
     accessible-action-expand => { root.abrir(); }
 
-    init => { root.ajusta-indice(); }
     changed model => { root.ajusta-indice(); }
 
     // Prende o índice em 0 .. tamanho-1 (lista vazia: 0). Não chama `selected`.
@@ -670,7 +678,7 @@ export component CaixaDeOpcoes inherits Rectangle {
 
     popup := PopupWindow {
         x: 0px;
-        y: root.height + 2px;
+        y: root.abre-para-cima ? -(root.altura-lista + 2px) : root.height + 2px;
         width: root.width;
         height: root.altura-lista;
         Rectangle {

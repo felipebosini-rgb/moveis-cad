@@ -1503,7 +1503,8 @@ mod testes {
         assentar(&app);
         let perfil = || exportacao.get_perfil_indice();
 
-        // O seletor de perfil ganha o foco pelo Tab. Sem a janela, a seta e a roda sobre ele trocam o perfil.
+        // O seletor de perfil ganha o foco pelo Tab, e a seta para baixo o troca. Com o foco nele, a roda
+        // sobre a caixa não troca o perfil (a caixa não trata a roda): toda a coluna, de cima a baixo.
         let mut voltas = 0;
         while perfil() == 4 {
             tecla(&app, Key::Tab);
@@ -1511,13 +1512,16 @@ mod testes {
             voltas += 1;
             assert!(voltas < 200, "o Tab não chega ao seletor de perfil");
         }
-        let onde = (0..768)
-            .step_by(8)
-            .find(|y| {
-                roda(&app, 400.0, *y as f32);
-                perfil() != 5
-            })
-            .expect("a roda sobre o seletor troca o perfil") as f32;
+        assert_eq!(perfil(), 5);
+        let onde: f32 = 112.0;
+        for y in (0..768).step_by(8) {
+            roda(&app, 400.0, y as f32);
+        }
+        assert_eq!(
+            perfil(),
+            5,
+            "a roda sobre o seletor com o foco trocou o perfil"
+        );
         // A vista atrás da exportação também ouve a roda, e sem precisar de foco.
         let na_vista = Rc::new(Cell::new(0));
         {
@@ -1587,15 +1591,8 @@ mod testes {
         assert_eq!(perfil(), antes - 1);
 
         // O foco para no rótulo "Perfil" só quando a janela fecha: um clique ali não o tira do seletor.
-        let agora = perfil();
-        let seletor = (200..400)
-            .step_by(2)
-            .map(|x| x as f32)
-            .find(|x| {
-                roda(&app, *x, onde);
-                perfil() != agora
-            })
-            .expect("a beira esquerda do seletor");
+        // A beira esquerda do seletor fica em x = 270; o rótulo "Perfil" está à esquerda dela.
+        let seletor: f32 = 270.0;
         clique(&app, seletor - 20.0, onde);
         let agora = perfil();
         tecla(&app, Key::UpArrow);

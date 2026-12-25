@@ -488,6 +488,8 @@ impl Sessao {
         let Some(objeto) = self.editando_livre() else {
             return;
         };
+        // Depois de um desfazer, a malha só se refaz no próximo desenho: aqui ela tem de ser a de agora.
+        self.atualizar_malhas_livres();
         let Some(malha) = self.malhas_livres.get(&objeto) else {
             return;
         };

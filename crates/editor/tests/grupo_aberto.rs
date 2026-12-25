@@ -1228,7 +1228,11 @@ fn g4s2_4a_apagar_uma_peca_de_p_com_p_aberto_segue_aberto() {
     let (ini, fim) = caixa_da_tela(&mut s, id, v(-0.1, -0.1, -0.1), v(0.7, 0.7, 0.7));
     s.selecionar_caixa_na_edicao(ini, fim, Modificadores::default());
     s.apagar_escolhidos_livres();
-    assert_eq!(s.grupo_em_edicao(), Some(p), "P ainda tem a outra peça: segue aberto");
+    assert_eq!(
+        s.grupo_em_edicao(),
+        Some(p),
+        "P ainda tem a outra peça: segue aberto"
+    );
     assert!(
         s.mensagem().starts_with("Apagado:"),
         "frase de apagado, sem 'ficou vazio': {}",
@@ -1243,4 +1247,151 @@ fn g4s2_4a_apagar_uma_peca_de_p_com_p_aberto_segue_aberto() {
         antes.len(),
         depois.len()
     );
+}
+
+/// Sessão 2, item 7: Girar sem escolha, com o cursor fora do grupo aberto, não muda o modelo e P segue aberto.
+#[test]
+fn g4s2_7_girar_sem_escolha_com_cursor_fora_nao_muda_nada() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    let antes = assinatura(&s, id);
+    s.definir_ferramenta(Ferramenta::Girar);
+    clicar_sem_trocar(&mut s, id, v(4.3, 0.3, 0.6));
+    assert_eq!(s.grupo_em_edicao(), Some(p), "P segue aberto");
+    assert_eq!(
+        assinatura(&s, id),
+        antes,
+        "girar sem escolha não muda o modelo"
+    );
+}
+
+/// Sessão 2, item 7: Escala sem escolha, com o cursor fora do grupo aberto, não muda o modelo e P segue aberto.
+#[test]
+fn g4s2_7_escala_sem_escolha_com_cursor_fora_nao_muda_nada() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    let antes = assinatura(&s, id);
+    s.definir_ferramenta(Ferramenta::Escala);
+    clicar_sem_trocar(&mut s, id, v(4.3, 0.3, 0.6));
+    assert_eq!(s.grupo_em_edicao(), Some(p), "P segue aberto");
+    assert_eq!(
+        assinatura(&s, id),
+        antes,
+        "escala sem escolha não muda o modelo"
+    );
+}
+
+/// Sessão 2, item 7: fechar o grupo com o Mover pego não grava nada e não deixa passo no histórico.
+#[test]
+fn g4s2_7_fechar_grupo_com_mover_pego_nao_grava_nada() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    let (ini, fim) = caixa_da_tela(&mut s, id, v(-0.1, -0.1, -0.1), v(0.7, 0.7, 0.7));
+    s.selecionar_caixa_na_edicao(ini, fim, Modificadores::default());
+    s.definir_ferramenta(Ferramenta::Mover);
+    let pos = pixel_do_ponto(&mut s, id, v(0.3, 0.3, 0.6));
+    s.fita_mover(pos.0, pos.1);
+    s.clicar_em(0, pos.0, pos.1, Modificadores::default());
+    assert!(s.mover_tem_pegada(), "o Mover pegou a peça");
+    let antes = assinatura(&s, id);
+    s.fechar_grupo();
+    assert_eq!(s.grupo_em_edicao(), None, "fechou");
+    assert_eq!(assinatura(&s, id), antes, "modelo idêntico: nada gravado");
+    assert!(s.desfazer().is_none(), "sem passo novo no histórico");
+}
+
+/// Sessão 2, item 7: fechar o grupo com o Puxar pego não grava nada e não deixa passo no histórico.
+#[test]
+fn g4s2_7_fechar_grupo_com_puxar_pego_nao_grava_nada() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    let cid = s
+        .cena()
+        .id_de(ReferenciaObjeto::ModeloLivre { objeto: id })
+        .unwrap();
+    let pos = pixel_do_ponto(&mut s, id, v(0.3, 0.3, 0.6));
+    s.definir_ferramenta(Ferramenta::Puxar);
+    s.fita_mover(pos.0, pos.1);
+    s.clicar_em(cid, pos.0, pos.1, Modificadores::default());
+    let antes = assinatura(&s, id);
+    s.fechar_grupo();
+    assert_eq!(s.grupo_em_edicao(), None, "fechou");
+    assert_eq!(assinatura(&s, id), antes, "modelo idêntico: nada gravado");
+    assert!(s.desfazer().is_none(), "sem passo novo no histórico");
+}
+
+/// Sessão 2, item 7: com P reaberto, refazer o apagar do grupo fecha o modo e tira P do modelo.
+#[test]
+fn g4s2_7_refazer_o_apagar_com_p_reaberto_fecha_de_novo() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    let (ini, fim) = caixa_da_tela(&mut s, id, v(-0.1, -0.1, -0.1), v(2.7, 0.7, 0.7));
+    s.selecionar_caixa_na_edicao(ini, fim, Modificadores::default());
+    s.apagar_escolhidos_livres();
+    assert_eq!(s.grupo_em_edicao(), None, "o pai sumiu");
+    assert!(s.desfazer().is_some(), "desfaz o apagar");
+    s.abrir_grupo(p);
+    assert_eq!(s.grupo_em_edicao(), Some(p), "P reaberto");
+    assert!(s.pode_refazer(), "há o apagar para refazer");
+    assert!(s.refazer().is_some(), "refaz o apagar");
+    // O desenho seguinte refaz a malha, e é aí que a sessão vê que P sumiu.
+    s.cena();
+    assert_eq!(s.grupo_em_edicao(), None, "refazer o apagar fecha o grupo");
+    assert!(
+        !modelo_do(&s, id).modelo().groups.contains_key(&p),
+        "P sumiu de novo"
+    );
+}
+
+/// Sessão 2, item 7: grupo do usuário com uma peça bloqueada dentro abre normalmente (só P conta para bloqueio).
+#[test]
+fn g4s2_7_grupo_livre_com_peca_bloqueada_dentro_abre() {
+    let (mut m, p) = modelo_com_grupo_e_comum();
+    let filho = m
+        .modelo()
+        .groups
+        .iter()
+        .find(|(_, g)| g.parent == Some(p))
+        .map(|(k, _)| *k)
+        .expect("uma peça de P");
+    m.operar(None, |x| {
+        x.groups.get_mut(&filho).expect("peça").locked = true;
+        Ok(())
+    })
+    .expect("bloqueia a peça");
+    let (mut s, _id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    assert_eq!(
+        s.grupo_em_edicao(),
+        Some(p),
+        "P com peça bloqueada dentro abre"
+    );
+}
+
+/// Sessão 2, item 7: com a sessão só de leitura, o grupo abre e fecha, e o Delete é recusado com P aberto.
+#[test]
+fn g4s2_7_so_leitura_abre_fecha_e_recusa_o_delete_com_p_aberto() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.definir_somente_leitura(true);
+    s.abrir_grupo(p);
+    assert_eq!(s.grupo_em_edicao(), Some(p), "abre na leitura");
+    s.fechar_grupo();
+    assert_eq!(s.grupo_em_edicao(), None, "fecha na leitura");
+    s.abrir_grupo(p);
+    let antes = assinatura(&s, id);
+    let (ini, fim) = caixa_da_tela(&mut s, id, v(-0.1, -0.1, -0.1), v(0.7, 0.7, 0.7));
+    s.selecionar_caixa_na_edicao(ini, fim, Modificadores::default());
+    s.apagar_escolhidos_livres();
+    assert_eq!(
+        assinatura(&s, id),
+        antes,
+        "Delete recusado: o modelo não muda"
+    );
+    assert_eq!(s.grupo_em_edicao(), Some(p), "P segue aberto");
 }

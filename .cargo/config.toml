@@ -1,0 +1,5 @@
+# Windows (MSVC): junta o runtime do Visual C++ ao executável. Sem isto o programa e o instalador
+# pedem a VCRUNTIME140.dll, que não vem com o Windows: num computador recém-formatado eles nem abrem.
+# A variável RUSTFLAGS, se definida, substitui esta configuração: não a use para compilar a entrega.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

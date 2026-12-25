@@ -201,7 +201,7 @@ impl FonteDeCaptura {
                 for k in 0..4 {
                     let ang = FRAC_PI_2 * f64::from(k);
                     if g.contem_angulo(ang, 0.0) {
-                        ponto(TipoCaptura::Quadrante, g.ponto_em(ang));
+                        ponto(TipoCaptura::Quadrante, g.quadrante(k));
                     }
                 }
             }

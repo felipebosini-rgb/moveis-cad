@@ -942,6 +942,39 @@ fn empate_de_menos_de_2_px_usa_a_ordem_classica() {
     perto(r.ponto, 3.0, 0.0);
 }
 
+/// Círculo (155,22) raio 56 e linha (99,16)-(0,0), cursor a 3 px de escala: o quadrante (99,22)
+/// e a ponta (99,16) estão a 6 mm, no limite de 2 px; no limite empata e vale a ordem clássica,
+/// que dá a ponta. Com só o quadrante ligado, os quatro quadrantes saem exatos.
+#[test]
+fn quadrante_e_exato_e_empata_no_limite() {
+    let d = doc_com(vec![
+        circulo(155.0, 22.0, 56.0),
+        linha(99.0, 16.0, 0.0, 0.0),
+    ]);
+    let f = FonteDeCaptura::do_modelo(&d);
+    let cursor = pt(94.73587728048064, 32.63540031926342);
+    let tipos = so(&[
+        TipoCaptura::Ponta,
+        TipoCaptura::Meio,
+        TipoCaptura::Centro,
+        TipoCaptura::Quadrante,
+    ]);
+    let c = f
+        .capturar(&Consulta::nova(cursor, 3.0).com_tipos(tipos))
+        .expect("capturou");
+    assert_eq!(c.tipo, TipoCaptura::Ponta);
+    assert_eq!((c.ponto.x, c.ponto.y), (99.0, 16.0));
+
+    let quadrantes = [(211.0, 22.0), (155.0, 78.0), (99.0, 22.0), (155.0, -34.0)];
+    for (x, y) in quadrantes {
+        let c = f
+            .capturar(&Consulta::nova(pt(x, y), 3.0).com_tipos(so(&[TipoCaptura::Quadrante])))
+            .expect("quadrante capturado");
+        assert_eq!(c.tipo, TipoCaptura::Quadrante);
+        assert_eq!((c.ponto.x, c.ponto.y), (x, y), "quadrante ({x}, {y})");
+    }
+}
+
 /// M13 (revisão do PR 38): o empate é "no mesmo lugar" (pontos a menos de 2 px um do outro), não
 /// "a distâncias parecidas do cursor". Dois pontos em lugares diferentes não empatam, então a
 /// prioridade do tipo não escolhe o mais longe.

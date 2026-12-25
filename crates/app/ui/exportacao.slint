@@ -209,7 +209,7 @@ export global Exportacao {
     in-out property <string> modo-nome: "";
     in-out property <string> novo-nome;
     in-out property <bool> confirmar-remocao: false;
-    // Editor: a aba (0 Geral, 1 Lista, 3 Textos, 4 Teste no destino) e o que dizer da edição antes de salvar.
+    // Editor: a aba (0 Geral, 1 Lista, 3 Textos, 4 Teste no destino, 5 DXF e furação) e o que dizer da edição antes de salvar.
     in-out property <int> aba: 0;
     // A aba do teste some com a lista desligada: aí vale a Geral.
     out property <int> aba-vista: self.aba == 4 && self.teste-detalhe == "" ? 0 : self.aba;
@@ -217,6 +217,7 @@ export global Exportacao {
     in property <string> ed-problema;
     in property <string> ed-aviso;
     in property <NotasDoPerfil> ed-notas;
+    in property <NotasDoDxf> ed-notas-dxf;
     // "Fechar" com mudança não salva: pergunta antes.
     in-out property <bool> pedindo-saida: false;
     callback edicao-mudou();
@@ -378,6 +379,157 @@ component LinhaDeOpcao inherits HorizontalLayout {
     Text { text: root.nota; horizontal-stretch: 1; min-width: 0px; font-size: 12px; color: Paleta.rotulo; wrap: word-wrap; vertical-alignment: center; }
 }
 
+// A aba DXF e furação: a origem, a unidade e as camadas do DXF de fabricação. Cada opção diz ao lado o
+// que muda no arquivo (ver `notas_do_dxf`). Brocas e profundidade só travam a saída: não mudam o desenho.
+component OpcoesDoDxf inherits VerticalLayout {
+    spacing: 8px;
+    if Exportacao.ed-notas-dxf.desligado != "": Text {
+        text: Exportacao.ed-notas-dxf.desligado;
+        font-size: 13px;
+        color: Paleta.ambar-texto;
+        wrap: word-wrap;
+    }
+    LinhaDeOpcao {
+        rotulo: "Versão do DXF";
+        nota: Exportacao.ed-notas-dxf.versao;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Text {
+                text: Exportacao.ed.versao-dxf == 1 ? "R2000" : "R12";
+                font-size: 14px;
+                color: Paleta.texto;
+                vertical-alignment: center;
+            }
+            if Exportacao.ed.versao-dxf == 1: Botao {
+                texto: "Usar R12";
+                altura: 30px;
+                habilitado: !Exportacao.perfil-de-fabrica;
+                clicado => { Exportacao.ed.versao-dxf = 0; }
+            }
+        }
+    }
+    LinhaDeOpcao {
+        rotulo: "Unidade";
+        nota: Exportacao.ed-notas-dxf.unidade;
+        ComboBox {
+            model: ["Milímetro", "Centímetro", "Polegada"];
+            current-index <=> Exportacao.ed.unidade;
+            width: 270px;
+            enabled: !Exportacao.perfil-de-fabrica;
+        }
+    }
+    LinhaDeOpcao {
+        rotulo: "Canto do zero";
+        nota: Exportacao.ed-notas-dxf.canto;
+        ComboBox {
+            model: ["Inferior esquerdo (L1 e C1)", "Inferior direito (L2 e C1)", "Superior esquerdo (L1 e C2)", "Superior direito (L2 e C2)"];
+            current-index <=> Exportacao.ed.canto;
+            width: 270px;
+            enabled: !Exportacao.perfil-de-fabrica;
+        }
+    }
+    LinhaDeOpcao {
+        rotulo: "Eixo X";
+        nota: Exportacao.ed-notas-dxf.eixo-x;
+        ComboBox {
+            model: ["Ao longo do comprimento", "Ao longo da largura"];
+            current-index <=> Exportacao.ed.eixo-x;
+            width: 270px;
+            enabled: !Exportacao.perfil-de-fabrica;
+        }
+    }
+    LinhaDeOpcao {
+        rotulo: "Momento da usinagem";
+        nota: Exportacao.ed-notas-dxf.momento;
+        ComboBox {
+            model: ["Antes da fita", "Depois da fita"];
+            current-index <=> Exportacao.ed.momento;
+            width: 270px;
+            enabled: !Exportacao.perfil-de-fabrica;
+        }
+    }
+    LinhaDeOpcao {
+        rotulo: "Brocas (mm)";
+        nota: "Não muda o desenho. Com a lista preenchida (5; 8; 35), furo de outro diâmetro vira erro: DXF, G-code e furos da etiqueta não saem (FB004). Vazio: vale qualquer diâmetro.";
+        LineEdit {
+            text <=> Exportacao.ed.brocas;
+            width: 270px;
+            font-size: 14px;
+            enabled: !Exportacao.perfil-de-fabrica;
+        }
+    }
+    LinhaDeOpcao {
+        rotulo: "Profundidade máxima (mm)";
+        nota: "Não muda o desenho. Usinagem não passante mais funda que isto vira erro: DXF, G-code e furos da etiqueta não saem (FB005). Vazio: sem limite.";
+        LineEdit {
+            text <=> Exportacao.ed.profundidade;
+            width: 270px;
+            font-size: 14px;
+            enabled: !Exportacao.perfil-de-fabrica;
+        }
+    }
+    Text {
+        text: "Camadas";
+        font-size: 13px;
+        font-weight: 600;
+        color: Paleta.texto;
+    }
+    Text {
+        text: "Nome da camada em que cada operação sai. No R12, só maiúsculas, números, _ - e $, até 31 caracteres. Cada variável conta pelo maior tamanho: 7 para número, 8 ou 9 para as outras. Os números entram em milímetros: 8,5 vira 8_5.";
+        font-size: 12px;
+        color: Paleta.rotulo;
+        wrap: word-wrap;
+    }
+    LinhaDeOpcao {
+        rotulo: "Furo de face";
+        nota: Exportacao.ed-notas-dxf.cam-furo-face;
+        LineEdit { text <=> Exportacao.ed.cam-furo-face; width: 270px; font-size: 14px; enabled: !Exportacao.perfil-de-fabrica; }
+    }
+    LinhaDeOpcao {
+        rotulo: "Furo escareado";
+        nota: Exportacao.ed-notas-dxf.cam-furo-escareado;
+        LineEdit { text <=> Exportacao.ed.cam-furo-escareado; width: 270px; font-size: 14px; enabled: !Exportacao.perfil-de-fabrica; }
+    }
+    LinhaDeOpcao {
+        rotulo: "Furo de borda";
+        nota: Exportacao.ed-notas-dxf.cam-furo-borda;
+        LineEdit { text <=> Exportacao.ed.cam-furo-borda; width: 270px; font-size: 14px; enabled: !Exportacao.perfil-de-fabrica; }
+    }
+    LinhaDeOpcao {
+        rotulo: "Rasgo";
+        nota: Exportacao.ed-notas-dxf.cam-rasgo;
+        LineEdit { text <=> Exportacao.ed.cam-rasgo; width: 270px; font-size: 14px; enabled: !Exportacao.perfil-de-fabrica; }
+    }
+    LinhaDeOpcao {
+        rotulo: "Rebaixo";
+        nota: Exportacao.ed-notas-dxf.cam-rebaixo;
+        LineEdit { text <=> Exportacao.ed.cam-rebaixo; width: 270px; font-size: 14px; enabled: !Exportacao.perfil-de-fabrica; }
+    }
+    LinhaDeOpcao {
+        rotulo: "Recorte";
+        nota: Exportacao.ed-notas-dxf.cam-recorte;
+        LineEdit { text <=> Exportacao.ed.cam-recorte; width: 270px; font-size: 14px; enabled: !Exportacao.perfil-de-fabrica; }
+    }
+    LinhaDeOpcao {
+        rotulo: "Contorno";
+        nota: Exportacao.ed-notas-dxf.cam-contorno;
+        LineEdit { text <=> Exportacao.ed.cam-contorno; width: 270px; font-size: 14px; enabled: !Exportacao.perfil-de-fabrica; }
+    }
+    if Exportacao.ed-notas-dxf.aviso-camadas != "": Text {
+        text: Exportacao.ed-notas-dxf.aviso-camadas;
+        font-size: 13px;
+        color: Paleta.ambar-texto;
+        wrap: word-wrap;
+    }
+    Text {
+        text: "Rasgo de serra ou fresa, faces usinadas, furo de borda, eixo de virar o verso, arquivo por peça ou grupo, contorno no verso e alívio de canto ficam no arquivo JSON do perfil, na pasta de perfis da empresa.";
+        font-size: 12px;
+        color: Paleta.rotulo;
+        wrap: word-wrap;
+    }
+}
+
 component PainelDoPerfil inherits ScrollView {
     horizontal-scrollbar-policy: always-off;
     VerticalLayout {
@@ -449,13 +601,8 @@ component PainelDoPerfil inherits ScrollView {
                 valor <=> Exportacao.ed.serra;
                 habilitado: !Exportacao.perfil-de-fabrica;
             }
-            Campo {
-                rotulo: "Brocas (mm, ex.: 5; 8; 15; 35)";
-                valor <=> Exportacao.ed.brocas;
-                habilitado: !Exportacao.perfil-de-fabrica;
-            }
             Text {
-                text: "As camadas do DXF e as etiquetas ficam no arquivo JSON do perfil, na pasta de perfis da empresa.";
+                text: "As etiquetas e o arranjo na chapa ficam no arquivo JSON do perfil, na pasta de perfis da empresa.";
                 font-size: 12px;
                 color: Paleta.rotulo;
                 wrap: word-wrap;
@@ -601,6 +748,8 @@ component PainelDoPerfil inherits ScrollView {
                 }
             }
         }
+        // DXF e furação: a origem, a unidade e as camadas do DXF (ver `OpcoesDoDxf`).
+        if Exportacao.aba-vista == 5: OpcoesDoDxf { }
         // Teste no destino: a marca (quem, o quê, quando) ou os pontos para conferir (ver `detalhe_do_teste`).
         // A resposta de "Marcar como testado" sai no rodapé do editor, fora da rolagem.
         if Exportacao.aba-vista == 4: VerticalLayout {
@@ -1086,6 +1235,12 @@ export component TelaExportacao inherits Dialogo {
                     altura: 32px;
                     ativo: Exportacao.aba-vista == 3;
                     clicado => { Exportacao.aba = 3; }
+                }
+                Botao {
+                    texto: "DXF e furação";
+                    altura: 32px;
+                    ativo: Exportacao.aba-vista == 5;
+                    clicado => { Exportacao.aba = 5; }
                 }
                 if Exportacao.teste-detalhe != "": Botao {
                     texto: "Teste no destino";

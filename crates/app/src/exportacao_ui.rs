@@ -1855,6 +1855,7 @@ fn espelhar_mudanca(app: &Janela, t: &TelaDeExportacao) {
     g.set_ed_problema(r.problema.into());
     g.set_ed_aviso(r.aviso.into());
     g.set_ed_notas(notas_do_perfil(&t.base_da_edicao(), &ed));
+    g.set_ed_notas_dxf(crate::perfil_dxf_ui::notas_do_dxf(t.perfil(), &ed));
     if r.mudou {
         g.set_ed_mensagem("".into());
     } else {
@@ -4834,6 +4835,39 @@ mod testes {
         (0..modelo.row_count())
             .map(|i| modelo.row_data(i).unwrap().titulo.to_string())
             .collect()
+    }
+
+    #[test]
+    fn a_aba_do_dxf_segue_a_edicao() {
+        slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+            .expect("plataforma de teste");
+        let app = Janela::new().expect("janela de teste");
+        let g = app.global::<Exportacao>();
+        let projeto = Projeto::novo("Teste");
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        assert!(t.escolher(1).is_ok());
+        assert!(t.duplicar("Central").is_ok());
+        carregar_edicao(&app, &mut t, previa_de(&projeto), None);
+
+        // A aba 5 é a do DXF, com e sem a aba do teste.
+        g.set_aba(5);
+        assert_eq!(g.get_aba_vista(), 5);
+        g.set_teste_detalhe("Teste: colado no destino.".into());
+        assert_eq!(g.get_aba_vista(), 5);
+
+        // A unidade mudada na edição chega ao texto da aba, e a edição vira mudança não salva.
+        let mut ed = g.get_ed();
+        ed.unidade = 1;
+        g.set_ed(ed);
+        espelhar_edicao(&app, &mut t, previa_de(&projeto));
+        assert!(
+            g.get_ed_notas_dxf()
+                .unidade
+                .starts_with("Coordenadas em centímetros"),
+            "{}",
+            g.get_ed_notas_dxf().unidade
+        );
+        assert!(g.get_ed_mudou());
     }
 
     #[test]

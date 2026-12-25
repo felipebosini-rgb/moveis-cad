@@ -1151,6 +1151,7 @@ fn c3_agrupar_e_desagrupar_com_puxar_pego_e_grupo_aberto_nao_mudam_nada() {
         antes,
         "Shift+G com o Puxar pego: a mensagem não muda"
     );
+    assert!(!s.desenho_esperando_inicio(), "a face segue pega");
     assert_eq!(s.grupo_em_edicao(), Some(p), "P segue aberto");
 }
 
@@ -1258,6 +1259,11 @@ fn g4s2_7_girar_sem_escolha_com_cursor_fora_nao_muda_nada() {
     let antes = assinatura(&s, id);
     s.definir_ferramenta(Ferramenta::Girar);
     clicar_sem_trocar(&mut s, id, v(4.3, 0.3, 0.6));
+    assert!(!s.mover_tem_pegada(), "nada pego");
+    assert_eq!(
+        s.mensagem(),
+        "Isso está fora do grupo aberto. Para sair dele, feche o grupo."
+    );
     assert_eq!(s.grupo_em_edicao(), Some(p), "P segue aberto");
     assert_eq!(
         assinatura(&s, id),
@@ -1275,6 +1281,11 @@ fn g4s2_7_escala_sem_escolha_com_cursor_fora_nao_muda_nada() {
     let antes = assinatura(&s, id);
     s.definir_ferramenta(Ferramenta::Escala);
     clicar_sem_trocar(&mut s, id, v(4.3, 0.3, 0.6));
+    assert!(!s.mover_tem_pegada(), "nada pego");
+    assert_eq!(
+        s.mensagem(),
+        "Isso está fora do grupo aberto. Para sair dele, feche o grupo."
+    );
     assert_eq!(s.grupo_em_edicao(), Some(p), "P segue aberto");
     assert_eq!(
         assinatura(&s, id),
@@ -1299,6 +1310,7 @@ fn g4s2_7_fechar_grupo_com_mover_pego_nao_grava_nada() {
     let antes = assinatura(&s, id);
     s.fechar_grupo();
     assert_eq!(s.grupo_em_edicao(), None, "fechou");
+    assert!(!s.mover_tem_pegada(), "nada pego depois de fechar");
     assert_eq!(assinatura(&s, id), antes, "modelo idêntico: nada gravado");
     assert!(s.desfazer().is_none(), "sem passo novo no histórico");
 }
@@ -1317,9 +1329,11 @@ fn g4s2_7_fechar_grupo_com_puxar_pego_nao_grava_nada() {
     s.definir_ferramenta(Ferramenta::Puxar);
     s.fita_mover(pos.0, pos.1);
     s.clicar_em(cid, pos.0, pos.1, Modificadores::default());
+    assert!(!s.desenho_esperando_inicio(), "o Puxar pegou a face");
     let antes = assinatura(&s, id);
     s.fechar_grupo();
     assert_eq!(s.grupo_em_edicao(), None, "fechou");
+    assert!(s.desenho_esperando_inicio(), "nada pego depois de fechar");
     assert_eq!(assinatura(&s, id), antes, "modelo idêntico: nada gravado");
     assert!(s.desfazer().is_none(), "sem passo novo no histórico");
 }
@@ -1387,6 +1401,7 @@ fn g4s2_7_so_leitura_abre_fecha_e_recusa_o_delete_com_p_aberto() {
     let antes = assinatura(&s, id);
     let (ini, fim) = caixa_da_tela(&mut s, id, v(-0.1, -0.1, -0.1), v(0.7, 0.7, 0.7));
     s.selecionar_caixa_na_edicao(ini, fim, Modificadores::default());
+    assert!(!escolha(&s).is_empty(), "há o que apagar");
     s.apagar_escolhidos_livres();
     assert_eq!(
         assinatura(&s, id),

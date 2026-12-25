@@ -141,7 +141,7 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `PerfilNaoSuportado(tipo)` | Perfil que não é retângulo nem polilinha fechada (`IfcCompositeCurve`...) |
 | `ExtrusaoInclinada` | Direção da extrusão não é vertical (parede) ou não é a normal da parede (vão) |
 | `PlanoDoPerfilInclinado` | Plano do perfil não é horizontal (parede) |
-| `PerfilNaoRetangular` | Perfil com outra forma que não retângulo alinhado, nem trapézio/paralelogramo aceito (faces curtas, sem sobreposição em X, ponta acima de 60°) |
+| `PerfilNaoRetangular` | Perfil com outra forma que não retângulo alinhado, nem trapézio/paralelogramo aceito (faces curtas, sem sobreposição em X, ponta acima de 60°), ou degrau com corte oblíquo na outra ponta e uma face mais curta que a espessura |
 | `RetanguloGiradoNoPlacement` | Retângulo girado em relação ao placement |
 | `FacesNaoParalelas` | Só com `aceitar_pontas_em_degrau`: o contorno da parede não tem duas faces paralelas ao comprimento (cunha, arco) |
 | `DegrauMaiorQueAEspessura` | Só com `aceitar_pontas_em_degrau`: a ponta em degrau é mais comprida que a espessura da parede |
@@ -318,7 +318,7 @@ uma por método, nos sete pares:
 | Condição | Paredes | Não batem | No Snowdon (sem IFC do Revit) |
 |---|---:|---:|---:|
 | Degrau numa ponta e corte oblíquo na outra | 10 | 10 | 0 |
-| Trecho de espessura cheia menor que a espessura | 52 | 8 | 6 |
+| Trecho de espessura cheia menor que a espessura (6 das 8 são da linha de cima; sem elas, 2 de 46) | 52 | 8 | 6 |
 | Degrau acima de 300 mm (`DEGRAU_GRANDE_MM`) | 76 | 13 | 3 |
 | Nenhuma das três | 747 | 13 | 360 |
 

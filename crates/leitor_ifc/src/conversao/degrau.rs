@@ -277,6 +277,22 @@ mod testes {
             outra.reverse();
             assert_eq!(ler_pontas(&outra), resultado, "ao contrário, ponto {k}");
         }
+        // A mesma parede espelhada (x vira -x): as regras valem igual nas duas pontas.
+        let espelho: Vec<[f64; 3]> = pontos.iter().map(|p| [-p[0], p[1], p[2]]).collect();
+        let esperado = resultado.as_ref().ok().map(|p| PontasLidas {
+            retangulo: Retangulo {
+                x0: -p.retangulo.x1,
+                x1: -p.retangulo.x0,
+                y0: p.retangulo.y0,
+                y1: p.retangulo.y1,
+            },
+            em_angulo: p.em_angulo,
+            simplificada: p.simplificada.as_ref().map(|s| PontasSimplificadas {
+                pontas: [s.pontas[1], s.pontas[0]],
+                trecho_cheio: s.trecho_cheio,
+            }),
+        });
+        assert_eq!(ler_pontas(&espelho).ok(), esperado, "espelhada");
         resultado
     }
 

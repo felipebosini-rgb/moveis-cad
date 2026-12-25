@@ -120,6 +120,34 @@ fn mista() -> ParedeTeste {
     )
 }
 
+/// A `mista` espelhada: o degrau no início e o corte oblíquo no fim, como nas paredes reais medidas.
+fn mista_espelhada() -> ParedeTeste {
+    com_contorno(
+        &[
+            (0.0, 50.0),
+            (120.0, 50.0),
+            (120.0, 0.0),
+            (3000.0, 0.0),
+            (2800.0, 200.0),
+            (0.0, 200.0),
+        ],
+        "AXIS2",
+    )
+}
+
+#[test]
+fn degrau_no_inicio_e_corte_obliquo_no_fim() {
+    let c = ligada(&[mista_espelhada()]);
+    let p = unica(&c);
+    assert_eq!(p.lado_referencia, LadoReferencia::Centro);
+    assert!(perto(p.inicio.x, 0.0) && perto(p.fim.x, 2900.0), "{p:?}");
+    assert!(perto(p.inicio.y, 100.0) && perto(p.fim.y, 100.0), "{p:?}");
+    let s = &c.paredes_simplificadas[0];
+    assert!(matches!(s.inicio, PontaDaParede::Degrau(d) if perto(d, 120.0)));
+    assert_eq!(s.fim, PontaDaParede::CorteObliquo);
+    assert!(s.tem_degrau_e_corte_obliquo() && perto(s.trecho_cheio_mm, 2680.0));
+}
+
 /// O corte oblíquo leva o eixo para a linha do meio, mesmo com o placement na face; as faces ficam.
 #[test]
 fn corte_obliquo_de_um_lado_e_degrau_do_outro() {
@@ -218,6 +246,7 @@ fn sem_pontas_em_angulo_o_corte_obliquo_continua_referencia() {
     ];
     for (caso, teste) in [
         ("mista", mista()),
+        ("mista espelhada", mista_espelhada()),
         ("trapézio", com_contorno(&trapezio, "AXIS2")),
         (
             "trapézio de cinco pontos",

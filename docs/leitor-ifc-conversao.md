@@ -217,7 +217,7 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `IR029` | Só com `OpcoesDoRevit::eixo_pela_espessura`: o arquivo não diz qual lado da parede é a espessura. O lado maior entra como comprimento; com os lados iguais (0,1 mm), o X do placement. Só para parede que fica nativa |
 | `IR030` | Só com `OpcoesDoRevit::aceitar_pontas_em_degrau`: a parede entrou reta até o ponto mais distante da ponta em degrau. O texto traz a forma da ponta do início e da do fim (ponta reta, degrau de N mm ou corte oblíquo). Só para parede que fica nativa |
 | `IR031` | Só com `OpcoesDoRevit::aceitar_furos_do_revit`: o fundo do furo é inclinado, e o peitoril entrou pela altura do trecho plano. O texto traz a queda, em mm. Só para abertura que fica nativa |
-| `IR032` | Só com `OpcoesDoRevit::aceitar_furos_do_revit`: vão sem porta nem janela que só encosta na parede e não a corta: ignorado, e a parede segue nativa |
+| `IR032` | Só com `OpcoesDoRevit::aceitar_furos_do_revit`: vão sem porta nem janela que só encosta na parede e não a corta: ignorado, e a parede segue nativa. Só para parede que fica nativa |
 
 ## Opções do Revit
 
@@ -370,19 +370,25 @@ No Revit o fundo do furo da janela desce para o lado de fora, para a água escor
 - **Regra do peitoril: vale a altura do trecho plano, o do lado de dentro.** O fundo é aceito quando é todo plano, ou quando é plano a
   partir de uma face da parede e daí desce numa **única** rampa reta até a outra face. Nessa forma só há um candidato: o trecho plano
   encosta numa face e fica acima de todo o resto. O lado de dentro é o do trecho plano; o arquivo não diz qual é.
+- **O trecho plano ocupa ao menos metade da espessura da parede.** Nas 244 malhas medidas com rampa dentro da parede, ele vai de 77% a 91%
+  da espessura (de 262 a 520 mm, em paredes de 341 a 570 mm). A metade deixa folga e recusa o fundo que é quase todo rampa. Antes de medir,
+  os trechos na mesma reta são juntados (folga de 0,01 mm): um ponto a mais no contorno não cria nem alarga um trecho plano.
 - **O que não dá certeza vai para referência**, com o motivo: fundo todo inclinado (`FundoDoVaoSemTrechoPlano`); degrau, dois trechos
-  planos ou rampa que sobe (`FundoDoVaoIrregular`).
+  planos, rampa que sobe ou trecho plano com menos da metade da espessura (`FundoDoVaoIrregular`).
 - **Queda** é a distância, na vertical, do trecho plano ao ponto mais baixo do fundo **dentro da parede**. O que desce abaixo da base da
   parede não a corta e não conta. Acima de 0,1 mm sai o `IR031`, e a abertura entra em `peitoris_simplificados`.
 - **Porta** com o trecho plano na base da parede continua com peitoril zero, como sempre.
-- **Custo limitado:** 1.024 cantos de face por malha (a maior medida tem 64 triângulos, ou 192 cantos) e 128 KiB por registro. Acima
-  disso, `MalhaDoVaoComFacesDemais`, sem análise. `PnIndex` e face com furos não são lidos (`GeometriaNaoSuportada`).
+- **Custo limitado:** 1.024 cantos de face por malha (a maior medida tem 64 triângulos, ou 192 cantos), 1.024 pontos na lista e
+  128 KiB de texto por malha, somando cada registro a cada vez que é citado. Acima disso, `MalhaDoVaoComFacesDemais`, sem análise. O vão é
+  lido no máximo duas vezes (o furo e a caixa do `IR032`), e o tempo máximo e o cancelamento são conferidos a cada vão. `PnIndex` e face com furos não são lidos (`GeometriaNaoSuportada`).
 - **Vão no trecho do degrau:** a mesma regra de `aceitar_pontas_em_degrau`. O furo tem de atravessar a espessura cheia da parede.
 
 **Vão que não corta nada.** A `rvt` também escreve vãos vazios que só encostam na face da parede. A caixa do vão toca a da parede, e o
 que as duas têm em comum numa das direções é zero (até 0,1 mm). Sem porta nem janela, ele é ignorado com `IR032` e a parede segue nativa.
-Com porta ou janela, continua levando a parede para referência. O vão **afastado** da parede também continua: a posição de um dos dois pode
-estar errada. O nicho (não atravessa) e o vão que passa da ponta continuam em referência, e nada é aparado.
+Com porta ou janela, continua levando a parede para referência. Se a parede tem uma **ponta em corte oblíquo**, encostar no fim do
+comprimento não basta, só na espessura ou na altura: o comprimento para no meio do corte, e a parede de verdade vai até o bico. Se a parede
+cai por causa de outro vão, o `IR032` não sai, e o vão vai com ela (`ParedeHospedeiraNaoNativa`). O vão **afastado** da parede também
+continua: a posição de um dos dois pode estar errada. O nicho (não atravessa) e o vão que passa da ponta continuam em referência, e nada é aparado.
 
 **Resultado** (medido em 25/12/2026, direto do `.rvt`; antes = as outras duas opções ligadas). Paredes que "batem" seguem o critério de
 `aceitar_pontas_em_degrau`.
@@ -393,8 +399,8 @@ estar errada. O nicho (não atravessa) e o vão que passa da ponta continuam em 
 | Habitação de concreto, licença | 247 | 268 | 268 | 0 | 42 | 47 | 48 | 4 | 37 | 3 |
 | Habitação de madeira As-Built | 237 | 249 | 235 | 0 | 23 | 42 | 42 | 7 | 23 | 0 |
 | Habitação de madeira, licença | 229 | 241 | 230 | 0 | 23 | 41 | 41 | 7 | 23 | 0 |
-| Escritório de concreto As-Built | 408 | 426 | 423 | 0 | 4 | 147 | 152 | 57 | 0 | 21 |
-| Escritório de concreto, licença | 400 | 426 | 423 | 0 | 0 | 142 | 146 | 50 | 0 | 30 |
+| Escritório de concreto As-Built | 408 | 426 | 423 | 0 | 4 | 147 | 152 | 57 | 0 | 17 |
+| Escritório de concreto, licença | 400 | 426 | 423 | 0 | 0 | 142 | 146 | 50 | 0 | 27 |
 | Escritório de madeira As-Built | 354 | 371 | 364 | 0 | 66 | 113 | 119 | 40 | 0 | 14 |
 | Casa de amostra 2023 | 20 | 20 | | 0 | 0 | 10 | 10 | 2 | 0 | 0 |
 | Snowdon, arquitetura | 462 | 462 | | 0 | 0 | 73 | 73 | 44 | 0 | 0 |
@@ -410,8 +416,9 @@ Nos escritórios o trecho plano está na base da parede, e a rampa desce por for
 fundo inclinado lida. O máximo é 46 mm; `QUEDA_GRANDE_MM` (50 mm) fica logo acima e hoje não marca nenhuma. A conversão entrega o dado e não
 recusa nada por ele.
 
-**O que ainda segura a parede:** o nicho (700 × 700 × 50 mm na maioria), o vão que passa da ponta da parede e a porta cuja malha traz a
-marca de 1 mm de altura do giro da folha (`LateraisDoVaoNaoRetas`). Um furo com degrau no topo entra quando o degrau está fora da parede, e
+**O que ainda segura a parede:** o nicho (700 × 700 × 50 mm na maioria), o vão que passa da ponta da parede e 27 portas com
+`LateraisDoVaoNaoRetas`. Em 24 delas a malha traz a marca de 1 mm de altura do giro da folha; as outras 3 são uma mesma porta com rebaixo de
+verdade em toda a volta. A marca de 1 mm segue recusada: aceitar ou não é uma decisão em aberto. Um furo com degrau no topo entra quando o degrau está fora da parede, e
 é `TopoDoVaoNaoHorizontal` quando está dentro.
 
 **Se alguém ligar num IFC comum:** no corpus pequeno nada muda (`ligada_no_corpus_publico_nao_muda_nada`). No grande, entram mais 2 paredes

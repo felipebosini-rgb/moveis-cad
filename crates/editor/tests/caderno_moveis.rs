@@ -3,7 +3,7 @@
 //! área útil sem se sobrepor, cada prancha leva um móvel só, e um passo de desfazer volta ao projeto
 //! de antes. Os móveis são os de `marcenaria_interna.rs` (catálogo e pedido), com dados inventados.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use arquivo::{Abertura, Configuracao as ConfigArquivo, Documento};
@@ -641,6 +641,7 @@ fn saem_e_editadas_que_ficam_batem_com_a_geracao() {
         .expect("prévia");
     assert_eq!(previa.editadas_que_ficam, 1, "a editada de m1 fica");
     assert_eq!(previa.saem, saem_esperado, "saem só as pranchas de m2 e m3");
+    assert_eq!(previa.retituladas, 0, "nenhum móvel mudou de número");
 
     // A mesma conta, pela geração de verdade: as pranchas do caderno que somem pelo `Id`.
     let antes: Vec<Id<Prancha>> = pranchas_dos_moveis(s.projeto())
@@ -1105,7 +1106,7 @@ fn caderno_da_arquitetura_nao_conta_nos_numeros_dos_moveis() {
 fn medicao_do_caderno_dos_moveis() {
     const MIB: f64 = 1024.0 * 1024.0;
     println!(
-        "moveis\tpranchas\tvistas\tinserir_ms\tprevia_ms\tgerar_ms\tregerar_ms\tpendencias_ms\tjson_antes_MiB\tjson_depois_MiB"
+        "moveis\tpranchas\tvistas\tinserir_ms\tprevia_ms\tgerar_ms\tregerar_ms\tclonar_ms\tpreparar_ms\texecutar_ms\taplicar_pronto_ms\tpendencias_ms\tjson_antes_MiB\tjson_depois_MiB"
     );
     for n in [20usize, 100, 300] {
         let partidas: Vec<PontoDePartida> = (0..n)
@@ -1133,6 +1134,26 @@ fn medicao_do_caderno_dos_moveis() {
             .expect("regera");
         let regerar = t.elapsed();
 
+        // M6a: o preparo da prévia (a cópia do `Projeto`), a conta (`executar`, que pode ir a uma thread) e a
+        // aplicação do pronto, em separado. Depois do caderno gerado: são regerações, como `regerar_ms`.
+        let t = Instant::now();
+        let copia = s.projeto().clone();
+        let clonar = t.elapsed();
+        drop(copia);
+
+        let t = Instant::now();
+        let trabalho = s.preparar_caderno_dos_moveis(&opcoes(), &sel_todos());
+        let preparar = t.elapsed();
+
+        let t = Instant::now();
+        let pronto = trabalho.executar().expect("executar");
+        let executar = t.elapsed();
+
+        let t = Instant::now();
+        s.aplicar_caderno_dos_moveis_pronto(&pronto)
+            .expect("aplicar o pronto");
+        let aplicar_pronto = t.elapsed();
+
         // Abrir as pendências do caderno dos móveis, sem nenhuma mudança (M5b, correções 1a: abaixo de 200 ms).
         let t = Instant::now();
         let pendencias =
@@ -1145,13 +1166,17 @@ fn medicao_do_caderno_dos_moveis() {
         );
 
         println!(
-            "{n}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{:.3}",
+            "{n}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{:.3}",
             res.pranchas_criadas.len(),
             res.vistas_criadas.len(),
             inserir.as_millis(),
             previa.as_millis(),
             gerar.as_millis(),
             regerar.as_millis(),
+            clonar.as_millis(),
+            preparar.as_millis(),
+            executar.as_millis(),
+            aplicar_pronto.as_millis(),
             pendencias_ms.as_millis(),
             antes as f64 / MIB,
             depois as f64 / MIB,
@@ -1634,4 +1659,469 @@ fn previa_conta_os_avisos_que_ficaram_de_fora() {
         previa.avisos.len() + previa.avisos_omitidos,
         201 + sem_carga.plano.avisos.len()
     );
+}
+
+// ------------------------------------------------- M6a: preparar, executar e aplicar o pronto
+
+/// A mensagem de quem aplica um pronto depois de o projeto mudar (a mesma que a sessão escreve).
+const ERRO_DA_VERSAO: &str =
+    "O projeto mudou depois da prévia: espere a prévia nova e aplique de novo.";
+
+/// Compilação: o trabalho e o pronto podem ir a uma thread (`Send + 'static`); o pronto é `Clone + Debug`.
+#[test]
+fn trabalho_e_pronto_podem_ir_a_uma_thread() {
+    fn exige_send_e_static<T: Send + 'static>() {}
+    fn exige_clone_debug_send<T: Clone + std::fmt::Debug + Send>() {}
+    exige_send_e_static::<editor::TrabalhoDoCadernoDosMoveis>();
+    exige_clone_debug_send::<editor::CadernoDosMoveisPronto>();
+}
+
+/// `executar` numa `std::thread` de verdade dá a mesma prévia que `previa_do_caderno_dos_moveis`, e não muda a sessão.
+#[test]
+fn executar_numa_thread_da_a_mesma_previa() {
+    let (s, _) = sessao_com(&PontoDePartida::TODOS[..3]);
+    let previa = s
+        .previa_do_caderno_dos_moveis(&opcoes(), &sel_todos())
+        .expect("prévia");
+    let json_antes = json(s.projeto());
+    let trabalho = s.preparar_caderno_dos_moveis(&opcoes(), &sel_todos());
+    let pronto = std::thread::spawn(move || trabalho.executar())
+        .join()
+        .expect("a thread não entrou em pânico")
+        .expect("executar");
+    assert_eq!(pronto.previa, previa, "a thread dá a prévia de hoje");
+    assert_eq!(
+        json(s.projeto()),
+        json_antes,
+        "preparar e executar não mudam a sessão"
+    );
+}
+
+/// Projeto sem móvel e seleção vazia: "Marque pelo menos um móvel.", como a prévia de hoje.
+#[test]
+fn sem_movel_ou_selecao_vazia_dao_a_mensagem_de_hoje() {
+    let vazio = Sessao::nova();
+    let erro = vazio
+        .preparar_caderno_dos_moveis(&opcoes(), &sel_todos())
+        .executar()
+        .unwrap_err();
+    assert_eq!(erro, "Marque pelo menos um móvel.");
+    assert_eq!(
+        vazio
+            .previa_do_caderno_dos_moveis(&opcoes(), &sel_todos())
+            .unwrap_err(),
+        erro
+    );
+
+    let (s, ids) = sessao_com(&PontoDePartida::TODOS[..2]);
+    let erro = s
+        .preparar_caderno_dos_moveis(&opcoes(), &sel(&[]))
+        .executar()
+        .unwrap_err();
+    assert_eq!(erro, "Marque pelo menos um móvel.");
+    assert_eq!(ids.len(), 2);
+}
+
+/// Móvel apagado depois de marcado: a seleção o ignora, e o pronto só tem os que sobram.
+#[test]
+fn movel_apagado_depois_da_selecao_e_ignorado() {
+    let (mut s, ids) = sessao_com(&PontoDePartida::TODOS[..3]);
+    let selecao = sel(&ids);
+    s.aplicar_no_projeto(|p| {
+        p.transacao("apagar o móvel", |tx| tx.remover_movel_em_cascata(ids[0]))
+    })
+    .expect("apagar");
+    let pronto = s
+        .preparar_caderno_dos_moveis(&opcoes(), &selecao)
+        .executar()
+        .expect("executar com dois móveis");
+    assert_eq!(pronto.previa.moveis.len(), 2);
+    assert!(pronto.previa.moveis.iter().all(|m| m.movel != ids[0]));
+}
+
+/// Projeto mudado entre preparar e aplicar (um móvel renomeado): erro, e o projeto fica igual.
+#[test]
+fn projeto_mudou_entre_preparar_e_aplicar_da_erro_e_nada_muda() {
+    let (mut s, ids) = sessao_com(&PontoDePartida::TODOS[..2]);
+    let pronto = s
+        .preparar_caderno_dos_moveis(&opcoes(), &sel_todos())
+        .executar()
+        .expect("executar");
+    s.aplicar_no_projeto(|p| {
+        p.transacao("renomear o móvel", |tx| {
+            tx.alterar(ids[0], |m: &mut Movel| m.nome = "Estante".to_owned())
+        })
+    })
+    .expect("renomear");
+    let antes = json(s.projeto());
+    assert_eq!(
+        s.aplicar_caderno_dos_moveis_pronto(&pronto).unwrap_err(),
+        ERRO_DA_VERSAO
+    );
+    assert_eq!(json(s.projeto()), antes, "o erro não muda o projeto");
+}
+
+/// Desfazer e refazer entre o preparo e a aplicação mudam a versão: dá erro nos dois casos.
+#[test]
+fn desfazer_e_refazer_entre_os_dois_da_erro() {
+    let (mut s, ids) = sessao_com(&PontoDePartida::TODOS[..2]);
+    s.aplicar_no_projeto(|p| {
+        p.transacao("renomear o móvel", |tx| {
+            tx.alterar(ids[0], |m: &mut Movel| m.nome = "Estante".to_owned())
+        })
+    })
+    .expect("renomear");
+    let pronto = s
+        .preparar_caderno_dos_moveis(&opcoes(), &sel_todos())
+        .executar()
+        .expect("executar");
+    s.desfazer().expect("desfazer");
+    assert_eq!(
+        s.aplicar_caderno_dos_moveis_pronto(&pronto).unwrap_err(),
+        ERRO_DA_VERSAO
+    );
+    s.refazer().expect("refazer");
+    assert_eq!(
+        s.aplicar_caderno_dos_moveis_pronto(&pronto).unwrap_err(),
+        ERRO_DA_VERSAO
+    );
+}
+
+/// Somente leitura: preparar e executar funcionam; aplicar dá o erro de hoje (o de `gerar`).
+#[test]
+fn somente_leitura_prepara_executa_e_aplicar_da_o_erro_de_hoje() {
+    let (mut s, _) = sessao_com(&PontoDePartida::TODOS[..2]);
+    s.definir_somente_leitura(true);
+    let pronto = s
+        .preparar_caderno_dos_moveis(&opcoes(), &sel_todos())
+        .executar()
+        .expect("executar em somente leitura");
+    let erro = s.aplicar_caderno_dos_moveis_pronto(&pronto).unwrap_err();
+    assert_eq!(erro, "projeto aberto em modo somente leitura");
+    assert_eq!(
+        erro,
+        s.gerar_caderno_dos_moveis(&opcoes(), &sel_todos())
+            .unwrap_err()
+    );
+}
+
+/// Aplicar o mesmo pronto duas vezes: a segunda dá o erro da versão.
+#[test]
+fn aplicar_o_mesmo_pronto_duas_vezes_da_erro_na_segunda() {
+    let (mut s, _) = sessao_com(&PontoDePartida::TODOS[..2]);
+    let pronto = s
+        .preparar_caderno_dos_moveis(&opcoes(), &sel_todos())
+        .executar()
+        .expect("executar");
+    s.aplicar_caderno_dos_moveis_pronto(&pronto)
+        .expect("primeira aplicação");
+    assert_eq!(
+        s.aplicar_caderno_dos_moveis_pronto(&pronto).unwrap_err(),
+        ERRO_DA_VERSAO
+    );
+}
+
+/// Duas sessões com o mesmo projeto e a mesma versão: o pronto de uma não se aplica na outra (M6b, item 8).
+/// O erro é o da versão, e a sessão que recebeu o pronto fica igual.
+#[test]
+fn pronto_de_outra_sessao_na_mesma_versao_da_erro_e_nada_muda() {
+    let partidas = &PontoDePartida::TODOS[..2];
+    let (mut origem, _) = sessao_com(partidas);
+    let (mut outra, _) = sessao_com(partidas);
+    assert_eq!(
+        origem.versao_do_projeto(),
+        outra.versao_do_projeto(),
+        "as duas sessões têm de estar na mesma versão para o teste provar a identidade"
+    );
+    let pronto = origem
+        .preparar_caderno_dos_moveis(&opcoes(), &sel_todos())
+        .executar()
+        .expect("executar");
+    let antes = json(outra.projeto());
+    assert_eq!(
+        outra
+            .aplicar_caderno_dos_moveis_pronto(&pronto)
+            .unwrap_err(),
+        ERRO_DA_VERSAO
+    );
+    assert_eq!(
+        json(outra.projeto()),
+        antes,
+        "o erro não muda a outra sessão"
+    );
+    origem
+        .aplicar_caderno_dos_moveis_pronto(&pronto)
+        .expect("o pronto continua valendo na sessão de origem");
+}
+
+/// Desfazer uma vez depois de aplicar volta ao projeto de antes.
+#[test]
+fn desfazer_depois_de_aplicar_o_pronto_volta_tudo() {
+    let (mut s, _) = sessao_com(&PontoDePartida::TODOS[..3]);
+    let antes = json(s.projeto());
+    let pronto = s
+        .preparar_caderno_dos_moveis(&opcoes(), &sel_todos())
+        .executar()
+        .expect("executar");
+    s.aplicar_caderno_dos_moveis_pronto(&pronto)
+        .expect("aplicar");
+    assert_ne!(json(s.projeto()), antes, "o caderno muda o projeto");
+    s.desfazer().expect("desfazer");
+    assert_eq!(json(s.projeto()), antes);
+}
+
+/// Os números de prancha do caderno e os móveis saem iguais ao de `gerar`, com os mesmos nomes, vistas e carimbos.
+/// Os `Id` são novos em cada sessão: o carimbo e as ligações de móvel trocam cada `Id` pela posição no caderno.
+#[test]
+fn pronto_aplicado_da_o_mesmo_caderno_que_gerar() {
+    let partidas = &PontoDePartida::TODOS[..4];
+    let (mut por_pronto, _) = sessao_com(partidas);
+    let (mut por_geracao, _) = sessao_com(partidas);
+    let pronto = por_pronto
+        .preparar_caderno_dos_moveis(&opcoes(), &sel_todos())
+        .executar()
+        .expect("executar");
+    por_pronto
+        .aplicar_caderno_dos_moveis_pronto(&pronto)
+        .expect("aplicar");
+    por_geracao
+        .gerar_caderno_dos_moveis(&opcoes(), &sel_todos())
+        .expect("gerar");
+    let a = pranchas_sem_ids(&por_pronto);
+    assert!(!a.is_empty());
+    assert_eq!(a, pranchas_sem_ids(&por_geracao));
+    assert_eq!(por_pronto.mensagem(), por_geracao.mensagem());
+    assert_eq!(
+        por_pronto.moveis_para_o_caderno().len(),
+        por_geracao.moveis_para_o_caderno().len()
+    );
+}
+
+/// As pranchas saem em ordem de número; os móveis do caderno batem com a previa (ids, números e ambiente).
+#[test]
+fn listas_da_tela_batem_com_a_previa() {
+    let (mut s, _) = sessao_com(&PontoDePartida::TODOS[..4]);
+    let pronto = s
+        .preparar_caderno_dos_moveis(&opcoes(), &sel_todos())
+        .executar()
+        .expect("executar");
+    s.aplicar_caderno_dos_moveis_pronto(&pronto)
+        .expect("aplicar");
+    let numeros: Vec<u32> = s
+        .pranchas_do_caderno_dos_moveis()
+        .iter()
+        .map(|id| s.projeto().obter(*id).expect("prancha").numero)
+        .collect();
+    assert_eq!(numeros.len(), pranchas_dos_moveis(s.projeto()).len());
+    assert!(
+        numeros.windows(2).all(|par| par[0] < par[1]),
+        "ordem de número"
+    );
+
+    let lista = s.moveis_para_o_caderno();
+    assert_eq!(lista.len(), pronto.previa.moveis.len());
+    for (linha, do_plano) in lista.iter().zip(&pronto.previa.moveis) {
+        assert_eq!(linha.movel, do_plano.movel);
+        assert_eq!(linha.numero, do_plano.numero);
+        assert_eq!(linha.nome, do_plano.nome);
+        assert_eq!(linha.sem_pecas, do_plano.sem_pecas);
+        assert!(linha.ambiente.is_some(), "móvel de partida tem ambiente");
+        assert_eq!(linha.nome_do_ambiente, do_plano.ambiente);
+    }
+    assert_eq!(
+        s.pendencias_do_caderno_dos_moveis().len(),
+        cad2d::caderno::pendencias_do_caderno(s.projeto(), TipoDeCaderno::Marcenaria).len()
+    );
+}
+
+/// Uma prancha do caderno sem os `Id`: nome, número, folha, vistas (nome e escala) e carimbo.
+type PranchaSemIds = (
+    String,
+    u32,
+    String,
+    Vec<(String, String)>,
+    BTreeMap<String, String>,
+);
+
+/// As pranchas e os móveis do caderno, sem os `Id`: nome, número, folha, vistas (nome e escala) e carimbo, com cada
+/// `Id` de móvel trocado pela posição dele na lista do caderno (`M0`, `M1`...).
+fn pranchas_sem_ids(s: &Sessao) -> Vec<PranchaSemIds> {
+    let p = s.projeto();
+    let posicao: Vec<(String, String)> = s
+        .moveis_para_o_caderno()
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.movel.to_string(), format!("M{i}")))
+        .collect();
+    let troca = |texto: &str| {
+        posicao.iter().fold(texto.to_owned(), |t, (id, nome)| {
+            t.replace(id.as_str(), nome)
+        })
+    };
+    s.pranchas_do_caderno_dos_moveis()
+        .into_iter()
+        .map(|id| {
+            let pr = p.obter(id).expect("prancha");
+            let vistas = modelo::vistas_da_prancha(p.vista(), id)
+                .into_iter()
+                .map(|(v, escala)| {
+                    let nome = p.obter(v).map(|d| d.nome.clone()).unwrap_or_default();
+                    (nome, format!("{escala:?}"))
+                })
+                .collect();
+            // As digitais (`MOVEIS_DO_CADERNO`, `ASSINATURA_CADERNO_MOVEIS`) são resumos que levam os `Id` das
+            // peças: duas sessões nunca dão o mesmo. Aqui só se confere que existem; o resto do carimbo é exato.
+            let carimbo = pr
+                .carimbo
+                .campos
+                .iter()
+                .map(|(k, v)| {
+                    let valor = if k == "ASSINATURA_CADERNO_MOVEIS" {
+                        "resumo".to_owned()
+                    } else if k.starts_with("MOVEIS_DO_CADERNO") {
+                        troca(v)
+                            .split(',')
+                            .map(|item| match item.split_once(':') {
+                                Some((m, _)) => format!("{m}:resumo"),
+                                None => item.to_owned(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    } else {
+                        troca(v)
+                    };
+                    (k.clone(), valor)
+                })
+                .collect();
+            (
+                pr.nome.clone(),
+                pr.numero,
+                pr.formato.rotulo(),
+                vistas,
+                carimbo,
+            )
+        })
+        .collect()
+}
+
+/// O que cada prancha da prévia mostra: uma entrada por prancha, sem o rótulo do móvel (M6b, correções 1, item 8).
+#[test]
+fn conteudos_da_previa_dizem_o_que_ha_em_cada_folha() {
+    let (s, _) = sessao_com(&PontoDePartida::TODOS[..2]);
+    let previa = s
+        .previa_do_caderno_dos_moveis(&opcoes(), &sel_todos())
+        .expect("prévia");
+    assert_eq!(previa.conteudos.len(), previa.pranchas.len());
+    assert!(
+        previa.conteudos.iter().all(|c| !c.is_empty()),
+        "{:?}",
+        previa.conteudos
+    );
+    assert!(
+        previa.conteudos.iter().all(|c| !c.contains(": ")),
+        "sem o rótulo do móvel: {:?}",
+        previa.conteudos
+    );
+    assert!(
+        previa.conteudos.iter().any(|c| c.contains("interna")),
+        "{:?}",
+        previa.conteudos
+    );
+}
+
+/// As pendências da prévia batem, por conteúdo, com as do caderno depois de aplicar (M6b, correções 1, item 11).
+#[test]
+fn pendencias_da_previa_batem_por_conteudo_com_as_do_caderno() {
+    let mut s = Sessao::nova();
+    let cat = catalogo(false);
+    let mut torre = pedido(PontoDePartida::Torre, "MDF-B18");
+    torre.nome = Some("Torre, A".into());
+    s.inserir_movel_de_partida(&torre, &cat).expect("torre");
+    let mut op = opcoes();
+    op.vistas.externa.escala = EscalaPedida::Fixa(10);
+    op.vistas.externa.folha = FolhaPedida::Fixa(FormatoDaPrancha::A3_PAISAGEM);
+    let pronto = s
+        .preparar_caderno_dos_moveis(&op, &sel_todos())
+        .executar()
+        .expect("executar");
+    assert!(
+        !pronto.previa.pendencias.is_empty(),
+        "o projeto tem pendência"
+    );
+    s.aplicar_caderno_dos_moveis_pronto(&pronto)
+        .expect("aplicar");
+    let da_previa: Vec<String> = pronto
+        .previa
+        .pendencias
+        .iter()
+        .map(|p| p.descricao.clone())
+        .collect();
+    let do_caderno: Vec<String> = s
+        .pendencias_do_caderno_dos_moveis()
+        .iter()
+        .map(|p| p.descricao.clone())
+        .collect();
+    assert_eq!(da_previa, do_caderno);
+}
+
+/// As pranchas do caderno dos móveis com uma editada à mão e o caderno de arquitetura no projeto: saem só as dos
+/// móveis (a editada inclusive); a arquitetura fica de fora (M6b, correções 1, item 11).
+#[test]
+fn pranchas_do_caderno_dos_moveis_com_editada_e_arquitetura_no_projeto() {
+    let (mut s, _) = sessao_com(&PontoDePartida::TODOS[..2]);
+    s.gerar_caderno_arquitetura(&OpcoesDoCaderno::default())
+        .expect("arquitetura");
+    let arquitetura: Vec<Id<Prancha>> = s
+        .projeto()
+        .pranchas()
+        .iter()
+        .filter(|(_, p)| caderno_da_prancha(&p.carimbo) == Some(TipoDeCaderno::Arquitetura))
+        .map(|(id, _)| id)
+        .collect();
+    assert!(
+        !arquitetura.is_empty(),
+        "o caderno da arquitetura gera pranchas"
+    );
+    s.gerar_caderno_dos_moveis(&opcoes(), &sel_todos())
+        .expect("móveis");
+    let dos_moveis: Vec<Id<Prancha>> = pranchas_dos_moveis(s.projeto())
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert!(!dos_moveis.is_empty());
+    let editada = dos_moveis[0];
+    let mut p = s.projeto().clone();
+    marcar_prancha_editada(&mut p, editada).expect("marca a prancha do móvel");
+    // Uma prancha feita à mão, sem caderno: também fica de fora.
+    let numero = p.vista().proximo_numero_de_prancha();
+    p.transacao("prancha à mão", |tx| {
+        tx.criar_prancha(Prancha::nova(
+            "Croqui à mão",
+            numero,
+            FormatoDaPrancha::A3_PAISAGEM,
+        ))
+        .map(|_| ())
+    })
+    .expect("prancha à mão");
+    let a_mao: Vec<Id<Prancha>> = p
+        .pranchas()
+        .iter()
+        .filter(|(_, q)| q.nome == "Croqui à mão")
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(a_mao.len(), 1);
+    let s = Sessao::com_projeto(p);
+
+    let do_caderno = s.pranchas_do_caderno_dos_moveis();
+    let esperado: BTreeSet<Id<Prancha>> = dos_moveis.iter().copied().collect();
+    assert_eq!(
+        do_caderno.iter().copied().collect::<BTreeSet<_>>(),
+        esperado
+    );
+    assert!(do_caderno.contains(&editada), "a editada conta");
+    assert!(
+        arquitetura.iter().all(|a| !do_caderno.contains(a)),
+        "a arquitetura não entra"
+    );
+    assert!(!do_caderno.contains(&a_mao[0]), "a prancha à mão não entra");
 }

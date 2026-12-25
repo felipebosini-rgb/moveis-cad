@@ -13,7 +13,7 @@ use super::geom::{
     TOLERANCIA_ANGULAR, TOLERANCIA_MM, Transformacao, e_vertical_unitario, proximo, unitario,
 };
 use super::tipos::MotivoReferencia;
-use crate::opcoes::{BYTES_MAXIMOS_DO_REGISTRO_DO_FURO, CANTOS_MAXIMOS_DO_FURO};
+use crate::opcoes::CANTOS_MAXIMOS_DO_FURO;
 
 /// Uma extrusão vertical de um perfil, no referencial do produto.
 #[derive(Debug, Clone, PartialEq)]
@@ -164,7 +164,10 @@ impl Contexto<'_> {
 
     /// Lê um item do corpo como malha de faces (`IfcTriangulatedFaceSet` ou `IfcPolygonalFaceSet`), com os
     /// pontos em mm. O `Closed` do arquivo não é usado: quem precisa da malha fechada confere.
-    pub(super) fn malha(&self, item: u32) -> Result<Malha, MotivoReferencia> {
+    ///
+    /// `restam` são os bytes que ainda se pode ler (ver `BYTES_MAXIMOS_DA_MALHA_DO_FURO`): cada registro
+    /// desconta o tamanho dele antes de ser lido, de novo a cada vez que é citado.
+    pub(super) fn malha(&self, item: u32, restam: &mut usize) -> Result<Malha, MotivoReferencia> {
         let tipo = self.tipo_de(item).unwrap_or_default();
         let nao_suportada = || MotivoReferencia::GeometriaNaoSuportada(tipo.clone());
         let em_triangulos = match tipo.as_str() {
@@ -172,10 +175,10 @@ impl Contexto<'_> {
             "IFCPOLYGONALFACESET" => false,
             _ => return Err(nao_suportada()),
         };
-        let ler = |id: u32| {
-            if self.tamanho_do_registro(id) > BYTES_MAXIMOS_DO_REGISTRO_DO_FURO {
-                return Err(MotivoReferencia::MalhaDoVaoComFacesDemais);
-            }
+        let mut ler = |id: u32| {
+            *restam = restam
+                .checked_sub(self.tamanho_do_registro(id))
+                .ok_or(MotivoReferencia::MalhaDoVaoComFacesDemais)?;
             self.decodificar(id).ok_or_else(nao_suportada)
         };
         let e = ler(item)?;

@@ -7,8 +7,9 @@ mod comum;
 use std::time::{Duration, Instant};
 
 use comum::eixo::{
-    Folha, MalhaTeste, ParedeTeste, Uso, VaoTeste, avisos, converter_com, guid_da_janela_da_malha,
-    guid_do_vao_em_malha, ifc_de_paredes, mesma_conversao, perto, trocar, unica,
+    Folha, MalhaTeste, ParedeTeste, Uso, VaoTeste, avisos, comprimento, converter_com,
+    guid_da_janela_da_malha, guid_do_vao_em_malha, ifc_de_paredes, mesma_conversao, perto, trocar,
+    unica,
 };
 use comum::{aplicar_em_memoria, arquivos_publicos};
 use leitor_ifc::{
@@ -397,7 +398,7 @@ fn malha_mal_escrita_nao_vira_furo() {
 
 #[test]
 fn malha_hostil_nao_prende_a_conversao() {
-    // Lateral com milhares de pontos no contorno, repetida em cem vãos.
+    // Um vão só, com milhares de pontos no contorno da lateral.
     let n = 20_000;
     let mut perfil = vec![(150.0, 2100.0), (-150.0, 2100.0)];
     perfil.extend((0..n).map(|i| {
@@ -449,6 +450,123 @@ fn malha_hostil_nao_prende_a_conversao() {
         "{:?}",
         inicio.elapsed()
     );
+}
+
+/// A parede foi para referência, e o motivo do vão em malha é o tamanho dela.
+fn recusada_por_tamanho(c: &Conversao) {
+    assert!(c.paredes.is_empty() && c.aberturas.is_empty());
+    let texto = motivo_do_vao(c, &guid_do_vao_em_malha(0, 0));
+    let motivo = MotivoReferencia::MalhaDoVaoComFacesDemais.to_string();
+    assert!(texto.contains(&motivo), "{texto}");
+}
+
+fn em_texto(paredes: &[ParedeTeste]) -> String {
+    String::from_utf8(ifc_de_paredes(paredes)).expect("texto")
+}
+
+#[test]
+fn pontos_demais_num_registro_pequeno_sao_recusados() {
+    // A malha é um bloco de oito pontos e seis faces; os outros pontos da lista nenhuma face usa.
+    let com = |n: usize| {
+        let mut m = furo(&FUNDO_PARA_CIMA, Folha::Nenhuma);
+        m.pontos.resize(n, [1.0, 2.0, 3.0]);
+        let ifc = em_texto(&[parede().com_malha(m)]);
+        let lista = ifc.lines().find(|l| l.starts_with("#1000004="));
+        assert!(lista.expect("lista").len() < 128 * 1024);
+        converter_com(ifc.into_bytes(), OpcoesDoRevit::ligadas())
+    };
+    assert_eq!(com(1024).aberturas.len(), 1);
+    recusada_por_tamanho(&com(1025));
+}
+
+#[test]
+fn registro_inflado_e_recusado_mesmo_com_poucos_pontos() {
+    // Espaços entre os pontos: a lista continua com dez, e o registro passa de 128 KiB.
+    let com = |bytes: usize| {
+        let ifc = em_texto(&[parede().com_malha(janela())]);
+        let ifc = trocar(
+            ifc,
+            "#1000004=IFCCARTESIANPOINTLIST3D((",
+            &format!("#1000004=IFCCARTESIANPOINTLIST3D(({}", " ".repeat(bytes)),
+        );
+        converter_com(ifc.into_bytes(), OpcoesDoRevit::ligadas())
+    };
+    assert_eq!(com(100 * 1024).aberturas.len(), 1);
+    recusada_por_tamanho(&com(128 * 1024));
+}
+
+#[test]
+fn os_bytes_da_malha_somam_por_vao() {
+    // Uma face válida, inflada até 100 KiB, dentro do teto sozinha. Citada 300 vezes seriam 30 MiB por vão.
+    let ifc = em_texto(&[parede().com_malha(janela())]);
+    let inflada = trocar(
+        ifc,
+        "#1000100=IFCINDEXEDPOLYGONALFACE((",
+        &format!(
+            "#1000100=IFCINDEXEDPOLYGONALFACE(({}",
+            " ".repeat(100 * 1024)
+        ),
+    );
+    let c = converter_com(inflada.clone().into_bytes(), OpcoesDoRevit::ligadas());
+    assert_eq!(c.aberturas.len(), 1, "{:?}", c.avisos);
+    // Citada duas vezes, já passa do teto: o motivo é o tamanho, e não a malha aberta pela face repetida.
+    for vezes in [2, 300] {
+        let citada = trocar(
+            inflada.clone(),
+            ".T.,(#1000100",
+            &format!(".T.,(#1000100{}", ",#1000100".repeat(vezes - 1)),
+        );
+        let c = converter_com(citada.into_bytes(), OpcoesDoRevit::ligadas());
+        recusada_por_tamanho(&c);
+    }
+    // Vão que só encosta, com o mesmo item (de 70 KiB) duas vezes no corpo: o teto é do vão, e não do item.
+    let encosta = furo(
+        &[(100.0, 0.0), (900.0, 0.0), (900.0, 2100.0), (100.0, 2100.0)],
+        Folha::Nenhuma,
+    );
+    let ifc = em_texto(&[parede().com_malha(encosta)]);
+    let com = |bytes: usize| {
+        let ifc = trocar(ifc.clone(), "'Tessellation',(", "'Tessellation',(#1000005,");
+        let lista = "#1000004=IFCCARTESIANPOINTLIST3D((";
+        let ifc = trocar(ifc, lista, &format!("{lista}{}", " ".repeat(bytes)));
+        converter_com(ifc.into_bytes(), OpcoesDoRevit::ligadas())
+    };
+    assert_eq!(avisos(&com(0), "IR032"), 1);
+    let c = com(70 * 1024);
+    assert!(c.paredes.is_empty() && avisos(&c, "IR032") == 0);
+}
+
+#[test]
+fn muitos_vaos_com_a_mesma_lista_gigante_sao_recusados_sem_ler_a_lista() {
+    // Cada vão tem a malha pequena e certa, e todos citam a mesma lista de dez pontos inflada até 1 MB. Lida em
+    // cada um, a lista daria cem aberturas nativas; com o teto, nenhuma.
+    let n = 100;
+    let paredes: Vec<ParedeTeste> = (0..n)
+        .map(|i| {
+            parede()
+                .em(0.0, 1000.0 * f64::from(i), 0.0)
+                .com_malha(janela())
+        })
+        .collect();
+    let com = |bytes: usize| {
+        let mut ifc = trocar(
+            em_texto(&paredes),
+            "#1000004=IFCCARTESIANPOINTLIST3D((",
+            &format!("#1000004=IFCCARTESIANPOINTLIST3D(({}", " ".repeat(bytes)),
+        );
+        for i in 1..n {
+            let propria = format!("=IFCPOLYGONALFACESET(#{},", 1_000_004 + 10_000 * i);
+            ifc = trocar(ifc, &propria, "=IFCPOLYGONALFACESET(#1000004,");
+        }
+        converter_com(ifc.into_bytes(), OpcoesDoRevit::ligadas())
+    };
+    assert_eq!(com(0).aberturas.len(), 100);
+    let c = com(1024 * 1024);
+    assert!(c.paredes.is_empty() && c.aberturas.is_empty());
+    let motivo = MotivoReferencia::MalhaDoVaoComFacesDemais.to_string();
+    for i in 0..100 {
+        assert!(motivo_do_vao(&c, &guid_do_vao_em_malha(i, 0)).contains(&motivo));
+    }
 }
 
 /// Vão que vai de y0 a y1 na espessura e de x0 a x1 no comprimento, com 2.100 mm de altura.
@@ -555,7 +673,111 @@ fn quem_so_encosta_nao_segura_a_parede_que_cai_por_outro_vao() {
         .com_vao(vao((2000.0, 2700.0), (50.0, 310.0), Folha::Nenhuma))
         .com_malha(janela())]);
     assert!(c.paredes.is_empty() && c.aberturas.is_empty());
-    assert_eq!((avisos(&c, "IR018"), avisos(&c, "IR032")), (1, 1));
+    // O aviso só sai para a parede que ficou nativa. Na que caiu, o vão vai com ela, como os nativos.
+    assert_eq!((avisos(&c, "IR018"), avisos(&c, "IR032")), (1, 0));
+    assert!(
+        motivo_do_vao(&c, "1VaoDoEixo_00000000000")
+            .contains(&MotivoReferencia::ParedeHospedeiraNaoNativa.to_string())
+    );
+}
+
+/// Parede de 200 mm com o eixo de 0 a 4.000 e as pontas dadas: quanto cada uma passa do eixo em cada face
+/// (y = -100 e y = 100).
+fn de_pontas(inicio: [f64; 2], fim: [f64; 2]) -> ParedeTeste {
+    ParedeTeste {
+        contorno: vec![
+            (-inicio[0], -100.0),
+            (4000.0 + fim[0], -100.0),
+            (4000.0 + fim[1], 100.0),
+            (-inicio[1], 100.0),
+        ],
+        ..parede()
+    }
+}
+
+#[test]
+fn na_ponta_obliqua_encostar_no_fim_do_comprimento_nao_basta() {
+    // O comprimento para no meio do corte de 45 graus, e a parede vai 100 mm além na face de cima: o vão de
+    // 4.000 a 4.900 tira dela um triângulo de 100 x 100 mm.
+    let (reta, corte) = ([0.0, 0.0], [-100.0, 100.0]);
+    let no_fim = vao((4000.0, 4900.0), (-500.0, 500.0), Folha::Nenhuma);
+    let no_inicio = vao((-900.0, 0.0), (-500.0, 500.0), Folha::Nenhuma);
+    // Degrau no fim (a camada de baixo acaba 150 mm antes) e corte no início; e o contrário.
+    let degrau_no_fim = ParedeTeste {
+        contorno: vec![
+            (100.0, -100.0),
+            (3850.0, -100.0),
+            (3850.0, -80.0),
+            (4000.0, -80.0),
+            (4000.0, 100.0),
+            (-100.0, 100.0),
+        ],
+        ..parede()
+    };
+    let degrau_no_inicio = ParedeTeste {
+        contorno: degrau_no_fim
+            .contorno
+            .iter()
+            .rev()
+            .map(|(x, y)| (4000.0 - x, *y))
+            .collect(),
+        ..parede()
+    };
+    for (caso, p, v) in [
+        ("fim", de_pontas(reta, corte), no_fim),
+        ("início", de_pontas(corte, reta), no_inicio),
+        ("degrau no início", degrau_no_inicio.clone(), no_fim),
+        ("degrau no fim", degrau_no_fim.clone(), no_inicio),
+    ] {
+        // Sem o vão, a parede entra, com o eixo de 4.000.
+        let c = ligada(std::slice::from_ref(&p));
+        assert!(perto(comprimento(unica(&c)), 4000.0), "{caso}");
+        let c = ligada(&[p.com_vao(v)]);
+        assert!(c.paredes.is_empty(), "{caso}");
+        assert_eq!((avisos(&c, "IR018"), avisos(&c, "IR032")), (1, 0), "{caso}");
+    }
+    // Encostar na espessura ou na altura continua bastando.
+    let em_cima = VaoTeste {
+        z: 2700.0,
+        ..vao((1000.0, 1800.0), (-100.0, 100.0), Folha::Nenhuma)
+    };
+    let embaixo = VaoTeste {
+        z: -2100.0,
+        ..em_cima
+    };
+    for (caso, p) in [
+        ("reta", parede()),
+        ("corte no fim", de_pontas(reta, corte)),
+        ("corte no início", de_pontas(corte, reta)),
+        ("degrau no fim", degrau_no_fim),
+        ("degrau no início", degrau_no_inicio),
+    ] {
+        for (onde, v) in [
+            (
+                "face de cima",
+                vao((1000.0, 1800.0), (100.0, 900.0), Folha::Nenhuma),
+            ),
+            (
+                "face de baixo",
+                vao((1000.0, 1800.0), (-900.0, -100.0), Folha::Nenhuma),
+            ),
+            ("topo", em_cima),
+            ("base", embaixo),
+        ] {
+            let c = ligada(&[p.clone().com_vao(v)]);
+            unica(&c);
+            assert_eq!(
+                (avisos(&c, "IR018"), avisos(&c, "IR032")),
+                (0, 1),
+                "{caso}, {onde}"
+            );
+        }
+        // Entrando 0,2 mm pelo topo ou pela base, corta.
+        for z in [2699.8, -2099.8] {
+            let c = ligada(&[p.clone().com_vao(VaoTeste { z, ..em_cima })]);
+            assert!(c.paredes.is_empty(), "{caso}, {z}");
+        }
+    }
 }
 
 #[test]

@@ -41,6 +41,16 @@ export global DecoracaoUi {
     // Juntar do painel: aparece com 2 faces ou mais escolhidas no modo (ver `edicao_livre_ui.rs`).
     in property <bool> pode-juntar: false;
     callback juntar();
+    // Linha do grupo na escolha, por exemplo "Grupo: 2 peças" (vazio: a escolha não toca nenhum grupo).
+    in property <string> grupo-texto;
+    // Verdadeiro quando "Escolher o grupo todo" faz sentido: algum grupo da escolha não está inteiro.
+    in property <bool> grupo-pode-escolher-todo: false;
+    // Verdadeiro quando a escolha pode virar um grupo novo (Agrupar).
+    in property <bool> pode-agrupar: false;
+    // Agrupa a escolha, desagrupa os grupos dela, ou escolhe o grupo inteiro (decoracao_ui.rs).
+    callback agrupar();
+    callback desagrupar();
+    callback escolher-grupo-todo();
     // Abre o diálogo "Guardar na biblioteca da empresa" para a decoração selecionada (biblioteca_ui.rs).
     callback guardar-na-biblioteca();
 }
@@ -116,6 +126,13 @@ export component PainelDaDecoracao inherits VerticalLayout {
             color: Paleta.texto;
             wrap: word-wrap;
         }
+        if DecoracaoUi.grupo-texto != "": Text {
+            text: DecoracaoUi.grupo-texto;
+            font-family: Paleta.mono;
+            font-size: 14px;
+            color: Paleta.texto;
+            wrap: word-wrap;
+        }
         Text {
             text: DecoracaoUi.escolha-dica;
             font-family: Paleta.sans;
@@ -127,6 +144,26 @@ export component PainelDaDecoracao inherits VerticalLayout {
             Botao {
                 texto: "Juntar";
                 clicado => { DecoracaoUi.juntar(); }
+            }
+            Rectangle { }
+        }
+        if DecoracaoUi.pode-agrupar || DecoracaoUi.grupo-texto != "": HorizontalLayout {
+            spacing: 8px;
+            if DecoracaoUi.pode-agrupar: Botao {
+                texto: "Agrupar";
+                clicado => { DecoracaoUi.agrupar(); }
+            }
+            if DecoracaoUi.grupo-texto != "": Botao {
+                texto: "Desagrupar";
+                clicado => { DecoracaoUi.desagrupar(); }
+            }
+            Rectangle { }
+        }
+        if DecoracaoUi.grupo-texto != "" && DecoracaoUi.grupo-pode-escolher-todo: HorizontalLayout {
+            spacing: 8px;
+            Botao {
+                texto: "Escolher o grupo todo";
+                clicado => { DecoracaoUi.escolher-grupo-todo(); }
             }
             Rectangle { }
         }

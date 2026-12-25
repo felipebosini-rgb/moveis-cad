@@ -5,7 +5,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use modelo_livre::transformar::{Copiado, ErroTransformar, Previa, copiar, transformar};
+use modelo_livre::transformar::{
+    Copiado, ErroTransformar, OpcoesDaCopia, Previa, copiar_com, transformar,
+};
 use modelo_livre::{AlvoRef, AlvosLivres, DMat4, DVec3};
 use vista3d::matematica::V3;
 
@@ -13,6 +15,7 @@ use super::Ferramenta;
 use super::Sessao;
 use super::desenho_livre::{MESMO_PONTO_M, PRAZO_DA_ACAO, PlanoDoClique};
 use super::edicao_livre::Pecas;
+use super::grupos_livres::inteiros_na_escolha;
 use super::puxar_livre::COR_DA_PREVIA;
 use crate::escolha::{self, Escolha};
 use crate::fita::EixoMundo;
@@ -373,10 +376,21 @@ impl Sessao {
             self.mensagem = PONTO_NAO_SE_COPIA.to_owned();
             return false;
         }
+        // Os grupos do usuário que a escolha leva inteiros: cada um se copia com o que há dentro (ver `copiar_com`).
+        let escolha: BTreeSet<AlvoRef> = alvos.iter().copied().collect();
+        let inteiros: Vec<u32> = self
+            .malhas_livres
+            .get(&objeto)
+            .map(|m| inteiros_na_escolha(&m.alvos, &escolha))
+            .unwrap_or_default();
         // Os alvos que nasceram, na cópia; `None` quando não é cópia (a escolha fica como estava).
         let resultado = if copia {
             self.gravar_acao_livre(objeto, NOME_DO_PASSO_DA_COPIA, |m| {
-                copiar(m, &alvos, matriz, Some(PRAZO_DA_ACAO))
+                let opcoes = OpcoesDaCopia {
+                    grupos: &inteiros,
+                    ..Default::default()
+                };
+                copiar_com(m, &alvos, matriz, opcoes, Some(PRAZO_DA_ACAO))
                     .map(|Copiado { mudou, alvos, .. }| ((Some(alvos), 0), mudou))
             })
         } else {

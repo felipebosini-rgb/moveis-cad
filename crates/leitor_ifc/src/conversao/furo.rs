@@ -23,6 +23,15 @@ pub(super) struct Malha {
     pub faces: Vec<Vec<usize>>,
 }
 
+/// Parte da espessura da parede que o trecho plano do fundo inclinado tem de ocupar, no mínimo. Nas malhas
+/// medidas o trecho mais estreito ocupa 77% (`docs/leitor-ifc-conversao.md`, "Opções do Revit"). Abaixo da
+/// metade, a maior parte do fundo é rampa, e a altura do trecho plano não diz onde a janela assenta.
+const PARTE_MINIMA_DO_TRECHO_PLANO: f64 = 0.5;
+
+/// Quanto um ponto pode sair da reta entre os vizinhos, em mm, e ainda ser um ponto a mais nela. É o
+/// arredondamento de quem escreveu o arquivo, bem menor que [`TOLERANCIA_MM`], para não engolir uma quina.
+const FOLGA_DA_RETA_MM: f64 = 0.01;
+
 /// O furo lido, nas coordenadas da parede: `s` ao longo do comprimento, `n` na espessura e `z` a cota.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct FuroLido {
@@ -339,9 +348,11 @@ fn fundo_e_topo(
 /// A cota do trecho plano do fundo e a do ponto mais baixo.
 ///
 /// O fundo é aceito quando é todo plano, ou quando é plano a partir de uma face da parede (a de dentro) e, daí
-/// até a outra face, **uma** rampa reta que desce. É a única forma em que o trecho plano não é um palpite: há um
-/// só, encosta numa face e fica acima de tudo.
+/// até a outra face, **uma** rampa reta que desce. O trecho plano ocupa ao menos metade da espessura
+/// ([`PARTE_MINIMA_DO_TRECHO_PLANO`]). É a única forma em que ele não é um palpite: há um só, encosta numa face e
+/// fica acima de tudo.
 fn trecho_plano(fundo: &[Trecho]) -> Result<(f64, f64), MotivoReferencia> {
+    let fundo = &juntar_em_linha(fundo);
     let cotas = extremos(fundo.iter().flat_map(|t| [t.z0, t.z1]));
     if proximo(cotas[0], cotas[1]) {
         return Ok((cotas[1], cotas[1]));
@@ -358,8 +369,10 @@ fn trecho_plano(fundo: &[Trecho]) -> Result<(f64, f64), MotivoReferencia> {
         let rampa = &fundo[planos..];
         let (primeiro, ultimo) = (rampa.first()?, rampa.last()?);
         let desce = ultimo.z1 < piso;
-        (desce && em_linha(rampa, [primeiro.n0, piso], [ultimo.n1, ultimo.z1]))
-            .then_some((piso, ultimo.z1))
+        let (plano, espessura) = (primeiro.n0 - fundo[0].n0, ultimo.n1 - fundo[0].n0);
+        let largo = plano >= espessura * PARTE_MINIMA_DO_TRECHO_PLANO - TOLERANCIA_MM;
+        let (a, b) = ([primeiro.n0, piso], [ultimo.n1, ultimo.z1]);
+        (desce && largo && em_linha(rampa, a, b, TOLERANCIA_MM)).then_some((piso, ultimo.z1))
     };
     let ao_contrario: Vec<Trecho> = fundo
         .iter()
@@ -374,20 +387,45 @@ fn trecho_plano(fundo: &[Trecho]) -> Result<(f64, f64), MotivoReferencia> {
     if let Some(lido) = ler(fundo).or_else(|| ler(&ao_contrario)) {
         return Ok(lido);
     }
-    let algum_plano = fundo.iter().any(|t| proximo(t.z0, t.z1));
-    Err(if algum_plano {
-        MotivoReferencia::FundoDoVaoIrregular
-    } else {
-        MotivoReferencia::FundoDoVaoSemTrechoPlano
-    })
+    // Numa rampa só, o trecho curto que sobra de um ponto soldado ao canto (0,1 mm) não é um trecho plano.
+    let (primeiro, ultimo) = (fundo[0], fundo[fundo.len() - 1]);
+    let (a, b) = ([primeiro.n0, primeiro.z0], [ultimo.n1, ultimo.z1]);
+    let uma_rampa_so = em_linha(fundo, a, b, TOLERANCIA_MM);
+    Err(
+        if !uma_rampa_so && fundo.iter().any(|t| proximo(t.z0, t.z1)) {
+            MotivoReferencia::FundoDoVaoIrregular
+        } else {
+            MotivoReferencia::FundoDoVaoSemTrechoPlano
+        },
+    )
 }
 
-/// Se todos os trechos estão sobre a reta de `a` a `b`, dentro de 0,1 mm na cota.
-fn em_linha(trechos: &[Trecho], a: [f64; 2], b: [f64; 2]) -> bool {
+/// Os trechos com os que seguem a mesma reta juntos num só. Um ponto a mais no contorno (do próprio fundo, ou de
+/// um canto do topo, que também corta o fundo) não pode virar um trecho "plano" de décimos de milímetro.
+fn juntar_em_linha(fundo: &[Trecho]) -> Vec<Trecho> {
+    let mut juntos: Vec<Trecho> = Vec::with_capacity(fundo.len());
+    // Onde começa, em `fundo`, o último trecho de `juntos`.
+    let mut inicio = 0;
+    for (i, t) in fundo.iter().enumerate() {
+        if let Some(ultimo) = juntos.last_mut() {
+            let (a, b) = ([ultimo.n0, ultimo.z0], [t.n1, t.z1]);
+            if em_linha(&fundo[inicio..=i], a, b, FOLGA_DA_RETA_MM) {
+                (ultimo.n1, ultimo.z1) = (t.n1, t.z1);
+                continue;
+            }
+        }
+        inicio = i;
+        juntos.push(*t);
+    }
+    juntos
+}
+
+/// Se todos os trechos estão sobre a reta de `a` a `b`, dentro da folga na cota.
+fn em_linha(trechos: &[Trecho], a: [f64; 2], b: [f64; 2], folga: f64) -> bool {
     let cota = |n: f64| a[1] + (b[1] - a[1]) * (n - a[0]) / (b[0] - a[0]);
     trechos
         .iter()
-        .all(|t| proximo(t.z0, cota(t.n0)) && proximo(t.z1, cota(t.n1)))
+        .all(|t| (t.z0 - cota(t.n0)).abs() <= folga && (t.z1 - cota(t.n1)).abs() <= folga)
 }
 
 #[cfg(test)]
@@ -539,7 +577,74 @@ mod testes {
                 "{n0}"
             );
         }
-        assert_eq!(ler_perfil(&rampa(20.0)).map(|f| f.piso), Ok(900.0));
+        // O trecho plano tem de ocupar metade da espessura da parede (200 mm).
+        assert_eq!(ler_perfil(&rampa(100.0)).map(|f| f.piso), Ok(900.0));
+        for n0 in [20.0, 99.0] {
+            assert_eq!(ler_perfil(&rampa(n0)), Err(FundoDoVaoIrregular), "{n0}");
+        }
+    }
+
+    #[test]
+    fn ponto_a_mais_na_mesma_reta_nao_muda_a_resposta() {
+        // O fundo, de fora a fora, com pontos a mais em cada trecho: no meio, e bem perto de cada ponta.
+        let com_pontos = |fundo: &[(f64, f64)]| {
+            let mut p = Vec::new();
+            for w in fundo.windows(2) {
+                let ((n0, z0), (n1, z1)) = (w[0], w[1]);
+                for t in [0.0, 0.0005, 0.002, 0.01, 0.1, 0.5, 0.9, 0.998, 0.9995] {
+                    p.push((n0 + (n1 - n0) * t, z0 + (z1 - z0) * t));
+                }
+            }
+            p.extend(fundo.last());
+            p
+        };
+        let fechado = |mut fundo: Vec<(f64, f64)>| {
+            fundo.extend([(200.0, 2100.0), (0.0, 2100.0)]);
+            ler_perfil(&fundo)
+        };
+        for (caso, fundo) in [
+            ("todo plano", vec![(0.0, 900.0), (200.0, 900.0)]),
+            ("todo inclinado", vec![(0.0, 900.0), (200.0, 850.0)]),
+            ("inclinação leve", vec![(0.0, 900.0), (200.0, 899.0)]),
+            // Sem juntar os trechos, o ponto a 105,5 mm (0,08 mm abaixo) alargaria o trecho plano até a metade, e o
+            // do meio da inclinação de 0,15 mm viraria um trecho plano de meia parede.
+            (
+                "plano estreito e rampa leve",
+                vec![(0.0, 900.0), (95.0, 900.0), (200.0, 899.2)],
+            ),
+            ("inclinação mínima", vec![(0.0, 900.0), (200.0, 899.85)]),
+            (
+                "plano e rampa",
+                vec![(0.0, 900.0), (120.0, 900.0), (200.0, 854.0)],
+            ),
+            (
+                "plano estreito",
+                vec![(0.0, 900.0), (60.0, 900.0), (200.0, 854.0)],
+            ),
+            (
+                "rampa quebrada",
+                vec![(0.0, 900.0), (120.0, 900.0), (160.0, 890.0), (200.0, 854.0)],
+            ),
+        ] {
+            let (sem, com) = (fechado(fundo.clone()), fechado(com_pontos(&fundo)));
+            match (&sem, &com) {
+                // O ponto a 0,1 mm do canto é soldado a ele, e o canto anda até isso.
+                (Ok(a), Ok(b)) => assert!(
+                    a.piso == b.piso && proximo(a.mais_baixo, b.mais_baixo),
+                    "{caso}: {a:?} {b:?}"
+                ),
+                _ => assert_eq!(sem, com, "{caso}"),
+            }
+        }
+        // Um canto do topo também corta o fundo: o rebaixo por fora da parede não muda nada.
+        let inclinado = [
+            (0.0, 900.0),
+            (200.0, 850.0),
+            (200.0, 2100.0),
+            (0.4, 2100.0),
+            (0.0, 2100.0),
+        ];
+        assert_eq!(ler_perfil(&inclinado), Err(FundoDoVaoSemTrechoPlano));
     }
 
     #[test]

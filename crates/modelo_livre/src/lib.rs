@@ -12,6 +12,7 @@
 //!
 //! Os testes de aprovação da etapa 0 estão em `tests/aprovacao.rs`; os das lacunas do núcleo, em `tests/lacunas.rs`.
 
+pub mod agrupar;
 pub mod alvos;
 pub mod arvore;
 #[cfg(feature = "casos")]

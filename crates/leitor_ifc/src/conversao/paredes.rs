@@ -20,7 +20,7 @@
 //! **Furo do Revit** (só com `OpcoesDoRevit::aceitar_furos_do_revit`): o vão em malha é lido em `furo.rs`, e o
 //! vão vazio que só encosta na parede é ignorado, sem levar a parede para referência.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ifc_lite_core::DecodedEntity;
 use modelo::{
@@ -43,6 +43,7 @@ use super::tipos::{
     MotivoReferencia, ParedeSimplificada, PeitorilSimplificado, PendenteDeReferencia,
 };
 use crate::erro::Erro;
+use crate::opcoes::BYTES_MAXIMOS_DA_MALHA_DO_FURO;
 
 /// O placement da parede de comprimento no Y, visto do placement do arquivo: o X novo é o **Y
 /// positivo** do arquivo, e o Y novo é o X negativo (+90° em torno do Z local). É ele que fixa o sentido
@@ -413,7 +414,7 @@ impl Contexto<'_> {
         let um_so = itens.len() == 1;
         for item in itens {
             let caixa = if um_so && self.e_malha_do_revit(item) {
-                let mut malha = self.malha(item)?;
+                let mut malha = self.malha(item, &mut { BYTES_MAXIMOS_DA_MALHA_DO_FURO })?;
                 for p in &mut malha.pontos {
                     *p = na_parede(&m, parede, *p);
                 }
@@ -485,6 +486,9 @@ impl Contexto<'_> {
     /// comum é zero (até 0,1 mm) na espessura, no comprimento ou na altura. Um vão assim não tira material
     /// nenhum. O que está afastado da parede não entra: um vão longe da própria parede é sinal de que alguma
     /// das duas posições está errada.
+    ///
+    /// Com uma ponta em corte oblíquo, o comprimento vai só até o meio do corte, e a parede de verdade passa
+    /// dele de um lado. Encostar no fim do comprimento não prova nada: só vale a espessura ou a altura.
     fn so_encosta(&mut self, e: &DecodedEntity, parede: &ParedeGeo) -> bool {
         let caixa_da_parede = [
             [0.0, parede.comprimento],
@@ -494,12 +498,13 @@ impl Contexto<'_> {
         let Some(caixa) = self.caixa_do_vao(e, parede) else {
             return false;
         };
-        let em_comum = |k: usize| {
+        let em_comum = [0, 1, 2].map(|k| {
             let (a, b) = (caixa[k], caixa_da_parede[k]);
             a[1].min(b[1]) - a[0].max(b[0])
-        };
-        let menor = (0..3).map(em_comum).fold(f64::INFINITY, f64::min);
-        (-TOLERANCIA_MM..=TOLERANCIA_MM).contains(&menor)
+        });
+        let onde_vale = if parede.em_angulo { 1.. } else { 0.. };
+        em_comum.iter().all(|c| *c >= -TOLERANCIA_MM)
+            && em_comum[onde_vale].iter().any(|c| *c <= TOLERANCIA_MM)
     }
 
     /// A caixa do corpo do vão nas coordenadas da parede (`s`, `n`, `z`), seja qual for a forma do perfil ou
@@ -511,9 +516,11 @@ impl Contexto<'_> {
             return None;
         }
         let mut pontos: Vec<[f64; 3]> = Vec::new();
+        // Um teto só para todos os itens: um vão custa no máximo duas leituras dele, esta e a do furo.
+        let mut restam = BYTES_MAXIMOS_DA_MALHA_DO_FURO;
         for item in itens {
             if self.e_malha_do_revit(item) {
-                pontos.extend(self.malha(item).ok()?.pontos);
+                pontos.extend(self.malha(item, &mut restam).ok()?.pontos);
                 continue;
             }
             let x = self.extrusao_livre(item).ok()?;
@@ -600,8 +607,9 @@ pub(super) struct ResultadoAberturas {
     pub desfecho_do_vao: HashMap<u32, Desfecho>,
     /// Preenchedores (porta ou janela) escolhidos para virar a abertura de um vão.
     pub preenchedor_escolhido: HashSet<u32>,
-    /// Vãos ignorados porque só encostam na parede (`IR032`): não a levam para referência.
-    pub so_encostam: HashSet<u32>,
+    /// Vãos ignorados porque só encostam na parede (`IR032`), com o GlobalId e o nome, na ordem do arquivo: não
+    /// a levam para referência. Se ela for por outro motivo, saem daqui e vão com ela.
+    pub so_encostam: BTreeMap<u32, (String, String)>,
 }
 
 impl Contexto<'_> {
@@ -801,6 +809,19 @@ impl Contexto<'_> {
         lista
     }
 
+    /// `IR032` para os vãos que só encostam na parede. Como o `IR005`, só com a parede nativa: os da que foi
+    /// para referência já saíram de `so_encostam`.
+    pub(super) fn avisar_vaos_que_so_encostam(&mut self, res: &ResultadoAberturas) {
+        for (guid, nome) in res.so_encostam.values() {
+            self.aviso(
+                "IR032",
+                Some(guid),
+                Some(nome),
+                "o vão só encosta na parede e não a corta: ignorado",
+            );
+        }
+    }
+
     /// Lê os vãos (`IfcOpeningElement` e o `StandardCase`) das paredes nativas e conta o que cada um
     /// virou, pelo próprio tipo. Vão citado por `IfcRelVoidsElement` de tipo que a conversão não lê
     /// vai como ignorado, com aviso IR013: a relação não some calada.
@@ -894,14 +915,8 @@ impl Contexto<'_> {
                         && self.so_encosta(&e, &parede.geo) =>
                 {
                     self.contar(tipo, Desfecho::Ignorado);
-                    self.aviso(
-                        "IR032",
-                        Some(&guid),
-                        Some(&nome),
-                        "o vão só encosta na parede e não a corta: ignorado",
-                    );
                     res.desfecho_do_vao.insert(id, Desfecho::Ignorado);
-                    res.so_encostam.insert(id);
+                    res.so_encostam.insert(id, (guid, nome));
                 }
                 Err(motivo) => {
                     if motivo == MotivoReferencia::AberturaSaiDaParede {
@@ -1020,9 +1035,9 @@ impl Contexto<'_> {
     }
 
     /// Uma parede nativa com um vão que não virou nativo vai inteira para referência (motivo
-    /// `VaoNaoNativoNaParede`, aviso IR018 com o nome). Os vãos nativos dela também vão, com
-    /// `ParedeHospedeiraNaoNativa`: sem a parede nativa, nenhum vão tem onde furar. Assim nenhuma
-    /// parede fica nativa sem o furo de uma porta ou janela que a atravessa.
+    /// `VaoNaoNativoNaParede`, aviso IR018 com o nome). Os vãos nativos dela e os que só encostam nela
+    /// também vão, com `ParedeHospedeiraNaoNativa`: sem a parede nativa, nenhum vão tem onde furar. Assim
+    /// nenhuma parede fica nativa sem o furo de uma porta ou janela que a atravessa.
     pub(super) fn rebaixar_paredes_com_vao_nao_nativo(
         &mut self,
         paredes: &mut Vec<ParedeLida>,
@@ -1040,7 +1055,7 @@ impl Contexto<'_> {
                 .unwrap_or_default();
             let algum_nao_nativo = vaos.iter().any(|v| {
                 res.desfecho_do_vao.get(v) != Some(&Desfecho::Nativo)
-                    && !res.so_encostam.contains(v)
+                    && !res.so_encostam.contains_key(v)
             });
             if !algum_nao_nativo {
                 mantidas.push(p);
@@ -1064,7 +1079,12 @@ impl Contexto<'_> {
                 "parede com vão que não virou nativo: a parede inteira vai para referência",
             );
             for v in vaos {
-                if res.desfecho_do_vao.get(&v) == Some(&Desfecho::Nativo) {
+                let de = if res.so_encostam.remove(&v).is_some() {
+                    Desfecho::Ignorado
+                } else {
+                    Desfecho::Nativo
+                };
+                if res.desfecho_do_vao.get(&v) == Some(&de) {
                     let tipo_vao = self
                         .tipo_de(v)
                         .unwrap_or_else(|| "IFCOPENINGELEMENT".to_string());
@@ -1077,7 +1097,7 @@ impl Contexto<'_> {
                             )
                         })
                         .unwrap_or_default();
-                    self.trocar_desfecho(&tipo_vao, Desfecho::Nativo, Desfecho::Referencia);
+                    self.trocar_desfecho(&tipo_vao, de, Desfecho::Referencia);
                     self.pendente(
                         v,
                         &guid,

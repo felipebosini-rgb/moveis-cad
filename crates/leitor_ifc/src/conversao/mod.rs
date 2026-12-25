@@ -147,6 +147,8 @@ fn converter_no_texto(
     let paredes_simplificadas = cx.avisar_pontas_simplificadas(&paredes);
     // E o furo de fundo inclinado, que entrou com o peitoril do trecho plano (IR031, idem).
     let peitoris_simplificados = cx.avisar_peitoris_simplificados(&resultado_vaos.aberturas);
+    // E o vão que não corta a parede (IR032, idem).
+    cx.avisar_vaos_que_so_encostam(&resultado_vaos);
     cx.contar_preenchedores(&resultado_vaos)?;
 
     let comodos = cx.ler_comodos(&niveis, &nivel_de)?;

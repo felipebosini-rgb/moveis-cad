@@ -35,6 +35,7 @@ mod biblioteca_ui;
 mod build_icone;
 #[cfg(test)]
 mod cabideiro_teste;
+mod caderno_moveis_ui;
 #[cfg(test)]
 mod caixa_de_opcoes_teste;
 mod caminho_ui;
@@ -209,6 +210,8 @@ struct Estado {
     /// A importação de IFC (leitura em segundo plano e a tela de níveis e diferenças).
     ifc: ifc_ui::EstadoIfc,
     saidas: saidas_arquitetura_ui::EstadoSaidas,
+    /// O caderno dos móveis (M6b): a tela, a prévia em segundo plano e o pronto para aplicar.
+    caderno_moveis: caderno_moveis_ui::EstadoDoCadernoMoveis,
     a_definir: a_definir_ui::EstadoADefinir,
     planta_dwg: conferir_planta_ui::EstadoPlantaDwg,
     /// O segundo `Renderizador`, o da prévia 3D da tela de importação.
@@ -1004,8 +1007,18 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
         redesenhar(app, e);
         return;
     }
+    // G agrupa e Shift + G desagrupa, no modo e com a caixa vazia. Vale com qualquer ferramenta: com uma operação no
+    // meio, a sessão não faz nada.
+    if let Some(c) = edicao_livre_ui::comando_de_grupo(&e.projeto.sessao, texto, shift)
+        && !ctrl
+    {
+        edicao_livre_ui::executar_comando_de_grupo(&mut e.projeto.sessao, c);
+        redesenhar(app, e);
+        return;
+    }
     // No modo de edição, com a caixa vazia e sem Ctrl, L, R, C, E, P, F, M, Q e S trocam de ferramenta (linha,
-    // retângulo, círculo, borracha, puxar, contorno, mover, girar e escala). O Ctrl+S é o de salvar, e não entra aqui.
+    // retângulo, círculo, borracha, puxar, contorno, mover, girar e escala). G e Shift + G são de grupo, e vêm antes.
+    // O Ctrl+S é o de salvar, e não entra aqui.
     if let Some(f) = edicao_livre_ui::ferramenta_da_letra(&e.projeto.sessao, texto)
         && !ctrl
     {
@@ -1841,6 +1854,7 @@ fn main() {
         arquivo_nao_abre: None,
         ifc: ifc_ui::EstadoIfc::default(),
         saidas: saidas_arquitetura_ui::EstadoSaidas::default(),
+        caderno_moveis: caderno_moveis_ui::EstadoDoCadernoMoveis::default(),
         a_definir: a_definir_ui::EstadoADefinir::default(),
         planta_dwg: conferir_planta_ui::EstadoPlantaDwg::default(),
         render_previa: None,
@@ -2773,6 +2787,7 @@ fn main() {
     caminho_ui::ligar(&ctx);
     exportacao_ui::ligar(&ctx);
     saidas_arquitetura_ui::ligar(&ctx);
+    caderno_moveis_ui::ligar(&ctx);
     a_definir_ui::ligar(&ctx);
     {
         let ctx = ctx.clone();
@@ -3391,6 +3406,7 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.global::<SimplificacaoUi>().get_aberta()
         || app.global::<SaidasArquitetura>().get_aberta()
         || app.global::<SaidasArquitetura>().get_caderno_aberto()
+        || app.global::<CadernoMoveisUi>().get_aberta()
         || app.global::<QuarentenaUi>().get_aberto()
         || app.global::<PropriedadesObjetoUi>().get_aberto()
         || app.global::<ADefinirUi>().get_aberto()
@@ -4022,6 +4038,29 @@ mod testes",
         assert!(principal.contains("out property <bool> foco-na-vista: foco.has-focus;"));
         assert!(principal.contains("key-released(evento) => {"));
         assert!(principal.contains("changed has-focus => {"));
+    }
+
+    /// 2E-6c (G): o `ao_digitar` chama `comando_de_grupo` com o Shift, e só sem Ctrl. Prova de fonte, como a de Q e S.
+    #[test]
+    fn g_chama_o_comando_de_grupo_com_shift_e_sem_ctrl() {
+        let codigo = include_str!("main.rs");
+        let inicio = codigo.find("fn ao_digitar(").expect("ao_digitar existe");
+        let resto = &codigo[inicio..];
+        let digitar = &resto[..resto.find("\n}\n").expect("o fim da função")];
+        let chamada = digitar
+            .find("edicao_livre_ui::comando_de_grupo(&e.projeto.sessao, texto, shift)")
+            .expect("ao_digitar chama comando_de_grupo com o Shift");
+        let condicao = &digitar[chamada..];
+        let condicao = &condicao[..condicao.find(" {\n").expect("o corpo do if")];
+        assert!(
+            condicao.contains("&& !ctrl"),
+            "o G vale com Ctrl: {condicao}"
+        );
+        assert!(
+            digitar
+                .contains("edicao_livre_ui::executar_comando_de_grupo(&mut e.projeto.sessao, c)"),
+            "o G manda o comando para executar_comando_de_grupo"
+        );
     }
 
     /// 2D-6c (Q e S): o `ao_digitar` só chama `ferramenta_da_letra` sem Ctrl, para o Ctrl+S ser o de salvar; e o

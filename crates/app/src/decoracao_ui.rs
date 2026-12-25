@@ -70,6 +70,33 @@ pub fn ligar(ctx: &Ctx) {
     }
     {
         let ctx = ctx.clone();
+        ui.on_agrupar(move || {
+            ctx.com_estado_e_janela(|app, e| {
+                e.projeto.sessao.agrupar_escolhidos_livres();
+                crate::redesenhar(app, e);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_desagrupar(move || {
+            ctx.com_estado_e_janela(|app, e| {
+                e.projeto.sessao.desagrupar_escolhidos_livres();
+                crate::redesenhar(app, e);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_escolher_grupo_todo(move || {
+            ctx.com_estado_e_janela(|app, e| {
+                e.projeto.sessao.escolher_o_grupo_todo();
+                crate::redesenhar(app, e);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
         ui.on_apagar(move || {
             ctx.com_estado_e_janela(|app, e| {
                 if let Err(motivo) = apagar_modelo_livre_selecionado(&mut e.projeto.sessao) {
@@ -286,6 +313,44 @@ pub fn espelhar_quarentena_e_b14(app: &Janela, s: &Sessao) {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    /// Prova de fonte: o painel não se lê sem a janela. Cada botão do grupo chama o método da sessão e redesenha.
+    #[test]
+    fn os_tres_botoes_do_grupo_chamam_a_sessao() {
+        let codigo = include_str!("decoracao_ui.rs");
+        let callback = |gancho: &str| -> &str {
+            let inicio = codigo
+                .find(gancho)
+                .unwrap_or_else(|| panic!("{gancho} não existe"));
+            let resto = &codigo[inicio..];
+            &resto[..resto.find("});").expect("o fim do callback")]
+        };
+        let pares = [
+            (
+                "ui.on_agrupar(",
+                "e.projeto.sessao.agrupar_escolhidos_livres();",
+            ),
+            (
+                "ui.on_desagrupar(",
+                "e.projeto.sessao.desagrupar_escolhidos_livres();",
+            ),
+            (
+                "ui.on_escolher_grupo_todo(",
+                "e.projeto.sessao.escolher_o_grupo_todo();",
+            ),
+        ];
+        for (gancho, chamada) in pares {
+            let corpo = callback(gancho);
+            assert!(
+                corpo.contains(chamada),
+                "{gancho} não chama a sessão: {corpo}"
+            );
+            assert!(
+                corpo.contains("crate::redesenhar(app, e);"),
+                "{gancho} não redesenha: {corpo}"
+            );
+        }
+    }
 
     #[test]
     fn o_texto_do_campo_e_o_que_o_enter_le_de_volta() {

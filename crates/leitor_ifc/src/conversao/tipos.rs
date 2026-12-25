@@ -210,7 +210,8 @@ pub enum MotivoReferencia {
     /// O fundo do vão é todo inclinado dentro da parede: não há trecho plano que dê o peitoril.
     FundoDoVaoSemTrechoPlano,
     /// O fundo do vão tem trecho plano, mas não é plano de um lado e uma rampa que desce até o outro
-    /// (degrau, dois trechos planos, rampa que sobe): não dá para saber o peitoril.
+    /// (degrau, dois trechos planos, rampa que sobe), ou o trecho plano ocupa menos da metade da espessura da
+    /// parede: não dá para saber o peitoril.
     FundoDoVaoIrregular,
     /// A abertura não tem a direção da parede (não é um retângulo alinhado ao eixo).
     AberturaNaoAlinhada,

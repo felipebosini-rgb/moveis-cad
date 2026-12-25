@@ -947,6 +947,17 @@ impl EstadoDaAbaPrancha {
         self.exportar.saida.clone()
     }
 
+    /// As pranchas marcadas no diálogo de exportar (para os testes).
+    #[cfg(test)]
+    pub fn marcadas_para_teste(&self) -> Vec<Id<Prancha>> {
+        self.exportar
+            .marcadas
+            .iter()
+            .filter(|m| m.1)
+            .map(|m| m.0)
+            .collect()
+    }
+
     /// Esc com um diálogo aberto fecha o do topo (o de cima na ordem da janela). Devolve `true` se
     /// fechou algum.
     pub fn fechar_dialogo_do_topo(&mut self) -> bool {
@@ -1533,6 +1544,15 @@ impl EstadoDaAbaPrancha {
     /// Abre o mesmo diálogo para o DXF.
     pub fn abrir_exportar_dxf(&mut self, sessao: &Sessao) {
         self.abrir_exportar_como(sessao, true);
+    }
+
+    /// Abre o diálogo de exportar o PDF só com estas pranchas marcadas (o caderno dos móveis, M6b). As demais
+    /// ficam desmarcadas; o diálogo é o mesmo de sempre.
+    pub fn abrir_exportar_com(&mut self, sessao: &Sessao, marcadas: &[Id<Prancha>]) {
+        self.abrir_exportar_como(sessao, false);
+        for m in &mut self.exportar.marcadas {
+            m.1 = marcadas.contains(&m.0);
+        }
     }
 
     fn abrir_exportar_como(&mut self, sessao: &Sessao, dxf: bool) {

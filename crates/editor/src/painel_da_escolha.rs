@@ -20,6 +20,7 @@ use modelo_livre::unidades::metros_para_mm;
 use modelo_livre::{AlvoRef, DVec3};
 
 use crate::medida::formatar_mm;
+use crate::sessao::grupos_livres::{grupos_da_escolha, tudo_dos_grupos};
 
 /// O painel do modo: o título (o que está escolhido), as linhas de medida (rótulo e valor) e a dica do que fazer.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +28,18 @@ pub struct PainelDaEscolha {
     pub titulo: String,
     pub linhas: Vec<(String, String)>,
     pub dica: String,
+    /// O grupo do usuário que a escolha toca, se toca algum (ver `LinhaDoGrupo`).
+    pub grupo: Option<LinhaDoGrupo>,
+    /// A escolha tem o que o Agrupar junta: algo que não é só instância, e não é exatamente um grupo inteiro.
+    pub pode_agrupar: bool,
+}
+
+/// A linha do grupo do usuário no painel: o texto ("Grupo: 2 peças", "Na escolha: 2 grupos") e se dá para escolher o
+/// grupo todo (algum grupo da escolha não está inteiro nela).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinhaDoGrupo {
+    pub texto: String,
+    pub pode_escolher_todo: bool,
 }
 
 /// Área em m², com duas casas e vírgula decimal ("0,36 m²").
@@ -122,14 +135,64 @@ fn mm3(p: DVec3) -> [f64; 3] {
     [p.x, p.y, p.z].map(metros_para_mm)
 }
 
+/// O grupo do usuário da escolha e se ela tem o que o Agrupar junta. Sem grupo na escolha, o primeiro é `None`.
+fn grupo_e_agrupar(
+    alvos: &AlvosLivres,
+    escolhidos: &BTreeSet<AlvoRef>,
+) -> (Option<LinhaDoGrupo>, bool) {
+    // Sem alvo que seja peça ou linha, nem grupo no modelo, nem grupo na escolha: só conta o que não é instância.
+    let tem_algo_que_junta = escolhidos
+        .iter()
+        .any(|a| !matches!(a, AlvoRef::Instancia(_)));
+    if alvos.grupos.vazia() {
+        return (None, tem_algo_que_junta);
+    }
+    let grupos = grupos_da_escolha(alvos, escolhidos);
+    if grupos.is_empty() {
+        return (None, tem_algo_que_junta);
+    }
+    let tudo = tudo_dos_grupos(alvos, &grupos);
+    // Exatamente um grupo inteiro e nada mais: agrupar não tem o que juntar. Toda a escolha é desse grupo, e tudo o que
+    // ele tem visível está nela (arestas e pontas dele podem estar junto).
+    let inteiro = grupos.len() == 1
+        && escolhidos
+            .iter()
+            .all(|a| alvos.grupo_de_cima(*a).is_some_and(|g| grupos.contains(&g)))
+        && tudo.values().all(|t| t.is_subset(escolhidos));
+    let pode_agrupar = tem_algo_que_junta && !inteiro;
+    let texto = match grupos.iter().copied().next() {
+        Some(p)
+            if grupos.len() == 1
+                && escolhidos
+                    .iter()
+                    .all(|a| alvos.grupo_de_cima(*a) == Some(p)) =>
+        {
+            let pecas = alvos.grupos.grupo(p).map_or(0, |g| g.numero_de_pecas());
+            format!("Grupo: {}", plural(pecas, "peça", "peças"))
+        }
+        _ => format!("Na escolha: {}", plural(grupos.len(), "grupo", "grupos")),
+    };
+    let pode_escolher_todo = tudo.values().any(|t| !t.is_subset(escolhidos));
+    (
+        Some(LinhaDoGrupo {
+            texto,
+            pode_escolher_todo,
+        }),
+        pode_agrupar,
+    )
+}
+
 /// O painel do modo para a escolha dada, sobre os alvos do objeto em edição. Só lê: não muda nada.
 pub fn painel(alvos: &AlvosLivres, escolhidos: &BTreeSet<AlvoRef>) -> PainelDaEscolha {
     let titulo = resumo_da_escolha(escolhidos);
+    let (grupo, pode_agrupar) = grupo_e_agrupar(alvos, escolhidos);
     if escolhidos.is_empty() {
         return PainelDaEscolha {
             titulo,
             linhas: Vec::new(),
             dica: "Clique numa face, aresta ou ponta para ver as medidas.".to_owned(),
+            grupo,
+            pode_agrupar,
         };
     }
     let dica = "Ctrl soma, Shift alterna. Esc limpa a escolha, e de novo sai do modo.".to_owned();
@@ -172,6 +235,8 @@ pub fn painel(alvos: &AlvosLivres, escolhidos: &BTreeSet<AlvoRef>) -> PainelDaEs
             titulo,
             linhas,
             dica,
+            grupo,
+            pode_agrupar,
         };
     }
     if let [face] = faces.as_slice() {
@@ -231,6 +296,8 @@ pub fn painel(alvos: &AlvosLivres, escolhidos: &BTreeSet<AlvoRef>) -> PainelDaEs
         titulo,
         linhas,
         dica,
+        grupo,
+        pode_agrupar,
     }
 }
 

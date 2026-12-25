@@ -54,7 +54,7 @@ impl Sessao {
         match resultado {
             Err(erro) => {
                 self.mensagem = erro.to_string();
-                self.guardar_aviso_do_juntar();
+                self.guardar_aviso_do_comando();
                 false
             }
             // O Juntar sempre diz que mudou: a resposta sem passo não acontece.
@@ -64,15 +64,16 @@ impl Sessao {
                     e.escolhidos.clear();
                 }
                 self.mensagem = mensagem_do_juntar(juntado.sumidas);
-                self.guardar_aviso_do_juntar();
+                self.guardar_aviso_do_comando();
                 true
             }
         }
     }
 
-    /// A frase do Juntar fica no rodapé até uma tecla ou uma face pega, como a do Puxar e a do Contorno. Sem marcar a
-    /// gravação da ferramenta ativa, o movimento do cursor (`mover_aviso_do_puxar`) a apagaria.
-    fn guardar_aviso_do_juntar(&mut self) {
+    /// A frase de um comando (Juntar, Agrupar, Desagrupar) fica no rodapé até uma tecla ou uma face pega, como a do
+    /// Puxar e a do Contorno. Sem marcar a gravação da ferramenta ativa, o movimento do cursor
+    /// (`mover_aviso_do_puxar`) a apagaria.
+    pub(crate) fn guardar_aviso_do_comando(&mut self) {
         let ferramenta = self.ferramenta;
         let Some(e) = self.edicao_livre.as_mut() else {
             return;

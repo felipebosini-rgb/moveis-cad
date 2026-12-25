@@ -187,6 +187,7 @@ mod decoracao;
 mod desenho_livre;
 mod edicao_livre;
 mod girar_escala_livre;
+pub(crate) mod grupos_livres;
 mod juntar_livre;
 mod offset_livre;
 mod puxar_livre;
@@ -212,7 +213,10 @@ mod saidas;
 mod vista_de_corte;
 pub use a_definir::LinhaADefinir;
 pub use saidas::aviso_de_versao_anterior;
-pub use saidas::{LinhaDaPrevia, PreviaDoCaderno, PreviaDoCadernoDosMoveis};
+pub use saidas::{
+    CadernoDosMoveisPronto, LinhaDaPrevia, MovelParaOCaderno, PreviaDoCaderno,
+    PreviaDoCadernoDosMoveis, TrabalhoDoCadernoDosMoveis,
+};
 pub use saidas::{perfis_de_ifc, perfis_de_quantitativos};
 pub(crate) mod quarentena;
 mod tamponamento;

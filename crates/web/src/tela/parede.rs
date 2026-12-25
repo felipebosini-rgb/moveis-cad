@@ -44,7 +44,7 @@ use crate::medir_parede::{
 use crate::movel_na_parede::{self as movel, PainelDoMovelNovo};
 use crate::movel_tocado::{
     CampoDoMovel, CotaDoMovel, PainelDoMovel, PedidoDoMovel, cotas_do_movel,
-    e_frase_dos_encostados, frase_do_corrigido, frase_dos_encostados,
+    e_frase_dos_encostados, frase_do_apagado, frase_do_corrigido, frase_dos_encostados,
 };
 use crate::ponto_da_parede::{
     AlvoDoToque, CONFIRME_A_DISTANCIA, Falta, NaVista, PainelDoPonto, PedidoDoPonto, alvo_do_toque,
@@ -922,15 +922,86 @@ impl Vista {
     /// tira o recado do painel. As outras ações não existem aqui.
     fn executar(self, acao: AcaoDoPainel, rolagem: &Cell<i32>) {
         self.recado.set(None);
+        // Com a pergunta de "Apagar" de um móvel na tela, só a confirmação, "Voltar" e Esc agem: tecla, campo e
+        // Enter não fazem nada.
+        if self.pergunta_de_apagar() {
+            match acao {
+                AcaoDoPainel::ConfirmarApagar => self.apagar_movel_aberto(rolagem),
+                AcaoDoPainel::Voltar | AcaoDoPainel::Fechar => self.mudar_movel(|m| {
+                    m.apagando = false;
+                    m.erro = None;
+                }),
+                _ => {}
+            }
+            return;
+        }
         match acao {
             AcaoDoPainel::Tecla(tecla) => self.tecla(tecla),
             AcaoDoPainel::Campo(i) => self.escolher(i),
             AcaoDoPainel::Aplicar => self.confirmar(rolagem),
             AcaoDoPainel::Fechar => self.fechar(),
-            AcaoDoPainel::Apagar => self.apagar_ponto(rolagem),
+            AcaoDoPainel::Apagar => match self.movel_aberto_id() {
+                Some(_) => self.pedir_apagar_movel(rolagem),
+                None => self.apagar_ponto(rolagem),
+            },
             AcaoDoPainel::MarcarTipo(tipo) => self.marcar_tipo(tipo),
             AcaoDoPainel::TipoDeMovel(tipo) => self.trocar_tipo(tipo, rolagem),
             _ => {}
+        }
+    }
+
+    /// Se o painel aberto é um móvel tocado com a pergunta de "Apagar" na tela.
+    fn pergunta_de_apagar(self) -> bool {
+        self.painel
+            .with_untracked(|p| matches!(p, Some((_, PainelDaVista::Movel(m))) if m.apagando))
+    }
+
+    /// Muda o painel do móvel tocado aberto, se é ele (sem painel de móvel, nada).
+    fn mudar_movel(self, f: impl FnOnce(&mut PainelDoMovel)) {
+        self.painel.update(|p| {
+            if let Some((_, PainelDaVista::Movel(m))) = p {
+                f(m);
+            }
+        });
+    }
+
+    /// "Apagar" do móvel tocado: o móvel simples some na hora (com medida digitada ou não); o que não é
+    /// simples abre a pergunta (`apagando`), com a rolagem no topo para ela estar à vista.
+    fn pedir_apagar_movel(self, rolagem: &Cell<i32>) {
+        let simples = self.painel.with_untracked(
+            |p| matches!(p, Some((_, PainelDaVista::Movel(m))) if m.apaga_sem_perguntar()),
+        );
+        if simples {
+            self.apagar_movel_aberto(rolagem);
+        } else {
+            self.mudar_movel(|m| {
+                m.apagando = true;
+                m.erro = None;
+            });
+            rolagem.set(0);
+        }
+    }
+
+    /// Apaga o móvel do painel aberto (`croqui_movel::apagar_movel` numa edição, com a face relida). Erro vai para o
+    /// painel (a pergunta, se estava na tela, continua). Certo fecha o painel, e a faixa diz `frase_do_apagado`, com
+    /// o desfazer.
+    fn apagar_movel_aberto(self, rolagem: &Cell<i32>) {
+        let Some((movel, nome)) = self.painel.with_untracked(|p| match p {
+            Some((_, PainelDaVista::Movel(m))) => Some((m.id, m.nome.clone())),
+            _ => None,
+        }) else {
+            return;
+        };
+        let Some(face) = self.ler_face() else {
+            return self.fechar();
+        };
+        let apagado = abas::editar(self.ctx, self.id, |p, _| cm::apagar_movel(p, &face, movel));
+        match apagado {
+            Err(motivo) => self.erro_no_painel(motivo, rolagem),
+            Ok(()) => {
+                self.fechar();
+                abas::avisar_folha(self.ctx, self.id, frase_do_apagado(&nome));
+            }
         }
     }
 
@@ -1448,7 +1519,12 @@ impl Vista {
                     if campo.is_none() && self.movel_novo_aberto() {
                         Resposta::Fica
                     } else if self.movel_aberto_id() == Some(movel) {
-                        campo.map_or(Resposta::Fica, Resposta::FocoNoMovel)
+                        // Com a pergunta de "Apagar" na tela, o painel do móvel está escondido: nada muda nele.
+                        if self.pergunta_de_apagar() {
+                            Resposta::Fica
+                        } else {
+                            campo.map_or(Resposta::Fica, Resposta::FocoNoMovel)
+                        }
                     } else if digitado {
                         Resposta::Ocupado
                     } else {

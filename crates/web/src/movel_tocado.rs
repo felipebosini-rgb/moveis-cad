@@ -80,6 +80,11 @@ pub struct PainelDoMovel {
     pub pendencias: Vec<String>,
     pub mais_pendencias: usize,
     pub erro: Option<String>,
+    /// A pergunta de "Apagar" está na tela (móvel que não é simples): o miolo mostra só ela, e o rodapé é
+    /// "Apagar" e "Voltar". Nasce `false`.
+    pub apagando: bool,
+    /// O móvel tem bancada visual (`Movel::bancada`): "Apagar" pergunta mesmo quando ele é simples.
+    bancada: bool,
     exato: MovelDaFace,
     largura_da_face: f64,
 }
@@ -275,9 +280,17 @@ impl PainelDoMovel {
             pendencias,
             mais_pendencias,
             erro: None,
+            apagando: false,
+            bancada: projeto.obter(movel).is_some_and(|m| m.bancada.is_some()),
             exato,
             largura_da_face,
         })
+    }
+
+    /// Se "Apagar" tira o móvel sem perguntar: ele é simples (muda de medida aqui) e não tem bancada. O que não é
+    /// simples, e o que tem bancada, pede a pergunta. As medidas continuam editáveis do mesmo jeito.
+    pub fn apaga_sem_perguntar(&self) -> bool {
+        self.exato.muda_de_medida && !self.bancada
     }
 
     /// O nome do campo na tela.
@@ -483,6 +496,21 @@ pub fn frase_do_corrigido(nome: &str, avisos: &[AvisoDoMovel]) -> String {
         }
     }
     frase
+}
+
+/// A pergunta de "Apagar" de um móvel que não é simples (as partes feitas no Windows vão junto).
+pub const PERGUNTA_DE_APAGAR: &str =
+    "Este móvel tem partes feitas no Axiordos do Windows. Apagar mesmo assim?";
+
+/// A frase depois de apagar, com o desfazer: o nome do tipo ("Balcão apagado.", "Torre apagada."; sem
+/// tipo, "Móvel apagado."), e "Desfazer volta atrás.".
+pub fn frase_do_apagado(nome: &str) -> String {
+    let frase = match tipo_do_nome(nome) {
+        Some("Torre") => "Torre apagada.".to_owned(),
+        Some(tipo) => format!("{tipo} apagado."),
+        None => "Móvel apagado.".to_owned(),
+    };
+    format!("{frase} Desfazer volta atrás.")
 }
 
 /// O tipo de móvel que o começo do nome diz: o nome igual, ou seguido de espaço ("Torre 2").
@@ -764,8 +792,9 @@ mod testes {
         moveis_da_face as moveis, situacao_do_movel,
     };
     use modelo::{
-        Ambiente, Canto as ModeloCanto, Comodo, Fase, Frente, Lado, LadoReferencia, Medida, Nivel,
-        Parede, Passa, Projeto, Sobreposicao, TipoDeCanto, TipoFrente, Transformacao,
+        Ambiente, BancadaVisual, Canto as ModeloCanto, Comodo, Fase, Frente, Lado, LadoReferencia,
+        Material, Medida, Nivel, Parede, Passa, Projeto, Sobreposicao, TipoDeCanto, TipoFrente,
+        TipoMaterial, Transformacao,
     };
 
     const FIRME: Estimados = Estimados {
@@ -1266,6 +1295,148 @@ mod testes {
                 &[aviso(30.0), aviso(40.0), aviso(50.0), aviso(60.0)]
             ),
             "Nicho corrigido. O móvel está a 30 mm da parede. E mais 3 avisos."
+        );
+    }
+
+    /// O balcão de `balcao` com um segundo trecho (como em `dois_trechos_nenhuma_linha_tudo_em_so_ler`): não é simples.
+    fn balcao_em_dois_trechos(s: &mut Sala) -> Id<Movel> {
+        let id = balcao(s);
+        s.projeto
+            .transacao("dois trechos", |tx| {
+                tx.alterar(id, |m: &mut Movel| {
+                    if let Some(r) = m.receita.as_mut() {
+                        let mut outro = r.trechos[0].clone();
+                        outro.interior.no = 9200;
+                        r.proximo_no = 9300;
+                        r.trechos.push(outro);
+                        r.cantos.push(ModeloCanto {
+                            virada: Lado::Esquerda,
+                            passa: Passa::Primeiro,
+                            tipo: TipoDeCanto::Cego,
+                            regua: Medida::ZERO,
+                        });
+                    }
+                })?;
+                Ok(())
+            })
+            .expect("o segundo trecho entra");
+        id
+    }
+
+    #[test]
+    fn apagar_so_pergunta_fora_do_movel_simples() {
+        let mut s = sala(true);
+        let simples = balcao(&mut s);
+        let p = painel(&s, simples, None);
+        assert!(!p.apagando, "o painel nasce sem a pergunta");
+        assert!(
+            p.apaga_sem_perguntar(),
+            "o balcão simples, sem bancada, apaga sem perguntar"
+        );
+
+        let mut t = sala(true);
+        let dois = balcao_em_dois_trechos(&mut t);
+        let q = painel(&t, dois, None);
+        assert!(!q.apagando, "o painel nasce sem a pergunta");
+        assert!(
+            !q.apaga_sem_perguntar(),
+            "móvel com dois trechos pergunta antes de apagar"
+        );
+    }
+
+    /// Um material de bancada, no projeto (a bancada referencia um material cadastrado).
+    fn material_de_bancada(s: &mut Sala) -> Id<Material> {
+        s.projeto
+            .transacao("material da bancada", |tx| {
+                Ok(tx.inserir(Material {
+                    nome: "Quartzo branco".into(),
+                    codigo: "QTZ-BRANCO".into(),
+                    revisao: 1,
+                    codigos_externos: Default::default(),
+                    tipo: TipoMaterial::Outro,
+                    cor: Some([240, 240, 240]),
+                    textura: None,
+                    aparencia: None,
+                }))
+            })
+            .expect("o material entra")
+            .0
+    }
+
+    #[test]
+    fn balcao_simples_com_bancada_pergunta_e_as_medidas_seguem_editaveis() {
+        let mut s = sala(true);
+        let id = balcao(&mut s);
+        assert!(
+            painel(&s, id, None).apaga_sem_perguntar(),
+            "sem bancada, o balcão simples apaga sem perguntar"
+        );
+
+        let material = material_de_bancada(&mut s);
+        s.projeto
+            .transacao("bancada no balcão", |tx| {
+                tx.alterar(id, |m: &mut Movel| {
+                    m.bancada = Some(BancadaVisual::com_material(material));
+                })?;
+                Ok(())
+            })
+            .expect("a bancada entra no balcão");
+
+        let p = painel(&s, id, None);
+        assert!(
+            !p.apaga_sem_perguntar(),
+            "com bancada, o balcão simples pergunta antes de apagar"
+        );
+        assert!(
+            p.linhas.iter().any(|l| l.campo == CampoDoMovel::Largura),
+            "com bancada, a largura segue editável"
+        );
+        assert!(
+            p.linhas.iter().any(|l| l.campo == CampoDoMovel::Altura),
+            "com bancada, a altura segue editável"
+        );
+        assert!(
+            p.linhas
+                .iter()
+                .any(|l| l.campo == CampoDoMovel::Profundidade),
+            "com bancada, a profundidade segue editável"
+        );
+    }
+
+    #[test]
+    fn frases_do_apagado_com_tipo_e_sem_tipo() {
+        let depois = "Desfazer volta atrás.";
+        assert_eq!(
+            frase_do_apagado("Balcão"),
+            format!("Balcão apagado. {depois}")
+        );
+        assert_eq!(
+            frase_do_apagado("Aéreo"),
+            format!("Aéreo apagado. {depois}")
+        );
+        assert_eq!(
+            frase_do_apagado("Nicho"),
+            format!("Nicho apagado. {depois}")
+        );
+        assert_eq!(
+            frase_do_apagado("Torre"),
+            format!("Torre apagada. {depois}")
+        );
+        assert_eq!(
+            frase_do_apagado("Torre 2"),
+            format!("Torre apagada. {depois}")
+        );
+        assert_eq!(
+            frase_do_apagado("Balcão 3"),
+            format!("Balcão apagado. {depois}")
+        );
+        assert_eq!(
+            frase_do_apagado("Torreão"),
+            format!("Móvel apagado. {depois}")
+        );
+        assert_eq!(
+            frase_do_apagado("Gaveteiro"),
+            format!("Móvel apagado. {depois}")
         );
     }
 

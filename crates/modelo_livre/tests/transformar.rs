@@ -15,7 +15,7 @@ use modelo_livre::transformar::{ErroTransformar, previa, transformar};
 use modelo_livre::{ErroLivre, ModeloLivre, caixa_em_mm, de_geometria};
 use sketchcraft::csg;
 use sketchcraft::geom;
-use sketchcraft::model::{Id, Model};
+use sketchcraft::model::{Face, Id, Model};
 
 fn p(x: f64, y: f64, z: f64) -> DVec3 {
     DVec3::new(x, y, z)
@@ -190,29 +190,26 @@ fn b13_1_topo_mais_100_em_z_anda_inteiro() {
 }
 
 #[test]
-fn b13_2_canto_do_topo_e_topo_girado_entortam_e_nada_muda() {
-    // prova 2: um canto do topo +100 em Z: Entorta; topo girado 20° em Z pelo centro: Entorta; o modelo fica igual
+fn b13_2_canto_do_topo_e_topo_girado_dobram_e_fecham() {
+    // prova 2: um canto do topo +100 em Z: o topo dobra em dois; topo girado 20° em Z pelo centro: os quatro lados dobram
     let mut m = caixa_do_programa();
-    let antes = foto(&m);
-    let canto = vertice_em(&m, p(0.0, 0.0, 0.72));
-    let r = transformar(
-        &mut m,
-        &[AlvoRef::Vertice(canto)],
-        trans(0.0, 0.0, 0.1),
-        None,
-    );
-    assert_eq!(r, Err(ErroTransformar::Entorta));
-    assert_eq!(foto(&m), antes);
+    let v = vertice_em(&m, p(0.6, 0.56, 0.72));
+    let r = transformar(&mut m, &[AlvoRef::Vertice(v)], trans(0.0, 0.0, 0.1), None)
+        .expect("o canto sobe");
+    assert_eq!((r.dobradas, contagem(&m)), (1, (8, 13, 7)));
+    assert!(fechado(&m) && perto(volume(&m), 0.253120, 1e-6));
+
+    let mut m = caixa_do_programa();
     let topo = face_em(&m, p(0.3, 0.28, 0.72));
-    let c = p(0.3, 0.28, 0.72);
     let r = transformar(
         &mut m,
         &alvo_face(topo),
-        girar_em(c, DVec3::Z, 20f64.to_radians()),
+        girar_em(p(0.3, 0.28, 0.72), DVec3::Z, 20f64.to_radians()),
         None,
-    );
-    assert_eq!(r, Err(ErroTransformar::Entorta));
-    assert_eq!(foto(&m), antes);
+    )
+    .expect("o topo gira");
+    assert_eq!((r.dobradas, contagem(&m)), (4, (8, 16, 10)));
+    assert!(fechado(&m) && perto(volume(&m), 0.251832, 1e-6));
 }
 
 #[test]
@@ -241,18 +238,18 @@ fn b13_3_topo_inclinado_pelo_cosseno_08_seno_06_aceito() {
 
 #[test]
 fn b13_4_aresta_de_cima_da_frente() {
-    // prova 4: +200 em Y: aceito, volume 0,198720. Mesma aresta +100 em X: Entorta, e o modelo fica igual.
+    // prova 4: +200 em Y: aceito, volume 0,198720. Mesma aresta +100 em X: as duas laterais dobram, volume 0,241920.
     let mut m = caixa_do_programa();
     let a = aresta_entre(&m, p(0.0, 0.0, 0.72), p(0.6, 0.0, 0.72));
     let r = transformar(&mut m, &[AlvoRef::Aresta(a)], trans(0.0, 0.2, 0.0), None);
     assert!(r.is_ok(), "{r:?}");
     assert!(perto(volume(&m), 0.198720, 1e-6), "volume {}", volume(&m));
     let mut m2 = caixa_do_programa();
-    let antes = foto(&m2);
     let a2 = aresta_entre(&m2, p(0.0, 0.0, 0.72), p(0.6, 0.0, 0.72));
-    let r2 = transformar(&mut m2, &[AlvoRef::Aresta(a2)], trans(0.1, 0.0, 0.0), None);
-    assert_eq!(r2, Err(ErroTransformar::Entorta));
-    assert_eq!(foto(&m2), antes);
+    let r2 = transformar(&mut m2, &[AlvoRef::Aresta(a2)], trans(0.1, 0.0, 0.0), None)
+        .expect("a aresta anda ao longo dela");
+    assert_eq!((r2.dobradas, contagem(&m2)), (2, (8, 14, 8)));
+    assert!(fechado(&m2) && perto(volume(&m2), 0.241920, 1e-6));
 }
 
 #[test]
@@ -1106,6 +1103,42 @@ fn linha_toca(md: &Model) -> bool {
     })
 }
 
+/// O modelo com as posições que a matriz daria, sem `transformar`: a face sem furo que entortaria vai pelos triângulos que
+/// ela tinha antes, como a dobra faz. `None`: uma face com furo entortaria.
+fn candidato(antes: &Model, vm: &BTreeSet<Id>, t: DMat4) -> Option<Model> {
+    let mut cand = antes.clone();
+    for v in vm {
+        let ponto = cand.vertices.get_mut(v).expect("o vértice");
+        ponto.p = t.transform_point3(ponto.p);
+    }
+    for (f, face) in &antes.faces {
+        let pts = cand.pts(&face.outer);
+        let n = geom::newell(&pts);
+        let mut cantos = face.loops().flatten();
+        if cantos.all(|v| (cand.p(*v) - pts[0]).dot(n).abs() <= 1e-6) {
+            continue;
+        }
+        if !face.holes.is_empty() {
+            return None;
+        }
+        let velhos = antes.pts(&face.outer);
+        cand.faces.remove(f);
+        for tri in geom::triangulate(&velhos, &[], geom::newell(&velhos)) {
+            let canto = |q: &DVec3| face.outer[velhos.iter().position(|v| v == q).expect("canto")];
+            cand.next_id += 1;
+            let outer = tri.iter().map(canto).collect();
+            cand.faces.insert(
+                cand.next_id,
+                Face {
+                    outer,
+                    ..face.clone()
+                },
+            );
+        }
+    }
+    Some(cand)
+}
+
 /// Uma cena da campanha (escolhida pelo caso): o modelo e o nome da cena.
 fn cena(g: &mut Lcg, k: u64) -> ModeloLivre {
     let mut m = ModeloLivre::novo();
@@ -1255,10 +1288,11 @@ fn cena(g: &mut Lcg, k: u64) -> ModeloLivre {
 
 #[test]
 fn b13_16_campanha_contra_o_conferidor_independente() {
-    // prova 16: 4000 casos, semente fixa. Aceito: nenhum cruzamento nem peça do avesso no conferidor; posições como
+    // prova 16: 6000 casos, semente fixa. Aceito: nenhum cruzamento nem peça do avesso no conferidor; posições como
     // a matriz manda. Encosta/Avesso em que o conferidor não acha nada: no máximo 1 em 1000. Recusado: modelo igual.
     let mut g = Lcg(0x2D3_2D3);
-    let total = 4000usize;
+    let total = 6000usize;
+    let (mut com_dobra, mut entortas) = (0usize, 0usize);
     let (mut aceitos, mut recusados, mut recusa_sem_cruzar, mut sem_plano, mut outros) =
         (0usize, 0usize, 0usize, 0usize, 0usize);
     for caso in 0..total {
@@ -1357,16 +1391,18 @@ fn b13_16_campanha_contra_o_conferidor_independente() {
         };
         let antes = foto(&m);
         let md_antes = m.modelo().clone();
-        // o candidato (as posições que a matriz daria), montado aqui, sem `transformar`
-        let mut cand = md_antes.clone();
-        for v in &vm {
-            if let Some(vt) = cand.vertices.get_mut(v) {
-                vt.p = t.transform_point3(vt.p);
-            }
-        }
         match transformar(&mut m, &alvos, t, None) {
-            Ok(_) => {
+            Ok(r) => {
                 aceitos += 1;
+                com_dobra += usize::from(r.dobradas > 0);
+                // a face escolhida anda inteira: nunca é dobrada, e fica com o mesmo id e o mesmo contorno
+                if let [AlvoRef::Face(f0)] = alvos.as_slice() {
+                    assert_eq!(
+                        m.modelo().faces.get(f0).map(|f| f.outer.len()),
+                        Some(md_antes.faces[f0].outer.len()),
+                        "caso {caso}: a face escolhida foi dobrada"
+                    );
+                }
                 for (v, vt) in &md_antes.vertices {
                     let esperado = if vm.contains(v) {
                         t.transform_point3(vt.p)
@@ -1394,12 +1430,17 @@ fn b13_16_campanha_contra_o_conferidor_independente() {
             }
             Err(e) => {
                 recusados += 1;
+                entortas += usize::from(e == ErroTransformar::Entorta);
                 assert_eq!(
                     foto(&m),
                     antes,
                     "caso {caso}: recusado mudou o modelo ({e})"
                 );
                 if matches!(e, ErroTransformar::Encosta | ErroTransformar::Avesso) {
+                    let Some(cand) = candidato(&md_antes, &vm, t) else {
+                        sem_plano += 1;
+                        continue;
+                    };
                     let (cruza, avesso, plano) = conferir_modelo(&cand, &|v| cand.p(v));
                     if !plano {
                         sem_plano += 1;
@@ -1411,7 +1452,12 @@ fn b13_16_campanha_contra_o_conferidor_independente() {
         }
     }
     println!(
-        "campanha: casos {total} | aceitos {aceitos} | recusados {recusados} | recusa sem cruzamento no conferidor {recusa_sem_cruzar} | sem polígono plano {sem_plano} | escolhas puladas {outros}"
+        "campanha: casos {total} | aceitos {aceitos}, com dobra {com_dobra} | recusados {recusados} | recusa sem cruzamento no conferidor {recusa_sem_cruzar} | sem polígono plano {sem_plano} | escolhas puladas {outros} | entortas {entortas}"
+    );
+    assert!(com_dobra >= 1500, "poucas dobras aceitas: {com_dobra}");
+    assert_eq!(
+        entortas, 0,
+        "face sem furo e sem aleta recusada por entortar"
     );
     assert!(
         recusa_sem_cruzar <= total / 1000,

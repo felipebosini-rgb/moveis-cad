@@ -25,7 +25,7 @@ use crate::desenho::{
     Contexto, ContornoDaCopia, ErroDesenho, MENSAGEM_GRUPO_BLOQUEADO, contexto_dos_pontos,
     desenhar_formas,
 };
-use crate::seguro::{ErroLivre, ModeloLivre};
+use crate::seguro::{ErroLivre, ModeloLivre, abaixo_do_minimo, largura};
 
 /// Aresta mais curta que isto some (B4), e a caixa de poda cresce por isto (B7).
 pub const MENOR_MEDIDA_M: f64 = 1e-5;
@@ -48,7 +48,7 @@ pub enum ErroTransformar {
     MatrizInvalida,
     /// Uma aresta ou uma face ficaria sem tamanho.
     Colapsa,
-    /// Uma face (sem furo) deixaria de ser plana.
+    /// Uma face sem furo deixaria de ser plana e não dá para dobrá-la (parte F): a diagonal já é aresta do modelo.
     Entorta,
     /// Uma face com furo deixaria de ser plana.
     EntortaComFuro,
@@ -85,7 +85,7 @@ impl fmt::Display for ErroTransformar {
             ),
             ErroTransformar::EntortaComFuro => write!(
                 f,
-                "A face com furo deixaria de ser plana. Mova a face inteira. Nada foi alterado."
+                "Face com furo ou desenho não dobra. Escolha a peça inteira ou use Empurrar/Puxar no desenho. Nada foi alterado."
             ),
             ErroTransformar::EspelhoParcial => write!(
                 f,
@@ -134,6 +134,8 @@ pub struct Transformado {
     pub mudou: bool,
     /// Quantas peças foram para grupo próprio (B9).
     pub separadas: usize,
+    /// Quantas faces deixariam de ser planas e viraram triângulos (parte F).
+    pub dobradas: usize,
     /// Os alvos de entrada que ainda existem.
     pub alvos: Vec<AlvoRef>,
 }
@@ -243,6 +245,8 @@ struct Plano<'a> {
     m: &'a Model,
     t: DMat4,
     vm: BTreeSet<Id>,
+    /// As faces que entortariam, já em triângulos (F1). Vazio até o B6.
+    dobras: BTreeMap<Id, Vec<[Id; 3]>>,
 }
 
 impl Plano<'_> {
@@ -556,9 +560,9 @@ fn triangulos_da_face(
 
 // --------------------------------------------------------------------------------------------- B6: face esticada
 
-/// Face esticada (B6): as posições novas continuam plano? Se sim, tem de continuar um polígono válido. Se não, a face
-/// entortaria (`Entorta`, ou `EntortaComFuro`).
-fn checar_esticada(pl: &Plano, face: &Face) -> Result<(), ErroTransformar> {
+/// Face esticada (B6): as posições novas continuam plano? Se sim (`true`), tem de continuar um polígono válido. Se não, a
+/// face entortaria: sem furo, `false` (quem chama a dobra); com furo, `EntortaComFuro`.
+fn checar_esticada(pl: &Plano, face: &Face) -> Result<bool, ErroTransformar> {
     let ext_o = pl.pts_o(&face.outer);
     let ext_n = pl.pts_n(&face.outer);
     let fur_o: Vec<Vec<DVec3>> = face.holes.iter().map(|h| pl.pts_o(h)).collect();
@@ -586,11 +590,11 @@ fn checar_esticada(pl: &Plano, face: &Face) -> Result<(), ErroTransformar> {
     let dev_o = desvio(todos_o, no, ext_o[0]);
     let dev_n = desvio(todos_n, nn, ext_n[0]);
     if !(dev_n <= PLANO_NOVO || dev_n <= dev_o) {
-        return Err(if face.holes.is_empty() {
-            ErroTransformar::Entorta
+        return if face.holes.is_empty() {
+            Ok(false)
         } else {
-            ErroTransformar::EntortaComFuro
-        });
+            Err(ErroTransformar::EntortaComFuro)
+        };
     }
     // (a) lados que não partilham canto não podem passar a menos de ε um do outro
     let lados: Vec<(Id, Id)> = face
@@ -639,7 +643,56 @@ fn checar_esticada(pl: &Plano, face: &Face) -> Result<(), ErroTransformar> {
             return Err(ErroTransformar::Encosta);
         }
     }
-    Ok(())
+    Ok(true)
+}
+
+/// Dobra (F1): os triângulos de uma face sem furo que entortaria, pelas posições antigas.
+fn dobrar(pl: &Plano, face: &Face) -> Result<Vec<[Id; 3]>, ErroTransformar> {
+    let tris = triangulos_da_face(pl, face, false)?;
+    let n = face.outer.len();
+    let mut usos: BTreeMap<(Id, Id), usize> = BTreeMap::new();
+    for t in &tris {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            *usos.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    let lados: BTreeSet<(Id, Id)> = (0..n)
+        .map(|i| {
+            let (a, b) = (face.outer[i], face.outer[(i + 1) % n]);
+            (a.min(b), a.max(b))
+        })
+        .collect();
+    let certa = tris.len() + 2 == n
+        && lados.iter().all(|l| usos.get(l) == Some(&1))
+        && usos
+            .iter()
+            .all(|(l, k)| *k == if lados.contains(l) { 1 } else { 2 });
+    if !certa {
+        return Err(ErroTransformar::Entorta);
+    }
+    for t in &tris {
+        if abaixo_do_minimo(largura(&pl.pts_n(t))) {
+            return Err(ErroTransformar::Colapsa);
+        }
+    }
+    Ok(tris)
+}
+
+/// Os lados de dentro de uma face dobrada (F3), sem repetir.
+fn lados_de_dentro(tris: &[[Id; 3]]) -> BTreeSet<(Id, Id)> {
+    let mut vistos = BTreeSet::new();
+    let mut dentro = BTreeSet::new();
+    for t in tris {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let par = (a.min(b), a.max(b));
+            if !vistos.insert(par) {
+                dentro.insert(par);
+            }
+        }
+    }
+    dentro
 }
 
 // ---------------------------------------------------------------------------------- B1: linhas soltas apoiadas
@@ -1002,7 +1055,8 @@ fn erro_do_par(pl: &Plano, a: &Item, b: &Item, pura: bool) -> Option<ErroTransfo
     ) {
         return None;
     }
-    if matches!((a.face, b.face), (Some(fa), Some(fb)) if fa == fb) {
+    if matches!((a.face, b.face), (Some(fa), Some(fb)) if fa == fb && !pl.dobras.contains_key(&fa))
+    {
         return None;
     }
     let na: Vec<DVec3> = a.ids.iter().map(|v| pl.pn(*v)).collect();
@@ -1072,8 +1126,11 @@ fn conferir_grupo(
         match pl.classe_face(face) {
             Classe::Parada => paradas.push(*f),
             cl => {
-                let novo = cl == Classe::Esticada;
-                for t in triangulos_da_face(pl, face, novo)? {
+                let tris = match pl.dobras.get(f) {
+                    Some(tris) => tris.clone(),
+                    None => triangulos_da_face(pl, face, cl == Classe::Esticada)?,
+                };
+                for t in tris {
                     deadline::poll();
                     let pts: Vec<DVec3> = t.iter().map(|v| pl.pn(*v)).collect();
                     if (pts[1] - pts[0]).cross(pts[2] - pts[0]).length() < AREA_MINIMA_TRI {
@@ -1189,6 +1246,7 @@ struct Calculo {
     espelho: bool,
     separar: Vec<Separacao>,
     curvas: Vec<Id>,
+    dobras: BTreeMap<Id, Vec<[Id; 3]>>,
 }
 
 /// Peças que vão para um grupo próprio (B9): as faces e os vértices delas, e as arestas soltas que acompanham.
@@ -1207,10 +1265,11 @@ fn analisar(
     let vm0 = esc.vm(m);
     let soltas = arestas_soltas(m);
     let vm = vm_com_linhas_apoiadas(m, vm0, &soltas);
-    let pl = Plano {
+    let mut pl = Plano {
         m,
         t,
         vm: vm.clone(),
+        dobras: BTreeMap::new(),
     };
     let espelho = determinante3(&t) < 0.0;
     // B3: espelho só vale para a peça inteira
@@ -1347,16 +1406,30 @@ fn analisar(
         }
         acompanha.extend(novas.iter().copied());
     }
-    // B6: faces esticadas (fora das peças cheias)
+    // B6: faces esticadas (fora das peças cheias); a que entortaria é dobrada aqui, antes de conferir (F1)
+    let mut dobras: BTreeMap<Id, Vec<[Id; 3]>> = BTreeMap::new();
     for f in m.faces.keys() {
         if excluidas.contains(f) {
             continue;
         }
         let face = &m.faces[f];
-        if pl.classe_face(face) == Classe::Esticada {
-            checar_esticada(&pl, face)?;
+        if pl.classe_face(face) == Classe::Esticada && !checar_esticada(&pl, face)? {
+            dobras.insert(*f, dobrar(&pl, face)?);
         }
     }
+    // a diagonal que já é aresta do modelo não pode nascer de novo
+    let mut diagonais: BTreeSet<(Id, Id)> = BTreeSet::new();
+    for tris in dobras.values() {
+        diagonais.extend(lados_de_dentro(tris));
+    }
+    if !diagonais.is_empty()
+        && m.edges
+            .values()
+            .any(|e| diagonais.contains(&(e.a.min(e.b), e.a.max(e.b))))
+    {
+        return Err(ErroTransformar::Entorta);
+    }
+    pl.dobras = dobras;
     // B7: encostar ou atravessar, grupo a grupo
     let mut grupos: BTreeMap<Option<Id>, (Vec<Id>, Vec<Id>)> = BTreeMap::new();
     for (f, face) in &m.faces {
@@ -1406,7 +1479,21 @@ fn analisar(
         if antes <= 0.0 {
             continue;
         }
-        let depois = volume(&faces, |v| pl.pn(v));
+        // a face dobrada conta pelos triângulos dela, e não pelo plano
+        let planas: Vec<&Face> = p
+            .faces
+            .iter()
+            .filter(|f| !pl.dobras.contains_key(f))
+            .filter_map(|f| m.faces.get(f))
+            .collect();
+        let das_dobras: f64 = p
+            .faces
+            .iter()
+            .filter_map(|f| pl.dobras.get(f))
+            .flatten()
+            .map(|t| pl.pn(t[0]).dot(pl.pn(t[1]).cross(pl.pn(t[2]))) / 6.0)
+            .sum();
+        let depois = volume(&planas, |v| pl.pn(v)) + das_dobras;
         if depois <= 0.0 {
             return Err(ErroTransformar::Avesso);
         }
@@ -1523,6 +1610,7 @@ fn analisar(
             espelho,
             separar,
             curvas,
+            dobras: pl.dobras,
         },
         vm,
     ))
@@ -1560,6 +1648,9 @@ fn aplicar(
         if e.curve.is_some_and(|c| calculo.curvas.contains(&c)) {
             e.curve = None;
         }
+    }
+    for (f, tris) in &calculo.dobras {
+        gravar_dobra(rascunho, *f, tris)?;
     }
     let mut separadas = 0;
     for sep in &calculo.separar {
@@ -1628,10 +1719,58 @@ fn aplicar(
     Ok(separadas)
 }
 
+/// Troca a face `f` pelos triângulos dela (F3): o primeiro fica com o id da face, e cada lado de dentro vira aresta macia.
+fn gravar_dobra(r: &mut Model, f: Id, tris: &[[Id; 3]]) -> Result<(), ErroTransformar> {
+    let falha = |e: anyhow::Error| ErroTransformar::Livre(ErroLivre::Operacao(format!("{e:#}")));
+    let Some(face) = r.faces.get(&f).cloned() else {
+        return Err(ErroTransformar::Livre(ErroLivre::Inconsistente(
+            "a face a dobrar não está no modelo".to_string(),
+        )));
+    };
+    for (k, t) in tris.iter().enumerate() {
+        deadline::poll();
+        let id = if k == 0 {
+            f
+        } else {
+            celulas::proximo_id(r).map_err(falha)?
+        };
+        r.faces.insert(
+            id,
+            Face {
+                outer: t.to_vec(),
+                holes: Vec::new(),
+                uv: None,
+                vcol: None,
+                uv2: None,
+                ..face.clone()
+            },
+        );
+    }
+    for (a, b) in lados_de_dentro(tris) {
+        let id = celulas::proximo_id(r).map_err(falha)?;
+        r.edges.insert(
+            id,
+            Edge {
+                a,
+                b,
+                soft: true,
+                group: face.group,
+                ..Default::default()
+            },
+        );
+    }
+    Ok(())
+}
+
 /// Conferência e gravação, no rascunho da porta: primeiro tudo o que recusa, depois a escrita.
-fn executar(rascunho: &mut Model, esc: &Escolha, t: DMat4) -> Result<usize, ErroTransformar> {
+fn executar(
+    rascunho: &mut Model,
+    esc: &Escolha,
+    t: DMat4,
+) -> Result<(usize, usize), ErroTransformar> {
     let (calculo, vm_final) = analisar(rascunho, esc, t)?;
-    aplicar(rascunho, esc, t, &calculo, &vm_final)
+    let separadas = aplicar(rascunho, esc, t, &calculo, &vm_final)?;
+    Ok((separadas, calculo.dobras.len()))
 }
 
 fn existe(m: &Model, alvo: AlvoRef) -> bool {
@@ -1702,6 +1841,7 @@ pub fn transformar(
         return Ok(Transformado {
             mudou: false,
             separadas: 0,
+            dobradas: 0,
             alvos: alvos
                 .iter()
                 .copied()
@@ -1710,12 +1850,12 @@ pub fn transformar(
         });
     }
     let mut erro: Option<ErroTransformar> = None;
-    let mut feito: Option<usize> = None;
+    let mut feito: Option<(usize, usize)> = None;
     let r = m.operar_mantendo_solido(prazo, |rascunho| {
         deadline::poll_now();
         match executar(rascunho, &esc, t) {
-            Ok(separadas) => {
-                feito = Some(separadas);
+            Ok(contas) => {
+                feito = Some(contas);
                 Ok(())
             }
             Err(e) => {
@@ -1731,7 +1871,8 @@ pub fn transformar(
     match r {
         Ok(()) => Ok(Transformado {
             mudou: true,
-            separadas: feito.unwrap_or(0),
+            separadas: feito.unwrap_or_default().0,
+            dobradas: feito.unwrap_or_default().1,
             alvos: alvos
                 .iter()
                 .copied()
@@ -1803,7 +1944,12 @@ pub fn copiar(
     }
     let rigida = rigida_ou_uniforme(&t);
     let espelho = determinante3(&t) < 0.0;
-    let pl = Plano { m: modelo, t, vm };
+    let pl = Plano {
+        m: modelo,
+        t,
+        vm,
+        dobras: BTreeMap::new(),
+    };
     let (cheios, planos): (Vec<Peca>, Vec<Peca>) =
         pecas_de(modelo, esc.faces.iter().copied().collect())
             .into_iter()
@@ -2038,6 +2184,13 @@ pub fn copiar(
             linhas.extend(d.linhas);
         }
         for (ctx, (contornos, linhas)) in por_contexto {
+            let antes: HashMap<Id, Face> = c
+                .modelo()
+                .faces
+                .iter()
+                .filter(|(_, f)| f.group == ctx)
+                .map(|(id, f)| (*id, f.clone()))
+                .collect();
             let r =
                 desenhar_formas(&mut c, ctx, &contornos, &linhas, prazo).map_err(|e| match e {
                     ErroDesenho::Nucleo(e) => ErroTransformar::Livre(e),
@@ -2060,11 +2213,21 @@ pub fn copiar(
                     .iter()
                     .any(|l| pt_seg(q, l[0], l[1]) <= EPS)
             };
-            for f in &r.faces {
-                let Some(face) = md.faces.get(f) else {
+            // a face nova ou recortada (uma das partes fica com o id da antiga) que está sobre os lados de um contorno, ou
+            // dentro dele: a cópia que cai em parte sobre outro desenho vem inteira
+            for (f, face) in &md.faces {
+                deadline::poll();
+                if face.group != ctx
+                    || antes
+                        .get(f)
+                        .is_some_and(|a| a.outer == face.outer && a.holes == face.holes)
+                {
                     continue;
-                };
-                if face.outer.iter().all(|v| sobre(md.vertices[v].p)) {
+                }
+                let nova = !antes.contains_key(f);
+                if (nova && face.outer.iter().all(|v| sobre(md.vertices[v].p)))
+                    || contornos.iter().any(|x| face_dentro(md, face, &x.pontos))
+                {
                     nasceu.push(AlvoRef::Face(*f));
                 }
             }
@@ -2087,6 +2250,30 @@ pub fn copiar(
         mudou,
         alvos: nasceu,
     })
+}
+
+/// Se a face está dentro do contorno (no plano dele). O desenho parte as faces pelo contorno: uma face está toda dentro ou
+/// toda fora, e um ponto de dentro dela (o meio do maior triângulo) decide.
+fn face_dentro(m: &Model, face: &Face, contorno: &[DVec3]) -> bool {
+    let n = geom::newell(contorno);
+    let ext = m.pts(&face.outer);
+    if ext
+        .iter()
+        .any(|q| (*q - contorno[0]).dot(n).abs() > MENOR_MEDIDA_M)
+    {
+        return false;
+    }
+    let furos: Vec<Vec<DVec3>> = face.holes.iter().map(|h| m.pts(h)).collect();
+    let area = |t: &[DVec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).length();
+    let Some(maior) = geom::triangulate(&ext, &furos, geom::newell(&ext))
+        .into_iter()
+        .max_by(|a, b| area(a).total_cmp(&area(b)))
+    else {
+        return false;
+    };
+    let (u, v) = geom::basis(n);
+    let meio = (maior[0] + maior[1] + maior[2]) / 3.0;
+    geom::inside(geom::to2d(&[meio], u, v)[0], &geom::to2d(contorno, u, v))
 }
 
 /// Um conjunto de desenho a refazer na cópia: os contornos e as linhas (já na posição nova), o grupo de origem e o
@@ -2263,6 +2450,7 @@ pub fn previa(m: &ModeloLivre, alvos: &[AlvoRef]) -> Previa {
         m: modelo,
         t: DMat4::IDENTITY,
         vm: vm.clone(),
+        dobras: BTreeMap::new(),
     };
     let mut segmentos: Vec<([DVec3; 2], [bool; 2])> = Vec::new();
     for e in modelo.edges.values() {

@@ -943,3 +943,33 @@ fn copia_recusada_pelo_calculo_mantem_a_pegada_a_caixa_e_a_copia() {
     assert!(s.mover_tem_pegada() && s.copia_ligada());
     assert_eq!(s.caixa_de_medidas_livre(), Some("2000000"));
 }
+
+#[test]
+fn copia_que_cai_em_parte_sobre_o_original_fica_escolhida_inteira() {
+    // Círculo solto de raio 0,15 m copiado `mm` em X por cima dele mesmo: a cópia nasce em duas partes (a lente e a lua) e as
+    // duas ficam escolhidas. Sem sobra (400 mm), uma parte.
+    let mut circulo = ModeloLivre::novo();
+    let (o, r) = (v(0.0, 0.0, 0.0), 0.15);
+    desenho::desenhar_circulo(&mut circulo, None, o, DVec3::Z, DVec3::X, r, 24, None).unwrap();
+    for (mm, partes) in [("100", 2), ("200", 2), ("400", 1)] {
+        for (nome, posicao, cota, par) in arranjos() {
+            let (mut s, id) = sessao(posicao, cota, par, &circulo);
+            escolher_a_face_em(&mut s, id, o);
+            let q = pixel_do_ponto(&mut s, id, v(0.15, 0.0, 0.0));
+            s.fita_mover(q.0, q.1);
+            s.alternar_copia_livre();
+            s.clicar_em(0, q.0, q.1, Modificadores::default());
+            s.alternar_trava_na_edicao(EixoMundo::X);
+            let ad = pixel_do_ponto(&mut s, id, v(0.4, 0.0, 0.0));
+            s.fita_mover(ad.0, ad.1);
+            digitar(&mut s, mm);
+            s.enter_do_rodape();
+            assert!(
+                s.status().contains(&format!("Copiado a {mm} mm.")),
+                "{nome}: {}",
+                s.status()
+            );
+            assert_eq!(tipos(&s), (partes, 0, 0), "{nome} {mm}: a escolha");
+        }
+    }
+}

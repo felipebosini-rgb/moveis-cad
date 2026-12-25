@@ -1276,6 +1276,7 @@ const FRASE_ENCOSTA: &str =
 const FRASE_COLAPSA: &str = "Uma aresta ou uma face ficaria sem tamanho. Nada foi alterado.";
 const FRASE_AVESSO: &str = "A peça ficaria do avesso. Nada foi alterado.";
 const FRASE_ENTORTA: &str = "Uma face deixaria de ser plana. Mova noutra direção, ou escolha a peça inteira. Nada foi alterado.";
+const FRASE_DO_FURO: &str = "Face com furo ou desenho não dobra. Escolha a peça inteira ou use Empurrar/Puxar no desenho. Nada foi alterado.";
 const FRASE_DO_LIMITE: &str = "fora do limite de ±1000 m";
 
 /// A caixa de `caixa_de_prova` e uma caixa solta de 600 x 300 x 300 mm em (0,3; 0,3; 0,7): a de cima encosta na de baixo
@@ -1396,11 +1397,21 @@ fn passo_9_colapsar_e_inverter_a_peca_sao_recusados_e_o_destino_seguinte_grava()
     }
 }
 
+/// Vértices, arestas, faces e arestas macias do objeto, reaberto da geometria gravada (sem reparo).
+fn contagem_e_macias(s: &Sessao, id: Id<ObjetoLivre>) -> (usize, usize, usize, usize) {
+    let (m, reparos) = de_geometria(&geometria_de(s, id)).unwrap();
+    assert!(reparos.is_empty(), "{reparos:?}");
+    let md = m.modelo();
+    let macias = md.edges.values().filter(|e| e.soft).count();
+    (md.vertices.len(), md.edges.len(), md.faces.len(), macias)
+}
+
 #[test]
-fn passo_9_uma_ponta_so_entorta_a_face_e_a_frase_sai_inteira() {
-    // Nada escolhido: a ponta (0;0;0,72) sob o cursor é a pegada. "100" com a trava Z entorta as faces de cima.
+fn passo_9_uma_ponta_so_dobra_a_face_e_a_frase_diz_quantas() {
+    // Nada escolhido: a ponta (0;0;0,72) sob o cursor é a pegada. "100" com a trava Z entorta só o topo, que dobra.
     for (nome, posicao, cota, par) in arranjos() {
         let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        let (versao, antes) = (s.versao_do_projeto(), geometria_de(&s, id));
         pegar_em(&mut s, id, v(0.0, 0.0, 0.72));
         assert!(
             !s.pegos_para_mover().is_empty(),
@@ -1409,7 +1420,108 @@ fn passo_9_uma_ponta_so_entorta_a_face_e_a_frase_sai_inteira() {
         s.alternar_trava_na_edicao(EixoMundo::Z);
         let alto = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.95));
         s.fita_mover(alto.0, alto.1);
-        recusar(&mut s, id, "100", FRASE_ENTORTA, &nome);
+        for c in "100".chars() {
+            s.fita_digitar(c);
+        }
+        assert_eq!(previa_no_objeto(&s, id).len(), 3, "{nome}: a prévia");
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("Movido 100 mm (1 face dobrada)."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert_eq!(s.versao_do_projeto(), versao + 1, "{nome}: a versão");
+        assert_eq!(contagem_e_macias(&s, id), (8, 13, 7, 1), "{nome}");
+        let volume = volume_do_objeto(&s, id);
+        assert!((volume - 0.253120).abs() < 1e-6, "{nome}: volume {volume}");
+        assert!(
+            !s.mover_tem_pegada() && s.escolhidos_livres().is_empty(),
+            "{nome}"
+        );
+        let depois = geometria_de(&s, id);
+        s.desfazer();
+        assert_eq!(geometria_de(&s, id), antes, "{nome}: o desfazer");
+        s.refazer();
+        assert_eq!(geometria_de(&s, id), depois, "{nome}: o refazer");
+    }
+}
+
+#[test]
+fn passo_9_a_aresta_da_frente_100_em_x_dobra_duas_faces() {
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        pegar_em(&mut s, id, v(0.2, 0.0, 0.72));
+        s.alternar_trava_na_edicao(EixoMundo::X);
+        let ao_lado = pixel_do_ponto(&mut s, id, v(0.4, 0.0, 0.72));
+        s.fita_mover(ao_lado.0, ao_lado.1);
+        for c in "100".chars() {
+            s.fita_digitar(c);
+        }
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("Movido 100 mm (2 faces dobradas)."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert_eq!(contagem_e_macias(&s, id), (8, 14, 8, 2), "{nome}");
+    }
+}
+
+/// A caixa de prova com uma aleta: um triângulo em pé sobre a diagonal do topo, de (0; 0) a (0,6; 0,56), feito à mão (o
+/// desenho partiria o topo). A diagonal do topo já é aresta, e por isso ele não dobra pelos cantos (0,6; 0) e (0; 0,56).
+fn caixa_com_aleta() -> ModeloLivre {
+    let mut m = caixa_de_prova();
+    let ponta = |m: &ModeloLivre, q: DVec3| {
+        let vs = &m.modelo().vertices;
+        *vs.iter().find(|(_, x)| x.p.distance(q) < 1e-9).unwrap().0
+    };
+    let a = ponta(&m, v(0.0, 0.0, 0.72));
+    let b = ponta(&m, v(0.6, 0.56, 0.72));
+    m.operar(None, |r| {
+        let c = r.next_id + 1;
+        r.next_id += 5;
+        let mut alto = r.vertices[&a].clone();
+        alto.p = v(0.3, 0.28, 1.0);
+        r.vertices.insert(c, alto);
+        let lado = r.edges.values().next().unwrap().clone();
+        for (id, a, b) in [(c + 1, a, b), (c + 2, b, c), (c + 3, c, a)] {
+            let mut e = lado.clone();
+            (e.a, e.b) = (a, b);
+            r.edges.insert(id, e);
+        }
+        let mut aleta = r.faces.values().next().unwrap().clone();
+        aleta.outer = vec![a, b, c];
+        r.faces.insert(c + 4, aleta);
+        Ok(())
+    })
+    .unwrap();
+    m
+}
+
+#[test]
+fn passo_9_a_face_que_nao_pode_dobrar_e_recusada_com_a_frase_inteira() {
+    // A aleta: `Entorta`. O retângulo no topo: `EntortaComFuro`. As duas pela ponta (0,6; 0; 0,72), "100", trava Z.
+    let mut com_furo = caixa_de_prova();
+    let g = *com_furo.modelo().groups.keys().next().unwrap();
+    let r = [
+        v(0.2, 0.2, 0.72),
+        v(0.4, 0.2, 0.72),
+        v(0.4, 0.4, 0.72),
+        v(0.2, 0.4, 0.72),
+    ];
+    desenho::desenhar_retangulo(&mut com_furo, Some(g), r, None).unwrap();
+    for (m, frase) in [
+        (caixa_com_aleta(), FRASE_ENTORTA),
+        (com_furo, FRASE_DO_FURO),
+    ] {
+        for (nome, posicao, cota, par) in arranjos() {
+            let (mut s, id) = sessao(posicao, cota, par, &m);
+            pegar_em(&mut s, id, v(0.6, 0.0, 0.72));
+            s.alternar_trava_na_edicao(EixoMundo::Z);
+            let alto = pixel_do_ponto(&mut s, id, v(0.6, 0.0, 0.95));
+            s.fita_mover(alto.0, alto.1);
+            recusar(&mut s, id, "100", frase, &nome);
+        }
     }
 }
 

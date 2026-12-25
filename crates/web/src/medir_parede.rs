@@ -2,7 +2,8 @@
 //! pede ao `croqui`. [`toque_na_vista`] acha o que foi tocado (uma cota, o corpo de uma abertura ou
 //! o vazio); [`abrir`] monta o painel; os métodos de [`PainelDaAbertura`] e de [`PainelDoPeDireito`]
 //! dizem o que está cinza, o que falta, o que digitar e o pedido de aplicação. A tela só desenha o
-//! que sai daqui e repassa os toques.
+//! que sai daqui e repassa os toques. No P3, o mesmo [`PainelDaVista`] também leva o painel de um
+//! ponto de instalação e a grade de tipos (ver `ponto_da_parede`).
 //!
 //! Tudo em mm (`f64`), menos o que diz px. Na vista, `x` cresce para a direita a partir do canto
 //! esquerdo da face e `y` para cima a partir do piso.
@@ -15,9 +16,10 @@ use modelo::{Abertura, Id, TipoAbertura};
 use crate::croqui_tela::{self as ct, Camera, CampoDeValor, TeclaDoValor, Tela};
 use crate::elevacao_tela::{CotaDaFace, CotaNaVista, Estimados, QualCota};
 use crate::gesto::Ponto;
+use crate::ponto_da_parede::PainelDoPonto;
 
 /// Quanto um valor digitado pode diferir do exato e ainda contar como não mudado, em mm.
-const TOLERANCIA_DO_DIGITADO_MM: f64 = 0.05;
+pub(crate) const TOLERANCIA_DO_DIGITADO_MM: f64 = 0.05;
 /// Peitoril acima disto, em mm, tem linha no painel mesmo fora da janela.
 const PEITORIL_COM_LINHA_MM: f64 = 0.5;
 /// Diferença, em mm, abaixo da qual a altura de uma parede é "a mesma" na frase do pé-direito.
@@ -104,6 +106,10 @@ pub struct PainelDoPeDireito {
 pub enum PainelDaVista {
     Abertura(PainelDaAbertura),
     PeDireito(PainelDoPeDireito),
+    /// Um ponto de instalação: novo (tocado com um tipo armado) ou gravado.
+    Ponto(PainelDoPonto),
+    /// A grade de tipos, aberta pelo botão "Marcar ponto".
+    Tipos,
     Explicacao {
         titulo: &'static str,
         texto: &'static str,
@@ -112,12 +118,13 @@ pub enum PainelDaVista {
 }
 
 impl PainelDaVista {
-    /// Se alguma linha (ou o pé-direito) tem valor digitado: o toque no vazio não fecha nesse caso.
+    /// Se alguma linha (ou o pé-direito, ou o ponto) tem valor digitado: o toque no vazio não fecha nesse caso.
     pub fn tem_digitado(&self) -> bool {
         match self {
             PainelDaVista::Abertura(p) => p.linhas.iter().any(|l| l.digitado),
             PainelDaVista::PeDireito(p) => p.digitado,
-            PainelDaVista::Explicacao { .. } => false,
+            PainelDaVista::Ponto(p) => p.tem_digitado(),
+            PainelDaVista::Tipos | PainelDaVista::Explicacao { .. } => false,
         }
     }
 }
@@ -167,7 +174,7 @@ impl Exatos {
 
 /// A sobra do canto direito: dentro da tolerância abaixo de zero (resíduo de ponto flutuante ou arredondamento
 /// digitado) conta como 0; o resto é a própria sobra. Vale igual para o exato e para o recalculado ao digitar.
-fn sobra_com_tolerancia(sobra: f64) -> f64 {
+pub(crate) fn sobra_com_tolerancia(sobra: f64) -> f64 {
     if (-TOLERANCIA_DO_DIGITADO_MM..0.0).contains(&sobra) {
         0.0
     } else {
@@ -177,7 +184,7 @@ fn sobra_com_tolerancia(sobra: f64) -> f64 {
 
 /// Um campo com o valor dado. Sem valor, negativo ou não finito, o campo sai vazio (obra importada
 /// pode trazer medida que a tela não aceita).
-fn campo_de(valor: Option<f64>) -> CampoDeValor {
+pub(crate) fn campo_de(valor: Option<f64>) -> CampoDeValor {
     match valor {
         Some(v) if v.is_finite() && v >= 0.0 => CampoDeValor::com_valor(v),
         _ => {

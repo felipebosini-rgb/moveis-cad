@@ -335,9 +335,17 @@ voltar à planta. "Desfazer" na vista não passa do topo do histórico que ela g
 pelo eixo (a faixa avisa), e a seta da miniatura nasce dentro do cômodo, até a parede vizinha. Regras de contagem e
 de desenho: `src/elevacao_tela.rs` (sem `web_sys`, testado no Linux).
 
+Marcar pontos (P3): "Marcar ponto" abre a grade com os tipos em três grupos; escolhido um, ele fica armado, e um
+toque na parede, no x tocado, abre um ponto novo. A distância se confirma tocando ou digitando (arredondada a 10 mm);
+sem altura, o ponto nasce com "altura?". Tocar num ponto abre a correção (distância, altura, "Apagar", e "Desfazer"
+traz de volta). O contador "Faltam N medidas nesta parede", no canto da vista, abre a primeira medida que falta.
+Desarma pelo botão do tipo, por Esc sem painel, ao voltar à planta e ao trocar de aba. Código em
+`src/ponto_da_parede.rs` (as contas) e `src/tela/painel_da_parede.rs` (a grade e o painel do ponto).
+
 - **Testes:** `cargo test -p web`, e no navegador `NODE_PATH=/opt/node-tools/node_modules node testes/parede.mjs`
   (depois de `trunk build --release`). Os blocos de cota, espelho, desfazer, saiu do desenho, câmera, parede solta,
-  gestos e layout ficam nele. A correção pelo painel (P2b) fica nos blocos 14 a 30b.
+  gestos e layout ficam nele. A correção pelo painel (P2b) fica nos blocos 14 a 30b; a marcação de pontos (P3), nos
+  blocos 31 a 38.
 
 ## Onde fica o quê
 
@@ -350,7 +358,7 @@ de desenho: `src/elevacao_tela.rs` (sem `web_sys`, testado no Linux).
 - `src/relogio.rs`: relógio do navegador (`Date.now()`, `performance.now()`).
 - `src/abertos.rs`: as regras das abas (ordem, quem fica na frente ao fechar, nome repetido, teto de quantidade e de memória). Função pura.
 - `src/tela/folha.rs`: a folha do croqui (svg, pointer events, barra, dica e faixa de avisos). `testes/croqui.mjs`: o teste de navegador do croqui.
-- `src/tela/parede.rs`: a parede vista de frente (`VistaDaParede`: a barra, a câmera própria, o desenho, as cotas, os pontos e a miniatura). `src/elevacao_tela.rs`: as contas dela (cotas, enquadramento, silhueta, desenho do `cad2d`). `testes/parede.mjs`: o teste de navegador da vista.
+- `src/tela/parede.rs`: a parede vista de frente (`VistaDaParede`: a barra, a câmera própria, o desenho, as cotas, os pontos e a miniatura). `src/elevacao_tela.rs`: as contas dela (cotas, enquadramento, silhueta, desenho do `cad2d`). `src/ponto_da_parede.rs`: o painel de um ponto de instalação na vista (P3), sem tela. `testes/parede.mjs`: o teste de navegador da vista.
 - `src/tela.rs`: as telas em Leptos (a lista, a importação, o projeto aberto, a recuperação). `src/tela/abas.rs`: os projetos abertos (estado, abrir, fechar, teto, confirmação do aparelho); `src/tela/faixa.rs`: a faixa e as perguntas de fechar e exportar.
 - `index.html`: casca, CSS, meta viewport do iPad, registro do service worker.
 - `sw.js`: service worker. O bloco entre os marcadores `@@BUILD` é reescrito pelo gancho.

@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use glam::{DMat4, DVec3};
 use modelo_livre::AlvoRef;
@@ -12,7 +13,7 @@ use modelo_livre::desenho;
 use modelo_livre::geometria::{de_geometria, para_geometria};
 use modelo_livre::grupos::GruposDoUsuario;
 use modelo_livre::puxar::{ErroPuxar, puxar};
-use modelo_livre::seguro::ModeloLivre;
+use modelo_livre::seguro::{ErroLivre, ModeloLivre};
 use sketchcraft::csg::{self, Poly};
 use sketchcraft::model::{Definition, Group, Instance};
 
@@ -1266,4 +1267,24 @@ fn tempo_grupo_p_de_770_mais_uma_solta() {
     let t = inicio.elapsed().as_secs_f64() * 1000.0;
     eprintln!("Grupo(P) de 770 mais uma solta: agrupar {t:.1} ms");
     assert_eq!(agr.pecas, 771);
+}
+
+/// Prazo zero: agrupar e desagrupar recusam com `PrazoEstourado` e o modelo fica igual (como `j21_prazo_zero_recusa`).
+#[test]
+fn prazo_zero_recusa_agrupar_e_desagrupar_sem_mudar_nada() {
+    let mut m = ModeloLivre::novo();
+    let a = caixa_solta(&mut m, 0.0);
+    let c = caixa_solta(&mut m, 2.0);
+    let antes = fotografia(&m);
+    let fa = faces_de(&m, a)[0];
+    let fc = faces_de(&m, c)[0];
+    let alvos = [AlvoRef::Face(fa), AlvoRef::Face(fc)];
+    let erro = agrupar(&mut m, &alvos, Some(Duration::ZERO)).expect_err("prazo zero");
+    assert_eq!(erro, ErroAgrupar::Livre(ErroLivre::PrazoEstourado));
+    assert_eq!(fotografia(&m), antes);
+    let grupo = agrupar(&mut m, &alvos, None).expect("agrupa sem prazo").grupo;
+    let depois = fotografia(&m);
+    let erro = desagrupar(&mut m, &[grupo], Some(Duration::ZERO)).expect_err("prazo zero");
+    assert_eq!(erro, ErroDesagrupar::Livre(ErroLivre::PrazoEstourado));
+    assert_eq!(fotografia(&m), depois);
 }

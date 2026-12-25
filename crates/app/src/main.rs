@@ -1791,9 +1791,12 @@ fn main() {
     // escala de 125% ela já passa da área de trabalho e parece solta. Maximizada, o sistema a põe
     // na área útil do monitor, desde que ela comporte o tamanho mínimo (1280×620 lógicos). Não vale
     // para a captura de testes (AXIORDOS_TESTE_JANELA), que fixa o tamanho sob Xvfb.
+    // No Windows não se maximiza aqui: antes do primeiro `show` o Slint redimensiona a janela para o
+    // tamanho preferido (1440×900 lógicos). A janela continua maximizada para o Windows, mas com esse
+    // tamanho errado. Quem maximiza no Windows é `centralizacao_janela`, depois de a janela aparecer.
     let captura_com_tamanho_fixo =
         cfg!(debug_assertions) && std::env::var_os("AXIORDOS_TESTE_JANELA").is_some();
-    if !captura_com_tamanho_fixo {
+    if !captura_com_tamanho_fixo && !cfg!(target_os = "windows") {
         app.window().set_maximized(true);
     }
     // A tela Sobre põe o crédito da OpenSKP só quando o programa leva o leitor de .skp.

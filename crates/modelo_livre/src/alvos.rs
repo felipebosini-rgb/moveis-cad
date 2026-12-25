@@ -17,7 +17,7 @@
 //!
 //! A lista é calculada uma vez por mudança de geometria; a sessão a guarda junto da malha.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use glam::DVec3;
 use sketchcraft::geom;
@@ -110,6 +110,9 @@ pub struct AlvosLivres {
     arvore: ArvoreDeTriangulos,
     /// Para cada vértice, as faces que o tocam (contorno ou furo), por id. Feito junto com a árvore.
     faces_do_vertice: BTreeMap<u32, Vec<u32>>,
+    /// Para cada face, as faces que dividem com ela uma aresta macia do mesmo grupo, por id. Só o contorno de fora
+    /// conta: aresta macia em furo não liga a superfície.
+    vizinhas_macias: BTreeMap<u32, Vec<u32>>,
 }
 
 impl AlvosLivres {
@@ -231,6 +234,7 @@ impl AlvosLivres {
                 faces_do_vertice.entry(v).or_default().push(f.id);
             }
         }
+        let vizinhas_macias = vizinhas_pelas_macias(&faces, &arestas);
         AlvosLivres {
             faces,
             arestas,
@@ -240,7 +244,27 @@ impl AlvosLivres {
             triangulos,
             arvore,
             faces_do_vertice,
+            vizinhas_macias,
         }
+    }
+
+    /// A superfície de `face`: a própria face e tudo o que se alcança por aresta macia do mesmo grupo, de face em
+    /// face. Devolve os ids em ordem crescente, com a própria. Face sem vizinha macia devolve só ela; id que não é
+    /// face-alvo devolve vazio.
+    pub fn superficie(&self, face: u32) -> Vec<u32> {
+        if self.face(face).is_none() {
+            return Vec::new();
+        }
+        let mut visitadas: BTreeSet<u32> = BTreeSet::from([face]);
+        let mut fila = VecDeque::from([face]);
+        while let Some(atual) = fila.pop_front() {
+            for vizinha in self.vizinhas_macias.get(&atual).into_iter().flatten() {
+                if visitadas.insert(*vizinha) {
+                    fila.push_back(*vizinha);
+                }
+            }
+        }
+        visitadas.into_iter().collect()
     }
 
     /// As faces que tocam o vértice `vertice` (no contorno ou num furo), por id. Vazio se o vértice não é alvo.
@@ -357,6 +381,50 @@ impl AlvosLivres {
         out.arestas.sort_unstable();
         Some(out)
     }
+}
+
+/// Chave de uma aresta no grupo: as duas pontas em ordem crescente, para a aresta não depender do sentido.
+fn chave_da_aresta(grupo: Option<u32>, [a, b]: [u32; 2]) -> (Option<u32>, u32, u32) {
+    (grupo, a.min(b), a.max(b))
+}
+
+/// Faces que dividem com outra face uma aresta macia do mesmo grupo, por id. Só o lado do contorno de fora conta:
+/// aresta macia em furo não liga. Sem aresta macia no modelo, nem percorre as faces.
+fn vizinhas_pelas_macias(faces: &[AlvoFace], arestas: &[AlvoAresta]) -> BTreeMap<u32, Vec<u32>> {
+    let macias: BTreeSet<(Option<u32>, u32, u32)> = arestas
+        .iter()
+        .filter(|a| a.soft)
+        .map(|a| chave_da_aresta(a.grupo, a.vertices))
+        .collect();
+    let mut vizinhas: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    if macias.is_empty() {
+        return vizinhas;
+    }
+    // Cada lado do contorno cai numa chave; as faces que caem na mesma chave são vizinhas entre si.
+    let mut por_chave: BTreeMap<(Option<u32>, u32, u32), Vec<u32>> = BTreeMap::new();
+    for f in faces {
+        let n = f.contorno.len();
+        for i in 0..n {
+            let chave = chave_da_aresta(f.grupo, [f.contorno[i], f.contorno[(i + 1) % n]]);
+            if macias.contains(&chave) {
+                por_chave.entry(chave).or_default().push(f.id);
+            }
+        }
+    }
+    for ids in por_chave.values() {
+        for a in ids {
+            for b in ids {
+                if a != b {
+                    vizinhas.entry(*a).or_default().push(*b);
+                }
+            }
+        }
+    }
+    for v in vizinhas.values_mut() {
+        v.sort_unstable();
+        v.dedup();
+    }
+    vizinhas
 }
 
 /// Triângulos (metros) de um polígono com furos: o `triangulate` do núcleo, sem os de área zero.

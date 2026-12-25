@@ -180,3 +180,122 @@ fn passo1_desligar_a_chave_fecha_o_grupo_e_tira_o_grupo_da_escolha() {
     assert_eq!(s.grupo_em_edicao(), None);
     assert!(escolha(&s).is_empty());
 }
+
+fn ctrl() -> Modificadores {
+    Modificadores {
+        ctrl: true,
+        ..Modificadores::default()
+    }
+}
+
+fn shift() -> Modificadores {
+    Modificadores {
+        shift: true,
+        ..Modificadores::default()
+    }
+}
+
+/// Grupo P (x 0 e x 2 m), grupo Q (x 4 e x 6 m) e uma caixa comum (x 8 m). Devolve o modelo e os ids de P e Q.
+fn modelo_dois_grupos_e_comum() -> (ModeloLivre, u32, u32) {
+    let mut m = ModeloLivre::novo();
+    let a = peca(&mut m, v(0.0, 0.0, 0.0));
+    let c = peca(&mut m, v(2.0, 0.0, 0.0));
+    let p = agrupar_em(&mut m, &[a, c]);
+    let e = peca(&mut m, v(4.0, 0.0, 0.0));
+    let g = peca(&mut m, v(6.0, 0.0, 0.0));
+    let q = agrupar_em(&mut m, &[e, g]);
+    caixa_solta(&mut m, v(8.0, 0.0, 0.0));
+    (m, p, q)
+}
+
+#[test]
+fn passo2_duplo_clique_no_grupo_fechado_abre_o_grupo() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    clicar_n(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default(), 1);
+    clicar_n(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default(), 2);
+    assert_eq!(s.grupo_em_edicao(), Some(p));
+    assert!(escolha(&s).is_empty(), "abrir zera a escolha");
+}
+
+#[test]
+fn passo2_duplo_com_ctrl_nao_abre() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    clicar_n(&mut s, id, v(0.3, 0.3, 0.6), ctrl(), 1);
+    clicar_n(&mut s, id, v(0.3, 0.3, 0.6), ctrl(), 2);
+    assert_eq!(s.grupo_em_edicao(), None);
+    assert_eq!(escolha(&s), BTreeSet::from([AlvoRef::Grupo(p)]));
+}
+
+#[test]
+fn passo2_triplo_abre_e_escolhe_a_peca_ligada() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    for c in 1..=3 {
+        clicar_n(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default(), c);
+    }
+    assert_eq!(s.grupo_em_edicao(), Some(p));
+    let e = escolha(&s);
+    assert!(
+        e.iter().any(|a| matches!(a, AlvoRef::Face(_))),
+        "o triplo escolhe faces de P: {e:?}"
+    );
+    assert!(
+        e.iter()
+            .all(|a| matches!(a, AlvoRef::Face(_) | AlvoRef::Aresta(_))),
+        "nada de Grupo com o grupo aberto: {e:?}"
+    );
+}
+
+#[test]
+fn passo2_clique_no_vazio_com_grupo_aberto_fecha_e_esvazia_a_escolha() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    s.clicar_na_edicao_livre((2.0, 2.0), Modificadores::default(), 1);
+    assert_eq!(s.grupo_em_edicao(), None);
+    assert!(escolha(&s).is_empty());
+    let _ = id;
+}
+
+#[test]
+fn passo2_clique_em_outro_grupo_fecha_o_aberto_e_o_segundo_abre_o_outro() {
+    let (m, p, q) = modelo_dois_grupos_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    clicar_n(&mut s, id, v(4.3, 0.3, 0.6), Modificadores::default(), 1);
+    assert_eq!(s.grupo_em_edicao(), None);
+    assert_eq!(escolha(&s), BTreeSet::from([AlvoRef::Grupo(q)]));
+    clicar_n(&mut s, id, v(4.3, 0.3, 0.6), Modificadores::default(), 2);
+    assert_eq!(s.grupo_em_edicao(), Some(q));
+}
+
+#[test]
+fn passo2_clique_em_face_comum_com_grupo_aberto_fecha_e_escolhe_a_face() {
+    let (m, p, _q) = modelo_dois_grupos_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    clicar_n(&mut s, id, v(8.3, 0.3, 0.6), Modificadores::default(), 1);
+    assert_eq!(s.grupo_em_edicao(), None);
+    let e = escolha(&s);
+    assert!(
+        !e.is_empty() && e.iter().all(|a| matches!(a, AlvoRef::Face(_))),
+        "a face comum sai como face: {e:?}"
+    );
+}
+
+#[test]
+fn passo2_shift_em_outro_grupo_ou_no_vazio_nao_muda_nada() {
+    let (m, p, _q) = modelo_dois_grupos_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    let antes = escolha(&s);
+    clicar_n(&mut s, id, v(4.3, 0.3, 0.6), shift(), 1);
+    assert_eq!(s.grupo_em_edicao(), Some(p), "Shift em outro grupo não fecha");
+    assert_eq!(escolha(&s), antes);
+    s.clicar_na_edicao_livre((2.0, 2.0), shift(), 1);
+    assert_eq!(s.grupo_em_edicao(), Some(p), "Shift no vazio não fecha");
+    assert_eq!(escolha(&s), antes);
+}

@@ -914,6 +914,8 @@ impl Sessao {
         let modo = ModoSelecao::dos_modificadores(mods);
         // A regra de grupo deste clique: `Fechados` com a chave do grupo fechado, senão `Desligada`.
         let regra = self.regra_de_grupo();
+        // O grupo aberto (G4a) entra na normalização: a escolha da sequência fica só com o que é dele.
+        let aberto = self.grupo_em_edicao();
         // Um clique simples começa a sequência: guarda a escolha de antes. Duplo e triplo partem dela.
         if let Some(e) = self.edicao_livre.as_mut() {
             if contagem <= 1 {
@@ -921,16 +923,25 @@ impl Sessao {
             } else if regra != RegraDeGrupo::Desligada {
                 // Com a chave, o duplo normaliza a base agora: um passo entre o clique simples e ele (agrupar, apagar)
                 // pode ter deixado nela face que já é de P, ou Grupo que não existe mais.
-                e.escolhidos = normalizar_escolha(&pecas.alvos, None, &e.base_da_sequencia).1;
+                e.escolhidos = normalizar_escolha(&pecas.alvos, aberto, &e.base_da_sequencia).1;
             } else {
                 e.escolhidos = e.base_da_sequencia.clone();
             }
         }
         match escolha::escolher_com_regra(&pecas.contexto(), regra, pos).0 {
             Escolha::Alvo(a) => {
+                // Duplo ou triplo sem modificador num grupo fechado abre o grupo (G4a). Com Shift ou Ctrl, o grupo
+                // é alvo como no G3.
+                if let AlvoRef::Grupo(p) = a
+                    && contagem >= 2
+                    && modo == ModoSelecao::Substituir
+                {
+                    self.abrir_grupo(p);
+                    return false;
+                }
                 // Uma face escolhe a superfície inteira; uma aresta de círculo, o círculo inteiro (B5). É o que o
                 // Delete vai apagar.
-                // O grupo do usuário é um alvo só, em qualquer contagem: duplo e triplo não o abrem (isso é do G4).
+                // O grupo do usuário é um alvo só com modificador, em qualquer contagem. Sem modificador, duplo e triplo o abrem (acima).
                 let mut grupo = match a {
                     AlvoRef::Grupo(_) => vec![a],
                     _ => super::desenho_livre::alvos_do_clique(&pecas.alvos, a),
@@ -974,7 +985,22 @@ impl Sessao {
                 self.selecao.clicar(Some(referencia), modo);
                 true
             }
-            Escolha::Nada | Escolha::Fora(_) | Escolha::Tampa => {
+            // Clique fora do grupo aberto: fecha, limpa e refaz o mesmo clique, já com a regra fechada (G4a).
+            Escolha::Fora(_) if modo == ModoSelecao::Substituir && aberto.is_some() => {
+                self.fechar_grupo();
+                self.aplicar_escolha(Vec::new(), modo);
+                self.clicar_na_edicao_livre(pos, mods, 1)
+            }
+            // Vazio: com grupo aberto, fecha e a escolha fica vazia (sem grupo aberto, `fechar_grupo` não faz nada).
+            Escolha::Nada => {
+                if modo == ModoSelecao::Substituir {
+                    self.fechar_grupo();
+                    self.aplicar_escolha(Vec::new(), modo);
+                }
+                false
+            }
+            // A tampa limpa a escolha, mas não fecha o grupo.
+            Escolha::Fora(_) | Escolha::Tampa => {
                 if modo == ModoSelecao::Substituir {
                     self.aplicar_escolha(Vec::new(), modo);
                 }

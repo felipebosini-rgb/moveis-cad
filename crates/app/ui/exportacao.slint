@@ -1501,7 +1501,8 @@ component CartaoImportarPerfil inherits Dialogo {
         wrap: word-wrap;
     }
     // À esquerda: à direita, o "Importar" cai sobre "Descartar mudanças" e "Salvar", que ficam na mesma altura
-    // embaixo da tela, e um segundo clique num dos botões chega a eles.
+    // embaixo da tela, e um segundo clique num dos botões chega a eles. O segundo clique também pode cair na
+    // fileira Duplicar/Renomear/Remover, que fica embaixo da tela e só abre uma pergunta.
     HorizontalLayout {
         spacing: 10px;
         alignment: start;

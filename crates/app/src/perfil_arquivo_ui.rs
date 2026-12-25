@@ -54,6 +54,26 @@ fn texto_da_recusa(e: &ErroDoArquivoDePerfil) -> String {
     }
 }
 
+/// Como o programa diz por que não salvou em arquivo: o primeiro problema e a conta dos outros. A linha de
+/// mensagem tem pouco espaço; a lista inteira fica no resumo de importação, que tem a tela toda.
+fn motivo_de_salvar(e: &ErroDoArquivoDePerfil) -> String {
+    match e {
+        ErroDoArquivoDePerfil::Problemas { primeiros, outros } => {
+            let Some(primeiro) = primeiros.first() else {
+                return e.to_string();
+            };
+            // Os outros são os que vêm depois do primeiro na lista e os que ficaram de fora dela.
+            let mais = (primeiros.len() - 1).saturating_add(*outros);
+            if mais > 0 {
+                format!("{} (e mais {mais})", texto_do_problema(primeiro))
+            } else {
+                texto_do_problema(primeiro)
+            }
+        }
+        outro => outro.to_string(),
+    }
+}
+
 impl TelaDeExportacao {
     /// Lê o arquivo escolhido e o guarda até a pessoa aceitar ou cancelar. Recusado (ruim, grande demais,
     /// de máquina, com problema), nada fica guardado.
@@ -176,7 +196,7 @@ impl TelaDeExportacao {
         let perfil = self.perfil();
         Ok(PerfilParaSalvar {
             nome: perfil.identificacao.nome.clone(),
-            texto: arquivo_do_perfil(perfil).map_err(|e| texto_da_recusa(&e))?,
+            texto: arquivo_do_perfil(perfil).map_err(|e| motivo_de_salvar(&e))?,
             com_marca: perfil.situacao_do_teste.is_some(),
         })
     }
@@ -675,13 +695,20 @@ async fn escolher_destino_do_perfil(nome: String) -> Option<PathBuf> {
         .map(|a| a.path().to_path_buf())
 }
 
-/// O motivo de não salvar em arquivo vai para a linha de mensagem do editor, que mostra o texto inteiro.
-/// O resultado (linha de baixo, de duas linhas no editor) fica vazio, para não cortar o motivo.
+/// O motivo de não salvar em arquivo vai para a linha de mensagem do editor, que só existe com o editor
+/// aberto e sem problema da edição (quem tem problema já o vê, na linha `ed-problema`). Fora disso, vai para
+/// o resultado, que aparece sempre.
 fn mostrar_erro_de_salvar(app: &Janela, t: &mut TelaDeExportacao, motivo: &str) {
-    t.resultado.clear();
     let g = app.global::<Exportacao>();
-    g.set_ed_mensagem(format!("O perfil não foi salvo em arquivo: {motivo}.").into());
-    g.set_ed_erro(true);
+    let texto = format!("O perfil não foi salvo em arquivo: {motivo}.");
+    if g.get_editando() && g.get_ed_problema().is_empty() {
+        t.resultado.clear();
+        g.set_ed_mensagem(texto.into());
+        g.set_ed_erro(true);
+    } else {
+        t.resultado = texto;
+        g.set_ed_mensagem("".into());
+    }
 }
 
 /// Salvo em arquivo: o texto vai para o resultado, e a linha de mensagem do editor fica vazia.
@@ -1519,28 +1546,33 @@ Observações: {obs}"
         };
         let g = app.global::<Exportacao>();
 
-        // Nome livre: os três campos da marca somem, o perfil é o importado, e a janela fecha.
+        // Nome livre: os dois campos da marca (Quem testou e O que foi testado) somem, o modo de duplicar ou
+        // renomear também, o perfil é o importado, e a janela fecha.
         t.abrir_perfil(&caminho).expect("lê");
         g.set_importando_perfil(true);
         g.set_imp_perfil_vale(true);
         g.set_teste_quem("Ana".into());
         g.set_teste_o_que("colei 12 peças".into());
+        g.set_modo_nome("duplicar".into());
         aceitar_importacao_de_perfil(&app, &mut t, previa(), "Central Norte");
         assert_eq!(g.get_teste_quem().as_str(), "");
         assert_eq!(g.get_teste_o_que().as_str(), "");
+        assert_eq!(g.get_modo_nome().as_str(), "");
         assert_eq!(g.get_ed().nome.as_str(), "Central Norte");
         assert!(!g.get_importando_perfil(), "a janela devia fechar");
 
-        // Nome que já existe: a janela continua, o digitado fica, e a situação diz por quê.
+        // Nome que já existe: a janela continua, o digitado e o modo de duplicar ficam, e a situação diz por quê.
         t.abrir_perfil(&caminho).expect("lê");
         g.set_importando_perfil(true);
         g.set_imp_perfil_vale(true);
         g.set_teste_quem("Ana".into());
         g.set_teste_o_que("colei 12 peças".into());
+        g.set_modo_nome("duplicar".into());
         aceitar_importacao_de_perfil(&app, &mut t, previa(), "Central Norte");
         assert!(g.get_importando_perfil(), "a janela não devia fechar");
         assert_eq!(g.get_teste_quem().as_str(), "Ana");
         assert_eq!(g.get_teste_o_que().as_str(), "colei 12 peças");
+        assert_eq!(g.get_modo_nome().as_str(), "duplicar");
         assert!(!g.get_imp_perfil_vale());
         assert!(
             g.get_imp_perfil_situacao()
@@ -1596,5 +1628,149 @@ Observações: {obs}"
             clique(&app, 414.0, y as f32);
         }
         assert_eq!(aceitou.get(), 0, "o Importar aceita nome que não vale");
+    }
+
+    #[test]
+    fn motivo_de_salvar_diz_o_primeiro_problema_e_conta_os_outros() {
+        use fabricacao::perfil::ErroPerfil;
+
+        let problema = |i: usize| ErroPerfil {
+            campo: format!("lista.colunas[{i}].titulo"),
+            mensagem: "está vazio".to_owned(),
+        };
+        let primeiro = texto_do_problema(&problema(0));
+
+        let um = ErroDoArquivoDePerfil::Problemas {
+            primeiros: vec![problema(0)],
+            outros: 0,
+        };
+        assert_eq!(motivo_de_salvar(&um), primeiro);
+
+        let dois = ErroDoArquivoDePerfil::Problemas {
+            primeiros: vec![problema(0), problema(1)],
+            outros: 0,
+        };
+        assert_eq!(motivo_de_salvar(&dois), format!("{primeiro} (e mais 1)"));
+
+        // 25 problemas: 20 na lista e 5 de fora dela. O "e mais" conta os 24 que sobram.
+        let muitos = ErroDoArquivoDePerfil::Problemas {
+            primeiros: (0..20).map(problema).collect(),
+            outros: 5,
+        };
+        assert_eq!(motivo_de_salvar(&muitos), format!("{primeiro} (e mais 24)"));
+
+        // Um erro que não é de problema sai como antes.
+        let outro = ErroDoArquivoDePerfil::VersaoInvalida;
+        assert_eq!(motivo_de_salvar(&outro), outro.to_string());
+    }
+
+    #[test]
+    fn erro_de_salvar_vai_para_a_linha_do_editor_so_sem_problema_da_edicao() {
+        slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+            .expect("plataforma de teste");
+        let app = Janela::new().expect("janela de teste");
+        app.show().expect("mostra");
+        let raiz = pasta_temp("erro-salvar");
+        let mut t = tela(&raiz);
+        let g = app.global::<Exportacao>();
+        let motivo = "o perfil do arquivo tem problemas";
+        let texto = "O perfil não foi salvo em arquivo: o perfil do arquivo tem problemas.";
+
+        // Editor aberto e sem problema da edição: a linha de mensagem do editor.
+        g.set_editando(true);
+        g.set_ed_problema("".into());
+        mostrar_erro_de_salvar(&app, &mut t, motivo);
+        assert_eq!(g.get_ed_mensagem().as_str(), texto);
+        assert!(g.get_ed_erro());
+        assert_eq!(t.resultado, "");
+
+        // Editor aberto com problema da edição: essa linha já a cobre, e o motivo vai para o resultado.
+        g.set_ed_mensagem("".into());
+        g.set_ed_problema("Nome: está vazio".into());
+        mostrar_erro_de_salvar(&app, &mut t, motivo);
+        assert_eq!(g.get_ed_mensagem().as_str(), "");
+        assert_eq!(t.resultado, texto);
+
+        // Sem o editor aberto: o motivo vai para o resultado.
+        t.resultado.clear();
+        g.set_editando(false);
+        g.set_ed_problema("".into());
+        mostrar_erro_de_salvar(&app, &mut t, motivo);
+        assert_eq!(g.get_ed_mensagem().as_str(), "");
+        assert_eq!(t.resultado, texto);
+    }
+    #[test]
+    fn teclado_no_nome_da_janela_de_importar() {
+        use slint::platform::Key;
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+            .expect("plataforma de teste");
+        let app = Janela::new().expect("janela de teste");
+        app.window()
+            .set_size(slint::LogicalSize::new(1366.0, 768.0));
+        app.show().expect("mostra");
+        let g = app.global::<Exportacao>();
+        let perfis: Vec<slint::SharedString> = (0..9).map(|i| format!("P{i}").into()).collect();
+        g.set_perfis(slint::ModelRc::new(slint::VecModel::from(perfis)));
+        g.set_perfil_indice(4);
+        g.set_perfil_de_fabrica(false);
+        g.set_editando(true);
+        g.set_visivel(true);
+
+        let escolheu = Rc::new(Cell::new(0));
+        {
+            let escolheu = escolheu.clone();
+            g.on_escolher_perfil(move |_| escolheu.set(escolheu.get() + 1));
+        }
+        let cancelou = Rc::new(Cell::new(0));
+        {
+            let cancelou = cancelou.clone();
+            g.on_importar_perfil_cancelar(move || cancelou.set(cancelou.get() + 1));
+        }
+
+        g.set_importando_perfil(true);
+        g.set_imp_perfil_vale(true);
+        g.set_imp_perfil_nome("Central Norte".into());
+        assentar(&app);
+
+        // Um clique no campo do nome põe o foco nele. Y 575: no meio do campo, em 1366x768.
+        clique(&app, 600.0, 575.0);
+        tecla(&app, Key::Tab);
+        tecla(&app, "z");
+        assert_eq!(
+            g.get_imp_perfil_nome().as_str(),
+            "Central Nortez",
+            "o Tab e a letra não chegaram ao campo do nome"
+        );
+        assert_eq!(
+            g.get_perfil_indice(),
+            4,
+            "o Tab ou a letra trocaram o perfil"
+        );
+        assert_eq!(escolheu.get(), 0, "o seletor recebeu o teclado");
+
+        // O Esc cancela a janela, uma vez.
+        tecla(&app, Key::Escape);
+        assert_eq!(cancelou.get(), 1, "o Esc não cancelou a janela");
+
+        // Fechada a janela, a seta para baixo não troca o perfil.
+        g.set_importando_perfil(false);
+        assentar(&app);
+        tecla(&app, Key::DownArrow);
+        assert_eq!(
+            g.get_perfil_indice(),
+            4,
+            "a seta trocou o perfil depois de fechar a janela"
+        );
+        // O foco voltou ao lugar certo: o Tab vai ao Perfil, e aí a seta troca o perfil.
+        tecla(&app, Key::Tab);
+        tecla(&app, Key::DownArrow);
+        assert_eq!(
+            g.get_perfil_indice(),
+            5,
+            "o Tab não foi ao Perfil depois de fechar a janela"
+        );
     }
 }

@@ -113,6 +113,16 @@ fn delta_digitado(
     Some(direcao * (mm / 1000.0))
 }
 
+/// A frase do que foi feito, com quantas faces deixaram de ser planas e viraram triângulos.
+fn com_as_dobras(feito: &str, dobradas: usize) -> String {
+    let texto = feito.trim_end_matches('.');
+    match dobradas {
+        0 => feito.to_owned(),
+        1 => format!("{texto} (1 face dobrada)."),
+        n => format!("{texto} ({n} faces dobradas)."),
+    }
+}
+
 /// O passo e o que o Ctrl faz a seguir: copiar, ou voltar ao `verbo` da ferramenta com a cópia ligada.
 pub(crate) fn com_o_ctrl(texto: &str, copia: bool, verbo: &str) -> String {
     let ctrl = if copia { verbo } else { "copiar" };
@@ -367,12 +377,12 @@ impl Sessao {
         let resultado = if copia {
             self.gravar_acao_livre(objeto, NOME_DO_PASSO_DA_COPIA, |m| {
                 copiar(m, &alvos, matriz, Some(PRAZO_DA_ACAO))
-                    .map(|Copiado { mudou, alvos }| (Some(alvos), mudou))
+                    .map(|Copiado { mudou, alvos }| ((Some(alvos), 0), mudou))
             })
         } else {
             self.gravar_acao_livre(objeto, frases.nome, |m| {
                 transformar(m, &alvos, matriz, Some(PRAZO_DA_ACAO))
-                    .map(|r| (None, r.mudou))
+                    .map(|r| ((None, r.dobradas), r.mudou))
                     .map_err(|erro| match (&erro, frases.entorta) {
                         (ErroTransformar::Entorta, Some(frase)) => frase.to_owned(),
                         _ => erro.to_string(),
@@ -388,7 +398,7 @@ impl Sessao {
                 self.mensagem = if copia { COPIA_REPETIDA } else { frases.nada }.to_owned();
                 false
             }
-            Ok(Some(nascidos)) => {
+            Ok(Some((nascidos, dobradas))) => {
                 // A gravação já largou o estado pelo `Default` (a cópia se desliga): a escolha nova entra depois.
                 if let Some(e) = self.edicao_livre.as_mut() {
                     e.transformar = Default::default();
@@ -399,7 +409,11 @@ impl Sessao {
                         e.escolhidos = nascidos.into_iter().collect();
                     }
                 }
-                self.mensagem = if copia { frases.copiado } else { frases.feito };
+                self.mensagem = if copia {
+                    frases.copiado
+                } else {
+                    com_as_dobras(&frases.feito, dobradas)
+                };
                 true
             }
         }

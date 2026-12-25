@@ -429,7 +429,7 @@ fn g2_girar_30_e_22_5_com_a_ponta_no_lugar() {
 }
 
 #[test]
-fn g4b_topo_girado_por_inteiro_recusa_e_g4c_so_o_topo() {
+fn g4b_topo_com_desenho_dentro_girado_e_g4c_so_o_topo_dobram_os_quatro_lados() {
     // G4b: o topo da caixa dentro de uma cena com um retângulo. G4c: só o topo da caixa.
     let com_retangulo = com_retangulo();
     nos_arranjos(&com_retangulo, |s, id, nome| {
@@ -442,7 +442,8 @@ fn g4b_topo_girado_por_inteiro_recusa_e_g4c_so_o_topo() {
         digitar(s, "20");
         assert_eq!(s.previa_do_desenho_livre().len(), 14, "{nome}: a prévia");
         s.enter_do_rodape();
-        confere_recusa(s, id, versao, &antes, GIRO_ENTORTA, nome);
+        confere_dobras(s, "Girado 20° (4 faces dobradas).", nome);
+        confere_gravado(s, id, versao, &antes, (12, 20, 11), None, nome);
     });
     nos_arranjos(&caixa_de_prova(), |s, id, nome| {
         escolher_o_topo(s, id);
@@ -454,8 +455,14 @@ fn g4b_topo_girado_por_inteiro_recusa_e_g4c_so_o_topo() {
         digitar(s, "20");
         assert_eq!(s.previa_do_desenho_livre().len(), 10, "{nome}: a prévia");
         s.enter_do_rodape();
-        confere_recusa(s, id, versao, &antes, GIRO_ENTORTA, nome);
+        confere_dobras(s, "Girado 20° (4 faces dobradas).", nome);
+        confere_gravado(s, id, versao, &antes, (8, 16, 10), Some(0.251832083), nome);
     });
+}
+
+/// A frase do que foi feito, com as faces dobradas.
+fn confere_dobras(s: &Sessao, frase: &str, nome: &str) {
+    assert!(s.status().contains(frase), "{nome}: {}", s.status());
 }
 
 const GIRO_ENTORTA: &str =
@@ -718,7 +725,7 @@ fn g8_o_proprio_centro_e_recusado_e_a_previa_segue() {
 }
 
 #[test]
-fn g9_aresta_sem_escolha_e_recusa_a_entorta() {
+fn g9_aresta_sem_escolha_dobra_tres_faces() {
     nos_arranjos(&caixa_de_prova(), |s, id, nome| {
         s.definir_ferramenta(Ferramenta::Girar);
         clicar(s, id, v(0.2, 0.0, 0.72));
@@ -728,7 +735,8 @@ fn g9_aresta_sem_escolha_e_recusa_a_entorta() {
         let versao = s.versao_do_projeto();
         let antes = geometria(s, id);
         s.enter_do_rodape();
-        confere_recusa(s, id, versao, &antes, GIRO_ENTORTA, nome);
+        confere_dobras(s, "Girado 90° (3 faces dobradas).", nome);
+        confere_gravado(s, id, versao, &antes, (8, 15, 9), Some(0.161280), nome);
         assert!(s.escolhidos_livres().is_empty(), "{nome}: ficou escolha");
     });
 }
@@ -1134,7 +1142,7 @@ fn e8e_topo_escalado_pelo_ponto_guia_vira_tronco_plano() {
 }
 
 #[test]
-fn e9_aresta_sem_escolha_recusa_a_entorta_da_escala() {
+fn e9_aresta_sem_escolha_dobra_duas_faces() {
     nos_arranjos(&caixa_de_prova(), |s, id, nome| {
         s.definir_ferramenta(Ferramenta::Escala);
         let versao = s.versao_do_projeto();
@@ -1149,7 +1157,8 @@ fn e9_aresta_sem_escolha_recusa_a_entorta_da_escala() {
         digitar(s, "2");
         assert_eq!(s.previa_do_desenho_livre().len(), 6, "{nome}: a prévia");
         s.enter_do_rodape();
-        confere_recusa(s, id, versao, &antes, ESCALA_ENTORTA, nome);
+        confere_dobras(s, "Escala de 2 aplicada (2 faces dobradas).", nome);
+        confere_gravado(s, id, versao, &antes, (8, 14, 8), Some(0.322560), nome);
     });
 }
 
@@ -1791,5 +1800,85 @@ fn f16_clique_com_numero_na_caixa_grava_o_do_cursor() {
             Some(0.24192 * 1.5f64.powi(3)),
             nome,
         );
+    });
+}
+
+/// A caixa de prova com uma aleta: um triângulo em pé sobre a diagonal do topo, de (0; 0) a (0,6; 0,56), feito à mão (o
+/// desenho partiria o topo). A diagonal do topo já é aresta, e por isso ele não dobra pelos cantos (0,6; 0) e (0; 0,56).
+fn caixa_com_aleta() -> ModeloLivre {
+    let mut m = caixa_de_prova();
+    let ponta = |m: &ModeloLivre, q: DVec3| {
+        let vs = &m.modelo().vertices;
+        *vs.iter().find(|(_, x)| x.p.distance(q) < 1e-9).unwrap().0
+    };
+    let a = ponta(&m, v(0.0, 0.0, 0.72));
+    let b = ponta(&m, v(0.6, 0.56, 0.72));
+    m.operar(None, |r| {
+        let c = r.next_id + 1;
+        r.next_id += 5;
+        let mut alto = r.vertices[&a].clone();
+        alto.p = v(0.3, 0.28, 1.0);
+        r.vertices.insert(c, alto);
+        let lado = r.edges.values().next().unwrap().clone();
+        for (id, a, b) in [(c + 1, a, b), (c + 2, b, c), (c + 3, c, a)] {
+            let mut e = lado.clone();
+            (e.a, e.b) = (a, b);
+            r.edges.insert(id, e);
+        }
+        let mut aleta = r.faces.values().next().unwrap().clone();
+        aleta.outer = vec![a, b, c];
+        r.faces.insert(c + 4, aleta);
+        Ok(())
+    })
+    .unwrap();
+    m
+}
+
+#[test]
+fn a_face_que_nao_pode_dobrar_recusa_com_a_frase_de_cada_ferramenta() {
+    // Só a ponta (0,6; 0; 0,72), que subiria: a diagonal do topo já é a aresta da aleta.
+    let ponta = v(0.6, 0.0, 0.72);
+    for (f, partida, trava, texto, frase) in [
+        (
+            Ferramenta::Girar,
+            v(0.0, 0.0, 0.72),
+            EixoMundo::Y,
+            "-10",
+            GIRO_ENTORTA,
+        ),
+        (
+            Ferramenta::Escala,
+            v(0.6, 0.0, 0.0),
+            EixoMundo::Z,
+            "1,2",
+            ESCALA_ENTORTA,
+        ),
+    ] {
+        nos_arranjos(&caixa_com_aleta(), |s, id, nome| {
+            escolher_a_face_em(s, id, ponta);
+            s.definir_ferramenta(f);
+            let (versao, antes) = (s.versao_do_projeto(), geometria(s, id));
+            clicar(s, id, partida);
+            s.alternar_trava_na_edicao(trava);
+            clicar(s, id, ponta);
+            digitar(s, texto);
+            s.enter_do_rodape();
+            confere_recusa(s, id, versao, &antes, frase, nome);
+        });
+    }
+}
+
+#[test]
+fn g4d_topo_girado_150_atravessa_e_e_recusado() {
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        escolher_o_topo(s, id);
+        let (versao, antes) = (s.versao_do_projeto(), geometria(s, id));
+        s.definir_ferramenta(Ferramenta::Girar);
+        clicar(s, id, v(0.0, 0.0, 0.72));
+        clicar(s, id, v(0.6, 0.0, 0.72));
+        digitar(s, "150");
+        s.enter_do_rodape();
+        let frase = "Encostaria em outra parte do desenho, ou a atravessaria. Nada foi alterado.";
+        confere_recusa(s, id, versao, &antes, frase, nome);
     });
 }

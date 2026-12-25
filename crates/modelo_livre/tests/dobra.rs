@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DMat4, DVec3};
-use modelo_livre::alvos::AlvoRef;
+use modelo_livre::alvos::{AlvoRef, AlvosLivres};
 use modelo_livre::desenho;
 use modelo_livre::puxar::puxar;
 use modelo_livre::transformar::{ErroTransformar, Transformado, copiar, previa, transformar};
@@ -953,6 +953,127 @@ fn d17_a_face_dobrada_apagada_nao_deixa_linha_escondida() {
     assert_eq!(contagem(&m), (8, 13, 7));
     mover_ponta(&mut m, a, p(0.0, 0.0, -0.1)).expect("desce");
     assert!(fechado(&m));
+}
+
+/// O cilindro como o programa cria: círculo de 24 lados de raio 50 mm, puxado 100 mm.
+fn cilindro_do_programa() -> ModeloLivre {
+    let mut m = ModeloLivre::novo();
+    desenho::desenhar_circulo(
+        &mut m,
+        None,
+        DVec3::ZERO,
+        DVec3::Z,
+        DVec3::X,
+        0.05,
+        24,
+        None,
+    )
+    .expect("o círculo");
+    let f = *m.modelo().faces.keys().next().expect("a face");
+    let sobe = if m.modelo().normal(f).z > 0.0 {
+        0.1
+    } else {
+        -0.1
+    };
+    puxar(&mut m, f, sobe, None).expect("o cilindro");
+    m
+}
+
+/// As faces laterais do cilindro: as que não são tampa, com a normal na horizontal.
+fn laterais(m: &ModeloLivre) -> Vec<Id> {
+    let md = m.modelo();
+    md.faces
+        .keys()
+        .copied()
+        .filter(|f| md.normal(*f).z.abs() < 1e-9)
+        .collect()
+}
+
+/// Quantas faces usam cada aresta, pelo par de pontas (sem ordem).
+fn faces_por_aresta(m: &ModeloLivre) -> BTreeMap<(Id, Id), usize> {
+    let mut usos = BTreeMap::new();
+    for f in m.modelo().faces.values() {
+        for anel in std::iter::once(&f.outer).chain(f.holes.iter()) {
+            for i in 0..anel.len() {
+                let (a, b) = (anel[i], anel[(i + 1) % anel.len()]);
+                *usos.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            }
+        }
+    }
+    usos
+}
+
+/// As arestas verticais que se escolhem, como (ponta de baixo, ponta de cima).
+fn verticais_escolheveis(m: &ModeloLivre) -> Vec<(DVec3, DVec3)> {
+    AlvosLivres::de_modelo(m)
+        .arestas_escolheveis()
+        .filter(|a| (a.a.x - a.b.x).abs() < 1e-9 && (a.a.y - a.b.y).abs() < 1e-9)
+        .map(|a| {
+            if a.a.z < a.b.z {
+                (a.a, a.b)
+            } else {
+                (a.b, a.a)
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn d18_cilindro_apagar_uma_lateral_deixa_as_duas_bordas_escolheveis() {
+    // as duas verticais da lateral apagada ficam com uma face só: viram borda (não macias) e se escolhem; as outras 22
+    // seguem macias, cada uma entre duas faces
+    let mut m = cilindro_do_programa();
+    assert_eq!((contagem(&m), macias(&m)), ((48, 72, 26), 24));
+    let lat = laterais(&m);
+    assert_eq!(lat.len(), 24);
+    let de_baixo: Vec<DVec3> = m
+        .modelo()
+        .pts(&m.modelo().faces[&lat[0]].outer)
+        .into_iter()
+        .filter(|q| q.z.abs() < 1e-9)
+        .collect();
+    assert_eq!(de_baixo.len(), 2);
+    desenho::apagar(&mut m, &alvo_face(lat[0]), None).expect("uma lateral");
+    assert_eq!((contagem(&m), macias(&m)), ((48, 72, 25), 22));
+    let usos = faces_por_aresta(&m);
+    let entre_duas = m.modelo().edges.values().filter(|e| e.soft).all(|e| {
+        usos.get(&(e.a.min(e.b), e.a.max(e.b)))
+            .copied()
+            .unwrap_or(0)
+            >= 2
+    });
+    assert!(entre_duas, "uma aresta macia ficou com menos de duas faces");
+    let bordas = verticais_escolheveis(&m);
+    assert_eq!(bordas.len(), 2, "as duas verticais da lateral apagada");
+    for (base, _) in &bordas {
+        assert!(
+            de_baixo.iter().any(|q| q.distance(*base) < 1e-9),
+            "{base:?} não é ponta da lateral apagada"
+        );
+    }
+}
+
+#[test]
+fn d19_cilindro_apagadas_as_laterais_nao_sobra_vertical_nem_macia() {
+    // as 24 laterais saem com as 24 verticais; as duas tampas continuam, cada uma com o círculo de 24 lados
+    let mut m = cilindro_do_programa();
+    let lat: Vec<AlvoRef> = laterais(&m).into_iter().map(AlvoRef::Face).collect();
+    let r = desenho::apagar(&mut m, &lat, None).expect("as laterais");
+    assert_eq!((r.faces.len(), r.arestas.len()), (24, 24));
+    assert_eq!((contagem(&m), macias(&m)), ((48, 48, 2), 0));
+    assert!(verticais_escolheveis(&m).is_empty(), "sobrou vertical");
+    let lados: Vec<usize> = m.modelo().faces.values().map(|f| f.outer.len()).collect();
+    assert_eq!(lados, vec![24, 24]);
+}
+
+#[test]
+fn d20_caixa_sem_dobra_apagar_uma_face_da_as_mesmas_contagens() {
+    // a caixa do programa não tem dobra nem macia: uma lateral sai e a conta é a de antes do conserto
+    let mut m = caixa_do_programa();
+    assert_eq!((contagem(&m), macias(&m)), ((8, 12, 6), 0));
+    let f = face_em(&m, p(0.6, 0.28, 0.36));
+    desenho::apagar(&mut m, &alvo_face(f), None).expect("a face");
+    assert_eq!((contagem(&m), macias(&m)), ((8, 12, 5), 0));
 }
 
 #[test]

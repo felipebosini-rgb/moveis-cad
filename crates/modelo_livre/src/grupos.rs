@@ -1,6 +1,6 @@
 //! Grupos do usuário no modelo livre (etapa 2E, G1): de que grupo do usuário é cada alvo, o que há dentro de um grupo,
 //! a escolha que respeita o grupo aberto, o apagar de um grupo inteiro e a limpeza dos grupos que ficaram vazios.
-//! Nada de tela aqui: a tela ainda não usa isto.
+//! Nada de tela aqui: o editor (painel e sessão) é quem usa isto.
 //!
 //! - **Grupo do usuário**: grupo do núcleo com pelo menos um grupo filho (`Group.parent`). Grupo sem filho é peça
 //!   (automático), e não entra aqui.

@@ -806,3 +806,41 @@ fn r3_e_previa_de_grupo_nao_tem_segmento() {
         "prévia da cópia: nenhum segmento"
     );
 }
+
+#[test]
+fn soltas_so_a_linha_que_nao_e_lado_de_face() {
+    let mut m = ModeloLivre::novo();
+    let a = peca(&mut m, 0.0);
+    grupo(&mut m, &[a], "Conjunto");
+    desenho::desenhar_linha(
+        &mut m,
+        None,
+        ponto(2.0, 0.0, 0.0),
+        ponto(3.0, 0.0, 0.0),
+        None,
+    )
+    .expect("linha solta");
+    let alvos = AlvosLivres::de_modelo(&m);
+    let linha = alvos
+        .arestas
+        .iter()
+        .find(|a| a.grupo.is_none())
+        .expect("a linha solta é alvo")
+        .id;
+    assert_eq!(alvos.soltas, BTreeSet::from([linha]));
+}
+
+#[test]
+fn soltas_ficam_vazias_sem_grupo_do_usuario() {
+    let mut m = ModeloLivre::novo();
+    peca(&mut m, 0.0);
+    desenho::desenhar_linha(
+        &mut m,
+        None,
+        ponto(2.0, 0.0, 0.0),
+        ponto(3.0, 0.0, 0.0),
+        None,
+    )
+    .expect("linha solta");
+    assert!(AlvosLivres::de_modelo(&m).soltas.is_empty());
+}

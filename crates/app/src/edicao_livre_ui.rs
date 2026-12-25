@@ -71,9 +71,27 @@ fn espelhar_painel(app: &Janela, sessao: &Sessao) {
     }
     let Some(painel) = sessao.painel_da_escolha() else {
         ui.set_em_edicao_livre(false);
+        ui.set_grupo_texto("".into());
+        ui.set_grupo_pode_escolher_todo(false);
+        ui.set_pode_agrupar(false);
         return;
     };
     ui.set_em_edicao_livre(true);
+    let grupo_texto = painel
+        .grupo
+        .as_ref()
+        .map(|g| g.texto.clone())
+        .unwrap_or_default();
+    let pode_todo = painel.grupo.as_ref().is_some_and(|g| g.pode_escolher_todo);
+    if ui.get_grupo_texto().as_str() != grupo_texto {
+        ui.set_grupo_texto(grupo_texto.into());
+    }
+    if ui.get_grupo_pode_escolher_todo() != pode_todo {
+        ui.set_grupo_pode_escolher_todo(pode_todo);
+    }
+    if ui.get_pode_agrupar() != painel.pode_agrupar {
+        ui.set_pode_agrupar(painel.pode_agrupar);
+    }
     if ui.get_escolha_titulo().as_str() != painel.titulo {
         ui.set_escolha_titulo(painel.titulo.into());
     }
@@ -180,6 +198,37 @@ pub fn ferramenta_da_letra(sessao: &Sessao, texto: &str) -> Option<Ferramenta> {
     })
 }
 
+/// O comando de grupo de uma letra: G agrupa, e Shift + G desagrupa. Quem decide é o Shift, não a caixa da letra: com
+/// Caps Lock, "G" sem Shift ainda agrupa. Vale só no modo, com a caixa de medidas vazia (como `ferramenta_da_letra`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum ComandoDeGrupo {
+    Agrupar,
+    Desagrupar,
+}
+
+pub fn comando_de_grupo(sessao: &Sessao, texto: &str, shift: bool) -> Option<ComandoDeGrupo> {
+    if sessao.editando_livre().is_none()
+        || sessao
+            .caixa_de_medidas_livre()
+            .is_some_and(|t| !t.is_empty())
+    {
+        return None;
+    }
+    match texto {
+        "g" | "G" if shift => Some(ComandoDeGrupo::Desagrupar),
+        "g" | "G" => Some(ComandoDeGrupo::Agrupar),
+        _ => None,
+    }
+}
+
+/// Executa o comando de grupo na sessão: o Agrupar ou o Desagrupar da escolha, com a frase que a sessão deixa.
+pub fn executar_comando_de_grupo(sessao: &mut Sessao, c: ComandoDeGrupo) {
+    match c {
+        ComandoDeGrupo::Agrupar => sessao.agrupar_escolhidos_livres(),
+        ComandoDeGrupo::Desagrupar => sessao.desagrupar_escolhidos_livres(),
+    }
+}
+
 /// Uma tecla com a vista em foco, no modo de edição. Com a fita ativa, setas travam eixos (direita X, esquerda Y,
 /// cima Z; a mesma seta de novo ou baixo solta), dígitos e m, cm, mm vão para a caixa do rodapé, e Enter aplica a
 /// medida. Com Selecionar, as setas e os dígitos não são do modo: seguem o roteamento de sempre, e nada fica
@@ -284,6 +333,67 @@ mod testes {
         assert!(!juntar_no_painel(true, 0), "sem escolha, não");
         assert!(juntar_no_painel(true, 2));
         assert!(!juntar_no_painel(false, 2), "com operação no meio, não");
+    }
+
+    #[test]
+    fn comando_de_grupo_decide_pelo_shift_e_so_no_modo() {
+        let (mut s, _) = sessao_com_caixa();
+        assert_eq!(comando_de_grupo(&s, "g", false), None, "fora do modo");
+        assert!(entrar_pelo_botao(&mut s), "entra no modo");
+        assert_eq!(
+            comando_de_grupo(&s, "g", false),
+            Some(ComandoDeGrupo::Agrupar)
+        );
+        assert_eq!(
+            comando_de_grupo(&s, "G", false),
+            Some(ComandoDeGrupo::Agrupar),
+            "com Caps Lock, G sem Shift agrupa"
+        );
+        assert_eq!(
+            comando_de_grupo(&s, "G", true),
+            Some(ComandoDeGrupo::Desagrupar)
+        );
+        assert_eq!(
+            comando_de_grupo(&s, "g", true),
+            Some(ComandoDeGrupo::Desagrupar)
+        );
+        assert_eq!(
+            comando_de_grupo(&s, "l", false),
+            None,
+            "outra letra não é comando"
+        );
+        s.fita_definir_texto("250");
+        assert_eq!(
+            comando_de_grupo(&s, "g", false),
+            None,
+            "com texto na caixa, não"
+        );
+    }
+
+    #[test]
+    fn g_com_uma_face_escolhida_agrupa_e_shift_g_desfaz() {
+        // G agrupa a face escolhida; Shift + G desfaz o grupo. A caixa é a de `sessao_com_caixa`, sem medida na caixa.
+        let (mut s, item) = sessao_com_caixa();
+        let editor::Item::ModeloLivre(id) = item else {
+            unreachable!()
+        };
+        s.definir_viewport(1000.0, 800.0);
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.enquadrar_selecao();
+        s.definir_ferramenta(Ferramenta::Selecionar);
+        // Depois de enquadrar, o centro da vista é uma face da caixa.
+        s.clicar_na_edicao_livre((500.0, 400.0), editor::Modificadores::default(), 1);
+        assert_eq!(s.escolhidos_livres().len(), 1, "uma face escolhida");
+        assert_eq!(
+            comando_de_grupo(&s, "g", false),
+            Some(ComandoDeGrupo::Agrupar)
+        );
+        let c = comando_de_grupo(&s, "g", false).expect("G agrupa");
+        executar_comando_de_grupo(&mut s, c);
+        assert_eq!(s.mensagem(), "Grupo criado com 1 peça inteira.");
+        let c = comando_de_grupo(&s, "G", true).expect("Shift + G desagrupa");
+        executar_comando_de_grupo(&mut s, c);
+        assert_eq!(s.mensagem(), "Grupo desfeito.");
     }
 
     #[test]

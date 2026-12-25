@@ -21,6 +21,7 @@
 //! **Esc em camadas.** Trava de eixo; caixa com texto; pegada (da face ou do Mover); medida em andamento; a fita; a
 //! escolha; e por fim sai do modo.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -105,6 +106,8 @@ pub(crate) struct EdicaoLivre {
     base_da_sequencia: BTreeSet<AlvoRef>,
     /// Os destaques da escolha, guardados entre quadros (ver `destaques_livres`).
     destaques: Option<CacheDosDestaques>,
+    /// O painel da escolha, guardado entre chamadas (ver `painel_da_escolha`). Fica num `RefCell` porque o painel se lê com `&self`.
+    painel: RefCell<Option<CacheDoPainel>>,
     /// O trecho em andamento da ferramenta de desenho (o início e o grupo da sequência).
     pub(crate) desenho: super::desenho_livre::EstadoDoDesenho,
     /// O que a borracha marcou no arrasto em curso.
@@ -185,6 +188,14 @@ struct CacheDosDestaques {
     lista: Arc<Vec<vista3d::Destaque3d>>,
 }
 
+/// O painel da escolha com a chave que diz quando ele vale: os alvos (o mesmo `Arc`) e a escolha.
+#[derive(Debug)]
+struct CacheDoPainel {
+    alvos: Arc<AlvosLivres>,
+    escolhidos: BTreeSet<AlvoRef>,
+    painel: crate::painel_da_escolha::PainelDaEscolha,
+}
+
 impl EdicaoLivre {
     fn nova(objeto: Id<ObjetoLivre>) -> Self {
         EdicaoLivre {
@@ -197,6 +208,7 @@ impl EdicaoLivre {
             chave_da_captura: None,
             base_da_sequencia: BTreeSet::new(),
             destaques: None,
+            painel: RefCell::new(None),
             desenho: Default::default(),
             borracha: Default::default(),
             puxar: Default::default(),
@@ -1986,10 +1998,20 @@ impl Sessao {
     pub fn painel_da_escolha(&self) -> Option<crate::painel_da_escolha::PainelDaEscolha> {
         let e = self.edicao_livre.as_ref()?;
         let malha = self.malhas_livres.get(&e.objeto)?;
-        Some(crate::painel_da_escolha::painel(
-            &malha.alvos,
-            &e.escolhidos,
-        ))
+        let mut guardado = e.painel.borrow_mut();
+        if let Some(c) = guardado.as_ref()
+            && Arc::ptr_eq(&c.alvos, &malha.alvos)
+            && c.escolhidos == e.escolhidos
+        {
+            return Some(c.painel.clone());
+        }
+        let painel = crate::painel_da_escolha::painel(&malha.alvos, &e.escolhidos);
+        *guardado = Some(CacheDoPainel {
+            alvos: Arc::clone(&malha.alvos),
+            escolhidos: e.escolhidos.clone(),
+            painel: painel.clone(),
+        });
+        Some(painel)
     }
 }
 

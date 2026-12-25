@@ -97,14 +97,14 @@ pub use apresentacao::{
 };
 pub use aviso::{AvisoAceito, RefObjeto};
 pub use catalogo::{
-    AparenciaMaterial, Conferencia, FaixaQuantidade, FixacaoDeCanto, FixacaoTrilho, FormaFerragem,
-    ItemFerragem, LadoDeReferencia, MapasMaterial, Material, OrigemAcervo,
-    PLANOS_MAXIMOS_DO_TRILHO, PLANOS_MINIMOS_DO_TRILHO, PadraoMaterial, PerfilPuxador,
-    ProfundidadeTambor, ReferenciaDeProfundidade, RegraCavilha, RegraCorredicaTelescopica,
-    RegraDobradicaCaneco, RegraDobradicaDeLigacao, RegraFerragemDeCanto, RegraFuracao,
-    RegraMinifix, RegraParafusoMontagem, RegraPistao, RegraPuxador, RegraSuporteCabideiro,
-    RegraSuportePrateleira, RegraTrilho, RegraTuboCabideiro, TabelaQuantidade, TipoFerragemDeCanto,
-    TipoMaterial,
+    AparenciaMaterial, CODIGO_A_DEFINIR, CODIGO_A_DEFINIR_FUNDO, Conferencia, FaixaQuantidade,
+    FixacaoDeCanto, FixacaoTrilho, FormaFerragem, ItemFerragem, LadoDeReferencia, MapasMaterial,
+    Material, OrigemAcervo, PLANOS_MAXIMOS_DO_TRILHO, PLANOS_MINIMOS_DO_TRILHO, PadraoMaterial,
+    PerfilPuxador, ProfundidadeTambor, ReferenciaDeProfundidade, RegraCavilha,
+    RegraCorredicaTelescopica, RegraDobradicaCaneco, RegraDobradicaDeLigacao, RegraFerragemDeCanto,
+    RegraFuracao, RegraMinifix, RegraParafusoMontagem, RegraPistao, RegraPuxador,
+    RegraSuporteCabideiro, RegraSuportePrateleira, RegraTrilho, RegraTuboCabideiro,
+    TabelaQuantidade, TipoFerragemDeCanto, TipoMaterial,
 };
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};

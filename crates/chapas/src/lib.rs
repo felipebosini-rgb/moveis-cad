@@ -16,6 +16,7 @@
 //!   faces e bordas no espaço. Útil para as verificações.
 //! - [`aplicacao`]: o resultado aplicado ao projeto por transação ([`recalcular_movel`]) e a
 //!   simulação ([`comparar_movel`]).
+//! - [`limites`]: o mínimo e o máximo das medidas da caixa (50 mm e o tamanho da chapa).
 //! - [`livre`]: [`aplicar_ferragem`] no móvel livre.
 //! - [`pontos_de_partida`]: as receitas de partida da biblioteca (balcão, aéreo, torre, gaveteiro,
 //!   balcão misto, aéreo basculante, nicho, balcão de pia e roupeiro de correr).
@@ -34,6 +35,7 @@ pub mod catalogo;
 pub mod forma3d;
 pub mod geometria;
 pub mod ids;
+pub mod limites;
 pub mod livre;
 pub mod medidas;
 pub mod motor;

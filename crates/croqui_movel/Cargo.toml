@@ -1,0 +1,20 @@
+[package]
+name = "croqui_movel"
+description = "Croqui: cria o móvel a partir do retângulo riscado na parede (Rust puro; depende de modelo, chapas e croqui)."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+modelo.workspace = true
+chapas.workspace = true
+croqui.workspace = true
+
+[dev-dependencies]
+# Só nos testes: a inserção pelo editor (para comparar com o móvel do Windows) e o desenho da elevação.
+editor = { path = "../editor", default-features = false }
+cad2d.workspace = true
+catalogo.workspace = true
+fabricacao.workspace = true
+arquivo.workspace = true

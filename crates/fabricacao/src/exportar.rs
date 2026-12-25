@@ -8,7 +8,7 @@
 //! 1. há **erro** cujo `bloqueia` atinge alguma saída que o perfil liga **e** nenhuma saída
 //!    ligada fica livre. Erro de usinagem (`FB004`, `FB005`, `FB009`, `FB014`) bloqueia só o DXF e a
 //!    furação na etiqueta (e o G-code): lista e orçamento saem, e o `resumo.txt` registra os erros e as
-//!    saídas bloqueadas. Erro geral (`CH`, `FB001`..`FB003`, `FB008`, `FB010`, `FB012`)
+//!    saídas bloqueadas. Erro geral (`CH`, `FB001`..`FB003`, `FB008`, `FB010`, `FB012`, `FB026`)
 //!    bloqueia tudo. Erro que só bloqueia saídas desligadas não impede nada;
 //!    Erro da trajetória ou do G-code (`FB020`, `FB021`, `FB023`, `PF`, `IN`) segura só o G-code;
 //! 2. há **aviso não aceito**. A tela dá ciência ao usuário e devolve os avisos aceitos.
@@ -206,7 +206,7 @@ fn achados_com_gcode(mut verificacoes: Vec<Verificacao>) -> Vec<Verificacao> {
     verificacoes
 }
 
-/// A conferência das saídas que não são o G-code: as travas `FB001`..`FB019`, `FB025` e as `CH`. É a que a
+/// A conferência das saídas que não são o G-code: as travas `FB001`..`FB019`, `FB025`, `FB026` e as `CH`. É a que a
 /// trajetória chama ([`crate::trajetoria`]).
 pub(crate) fn verificar_sem_gcode(projeto: &Projeto, perfil: &Perfil) -> Vec<Verificacao> {
     let pecas = pecas_do_projeto(projeto, perfil);

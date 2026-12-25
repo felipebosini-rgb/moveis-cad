@@ -2,7 +2,7 @@
 
 Este documento reúne o que a bateria de `crates/leitor_skp` mostrou sobre a biblioteca **OpenSKP 1.8.0** (MIT, cópia fixa em `third_party/openskp`, `src/` intocado), sobre a veia das chapas (o achado pedido no briefing), sobre as correções feitas depois da revisão independente (Opus, `revisao-etapa0.md`) e sobre os limites escolhidos. Números medidos nesta máquina (4 núcleos, Linux), salvo onde se diz o contrário.
 
-Relatórios: `/mnt/project-files/leitor-skp/relatorio-fixtures.md` (uma linha por fixture, de antes das correções) e `/mnt/project-files/leitor-skp/relatorio-correcoes.md` (o que mudou nesta rodada, com as saídas dos comandos). Arquivos reais: a pasta `/mnt/project-files/leitor-skp/reais` continua **vazia**; a validação com arquivos de verdade ainda não foi feita.
+Relatórios: `/mnt/project-files/leitor-skp/relatorio-fixtures.md` (uma linha por fixture, de antes das correções) e `/mnt/project-files/leitor-skp/relatorio-correcoes.md` (o que mudou nesta rodada, com as saídas dos comandos). Arquivos reais: tamanho, tempo e memória foram medidos em três arquivos reais em 25/12/2026 (seção "Arquivos reais"), fora da pasta do repositório; falta validar o veio.
 
 ## Resumo
 
@@ -62,7 +62,7 @@ A reprodução `reproducao_explosao_de_instancias_nao_estoura_a_memoria` (em `ac
 | Depois, leitura | 3,1 ms | 4.428 kB | `LimiteExcedido { BytesDescomprimidos, quantidade: 1.073.753.222, limite: 1.073.741.824 }` |
 | Depois, como cena | 1,0 ms | 4.260 kB | o mesmo |
 
-**Atenção sobre o limite padrão:** a bomba de referência passa do limite de 1 GiB por **11.398 bytes**. Isso é coincidência de escolha de número, não uma margem de segurança: um arquivo de 1 MB que declare 1,05 GB passaria pelo limite padrão e chegaria a um pico de cerca de 2 GB. O limite é **provisório** (ver "Limites escolhidos").
+**Atenção sobre o limite padrão:** a bomba de referência passa do limite de 1 GiB por **11.398 bytes**. Isso é coincidência de escolha de número, não uma margem de segurança: um arquivo de 1 MB que declare pouco menos de 1 GB passa pelo limite padrão e chega a um pico de cerca de 2 GB só na leitura. Com as medidas de 25/12/2026 (ver "Arquivos reais"), o limite de 1 GB fica; o pico de memória continua a ser baixado (pendência 1).
 
 **Os testes** (`tests/descompressao.rs`) montam a bomba em memória, com `write_zip` e os tamanhos reescritos no diretório central (deslocamento 24) e nos cabeçalhos locais (deslocamento 22). Quatro casos: a bomba de 1 GB com o limite padrão; a recusa **antes da thread** (com um leitor injetado que dá panic: se a bomba chegasse lá, o erro seria `FalhaInterna`); a soma das entradas; e um ZIP pequeno que passa da conferência.
 
@@ -89,7 +89,7 @@ Os testes com leitor injetado (`cancelamento.rs`) cobrem o caminho do progresso 
 
 ## Achado 6: vaga e memória soltas (corrigido, sem teste direto)
 
-Em leitura abandonada, o resultado (até a cena inteira) e os bytes do arquivo (até 200 MB) saem da memória **antes** da vaga. Antes, a vaga era devolvida primeiro e os bytes só saíam no fim da closure, então uma leitura nova podia começar com a memória da anterior ainda ocupada. No caminho feliz a ordem continua a mesma (vaga antes da entrega, para quem recebe e já lê de novo não esbarrar na própria thread).
+Em leitura abandonada, o resultado (até a cena inteira) e os bytes do arquivo (até 256 MB) saem da memória **antes** da vaga. Antes, a vaga era devolvida primeiro e os bytes só saíam no fim da closure, então uma leitura nova podia começar com a memória da anterior ainda ocupada. No caminho feliz a ordem continua a mesma (vaga antes da entrega, para quem recebe e já lê de novo não esbarrar na própria thread).
 
 **Sem teste direto:** o efeito é de memória, e o contador de leituras não o enxerga. Está coberto pelos testes de vaga (`ocupado.rs`, `cancelamento.rs`) e pela leitura do código. Um teste de verdade precisaria de medição de memória por alocação, que não cabe na bateria padrão.
 
@@ -173,14 +173,26 @@ O maior fixture legítimo (5,5 MB) mostra a escala do que é normal: 128 MB de p
 
 O perfil de compilação **não** foi alterado: a bateria padrão em debug leva cerca de 17 s, e a de fixtures é feita em release.
 
+## Arquivos reais (25/12/2026, na nuvem)
+
+Três arquivos reais, anônimos (sem nome de arquivo, ambiente ou pessoa). MB = 1024². O pico da importação completa é o do medidor da prova B0, que lê o arquivo uma vez a mais do que o programa: é um teto, não o valor exato do programa.
+
+| arquivo | declara descomprimido | triângulos nas definições | leitura + conversão | importação completa | gravado no projeto (.skp + .glb) |
+|---|---|---|---|---|---|
+| 161 MB | 517 MB | 2,1 milhões | 20 s | pico 4,6 GB | 161 + 94 MB |
+| 194 MB | 460 MB | 1,5 milhão | 16 s | pico 3,4 GB | 194 + 72 MB |
+| 229 MB | 761 MB | 3,4 milhões | 24 s, pico 3,6 GB | pico 6,7 GB | 229 + 102 MB |
+
+O limite de arquivo sobe de 200 MB para 256 MB. Ele não sobe sem o limite do `.axarq` (`arquivo::Limites::max_entrada`, 256 MB por recurso), porque o .skp original é guardado dentro do projeto quando a limpeza muda o visual: acima de 256 MB a importação falharia só na confirmação. Os três arquivos reais cabem. O limite de bytes descomprimidos fica em 1 GB, só para VFF (ver a tabela de limites), e os três arquivos ficam abaixo dele. O pico de memória da importação completa continua alto (pendência 1).
+
 ## Limites escolhidos e por quê
 
 Todos em `crates/leitor_skp/src/opcoes.rs`.
 
 | Limite | Valor | Por quê |
 |---|---|---|
-| Tamanho do arquivo | 200 MB | **Provisório.** O maior fixture tem 5,5 MB. A OpenSKP lê o arquivo inteiro e monta o modelo depois. Rever com arquivos reais. |
-| Bytes descomprimidos (VFF) | 1 GB | **Provisório.** O maior fixture declara 17 MB. Um arquivo de 200 MB com a compressão típica de 10:1 declararia ~2 GB, e esse limite o recusaria: é a decisão a rever com arquivos reais. A bomba de referência passa do limite por 11 KB. |
+| Tamanho do arquivo | 256 MB | Medido com três arquivos reais de 161 a 229 MB (ver "Arquivos reais"). Não sobe sem subir também o limite do `.axarq` (256 MB por recurso), que guarda o .skp original no projeto. A OpenSKP lê o arquivo inteiro e monta o modelo depois: o pico de memória da importação (3,4 a 6,7 GB) é a pendência 1. |
+| Bytes descomprimidos (VFF) | 1 GB | Barra a bomba de descompressão e vale só para VFF (SketchUp 2021 ou mais novo). O clássico (até 2020) não passa por esta conta, e nenhum clássico grande foi medido. Os três arquivos reais declaram de 460 MB a 761 MB, abaixo do limite. A bomba de referência passa do limite por 11 KB. No limite, o pico de memória projetado na importação completa é de uns 9 GB (estimativa: 9 vezes o declarado), e ele cresce com o conteúdo descomprimido. |
 | Tempo máximo | 30 s | Igual ao `leitor_dwg`. A maioria das leituras leva menos de 1 ms; o maior fixture converte em 0,6 s. |
 | Triângulos (definições) | 4.000.000 | Igual ao `max_triangulos_lidos` do importador. |
 | Instâncias | 100.000 | Igual ao `max_nos` do importador. Agora é conferido na montagem (achado 1), a cada 500 instâncias. |
@@ -206,9 +218,9 @@ Foram desfeitas, uma de cada vez, sete correções (em uma cópia de `lib.rs` re
 
 ## Pendências
 
-1. **Decidir o limite de bytes descomprimidos** (1 GB provisório) com arquivos reais. Um VFF de 200 MB legítimo pode declarar ~2 GB.
+1. **Baixar o pico de memória** da importação completa, que nos arquivos reais de 161 a 229 MB ficou entre 3,4 e 6,7 GB. O limite de arquivo foi revisto para 256 MB (25/12/2026), para casar com o limite do `.axarq`; o de bytes descomprimidos ficou em 1 GB, com as medidas de "Arquivos reais".
 2. **Validar o veio com arquivos reais** de chapa de madeira texturizada, na pasta `/mnt/project-files/leitor-skp/reais` (hoje vazia).
-3. **Medir o pico por arquivo real** e rever o limite de 200 MB e a pilha de 64 MB (não medida).
+3. **Medir a pilha** de 64 MB (não medida): a profundidade de recursão da OpenSKP nos arquivos reais ainda não foi conferida. O pico por arquivo real já foi medido (ver "Arquivos reais"). O limite de arquivo (256 MB) não muda esta pendência.
 4. **Cancelamento dentro do GLB e do importador:** não há ponto de consulta. Para cortar no meio, o importador precisa de um gancho (etapa 1, ou outra correção do importador).
 5. **`triangulos_expandidos` sem limite** (etapa 1, quando o desenho expandir as instâncias).
 6. **Formato desconhecido:** o relatório trata a versão ausente como VFF, sem terceiro estado.
@@ -251,7 +263,7 @@ O relatório da etapa 0 citava `6107d5e68ee7_vff_doubling_chain.skp` (7,2 KB, "l
 1. ~~A montagem (`montar`, que mede as chapas) não tem ponto de consulta~~ **Resolvida na etapa 2**: a medição consulta o cancelamento em cada nó (ver "Etapa 2").
 2. `triangulos_expandidos` ainda sem limite (etapa 2, quando o desenho expandir as instâncias).
 3. `gerador` diz `SketchUp (versão X)`, como o briefing pede. O README proíbe marcas nos textos ao usuário: se o gerador aparecer na tela, é preciso trocar. Hoje é só metadado.
-4. Arquivos reais (`LEITOR_SKP_REAIS`) não foram lidos: a pasta `/mnt/project-files/leitor-skp/reais` não tem .skp.
+4. Arquivos reais: tamanho, tempo e memória foram medidos em três arquivos reais em 25/12/2026 (seção "Arquivos reais"), fora da pasta do repositório; falta validar o veio.
 5. ~~**Verso pintado com a frente sem pintura**~~ **Resolvida na etapa 2** (ver "Etapa 2").
 6. ~~**Cancelamento dentro de `montar`**~~ **Resolvida na etapa 2** (ver "Etapa 2").
 7. **Visibilidade de faces** (etapa 2, se a tela precisar): `extras.skp.visivel` vale para nós. Faces ocultas no nível da face não entram, porque a OpenSKP não as entrega por padrão. Uma face numa etiqueta oculta dentro de um grupo visível entra sem marca.
@@ -351,5 +363,5 @@ Cada item do briefing, com a decisão e o número medido. Os testes e os comando
 - Item jurídico: frase de engenharia reversa do .skp, pendente de parecer jurídico. Não foi acrescentada ao programa.
 - Gerador `SketchUp (versão X)` nos textos (etapa 1, item 3).
 - Visibilidade no nível da face (etapa 1, item 7).
-- Arquivos reais: a pasta `reais` continua vazia.
+- Arquivos reais: tamanho, tempo e memória foram medidos em três arquivos reais em 25/12/2026 (seção "Arquivos reais"), fora da pasta do repositório; falta validar o veio.
 - Decisão de CI sobre o `third_party/openskp` (achado 12).

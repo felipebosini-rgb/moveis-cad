@@ -124,6 +124,7 @@ component CampoDeObra inherits VerticalLayout {
     in property <string> valor;
     in property <int> geracao;
     out property <string> texto: entrada.text;
+    callback aceito(string);
     spacing: 3px;
 
     init => { entrada.text = root.valor; }
@@ -151,6 +152,7 @@ component CampoDeObra inherits VerticalLayout {
             color: Paleta.texto;
             vertical-alignment: center;
             single-line: true;
+            accepted => { root.aceito(self.text); }
         }
     }
 }
@@ -224,6 +226,7 @@ export component BlocoDeAmbientes inherits VerticalLayout {
             rotulo: "Nome do ambiente";
             valor: ObraUi.ambiente-nome;
             geracao: ObraUi.geracao;
+            aceito(texto) => { ObraUi.salvar-nome-ambiente(texto); }
         }
         Botao {
             texto: "Salvar nome";

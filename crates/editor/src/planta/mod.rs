@@ -314,7 +314,9 @@ impl Planta {
         self.cursor
     }
 
-    /// O ambiente onde as paredes novas entram (`None`: o primeiro por ordem).
+    /// O ambiente onde as paredes novas entram. Não escolhido (`None`): o da planta na tela ou, se
+    /// não há, um novo criado com a parede. No desenho livre vale o primeiro do projeto, e só nasce
+    /// um se não houver nenhum (emenda C).
     pub fn ambiente_de_construcao(&self) -> Option<Id<Ambiente>> {
         self.ambiente
     }

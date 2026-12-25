@@ -4,7 +4,7 @@
 
 mod planta_comum;
 
-use cad2d::vistas::Escopo;
+use cad2d::vistas::{Escopo, ParametrosVista, Vista, camadas, gerar_planta};
 use editor::planta::seletor::{escopo_padrao, paredes_do_escopo};
 use editor::planta::{OpcaoDeVista, QueMostrar, TeclaDeComando};
 use editor::{DadosDeNivel, Sessao};
@@ -163,6 +163,10 @@ fn ambiente_sem_nivel_continua_o_da_parede_no_nivel_mais_baixo() {
     );
     let (_, w) = s.projeto().paredes().iter().next().unwrap();
     assert_eq!(w.ambiente, ambiente);
+    assert_eq!(
+        w.nivel, None,
+        "a parede segue o nível mais baixo, não grava o Térreo"
+    );
 }
 
 #[test]
@@ -200,4 +204,144 @@ fn nivel_criado_e_desfeito_nao_prende_a_planta_e_a_parede_vai_para_o_escopo_padr
             "o ambiente novo não pode apontar para um nível desfeito"
         );
     }
+}
+
+/// Entidades da planta geradas pela parede (sem cota e texto).
+fn entidades_da_parede(vista: &Vista, uuid: modelo::Uuid) -> usize {
+    vista
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| vista.origens.get(&e.id) == Some(&uuid))
+        .filter(|e| !matches!(e.comuns.camada.as_str(), camadas::COTA | camadas::TEXTO))
+        .count()
+}
+
+#[test]
+fn parede_de_ambiente_sem_nivel_segue_o_nivel_mais_baixo_e_nao_fica_presa_ao_terreo() {
+    let mut s = sessao();
+    let terreo = s
+        .criar_nivel(DadosDeNivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 2700.0,
+        })
+        .unwrap();
+    s.criar_ambiente(None).unwrap();
+    mostrar_planta_do_nivel(&mut s, terreo);
+    digitar(&mut s, &["PAR", "0,0", "1000,0", ""]);
+    let msgs = mensagens_da_linha(&s);
+    let (_, w) = s.projeto().paredes().iter().next().unwrap();
+    assert_eq!(w.nivel, None, "{msgs}");
+
+    // Um Subsolo abaixo do Térreo vira o nível mais baixo: a parede do ambiente sem nível vai com ele.
+    let subsolo = s
+        .criar_nivel(DadosDeNivel {
+            nome: "Subsolo".into(),
+            elevacao: -2700.0,
+            pe_direito: 2700.0,
+        })
+        .unwrap();
+    let projeto = s.projeto();
+    let no_subsolo = paredes_do_escopo(projeto, Escopo::Nivel(Some(subsolo)));
+    assert_eq!(no_subsolo.len(), 1, "a parede está no Subsolo");
+    assert!(
+        paredes_do_escopo(projeto, Escopo::Nivel(Some(terreo))).is_empty(),
+        "o Térreo sai sem essa parede"
+    );
+    let uuid = no_subsolo[0].0.uuid();
+    let vista_subsolo = gerar_planta(
+        projeto,
+        Escopo::Nivel(Some(subsolo)),
+        &ParametrosVista::default(),
+    );
+    assert!(
+        entidades_da_parede(&vista_subsolo, uuid) > 0,
+        "a planta do Subsolo desenha a parede"
+    );
+    let vista_terreo = gerar_planta(
+        projeto,
+        Escopo::Nivel(Some(terreo)),
+        &ParametrosVista::default(),
+    );
+    assert_eq!(
+        entidades_da_parede(&vista_terreo, uuid),
+        0,
+        "a planta do Térreo não desenha a parede"
+    );
+}
+
+#[test]
+fn ctrl_z_na_planta_com_o_nivel_mostrado_sumido_volta_ao_escopo_padrao() {
+    let mut s = sessao();
+    digitar(&mut s, &["PAR", "0,0", "1000,0", ""]);
+    assert_eq!(
+        s.projeto().ambientes().len(),
+        1,
+        "{}",
+        mensagens_da_linha(&s)
+    );
+    let sotao = s
+        .criar_nivel(DadosDeNivel {
+            nome: "Sótão".into(),
+            elevacao: 6000.0,
+            pe_direito: 2400.0,
+        })
+        .unwrap();
+    mostrar_planta_do_nivel(&mut s, sotao);
+    s.criar_ambiente(Some(sotao)).unwrap();
+    // Dois Ctrl+Z pela planta, sem desenhar nada: o ambiente do Sótão e depois o nível.
+    s.planta_com(|p, m| {
+        p.tecla(m, TeclaDeComando::CtrlZ);
+    });
+    s.planta_com(|p, m| {
+        p.tecla(m, TeclaDeComando::CtrlZ);
+    });
+    assert!(
+        s.projeto().niveis().obter(sotao).is_none(),
+        "{}",
+        mensagens_da_linha(&s)
+    );
+    assert_eq!(
+        escopo_mostrado(&s),
+        escopo_padrao(s.projeto()),
+        "{}",
+        mensagens_da_linha(&s)
+    );
+}
+
+#[test]
+fn parede_em_ambiente_existente_diz_em_qual_ambiente_entrou_quando_ha_mais_de_um() {
+    let (mut b, _) = banca_com_um_ambiente();
+    b.projeto
+        .transacao("ambiente", |tx| {
+            Ok(tx.inserir(Ambiente {
+                nome: "Cozinha".into(),
+                pe_direito: 2700.0,
+                ordem: 1,
+                nivel: None,
+                etiquetas: Vec::new(),
+                codigo: 0,
+            }))
+        })
+        .unwrap();
+    b.digitar_tudo(&["PAR", "0,0", "1000,0", ""]);
+    assert_eq!(b.projeto.paredes().len(), 1, "{}", b.mensagens());
+    assert!(
+        b.mensagens().contains("criada(s) em Sala."),
+        "{}",
+        b.mensagens()
+    );
+}
+
+#[test]
+fn parede_em_ambiente_unico_mantem_a_mensagem_de_hoje() {
+    let (mut b, _) = banca_com_um_ambiente();
+    b.digitar_tudo(&["PAR", "0,0", "1000,0", ""]);
+    assert!(
+        b.mensagens().contains("1 parede(s) criada(s)."),
+        "{}",
+        b.mensagens()
+    );
+    assert!(!b.mensagens().contains(" em Sala"), "{}", b.mensagens());
 }

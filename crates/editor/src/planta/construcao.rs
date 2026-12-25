@@ -213,8 +213,10 @@ impl Planta {
             Some(Escopo::Nivel(n)) => n,
             _ => nivel_do_ambiente,
         };
-        // I3: a parede só grava nível próprio quando ele difere do nível do ambiente.
-        let nivel = if nivel_da_tela == nivel_do_ambiente {
+        // I3: ambiente sem nível conta no nível mais baixo (`efetivo`). A parede só grava nível
+        // próprio quando a tela mostra outro nível que não o do ambiente nem o efetivo dele.
+        let efetivo = nivel_do_ambiente.or_else(|| mundo.projeto.vista().nivel_mais_baixo());
+        let nivel = if nivel_da_tela == nivel_do_ambiente || nivel_da_tela == efetivo {
             None
         } else {
             nivel_da_tela
@@ -269,7 +271,16 @@ impl Planta {
             }
             AmbienteAlvo::Existente(_) => String::new(),
         };
-        Ok(format!("{n} parede(s) criada(s).{aviso}"))
+        // Com mais de um ambiente no projeto, a mensagem diz em qual entrou as paredes.
+        let em_qual = match alvo {
+            AmbienteAlvo::Existente(a) if mundo.projeto.ambientes().len() > 1 => mundo
+                .projeto
+                .ambientes()
+                .obter(a)
+                .map_or(String::new(), |amb| format!(" em {}", amb.nome)),
+            _ => String::new(),
+        };
+        Ok(format!("{n} parede(s) criada(s){em_qual}.{aviso}"))
     }
 
     /// Cria a abertura na parede mais perto de `p.na_parede`.

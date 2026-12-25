@@ -776,6 +776,18 @@ impl EstadoDoGaveteiro {
         self.aberto.is_some()
     }
 
+    /// Pede para montar o painel de novo (a janela volta ao valor real). Não apaga erro nem
+    /// pendências.
+    pub fn refazer(&mut self) {
+        self.geracao += 1;
+    }
+
+    /// A geração atual, para o teste de `arquivo_ui` conferir que `refazer` sobe.
+    #[cfg(test)]
+    pub(crate) fn geracao(&self) -> u64 {
+        self.geracao
+    }
+
     fn registrar(&mut self, resultado: Result<Vec<String>, String>) {
         self.geracao += 1;
         match resultado {
@@ -1337,6 +1349,18 @@ mod testes {
         let cor = opcoes_de_corredica(s.projeto(), &c, &p);
         let pux = opcoes_de_puxador(s.projeto(), &c, &p);
         textos(&p, &geradas, cor, pux)
+    }
+
+    #[test]
+    fn refazer_sobe_a_geracao_sem_apagar_erro_nem_pendencias() {
+        let mut e = EstadoDoGaveteiro::default();
+        e.registrar(Ok(vec!["pendencia".to_string()]));
+        e.erro = "recusa".to_string();
+        let g = e.geracao;
+        e.refazer();
+        assert_eq!(e.geracao, g + 1);
+        assert_eq!(e.erro, "recusa");
+        assert_eq!(e.pendencias, vec!["pendencia".to_string()]);
     }
 
     #[test]

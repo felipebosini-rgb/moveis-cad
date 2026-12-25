@@ -2068,6 +2068,12 @@ impl EstadoDoPainel {
         self.geracao += 1;
     }
 
+    /// A geração atual, para o teste de `arquivo_ui` conferir que `refazer` sobe.
+    #[cfg(test)]
+    pub(crate) fn geracao(&self) -> u64 {
+        self.geracao
+    }
+
     /// Avisa qual móvel está selecionado agora. Ao trocar de móvel, o erro e as pendências do
     /// anterior somem e a geração sobe: os campos de medida da janela voltam ao valor real
     /// (o que ficou digitado no móvel anterior nunca vai para o novo, mesmo com medidas iguais).
@@ -4081,6 +4087,18 @@ pub(crate) mod testes {
         p.selecionar(None);
         p.selecionar(Some(m));
         assert!(p.geracao > g3);
+    }
+
+    #[test]
+    fn refazer_sobe_a_geracao_sem_apagar_erro_nem_pendencias() {
+        let mut p = EstadoDoPainel::default();
+        p.registrar(Ok(vec!["pendencia".to_string()]));
+        p.erro = "recusa".to_string();
+        let g = p.geracao;
+        p.refazer();
+        assert_eq!(p.geracao, g + 1);
+        assert_eq!(p.erro, "recusa");
+        assert_eq!(p.pendencias, vec!["pendencia".to_string()]);
     }
 
     #[test]

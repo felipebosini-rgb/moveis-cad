@@ -125,6 +125,29 @@ impl GruposDoUsuario {
     }
 }
 
+/// Em que grupos um desenho ou uma cópia pode entrar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FiltroDeGrupo {
+    /// Qualquer grupo (o de sempre).
+    #[default]
+    Tudo,
+    /// Só o que não é de nenhum P: a geometria solta e os grupos comuns.
+    NenhumAberto,
+    /// Só o que é de `p`, inclusive a geometria direta do próprio `p`. O solto não entra.
+    Aberto(u32),
+}
+
+impl FiltroDeGrupo {
+    /// Se um alvo que está no grupo `grupo` (`None`: solto) pode ser tocado com este filtro.
+    pub fn permite(self, grupos: &GruposDoUsuario, grupo: Option<u32>) -> bool {
+        match self {
+            FiltroDeGrupo::Tudo => true,
+            FiltroDeGrupo::NenhumAberto => grupos.de_cima(grupo).is_none(),
+            FiltroDeGrupo::Aberto(p) => grupos.de_cima(grupo) == Some(p),
+        }
+    }
+}
+
 /// Por que um grupo não pode ser apagado: o próprio grupo está bloqueado, ou algo dentro dele está.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bloqueio {

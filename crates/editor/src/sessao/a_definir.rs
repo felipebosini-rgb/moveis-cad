@@ -8,7 +8,8 @@
 use cad2d::caderno::{self, Pendencia};
 use modelo::{
     Abertura, Ambiente, ApoioDoPonto, Cobertura, Comodo, Escada, Etiqueta, Forro, Id, IdQualquer,
-    Laje, Movel, Nivel, NomeTabela, Parede, Pilar, Piso, Ponto, Projeto, TipoAbertura, Viga,
+    Laje, Movel, Nivel, NomeTabela, ObjetoMalha, Parede, Pilar, Piso, Ponto, Projeto, TipoAbertura,
+    Viga,
 };
 
 use super::Sessao;
@@ -36,7 +37,7 @@ pub struct LinhaADefinir {
 
 /// Qual é a abertura, em texto para a lista: o tipo, as medidas, a posição na parede e o nível
 /// entre parênteses (sem parênteses se o nível não existe). Janela leva o peitoril depois da altura.
-fn qual_e_a_abertura(
+pub(super) fn qual_e_a_abertura(
     projeto: &Projeto,
     objeto: IdQualquer,
     nivel: Option<Id<Nivel>>,
@@ -125,13 +126,16 @@ pub(crate) fn etiquetas_do_objeto(
         NomeTabela::Moveis => projeto
             .obter(Id::<Movel>::de_uuid(u))
             .map(|o| o.etiquetas.as_slice()),
+        NomeTabela::Malhas => projeto
+            .obter(Id::<ObjetoMalha>::de_uuid(u))
+            .map(|o| o.etiquetas.as_slice()),
         _ => None,
     }
 }
 
 /// O nível do objeto, pelo casamento do tipo: a cobertura, a laje, o pilar e a viga têm o seu; a
 /// escada, o de saída; a parede, o da planta; a abertura, o da parede; o ponto, o da parede ou do
-/// cômodo em que está. `None` se o objeto não tem nível (ou não existe).
+/// cômodo em que está; o objeto importado, o do ambiente (sem ele, o mais baixo). `None` se o objeto não tem nível (ou não existe).
 pub(crate) fn nivel_do_objeto(projeto: &Projeto, objeto: IdQualquer) -> Option<Id<Nivel>> {
     let u = objeto.id;
     match objeto.tabela {
@@ -177,6 +181,13 @@ pub(crate) fn nivel_do_objeto(projeto: &Projeto, objeto: IdQualquer) -> Option<I
                 }
             }
         }
+        NomeTabela::Malhas => {
+            let malha = projeto.obter(Id::<ObjetoMalha>::de_uuid(u))?;
+            projeto
+                .obter(malha.ambiente)
+                .and_then(|a| a.nivel)
+                .or_else(|| projeto.vista().nivel_mais_baixo())
+        }
         _ => None,
     }
 }
@@ -194,6 +205,7 @@ pub(crate) fn item_do_objeto(objeto: IdQualquer) -> Option<Item> {
         NomeTabela::Pontos => Item::Ponto(Id::de_uuid(u)),
         NomeTabela::Coberturas => Item::Cobertura(Id::de_uuid(u)),
         NomeTabela::Moveis => Item::Movel(Id::de_uuid(u)),
+        NomeTabela::Malhas => Item::Decoracao(Id::de_uuid(u)),
         _ => return None,
     })
 }

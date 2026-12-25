@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Forro, Id, Laje, Material, Nivel, ObjetoMalha, Parede, Pilar, Piso,
-    Transformacao, Uuid, Viga,
+    Abertura, Ambiente, Comodo, Forro, Id, IdQualquer, Laje, Material, MotivoAConferir, Nivel,
+    ObjetoMalha, Parede, Pilar, Piso, Transformacao, Uuid, Viga,
 };
 
 use super::geom::TOLERANCIA_MM;
@@ -46,6 +46,10 @@ pub struct OpcoesDoRevit {
     /// ignora, com o aviso `IR032`, o vão sem porta nem janela que só encosta na parede e não a corta
     /// (regra em `docs/leitor-ifc-conversao.md`, "Opções do Revit").
     pub aceitar_furos_do_revit: bool,
+    /// Marca o que entra: "Veio do Revit" em todo objeto que a aplicação cria, e "A CONFERIR: <motivo>" no
+    /// que tem suspeita, que são as pontas e os peitoris simplificados de risco e as
+    /// `OpcoesConversao::suspeitas_do_revit` (regra em `docs/leitor-ifc-conversao.md`, "Opções do Revit").
+    pub marcar: bool,
 }
 
 impl OpcoesDoRevit {
@@ -55,8 +59,42 @@ impl OpcoesDoRevit {
             eixo_pela_espessura: true,
             aceitar_pontas_em_degrau: true,
             aceitar_furos_do_revit: true,
+            marcar: true,
         }
     }
+}
+
+/// Um elemento que a leitura do `.rvt` diz que precisa de conferência. O `leitor_ifc` não conhece o
+/// `leitor_rvt`: quem chama os dois traduz o relatório de um para esta lista (tabela em
+/// `docs/leitor-ifc-conversao.md`, "Opções do Revit"):
+///
+/// | `leitor_rvt::Relatorio` | `motivo` | `diferenca_mm` |
+/// |---|---|---|
+/// | `aproximados` | `FormaEmCaixa` | `None` |
+/// | `paredes_a_conferir`, `AlturaOuEspessura` | `AlturaOuEspessura` | a do relatório |
+/// | `paredes_a_conferir`, `Comprimento` | `Comprimento` | a do relatório |
+/// | `paredes_a_conferir`, `SemMalha` | `SemDesenhoSalvo` | `None` |
+/// | `paredes_a_conferir`, `JaEmMalha` | não entra | |
+/// | `paredes_com_malha_divergente` | `AlturaOuEspessura` | `None` |
+///
+/// Repetir o par (GlobalId, motivo) não faz mal: vira uma marca só, com a maior diferença.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuspeitaDoRevit {
+    /// GlobalId do elemento no IFC. Vazio, ou de um elemento que não entrou, só conta no aviso `IR034`.
+    pub global_id: String,
+    /// O que conferir: é a etiqueta que o objeto ganha.
+    pub motivo: MotivoAConferir,
+    /// Tamanho da diferença, em mm, para o aviso `IR033`. Não vai para o nome da etiqueta.
+    pub diferenca_mm: Option<u32>,
+}
+
+/// Um objeto da conversão que a aplicação marca "A CONFERIR".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ObjetoAConferir {
+    /// O objeto, com o Id que ele tem na conversão.
+    pub objeto: IdQualquer,
+    /// O motivo. Um objeto com dois motivos aparece duas vezes.
+    pub motivo: MotivoAConferir,
 }
 
 /// Opções da conversão. O padrão traz os limites do produto.
@@ -87,6 +125,9 @@ pub struct OpcoesConversao {
     pub aceitar_pontas_em_angulo: bool,
     /// Regras só do arquivo do Revit. Padrão: desligadas.
     pub revit: OpcoesDoRevit,
+    /// O que a leitura do `.rvt` mandou conferir. Só vale com `OpcoesDoRevit::marcar`: sem ela a lista é
+    /// ignorada. Padrão: vazia.
+    pub suspeitas_do_revit: Vec<SuspeitaDoRevit>,
     /// Limites da geração das malhas de referência (padrão: os da leitura, `Opcoes::default()`).
     /// Teto de memória do modelo (`bytes_maximos_malhas`, 800 MB), de triângulos e de trabalho por
     /// objeto. `gerar_geometria` não vale aqui: a conversão gera malha só para os pendentes.
@@ -103,6 +144,7 @@ impl Default for OpcoesConversao {
             aberturas_maximas_por_parede: ABERTURAS_MAXIMAS_POR_PAREDE,
             aceitar_pontas_em_angulo: true,
             revit: OpcoesDoRevit::default(),
+            suspeitas_do_revit: Vec::new(),
             geometria: Opcoes::default(),
         }
     }
@@ -449,8 +491,9 @@ impl fmt::Display for PontaDaParede {
 }
 
 /// Uma parede nativa em que ao menos uma ponta em degrau foi simplificada
-/// (`OpcoesDoRevit::aceitar_pontas_em_degrau`). A conversão não marca nada: os três métodos de condição são
-/// para quem decide o que conferir (números em `docs/leitor-ifc-conversao.md`, "O que conferir").
+/// (`OpcoesDoRevit::aceitar_pontas_em_degrau`). Com `OpcoesDoRevit::marcar`, a que responde sim a um dos três
+/// métodos de condição entra em `Conversao::a_conferir` (números em `docs/leitor-ifc-conversao.md`, "O que
+/// conferir").
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParedeSimplificada {
     /// A parede, em `Conversao::paredes`.
@@ -493,7 +536,8 @@ impl ParedeSimplificada {
 pub const QUEDA_GRANDE_MM: f64 = 50.0;
 
 /// Uma abertura nativa cujo furo tinha o fundo inclinado (`OpcoesDoRevit::aceitar_furos_do_revit`): o
-/// peitoril dela é o do trecho plano. A conversão não marca nada.
+/// peitoril dela é o do trecho plano. Com `OpcoesDoRevit::marcar`, a de queda grande entra em
+/// `Conversao::a_conferir`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeitorilSimplificado {
     /// A abertura, em `Conversao::aberturas`.
@@ -507,8 +551,7 @@ pub struct PeitorilSimplificado {
 }
 
 impl PeitorilSimplificado {
-    /// A queda passa de [`QUEDA_GRANDE_MM`]. Para quem decide o que conferir (números em
-    /// `docs/leitor-ifc-conversao.md`, "Opções do Revit").
+    /// A queda passa de [`QUEDA_GRANDE_MM`] (números em `docs/leitor-ifc-conversao.md`, "Opções do Revit").
     pub fn tem_queda_grande(&self) -> bool {
         self.queda_mm > QUEDA_GRANDE_MM + TOLERANCIA_MM
     }
@@ -554,6 +597,11 @@ pub struct Conversao {
     /// As aberturas nativas cujo furo tinha o fundo inclinado, na ordem do arquivo (vazio sem
     /// `OpcoesDoRevit::aceitar_furos_do_revit`).
     pub peitoris_simplificados: Vec<PeitorilSimplificado>,
+    /// A aplicação marca "Veio do Revit" no que ela cria (`OpcoesDoRevit::marcar`).
+    pub veio_do_revit: bool,
+    /// Os objetos que a aplicação marca "A CONFERIR", sem repetição e em ordem (vazio sem
+    /// `OpcoesDoRevit::marcar`).
+    pub a_conferir: Vec<ObjetoAConferir>,
     /// Paredes cuja fase não veio do arquivo (`Axiordos.Fase` nem `Pset_*Common.Status`): na
     /// primeira importação entram como `Existente`, e na reimportação preservam a fase do projeto.
     pub(crate) paredes_sem_fase: HashSet<Id<Parede>>,

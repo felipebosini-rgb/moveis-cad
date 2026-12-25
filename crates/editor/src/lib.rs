@@ -140,8 +140,8 @@ pub use sessao::{
     MovelAtualizado,
 };
 pub use sessao::{
-    CadernoDosMoveisPronto, DadosDoProjeto, LinhaADefinir, LinhaDaPrevia, MovelParaOCaderno,
-    PreviaDoCaderno, PreviaDoCadernoDosMoveis, TrabalhoDoCadernoDosMoveis,
+    CadernoDosMoveisPronto, DadosDoProjeto, LinhaAConferir, LinhaADefinir, LinhaDaPrevia,
+    MovelParaOCaderno, PreviaDoCaderno, PreviaDoCadernoDosMoveis, TrabalhoDoCadernoDosMoveis,
     aviso_de_versao_anterior,
 };
 pub use sessao::{CampoDeCompletar, PedidoDeCompletar, ResultadoDeCompletar, SituacaoDoCampo};

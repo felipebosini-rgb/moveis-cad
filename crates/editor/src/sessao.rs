@@ -133,6 +133,7 @@ pub const PIXELS_POR_PASSO_DE_ZOOM: f64 = 40.0;
 /// largura horizontal de um vão.
 const TOLERANCIA_DO_EIXO: f64 = 0.05;
 
+mod a_conferir;
 mod a_definir;
 mod aparencia;
 mod atualizar_ferragens;
@@ -211,6 +212,7 @@ mod planta_modelo;
 pub use planta_modelo::{CamposADefinir, PropriedadesDaAbertura, PropriedadesDaParede};
 mod saidas;
 mod vista_de_corte;
+pub use a_conferir::LinhaAConferir;
 pub use a_definir::LinhaADefinir;
 pub use saidas::aviso_de_versao_anterior;
 pub use saidas::{

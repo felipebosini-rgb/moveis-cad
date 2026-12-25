@@ -32,6 +32,7 @@ mod furo;
 mod geom;
 mod glb;
 mod guid;
+mod marcas;
 mod niveis;
 mod paredes;
 mod referencias;
@@ -42,10 +43,10 @@ pub use geom::Deslocamento;
 pub use reimportacao::{Comparacao, TipoObjeto};
 pub use tipos::{
     ABERTURAS_MAXIMAS_POR_PAREDE, AvisoIfc, Contagem, Conversao, DEGRAU_GRANDE_MM, ErroAplicacao,
-    MotivoReferencia, OpcoesConversao, OpcoesDoRevit, PE_DIREITO_DO_ULTIMO_NIVEL_MM,
-    PONTOS_MAXIMOS_POLILINHA, ParedeSimplificada, PeitorilSimplificado, PendenteDeReferencia,
-    PontaDaParede, QUEDA_GRANDE_MM, ReferenciaLida, RelatorioConversao, ResumoAplicacao,
-    TEMPO_MAXIMO_CONVERSAO,
+    MotivoReferencia, ObjetoAConferir, OpcoesConversao, OpcoesDoRevit,
+    PE_DIREITO_DO_ULTIMO_NIVEL_MM, PONTOS_MAXIMOS_POLILINHA, ParedeSimplificada,
+    PeitorilSimplificado, PendenteDeReferencia, PontaDaParede, QUEDA_GRANDE_MM, ReferenciaLida,
+    RelatorioConversao, ResumoAplicacao, SuspeitaDoRevit, TEMPO_MAXIMO_CONVERSAO,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -373,7 +374,7 @@ fn converter_no_texto(
         tempo: inicio.elapsed(),
         contagens: cx.contagens.clone(),
     };
-    Ok(Conversao {
+    let mut conversao = Conversao {
         niveis: niveis_saida,
         ambientes,
         comodos: comodos_saida,
@@ -391,6 +392,8 @@ fn converter_no_texto(
         relatorio,
         paredes_simplificadas,
         peitoris_simplificados,
+        veio_do_revit: false,
+        a_conferir: Vec::new(),
         paredes_sem_fase,
         aberturas_sem_fase,
         pisos_sem_fase,
@@ -398,7 +401,11 @@ fn converter_no_texto(
         pilares_sem_fase,
         vigas_sem_fase,
         lajes_sem_fase,
-    })
+    };
+    if cx.opcoes.revit.marcar {
+        conversao.marcar_o_que_veio_do_revit(&cx.donos_do_guid, &cx.opcoes.suspeitas_do_revit);
+    }
+    Ok(conversao)
 }
 
 /// Conversão vazia, para o esquema que não se lê.
@@ -420,6 +427,8 @@ fn vazia(inicio: Instant, avisos: Vec<Aviso>) -> Conversao {
         avisos,
         paredes_simplificadas: Vec::new(),
         peitoris_simplificados: Vec::new(),
+        veio_do_revit: false,
+        a_conferir: Vec::new(),
         paredes_sem_fase: HashSet::new(),
         aberturas_sem_fase: HashSet::new(),
         pisos_sem_fase: HashSet::new(),

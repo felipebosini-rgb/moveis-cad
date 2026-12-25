@@ -33,22 +33,24 @@ let resumo = projeto.transacao("importar IFC", |tx| {
 - `RelatorioConversao { unidade, mm_por_unidade, deslocamento_mm, zero_vertical_mm, altitude_do_site_mm, origem_do_deslocamento, tempo, contagens }`.
   `contagens` é um `BTreeMap` por tipo IFC com `Contagem { lidos, nativos, para_referencia, ignorados }`. O deslocamento
   (x, y) e o zero vertical (z) estão em "Regra de deslocamento".
-- `AvisoIfc { codigo, global_id, nome, texto }`: o código `IR001`...`IR032` (tabela abaixo), o objeto e o texto em português.
+- `AvisoIfc { codigo, global_id, nome, texto }`: o código `IR001`...`IR034` (tabela abaixo), o objeto e o texto em português.
 - `Conversao::paredes_simplificadas`: uma `ParedeSimplificada { parede, global_id, inicio, fim, trecho_cheio_mm, espessura_mm }` por
-  parede nativa com a ponta em degrau simplificada (as do `IR030`), para a tela marcar o que conferir. Vazia sem a opção do Revit.
+  parede nativa com a ponta em degrau simplificada (as do `IR030`). Vazia sem a opção do Revit.
   Cada ponta é uma `PontaDaParede`: `Reta`, `Degrau(mm)` ou `CorteObliquo`. `tem_degrau_e_corte_obliquo()`,
-  `trecho_cheio_menor_que_a_espessura()` e `tem_degrau_grande()` respondem uma condição cada; a conversão não marca nada (ver "O que
-  conferir", em "Opções do Revit").
+  `trecho_cheio_menor_que_a_espessura()` e `tem_degrau_grande()` respondem uma condição cada; com `marcar`, a parede que responde sim a
+  uma delas entra em `a_conferir` (ver "O que conferir", em "Opções do Revit").
 - `Conversao::peitoris_simplificados`: um `PeitorilSimplificado { abertura, parede, global_id, queda_mm }` por abertura nativa cujo furo
   tinha o fundo inclinado (as do `IR031`). `tem_queda_grande()` responde se a queda passa de `QUEDA_GRANDE_MM` (50 mm). Vazia sem a
   opção do Revit.
+- `Conversao::a_conferir`: um `ObjetoAConferir { objeto, motivo }` por marca "A CONFERIR" que a aplicação vai pôr, e
+  `Conversao::veio_do_revit`, que liga a marca de origem. Vazio e `false` sem `OpcoesDoRevit::marcar` (ver "`marcar`").
 - `PendenteDeReferencia { id_express, global_id, tipo_ifc, nome, motivo }`: o que não virou objeto nativo, e por quê.
 - `ResumoAplicacao { niveis, ambientes, comodos, paredes, aberturas, pisos, forros, referencias, recursos, reatribuidos, avisos }`.
   `aplicar(tx, registrar)` devolve `ErroAplicacao<E>`: `Modelo(modelo::Erro)` ou `Registro(E)`, o erro do registrador.
 - `OpcoesConversao` tem o tempo máximo (`tempo_maximo`, o da leitura), a trava de leituras simultâneas (a mesma vaga da leitura),
   a profundidade de placements (64), os pontos de polilinha (`modelo::MAX_PONTOS_CONTORNO`, 5000), as aberturas por parede (256) e
   `aceitar_pontas_em_angulo` (padrão `true`, ver "Critérios de nativo"). `revit` (`OpcoesDoRevit`) são as regras que só valem para o
-  IFC tirado de um `.rvt`, todas desligadas por padrão (ver "Opções do Revit"). `geometria` (`Opcoes`) são os limites da malha das
+  IFC tirado de um `.rvt`, todas desligadas por padrão (ver "Opções do Revit"), e `suspeitas_do_revit` é o que a leitura do `.rvt` mandou conferir. `geometria` (`Opcoes`) são os limites da malha das
   referências (padrão: os da leitura); `gerar_geometria` não vale aqui, porque a malha é gerada só para os pendentes.
 
 ## Garantias
@@ -218,6 +220,8 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `IR030` | Só com `OpcoesDoRevit::aceitar_pontas_em_degrau`: a parede entrou reta até o ponto mais distante da ponta em degrau. O texto traz a forma da ponta do início e da do fim (ponta reta, degrau de N mm ou corte oblíquo). Só para parede que fica nativa |
 | `IR031` | Só com `OpcoesDoRevit::aceitar_furos_do_revit`: o fundo do furo é inclinado, e o peitoril entrou pela altura do trecho plano. O texto traz a queda, em mm. Só para abertura que fica nativa |
 | `IR032` | Só com `OpcoesDoRevit::aceitar_furos_do_revit`: vão sem porta nem janela que só encosta na parede e não a corta: ignorado, e a parede segue nativa. Só para parede que fica nativa |
+| `IR033` | Só com `OpcoesDoRevit::marcar`: o elemento foi marcado "A CONFERIR" a pedido da leitura do `.rvt`. O texto traz o motivo e, se houver, a diferença em mm. Um por GlobalId e motivo |
+| `IR034` | Só com `OpcoesDoRevit::marcar`: quantos pedidos de conferência não acharam o objeto, sem GlobalId ou de elemento que não entrou na conversão. Um por arquivo |
 
 ## Opções do Revit
 
@@ -335,7 +339,8 @@ uma por método, nos sete pares:
 | Degrau acima de 300 mm (`DEGRAU_GRANDE_MM`) | 76 | 13 | 3 |
 | Nenhuma das três | 747 | 13 | 360 |
 
-A mesma parede pode estar em mais de uma linha. A conversão entrega os dados e não marca nem recusa nada por essas condições.
+A mesma parede pode estar em mais de uma linha. Com `marcar`, qualquer uma das três marca a parede "A CONFERIR: ponta simplificada"; a
+conversão não recusa nada por elas.
 
 **Cantos.** Em L, em T e a 45° com as duas paredes em degrau, a planta fecha, as faces de dentro não mudam e a largura livre é a mesma
 (`tests/pontas_em_degrau.rs`). A 45° sobra um bico de poucos milímetros na face de fora. Na ponta que não encontra outra parede, o que a
@@ -414,8 +419,8 @@ mesma regra do trecho plano, e não um campo escrito pelo Revit.
 
 **Tamanho da queda.** Habitação de concreto: 34 de 46 mm e 3 de 23 mm em cada versão. Habitação de madeira: 23 de 46 mm em cada versão.
 Nos escritórios o trecho plano está na base da parede, e a rampa desce por fora dela: queda zero. Na casa e no Snowdon não há malha de
-fundo inclinado lida. O máximo é 46 mm; `QUEDA_GRANDE_MM` (50 mm) fica logo acima e hoje não marca nenhuma. A conversão entrega o dado e não
-recusa nada por ele.
+fundo inclinado lida. O máximo é 46 mm; `QUEDA_GRANDE_MM` (50 mm) fica logo acima e hoje não marca nenhuma. A conversão não recusa
+nada por ela; com `marcar`, a abertura que passa ganha "A CONFERIR: peitoril simplificado".
 
 **O que ainda segura a parede:** o nicho (700 × 700 × 50 mm na maioria), o vão que passa da ponta da parede e 27 portas com
 `LateraisDoVaoNaoRetas`. Em 24 delas a malha traz a marca de 1 mm de altura do giro da folha; as outras 3 são uma mesma porta com rebaixo de
@@ -425,6 +430,48 @@ verdade em toda a volta. A marca de 1 mm segue recusada: aceitar ou não é uma 
 **Se alguém ligar num IFC comum:** no corpus pequeno nada muda (`ligada_no_corpus_publico_nao_muda_nada`). No grande, entram mais 2 paredes
 no Clinic, cada uma com um vão que só encosta (`IR032`), e no Duplex e no Esplanades nada muda. A regra não depende de o arquivo
 ter vindo de um `.rvt`: o vão em malha fechada e reta de outro programa também passaria a entrar.
+
+### `marcar`
+
+Deixa reconhecível o que veio do Revit e marca o duvidoso. São etiquetas do projeto, de nome fixo (`modelo::apresentacao`), então ficam
+depois de salvar e reabrir sem mudar o formato do arquivo:
+
+- **"Veio do Revit"** em todo objeto que a aplicação cria (nível, ambiente, cômodo, parede, abertura, piso, forro, pilar, viga, laje e malha).
+  É só de origem: não gera pendência no caderno e não sai quando a pessoa confere.
+- **"A CONFERIR: \<motivo>"** só no que tem suspeita, uma etiqueta por motivo (`modelo::MotivoAConferir`). O tamanho da diferença vai no
+  aviso `IR033`, não no nome. A conversão marca sozinha a ponta e o peitoril simplificados de risco. O resto chega em
+  `OpcoesConversao::suspeitas_do_revit`, por GlobalId, porque o `leitor_ifc` não depende do `leitor_rvt`:
+
+| `leitor_rvt::Relatorio` | Motivo | `diferenca_mm` |
+|---|---|---|
+| `aproximados` | `FormaEmCaixa` | nenhuma |
+| `paredes_a_conferir`, `AlturaOuEspessura` | `AlturaOuEspessura` | a do relatório |
+| `paredes_a_conferir`, `Comprimento` | `Comprimento` | a do relatório |
+| `paredes_a_conferir`, `SemMalha` | `SemDesenhoSalvo` | nenhuma |
+| `paredes_a_conferir`, `JaEmMalha` | não entra: a parede já é a malha do Revit, sem cálculo a conferir | |
+| `paredes_com_malha_divergente` | `AlturaOuEspessura` | nenhuma |
+
+GlobalId vazio ou desconhecido só conta no `IR034`. GlobalId repetido no arquivo marca todos os que o têm.
+
+**Quanto marca**, nos nove projetos de amostra (paredes nativas e em referência; a porcentagem é das paredes do projeto):
+
+| Projeto | Paredes | Altura ou espessura | Comprimento | Sem desenho | Ponta | Forma em caixa (paredes / outros objetos) | Linhas na lista |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Habitação de concreto, obra | 369 | 13 (3,5%) | 7 (1,9%) | 1 (0,3%) | 35 (9,5%) | 0 / 187 | 243 |
+| Habitação de concreto, licença | 345 | 12 (3,5%) | 3 (0,9%) | 0 | 38 (11,0%) | 0 / 177 | 230 |
+| Habitação de madeira, obra | 367 | 18 (4,9%) | 4 (1,1%) | 4 (1,1%) | 35 (9,5%) | 0 / 235 | 296 |
+| Habitação de madeira, licença | 355 | 14 (3,9%) | 4 (1,1%) | 4 (1,1%) | 36 (10,1%) | 0 / 220 | 278 |
+| Escritório de concreto, obra | 607 | 15 (2,5%) | 4 (0,7%) | 4 (0,7%) | 2 (0,3%) | 0 / 334 | 359 |
+| Escritório de concreto, licença | 589 | 20 (3,4%) | 6 (1,0%) | 0 | 10 (1,7%) | 0 / 341 | 377 |
+| Escritório de madeira, obra | 611 | 29 (4,7%) | 12 (2,0%) | 1 (0,2%) | 8 (1,3%) | 0 / 319 | 369 |
+| Casa de amostra 2023 | 47 | 0 | 2 (4,3%) | 0 | 0 | 0 / 35 | 37 |
+| Snowdon, arquitetura | 1.078 | 61 (5,7%) | 51 (4,7%) | 45 (4,2%) | 9 (0,8%) | 16 (1,5%) / 500 | 682 |
+
+Nenhum motivo passa de 11% das paredes. Fora delas, "forma em caixa" pega quase todo cômodo dos sete projetos de habitação e escritório
+(de 83% a 100%), porque o ambiente entra pela caixa gravada no `.rvt`, e não pelo contorno. `PeitorilSimplificado` não marca nenhuma.
+
+**Na tela.** A lista "A conferir" (`Sessao::linhas_a_conferir`, no `editor`) mostra uma linha por objeto e motivo, e "Conferido" tira só a
+marca daquele motivo.
 
 ## Regra de Ids
 
@@ -766,6 +813,7 @@ Quando o arquivo já foi importado e a pessoa importa a versão nova, a compara�
 
 - **Prévia**: `Conversao::comparar(&projeto)` devolve, por tipo, quantos objetos **entram** (o Id não existe no projeto) e quantos **mudam**; quantos ficam **iguais**; e os **conflitos** (o arquivo traz como malha o que o projeto tem como nativo, ver `IR028`). Conflito não conta em `nada_a_aplicar`: aplicar não muda nada, e a prévia converge. Não muda o projeto.
 - **Campos do projeto que não voltam do arquivo**: etiquetas (de todos os tipos); código e ordem do ambiente e ordem do nível; **nome e pé-direito do ambiente** (a pessoa pode renomear ou editar o pé-direito; se o arquivo traz outro valor, sai o aviso `IR026` e vale o do projeto); **nome de pilar, viga e laje**; ambiente do cômodo, da parede, do pilar, da viga, da laje e da malha (a pessoa pode reagrupar); **medidas travadas do cômodo** (`Comodo::medidas_travadas`, as medidas conferidas na obra, desde o formato 25: o arquivo não as traz, então ficam as do projeto, mesmo se o contorno do arquivo mudou, e a reimportação com as mesmas medidas conta como **mantida**, não como mudança); material de piso e forro; dicas, partes ocultas e mm por unidade da malha. Os demais campos vêm do arquivo. Um objeto que só difere nesses campos conta como **igual**.
+- **Marcas do Revit** (`OpcoesDoRevit::marcar`): são etiquetas, então valem as do projeto. A marca "A CONFERIR" que a pessoa tirou não volta; a suspeita nova num objeto que já está no projeto sai só no aviso `IR033`, sem marca; e o objeto trazido antes de a marca existir não ganha "Veio do Revit". Só o objeto que entra agora é marcado. O pilar, a viga ou a laje que entra no lugar de uma malha herda as etiquetas dela.
 - **Parede sem nível em projeto antigo**: a parede gravada sem nível vale o nível efetivo, o do ambiente dela ou, sem ele, o mais baixo do arquivo (`nivel_da_parede(p).or(mais_baixo)`), na prévia e na aplicação. Se o arquivo a põe nesse nível, não conta como mudança.
 - **Malha de referência**: muda se o nome, a posição ou o conteúdo do .glb mudam (SHA-256 do conteúdo contra o hash do recurso do projeto).
 - **Aplicação**: `Conversao::aplicar_reimportacao(tx, registrar)`, numa transação só (um desfazer). Igual: não é tocado. Mudou: trocado no lugar (`substituir`). Entrou: inserido com o mesmo Id. Não há IR012 nem Id novo nesse caminho.

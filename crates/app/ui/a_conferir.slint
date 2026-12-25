@@ -1,0 +1,131 @@
+// Lista "A conferir": o que entrou do Revit com dúvida, uma linha por objeto e motivo. Ver seleciona o objeto,
+// enquadra e fecha a lista; Conferido tira a marca daquele motivo, e a linha fica no lugar. Uma página por
+// vez. A conta é do `editor` (Sessao::linhas_a_conferir) e a página, de `a_conferir_ui.rs`.
+
+import { Paleta, Botao, Dialogo } from "estilo.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export struct LinhaAConferirUi {
+    titulo: string,
+    detalhe: string,
+    pode-ver: bool,
+    pode-conferir: bool,
+}
+
+export global AConferirUi {
+    in property <bool> aberto: false;
+    // Vazio = nada a conferir: o menu e a barra de status não mostram o botão.
+    in property <string> texto-do-botao;
+    in property <[LinhaAConferirUi]> linhas;
+    in property <string> resumo;
+    // Vazio quando a lista cabe numa página.
+    in property <string> pagina;
+    in property <bool> tem-anterior;
+    in property <bool> tem-proxima;
+    in property <string> mensagem;
+    callback abrir();
+    callback fechar();
+    callback ver(int);
+    callback conferido(int);
+    callback anterior();
+    callback proxima();
+}
+
+export component PainelAConferir inherits Dialogo {
+    largura: 760px;
+    altura: 640px;
+    VerticalLayout {
+        // Enche o cartão: sem isso o `Dialogo` (alinhamento start) dá à lista só a altura mínima.
+        height: root.altura-util;
+        spacing: 8px;
+        Text {
+            text: "A conferir";
+            font-size: 18px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+        }
+        Text {
+            text: "O que veio do Revit com alguma dúvida. Confira a medida ou a forma e clique em Conferido: a marca sai, e Ctrl+Z a devolve.";
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        Text {
+            text: AConferirUi.resumo;
+            font-size: 13px;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        lista := ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 10px;
+                padding-right: 12px;
+                alignment: start;
+                for linha[i] in AConferirUi.linhas: HorizontalLayout {
+                    spacing: 6px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 3px;
+                        Text {
+                            text: linha.titulo;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: linha.detalhe;
+                            font-size: 12px;
+                            color: Paleta.rotulo;
+                            wrap: word-wrap;
+                        }
+                    }
+                    // Cada botão tem o lugar dele, com ou sem o outro: o segundo clique em Conferido cai no
+                    // vazio, e não no Ver nem na linha de baixo.
+                    VerticalLayout {
+                        width: 56px;
+                        min-height: 44px;
+                        alignment: center;
+                        if linha.pode-ver: Botao {
+                            texto: "Ver";
+                            clicado => { AConferirUi.ver(i); }
+                        }
+                    }
+                    VerticalLayout {
+                        width: 104px;
+                        alignment: center;
+                        if linha.pode-conferir: Botao {
+                            texto: "Conferido";
+                            clicado => { AConferirUi.conferido(i); }
+                        }
+                    }
+                }
+            }
+        }
+        if AConferirUi.mensagem != "": Text {
+            text: AConferirUi.mensagem;
+            font-size: 13px;
+            color: Paleta.rotulo;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Botao { texto: "Fechar"; clicado => { AConferirUi.fechar(); } }
+            if AConferirUi.tem-anterior: Botao {
+                texto: "Anteriores";
+                clicado => { lista.content-y = 0px; AConferirUi.anterior(); }
+            }
+            if AConferirUi.tem-proxima: Botao {
+                texto: "Próximas";
+                clicado => { lista.content-y = 0px; AConferirUi.proxima(); }
+            }
+            if AConferirUi.pagina != "": Text {
+                text: AConferirUi.pagina;
+                font-size: 13px;
+                color: Paleta.texto-suave;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

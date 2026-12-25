@@ -33,6 +33,86 @@ pub const ETIQUETA_A_DEFINIR_NIVEL: &str = "A DEFINIR: nível";
 pub const ETIQUETA_A_DEFINIR_PATAMAR: &str = "A DEFINIR: patamar";
 /// Marca de objeto criado pelo reconhecimento de um desenho DWG.
 pub const ETIQUETA_RECONHECIDO_DO_DWG: &str = "Reconhecido do DWG";
+/// Marca de objeto criado pela leitura de um arquivo do Revit (`.rvt`). É só de origem: não sai quando a
+/// pessoa confere o objeto e não gera pendência no caderno.
+pub const ETIQUETA_VEIO_DO_REVIT: &str = "Veio do Revit";
+/// Começo do nome de toda marca "A CONFERIR": depois dele vem o motivo. O caderno trata como pendência a
+/// etiqueta com "conferir" no nome, e como valor do escritório a que tem "perfil": nenhum motivo pode ter essa
+/// segunda palavra.
+pub const PREFIXO_A_CONFERIR: &str = "A CONFERIR: ";
+
+/// Por que um objeto que veio do Revit pede conferência. Cada motivo é uma etiqueta de nome fixo, sem
+/// medida no nome (o tamanho da diferença vai no aviso da importação), para o projeto não ganhar uma
+/// etiqueta por parede. Um objeto pode levar mais de uma.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MotivoAConferir {
+    /// A forma não foi lida, e entrou uma caixa no lugar dela.
+    FormaEmCaixa,
+    /// O último desenho salvo pelo Revit contradiz a altura ou a espessura calculada da parede.
+    AlturaOuEspessura,
+    /// O último desenho salvo pelo Revit contradiz o comprimento calculado da parede.
+    Comprimento,
+    /// A parede não tem desenho salvo com que conferir o cálculo.
+    SemDesenhoSalvo,
+    /// A ponta em degrau ou em corte oblíquo da parede foi simplificada com risco para o comprimento.
+    PontaSimplificada,
+    /// O fundo do furo era inclinado com queda grande, e o peitoril entrou pelo trecho plano.
+    PeitorilSimplificado,
+}
+
+impl MotivoAConferir {
+    /// Todos os motivos, na ordem da lista.
+    pub const TODOS: [MotivoAConferir; 6] = [
+        MotivoAConferir::FormaEmCaixa,
+        MotivoAConferir::AlturaOuEspessura,
+        MotivoAConferir::Comprimento,
+        MotivoAConferir::SemDesenhoSalvo,
+        MotivoAConferir::PontaSimplificada,
+        MotivoAConferir::PeitorilSimplificado,
+    ];
+
+    /// O nome da etiqueta. Fica gravado nos projetos: não muda. Começa sempre por [`PREFIXO_A_CONFERIR`].
+    pub const fn etiqueta(self) -> &'static str {
+        match self {
+            MotivoAConferir::FormaEmCaixa => "A CONFERIR: forma em caixa",
+            MotivoAConferir::AlturaOuEspessura => "A CONFERIR: altura ou espessura",
+            MotivoAConferir::Comprimento => "A CONFERIR: comprimento",
+            MotivoAConferir::SemDesenhoSalvo => "A CONFERIR: sem desenho salvo",
+            MotivoAConferir::PontaSimplificada => "A CONFERIR: ponta simplificada",
+            MotivoAConferir::PeitorilSimplificado => "A CONFERIR: peitoril simplificado",
+        }
+    }
+
+    /// O motivo por extenso, para a pessoa saber o que conferir.
+    pub const fn explicacao(self) -> &'static str {
+        match self {
+            MotivoAConferir::FormaEmCaixa => {
+                "a forma não foi lida do Revit: entrou uma caixa no lugar dela"
+            }
+            MotivoAConferir::AlturaOuEspessura => {
+                "a altura ou a espessura calculada é diferente da do último desenho salvo pelo Revit"
+            }
+            MotivoAConferir::Comprimento => {
+                "o comprimento calculado é diferente do último desenho salvo pelo Revit"
+            }
+            MotivoAConferir::SemDesenhoSalvo => {
+                "o Revit não salvou um desenho desta parede para conferir as medidas"
+            }
+            MotivoAConferir::PontaSimplificada => {
+                "a ponta em degrau ou inclinada entrou reta: confira o comprimento e o canto"
+            }
+            MotivoAConferir::PeitorilSimplificado => {
+                "o fundo do vão é inclinado e o peitoril entrou pelo trecho plano: confira a altura"
+            }
+        }
+    }
+
+    /// O motivo de uma etiqueta, pelo nome exato. `None` para outra etiqueta, inclusive a de um motivo que
+    /// uma versão mais nova do programa tenha criado.
+    pub fn da_etiqueta(nome: &str) -> Option<Self> {
+        Self::TODOS.into_iter().find(|m| m.etiqueta() == nome)
+    }
+}
 
 /// Projeção da câmera.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -132,6 +212,45 @@ mod testes {
             nome: "Planta".into(),
             documento: Documento2D::novo(),
             origem,
+        }
+    }
+
+    /// O caderno (`cad2d::caderno::pendencias`) olha palavras no nome da etiqueta: "perfil" quer dizer valor do
+    /// escritório, e "conferir", pendência. A marca de origem não pode ter nenhuma das duas.
+    #[test]
+    fn nomes_das_marcas_do_revit_sao_fixos_e_nao_confundem_o_caderno() {
+        let nomes: Vec<&str> = MotivoAConferir::TODOS.map(|m| m.etiqueta()).to_vec();
+        assert_eq!(
+            nomes,
+            [
+                "A CONFERIR: forma em caixa",
+                "A CONFERIR: altura ou espessura",
+                "A CONFERIR: comprimento",
+                "A CONFERIR: sem desenho salvo",
+                "A CONFERIR: ponta simplificada",
+                "A CONFERIR: peitoril simplificado",
+            ],
+            "o nome fica gravado nos projetos"
+        );
+        for m in MotivoAConferir::TODOS {
+            let nome = m.etiqueta();
+            assert!(nome.starts_with(PREFIXO_A_CONFERIR), "{nome}");
+            assert!(nome.to_ascii_lowercase().contains("conferir"), "{nome}");
+            assert!(!nome.to_lowercase().contains("perfil"), "{nome}");
+            assert_eq!(MotivoAConferir::da_etiqueta(nome), Some(m));
+        }
+        assert_eq!(ETIQUETA_VEIO_DO_REVIT, "Veio do Revit");
+        let origem = ETIQUETA_VEIO_DO_REVIT.to_lowercase();
+        for palavra in ["conferir", "perfil", "duvida", "dúvida"] {
+            assert!(!origem.contains(palavra));
+        }
+        for outro in [
+            ETIQUETA_VEIO_DO_REVIT,
+            "A CONFERIR: motivo novo",
+            "conferir",
+            "",
+        ] {
+            assert_eq!(MotivoAConferir::da_etiqueta(outro), None);
         }
     }
 

@@ -1,0 +1,222 @@
+// Diálogo "Completar com o catálogo": o móvel desenhado no iPad chega com chapas provisórias e sem
+// ferragem de montagem; aqui a pessoa escolhe o que falta, com as mesmas opções do "Inserir móvel".
+// A regra e a conta moram no pacote `editor` (`completar.rs`); a ligação com a janela, em
+// `completar_ui.rs`.
+
+import { Paleta, Botao, Dialogo } from "estilo.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Seta } from "inserir.slint";
+
+export struct LinhaCompletarUi {
+    rotulo: string,
+    valor: string,
+    pode-trocar: bool,
+    // Campo que já tem material ou ferragem no móvel: não troca, e mostra "já escolhido".
+    travado: bool,
+}
+
+export global CompletarUi {
+    in property <bool> aberta: false;
+    in property <string> nome;
+    in property <[LinhaCompletarUi]> linhas;
+    // A caixa de marcar dos outros móveis que também faltam; vazia quando não há outros.
+    in property <string> outros-texto;
+    in property <bool> outros-marcado: false;
+    in property <string> erro;
+    in property <string> aviso-sem-chapas;
+    in property <bool> sem-chapas: false;
+
+    callback ciclar(int, int);
+    callback marcar-outros(bool);
+    callback confirmar();
+    callback cancelar();
+}
+
+// A caixa de marcar do diálogo da prancha (que não é exportada): a mesma aparência.
+component CaixaDeMarcar inherits Rectangle {
+    in property <string> texto;
+    in property <bool> marcada;
+    callback alternou(bool);
+    height: 30px;
+    accessible-role: checkbox;
+    accessible-label: root.texto;
+    accessible-checked: root.marcada;
+    HorizontalLayout {
+        spacing: 10px;
+        padding-left: 4px;
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            border-width: 1.5px;
+            border-color: root.marcada ? Paleta.petroleo : Paleta.borda-forte;
+            background: root.marcada ? Paleta.petroleo : Paleta.papel;
+            Text {
+                visible: root.marcada;
+                text: "✓";
+                color: Paleta.papel;
+                font-size: 12px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.texto;
+            font-size: 14px;
+            color: Paleta.texto;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.alternou(!root.marcada); }
+    }
+}
+
+component LinhaDeCompletar inherits HorizontalLayout {
+    in property <LinhaCompletarUi> linha;
+    in property <int> indice;
+    height: 34px;
+    spacing: 8px;
+    Text {
+        width: 170px;
+        text: root.linha.rotulo;
+        font-family: Paleta.sans;
+        font-size: 14px;
+        color: Paleta.texto-suave;
+        vertical-alignment: center;
+    }
+    if !root.linha.travado: Seta {
+        texto: "‹";
+        habilitada: root.linha.pode-trocar;
+        clicado => { CompletarUi.ciclar(root.indice, -1); }
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+        height: 32px;
+        y: 1px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Paleta.borda;
+        background: Paleta.campo;
+        Text {
+            x: 10px;
+            width: parent.width - 20px;
+            text: root.linha.valor;
+            font-family: Paleta.mono;
+            font-size: 13px;
+            color: root.linha.travado ? Paleta.texto-suave : Paleta.texto;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    if !root.linha.travado: Seta {
+        texto: "›";
+        habilitada: root.linha.pode-trocar;
+        clicado => { CompletarUi.ciclar(root.indice, 1); }
+    }
+    if root.linha.travado: Text {
+        width: 80px;
+        text: "já escolhido";
+        font-family: Paleta.sans;
+        font-size: 11px;
+        color: Paleta.rotulo;
+        vertical-alignment: center;
+    }
+}
+
+export component TelaCompletar inherits Dialogo {
+    largura: 660px;
+    altura: 640px;
+    esc := FocusScope {
+        height: root.altura-util;
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                CompletarUi.cancelar();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            spacing: 10px;
+            Text {
+                text: "Completar com o catálogo";
+                font-family: Paleta.titulo;
+                font-size: 22px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+            }
+            Text {
+                text: "Escolha o que falta no móvel “" + CompletarUi.nome + "”. O que ele já tem fica como está, e as medidas da caixa não mudam.";
+                font-family: Paleta.sans;
+                font-size: 13px;
+                color: Paleta.texto-suave;
+                wrap: word-wrap;
+            }
+            // As nove linhas rolam dentro do cartão; a caixa de marcar, o erro e os botões ficam à vista.
+            ScrollView {
+                vertical-stretch: 1;
+                min-height: 90px;
+                horizontal-scrollbar-policy: always-off;
+                VerticalLayout {
+                    width: parent.width;
+                    padding-right: 12px;
+                    spacing: 2px;
+                    for linha[i] in CompletarUi.linhas: LinhaDeCompletar {
+                        linha: linha;
+                        indice: i;
+                    }
+                }
+            }
+            if CompletarUi.outros-texto != "": CaixaDeMarcar {
+                texto: CompletarUi.outros-texto;
+                marcada: CompletarUi.outros-marcado;
+                alternou(marcar) => { CompletarUi.marcar-outros(marcar); }
+            }
+            // O erro pode ser longo (uma frase por problema): rola dentro de no máximo 140px, e com uma
+            // linha ocupa só a altura do texto (não estica).
+            if CompletarUi.erro != "": ScrollView {
+                vertical-stretch: 0;
+                height: min(140px, erro-texto.preferred-height);
+                horizontal-scrollbar-policy: always-off;
+                VerticalLayout {
+                    width: parent.width;
+                    padding-right: 12px;
+                    erro-texto := Text {
+                        text: CompletarUi.erro;
+                        font-family: Paleta.sans;
+                        font-size: 13px;
+                        color: #8a2d1c;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            if CompletarUi.erro == "" && CompletarUi.aviso-sem-chapas != "": Text {
+                text: CompletarUi.aviso-sem-chapas;
+                font-family: Paleta.sans;
+                font-size: 13px;
+                color: #8a2d1c;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                height: 44px;
+                Rectangle { horizontal-stretch: 1; }
+                Botao {
+                    texto: "Cancelar";
+                    clicado => { CompletarUi.cancelar(); }
+                }
+                Botao {
+                    texto: "Completar";
+                    ativo: true;
+                    habilitado: !CompletarUi.sem-chapas;
+                    clicado => { CompletarUi.confirmar(); }
+                }
+            }
+        }
+    }
+}

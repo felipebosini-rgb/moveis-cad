@@ -2290,7 +2290,11 @@ impl Sessao {
 
     /// Os limites das medidas da caixa do trecho da receita (as chapas dele, no projeto): `None`
     /// se o trecho não existe ou o material da caixa não está no projeto ou não é chapa.
-    fn limites_da_caixa(&self, receita: &Receita, trecho: usize) -> Option<LimitesDaCaixa> {
+    pub(super) fn limites_da_caixa(
+        &self,
+        receita: &Receita,
+        trecho: usize,
+    ) -> Option<LimitesDaCaixa> {
         let t = receita.trecho(trecho)?;
         let caixa = self.projeto.obter(t.caixa.material_caixa)?;
         let fundo = (receita.padrao.fundo != Fundo::SemFundo)
@@ -2600,7 +2604,7 @@ impl Sessao {
     }
 
     /// Desfaz um registro que acabou de ser aplicado e que não vai para o histórico.
-    fn desfazer_registro(&mut self, registro: &Registro) {
+    pub(super) fn desfazer_registro(&mut self, registro: &Registro) {
         // O registro acabou de ser aplicado a este projeto: o inverso sempre confere.
         let _ = self.projeto.aplicar(&registro.inverso());
     }

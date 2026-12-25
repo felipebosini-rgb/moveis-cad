@@ -670,3 +670,123 @@ fn s14_com_a_trena_com_o_primeiro_ponto_agrupar_nao_muda_nada() {
     );
     assert!(s.desfazer().is_none(), "e não cria passo");
 }
+
+// ----- sentada 3: o que faltava do S1 e do S11 (copiar o grupo girado e escalado)
+
+/// As duas peças, agrupadas e com o grupo inteiro escolhido (12 faces).
+fn grupo_inteiro_escolhido() -> (Sessao, Id<ObjetoLivre>) {
+    let (mut s, id) = sessao_com(&duas_pecas_separadas());
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    clicar(&mut s, id, v(2.3, 0.3, 0.6), ctrl());
+    s.agrupar_escolhidos_livres();
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    s.escolher_o_grupo_todo();
+    assert_eq!(s.escolhidos_livres().len(), 12, "o grupo inteiro escolhido");
+    (s, id)
+}
+
+/// Depois da cópia do grupo: as faces originais estão iguais e há dois grupos de duas peças cada.
+fn conferir_copia_do_grupo(s: &Sessao, id: Id<ObjetoLivre>, antes: &BTreeMap<u32, Vec<DVec3>>) {
+    let depois = faces_em_metros(&modelo_do(s, id));
+    for (face, pontos) in antes {
+        assert_eq!(
+            depois.get(face),
+            Some(pontos),
+            "a face {face} original ficou igual"
+        );
+    }
+    assert_eq!(
+        pecas_dos_grupos(&modelo_do(s, id)),
+        vec![2, 2],
+        "dois grupos com duas peças cada"
+    );
+}
+
+/// S1 ampliado: desfeito o agrupar, a escolha só tem alvos que existem e não tem grupo; refazer devolve o grupo.
+#[test]
+fn s1_desfazer_e_refazer_o_agrupar_escolha_valida_e_grupo_volta() {
+    let (mut s, id) = sessao_com(&duas_pecas_separadas());
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    clicar(&mut s, id, v(2.3, 0.3, 0.6), ctrl());
+    s.agrupar_escolhidos_livres();
+    assert!(s.desfazer().is_some(), "agrupar é um passo");
+    assert!(!s.escolhidos_livres().is_empty(), "a escolha sobrou");
+    let modelo = modelo_do(&s, id);
+    let md = modelo.modelo();
+    for alvo in s.escolhidos_livres() {
+        let existe = match alvo {
+            AlvoRef::Face(f) => md.faces.contains_key(&f),
+            AlvoRef::Aresta(a) => md.edges.contains_key(&a),
+            AlvoRef::Vertice(p) => md.vertices.contains_key(&p),
+            AlvoRef::Grupo(g) => md.groups.contains_key(&g),
+            AlvoRef::Instancia(_) => false,
+        };
+        assert!(existe, "a escolha tem um alvo que não existe: {alvo:?}");
+    }
+    let painel = s.painel_da_escolha().expect("o modo está aberto");
+    assert!(
+        painel.grupo.is_none(),
+        "desfeito o grupo, a escolha não tem grupo"
+    );
+    assert!(s.refazer().is_some(), "refazer existe");
+    assert_eq!(
+        pecas_dos_grupos(&modelo_do(&s, id)),
+        vec![2],
+        "refazer devolve o grupo com as 2 peças"
+    );
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    conferir_painel(
+        &s,
+        Some(("Grupo: 2 peças", true)),
+        true,
+        "depois de refazer, uma face do grupo",
+    );
+}
+
+/// S11a: girar o grupo inteiro 90° com a cópia ligada: dois grupos de duas peças e o original igual.
+#[test]
+fn s11a_girar_o_grupo_todo_com_copia_faz_dois_grupos_e_o_original_fica_igual() {
+    let (mut s, id) = grupo_inteiro_escolhido();
+    let antes = faces_em_metros(&modelo_do(&s, id));
+    s.definir_ferramenta(Ferramenta::Girar);
+    s.alternar_copia_livre();
+    clicar_na_ferramenta(&mut s, id, v(0.0, 0.0, 0.0));
+    s.alternar_trava_na_edicao(EixoMundo::Z);
+    clicar_na_ferramenta(&mut s, id, v(0.6, 0.0, 0.0));
+    digitar(&mut s, "90");
+    s.enter_do_rodape();
+    assert!(
+        s.status().contains("Copiado com giro de 90°."),
+        "{}",
+        s.status()
+    );
+    assert!(!s.copia_ligada(), "a cópia ficou ligada");
+    conferir_copia_do_grupo(&s, id, &antes);
+}
+
+/// S11b: escalar o grupo inteiro por 2 com a cópia ligada: dois grupos de duas peças e o original igual.
+#[test]
+fn s11b_escalar_o_grupo_todo_com_copia_faz_dois_grupos_e_o_original_fica_igual() {
+    let (mut s, id) = grupo_inteiro_escolhido();
+    let antes = faces_em_metros(&modelo_do(&s, id));
+    s.definir_ferramenta(Ferramenta::Escala);
+    s.alternar_copia_livre();
+    clicar_na_ferramenta(&mut s, id, v(-0.4, 0.0, 0.0));
+    clicar_na_ferramenta(&mut s, id, v(0.0, 0.0, 0.0));
+    digitar(&mut s, "2");
+    s.enter_do_rodape();
+    assert!(
+        s.status().contains("Copiado com escala de 2."),
+        "{}",
+        s.status()
+    );
+    assert!(!s.copia_ligada(), "a cópia ficou ligada");
+    conferir_copia_do_grupo(&s, id, &antes);
+}
+
+/// Clica no ponto `p` com a ferramenta que já está ativa (Girar, Escala), sem trocar para Selecionar como `clicar`.
+fn clicar_na_ferramenta(s: &mut Sessao, id: Id<ObjetoLivre>, p: DVec3) {
+    let q = pixel_do_ponto(s, id, p);
+    s.fita_mover(q.0, q.1);
+    s.clicar_em(0, q.0, q.1, Modificadores::default());
+}

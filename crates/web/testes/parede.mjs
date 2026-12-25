@@ -50,6 +50,10 @@
 //      (41c); recusas: risco reto, contorno de 30 mm e de 2 mm, medida digitada (41d); "Marcar ponto", Esc e "Voltar para a
 //      planta" (41e); o layout nas três telas (41f); traço interrompido (41g); mão apoiada e prévia aberta (41h); a barra
 //      numa linha e a folha sem pular (41i). Capturas parede-41-previa.png e parede-41-criado.png;
+//  42 a 42e (M3a-2): risco reto dentro de um móvel põe divisória (em pé) ou prateleira (deitada), com a frase na faixa:
+//      a divisória e a prateleira no balcão, com o desfazer e o refazer (42); recusas com "Móvel novo" aberto, diagonal e
+//      lateral (42b); a faixa ao ligar e o layout nas duas orientações (42c); o dedo (42d); a câmera ampliada, a recusa
+//      dentro do painel da porta em 820 x 1180 e o "Ver do outro lado" tirando a faixa (42e). Captura parede-42-pecas.png;
 //  os blocos 3, 14 e 28 também rodam "(com movimento)", com o mesmo corpo (a passagem anima de verdade);
 //  por último: nenhum erro no console.
 // Capturas nos blocos 1, 2, 7, 8, 13, 14, 16, 18, 20, 21, 23, 30, 30b, 37 (ponto-grade-*, ponto-novo-*) e 39
@@ -377,8 +381,8 @@ function ferramenta(pagina, nome) {
   return pagina.getByRole('radio', { name: nome, exact: true });
 }
 
-async function salaComDivisoria(pagina, { divisoria = true } = {}) {
-  await tracar(pagina, RETANGULO);
+async function salaComDivisoria(pagina, { divisoria = true, tipo = 'pen' } = {}) {
+  await tracar(pagina, RETANGULO, { tipo });
   if (divisoria) await tracar(pagina, DIVISORIA, { id: 2 });
   await ajustar(pagina);
   await pagina.waitForSelector('g.cotas g.cota', { timeout: 10_000 });
@@ -1893,8 +1897,8 @@ async function contadorDaVista(pagina) {
 }
 
 // Sala de 4 x 3 m sem divisória e a vista da parede de baixo aberta por dentro; com `travada`, a largura confirmada.
-async function abrirSalaDeBaixo(pagina, { travada = false } = {}) {
-  await salaComDivisoria(pagina, { divisoria: false });
+async function abrirSalaDeBaixo(pagina, { travada = false, tipo = 'pen' } = {}) {
+  await salaComDivisoria(pagina, { divisoria: false, tipo });
   if (travada) await travarLargura(pagina);
   await abrirVistaEm(pagina, ...POR_DENTRO_DA_PAREDE_DE_BAIXO);
   await pagina.waitForTimeout(300);
@@ -3302,12 +3306,12 @@ const previaMudou = (antes, depois) =>
   (antes.recusada !== depois.recusada ||
     ['x', 'y', 'width', 'height'].some((k) => Math.abs(antes.caixa[k] - depois.caixa[k]) > 1));
 
-// O "Desfazer" da barra da vista: o texto e se está desligado.
+// O "Desfazer" da barra da vista: o texto, se está desligado e o aria-label (o nome do passo que ele desfaz).
 const estadoDoDesfazerDaVista = (pagina) =>
   pagina.$$eval('section.vista-parede button', (els) =>
     els
       .filter((b) => /^Desfazer/.test(b.textContent.trim()))
-      .map((b) => ({ texto: b.textContent.trim(), desabilitado: b.disabled })),
+      .map((b) => ({ texto: b.textContent.trim(), desabilitado: b.disabled, rotulo: b.getAttribute('aria-label') })),
   );
 
 // As formas da imagem da parede na vista (`data-formas`), ou 0 se a parede não tem imagem.
@@ -3327,7 +3331,8 @@ const moveisDoProjeto = (projeto) => Object.values(projeto.moveis ?? {});
 const tintasComPontos = (pagina) =>
   pagina.$$eval('svg.vista-da-parede polyline.tinta', (els) => els.filter((e) => (e.getAttribute('points') ?? '').trim() !== '').length);
 
-const RETO = 'Esse risco é reto. Contorne o lugar do móvel num traço só.';
+// O risco reto fora de móvel: a frase do motor (a mesma do pedido do desenho dentro de móvel).
+const RISCO_FORA = 'Contorne o lugar do móvel num traço só. Um risco reto põe divisória ou prateleira dentro de um móvel.';
 // O contorno do balcão sem tremor: a prévia tem de sair exata (800 x 870 mm, do piso a 870 mm de altura).
 // Conta: o navegador entrega a posição do ponteiro em pixel inteiro, cortando a fração (`client_x` é inteiro),
 // e neste zoom 1 px são 6,9 mm. A leitura fica de 0 a 6,9 mm à esquerda do riscado e de 0 a 6,9 mm acima. Por
@@ -3573,7 +3578,7 @@ await bloco('41d recusas: risco reto, contorno de 30 mm e de 2 mm, medida digita
   await salaComAbertura(pagina, 'Porta', 0);
   await ligarDesenho(pagina);
 
-  // Um contorno cancelado tira a faixa do pedido; depois, o risco reto põe a faixa dele (RETO).
+  // Um contorno cancelado tira a faixa do pedido; depois, o risco reto fora de móvel põe a faixa dele (RISCO_FORA).
   await riscarNaVista(pagina, CONTORNO_DIREITA);
   await esperarPainel(pagina);
   await botaoDoPainel(pagina, 'Cancelar').click();
@@ -3581,7 +3586,7 @@ await bloco('41d recusas: risco reto, contorno de 30 mm e de 2 mm, medida digita
   confere(!(await textoDaFaixa(pagina)).includes(CONTORNE), '41d. sem a faixa do pedido, antes do risco reto');
   await riscarNaVista(pagina, RETA);
   await pagina.waitForTimeout(300);
-  confere((await textoDaFaixa(pagina)).includes(RETO), `41d. risco reto dá a faixa "${RETO}"`);
+  confere((await textoDaFaixa(pagina)).includes(RISCO_FORA), `41d. risco reto dá a faixa "${RISCO_FORA}"`);
   confere((await painelDaVista(pagina).count()) === 0, '41d. risco reto não abre painel');
 
   // Contorno de 30 mm: a vista amplia até 30 mm terem 12 px ou mais; o painel mostra a frase do limite, a prévia sai
@@ -3599,6 +3604,17 @@ await bloco('41d recusas: risco reto, contorno de 30 mm e de 2 mm, medida digita
     '41d. a prévia do contorno de 30 mm sai "recusada"',
   );
   confere((await botaoDoPainel(pagina, 'Criar').count()) === 0, '41d. com recusa, não há "Criar"');
+  // Com o "Móvel novo" aberto e recusado, um risco reto não some calado: a recusa dele ("Crie ou cancele o móvel novo
+  // primeiro.", `PRIMEIRO_O_NOVO` no código) entra no painel, junto da frase do limite, e o painel segue aberto.
+  await riscarNaVista(pagina, RETA);
+  await pagina.waitForTimeout(300);
+  const textoRecusado = await textoDoPainel(pagina);
+  const frasePrimeiro = 'Crie ou cancele o móvel novo primeiro.';
+  confere(
+    textoRecusado.includes(erro.trim()) && textoRecusado.includes(frasePrimeiro),
+    `41d. "Móvel novo" recusado, com risco reto: o painel tem a frase do limite e "${frasePrimeiro}" (${textoRecusado.replace(/\s+/g, ' ').trim().slice(0, 240)})`,
+  );
+  confere((await painelDaVista(pagina).count()) === 1, '41d. "Móvel novo" recusado, com risco reto: o painel segue aberto');
   await botaoDoPainel(pagina, 'Cancelar').click();
   await painelSumiu(pagina);
 
@@ -3964,6 +3980,343 @@ await bloco('41i a barra não pula: "Salvar" e "Salvar alterações" na mesma li
   await caso('sala 820 x 1180', { tamanho: P, divisoria: false, contorno: CONTORNO_AEREO, nome: 'Aéreo' });
   await caso('divisória 1180 x 820', { tamanho: L, divisoria: true, contorno: CONTORNO_BALCAO, nome: 'Balcão' });
   await caso('divisória 820 x 1180', { tamanho: P, divisoria: true, contorno: CONTORNO_BALCAO, nome: 'Balcão' });
+});
+
+// ---- Blocos 42 a 42d (M3a-2): risco reto dentro de um móvel põe divisória (em pé) ou prateleira (deitada), na tela. ----
+const PRIMEIRO_O_NOVO = 'Crie ou cancele o móvel novo primeiro.';
+// Divisória em pé no balcão (risco em x 900, de z 250 a 750) e prateleira deitada no vão da esquerda (risco em z 453,5,
+// de x 560 a 840).
+// Conta da divisória: o risco em x 900 lê entre 893,1 e 900 (o ponteiro é px inteiro, e cada px são 6,9 mm neste zoom).
+// Menos 518 da lateral e 9 de meia chapa dá de 366 a 373, e arredonda para 370 (vão de 10 mm). A divisória fica em
+// x 888 a 906 (518 + 370; largura 18).
+// Conta da prateleira: o risco em z 453,5 lê entre 453,5 e 460,4. O vão começa em 118 (100 dos pés + 18 da base).
+// Menos 9 de meia chapa dá de 326,5 a 333,4, e arredonda para 330.
+const RISCO_DIVISORIA = [[900, 250], [900, 750]];
+const RISCO_PRATELEIRA = [[560, 453.5], [840, 453.5]];
+const FRASE_DIVISORIA = 'Divisória com 370 mm livres à esquerda. Desfazer volta atrás.';
+const FRASE_PRATELEIRA = 'Prateleira com 330 mm livres embaixo. Desfazer volta atrás.';
+// Diagonal a 45 graus: nem em pé nem deitada (a frase do motor é a da recusa).
+const RISCO_DIAGONAL = [[700, 200], [900, 400]];
+// Risco em pé a 10 mm da lateral do balcão (x 510; a lateral vai de 500 a 518): nenhum vão livre ali.
+const RISCO_NA_LATERAL = [[510, 250], [510, 750]];
+const RE_DIVISORIA = /^Divisória com \d+(,\d)? mm livres à esquerda\. Desfazer volta atrás\.$/;
+
+// O balcão exato (500 a 1300 mm, 0 a 870) criado com o desenho ligado.
+async function criarBalcaoExato(pagina, tipo = 'pen') {
+  await riscarNaVista(pagina, CONTORNO_BALCAO_EXATO, { tremor: false, tipo });
+  await esperarPainel(pagina);
+  await botaoDoPainel(pagina, 'Criar').click();
+  await esperarTexto(pagina, 'Balcão criado.', 10_000).catch(() => {});
+}
+
+// A receita do primeiro móvel do projeto exportado, como texto (para conferir se tem vão dividido e prateleira fixa).
+async function receitaDoMovel(pagina) {
+  return JSON.stringify(moveisDoProjeto(await exportarProjeto(pagina))[0]?.receita ?? {});
+}
+const temVaoDividido = (receita) => receita.includes('"partes"');
+const temPrateleiraFixa = (receita) => /prateleira_?fixa/i.test(receita);
+
+// As peças desenhadas por cima do móvel (`rect.peca-do-movel`). A imagem da parede não entra na conta: com as portas
+// fechadas, a divisória e a prateleira não aparecem nela, e isso está certo. A vista refaz as peças quando o projeto
+// muda, então a espera é pelo número.
+const contarPecas = (pagina) => pagina.locator('svg.vista-da-parede rect.peca-do-movel').count();
+async function esperarPecas(pagina, n) {
+  await pagina
+    .waitForFunction((n) => document.querySelectorAll('svg.vista-da-parede rect.peca-do-movel').length === n, n, { timeout: 10_000 })
+    .catch(() => {});
+}
+
+// A primeira peça desenhada cai em x0 e x1 (mm), com 1 px de folga (as bordas vêm de `naVistaExata`).
+async function conferirRetanguloDaPeca(pagina, x0, x1, rotulo) {
+  const caixa = await pagina.locator('svg.vista-da-parede rect.peca-do-movel').first().boundingBox();
+  const [esquerda] = await naVistaExata(pagina, x0, 500);
+  const [direita] = await naVistaExata(pagina, x1, 500);
+  confere(
+    caixa !== null && Math.abs(caixa.x - esquerda) <= 1 && Math.abs(caixa.x + caixa.width - direita) <= 1,
+    `42. o retângulo da ${rotulo} está em x ${x0} a ${x1} mm (${caixa ? `${caixa.x} a ${caixa.x + caixa.width} px` : 'sem retângulo'}; ${esquerda} a ${direita} px)`,
+  );
+}
+
+await bloco('42 divisória e prateleira no balcão', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Desenhar movel pecas');
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  await ligarDesenho(pagina);
+  await criarBalcaoExato(pagina);
+  confere((await textoDaFaixa(pagina)).includes('Balcão criado.'), '42. o balcão exato sai "Balcão criado."');
+  confere((await contarPecas(pagina)) === 0, '42. com só o balcão, nenhuma peça à vista');
+
+  await riscarNaVista(pagina, RISCO_DIVISORIA, { tremor: false });
+  await esperarTexto(pagina, 'Divisória com', 10_000).catch(() => {});
+  const faixaDivisoria = (await textoDaFaixa(pagina)).trim();
+  confere(faixaDivisoria === FRASE_DIVISORIA, `42. a divisória diz exatamente "${FRASE_DIVISORIA}" (${faixaDivisoria})`);
+  confere((await painelDaVista(pagina).count()) === 0, '42. a divisória não abre painel');
+  confere(await desenhoLigado(pagina), '42. o desenho segue ligado depois da divisória');
+  await esperarPecas(pagina, 1);
+  confere((await contarPecas(pagina)) === 1, '42. depois da divisória, 1 peça à vista');
+  await conferirRetanguloDaPeca(pagina, 888, 906, 'divisória');
+
+  // A prateleira: a faixa diz 330 (a conta está nos comentários acima).
+  await riscarNaVista(pagina, RISCO_PRATELEIRA, { tremor: false });
+  await esperarTexto(pagina, 'Prateleira com', 10_000).catch(() => {});
+  const faixaPrateleira = (await textoDaFaixa(pagina)).trim();
+  confere(faixaPrateleira === FRASE_PRATELEIRA, `42. a prateleira diz exatamente "${FRASE_PRATELEIRA}" (${faixaPrateleira})`);
+  await esperarPecas(pagina, 2);
+  confere((await contarPecas(pagina)) === 2, '42. depois da prateleira, 2 peças à vista');
+  await pagina.waitForTimeout(300);
+  await pagina.screenshot({ path: join(CAPTURAS, 'parede-42-pecas.png') });
+
+  const receita = await receitaDoMovel(pagina);
+  confere(
+    moveisDoProjeto(await exportarProjeto(pagina)).length === 1 && temVaoDividido(receita) && temPrateleiraFixa(receita),
+    '42. o projeto exportado tem 1 móvel com vão dividido e prateleira fixa',
+  );
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await esperarPecas(pagina, 1);
+  // Depois do primeiro "Desfazer", 1 peça (a divisória) à vista; a imagem não muda, e isso está certo.
+  confere((await contarPecas(pagina)) === 1, '42. "Desfazer" uma vez: 1 peça à vista');
+  // (a) Logo depois desse "Desfazer", a faixa não traz mais a frase da prateleira (antes de qualquer exportação, que
+  // troca de tela).
+  confere(
+    !(await textoDaFaixa(pagina)).includes('Prateleira com'),
+    '42. logo depois do "Desfazer" da prateleira, a faixa não diz mais "Prateleira com"',
+  );
+  // (b) Refazer: com o desenho ligado, a diagonal recusada põe a frase na faixa; "Refazer" tira a frase e volta a
+  // prateleira (2 peças). Depois, "Desfazer" de novo, e o bloco segue como estava.
+  // A exportação foi à Planta e voltou: o desenho ligado é da vista, então volta desligado (certo). Liga de novo.
+  if (!(await desenhoLigado(pagina))) await ligarDesenho(pagina);
+  await riscarNaVista(pagina, RISCO_DIAGONAL, { tremor: false });
+  await pagina.waitForTimeout(300);
+  confere(
+    (await textoDaFaixa(pagina)).includes('Risque mais em pé ou mais deitado.'),
+    '42. (b) a diagonal, com o desenho ligado, põe "Risque mais em pé ou mais deitado." na faixa',
+  );
+  await botaoDaVista(pagina, /^Refazer/).click();
+  await esperarPecas(pagina, 2);
+  confere(
+    !(await textoDaFaixa(pagina)).includes('Risque mais em pé ou mais deitado.'),
+    '42. (b) "Refazer" tira a frase da diagonal da faixa',
+  );
+  confere((await contarPecas(pagina)) === 2, '42. (b) "Refazer" volta a prateleira: 2 peças à vista');
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await esperarPecas(pagina, 1);
+  const depois1 = await receitaDoMovel(pagina);
+  confere(temVaoDividido(depois1) && !temPrateleiraFixa(depois1), '42. "Desfazer" uma vez tira só a prateleira');
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await esperarPecas(pagina, 0);
+  confere((await contarPecas(pagina)) === 0, '42. outro "Desfazer": nenhuma peça à vista');
+  const depois2 = await exportarProjeto(pagina);
+  confere(!temVaoDividido(await receitaDoMovel(pagina)), '42. outro "Desfazer" tira só a divisória');
+  confere(moveisDoProjeto(depois2).length === 1, '42. o móvel fica depois dos dois "Desfazer"');
+});
+
+await bloco('42b recusas: risco reto com o "Móvel novo" aberto, diagonal e risco na lateral', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Desenhar movel recusas pecas');
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  await ligarDesenho(pagina);
+  await criarBalcaoExato(pagina);
+
+  // Com o "Móvel novo" aberto (um contorno à direita, fora do balcão), o risco reto dentro do balcão é recusado.
+  await riscarNaVista(pagina, CONTORNO_DIREITA);
+  await esperarPainel(pagina);
+  const previaAntes = await previaDoMovel(pagina);
+  confere(previaAntes !== null, '42b. antes da recusa, a prévia do "Móvel novo" está na tela');
+  const desfazerAntes = await estadoDoDesfazerDaVista(pagina);
+  confere(
+    desfazerAntes.length === 1 && (desfazerAntes[0].rotulo ?? '').trim() !== '',
+    `42b. o "Desfazer" tem nome (aria-label) antes da recusa (${JSON.stringify(desfazerAntes)})`,
+  );
+  await riscarNaVista(pagina, RISCO_DIVISORIA, { tremor: false });
+  await pagina.waitForTimeout(300);
+  confere((await textoDoPainel(pagina)).includes(PRIMEIRO_O_NOVO), `42b. com "Móvel novo" aberto, o painel diz "${PRIMEIRO_O_NOVO}"`);
+  const previaDepois = await previaDoMovel(pagina);
+  confere(previaDepois !== null, '42b. depois da recusa, a prévia do "Móvel novo" continua na tela');
+  confere(!previaMudou(previaAntes, previaDepois), '42b. a prévia do "Móvel novo" fica igual');
+  const desfazerDepois = await estadoDoDesfazerDaVista(pagina);
+  confere(
+    desfazerDepois[0]?.rotulo === desfazerAntes[0]?.rotulo,
+    `42b. o aria-label do "Desfazer" não muda com a recusa ("${desfazerAntes[0]?.rotulo}" -> "${desfazerDepois[0]?.rotulo}")`,
+  );
+  confere(
+    JSON.stringify(desfazerDepois) === JSON.stringify(desfazerAntes),
+    '42b. o "Desfazer" não muda com a recusa',
+  );
+  confere((await contarPecas(pagina)) === 0, '42b. a recusa do "Móvel novo" não põe peça à vista');
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await painelSumiu(pagina);
+
+  // Diagonal: nem em pé nem deitada.
+  await riscarNaVista(pagina, RISCO_DIAGONAL, { tremor: false });
+  await pagina.waitForTimeout(300);
+  confere(
+    (await textoDaFaixa(pagina)).includes('Risque mais em pé ou mais deitado.'),
+    '42b. a diagonal a 45 graus dá "Risque mais em pé ou mais deitado."',
+  );
+  confere((await contarPecas(pagina)) === 0, '42b. a diagonal não põe peça à vista');
+
+  // Risco na lateral do balcão: a frase do motor aparece (a de `MSG_VAO`, exata), e o projeto exportado é igual ao de antes.
+  // Exportar vai à planta e volta, e isso desliga o desenho: por isso o desenho volta a ligar depois da leitura.
+  // O projeto inteiro é comparado, sem tirar campo nenhum: o `meta` tem os contadores de móvel e de ambiente, e a recusa
+  // não deve mexer neles.
+  const projetoAntes = JSON.stringify(await exportarProjeto(pagina));
+  if (!(await desenhoLigado(pagina))) await ligarDesenho(pagina);
+  await riscarNaVista(pagina, RISCO_NA_LATERAL, { tremor: false });
+  await pagina.waitForTimeout(300);
+  const faixaLateral = (await textoDaFaixa(pagina)).trim();
+  confere(
+    faixaLateral === 'Risque dentro de um vão livre do móvel.',
+    `42b. o risco na lateral dá exatamente a frase do motor "Risque dentro de um vão livre do móvel." (${faixaLateral})`,
+  );
+  confere(
+    JSON.stringify(await exportarProjeto(pagina)) === projetoAntes,
+    '42b. o projeto exportado inteiro é igual ao de antes do risco na lateral',
+  );
+});
+
+await bloco('42c a faixa ao ligar: sem móvel, o contorno; com um balcão, o texto longo; o layout não muda', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Desenhar movel faixa pecas');
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  await ligarDesenho(pagina);
+  confere((await textoDaFaixa(pagina)).trim() === CONTORNE, `42c. sem móvel, ligar põe exatamente "${CONTORNE}"`);
+  await criarBalcaoExato(pagina);
+  await desligarDesenho(pagina);
+  const faixaDesligada = await textoDaFaixa(pagina);
+  confere(
+    !faixaDesligada.includes(CONTORNE) && !faixaDesligada.includes(RISCO_FORA),
+    '42c. desligar tira a faixa do pedido',
+  );
+  await ligarDesenho(pagina);
+  confere((await textoDaFaixa(pagina)).trim() === RISCO_FORA, `42c. com um balcão na parede, ligar põe exatamente "${RISCO_FORA}"`);
+
+  // Layout: a folha tem a mesma altura com a frase longa e sem ela, e nenhum botão da barra fica sob a faixa.
+  for (const tamanho of [{ width: 1180, height: 820 }, { width: 820, height: 1180 }]) {
+    const rotulo = `${tamanho.width} x ${tamanho.height}`;
+    await pagina.setViewportSize(tamanho);
+    await pagina.waitForTimeout(300);
+    const alturaDaFolha = () => pagina.evaluate(() => document.querySelector('.folha-caixa').getBoundingClientRect().height);
+    const comFraseLonga = await alturaDaFolha();
+    const cobertos = await pagina.evaluate(() => {
+      const faixa = document.querySelector('.faixas-folha')?.getBoundingClientRect();
+      if (!faixa) return -1;
+      return [...document.querySelectorAll('section.vista-parede button')].filter((b) => {
+        const r = b.getBoundingClientRect();
+        return r.height > 0 && r.left < faixa.right && r.right > faixa.left && r.top < faixa.bottom && r.bottom > faixa.top;
+      }).length;
+    });
+    confere(cobertos === 0, `42c. ${rotulo}: nenhum botão da barra fica sob a faixa (${cobertos})`);
+    confere((await textoDaFaixa(pagina)).includes(RISCO_FORA), `42c. ${rotulo}: com o desenho ligado, a faixa tem "${RISCO_FORA}" à vista`);
+    await desligarDesenho(pagina);
+    confere(!(await textoDaFaixa(pagina)).includes(RISCO_FORA), `42c. ${rotulo}: ao desligar, a faixa tira "${RISCO_FORA}"`);
+    const semFrase = await alturaDaFolha();
+    confere(Math.abs(comFraseLonga - semFrase) <= 0.5, `42c. ${rotulo}: a folha tem a mesma altura com a frase longa (${comFraseLonga}) e sem ela (${semFrase})`);
+    await ligarDesenho(pagina);
+  }
+});
+
+await bloco('42d dedo: com o desenho ligado e sem caneta vista, o dedo risca a divisória do mesmo jeito', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Desenhar movel dedo pecas');
+  // A sala é desenhada com o mouse, como o 41c faz: nenhuma caneta é vista, e "Desenhar com o dedo" segue ligado.
+  await abrirSalaDeBaixo(pagina, { travada: true, tipo: 'mouse' });
+  await ligarDesenho(pagina);
+  await criarBalcaoExato(pagina, 'touch');
+  await riscarNaVista(pagina, RISCO_DIVISORIA, { tremor: false, tipo: 'touch' });
+  await esperarTexto(pagina, 'Divisória com', 10_000).catch(() => {});
+  confere(RE_DIVISORIA.test((await textoDaFaixa(pagina)).trim()), '42d. o dedo põe a divisória e a faixa diz a medida');
+  confere((await painelDaVista(pagina).count()) === 0, '42d. o dedo não abre painel');
+  confere(temVaoDividido(await receitaDoMovel(pagina)), '42d. o projeto tem o vão dividido feito pelo dedo');
+});
+
+// 42e: a câmera ampliada, a recusa dentro do painel da porta em 820 x 1180, e o "Ver do outro lado" tirando a faixa.
+await bloco('42e câmera ampliada, recusa dentro do painel e outro lado', async (contexto, erros) => {
+  // (a) Sala de baixo travada, desenho ligado, balcão exato e divisória exata. A vista amplia pela pinça (como no 41d):
+  // o retângulo da divisória segue em x 888 a 906 mm, a 1 px (`naVistaExata`, por `conferirRetanguloDaPeca`).
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Desenhar movel ampliada pecas');
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  await ligarDesenho(pagina);
+  await criarBalcaoExato(pagina);
+  await riscarNaVista(pagina, RISCO_DIVISORIA, { tremor: false });
+  await esperarPecas(pagina, 1);
+  confere((await contarPecas(pagina)) === 1, '42e. (a) a divisória está à vista antes de ampliar');
+  const escalaAntes = escalaDe(await transformacaoDaVista(pagina));
+  // A divisória tem 18 mm: a vista amplia até ela ter 40 px ou mais (no máximo 6 pinças, como no 41d).
+  for (let i = 0; i < 6 && 18 * escalaDe(await transformacaoDaVista(pagina)) < 40; i++) {
+    await pincaNaVista(pagina);
+    await pagina.waitForTimeout(200);
+  }
+  const escalaDepois = escalaDe(await transformacaoDaVista(pagina));
+  confere(escalaDepois > escalaAntes, `42e. (a) a pinça amplia a vista (${escalaAntes} para ${escalaDepois} px por mm)`);
+  await conferirRetanguloDaPeca(pagina, 888, 906, 'divisória ampliada');
+
+  // (b) Em 820 x 1180, sala com porta (a porta fica em x 2000 a 2900 mm) e um balcão exato que não toca a porta. Desligado
+  // o desenho, um toque do dedo na porta abre o painel, sem digitar nada; depois, ligar o desenho. Se o desenho fecha o
+  // painel, o dedo toca a porta de novo (a caneta já foi vista, no balcão). Se nem assim o painel e o desenho ficam
+  // juntos, usa-se o "Móvel novo" aberto, que tem a mesma recusa dentro do painel.
+  const porta = await paginaNova(contexto, erros);
+  await novoProjeto(porta, 'Desenhar movel painel recusa pecas');
+  await porta.setViewportSize({ width: 820, height: 1180 });
+  await porta.waitForTimeout(300);
+  await salaComAbertura(porta, 'Porta', 0);
+  await ligarDesenho(porta);
+  await criarBalcaoExato(porta);
+  confere((await textoDaFaixa(porta)).includes('Balcão criado.'), '42e. (b) o balcão exato sai "Balcão criado." em 820 x 1180');
+  const abertoComPorta = async () =>
+    (await painelDaVista(porta).count()) === 1 &&
+    (await porta.locator('section[aria-label="Porta na parede"]').count()) === 1;
+  await desligarDesenho(porta);
+  await tocarCorpoDaAbertura(porta);
+  await porta.waitForTimeout(400);
+  const abriuSemDesenho = await abertoComPorta();
+  await ligarDesenho(porta);
+  await porta.waitForTimeout(400);
+  let caminho = 'C (Móvel novo aberto)';
+  if (abriuSemDesenho && (await abertoComPorta())) {
+    caminho = 'A (painel da porta com o desenho ligado)';
+  } else {
+    await tocarCorpoDaAbertura(porta);
+    await porta.waitForTimeout(400);
+    if (await abertoComPorta()) {
+      caminho = 'B (dedo na porta depois da caneta)';
+    } else {
+      await riscarNaVista(porta, CONTORNO_DIREITA);
+      await esperarPainel(porta);
+    }
+  }
+  console.log(`  42e. (b) caminho: ${caminho}`);
+  await riscarNaVista(porta, RISCO_DIAGONAL, { tremor: false });
+  await porta.waitForTimeout(300);
+  confere(
+    (await textoDoPainel(porta)).includes('Risque mais em pé ou mais deitado.'),
+    `42e. (b, ${caminho}) a diagonal dentro do balcão mostra, dentro do painel, "Risque mais em pé ou mais deitado."`,
+  );
+  confere((await painelDaVista(porta).count()) === 1, `42e. (b, ${caminho}) o painel continua aberto depois da diagonal`);
+  if (caminho !== 'C (Móvel novo aberto)') {
+    confere(await abertoComPorta(), `42e. (b, ${caminho}) o painel continua sendo o da porta`);
+  }
+
+  // (c) Numa parede com outro lado (a divisória, como no 41g): com a faixa da diagonal à vista, "Ver do outro lado" a tira.
+  const outro = await paginaNova(contexto, erros);
+  await novoProjeto(outro, 'Desenhar movel outro lado pecas');
+  await salaComDivisoria(outro, { divisoria: true });
+  await abrirVistaEm(outro, -40, -900);
+  await ligarDesenho(outro);
+  await criarBalcaoExato(outro);
+  await riscarNaVista(outro, RISCO_DIAGONAL, { tremor: false });
+  await outro.waitForTimeout(300);
+  confere(
+    (await textoDaFaixa(outro)).includes('Risque mais em pé ou mais deitado.'),
+    '42e. (c) a diagonal põe a frase na faixa, antes de "Ver do outro lado"',
+  );
+  await outro.getByRole('button', { name: 'Ver do outro lado', exact: true }).click();
+  await doisQuadros(outro);
+  await outro.waitForTimeout(300);
+  confere(
+    !(await textoDaFaixa(outro)).includes('Risque mais em pé ou mais deitado.'),
+    '42e. (c) "Ver do outro lado" tira a frase da diagonal da faixa',
+  );
 });
 
 await navegador.close();

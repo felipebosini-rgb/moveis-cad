@@ -27,7 +27,9 @@ const MSG_CURTO: &str = "O risco ficou curto demais. Risque de novo.";
 /// Frase do traço que não é nem bem em pé nem bem deitado (menos de 2 para 1).
 const MSG_PE_OU_DEITADO: &str = "Risque mais em pé ou mais deitado.";
 /// Frase do traço cujo meio não cai em móvel nenhum da parede.
-const MSG_DENTRO: &str = "Contorne o lugar do móvel num traço só. Um risco reto põe divisória ou prateleira dentro de um móvel.";
+pub const MSG_DENTRO: &str = "Contorne o lugar do móvel num traço só. Um risco reto põe divisória ou prateleira dentro de um móvel.";
+/// Frase da prateleira fixa num vão que tem prateleiras reguláveis: quem mexe nelas é o Windows.
+const MSG_REGULAVEIS: &str = "Este vão tem prateleiras reguláveis. Mude no Axiordos do Windows.";
 /// Frase do traço cujo meio cai numa chapa, nos pés ou fora de um vão livre.
 const MSG_VAO: &str = "Risque dentro de um vão livre do móvel.";
 /// Frase do móvel que não é simples (ou sem receita de um trecho): a tela do Windows cuida dele.
@@ -98,6 +100,29 @@ pub fn pecas_do_movel(
         return Ok(Vec::new());
     };
     pecas_na_receita(projeto, &receita, &m)
+}
+
+/// Um móvel da face com as suas divisórias e prateleiras fixas (ver `pecas_do_movel`). Móvel que não é simples, ou
+/// com erro de geometria, tem `pecas` vazia.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PecasNaFace {
+    pub movel: MovelDaFace,
+    pub pecas: Vec<PecaDoMovel>,
+}
+
+/// As peças de todos os móveis da face, na ordem de `moveis_da_face`. A face é refeita do projeto uma vez, e a
+/// lista de móveis (`vistos`) sai uma vez: a vista da parede não refaz nada a cada móvel.
+pub fn pecas_da_face(projeto: &Projeto, face: &Face) -> Result<Vec<PecasNaFace>, String> {
+    let face = refazer(projeto, face)?;
+    Ok(vistos(projeto, &face)?
+        .into_iter()
+        .map(|v| {
+            let pecas = receita_de_simples(projeto, v.m.movel)
+                .and_then(|receita| pecas_na_receita(projeto, &receita, &v.m).ok())
+                .unwrap_or_default();
+            PecasNaFace { movel: v.m, pecas }
+        })
+        .collect())
 }
 
 /// Põe uma divisória (risco em pé) ou uma prateleira fixa (risco deitado) no vão livre que contém o
@@ -197,6 +222,11 @@ pub fn por_peca(
         bruto
     };
     let medida = medida_de_mm(livre);
+
+    // 7b. Prateleira fixa num vão com prateleiras reguláveis: a recusa vem antes do conferir do chapas.
+    if !em_pe && tem_regulaveis(&receita, vao.no) {
+        return Err(MSG_REGULAVEIS.into());
+    }
 
     // 8. O vão conferido pelo chapas: a frase de recusa é a mesma do editor.
     vao.conferir(ferramenta, medida).map_err(|e| frase(&e))?;
@@ -480,6 +510,16 @@ fn vao_com_item(receita: &Receita, no: u32) -> Option<u32> {
             Conteudo::Livre(itens) if itens.iter().any(|i| i.no() == no) => Some(v.no),
             _ => None,
         })
+}
+
+/// Se o vão de nó `no` é livre e tem prateleiras reguláveis (o Windows cuida delas).
+fn tem_regulaveis(receita: &Receita, no: u32) -> bool {
+    todos_os_vaos(receita).into_iter().any(|v| {
+        v.no == no
+            && matches!(&v.conteudo, Conteudo::Livre(itens) if itens
+                .iter()
+                .any(|i| matches!(i, Item::PrateleirasRegulaveis { .. })))
+    })
 }
 
 /// Quantas peças de dentro de um vão saem junto com ele: a prateleira fixa conta 1, a regulável

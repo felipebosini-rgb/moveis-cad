@@ -515,3 +515,35 @@ fn aceite_escala_600_mede_600() {
         conferir(&m, nome, 600.0);
     }
 }
+
+/// A dobra: a ponta (0,6; 0; 0,72) da caixa vai 123,4 mm em Z (sem escolha, com a trava Z), uma face dobra, e a Trena
+/// entre a ponta de baixo e a ponta nova mede 843,4.
+#[test]
+fn aceite_dobra_o_canto_da_caixa_sobe_123_4_e_mede_843_4() {
+    let canto = v(0.6, 0.0, 0.72);
+    for (nome, t, cota) in arranjos() {
+        let (mut s, id) = sessao_com_caixa(t, cota);
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::Mover);
+        clicar_em_metros(&mut s, id, canto);
+        assert!(s.mover_tem_pegada(), "{nome}: a ponta não foi pega");
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        mover_para(&mut s, id, canto + v(0.0, 0.0, 0.15));
+        s.fita_definir_texto("123,4");
+        s.enter_de_desenho();
+        assert!(
+            s.status().contains("Movido 123,4 mm (1 face dobrada)."),
+            "{nome}: {}",
+            s.status()
+        );
+        let m = trena(
+            &mut s,
+            id,
+            v(0.6, 0.0, 0.0),
+            TipoCaptura::Ponta,
+            v(0.6, 0.0, 0.8434),
+            TipoCaptura::Ponta,
+        );
+        conferir(&m, nome, 843.4);
+    }
+}

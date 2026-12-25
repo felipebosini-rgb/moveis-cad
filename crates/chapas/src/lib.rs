@@ -20,6 +20,11 @@
 //! - [`livre`]: [`aplicar_ferragem`] no móvel livre.
 //! - [`pontos_de_partida`]: as receitas de partida da biblioteca (balcão, aéreo, torre, gaveteiro,
 //!   balcão misto, aéreo basculante, nicho, balcão de pia e roupeiro de correr).
+//! - [`insercao`]: a posição de uma peça nova (divisória ou prateleira) dentro de um vão, as
+//!   ferramentas da faixa e os limites que recusam uma posição sem folga. Usada pelo editor do
+//!   Windows e pelo croqui do iPad.
+//! - [`vaos`]: dividir, juntar e pôr prateleira num vão da receita, e tirar um item dele. Em
+//!   erro a receita não muda; a frase é a de [`vaos::ErroDeVao`].
 //!
 //! # Geometria do móvel
 //!
@@ -35,6 +40,7 @@ pub mod catalogo;
 pub mod forma3d;
 pub mod geometria;
 pub mod ids;
+pub mod insercao;
 pub mod limites;
 pub mod livre;
 pub mod medidas;
@@ -42,6 +48,7 @@ pub mod motor;
 pub mod pendencia;
 pub mod pontos_de_partida;
 pub mod regras;
+pub mod vaos;
 pub mod verificacao;
 
 pub use aplicacao::{

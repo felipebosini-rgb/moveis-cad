@@ -23,8 +23,9 @@
 //!
 //! **O que a porta não prova: a mão.** Os dois canecos ficam a 100 de cada ponta, então a porta à direita,
 //! que é o espelho, tem os mesmos canecos da porta à esquerda girada de meia volta. Só o puxador
-//! distingue uma da outra, e o gabarito não calculou o furo dele. Prova-se que os canecos estão na borda
-//! certa (na altura da porta, não na largura), não de que lado a porta abre.
+//! distingue uma da outra, e o gabarito não calculou o furo dele. Prova-se que o caneco de baixo está na
+//! borda certa (na altura da porta, não na largura), não de que lado a porta abre. O veio também não é
+//! provado: uma porta deitada na chapa passaria.
 //!
 //! Só a face de cima. Fora daqui, porque o G-code não faz: o verso (o rasgo e os tambores da travessa
 //! traseira, os tambores da travessa frontal e da divisória, os furos da lateral da gaveta) e os furos
@@ -32,6 +33,10 @@
 //! calculou: os outros furos da face de cima (pinos das travessas e da divisória, cavilha, corrediça, calço,
 //! suporte, puxador, tambor da base e caneco de cima) e a medida das outras peças (fundo, rodapé, divisória, frente e caixa da
 //! gaveta). Dessas só se confere que são tantas quantas o balcão tem.
+//!
+//! **Corte a mais.** Nas travessas, na prateleira e no fundo da gaveta, qualquer corte por dentro é acusado.
+//! Na lateral, na base e na porta, um rasgo ou sulco a mais que não atravesse a chapa, longe dos furos e
+//! do rasgo conferidos, NÃO é visto.
 
 #![allow(dead_code)]
 

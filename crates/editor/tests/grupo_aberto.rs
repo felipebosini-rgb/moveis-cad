@@ -1217,3 +1217,30 @@ fn c7_shift_em_face_comum_com_p_aberto_nao_muda_nada() {
     assert_eq!(s.grupo_em_edicao(), Some(p), "P segue aberto");
     assert_eq!(escolha(&s), antes, "Shift em face comum não escolhe nada");
 }
+
+/// Sessão 2, item 4a: apagar só uma peça de P (P ainda tem a outra) não fecha o grupo; a frase é a de apagado.
+#[test]
+fn g4s2_4a_apagar_uma_peca_de_p_com_p_aberto_segue_aberto() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    let antes = faces_de(&m, p);
+    let (ini, fim) = caixa_da_tela(&mut s, id, v(-0.1, -0.1, -0.1), v(0.7, 0.7, 0.7));
+    s.selecionar_caixa_na_edicao(ini, fim, Modificadores::default());
+    s.apagar_escolhidos_livres();
+    assert_eq!(s.grupo_em_edicao(), Some(p), "P ainda tem a outra peça: segue aberto");
+    assert!(
+        s.mensagem().starts_with("Apagado:"),
+        "frase de apagado, sem 'ficou vazio': {}",
+        s.mensagem()
+    );
+    let m2 = modelo_do(&s, id);
+    assert!(m2.modelo().groups.contains_key(&p), "P continua no modelo");
+    let depois = faces_de(&m2, p);
+    assert!(
+        !depois.is_empty() && depois.len() < antes.len(),
+        "a outra peça segue em P: antes {} depois {}",
+        antes.len(),
+        depois.len()
+    );
+}

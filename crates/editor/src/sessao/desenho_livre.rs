@@ -1715,9 +1715,12 @@ impl Sessao {
                 } else {
                     format!("Apagado: {n} item(ns) do modelo.")
                 };
-                // Com grupo aberto, o Delete fecha o grupo nos dois casos (G4a). A frase de "vazio" só sai se P
-                // ficou sem nada; senão, fica a frase normal de apagado.
-                if aberto.is_some() {
+                // O grupo aberto sumiu (o Delete apagou tudo dentro): sai dele (G4a). Se P ainda existe, segue aberto
+                // e a frase é a de apagado. A frase de "vazio" só sai se P ficou sem nada (`sumiu_tudo`).
+                if aberto.is_some_and(|p| {
+                    self.modelo_da_edicao()
+                        .is_none_or(|m| !m.modelo().groups.contains_key(&p))
+                }) {
                     self.largar_operacoes();
                     if let Some(e) = self.edicao_livre.as_mut() {
                         e.grupo_em_edicao = None;

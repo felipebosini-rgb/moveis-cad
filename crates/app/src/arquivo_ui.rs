@@ -453,15 +453,16 @@ pub(crate) fn juntar_faixa(atual: &str, novo: &str) -> String {
     }
 }
 
-/// A faixa depois de uma troca de projeto ou de uma abertura: o aviso sem placa (se for o caso)
-/// vem primeiro, depois os textos, com um espaço entre eles.
+/// A faixa depois de uma troca de projeto ou de uma abertura: os textos vêm primeiro e o aviso sem
+/// placa (se for o caso) por último, com um espaço entre eles. A faixa corta o fim, então o aviso
+/// de trabalho não salvo (nos textos) fica na frente e o aviso sem placa é o que pode ser cortado.
 pub(crate) fn faixa_da_troca(sem_placa: bool, textos: &[String]) -> String {
     let aviso = if sem_placa {
         crate::abertura_gpu::AVISO_SEM_PLACA
     } else {
         ""
     };
-    juntar_faixa(aviso, &textos.join(" "))
+    juntar_faixa(&textos.join(" "), aviso)
 }
 
 /// Troca o projeto aberto por `novo`: o antigo é encerrado (descartando ou não as alterações) e
@@ -1662,10 +1663,10 @@ mod testes {
     }
 
     #[test]
-    fn faixa_da_troca_sem_placa_com_texto_poe_o_aviso_primeiro() {
+    fn faixa_da_troca_sem_placa_com_texto_poe_o_aviso_por_ultimo() {
         assert_eq!(
             faixa_da_troca(true, &["Um texto.".to_string()]),
-            format!("{} Um texto.", crate::abertura_gpu::AVISO_SEM_PLACA)
+            format!("Um texto. {}", crate::abertura_gpu::AVISO_SEM_PLACA)
         );
     }
 

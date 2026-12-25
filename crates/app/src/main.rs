@@ -186,7 +186,7 @@ struct Estado {
     /// Aviso discreto sob as abas (some ao ser dispensado).
     faixa: String,
     /// O programa abriu pelo processador (sem placa de vídeo usável): o aviso volta a cada troca
-    /// de projeto, primeiro na faixa.
+    /// de projeto, por último na faixa.
     aviso_sem_placa: bool,
     /// Quando a trava da recuperação pendente foi renovada pela última vez.
     renovada_em: Instant,
@@ -1726,6 +1726,14 @@ fn avisar_e_sair(titulo: &str, texto: &str) -> ! {
     std::process::exit(1);
 }
 
+/// O texto que a janela de erro mostra quando o programa fecha por um problema de vídeo (o
+/// `app.run()` falhou): diz o que fazer e o que pode ter ficado para trás, e põe o erro técnico no fim.
+fn texto_do_erro_de_video(erro: &str) -> String {
+    format!(
+        "O programa precisou fechar por um problema de vídeo. Se ele nem chegou a abrir, atualize o driver da placa de vídeo e tente de novo.\n\nSe havia alterações não salvas, o salvamento automático as oferece quando você abrir o programa ou, se o projeto já tinha arquivo, quando abrir esse arquivo. Se o programa avisou que o salvamento automático estava parado, elas podem ter se perdido.\n\nDetalhe técnico: {erro}"
+    )
+}
+
 /// Sai com o aviso de que o programa não conseguiu iniciar a vista 3D ou a janela.
 fn falha_ao_abrir(erro: impl std::fmt::Display) -> ! {
     avisar_e_sair(
@@ -1759,11 +1767,9 @@ fn main() {
     let (mut projeto, aviso_inicial) =
         ProjetoAberto::novo(projeto_de_exemplo_com_obra(), &cfg_arquivo);
     projeto.sessao.definir_configuracao(configuracao);
-    // Sem placa, o aviso vem primeiro na faixa inicial, depois o que já houver.
-    let faixa_inicial = faixa_da_troca(
-        abertura.sem_placa,
-        &aviso_inicial.into_iter().collect::<Vec<String>>(),
-    );
+    // A faixa inicial traz só os textos. O aviso sem placa entra por último depois que as tabelas
+    // e o carimbo forem lidos (bloco logo abaixo do `Estado`).
+    let faixa_inicial = aviso_inicial.unwrap_or_default();
 
     let app = Janela::new().unwrap_or_else(|erro| falha_ao_abrir(erro));
     // A janela nasce no tamanho preferido (1440×900 lógicos), sem ser centralizada. Em tela com
@@ -1866,9 +1872,11 @@ fn main() {
             &mut e.projeto.sessao,
             caminho_do_carimbo.as_deref(),
         ));
-        if !avisos.is_empty() {
-            e.faixa = juntar_faixa(&e.faixa, &avisos.join(" "));
-        }
+        // Os avisos das tabelas e do carimbo entram depois do que já está na faixa; o aviso sem
+        // placa continua por último (é o que a faixa corta, se faltar espaço).
+        let antes = std::mem::take(&mut e.faixa);
+        let textos = juntar_faixa(&antes, &avisos.join(" "));
+        e.faixa = faixa_da_troca(e.aviso_sem_placa, &[textos]);
     }
     let ctx = arquivo_ui::Ctx {
         estado: Rc::clone(&estado),
@@ -2858,12 +2866,7 @@ fn main() {
         if let Ok(mut e) = estado.try_borrow_mut() {
             let _ = e.projeto.encerrar(false);
         }
-        avisar_e_sair(
-            "Axiordos Arq",
-            &format!(
-                "O programa precisou fechar por um problema na tela. O que não foi salvo ficou guardado e será oferecido na próxima abertura.\n\nDetalhe técnico: {erro}"
-            ),
-        );
+        avisar_e_sair("Axiordos Arq", &texto_do_erro_de_video(&erro.to_string()));
     }
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.
     let _ = estado.borrow_mut().projeto.encerrar(false);
@@ -3734,6 +3737,22 @@ mod testes {
         assert_eq!(juntar_faixa("um", ""), "um");
         assert_eq!(juntar_faixa("", "dois"), "dois");
         assert_eq!(juntar_faixa("um", "dois"), "um dois");
+    }
+
+    #[test]
+    fn texto_do_erro_de_video_comeca_dizendo_o_problema_e_o_driver() {
+        let texto = texto_do_erro_de_video("dispositivo perdido");
+        assert!(texto.starts_with(
+            "O programa precisou fechar por um problema de vídeo. Se ele nem chegou a abrir, atualize o driver da placa de vídeo e tente de novo.\n\nSe havia alterações não salvas, o salvamento automático as oferece"
+        ));
+    }
+
+    #[test]
+    fn texto_do_erro_de_video_termina_com_o_detalhe_tecnico() {
+        let texto = texto_do_erro_de_video("dispositivo perdido");
+        assert!(texto.ends_with(
+            "Se o programa avisou que o salvamento automático estava parado, elas podem ter se perdido.\n\nDetalhe técnico: dispositivo perdido"
+        ));
     }
 
     #[test]

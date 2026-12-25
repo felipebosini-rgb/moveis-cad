@@ -31,8 +31,9 @@ pub enum TipoDeCaderno {
     Marcenaria,
 }
 
-/// Chave da origem da prancha do caderno dos móveis (a da arquitetura é `ORIGEM_CADERNO`).
-pub const CAMPO_ORIGEM_CADERNO_MOVEIS: &str = "ORIGEM_CADERNO_MOVEIS";
+/// Chave da origem da prancha do caderno dos móveis (a da arquitetura é `ORIGEM_CADERNO`). Mora no
+/// `modelo`, onde o `valores_automaticos` a usa para contar os grupos de pranchas (D8, M5b).
+pub use modelo::CAMPO_ORIGEM_CADERNO_MOVEIS;
 /// Chave da impressão digital da prancha do caderno dos móveis.
 pub const CAMPO_ASSINATURA_MOVEIS: &str = "ASSINATURA_CADERNO_MOVEIS";
 /// Chave do registro (JSON) dos campos que o caderno dos móveis escreveu na prancha.
@@ -41,14 +42,45 @@ pub const CAMPO_DO_CADERNO_MOVEIS: &str = "CAMPOS_DO_CADERNO_MOVEIS";
 pub const CAMPO_NAO_CABE_MOVEIS: &str = "NAO_CABE_MOVEIS";
 /// Chave da escala fixa que não coube, no caderno dos móveis.
 pub const CAMPO_NAO_CABE_FIXA_MOVEIS: &str = "NAO_CABE_FIXA_MOVEIS";
+/// Chave da folha fixa que não coube, no caderno dos móveis (M5b, correções 2, item 3): a pendência de quem lê o
+/// carimbo diz o mesmo que a do plano, com a folha escolhida.
+pub const CAMPO_NAO_CABE_FOLHA_FIXA_MOVEIS: &str = "NAO_CABE_FOLHA_FIXA_MOVEIS";
+
+/// Chave do registro dos móveis no carimbo das pranchas (M5b, correções 1a): `uuid:digital` separados por
+/// vírgula, até 36 por chave (cabe em 2.000 caracteres). Passando de 36, a prancha segue em chaves numeradas
+/// (`MOVEIS_DO_CADERNO_2`, ...), até 8 chaves por prancha (revisão 1, parte B, item 7). Cada móvel vai em todas as
+/// pranchas dele (M5b, correções 2, item 1); o que não tem prancha, nas do índice. É o que a conferência lê para pôr "mudou",
+/// "apagado" e "sem peças" na exportação, mesmo que o móvel não tenha vista.
+pub const CAMPO_MOVEIS_DO_CADERNO: &str = "MOVEIS_DO_CADERNO";
+
+/// Se a chave é uma do registro dos móveis: `MOVEIS_DO_CADERNO`, ou essa mesma seguida de `_` e um número.
+pub fn e_chave_do_registro_dos_moveis(chave: &str) -> bool {
+    chave == CAMPO_MOVEIS_DO_CADERNO
+        || chave
+            .strip_prefix(CAMPO_MOVEIS_DO_CADERNO)
+            .and_then(|r| r.strip_prefix('_'))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Chave dos rótulos com que as pranchas de móvel foram geradas (M5b, correções 4, item 5; correções 5a, item 2): uma
+/// linha `uuid=rótulo` por móvel que a prancha mostra, o dono primeiro. Quando um móvel ganha outro rótulo, a prancha
+/// editada à mão acompanha o nome novo, e as janelas dos outros móveis também.
+pub const CAMPO_ROTULO_DO_MOVEL: &str = "ROTULO_DO_MOVEL";
+/// Chave dos rótulos antigos que ainda aparecem no texto que a pessoa escreveu (nome da prancha, título da vista),
+/// uma linha `uuid=rótulo` por antigo. A conferência cobra quando algum ainda é citado (M5b, correções 4, item 5).
+pub const CAMPO_ROTULO_ANTIGO_DO_MOVEL: &str = "ROTULO_ANTIGO_DO_MOVEL";
 
 /// As chaves internas do caderno dos móveis, para [`super::e_campo_interno_do_caderno`].
-pub(super) const CAMPOS_INTERNOS_MOVEIS: [&str; 5] = [
+pub(super) const CAMPOS_INTERNOS_MOVEIS: [&str; 9] = [
     CAMPO_ORIGEM_CADERNO_MOVEIS,
     CAMPO_ASSINATURA_MOVEIS,
     CAMPO_DO_CADERNO_MOVEIS,
     CAMPO_NAO_CABE_MOVEIS,
     CAMPO_NAO_CABE_FIXA_MOVEIS,
+    CAMPO_NAO_CABE_FOLHA_FIXA_MOVEIS,
+    CAMPO_MOVEIS_DO_CADERNO,
+    CAMPO_ROTULO_DO_MOVEL,
+    CAMPO_ROTULO_ANTIGO_DO_MOVEL,
 ];
 
 impl TipoDeCaderno {
@@ -129,13 +161,42 @@ pub fn caderno_da_prancha(carimbo: &Carimbo) -> Option<TipoDeCaderno> {
 }
 
 /// FNV-1a de 64 bits: estável entre execuções e versões do Rust, ao contrário do `DefaultHasher`.
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+pub(super) fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h = FnvEscritor::novo();
+    h.absorver(bytes);
+    h.valor()
+}
+
+/// O mesmo FNV-1a de [`fnv1a`], como `Write`: o que o `serde_json` escreve entra no hash sem virar texto na
+/// memória (a digital dos móveis, M5b, correções 1c). É a única implementação do algoritmo.
+pub(super) struct FnvEscritor(u64);
+
+impl FnvEscritor {
+    pub(super) const fn novo() -> Self {
+        FnvEscritor(0xcbf2_9ce4_8422_2325)
     }
-    h
+
+    fn absorver(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 ^= u64::from(*b);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    pub(super) const fn valor(&self) -> u64 {
+        self.0
+    }
+}
+
+impl std::io::Write for FnvEscritor {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.absorver(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Como a impressão digital da prancha é calculada. A de agora ([`Self::Atual`]) deixa de fora os campos do
@@ -378,6 +439,61 @@ fn sai_na_regeneracao(
             || nomes_do_plano.contains(&prancha.nome))
 }
 
+/// Os números das pranchas de um plano: o que cada prancha do plano vai levar (na ordem do plano) e os
+/// números das pranchas do mesmo caderno que ficam (preservadas). Quem decide os números é
+/// [`numeros_planejados`]; `aplicar_caderno` e o índice dos móveis usam os mesmos.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct NumerosPlanejados {
+    pub das_pranchas: Vec<u32>,
+    pub preservadas_do_caderno: Vec<u32>,
+}
+
+/// Os números que cada prancha do plano leva ao ser aplicada: o menor número livre a partir de 1, depois
+/// dos números que ficam ocupados por qualquer prancha preservada (de qualquer caderno, ou feita à mão).
+/// É a mesma conta que a aplicação fazia dentro da transação, para que o índice dos móveis e as pranchas
+/// digam o mesmo número.
+pub(super) fn numeros_planejados(
+    projeto: VistaProjeto<'_>,
+    tipo: TipoDeCaderno,
+    plano: &PlanoDoCaderno,
+) -> NumerosPlanejados {
+    let nomes_do_plano: BTreeSet<String> =
+        plano.pranchas.iter().map(|pp| pp.nome.clone()).collect();
+    let mut ocupados: HashSet<u32> = HashSet::new();
+    let mut preservadas_do_caderno = Vec::new();
+    for (id, num, automatica, mudou) in classificar_pranchas(projeto, tipo) {
+        let sai = projeto
+            .pranchas()
+            .obter(id)
+            .is_some_and(|p| sai_na_regeneracao(p, automatica, mudou, &nomes_do_plano, tipo));
+        if sai {
+            continue;
+        }
+        ocupados.insert(num);
+        let do_caderno = projeto
+            .pranchas()
+            .obter(id)
+            .is_some_and(|p| caderno_da_prancha(&p.carimbo) == Some(tipo));
+        if do_caderno {
+            preservadas_do_caderno.push(num);
+        }
+    }
+    let mut das_pranchas = Vec::with_capacity(plano.pranchas.len());
+    let mut prox = 1u32;
+    for _ in &plano.pranchas {
+        while ocupados.contains(&prox) {
+            prox += 1;
+        }
+        das_pranchas.push(prox);
+        ocupados.insert(prox);
+        prox += 1;
+    }
+    NumerosPlanejados {
+        das_pranchas,
+        preservadas_do_caderno,
+    }
+}
+
 /// P5 e S2: o carimbo da prancha nova, com as edições à mão da prancha que ela substitui (ver [`edicoes_a_mao`]).
 fn carimbo_com_edicoes(carimbo: &Carimbo, edicoes: Option<&EdicoesDoCarimbo>) -> Carimbo {
     let mut c = carimbo.clone();
@@ -401,6 +517,19 @@ fn carimbo_com_edicoes(carimbo: &Carimbo, edicoes: Option<&EdicoesDoCarimbo>) ->
         c.data = Some(data.clone());
     }
     c
+}
+
+/// As pranchas do caderno que foram mudadas depois da geração (automáticas com conteúdo mudado), como
+/// [`pranchas_editadas_do_caderno`], mas em conjunto, para quem confere muitas pranchas de uma vez.
+pub(super) fn editadas_do_caderno(
+    projeto: VistaProjeto<'_>,
+    tipo: TipoDeCaderno,
+) -> HashSet<Id<Prancha>> {
+    classificar_pranchas(projeto, tipo)
+        .into_iter()
+        .filter(|(_, _, automatica, mudou)| *automatica && *mudou)
+        .map(|(id, _, _, _)| id)
+        .collect()
 }
 
 /// Classifica as pranchas para a regeneração de um caderno: `(id, número, é do caderno, foi mudada)`. É do
@@ -458,13 +587,13 @@ pub fn pranchas_editadas_do_caderno(projeto: &Projeto, tipo: TipoDeCaderno) -> V
 }
 
 /// As pendências que o caderno leva para a exportação final. A arquitetura usa as suas (cômodo sem piso,
-/// caimento etc., ver [`super::pendencias`]). A marcenaria devolve lista vazia por enquanto: o M5b põe aqui
-/// as pendências dos móveis (ambiente sem código, móvel sem número, chapa sem número etc.). Assim, um
-/// cômodo sem piso não trava o PDF dos móveis.
+/// caimento etc., ver [`super::pendencias`]). A marcenaria usa as dos móveis (ambiente sem código, móvel
+/// sem número, peça sem número, móvel sem peça, móvel que mudou). Assim, um cômodo sem piso não trava o PDF
+/// dos móveis.
 pub fn pendencias_do_caderno(projeto: &Projeto, tipo: TipoDeCaderno) -> Vec<Pendencia> {
     match tipo {
         TipoDeCaderno::Arquitetura => super::pendencias(projeto),
-        TipoDeCaderno::Marcenaria => Vec::new(),
+        TipoDeCaderno::Marcenaria => super::marcenaria::pendencias_do_caderno_dos_moveis(projeto),
     }
 }
 
@@ -489,6 +618,30 @@ pub fn aplicar_caderno<F>(
     plano: &PlanoDoCaderno,
     entidades_de_papel: F,
     centro_modelo: (f64, f64),
+) -> Result<(ResultadoAplicacao, modelo::Registro), modelo::Erro>
+where
+    F: Fn(usize, &PranchaPlanejada) -> Vec<Entidade2D>,
+{
+    aplicar_caderno_com_rotulos(
+        projeto,
+        tipo,
+        plano,
+        entidades_de_papel,
+        centro_modelo,
+        None,
+    )
+}
+
+/// Como [`aplicar_caderno`], com os rótulos de agora dos móveis (só o caderno dos móveis os passa). Com eles, na
+/// mesma transação, as pranchas editadas que foram geradas com outro rótulo acompanham o nome novo (M5b, correções
+/// 4, item 5; ver `marcenaria::retitulos_das_editadas`).
+pub(super) fn aplicar_caderno_com_rotulos<F>(
+    projeto: &mut Projeto,
+    tipo: TipoDeCaderno,
+    plano: &PlanoDoCaderno,
+    entidades_de_papel: F,
+    centro_modelo: (f64, f64),
+    rotulos: Option<&BTreeMap<Id<modelo::Movel>, String>>,
 ) -> Result<(ResultadoAplicacao, modelo::Registro), modelo::Erro>
 where
     F: Fn(usize, &PranchaPlanejada) -> Vec<Entidade2D>,
@@ -552,7 +705,7 @@ where
             pp,
             &caixas,
             &plano.vistas,
-            super::reserva_do_plano(&plano.carimbo),
+            super::reserva_do_caderno(tipo, &plano.carimbo),
         ) {
             let Some(caixa) = caixas.get(celula.v_idx).copied().flatten() else {
                 continue;
@@ -561,12 +714,21 @@ where
                 .vistas
                 .get(celula.v_idx)
                 .map_or(50, |v| v.definicao.escala.denominador());
-            enquadramentos[celula.v_idx] = Some(super::enquadrar_na_celula(
-                caixa, celula.jw, celula.jh, den0,
-            ));
+            enquadramentos[celula.v_idx] = Some(match tipo {
+                // A marcenaria leva a escala do plano (M5b): o enquadramento só centra a caixa.
+                TipoDeCaderno::Marcenaria => (
+                    ((caixa[0] + caixa[2]) * 0.5, (caixa[1] + caixa[3]) * 0.5),
+                    den0,
+                ),
+                TipoDeCaderno::Arquitetura => {
+                    super::enquadrar_na_celula(caixa, celula.jw, celula.jh, den0)
+                }
+            });
         }
     }
 
+    // Os números das pranchas novas saem de `numeros_planejados` (a mesma conta que o índice dos móveis usa).
+    let numeros = numeros_planejados(projeto.vista(), tipo, plano);
     let mut pranchas_livres = pranchas_que_saem;
     let (res, registro) = projeto.transacao(tipo.nome_da_transacao(), |tx| {
         // A2/A3: prancha gerada só é substituída se continua como o caderno a deixou. Prancha
@@ -575,8 +737,7 @@ where
         let mut preservadas = Vec::new();
         let mut removidas = Vec::new();
         let mut marcar_editadas = Vec::new();
-        let mut numeros_ocupados = HashSet::new();
-        for (id, num, automatica, mudou) in classificar_pranchas(tx.projeto(), tipo) {
+        for (id, _num, automatica, mudou) in classificar_pranchas(tx.projeto(), tipo) {
             let sai =
                 tx.projeto().pranchas().obter(id).is_some_and(|p| {
                     sai_na_regeneracao(p, automatica, mudou, &nomes_do_plano, tipo)
@@ -585,7 +746,6 @@ where
                 removidas.push(id);
             } else {
                 preservadas.push(id);
-                numeros_ocupados.insert(num);
                 // Mudada, ou automática com campos editados sem prancha no plano que os leve (P5): fica
                 // como editada.
                 if automatica {
@@ -615,6 +775,50 @@ where
                         &plano.carimbo.campos,
                         campo_registro,
                     );
+                })?;
+            }
+        }
+        // M5b, correções 4, item 5: a editada gerada com o rótulo velho leva o nome do rótulo de agora.
+        if let Some(rotulos) = rotulos {
+            let ajuste =
+                super::marcenaria::retitulos_das_editadas(tx.projeto(), &preservadas, rotulos);
+            // O desenho leva o mesmo nome, como em `renomear_prancha` e `renomear_vista` (M5b, correções 5b, item 3).
+            for (id, nome) in ajuste.pranchas {
+                let desenho = tx.projeto().desenho_da_prancha(id).map(|(d, _)| d);
+                tx.alterar(id, |p: &mut Prancha| p.nome = nome.clone())?;
+                if let Some(d) = desenho {
+                    tx.alterar(d, |x: &mut modelo::Desenho2D| x.nome = nome)?;
+                }
+            }
+            for (id, nome) in ajuste.vistas {
+                let desenho = tx.projeto().desenho_da_vista(id).map(|(d, _)| d);
+                tx.alterar(id, |v: &mut modelo::DefinicaoDeVista| v.nome = nome.clone())?;
+                if let Some(d) = desenho {
+                    tx.alterar(d, |x: &mut modelo::Desenho2D| x.nome = nome)?;
+                }
+            }
+            for (id, rotulos_da_prancha, antigos) in ajuste.rotulos {
+                tx.alterar(id, |p: &mut Prancha| {
+                    match rotulos_da_prancha {
+                        Some(texto) => {
+                            p.carimbo
+                                .campos
+                                .insert(CAMPO_ROTULO_DO_MOVEL.to_owned(), texto);
+                        }
+                        None => {
+                            p.carimbo.campos.remove(CAMPO_ROTULO_DO_MOVEL);
+                        }
+                    }
+                    match antigos {
+                        Some(texto) => {
+                            p.carimbo
+                                .campos
+                                .insert(CAMPO_ROTULO_ANTIGO_DO_MOVEL.to_owned(), texto);
+                        }
+                        None => {
+                            p.carimbo.campos.remove(CAMPO_ROTULO_ANTIGO_DO_MOVEL);
+                        }
+                    }
                 })?;
             }
         }
@@ -668,14 +872,8 @@ where
 
         // Insere pranchas com janelas posicionadas dentro da área útil.
         let mut pranchas_criadas = Vec::with_capacity(plano.pranchas.len());
-        let mut prox_num = 1u32;
         for (k, pp) in plano.pranchas.iter().enumerate() {
-            while numeros_ocupados.contains(&prox_num) {
-                prox_num += 1;
-            }
-            let numero = prox_num;
-            numeros_ocupados.insert(numero);
-            prox_num += 1;
+            let numero = numeros.das_pranchas.get(k).copied().unwrap_or(k as u32 + 1);
 
             let mut carimbo = carimbo_com_edicoes(&pp.carimbo, edicoes_do_plano.get(&pp.nome));
             // A origem forçada só na marcenaria: a arquitetura já a traz no plano, e o código de antes do
@@ -723,7 +921,7 @@ where
                 pp,
                 &caixas,
                 &plano.vistas,
-                super::reserva_do_plano(&plano.carimbo),
+                super::reserva_do_caderno(tipo, &plano.carimbo),
             );
             // O papel da prancha (os quadros, na arquitetura; o que a marcenaria puser) vem de quem chama.
             let papel = entidades_de_papel(k, pp);

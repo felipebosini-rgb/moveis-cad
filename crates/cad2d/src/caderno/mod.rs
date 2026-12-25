@@ -35,10 +35,17 @@ use crate::vistas::{
 
 mod carimbo;
 mod logotipo;
+mod marcenaria;
 mod nucleo;
 pub use logotipo::{
     ImagemDoLogotipo, LADO_MAXIMO_DO_LOGOTIPO_PX, caixa_do_logotipo_no_papel, carregar_logotipo,
     imagens_do_logotipo, logotipo_e_do_escritorio, pode_decodificar, usa_carimbo_de_arquitetura,
+};
+pub use marcenaria::{
+    MovelNoCaderno, OpcoesDoCadernoDosMoveis, PlanoDoCadernoDosMoveis, SelecaoDeMoveis,
+    VistaQueNaoCabe, VistasDosMoveis, aplicar_caderno_dos_moveis, caminho_das_opcoes_dos_moveis,
+    carregar_opcoes_dos_moveis, gerar_caderno_dos_moveis, pendencias_dos_moveis,
+    salvar_opcoes_dos_moveis,
 };
 pub use nucleo::{
     TipoDeCaderno, aplicar_caderno, caderno_da_prancha, pendencias_do_caderno,
@@ -96,6 +103,7 @@ pub fn e_campo_interno_do_caderno(etiqueta: &str) -> bool {
             | CAMPO_ASSINATURA
             | CAMPO_DO_CADERNO
     ) || nucleo::CAMPOS_INTERNOS_MOVEIS.contains(&etiqueta)
+        || nucleo::e_chave_do_registro_dos_moveis(etiqueta)
 }
 const MODO_CADERNO_PLANTA: &str = "planta";
 const MODO_CADERNO_PISO: &str = "piso";
@@ -813,6 +821,9 @@ pub enum TipoDePendencia {
     ItemNaoConferido,
     /// Vista do caderno que não cabe nem na maior folha, na menor escala: a prancha sairia cortada.
     VistaNaoCabe,
+    /// Móvel do caderno dos móveis que mudou (ou foi apagado) depois de gerar o caderno: a prancha dele
+    /// não confere mais com o projeto. Só o caderno dos móveis tem.
+    MovelMudou,
 }
 
 /// Uma pendência aberta no projeto que impede a emissão do PDF final (mas permite rascunho com
@@ -3654,9 +3665,16 @@ fn celulas_da_prancha(
             .iter()
             .map(|&i| tamanho_no_papel(caixas, vistas, i))
             .collect();
-        if let Some(janelas) = tamanhos
-            .and_then(|t| janelas_em_linhas(&pp.formato, &pp.margens, altura_do_carimbo, &t))
-        {
+        // A marcenaria põe o título dentro da janela (10 mm entre vistas, sem título embaixo); a
+        // arquitetura, o de 18 mm embaixo de cada vista (ver `janelas_em_linhas`).
+        let espacos = if caderno_da_prancha(&pp.carimbo) == Some(TipoDeCaderno::Marcenaria) {
+            marcenaria::espacos_da_marcenaria()
+        } else {
+            ESPACOS_DA_ARQUITETURA
+        };
+        if let Some(janelas) = tamanhos.and_then(|t| {
+            janelas_em_linhas(&pp.formato, &pp.margens, altura_do_carimbo, &t, espacos)
+        }) {
             return pp
                 .vistas_indices
                 .iter()
@@ -3749,23 +3767,40 @@ fn reserva_do_plano(carimbo: &CarimboPlanejado) -> AlturaDoCarimbo {
     AlturaDoCarimbo::do_plano((!carimbo.de_arquitetura).then_some(&carimbo.pacote))
 }
 
-/// Espaço entre duas vistas em linha, e do título embaixo de cada uma, em mm de papel (D7 item 6).
+/// A reserva de carimbo do plano de um caderno `tipo`. Na arquitetura, é a de [`reserva_do_plano`]. Na
+/// marcenaria sem carimbo da empresa, é o padrão antigo de 52 mm (`AxiordosPadrao`), não o bloco de
+/// arquitetura de 90 mm; com o carimbo da empresa, a altura dele (M5b).
+fn reserva_do_caderno(tipo: TipoDeCaderno, carimbo: &CarimboPlanejado) -> AlturaDoCarimbo {
+    match tipo {
+        TipoDeCaderno::Arquitetura => reserva_do_plano(carimbo),
+        TipoDeCaderno::Marcenaria if carimbo.de_arquitetura => AlturaDoCarimbo::Padrao,
+        TipoDeCaderno::Marcenaria => AlturaDoCarimbo::do_plano(Some(&carimbo.pacote)),
+    }
+}
+
+/// Espaço entre duas vistas em linha, e do título embaixo de cada uma, em mm de papel (D7 item 6). O
+/// fundo da arquitetura fica 7 mm abaixo do topo do carimbo (ver [`fundo_da_grade`]).
 const ESPACO_ENTRE_VISTAS_MM: f64 = 15.0;
 const ESPACO_DO_TITULO_MM: f64 = 18.0;
+const ESPACOS_DA_ARQUITETURA: (f64, f64, f64) = (ESPACO_ENTRE_VISTAS_MM, ESPACO_DO_TITULO_MM, -7.0);
 
 /// As janelas das vistas de tamanhos `tamanhos` (mm de papel) arrumadas em linhas: da esquerda para a
-/// direita e de cima para baixo, com 15 mm entre elas e 18 mm de título embaixo de cada uma. `None`
-/// se não cabem na folha (uma vista mais larga que a área útil, ou a linha que passa do fundo).
+/// direita e de cima para baixo. `espacos` é `(entre vistas, título embaixo de cada uma, folga do
+/// fundo acima do topo do carimbo)`, em mm de papel; o fundo sai da margem de baixo, mais o carimbo,
+/// mais essa folga (negativa: abaixo do topo do carimbo). `None` se não cabem na folha (uma vista mais
+/// larga que a área útil, ou a linha que passa do fundo).
 fn janelas_em_linhas(
     formato: &FormatoDaPrancha,
     margens: &MargensDaPrancha,
     altura_do_carimbo: f64,
     tamanhos: &[(f64, f64)],
+    espacos: (f64, f64, f64),
 ) -> Option<Vec<(f64, f64, f64, f64)>> {
+    let (entre_vistas, espaco_do_titulo, folga_do_fundo) = espacos;
     let (larg_f, alt_f) = formato.dimensoes();
     let x0 = margens.esquerda + 5.0;
     let x1 = larg_f - margens.direita - 5.0;
-    let fundo = fundo_da_grade(margens, altura_do_carimbo);
+    let fundo = margens.inferior + altura_do_carimbo + folga_do_fundo;
     let mut topo = alt_f - margens.superior - 5.0;
     let mut x = x0;
     let mut altura_da_linha = 0.0_f64;
@@ -3775,17 +3810,17 @@ fn janelas_em_linhas(
             return None;
         }
         if x > x0 && x + w > x1 {
-            topo -= altura_da_linha + ESPACO_ENTRE_VISTAS_MM;
+            topo -= altura_da_linha + entre_vistas;
             x = x0;
             altura_da_linha = 0.0;
         }
-        if topo - h - ESPACO_DO_TITULO_MM < fundo {
+        if topo - h - espaco_do_titulo < fundo {
             return None;
         }
         // Um centésimo de folga: a janela tem de caber a vista na escala dela, sem trocar de escala.
         janelas.push((x + w * 0.5, topo - h * 0.5, w + 0.01, h + 0.01));
-        x += w + ESPACO_ENTRE_VISTAS_MM;
-        altura_da_linha = altura_da_linha.max(h + ESPACO_DO_TITULO_MM);
+        x += w + entre_vistas;
+        altura_da_linha = altura_da_linha.max(h + espaco_do_titulo);
     }
     Some(janelas)
 }
@@ -3820,7 +3855,14 @@ fn agrupar_elevacoes(
         let tamanhos: Vec<(f64, f64)> = candidato.iter().filter_map(|&k| tamanho(k)).collect();
         let margens = MargensDaPrancha::nbr_10068(&folha_comum);
         let altura = reserva.para_folha(&folha_comum);
-        let cabe = janelas_em_linhas(&folha_comum, &margens, altura, &tamanhos).is_some();
+        let cabe = janelas_em_linhas(
+            &folha_comum,
+            &margens,
+            altura,
+            &tamanhos,
+            ESPACOS_DA_ARQUITETURA,
+        )
+        .is_some();
         if atual.is_empty() || cabe {
             atual = candidato;
         } else {
@@ -3853,19 +3895,25 @@ fn caixas_das_vistas_planejadas(
     })?;
     // S7 (2ª revisão): medida com as etiquetas que a prancha do caderno vai usar (`vp.etiquetas`).
     // Com as da tela, uma etiqueta do caderno que passa do contorno ficava fora da caixa.
+    // M5b 2e: a vista de marcenaria mede a janela dela (o desenho com a folga e o título), não só o
+    // desenho; as de arquitetura seguem com a caixa do documento.
     Ok(ids_medida
         .iter()
         .zip(vistas)
         .map(|(id, vp)| {
-            caixa_do_documento(
-                &gerar_documentos_da_vista_com_etiquetas(
-                    &copia,
-                    *id,
-                    LimitesDaVista::default(),
-                    vp.etiquetas,
-                )
-                .gerada,
+            let doc = gerar_documentos_da_vista_com_etiquetas(
+                &copia,
+                *id,
+                LimitesDaVista::default(),
+                vp.etiquetas,
             )
+            .gerada;
+            match vp.definicao.tipo {
+                TipoDaVista::DetalheDeMarcenaria { conteudo, .. } => {
+                    marcenaria::caixa_da_janela(&doc, conteudo, vp.definicao.escala.denominador())
+                }
+                _ => caixa_do_documento(&doc),
+            }
         })
         .collect())
 }
@@ -4023,6 +4071,7 @@ mod testes_das_linhas {
             &m,
             AlturaDoCarimbo::Arquitetura.para_folha(&folha),
             &tamanhos,
+            ESPACOS_DA_ARQUITETURA,
         )
         .expect("cabem numa folha A3");
         assert_eq!(janelas.len(), tamanhos.len());
@@ -4068,7 +4117,8 @@ mod testes_das_linhas {
                 &folha,
                 &m,
                 AlturaDoCarimbo::Arquitetura.para_folha(&folha),
-                &muitas
+                &muitas,
+                ESPACOS_DA_ARQUITETURA,
             )
             .is_none()
         );
@@ -4078,7 +4128,8 @@ mod testes_das_linhas {
                 &folha,
                 &m,
                 AlturaDoCarimbo::Arquitetura.para_folha(&folha),
-                &larga
+                &larga,
+                ESPACOS_DA_ARQUITETURA,
             )
             .is_none()
         );

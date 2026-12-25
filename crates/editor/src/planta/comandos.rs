@@ -78,6 +78,7 @@ impl Planta {
     /// menu ou pelo 3D): tira da seleção o que não existe mais e refaz os caches.
     pub fn sincronizar(&mut self, mundo: &Mundo<'_>) {
         self.mudancas += 1;
+        self.voltar_se_o_nivel_sumiu(mundo.projeto);
         self.filtrar_selecao(mundo);
     }
 

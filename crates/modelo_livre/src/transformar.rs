@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use glam::{DMat4, DVec2, DVec3};
+use sketchcraft::clock::Instant;
 use sketchcraft::deadline;
 use sketchcraft::geom;
 use sketchcraft::model::{Edge, Face, Group, Id, Model, Vertex};
@@ -26,6 +27,7 @@ use crate::desenho::{
     Contexto, ContornoDaCopia, ErroDesenho, MENSAGEM_GRUPO_BLOQUEADO, contexto_dos_pontos,
     desenhar_formas,
 };
+use crate::grupos::{Bloqueio, FiltroDeGrupo, GruposDoUsuario, bloqueio_do_grupo, expandir_grupo};
 use crate::seguro::{ErroLivre, ModeloLivre, abaixo_do_minimo, largura};
 
 /// Aresta mais curta que isto some (B4), e a caixa de poda cresce por isto (B7).
@@ -65,6 +67,8 @@ pub enum ErroTransformar {
     LinhaNaFace,
     /// A cópia ficaria exatamente no lugar do original: nenhum ponto anda pela matriz.
     NoMesmoLugar,
+    /// Algo dentro de um grupo pedido inteiro (`copiar_com`) está bloqueado.
+    PecaBloqueadaNoGrupo,
     /// Erro da porta (prazo, sólido aberto, bloqueio, etc.), com a frase do `ErroLivre`.
     Livre(ErroLivre),
 }
@@ -108,6 +112,7 @@ impl fmt::Display for ErroTransformar {
                 "Uma linha solta não pode ser movida por cima de uma face. Apague a linha e desenhe de novo no lugar certo. Nada foi alterado."
             ),
             ErroTransformar::NoMesmoLugar => write!(f, "A cópia ficaria em cima do original."),
+            ErroTransformar::PecaBloqueadaNoGrupo => write!(f, "Há uma peça bloqueada no grupo."),
             // As mesmas frases do Puxar: a mensagem do núcleo vem em inglês e não se mostra.
             ErroTransformar::Livre(ErroLivre::Operacao(_)) => write!(
                 f,
@@ -147,7 +152,19 @@ pub struct Copiado {
     /// Se algo nasceu. Falso só quando o que se copia já existe igual no lugar.
     pub mudou: bool,
     /// O que nasceu: as faces novas (sem as arestas delas), as linhas novas e as instâncias novas.
+    /// Com `grupos`, traz também o oculto dos grupos copiados. Os pais novos saem em `grupos`, não aqui.
     pub alvos: Vec<AlvoRef>,
+    /// Os pais novos dos grupos pedidos inteiros, na ordem de `OpcoesDaCopia::grupos`. Pedido sem nada dentro, em nenhum
+    /// nível, é pulado: a lista pode ser menor que a pedida, e quem precisa do par de cada um não deve casar por posição.
+    pub grupos: Vec<u32>,
+}
+
+/// O que a cópia leva além da escolha: o filtro de grupo (ver `FiltroDeGrupo`) e os grupos do usuário inteiros que se
+/// copiam, cada um com o que há dentro (ver `copiar_com`). O padrão é a cópia de sempre: tudo, nenhum grupo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpcoesDaCopia<'a> {
+    pub filtro: FiltroDeGrupo,
+    pub grupos: &'a [u32],
 }
 
 /// A prévia de uma transformação: as arestas inteiras e esticadas, com a posição **antiga** de cada ponta e a marca de
@@ -1657,16 +1674,7 @@ fn aplicar(
     for sep in &calculo.separar {
         let novo_id = celulas::proximo_id(rascunho)
             .map_err(|e| ErroTransformar::Livre(ErroLivre::Operacao(format!("{e:#}"))))?;
-        let grupo = match sep.origem.and_then(|g| rascunho.groups.get(&g).cloned()) {
-            Some(origem) => Group {
-                axes: None,
-                ..origem
-            },
-            None => Group {
-                name: "Peça".to_string(),
-                ..Default::default()
-            },
-        };
+        let grupo = grupo_novo_a_partir_de(rascunho, sep.origem);
         rascunho.groups.insert(novo_id, grupo);
         let pares: BTreeSet<(Id, Id)> = {
             let mut p = BTreeSet::new();
@@ -1892,21 +1900,78 @@ pub fn transformar(
     }
 }
 
-/// Copia o que está escolhido, na matriz `t`, e deixa o original onde está. Recusa, nesta ordem, com o modelo igual: nada
-/// escolhido (vértice não conta), grupo bloqueado, matriz inválida, e cópia que cai no mesmo lugar (`NoMesmoLugar`). Tudo
-/// é feito numa cópia do modelo, gravada só no fim pela porta `operar` (sem conferir a cópia contra o resto).
+/// Copia o que está escolhido, na matriz `t`, e deixa o original onde está. A cópia de sempre: `copiar_com` com as opções
+/// padrão.
 pub fn copiar(
     m: &mut ModeloLivre,
     alvos: &[AlvoRef],
     t: DMat4,
     prazo: Option<Duration>,
 ) -> Result<Copiado, ErroTransformar> {
+    copiar_com(m, alvos, t, OpcoesDaCopia::default(), prazo)
+}
+
+/// Copia a escolha (`alvos`) por `t`. Cada grupo de `opcoes.grupos` (grupo do usuário de cima) se copia inteiro: vira um
+/// grupo novo com a árvore e o que há dentro, e as peças dele vão para o par delas. `opcoes.filtro` diz em que grupos a
+/// parte plana pode entrar; o que não entra vira grupo novo (com `Aberto`) ou fica solto.
+/// Recusa, nesta ordem, com o modelo igual: `Aberto(p)` com `p` que não é grupo do usuário (`Inconsistente`, "o grupo
+/// escolhido não existe mais"); id de `opcoes.grupos` que não é grupo do usuário de cima (`Inconsistente`, "grupo sem
+/// expandir"); grupo pedido bloqueado (a frase de grupo bloqueado) ou peça bloqueada dentro dele
+/// (`PecaBloqueadaNoGrupo`); nada escolhido (vértice não conta); grupo bloqueado na escolha; matriz inválida; e cópia que
+/// cai no mesmo lugar (`NoMesmoLugar`). Tudo é feito numa cópia do modelo, gravada só no fim pela porta `operar` (sem
+/// conferir a cópia contra o resto).
+pub fn copiar_com(
+    m: &mut ModeloLivre,
+    alvos: &[AlvoRef],
+    t: DMat4,
+    opcoes: OpcoesDaCopia<'_>,
+    prazo: Option<Duration>,
+) -> Result<Copiado, ErroTransformar> {
+    // o prazo é da operação toda: cada passo recebe o que sobrou (C3)
+    let inicio = Instant::now();
+    // o grupo que o filtro nomeia tem de existir ainda: recusa antes de tudo, com o modelo igual
+    let do_usuario = GruposDoUsuario::de_modelo(m.modelo());
+    if let FiltroDeGrupo::Aberto(p) = opcoes.filtro
+        && do_usuario.grupo(p).is_none()
+    {
+        return Err(ErroTransformar::Livre(ErroLivre::Inconsistente(
+            "o grupo escolhido não existe mais".to_string(),
+        )));
+    }
     // um grupo na lista não é expandido aqui: quem chama o expande antes
     if alvos.iter().any(|a| matches!(a, AlvoRef::Grupo(_))) {
         return Err(ErroTransformar::Livre(ErroLivre::Inconsistente(
             "grupo sem expandir".to_string(),
         )));
     }
+    // os grupos pedidos, sem repetir: cada um tem de ser grupo do usuário de cima, e nenhum pode estar bloqueado
+    let mut pedidos: Vec<u32> = Vec::new();
+    for g in opcoes.grupos {
+        if do_usuario.grupo(*g).is_none() {
+            return Err(ErroTransformar::Livre(ErroLivre::Inconsistente(
+                "grupo sem expandir".to_string(),
+            )));
+        }
+        if !pedidos.contains(g) {
+            pedidos.push(*g);
+        }
+    }
+    for g in &pedidos {
+        match bloqueio_do_grupo(m.modelo(), *g) {
+            Some(Bloqueio::Grupo) => {
+                return Err(ErroTransformar::Livre(ErroLivre::Inconsistente(
+                    MENSAGEM_GRUPO_BLOQUEADO.to_string(),
+                )));
+            }
+            Some(Bloqueio::PecaDentro) => return Err(ErroTransformar::PecaBloqueadaNoGrupo),
+            None => {}
+        }
+    }
+    let mut todos: Vec<AlvoRef> = alvos.to_vec();
+    for g in &pedidos {
+        todos.extend(expandir_grupo(m.modelo(), *g));
+    }
+    let alvos: &[AlvoRef] = &todos;
     let modelo = m.modelo();
     let mut esc = Escolha::de(modelo, alvos);
     esc.vertices.clear();
@@ -1956,6 +2021,61 @@ pub fn copiar(
     {
         return Err(ErroTransformar::NoMesmoLugar);
     }
+    // Cada grupo a espelhar com geometria própria vai inteiro num volume só: a parte plana dele é clonada, não
+    // desenhada de novo (uma moldura com furo nasce com o furo, e um contorno sem face segue sem face).
+    let a_espelhar = grupos_a_espelhar(modelo, &pedidos);
+    let mut do_grupo_inteiro_faces: BTreeSet<Id> = BTreeSet::new();
+    let mut do_grupo_inteiro_arestas: BTreeSet<Id> = BTreeSet::new();
+    let mut volumes_de_grupo: Vec<Volume> = Vec::new();
+    // as faces e as arestas de cada grupo a espelhar, juntadas numa passada só (e não varrendo o modelo por grupo)
+    let a_espelhar_set: BTreeSet<Id> = a_espelhar.iter().copied().collect();
+    let mut de_cada_grupo: BTreeMap<Id, (Vec<Id>, Vec<Id>)> = BTreeMap::new();
+    for (id, f) in &modelo.faces {
+        if let Some(g) = f.group.filter(|g| a_espelhar_set.contains(g)) {
+            de_cada_grupo.entry(g).or_default().0.push(*id);
+        }
+    }
+    for (id, e) in &modelo.edges {
+        if let Some(g) = e.group.filter(|g| a_espelhar_set.contains(g)) {
+            de_cada_grupo.entry(g).or_default().1.push(*id);
+        }
+    }
+    for h in &a_espelhar {
+        // sem entrada: o grupo não tem face nem aresta, e não vira volume
+        let Some((faces, arestas)) = de_cada_grupo.remove(h) else {
+            continue;
+        };
+        do_grupo_inteiro_faces.extend(faces.iter().copied());
+        do_grupo_inteiro_arestas.extend(arestas.iter().copied());
+        volumes_de_grupo.push(Volume {
+            faces,
+            soltas: arestas,
+            origem: Some(*h),
+            inteiro: true,
+        });
+    }
+    // uma aresta de grupo inteiro que a cópia encolhe abaixo da menor medida: a cópia toda é recusada, como `Colapsa`
+    // numa aresta de volume (nada foi gravado ainda, o modelo fica igual)
+    for v in &volumes_de_grupo {
+        for e in &v.soltas {
+            let Some(ed) = modelo.edges.get(e) else {
+                continue;
+            };
+            let pontas: Vec<DVec3> = [ed.a, ed.b]
+                .iter()
+                .filter_map(|x| modelo.vertices.get(x))
+                .map(|x| t.transform_point3(x.p))
+                .collect();
+            if let [a, b] = pontas.as_slice()
+                && a.distance(*b) < MENOR_MEDIDA_M
+            {
+                return Err(ErroTransformar::Colapsa);
+            }
+        }
+    }
+    esc.faces.retain(|f| !do_grupo_inteiro_faces.contains(f));
+    esc.arestas
+        .retain(|e| !do_grupo_inteiro_arestas.contains(e));
     let rigida = rigida_ou_uniforme(&t);
     let espelho = determinante3(&t) < 0.0;
     let pl = Plano {
@@ -1968,7 +2088,11 @@ pub fn copiar(
         pecas_de(modelo, esc.faces.iter().copied().collect())
             .into_iter()
             .partition(|p| tem_volume(&pl, p));
-    let todas_soltas = arestas_soltas(modelo);
+    // as arestas de grupo inteiro vão no volume dele, e não entram aqui de novo
+    let todas_soltas: Vec<Id> = arestas_soltas(modelo)
+        .into_iter()
+        .filter(|e| !do_grupo_inteiro_arestas.contains(e))
+        .collect();
     let mut volumes: Vec<Volume> = Vec::new();
     // arestas soltas que algum volume levou (as que um desenho não pode pegar de novo)
     let mut levadas: BTreeSet<Id> = BTreeSet::new();
@@ -1994,8 +2118,10 @@ pub fn copiar(
             faces: p.faces.clone(),
             soltas: soltas.into_iter().collect(),
             origem: p.grupo,
+            inteiro: false,
         });
     }
+    volumes.extend(volumes_de_grupo);
     // As soltas desenhadas sobre uma face plana escolhida vão com ela, escolhidas ou não, como no volume e como a prévia
     // mostra: a aresta e a face em que ela se apoia.
     let faces_planas: Vec<Id> = planos.iter().flat_map(|p| p.faces.clone()).collect();
@@ -2168,13 +2294,24 @@ pub fn copiar(
     }
     let instancias: Vec<Id> = esc.instancias.iter().copied().collect();
     let mut c = m.clone();
-    let (mut nasceu, grupos_dos_volumes) = c
-        .operar(prazo, |r| {
+    let (mut nasceu, grupos_dos_volumes, par) = c
+        .operar(restante(inicio, prazo), |r| {
             deadline::poll_now();
+            // o espelho sai antes de tudo: volume e instância de um grupo pedido vão para o par dele
+            let par = espelhar_grupos(r, &a_espelhar)?;
             let mut feitos = Vec::new();
             let mut grupos = Vec::with_capacity(volumes.len());
             for v in &volumes {
-                grupos.push(copiar_volume(r, v, t, espelho, rigida, &mut feitos)?);
+                let destino = v.origem.and_then(|g| par.get(&g).copied());
+                grupos.push(copiar_volume(
+                    r,
+                    v,
+                    t,
+                    espelho,
+                    rigida,
+                    &mut feitos,
+                    destino,
+                )?);
             }
             for i in &instancias {
                 deadline::poll();
@@ -2182,18 +2319,24 @@ pub fn copiar(
                     continue;
                 };
                 inst.transform = t * inst.transform;
+                if let Some(novo) = inst.parent.and_then(|g| par.get(&g).copied()) {
+                    inst.parent = Some(novo);
+                }
                 let id = celulas::proximo_id(r)?;
                 r.instances.insert(id, inst);
                 feitos.push(AlvoRef::Instancia(id));
             }
-            Ok((feitos, grupos))
+            Ok((feitos, grupos, par))
         })
         .map_err(ErroTransformar::Livre)?;
     let mut mudou = !nasceu.is_empty();
     if !desenhos.is_empty() {
         // o grupo de cada desenho sai do modelo que já tem os volumes novos
         let vivos = AlvosLivres::de_modelo(&c);
-        let mut por_contexto: BTreeMap<Contexto, PorContexto> = BTreeMap::new();
+        let filtro = opcoes.filtro;
+        // cada desenho com o grupo dele; `None` é o que o filtro não deixa tocar (sai solto, ou num grupo novo se `Aberto`)
+        let mut itens: Vec<(Desenho, Contexto)> = Vec::new();
+        let mut sem_grupo: Vec<usize> = Vec::new();
         for d in desenhos.into_values() {
             let pontos: Vec<DVec3> = d
                 .contornos
@@ -2201,10 +2344,44 @@ pub fn copiar(
                 .flat_map(|x| x.pontos.iter().copied())
                 .chain(d.linhas.iter().flatten().copied())
                 .collect();
-            let ctx = match d.volume {
-                Some(k) => Some(grupos_dos_volumes[k]),
-                None => contexto_dos_pontos(c.modelo(), &vivos, d.origem, &pontos),
+            // a geometria dos grupos pedidos já foi clonada, então nenhum desenho vem deles
+            let ctx: Option<Contexto> = match d.volume {
+                Some(k) => Some(Some(grupos_dos_volumes[k])),
+                None => contexto_dos_pontos(c.modelo(), &vivos, d.origem, &pontos, filtro),
             };
+            match ctx {
+                Some(ctx) => itens.push((d, ctx)),
+                None => {
+                    sem_grupo.push(itens.len());
+                    itens.push((d, None));
+                }
+            }
+        }
+        // com `Aberto(p)`, tudo o que não toca nada permitido vai para um grupo novo "Peça", filho de p, por cópia (C2)
+        if let FiltroDeGrupo::Aberto(p) = filtro
+            && !sem_grupo.is_empty()
+        {
+            let novo = c
+                .operar(restante(inicio, prazo), |r| {
+                    deadline::poll();
+                    let id = celulas::proximo_id(r)?;
+                    r.groups.insert(
+                        id,
+                        Group {
+                            name: "Peça".to_string(),
+                            parent: Some(p),
+                            ..Default::default()
+                        },
+                    );
+                    Ok(id)
+                })
+                .map_err(ErroTransformar::Livre)?;
+            for i in &sem_grupo {
+                itens[*i].1 = Some(novo);
+            }
+        }
+        let mut por_contexto: BTreeMap<Contexto, PorContexto> = BTreeMap::new();
+        for (d, ctx) in itens {
             let grupo = por_contexto.entry(ctx).or_default();
             grupo.contornos.extend(d.contornos);
             grupo.linhas.extend(d.linhas);
@@ -2223,8 +2400,8 @@ pub fn copiar(
                 .filter(|(_, f)| f.group == ctx)
                 .map(|(id, f)| (*id, f.clone()))
                 .collect();
-            let r =
-                desenhar_formas(&mut c, ctx, &contornos, &linhas, prazo).map_err(|e| match e {
+            let r = desenhar_formas(&mut c, ctx, &contornos, &linhas, restante(inicio, prazo))
+                .map_err(|e| match e {
                     ErroDesenho::Nucleo(e) => ErroTransformar::Livre(e),
                     _ => ErroTransformar::Colapsa,
                 })?;
@@ -2233,7 +2410,7 @@ pub fn copiar(
             let mudancas = if origens.is_empty() {
                 Vec::new()
             } else {
-                c.operar(prazo, |modelo| {
+                c.operar(restante(inicio, prazo), |modelo| {
                     let mudancas = mudancas_da_copia(modelo, ctx, &antes, &origens);
                     for mu in &mudancas {
                         deadline::poll();
@@ -2315,7 +2492,13 @@ pub fn copiar(
     Ok(Copiado {
         mudou,
         alvos: nasceu,
+        grupos: pedidos.iter().filter_map(|g| par.get(g).copied()).collect(),
     })
+}
+
+/// O prazo que sobra para um passo da cópia: o prazo é da operação toda, não de cada `operar` (zero se já acabou).
+fn restante(inicio: Instant, prazo: Option<Duration>) -> Option<Duration> {
+    prazo.map(|d| d.saturating_sub(inicio.elapsed()))
 }
 
 /// Se a face está dentro do contorno (no plano dele). O desenho parte as faces pelo contorno: uma face está toda dentro ou
@@ -2699,11 +2882,99 @@ fn volta_fechada(m: &Model, arestas: &[Id]) -> Option<Vec<Id>> {
     (volta.len() == arestas.len()).then_some(volta)
 }
 
+/// O grupo novo de uma peça copiada ou separada (`copiar_volume` e `aplicar`). Sem origem que exista, é uma "Peça" solta.
+/// Origem sem grupo filho: clone dela sem os eixos, irmão dela. Origem com grupo filho (geometria direta num grupo do
+/// usuário, em arquivo de fora): filho dela, senão a peça sairia do grupo.
+fn grupo_novo_a_partir_de(m: &Model, origem: Option<Id>) -> Group {
+    let Some((id, orig)) = origem.and_then(|g| m.groups.get(&g).map(|o| (g, o))) else {
+        return Group {
+            name: "Peça".to_string(),
+            ..Default::default()
+        };
+    };
+    if m.groups.values().any(|g| g.parent == Some(id)) {
+        Group {
+            axes: None,
+            name: "Peça".to_string(),
+            parent: Some(id),
+            ..orig.clone()
+        }
+    } else {
+        Group {
+            axes: None,
+            ..orig.clone()
+        }
+    }
+}
+
 /// Um conjunto com volume a copiar: as faces escolhidas dele, as arestas soltas que vão junto e o grupo de origem.
 struct Volume {
     faces: Vec<Id>,
     soltas: Vec<Id>,
     origem: Option<Id>,
+    /// Volume de um grupo inteiro (ver `copiar_com`): a aresta que não é lado de face copiada também conta como feita.
+    inteiro: bool,
+}
+
+/// Os grupos a espelhar: os pedidos e os de baixo deles que têm conteúdo (face, aresta ou instância direta) em algum nível.
+/// Numa passada só: junta os grupos com conteúdo e sobe cada um até o topo, em vez de varrer o modelo por grupo.
+fn grupos_a_espelhar(m: &Model, pedidos: &[u32]) -> Vec<Id> {
+    let mut com_conteudo: BTreeSet<Id> = BTreeSet::new();
+    com_conteudo.extend(m.faces.values().filter_map(|f| f.group));
+    com_conteudo.extend(m.edges.values().filter_map(|e| e.group));
+    com_conteudo.extend(m.instances.values().filter_map(|i| i.parent));
+    // o grupo com conteúdo e todos os de cima (`ancestors` já se protege de ciclo)
+    let mut em_algum_nivel: BTreeSet<Id> = BTreeSet::new();
+    for g in com_conteudo {
+        em_algum_nivel.extend(m.ancestors(Some(g)));
+    }
+    let mut vistos: BTreeSet<Id> = BTreeSet::new();
+    let mut a_espelhar: Vec<Id> = Vec::new();
+    for &g in pedidos {
+        for h in m.subtree(g) {
+            if em_algum_nivel.contains(&h) && vistos.insert(h) {
+                a_espelhar.push(h);
+            }
+        }
+    }
+    a_espelhar
+}
+
+/// O espelho de cada grupo de `a_espelhar` (ver `grupos_a_espelhar` e `copiar_com`): um grupo novo para cada um, clone sem
+/// os eixos. O pai de um grupo de dentro vai para o par do pai. Um pedido sem nada não tem par (e não sai em
+/// `Copiado.grupos`). Devolve o par de cada um.
+/// `Model::classes` e `Model::cages` (tabelas por id de grupo, fora de `Group`) não vão para a cópia, como na cópia de hoje.
+fn espelhar_grupos(r: &mut Model, a_espelhar: &[Id]) -> anyhow::Result<BTreeMap<Id, Id>> {
+    let mut par: BTreeMap<Id, Id> = BTreeMap::new();
+    for h in a_espelhar {
+        deadline::poll();
+        let original = r
+            .groups
+            .get(h)
+            .cloned()
+            .ok_or_else(|| anyhow!("grupo sumiu da cópia"))?;
+        // o id sai do modelo que já tem o grupo: a próxima chamada não pode repeti-lo
+        let id = celulas::proximo_id(r)?;
+        r.groups.insert(
+            id,
+            Group {
+                axes: None,
+                ..original
+            },
+        );
+        par.insert(*h, id);
+    }
+    for h in a_espelhar {
+        let pai_novo = r
+            .groups
+            .get(h)
+            .and_then(|g| g.parent)
+            .and_then(|p| par.get(&p).copied());
+        if let (Some(pai), Some(g)) = (pai_novo, r.groups.get_mut(&par[h])) {
+            g.parent = Some(pai);
+        }
+    }
+    Ok(par)
 }
 
 /// Copia um conjunto com volume para um grupo novo (B9): as faces, as arestas que são lado delas e as soltas que vão
@@ -2716,19 +2987,18 @@ fn copiar_volume(
     espelho: bool,
     rigida: bool,
     feitos: &mut Vec<AlvoRef>,
+    destino: Option<Id>,
 ) -> anyhow::Result<Id> {
-    let grupo_id = celulas::proximo_id(r)?;
-    let grupo = match v.origem.and_then(|g| r.groups.get(&g).cloned()) {
-        Some(origem) => Group {
-            axes: None,
-            ..origem
-        },
-        None => Group {
-            name: "Peça".to_string(),
-            ..Default::default()
-        },
+    // com `destino` (o par do grupo pedido de origem), a peça entra nele; senão, um grupo novo ao lado dela
+    let grupo_id = match destino {
+        Some(id) => id,
+        None => {
+            let id = celulas::proximo_id(r)?;
+            let grupo = grupo_novo_a_partir_de(r, v.origem);
+            r.groups.insert(id, grupo);
+            id
+        }
     };
-    r.groups.insert(grupo_id, grupo);
     let mut pares: BTreeSet<(Id, Id)> = BTreeSet::new();
     let mut verts: BTreeSet<Id> = BTreeSet::new();
     for f in &v.faces {
@@ -2790,6 +3060,7 @@ fn copiar_volume(
             },
             _ => None,
         };
+        let lado_de_face = pares.contains(&(e.a.min(e.b), e.a.max(e.b)));
         let id = celulas::proximo_id(r)?;
         r.edges.insert(
             id,
@@ -2801,6 +3072,10 @@ fn copiar_volume(
                 ..e
             },
         );
+        // no volume de grupo inteiro, a aresta que não é lado de face copiada também conta como feita
+        if v.inteiro && !lado_de_face {
+            feitos.push(AlvoRef::Aresta(id));
+        }
     }
     for f in &v.faces {
         deadline::poll();

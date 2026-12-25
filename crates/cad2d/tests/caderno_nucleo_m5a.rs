@@ -519,6 +519,7 @@ fn chaves_da_arquitetura_gravadas_sao_as_de_antes() {
         "CAMPOS_DO_CADERNO_MOVEIS",
         "NAO_CABE_MOVEIS",
         "NAO_CABE_FIXA_MOVEIS",
+        "NAO_CABE_FOLHA_FIXA_MOVEIS",
     ] {
         assert!(e_campo_interno_do_caderno(chave), "{chave} é campo interno");
     }

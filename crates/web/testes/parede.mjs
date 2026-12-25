@@ -45,6 +45,11 @@
 //  40 (P3, a passagem): 40a ida, 40b sentido, 40c volta, 40d toque no meio (sobre a porta), 40d2 toque no "Voltar" no
 //      meio, 40e tecla, 40f palma, 40g aba, 40h salvar não anima, 40i faixa acima da camada, 40j "Ver do outro lado" e o
 //      sem movimento; 40k obra grande, com o relógio real (o intervalo entre quadros, sem conferir tempo);
+//  41 a 41i (M3a-1): "Desenhar móvel" na vista da parede: o contorno com a caneta cria o balcão, com a medida exata (41);
+//      tipos, o Aéreo com a base a 1450 mm, o Balcão que desce ao piso e "Cancelar" (41b); dedo, dois dedos e desligado
+//      (41c); recusas: risco reto, contorno de 30 mm e de 2 mm, medida digitada (41d); "Marcar ponto", Esc e "Voltar para a
+//      planta" (41e); o layout nas três telas (41f); traço interrompido (41g); mão apoiada e prévia aberta (41h); a barra
+//      numa linha e a folha sem pular (41i). Capturas parede-41-previa.png e parede-41-criado.png;
 //  os blocos 3, 14 e 28 também rodam "(com movimento)", com o mesmo corpo (a passagem anima de verdade);
 //  por último: nenhum erro no console.
 // Capturas nos blocos 1, 2, 7, 8, 13, 14, 16, 18, 20, 21, 23, 30, 30b, 37 (ponto-grade-*, ponto-novo-*) e 39
@@ -3167,6 +3172,799 @@ await bloco('40k obra grande: 200 paredes, até 61 blocos na camada e o tempo re
   );
   confere(blocos >= 1 && blocos <= 61, `40k. a camada tem no máximo 61 blocos em .passagem-outras (maior: ${blocos})`);
 }, { movimento: true });
+
+// ---- Blocos 41 a 41i (M3a-1): "Desenhar móvel" na vista da parede. Os ajudantes ficam aqui, antes do primeiro bloco
+// que os usa. Contornos em mm da vista: x a partir do canto esquerdo visto de dentro, z do piso. ----
+
+const CONTORNE = 'Contorne o lugar do móvel num traço só.';
+const DESENHAR_MOVEL = 'Desenhar móvel';
+const CONTORNO_BALCAO = [[500, 40], [1300, 40], [1300, 870], [500, 870], [500, 40]];
+const CONTORNO_TORRE = [[3200, 2100], [3200, 20], [2600, 20], [2600, 2100], [3200, 2100]];
+const CONTORNO_AEREO = [[1500, 2150], [2300, 2150], [2300, 1450], [1500, 1450], [1500, 2150]];
+const CONTORNO_DIREITA = [[2500, 40], [3300, 40], [3300, 870], [2500, 870], [2500, 40]];
+const CONTORNO_ESTREITO = [[2500, 40], [2530, 40], [2530, 870], [2500, 870], [2500, 40]];
+const RETA = [[500, 40], [1300, 40]];
+
+// Os eventos de um traço pelos pontos `[x, z]` em mm da vista: a caneta (ou o dedo, com `tipo: 'touch'`) desce no
+// primeiro ponto, anda seis passos por lado e sobe no último. Com `tremor` (o padrão), cada ponto leva o tremor de até
+// 1,5 px do `tracar`; sem ele, os pontos são exatos. A conta é a do `naVistaExata` (a borda do svg e o `e`/`f` da câmera),
+// feita uma vez por traço. Devolve a lista de eventos, para mandar inteira ou em pedaços (com um botão clicado no meio).
+async function eventosDoRisco(pagina, pontosMm, { tremor = true, tipo = 'pen', id = 1 } = {}) {
+  const { esquerda, topo, a } = await pagina.evaluate(() => {
+    const svg = document.querySelector('svg.vista-da-parede');
+    const r = svg.getBoundingClientRect();
+    const [escala, , , , e, f] = svg
+      .querySelector('g.camera')
+      .getAttribute('transform')
+      .replace(/matrix\(|\)/g, '')
+      .trim()
+      .split(/\s+/)
+      .map(Number);
+    return { esquerda: r.left + svg.clientLeft + e, topo: r.top + svg.clientTop + f, a: escala };
+  });
+  let semente = tipo === 'touch' ? 9 : 7;
+  const sortear = () => {
+    semente = (semente * 1103515245 + 12345) % 2147483648;
+    return (semente / 2147483648) * 3 - 1.5;
+  };
+  const naTelaDaVista = ([x, z]) => [esquerda + a * x, topo - a * z];
+  const pontos = [];
+  for (let i = 0; i < pontosMm.length - 1; i++) {
+    const [x0, z0] = pontosMm[i];
+    const [x1, z1] = pontosMm[i + 1];
+    for (let k = 0; k < 6; k++) {
+      const t = k / 6;
+      const [px, py] = naTelaDaVista([x0 + (x1 - x0) * t, z0 + (z1 - z0) * t]);
+      pontos.push(tremor ? [px + sortear(), py + sortear()] : [px, py]);
+    }
+  }
+  pontos.push(naTelaDaVista(pontosMm.at(-1)));
+  return [
+    { t: 'pointerdown', id, tipo, x: pontos[0][0], y: pontos[0][1] },
+    ...pontos.slice(1).map(([x, y]) => ({ t: 'pointermove', id, tipo, x, y })),
+    { t: 'pointerup', id, tipo, x: pontos.at(-1)[0], y: pontos.at(-1)[1] },
+  ];
+}
+
+// Risca na vista um traço (`eventosDoRisco` mandado de uma vez). Com `tremor: false`, o traço é o exato dos pontos.
+async function riscarNaVista(pagina, pontosMm, opcoes = {}) {
+  await enviar(pagina, await eventosDoRisco(pagina, pontosMm, opcoes));
+}
+
+const botaoDesenhar = (pagina) =>
+  pagina.locator('section.vista-parede button[aria-pressed]').filter({ hasText: /^Móvel( ×)?$/ });
+const desenhoLigado = async (pagina) => (await botaoDesenhar(pagina).getAttribute('aria-pressed')) === 'true';
+
+async function ligarDesenho(pagina) {
+  await botaoDesenhar(pagina).click();
+  await pagina.waitForSelector('section.vista-parede button[aria-label="Parar de desenhar móvel"]', { timeout: 5_000 });
+}
+
+async function esperarDesenhoDesligado(pagina) {
+  await pagina
+    .waitForFunction(
+      () =>
+        [...document.querySelectorAll('section.vista-parede button[aria-pressed="false"]')].some((b) =>
+          b.textContent.trim() === 'Móvel',
+        ),
+      undefined,
+      { timeout: 5_000 },
+    )
+    .catch(() => {});
+}
+
+async function desligarDesenho(pagina) {
+  await pagina.locator('section.vista-parede button[aria-label="Parar de desenhar móvel"]').click();
+  await esperarDesenhoDesligado(pagina);
+}
+
+// A sala de baixo e a vista aberta por dentro; "Desenhar móvel" ligado, se `ligado`; a largura travada, se `travada`.
+async function vistaComDesenho(pagina, { travada = false, ligado = true } = {}) {
+  await abrirSalaDeBaixo(pagina, { travada });
+  if (ligado) await ligarDesenho(pagina);
+}
+
+const escolhaMarcada = async (pagina, nome) =>
+  (await painelDaVista(pagina).getByRole('button', { name: nome, exact: true }).getAttribute('aria-pressed')) === 'true';
+
+async function esperarEscolha(pagina, nome) {
+  await pagina
+    .waitForFunction(
+      (n) =>
+        [...document.querySelectorAll('section.painel-croqui button.escolha[aria-pressed="true"]')].some(
+          (b) => b.textContent.trim() === n,
+        ),
+      nome,
+      { timeout: 5_000 },
+    )
+    .catch(() => {});
+}
+
+// As medidas que o painel "Móvel novo" mostra ("Largura 800 mm, altura 870 mm"), em mm.
+function medidasDoMovelNovo(texto) {
+  const m = /Largura ([\d.,]+) mm, altura ([\d.,]+) mm/.exec(texto ?? '');
+  return m ? { largura: Number(m[1].replace(',', '.')), altura: Number(m[2].replace(',', '.')) } : null;
+}
+
+// A prévia (`rect.previa-do-movel`) na tela, em px, e o tamanho dela em mm, pela escala da vista. `null` sem prévia.
+async function previaDoMovel(pagina) {
+  const rect = pagina.locator('svg.vista-da-parede rect.previa-do-movel');
+  if ((await rect.count()) === 0) return null;
+  const caixa = await rect.boundingBox();
+  const a = escalaDe(await transformacaoDaVista(pagina));
+  const recusada = ((await rect.getAttribute('class')) ?? '').includes('recusada');
+  return { caixa, recusada, largura: caixa.width / a, altura: caixa.height / a };
+}
+
+// A prévia saiu de lugar, de tamanho ou de recusa (mais de 1 px). Sem uma das duas, não saiu.
+const previaMudou = (antes, depois) =>
+  Boolean(antes && depois) &&
+  (antes.recusada !== depois.recusada ||
+    ['x', 'y', 'width', 'height'].some((k) => Math.abs(antes.caixa[k] - depois.caixa[k]) > 1));
+
+// O "Desfazer" da barra da vista: o texto e se está desligado.
+const estadoDoDesfazerDaVista = (pagina) =>
+  pagina.$$eval('section.vista-parede button', (els) =>
+    els
+      .filter((b) => /^Desfazer/.test(b.textContent.trim()))
+      .map((b) => ({ texto: b.textContent.trim(), desabilitado: b.disabled })),
+  );
+
+// As formas da imagem da parede na vista (`data-formas`), ou 0 se a parede não tem imagem.
+async function formasDaVista(pagina) {
+  const imagem = pagina.locator('section.vista-parede image.desenho-da-parede');
+  if ((await imagem.count()) === 0) return 0;
+  return Number(await imagem.getAttribute('data-formas'));
+}
+
+// O id da parede de baixo da sala (y -1500 nos dois cantos) no projeto exportado.
+const idDaParedeDeBaixo = (projeto) =>
+  Object.entries(projeto.paredes ?? {}).find(([, p]) => p.inicio.y === -1500 && p.fim.y === -1500)?.[0];
+
+const moveisDoProjeto = (projeto) => Object.values(projeto.moveis ?? {});
+
+// Quantos traços de tinta têm pontos: a `polyline.tinta` existe sempre; só o traço em curso tem pontos.
+const tintasComPontos = (pagina) =>
+  pagina.$$eval('svg.vista-da-parede polyline.tinta', (els) => els.filter((e) => (e.getAttribute('points') ?? '').trim() !== '').length);
+
+const RETO = 'Esse risco é reto. Contorne o lugar do móvel num traço só.';
+// O contorno do balcão sem tremor: a prévia tem de sair exata (800 x 870 mm, do piso a 870 mm de altura).
+// Conta: o navegador entrega a posição do ponteiro em pixel inteiro, cortando a fração (`client_x` é inteiro),
+// e neste zoom 1 px são 6,9 mm. A leitura fica de 0 a 6,9 mm à esquerda do riscado e de 0 a 6,9 mm acima. Por
+// isso o riscado tem meio pixel de folga: a esquerda, 503,4 mm, lê entre 496,5 e 503,4 (500); a direita, 1303,4 mm,
+// lê entre 1296,5 e 1303,4 (1300); o topo, 866,6 mm, lê entre 866,6 e 873,5 (870), qualquer que seja o corte.
+const CONTORNO_BALCAO_EXATO = [[503.4, 42], [1303.4, 42], [1303.4, 866.6], [503.4, 866.6], [503.4, 42]];
+// Um contorno de 2 mm de largura e 400 mm de altura: a prévia sai "recusada", com 2 px (o mínimo do desenho).
+const CONTORNO_FINO = [[2500, 600], [2502, 600], [2502, 1000], [2500, 1000], [2500, 600]];
+
+await bloco('41 contornar com a caneta cria o balcão', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Desenhar movel balcao');
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  await ligarDesenho(pagina);
+  confere(
+    (await botaoDesenhar(pagina).innerText()).includes('Móvel ×') && (await desenhoLigado(pagina)),
+    '41. "Desenhar móvel" ligado mostra "Móvel ×" e aria-pressed true',
+  );
+  confere(
+    (await pagina.locator('section.vista-parede button[aria-label="Parar de desenhar móvel"]').count()) === 1,
+    '41. o botão ligado tem o aria-label "Parar de desenhar móvel"',
+  );
+  confere((await textoDaFaixa(pagina)).includes(CONTORNE), '41. ligar avisa o contorno na faixa');
+
+  const desfazerAntes = await estadoDoDesfazerDaVista(pagina);
+  await riscarNaVista(pagina, CONTORNO_BALCAO_EXATO, { tremor: false });
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)).includes('Móvel novo'), '41. o contorno abre o painel "Móvel novo"');
+  confere(await escolhaMarcada(pagina, 'Balcão'), '41. o painel põe "Balcão" marcado');
+  confere(!(await textoDaFaixa(pagina)).includes(CONTORNE), '41. abrir o painel tira da faixa o pedido do contorno');
+
+  const frase = (await fraseDoPainel(pagina)).trim();
+  confere(frase === 'Largura 800 mm, altura 870 mm', `41. o painel diz exatamente "Largura 800 mm, altura 870 mm" (${frase})`);
+  const previa = await previaDoMovel(pagina);
+  const [x0, y0] = await naVistaExata(pagina, 500, 870);
+  const [x1, y1] = await naVistaExata(pagina, 1300, 0);
+  const c = previa?.caixa;
+  // A caixa do svg inclui a borda de 2 px da prévia: tira 1 px de cada lado, e a conta é a 1 px.
+  confere(
+    Boolean(c) &&
+      !previa.recusada &&
+      Math.abs(c.x + 1 - x0) <= 1 &&
+      Math.abs(c.y + 1 - y0) <= 1 &&
+      Math.abs(c.x + c.width - 1 - x1) <= 1 &&
+      Math.abs(c.y + c.height - 1 - y1) <= 1,
+    `41. a prévia é o retângulo (500, 0) a (1300, 870), a 1 px, sem a borda (${JSON.stringify(c)}; esperado ${[x0, y0, x1, y1].map((v) => v.toFixed(1)).join(', ')})`,
+  );
+  confere(
+    JSON.stringify(await estadoDoDesfazerDaVista(pagina)) === JSON.stringify(desfazerAntes),
+    '41. nada gravado ainda: o "Desfazer" da vista tem o mesmo texto e estado',
+  );
+
+  const formasAntes = await formasDaVista(pagina);
+  await botaoDoPainel(pagina, 'Criar').click();
+  confere(await painelSumiu(pagina), '41. "Criar" fecha o painel');
+  await esperarTexto(pagina, 'Balcão criado.', 10_000).catch(() => {});
+  confere((await textoDaFaixa(pagina)).includes('Balcão criado.'), '41. a faixa diz "Balcão criado."');
+  confere(await desenhoLigado(pagina), '41. o desenho continua ligado depois de "Criar"');
+  confere((await tintasComPontos(pagina)) === 0, '41. a tinta sai quando o traço acaba');
+  await pagina
+    .waitForFunction(
+      (antes) => {
+        const imagem = document.querySelector('section.vista-parede image.desenho-da-parede');
+        return imagem !== null && Number(imagem.getAttribute('data-formas')) > antes;
+      },
+      formasAntes,
+      { timeout: 10_000 },
+    )
+    .catch(() => {});
+  const formasDepois = await formasDaVista(pagina);
+  confere(formasDepois > formasAntes, `41. a imagem da parede muda: data-formas de ${formasAntes} para ${formasDepois}`);
+
+  // "Exportar" troca de aba e desliga o desenho: fica por último.
+  const projeto = await exportarProjeto(pagina);
+  const moveis = moveisDoProjeto(projeto);
+  confere(moveis.length === 1, `41. o projeto exportado tem 1 móvel (${moveis.length})`);
+  // A parede de baixo é a reta mais baixa do projeto; o móvel tem de estar encostado nela.
+  const paredeDoMovel = projeto.paredes?.[moveis[0]?.encostado_em];
+  const alturas = Object.values(projeto.paredes ?? {})
+    .filter((p) => p.inicio.y === p.fim.y)
+    .map((p) => p.inicio.y);
+  confere(
+    Boolean(paredeDoMovel) &&
+      paredeDoMovel.inicio.y === paredeDoMovel.fim.y &&
+      paredeDoMovel.inicio.y === Math.min(...alturas),
+    `41. o móvel está encostado na parede de baixo (parede do encostado_em ${JSON.stringify(paredeDoMovel)}; menor y entre as paredes retas ${Math.min(...alturas)})`,
+  );
+  await pagina.waitForSelector('section.vista-parede', { timeout: 10_000 });
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  const depois = await exportarProjeto(pagina);
+  confere(moveisDoProjeto(depois).length === 0, '41. "Desfazer" uma vez tira o móvel');
+});
+
+await bloco('41b tipos e cancelar', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Desenhar movel tipos');
+  await vistaComDesenho(pagina, { travada: true });
+  const desfazerAntes = await estadoDoDesfazerDaVista(pagina);
+  // Os traços com tremor têm folga de 20 mm: o tremor de 1,5 px e o arredondamento do desenho, neste zoom.
+  const folga = 20 * escalaDe(await transformacaoDaVista(pagina));
+  // A base da prévia, em px, sem a borda de 1 px que o svg põe em volta (o piso é o y de z = 0).
+  const baseDe = (previaDoCaso) => (previaDoCaso ? previaDoCaso.caixa.y + previaDoCaso.caixa.height - 1 : NaN);
+
+  // Torre: contorno alto, do lado direito, começando pelo alto à direita.
+  await riscarNaVista(pagina, CONTORNO_TORRE);
+  await esperarPainel(pagina);
+  confere(await escolhaMarcada(pagina, 'Torre'), '41b. o contorno alto abre o painel com "Torre" marcado');
+
+  // Com a prévia aberta, um contorno novo (Aéreo, no alto da parede) troca a prévia: a base fica a 1450 mm.
+  await riscarNaVista(pagina, CONTORNO_AEREO);
+  await esperarEscolha(pagina, 'Aéreo');
+  confere(await escolhaMarcada(pagina, 'Aéreo'), '41b. um contorno novo com a prévia aberta troca a prévia: "Aéreo" marcado');
+  const [, baseAereo] = await naVistaExata(pagina, 1500, 1450);
+  const [, piso] = await naVistaExata(pagina, 1500, 0);
+  const aereo = await previaDoMovel(pagina);
+  confere(
+    Math.abs(baseDe(aereo) - baseAereo) <= folga,
+    `41b. a base do Aéreo fica a 1450 mm do piso (${baseDe(aereo).toFixed(1)} px; esperado ${baseAereo.toFixed(1)}; folga ${folga.toFixed(1)} px)`,
+  );
+  const medidasAereo = medidasDoMovelNovo(await fraseDoPainel(pagina));
+  confere(
+    medidasAereo !== null && Math.abs(medidasAereo.largura - 800) <= 20,
+    `41b. o Aéreo tem 800 mm de largura, com 20 mm de folga (${JSON.stringify(medidasAereo)})`,
+  );
+
+  // Balcão: a prévia desce ao piso. De volta ao Aéreo: a base volta a 1450 mm.
+  await painelDaVista(pagina).getByRole('button', { name: 'Balcão', exact: true }).click();
+  await esperarEscolha(pagina, 'Balcão');
+  const balcao = await previaDoMovel(pagina);
+  confere(
+    previaMudou(aereo, balcao) && Math.abs(baseDe(balcao) - piso) <= folga,
+    `41b. o Balcão desce ao piso: a prévia muda e a base fica no piso (${baseDe(balcao).toFixed(1)} px; piso ${piso.toFixed(1)})`,
+  );
+  await painelDaVista(pagina).getByRole('button', { name: 'Aéreo', exact: true }).click();
+  await esperarEscolha(pagina, 'Aéreo');
+  const voltou = await previaDoMovel(pagina);
+  confere(
+    Math.abs(baseDe(voltou) - baseAereo) <= folga,
+    `41b. Balcão e de volta ao Aéreo: a base volta a 1450 mm (${baseDe(voltou).toFixed(1)} px; esperado ${baseAereo.toFixed(1)})`,
+  );
+
+  // Nicho tem a mesma geometria que o Aéreo: trocar não muda a prévia. "Criar" põe o Nicho e a faixa diz "Nicho criado.".
+  await painelDaVista(pagina).getByRole('button', { name: 'Nicho', exact: true }).click();
+  await esperarEscolha(pagina, 'Nicho');
+  const nicho = await previaDoMovel(pagina);
+  confere(
+    (await escolhaMarcada(pagina, 'Nicho')) && Boolean(nicho) && !previaMudou(voltou, nicho),
+    `41b. trocar o Aéreo por Nicho não muda a prévia (antes ${JSON.stringify(voltou)}; depois ${JSON.stringify(nicho)})`,
+  );
+  const podeCriarNicho = (await botaoDoPainel(pagina, 'Criar').count()) === 1;
+  confere(podeCriarNicho, '41b. com o Nicho, "Criar" aparece');
+  if (podeCriarNicho) {
+    await botaoDoPainel(pagina, 'Criar').click();
+    confere(await painelSumiu(pagina), '41b. "Criar" do Nicho fecha o painel');
+    await esperarTexto(pagina, 'Nicho criado.', 10_000).catch(() => {});
+    confere((await textoDaFaixa(pagina)).includes('Nicho criado.'), '41b. a faixa diz "Nicho criado."');
+    await pagina.waitForSelector('section.vista-parede', { timeout: 10_000 });
+    await botaoDaVista(pagina, 'Desfazer').click();
+    await pagina.waitForTimeout(300);
+  }
+
+  // "Cancelar" fecha e não grava: um contorno novo, cancelado, deixa o "Desfazer" como estava.
+  const desfazerAntesDoCancelar = await estadoDoDesfazerDaVista(pagina);
+  await riscarNaVista(pagina, CONTORNO_TORRE);
+  await esperarPainel(pagina);
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  confere(await painelSumiu(pagina), '41b. "Cancelar" fecha o painel');
+  confere(
+    JSON.stringify(await estadoDoDesfazerDaVista(pagina)) === JSON.stringify(desfazerAntesDoCancelar),
+    '41b. "Cancelar" não grava: o "Desfazer" da vista fica como estava',
+  );
+  const projeto = await exportarProjeto(pagina);
+  confere(moveisDoProjeto(projeto).length === 0, `41b. nenhum móvel no projeto depois de Nicho desfeito e "Cancelar" (${moveisDoProjeto(projeto).length})`);
+});
+
+await bloco('41c dedo, dois dedos e desligado', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Desenhar movel dedos');
+  // A sala é desenhada com o mouse: nenhuma caneta tocou a página até o dedo riscar.
+  await tracar(pagina, RETANGULO, { tipo: 'mouse' });
+  await ajustar(pagina);
+  await pagina.waitForSelector('g.cotas g.cota', { timeout: 10_000 });
+  await abrirVistaEm(pagina, ...POR_DENTRO_DA_PAREDE_DE_BAIXO);
+  await pagina.waitForTimeout(300);
+  await ligarDesenho(pagina);
+
+  // Sem caneta na página, o dedo risca: abre o painel, e a câmera não anda.
+  const cameraAntes = await transformacaoDaVista(pagina);
+  await riscarNaVista(pagina, CONTORNO_BALCAO, { tipo: 'touch' });
+  await esperarPainel(pagina);
+  confere((await transformacaoDaVista(pagina)) === cameraAntes, '41c. um dedo risca e a câmera não anda');
+  confere((await tituloDoPainel(pagina)).includes('Móvel novo'), '41c. o dedo abre o "Móvel novo"');
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await painelSumiu(pagina);
+
+  // Antes do primeiro toque de caneta, uma pinça com o desenho ligado: a câmera anda, e nenhum painel nem tinta.
+  const cameraAntesDaPinca = await transformacaoDaVista(pagina);
+  await pincaNaVista(pagina);
+  await pagina.waitForTimeout(300);
+  confere((await transformacaoDaVista(pagina)) !== cameraAntesDaPinca, '41c. antes da caneta, a pinça com o dedo muda a câmera');
+  confere((await painelDaVista(pagina).count()) === 0, '41c. antes da caneta, a pinça não abre painel');
+  confere((await tintasComPontos(pagina)) === 0, '41c. antes da caneta, a pinça não deixa tinta');
+
+  // Depois que uma caneta toca (um toque no vazio, que não risca nada), o dedo arrasta a câmera com o desenho ligado.
+  await tocarNaVista(pagina, 3000, 300, 'pen');
+  await pagina.waitForTimeout(200);
+  const [cx, cy] = await centroDaVista(pagina);
+  const antesDoDedo = await transformacaoDaVista(pagina);
+  await enviar(pagina, arrastePx(1, 'touch', [cx, cy], [cx - 120, cy]));
+  await pagina.waitForTimeout(300);
+  confere((await transformacaoDaVista(pagina)) !== antesDoDedo, '41c. com caneta já usada, o dedo arrasta a câmera com o desenho ligado');
+  confere((await painelDaVista(pagina).count()) === 0, '41c. o arrasto do dedo não abre painel');
+
+  // Dois dedos: a câmera anda, e nenhum painel abre.
+  const antesDaPinca = await transformacaoDaVista(pagina);
+  await pincaNaVista(pagina);
+  await pagina.waitForTimeout(300);
+  confere((await transformacaoDaVista(pagina)) !== antesDaPinca, '41c. dois dedos mudam a câmera');
+  confere((await painelDaVista(pagina).count()) === 0, '41c. dois dedos não abrem painel');
+
+  // Desligado: a caneta arrasta e não risca; o dedo arrasta a câmera.
+  await desligarDesenho(pagina);
+  await riscarNaVista(pagina, CONTORNO_BALCAO, { tipo: 'pen' });
+  await pagina.waitForTimeout(300);
+  confere((await tintasComPontos(pagina)) === 0, '41c. desligado, a caneta não deixa tinta');
+  confere((await painelDaVista(pagina).count()) === 0, '41c. desligado, a caneta não abre painel');
+  confere(!(await textoDaFaixa(pagina)).includes(CONTORNE), '41c. desligado, a caneta não põe o pedido na faixa');
+  const [dx, dy] = await centroDaVista(pagina);
+  const cameraAntesDoDedo = await transformacaoDaVista(pagina);
+  await enviar(pagina, arrastePx(1, 'touch', [dx, dy], [dx + 120, dy]));
+  await pagina.waitForTimeout(300);
+  confere((await transformacaoDaVista(pagina)) !== cameraAntesDoDedo, '41c. desligado, o dedo arrasta a câmera');
+
+  const projeto = await exportarProjeto(pagina);
+  confere(moveisDoProjeto(projeto).length === 0, `41c. nenhum móvel criado nesta sequência (${moveisDoProjeto(projeto).length})`);
+});
+
+await bloco('41d recusas: risco reto, contorno de 30 mm e de 2 mm, medida digitada', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Desenhar movel recusas');
+  // A porta em x = 0 (vista: 2000 a 2900 mm): o toque de abrir a vista, em x = -900, cai fora dela.
+  await salaComAbertura(pagina, 'Porta', 0);
+  await ligarDesenho(pagina);
+
+  // Um contorno cancelado tira a faixa do pedido; depois, o risco reto põe a faixa dele (RETO).
+  await riscarNaVista(pagina, CONTORNO_DIREITA);
+  await esperarPainel(pagina);
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await painelSumiu(pagina);
+  confere(!(await textoDaFaixa(pagina)).includes(CONTORNE), '41d. sem a faixa do pedido, antes do risco reto');
+  await riscarNaVista(pagina, RETA);
+  await pagina.waitForTimeout(300);
+  confere((await textoDaFaixa(pagina)).includes(RETO), `41d. risco reto dá a faixa "${RETO}"`);
+  confere((await painelDaVista(pagina).count()) === 0, '41d. risco reto não abre painel');
+
+  // Contorno de 30 mm: a vista amplia até 30 mm terem 12 px ou mais; o painel mostra a frase do limite, a prévia sai
+  // "recusada" e não há "Criar".
+  for (let i = 0; i < 6 && 30 * escalaDe(await transformacaoDaVista(pagina)) < 12; i++) {
+    await pincaNaVista(pagina);
+    await pagina.waitForTimeout(200);
+  }
+  await riscarNaVista(pagina, CONTORNO_ESTREITO);
+  await esperarPainel(pagina);
+  const erro = await erroDoPainel(pagina);
+  confere(erro.trim() !== '', `41d. contorno de 30 mm: o painel mostra a frase do limite (${erro.trim() || 'sem frase'})`);
+  confere(
+    (await pagina.locator('svg.vista-da-parede rect.previa-do-movel.recusada').count()) === 1,
+    '41d. a prévia do contorno de 30 mm sai "recusada"',
+  );
+  confere((await botaoDoPainel(pagina, 'Criar').count()) === 0, '41d. com recusa, não há "Criar"');
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await painelSumiu(pagina);
+
+  // Contorno de 2 mm de largura, perto de x 2500 mm e dentro da tela: a prévia sai recusada, com a caixa dentro da vista
+  // e a frase do limite. A caixa (com o traço de 2 px) tem de ter 1,9 px ou mais de lado, sem o traço.
+  await riscarNaVista(pagina, CONTORNO_FINO, { tremor: false });
+  await esperarPainel(pagina);
+  const erroFino = await erroDoPainel(pagina);
+  const finoRecusada = await previaDoMovel(pagina);
+  const telaDaVista = await pagina.locator('svg.vista-da-parede').boundingBox();
+  const caixa = finoRecusada?.caixa;
+  const dentroDaTela =
+    Boolean(caixa) &&
+    caixa.x >= telaDaVista.x &&
+    caixa.y >= telaDaVista.y &&
+    caixa.x + caixa.width <= telaDaVista.x + telaDaVista.width &&
+    caixa.y + caixa.height <= telaDaVista.y + telaDaVista.height;
+  confere(
+    erroFino.trim() !== '' && Boolean(finoRecusada?.recusada) && dentroDaTela && caixa.width - 2 >= 1.9,
+    `41d. contorno de 2 mm: a frase do limite, a prévia recusada, dentro da vista e com 1,9 px ou mais sem o traço (${erroFino.trim() || 'sem frase'}; ${JSON.stringify(caixa)}; vista ${JSON.stringify(telaDaVista)})`,
+  );
+  confere((await botaoDoPainel(pagina, 'Criar').count()) === 0, '41d. contorno de 2 mm: não há "Criar"');
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await painelSumiu(pagina);
+
+  // Medida digitada na porta: o contorno não abre o "Móvel novo"; o painel da porta diz para confirmar primeiro.
+  await tocarCorpoDaAbertura(pagina);
+  await esperarPainel(pagina);
+  await digitarNoTeclado(pagina, '900');
+  await riscarNaVista(pagina, CONTORNO_DIREITA);
+  await pagina.waitForTimeout(300);
+  confere(
+    (await textoDoPainel(pagina)).includes(MSG_CONFIRME_PRIMEIRO),
+    `41d. com medida digitada na porta, o painel diz "${MSG_CONFIRME_PRIMEIRO}"`,
+  );
+  confere(
+    (await pagina.locator('section[aria-label="Porta na parede"]').count()) === 1 &&
+      !(await tituloDoPainel(pagina)).includes('Móvel novo'),
+    '41d. com medida digitada, o contorno não abre o "Móvel novo"',
+  );
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await painelSumiu(pagina);
+});
+
+await bloco('41e ligar e desligar: Marcar ponto, Esc e Voltar para a planta', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Desenhar movel ligar');
+  await vistaComDesenho(pagina);
+
+  // "Marcar ponto" com o desenho ligado e um "Móvel novo" aberto: desliga o desenho, fecha a prévia e abre a grade.
+  await riscarNaVista(pagina, CONTORNO_BALCAO);
+  await esperarPainel(pagina);
+  await botaoDaVista(pagina, 'Marcar ponto').click();
+  await pagina.waitForSelector('section.painel-croqui .grade-de-tipos', { timeout: 5_000 });
+  confere(!(await desenhoLigado(pagina)), '41e. "Marcar ponto" desliga o "Desenhar móvel"');
+  confere((await tituloDoPainel(pagina)).includes('Marcar ponto'), '41e. "Marcar ponto" troca o "Móvel novo" pela grade');
+  confere((await pagina.locator('svg.vista-da-parede rect.previa-do-movel').count()) === 0, '41e. "Marcar ponto" fecha a prévia');
+  await painelDaVista(pagina).getByRole('button', { name: 'Fechar', exact: true }).click();
+  await painelSumiu(pagina);
+
+  // "Desenhar móvel" com um ponto armado: desarma o ponto e liga o desenho.
+  await armarTipo(pagina, 'Tomada baixa');
+  await ligarDesenho(pagina);
+  confere((await botaoArmado(pagina, 'Tomada baixa').count()) === 0, '41e. "Desenhar móvel" desarma o ponto armado');
+
+  // Esc com o "Móvel novo" aberto só fecha o painel; sem painel, Esc desliga o desenho.
+  await riscarNaVista(pagina, CONTORNO_BALCAO);
+  await esperarPainel(pagina);
+  await pagina.keyboard.press('Escape');
+  confere(await painelSumiu(pagina), '41e. Esc com o "Móvel novo" aberto fecha o painel');
+  confere(await desenhoLigado(pagina), '41e. Esc com painel aberto deixa o desenho ligado');
+  await pagina.keyboard.press('Escape');
+  await esperarDesenhoDesligado(pagina);
+  confere(!(await desenhoLigado(pagina)), '41e. Esc sem painel desliga o desenho');
+
+  // "Voltar para a planta" e entrar de novo: o desenho volta desligado, sem faixa sobrando.
+  await ligarDesenho(pagina);
+  confere((await textoDaFaixa(pagina)).includes(CONTORNE), '41e. ligar de novo põe o pedido na faixa');
+  await botaoDaVista(pagina, 'Voltar para a planta').click();
+  await pagina.waitForSelector('section.vista-parede', { state: 'detached', timeout: 5_000 });
+  await abrirVistaEm(pagina, ...POR_DENTRO_DA_PAREDE_DE_BAIXO);
+  confere(!(await desenhoLigado(pagina)), '41e. ao entrar de novo na vista, o desenho está desligado');
+  confere(!(await textoDaFaixa(pagina)).includes(CONTORNE), '41e. ao entrar de novo, a faixa não traz o pedido do contorno');
+});
+
+await bloco('41f layout: o "Móvel novo" cabe nas três telas, e o botão Desenhar não sai da tela', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Desenhar movel layout');
+  await vistaComDesenho(pagina);
+  await riscarNaVista(pagina, CONTORNO_BALCAO);
+  await esperarPainel(pagina);
+  for (const [largura, altura, captura] of [
+    [1180, 820, 'parede-41-previa.png'],
+    [820, 1180, null],
+    [1180, 746, null],
+  ]) {
+    const rotulo = `41f. ${largura}x${altura}`;
+    await pagina.setViewportSize({ width: largura, height: altura });
+    await pagina.waitForTimeout(600);
+    await conferirCabeNaTela(pagina, rotulo);
+    const barra = await botaoDesenhar(pagina).boundingBox();
+    confere(
+      barra !== null && barra.x >= 0 && barra.y >= 0 && barra.x + barra.width <= largura + 1 && barra.y + barra.height <= altura + 1,
+      `${rotulo}: o botão "Desenhar móvel" inteiro na tela (${JSON.stringify(barra)})`,
+    );
+    if (captura) await capturar(pagina, captura);
+  }
+  await pagina.setViewportSize({ width: 1180, height: 820 });
+  await pagina.waitForTimeout(600);
+  await botaoDoPainel(pagina, 'Criar').click();
+  await esperarTexto(pagina, 'Balcão criado.', 10_000).catch(() => {});
+  confere((await textoDaFaixa(pagina)).includes('Balcão criado.'), '41f. "Criar" põe a faixa "Balcão criado."');
+  await capturar(pagina, 'parede-41-criado.png');
+});
+
+// Espera dois quadros de pintura: o que um clique ou um Esc mudou já está na tela.
+const doisQuadros = (pagina) =>
+  pagina.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+
+await bloco('41g traço interrompido: botão, Ajustar, Esc, pointercancel e "Ver do outro lado" no meio do contorno não deixam nada', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Desenhar movel interrompido');
+  await vistaComDesenho(pagina, { travada: true, ligado: false });
+  const meio = Math.floor((await eventosDoRisco(pagina, CONTORNO_BALCAO_EXATO, { tremor: false })).length / 2);
+
+  // (a) Desligado: a caneta começa, o botão liga no meio, e o contorno termina: nada abre.
+  const evA = await eventosDoRisco(pagina, CONTORNO_BALCAO_EXATO, { tremor: false });
+  await enviar(pagina, evA.slice(0, meio));
+  await ligarDesenho(pagina);
+  await enviar(pagina, evA.slice(meio));
+  await pagina.waitForTimeout(300);
+  confere((await painelDaVista(pagina).count()) === 0, '41g. (a) desligado, o traço que começou antes de ligar não abre painel');
+  confere((await tintasComPontos(pagina)) === 0, '41g. (a) desligado, o traço que começou antes de ligar não deixa tinta');
+
+  // (b) Ligado: no meio do contorno, desliga (sem tinta logo depois do clique) e liga; ao terminar, nada abre e não sobra tinta.
+  const evB = await eventosDoRisco(pagina, CONTORNO_BALCAO_EXATO, { tremor: false });
+  await enviar(pagina, evB.slice(0, meio));
+  await desligarDesenho(pagina);
+  await doisQuadros(pagina);
+  confere((await tintasComPontos(pagina)) === 0, '41g. (b) desligar no meio: sem tinta logo depois do clique');
+  await ligarDesenho(pagina);
+  await enviar(pagina, evB.slice(meio));
+  await pagina.waitForTimeout(300);
+  confere((await painelDaVista(pagina).count()) === 0, '41g. (b) desligar e ligar no meio: ao terminar, nada abre');
+  confere((await tintasComPontos(pagina)) === 0, '41g. (b) desligar e ligar no meio: não sobra tinta');
+
+  // (c) Ligado, no meio, "Ajustar": sem tinta logo depois do clique, o desenho segue ligado, e ao terminar nada abre.
+  const evC = await eventosDoRisco(pagina, CONTORNO_BALCAO_EXATO, { tremor: false });
+  await enviar(pagina, evC.slice(0, meio));
+  await pagina.locator('section.vista-parede').getByRole('button', { name: 'Ajustar', exact: true }).click();
+  await doisQuadros(pagina);
+  confere(await desenhoLigado(pagina), '41g. (c) "Ajustar" no meio deixa o desenho ligado');
+  confere((await tintasComPontos(pagina)) === 0, '41g. (c) "Ajustar" no meio: sem tinta logo depois do clique');
+  await enviar(pagina, evC.slice(meio));
+  await pagina.waitForTimeout(300);
+  confere((await painelDaVista(pagina).count()) === 0, '41g. (c) "Ajustar" no meio: ao terminar o contorno, nada abre');
+  confere((await tintasComPontos(pagina)) === 0, '41g. (c) "Ajustar" no meio: não sobra tinta');
+
+  // (d) Ligado, no meio, pointercancel: sem tinta e sem painel. Parte do (c): o desenho segue ligado.
+  const evD = await eventosDoRisco(pagina, CONTORNO_BALCAO_EXATO, { tremor: false });
+  await enviar(pagina, evD.slice(0, meio));
+  await enviar(pagina, [{ t: 'pointercancel', id: 1, tipo: 'pen', x: evD[meio].x, y: evD[meio].y }]);
+  await pagina.waitForTimeout(300);
+  confere((await tintasComPontos(pagina)) === 0, '41g. (d) pointercancel no meio: sem tinta');
+  confere((await painelDaVista(pagina).count()) === 0, '41g. (d) pointercancel no meio: sem painel');
+
+  // (e) Esc no meio do traço: sem tinta logo depois, nenhum painel ao terminar o contorno, e o desenho fica desligado.
+  const evE = await eventosDoRisco(pagina, CONTORNO_BALCAO_EXATO, { tremor: false });
+  await enviar(pagina, evE.slice(0, meio));
+  await pagina.keyboard.press('Escape');
+  await doisQuadros(pagina);
+  confere((await tintasComPontos(pagina)) === 0, '41g. (e) Esc no meio do traço: sem tinta logo depois');
+  await enviar(pagina, evE.slice(meio));
+  await pagina.waitForTimeout(300);
+  confere((await painelDaVista(pagina).count()) === 0, '41g. (e) Esc no meio: ao terminar o contorno, nenhum painel');
+  confere(!(await desenhoLigado(pagina)), '41g. (e) Esc no meio: o desenho fica desligado');
+  await pagina.close();
+
+  // (f) Numa divisória, "Ver do outro lado" no meio do traço: sem painel ao terminar o contorno.
+  const outra = await paginaNova(contexto, erros);
+  await novoProjeto(outra, 'Desenhar movel interrompido divisoria');
+  await salaComDivisoria(outra, { divisoria: true });
+  await abrirVistaEm(outra, -40, -900);
+  await ligarDesenho(outra);
+  const evF = await eventosDoRisco(outra, CONTORNO_BALCAO_EXATO, { tremor: false });
+  const meioF = Math.floor(evF.length / 2);
+  await enviar(outra, evF.slice(0, meioF));
+  await outra.getByRole('button', { name: 'Ver do outro lado', exact: true }).click();
+  await doisQuadros(outra);
+  await enviar(outra, evF.slice(meioF));
+  await outra.waitForTimeout(300);
+  confere((await painelDaVista(outra).count()) === 0, '41g. (f) "Ver do outro lado" no meio do traço: nenhum painel ao terminar');
+  await outra.close();
+});
+
+await bloco('41h mão apoiada e prévia aberta', async (contexto, erros) => {
+  let pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Desenhar movel mao');
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  await ligarDesenho(pagina);
+
+  // (a) Dedo apoiado e parado; a caneta contorna: o painel é o do contorno.
+  const [dx, dy] = await naVistaExata(pagina, 3000, 1500);
+  await enviar(pagina, [{ t: 'pointerdown', id: 2, tipo: 'touch', x: dx, y: dy }]);
+  // Com o dedo apoiado, a folha ganha 40 px de margem no topo e não se mede de novo durante o gesto, para o desenho não pular no meio dele. A medida nova entra quando a caneta encosta, e aí o desenho anda 20 px (metade dos 40 px que a folha perdeu de altura): por isso os pontos são calculados depois desse passo, como a pessoa vê o desenho.
+  await pagina.evaluate(() => {
+    document.querySelector('.folha-caixa').style.marginTop = '40px';
+  });
+  await doisQuadros(pagina);
+  const [cx, cy] = await naVistaExata(pagina, 503.4, 400);
+  await enviar(pagina, [{ t: 'pointerdown', id: 1, tipo: 'pen', x: cx, y: cy }]);
+  await doisQuadros(pagina);
+  // Os pontos seguintes saem da mesma conta do `naVistaExata`; o primeiro é a caneta já encostada, então não se repete.
+  const resto = (
+    await eventosDoRisco(
+      pagina,
+      [
+        [503.4, 400],
+        [503.4, 866.6],
+        [1303.4, 866.6],
+        [1303.4, 42],
+        [503.4, 42],
+        [503.4, 400],
+      ],
+      { tremor: false },
+    )
+  ).slice(1);
+  await enviar(pagina, resto);
+  await esperarPainel(pagina);
+  await enviar(pagina, [{ t: 'pointerup', id: 2, tipo: 'touch', x: dx, y: dy }]);
+  confere(
+    (await tituloDoPainel(pagina)).includes('Móvel novo') && (await escolhaMarcada(pagina, 'Balcão')),
+    '41h. dedo apoiado e a caneta contornam: o "Móvel novo" com "Balcão" marcado',
+  );
+  confere(
+    (await fraseDoPainel(pagina)).trim() === 'Largura 800 mm, altura 870 mm',
+    `41h. dedo apoiado: a frase do painel é a do contorno (800 x 870 mm; deu "${await fraseDoPainel(pagina)}")`,
+  );
+  await pagina.evaluate(() => {
+    document.querySelector('.folha-caixa').style.marginTop = '';
+  });
+
+  // (b) Com a prévia aberta, um toque do dedo no vazio e um arrasto do dedo não a fecham nem trocam o tipo.
+  const [tx, ty] = await naVistaExata(pagina, 3000, 300);
+  await tocarPx(pagina, tx, ty);
+  await pagina.waitForTimeout(300);
+  const [ax, ay] = await naVistaExata(pagina, 3000, 1000);
+  const [bx] = await naVistaExata(pagina, 2600, 1000);
+  await enviar(pagina, arrastePx(1, 'touch', [ax, ay], [bx, ay]));
+  await pagina.waitForTimeout(300);
+  confere((await tituloDoPainel(pagina)).includes('Móvel novo'), '41h. o toque e o arrasto do dedo não fecham o "Móvel novo"');
+  confere(await escolhaMarcada(pagina, 'Balcão'), '41h. o toque e o arrasto do dedo não trocam o tipo: "Balcão" continua marcado');
+  confere((await previaDoMovel(pagina)) !== null, '41h. o toque e o arrasto do dedo não tiram a prévia da vista');
+
+  // (c) Enter cria, e o desenho continua ligado.
+  await pagina.keyboard.press('Enter');
+  await esperarTexto(pagina, 'Balcão criado.', 10_000).catch(() => {});
+  confere(await painelSumiu(pagina), '41h. Enter cria e fecha o painel');
+  confere((await textoDaFaixa(pagina)).includes('Balcão criado.'), '41h. Enter põe a faixa "Balcão criado."');
+  confere(await desenhoLigado(pagina), '41h. Enter cria e o desenho continua ligado');
+
+  // (d) Prévia aberta e "Desfazer": o painel fecha e a tinta não sobra.
+  await riscarNaVista(pagina, CONTORNO_AEREO);
+  await esperarPainel(pagina);
+  await botaoDaVista(pagina, 'Desfazer').click();
+  confere(await painelSumiu(pagina), '41h. "Desfazer" com a prévia aberta fecha o painel');
+  confere((await tintasComPontos(pagina)) === 0, '41h. "Desfazer" com a prévia aberta não deixa tinta');
+
+  // (e) Numa divisória, com a prévia aberta, "Ver do outro lado" fecha o painel. Página nova: a anterior sai antes.
+  await pagina.close();
+  pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Desenhar movel mao divisoria');
+  await salaComDivisoria(pagina, { divisoria: true });
+  await abrirVistaEm(pagina, -40, -900);
+  await ligarDesenho(pagina);
+  await riscarNaVista(pagina, CONTORNO_BALCAO);
+  await esperarPainel(pagina);
+  await pagina.getByRole('button', { name: 'Ver do outro lado', exact: true }).click();
+  confere(await painelSumiu(pagina), '41h. "Ver do outro lado" com a prévia aberta, na divisória, fecha o painel');
+  await pagina.close();
+});
+
+await bloco('41i a barra não pula: "Salvar" e "Salvar alterações" na mesma linha, e a folha não muda de altura', async (contexto, erros) => {
+  const topoDaFolha = (pagina) => pagina.evaluate(() => document.querySelector('.folha-caixa').getBoundingClientRect().top);
+  // A barra numa linha só, com os botões e o título na mesma altura de topo; o título inteiro, sem corte.
+  const barraDaVista = (pagina) =>
+    pagina.evaluate(() => {
+      const b = document.querySelector('section.vista-parede .croqui-barra');
+      if (!b) return null;
+      const tops = [...b.querySelectorAll('button, p.titulo-da-vista')]
+        .map((e) => e.getBoundingClientRect())
+        .filter((r) => r.height > 0)
+        .map((r) => r.top);
+      const p = document.querySelector('section.vista-parede p.titulo-da-vista');
+      const span = p?.querySelector('span');
+      return {
+        tops,
+        texto: (span ?? p)?.textContent.trim() ?? '',
+        completo: p?.getAttribute('title') ?? '',
+        cortado: span ? span.scrollWidth > span.clientWidth + 1 : false,
+      };
+    });
+
+  // Um caso: "Salvar" tocado antes de medir (com nada pendente, a barra tem de dizer "Salvar"); ligar, contornar e
+  // criar (a barra passa a dizer "Salvar alterações", e a folha não muda de topo); desligar. `divisoria` põe a vista
+  // de uma divisória, com "Ver do outro lado" na barra.
+  async function caso(rotulo, { tamanho, divisoria, contorno, nome, umaLinha = false }) {
+    const pagina = await paginaNova(contexto, erros);
+    await novoProjeto(pagina, `Desenhar movel barra ${rotulo}`);
+    await pagina.setViewportSize(tamanho);
+    await pagina.waitForTimeout(300);
+    if (divisoria) {
+      await salaComDivisoria(pagina, { divisoria: true });
+      await abrirVistaEm(pagina, -40, -900);
+    } else {
+      await abrirSalaDeBaixo(pagina, { travada: true });
+    }
+    await pagina.waitForTimeout(300);
+    // A medida travada deixa a alteração pendente: a barra começa com "Salvar alterações", e um toque a põe em "Salvar".
+    const pendente = (await botaoSalvarDaVista(pagina, 'Salvar alterações').count()) === 1;
+    await botaoSalvarDaVista(pagina, pendente ? 'Salvar alterações' : 'Salvar').click();
+    await pagina.waitForTimeout(300);
+    confere((await botaoSalvarDaVista(pagina, 'Salvar').count()) === 1, `41i. ${rotulo}: depois do toque em "Salvar", a barra diz "Salvar"`);
+    const antes = await topoDaFolha(pagina);
+
+    await ligarDesenho(pagina);
+    const ligado = await topoDaFolha(pagina);
+    await riscarNaVista(pagina, contorno, { tremor: false });
+    await esperarPainel(pagina);
+    await botaoDoPainel(pagina, 'Criar').click();
+    await esperarTexto(pagina, `${nome} criado.`, 10_000).catch(() => {});
+    const criado = await topoDaFolha(pagina);
+    confere(
+      (await botaoSalvarDaVista(pagina, 'Salvar alterações').count()) === 1,
+      `41i. ${rotulo}: depois de criar, a barra diz "Salvar alterações"`,
+    );
+    if (umaLinha) {
+      const barra = await barraDaVista(pagina);
+      confere(
+        barra !== null && barra.tops.length > 0 && Math.max(...barra.tops) - Math.min(...barra.tops) <= 2,
+        `41i. ${rotulo}: a barra tem uma linha (topos ${JSON.stringify(barra?.tops)})`,
+      );
+      if (!divisoria) {
+        confere(
+          barra !== null && barra.texto === 'Vista de dentro: Cômodo 1' && barra.completo === barra.texto && !barra.cortado,
+          `41i. ${rotulo}: "Vista de dentro: Cômodo 1" aparece inteiro (${JSON.stringify(barra && { texto: barra.texto, completo: barra.completo, cortado: barra.cortado })})`,
+        );
+      }
+    }
+
+    await desligarDesenho(pagina);
+    const desligado = await topoDaFolha(pagina);
+    confere(
+      [ligado, criado, desligado].every((t) => Math.abs(t - antes) <= 0.5),
+      `41i. ${rotulo}: o topo da folha é o mesmo antes e depois de ligar, criar e desligar (${[antes, ligado, criado, desligado].join(', ')})`,
+    );
+    await pagina.close();
+  }
+
+  const L = { width: 1180, height: 820 };
+  const P = { width: 820, height: 1180 };
+  await caso('sala 1180 x 820', { tamanho: L, divisoria: false, contorno: CONTORNO_BALCAO_EXATO, nome: 'Balcão', umaLinha: true });
+  await caso('sala 820 x 1180', { tamanho: P, divisoria: false, contorno: CONTORNO_AEREO, nome: 'Aéreo' });
+  await caso('divisória 1180 x 820', { tamanho: L, divisoria: true, contorno: CONTORNO_BALCAO, nome: 'Balcão' });
+  await caso('divisória 820 x 1180', { tamanho: P, divisoria: true, contorno: CONTORNO_BALCAO, nome: 'Balcão' });
+});
 
 await navegador.close();
 servidor.close();

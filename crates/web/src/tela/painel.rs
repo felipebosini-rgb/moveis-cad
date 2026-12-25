@@ -4,7 +4,8 @@
 //!
 //! Cada painel tem um miolo, que rola, e um rodapé com as ações, que fica sempre à vista. O lado em que ele
 //! aparece sobre a folha vem de `ct::posicao_do_painel` (decidido quando o painel abre). No P3, a grade de tipos
-//! da vista da parede (`Acao::MarcarTipo`) também passa por aqui, mas os painéis de ponto são de `parede`.
+//! da vista da parede (`Acao::MarcarTipo`) também passa por aqui, mas os painéis de ponto são de `parede`; a grade
+//! do "Móvel novo" (`Acao::TipoDeMovel`) também é de lá.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -12,6 +13,7 @@ use std::rc::Rc;
 use croqui::elevacao::AlvoDaFace;
 use croqui::itens::Item;
 use croqui::medidas::{Cota, Previa, Situacao, Trava};
+use croqui_movel::TipoDeMovel;
 use leptos::html;
 use leptos::prelude::*;
 use modelo::{Abertura, Id, Nivel, Parede, TipoAbertura, TipoDePonto};
@@ -138,6 +140,8 @@ pub(super) enum Acao {
     AbrirAjuda,
     /// Um tipo escolhido na grade "Marcar ponto" da vista da parede: arma o tipo e fecha a grade (P3).
     MarcarTipo(TipoDePonto),
+    /// Um tipo escolhido na grade do "Móvel novo" da vista da parede: troca o tipo da prévia (M3a-1).
+    TipoDeMovel(TipoDeMovel),
 }
 
 /// Uma ação sem argumento de dados, como o painel a passa à folha.

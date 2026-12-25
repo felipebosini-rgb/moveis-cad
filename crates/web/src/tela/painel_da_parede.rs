@@ -1,12 +1,14 @@
 //! O painel que um toque na parede vista de frente abre (P2b, e P3 para os pontos): o de uma porta, janela ou vão
 //! (as medidas da trena, com "Confirmar"), o do pé-direito do cômodo, a explicação de uma cota que não se corrige
-//! aqui, o de um ponto de instalação e a grade de tipos ("Marcar ponto"). O que cada painel mostra vem de
+//! aqui, o de um ponto de instalação, a grade de tipos ("Marcar ponto") e o "Móvel novo" do desenho de móvel
+//! (M3a-1). O que cada painel mostra vem de
 //! `medir_parede` e de `ponto_da_parede` (a decisão está lá); aqui só se desenha e se devolve o toque. O miolo, o
 //! rodapé e o teclado são os da folha (`painel.rs`).
 
 use std::cell::Cell;
 use std::rc::Rc;
 
+use croqui_movel::TipoDeMovel;
 use leptos::prelude::*;
 
 use crate::croqui_tela::{CampoDeValor, PosicaoDoPainel};
@@ -14,6 +16,7 @@ use crate::medir_parede::{
     CONFIRA_A_LARGURA, Campo, PainelDaAbertura, PainelDaVista, PainelDoPeDireito, SEM_A_GUARNICAO,
     VALE_PARA_O_COMODO,
 };
+use crate::movel_na_parede::{CRIAR, PainelDoMovelNovo};
 use crate::ponto_da_parede::{ATE_O_CENTRO, CampoDoPonto, GRUPOS_DE_TIPOS, PainelDoPonto};
 
 use super::painel::{Acao, Quando, botao, moldura, teclado};
@@ -67,6 +70,18 @@ pub(super) fn painel_da_parede_view(
             moldura(
                 ponto.tipo.nome(),
                 "Ponto na parede",
+                posicao,
+                rolagem,
+                conteudo,
+                acoes,
+            )
+        }
+        PainelDaVista::MovelNovo(movel) => {
+            let conteudo = conteudo_do_movel_novo(movel, &quando, recado);
+            let acoes = acoes_do_movel_novo(movel, &quando);
+            moldura(
+                "Móvel novo",
+                "Móvel novo",
                 posicao,
                 rolagem,
                 conteudo,
@@ -413,4 +428,57 @@ fn conteudo_da_grade(quando: &Quando) -> AnyView {
         })
         .collect();
     view! { {grupos} }.into_any()
+}
+
+/// O miolo do "Móvel novo": o erro, ou a recusa da prévia, em `painel-erro` (com `role="alert"`); sem um nem outro, o
+/// recado da vista em `painel-aviso`. Depois a grade dos quatro tipos (o escolhido marcado) e as medidas da prévia.
+fn conteudo_do_movel_novo(
+    movel: &PainelDoMovelNovo,
+    quando: &Quando,
+    recado: Option<&'static str>,
+) -> AnyView {
+    let impede = movel.impede().map(str::to_owned);
+    let erro = impede
+        .clone()
+        .map(|texto| view! { <p class="painel-erro" role="alert">{texto}</p> });
+    let aviso = if impede.is_none() {
+        aviso_do_miolo(recado, None)
+    } else {
+        None
+    };
+    let botoes: Vec<AnyView> = TipoDeMovel::TODOS
+        .iter()
+        .map(|&tipo| {
+            let quando = Rc::clone(quando);
+            let marcado = if tipo == movel.tipo { "true" } else { "false" };
+            view! {
+                <button type="button" class="escolha" aria-pressed=marcado on:click=move |_| quando(Acao::TipoDeMovel(tipo))>
+                    {tipo.nome()}
+                </button>
+            }
+            .into_any()
+        })
+        .collect();
+    view! {
+        {erro}
+        {aviso}
+        <div class="grade-de-tipos quatro-tipos">{botoes}</div>
+        <p class="painel-frase">{movel.medidas()}</p>
+    }
+    .into_any()
+}
+
+/// O rodapé do "Móvel novo": "Cancelar" e, sem erro nem recusa da prévia, "Criar".
+fn acoes_do_movel_novo(movel: &PainelDoMovelNovo, quando: &Quando) -> AnyView {
+    let criar = movel
+        .impede()
+        .is_none()
+        .then(|| botao(quando, CRIAR, Acao::Aplicar, "botao"));
+    view! {
+        <div class="painel-acoes">
+            {botao(quando, "Cancelar", Acao::Fechar, "botao secundario")}
+            {criar}
+        </div>
+    }
+    .into_any()
 }

@@ -1510,6 +1510,7 @@ dependencies = [
  "editor",
  "fabricacao",
  "modelo",
+ "vista3d",
 ]
 
 [[package]]
@@ -7478,6 +7479,7 @@ dependencies = [
  "arquivo",
  "cad2d",
  "croqui",
+ "croqui_movel",
  "js-sys",
  "leptos",
  "modelo",

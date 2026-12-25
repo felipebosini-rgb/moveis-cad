@@ -12,7 +12,9 @@
 //!    (e Ctrl+Shift+Z), Ctrl+A, Ctrl+W, Delete (com a linha vazia), Esc, Tab, as setas para cima e
 //!    para baixo (histórico) e Enter e Espaço (que mandam a linha, ou repetem o último comando se
 //!    ela está vazia; o Espaço é parte do texto quando o pedido é um texto livre).
-//! 3. **Atalhos do arquivo** (Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S) valem nas duas vistas.
+//! 3. **Atalhos do arquivo** (Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S) valem nas duas vistas. Os quatro
+//!    também são apanhados na janela (`filtro_da_janela`), antes de qualquer campo: valem com o foco
+//!    num campo de medida ou de texto, e com nenhum foco, desde que nenhum diálogo esteja aberto.
 //!    **Ctrl+W** é "fechar projeto" na vista 3D e "ciclo de seleção" na planta (o do AutoCAD); o
 //!    menu Arquivo continua fechando o projeto.
 //! 4. **Com o foco na vista 3D** nada muda: os atalhos do arquivo e depois `ao_digitar` (as

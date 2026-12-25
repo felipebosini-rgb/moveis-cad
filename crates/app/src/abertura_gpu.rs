@@ -7,12 +7,16 @@
 //! modo automático de sempre: o programa nunca deixa de abrir por causa disso.
 //!
 //! A instância usa os **mesmos backends** que o modo automático (`vista3d::abertura::backends_do_slint`)
-//! e o adaptador é o melhor que não seja de CPU (`vista3d::abertura::escolher_adaptador`). O Slint
+//! e o adaptador é o melhor que não seja de CPU (`vista3d::abertura::escolher_adaptador`); só cai
+//! num adaptador de CPU quando não há outro, e aí `sem_placa` avisa o usuário. O Slint
 //! **não avisa** se a placa escolhida não apresenta na janela (o renderizador dele dá `unwrap` ao
 //! configurar a superfície): ver o risco aceito em `vista3d::abertura`.
 
 use slint::wgpu_30::{WGPUConfiguration, WGPUSettings};
 use vista3d::abertura::{DispositivoAberto, ErroDeAbertura, abrir_dispositivo};
+
+/// Aviso mostrado quando o programa abriu pelo processador (sem placa de vídeo que ele consiga usar).
+pub const AVISO_SEM_PLACA: &str = "Vista 3D lenta: o programa não conseguiu usar uma placa de vídeo neste computador e abriu pelo processador. Se há placa, instale ou atualize o driver dela.";
 
 /// O que o `main` entrega ao Slint e o que mostrar ao usuário.
 pub struct Abertura {
@@ -21,6 +25,13 @@ pub struct Abertura {
     pub indireta_disponivel: bool,
     /// Aviso discreto (uma linha) quando a luz indireta não está disponível.
     pub aviso: Option<String>,
+    /// O adaptador aberto é o de processador: o programa não conseguiu usar uma placa de vídeo.
+    pub sem_placa: bool,
+}
+
+/// Verdade quando o adaptador é o de processador (o desenhista por software do sistema).
+pub fn e_sem_placa(tipo: slint::wgpu_30::wgpu::DeviceType) -> bool {
+    tipo == slint::wgpu_30::wgpu::DeviceType::Cpu
 }
 
 /// Junta o resultado da abertura com os ajustes automáticos de reserva.
@@ -29,24 +40,45 @@ pub fn configuracao_de(
     reserva: WGPUSettings,
 ) -> Abertura {
     match aberto {
-        Ok(a) => Abertura {
-            indireta_disponivel: a.decisao.indireta_disponivel(),
-            aviso: a.decisao.aviso(),
-            configuracao: WGPUConfiguration::Manual {
-                instance: a.instancia,
-                adapter: a.adaptador,
-                device: a.dispositivo,
-                queue: a.fila,
-            },
-        },
+        Ok(a) => {
+            let sem_placa = e_sem_placa(a.adaptador.get_info().device_type);
+            Abertura {
+                indireta_disponivel: a.decisao.indireta_disponivel(),
+                aviso: a.decisao.aviso(),
+                sem_placa,
+                configuracao: WGPUConfiguration::Manual {
+                    instance: a.instancia,
+                    adapter: a.adaptador,
+                    device: a.dispositivo,
+                    queue: a.fila,
+                },
+            }
+        }
         Err(erro) => Abertura {
             indireta_disponivel: false,
             aviso: Some(format!(
                 "Luz indireta indisponível (abertura manual da placa falhou: {erro})."
             )),
+            sem_placa: false,
             configuracao: WGPUConfiguration::Automatic(reserva),
         },
     }
+}
+
+/// Sem placa, pede ao Slint o adaptador de processador (`SLINT_WGPU_CPU=1`), que ele só aceita
+/// com essa variável. Só mexe no ambiente no Windows, com a variável ainda ausente: em outros
+/// sistemas o comportamento não muda. Chamar antes de `BackendSelector::select`.
+pub fn liberar_processador(sem_placa: bool) {
+    #[cfg(windows)]
+    {
+        if sem_placa && std::env::var_os("SLINT_WGPU_CPU").is_none() {
+            // SAFETY: a documentação do `std` garante que, no Windows, a chamada é sempre segura,
+            // também com várias threads.
+            unsafe { std::env::set_var("SLINT_WGPU_CPU", "1") };
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = sem_placa;
 }
 
 /// Abre o dispositivo com os mesmos ajustes (backends, opções, preferência de potência) que o modo
@@ -78,6 +110,25 @@ mod testes {
         assert!(matches!(a.configuracao, WGPUConfiguration::Automatic(_)));
         assert!(!a.indireta_disponivel);
         assert!(a.aviso.unwrap().contains("nenhum adaptador"));
+    }
+
+    #[test]
+    fn so_o_adaptador_de_processador_e_sem_placa() {
+        use slint::wgpu_30::wgpu::DeviceType;
+        assert!(e_sem_placa(DeviceType::Cpu));
+        assert!(!e_sem_placa(DeviceType::DiscreteGpu));
+        assert!(!e_sem_placa(DeviceType::IntegratedGpu));
+        assert!(!e_sem_placa(DeviceType::VirtualGpu));
+        assert!(!e_sem_placa(DeviceType::Other));
+    }
+
+    #[test]
+    fn erro_de_abertura_nao_diz_sem_placa() {
+        let a = configuracao_de(
+            Err(ErroDeAbertura("nenhum adaptador".into())),
+            WGPUSettings::default(),
+        );
+        assert!(!a.sem_placa);
     }
 
     #[test]

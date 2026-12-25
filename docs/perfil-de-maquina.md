@@ -178,6 +178,8 @@ mesmos ajustes são ligados, a ficha é trocada e o resto fica como estava. Esse
 corte (de serra para arranjo com fresa) e os DXF por peça. A tela lista antes o que muda naquele perfil e repete a
 lista no resultado. Para manter o perfil como está, importe com outro nome. Máquina sem fresa de contorno é recusada.
 
+O perfil inteiro também vai e vem num arquivo, o `.axperfil` (`crates/fabricacao/src/arquivo_de_perfil.rs`): leva a máquina e a ficha, com a marca de exemplo, e não leva a marca de teste no destino. Importar cria sempre um perfil novo da empresa.
+
 ## Corte (`maquina.corte`)
 
 Sem este bloco o perfil não monta a trajetória de corte: sai `PF002` (erro de cadastro, não de

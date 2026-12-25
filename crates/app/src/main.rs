@@ -57,6 +57,7 @@ mod edicao_movel_ui;
 mod eletro_ui;
 mod exportacao_ui;
 mod faxina_projeto_ui;
+mod filtro_da_janela;
 mod formato;
 mod gaveteiro_ui;
 #[cfg(test)]
@@ -80,6 +81,7 @@ mod niveis_ui;
 mod obra_objetos_ui;
 mod obra_ui;
 mod peca_ui;
+mod perfil_arquivo_ui;
 mod peso_projeto_ui;
 mod planta_botoes;
 #[cfg(test)]
@@ -112,6 +114,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::arquivo_ui::{faixa_da_troca, juntar_faixa};
 use crate::importacao_ui::{AchadoTela, Pedido, TelaArquivoNaoAbre, TelaDeImportacao};
 use crate::projeto_aberto::ProjetoAberto;
 use crate::teclado::{
@@ -188,6 +191,9 @@ struct Estado {
     dialogo: Option<arquivo_ui::DialogoAtivo>,
     /// Aviso discreto sob as abas (some ao ser dispensado).
     faixa: String,
+    /// O programa abriu pelo processador (sem placa de vídeo usável): o aviso volta a cada troca
+    /// de projeto, por último na faixa.
+    aviso_sem_placa: bool,
     /// Quando a trava da recuperação pendente foi renovada pela última vez.
     renovada_em: Instant,
     /// A trava foi perdida enquanto outro diálogo estava aberto: o aviso espera ele fechar.
@@ -1716,6 +1722,42 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
     });
 }
 
+/// Mostra o motivo de o programa não abrir e sai com código 1. No programa entregue
+/// (`windows_subsystem = "windows"`) o `eprintln!` ninguém vê; no Windows, por isso, também abre
+/// uma janela de mensagem.
+fn avisar_e_sair(titulo: &str, texto: &str) -> ! {
+    eprintln!("{texto}");
+    #[cfg(windows)]
+    {
+        let _ = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title(titulo)
+            .set_description(texto)
+            .show();
+    }
+    #[cfg(not(windows))]
+    let _ = titulo;
+    std::process::exit(1);
+}
+
+/// O texto que a janela de erro mostra quando o programa fecha por um problema de vídeo (o
+/// `app.run()` falhou): diz o que fazer e o que pode ter ficado para trás, e põe o erro técnico no fim.
+fn texto_do_erro_de_video(erro: &str) -> String {
+    format!(
+        "O programa precisou fechar por um problema de vídeo. Se ele nem chegou a abrir, atualize o driver da placa de vídeo e tente de novo.\n\nSe havia alterações não salvas, o salvamento automático as oferece quando você abrir o programa ou, se o projeto já tinha arquivo, quando abrir esse arquivo. Se o programa avisou que o salvamento automático estava parado, elas podem ter se perdido.\n\nDetalhe técnico: {erro}"
+    )
+}
+
+/// Sai com o aviso de que o programa não conseguiu iniciar a vista 3D ou a janela.
+fn falha_ao_abrir(erro: impl std::fmt::Display) -> ! {
+    avisar_e_sair(
+        "Axiordos Arq",
+        &format!(
+            "O programa não conseguiu iniciar a vista 3D neste computador. Atualize o driver da placa de vídeo e tente de novo.\n\nDetalhe técnico: {erro}"
+        ),
+    )
+}
+
 fn main() {
     let configuracao_arquivo = configuracao_disco::caminho_do_arquivo();
     let configuracao = configuracao_disco::carregar(configuracao_arquivo.as_deref());
@@ -1726,13 +1768,12 @@ fn main() {
     if let Some(aviso) = &abertura.aviso {
         eprintln!("{aviso}");
     }
+    // Antes do `select`: o Slint lê a variável nesse momento.
+    abertura_gpu::liberar_processador(abertura.sem_placa);
     slint::BackendSelector::new()
         .require_wgpu_30(abertura.configuracao)
         .select()
-        .unwrap_or_else(|erro| {
-            eprintln!("Não foi possível iniciar a vista 3D (wgpu): {erro}");
-            std::process::exit(1);
-        });
+        .unwrap_or_else(|erro| falha_ao_abrir(erro));
 
     // O projeto (e a recuperação dele) só nascem depois de a vista 3D ter iniciado: sair antes
     // não deixa arquivos para trás.
@@ -1740,8 +1781,11 @@ fn main() {
     let (mut projeto, aviso_inicial) =
         ProjetoAberto::novo(projeto_de_exemplo_com_obra(), &cfg_arquivo);
     projeto.sessao.definir_configuracao(configuracao);
+    // A faixa inicial traz só os textos. O aviso sem placa entra por último depois que as tabelas
+    // e o carimbo forem lidos (bloco logo abaixo do `Estado`).
+    let faixa_inicial = aviso_inicial.unwrap_or_default();
 
-    let app = Janela::new().expect("Não foi possível criar a janela");
+    let app = Janela::new().unwrap_or_else(|erro| falha_ao_abrir(erro));
     // A janela nasce no tamanho preferido (1440×900 lógicos), sem ser centralizada. Em tela com
     // escala de 125% ela já passa da área de trabalho e parece solta. Maximizada, o sistema a põe
     // na área útil do monitor, desde que ela comporte o tamanho mínimo (1280×620 lógicos). Não vale
@@ -1750,8 +1794,6 @@ fn main() {
         cfg!(debug_assertions) && std::env::var_os("AXIORDOS_TESTE_JANELA").is_some();
     if !captura_com_tamanho_fixo {
         app.window().set_maximized(true);
-        // Depois de restaurada pela primeira vez, a janela é centralizada (uma única vez).
-        centralizacao_janela::ligar(app.window());
     }
     // A tela Sobre põe o crédito da OpenSKP só quando o programa leva o leitor de .skp.
     app.set_leitor_skp_presente(cfg!(feature = "skp"));
@@ -1782,7 +1824,8 @@ fn main() {
         realista: OpcoesRealista::default(),
         cfg: cfg_arquivo,
         dialogo: None,
-        faixa: aviso_inicial.unwrap_or_default(),
+        faixa: faixa_inicial,
+        aviso_sem_placa: abertura.sem_placa,
         renovada_em: Instant::now(),
         trava_perdida_pendente: None,
         importacao: None,
@@ -1842,15 +1885,20 @@ fn main() {
             &mut e.projeto.sessao,
             caminho_do_carimbo.as_deref(),
         ));
-        if !avisos.is_empty() {
-            e.faixa = avisos.join(" ");
-        }
+        // Os avisos das tabelas e do carimbo entram depois do que já está na faixa; o aviso sem
+        // placa continua por último (é o que a faixa corta, se faltar espaço).
+        let antes = std::mem::take(&mut e.faixa);
+        let textos = juntar_faixa(&antes, &avisos.join(" "));
+        e.faixa = faixa_da_troca(e.aviso_sem_placa, &[textos]);
     }
     let ctx = arquivo_ui::Ctx {
         estado: Rc::clone(&estado),
         app: app.as_weak(),
         ocupado: Rc::new(Cell::new(false)),
     };
+    // Os atalhos do arquivo valem com o foco em qualquer campo (ver `filtro_da_janela`). A primeira
+    // vez restaurada também é tratada no mesmo filtro, e só fora da captura de testes.
+    filtro_da_janela::ligar(&ctx, !captura_com_tamanho_fixo);
 
     prancha_ui::ligar(&ctx);
     app.set_mostrar_escolha(primeira_abertura);
@@ -1912,7 +1960,7 @@ fn main() {
                 }
                 _ => {}
             })
-            .expect("Não foi possível registrar o desenho da vista 3D");
+            .unwrap_or_else(|erro| falha_ao_abrir(erro));
     }
 
     // ---- eventos
@@ -2841,7 +2889,14 @@ fn main() {
             });
         }
     }
-    app.run().expect("Falha ao executar a janela");
+    if let Err(erro) = app.run() {
+        // Sair sem `encerrar` deixaria o que não foi salvo sem a recuperação. Se a memória do
+        // programa estiver emprestada agora, não há como encerrar: a mensagem sai mesmo assim.
+        if let Ok(mut e) = estado.try_borrow_mut() {
+            let _ = e.projeto.encerrar(false);
+        }
+        avisar_e_sair("Axiordos Arq", &texto_do_erro_de_video(&erro.to_string()));
+    }
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.
     let _ = estado.borrow_mut().projeto.encerrar(false);
     drop(tique);
@@ -3290,6 +3345,7 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.get_abrindo()
         || app.global::<Exportacao>().get_visivel()
         || app.global::<Exportacao>().get_importando_maquina()
+        || app.global::<Exportacao>().get_importando_perfil()
         || app.global::<CaminhoUi>().get_aberta()
         || app.global::<ImportacaoUi>().get_aberta()
         || app.global::<ImportacaoUi>().get_b18_visivel()
@@ -3761,6 +3817,30 @@ fn desenhar_elevacao(app: &Janela, e: &mut Estado) {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn juntar_faixa_nao_perde_o_aviso_que_ja_estava() {
+        assert_eq!(juntar_faixa("", ""), "");
+        assert_eq!(juntar_faixa("um", ""), "um");
+        assert_eq!(juntar_faixa("", "dois"), "dois");
+        assert_eq!(juntar_faixa("um", "dois"), "um dois");
+    }
+
+    #[test]
+    fn texto_do_erro_de_video_comeca_dizendo_o_problema_e_o_driver() {
+        let texto = texto_do_erro_de_video("dispositivo perdido");
+        assert!(texto.starts_with(
+            "O programa precisou fechar por um problema de vídeo. Se ele nem chegou a abrir, atualize o driver da placa de vídeo e tente de novo.\n\nSe havia alterações não salvas, o salvamento automático as oferece"
+        ));
+    }
+
+    #[test]
+    fn texto_do_erro_de_video_termina_com_o_detalhe_tecnico() {
+        let texto = texto_do_erro_de_video("dispositivo perdido");
+        assert!(texto.ends_with(
+            "Se o programa avisou que o salvamento automático estava parado, elas podem ter se perdido.\n\nDetalhe técnico: dispositivo perdido"
+        ));
+    }
 
     #[test]
     fn o_botao_de_compatibilidade_passa_pelos_tres_modos_e_volta() {

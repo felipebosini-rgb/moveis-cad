@@ -26,7 +26,6 @@ mod projecao;
 mod quadro_de_ferragens;
 mod quadro_de_pecas;
 mod tabela;
-#[allow(dead_code)] // usado pela interna (M2) e pelo corte (M3): tirar quando os dois entrarem
 mod trecho;
 
 use modelo::{

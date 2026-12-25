@@ -4,12 +4,12 @@
 
 import { AboutSlint, CheckBox, LineEdit, ScrollView } from "std-widgets.slint";
 import {
-    Paleta, Dica, Ferr, Botao, Aba, RotuloGrupo, Divisor, Selo, CampoLeitura, Secao,
+    Paleta, Dica, Digitacao, Ferr, Botao, Aba, RotuloGrupo, Divisor, Selo, CampoLeitura, Secao,
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
     SeletorDeVista, BotaoModo, BotaoLista,
 } from "estilo.slint";
-import { Exportacao, TelaExportacao, TelaImportarMaquina } from "exportacao.slint";
-export { Exportacao, LinhaExportacao, EdicaoPerfil, NotasDoPerfil, FerramentaDaMaquina, ResumoDaMaquina, ColunaDoPerfil, LinhaDaPrevia } from "exportacao.slint";
+import { Exportacao, TelaExportacao, TelaImportarMaquina, TelaImportarPerfil } from "exportacao.slint";
+export { Exportacao, LinhaExportacao, EdicaoPerfil, NotasDoPerfil, FerramentaDaMaquina, ResumoDaMaquina, ResumoDoPerfil, ColunaDoPerfil, LinhaDaPrevia } from "exportacao.slint";
 import { TelaCaminho, CaminhoUi } from "caminho.slint";
 export { CaminhoUi, PecaCaminhoUi, FerramentaCaminhoUi, MotivoCaminhoUi } from "caminho.slint";
 import { TelaImportacao, TelaArquivoNaoAbre, ImportacaoUi, LinhaImpUi, AchadoSaudeUi } from "importacao.slint";
@@ -53,6 +53,7 @@ import { PainelDeObra, ObraUi, NivelObraUi, ComodoObraUi, ItemDeObraUi } from "o
 export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
 export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi }
 export { DecoracaoUi, ModeloLivreUi }
+export { Digitacao }
 export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi, VistaCorteUi }
 export { SimplificacaoUi }
 export { ObraUi, NivelObraUi, ComodoObraUi, ItemDeObraUi }
@@ -2928,6 +2929,7 @@ export component Janela inherits Window {
     if Exportacao.visivel: TelaExportacao { }
     if CaminhoUi.aberta: TelaCaminho { }
     if Exportacao.importando-maquina: TelaImportarMaquina { }
+    if Exportacao.importando-perfil: TelaImportarPerfil { }
 
     // ---- saídas da arquitetura (quantitativos e IFC4; o caderno é direto pelo menu)
     if SaidasArquitetura.aberta: TelaSaidasArquitetura { }

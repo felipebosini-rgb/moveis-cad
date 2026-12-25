@@ -30,6 +30,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::apresentacao::Desenho2D;
 use crate::desenho2d::{Documento2D, Folha, Forma2D};
 use crate::id::Id;
 use crate::projeto::VistaProjeto;
@@ -206,7 +207,8 @@ pub enum CampoAutomatico {
     /// A escala das vistas mostradas pela prancha: `1:50` se todas têm a mesma, `Indicadas` se
     /// há mais de uma, vazio se a prancha não mostra vista.
     EscalaDasVistas,
-    /// `n de N`: a posição da prancha entre as pranchas, ordenadas por número, e o total.
+    /// `n de N`: a posição da prancha entre as pranchas do mesmo grupo, ordenadas por número, e o
+    /// total do grupo. Nas pranchas do caderno dos móveis, `M-01 de N`.
     Folha,
     /// A revisão (`Carimbo::revisao`).
     Revisao,
@@ -351,6 +353,10 @@ pub const MAX_CARACTERES_DA_REVISAO: usize = 16;
 pub const MAX_CAMPOS_LIVRES: usize = 64;
 /// Teto de caracteres do valor de um campo livre.
 pub const MAX_CARACTERES_DO_CAMPO: usize = 2_000;
+/// A chave do carimbo que marca a prancha como do caderno dos móveis (D8). Está aqui porque o
+/// `valores_automaticos` conta as pranchas de cada grupo (dos móveis, ou as outras) pela presença
+/// dela; o caderno da cad2d a usa com o mesmo nome. Qualquer valor vale.
+pub const CAMPO_ORIGEM_CADERNO_MOVEIS: &str = "ORIGEM_CADERNO_MOVEIS";
 
 impl Default for Carimbo {
     fn default() -> Self {
@@ -474,10 +480,19 @@ pub fn vistas_da_prancha(
     projeto: VistaProjeto<'_>,
     prancha: Id<Prancha>,
 ) -> Vec<(Id<DefinicaoDeVista>, EscalaDaVista)> {
+    match projeto.desenho_da_prancha(prancha) {
+        Some((_, desenho)) => vistas_do_desenho(projeto, desenho),
+        None => Vec::new(),
+    }
+}
+
+/// As vistas que o desenho de uma prancha mostra (a mesma conta de [`vistas_da_prancha`], para
+/// quem já tem o desenho em mãos: as listas do editor leem todos de uma vez).
+pub fn vistas_do_desenho(
+    projeto: VistaProjeto<'_>,
+    desenho: &Desenho2D,
+) -> Vec<(Id<DefinicaoDeVista>, EscalaDaVista)> {
     let mut vistas: Vec<(Id<DefinicaoDeVista>, EscalaDaVista)> = Vec::new();
-    let Some((_, desenho)) = projeto.desenho_da_prancha(prancha) else {
-        return vistas;
-    };
     let documento = &desenho.documento;
     let Some(folha) = documento
         .folha_ativa
@@ -515,12 +530,32 @@ pub fn valores_automaticos(
 ) -> Option<Vec<(CampoAutomatico, String)>> {
     let p = projeto.obter(prancha)?;
     let meta = projeto.meta();
-    let numeros: Vec<u32> = projeto.pranchas().iter().map(|(_, q)| q.numero).collect();
+    // O `n` e o total contam só as pranchas do mesmo grupo: as dos móveis, ou as outras (D8).
+    let dos_moveis = p.carimbo.campos.contains_key(CAMPO_ORIGEM_CADERNO_MOVEIS);
+    let numeros: Vec<u32> = projeto
+        .pranchas()
+        .iter()
+        .filter(|(_, q)| q.carimbo.campos.contains_key(CAMPO_ORIGEM_CADERNO_MOVEIS) == dos_moveis)
+        .map(|(_, q)| q.numero)
+        .collect();
     let n = 1 + numeros.iter().filter(|&&x| x < p.numero).count();
     let total = numeros.len();
+    // "M-01 de 12" para as dos móveis; "1 de 4" para as outras.
+    let folha = if dos_moveis {
+        format!("M-{n:02} de {total}")
+    } else {
+        format!("{n} de {total}")
+    };
 
+    // A escala do carimbo é a das vistas de desenho: o quadro de peças ou de ferragens (1:1, sem
+    // desenho de escala) não entra, e uma folha só com quadros fica sem escala, como o índice.
     let mut escalas: Vec<u32> = vistas_da_prancha(projeto, prancha)
         .into_iter()
+        .filter(|(id, _)| {
+            projeto
+                .obter(*id)
+                .is_some_and(|d| !d.tipo.e_quadro_de_marcenaria())
+        })
         .map(|(_, e)| e.denominador())
         .collect();
     escalas.sort_unstable();
@@ -546,7 +581,7 @@ pub fn valores_automaticos(
                         p.carimbo.data.clone().unwrap_or_else(|| hoje.to_owned())
                     }
                     CampoAutomatico::EscalaDasVistas => escala.clone(),
-                    CampoAutomatico::Folha => format!("{n} de {total}"),
+                    CampoAutomatico::Folha => folha.clone(),
                     CampoAutomatico::Revisao => p.carimbo.revisao.clone(),
                     CampoAutomatico::Titulo => p.nome.clone(),
                 };

@@ -103,7 +103,8 @@ fn porta_de_giro_simples_continua_com_dobradica() {
     assert_eq!(
         ab.sentido,
         Some(modelo::SentidoAbertura {
-            dobradica: modelo::LadoPorta::Esquerda,
+            // A porta abre para a referência: a esquerda do IFC é a direita de quem olha de lá.
+            dobradica: modelo::LadoPorta::Direita,
             abre_para_referencia: true,
         })
     );

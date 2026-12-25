@@ -2,6 +2,10 @@
 //! nome vindos do `modelo`, a medida final, o material, a fita por borda e o veio. Dado que falta sai
 //! como "A DEFINIR". A ordem é a da lista de corte para as peças numeradas; a peça sem número, que na
 //! lista sai primeiro, aqui sai por último.
+//!
+//! A fita pode ocupar duas linhas (D8, M5b): a linha fica com duas unidades de altura, e a paginação
+//! conta unidades. As linhas de todas as chapas são montadas antes, para a página e o total saírem da
+//! mesma conta.
 
 use modelo::{
     Borda, Chapa, Id, IdQualquer, Material, Movel, Projeto, Veio, medida_exata,
@@ -12,51 +16,61 @@ use super::super::CodigoDeAviso;
 use super::super::Vista;
 use super::super::construtor::Construtor;
 use super::tabela::{
-    self, Coluna, Linha, Quadro, Titulo, avisar_dado_a_definir, desenhar, folhas, sufixo_de_folha,
+    Coluna, Linha, Quadro, Titulo, avisar_dado_a_definir, desenhar, folhas, paginar,
+    sufixo_de_folha, unidades_da_linha,
 };
 use super::{A_DEFINIR, numero_do_movel_ou_a_definir};
 
-/// As colunas do quadro de peças, em mm de papel (soma 320, a área útil de uma A3 deitada).
+/// As colunas do quadro de peças, em mm de papel (soma 320, a área útil de uma A3 deitada). Só a fita
+/// quebra o texto em duas linhas (decisão 27).
 const COLUNAS: &[Coluna] = &[
     Coluna {
         titulo: "Nº",
         largura: 24.0,
         cortavel: false,
+        quebravel: false,
     },
     Coluna {
         titulo: "Peça",
         largura: 62.0,
         cortavel: true,
+        quebravel: false,
     },
     Coluna {
         titulo: "Comprimento",
         largura: 26.0,
         cortavel: false,
+        quebravel: false,
     },
     Coluna {
         titulo: "Largura",
         largura: 24.0,
         cortavel: false,
+        quebravel: false,
     },
     Coluna {
         titulo: "Espessura",
         largura: 22.0,
         cortavel: false,
+        quebravel: false,
     },
     Coluna {
         titulo: "Material",
         largura: 74.0,
         cortavel: true,
+        quebravel: false,
     },
     Coluna {
         titulo: "Fita",
         largura: 60.0,
         cortavel: true,
+        quebravel: true,
     },
     Coluna {
         titulo: "Veio",
         largura: 28.0,
         cortavel: false,
+        quebravel: false,
     },
 ];
 
@@ -64,6 +78,14 @@ const COLUNAS: &[Coluna] = &[
 /// `TextoCortado` lista a peça.
 const COLUNA_MATERIAL: usize = 5;
 const COLUNA_FITA: usize = 6;
+
+/// Uma peça do quadro: a linha da tabela, o rótulo que o aviso de corte usa e se a peça tem dado a
+/// definir (número, material ou fita).
+struct PecaDoQuadro {
+    linha: Linha,
+    rotulo: String,
+    pendente: bool,
+}
 
 /// Peças numeradas na ordem da lista de corte; as sem número, por último.
 fn chapas_na_ordem(projeto: &Projeto, movel: Id<Movel>) -> Vec<(Id<Chapa>, &Chapa)> {
@@ -80,9 +102,67 @@ fn chapas_na_ordem(projeto: &Projeto, movel: Id<Movel>) -> Vec<(Id<Chapa>, &Chap
     chapas
 }
 
+/// As linhas de todas as chapas do móvel, na ordem do quadro. Um móvel que não existe não tem linha.
+fn pecas_do_quadro(projeto: &Projeto, movel: Id<Movel>) -> Vec<PecaDoQuadro> {
+    let Some(m) = projeto.moveis().obter(movel) else {
+        return Vec::new();
+    };
+    let codigo = projeto
+        .ambientes()
+        .obter(m.ambiente)
+        .map_or(0, |a| a.codigo);
+    let varios_trechos = m.receita.as_ref().is_some_and(|r| r.trechos.len() > 1);
+    chapas_na_ordem(projeto, movel)
+        .into_iter()
+        .map(|(id, chapa)| {
+            let numerada = peca_numerada(codigo, m.numero, chapa.numero);
+            let numero = if numerada {
+                numero_da_peca(codigo, m.numero, chapa.numero)
+            } else {
+                A_DEFINIR.to_owned()
+            };
+            let nome = nome_da_peca_no_movel(chapa, varios_trechos);
+            // O rótulo de cada linha, para o aviso de corte: o número, ou "A DEFINIR (nome)" sem número.
+            let rotulo = if numerada {
+                numero.clone()
+            } else {
+                format!("{A_DEFINIR} ({nome})")
+            };
+            let (material, material_falta) = nome_do_material(projeto, chapa.material);
+            let (fita, fita_falta) = fitas_da_peca(projeto, chapa);
+            PecaDoQuadro {
+                linha: Linha {
+                    base: id.uuid(),
+                    papel: "quadro-celula".to_owned(),
+                    celulas: vec![
+                        numero,
+                        nome,
+                        medida_exata(chapa.comprimento),
+                        medida_exata(chapa.largura),
+                        medida_exata(chapa.espessura),
+                        material,
+                        fita,
+                        texto_do_veio(chapa.veio).to_owned(),
+                    ],
+                },
+                rotulo,
+                pendente: !numerada || material_falta || fita_falta,
+            }
+        })
+        .collect()
+}
+
+/// As unidades de cada linha do quadro (uma, ou duas se a fita quebra): a conta que a paginação usa.
+fn unidades_do_quadro(pecas: &[PecaDoQuadro]) -> Vec<usize> {
+    pecas
+        .iter()
+        .map(|p| unidades_da_linha(&p.linha, COLUNAS))
+        .collect()
+}
+
 /// Quantas folhas tem o quadro de peças do móvel (uma, mesmo sem chapa).
 pub fn paginas_do_quadro_de_pecas(projeto: &Projeto, movel: Id<Movel>) -> u16 {
-    folhas(projeto.chapas_do_movel(movel).count())
+    folhas(&unidades_do_quadro(&pecas_do_quadro(projeto, movel)))
 }
 
 /// O desenho deste conteúdo: as linhas da folha pedida, com a grade e o título.
@@ -95,8 +175,10 @@ pub(super) fn gerar(
     let Some(m) = projeto.moveis().obter(movel) else {
         return super::super::planta::vista_vazia(c);
     };
-    let chapas = chapas_na_ordem(projeto, movel);
-    let total_de_folhas = folhas(chapas.len());
+    let pecas = pecas_do_quadro(projeto, movel);
+    let unidades = unidades_do_quadro(&pecas);
+    let paginas = paginar(&unidades);
+    let total_de_folhas = folhas(&unidades);
     if pagina >= total_de_folhas {
         c.aviso(
             CodigoDeAviso::VistaInvalida,
@@ -105,7 +187,7 @@ pub(super) fn gerar(
         );
         return super::super::planta::vista_vazia(c);
     }
-    if chapas.is_empty() {
+    if pecas.is_empty() {
         c.aviso(
             CodigoDeAviso::MovelSemChapas,
             Some(IdQualquer::de(movel)),
@@ -118,46 +200,16 @@ pub(super) fn gerar(
         .obter(m.ambiente)
         .map_or(0, |a| a.codigo);
     let numero_movel = numero_do_movel_ou_a_definir(codigo, m.numero);
-    let varios_trechos = m.receita.as_ref().is_some_and(|r| r.trechos.len() > 1);
-    let inicio = usize::from(pagina) * tabela::LINHAS_POR_PAGINA_DO_QUADRO;
-    let fim = (inicio + tabela::LINHAS_POR_PAGINA_DO_QUADRO).min(chapas.len());
-    let mut pendentes = 0usize;
-    let mut linhas = Vec::new();
-    // O rótulo de cada linha, para o aviso de corte: o número, ou "A DEFINIR (nome)" sem número.
-    let mut rotulos: Vec<String> = Vec::new();
-    for &(id, chapa) in chapas.get(inicio..fim).unwrap_or(&[]) {
-        let numerada = peca_numerada(codigo, m.numero, chapa.numero);
-        let numero = if numerada {
-            numero_da_peca(codigo, m.numero, chapa.numero)
-        } else {
-            A_DEFINIR.to_owned()
-        };
-        let nome = nome_da_peca_no_movel(chapa, varios_trechos);
-        rotulos.push(if numerada {
-            numero.clone()
-        } else {
-            format!("{A_DEFINIR} ({nome})")
-        });
-        let (material, material_falta) = nome_do_material(projeto, chapa.material);
-        let (fita, fita_falta) = fitas_da_peca(projeto, chapa);
-        if !numerada || material_falta || fita_falta {
-            pendentes += 1;
-        }
-        linhas.push(Linha {
-            base: id.uuid(),
-            papel: "quadro-celula".to_owned(),
-            celulas: vec![
-                numero,
-                nome,
-                medida_exata(chapa.comprimento),
-                medida_exata(chapa.largura),
-                medida_exata(chapa.espessura),
-                material,
-                fita,
-                texto_do_veio(chapa.veio).to_owned(),
-            ],
-        });
-    }
+    let intervalo = paginas.get(usize::from(pagina)).cloned().unwrap_or(0..0);
+    let da_folha: Vec<PecaDoQuadro> = pecas
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| intervalo.contains(i))
+        .map(|(_, p)| p)
+        .collect();
+    let pendentes = da_folha.iter().filter(|p| p.pendente).count();
+    let rotulos: Vec<String> = da_folha.iter().map(|p| p.rotulo.clone()).collect();
+    let linhas: Vec<Linha> = da_folha.into_iter().map(|p| p.linha).collect();
 
     avisar_dado_a_definir(&mut c, movel, "peças", &numero_movel, pendentes, "peça(s)");
 
@@ -183,7 +235,10 @@ pub(super) fn gerar(
     com_corte.sort_unstable();
     com_corte.dedup();
     if !com_corte.is_empty() {
-        let pecas: Vec<&str> = com_corte.iter().map(|i| rotulos[*i].as_str()).collect();
+        let pecas: Vec<&str> = com_corte
+            .iter()
+            .filter_map(|i| rotulos.get(*i).map(String::as_str))
+            .collect();
         c.aviso(
             CodigoDeAviso::TextoCortado,
             Some(IdQualquer::de(movel)),

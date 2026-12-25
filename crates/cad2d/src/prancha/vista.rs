@@ -2,8 +2,8 @@
 //! do usuário (com as cotas ligadas a objetos religadas ao modelo).
 
 use modelo::{
-    DefinicaoDeVista, DirecaoCardeal, Documento2D, EscopoDaVista, Forma2D, Id, LadoDoOlhar, Parede,
-    PontoPlanta, Projeto, TipoDaVista,
+    DefinicaoDeVista, DirecaoCardeal, Documento2D, EscalaDaVista, EscopoDaVista, Forma2D, Id,
+    LadoDoOlhar, Parede, PontoPlanta, Projeto, TipoDaVista,
 };
 
 use crate::exibicao::{Exibicao, OpcoesExibicao};
@@ -361,6 +361,13 @@ pub fn avisos_da_vista_com_etiquetas(
 /// As etiquetas de cômodo que a vista leva: as do caderno quando ela aparece numa prancha
 /// gerada pelo caderno (o modo vem do carimbo dessa prancha), e as da planta comum nas demais.
 pub fn etiquetas_da_vista(projeto: &Projeto, id: Id<DefinicaoDeVista>) -> EtiquetasDeComodo {
+    // O detalhe de marcenaria não tem cômodo: sai sem varrer as pranchas (D8, M5b).
+    if projeto
+        .obter(id)
+        .is_some_and(|d| matches!(d.tipo, TipoDaVista::DetalheDeMarcenaria { .. }))
+    {
+        return EtiquetasDeComodo::Ambiente;
+    }
     for (id_pr, prancha) in projeto.pranchas().iter() {
         let Some(modo) = crate::caderno::etiquetas_da_prancha_do_caderno(prancha) else {
             continue;
@@ -382,6 +389,26 @@ pub fn etiquetas_da_vista(projeto: &Projeto, id: Id<DefinicaoDeVista>) -> Etique
     EtiquetasDeComodo::Ambiente
 }
 
+/// Os parâmetros com que a prancha gera uma vista na escala `escala`, com os limites e as etiquetas
+/// dados. É a mesma conta de [`construir`] e a do caderno dos móveis, que mede as vistas sem clonar o
+/// projeto (M5b): as duas têm de dar a mesma caixa.
+pub(crate) fn parametros_da_prancha(
+    escala: EscalaDaVista,
+    limites: LimitesDaVista,
+    etiquetas: EtiquetasDeComodo,
+) -> ParametrosVista {
+    ParametrosVista {
+        escala: escala.como_f64(),
+        limites,
+        // O título e a escala saem embaixo da janela, escritos pela montagem da prancha.
+        titulo: false,
+        etiquetas,
+        // Os balões das vistas de marcenaria (M4b): só a prancha os liga.
+        baloes: true,
+        ..ParametrosVista::default()
+    }
+}
+
 /// A geração: `opcoes` `None` pula as primitivas (só os documentos interessam). `etiquetas` `None`
 /// deixa a vista levar as etiquetas das pranchas dela (ver [`etiquetas_da_vista`]).
 fn construir(
@@ -401,16 +428,11 @@ fn construir(
         );
     };
     let denominador = definicao.escala.denominador();
-    let parametros = ParametrosVista {
-        escala: definicao.escala.como_f64(),
+    let parametros = parametros_da_prancha(
+        definicao.escala,
         limites,
-        // O título e a escala saem embaixo da janela, escritos pela montagem da prancha.
-        titulo: false,
-        etiquetas: etiquetas.unwrap_or_else(|| etiquetas_da_vista(projeto, id)),
-        // Os balões das vistas de marcenaria (M4b): só a prancha os liga.
-        baloes: true,
-        ..ParametrosVista::default()
-    };
+        etiquetas.unwrap_or_else(|| etiquetas_da_vista(projeto, id)),
+    );
     let (vista, projecao) = gerar(projeto, definicao, &parametros);
     // O alvo sumiu (ou a definição não gera): sem a vista, o desenho livre ficaria solto no ar.
     let e_corte = matches!(definicao.tipo, TipoDaVista::Corte { .. });

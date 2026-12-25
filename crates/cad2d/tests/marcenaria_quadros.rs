@@ -116,27 +116,63 @@ fn quadro_de_ferragens(p: &Projeto, m: Id<Movel>, pagina: u16) -> Vista {
 }
 
 /// Os textos da `AX-QUADRO`, em linhas (de cima para baixo) e, dentro de cada linha, da esquerda para a
-/// direita. A linha 0 é o título, a 1 o cabeçalho, as seguintes são os dados.
+/// direita. A linha 0 é o título, a 1 o cabeçalho, as seguintes são os dados. Uma linha é a faixa entre
+/// duas linhas horizontais da grade; uma célula de duas linhas de texto (a fita, D8 decisão 27) sai
+/// como um texto só, com as duas linhas juntas por espaço.
 fn linhas(v: &Vista) -> Vec<Vec<String>> {
-    let mut textos: Vec<(f64, f64, String)> = v
+    let mut grade: Vec<f64> = v
         .documento
         .modelo
         .iter()
         .filter(|e| e.comuns.camada == camadas::QUADRO)
         .filter_map(|e| match &e.forma {
-            Forma2D::Texto(t) => Some((t.posicao.y, t.posicao.x, t.valor.clone())),
+            Forma2D::Linha(l) if (l.inicio.y - l.fim.y).abs() < 1e-9 => Some(l.inicio.y),
             _ => None,
         })
         .collect();
-    textos.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)));
-    let mut saida: Vec<(f64, Vec<String>)> = Vec::new();
-    for (y, _, valor) in textos {
-        match saida.last_mut() {
-            Some((ly, celulas)) if (*ly - y).abs() < 1e-9 => celulas.push(valor),
-            _ => saida.push((y, vec![valor])),
+    grade.sort_by(|a, b| b.total_cmp(a));
+    grade.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    // A faixa do texto: quantas linhas da grade ficam acima dele.
+    let faixa = |y: f64| grade.iter().filter(|g| **g > y).count();
+    let mut textos: Vec<(usize, f64, f64, String)> = v
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == camadas::QUADRO)
+        .filter_map(|e| match &e.forma {
+            Forma2D::Texto(t) => Some((
+                faixa(t.posicao.y),
+                t.posicao.x,
+                t.posicao.y,
+                t.valor.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    textos.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(a.1.total_cmp(&b.1))
+            .then(b.2.total_cmp(&a.2))
+    });
+    // Células: um texto por faixa e x; o segundo texto da mesma célula junta-se ao primeiro.
+    let mut celulas: Vec<(usize, f64, String)> = Vec::new();
+    for (faixa, x, _, valor) in textos {
+        match celulas.last_mut() {
+            Some((f, cx, texto)) if *f == faixa && (*cx - x).abs() < 1e-9 => {
+                texto.push(' ');
+                texto.push_str(&valor);
+            }
+            _ => celulas.push((faixa, x, valor)),
         }
     }
-    saida.into_iter().map(|(_, celulas)| celulas).collect()
+    let mut saida: Vec<(usize, Vec<String>)> = Vec::new();
+    for (f, _, texto) in celulas {
+        match saida.last_mut() {
+            Some((lf, linha)) if *lf == f => linha.push(texto),
+            _ => saida.push((f, vec![texto])),
+        }
+    }
+    saida.into_iter().map(|(_, linha)| linha).collect()
 }
 
 fn titulo_e_cabecalho(v: &Vista) -> (String, Vec<String>) {
@@ -919,7 +955,8 @@ fn titulo_longo_corta_so_o_nome_do_movel_e_mantem_a_folha() {
 fn material_ou_fita_cortado_avisa_uma_vez_por_folha_com_a_peca() {
     let comprido_material =
         "Material de chapa muito, muito comprido que não cabe na coluna do quadro";
-    let comprida_fita = "Fita de borda muito, muito comprida que não cabe na coluna";
+    // Mais comprida que duas linhas da coluna (decisão 27): só assim a fita sai cortada.
+    let comprida_fita = "Fita de borda muito, muito comprida que não cabe na coluna nem em duas linhas, porque o nome dela continua e continua até o fim";
     let (mut p, m) = movel_a03();
     let base = chapa_do_papel(&p, m, Papel::Base);
     let direita = chapa_do_papel(&p, m, Papel::LateralDireita);
@@ -1227,6 +1264,154 @@ fn ids_das_celulas_ficam_quando_a_linha_vizinha_entra_ou_sai() {
             depois.get(chave),
             Some(id),
             "ferragem {chave:?} com a cavilha nova"
+        );
+    }
+}
+
+// ---- Fita em duas linhas e paginação por unidades (D8, M5b, decisão 27) ----------------------
+
+/// Uma fita que não cabe numa linha da coluna de 57 mm, mas cabe em duas.
+const FITA_DE_DUAS: &str = "Fita de borda muito, muito comprida que não cabe na coluna";
+
+/// Põe a fita de duas linhas na borda C1 das chapas cujo número passa em `escolhida`.
+fn com_fita_de_duas_linhas(p: &mut Projeto, m: Id<Movel>, escolhida: impl Fn(u32) -> bool) {
+    let fita_id = fita(p, FITA_DE_DUAS);
+    let ids: Vec<Id<Chapa>> = p
+        .chapas_do_movel(m)
+        .filter(|(_, ch)| escolhida(ch.numero))
+        .map(|(id, _)| id)
+        .collect();
+    p.transacao("fita de duas linhas", |tx| {
+        for id in &ids {
+            tx.alterar(*id, |ch: &mut Chapa| {
+                ch.fitas.definir(modelo::Borda::C1, Some(fita_id));
+            })?;
+        }
+        Ok(())
+    })
+    .expect("fita de duas linhas");
+}
+
+#[test]
+fn fita_de_duas_linhas_conta_duas_unidades_na_pagina() {
+    // Vinte e oito de uma linha: uma página.
+    let (p, m) = movel_com_chapas(28);
+    assert_eq!(paginas_do_quadro_de_pecas(&p, m), 1);
+
+    // A de número 28 com fita de duas linhas: 27 + 2 = 29 unidades, então a 28ª vai para a página 2.
+    let (mut p, m) = movel_com_chapas(28);
+    com_fita_de_duas_linhas(&mut p, m, |n| n == 28);
+    assert_eq!(paginas_do_quadro_de_pecas(&p, m), 2);
+    let pagina1 = dados(&quadro_de_pecas(&p, m, 0));
+    let pagina2 = dados(&quadro_de_pecas(&p, m, 1));
+    assert_eq!(pagina1.len(), 27);
+    assert_eq!(pagina1.last().map(|l| l[0].as_str()), Some("A-03-27"));
+    assert_eq!(pagina2.len(), 1);
+    assert_eq!(pagina2[0][0], "A-03-28");
+    assert!(
+        avisos_de(&quadro_de_pecas(&p, m, 1), CodigoDeAviso::TextoCortado).is_empty(),
+        "a fita cabe em duas linhas: sem corte"
+    );
+}
+
+#[test]
+fn quatorze_de_duas_linhas_cabem_numa_folha_e_quinze_nao() {
+    let (mut p, m) = movel_com_chapas(14);
+    com_fita_de_duas_linhas(&mut p, m, |_| true);
+    assert_eq!(paginas_do_quadro_de_pecas(&p, m), 1);
+    assert_eq!(dados(&quadro_de_pecas(&p, m, 0)).len(), 14);
+
+    let (mut p, m) = movel_com_chapas(15);
+    com_fita_de_duas_linhas(&mut p, m, |_| true);
+    assert_eq!(paginas_do_quadro_de_pecas(&p, m), 2);
+    assert_eq!(dados(&quadro_de_pecas(&p, m, 0)).len(), 14);
+    assert_eq!(dados(&quadro_de_pecas(&p, m, 1)).len(), 1);
+}
+
+#[test]
+fn fita_de_duas_linhas_tem_altura_dupla_e_os_textos_a_dois_mm_do_centro() {
+    for e in ESCALAS {
+        // Seis chapas; a de número 1 (Base) com fita de duas linhas: 2 + (2 + 5) = 9 unidades de 6 mm.
+        let (mut p, m) = movel_com_chapas(6);
+        com_fita_de_duas_linhas(&mut p, m, |n| n == 1);
+        let v = pecas_em(&p, m, 0, e);
+        assert!(v.avisos.is_empty(), "escala {e}: {:?}", v.avisos);
+
+        let fundo = v
+            .documento
+            .modelo
+            .iter()
+            .filter_map(|x| match &x.forma {
+                Forma2D::Polilinha(pl) => pl.vertices.iter().map(|vt| vt.y).reduce(f64::min),
+                _ => None,
+            })
+            .fold(0.0_f64, f64::min);
+        assert!((fundo + 54.0 * e).abs() < 1e-6, "escala {e}: fundo {fundo}");
+
+        // Coluna da fita (depois de 232 mm de colunas, mais a margem de 1,5 mm): duas linhas de texto
+        // a 2 mm do centro da linha; o Nº da mesma linha fica no centro.
+        let x_fita = (232.0 + 1.5) * e;
+        let y_fita: Vec<f64> = v
+            .documento
+            .modelo
+            .iter()
+            .filter_map(|x| match &x.forma {
+                Forma2D::Texto(t) if (t.posicao.x - x_fita).abs() < 1e-6 => Some(t.posicao.y),
+                _ => None,
+            })
+            // A 1ª linha de dados ocupa de -12 a -24 mm (duas unidades): o centro é -18 mm.
+            .filter(|y| *y < -12.0 * e && *y > -24.0 * e)
+            .collect();
+        assert_eq!(y_fita.len(), 2, "escala {e}: {y_fita:?}");
+        let (alto, baixo) = (y_fita[0].max(y_fita[1]), y_fita[0].min(y_fita[1]));
+        assert!((alto - baixo - 4.0 * e).abs() < 1e-6, "escala {e}");
+        let centro = (alto + baixo) / 2.0;
+        assert!(
+            (centro + 18.0 * e).abs() < 1e-6,
+            "escala {e}: centro {centro}"
+        );
+
+        // Nenhum `Id` de entidade repetido na folha, com a segunda linha da fita.
+        let ids: std::collections::HashSet<_> = v.documento.modelo.iter().map(|x| x.id).collect();
+        assert_eq!(ids.len(), v.documento.modelo.len(), "escala {e}");
+    }
+}
+
+#[test]
+fn a_quebra_da_fita_nao_muda_com_a_escala() {
+    // A mesma peça a 1:1 e a 1:10: as mesmas páginas, os mesmos textos e os mesmos avisos.
+    let (mut p, m) = movel_com_chapas(15);
+    com_fita_de_duas_linhas(&mut p, m, |_| true);
+    let paginas = paginas_do_quadro_de_pecas(&p, m);
+    assert_eq!(paginas, 2);
+    // Altura do quadro, em mm de papel: o contorno de baixo, dividido pela escala.
+    let altura = |v: &Vista| {
+        -v.documento
+            .modelo
+            .iter()
+            .filter_map(|x| match &x.forma {
+                Forma2D::Polilinha(pl) => pl.vertices.iter().map(|vt| vt.y).reduce(f64::min),
+                _ => None,
+            })
+            .fold(0.0_f64, f64::min)
+    };
+    for pagina in 0..paginas {
+        let um = pecas_em(&p, m, pagina, 1.0);
+        let dez = pecas_em(&p, m, pagina, 10.0);
+        assert_eq!(dados(&um), dados(&dez), "página {pagina}");
+        assert_eq!(um.avisos.len(), dez.avisos.len(), "página {pagina}");
+        // Os textos saem na mesma quantidade (a fita tem duas linhas nas duas escalas, ou uma nas duas)
+        // e o quadro tem a mesma altura em mm de papel.
+        assert_eq!(
+            um.documento.modelo.len(),
+            dez.documento.modelo.len(),
+            "página {pagina}"
+        );
+        assert!(
+            (altura(&um) - altura(&dez) / 10.0).abs() < 1e-6,
+            "página {pagina}: {} e {}",
+            altura(&um),
+            altura(&dez) / 10.0
         );
     }
 }

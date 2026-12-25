@@ -10,6 +10,8 @@
 //! conferidos, e só então sai a recusa de parede sem trecho na face; por fim posição e gravação.
 //! Em qualquer `Err` o projeto fica como estava.
 //!
+//! [`apagar_movel`] tira o móvel da parede com as chapas e as ferragens dele, num passo de desfazer.
+//!
 //! [`corrigir_movel`] faz o mesmo pela cota: a pessoa digita a distância do canto, a largura, a
 //! altura, a altura da base ou a profundidade do móvel que já está na parede, e a conta é refeita
 //! aqui (sem tela). [`moveis_da_face`] e [`avisos`] leem a parede como quem olha a vê.
@@ -21,15 +23,21 @@
 //! [`ler_risco`] lê o traço da caneta: quase reto (divisória ou prateleira) ou um contorno (móvel).
 //! [`palpite`] diz que tipo de móvel o contorno parece, e [`previa`] diz o retângulo exato que
 //! [`criar_movel`] criaria, com a frase de recusa se houver uma. Nada disso grava.
+//!
+//! [`situacao_do_movel`] diz o que falta no móvel (material a definir e pendências do motor), e
+//! [`encostados_fora`] lista os móveis encostados nesta parede que a vista não mostra. Nada disso grava.
 
 #![forbid(unsafe_code)]
 
+mod apagar;
 mod avisos;
 mod corrigir;
 mod na_face;
 mod pecas;
 mod risco;
+mod situacao;
 
+pub use apagar::apagar_movel;
 pub use avisos::{AvisoDoMovel, avisos};
 pub use corrigir::{MudancaDoMovel, corrigir_movel};
 pub use na_face::{MovelDaFace, moveis_da_face};
@@ -38,6 +46,7 @@ pub use pecas::{
     pecas_do_movel, por_peca, tirar_peca,
 };
 pub use risco::{Risco, ler_risco, palpite};
+pub use situacao::{SituacaoDoMovel, encostados_fora, situacao_do_movel};
 
 /// A fonte de ids da tela (`IdsAleatorios`), para o `web` não depender do `chapas`.
 pub use chapas::IdsAleatorios;

@@ -17,6 +17,9 @@ use crate::medir_parede::{
     VALE_PARA_O_COMODO,
 };
 use crate::movel_na_parede::{CRIAR, PainelDoMovelNovo};
+use crate::movel_tocado::{
+    CampoDoMovel, MATERIAL_A_DEFINIR, MEDIDAS_NO_WINDOWS, PERGUNTA_DE_APAGAR, PainelDoMovel,
+};
 use crate::ponto_da_parede::{ATE_O_CENTRO, CampoDoPonto, GRUPOS_DE_TIPOS, PainelDoPonto};
 
 use super::painel::{Acao, Quando, botao, moldura, teclado};
@@ -70,6 +73,18 @@ pub(super) fn painel_da_parede_view(
             moldura(
                 ponto.tipo.nome(),
                 "Ponto na parede",
+                posicao,
+                rolagem,
+                conteudo,
+                acoes,
+            )
+        }
+        PainelDaVista::Movel(movel) => {
+            let conteudo = conteudo_do_movel_tocado(movel, &quando, &ir_para_a_planta, recado);
+            let acoes = acoes_do_movel_tocado(movel, &quando);
+            moldura(
+                &movel.nome,
+                "Móvel na parede",
                 posicao,
                 rolagem,
                 conteudo,
@@ -428,6 +443,173 @@ fn conteudo_da_grade(quando: &Quando) -> AnyView {
         })
         .collect();
     view! { {grupos} }.into_any()
+}
+
+/// O miolo de um móvel tocado (M3b-1), nesta ordem: o erro; o recado da vista; o aviso do canto direito bloqueado
+/// (se o campo ativo é ele); a lista dos avisos do móvel, que fica no alto quando não há campo ativo e vai para
+/// depois do teclado quando há (assim o teclado aparece inteiro no iPad deitado); a grade de campos (cantos, largura
+/// e altura, do piso e profundidade, cada um na sua largura: sem "Do piso", largura, altura e profundidade ficam na
+/// mesma linha); a frase de por onde medir; o teclado (com campo ativo) ou a dica de tocar numa medida (sem campo
+/// ativo, com linhas); as medidas só para ler; o material a definir; e as pendências, com "E mais N." quando sobram.
+fn conteudo_do_movel_tocado(
+    movel: &PainelDoMovel,
+    quando: &Quando,
+    ir_para_a_planta: &Rc<dyn Fn()>,
+    recado: Option<&str>,
+) -> AnyView {
+    let erro = movel
+        .erro
+        .clone()
+        .map(|texto| view! { <p class="painel-erro" role="alert">{texto}</p> });
+    // Com a pergunta de "Apagar" na tela, o miolo mostra só ela, com o erro (se o apagar falhou) e o recado da vista
+    // (uma recusa de toque, com medida digitada) acima dela.
+    if movel.apagando {
+        let recado_da_vista = aviso_do_miolo(recado, None);
+        return view! {
+            {erro}
+            {recado_da_vista}
+            <p class="painel-frase">{PERGUNTA_DE_APAGAR}</p>
+        }
+        .into_any();
+    }
+    let aviso = aviso_do_miolo(recado, None);
+    let bloqueado = movel.bloqueado();
+    let bloqueio = aviso_do_bloqueio(bloqueado, ir_para_a_planta);
+    let avisos: Vec<AnyView> = movel
+        .avisos
+        .iter()
+        .map(|texto| view! { <li>{texto.clone()}</li> }.into_any())
+        .collect();
+    let lista_de_avisos =
+        (!avisos.is_empty()).then(|| view! { <ul class="painel-lista">{avisos}</ul> }.into_any());
+    // Com o teclado à vista, a lista vai para depois dele; sem campo ativo, fica no alto.
+    let teclado_a_vista = !bloqueado && movel.ativo.is_some();
+    let (avisos_no_alto, avisos_depois_do_teclado) = if teclado_a_vista {
+        (None, lista_de_avisos)
+    } else {
+        (lista_de_avisos, None)
+    };
+    // Sem a linha do canto direito, o esquerdo ocupa a largura toda. Com "Do piso", largura e altura ocupam um
+    // terço cada e a profundidade, outro terço; sem "Do piso", as três (largura, altura e profundidade) ocupam um
+    // terço de dois em dois, na mesma linha.
+    let sem_direito = !movel
+        .linhas
+        .iter()
+        .any(|l| l.campo == CampoDoMovel::CantoDireito);
+    let com_profundidade = movel
+        .linhas
+        .iter()
+        .any(|l| l.campo == CampoDoMovel::Profundidade);
+    let com_do_piso = movel.linhas.iter().any(|l| l.campo == CampoDoMovel::DoPiso);
+    let tres_na_linha = com_profundidade && !com_do_piso;
+    let linhas: Vec<AnyView> = movel
+        .linhas
+        .iter()
+        .enumerate()
+        .map(|(i, linha)| {
+            let colunas = match linha.campo {
+                CampoDoMovel::CantoEsquerdo if sem_direito => "campo-col-6",
+                CampoDoMovel::CantoEsquerdo | CampoDoMovel::CantoDireito => "campo-col-3",
+                CampoDoMovel::Largura | CampoDoMovel::Altura if tres_na_linha => "campo-col-2",
+                CampoDoMovel::Largura | CampoDoMovel::Altura => "campo-col-3",
+                CampoDoMovel::DoPiso if com_profundidade => "campo-col-3",
+                CampoDoMovel::DoPiso => "campo-col-6",
+                CampoDoMovel::Profundidade if com_do_piso => "campo-col-3",
+                CampoDoMovel::Profundidade => "campo-col-2",
+            };
+            botao_do_campo(
+                quando,
+                i,
+                PainelDoMovel::nome(linha.campo),
+                &linha.valor,
+                movel.ativo == Some(i),
+                movel.cinza(i),
+                colunas,
+            )
+        })
+        .collect();
+    let partir = movel
+        .partir_da_esquerda
+        .map(|frase| view! { <p class="painel-rotulo">{frase}</p> });
+    // Bloqueado, sem teclado (como na abertura). Com campo em edição, o teclado; sem campo, a dica (se há linhas).
+    let teclado_ou_dica = if bloqueado {
+        None
+    } else if movel.ativo.is_some() {
+        Some(view! { <div class="teclado-compacto">{teclado(quando)}</div> }.into_any())
+    } else if !movel.linhas.is_empty() {
+        Some(view! { <p class="painel-rotulo">"Toque numa medida para corrigir."</p> }.into_any())
+    } else {
+        None
+    };
+    let so_ler = (!movel.so_ler.is_empty()).then(|| {
+        view! {
+            <p class="painel-frase">{movel.so_ler.join(", ")}</p>
+            <p class="painel-rotulo">{MEDIDAS_NO_WINDOWS}</p>
+        }
+        .into_any()
+    });
+    let material = movel
+        .material_a_definir
+        .then(|| view! { <p class="painel-rotulo">{MATERIAL_A_DEFINIR}</p> }.into_any());
+    let pendencias: Vec<AnyView> = movel
+        .pendencias
+        .iter()
+        .map(|texto| view! { <li>{texto.clone()}</li> }.into_any())
+        .collect();
+    let lista_de_pendencias = (!pendencias.is_empty()).then(|| {
+        view! {
+            <ul class="painel-lista">{pendencias}</ul>
+            {(movel.mais_pendencias > 0)
+                .then(|| view! { <p class="painel-rotulo">{format!("E mais {}.", movel.mais_pendencias)}</p> })}
+        }
+        .into_any()
+    });
+    view! {
+        {erro}
+        {aviso}
+        {bloqueio}
+        {avisos_no_alto}
+        <div class="campos-medida campos-da-parede">{linhas}</div>
+        {partir}
+        {teclado_ou_dica}
+        {avisos_depois_do_teclado}
+        {so_ler}
+        {material}
+        {lista_de_pendencias}
+    }
+    .into_any()
+}
+
+/// O rodapé de um móvel tocado: "Apagar", "Cancelar" e "Confirmar" (como o do ponto); sem nenhuma linha de medida,
+/// "Apagar" e "Fechar". Com a pergunta de "Apagar" na tela: "Voltar" e, por último, "Apagar" (a confirmação). "Voltar"
+/// vem primeiro porque o segundo toque de um toque duplo, no "Apagar" do rodapé normal, cai nele, e não na confirmação.
+fn acoes_do_movel_tocado(movel: &PainelDoMovel, quando: &Quando) -> AnyView {
+    if movel.apagando {
+        view! {
+            <div class="painel-acoes">
+                {botao(quando, "Voltar", Acao::Voltar, "botao secundario")}
+                {botao(quando, "Apagar", Acao::ConfirmarApagar, "botao botao-perigo")}
+            </div>
+        }
+        .into_any()
+    } else if movel.linhas.is_empty() {
+        view! {
+            <div class="painel-acoes">
+                {botao(quando, "Apagar", Acao::Apagar, "botao secundario")}
+                {botao(quando, "Fechar", Acao::Fechar, "botao")}
+            </div>
+        }
+        .into_any()
+    } else {
+        view! {
+            <div class="painel-acoes">
+                {botao(quando, "Apagar", Acao::Apagar, "botao secundario")}
+                {botao(quando, "Cancelar", Acao::Fechar, "botao secundario")}
+                {botao(quando, "Confirmar", Acao::Aplicar, "botao")}
+            </div>
+        }
+        .into_any()
+    }
 }
 
 /// O miolo do "Móvel novo": o erro, ou a recusa da prévia, em `painel-erro` (com `role="alert"`). Depois, o recado da

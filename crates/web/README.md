@@ -38,7 +38,7 @@ adaptador nulo. Também mede a memória do wasm antes e depois da 3D. Em caso de
 `target/falha-web.png`.
 
 As fixtures `testes/dados/obra-*.axarq` são geradas pelo motor (`editor::exemplo::projeto_de_exemplo_com_obra`)
-com `cargo test -p editor --test fixture_web -- --ignored`.
+com `cargo test -p editor --test fixture_web -- --ignored`. A `testes/dados/parede-do-windows.axarq` (balcão em L e um balcão com divisória que não cabe) sai de `cargo test -p croqui_movel --test fixture_web -- --ignored`.
 
 Perfil do build do PWA: `[profile.web-release]` no `Cargo.toml` da raiz (LTO, `codegen-units = 1`,
 `opt-level = "z"`), ligado pelo `data-cargo-profile` no `index.html`. O app desktop não usa esse perfil.
@@ -344,7 +344,7 @@ de desenho: `src/elevacao_tela.rs` (sem `web_sys`, testado no Linux).
 Marcar pontos (P3): "Marcar ponto" abre a grade com os tipos em três grupos; escolhido um, ele fica armado, e um
 toque na parede, no x tocado, abre um ponto novo. A distância se confirma tocando ou digitando (só a distância do
 toque é arredondada a 10 mm; a digitada vale como foi digitada); sem altura, o ponto nasce com "altura?". Tocar num ponto abre a correção (distância, altura, "Apagar", e "Desfazer"
-traz de volta). O contador "Faltam N medidas nesta parede", no canto da vista, abre a primeira medida que falta.
+traz de volta). No painel de um móvel, "Apagar" tira o móvel na hora se ele é simples e não tem bancada; senão, pergunta antes, com "Voltar" e "Apagar". O contador "Faltam N medidas nesta parede", no canto da vista, abre a primeira medida que falta.
 Desarma pelo botão do tipo, por Esc sem painel, ao salvar, ao voltar à planta e ao trocar de aba.
 Medida digitada e não confirmada (regras 11 a 15): "Salvar", um toque na parede, o contador e "Marcar ponto" não a
 perdem e não salvam nem trocam o painel. Com painel aberto, a frase de recusa aparece dentro dele, no lugar do aviso;

@@ -8,11 +8,18 @@
 
 use std::path::{Path, PathBuf};
 
-use cad2d::caderno::{self, DadosDoCarimboDoCaderno, OpcoesDoCaderno, ResultadoAplicacao};
+use cad2d::caderno::{
+    self, DadosDoCarimboDoCaderno, MovelNoCaderno, OpcoesDoCaderno, OpcoesDoCadernoDosMoveis,
+    Pendencia, PlanoDoCadernoDosMoveis, ResultadoAplicacao, SelecaoDeMoveis, TipoDeCaderno,
+};
 use ifc::PerfilIfc;
+use modelo::{Id, Prancha, Projeto};
 use quantitativos::PerfilQuantitativos;
 
 use super::Sessao;
+
+/// Quantos avisos do caderno dos móveis a mensagem da sessão mostra (a mensagem é uma linha da tela).
+const AVISOS_NA_MENSAGEM: usize = 5;
 
 /// Os perfis de fábrica de quantitativos. O primeiro é o padrão.
 pub fn perfis_de_quantitativos() -> Vec<PerfilQuantitativos> {
@@ -61,6 +68,164 @@ pub struct PreviaDoCaderno {
     pub pendencias: usize,
 }
 
+/// A prévia do caderno dos móveis: as pranchas que a geração criaria, com os avisos, as pendências, os
+/// móveis do caderno e quantas pranchas saem ou ficam. Sai de uma cópia do projeto: não muda nada.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviaDoCadernoDosMoveis {
+    pub pranchas: Vec<LinhaDaPrevia>,
+    /// Os avisos da geração (os de carga, os do carimbo, os de escala e os de cada móvel).
+    pub avisos: Vec<String>,
+    /// As pendências do caderno dos móveis (as que bloqueiam o PDF final).
+    pub pendencias: Vec<Pendencia>,
+    /// Os móveis do caderno, na ordem dele.
+    pub moveis: Vec<MovelNoCaderno>,
+    /// Quantos avisos ficaram de fora de `avisos` (o teto do plano é de 200): a conta é de verdade.
+    pub avisos_omitidos: usize,
+    /// Pranchas do caderno dos móveis que existem hoje e a geração tira (não editadas, fora do plano).
+    pub saem: usize,
+    /// Pranchas do caderno dos móveis que a pessoa editou à mão e que a geração preserva.
+    pub editadas_que_ficam: usize,
+    /// Das editadas que ficam, quantas mudam de nome (a da prancha ou o de alguma vista) porque o móvel ganhou
+    /// outro rótulo (M5b, correções 4, item 5).
+    pub retituladas: usize,
+}
+
+/// As pranchas do caderno dos móveis que estão no projeto (só as do caderno dos móveis: nem as da
+/// arquitetura nem as feitas à mão).
+fn pranchas_do_caderno_dos_moveis(projeto: &Projeto) -> Vec<Id<Prancha>> {
+    projeto
+        .pranchas()
+        .iter()
+        .filter(|(_, p)| caderno::caderno_da_prancha(&p.carimbo) == Some(TipoDeCaderno::Marcenaria))
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// Quantas pranchas do caderno dos móveis saem e quantas editadas ficam. `antes` são as do caderno
+/// dos móveis antes da geração; `depois` é o projeto depois dela e `criadas` as pranchas que ela criou.
+/// Sai: presente antes e ausente depois, pelo `Id`. Fica editada: presente antes e depois, e fora de
+/// `criadas` (a geração a preservou).
+fn saidas_do_caderno_dos_moveis(
+    antes: &[Id<Prancha>],
+    depois: &Projeto,
+    criadas: &[Id<Prancha>],
+) -> (usize, usize) {
+    let depois_do_caderno = pranchas_do_caderno_dos_moveis(depois);
+    let saem = antes
+        .iter()
+        .filter(|id| !depois_do_caderno.contains(id))
+        .count();
+    let editadas_que_ficam = antes
+        .iter()
+        .filter(|id| depois_do_caderno.contains(id) && !criadas.contains(id))
+        .count();
+    (saem, editadas_que_ficam)
+}
+
+/// Quantas das pranchas editadas que a geração preserva mudam de nome (a da prancha ou o de alguma vista) na cópia com o
+/// caderno aplicado (M5b, correções 4, item 5).
+fn retituladas_do_caderno_dos_moveis(
+    antes: &Projeto,
+    depois: &Projeto,
+    preservadas: &[Id<Prancha>],
+) -> usize {
+    preservadas
+        .iter()
+        .filter(|id| {
+            antes.obter(**id).is_some_and(|p| {
+                caderno::caderno_da_prancha(&p.carimbo) == Some(TipoDeCaderno::Marcenaria)
+            })
+        })
+        .filter(|id| titulos_da_prancha(antes, **id) != titulos_da_prancha(depois, **id))
+        .count()
+}
+
+/// O nome da prancha e os das vistas que ela mostra, na ordem das janelas.
+fn titulos_da_prancha(projeto: &Projeto, id: Id<Prancha>) -> (Option<String>, Vec<String>) {
+    let nome = projeto.obter(id).map(|p| p.nome.clone());
+    let vistas = projeto
+        .vista()
+        .desenho_da_prancha(id)
+        .map(|(_, d)| {
+            d.documento
+                .folhas
+                .iter()
+                .flat_map(|f| f.entidades.iter())
+                .filter_map(|e| match &e.forma {
+                    modelo::Forma2D::Janela(j) => j
+                        .vista
+                        .and_then(|v| projeto.obter(v))
+                        .map(|def| def.nome.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (nome, vistas)
+}
+
+/// Erro quando nenhum móvel entra no caderno: seleção vazia, móvel que não existe ou projeto sem móvel.
+fn exigir_moveis(plano: &PlanoDoCadernoDosMoveis) -> Result<(), String> {
+    if plano.moveis.is_empty() {
+        Err("Marque pelo menos um móvel.".to_owned())
+    } else {
+        Ok(())
+    }
+}
+
+/// A linha da prévia da prancha `id` da cópia com o caderno aplicado. A folha, a escala e o "não
+/// cabe" saem da própria prancha, como o carimbo os mostra; as vistas e as pendências vêm do plano.
+/// `chave_nao_cabe` é a chave de "não cabe" do caderno da prancha.
+fn linha_da_previa(
+    projeto: &Projeto,
+    id: Id<Prancha>,
+    vistas: usize,
+    pendencias: usize,
+    chave_nao_cabe: &str,
+) -> Option<LinhaDaPrevia> {
+    let prancha = projeto.obter(id)?;
+    // A escala que o carimbo mostra (a de depois do enquadramento). A data não entra aqui.
+    let escala = modelo::valores_automaticos(projeto.vista(), id, "")
+        .and_then(|campos| {
+            campos
+                .into_iter()
+                .find(|(c, _)| *c == modelo::CampoAutomatico::EscalaDasVistas)
+                .map(|(_, v)| v)
+        })
+        .unwrap_or_default();
+    Some(LinhaDaPrevia {
+        nome: prancha.nome.clone(),
+        folha: prancha.formato.rotulo(),
+        escala,
+        vistas,
+        pendencias,
+        nao_cabe: prancha.carimbo.campos.contains_key(chave_nao_cabe),
+    })
+}
+
+/// A mensagem da sessão depois de gerar o caderno dos móveis: as pranchas, as preservadas e até
+/// [`AVISOS_NA_MENSAGEM`] avisos (a mensagem é uma linha da tela). `omitidos` são os avisos que o plano
+/// já deixou de fora da lista (ver `PlanoDoCadernoDosMoveis::avisos_omitidos`): o total conta com eles.
+fn mensagem_do_caderno_dos_moveis(
+    criadas: usize,
+    preservadas: usize,
+    avisos: &[String],
+    omitidos: usize,
+) -> String {
+    let mut mensagem =
+        format!("Caderno dos móveis gerado: {criadas} prancha(s), {preservadas} preservada(s).");
+    for aviso in avisos.iter().take(AVISOS_NA_MENSAGEM) {
+        mensagem.push_str(&format!(" Aviso: {aviso}"));
+    }
+    let total = avisos.len() + omitidos;
+    if total > AVISOS_NA_MENSAGEM {
+        let resto = total - AVISOS_NA_MENSAGEM;
+        let palavra = if resto == 1 { "aviso" } else { "avisos" };
+        mensagem.push_str(&format!(" E mais {resto} {palavra}."));
+    }
+    mensagem
+}
+
 impl Sessao {
     /// Os dados do carimbo que o caderno põe em cada prancha: o escritório (da configuração do
     /// usuário) e o carimbo da empresa, se há.
@@ -90,39 +255,116 @@ impl Sessao {
         let resultado = caderno::aplicar(&mut copia, &plano)?;
         let mut pranchas = Vec::with_capacity(resultado.pranchas_criadas.len());
         for (k, id) in resultado.pranchas_criadas.iter().enumerate() {
-            let Some(prancha) = copia.obter(*id) else {
+            let Some(nome) = copia.obter(*id).map(|p| p.nome.as_str()) else {
                 continue;
             };
-            let planejada = plano.pranchas.get(k);
-            // A escala que o carimbo mostra (a de depois do enquadramento). A data não entra aqui.
-            let escala = modelo::valores_automaticos(copia.vista(), *id, "")
-                .and_then(|campos| {
-                    campos
-                        .into_iter()
-                        .find(|(c, _)| *c == modelo::CampoAutomatico::EscalaDasVistas)
-                        .map(|(_, v)| v)
-                })
-                .unwrap_or_default();
-            let nome = prancha.nome.clone();
             let pendencias = plano
                 .pendencias
                 .iter()
                 .filter(|p| p.prancha.split(", ").any(|n| n == nome))
                 .count();
-            pranchas.push(LinhaDaPrevia {
-                folha: prancha.formato.rotulo(),
-                escala,
-                vistas: planejada.map_or(0, |pp| pp.vistas_indices.len()),
+            let vistas = plano
+                .pranchas
+                .get(k)
+                .map_or(0, |pp| pp.vistas_indices.len());
+            pranchas.extend(linha_da_previa(
+                &copia,
+                *id,
+                vistas,
                 pendencias,
-                nao_cabe: prancha.carimbo.campos.contains_key(caderno::CAMPO_NAO_CABE),
-                nome,
-            });
+                caderno::CAMPO_NAO_CABE,
+            ));
         }
         Ok(PreviaDoCaderno {
             pranchas,
             avisos: resultado.avisos,
             pendencias: plano.pendencias.len(),
         })
+    }
+}
+
+impl Sessao {
+    /// A prévia do caderno dos móveis com estas opções e esta seleção: as pranchas que a geração
+    /// criaria, com avisos, pendências, móveis, quantas saem e quantas editadas ficam. Aplica o plano
+    /// numa **cópia** do projeto, então o projeto e o histórico não mudam.
+    pub fn previa_do_caderno_dos_moveis(
+        &self,
+        opcoes: &OpcoesDoCadernoDosMoveis,
+        selecao: &SelecaoDeMoveis,
+    ) -> Result<PreviaDoCadernoDosMoveis, String> {
+        let dados = self.dados_do_carimbo_do_caderno();
+        let plano = caderno::gerar_caderno_dos_moveis(self.projeto(), opcoes, selecao, &dados);
+        exigir_moveis(&plano)?;
+        let antes = pranchas_do_caderno_dos_moveis(self.projeto());
+        let mut copia = self.projeto().clone();
+        let (resultado, _) =
+            caderno::aplicar_caderno_dos_moveis(&mut copia, &plano).map_err(|e| e.to_string())?;
+        let (saem, editadas_que_ficam) =
+            saidas_do_caderno_dos_moveis(&antes, &copia, &resultado.pranchas_criadas);
+        let retituladas = retituladas_do_caderno_dos_moveis(
+            self.projeto(),
+            &copia,
+            &resultado.pranchas_preservadas,
+        );
+        let mut pranchas = Vec::with_capacity(resultado.pranchas_criadas.len());
+        for (k, id) in resultado.pranchas_criadas.iter().enumerate() {
+            let Some(nome) = copia.obter(*id).map(|p| p.nome.as_str()) else {
+                continue;
+            };
+            // O nome pode ter vírgula: a pendência lista os nomes com ", ", então o casamento é por inteiro.
+            let pendencias = plano
+                .plano
+                .pendencias
+                .iter()
+                .filter(|p| format!(", {}, ", p.prancha).contains(format!(", {nome}, ").as_str()))
+                .count();
+            let vistas = plano
+                .plano
+                .pranchas
+                .get(k)
+                .map_or(0, |pp| pp.vistas_indices.len());
+            pranchas.extend(linha_da_previa(
+                &copia,
+                *id,
+                vistas,
+                pendencias,
+                TipoDeCaderno::Marcenaria.campo_nao_cabe(),
+            ));
+        }
+        Ok(PreviaDoCadernoDosMoveis {
+            pranchas,
+            avisos: resultado.avisos,
+            pendencias: plano.plano.pendencias,
+            moveis: plano.moveis,
+            avisos_omitidos: plano.avisos_omitidos,
+            saem,
+            editadas_que_ficam,
+            retituladas,
+        })
+    }
+
+    /// Gera o caderno dos móveis com estas opções e esta seleção, num passo só (com desfazer). As
+    /// pranchas editadas à mão são preservadas; as de móveis desmarcados saem.
+    pub fn gerar_caderno_dos_moveis(
+        &mut self,
+        opcoes: &OpcoesDoCadernoDosMoveis,
+        selecao: &SelecaoDeMoveis,
+    ) -> Result<ResultadoAplicacao, String> {
+        let dados = self.dados_do_carimbo_do_caderno();
+        let plano = caderno::gerar_caderno_dos_moveis(self.projeto(), opcoes, selecao, &dados);
+        exigir_moveis(&plano)?;
+        let antes = pranchas_do_caderno_dos_moveis(self.projeto());
+        let resultado = self
+            .aplicar_no_projeto(|projeto| caderno::aplicar_caderno_dos_moveis(projeto, &plano))?;
+        let (_, editadas_que_ficam) =
+            saidas_do_caderno_dos_moveis(&antes, self.projeto(), &resultado.pranchas_criadas);
+        self.mensagem = mensagem_do_caderno_dos_moveis(
+            resultado.pranchas_criadas.len(),
+            editadas_que_ficam,
+            &resultado.avisos,
+            plano.avisos_omitidos,
+        );
+        Ok(resultado)
     }
 }
 

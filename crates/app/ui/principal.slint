@@ -307,6 +307,9 @@ export component Janela inherits Window {
     in property <bool> livre-tem-guias;
     callback concluir-edicao-livre();
     callback apagar-guias();
+    // Juntar da barra: liga com o modo aberto e nenhuma operação no meio (ver `Sessao::pode_juntar_livres`).
+    in property <bool> livre-pode-juntar;
+    callback juntar-livres();
     in property <bool> pode-editar-movel;
     in property <image> elevacao-textura;
     in property <[string]> elevacao-trechos;
@@ -1422,6 +1425,16 @@ export component Janela inherits Window {
                                 ativa: !root.modo-planta && root.ferramenta-id == "seguir";
                                 habilitada: !root.modo-planta && false;
                                 clicado => { root.escolher-ferramenta("seguir"); }
+                            }
+                        }
+                        Row {
+                            Ferr {
+                                icone: @image-url("../icones/juntar.svg");
+                                titulo: root.livre-editando ? "Juntar: escolha uma face de cada peça" : "Juntar: dentro de um modelo livre";
+                                ativa: false;
+                                habilitada: !root.modo-planta && root.livre-editando && root.livre-pode-juntar;
+                                sem-em-breve: true;
+                                clicado => { root.juntar-livres(); }
                             }
                         }
                     }

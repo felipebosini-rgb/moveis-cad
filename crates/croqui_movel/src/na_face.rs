@@ -100,7 +100,7 @@ pub(crate) struct Visto {
 }
 
 /// Caixa no sistema do móvel: `[xa, xb]`, `[ya, yb]`, `[za, zb]`, em mm.
-type Local = [[f64; 2]; 3];
+pub(crate) type Local = [[f64; 2]; 3];
 
 /// Um móvel da parede, na ordem `distancia`, `base`, `movel`. Cumpre TUDO: está encostado numa
 /// parede da face; está de pé e de costas para ela; e cruza a face mais de 1 mm.
@@ -201,7 +201,7 @@ fn de_pe_e_de_costas(movel: &Movel, q: &Quadro) -> bool {
 
 /// A caixa do móvel no sistema dele: a do trecho (de um trecho sem acabamento), ou a união das
 /// chapas que contam (`chapas`, já medidas). `None` se não há chapa para medir.
-fn caixa_do_movel(movel: &Movel, chapas: &[Local]) -> Option<Local> {
+pub(crate) fn caixa_do_movel(movel: &Movel, chapas: &[Local]) -> Option<Local> {
     if let Some(t) = trecho_unico(movel).filter(|t| t.acabamentos.e_vazio()) {
         return Some(caixa_do_trecho(t));
     }
@@ -251,7 +251,7 @@ fn caixa_do_trecho(t: &Trecho) -> Local {
 /// A caixa envolvente de cada chapa que conta para a medida do móvel; chapa que a geometria recusa
 /// é pulada. O arremate (`Papel::Fechamento`) fica de fora: a régua não muda a medida do móvel,
 /// é a regra do Windows e do `cad2d` (`Chapa::conta_na_caixa_do_movel`).
-fn caixas_das_chapas(projeto: &Projeto, id: Id<Movel>) -> Vec<Local> {
+pub(crate) fn caixas_das_chapas(projeto: &Projeto, id: Id<Movel>) -> Vec<Local> {
     projeto
         .chapas_do_movel(id)
         .filter(|(_, c)| c.conta_na_caixa_do_movel())

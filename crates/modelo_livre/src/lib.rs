@@ -5,6 +5,7 @@
 //! - `malha`: a malha do modelo livre para a cena (triângulos, arestas e materiais em mm).
 //! - `seguro`: `ModeloLivre`, a única porta de alteração (`operar`), com checagens, desfazer e prazo.
 //! - `peca_fechada`: conferência de peça fechada (volume e faces viradas para dentro). Só a conta, sem tela.
+//! - `juntar`: une de 2 a 80 peças fechadas numa só, ou recusa com o motivo (etapa 2E, PR 4). Só a conta, sem tela.
 //! - `grupos`: os grupos do usuário (de que grupo é cada alvo, o que há dentro, o apagar de um grupo e a limpeza dos
 //!   vazios). Só o modelo; a tela ainda não os usa.
 //! - `casos`: casos de prova (o modelo acima do teto de cantos). Só com a feature `casos`, que os testes ligam.
@@ -20,6 +21,7 @@ pub mod desenho;
 pub mod geometria;
 pub mod grupos;
 pub mod guias;
+pub mod juntar;
 pub mod malha;
 mod paralelo;
 pub mod peca_fechada;

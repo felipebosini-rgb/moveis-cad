@@ -100,7 +100,7 @@ use crate::documento::limites;
 use crate::dxf::{ErroDxf, Gravacao};
 use crate::prancha::carimbo::desenhar_para_dxf;
 use crate::prancha::titulos::{TituloDeJanela, desenhar as desenhar_titulos};
-use crate::prancha::{MAX_AVISOS_POR_VISTA, gerar_vista_para_saida};
+use crate::prancha::{MAX_AVISOS_POR_VISTA, e_mais_avisos, gerar_vista_para_saida};
 use crate::vistas::LimitesDaVista;
 use fusao::{Contexto, Fusao};
 
@@ -412,8 +412,10 @@ pub fn montar_documento_das_pranchas(
                                                 &mut avisos,
                                                 None,
                                                 format!(
-                                                    "Vista «{nome}»: e mais {} avisos.",
-                                                    vista.avisos.len() - MAX_AVISOS_POR_VISTA
+                                                    "Vista «{nome}»: {}",
+                                                    e_mais_avisos(
+                                                        vista.avisos.len() - MAX_AVISOS_POR_VISTA
+                                                    )
                                                 ),
                                             );
                                         }
@@ -644,7 +646,12 @@ pub fn montar_documento_das_pranchas(
             } else {
                 numeros_usados.insert(n.numero);
             }
-            if desenhada && opcoes.titulos_das_janelas {
+            // O quadro (1:1) não leva título embaixo, como na prancha: ele já tem o nome na primeira linha.
+            let quadro = j
+                .vista
+                .and_then(|v| projeto.obter(v))
+                .is_some_and(|d| d.tipo.e_quadro_de_marcenaria());
+            if desenhada && !quadro && opcoes.titulos_das_janelas {
                 let nome_da_vista = j
                     .vista
                     .and_then(|v| projeto.obter(v))

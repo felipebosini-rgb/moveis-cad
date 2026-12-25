@@ -84,59 +84,100 @@ pub fn caixas_coincidentes() -> ModeloLivre {
     caixas_em([(0.0, 0.0), (0.0, 0.0)])
 }
 
-/// Uma caixa de 0,6 m por posição (x, y), no modelo direto (sem o núcleo de CSG).
+/// Uma caixa de 0,6 m com o canto em (x, y), montada no `Model` `m` (sem o núcleo de CSG).
+fn caixa_em_modelo(m: &mut Model, x: f64, y: f64) {
+    // Vértice i: bit 0 = x, bit 1 = y, bit 2 = z.
+    let v: Vec<u32> = (0..8usize)
+        .map(|b| {
+            let p = DVec3::new(
+                x + 0.6 * (b & 1) as f64,
+                y + 0.6 * ((b >> 1) & 1) as f64,
+                0.6 * ((b >> 2) & 1) as f64,
+            );
+            m.vertex(p)
+        })
+        .collect();
+    let arestas = [
+        (0, 1),
+        (1, 3),
+        (3, 2),
+        (2, 0),
+        (4, 5),
+        (5, 7),
+        (7, 6),
+        (6, 4),
+        (0, 4),
+        (1, 5),
+        (3, 7),
+        (2, 6),
+    ];
+    for (a, b) in arestas {
+        m.edge(v[a], v[b]);
+    }
+    let contornos: [[usize; 4]; 6] = [
+        [0, 1, 3, 2],
+        [4, 6, 7, 5],
+        [0, 4, 5, 1],
+        [2, 3, 7, 6],
+        [0, 2, 6, 4],
+        [1, 5, 7, 3],
+    ];
+    for c in contornos {
+        m.next_id += 1;
+        let id = m.next_id;
+        m.faces.insert(
+            id,
+            Face {
+                outer: c.iter().map(|&k| v[k]).collect(),
+                ..Default::default()
+            },
+        );
+    }
+}
+
+/// Caixas de 0,6 m por posição (x, y), no modelo direto (sem o núcleo de CSG).
 fn caixas_em(posicoes: impl IntoIterator<Item = (f64, f64)>) -> ModeloLivre {
     let mut m = Model::default();
     for (x, y) in posicoes {
-        // Vértice i: bit 0 = x, bit 1 = y, bit 2 = z.
-        let v: Vec<u32> = (0..8usize)
-            .map(|b| {
-                let p = DVec3::new(
-                    x + 0.6 * (b & 1) as f64,
-                    y + 0.6 * ((b >> 1) & 1) as f64,
-                    0.6 * ((b >> 2) & 1) as f64,
-                );
-                m.vertex(p)
-            })
-            .collect();
-        let arestas = [
-            (0, 1),
-            (1, 3),
-            (3, 2),
-            (2, 0),
-            (4, 5),
-            (5, 7),
-            (7, 6),
-            (6, 4),
-            (0, 4),
-            (1, 5),
-            (3, 7),
-            (2, 6),
-        ];
-        for (a, b) in arestas {
-            m.edge(v[a], v[b]);
-        }
-        let contornos: [[usize; 4]; 6] = [
-            [0, 1, 3, 2],
-            [4, 6, 7, 5],
-            [0, 4, 5, 1],
-            [2, 3, 7, 6],
-            [0, 2, 6, 4],
-            [1, 5, 7, 3],
-        ];
-        for c in contornos {
-            m.next_id += 1;
-            let id = m.next_id;
-            m.faces.insert(
-                id,
-                Face {
-                    outer: c.iter().map(|&k| v[k]).collect(),
-                    ..Default::default()
-                },
-            );
-        }
+        caixa_em_modelo(&mut m, x, y);
     }
     ModeloLivre::de_model(m).expect("as caixas abrem").0
+}
+
+/// Um componente: instância de uma caixa de 0,6 m com o canto na origem, dentro do grupo `pai`, com a origem em
+/// `origem` (m). Tudo num só `operar`, para valer de uma vez. Devolve o id da instância.
+pub fn componente_no_grupo(m: &mut ModeloLivre, pai: u32, origem: DVec3) -> u32 {
+    m.operar(None, |r| {
+        let mut caixa = Model::default();
+        caixa_em_modelo(&mut caixa, 0.0, 0.0);
+        r.next_id += 1;
+        let def = r.next_id;
+        r.definitions.insert(
+            def,
+            Definition {
+                name: "Componente".into(),
+                model: Arc::new(caixa),
+                attrs: BTreeMap::new(),
+                ..Default::default()
+            },
+        );
+        r.next_id += 1;
+        let id = r.next_id;
+        r.instances.insert(
+            id,
+            Instance {
+                def,
+                name: "Componente".into(),
+                transform: DMat4::from_translation(origem),
+                tag: None,
+                hidden: false,
+                attrs: BTreeMap::new(),
+                parent: Some(pai),
+            },
+        );
+        Ok(id)
+    })
+    .expect("o componente entra no grupo")
 }
 
 /// A geometria, como o projeto a guarda, de uma caixa de 600 mm com uma linha solta presa ao canto do topo (para fora

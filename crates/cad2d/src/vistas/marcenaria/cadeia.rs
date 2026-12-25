@@ -148,7 +148,6 @@ fn linha_na_faixa(r: &Referencia, a: P, b: P, faixa: usize, esc: f64) -> P {
 /// (valores dos pares e total). Par de medida zero é pulado. Devolve quantas cotas saíram.
 /// Quem chama confere `c.p.cotas` antes (o limite de cotas da vista) e chama `c.fechar_cotas()` no fim.
 #[allow(clippy::too_many_arguments)] // assinatura combinada com o M2 e o M3
-#[allow(dead_code)] // usada pelo M2 e pelo M3
 pub(super) fn cotar_cadeia(
     c: &mut Construtor<'_>,
     referencia: &Referencia,
@@ -195,7 +194,6 @@ pub(super) fn cotar_cadeia(
 /// Medida zero não sai. Devolve 1 se saiu, 0 se não.
 /// Quem chama confere `c.p.cotas` antes e chama `c.fechar_cotas()` no fim (como em `cotar_cadeia`).
 #[allow(clippy::too_many_arguments)] // assinatura combinada com o M2 e o M3
-#[allow(dead_code)] // usada pelo M2 e pelo M3
 pub(super) fn cotar_total(
     c: &mut Construtor<'_>,
     referencia: &Referencia,

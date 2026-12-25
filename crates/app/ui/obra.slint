@@ -17,6 +17,12 @@ export struct ComodoObraUi {
     selecionado: bool,
 }
 
+export struct AmbienteObraUi {
+    nome: string,
+    info: string,
+    selecionado: bool,
+}
+
 // Uma linha da lista de objetos de obra (laje, pilar, viga ou ponto) do nível escolhido.
 export struct ItemDeObraUi {
     texto: string,
@@ -38,6 +44,10 @@ export global ObraUi {
     in property <int> comodo-selecionado: -1;
     in property <string> comodo-nome;
     in property <string> comodo-info;
+
+    in property <[AmbienteObraUi]> ambientes;
+    in property <int> ambiente-selecionado: -1;
+    in property <string> ambiente-nome;
 
     in property <string> piso-acabamento;
     in property <string> piso-espessura;
@@ -63,6 +73,9 @@ export global ObraUi {
     callback detectar-comodos();
     callback selecionar-comodo(int);
     callback salvar-nome-comodo(string);
+    callback novo-ambiente();
+    callback selecionar-ambiente(int);
+    callback salvar-nome-ambiente(string);
     callback aplicar-piso(string, string);
     callback tirar-piso();
     callback aplicar-forro(string, string, string);
@@ -111,6 +124,7 @@ component CampoDeObra inherits VerticalLayout {
     in property <string> valor;
     in property <int> geracao;
     out property <string> texto: entrada.text;
+    callback aceito(string);
     spacing: 3px;
 
     init => { entrada.text = root.valor; }
@@ -138,6 +152,7 @@ component CampoDeObra inherits VerticalLayout {
             color: Paleta.texto;
             vertical-alignment: center;
             single-line: true;
+            accepted => { root.aceito(self.text); }
         }
     }
 }
@@ -177,6 +192,47 @@ component LinhaDeObra inherits Rectangle {
     TouchArea {
         mouse-cursor: MouseCursor.pointer;
         clicked => { root.clicada(); }
+    }
+}
+
+// Os ambientes do projeto: a lista, o botão de criar e o campo de renomear o escolhido.
+export component BlocoDeAmbientes inherits VerticalLayout {
+    spacing: 10px;
+
+    HorizontalLayout {
+        spacing: 8px;
+        RotuloGrupo { text: "AMBIENTES"; horizontal-stretch: 1; }
+        Botao {
+            texto: "Novo ambiente";
+            altura: 32px;
+            habilitado: !ObraUi.somente-leitura;
+            clicado => { ObraUi.novo-ambiente(); }
+        }
+    }
+    if ObraUi.ambientes.length == 0: Text {
+        text: "O projeto ainda não tem ambientes.";
+        font-size: 13px;
+        color: Paleta.rotulo;
+    }
+    for ambiente[i] in ObraUi.ambientes: LinhaDeObra {
+        nome: ambiente.nome;
+        info: ambiente.info;
+        selecionada: ambiente.selecionado;
+        clicada => { ObraUi.selecionar-ambiente(i); }
+    }
+    if ObraUi.ambiente-selecionado >= 0: VerticalLayout {
+        spacing: 6px;
+        nome-ambiente := CampoDeObra {
+            rotulo: "Nome do ambiente";
+            valor: ObraUi.ambiente-nome;
+            geracao: ObraUi.geracao;
+            aceito(texto) => { ObraUi.salvar-nome-ambiente(texto); }
+        }
+        Botao {
+            texto: "Salvar nome";
+            habilitado: !ObraUi.somente-leitura;
+            clicado => { ObraUi.salvar-nome-ambiente(nome-ambiente.texto); }
+        }
     }
 }
 
@@ -249,6 +305,10 @@ export component PainelDeObra inherits Rectangle {
                 }
             }
 
+            Divisor { }
+
+            // ---- ambientes do projeto
+            BlocoDeAmbientes { }
             Divisor { }
 
             // ---- cômodos do nível

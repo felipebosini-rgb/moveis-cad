@@ -5,9 +5,12 @@
 //! # Onde entram
 //!
 //! A parede pertence a um ambiente ([`Planta::definir_ambiente_de_construcao`]); sem escolha, vale
-//! o ambiente do escopo da planta gerada (com o escopo de um nível, o primeiro ambiente por ordem
-//! **desse nível**) e, com o desenho livre na tela, o primeiro por ordem. Sem ambiente onde cair
-//! a ferramenta recusa e diz para criar um (a planta não inventa ambiente).
+//! o ambiente da planta gerada na tela (com o escopo de um nível, o ambiente que
+//! [`Planta::ambiente_da_tela`] acha nesse nível, em que um ambiente sem nível conta no nível mais
+//! baixo) e, com o desenho livre na tela, o primeiro do projeto por ordem. Se não há ambiente onde
+//! cair, a primeira parede **cria** um (`Ambiente N`, com o nome sugerido, no nível da planta na
+//! tela e com o pé-direito dele) na mesma transação da parede: um passo de desfazer tira os dois
+//! (Felipe, card de 25/12/2026).
 //!
 //! # A abertura
 //!
@@ -19,14 +22,15 @@
 //! referência. Janela e vão ficam sem sentido (`None`).
 
 use modelo::{
-    Abertura, Ambiente, Id, LadoReferencia, Nivel, Parede, Ponto2D, PontoPlanta, SentidoAbertura,
-    TipoAbertura,
+    Abertura, Ambiente, Id, LadoReferencia, Nivel, Parede, Ponto2D, PontoPlanta, Projeto,
+    SentidoAbertura, TipoAbertura,
 };
 
 use super::maquina::{MudancaDeParametro, PedidoDeAbertura, PedidoDeParede, limites};
-use super::seletor::paredes_do_escopo;
+use super::seletor::{escopo_padrao, paredes_do_escopo};
 use super::vista::QueMostrar;
 use super::{Mundo, Planta};
+use crate::sessao::nome_de_ambiente_sugerido;
 use cad2d::vistas::Escopo;
 
 /// A abertura (peitoril + altura) não pode passar do topo da parede. É a regra do ABR e a do painel
@@ -47,6 +51,25 @@ pub(crate) fn conferir_topo_da_abertura(
         ));
     }
     Ok(())
+}
+
+/// Onde a parede nova entra: num ambiente que já existe, ou num ambiente a criar junto dela.
+#[derive(Clone, Copy)]
+enum AmbienteAlvo {
+    /// Um ambiente do projeto.
+    Existente(Id<Ambiente>),
+    /// Nenhum ambiente onde cair: o da parede nasce na transação, neste nível e com este pé-direito.
+    Novo {
+        nivel: Option<Id<Nivel>>,
+        pe_direito: f64,
+    },
+}
+
+/// Pé-direito de um ambiente novo: o do nível, ou 2700 mm sem nível (decisão 3 do plano).
+fn pe_direito_do_ambiente_novo(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> f64 {
+    nivel
+        .and_then(|id| projeto.niveis().obter(id))
+        .map_or(2700.0, |n| n.pe_direito)
 }
 
 impl Planta {
@@ -87,34 +110,76 @@ impl Planta {
         }
     }
 
-    /// O ambiente onde a parede nova entra: o escolhido; senão o da planta na tela (o do escopo
-    /// ambiente, ou o primeiro por ordem **do nível** mostrado); sem planta gerada, o primeiro
-    /// por ordem. `Err` é o motivo de não haver (em português).
-    fn ambiente_alvo(&self, mundo: &Mundo<'_>) -> Result<Id<Ambiente>, String> {
-        let ambientes = mundo.projeto.ambientes();
-        if let Some(a) = self.ambiente.filter(|a| ambientes.contem(*a)) {
-            return Ok(a);
+    /// Emenda B: a planta que mostra um nível que não existe mais (um desfazer o tirou) volta ao
+    /// escopo padrão, e o nível e o escopo para onde ela foi ficam em `niveis_que_sumiram`. Se o
+    /// refazer traz o nível de volta e a tela ainda está no escopo para onde foi, a planta volta a
+    /// ele. Se a pessoa pediu outra vista no meio, `mostrar` já esvaziou a pilha. Se a tela ficou
+    /// no escopo sem nível e o padrão agora é outro (um nível voltou), a planta vai para o padrão e
+    /// o escopo do topo acompanha, para não ficar no vazio. Chamada em `sincronizar`, nos desfazer e
+    /// refazer da planta e no começo de `criar_paredes`.
+    pub(super) fn voltar_se_o_nivel_sumiu(&mut self, projeto: &Projeto) {
+        if let Some(&(nivel, foi_para)) = self.niveis_que_sumiram.last() {
+            if self.que_mostrar != QueMostrar::Planta(foi_para) {
+                self.niveis_que_sumiram.clear();
+            } else if projeto.niveis().obter(nivel).is_some() {
+                self.niveis_que_sumiram.pop();
+                self.trocar_vista(QueMostrar::Planta(Escopo::Nivel(Some(nivel))));
+                return;
+            } else if foi_para == Escopo::Nivel(None) {
+                let padrao = escopo_padrao(projeto);
+                if padrao != foi_para {
+                    self.trocar_vista(QueMostrar::Planta(padrao));
+                    if let Some(topo) = self.niveis_que_sumiram.last_mut() {
+                        topo.1 = padrao;
+                    }
+                    return;
+                }
+            }
         }
-        let primeiro = |nivel: Option<Option<Id<Nivel>>>| {
-            ambientes
-                .iter()
-                .filter(|(_, a)| nivel.is_none_or(|n| a.nivel == n))
-                .min_by_key(|(_, a)| (a.ordem, a.codigo))
-                .map(|(id, _)| id)
-        };
-        match self.escopo_da_tela() {
-            Some(Escopo::Ambiente(a)) if ambientes.contem(a) => Ok(a),
-            Some(Escopo::Nivel(n)) => primeiro(Some(n)).ok_or_else(|| {
-                "Não há ambiente neste nível: crie um ambiente nele antes de desenhar paredes."
-                    .to_owned()
-            }),
-            _ => primeiro(None).ok_or_else(|| {
-                "Não há ambiente: crie um ambiente antes de desenhar paredes.".to_owned()
-            }),
+        if let QueMostrar::Planta(Escopo::Nivel(Some(nivel))) = self.que_mostrar
+            && projeto.niveis().obter(nivel).is_none()
+        {
+            let padrao = escopo_padrao(projeto);
+            self.niveis_que_sumiram.push((nivel, padrao));
+            self.trocar_vista(QueMostrar::Planta(padrao));
         }
     }
 
-    /// Cria as paredes dos pontos (uma por segmento) numa transação só.
+    /// O ambiente onde a parede nova entra: o escolhido; senão o da planta na tela (o do escopo
+    /// ambiente, ou o que [`Planta::ambiente_da_tela`] acha no nível mostrado); sem planta gerada,
+    /// o primeiro do projeto por ordem. Se nada disso existe, um ambiente novo no nível mostrado.
+    fn ambiente_alvo(&self, projeto: &Projeto) -> AmbienteAlvo {
+        let ambientes = projeto.ambientes();
+        if let Some(a) = self.ambiente.filter(|a| ambientes.contem(*a)) {
+            return AmbienteAlvo::Existente(a);
+        }
+        match self.escopo_da_tela() {
+            Some(Escopo::Nivel(nivel)) => match self.ambiente_da_tela(projeto) {
+                Some(a) => AmbienteAlvo::Existente(a),
+                None => AmbienteAlvo::Novo {
+                    nivel,
+                    pe_direito: pe_direito_do_ambiente_novo(projeto, nivel),
+                },
+            },
+            Some(Escopo::Ambiente(a)) if ambientes.contem(a) => AmbienteAlvo::Existente(a),
+            _ => {
+                let primeiro = ambientes
+                    .iter()
+                    .min_by_key(|(_, a)| (a.ordem, a.codigo))
+                    .map(|(id, _)| id);
+                match primeiro {
+                    Some(a) => AmbienteAlvo::Existente(a),
+                    None => AmbienteAlvo::Novo {
+                        nivel: None,
+                        pe_direito: pe_direito_do_ambiente_novo(projeto, None),
+                    },
+                }
+            }
+        }
+    }
+
+    /// Cria as paredes dos pontos (uma por segmento) numa transação só. Sem ambiente onde cair, a
+    /// mesma transação cria o ambiente antes das paredes (um passo de desfazer tira os dois).
     pub(super) fn criar_paredes(
         &mut self,
         mundo: &mut Mundo<'_>,
@@ -123,7 +188,8 @@ impl Planta {
         if let Some(recusa) = self.recusa_de_construcao() {
             return Err(recusa);
         }
-        let ambiente = self.ambiente_alvo(mundo)?;
+        self.voltar_se_o_nivel_sumiu(mundo.projeto);
+        let alvo = self.ambiente_alvo(mundo.projeto);
         let mut segmentos: Vec<(Ponto2D, Ponto2D)> =
             p.pontos.windows(2).map(|w| (w[0], w[1])).collect();
         if p.fechar
@@ -160,24 +226,52 @@ impl Planta {
         }
         limites::conferir("A espessura", p.espessura, limites::ESPESSURA)?;
         limites::conferir("A altura da parede", p.altura, limites::ALTURA_DA_PAREDE)?;
-        let nivel_do_ambiente = mundo
-            .projeto
-            .ambientes()
-            .obter(ambiente)
-            .and_then(|a| a.nivel);
+        let nivel_do_ambiente = match alvo {
+            AmbienteAlvo::Existente(ambiente) => mundo
+                .projeto
+                .ambientes()
+                .obter(ambiente)
+                .and_then(|a| a.nivel),
+            AmbienteAlvo::Novo { nivel, .. } => nivel,
+        };
         let nivel_da_tela = match self.escopo_da_tela() {
             Some(Escopo::Nivel(n)) => n,
             _ => nivel_do_ambiente,
         };
-        // I3: a parede só grava nível próprio quando ele difere do nível do ambiente.
-        let nivel = if nivel_da_tela == nivel_do_ambiente {
+        // I3: ambiente sem nível conta no nível mais baixo (`efetivo`). A parede só grava nível
+        // próprio quando a tela mostra outro nível que não o do ambiente nem o efetivo dele.
+        let efetivo = nivel_do_ambiente.or_else(|| mundo.projeto.vista().nivel_mais_baixo());
+        let nivel = if nivel_da_tela == nivel_do_ambiente || nivel_da_tela == efetivo {
             None
         } else {
             nivel_da_tela
         };
         let (lado_referencia, fase) = (self.construcao.lado_referencia, self.construcao.fase);
         let n = segmentos.len();
+        // O ambiente novo leva o nome sugerido e a ordem depois da última; o código vem da transação.
+        let nome_novo = nome_de_ambiente_sugerido(mundo.projeto);
+        let ordem_nova = mundo
+            .projeto
+            .ambientes()
+            .iter()
+            .map(|(_, a)| a.ordem.saturating_add(1))
+            .max()
+            .unwrap_or(0);
         mundo.transacao("Parede", |tx| {
+            let ambiente = match alvo {
+                AmbienteAlvo::Existente(a) => a,
+                AmbienteAlvo::Novo {
+                    nivel: nivel_novo,
+                    pe_direito,
+                } => tx.inserir(Ambiente {
+                    nome: nome_novo.clone(),
+                    pe_direito,
+                    ordem: ordem_nova,
+                    nivel: nivel_novo,
+                    etiquetas: Vec::new(),
+                    codigo: 0,
+                }),
+            };
             for (a, b) in &segmentos {
                 tx.inserir(Parede {
                     ambiente,
@@ -196,7 +290,22 @@ impl Planta {
             Ok(())
         })?;
         self.mudancas += 1;
-        Ok(format!("{n} parede(s) criada(s)."))
+        let aviso = match alvo {
+            AmbienteAlvo::Novo { .. } => {
+                format!(" Criado o {nome_novo}: o nome se troca em Ambientes.")
+            }
+            AmbienteAlvo::Existente(_) => String::new(),
+        };
+        // Com mais de um ambiente no projeto, a mensagem diz em qual entraram as paredes.
+        let em_qual = match alvo {
+            AmbienteAlvo::Existente(a) if mundo.projeto.ambientes().len() > 1 => mundo
+                .projeto
+                .ambientes()
+                .obter(a)
+                .map_or(String::new(), |amb| format!(" em {}", amb.nome)),
+            _ => String::new(),
+        };
+        Ok(format!("{n} parede(s) criada(s){em_qual}.{aviso}"))
     }
 
     /// Cria a abertura na parede mais perto de `p.na_parede`.

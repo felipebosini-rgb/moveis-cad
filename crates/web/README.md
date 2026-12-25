@@ -349,7 +349,10 @@ e no pé-direito, nada acontece. A frase some na próxima ação do painel e qua
 - **Testes:** `cargo test -p web`, e no navegador `NODE_PATH=/opt/node-tools/node_modules node testes/parede.mjs`
   (depois de `trunk build --release`). Os blocos de cota, espelho, desfazer, saiu do desenho, câmera, parede solta,
   gestos e layout ficam nele. A correção pelo painel (P2b) fica nos blocos 14 a 30b; a marcação de pontos (P3), nos
-  blocos 31 a 39.
+  blocos 31 a 39. A passagem da planta para a parede (P3) fica no bloco 40, com o relógio do quadro controlado (40a a
+  40j, com a ida, a volta, o toque e a tecla no meio, e a palma); 40k mede a obra de 200 paredes com o relógio real
+  e anota o intervalo entre `requestAnimationFrame` sem conferir tempo. Os blocos 3, 14 e 28 também rodam "(com
+  movimento)", em que a passagem anima de verdade. `AXIORDOS_SO=40` roda só o bloco 40.
 
 ## Onde fica o quê
 
@@ -362,6 +365,8 @@ e no pé-direito, nada acontece. A frase some na próxima ação do painel e qua
 - `src/relogio.rs`: relógio do navegador (`Date.now()`, `performance.now()`).
 - `src/abertos.rs`: as regras das abas (ordem, quem fica na frente ao fechar, nome repetido, teto de quantidade e de memória). Função pura.
 - `src/tela/folha.rs`: a folha do croqui (svg, pointer events, barra, dica e faixa de avisos). `testes/croqui.mjs`: o teste de navegador do croqui.
+- `src/passagem.rs`: a passagem do croqui para a parede de frente, só a conta (sem tela e sem `web_sys`): as poses, os `d` dos traços, a `matrix` do piso (`texto_da_matriz`, com precisão para 50 m) e os toques que a camada engole. Testada no Linux.
+- `src/tela/passagem.rs`: a camada da passagem sobre a folha (a ida e a volta): o relógio do quadro, as caixas medidas no DOM e os ouvintes da janela. `testes/parede.mjs`, bloco 40, é o teste de navegador dela.
 - `src/tela/parede.rs`: a parede vista de frente (`VistaDaParede`: a barra, a câmera própria, o desenho, as cotas, os pontos e a miniatura). `src/elevacao_tela.rs`: as contas dela (cotas, enquadramento, silhueta, desenho do `cad2d`). `src/ponto_da_parede.rs`: o painel de um ponto de instalação na vista (P3), sem tela. `testes/parede.mjs`: o teste de navegador da vista.
 - `src/tela.rs`: as telas em Leptos (a lista, a importação, o projeto aberto, a recuperação). `src/tela/abas.rs`: os projetos abertos (estado, abrir, fechar, teto, confirmação do aparelho); `src/tela/faixa.rs`: a faixa e as perguntas de fechar e exportar.
 - `index.html`: casca, CSS, meta viewport do iPad, registro do service worker.

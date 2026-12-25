@@ -407,6 +407,21 @@ impl Vista {
 
     /// Volta à planta: o painel, a câmera guardada, a parede aberta e a marcação de ponto vão embora.
     fn voltar(self) {
+        // A passagem sai primeiro, com a vista ainda na tela: ela mede a vista e guarda a câmera dela.
+        if let Some(alvo) = self.alvo() {
+            let nivel = abas::ler(self.ctx, self.id, |p, _| {
+                nivel_da_vista(p, self.s.nivel.get_untracked(), self.provisorio)
+            })
+            .unwrap_or(self.provisorio);
+            super::passagem::pedir_volta(
+                self.ctx,
+                self.id,
+                self.s,
+                nivel,
+                alvo,
+                self.camera.get_untracked(),
+            );
+        }
         self.desarmar();
         self.recado.set(None);
         self.painel.set(None);
@@ -1085,6 +1100,21 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         if !movida.get_untracked() && dados.with_untracked(Option::is_some) {
             enquadrar(camera, movida, dados, agora);
         }
+    });
+
+    // A câmera de agora, para a passagem da ida saber onde chegar. Este efeito vem depois dos que enquadram, então
+    // lê a câmera já enquadrada (ver `CroquiSinais::camera_da_vista`).
+    Effect::new(move |_| {
+        let _ = tela.get();
+        let carregada = dados.with(Option::is_some);
+        let atual = camera.get();
+        if carregada {
+            s.camera_da_vista.set(Some(atual));
+        }
+    });
+    // Sai a vista: a câmera dela não vale mais. (Uma vista nova só é montada depois de esta sair.)
+    on_cleanup(move || {
+        s.camera_da_vista.try_set(None);
     });
 
     // Teclado físico: com um painel aberto, dígitos, vírgula, Backspace, Enter e Esc (ver `ct::tecla_do_teclado`).

@@ -3870,6 +3870,41 @@ mod testes {
         assert!(principal.contains("changed has-focus => {"));
     }
 
+    /// 2D-6c (Q e S): o `ao_digitar` só chama `ferramenta_da_letra` sem Ctrl, para o Ctrl+S ser o de salvar; e o
+    /// `ao_mover_o_ponteiro` põe o Girar e a Escala na lista do arrasto que marca o primeiro ponto. Prova de fonte: cada
+    /// corpo é lido até o fim da própria função.
+    #[test]
+    fn q_e_s_nao_trocam_com_ctrl_e_o_arrasto_do_girar_e_da_escala_esta_na_lista() {
+        let codigo = include_str!("main.rs");
+        let fim_de_funcao = |assinatura: &str| -> &str {
+            let inicio = codigo
+                .find(assinatura)
+                .unwrap_or_else(|| panic!("{assinatura} não existe"));
+            let resto = &codigo[inicio..];
+            &resto[..resto.find("\n}\n").expect("o fim da função")]
+        };
+        // ao_digitar: a condição que chama ferramenta_da_letra tem `!ctrl`.
+        let digitar = fim_de_funcao("fn ao_digitar(");
+        let chamada = "if let Some(f) = edicao_livre_ui::ferramenta_da_letra(";
+        let inicio = digitar
+            .find(chamada)
+            .expect("ao_digitar chama ferramenta_da_letra");
+        let condicao = &digitar[inicio..];
+        let condicao = &condicao[..condicao.find("\n    {\n").expect("o corpo do if")];
+        assert!(
+            condicao.contains("&& !ctrl"),
+            "a letra de ferramenta vale com Ctrl: {condicao}"
+        );
+        // ao_mover_o_ponteiro: o Girar e a Escala estão na lista antes do arrasto.
+        let mover = fim_de_funcao("fn ao_mover_o_ponteiro(");
+        let arrasto = mover
+            .find("e.projeto.sessao.arrastar_puxar(")
+            .expect("o arrasto do Puxar, do Contorno, do Mover, do Girar e da Escala");
+        let lista = &mover[..arrasto];
+        assert!(lista.contains("Ferramenta::Girar"), "o Girar não arrasta");
+        assert!(lista.contains("Ferramenta::Escala"), "a Escala não arrasta");
+    }
+
     /// B2: todo overlay da raiz do `principal.slint` (uma linha `    if <tela>: Tela/Painel/Dialogo`) tem de estar na
     /// checagem `algum_dialogo_aberto`, que decide se a vista 3D e a planta recebem as teclas. Um diálogo novo sem a
     /// checagem falha aqui, em vez de deixar o Delete apagar o objeto atrás dele.

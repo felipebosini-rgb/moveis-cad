@@ -288,6 +288,39 @@ mod testes {
     }
 
     #[test]
+    fn girar_e_escala_tem_o_id_da_paleta_e_a_medida_de_angulo_e_fator() {
+        // O Girar (Q) e a Escala (S), 2D parte E: o botão "girar" e o "escala" da paleta; a caixa diz "Ângulo" e
+        // "Fator ou medida". A dica acaba com a frase do Ctrl, como a do Mover.
+        assert_eq!(ferramenta_do_id("girar"), Some(Ferramenta::Girar));
+        assert_eq!(ferramenta_do_id("escala"), Some(Ferramenta::Escala));
+        let girar = info(Ferramenta::Girar, EsquemaMouse::SketchUp);
+        assert_eq!(
+            (girar.id, girar.nome, girar.medida),
+            ("girar", "Girar", "Ângulo")
+        );
+        assert!(
+            girar
+                .dica
+                .ends_with("Ctrl, apertado e solto sozinho, copia em vez de girar."),
+            "{}",
+            girar.dica
+        );
+        let escala = info(Ferramenta::Escala, EsquemaMouse::SketchUp);
+        assert_eq!(
+            (escala.id, escala.nome, escala.medida),
+            ("escala", "Escala", "Fator ou medida")
+        );
+        assert!(escala.dica.contains("Enter"), "{}", escala.dica);
+        assert!(
+            escala
+                .dica
+                .ends_with("Ctrl, apertado e solto sozinho, copia em vez de escalar."),
+            "{}",
+            escala.dica
+        );
+    }
+
+    #[test]
     fn puxar_tem_o_id_da_paleta_e_a_medida_de_distancia() {
         // A paleta chama o puxar pelo id "empurrar" (o nome antigo do botão); a caixa do rodapé diz "Distância".
         assert_eq!(ferramenta_do_id("empurrar"), Some(Ferramenta::Puxar));

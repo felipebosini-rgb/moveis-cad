@@ -29,7 +29,6 @@ pub(super) struct Peca<'a> {
 pub(super) struct PecasDoMovel<'a> {
     pub(super) pecas: Vec<Peca<'a>>,
     /// Quantas foram deixadas de fora. A externa não avisa por elas; o M2 e o M3 avisam.
-    #[allow(dead_code)]
     pub(super) puladas: usize,
 }
 

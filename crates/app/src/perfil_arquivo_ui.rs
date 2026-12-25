@@ -675,6 +675,21 @@ async fn escolher_destino_do_perfil(nome: String) -> Option<PathBuf> {
         .map(|a| a.path().to_path_buf())
 }
 
+/// O motivo de não salvar em arquivo vai para a linha de mensagem do editor, que mostra o texto inteiro.
+/// O resultado (linha de baixo, de duas linhas no editor) fica vazio, para não cortar o motivo.
+fn mostrar_erro_de_salvar(app: &Janela, t: &mut TelaDeExportacao, motivo: &str) {
+    t.resultado.clear();
+    let g = app.global::<Exportacao>();
+    g.set_ed_mensagem(format!("O perfil não foi salvo em arquivo: {motivo}.").into());
+    g.set_ed_erro(true);
+}
+
+/// Salvo em arquivo: o texto vai para o resultado, e a linha de mensagem do editor fica vazia.
+fn mostrar_resultado_de_salvar(app: &Janela, t: &mut TelaDeExportacao, texto: String) {
+    t.resultado = texto;
+    app.global::<Exportacao>().set_ed_mensagem("".into());
+}
+
 /// Liga os callbacks do perfil em arquivo (a tela fica em `ui/exportacao.slint`). Roda logo antes da
 /// máquina, que cuida da máquina avulsa.
 pub fn ligar(ctx: &Ctx, tela: &Compartilhada) {
@@ -721,22 +736,17 @@ pub fn ligar(ctx: &Ctx, tela: &Compartilhada) {
         g.on_salvar_perfil_em_arquivo(move || {
             // O nome e o conteúdo saem do mesmo perfil, antes do diálogo.
             let mut pronto = None;
-            agir(&ctx, &tela, |_, t, _| match t.perfil_para_salvar() {
+            agir(&ctx, &tela, |app, t, _| match t.perfil_para_salvar() {
                 Ok(p) => pronto = Some(p),
-                Err(motivo) => {
-                    t.resultado = format!("O perfil não foi salvo em arquivo: {motivo}.");
-                }
+                Err(motivo) => mostrar_erro_de_salvar(app, t, &motivo),
             });
             let Some(perfil) = pronto else { return };
             let tela = tela.clone();
             let escolha = escolher_destino_do_perfil(perfil.nome.clone());
             com_dialogo(&ctx, escolha, move |ctx, c| {
-                // Na linha do resultado, que está sempre à vista.
-                agir(ctx, &tela, |_, t, _| {
-                    t.resultado = match perfil.gravar(&c) {
-                        Ok(onde) => perfil.resultado(&onde),
-                        Err(motivo) => format!("O perfil não foi salvo em arquivo: {motivo}."),
-                    };
+                agir(ctx, &tela, |app, t, _| match perfil.gravar(&c) {
+                    Ok(onde) => mostrar_resultado_de_salvar(app, t, perfil.resultado(&onde)),
+                    Err(motivo) => mostrar_erro_de_salvar(app, t, &motivo),
                 });
             });
         });
@@ -1411,6 +1421,16 @@ Observações: {obs}"
         }
     }
 
+    fn tecla(app: &Janela, texto: impl Into<slint::SharedString>) {
+        use slint::platform::WindowEvent;
+        let text = texto.into();
+        app.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        assentar(app);
+    }
+
     fn clique(app: &Janela, x: f32, y: f32) {
         use slint::platform::{PointerEventButton, WindowEvent};
         let position = slint::LogicalPosition::new(x, y);
@@ -1420,6 +1440,115 @@ Observações: {obs}"
         app.window()
             .dispatch_event(WindowEvent::PointerReleased { position, button });
         assentar(app);
+    }
+
+    #[test]
+    fn com_a_janela_de_importar_aberta_o_teclado_nao_chega_a_tela_de_baixo() {
+        use slint::platform::Key;
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+            .expect("plataforma de teste");
+        let app = Janela::new().expect("janela de teste");
+        app.window()
+            .set_size(slint::LogicalSize::new(1366.0, 768.0));
+        app.show().expect("mostra");
+        let g = app.global::<Exportacao>();
+        let perfis: Vec<slint::SharedString> = (0..9).map(|i| format!("P{i}").into()).collect();
+        g.set_perfis(slint::ModelRc::new(slint::VecModel::from(perfis)));
+        g.set_perfil_indice(4);
+        g.set_perfil_de_fabrica(false);
+        g.set_editando(true);
+        g.set_visivel(true);
+        assentar(&app);
+
+        // O seletor de perfil recebe o teclado, como na tela de exportação.
+        let perfil = || g.get_perfil_indice();
+        let mut voltas = 0;
+        while perfil() == 4 {
+            tecla(&app, Key::Tab);
+            tecla(&app, Key::DownArrow);
+            voltas += 1;
+            assert!(voltas < 200, "o Tab não chega ao seletor de perfil");
+        }
+        g.set_perfil_indice(4);
+        assentar(&app);
+
+        let escolheu = Rc::new(Cell::new(0));
+        {
+            let escolheu = escolheu.clone();
+            g.on_escolher_perfil(move |_| escolheu.set(escolheu.get() + 1));
+        }
+        let cancelou = Rc::new(Cell::new(0));
+        {
+            let cancelou = cancelou.clone();
+            g.on_importar_perfil_cancelar(move || cancelou.set(cancelou.get() + 1));
+        }
+
+        // Com a janela de importar aberta, a seta, o Tab, o Enter e o espaço não chegam ao seletor.
+        g.set_importando_perfil(true);
+        g.set_imp_perfil_vale(true);
+        g.set_imp_perfil_nome("Central Norte".into());
+        assentar(&app);
+        for k in [Key::DownArrow, Key::Tab, Key::Return] {
+            tecla(&app, k);
+        }
+        tecla(&app, " ");
+        assert_eq!(escolheu.get(), 0, "o seletor recebeu o teclado");
+        assert_eq!(perfil(), 4, "a seta trocou o perfil com a janela aberta");
+
+        // O Esc cancela a janela, uma vez.
+        tecla(&app, Key::Escape);
+        assert_eq!(cancelou.get(), 1, "o Esc não cancelou a janela");
+    }
+
+    #[test]
+    fn aceitar_pela_tela_limpa_o_que_era_do_outro_perfil() {
+        slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+            .expect("plataforma de teste");
+        let app = Janela::new().expect("janela de teste");
+        app.show().expect("mostra");
+        let raiz = pasta_temp("aceitar-tela");
+        let caminho = arquivo_do_perfil_de_teste(&raiz, "Central Norte", |_| {});
+        let mut t = tela(&raiz);
+        let projeto = modelo::Projeto::novo("Teste");
+        let previa = || ProjetoDaPrevia {
+            projeto: &projeto,
+            versao: (0, 0),
+        };
+        let g = app.global::<Exportacao>();
+
+        // Nome livre: os três campos da marca somem, o perfil é o importado, e a janela fecha.
+        t.abrir_perfil(&caminho).expect("lê");
+        g.set_importando_perfil(true);
+        g.set_imp_perfil_vale(true);
+        g.set_teste_quem("Ana".into());
+        g.set_teste_o_que("colei 12 peças".into());
+        aceitar_importacao_de_perfil(&app, &mut t, previa(), "Central Norte");
+        assert_eq!(g.get_teste_quem().as_str(), "");
+        assert_eq!(g.get_teste_o_que().as_str(), "");
+        assert_eq!(g.get_ed().nome.as_str(), "Central Norte");
+        assert!(!g.get_importando_perfil(), "a janela devia fechar");
+
+        // Nome que já existe: a janela continua, o digitado fica, e a situação diz por quê.
+        t.abrir_perfil(&caminho).expect("lê");
+        g.set_importando_perfil(true);
+        g.set_imp_perfil_vale(true);
+        g.set_teste_quem("Ana".into());
+        g.set_teste_o_que("colei 12 peças".into());
+        aceitar_importacao_de_perfil(&app, &mut t, previa(), "Central Norte");
+        assert!(g.get_importando_perfil(), "a janela não devia fechar");
+        assert_eq!(g.get_teste_quem().as_str(), "Ana");
+        assert_eq!(g.get_teste_o_que().as_str(), "colei 12 peças");
+        assert!(!g.get_imp_perfil_vale());
+        assert!(
+            g.get_imp_perfil_situacao()
+                .as_str()
+                .starts_with("Não foi importado:"),
+            "{}",
+            g.get_imp_perfil_situacao()
+        );
     }
 
     #[test]
@@ -1447,7 +1576,7 @@ Observações: {obs}"
         g.set_ed_mudou(true);
         assentar(&app);
         for y in (500..=720).step_by(10) {
-            clique(&app, 1060.0, y as f32);
+            clique(&app, 414.0, y as f32);
         }
         assert_eq!(aceitou.get(), 0, "o Importar aceita com edição não salva");
 
@@ -1455,7 +1584,7 @@ Observações: {obs}"
         g.set_ed_mudou(false);
         assentar(&app);
         for y in (500..=720).step_by(10) {
-            clique(&app, 1060.0, y as f32);
+            clique(&app, 414.0, y as f32);
         }
         assert!(aceitou.get() >= 1, "o Importar não está ali: pare e relate");
 
@@ -1464,7 +1593,7 @@ Observações: {obs}"
         g.set_imp_perfil_vale(false);
         assentar(&app);
         for y in (500..=720).step_by(10) {
-            clique(&app, 1060.0, y as f32);
+            clique(&app, 414.0, y as f32);
         }
         assert_eq!(aceitou.get(), 0, "o Importar aceita nome que não vale");
     }

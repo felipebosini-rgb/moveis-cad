@@ -1591,7 +1591,7 @@ fn carregar_campos(app: &Janela, t: &mut TelaDeExportacao, mensagem: Option<(Str
 
 /// Limpa o que foi digitado na marca de teste ("Quem testou" e "O que foi testado"). Só se chama
 /// quando o perfil em uso passa a ser outro (a tela abre, escolher, duplicar com sucesso, remover,
-/// importar máquina) ou quando a marca valeu. Salvar, renomear, nome recusado e tirar a marca não limpam.
+/// importar máquina, importar perfil) ou quando a marca valeu. Salvar, renomear, nome recusado e tirar a marca não limpam.
 pub(crate) fn limpar_teste(app: &Janela) {
     let g = app.global::<Exportacao>();
     g.set_teste_quem("".into());

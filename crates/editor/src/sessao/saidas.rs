@@ -6,6 +6,7 @@
 //! Os perfis vêm de fábrica (`perfis_de_fabrica()` de cada pacote): o primeiro de cada lista é o
 //! padrão da tela. A tela troca o autor e o escritório no IFC sobre uma cópia do perfil.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use cad2d::caderno::{
@@ -13,7 +14,7 @@ use cad2d::caderno::{
     Pendencia, PlanoDoCadernoDosMoveis, ResultadoAplicacao, SelecaoDeMoveis, TipoDeCaderno,
 };
 use ifc::PerfilIfc;
-use modelo::{Id, Prancha, Projeto};
+use modelo::{Ambiente, Id, Movel, Prancha, Projeto};
 use quantitativos::PerfilQuantitativos;
 
 use super::Sessao;
@@ -73,6 +74,9 @@ pub struct PreviaDoCaderno {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreviaDoCadernoDosMoveis {
     pub pranchas: Vec<LinhaDaPrevia>,
+    /// O que cada prancha mostra, uma entrada por prancha (na mesma ordem): "índice", ou as vistas pelo nome
+    /// sem o rótulo do móvel, juntas (`interna, corte e peças`; `peças 2` nas páginas seguintes).
+    pub conteudos: Vec<String>,
     /// Os avisos da geração (os de carga, os do carimbo, os de escala e os de cada móvel).
     pub avisos: Vec<String>,
     /// As pendências do caderno dos móveis (as que bloqueiam o PDF final).
@@ -123,20 +127,20 @@ fn saidas_do_caderno_dos_moveis(
 }
 
 /// Quantas das pranchas editadas que a geração preserva mudam de nome (a da prancha ou o de alguma vista) na cópia com o
-/// caderno aplicado (M5b, correções 4, item 5).
+/// caderno aplicado (M5b, correções 4, item 5). `titulos_antes` são os títulos das pranchas do caderno dos móveis
+/// antes da aplicação (M6a: guardados antes, porque a cópia muda); uma prancha fora dele não entra.
 fn retituladas_do_caderno_dos_moveis(
-    antes: &Projeto,
+    titulos_antes: &BTreeMap<Id<Prancha>, (Option<String>, Vec<String>)>,
     depois: &Projeto,
     preservadas: &[Id<Prancha>],
 ) -> usize {
     preservadas
         .iter()
         .filter(|id| {
-            antes.obter(**id).is_some_and(|p| {
-                caderno::caderno_da_prancha(&p.carimbo) == Some(TipoDeCaderno::Marcenaria)
-            })
+            titulos_antes
+                .get(*id)
+                .is_some_and(|antes| *antes != titulos_da_prancha(depois, **id))
         })
-        .filter(|id| titulos_da_prancha(antes, **id) != titulos_da_prancha(depois, **id))
         .count()
 }
 
@@ -283,30 +287,111 @@ impl Sessao {
     }
 }
 
-impl Sessao {
-    /// A prévia do caderno dos móveis com estas opções e esta seleção: as pranchas que a geração
-    /// criaria, com avisos, pendências, móveis, quantas saem e quantas editadas ficam. Aplica o plano
-    /// numa **cópia** do projeto, então o projeto e o histórico não mudam.
-    pub fn previa_do_caderno_dos_moveis(
-        &self,
-        opcoes: &OpcoesDoCadernoDosMoveis,
-        selecao: &SelecaoDeMoveis,
-    ) -> Result<PreviaDoCadernoDosMoveis, String> {
-        let dados = self.dados_do_carimbo_do_caderno();
-        let plano = caderno::gerar_caderno_dos_moveis(self.projeto(), opcoes, selecao, &dados);
+/// Uma linha dos móveis do caderno, como a tela a lista (M6a): o `Id`, o número do texto do caderno ("A-01" ou
+/// "A DEFINIR"), o nome, o ambiente (`None` se o ambiente não existe mais) e se o móvel não tem peça.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MovelParaOCaderno {
+    pub movel: Id<Movel>,
+    pub numero: String,
+    pub nome: String,
+    pub ambiente: Option<Id<Ambiente>>,
+    pub nome_do_ambiente: String,
+    pub sem_pecas: bool,
+}
+
+/// A mensagem quando o projeto mudou entre a prévia e a aplicação (M6a): a aplicação não muda nada.
+const ERRO_PROJETO_MUDOU: &str =
+    "O projeto mudou depois da prévia: espere a prévia nova e aplique de novo.";
+
+/// O que a prévia do caderno dos móveis precisa, tirado da sessão antes da conta (M6a): uma cópia do projeto, os
+/// dados do carimbo, as opções, a seleção e a versão do projeto. Não faz conta nenhuma: quem a faz é
+/// [`TrabalhoDoCadernoDosMoveis::executar`], que pode rodar numa thread sem parar a tela. É `Send + 'static`.
+pub struct TrabalhoDoCadernoDosMoveis {
+    projeto: Projeto,
+    dados: DadosDoCarimboDoCaderno,
+    opcoes: OpcoesDoCadernoDosMoveis,
+    selecao: SelecaoDeMoveis,
+    versao: u64,
+    /// A sessão de origem ([`Sessao::identidade`]): um pronto de outro projeto não se aplica aqui.
+    identidade: u64,
+}
+
+/// O resultado de [`TrabalhoDoCadernoDosMoveis::executar`]: a prévia para a tela, e o plano e a versão do projeto
+/// guardados para [`Sessao::aplicar_caderno_dos_moveis_pronto`]. Não tem o projeto.
+#[derive(Clone, Debug)]
+pub struct CadernoDosMoveisPronto {
+    pub previa: PreviaDoCadernoDosMoveis,
+    plano: PlanoDoCadernoDosMoveis,
+    versao: u64,
+    identidade: u64,
+}
+
+/// O que a prancha `k` do plano mostra: "índice" (as primeiras pranchas, se há índice), ou as vistas dela pelo nome,
+/// sem o rótulo do móvel (`A-01 Balcão: interna` vira `interna`), juntas como "a, b e c".
+fn conteudo_da_prancha(plano: &PlanoDoCadernoDosMoveis, k: usize) -> String {
+    if k < plano.pranchas_de_indice {
+        return "índice".to_owned();
+    }
+    let Some(prancha) = plano.plano.pranchas.get(k) else {
+        return String::new();
+    };
+    let nomes: Vec<String> = prancha
+        .vistas_indices
+        .iter()
+        .filter_map(|i| plano.plano.vistas.get(*i))
+        .map(|vista| {
+            let nome = vista.definicao.nome.as_str();
+            let rotulo = match &vista.definicao.tipo {
+                modelo::TipoDaVista::DetalheDeMarcenaria { movel, .. } => plano.rotulos.get(movel),
+                _ => None,
+            };
+            rotulo
+                .and_then(|r| nome.strip_prefix(format!("{r}: ").as_str()))
+                .unwrap_or(nome)
+                .to_owned()
+        })
+        .collect();
+    juntar_e(&nomes)
+}
+
+/// Os nomes juntos: "a", "a e b", "a, b e c".
+fn juntar_e(nomes: &[String]) -> String {
+    match nomes.split_last() {
+        None => String::new(),
+        Some((ultimo, [])) => ultimo.clone(),
+        Some((ultimo, resto)) => format!("{} e {ultimo}", resto.join(", ")),
+    }
+}
+
+impl TrabalhoDoCadernoDosMoveis {
+    /// A conta da prévia com o projeto desta cópia: o plano, a aplicação na própria cópia e a prévia que sai dela.
+    /// Não toca a sessão. Sem móvel no caderno, erro "Marque pelo menos um móvel.".
+    pub fn executar(mut self) -> Result<CadernoDosMoveisPronto, String> {
+        let plano = caderno::gerar_caderno_dos_moveis(
+            &self.projeto,
+            &self.opcoes,
+            &self.selecao,
+            &self.dados,
+        );
         exigir_moveis(&plano)?;
-        let antes = pranchas_do_caderno_dos_moveis(self.projeto());
-        let mut copia = self.projeto().clone();
-        let (resultado, _) =
-            caderno::aplicar_caderno_dos_moveis(&mut copia, &plano).map_err(|e| e.to_string())?;
+        let antes = pranchas_do_caderno_dos_moveis(&self.projeto);
+        // Os títulos de antes saem daqui: a aplicação abaixo muda esta cópia.
+        let titulos_antes: BTreeMap<Id<Prancha>, (Option<String>, Vec<String>)> = antes
+            .iter()
+            .map(|id| (*id, titulos_da_prancha(&self.projeto, *id)))
+            .collect();
+        let (resultado, _) = caderno::aplicar_caderno_dos_moveis(&mut self.projeto, &plano)
+            .map_err(|e| e.to_string())?;
+        let copia = &self.projeto;
         let (saem, editadas_que_ficam) =
-            saidas_do_caderno_dos_moveis(&antes, &copia, &resultado.pranchas_criadas);
+            saidas_do_caderno_dos_moveis(&antes, copia, &resultado.pranchas_criadas);
         let retituladas = retituladas_do_caderno_dos_moveis(
-            self.projeto(),
-            &copia,
+            &titulos_antes,
+            copia,
             &resultado.pranchas_preservadas,
         );
         let mut pranchas = Vec::with_capacity(resultado.pranchas_criadas.len());
+        let mut conteudos = Vec::with_capacity(resultado.pranchas_criadas.len());
         for (k, id) in resultado.pranchas_criadas.iter().enumerate() {
             let Some(nome) = copia.obter(*id).map(|p| p.nome.as_str()) else {
                 continue;
@@ -323,24 +408,81 @@ impl Sessao {
                 .pranchas
                 .get(k)
                 .map_or(0, |pp| pp.vistas_indices.len());
-            pranchas.extend(linha_da_previa(
-                &copia,
+            if let Some(linha) = linha_da_previa(
+                copia,
                 *id,
                 vistas,
                 pendencias,
                 TipoDeCaderno::Marcenaria.campo_nao_cabe(),
-            ));
+            ) {
+                pranchas.push(linha);
+                conteudos.push(conteudo_da_prancha(&plano, k));
+            }
         }
-        Ok(PreviaDoCadernoDosMoveis {
+        let previa = PreviaDoCadernoDosMoveis {
             pranchas,
+            conteudos,
             avisos: resultado.avisos,
-            pendencias: plano.plano.pendencias,
-            moveis: plano.moveis,
+            pendencias: plano.plano.pendencias.clone(),
+            moveis: plano.moveis.clone(),
             avisos_omitidos: plano.avisos_omitidos,
             saem,
             editadas_que_ficam,
             retituladas,
+        };
+        Ok(CadernoDosMoveisPronto {
+            previa,
+            plano,
+            versao: self.versao,
+            identidade: self.identidade,
         })
+    }
+}
+
+impl Sessao {
+    /// Tira da sessão o que a prévia do caderno dos móveis precisa (M6a): a cópia do projeto, os dados do carimbo, as
+    /// opções, a seleção e a versão. Não faz conta nenhuma: a conta é de [`TrabalhoDoCadernoDosMoveis::executar`].
+    pub fn preparar_caderno_dos_moveis(
+        &self,
+        opcoes: &OpcoesDoCadernoDosMoveis,
+        selecao: &SelecaoDeMoveis,
+    ) -> TrabalhoDoCadernoDosMoveis {
+        TrabalhoDoCadernoDosMoveis {
+            projeto: self.projeto().clone(),
+            dados: self.dados_do_carimbo_do_caderno(),
+            opcoes: opcoes.clone(),
+            selecao: selecao.clone(),
+            versao: self.versao_do_projeto(),
+            identidade: self.identidade(),
+        }
+    }
+
+    /// A prévia do caderno dos móveis com estas opções e esta seleção: as pranchas que a geração
+    /// criaria, com avisos, pendências, móveis, quantas saem e quantas editadas ficam. Aplica o plano
+    /// numa **cópia** do projeto, então o projeto e o histórico não mudam.
+    pub fn previa_do_caderno_dos_moveis(
+        &self,
+        opcoes: &OpcoesDoCadernoDosMoveis,
+        selecao: &SelecaoDeMoveis,
+    ) -> Result<PreviaDoCadernoDosMoveis, String> {
+        self.preparar_caderno_dos_moveis(opcoes, selecao)
+            .executar()
+            .map(|pronto| pronto.previa)
+    }
+
+    /// Aplica o caderno calculado por [`TrabalhoDoCadernoDosMoveis::executar`], num passo só (com desfazer). Se o
+    /// projeto mudou desde o preparo (versão diferente) ou se o pronto é de outra sessão (identidade diferente),
+    /// erro e nada muda. Os dados do escritório não entram na versão: mudá-los depois da prévia não a invalida, e o
+    /// pronto leva os que estavam no preparo. Sem o erro, é o mesmo que [`Sessao::gerar_caderno_dos_moveis`] faz com as mesmas opções
+    /// e a mesma seleção.
+    pub fn aplicar_caderno_dos_moveis_pronto(
+        &mut self,
+        pronto: &CadernoDosMoveisPronto,
+    ) -> Result<ResultadoAplicacao, String> {
+        if pronto.versao != self.versao_do_projeto() || pronto.identidade != self.identidade() {
+            return Err(ERRO_PROJETO_MUDOU.to_owned());
+        }
+        self.aplicar_plano_dos_moveis(&pronto.plano)
     }
 
     /// Gera o caderno dos móveis com estas opções e esta seleção, num passo só (com desfazer). As
@@ -353,9 +495,17 @@ impl Sessao {
         let dados = self.dados_do_carimbo_do_caderno();
         let plano = caderno::gerar_caderno_dos_moveis(self.projeto(), opcoes, selecao, &dados);
         exigir_moveis(&plano)?;
+        self.aplicar_plano_dos_moveis(&plano)
+    }
+
+    /// O miolo comum de gerar e de aplicar o pronto: aplica o plano num passo só e escreve a mensagem da sessão.
+    fn aplicar_plano_dos_moveis(
+        &mut self,
+        plano: &PlanoDoCadernoDosMoveis,
+    ) -> Result<ResultadoAplicacao, String> {
         let antes = pranchas_do_caderno_dos_moveis(self.projeto());
-        let resultado = self
-            .aplicar_no_projeto(|projeto| caderno::aplicar_caderno_dos_moveis(projeto, &plano))?;
+        let resultado =
+            self.aplicar_no_projeto(|projeto| caderno::aplicar_caderno_dos_moveis(projeto, plano))?;
         let (_, editadas_que_ficam) =
             saidas_do_caderno_dos_moveis(&antes, self.projeto(), &resultado.pranchas_criadas);
         self.mensagem = mensagem_do_caderno_dos_moveis(
@@ -365,6 +515,42 @@ impl Sessao {
             plano.avisos_omitidos,
         );
         Ok(resultado)
+    }
+
+    /// Os móveis do caderno dos móveis, na ordem dele, com o número do texto do caderno e o ambiente. Só lê.
+    pub fn moveis_para_o_caderno(&self) -> Vec<MovelParaOCaderno> {
+        let projeto = self.projeto();
+        caderno::moveis_do_caderno(projeto, &SelecaoDeMoveis::Todos)
+            .into_iter()
+            .map(|m| {
+                let ambiente = projeto
+                    .moveis()
+                    .obter(m.movel)
+                    .map(|movel| movel.ambiente)
+                    .filter(|id| projeto.ambientes().obter(*id).is_some());
+                MovelParaOCaderno {
+                    movel: m.movel,
+                    numero: m.numero,
+                    nome: m.nome,
+                    ambiente,
+                    nome_do_ambiente: m.ambiente,
+                    sem_pecas: m.sem_pecas,
+                }
+            })
+            .collect()
+    }
+
+    /// As pranchas do caderno dos móveis, em ordem de número, inclusive as editadas à mão. Só lê.
+    pub fn pranchas_do_caderno_dos_moveis(&self) -> Vec<Id<Prancha>> {
+        let projeto = self.projeto();
+        let mut ids = pranchas_do_caderno_dos_moveis(projeto);
+        ids.sort_by_key(|id| projeto.obter(*id).map(|p| p.numero));
+        ids
+    }
+
+    /// As pendências do caderno dos móveis do projeto como está agora (as mesmas que a tela abre). Só lê.
+    pub fn pendencias_do_caderno_dos_moveis(&self) -> Vec<Pendencia> {
+        caderno::pendencias_do_caderno(self.projeto(), TipoDeCaderno::Marcenaria)
     }
 }
 

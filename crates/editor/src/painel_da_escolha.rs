@@ -51,6 +51,7 @@ pub fn resumo_da_escolha(escolhidos: &BTreeSet<AlvoRef>) -> String {
             AlvoRef::Aresta(_) => arestas += 1,
             AlvoRef::Vertice(_) => pontas += 1,
             AlvoRef::Instancia(_) => pecas += 1,
+            AlvoRef::Grupo(_) => {}
         }
     }
     let mut partes = Vec::new();
@@ -140,6 +141,7 @@ pub fn painel(alvos: &AlvosLivres, escolhidos: &BTreeSet<AlvoRef>) -> PainelDaEs
             AlvoRef::Aresta(id) => arestas.extend(alvos.aresta(*id)),
             AlvoRef::Vertice(id) => pontas.extend(alvos.vertice(*id)),
             AlvoRef::Instancia(id) => pecas.extend(alvos.instancia(*id)),
+            AlvoRef::Grupo(_) => {}
         }
     }
     let tipos = [
@@ -273,6 +275,7 @@ mod testes {
                 .map(|(i, p)| AlvoVertice {
                     id: i as u32,
                     ponto: *p,
+                    grupo: None,
                 })
                 .collect(),
             Vec::new(),
@@ -394,6 +397,7 @@ mod testes {
             id: 4,
             triangulos: Vec::new(),
             caixa: (DVec3::ZERO, DVec3::new(0.6, 0.5, 0.9)),
+            grupo: None,
         });
         let p = painel(&a, &escolha(&[AlvoRef::Instancia(4)]));
         assert_eq!(p.titulo, "Escolhido: 1 peça");

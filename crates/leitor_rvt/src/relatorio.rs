@@ -51,10 +51,11 @@ pub struct VinculoDeVao {
     pub preenchimento: Option<String>,
 }
 
-/// Por que uma parede calculada pede conferência (ver [`Relatorio::paredes_a_conferir`]).
+/// Por que uma parede pede conferência (ver [`Relatorio::paredes_a_conferir`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MotivoDeConferir {
-    /// Base, topo ou espessura da malha salva a mais de 5 mm do cálculo.
+    /// Base, topo ou espessura da malha salva a mais de 5 mm do cálculo. A parede é desenhada pela malha
+    /// (está em [`Relatorio::paredes_da_malha`]), a menos que a malha não sirva para desenhar.
     AlturaOuEspessura,
     /// Uma ponta da malha salva a mais de 5 mm da calculada, sem que a repartição normal do canto
     /// explique (a regra está no topo de `malha_salva.rs`).
@@ -73,7 +74,7 @@ impl MotivoDeConferir {
     pub fn texto(self) -> &'static str {
         match self {
             Self::AlturaOuEspessura => {
-                "base, topo ou espessura diferente do último desenho salvo pelo Revit"
+                "base, topo ou espessura calculada diferente do último desenho salvo pelo Revit: vale o desenho, que não garante o comprimento"
             }
             Self::Comprimento => "comprimento diferente do último desenho salvo pelo Revit",
             Self::SemMalha => "sem desenho salvo pelo Revit para conferir",
@@ -122,21 +123,23 @@ pub struct Relatorio {
     /// GlobalIds das paredes desenhadas pela malha salva do Revit. O **comprimento delas é "a
     /// conferir" em qualquer modo**: a malha divide os cantos de outro jeito que o IFC do Revit, então
     /// uma parede sozinha não serve para orçar nem para cortar. Com
-    /// [`Paredes::PelaMalha`](crate::Paredes::PelaMalha) são quase todas; nos outros modos, só as que a
-    /// própria exportação põe em malha.
+    /// [`Paredes::PelaMalha`](crate::Paredes::PelaMalha) são quase todas; no padrão, as que a própria
+    /// exportação põe em malha e as que a malha contradiz na altura ou na espessura; com
+    /// [`Paredes::SoCalculada`](crate::Paredes::SoCalculada), só as da exportação.
     pub paredes_da_malha: Vec<String>,
     /// GlobalIds das paredes com forma que **não** vieram da malha: ficaram com o contorno calculado
     /// (ou com a caixa do registro; nesse caso estão também em `aproximados`).
     pub paredes_calculadas: Vec<String>,
     /// As paredes que pedem conferência, com o motivo: das `paredes_calculadas`, as que a malha salva
-    /// contradiz ou que não têm malha para comparar; e todas as `paredes_da_malha`. Só com
+    /// contradiz ou que não têm malha para comparar; e todas as `paredes_da_malha`. A que passou para a
+    /// malha por causa da altura ou da espessura traz esse motivo e a diferença em mm. Só com
     /// [`Paredes::CalculadaConferida`](crate::Paredes::CalculadaConferida); nos outros modos sai vazia.
-    /// **Estar fora da lista não é garantia:** nos projetos comparados ficou de fora cerca de 1 em
-    /// cada 3 paredes erradas (`docs/leitor-rvt-resultado-v031.md`).
+    /// **Estar fora da lista não é garantia:** nos projetos comparados ficaram de fora cerca de 4 em
+    /// cada 10 paredes que seguem erradas (`docs/leitor-rvt-resultado-v031.md`).
     pub paredes_a_conferir: Vec<ParedeAConferir>,
     /// Das `paredes_da_malha`, os GlobalIds daquelas em que a malha difere do cálculo em mais de 5 mm
-    /// na base, no topo ou na espessura. A malha é o último desenho salvo e pode estar desatualizada:
-    /// a conferir.
+    /// na base, no topo ou na espessura (no padrão, todas as que passaram para a malha por isso). A malha
+    /// é o último desenho salvo e pode estar desatualizada: a conferir.
     pub paredes_com_malha_divergente: Vec<String>,
     /// Vãos das peças que vieram da malha (ver [`VinculoDeVao`]). É por aqui que a porta ou a janela
     /// chega à parede, porque o IFC gerado não traz esse corte. O corte da parede calculada continua
@@ -144,7 +147,8 @@ pub struct Relatorio {
     pub vinculos_de_vaos: Vec<VinculoDeVao>,
     /// Avisos da biblioteca e da exportação, como a `rvt` os escreve (em inglês; este leitor não os
     /// traduz). O nome do arquivo salvo, quando a `rvt` o informa, sai trocado por `(arquivo)`. No
-    /// fim podem vir avisos deste leitor, em português: elementos sem desenho próprio e malha salva.
+    /// fim podem vir avisos deste leitor, em português: elementos sem desenho próprio, pavimentos que não
+    /// puderam ir para a altura deles e malha salva.
     pub avisos: Vec<String>,
     /// O que indica que o modelo pode estar **incompleto**, em português. Vazio = nada indica falta.
     /// Preenchido por: paradas no orçamento de trabalho da `rvt`, limite de varredura do leitor

@@ -493,9 +493,14 @@ impl Transformacao {
     /// cima. Múltiplos de 90° dão matriz exata (zeros e uns).
     pub fn rotacao_z(graus: f64) -> Self {
         let (seno, cosseno) = seno_cosseno(graus);
+        // `0.0 - seno`, e não `-seno`: `-0.0` é o mesmo número, mas sai diferente no arquivo.
         Transformacao {
             translacao: [0.0; 3],
-            rotacao: [[cosseno, -seno, 0.0], [seno, cosseno, 0.0], [0.0, 0.0, 1.0]],
+            rotacao: [
+                [cosseno, 0.0 - seno, 0.0],
+                [seno, cosseno, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
         }
     }
 
@@ -664,6 +669,32 @@ mod testes {
         let mut nan = Transformacao::identidade();
         nan.rotacao[1][1] = f64::NAN;
         assert!(!nan.e_rotacao());
+    }
+
+    #[test]
+    fn rotacao_em_angulo_reto_nao_grava_zero_negativo() {
+        for g in [
+            0.0, 90.0, 180.0, 270.0, 360.0, -90.0, -180.0, -270.0, -360.0, 720.0,
+        ] {
+            let t = Transformacao::rotacao_z(g);
+            for v in t.rotacao.iter().flatten() {
+                assert!(
+                    !(*v == 0.0 && v.is_sign_negative()),
+                    "{g} graus: célula -0.0"
+                );
+            }
+        }
+        let bits = |t: &Transformacao| -> Vec<u64> {
+            t.translacao
+                .iter()
+                .chain(t.rotacao.iter().flatten())
+                .map(|v| v.to_bits())
+                .collect()
+        };
+        let identidade = bits(&Transformacao::identidade());
+        for g in [0.0, 360.0, -360.0] {
+            assert_eq!(bits(&Transformacao::rotacao_z(g)), identidade, "{g} graus");
+        }
     }
 
     #[test]

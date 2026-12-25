@@ -35,6 +35,8 @@ mod biblioteca_ui;
 mod build_icone;
 #[cfg(test)]
 mod cabideiro_teste;
+#[cfg(test)]
+mod caixa_de_opcoes_teste;
 mod caminho_ui;
 #[cfg(test)]
 mod capturas_canto_teste;
@@ -2124,6 +2126,23 @@ fn main() {
         e.projeto.sessao.apagar_guias_livres();
         redesenhar(&app, e);
     });
+    ligar!(on_juntar_livres, |app, e| {
+        e.projeto.sessao.juntar_livres();
+        redesenhar(&app, e);
+    });
+    // O Juntar do painel (decoracao.slint) faz o mesmo que o da barra.
+    {
+        let estado = Rc::clone(&estado);
+        let fraco = app.as_weak();
+        app.global::<crate::DecoracaoUi>().on_juntar(move || {
+            if let Some(app) = fraco.upgrade() {
+                let mut e = estado.borrow_mut();
+                let e = &mut *e;
+                e.projeto.sessao.juntar_livres();
+                redesenhar(&app, e);
+            }
+        });
+    }
     ligar!(on_concluir_edicao, |app, e| {
         e.elevacao.sair(&mut e.projeto.sessao);
         depois_da_edicao(&app, e);
@@ -3895,6 +3914,51 @@ mod testes {
         assert!(principal.contains("root.apagar-guias();"));
         assert!(principal.contains("in property <bool> livre-tem-guias;"));
         assert!(codigo.contains("ligar!(on_apagar_guias"));
+    }
+
+    /// O Juntar da barra e o do painel chegam a `juntar_livres` e redesenham (prova de fonte, como o Apagar guias).
+    /// A busca é só no código antes do `mod testes`, para o próprio teste não se provar a si mesmo.
+    #[test]
+    fn juntar_do_botao_e_do_painel_chega_ao_comando() {
+        // Lê o corpo de uma ligação do início da marca até o fim dela.
+        fn corpo_da_ligacao<'a>(codigo: &'a str, marca: &str, fim: &str) -> &'a str {
+            let inicio = codigo
+                .find(marca)
+                .unwrap_or_else(|| panic!("{marca} não existe"));
+            let resto = &codigo[inicio..];
+            &resto[..resto.find(fim).expect("o fim da ligação")]
+        }
+        let principal = include_str!("../ui/principal.slint");
+        let painel = include_str!("../ui/decoracao.slint");
+        let todo = include_str!("main.rs");
+        let codigo = &todo[..todo
+            .find(
+                "#[cfg(test)]
+mod testes",
+            )
+            .expect("o mod testes")];
+        assert!(principal.contains("callback juntar-livres();"));
+        assert!(principal.contains("root.juntar-livres();"));
+        assert!(principal.contains("in property <bool> livre-pode-juntar;"));
+        assert!(principal.contains("icones/juntar.svg"));
+        assert!(principal.contains("Juntar: escolha uma face de cada peça"));
+        assert!(principal.contains("Juntar: dentro de um modelo livre"));
+        assert!(painel.contains("in property <bool> pode-juntar: false;"));
+        assert!(painel.contains("callback juntar();"));
+        assert!(painel.contains("DecoracaoUi.juntar();"));
+        // A barra e o painel: cada ligação tem o comando e o redesenho dentro do próprio corpo.
+        let barra = corpo_da_ligacao(codigo, "ligar!(on_juntar_livres", "\n    });\n");
+        let do_painel = corpo_da_ligacao(codigo, "on_juntar(move ||", "\n        });\n");
+        for ligacao in [barra, do_painel] {
+            assert!(
+                ligacao.contains("juntar_livres();"),
+                "sem o comando: {ligacao}"
+            );
+            assert!(
+                ligacao.contains("redesenhar("),
+                "sem o redesenho: {ligacao}"
+            );
+        }
     }
 
     /// 2D-5, passo 14: a máquina do Ctrl da cópia está ligada na janela. O `Estado` não se monta em teste, então

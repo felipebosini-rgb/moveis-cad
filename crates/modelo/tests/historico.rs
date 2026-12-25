@@ -424,6 +424,24 @@ proptest! {
     }
 }
 
+/// Sequência que falhou no GitHub: girar uma volta inteira e arrastar para o mesmo lugar.
+/// Operação recusada ou sem efeito não muda o projeto; desfazer tudo volta ao inicial.
+#[test]
+fn girar_uma_volta_e_arrastar_para_o_mesmo_lugar_nao_muda_nada() {
+    let inicial = exemplo();
+    let mut p = inicial.clone();
+    let mut h = Historico::novo(10_000);
+    assert!(executar(&mut p, &mut h, &Op::MoverMovel(0, -360)).is_some());
+    p.validar().unwrap();
+    let antes = json(&p);
+    let passo = executar(&mut p, &mut h, &Op::Arrastar(0, vec![0], false));
+    assert!(passo.is_none(), "o arrasto volta ao mesmo lugar");
+    assert_eq!(json(&p), antes, "sem efeito, não muda o projeto");
+    p.validar().unwrap();
+    while h.desfazer(&mut p).unwrap().is_some() {}
+    assert_eq!(json(&p), json(&inicial));
+}
+
 fn renomear(p: &mut Projeto, nome: &str) -> Registro {
     p.transacao("renomear", |tx| {
         tx.alterar_meta(|m| m.nome = nome.into());

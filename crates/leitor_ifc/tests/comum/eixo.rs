@@ -1,0 +1,414 @@
+//! IFC sintético para o eixo da parede: cada parede tem o contorno, o placement, os vãos e o
+//! `IfcMaterialLayerSetUsage` que o teste pedir. Texto STEP gerado aqui, em mm; nada vem de fora.
+//!
+//! As medidas do contorno e dos vãos são no referencial da parede (o placement dela), como no IFC.
+
+use std::fmt::Write as _;
+
+/// Onde fica o `IfcMaterialLayerSetUsage` da parede.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Uso {
+    /// Sem associação de material.
+    Nenhum,
+    /// Na parede, com esta direção (`AXIS1`, `AXIS2` ou `AXIS3`).
+    NaParede(&'static str),
+    /// No tipo da parede (`IfcWallType`); a parede não tem material.
+    NoTipo(&'static str),
+    /// No tipo da parede, e a parede tem um `IfcMaterial` só dela.
+    NoTipoComMaterialNaParede(&'static str),
+    /// Na parede (o primeiro) e no tipo dela (o segundo).
+    NaParedeENoTipo(&'static str, &'static str),
+    /// A parede tem só o `IfcMaterialLayerSet`, sem o uso (o arquivo não diz o eixo).
+    SoAsCamadas,
+}
+
+/// Um vão retangular que atravessa a parede, com ou sem porta ou janela.
+#[derive(Clone, Copy, Debug)]
+pub struct VaoTeste {
+    /// Centro do vão no plano da parede (x, y), mm.
+    pub centro: (f64, f64),
+    /// Medidas do vão em x e em y, mm.
+    pub medidas: (f64, f64),
+    /// Altura da base do vão acima da base da parede, e altura do vão, mm.
+    pub z: f64,
+    pub altura: f64,
+    /// Preenchimento.
+    pub folha: Folha,
+}
+
+/// O que preenche o vão.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Folha {
+    Nenhuma,
+    Janela,
+    /// Porta com esta operação; o X local dela gira estes graus em relação ao X da parede.
+    Porta(&'static str, f64),
+}
+
+/// Uma parede do arquivo sintético.
+#[derive(Clone, Debug)]
+pub struct ParedeTeste {
+    /// Contorno no referencial da parede, sem repetir o primeiro ponto.
+    pub contorno: Vec<(f64, f64)>,
+    pub altura: f64,
+    /// Origem do placement, mm.
+    pub origem: (f64, f64),
+    /// Direção do X local no mundo, em graus.
+    pub graus: f64,
+    /// Placement com o Z local para baixo (a parede continua subindo no mundo).
+    pub invertida: bool,
+    pub uso: Uso,
+    /// Representação `Axis` (dois pontos no referencial da parede).
+    pub axis: Option<[(f64, f64); 2]>,
+    pub vaos: Vec<VaoTeste>,
+}
+
+impl ParedeTeste {
+    /// Parede de caixa `x0..x1` por `y0..y1`, com 2.700 mm de altura, na origem.
+    pub fn caixa(x0: f64, x1: f64, y0: f64, y1: f64) -> Self {
+        Self {
+            contorno: vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)],
+            altura: 2700.0,
+            origem: (0.0, 0.0),
+            graus: 0.0,
+            invertida: false,
+            uso: Uso::Nenhum,
+            axis: None,
+            vaos: Vec::new(),
+        }
+    }
+
+    pub fn com_uso(mut self, uso: Uso) -> Self {
+        self.uso = uso;
+        self
+    }
+
+    pub fn em(mut self, x: f64, y: f64, graus: f64) -> Self {
+        self.origem = (x, y);
+        self.graus = graus;
+        self
+    }
+
+    pub fn com_vao(mut self, vao: VaoTeste) -> Self {
+        self.vaos.push(vao);
+        self
+    }
+
+    /// A **mesma parede no mundo**, escrita com o placement um quarto de volta adiante: o X do
+    /// placement novo é o Y do antigo. É o oráculo dos testes: a parede com a espessura no X tem de
+    /// dar o mesmo que esta, que tem o comprimento no X.
+    pub fn com_um_quarto_de_volta(&self) -> Self {
+        // Com Z para cima, o Y local está a +90° do X no mundo; com Z para baixo, a -90°.
+        let giro = if self.invertida { -90.0 } else { 90.0 };
+        let r = |(x, y): (f64, f64)| (y, -x);
+        Self {
+            contorno: self.contorno.iter().copied().map(r).collect(),
+            graus: self.graus + giro,
+            axis: self.axis.map(|[a, b]| [r(a), r(b)]),
+            uso: match self.uso {
+                Uso::NaParede("AXIS1") => Uso::NaParede("AXIS2"),
+                Uso::NaParede("AXIS2") => Uso::NaParede("AXIS1"),
+                // Os outros não são usados com o oráculo.
+                outro => outro,
+            },
+            vaos: self
+                .vaos
+                .iter()
+                .map(|v| VaoTeste {
+                    centro: r(v.centro),
+                    medidas: (v.medidas.1, v.medidas.0),
+                    // O X da porta continua no mesmo lugar no mundo: -90° no referencial novo.
+                    folha: match v.folha {
+                        Folha::Porta(op, g) => Folha::Porta(op, g - 90.0),
+                        outra => outra,
+                    },
+                    ..*v
+                })
+                .collect(),
+            ..self.clone()
+        }
+    }
+
+    /// Cantos do contorno no mundo, em mm.
+    pub fn cantos_no_mundo(&self) -> Vec<[f64; 2]> {
+        let (s, c) = self.graus.to_radians().sin_cos();
+        // Com o Z local para baixo, o Y local é o X do mundo girado -90°.
+        let y = if self.invertida { (s, -c) } else { (-s, c) };
+        self.contorno
+            .iter()
+            .map(|(a, b)| {
+                [
+                    self.origem.0 + a * c + b * y.0,
+                    self.origem.1 + a * s + b * y.1,
+                ]
+            })
+            .collect()
+    }
+}
+
+/// GlobalId da parede `i` (a partir de zero) do arquivo.
+pub fn guid_da_parede(i: usize) -> String {
+    format!("1ParedeEixo{i:011}")
+}
+
+/// Um IFC4 (mm) com um pavimento no zero e as paredes dadas.
+pub fn ifc_de_paredes(paredes: &[ParedeTeste]) -> Vec<u8> {
+    let mut d = String::from(
+        "#1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'p',$,$,$,$,(#3),#2);\n\
+#2=IFCUNITASSIGNMENT((#4));\n#4=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n\
+#3=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#5,$);\n\
+#5=IFCAXIS2PLACEMENT3D(#6,$,$);\n#6=IFCCARTESIANPOINT((0.,0.,0.));\n\
+#7=IFCDIRECTION((0.,0.,1.));\n#8=IFCDIRECTION((0.,0.,-1.));\n#9=IFCLOCALPLACEMENT($,#5);\n\
+#10=IFCBUILDINGSTOREY('1xS3BCk291UvhgP2dvNMKI',$,'Terreo',$,$,#9,$,$,.ELEMENT.,0.);\n",
+    );
+    let mut nas_paredes = Vec::new();
+    for (i, p) in paredes.iter().enumerate() {
+        let b = 1000 * (i + 1);
+        nas_paredes.push(format!("#{b}"));
+        let (s, c) = p.graus.to_radians().sin_cos();
+        // Placement e sentido da extrusão: com o Z local para baixo, a parede sobe em -Z.
+        let (z, sobe, sinal) = if p.invertida {
+            ("#8", "#8", -1.0)
+        } else {
+            ("$", "#7", 1.0)
+        };
+        write!(
+            d,
+            "#{}=IFCCARTESIANPOINT(({:.9},{:.9},0.));\n#{}=IFCDIRECTION(({c:.15},{s:.15},0.));\n\
+#{}=IFCAXIS2PLACEMENT3D(#{},{z},#{});\n#{}=IFCLOCALPLACEMENT(#9,#{});\n",
+            b + 1,
+            p.origem.0,
+            p.origem.1,
+            b + 2,
+            b + 3,
+            b + 1,
+            b + 2,
+            b + 4,
+            b + 3
+        )
+        .expect("texto");
+        let mut pontos = Vec::new();
+        for (k, (x, y)) in p.contorno.iter().enumerate() {
+            writeln!(d, "#{}=IFCCARTESIANPOINT(({x:.9},{y:.9}));", b + 10 + k).expect("texto");
+            pontos.push(format!("#{}", b + 10 + k));
+        }
+        pontos.push(pontos[0].clone());
+        write!(
+            d,
+            "#{}=IFCPOLYLINE(({}));\n#{}=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#{});\n\
+#{}=IFCEXTRUDEDAREASOLID(#{},#5,{sobe},{:.9});\n#{}=IFCSHAPEREPRESENTATION(#3,'Body','SweptSolid',(#{}));\n",
+            b + 5,
+            pontos.join(","),
+            b + 6,
+            b + 5,
+            b + 7,
+            b + 6,
+            p.altura,
+            b + 8,
+            b + 7
+        )
+        .expect("texto");
+        let mut representacoes = format!("#{}", b + 8);
+        if let Some([a, f]) = p.axis {
+            write!(
+                d,
+                "#{}=IFCCARTESIANPOINT(({:.9},{:.9}));\n#{}=IFCCARTESIANPOINT(({:.9},{:.9}));\n\
+#{}=IFCPOLYLINE((#{},#{}));\n#{}=IFCSHAPEREPRESENTATION(#3,'Axis','Curve2D',(#{}));\n",
+                b + 40,
+                a.0,
+                a.1,
+                b + 41,
+                f.0,
+                f.1,
+                b + 42,
+                b + 40,
+                b + 41,
+                b + 43,
+                b + 42
+            )
+            .expect("texto");
+            representacoes = format!("#{},{representacoes}", b + 43);
+        }
+        write!(
+            d,
+            "#{}=IFCPRODUCTDEFINITIONSHAPE($,$,({representacoes}));\n\
+#{b}=IFCWALL('{}',$,'Parede {i}',$,$,#{},#{},$,.STANDARD.);\n",
+            b + 9,
+            guid_da_parede(i),
+            b + 4,
+            b + 9
+        )
+        .expect("texto");
+        material(&mut d, b, i, p.uso);
+        for (k, v) in p.vaos.iter().enumerate() {
+            vao(&mut d, b, i, k, v, sobe, sinal);
+        }
+    }
+    format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');\n\
+FILE_NAME('eixo.ifc','2026-01-01T00:00:00',(''),(''),'','Teste','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n\
+{d}#11=IFCRELCONTAINEDINSPATIALSTRUCTURE('1OnF7j$Fj2cP4Xy3mK4kIj',$,$,$,({}),#10);\n\
+ENDSEC;\nEND-ISO-10303-21;\n",
+        nas_paredes.join(",")
+    )
+    .into_bytes()
+}
+
+/// O material da parede `i` (registros a partir de `b + 50`).
+fn material(d: &mut String, b: usize, i: usize, uso: Uso) {
+    let m = b + 50;
+    let tipo = m + 10;
+    // (alvo, material associado a ele), na ordem do arquivo.
+    let na_parede = |e| (b, Some(e));
+    let no_tipo = |e| (tipo, Some(e));
+    let mut so_material = false;
+    let associacoes: Vec<(usize, Option<&str>)> = match uso {
+        Uso::Nenhum => return,
+        Uso::NaParede(e) => vec![na_parede(e)],
+        Uso::NoTipo(e) => vec![no_tipo(e)],
+        Uso::NoTipoComMaterialNaParede(e) => {
+            so_material = true;
+            vec![no_tipo(e)]
+        }
+        Uso::NaParedeENoTipo(p, t) => vec![no_tipo(t), na_parede(p)],
+        Uso::SoAsCamadas => vec![(b, None)],
+    };
+    write!(
+        d,
+        "#{m}=IFCMATERIAL('Tijolo',$,$);\n#{}=IFCMATERIALLAYER(#{m},200.,$,$,$,$,$);\n\
+#{}=IFCMATERIALLAYERSET((#{}),'Camadas',$);\n",
+        m + 1,
+        m + 2,
+        m + 1
+    )
+    .expect("texto");
+    if so_material {
+        writeln!(
+            d,
+            "#{}=IFCRELASSOCIATESMATERIAL('1MatProprio{i:011}',$,$,$,(#{b}),#{m});",
+            m + 3
+        )
+        .expect("texto");
+    }
+    for (k, (alvo, direcao)) in associacoes.iter().enumerate() {
+        let relacionado = match direcao {
+            Some(e) => {
+                writeln!(
+                    d,
+                    "#{}=IFCMATERIALLAYERSETUSAGE(#{},.{e}.,.POSITIVE.,0.,$);",
+                    m + 4 + 2 * k,
+                    m + 2
+                )
+                .expect("texto");
+                m + 4 + 2 * k
+            }
+            None => m + 2,
+        };
+        writeln!(
+            d,
+            "#{}=IFCRELASSOCIATESMATERIAL('{k}MatDaParede{i:010}',$,$,$,(#{alvo}),#{relacionado});",
+            m + 5 + 2 * k
+        )
+        .expect("texto");
+    }
+    if associacoes.iter().any(|(alvo, _)| *alvo == tipo) {
+        write!(
+            d,
+            "#{tipo}=IFCWALLTYPE('1TipoParede{i:011}',$,'Tipo',$,$,$,$,$,$,.STANDARD.);\n\
+#{}=IFCRELDEFINESBYTYPE('1RelDoTipo_{i:011}',$,$,$,(#{b}),#{tipo});\n",
+            tipo + 1
+        )
+        .expect("texto");
+    }
+}
+
+/// O vão `k` da parede `i` (registros a partir de `b + 100 + 30 k`).
+fn vao(d: &mut String, b: usize, i: usize, k: usize, v: &VaoTeste, sobe: &str, sinal: f64) {
+    let o = b + 100 + 30 * k;
+    let n = i * 100 + k;
+    let (mx, my) = (v.medidas.0 / 2.0, v.medidas.1 / 2.0);
+    write!(
+        d,
+        "#{}=IFCCARTESIANPOINT(({:.9},{:.9},{:.9}));\n#{}=IFCAXIS2PLACEMENT3D(#{},$,$);\n\
+#{}=IFCLOCALPLACEMENT(#{},#{});\n",
+        o + 1,
+        v.centro.0,
+        v.centro.1,
+        sinal * v.z,
+        o + 2,
+        o + 1,
+        o + 3,
+        b + 4,
+        o + 2
+    )
+    .expect("texto");
+    for (j, (x, y)) in [(-mx, -my), (mx, -my), (mx, my), (-mx, my)]
+        .into_iter()
+        .enumerate()
+    {
+        writeln!(d, "#{}=IFCCARTESIANPOINT(({x:.9},{y:.9}));", o + 4 + j).expect("texto");
+    }
+    write!(
+        d,
+        "#{}=IFCPOLYLINE((#{},#{},#{},#{},#{}));\n#{}=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#{});\n\
+#{}=IFCEXTRUDEDAREASOLID(#{},#5,{sobe},{:.9});\n#{}=IFCSHAPEREPRESENTATION(#3,'Body','SweptSolid',(#{}));\n\
+#{}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{}));\n\
+#{o}=IFCOPENINGELEMENT('1VaoDoEixo_{n:011}',$,'Vao',$,$,#{},#{},$,.OPENING.);\n\
+#{}=IFCRELVOIDSELEMENT('1RelDoVao__{n:011}',$,$,$,#{b},#{o});\n",
+        o + 8,
+        o + 4,
+        o + 5,
+        o + 6,
+        o + 7,
+        o + 4,
+        o + 9,
+        o + 8,
+        o + 10,
+        o + 9,
+        v.altura,
+        o + 11,
+        o + 10,
+        o + 12,
+        o + 11,
+        o + 3,
+        o + 12,
+        o + 13
+    )
+    .expect("texto");
+    let folha = match v.folha {
+        Folha::Nenhuma => return,
+        Folha::Janela => format!(
+            "#{}=IFCWINDOW('1Janela____{n:011}',$,'Janela',$,$,#{},$,$,{:.1},{:.1},.WINDOW.,$,$);\n",
+            o + 14,
+            o + 3,
+            v.altura,
+            v.medidas.0.max(v.medidas.1)
+        ),
+        Folha::Porta(operacao, graus) => {
+            let (s, c) = graus.to_radians().sin_cos();
+            format!(
+                "#{}=IFCDIRECTION(({c:.15},{s:.15},0.));\n#{}=IFCAXIS2PLACEMENT3D(#6,$,#{});\n\
+#{}=IFCLOCALPLACEMENT(#{},#{});\n\
+#{}=IFCDOOR('1Porta_____{n:011}',$,'Porta',$,$,#{},$,$,{:.1},{:.1},.DOOR.,.{operacao}.,$);\n",
+                o + 15,
+                o + 16,
+                o + 15,
+                o + 17,
+                o + 3,
+                o + 16,
+                o + 14,
+                o + 17,
+                v.altura,
+                v.medidas.0.max(v.medidas.1)
+            )
+        }
+    };
+    d.push_str(&folha);
+    writeln!(
+        d,
+        "#{}=IFCRELFILLSELEMENT('1RelDaFolha{n:011}',$,$,$,#{o},#{});",
+        o + 18,
+        o + 14
+    )
+    .expect("texto");
+}

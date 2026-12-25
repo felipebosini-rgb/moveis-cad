@@ -395,6 +395,9 @@ impl ModeloLivre {
     /// rascunho; com `prazo`, o prazo vale para o núcleo (o do modelo e o da thread). Se `f` falhar, entrar em pânico,
     /// passar do prazo ou o resultado não passar em `verificar`, o modelo fica como estava e o erro diz o motivo.
     ///
+    /// Ao fim, tira os grupos do usuário que esta operação deixou vazios (`grupos::limpar_grupos_vazios`): um grupo
+    /// recém-criado, ainda vazio, não some no meio de uma cópia.
+    ///
     /// Para confirmar uma ação, não para cada quadro de um arraste (ver a documentação do módulo).
     ///
     /// O Puxar passa por aqui, e não por `operar_mantendo_solido`: a conferência própria dele (em `puxar.rs`, passo 6 do
@@ -446,6 +449,8 @@ impl ModeloLivre {
             if !manter_solido {
                 limpar_modelo(&mut rascunho);
             }
+            // os grupos que a operação deixou vazios saem depois da limpeza, nos dois caminhos
+            crate::grupos::limpar_grupos_vazios(antes, &mut rascunho);
             Ok(valor)
         }));
         let valor = match feito {

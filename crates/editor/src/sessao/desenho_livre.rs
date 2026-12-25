@@ -1092,7 +1092,7 @@ fn normal_da_face_do_segundo_ponto(
             let vertices = match alvo_do_desenho(alvo)? {
                 AlvoRef::Vertice(v) => vec![v],
                 AlvoRef::Aresta(a) => pecas.alvos.aresta(a)?.vertices.to_vec(),
-                AlvoRef::Face(_) | AlvoRef::Instancia(_) => return None,
+                AlvoRef::Face(_) | AlvoRef::Instancia(_) | AlvoRef::Grupo(_) => return None,
             };
             vertices
                 .into_iter()

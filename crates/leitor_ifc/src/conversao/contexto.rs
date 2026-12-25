@@ -53,11 +53,21 @@ pub(super) struct Relacoes {
     pub cobre: HashMap<u32, Vec<u32>>,
     /// Elemento → entidade do material associado.
     pub material: HashMap<u32, u32>,
+    /// Elemento (ou tipo) → eixo da espessura, do `IfcMaterialLayerSetUsage` associado a ele. Só é
+    /// lido com `OpcoesDoRevit::eixo_pela_espessura`; senão, fica vazio.
+    pub eixo_da_espessura: HashMap<u32, EixoLocal>,
     /// Elemento → entidade de tipo associada (`IfcRelDefinesByType`).
     pub tipo_do_elemento: HashMap<u32, u32>,
     /// Vãos citados por mais de uma parede (`IfcRelVoidsElement` deveria ser 1:1). Vão assim não é
     /// de nenhuma parede só: vai para referência (ver `ler_aberturas`).
     pub vaos_citados_por_mais_de_uma_parede: HashSet<u32>,
+}
+
+/// Eixo horizontal do placement de um elemento.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EixoLocal {
+    X,
+    Y,
 }
 
 /// Valor de uma propriedade (de um conjunto `IfcPropertySet`).
@@ -480,8 +490,12 @@ impl<'a> Contexto<'a> {
             if let Some(e) = self.decodificar(id)
                 && let Some(material) = e.get_ref(5)
             {
+                let eixo = self.eixo_do_uso_das_camadas(material);
                 for obj in e.get_refs(4).unwrap_or_default() {
                     rel.material.entry(obj).or_insert(material);
+                    if let Some(eixo) = eixo {
+                        rel.eixo_da_espessura.entry(obj).or_insert(eixo);
+                    }
                 }
             }
         }
@@ -497,6 +511,23 @@ impl<'a> Contexto<'a> {
         }
         self.relacoes = rel;
         self.ler_propriedades()
+    }
+
+    /// O eixo da espessura que um `IfcMaterialLayerSetUsage` declara (`LayerSetDirection`: `AXIS1` é o
+    /// X do placement do elemento, `AXIS2` é o Y). `None` se o material não é um uso, se a direção é
+    /// outra (`AXIS3` é a de laje) ou se a opção está desligada.
+    fn eixo_do_uso_das_camadas(&self, material: u32) -> Option<EixoLocal> {
+        if !self.opcoes.revit.eixo_pela_espessura
+            || self.tipo_de(material).as_deref() != Some("IFCMATERIALLAYERSETUSAGE")
+        {
+            return None;
+        }
+        let uso = self.decodificar(material)?;
+        match uso.get(1)?.as_enum()?.to_ascii_uppercase().as_str() {
+            "AXIS1" => Some(EixoLocal::X),
+            "AXIS2" => Some(EixoLocal::Y),
+            _ => None,
+        }
     }
 
     /// Indexa os conjuntos de propriedades ligados aos elementos (`IfcRelDefinesByProperties`) por

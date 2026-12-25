@@ -574,6 +574,7 @@ fn esperado_para(alvo: AlvoRef) -> editor::inferencia::TipoCaptura {
         AlvoRef::Vertice(_) => TipoCaptura::Ponta,
         AlvoRef::Aresta(_) => TipoCaptura::Aresta,
         AlvoRef::Face(_) | AlvoRef::Instancia(_) => TipoCaptura::Face,
+        AlvoRef::Grupo(_) => unreachable!("a tela ainda não escolhe grupo"),
     }
 }
 

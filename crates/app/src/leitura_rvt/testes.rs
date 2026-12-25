@@ -4,7 +4,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio, exit};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -14,10 +14,13 @@ use std::time::{Duration, Instant};
 
 use leitor_rvt::{Leitura, Opcoes, Relatorio};
 
-use super::filho::{self, PASSOU_DO_PRAZO, PEDIDO_INVALIDO, PROGRAMA_SUMIU, RESPONDEU};
-use super::fundo::{EmCurso, Evento};
+use super::filho::{
+    self, NAO_PREPAROU, PASSOU_DO_PRAZO, PEDIDO_INVALIDO, PROGRAMA_SUMIU, RELATORIO_GRANDE,
+    RESPONDEU,
+};
+use super::fundo::{ESPERA_AO_FECHAR, EmCurso, Evento};
 use super::mensagem::{self, Pedido};
-use super::pai::{Ajustes, Falha, TETO_DE_MEMORIA, ler_com};
+use super::pai::{Ajustes, Detalhe, Falha, TETO_DE_MEMORIA, ler_com, ler_resposta};
 use super::pasta::{self, PEDIDO, PastaDaLeitura, RESPOSTA};
 
 /// O papel do processo chamado pelo teste.
@@ -31,6 +34,13 @@ const VAR_VIVO: &str = "AXIORDOS_TESTE_VIVO_RVT";
 const LOGO: Duration = Duration::from_secs(2);
 /// Quanto se espera por algo que tem que acontecer.
 const NO_MAXIMO: Duration = Duration::from_secs(60);
+/// Quanto vive um filho que ninguém encerra. Menos que [`NO_MAXIMO`]: se uma proteção quebrar, o teste falha
+/// com mensagem em vez de travar.
+const VIDA_DO_FILHO: Duration = Duration::from_secs(30);
+/// A saída do filho que ninguém encerrou.
+const NINGUEM_ENCERROU: i32 = 99;
+/// A saída do filho que encheu a memória e não disse nada.
+const ENCHEU_CALADO: i32 = 77;
 
 /// Pasta temporária do teste, apagada no fim.
 pub struct PastaDeTeste(pub PathBuf);
@@ -157,6 +167,20 @@ impl Drop for Processo {
     }
 }
 
+/// Um código de erro do sistema como outro qualquer, para ver se ele chega ao pai.
+const ERRO_INVENTADO: i32 = 1234;
+
+/// Uma leitura cujo relatório não cabe na resposta.
+fn relatorio_grande_demais() -> Leitura {
+    Leitura {
+        ifc: Vec::new(),
+        relatorio: Relatorio {
+            avisos: vec!["x".repeat(mensagem::RELATORIO_MAXIMO as usize)],
+            ..Relatorio::default()
+        },
+    }
+}
+
 /// Uma resposta bem formada.
 fn resposta_certa() -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -173,8 +197,30 @@ fn desgovernado(destino: &mut impl Write) -> ! {
     for _ in 0..1024 {
         destino.write_all(&[b'x'; 64 * 1024]).unwrap();
     }
+    viver_demais()
+}
+
+/// Fica até ser morto. Se ninguém matar, sai com um código que nenhum teste aceita.
+fn viver_demais() -> ! {
+    sleep(VIDA_DO_FILHO);
+    eprintln!("ninguém encerrou este processo em {VIDA_DO_FILHO:?}");
+    exit(NINGUEM_ENCERROU);
+}
+
+/// O arquivo que o papel `surdo` cria ao receber o sinal de começar.
+fn comecou(vivo: &Path) -> PathBuf {
+    vivo.with_extension("comecou")
+}
+
+/// O código de saída, com limite de tempo.
+fn codigo_de_saida(processo: &mut Processo) -> Option<i32> {
+    let inicio = Instant::now();
     loop {
-        sleep(NO_MAXIMO);
+        if let Some(saida) = processo.0.try_wait().unwrap() {
+            return saida.code();
+        }
+        assert!(inicio.elapsed() < NO_MAXIMO, "o processo não saiu");
+        sleep(Duration::from_millis(5));
     }
 }
 
@@ -188,12 +234,16 @@ fn papel_do_filho() {
     let pasta = PathBuf::from(std::env::var_os(VAR_PASTA).expect("a pasta do filho"));
     let vivo = PathBuf::from(std::env::var_os(VAR_VIVO).expect("o arquivo de vida"));
 
-    if papel == "programa" {
+    if let Some(papel_do_filho) = match papel.as_str() {
+        "programa" => Some("lento"),
+        "programa_de_filho_surdo" => Some("surdo"),
+        _ => None,
+    } {
         // O programa inteiro, para o teste que o derruba no meio de uma leitura.
         let (_seguir, cancelar) = mpsc::channel();
         let ajustes = Ajustes {
             base: Some(pasta),
-            comando: Box::new(move |pasta| Ok(chamar_papel("lento", pasta, &vivo))),
+            comando: Box::new(move |pasta| Ok(chamar_papel(papel_do_filho, pasta, &vivo))),
             ..Ajustes::default()
         };
         let _ = ler_com(&amostra(), &cancelar, &ajustes);
@@ -236,16 +286,53 @@ fn papel_do_filho() {
             }
             exit(RESPONDEU);
         }
-        "mudo" => sleep(Duration::from_secs(600)),
+        // Chega ao teto sem que a biblioteca padrão derrube o processo com o texto dela.
+        "enche_calado" => {
+            assert!(filho::esperar_o_comeco());
+            const PEDACO: usize = 1024 * 1024;
+            let mut tudo: Vec<Vec<u8>> = Vec::with_capacity(1024);
+            // Sem o teto, para em 1 GB reservado e nunca usado.
+            while tudo.len() < 1024 {
+                let mut pedaco = Vec::new();
+                if pedaco.try_reserve_exact(PEDACO).is_err() {
+                    break;
+                }
+                tudo.push(std::hint::black_box(pedaco));
+            }
+            exit(ENCHEU_CALADO);
+        }
+        "sai_calado" => {
+            assert!(filho::esperar_o_comeco());
+            exit(ENCHEU_CALADO);
+        }
+        "nao_grava" => {
+            // Já existe uma resposta, e o filho nunca escreve por cima.
+            gravar(b"outra");
+            exit(filho::atender(&pasta));
+        }
+        "sem_vigias" => exit(filho::atender_com(&pasta, |_| {
+            Err(io::Error::from_raw_os_error(ERRO_INVENTADO))
+        })),
+        "relatorio_grande" => {
+            assert!(filho::esperar_o_comeco());
+            exit(filho::responder(&pasta, &Ok(relatorio_grande_demais())));
+        }
+        "mudo" => viver_demais(),
+        // Não olha a entrada: só o sistema, pelo grupo do Windows, o encerra junto com o programa.
+        "surdo" => {
+            assert!(filho::esperar_o_comeco());
+            File::create(comecou(&vivo)).unwrap();
+            viver_demais();
+        }
         "lento" => {
             assert!(filho::esperar_o_comeco());
-            filho::vigiar(Duration::from_secs(600)).unwrap();
-            sleep(Duration::from_secs(600));
+            filho::vigiar(NO_MAXIMO).unwrap();
+            viver_demais();
         }
         "prazo_curto" => {
             assert!(filho::esperar_o_comeco());
             filho::vigiar(Duration::from_millis(100)).unwrap();
-            sleep(Duration::from_secs(600));
+            viver_demais();
         }
         "cortado" => {
             let certa = resposta_certa();
@@ -358,7 +445,13 @@ fn caminho_que_nao_e_unicode_e_caminho_estendido() {
 
 #[test]
 fn filho_que_cai_no_meio() {
-    assert_eq!(Cena::nova().ler("cai").unwrap_err(), Falha::Parou);
+    let falha = Cena::nova().ler("cai").unwrap_err();
+    assert!(matches!(falha, Falha::Parou(_)), "{falha:?}");
+    // O que derrubou o filho fica guardado: no Unix, o sinal de `abort`.
+    let detalhe = falha.detalhe_tecnico().unwrap();
+    assert!(detalhe.codigo.is_some(), "{detalhe}");
+    #[cfg(unix)]
+    assert_eq!(detalhe.to_string(), "sinal que derrubou o processo: 6");
 }
 
 #[test]
@@ -387,6 +480,168 @@ fn o_teto_do_windows_derruba_so_o_filho() {
     );
 }
 
+/// O filho chega ao teto e sai sem dizer nada: quem descobre a falta de memória é a medida do grupo.
+#[cfg(windows)]
+#[test]
+fn quem_encosta_no_teto_e_sai_calado_ficou_sem_memoria() {
+    for (papel, faltou) in [("enche_calado", true), ("sai_calado", false)] {
+        let cena = Cena::nova();
+        let ajustes = Ajustes {
+            teto: 256 * 1024 * 1024,
+            ..cena.ajustes(papel)
+        };
+        let falha = cena.ler_com(&amostra(), &ajustes).unwrap_err();
+        assert_eq!(falha == Falha::FaltouMemoria, faltou, "{papel}: {falha:?}");
+    }
+}
+
+/// O filho não olha a entrada padrão, então só o `KILL_ON_JOB_CLOSE` o encerra quando o programa some.
+#[cfg(windows)]
+#[test]
+fn o_windows_encerra_o_filho_junto_com_o_programa() {
+    let cena = Cena::nova();
+    let programa = Processo(
+        chamar_papel("programa_de_filho_surdo", &cena.base.0, &cena.vivo())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    // O sinal de começar só vem com o filho já no grupo.
+    esperar_ate("o filho começou", || comecou(&cena.vivo()).exists());
+    assert!(esta_vivo(&cena.vivo()));
+    drop(programa);
+    let inicio = Instant::now();
+    while esta_vivo(&cena.vivo()) {
+        assert!(
+            inicio.elapsed() < LOGO,
+            "o filho continuou vivo sem o programa"
+        );
+        sleep(Duration::from_millis(5));
+    }
+}
+
+/// Sem o teto a leitura não começa: ao falhar em criar, o filho nem é chamado; ao falhar em aplicar, ele é morto
+/// sem ter recebido o sinal. O papel `surdo` avisa se o recebeu.
+#[test]
+fn sem_o_teto_a_leitura_nao_comeca() {
+    let erro = || io::Error::from_raw_os_error(ERRO_INVENTADO);
+
+    let cena = Cena::nova();
+    let ajustes = Ajustes {
+        criar_teto: Box::new(move |_| Err(erro())),
+        ..cena.ajustes("surdo")
+    };
+    assert_eq!(
+        cena.ler_com(&amostra(), &ajustes).unwrap_err(),
+        Falha::SemProtecao(Detalhe::novo(
+            "criar o teto de memória",
+            Some(ERRO_INVENTADO)
+        ))
+    );
+    assert!(!cena.vivo().exists(), "o filho foi chamado sem o teto");
+
+    let cena = Cena::nova();
+    let vivo = cena.vivo();
+    let ajustes = Ajustes {
+        aplicar_teto: Box::new(move |_, _| {
+            esperar_ate("o filho nasceu", || esta_vivo(&vivo));
+            // Tempo de sobra para ele reagir a um sinal mandado cedo demais.
+            sleep(Duration::from_millis(500));
+            Err(erro())
+        }),
+        ..cena.ajustes("surdo")
+    };
+    assert_eq!(
+        cena.ler_com(&amostra(), &ajustes).unwrap_err(),
+        Falha::SemProtecao(Detalhe::novo(
+            "aplicar o teto de memória",
+            Some(ERRO_INVENTADO)
+        ))
+    );
+    assert!(cena.vivo().exists());
+    assert!(
+        !comecou(&cena.vivo()).exists(),
+        "o filho recebeu o sinal sem o teto"
+    );
+}
+
+/// Cada saída do filho tem a sua falha, com o código do sistema que ele relatou.
+#[test]
+fn o_pai_distingue_por_que_o_filho_saiu() {
+    let ja_existe = {
+        let pasta = PastaDeTeste::nova();
+        let arquivo = pasta.0.join("a");
+        File::create_new(&arquivo).unwrap();
+        File::create_new(&arquivo).unwrap_err().raw_os_error()
+    };
+    assert!(ja_existe.is_some());
+    let prazo_do_filho = Duration::from_secs(45);
+    for (papel, esperada) in [
+        (
+            "nao_grava",
+            Falha::NaoGravou(Detalhe::novo("gravar a resposta", ja_existe)),
+        ),
+        (
+            "sem_vigias",
+            Falha::NaoComecou(Detalhe::novo(
+                "ligar as vigias do processo",
+                Some(ERRO_INVENTADO),
+            )),
+        ),
+        ("relatorio_grande", Falha::RelatorioGrande),
+        ("prazo_curto", Falha::TempoEsgotado(prazo_do_filho)),
+    ] {
+        let cena = Cena::nova();
+        let ajustes = Ajustes {
+            prazo_do_filho,
+            ..cena.ajustes(papel)
+        };
+        assert_eq!(
+            cena.ler_com(&amostra(), &ajustes).unwrap_err(),
+            esperada,
+            "{papel}"
+        );
+    }
+}
+
+#[test]
+fn relatorio_grande_demais_nao_deixa_resposta() {
+    let base = PastaDeTeste::nova();
+    let pasta = PastaDaLeitura::criar(&base.0).unwrap();
+    let codigo = filho::responder(pasta.caminho(), &Ok(relatorio_grande_demais()));
+    assert_eq!(codigo, RELATORIO_GRANDE);
+    assert_eq!(fs::metadata(pasta.arquivo(RESPOSTA)).unwrap().len(), 0);
+    let codigos = [
+        RESPONDEU,
+        PEDIDO_INVALIDO,
+        filho::NAO_GRAVOU,
+        PASSOU_DO_PRAZO,
+        PROGRAMA_SUMIU,
+        NAO_PREPAROU,
+        RELATORIO_GRANDE,
+    ];
+    for (i, codigo) in codigos.iter().enumerate() {
+        assert!(!codigos[..i].contains(codigo), "código {codigo} repetido");
+    }
+}
+
+#[test]
+fn o_codigo_relatado_e_o_ultimo_que_se_le() {
+    for (erros, codigo) in [
+        ("", None),
+        ("thread 'main' panicked", None),
+        ("axiordos-erro-do-sistema=28\n", Some(28)),
+        (
+            "aviso\r\naxiordos-erro-do-sistema=1\r\naxiordos-erro-do-sistema=112\r\n",
+            Some(112),
+        ),
+        ("axiordos-erro-do-sistema=muito\n", None),
+    ] {
+        assert_eq!(filho::codigo_relatado(erros), codigo, "{erros:?}");
+    }
+}
+
 #[test]
 fn filho_que_nunca_responde_e_morto_no_prazo() {
     let cena = Cena::nova();
@@ -405,10 +660,16 @@ fn filho_que_nunca_responde_e_morto_no_prazo() {
 #[test]
 fn resposta_defeituosa_nunca_vira_projeto() {
     for papel in ["cortado", "a_mais", "trocado", "vazio"] {
+        let falha = Cena::nova().ler(papel).unwrap_err();
+        assert!(
+            matches!(falha, Falha::RespostaIlegivel(_)),
+            "{papel}: {falha:?}"
+        );
+        // Só a que nem existe tem erro do sistema.
         assert_eq!(
-            Cena::nova().ler(papel).unwrap_err(),
-            Falha::RespostaIlegivel,
-            "{papel}"
+            falha.detalhe_tecnico().unwrap().codigo.is_some(),
+            papel == "vazio",
+            "{papel}: {falha:?}"
         );
     }
 }
@@ -423,7 +684,7 @@ fn filho_que_escreve_demais_e_morto_antes_do_prazo() {
         };
         assert_eq!(
             cena.ler_com(&amostra(), &ajustes).unwrap_err(),
-            Falha::RespostaIlegivel,
+            Falha::RespostaIlegivel(Detalhe::novo("o processo escreveu demais", None)),
             "{papel}"
         );
     }
@@ -504,6 +765,94 @@ fn em_segundo_plano_o_resultado_chega_e_soltar_cancela() {
     cena.conferir_que_nada_sobrou();
 }
 
+/// Uma thread presa numa chamada do sistema: aqui, antes de chamar o filho, até o canal ser solto.
+fn ajustes_que_prendem(cena: &Cena, prazo: Duration) -> (Ajustes, Sender<()>) {
+    let (soltar, preso) = mpsc::channel::<()>();
+    let ajustes = Ajustes {
+        prazo,
+        folga_da_tela: Duration::from_millis(300),
+        comando: Box::new(move |_| {
+            let _ = preso.recv_timeout(NO_MAXIMO);
+            Err(io::Error::other("solta"))
+        }),
+        ..cena.ajustes("mudo")
+    };
+    (ajustes, soltar)
+}
+
+#[test]
+fn passado_o_prazo_a_tela_segue_mesmo_com_a_thread_presa() {
+    let cena = Cena::nova();
+    let prazo = Duration::from_millis(500);
+    let (ajustes, soltar) = ajustes_que_prendem(&cena, prazo);
+    let no_minimo = prazo + ajustes.folga_da_tela;
+    let inicio = Instant::now();
+    let leitura = EmCurso::iniciar_com(amostra(), ajustes).unwrap();
+    let falha = loop {
+        match leitura.passo() {
+            Evento::Fim(resultado) => break resultado.unwrap_err(),
+            Evento::Progresso(_) => sleep(Duration::from_millis(5)),
+        }
+        assert!(
+            inicio.elapsed() < no_minimo + LOGO,
+            "a tela ficou presa com a thread"
+        );
+    };
+    assert_eq!(falha, Falha::TempoEsgotado(prazo));
+    // A folga deixa a thread que não está presa acabar por si.
+    assert!(inicio.elapsed() >= no_minimo);
+    drop(leitura);
+    drop(soltar);
+    esperar_ate("a pasta sumiu", || cena.base.vazia());
+}
+
+/// O prazo também vale depois de o filho acabar, enquanto o programa lê a resposta.
+#[test]
+fn o_prazo_cobre_a_leitura_da_resposta() {
+    let cena = Cena::nova();
+    let pasta = PastaDaLeitura::criar(&cena.base.0).unwrap();
+    fs::write(pasta.arquivo(RESPOSTA), resposta_certa()).unwrap();
+    let prazo = Duration::from_millis(50);
+    let ajustes = Ajustes {
+        prazo,
+        ..cena.ajustes("certo")
+    };
+    let inicio = Instant::now();
+    sleep(prazo);
+    assert_eq!(
+        ler_resposta(&pasta, &cena.cancelar, &ajustes, inicio).unwrap_err(),
+        Falha::TempoEsgotado(prazo)
+    );
+    let ajustes = cena.ajustes("certo");
+    assert!(ler_resposta(&pasta, &cena.cancelar, &ajustes, inicio).is_ok());
+}
+
+/// Ao fechar o programa no meio de uma leitura: nada sobra, e a saída não espera por uma thread presa.
+#[test]
+fn encerrar_limpa_tudo_e_tem_limite() {
+    let cena = Cena::nova();
+    let leitura = EmCurso::iniciar_com(amostra(), cena.ajustes("mudo")).unwrap();
+    esperar_ate("o filho começou", || esta_vivo(&cena.vivo()));
+    assert!(leitura.encerrar_em(LOGO), "não encerrou a tempo");
+    // Sem esperar mais nada: quando `encerrar` volta, já está limpo.
+    cena.conferir_que_nada_sobrou();
+
+    let cena = Cena::nova();
+    let (ajustes, soltar) = ajustes_que_prendem(&cena, NO_MAXIMO);
+    let leitura = EmCurso::iniciar_com(amostra(), ajustes).unwrap();
+    esperar_ate("a leitura começou", || !cena.base.vazia());
+    let inicio = Instant::now();
+    assert!(!leitura.encerrar());
+    let tempo = inicio.elapsed();
+    assert!(
+        tempo >= ESPERA_AO_FECHAR && tempo < ESPERA_AO_FECHAR + LOGO,
+        "{tempo:?}"
+    );
+    assert_eq!(ESPERA_AO_FECHAR, Duration::from_secs(1));
+    drop(soltar);
+    esperar_ate("a pasta sumiu", || cena.base.vazia());
+}
+
 /// O programa é derrubado no meio de uma leitura: o filho se encerra, a pasta dele era intocável enquanto ele
 /// vivia, e a próxima abertura a limpa.
 #[test]
@@ -547,9 +896,9 @@ fn o_filho_se_encerra_sozinho() {
         entrada.write_all(&[filho::COMECE]).unwrap();
         if codigo == PROGRAMA_SUMIU {
             drop(entrada);
-            assert_eq!(processo.0.wait().unwrap().code(), Some(codigo));
+            assert_eq!(codigo_de_saida(&mut processo), Some(codigo));
         } else {
-            assert_eq!(processo.0.wait().unwrap().code(), Some(codigo));
+            assert_eq!(codigo_de_saida(&mut processo), Some(codigo));
             drop(entrada);
         }
     }
@@ -576,7 +925,7 @@ fn o_filho_nao_le_antes_do_sinal() {
     sleep(Duration::from_millis(500));
     assert!(!leitura.arquivo(RESPOSTA).exists());
     drop(processo.0.stdin.take());
-    assert_eq!(processo.0.wait().unwrap().code(), Some(PEDIDO_INVALIDO));
+    assert_eq!(codigo_de_saida(&mut processo), Some(PEDIDO_INVALIDO));
     assert!(!leitura.arquivo(RESPOSTA).exists());
 }
 
@@ -629,30 +978,39 @@ fn sem_pasta_do_usuario_ou_sem_processo_a_leitura_nao_comeca() {
         comando: Box::new(|_| Ok(Command::new("/não/existe/axiordos"))),
         ..cena.ajustes("certo")
     };
-    for ajustes in [sem_base, sem_programa] {
-        assert_eq!(
-            cena.ler_com(&amostra(), &ajustes).unwrap_err(),
-            Falha::NaoComecou
-        );
+    for (ajustes, etapa, tem_codigo) in [
+        (sem_base, "sem pasta do usuário", false),
+        (sem_programa, "abrir o processo", true),
+    ] {
+        let falha = cena.ler_com(&amostra(), &ajustes).unwrap_err();
+        let Falha::NaoComecou(detalhe) = falha else {
+            panic!("{falha:?}");
+        };
+        assert_eq!(detalhe.etapa, etapa);
+        assert_eq!(detalhe.codigo.is_some(), tem_codigo, "{detalhe}");
     }
 }
 
 #[test]
 fn as_mensagens_nao_tem_termo_interno_nem_caminho() {
     assert_eq!(TETO_DE_MEMORIA, 4 << 30);
+    let detalhe = Detalhe::novo("a etapa", Some(ERRO_INVENTADO));
+    assert_eq!(detalhe.to_string(), "a etapa: 1234");
     for falha in [
         Falha::Cancelada,
         Falha::TempoEsgotado(Duration::from_secs(180)),
         Falha::FaltouMemoria,
-        Falha::Parou,
-        Falha::RespostaIlegivel,
-        Falha::NaoGravou,
-        Falha::SemProtecao,
-        Falha::NaoComecou,
+        Falha::Parou(detalhe),
+        Falha::RespostaIlegivel(detalhe),
+        Falha::RelatorioGrande,
+        Falha::NaoGravou(detalhe),
+        Falha::SemProtecao(detalhe),
+        Falha::NaoComecou(detalhe),
     ] {
         let texto = falha.to_string();
         assert!(texto.ends_with('.'), "{texto}");
-        for proibido in ["filho", "rvt", "Job", "panic", "/", "\\"] {
+        // O detalhe técnico não aparece para a pessoa.
+        for proibido in ["etapa", "1234", "filho", "rvt", "Job", "panic", "/", "\\"] {
             assert!(!texto.contains(proibido), "{texto}");
         }
     }

@@ -4,11 +4,15 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::time::Instant;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use leitor_rvt::Leitura;
 
-use super::pai::{Ajustes, Falha, ler_com};
+use super::pai::{Ajustes, Detalhe, Falha, ler_com};
+
+/// Quanto o programa espera, ao fechar, a leitura cancelada matar o filho e apagar a pasta.
+pub const ESPERA_AO_FECHAR: Duration = Duration::from_secs(1);
 
 /// O que o tique recebe.
 #[derive(Debug)]
@@ -23,9 +27,12 @@ pub enum Evento {
 pub struct EmCurso {
     nome: String,
     inicio: Instant,
+    prazo: Duration,
+    folga: Duration,
     /// Enquanto existe, a leitura segue: a thread cancela quando ele some.
     seguir: Option<Sender<()>>,
     resposta: Receiver<Result<Box<Leitura>, Falha>>,
+    fio: JoinHandle<()>,
 }
 
 impl EmCurso {
@@ -37,9 +44,11 @@ impl EmCurso {
     /// Como [`EmCurso::iniciar`], com os ajustes.
     pub fn iniciar_com(caminho: PathBuf, ajustes: Ajustes) -> io::Result<Self> {
         let nome = nome_do_arquivo(&caminho);
+        let (prazo, folga) = (ajustes.prazo, ajustes.folga_da_tela);
+        let inicio = Instant::now();
         let (seguir, cancelar) = mpsc::channel();
         let (enviar, resposta) = mpsc::channel();
-        std::thread::Builder::new()
+        let fio = std::thread::Builder::new()
             .name("leitura-revit".into())
             .spawn(move || {
                 // Se a janela já não espera, o resultado é descartado.
@@ -47,9 +56,12 @@ impl EmCurso {
             })?;
         Ok(Self {
             nome,
-            inicio: Instant::now(),
+            inicio,
+            prazo,
+            folga,
             seguir: Some(seguir),
             resposta,
+            fio,
         })
     }
 
@@ -63,7 +75,29 @@ impl EmCurso {
         self.seguir = None;
     }
 
-    /// O que o tique faz agora.
+    /// Cancela e espera a thread matar o filho e apagar a pasta, no máximo [`ESPERA_AO_FECHAR`]. É para a saída
+    /// do programa: sem isto, o processo acaba antes da limpeza, e a pasta fica até a próxima abertura.
+    /// `false` se não deu tempo. O filho se encerra sozinho de qualquer jeito.
+    pub fn encerrar(self) -> bool {
+        self.encerrar_em(ESPERA_AO_FECHAR)
+    }
+
+    /// Como [`EmCurso::encerrar`], com outra espera.
+    pub fn encerrar_em(mut self, espera: Duration) -> bool {
+        self.cancelar();
+        let inicio = Instant::now();
+        while !self.fio.is_finished() {
+            if inicio.elapsed() >= espera {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Já acabou: não bloqueia. Se caiu, não há o que fazer na saída.
+        let _ = self.fio.join();
+        true
+    }
+
+    /// O que o tique faz agora. Passado o prazo mais a folga, devolve o fim mesmo que a thread esteja presa.
     pub fn passo(&self) -> Evento {
         if self.seguir.is_none() {
             // Nada do que chegar depois de cancelar interessa.
@@ -71,12 +105,18 @@ impl EmCurso {
         }
         match self.resposta.try_recv() {
             Ok(resultado) => Evento::Fim(resultado),
+            Err(TryRecvError::Empty) if self.inicio.elapsed() >= self.prazo + self.folga => {
+                Evento::Fim(Err(Falha::TempoEsgotado(self.prazo)))
+            }
             Err(TryRecvError::Empty) => Evento::Progresso(format!(
                 "Lendo {}… {} s",
                 self.nome,
                 self.inicio.elapsed().as_secs()
             )),
-            Err(TryRecvError::Disconnected) => Evento::Fim(Err(Falha::Parou)),
+            Err(TryRecvError::Disconnected) => Evento::Fim(Err(Falha::Parou(Detalhe::novo(
+                "a thread da leitura caiu",
+                None,
+            )))),
         }
     }
 }

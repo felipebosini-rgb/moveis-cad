@@ -7,12 +7,14 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufWriter, Read};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 use std::process::exit;
 use std::time::Duration;
 
-use super::mensagem::{self, PEDIDO_MAXIMO, Pedido};
+use leitor_rvt::Leitura;
+
+use super::mensagem::{self, NaoEscreveu, PEDIDO_MAXIMO, Pedido};
 use super::pasta::{PEDIDO, RESPOSTA, e_nome_de_leitura};
 
 /// O argumento interno, sempre o primeiro, seguido da pasta da leitura. Não termina em `.axarq`, então não se
@@ -31,6 +33,14 @@ pub const NAO_GRAVOU: i32 = 3;
 pub const PASSOU_DO_PRAZO: i32 = 4;
 /// A entrada padrão fechou: o programa que pediu a leitura sumiu.
 pub const PROGRAMA_SUMIU: i32 = 5;
+/// As vigias não puderam ser ligadas (o sistema não deu a thread). Nada foi lido.
+pub const NAO_PREPAROU: i32 = 6;
+/// O relatório passou do tamanho que a resposta aceita.
+pub const RELATORIO_GRANDE: i32 = 7;
+
+/// Antes do código de erro do sistema, numa linha da saída de erro: o código de saída do processo é pequeno
+/// demais para levar os dois.
+const RELATO: &str = "axiordos-erro-do-sistema=";
 
 /// Se os argumentos do processo são os do filho, faz a leitura e devolve o código de saída. `None`: é o
 /// programa normal. Tem que ser a primeira coisa do `main`.
@@ -47,6 +57,11 @@ pub fn desviar(argumentos: impl Iterator<Item = OsString>) -> Option<i32> {
 
 /// Atende o pedido da pasta e devolve o código de saída.
 pub fn atender(pasta: &Path) -> i32 {
+    atender_com(pasta, vigiar)
+}
+
+/// Como [`atender`], com outro jeito de ligar as vigias (os testes o fazem falhar).
+pub fn atender_com(pasta: &Path, vigiar: impl FnOnce(Duration) -> io::Result<()>) -> i32 {
     let Some(pedido) = pedido_da_pasta(pasta) else {
         return PEDIDO_INVALIDO;
     };
@@ -54,17 +69,51 @@ pub fn atender(pasta: &Path) -> i32 {
         return PEDIDO_INVALIDO;
     }
     // Sem as vigias o filho poderia sobrar: melhor não ler.
-    if vigiar(pedido.prazo).is_err() {
-        return NAO_GRAVOU;
+    if let Err(erro) = vigiar(pedido.prazo) {
+        relatar(&erro);
+        return NAO_PREPAROU;
     }
-    let resultado = leitor_rvt::ler_arquivo(&pedido.caminho, &leitor_rvt::Opcoes::default());
-    let gravou = criar_resposta(pasta)
-        .and_then(|arquivo| mensagem::escrever(&mut BufWriter::new(arquivo), &resultado));
-    if gravou.is_ok() {
-        RESPONDEU
-    } else {
-        NAO_GRAVOU
+    responder(
+        pasta,
+        &leitor_rvt::ler_arquivo(&pedido.caminho, &leitor_rvt::Opcoes::default()),
+    )
+}
+
+/// Grava a resposta e devolve o código de saída.
+pub fn responder(pasta: &Path, resultado: &Result<Leitura, leitor_rvt::Erro>) -> i32 {
+    let arquivo = match criar_resposta(pasta) {
+        Ok(arquivo) => arquivo,
+        Err(erro) => {
+            relatar(&erro);
+            return NAO_GRAVOU;
+        }
+    };
+    let escrita = mensagem::escrever(&mut BufWriter::new(&arquivo), resultado);
+    match escrita {
+        Ok(()) => RESPONDEU,
+        Err(NaoEscreveu::RelatorioGrande) => RELATORIO_GRANDE,
+        Err(NaoEscreveu::Sistema(erro)) => {
+            // Com o disco cheio, o relato só cabe depois de soltar o que se gravou.
+            let _ = arquivo.set_len(0);
+            relatar(&erro);
+            NAO_GRAVOU
+        }
     }
+}
+
+/// Deixa para o pai o código de erro do sistema. Só o número: o texto pode ter um caminho.
+fn relatar(erro: &io::Error) {
+    if let Some(codigo) = erro.raw_os_error() {
+        let _ = writeln!(io::stderr(), "{RELATO}{codigo}");
+    }
+}
+
+/// O código que o filho deixou na saída de erro dele.
+pub fn codigo_relatado(erros: &str) -> Option<i32> {
+    erros
+        .lines()
+        .rev()
+        .find_map(|linha| linha.strip_prefix(RELATO)?.parse().ok())
 }
 
 /// O pedido, só se a pasta e o arquivo são mesmo os de uma leitura.

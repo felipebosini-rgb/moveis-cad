@@ -28,8 +28,8 @@ const TIPO_RECUSADA: u8 = 2;
 
 /// O pedido é só um caminho: o maior do Windows tem 32.767 unidades de 2 bytes.
 pub const PEDIDO_MAXIMO: u64 = 128 * 1024;
-/// O relatório são listas de identificadores e avisos: o maior medido tem menos de 1 MB.
-const RELATORIO_MAXIMO: u64 = 64 * 1024 * 1024;
+/// O relatório são listas de identificadores e avisos: o maior das 23 amostras medidas tem 84 KB.
+pub const RELATORIO_MAXIMO: u64 = 16 * 1024 * 1024;
 /// A maior resposta que o pai aceita: o maior IFC do `leitor_rvt`, mais o relatório.
 pub const RESPOSTA_MAXIMA: u64 =
     leitor_rvt::opcoes::IFC_MAXIMO + RELATORIO_MAXIMO + CABECALHO_DA_RESPOSTA as u64;
@@ -125,8 +125,30 @@ pub enum Defeito {
     Ilegivel(&'static str),
     /// Não há memória para o IFC no programa.
     SemMemoria,
-    /// A pessoa cancelou no meio.
-    Cancelada,
+    /// O sistema não deixou abrir ou ler o arquivo: o código de erro dele.
+    Sistema(Option<i32>),
+    /// Quem lê mandou parar no meio: a pessoa cancelou, ou o prazo passou.
+    Interrompida,
+}
+
+impl From<io::Error> for Defeito {
+    fn from(erro: io::Error) -> Self {
+        Self::Sistema(erro.raw_os_error())
+    }
+}
+
+/// Por que a resposta não foi escrita.
+#[derive(Debug)]
+pub enum NaoEscreveu {
+    /// O relatório passa de [`RELATORIO_MAXIMO`]. Nada foi escrito.
+    RelatorioGrande,
+    Sistema(io::Error),
+}
+
+impl From<io::Error> for NaoEscreveu {
+    fn from(erro: io::Error) -> Self {
+        Self::Sistema(erro)
+    }
 }
 
 /// Escreve a resposta. Do erro do `leitor_rvt` só vai a mensagem para a pessoa: o detalhe técnico pode ter
@@ -134,7 +156,7 @@ pub enum Defeito {
 pub fn escrever(
     destino: &mut impl Write,
     resultado: &Result<Leitura, leitor_rvt::Erro>,
-) -> io::Result<()> {
+) -> Result<(), NaoEscreveu> {
     let (tipo, relatorio, ifc) = match resultado {
         Ok(leitura) => (
             TIPO_LIDA,
@@ -144,10 +166,7 @@ pub fn escrever(
         Err(erro) => (TIPO_RECUSADA, erro.to_string(), &[][..]),
     };
     if relatorio.len() as u64 > RELATORIO_MAXIMO {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "relatório grande demais",
-        ));
+        return Err(NaoEscreveu::RelatorioGrande);
     }
     destino.write_all(&ASSINATURA_DA_RESPOSTA)?;
     destino.write_all(&[tipo])?;
@@ -157,19 +176,23 @@ pub fn escrever(
     destino.write_all(hash_sha256(ifc).as_bytes())?;
     destino.write_all(relatorio.as_bytes())?;
     destino.write_all(ifc)?;
-    destino.flush()
+    destino.flush()?;
+    Ok(())
 }
 
-/// Lê e confere uma resposta de `tamanho` bytes. `cancelada` é consultada entre os pedaços.
+/// Lê e confere uma resposta de `tamanho` bytes. `parar` é consultada entre os pedaços.
 pub fn ler(
     origem: &mut impl Read,
     tamanho: u64,
-    cancelada: &mut dyn FnMut() -> bool,
+    parar: &mut dyn FnMut() -> bool,
 ) -> Result<Resposta, Defeito> {
     let mut cabecalho = [0u8; CABECALHO_DA_RESPOSTA];
     origem
         .read_exact(&mut cabecalho)
-        .map_err(|_| Defeito::Ilegivel("cabeçalho cortado"))?;
+        .map_err(|erro| match erro.kind() {
+            io::ErrorKind::UnexpectedEof => Defeito::Ilegivel("cabeçalho cortado"),
+            _ => erro.into(),
+        })?;
     if cabecalho[..8] != ASSINATURA_DA_RESPOSTA {
         return Err(Defeito::Ilegivel("assinatura"));
     }
@@ -188,8 +211,8 @@ pub fn ler(
     {
         return Err(Defeito::Ilegivel("tamanho"));
     }
-    let relatorio = ler_bloco(origem, tamanho_do_relatorio, cancelada)?;
-    let ifc = ler_bloco(origem, tamanho_do_ifc, cancelada)?;
+    let relatorio = ler_bloco(origem, tamanho_do_relatorio, parar)?;
+    let ifc = ler_bloco(origem, tamanho_do_ifc, parar)?;
     if hash_sha256(&relatorio).as_bytes() != hash_do_relatorio
         || hash_sha256(&ifc).as_bytes() != hash_do_ifc
     {
@@ -216,7 +239,7 @@ pub fn ler(
 fn ler_bloco(
     origem: &mut impl Read,
     tamanho: u64,
-    cancelada: &mut dyn FnMut() -> bool,
+    parar: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<u8>, Defeito> {
     let mut bytes = Vec::new();
     usize::try_from(tamanho)
@@ -225,13 +248,14 @@ fn ler_bloco(
         .ok_or(Defeito::SemMemoria)?;
     let mut falta = tamanho;
     while falta > 0 {
-        if cancelada() {
-            return Err(Defeito::Cancelada);
+        if parar() {
+            return Err(Defeito::Interrompida);
         }
         let pedaco = falta.min(PEDACO);
         match origem.by_ref().take(pedaco).read_to_end(&mut bytes) {
             Ok(lidos) if lidos as u64 == pedaco => falta -= pedaco,
-            _ => return Err(Defeito::Ilegivel("cortada")),
+            Ok(_) => return Err(Defeito::Ilegivel("cortada")),
+            Err(erro) => return Err(erro.into()),
         }
     }
     Ok(bytes)
@@ -600,11 +624,11 @@ mod testes {
     }
 
     #[test]
-    fn cancelar_para_a_leitura_da_resposta() {
+    fn mandar_parar_interrompe_a_leitura_da_resposta() {
         let bytes = lida();
         assert_eq!(
             ler(&mut &bytes[..], bytes.len() as u64, &mut || true).unwrap_err(),
-            Defeito::Cancelada
+            Defeito::Interrompida
         );
     }
 

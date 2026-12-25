@@ -22,12 +22,15 @@ O argumento passado à mão não faz nada: sem uma pasta de leitura com um pedid
 
 | O quê | Valor |
 |---|---|
-| Tempo, contado pelo programa desde o início | 180 s |
+| Tempo, contado pelo programa desde o início até a resposta conferida | 180 s |
+| Folga da tela depois do prazo, se a thread de trabalho estiver presa | 5 s |
 | Prazo do próprio filho, se o programa não o matar | 190 s |
 | Tamanho do arquivo e do IFC | os do `leitor_rvt` (500 MB e 1 GB) |
+| Tamanho do relatório | 16 MB (o maior das 23 amostras tem 84 KB) |
 | Memória do filho, **só no Windows** | 4 GB |
 
 - **Cancelar** não espera a leitura: o filho é morto na hora. Soltar o `EmCurso` também cancela.
+- **A tela nunca passa do prazo mais a folga:** se a thread de trabalho ficar presa numa chamada do sistema (disco de rede que não responde, por exemplo), `passo()` devolve o tempo esgotado assim mesmo. Quem usa `ler` direto não tem essa garantia.
 - **O programa sumiu:** a entrada padrão do filho fecha e ele se encerra. No Windows, o sistema também o encerra quando o *Job Object* fecha.
 - Se o *Job Object* não puder ser criado, a leitura não começa.
 - O filho não tem cano que encha: a saída padrão é descartada, e a de erro vai para um arquivo da pasta, com limite.
@@ -38,18 +41,34 @@ A mensagem própria ("Faltou memória para ler este projeto") sai em dois casos:
 
 **Fora do Windows não há teto.** No Linux, quem esgota a memória costuma ser morto pelo sistema, sem aviso: a mensagem é a de leitura que parou no meio.
 
+## Erro do sistema
+
+`Falha::detalhe_tecnico()` guarda, para o suporte, a etapa que falhou e o número que o sistema deu, sem nome nem caminho. O texto para a pessoa não muda. O filho manda o número dele numa linha da saída de erro (`axiordos-erro-do-sistema=`), e sai com um código por motivo:
+
+| Código | O que houve |
+|---|---|
+| 0 | respondeu (com o projeto ou com a recusa) |
+| 2 | não havia um pedido de verdade |
+| 3 | não conseguiu gravar a resposta |
+| 4 | passou do próprio prazo |
+| 5 | o programa sumiu |
+| 6 | não conseguiu ligar as vigias; nada foi lido |
+| 7 | o relatório passou do limite |
+
 ## Pasta da leitura
 
 - Fica na pasta de cache do usuário (`%LOCALAPPDATA%\AxiordosArq\leitura-revit` no Windows), e não na temporária do sistema, que pode ser de todos. No Unix, só o dono entra. No Windows, vale a permissão que ela herda da pasta do usuário.
 - O nome é sorteado, e criar falha se ele já existir.
-- É apagada em todo caminho: sucesso, erro, cancelamento e prazo.
+- É apagada em todo caminho de uma leitura que chega ao fim: sucesso, erro, cancelamento e prazo.
+- **Fechar o programa no meio da leitura:** a thread de trabalho morre com o programa, antes de apagar a pasta. Por isso a saída tem que chamar `EmCurso::encerrar()`, que cancela e espera até 1 s pela limpeza. Sem essa chamada, ou se 1 s não bastar, o filho se encerra sozinho, mas a pasta, com o pedido e talvez parte do IFC, fica até a próxima abertura.
 - Se o programa cair no meio, a sobra é limpa na próxima abertura. Quem lê segura um bloqueio do sistema num arquivo da pasta, então a limpeza não toca na de outra janela aberta do programa. Ela só apaga os arquivos que conhece e não segue ligações.
 - O nome e o caminho do arquivo do cliente não vão para log. Ficam no pedido (e talvez na saída de erro do filho), e somem com a pasta.
 
 ## Para a tela
 
 - `EmCurso::iniciar(caminho)` começa; o tique da janela chama `passo()`, que devolve o progresso ou o fim; `cancelar()` faz o `passo()` seguinte já devolver o fim.
-- `ler(caminho, &cancelar)` é a mesma leitura sem thread própria, para seguir com a conversão do IFC na mesma thread de trabalho. Bloqueia: nunca na thread da janela.
+- **Ao fechar o programa**, chame `encerrar()`, no fim do `main`, depois do `app.run()`, junto de `projeto.encerrar(false)`. Ainda não está ligado: até a tela existir, não há leitura para encerrar.
+- `ler(caminho, &cancelar)` é a mesma leitura sem thread própria, para seguir com a conversão do IFC na mesma thread de trabalho. Bloqueia: nunca na thread da janela. Quem a usa cuida também da espera ao fechar o programa.
 - O `Display` da `Falha` é a mensagem para a pessoa.
 - A linha `#[expect(dead_code, ...)]` do módulo, no `main.rs`, sai quando a tela usar tudo.
 
@@ -60,4 +79,4 @@ cargo test -p app --locked --features rvt leitura_rvt      # o pai contra filhos
 cargo test -p app --locked --features rvt --test leitura_rvt   # o executável de verdade no papel do filho
 ```
 
-O teto do Windows só é testado no Windows (`o_teto_do_windows_derruba_so_o_filho`), pelo CI.
+Só rodam no Windows, pelo CI: o teto (`o_teto_do_windows_derruba_so_o_filho` e `quem_encosta_no_teto_e_sai_calado_ficou_sem_memoria`), o encerramento junto com o programa (`o_windows_encerra_o_filho_junto_com_o_programa`) e a limpeza com junção (`a_limpeza_nao_segue_juncao`).

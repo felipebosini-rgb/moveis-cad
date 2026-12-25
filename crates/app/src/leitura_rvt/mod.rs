@@ -5,7 +5,7 @@
 //!
 //! - [`desviar`]: a primeira coisa do `main`. Reconhece o argumento interno e faz o papel do filho.
 //! - [`EmCurso`]: o que a tela usa. Lê numa thread de trabalho, e o tique da janela pergunta por
-//!   [`EmCurso::passo`]. Cancelar (ou soltar o `EmCurso`) mata o filho na hora.
+//!   [`EmCurso::passo`]. Cancelar (ou soltar o `EmCurso`) mata o filho na hora. Ao fechar o programa, [`EmCurso::encerrar`].
 //! - [`ler`]: a mesma leitura, sem thread, para quem já está numa thread de trabalho e quer seguir com a
 //!   conversão nela.
 //! - [`limpar_sobras`]: apaga, ao abrir o programa, a pasta temporária que uma queda antiga deixou.
@@ -25,5 +25,5 @@ pub mod teto;
 
 pub use filho::desviar;
 pub use fundo::{EmCurso, Evento};
-pub use pai::{Falha, ler};
+pub use pai::{Detalhe, Falha, ler};
 pub use pasta::limpar_sobras;

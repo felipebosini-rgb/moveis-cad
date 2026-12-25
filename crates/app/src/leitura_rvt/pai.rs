@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 
 use leitor_rvt::Leitura;
 
-use super::filho::{ARGUMENTO, COMECE, NAO_GRAVOU, PASSOU_DO_PRAZO, RESPONDEU};
+use super::filho::{
+    self, ARGUMENTO, COMECE, NAO_GRAVOU, NAO_PREPAROU, PASSOU_DO_PRAZO, RELATORIO_GRANDE, RESPONDEU,
+};
 use super::mensagem::{self, Defeito, Pedido, RESPOSTA_MAXIMA, Resposta};
 use super::pasta::{self, ERROS, PEDIDO, PastaDaLeitura, RESPOSTA};
 use super::teto::Teto;
@@ -23,6 +25,9 @@ use super::teto::Teto;
 pub const PRAZO: Duration = leitor_rvt::opcoes::TEMPO_MAXIMO;
 /// O filho se encerra sozinho um pouco depois, se o pai não o matou.
 const FOLGA_DO_FILHO: Duration = Duration::from_secs(10);
+/// Passado o prazo, a tela ainda espera isto pelo fim normal (matar o filho e apagar a pasta). Depois, segue sem
+/// a thread, que pode estar presa numa chamada do sistema.
+const FOLGA_DA_TELA: Duration = Duration::from_secs(5);
 /// Teto de memória do filho, no Windows: 4 GB. A maior leitura medida chega a 1,6 GB.
 pub const TETO_DE_MEMORIA: u64 = 4 * 1024 * 1024 * 1024;
 /// De quanto em quanto tempo se pergunta se o filho acabou. Cancelar não espera por isto.
@@ -33,7 +38,37 @@ const ERROS_MAXIMO: u64 = 16 * 1024 * 1024;
 /// teste confere que ainda é assim.
 const TEXTO_SEM_MEMORIA: &str = "memory allocation of ";
 
-/// Por que não há projeto. O `Display` é a mensagem para a pessoa, sem nome nem caminho de arquivo.
+/// O que falhou, para quem dá suporte: a etapa e o número que o sistema deu. Nunca tem nome nem caminho de
+/// arquivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Detalhe {
+    pub etapa: &'static str,
+    /// O código de erro do sistema, ou o de saída do filho. `None` se não houve.
+    pub codigo: Option<i32>,
+}
+
+impl Detalhe {
+    pub fn novo(etapa: &'static str, codigo: Option<i32>) -> Self {
+        Self { etapa, codigo }
+    }
+
+    /// Do erro só se guarda o número: o texto pode ter um caminho.
+    fn do_sistema(etapa: &'static str) -> impl Fn(io::Error) -> Self {
+        move |erro| Self::novo(etapa, erro.raw_os_error())
+    }
+}
+
+impl fmt::Display for Detalhe {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.codigo {
+            Some(codigo) => write!(f, "{}: {codigo}", self.etapa),
+            None => f.write_str(self.etapa),
+        }
+    }
+}
+
+/// Por que não há projeto. O `Display` é a mensagem para a pessoa, sem nome nem caminho de arquivo; o
+/// [`Falha::detalhe_tecnico`] é para o suporte.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Falha {
     /// A pessoa cancelou, ou quem pediu a leitura foi embora.
@@ -44,19 +79,39 @@ pub enum Falha {
     TempoEsgotado(Duration),
     FaltouMemoria,
     /// O filho caiu.
-    Parou,
+    Parou(Detalhe),
     /// O filho acabou, mas a resposta está cortada, a mais ou estragada.
-    RespostaIlegivel,
+    RespostaIlegivel(Detalhe),
+    /// O relatório passou do tamanho que a resposta aceita.
+    RelatorioGrande,
     /// O filho não conseguiu gravar a resposta.
-    NaoGravou,
-    /// O teto de memória não pôde ser criado: a leitura nem começou.
-    SemProtecao,
-    /// A pasta temporária ou o processo não pôde ser criado: a leitura nem começou.
-    NaoComecou,
+    NaoGravou(Detalhe),
+    /// O teto de memória não pôde ser criado ou aplicado: a leitura nem começou.
+    SemProtecao(Detalhe),
+    /// A pasta temporária, o processo ou as vigias dele não puderam ser criados: a leitura nem começou.
+    NaoComecou(Detalhe),
 }
 
 /// A saída que sempre existe, quando a leitura não dá certo.
 const SAIDA_PELO_IFC: &str = "No Revit, exporte o projeto como IFC e importe o IFC.";
+
+impl Falha {
+    /// O que falhou por dentro, para o suporte, quando há o que dizer.
+    pub fn detalhe_tecnico(&self) -> Option<Detalhe> {
+        match self {
+            Self::Parou(detalhe)
+            | Self::RespostaIlegivel(detalhe)
+            | Self::NaoGravou(detalhe)
+            | Self::SemProtecao(detalhe)
+            | Self::NaoComecou(detalhe) => Some(*detalhe),
+            Self::Cancelada
+            | Self::Recusada(_)
+            | Self::TempoEsgotado(_)
+            | Self::FaltouMemoria
+            | Self::RelatorioGrande => None,
+        }
+    }
+}
 
 impl fmt::Display for Falha {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -69,21 +124,25 @@ impl fmt::Display for Falha {
             Self::FaltouMemoria => {
                 write!(f, "Faltou memória para ler este projeto. {SAIDA_PELO_IFC}")
             }
-            Self::Parou => write!(
+            Self::Parou(_) => write!(
                 f,
                 "A leitura deste projeto parou no meio. {SAIDA_PELO_IFC}"
             ),
-            Self::RespostaIlegivel => write!(
+            Self::RespostaIlegivel(_) => write!(
                 f,
                 "A leitura deste projeto não chegou inteira. Tente de novo. Se acontecer outra vez: {SAIDA_PELO_IFC}"
             ),
-            Self::NaoGravou => f.write_str(
+            Self::RelatorioGrande => write!(
+                f,
+                "Este projeto tem informação demais para o programa ler assim. {SAIDA_PELO_IFC}"
+            ),
+            Self::NaoGravou(_) => f.write_str(
                 "Não foi possível guardar o resultado da leitura. Confira se há espaço livre no disco.",
             ),
-            Self::SemProtecao => f.write_str(
+            Self::SemProtecao(_) => f.write_str(
                 "A leitura não começou: o Windows não deixou limitar a memória que ela pode usar.",
             ),
-            Self::NaoComecou => f.write_str(
+            Self::NaoComecou(_) => f.write_str(
                 "A leitura não começou: não foi possível preparar a pasta temporária ou abrir o processo de leitura.",
             ),
         }
@@ -95,6 +154,11 @@ impl std::error::Error for Falha {}
 /// Monta o comando do filho para a pasta dada.
 pub type ComandoDoFilho = Box<dyn Fn(&Path) -> io::Result<Command> + Send>;
 
+/// Cria o teto com o limite em bytes.
+pub type CriarTeto = Box<dyn Fn(u64) -> io::Result<Teto> + Send>;
+/// Põe o filho debaixo do teto.
+pub type AplicarTeto = Box<dyn Fn(&Teto, &Child) -> io::Result<()> + Send>;
+
 /// O que os testes trocam.
 pub struct Ajustes {
     /// Onde nasce a pasta da leitura. `None` se o sistema não diz qual é a pasta do usuário.
@@ -102,7 +166,11 @@ pub struct Ajustes {
     pub comando: ComandoDoFilho,
     pub prazo: Duration,
     pub prazo_do_filho: Duration,
+    /// Quanto a tela espera além do prazo por uma thread presa.
+    pub folga_da_tela: Duration,
     pub teto: u64,
+    pub criar_teto: CriarTeto,
+    pub aplicar_teto: AplicarTeto,
     pub resposta_maxima: u64,
 }
 
@@ -113,7 +181,10 @@ impl Default for Ajustes {
             comando: Box::new(comando_do_programa),
             prazo: PRAZO,
             prazo_do_filho: PRAZO + FOLGA_DO_FILHO,
+            folga_da_tela: FOLGA_DA_TELA,
             teto: TETO_DE_MEMORIA,
+            criar_teto: Box::new(Teto::novo),
+            aplicar_teto: Box::new(Teto::aplicar),
             resposta_maxima: RESPOSTA_MAXIMA,
         }
     }
@@ -144,24 +215,41 @@ pub fn ler_com(
         return Err(Falha::Cancelada);
     }
     // A ordem importa: as variáveis somem de baixo para cima, então o filho morre antes de a pasta sair.
-    let base = ajustes.base.as_deref().ok_or(Falha::NaoComecou)?;
-    let pasta = PastaDaLeitura::criar(base).map_err(|_| Falha::NaoComecou)?;
+    let base = ajustes
+        .base
+        .as_deref()
+        .ok_or(Falha::NaoComecou(Detalhe::novo(
+            "sem pasta do usuário",
+            None,
+        )))?;
+    let pasta = PastaDaLeitura::criar(base)
+        .map_err(Detalhe::do_sistema("criar a pasta da leitura"))
+        .map_err(Falha::NaoComecou)?;
     let pedido = Pedido {
         caminho: caminho.to_path_buf(),
         prazo: ajustes.prazo_do_filho,
     };
-    fs::write(pasta.arquivo(PEDIDO), pedido.em_bytes()).map_err(|_| Falha::NaoComecou)?;
-    let teto = Teto::novo(ajustes.teto).map_err(|_| Falha::SemProtecao)?;
+    fs::write(pasta.arquivo(PEDIDO), pedido.em_bytes())
+        .map_err(Detalhe::do_sistema("gravar o pedido"))
+        .map_err(Falha::NaoComecou)?;
+    let teto = (ajustes.criar_teto)(ajustes.teto)
+        .map_err(Detalhe::do_sistema("criar o teto de memória"))
+        .map_err(Falha::SemProtecao)?;
     let mut filho = Filho::chamar(&pasta, ajustes)?;
-    teto.aplicar(&filho.processo)
-        .map_err(|_| Falha::SemProtecao)?;
+    (ajustes.aplicar_teto)(&teto, &filho.processo)
+        .map_err(Detalhe::do_sistema("aplicar o teto de memória"))
+        .map_err(Falha::SemProtecao)?;
     filho.comecar();
 
     let saida = loop {
         match filho.processo.try_wait() {
             Ok(Some(saida)) => break saida,
             Ok(None) => {}
-            Err(_) => return Err(Falha::Parou),
+            Err(erro) => {
+                return Err(Falha::Parou(Detalhe::do_sistema("esperar o processo")(
+                    erro,
+                )));
+            }
         }
         if inicio.elapsed() >= ajustes.prazo {
             return Err(Falha::TempoEsgotado(ajustes.prazo));
@@ -169,7 +257,10 @@ pub fn ler_com(
         if tamanho(&pasta.arquivo(RESPOSTA)) > ajustes.resposta_maxima
             || tamanho(&pasta.arquivo(ERROS)) > ERROS_MAXIMO
         {
-            return Err(Falha::RespostaIlegivel);
+            return Err(Falha::RespostaIlegivel(Detalhe::novo(
+                "o processo escreveu demais",
+                None,
+            )));
         }
         match cancelar.recv_timeout(INTERVALO) {
             Err(RecvTimeoutError::Timeout) => {}
@@ -179,13 +270,7 @@ pub fn ler_com(
     if saida.code() != Some(RESPONDEU) {
         return Err(falha_da_saida(saida, &pasta, &teto, ajustes));
     }
-    match ler_resposta(&pasta, cancelar, ajustes) {
-        Ok(Resposta::Lida(leitura)) => Ok(leitura),
-        Ok(Resposta::Recusada(mensagem)) => Err(Falha::Recusada(mensagem)),
-        Err(Defeito::Cancelada) => Err(Falha::Cancelada),
-        Err(Defeito::SemMemoria) => Err(Falha::FaltouMemoria),
-        Err(Defeito::Ilegivel(_)) => Err(Falha::RespostaIlegivel),
-    }
+    ler_resposta(&pasta, cancelar, ajustes, inicio)
 }
 
 fn foi_cancelada(cancelar: &Receiver<()>) -> bool {
@@ -197,18 +282,36 @@ fn tamanho(caminho: &Path) -> u64 {
     fs::metadata(caminho).map_or(0, |m| m.len())
 }
 
-fn ler_resposta(
+/// Lê e confere a resposta. O prazo, contado de `inicio`, também vale aqui.
+pub fn ler_resposta(
     pasta: &PastaDaLeitura,
     cancelar: &Receiver<()>,
     ajustes: &Ajustes,
-) -> Result<Resposta, Defeito> {
-    let ausente = |_| Defeito::Ilegivel("sem resposta");
-    let mut arquivo = File::open(pasta.arquivo(RESPOSTA)).map_err(ausente)?;
-    let tamanho = arquivo.metadata().map_err(ausente)?.len();
-    if tamanho > ajustes.resposta_maxima {
-        return Err(Defeito::Ilegivel("tamanho"));
+    inicio: Instant,
+) -> Result<Box<Leitura>, Falha> {
+    let passou_do_prazo = || inicio.elapsed() >= ajustes.prazo;
+    let conferir = || -> Result<Resposta, Defeito> {
+        let mut arquivo = File::open(pasta.arquivo(RESPOSTA))?;
+        let tamanho = arquivo.metadata()?.len();
+        if tamanho > ajustes.resposta_maxima {
+            return Err(Defeito::Ilegivel("tamanho"));
+        }
+        mensagem::ler(&mut arquivo, tamanho, &mut || {
+            passou_do_prazo() || foi_cancelada(cancelar)
+        })
+    };
+    match conferir() {
+        Ok(Resposta::Lida(leitura)) => Ok(leitura),
+        Ok(Resposta::Recusada(mensagem)) => Err(Falha::Recusada(mensagem)),
+        Err(Defeito::Interrompida) if passou_do_prazo() => Err(Falha::TempoEsgotado(ajustes.prazo)),
+        Err(Defeito::Interrompida) => Err(Falha::Cancelada),
+        Err(Defeito::SemMemoria) => Err(Falha::FaltouMemoria),
+        Err(Defeito::Ilegivel(o_que)) => Err(Falha::RespostaIlegivel(Detalhe::novo(o_que, None))),
+        Err(Defeito::Sistema(codigo)) => Err(Falha::RespostaIlegivel(Detalhe::novo(
+            "abrir ou ler a resposta",
+            codigo,
+        ))),
     }
-    mensagem::ler(&mut arquivo, tamanho, &mut || foi_cancelada(cancelar))
 }
 
 /// O motivo de o filho ter saído sem resposta.
@@ -218,23 +321,36 @@ fn falha_da_saida(
     teto: &Teto,
     ajustes: &Ajustes,
 ) -> Falha {
-    if disse_que_faltou_memoria(&pasta.arquivo(ERROS)) {
+    let erros = o_que_o_filho_disse(&pasta.arquivo(ERROS));
+    if erros.contains(TEXTO_SEM_MEMORIA) {
         return Falha::FaltouMemoria;
     }
+    let do_filho = |etapa| Detalhe::novo(etapa, filho::codigo_relatado(&erros));
     match saida.code() {
-        Some(NAO_GRAVOU) => Falha::NaoGravou,
+        Some(NAO_GRAVOU) => Falha::NaoGravou(do_filho("gravar a resposta")),
+        Some(NAO_PREPAROU) => Falha::NaoComecou(do_filho("ligar as vigias do processo")),
+        Some(RELATORIO_GRANDE) => Falha::RelatorioGrande,
         Some(PASSOU_DO_PRAZO) => Falha::TempoEsgotado(ajustes.prazo_do_filho),
         _ if teto.encostou() => Falha::FaltouMemoria,
-        _ => Falha::Parou,
+        _ => Falha::Parou(detalhe_da_saida(saida)),
     }
 }
 
-fn disse_que_faltou_memoria(erros: &Path) -> bool {
+/// A saída de erro do filho. Vazia se não der para ler.
+fn o_que_o_filho_disse(erros: &Path) -> String {
     let mut texto = Vec::new();
-    File::open(erros).is_ok_and(|arquivo| {
-        arquivo.take(ERROS_MAXIMO).read_to_end(&mut texto).is_ok()
-            && String::from_utf8_lossy(&texto).contains(TEXTO_SEM_MEMORIA)
-    })
+    // O que se leu antes de um erro também serve.
+    let _ = File::open(erros).and_then(|a| a.take(ERROS_MAXIMO).read_to_end(&mut texto));
+    String::from_utf8_lossy(&texto).into_owned()
+}
+
+/// Como o filho saiu: o código, ou o sinal que o derrubou (Unix).
+fn detalhe_da_saida(saida: ExitStatus) -> Detalhe {
+    #[cfg(unix)]
+    if let Some(sinal) = std::os::unix::process::ExitStatusExt::signal(&saida) {
+        return Detalhe::novo("sinal que derrubou o processo", Some(sinal));
+    }
+    Detalhe::novo("código de saída do processo", saida.code())
 }
 
 /// O processo do filho. No `Drop`, ele é morto (se ainda vive) e recolhido: nunca sobra processo nem zumbi.
@@ -255,7 +371,8 @@ impl Filho {
         };
         abrir()
             .map(|processo| Self { processo })
-            .map_err(|_| Falha::NaoComecou)
+            .map_err(Detalhe::do_sistema("abrir o processo"))
+            .map_err(Falha::NaoComecou)
     }
 
     /// Dá o sinal de começar. A entrada continua aberta, no `Child`, até o filho acabar. Se ele já caiu, a

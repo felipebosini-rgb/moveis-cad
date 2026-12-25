@@ -320,6 +320,39 @@ mod testes {
         }
     }
 
+    /// A junção (`mklink /J`) é a ligação de pasta que qualquer usuário cria no Windows, sem permissão especial.
+    #[cfg(windows)]
+    #[test]
+    fn a_limpeza_nao_segue_juncao() {
+        fn juncao(ligacao: &Path, alvo: &Path) {
+            let saida = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([ligacao, alvo])
+                .output()
+                .unwrap();
+            assert!(saida.status.success(), "mklink: {saida:?}");
+            // A junção está mesmo lá e leva ao alvo.
+            assert!(ligacao.join(TRAVA).exists());
+        }
+        let base = PastaDeTeste::nova();
+        let fora = PastaDeTeste::nova();
+        let alvo = sobra(&fora.0);
+        // A pasta inteira é uma junção.
+        let inteira = base.0.join(nome_novo());
+        juncao(&inteira, &alvo);
+        // A pasta é nossa, e a resposta, ou a trava, dentro dela é uma junção.
+        for nome in [RESPOSTA, TRAVA] {
+            let com_juncao = sobra(&base.0);
+            fs::remove_file(com_juncao.join(nome)).unwrap();
+            juncao(&com_juncao.join(nome), &alvo);
+        }
+        limpar_sobras_em(&base.0);
+        assert!(inteira.exists());
+        for nome in CONTEUDO.iter().chain(&[TRAVA]) {
+            assert!(alvo.join(nome).exists(), "{nome}");
+        }
+    }
+
     /// Avisa as threads de limpeza para pararem, também quando o teste falha no meio.
     struct Parar<'a>(&'a AtomicBool);
 

@@ -501,6 +501,8 @@ impl Sessao {
                     | Ferramenta::Puxar
                     | Ferramenta::Offset
                     | Ferramenta::Mover
+                    | Ferramenta::Girar
+                    | Ferramenta::Escala
             )
         {
             return;
@@ -508,7 +510,7 @@ impl Sessao {
         self.mover_na_edicao_livre(pos);
         if let Some(e) = self.edicao_livre.as_mut() {
             e.desenho.aperto = e.captura.map(|c| (pos, c));
-            e.arrasto_do_mover = false;
+            e.arrasto_do_mover = e.transformar.pegada.is_some();
         }
     }
 
@@ -523,13 +525,13 @@ impl Sessao {
         mods: Modificadores,
         limiar_px: f64,
     ) {
-        // O arrasto do Mover que já tinha marcado a partida e a perdeu com o botão apertado (Esc, Ctrl+Z) foi cancelado:
-        // o soltar não começa outro.
+        // O arrasto do Mover, do Girar ou da Escala que já tinha marcado o primeiro ponto e o perdeu com o botão apertado
+        // (Esc, Ctrl+Z) foi cancelado: o soltar não começa outro.
         let marcou = self
             .edicao_livre
             .as_mut()
             .is_some_and(|e| std::mem::take(&mut e.arrasto_do_mover));
-        if marcou && self.ferramenta == Ferramenta::Mover && !self.mover_tem_pegada() {
+        if marcou && self.ferramenta.e_de_transformacao() && !self.mover_tem_pegada() {
             self.fita_mover(solto.0, solto.1);
             return;
         }
@@ -560,6 +562,8 @@ impl Sessao {
             Ferramenta::Puxar => self.clicar_puxar_com(pos, Some(captura)),
             Ferramenta::Offset => self.clicar_offset_com(pos, Some(captura)),
             Ferramenta::Mover => self.clicar_mover_com(pos, Some(captura)),
+            Ferramenta::Girar => self.clicar_girar_com(pos, Some(captura)),
+            Ferramenta::Escala => self.clicar_escala_com(pos, Some(captura)),
             _ => {}
         }
     }
@@ -573,6 +577,8 @@ impl Sessao {
             Ferramenta::Puxar => self.enter_puxar(),
             Ferramenta::Offset => self.enter_offset(),
             Ferramenta::Mover => self.enter_mover(),
+            Ferramenta::Girar => self.enter_girar(),
+            Ferramenta::Escala => self.enter_escala(),
             Ferramenta::Selecionar
             | Ferramenta::FitaMetrica
             | Ferramenta::Orbitar
@@ -965,7 +971,7 @@ pub(crate) fn medidas_da_forma(forma: &Forma) -> String {
 }
 
 /// Direção do mundo para o sistema do objeto (sem a translação), unitária.
-fn direcao_no_objeto(t: &Transformacao, d: vista3d::matematica::V3) -> DVec3 {
+pub(crate) fn direcao_no_objeto(t: &Transformacao, d: vista3d::matematica::V3) -> DVec3 {
     let v = t.inversa().aplicar_vetor(d);
     DVec3::new(v[0], v[1], v[2]).normalize_or_zero()
 }
@@ -974,7 +980,11 @@ fn direcao_no_objeto(t: &Transformacao, d: vista3d::matematica::V3) -> DVec3 {
 /// perspectiva é `olho - ponto`. Na paralela o olho é só a origem do raio: com zoom, o alvo anda até o canto e o olho
 /// sai da reta de visão do ponto, então `olho - ponto` erra. Lá vale o contrário da direção de visão, igual para todo
 /// ponto.
-fn direcao_para_o_observador(camera: &CameraVista, t: &Transformacao, ponto: DVec3) -> DVec3 {
+pub(crate) fn direcao_para_o_observador(
+    camera: &CameraVista,
+    t: &Transformacao,
+    ponto: DVec3,
+) -> DVec3 {
     match camera.projecao {
         modelo::Projecao::Perspectiva { .. } => {
             (inferencia::ponto_objeto_de_mundo(t, camera.olho) - ponto).normalize_or_zero()
@@ -987,7 +997,7 @@ fn direcao_para_o_observador(camera: &CameraVista, t: &Transformacao, ponto: DVe
 }
 
 /// Índice do eixo travado (X, Y, Z do objeto), se há trava.
-fn indice_da_trava(trava: Option<EixoMundo>) -> Option<usize> {
+pub(crate) fn indice_da_trava(trava: Option<EixoMundo>) -> Option<usize> {
     trava.map(|e| match e {
         EixoMundo::X => 0,
         EixoMundo::Y => 1,
@@ -1008,11 +1018,25 @@ fn plano_atual(plano: PlanoDoClique, trava: Option<EixoMundo>) -> (DVec3, DVec3,
     }
 }
 
+/// Se a captura aponta para geometria ou guia (o ponto dela vale); as outras (face, piso, eixo) valem pelo raio.
+pub(crate) fn captura_exata(tipo: TipoCaptura) -> bool {
+    matches!(
+        tipo,
+        TipoCaptura::Ponta
+            | TipoCaptura::Origem
+            | TipoCaptura::Meio
+            | TipoCaptura::Aresta
+            | TipoCaptura::Alinhado
+            | TipoCaptura::PontoGuia
+            | TipoCaptura::Guia
+    )
+}
+
 /// O segundo ponto de um retângulo ou círculo, no plano (B4): ponta, meio, aresta, origem e alinhado são projetados no
 /// plano; o resto (face, piso, o que sobrar) é o raio do cursor cortando o plano. `captura` é a do cursor em `pos`, sem
 /// trava nem ponto inicial (quem chama a faz). `None` se o raio não corta o plano (paralelo, atrás da câmera ou a mais
 /// de 100 m).
-fn segundo_ponto_no_plano(
+pub(crate) fn segundo_ponto_no_plano(
     pecas: &Pecas,
     pos: (f64, f64),
     captura: Option<&Captura>,
@@ -1021,16 +1045,7 @@ fn segundo_ponto_no_plano(
     t: &Transformacao,
 ) -> Option<DVec3> {
     if let Some(c) = captura
-        && matches!(
-            c.tipo,
-            TipoCaptura::Ponta
-                | TipoCaptura::Origem
-                | TipoCaptura::Meio
-                | TipoCaptura::Aresta
-                | TipoCaptura::Alinhado
-                | TipoCaptura::PontoGuia
-                | TipoCaptura::Guia
-        )
+        && captura_exata(c.tipo)
     {
         return Some(plano_de_desenho::projetar_no_plano(
             c.ponto_objeto,
@@ -1107,7 +1122,7 @@ fn normal_da_face_do_segundo_ponto(
 /// inteira: a prévia, o clique, o arrasto e o Enter (com o cursor) passam por aqui, para o que se vê ser o que se grava.
 /// Devolve a origem, a normal, a normal da face (se o plano veio de uma) e o segundo ponto (`None` sem ponto no plano).
 /// Com trava de eixo, a trava manda e não se procura face.
-fn plano_e_segundo_ponto(
+pub(crate) fn plano_e_segundo_ponto(
     pecas: &Pecas,
     pos: (f64, f64),
     inicio: PontoDoDesenho,
@@ -1224,6 +1239,27 @@ fn vista_e_subida(pecas: &Pecas, t: &Transformacao, origem: DVec3) -> (DVec3, DV
     (vista, subida)
 }
 
+/// O plano do primeiro clique (B4): a face sob o cursor, se o ponto capturado está nela; senão, o da vista. É o de baixo,
+/// sem a trava: a trava, se houver, vale por cima em `plano_atual`, e soltá-la volta a este plano.
+pub(crate) fn plano_do_clique(pecas: &Pecas, pos: (f64, f64), captura: &Captura) -> PlanoDoClique {
+    let t = pecas.transformacao;
+    let origem = plano_de_desenho::ponto_do_desenho(None, captura);
+    let vista = direcao_para_o_observador(&pecas.camera, &t, origem);
+    // A face sob o cursor vale se o ponto capturado está nela (1e-6 m, ou 1e-3 mm).
+    let face =
+        inferencia::face_sob_o_cursor(&pecas.contexto(), pos).and_then(|(acerto, n_mundo)| {
+            let folga = (captura.ponto[0] - acerto.ponto[0]) * n_mundo[0]
+                + (captura.ponto[1] - acerto.ponto[1]) * n_mundo[1]
+                + (captura.ponto[2] - acerto.ponto[2]) * n_mundo[2];
+            (folga.abs() <= 1e-3).then(|| direcao_no_objeto(&t, n_mundo))
+        });
+    PlanoDoClique {
+        origem,
+        normal: plano_de_desenho::normal_do_plano(None, face, vista),
+        da_face: face.is_some(),
+    }
+}
+
 impl Sessao {
     /// Um clique com Retângulo ou Círculo. O primeiro fixa o plano (B4) e o início; o segundo grava a forma. Sem o
     /// segundo ponto no plano (sem interseção, atrás da câmera ou longe demais), o clique não faz nada.
@@ -1247,28 +1283,10 @@ impl Sessao {
         let t = pecas.transformacao;
         match inicio {
             None => {
-                let origem = plano_de_desenho::ponto_do_desenho(None, &captura);
-                let vista = direcao_para_o_observador(&pecas.camera, &t, origem);
-                // A face sob o cursor vale se o ponto capturado está nela (1e-6 m, ou 1e-3 mm).
-                let face = inferencia::face_sob_o_cursor(&pecas.contexto(), pos).and_then(
-                    |(acerto, n_mundo)| {
-                        let folga = (captura.ponto[0] - acerto.ponto[0]) * n_mundo[0]
-                            + (captura.ponto[1] - acerto.ponto[1]) * n_mundo[1]
-                            + (captura.ponto[2] - acerto.ponto[2]) * n_mundo[2];
-                        (folga.abs() <= 1e-3).then(|| direcao_no_objeto(&t, n_mundo))
-                    },
-                );
-                // O plano guardado é o de baixo (sem a trava): a trava, se houver, vale por cima em `plano_atual`, e
-                // soltá-la volta a este plano (B4).
-                let normal = plano_de_desenho::normal_do_plano(None, face, vista);
-                let da_face = face.is_some();
-                self.comecar_trecho_de_desenho(origem, captura.ponto, captura.alvo);
+                let plano = plano_do_clique(&pecas, pos, &captura);
+                self.comecar_trecho_de_desenho(plano.origem, captura.ponto, captura.alvo);
                 if let Some(e) = self.edicao_livre.as_mut() {
-                    e.desenho.plano = Some(PlanoDoClique {
-                        origem,
-                        normal,
-                        da_face,
-                    });
+                    e.desenho.plano = Some(plano);
                 }
                 self.mensagem.clear();
             }
@@ -1435,8 +1453,8 @@ impl Sessao {
             self.atualizar_previa_do_offset();
             return;
         }
-        if self.ferramenta == Ferramenta::Mover {
-            self.atualizar_previa_do_mover();
+        if self.ferramenta.e_de_transformacao() {
+            self.atualizar_previa_da_transformacao();
             return;
         }
         let Some(e) = self.edicao_livre.as_ref() else {
@@ -1687,7 +1705,9 @@ impl Sessao {
             .is_some_and(|e| match ferramenta {
                 Ferramenta::Puxar => e.puxar.pegada.is_none(),
                 Ferramenta::Offset => e.offset.pegada.is_none(),
-                Ferramenta::Mover => e.transformar.pegada.is_none(),
+                Ferramenta::Mover | Ferramenta::Girar | Ferramenta::Escala => {
+                    e.transformar.pegada.is_none()
+                }
                 _ => e.desenho.inicio.is_none(),
             })
     }

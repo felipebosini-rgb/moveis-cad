@@ -1031,7 +1031,7 @@ impl Sessao {
                     Some(ChaveDaCaptura::de(ferramenta, &pecas, &estado)),
                 )
             }
-            Ferramenta::Mover => {
+            Ferramenta::Mover | Ferramenta::Girar | Ferramenta::Escala => {
                 let Some(pecas) = self.pecas_da_edicao() else {
                     return;
                 };
@@ -1061,7 +1061,7 @@ impl Sessao {
             e.captura = captura;
             e.cursor = Some(pos);
             e.chave_da_captura = chave;
-            if ferramenta == Ferramenta::Mover {
+            if ferramenta.e_de_transformacao() {
                 e.transformar.alvos = alvos_do_mover;
                 e.transformar.sob_o_cursor = sob_do_mover.unwrap_or_default();
             }
@@ -1417,6 +1417,17 @@ impl Sessao {
         let Some(e) = self.edicao_livre.as_mut() else {
             return;
         };
+        // Com o botão apertado no Mover, no Girar ou na Escala, o Esc cancela a operação inteira, como o da borracha. Por
+        // camadas ele tiraria só a trava (ou o número), e o soltar gravaria o que a pessoa acabou de cancelar. O
+        // `arrasto_do_mover` fica: é ele que faz o soltar não marcar outro ponto.
+        if e.arrasto_do_mover && e.transformar.pegada.is_some() {
+            e.inferencia = Default::default();
+            e.desenho = Default::default();
+            e.transformar = Default::default();
+            e.caixa.limpar();
+            self.mensagem.clear();
+            return;
+        }
         if e.inferencia.trava.is_some() {
             e.inferencia.trava = None;
         } else if !e.caixa.vazia() {
@@ -1463,8 +1474,8 @@ impl Sessao {
         if self.ferramenta == Ferramenta::Offset {
             return Some(self.texto_do_passo_do_offset());
         }
-        if self.ferramenta == Ferramenta::Mover {
-            return Some(self.texto_do_passo_do_mover());
+        if self.ferramenta.e_de_transformacao() {
+            return Some(self.texto_do_passo_da_transformacao());
         }
         let comeco = e.desenho.inicio.is_some();
         let texto = match self.ferramenta {

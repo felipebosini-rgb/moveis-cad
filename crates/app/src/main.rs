@@ -743,14 +743,18 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
             }
             return;
         }
-        // O Puxar e o Contorno pegam a face, e o Mover marca a partida, quando o arrasto passa do limiar; a prévia e a
-        // distância acompanham o cursor (D3).
+        // O Puxar e o Contorno pegam a face, e o Mover, o Girar e a Escala marcam o primeiro ponto, quando o arrasto
+        // passa do limiar; a prévia e a distância acompanham o cursor (D3).
         if botoes.esquerdo
             && !botoes.meio
             && !e.camera_arrastada
             && matches!(
                 e.projeto.sessao.ferramenta(),
-                Ferramenta::Puxar | Ferramenta::Offset | Ferramenta::Mover
+                Ferramenta::Puxar
+                    | Ferramenta::Offset
+                    | Ferramenta::Mover
+                    | Ferramenta::Girar
+                    | Ferramenta::Escala
             )
         {
             e.projeto.sessao.arrastar_puxar(pos, LIMIAR_DE_ARRASTO * k);
@@ -995,8 +999,8 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
         redesenhar(app, e);
         return;
     }
-    // No modo de edição, L, R, C e E trocam para linha, retângulo, círculo e borracha (com a caixa vazia): antes do R
-    // de girar a peça (B1).
+    // No modo de edição, com a caixa vazia e sem Ctrl, L, R, C, E, P, F, M, Q e S trocam de ferramenta (linha,
+    // retângulo, círculo, borracha, puxar, contorno, mover, girar e escala). O Ctrl+S é o de salvar, e não entra aqui.
     if let Some(f) = edicao_livre_ui::ferramenta_da_letra(&e.projeto.sessao, texto)
         && !ctrl
     {
@@ -3945,6 +3949,41 @@ mod testes {
         assert!(principal.contains("out property <bool> foco-na-vista: foco.has-focus;"));
         assert!(principal.contains("key-released(evento) => {"));
         assert!(principal.contains("changed has-focus => {"));
+    }
+
+    /// 2D-6c (Q e S): o `ao_digitar` só chama `ferramenta_da_letra` sem Ctrl, para o Ctrl+S ser o de salvar; e o
+    /// `ao_mover_o_ponteiro` põe o Girar e a Escala na lista do arrasto que marca o primeiro ponto. Prova de fonte: cada
+    /// corpo é lido até o fim da própria função.
+    #[test]
+    fn q_e_s_nao_trocam_com_ctrl_e_o_arrasto_do_girar_e_da_escala_esta_na_lista() {
+        let codigo = include_str!("main.rs");
+        let fim_de_funcao = |assinatura: &str| -> &str {
+            let inicio = codigo
+                .find(assinatura)
+                .unwrap_or_else(|| panic!("{assinatura} não existe"));
+            let resto = &codigo[inicio..];
+            &resto[..resto.find("\n}\n").expect("o fim da função")]
+        };
+        // ao_digitar: a condição que chama ferramenta_da_letra tem `!ctrl`.
+        let digitar = fim_de_funcao("fn ao_digitar(");
+        let chamada = "if let Some(f) = edicao_livre_ui::ferramenta_da_letra(";
+        let inicio = digitar
+            .find(chamada)
+            .expect("ao_digitar chama ferramenta_da_letra");
+        let condicao = &digitar[inicio..];
+        let condicao = &condicao[..condicao.find("\n    {\n").expect("o corpo do if")];
+        assert!(
+            condicao.contains("&& !ctrl"),
+            "a letra de ferramenta vale com Ctrl: {condicao}"
+        );
+        // ao_mover_o_ponteiro: o Girar e a Escala estão na lista antes do arrasto.
+        let mover = fim_de_funcao("fn ao_mover_o_ponteiro(");
+        let arrasto = mover
+            .find("e.projeto.sessao.arrastar_puxar(")
+            .expect("o arrasto do Puxar, do Contorno, do Mover, do Girar e da Escala");
+        let lista = &mover[..arrasto];
+        assert!(lista.contains("Ferramenta::Girar"), "o Girar não arrasta");
+        assert!(lista.contains("Ferramenta::Escala"), "a Escala não arrasta");
     }
 
     /// B2: todo overlay da raiz do `principal.slint` (uma linha `    if <tela>: Tela/Painel/Dialogo`) tem de estar na

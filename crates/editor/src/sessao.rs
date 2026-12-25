@@ -78,6 +78,10 @@ pub enum Ferramenta {
     /// No modo de edição (2D, parte C): move o que está escolhido, ou o que está sob o cursor, da partida à chegada.
     /// Só existe dentro do modo.
     Mover,
+    /// No modo de edição (2D, parte E): gira o que está escolhido, em três cliques (centro, direção e ângulo).
+    Girar,
+    /// No modo de edição (2D, parte E): escala o que está escolhido, em três cliques (ponto fixo, referência e tamanho).
+    Escala,
     /// Apaga arestas, faces ou componentes do modo de edição, por clique ou arrasto.
     Borracha,
 }
@@ -108,6 +112,16 @@ impl Ferramenta {
                 | Ferramenta::Puxar
                 | Ferramenta::Offset
                 | Ferramenta::Mover
+                | Ferramenta::Girar
+                | Ferramenta::Escala
+        )
+    }
+
+    /// Se é Mover, Girar ou Escala: as três pegam o que está escolhido, marcam um ponto e gravam com o mesmo Ctrl.
+    pub const fn e_de_transformacao(self) -> bool {
+        matches!(
+            self,
+            Ferramenta::Mover | Ferramenta::Girar | Ferramenta::Escala
         )
     }
 }
@@ -170,6 +184,7 @@ mod dados_do_projeto;
 mod decoracao;
 mod desenho_livre;
 mod edicao_livre;
+mod girar_escala_livre;
 mod offset_livre;
 mod puxar_livre;
 mod transformar_livre;
@@ -2053,6 +2068,8 @@ impl Sessao {
                 | Ferramenta::Puxar
                 | Ferramenta::Offset
                 | Ferramenta::Mover
+                | Ferramenta::Girar
+                | Ferramenta::Escala
                 | Ferramenta::Borracha => AcaoCamera::Nada,
             };
         }
@@ -2125,6 +2142,8 @@ impl Sessao {
             | Ferramenta::Puxar
             | Ferramenta::Offset
             | Ferramenta::Mover
+            | Ferramenta::Girar
+            | Ferramenta::Escala
             | Ferramenta::Borracha => {}
         }
         self.manter_o_contexto_da_edicao();
@@ -2147,6 +2166,8 @@ impl Sessao {
                 Ferramenta::Puxar => self.clicar_puxar((x, y)),
                 Ferramenta::Offset => self.clicar_offset((x, y)),
                 Ferramenta::Mover => self.clicar_mover((x, y)),
+                Ferramenta::Girar => self.clicar_girar((x, y)),
+                Ferramenta::Escala => self.clicar_escala((x, y)),
                 Ferramenta::Borracha => {}
                 Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
             }
@@ -2180,6 +2201,8 @@ impl Sessao {
             | Ferramenta::Puxar
             | Ferramenta::Offset
             | Ferramenta::Mover
+            | Ferramenta::Girar
+            | Ferramenta::Escala
             | Ferramenta::Borracha => {}
         }
         self.manter_o_contexto_da_edicao();
@@ -2752,6 +2775,8 @@ impl Sessao {
                 Ferramenta::Puxar => "puxar",
                 Ferramenta::Offset => "fazer o contorno paralelo",
                 Ferramenta::Mover => "mover",
+                Ferramenta::Girar => "girar",
+                Ferramenta::Escala => "escalar",
                 _ => "desenhar",
             };
             if self.edicao_livre.is_none() {
@@ -2779,6 +2804,8 @@ impl Sessao {
             | Ferramenta::Puxar
             | Ferramenta::Offset
             | Ferramenta::Mover
+            | Ferramenta::Girar
+            | Ferramenta::Escala
             | Ferramenta::Borracha => self.fita.desativar(),
         }
         // No modo, trocar de ferramenta zera a medida em andamento (ponto, trava, referência e caixa).

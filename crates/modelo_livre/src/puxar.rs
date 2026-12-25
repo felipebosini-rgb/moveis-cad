@@ -2027,7 +2027,7 @@ fn fundir(
 
 /// Tira os vértices que ficaram no meio de uma reta com só duas arestas, de mesmos atributos: as duas viram uma (B5).
 /// Só em vértices de face (com laço), para não mexer em linha solta.
-fn retirar_retos(modelo: &mut Model, grupo: Option<Id>, candidatos: &BTreeSet<Id>) {
+pub(crate) fn retirar_retos(modelo: &mut Model, grupo: Option<Id>, candidatos: &BTreeSet<Id>) {
     // incidência das arestas e das faces do grupo, uma vez; cada retirada a mantém (sem refazer o modelo inteiro a cada
     // vértice tirado: com um círculo de 360 lados isso era quadrático)
     let mut incid: HashMap<Id, Vec<Id>> = HashMap::new();

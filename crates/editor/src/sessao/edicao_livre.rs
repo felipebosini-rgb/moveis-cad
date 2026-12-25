@@ -104,7 +104,9 @@ pub(crate) struct EdicaoLivre {
     chave_da_captura: Option<ChaveDaCaptura>,
     /// A escolha quando começou a sequência de cliques (o simples que abre uma). Duplo e triplo com Shift ou Ctrl
     /// aplicam o grupo sobre ela, não sobre o que o primeiro clique deixou (I9).
-    base_da_sequencia: BTreeSet<AlvoRef>,
+    pub(crate) base_da_sequencia: BTreeSet<AlvoRef>,
+    /// O grupo do usuário aberto (G4a), se há. Morre com o modo e com a chave desligada.
+    pub(crate) grupo_em_edicao: Option<u32>,
     /// Os destaques da escolha, guardados entre quadros (ver `destaques_livres`).
     destaques: Option<CacheDosDestaques>,
     /// O painel da escolha, guardado entre chamadas (ver `painel_da_escolha`). Fica num `RefCell` porque o painel se lê com `&self`.
@@ -208,6 +210,7 @@ impl EdicaoLivre {
             cursor: None,
             chave_da_captura: None,
             base_da_sequencia: BTreeSet::new(),
+            grupo_em_edicao: None,
             destaques: None,
             painel: RefCell::new(None),
             desenho: Default::default(),
@@ -887,7 +890,7 @@ impl Sessao {
     }
 
     /// O modelo do objeto em edição (para o que o núcleo liga). `None` se não abre.
-    fn modelo_da_edicao(&self) -> Option<modelo_livre::ModeloLivre> {
+    pub(crate) fn modelo_da_edicao(&self) -> Option<modelo_livre::ModeloLivre> {
         let objeto = self.editando_livre()?;
         let geometria = &self.malhas_livres.get(&objeto)?.geometria;
         de_geometria(geometria).ok().map(|(m, _)| m)

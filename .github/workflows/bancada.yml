@@ -44,7 +44,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: bancada-${{ runner.os }}-cargo-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          key: bancada-${{ runner.os }}-cargo-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
 
       - name: Compilar a bancada em release
         run: cargo build --release --locked -p vista3d --example bancada_realista

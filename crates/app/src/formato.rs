@@ -130,7 +130,7 @@ pub fn info(ferramenta: Ferramenta, esquema: EsquemaMouse) -> InfoFerramenta {
         Ferramenta::Mover => InfoFerramenta {
             id: "mover",
             nome: "Mover",
-            dica: "Clique na partida e clique no destino, ou digite a distância e tecle Enter. Sem nada escolhido, move o que está sob o cursor.",
+            dica: "Clique na partida e clique no destino, ou digite a distância e tecle Enter. Sem nada escolhido, move o que está sob o cursor. Ctrl, apertado e solto sozinho, copia em vez de mover.",
             medida: "Distância",
         },
         Ferramenta::Borracha => InfoFerramenta {
@@ -265,6 +265,12 @@ mod testes {
             ("mover", "Mover", "Distância")
         );
         assert!(info.dica.contains("Enter"), "{}", info.dica);
+        assert!(
+            info.dica
+                .ends_with("Ctrl, apertado e solto sozinho, copia em vez de mover."),
+            "{}",
+            info.dica
+        );
     }
 
     #[test]

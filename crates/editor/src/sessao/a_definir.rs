@@ -8,10 +8,12 @@
 use cad2d::caderno::{self, Pendencia};
 use modelo::{
     Abertura, Ambiente, ApoioDoPonto, Cobertura, Comodo, Escada, Etiqueta, Forro, Id, IdQualquer,
-    Laje, Movel, Nivel, NomeTabela, Parede, Pilar, Piso, Ponto, Projeto, Viga,
+    Laje, Movel, Nivel, NomeTabela, Parede, Pilar, Piso, Ponto, Projeto, TipoAbertura, Viga,
 };
 
 use super::Sessao;
+use super::planta_modelo::CamposADefinir;
+use crate::medida::formatar_mm;
 use crate::selecao::Item;
 
 /// Uma linha do painel A DEFINIR: a pendência do caderno e o que a tela pode fazer com ela.
@@ -24,6 +26,45 @@ pub struct LinhaADefinir {
     pub selecionavel: bool,
     /// Altura ou peitoril de parede ou abertura: abre o painel de propriedades do objeto.
     pub abre_propriedades: bool,
+    /// O valor em mm que o clique "Confirmar" grava sem mudar. `Some` só para a altura ou o peitoril
+    /// de uma abertura que leva a marca "A DEFINIR" desse campo; parede fica de fora (`None`).
+    pub confirmar: Option<f64>,
+    /// Qual abertura é a linha, para a lista dizer a porta ou a janela certa: "Porta de 800 x 2100
+    /// mm, a 1500 mm do início da parede (Térreo)". `Some` junto com `confirmar`; senão `None`.
+    pub qual: Option<String>,
+}
+
+/// Qual é a abertura, em texto para a lista: o tipo, as medidas, a posição na parede e o nível
+/// entre parênteses (sem parênteses se o nível não existe). Janela leva o peitoril depois da altura.
+fn qual_e_a_abertura(
+    projeto: &Projeto,
+    objeto: IdQualquer,
+    nivel: Option<Id<Nivel>>,
+) -> Option<String> {
+    let a = projeto
+        .aberturas()
+        .obter(Id::<Abertura>::de_uuid(objeto.id))?;
+    let tipo = match a.tipo {
+        TipoAbertura::Porta => "Porta",
+        TipoAbertura::Janela => "Janela",
+        TipoAbertura::Vao => "Vão",
+    };
+    // `formatar_mm` traz o " mm": só o primeiro número o perde, para o "mm" aparecer uma vez.
+    let largura = formatar_mm(a.largura);
+    let largura = largura.trim_end_matches(" mm");
+    let altura = formatar_mm(a.altura);
+    let peitoril = match a.tipo {
+        TipoAbertura::Janela => format!(", peitoril {}", formatar_mm(a.peitoril)),
+        TipoAbertura::Porta | TipoAbertura::Vao => String::new(),
+    };
+    let posicao = formatar_mm(a.posicao);
+    let nivel = nivel
+        .and_then(|n| projeto.niveis().obter(n))
+        .map(|n| format!(" ({})", n.nome))
+        .unwrap_or_default();
+    Some(format!(
+        "{tipo} de {largura} x {altura}{peitoril}, a {posicao} do início da parede{nivel}"
+    ))
 }
 
 /// O nível de uma parede: o próprio, ou o do ambiente, ou o mais baixo (como a planta e o caderno).
@@ -172,14 +213,75 @@ impl Sessao {
                     matches!(o.tabela, NomeTabela::Paredes | NomeTabela::Aberturas)
                         && matches!(pendencia.campo.as_str(), "altura" | "peitoril")
                 });
+                let confirmar = objeto.and_then(|o| self.valor_a_confirmar(o, &pendencia.campo));
+                let qual = match (confirmar, objeto) {
+                    (Some(_), Some(o)) => qual_e_a_abertura(projeto, o, nivel),
+                    _ => None,
+                };
                 LinhaADefinir {
                     pendencia,
                     nivel,
                     selecionavel,
                     abre_propriedades,
+                    confirmar,
+                    qual,
                 }
             })
             .collect()
+    }
+
+    /// O valor que "Confirmar" grava sem mudar: a altura ou o peitoril de uma abertura que leva a
+    /// marca "A DEFINIR" do campo. Qualquer outro objeto ou campo não se confirma aqui (`None`).
+    fn valor_a_confirmar(&self, objeto: IdQualquer, campo: &str) -> Option<f64> {
+        if !matches!(objeto.tabela, NomeTabela::Aberturas) {
+            return None;
+        }
+        let abertura = Id::<Abertura>::de_uuid(objeto.id);
+        let marcados = self.campos_a_definir_da_abertura(abertura);
+        let a = self.projeto.aberturas().obter(abertura)?;
+        match campo {
+            "altura" if marcados.altura => Some(a.altura),
+            "peitoril" if marcados.peitoril => Some(a.peitoril),
+            _ => None,
+        }
+    }
+
+    /// Confirma, sem mudar valor, só o campo da linha (a altura ou o peitoril da abertura). Linha sem
+    /// `confirmar` recusa. Se a medida gravada agora difere da que a lista mostrou, recusa e nada muda.
+    pub fn confirmar_linha_a_definir(&mut self, linha: &LinhaADefinir) -> Result<(), String> {
+        let recusa = || "Essa pendência não se confirma aqui.".to_owned();
+        let (Some(valor), Some(objeto)) = (linha.confirmar, linha.pendencia.objeto) else {
+            return Err(recusa());
+        };
+        if !matches!(objeto.tabela, NomeTabela::Aberturas) {
+            return Err(recusa());
+        }
+        let abertura = Id::<Abertura>::de_uuid(objeto.id);
+        let campos = match linha.pendencia.campo.as_str() {
+            "altura" => CamposADefinir {
+                altura: true,
+                peitoril: false,
+            },
+            "peitoril" => CamposADefinir {
+                altura: false,
+                peitoril: true,
+            },
+            _ => return Err(recusa()),
+        };
+        let gravado = self
+            .projeto
+            .aberturas()
+            .obter(abertura)
+            .ok_or_else(|| "Essa abertura não existe mais.".to_owned())?;
+        let medida_agora = if campos.altura {
+            gravado.altura
+        } else {
+            gravado.peitoril
+        };
+        if (medida_agora - valor).abs() > 1e-6 {
+            return Err("A medida mudou: abra a lista de novo.".to_owned());
+        }
+        self.confirmar_campos_da_abertura(abertura, campos)
     }
 
     /// Seleciona o objeto da pendência na planta (a seleção da sessão, a mesma da vista 3D). Recusa
@@ -211,8 +313,9 @@ impl Sessao {
 mod testes {
     use super::*;
     use modelo::{
-        Agua, CaminhoDaEscada, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_RECONHECIDO_DO_DWG, Fase,
-        LadoReferencia, PontoPlanta, TipoAbertura, TipoDeEscada, TipoDePonto,
+        Agua, CaminhoDaEscada, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL,
+        ETIQUETA_RECONHECIDO_DO_DWG, Fase, LadoReferencia, PontoPlanta, TipoAbertura, TipoDeEscada,
+        TipoDePonto,
     };
 
     use crate::selecao::Item;
@@ -577,6 +680,254 @@ mod testes {
             .selecionar_objeto_a_definir(obj(NomeTabela::Comodos, c.comodo))
             .unwrap_err();
         assert!(recusa.contains("não se seleciona"), "{recusa}");
+    }
+
+    /// A cena com uma porta de 800 x 2100 (peitoril 0) na parede do perfil, marcada com `marcas`.
+    /// Devolve a cena e a porta.
+    fn cena_com_porta(marcas: &[&str]) -> (Cena, Id<Abertura>) {
+        let mut c = cena();
+        let parede = c.parede;
+        let (porta, _) = c
+            .sessao
+            .projeto
+            .transacao("porta", |tx| {
+                let etiquetas: Vec<Id<Etiqueta>> = marcas
+                    .iter()
+                    .map(|nome| {
+                        tx.inserir(Etiqueta {
+                            nome: (*nome).into(),
+                            cor: [255, 0, 0],
+                            visivel: true,
+                        })
+                    })
+                    .collect();
+                Ok(tx.inserir(Abertura {
+                    parede,
+                    tipo: TipoAbertura::Porta,
+                    posicao: 1000.0,
+                    largura: 800.0,
+                    altura: 2100.0,
+                    peitoril: 0.0,
+                    sentido: None,
+                    detalhe: None,
+                    fase: Fase::Existente,
+                    etiquetas,
+                }))
+            })
+            .unwrap();
+        (c, porta)
+    }
+
+    /// A linha da lista para a pendência `campo` da abertura.
+    fn linha_de(s: &Sessao, abertura: Id<Abertura>, campo: &str) -> LinhaADefinir {
+        s.linhas_a_definir()
+            .into_iter()
+            .find(|l| {
+                l.pendencia.objeto == Some(obj(NomeTabela::Aberturas, abertura))
+                    && l.pendencia.campo == campo
+            })
+            .expect("a pendência está na lista")
+    }
+
+    #[test]
+    fn linha_da_altura_de_porta_marcada_traz_o_valor_para_confirmar() {
+        let (c, porta) = cena_com_porta(&[ETIQUETA_A_DEFINIR_ALTURA]);
+        assert_eq!(linha_de(&c.sessao, porta, "altura").confirmar, Some(2100.0));
+        // Parede marcada: não se confirma aqui.
+        let da_parede = c
+            .sessao
+            .linhas_a_definir()
+            .into_iter()
+            .find(|l| {
+                l.pendencia.objeto == Some(obj(NomeTabela::Paredes, c.parede))
+                    && l.pendencia.campo == "altura"
+            })
+            .expect("a altura da parede do perfil está na lista");
+        assert_eq!(da_parede.confirmar, None);
+    }
+
+    #[test]
+    fn confirmar_a_linha_tira_so_a_marca_dela_e_nao_mexe_no_peitoril() {
+        let (mut c, porta) =
+            cena_com_porta(&[ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL]);
+        let da_altura = linha_de(&c.sessao, porta, "altura");
+        c.sessao.confirmar_linha_a_definir(&da_altura).unwrap();
+        let p = c.sessao.projeto();
+        let a = p.aberturas().obter(porta).unwrap();
+        assert_eq!(a.altura, 2100.0, "o valor não muda");
+        assert!(!p.campo_a_definir(&a.etiquetas, ETIQUETA_A_DEFINIR_ALTURA));
+        assert!(p.campo_a_definir(&a.etiquetas, ETIQUETA_A_DEFINIR_PEITORIL));
+        // A linha da altura some; a do peitoril continua na lista.
+        let depois = c.sessao.linhas_a_definir();
+        let sobrou = |campo: &str| {
+            depois.iter().any(|l| {
+                l.pendencia.objeto == Some(obj(NomeTabela::Aberturas, porta))
+                    && l.pendencia.campo == campo
+            })
+        };
+        assert!(!sobrou("altura"));
+        assert!(sobrou("peitoril"));
+    }
+
+    #[test]
+    fn valor_mudado_depois_de_listar_e_recusado_e_nada_muda() {
+        let (mut c, porta) = cena_com_porta(&[ETIQUETA_A_DEFINIR_ALTURA]);
+        let da_altura = linha_de(&c.sessao, porta, "altura");
+        c.sessao
+            .projeto
+            .transacao("mudar a altura", |tx| {
+                tx.alterar(porta, |a| a.altura = 2000.0)
+            })
+            .unwrap();
+        let erro = c.sessao.confirmar_linha_a_definir(&da_altura).unwrap_err();
+        assert_eq!(erro, "A medida mudou: abra a lista de novo.");
+        let p = c.sessao.projeto();
+        let a = p.aberturas().obter(porta).unwrap();
+        assert_eq!(a.altura, 2000.0);
+        assert!(
+            p.campo_a_definir(&a.etiquetas, ETIQUETA_A_DEFINIR_ALTURA),
+            "a marca fica"
+        );
+    }
+
+    #[test]
+    fn linha_sem_confirmar_e_recusada_e_a_parede_nao_se_confirma_aqui() {
+        let mut c = cena();
+        let da_parede = c
+            .sessao
+            .linhas_a_definir()
+            .into_iter()
+            .find(|l| {
+                l.pendencia.objeto == Some(obj(NomeTabela::Paredes, c.parede))
+                    && l.pendencia.campo == "altura"
+            })
+            .expect("a altura da parede do perfil está na lista");
+        let erro = c.sessao.confirmar_linha_a_definir(&da_parede).unwrap_err();
+        assert_eq!(erro, "Essa pendência não se confirma aqui.");
+        let p = c.sessao.projeto();
+        let w = p.paredes().obter(c.parede).unwrap();
+        assert!(p.campo_a_definir(&w.etiquetas, ETIQUETA_A_DEFINIR_ALTURA));
+    }
+
+    #[test]
+    fn confirmar_a_altura_da_porta_tira_a_pendencia_do_caderno() {
+        let (mut c, porta) = cena_com_porta(&[ETIQUETA_A_DEFINIR_ALTURA]);
+        let da_altura = linha_de(&c.sessao, porta, "altura");
+        c.sessao.confirmar_linha_a_definir(&da_altura).unwrap();
+        let pendencias = cad2d::caderno::pendencias(c.sessao.projeto());
+        assert!(
+            !pendencias.iter().any(|p| {
+                p.objeto == Some(obj(NomeTabela::Aberturas, porta)) && p.campo == "altura"
+            }),
+            "a altura da porta saiu do caderno"
+        );
+    }
+
+    #[test]
+    fn qual_da_porta_diz_tipo_medidas_posicao_e_nivel() {
+        let (c, porta) = cena_com_porta(&[ETIQUETA_A_DEFINIR_ALTURA]);
+        assert_eq!(
+            linha_de(&c.sessao, porta, "altura").qual.as_deref(),
+            Some("Porta de 800 x 2100 mm, a 1000 mm do início da parede (Térreo)")
+        );
+    }
+
+    #[test]
+    fn tres_portas_no_mesmo_projeto_tem_qual_diferentes() {
+        let mut c = cena();
+        let parede = c.parede;
+        let (portas, _) = c
+            .sessao
+            .projeto
+            .transacao("portas", |tx| {
+                let marca = tx.inserir(marca_perfil());
+                let ids: Vec<Id<Abertura>> = [500.0, 1500.0, 2500.0]
+                    .into_iter()
+                    .map(|posicao| {
+                        tx.inserir(Abertura {
+                            parede,
+                            tipo: TipoAbertura::Porta,
+                            posicao,
+                            largura: 800.0,
+                            altura: 2100.0,
+                            peitoril: 0.0,
+                            sentido: None,
+                            detalhe: None,
+                            fase: Fase::Existente,
+                            etiquetas: vec![marca],
+                        })
+                    })
+                    .collect();
+                Ok(ids)
+            })
+            .unwrap();
+        let quais: Vec<String> = portas
+            .iter()
+            .map(|p| {
+                linha_de(&c.sessao, *p, "altura")
+                    .qual
+                    .expect("a porta traz o qual")
+            })
+            .collect();
+        assert_ne!(quais[0], quais[1]);
+        assert_ne!(quais[1], quais[2]);
+        assert_ne!(quais[0], quais[2]);
+        assert!(
+            quais[1].starts_with("Porta de 800 x 2100 mm, a 1500 mm"),
+            "{quais:?}"
+        );
+    }
+
+    #[test]
+    fn qual_da_janela_leva_o_peitoril_depois_da_altura() {
+        let mut c = cena();
+        let parede = c.parede;
+        let (janela, _) = c
+            .sessao
+            .projeto
+            .transacao("janela", |tx| {
+                let altura = tx.inserir(marca_perfil());
+                let peitoril = tx.inserir(Etiqueta {
+                    nome: ETIQUETA_A_DEFINIR_PEITORIL.into(),
+                    cor: [0, 0, 0],
+                    visivel: false,
+                });
+                Ok(tx.inserir(Abertura {
+                    parede,
+                    tipo: TipoAbertura::Janela,
+                    posicao: 500.0,
+                    largura: 1000.0,
+                    altura: 1100.0,
+                    peitoril: 900.0,
+                    sentido: None,
+                    detalhe: None,
+                    fase: Fase::Existente,
+                    etiquetas: vec![altura, peitoril],
+                }))
+            })
+            .unwrap();
+        assert_eq!(
+            linha_de(&c.sessao, janela, "peitoril").qual.as_deref(),
+            Some(
+                "Janela de 1000 x 1100 mm, peitoril 900 mm, a 500 mm do início da parede (Térreo)"
+            )
+        );
+    }
+
+    #[test]
+    fn linha_de_parede_nao_traz_qual() {
+        let c = cena();
+        let da_parede = c
+            .sessao
+            .linhas_a_definir()
+            .into_iter()
+            .find(|l| {
+                l.pendencia.objeto == Some(obj(NomeTabela::Paredes, c.parede))
+                    && l.pendencia.campo == "altura"
+            })
+            .expect("a altura da parede do perfil está na lista");
+        assert_eq!(da_parede.confirmar, None);
+        assert_eq!(da_parede.qual, None);
     }
 
     #[test]

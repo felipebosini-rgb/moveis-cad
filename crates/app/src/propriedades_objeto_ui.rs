@@ -5,7 +5,7 @@
 use std::cell::Cell;
 
 use editor::{Item, PropriedadesDaAbertura, PropriedadesDaParede, Sessao};
-use modelo::{Fase, LadoPorta, LadoReferencia, SentidoAbertura};
+use modelo::{Abertura, Fase, Id, LadoPorta, LadoReferencia, SentidoAbertura};
 
 use crate::arquivo_ui::Ctx;
 use crate::{Estado, Janela, PropriedadesObjetoUi};
@@ -67,6 +67,46 @@ pub fn ligar(ctx: &Ctx) {
                 concluir(app, e, resultado);
             });
         });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_confirmar_abertura(move || {
+            ctx.com_estado_e_janela(|app, e| {
+                let resultado = match selecionado(&e.projeto.sessao) {
+                    Some(Item::Abertura(a)) => confirmar_valores_da_abertura(app, e, a),
+                    _ => Err("Selecione uma abertura na planta.".to_owned()),
+                };
+                concluir(app, e, resultado);
+            });
+        });
+    }
+}
+
+/// Confirma, sem mudar valor, a altura e o peitoril "A DEFINIR" da abertura. Se algum campo do
+/// painel difere do gravado (ou não é número), não confirma: a medida nova tem de ir por Aplicar.
+fn confirmar_valores_da_abertura(
+    app: &Janela,
+    e: &mut Estado,
+    a: Id<Abertura>,
+) -> Result<(), String> {
+    let lido = ler_abertura(app);
+    let gravado = e.projeto.sessao.propriedades_da_abertura(a);
+    if mudou_no_painel(lido.as_ref(), gravado.as_ref()) {
+        return Err("Há mudança não aplicada. Use Aplicar para gravá-la.".to_owned());
+    }
+    let campos = e.projeto.sessao.campos_a_definir_da_abertura(a);
+    e.projeto.sessao.confirmar_campos_da_abertura(a, campos)
+}
+
+/// Se o painel mudou a abertura em relação ao gravado. Texto que não é número (`Err`) conta como
+/// mudança, e também a abertura que não existe mais (`gravado` `None`): nesses casos Confirmar não grava.
+fn mudou_no_painel<E>(
+    lido: Result<&PropriedadesDaAbertura, E>,
+    gravado: Option<&PropriedadesDaAbertura>,
+) -> bool {
+    match (lido, gravado) {
+        (Ok(lido), Some(gravado)) => gravado != lido,
+        _ => true,
     }
 }
 
@@ -252,6 +292,51 @@ mod testes {
             Err("A altura precisa ser um número.".to_owned())
         );
         assert!(numero("A altura", "").is_err());
+    }
+
+    fn abertura_de_teste(largura: f64) -> PropriedadesDaAbertura {
+        PropriedadesDaAbertura {
+            largura,
+            altura: 2100.0,
+            peitoril: 0.0,
+            posicao: 1500.0,
+            sentido: None,
+        }
+    }
+
+    #[test]
+    fn painel_igual_ao_gravado_nao_conta_como_mudanca() {
+        let gravado = abertura_de_teste(800.0);
+        assert!(!mudou_no_painel(
+            Ok::<_, String>(&abertura_de_teste(800.0)),
+            Some(&gravado)
+        ));
+    }
+
+    #[test]
+    fn painel_com_medida_diferente_do_gravado_conta_como_mudanca() {
+        let gravado = abertura_de_teste(800.0);
+        assert!(mudou_no_painel(
+            Ok::<_, String>(&abertura_de_teste(790.0)),
+            Some(&gravado)
+        ));
+    }
+
+    #[test]
+    fn texto_que_nao_e_numero_conta_como_mudanca() {
+        let gravado = abertura_de_teste(800.0);
+        assert!(mudou_no_painel(
+            Err::<&PropriedadesDaAbertura, _>("A largura precisa ser um número."),
+            Some(&gravado)
+        ));
+    }
+
+    #[test]
+    fn abertura_que_sumiu_conta_como_mudanca() {
+        assert!(mudou_no_painel(
+            Ok::<_, String>(&abertura_de_teste(800.0)),
+            None
+        ));
     }
 
     #[test]

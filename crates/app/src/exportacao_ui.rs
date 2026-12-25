@@ -925,6 +925,8 @@ const AVISO_TESTE_NAO_MARCADO: &str =
     " O teste que você digitou não foi marcado: use \"Marcar como testado\".";
 
 /// Frase do aviso depois de marcar ou tirar a marca, quando a ciência dos avisos caiu.
+const AVISO_DESENHO_MUDOU: &str =
+    " O DXF sai diferente: faça uma peça de teste na máquina antes de produzir.";
 const AVISO_DAR_CIENCIA: &str = " Dê ciência dos avisos antes de exportar.";
 
 /// Soma uma frase a um aviso. Se o aviso não termina em `.`, `!` ou `?`, põe o ponto antes, para
@@ -1107,6 +1109,18 @@ impl TelaDeExportacao {
                 aviso.push_str(
                     "Mudanças não salvas: a conferência e a exportação usam o perfil salvo.",
                 );
+                // Unidade, momento, camadas e origem (esta só no DXF por peça) mudam o desenho:
+                // a máquina precisa de uma peça de teste.
+                let antes = &self.perfil().usinagem;
+                let depois = &novo.usinagem;
+                let desenho_muda = novo.identificacao.saidas.dxf
+                    && (antes.unidade != depois.unidade
+                        || antes.momento != depois.momento
+                        || antes.camadas != depois.camadas
+                        || antes.origem != depois.origem);
+                if desenho_muda {
+                    aviso.push_str(AVISO_DESENHO_MUDOU);
+                }
                 RetornoDaEdicao {
                     mudou: true,
                     problema: String::new(),
@@ -2845,6 +2859,48 @@ mod testes {
             problema.starts_with("Momento da usinagem: o arranjo livre põe"),
             "{problema}"
         );
+    }
+
+    #[test]
+    fn mudar_o_desenho_pede_peca_de_teste() {
+        const PECA_DE_TESTE: &str =
+            " O DXF sai diferente: faça uma peça de teste na máquina antes de produzir.";
+        // Mudança de um campo só, sobre a cópia do perfil 1 (DXF por peça ligado).
+        let aviso_com = |mudar: &dyn Fn(&mut EdicaoPerfil)| {
+            let mut t = tela_com_copia_de(1);
+            let mut e = editar(&mut t);
+            mudar(&mut e);
+            t.retorno_da_edicao(&e).aviso
+        };
+        let desenho: Vec<(&str, Box<dyn Fn(&mut EdicaoPerfil)>)> = vec![
+            ("unidade", Box::new(|e| e.unidade = 1)),
+            ("canto", Box::new(|e| e.canto = 1)),
+            ("momento", Box::new(|e| e.momento = 1)),
+            (
+                "cam_rasgo",
+                Box::new(|e| e.cam_rasgo = "RASGO_P{profundidade}".into()),
+            ),
+        ];
+        for (nome, mudar) in &desenho {
+            let aviso = aviso_com(mudar.as_ref());
+            assert!(aviso.ends_with(PECA_DE_TESTE), "{nome}: {aviso}");
+        }
+        // Brocas, profundidade e só o nome não mudam o desenho.
+        let sem_desenho: Vec<(&str, Box<dyn Fn(&mut EdicaoPerfil)>)> = vec![
+            ("brocas", Box::new(|e| e.brocas = "8".into())),
+            ("profundidade", Box::new(|e| e.profundidade = "15".into())),
+            ("nome", Box::new(|e| e.nome = "Outra".into())),
+        ];
+        for (nome, mudar) in &sem_desenho {
+            let aviso = aviso_com(mudar.as_ref());
+            assert!(!aviso.contains("peça de teste"), "{nome}: {aviso}");
+        }
+        // Com o DXF desligado, a unidade não pede a peça de teste.
+        let desligado = aviso_com(&|e: &mut EdicaoPerfil| {
+            e.dxf = false;
+            e.unidade = 1;
+        });
+        assert!(!desligado.contains("peça de teste"), "{desligado}");
     }
 
     #[test]

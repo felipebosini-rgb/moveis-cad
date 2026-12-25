@@ -257,7 +257,7 @@ fn s6_desagrupar_duas_pecas_encostadas_diz_que_continuam_separadas() {
     s.desagrupar_escolhidos_livres();
     assert_eq!(
         s.mensagem(),
-        "Grupo desfeito. 2 peças encostam em outras e continuam separadas."
+        "Grupo desfeito. 2 peças encostam em outras e continuam separadas. Para unir, use o Juntar."
     );
     assert!(s.escolhidos_livres().is_empty(), "a escolha fica vazia");
 }
@@ -527,7 +527,7 @@ fn s5_puxar_o_topo_de_uma_peca_do_grupo_nao_e_recusado() {
         "o grupo continua com duas peças"
     );
     for f in &faces_da_segunda {
-        assert!(depois.get(f).is_some(), "a face {f} existe depois");
+        assert!(depois.contains_key(f), "a face {f} existe depois");
         assert_eq!(
             depois.get(f),
             antes.get(f),

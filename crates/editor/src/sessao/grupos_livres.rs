@@ -106,8 +106,10 @@ fn frase_do_desagrupar(grupos: usize, separadas: usize) -> String {
     };
     match separadas {
         0 => base,
-        1 => format!("{base} 1 peça encosta em outra e continua separada."),
-        n => format!("{base} {n} peças encostam em outras e continuam separadas."),
+        1 => format!("{base} 1 peça encosta em outra e continua separada. Para unir, use o Juntar."),
+        n => format!(
+            "{base} {n} peças encostam em outras e continuam separadas. Para unir, use o Juntar."
+        ),
     }
 }
 

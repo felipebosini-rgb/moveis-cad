@@ -1276,7 +1276,7 @@ const FRASE_ENCOSTA: &str =
 const FRASE_COLAPSA: &str = "Uma aresta ou uma face ficaria sem tamanho. Nada foi alterado.";
 const FRASE_AVESSO: &str = "A peça ficaria do avesso. Nada foi alterado.";
 const FRASE_ENTORTA: &str = "Uma face deixaria de ser plana. Mova noutra direção, ou escolha a peça inteira. Nada foi alterado.";
-const FRASE_DO_FURO: &str = "Uma face com furo ou com desenho dentro deixaria de ser plana. Escolha a peça inteira ou, para afundar ou levantar um desenho, use Empurrar/Puxar. Nada foi alterado.";
+const FRASE_DO_FURO: &str = "Face com furo ou desenho não dobra. Escolha a peça inteira ou use Empurrar/Puxar no desenho. Nada foi alterado.";
 const FRASE_DO_LIMITE: &str = "fora do limite de ±1000 m";
 
 /// A caixa de `caixa_de_prova` e uma caixa solta de 600 x 300 x 300 mm em (0,3; 0,3; 0,7): a de cima encosta na de baixo

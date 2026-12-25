@@ -85,7 +85,7 @@ impl fmt::Display for ErroTransformar {
             ),
             ErroTransformar::EntortaComFuro => write!(
                 f,
-                "Uma face com furo ou com desenho dentro deixaria de ser plana. Escolha a peça inteira ou, para afundar ou levantar um desenho, use Empurrar/Puxar. Nada foi alterado."
+                "Face com furo ou desenho não dobra. Escolha a peça inteira ou use Empurrar/Puxar no desenho. Nada foi alterado."
             ),
             ErroTransformar::EspelhoParcial => write!(
                 f,

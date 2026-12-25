@@ -1506,7 +1506,11 @@ impl TelaDeExportacao {
         self.trocar(&antigo, perfil).map_err(|m| vec![m])
     }
 
-    fn trocar(&mut self, antigo: &str, perfil: Perfil) -> Result<Option<String>, String> {
+    pub(crate) fn trocar(
+        &mut self,
+        antigo: &str,
+        perfil: Perfil,
+    ) -> Result<Option<String>, String> {
         let novo = self
             .catalogo
             .substituir(antigo, perfil)

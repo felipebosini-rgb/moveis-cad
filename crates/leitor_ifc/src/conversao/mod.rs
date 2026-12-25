@@ -24,6 +24,7 @@
 
 mod aplicar;
 mod contexto;
+mod degrau;
 mod espacos;
 mod estrutura;
 mod forma;
@@ -41,7 +42,7 @@ pub use reimportacao::{Comparacao, TipoObjeto};
 pub use tipos::{
     ABERTURAS_MAXIMAS_POR_PAREDE, AvisoIfc, Contagem, Conversao, ErroAplicacao, MotivoReferencia,
     OpcoesConversao, OpcoesDoRevit, PE_DIREITO_DO_ULTIMO_NIVEL_MM, PONTOS_MAXIMOS_POLILINHA,
-    PendenteDeReferencia, ReferenciaLida, RelatorioConversao, ResumoAplicacao,
+    ParedeSimplificada, PendenteDeReferencia, ReferenciaLida, RelatorioConversao, ResumoAplicacao,
     TEMPO_MAXIMO_CONVERSAO,
 };
 
@@ -140,6 +141,8 @@ fn converter_no_texto(
     cx.avisar_eixos_divergentes(&paredes);
     // E o da parede cujo comprimento o arquivo não diz (IR029, só com as opções do Revit).
     cx.avisar_eixos_presumidos(&paredes);
+    // E a que teve a ponta em degrau simplificada (IR030, também só com as opções do Revit).
+    let paredes_simplificadas = cx.avisar_pontas_simplificadas(&paredes);
     cx.contar_preenchedores(&resultado_vaos)?;
 
     let comodos = cx.ler_comodos(&niveis, &nivel_de)?;
@@ -380,6 +383,7 @@ fn converter_no_texto(
         referencias,
         avisos: cx.avisos,
         relatorio,
+        paredes_simplificadas,
         paredes_sem_fase,
         aberturas_sem_fase,
         pisos_sem_fase,
@@ -407,6 +411,7 @@ fn vazia(inicio: Instant, avisos: Vec<Aviso>) -> Conversao {
         pendentes_de_referencia: Vec::new(),
         referencias: Vec::new(),
         avisos,
+        paredes_simplificadas: Vec::new(),
         paredes_sem_fase: HashSet::new(),
         aberturas_sem_fase: HashSet::new(),
         pisos_sem_fase: HashSet::new(),

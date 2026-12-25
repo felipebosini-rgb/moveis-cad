@@ -272,6 +272,32 @@ fn bases() -> Vec<(String, Vec<u8>)> {
             parede(Uso::Nenhum).em(9000.0, 0.0, 0.0),
         ]),
     ));
+    // Pontas em degrau: a camada do meio mais comprida de um lado e recuada do outro.
+    let mut degrau = ParedeTeste::caixa(0.0, 3000.0, -100.0, 100.0)
+        .com_uso(Uso::NaParede("AXIS2"))
+        .com_vao(VaoTeste {
+            centro: (1500.0, 0.0),
+            medidas: (800.0, 400.0),
+            z: 0.0,
+            altura: 2100.0,
+            folha: Folha::Porta("SINGLE_SWING_LEFT", 90.0),
+        });
+    degrau.contorno = vec![
+        (0.0, -100.0),
+        (3000.0, -100.0),
+        (3000.0, -80.0),
+        (2850.0, -80.0),
+        (2850.0, 80.0),
+        (3000.0, 80.0),
+        (3000.0, 100.0),
+        (60.0, 100.0),
+        (60.0, 80.0),
+        (0.0, 80.0),
+    ];
+    lista.push((
+        "paredes-em-degrau".to_string(),
+        ifc_de_paredes(&[degrau.clone(), degrau.em(3100.0, 0.0, 90.0)]),
+    ));
     lista
 }
 

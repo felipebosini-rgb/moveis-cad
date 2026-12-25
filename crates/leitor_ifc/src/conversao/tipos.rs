@@ -34,6 +34,12 @@ pub struct OpcoesDoRevit {
     /// `IfcMaterialLayerSetUsage.LayerSetDirection`; sem ele, o lado maior é o comprimento, com o
     /// aviso `IR029` (regra em `docs/leitor-ifc-conversao.md`, "Opções do Revit").
     pub eixo_pela_espessura: bool,
+    /// Aceita como parede nativa o contorno de faces paralelas com degrau só nas pontas: no Revit cada
+    /// camada termina num ponto diferente do canto. A parede entra reta até o ponto mais distante da
+    /// ponta, com o aviso `IR030` e uma [`ParedeSimplificada`] (regra em
+    /// `docs/leitor-ifc-conversao.md`, "Opções do Revit"). O corte oblíquo simples continua com a regra
+    /// de `OpcoesConversao::aceitar_pontas_em_angulo`.
+    pub aceitar_pontas_em_degrau: bool,
 }
 
 impl OpcoesDoRevit {
@@ -41,6 +47,7 @@ impl OpcoesDoRevit {
     pub fn ligadas() -> Self {
         Self {
             eixo_pela_espessura: true,
+            aceitar_pontas_em_degrau: true,
         }
     }
 }
@@ -130,6 +137,13 @@ pub enum MotivoReferencia {
     PlanoDoPerfilInclinado,
     /// O perfil não é um retângulo (em L, triângulo, arco...).
     PerfilNaoRetangular,
+    /// Só com `OpcoesDoRevit::aceitar_pontas_em_degrau`, como os dois seguintes: o contorno da parede não
+    /// tem duas faces paralelas ao comprimento.
+    FacesNaoParalelas,
+    /// A ponta em degrau é mais comprida que a espessura da parede.
+    DegrauMaiorQueAEspessura,
+    /// O contorno da parede tem reentrância ou ressalto que não é um degrau da ponta.
+    RecorteForaDasPontas,
     /// O retângulo existe, mas gira em relação ao placement do elemento (a parede não tem um eixo
     /// alinhado ao X do placement).
     RetanguloGiradoNoPlacement,
@@ -214,6 +228,13 @@ impl fmt::Display for MotivoReferencia {
             ExtrusaoInclinada => f.write_str("extrusão inclinada (não vertical)"),
             PlanoDoPerfilInclinado => f.write_str("perfil em plano inclinado"),
             PerfilNaoRetangular => f.write_str("perfil não retangular"),
+            FacesNaoParalelas => f.write_str("parede sem duas faces paralelas"),
+            DegrauMaiorQueAEspessura => {
+                f.write_str("ponta em degrau maior que a espessura da parede")
+            }
+            RecorteForaDasPontas => {
+                f.write_str("contorno da parede com reentrância ou ressalto fora das pontas")
+            }
             RetanguloGiradoNoPlacement => {
                 f.write_str("retângulo girado em relação ao placement do elemento")
             }
@@ -352,6 +373,29 @@ pub struct ReferenciaLida {
     pub agregador_nativo: Option<AgregadorNativo>,
 }
 
+/// Uma parede nativa cuja ponta em degrau foi simplificada: ela entrou reta até o ponto mais distante
+/// (`OpcoesDoRevit::aceitar_pontas_em_degrau`). Os tamanhos são o que a simplificação pode ter acrescentado
+/// ao comprimento de uma camada, em mm.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParedeSimplificada {
+    /// A parede, em `Conversao::paredes`.
+    pub parede: Id<Parede>,
+    /// GlobalId da parede, como está no arquivo.
+    pub global_id: String,
+    /// Degrau na ponta do início da parede: do ponto mais distante até onde a espessura é cheia. Zero se
+    /// essa ponta é reta ou um corte oblíquo simples (que segue a regra do meio da ponta).
+    pub degrau_no_inicio_mm: f64,
+    /// Degrau na ponta do fim da parede.
+    pub degrau_no_fim_mm: f64,
+}
+
+impl ParedeSimplificada {
+    /// O maior dos dois degraus, em mm.
+    pub fn maior_degrau_mm(&self) -> f64 {
+        self.degrau_no_inicio_mm.max(self.degrau_no_fim_mm)
+    }
+}
+
 /// O resultado da conversão: os objetos prontos, com Id já escolhido, o que ficou para referência,
 /// os avisos e o relatório. Não tem nada da `ifc-lite`.
 #[derive(Debug, Clone, PartialEq)]
@@ -386,6 +430,9 @@ pub struct Conversao {
     pub avisos: Vec<AvisoIfc>,
     /// Contagens, deslocamento, unidade e tempo.
     pub relatorio: RelatorioConversao,
+    /// As paredes nativas com a ponta em degrau simplificada, na ordem do arquivo (vazio sem
+    /// `OpcoesDoRevit::aceitar_pontas_em_degrau`).
+    pub paredes_simplificadas: Vec<ParedeSimplificada>,
     /// Paredes cuja fase não veio do arquivo (`Axiordos.Fase` nem `Pset_*Common.Status`): na
     /// primeira importação entram como `Existente`, e na reimportação preservam a fase do projeto.
     pub(crate) paredes_sem_fase: HashSet<Id<Parede>>,

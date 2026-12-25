@@ -33,7 +33,9 @@ let resumo = projeto.transacao("importar IFC", |tx| {
 - `RelatorioConversao { unidade, mm_por_unidade, deslocamento_mm, zero_vertical_mm, altitude_do_site_mm, origem_do_deslocamento, tempo, contagens }`.
   `contagens` é um `BTreeMap` por tipo IFC com `Contagem { lidos, nativos, para_referencia, ignorados }`. O deslocamento
   (x, y) e o zero vertical (z) estão em "Regra de deslocamento".
-- `AvisoIfc { codigo, global_id, nome, texto }`: o código `IR001`...`IR029` (tabela abaixo), o objeto e o texto em português.
+- `AvisoIfc { codigo, global_id, nome, texto }`: o código `IR001`...`IR030` (tabela abaixo), o objeto e o texto em português.
+- `Conversao::paredes_simplificadas`: uma `ParedeSimplificada { parede, global_id, degrau_no_inicio_mm, degrau_no_fim_mm }` por
+  parede nativa com a ponta em degrau simplificada (as do `IR030`), para a tela marcar o que conferir. Vazia sem a opção do Revit.
 - `PendenteDeReferencia { id_express, global_id, tipo_ifc, nome, motivo }`: o que não virou objeto nativo, e por quê.
 - `ResumoAplicacao { niveis, ambientes, comodos, paredes, aberturas, pisos, forros, referencias, recursos, reatribuidos, avisos }`.
   `aplicar(tx, registrar)` devolve `ErroAplicacao<E>`: `Modelo(modelo::Erro)` ou `Registro(E)`, o erro do registrador.
@@ -138,6 +140,9 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `PlanoDoPerfilInclinado` | Plano do perfil não é horizontal (parede) |
 | `PerfilNaoRetangular` | Perfil com outra forma que não retângulo alinhado, nem trapézio/paralelogramo aceito (faces curtas, sem sobreposição em X, ponta acima de 60°) |
 | `RetanguloGiradoNoPlacement` | Retângulo girado em relação ao placement |
+| `FacesNaoParalelas` | Só com `aceitar_pontas_em_degrau`: o contorno da parede não tem duas faces paralelas ao comprimento (cunha, arco) |
+| `DegrauMaiorQueAEspessura` | Só com `aceitar_pontas_em_degrau`: a ponta em degrau é mais comprida que a espessura da parede |
+| `RecorteForaDasPontas` | Só com `aceitar_pontas_em_degrau`: reentrância ou ressalto que não é degrau da ponta, ou parede sem trecho do meio com a espessura cheia |
 | `PlacementInclinado` / `PlacementAusente` | Placement não vertical, ou ausente |
 | `PlacementProfundo` / `PlacementCiclico` | Cadeia de placements passa do limite, ou volta sobre si |
 | `BaseForaDoPisoDoNivel` | Base da parede a mais de 1 mm da cota do nível, ou base do cômodo a mais de 300 mm |
@@ -196,6 +201,7 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `IR027` | Laje de cobertura (`.ROOF.` ou agregada a `IfcRoof`) ou de patamar (`.LANDING.`, ou agregada a escada): não é laje estrutural e vai como malha de referência, para a geometria não sumir (a leitura nativa de cobertura ainda não existe). Se o projeto já tem a cobertura (ou a escada) cujo Id é o GlobalId do `IfcRoof` (ou do `IfcStair`), a malha não entra de novo (ida e volta do Axiordos), na aplicação e na prévia; o aviso sai na aplicação |
 | `IR028` | Reimportação: o elemento que o arquivo agora traz como malha de referência é nativo no projeto (mesmo UUID de parede, abertura, pilar, viga, laje, cobertura, escada, cômodo, piso ou forro). Fica o nativo; a malha não entra, para não haver duas cópias, e a geometria do arquivo para esse objeto é descartada (o aviso diz qual objeto é, e que o do projeto pode estar desatualizado: para trazer a versão do arquivo, apagar o objeto e reimportar). A prévia conta como **conflito**, não como mudança |
 | `IR029` | Só com `OpcoesDoRevit::eixo_pela_espessura`: o arquivo não diz qual lado da parede é a espessura. O lado maior entra como comprimento; com os lados iguais (0,1 mm), o X do placement. Só para parede que fica nativa |
+| `IR030` | Só com `OpcoesDoRevit::aceitar_pontas_em_degrau`: a parede entrou reta até o ponto mais distante da ponta em degrau. O texto traz o tamanho do degrau no início e no fim, em mm. Só para parede que fica nativa |
 
 ## Opções do Revit
 
@@ -253,6 +259,54 @@ outro jeito).
 **Se alguém ligar num IFC comum:** nos três arquivos de arquitetura do corpus grande nada muda (todos trazem `AXIS2`). No IFC do
 Axiordos, que não traz o uso, os objetos saem iguais e cada parede ganha um `IR029`. Só mudaria de eixo a parede mais curta que grossa
 sem o uso.
+
+### `aceitar_pontas_em_degrau`
+
+No Revit cada camada da parede termina num ponto diferente do canto, e o contorno ganha uma escadinha na ponta. Sem a opção, essa
+parede é `PerfilNaoRetangular`. Com ela (`degrau.rs`):
+
+- **Aceita** o contorno feito, em volta, de uma face, uma ponta, a outra face e a outra ponta. A ponta atravessa a espessura sem voltar,
+  o degrau de cada ponta tem até **uma espessura** (mais 0,1 mm) e sobra um trecho do meio com a espessura cheia. Ponto repetido ou no
+  meio de uma aresta não conta.
+- **A parede vai reta até o ponto mais distante de cada ponta**, para o canto fechar. As faces não saem do lugar. O eixo e o lado de
+  referência seguem as regras da parede retangular e de `eixo_pela_espessura`.
+- **Corte oblíquo simples** (a ponta é uma linha só, até 60°) continua até o meio da ponta, também na parede que tem degrau na outra
+  ponta. Nessa parede o eixo é o da linha do meio.
+- **O `Axis`** é conferido só pela reta: ele termina onde o Revit parou a linha da parede, e não no ponto mais distante.
+- **Contorno com mais de 256 pontos** é recusado sem análise (`PolilinhaComPontosDemais`), porque conferir se ele se cruza custa o
+  quadrado dos pontos. Nos projetos medidos, a parede simplificada tem 30 pontos no máximo (mediana 8), e o maior contorno, um arco,
+  182.
+- **Vão no trecho do degrau:** o que atravessa a espessura cheia da parede fica nativo, na posição e na largura do arquivo. O que
+  atravessa só a camada que existe ali não atravessa a parede reta: é `VaoNaoAtravessa` (`IR007`), e a parede inteira vai para
+  referência (`IR018`), sem `IR030`.
+
+**Resultado** (medido em 25/12/2026, direto do `.rvt`; antes = só `eixo_pela_espessura`). "Batem" é em 5 mm contra o IFC do Revit no eixo,
+nas faces, na espessura, na altura e no comprimento:
+
+| Projeto | Nativas, antes | Agora | Simplificadas | Maior degrau: mediana / p75 / p90 / máximo (mm) | Sem degrau: batem | Simplificadas: batem |
+|---|---:|---:|---:|---:|---:|---:|
+| Habitação de concreto As-Built | 191 | 246 | 55 | 79 / 390 / 405 / 405 | 179 de 191 | 52 de 55 |
+| Habitação de concreto, licença | 190 | 247 | 57 | 79 / 390 / 405 / 435 | 190 de 190 | 57 de 57 |
+| Habitação de madeira As-Built | 121 | 237 | 116 | 81 / 214 / 358 / 371 | 121 de 121 | 107 de 116 |
+| Habitação de madeira, licença | 113 | 229 | 116 | 94 / 214 / 358 / 371 | 113 de 113 | 109 de 116 |
+| Escritório de concreto As-Built | 275 | 408 | 133 | 87 / 87 / 92 / 455 | 273 de 275 | 132 de 133 |
+| Escritório de concreto, licença | 266 | 400 | 134 | 87 / 87 / 92 / 455 | 265 de 266 | 132 de 134 |
+| Escritório de madeira As-Built | 114 | 354 | 240 | 158 / 158 / 166 / 300 | 114 de 114 | 233 de 240 |
+| Casa de amostra 2023 | 20 | 20 | 0 | | | |
+| Snowdon, arquitetura | 93 | 462 | 369 | 64 / 108 / 168 / 305 | | |
+
+Nenhuma parede que já era nativa se perdeu nem mudou. Nas que não batem só o comprimento difere: 11 das 29 têm corte oblíquo na outra
+ponta (a regra do meio da ponta tira meia espessura), e nas outras 18 a `rvt` calcula o canto de outro jeito (até 1.815 mm).
+
+**O que conferir.** Acima de 300 mm de degrau, 14 de 80 paredes não batem (17,5%); abaixo, 15 de 771 (1,9%). A conversão entrega o tamanho
+e não aplica limite nenhum.
+
+**Cantos.** Em L, em T e a 45° com as duas paredes em degrau, a planta fecha, as faces de dentro não mudam e a largura livre é a mesma
+(`tests/pontas_em_degrau.rs`). A 45° sobra um bico de poucos milímetros na face de fora. Na ponta que não encontra outra parede, o que a
+ponta reta acrescenta é no máximo o degrau informado.
+
+**Se alguém ligar num IFC comum:** no corpus pequeno nenhuma parede muda. No grande, entram mais 12 no Clinic (3 com `IR030`; as outras
+são retângulo ou trapézio com ponto a mais no contorno) e 4 no Duplex; no Esplanades nada muda.
 
 ## Regra de Ids
 
@@ -486,8 +540,8 @@ Motivos das paredes em referência por arquivo:
    `Esquerda` nos dois casos, e a planta desenha a dobradiça na ponta errada. Vale para todo IFC que traz a operação, inclusive o
    tirado do Revit. O conserto vai em PR próprio.
 5. **Material de piso e forro:** a conversão não cria `Material` (fica `None`).
-6. **Perfis não retangulares:** trapézio e paralelogramo de pontas em ângulo são nativos pela opção `aceitar_pontas_em_angulo`. Os
-   demais (L, perfis compostos, mapeados) continuam em referência.
+6. **Perfis não retangulares:** trapézio e paralelogramo de pontas em ângulo são nativos pela opção `aceitar_pontas_em_angulo`, e a
+   ponta em degrau, só para o arquivo do Revit (ver "Opções do Revit"). Os demais (L, perfis compostos, mapeados) continuam em referência.
 7. **Base fora do piso (`BaseForaDoPisoDoNivel`):** a regra é de 1 mm para a parede e de 300 mm para o cômodo (IR019 acima de 1 mm).
    No Duplex, as 12 paredes de base 2612 mm estão no forro (fora do piso). Confirmar com o arquivo (e com o produto) se esses
    elementos são do pavimento de cima que não tem nível próprio, ou se a cota do nível está errada. Uma tolerância de ~30 mm para

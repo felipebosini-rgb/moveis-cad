@@ -7,26 +7,19 @@
 
 mod comum;
 
-use comum::eixo::{Folha, ParedeTeste, Uso, VaoTeste, guid_da_parede, ifc_de_paredes};
-use comum::{aplicar_e_validar, aplicar_em_memoria, exportar_exemplo, opcoes};
-use leitor_ifc::{Conversao, MotivoReferencia, OpcoesConversao, OpcoesDoRevit, converter_bytes};
+use comum::eixo::{
+    Folha, ParedeTeste, Uso, VaoTeste, avisos, cantos, comprimento, converter_com, guid_da_parede,
+    ifc_de_paredes, mesma_conversao, perto, trocar, unica,
+};
+use comum::{aplicar_em_memoria, exportar_exemplo};
+use leitor_ifc::{Conversao, MotivoReferencia, OpcoesConversao, OpcoesDoRevit};
 use modelo::{Abertura, LadoPorta, LadoReferencia, Parede, Projeto, SentidoAbertura, TipoAbertura};
-
-fn converter_com(ifc: Vec<u8>, revit: OpcoesDoRevit) -> Conversao {
-    let oc = OpcoesConversao {
-        leituras_simultaneas_maximas: usize::MAX,
-        revit,
-        ..OpcoesConversao::default()
-    };
-    let c = converter_bytes(ifc, &opcoes(false), &oc).expect("converter");
-    aplicar_e_validar("parede sintética", &c).expect("aplicar e validar");
-    c
-}
 
 /// Só a opção deste arquivo de testes: as outras regras do Revit têm os testes delas.
 fn so_o_eixo() -> OpcoesDoRevit {
     OpcoesDoRevit {
         eixo_pela_espessura: true,
+        ..OpcoesDoRevit::default()
     }
 }
 
@@ -41,84 +34,12 @@ fn desligada(p: &ParedeTeste) -> Conversao {
     )
 }
 
-/// A única parede nativa da conversão.
-fn unica(c: &Conversao) -> &Parede {
-    assert_eq!(c.paredes.len(), 1, "{:?}", c.avisos);
-    &c.paredes[0].1
-}
-
-fn comprimento(p: &Parede) -> f64 {
-    (p.fim.x - p.inicio.x).hypot(p.fim.y - p.inicio.y)
-}
-
-fn perto(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-5
-}
-
-fn avisos(c: &Conversao, codigo: &str) -> usize {
-    c.avisos.iter().filter(|a| a.codigo == codigo).count()
-}
-
-/// Os quatro cantos da parede do modelo, no mundo.
-fn cantos(p: &Parede) -> Vec<[f64; 2]> {
-    let l = comprimento(p);
-    let u = [(p.fim.x - p.inicio.x) / l, (p.fim.y - p.inicio.y) / l];
-    let e = p.espessura;
-    let (lo, hi) = match p.lado_referencia {
-        LadoReferencia::Centro => (-e / 2.0, e / 2.0),
-        LadoReferencia::Esquerdo => (-e, 0.0),
-        LadoReferencia::Direito => (0.0, e),
-    };
-    [(0.0, lo), (l, lo), (l, hi), (0.0, hi)]
-        .iter()
-        .map(|(s, n)| {
-            [
-                p.inicio.x + s * u[0] - n * u[1],
-                p.inicio.y + s * u[1] + n * u[0],
-            ]
-        })
-        .collect()
-}
-
 /// Se a parede lida ocupa o mesmo retângulo que o arquivo desenha.
 fn mesmo_retangulo(lida: &Parede, do_arquivo: &ParedeTeste) -> bool {
     let (a, b) = (cantos(lida), do_arquivo.cantos_no_mundo());
     a.len() == b.len()
         && a.iter()
             .all(|p| b.iter().any(|q| perto(p[0], q[0]) && perto(p[1], q[1])))
-}
-
-/// Compara as paredes e as aberturas de duas conversões, campo a campo.
-fn mesma_conversao(a: &Conversao, b: &Conversao, caso: &str) {
-    assert_eq!(a.paredes.len(), b.paredes.len(), "{caso}: paredes");
-    for ((ia, p), (ib, q)) in a.paredes.iter().zip(&b.paredes) {
-        assert_eq!(ia, ib, "{caso}");
-        assert!(
-            perto(p.inicio.x, q.inicio.x)
-                && perto(p.inicio.y, q.inicio.y)
-                && perto(p.fim.x, q.fim.x)
-                && perto(p.fim.y, q.fim.y)
-                && perto(p.espessura, q.espessura)
-                && perto(p.altura, q.altura)
-                && p.lado_referencia == q.lado_referencia,
-            "{caso}:\n{p:?}\n{q:?}"
-        );
-    }
-    assert_eq!(a.aberturas.len(), b.aberturas.len(), "{caso}: aberturas");
-    for ((ia, p), (ib, q)) in a.aberturas.iter().zip(&b.aberturas) {
-        assert_eq!((ia, p.parede, p.tipo), (ib, q.parede, q.tipo), "{caso}");
-        assert!(
-            perto(p.posicao, q.posicao)
-                && perto(p.largura, q.largura)
-                && perto(p.altura, q.altura)
-                && perto(p.peitoril, q.peitoril)
-                && p.sentido == q.sentido
-                && p.detalhe == q.detalhe,
-            "{caso}:\n{p:?}\n{q:?}"
-        );
-    }
-    assert_eq!(a.avisos, b.avisos, "{caso}: avisos");
-    assert_eq!(a.relatorio.contagens, b.relatorio.contagens, "{caso}");
 }
 
 /// A parede do defeito: 160 mm de espessura no X e 2.370 mm de comprimento no Y.
@@ -350,12 +271,6 @@ fn trocada_da_o_mesmo_que_a_parede_escrita_com_o_comprimento_no_x() {
             }
         }
     }
-}
-
-/// Troca um trecho que tem de aparecer uma vez só no arquivo.
-fn trocar(ifc: String, de: &str, para: &str) -> String {
-    assert_eq!(ifc.matches(de).count(), 1, "{de}");
-    ifc.replacen(de, para, 1)
 }
 
 /// A mesma parede trocada, escrita com `IfcRectangleProfileDef` e o sólido girado 90° no `Position`:

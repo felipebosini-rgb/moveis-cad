@@ -468,3 +468,143 @@ fn ctrl_y_depois_de_trocar_de_vista_nao_volta_ao_nivel_desfeito() {
         mensagens_da_linha(&s)
     );
 }
+
+#[test]
+fn ctrl_y_depois_de_escolher_outra_vista_e_voltar_a_planta_fica_no_terreo() {
+    // C2: depois dos três Ctrl+Z, a pessoa escolhe o desenho livre e volta para a planta. Escolher
+    // vista encerra a volta ao nível desfeito, então os três Ctrl+Y não trazem o Superior de volta.
+    let mut s = sessao();
+    let terreo = s
+        .criar_nivel(DadosDeNivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 2700.0,
+        })
+        .unwrap();
+    s.criar_ambiente(Some(terreo)).unwrap();
+    let superior = s
+        .criar_nivel(DadosDeNivel {
+            nome: "Superior".into(),
+            elevacao: 3000.0,
+            pe_direito: 2400.0,
+        })
+        .unwrap();
+    s.criar_ambiente(Some(superior)).unwrap();
+    mostrar_planta_do_nivel(&mut s, superior);
+    digitar(&mut s, &["PAR", "0,0", "1000,0", ""]);
+    teclas_da_planta(&mut s, 3, TeclaDeComando::CtrlZ);
+    assert!(s.projeto().niveis().obter(superior).is_none());
+    s.planta_com(|p, m| {
+        p.escolher_vista(m, OpcaoDeVista::DesenhoLivre, None)
+            .unwrap();
+        p.escolher_vista(m, OpcaoDeVista::Planta, None).unwrap();
+    });
+    teclas_da_planta(&mut s, 3, TeclaDeComando::CtrlY);
+    assert!(
+        s.projeto().niveis().obter(superior).is_some(),
+        "{}",
+        mensagens_da_linha(&s)
+    );
+    assert_eq!(
+        escopo_mostrado(&s),
+        Escopo::Nivel(Some(terreo)),
+        "{}",
+        mensagens_da_linha(&s)
+    );
+}
+
+#[test]
+fn desfazer_tudo_fora_da_planta_e_refazer_ate_o_terreo_mostra_o_terreo() {
+    // D: a sessão desfaz tudo (fora da planta) e só então a planta é posta em dia. Refazer só até o
+    // Térreo voltar tem de pôr a planta nele, e não num escopo vazio; refazer o resto mostra o Superior.
+    let mut s = sessao();
+    let terreo = s
+        .criar_nivel(DadosDeNivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 2700.0,
+        })
+        .unwrap();
+    s.criar_ambiente(Some(terreo)).unwrap();
+    let superior = s
+        .criar_nivel(DadosDeNivel {
+            nome: "Superior".into(),
+            elevacao: 3000.0,
+            pe_direito: 2400.0,
+        })
+        .unwrap();
+    s.criar_ambiente(Some(superior)).unwrap();
+    mostrar_planta_do_nivel(&mut s, superior);
+    digitar(&mut s, &["PAR", "0,0", "1000,0", ""]);
+    while s.desfazer().is_some() {}
+    assert!(s.projeto().niveis().obter(terreo).is_none());
+    assert!(s.projeto().niveis().obter(superior).is_none());
+    s.sincronizar_planta();
+    while s.projeto().niveis().obter(terreo).is_none() {
+        assert!(s.refazer().is_some(), "o refazer tinha de trazer o Térreo");
+    }
+    s.sincronizar_planta();
+    assert_eq!(
+        s.planta().que_mostrar(),
+        QueMostrar::Planta(Escopo::Nivel(Some(terreo))),
+        "{}",
+        mensagens_da_linha(&s)
+    );
+    while s.refazer().is_some() {}
+    s.sincronizar_planta();
+    assert_eq!(
+        escopo_mostrado(&s),
+        Escopo::Nivel(Some(superior)),
+        "{}",
+        mensagens_da_linha(&s)
+    );
+}
+
+#[test]
+fn ctrl_y_com_dois_niveis_volta_ao_superior_depois_de_desfazer_tudo_pela_planta() {
+    // B2: o teste B com todos os Ctrl+Z até o projeto vazio e todos os Ctrl+Y. Tem de voltar ao Superior.
+    let mut s = sessao();
+    let terreo = s
+        .criar_nivel(DadosDeNivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 2700.0,
+        })
+        .unwrap();
+    s.criar_ambiente(Some(terreo)).unwrap();
+    let superior = s
+        .criar_nivel(DadosDeNivel {
+            nome: "Superior".into(),
+            elevacao: 3000.0,
+            pe_direito: 2400.0,
+        })
+        .unwrap();
+    s.criar_ambiente(Some(superior)).unwrap();
+    mostrar_planta_do_nivel(&mut s, superior);
+    digitar(&mut s, &["PAR", "0,0", "1000,0", ""]);
+    // Cinco passos: a parede, o ambiente do Superior, o Superior, o ambiente do Térreo e o Térreo.
+    teclas_da_planta(&mut s, 5, TeclaDeComando::CtrlZ);
+    assert_eq!(s.projeto().paredes().len(), 0, "{}", mensagens_da_linha(&s));
+    assert_eq!(
+        s.projeto().ambientes().len(),
+        0,
+        "{}",
+        mensagens_da_linha(&s)
+    );
+    assert!(s.projeto().niveis().obter(terreo).is_none());
+    assert!(s.projeto().niveis().obter(superior).is_none());
+    teclas_da_planta(&mut s, 5, TeclaDeComando::CtrlY);
+    assert_eq!(
+        escopo_mostrado(&s),
+        Escopo::Nivel(Some(superior)),
+        "{}",
+        mensagens_da_linha(&s)
+    );
+    assert_eq!(s.projeto().paredes().len(), 1, "{}", mensagens_da_linha(&s));
+    assert_eq!(
+        s.projeto().ambientes().len(),
+        2,
+        "{}",
+        mensagens_da_linha(&s)
+    );
+}

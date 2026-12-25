@@ -113,16 +113,27 @@ impl Planta {
     /// Emenda B: a planta que mostra um nível que não existe mais (um desfazer o tirou) volta ao
     /// escopo padrão, e o nível e o escopo para onde ela foi ficam em `niveis_que_sumiram`. Se o
     /// refazer traz o nível de volta e a tela ainda está no escopo para onde foi, a planta volta a
-    /// ele. Se a pessoa trocou de vista no meio, a pilha se esvazia. Chamada em `sincronizar`, nos
-    /// desfazer e refazer da planta e no começo de `criar_paredes`.
+    /// ele. Se a pessoa pediu outra vista no meio, `mostrar` já esvaziou a pilha. Se a tela ficou
+    /// no escopo sem nível e o padrão agora é outro (um nível voltou), a planta vai para o padrão e
+    /// o escopo do topo acompanha, para não ficar no vazio. Chamada em `sincronizar`, nos desfazer e
+    /// refazer da planta e no começo de `criar_paredes`.
     pub(super) fn voltar_se_o_nivel_sumiu(&mut self, projeto: &Projeto) {
         if let Some(&(nivel, foi_para)) = self.niveis_que_sumiram.last() {
             if self.que_mostrar != QueMostrar::Planta(foi_para) {
                 self.niveis_que_sumiram.clear();
             } else if projeto.niveis().obter(nivel).is_some() {
                 self.niveis_que_sumiram.pop();
-                self.mostrar(QueMostrar::Planta(Escopo::Nivel(Some(nivel))));
+                self.trocar_vista(QueMostrar::Planta(Escopo::Nivel(Some(nivel))));
                 return;
+            } else if foi_para == Escopo::Nivel(None) {
+                let padrao = escopo_padrao(projeto);
+                if padrao != foi_para {
+                    self.trocar_vista(QueMostrar::Planta(padrao));
+                    if let Some(topo) = self.niveis_que_sumiram.last_mut() {
+                        topo.1 = padrao;
+                    }
+                    return;
+                }
             }
         }
         if let QueMostrar::Planta(Escopo::Nivel(Some(nivel))) = self.que_mostrar
@@ -130,7 +141,7 @@ impl Planta {
         {
             let padrao = escopo_padrao(projeto);
             self.niveis_que_sumiram.push((nivel, padrao));
-            self.mostrar(QueMostrar::Planta(padrao));
+            self.trocar_vista(QueMostrar::Planta(padrao));
         }
     }
 

@@ -866,7 +866,7 @@ fn ja_conferida(antes: Option<&Model>, id: Id, d: &Definition) -> bool {
 }
 
 /// Largura abaixo do mínimo, com a tolerância relativa (a conta de uma face movida não pode cruzar o mínimo por arredondamento).
-fn abaixo_do_minimo(largura: f64) -> bool {
+pub(crate) fn abaixo_do_minimo(largura: f64) -> bool {
     largura < LARGURA_MINIMA_M * (1.0 - TOLERANCIA_RELATIVA)
 }
 
@@ -1232,7 +1232,7 @@ fn acumula_faces(m: &Model, t: DMat4, memo: &mut Memo, acc: &mut Medidas) {
 }
 
 /// Largura de uma face: área dividida pela maior distância entre cantos. Zero para uma face sem normal.
-fn largura(pts: &[DVec3]) -> f64 {
+pub(crate) fn largura(pts: &[DVec3]) -> f64 {
     if pts.len() < 3 || geom::newell(pts) == DVec3::ZERO {
         return 0.0;
     }

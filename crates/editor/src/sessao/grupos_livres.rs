@@ -173,6 +173,12 @@ impl Sessao {
     /// Agrupa o que está escolhido num grupo do usuário novo, num passo ("Agrupar"). Depois, a escolha é o grupo
     /// inteiro. Escolha vazia avisa. Com uma operação em andamento, não faz nada.
     pub fn agrupar_escolhidos_livres(&mut self) {
+        // Com grupo aberto, não há grupo dentro de grupo: nada muda e a frase diz para fechar (G4a).
+        if self.grupo_em_edicao().is_some() {
+            self.mensagem = "Feche o grupo para agrupar. Não há grupo dentro de grupo.".to_owned();
+            self.guardar_aviso_do_comando();
+            return;
+        }
         if self.operacao_em_andamento() {
             return;
         }
@@ -218,6 +224,12 @@ impl Sessao {
     /// Desfaz os grupos do usuário da escolha, num passo ("Desagrupar"). A escolha fica vazia. Sem grupo na escolha,
     /// avisa. Com uma operação em andamento, não faz nada.
     pub fn desagrupar_escolhidos_livres(&mut self) {
+        // Com grupo aberto, nada muda e a frase diz para fechar (G4a).
+        if self.grupo_em_edicao().is_some() {
+            self.mensagem = "Feche o grupo para desagrupar.".to_owned();
+            self.guardar_aviso_do_comando();
+            return;
+        }
         if self.operacao_em_andamento() {
             return;
         }
@@ -452,7 +464,7 @@ impl Sessao {
 
     /// Zera o que está no meio (inferência, desenho, puxar, offset, Mover, Girar e Escala, caixa de medidas e a captura),
     /// sem gravar nem criar passo. Abrir e fechar o grupo trocam a escolha: o que estava pendente não vale mais.
-    fn largar_operacoes(&mut self) {
+    pub(crate) fn largar_operacoes(&mut self) {
         let Some(e) = self.edicao_livre.as_mut() else {
             return;
         };

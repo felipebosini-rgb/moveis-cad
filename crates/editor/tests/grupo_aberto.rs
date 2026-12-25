@@ -293,9 +293,74 @@ fn passo2_shift_em_outro_grupo_ou_no_vazio_nao_muda_nada() {
     s.abrir_grupo(p);
     let antes = escolha(&s);
     clicar_n(&mut s, id, v(4.3, 0.3, 0.6), shift(), 1);
-    assert_eq!(s.grupo_em_edicao(), Some(p), "Shift em outro grupo não fecha");
+    assert_eq!(
+        s.grupo_em_edicao(),
+        Some(p),
+        "Shift em outro grupo não fecha"
+    );
     assert_eq!(escolha(&s), antes);
     s.clicar_na_edicao_livre((2.0, 2.0), shift(), 1);
     assert_eq!(s.grupo_em_edicao(), Some(p), "Shift no vazio não fecha");
     assert_eq!(escolha(&s), antes);
+}
+
+#[test]
+fn a6_esc_com_face_dentro_limpa_fecha_limpa_e_sai() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    clicar_n(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default(), 1);
+    assert!(!escolha(&s).is_empty(), "uma face de P escolhida");
+    s.esc_na_edicao_livre();
+    assert!(escolha(&s).is_empty(), "1º Esc: limpa a escolha");
+    assert_eq!(s.grupo_em_edicao(), Some(p), "1º Esc: P segue aberto");
+    s.esc_na_edicao_livre();
+    assert_eq!(s.grupo_em_edicao(), None, "2º Esc: fecha");
+    assert_eq!(escolha(&s), BTreeSet::from([AlvoRef::Grupo(p)]));
+    s.esc_na_edicao_livre();
+    assert!(escolha(&s).is_empty(), "3º Esc: limpa a escolha");
+    assert!(s.editando_livre().is_some(), "3º Esc: ainda no modo");
+    s.esc_na_edicao_livre();
+    assert!(s.editando_livre().is_none(), "4º Esc: sai do modo");
+}
+
+#[test]
+fn a8_mover_sem_escolha_com_o_cursor_fora_do_grupo_aberto_so_avisa() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    s.definir_ferramenta(Ferramenta::Mover);
+    let (x, y) = pixel_do_ponto(&mut s, id, v(4.3, 0.3, 0.6));
+    s.fita_mover(x, y);
+    s.clicar_em(0, x, y, Modificadores::default());
+    assert_eq!(s.grupo_em_edicao(), Some(p), "segue aberto");
+    assert_eq!(
+        s.mensagem(),
+        "Isso está fora do grupo aberto. Para sair dele, feche o grupo."
+    );
+}
+
+#[test]
+fn a10_agrupar_e_desagrupar_com_grupo_aberto_avisam_e_nada_muda() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    clicar_n(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default(), 1);
+    let antes = escolha(&s);
+    s.agrupar_escolhidos_livres();
+    assert_eq!(
+        s.mensagem(),
+        "Feche o grupo para agrupar. Não há grupo dentro de grupo."
+    );
+    assert_eq!(escolha(&s), antes);
+    assert_eq!(s.grupo_em_edicao(), Some(p));
+    assert!(s.desfazer().is_none(), "agrupar recusado não grava passo");
+    s.desagrupar_escolhidos_livres();
+    assert_eq!(s.mensagem(), "Feche o grupo para desagrupar.");
+    assert_eq!(escolha(&s), antes);
+    assert!(
+        s.desfazer().is_none(),
+        "desagrupar recusado não grava passo"
+    );
 }

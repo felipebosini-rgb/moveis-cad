@@ -1199,10 +1199,20 @@ impl Sessao {
                 }
             }
         }
-        let achados = if chave {
+        // Com grupo aberto, a caixa não troca peça por `Grupo(P)`: pega as peças de P uma a uma (G4a).
+        let achados = if chave && self.grupo_em_edicao().is_none() {
             super::grupos_livres::trocar_por_grupos(&pecas.alvos, achados, &fora, janela)
         } else {
             achados
+        };
+        let achados: Vec<AlvoRef> = match self.grupo_em_edicao() {
+            Some(p) => achados
+                .into_iter()
+                .filter(|a| {
+                    !matches!(a, AlvoRef::Grupo(_)) && pecas.alvos.grupo_de_cima(*a) == Some(p)
+                })
+                .collect(),
+            None => achados,
         };
         self.aplicar_escolha(achados, ModoSelecao::dos_modificadores(mods));
     }
@@ -1692,6 +1702,9 @@ impl Sessao {
             self.definir_ferramenta(Ferramenta::Selecionar);
         } else if !e.escolhidos.is_empty() {
             e.escolhidos.clear();
+        } else if self.grupo_em_edicao().is_some() {
+            // Com grupo aberto, o Esc fecha antes de sair (G4a): a escolha fica `{Grupo(P)}`.
+            self.fechar_grupo();
         } else {
             self.sair_da_edicao_livre();
         }
@@ -1752,6 +1765,7 @@ impl Sessao {
             .malhas_livres
             .get(&objeto)
             .map(|m| Arc::clone(&m.alvos));
+        let mut sumiu_o_aberto = false;
         match (existe, alvos) {
             (true, Some(alvos)) => {
                 if let Some(e) = self.edicao_livre.as_mut() {
@@ -1786,7 +1800,11 @@ impl Sessao {
                         // Com a chave, a escolha vai para o grupo de cima (`Grupo(P)`), como no clique. Só aqui: a
                         // conta roda quando a geometria mudou ou a chave acabou de ligar.
                         if chave {
-                            e.escolhidos = normalizar_escolha(&alvos, None, &e.escolhidos).1;
+                            // O grupo aberto entra na conta; se ela o tira (P sumiu), a sessão sai do grupo abaixo.
+                            let (aberto, escolhidos) =
+                                normalizar_escolha(&alvos, e.grupo_em_edicao, &e.escolhidos);
+                            sumiu_o_aberto = e.grupo_em_edicao.is_some() && aberto.is_none();
+                            e.escolhidos = escolhidos;
                         }
                         e.superficies_completas_de = Some(Arc::clone(&alvos));
                     }
@@ -1822,6 +1840,12 @@ impl Sessao {
             }
             // O objeto sumiu: o modo fecha sem tirar nada (não há o que apagar).
             _ => self.fechar_modo(),
+        }
+        if sumiu_o_aberto {
+            self.largar_operacoes();
+            if let Some(e) = self.edicao_livre.as_mut() {
+                e.grupo_em_edicao = None;
+            }
         }
     }
 

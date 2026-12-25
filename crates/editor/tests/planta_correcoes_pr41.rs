@@ -529,7 +529,7 @@ fn parede_vai_para_o_primeiro_ambiente_do_nivel_mostrado() {
 }
 
 #[test]
-fn parede_num_nivel_sem_ambiente_recusa() {
+fn parede_num_nivel_sem_ambiente_cria_nele() {
     let (mut p, n1, _) = obra_de_dois_niveis(0, 1);
     let outro = p
         .transacao("nível vazio", |tx| {
@@ -547,8 +547,22 @@ fn parede_num_nivel_sem_ambiente_recusa() {
     let mut s = Sessao::com_projeto(p);
     mostrar_nivel(&mut s, outro);
     let paredes = s.projeto().paredes().len();
+    let ambientes = s.projeto().ambientes().len();
     digitar(&mut s, &["PAR", "0,0", "@1000,0", ""]);
-    assert_eq!(s.projeto().paredes().len(), paredes);
+    assert_eq!(
+        s.projeto().paredes().len(),
+        paredes + 1,
+        "{}",
+        tudo_que_a_linha_disse(&s)
+    );
+    assert_eq!(s.projeto().ambientes().len(), ambientes + 1);
+    let (_, novo) = s
+        .projeto()
+        .ambientes()
+        .iter()
+        .find(|(_, a)| a.nivel == Some(outro))
+        .expect("ambiente novo no Sótão");
+    assert_eq!(novo.pe_direito, 2400.0);
 }
 
 // ------------------------------------------------------------------------------ achado 5

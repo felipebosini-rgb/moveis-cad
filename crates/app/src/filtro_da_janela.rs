@@ -16,8 +16,8 @@
 
 use crate::arquivo_ui;
 use crate::centralizacao_janela;
-use crate::teclado::{AtalhoDeArquivo, atalho_de_arquivo};
-use crate::{algum_dialogo_aberto, executar_atalho_de_arquivo, na_prancha};
+use crate::teclado::{AtalhoDeArquivo, EventoDoCtrl, atalho_de_arquivo};
+use crate::{algum_dialogo_aberto, executar_atalho_de_arquivo, na_prancha, passo_da_copia};
 use slint::ComponentHandle;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use winit::event::{ElementState, WindowEvent};
@@ -86,9 +86,18 @@ pub fn ligar(ctx: &arquivo_ui::Ctx, centralizar: bool) {
         if !pode_agir(&ctx) {
             return EventResult::Propagate;
         }
+        contar_para_o_ctrl_da_copia(&ctx);
         executar_atalho_de_arquivo(&ctx, atalho);
         EventResult::PreventDefault
     });
+}
+
+/// A letra do atalho não chega à tela, mas o Ctrl apertado antes dela chegou. Sem este aviso, a máquina
+/// do Ctrl veria "Ctrl apertado e solto sozinho" e ligaria a cópia do Mover depois de um Ctrl+S.
+fn contar_para_o_ctrl_da_copia(ctx: &arquivo_ui::Ctx) {
+    if let Ok(mut e) = ctx.estado.try_borrow_mut() {
+        passo_da_copia(&mut e, EventoDoCtrl::OutraTecla);
+    }
 }
 
 /// Se o atalho pode agir agora: a janela existe, o estado não está emprestado, nenhum diálogo está
@@ -245,6 +254,26 @@ mod testes {
             ),
             None
         );
+    }
+
+    /// O atalho consumido aqui conta como outra tecla para a máquina do Ctrl da cópia, antes de agir.
+    /// Prova de fonte: o filtro só roda numa janela de verdade.
+    #[test]
+    fn o_atalho_consumido_desarma_o_ctrl_da_copia() {
+        let codigo = include_str!("filtro_da_janela.rs");
+        let ligar = &codigo[codigo.find("pub fn ligar(").expect("ligar existe")..];
+        let ligar = &ligar[..ligar.find("\n}\n").expect("o fim de ligar")];
+        let aviso = ligar
+            .find("contar_para_o_ctrl_da_copia(&ctx);")
+            .expect("ligar avisa a máquina");
+        let acao = ligar
+            .find("executar_atalho_de_arquivo(&ctx, atalho);")
+            .expect("ligar executa");
+        assert!(aviso < acao);
+        let aviso = &codigo[codigo
+            .find("fn contar_para_o_ctrl_da_copia(")
+            .expect("a função existe")..];
+        assert!(aviso[..aviso.find("\n}\n").expect("o fim")].contains("EventoDoCtrl::OutraTecla"));
     }
 
     /// Só pode haver um filtro de janela no app: `on_winit_window_event` guarda um filtro por

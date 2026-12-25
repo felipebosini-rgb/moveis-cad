@@ -190,14 +190,14 @@ impl Sessao {
         }
     }
 
-    /// Se a cópia está ligada no Mover (o Ctrl apertado e solto sozinho liga e desliga).
+    /// Se a cópia está ligada no Mover, no Girar ou na Escala (o Ctrl apertado e solto sozinho liga e desliga).
     pub fn copia_ligada(&self) -> bool {
         self.edicao_livre
             .as_ref()
             .is_some_and(|e| e.transformar.copia)
     }
 
-    /// Liga ou desliga a cópia. Só faz algo no modo, com a ferramenta Mover; vale antes e depois do primeiro clique.
+    /// Liga ou desliga a cópia. Só faz algo no modo, com Mover, Girar ou Escala; vale antes e depois do primeiro clique.
     pub fn alternar_copia_livre(&mut self) {
         if !self.ferramenta.e_de_transformacao() {
             return;
@@ -210,7 +210,7 @@ impl Sessao {
         self.atualizar_previa_da_transformacao();
     }
 
-    /// A prévia da ferramenta ativa (Mover ou Girar).
+    /// A prévia da ferramenta ativa (Mover, Girar ou Escala).
     pub(crate) fn atualizar_previa_da_transformacao(&mut self) {
         match self.ferramenta {
             Ferramenta::Girar => self.atualizar_previa_do_girar(),
@@ -219,7 +219,7 @@ impl Sessao {
         }
     }
 
-    /// O rodapé da ferramenta ativa (Mover ou Girar).
+    /// O rodapé da ferramenta ativa (Mover, Girar ou Escala).
     pub(crate) fn texto_do_passo_da_transformacao(&self) -> String {
         match self.ferramenta {
             Ferramenta::Girar => self.texto_do_passo_do_girar(),
@@ -273,7 +273,7 @@ impl Sessao {
         self.atualizar_previa_do_mover();
     }
 
-    /// O primeiro clique do Mover (e, depois, do Girar e da Escala): pega o que está escolhido, ou o que está sob o
+    /// O primeiro clique do Mover, do Girar e da Escala: pega o que está escolhido, ou o que está sob o
     /// cursor, e guarda o ponto (a partida). `false` se nada foi pego. Quem chama põe a `ponto_inicial`, se quiser.
     pub(crate) fn pegar_o_alvo(&mut self, pos: (f64, f64), captura: Option<Captura>) -> bool {
         let Some(pecas) = self.pecas_da_edicao() else {

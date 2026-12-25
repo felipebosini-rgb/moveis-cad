@@ -512,6 +512,7 @@
            dos quatro tipos do "Móvel novo" em duas colunas. A tinta do traço usa a classe `.tinta` da folha. */
         .previa-do-movel { fill: rgba(31, 78, 121, 0.12); stroke: var(--azul); stroke-width: 2; stroke-dasharray: 8 5; pointer-events: none; }
         .previa-do-movel.recusada { stroke: #b3261e; fill: rgba(179, 38, 30, 0.10); }
+        .peca-do-movel { fill: var(--azul); fill-opacity: .55; stroke: none; pointer-events: none; }
         .grade-de-tipos.quatro-tipos { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         /* A passagem da planta para a parede: uma camada só de desenho, sobre a folha, sem toque. As faixas de aviso ficam por cima. */
         .camada-da-passagem { position: fixed; z-index: 3; overflow: hidden; pointer-events: none; border-radius: 9px; }

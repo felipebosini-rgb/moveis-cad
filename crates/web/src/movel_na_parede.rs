@@ -1,10 +1,13 @@
 //! Desenhar móvel na parede vista de frente (M3a-1), a lógica sem tela: o painel "Móvel novo" (o contorno riscado,
 //! o tipo escolhido e a prévia que "Criar" faria), a leitura do traço para a tela (`rabisco`, `traco_na_face`) e as
-//! frases da faixa. Nada aqui grava: quem grava é `tela/parede.rs`, com `croqui_movel::criar_movel`. Sem `web_sys`,
-//! então roda nos testes do Linux. Unidades: mm na face (`x` desde o canto esquerdo de quem olha, `z` desde o piso).
+//! frases da faixa (o pedido do desenho, a peça que o risco reto pôs). Nada aqui grava: quem grava é
+//! `tela/parede.rs`, com `croqui_movel::criar_movel` e `croqui_movel::por_peca`. Sem `web_sys`, então roda nos testes
+//! do Linux. Unidades: mm na face (`x` desde o canto esquerdo de quem olha, `z` desde o piso).
 
 use croqui::elevacao::Face;
-use croqui_movel::{AvisoDoMovel, Previa, Retangulo, TipoDeMovel, palpite, previa};
+use croqui_movel::{
+    AvisoDoMovel, IdDaPeca, PecaDoMovel, Previa, Retangulo, TipoDeMovel, palpite, previa,
+};
 use modelo::Projeto;
 
 use crate::croqui_tela::{Camera, TOQUE_PX, Tela};
@@ -16,10 +19,14 @@ pub const DESENHAR: &str = "Desenhar móvel";
 pub const PARAR: &str = "Parar de desenhar móvel";
 /// O texto visível do botão do desenho (a barra cabe numa linha só a 1180 px).
 pub const MOVEL: &str = "Móvel";
-/// A faixa pede o contorno quando o desenho liga.
+/// A faixa pede o contorno quando o desenho liga, com a parede sem móvel.
 pub const CONTORNE: &str = "Contorne o lugar do móvel num traço só.";
-/// A faixa responde ao risco reto: uma reta não é o lugar de um móvel (a peça do móvel é o próximo passo).
-pub const RETO: &str = "Esse risco é reto. Contorne o lugar do móvel num traço só.";
+/// A recusa do risco reto quando o painel "Móvel novo" está aberto: primeiro se cria ou cancela o móvel.
+pub const PRIMEIRO_O_NOVO: &str = "Crie ou cancele o móvel novo primeiro.";
+/// A faixa depois de uma divisória que não foi achada na lista do móvel (o risco já foi posto).
+pub const DIVISORIA_CRIADA: &str = "Divisória criada. Desfazer volta atrás.";
+/// A faixa depois de uma prateleira que não foi achada na lista do móvel (o risco já foi posto).
+pub const PRATELEIRA_CRIADA: &str = "Prateleira criada. Desfazer volta atrás.";
 /// O botão de criar o móvel do painel.
 pub const CRIAR: &str = "Criar";
 /// A faixa avisa quando o móvel ficou num ambiente que não é o do cômodo da face.
@@ -145,6 +152,30 @@ pub fn frase_do_criado(
     partes.join(" ")
 }
 
+/// A faixa do desenho ligado: a frase do risco dentro de móvel (`MSG_DENTRO`) quando a parede tem móvel, senão
+/// `CONTORNE`.
+pub fn pedido_do_desenho(tem_movel: bool) -> &'static str {
+    if tem_movel {
+        croqui_movel::MSG_DENTRO
+    } else {
+        CONTORNE
+    }
+}
+
+/// A faixa depois de pôr a peça: "Divisória com 280 mm livres à esquerda. Desfazer volta atrás." ou "Prateleira com
+/// 280 mm livres embaixo. Desfazer volta atrás.". O número é o vão livre (`numero_mm`).
+pub fn frase_da_peca(peca: &PecaDoMovel) -> String {
+    let numero = numero_mm(peca.livre);
+    match peca.peca {
+        IdDaPeca::Divisoria { .. } => {
+            format!("Divisória com {numero} mm livres à esquerda. Desfazer volta atrás.")
+        }
+        IdDaPeca::Prateleira { .. } => {
+            format!("Prateleira com {numero} mm livres embaixo. Desfazer volta atrás.")
+        }
+    }
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -154,6 +185,12 @@ mod testes {
     /// A sala de x 0..4000 e y 0..3000 (paredes de 150 mm, lado Centro), como os testes do `croqui_movel`. Devolve o
     /// projeto e a face de frente da parede de baixo (y = −75).
     fn sala_e_face_de_baixo() -> (Projeto, Face) {
+        let (projeto, face, _, _) = sala_com_ids();
+        (projeto, face)
+    }
+
+    /// Como `sala_e_face_de_baixo`, e ainda o ambiente e a parede de baixo (para montar um móvel à mão).
+    fn sala_com_ids() -> (Projeto, Face, Id<Ambiente>, Id<Parede>) {
         let parede = |amb: Id<Ambiente>, a: (f64, f64), b: (f64, f64)| Parede {
             ambiente: amb,
             nivel: None,
@@ -209,7 +246,7 @@ mod testes {
         let alvo = face_no_toque(&projeto, nivel, baixo, PontoPlanta::novo(2000.0, -75.0))
             .expect("toque na parede de baixo");
         let face = face(&projeto, nivel, &alvo).expect("face");
-        (projeto, face)
+        (projeto, face, amb, baixo)
     }
 
     fn ret(x0: f64, x1: f64, z0: f64, z1: f64) -> Retangulo {
@@ -340,6 +377,318 @@ mod testes {
         assert_eq!(
             frase_do_criado(TipoDeMovel::Torre, &[aviso(30.0)], true),
             "Torre criada. O móvel está a 30 mm da parede. O móvel ficou no ambiente da parede, que não é o deste cômodo."
+        );
+    }
+
+    /// Uma peça de teste: só o tipo e o vão livre importam para a frase.
+    fn peca(peca: IdDaPeca, livre: f64) -> PecaDoMovel {
+        PecaDoMovel {
+            peca,
+            x0: 0.0,
+            x1: 18.0,
+            z0: 0.0,
+            z1: 700.0,
+            livre,
+            leva_junto: 0,
+            frentes_que_saem: 0,
+        }
+    }
+
+    /// O pedido do desenho: com móvel na parede, a frase longa do `croqui_movel`; sem, `CONTORNE`. Os dois textos são
+    /// os de hoje e o novo, palavra por palavra.
+    #[test]
+    fn pedido_do_desenho_com_e_sem_movel() {
+        assert_eq!(
+            pedido_do_desenho(false),
+            "Contorne o lugar do móvel num traço só."
+        );
+        assert_eq!(
+            pedido_do_desenho(true),
+            "Contorne o lugar do móvel num traço só. Um risco reto põe divisória ou prateleira dentro de um móvel."
+        );
+        assert_eq!(PRIMEIRO_O_NOVO, "Crie ou cancele o móvel novo primeiro.");
+    }
+
+    /// As duas frases da peça: com 280.0 o número sai inteiro; com 351.5, com vírgula.
+    #[test]
+    fn frase_da_peca_com_inteiro_e_com_meio_mm() {
+        assert_eq!(
+            frase_da_peca(&peca(IdDaPeca::Divisoria { vao: 3 }, 280.0)),
+            "Divisória com 280 mm livres à esquerda. Desfazer volta atrás."
+        );
+        assert_eq!(
+            frase_da_peca(&peca(IdDaPeca::Divisoria { vao: 3 }, 351.5)),
+            "Divisória com 351,5 mm livres à esquerda. Desfazer volta atrás."
+        );
+        assert_eq!(
+            frase_da_peca(&peca(IdDaPeca::Prateleira { no: 7 }, 280.0)),
+            "Prateleira com 280 mm livres embaixo. Desfazer volta atrás."
+        );
+        assert_eq!(
+            frase_da_peca(&peca(IdDaPeca::Prateleira { no: 7 }, 351.5)),
+            "Prateleira com 351,5 mm livres embaixo. Desfazer volta atrás."
+        );
+    }
+
+    /// As peças da parede (`pecas_dos_moveis`): sem móvel, nenhuma. Com um balcão e uma divisória em x 900 (risco em
+    /// pé de z 250 a 750), uma peça só: x0 a partir de 500, 18 mm de largura e dentro do balcão (z de 0 a 870).
+    #[test]
+    fn pecas_da_parede_com_balcao_e_divisoria() {
+        use crate::elevacao_tela::pecas_dos_moveis;
+        use croqui_movel::{IdsAleatorios, criar_movel, por_peca};
+
+        let (mut projeto, face) = sala_e_face_de_baixo();
+        assert!(pecas_dos_moveis(&projeto, &face).is_empty());
+
+        criar_movel(
+            &mut projeto,
+            &face,
+            TipoDeMovel::Base,
+            &ret(500.0, 1300.0, 0.0, 870.0),
+            &mut IdsAleatorios,
+        )
+        .expect("o balcão é criado");
+        por_peca(
+            &mut projeto,
+            &face,
+            &[[900.0, 250.0], [900.0, 750.0]],
+            &mut IdsAleatorios,
+        )
+        .expect("a divisória é posta");
+
+        let pecas = pecas_dos_moveis(&projeto, &face);
+        assert_eq!(pecas.len(), 1, "uma divisória, e nada mais: {pecas:?}");
+        let d = &pecas[0];
+        assert!(matches!(d.peca, IdDaPeca::Divisoria { .. }));
+        assert!(d.x0 >= 500.0, "a divisória está no balcão: {d:?}");
+        assert!((d.x1 - d.x0 - 18.0).abs() < 1e-6, "18 mm de largura: {d:?}");
+        assert!(d.z0 >= 0.0 && d.z1 <= 870.0, "dentro do balcão: {d:?}");
+    }
+
+    /// Um móvel livre (sem receita), com dois tampos de 800 x 560 x 18 como `movel_livre` do `croqui_movel`: a face o
+    /// lista (com as medidas das chapas, `croqui_movel/tests/na_face.rs`), ele não tem peça, e uma divisória posta
+    /// dentro dele recusa com a frase do Windows, sem mexer no projeto.
+    #[test]
+    fn movel_livre_com_chapas_fica_na_face_sem_pecas_e_recusa_a_peca() {
+        use crate::elevacao_tela::pecas_dos_moveis;
+        use croqui_movel::{IdsAleatorios, moveis_da_face, pecas_do_movel, por_peca};
+        use modelo::{
+            Chapa, Fitas, Material, Medida, Movel, Origem, Papel, TipoMaterial, Transformacao, Veio,
+        };
+
+        let (mut projeto, face, amb, baixo) = sala_com_ids();
+        let mm = |v: f64| Medida::de_mm(v).expect("mm");
+        let (livre, _) = projeto
+            .transacao("móvel livre", |tx| {
+                let material = tx.inserir(Material {
+                    nome: "MDF Branco 18".into(),
+                    codigo: "MDF-B18".into(),
+                    revisao: 1,
+                    codigos_externos: Default::default(),
+                    tipo: TipoMaterial::Chapa {
+                        espessura: Medida::de_decimos(180),
+                        comprimento: Medida::de_decimos(27500),
+                        largura: Medida::de_decimos(18500),
+                        tem_veio: false,
+                        refilo: Medida::ZERO,
+                    },
+                    cor: Some([200, 200, 200]),
+                    textura: None,
+                    aparencia: None,
+                });
+                let movel = tx.inserir_movel(Movel {
+                    ambiente: amb,
+                    nome: "Livre".into(),
+                    // Girado 180° como o `movel_livre` do `croqui_movel`: a face (espelhada em relação ao mundo nesta
+                    // sala) o põe de x 500 a 1300 e de y 0 a 560, encostado na parede de baixo.
+                    posicao: Transformacao {
+                        translacao: [3500.0, 560.0, 0.0],
+                        rotacao: [[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]],
+                    },
+                    receita: None,
+                    ajustes: vec![],
+                    encostado_em: Some(baixo),
+                    etiquetas: vec![],
+                    numero: 0,
+                    proximo_numero_peca: 1,
+                    bancada: None,
+                });
+                for z in [0.0, 852.0] {
+                    tx.inserir(Chapa {
+                        numero: 0,
+                        movel,
+                        nome: None,
+                        origem: Origem::Manual,
+                        papel: Papel::Tampo,
+                        comprimento: mm(800.0),
+                        largura: mm(560.0),
+                        espessura: mm(18.0),
+                        material,
+                        veio: Veio::Indiferente,
+                        fitas: Fitas::default(),
+                        usinagens: vec![],
+                        posicao: Transformacao {
+                            translacao: [0.0, 0.0, z],
+                            ..Transformacao::identidade()
+                        },
+                        etiquetas: vec![],
+                    });
+                }
+                Ok(movel)
+            })
+            .expect("o móvel livre");
+
+        let na_face = moveis_da_face(&projeto, &face).expect("a face se lê");
+        assert!(
+            na_face.iter().any(|m| m.movel == livre),
+            "o móvel livre está na face: {na_face:?}"
+        );
+        assert_eq!(
+            pecas_do_movel(&projeto, &face, livre).expect("a lista do livre"),
+            Vec::new()
+        );
+        assert!(pecas_dos_moveis(&projeto, &face).is_empty());
+
+        // Só há tampos (z de 0 a 18 e de 852 a 870): o risco deitado em z 9, sobre o tampo de baixo, cai dentro do
+        // móvel (um risco em pé em z 500 não cairia em volume nenhum, e a frase seria a de "Contorne").
+        let antes = projeto.clone();
+        let frase = match por_peca(
+            &mut projeto,
+            &face,
+            &[[700.0, 9.0], [1100.0, 9.0]],
+            &mut IdsAleatorios,
+        ) {
+            Err(frase) => frase,
+            Ok(_) => panic!("o móvel livre não recebe peça"),
+        };
+        assert_eq!(frase, "Mude este móvel no Axiordos do Windows.");
+        assert!(projeto == antes, "a recusa não mexe no projeto");
+    }
+
+    /// Uma divisória que ficou fora do nicho (ele encolheu e ela não cabe mais): a lista da tela não a mostra, e
+    /// `pecas_do_movel` a segue listando (como em `croqui_movel/tests/pecas.rs`, `nicho_com_divisoria_que_nao_cabe`).
+    #[test]
+    fn divisoria_fora_do_nicho_nao_aparece_na_tela() {
+        use crate::elevacao_tela::pecas_dos_moveis;
+        use croqui::elevacao::Canto;
+        use croqui_movel::{
+            IdsAleatorios, MudancaDoMovel, corrigir_movel, criar_movel, pecas_do_movel, por_peca,
+        };
+
+        let (mut projeto, face) = sala_e_face_de_baixo();
+        let (criado, _) = criar_movel(
+            &mut projeto,
+            &face,
+            TipoDeMovel::Nicho,
+            &ret(500.0, 1300.0, 1000.0, 1700.0),
+            &mut IdsAleatorios,
+        )
+        .expect("o nicho é criado");
+        por_peca(
+            &mut projeto,
+            &face,
+            &[[1027.0, 1100.0], [1027.0, 1500.0]],
+            &mut IdsAleatorios,
+        )
+        .expect("a divisória é posta");
+        corrigir_movel(
+            &mut projeto,
+            &face,
+            criado.movel,
+            &MudancaDoMovel {
+                distancia: None,
+                largura: Some(500.0),
+                altura: None,
+                base: None,
+                profundidade: None,
+            },
+            Canto::Esquerdo,
+            &mut IdsAleatorios,
+        )
+        .expect("o nicho encolhe");
+
+        assert!(
+            pecas_dos_moveis(&projeto, &face).is_empty(),
+            "a divisória fora do nicho não aparece na tela"
+        );
+        assert_eq!(
+            pecas_do_movel(&projeto, &face, criado.movel)
+                .expect("a lista do nicho")
+                .len(),
+            1,
+            "e continua na lista do móvel"
+        );
+    }
+
+    /// Uma prateleira que ficou acima do móvel: o nicho vai de 1000 a 1700 mm, e a prateleira no risco de z 1630 tem
+    /// 600 mm livres embaixo (campo `livre`). Ao encolher o nicho para 500 mm de altura, ela sai da lista da tela; a do
+    /// risco de z 1330 (300 mm livres) cabe e continua à vista. `pecas_do_movel` segue listando as duas.
+    #[test]
+    fn prateleira_acima_do_movel_nao_aparece_na_tela() {
+        use crate::elevacao_tela::pecas_dos_moveis;
+        use croqui::elevacao::Canto;
+        use croqui_movel::{
+            IdsAleatorios, MudancaDoMovel, corrigir_movel, criar_movel, pecas_do_movel, por_peca,
+        };
+
+        let (mut projeto, face) = sala_e_face_de_baixo();
+        let (criado, _) = criar_movel(
+            &mut projeto,
+            &face,
+            TipoDeMovel::Nicho,
+            &ret(500.0, 1300.0, 1000.0, 1700.0),
+            &mut IdsAleatorios,
+        )
+        .expect("o nicho é criado");
+        for z in [1630.0, 1330.0] {
+            por_peca(
+                &mut projeto,
+                &face,
+                &[[700.0, z], [1100.0, z]],
+                &mut IdsAleatorios,
+            )
+            .expect("a prateleira é posta");
+        }
+        assert_eq!(
+            pecas_dos_moveis(&projeto, &face).len(),
+            2,
+            "as duas prateleiras estão à vista antes de encolher"
+        );
+
+        corrigir_movel(
+            &mut projeto,
+            &face,
+            criado.movel,
+            &MudancaDoMovel {
+                distancia: None,
+                largura: None,
+                altura: Some(500.0),
+                base: None,
+                profundidade: None,
+            },
+            Canto::Esquerdo,
+            &mut IdsAleatorios,
+        )
+        .expect("o nicho encolhe para 500 de altura");
+
+        let visiveis = pecas_dos_moveis(&projeto, &face);
+        assert_eq!(
+            visiveis.len(),
+            1,
+            "só a prateleira que cabe continua à vista: {visiveis:?}"
+        );
+        assert!(
+            matches!(visiveis[0].peca, IdDaPeca::Prateleira { .. })
+                && visiveis[0].z0 >= 1000.0
+                && visiveis[0].z1 <= 1500.5,
+            "a que ficou é a de 300 mm livres, dentro do nicho de 1000 a 1500: {visiveis:?}"
+        );
+        assert_eq!(
+            pecas_do_movel(&projeto, &face, criado.movel)
+                .expect("a lista do nicho")
+                .len(),
+            2,
+            "as duas continuam na lista do móvel"
         );
     }
 }

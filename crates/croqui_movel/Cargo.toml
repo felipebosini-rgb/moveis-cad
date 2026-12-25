@@ -18,3 +18,5 @@ cad2d.workspace = true
 catalogo.workspace = true
 fabricacao.workspace = true
 arquivo.workspace = true
+# A malha do móvel na 3D (`na_3d.rs`): a mesma `CenaVista` que a aba 3D do iPad usa.
+vista3d.workspace = true

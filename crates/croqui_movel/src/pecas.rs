@@ -21,13 +21,13 @@ use crate::na_face::{MovelDaFace, Volume, refazer, simples, vistos};
 use crate::{LIMITE_MODULO_MM, medida_de_mm, recalcular_no_registro};
 
 /// Frase do traço que não serve (poucos pontos, número inválido ou grande demais).
-const MSG_RISCO: &str = "Esse risco não é válido. Risque de novo.";
+pub(crate) const MSG_RISCO: &str = "Esse risco não é válido. Risque de novo.";
 /// Frase do traço com menos de 20 mm nos dois eixos.
 const MSG_CURTO: &str = "O risco ficou curto demais. Risque de novo.";
 /// Frase do traço que não é nem bem em pé nem bem deitado (menos de 2 para 1).
 const MSG_PE_OU_DEITADO: &str = "Risque mais em pé ou mais deitado.";
 /// Frase do traço cujo meio não cai em móvel nenhum da parede.
-const MSG_DENTRO: &str = "Risque dentro de um móvel.";
+const MSG_DENTRO: &str = "Contorne o lugar do móvel num traço só. Um risco reto põe divisória ou prateleira dentro de um móvel.";
 /// Frase do traço cujo meio cai numa chapa, nos pés ou fora de um vão livre.
 const MSG_VAO: &str = "Risque dentro de um vão livre do móvel.";
 /// Frase do móvel que não é simples (ou sem receita de um trecho): a tela do Windows cuida dele.

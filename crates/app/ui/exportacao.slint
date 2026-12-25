@@ -94,6 +94,17 @@ export struct ResumoDaMaquina {
     autoteste: string,
 }
 
+// O resumo do arquivo de perfil antes de aceitar. `erro` preenchido = arquivo recusado, e o resto fica vazio.
+export struct ResumoDoPerfil {
+    erro: string,
+    alertas: string,
+    saidas: string,
+    lista: string,
+    colunas: string,
+    maquina: string,
+    conferir: string,
+}
+
 // Uma coluna da lista, no editor. `tem-texto`: é a de texto fixo (a que leva `texto`).
 export struct ColunaDoPerfil {
     dado: string,

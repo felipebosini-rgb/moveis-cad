@@ -86,7 +86,7 @@ fn nome_do_uso(uso: UsoDaFresa) -> &'static str {
     }
 }
 
-fn linha_da_ferramenta(f: &Ferramenta) -> FerramentaDaMaquina {
+pub(crate) fn linha_da_ferramenta(f: &Ferramenta) -> FerramentaDaMaquina {
     let (tipo, usos, avanco) = match f.tipo {
         TipoFerramenta::Broca => ("Broca", "furo".to_owned(), f.avanco_de_entrada),
         TipoFerramenta::Fresa if f.usos.is_empty() => {

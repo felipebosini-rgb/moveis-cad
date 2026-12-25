@@ -8,12 +8,22 @@
 use std::path::{Path, PathBuf};
 
 use fabricacao::arquivo_de_perfil::NOME_MAXIMO;
+use fabricacao::maquina::ZeroZ;
+use fabricacao::perfil::{
+    CampoColuna, Coluna, DescontoFita, FitaComo, MedidaEnviada, Perfil, PrimeiroLado,
+    SeparadorColunas, SeparadorDecimal, SobraEm,
+};
+use fabricacao::verificacao::Saidas;
 use fabricacao::{
     ErroDoArquivoDePerfil, PerfilDoArquivo, arquivo_do_perfil, ler_arquivo_de_perfil,
 };
 
-use crate::exportacao_ui::{TelaDeExportacao, texto_do_erro_do_catalogo, texto_do_problema};
-use crate::maquina_ui::{com_a_extensao, ler_limitado};
+use crate::ResumoDoPerfil;
+use crate::exportacao_ui::{
+    TelaDeExportacao, descrever_saidas, plural, rotulo_do_sistema, texto_de_mm,
+    texto_do_erro_do_catalogo, texto_do_problema,
+};
+use crate::maquina_ui::{com_a_extensao, ler_limitado, linha_da_ferramenta, linha_da_maquina};
 use crate::tabelas_disco::gravar_atomico;
 
 /// Extensão do arquivo de perfil, sem ponto.
@@ -193,6 +203,368 @@ impl PerfilParaSalvar {
             texto.push_str(" A marca de teste não vai no arquivo: quem importar testa de novo.");
         }
         texto
+    }
+}
+
+/// Até quantos campos desconhecidos e quantos avisos do autoteste o resumo escreve; o resto vira "e mais n".
+const ITENS_NO_RESUMO: usize = 10;
+/// Quantos caracteres de um texto suspeito o aviso mostra.
+const TRECHO_NO_AVISO: usize = 40;
+/// Altura segura abaixo disto (mm) é pouco para o movimento rápido: quase sempre é centímetro.
+const ALTURA_SEGURA_MINIMA_MM: f64 = 5.0;
+
+/// O resumo que a pessoa lê antes de aceitar o arquivo de perfil: o que o perfil faz, para ela comparar
+/// com o que a central espera.
+fn resumo_do_perfil(a: &PerfilDoArquivo) -> ResumoDoPerfil {
+    let p = &a.perfil;
+    let s = &p.identificacao.saidas;
+    let saidas = descrever_saidas(Saidas {
+        lista: s.lista,
+        orcamento: s.orcamento,
+        etiquetas: s.etiquetas,
+        // `SaidasLigadas` não tem a furação na etiqueta: o resumo não a mostra.
+        furacao_na_etiqueta: false,
+        dxf: s.dxf,
+        plano: s.plano,
+        chapas: s.chapas,
+        gcode: s.gcode,
+    });
+    let conferir = p
+        .conferir_no_destino
+        .iter()
+        .map(|ponto| format!("• {ponto}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    ResumoDoPerfil {
+        erro: "".into(),
+        alertas: alertas_do_perfil(a).join("\n").into(),
+        saidas: saidas.into(),
+        lista: itens_da_lista(p).join("\n").into(),
+        colunas: texto_das_colunas(p).into(),
+        maquina: texto_da_maquina(p).into(),
+        conferir: conferir.into(),
+    }
+}
+
+/// Uma linha por coisa que a lista faz. Com a lista desligada, só essa diz: o resto descreveria um arquivo
+/// que não sai.
+fn itens_da_lista(p: &Perfil) -> Vec<String> {
+    if !p.identificacao.saidas.lista {
+        return vec!["A lista está desligada neste perfil.".to_owned()];
+    }
+    let (lista, medidas) = (&p.lista, &p.medidas);
+    let mut itens = vec![match medidas.medida_enviada {
+        MedidaEnviada::Corte => "Medida de corte, já sem a fita.".to_owned(),
+        MedidaEnviada::Final => "Medida final, com a fita.".to_owned(),
+    }];
+    if medidas.sobra_esquadrejar.um() > 0 {
+        let mm = texto_de_mm(medidas.sobra_esquadrejar);
+        itens.push(match medidas.sobra_em {
+            SobraEm::Sempre => format!("Soma {mm} mm de sobra a cada medida de corte."),
+            SobraEm::SoBordasComFita => {
+                format!("Soma {mm} mm de sobra à medida de corte, só na dimensão com fita.")
+            }
+        });
+    }
+    if let DescontoFita::DescontaAPartirDe(limite) = medidas.desconto_fita {
+        itens.push(format!(
+            "Desconta a fita de {} mm para cima, e não pelo padrão do móvel.",
+            texto_de_mm(limite)
+        ));
+    }
+    let decimal = match medidas.separador_decimal {
+        SeparadorDecimal::Virgula => "vírgula",
+        SeparadorDecimal::Ponto => "ponto",
+    };
+    let mut separacao = format!(
+        "Separador: {}. Decimal: {decimal}. Casas: {}.",
+        texto_do_separador(lista.separador),
+        medidas.casas_decimais
+    );
+    if medidas.escrever_unidade {
+        separacao.push_str(" Com \"mm\" depois do número.");
+    }
+    itens.push(separacao);
+    let mut titulos = String::from(if lista.cabecalho {
+        "Com linha de títulos."
+    } else {
+        "Sem linha de títulos."
+    });
+    titulos.push_str(if lista.agrupar_iguais {
+        " Peças iguais juntas numa linha."
+    } else {
+        " Uma linha para cada peça."
+    });
+    titulos.push_str(if lista.incluir_ferragens {
+        " Com as ferragens."
+    } else {
+        " Sem as ferragens."
+    });
+    itens.push(titulos);
+    if matches!(lista.primeiro_lado, PrimeiroLado::SentidoDoVeio) {
+        itens.push("A peça com veio na largura sai girada na lista.".to_owned());
+    }
+    itens.push(format!(
+        "Sistema dos códigos: {}.",
+        rotulo_do_sistema(&p.identificacao.sistema_codigo_externo)
+    ));
+    let colunas = &lista.colunas;
+    if tem_coluna(
+        colunas,
+        &[
+            CampoColuna::BordaYmin,
+            CampoColuna::BordaYmax,
+            CampoColuna::BordaXmin,
+            CampoColuna::BordaXmax,
+            CampoColuna::BordaInclinada,
+            CampoColuna::FitaDaBordaInclinada,
+        ],
+    ) {
+        itens.push(match lista.fita_como {
+            FitaComo::Nome => "Fita: pelo nome.".to_owned(),
+            FitaComo::Codigo => "Fita: pelo código do sistema.".to_owned(),
+            FitaComo::Simbolo => format!(
+                "Fita: com o símbolo {}.",
+                entre_aspas(&lista.textos.simbolo_fita)
+            ),
+        });
+    }
+    if tem_coluna(colunas, &[CampoColuna::PodeGirar]) {
+        itens.push(format!(
+            "Pode girar: {}. Não pode girar: {}.",
+            entre_aspas(&lista.textos.pode_girar),
+            entre_aspas(&lista.textos.nao_pode_girar)
+        ));
+    }
+    if tem_coluna(colunas, &[CampoColuna::Veio]) {
+        itens.push(format!(
+            "Veio no comprimento: {}. Na largura: {}. Sem veio: {}.",
+            entre_aspas(&lista.textos.veio_comprimento),
+            entre_aspas(&lista.textos.veio_largura),
+            entre_aspas(&lista.textos.veio_indiferente)
+        ));
+    }
+    if tem_coluna(colunas, &[CampoColuna::ChapaTemVeio]) {
+        itens.push(format!(
+            "Chapa com veio: {}. Sem veio: {}.",
+            entre_aspas(&lista.textos.chapa_com_veio),
+            entre_aspas(&lista.textos.chapa_sem_veio)
+        ));
+    }
+    itens
+}
+
+/// Uma coluna por linha: posição, título e o dado que ela leva. A de texto fixo mostra o texto.
+fn texto_das_colunas(p: &Perfil) -> String {
+    p.lista
+        .colunas
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let n = i + 1;
+            if matches!(c.campo, CampoColuna::TextoFixo) {
+                format!(
+                    "{n}. {}: texto fixo \"{}\"",
+                    c.titulo,
+                    c.texto.as_deref().unwrap_or("")
+                )
+            } else {
+                format!("{n}. {}: {}", c.titulo, c.campo.rotulo())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A máquina do perfil, para a pessoa comparar com a dela: o cadastro e a ficha.
+fn texto_da_maquina(p: &Perfil) -> String {
+    let Some(m) = &p.maquina else {
+        return "Este perfil não tem máquina CNC.".to_owned();
+    };
+    let (selo, linha) = linha_da_maquina(p);
+    let ficha = p.ficha_da_maquina.as_ref();
+    let mut linhas = vec![format!("{selo}. {linha}")];
+    for (rotulo, valor) in [
+        ("Fabricante", ficha.and_then(|f| f.fabricante.as_deref())),
+        ("Modelo", ficha.and_then(|f| f.modelo.as_deref())),
+        ("Comando", ficha.and_then(|f| f.comando.as_deref())),
+    ] {
+        linhas.push(format!("{rotulo}: {}", valor.unwrap_or("não informado")));
+    }
+    linhas.push(format!(
+        "Altura segura: {} mm acima da chapa.",
+        texto_de_mm(m.mesa.altura_segura)
+    ));
+    if let Some(gcode) = &m.gcode {
+        linhas.push(format!(
+            "Altura de troca: {} mm acima da chapa.",
+            texto_de_mm(gcode.altura_de_troca)
+        ));
+    }
+    linhas.push(match m.mesa.zero_z {
+        ZeroZ::TopoDaChapa => "Zero do Z: no topo da chapa.".to_owned(),
+        ZeroZ::MesaDeSacrificio => "Zero do Z: na mesa de sacrifício.".to_owned(),
+    });
+    linhas.push(format!(
+        "Entrada na mesa: até {} mm.",
+        texto_de_mm(m.mesa.entrada_maxima_na_mesa)
+    ));
+    for f in &m.ferramentas {
+        let l = linha_da_ferramenta(f);
+        linhas.push(format!(
+            "{} · {} · {} · {} · {} · até {} mm por passada",
+            l.posicao,
+            l.nome,
+            l.tipo,
+            l.usos,
+            l.velocidade,
+            texto_de_mm(f.profundidade_por_passada)
+        ));
+    }
+    if let Some(obs) = ficha.and_then(|f| f.observacoes.as_deref()) {
+        linhas.push(format!("Observações: {obs}"));
+    }
+    linhas.join("\n")
+}
+
+/// Os avisos do resumo, na ordem: marca, campos que este programa não conhece, máquina, altura segura,
+/// troca, autoteste e a fórmula que o Excel leria.
+fn alertas_do_perfil(a: &PerfilDoArquivo) -> Vec<String> {
+    let p = &a.perfil;
+    let mut alertas = Vec::new();
+    if a.tinha_marca {
+        alertas.push(
+            "O arquivo traz uma marca de teste no destino. Ela é de quem o gerou e não entra: depois do seu teste, marque aqui."
+                .to_owned(),
+        );
+    }
+    if !a.campos_ignorados.is_empty() {
+        let mut nomes = a
+            .campos_ignorados
+            .iter()
+            .take(ITENS_NO_RESUMO)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mais = a.campos_ignorados.len().saturating_sub(ITENS_NO_RESUMO);
+        if mais > 0 {
+            nomes.push_str(&format!(" e mais {mais}"));
+        }
+        alertas.push(format!(
+            "O arquivo traz campos que este programa não conhece, e eles não valem aqui: {nomes}."
+        ));
+    }
+    if let Some(m) = &p.maquina {
+        alertas.push(if m.de_exemplo {
+            "Máquina de exemplo: as velocidades e alturas são inventadas. Ela mostra como fica e não grava G-code."
+                .to_owned()
+        } else {
+            "Este perfil traz uma máquina CNC. As medidas, as ferramentas e as alturas são da máquina de quem gerou o arquivo: se a sua for outra, não use o G-code dele."
+                .to_owned()
+        });
+        if m.mesa.altura_segura.mm() < ALTURA_SEGURA_MINIMA_MM {
+            alertas.push(format!(
+                "Altura segura de {} mm: é pouco para o movimento rápido. Confira se o arquivo não está em centímetros.",
+                texto_de_mm(m.mesa.altura_segura)
+            ));
+        }
+        if !m.troca_automatica {
+            alertas.push(
+                "Máquina sem troca automática: a chapa que usa mais de uma ferramenta ainda não sai em G-code (PF004)."
+                    .to_owned(),
+            );
+        }
+    }
+    for aviso in a.avisos_da_maquina.iter().take(ITENS_NO_RESUMO) {
+        alertas.push(format!("Autoteste da máquina: {aviso}"));
+    }
+    let mais = a.avisos_da_maquina.len().saturating_sub(ITENS_NO_RESUMO);
+    if mais > 0 {
+        alertas.push(format!(
+            "Autoteste da máquina: e mais {}.",
+            plural(mais, "aviso", "avisos")
+        ));
+    }
+    if let Some(trecho) = primeiro_texto_suspeito(p) {
+        alertas.push(format!(
+            "A lista escreve \"{trecho}\", que o Excel pode ler como fórmula. Se você não reconhece esse texto, não importe."
+        ));
+    }
+    alertas
+}
+
+/// O primeiro texto da lista que o Excel leria como fórmula, cortado para mostrar. Só vale com a lista
+/// ligada: desligada, nada é escrito. Títulos entram só com `cabecalho` (sem ele, não saem no arquivo).
+fn primeiro_texto_suspeito(p: &Perfil) -> Option<String> {
+    if !p.identificacao.saidas.lista {
+        return None;
+    }
+    let lista = &p.lista;
+    let mut textos: Vec<&str> = Vec::new();
+    if lista.cabecalho {
+        textos.extend(lista.colunas.iter().map(|c| c.titulo.as_str()));
+    }
+    textos.extend(
+        lista
+            .colunas
+            .iter()
+            .filter(|c| matches!(c.campo, CampoColuna::TextoFixo))
+            .filter_map(|c| c.texto.as_deref()),
+    );
+    let t = &lista.textos;
+    textos.extend([
+        t.veio_comprimento.as_str(),
+        t.veio_largura.as_str(),
+        t.veio_indiferente.as_str(),
+        t.tipo_chapa.as_str(),
+        t.tipo_fita.as_str(),
+        t.tipo_outro.as_str(),
+        t.tipo_ferragem.as_str(),
+        t.simbolo_fita.as_str(),
+        t.chapa_com_veio.as_str(),
+        t.chapa_sem_veio.as_str(),
+        t.pode_girar.as_str(),
+        t.nao_pode_girar.as_str(),
+    ]);
+    textos
+        .into_iter()
+        .find(|texto| formula_suspeita(texto))
+        .map(|texto| {
+            let cortado: String = texto.chars().take(TRECHO_NO_AVISO).collect();
+            if texto.chars().count() > TRECHO_NO_AVISO {
+                format!("{cortado}…")
+            } else {
+                cortado
+            }
+        })
+}
+
+/// Começa como fórmula (`=`, `+`, `-`, `@`) depois dos espaços do começo. Um `-` sozinho é um "não" comum.
+fn formula_suspeita(texto: &str) -> bool {
+    let texto = texto.trim_start();
+    texto.chars().count() > 1 && texto.starts_with(['=', '+', '-', '@'])
+}
+
+/// Um texto entre aspas, ou `vazio` quando não há texto: é como o resumo mostra o que a lista escreve.
+fn entre_aspas(texto: &str) -> String {
+    if texto.is_empty() {
+        "vazio".to_owned()
+    } else {
+        format!("\"{texto}\"")
+    }
+}
+
+/// Se alguma das colunas leva um destes dados.
+fn tem_coluna(colunas: &[Coluna], campos: &[CampoColuna]) -> bool {
+    colunas.iter().any(|c| campos.contains(&c.campo))
+}
+
+/// O nome do separador de colunas, como a pessoa o lê.
+fn texto_do_separador(separador: SeparadorColunas) -> &'static str {
+    match separador {
+        SeparadorColunas::PontoEVirgula => "ponto e vírgula",
+        SeparadorColunas::Virgula => "vírgula",
+        SeparadorColunas::Tabulacao => "tabulação",
     }
 }
 
@@ -549,5 +921,228 @@ mod testes {
             .expect("grava com a extensão");
         assert_eq!(escrito, salvo);
         let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    /// Um perfil como chegou do arquivo: sem marca, sem campos a mais e sem avisos do autoteste.
+    fn chegado(perfil: Perfil) -> PerfilDoArquivo {
+        PerfilDoArquivo {
+            perfil,
+            tinha_marca: false,
+            avisos_da_maquina: Vec::new(),
+            campos_ignorados: Vec::new(),
+        }
+    }
+
+    /// O "CNC de exemplo" de fábrica (índice 3), com máquina e ficha.
+    fn cnc_de_exemplo() -> Perfil {
+        perfis_de_fabrica()[3].clone()
+    }
+
+    #[test]
+    fn resumo_diz_o_que_o_perfil_faz() {
+        let r = resumo_do_perfil(&chegado(perfis_de_fabrica()[4].clone()));
+        assert_eq!(r.erro.as_str(), "");
+        assert_eq!(r.alertas.as_str(), "");
+        assert_eq!(r.maquina.as_str(), "Este perfil não tem máquina CNC.");
+        assert_eq!(r.conferir.as_str().matches("• ").count(), 7);
+        assert_eq!(
+            r.lista.as_str(),
+            "Medida final, com a fita.\nSeparador: tabulação. Decimal: vírgula. Casas: 0.\nSem linha de títulos. Peças iguais juntas numa linha. Sem as ferragens.\nA peça com veio na largura sai girada na lista.\nSistema dos códigos: Nome do catálogo (sem código).\nFita: pelo nome.\nPode girar: \"S\". Não pode girar: vazio."
+        );
+        let colunas: Vec<&str> = r.colunas.as_str().lines().collect();
+        assert_eq!(colunas.len(), 11);
+        assert_eq!(colunas[0], "1. Quantidade: Quantidade");
+        assert_eq!(colunas[3], "4. Função: Nome da peça");
+        assert_eq!(colunas[9], "10. Complemento: Número da peça");
+        assert_eq!(colunas[10], "11. Girar: Pode girar");
+
+        // "Girar" com "N" e "não gira" com "S": a última linha mostra os dois.
+        let mut trocado = perfis_de_fabrica()[4].clone();
+        trocado.lista.textos.pode_girar = "N".to_owned();
+        trocado.lista.textos.nao_pode_girar = "S".to_owned();
+        let r = resumo_do_perfil(&chegado(trocado));
+        assert_eq!(
+            r.lista.as_str().lines().last(),
+            Some("Pode girar: \"N\". Não pode girar: \"S\".")
+        );
+    }
+
+    #[test]
+    fn resumo_mostra_sobra_desconto_unidade_e_texto_fixo() {
+        let mut p = perfis_de_fabrica()[0].clone();
+        p.medidas.medida_enviada = MedidaEnviada::Corte;
+        p.medidas.sobra_esquadrejar = Medida::de_um(10_000);
+        p.medidas.sobra_em = SobraEm::SoBordasComFita;
+        p.medidas.desconto_fita = DescontoFita::DescontaAPartirDe(Medida::de_decimos(4));
+        p.medidas.separador_decimal = SeparadorDecimal::Ponto;
+        p.medidas.casas_decimais = 1;
+        p.medidas.escrever_unidade = true;
+        p.lista.separador = SeparadorColunas::PontoEVirgula;
+        p.lista.cabecalho = true;
+        p.lista.agrupar_iguais = false;
+        p.lista.incluir_ferragens = true;
+        p.lista.primeiro_lado = PrimeiroLado::Comprimento;
+        p.identificacao.sistema_codigo_externo = None;
+        p.lista.colunas = vec![
+            Coluna {
+                campo: CampoColuna::Nome,
+                titulo: "Peça".to_owned(),
+                texto: None,
+            },
+            Coluna {
+                campo: CampoColuna::TextoFixo,
+                titulo: "Obs".to_owned(),
+                texto: Some("X-1".to_owned()),
+            },
+        ];
+        let r = resumo_do_perfil(&chegado(p.clone()));
+        assert_eq!(
+            r.lista.as_str(),
+            "Medida de corte, já sem a fita.\nSoma 10 mm de sobra à medida de corte, só na dimensão com fita.\nDesconta a fita de 0,4 mm para cima, e não pelo padrão do móvel.\nSeparador: ponto e vírgula. Decimal: ponto. Casas: 1. Com \"mm\" depois do número.\nCom linha de títulos. Uma linha para cada peça. Com as ferragens.\nSistema dos códigos: Nome do catálogo (sem código)."
+        );
+        assert_eq!(
+            r.colunas.as_str(),
+            "1. Peça: Nome da peça\n2. Obs: texto fixo \"X-1\""
+        );
+        // Com a lista desligada, só a linha que diz isso.
+        p.identificacao.saidas.lista = false;
+        assert_eq!(
+            resumo_do_perfil(&chegado(p)).lista.as_str(),
+            "A lista está desligada neste perfil."
+        );
+    }
+
+    #[test]
+    fn colunas_de_veio_e_de_fita_dizem_o_texto_do_perfil() {
+        let mut p = perfis_de_fabrica()[4].clone();
+        p.lista.colunas.push(Coluna {
+            campo: CampoColuna::Veio,
+            titulo: "Veio".to_owned(),
+            texto: None,
+        });
+        p.lista.colunas.push(Coluna {
+            campo: CampoColuna::ChapaTemVeio,
+            titulo: "Veio chapa".to_owned(),
+            texto: None,
+        });
+        p.lista.fita_como = FitaComo::Simbolo;
+        p.lista.textos.simbolo_fita = "F".to_owned();
+        let r = resumo_do_perfil(&chegado(p));
+        let linhas: Vec<&str> = r.lista.as_str().lines().collect();
+        assert!(linhas.contains(&"Fita: com o símbolo \"F\"."), "{linhas:?}");
+        assert!(linhas.contains(
+            &"Veio no comprimento: \"Comprimento\". Na largura: \"Largura\". Sem veio: vazio."
+        ));
+        assert!(linhas.contains(&"Chapa com veio: \"S\". Sem veio: \"N\"."));
+    }
+
+    #[test]
+    fn resumo_da_maquina_do_cnc_de_exemplo() {
+        let p = cnc_de_exemplo();
+        let obs = p
+            .ficha_da_maquina
+            .as_ref()
+            .and_then(|f| f.observacoes.clone())
+            .expect("a ficha tem observações");
+        let r = resumo_do_perfil(&chegado(p));
+        let esperado = format!(
+            "DE EXEMPLO: NÃO GRAVA G-CODE. Máquina de exemplo · Mesa 2850 × 1950 mm · 7 ferramentas · troca automática\n\
+Fabricante: não informado\nModelo: não informado\nComando: não informado\n\
+Altura segura: 15 mm acima da chapa.\nAltura de troca: 50 mm acima da chapa.\nZero do Z: no topo da chapa.\nEntrada na mesa: até 0,5 mm.\n\
+T1 · Fresa 6 de contorno · Fresa 6 mm · contorno · 18000 rpm, 6000 mm/min · até 6 mm por passada\n\
+T2 · Fresa 5 de rasgo e furo · Fresa 5 mm · rasgo, rebaixo, furo · 18000 rpm, 6000 mm/min · até 6 mm por passada\n\
+T3 · Broca 3 · Broca 3 mm · furo · 4500 rpm, 1500 mm/min · até 30 mm por passada\n\
+T4 · Broca 5 · Broca 5 mm · furo · 4500 rpm, 1500 mm/min · até 30 mm por passada\n\
+T5 · Broca 8 · Broca 8 mm · furo · 4500 rpm, 1500 mm/min · até 30 mm por passada\n\
+T6 · Broca 15 · Broca 15 mm · furo · 4000 rpm, 1000 mm/min · até 30 mm por passada\n\
+T7 · Broca 35 de dobradiça · Broca 35 mm · furo · 3000 rpm, 600 mm/min · até 30 mm por passada\n\
+Observações: {obs}"
+        );
+        assert_eq!(r.maquina.as_str(), esperado);
+    }
+
+    #[test]
+    fn alertas_do_resumo() {
+        // 1. A marca de teste.
+        let mut a = chegado(perfis_de_fabrica()[4].clone());
+        a.tinha_marca = true;
+        assert_eq!(
+            resumo_do_perfil(&a).alertas.as_str(),
+            "O arquivo traz uma marca de teste no destino. Ela é de quem o gerou e não entra: depois do seu teste, marque aqui."
+        );
+
+        // Campos que o programa não conhece: 11 dão dez e "e mais 1".
+        let mut a = chegado(perfis_de_fabrica()[4].clone());
+        a.campos_ignorados = (1..=11).map(|i| format!("campo{i}")).collect();
+        assert_eq!(
+            resumo_do_perfil(&a).alertas.as_str(),
+            "O arquivo traz campos que este programa não conhece, e eles não valem aqui: campo1, campo2, campo3, campo4, campo5, campo6, campo7, campo8, campo9, campo10 e mais 1."
+        );
+
+        // 2 e 3: a máquina de exemplo vem antes, e a troca automática depois.
+        let mut p = cnc_de_exemplo();
+        p.maquina.as_mut().expect("máquina").troca_automatica = false;
+        assert_eq!(
+            resumo_do_perfil(&chegado(p)).alertas.as_str(),
+            "Máquina de exemplo: as velocidades e alturas são inventadas. Ela mostra como fica e não grava G-code.\nMáquina sem troca automática: a chapa que usa mais de uma ferramenta ainda não sai em G-code (PF004)."
+        );
+
+        // 2: máquina de outra empresa.
+        let mut p = cnc_de_exemplo();
+        p.maquina.as_mut().expect("máquina").de_exemplo = false;
+        assert_eq!(
+            resumo_do_perfil(&chegado(p)).alertas.as_str(),
+            "Este perfil traz uma máquina CNC. As medidas, as ferramentas e as alturas são da máquina de quem gerou o arquivo: se a sua for outra, não use o G-code dele."
+        );
+
+        // Altura segura: 4,9 mm avisa; 5 mm não.
+        let mut p = cnc_de_exemplo();
+        p.maquina.as_mut().expect("máquina").mesa.altura_segura = Medida::de_decimos(49);
+        let abaixo = resumo_do_perfil(&chegado(p.clone())).alertas;
+        assert!(abaixo.as_str().contains(
+            "Altura segura de 4,9 mm: é pouco para o movimento rápido. Confira se o arquivo não está em centímetros."
+        ));
+        p.maquina.as_mut().expect("máquina").mesa.altura_segura = Medida::de_um(5_000);
+        let igual = resumo_do_perfil(&chegado(p)).alertas;
+        assert!(!igual.as_str().contains("Altura segura de"));
+
+        // Autoteste: dez avisos e a conta dos outros.
+        let mut a = chegado(perfis_de_fabrica()[4].clone());
+        a.avisos_da_maquina = (1..=12).map(|i| format!("aviso {i}")).collect();
+        let alertas = resumo_do_perfil(&a).alertas;
+        let linhas: Vec<&str> = alertas.as_str().lines().collect();
+        assert_eq!(linhas.len(), 11);
+        assert_eq!(linhas[0], "Autoteste da máquina: aviso 1");
+        assert_eq!(linhas[9], "Autoteste da máquina: aviso 10");
+        assert_eq!(linhas[10], "Autoteste da máquina: e mais 2 avisos.");
+
+        // 5: um texto que o Excel leria como fórmula.
+        let mut p = perfis_de_fabrica()[4].clone();
+        p.lista.cabecalho = true;
+        p.lista.colunas[0].titulo = "=A1+1".to_owned();
+        let aviso = "A lista escreve \"=A1+1\", que o Excel pode ler como fórmula. Se você não reconhece esse texto, não importe.";
+        assert_eq!(
+            resumo_do_perfil(&chegado(p.clone())).alertas.as_str(),
+            aviso
+        );
+        // Sem linha de títulos, o título não sai no arquivo: não avisa.
+        p.lista.cabecalho = false;
+        assert_eq!(resumo_do_perfil(&chegado(p.clone())).alertas.as_str(), "");
+        // Um "-" sozinho é um "não" comum: não avisa.
+        p.lista.cabecalho = true;
+        p.lista.colunas[0].titulo = "-".to_owned();
+        assert_eq!(resumo_do_perfil(&chegado(p.clone())).alertas.as_str(), "");
+        // Mais de 40 caracteres: mostra 40 e "…".
+        p.lista.colunas[0].titulo = format!("={}", "a".repeat(60));
+        let com_corte = resumo_do_perfil(&chegado(p.clone())).alertas;
+        assert!(
+            com_corte
+                .as_str()
+                .contains(&format!("\"={}…\"", "a".repeat(39)))
+        );
+        // Com a lista desligada, nada é escrito: nada a avisar.
+        p.lista.colunas[0].titulo = "=A1+1".to_owned();
+        p.identificacao.saidas.lista = false;
+        assert_eq!(resumo_do_perfil(&chegado(p)).alertas.as_str(), "");
     }
 }

@@ -232,7 +232,7 @@ fn f2_com_a_chave_ctrl_soma_shift_alterna_e_ctrl_shift_tira() {
 }
 
 #[test]
-fn f3_duplo_e_triplo_no_grupo_continuam_o_grupo_e_shift_duplo_nao_zera() {
+fn f3_duplo_abre_o_grupo_e_shift_duplo_nao_zera() {
     let (m, p, _q) = modelo_dois_grupos_e_comum();
     let (mut s, id) = sessao_com(&m);
     s.definir_clique_em_grupo(true);
@@ -241,9 +241,20 @@ fn f3_duplo_e_triplo_no_grupo_continuam_o_grupo_e_shift_duplo_nao_zera() {
     clicar_n(&mut s, id, ponto, Modificadores::default(), 1);
     assert_eq!(escolha(&s), grupo_p, "simples");
     clicar_n(&mut s, id, ponto, Modificadores::default(), 2);
-    assert_eq!(escolha(&s), grupo_p, "duplo: continua o grupo");
+    assert_eq!(s.grupo_em_edicao(), Some(p), "duplo: abre P");
+    assert!(escolha(&s).is_empty(), "duplo: abrir zera a escolha");
     clicar_n(&mut s, id, ponto, Modificadores::default(), 3);
-    assert_eq!(escolha(&s), grupo_p, "triplo: continua o grupo");
+    assert_eq!(s.grupo_em_edicao(), Some(p), "triplo: P continua aberto");
+    let e = escolha(&s);
+    assert!(
+        e.iter().any(|a| matches!(a, AlvoRef::Face(_))),
+        "triplo: escolhe face de P: {e:?}"
+    );
+    assert!(
+        e.iter()
+            .all(|a| matches!(a, AlvoRef::Face(_) | AlvoRef::Aresta(_))),
+        "triplo: só faces e arestas, sem Grupo: {e:?}"
+    );
 
     // Shift num grupo ainda não escolhido: o duplo parte da base (vazia) e alterna P, sem zerar.
     let (mut s, id) = sessao_com(&m);

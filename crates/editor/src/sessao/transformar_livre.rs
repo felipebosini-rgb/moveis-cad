@@ -300,6 +300,17 @@ impl Sessao {
             (e.escolhidos.iter().copied().collect(), false)
         };
         if alvos.is_empty() {
+            // Com grupo aberto, o cursor fora dele não pega nada: a frase manda fechar antes (G4a).
+            if self.grupo_em_edicao().is_some()
+                && matches!(
+                    escolha::escolher_com_regra(&pecas.contexto(), regra, pos).0,
+                    Escolha::Fora(_)
+                )
+            {
+                self.mensagem =
+                    "Isso está fora do grupo aberto. Para sair dele, feche o grupo.".to_owned();
+                return false;
+            }
             let verbo = match self.ferramenta {
                 Ferramenta::Girar => "girar",
                 Ferramenta::Escala => "escalar",
@@ -389,11 +400,16 @@ impl Sessao {
         }
         // Os grupos do usuário que a escolha leva inteiros: cada um se copia com o que há dentro (ver `copiar_com`).
         let escolha: BTreeSet<AlvoRef> = alvos.iter().copied().collect();
-        let inteiros: Vec<u32> = self
-            .malhas_livres
-            .get(&objeto)
-            .map(|m| inteiros_na_escolha(&m.alvos, &escolha))
-            .unwrap_or_default();
+        // Com grupo aberto, a cópia não cria grupo novo: as peças copiadas ficam em P (G4a).
+        let aberto = self.grupo_em_edicao();
+        let inteiros: Vec<u32> = if aberto.is_some() {
+            Vec::new()
+        } else {
+            self.malhas_livres
+                .get(&objeto)
+                .map(|m| inteiros_na_escolha(&m.alvos, &escolha))
+                .unwrap_or_default()
+        };
         // Os alvos que nasceram, na cópia; `None` quando não é cópia (a escolha fica como estava).
         let resultado = if copia {
             self.gravar_acao_livre(objeto, NOME_DO_PASSO_DA_COPIA, |m| {
@@ -439,7 +455,7 @@ impl Sessao {
                 let nascidos = match (nascidos, self.malhas_livres.get(&objeto)) {
                     (Some(nascidos), Some(malha)) if self.clique_em_grupo => {
                         let nascidos: BTreeSet<AlvoRef> = nascidos.into_iter().collect();
-                        Some(normalizar_escolha(&malha.alvos, None, &nascidos).1)
+                        Some(normalizar_escolha(&malha.alvos, aberto, &nascidos).1)
                     }
                     (nascidos, _) => nascidos.map(|v| v.into_iter().collect::<BTreeSet<AlvoRef>>()),
                 };

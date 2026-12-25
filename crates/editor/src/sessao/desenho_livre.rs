@@ -1656,6 +1656,20 @@ impl Sessao {
         let Some(objeto) = self.editando_livre() else {
             return;
         };
+        let aberto = self.grupo_em_edicao();
+        // O que era de P antes do apagar (faces, arestas soltas e instâncias): a frase "ficou vazio" depende disso.
+        let de_p: Vec<AlvoRef> = match (aberto, self.malhas_livres.get(&objeto)) {
+            (Some(p), Some(malha)) => super::grupos_livres::tudo_do_grupo(&malha.alvos, p)
+                .into_iter()
+                .filter(|a| {
+                    matches!(
+                        a,
+                        AlvoRef::Face(_) | AlvoRef::Aresta(_) | AlvoRef::Instancia(_)
+                    )
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         let resultado = self.gravar_acao_livre(objeto, "Apagar do modelo livre", |m| {
             let mut mudou = false;
             let geometria = if alvos.is_empty() {
@@ -1680,6 +1694,15 @@ impl Sessao {
             Err(erro) => self.mensagem = erro.to_string(),
             Ok(None) => self.mensagem = "Nada para apagar aqui.".to_owned(),
             Ok(Some((geometria, tiradas))) => {
+                // Tudo o que era de P saiu? Só então a frase diz que o grupo ficou vazio (item 4 do G4).
+                let sumiu_tudo = de_p.iter().all(|x| {
+                    geometria.as_ref().is_some_and(|a| match x {
+                        AlvoRef::Face(f) => a.faces.contains(f),
+                        AlvoRef::Aresta(r) => a.arestas.contains(r),
+                        AlvoRef::Instancia(i) => a.instancias.contains(i),
+                        _ => true,
+                    })
+                });
                 let n = geometria
                     .map_or(0, |a| a.faces.len() + a.arestas.len() + a.instancias.len())
                     + tiradas;
@@ -1692,6 +1715,20 @@ impl Sessao {
                 } else {
                     format!("Apagado: {n} item(ns) do modelo.")
                 };
+                // O grupo aberto sumiu (o Delete apagou tudo dentro): sai dele (G4a). Se P ainda existe, segue aberto
+                // e a frase é a de apagado. A frase de "vazio" só sai se P ficou sem nada (`sumiu_tudo`).
+                if aberto.is_some_and(|p| {
+                    self.modelo_da_edicao()
+                        .is_none_or(|m| !m.modelo().groups.contains_key(&p))
+                }) {
+                    self.largar_operacoes();
+                    if let Some(e) = self.edicao_livre.as_mut() {
+                        e.grupo_em_edicao = None;
+                    }
+                    if sumiu_tudo {
+                        self.mensagem = "O grupo ficou vazio e foi removido.".to_owned();
+                    }
+                }
             }
         }
     }

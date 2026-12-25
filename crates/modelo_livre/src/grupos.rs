@@ -227,8 +227,11 @@ pub fn normalizar_escolha(
 /// ficou sem geometria, ou saiu de baixo de P. Assim um grupo recém-criado, ainda vazio, não some no meio de uma cópia.
 /// Então: (a) os descendentes de P sem nada dentro saem; (b) se P ficou sem nada, P sai; (c) se P não tem mais grupo
 /// filho, P se desfaz (a geometria dele fica solta, como no núcleo). Grupo que não é de um P não é tocado.
+///
+/// Custo: um passe por `antes` e um por `depois`; só os P que perderam algo são limpos, e os grupos a tirar saem todos
+/// numa passada só pelos vértices.
 pub(crate) fn limpar_grupos_vazios(antes: &Model, depois: &mut Model) {
-    let candidatos: Vec<u32> = topos_do_usuario(antes)
+    let candidatos: BTreeSet<u32> = topos_do_usuario(antes)
         .into_iter()
         .filter(|p| depois.groups.contains_key(p))
         .collect();
@@ -237,25 +240,59 @@ pub(crate) fn limpar_grupos_vazios(antes: &Model, depois: &mut Model) {
     }
     let com_antes = com_conteudo(antes);
     let com_depois = com_conteudo(depois);
-    let mut mudou = false;
-    for p in candidatos {
-        let perdeu = antes
-            .subtree(p)
+    // os P que perderam algo: cada grupo com conteúdo em `antes` vai ao seu P de cima, uma vez só
+    let perderam: BTreeSet<u32> = com_antes
+        .iter()
+        .filter_map(|&g| {
+            let p = topo_de(antes, g).filter(|p| candidatos.contains(p))?;
+            let perdeu = !depois.groups.contains_key(&g)
+                || !com_depois.contains(&g)
+                || !depois.ancestors(Some(g)).contains(&p);
+            perdeu.then_some(p)
+        })
+        .collect();
+    if perderam.is_empty() {
+        return;
+    }
+    let filhos = filhos_de(depois);
+    let mut tirar: BTreeSet<u32> = BTreeSet::new();
+    let mut desfazer: Vec<u32> = Vec::new();
+    for p in perderam {
+        let arvore = descendentes(&filhos, p);
+        // o que tem conteúdo em si ou abaixo dele, e os grupos de cima desse conteúdo
+        let mut vivos: BTreeSet<u32> = BTreeSet::new();
+        for g in arvore.iter().filter(|g| com_depois.contains(*g)) {
+            vivos.extend(depois.ancestors(Some(*g)));
+        }
+        // (a) descendentes sem nada dentro, em nenhum nível
+        tirar.extend(
+            arvore
+                .iter()
+                .copied()
+                .filter(|g| *g != p && !vivos.contains(g)),
+        );
+        if !vivos.contains(&p) {
+            // (b) P ficou sem nada em nenhum nível
+            tirar.insert(p);
+        } else if !filhos
+            .get(&p)
             .into_iter()
-            .filter(|g| com_antes.contains(g))
-            .any(|g| {
-                !depois.groups.contains_key(&g)
-                    || !com_depois.contains(&g)
-                    || !depois.ancestors(Some(g)).contains(&p)
-            });
-        if perdeu {
-            limpar_um(depois, p, &com_depois);
-            mudou = true;
+            .flatten()
+            .any(|k| !tirar.contains(k))
+        {
+            // (c) P não tem mais grupo filho: desfaz P; a geometria direta e as instâncias ficam soltas
+            desfazer.push(p);
         }
     }
-    if mudou {
-        tirar_orfaos(depois);
+    if tirar.is_empty() && desfazer.is_empty() {
+        return;
     }
+    tirar_grupos(depois, &tirar);
+    for p in desfazer {
+        // `ungroup` só falha se o grupo não existe; P existe aqui (passou por `vivos` e não foi tirado)
+        let _ = depois.ungroup(p);
+    }
+    tirar_orfaos(depois);
 }
 
 /// Os grupos com geometria ou instância direta (faces, arestas e instâncias, uma passagem cada).
@@ -299,43 +336,46 @@ fn topo_de(m: &Model, g: u32) -> Option<u32> {
         .rfind(|a| m.groups.contains_key(a))
 }
 
-/// A limpeza de um P (ver `limpar_grupos_vazios`). `com` é o conjunto de grupos com conteúdo direto em `depois`.
-fn limpar_um(depois: &mut Model, p: u32, com: &BTreeSet<u32>) {
-    let arvore = depois.subtree(p);
-    // todo grupo que tem conteúdo em si ou abaixo dele, mais os de cima dele
-    let mut vivos: BTreeSet<u32> = BTreeSet::new();
-    for g in com.iter().filter(|g| arvore.contains(*g)) {
-        vivos.extend(depois.ancestors(Some(*g)));
+/// Os filhos de cada grupo, de uma vez: a limpeza não percorre o modelo de novo a cada P.
+fn filhos_de(m: &Model) -> BTreeMap<u32, Vec<u32>> {
+    let mut filhos: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for (&k, g) in &m.groups {
+        if let Some(p) = g.parent {
+            filhos.entry(p).or_default().push(k);
+        }
     }
-    // (a) descendentes sem nada dentro, em nenhum nível
-    let vazios: Vec<u32> = arvore
-        .iter()
-        .copied()
-        .filter(|g| *g != p && !vivos.contains(g))
-        .collect();
-    for g in vazios {
-        tirar_grupo(depois, g);
-    }
-    if !vivos.contains(&p) {
-        // (b) P ficou sem nada em nenhum nível
-        tirar_grupo(depois, p);
-    } else if !depois.groups.values().any(|g| g.parent == Some(p)) {
-        // (c) P não tem mais grupo filho: desfaz P, a geometria direta e as instâncias ficam soltas
-        // `ungroup` só falha se o grupo não existe; P existe aqui (passou por `vivos` e não foi tirado acima)
-        let _ = depois.ungroup(p);
-    }
+    filhos
 }
 
-/// Tira um grupo vazio: o id sai de `groups` e de `cages`, o grupo ativo volta ao solto se era ele, e os vértices
-/// dele viram soltos (o núcleo não guarda um vértice de grupo que não existe).
-fn tirar_grupo(m: &mut Model, g: u32) {
-    m.groups.remove(&g);
-    m.cages.remove(&g);
-    if m.active_group == Some(g) {
+/// `p` e todos os grupos abaixo dele, em qualquer nível. Só anda pelo que está abaixo de `p`.
+fn descendentes(filhos: &BTreeMap<u32, Vec<u32>>, p: u32) -> BTreeSet<u32> {
+    let mut out = BTreeSet::from([p]);
+    let mut pilha = vec![p];
+    while let Some(g) = pilha.pop() {
+        for &k in filhos.get(&g).into_iter().flatten() {
+            if out.insert(k) {
+                pilha.push(k);
+            }
+        }
+    }
+    out
+}
+
+/// Tira estes grupos vazios de uma vez: saem de `groups` e de `cages`, o grupo ativo volta ao solto se era um deles, e
+/// os vértices deles viram soltos (o núcleo não guarda vértice de grupo que não existe). Uma passada só nos vértices.
+fn tirar_grupos(m: &mut Model, tirar: &BTreeSet<u32>) {
+    if tirar.is_empty() {
+        return;
+    }
+    for g in tirar {
+        m.groups.remove(g);
+        m.cages.remove(g);
+    }
+    if m.active_group.is_some_and(|g| tirar.contains(&g)) {
         m.active_group = None;
     }
     for v in m.vertices.values_mut() {
-        if v.group == Some(g) {
+        if v.group.is_some_and(|g| tirar.contains(&g)) {
             v.group = None;
         }
     }

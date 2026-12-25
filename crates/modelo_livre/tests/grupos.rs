@@ -650,3 +650,25 @@ fn r1_iv_instancia_com_classe_apagada_leva_a_classe() {
         "a classe da instância sai"
     );
 }
+
+/// Tempo da limpeza de grupos (medição, não é teste de regressão). Rodar em release, um de cada vez:
+/// `cargo test --release --locked -j 2 -p modelo_livre --test grupos -- --ignored --nocapture --test-threads=1`
+#[test]
+#[ignore]
+fn tempo_da_limpeza_com_385_grupos_do_usuario() {
+    let mut m = ModeloLivre::novo();
+    for k in 0..385 {
+        let a = peca(&mut m, k as f64 * 1.4);
+        let b = peca(&mut m, k as f64 * 1.4 + 0.6);
+        grupo(&mut m, &[a, b], "P");
+    }
+    assert_eq!(AlvosLivres::de_modelo(&m).grupos.iter().count(), 385);
+    let inicio = std::time::Instant::now();
+    m.operar(None, |_| Ok(())).expect("operação sem mudança");
+    let tempo = inicio.elapsed();
+    assert_eq!(AlvosLivres::de_modelo(&m).grupos.iter().count(), 385);
+    println!(
+        "limpeza: 770 peças em 385 grupos, operar sem mudança: {:.1} ms",
+        tempo.as_secs_f64() * 1e3
+    );
+}

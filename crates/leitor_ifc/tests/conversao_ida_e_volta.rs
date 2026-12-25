@@ -119,7 +119,7 @@ fn ids_e_campos_de_cada_objeto_voltam_iguais() {
             assert!(perto(lida.largura, abertura.largura), "largura {id:?}");
             assert!(perto(lida.altura, abertura.altura), "altura {id:?}");
             assert!(perto(lida.peitoril, abertura.peitoril), "peitoril {id:?}");
-            // Campo que não volta: o sentido não tem convenção confirmada (aviso IR006).
+            // Campo que não volta: o sentido, que o exportador não escreve (aviso IR006).
             assert_eq!(lida.sentido, None, "sentido não é lido");
         }
 

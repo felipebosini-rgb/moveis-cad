@@ -11,9 +11,9 @@ use std::fmt::Write;
 use cad2d::vistas::{Olhar, ParametrosVista, camadas, gerar_elevacao, para_svg};
 use croqui::elevacao::{AberturaDaFace, AlvoDaFace, Face, ParedeDaFace};
 use croqui::medidas::{Alvo, Situacao, cotas_com_situacao};
-use croqui_movel::{self as cm, PecaDoMovel};
+use croqui_movel::{self as cm, ContornoDeDentro, IdDaPeca, MovelDaFace, PecaDoMovel};
 use modelo::{
-    Abertura, Documento2D, ETIQUETA_A_DEFINIR_PE_DIREITO, Id, Nivel, PontoPlanta, Projeto,
+    Abertura, Documento2D, ETIQUETA_A_DEFINIR_PE_DIREITO, Id, Movel, Nivel, PontoPlanta, Projeto,
     TipoAbertura,
 };
 
@@ -728,28 +728,203 @@ pub fn pontos_na_vista(face: &Face, camera: Camera, tela: Tela) -> Vec<PontoNaVi
         .collect()
 }
 
+/// Uma peça da parede que a tela pode tocar: só de móvel, só com chapa (`cabe`) e dentro do volume do
+/// móvel. `zona` = `[x0, x1, z0, z1]` em mm da face: o lugar em que o toque é da peça, sem contar a tela.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PecaNaParede {
+    pub movel: Id<Movel>,
+    pub peca: PecaDoMovel,
+    pub zona: [f64; 4],
+}
+
+/// O que a vista da parede desenha de dentro dos móveis: as peças que cabem (`pecas`) e os contornos das
+/// chapas que sobram (`outras`, de todos os móveis da face).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct DentroDosMoveis {
+    pub pecas: Vec<PecaNaParede>,
+    pub outras: Vec<ContornoDeDentro>,
+}
+
 /// As peças (divisórias e prateleiras) de cada móvel encostado na face, na ordem de `moveis_da_face`. Erro na face
 /// tira todas; um móvel com erro perde só as peças dele. A peça que sai do volume do móvel (x fora de `distancia` ou
 /// de `distancia + largura`, ou z fora de `base` ou de `base + altura`, com 0,5 mm de tolerância) não é desenhada: a
-/// vista não a mostra, mas `pecas_do_movel` a segue listando.
-pub fn pecas_dos_moveis(projeto: &Projeto, face: &Face) -> Vec<PecaDoMovel> {
+/// vista não a mostra, mas `pecas_do_movel` a segue listando. Só entram as que cabem (`cabe`).
+pub fn pecas_dos_moveis(projeto: &Projeto, face: &Face) -> DentroDosMoveis {
+    match cm::pecas_da_face(projeto, face) {
+        Ok(moveis) => dentro_dos_moveis(moveis),
+        Err(_) => DentroDosMoveis::default(),
+    }
+}
+
+/// As peças de `pecas_dos_moveis` a partir das peças da face já lidas (`croqui_movel::pecas_da_face`).
+pub fn dentro_dos_moveis(moveis: Vec<cm::PecasNaFace>) -> DentroDosMoveis {
     // Tolerância (mm) em x e em z: a borda do móvel conta como dentro.
     const FOLGA_MM: f64 = 0.5;
-    let Ok(moveis) = cm::pecas_da_face(projeto, face) else {
-        return Vec::new();
-    };
-    moveis
-        .into_iter()
-        .flat_map(|m| {
-            let esquerda = m.movel.distancia - FOLGA_MM;
-            let direita = m.movel.distancia + m.movel.largura + FOLGA_MM;
-            let embaixo = m.movel.base - FOLGA_MM;
-            let em_cima = m.movel.base + m.movel.altura + FOLGA_MM;
-            m.pecas.into_iter().filter(move |p| {
-                p.x0 >= esquerda && p.x1 <= direita && p.z0 >= embaixo && p.z1 <= em_cima
-            })
-        })
-        .collect()
+    // Obstáculos da zona: as peças que cabem de todos os móveis (com a chave delas) e os contornos de dentro. Peça
+    // que não cabe não é desenhada, então não estreita a zona de ninguém.
+    let mut obstaculos: Vec<Obstaculo> = Vec::new();
+    for m in &moveis {
+        for p in m.pecas.iter().filter(|p| p.cabe) {
+            obstaculos.push((retangulo_da_peca(p), Some((m.movel.movel, p.peca))));
+        }
+    }
+    let outras: Vec<ContornoDeDentro> = moveis
+        .iter()
+        .flat_map(|m| m.outras.iter().copied())
+        .collect();
+    for k in &outras {
+        obstaculos.push(([k.x0, k.x1, k.z0, k.z1], None));
+    }
+    let mut pecas = Vec::new();
+    for m in &moveis {
+        let esquerda = m.movel.distancia - FOLGA_MM;
+        let direita = m.movel.distancia + m.movel.largura + FOLGA_MM;
+        let embaixo = m.movel.base - FOLGA_MM;
+        let em_cima = m.movel.base + m.movel.altura + FOLGA_MM;
+        for p in m.pecas.iter().filter(|p| p.cabe) {
+            let dentro = p.x0 >= esquerda && p.x1 <= direita && p.z0 >= embaixo && p.z1 <= em_cima;
+            if !dentro {
+                continue;
+            }
+            let zona = zona_da_peca(p, &m.movel, &obstaculos);
+            pecas.push(PecaNaParede {
+                movel: m.movel.movel,
+                peca: p.clone(),
+                zona,
+            });
+        }
+    }
+    DentroDosMoveis { pecas, outras }
+}
+
+/// Um obstáculo da zona: o retângulo `[x0, x1, z0, z1]` e a chave da peça (`None` para um contorno de `outras`).
+type Obstaculo = ([f64; 4], Option<(Id<Movel>, IdDaPeca)>);
+
+/// `[x0, x1, z0, z1]` da peça.
+fn retangulo_da_peca(p: &PecaDoMovel) -> [f64; 4] {
+    [p.x0, p.x1, p.z0, p.z1]
+}
+
+/// Se o obstáculo é vizinho de divisória: divisória, ou contorno sem chave mais alto que largo. Prateleira não é.
+fn vizinho_de_divisoria(r: &[f64; 4], chave: &Option<(Id<Movel>, IdDaPeca)>) -> bool {
+    match chave {
+        Some((_, IdDaPeca::Divisoria { .. })) => true,
+        Some((_, IdDaPeca::Prateleira { .. })) => false,
+        None => r[3] - r[2] > r[1] - r[0],
+    }
+}
+
+/// Se o obstáculo é vizinho de prateleira: prateleira, ou contorno sem chave com x1 − x0 ≥ z1 − z0. Divisória não é.
+fn vizinho_de_prateleira(r: &[f64; 4], chave: &Option<(Id<Movel>, IdDaPeca)>) -> bool {
+    match chave {
+        Some((_, IdDaPeca::Prateleira { .. })) => true,
+        Some((_, IdDaPeca::Divisoria { .. })) => false,
+        None => r[1] - r[0] >= r[3] - r[2],
+    }
+}
+
+/// A zona do toque da peça (ver `PecaNaParede::zona`). Divisória: a espessura é em x; à esquerda o espaço é o
+/// menor entre `livre` e a distância ao vizinho de divisória, à direita a distância ao vizinho; a zona é a chapa
+/// mais 1/4 de cada espaço, e em z a própria peça. Vizinho de divisória: outra divisória, ou contorno de `outras`
+/// mais alto que largo (a prateleira que encosta nela não conta: zeraria a folga); sem vizinho, vale a borda do móvel.
+/// Prateleira: a espessura é em z, embaixo o espaço é o menor entre `livre` e a distância ao vizinho de prateleira,
+/// em cima a distância. Vizinho de prateleira: outra prateleira, ou contorno de `outras` com x1 − x0 ≥ z1 − z0.
+/// Só vizinho que cruza a peça mais de 0,5 mm conta, e a posição do vizinho usa a mesma tolerância `CRUZA_MM`
+/// (0,5 mm) para encostar. Espaço negativo conta zero.
+fn zona_da_peca(p: &PecaDoMovel, m: &MovelDaFace, obstaculos: &[Obstaculo]) -> [f64; 4] {
+    const CRUZA_MM: f64 = 0.5;
+    let eu = (m.movel, p.peca);
+    let [x0, x1, z0, z1] = retangulo_da_peca(p);
+    match p.peca {
+        IdDaPeca::Divisoria { .. } => {
+            let (ini, fim) = (m.distancia, m.distancia + m.largura);
+            let mut antes = ini;
+            let mut depois = fim;
+            for (r, chave) in obstaculos {
+                if chave.is_some_and(|c| c == eu) || !vizinho_de_divisoria(r, chave) {
+                    continue;
+                }
+                if (r[3].min(z1) - r[2].max(z0)) <= CRUZA_MM {
+                    continue;
+                }
+                if r[1] <= x0 + CRUZA_MM {
+                    antes = antes.max(r[1]);
+                }
+                if r[0] >= x1 - CRUZA_MM {
+                    depois = depois.min(r[0]);
+                }
+            }
+            let esquerdo = (p.livre.min(x0 - antes)).max(0.0);
+            let direito = (depois - x1).max(0.0);
+            [x0 - esquerdo / 4.0, x1 + direito / 4.0, z0, z1]
+        }
+        IdDaPeca::Prateleira { .. } => {
+            let (ini, fim) = (m.base, m.base + m.altura);
+            let mut embaixo = ini;
+            let mut em_cima = fim;
+            for (r, chave) in obstaculos {
+                if chave.is_some_and(|c| c == eu) || !vizinho_de_prateleira(r, chave) {
+                    continue;
+                }
+                if (r[1].min(x1) - r[0].max(x0)) <= CRUZA_MM {
+                    continue;
+                }
+                if r[3] <= z0 + CRUZA_MM {
+                    embaixo = embaixo.max(r[3]);
+                }
+                if r[2] >= z1 - CRUZA_MM {
+                    em_cima = em_cima.min(r[2]);
+                }
+            }
+            let abaixo = (p.livre.min(z0 - embaixo)).max(0.0);
+            let acima = (em_cima - z1).max(0.0);
+            [x0, x1, z0 - abaixo / 4.0, z1 + acima / 4.0]
+        }
+    }
+}
+
+/// A peça da parede sob o toque, do móvel `movel`. A folga de cada lado (na espessura) é o menor entre a folga da
+/// zona e (`LADO_DO_TOQUE_PX` − espessura em px, nunca negativo) / 2, em mm na escala. Entre as que têm o toque, a
+/// de menor distância até a chapa; empate, a primeira da lista.
+pub fn peca_sob_toque(
+    pecas: &[PecaNaParede],
+    movel: Id<Movel>,
+    camera: Camera,
+    tela: Tela,
+    toque: Ponto,
+) -> Option<IdDaPeca> {
+    let p = camera.para_mundo(toque, tela);
+    let escala = ct::limitar_escala(camera.px_por_mm);
+    let mut melhor: Option<(f64, IdDaPeca)> = None;
+    for n in pecas.iter().filter(|n| n.movel == movel) {
+        let [x0, x1, z0, z1] = retangulo_da_peca(&n.peca);
+        let divisoria = matches!(n.peca.peca, IdDaPeca::Divisoria { .. });
+        let espessura = if divisoria { x1 - x0 } else { z1 - z0 };
+        let lado_mm = ((ct::LADO_DO_TOQUE_PX - espessura * escala).max(0.0) / 2.0) / escala;
+        let [zx0, zx1, zz0, zz1] = n.zona;
+        let (esq, dir, lo, hi) = if divisoria {
+            (x0 - zx0, zx1 - x1, x0, x1)
+        } else {
+            (z0 - zz0, zz1 - z1, z0, z1)
+        };
+        let (esq, dir) = (esq.min(lado_mm), dir.min(lado_mm));
+        let dentro_do_outro_eixo = if divisoria {
+            p.y >= z0 && p.y <= z1
+        } else {
+            p.x >= x0 && p.x <= x1
+        };
+        let eixo = if divisoria { p.x } else { p.y };
+        if !dentro_do_outro_eixo || eixo < lo - esq || eixo > hi + dir {
+            continue;
+        }
+        let dx = (x0 - p.x).max(0.0).max(p.x - x1);
+        let dz = (z0 - p.y).max(0.0).max(p.y - z1);
+        let distancia = dx.hypot(dz);
+        if melhor.is_none_or(|(d, _)| distancia < d) {
+            melhor = Some((distancia, n.peca.peca));
+        }
+    }
+    melhor.map(|(_, id)| id)
 }
 
 /// O título da vista: de qual cômodo é a parede. A medida fica na faixa de cotas, não no título.
@@ -1992,5 +2167,335 @@ mod testes {
                 (5000.0, 0.0),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod zona_do_toque {
+    use super::*;
+    use croqui_movel::{ContornoDeDentro, LevaJunto, PecasNaFace};
+
+    fn movel(id: Id<Movel>, distancia: f64, largura: f64, base: f64, altura: f64) -> MovelDaFace {
+        MovelDaFace {
+            movel: id,
+            nome: String::new(),
+            distancia,
+            largura,
+            base,
+            altura,
+            profundidade: 560.0,
+            afastamento: 0.0,
+            no_piso: true,
+            muda_de_lugar: true,
+            muda_de_medida: true,
+        }
+    }
+
+    fn peca(peca: IdDaPeca, x: (f64, f64), z: (f64, f64), livre: f64) -> PecaDoMovel {
+        PecaDoMovel {
+            peca,
+            x0: x.0,
+            x1: x.1,
+            z0: z.0,
+            z1: z.1,
+            livre,
+            leva: LevaJunto::default(),
+            cabe: true,
+        }
+    }
+
+    fn divisoria(x: (f64, f64), z: (f64, f64), livre: f64) -> PecaDoMovel {
+        peca(IdDaPeca::Divisoria { vao: 1 }, x, z, livre)
+    }
+
+    fn prateleira(no: u32, z: (f64, f64)) -> PecaDoMovel {
+        peca(IdDaPeca::Prateleira { no }, (0.0, 800.0), z, z.0)
+    }
+
+    fn cena(px_por_mm: f64) -> (Camera, Tela) {
+        (
+            Camera {
+                centro: PontoPlanta::novo(400.0, 350.0),
+                px_por_mm,
+            },
+            Tela {
+                largura: 2000.0,
+                altura: 1000.0,
+            },
+        )
+    }
+
+    fn toque_em(x: f64, z: f64, (camera, tela): (Camera, Tela)) -> Ponto {
+        camera.para_tela(PontoPlanta::novo(x, z), tela)
+    }
+
+    fn sob(
+        pecas: &[PecaNaParede],
+        movel: Id<Movel>,
+        x: f64,
+        z: f64,
+        camera_tela: (Camera, Tela),
+    ) -> Option<IdDaPeca> {
+        let (camera, tela) = camera_tela;
+        peca_sob_toque(pecas, movel, camera, tela, toque_em(x, z, camera_tela))
+    }
+
+    #[test]
+    fn divisoria_sem_outra_peca_tem_a_zona_de_um_quarto_do_espaco() {
+        let m = Id::<Movel>::novo();
+        let p = dentro_dos_moveis(vec![PecasNaFace {
+            movel: movel(m, 0.0, 800.0, 0.0, 700.0),
+            pecas: vec![divisoria((391.0, 409.0), (0.0, 700.0), 373.0)],
+            outras: vec![],
+        }]);
+        assert_eq!(p.pecas.len(), 1);
+        let z = p.pecas[0].zona;
+        assert!((z[0] - 297.75).abs() < 1e-6, "x0 {}", z[0]);
+        assert!((z[1] - 506.75).abs() < 1e-6, "x1 {}", z[1]);
+        assert_eq!((z[2], z[3]), (0.0, 700.0));
+    }
+
+    #[test]
+    fn divisoria_a_02_px_por_mm_limita_a_folga_pela_tela() {
+        let m = Id::<Movel>::novo();
+        let p = dentro_dos_moveis(vec![PecasNaFace {
+            movel: movel(m, 0.0, 800.0, 0.0, 700.0),
+            pecas: vec![divisoria((391.0, 409.0), (0.0, 700.0), 373.0)],
+            outras: vec![],
+        }]);
+        let c = cena(0.2);
+        // (44 − 3,6) / 2 / 0,2 = 101 mm: vale a zona (93,25 à esquerda, 97,75 à direita).
+        assert_eq!(sob(&p.pecas, m, 297.0, 350.0, c), None);
+        assert!(sob(&p.pecas, m, 298.0, 350.0, c).is_some());
+        assert!(sob(&p.pecas, m, 506.0, 350.0, c).is_some());
+        assert_eq!(sob(&p.pecas, m, 507.0, 350.0, c), None);
+    }
+
+    #[test]
+    fn divisoria_a_1_px_por_mm_tem_13_mm_de_cada_lado() {
+        let m = Id::<Movel>::novo();
+        let p = dentro_dos_moveis(vec![PecasNaFace {
+            movel: movel(m, 0.0, 800.0, 0.0, 700.0),
+            pecas: vec![divisoria((391.0, 409.0), (0.0, 700.0), 373.0)],
+            outras: vec![],
+        }]);
+        let c = cena(1.0);
+        assert_eq!(sob(&p.pecas, m, 377.0, 350.0, c), None);
+        assert!(sob(&p.pecas, m, 379.0, 350.0, c).is_some());
+        assert!(sob(&p.pecas, m, 421.0, 350.0, c).is_some());
+        assert_eq!(sob(&p.pecas, m, 423.0, 350.0, c), None);
+    }
+
+    #[test]
+    fn com_prateleiras_a_cada_200_mm_o_meio_do_vao_nunca_e_de_peca() {
+        let m = Id::<Movel>::novo();
+        let p = dentro_dos_moveis(vec![PecasNaFace {
+            movel: movel(m, 0.0, 800.0, 0.0, 800.0),
+            pecas: vec![
+                prateleira(1, (200.0, 218.0)),
+                prateleira(2, (400.0, 418.0)),
+                prateleira(3, (600.0, 618.0)),
+            ],
+            outras: vec![],
+        }]);
+        for camera in [cena(0.05), cena(0.2), cena(1.0)] {
+            for meio in [100.0, 309.0, 509.0, 709.0] {
+                assert_eq!(sob(&p.pecas, m, 400.0, meio, camera), None, "meio {meio}");
+            }
+        }
+    }
+
+    #[test]
+    fn toque_em_movel_vizinho_nao_pega_peca_do_outro() {
+        let a = Id::<Movel>::novo();
+        let b = Id::<Movel>::novo();
+        let p = dentro_dos_moveis(vec![
+            PecasNaFace {
+                movel: movel(a, 0.0, 800.0, 0.0, 700.0),
+                pecas: vec![divisoria((391.0, 409.0), (0.0, 700.0), 373.0)],
+                outras: vec![],
+            },
+            PecasNaFace {
+                movel: movel(b, 800.0, 800.0, 0.0, 700.0),
+                pecas: vec![divisoria((1191.0, 1209.0), (0.0, 700.0), 373.0)],
+                outras: vec![],
+            },
+        ]);
+        let c = cena(1.0);
+        assert!(sob(&p.pecas, a, 400.0, 350.0, c).is_some());
+        assert_eq!(sob(&p.pecas, b, 400.0, 350.0, c), None);
+    }
+
+    /// A zona da peça `chave` da vista (ela tem que estar lá).
+    fn zona_de(p: &DentroDosMoveis, chave: IdDaPeca) -> [f64; 4] {
+        p.pecas
+            .iter()
+            .find(|n| n.peca.peca == chave)
+            .expect("peça na vista")
+            .zona
+    }
+
+    /// Móvel 0..800 × 0..700 com a divisória de vão 1 (x 391..409, livre 373) e uma prateleira fixa de nó 1 ao
+    /// lado (x 409..782, z 300..318, livre 300). O regulável de `outras` (x 19..390, z 300..318) é prateleira
+    /// pelo formato (mais largo que alto), mas não é vizinha da divisória.
+    fn divisoria_e_prateleira_ao_lado() -> (Id<Movel>, DentroDosMoveis) {
+        let m = Id::<Movel>::novo();
+        let p = dentro_dos_moveis(vec![PecasNaFace {
+            movel: movel(m, 0.0, 800.0, 0.0, 700.0),
+            pecas: vec![
+                divisoria((391.0, 409.0), (0.0, 700.0), 373.0),
+                peca(
+                    IdDaPeca::Prateleira { no: 1 },
+                    (409.0, 782.0),
+                    (300.0, 318.0),
+                    300.0,
+                ),
+            ],
+            outras: vec![ContornoDeDentro {
+                x0: 19.0,
+                x1: 390.0,
+                z0: 300.0,
+                z1: 318.0,
+            }],
+        }]);
+        (m, p)
+    }
+
+    #[test]
+    fn divisoria_com_prateleira_ao_lado_segue_com_a_zona_do_vao() {
+        // A prateleira encosta na divisória e não é vizinha dela: a zona segue 391 − 373/4 = 297,75 e
+        // 409 + (800 − 409)/4 = 506,75.
+        let (m, p) = divisoria_e_prateleira_ao_lado();
+        let z = zona_de(&p, IdDaPeca::Divisoria { vao: 1 });
+        assert!((z[0] - 297.75).abs() < 1e-6, "x0 {}", z[0]);
+        assert!((z[1] - 506.75).abs() < 1e-6, "x1 {}", z[1]);
+        let c = cena(0.2);
+        assert_eq!(
+            sob(&p.pecas, m, 350.0, 500.0, c),
+            Some(IdDaPeca::Divisoria { vao: 1 })
+        );
+        assert_eq!(
+            sob(&p.pecas, m, 600.0, 309.0, c),
+            Some(IdDaPeca::Prateleira { no: 1 })
+        );
+        // A chapa mais perto ganha: (410, 309) está 1 mm fora da divisória e dentro da prateleira.
+        assert_eq!(
+            sob(&p.pecas, m, 410.0, 309.0, c),
+            Some(IdDaPeca::Prateleira { no: 1 })
+        );
+        // Fora das duas zonas: a prateleira vai até z 413,5 e a divisória até x 506,75.
+        assert_eq!(sob(&p.pecas, m, 600.0, 550.0, c), None);
+    }
+
+    #[test]
+    fn prateleira_com_divisoria_ao_lado_tem_a_zona_do_vao_em_z() {
+        // Embaixo: livre 300 → 300 − 300/4 = 225. Em cima: (700 − 318)/4 = 95,5 → 318 + 95,5 = 413,5.
+        let (_, p) = divisoria_e_prateleira_ao_lado();
+        let z = zona_de(&p, IdDaPeca::Prateleira { no: 1 });
+        assert!((z[2] - 225.0).abs() < 1e-6, "z0 {}", z[2]);
+        assert!((z[3] - 413.5).abs() < 1e-6, "z1 {}", z[3]);
+    }
+
+    #[test]
+    fn contorno_em_pe_nao_e_vizinho_de_prateleira() {
+        // Contorno em pé (x 391..409, z 0..300) encosta por baixo na prateleira, mas é mais alto que largo: não é
+        // vizinho de prateleira. Embaixo o espaço vai até o piso: livre 300 → 300 − 300/4 = 225. Em cima:
+        // (700 − 318)/4 = 95,5 → 318 + 95,5 = 413,5.
+        let m = Id::<Movel>::novo();
+        let p = dentro_dos_moveis(vec![PecasNaFace {
+            movel: movel(m, 0.0, 800.0, 0.0, 700.0),
+            pecas: vec![prateleira(1, (300.0, 318.0))],
+            outras: vec![ContornoDeDentro {
+                x0: 391.0,
+                x1: 409.0,
+                z0: 0.0,
+                z1: 300.0,
+            }],
+        }]);
+        let z = zona_de(&p, IdDaPeca::Prateleira { no: 1 });
+        assert!((z[2] - 225.0).abs() < 1e-6, "z0 {}", z[2]);
+        assert!((z[3] - 413.5).abs() < 1e-6, "z1 {}", z[3]);
+    }
+
+    #[test]
+    fn divisoria_com_divisoria_paralela_do_outro_lado_usa_um_quarto_do_vao() {
+        // Vizinha em x 600..618: a zona direita vai até 409 + (600 − 409)/4 = 456,75.
+        let m = Id::<Movel>::novo();
+        let p = dentro_dos_moveis(vec![PecasNaFace {
+            movel: movel(m, 0.0, 800.0, 0.0, 700.0),
+            pecas: vec![
+                divisoria((391.0, 409.0), (0.0, 700.0), 373.0),
+                peca(
+                    IdDaPeca::Divisoria { vao: 2 },
+                    (600.0, 618.0),
+                    (0.0, 700.0),
+                    191.0,
+                ),
+            ],
+            outras: vec![],
+        }]);
+        let z = zona_de(&p, IdDaPeca::Divisoria { vao: 1 });
+        assert!((z[1] - 456.75).abs() < 1e-6, "x1 {}", z[1]);
+    }
+
+    #[test]
+    fn contorno_em_pe_de_outras_e_vizinho_de_divisoria() {
+        // Contorno em pé (z 0..700, mais alto que largo) em x 600..618: a mesma conta de 456,75.
+        let m = Id::<Movel>::novo();
+        let p = dentro_dos_moveis(vec![PecasNaFace {
+            movel: movel(m, 0.0, 800.0, 0.0, 700.0),
+            pecas: vec![divisoria((391.0, 409.0), (0.0, 700.0), 373.0)],
+            outras: vec![ContornoDeDentro {
+                x0: 600.0,
+                x1: 618.0,
+                z0: 0.0,
+                z1: 700.0,
+            }],
+        }]);
+        let z = zona_de(&p, IdDaPeca::Divisoria { vao: 1 });
+        assert!((z[1] - 456.75).abs() < 1e-6, "x1 {}", z[1]);
+    }
+
+    #[test]
+    fn divisoria_que_nao_cabe_nao_e_vizinha() {
+        // Sem chapa (`cabe: false`) em x 409..427, ela não estreita a zona: segue 409 + 391/4 = 506,75.
+        let m = Id::<Movel>::novo();
+        // A chave é de outro vão (2): a helper `divisoria` põe vão 1, que é o da divisória testada.
+        let mut sem_chapa = peca(
+            IdDaPeca::Divisoria { vao: 2 },
+            (409.0, 427.0),
+            (0.0, 700.0),
+            0.0,
+        );
+        sem_chapa.cabe = false;
+        let p = dentro_dos_moveis(vec![PecasNaFace {
+            movel: movel(m, 0.0, 800.0, 0.0, 700.0),
+            pecas: vec![divisoria((391.0, 409.0), (0.0, 700.0), 373.0), sem_chapa],
+            outras: vec![],
+        }]);
+        let z = zona_de(&p, IdDaPeca::Divisoria { vao: 1 });
+        assert!((z[1] - 506.75).abs() < 1e-6, "x1 {}", z[1]);
+    }
+
+    #[test]
+    fn encosto_com_sobra_de_conta_nao_da_zona_negativa() {
+        // Vizinha paralela que termina em x 391,0000001: o espaço esquerdo é zero, não negativo.
+        let m = Id::<Movel>::novo();
+        let p = dentro_dos_moveis(vec![PecasNaFace {
+            movel: movel(m, 0.0, 800.0, 0.0, 700.0),
+            pecas: vec![
+                peca(
+                    IdDaPeca::Divisoria { vao: 2 },
+                    (373.0, 391.0000001),
+                    (0.0, 700.0),
+                    0.0,
+                ),
+                divisoria((391.0, 409.0), (0.0, 700.0), 373.0),
+            ],
+            outras: vec![],
+        }]);
+        let z = zona_de(&p, IdDaPeca::Divisoria { vao: 1 });
+        assert!((z[0] - 391.0).abs() < 1e-6, "x0 {}", z[0]);
+        assert!((z[1] - 506.75).abs() < 1e-6, "x1 {}", z[1]);
     }
 }

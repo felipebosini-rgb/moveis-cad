@@ -902,7 +902,8 @@ fn porta_com_operation_type_le_sentido_e_vao_com_dois_itens_vira_nativo() {
     assert_eq!(
         ab.sentido,
         Some(modelo::SentidoAbertura {
-            dobradica: modelo::LadoPorta::Esquerda,
+            // A porta abre para a referência: a esquerda do IFC é a direita de quem olha de lá.
+            dobradica: modelo::LadoPorta::Direita,
             abre_para_referencia: true,
         })
     );

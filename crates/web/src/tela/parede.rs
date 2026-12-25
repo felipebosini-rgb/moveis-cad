@@ -46,6 +46,7 @@ use crate::movel_tocado::{
     CampoDoMovel, CotaDoMovel, PainelDoMovel, PedidoDoMovel, cotas_do_movel,
     e_frase_dos_encostados, frase_do_apagado, frase_do_corrigido, frase_dos_encostados,
 };
+use crate::peca_tocada::{self as peca_tocada, CotaDaPeca, PainelDaPeca};
 use crate::ponto_da_parede::{
     AlvoDoToque, CONFIRME_A_DISTANCIA, Falta, NaVista, PainelDoPonto, PedidoDoPonto, alvo_do_toque,
     faltas, frase_do_vao, texto_das_faltas,
@@ -111,6 +112,11 @@ enum Resposta {
         movel: Id<Movel>,
         campo: Option<CampoDoMovel>,
     },
+    /// Um toque numa divisória ou prateleira, sem medida digitada e sem o painel dela aberto: abre o painel dela.
+    AbrirPeca {
+        movel: Id<Movel>,
+        peca: cm::IdDaPeca,
+    },
     /// Nada a fazer, e o painel aberto (do próprio móvel) fica como está.
     Fica,
 }
@@ -154,7 +160,7 @@ struct Dados {
     estimados: Estimados,
     desenho: DesenhoDaFace,
     /// As divisórias e prateleiras dos móveis da face (`pecas_dos_moveis`), desenhadas por cima do móvel.
-    pecas: Vec<cm::PecaDoMovel>,
+    pecas: vista::DentroDosMoveis,
     /// Os móveis da face (`moveis_da_face`); vazio se não se lê.
     moveis: Vec<cm::MovelDaFace>,
     titulo: String,
@@ -354,6 +360,38 @@ fn desenhar_cota_do_movel(cota: &CotaDoMovel, edicao: bool) -> AnyView {
         .then(|| format!("rotate({} {} {})", cota.angulo, cota.texto.x, cota.texto.y));
     view! {
         <g class=classe data-cota-do-movel=data>
+            <line class="cota-linha" x1=a.x y1=a.y x2=b.x y2=b.y />
+            <path class="cota-tracos" d=tracos />
+            <text
+                class="cota-valor"
+                transform=girada
+                x=cota.texto.x
+                y=cota.texto.y
+                text-anchor="middle"
+                dominant-baseline="central"
+            >
+                {cota.valor.clone()}
+            </text>
+        </g>
+    }
+    .into_any()
+}
+
+/// A cota da peça aberta (`peca_tocada::cota_da_peca`): a forma da cota do móvel, com `cota-edicao` se há número
+/// digitado.
+fn desenhar_cota_da_peca(cota: &CotaDaPeca, edicao: bool) -> AnyView {
+    let classe = if edicao { "cota cota-edicao" } else { "cota" };
+    let (a, b) = cota.linha;
+    let tracos: String = cota
+        .tracos
+        .iter()
+        .map(|(p, q)| format!("M{} {} L{} {}", p.x, p.y, q.x, q.y))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let girada = (cota.angulo != 0.0)
+        .then(|| format!("rotate({} {} {})", cota.angulo, cota.texto.x, cota.texto.y));
+    view! {
+        <g class=classe data-cota-da-peca="sim">
             <line class="cota-linha" x1=a.x y1=a.y x2=b.x y2=b.y />
             <path class="cota-tracos" d=tracos />
             <text
@@ -820,7 +858,7 @@ impl Vista {
     }
 
     /// Uma recusa do risco (`concluir_risco` e `por_peca_no_movel`). Com painel que mostra recado (porta, janela ou vão,
-    /// pé-direito, ponto, "Móvel novo"), a frase vai para o recado, e o miolo volta ao topo para ela estar à vista. Com
+    /// pé-direito, ponto, "Móvel novo", móvel, divisória ou prateleira), a frase vai para o recado, e o miolo volta ao topo para ela estar à vista. Com
     /// a grade de tipos ou a explicação, o painel fecha e a frase vai para a faixa do desenho. Sem painel, também.
     fn recusar_risco(self, frase: String, rolagem: &Cell<i32>) {
         let com_recado = self.painel.with_untracked(|p| {
@@ -833,6 +871,7 @@ impl Vista {
                         | PainelDaVista::Ponto(_)
                         | PainelDaVista::MovelNovo(_)
                         | PainelDaVista::Movel(_)
+                        | PainelDaVista::Peca(_)
                 ))
             )
         });
@@ -935,11 +974,26 @@ impl Vista {
             }
             return;
         }
+        // Com a pergunta de "Tirar" de uma peça na tela, só a confirmação, "Voltar" e Esc agem (como a do móvel).
+        if self.peca_perguntando() {
+            match acao {
+                AcaoDoPainel::ConfirmarApagar => self.tirar_peca_aberta(rolagem),
+                AcaoDoPainel::Voltar | AcaoDoPainel::Fechar => self.mudar_peca(|p| {
+                    p.perguntando = false;
+                    p.erro = None;
+                }),
+                _ => {}
+            }
+            return;
+        }
         match acao {
             AcaoDoPainel::Tecla(tecla) => self.tecla(tecla),
             AcaoDoPainel::Campo(i) => self.escolher(i),
             AcaoDoPainel::Aplicar => self.confirmar(rolagem),
             AcaoDoPainel::Fechar => self.fechar(),
+            AcaoDoPainel::VerMovel => self.ver_movel(rolagem),
+            AcaoDoPainel::VerPeca(peca) => self.ver_peca(peca, rolagem),
+            AcaoDoPainel::Apagar if self.peca_aberta().is_some() => self.pedir_tirar_peca(rolagem),
             AcaoDoPainel::Apagar => match self.movel_aberto_id() {
                 Some(_) => self.pedir_apagar_movel(rolagem),
                 None => self.apagar_ponto(rolagem),
@@ -950,10 +1004,185 @@ impl Vista {
         }
     }
 
+    /// A peça do painel aberto (o móvel dela e a peça), se o painel é de uma peça.
+    fn peca_aberta(self) -> Option<(Id<Movel>, cm::IdDaPeca)> {
+        self.painel.with_untracked(|p| match p {
+            Some((_, PainelDaVista::Peca(q))) => Some((q.movel, q.peca)),
+            _ => None,
+        })
+    }
+
+    /// Se o painel aberto é uma peça com a pergunta de "Tirar" na tela.
+    fn peca_perguntando(self) -> bool {
+        self.painel
+            .with_untracked(|p| matches!(p, Some((_, PainelDaVista::Peca(q))) if q.perguntando))
+    }
+
+    /// Muda o painel da peça aberto, se é uma peça (sem painel de peça, nada).
+    fn mudar_peca(self, f: impl FnOnce(&mut PainelDaPeca)) {
+        self.painel.update(|p| {
+            if let Some((_, PainelDaVista::Peca(q))) = p {
+                f(q);
+            }
+        });
+    }
+
+    /// Abre o painel de uma peça do móvel, sem medida digitada: do lado oposto ao centro da peça (ver `lado_do_painel`),
+    /// ou do lado do toque `toque`, ou do lado padrão.
+    fn abrir_peca(
+        self,
+        movel: Id<Movel>,
+        peca: cm::IdDaPeca,
+        toque: Option<Ponto>,
+        camera: Camera,
+        tela: Tela,
+        rolagem: &Cell<i32>,
+    ) {
+        let Some(face) = self.ler_face() else {
+            return;
+        };
+        let painel = abas::ler(self.ctx, self.id, |p, _| {
+            PainelDaPeca::novo(p, &face, movel, peca)
+        })
+        .flatten();
+        let Some(painel) = painel else {
+            return;
+        };
+        let aberto = PainelDaVista::Peca(Box::new(painel));
+        let posicao = self.lado_do_painel(&aberto, toque, camera, tela);
+        self.abrir_painel(aberto, posicao, rolagem);
+    }
+
+    /// "Medidas do móvel" da peça: com medida digitada recusa; senão, abre o painel do móvel dela.
+    fn ver_movel(self, rolagem: &Cell<i32>) {
+        let Some((movel, _)) = self.peca_aberta() else {
+            return;
+        };
+        if self.tem_medida_digitada() {
+            return self.recusar(MSG_CONFIRME_PRIMEIRO, rolagem);
+        }
+        let Some(face) = self.ler_face() else {
+            return;
+        };
+        let Some(estimados) = self
+            .dados
+            .with_untracked(|d| d.as_ref().map(|d| d.estimados))
+        else {
+            return;
+        };
+        let painel = abas::ler(self.ctx, self.id, |p, _| {
+            PainelDoMovel::novo(p, &face, estimados, movel, None)
+        })
+        .flatten();
+        let Some(painel) = painel else {
+            return;
+        };
+        let aberto = PainelDaVista::Movel(Box::new(painel));
+        let (camera, tela) = (self.camera.get_untracked(), self.tela.get_untracked());
+        let posicao = self.lado_do_painel(&aberto, None, camera, tela);
+        self.abrir_painel(aberto, posicao, rolagem);
+    }
+
+    /// "Ver" de uma peça que não cabe, no painel do móvel: com medida digitada recusa; senão, abre o painel dela.
+    fn ver_peca(self, peca: cm::IdDaPeca, rolagem: &Cell<i32>) {
+        let Some(movel) = self.movel_aberto_id() else {
+            return;
+        };
+        if self.tem_medida_digitada() {
+            return self.recusar(MSG_CONFIRME_PRIMEIRO, rolagem);
+        }
+        let (camera, tela) = (self.camera.get_untracked(), self.tela.get_untracked());
+        self.abrir_peca(movel, peca, None, camera, tela, rolagem);
+    }
+
+    /// "Tirar" da peça: sem nada junto, tira na hora; com algo junto, abre a pergunta (`perguntando`).
+    fn pedir_tirar_peca(self, rolagem: &Cell<i32>) {
+        let com_junto = self
+            .painel
+            .with_untracked(|p| matches!(p, Some((_, PainelDaVista::Peca(q))) if !q.leva.nada()));
+        if com_junto {
+            self.mudar_peca(|p| {
+                p.perguntando = true;
+                p.erro = None;
+            });
+            rolagem.set(0);
+        } else {
+            self.tirar_peca_aberta(rolagem);
+        }
+    }
+
+    /// Tira a peça aberta (`croqui_movel::tirar_peca` numa edição, com o que sai junto). Erro vai para o painel; certo
+    /// fecha e a faixa diz `frase_da_tirada`, com o desfazer.
+    fn tirar_peca_aberta(self, rolagem: &Cell<i32>) {
+        let Some((movel, peca)) = self.peca_aberta() else {
+            return;
+        };
+        let Some(face) = self.ler_face() else {
+            return self.fechar();
+        };
+        let tirada = abas::editar(self.ctx, self.id, |p, _| {
+            cm::tirar_peca(p, &face, movel, peca, &mut IdsAleatorios)
+        });
+        match tirada {
+            Err(motivo) => self.erro_no_painel(motivo, rolagem),
+            Ok(_) => {
+                self.fechar();
+                abas::avisar_folha(
+                    self.ctx,
+                    self.id,
+                    peca_tocada::frase_da_tirada(peca).to_owned(),
+                );
+            }
+        }
+    }
+
+    /// "Confirmar" da peça: sem mudar, fecha sem passo; senão corrige a medida numa edição. Erro fica no painel; certo
+    /// fecha e a faixa diz `frase_da_peca` da peça relida.
+    fn confirmar_peca(self, painel: &PainelDaPeca, rolagem: &Cell<i32>) {
+        let livre = match painel.pedido() {
+            Ok(None) => return self.fechar(),
+            Ok(Some(livre)) => livre,
+            Err(motivo) => return self.erro_no_painel(motivo, rolagem),
+        };
+        let Some(face) = self.ler_face() else {
+            return self.fechar();
+        };
+        let (movel, peca) = (painel.movel, painel.peca);
+        let corrigida = abas::editar(self.ctx, self.id, |p, _| {
+            cm::corrigir_peca(p, &face, movel, peca, livre, &mut IdsAleatorios)
+        });
+        match corrigida {
+            Err(motivo) => self.erro_no_painel(motivo, rolagem),
+            Ok(_) => {
+                self.fechar();
+                let depois = self
+                    .ler_face()
+                    .and_then(|depois| {
+                        abas::ler(self.ctx, self.id, |p, _| {
+                            cm::pecas_do_movel(p, &depois, movel)
+                        })
+                    })
+                    .and_then(Result::ok)
+                    .and_then(|pecas| pecas.into_iter().find(|q| q.peca == peca));
+                if let Some(q) = depois {
+                    abas::avisar_folha(self.ctx, self.id, movel::frase_da_peca(&q));
+                }
+            }
+        }
+    }
+
     /// Se o painel aberto é um móvel tocado com a pergunta de "Apagar" na tela.
     fn pergunta_de_apagar(self) -> bool {
         self.painel
             .with_untracked(|p| matches!(p, Some((_, PainelDaVista::Movel(m))) if m.apagando))
+    }
+
+    /// O móvel da peça do painel aberto, se a pergunta de "Tirar" dela está na tela.
+    fn pergunta_de_tirar(self) -> Option<Id<Movel>> {
+        self.painel.with_untracked(|p| match p {
+            Some((_, PainelDaVista::Peca(q))) if q.perguntando => Some(q.movel),
+            _ => None,
+        })
     }
 
     /// Muda o painel do móvel tocado aberto, se é ele (sem painel de móvel, nada).
@@ -965,13 +1194,13 @@ impl Vista {
         });
     }
 
-    /// "Apagar" do móvel tocado: o móvel simples some na hora (com medida digitada ou não); o que não é
-    /// simples abre a pergunta (`apagando`), com a rolagem no topo para ela estar à vista.
+    /// "Apagar" do móvel tocado: o móvel simples e sem bancada some na hora (com medida digitada ou não); o que não
+    /// é simples ou tem bancada abre a pergunta (`apagando`), com a rolagem no topo para ela estar à vista.
     fn pedir_apagar_movel(self, rolagem: &Cell<i32>) {
-        let simples = self.painel.with_untracked(
+        let sem_perguntar = self.painel.with_untracked(
             |p| matches!(p, Some((_, PainelDaVista::Movel(m))) if m.apaga_sem_perguntar()),
         );
-        if simples {
+        if sem_perguntar {
             self.apagar_movel_aberto(rolagem);
         } else {
             self.mudar_movel(|m| {
@@ -1012,6 +1241,7 @@ impl Vista {
             Some((_, PainelDaVista::PeDireito(pe))) => pe.tecla(tecla),
             Some((_, PainelDaVista::Ponto(q))) => q.tecla(tecla),
             Some((_, PainelDaVista::Movel(m))) => m.tecla(tecla),
+            Some((_, PainelDaVista::Peca(q))) => q.tecla(tecla),
             _ => {}
         });
     }
@@ -1035,6 +1265,7 @@ impl Vista {
             Some((_, PainelDaVista::Ponto(q))) => q.erro = Some(texto),
             Some((_, PainelDaVista::MovelNovo(m))) => m.erro = Some(texto),
             Some((_, PainelDaVista::Movel(m))) => m.erro = Some(texto),
+            Some((_, PainelDaVista::Peca(q))) => q.erro = Some(texto),
             _ => {}
         });
     }
@@ -1120,6 +1351,40 @@ impl Vista {
         rolagem.set(0);
     }
 
+    /// O centro do móvel na tela, para o painel sair do lado oposto a ele. `None` se o móvel não está na face.
+    fn centro_do_movel(self, id: Id<Movel>, camera: Camera, tela: Tela) -> Option<Ponto> {
+        self.dados.with_untracked(|d| {
+            let mv = d.as_ref()?.moveis.iter().find(|x| x.movel == id)?;
+            Some(camera.para_tela(
+                PontoPlanta::novo(mv.distancia + mv.largura / 2.0, mv.base + mv.altura / 2.0),
+                tela,
+            ))
+        })
+    }
+
+    /// O centro da peça na tela, para o painel da peça sair do lado oposto a ela. `None` se a peça não está desenhada
+    /// (peça que não cabe, aberta pelo "Ver").
+    fn centro_da_peca(
+        self,
+        movel: Id<Movel>,
+        peca: cm::IdDaPeca,
+        camera: Camera,
+        tela: Tela,
+    ) -> Option<Ponto> {
+        self.dados.with_untracked(|d| {
+            let n = d
+                .as_ref()?
+                .pecas
+                .pecas
+                .iter()
+                .find(|n| n.movel == movel && n.peca.peca == peca)?;
+            Some(camera.para_tela(
+                PontoPlanta::novo((n.peca.x0 + n.peca.x1) / 2.0, (n.peca.z0 + n.peca.z1) / 2.0),
+                tela,
+            ))
+        })
+    }
+
     /// De que lado o painel aparece. Numa porta, janela ou vão, sai do centro dela; num ponto, do x dele e da altura
     /// (ou do meio do pé-direito, sem altura), para o painel não cobrir o ponto; nos outros, vale o toque. Sem toque
     /// (o contador ou a primeira falta abriram a medida), o painel fica à direita.
@@ -1145,19 +1410,13 @@ impl Vista {
                     ))
                 })
                 .or(toque),
-            // O móvel tocado sai do lado oposto ao centro dele (como o "Móvel novo" e a prévia).
-            PainelDaVista::Movel(m) => self
-                .dados
-                .with_untracked(|d| {
-                    let mv = d.as_ref()?.moveis.iter().find(|x| x.movel == m.id)?;
-                    Some(camera.para_tela(
-                        PontoPlanta::novo(
-                            mv.distancia + mv.largura / 2.0,
-                            mv.base + mv.altura / 2.0,
-                        ),
-                        tela,
-                    ))
-                })
+            // O móvel tocado sai do lado oposto ao centro dele (como o "Móvel novo" e a prévia). A peça sai do lado
+            // oposto ao centro dela (a peça desenhada); se ela não está desenhada (não cabe, aberta pelo "Ver"), ao
+            // centro do móvel dela; sem nenhum, ao toque. O painel não cobre a peça.
+            PainelDaVista::Movel(m) => self.centro_do_movel(m.id, camera, tela).or(toque),
+            PainelDaVista::Peca(p) => self
+                .centro_da_peca(p.movel, p.peca, camera, tela)
+                .or_else(|| self.centro_do_movel(p.movel, camera, tela))
                 .or(toque),
             // O "Móvel novo" sai do lado oposto ao centro da prévia, para não cobrir o móvel que se vai criar.
             PainelDaVista::MovelNovo(m) => {
@@ -1385,6 +1644,7 @@ impl Vista {
             PainelDaVista::Ponto(ponto) => self.confirmar_ponto(&ponto, rolagem),
             PainelDaVista::MovelNovo(novo) => self.confirmar_movel(&novo, rolagem),
             PainelDaVista::Movel(m) => self.confirmar_movel_tocado(&m, rolagem),
+            PainelDaVista::Peca(p) => self.confirmar_peca(&p, rolagem),
             PainelDaVista::Tipos | PainelDaVista::Explicacao { .. } => {}
         }
     }
@@ -1499,12 +1759,25 @@ impl Vista {
                 .and_then(|id| d.moveis.iter().find(|m| m.movel == id))
                 .map(|m| cotas_do_movel(m, &d.face, d.estimados, camera, tela))
                 .unwrap_or_default();
+            // A cota da peça aberta (se há painel de peça): o centro do texto, para o toque disputar com as outras.
+            let cota_da_peca = self
+                .peca_aberta()
+                .and_then(|(movel, peca)| {
+                    d.pecas
+                        .pecas
+                        .iter()
+                        .find(|n| n.movel == movel && n.peca.peca == peca)
+                })
+                .and_then(|n| peca_tocada::cota_da_peca(&n.peca, camera, tela))
+                .map(|c| c.texto);
             let na = NaVista {
                 cotas: &d.cotas,
                 cotas_na_vista: &na_vista,
                 pontos: &pontos,
                 moveis: &d.moveis,
                 cotas_do_movel: &cotas_do,
+                pecas: &d.pecas.pecas,
+                cota_da_peca,
                 camera,
                 tela,
             };
@@ -1518,6 +1791,9 @@ impl Vista {
                     // Com o "Móvel novo" aberto, o corpo de um móvel não faz nada (um toque esbarrado não troca a prévia).
                     if campo.is_none() && self.movel_novo_aberto() {
                         Resposta::Fica
+                    } else if self.pergunta_de_tirar() == Some(movel) {
+                        // Com a pergunta de "Tirar" da peça dele na tela, o toque no móvel (corpo ou cota) não faz nada.
+                        Resposta::Fica
                     } else if self.movel_aberto_id() == Some(movel) {
                         // Com a pergunta de "Apagar" na tela, o painel do móvel está escondido: nada muda nele.
                         if self.pergunta_de_apagar() {
@@ -1529,6 +1805,24 @@ impl Vista {
                         Resposta::Ocupado
                     } else {
                         Resposta::AbrirMovel { movel, campo }
+                    }
+                }
+                // A cota da peça só existe com o painel dela aberto: nada muda.
+                AlvoDoToque::CotaDaPeca => Resposta::Fica,
+                // Com o "Móvel novo" aberto, ou na peça do painel aberto: nada. Com a pergunta de "Apagar" na tela e o
+                // painel do próprio móvel aberto (escondido por ela), também nada: a pergunta não some com um toque numa
+                // peça dele. Com medida digitada: recusa. Senão, abre o painel da peça, do lado oposto ao centro dela.
+                AlvoDoToque::Peca { movel, peca } => {
+                    if self.movel_novo_aberto()
+                        || self.peca_aberta() == Some((movel, peca))
+                        || (self.pergunta_de_apagar() && self.movel_aberto_id() == Some(movel))
+                        || self.pergunta_de_tirar() == Some(movel)
+                    {
+                        Resposta::Fica
+                    } else if digitado {
+                        Resposta::Ocupado
+                    } else {
+                        Resposta::AbrirPeca { movel, peca }
                     }
                 }
                 // Com medida digitada, nem um ponto gravado nem um novo troca o painel (a medida se perderia).
@@ -1580,6 +1874,9 @@ impl Vista {
             Resposta::Fica => {}
             Resposta::AbrirMovel { movel, campo } => {
                 self.abrir_movel(movel, campo, ponto, camera, tela, rolagem);
+            }
+            Resposta::AbrirPeca { movel, peca } => {
+                self.abrir_peca(movel, peca, Some(ponto), camera, tela, rolagem);
             }
             Resposta::Abrir(painel) => {
                 let posicao = self.lado_do_painel(&painel, Some(ponto), camera, tela);
@@ -2295,6 +2592,27 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                             })
                         }}
                     </g>
+                    <g class="contornos-de-dentro">
+                        {move || {
+                            let c = camera.get();
+                            let t = tela.get();
+                            dados.with(|d| {
+                                d.as_ref().map(|d| {
+                                    d.pecas
+                                        .outras
+                                        .iter()
+                                        .map(|k| {
+                                            let a = c.para_tela(PontoPlanta::novo(k.x0, k.z1), t);
+                                            let b = c.para_tela(PontoPlanta::novo(k.x1, k.z0), t);
+                                            let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                                            let (w, h) = ((a.x - b.x).abs(), (a.y - b.y).abs());
+                                            view! { <rect class="contorno-de-dentro" x=x y=y width=w height=h /> }
+                                        })
+                                        .collect_view()
+                                })
+                            })
+                        }}
+                    </g>
                     <g class="pecas-dos-moveis">
                         {move || {
                             let c = camera.get();
@@ -2302,8 +2620,10 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                             dados.with(|d| {
                                 d.as_ref().map(|d| {
                                     d.pecas
+                                        .pecas
                                         .iter()
-                                        .map(|peca| {
+                                        .map(|n| {
+                                            let peca = &n.peca;
                                             let a = c.para_tela(PontoPlanta::novo(peca.x0, peca.z1), t);
                                             let b = c.para_tela(PontoPlanta::novo(peca.x1, peca.z0), t);
                                             let (x, y) = (a.x.min(b.x), a.y.min(b.y));
@@ -2313,6 +2633,47 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                                         })
                                         .collect_view()
                                 })
+                            })
+                        }}
+                    </g>
+                    <g class="peca-tocada">
+                        {move || {
+                            let c = camera.get();
+                            let t = tela.get();
+                            let (movel, peca) = painel.with(|p| match p {
+                                Some((_, PainelDaVista::Peca(q))) => Some((q.movel, q.peca)),
+                                _ => None,
+                            })?;
+                            dados.with(|d| {
+                                let n = d
+                                    .as_ref()?
+                                    .pecas
+                                    .pecas
+                                    .iter()
+                                    .find(|n| n.movel == movel && n.peca.peca == peca)?;
+                                let a = c.para_tela(PontoPlanta::novo(n.peca.x0, n.peca.z1), t);
+                                let b = c.para_tela(PontoPlanta::novo(n.peca.x1, n.peca.z0), t);
+                                let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                                let (w, h) = ((a.x - b.x).abs().max(2.0), (a.y - b.y).abs().max(2.0));
+                                Some(view! { <rect class="item-selecionado" x=x y=y width=w height=h /> })
+                            })
+                        }}
+                        {move || {
+                            let c = camera.get();
+                            let t = tela.get();
+                            let (movel, peca, digitado) = painel.with(|p| match p {
+                                Some((_, PainelDaVista::Peca(q))) => Some((q.movel, q.peca, q.digitado)),
+                                _ => None,
+                            })?;
+                            dados.with(|d| {
+                                let n = d
+                                    .as_ref()?
+                                    .pecas
+                                    .pecas
+                                    .iter()
+                                    .find(|n| n.movel == movel && n.peca.peca == peca)?;
+                                let cota = peca_tocada::cota_da_peca(&n.peca, c, t)?;
+                                Some(desenhar_cota_da_peca(&cota, digitado))
                             })
                         }}
                     </g>

@@ -1,6 +1,7 @@
 //! Fixture do navegador (`crates/web/testes/dados/parede-do-windows.axarq`): a sala de `comum::cena(0.0)`, com um
 //! balcão em L na parede de baixo e, na de cima, um balcão simples de 800 com uma divisória que não cabe (o preparo
-//! de `pecas.rs`: a divisória fica com a esquerda fixa em 500, e depois o balcão encolhe para 500). Dado inventado.
+//! de `pecas.rs`: a divisória fica com a esquerda fixa em 500, e depois o balcão encolhe para 500) e, 400 mm depois
+//! dele, um balcão simples de 600 com bancada. Dado inventado.
 //!
 //! O teste `gerar_parede_do_windows_para_o_navegador` é `#[ignore]`: rodar à mão, quando o arquivo precisar mudar
 //! (`cargo test -p croqui_movel --test fixture_web -- --ignored`). O outro teste, sem `#[ignore]`, abre o arquivo que
@@ -19,7 +20,7 @@ use croqui_movel::{
     MudancaDoMovel, TipoDeMovel, corrigir_movel, criar_movel, moveis_da_face, pecas_da_face,
     por_peca,
 };
-use modelo::{Id, Movel, PontoPlanta, Projeto};
+use modelo::{BancadaVisual, Id, Material, Movel, PontoPlanta, Projeto, TipoMaterial};
 
 /// Pasta temporária do teste (o `Documento::novo` quer uma pasta de recuperação), apagada no fim.
 struct Pasta(PathBuf);
@@ -92,12 +93,66 @@ fn balcao_com_divisoria_que_nao_cabe(c: &mut Cena) -> Id<Movel> {
     m
 }
 
+/// O balcão simples de 600 da parede de cima, 400 mm depois do outro (que acaba em x 1000 da face), com bancada de
+/// um material visual inventado (`TipoMaterial::Outro`) no próprio projeto.
+fn balcao_com_bancada(c: &mut Cena) -> Id<Movel> {
+    let f = face_de(c, c.cima, 2000.0, 3075.0);
+    let (criado, _) = criar_movel(
+        &mut c.projeto,
+        &f,
+        TipoDeMovel::Base,
+        &ret(1400.0, 2000.0, 40.0, 870.0),
+        &mut IdsAleatorios,
+    )
+    .expect("o balcão com bancada é criado");
+    let m = criado.movel;
+    c.projeto
+        .transacao("bancada no balcão de cima", |tx| {
+            let material = tx.inserir(Material {
+                nome: "Quartzo inventado".into(),
+                codigo: "QTZ-TESTE".into(),
+                revisao: 1,
+                codigos_externos: Default::default(),
+                tipo: TipoMaterial::Outro,
+                cor: Some([240, 240, 240]),
+                textura: None,
+                aparencia: None,
+            });
+            tx.alterar(m, |mv: &mut Movel| {
+                mv.bancada = Some(BancadaVisual::com_material(material));
+            })?;
+            Ok(())
+        })
+        .expect("a bancada entra no balcão");
+    // Uma prateleira regulável no vão do balcão (como `editar` em `pecas.rs`, pela mesma função pública do editor).
+    let raiz = c
+        .projeto
+        .obter(m)
+        .and_then(|mv| mv.receita.clone())
+        .expect("o balcão com bancada tem receita")
+        .trechos[0]
+        .interior
+        .no;
+    let mut s = editor::Sessao::com_projeto(c.projeto.clone());
+    s.editar_movel(
+        m,
+        editor::EdicaoDoMovel::Prateleiras {
+            no: raiz,
+            quantidade: 1,
+        },
+    )
+    .expect("o Windows põe a prateleira regulável");
+    c.projeto = s.projeto().clone();
+    m
+}
+
 #[test]
 #[ignore = "gera ../web/testes/dados/parede-do-windows.axarq (rodar à mão quando o arquivo precisar mudar)"]
 fn gerar_parede_do_windows_para_o_navegador() {
     let mut c = cena(0.0);
     balcao_em_l(&mut c);
     balcao_com_divisoria_que_nao_cabe(&mut c);
+    balcao_com_bancada(&mut c);
 
     let caminho =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../web/testes/dados/parede-do-windows.axarq");
@@ -140,17 +195,45 @@ fn arquivo_do_repositorio_abre_com_o_movel_em_l_e_a_divisoria_fora_do_balcao() {
         "na parede de baixo há um móvel que não é simples: {de_baixo:?}"
     );
 
-    // Parede de cima: um móvel simples, com uma divisória cuja esquerda passa do móvel.
+    // Parede de cima: dois móveis simples, um com a divisória cuja esquerda passa do móvel e outro com bancada.
+    assert_eq!(
+        projeto.moveis().iter().count(),
+        3,
+        "o arquivo tem três móveis: o em L e os dois de cima"
+    );
     let cima = parede_em_y(&projeto, 3075.0);
     let f_cima = face_da_parede(&projeto, cima, 2000.0, 3075.0);
     let de_cima = pecas_da_face(&projeto, &f_cima).expect("peças da face de cima");
     let simples: Vec<_> = de_cima.iter().filter(|p| p.movel.muda_de_medida).collect();
     assert_eq!(
         simples.len(),
-        1,
-        "na parede de cima há um móvel simples: {de_cima:?}"
+        2,
+        "na parede de cima há dois móveis simples: {de_cima:?}"
     );
-    let balcao = simples[0];
+    let novo = simples
+        .iter()
+        .find(|p| {
+            projeto
+                .obter(p.movel.movel)
+                .is_some_and(|m| m.bancada.is_some())
+        })
+        .expect("um móvel simples de cima tem bancada");
+    assert!(
+        (novo.movel.distancia - 1400.0).abs() < 1e-3,
+        "o balcão com bancada está a 1400 da face: {novo:?}"
+    );
+    let balcao = simples
+        .iter()
+        .find(|p| p.movel.movel != novo.movel.movel)
+        .expect("o outro balcão de cima");
+    // B (o com bancada) tem 1 contorno em `outras` (a prateleira regulável), mais largo que alto, e continua simples.
+    assert!(novo.movel.muda_de_medida, "B continua simples: {novo:?}");
+    assert_eq!(novo.outras.len(), 1, "B tem 1 contorno em outras: {novo:?}");
+    let contorno = &novo.outras[0];
+    assert!(
+        contorno.x1 - contorno.x0 > contorno.z1 - contorno.z0,
+        "o contorno de B é mais largo que alto: {contorno:?}"
+    );
     let fora = balcao.pecas.iter().any(|peca| {
         let (ini, fim) = (
             balcao.movel.distancia,

@@ -753,7 +753,7 @@ impl Contexto<'_> {
                             "IR006",
                             Some(&guid_do_objeto),
                             Some(&nome_do_objeto),
-                            "sentido de abertura não lido: a convenção de lado do IFC não foi confirmada",
+                            "sentido de abertura não lido: o arquivo não diz a operação de giro simples, ou a posição da folha falta ou não está no plano da parede",
                         );
                     }
                     self.contar(tipo, Desfecho::Nativo);
@@ -1054,7 +1054,7 @@ impl Contexto<'_> {
             _ => None,
         };
         let e = self.decodificar(preenchedor)?;
-        let mut dobradica = e
+        let mut operacao = e
             .get(11)
             .and_then(|v| v.as_enum())
             .and_then(lado_da_operacao)
@@ -1063,31 +1063,46 @@ impl Contexto<'_> {
                     .and_then(|v| v.as_enum())
                     .and_then(lado_da_operacao)
             });
-        if dobradica.is_none()
+        if operacao.is_none()
             && let Some(tipo_id) = self.relacoes.tipo_do_elemento.get(&preenchedor).copied()
             && let Some(et) = self.decodificar(tipo_id)
         {
             let tipo_nome = self.tipo_de(tipo_id).unwrap_or_default();
             let idx = if tipo_nome.ends_with("STYLE") { 8 } else { 10 };
-            dobradica = et
+            operacao = et
                 .get(idx)
                 .and_then(|v| v.as_enum())
                 .and_then(lado_da_operacao);
         }
-        let dobradica = dobradica?;
-        let abre_para_referencia = if let Some(pl) = e.get_ref(5)
-            && let Ok(m) = self.placement_do_mundo(pl)
-        {
-            let y_mundo = m.girar([0.0, 1.0, 0.0]);
-            let nl = [-parede.u[1], parede.u[0]];
-            let nl_ref = if parede.lado == LadoReferencia::Direito {
-                [-nl[0], -nl[1]]
-            } else {
-                nl
-            };
-            y_mundo[0] * nl_ref[0] + y_mundo[1] * nl_ref[1] >= 0.0
+        let operacao = operacao?;
+        // Sem o placement da porta, ou com ele torto, não há como saber para que lado ela abre.
+        let m = self.placement_do_mundo(e.get_ref(5)?).ok()?;
+        // O IFC põe a dobradiça no X local negativo da porta em SINGLE_SWING_LEFT, e no positivo em
+        // SINGLE_SWING_RIGHT. Se o X da porta aponta contra o início→fim da parede (`s < 0`), o negativo
+        // cai no fim do vão. Por isso a conta é `(operação == LEFT) == (s < 0)`.
+        let x = m.girar([1.0, 0.0, 0.0]);
+        let y = m.girar([0.0, 1.0, 0.0]);
+        let s = x[0] * parede.u[0] + x[1] * parede.u[1];
+        let nl = [-parede.u[1], parede.u[0]];
+        let nl_ref = if parede.lado == LadoReferencia::Direito {
+            [-nl[0], -nl[1]]
         } else {
-            true
+            nl
+        };
+        let r = y[0] * nl_ref[0] + y[1] * nl_ref[1];
+        // Porta fora do plano da parede (girada, por exemplo): o X ou o Y não se alinham com ela.
+        if s.abs() < 0.5 || r.abs() < 0.5 {
+            return None;
+        }
+        let abre_para_referencia = r > 0.0;
+        let dobradica_no_fim = (operacao == LadoPorta::Esquerda) == (s < 0.0);
+        // O desenho do `cad2d` põe a dobradiça no fim quando `(dobradica == Esquerda) == ref_pos`, com
+        // `ref_pos` verdadeiro fora do lado Direito. Aqui a conta é a inversa, para a mesma ponta.
+        let ref_pos = parede.lado != LadoReferencia::Direito;
+        let dobradica = if dobradica_no_fim == ref_pos {
+            LadoPorta::Esquerda
+        } else {
+            LadoPorta::Direita
         };
         Some(SentidoAbertura {
             dobradica,

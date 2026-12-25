@@ -12,8 +12,9 @@ use comum::{
 };
 use croqui::elevacao::{Canto, face, face_no_toque};
 use croqui_movel::{
-    IdDaPeca, MudancaDoMovel, PecaDoMovel, PecaPosta, TipoDeMovel, corrigir_movel, corrigir_peca,
-    criar_movel, moveis_da_face, pecas_da_face, pecas_do_movel, por_peca, tirar_peca,
+    ContornoDeDentro, IdDaPeca, MudancaDoMovel, PecaDoMovel, PecaPosta, PecasNaFace, TipoDeMovel,
+    corrigir_movel, corrigir_peca, criar_movel, moveis_da_face, pecas_da_face, pecas_do_movel,
+    por_peca, tirar_peca,
 };
 use editor::{EdicaoDoMovel, PontoDePartida, Sessao};
 use modelo::{
@@ -72,7 +73,7 @@ fn risco_em_pe_vira_divisoria_com_a_medida_e_o_vao_certos() {
     assert!(perto(d.x0, 798.0) && perto(d.x1, 816.0));
     assert!(perto(d.z0, 1018.0) && perto(d.z1, 1682.0));
     assert!(perto(d.livre, 280.0));
-    assert_eq!(d.leva_junto, 0);
+    assert_eq!(d.leva.prateleiras + d.leva.divisorias, 0);
 }
 
 #[test]
@@ -553,7 +554,7 @@ fn duas_pecas_cada_uma_so_no_seu_vao() {
     assert!(matches!(lista[0].peca, IdDaPeca::Prateleira { .. }));
     assert!(perto(lista[1].x0, 798.0) && perto(lista[1].x1, 816.0));
     assert!(matches!(lista[1].peca, IdDaPeca::Divisoria { .. }));
-    assert_eq!(lista[1].leva_junto, 2);
+    assert_eq!(lista[1].leva.prateleiras + lista[1].leva.divisorias, 2);
     assert!(perto(lista[2].x0, 816.0) && perto(lista[2].x1, 1282.0));
     assert!(perto(lista[2].livre, 370.0));
     assert!(matches!(lista[2].peca, IdDaPeca::Prateleira { .. }));
@@ -571,7 +572,7 @@ fn segunda_divisoria_dentro_da_parte_da_direita_funciona() {
     assert!(perto(lista[0].x0, 798.0) && perto(lista[0].livre, 280.0));
     assert!(perto(lista[1].x0, 1096.0) && perto(lista[1].livre, 280.0));
     // A primeira leva a divisão de dentro (partes − 1 = 1).
-    assert_eq!(lista[0].leva_junto, 1);
+    assert_eq!(lista[0].leva.prateleiras + lista[0].leva.divisorias, 1);
 }
 
 #[test]
@@ -990,7 +991,7 @@ fn tirar_a_divisoria_leva_junto_as_prateleiras_como_o_windows() {
     risco(&mut c, &[[900.0, 1400.0], [1200.0, 1400.0]]);
     let lista = pecas(&c, m);
     assert_eq!(lista[1].peca, d);
-    assert_eq!(lista[1].leva_junto, 2);
+    assert_eq!(lista[1].leva.prateleiras + lista[1].leva.divisorias, 2);
     tirar(&mut c, m, d).expect("a divisória é tirada com o que há dentro");
     assert!(pecas(&c, m).is_empty());
     assert!(raiz_livre_e_vazia(&receita_de(&c.projeto, m)));
@@ -1166,7 +1167,7 @@ fn divisoria_com_porta_em_cada_parte_faz_sair_uma_frente() {
     let partes = partes_da_divisoria(&c, m, d);
     porta_no_vao(&mut c, m, partes[0], LadoPorta::Esquerda);
     porta_no_vao(&mut c, m, partes[1], LadoPorta::Direita);
-    assert_eq!(pecas(&c, m)[0].frentes_que_saem, 1);
+    assert_eq!(pecas(&c, m)[0].leva.portas, 1);
     tirar(&mut c, m, d).expect("o Windows junta o vão");
     let r = receita_de(&c.projeto, m);
     assert_eq!(r.trechos[0].frentes.len(), 1);
@@ -1181,10 +1182,10 @@ fn divisoria_com_porta_so_de_um_lado_ou_sem_porta_nao_faz_sair_frente() {
     let IdDaPeca::Divisoria { vao: raiz } = d else {
         panic!("a peça é divisória")
     };
-    assert_eq!(pecas(&c, m)[0].frentes_que_saem, 0, "sem porta");
+    assert_eq!(pecas(&c, m)[0].leva.portas, 0, "sem porta");
     let partes = partes_da_divisoria(&c, m, d);
     porta_no_vao(&mut c, m, partes[0], LadoPorta::Esquerda);
-    assert_eq!(pecas(&c, m)[0].frentes_que_saem, 0, "porta só de um lado");
+    assert_eq!(pecas(&c, m)[0].leva.portas, 0, "porta só de um lado");
     tirar(&mut c, m, d).expect("o Windows junta o vão");
     let r = receita_de(&c.projeto, m);
     assert_eq!(r.trechos[0].frentes.len(), 1);
@@ -1359,7 +1360,7 @@ fn risco_em_pe_em_vao_com_regulaveis_e_igual_ao_windows() {
     assert!(receita_de(&c.projeto, m) == receita_de(windows.projeto(), m));
     let lista = pecas(&c, m);
     assert_eq!(lista.len(), 1);
-    assert_eq!(lista[0].leva_junto, 2);
+    assert_eq!(lista[0].leva.prateleiras + lista[0].leva.divisorias, 2);
 }
 
 #[test]
@@ -1432,4 +1433,273 @@ fn risco_dentro_do_nicho_vai_para_o_nicho_e_nao_para_o_l_que_o_envolve() {
     assert_eq!(posta.movel, nicho, "a peça devia ir para o nicho");
     assert!(matches!(posta.peca, IdDaPeca::Divisoria { .. }));
     assert_eq!(pecas(&c, nicho).len(), 1);
+}
+
+/// A peça de frente: as peças e os contornos de dentro do móvel na face de frente da parede de baixo.
+fn na_face_de(c: &Cena, movel: Id<Movel>) -> PecasNaFace {
+    let f = face_de(c, c.baixo, 2000.0, -75.0);
+    pecas_da_face(&c.projeto, &f)
+        .expect("as peças da face")
+        .into_iter()
+        .find(|p| p.movel.movel == movel)
+        .expect("o móvel está nesta face")
+}
+
+/// Se o contorno cai no retângulo do móvel (folga de 0,5 mm).
+fn dentro_do_movel(p: &PecasNaFace, k: &ContornoDeDentro) -> bool {
+    let m = &p.movel;
+    k.x0 >= m.distancia - 0.5
+        && k.x1 <= m.distancia + m.largura + 0.5
+        && k.z0 >= m.base - 0.5
+        && k.z1 <= m.base + m.altura + 0.5
+}
+
+/// Põe uma frente de tipo `tipo` no vão `cobre` do móvel.
+fn frente(c: &mut Cena, movel: Id<Movel>, cobre: u32, tipo: TipoFrente) {
+    editar(
+        c,
+        movel,
+        EdicaoDoMovel::AdicionarFrente {
+            cobre: vec![cobre],
+            tipo,
+            dobradica: None,
+            puxador: None,
+        },
+    );
+}
+
+#[test]
+fn nicho_com_duas_regulaveis_so_as_leva_em_outras() {
+    let mut c = cena(0.0);
+    let m = nicho(&mut c);
+    let raiz = no_raiz(&c.projeto, m);
+    editar(
+        &mut c,
+        m,
+        EdicaoDoMovel::Prateleiras {
+            no: raiz,
+            quantidade: 2,
+        },
+    );
+    let p = na_face_de(&c, m);
+    assert!(p.pecas.is_empty());
+    assert_eq!(p.outras.len(), 2, "as duas reguláveis");
+    assert!(p.outras.iter().all(|k| dentro_do_movel(&p, k)));
+}
+
+/// Um balcão de fábrica: a receita do editor (`PontoDePartida::Balcao`, como em `corrigir.rs`) no móvel
+/// `TipoDeMovel::Base` da medida de `na_face.rs`, na parede de baixo. Nasce com 1 regulável.
+fn balcao_de_fabrica(c: &mut Cena) -> Id<Movel> {
+    let mut s = Sessao::com_projeto(c.projeto.clone());
+    let do_editor = s
+        .inserir_movel_de_partida(&pedido_de_partida(PontoDePartida::Balcao), &catalogo())
+        .expect("o editor insere o balcão");
+    let receita = s
+        .projeto()
+        .obter(do_editor)
+        .and_then(|m| m.receita.clone())
+        .expect("o balcão do editor tem receita");
+    c.projeto = s.projeto().clone();
+    let f = face_de(c, c.baixo, 2000.0, -75.0);
+    let (criado, _) = criar_movel(
+        &mut c.projeto,
+        &f,
+        TipoDeMovel::Base,
+        &ret(500.0, 1300.0, 40.0, 870.0),
+        &mut IdsAleatorios,
+    )
+    .expect("o balcão é criado");
+    let id = criado.movel;
+    c.projeto
+        .transacao("receita do balcão de fábrica", |tx| {
+            tx.alterar(id, |m: &mut Movel| m.receita = Some(receita))?;
+            Ok(())
+        })
+        .expect("troca de receita");
+    recalcular_movel(&mut c.projeto, id, &mut IdsAleatorios).expect("recalcula as chapas");
+    id
+}
+
+/// O balcão de fábrica nasce com 1 regulável: sem peça listada, ela é um contorno de `outras`, mais largo que alto e
+/// dentro do móvel.
+#[test]
+fn balcao_de_fabrica_com_uma_regulavel_so_a_leva_em_outras() {
+    let mut c = cena(0.0);
+    let m = balcao_de_fabrica(&mut c);
+    let p = na_face_de(&c, m);
+    assert!(p.pecas.is_empty());
+    assert_eq!(p.outras.len(), 1, "a regulável: {:?}", p.outras);
+    let k = p.outras[0];
+    assert!(k.x1 - k.x0 > k.z1 - k.z0, "mais largo que alto: {k:?}");
+    assert!(dentro_do_movel(&p, &k), "dentro do móvel: {k:?}");
+}
+
+/// A divisão horizontal de um nicho (no da raiz) é um só contorno de `outras`, mais largo que alto, com a espessura da
+/// chapa (18 mm) e a altura no meio do vão: o vão vai de z 1018 a 1682 (ver o comentário do topo), meio em 1350.
+#[test]
+fn divisao_horizontal_vai_para_outras_como_um_contorno_no_meio_do_vao() {
+    let mut c = cena(0.0);
+    let m = nicho(&mut c);
+    let raiz = no_raiz(&c.projeto, m);
+    dividir_na_horizontal(&mut c, m, raiz);
+    let p = na_face_de(&c, m);
+    assert!(p.pecas.is_empty());
+    assert_eq!(p.outras.len(), 1, "{:?}", p.outras);
+    let k = p.outras[0];
+    assert!(k.x1 - k.x0 > k.z1 - k.z0, "mais largo que alto: {k:?}");
+    assert!(
+        (k.z1 - k.z0 - 18.0).abs() <= 0.5,
+        "espessura {}",
+        k.z1 - k.z0
+    );
+    let meio = (k.z0 + k.z1) / 2.0;
+    assert!((meio - 1350.0).abs() <= 0.5, "meio do vão {meio}");
+}
+
+#[test]
+fn divisoria_posta_esta_em_pecas_com_cabe_e_fora_de_outras() {
+    let mut c = cena(0.0);
+    let m = nicho(&mut c);
+    risco(&mut c, &[[900.0, 1100.0], [900.0, 1500.0]]);
+    let p = na_face_de(&c, m);
+    assert_eq!(p.pecas.len(), 1);
+    assert!(p.pecas[0].cabe);
+    assert!(p.pecas[0].leva.nada(), "divisória vazia não leva nada");
+    assert!(p.outras.is_empty());
+}
+
+#[test]
+fn vao_em_tres_partes_e_divisao_horizontal_vao_para_outras() {
+    let mut c = cena(0.0);
+    let m = nicho(&mut c);
+    let raiz = no_raiz(&c.projeto, m);
+    editar(
+        &mut c,
+        m,
+        EdicaoDoMovel::DividirVao {
+            no: raiz,
+            sentido: modelo::Sentido::Vertical,
+            partes: 3,
+        },
+    );
+    let p = na_face_de(&c, m);
+    assert!(p.pecas.is_empty(), "três partes não têm divisória listada");
+    assert_eq!(p.outras.len(), 2, "as duas divisórias de dentro");
+    assert!(p.outras.iter().all(|k| dentro_do_movel(&p, k)));
+
+    let mut c = cena(0.0);
+    let m = nicho(&mut c);
+    let raiz = no_raiz(&c.projeto, m);
+    dividir_na_horizontal(&mut c, m, raiz);
+    let p = na_face_de(&c, m);
+    assert!(
+        !p.outras.is_empty(),
+        "a divisória horizontal vai para outras"
+    );
+    assert!(p.outras.iter().all(|k| dentro_do_movel(&p, k)));
+}
+
+#[test]
+fn balcao_em_l_sem_pecas_listadas_tem_contornos_dentro_do_retangulo() {
+    let mut c = cena(0.0);
+    let m = balcao_em_l(&mut c);
+    let p = na_face_de(&c, m);
+    assert!(p.pecas.is_empty());
+    assert!(!p.outras.is_empty());
+    // Hoje saem 4 contornos, e cada um é a chapa de uma divisória ou prateleira do L, conferida chapa por chapa:
+    // 3 `PrateleiraRegulavel` (884, 558 e 962 mm de comprimento) e 1 `Divisoria` (684 mm, de z 118 a 802).
+    assert_eq!(p.outras.len(), 4, "{:?}", p.outras);
+    assert!(p.outras.iter().all(|k| dentro_do_movel(&p, k)));
+}
+
+#[test]
+fn divisoria_que_nao_cabe_fica_sem_cabe_e_fora_de_outras() {
+    let mut c = cena(0.0);
+    let (m, _d) = nicho_com_divisoria_que_nao_cabe(&mut c);
+    let p = na_face_de(&c, m);
+    assert_eq!(p.pecas.len(), 1);
+    assert!(!p.pecas[0].cabe);
+    assert!(p.outras.is_empty());
+}
+
+#[test]
+fn prateleira_fixa_mais_alta_que_o_vao_nao_cabe() {
+    let mut c = cena(0.0);
+    let m = nicho(&mut c);
+    let p_posta = risco(&mut c, &[[600.0, 1300.0], [1000.0, 1310.0]]).peca;
+    assert!(matches!(p_posta, IdDaPeca::Prateleira { .. }));
+    let f = face_de(&c, c.baixo, 2000.0, -75.0);
+    corrigir_movel(
+        &mut c.projeto,
+        &f,
+        m,
+        &MudancaDoMovel {
+            distancia: None,
+            largura: None,
+            altura: Some(250.0),
+            base: None,
+            profundidade: None,
+        },
+        Canto::Esquerdo,
+        &mut IdsAleatorios,
+    )
+    .expect("a caixa fica mais baixa");
+    let lista = pecas(&c, m);
+    assert_eq!(lista.len(), 1);
+    assert!(!lista[0].cabe);
+}
+
+#[test]
+fn leva_junto_soma_prateleiras_e_divisorias_de_dentro() {
+    let mut c = cena(0.0);
+    let m = nicho(&mut c);
+    let IdDaPeca::Divisoria { vao: raiz } = risco(&mut c, &[[900.0, 1100.0], [900.0, 1500.0]]).peca
+    else {
+        panic!("a peça é divisória")
+    };
+    let partes = partes_do_vao(&receita_de(&c.projeto, m), raiz);
+    let esq = partes[0].0;
+    editar(
+        &mut c,
+        m,
+        EdicaoDoMovel::Prateleiras {
+            no: esq,
+            quantidade: 3,
+        },
+    );
+    risco(&mut c, &[[950.0, 1300.0], [1250.0, 1310.0]]);
+    risco(&mut c, &[[950.0, 1500.0], [1250.0, 1510.0]]);
+    risco(&mut c, &[[1100.0, 1100.0], [1100.0, 1200.0]]);
+    let leva = pecas(&c, m)
+        .into_iter()
+        .find(|p| p.peca == IdDaPeca::Divisoria { vao: raiz })
+        .expect("a divisória")
+        .leva;
+    assert_eq!(leva.prateleiras, 5, "3 reguláveis e 2 fixas");
+    assert_eq!(leva.divisorias, 1, "a divisória de dentro da direita");
+    assert!(!leva.nada());
+}
+
+#[test]
+fn leva_junto_conta_pares_de_portas_e_frente_fixa_e_nao_conta_aberto() {
+    let mut c = cena(0.0);
+    let m = nicho(&mut c);
+    let IdDaPeca::Divisoria { vao: raiz } = risco(&mut c, &[[900.0, 1100.0], [900.0, 1500.0]]).peca
+    else {
+        panic!("a peça é divisória")
+    };
+    let partes = partes_do_vao(&receita_de(&c.projeto, m), raiz);
+    let (esq, dir) = (partes[0].0, partes[1].0);
+    porta_no_vao(&mut c, m, esq, LadoPorta::Esquerda);
+    frente(&mut c, m, dir, TipoFrente::ParDePortas);
+    frente(&mut c, m, dir, TipoFrente::Fixa);
+    frente(&mut c, m, dir, TipoFrente::Aberto);
+    let leva = pecas(&c, m)
+        .into_iter()
+        .find(|p| p.peca == IdDaPeca::Divisoria { vao: raiz })
+        .expect("a divisória")
+        .leva;
+    assert_eq!(leva.portas, 2, "o par que sai; a porta da esquerda fica");
+    assert_eq!(leva.frentes_fixas, 1);
+    assert_eq!(leva.prateleiras + leva.divisorias, 0);
 }

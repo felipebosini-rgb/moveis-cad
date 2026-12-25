@@ -6,9 +6,10 @@
 
 use cad2d::vistas::{Olhar, ParametrosVista, Vista, camadas, gerar_elevacao};
 use croqui::elevacao::{
-    AlvoDaFace, Face, MudancaDaAbertura, ParedeDaFace, PeDireitoFeito, apagar_ponto,
-    definir_abertura, definir_altura_do_ponto, definir_pe_direito, face, face_no_toque,
-    inserir_ponto, mover_ponto, outro_lado,
+    AlturaDoPonto, AlvoDaFace, Canto, Face, MudancaDaAbertura, MudancaDoPonto, ParedeDaFace,
+    PeDireitoFeito, alterar_ponto, apagar_ponto, definir_abertura, definir_altura_do_ponto,
+    definir_pe_direito, face, face_no_toque, inserir_ponto, inserir_ponto_com, mover_ponto,
+    outro_lado,
 };
 use modelo::{
     Abertura, Ambiente, ApoioDoPonto, Comodo, ETIQUETA_A_DEFINIR_ALTURA,
@@ -3031,6 +3032,53 @@ fn mover_ponto_entre_paredes_em_linha() {
 }
 
 #[test]
+fn alterar_pelo_direito_leva_o_ponto_para_a_parede_da_linha() {
+    // Duas paredes em linha: o ponto da P1 vai para a P0 medido do canto direito. A 4000 do esquerdo está na P0
+    // (a 1850 do direito de uma face de 5850); a altura não muda.
+    let mut p = paredes_em_linha(LadoReferencia::Centro, LadoReferencia::Centro);
+    let (p0, p1) = (p.paredes[3], p.paredes[4]);
+    let baixo = alvo_no(&p, (5000.0, 50.0));
+    let (id, _) = inserir_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &baixo,
+        TipoDePonto::Interruptor,
+        1000.0,
+        Some(1100.0),
+    )
+    .expect("o ponto cabe na P1");
+    let fa = face(&p.projeto, p.nivel, &baixo).expect("a face");
+    let (parede_1, _, _) = apoio_de_parede(&ponto(&p.projeto, id));
+    assert_eq!(parede_1, p1, "começa na P1");
+
+    let antes = p.projeto.clone();
+    let mudanca = mudanca_do_ponto(
+        Some(fa.largura - 4000.0),
+        Canto::Direito,
+        AlturaDoPonto::Manter,
+    );
+    let registro =
+        alterar_ponto(&mut p.projeto, p.nivel, &baixo, id, &mudanca).expect("cabe na P0");
+    let depois = p.projeto.clone();
+    let (parede_0, _, _) = apoio_de_parede(&ponto(&p.projeto, id));
+    assert_eq!(
+        parede_0, p0,
+        "a 4000 do esquerdo, medida do direito, cai na P0"
+    );
+    confere(
+        distancia_do_ponto(&p.projeto, p.nivel, &baixo, id).expect("a face mostra o ponto"),
+        4000.0,
+        "a face lê 4000 do canto esquerdo",
+    );
+    assert_eq!(
+        ponto(&p.projeto, id).altura,
+        Some(1100.0),
+        "a altura não muda ao trocar de parede"
+    );
+    um_passo(&mut p.projeto, registro, &antes, &depois);
+}
+
+#[test]
 fn altura_do_ponto_e_marca() {
     let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
     let alvo = alvo_no(&p, COZ);
@@ -3208,6 +3256,511 @@ fn recusas_do_ponto() {
         "apagar Id que não existe"
     );
     assert!(p.projeto == antes, "recusas: projeto idêntico");
+}
+
+/// Mudança de um ponto: a distância (`None` se não muda), do `canto`, e a altura pedida.
+fn mudanca_do_ponto(distancia: Option<f64>, canto: Canto, altura: AlturaDoPonto) -> MudancaDoPonto {
+    MudancaDoPonto {
+        distancia,
+        canto,
+        altura,
+    }
+}
+
+#[test]
+fn ponto_pelo_canto_direito_conta_da_borda() {
+    // Face de 4000 mm: a 700 do direito é a 3300 do esquerdo; a 0 do direito, a 4000; a 4000 do
+    // direito, a 0. A face lê sempre a distância do canto esquerdo.
+    for (de_direita, lida) in [(700.0, 3300.0), (0.0, 4000.0), (4000.0, 0.0)] {
+        let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+        let alvo = alvo_no(&p, COZ);
+        let (id, _) = inserir_ponto_com(
+            &mut p.projeto,
+            p.nivel,
+            &alvo,
+            TipoDePonto::TomadaBaixa,
+            de_direita,
+            Canto::Direito,
+            None,
+        )
+        .expect("o ponto cabe na face");
+        confere(
+            distancia_do_ponto(&p.projeto, p.nivel, &alvo, id).expect("a face mostra o ponto"),
+            lida,
+            &format!("{de_direita} mm do direito"),
+        );
+    }
+}
+
+#[test]
+fn ponto_pelo_direito_nao_aparece_do_outro_lado() {
+    // Sala com divisória: o ponto medido do direito da cozinha não aparece na face do corredor.
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let coz = alvo_no(&p, COZ);
+    let corr = alvo_no(&p, CORR);
+    let (id, _) = inserir_ponto_com(
+        &mut p.projeto,
+        p.nivel,
+        &coz,
+        TipoDePonto::TomadaBaixa,
+        700.0,
+        Canto::Direito,
+        None,
+    )
+    .expect("o ponto cabe na cozinha");
+    confere(
+        distancia_do_ponto(&p.projeto, p.nivel, &coz, id).expect("a face da cozinha mostra"),
+        3300.0,
+        "cozinha: 700 do direito",
+    );
+    assert_eq!(
+        distancia_do_ponto(&p.projeto, p.nivel, &corr, id),
+        None,
+        "o corredor não mostra o ponto"
+    );
+}
+
+#[test]
+fn ponto_pelo_direito_em_paredes_em_linha() {
+    // Duas paredes em linha na face de baixo, com as pontas na ordem do ajudante e com as pontas
+    // trocadas. A 700 do direito, o ponto cai na parede cujo trecho contém o x; na emenda exata,
+    // cai em uma delas e a distância lida é a pedida.
+    let c = LadoReferencia::Centro;
+    let invertida = planta(
+        &[
+            (pt(0.0, 0.0), pt(0.0, 3000.0), c, 150.0),
+            (pt(0.0, 3000.0), pt(6000.0, 3000.0), c, 150.0),
+            (pt(6000.0, 3000.0), pt(6000.0, 0.0), c, 150.0),
+            (pt(2500.0, 0.0), pt(0.0, 0.0), c, 150.0),
+            (pt(6000.0, 0.0), pt(2500.0, 0.0), c, 150.0),
+        ],
+        4,
+        2700.0,
+        0.0,
+    );
+    for mut p in [paredes_em_linha(c, c), invertida] {
+        let baixo = alvo_no(&p, (5000.0, 50.0));
+        let fa = face(&p.projeto, p.nivel, &baixo).expect("a face");
+        assert_eq!(fa.paredes.len(), 2, "as duas paredes estão na mesma face");
+        let (esq, dir) = (fa.paredes[0], fa.paredes[1]);
+        let emenda = esq.x1;
+        confere(dir.x0, emenda, "as duas paredes se encontram na emenda");
+
+        let x = fa.largura - 700.0;
+        let dona = fa
+            .paredes
+            .iter()
+            .find(|w| x >= w.x0 && x <= w.x1)
+            .expect("uma parede cobre o x")
+            .parede;
+        let (id, _) = inserir_ponto_com(
+            &mut p.projeto,
+            p.nivel,
+            &baixo,
+            TipoDePonto::Interruptor,
+            700.0,
+            Canto::Direito,
+            None,
+        )
+        .expect("o ponto cabe");
+        let (parede, _, _) = apoio_de_parede(&ponto(&p.projeto, id));
+        assert_eq!(parede, dona, "cai na parede do trecho que contém o x");
+        confere(
+            distancia_do_ponto(&p.projeto, p.nivel, &baixo, id).expect("a face mostra o ponto"),
+            x,
+            "lida do esquerdo: largura menos 700",
+        );
+
+        let (id, _) = inserir_ponto_com(
+            &mut p.projeto,
+            p.nivel,
+            &baixo,
+            TipoDePonto::Interruptor,
+            fa.largura - emenda,
+            Canto::Direito,
+            None,
+        )
+        .expect("o ponto cabe na emenda");
+        let (parede, _, _) = apoio_de_parede(&ponto(&p.projeto, id));
+        assert!(
+            parede == esq.parede || parede == dir.parede,
+            "na emenda, cai em uma das duas paredes"
+        );
+        confere(
+            distancia_do_ponto(&p.projeto, p.nivel, &baixo, id).expect("a face mostra o ponto"),
+            emenda,
+            "na emenda, a distância lida é a pedida",
+        );
+    }
+}
+
+#[test]
+fn ponto_pelo_direito_fora_da_face_recusa() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let id = ponto_a_300(&mut p, &alvo);
+    let antes = p.projeto.clone();
+    let faixa = "A distância precisa estar entre 0 e 4000 mm.";
+
+    for distancia in [4001.0, -1.0] {
+        assert_eq!(
+            inserir_ponto_com(
+                &mut p.projeto,
+                p.nivel,
+                &alvo,
+                TipoDePonto::TomadaBaixa,
+                distancia,
+                Canto::Direito,
+                None,
+            )
+            .map(|_| ()),
+            Err(faixa.to_owned()),
+            "inserir, {distancia} do direito"
+        );
+        assert_eq!(
+            alterar_ponto(
+                &mut p.projeto,
+                p.nivel,
+                &alvo,
+                id,
+                &mudanca_do_ponto(Some(distancia), Canto::Direito, AlturaDoPonto::Manter),
+            )
+            .map(|_| ()),
+            Err(faixa.to_owned()),
+            "alterar, {distancia} do direito"
+        );
+    }
+    assert!(p.projeto == antes, "distância recusada: projeto idêntico");
+}
+
+#[test]
+fn alterar_distancia_e_altura_num_passo() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let id = ponto_a_300(&mut p, &alvo);
+    let antes = p.projeto.clone();
+
+    let mudanca = mudanca_do_ponto(
+        Some(1000.0),
+        Canto::Esquerdo,
+        AlturaDoPonto::Definir(1200.0),
+    );
+    let registro =
+        alterar_ponto(&mut p.projeto, p.nivel, &alvo, id, &mudanca).expect("os dois valores valem");
+    let depois = p.projeto.clone();
+    confere(
+        distancia_do_ponto(&p.projeto, p.nivel, &alvo, id).expect("a face mostra o ponto"),
+        1000.0,
+        "a face lê 1000",
+    );
+    assert_eq!(
+        ponto(&p.projeto, id).altura,
+        Some(1200.0),
+        "a altura é 1200"
+    );
+    um_passo(&mut p.projeto, registro, &antes, &depois);
+}
+
+#[test]
+fn alterar_so_uma_parte_deixa_a_outra() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let (com_altura, _) = inserir_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        TipoDePonto::TomadaBaixa,
+        300.0,
+        Some(1100.0),
+    )
+    .expect("o ponto cabe");
+    let sem_altura = ponto_a_300(&mut p, &alvo);
+
+    // Só a altura: a posição gravada fica bit a bit igual.
+    let (parede, posicao, lado) = apoio_de_parede(&ponto(&p.projeto, com_altura));
+    alterar_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        com_altura,
+        &mudanca_do_ponto(None, Canto::Esquerdo, AlturaDoPonto::Definir(1500.0)),
+    )
+    .expect("muda só a altura");
+    let (parede_depois, posicao_depois, lado_depois) =
+        apoio_de_parede(&ponto(&p.projeto, com_altura));
+    assert_eq!(parede_depois, parede, "só a altura: a parede fica");
+    assert_eq!(
+        posicao_depois.to_bits(),
+        posicao.to_bits(),
+        "só a altura: a posição fica bit a bit igual"
+    );
+    assert_eq!(lado_depois, lado, "só a altura: o lado fica");
+    assert_eq!(ponto(&p.projeto, com_altura).altura, Some(1500.0));
+
+    // Só a distância: a altura fica, e um ponto sem altura continua sem.
+    alterar_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        sem_altura,
+        &mudanca_do_ponto(Some(1000.0), Canto::Esquerdo, AlturaDoPonto::Manter),
+    )
+    .expect("muda só a distância");
+    assert_eq!(
+        ponto(&p.projeto, sem_altura).altura,
+        None,
+        "None continua None"
+    );
+    alterar_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        com_altura,
+        &mudanca_do_ponto(Some(1000.0), Canto::Esquerdo, AlturaDoPonto::Manter),
+    )
+    .expect("muda só a distância");
+    assert_eq!(
+        ponto(&p.projeto, com_altura).altura,
+        Some(1500.0),
+        "só a distância: a altura fica"
+    );
+    confere(
+        distancia_do_ponto(&p.projeto, p.nivel, &alvo, com_altura).expect("a face mostra"),
+        1000.0,
+        "só a distância: a face lê 1000",
+    );
+}
+
+#[test]
+fn definir_a_altura_nos_limites() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let id = ponto_a_300(&mut p, &alvo);
+    let faixa = "A altura precisa estar entre 0 e 2700 mm.";
+
+    for h in [0.0, 2700.0] {
+        alterar_ponto(
+            &mut p.projeto,
+            p.nivel,
+            &alvo,
+            id,
+            &mudanca_do_ponto(None, Canto::Esquerdo, AlturaDoPonto::Definir(h)),
+        )
+        .unwrap_or_else(|e| panic!("{h} mm vale: {e}"));
+        assert_eq!(ponto(&p.projeto, id).altura, Some(h), "{h} mm gravado");
+    }
+    let antes = p.projeto.clone();
+    for h in [2701.0, -1.0, f64::NAN] {
+        assert_eq!(
+            alterar_ponto(
+                &mut p.projeto,
+                p.nivel,
+                &alvo,
+                id,
+                &mudanca_do_ponto(None, Canto::Esquerdo, AlturaDoPonto::Definir(h)),
+            )
+            .map(|_| ()),
+            Err(faixa.to_owned()),
+            "{h} mm recusa"
+        );
+    }
+    assert!(p.projeto == antes, "altura recusada: projeto idêntico");
+}
+
+#[test]
+fn a_definir_volta_a_altura_para_none() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let (com_altura, _) = inserir_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        TipoDePonto::TomadaBaixa,
+        300.0,
+        Some(1100.0),
+    )
+    .expect("o ponto cabe");
+    let sem_altura = ponto_a_300(&mut p, &alvo);
+    let a_definir = mudanca_do_ponto(None, Canto::Esquerdo, AlturaDoPonto::ADefinir);
+
+    assert_eq!(
+        alterar_ponto(&mut p.projeto, p.nivel, &alvo, sem_altura, &a_definir).map(|_| ()),
+        Err("Essa medida já é essa.".to_owned()),
+        "ponto que já é None"
+    );
+    alterar_ponto(&mut p.projeto, p.nivel, &alvo, com_altura, &a_definir)
+        .expect("a altura volta a ser a definir");
+    assert_eq!(ponto(&p.projeto, com_altura).altura, None, "vira None");
+    assert_eq!(
+        alterar_ponto(&mut p.projeto, p.nivel, &alvo, com_altura, &a_definir).map(|_| ()),
+        Err("Essa medida já é essa.".to_owned()),
+        "repetir é recusado"
+    );
+}
+
+#[test]
+fn definir_com_a_mesma_altura_tira_a_marca() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let marca = p
+        .projeto
+        .transacao("marca", |tx| {
+            Ok(tx.inserir(Etiqueta {
+                nome: ETIQUETA_A_DEFINIR_ALTURA.into(),
+                cor: [0, 0, 0],
+                visivel: true,
+            }))
+        })
+        .expect("marca")
+        .0;
+    let (id, _) = inserir_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        TipoDePonto::TomadaBaixa,
+        300.0,
+        Some(1100.0),
+    )
+    .expect("o ponto cabe");
+    p.projeto
+        .transacao("marca no ponto", |tx| {
+            tx.alterar(id, |q| q.etiquetas = vec![marca])
+        })
+        .expect("marca no ponto");
+
+    // Manter não mexe na marca: a distância muda e a marca fica.
+    alterar_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        id,
+        &mudanca_do_ponto(Some(1000.0), Canto::Esquerdo, AlturaDoPonto::Manter),
+    )
+    .expect("muda a distância");
+    assert!(
+        ponto(&p.projeto, id).etiquetas.contains(&marca),
+        "manter: a marca fica"
+    );
+
+    // Definir o mesmo valor, com a marca, é mudança válida: tira a marca.
+    alterar_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        id,
+        &mudanca_do_ponto(None, Canto::Esquerdo, AlturaDoPonto::Definir(1100.0)),
+    )
+    .expect("mesma altura, com marca, vale");
+    assert!(
+        ponto(&p.projeto, id).etiquetas.is_empty(),
+        "definir tira a marca"
+    );
+    assert_eq!(ponto(&p.projeto, id).altura, Some(1100.0));
+}
+
+#[test]
+fn medida_que_ja_e_a_gravada_recusa() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let corredor = alvo_no(&p, CORR);
+    let id = ponto_a_300(&mut p, &alvo);
+    let antes = p.projeto.clone();
+
+    assert_eq!(
+        alterar_ponto(
+            &mut p.projeto,
+            p.nivel,
+            &alvo,
+            id,
+            &MudancaDoPonto::default()
+        )
+        .map(|_| ()),
+        Err("Digite uma medida.".to_owned()),
+        "nada pedido"
+    );
+    assert_eq!(
+        alterar_ponto(
+            &mut p.projeto,
+            p.nivel,
+            &alvo,
+            id,
+            &mudanca_do_ponto(Some(300.0), Canto::Esquerdo, AlturaDoPonto::Manter),
+        )
+        .map(|_| ()),
+        Err("Essa medida já é essa.".to_owned()),
+        "a mesma distância do esquerdo"
+    );
+    assert_eq!(
+        alterar_ponto(
+            &mut p.projeto,
+            p.nivel,
+            &alvo,
+            id,
+            &mudanca_do_ponto(Some(3700.0), Canto::Direito, AlturaDoPonto::Manter),
+        )
+        .map(|_| ()),
+        Err("Essa medida já é essa.".to_owned()),
+        "3700 do direito dá os mesmos 300 do esquerdo"
+    );
+    assert_eq!(
+        alterar_ponto(
+            &mut p.projeto,
+            p.nivel,
+            &corredor,
+            id,
+            &mudanca_do_ponto(Some(300.0), Canto::Esquerdo, AlturaDoPonto::Manter),
+        )
+        .map(|_| ()),
+        Err("Esse ponto não está nesta parede.".to_owned()),
+        "pela face de outro lado"
+    );
+    assert_eq!(
+        alterar_ponto(
+            &mut p.projeto,
+            p.nivel,
+            &alvo,
+            Id::novo(),
+            &mudanca_do_ponto(Some(300.0), Canto::Esquerdo, AlturaDoPonto::Manter),
+        )
+        .map(|_| ()),
+        Err("O ponto não existe mais.".to_owned()),
+        "Id que não existe"
+    );
+    assert!(p.projeto == antes, "recusas: projeto idêntico");
+}
+
+#[test]
+fn tipos_que_nao_ficam_na_parede_recusam_pelo_direito() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let antes = p.projeto.clone();
+    assert_eq!(
+        inserir_ponto_com(
+            &mut p.projeto,
+            p.nivel,
+            &alvo,
+            TipoDePonto::Ralo,
+            300.0,
+            Canto::Direito,
+            None,
+        )
+        .map(|_| ()),
+        Err("Ralo não fica na parede.".to_owned())
+    );
+    assert_eq!(
+        inserir_ponto_com(
+            &mut p.projeto,
+            p.nivel,
+            &alvo,
+            TipoDePonto::LuzDeTeto,
+            300.0,
+            Canto::Direito,
+            None,
+        )
+        .map(|_| ()),
+        Err("Ponto de luz no teto não fica na parede.".to_owned())
+    );
+    assert!(p.projeto == antes, "tipo recusado: projeto idêntico");
 }
 
 #[test]

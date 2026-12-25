@@ -3,7 +3,8 @@
 //! guarda o estado e executa as ações (`Acao`); aqui só se desenha e se devolve o que a pessoa tocou.
 //!
 //! Cada painel tem um miolo, que rola, e um rodapé com as ações, que fica sempre à vista. O lado em que ele
-//! aparece sobre a folha vem de `ct::posicao_do_painel` (decidido quando o painel abre).
+//! aparece sobre a folha vem de `ct::posicao_do_painel` (decidido quando o painel abre). No P3, a grade de tipos
+//! da vista da parede (`Acao::MarcarTipo`) também passa por aqui, mas os painéis de ponto são de `parede`.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,7 +14,7 @@ use croqui::itens::Item;
 use croqui::medidas::{Cota, Previa, Situacao, Trava};
 use leptos::html;
 use leptos::prelude::*;
-use modelo::{Abertura, Id, Nivel, Parede, TipoAbertura};
+use modelo::{Abertura, Id, Nivel, Parede, TipoAbertura, TipoDePonto};
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
@@ -135,6 +136,8 @@ pub(super) enum Acao {
     EraParede,
     /// Abre ou fecha "Como desenhar" (o botão "?" da barra).
     AbrirAjuda,
+    /// Um tipo escolhido na grade "Marcar ponto" da vista da parede: arma o tipo e fecha a grade (P3).
+    MarcarTipo(TipoDePonto),
 }
 
 /// Uma ação sem argumento de dados, como o painel a passa à folha.

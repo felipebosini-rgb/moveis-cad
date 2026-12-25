@@ -554,6 +554,9 @@
         .escolhas { display: flex; flex-wrap: wrap; gap: 8px; }
         .escolha { min-width: 44px; min-height: 44px; padding: 0 10px; border: 2px solid var(--azul); border-radius: 8px; background: #fff; color: var(--azul); font-size: 17px; }
         .escolha[aria-pressed="true"] { background: var(--azul); color: var(--creme); }
+        .grade-de-tipos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+        .grade-de-tipos .escolha { font-size: 15px; padding: 0 6px; line-height: 1.15; }
+        .painel-rotulo + .grade-de-tipos { margin-top: -4px; }
         .rodape {
             position: fixed;
             left: 0;

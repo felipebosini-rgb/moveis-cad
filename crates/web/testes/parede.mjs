@@ -38,8 +38,13 @@
 //  30. a porta (ou a janela) nasce "A DEFINIR": a frase na planta, a marca que só sai na vista com todas as medidas tocadas;
 //  30b. o painel da porta na planta cabe em tela baixa (1180 x 746 e 820 x 1180): "Abrir para o outro lado" inteiro
 //      no miolo, sem rolagem, folha de 500 px ou mais, teclas de 44 px ou mais;
-//  31. nenhum erro no console (por último).
-// Capturas nos blocos 1, 2, 7, 8, 13, 14, 16, 18, 20, 21, 23, 30 e 30b (AXIORDOS_CAPTURAS). O bloco 7 tem porta a 97 mm do canto e janela.
+//  31 a 39 (P3): marcar e confirmar a distância, corrigir o canto e a altura, apagar, o outro lado, o contador, o ponto
+//      dentro da porta, a tela baixa, a medida digitada que não se perde (38a a 38e) e o recado dentro do painel
+//      (39a a 39d: a frase de "Salvar" na metade direita, a tecla que a tira, o foco por cota com medida digitada, e o
+//      painel que não cobre o ponto baixo em retrato);
+//  por último: nenhum erro no console.
+// Capturas nos blocos 1, 2, 7, 8, 13, 14, 16, 18, 20, 21, 23, 30, 30b, 37 (ponto-grade-*, ponto-novo-*) e 39
+// (ponto-recado-*) (AXIORDOS_CAPTURAS). O bloco 7 tem porta a 97 mm do canto e janela.
 //
 // Uso (depois de `trunk build --release` em crates/web):
 //   NODE_PATH=/opt/node-tools/node_modules node crates/web/testes/parede.mjs
@@ -1768,6 +1773,832 @@ await bloco('30b painel da porta cabe em tela baixa', async (contexto, erros) =>
     await pagina.keyboard.press('Escape');
     confere(await painelSumiu(pagina), `${rotulo}: Esc fecha o painel`);
   }
+});
+
+// ---- Blocos 31 a 39 (P3): marcar, confirmar a distância, corrigir, apagar, o outro lado, o contador, a porta, a
+// tela baixa, a medida digitada e o recado dentro do painel. Os ajudantes ficam aqui, antes do primeiro bloco que os
+// usa. ----
+
+const MSG_MARCAR = 'Toque na parede, no lugar do ponto.';
+const MSG_APAGADO = 'Ponto apagado. Use Desfazer para voltar.';
+const CONFIRME_A_DISTANCIA = 'Digite a distância, ou toque nela para confirmar.';
+const MSG_CONFIRME_PRIMEIRO = 'Confirme ou cancele a medida primeiro.';
+const MSG_SALVAR_ANTES = 'Confirme ou cancele a medida antes de salvar.';
+
+// Um toque na vista no ponto (x, z) em mm: x a partir do canto esquerdo visto de dentro, z do piso. `tipo` é o do dedo
+// ('touch') ou o da caneta ('pen').
+async function tocarNaVista(pagina, x, z, tipo = 'touch') {
+  const [px, py] = await naVista(pagina, x, z);
+  await tocarPx(pagina, px, py, tipo);
+}
+
+// O botão do tipo armado, pelo texto "{nome} ×" (o nome acessível é o aria-label "Parar de marcar: {nome}").
+const botaoArmado = (pagina, nome) =>
+  pagina.locator('section.vista-parede button[aria-pressed="true"]').filter({ hasText: `${nome} ×` });
+
+// O recado que a vista põe dentro do painel aberto (o `p.painel-aviso`), ou '' sem painel ou sem recado. Não é a faixa.
+async function recadoDoPainel(pagina) {
+  const aviso = painelDaVista(pagina).locator('p.painel-aviso');
+  return (await aviso.count()) === 0 ? '' : aviso.first().innerText();
+}
+
+// O botão "Salvar" ou "Salvar alterações" da barra da vista, pelo nome exato.
+const botaoSalvarDaVista = (pagina, nome) =>
+  pagina.locator('section.vista-parede').getByRole('button', { name: nome, exact: true });
+
+// A distância gravada de um ponto, medida a partir do `inicio` da parede, para a distância `daEsquerda` medida do canto
+// esquerdo visto de dentro (a parede `comprimento` mm). A sala de baixo fica ao norte da parede (y maior): visto de
+// dentro, o `inicio` é o canto esquerdo quando está a leste (x maior); senão, é o direito.
+function posicaoNoInicio(parede, daEsquerda, comprimento) {
+  return parede.inicio.x > parede.fim.x ? daEsquerda : comprimento - daEsquerda;
+}
+
+// O ponto (x, z) da vista em px da tela, como o `naVista`, mas somando a borda do `svg` (a prévia cai exatamente aqui).
+async function naVistaExata(pagina, x, z) {
+  return pagina.evaluate(
+    ([px, pz]) => {
+      const svg = document.querySelector('svg.vista-da-parede');
+      const r = svg.getBoundingClientRect();
+      const [a, , , , e, f] = svg
+        .querySelector('g.camera')
+        .getAttribute('transform')
+        .replace(/matrix\(|\)/g, '')
+        .trim()
+        .split(/\s+/)
+        .map(Number);
+      return [r.left + svg.clientLeft + e + a * px, r.top + svg.clientTop + f - a * pz];
+    },
+    [x, z],
+  );
+}
+
+// A largura da parede da vista, como a cota de baixo a mostra.
+async function larguraDaVista(pagina) {
+  return (await cotasDaVista(pagina)).find((c) => c.qual === 'largura')?.valor ?? NaN;
+}
+
+// Arma um tipo pela grade: "Marcar ponto", o tipo (a grade fecha) e confere o botão "{nome} ×".
+async function armarTipo(pagina, nome) {
+  await botaoDaVista(pagina, 'Marcar ponto').click();
+  await pagina.waitForSelector('section.painel-croqui .grade-de-tipos', { timeout: 5_000 });
+  await painelDaVista(pagina).getByRole('button', { name: nome, exact: true }).click();
+  await painelSumiu(pagina);
+  confere(
+    (await botaoArmado(pagina, nome).count()) === 1,
+    `armar "${nome}": o botão mostra "${nome} ×"`,
+  );
+}
+
+// Os pontos do projeto exportado (a coleção `pontos`, um por id).
+async function pontosDoProjeto(pagina) {
+  return Object.values((await exportarProjeto(pagina)).pontos ?? {});
+}
+
+// O texto do contador da vista ("Faltam N medidas nesta parede"), ou '' quando ele não está na tela.
+async function contadorDaVista(pagina) {
+  const contador = pagina.locator('section.vista-parede .contador-medidas');
+  return (await contador.count()) === 0 ? '' : contador.innerText();
+}
+
+// Sala de 4 x 3 m sem divisória e a vista da parede de baixo aberta por dentro; com `travada`, a largura confirmada.
+async function abrirSalaDeBaixo(pagina, { travada = false } = {}) {
+  await salaComDivisoria(pagina, { divisoria: false });
+  if (travada) await travarLargura(pagina);
+  await abrirVistaEm(pagina, ...POR_DENTRO_DA_PAREDE_DE_BAIXO);
+  await pagina.waitForTimeout(300);
+}
+
+// O painel da vista cabe na tela: o miolo sem rolagem, nenhum botão com menos de 44 px e o rodapé dentro da folha.
+async function conferirCabeNaTela(pagina, rotulo) {
+  const medidas = await painelDaVista(pagina).evaluate((painel) => {
+    const miolo = painel.querySelector('.painel-miolo');
+    const rodape = painel.querySelector('.painel-rodape');
+    const folha = document.querySelector('.folha-caixa')?.getBoundingClientRect();
+    const alturas = [...painel.querySelectorAll('button')].map((b) => b.getBoundingClientRect().height);
+    const r = rodape?.getBoundingClientRect();
+    return {
+      sh: miolo?.scrollHeight ?? -1,
+      ch: miolo?.clientHeight ?? -1,
+      menorBotao: alturas.length ? Math.min(...alturas) : 0,
+      rodapeNaFolha: Boolean(r && folha && r.top >= folha.top - 1 && r.bottom <= folha.bottom + 1),
+    };
+  });
+  confere(medidas.sh <= medidas.ch + 1, `${rotulo}: o miolo não rola (scrollHeight ${medidas.sh}, clientHeight ${medidas.ch})`);
+  confere(medidas.menorBotao >= 44, `${rotulo}: nenhum botão com menos de 44 px (menor ${medidas.menorBotao.toFixed(1)} px)`);
+  confere(medidas.rodapeNaFolha, `${rotulo}: o rodapé está dentro da folha`);
+}
+
+await bloco('31 marcar uma tomada', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Marcar tomada');
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  await botaoDaVista(pagina, 'Marcar ponto').click();
+  await esperarPainel(pagina);
+  const grupos = await painelDaVista(pagina).locator('.painel-rotulo').allInnerTexts();
+  const escolhas = await painelDaVista(pagina).locator('.grade-de-tipos .escolha').count();
+  confere(
+    ['Elétrica', 'Água e gás', 'Outros'].every((g) => grupos.includes(g)) && escolhas === 15,
+    `31. "Marcar ponto" abre a grade com 3 grupos e 15 tipos (${JSON.stringify(grupos)}; ${escolhas} tipos)`,
+  );
+  await painelDaVista(pagina).getByRole('button', { name: 'Tomada baixa', exact: true }).click();
+  confere(await painelSumiu(pagina), '31. escolher o tipo fecha a grade');
+  confere(
+    (await botaoArmado(pagina, 'Tomada baixa').count()) === 1,
+    '31. o botão mostra "Tomada baixa ×"',
+  );
+  confere((await avisoDaVista(pagina) ?? '').includes(MSG_MARCAR), '31. a faixa pede o toque na parede');
+
+  // Caneta em x = 1234 mm: o painel abre com a distância arredondada a 10 mm, em cinza, e o canto direito pela largura.
+  await tocarNaVista(pagina, 1234, 500, 'pen');
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Tomada baixa', `31. o painel é "Tomada baixa" (${await tituloDoPainel(pagina)})`);
+  const cinzaEsquerdo = (await campoDoPainel(pagina, 'Do canto esquerdo').locator('strong').getAttribute('class')) ?? '';
+  confere(
+    cinzaEsquerdo.includes('painel-cinza') && (await valorDoCampo(pagina, 'Do canto esquerdo')) === '1230',
+    `31. o canto esquerdo é 1230 em cinza (${await valorDoCampo(pagina, 'Do canto esquerdo')})`,
+  );
+  const largura = await larguraDaVista(pagina);
+  confere(
+    Math.abs(Number(await valorDoCampo(pagina, 'Do canto direito')) - (largura - 1230)) <= 1,
+    `31. o canto direito é a largura (${largura}) menos 1230 (${await valorDoCampo(pagina, 'Do canto direito')})`,
+  );
+  const [xPrevia] = await naVistaExata(pagina, 1230, 500);
+  const previa = await pagina.locator('svg.vista-da-parede line.previa-do-ponto').boundingBox();
+  confere(
+    previa !== null && Math.abs(previa.x + previa.width / 2 - xPrevia) <= 1,
+    `31. a prévia está em 1230 mm (${previa ? previa.x + previa.width / 2 : 'sem prévia'} px e ${xPrevia} px)`,
+  );
+  // "Confirmar" sem tocar na distância: o painel fica, com o aviso, e nada é gravado.
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+  confere((await painelDaVista(pagina).count()) === 1, '31. "Confirmar" sem a distância mantém o painel');
+  confere((await textoDoPainel(pagina)).includes(CONFIRME_A_DISTANCIA), '31. o painel pede a distância');
+  confere((await pagina.locator('svg.vista-da-parede g.ponto-da-parede').count()) === 0, '31. sem a distância, nenhum ponto desenhado na parede');
+  // Tocar no campo do canto esquerdo e "Confirmar": grava, sem altura, com "TB altura?", e o tipo continua armado.
+  await campoDoPainel(pagina, 'Do canto esquerdo').click();
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '31. "Confirmar" com a distância tocada fecha o painel');
+  confere(
+    (await pagina.locator('svg.vista-da-parede text').filter({ hasText: 'TB altura?' }).count()) === 1,
+    '31. a vista mostra "TB altura?"',
+  );
+  confere(
+    (await botaoArmado(pagina, 'Tomada baixa').count()) === 1,
+    '31. o tipo continua armado',
+  );
+  // O projeto só depois: a exportação troca de aba e desarma.
+  const pontos = await pontosDoProjeto(pagina);
+  confere(
+    pontos.length === 1 && pontos[0].tipo === 'tomada_baixa' && pontos[0].altura == null,
+    `31. um ponto de tomada baixa, sem altura (${JSON.stringify(pontos)})`,
+  );
+  // "Desfazer" uma vez: o ponto some.
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere((await pontosDoProjeto(pagina)).length === 0, '31. "Desfazer" tira o ponto');
+});
+
+await bloco('32 canto direito, altura e correção', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Altura e correção');
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  await armarTipo(pagina, 'Tomada baixa');
+  await tocarNaVista(pagina, 1234, 500);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Do canto direito').click();
+  await digitarNoTeclado(pagina, '700');
+  const largura = await larguraDaVista(pagina);
+  const [xDireito] = await naVistaExata(pagina, largura - 700, 500);
+  const previa = await pagina.locator('svg.vista-da-parede line.previa-do-ponto').boundingBox();
+  confere(
+    previa !== null && Math.abs(previa.x + previa.width / 2 - xDireito) <= 1,
+    `32. a prévia anda com o canto direito antes de confirmar (${largura - 700} mm)`,
+  );
+  await campoDoPainel(pagina, 'Altura do piso').click();
+  await digitarNoTeclado(pagina, '300');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '32. "Confirmar" fecha o painel');
+  confere(
+    (await pagina.locator('svg.vista-da-parede text').filter({ hasText: 'TB h=300' }).count()) === 1,
+    '32. o rótulo é "TB h=300"',
+  );
+  // Desarmar pelo botão; tocar no ponto abre a correção, sem campo em edição e com o ponto selecionado.
+  await botaoArmado(pagina, 'Tomada baixa').click();
+  confere(
+    (await pagina.getByRole('button', { name: 'Marcar ponto', exact: true }).count()) === 1,
+    '32. o botão volta a "Marcar ponto"',
+  );
+  await tocarNaVista(pagina, 3300, 300);
+  await esperarPainel(pagina);
+  confere(
+    (await textoDoPainel(pagina)).includes('Toque numa medida para corrigir.'),
+    '32. o ponto abre com "Toque numa medida para corrigir."',
+  );
+  confere(
+    (await painelDaVista(pagina).locator('button.campo-medida.ativo').count()) === 0,
+    '32. nenhum campo em edição',
+  );
+  confere(
+    (await pagina.locator('svg.vista-da-parede circle.item-selecionado').count()) === 1,
+    '32. o ponto aparece selecionado',
+  );
+  await campoDoPainel(pagina, 'Altura do piso').click();
+  await digitarNoTeclado(pagina, '1100');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '32. "Confirmar" com a altura 1100 fecha o painel');
+  confere(
+    (await pagina.locator('svg.vista-da-parede text').filter({ hasText: 'TB h=1100' }).count()) === 1,
+    '32. o rótulo é "TB h=1100"',
+  );
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere(
+    (await pagina.locator('svg.vista-da-parede text').filter({ hasText: 'TB h=300' }).count()) === 1,
+    '32. "Desfazer" volta a 300',
+  );
+  // "Apagar": o ponto some e a faixa diz como desfazer; "Desfazer" o traz.
+  await tocarNaVista(pagina, 3300, 300);
+  await esperarPainel(pagina);
+  await botaoDoPainel(pagina, 'Apagar').click();
+  confere(await painelSumiu(pagina), '32. "Apagar" fecha o painel');
+  confere((await pontosDoProjeto(pagina)).length === 0, '32. "Apagar" tira o ponto');
+  confere((await avisoDaVista(pagina) ?? '').includes(MSG_APAGADO), '32. a faixa diz "Ponto apagado. Use Desfazer para voltar."');
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere((await pontosDoProjeto(pagina)).length === 1, '32. "Desfazer" traz o ponto de volta');
+  const projeto = await exportarProjeto(pagina);
+  const pontos = Object.values(projeto.pontos ?? {});
+  const parede = pontos[0] ? projeto.paredes?.[pontos[0].apoio.parede] : undefined;
+  const comprimento = parede ? Math.hypot(parede.fim.x - parede.inicio.x, parede.fim.y - parede.inicio.y) : NaN;
+  const posicao = pontos[0]?.apoio.posicao ?? NaN;
+  // Canto direito de 700: a 700 do canto direito, ou seja, a `comprimento - 700` do esquerdo (visto de dentro).
+  const esperada = posicaoNoInicio(parede, comprimento - 700, comprimento);
+  confere(
+    pontos.length === 1 && Math.abs(posicao - esperada) <= 1,
+    `32. a distância gravada é 700 do canto direito: posicao ${posicao}, esperada ${esperada} (parede de ${comprimento} mm)`,
+  );
+  confere(pontos[0]?.altura === 300, `32. a altura gravada é 300 (${pontos[0]?.altura})`);
+});
+
+await bloco('33 desarmar', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Desarmar');
+  await abrirSalaDeBaixo(pagina);
+  await armarTipo(pagina, 'Tomada baixa');
+  await tocarNaVista(pagina, 1234, 500, 'pen');
+  await esperarPainel(pagina);
+  await pagina.keyboard.press('Escape');
+  confere(await painelSumiu(pagina), '33. Esc com o painel aberto fecha o painel');
+  confere(
+    (await botaoArmado(pagina, 'Tomada baixa').count()) === 1,
+    '33. e o tipo continua armado',
+  );
+  await pagina.keyboard.press('Escape');
+  confere(
+    (await pagina.getByRole('button', { name: 'Marcar ponto', exact: true }).count()) === 1,
+    '33. outro Esc, sem painel, desarma',
+  );
+
+  // "Voltar para a planta" desarma; a parede reaberta sai desarmada.
+  await armarTipo(pagina, 'Tomada baixa');
+  await botaoDaVista(pagina, 'Voltar para a planta').click();
+  await pagina.waitForSelector('section.vista-parede', { state: 'detached', timeout: 5_000 });
+  await abrirVistaEm(pagina, ...POR_DENTRO_DA_PAREDE_DE_BAIXO);
+  await pagina.waitForTimeout(300);
+  confere(
+    (await pagina.getByRole('button', { name: 'Marcar ponto', exact: true }).count()) === 1,
+    '33. "Voltar para a planta" e reabrir a parede: desarmado',
+  );
+
+  // Trocar de aba e voltar desarma, e a faixa que pedia o toque na parede some.
+  await armarTipo(pagina, 'Tomada baixa');
+  confere(
+    ((await avisoDaVista(pagina)) ?? '').includes(MSG_MARCAR),
+    '33. armado, antes de trocar de aba, a faixa pede o toque na parede',
+  );
+  await clicarAba(pagina, 'Planta');
+  await pagina.waitForTimeout(300);
+  await clicarAba(pagina, 'Croqui');
+  await pagina.waitForSelector('section.vista-parede', { timeout: 5_000 }).catch(() => {});
+  confere(
+    (await pagina.getByRole('button', { name: 'Marcar ponto', exact: true }).count()) === 1,
+    '33. trocar de aba e voltar: desarmado',
+  );
+  confere(
+    !((await avisoDaVista(pagina)) ?? '').includes(MSG_MARCAR),
+    '33. trocar de aba e voltar: a faixa não diz mais "Toque na parede, no lugar do ponto."',
+  );
+
+  // Armado, uma cota fora do corpo da parede abre a cota, não um ponto (sem abertura, a corrente é só a largura).
+  await armarTipo(pagina, 'Tomada baixa');
+  await tocarCota(pagina, 'largura', 0);
+  await esperarPainel(pagina);
+  confere(
+    (await pagina.locator('section.painel-croqui[aria-label="Ponto na parede"]').count()) === 0,
+    '33. armado, tocar numa cota não abre um ponto',
+  );
+  confere((await pontosDoProjeto(pagina)).length === 0, '33. a cota não cria ponto');
+});
+
+await bloco('34 o outro lado', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Outro lado');
+  await salaComDivisoria(pagina, { divisoria: true });
+  await abrirVistaEm(pagina, -40, -900);
+  await pagina.waitForTimeout(300);
+  await armarTipo(pagina, 'Tomada baixa');
+  await tocarNaVista(pagina, 1234, 500);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Do canto esquerdo').click();
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '34. o ponto deste lado fica gravado');
+  confere((await pagina.locator('svg.vista-da-parede g.ponto-da-parede').count()) === 1, '34. um ponto desenhado deste lado');
+
+  await pagina.getByRole('button', { name: 'Ver do outro lado', exact: true }).click();
+  await pagina.waitForTimeout(400);
+  confere(
+    (await pagina.locator('svg.vista-da-parede g.ponto-da-parede').count()) === 0,
+    '34. do outro lado, o ponto deste lado não aparece',
+  );
+  confere(
+    (await botaoArmado(pagina, 'Tomada baixa').count()) === 1,
+    '34. do outro lado, continua armado',
+  );
+  await tocarNaVista(pagina, 1234, 500);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Do canto esquerdo').click();
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '34. o toque do outro lado cria um ponto novo');
+  const pontos = await pontosDoProjeto(pagina);
+  const lados = pontos.map((p) => p.apoio.lado_referencia);
+  confere(pontos.length === 2, `34. o projeto tem 2 pontos (${pontos.length})`);
+  confere(
+    new Set(lados).size === 2 && lados.every((l) => lados.filter((m) => m === l).length === 1),
+    `34. cada lado tem 1 ponto (lado_referencia ${JSON.stringify(lados)})`,
+  );
+  confere(
+    (await pagina.locator('svg.vista-da-parede g.ponto-da-parede').count()) === 1,
+    '34. do outro lado, o ponto criado aparece e o primeiro não',
+  );
+});
+
+await bloco('35 contador', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Contador');
+  await salaComAbertura(pagina, 'Janela', 0);
+  const textoDe = (n) => (n === 1 ? 'Falta 1 medida nesta parede' : `Faltam ${n} medidas nesta parede`);
+
+  // Um ponto sem altura, do lado esquerdo da parede: o painel dele abre à direita e não cobre o contador (canto
+  // esquerdo de baixo). Fora da janela (que começa no canto esquerdo).
+  await armarTipo(pagina, 'Tomada baixa');
+  await tocarNaVista(pagina, 1800, 500, 'pen');
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Do canto esquerdo').click();
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '35. o ponto sem altura fica gravado');
+  // A janela (com as marcas), o ponto sem altura e, se o pé-direito for estimado, ele também.
+  const peEstimado = (await cotasDaVista(pagina)).find((c) => c.qual === 'pe-direito')?.estimada === true;
+  const total = 2 + (peEstimado ? 1 : 0);
+  confere(
+    (await contadorDaVista(pagina)) === textoDe(total),
+    `35. o contador diz "${textoDe(total)}" (diz "${await contadorDaVista(pagina)}")`,
+  );
+
+  // Tocar no contador abre a janela; medida a janela, ele abre o ponto com a altura ativa.
+  await pagina.locator('section.vista-parede .contador-medidas').click();
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Janela', `35. o contador abre a janela (${await tituloDoPainel(pagina)})`);
+  await conferirCampos(pagina, ['Do canto esquerdo', 'Largura', 'Altura', 'Peitoril']);
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '35. a janela medida fecha o painel');
+  confere(
+    (await contadorDaVista(pagina)) === textoDe(total - 1),
+    `35. com a janela medida, o contador diz "${textoDe(total - 1)}"`,
+  );
+  await pagina.locator('section.vista-parede .contador-medidas').click();
+  await esperarPainel(pagina);
+  confere(
+    (await tituloDoPainel(pagina)) === 'Tomada baixa' &&
+      (await painelDaVista(pagina).locator('button.campo-medida.ativo').innerText()).includes('Altura do piso'),
+    '35. tocar no contador abre o ponto com a altura ativa',
+  );
+
+  // Com medida digitada, o contador e "Marcar ponto" não trocam o painel nem apagam o que foi digitado, e o painel diz
+  // "Confirme ou cancele a medida primeiro.". O contador é clicado de verdade (sem `evaluate`).
+  await digitarNoTeclado(pagina, '500');
+  await botaoArmado(pagina, 'Tomada baixa').click();
+  await botaoDaVista(pagina, 'Marcar ponto').click();
+  await pagina.waitForTimeout(200);
+  confere(
+    (await tituloDoPainel(pagina)) === 'Tomada baixa' &&
+      (await valorDoCampo(pagina, 'Altura do piso')) === '500' &&
+      (await recadoDoPainel(pagina)).includes(MSG_CONFIRME_PRIMEIRO),
+    '35. com medida digitada, "Marcar ponto" não troca o painel e o painel diz "Confirme ou cancele a medida primeiro."',
+  );
+  // Entre "Marcar ponto" e o contador, "Salvar alterações": o recado do painel passa a ser a frase de salvar. Só depois
+  // disso, o contador: a frase que aparece então é a dele (prova que o contador recusou de verdade).
+  await botaoSalvarDaVista(pagina, 'Salvar alterações').click();
+  await pagina.waitForTimeout(200);
+  confere(
+    (await tituloDoPainel(pagina)) === 'Tomada baixa' &&
+      (await valorDoCampo(pagina, 'Altura do piso')) === '500' &&
+      (await recadoDoPainel(pagina)).includes(MSG_SALVAR_ANTES),
+    '35. "Salvar alterações" com 500 digitado põe no painel "Confirme ou cancele a medida antes de salvar."',
+  );
+  await pagina.locator('section.vista-parede .contador-medidas').click();
+  await pagina.waitForTimeout(200);
+  confere(
+    (await tituloDoPainel(pagina)) === 'Tomada baixa' &&
+      (await valorDoCampo(pagina, 'Altura do piso')) === '500' &&
+      (await recadoDoPainel(pagina)).includes(MSG_CONFIRME_PRIMEIRO),
+    '35. com medida digitada, o contador não troca o painel, o digitado continua e o painel diz "Confirme ou cancele a medida primeiro."',
+  );
+
+  // Confirmar a altura: o ponto ganha 500; o pé-direito (se estimado) é o que falta; no fim, o contador some.
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '35. "Confirmar" com a altura fecha o painel');
+  const pontos = await pontosDoProjeto(pagina);
+  confere(pontos.length === 1 && pontos[0].altura === 500, `35. o ponto ganha a altura 500 (${pontos[0]?.altura})`);
+  if (peEstimado) {
+    confere(
+      (await contadorDaVista(pagina)) === textoDe(1),
+      `35. depois da altura, falta só o pé-direito ("${await contadorDaVista(pagina)}")`,
+    );
+    await pagina.locator('section.vista-parede .contador-medidas').click();
+    await esperarPainel(pagina);
+    confere((await tituloDoPainel(pagina)).includes('Pé-direito'), `35. o contador abre o pé-direito (${await tituloDoPainel(pagina)})`);
+    await digitarNoTeclado(pagina, '2600');
+    await botaoDoPainel(pagina, 'Confirmar').click();
+    confere(await painelSumiu(pagina), '35. "Confirmar" do pé-direito fecha o painel');
+  }
+  confere((await contadorDaVista(pagina)) === '', `35. no fim, o contador some ("${await contadorDaVista(pagina)}")`);
+});
+
+await bloco('36 ponto dentro da porta', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Dentro da porta');
+  await salaComAbertura(pagina, 'Porta', -1519);
+  const distancia = (await cotasDe(pagina, 'trecho'))[0].valor;
+  const largura = (await cotasDe(pagina, 'abertura-largura'))[0].valor;
+  await armarTipo(pagina, 'Tomada baixa');
+
+  // Primeiro, sem altura, dentro do vão (a porta vai de `distancia` a `distancia + largura`): grava e não avisa (antes
+  // do ponto com altura, para a faixa não guardar o aviso antigo).
+  await tocarNaVista(pagina, distancia + 150, 500, 'pen');
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Do canto esquerdo').click();
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '36. o ponto sem altura fica gravado');
+  confere(!((await avisoDaVista(pagina)) ?? '').includes('dentro da porta'), '36. sem altura, a faixa não avisa');
+
+  // Dentro do vão da porta, perto do outro canto, com 300 mm de altura (menor que a porta): grava e avisa.
+  await tocarNaVista(pagina, distancia + largura - 150, 500, 'pen');
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Do canto esquerdo').click();
+  await campoDoPainel(pagina, 'Altura do piso').click();
+  await digitarNoTeclado(pagina, '300');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '36. o ponto com altura fica gravado');
+  confere(
+    ((await avisoDaVista(pagina)) ?? '').includes('Este ponto fica dentro da porta.'),
+    '36. com altura 300 dentro da porta, a faixa diz "Este ponto fica dentro da porta."',
+  );
+  const pontos = await pontosDoProjeto(pagina);
+  confere(
+    pontos.length === 2 && pontos.some((p) => p.altura === 300),
+    `36. os dois pontos estão no projeto (${JSON.stringify(pontos.map((p) => p.altura))})`,
+  );
+});
+
+await bloco('37 cabe na tela', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Cabe na tela');
+  await abrirSalaDeBaixo(pagina);
+  for (const [largura, altura] of [
+    [1180, 746],
+    [820, 1180],
+  ]) {
+    const rotulo = `37. ${largura}x${altura}`;
+    await pagina.setViewportSize({ width: largura, height: altura });
+    await pagina.waitForTimeout(600);
+    await botaoDaVista(pagina, 'Marcar ponto').click();
+    await esperarPainel(pagina);
+    await conferirCabeNaTela(pagina, `${rotulo}, grade`);
+    await capturar(pagina, `ponto-grade-${largura}x${altura}.png`);
+    await painelDaVista(pagina).getByRole('button', { name: 'Tomada baixa', exact: true }).click();
+    await painelSumiu(pagina);
+    await tocarNaVista(pagina, 1234, 500, 'pen');
+    await esperarPainel(pagina);
+    await botaoDoPainel(pagina, 'Confirmar').click();
+    await pagina.waitForTimeout(300);
+    confere(
+      (await textoDoPainel(pagina)).includes(CONFIRME_A_DISTANCIA),
+      `${rotulo}, ponto novo: aparece o aviso de confirmar a distância`,
+    );
+    await conferirCabeNaTela(pagina, `${rotulo}, ponto novo`);
+    await capturar(pagina, `ponto-novo-${largura}x${altura}.png`);
+    await pagina.keyboard.press('Escape'); // fecha o painel; o tipo continua armado
+    await pagina.keyboard.press('Escape'); // desarma
+    confere(
+      (await pagina.getByRole('button', { name: 'Marcar ponto', exact: true }).count()) === 1,
+      `${rotulo}: o segundo Esc desarma`,
+    );
+  }
+});
+
+// ---- Bloco 38 (P3, decisões 11 a 13): a medida digitada não se perde. ----
+
+await bloco('38a e 38b medida digitada no ponto: o toque e "Salvar" não a perdem', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Medida digitada');
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  // Ponto sem altura do lado esquerdo da parede: o painel dele abre à direita.
+  await armarTipo(pagina, 'Tomada baixa');
+  await tocarNaVista(pagina, 1234, 500, 'pen');
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Do canto esquerdo').click();
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '38a. o ponto sem altura fica gravado');
+  // Abrir pelo contador (a primeira medida que falta é a altura do ponto) e digitar 1100.
+  await pagina.locator('section.vista-parede .contador-medidas').click();
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Tomada baixa', `38a. o contador abre o ponto (${await tituloDoPainel(pagina)})`);
+  await digitarNoTeclado(pagina, '1100');
+  // Toque na linha tracejada desse ponto (x = 1230 mm, o canto esquerdo gravado).
+  await tocarNaVista(pagina, 1230, 500);
+  await pagina.waitForTimeout(300);
+  const painelAberto = (await painelDaVista(pagina).count()) === 1;
+  confere(
+    painelAberto && (await valorDoCampo(pagina, 'Altura do piso')) === '1100',
+    '38a. o toque na linha do ponto mantém o painel com 1100',
+  );
+  confere(
+    (await recadoDoPainel(pagina)).includes(MSG_CONFIRME_PRIMEIRO),
+    '38a. o painel diz "Confirme ou cancele a medida primeiro."',
+  );
+
+  // 38b. Com 1100 ainda digitado, "Salvar alterações" não salva: o painel e o 1100 continuam e o painel diz por quê.
+  const salvarPendente = botaoSalvarDaVista(pagina, 'Salvar alterações');
+  await salvarPendente.click();
+  await pagina.waitForTimeout(300);
+  confere(
+    (await painelDaVista(pagina).count()) === 1 && (await valorDoCampo(pagina, 'Altura do piso')) === '1100',
+    '38b. "Salvar alterações" com 1100 digitado mantém o painel e o 1100',
+  );
+  confere(
+    (await recadoDoPainel(pagina)).includes(MSG_SALVAR_ANTES),
+    '38b. o painel diz "Confirme ou cancele a medida antes de salvar."',
+  );
+  confere((await salvarPendente.count()) === 1, '38b. o botão continua "Salvar alterações"');
+  // "Cancelar" e "Salvar": o 1100 não entra no projeto e o botão volta a "Salvar".
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  confere(await painelSumiu(pagina), '38b. "Cancelar" fecha o painel');
+  await botaoSalvarDaVista(pagina, 'Salvar alterações').click();
+  await pagina.waitForTimeout(300);
+  confere(
+    (await botaoSalvarDaVista(pagina, 'Salvar').count()) === 1 &&
+      (await botaoSalvarDaVista(pagina, 'Salvar alterações').count()) === 0,
+    '38b. depois de "Cancelar" e "Salvar", o botão diz "Salvar"',
+  );
+  const pontos = await pontosDoProjeto(pagina);
+  confere(
+    pontos.length === 1 && pontos[0].altura == null,
+    `38b. o 1100 não foi gravado no ponto (${JSON.stringify(pontos.map((p) => p.altura))})`,
+  );
+});
+
+await bloco('38c medida digitada na porta: "Salvar" não salva e o painel fica', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Porta digitada');
+  await salaComAbertura(pagina, 'Porta', -1519);
+  await tocarCorpoDaAbertura(pagina);
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Porta', `38c. tocar no corpo abre "Porta" (${await tituloDoPainel(pagina)})`);
+  await campoDoPainel(pagina, 'Altura').click();
+  await digitarNoTeclado(pagina, '1100');
+  const salvarPendente = botaoSalvarDaVista(pagina, 'Salvar alterações');
+  await salvarPendente.click();
+  await pagina.waitForTimeout(300);
+  confere(
+    (await painelDaVista(pagina).count()) === 1 &&
+      (await tituloDoPainel(pagina)) === 'Porta' &&
+      (await valorDoCampo(pagina, 'Altura')) === '1100',
+    '38c. "Salvar alterações" com a altura da porta digitada mantém o painel e o 1100',
+  );
+  confere(
+    (await recadoDoPainel(pagina)).includes(MSG_SALVAR_ANTES),
+    '38c. o painel diz "Confirme ou cancele a medida antes de salvar."',
+  );
+  confere((await salvarPendente.count()) === 1, '38c. o botão continua "Salvar alterações"');
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  confere(await painelSumiu(pagina), '38c. "Cancelar" fecha o painel');
+  await botaoSalvarDaVista(pagina, 'Salvar alterações').click();
+  await pagina.waitForTimeout(300);
+  confere((await botaoSalvarDaVista(pagina, 'Salvar').count()) === 1, '38c. depois de "Cancelar" e "Salvar", o botão diz "Salvar"');
+  const ab = Object.values((await exportarProjeto(pagina)).aberturas ?? {})[0];
+  confere(ab !== undefined && ab.altura !== 1100, `38c. a altura 1100 não foi gravada na porta (${ab?.altura})`);
+});
+
+await bloco('38d "Tomada baixa ×" com medida digitada: o painel fica e "Confirmar" cria a tomada', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Tomada desarmada');
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  await armarTipo(pagina, 'Tomada baixa');
+  await tocarNaVista(pagina, 1234, 500, 'pen');
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Do canto esquerdo').click();
+  await digitarNoTeclado(pagina, '700');
+  await botaoArmado(pagina, 'Tomada baixa').click();
+  await pagina.waitForTimeout(300);
+  confere(
+    (await painelDaVista(pagina).count()) === 1 && (await valorDoCampo(pagina, 'Do canto esquerdo')) === '700',
+    '38d. "Tomada baixa ×" deixa o painel com 700',
+  );
+  confere(
+    (await pagina.getByRole('button', { name: 'Marcar ponto', exact: true }).count()) === 1,
+    '38d. o botão volta a "Marcar ponto"',
+  );
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '38d. "Confirmar" fecha o painel');
+  const pontos = await pontosDoProjeto(pagina);
+  confere(
+    pontos.length === 1 && pontos[0].tipo === 'tomada_baixa',
+    `38d. "Confirmar" cria a tomada baixa (${JSON.stringify(pontos.map((p) => p.tipo))})`,
+  );
+  // Os 700 do canto esquerdo digitados foram gravados: a 700 do canto esquerdo, medida a partir do início da parede.
+  const projeto = await exportarProjeto(pagina);
+  const parede = projeto.paredes?.[pontos[0]?.apoio.parede];
+  const comprimento = parede ? Math.hypot(parede.fim.x - parede.inicio.x, parede.fim.y - parede.inicio.y) : NaN;
+  const esperada = parede ? posicaoNoInicio(parede, 700, comprimento) : NaN;
+  confere(
+    Math.abs((pontos[0]?.apoio.posicao ?? NaN) - esperada) <= 1,
+    `38d. os 700 digitados do canto esquerdo foram gravados (posicao ${pontos[0]?.apoio.posicao}, esperada ${esperada})`,
+  );
+});
+
+await bloco('38e "×" sem painel tira a faixa que pedia o toque', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Tira a faixa');
+  await abrirSalaDeBaixo(pagina);
+  await armarTipo(pagina, 'Tomada baixa');
+  confere((await avisoDaVista(pagina) ?? '').includes(MSG_MARCAR), '38e. armado, a faixa pede o toque na parede');
+  await botaoArmado(pagina, 'Tomada baixa').click();
+  // Sem esperar: a faixa tem de sumir logo depois do toque.
+  confere(!((await avisoDaVista(pagina)) ?? '').includes(MSG_MARCAR), '38e. o "×" tira a faixa "Toque na parede, no lugar do ponto." na hora');
+
+  // Armado de novo e "Salvar" sem medida digitada: a faixa some e o botão de volta a "Marcar ponto".
+  await armarTipo(pagina, 'Tomada baixa');
+  confere((await avisoDaVista(pagina) ?? '').includes(MSG_MARCAR), '38e. armado de novo, a faixa pede o toque na parede');
+  const salvar = (await botaoSalvarDaVista(pagina, 'Salvar').count()) === 1 ? 'Salvar' : 'Salvar alterações';
+  await botaoSalvarDaVista(pagina, salvar).click();
+  await pagina.waitForTimeout(300);
+  confere(
+    !((await avisoDaVista(pagina)) ?? '').includes(MSG_MARCAR),
+    `38e. "${salvar}" sem medida digitada tira a faixa "Toque na parede, no lugar do ponto."`,
+  );
+  confere(
+    (await pagina.getByRole('button', { name: 'Marcar ponto', exact: true }).count()) === 1,
+    `38e. depois de "${salvar}", o botão volta a "Marcar ponto"`,
+  );
+});
+
+// ---- Bloco 39 (P3, decisões 11 a 15): o recado fica dentro do painel, some com a próxima ação e não cobre o ponto. ----
+
+await bloco('39 recado dentro do painel: a frase de salvar, a tecla, o foco por cota e o ponto baixo', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Recado no painel');
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  await armarTipo(pagina, 'Tomada baixa');
+
+  // (a) Ponto na metade direita (x 3000 de uma parede de 4000), com altura digitada: "Salvar alterações" põe a frase
+  // dentro do painel; a caixa do texto cabe na caixa do painel, o elemento no centro dela é o próprio texto, e o miolo
+  // não rola. Nas duas orientações do iPad.
+  for (const [largura, altura] of [
+    [820, 1180],
+    [1180, 746],
+  ]) {
+    const rotulo = `39a. ${largura}x${altura}`;
+    await pagina.setViewportSize({ width: largura, height: altura });
+    await pagina.waitForTimeout(600);
+    await tocarNaVista(pagina, 3000, 500, 'pen');
+    await esperarPainel(pagina);
+    await campoDoPainel(pagina, 'Altura do piso').click();
+    await digitarNoTeclado(pagina, '1100');
+    await botaoSalvarDaVista(pagina, 'Salvar alterações').click();
+    await pagina.waitForTimeout(300);
+    confere((await recadoDoPainel(pagina)).includes(MSG_SALVAR_ANTES), `${rotulo}: "Salvar alterações" põe a frase no painel`);
+    const visivel = await painelDaVista(pagina)
+      .locator('p.painel-aviso')
+      .first()
+      .evaluate((el) => {
+        const caixa = el.getBoundingClientRect();
+        const painel = el.closest('section.painel-croqui').getBoundingClientRect();
+        const meio = document.elementFromPoint(caixa.left + caixa.width / 2, caixa.top + caixa.height / 2);
+        return (
+          caixa.width > 0 &&
+          caixa.height > 0 &&
+          caixa.left >= painel.left &&
+          caixa.right <= painel.right &&
+          caixa.top >= painel.top &&
+          caixa.bottom <= painel.bottom &&
+          meio === el
+        );
+      });
+    confere(visivel, `${rotulo}: a frase está dentro da caixa do painel e é o elemento no centro dela`);
+    await conferirCabeNaTela(pagina, rotulo);
+    await capturar(pagina, `ponto-recado-${largura}x${altura}.png`);
+
+    // (b) Uma tecla depois disso tira a frase: o Backspace apaga um dígito do campo ativo (1100 vira 110).
+    await pagina.keyboard.press('Backspace');
+    await pagina.waitForTimeout(200);
+    confere(
+      (await recadoDoPainel(pagina)) === '' && (await valorDoCampo(pagina, 'Altura do piso')) === '110',
+      `${rotulo}: uma tecla tira a frase (o Backspace deixa 110)`,
+    );
+    await botaoDoPainel(pagina, 'Cancelar').click();
+    confere(await painelSumiu(pagina), `${rotulo}: "Cancelar" fecha o painel`);
+  }
+
+  // (c) Duas aberturas na parede: uma janela à esquerda (x 1300 da planta, 700 do canto esquerdo) e a porta à direita
+  // (ver o bloco 36). Porta com a largura digitada: tocar na cota da altura dela deixa a largura e leva o foco à
+  // altura; tocar na outra abertura ou no pé-direito não troca o painel e a frase diz para confirmar.
+  await botaoDaVista(pagina, 'Voltar para a planta').click();
+  await ferramenta(pagina, 'Janela').click();
+  await tocarMm(pagina, 1300, -1500);
+  await ferramenta(pagina, 'Porta').click();
+  await tocarMm(pagina, -1519, -1500);
+  await pagina.keyboard.press('Escape');
+  await pagina.waitForTimeout(200);
+  await abrirVistaEm(pagina, -900, -1470);
+  await pagina.waitForTimeout(300);
+  // As cotas vêm da esquerda para a direita: a janela é a 0 das larguras e a porta, a 1.
+  await tocarCota(pagina, 'abertura-largura', 1);
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Porta', `39c. tocar na cota da largura da porta abre "Porta" (${await tituloDoPainel(pagina)})`);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '900');
+  await tocarCota(pagina, 'abertura-altura', 1);
+  await pagina.waitForTimeout(200);
+  confere(
+    (await tituloDoPainel(pagina)) === 'Porta' &&
+      (await valorDoCampo(pagina, 'Largura')) === '900' &&
+      (await campoAtivo(pagina)).includes('Altura'),
+    '39c. tocar na cota da altura da porta deixa a largura digitada (900) e o foco na altura',
+  );
+  await tocarCota(pagina, 'abertura-largura', 0);
+  await pagina.waitForTimeout(200);
+  confere(
+    (await tituloDoPainel(pagina)) === 'Porta' &&
+      (await valorDoCampo(pagina, 'Largura')) === '900' &&
+      (await recadoDoPainel(pagina)).includes(MSG_CONFIRME_PRIMEIRO),
+    '39c. tocar na outra abertura não troca o painel e o painel diz "Confirme ou cancele a medida primeiro."',
+  );
+  // A frase da outra abertura ainda está no painel: o pé-direito só passa a ser testado depois que ela some. Tocar de
+  // novo na cota da altura da porta tira a frase e deixa a largura digitada.
+  await tocarCota(pagina, 'abertura-altura', 1);
+  await pagina.waitForTimeout(200);
+  confere(
+    (await recadoDoPainel(pagina)) === '' && (await valorDoCampo(pagina, 'Largura')) === '900',
+    '39c. tocar de novo na cota da altura da porta tira a frase e deixa a largura digitada (900)',
+  );
+  await tocarCota(pagina, 'pe-direito', 0);
+  await pagina.waitForTimeout(200);
+  confere(
+    (await tituloDoPainel(pagina)) === 'Porta' &&
+      (await valorDoCampo(pagina, 'Largura')) === '900' &&
+      (await recadoDoPainel(pagina)).includes(MSG_CONFIRME_PRIMEIRO),
+    '39c. tocar no pé-direito não troca o painel e o painel diz "Confirme ou cancele a medida primeiro."',
+  );
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  confere(await painelSumiu(pagina), '39c. "Cancelar" fecha o painel com a largura digitada');
+
+  // (d) Retrato: um ponto gravado baixo (300 mm) abre o painel sem que ele cubra o círculo do ponto.
+  await pagina.setViewportSize({ width: 820, height: 1180 });
+  await pagina.waitForTimeout(600);
+  // "Voltar para a planta" (em (c)) desarmou a marcação: arma de novo.
+  await armarTipo(pagina, 'Tomada baixa');
+  await tocarNaVista(pagina, 2600, 300, 'pen');
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Do canto esquerdo').click();
+  await campoDoPainel(pagina, 'Altura do piso').click();
+  await digitarNoTeclado(pagina, '300');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '39d. o ponto baixo fica gravado');
+  await botaoArmado(pagina, 'Tomada baixa').click();
+  await tocarNaVista(pagina, 2600, 300);
+  await esperarPainel(pagina);
+  const caixaDoPainel = await painelDaVista(pagina).boundingBox();
+  const circulo = await pagina.locator('svg.vista-da-parede circle.item-selecionado').boundingBox();
+  const cobre =
+    caixaDoPainel !== null &&
+    circulo !== null &&
+    !(
+      caixaDoPainel.x + caixaDoPainel.width <= circulo.x ||
+      circulo.x + circulo.width <= caixaDoPainel.x ||
+      caixaDoPainel.y + caixaDoPainel.height <= circulo.y ||
+      circulo.y + circulo.height <= caixaDoPainel.y
+    );
+  confere(circulo !== null && !cobre, '39d. em retrato, o painel não cobre o círculo do ponto gravado baixo');
 });
 
 await navegador.close();

@@ -68,6 +68,8 @@ mod importacao_ui;
 mod indireta_ui;
 mod inserir_ui;
 mod maquina_ui;
+#[cfg(test)]
+mod marcenaria_quadros_teste;
 mod miniatura_objeto;
 #[cfg(test)]
 mod modelos_de_canto_teste;
@@ -733,13 +735,14 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
             }
             return;
         }
-        // O Puxar pega a face quando o arrasto passa do limiar, e a prévia e a distância acompanham o cursor (D3).
+        // O Puxar e o Contorno pegam a face, e o Mover marca a partida, quando o arrasto passa do limiar; a prévia e a
+        // distância acompanham o cursor (D3).
         if botoes.esquerdo
             && !botoes.meio
             && !e.camera_arrastada
             && matches!(
                 e.projeto.sessao.ferramenta(),
-                Ferramenta::Puxar | Ferramenta::Offset
+                Ferramenta::Puxar | Ferramenta::Offset | Ferramenta::Mover
             )
         {
             e.projeto.sessao.arrastar_puxar(pos, LIMIAR_DE_ARRASTO * k);

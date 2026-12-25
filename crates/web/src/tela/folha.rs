@@ -424,7 +424,13 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                         ferramenta.set(f);
                     }),
                 )}
-                {botao_desfazer(ctx, id, rev, StoredValue::new_local(Rc::new(move || abas::desfazer(ctx, id))))}
+                {botao_desfazer(
+                    ctx,
+                    id,
+                    rev,
+                    Signal::derive(|| false),
+                    StoredValue::new_local(Rc::new(move || abas::desfazer(ctx, id))),
+                )}
                 {botao_refazer(ctx, id, rev)}
                 <button
                     class="botao secundario"
@@ -694,23 +700,31 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
 
 /// O botão "Desfazer" da barra. `ao_clicar` é o que o clique faz: a folha desfaz; a vista da parede desfaz até o
 /// topo que ela guardou (ver `VistaDaParede`). O botão fica habilitado sempre que o projeto tem o que desfazer.
+/// Com `previa` (o "Móvel novo" da vista está aberto), ele fica habilitado mesmo sem passo, com o nome "Desfazer móvel
+/// novo": o clique só tira a prévia (quem o faz é `ao_clicar`).
 pub(super) fn botao_desfazer(
     ctx: Ctx,
     id: u64,
     rev: RwSignal<u64>,
+    previa: Signal<bool>,
     ao_clicar: StoredValue<Rc<dyn Fn()>, LocalStorage>,
 ) -> impl IntoView {
     move || {
         let _ = rev.get();
+        let com_previa = previa.get();
         let desfazer = abas::nome_do_desfazer(ctx, id);
-        let rotulo = desfazer
-            .as_ref()
-            .map(|nome| format!("Desfazer {nome}"))
-            .unwrap_or_else(|| "Desfazer".to_owned());
+        let rotulo = if com_previa {
+            "Desfazer móvel novo".to_owned()
+        } else {
+            desfazer
+                .as_ref()
+                .map(|nome| format!("Desfazer {nome}"))
+                .unwrap_or_else(|| "Desfazer".to_owned())
+        };
         view! {
             <button
                 class="botao secundario"
-                disabled=desfazer.is_none()
+                disabled=desfazer.is_none() && !com_previa
                 aria-label=rotulo
                 on:click=move |_| ao_clicar.with_value(|acao| acao())
             >

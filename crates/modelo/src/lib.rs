@@ -164,11 +164,11 @@ pub use padrao::{
     PosicaoPuxador, PuxadorGaveta, PuxadorPorta, RegraFita, VaoMaximoPrateleira,
 };
 pub use prancha::{
-    AREA_UTIL_MINIMA, CAMPOS_DO_CARIMBO_PADRAO, CampoAutomatico, CampoDoCarimbo, Carimbo,
-    FormatoDaPrancha, MARGEM_ESQUERDA_NBR_10068, MAX_CAMPOS_LIVRES, MAX_CARACTERES_DA_REVISAO,
-    MAX_CARACTERES_DO_CAMPO, MAX_PRANCHAS, MargensDaPrancha, ModeloDoCarimbo, Orientacao,
-    OrigemDoCampo, PAPEL_LADO_MAXIMO, PAPEL_LADO_MINIMO, Prancha, SerieDePapel, data_valida,
-    valores_automaticos, vistas_da_prancha,
+    AREA_UTIL_MINIMA, CAMPO_ORIGEM_CADERNO_MOVEIS, CAMPOS_DO_CARIMBO_PADRAO, CampoAutomatico,
+    CampoDoCarimbo, Carimbo, FormatoDaPrancha, MARGEM_ESQUERDA_NBR_10068, MAX_CAMPOS_LIVRES,
+    MAX_CARACTERES_DA_REVISAO, MAX_CARACTERES_DO_CAMPO, MAX_PRANCHAS, MargensDaPrancha,
+    ModeloDoCarimbo, Orientacao, OrigemDoCampo, PAPEL_LADO_MAXIMO, PAPEL_LADO_MINIMO, Prancha,
+    SerieDePapel, data_valida, valores_automaticos, vistas_da_prancha, vistas_do_desenho,
 };
 pub use projeto::{
     CeuDoProjeto, MAX_CARACTERES_DO_CEU, Meta, Projeto, VERSAO_FORMATO, VistaProjeto,

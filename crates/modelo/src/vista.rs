@@ -228,7 +228,24 @@ pub enum ConteudoDaMarcenaria {
     FichaDePeca { chapa: Id<Chapa> },
 }
 
+impl ConteudoDaMarcenaria {
+    /// Se é quadro (de peças ou de ferragens): 1:1, com o nome na primeira linha, sem título embaixo da
+    /// janela na prancha nem no DXF. Quem decide isso usa esta função, para não repetir a lista.
+    pub fn e_quadro(&self) -> bool {
+        matches!(
+            self,
+            ConteudoDaMarcenaria::QuadroDePecas { .. }
+                | ConteudoDaMarcenaria::QuadroDeFerragens { .. }
+        )
+    }
+}
+
 impl TipoDaVista {
+    /// Se é um quadro de peças ou de ferragens da marcenaria (ver [`ConteudoDaMarcenaria::e_quadro`]).
+    pub fn e_quadro_de_marcenaria(&self) -> bool {
+        matches!(self, TipoDaVista::DetalheDeMarcenaria { conteudo, .. } if conteudo.e_quadro())
+    }
+
     /// O nome do tipo, para listas e mensagens.
     pub fn rotulo(&self) -> &'static str {
         match self {

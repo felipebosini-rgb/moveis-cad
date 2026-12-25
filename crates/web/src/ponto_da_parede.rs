@@ -8,7 +8,8 @@
 use croqui::elevacao::{
     AberturaDaFace, AlturaDoPonto, AlvoDaFace, Canto, Face, MudancaDoPonto, PontoDaFace,
 };
-use modelo::{Abertura, Id, TipoAbertura, TipoDePonto};
+use croqui_movel::MovelDaFace;
+use modelo::{Abertura, Id, Movel, TipoAbertura, TipoDePonto};
 
 use crate::croqui_tela::{self as ct, Camera, CampoDeValor, TeclaDoValor, Tela};
 use crate::elevacao_tela::{CotaDaFace, CotaNaVista, Estimados, PontoNaVista, altura_da_vista};
@@ -17,6 +18,7 @@ use crate::medir_parede::{
     PARTIR_DA_ESQUERDA, SEM_COMODO, TOLERANCIA_DO_DIGITADO_MM, ToqueNaVista, campo_de,
     sobra_com_tolerancia, toque_na_vista,
 };
+use crate::movel_tocado::{CampoDoMovel, CotaDoMovel, cota_do_movel_sob_toque, movel_sob_toque};
 
 /// Meia largura, em px, da guia de um ponto sem altura: o toque que cai até aqui dela pega o ponto.
 const MEIA_LARGURA_DA_GUIA_PX: f64 = 22.0;
@@ -117,15 +119,25 @@ pub enum PedidoDoPonto {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AlvoDoToque {
     Ponto(Id<modelo::Ponto>),
-    Novo { x: f64 },
+    Novo {
+        x: f64,
+    },
     Vista(ToqueNaVista),
+    /// Um móvel da parede: o corpo dele (`campo` None) ou uma das cotas dele (`campo` a cota tocada).
+    Movel {
+        movel: Id<Movel>,
+        campo: Option<CampoDoMovel>,
+    },
 }
 
-/// O que a vista desenha e o toque precisa, juntado para não passar argumentos demais.
+/// O que a vista desenha e o toque precisa, juntado para não passar argumentos demais. `moveis` são os
+/// móveis da face; `cotas_do_movel` são as cotas do móvel do painel aberto (vazio sem painel de móvel).
 pub struct NaVista<'a> {
     pub cotas: &'a [CotaDaFace],
     pub cotas_na_vista: &'a [CotaNaVista],
     pub pontos: &'a [PontoNaVista],
+    pub moveis: &'a [MovelDaFace],
+    pub cotas_do_movel: &'a [CotaDoMovel],
     pub camera: Camera,
     pub tela: Tela,
 }
@@ -464,10 +476,25 @@ fn distancia_na_folha(a: Ponto, b: Ponto) -> f64 {
     (a.x - b.x).hypot(a.y - b.y)
 }
 
+/// Folga, em mm, para a borda do móvel e a da abertura coincidirem (a conta de mm não é exata).
+const FOLGA_DO_VAO_MM: f64 = 0.5;
+
+/// Se o retângulo do móvel cabe todo no de alguma abertura da face (`distancia..distancia+largura` e
+/// `peitoril..peitoril+altura`, com `FOLGA_DO_VAO_MM`; a borda coincidente conta).
+fn cabe_numa_abertura(m: &MovelDaFace, face: &Face) -> bool {
+    face.aberturas.iter().any(|ab| {
+        m.distancia >= ab.distancia - FOLGA_DO_VAO_MM
+            && m.distancia + m.largura <= ab.distancia + ab.largura + FOLGA_DO_VAO_MM
+            && m.base >= ab.peitoril - FOLGA_DO_VAO_MM
+            && m.base + m.altura <= ab.peitoril + ab.altura + FOLGA_DO_VAO_MM
+    })
+}
+
 /// O alvo de um toque na parede. Armado e dentro da parede: um ponto sob o toque, ou um ponto novo
 /// naquele `x` (porta, janela e cota não contam). Fora, ou desarmado: o ponto de centro mais perto
-/// ou a cota, o que estiver mais perto (empate, a cota); sem nenhum, a guia de um ponto; depois o
-/// que `medir_parede` acha (cota, corpo de abertura).
+/// ou a cota, o que estiver mais perto (empate, a cota); sem nenhum, a guia de um ponto; depois o móvel
+/// que cabe todo numa abertura (ganha do corpo dela); depois o que `medir_parede` acha (cota, corpo de
+/// abertura); por último, o corpo do móvel.
 pub fn alvo_do_toque(
     face: &Face,
     na: &NaVista<'_>,
@@ -495,13 +522,34 @@ pub fn alvo_do_toque(
     });
     let centros_das_cotas: Vec<Option<Ponto>> =
         na.cotas_na_vista.iter().map(|c| Some(c.texto)).collect();
-    let cota_de_centro = ct::cota_sob_toque(toque, &centros_das_cotas)
+    let cota_da_parede = ct::cota_sob_toque(toque, &centros_das_cotas)
         .map(|i| distancia_na_folha(toque, na.cotas_na_vista[i].texto));
+    // A cota do móvel aberto: o móvel dela é o da cota (cada campo aparece uma vez por móvel).
+    let cota_do_movel = cota_do_movel_sob_toque(na.cotas_do_movel, toque).and_then(|(campo, d)| {
+        let movel = na.cotas_do_movel.iter().find(|c| c.campo == campo)?.movel;
+        Some((
+            d,
+            AlvoDoToque::Movel {
+                movel,
+                campo: Some(campo),
+            },
+        ))
+    });
 
-    match (ponto_de_centro, cota_de_centro) {
-        (Some((dp, id)), Some(dc)) if dp < dc => return Some(AlvoDoToque::Ponto(id)),
+    // A cota de centro mais perto entre a da parede e a do móvel; empate, a da parede. A da parede (`None`
+    // no alvo) é lida por `toque_na_vista`, como antes.
+    let cota: Option<(f64, Option<AlvoDoToque>)> = match (cota_da_parede, cota_do_movel) {
+        (Some(dp), Some((dm, alvo))) if dm < dp => Some((dm, Some(alvo))),
+        (Some(dp), _) => Some((dp, None)),
+        (None, Some((dm, alvo))) => Some((dm, Some(alvo))),
+        (None, None) => None,
+    };
+    // O ponto de centro ganha só se está mais perto que a cota; empate, a cota.
+    match (ponto_de_centro, cota) {
+        (Some((dp, id)), Some((dc, _))) if dp < dc => return Some(AlvoDoToque::Ponto(id)),
         (Some((_, id)), None) => return Some(AlvoDoToque::Ponto(id)),
-        (_, Some(_)) => {
+        (_, Some((_, Some(alvo)))) => return Some(alvo),
+        (_, Some((_, None))) => {
             return toque_na_vista(face, na.cotas, na.cotas_na_vista, na.camera, na.tela, toque)
                 .map(AlvoDoToque::Vista);
         }
@@ -510,8 +558,25 @@ pub fn alvo_do_toque(
     if let Some(id) = por_guia(na.pontos, toque) {
         return Some(AlvoDoToque::Ponto(id));
     }
-    toque_na_vista(face, na.cotas, na.cotas_na_vista, na.camera, na.tela, toque)
+    // Um móvel que cabe todo numa abertura (um nicho dentro de um vão) ganha do corpo dela. O que sai da
+    // abertura, ou o vão fora do móvel, continua sendo da abertura.
+    let contidos: Vec<MovelDaFace> = na
+        .moveis
+        .iter()
+        .filter(|m| cabe_numa_abertura(m, face))
+        .cloned()
+        .collect();
+    if let Some(movel) = movel_sob_toque(&contidos, na.camera, na.tela, toque) {
+        return Some(AlvoDoToque::Movel { movel, campo: None });
+    }
+    // O corpo de uma abertura vem antes do corpo do móvel.
+    if let Some(alvo) = toque_na_vista(face, na.cotas, na.cotas_na_vista, na.camera, na.tela, toque)
         .map(AlvoDoToque::Vista)
+    {
+        return Some(alvo);
+    }
+    movel_sob_toque(na.moveis, na.camera, na.tela, toque)
+        .map(|movel| AlvoDoToque::Movel { movel, campo: None })
 }
 
 /// O que falta medir na parede, na ordem: aberturas com altura ou peitoril "a definir" (da esquerda
@@ -569,6 +634,7 @@ pub fn frase_do_vao(face: &Face, id: Id<modelo::Ponto>) -> Option<&'static str> 
 mod testes {
     use super::*;
     use crate::elevacao_tela::{QualCota, pontos_na_vista};
+    use crate::movel_tocado::cotas_do_movel;
     use modelo::{Fase, Parede, PontoPlanta};
 
     const FIRME: Estimados = Estimados {
@@ -1252,6 +1318,8 @@ mod testes {
             cotas: &cotas,
             cotas_na_vista: &cotas_na_vista,
             pontos: &pontos,
+            moveis: &[],
+            cotas_do_movel: &[],
             camera: camera(),
             tela: tela(),
         };
@@ -1278,6 +1346,8 @@ mod testes {
             cotas: &cotas,
             cotas_na_vista: &cotas_na_vista,
             pontos: &pontos,
+            moveis: &[],
+            cotas_do_movel: &[],
             camera: camera(),
             tela: tela(),
         };
@@ -1302,6 +1372,8 @@ mod testes {
                 cotas: &[],
                 cotas_na_vista: &[],
                 pontos: &pontos,
+                moveis: &[],
+                cotas_do_movel: &[],
                 camera: camera(),
                 tela: tela(),
             };
@@ -1321,6 +1393,8 @@ mod testes {
             cotas: &[],
             cotas_na_vista: &[],
             pontos: &[],
+            moveis: &[],
+            cotas_do_movel: &[],
             camera: camera(),
             tela: tela(),
         };
@@ -1350,6 +1424,8 @@ mod testes {
             cotas: &cotas,
             cotas_na_vista: &cotas_na_vista,
             pontos: &[],
+            moveis: &[],
+            cotas_do_movel: &[],
             camera: camera(),
             tela: tela(),
         };
@@ -1375,6 +1451,8 @@ mod testes {
             cotas: &[],
             cotas_na_vista: &[],
             pontos: &[],
+            moveis: &[],
+            cotas_do_movel: &[],
             camera: camera(),
             tela: tela(),
         };
@@ -1466,5 +1544,266 @@ mod testes {
         assert_eq!(frase_do_vao(&face, id_borda), None);
         assert_eq!(frase_do_vao(&face, id_acima), None);
         assert_eq!(frase_do_vao(&face, id_sem), None);
+    }
+
+    // ----- toque no móvel (M3b-1) ----------------------------------------------------------
+
+    fn movel_de(distancia: f64, largura: f64, base: f64, altura: f64) -> MovelDaFace {
+        MovelDaFace {
+            movel: Id::novo(),
+            nome: "Balcão".to_owned(),
+            distancia,
+            largura,
+            base,
+            altura,
+            profundidade: 560.0,
+            afastamento: 0.0,
+            no_piso: base == 0.0,
+            muda_de_lugar: true,
+            muda_de_medida: true,
+        }
+    }
+
+    fn tocar_em(x: f64, y: f64) -> Ponto {
+        camera().para_tela(PontoPlanta::novo(x, y), tela())
+    }
+
+    #[test]
+    fn ponto_na_frente_do_movel_ganha() {
+        let ponto = pt(1000.0, Some(1000.0));
+        let id = ponto.id;
+        let face = com_comodo(Vec::new(), vec![ponto]);
+        let pontos = pontos_na_vista(&face, camera(), tela());
+        let moveis = [movel_de(800.0, 600.0, 0.0, 2000.0)];
+        let na = NaVista {
+            cotas: &[],
+            cotas_na_vista: &[],
+            pontos: &pontos,
+            moveis: &moveis,
+            cotas_do_movel: &[],
+            camera: camera(),
+            tela: tela(),
+        };
+        assert_eq!(
+            alvo_do_toque(&face, &na, tocar_em(1000.0, 1000.0), false),
+            Some(AlvoDoToque::Ponto(id))
+        );
+    }
+
+    #[test]
+    fn porta_na_frente_do_movel_ganha() {
+        let porta = ab(900.0, 400.0, 2000.0, 0.0, TipoAbertura::Porta);
+        let id = porta.id;
+        let face = com_comodo(vec![porta], Vec::new());
+        let moveis = [movel_de(800.0, 600.0, 0.0, 2000.0)];
+        let na = NaVista {
+            cotas: &[],
+            cotas_na_vista: &[],
+            pontos: &[],
+            moveis: &moveis,
+            cotas_do_movel: &[],
+            camera: camera(),
+            tela: tela(),
+        };
+        assert_eq!(
+            alvo_do_toque(&face, &na, tocar_em(1000.0, 1000.0), false),
+            Some(AlvoDoToque::Vista(ToqueNaVista::Abertura {
+                id,
+                campo: None
+            }))
+        );
+    }
+
+    #[test]
+    fn cota_do_movel_e_cota_da_parede_a_mais_perto_ganha_e_empate_e_da_parede() {
+        let face = com_comodo(Vec::new(), Vec::new());
+        let m = movel_de(800.0, 600.0, 0.0, 2000.0);
+        let cotas_do = cotas_do_movel(&m, &face, FIRME, camera(), tela());
+        let da_movel = cotas_do[0].clone();
+        let toque = da_movel.texto;
+        let cotas = [cota_largura()];
+        let moveis = [m.clone()];
+        // A cota da parede a 30 px: a do móvel (no toque) ganha.
+        let longe = [cota_na_vista(
+            0,
+            Ponto {
+                x: toque.x,
+                y: toque.y + 30.0,
+            },
+        )];
+        let na = NaVista {
+            cotas: &cotas,
+            cotas_na_vista: &longe,
+            pontos: &[],
+            moveis: &moveis,
+            cotas_do_movel: &cotas_do,
+            camera: camera(),
+            tela: tela(),
+        };
+        assert_eq!(
+            alvo_do_toque(&face, &na, toque, false),
+            Some(AlvoDoToque::Movel {
+                movel: m.movel,
+                campo: Some(da_movel.campo),
+            })
+        );
+        // Mesma distância: a da parede.
+        let empatada = [cota_na_vista(0, toque)];
+        let na = NaVista {
+            cotas_na_vista: &empatada,
+            ..na
+        };
+        assert_eq!(
+            alvo_do_toque(&face, &na, toque, false),
+            Some(AlvoDoToque::Vista(ToqueNaVista::Largura))
+        );
+    }
+
+    #[test]
+    fn corpo_do_movel_sem_mais_nada_abre_o_movel() {
+        let face = com_comodo(Vec::new(), Vec::new());
+        let m = movel_de(800.0, 600.0, 0.0, 2000.0);
+        let moveis = [m.clone()];
+        let na = NaVista {
+            cotas: &[],
+            cotas_na_vista: &[],
+            pontos: &[],
+            moveis: &moveis,
+            cotas_do_movel: &[],
+            camera: camera(),
+            tela: tela(),
+        };
+        assert_eq!(
+            alvo_do_toque(&face, &na, tocar_em(1000.0, 1000.0), false),
+            Some(AlvoDoToque::Movel {
+                movel: m.movel,
+                campo: None
+            })
+        );
+    }
+
+    #[test]
+    fn tipo_armado_dentro_do_movel_da_ponto_novo() {
+        let face = com_comodo(Vec::new(), Vec::new());
+        let moveis = [movel_de(800.0, 600.0, 0.0, 2000.0)];
+        let na = NaVista {
+            cotas: &[],
+            cotas_na_vista: &[],
+            pontos: &[],
+            moveis: &moveis,
+            cotas_do_movel: &[],
+            camera: camera(),
+            tela: tela(),
+        };
+        match alvo_do_toque(&face, &na, tocar_em(1000.0, 1000.0), true) {
+            Some(AlvoDoToque::Novo { x }) => assert!((x - 1000.0).abs() < 1e-6, "x {x}"),
+            outro => panic!("esperava ponto novo, veio {outro:?}"),
+        }
+    }
+
+    // ----- móvel contido numa abertura (M3b-1, contrato L2) ---------------------------------
+
+    /// O vão de 1200 x 2100, a 1000 mm do canto esquerdo da face e do chão.
+    fn vao() -> AberturaDaFace {
+        ab(1000.0, 1200.0, 2100.0, 0.0, TipoAbertura::Vao)
+    }
+
+    fn alvo_no(
+        face: &Face,
+        moveis: &[MovelDaFace],
+        pontos: &[PontoNaVista],
+        toque: Ponto,
+    ) -> Option<AlvoDoToque> {
+        let na = NaVista {
+            cotas: &[],
+            cotas_na_vista: &[],
+            pontos,
+            moveis,
+            cotas_do_movel: &[],
+            camera: camera(),
+            tela: tela(),
+        };
+        alvo_do_toque(face, &na, toque, false)
+    }
+
+    #[test]
+    fn nicho_dentro_do_vao_ganha_o_toque_e_o_vao_fora_dele_a_abertura() {
+        let abertura = vao();
+        let id = abertura.id;
+        let face = com_comodo(vec![abertura], Vec::new());
+        // Nicho de 600 x 600, com o canto em (1300, 1000): cabe todo dentro do vão.
+        let nicho = movel_de(1300.0, 600.0, 1000.0, 600.0);
+        let moveis = [nicho.clone()];
+        assert_eq!(
+            alvo_no(&face, &moveis, &[], tocar_em(1600.0, 1300.0)),
+            Some(AlvoDoToque::Movel {
+                movel: nicho.movel,
+                campo: None
+            })
+        );
+        assert_eq!(
+            alvo_no(&face, &moveis, &[], tocar_em(1100.0, 300.0)),
+            Some(AlvoDoToque::Vista(ToqueNaVista::Abertura {
+                id,
+                campo: None
+            }))
+        );
+    }
+
+    #[test]
+    fn movel_com_as_mesmas_bordas_do_vao_ganha() {
+        let abertura = vao();
+        let face = com_comodo(vec![abertura], Vec::new());
+        let igual = movel_de(1000.0, 1200.0, 0.0, 2100.0);
+        assert_eq!(
+            alvo_no(
+                &face,
+                std::slice::from_ref(&igual),
+                &[],
+                tocar_em(1600.0, 1000.0)
+            ),
+            Some(AlvoDoToque::Movel {
+                movel: igual.movel,
+                campo: None
+            })
+        );
+    }
+
+    #[test]
+    fn movel_que_passa_100_do_vao_abre_a_abertura_na_area_comum_e_o_movel_no_que_sobra() {
+        let abertura = vao();
+        let id = abertura.id;
+        let face = com_comodo(vec![abertura], Vec::new());
+        // De 1000 a 2300 mm: passa 100 mm do vão (que vai até 2200), então não cabe e não é contido.
+        let passa = movel_de(1000.0, 1300.0, 0.0, 2100.0);
+        let moveis = [passa.clone()];
+        assert_eq!(
+            alvo_no(&face, &moveis, &[], tocar_em(1500.0, 1000.0)),
+            Some(AlvoDoToque::Vista(ToqueNaVista::Abertura {
+                id,
+                campo: None
+            }))
+        );
+        assert_eq!(
+            alvo_no(&face, &moveis, &[], tocar_em(2250.0, 1000.0)),
+            Some(AlvoDoToque::Movel {
+                movel: passa.movel,
+                campo: None
+            })
+        );
+    }
+
+    #[test]
+    fn ponto_na_frente_do_nicho_dentro_do_vao_ganha() {
+        let abertura = vao();
+        let ponto = pt(1500.0, Some(1300.0));
+        let id = ponto.id;
+        let face = com_comodo(vec![abertura], vec![ponto]);
+        let pontos = pontos_na_vista(&face, camera(), tela());
+        let nicho = movel_de(1300.0, 600.0, 1000.0, 600.0);
+        assert_eq!(
+            alvo_no(&face, &[nicho], &pontos, tocar_em(1500.0, 1300.0)),
+            Some(AlvoDoToque::Ponto(id))
+        );
     }
 }

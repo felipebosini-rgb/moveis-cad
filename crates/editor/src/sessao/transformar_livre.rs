@@ -377,7 +377,7 @@ impl Sessao {
         let resultado = if copia {
             self.gravar_acao_livre(objeto, NOME_DO_PASSO_DA_COPIA, |m| {
                 copiar(m, &alvos, matriz, Some(PRAZO_DA_ACAO))
-                    .map(|Copiado { mudou, alvos }| ((Some(alvos), 0), mudou))
+                    .map(|Copiado { mudou, alvos, .. }| ((Some(alvos), 0), mudou))
             })
         } else {
             self.gravar_acao_livre(objeto, frases.nome, |m| {

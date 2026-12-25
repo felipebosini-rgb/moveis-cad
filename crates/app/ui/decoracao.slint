@@ -38,6 +38,9 @@ export global DecoracaoUi {
     in property <string> escolha-titulo;
     in property <[string]> escolha-linhas;
     in property <string> escolha-dica;
+    // Juntar do painel: aparece com 2 faces ou mais escolhidas no modo (ver `edicao_livre_ui.rs`).
+    in property <bool> pode-juntar: false;
+    callback juntar();
     // Abre o diálogo "Guardar na biblioteca da empresa" para a decoração selecionada (biblioteca_ui.rs).
     callback guardar-na-biblioteca();
 }
@@ -119,6 +122,13 @@ export component PainelDaDecoracao inherits VerticalLayout {
             font-size: 12px;
             color: Paleta.texto-suave;
             wrap: word-wrap;
+        }
+        if DecoracaoUi.pode-juntar: HorizontalLayout {
+            Botao {
+                texto: "Juntar";
+                clicado => { DecoracaoUi.juntar(); }
+            }
+            Rectangle { }
         }
     }
     if !DecoracaoUi.em-edicao-livre: HorizontalLayout {

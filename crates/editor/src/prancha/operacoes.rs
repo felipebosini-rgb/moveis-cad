@@ -19,6 +19,8 @@
 //! vista ganham a `altura_vista` coerente (`altura × denominador`), para a montagem não avisar
 //! "a escala gravada na janela não é a da vista".
 
+use std::collections::{HashMap, HashSet};
+
 use cad2d::exibicao::OpcoesExibicao;
 use cad2d::prancha::{
     DestinoDoCampo, EstadoDaVista, PacoteDoCarimbo, estado_e_documentos_da_vista,
@@ -27,9 +29,9 @@ use cad2d::prancha::{
 use cad2d::vistas::{Escopo, LimitesDaVista, Olhar};
 use modelo::{
     CampoAutomatico, ConteudoDaMarcenaria, DefinicaoDeVista, Desenho2D, DirecaoCardeal,
-    Documento2D, Entidade2D, EscalaDaVista, EscopoDaVista, Forma2D, FormatoDaPrancha, Id, Janela,
-    LadoDoOlhar, MAX_CARACTERES_DA_REVISAO, MargensDaPrancha, ModeloDoCarimbo, Movel, Ponto2D,
-    PontoPlanta, Prancha, Projeto, TipoDaVista, Vetor3D, data_valida,
+    Documento2D, DonoDesenho, Entidade2D, EscalaDaVista, EscopoDaVista, Forma2D, FormatoDaPrancha,
+    Id, Janela, LadoDoOlhar, MAX_CARACTERES_DA_REVISAO, MargensDaPrancha, ModeloDoCarimbo, Movel,
+    Ponto2D, PontoPlanta, Prancha, Projeto, TipoDaVista, Vetor3D, data_valida,
 };
 
 use super::carimbo_empresa::CarimboDaEmpresa;
@@ -1184,12 +1186,21 @@ pub struct LinhaDaPrancha {
 
 /// As pranchas em ordem de número, para a lista da esquerda.
 pub fn linhas_das_pranchas(projeto: &Projeto) -> Vec<LinhaDaPrancha> {
+    // O desenho de cada prancha, montado uma vez: o primeiro de cada dono, como `desenho_da_prancha`.
+    let mut desenho_de: HashMap<Id<Prancha>, &Desenho2D> = HashMap::new();
+    for (_, d) in projeto.desenhos().iter() {
+        if let DonoDesenho::Prancha { prancha } = d.dono {
+            desenho_de.entry(prancha).or_insert(d);
+        }
+    }
     projeto
         .vista()
         .pranchas_em_ordem()
         .into_iter()
         .map(|(id, p)| {
-            let n = modelo::vistas_da_prancha(projeto.vista(), id).len();
+            let n = desenho_de
+                .get(&id)
+                .map_or(0, |d| modelo::vistas_do_desenho(projeto.vista(), d).len());
             LinhaDaPrancha {
                 id,
                 numero: p.numero,
@@ -1221,25 +1232,34 @@ pub struct LinhaDaVista {
 
 /// As vistas do projeto, por nome.
 pub fn linhas_das_vistas(projeto: &Projeto) -> Vec<LinhaDaVista> {
+    // Uma passada por todos os desenhos: as janelas de cada vista e as vistas com desenho próprio.
+    let mut janelas: HashMap<Id<DefinicaoDeVista>, usize> = HashMap::new();
+    let mut com_anotacao: HashSet<Id<DefinicaoDeVista>> = HashSet::new();
+    for (_, d) in projeto.desenhos().iter() {
+        if let DonoDesenho::Vista { vista } = d.dono {
+            com_anotacao.insert(vista);
+        }
+        for folha in &d.documento.folhas {
+            for e in &folha.entidades {
+                if let Forma2D::Janela(Janela {
+                    vista: Some(vista), ..
+                }) = &e.forma
+                {
+                    *janelas.entry(*vista).or_insert(0) += 1;
+                }
+            }
+        }
+    }
     let mut v: Vec<LinhaDaVista> = projeto
         .vistas()
         .iter()
-        .map(|(id, d)| {
-            let janelas = projeto
-                .desenhos()
-                .iter()
-                .flat_map(|(_, x)| x.documento.folhas.iter())
-                .flat_map(|f| f.entidades.iter())
-                .filter(|e| matches!(&e.forma, Forma2D::Janela(j) if j.vista == Some(id)))
-                .count();
-            LinhaDaVista {
-                id,
-                nome: d.nome.clone(),
-                escala: d.escala,
-                tipo: d.tipo.rotulo(),
-                janelas,
-                tem_anotacoes: projeto.vista().desenho_da_vista(id).is_some(),
-            }
+        .map(|(id, d)| LinhaDaVista {
+            id,
+            nome: d.nome.clone(),
+            escala: d.escala,
+            tipo: d.tipo.rotulo(),
+            janelas: janelas.get(&id).copied().unwrap_or(0),
+            tem_anotacoes: com_anotacao.contains(&id),
         })
         .collect();
     v.sort_by(|a, b| {

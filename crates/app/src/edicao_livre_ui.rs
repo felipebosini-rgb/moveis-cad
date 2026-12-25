@@ -52,6 +52,7 @@ pub fn sincronizar(app: &Janela, sessao: &mut Sessao) {
         .unwrap_or_default();
     app.set_livre_editando(objeto.is_some());
     app.set_livre_tem_guias(sessao.tem_guias_livres());
+    app.set_livre_pode_juntar(sessao.pode_juntar_livres());
     app.set_livre_nome(nome.into());
     espelhar_painel(app, sessao);
     marcar(app, sessao);
@@ -61,6 +62,13 @@ pub fn sincronizar(app: &Janela, sessao: &mut Sessao) {
 /// não refazer o layout a cada quadro. Fora do modo, o painel volta aos campos de posição.
 fn espelhar_painel(app: &Janela, sessao: &Sessao) {
     let ui = app.global::<DecoracaoUi>();
+    let pode = juntar_no_painel(
+        sessao.pode_juntar_livres(),
+        sessao.faces_escolhidas_para_juntar(),
+    );
+    if ui.get_pode_juntar() != pode {
+        ui.set_pode_juntar(pode);
+    }
     let Some(painel) = sessao.painel_da_escolha() else {
         ui.set_em_edicao_livre(false);
         return;
@@ -81,6 +89,11 @@ fn espelhar_painel(app: &Janela, sessao: &Sessao) {
     if atuais != linhas {
         ui.set_escolha_linhas(ModelRc::new(VecModel::from(linhas)));
     }
+}
+
+/// O botão Juntar do painel: só com o Juntar possível e 2 faces ou mais escolhidas (uma face só não junta).
+fn juntar_no_painel(pode: bool, faces: usize) -> bool {
+    pode && faces >= 2
 }
 
 /// A marca fica **em cima do ponto capturado**, projetado na tela (pixels físicos convertidos para lógicos). O rótulo
@@ -263,6 +276,14 @@ mod testes {
         let mut s = Sessao::nova();
         let id = s.inserir_modelo_livre().expect("inserir");
         (s, editor::Item::ModeloLivre(id))
+    }
+
+    #[test]
+    fn juntar_no_painel_pede_duas_faces_e_o_modo_aberto() {
+        assert!(!juntar_no_painel(true, 1), "uma face só não junta");
+        assert!(!juntar_no_painel(true, 0), "sem escolha, não");
+        assert!(juntar_no_painel(true, 2));
+        assert!(!juntar_no_painel(false, 2), "com operação no meio, não");
     }
 
     #[test]

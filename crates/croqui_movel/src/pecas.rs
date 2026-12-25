@@ -438,7 +438,7 @@ fn contem_xz(vol: &Volume, (x, z): (f64, f64)) -> bool {
 }
 
 /// O nome do móvel para o passo de desfazer.
-fn nome_do_movel(projeto: &Projeto, movel: Id<Movel>) -> String {
+pub(crate) fn nome_do_movel(projeto: &Projeto, movel: Id<Movel>) -> String {
     projeto
         .obter(movel)
         .map(|mv| mv.nome.clone())
@@ -446,7 +446,11 @@ fn nome_do_movel(projeto: &Projeto, movel: Id<Movel>) -> String {
 }
 
 /// A base comum: a face refeita do projeto e a linha do móvel nela. Móvel fora da parede recusa.
-fn movel_na_face(projeto: &Projeto, face: &Face, movel: Id<Movel>) -> Result<MovelDaFace, String> {
+pub(crate) fn movel_na_face(
+    projeto: &Projeto,
+    face: &Face,
+    movel: Id<Movel>,
+) -> Result<MovelDaFace, String> {
     let face = refazer(projeto, face)?;
     vistos(projeto, &face)?
         .into_iter()

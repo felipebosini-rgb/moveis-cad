@@ -407,6 +407,8 @@ fn construir(
         // O título e a escala saem embaixo da janela, escritos pela montagem da prancha.
         titulo: false,
         etiquetas: etiquetas.unwrap_or_else(|| etiquetas_da_vista(projeto, id)),
+        // Os balões das vistas de marcenaria (M4b): só a prancha os liga.
+        baloes: true,
         ..ParametrosVista::default()
     };
     let (vista, projecao) = gerar(projeto, definicao, &parametros);

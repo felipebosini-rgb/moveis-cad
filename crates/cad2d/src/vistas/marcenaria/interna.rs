@@ -13,6 +13,7 @@ use super::super::cotagem::{Classe, PASSO, RECUO, Referencia, Sentido};
 use super::super::geo::P;
 use super::super::planta::vista_vazia;
 use super::super::{CodigoDeAviso, Vista};
+use super::baloes::{self, FOLGA_VISIVEL, Folgas, Visao};
 use super::cadeia::{cotar_cadeia, cotar_total};
 use super::pecas::{Peca, pecas_do_movel};
 use super::projecao::{
@@ -157,6 +158,16 @@ pub(super) fn gerar(
 
     r.avisar(&mut c, movel, "vista interna");
     let cotas = c.fechar_cotas();
+    // Os balões saem depois do fechamento das cotas: o que eles evitam já está no desenho.
+    let visoes = [Visao::Pecas {
+        pecas: &pecas,
+        q: &q,
+    }];
+    let folgas = Folgas {
+        tapam: FOLGA_VISIVEL,
+        silhueta: FOLGA_VISIVEL,
+    };
+    let origens = baloes::escrever(&mut c, movel, "vista interna", folgas, &visoes);
     Vista {
         documento: c.doc,
         avisos: c.avisos,
@@ -164,7 +175,7 @@ pub(super) fn gerar(
         aberturas: 0,
         moveis: 1,
         cotas,
-        origens: Default::default(),
+        origens,
     }
 }
 

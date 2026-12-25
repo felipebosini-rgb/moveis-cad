@@ -376,6 +376,53 @@ pub(super) fn linhas_visiveis_com(
     }
 }
 
+/// Uma parte da peça no quadro, para o balão (M4b): a silhueta e o que a tapa.
+pub(super) struct ParteVisivel {
+    pub(super) silhueta: Poligono,
+    pub(super) tapam: Vec<Poligono>,
+}
+
+/// As peças de um quadro já preparadas para a regra de tapar (`preparar`, feito uma vez por quadro).
+pub(super) struct Vistos(Vec<Option<Visto>>);
+
+/// Prepara as peças (na ordem de `pecas`) de um quadro, para `partes_visiveis_da_peca`.
+pub(super) fn vistos_do_quadro(pecas: &[Peca], q: &Quadro) -> Vistos {
+    Vistos(pecas.iter().map(|p| preparar(p, q)).collect())
+}
+
+/// As partes visíveis da peça `i` no quadro, com o que está à frente de cada uma. É a mesma regra das
+/// linhas (`preparar` e `tapadores_de`), sem escrever outra; só entra em `tapam` o polígono cuja caixa
+/// toca a da silhueta. Gasta do `trabalho` só o que `tapadores_de` gasta (o chanfro). `None` se a conta
+/// acabou nessa peça: a visibilidade dela sairia errada, então ela não é avaliada.
+pub(super) fn partes_visiveis_da_peca(
+    i: usize,
+    pecas: &[Peca],
+    vistos: &Vistos,
+    q: &Quadro,
+    trabalho: &mut u64,
+) -> Option<Vec<ParteVisivel>> {
+    let Some(vi) = &vistos.0[i] else {
+        return Some(Vec::new());
+    };
+    let mut estourado = false;
+    let mut partes = Vec::with_capacity(vi.silhuetas.len());
+    for (silhueta, frente) in vi.silhuetas.iter().zip(&vi.frentes) {
+        let tapam: Vec<Poligono> =
+            tapadores_de(i, *frente, pecas, &vistos.0, q, trabalho, &mut estourado)
+                .into_iter()
+                .filter(|t| caixas_se_tocam(&t.caixa, &silhueta.caixa, TOL))
+                .map(|t| t.into_owned())
+                .collect();
+        partes.push(ParteVisivel {
+            silhueta: silhueta.clone(),
+            tapam,
+        });
+    }
+    // Saldo zero também conta como estouro: sem saldo para o próximo pedaço, não dá para saber se
+    // faltou algum.
+    (!estourado && *trabalho > 0).then_some(partes)
+}
+
 /// A profundidade do pedaço `a`-`b` do contorno da peça: a menor entre as partes cuja silhueta
 /// contém o meio dele (nenhuma: a menor da peça). O meio basta porque `contorno_da_uniao` já corta
 /// a aresta onde outra parte começa ou acaba. Uma parte só, todas na mesma frente ou orçamento no
@@ -520,6 +567,40 @@ pub(super) fn contorno_geral(
     (vec![(a, b), (b, c), (c, d), (d, a)], false)
 }
 
+/// A cena da régua (M4b): uma base de 900 x 600 x 18 deitada em z = 100, com `recorte` (ou sem), e uma
+/// régua de `medidas` de face em `pos`. É a cena dos testes desta vista e dos testes dos balões, que a
+/// dividem sem copiar. Só existe em teste.
+#[cfg(test)]
+pub(super) fn cena_da_regua(
+    recorte: Option<Usinagem>,
+    medidas: (f64, f64, f64),
+    pos: [f64; 3],
+) -> (Projeto, Id<Movel>) {
+    let (mut p, m, mat) = movel_vazio();
+    let mut base = chapa(
+        m,
+        mat,
+        Papel::Base,
+        (900.0, 600.0, 18.0),
+        DEITADA,
+        [0.0, 0.0, 100.0],
+    );
+    if let Some(r) = recorte {
+        base.usinagens.push(r);
+    }
+    inserir(&mut p, base);
+    inserir(
+        &mut p,
+        chapa(m, mat, Papel::PrateleiraFixa, medidas, DE_FRENTE, pos),
+    );
+    (p, m)
+}
+
+#[cfg(test)]
+use super::apoio_de_teste::{DE_FRENTE, DEITADA, chapa, inserir, movel_vazio};
+#[cfg(test)]
+use modelo::{Id, Movel, Papel, Projeto, Usinagem};
+
 #[cfg(test)]
 mod testes {
     use super::super::apoio_de_teste::*;
@@ -642,23 +723,7 @@ mod testes {
         medidas: (f64, f64, f64),
         pos: [f64; 3],
     ) -> Vec<(P, P)> {
-        let (mut p, m, mat) = movel_vazio();
-        let mut base = chapa(
-            m,
-            mat,
-            Papel::Base,
-            (900.0, 600.0, 18.0),
-            DEITADA,
-            [0.0, 0.0, 100.0],
-        );
-        if let Some(r) = recorte {
-            base.usinagens.push(r);
-        }
-        inserir(&mut p, base);
-        inserir(
-            &mut p,
-            chapa(m, mat, Papel::PrateleiraFixa, medidas, DE_FRENTE, pos),
-        );
+        let (p, m) = cena_da_regua(recorte, medidas, pos);
         let pecas = pecas_do_movel(&p, m, None);
         let regua = indice_do_papel(&pecas.pecas, Papel::PrateleiraFixa);
         let mut cheio = ORCAMENTO_DE_COMPARACOES;

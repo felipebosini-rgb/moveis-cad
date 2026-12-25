@@ -26,6 +26,7 @@ use modelo_livre::{AlvoRef, AlvosLivres, DVec3};
 use vista3d::matematica::{V3, distancia, dot, escalar, lerp, normalizar, somar, subtrair};
 use vista3d::{CameraVista, CenaVista, PlanoDeCorte, Raio};
 
+use crate::escolha::RegraDeGrupo;
 use crate::fita::{
     ContextoSnap, EixoMundo, Projetor, TipoSnap, atinge_objeto, candidatos_do_objeto, dist2,
     e_avesso, profundidade, raio_ate, raio_caixa, raio_plano_z, raio_reta, raio_segmento,
@@ -823,6 +824,75 @@ pub(crate) fn face_sob_o_cursor(ctx: &Contexto, cursor: (f64, f64)) -> Option<(A
     primeiro_acerto_e_tampa(ctx, &raio)
         .filter(|(_, _, tampa)| !tampa)
         .map(|(a, n, _)| (a, n))
+}
+
+/// Janela, em mm, da face do objeto sobre a face editável: uma face solta desenhada sobre a face de um grupo empata
+/// com ela, e o arredondamento decidiria errado em metade dos pontos. Com 0, o clique cai na face do grupo.
+pub(crate) const JANELA_DA_FACE_MM: f64 = 0.001;
+
+/// O que o raio acerta primeiro, com a preferência pela face editável da regra de grupo (ver `escolha`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FaceSob {
+    /// Nada.
+    Nada,
+    /// A tampa do corte.
+    Tampa,
+    /// Outro objeto da cena, pelo id.
+    Outro(u32),
+    /// Um alvo do objeto em edição, com o ponto dele.
+    DoObjeto(Acerto),
+}
+
+/// O acerto mais perto. Se ele não é editável, procura a face editável que está na mesma posição (até
+/// `JANELA_DA_FACE_MM` além do acerto mais perto) e fica com a mais perto dela. Sem ela, vale o acerto mais perto.
+pub(crate) fn face_sob_com_regra(ctx: &Contexto, regra: RegraDeGrupo, raio: &Raio) -> FaceSob {
+    let Some((acerto, _, tampa)) = primeiro_acerto_e_tampa(ctx, raio) else {
+        return FaceSob::Nada;
+    };
+    if tampa {
+        return FaceSob::Tampa;
+    }
+    let alvo = match acerto.alvo {
+        AlvoDaCaptura::DoObjeto(a) => a,
+        AlvoDaCaptura::OutroObjeto(id) => return FaceSob::Outro(id),
+        _ => return FaceSob::Nada,
+    };
+    if regra.editavel(ctx.alvos, alvo) {
+        return FaceSob::DoObjeto(acerto);
+    }
+    // A direção do raio é unitária: a distância até o acerto é o parâmetro `s` (mm).
+    let s0 = distancia(raio.origem, acerto.ponto);
+    let (origem, direcao) = raio_no_sistema_do_objeto(ctx, raio);
+    let mut melhor: Option<(f64, usize)> = None;
+    ctx.alvos
+        .arvore()
+        .algum(origem, direcao, s0 + JANELA_DA_FACE_MM + 1e-6, &mut |i| {
+            let Some((a, tri)) = ctx.alvos.triangulo(i) else {
+                return false;
+            };
+            if !regra.editavel(ctx.alvos, a)
+                || (ctx.corte.is_some() && e_avesso(&tri_mundo(ctx, tri), raio))
+            {
+                return false;
+            }
+            if let Some(s) = acerto_do_triangulo(ctx, raio, tri)
+                && s <= s0 + JANELA_DA_FACE_MM
+                && melhor.is_none_or(|(m, j)| s < m || (s == m && i < j))
+            {
+                melhor = Some((s, i));
+            }
+            false
+        });
+    if let Some((s, i)) = melhor
+        && let Some((a, _)) = ctx.alvos.triangulo(i)
+    {
+        let ponto = somar(raio.origem, escalar(raio.direcao, s));
+        return FaceSob::DoObjeto(Acerto {
+            ponto,
+            alvo: AlvoDaCaptura::DoObjeto(a),
+        });
+    }
+    FaceSob::DoObjeto(acerto)
 }
 
 /// Ordem de prioridade (ver o módulo): reserva por último, depois o tipo, a distância em centésimos de pixel, a

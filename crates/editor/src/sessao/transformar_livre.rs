@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use modelo_livre::grupos::normalizar_escolha;
 use modelo_livre::transformar::{
     Copiado, ErroTransformar, OpcoesDaCopia, Previa, copiar_com, transformar,
 };
@@ -15,7 +16,9 @@ use super::Ferramenta;
 use super::Sessao;
 use super::desenho_livre::{MESMO_PONTO_M, PRAZO_DA_ACAO, PlanoDoClique};
 use super::edicao_livre::Pecas;
-use super::grupos_livres::inteiros_na_escolha;
+use super::grupos_livres::{
+    expandir_para_operar, inteiros_na_escolha, peca_bloqueada_dentro, sem_repetir,
+};
 use super::puxar_livre::COR_DA_PREVIA;
 use crate::escolha::{self, Escolha};
 use crate::fita::EixoMundo;
@@ -169,12 +172,17 @@ pub(crate) fn linha_no_mundo(t: &modelo::Transformacao, a: DVec3, b: DVec3) -> v
 
 /// O que o Mover pegaria sob o cursor sem escolha: a mesma conta do clique do Selecionar, com a superfície da face
 /// ou o círculo inteiro (`alvos_do_clique`). Fora de alvo, vazio.
-pub(crate) fn sob_o_cursor(pecas: &Pecas, pos: (f64, f64)) -> BTreeSet<AlvoRef> {
-    match escolha::escolher_com_captura(&pecas.contexto(), pos).0 {
+pub(crate) fn sob_o_cursor(
+    pecas: &Pecas,
+    regra: escolha::RegraDeGrupo,
+    pos: (f64, f64),
+) -> BTreeSet<AlvoRef> {
+    match escolha::escolher_com_regra(&pecas.contexto(), regra, pos).0 {
+        Escolha::Alvo(alvo @ AlvoRef::Grupo(_)) => BTreeSet::from([alvo]),
         Escolha::Alvo(alvo) => super::desenho_livre::alvos_do_clique(&pecas.alvos, alvo)
             .into_iter()
             .collect(),
-        Escolha::Outro(_) | Escolha::Nada => BTreeSet::new(),
+        Escolha::Outro(_) | Escolha::Nada | Escolha::Fora(_) | Escolha::Tampa => BTreeSet::new(),
     }
 }
 
@@ -279,6 +287,7 @@ impl Sessao {
     /// O primeiro clique do Mover, do Girar e da Escala: pega o que está escolhido, ou o que está sob o
     /// cursor, e guarda o ponto (a partida). `false` se nada foi pego. Quem chama põe a `ponto_inicial`, se quiser.
     pub(crate) fn pegar_o_alvo(&mut self, pos: (f64, f64), captura: Option<Captura>) -> bool {
+        let regra = self.regra_de_grupo();
         let Some(pecas) = self.pecas_da_edicao() else {
             return false;
         };
@@ -286,7 +295,7 @@ impl Sessao {
             return false;
         };
         let (alvos, temporaria): (Vec<AlvoRef>, bool) = if e.escolhidos.is_empty() {
-            (sob_o_cursor(&pecas, pos).into_iter().collect(), true)
+            (sob_o_cursor(&pecas, regra, pos).into_iter().collect(), true)
         } else {
             (e.escolhidos.iter().copied().collect(), false)
         };
@@ -314,8 +323,10 @@ impl Sessao {
         let modelo = Arc::clone(&malha.modelo);
         let partida = ponto_do_desenho(None, &captura);
         let partida_mundo = captura.ponto;
-        let previa = modelo_livre::transformar::previa(&modelo, &alvos);
-        let previa_da_copia = modelo_livre::transformar::previa_da_copia(&modelo, &alvos);
+        // A prévia desenha o que de fato anda: cada grupo da escolha vira as peças dele.
+        let (expandidos, _) = expandir_para_operar(&modelo, &alvos);
+        let previa = modelo_livre::transformar::previa(&modelo, &expandidos);
+        let previa_da_copia = modelo_livre::transformar::previa_da_copia(&modelo, &expandidos);
         if let Some(e) = self.edicao_livre.as_mut() {
             e.transformar.pegada = Some(Box::new(PegadaDeTransformar {
                 alvos,
@@ -386,16 +397,27 @@ impl Sessao {
         // Os alvos que nasceram, na cópia; `None` quando não é cópia (a escolha fica como estava).
         let resultado = if copia {
             self.gravar_acao_livre(objeto, NOME_DO_PASSO_DA_COPIA, |m| {
+                // Os grupos da escolha vão inteiros para a cópia (`copiar_com`); peça bloqueada dentro recusa antes.
+                let (todos, do_grupo) = expandir_para_operar(m, &alvos);
+                if peca_bloqueada_dentro(m, &do_grupo) {
+                    return Err(ErroTransformar::PecaBloqueadaNoGrupo);
+                }
+                let grupos = sem_repetir(&do_grupo, &inteiros);
                 let opcoes = OpcoesDaCopia {
-                    grupos: &inteiros,
+                    grupos: &grupos,
                     ..Default::default()
                 };
-                copiar_com(m, &alvos, matriz, opcoes, Some(PRAZO_DA_ACAO))
+                copiar_com(m, &todos, matriz, opcoes, Some(PRAZO_DA_ACAO))
                     .map(|Copiado { mudou, alvos, .. }| ((Some(alvos), 0), mudou))
             })
         } else {
             self.gravar_acao_livre(objeto, frases.nome, |m| {
-                transformar(m, &alvos, matriz, Some(PRAZO_DA_ACAO))
+                // Um grupo da escolha vira as peças dele; peça bloqueada dentro recusa antes.
+                let (todos, do_grupo) = expandir_para_operar(m, &alvos);
+                if peca_bloqueada_dentro(m, &do_grupo) {
+                    return Err(ErroTransformar::PecaBloqueadaNoGrupo.to_string());
+                }
+                transformar(m, &todos, matriz, Some(PRAZO_DA_ACAO))
                     .map(|r| ((None, r.dobradas), r.mudou))
                     .map_err(|erro| match (&erro, frases.entorta) {
                         (ErroTransformar::Entorta, Some(frase)) => frase.to_owned(),
@@ -413,6 +435,14 @@ impl Sessao {
                 false
             }
             Ok(Some((nascidos, dobradas))) => {
+                // Com a chave, a cópia que nasce vai para o grupo de cima (`Grupo(novo)`), como o clique faz.
+                let nascidos = match (nascidos, self.malhas_livres.get(&objeto)) {
+                    (Some(nascidos), Some(malha)) if self.clique_em_grupo => {
+                        let nascidos: BTreeSet<AlvoRef> = nascidos.into_iter().collect();
+                        Some(normalizar_escolha(&malha.alvos, None, &nascidos).1)
+                    }
+                    (nascidos, _) => nascidos.map(|v| v.into_iter().collect::<BTreeSet<AlvoRef>>()),
+                };
                 // A gravação já largou o estado pelo `Default` (a cópia se desliga): a escolha nova entra depois.
                 if let Some(e) = self.edicao_livre.as_mut() {
                     e.transformar = Default::default();

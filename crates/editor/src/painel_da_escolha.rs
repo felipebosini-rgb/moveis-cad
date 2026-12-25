@@ -57,17 +57,21 @@ fn plural(n: usize, um: &str, varios: &str) -> String {
 
 /// Resumo do que está escolhido, em português simples ("Escolhido: 1 face", "Escolhido: 3 faces, 4 arestas").
 pub fn resumo_da_escolha(escolhidos: &BTreeSet<AlvoRef>) -> String {
-    let (mut faces, mut arestas, mut pontas, mut pecas) = (0, 0, 0, 0);
+    let (mut grupos, mut faces, mut arestas, mut pontas, mut pecas) = (0, 0, 0, 0, 0);
     for a in escolhidos {
         match a {
             AlvoRef::Face(_) => faces += 1,
             AlvoRef::Aresta(_) => arestas += 1,
             AlvoRef::Vertice(_) => pontas += 1,
             AlvoRef::Instancia(_) => pecas += 1,
-            AlvoRef::Grupo(_) => {}
+            AlvoRef::Grupo(_) => grupos += 1,
         }
     }
     let mut partes = Vec::new();
+    // Os grupos vêm primeiro: "Escolhido: 2 grupos, 1 face".
+    if grupos > 0 {
+        partes.push(plural(grupos, "grupo", "grupos"));
+    }
     if faces > 0 {
         partes.push(plural(faces, "face", "faces"));
     }
@@ -152,13 +156,20 @@ fn grupo_e_agrupar(
         return (None, tem_algo_que_junta);
     }
     let tudo = tudo_dos_grupos(alvos, &grupos);
+    // `Grupo(p)` na escolha vale como p inteiro: o que p tem visível conta como escolhido.
+    let mut cobertos = escolhidos.clone();
+    for a in escolhidos {
+        if let AlvoRef::Grupo(p) = a {
+            cobertos.extend(tudo.get(p).into_iter().flatten().copied());
+        }
+    }
     // Exatamente um grupo inteiro e nada mais: agrupar não tem o que juntar. Toda a escolha é desse grupo, e tudo o que
     // ele tem visível está nela (arestas e pontas dele podem estar junto).
     let inteiro = grupos.len() == 1
         && escolhidos
             .iter()
             .all(|a| alvos.grupo_de_cima(*a).is_some_and(|g| grupos.contains(&g)))
-        && tudo.values().all(|t| t.is_subset(escolhidos));
+        && tudo.values().all(|t| t.is_subset(&cobertos));
     let pode_agrupar = tem_algo_que_junta && !inteiro;
     let texto = match grupos.iter().copied().next() {
         Some(p)
@@ -172,7 +183,7 @@ fn grupo_e_agrupar(
         }
         _ => format!("Na escolha: {}", plural(grupos.len(), "grupo", "grupos")),
     };
-    let pode_escolher_todo = tudo.values().any(|t| !t.is_subset(escolhidos));
+    let pode_escolher_todo = tudo.values().any(|t| !t.is_subset(&cobertos));
     (
         Some(LinhaDoGrupo {
             texto,
@@ -217,6 +228,14 @@ pub fn painel(alvos: &AlvosLivres, escolhidos: &BTreeSet<AlvoRef>) -> PainelDaEs
     .filter(|t| **t)
     .count();
     let mut linhas: Vec<(String, String)> = Vec::new();
+    // Grupo misturado com outras coisas: a contagem vem antes das medidas.
+    let grupos_na_escolha = escolhidos
+        .iter()
+        .filter(|a| matches!(a, AlvoRef::Grupo(_)))
+        .count();
+    if grupos_na_escolha > 0 && grupos_na_escolha < escolhidos.len() {
+        linhas.push(("Grupos".into(), grupos_na_escolha.to_string()));
+    }
     if tipos > 1 {
         // Misturados: a contagem por tipo.
         if !faces.is_empty() {
@@ -287,6 +306,15 @@ pub fn painel(alvos: &AlvosLivres, escolhidos: &BTreeSet<AlvoRef>) -> PainelDaEs
     }
     if let [peca] = pecas.as_slice() {
         let (lo, hi) = peca.caixa;
+        let dim = [hi.x - lo.x, hi.y - lo.y, hi.z - lo.z].map(metros_para_mm);
+        linhas.push(("Largura".into(), formatar_mm(dim[0])));
+        linhas.push(("Profundidade".into(), formatar_mm(dim[1])));
+        linhas.push(("Altura".into(), formatar_mm(dim[2])));
+    }
+    // Um grupo só, sem mais nada: as medidas da caixa de P, como as da peça.
+    if let Some(AlvoRef::Grupo(p)) = escolhidos.iter().next().filter(|_| escolhidos.len() == 1)
+        && let Some((lo, hi)) = alvos.grupos.grupo(*p).and_then(|g| g.caixa)
+    {
         let dim = [hi.x - lo.x, hi.y - lo.y, hi.z - lo.z].map(metros_para_mm);
         linhas.push(("Largura".into(), formatar_mm(dim[0])));
         linhas.push(("Profundidade".into(), formatar_mm(dim[1])));

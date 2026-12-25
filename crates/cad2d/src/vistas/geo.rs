@@ -537,7 +537,7 @@ pub(crate) fn intervalos_no_poligono(a: P, b: P, pol: &Poligono) -> Vec<(f64, f6
 }
 
 /// Ponto dentro do polígono (regra par-ímpar), ou sobre a fronteira dele, a até `TOL`.
-fn dentro_ou_na_fronteira(pol: &Poligono, p: P) -> bool {
+pub(crate) fn dentro_ou_na_fronteira(pol: &Poligono, p: P) -> bool {
     for k in 0..pol.pts.len() {
         let (c, e) = pol.aresta(k);
         if ponto_a_segmento(p, c, e).0 <= TOL {

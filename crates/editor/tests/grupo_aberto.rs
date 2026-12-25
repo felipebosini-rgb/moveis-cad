@@ -916,3 +916,55 @@ fn g4b_b1_rodape_com_a_chave_desligada_e_o_de_antes() {
         "Escolhido: 1 face. Clique escolhe; Ctrl soma, Shift alterna, duplo clique leva a face. Esc sai."
     );
 }
+
+// G4b, passo 3 (B2): a caixa tracejada é a de P com o grupo aberto, e volta quando fecha.
+
+/// Os extremos em X das linhas da caixa tracejada, e as cores que ela usa.
+fn caixa_x(s: &Sessao) -> (f64, f64, BTreeSet<[u8; 4]>) {
+    let linhas = s.caixa_tracejada_da_edicao();
+    assert!(!linhas.is_empty(), "no modo, há caixa tracejada");
+    let xs: Vec<f64> = linhas.iter().flat_map(|l| [l.a[0], l.b[0]]).collect();
+    let min = xs.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    (min, max, linhas.iter().map(|l| l.cor).collect())
+}
+
+#[test]
+fn g4b_b2_caixa_fechada_e_a_do_objeto_aberta_e_a_de_p_e_fechou_volta() {
+    // P vai de x 0 a x 2,6 m; o objeto, de x 0 a x 4,6 m (a caixa comum). A razão dos extremos é a das medidas.
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, _id) = sessao_com_chave(&m);
+    let (min_objeto, max_objeto, cores) = caixa_x(&s);
+    assert_eq!(
+        cores,
+        BTreeSet::from([[40, 60, 80, 255]]),
+        "fechado: a cor do objeto"
+    );
+    s.abrir_grupo(p);
+    let (min_p, max_p, cores) = caixa_x(&s);
+    assert_eq!(
+        cores,
+        BTreeSet::from([[214, 120, 20, 255]]),
+        "aberto: a cor do grupo"
+    );
+    assert!((min_p - min_objeto).abs() < 1e-9, "{min_p} e {min_objeto}");
+    assert!(
+        max_p < max_objeto,
+        "a caixa de P é menor: {max_p} e {max_objeto}"
+    );
+    assert!(
+        (max_p / max_objeto - 2.6 / 4.6).abs() < 1e-9,
+        "{max_p} / {max_objeto}"
+    );
+    s.fechar_grupo();
+    let (_, max_depois, cores) = caixa_x(&s);
+    assert_eq!(
+        cores,
+        BTreeSet::from([[40, 60, 80, 255]]),
+        "fechou: a cor do objeto de novo"
+    );
+    assert!(
+        (max_depois - max_objeto).abs() < 1e-9,
+        "{max_depois} e {max_objeto}"
+    );
+}

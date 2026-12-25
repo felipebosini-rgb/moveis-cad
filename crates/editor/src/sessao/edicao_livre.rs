@@ -44,6 +44,8 @@ use crate::selecao::{Item, ModoSelecao, Retangulo};
 /// Cor da caixa tracejada do objeto em edição (cinza-azulado escuro: não briga com o azul da escolha nem com o
 /// laranja do contorno de "selecionado").
 const COR_CAIXA_DA_EDICAO: [u8; 4] = [40, 60, 80, 255];
+/// A caixa de P com o grupo aberto (G4b): laranja, para não confundir com a caixa do objeto.
+const COR_DO_GRUPO_ABERTO: [u8; 4] = [214, 120, 20, 255];
 
 /// Cor das linhas-guia e dos pontos-guia na vista (PR 1 do 2D, A5).
 const COR_DA_GUIA: [u8; 4] = [230, 120, 0, 255];
@@ -2029,13 +2031,24 @@ impl Sessao {
         if min[0] > max[0] {
             return Vec::new();
         }
+        // Com grupo aberto, a caixa é a de P (a geometria visível dele); sem ela, a do objeto (G4b).
+        let caixa_de_p = self
+            .edicao_livre
+            .as_ref()
+            .and_then(|e| e.grupo_em_edicao)
+            .and_then(|p| malha.alvos.grupos.grupo(p))
+            .and_then(|g| g.caixa);
+        let (lo, hi, cor) = match caixa_de_p {
+            Some((lo, hi)) => (lo, hi, COR_DO_GRUPO_ABERTO),
+            None => (
+                DVec3::new(min[0], min[1], min[2]),
+                DVec3::new(max[0], max[1], max[2]),
+                COR_CAIXA_DA_EDICAO,
+            ),
+        };
         let t = vista3d::cena::posicao_do_modelo_livre(&self.projeto, o);
-        let cantos = cantos_no_mundo(
-            &t,
-            DVec3::new(min[0], min[1], min[2]),
-            DVec3::new(max[0], max[1], max[2]),
-        );
-        vista3d::linhas_da_caixa_tracejada(&cantos, COR_CAIXA_DA_EDICAO)
+        let cantos = cantos_no_mundo(&t, lo, hi);
+        vista3d::linhas_da_caixa_tracejada(&cantos, cor)
     }
 
     /// As linhas-guia e os pontos-guia do objeto em edição, para a vista (PR 1 do 2D, A5). Só com o objeto em edição e só

@@ -876,3 +876,43 @@ fn g4b_b1_abrir_com_a_escolha_vazia_nao_reusa_o_painel_de_antes() {
     s.fechar_grupo();
     assert_eq!(s.painel_da_escolha().expect("há painel").aberto, None);
 }
+
+// G4b, passo 2 (B1): o rodapé com o grupo aberto e com um grupo escolhido.
+
+#[test]
+fn g4b_b1_rodape_com_grupo_aberto_comeca_pelo_grupo() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    assert_eq!(
+        s.status(),
+        "Grupo aberto (2 peças). Nada escolhido. Clique escolhe; Ctrl soma, Shift alterna, duplo clique leva a face. Esc fecha o grupo."
+    );
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    assert_eq!(
+        s.status(),
+        "Grupo aberto (2 peças). Escolhido: 1 face. Clique escolhe; Ctrl soma, Shift alterna, duplo clique leva a face. Esc fecha o grupo."
+    );
+}
+
+#[test]
+fn g4b_b1_rodape_com_grupo_fechado_escolhido_diz_o_duplo_clique_abre() {
+    let (m, _p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    assert_eq!(
+        s.status(),
+        "Escolhido: 1 grupo. Clique escolhe; Ctrl soma, Shift alterna, duplo clique abre o grupo. Esc sai."
+    );
+}
+
+#[test]
+fn g4b_b1_rodape_com_a_chave_desligada_e_o_de_antes() {
+    let (m, _p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com(&m);
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    assert_eq!(
+        s.status(),
+        "Escolhido: 1 face. Clique escolhe; Ctrl soma, Shift alterna, duplo clique leva a face. Esc sai."
+    );
+}

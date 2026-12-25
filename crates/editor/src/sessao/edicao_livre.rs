@@ -845,13 +845,41 @@ impl Sessao {
         } else if self.ferramenta == Ferramenta::FitaMetrica {
             "Clique no primeiro ponto da medida; depois digite a medida e Enter.".to_owned()
         } else {
+            // Com grupo aberto, Esc fecha o grupo (só com Selecionar). Duplo abre o grupo quando a escolha é um grupo.
+            let sai = if e.grupo_em_edicao.is_some() && self.ferramenta == Ferramenta::Selecionar {
+                "Esc fecha o grupo."
+            } else {
+                "Esc sai."
+            };
+            let duplo = if e.grupo_em_edicao.is_none()
+                && e.escolhidos.iter().any(|a| matches!(a, AlvoRef::Grupo(_)))
+            {
+                "duplo clique abre o grupo"
+            } else {
+                "duplo clique leva a face"
+            };
             format!(
-                "{}. Clique escolhe; Ctrl soma, Shift alterna, duplo clique leva a face. Esc sai.",
+                "{}. Clique escolhe; Ctrl soma, Shift alterna, {duplo}. {sai}",
                 resumo_da_escolha(&e.escolhidos)
             )
         };
         let passo = match e.inferencia.trava {
             Some(t) => format!("Eixo {} travado: a mesma seta solta. {passo}", eixo(t)),
+            None => passo,
+        };
+        // Com grupo aberto, o rodapé começa dizendo qual grupo e quantas peças, antes do aviso de eixo (G4b).
+        let passo = match e.grupo_em_edicao {
+            Some(p) => {
+                let pecas = self
+                    .malhas_livres
+                    .get(&e.objeto)
+                    .and_then(|m| m.alvos.grupos.grupo(p))
+                    .map_or(0, |g| g.numero_de_pecas());
+                format!(
+                    "Grupo aberto ({}). {passo}",
+                    crate::painel_da_escolha::plural(pecas, "peça", "peças")
+                )
+            }
             None => passo,
         };
         if self.mensagem.is_empty() {

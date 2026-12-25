@@ -35,7 +35,7 @@ use crate::{Ferramenta, Modificadores};
 pub(crate) const PRAZO_DA_ACAO: Duration = Duration::from_secs(5);
 
 /// Quanto dois pontos do mesmo trecho podem ficar e ainda serem o mesmo ponto (metros do objeto).
-const MESMO_PONTO_M: f64 = 1e-9;
+pub(crate) const MESMO_PONTO_M: f64 = 1e-9;
 
 /// O ponto de um trecho em andamento: em metros do objeto (exato), em mm no mundo (para a tela e a captura) e de onde
 /// veio (para o grupo do desenho).
@@ -500,6 +500,7 @@ impl Sessao {
                     | Ferramenta::Circulo
                     | Ferramenta::Puxar
                     | Ferramenta::Offset
+                    | Ferramenta::Mover
             )
         {
             return;
@@ -507,6 +508,7 @@ impl Sessao {
         self.mover_na_edicao_livre(pos);
         if let Some(e) = self.edicao_livre.as_mut() {
             e.desenho.aperto = e.captura.map(|c| (pos, c));
+            e.arrasto_do_mover = false;
         }
     }
 
@@ -521,6 +523,16 @@ impl Sessao {
         mods: Modificadores,
         limiar_px: f64,
     ) {
+        // O arrasto do Mover que já tinha marcado a partida e a perdeu com o botão apertado (Esc, Ctrl+Z) foi cancelado:
+        // o soltar não começa outro.
+        let marcou = self
+            .edicao_livre
+            .as_mut()
+            .is_some_and(|e| std::mem::take(&mut e.arrasto_do_mover));
+        if marcou && self.ferramenta == Ferramenta::Mover && !self.mover_tem_pegada() {
+            self.fita_mover(solto.0, solto.1);
+            return;
+        }
         let limiar = limiar_px * self.escala();
         if e_arrasto(aperto, solto, limiar) && self.desenho_esperando_inicio() {
             self.clicar_no_aperto_do_desenho();
@@ -547,6 +559,7 @@ impl Sessao {
             }
             Ferramenta::Puxar => self.clicar_puxar_com(pos, Some(captura)),
             Ferramenta::Offset => self.clicar_offset_com(pos, Some(captura)),
+            Ferramenta::Mover => self.clicar_mover_com(pos, Some(captura)),
             _ => {}
         }
     }
@@ -559,6 +572,7 @@ impl Sessao {
             Ferramenta::Retangulo | Ferramenta::Circulo => self.enter_retangulo_ou_circulo(),
             Ferramenta::Puxar => self.enter_puxar(),
             Ferramenta::Offset => self.enter_offset(),
+            Ferramenta::Mover => self.enter_mover(),
             Ferramenta::Selecionar
             | Ferramenta::FitaMetrica
             | Ferramenta::Orbitar
@@ -1421,6 +1435,10 @@ impl Sessao {
             self.atualizar_previa_do_offset();
             return;
         }
+        if self.ferramenta == Ferramenta::Mover {
+            self.atualizar_previa_do_mover();
+            return;
+        }
         let Some(e) = self.edicao_livre.as_ref() else {
             return;
         };
@@ -1669,6 +1687,7 @@ impl Sessao {
             .is_some_and(|e| match ferramenta {
                 Ferramenta::Puxar => e.puxar.pegada.is_none(),
                 Ferramenta::Offset => e.offset.pegada.is_none(),
+                Ferramenta::Mover => e.transformar.pegada.is_none(),
                 _ => e.desenho.inicio.is_none(),
             })
     }

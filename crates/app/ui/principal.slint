@@ -9,7 +9,7 @@ import {
     SeletorDeVista, BotaoModo, BotaoLista,
 } from "estilo.slint";
 import { Exportacao, TelaExportacao, TelaImportarMaquina } from "exportacao.slint";
-export { Exportacao, LinhaExportacao, EdicaoPerfil, NotasDoPerfil, FerramentaDaMaquina, ResumoDaMaquina } from "exportacao.slint";
+export { Exportacao, LinhaExportacao, EdicaoPerfil, NotasDoPerfil, FerramentaDaMaquina, ResumoDaMaquina, ColunaDoPerfil, LinhaDaPrevia } from "exportacao.slint";
 import { TelaCaminho, CaminhoUi } from "caminho.slint";
 export { CaminhoUi, PecaCaminhoUi, FerramentaCaminhoUi, MotivoCaminhoUi } from "caminho.slint";
 import { TelaImportacao, TelaArquivoNaoAbre, ImportacaoUi, LinhaImpUi, AchadoSaudeUi } from "importacao.slint";
@@ -1374,9 +1374,10 @@ export component Janela inherits Window {
                             }
                             Ferr {
                                 icone: @image-url("../icones/mover.svg");
-                                titulo: "Mover (M)";
+                                titulo: root.livre-editando || root.modo-planta ? "Mover (M)" : "Mover (M): dentro de um modelo livre";
+                                sem-em-breve: !root.modo-planta;
                                 ativa: root.aceso(8, "mover");
-                                habilitada: root.hab(8, false);
+                                habilitada: root.hab(8, root.livre-editando);
                                 clicado => { root.clicar-ferr("mover", 8); }
                             }
                         }

@@ -444,6 +444,27 @@ fn continuar(app: &Janela, e: &mut Estado, depois: Depois, descartar: bool) {
     }
 }
 
+/// Junta dois textos de aviso da faixa, cada um vazio ou não, com um espaço entre eles.
+pub(crate) fn juntar_faixa(atual: &str, novo: &str) -> String {
+    match (atual.is_empty(), novo.is_empty()) {
+        (true, _) => novo.to_string(),
+        (false, true) => atual.to_string(),
+        (false, false) => format!("{atual} {novo}"),
+    }
+}
+
+/// A faixa depois de uma troca de projeto ou de uma abertura: os textos vêm primeiro e o aviso sem
+/// placa (se for o caso) por último, com um espaço entre eles. A faixa corta o fim, então o aviso
+/// de trabalho não salvo (nos textos) fica na frente e o aviso sem placa é o que pode ser cortado.
+pub(crate) fn faixa_da_troca(sem_placa: bool, textos: &[String]) -> String {
+    let aviso = if sem_placa {
+        crate::abertura_gpu::AVISO_SEM_PLACA
+    } else {
+        ""
+    };
+    juntar_faixa(&textos.join(" "), aviso)
+}
+
 /// Troca o projeto aberto por `novo`: o antigo é encerrado (descartando ou não as alterações) e
 /// a configuração do usuário passa para a sessão nova.
 pub fn substituir(
@@ -497,7 +518,7 @@ pub fn substituir(
         ));
     }
     drop(antigo);
-    e.faixa = textos.join(" ");
+    e.faixa = faixa_da_troca(e.aviso_sem_placa, &textos);
     e.versao_da_cena = 0;
     // Os níveis de detalhe do projeto anterior não servem a este: cancela e esvazia o cache.
     e.niveis.novo_projeto();
@@ -830,10 +851,11 @@ fn refazer_paineis(
     gaveteiro.refazer();
 }
 
-/// Regra final: toda gravação com sucesso devolve TODOS os campos de medida ao valor do projeto,
+/// Regra final: toda gravação com sucesso devolve os campos que só o Enter aplica ao valor do projeto,
 /// com ou sem medida digitada sem Enter (painéis, a `versao` da decoração e a bandeja do
 /// eletrodoméstico). `Digitacao.pendente` só escolhe a frase da barra: desliga o aviso e devolve
-/// se havia essa medida. Usada também pela faxina, que grava por outro caminho.
+/// se havia essa medida. Usada também pela faxina, que grava por outro caminho. O painel de obra
+/// aplica pelo botão e fica de fora.
 pub(crate) fn campos_voltam_ao_salvo(app: &Janela, e: &mut Estado) -> bool {
     let digitacao = app.global::<Digitacao>();
     let pendente = digitacao.get_pendente();
@@ -1747,5 +1769,34 @@ mod testes {
         assert_eq!(peca.geracao(), p + 1);
         assert_eq!(correr.geracao(), c + 1);
         assert_eq!(gaveteiro.geracao(), g + 1);
+    }
+
+    #[test]
+    fn faixa_da_troca_sem_placa_e_sem_textos_mostra_so_o_aviso() {
+        assert_eq!(
+            faixa_da_troca(true, &[]),
+            crate::abertura_gpu::AVISO_SEM_PLACA
+        );
+    }
+
+    #[test]
+    fn faixa_da_troca_sem_placa_com_texto_poe_o_aviso_por_ultimo() {
+        assert_eq!(
+            faixa_da_troca(true, &["Um texto.".to_string()]),
+            format!("Um texto. {}", crate::abertura_gpu::AVISO_SEM_PLACA)
+        );
+    }
+
+    #[test]
+    fn faixa_da_troca_com_placa_e_sem_textos_fica_vazia() {
+        assert_eq!(faixa_da_troca(false, &[]), "");
+    }
+
+    #[test]
+    fn faixa_da_troca_com_placa_junta_os_textos() {
+        assert_eq!(
+            faixa_da_troca(false, &["um".to_string(), "dois".to_string()]),
+            "um dois"
+        );
     }
 }

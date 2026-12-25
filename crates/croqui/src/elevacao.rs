@@ -1425,6 +1425,32 @@ fn mesma_altura(a: Option<f64>, b: Option<f64>) -> bool {
     }
 }
 
+/// O que muda na altura de um ponto.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum AlturaDoPonto {
+    #[default]
+    Manter,
+    Definir(f64),
+    ADefinir,
+}
+
+/// O que a pessoa mudou num ponto. `distancia` é do canto `canto` da face ao centro do ponto.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MudancaDoPonto {
+    pub distancia: Option<f64>,
+    pub canto: Canto,
+    pub altura: AlturaDoPonto,
+}
+
+/// `x` (mm do canto esquerdo da face) de uma distância medida do `canto`. Do direito, é a largura
+/// menos a distância, preso a 0 (a folga de `conferir_distancia_na_face` deixa passar 1e-6 a mais).
+fn x_da_distancia(distancia: f64, canto: Canto, largura: f64) -> f64 {
+    match canto {
+        Canto::Esquerdo => distancia,
+        Canto::Direito => (largura - distancia).max(0.0),
+    }
+}
+
 /// Coloca um ponto de instalação na parede da face `alvo`, à `distancia` mm do canto esquerdo da
 /// face. `altura` `None` fica `None`: nunca se inventa uma altura pelo tipo. Uma transação.
 pub fn inserir_ponto(
@@ -1435,11 +1461,34 @@ pub fn inserir_ponto(
     distancia: f64,
     altura: Option<f64>,
 ) -> Result<(Id<Ponto>, Registro), String> {
+    inserir_ponto_com(
+        projeto,
+        nivel,
+        alvo,
+        tipo,
+        distancia,
+        Canto::Esquerdo,
+        altura,
+    )
+}
+
+/// [`inserir_ponto`] com o canto de onde a `distancia` é medida: do canto direito da face, a
+/// posição do ponto é a largura da face menos a distância. Uma transação.
+pub fn inserir_ponto_com(
+    projeto: &mut Projeto,
+    nivel: Id<Nivel>,
+    alvo: &AlvoDaFace,
+    tipo: TipoDePonto,
+    distancia: f64,
+    canto: Canto,
+    altura: Option<f64>,
+) -> Result<(Id<Ponto>, Registro), String> {
     tipo_de_parede(tipo)?;
     let fa = face(projeto, nivel, alvo)?;
     conferir_distancia_na_face(distancia, fa.largura)?;
-    let pw = parede_em_x(&fa, distancia, None)
-        .ok_or_else(|| "Não há parede nessa distância.".to_owned())?;
+    let x = x_da_distancia(distancia, canto, fa.largura);
+    let pw =
+        parede_em_x(&fa, x, None).ok_or_else(|| "Não há parede nessa distância.".to_owned())?;
     if let Some(h) = altura {
         conferir("A altura", h, (0.0, pw.altura))?;
     }
@@ -1447,7 +1496,7 @@ pub fn inserir_ponto(
         tipo,
         apoio: ApoioDoPonto::Parede {
             parede: pw.parede,
-            posicao: posicao_no_eixo(&pw, distancia),
+            posicao: posicao_no_eixo(&pw, x),
             lado_referencia: pw.referencia,
         },
         altura,
@@ -1471,6 +1520,41 @@ pub fn mover_ponto(
     id: Id<Ponto>,
     distancia: f64,
 ) -> Result<Registro, String> {
+    let mudanca = MudancaDoPonto {
+        distancia: Some(distancia),
+        canto: Canto::Esquerdo,
+        altura: AlturaDoPonto::Manter,
+    };
+    alterar_ponto_com(projeto, nivel, alvo, id, &mudanca, "Mover ponto")
+}
+
+/// Muda a distância e/ou a altura do ponto de parede `id` da face `alvo`, numa transação só. Sem
+/// `distancia`, a parede, a posição e o lado ficam como estão gravados. A altura só é validada
+/// quando muda: quando foi pedida ou quando a parede de destino é outra (uma correção só da
+/// distância, na mesma parede, não a confere). O modelo garante o resto. Uma transação, de nome
+/// "Alterar ponto".
+pub fn alterar_ponto(
+    projeto: &mut Projeto,
+    nivel: Id<Nivel>,
+    alvo: &AlvoDaFace,
+    id: Id<Ponto>,
+    mudanca: &MudancaDoPonto,
+) -> Result<Registro, String> {
+    alterar_ponto_com(projeto, nivel, alvo, id, mudanca, "Alterar ponto")
+}
+
+/// A conta de [`alterar_ponto`] e de [`mover_ponto`], com o nome da transação.
+fn alterar_ponto_com(
+    projeto: &mut Projeto,
+    nivel: Id<Nivel>,
+    alvo: &AlvoDaFace,
+    id: Id<Ponto>,
+    mudanca: &MudancaDoPonto,
+    nome: &str,
+) -> Result<Registro, String> {
+    if mudanca.distancia.is_none() && mudanca.altura == AlturaDoPonto::Manter {
+        return Err("Digite uma medida.".to_owned());
+    }
     let atual = projeto
         .pontos()
         .obter(id)
@@ -1488,24 +1572,53 @@ pub fn mover_ponto(
     else {
         return Err("Esse ponto não está nesta parede.".to_owned());
     };
-    conferir_distancia_na_face(distancia, fa.largura)?;
-    let pw = parede_em_x(&fa, distancia, Some(parede_atual))
-        .ok_or_else(|| "Não há parede nessa distância.".to_owned())?;
-    if let Some(h) = atual.altura {
-        conferir("A altura", h, (0.0, pw.altura))?;
+
+    // Lugar novo: sem distância pedida, é o gravado.
+    let (parede_nova, posicao_nova, lado_novo) = match mudanca.distancia {
+        Some(distancia) => {
+            conferir_distancia_na_face(distancia, fa.largura)?;
+            let x = x_da_distancia(distancia, mudanca.canto, fa.largura);
+            let pw = parede_em_x(&fa, x, Some(parede_atual))
+                .ok_or_else(|| "Não há parede nessa distância.".to_owned())?;
+            (pw.parede, posicao_no_eixo(&pw, x), pw.referencia)
+        }
+        None => (parede_atual, posicao_atual, lado_atual),
+    };
+    let mudou_de_parede = parede_nova != parede_atual;
+
+    let (altura_nova, marcas) = match mudanca.altura {
+        AlturaDoPonto::Manter => (atual.altura, Vec::new()),
+        AlturaDoPonto::ADefinir => (None, Vec::new()),
+        AlturaDoPonto::Definir(h) => (
+            Some(h),
+            projeto.marcas_a_definir(&atual.etiquetas, &[ETIQUETA_A_DEFINIR_ALTURA]),
+        ),
+    };
+    let altura_pedida = matches!(mudanca.altura, AlturaDoPonto::Definir(_));
+    if let Some(h) = altura_nova.filter(|_| altura_pedida || mudou_de_parede) {
+        conferir("A altura", h, (0.0, altura_da_parede(projeto, parede_nova)))?;
     }
-    let posicao = posicao_no_eixo(&pw, distancia);
-    // Mesma medida: a mesma parede, o mesmo lado e a mesma posição (a que a tela mostra).
-    if pw.parede == parede_atual && pw.referencia == lado_atual && mesma(posicao, posicao_atual) {
+
+    // Mesma medida: a mesma parede, o mesmo lado, a mesma posição (a que a tela mostra), a mesma
+    // altura e nenhuma marca a tirar.
+    let mesmo_lugar =
+        !mudou_de_parede && lado_novo == lado_atual && mesma(posicao_nova, posicao_atual);
+    if mesmo_lugar && mesma_altura(altura_nova, atual.altura) && marcas.is_empty() {
         return Err("Essa medida já é essa.".to_owned());
     }
     let apoio = ApoioDoPonto::Parede {
-        parede: pw.parede,
-        posicao,
-        lado_referencia: pw.referencia,
+        parede: parede_nova,
+        posicao: posicao_nova,
+        lado_referencia: lado_novo,
     };
     let (_, registro) = projeto
-        .transacao("Mover ponto", |tx| tx.alterar(id, |p| p.apoio = apoio))
+        .transacao(nome, |tx| {
+            tx.alterar(id, |p| {
+                p.apoio = apoio;
+                p.altura = altura_nova;
+                p.etiquetas.retain(|e| !marcas.contains(e));
+            })
+        })
         .map_err(|_| MSG_RECUSA.to_owned())?;
     Ok(registro)
 }

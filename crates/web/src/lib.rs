@@ -29,6 +29,7 @@ pub mod medir_parede;
 pub mod opfs;
 pub mod orbita;
 pub mod planta;
+pub mod ponto_da_parede;
 pub mod prazo;
 pub mod projetos;
 pub mod relogio;

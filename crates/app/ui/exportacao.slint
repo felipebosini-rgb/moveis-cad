@@ -3,8 +3,8 @@
 // A lógica mora em `src/exportacao_ui.rs`; aqui só há o desenho e o estado trocado com o Rust
 // (a global `Exportacao`, também usada pela janela principal para abrir a tela).
 
-import { ComboBox, LineEdit, CheckBox, ListView, ScrollView } from "std-widgets.slint";
-import { Paleta, Botao, Selo, Dialogo, Divisor } from "estilo.slint";
+import { LineEdit, CheckBox, ListView, ScrollView } from "std-widgets.slint";
+import { Paleta, Botao, Selo, Dialogo, Divisor, CaixaDeOpcoes } from "estilo.slint";
 import { CaminhoUi } from "caminho.slint";
 
 // Uma linha da lista de achados. `nivel`: 0 erro, 1 aviso, 2 informação.
@@ -444,7 +444,7 @@ component OpcoesDoDxf inherits VerticalLayout {
     LinhaDeOpcao {
         rotulo: "Unidade";
         nota: Exportacao.ed-notas-dxf.unidade;
-        ComboBox {
+        CaixaDeOpcoes {
             model: ["Milímetro", "Centímetro", "Polegada"];
             current-index <=> Exportacao.ed.unidade;
             width: 270px;
@@ -454,7 +454,7 @@ component OpcoesDoDxf inherits VerticalLayout {
     LinhaDeOpcao {
         rotulo: "Canto do zero";
         nota: Exportacao.ed-notas-dxf.canto;
-        ComboBox {
+        CaixaDeOpcoes {
             model: ["Inferior esquerdo (L1 e C1)", "Inferior direito (L2 e C1)", "Superior esquerdo (L1 e C2)", "Superior direito (L2 e C2)"];
             current-index <=> Exportacao.ed.canto;
             width: 270px;
@@ -464,7 +464,7 @@ component OpcoesDoDxf inherits VerticalLayout {
     LinhaDeOpcao {
         rotulo: "Eixo X";
         nota: Exportacao.ed-notas-dxf.eixo-x;
-        ComboBox {
+        CaixaDeOpcoes {
             model: ["Ao longo do comprimento", "Ao longo da largura"];
             current-index <=> Exportacao.ed.eixo-x;
             width: 270px;
@@ -474,7 +474,7 @@ component OpcoesDoDxf inherits VerticalLayout {
     LinhaDeOpcao {
         rotulo: "Momento da usinagem";
         nota: Exportacao.ed-notas-dxf.momento;
-        ComboBox {
+        CaixaDeOpcoes {
             model: ["Antes da fita", "Depois da fita"];
             current-index <=> Exportacao.ed.momento;
             width: 270px;
@@ -484,7 +484,7 @@ component OpcoesDoDxf inherits VerticalLayout {
     LinhaDeOpcao {
         rotulo: "Ferramenta do rasgo";
         nota: Exportacao.ed-notas-dxf.rasgo-com;
-        ComboBox {
+        CaixaDeOpcoes {
             model: ["Fresa", "Serra"];
             current-index <=> Exportacao.ed.rasgo-com;
             width: 270px;
@@ -519,7 +519,7 @@ component OpcoesDoDxf inherits VerticalLayout {
     LinhaDeOpcao {
         rotulo: "Virar para o verso";
         nota: Exportacao.ed-notas-dxf.virar;
-        ComboBox {
+        CaixaDeOpcoes {
             model: ["Em torno da largura", "Em torno do comprimento"];
             current-index <=> Exportacao.ed.virar;
             width: 270px;
@@ -669,9 +669,9 @@ component PainelDoPerfil inherits ScrollView {
             // Os códigos de cada item saem do sistema escolhido; "Nome do catálogo" não tem código.
             LinhaDeOpcao {
                 rotulo: "Sistema dos códigos";
-                ComboBox {
+                CaixaDeOpcoes {
                     model: Exportacao.sistemas-codigo;
-                    // In-out, como o separador: o ComboBox corrige o índice quando a lista muda.
+                    // In-out, como o separador: a CaixaDeOpcoes corrige o índice quando a lista muda.
                     current-index <=> Exportacao.ed.sistema;
                     width: 270px;
                     enabled: !Exportacao.perfil-de-fabrica;
@@ -680,7 +680,7 @@ component PainelDoPerfil inherits ScrollView {
             LinhaDeOpcao {
                 rotulo: "Fita na lista";
                 nota: Exportacao.ed-notas.fita;
-                ComboBox {
+                CaixaDeOpcoes {
                     model: ["Nome", "Código", "Símbolo"];
                     current-index <=> Exportacao.ed.fita-como;
                     width: 270px;
@@ -689,7 +689,7 @@ component PainelDoPerfil inherits ScrollView {
             }
             LinhaDeOpcao {
                 rotulo: "Separador de colunas";
-                ComboBox {
+                CaixaDeOpcoes {
                     model: ["Ponto e vírgula ( ; )", "Vírgula ( , )", "Tabulação"];
                     current-index <=> Exportacao.ed.separador;
                     width: 270px;
@@ -699,7 +699,7 @@ component PainelDoPerfil inherits ScrollView {
             LinhaDeOpcao {
                 rotulo: "Separador decimal";
                 nota: "Vale também nas etiquetas.";
-                ComboBox {
+                CaixaDeOpcoes {
                     model: ["Vírgula ( , )", "Ponto ( . )"];
                     current-index <=> Exportacao.ed.decimal;
                     width: 270px;
@@ -719,7 +719,7 @@ component PainelDoPerfil inherits ScrollView {
             LinhaDeOpcao {
                 rotulo: "Medida enviada";
                 nota: Exportacao.ed-notas.medida;
-                ComboBox {
+                CaixaDeOpcoes {
                     model: ["De corte (sem a fita)", "Final (com a fita)"];
                     current-index <=> Exportacao.ed.medida;
                     width: 270px;
@@ -729,7 +729,7 @@ component PainelDoPerfil inherits ScrollView {
             LinhaDeOpcao {
                 rotulo: "Primeiro lado";
                 nota: Exportacao.ed-notas.primeiro-lado;
-                ComboBox {
+                CaixaDeOpcoes {
                     model: ["Comprimento da peça", "Sentido do veio"];
                     current-index <=> Exportacao.ed.primeiro-lado;
                     width: 270px;
@@ -950,7 +950,7 @@ component PainelDasColunas inherits VerticalLayout {
     // tira-se uma e inclui-se outra.
     if !Exportacao.perfil-de-fabrica: HorizontalLayout {
         spacing: 8px;
-        ComboBox {
+        CaixaDeOpcoes {
             model: Exportacao.dados-rotulos;
             current-index <=> Exportacao.dado-escolhido;
             width: 260px;
@@ -1109,7 +1109,7 @@ export component TelaExportacao inherits Dialogo {
                 focus-on-tab-navigation: false;
             }
         }
-        ComboBox {
+        CaixaDeOpcoes {
             model: Exportacao.perfis;
             current-index <=> Exportacao.perfil-indice;
             width: 360px;

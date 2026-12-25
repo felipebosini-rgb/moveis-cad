@@ -2,8 +2,8 @@
 // Toda a lógica de reconhecimento e aplicação transacional mora em `reconhecimento` e
 // `conferir_planta_ui.rs`; aqui apenas se exibe o estado e se repassam os cliques.
 
-import { Paleta, Botao, Dialogo } from "estilo.slint";
-import { CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { Paleta, Botao, Dialogo, CaixaDeOpcoes } from "estilo.slint";
+import { CheckBox, LineEdit, ScrollView } from "std-widgets.slint";
 
 export struct CamadaPlantaUi {
     nome: string,
@@ -157,7 +157,7 @@ export component TelaConferirPlanta inherits Dialogo {
                                     overflow: elide;
                                     horizontal-stretch: 1;
                                 }
-                                ComboBox {
+                                CaixaDeOpcoes {
                                     width: 118px;
                                     model: ["Parede", "Porta", "Janela", "Ignorar", "Outra"];
                                     current-index: cam.classe-indice;

@@ -4,14 +4,16 @@
 //! Os pontos saem já no referencial **do produto** (o placement do elemento), em mm. Quem chama
 //! confere o que precisa (vertical no mundo, base no piso, retângulo alinhado ao eixo).
 
-use ifc_lite_core::DecodedEntity;
+use ifc_lite_core::{AttributeValue, DecodedEntity};
 use modelo::{COORDENADA_MAXIMA, PontoPlanta, poligono_simples};
 
 use super::contexto::Contexto;
+use super::furo::Malha;
 use super::geom::{
     TOLERANCIA_ANGULAR, TOLERANCIA_MM, Transformacao, e_vertical_unitario, proximo, unitario,
 };
 use super::tipos::MotivoReferencia;
+use crate::opcoes::{BYTES_MAXIMOS_DO_REGISTRO_DO_FURO, CANTOS_MAXIMOS_DO_FURO};
 
 /// Uma extrusão vertical de um perfil, no referencial do produto.
 #[derive(Debug, Clone, PartialEq)]
@@ -158,6 +160,87 @@ impl Contexto<'_> {
             direcao: direcao_local,
             normal_do_perfil: posicao.eixo(2),
         })
+    }
+
+    /// Lê um item do corpo como malha de faces (`IfcTriangulatedFaceSet` ou `IfcPolygonalFaceSet`), com os
+    /// pontos em mm. O `Closed` do arquivo não é usado: quem precisa da malha fechada confere.
+    pub(super) fn malha(&self, item: u32) -> Result<Malha, MotivoReferencia> {
+        let tipo = self.tipo_de(item).unwrap_or_default();
+        let nao_suportada = || MotivoReferencia::GeometriaNaoSuportada(tipo.clone());
+        let em_triangulos = match tipo.as_str() {
+            "IFCTRIANGULATEDFACESET" => true,
+            "IFCPOLYGONALFACESET" => false,
+            _ => return Err(nao_suportada()),
+        };
+        let ler = |id: u32| {
+            if self.tamanho_do_registro(id) > BYTES_MAXIMOS_DO_REGISTRO_DO_FURO {
+                return Err(MotivoReferencia::MalhaDoVaoComFacesDemais);
+            }
+            self.decodificar(id).ok_or_else(nao_suportada)
+        };
+        let e = ler(item)?;
+        // `PnIndex` troca o significado dos índices: a `rvt` não o escreve, e aqui não é lido.
+        let indice_trocado = e.get_list(if em_triangulos { 4 } else { 3 });
+        if indice_trocado.is_some_and(|l| !l.is_empty()) {
+            return Err(nao_suportada());
+        }
+        // Índices de uma face, a partir de zero.
+        let cantos = |v: &AttributeValue| -> Option<Vec<usize>> {
+            v.as_list()?
+                .iter()
+                .map(|i| i.as_ifc_index().map(|i| i as usize))
+                .collect()
+        };
+        let mut faces: Vec<Vec<usize>> = Vec::new();
+        let mut total = 0;
+        let mut juntar = |face: Option<Vec<usize>>| {
+            let face = face.ok_or_else(nao_suportada)?;
+            total += face.len();
+            if total > CANTOS_MAXIMOS_DO_FURO {
+                return Err(MotivoReferencia::MalhaDoVaoComFacesDemais);
+            }
+            faces.push(face);
+            Ok(())
+        };
+        if em_triangulos {
+            for v in e.get_list(3).ok_or_else(nao_suportada)? {
+                juntar(cantos(v).filter(|f| f.len() == 3))?;
+            }
+        } else {
+            for id in e.get_refs(2).ok_or_else(nao_suportada)? {
+                // A face com furos (`IfcIndexedPolygonalFaceWithVoids`) não é de um vão reto.
+                if self.tipo_de(id).as_deref() != Some("IFCINDEXEDPOLYGONALFACE") {
+                    return Err(nao_suportada());
+                }
+                juntar(ler(id)?.get(0).and_then(cantos).filter(|f| f.len() >= 3))?;
+            }
+        }
+        let lista = ler(e.get_ref(0).ok_or_else(nao_suportada)?)?;
+        let mut pontos = Vec::new();
+        for v in lista.get_list(0).ok_or_else(nao_suportada)? {
+            let c: Option<Vec<f64>> = v
+                .as_list()
+                .and_then(|c| c.iter().map(|x| x.as_float()).collect());
+            let Some([x, y, z]) = c.as_deref() else {
+                return Err(nao_suportada());
+            };
+            let p = [x * self.mm, y * self.mm, z * self.mm];
+            if !p.iter().all(|v| v.is_finite()) {
+                return Err(MotivoReferencia::ValorNaoFinito);
+            }
+            if p.iter().any(|v| v.abs() > COORDENADA_MAXIMA) {
+                return Err(MotivoReferencia::CoordenadaForaDoLimite);
+            }
+            pontos.push(p);
+        }
+        // Mais pontos que cantos: sobra ponto que nenhuma face usa.
+        if pontos.len() > CANTOS_MAXIMOS_DO_FURO {
+            return Err(MotivoReferencia::MalhaDoVaoComFacesDemais);
+        }
+        if faces.iter().flatten().any(|&i| i >= pontos.len()) {
+            return Err(nao_suportada());
+        }
+        Ok(Malha { pontos, faces })
     }
 
     /// Pontos de um perfil no plano XY do próprio perfil (z zero), em mm. Retângulo vira quatro

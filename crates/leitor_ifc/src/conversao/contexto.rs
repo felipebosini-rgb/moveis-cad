@@ -287,6 +287,13 @@ impl<'a> Contexto<'a> {
         self.dec.decode_at_uncached(r.inicio, r.fim).ok()
     }
 
+    /// Tamanho do texto de um registro, em bytes (zero se ele não existe).
+    pub(super) fn tamanho_do_registro(&self, id: u32) -> usize {
+        self.indice_registro
+            .get(&id)
+            .map_or(0, |&i| self.registros[i].fim - self.registros[i].inicio)
+    }
+
     /// Tipo IFC de um registro, em maiúsculas.
     pub(super) fn tipo_de(&self, id: u32) -> Option<String> {
         self.indice_registro

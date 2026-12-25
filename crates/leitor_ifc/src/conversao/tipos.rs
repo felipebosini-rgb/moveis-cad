@@ -41,6 +41,11 @@ pub struct OpcoesDoRevit {
     /// `docs/leitor-ifc-conversao.md`, "Opções do Revit"). O corte oblíquo simples continua com a regra
     /// de `OpcoesConversao::aceitar_pontas_em_angulo`.
     pub aceitar_pontas_em_degrau: bool,
+    /// Lê o furo de porta, janela ou vão que vem como malha, também com o fundo inclinado para fora: o
+    /// peitoril vale pela altura do trecho plano, com o aviso `IR031` e um [`PeitorilSimplificado`]. E
+    /// ignora, com o aviso `IR032`, o vão sem porta nem janela que só encosta na parede e não a corta
+    /// (regra em `docs/leitor-ifc-conversao.md`, "Opções do Revit").
+    pub aceitar_furos_do_revit: bool,
 }
 
 impl OpcoesDoRevit {
@@ -49,6 +54,7 @@ impl OpcoesDoRevit {
         Self {
             eixo_pela_espessura: true,
             aceitar_pontas_em_degrau: true,
+            aceitar_furos_do_revit: true,
         }
     }
 }
@@ -187,6 +193,25 @@ pub enum MotivoReferencia {
     /// A abertura não atravessa a espessura inteira da parede (um recesso, um nicho): não é um
     /// furo passante, então não vira abertura nativa.
     VaoNaoAtravessa,
+    /// Só com `OpcoesDoRevit::aceitar_furos_do_revit`, como os sete seguintes: a malha do vão tem faces demais
+    /// para ser analisada.
+    MalhaDoVaoComFacesDemais,
+    /// A malha do vão não é fechada, ou se cruza ou se dobra.
+    MalhaDoVaoAberta,
+    /// A malha do vão são dois ou mais corpos separados.
+    MalhaDoVaoComVariosFuros,
+    /// As laterais do vão não são duas, planas e perpendiculares ao comprimento da parede (arco, lateral
+    /// inclinada, vão girado).
+    LateraisDoVaoNaoRetas,
+    /// O topo do vão é inclinado ou em degrau dentro da parede.
+    TopoDoVaoNaoHorizontal,
+    /// O perfil do vão tem um recorte: numa mesma linha da espessura, há mais de um trecho aberto.
+    PerfilDoVaoComRecorte,
+    /// O fundo do vão é todo inclinado dentro da parede: não há trecho plano que dê o peitoril.
+    FundoDoVaoSemTrechoPlano,
+    /// O fundo do vão tem trecho plano, mas não é plano de um lado e uma rampa que desce até o outro
+    /// (degrau, dois trechos planos, rampa que sobe): não dá para saber o peitoril.
+    FundoDoVaoIrregular,
     /// A abertura não tem a direção da parede (não é um retângulo alinhado ao eixo).
     AberturaNaoAlinhada,
     /// O elemento que preenche o vão não é porta nem janela (o tipo dele está no motivo).
@@ -260,6 +285,18 @@ impl fmt::Display for MotivoReferencia {
             AberturaSaiDaParede => f.write_str("abertura sai da parede"),
             VaoNaoAtravessa => {
                 f.write_str("abertura não atravessa a espessura da parede (recesso)")
+            }
+            MalhaDoVaoComFacesDemais => f.write_str("malha do vão com faces demais"),
+            MalhaDoVaoAberta => f.write_str("malha do vão aberta ou que se cruza"),
+            MalhaDoVaoComVariosFuros => f.write_str("mais de um furo na mesma malha do vão"),
+            LateraisDoVaoNaoRetas => {
+                f.write_str("vão em arco ou com lateral que não é reta e perpendicular à parede")
+            }
+            TopoDoVaoNaoHorizontal => f.write_str("topo do vão inclinado ou em degrau"),
+            PerfilDoVaoComRecorte => f.write_str("vão com recorte no meio da espessura"),
+            FundoDoVaoSemTrechoPlano => f.write_str("fundo do vão todo inclinado"),
+            FundoDoVaoIrregular => {
+                f.write_str("fundo do vão sem um trecho plano que dê o peitoril com certeza")
             }
             VaoNaoNativoNaParede => f.write_str("parede com abertura que não virou nativa"),
             VaoCitadoPorMaisDeUmaParede => f.write_str("vão citado por mais de uma parede"),
@@ -451,6 +488,31 @@ impl ParedeSimplificada {
     }
 }
 
+/// Queda do fundo do furo, em mm, acima da qual [`PeitorilSimplificado::tem_queda_grande`] responde que sim.
+pub const QUEDA_GRANDE_MM: f64 = 50.0;
+
+/// Uma abertura nativa cujo furo tinha o fundo inclinado (`OpcoesDoRevit::aceitar_furos_do_revit`): o
+/// peitoril dela é o do trecho plano. A conversão não marca nada.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeitorilSimplificado {
+    /// A abertura, em `Conversao::aberturas`.
+    pub abertura: Id<Abertura>,
+    /// A parede dela, em `Conversao::paredes`.
+    pub parede: Id<Parede>,
+    /// GlobalId da porta ou da janela, como está no arquivo (o do vão, se nada o preenche).
+    pub global_id: String,
+    /// Quanto o fundo do furo desce, em mm: do trecho plano ao ponto mais baixo **dentro da parede**.
+    pub queda_mm: f64,
+}
+
+impl PeitorilSimplificado {
+    /// A queda passa de [`QUEDA_GRANDE_MM`]. Para quem decide o que conferir (números em
+    /// `docs/leitor-ifc-conversao.md`, "Opções do Revit").
+    pub fn tem_queda_grande(&self) -> bool {
+        self.queda_mm > QUEDA_GRANDE_MM + TOLERANCIA_MM
+    }
+}
+
 /// O resultado da conversão: os objetos prontos, com Id já escolhido, o que ficou para referência,
 /// os avisos e o relatório. Não tem nada da `ifc-lite`.
 #[derive(Debug, Clone, PartialEq)]
@@ -488,6 +550,9 @@ pub struct Conversao {
     /// As paredes nativas com a ponta em degrau simplificada, na ordem do arquivo (vazio sem
     /// `OpcoesDoRevit::aceitar_pontas_em_degrau`).
     pub paredes_simplificadas: Vec<ParedeSimplificada>,
+    /// As aberturas nativas cujo furo tinha o fundo inclinado, na ordem do arquivo (vazio sem
+    /// `OpcoesDoRevit::aceitar_furos_do_revit`).
+    pub peitoris_simplificados: Vec<PeitorilSimplificado>,
     /// Paredes cuja fase não veio do arquivo (`Axiordos.Fase` nem `Pset_*Common.Status`): na
     /// primeira importação entram como `Existente`, e na reimportação preservam a fase do projeto.
     pub(crate) paredes_sem_fase: HashSet<Id<Parede>>,

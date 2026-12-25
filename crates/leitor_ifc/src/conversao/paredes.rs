@@ -16,6 +16,9 @@
 //!
 //! **Ponta em degrau** (só com `OpcoesDoRevit::aceitar_pontas_em_degrau`): o contorno de faces paralelas
 //! com escadinha só nas pontas entra reto até o ponto mais distante (ver `degrau.rs`).
+//!
+//! **Furo do Revit** (só com `OpcoesDoRevit::aceitar_furos_do_revit`): o vão em malha é lido em `furo.rs`, e o
+//! vão vazio que só encosta na parede é ignorado, sem levar a parede para referência.
 
 use std::collections::{HashMap, HashSet};
 
@@ -30,12 +33,15 @@ use super::contexto::{
 };
 use super::degrau::{PontasLidas, PontasSimplificadas, ler_pontas};
 use super::forma::{Extrusao, cota_no_mundo, retangulo_alinhado, retangulo_de_pontas_em_angulo};
+use super::furo::{conferir_travessia, extremos, ler_furo};
 use super::geom::{
     TOLERANCIA_ANGULAR, TOLERANCIA_ELEVACAO_MM, TOLERANCIA_MM, Transformacao, e_vertical_unitario,
     proximo, unitario,
 };
 use super::niveis::NivelLido;
-use super::tipos::{MotivoReferencia, ParedeSimplificada, PendenteDeReferencia};
+use super::tipos::{
+    MotivoReferencia, ParedeSimplificada, PeitorilSimplificado, PendenteDeReferencia,
+};
 use crate::erro::Erro;
 
 /// O placement da parede de comprimento no Y, visto do placement do arquivo: o X novo é o **Y
@@ -123,6 +129,21 @@ pub(super) struct AberturaLida {
     /// Folha e número de folhas que o tipo de operação do arquivo diz (porta de correr ou dupla).
     pub detalhe: Option<DetalheDaEsquadria>,
     pub fase: Option<Fase>,
+    /// Nome da porta, da janela ou do vão, para o aviso.
+    pub nome: String,
+    /// Quanto o fundo do furo desce abaixo do peitoril, em mm (zero no fundo plano).
+    pub queda: f64,
+}
+
+/// Medidas de uma abertura na parede, em mm.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct AberturaGeo {
+    pub posicao: f64,
+    pub largura: f64,
+    pub altura: f64,
+    pub peitoril: f64,
+    /// Ver `AberturaLida::queda`.
+    pub queda: f64,
 }
 
 /// Tolerância de posição (início, fim, peitoril) das aberturas dentro da parede, em mm.
@@ -360,13 +381,13 @@ impl Contexto<'_> {
         )
     }
 
-    /// Geometria de uma abertura dentro de uma parede nativa: posição, largura, altura e peitoril.
+    /// Geometria de uma abertura dentro de uma parede nativa: posição, largura, altura, peitoril e queda.
     /// `Err` com `AberturaSaiDaParede` quando ela passa do vão.
     pub(super) fn ler_geometria_da_abertura(
         &mut self,
         e: &DecodedEntity,
         parede: &ParedeGeo,
-    ) -> Result<(f64, f64, f64, f64), MotivoReferencia> {
+    ) -> Result<AberturaGeo, MotivoReferencia> {
         let placement_id = e.get_ref(5).ok_or(MotivoReferencia::PlacementAusente)?;
         let m = self.placement_do_mundo(placement_id)?;
         let itens = self
@@ -387,9 +408,23 @@ impl Contexto<'_> {
         let mut n1_uni = f64::NEG_INFINITY;
         let mut z0_uni = f64::INFINITY;
         let mut z1_uni = f64::NEG_INFINITY;
+        // Ponto mais baixo do fundo, quando o vão é uma malha de fundo inclinado.
+        let mut mais_baixo = None;
+        let um_so = itens.len() == 1;
         for item in itens {
-            let extrusao = self.extrusao_livre(item)?;
-            let caixa = caixa_da_extrusao_do_vao(&m, &extrusao, parede)?;
+            let caixa = if um_so && self.e_malha_do_revit(item) {
+                let mut malha = self.malha(item)?;
+                for p in &mut malha.pontos {
+                    *p = na_parede(&m, parede, *p);
+                }
+                let furo = ler_furo(&malha, parede.lo, parede.hi)?;
+                mais_baixo = Some(furo.mais_baixo);
+                let ([s0, s1], [n0, n1]) = (furo.s, furo.n);
+                (s0, s1, n0, n1, furo.piso, furo.topo)
+            } else {
+                let extrusao = self.extrusao_livre(item)?;
+                caixa_da_extrusao_do_vao(&m, &extrusao, parede)?
+            };
             let (s0, s1, n0, n1, z0, z1) = caixa;
             caixas.push(caixa);
             s0_uni = s0_uni.min(s0);
@@ -409,14 +444,7 @@ impl Contexto<'_> {
         if caixas.len() > 1 && !formam_paralelepipedo(&caixas) {
             return Err(MotivoReferencia::VariosItensNoCorpo);
         }
-        // Dentro da espessura da parede (com tolerância): senão a abertura não está nesta parede.
-        if n1_uni < parede.lo - TOLERANCIA_MM || n0_uni > parede.hi + TOLERANCIA_MM {
-            return Err(MotivoReferencia::AberturaSaiDaParede);
-        }
-        // Tem de atravessar a espessura inteira: um recesso não é furo passante.
-        if n0_uni > parede.lo + TOLERANCIA_MM || n1_uni < parede.hi - TOLERANCIA_MM {
-            return Err(MotivoReferencia::VaoNaoAtravessa);
-        }
+        conferir_travessia([n0_uni, n1_uni], [parede.lo, parede.hi])?;
         let largura = s1_uni - s0_uni;
         let altura = z1_uni - z0_uni;
         if !(largura > 0.0 && altura > 0.0) {
@@ -431,7 +459,73 @@ impl Contexto<'_> {
         if sai {
             return Err(MotivoReferencia::AberturaSaiDaParede);
         }
-        prender_no_vao(parede, (posicao, largura, altura, peitoril))
+        let (posicao, largura, altura, peitoril) =
+            prender_no_vao(parede, (posicao, largura, altura, peitoril))?;
+        // O que desce abaixo da base da parede não a corta: a queda para na base.
+        let queda = mais_baixo.map_or(0.0, |z| z0_uni - f64::max(z, parede.base_z));
+        Ok(AberturaGeo {
+            posicao,
+            largura,
+            altura,
+            peitoril,
+            queda: if queda > TOLERANCIA_MM { queda } else { 0.0 },
+        })
+    }
+
+    /// Se o item do vão é uma malha que as opções do Revit mandam ler como furo.
+    fn e_malha_do_revit(&self, item: u32) -> bool {
+        self.opcoes.revit.aceitar_furos_do_revit
+            && matches!(
+                self.tipo_de(item).as_deref(),
+                Some("IFCTRIANGULATEDFACESET" | "IFCPOLYGONALFACESET")
+            )
+    }
+
+    /// Se o vão só encosta na parede: a caixa dele toca a da parede (a até 0,1 mm), e o que as duas têm em
+    /// comum é zero (até 0,1 mm) na espessura, no comprimento ou na altura. Um vão assim não tira material
+    /// nenhum. O que está afastado da parede não entra: um vão longe da própria parede é sinal de que alguma
+    /// das duas posições está errada.
+    fn so_encosta(&mut self, e: &DecodedEntity, parede: &ParedeGeo) -> bool {
+        let caixa_da_parede = [
+            [0.0, parede.comprimento],
+            [parede.lo, parede.hi],
+            [parede.base_z, parede.base_z + parede.altura],
+        ];
+        let Some(caixa) = self.caixa_do_vao(e, parede) else {
+            return false;
+        };
+        let em_comum = |k: usize| {
+            let (a, b) = (caixa[k], caixa_da_parede[k]);
+            a[1].min(b[1]) - a[0].max(b[0])
+        };
+        let menor = (0..3).map(em_comum).fold(f64::INFINITY, f64::min);
+        (-TOLERANCIA_MM..=TOLERANCIA_MM).contains(&menor)
+    }
+
+    /// A caixa do corpo do vão nas coordenadas da parede (`s`, `n`, `z`), seja qual for a forma do perfil ou
+    /// da malha. `None` se algum item não é extrusão nem malha que se leia.
+    fn caixa_do_vao(&mut self, e: &DecodedEntity, parede: &ParedeGeo) -> Option<[[f64; 2]; 3]> {
+        let m = self.placement_do_mundo(e.get_ref(5)?).ok()?;
+        let itens = self.itens_da_representacao(e, "Body").ok()??;
+        if itens.is_empty() || itens.len() > crate::opcoes::ITENS_MAXIMOS_DO_VAO {
+            return None;
+        }
+        let mut pontos: Vec<[f64; 3]> = Vec::new();
+        for item in itens {
+            if self.e_malha_do_revit(item) {
+                pontos.extend(self.malha(item).ok()?.pontos);
+                continue;
+            }
+            let x = self.extrusao_livre(item).ok()?;
+            for p in x.pontos {
+                pontos.push(p);
+                pontos.push([0, 1, 2].map(|k| p[k] + x.direcao[k] * x.profundidade));
+            }
+        }
+        for p in &mut pontos {
+            *p = na_parede(&m, parede, *p);
+        }
+        Some([0, 1, 2].map(|k| extremos(pontos.iter().map(|p| p[k]))))
     }
 
     /// Tipo da abertura pelo que a preenche. Sem preenchimento: vão. Porta e janela: o tipo do
@@ -506,6 +600,8 @@ pub(super) struct ResultadoAberturas {
     pub desfecho_do_vao: HashMap<u32, Desfecho>,
     /// Preenchedores (porta ou janela) escolhidos para virar a abertura de um vão.
     pub preenchedor_escolhido: HashSet<u32>,
+    /// Vãos ignorados porque só encostam na parede (`IR032`): não a levam para referência.
+    pub so_encostam: HashSet<u32>,
 }
 
 impl Contexto<'_> {
@@ -678,6 +774,33 @@ impl Contexto<'_> {
         lista
     }
 
+    /// `IR031` para as aberturas nativas cujo furo tinha o fundo inclinado, com a queda, e a lista delas para
+    /// quem marca o que conferir. Como o `IR005`, só a que ficou nativa entra.
+    pub(super) fn avisar_peitoris_simplificados(
+        &mut self,
+        aberturas: &[AberturaLida],
+    ) -> Vec<PeitorilSimplificado> {
+        let mut lista = Vec::new();
+        for a in aberturas.iter().filter(|a| a.queda > 0.0) {
+            self.aviso(
+                "IR031",
+                Some(&a.guid),
+                Some(&a.nome),
+                format!(
+                    "fundo do furo inclinado: o peitoril entrou pela altura do trecho plano, e o ponto mais baixo fica {:.0} mm abaixo",
+                    a.queda
+                ),
+            );
+            lista.push(PeitorilSimplificado {
+                abertura: a.id,
+                parede: a.parede,
+                global_id: a.guid.clone(),
+                queda_mm: a.queda,
+            });
+        }
+        lista
+    }
+
     /// Lê os vãos (`IfcOpeningElement` e o `StandardCase`) das paredes nativas e conta o que cada um
     /// virou, pelo próprio tipo. Vão citado por `IfcRelVoidsElement` de tipo que a conversão não lê
     /// vai como ignorado, com aviso IR013: a relação não some calada.
@@ -765,6 +888,21 @@ impl Contexto<'_> {
                 }
             };
             match self.ler_geometria_da_abertura(&e, &parede.geo) {
+                Err(_)
+                    if self.opcoes.revit.aceitar_furos_do_revit
+                        && preenchedor.is_none()
+                        && self.so_encosta(&e, &parede.geo) =>
+                {
+                    self.contar(tipo, Desfecho::Ignorado);
+                    self.aviso(
+                        "IR032",
+                        Some(&guid),
+                        Some(&nome),
+                        "o vão só encosta na parede e não a corta: ignorado",
+                    );
+                    res.desfecho_do_vao.insert(id, Desfecho::Ignorado);
+                    res.so_encostam.insert(id);
+                }
                 Err(motivo) => {
                     if motivo == MotivoReferencia::AberturaSaiDaParede {
                         self.aviso(
@@ -785,7 +923,7 @@ impl Contexto<'_> {
                     self.pendente(id, &guid, tipo, &nome, motivo);
                     res.desfecho_do_vao.insert(id, Desfecho::Referencia);
                 }
-                Ok((posicao, largura, altura, peitoril)) => {
+                Ok(geo) => {
                     // A abertura leva o Id do preenchedor (porta ou janela); o vão sem folha leva o
                     // do próprio vazio, que o exportador grava como GlobalId (`guid_ifc`), então o
                     // Id volta ao original.
@@ -828,10 +966,10 @@ impl Contexto<'_> {
                         guid: guid_do_objeto,
                         parede: parede.id,
                         tipo: tipo_vao,
-                        posicao,
-                        largura,
-                        altura,
-                        peitoril,
+                        posicao: geo.posicao,
+                        largura: geo.largura,
+                        altura: geo.altura,
+                        peitoril: geo.peitoril,
                         sentido,
                         detalhe: if tipo_vao == TipoAbertura::Porta {
                             preenchedor.and_then(|p| self.ler_detalhe_esquadria(p))
@@ -839,6 +977,8 @@ impl Contexto<'_> {
                             None
                         },
                         fase,
+                        nome: nome_do_objeto,
+                        queda: geo.queda,
                     });
                 }
             }
@@ -898,9 +1038,10 @@ impl Contexto<'_> {
                 .get(&p.express)
                 .cloned()
                 .unwrap_or_default();
-            let algum_nao_nativo = vaos
-                .iter()
-                .any(|v| res.desfecho_do_vao.get(v) != Some(&Desfecho::Nativo));
+            let algum_nao_nativo = vaos.iter().any(|v| {
+                res.desfecho_do_vao.get(v) != Some(&Desfecho::Nativo)
+                    && !res.so_encostam.contains(v)
+            });
             if !algum_nao_nativo {
                 mantidas.push(p);
                 continue;
@@ -1170,6 +1311,15 @@ impl Contexto<'_> {
             abre_para_referencia,
         })
     }
+}
+
+/// Um ponto do vão nas coordenadas da parede: ao longo do comprimento a partir do início, na espessura
+/// (como `ParedeGeo::lo` e `hi`) e a cota no mundo.
+fn na_parede(m: &Transformacao, parede: &ParedeGeo, p: [f64; 3]) -> [f64; 3] {
+    let q = m.aplicar(p);
+    let d = [q[0] - parede.inicio[0], q[1] - parede.inicio[1]];
+    let u = parede.u;
+    [d[0] * u[0] + d[1] * u[1], d[1] * u[0] - d[0] * u[1], q[2]]
 }
 
 fn caixa_da_extrusao_do_vao(

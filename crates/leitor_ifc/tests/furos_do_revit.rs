@@ -1,0 +1,629 @@
+//! `OpcoesDoRevit::aceitar_furos_do_revit`: o furo que vem como malha entra como porta, janela ou vão, também
+//! com o fundo inclinado para fora, e o vão vazio que só encosta na parede é ignorado. As regras da malha estão
+//! nos testes de `src/conversao/furo.rs`; aqui, o que sai na conversão.
+
+mod comum;
+
+use std::time::{Duration, Instant};
+
+use comum::eixo::{
+    Folha, MalhaTeste, ParedeTeste, Uso, VaoTeste, avisos, converter_com, guid_da_janela_da_malha,
+    guid_do_vao_em_malha, ifc_de_paredes, mesma_conversao, perto, trocar, unica,
+};
+use comum::{aplicar_em_memoria, arquivos_publicos};
+use leitor_ifc::{
+    Conversao, MotivoReferencia, OpcoesConversao, OpcoesDoRevit, PeitorilSimplificado,
+    QUEDA_GRANDE_MM,
+};
+use modelo::{Abertura, Projeto, TipoAbertura};
+
+fn ligada(paredes: &[ParedeTeste]) -> Conversao {
+    converter_com(ifc_de_paredes(paredes), OpcoesDoRevit::ligadas())
+}
+
+/// O que fica ligado sem a opção deste arquivo de testes.
+fn sem_os_furos() -> OpcoesDoRevit {
+    OpcoesDoRevit {
+        aceitar_furos_do_revit: false,
+        ..OpcoesDoRevit::ligadas()
+    }
+}
+
+/// Parede de 4 m no X, com as faces em y = -100 e y = 100.
+fn parede() -> ParedeTeste {
+    ParedeTeste::caixa(0.0, 4000.0, -100.0, 100.0).com_uso(Uso::NaParede("AXIS2"))
+}
+
+/// Peitoril plano em 900 mm desde antes da face de baixo até y = 20, e dali uma rampa que desce 60 mm em
+/// 100 mm e passa da face de cima. Dentro da parede ela desce 48 mm.
+const FUNDO_PARA_CIMA: [(f64, f64); 5] = [
+    (-150.0, 900.0),
+    (20.0, 900.0),
+    (120.0, 840.0),
+    (120.0, 2100.0),
+    (-150.0, 2100.0),
+];
+
+/// O mesmo furo com a rampa do outro lado da parede.
+fn fundo_para_baixo() -> Vec<(f64, f64)> {
+    FUNDO_PARA_CIMA.iter().map(|(y, z)| (-y, *z)).collect()
+}
+
+fn furo(perfil: &[(f64, f64)], folha: Folha) -> MalhaTeste {
+    MalhaTeste::prisma(perfil, 1000.0, 1800.0, folha)
+}
+
+fn janela() -> MalhaTeste {
+    furo(&FUNDO_PARA_CIMA, Folha::Janela)
+}
+
+fn unica_abertura(c: &Conversao) -> &Abertura {
+    assert_eq!(c.aberturas.len(), 1, "{:?}", c.avisos);
+    &c.aberturas[0].1
+}
+
+fn medidas(a: &Abertura, (posicao, largura, altura, peitoril): (f64, f64, f64, f64)) -> bool {
+    perto(a.posicao, posicao)
+        && perto(a.largura, largura)
+        && perto(a.altura, altura)
+        && perto(a.peitoril, peitoril)
+}
+
+fn motivos(c: &Conversao) -> Vec<(&str, MotivoReferencia)> {
+    c.pendentes_de_referencia
+        .iter()
+        .map(|p| (p.tipo_ifc.as_str(), p.motivo.clone()))
+        .collect()
+}
+
+/// O motivo do vão que não virou nativo e não tem malha própria sai no aviso `IR020` dele.
+fn motivo_do_vao(c: &Conversao, guid: &str) -> String {
+    c.avisos
+        .iter()
+        .find(|a| a.codigo == "IR020" && a.global_id.as_deref() == Some(guid))
+        .unwrap_or_else(|| panic!("sem IR020: {:?}", c.avisos))
+        .texto
+        .clone()
+}
+
+#[test]
+fn vem_desligada_e_desligada_o_furo_em_malha_leva_a_parede_para_referencia() {
+    assert!(!OpcoesConversao::default().revit.aceitar_furos_do_revit);
+    assert!(OpcoesDoRevit::ligadas().aceitar_furos_do_revit);
+    for revit in [OpcoesDoRevit::default(), sem_os_furos()] {
+        let c = converter_com(ifc_de_paredes(&[parede().com_malha(janela())]), revit);
+        assert!(c.paredes.is_empty() && c.aberturas.is_empty());
+        assert!(c.peitoris_simplificados.is_empty());
+        assert_eq!((avisos(&c, "IR018"), avisos(&c, "IR031")), (1, 0));
+        assert!(
+            motivo_do_vao(&c, &guid_do_vao_em_malha(0, 0)).contains("IFCPOLYGONALFACESET não é")
+        );
+    }
+}
+
+#[test]
+fn o_peitoril_vale_pelo_trecho_plano_com_aviso_e_queda() {
+    for perfil in [FUNDO_PARA_CIMA.to_vec(), fundo_para_baixo()] {
+        let c = ligada(&[parede().com_malha(furo(&perfil, Folha::Janela))]);
+        unica(&c);
+        let a = unica_abertura(&c);
+        assert_eq!(a.tipo, TipoAbertura::Janela);
+        assert!(medidas(a, (1000.0, 800.0, 1200.0, 900.0)), "{a:?}");
+
+        let [p] = &c.peitoris_simplificados[..] else {
+            panic!("{:?}", c.peitoris_simplificados);
+        };
+        let guid = guid_da_janela_da_malha(0, 0);
+        assert_eq!((p.abertura, p.parede), (c.aberturas[0].0, c.paredes[0].0));
+        assert_eq!(p.global_id, guid);
+        assert!(perto(p.queda_mm, 48.0), "{p:?}");
+        assert!(!p.tem_queda_grande());
+
+        let a: Vec<_> = c.avisos.iter().filter(|a| a.codigo == "IR031").collect();
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].global_id.as_deref(), Some(&*guid));
+        assert_eq!(a[0].nome.as_deref(), Some("Janela"));
+        assert!(a[0].texto.contains("48 mm abaixo"), "{}", a[0].texto);
+    }
+}
+
+#[test]
+fn o_limite_da_queda_grande_nao_entra() {
+    let com = |queda_mm: f64| {
+        let c = ligada(&[parede().com_malha(janela())]);
+        PeitorilSimplificado {
+            queda_mm,
+            ..c.peitoris_simplificados[0].clone()
+        }
+    };
+    assert!(!com(QUEDA_GRANDE_MM).tem_queda_grande());
+    assert!(com(QUEDA_GRANDE_MM + 0.2).tem_queda_grande());
+}
+
+#[test]
+fn girada_trocada_invertida_e_em_triangulos_da_o_mesmo() {
+    let porta = furo(
+        &[
+            (-200.0, 0.0),
+            (300.0, 0.0),
+            (300.0, 2100.0),
+            (-200.0, 2100.0),
+        ],
+        Folha::Porta("SINGLE_SWING_LEFT", 0.0),
+    );
+    let deslocada = MalhaTeste {
+        pontos: porta
+            .pontos
+            .iter()
+            .map(|p| [p[0] + 1200.0, p[1], p[2]])
+            .collect(),
+        ..porta
+    };
+    for (graus, invertida) in [
+        (0.0, false),
+        (37.0, false),
+        (180.0, false),
+        (90.0, true),
+        (211.0, true),
+    ] {
+        let base = ParedeTeste {
+            invertida,
+            ..parede()
+                .em(5000.0, -3000.0, graus)
+                .com_malha(janela())
+                .com_malha(deslocada.clone())
+        };
+        let c = ligada(std::slice::from_ref(&base));
+        let caso = format!("{graus} graus, invertida {invertida}");
+        assert_eq!(c.aberturas.len(), 2, "{caso}: {:?}", c.avisos);
+        assert!(
+            medidas(&c.aberturas[0].1, (1000.0, 800.0, 1200.0, 900.0)),
+            "{caso}"
+        );
+        assert!(
+            medidas(&c.aberturas[1].1, (2200.0, 800.0, 2100.0, 0.0)),
+            "{caso}"
+        );
+        assert_eq!(c.peitoris_simplificados.len(), 1, "{caso}");
+        assert!(perto(c.peitoris_simplificados[0].queda_mm, 48.0), "{caso}");
+
+        let mut em_triangulos = base.clone();
+        for m in &mut em_triangulos.malhas {
+            m.em_triangulos = true;
+        }
+        mesma_conversao(&c, &ligada(&[em_triangulos]), &caso);
+    }
+    // A espessura no X do placement: só a janela, porque o sentido da porta depende do giro da folha.
+    for invertida in [false, true] {
+        let base = ParedeTeste {
+            invertida,
+            ..parede().em(5000.0, -3000.0, 37.0).com_malha(janela())
+        };
+        let trocada = ligada(&[base.com_um_quarto_de_volta()]);
+        let direta = ligada(std::slice::from_ref(&base));
+        let (a, b) = (unica_abertura(&trocada), unica_abertura(&direta));
+        // Com Z para baixo, a trocada corre no sentido contrário: conta do outro fim da parede.
+        let posicao = if perto(trocada.paredes[0].1.inicio.x, direta.paredes[0].1.inicio.x) {
+            b.posicao
+        } else {
+            4000.0 - b.posicao - b.largura
+        };
+        assert!(
+            medidas(a, (posicao, b.largura, b.altura, b.peitoril)),
+            "{a:?}\n{b:?}"
+        );
+        assert!(perto(trocada.peitoris_simplificados[0].queda_mm, 48.0));
+    }
+}
+
+#[test]
+fn bloco_reto_em_malha_da_o_mesmo_que_em_extrusao() {
+    let bloco = [
+        (-100.0, 0.0),
+        (100.0, 0.0),
+        (100.0, 2100.0),
+        (-100.0, 2100.0),
+    ];
+    for folha in [Folha::Nenhuma, Folha::Porta("SINGLE_SWING_RIGHT", 0.0)] {
+        let malha = ligada(&[parede().com_malha(furo(&bloco, folha))]);
+        let extrusao = ligada(&[parede().com_vao(VaoTeste {
+            centro: (1400.0, 0.0),
+            medidas: (800.0, 200.0),
+            z: 0.0,
+            altura: 2100.0,
+            folha,
+        })]);
+        let (a, b) = (unica_abertura(&malha), unica_abertura(&extrusao));
+        assert_eq!(a.tipo, b.tipo);
+        assert!(
+            medidas(a, (b.posicao, b.largura, b.altura, b.peitoril)),
+            "{a:?}\n{b:?}"
+        );
+        assert!(malha.peitoris_simplificados.is_empty());
+        assert_eq!(avisos(&malha, "IR031"), 0);
+    }
+}
+
+#[test]
+fn o_que_desce_abaixo_da_base_da_parede_nao_conta_na_queda() {
+    let no_piso: Vec<_> = FUNDO_PARA_CIMA
+        .iter()
+        .map(|(y, z)| (*y, z - 900.0))
+        .collect();
+    let c = ligada(&[parede().com_malha(furo(&no_piso, Folha::Janela))]);
+    assert!(medidas(unica_abertura(&c), (1000.0, 800.0, 1200.0, 0.0)));
+    assert!(c.peitoris_simplificados.is_empty() && avisos(&c, "IR031") == 0);
+    // Com o trecho plano 30 mm acima da base, só 30 mm da rampa estão na parede.
+    let perto_do_piso: Vec<_> = no_piso.iter().map(|(y, z)| (*y, z + 30.0)).collect();
+    let c = ligada(&[parede().com_malha(furo(&perto_do_piso, Folha::Janela))]);
+    assert!(perto(unica_abertura(&c).peitoril, 30.0));
+    assert!(perto(c.peitoris_simplificados[0].queda_mm, 30.0));
+    // Trecho plano abaixo da base: o vão sai da parede, como sempre.
+    let abaixo: Vec<_> = no_piso.iter().map(|(y, z)| (*y, z - 10.0)).collect();
+    let c = ligada(&[parede().com_malha(furo(&abaixo, Folha::Janela))]);
+    assert!(c.paredes.is_empty() && avisos(&c, "IR007") == 1);
+}
+
+#[test]
+fn cada_malha_recusada_leva_a_parede_para_referencia_com_o_motivo_certo() {
+    let mudar = |quais: &[usize], k: usize, quanto: f64| {
+        let mut m = janela();
+        for &i in quais {
+            m.pontos[i][k] += quanto;
+        }
+        m
+    };
+    let aberta = || {
+        let mut m = janela();
+        m.faces.pop();
+        m
+    };
+    let dois = {
+        let mut m = janela();
+        let outro = MalhaTeste::prisma(&FUNDO_PARA_CIMA, 2500.0, 3000.0, Folha::Janela);
+        let n = m.pontos.len();
+        m.pontos.extend(outro.pontos);
+        m.faces.extend(
+            outro
+                .faces
+                .iter()
+                .map(|f| f.iter().map(|i| i + n).collect::<Vec<_>>()),
+        );
+        m
+    };
+    let perfil = |p: &[(f64, f64)]| furo(p, Folha::Janela);
+    use MotivoReferencia::*;
+    for (malha, motivo) in [
+        (mudar(&[8, 9], 0, 50.0), LateraisDoVaoNaoRetas),
+        (mudar(&[8, 9], 2, 50.0), TopoDoVaoNaoHorizontal),
+        (aberta(), MalhaDoVaoAberta),
+        (dois, MalhaDoVaoComVariosFuros),
+        (
+            perfil(&[
+                (-150.0, 900.0),
+                (150.0, 800.0),
+                (150.0, 2100.0),
+                (-150.0, 2100.0),
+            ]),
+            FundoDoVaoSemTrechoPlano,
+        ),
+        (
+            perfil(&[
+                (-150.0, 900.0),
+                (0.0, 900.0),
+                (0.0, 850.0),
+                (150.0, 850.0),
+                (150.0, 2100.0),
+                (-150.0, 2100.0),
+            ]),
+            FundoDoVaoIrregular,
+        ),
+        (
+            perfil(&[
+                (-150.0, 900.0),
+                (50.0, 900.0),
+                (50.0, 2100.0),
+                (-150.0, 2100.0),
+            ]),
+            VaoNaoAtravessa,
+        ),
+    ] {
+        for em_triangulos in [false, true] {
+            let malha = MalhaTeste {
+                em_triangulos,
+                ..malha.clone()
+            };
+            let c = ligada(&[parede().com_malha(malha)]);
+            assert!(c.paredes.is_empty() && c.aberturas.is_empty(), "{motivo:?}");
+            let texto = motivo_do_vao(&c, &guid_do_vao_em_malha(0, 0));
+            assert!(texto.contains(&motivo.to_string()), "{motivo:?}: {texto}");
+            assert_eq!((avisos(&c, "IR018"), avisos(&c, "IR031")), (1, 0));
+            assert!(c.peitoris_simplificados.is_empty());
+            let da_parede = ("IFCWALL", VaoNaoNativoNaParede);
+            assert!(motivos(&c).contains(&da_parede), "{:?}", motivos(&c));
+        }
+    }
+}
+
+#[test]
+fn outro_vao_recusado_na_parede_tira_o_aviso_do_peitoril() {
+    let recesso = VaoTeste {
+        centro: (3000.0, 80.0),
+        medidas: (500.0, 100.0),
+        z: 900.0,
+        altura: 600.0,
+        folha: Folha::Nenhuma,
+    };
+    let c = ligada(&[parede().com_malha(janela()).com_vao(recesso)]);
+    assert!(c.paredes.is_empty() && c.aberturas.is_empty());
+    assert!(c.peitoris_simplificados.is_empty());
+    assert_eq!((avisos(&c, "IR031"), avisos(&c, "IR032")), (0, 0));
+}
+
+/// Índice fora da lista, lista de pontos trocada, `PnIndex`: nada disso vira furo.
+#[test]
+fn malha_mal_escrita_nao_vira_furo() {
+    let texto =
+        |m: MalhaTeste| String::from_utf8(ifc_de_paredes(&[parede().com_malha(m)])).expect("texto");
+    let tri = || texto(janela().em_triangulos());
+    let casos = [
+        trocar(tri(), "$,.T.,((", "$,.T.,((1,2,11),("),
+        trocar(tri(), "$,.T.,((", "$,.T.,((1,2,0),("),
+        trocar(tri(), "$,.T.,((", "$,.T.,((1,2),("),
+        trocar(tri(), "$,.T.,((", "$,.T.,(7,("),
+        trocar(
+            tri(),
+            ")),$);\n#1000011",
+            ")),(2,1,3,4,5,6,7,8,9,10));\n#1000011",
+        ),
+        trocar(
+            tri(),
+            "IFCTRIANGULATEDFACESET(#1000004",
+            "IFCTRIANGULATEDFACESET(#6",
+        ),
+        trocar(
+            tri(),
+            "IFCTRIANGULATEDFACESET(#1000004",
+            "IFCTRIANGULATEDFACESET($",
+        ),
+        trocar(texto(janela()), ".T.,(#1000100", ".T.,(#1000999"),
+    ];
+    for (i, ifc) in casos.into_iter().enumerate() {
+        let c = converter_com(ifc.into_bytes(), OpcoesDoRevit::ligadas());
+        assert!(c.paredes.is_empty() && c.aberturas.is_empty(), "caso {i}");
+        assert_eq!(avisos(&c, "IR018"), 1, "caso {i}");
+    }
+}
+
+#[test]
+fn malha_hostil_nao_prende_a_conversao() {
+    // Lateral com milhares de pontos no contorno, repetida em cem vãos.
+    let n = 20_000;
+    let mut perfil = vec![(150.0, 2100.0), (-150.0, 2100.0)];
+    perfil.extend((0..n).map(|i| {
+        let x = f64::from(i) / f64::from(n - 1);
+        (-150.0 + 300.0 * x, 900.0 - 50.0 * x)
+    }));
+    let grande = furo(&perfil, Folha::Nenhuma);
+    let ifc = ifc_de_paredes(&[parede().com_malha(grande)]);
+    let inicio = Instant::now();
+    let c = converter_com(ifc, OpcoesDoRevit::ligadas());
+    assert!(c.paredes.is_empty());
+    assert!(
+        motivo_do_vao(&c, &guid_do_vao_em_malha(0, 0))
+            .contains(&MotivoReferencia::MalhaDoVaoComFacesDemais.to_string())
+    );
+    assert!(
+        inicio.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        inicio.elapsed()
+    );
+
+    // No limite de cantos (1.024), a leitura inteira roda, em muitas paredes. São seis por ponto do perfil.
+    let fundo_com = |n: u32| -> Vec<(f64, f64)> {
+        perfil[..2]
+            .iter()
+            .copied()
+            .chain((0..n).map(|i| (-150.0 + 300.0 * f64::from(i) / f64::from(n - 1), 900.0)))
+            .collect()
+    };
+    let c = ligada(&[parede().com_malha(furo(&fundo_com(169), Folha::Nenhuma))]);
+    assert!(
+        motivo_do_vao(&c, &guid_do_vao_em_malha(0, 0))
+            .contains(&MotivoReferencia::MalhaDoVaoComFacesDemais.to_string())
+    );
+    let perfil = fundo_com(168);
+    let paredes: Vec<ParedeTeste> = (0..200)
+        .map(|i| {
+            parede()
+                .em(0.0, 1000.0 * f64::from(i), 0.0)
+                .com_malha(furo(&perfil, Folha::Nenhuma))
+        })
+        .collect();
+    let ifc = ifc_de_paredes(&paredes);
+    let inicio = Instant::now();
+    let c = converter_com(ifc, OpcoesDoRevit::ligadas());
+    assert_eq!(c.aberturas.len(), 200, "{:?}", c.avisos.first());
+    assert!(
+        inicio.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        inicio.elapsed()
+    );
+}
+
+/// Vão que vai de y0 a y1 na espessura e de x0 a x1 no comprimento, com 2.100 mm de altura.
+fn vao(x: (f64, f64), y: (f64, f64), folha: Folha) -> VaoTeste {
+    VaoTeste {
+        centro: ((x.0 + x.1) / 2.0, (y.0 + y.1) / 2.0),
+        medidas: (x.1 - x.0, y.1 - y.0),
+        z: 0.0,
+        altura: 2100.0,
+        folha,
+    }
+}
+
+#[test]
+fn vao_vazio_que_so_encosta_e_ignorado_com_aviso() {
+    let em_malha = furo(
+        &[(100.0, 0.0), (900.0, 0.0), (900.0, 2100.0), (100.0, 2100.0)],
+        Folha::Nenhuma,
+    );
+    let casos = [
+        (
+            "face de cima",
+            parede().com_vao(vao((1000.0, 1100.0), (100.0, 900.0), Folha::Nenhuma)),
+        ),
+        (
+            "face de baixo",
+            parede().com_vao(vao((1000.0, 1100.0), (-900.0, -100.0), Folha::Nenhuma)),
+        ),
+        (
+            "entra 0,05 mm",
+            parede().com_vao(vao((1000.0, 1100.0), (99.95, 900.0), Folha::Nenhuma)),
+        ),
+        (
+            "ponta",
+            parede().com_vao(vao((4000.0, 4900.0), (-500.0, 500.0), Folha::Nenhuma)),
+        ),
+        ("em malha", parede().com_malha(em_malha)),
+    ];
+    for (caso, p) in casos {
+        let c = ligada(std::slice::from_ref(&p));
+        unica(&c);
+        assert!(c.aberturas.is_empty(), "{caso}");
+        let a: Vec<_> = c.avisos.iter().filter(|a| a.codigo == "IR032").collect();
+        assert_eq!(a.len(), 1, "{caso}: {:?}", c.avisos);
+        assert!(
+            a[0].global_id
+                .as_deref()
+                .is_some_and(|g| g.starts_with("1VaoDoEixo_"))
+        );
+        assert_eq!((avisos(&c, "IR007"), avisos(&c, "IR018")), (0, 0), "{caso}");
+        let k = &c.relatorio.contagens["IFCOPENINGELEMENT"];
+        assert_eq!(
+            (k.lidos, k.nativos, k.para_referencia, k.ignorados),
+            (1, 0, 0, 1),
+            "{caso}"
+        );
+        // Desligada, leva a parede.
+        let c = converter_com(ifc_de_paredes(&[p]), sem_os_furos());
+        assert!(c.paredes.is_empty() && avisos(&c, "IR032") == 0, "{caso}");
+    }
+}
+
+#[test]
+fn vao_que_corta_um_pouco_que_tem_folha_ou_que_esta_longe_continua_levando_a_parede() {
+    let porta = Folha::Porta("SINGLE_SWING_LEFT", 0.0);
+    for (caso, v) in [
+        (
+            "entra 0,2 mm",
+            vao((1000.0, 1100.0), (99.8, 900.0), Folha::Nenhuma),
+        ),
+        (
+            "nicho de 50 mm",
+            vao((1000.0, 1700.0), (50.0, 310.0), Folha::Nenhuma),
+        ),
+        (
+            "passa da ponta",
+            vao((3500.0, 4400.0), (-100.0, 100.0), Folha::Nenhuma),
+        ),
+        (
+            "afastado 0,2 mm",
+            vao((1000.0, 1100.0), (100.2, 900.0), Folha::Nenhuma),
+        ),
+        (
+            "afastado 30 mm",
+            vao((4030.0, 4900.0), (100.0, 900.0), Folha::Nenhuma),
+        ),
+        ("com porta", vao((1000.0, 1100.0), (100.0, 900.0), porta)),
+        (
+            "com janela",
+            vao((1000.0, 1100.0), (100.0, 900.0), Folha::Janela),
+        ),
+    ] {
+        let c = ligada(&[parede().com_vao(v)]);
+        assert!(c.paredes.is_empty(), "{caso}");
+        assert_eq!((avisos(&c, "IR018"), avisos(&c, "IR032")), (1, 0), "{caso}");
+        assert_eq!(avisos(&c, "IR007"), 1, "{caso}");
+    }
+}
+
+#[test]
+fn quem_so_encosta_nao_segura_a_parede_que_cai_por_outro_vao() {
+    let c = ligada(&[parede()
+        .com_vao(vao((1000.0, 1100.0), (100.0, 900.0), Folha::Nenhuma))
+        .com_vao(vao((2000.0, 2700.0), (50.0, 310.0), Folha::Nenhuma))
+        .com_malha(janela())]);
+    assert!(c.paredes.is_empty() && c.aberturas.is_empty());
+    assert_eq!((avisos(&c, "IR018"), avisos(&c, "IR032")), (1, 1));
+}
+
+#[test]
+fn furo_em_malha_no_trecho_do_degrau_segue_a_regra_dele() {
+    // No fim, a camada da face de baixo (20 mm) acaba 150 mm antes das outras.
+    let em_degrau = ParedeTeste {
+        contorno: vec![
+            (0.0, -100.0),
+            (2850.0, -100.0),
+            (2850.0, -80.0),
+            (3000.0, -80.0),
+            (3000.0, 100.0),
+            (0.0, 100.0),
+        ],
+        ..parede()
+    };
+    let no_fim = |y0: f64| {
+        let perfil = [
+            (y0, 900.0),
+            (20.0, 900.0),
+            (120.0, 840.0),
+            (120.0, 2100.0),
+            (y0, 2100.0),
+        ];
+        let m = MalhaTeste::prisma(&perfil, 2500.0, 2950.0, Folha::Janela);
+        ligada(&[em_degrau.clone().com_malha(m)])
+    };
+    // Atravessa a espessura cheia: nativo no lugar do arquivo, com os dois avisos.
+    let c = no_fim(-150.0);
+    assert!(medidas(unica_abertura(&c), (2500.0, 450.0, 1200.0, 900.0)));
+    assert_eq!((avisos(&c, "IR030"), avisos(&c, "IR031")), (1, 1));
+    // Só a camada que existe ali: não atravessa a parede reta.
+    let c = no_fim(-80.0);
+    assert!(c.paredes.is_empty());
+    assert!(
+        motivo_do_vao(&c, &guid_do_vao_em_malha(0, 0))
+            .contains(&MotivoReferencia::VaoNaoAtravessa.to_string())
+    );
+    assert_eq!((avisos(&c, "IR030"), avisos(&c, "IR031")), (0, 0));
+}
+
+#[test]
+fn trazer_de_novo_nao_muda_nada() {
+    let c = ligada(&[
+        parede().com_malha(janela()),
+        parede().em(0.0, 5000.0, 0.0).com_vao(vao(
+            (1000.0, 1100.0),
+            (100.0, 900.0),
+            Folha::Nenhuma,
+        )),
+    ]);
+    assert_eq!((c.paredes.len(), c.aberturas.len()), (2, 1));
+    let mut projeto = Projeto::novo("teste");
+    projeto
+        .transacao("importar", |tx| aplicar_em_memoria(&c, tx))
+        .expect("importar");
+    assert!(c.comparar(&projeto).nada_a_aplicar());
+}
+
+/// Num IFC comum, se alguém ligar: nos arquivos do corpus público nenhuma parede nem abertura muda.
+#[test]
+fn ligada_no_corpus_publico_nao_muda_nada() {
+    for caminho in arquivos_publicos() {
+        let ifc = std::fs::read(&caminho).expect("ler");
+        let com = converter_com(ifc.clone(), OpcoesDoRevit::ligadas());
+        let sem = converter_com(ifc, sem_os_furos());
+        assert_eq!(com.paredes, sem.paredes, "{caminho:?}");
+        assert_eq!(com.aberturas, sem.aberturas, "{caminho:?}");
+        assert_eq!(com.avisos, sem.avisos, "{caminho:?}");
+    }
+}

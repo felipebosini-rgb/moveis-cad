@@ -151,6 +151,28 @@ pub fn caixas_de_obstaculos(doc: &Documento2D, escala: f64) -> Vec<[f64; 4]> {
     caixas
 }
 
+/// Caixas só dos textos do desenho: as entidades `Texto` e os textos dos blocos das cotas (o número).
+/// Sem a folga das cotas de [`caixas_de_obstaculos`]: o balão (M4b) só não pode tocar texto, cota
+/// ou outro balão, e a chamada não pode cruzar texto.
+pub(crate) fn caixas_dos_textos(doc: &Documento2D) -> Vec<[f64; 4]> {
+    let blocos = indice_de_blocos(doc);
+    let mut caixas = Vec::new();
+    for e in &doc.modelo {
+        match &e.forma {
+            Forma2D::Texto(t) => caixas.push(caixa_girada(
+                (t.posicao.x, t.posicao.y),
+                &t.valor,
+                t.altura,
+                0.0,
+                t.rotacao,
+            )),
+            Forma2D::Cota(cota) => caixas.extend(caixas_dos_textos_da_cota(&blocos, cota)),
+            _ => {}
+        }
+    }
+    caixas
+}
+
 /// Os blocos do documento pelo nome (minúsculo): uma busca por cota, não uma varredura por cota.
 fn indice_de_blocos(doc: &Documento2D) -> HashMap<String, &Bloco> {
     doc.blocos

@@ -1,14 +1,16 @@
 # Licenças do leitor_rvt (prova R0)
 
+> Atualização de 25/12/2026: a `rvt` passou da 0.29.0 para a 0.31.0, e com ela só o `cfb` mudou, de 0.16.0 para 0.17.0. Nenhum pacote entrou nem saiu, e as licenças são as mesmas. O `NOTICE` da `rvt` é igual ao da 0.29.0.
+
 Este documento lista as dependências normais novas que a prova R0 trouxe para o `Cargo.lock`. Para cada uma, a versão vem do `Cargo.lock` e a licença vem do campo `license` do `Cargo.toml` do crate publicado no registro local do cargo. Nada foi alterado nas dependências.
 
 ## Resumo
 
-- São 15 pacotes novos. Um deles é a própria biblioteca `rvt`, fixada em `=0.29.0`.
+- São 15 pacotes novos. Um deles é a própria biblioteca `rvt`, fixada em `=0.31.0`.
 - Todas as licenças estão na lista de aceitas do `CLAUDE.md`: MIT, Apache-2.0 e as duplas "MIT OR Apache-2.0" e "Apache-2.0 OR MIT". Não há GPL, LGPL ou AGPL entre eles.
 - O `quick-xml` 0.41.0 já estava no `Cargo.lock`. A entrada nova é a 0.42.0.
 - A `rvt` é Apache-2.0. O crate publicado traz os arquivos `LICENSE` e `NOTICE`.
-- `cargo deny --locked check advisories licenses`: "advisories ok, licenses ok", em 22/12/2026.
+- `cargo deny --locked check advisories licenses`: "advisories ok, licenses ok", em 22/12/2026 e de novo em 25/12/2026, com a 0.31.0.
 
 ## Dependências normais novas
 
@@ -18,7 +20,7 @@ Este documento lista as dependências normais novas que a prova R0 trouxe para o
 | anstyle-parse | 1.0.1 | MIT OR Apache-2.0 | |
 | anstyle-query | 1.1.6 | MIT OR Apache-2.0 | |
 | anstyle-wincon | 3.0.12 | MIT OR Apache-2.0 | |
-| cfb | 0.16.0 | MIT | |
+| cfb | 0.17.0 | MIT | |
 | clap_derive | 4.6.9 | MIT OR Apache-2.0 | |
 | colorchoice | 1.0.6 | MIT OR Apache-2.0 | |
 | const-oid | 0.10.3 | Apache-2.0 OR MIT | |
@@ -26,7 +28,7 @@ Este documento lista as dependências normais novas que a prova R0 trouxe para o
 | md-5 | 0.11.0 | MIT OR Apache-2.0 | |
 | once_cell_polyfill | 1.70.2 | MIT OR Apache-2.0 | |
 | quick-xml | 0.42.0 | MIT | Versão nova. A 0.41.0 já estava no `Cargo.lock`. |
-| rvt | 0.29.0 | Apache-2.0 | Direta, lida pelo `leitor_rvt`. Traz `LICENSE` e `NOTICE`. |
+| rvt | 0.31.0 | Apache-2.0 | Direta, lida pelo `leitor_rvt`. Traz `LICENSE` e `NOTICE`. |
 | strsim | 0.11.1 | MIT | |
 | utf8parse | 0.2.2 | Apache-2.0 OR MIT | |
 
@@ -43,7 +45,7 @@ Isso não é feito nesta prova. É pendência da R2, se a tela de importação f
 
 ## Pontos para o parecer jurídico
 
-1. O autor da `rvt` diz que lê o exportador `revit-ifc` (LGPL) para entender o que o próprio Revit escreve no IFC, e que não copia código dele. A frase está no README do crate `rvt` 0.29.0, linhas 199 a 202.
+1. O autor da `rvt` diz que lê o exportador `revit-ifc` (LGPL) para entender o que o próprio Revit escreve no IFC, e que não copia código dele. A frase está no README do crate `rvt` 0.31.0, linhas 199 a 203.
 2. A `rvt` usa nomes de símbolos do pacote público `RevitAPI.dll`. O mesmo README diz isso.
 3. As marcas Autodesk e Revit são citadas no projeto.
 4. As amostras de projeto da Autodesk (12 arquivos, de 2016 a 2024) foram usadas só em teste interno, com autorização do Felipe em 22/12/2026, 18:49 UTC ("Usar a amostra da Autodesk"). A página delas não declara licença. **Licença não confirmada.**

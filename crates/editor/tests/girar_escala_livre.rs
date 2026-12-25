@@ -2,11 +2,15 @@
 //! em (1234,5; −678,9) mm, na cota 2800 mm; cada um em perspectiva e paralela. A caixa é de 600 x 560 x 720 mm, com canto
 //! em (0, 0, 0) no sistema do objeto.
 
+use std::time::Instant;
+
 use editor::fita::EixoMundo;
 use editor::{Ferramenta, Modificadores, Sessao};
 use modelo::{Ambiente, GeometriaLivre, Id, Nivel, ObjetoLivre, Transformacao};
 use modelo_livre::guias::criar_ponto_guia;
-use modelo_livre::{DVec3, ModeloLivre, caixa_em_mm, de_geometria, desenho, para_geometria};
+use modelo_livre::{
+    DVec3, ModeloLivre, caixa_em_mm, contar_entidades, de_geometria, desenho, para_geometria, puxar,
+};
 use vista3d::ReferenciaObjeto;
 
 fn v(x: f64, y: f64, z: f64) -> DVec3 {
@@ -1792,4 +1796,185 @@ fn f16_clique_com_numero_na_caixa_grava_o_do_cursor() {
             nome,
         );
     });
+}
+
+/// A meta de tempo do Girar e da Escala, em ms (contrato 2D-6, passo 12): o p95 de cada movimento tem de ficar abaixo.
+const META_MS: f64 = 8.0;
+
+/// 770 caixas de 300 mm em grade de 35 colunas, com passo de 600 mm: 20 020 entidades, como no passo 13 do PR 4.
+fn caixas_de_tempo() -> ModeloLivre {
+    let mut m = ModeloLivre::novo();
+    for i in 0..770i64 {
+        caixa_solta(
+            &mut m,
+            v((i % 35) as f64 * 0.6, (i / 35) as f64 * 0.6, 0.0),
+            0.3,
+            0.3,
+            0.3,
+        );
+    }
+    m
+}
+
+fn caixa_solta(m: &mut ModeloLivre, o: DVec3, w: f64, d: f64, h: f64) {
+    let r = [o, o + v(w, 0.0, 0.0), o + v(w, d, 0.0), o + v(0.0, d, 0.0)];
+    let f = desenho::desenhar_retangulo(m, None, r, None).unwrap().faces[0];
+    let sinal = m.modelo().normal(f).z.signum();
+    puxar::puxar(m, f, h * sinal, None).unwrap();
+}
+
+/// Escolhe as caixas de tempo da grade de `colunas` por `linhas` (a partir da caixa 0), uma janela por caixa, com o
+/// Selecionar. Da segunda caixa em diante, Ctrl soma à escolha.
+fn escolher_caixas_de_tempo(s: &mut Sessao, id: Id<ObjetoLivre>, colunas: i64, linhas: i64) {
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    for linha in 0..linhas {
+        for coluna in 0..colunas {
+            let (x0, y0) = (coluna as f64 * 0.6, linha as f64 * 0.6);
+            let mut minimo = (f64::MAX, f64::MAX);
+            let mut maximo = (f64::MIN, f64::MIN);
+            for dx in [0.0, 0.3] {
+                for dy in [0.0, 0.3] {
+                    for z in [0.0, 0.3] {
+                        let (x, y) = pixel_do_ponto(s, id, v(x0 + dx, y0 + dy, z));
+                        minimo = (minimo.0.min(x), minimo.1.min(y));
+                        maximo = (maximo.0.max(x), maximo.1.max(y));
+                    }
+                }
+            }
+            let mods = Modificadores {
+                ctrl: linha + coluna > 0,
+                ..Modificadores::default()
+            };
+            s.selecionar_caixa_na_edicao(
+                (minimo.0 - 1.0, minimo.1 - 1.0),
+                (maximo.0 + 1.0, maximo.1 + 1.0),
+                mods,
+            );
+        }
+    }
+}
+
+/// Os 300 cursores da medida: pontos no topo das caixas de tempo, espalhados pela cena.
+fn cursores_de_tempo(s: &mut Sessao, id: Id<ObjetoLivre>) -> Vec<(f64, f64)> {
+    (0..300)
+        .map(|i| {
+            let p = v(
+                ((i * 7) % 35) as f64 * 0.6 + 0.01 * (i % 30) as f64,
+                ((i * 5) % 22) as f64 * 0.6 + 0.013 * (i % 20) as f64,
+                0.3,
+            );
+            pixel_do_ponto(s, id, p)
+        })
+        .collect()
+}
+
+/// Mediana, p95 e máximo, em ms, de um movimento do cursor por ponto de `cursores` (com 300 pontos: índices 150, 285, 299).
+fn medir_movimentos(s: &mut Sessao, cursores: &[(f64, f64)]) -> (f64, f64, f64) {
+    let mut tempos: Vec<f64> = cursores
+        .iter()
+        .map(|q| {
+            let inicio = Instant::now();
+            s.fita_mover(q.0, q.1);
+            inicio.elapsed().as_secs_f64() * 1e3
+        })
+        .collect();
+    tempos.sort_by(f64::total_cmp);
+    let n = tempos.len();
+    (tempos[n / 2], tempos[n * 95 / 100], tempos[n - 1])
+}
+
+fn relatar_tempo(nome: &str, medida: &str, (med, p95, max): (f64, f64, f64)) {
+    println!("{nome} {medida}: mediana {med:.2} ms, p95 {p95:.2} ms, máximo {max:.2} ms");
+}
+
+fn confere_meta(nome: &str, medida: &str, (_, p95, _): (f64, f64, f64)) {
+    assert!(
+        p95 <= META_MS,
+        "{nome}, {medida}: p95 {p95:.2} ms passa da meta de {META_MS} ms"
+    );
+}
+
+#[test]
+#[ignore = "medição de tempo: rode em release, com --ignored --nocapture"]
+fn tempos_do_girar_e_da_escala_com_770_caixas_desenhadas() {
+    let m = caixas_de_tempo();
+    println!("entidades {}", contar_entidades(m.modelo()));
+    for par in [false, true] {
+        let projecao = if par { "paralela" } else { "perspectiva" };
+        for (ferramenta, verbo) in [(Ferramenta::Girar, "girar"), (Ferramenta::Escala, "escala")] {
+            let nome = format!("{verbo} {projecao}");
+
+            // Uma caixa escolhida, sem pegada: as consultas do que está sob o cursor.
+            let (mut s, id) = sessao(Transformacao::identidade(), 0.0, par, &m);
+            escolher_caixas_de_tempo(&mut s, id, 1, 1);
+            let por_caixa = s.escolhidos_livres().len();
+            assert!(por_caixa > 0, "{nome}: a janela não escolheu a caixa");
+            s.definir_ferramenta(ferramenta);
+            let cursores = cursores_de_tempo(&mut s, id);
+            let t = medir_movimentos(&mut s, &cursores);
+            relatar_tempo(
+                &nome,
+                &format!("uma caixa ({por_caixa} alvos), sem pegada"),
+                t,
+            );
+            confere_meta(&nome, "uma caixa, sem pegada", t);
+
+            // Uma caixa com os dois pontos marcados: a prévia do centro (ou da fixa) à referência.
+            clicar(&mut s, id, v(0.0, 0.0, 0.3));
+            clicar(&mut s, id, v(0.3, 0.0, 0.3));
+            assert!(s.status().contains(": "), "{nome}: {}", s.status());
+            let cursores = cursores_de_tempo(&mut s, id);
+            let t = medir_movimentos(&mut s, &cursores);
+            let linhas = s.previa_do_desenho_livre().len();
+            relatar_tempo(
+                &nome,
+                &format!("uma caixa, com os dois pontos, {linhas} linhas"),
+                t,
+            );
+            confere_meta(&nome, "uma caixa, com os dois pontos", t);
+
+            // 150 caixas (30 por 5) escolhidas, sem pegada.
+            let (mut s, id) = sessao(Transformacao::identidade(), 0.0, par, &m);
+            escolher_caixas_de_tempo(&mut s, id, 30, 5);
+            let pegos = s.escolhidos_livres().len();
+            assert!(
+                pegos >= 100 * por_caixa,
+                "{nome}: a escolha das 150 caixas pegou só {pegos} alvos"
+            );
+            s.definir_ferramenta(ferramenta);
+            let cursores = cursores_de_tempo(&mut s, id);
+            let t = medir_movimentos(&mut s, &cursores);
+            relatar_tempo(&nome, &format!("150 caixas ({pegos} alvos), sem pegada"), t);
+            confere_meta(&nome, "150 caixas, sem pegada", t);
+
+            // 150 caixas com os dois pontos marcados.
+            clicar(&mut s, id, v(0.0, 0.0, 0.3));
+            clicar(&mut s, id, v(0.3, 0.0, 0.3));
+            assert!(s.status().contains(": "), "{nome}: {}", s.status());
+            let cursores = cursores_de_tempo(&mut s, id);
+            let t = medir_movimentos(&mut s, &cursores);
+            let linhas = s.previa_do_desenho_livre().len();
+            relatar_tempo(
+                &nome,
+                &format!("150 caixas, com os dois pontos, {linhas} linhas"),
+                t,
+            );
+            confere_meta(&nome, "150 caixas, com os dois pontos", t);
+
+            // Gravar a caixa de prova com um número: só relatado.
+            let (mut s, id) = sessao(Transformacao::identidade(), 0.0, par, &caixa_de_prova());
+            escolher_tudo(&mut s, id);
+            s.definir_ferramenta(ferramenta);
+            clicar(&mut s, id, v(0.0, 0.0, 0.0));
+            clicar(&mut s, id, v(0.6, 0.0, 0.0));
+            digitar(&mut s, "2");
+            let inicio = Instant::now();
+            s.enter_do_rodape();
+            println!(
+                "{nome} gravar a caixa de prova com 2: {:.2} ms; rodapé: {}",
+                inicio.elapsed().as_secs_f64() * 1e3,
+                s.status()
+            );
+        }
+    }
 }

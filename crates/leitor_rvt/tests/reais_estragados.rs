@@ -20,7 +20,7 @@
 
 mod comum;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -162,9 +162,20 @@ fn menor_projeto_real_estragado_nao_cai_nem_passa_do_tempo() {
                     if paredes == Paredes::PelaMalha {
                         prop_assert!(a_conferir.is_empty());
                     } else {
+                        // Em malha: as da exportação, com esse motivo, e as contraditas que passaram.
+                        let da_malha: BTreeSet<&str> = leitura
+                            .relatorio
+                            .paredes_da_malha
+                            .iter()
+                            .map(String::as_str)
+                            .collect();
                         let em_malha = a_conferir
                             .iter()
-                            .filter(|p| p.motivo == MotivoDeConferir::JaEmMalha)
+                            .filter(|p| {
+                                p.motivo == MotivoDeConferir::JaEmMalha
+                                    || p.motivo == MotivoDeConferir::AlturaOuEspessura
+                                        && da_malha.contains(p.global_id.as_str())
+                            })
                             .count();
                         prop_assert_eq!(em_malha, leitura.relatorio.paredes_da_malha.len());
                         let das_calculadas = a_conferir.len() - em_malha;

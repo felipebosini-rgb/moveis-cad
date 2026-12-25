@@ -9,6 +9,10 @@
 //! coincide com uma face ou com a linha do meio; senão, a linha do meio (lado `Centro`). No trapézio
 //! e no paralelogramo, o eixo é sempre a linha do meio (lado `Centro`). O lado é medido ao longo da
 //! normal à esquerda do sentido início→fim, como em `EixoDeParede::faixa`.
+//!
+//! **Comprimento no Y** (só com `OpcoesDoRevit::eixo_pela_espessura`): quando a espessura é o X do
+//! placement, a parede é lida num placement girado um quarto de volta (ver `QUARTO_DE_VOLTA`), em que
+//! o comprimento volta a ser o X. Daí em diante vale tudo o que está acima, sem caso especial.
 
 use std::collections::{HashMap, HashSet};
 
@@ -18,7 +22,9 @@ use modelo::{
     PontoPlanta, SentidoAbertura, TipoAbertura, TipoDeFolha,
 };
 
-use super::contexto::{Contexto, Desfecho, TIPOS_JANELA, TIPOS_PAREDE, TIPOS_PORTA, TIPOS_VAO};
+use super::contexto::{
+    Contexto, Desfecho, EixoLocal, TIPOS_JANELA, TIPOS_PAREDE, TIPOS_PORTA, TIPOS_VAO,
+};
 use super::forma::{Extrusao, cota_no_mundo, retangulo_alinhado, retangulo_de_pontas_em_angulo};
 use super::geom::{
     TOLERANCIA_ANGULAR, TOLERANCIA_ELEVACAO_MM, TOLERANCIA_MM, Transformacao, e_vertical_unitario,
@@ -27,6 +33,24 @@ use super::geom::{
 use super::niveis::NivelLido;
 use super::tipos::{MotivoReferencia, PendenteDeReferencia};
 use crate::erro::Erro;
+
+/// O placement da parede de comprimento no Y, visto do placement do arquivo: o X novo é o **Y
+/// positivo** do arquivo, e o Y novo é o X negativo (+90° em torno do Z local). É ele que fixa o sentido
+/// da parede: do início para o fim é sempre o Y positivo do placement, como na parede de comprimento
+/// no X é sempre o X positivo. É um giro, e não um espelho, então esquerda e direita continuam certas.
+const QUARTO_DE_VOLTA: Transformacao = Transformacao {
+    r: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+    t: [0.0, 0.0, 0.0],
+};
+
+/// Por que o eixo da parede é presumido, quando o arquivo não diz qual lado é a espessura (`IR029`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EixoPresumido {
+    /// Vale o lado maior como comprimento.
+    LadoMaior,
+    /// Os dois lados são iguais: vale o X do placement como comprimento.
+    LadosIguais,
+}
 
 /// Geometria de uma parede nativa, em mm, no mundo do arquivo.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,6 +74,9 @@ pub(super) struct ParedeGeo {
     /// é sempre o da linha do meio, e o `Axis` do arquivo vai de canto a canto da face: a conferência
     /// do eixo (`IR005`) é pela reta, não pelas pontas.
     pub em_angulo: bool,
+    /// Preenchido quando o comprimento foi escolhido sem o arquivo dizer qual lado é a espessura (só
+    /// com `OpcoesDoRevit::eixo_pela_espessura`).
+    pub eixo_presumido: Option<EixoPresumido>,
 }
 
 /// Uma parede nativa, pronta para virar `Parede` (falta só o ambiente).
@@ -137,7 +164,18 @@ impl Contexto<'_> {
             return Err(MotivoReferencia::PlacementInclinado);
         }
         let item = self.item_do_corpo(e)?;
-        let extrusao = self.extrusao(item)?;
+        let mut extrusao = self.extrusao(item)?;
+        // O placement em que o comprimento é o X: o do arquivo ou, com a espessura no X, o girado.
+        let (eixo_da_espessura, eixo_presumido) = self.lado_da_espessura(e.id, &extrusao.pontos);
+        let m_eixo = match eixo_da_espessura {
+            EixoLocal::Y => m,
+            EixoLocal::X => {
+                for p in &mut extrusao.pontos {
+                    *p = [p[1], -p[0], p[2]];
+                }
+                m.compor(&QUARTO_DE_VOLTA)
+            }
+        };
         // Retângulo alinhado; senão, perfil de pontas em ângulo (trapézio ou paralelogramo), se a
         // opção estiver ligada. O resto continua referência, com o motivo do retângulo.
         let (r, em_angulo) = match retangulo_alinhado(&extrusao.pontos) {
@@ -181,8 +219,8 @@ impl Contexto<'_> {
         let f1 = sigma * (r.y1 - a);
         let (lo, hi) = (f0.min(f1), f0.max(f1));
         let lado = lado_do_eixo(lo, hi, espessura).ok_or(MotivoReferencia::EixoNaoIdentificado)?;
-        let inicio = plano(&m, [r.x0, a, 0.0]);
-        let fim = plano(&m, [r.x1, a, 0.0]);
+        let inicio = plano(&m_eixo, [r.x0, a, 0.0]);
+        let fim = plano(&m_eixo, [r.x1, a, 0.0]);
         if !dentro_do_limite(&[inicio, fim]) {
             return Err(MotivoReferencia::CoordenadaForaDoLimite);
         }
@@ -201,9 +239,45 @@ impl Contexto<'_> {
                 base_z,
                 lado,
                 em_angulo,
+                eixo_presumido,
             },
             m,
         ))
+    }
+
+    /// Qual eixo do placement é a espessura da parede, e se isso foi presumido.
+    ///
+    /// Sem `OpcoesDoRevit::eixo_pela_espessura`, é sempre o Y. Com ela, na ordem: o
+    /// `IfcMaterialLayerSetUsage` da parede; o do tipo dela; o lado menor da caixa do contorno
+    /// (presumido); e, com os lados iguais dentro de 0,1 mm, o Y (presumido). O uso vale mesmo quando
+    /// contradiz o lado maior: é o caso da parede mais curta que grossa, e nele o Revit confirma o uso
+    /// (números em `docs/leitor-ifc-conversao.md`).
+    fn lado_da_espessura(
+        &self,
+        parede: u32,
+        pontos: &[[f64; 3]],
+    ) -> (EixoLocal, Option<EixoPresumido>) {
+        if !self.opcoes.revit.eixo_pela_espessura {
+            return (EixoLocal::Y, None);
+        }
+        let usos = &self.relacoes.eixo_da_espessura;
+        let do_tipo = || usos.get(self.relacoes.tipo_do_elemento.get(&parede)?);
+        if let Some(eixo) = usos.get(&parede).or_else(do_tipo) {
+            return (*eixo, None);
+        }
+        let extensao = |k: usize| {
+            let valores = pontos.iter().map(|p| p[k]);
+            valores.clone().fold(f64::NEG_INFINITY, f64::max)
+                - valores.fold(f64::INFINITY, f64::min)
+        };
+        let (x, y) = (extensao(0), extensao(1));
+        if proximo(x, y) {
+            (EixoLocal::Y, Some(EixoPresumido::LadosIguais))
+        } else if y > x {
+            (EixoLocal::X, Some(EixoPresumido::LadoMaior))
+        } else {
+            (EixoLocal::Y, Some(EixoPresumido::LadoMaior))
+        }
     }
 
     /// Confere o eixo da representação `Axis` (uma polilinha de dois pontos) com o eixo lido. `None`
@@ -523,6 +597,23 @@ impl Contexto<'_> {
                 Some(&p.nome),
                 "o eixo da representação Axis não coincide com o eixo lido do corpo: vale o corpo",
             );
+        }
+    }
+
+    /// `IR029` para as paredes nativas cujo comprimento foi escolhido sem o arquivo dizer qual lado é a
+    /// espessura. Como o `IR005`, só sai para a parede que ficou nativa.
+    pub(super) fn avisar_eixos_presumidos(&mut self, paredes: &[ParedeLida]) {
+        for p in paredes {
+            let texto = match p.geo.eixo_presumido {
+                None => continue,
+                Some(EixoPresumido::LadoMaior) => {
+                    "o arquivo não diz qual lado da parede é a espessura: o lado maior entrou como comprimento, confira"
+                }
+                Some(EixoPresumido::LadosIguais) => {
+                    "o arquivo não diz qual lado da parede é a espessura, e os dois são iguais: o lado X do arquivo entrou como comprimento, confira"
+                }
+            };
+            self.aviso("IR029", Some(&p.global_id), Some(&p.nome), texto);
         }
     }
 

@@ -142,6 +142,46 @@ fn arquivo_maior_que_o_limite_e_recusado_antes_de_ler() {
 }
 
 #[test]
+fn arquivo_de_240_mb_nao_e_recusado_pelo_tamanho() {
+    // Um projeto de 240 MB cabe no limite de 256 MB (passava do antigo, de 200 MB) e tem de chegar
+    // à leitura. Zeros não são .skp: o erro tem de ser o de cabeçalho (`ArquivoInvalido`), não o de
+    // tamanho.
+    let pasta = std::env::temp_dir().join(format!("leitor_skp_240mb_{}", std::process::id()));
+    std::fs::create_dir_all(&pasta).expect("pasta");
+    let caminho = pasta.join("sem_cabecalho.skp");
+    let arquivo = std::fs::File::create(&caminho).expect("criar");
+    arquivo
+        .set_len(240 * 1024 * 1024)
+        .expect("arquivo esparso de 240 MB");
+    drop(arquivo);
+    let resultado = ler_arquivo(&caminho, &opcoes_padrao());
+    let _ = std::fs::remove_dir_all(&pasta);
+    let erro = resultado.expect_err("zeros não são um .skp");
+    assert!(matches!(erro, Erro::ArquivoInvalido { .. }), "{erro:?}");
+}
+
+#[test]
+fn arquivo_acima_de_256_mb_e_recusado_antes_de_ler() {
+    let tamanho: u64 = 256 * 1024 * 1024 + 1;
+    let pasta = std::env::temp_dir().join(format!("leitor_skp_256mb_{}", std::process::id()));
+    std::fs::create_dir_all(&pasta).expect("pasta");
+    let caminho = pasta.join("grande_demais.skp");
+    let arquivo = std::fs::File::create(&caminho).expect("criar");
+    arquivo.set_len(tamanho).expect("arquivo esparso");
+    drop(arquivo);
+    let resultado = ler_arquivo(&caminho, &opcoes_padrao());
+    let _ = std::fs::remove_dir_all(&pasta);
+    let erro = resultado.expect_err("passa de 256 MB: recusado");
+    assert_eq!(
+        erro,
+        Erro::ArquivoGrande {
+            tamanho: 268_435_457,
+            limite: 268_435_456
+        }
+    );
+}
+
+#[test]
 fn limite_de_triangulos_recusa_com_erro_claro() {
     let opcoes = Opcoes {
         triangulos_maximos: 1,

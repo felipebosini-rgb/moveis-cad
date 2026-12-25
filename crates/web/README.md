@@ -38,7 +38,7 @@ adaptador nulo. Também mede a memória do wasm antes e depois da 3D. Em caso de
 `target/falha-web.png`.
 
 As fixtures `testes/dados/obra-*.axarq` são geradas pelo motor (`editor::exemplo::projeto_de_exemplo_com_obra`)
-com `cargo test -p editor --test fixture_web -- --ignored`. A `testes/dados/parede-do-windows.axarq` (balcão em L e um balcão com divisória que não cabe) sai de `cargo test -p croqui_movel --test fixture_web -- --ignored`.
+com `cargo test -p editor --test fixture_web -- --ignored`. A `testes/dados/parede-do-windows.axarq` (balcão em L, um balcão com divisória que não cabe e um balcão simples com bancada e 1 prateleira regulável) sai de `cargo test -p croqui_movel --test fixture_web -- --ignored`.
 
 Perfil do build do PWA: `[profile.web-release]` no `Cargo.toml` da raiz (LTO, `codegen-units = 1`,
 `opt-level = "z"`), ligado pelo `data-cargo-profile` no `index.html`. O app desktop não usa esse perfil.

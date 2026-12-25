@@ -87,6 +87,19 @@
 //      dois cliques seguidos no "Apagar" do rodapé não tiram o L, nas três telas (45e);
 //      e a segunda "Apagar" tira o L com a faixa certa; "Desfazer" devolve o projeto igual (45e, captura
 //      parede-45-pergunta-820.png);
+//  45f (M3b-2, contrato Q3d): balcão com bancada na parede de cima: "Apagar" põe a pergunta, o toque em B e em A com a
+//      pergunta, "Voltar" e "Cancelar", dois cliques na borda e "Apagar" duas vezes (sobram 2, iguais por id); um risco
+//      em pé no meio do B antes de tudo (6b);
+//  46g (M3b-2, contrato Q3d): peça que não cabe: "1 divisória não cabe neste móvel.", "Ver", 200 e "Confirmar", "Desfazer",
+//      100 recusado, "Tirar", e o contorno de dentro do L abre o móvel; captura parede-46g-nao-cabe-1180.png com o teclado;
+//  46c, acréscimo: a divisória com prateleira dos dois lados abre "Divisória" a 8 px de cada lado da chapa (6a);
+//      e, com a pergunta de "Tirar", tocar no corpo do móvel longe das peças e na prateleira a mantém;
+//  45f, passo 5: antes do "Apagar", o ponto do corpo de B sobre a divisória abre "Divisória" (e "Cancelar" fecha);
+//  46d, a e b: "Medidas do móvel" sem medida troca para "Balcão" (cota do móvel, sem a da peça); com 900 na largura,
+//      tocar na divisória recusa e o 900 fica;
+//  46e (contrato Q3e, passo 4): o contorno de dentro de B cabe no retângulo de B, e tocar no centro abre "Balcão";
+//  46h: móvel largo (1200 a 3800) em 1180 x 820: o painel da divisória não cruza a peça nem a cota, e o campo diz 300;
+//  46f e 46g: o teclado inteiro (`conferirTeclas43e`) além do rodapé; 46g exige o título "Balcão" no painel de A;
 //  43e, acréscimo (1024 x 768, com o aéreo): o "0" e a vírgula são conferidos rolando o miolo (`conferirRolagem43e`);
 //  os blocos 3, 14 e 28 também rodam "(com movimento)", com o mesmo corpo (a passagem anima de verdade);
 //  por último: nenhum erro no console.
@@ -5516,6 +5529,7 @@ await bloco('45 balcão criado: "Apagar" tira o balcão; "Desfazer" o devolve ig
   // O móvel saiu do desenho da parede: as formas da imagem diminuem.
   await pagina.waitForTimeout(300);
   const formasDepois = await formasDaVista(pagina);
+  confere(formasAntes > 0 && formasDepois > 0, `45. o desenho da parede não some: formas de ${formasAntes} para ${formasDepois}`);
   confere(formasDepois < formasAntes, `45. "Apagar" tira o balcão do desenho da parede: formas de ${formasAntes} para ${formasDepois}`);
   confere(moveisDoProjeto(await exportarProjeto(pagina)).length === 0, '45. o projeto exportado fica com 0 móveis');
 
@@ -5570,9 +5584,11 @@ await bloco('45c balcão salvo, recarregado e reaberto: o "Desfazer" da planta c
   await pagina.waitForTimeout(300);
   confere(dadosDoMovel(await exportarProjeto(pagina)).quantos === 1, '45c. depois de reabrir, o balcão segue no projeto');
   // Ao reabrir, o histórico não vem: o "Desfazer" da planta não está ligado (é o que o programa faz para todo passo).
+  // O botão tem de existir (sem ele, a conferência passaria) e estar desabilitado.
   const desfazer = pagina.getByRole('button', { name: 'Desfazer', exact: false }).first();
-  const ligado = (await desfazer.count()) > 0 && (await desfazer.isEnabled());
-  confere(!ligado, '45c. ao reabrir, o "Desfazer" da planta está desabilitado');
+  const existe = (await desfazer.count()) > 0;
+  const ligado = existe && (await desfazer.isEnabled());
+  confere(existe && !ligado, '45c. ao reabrir, o "Desfazer" da planta existe e está desabilitado');
 
   // "Apagar" pelo painel, na vista da parede: o projeto fica com 0 móveis e a faixa diz a frase do apagado.
   await abrirVistaEm(pagina, ...POR_DENTRO_DA_PAREDE_DE_BAIXO);
@@ -5642,7 +5658,7 @@ await bloco('45e balcão em L (não simples): "Apagar" põe a pergunta; "5", Ent
 
   const antes = await exportarProjeto(pagina);
   const moveisAntes = moveisDoProjeto(antes);
-  confere(moveisAntes.length === 2, `45e. o arquivo tem os 2 móveis (balcão em L e balcão de cima): ${moveisAntes.length}`);
+  confere(moveisAntes.length === 3, `45e. o arquivo tem os 3 móveis (balcão em L e os dois balcões de cima): ${moveisAntes.length}`);
   confere(moveisAntes.some(ehOL), '45e. o balcão em L está no arquivo');
 
   await abrirVistaEm(pagina, 2000, -45);
@@ -5720,12 +5736,16 @@ await bloco('45e balcão em L (não simples): "Apagar" põe a pergunta; "5", Ent
   confere(await painelSumiu(pagina), '45e. a segunda "Apagar" fecha o painel');
   const faixa = (await avisoDaFolha(pagina)) ?? '';
   confere(faixa.startsWith(FRASE_DO_APAGADO), `45e. a faixa diz "${FRASE_DO_APAGADO}" (${faixa})`);
-  const depois = moveisDoProjeto(await exportarProjeto(pagina));
+  const projetoDepois = await exportarProjeto(pagina);
+  const depois = moveisDoProjeto(projetoDepois);
   confere(!depois.some(ehOL), '45e. no projeto exportado não há mais o balcão em L');
-  confere(depois.length === moveisAntes.length - 1, `45e. sobra só o outro móvel (${depois.length} de ${moveisAntes.length})`);
+  confere(depois.length === 2, `45e. sobram os 2 outros móveis (${depois.length} de ${moveisAntes.length})`);
+  // Por id (a chave do mapa `moveis`): os mesmos dois de antes, e cada um igual ao do arquivo.
+  const idsSemL = Object.keys(antes.moveis).filter((id) => !ehOL(antes.moveis[id])).sort();
+  confere(isDeepStrictEqual(Object.keys(projetoDepois.moveis).sort(), idsSemL), '45e. sobram os mesmos ids dos dois móveis do arquivo');
   confere(
-    depois.length === 1 && isDeepStrictEqual(depois[0], moveisAntes.find((m) => !ehOL(m))),
-    '45e. o balcão de cima sai igual ao do arquivo',
+    idsSemL.every((id) => isDeepStrictEqual(projetoDepois.moveis[id], antes.moveis[id])),
+    '45e. cada um dos dois móveis que sobram sai igual ao do arquivo',
   );
 
   // "Desfazer" na vista devolve o projeto igual ao do arquivo.
@@ -5734,6 +5754,745 @@ await bloco('45e balcão em L (não simples): "Apagar" põe a pergunta; "5", Ent
   await pagina.waitForTimeout(300);
   confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '45e. "Desfazer" devolve o projeto igual ao do arquivo');
 });
+
+// 45f (M3b-2, contrato Q3d): a parede de cima do mesmo arquivo, com dois balcões simples: A (distância 500, largura 500)
+// e B (distância 1400, largura 600, com bancada e 1 prateleira regulável). A bancada conta como parte feita no Windows:
+// "Apagar" no B põe a pergunta. O toque na planta cai 45 mm para dentro da faixa da parede de cima (longe da cota do
+// meio); na vista, os centros de A e de B em mm (distância da esquerda, altura).
+const PAREDE_DE_CIMA = [3300, 3045];
+const TOQUE_NO_A = [900, 435];
+const TOQUE_NO_B = [1700, 435];
+const ehOA = (m) => m.posicao?.translacao?.[0] === 500 && m.posicao?.translacao?.[1] === 2440;
+const ehOB = (m) => m.posicao?.translacao?.[0] === 1400 && m.posicao?.translacao?.[1] === 2440;
+const RISCO_EM_PE_NO_B = [[1700, 100], [1700, 800]];
+
+// Abre o arquivo do Windows e a planta dele (como no 45e).
+async function abrirParedeDoWindows(contexto, erros) {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setInputFiles('input[type=file]', [arquivo('parede-do-windows.axarq', await readFile(PAREDE_DO_WINDOWS))]);
+  await esperarTexto(pagina, 'guardado neste iPad', 30_000).catch(() => {});
+  await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
+  await pagina.locator('article.projeto').first().getByRole('button', { name: /^Abrir/ }).click();
+  await pagina.waitForSelector('nav.abas', { timeout: 30_000 });
+  await clicarAba(pagina, 'Croqui');
+  await pagina.waitForSelector('svg.folha', { timeout: 30_000 });
+  await ajustar(pagina);
+  await pagina.waitForTimeout(300);
+  return pagina;
+}
+
+// Abre a vista de uma parede pela planta. Antes, um toque no meio da sala (vazio) tira a seleção de parede que possa
+// ter ficado marcada.
+async function abrirVistaDaPlanta(pagina, x, y) {
+  await tocarMm(pagina, 2000, 1500);
+  await pagina.waitForTimeout(300);
+  await abrirVistaEm(pagina, x, y);
+}
+
+// Abre a vista da parede de cima se ela saiu (exportar pode fechá-la) e toca no ponto dado; espera o painel.
+async function tocarNaParedeDeCima(pagina, [x, z]) {
+  if ((await pagina.locator('section.vista-parede').count()) === 0) await abrirVistaDaPlanta(pagina, ...PAREDE_DE_CIMA);
+  await tocarNaVista(pagina, x, z);
+  await esperarPainel(pagina);
+}
+
+// A caixa do primeiro elemento que casa, ou null (sem esperar: `count` antes de `boundingBox`).
+async function caixaDe(locator) {
+  return (await locator.count()) > 0 ? locator.first().boundingBox() : null;
+}
+
+await bloco('45f balcão com bancada (B) na parede de cima: "Apagar" põe a pergunta; o toque em B fica; o toque em A põe o recado acima da frase; "Voltar" mantém 100; "Cancelar" não grava; dois cliques perto da borda não tiram B; "Apagar" duas vezes tira B; "Desfazer" devolve', async (contexto, erros) => {
+  const pagina = await abrirParedeDoWindows(contexto, erros);
+  const antes = await exportarProjeto(pagina);
+  confere(moveisDoProjeto(antes).length === 3, `45f. o arquivo tem 3 móveis: ${moveisDoProjeto(antes).length}`);
+  confere(moveisDoProjeto(antes).some(ehOB), '45f. o balcão B está no arquivo');
+
+  // Antes de tudo (contrato Q3d, passo 6b): com o desenho ligado, um risco reto em pé no meio do B põe uma divisória nele.
+  // Desligado o desenho, "Apagar" no B põe a pergunta, e tocar na divisória dele a mantém; "Voltar", e "Desfazer" tira o risco.
+  await abrirVistaDaPlanta(pagina, ...PAREDE_DE_CIMA);
+  await ligarDesenho(pagina);
+  await riscarNaVista(pagina, RISCO_EM_PE_NO_B, { tremor: false });
+  await esperarPecas(pagina, 1);
+  confere((await contarPecas(pagina)) === 1, `45f. 6b. o risco no meio do B põe 1 divisória (${await contarPecas(pagina)})`);
+  await desligarDesenho(pagina);
+  // Passo 5 (contrato Q3e): antes do "Apagar", o mesmo ponto do corpo de B (`TOQUE_NO_B`), que cai sobre a divisória,
+  // abre "Divisória". Fecha o painel e abre o B de novo, pelo corpo.
+  await tocarNaVista(pagina, ...TOQUE_NO_B);
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Divisória', `45f. 5. o ponto de B sobre a divisória abre "Divisória" (${await tituloDoPainel(pagina)})`);
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  confere(await painelSumiu(pagina), '45f. 5. "Cancelar" fecha o painel da divisória');
+  await tocarNaVista(pagina, 1500, 435);
+  await esperarPainel(pagina);
+  await botaoDoPainel(pagina, 'Apagar').click();
+  await pagina.waitForTimeout(300);
+  confere(await estaNaPergunta(pagina), '45f. 6b. "Apagar" no B, com a divisória dele, põe a pergunta');
+  await tocarNaVista(pagina, ...TOQUE_NO_B);
+  await pagina.waitForTimeout(300);
+  confere(await estaNaPergunta(pagina), '45f. 6b. tocar na divisória do B mantém a pergunta');
+  await botaoDoPainel(pagina, 'Voltar').click();
+  await pagina.waitForTimeout(300);
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await esperarPecas(pagina, 0);
+  confere((await contarPecas(pagina)) === 0, '45f. 6b. "Desfazer" tira o risco da divisória do B');
+
+  // Os passos do contrato começam com a vista da parede de cima aberta (o acréscimo 6b a deixou aberta).
+  await tocarNaVista(pagina, ...TOQUE_NO_B);
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Balcão', `45f. tocar em B abre o painel "Balcão" (${await tituloDoPainel(pagina)})`);
+  confere(Math.abs((await numeroDoCampo(pagina, 'Do canto esquerdo')) - 1400) <= 1, '45f. o painel é o de B (canto esquerdo 1400)');
+
+  // a. 100 em "Do canto esquerdo"; "Apagar" põe a pergunta.
+  await campoDoPainel(pagina, 'Do canto esquerdo').click();
+  await digitarNoTeclado(pagina, '100');
+  confere(Math.abs((await numeroDoCampo(pagina, 'Do canto esquerdo')) - 100) <= 1, '45f. a. o canto esquerdo digitado é 100');
+  await botaoDoPainel(pagina, 'Apagar').click();
+  await pagina.waitForTimeout(300);
+  confere(await estaNaPergunta(pagina), `45f. a. "Apagar" em B põe a pergunta (${(await textoDoPainel(pagina)).slice(0, 120)})`);
+
+  // b. o toque no corpo do próprio B: a pergunta fica.
+  await tocarNaVista(pagina, ...TOQUE_NO_B);
+  await pagina.waitForTimeout(300);
+  confere(await estaNaPergunta(pagina), '45f. b. tocar no corpo de B mantém a pergunta');
+
+  // c. o toque no corpo de A: a pergunta fica, e o recado "Confirme ou cancele a medida primeiro." fica ACIMA da frase.
+  await tocarNaVista(pagina, ...TOQUE_NO_A);
+  await pagina.waitForTimeout(300);
+  confere(await estaNaPergunta(pagina), '45f. c. tocar em A mantém a pergunta');
+  const caixaRecado = await caixaDe(painelDaVista(pagina).locator('p', { hasText: MSG_CONFIRME_PRIMEIRO }));
+  const caixaPergunta = await caixaDe(painelDaVista(pagina).locator('p.painel-frase', { hasText: 'Apagar mesmo assim?' }));
+  confere(caixaRecado !== null, `45f. c. o recado "${MSG_CONFIRME_PRIMEIRO}" aparece`);
+  confere(
+    caixaRecado !== null && caixaPergunta !== null && caixaRecado.y < caixaPergunta.y,
+    `45f. c. o recado fica acima da frase da pergunta (y ${JSON.stringify(caixaRecado?.y)} e ${JSON.stringify(caixaPergunta?.y)})`,
+  );
+
+  // d. "Voltar" mantém o 100 no campo; "Cancelar" fecha, e o projeto exportado é o de antes.
+  await botaoDoPainel(pagina, 'Voltar').click();
+  await pagina.waitForTimeout(300);
+  confere(!(await estaNaPergunta(pagina)), '45f. d. "Voltar" tira a pergunta');
+  confere(
+    Math.abs((await numeroDoCampo(pagina, 'Do canto esquerdo')) - 100) <= 1,
+    `45f. d. "Voltar" mantém o 100 no campo (${await valorDoCampo(pagina, 'Do canto esquerdo')})`,
+  );
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  confere(await painelSumiu(pagina), '45f. d. "Cancelar" fecha o painel');
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '45f. d. "Cancelar" deixa o projeto exportado igual ao de antes');
+
+  // e. dois cliques seguidos a 2 px da borda direita do "Apagar" do rodapé não tiram B do projeto.
+  await tocarNaParedeDeCima(pagina, TOQUE_NO_B);
+  const caixaApagar = await botaoDoPainel(pagina, 'Apagar').boundingBox();
+  const x = caixaApagar.x + caixaApagar.width - 2;
+  const y = caixaApagar.y + caixaApagar.height / 2;
+  await pagina.mouse.click(x, y);
+  await pagina.mouse.click(x, y);
+  await pagina.waitForTimeout(300);
+  confere(moveisDoProjeto(await exportarProjeto(pagina)).some(ehOB), '45f. e. dois cliques a 2 px da borda direita de "Apagar" não tiram B do projeto');
+
+  // f. "Apagar" e, na pergunta, "Apagar" de novo: sobram 2 móveis, iguais aos do arquivo (por id); "Desfazer" devolve igual.
+  await tocarNaParedeDeCima(pagina, TOQUE_NO_B);
+  await botaoDoPainel(pagina, 'Apagar').click();
+  await pagina.waitForTimeout(300);
+  confere(await estaNaPergunta(pagina), '45f. f. "Apagar" põe a pergunta antes de apagar');
+  await botaoDoPainel(pagina, 'Apagar').click();
+  confere(await painelSumiu(pagina), '45f. f. a segunda "Apagar", na pergunta, fecha o painel');
+  const depois = await exportarProjeto(pagina);
+  confere(moveisDoProjeto(depois).length === 2, `45f. f. sobram 2 móveis (${moveisDoProjeto(depois).length})`);
+  const idsSemB = Object.keys(antes.moveis).filter((id) => !ehOB(antes.moveis[id])).sort();
+  confere(isDeepStrictEqual(Object.keys(depois.moveis).sort(), idsSemB), '45f. f. sobram os ids de A e do L, sem B');
+  confere(
+    idsSemB.every((id) => isDeepStrictEqual(depois.moveis[id], antes.moveis[id])),
+    '45f. f. cada móvel que sobra sai igual ao do arquivo',
+  );
+  if ((await pagina.locator('section.vista-parede').count()) === 0) await abrirVistaDaPlanta(pagina, ...PAREDE_DE_CIMA);
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '45f. f. "Desfazer" devolve o projeto igual ao do arquivo');
+});
+
+// ---- Blocos 46 a 46h (M3b-2, contratos Q2, Q3b, Q3d e Q3e): tocar numa divisória ou prateleira abre o painel dela, com o vão livre,
+// a cota e "Tirar". Ajudantes: o balcão exato com a divisória (`RISCO_DIVISORIA`) e, se pedido, a prateleira no vão da
+// direita (`P46_PRATELEIRA`), que a divisória leva junto. ----
+// Abre a vista da parede de baixo se ela saiu (a exportação troca de aba e pode fechá-la).
+async function abrirVistaSeFechada(pagina) {
+  if ((await pagina.locator('section.vista-parede').count()) === 0) await abrirVistaEm(pagina, ...POR_DENTRO_DA_PAREDE_DE_BAIXO);
+}
+
+const P46_TOQUE_DIVISORIA = [897, 500];
+const P46_TOQUE_VAO = [700, 400];
+const P46_PRATELEIRA = [[950, 453.5], [1250, 453.5]];
+const P46_TOQUE_PRATELEIRA = [1100, 453.5];
+const P46_FRASE_300 = 'Divisória com 300 mm livres à esquerda. Desfazer volta atrás.';
+const P46_FRASE_200_PRATELEIRA = 'Prateleira com 200 mm livres embaixo. Desfazer volta atrás.';
+const P46_PERGUNTA = 'Tirar a divisória leva junto 1 prateleira.';
+
+// O valor do campo da peça tocada, como número (o campo do painel da peça é o único).
+const valorDaPeca = async (pagina) =>
+  Number((await painelDaVista(pagina).locator('button.campo-medida strong').first().innerText()).replace(',', '.'));
+
+// O balcão exato com a divisória e, se `prateleira`, a prateleira no vão da direita. Sai com o desenho desligado e a
+// vista aberta.
+async function balcaoComDivisoria(pagina, { prateleira = false } = {}) {
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  await ligarDesenho(pagina);
+  await criarBalcaoExato(pagina);
+  await riscarNaVista(pagina, RISCO_DIVISORIA, { tremor: false });
+  await esperarPecas(pagina, 1);
+  if (prateleira) {
+    await riscarNaVista(pagina, P46_PRATELEIRA, { tremor: false });
+    await esperarPecas(pagina, 2);
+  }
+  await desligarDesenho(pagina);
+  await pagina.waitForSelector('section.vista-parede', { timeout: 5_000 });
+}
+
+// Toca na prateleira pela forma: a peça mais larga que alta (a divisória é alta e fina). Espera o painel.
+async function tocarPrateleiraNaVista(pagina) {
+  const centro = await pagina.evaluate(() => {
+    const r = [...document.querySelectorAll('svg.vista-da-parede rect.peca-do-movel')].find((e) => {
+      const b = e.getBoundingClientRect();
+      return b.width > b.height;
+    });
+    if (!r) return null;
+    const b = r.getBoundingClientRect();
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  });
+  confere(centro !== null, '46. há uma prateleira desenhada para tocar');
+  if (centro) await tocarPx(pagina, centro.x, centro.y);
+  await esperarPainel(pagina);
+}
+
+// Os botões do rodapé: inteiros na janela, numa linha só, e com o próprio botão no centro (nada por cima).
+async function conferirRodape46(pagina, tamanho, nomes, rotulo) {
+  const caixas = await Promise.all(nomes.map((nome) => botaoDoPainel(pagina, nome).boundingBox()));
+  confere(
+    caixas.every((c) => c !== null && c.x >= 0 && c.y >= 0 && c.x + c.width <= tamanho.width && c.y + c.height <= tamanho.height),
+    `46f. ${rotulo}: ${nomes.join(', ')} inteiros dentro da janela (${JSON.stringify(caixas)})`,
+  );
+  confere(
+    caixas.every((c) => c !== null && Math.abs(c.y - caixas[0].y) <= 1),
+    `46f. ${rotulo}: ${nomes.join(', ')} numa linha só (y ${caixas.map((c) => (c ? Math.round(c.y) : 'sem caixa')).join(', ')})`,
+  );
+  for (const nome of nomes) {
+    const cobertoPor = await pagina.evaluate((texto) => {
+      const b = [...document.querySelectorAll('section.painel-croqui button')].find((e) => e.textContent.trim() === texto);
+      if (!b) return 'sem o botão';
+      const r = b.getBoundingClientRect();
+      const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!el) return 'fora da tela';
+      return el === b || b.contains(el) ? 'ok' : `coberto por ${el.tagName}.${el.className}`;
+    }, nome);
+    confere(cobertoPor === 'ok', `46f. ${rotulo}: no centro de "${nome}" está o próprio botão (${cobertoPor})`);
+  }
+}
+
+await bloco('46 balcão, divisória em pé: tocar nela abre "Divisória" com o vão livre; 300 e Enter corrigem; "Desfazer" devolve igual', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Divisoria tocada');
+  await balcaoComDivisoria(pagina);
+  const antes = await exportarProjeto(pagina);
+  await abrirVistaSeFechada(pagina);
+  await tocarNaVista(pagina, ...P46_TOQUE_DIVISORIA);
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Divisória', `46. tocar na divisória abre o painel "Divisória" (${await tituloDoPainel(pagina)})`);
+  confere((await pagina.locator('section.vista-parede g[data-cota-da-peca]').count()) === 1, '46. a cota da divisória aparece na vista');
+  confere(await temTeclado(pagina), '46. o campo da divisória tem o teclado à vista');
+  confere((await botaoDoPainel(pagina, 'Tirar').count()) === 1, '46. o painel da divisória tem "Tirar"');
+
+  await digitarNoTeclado(pagina, '300');
+  await pagina.evaluate(() => document.activeElement?.blur?.());
+  await pagina.keyboard.press('Enter');
+  confere(await painelSumiu(pagina), '46. 300 e Enter fecham o painel da divisória');
+  await esperarTexto(pagina, 'Divisória com 300', 10_000).catch(() => {});
+  const faixa = (await textoDaFaixa(pagina)).trim();
+  confere(faixa === P46_FRASE_300, `46. a faixa diz exatamente "${P46_FRASE_300}" (${faixa})`);
+  const depois = await exportarProjeto(pagina);
+  confere(!isDeepStrictEqual(antes, depois), '46. o projeto exportado mudou');
+
+  await abrirVistaSeFechada(pagina);
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '46. "Desfazer" devolve o projeto igual ao de antes');
+});
+
+await bloco('46b prateleira na parte direita da divisória: tocar, corrigir para 200 e tirar sem pergunta ("Prateleira tirada.")', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Prateleira tocada');
+  await balcaoComDivisoria(pagina, { prateleira: true });
+  await abrirVistaSeFechada(pagina);
+  await tocarNaVista(pagina, ...P46_TOQUE_PRATELEIRA);
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Prateleira', `46b. tocar na prateleira abre o painel "Prateleira" (${await tituloDoPainel(pagina)})`);
+
+  await digitarNoTeclado(pagina, '200');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '46b. "Confirmar" fecha o painel da prateleira');
+  await esperarTexto(pagina, 'Prateleira com 200', 10_000).catch(() => {});
+  const faixa = (await textoDaFaixa(pagina)).trim();
+  confere(faixa === P46_FRASE_200_PRATELEIRA, `46b. a faixa diz "${P46_FRASE_200_PRATELEIRA}" (${faixa})`);
+  confere((await contarPecas(pagina)) === 2, '46b. depois da correção, a divisória e a prateleira seguem à vista');
+
+  // Tirar a prateleira não tem pergunta: ela não leva nada junto.
+  await abrirVistaSeFechada(pagina);
+  await tocarPrateleiraNaVista(pagina);
+  await botaoDoPainel(pagina, 'Tirar').click();
+  confere(await painelSumiu(pagina), '46b. "Tirar" na prateleira fecha o painel na hora, sem pergunta');
+  confere((await textoDaFaixa(pagina)).includes('Prateleira tirada. Desfazer volta atrás.'), '46b. a faixa diz "Prateleira tirada. Desfazer volta atrás."');
+  await esperarPecas(pagina, 1);
+  confere((await contarPecas(pagina)) === 1, '46b. depois de tirar a prateleira, só a divisória segue à vista');
+});
+
+await bloco('46c com a prateleira: "Tirar" na divisória pergunta; "Voltar" volta com 250; dois cliques no "Tirar" não tiram; "Tirar assim mesmo" tira as duas; um "Desfazer" devolve as duas', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Divisoria com prateleira');
+  await balcaoComDivisoria(pagina, { prateleira: true });
+  await abrirVistaSeFechada(pagina);
+  await tocarNaVista(pagina, ...P46_TOQUE_DIVISORIA);
+  await esperarPainel(pagina);
+
+  // Sem medida digitada: com a pergunta de "Tirar" na tela, tocar no vão e na prateleira a mantém e o painel segue
+  // "Divisória". "Voltar" e "Cancelar" fecham.
+  await botaoDoPainel(pagina, 'Tirar').click();
+  await pagina.waitForTimeout(300);
+  confere((await textoDoPainel(pagina)).includes(P46_PERGUNTA), '46c. sem medida, "Tirar" na divisória pergunta');
+  await tocarNaVista(pagina, ...P46_TOQUE_VAO);
+  await pagina.waitForTimeout(300);
+  confere(
+    (await textoDoPainel(pagina)).includes(P46_PERGUNTA) && (await tituloDoPainel(pagina)) === 'Divisória',
+    '46c. sem medida, com a pergunta, tocar no vão a mantém e o painel segue "Divisória"',
+  );
+  await tocarNaVista(pagina, ...P46_TOQUE_PRATELEIRA);
+  await pagina.waitForTimeout(300);
+  confere(
+    (await textoDoPainel(pagina)).includes(P46_PERGUNTA) && (await tituloDoPainel(pagina)) === 'Divisória',
+    '46c. sem medida, com a pergunta, tocar na prateleira a mantém e o painel segue "Divisória"',
+  );
+  await botaoDoPainel(pagina, 'Voltar').click();
+  await pagina.waitForTimeout(300);
+  confere(!(await textoDoPainel(pagina)).includes(P46_PERGUNTA), '46c. sem medida, "Voltar" tira a pergunta');
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  confere(await painelSumiu(pagina), '46c. sem medida, "Cancelar" fecha o painel da divisória');
+
+  // Com 250 digitado: reabre a divisória e digita a medida.
+  await tocarNaVista(pagina, ...P46_TOQUE_DIVISORIA);
+  await esperarPainel(pagina);
+  await digitarNoTeclado(pagina, '250');
+
+  await botaoDoPainel(pagina, 'Tirar').click();
+  await pagina.waitForTimeout(300);
+  confere((await textoDoPainel(pagina)).includes(P46_PERGUNTA), `46c. "Tirar" na divisória pergunta "${P46_PERGUNTA}"`);
+  confere((await painelDaVista(pagina).locator('button.campo-medida').count()) === 0, '46c. com a pergunta, não há campo de medida');
+  // Passo 3 (contrato Q3e): com a pergunta na tela, tocar no corpo do móvel longe das peças (o vão à esquerda da
+  // divisória) e tocar na prateleira mantêm a pergunta, sem recado novo no painel.
+  await tocarNaVista(pagina, ...P46_TOQUE_VAO);
+  await pagina.waitForTimeout(300);
+  confere((await textoDoPainel(pagina)).includes(P46_PERGUNTA), '46c. com a pergunta, tocar no corpo do móvel longe das peças a mantém');
+  confere((await recadoDoPainel(pagina)) === '', `46c. com a pergunta, tocar no corpo do móvel longe das peças não põe recado (${await recadoDoPainel(pagina)})`);
+  await tocarNaVista(pagina, ...P46_TOQUE_PRATELEIRA);
+  await pagina.waitForTimeout(300);
+  confere((await textoDoPainel(pagina)).includes(P46_PERGUNTA), '46c. com a pergunta, tocar na prateleira a mantém');
+  confere((await recadoDoPainel(pagina)) === '', `46c. com a pergunta, tocar na prateleira não põe recado (${await recadoDoPainel(pagina)})`);
+
+  await botaoDoPainel(pagina, 'Voltar').click();
+  await pagina.waitForTimeout(300);
+  confere(!(await textoDoPainel(pagina)).includes(P46_PERGUNTA), '46c. "Voltar" tira a pergunta');
+  const valor = await valorDaPeca(pagina);
+  confere(Math.abs(valor - 250) <= 0.5, `46c. "Voltar" volta com o 250 digitado (${valor})`);
+
+  // Dois cliques seguidos a 2 px da borda direita do "Tirar": o primeiro põe a pergunta, o segundo não tira nada.
+  const caixaTirar = await botaoDoPainel(pagina, 'Tirar').boundingBox();
+  const x = caixaTirar.x + caixaTirar.width - 2;
+  const y = caixaTirar.y + caixaTirar.height / 2;
+  await pagina.mouse.click(x, y);
+  await pagina.mouse.click(x, y);
+  await pagina.waitForTimeout(300);
+  confere(
+    (await contarPecas(pagina)) === 2 && !(await textoDaFaixa(pagina)).includes('tirada'),
+    '46c. dois cliques seguidos a 2 px da borda direita de "Tirar" não tiram a divisória',
+  );
+  // Depois dos dois cliques a pergunta pode ter saído (o segundo caiu no "Voltar"): aí o "Tirar" a põe de novo.
+  if (!(await textoDoPainel(pagina)).includes(P46_PERGUNTA)) {
+    await botaoDoPainel(pagina, 'Tirar').click();
+    await pagina.waitForTimeout(300);
+  }
+  confere((await textoDoPainel(pagina)).includes(P46_PERGUNTA), '46c. a pergunta volta com um "Tirar" depois dos dois cliques');
+
+  await botaoDoPainel(pagina, 'Tirar assim mesmo').click();
+  confere(await painelSumiu(pagina), '46c. "Tirar assim mesmo" fecha o painel');
+  await esperarPecas(pagina, 0);
+  confere((await contarPecas(pagina)) === 0, '46c. "Tirar assim mesmo" tira a divisória e a prateleira');
+  confere((await textoDaFaixa(pagina)).includes('Divisória tirada. Desfazer volta atrás.'), '46c. a faixa diz "Divisória tirada. Desfazer volta atrás."');
+
+  await abrirVistaSeFechada(pagina);
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await esperarPecas(pagina, 2);
+  confere((await contarPecas(pagina)) === 2, '46c. um "Desfazer" devolve as duas peças à vista');
+  const receita = await receitaDoMovel(pagina);
+  confere(temVaoDividido(receita) && temPrateleiraFixa(receita), '46c. o "Desfazer" devolve a divisória e a prateleira no projeto');
+
+  // Acréscimo (contrato Q3d, passo 6a): a divisória com prateleira dos DOIS lados. Risca-se outra prateleira no vão da
+  // esquerda, na altura da do vão da direita. Tocar 8 px fora da chapa da divisória, de cada lado, abre "Divisória".
+  await ligarDesenho(pagina);
+  await riscarNaVista(pagina, RISCO_PRATELEIRA, { tremor: false });
+  await esperarPecas(pagina, 3);
+  await desligarDesenho(pagina);
+  await abrirVistaSeFechada(pagina);
+  confere((await contarPecas(pagina)) === 3, `46c. acréscimo. há a divisória e as duas prateleiras desenhadas (${await contarPecas(pagina)})`);
+  const medidasDaDivisoria = await pagina.evaluate(() => {
+    const caixas = [...document.querySelectorAll('svg.vista-da-parede rect.peca-do-movel')].map((e) => {
+      const b = e.getBoundingClientRect();
+      return { esquerda: b.left, direita: b.right, topo: b.top, base: b.bottom };
+    });
+    const divisoria = caixas.find((c) => c.base - c.topo > c.direita - c.esquerda) ?? null;
+    const prateleiras = caixas.filter((c) => c.direita - c.esquerda > c.base - c.topo).map((c) => (c.topo + c.base) / 2);
+    return { divisoria, prateleiras };
+  });
+  const div = medidasDaDivisoria.divisoria;
+  confere(div !== null, '46c. acréscimo. a chapa da divisória está desenhada');
+  if (div !== null) {
+    // 1/4 do vão livre, em px, tem de passar de 9: senão os 8 px de fora da chapa não cairiam na zona de toque.
+    const [esquerdaDoBalcao] = await naVista(pagina, 503.4, 435);
+    const [direitaDoBalcao] = await naVista(pagina, 1303.4, 435);
+    const vaoEsquerdo = div.esquerda - esquerdaDoBalcao;
+    const vaoDireito = direitaDoBalcao - div.direita;
+    const umQuarto = Math.min(vaoEsquerdo, vaoDireito) / 4;
+    confere(
+      umQuarto > 9,
+      `46c. acréscimo. 1/4 do vão livre, em px, é maior que 9: vão esquerdo ${vaoEsquerdo.toFixed(1)} px, vão direito ${vaoDireito.toFixed(1)} px, 1/4 do menor = ${umQuarto.toFixed(1)} px`,
+    );
+    // Um ponto da chapa mais de 30 px acima ou abaixo de cada prateleira: a folga de toque de uma prateleira é de no
+    // máximo 22 px de cada lado, e 30 deixa 8 px de sobra.
+    const longe = (y) => medidasDaDivisoria.prateleiras.every((p) => Math.abs(y - p) > 30);
+    const yDoToque = [0.1, 0.2, 0.3, 0.8, 0.9].map((f) => div.topo + f * (div.base - div.topo)).find(longe);
+    confere(yDoToque !== undefined, '46c. acréscimo. há um ponto da chapa mais de 30 px longe das prateleiras');
+    if (yDoToque !== undefined) {
+      for (const [lado, x] of [['esquerda', div.esquerda - 8], ['direita', div.direita + 8]]) {
+        await tocarPx(pagina, x, yDoToque);
+        await pagina.waitForTimeout(400);
+        const titulo = (await painelDaVista(pagina).count()) > 0 ? await tituloDoPainel(pagina) : '';
+        confere(titulo === 'Divisória', `46c. acréscimo. 8 px à ${lado} da chapa abre "Divisória" (${titulo})`);
+        if (titulo === 'Divisória') {
+          await botaoDoPainel(pagina, 'Cancelar').click();
+          await painelSumiu(pagina);
+        }
+      }
+    }
+  }
+});
+
+await bloco('46d tocar no vão abre o móvel; a divisória com o painel do móvel troca; "Medidas do móvel" com 5 digitado recusa; o risco com o desenho ligado também', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Vao e movel');
+  await balcaoComDivisoria(pagina);
+  await abrirVistaSeFechada(pagina);
+  // O desenho liga com o painel fechado (com painel aberto, o botão some), e fica ligado para o risco do fim.
+  await ligarDesenho(pagina);
+  await tocarNaVista(pagina, ...P46_TOQUE_VAO);
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Balcão', `46d. tocar no meio do vão abre o móvel "Balcão" (${await tituloDoPainel(pagina)})`);
+
+  // Sem medida digitada, tocar na divisória troca de painel.
+  await tocarNaVista(pagina, ...P46_TOQUE_DIVISORIA);
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Divisória', `46d. tocar na divisória com o painel do móvel troca para "Divisória" (${await tituloDoPainel(pagina)})`);
+
+  // (a) Sem medida digitada, "Medidas do móvel" troca para o painel "Balcão": a cota do móvel na vista, e a da peça não.
+  await botaoDoPainel(pagina, 'Medidas do móvel').click();
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Balcão', `46d. a. "Medidas do móvel" sem medida troca para "Balcão" (${await tituloDoPainel(pagina)})`);
+  confere((await pagina.locator('section.vista-parede g.cotas-do-movel g.cota[data-cota-do-movel]').count()) > 0, '46d. a. a cota do móvel aparece na vista');
+  confere((await pagina.locator('section.vista-parede g[data-cota-da-peca]').count()) === 0, '46d. a. a cota da peça não aparece na vista');
+
+  // (b) No painel do móvel, com 900 digitado na largura, tocar na divisória recusa com "Confirme ou cancele a medida
+  // primeiro."; o painel do móvel fica e o 900 também.
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '900');
+  await tocarNaVista(pagina, ...P46_TOQUE_DIVISORIA);
+  await pagina.waitForTimeout(300);
+  confere(
+    (await tituloDoPainel(pagina)) === 'Balcão' && (await recadoDoPainel(pagina)).includes(MSG_CONFIRME_PRIMEIRO),
+    `46d. b. tocar na divisória com 900 digitado recusa com "${MSG_CONFIRME_PRIMEIRO}" (${await recadoDoPainel(pagina)})`,
+  );
+  confere(Math.abs((await numeroDoCampo(pagina, 'Largura')) - 900) <= 1, `46d. b. o 900 fica na largura (${await valorDoCampo(pagina, 'Largura')})`);
+  // Cancelar tira o 900 e fecha o painel do móvel; a divisória volta a abrir o painel dela para o resto do bloco.
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await painelSumiu(pagina);
+  await tocarNaVista(pagina, ...P46_TOQUE_DIVISORIA);
+  await esperarPainel(pagina);
+
+  // Com 5 digitado, "Medidas do móvel" recusa e o painel da divisória fica.
+  await digitarNoTeclado(pagina, '5');
+  await botaoDoPainel(pagina, 'Medidas do móvel').click();
+  await pagina.waitForTimeout(300);
+  confere(
+    (await tituloDoPainel(pagina)) === 'Divisória' && (await recadoDoPainel(pagina)).includes(MSG_CONFIRME_PRIMEIRO),
+    `46d. "Medidas do móvel" com 5 digitado recusa com "${MSG_CONFIRME_PRIMEIRO}" (${await recadoDoPainel(pagina)})`,
+  );
+  confere((await valorDaPeca(pagina)) === 5, '46d. o 5 digitado fica no campo da divisória');
+
+  // Com o desenho ligado, um risco reto que poria a prateleira é recusado com o painel aberto e 5 digitado.
+  confere(await desenhoLigado(pagina), '46d. o desenho segue ligado com o painel da divisória aberto');
+  await riscarNaVista(pagina, P46_PRATELEIRA, { tremor: false });
+  await pagina.waitForTimeout(300);
+  confere(
+    (await recadoDoPainel(pagina)).includes(MSG_CONFIRME_PRIMEIRO),
+    `46d. o risco, com o painel da divisória e o 5 digitado, mostra "${MSG_CONFIRME_PRIMEIRO}" (${await recadoDoPainel(pagina)})`,
+  );
+  confere((await valorDaPeca(pagina)) === 5 && (await tituloDoPainel(pagina)) === 'Divisória', '46d. depois do risco recusado, o 5 e o painel da divisória ficam');
+});
+
+// 46e (M3b-2, contrato Q3e, passo 4): na parede de cima do arquivo do Windows, o contorno de dentro de B cabe no
+// retângulo de B (x de 1400 a 2000 mm; a altura vem das peças dele, na mesma faixa), e tocar no centro do contorno abre
+// "Balcão", sem painel de peça.
+await bloco('46e contorno de dentro de B: cabe no retângulo de B, e tocar no centro abre "Balcão" sem painel de peça', async (contexto, erros) => {
+  const pagina = await abrirParedeDoWindows(contexto, erros);
+  await abrirVistaDaPlanta(pagina, ...PAREDE_DE_CIMA);
+  const [esquerda] = await naVista(pagina, 1400, 435);
+  const [direita] = await naVista(pagina, 2000, 435);
+  // Os contornos de dentro com o centro entre 1400 e 2000 mm (na tela, pelas duas colunas de `naVista`).
+  const medidas = await pagina.evaluate(([esq, dir]) => {
+    const pelaFaixa = (b) => (b.left + b.right) / 2 >= esq && (b.left + b.right) / 2 <= dir;
+    const contornos = [...document.querySelectorAll('section.vista-parede rect.contorno-de-dentro')].map((e) => e.getBoundingClientRect()).filter(pelaFaixa);
+    return {
+      contornos: contornos.map((b) => ({ esquerda: b.left, direita: b.right, topo: b.top, base: b.bottom, x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2 })),
+    };
+  }, [esquerda, direita]);
+  confere(medidas.contornos.length >= 1, `46e. há .contorno-de-dentro na faixa de B (${medidas.contornos.length})`);
+  if (medidas.contornos.length >= 1) {
+    // Tocar no centro do contorno abre "Balcão" (o móvel), e nenhum painel de peça.
+    const alvo = medidas.contornos[0];
+    await tocarPx(pagina, alvo.x, alvo.y);
+    await esperarPainel(pagina);
+    confere((await tituloDoPainel(pagina)) === 'Balcão', `46e. tocar no centro do contorno de dentro abre "Balcão" (${await tituloDoPainel(pagina)})`);
+    confere(Math.abs((await numeroDoCampo(pagina, 'Do canto esquerdo')) - 1400) <= 1, '46e. o painel é o de B (canto esquerdo 1400)');
+    confere((await pagina.locator('section.vista-parede g[data-cota-da-peca]').count()) === 0, '46e. nenhum painel de peça: sem cota de peça na vista');
+    // O retângulo de B é o `rect.item-selecionado` que o painel do móvel desenha: cada contorno de dentro cabe nele.
+    const retangulo = await caixaDe(pagina.locator('section.vista-parede rect.item-selecionado'));
+    confere(retangulo !== null, '46e. o painel do móvel desenha o retângulo de B (rect.item-selecionado)');
+    for (const c of medidas.contornos) {
+      confere(
+        retangulo !== null &&
+          c.esquerda >= retangulo.x - 1 &&
+          c.direita <= retangulo.x + retangulo.width + 1 &&
+          c.topo >= retangulo.y - 1 &&
+          c.base <= retangulo.y + retangulo.height + 1,
+        `46e. o contorno de dentro cabe no retângulo de B (${JSON.stringify(c)} em ${JSON.stringify(retangulo)})`,
+      );
+    }
+  }
+});
+
+await bloco('46f cotas, teclado e os três botões do rodapé inteiros em 1180x820, 820x1180 e 1024x768; capturas da divisória e da pergunta', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Layout da divisoria');
+  await balcaoComDivisoria(pagina, { prateleira: true });
+  for (const tamanho of TELAS_43E) {
+    const rotulo = `${tamanho.width} x ${tamanho.height}`;
+    await pagina.setViewportSize(tamanho);
+    await pagina.waitForTimeout(400);
+    await abrirVistaSeFechada(pagina);
+    await tocarNaVista(pagina, ...P46_TOQUE_DIVISORIA);
+    await esperarPainel(pagina);
+    confere((await pagina.locator('section.vista-parede g[data-cota-da-peca]').count()) === 1, `46f. ${rotulo}: a cota da divisória está na vista`);
+    const caixaTeclado = await pagina.getByRole('group', { name: 'Teclado da medida' }).boundingBox();
+    confere(
+      caixaTeclado !== null && caixaTeclado.x >= 0 && caixaTeclado.y >= 0 && caixaTeclado.x + caixaTeclado.width <= tamanho.width && caixaTeclado.y + caixaTeclado.height <= tamanho.height,
+      `46f. ${rotulo}: o teclado inteiro dentro da janela (${JSON.stringify(caixaTeclado)})`,
+    );
+    await conferirRodape46(pagina, tamanho, ['Tirar', 'Cancelar', 'Confirmar'], rotulo);
+    conferirTeclas43e(await medidasDoTecladoNoPainel(pagina), `46f. ${rotulo}`);
+    if (tamanho.width === 1180) await capturar(pagina, 'parede-46-divisoria-1180.png');
+
+    // Com a pergunta na tela (a divisória leva a prateleira): "Voltar" e "Tirar assim mesmo" inteiros.
+    if (tamanho.width === 820) {
+      await botaoDoPainel(pagina, 'Tirar').click();
+      await pagina.waitForTimeout(300);
+      await conferirRodape46(pagina, tamanho, ['Voltar', 'Tirar assim mesmo'], `${rotulo} (pergunta)`);
+      await capturar(pagina, 'parede-46-pergunta-820.png');
+      await botaoDoPainel(pagina, 'Voltar').click();
+      await pagina.waitForTimeout(300);
+    }
+    await botaoDoPainel(pagina, 'Cancelar').click();
+    await painelSumiu(pagina);
+  }
+});
+
+// 46g (M3b-2, contrato Q3d): peça que não cabe. Parede de cima do mesmo arquivo, balcão A com uma divisória que não cabe
+// (o motor a põe com o vão à esquerda fora do móvel): nada desenhado nele; o painel do móvel diz "1 divisória não cabe
+// neste móvel." e tem "Ver", que abre a divisória com a frase de que ela não cabe.
+const FRASE_NAO_CABE_UMA = '1 divisória não cabe neste móvel.';
+const FRASE_NAO_CABE_PECA = 'Esta divisória não cabe no móvel. Corrija a medida ou tire.';
+const FRASE_200_DIVISORIA = 'Divisória com 200 mm livres à esquerda. Desfazer volta atrás.';
+const FRASE_DIVISORIA_TIRADA = 'Divisória tirada. Desfazer volta atrás.';
+
+await bloco('46g peça que não cabe: nada desenhado em A; "Ver" abre a divisória com a frase; 200 e "Confirmar" põem a peça; "Desfazer" tira; 100 recusa "Ver"; "Tirar" tira; o L tem contorno e abre o móvel', async (contexto, erros) => {
+  const pagina = await abrirParedeDoWindows(contexto, erros);
+  const antes = await exportarProjeto(pagina);
+  await tocarNaParedeDeCima(pagina, TOQUE_NO_A);
+
+  // a. nenhuma peça desenhada em A; o painel dele diz a frase e tem "Ver".
+  confere((await contarPecas(pagina)) === 0, `46g. a. nenhuma peça desenhada na parede de cima (${await contarPecas(pagina)})`);
+  confere(Math.abs((await numeroDoCampo(pagina, 'Do canto esquerdo')) - 500) <= 1, '46g. a. o painel é o de A (canto esquerdo 500)');
+  confere((await textoDoPainel(pagina)).includes(FRASE_NAO_CABE_UMA), `46g. a. o painel de A diz "${FRASE_NAO_CABE_UMA}"`);
+  confere((await botaoDoPainel(pagina, 'Ver').count()) === 1, '46g. a. o painel de A tem "Ver"');
+
+  // b. captura com um campo ativo (teclado) em 1180 x 820, com o rodapé (`conferirRodape46`) e as teclas "0" e "," do
+  // teclado (`conferirTeclas43e`) conferidos aqui (contrato Q3e, passo 6).
+  await campoDoPainel(pagina, 'Do canto esquerdo').click();
+  await pagina.waitForTimeout(300);
+  confere(await temTeclado(pagina), '46g. b. com o campo ativo, o teclado aparece');
+  await capturar(pagina, 'parede-46g-nao-cabe-1180.png');
+  const caixaTecladoA = await pagina.getByRole('group', { name: 'Teclado da medida' }).boundingBox();
+  confere(
+    caixaTecladoA !== null && caixaTecladoA.x >= 0 && caixaTecladoA.y >= 0 && caixaTecladoA.x + caixaTecladoA.width <= 1180 && caixaTecladoA.y + caixaTecladoA.height <= 820,
+    `46g. b. o teclado inteiro na janela 1180 x 820 (${JSON.stringify(caixaTecladoA)})`,
+  );
+  await conferirRodape46(pagina, { width: 1180, height: 820 }, ['Apagar', 'Cancelar', 'Confirmar'], '1180 x 820 com o campo ativo');
+  conferirTeclas43e(await medidasDoTecladoNoPainel(pagina), '46g. b. 1180 x 820 com o campo ativo');
+  await pagina.evaluate(() => document.activeElement?.blur?.());
+  await pagina.waitForTimeout(300);
+
+  // c. "Ver" abre "Divisória" com a frase da peça que não cabe.
+  await botaoDoPainel(pagina, 'Ver').click();
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Divisória', `46g. c. "Ver" abre o painel "Divisória" (${await tituloDoPainel(pagina)})`);
+  confere((await textoDoPainel(pagina)).includes(FRASE_NAO_CABE_PECA), `46g. c. o painel da divisória diz "${FRASE_NAO_CABE_PECA}"`);
+
+  // d. 200 e "Confirmar": a faixa diz a frase; há 1 peça desenhada em A; o painel de A não tem mais a frase nem "Ver".
+  await digitarNoTeclado(pagina, '200');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '46g. d. "Confirmar" fecha o painel da divisória');
+  await esperarTexto(pagina, 'Divisória com 200', 10_000).catch(() => {});
+  const faixa = (await textoDaFaixa(pagina)).trim();
+  confere(faixa === FRASE_200_DIVISORIA, `46g. d. a faixa diz exatamente "${FRASE_200_DIVISORIA}" (${faixa})`);
+  await esperarPecas(pagina, 1);
+  confere((await contarPecas(pagina)) === 1, `46g. d. agora há 1 peça desenhada em A (${await contarPecas(pagina)})`);
+  await tocarNaParedeDeCima(pagina, TOQUE_NO_A);
+  confere((await tituloDoPainel(pagina)) === 'Balcão', `46g. d. o painel de A tem o título "Balcão" (${await tituloDoPainel(pagina)})`);
+  confere(
+    !(await textoDoPainel(pagina)).includes(FRASE_NAO_CABE_UMA) && (await botaoDoPainel(pagina, 'Ver').count()) === 0,
+    '46g. d. o painel de A não tem mais a frase nem "Ver"',
+  );
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await painelSumiu(pagina);
+
+  // e. "Desfazer" na vista: volta a frase, some a peça, e o projeto é o do arquivo.
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere((await contarPecas(pagina)) === 0, `46g. e. "Desfazer" tira a peça (${await contarPecas(pagina)} peças)`);
+  await tocarNaParedeDeCima(pagina, TOQUE_NO_A);
+  confere(
+    (await textoDoPainel(pagina)).includes(FRASE_NAO_CABE_UMA) && (await botaoDoPainel(pagina, 'Ver').count()) === 1,
+    '46g. e. "Desfazer" devolve a frase e o "Ver" no painel de A',
+  );
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await painelSumiu(pagina);
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '46g. e. "Desfazer" devolve o projeto igual ao do arquivo');
+
+  // f. com 100 digitado num campo de A, "Ver" recusa com "Confirme ou cancele a medida primeiro."; o 100 fica.
+  await tocarNaParedeDeCima(pagina, TOQUE_NO_A);
+  await campoDoPainel(pagina, 'Do canto esquerdo').click();
+  await digitarNoTeclado(pagina, '100');
+  await pagina.evaluate(() => document.activeElement?.blur?.());
+  await botaoDoPainel(pagina, 'Ver').click();
+  await pagina.waitForTimeout(300);
+  confere((await tituloDoPainel(pagina)) !== 'Divisória', '46g. f. com 100 digitado, "Ver" não abre a divisória');
+  confere((await textoDoPainel(pagina)).includes(MSG_CONFIRME_PRIMEIRO), `46g. f. "Ver" com 100 recusa com "${MSG_CONFIRME_PRIMEIRO}"`);
+  confere(
+    Math.abs((await numeroDoCampo(pagina, 'Do canto esquerdo')) - 100) <= 1,
+    `46g. f. o 100 fica no campo (${await valorDoCampo(pagina, 'Do canto esquerdo')})`,
+  );
+
+  // g. "Ver" e "Tirar": a faixa diz "Divisória tirada. Desfazer volta atrás."; o painel de A fica sem a frase.
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await painelSumiu(pagina);
+  await tocarNaParedeDeCima(pagina, TOQUE_NO_A);
+  await botaoDoPainel(pagina, 'Ver').click();
+  await esperarPainel(pagina);
+  await botaoDoPainel(pagina, 'Tirar').click();
+  await esperarTexto(pagina, 'Divisória tirada', 10_000).catch(() => {});
+  confere(
+    (await textoDaFaixa(pagina)).includes(FRASE_DIVISORIA_TIRADA),
+    `46g. g. a faixa diz "${FRASE_DIVISORIA_TIRADA}" (${(await textoDaFaixa(pagina)).trim()})`,
+  );
+  await painelSumiu(pagina);
+  await tocarNaParedeDeCima(pagina, TOQUE_NO_A);
+  confere((await tituloDoPainel(pagina)) === 'Balcão', `46g. g. o painel de A tem o título "Balcão" (${await tituloDoPainel(pagina)})`);
+  confere(
+    !(await textoDoPainel(pagina)).includes(FRASE_NAO_CABE_UMA) && (await botaoDoPainel(pagina, 'Ver').count()) === 0,
+    '46g. g. o painel de A fica sem a frase nem "Ver"',
+  );
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await painelSumiu(pagina);
+
+  // h. na parede de baixo, o L mostra pelo menos 1 contorno de dentro, e tocar nele abre o painel do MÓVEL.
+  await exportarProjeto(pagina);
+  // A exportação não fecha a vista da parede de cima: volta à planta pelo botão, para tocar na parede de baixo.
+  if ((await pagina.locator('section.vista-parede').count()) > 0) {
+    await pagina.getByRole('button', { name: 'Voltar para a planta', exact: true }).click();
+    await pagina.waitForTimeout(300);
+  }
+  await abrirVistaDaPlanta(pagina, 2000, -45);
+  const contornos = await pagina.locator('section.vista-parede rect.contorno-de-dentro').count();
+  confere(contornos >= 1, `46g. h. o L mostra pelo menos 1 .contorno-de-dentro (${contornos})`);
+  const centro = await pagina.evaluate(() => {
+    const r = document.querySelector('section.vista-parede rect.contorno-de-dentro');
+    if (!r) return null;
+    const b = r.getBoundingClientRect();
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  });
+  if (centro) await tocarPx(pagina, centro.x, centro.y);
+  await esperarPainel(pagina);
+  confere(
+    (await botaoDoPainel(pagina, 'Apagar').count()) === 1 && (await botaoDoPainel(pagina, 'Tirar').count()) === 0,
+    '46g. h. tocar no contorno de dentro do L abre o painel do móvel (com "Apagar", sem "Tirar")',
+  );
+});
+
+// 46h (M3b-2, contrato Q3e): móvel largo (1200 a 3800) em 1180 x 820, com uma divisória com 300 mm livres à esquerda.
+// O painel da peça não cruza a divisória desenhada (`rect.peca-do-movel`) nem o texto da cota dela (`g[data-cota-da-peca]`).
+const CONTORNO_BALCAO_LARGO_46H = [[1203.4, 42], [3803.4, 42], [3803.4, 866.6], [1203.4, 866.6], [1203.4, 42]];
+const RISCO_DIVISORIA_LARGA_46H = [[1530, 250], [1530, 750]];
+const SE_CRUZAM_46H = (a, b) => Boolean(a && b) && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+await bloco('46h móvel largo (1200 a 3800) em 1180 x 820: o painel da divisória não cruza a divisória nem a cota dela', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Movel largo');
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  await ligarDesenho(pagina);
+  await riscarNaVista(pagina, CONTORNO_BALCAO_LARGO_46H, { tremor: false });
+  await esperarPainel(pagina);
+  await botaoDoPainel(pagina, 'Criar').click();
+  await esperarTexto(pagina, 'Balcão criado.', 10_000).catch(() => {});
+  await riscarNaVista(pagina, RISCO_DIVISORIA_LARGA_46H, { tremor: false });
+  await esperarPecas(pagina, 1);
+  await desligarDesenho(pagina);
+  await pagina.waitForSelector('section.vista-parede', { timeout: 5_000 });
+  await tocarNaVista(pagina, 1530, 500);
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Divisória', `46h. tocar na divisória larga abre "Divisória" (${await tituloDoPainel(pagina)})`);
+  // O campo diz 300 mm, com ±1. Se o risco der outro valor, digita 300 e confirma, e abre a peça de novo pelo centro
+  // dela (ela muda de lugar com a medida nova) antes de medir as caixas.
+  if (Math.abs((await valorDaPeca(pagina)) - 300) > 1) {
+    await digitarNoTeclado(pagina, '300');
+    await botaoDoPainel(pagina, 'Confirmar').click();
+    confere(await painelSumiu(pagina), '46h. "Confirmar" com 300 fecha o painel da divisória');
+    await esperarPecas(pagina, 1);
+    const caixaNova = await pagina.locator('svg.vista-da-parede rect.peca-do-movel').first().boundingBox();
+    await tocarPx(pagina, caixaNova.x + caixaNova.width / 2, caixaNova.y + caixaNova.height / 2);
+    await esperarPainel(pagina);
+    confere((await tituloDoPainel(pagina)) === 'Divisória', `46h. a divisória reaberta pelo centro abre "Divisória" (${await tituloDoPainel(pagina)})`);
+  }
+  confere(Math.abs((await valorDaPeca(pagina)) - 300) <= 1, `46h. o campo da divisória diz 300 mm, com ±1 (${await valorDaPeca(pagina)})`);
+  const caixaPainel = await painelDaVista(pagina).boundingBox();
+  const caixaPeca = await pagina.locator('svg.vista-da-parede rect.peca-do-movel').first().boundingBox();
+  const caixaCota = await pagina.locator('section.vista-parede g[data-cota-da-peca]').first().boundingBox();
+  confere(caixaPeca !== null, `46h. a divisória larga está desenhada (${JSON.stringify(caixaPeca)})`);
+  confere(caixaCota !== null, `46h. a cota da divisória larga está na vista (${JSON.stringify(caixaCota)})`);
+  confere(!SE_CRUZAM_46H(caixaPainel, caixaPeca), `46h. a caixa do painel não cruza a divisória (${JSON.stringify(caixaPainel)} x ${JSON.stringify(caixaPeca)})`);
+  confere(!SE_CRUZAM_46H(caixaPainel, caixaCota), `46h. a caixa do painel não cruza a cota da divisória (${JSON.stringify(caixaPainel)} x ${JSON.stringify(caixaCota)})`);
+  await capturar(pagina, 'parede-46h-largo-1180.png');
+});
+
 
 await navegador.close();
 servidor.close();

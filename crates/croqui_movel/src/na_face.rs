@@ -93,10 +93,13 @@ pub(crate) struct Volume {
     pub d: [f64; 2],
 }
 
-/// Um móvel da parede e os volumes dele, para `avisos`.
+/// Um móvel da parede e os volumes dele, para `avisos`. `ox` e `oz` são a origem do móvel na face
+/// (`r` e a altura do piso do nível), para levar as chapas dele à face.
 pub(crate) struct Visto {
     pub m: MovelDaFace,
     pub volumes: Vec<Volume>,
+    pub ox: f64,
+    pub oz: f64,
 }
 
 /// Caixa no sistema do móvel: `[xa, xb]`, `[ya, yb]`, `[za, zb]`, em mm.
@@ -176,7 +179,7 @@ pub(crate) fn vistos(projeto: &Projeto, face: &Face) -> Result<Vec<Visto>, Strin
                 d: [od - v[1][1], od - v[1][0]],
             })
             .collect();
-        lista.push(Visto { m, volumes });
+        lista.push(Visto { m, volumes, ox, oz });
     }
     lista.sort_by(|a, b| {
         a.m.distancia

@@ -8,11 +8,13 @@
 use croqui::elevacao::{
     AberturaDaFace, AlturaDoPonto, AlvoDaFace, Canto, Face, MudancaDoPonto, PontoDaFace,
 };
-use croqui_movel::MovelDaFace;
+use croqui_movel::{IdDaPeca, MovelDaFace};
 use modelo::{Abertura, Id, Movel, TipoAbertura, TipoDePonto};
 
 use crate::croqui_tela::{self as ct, Camera, CampoDeValor, TeclaDoValor, Tela};
-use crate::elevacao_tela::{CotaDaFace, CotaNaVista, Estimados, PontoNaVista, altura_da_vista};
+use crate::elevacao_tela::{
+    CotaDaFace, CotaNaVista, Estimados, PecaNaParede, PontoNaVista, altura_da_vista, peca_sob_toque,
+};
 use crate::gesto::Ponto;
 use crate::medir_parede::{
     PARTIR_DA_ESQUERDA, SEM_COMODO, TOLERANCIA_DO_DIGITADO_MM, ToqueNaVista, campo_de,
@@ -128,16 +130,27 @@ pub enum AlvoDoToque {
         movel: Id<Movel>,
         campo: Option<CampoDoMovel>,
     },
+    /// Uma divisória ou prateleira de um móvel da parede (o toque na peça, não no corpo do móvel).
+    Peca {
+        movel: Id<Movel>,
+        peca: IdDaPeca,
+    },
+    /// A cota da peça do painel de peça aberto.
+    CotaDaPeca,
 }
 
 /// O que a vista desenha e o toque precisa, juntado para não passar argumentos demais. `moveis` são os
-/// móveis da face; `cotas_do_movel` são as cotas do móvel do painel aberto (vazio sem painel de móvel).
+/// móveis da face; `cotas_do_movel` são as cotas do móvel do painel aberto (vazio sem painel de móvel);
+/// `pecas` são as peças dos móveis que cabem; `cota_da_peca` é o centro do texto da cota do painel de
+/// peça aberto (`None` sem ele).
 pub struct NaVista<'a> {
     pub cotas: &'a [CotaDaFace],
     pub cotas_na_vista: &'a [CotaNaVista],
     pub pontos: &'a [PontoNaVista],
     pub moveis: &'a [MovelDaFace],
     pub cotas_do_movel: &'a [CotaDoMovel],
+    pub pecas: &'a [PecaNaParede],
+    pub cota_da_peca: Option<Ponto>,
     pub camera: Camera,
     pub tela: Tela,
 }
@@ -494,7 +507,8 @@ fn cabe_numa_abertura(m: &MovelDaFace, face: &Face) -> bool {
 /// naquele `x` (porta, janela e cota não contam). Fora, ou desarmado: o ponto de centro mais perto
 /// ou a cota, o que estiver mais perto (empate, a cota); sem nenhum, a guia de um ponto; depois o móvel
 /// que cabe todo numa abertura (ganha do corpo dela); depois o que `medir_parede` acha (cota, corpo de
-/// abertura); por último, o corpo do móvel.
+/// abertura); por último, a peça do móvel sob o toque ou o corpo do móvel. A cota da peça aberta entra
+/// com as cotas, pelo centro mais perto.
 pub fn alvo_do_toque(
     face: &Face,
     na: &NaVista<'_>,
@@ -544,6 +558,16 @@ pub fn alvo_do_toque(
         (None, Some((dm, alvo))) => Some((dm, Some(alvo))),
         (None, None) => None,
     };
+    // A cota da peça aberta disputa com as outras pelo centro mais perto; empate, a que já estava à frente.
+    let cota_da_peca = na.cota_da_peca.and_then(|c| {
+        ct::cota_sob_toque(toque, &[Some(c)])
+            .map(|_| (distancia_na_folha(toque, c), AlvoDoToque::CotaDaPeca))
+    });
+    let cota = match (cota, cota_da_peca) {
+        (Some((dc, _)), Some((dp, alvo))) if dp < dc => Some((dp, Some(alvo))),
+        (None, Some((dp, alvo))) => Some((dp, Some(alvo))),
+        (cota, _) => cota,
+    };
     // O ponto de centro ganha só se está mais perto que a cota; empate, a cota.
     match (ponto_de_centro, cota) {
         (Some((dp, id)), Some((dc, _))) if dp < dc => return Some(AlvoDoToque::Ponto(id)),
@@ -567,7 +591,7 @@ pub fn alvo_do_toque(
         .cloned()
         .collect();
     if let Some(movel) = movel_sob_toque(&contidos, na.camera, na.tela, toque) {
-        return Some(AlvoDoToque::Movel { movel, campo: None });
+        return Some(alvo_do_corpo(na, movel, toque));
     }
     // O corpo de uma abertura vem antes do corpo do móvel.
     if let Some(alvo) = toque_na_vista(face, na.cotas, na.cotas_na_vista, na.camera, na.tela, toque)
@@ -576,7 +600,15 @@ pub fn alvo_do_toque(
         return Some(alvo);
     }
     movel_sob_toque(na.moveis, na.camera, na.tela, toque)
-        .map(|movel| AlvoDoToque::Movel { movel, campo: None })
+        .map(|movel| alvo_do_corpo(na, movel, toque))
+}
+
+/// O alvo do corpo de um móvel tocado: a peça dele que tem o toque (`peca_sob_toque`), ou o móvel.
+fn alvo_do_corpo(na: &NaVista<'_>, movel: Id<Movel>, toque: Ponto) -> AlvoDoToque {
+    match peca_sob_toque(na.pecas, movel, na.camera, na.tela, toque) {
+        Some(peca) => AlvoDoToque::Peca { movel, peca },
+        None => AlvoDoToque::Movel { movel, campo: None },
+    }
 }
 
 /// O que falta medir na parede, na ordem: aberturas com altura ou peitoril "a definir" (da esquerda
@@ -1320,6 +1352,8 @@ mod testes {
             pontos: &pontos,
             moveis: &[],
             cotas_do_movel: &[],
+            pecas: &[],
+            cota_da_peca: None,
             camera: camera(),
             tela: tela(),
         };
@@ -1348,6 +1382,8 @@ mod testes {
             pontos: &pontos,
             moveis: &[],
             cotas_do_movel: &[],
+            pecas: &[],
+            cota_da_peca: None,
             camera: camera(),
             tela: tela(),
         };
@@ -1374,6 +1410,8 @@ mod testes {
                 pontos: &pontos,
                 moveis: &[],
                 cotas_do_movel: &[],
+                pecas: &[],
+                cota_da_peca: None,
                 camera: camera(),
                 tela: tela(),
             };
@@ -1395,6 +1433,8 @@ mod testes {
             pontos: &[],
             moveis: &[],
             cotas_do_movel: &[],
+            pecas: &[],
+            cota_da_peca: None,
             camera: camera(),
             tela: tela(),
         };
@@ -1426,6 +1466,8 @@ mod testes {
             pontos: &[],
             moveis: &[],
             cotas_do_movel: &[],
+            pecas: &[],
+            cota_da_peca: None,
             camera: camera(),
             tela: tela(),
         };
@@ -1453,6 +1495,8 @@ mod testes {
             pontos: &[],
             moveis: &[],
             cotas_do_movel: &[],
+            pecas: &[],
+            cota_da_peca: None,
             camera: camera(),
             tela: tela(),
         };
@@ -1581,6 +1625,8 @@ mod testes {
             pontos: &pontos,
             moveis: &moveis,
             cotas_do_movel: &[],
+            pecas: &[],
+            cota_da_peca: None,
             camera: camera(),
             tela: tela(),
         };
@@ -1602,6 +1648,8 @@ mod testes {
             pontos: &[],
             moveis: &moveis,
             cotas_do_movel: &[],
+            pecas: &[],
+            cota_da_peca: None,
             camera: camera(),
             tela: tela(),
         };
@@ -1637,6 +1685,8 @@ mod testes {
             pontos: &[],
             moveis: &moveis,
             cotas_do_movel: &cotas_do,
+            pecas: &[],
+            cota_da_peca: None,
             camera: camera(),
             tela: tela(),
         };
@@ -1670,6 +1720,8 @@ mod testes {
             pontos: &[],
             moveis: &moveis,
             cotas_do_movel: &[],
+            pecas: &[],
+            cota_da_peca: None,
             camera: camera(),
             tela: tela(),
         };
@@ -1692,6 +1744,8 @@ mod testes {
             pontos: &[],
             moveis: &moveis,
             cotas_do_movel: &[],
+            pecas: &[],
+            cota_da_peca: None,
             camera: camera(),
             tela: tela(),
         };
@@ -1720,10 +1774,104 @@ mod testes {
             pontos,
             moveis,
             cotas_do_movel: &[],
+            pecas: &[],
+            cota_da_peca: None,
             camera: camera(),
             tela: tela(),
         };
         alvo_do_toque(face, &na, toque, false)
+    }
+
+    #[test]
+    fn peca_de_movel_contido_ganha_da_abertura_e_o_corpo_do_movel_da_a_peca() {
+        let abertura = vao();
+        let id = abertura.id;
+        let face = com_comodo(vec![abertura], Vec::new());
+        let nicho = movel_de(1300.0, 600.0, 1000.0, 600.0);
+        let peca = IdDaPeca::Divisoria { vao: 7 };
+        // Divisória de 10 mm no meio do nicho (x 1595 a 1605, z 1000 a 1600), com a zona igual à chapa.
+        let pecas = [PecaNaParede {
+            movel: nicho.movel,
+            peca: croqui_movel::PecaDoMovel {
+                peca,
+                x0: 1595.0,
+                x1: 1605.0,
+                z0: 1000.0,
+                z1: 1600.0,
+                livre: 0.0,
+                leva: croqui_movel::LevaJunto::default(),
+                cabe: true,
+            },
+            zona: [1595.0, 1605.0, 1000.0, 1600.0],
+        }];
+        let moveis = [nicho.clone()];
+        let na = NaVista {
+            cotas: &[],
+            cotas_na_vista: &[],
+            pontos: &[],
+            moveis: &moveis,
+            cotas_do_movel: &[],
+            pecas: &pecas,
+            cota_da_peca: None,
+            camera: camera(),
+            tela: tela(),
+        };
+        assert_eq!(
+            alvo_do_toque(&face, &na, tocar_em(1600.0, 1300.0), false),
+            Some(AlvoDoToque::Peca {
+                movel: nicho.movel,
+                peca
+            })
+        );
+        assert_eq!(
+            alvo_do_toque(&face, &na, tocar_em(1450.0, 1300.0), false),
+            Some(AlvoDoToque::Movel {
+                movel: nicho.movel,
+                campo: None
+            })
+        );
+        assert_eq!(
+            alvo_do_toque(&face, &na, tocar_em(1100.0, 300.0), false),
+            Some(AlvoDoToque::Vista(ToqueNaVista::Abertura {
+                id,
+                campo: None
+            }))
+        );
+        // Armado por cima da peça: marca um ponto novo, como antes.
+        assert_eq!(
+            alvo_do_toque(&face, &na, tocar_em(1600.0, 1300.0), true),
+            Some(AlvoDoToque::Novo { x: 1600.0 })
+        );
+    }
+
+    #[test]
+    fn cota_da_peca_aberta_ganha_do_corpo_do_movel_que_esta_por_baixo() {
+        let face = com_comodo(Vec::new(), Vec::new());
+        let balcao = movel_de(1000.0, 600.0, 0.0, 870.0);
+        let moveis = [balcao.clone()];
+        let centro = tocar_em(1450.0, 500.0);
+        let na = NaVista {
+            cotas: &[],
+            cotas_na_vista: &[],
+            pontos: &[],
+            moveis: &moveis,
+            cotas_do_movel: &[],
+            pecas: &[],
+            cota_da_peca: Some(centro),
+            camera: camera(),
+            tela: tela(),
+        };
+        assert_eq!(
+            alvo_do_toque(&face, &na, centro, false),
+            Some(AlvoDoToque::CotaDaPeca)
+        );
+        assert_eq!(
+            alvo_do_toque(&face, &na, tocar_em(1450.0, 300.0), false),
+            Some(AlvoDoToque::Movel {
+                movel: balcao.movel,
+                campo: None
+            })
+        );
     }
 
     #[test]
@@ -1804,6 +1952,266 @@ mod testes {
         assert_eq!(
             alvo_no(&face, &[nicho], &pontos, tocar_em(1500.0, 1300.0)),
             Some(AlvoDoToque::Ponto(id))
+        );
+    }
+
+    // ----- cota da peça aberta (M3b-2) -------------------------------------------------------
+
+    #[test]
+    fn cota_da_peca_contra_a_da_parede_a_mais_perto_ganha_e_empate_e_da_parede() {
+        let face = com_comodo(Vec::new(), Vec::new());
+        let cotas = [cota_largura()];
+        let toque = Ponto {
+            x: 1500.0,
+            y: 1000.0,
+        };
+        // A peça a 10 px e a parede a 20 px: a peça ganha.
+        let parede_longe = [cota_na_vista(
+            0,
+            Ponto {
+                x: 1500.0,
+                y: 1020.0,
+            },
+        )];
+        let na = NaVista {
+            cotas: &cotas,
+            cotas_na_vista: &parede_longe,
+            pontos: &[],
+            moveis: &[],
+            cotas_do_movel: &[],
+            pecas: &[],
+            cota_da_peca: Some(Ponto {
+                x: 1510.0,
+                y: 1000.0,
+            }),
+            camera: camera(),
+            tela: tela(),
+        };
+        assert_eq!(
+            alvo_do_toque(&face, &na, toque, false),
+            Some(AlvoDoToque::CotaDaPeca)
+        );
+        // A parede a 10 px e a peça a 20 px: a parede ganha.
+        let parede_perto = [cota_na_vista(
+            0,
+            Ponto {
+                x: 1510.0,
+                y: 1000.0,
+            },
+        )];
+        let na = NaVista {
+            cotas_na_vista: &parede_perto,
+            cota_da_peca: Some(Ponto {
+                x: 1500.0,
+                y: 1020.0,
+            }),
+            ..na
+        };
+        assert_eq!(
+            alvo_do_toque(&face, &na, toque, false),
+            Some(AlvoDoToque::Vista(ToqueNaVista::Largura))
+        );
+        // Empate, as duas a 10 px: a da parede.
+        let parede_empatada = [cota_na_vista(
+            0,
+            Ponto {
+                x: 1510.0,
+                y: 1000.0,
+            },
+        )];
+        let na = NaVista {
+            cotas_na_vista: &parede_empatada,
+            cota_da_peca: Some(Ponto {
+                x: 1500.0,
+                y: 1010.0,
+            }),
+            ..na
+        };
+        assert_eq!(
+            alvo_do_toque(&face, &na, toque, false),
+            Some(AlvoDoToque::Vista(ToqueNaVista::Largura))
+        );
+    }
+
+    #[test]
+    fn cota_da_peca_contra_a_do_movel_a_mais_perto_ganha_e_empate_e_a_do_movel() {
+        let face = com_comodo(Vec::new(), Vec::new());
+        let m = movel_de(800.0, 600.0, 0.0, 2000.0);
+        let cotas_do = cotas_do_movel(&m, &face, FIRME, camera(), tela());
+        let da_movel = cotas_do[0].clone();
+        let t = da_movel.texto;
+        let moveis = [m.clone()];
+        let esperado = || {
+            Some(AlvoDoToque::Movel {
+                movel: m.movel,
+                campo: Some(da_movel.campo),
+            })
+        };
+        // A peça no toque (0 px) e o móvel a 10 px: a peça ganha.
+        let no_toque = Ponto {
+            x: t.x,
+            y: t.y + 10.0,
+        };
+        let na = NaVista {
+            cotas: &[],
+            cotas_na_vista: &[],
+            pontos: &[],
+            moveis: &moveis,
+            cotas_do_movel: &cotas_do,
+            pecas: &[],
+            cota_da_peca: Some(no_toque),
+            camera: camera(),
+            tela: tela(),
+        };
+        assert_eq!(
+            alvo_do_toque(&face, &na, no_toque, false),
+            Some(AlvoDoToque::CotaDaPeca)
+        );
+        // O móvel no toque (0 px) e a peça a 10 px: a do móvel.
+        let na = NaVista {
+            cota_da_peca: Some(Ponto {
+                x: t.x,
+                y: t.y + 20.0,
+            }),
+            ..na
+        };
+        assert_eq!(alvo_do_toque(&face, &na, t, false), esperado());
+        // Empate, as duas a 10 px: a do móvel (já estava à frente).
+        let na = NaVista {
+            cota_da_peca: Some(Ponto {
+                x: t.x,
+                y: t.y + 20.0,
+            }),
+            ..na
+        };
+        assert_eq!(alvo_do_toque(&face, &na, no_toque, false), esperado());
+    }
+
+    /// A ordem inteira do toque na parede, num toque só: ponto, cota, peça de móvel contido, abertura, peça de móvel
+    /// que passa do vão, móvel. Cada etapa tira o que venceu na anterior, e o toque cai nos mesmos 1600, 1300.
+    #[test]
+    fn ordem_do_toque_ponto_cota_peca_de_contido_abertura_peca_e_movel() {
+        let abertura = vao();
+        let id = abertura.id;
+        // O ponto e a cota da parede: o ponto no toque, a cota a 10 px (o ponto ganha; sem ele, a cota ganha).
+        let ponto = pt(1600.0, Some(1300.0));
+        let id_ponto = ponto.id;
+        let com_vao = com_comodo(vec![abertura], vec![ponto]);
+        let pontos = pontos_na_vista(&com_vao, camera(), tela());
+        let cotas = [cota_largura()];
+        let cota_na = [cota_na_vista(
+            0,
+            Ponto {
+                x: tocar_em(1600.0, 1300.0).x,
+                y: tocar_em(1600.0, 1300.0).y + 10.0,
+            },
+        )];
+        // O nicho dentro do vão, com a divisória no toque; e o balcão que passa 100 do vão, com a peça no toque.
+        let nicho = movel_de(1300.0, 600.0, 1000.0, 600.0);
+        let passa = movel_de(1000.0, 1300.0, 0.0, 2100.0);
+        let peca_nicho = IdDaPeca::Divisoria { vao: 7 };
+        let peca_passa = IdDaPeca::Divisoria { vao: 9 };
+        let pecas_nicho = PecaNaParede {
+            movel: nicho.movel,
+            peca: croqui_movel::PecaDoMovel {
+                peca: peca_nicho,
+                x0: 1595.0,
+                x1: 1605.0,
+                z0: 1000.0,
+                z1: 1600.0,
+                livre: 0.0,
+                leva: croqui_movel::LevaJunto::default(),
+                cabe: true,
+            },
+            zona: [1595.0, 1605.0, 1000.0, 1600.0],
+        };
+        let pecas_passa = PecaNaParede {
+            movel: passa.movel,
+            peca: croqui_movel::PecaDoMovel {
+                peca: peca_passa,
+                x0: 1590.0,
+                x1: 1620.0,
+                z0: 1000.0,
+                z1: 1600.0,
+                livre: 0.0,
+                leva: croqui_movel::LevaJunto::default(),
+                cabe: true,
+            },
+            zona: [1590.0, 1620.0, 1000.0, 1600.0],
+        };
+        let duas_pecas = [pecas_nicho, pecas_passa];
+        let toque = tocar_em(1600.0, 1300.0);
+        let moveis = [nicho.clone(), passa.clone()];
+
+        // 1. Ponto ganha da cota (que está a 10 px) e de tudo o que está embaixo.
+        let na = NaVista {
+            cotas: &cotas,
+            cotas_na_vista: &cota_na,
+            pontos: &pontos,
+            moveis: &moveis,
+            cotas_do_movel: &[],
+            pecas: &duas_pecas,
+            cota_da_peca: None,
+            camera: camera(),
+            tela: tela(),
+        };
+        assert_eq!(
+            alvo_do_toque(&com_vao, &na, toque, false),
+            Some(AlvoDoToque::Ponto(id_ponto)),
+            "1: o ponto"
+        );
+        // 2. Sem o ponto: a cota.
+        let na = NaVista { pontos: &[], ..na };
+        assert_eq!(
+            alvo_do_toque(&com_vao, &na, toque, false),
+            Some(AlvoDoToque::Vista(ToqueNaVista::Largura)),
+            "2: a cota"
+        );
+        // 3. Sem a cota: a peça do móvel contido no vão (o nicho), antes da abertura.
+        let na = NaVista {
+            cotas_na_vista: &[],
+            ..na
+        };
+        assert_eq!(
+            alvo_do_toque(&com_vao, &na, toque, false),
+            Some(AlvoDoToque::Peca {
+                movel: nicho.movel,
+                peca: peca_nicho
+            }),
+            "3: a peça do móvel contido"
+        );
+        // 4. Sem o nicho: a abertura ganha da peça do móvel que passa do vão.
+        let na = NaVista {
+            moveis: std::slice::from_ref(&passa),
+            pecas: std::slice::from_ref(&duas_pecas[1]),
+            ..na
+        };
+        assert_eq!(
+            alvo_do_toque(&com_vao, &na, toque, false),
+            Some(AlvoDoToque::Vista(ToqueNaVista::Abertura {
+                id,
+                campo: None
+            })),
+            "4: a abertura"
+        );
+        // 5. Sem a abertura na face: a peça do móvel que passa.
+        assert_eq!(
+            alvo_do_toque(&com_comodo(Vec::new(), Vec::new()), &na, toque, false),
+            Some(AlvoDoToque::Peca {
+                movel: passa.movel,
+                peca: peca_passa
+            }),
+            "5: a peça"
+        );
+        // 6. Sem peça: o móvel.
+        let na = NaVista { pecas: &[], ..na };
+        assert_eq!(
+            alvo_do_toque(&com_comodo(Vec::new(), Vec::new()), &na, toque, false),
+            Some(AlvoDoToque::Movel {
+                movel: passa.movel,
+                campo: None
+            }),
+            "6: o móvel"
         );
     }
 }

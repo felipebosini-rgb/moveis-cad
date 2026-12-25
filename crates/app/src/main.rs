@@ -1009,14 +1009,7 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
     if let Some(c) = edicao_livre_ui::comando_de_grupo(&e.projeto.sessao, texto, shift)
         && !ctrl
     {
-        match c {
-            edicao_livre_ui::ComandoDeGrupo::Agrupar => {
-                e.projeto.sessao.agrupar_escolhidos_livres()
-            }
-            edicao_livre_ui::ComandoDeGrupo::Desagrupar => {
-                e.projeto.sessao.desagrupar_escolhidos_livres()
-            }
-        }
+        edicao_livre_ui::executar_comando_de_grupo(&mut e.projeto.sessao, c);
         redesenhar(app, e);
         return;
     }
@@ -4041,7 +4034,7 @@ mod testes",
         assert!(principal.contains("changed has-focus => {"));
     }
 
-    /// 2D-6c (G): o `ao_digitar` chama `comando_de_grupo` com o Shift, e só sem Ctrl. Prova de fonte, como a de Q e S.
+    /// 2E-6c (G): o `ao_digitar` chama `comando_de_grupo` com o Shift, e só sem Ctrl. Prova de fonte, como a de Q e S.
     #[test]
     fn g_chama_o_comando_de_grupo_com_shift_e_sem_ctrl() {
         let codigo = include_str!("main.rs");
@@ -4056,6 +4049,11 @@ mod testes",
         assert!(
             condicao.contains("&& !ctrl"),
             "o G vale com Ctrl: {condicao}"
+        );
+        assert!(
+            digitar
+                .contains("edicao_livre_ui::executar_comando_de_grupo(&mut e.projeto.sessao, c)"),
+            "o G manda o comando para executar_comando_de_grupo"
         );
     }
 

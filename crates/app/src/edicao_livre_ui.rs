@@ -221,6 +221,14 @@ pub fn comando_de_grupo(sessao: &Sessao, texto: &str, shift: bool) -> Option<Com
     }
 }
 
+/// Executa o comando de grupo na sessão: o Agrupar ou o Desagrupar da escolha, com a frase que a sessão deixa.
+pub fn executar_comando_de_grupo(sessao: &mut Sessao, c: ComandoDeGrupo) {
+    match c {
+        ComandoDeGrupo::Agrupar => sessao.agrupar_escolhidos_livres(),
+        ComandoDeGrupo::Desagrupar => sessao.desagrupar_escolhidos_livres(),
+    }
+}
+
 /// Uma tecla com a vista em foco, no modo de edição. Com a fita ativa, setas travam eixos (direita X, esquerda Y,
 /// cima Z; a mesma seta de novo ou baixo solta), dígitos e m, cm, mm vão para a caixa do rodapé, e Enter aplica a
 /// medida. Com Selecionar, as setas e os dígitos não são do modo: seguem o roteamento de sempre, e nada fica
@@ -380,13 +388,11 @@ mod testes {
             comando_de_grupo(&s, "g", false),
             Some(ComandoDeGrupo::Agrupar)
         );
-        s.agrupar_escolhidos_livres();
+        let c = comando_de_grupo(&s, "g", false).expect("G agrupa");
+        executar_comando_de_grupo(&mut s, c);
         assert_eq!(s.mensagem(), "Grupo criado com 1 peça inteira.");
-        assert_eq!(
-            comando_de_grupo(&s, "G", true),
-            Some(ComandoDeGrupo::Desagrupar)
-        );
-        s.desagrupar_escolhidos_livres();
+        let c = comando_de_grupo(&s, "G", true).expect("Shift + G desagrupa");
+        executar_comando_de_grupo(&mut s, c);
         assert_eq!(s.mensagem(), "Grupo desfeito.");
     }
 

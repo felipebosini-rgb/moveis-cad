@@ -256,7 +256,11 @@ fn papel_do_filho() {
         .truncate(true)
         .open(&vivo)
         .expect("criar o arquivo de vida");
-    write!(marca, "{}", std::process::id()).unwrap();
+    // O número só é conferido no Linux. No Windows o bloqueio é obrigatório: gravar falharia se o teste
+    // estivesse, naquele instante, segurando o arquivo para ver se o filho vive.
+    if cfg!(target_os = "linux") {
+        write!(marca, "{}", std::process::id()).unwrap();
+    }
     marca.lock().expect("segurar o arquivo de vida");
 
     let gravar = |bytes: &[u8]| {

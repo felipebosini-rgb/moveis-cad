@@ -22,7 +22,7 @@ O argumento passado à mão não faz nada: sem uma pasta de leitura com um pedid
 
 | O quê | Valor |
 |---|---|
-| Tempo, contado pelo programa desde o início até a resposta conferida | 180 s |
+| Tempo, contado pelo programa desde o início até a resposta lida | 180 s |
 | Folga da tela depois do prazo, se a thread de trabalho estiver presa | 5 s |
 | Prazo do próprio filho, se o programa não o matar | 190 s |
 | Tamanho do arquivo e do IFC | os do `leitor_rvt` (500 MB e 1 GB) |
@@ -67,7 +67,7 @@ A mensagem própria ("Faltou memória para ler este projeto") sai em dois casos:
 ## Para a tela
 
 - `EmCurso::iniciar(caminho)` começa; o tique da janela chama `passo()`, que devolve o progresso ou o fim; `cancelar()` faz o `passo()` seguinte já devolver o fim.
-- **Ao fechar o programa**, chame `encerrar()`, no fim do `main`, depois do `app.run()`, junto de `projeto.encerrar(false)`. Ainda não está ligado: até a tela existir, não há leitura para encerrar.
+- **Ao fechar o programa**, chame `encerrar()`, no fim do `main`, depois do `app.run()`, junto de `projeto.encerrar(false)`. Chame também no caminho de erro do `app.run()`, que sai por `process::exit` e nunca chega ao fim do `main`. Depois de `cancelar()`, guarde o `EmCurso` até a thread acabar: sem ele, ninguém espera a limpeza. Ainda não está ligado: até a tela existir, não há leitura para encerrar.
 - `ler(caminho, &cancelar)` é a mesma leitura sem thread própria, para seguir com a conversão do IFC na mesma thread de trabalho. Bloqueia: nunca na thread da janela. Quem a usa cuida também da espera ao fechar o programa.
 - O `Display` da `Falha` é a mensagem para a pessoa.
 - A linha `#[expect(dead_code, ...)]` do módulo, no `main.rs`, sai quando a tela usar tudo.

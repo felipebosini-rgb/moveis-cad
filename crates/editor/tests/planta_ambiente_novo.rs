@@ -345,3 +345,126 @@ fn parede_em_ambiente_unico_mantem_a_mensagem_de_hoje() {
     );
     assert!(!b.mensagens().contains(" em Sala"), "{}", b.mensagens());
 }
+
+fn teclas_da_planta(s: &mut Sessao, vezes: usize, tecla: TeclaDeComando) {
+    for _ in 0..vezes {
+        s.planta_com(|p, m| {
+            p.tecla(m, tecla);
+        });
+    }
+}
+
+#[test]
+fn ctrl_y_devolve_a_planta_ao_nivel_que_ela_mostrava_um_nivel_so() {
+    let mut s = sessao();
+    let terreo = s
+        .criar_nivel(DadosDeNivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 2700.0,
+        })
+        .unwrap();
+    s.criar_ambiente(Some(terreo)).unwrap();
+    mostrar_planta_do_nivel(&mut s, terreo);
+    digitar(&mut s, &["PAR", "0,0", "1000,0", ""]);
+    teclas_da_planta(&mut s, 3, TeclaDeComando::CtrlZ);
+    assert!(s.projeto().niveis().obter(terreo).is_none());
+    teclas_da_planta(&mut s, 3, TeclaDeComando::CtrlY);
+    assert!(
+        s.projeto().niveis().obter(terreo).is_some(),
+        "{}",
+        mensagens_da_linha(&s)
+    );
+    assert_eq!(escopo_mostrado(&s), Escopo::Nivel(Some(terreo)));
+    digitar(&mut s, &["PAR", "0,1000", "1000,1000", ""]);
+    assert_eq!(
+        s.projeto().ambientes().len(),
+        1,
+        "{}",
+        mensagens_da_linha(&s)
+    );
+    assert_eq!(s.projeto().paredes().len(), 2, "{}", mensagens_da_linha(&s));
+}
+
+#[test]
+fn ctrl_y_com_dois_niveis_devolve_a_planta_ao_superior() {
+    let mut s = sessao();
+    let terreo = s
+        .criar_nivel(DadosDeNivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 2700.0,
+        })
+        .unwrap();
+    s.criar_ambiente(Some(terreo)).unwrap();
+    let superior = s
+        .criar_nivel(DadosDeNivel {
+            nome: "Superior".into(),
+            elevacao: 3000.0,
+            pe_direito: 2400.0,
+        })
+        .unwrap();
+    let ambiente_superior = s.criar_ambiente(Some(superior)).unwrap();
+    mostrar_planta_do_nivel(&mut s, superior);
+    digitar(&mut s, &["PAR", "0,0", "1000,0", ""]);
+    teclas_da_planta(&mut s, 3, TeclaDeComando::CtrlZ);
+    teclas_da_planta(&mut s, 3, TeclaDeComando::CtrlY);
+    assert_eq!(
+        escopo_mostrado(&s),
+        Escopo::Nivel(Some(superior)),
+        "{}",
+        mensagens_da_linha(&s)
+    );
+    digitar(&mut s, &["PAR", "0,1000", "1000,1000", ""]);
+    assert_eq!(
+        s.projeto().ambientes().len(),
+        2,
+        "{}",
+        mensagens_da_linha(&s)
+    );
+    assert_eq!(s.projeto().paredes().len(), 2, "{}", mensagens_da_linha(&s));
+    assert!(
+        s.projeto()
+            .paredes()
+            .iter()
+            .all(|(_, w)| w.ambiente == ambiente_superior),
+        "a parede nova tem de entrar no ambiente do Superior"
+    );
+}
+
+#[test]
+fn ctrl_y_depois_de_trocar_de_vista_nao_volta_ao_nivel_desfeito() {
+    let mut s = sessao();
+    let terreo = s
+        .criar_nivel(DadosDeNivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 2700.0,
+        })
+        .unwrap();
+    s.criar_ambiente(Some(terreo)).unwrap();
+    let superior = s
+        .criar_nivel(DadosDeNivel {
+            nome: "Superior".into(),
+            elevacao: 3000.0,
+            pe_direito: 2400.0,
+        })
+        .unwrap();
+    s.criar_ambiente(Some(superior)).unwrap();
+    mostrar_planta_do_nivel(&mut s, superior);
+    digitar(&mut s, &["PAR", "0,0", "1000,0", ""]);
+    teclas_da_planta(&mut s, 3, TeclaDeComando::CtrlZ);
+    assert!(s.projeto().niveis().obter(superior).is_none());
+    s.planta_com(|p, m| {
+        p.escolher_vista(m, OpcaoDeVista::DesenhoLivre, None)
+            .unwrap();
+    });
+    teclas_da_planta(&mut s, 3, TeclaDeComando::CtrlY);
+    assert!(s.projeto().niveis().obter(superior).is_some());
+    assert_eq!(
+        s.planta().que_mostrar(),
+        QueMostrar::Desenho,
+        "{}",
+        mensagens_da_linha(&s)
+    );
+}

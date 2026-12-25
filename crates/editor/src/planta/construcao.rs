@@ -111,12 +111,26 @@ impl Planta {
     }
 
     /// Emenda B: a planta que mostra um nível que não existe mais (um desfazer o tirou) volta ao
-    /// escopo padrão. Chamada em `sincronizar` e no começo de `criar_paredes`.
+    /// escopo padrão, e o nível e o escopo para onde ela foi ficam em `niveis_que_sumiram`. Se o
+    /// refazer traz o nível de volta e a tela ainda está no escopo para onde foi, a planta volta a
+    /// ele. Se a pessoa trocou de vista no meio, a pilha se esvazia. Chamada em `sincronizar`, nos
+    /// desfazer e refazer da planta e no começo de `criar_paredes`.
     pub(super) fn voltar_se_o_nivel_sumiu(&mut self, projeto: &Projeto) {
+        if let Some(&(nivel, foi_para)) = self.niveis_que_sumiram.last() {
+            if self.que_mostrar != QueMostrar::Planta(foi_para) {
+                self.niveis_que_sumiram.clear();
+            } else if projeto.niveis().obter(nivel).is_some() {
+                self.niveis_que_sumiram.pop();
+                self.mostrar(QueMostrar::Planta(Escopo::Nivel(Some(nivel))));
+                return;
+            }
+        }
         if let QueMostrar::Planta(Escopo::Nivel(Some(nivel))) = self.que_mostrar
             && projeto.niveis().obter(nivel).is_none()
         {
-            self.mostrar(QueMostrar::Planta(escopo_padrao(projeto)));
+            let padrao = escopo_padrao(projeto);
+            self.niveis_que_sumiram.push((nivel, padrao));
+            self.mostrar(QueMostrar::Planta(padrao));
         }
     }
 
@@ -271,7 +285,7 @@ impl Planta {
             }
             AmbienteAlvo::Existente(_) => String::new(),
         };
-        // Com mais de um ambiente no projeto, a mensagem diz em qual entrou as paredes.
+        // Com mais de um ambiente no projeto, a mensagem diz em qual entraram as paredes.
         let em_qual = match alvo {
             AmbienteAlvo::Existente(a) if mundo.projeto.ambientes().len() > 1 => mundo
                 .projeto

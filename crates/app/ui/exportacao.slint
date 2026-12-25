@@ -63,6 +63,26 @@ export struct EdicaoPerfil {
     txt-nao-pode-girar: string,
     // Levar as linhas de ferragem na lista (campo `lista.incluir_ferragens`).
     ferragens: bool,
+    // Versão do DXF: 0 R12, 1 R2000.
+    versao-dxf: int,
+    // Unidade das coordenadas do DXF: 0 milímetro, 1 centímetro, 2 polegada.
+    unidade: int,
+    // Origem do DXF: canto (0 inferior esquerdo, 1 inferior direito, 2 superior esquerdo, 3 superior direito)
+    // e eixo X (0 comprimento, 1 largura).
+    canto: int,
+    eixo-x: int,
+    // Momento da usinagem: 0 antes da fita, 1 depois da fita.
+    momento: int,
+    // Profundidade máxima em milímetros; vazio é sem limite.
+    profundidade: string,
+    // Nome de cada camada do DXF, como foi digitado.
+    cam-furo-face: string,
+    cam-furo-escareado: string,
+    cam-furo-borda: string,
+    cam-rasgo: string,
+    cam-rebaixo: string,
+    cam-recorte: string,
+    cam-contorno: string,
 }
 
 // O texto ao lado de cada opção da lista: o que a escolha de agora faz.

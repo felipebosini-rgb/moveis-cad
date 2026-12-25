@@ -1,5 +1,6 @@
 //! Segunda passada: a malha que o Revit salvou, para conferir as paredes calculadas ([`conferir`], o
-//! padrão) ou para desenhá-las ([`aplicar`], que também pega as lajes de patamar de escada).
+//! padrão, que desenha pela malha só as que ela contradiz na altura ou na espessura) ou para desenhar todas
+//! ([`aplicar`], que também pega as lajes de patamar de escada).
 //!
 //! A `rvt` calcula o contorno da parede pelo eixo e pelas regras de encontro, e às vezes erra. O
 //! arquivo também guarda a malha 3D que o Revit desenhou por último, e a exportação só a usa em quem
@@ -12,9 +13,9 @@
 //!    é o que a biblioteca aceita trocar. O modelo de verdade não é tocado e não é copiado inteiro.
 //! 2. A biblioteca trabalha no recorte. Erro, panic ou limite de tamanho no meio: o recorte é jogado
 //!    fora.
-//! 3. Só depois que ela termina bem, [`aplicar`] passa para o modelo o corpo e as propriedades de quem
-//!    **recebeu** malha. Quem não recebeu nunca foi mexido. [`conferir`] não mexe no modelo: compara e
-//!    joga o recorte fora.
+//! 3. Só depois que ela termina bem, o corpo e as propriedades de quem **recebeu** malha passam para o
+//!    modelo: de todas em [`aplicar`], e em [`conferir`] só das paredes contraditas, depois de comparar
+//!    todas. Quem não recebeu nunca foi mexido.
 //!
 //! # A regra da conferência
 //!
@@ -22,7 +23,8 @@
 //!
 //! - O corpo calculado é medido **depois** dos recortes que o IFC manda fazer nele: o perfil editado da
 //!   parede e o vão que outra peça abre nela (ver [`recortar_medidas`]). A malha já vem recortada.
-//! - **Altura ou espessura:** base, topo ou espessura a mais de [`TOLERANCIA_MM`].
+//! - **Altura ou espessura:** base, topo ou espessura a mais de [`TOLERANCIA_MM`]. Só esta parede troca o
+//!   cálculo pela malha: nos pares medidos, a malha acerta onde o cálculo errou muito mais que o contrário.
 //! - **Comprimento, em corpo de uma peça só:** qualquer ponta a mais de [`TOLERANCIA_MM`]. O IFC do
 //!   Revit traz nessas paredes o próprio desenho salvo, então a ponta tem de ser a mesma.
 //! - **Comprimento, em corpo de camadas** que terminam em lugares diferentes ([`FONTE_CAMADAS`]): só a
@@ -79,6 +81,10 @@ pub(crate) struct Conferencia {
     pub divergentes: BTreeMap<usize, (MotivoDeConferir, u32)>,
     /// Paredes em que a medição deu panic, com o texto técnico: ficaram sem conferência.
     pub falhas: BTreeMap<usize, String>,
+    /// Das divergentes, as de altura ou espessura: passaram a ser desenhadas pela malha.
+    pub trocadas: Passada,
+    /// As de altura ou espessura que ficaram com o cálculo, porque a malha não serve para desenhar.
+    pub sem_troca: BTreeSet<usize>,
 }
 
 /// Por que a segunda passada não valeu. O modelo ficou como estava.
@@ -110,14 +116,15 @@ pub(crate) fn aplicar(
         return Ok(Passada::default());
     }
     let recorte = passar(modelo, &candidatas, cancelar, passada)?;
-    Ok(devolver(modelo, &candidatas, recorte))
+    Ok(devolver(modelo, &candidatas, recorte, |_| true))
 }
 
-/// Compara cada parede calculada de `modelo` com a malha salva, sem mexer no modelo. `passada` é como
-/// em [`aplicar`]. Panic ao medir uma parede só tira a conferência dela
-/// ([`falhas`](Conferencia::falhas)).
+/// Compara cada parede calculada de `modelo` com a malha salva, e desenha pela malha só as que ela
+/// contradiz na altura ou na espessura ([`trocadas`](Conferencia::trocadas)). As outras não mudam.
+/// `passada` é como em [`aplicar`]; com erro, panic ou cancelamento, `modelo` sai exatamente como entrou.
+/// Panic ao medir uma parede só tira a conferência dela ([`falhas`](Conferencia::falhas)).
 pub(crate) fn conferir(
-    modelo: &IfcModel,
+    modelo: &mut IfcModel,
     cancelar: &CancelToken,
     passada: impl FnOnce(&mut IfcModel) -> Result<(), String>,
 ) -> Result<Conferencia, Parada> {
@@ -126,7 +133,7 @@ pub(crate) fn conferir(
 
 /// [`conferir`] com a medição de cada parede em `medir` (os testes põem outra).
 fn conferir_com(
-    modelo: &IfcModel,
+    modelo: &mut IfcModel,
     cancelar: &CancelToken,
     passada: impl FnOnce(&mut IfcModel) -> Result<(), String>,
     medir: impl Fn(&IfcEntity, &[Recorte], &SolidShape) -> Medicao,
@@ -164,6 +171,21 @@ fn conferir_com(
             feito.divergentes.insert(indice, achada);
         }
     }
+    let trocar: BTreeSet<usize> = feito
+        .divergentes
+        .iter()
+        .filter(|(_, (motivo, _))| *motivo == MotivoDeConferir::AlturaOuEspessura)
+        .map(|(&indice, _)| indice)
+        .collect();
+    feito.trocadas = devolver(modelo, &candidatas, recorte, |indice| {
+        trocar.contains(&indice)
+    });
+    // Todas divergem, pela medida da conferência. A de `devolver` não conta os recortes da parede.
+    feito
+        .trocadas
+        .divergentes
+        .clone_from(&feito.trocadas.convertidas);
+    feito.sem_troca = &trocar - &feito.trocadas.convertidas;
     Ok(feito)
 }
 
@@ -503,12 +525,19 @@ fn recortar(modelo: &IfcModel, candidatas: &[usize]) -> IfcModel {
     }
 }
 
-/// Passa para o modelo o corpo e as propriedades de quem recebeu malha no recorte.
-fn devolver(modelo: &mut IfcModel, candidatas: &[usize], recorte: IfcModel) -> Passada {
+/// Passa para o modelo o corpo e as propriedades de quem recebeu no recorte uma malha que dá para
+/// desenhar, só dos índices que `quais` aceita.
+fn devolver(
+    modelo: &mut IfcModel,
+    candidatas: &[usize],
+    recorte: IfcModel,
+    quais: impl Fn(usize) -> bool,
+) -> Passada {
     let mut feito = Passada::default();
     // A biblioteca só acrescenta entidades no fim: as candidatas continuam nas primeiras posições.
     for (&indice, nova) in candidatas.iter().zip(recorte.entities) {
-        if malha_recebida(&modelo.entities[indice], &nova).is_none() {
+        let serve = malha_recebida(&modelo.entities[indice], &nova).is_some_and(da_para_desenhar);
+        if !serve || !quais(indice) {
             continue;
         }
         let IfcEntity::BuildingElement {
@@ -583,6 +612,20 @@ fn diverge(calculado: Option<Caixa>, espessura: Option<f64>, malha: &SolidShape)
         || longe(calculado.max[2], caixa.max[2])
         || !larguras_em_planta(malha)
             .is_some_and(|larguras| larguras.iter().any(|&largura| !longe(largura, espessura)))
+}
+
+/// A malha tem triângulos, todos com vértice que existe, e só coordenadas finitas. Com uma que não seja, a
+/// `rvt` recusa escrever o IFC inteiro.
+fn da_para_desenhar(malha: &SolidShape) -> bool {
+    vertices_da_malha(malha).is_some_and(|(vertices, triangulos)| {
+        !triangulos.is_empty()
+            && triangulos.iter().all(|t| {
+                [t.0, t.1, t.2]
+                    .iter()
+                    .all(|&i| (i as usize) < vertices.len())
+            })
+            && vertices.iter().flatten().all(|v| v.is_finite())
+    })
 }
 
 /// Vértices e triângulos de uma forma que já é malha.
@@ -895,7 +938,7 @@ fn relacao(linha: &[u8]) -> Option<(Relacao, u64, u64)> {
 }
 
 /// `#12=RESTO`: o número e o resto da linha.
-fn numero_da_linha(linha: &[u8]) -> Option<(u64, &[u8])> {
+pub(crate) fn numero_da_linha(linha: &[u8]) -> Option<(u64, &[u8])> {
     let resto = linha.strip_prefix(b"#")?;
     let digitos = resto.iter().take_while(|b| b.is_ascii_digit()).count();
     let numero = std::str::from_utf8(&resto[..digitos]).ok()?.parse().ok()?;
@@ -1240,14 +1283,20 @@ mod testes {
 
     /// Confere uma parede de 10 x 0,5 x 10 pés, calculada em `fonte`, contra a malha dada.
     fn conferir_uma(fonte: &str, malha: &SolidShape) -> Option<(MotivoDeConferir, u32)> {
-        let m = modelo(vec![peca("IFCWALL", "1", fonte)]);
-        let feito = conferir(&m, &CancelToken::new(), |r| {
+        let mut m = modelo(vec![peca("IFCWALL", "1", fonte)]);
+        let antes = retrato(&m);
+        let feito = conferir(&mut m, &CancelToken::new(), |r| {
             trocar(r, &["1"], malha);
             Ok(())
         })
         .expect("a passada termina");
         assert_eq!(feito.conferidas, BTreeSet::from([0]));
-        feito.divergentes.get(&0).copied()
+        let achada = feito.divergentes.get(&0).copied();
+        // Só a altura e a espessura trocam o cálculo pela malha.
+        let trocou = achada.is_some_and(|(m, _)| m == MotivoDeConferir::AlturaOuEspessura);
+        assert_eq!(retrato(&m) != antes, trocou);
+        assert_eq!(feito.trocadas.convertidas.contains(&0), trocou);
+        achada
     }
 
     #[test]
@@ -1311,7 +1360,7 @@ mod testes {
         }
         let m = modelo(vec![curta, virada]);
         let conferir_com = |curta: SolidShape, virada: SolidShape| {
-            conferir(&m, &CancelToken::new(), |r| {
+            conferir(&mut m.clone(), &CancelToken::new(), |r| {
                 trocar(r, &["1"], &curta);
                 let IfcEntity::BuildingElement {
                     solid_shape,
@@ -1401,7 +1450,7 @@ mod testes {
             };
             let mut entidades = vec![virada.clone()];
             entidades.extend(recortes);
-            let feito = conferir(&modelo(entidades), &CancelToken::new(), |r| {
+            let feito = conferir(&mut modelo(entidades), &CancelToken::new(), |r| {
                 trocar(r, &["1"], &malha);
                 Ok(())
             })
@@ -1448,13 +1497,119 @@ mod testes {
         assert_eq!(conferir_com(vec![tudo], -5.0, 5.0, 0.0, 10.0), (0, None));
     }
 
+    /// Das paredes conferidas, só a contradita na altura ou na espessura passa a ser desenhada pela malha,
+    /// com as propriedades dela, como no modo que desenha todas.
     #[test]
-    fn conferencia_nao_mexe_no_modelo_e_separa_quem_nao_tem_malha() {
+    fn conferencia_troca_so_a_parede_contradita_na_altura_ou_na_espessura() {
+        let baixa = caixas(&[[[-5.0, -0.25, 0.0], [5.0, 0.25, 7.0]]]);
+        let comprida = caixas(&[[[-5.0, -0.25, 0.0], [5.0 + 40.0 / MM_POR_PE, 0.25, 10.0]]]);
+        let mut m = modelo(vec![
+            parede("1"),
+            parede("2"),
+            parede("3"),
+            parede("4"),
+            peca("IFCSLAB", "5", FONTE_LAJE_DE_PATAMAR),
+            IfcEntity::ElementPropertySet {
+                element: 1,
+                set: PropertySet {
+                    name: "Qto_WallBaseQuantities".into(),
+                    properties: vec![Property {
+                        name: "NetVolume".into(),
+                        value: PropertyValue::VolumeCubicFeet(35.0),
+                    }],
+                },
+            },
+        ]);
+        let antes = m.clone();
+        // A 1 confere, a 2 é mais baixa, a 3 é mais comprida e a 4 não tem malha.
+        let passada = |r: &mut IfcModel| {
+            let copia = r.clone();
+            trocar(r, &["1"], &malha_furada());
+            for (indice, tag, malha) in [(1, "2", &baixa), (2, "3", &comprida)] {
+                let mut com_esta = copia.clone();
+                trocar(&mut com_esta, &[tag], malha);
+                r.entities[indice] = com_esta.entities.swap_remove(indice);
+            }
+            Ok(())
+        };
+        let feito = conferir(&mut m, &CancelToken::new(), passada).expect("a passada termina");
+        assert_eq!(feito.conferidas, BTreeSet::from([0, 1, 2]));
+        assert_eq!(
+            feito.divergentes,
+            BTreeMap::from([
+                (1, (MotivoDeConferir::AlturaOuEspessura, 914)),
+                (2, (MotivoDeConferir::Comprimento, 40)),
+            ])
+        );
+        assert_eq!(feito.trocadas.convertidas, BTreeSet::from([1]));
+        assert_eq!(feito.trocadas.divergentes, BTreeSet::from([1]));
+        assert!(feito.sem_troca.is_empty());
+        for igual in [0, 2, 3, 4, 5] {
+            assert_eq!(
+                format!("{:?}", m.entities[igual]),
+                format!("{:?}", antes.entities[igual])
+            );
+        }
+
+        // A trocada sai igual à do modo que desenha todas pela malha.
+        let mut todas = antes;
+        aplicar(&mut todas, &CancelToken::new(), passada).expect("a passada termina");
+        assert_eq!(
+            format!("{:?}", m.entities[1]),
+            format!("{:?}", todas.entities[1])
+        );
+        assert_eq!(fonte(&m, 1), SAVED_MESH_BODY_SOURCE);
+    }
+
+    /// A malha que a biblioteca não conseguiria escrever não entra: a parede fica com o cálculo.
+    #[test]
+    fn malha_que_nao_da_para_desenhar_nao_entra() {
+        type Mexer<'a> = &'a dyn Fn(&mut Vec<[f64; 3]>, &mut Vec<BrepTriangle>);
+        // Topo a 7 pés, e o cálculo a 10: contradita na altura.
+        let com = |mexer: Mexer| {
+            let mut malha = caixas(&[[[-5.0, -0.25, 0.0], [5.0, 0.25, 7.0]]]);
+            if let SolidShape::TriangulatedFaceSet {
+                vertices_feet,
+                triangles,
+            } = &mut malha
+            {
+                mexer(vertices_feet, triangles);
+            }
+            malha
+        };
+        assert!(da_para_desenhar(&com(&|_, _| {})));
+        for ruim in [
+            com(&|vertices, _| vertices.push([f64::NAN, 0.0, 1.0])),
+            com(&|_, triangulos| triangulos.push(BrepTriangle(0, 1, 8))),
+            com(&|_, triangulos| triangulos.clear()),
+        ] {
+            let mut m = modelo(vec![parede("1")]);
+            let antes = retrato(&m);
+            let passada = |r: &mut IfcModel| {
+                trocar(r, &["1"], &ruim);
+                Ok(())
+            };
+            let feito = conferir(&mut m, &CancelToken::new(), passada).expect("a passada termina");
+            assert_eq!(
+                feito.divergentes,
+                BTreeMap::from([(0, (MotivoDeConferir::AlturaOuEspessura, 914))])
+            );
+            assert_eq!(feito.trocadas, Passada::default());
+            assert_eq!(feito.sem_troca, BTreeSet::from([0]));
+            assert_eq!(retrato(&m), antes);
+            let todas = aplicar(&mut m, &CancelToken::new(), passada);
+            assert_eq!(todas, Ok(Passada::default()));
+            assert_eq!(retrato(&m), antes);
+        }
+    }
+
+    #[test]
+    fn conferencia_que_confere_nao_mexe_no_modelo_e_separa_quem_nao_tem_malha() {
         let mut com_a_caixa = parede("5");
         if let IfcEntity::BuildingElement { extrusion, .. } = &mut com_a_caixa {
             *extrusion = None;
         }
-        let m = modelo(vec![
+        let mut m = modelo(vec![
             parede("1"),
             parede("2"),
             peca("IFCSLAB", "3", FONTE_LAJE_DE_PATAMAR),
@@ -1462,7 +1617,7 @@ mod testes {
             com_a_caixa,
         ]);
         let antes = retrato(&m);
-        let feito = conferir(&m, &CancelToken::new(), |r| {
+        let feito = conferir(&mut m, &CancelToken::new(), |r| {
             assert_eq!(
                 r.entities.len(),
                 3,
@@ -1481,25 +1636,33 @@ mod testes {
         );
         assert_eq!(retrato(&m), antes);
 
+        // Falha no meio: nem a parede que a malha já contradizia muda.
+        let baixa = caixas(&[[[-5.0, -0.25, 0.0], [5.0, 0.25, 7.0]]]);
         assert_eq!(
-            conferir(&m, &CancelToken::new(), |_| Err("fluxo ilegível".into())),
+            conferir(&mut m, &CancelToken::new(), |r| {
+                trocar(r, &["1", "5"], &baixa);
+                Err("fluxo ilegível".into())
+            }),
             Err(Parada::Falhou("fluxo ilegível".into()))
         );
+        assert_eq!(retrato(&m), antes);
         assert_eq!(
-            conferir(&m, &CancelToken::new(), |_| panic!("no meio")),
+            conferir(&mut m, &CancelToken::new(), |_| panic!("no meio")),
             Err(Parada::Falhou("panic: no meio".into()))
         );
         let cancelar = CancelToken::new();
         assert_eq!(
-            conferir(&m, &cancelar, |_| {
+            conferir(&mut m, &cancelar, |r| {
+                trocar(r, &["1", "5"], &baixa);
                 cancelar.cancel();
                 Ok(())
             }),
             Err(Parada::Cancelada)
         );
-        let so_laje = modelo(vec![peca("IFCSLAB", "3", FONTE_LAJE_DE_PATAMAR)]);
+        assert_eq!(retrato(&m), antes);
+        let mut so_laje = modelo(vec![peca("IFCSLAB", "3", FONTE_LAJE_DE_PATAMAR)]);
         assert_eq!(
-            conferir(&so_laje, &CancelToken::new(), |_| panic!(
+            conferir(&mut so_laje, &CancelToken::new(), |_| panic!(
                 "não era para chamar"
             )),
             Ok(Conferencia::default())
@@ -1509,10 +1672,10 @@ mod testes {
     /// O que mede é a biblioteca (`body_mesh`) e conta nossa: um panic ali não derruba o projeto.
     #[test]
     fn panic_ao_medir_uma_parede_so_tira_a_conferencia_dela() {
-        let m = modelo(vec![parede("1"), parede("2"), parede("3")]);
+        let mut m = modelo(vec![parede("1"), parede("2"), parede("3")]);
         let antes = retrato(&m);
         let feito = conferir_com(
-            &m,
+            &mut m,
             &CancelToken::new(),
             |r| {
                 trocar(r, &["1", "2", "3"], &malha_furada());
@@ -1532,6 +1695,7 @@ mod testes {
                 conferidas: [0, 2].into(),
                 divergentes: BTreeMap::new(),
                 falhas: [(1, "panic: índice fora da malha".to_string())].into(),
+                ..Conferencia::default()
             })
         );
         assert_eq!(retrato(&m), antes);
@@ -1603,6 +1767,8 @@ mod testes {
     fn volumes(ifc: Vec<u8>) -> HashMap<String, f64> {
         let opcoes = leitor_ifc::Opcoes {
             gerar_geometria: true,
+            // Os testes deste binário leem ao mesmo tempo.
+            leituras_simultaneas_maximas: usize::MAX,
             ..leitor_ifc::Opcoes::default()
         };
         let lido = leitor_ifc::ler_bytes(ifc, &opcoes).expect("o leitor_ifc abre o IFC");

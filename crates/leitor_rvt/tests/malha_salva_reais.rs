@@ -15,10 +15,13 @@
 //! - fora de 2015 a 2027 nada muda.
 //!
 //! Com `Paredes::CalculadaConferida`, o padrão do produto, tudo isso e mais:
-//! - nenhuma peça muda: do IFC só somem os cortes das paredes que a própria exportação pôs em malha;
-//! - `paredes_a_conferir` traz cada parede no máximo uma vez: todas as que já saíram em malha, com esse
-//!   motivo, e só calculadas com os outros. Em ano sem malha traz todas as calculadas, sem malha para
-//!   conferir.
+//! - as únicas peças que mudam são as paredes que o relatório manda conferir pela altura ou pela espessura e
+//!   que passaram da lista das calculadas para a das da malha;
+//! - `paredes_a_conferir` traz cada parede no máximo uma vez: todas as que a própria exportação pôs em
+//!   malha, com esse motivo, as que passaram para a malha, e calculadas com os outros. Em ano sem malha traz
+//!   todas as calculadas, sem malha para conferir.
+//!
+//! Nos três modos, a posição de todo pavimento está na altura que o atributo `Elevation` dele diz.
 //!
 //! As três leituras ficam abaixo de 180 s e de 2 GB. Cada arquivo roda num processo filho, um de cada
 //! vez (ver `comum/filhos.rs`), com o padrão do produto primeiro: o pico das outras inclui o que sobrou
@@ -43,6 +46,8 @@ struct Resumo {
     materiais: BTreeMap<String, u64>,
     /// GlobalIds das lajes que a biblioteca calculou como patamar de escada (`BodySource`).
     patamares: BTreeSet<String>,
+    /// De cada pavimento, o Z da posição dele e a `Elevation`, em metros.
+    pavimentos: Vec<[f64; 2]>,
 }
 
 /// As referências `#12` de um trecho do corpo de uma entidade.
@@ -108,6 +113,27 @@ impl Linha<'_> {
         let a = args.next()?.strip_prefix('#')?.parse().ok()?;
         Some((a, b))
     }
+}
+
+/// O Z da posição e a `Elevation` de cada pavimento, do jeito que o leitor os escreve.
+fn pavimentos(linhas: &HashMap<u64, Linha<'_>>) -> Vec<[f64; 2]> {
+    linhas
+        .values()
+        .filter(|l| l.tipo == "IFCBUILDINGSTOREY")
+        .map(|pavimento| {
+            let (_, altura) = pavimento.corpo.rsplit_once(',').expect("a Elevation");
+            // O nome pode ter `#`: a posição é a única referência que é um `IfcLocalPlacement`.
+            let posicao = referencias(pavimento.corpo)
+                .filter_map(|id| linhas.get(&id))
+                .find(|l| l.tipo == "IFCLOCALPLACEMENT")
+                .expect("a posição do pavimento");
+            let eixo = referencias(posicao.corpo).last().expect("o eixo");
+            let ponto = referencias(linhas[&eixo].corpo).next().expect("o ponto");
+            let ponto = linhas[&ponto].corpo.trim_matches(['(', ')']);
+            let (_, z) = ponto.rsplit_once(',').expect("o Z");
+            [z, altura].map(|n| n.parse().expect("um número"))
+        })
+        .collect()
 }
 
 /// Assinatura da entidade `id`, com as referências trocadas pela assinatura do que citam: não depende
@@ -200,6 +226,7 @@ fn resumir(ifc: Vec<u8>) -> Resumo {
     }
     Resumo {
         patamares: patamares(&linhas),
+        pavimentos: pavimentos(&linhas),
         raizes,
         vinculos,
         materiais,
@@ -277,6 +304,13 @@ fn conferir(antes: &Resumo, depois: &Resumo, r0: &Relatorio, r1: &Relatorio) -> 
     );
 
     exigir(
+        [antes, depois]
+            .iter()
+            .flat_map(|resumo| &resumo.pavimentos)
+            .all(|[z, altura]| (z - altura).abs() < 1e-6),
+        "pavimento fora da altura dele".into(),
+    );
+    exigir(
         antes.materiais == depois.materiais,
         "mudou o material de alguma peça".into(),
     );
@@ -317,7 +351,7 @@ fn conferir(antes: &Resumo, depois: &Resumo, r0: &Relatorio, r1: &Relatorio) -> 
     problemas
 }
 
-/// O que tem que valer no modo padrão, que confere e não desenha.
+/// O que tem que valer no modo padrão, que confere e só desenha pela malha as paredes contraditas.
 fn conferir_padrao(antes: &Resumo, depois: &Resumo, r0: &Relatorio, r1: &Relatorio) -> Vec<String> {
     let mut problemas = conferir(antes, depois, r0, r1);
     let mut exigir = |vale: bool, texto: &str| {
@@ -325,35 +359,52 @@ fn conferir_padrao(antes: &Resumo, depois: &Resumo, r0: &Relatorio, r1: &Relator
             problemas.push(format!("padrão: {texto}"));
         }
     };
-    exigir(
-        depois
-            .raizes
-            .iter()
-            .all(|(k, v)| antes.raizes.get(k) == Some(v)),
-        "a conferência mudou o IFC",
-    );
-    exigir(
-        r0.paredes_da_malha == r1.paredes_da_malha
-            && r0.paredes_calculadas == r1.paredes_calculadas,
-        "a conferência trocou parede de lista",
-    );
-    let calculadas: BTreeSet<&str> = r1.paredes_calculadas.iter().map(String::as_str).collect();
-    let da_malha: BTreeSet<&str> = r1.paredes_da_malha.iter().map(String::as_str).collect();
-    let com_motivo = |ja_em_malha: bool| -> BTreeSet<&str> {
+    fn conjunto(ids: &[String]) -> BTreeSet<&str> {
+        ids.iter().map(String::as_str).collect()
+    }
+    let calculadas = conjunto(&r1.paredes_calculadas);
+    let da_malha = conjunto(&r1.paredes_da_malha);
+    let com_motivo = |vale: fn(MotivoDeConferir) -> bool| -> BTreeSet<&str> {
         r1.paredes_a_conferir
             .iter()
-            .filter(|p| (p.motivo == MotivoDeConferir::JaEmMalha) == ja_em_malha)
+            .filter(|p| vale(p.motivo))
             .map(|p| p.global_id.as_str())
             .collect()
     };
-    let (a_conferir, em_malha) = (com_motivo(false), com_motivo(true));
+    let em_malha = com_motivo(|m| m == MotivoDeConferir::JaEmMalha);
+    let a_conferir = com_motivo(|m| m != MotivoDeConferir::JaEmMalha);
+    let contraditas = com_motivo(|m| m == MotivoDeConferir::AlturaOuEspessura);
+    let trocadas: BTreeSet<&str> = &contraditas & &da_malha;
+
+    let mudaram: BTreeSet<&str> = antes
+        .raizes
+        .iter()
+        .filter(|(k, v)| {
+            k.0 != "IFCPROPERTYSET"
+                && !cita_paredes(&k.0)
+                && depois.raizes.get(*k).is_some_and(|novo| novo != *v)
+        })
+        .map(|(k, _)| k.1.as_str())
+        .collect();
     exigir(
-        a_conferir.is_subset(&calculadas),
-        "parede a conferir que não é calculada",
+        mudaram == trocadas,
+        "mudou peça que não é parede contradita, ou uma dessas não mudou",
     );
     exigir(
-        em_malha == da_malha,
-        "parede que já saiu em malha fora da lista, ou outra com esse motivo",
+        em_malha == conjunto(&r0.paredes_da_malha) && &em_malha | &trocadas == da_malha,
+        "parede em malha que não veio da exportação nem é contradita, ou uma com o motivo trocado",
+    );
+    exigir(
+        &conjunto(&r0.paredes_calculadas) - &trocadas == calculadas,
+        "parede calculada que sumiu da lista sem ser contradita",
+    );
+    exigir(
+        trocadas.is_subset(&conjunto(&r1.paredes_com_malha_divergente)),
+        "parede contradita que não está entre as divergentes",
+    );
+    exigir(
+        (&a_conferir - &trocadas).is_subset(&calculadas),
+        "parede a conferir que não é calculada nem foi trocada",
     );
     exigir(
         a_conferir.len() + em_malha.len() == r1.paredes_a_conferir.len(),
@@ -426,6 +477,11 @@ fn ler_e_comparar(n: usize, caminho: &Path) -> Vec<String> {
             println!(
                 "arquivo {n}: pela malha mudaram {paredes} paredes e {lajes} lajes; patamares calculados: {}",
                 antes.patamares.len()
+            );
+            println!(
+                "arquivo {n}: no padrão mudaram {} paredes; {} pavimentos",
+                mudancas(&antes, &padrao)[0],
+                padrao.pavimentos.len()
             );
             let mut problemas = conferir(&antes, &depois, &r0, &r1);
             problemas.extend(conferir_padrao(&antes, &padrao, &r0, &rp));

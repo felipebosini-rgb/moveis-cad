@@ -19,10 +19,14 @@
 //!    limite de tamanho ([`Erro::ConteudoGrande`]). As outras paradas que a biblioteca informa
 //!    vão para [`Relatorio::incompleto`], em português; a leitura segue `Ok`.
 //! 6. Nos anos em que a biblioteca lê a malha salva (2015 a 2027), uma segunda passada confere por ela
-//!    as paredes calculadas, ou as desenha, conforme [`Opcoes::paredes`] (ver `malha_salva.rs`). Falha
-//!    nela não perde o projeto, nem fluxo que passe do limite de tamanho só nela: o modelo fica como a
-//!    exportação o deixou, com um aviso no relatório.
+//!    as paredes calculadas e desenha as que ela contradiz na altura ou na espessura, ou desenha todas,
+//!    conforme [`Opcoes::paredes`] (ver `malha_salva.rs`). Falha nela não perde o projeto, nem fluxo que
+//!    passe do limite de tamanho só nela: o modelo fica como a exportação o deixou, com um aviso no
+//!    relatório.
 //! 7. O IFC é escrito num buffer que recusa passar de [`Opcoes::ifc_maximo`] e para quando cancelado.
+//! 8. A altura de cada pavimento, que a biblioteca escreve só num atributo, vai para a posição dele, e sai
+//!    da posição dos elementos: nada muda de lugar (ver `pavimentos.rs`). Vale o mesmo limite. IFC fora do
+//!    que a biblioteca escreve não é mexido, com um aviso no relatório.
 //!
 //! # Cancelamento
 //!
@@ -60,10 +64,15 @@
 //! # Sobre a saída
 //!
 //! O IFC é o que a `rvt` exporta: o que ela declara como aproximado vem listado em
-//! [`Relatorio::aproximados`]. Dele sai o corte (`IfcRelVoidsElement`) das paredes que vieram da malha,
-//! que já têm o furo; o vínculo fica em [`Relatorio::vinculos_de_vaos`]. Só [`Paredes::SoCalculada`]
-//! deixa o IFC como a `rvt` o escreveu. O [`Relatorio::confianca`] é o que a própria `rvt` declara para a
-//! versão do Revit, não uma medição deste leitor.
+//! [`Relatorio::aproximados`]. Este leitor muda duas coisas nele:
+//!
+//! - a altura dos pavimentos vai para a posição deles, em todos os modos;
+//! - sai o corte (`IfcRelVoidsElement`) das paredes que vieram da malha, que já têm o furo; o vínculo fica
+//!   em [`Relatorio::vinculos_de_vaos`]. [`Paredes::SoCalculada`] não tira corte nenhum, e a parede fica
+//!   como a `rvt` a escreveu.
+//!
+//! O [`Relatorio::confianca`] é o que a própria `rvt` declara para a versão do Revit, não uma medição deste
+//! leitor.
 
 #![forbid(unsafe_code)]
 
@@ -77,6 +86,7 @@ pub mod erro;
 mod malha_salva;
 pub mod mesmo_espaco;
 pub mod opcoes;
+mod pavimentos;
 pub mod relatorio;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -378,12 +388,14 @@ fn leitor_rvt(bytes: Vec<u8>, opcoes: Opcoes, cancelar: CancelToken) -> Resultad
     anotar_paredes(&mut relatorio, &run.model, &malha);
     anotar_a_conferir(&mut relatorio, &run.model, &malha, opcoes.paredes);
     soltar_vaos_da_malha(&mut escrita.bytes, &run.model, &mut relatorio, &malha);
+    let aviso_dos_pavimentos = levantar_pavimentos(&mut escrita.bytes, &opcoes, &cancelar)?;
     let tempo_escrever = inicio_escrita.elapsed();
 
     relatorio.avisos = avisos_da_exportacao(&run);
     relatorio
         .avisos
         .extend(aviso_de_sem_desenho(relatorio.sem_desenho_proprio));
+    relatorio.avisos.extend(aviso_dos_pavimentos);
     relatorio.incompleto = sinais_de_incompleto(
         &relatorio.avisos,
         run.diagnostics.work_budget_stops(),
@@ -415,7 +427,7 @@ enum Malha {
     NaoRodou,
     /// Rodou até o fim e desenhou paredes ([`Paredes::PelaMalha`]).
     Aplicada(Passada),
-    /// Rodou até o fim e só comparou ([`Paredes::CalculadaConferida`]).
+    /// Rodou até o fim, comparou e desenhou só as contraditas ([`Paredes::CalculadaConferida`]).
     Conferida(Conferencia),
     /// Deu erro ou passou de um limite no meio, e o modelo ficou como a exportação o deixou. Texto
     /// técnico.
@@ -431,13 +443,14 @@ impl Malha {
         };
         match self {
             Self::Aplicada(passada) => passada,
-            Self::NaoRodou | Self::Conferida(_) | Self::Falhou(_) => &NENHUMA,
+            Self::Conferida(conferencia) => &conferencia.trocadas,
+            Self::NaoRodou | Self::Falhou(_) => &NENHUMA,
         }
     }
 }
 
-/// Lê a malha salva das paredes para conferir ou para desenhar, conforme as opções, quando a biblioteca
-/// lê a malha do ano do projeto.
+/// Lê a malha salva das paredes para conferir (e desenhar as contraditas) ou para desenhar todas,
+/// conforme as opções, quando a biblioteca lê a malha do ano do projeto.
 ///
 /// A passada relê o arquivo. Se um fluxo não for lido inteiro **só nela** (limite de tamanho ou fluxo
 /// cortado), a malha pode ter saído pela metade, mas a exportação já leu tudo de que precisava: a
@@ -534,7 +547,16 @@ fn avisar_da_malha(
                 );
                 relatorio.avisos.extend(trocar_nome(&[aviso], nome_salvo));
             }
-            if relatorio.ano != ANO_MEDIDO && !relatorio.paredes_calculadas.is_empty() {
+            if !conferencia.sem_troca.is_empty() {
+                relatorio.avisos.push(format!(
+                    "{} parede(s) que o desenho salvo contradiz na altura ou na espessura ficaram com o contorno calculado: o desenho não pôde ser usado.",
+                    conferencia.sem_troca.len()
+                ));
+            }
+            if relatorio.ano != ANO_MEDIDO
+                && !(relatorio.paredes_calculadas.is_empty()
+                    && conferencia.trocadas.convertidas.is_empty())
+            {
                 relatorio.avisos.push(nao_medido(
                     "Paredes calculadas e a conferência delas pela malha salva",
                     relatorio.ano,
@@ -555,9 +577,9 @@ fn avisar_da_malha(
     }
 }
 
-/// Lista as paredes calculadas que a malha salva não confirma, as que não têm malha para conferir e as
-/// que a exportação já desenhou pela malha. Só no modo que confere; com a passada que falhou ou não
-/// rodou, toda calculada fica sem conferência.
+/// Lista as paredes que a malha salva contradiz (inclusive as que por isso passaram a ser desenhadas por
+/// ela), as que não têm malha para conferir e as que a exportação já desenhou pela malha. Só no modo que
+/// confere; com a passada que falhou ou não rodou, toda calculada fica sem conferência.
 fn anotar_a_conferir(
     relatorio: &mut Relatorio,
     modelo: &IfcModel,
@@ -574,8 +596,9 @@ fn anotar_a_conferir(
     };
     for (indice, global_id, da_malha) in paredes_com_forma(modelo) {
         let (motivo, diferenca_mm) = match conferencia.divergentes.get(&indice) {
-            _ if da_malha => (MotivoDeConferir::JaEmMalha, None),
+            // Vem antes: a contradita que passou para a malha continua com o motivo e a diferença dela.
             Some(&(motivo, mm)) => (motivo, Some(mm)),
+            _ if da_malha => (MotivoDeConferir::JaEmMalha, None),
             None if conferencia.conferidas.contains(&indice) => continue,
             None => (MotivoDeConferir::SemMalha, None),
         };
@@ -670,6 +693,27 @@ fn soltar_vaos_da_malha(
         .collect();
     let vinculos = malha_salva::soltar_vaos(ifc, &em_malha);
     relatorio.vinculos_de_vaos = vinculos;
+}
+
+/// Leva a altura de cada pavimento para a posição dele (ver `pavimentos.rs`). Se o IFC não for como a `rvt`
+/// costuma escrever, ele fica como estava, e sai o aviso.
+fn levantar_pavimentos(
+    ifc: &mut Vec<u8>,
+    opcoes: &Opcoes,
+    cancelar: &CancelToken,
+) -> Result<Option<String>, Erro> {
+    match pavimentos::levar_a_altura(ifc, opcoes.ifc_maximo, cancelar) {
+        Ok(_) => Ok(None),
+        Err(pavimentos::Parada::Inesperado(texto)) => Ok(Some(format!(
+            "Os pavimentos ficaram na altura zero, e a altura deles só no atributo: {texto}. Os elementos estão no lugar certo."
+        ))),
+        Err(pavimentos::Parada::Estourou) => Err(Erro::ConteudoGrande {
+            limite: opcoes.ifc_maximo,
+        }),
+        Err(pavimentos::Parada::Cancelada) => Err(Erro::TempoEsgotado {
+            limite: opcoes.tempo_maximo,
+        }),
+    }
 }
 
 /// É projeto do Revit quando tem o fluxo `BasicFileInfo`. Não se usa `has_revit_signature` da `rvt`:
@@ -1561,7 +1605,7 @@ mod testes {
                 (2, (MotivoDeConferir::Comprimento, 13)),
             ]
             .into(),
-            falhas: BTreeMap::new(),
+            ..Conferencia::default()
         };
         let relatar = |ano: u32, malha: &Malha, paredes: Paredes| {
             let mut relatorio = montar_relatorio(&modelo, ano, Confianca::Parcial);
@@ -1631,6 +1675,129 @@ mod testes {
         // Quem pediu só o cálculo não pediu conferência.
         let so_calculada = relatar(2024, &Malha::NaoRodou, Paredes::SoCalculada);
         assert!(so_calculada.paredes_a_conferir.is_empty());
+    }
+
+    /// A parede contradita passou para a malha: muda de lista, continua a conferir com o motivo dela, e o
+    /// vão dela sai do IFC. A que não pôde passar fica com o cálculo, e o relatório avisa.
+    #[test]
+    fn no_padrao_a_parede_contradita_vem_da_malha_e_continua_a_conferir() {
+        let mut modelo = parede_calculada();
+        let mut outra = modelo.entities[0].clone();
+        let mut porta = modelo.entities[0].clone();
+        if let IfcEntity::BuildingElement {
+            type_guid,
+            property_set: Some(conjunto),
+            ..
+        } = &mut outra
+        {
+            *type_guid = Some("101".into());
+            conjunto.properties[0].value = PropertyValue::Text(SAVED_MESH_BODY_SOURCE.into());
+        }
+        if let IfcEntity::BuildingElement {
+            ifc_type,
+            type_guid,
+            host_element_index,
+            ..
+        } = &mut porta
+        {
+            *ifc_type = "IFCDOOR".into();
+            *type_guid = Some("200".into());
+            *host_element_index = Some(1);
+        }
+        modelo.entities.extend([outra, porta]);
+        let ids: Vec<String> = element_global_ids(&modelo).into_iter().flatten().collect();
+        let altura = |mm: u32| (MotivoDeConferir::AlturaOuEspessura, mm);
+        let malha = Malha::Conferida(Conferencia {
+            conferidas: [0, 1].into(),
+            divergentes: [(0, altura(300)), (1, altura(8400))].into(),
+            trocadas: Passada {
+                convertidas: [1].into(),
+                divergentes: [1].into(),
+            },
+            sem_troca: [0].into(),
+            falhas: BTreeMap::new(),
+        });
+        let padrao = Paredes::CalculadaConferida;
+        let mut ifc = Vec::new();
+        write_step_to(&modelo, &StepOptions::default(), &mut ifc).expect("escrever o IFC");
+        let mut relatorio = montar_relatorio(&modelo, 2024, Confianca::Parcial);
+        anotar_paredes(&mut relatorio, &modelo, &malha);
+        anotar_a_conferir(&mut relatorio, &modelo, &malha, padrao);
+        soltar_vaos_da_malha(&mut ifc, &modelo, &mut relatorio, &malha);
+        avisar_da_malha(&mut relatorio, &malha, padrao, None);
+
+        assert_eq!(relatorio.paredes_calculadas, ids[..1]);
+        assert_eq!(relatorio.paredes_da_malha, ids[1..2]);
+        assert_eq!(relatorio.paredes_com_malha_divergente, ids[1..2]);
+        let a_conferir = |indice: usize, mm: u32| ParedeAConferir {
+            global_id: ids[indice].clone(),
+            motivo: MotivoDeConferir::AlturaOuEspessura,
+            diferenca_mm: Some(mm),
+        };
+        assert_eq!(
+            relatorio.paredes_a_conferir,
+            [a_conferir(0, 300), a_conferir(1, 8400)]
+        );
+        assert_eq!(relatorio.vinculos_de_vaos.len(), 1);
+        assert_eq!(relatorio.vinculos_de_vaos[0].hospedeiro, ids[1]);
+        assert_eq!(
+            relatorio.vinculos_de_vaos[0].preenchimento.as_deref(),
+            Some(ids[2].as_str())
+        );
+        assert!(!String::from_utf8_lossy(&ifc).contains("IFCRELVOIDSELEMENT("));
+        assert_eq!(relatorio.avisos.len(), 1, "{:?}", relatorio.avisos);
+        assert!(relatorio.avisos[0].starts_with("1 parede(s) que o desenho salvo contradiz"));
+        assert!(relatorio.incompleto.is_empty());
+    }
+
+    /// O IFC que não dá para corrigir continua valendo, com aviso; limite e tempo são erro.
+    #[test]
+    fn pavimentos_sobem_no_ifc_ou_sai_o_aviso() {
+        let modelo = IfcModel {
+            building_storeys: vec![rvt::ifc::Storey {
+                name: "Superior".into(),
+                elevation_feet: 10.0,
+            }],
+            ..parede_calculada()
+        };
+        let mut ifc = Vec::new();
+        write_step_to(&modelo, &StepOptions::default(), &mut ifc).expect("escrever o IFC");
+        let levantar = |ifc: &[u8], limite: u64, cancelar: &CancelToken| {
+            let opcoes = Opcoes {
+                ifc_maximo: limite,
+                ..Opcoes::default()
+            };
+            let mut ifc = ifc.to_vec();
+            levantar_pavimentos(&mut ifc, &opcoes, cancelar).map(|aviso| (ifc, aviso))
+        };
+        let livre = CancelToken::new();
+        let (corrigido, aviso) = levantar(&ifc, u64::MAX, &livre).expect("leva");
+        assert_eq!(aviso, None);
+        assert_eq!(
+            String::from_utf8_lossy(&corrigido)
+                .matches("IFCCARTESIANPOINT((0.,0.,3.048000))")
+                .count(),
+            1
+        );
+        let cabe = corrigido.len() as u64;
+        assert_eq!(
+            levantar(&ifc, cabe - 1, &livre),
+            Err(Erro::ConteudoGrande { limite: cabe - 1 })
+        );
+        let estranho = String::from_utf8(ifc.clone())
+            .expect("UTF-8")
+            .replace(",3.048000)", ",$)");
+        let (igual, aviso) = levantar(estranho.as_bytes(), u64::MAX, &livre).expect("segue");
+        assert_eq!(igual, estranho.as_bytes());
+        assert!(aviso.is_some_and(|a| a.starts_with("Os pavimentos ficaram na altura zero")));
+        let cancelada = CancelToken::new();
+        cancelada.cancel();
+        assert_eq!(
+            levantar(&ifc, u64::MAX, &cancelada),
+            Err(Erro::TempoEsgotado {
+                limite: opcoes::TEMPO_MAXIMO
+            })
+        );
     }
 
     /// A passada falhou, mas a exportação já tinha posto uma parede em malha: ela já tem o furo.

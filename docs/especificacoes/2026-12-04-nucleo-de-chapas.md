@@ -208,7 +208,7 @@ Os valores iniciais abaixo são os de uso corrente no mercado, escritos de memó
 
 ## Caixa da gaveta
 
-Regra que o motor já segue, escrita aqui em 24/12/2026 (antes só existia no comentário do código). Todos os valores são **proposta de fábrica, a conferir com a marcenaria**, e a última coluna diz onde cada um se troca.
+Regra que o motor já segue, escrita aqui em 24/12/2026 (antes só existia no comentário do código). Os valores de fábrica foram **conferidos pelo Felipe em 25/12/2026**, e a última coluna diz onde cada um se troca.
 
 | Medida | Regra | Valor de fábrica | Onde se troca |
 | --- | --- | --- | --- |

@@ -44,7 +44,7 @@ jobs:
             target
           key: wasm-1.97-v2-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
       - name: Confere os núcleos no alvo wasm32
-        run: cargo check --locked --target wasm32-unknown-unknown -p modelo -p chapas -p importador -p vista3d -p editor -p cad2d -p arquivo -p catalogo -p fabricacao -p quantitativos -p ifc -p inspecao -p acervo -p web -p croqui
+        run: cargo check --locked --target wasm32-unknown-unknown -p modelo -p chapas -p importador -p vista3d -p editor -p cad2d -p arquivo -p catalogo -p fabricacao -p quantitativos -p ifc -p inspecao -p acervo -p web -p croqui -p croqui_movel
       # O PWA do iPad compila o editor sem os leitores pesados (IFC, SKP): este passo confere que ainda compila.
       - name: Confere o editor sem leitores (como no iPad)
         run: cargo check --locked --target wasm32-unknown-unknown -p editor --no-default-features

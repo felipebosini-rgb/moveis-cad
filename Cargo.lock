@@ -1499,6 +1499,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "croqui_movel"
+version = "0.1.0"
+dependencies = [
+ "arquivo",
+ "cad2d",
+ "catalogo",
+ "chapas",
+ "croqui",
+ "editor",
+ "fabricacao",
+ "modelo",
+]
+
+[[package]]
 name = "crossbeam-channel"
 version = "0.5.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"

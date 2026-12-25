@@ -1,4 +1,4 @@
-//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB019` e `FB025`, mais as `CH` do
+//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB019`, `FB025` e `FB026`, mais as `CH` do
 //! pacote `chapas`, num relatório só.
 //!
 //! | Código | O que confere | Nível |
@@ -28,6 +28,7 @@
 //! | FB023 | Chapa maior que a mesa, ou a fresa sai da mesa (centro fora de `0..tamanho`; com o comprimento da chapa em Y, os limites trocam): o refilo é menor que o raio da fresa, aumente o refilo | Erro (só o G-code) |
 //! | FB024 | Furo escareado na face principal: a trajetória faz reto (o escareado é de bancada), uma vez por peça, com a quantidade | Aviso |
 //! | FB025 | A lista não leva um dado da peça (borda inclinada, observação do arremate, ou veio na largura sem a coluna `Veio` e com o primeiro lado no comprimento) porque o perfil não tem a coluna: um aviso por dado, com os números das peças (até dez). Só com a lista ligada | Aviso |
+//! | FB026 | Peça com material "A definir" (a marca provisória da caixa, da frente ou do fundo): o móvel não sai até escolher os materiais dele. Um erro por móvel, com a quantidade de peças | Erro |
 //! | PF001 | Perfil inválido (`Perfil::validar`): a trajetória não monta; a mensagem diz o campo | Erro (só o G-code) |
 //! | PF002 | Cadastro ou plano que a trajetória não tem: sem `maquina.corte`, sem arranjo livre (`plano.nesting`, a serra não tem espaço de fresa), ou plano de corte que não sai | Erro (só o G-code) |
 //! | IN001 | Erro interno: a conferência final da trajetória achou um movimento abaixo de `-(espessura + passar)` ou um rápido abaixo da altura segura. É defeito do programa, não do cadastro; a trajetória não sai | Erro (só o G-code) |
@@ -188,7 +189,7 @@ impl Saidas {
 /// Um achado do relatório de fabricação (`FB...`) ou uma verificação `CH` do pacote `chapas`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verificacao {
-    /// `FB001`..`FB019` e `FB025`, ou `CH001`.. para as do pacote `chapas`.
+    /// `FB001`..`FB019`, `FB025` e `FB026`, ou `CH001`.. para as do pacote `chapas`.
     pub codigo: &'static str,
     pub nivel: Nivel,
     /// Diz o que está errado e o que fazer, com as medidas no texto.
@@ -329,7 +330,7 @@ fn medidas_enviadas(peca: &PecaFabricacao, perfil: &Perfil) -> (Medida, Medida) 
     }
 }
 
-/// Roda as verificações `FB001`..`FB019` e `FB025` do perfil sobre as peças e o projeto. A saída é
+/// Roda as verificações `FB001`..`FB019`, `FB025` e `FB026` do perfil sobre as peças e o projeto. A saída é
 /// determinística: por código e, dentro do código, na ordem das peças.
 pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -> Vec<Verificacao> {
     let mut v = Vec::new();
@@ -375,6 +376,7 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
         fb018(perfil, pecas, &mut v);
     }
     fb025(projeto, perfil, pecas, &mut v);
+    fb026(projeto, pecas, &mut v);
     v
 }
 
@@ -1337,6 +1339,60 @@ fn fb012(pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
             ),
         );
         achado.movel = Some(movel);
+        v.push(achado);
+    }
+}
+
+/// `FB026`: a peça tem o material "A definir" (a marca provisória de `Material::a_definir`). O
+/// pedido de corte não sai com um material que ainda não foi escolhido. Um erro por móvel, na ordem
+/// em que o móvel aparece nas peças. A mensagem diz o móvel (ambiente e número) e quantas peças
+/// dele estão nessa marca; o achado leva a primeira dessas peças, para a tela oferecer "Ver peça".
+fn fb026(projeto: &Projeto, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    struct Grupo {
+        movel: Id<Movel>,
+        nome: String,
+        ambiente: String,
+        numero: u32,
+        quantas: usize,
+        primeira: Id<Chapa>,
+    }
+    let mut grupos: Vec<Grupo> = Vec::new();
+    for p in pecas {
+        let marcada = projeto
+            .materiais()
+            .obter(p.material)
+            .is_some_and(Material::a_definir);
+        if !marcada {
+            continue;
+        }
+        match grupos.iter_mut().find(|g| g.movel == p.movel) {
+            Some(g) => g.quantas += 1,
+            None => grupos.push(Grupo {
+                movel: p.movel,
+                nome: p.nome_movel.clone(),
+                ambiente: p.nome_ambiente.clone(),
+                numero: p.numero_movel,
+                quantas: 1,
+                primeira: p.chapa,
+            }),
+        }
+    }
+    for g in grupos {
+        let pecas_texto = if g.quantas == 1 {
+            "1 peça".to_owned()
+        } else {
+            format!("{} peças", g.quantas)
+        };
+        let mut achado = Verificacao::nova(
+            "FB026",
+            Nivel::Erro,
+            format!(
+                "O móvel \"{}\" ({}, nº {}) tem {pecas_texto} com material a definir. Escolha os materiais do móvel antes de exportar.",
+                g.nome, g.ambiente, g.numero
+            ),
+        );
+        achado.movel = Some(g.movel);
+        achado.chapa = Some(g.primeira);
         v.push(achado);
     }
 }

@@ -55,7 +55,7 @@ pub mod gaveteiro;
 pub mod importacao;
 pub mod inferencia;
 pub mod leitura_de_modelo;
-pub mod limites;
+pub use chapas::limites;
 pub mod materiais_do_acervo;
 pub mod medida;
 pub mod mouse;

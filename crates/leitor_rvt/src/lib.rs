@@ -18,10 +18,10 @@
 //!    ([`Erro::VersaoDesconhecida`], [`Erro::VersaoNaoLida`]) e se alguma parte ficou de fora por
 //!    limite de tamanho ([`Erro::ConteudoGrande`]). As outras paradas que a biblioteca informa
 //!    vão para [`Relatorio::incompleto`], em português; a leitura segue `Ok`.
-//! 6. Nos anos em que a biblioteca lê a malha salva (2023 a 2027), uma segunda passada desenha as
-//!    paredes e as lajes de patamar por essa malha (ver `malha_salva.rs`). Falha nela não perde o
-//!    projeto, nem fluxo que passe do limite de tamanho só nela: o modelo fica como a exportação o
-//!    deixou, com um sinal em [`Relatorio::incompleto`].
+//! 6. Nos anos em que a biblioteca lê a malha salva (2015 a 2027), uma segunda passada confere por ela
+//!    as paredes calculadas, ou as desenha, conforme [`Opcoes::paredes`] (ver `malha_salva.rs`). Falha
+//!    nela não perde o projeto, nem fluxo que passe do limite de tamanho só nela: o modelo fica como a
+//!    exportação o deixou, com um aviso no relatório.
 //! 7. O IFC é escrito num buffer que recusa passar de [`Opcoes::ifc_maximo`] e para quando cancelado.
 //!
 //! # Cancelamento
@@ -60,9 +60,9 @@
 //! # Sobre a saída
 //!
 //! O IFC é o que a `rvt` exporta: o que ela declara como aproximado vem listado em
-//! [`Relatorio::aproximados`]. Com [`Opcoes::paredes_pela_malha`], dele sai o corte
-//! (`IfcRelVoidsElement`) das paredes que vieram da malha, que já têm o furo; o vínculo fica em
-//! [`Relatorio::vinculos_de_vaos`]. O [`Relatorio::confianca`] é o que a própria `rvt` declara para a
+//! [`Relatorio::aproximados`]. Dele sai o corte (`IfcRelVoidsElement`) das paredes que vieram da malha,
+//! que já têm o furo; o vínculo fica em [`Relatorio::vinculos_de_vaos`]. Só [`Paredes::SoCalculada`]
+//! deixa o IFC como a `rvt` o escreveu. O [`Relatorio::confianca`] é o que a própria `rvt` declara para a
 //! versão do Revit, não uma medição deste leitor.
 
 #![forbid(unsafe_code)]
@@ -89,19 +89,24 @@ use std::time::{Duration, Instant};
 
 use rvt::control::{CancelToken, WalkerControl};
 use rvt::ifc::entities::{IfcEntity, PropertySet, PropertyValue};
-use rvt::ifc::saved_meshes::{SAVED_MESH_BODY_SOURCE, attach_scoped_with_control, default_scope};
+use rvt::ifc::saved_meshes::{
+    RAILING_NO_BODY_SOURCE, SAVED_MESH_BODY_SOURCE, TOPOSOLID_NO_BODY_SOURCE,
+    attach_scoped_with_control, default_scope,
+};
 use rvt::ifc::step_writer::{StepOptions, element_global_ids, write_step_to};
 use rvt::ifc::{
     ExportNote, ExportOptions, ExportRun, IfcModel, run_export_with_limits_and_control,
 };
-use rvt::reader::{OpenLimits, RevitFile};
+use rvt::reader::{OpenLimits, RevitFile, UnreadKind, UnreadStream};
 use rvt::walker::WalkerLimits;
 
-use malha_salva::{Parada, Passada};
+use malha_salva::{Conferencia, Parada, Passada};
 
 pub use erro::Erro;
-pub use opcoes::Opcoes;
-pub use relatorio::{Aproximado, Confianca, Relatorio, VinculoDeVao};
+pub use opcoes::{Opcoes, Paredes};
+pub use relatorio::{
+    Aproximado, Confianca, MotivoDeConferir, ParedeAConferir, Relatorio, VinculoDeVao,
+};
 
 /// Pilha da thread de leitura: a decodificação da `rvt` é recursiva em alguns pontos.
 const PILHA_THREAD: usize = 64 * 1024 * 1024;
@@ -323,6 +328,11 @@ fn leitor_rvt(bytes: Vec<u8>, opcoes: Opcoes, cancelar: CancelToken) -> Resultad
 
     // Uma parte que a `rvt` deixou de ler por limite: o modelo sairia pela metade. Recusa antes da
     // versão: com o fluxo de versão cortado, a versão some, e o motivo verdadeiro é o limite.
+    // Já o fluxo que acaba antes do tamanho declarado não é culpa de limite nenhum: o arquivo está
+    // cortado ou foi copiado pela metade.
+    if let Some(cortado) = run.unread.iter().find(|u| u.kind == UnreadKind::CutShort) {
+        return Err(Erro::danificado(cortado.to_string()));
+    }
     if !run.unread.is_empty() {
         return Err(Erro::ConteudoGrande {
             limite: opcoes.conteudo_maximo_por_fluxo,
@@ -365,19 +375,27 @@ fn leitor_rvt(bytes: Vec<u8>, opcoes: Opcoes, cancelar: CancelToken) -> Resultad
         });
     }
     let mut relatorio = montar_relatorio(&run.model, ano, confianca);
-    anotar_paredes(&mut relatorio, &run.model, malha.passada());
+    anotar_paredes(&mut relatorio, &run.model, &malha);
+    anotar_a_conferir(&mut relatorio, &run.model, &malha, opcoes.paredes);
     soltar_vaos_da_malha(&mut escrita.bytes, &run.model, &mut relatorio, &malha);
     let tempo_escrever = inicio_escrita.elapsed();
 
     relatorio.avisos = avisos_da_exportacao(&run);
+    relatorio
+        .avisos
+        .extend(aviso_de_sem_desenho(relatorio.sem_desenho_proprio));
     relatorio.incompleto = sinais_de_incompleto(
         &relatorio.avisos,
         run.diagnostics.work_budget_stops(),
         &sinais_de_notas(&run),
     );
+    relatorio
+        .incompleto
+        .extend(sinais_de_sem_forma(&relatorio.fontes));
     avisar_da_malha(
         &mut relatorio,
         &malha,
+        opcoes.paredes,
         run.diagnostics.input.original_path.as_deref(),
     );
     relatorio.tempo_abrir = tempo_abrir;
@@ -395,8 +413,10 @@ fn leitor_rvt(bytes: Vec<u8>, opcoes: Opcoes, cancelar: CancelToken) -> Resultad
 enum Malha {
     /// Desligada nas opções, ou o ano do projeto não tem malha que a biblioteca leia.
     NaoRodou,
-    /// Rodou até o fim.
+    /// Rodou até o fim e desenhou paredes ([`Paredes::PelaMalha`]).
     Aplicada(Passada),
+    /// Rodou até o fim e só comparou ([`Paredes::CalculadaConferida`]).
+    Conferida(Conferencia),
     /// Deu erro ou passou de um limite no meio, e o modelo ficou como a exportação o deixou. Texto
     /// técnico.
     Falhou(String),
@@ -411,17 +431,19 @@ impl Malha {
         };
         match self {
             Self::Aplicada(passada) => passada,
-            Self::NaoRodou | Self::Falhou(_) => &NENHUMA,
+            Self::NaoRodou | Self::Conferida(_) | Self::Falhou(_) => &NENHUMA,
         }
     }
 }
 
-/// Põe a malha salva nas paredes, quando as opções pedem e a biblioteca lê a malha do ano do projeto.
+/// Lê a malha salva das paredes para conferir ou para desenhar, conforme as opções, quando a biblioteca
+/// lê a malha do ano do projeto.
 ///
-/// A passada relê o arquivo. Se um fluxo passar de um limite de tamanho **só nela**, a malha pode ter
-/// saído pela metade, mas a exportação já leu tudo: a passada é descartada como falha e o projeto
-/// segue com o contorno calculado. A biblioteca guarda a lista de fluxos não lidos desde a abertura,
-/// sem dizer em que etapa foi, então ela é comparada antes e depois.
+/// A passada relê o arquivo. Se um fluxo não for lido inteiro **só nela** (limite de tamanho ou fluxo
+/// cortado), a malha pode ter saído pela metade, mas a exportação já leu tudo de que precisava: a
+/// passada é descartada como falha e o projeto segue com o contorno calculado. A biblioteca guarda a
+/// lista de fluxos não lidos desde a abertura, sem dizer em que etapa foi, então ela é comparada antes e
+/// depois.
 fn segunda_passada(
     arquivo: &mut RevitFile,
     modelo: &mut IfcModel,
@@ -429,25 +451,27 @@ fn segunda_passada(
     controle: &WalkerControl,
     cancelar: &CancelToken,
 ) -> Result<Malha, Erro> {
-    if !opcoes.paredes_pela_malha {
+    if opcoes.paredes == Paredes::SoCalculada {
         return Ok(Malha::NaoRodou);
     }
     let Some(escopo) = default_scope(arquivo) else {
         return Ok(Malha::NaoRodou);
     };
     let nao_lidos_antes = arquivo.unread_streams().len();
-    let resultado = malha_salva::aplicar(modelo, cancelar, |recorte| {
+    let ler_malha = |recorte: &mut IfcModel| {
         let lida = attach_scoped_with_control(arquivo, recorte, escopo, controle);
-        let nao_lidos = arquivo.unread_streams().len() - nao_lidos_antes;
-        if nao_lidos > 0 {
-            return Err(format!(
-                "{nao_lidos} fluxo(s) do arquivo passaram do limite de tamanho na leitura da malha"
-            ));
+        if let Some(texto) = texto_dos_nao_lidos(&arquivo.unread_streams()[nao_lidos_antes..]) {
+            return Err(texto);
         }
         lida.map(|_| ()).map_err(|e| format!("{e:#}"))
-    });
+    };
+    let resultado = if opcoes.paredes == Paredes::PelaMalha {
+        malha_salva::aplicar(modelo, cancelar, ler_malha).map(Malha::Aplicada)
+    } else {
+        malha_salva::conferir(modelo, cancelar, ler_malha).map(Malha::Conferida)
+    };
     match resultado {
-        Ok(passada) => Ok(Malha::Aplicada(passada)),
+        Ok(malha) => Ok(malha),
         Err(Parada::Falhou(texto)) => Ok(Malha::Falhou(texto)),
         Err(Parada::Cancelada) => Err(Erro::TempoEsgotado {
             limite: opcoes.tempo_maximo,
@@ -455,65 +479,156 @@ fn segunda_passada(
     }
 }
 
-/// Único ano em que as paredes pela malha foram comparadas com o IFC do próprio Revit.
+/// Quantos fluxos a leitura da malha não leu inteiros, e por quê. `None` quando leu todos.
+fn texto_dos_nao_lidos(nao_lidos: &[UnreadStream]) -> Option<String> {
+    if nao_lidos.is_empty() {
+        return None;
+    }
+    let motivos: BTreeSet<&str> = nao_lidos
+        .iter()
+        .map(|fluxo| match fluxo.kind {
+            UnreadKind::StreamTooLarge
+            | UnreadKind::MemberTooLarge
+            | UnreadKind::InflatedTotalTooLarge => "limite de tamanho",
+            UnreadKind::CutShort => "arquivo cortado ou copiado pela metade",
+            outro => outro.as_str(),
+        })
+        .collect();
+    let motivos = motivos.into_iter().collect::<Vec<_>>().join("; ");
+    Some(format!(
+        "{} fluxo(s) do arquivo não foram lidos inteiros na leitura da malha ({motivos})",
+        nao_lidos.len()
+    ))
+}
+
+/// Único ano em que as paredes foram comparadas com o IFC do próprio Revit.
 const ANO_MEDIDO: u32 = 2024;
 
-/// Avisos e sinal da segunda passada: a falha, e o ano que ainda não foi medido.
-fn avisar_da_malha(relatorio: &mut Relatorio, malha: &Malha, nome_salvo: Option<&str>) {
+/// Avisos e sinal da segunda passada: a falha dela ou da medição de alguma parede, e o ano que ainda não
+/// foi medido.
+fn avisar_da_malha(
+    relatorio: &mut Relatorio,
+    malha: &Malha,
+    paredes: Paredes,
+    nome_salvo: Option<&str>,
+) {
+    let nao_medido = |o_que: &str, ano: u32| {
+        format!(
+            "{o_que}: não medido para o Revit {ano} (só o {ANO_MEDIDO} foi comparado com o IFC do Revit)."
+        )
+    };
     match malha {
         Malha::NaoRodou => {}
         Malha::Aplicada(_) => {
             if relatorio.ano != ANO_MEDIDO && !relatorio.paredes_da_malha.is_empty() {
-                relatorio.avisos.push(format!(
-                    "Paredes pela malha salva: não medido para o Revit {} (só o {ANO_MEDIDO} foi comparado com o IFC do Revit).",
-                    relatorio.ano
+                relatorio
+                    .avisos
+                    .push(nao_medido("Paredes pela malha salva", relatorio.ano));
+            }
+        }
+        Malha::Conferida(conferencia) => {
+            if let Some(texto) = conferencia.falhas.values().next() {
+                let aviso = format!(
+                    "{} parede(s) ficaram sem conferência: a comparação com a malha salva falhou no meio ({texto})",
+                    conferencia.falhas.len()
+                );
+                relatorio.avisos.extend(trocar_nome(&[aviso], nome_salvo));
+            }
+            if relatorio.ano != ANO_MEDIDO && !relatorio.paredes_calculadas.is_empty() {
+                relatorio.avisos.push(nao_medido(
+                    "Paredes calculadas e a conferência delas pela malha salva",
+                    relatorio.ano,
                 ));
             }
         }
         Malha::Falhou(texto) => {
             let aviso = format!("A malha salva das paredes não foi usada: {texto}");
             relatorio.avisos.extend(trocar_nome(&[aviso], nome_salvo));
-            relatorio.incompleto.push(
-                "A malha salva das paredes não pôde ser lida: elas ficaram como a exportação as deixou, em geral com o contorno calculado, que pode errar os cantos."
-                    .to_string(),
-            );
+            // Na conferência nada falta no modelo: todas as paredes já estão em `paredes_a_conferir`.
+            if paredes == Paredes::PelaMalha {
+                relatorio.incompleto.push(
+                    "A malha salva das paredes não pôde ser lida: elas ficaram como a exportação as deixou, em geral com o contorno calculado, que pode errar os cantos."
+                        .to_string(),
+                );
+            }
         }
     }
 }
 
-/// Separa as paredes com forma entre as da malha salva e as calculadas, e marca as divergentes.
-fn anotar_paredes(relatorio: &mut Relatorio, modelo: &IfcModel, passada: &Passada) {
-    let global_ids = element_global_ids(modelo);
-    for (indice, entidade) in modelo.entities.iter().enumerate() {
-        let IfcEntity::BuildingElement {
-            ifc_type,
-            property_set,
-            extrusion,
-            solid_shape,
-            representation_map_index,
-            ..
-        } = entidade
-        else {
-            continue;
+/// Lista as paredes calculadas que a malha salva não confirma, as que não têm malha para conferir e as
+/// que a exportação já desenhou pela malha. Só no modo que confere; com a passada que falhou ou não
+/// rodou, toda calculada fica sem conferência.
+fn anotar_a_conferir(
+    relatorio: &mut Relatorio,
+    modelo: &IfcModel,
+    malha: &Malha,
+    paredes: Paredes,
+) {
+    if paredes != Paredes::CalculadaConferida {
+        return;
+    }
+    let vazia = Conferencia::default();
+    let conferencia = match malha {
+        Malha::Conferida(conferencia) => conferencia,
+        _ => &vazia,
+    };
+    for (indice, global_id, da_malha) in paredes_com_forma(modelo) {
+        let (motivo, diferenca_mm) = match conferencia.divergentes.get(&indice) {
+            _ if da_malha => (MotivoDeConferir::JaEmMalha, None),
+            Some(&(motivo, mm)) => (motivo, Some(mm)),
+            None if conferencia.conferidas.contains(&indice) => continue,
+            None => (MotivoDeConferir::SemMalha, None),
         };
-        let com_forma =
-            extrusion.is_some() || solid_shape.is_some() || representation_map_index.is_some();
-        if !malha_salva::e_parede(ifc_type) || !com_forma {
-            continue;
-        }
-        let global_id = global_ids
-            .get(indice)
-            .cloned()
-            .flatten()
-            .unwrap_or_default();
-        if fonte_de_forma(property_set.as_ref()) != Some(SAVED_MESH_BODY_SOURCE) {
+        relatorio.paredes_a_conferir.push(ParedeAConferir {
+            global_id,
+            motivo,
+            diferenca_mm,
+        });
+    }
+}
+
+/// As paredes com forma do modelo: o índice, o GlobalId (vazio sem um) e se a forma é a malha salva.
+fn paredes_com_forma(modelo: &IfcModel) -> impl Iterator<Item = (usize, String, bool)> + '_ {
+    let mut global_ids = element_global_ids(modelo);
+    modelo
+        .entities
+        .iter()
+        .enumerate()
+        .filter_map(move |(indice, entidade)| {
+            let IfcEntity::BuildingElement {
+                ifc_type,
+                property_set,
+                extrusion,
+                solid_shape,
+                representation_map_index,
+                ..
+            } = entidade
+            else {
+                return None;
+            };
+            let com_forma =
+                extrusion.is_some() || solid_shape.is_some() || representation_map_index.is_some();
+            (malha_salva::e_parede(ifc_type) && com_forma).then(|| {
+                let global_id = global_ids.get_mut(indice).and_then(Option::take);
+                let da_malha =
+                    fonte_de_forma(property_set.as_ref()) == Some(SAVED_MESH_BODY_SOURCE);
+                (indice, global_id.unwrap_or_default(), da_malha)
+            })
+        })
+}
+
+/// Separa as paredes com forma entre as da malha salva e as calculadas, e marca as divergentes.
+fn anotar_paredes(relatorio: &mut Relatorio, modelo: &IfcModel, malha: &Malha) {
+    let passada = malha.passada();
+    for (indice, global_id, da_malha) in paredes_com_forma(modelo) {
+        if !da_malha {
             relatorio.paredes_calculadas.push(global_id);
             continue;
         }
         let divergente = if passada.convertidas.contains(&indice) {
             passada.divergentes.contains(&indice)
         } else {
-            malha_salva::malha_da_exportacao_diverge(entidade)
+            malha_salva::malha_da_exportacao_diverge(&modelo.entities[indice])
         };
         if divergente {
             relatorio
@@ -527,8 +642,9 @@ fn anotar_paredes(relatorio: &mut Relatorio, modelo: &IfcModel, passada: &Passad
 /// Tira do IFC o corte dos vãos de toda parede que veio da malha (da exportação ou da segunda
 /// passada) e das outras peças convertidas, e põe os vínculos no relatório.
 ///
-/// Vale também quando a passada **falhou**: a exportação já pode ter posto parede em malha, e essa
-/// malha já tem o furo. Só não mexe em nada quando a passada nem rodou (desligada, ou ano sem malha).
+/// Vale também quando a passada só conferiu ou **falhou**: a exportação já pode ter posto parede em
+/// malha, e essa malha já tem o furo. Só não mexe em nada quando a passada nem rodou (desligada, ou ano
+/// sem malha).
 fn soltar_vaos_da_malha(
     ifc: &mut Vec<u8>,
     modelo: &IfcModel,
@@ -609,6 +725,10 @@ fn montar_relatorio(modelo: &IfcModel, ano: u32, confianca: Confianca) -> Relato
         ..Relatorio::default()
     };
     for (indice, entidade) in modelo.entities.iter().enumerate() {
+        // Com `tag` é um elemento; sem ela, uma relação ou um conjunto que saiu junto com ele.
+        if matches!(entidade, IfcEntity::LeftOut { tag: Some(_), .. }) {
+            relatorio.sem_desenho_proprio += 1;
+        }
         let IfcEntity::BuildingElement {
             ifc_type,
             property_set,
@@ -658,10 +778,48 @@ fn fonte_de_forma(conjunto: Option<&PropertySet>) -> Option<&str> {
         })
 }
 
-/// A origem da forma é aproximada quando a `rvt` desenhou uma caixa (reta ou girada) no lugar da
-/// forma reconstruída.
+/// A origem da forma é aproximada quando a `rvt` desenhou uma caixa (reta, girada ou inclinada) no
+/// lugar da forma reconstruída.
+///
+/// As fontes da 0.31.0 com "box" no nome: `partition_element_record_bbox`,
+/// `partition_family_instance_turned_box`, `partition_family_instance_oriented_box` (montante e painel de
+/// parede cortina) e `partition_beam_box_along_axis` (viga maior que o eixo dela). O
+/// `partition_element_record_bbox_thin_axis` não é uma delas: é um valor de `ThicknessSource`, a origem
+/// da espessura da parede, e não chega aqui.
+/// As `none_*_record_box_withheld` não são caixa: o elemento saiu **sem** forma (ver
+/// [`sinais_de_sem_forma`]). A parede `partition_element_record_join_trimmed` parte da caixa do registro,
+/// mas é cortada nos encontros e conta como calculada: a conferência pela malha é que a examina.
 fn aproximada(fonte: &str) -> bool {
-    fonte.contains("bbox") || fonte.contains("turned_box")
+    ["bbox", "turned_box", "oriented_box", "beam_box"]
+        .iter()
+        .any(|caixa| fonte.contains(caixa))
+}
+
+/// Sinal, em português, dos elementos que a `rvt` deixou sem forma de propósito: sem a malha salva, só
+/// restava a caixa do registro, que não se parece com a peça.
+fn sinais_de_sem_forma(fontes: &BTreeMap<String, usize>) -> Vec<String> {
+    [
+        (RAILING_NO_BODY_SOURCE, "guarda-corpo(s)"),
+        (TOPOSOLID_NO_BODY_SOURCE, "terreno(s)"),
+    ]
+    .into_iter()
+    .filter_map(|(fonte, nome)| {
+        let quantos = fontes.get(fonte)?;
+        Some(format!(
+            "{quantos} {nome} saíram sem forma: o desenho deles não pôde ser lido do arquivo."
+        ))
+    })
+    .collect()
+}
+
+/// Aviso dos elementos que a `rvt` tirou por não terem desenho próprio. Não é sinal de incompleto:
+/// segundo a biblioteca, o IFC do Revit também não os traz. Só os pares confirmaram isso.
+fn aviso_de_sem_desenho(quantos: usize) -> Option<String> {
+    (quantos > 0).then(|| {
+        format!(
+            "{quantos} elemento(s) ficaram fora do IFC por não terem desenho próprio: em geral são famílias feitas só de outras famílias, que saem cada uma por si. Confira se faltou alguma parede ou laje."
+        )
+    })
 }
 
 /// Avisos da biblioteca e da exportação, com o nome do arquivo salvo trocado por `(arquivo)`.
@@ -914,7 +1072,29 @@ mod testes {
     fn bbox_e_turned_box_sao_aproximadas() {
         assert!(aproximada("partition_element_record_bbox"));
         assert!(aproximada("partition_family_instance_turned_box"));
+        assert!(aproximada("partition_family_instance_oriented_box"));
+        assert!(aproximada("partition_beam_box_along_axis"));
         assert!(!aproximada("native_slab_shape_edit"));
+        assert!(!aproximada("partition_element_record_join_trimmed"));
+        // Valor de `ThicknessSource`, que nunca é a fonte da forma. Se um dia for, é caixa.
+        assert!(aproximada("partition_element_record_bbox_thin_axis"));
+        // Sem forma não é forma aproximada: vira sinal de incompleto.
+        assert!(!aproximada(RAILING_NO_BODY_SOURCE));
+        assert!(!aproximada(TOPOSOLID_NO_BODY_SOURCE));
+    }
+
+    #[test]
+    fn quem_a_biblioteca_deixou_sem_forma_vira_sinal() {
+        assert!(sinais_de_sem_forma(&BTreeMap::new()).is_empty());
+        let fontes = BTreeMap::from([
+            ("saved_graphics_mesh".to_string(), 7),
+            (RAILING_NO_BODY_SOURCE.to_string(), 3),
+            (TOPOSOLID_NO_BODY_SOURCE.to_string(), 1),
+        ]);
+        let sinais = sinais_de_sem_forma(&fontes);
+        assert_eq!(sinais.len(), 2, "{sinais:?}");
+        assert!(sinais[0].starts_with("3 guarda-corpo(s) saíram sem forma"));
+        assert!(sinais[1].starts_with("1 terreno(s) saíram sem forma"));
     }
 
     #[test]
@@ -1162,6 +1342,30 @@ mod testes {
         );
     }
 
+    #[test]
+    fn elemento_sem_desenho_proprio_e_contado_e_vira_aviso() {
+        let fora = |tag: Option<&str>| IfcEntity::LeftOut {
+            tag: tag.map(Into::into),
+            reference: None,
+        };
+        let modelo = IfcModel {
+            entities: vec![
+                elemento("IFCWALL", "100", None),
+                fora(Some("101")),
+                // O conjunto de propriedades da 101, que saiu junto: não é elemento.
+                fora(None),
+                fora(Some("102")),
+            ],
+            ..Default::default()
+        };
+        let relatorio = montar_relatorio(&modelo, 2024, Confianca::Parcial);
+        assert_eq!(relatorio.elementos, 1);
+        assert_eq!(relatorio.sem_desenho_proprio, 2);
+        let aviso = aviso_de_sem_desenho(2).expect("há o que avisar");
+        assert!(aviso.starts_with("2 elemento(s) ficaram fora do IFC"));
+        assert_eq!(aviso_de_sem_desenho(0), None);
+    }
+
     /// A amostra sintética de 2023, com o ano trocado no texto de versão (UTF-16, mesmo tamanho).
     fn bytes_do_ano(ano: &str) -> Vec<u8> {
         let utf16 =
@@ -1206,15 +1410,22 @@ mod testes {
         match malha {
             Malha::NaoRodou => "não rodou",
             Malha::Aplicada(_) => "aplicada",
+            Malha::Conferida(_) => "conferida",
             Malha::Falhou(_) => "falhou",
         }
     }
 
+    /// Os anos em que a `rvt` 0.31 lê a malha salva.
+    const ANOS_COM_MALHA: [&str; 13] = [
+        "2015", "2016", "2017", "2018", "2019", "2020", "2021", "2022", "2023", "2024", "2025",
+        "2026", "2027",
+    ];
+
     #[test]
     fn segunda_passada_so_roda_ligada_e_no_ano_com_malha() {
-        let rodou = |ano: &str, ligada: bool, cancelada: bool| {
+        let rodou = |ano: &str, paredes: Paredes, cancelada: bool| {
             let opcoes = Opcoes {
-                paredes_pela_malha: ligada,
+                paredes,
                 ..Opcoes::default()
             };
             let cancelar = CancelToken::new();
@@ -1237,19 +1448,27 @@ mod testes {
         };
         // "falhou" é a prova de que a biblioteca foi chamada: a amostra não tem os gráficos salvos que
         // ela procura. A passada que vai até o fim só é provada nos projetos reais.
-        for ano in ["2023", "2024", "2025", "2026", "2027"] {
-            assert_eq!(rodou(ano, true, false), Ok("falhou"), "{ano}");
-            assert_eq!(rodou(ano, false, false), Ok("não rodou"), "{ano}");
+        for ano in ANOS_COM_MALHA {
+            for paredes in [Paredes::CalculadaConferida, Paredes::PelaMalha] {
+                assert_eq!(rodou(ano, paredes, false), Ok("falhou"), "{ano}");
+            }
+            assert_eq!(
+                rodou(ano, Paredes::SoCalculada, false),
+                Ok("não rodou"),
+                "{ano}"
+            );
         }
-        for ano in ["2016", "2022", "2028"] {
-            assert_eq!(rodou(ano, true, false), Ok("não rodou"), "{ano}");
+        for paredes in [Paredes::CalculadaConferida, Paredes::PelaMalha] {
+            for ano in ["2014", "2028"] {
+                assert_eq!(rodou(ano, paredes, false), Ok("não rodou"), "{ano}");
+            }
+            assert_eq!(
+                rodou("2023", paredes, true),
+                Err(Erro::TempoEsgotado {
+                    limite: opcoes::TEMPO_MAXIMO
+                })
+            );
         }
-        assert_eq!(
-            rodou("2023", true, true),
-            Err(Erro::TempoEsgotado {
-                limite: opcoes::TEMPO_MAXIMO
-            })
-        );
     }
 
     #[test]
@@ -1269,8 +1488,15 @@ mod testes {
         };
         let relatar = |ano: u32, malha: &Malha| {
             let mut relatorio = montar_relatorio(&modelo, ano, Confianca::Parcial);
-            anotar_paredes(&mut relatorio, &modelo, &passada);
-            avisar_da_malha(&mut relatorio, malha, Some("segredo.rvt"));
+            anotar_paredes(&mut relatorio, &modelo, malha);
+            anotar_a_conferir(&mut relatorio, &modelo, malha, Paredes::PelaMalha);
+            avisar_da_malha(
+                &mut relatorio,
+                malha,
+                Paredes::PelaMalha,
+                Some("segredo.rvt"),
+            );
+            assert!(relatorio.paredes_a_conferir.is_empty(), "só no modo padrão");
             relatorio
         };
         let medido = relatar(2024, &Malha::Aplicada(passada.clone()));
@@ -1295,6 +1521,116 @@ mod testes {
             ["A malha salva das paredes não foi usada: erro em (arquivo)"]
         );
         assert!(relatar(2016, &Malha::NaoRodou).avisos.is_empty());
+    }
+
+    #[test]
+    fn no_padrao_o_relatorio_lista_as_paredes_a_conferir_com_o_motivo() {
+        assert_eq!(Opcoes::default().paredes, Paredes::CalculadaConferida);
+        let parede = |tag: &str, fonte: &str| {
+            let mut m = parede_calculada();
+            let mut parede = m.entities.remove(0);
+            if let IfcEntity::BuildingElement {
+                type_guid,
+                property_set: Some(conjunto),
+                ..
+            } = &mut parede
+            {
+                *type_guid = Some(tag.into());
+                conjunto.properties[0].value = PropertyValue::Text(fonte.into());
+            }
+            parede
+        };
+        let calculada = "partition_wall_centreline";
+        let modelo = IfcModel {
+            entities: vec![
+                parede("100", calculada),
+                parede("101", calculada),
+                parede("102", calculada),
+                parede("103", calculada),
+                parede("104", SAVED_MESH_BODY_SOURCE),
+                elemento("IFCWALL", "105", None),
+            ],
+            ..Default::default()
+        };
+        let ids: Vec<String> = element_global_ids(&modelo).into_iter().flatten().collect();
+        // 100 confere, 101 e 102 divergem, 103 não tem malha, 104 já é a malha, 105 não tem forma.
+        let conferencia = Conferencia {
+            conferidas: [0, 1, 2].into(),
+            divergentes: [
+                (1, (MotivoDeConferir::AlturaOuEspessura, 300)),
+                (2, (MotivoDeConferir::Comprimento, 13)),
+            ]
+            .into(),
+            falhas: BTreeMap::new(),
+        };
+        let relatar = |ano: u32, malha: &Malha, paredes: Paredes| {
+            let mut relatorio = montar_relatorio(&modelo, ano, Confianca::Parcial);
+            anotar_paredes(&mut relatorio, &modelo, malha);
+            anotar_a_conferir(&mut relatorio, &modelo, malha, paredes);
+            avisar_da_malha(&mut relatorio, malha, paredes, Some("segredo.rvt"));
+            assert_eq!(relatorio.paredes_calculadas, ids[..4]);
+            assert_eq!(relatorio.paredes_da_malha, ids[4..5]);
+            relatorio
+        };
+        let a_conferir =
+            |indice: usize, motivo: MotivoDeConferir, mm: Option<u32>| ParedeAConferir {
+                global_id: ids[indice].clone(),
+                motivo,
+                diferenca_mm: mm,
+            };
+        let padrao = Paredes::CalculadaConferida;
+        let conferida = Malha::Conferida(conferencia.clone());
+        let medido = relatar(2024, &conferida, padrao);
+        assert_eq!(
+            medido.paredes_a_conferir,
+            [
+                a_conferir(1, MotivoDeConferir::AlturaOuEspessura, Some(300)),
+                a_conferir(2, MotivoDeConferir::Comprimento, Some(13)),
+                a_conferir(3, MotivoDeConferir::SemMalha, None),
+                a_conferir(4, MotivoDeConferir::JaEmMalha, None),
+            ]
+        );
+        assert!(medido.avisos.is_empty() && medido.incompleto.is_empty());
+
+        // Panic ao medir a 103: ela fica sem conferência, com aviso e sem perder o resto.
+        let com_panic = Malha::Conferida(Conferencia {
+            falhas: [(3, "panic: em segredo.rvt".to_string())].into(),
+            ..conferencia
+        });
+        let com_panic = relatar(2024, &com_panic, padrao);
+        assert_eq!(com_panic.paredes_a_conferir, medido.paredes_a_conferir);
+        assert_eq!(
+            com_panic.avisos,
+            [
+                "1 parede(s) ficaram sem conferência: a comparação com a malha salva falhou no meio (panic: em (arquivo))"
+            ]
+        );
+        assert!(com_panic.incompleto.is_empty());
+
+        // Ano que não foi medido: a mesma lista, com aviso.
+        let outro = relatar(2019, &conferida, padrao);
+        assert_eq!(outro.paredes_a_conferir, medido.paredes_a_conferir);
+        assert_eq!(outro.avisos.len(), 1);
+        assert!(outro.avisos[0].contains("não medido para o Revit 2019"));
+
+        // Sem conferência, nenhuma parede passa por conferida. A falha é aviso, não falta.
+        let mut sem_malha: Vec<_> = (0..4)
+            .map(|i| a_conferir(i, MotivoDeConferir::SemMalha, None))
+            .collect();
+        sem_malha.push(a_conferir(4, MotivoDeConferir::JaEmMalha, None));
+        let falhou = relatar(2024, &Malha::Falhou("erro em segredo.rvt".into()), padrao);
+        assert_eq!(falhou.paredes_a_conferir, sem_malha);
+        assert_eq!(
+            falhou.avisos,
+            ["A malha salva das paredes não foi usada: erro em (arquivo)"]
+        );
+        assert!(falhou.incompleto.is_empty());
+        let nao_rodou = relatar(2014, &Malha::NaoRodou, padrao);
+        assert_eq!(nao_rodou.paredes_a_conferir, sem_malha);
+
+        // Quem pediu só o cálculo não pediu conferência.
+        let so_calculada = relatar(2024, &Malha::NaoRodou, Paredes::SoCalculada);
+        assert!(so_calculada.paredes_a_conferir.is_empty());
     }
 
     /// A passada falhou, mas a exportação já tinha posto uma parede em malha: ela já tem o furo.
@@ -1352,7 +1688,7 @@ mod testes {
         let soltar = |malha: &Malha| {
             let mut ifc = ifc.clone();
             let mut relatorio = montar_relatorio(&modelo, 2024, Confianca::Parcial);
-            anotar_paredes(&mut relatorio, &modelo, malha.passada());
+            anotar_paredes(&mut relatorio, &modelo, malha);
             soltar_vaos_da_malha(&mut ifc, &modelo, &mut relatorio, malha);
             (cortes(&ifc), relatorio.vinculos_de_vaos)
         };
@@ -1366,36 +1702,45 @@ mod testes {
             soltar(&Malha::Aplicada(Passada::default())),
             (sobraram, vinculos)
         );
+        assert_eq!(
+            soltar(&Malha::Conferida(Conferencia::default())),
+            soltar(&Malha::Aplicada(Passada::default()))
+        );
         assert_eq!(soltar(&Malha::NaoRodou), (2, Vec::new()));
     }
 
     /// A leitura inteira, da abertura ao relatório, em cada ano com malha e nos vizinhos.
     #[test]
-    fn leitura_inteira_roda_a_passada_de_2023_a_2027() {
-        let ler = |ano: &str, ligada: bool| {
+    fn leitura_inteira_roda_a_passada_de_2015_a_2027() {
+        let ler = |ano: &str, paredes: Paredes| {
             let opcoes = Opcoes {
-                paredes_pela_malha: ligada,
+                paredes,
                 ..Opcoes::default()
             };
             leitor_rvt(bytes_do_ano(ano), opcoes, CancelToken::new())
                 .unwrap_or_else(|e| panic!("{ano}: {e}"))
                 .relatorio
         };
-        for ano in ["2023", "2024", "2025", "2026", "2027"] {
-            let relatorio = ler(ano, true);
-            assert_eq!(relatorio.ano.to_string(), ano);
-            assert!(!relatorio.tempo_malha.is_zero(), "{ano}");
+        for ano in ANOS_COM_MALHA {
+            for paredes in [Paredes::CalculadaConferida, Paredes::PelaMalha] {
+                let relatorio = ler(ano, paredes);
+                assert_eq!(relatorio.ano.to_string(), ano);
+                assert!(!relatorio.tempo_malha.is_zero(), "{ano}");
+                assert!(
+                    !relatorio
+                        .incompleto
+                        .iter()
+                        .any(|s| s.contains("malha salva")),
+                    "{ano}: {:?}",
+                    relatorio.incompleto
+                );
+            }
             assert!(
-                !relatorio
-                    .incompleto
-                    .iter()
-                    .any(|s| s.contains("malha salva")),
-                "{ano}: {:?}",
-                relatorio.incompleto
+                ler(ano, Paredes::SoCalculada).tempo_malha.is_zero(),
+                "{ano}"
             );
-            assert!(ler(ano, false).tempo_malha.is_zero(), "{ano}");
         }
-        assert!(ler("2022", true).tempo_malha.is_zero());
+        assert!(ler("2014", Paredes::PelaMalha).tempo_malha.is_zero());
     }
 
     /// A amostra de 2024 com o fluxo de formatos trocado por 4096 bytes: passa de um limite que os
@@ -1404,9 +1749,12 @@ mod testes {
         use rvt::writer::{StreamFraming, StreamPatch, write_with_patches};
         let origem =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/dados/architectural-2024.rvt");
+        // Um arquivo por chamada: os testes rodam ao mesmo tempo.
+        static CHAMADAS: AtomicUsize = AtomicUsize::new(0);
         let destino = std::env::temp_dir().join(format!(
-            "leitor_rvt-fluxo-grande-{}.rvt",
-            std::process::id()
+            "leitor_rvt-fluxo-grande-{}-{}.rvt",
+            std::process::id(),
+            CHAMADAS.fetch_add(1, Ordering::SeqCst)
         ));
         let troca = StreamPatch {
             stream_name: rvt::streams::FORMATS_LATEST.into(),
@@ -1420,6 +1768,53 @@ mod testes {
         bytes.expect("a amostra trocada é lida")
     }
 
+    /// Arquivo copiado pela metade: o fluxo que falta não é culpa de limite nenhum.
+    #[test]
+    fn arquivo_cortado_e_danificado_e_nao_conteudo_grande() {
+        let mut bytes = amostra_com_fluxo_grande();
+        bytes.truncate(bytes.len() - 512);
+        match leitor_rvt(bytes, Opcoes::default(), CancelToken::new()) {
+            Err(Erro::Danificado { detalhe }) => {
+                assert!(detalhe.contains("Formats/Latest"), "{detalhe}");
+            }
+            outro => panic!("{:?}", outro.map(|l| l.relatorio)),
+        }
+    }
+
+    /// O fluxo acaba antes da hora e só a leitura da malha o pede: a passada falha dizendo que o arquivo
+    /// está cortado, e não que passou de um limite.
+    #[test]
+    fn fluxo_cortado_so_na_passada_nao_e_limite_de_tamanho() {
+        let mut bytes = amostra_com_fluxo_grande();
+        bytes.truncate(bytes.len() - 512);
+        for paredes in [Paredes::CalculadaConferida, Paredes::PelaMalha] {
+            let mut arquivo =
+                RevitFile::open_bytes_with_limits(bytes.clone(), OpenLimits::default())
+                    .expect("a amostra abre");
+            assert!(arquivo.unread_streams().is_empty());
+            let mut modelo = parede_calculada();
+            let antes = format!("{modelo:?}");
+            let opcoes = Opcoes {
+                paredes,
+                ..Opcoes::default()
+            };
+            let malha = segunda_passada(
+                &mut arquivo,
+                &mut modelo,
+                &opcoes,
+                &WalkerControl::new(),
+                &CancelToken::new(),
+            )
+            .expect("o corte na passada não perde o projeto");
+            assert_eq!(format!("{modelo:?}"), antes);
+            let Malha::Falhou(texto) = &malha else {
+                panic!("era para falhar: {}", etapa(&malha));
+            };
+            assert!(texto.contains("arquivo cortado"), "{texto}");
+            assert!(!texto.contains("limite de tamanho"), "{texto}");
+        }
+    }
+
     /// O limite é passado só na segunda passada: aqui a exportação não roda, então nada foi lido antes.
     #[test]
     fn fluxo_acima_do_limite_so_na_passada_volta_ao_calculado_com_sinal() {
@@ -1429,6 +1824,10 @@ mod testes {
             max_stream_bytes: LIMITE,
             ..OpenLimits::default()
         };
+        let pela_malha = Opcoes {
+            paredes: Paredes::PelaMalha,
+            ..Opcoes::default()
+        };
         let mut arquivo =
             RevitFile::open_bytes_with_limits(bytes.clone(), limites).expect("a amostra abre");
         assert!(arquivo.unread_streams().is_empty());
@@ -1437,7 +1836,7 @@ mod testes {
         let malha = segunda_passada(
             &mut arquivo,
             &mut modelo,
-            &Opcoes::default(),
+            &pela_malha,
             &WalkerControl::new(),
             &CancelToken::new(),
         )
@@ -1450,18 +1849,44 @@ mod testes {
         assert!(texto.contains("limite de tamanho"), "{texto}");
 
         let mut relatorio = montar_relatorio(&modelo, 2024, Confianca::Parcial);
-        anotar_paredes(&mut relatorio, &modelo, &Passada::default());
-        avisar_da_malha(&mut relatorio, &malha, None);
+        anotar_paredes(&mut relatorio, &modelo, &malha);
+        avisar_da_malha(&mut relatorio, &malha, Paredes::PelaMalha, None);
         assert_eq!(relatorio.paredes_calculadas.len(), 1);
         assert!(relatorio.paredes_da_malha.is_empty());
         assert_eq!(relatorio.incompleto.len(), 1);
         assert!(relatorio.incompleto[0].contains("contorno calculado"));
 
+        // No modo que só confere, o mesmo limite não tira nada do modelo: a parede fica sem conferência.
+        let mut de_novo =
+            RevitFile::open_bytes_with_limits(bytes.clone(), limites).expect("a amostra abre");
+        let malha = segunda_passada(
+            &mut de_novo,
+            &mut modelo,
+            &Opcoes::default(),
+            &WalkerControl::new(),
+            &CancelToken::new(),
+        )
+        .expect("o limite na passada não perde o projeto");
+        assert_eq!(etapa(&malha), "falhou");
+        assert_eq!(format!("{modelo:?}"), antes);
+        let mut relatorio = montar_relatorio(&modelo, 2024, Confianca::Parcial);
+        let padrao = Paredes::CalculadaConferida;
+        anotar_a_conferir(&mut relatorio, &modelo, &malha, padrao);
+        avisar_da_malha(&mut relatorio, &malha, padrao, None);
+        assert_eq!(relatorio.paredes_a_conferir.len(), 1);
+        assert_eq!(
+            relatorio.paredes_a_conferir[0].motivo,
+            MotivoDeConferir::SemMalha
+        );
+        assert!(relatorio.incompleto.is_empty());
+        assert_eq!(relatorio.avisos.len(), 1);
+        assert!(relatorio.avisos[0].contains("limite de tamanho"));
+
         // Fluxo que já não tinha sido lido antes da passada não é culpa dela.
         let de_novo = segunda_passada(
             &mut arquivo,
             &mut modelo,
-            &Opcoes::default(),
+            &pela_malha,
             &WalkerControl::new(),
             &CancelToken::new(),
         )

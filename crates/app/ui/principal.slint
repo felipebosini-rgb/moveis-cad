@@ -18,6 +18,7 @@ import { TelaSaidasArquitetura, TelaCadernoArquitetura, SaidasArquitetura } from
 import { TelaConferirPlanta, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi } from "conferir_planta.slint";
 import { TelaCatalogo, CatalogoUi, LinhaCatUi, MedidaCatUi, TabelaCatUi, LinhaTabelaCatUi, LinhaAtualizacaoCatUi } from "catalogo.slint";
 import { TelaInserir, InserirUi, CampoInserirUi } from "inserir.slint";
+import { TelaCompletar, CompletarUi, LinhaCompletarUi } from "completar.slint";
 import { TelaEletro, EletroUi, CampoEletroUi, PainelDoEletro } from "eletro.slint";
 import { TelaAcervo, TelaCreditos, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, LinhaCcByUi } from "acervo.slint";
 import { TelaElevacao } from "edicao_movel.slint";
@@ -58,6 +59,7 @@ export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi, VistaCorteUi }
 export { SimplificacaoUi }
 export { ObraUi, NivelObraUi, ComodoObraUi, AmbienteObraUi, ItemDeObraUi }
 export { SaidasArquitetura, ADefinirUi, LinhaADefinirUi, IfcUi, NivelIfcUi, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, EletroUi, CampoEletroUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MedidaCatUi, TabelaCatUi, LinhaTabelaCatUi, LinhaAtualizacaoCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, LinhaCcByUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
+export { CompletarUi, LinhaCompletarUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
 
 export struct CampoUi {
@@ -2612,6 +2614,7 @@ export component Janela inherits Window {
     if ConferirPlantaUi.aberta: TelaConferirPlanta { }
     if CatalogoUi.aberta: TelaCatalogo { }
     if InserirUi.aberta: TelaInserir { }
+    if CompletarUi.aberta: TelaCompletar { }
     if EletroUi.aberta: TelaEletro { }
     if AcervoUi.aberta: TelaAcervo { }
     if PesoProjetoUi.aberta: TelaPesoProjeto { }

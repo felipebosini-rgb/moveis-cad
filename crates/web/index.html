@@ -282,6 +282,8 @@
         }
         .projeto-aberto.atual { background: var(--creme); color: var(--azul); }
         .projeto-aberto-nome {
+            display: inline-flex;
+            align-items: center;
             min-height: 44px;
             max-width: 16em;
             padding: 0 12px;
@@ -291,10 +293,19 @@
             font: inherit;
             font-size: 17px;
             font-weight: 600;
-            white-space: nowrap;
+            overflow: hidden;
+            cursor: pointer;
+        }
+        /* O nome encolhe e corta com reticências; o " •" (alteração não salva) não encolhe, para não sumir. */
+        .projeto-aberto-nome-texto {
+            min-width: 0;
             overflow: hidden;
             text-overflow: ellipsis;
-            cursor: pointer;
+            white-space: nowrap;
+        }
+        .projeto-aberto-pendente {
+            flex: none;
+            white-space: pre;
         }
         .projeto-aberto-fechar {
             flex: none;
@@ -309,6 +320,13 @@
             font-size: 22px;
             line-height: 1;
             cursor: pointer;
+        }
+        /* Celular (até 600 px): a faixa ocupa uma linha inteira, abaixo de "Abrir…" (à direita), e rola na
+           horizontal dentro dela. Com a faixa fora (lista), a barra fica como estava. */
+        @media (max-width: 600px) {
+            .barra:has(> .projetos-abertos) { flex-wrap: wrap; justify-content: flex-end; }
+            .barra:has(> .projetos-abertos) .projetos-abertos { order: 1; flex: 1 0 100%; }
+            .projeto-aberto-nome { max-width: 9em; }
         }
         /* A pergunta de fechar uma aba com alteração não salva (na própria tela, sem confirm()). Fica abaixo
            da barra, com 16 px de margem dos lados. */
@@ -468,7 +486,18 @@
         .rotulo-area { font-size: 13px; fill: #5a5a55; }
         /* Parede vista de frente (P2a): o título na barra, a miniatura da planta no canto de cima à direita (sem
            toque) e os pontos de instalação. As linhas da miniatura têm espessura em px, não na medida da planta. */
-        .vista-parede .titulo-da-vista { margin: 0; min-height: 44px; max-width: 100%; display: flex; align-items: center; font-weight: 600; }
+        .vista-parede .titulo-da-vista { margin: 0; min-height: 44px; max-width: 100%; display: flex; align-items: center; font-weight: 600; flex: 1 1 8em; min-width: 0; }
+        /* O nome da vista corta com reticências quando não cabe na barra; o nome inteiro fica no title do parágrafo. */
+        .vista-parede .titulo-da-vista span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        /* A barra da vista cabe numa linha a 1180 px, com "Salvar alterações" e "Móvel ×". */
+        .vista-parede .croqui-barra button { padding: 0 9px; }
+        /* Largura mínima fixa dos dois botões que trocam de texto, para a barra não quebrar quando "Salvar" vira
+           "Salvar alterações" nem quando "Móvel" vira "Móvel ×". Em em (o botão tem 18 px): "Salvar alterações" mede
+           165,0 px (9,2 em) e "Móvel ×" mede 86,3 px (4,8 em). O botão de salvar não tem classe própria
+           (`folha::botao_salvar`): é o último botão da barra quando existe. Em só leitura, sem ele, o último é o
+           "Ajustar", que ganha a mesma largura mínima. */
+        .vista-parede .croqui-barra > button:last-child { min-width: 9.2em; }
+        .vista-parede .croqui-barra .botao-movel { min-width: 4.8em; }
         .desenho-da-parede { pointer-events: none; }
         .cota-chamada { stroke: var(--texto); stroke-width: 0.8; fill: none; }
         .ponto-da-parede circle { fill: var(--azul); stroke: #fff; stroke-width: 2; }
@@ -479,6 +508,11 @@
         .miniatura-parede { stroke: var(--azul); stroke-width: 4px; stroke-linecap: round; fill: none; }
         .miniatura-seta { stroke: var(--azul); stroke-width: 2px; fill: none; }
         .miniatura-ponta { fill: var(--azul); }
+        /* "Desenhar móvel" na parede (M3a-1): a prévia do móvel (tracejada; vermelha quando a conta recusa), e a grade
+           dos quatro tipos do "Móvel novo" em duas colunas. A tinta do traço usa a classe `.tinta` da folha. */
+        .previa-do-movel { fill: rgba(31, 78, 121, 0.12); stroke: var(--azul); stroke-width: 2; stroke-dasharray: 8 5; pointer-events: none; }
+        .previa-do-movel.recusada { stroke: #b3261e; fill: rgba(179, 38, 30, 0.10); }
+        .grade-de-tipos.quatro-tipos { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         /* A passagem da planta para a parede: uma camada só de desenho, sobre a folha, sem toque. As faixas de aviso ficam por cima. */
         .camada-da-passagem { position: fixed; z-index: 3; overflow: hidden; pointer-events: none; border-radius: 9px; }
         .camada-da-passagem ~ .croqui-secao .faixas-folha { z-index: 4; }

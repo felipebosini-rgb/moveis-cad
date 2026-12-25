@@ -4525,3 +4525,48 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
 - **Tubo do cabideiro**: lido dos furos do suporte da chapa da direita, sem o motor.
 - **Pendências**: gaveta de coluna do meio tem a linha de extensão cruzando a coluna vizinha; correr por fora não foi
   conferido.
+
+### D8, M4b: balões (com as correções das rodadas 1 e 2)
+
+- **O que sai**: um balão por peça visível (externa, interna e corte), com o número da chapa. Número 0 vira "?" em
+  vermelho, com contorno duplo; três dígitos ou mais, cápsula. Texto de 2,5 mm de papel; círculo de 3 mm de raio.
+- **Região que a peça vê**: `projecao::partes_visiveis_da_peca`, uma peça por vez (com `vistos_do_quadro` feito uma vez
+  por quadro), usa `preparar` e `tapadores_de` da regra das linhas. Folgas (`Folgas`): externa, 2,5 mm contra as
+  arestas de quem tapa e 1,25 mm contra a própria silhueta; interna, 1,25 nas duas; corte, 0,2 mm contra a
+  silhueta (`FOLGA_NO_CORTE`: nada tapa a seção). A âncora é a de maior folga.
+- **Área**: ponto que já vale numa parte anterior da mesma peça entra nos pontos, mas não soma área de novo.
+- **Quadro**: na externa, o de maior área visível (1,001 para trocar). Interna e corte têm um quadro só. Peça cuja
+  conta estoura não é avaliada e vai para o aviso.
+- **Lugar**: dentro da parte, por distância à âncora, sem chamada. Fora, com chamada: para cada âncora (a de maior
+  folga e, depois, perto de 1/4, 3/4, 1/8, 7/8, 3/8, 5/8, 1/16 e 15/16 do lado mais comprido), à distância
+  `max(5; a + 2)` mm de papel (`a`: meia largura do balão) e de 2 em 2 até menos de 30, em 16 ângulos (o "?", com
+  a = 3,6, começa em 5,6 mm). Quatro passadas (`PASSADAS`): (1) com caixas e segmentos; (2) com textos (inclusive os
+  balões postos), chamadas e segmentos do móvel, sem a caixa inteira das cotas, que só barram o texto dela; contra
+  segmento, a caixa é a do contorno do balão, sem a folga de 0,5 mm de papel; (3) com caixas, sem segmentos; (4) só
+  com textos e chamadas. Entre uma passada e a seguinte, todas as peças passam pela anterior. Sem lugar: fica para o
+  fim, centrado na âncora, sem chamada.
+- **Texto**: cada texto ganha 1 mm de papel de folga nos obstáculos (`FOLGA_DO_TEXTO`). O balão não encosta nele.
+- **Ponto**: o círculo de 0,4 mm marca a ponta da chamada; balão sem chamada não tem ponto.
+- **Limite**: 400 balões por vista. A lista, já na ordem, é cortada em 400; o resto fica sem balão, com
+  `LimiteDeTrabalho`. Dois saldos separados, 40 000 000 cada: avaliar (`ORCAMENTO_DA_AVALIACAO`) e colocar
+  (`ORCAMENTO_DA_COLOCACAO`). Acabou o de avaliar: as já avaliadas são colocadas e as outras ficam sem balão. Acabou
+  o de colocar: as que sobram ficam sem balão. Peça sem lugar sai em `EtiquetaSemLugar`, também quando é só o "?".
+  O aviso de limite termina com " A conta pode incluir peças escondidas nesta vista." só quando a conta de avaliar
+  deixou peça de fora; o teto de 400 e o saldo de colocar não põem essa nota.
+- **Custo**: a avaliação cobra 1 por tapador guardado e por aresta testada; o teste de tapar tem atalho pela caixa.
+  Saldo gasto medido na rodada 3 (de 40 000 000 cada): pior ponto de partida na colocação, Closet em L a 1:25, vista
+  interna, 1 917 117 (4,8%); pior na avaliação, 8 040 867 (20,1%, externa); grade de 401 peças (`cad2d`): colocação
+  1 090 080 (2,7%) e avaliação 7 967 117 (19,9%).
+- **Medida da rodada 3**: balões de fora que tocam segmento do móvel a 1:20: 15 antes, 2 depois (Gaveteiro 4 -> 1,
+  Closet em L 5 -> 1); a 1:10, 0 e 0. Sem lugar: 0 a 1:10 e a 1:20; a 1:25, 11 -> 9. Tabela e teste em
+  `tabela-sem-lugar.txt` (`tabela_de_lugar_...` e `tabela_de_baloes_de_fora`). O teste `nenhum_balao_sobre_outro_...`
+  confere todo ponto de partida e escala, sem os balões do aviso de sem lugar.
+- **Perda**: a peça que só aparece em fresta fica sem balão na externa, sai na interna e no corte, e o caderno (M5b)
+  lista a que ficar sem balão em todas.
+- **Medida**: o desenho sai em `AX-TEXTO`. `origens` leva o texto de cada balão que foi mesmo desenhado (o teto de
+  entidades pode recusá-lo), com a chapa dele. A tela da planta usa isso; a marcenaria ainda não. A prancha liga o
+  campo `ParametrosVista::baloes`; o padrão é desligado, e com ele a vista sai como antes.
+- **Tabela e desenhos**: `detalhamento-moveis/m4b/tabela-sem-lugar.txt`; os SVG de conferência estão na mesma pasta,
+  gerados pelo teste ignorado `desenhos_para_conferir`.
+- **Pendências**: NaN não chega à vista (o modelo recusa), então não há teste de NaN. Chamada pode passar por baixo
+  de balão sem lugar: ele é posto por último, centrado na âncora, e o aviso diz que ficou sobre a peça.

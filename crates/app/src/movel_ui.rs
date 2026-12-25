@@ -16,8 +16,9 @@ use editor::movel::{
     ConteudoDoVao, LinhaDeFrente, LinhaDeVao, ParametrosDoCanto, prefixo_do_trecho,
 };
 use editor::{
-    AlteracaoDeFrente, CampoDoCabideiro, EdicaoDoMovel, ErroMedida, FRASE_AVANCO_FORA_DA_FAIXA,
-    PapelDaFita, PapelDoMaterial, ParametrosDoMovel, Sessao, ler_medida,
+    AlteracaoDeFrente, CampoDeCompletar, CampoDoCabideiro, EdicaoDoMovel, ErroMedida,
+    FRASE_AVANCO_FORA_DA_FAIXA, PapelDaFita, PapelDoMaterial, ParametrosDoMovel, Sessao,
+    ler_medida,
 };
 use modelo::{
     Ambiente, Arremate, Base, Canto, Fundo, Id, ItemFerragem, JuncaoCaixa, Lado, LadoDoArremate,
@@ -190,6 +191,9 @@ pub struct Painel {
     pub acoes: Vec<Acao>,
     /// O motor que gerou as chapas é de uma versão anterior: oferece recalcular.
     pub motor_defasado: bool,
+    /// O que falta no móvel para sair ("Falta escolher: …."), ou `""` se nada falta. Quando não
+    /// está vazio, o painel oferece "Completar com o catálogo".
+    pub falta: String,
     /// Cabeçalho dos avisos do desenho 3D das ferragens deste móvel (`""` sem avisos).
     pub avisos_ferragens_texto: String,
     /// Avisos do desenho 3D das ferragens filtrados para este móvel (não bloqueante).
@@ -977,9 +981,21 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
         secoes,
         acoes: c.acoes,
         motor_defasado: p.motor_defasado,
+        falta: texto_da_falta(&sessao.falta_no_movel(movel)),
         avisos_ferragens_texto: avisos_3d.cabecalho_movel,
         avisos_ferragens: avisos_3d.avisos_do_movel,
     })
+}
+
+/// A frase do que falta no móvel: "Falta escolher: chapa da caixa, chapa do fundo e minifix." (com
+/// um só, "Falta escolher: minifix."). `""` se nada falta.
+fn texto_da_falta(falta: &[CampoDeCompletar]) -> String {
+    let nomes: Vec<&str> = falta.iter().map(|c| c.nome()).collect();
+    match nomes.split_last() {
+        None => String::new(),
+        Some((ultimo, [])) => format!("Falta escolher: {ultimo}."),
+        Some((ultimo, resto)) => format!("Falta escolher: {} e {ultimo}.", resto.join(", ")),
+    }
 }
 
 /// Painel de um móvel livre (só chapas soltas, sem caixa): sem medidas, só a linha AMBIENTE.
@@ -997,6 +1013,7 @@ fn montar_livre(sessao: &Sessao, movel: Id<Movel>) -> Option<Painel> {
         secoes: vec![secoes],
         acoes: c.acoes,
         motor_defasado: false,
+        falta: String::new(),
         avisos_ferragens_texto: avisos_3d.cabecalho_movel,
         avisos_ferragens: avisos_3d.avisos_do_movel,
     })
@@ -2048,8 +2065,13 @@ use crate::arquivo_ui::Ctx;
 use crate::{BotaoMovelUi, Estado, Janela, LinhaMovelUi, MovelUi, SecaoMovelUi};
 use editor::Item;
 
+/// O título da caixa de pendências do motor (a inserção, a edição e a recusa).
+const TITULO_DAS_PENDENCIAS: &str = "O motor não conseguiu gerar tudo:";
+
+/// O título quando a caixa traz, depois de completar com o catálogo, os avisos e as pendências.
+const TITULO_DEPOIS_DE_COMPLETAR: &str = "Confira depois de completar:";
+
 /// O que a bandeja guarda do painel entre um quadro e outro.
-#[derive(Default)]
 pub struct EstadoDoPainel {
     painel: Option<Painel>,
     /// Para que cena, móvel e geração o painel foi montado.
@@ -2058,8 +2080,29 @@ pub struct EstadoDoPainel {
     geracao: u64,
     erro: String,
     pendencias: Vec<String>,
+    /// O título da caixa de pendências (nunca vazio: começa no de hoje).
+    titulo_das_pendencias: &'static str,
     /// O móvel que o painel mostrou por último.
     ultimo_movel: Option<Id<Movel>>,
+    /// A versão do projeto em que o aviso de "Completar com o catálogo" foi mostrado (`None` quando
+    /// não há aviso). Se o projeto muda, o aviso some: a pessoa já resolveu ou desfez. Não é a
+    /// versão da cena: trocar o modo de vista a sobe e não é mudança no projeto.
+    versao_do_aviso: Option<u64>,
+}
+
+impl Default for EstadoDoPainel {
+    fn default() -> Self {
+        EstadoDoPainel {
+            painel: None,
+            chave: None,
+            geracao: 0,
+            erro: String::new(),
+            pendencias: Vec::new(),
+            titulo_das_pendencias: TITULO_DAS_PENDENCIAS,
+            ultimo_movel: None,
+            versao_do_aviso: None,
+        }
+    }
 }
 
 impl EstadoDoPainel {
@@ -2083,6 +2126,8 @@ impl EstadoDoPainel {
             self.geracao += 1;
             self.erro.clear();
             self.pendencias.clear();
+            self.titulo_das_pendencias = TITULO_DAS_PENDENCIAS;
+            self.versao_do_aviso = None;
         }
     }
 
@@ -2092,8 +2137,49 @@ impl EstadoDoPainel {
         self.registrar(Ok(pendencias));
     }
 
+    /// Mostra no painel do `movel` o que o "Completar com o catálogo" deixou: os avisos (peça que
+    /// ainda tem material a definir) e as pendências do motor, numa lista só. Sem avisos, é o mesmo
+    /// que `mostrar_pendencias`; com avisos, o título diz para conferir e `versao` (a do projeto
+    /// depois de completar) diz até quando o aviso vale.
+    pub fn mostrar_depois_de_completar(
+        &mut self,
+        movel: Id<Movel>,
+        avisos: Vec<String>,
+        pendencias: Vec<String>,
+        versao: u64,
+    ) {
+        if avisos.is_empty() {
+            self.mostrar_pendencias(movel, pendencias);
+            return;
+        }
+        self.selecionar(Some(movel));
+        let mut lista = avisos;
+        lista.extend(pendencias);
+        self.registrar(Ok(lista));
+        self.titulo_das_pendencias = TITULO_DEPOIS_DE_COMPLETAR;
+        self.versao_do_aviso = Some(versao);
+    }
+
+    /// Se o aviso de "Completar" foi mostrado em outra versão do projeto (o projeto mudou: a pessoa
+    /// resolveu pelo painel da peça, ou desfez), a caixa esvazia e volta ao título de hoje. Sem
+    /// aviso guardado, não muda nada.
+    fn esquecer_aviso_velho(&mut self, versao: u64) {
+        let Some(mostrada) = self.versao_do_aviso else {
+            return;
+        };
+        if mostrada == versao {
+            return;
+        }
+        self.pendencias.clear();
+        self.titulo_das_pendencias = TITULO_DAS_PENDENCIAS;
+        self.versao_do_aviso = None;
+        self.geracao += 1;
+    }
+
     fn registrar(&mut self, resultado: Result<Vec<String>, String>) {
         self.geracao += 1;
+        self.titulo_das_pendencias = TITULO_DAS_PENDENCIAS;
+        self.versao_do_aviso = None;
         match resultado {
             Ok(p) => {
                 self.erro.clear();
@@ -2159,6 +2245,8 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
         ui.set_avisos_ferragens(ModelRc::default());
         return;
     };
+    e.painel_movel
+        .esquecer_aviso_velho(e.projeto.sessao.versao_do_projeto());
     let chave = (
         e.projeto.sessao.versao_da_cena(),
         movel,
@@ -2226,6 +2314,7 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
     ui.set_secoes(ModelRc::new(VecModel::from(secoes)));
     ui.set_cabecalho(painel.cabecalho.as_str().into());
     ui.set_motor_defasado(painel.motor_defasado);
+    ui.set_falta_texto(painel.falta.as_str().into());
     let orfaos = e.projeto.sessao.ajustes_orfaos_do_movel(movel);
     ui.set_orfaos_texto(texto_dos_orfaos(orfaos.len()).into());
     ui.set_orfaos(ModelRc::new(VecModel::from(
@@ -2242,6 +2331,7 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
             .map(|p| SharedString::from(p.as_str()))
             .collect::<Vec<_>>(),
     )));
+    ui.set_pendencias_titulo(e.painel_movel.titulo_das_pendencias.into());
     ui.set_avisos_ferragens_texto(painel.avisos_ferragens_texto.as_str().into());
     ui.set_avisos_ferragens(ModelRc::new(VecModel::from(
         painel
@@ -2350,6 +2440,23 @@ pub fn ligar(ctx: &Ctx) {
             rodar(&ctx, |e, movel| recalcular(&mut e.projeto.sessao, movel));
         });
     }
+    {
+        let ctx = ctx.clone();
+        // "Completar com o catálogo": abre a janela para o móvel que o painel mostra.
+        ui.on_completar(move || {
+            ctx.com_estado_e_janela(|app, e| {
+                let Some(movel) = e.painel_movel.painel.as_ref().map(|p| p.movel) else {
+                    return;
+                };
+                if e.completar
+                    .abrir(&e.projeto.sessao, e.catalogo.catalogo(), movel)
+                {
+                    crate::completar_ui::espelhar(app, &e.completar);
+                }
+                crate::redesenhar(app, e);
+            });
+        });
+    }
 }
 
 #[cfg(test)]
@@ -2394,7 +2501,7 @@ pub(crate) mod testes {
         }
     }
 
-    fn item(codigo: &str, regra: RegraFuracao) -> ItemFerragem {
+    pub(crate) fn item(codigo: &str, regra: RegraFuracao) -> ItemFerragem {
         ItemFerragem {
             forma: Default::default(),
             nome: codigo.into(),
@@ -4102,6 +4209,81 @@ pub(crate) mod testes {
     }
 
     #[test]
+    fn depois_de_completar_o_titulo_muda_so_com_avisos_e_volta_ao_de_hoje() {
+        let m: Id<Movel> = Id::novo();
+        let mut p = EstadoDoPainel::default();
+        assert_eq!(p.titulo_das_pendencias, "O motor não conseguiu gerar tudo:");
+
+        // Com avisos: a lista é os avisos e depois as pendências, e o título manda conferir.
+        p.mostrar_depois_de_completar(
+            m,
+            vec!["aviso".to_string()],
+            vec!["pendência".to_string()],
+            1,
+        );
+        assert_eq!(p.titulo_das_pendencias, "Confira depois de completar:");
+        assert_eq!(
+            p.pendencias,
+            vec!["aviso".to_string(), "pendência".to_string()]
+        );
+
+        // Sem avisos: é o mostrar_pendencias de sempre, com o título de hoje.
+        p.mostrar_depois_de_completar(m, Vec::new(), vec!["pendência 2".to_string()], 1);
+        assert_eq!(p.titulo_das_pendencias, "O motor não conseguiu gerar tudo:");
+        assert_eq!(p.pendencias, vec!["pendência 2".to_string()]);
+
+        // Depois de um título "Confira", o mostrar_pendencias volta ao de hoje.
+        p.mostrar_depois_de_completar(m, vec!["aviso 3".to_string()], Vec::new(), 1);
+        p.mostrar_pendencias(m, vec!["pendência 4".to_string()]);
+        assert_eq!(p.titulo_das_pendencias, "O motor não conseguiu gerar tudo:");
+        assert_eq!(p.pendencias, vec!["pendência 4".to_string()]);
+    }
+
+    #[test]
+    fn aviso_de_completar_some_quando_o_projeto_muda() {
+        let m: Id<Movel> = Id::novo();
+        let mut p = EstadoDoPainel::default();
+        p.mostrar_depois_de_completar(
+            m,
+            vec!["aviso".to_string()],
+            vec!["pendência".to_string()],
+            7,
+        );
+
+        // Mesma versão do projeto: o aviso fica, e a geração não muda.
+        let g = p.geracao;
+        p.esquecer_aviso_velho(7);
+        assert_eq!(p.titulo_das_pendencias, "Confira depois de completar:");
+        assert_eq!(
+            p.pendencias,
+            vec!["aviso".to_string(), "pendência".to_string()]
+        );
+        assert_eq!(p.geracao, g);
+
+        // Versão nova do projeto (resolveu pelo painel da peça, ou Ctrl+Z): o aviso some, o título volta ao
+        // de hoje e a geração sobe para a janela remontar o painel.
+        p.esquecer_aviso_velho(8);
+        assert!(p.pendencias.is_empty());
+        assert_eq!(p.titulo_das_pendencias, "O motor não conseguiu gerar tudo:");
+        assert_eq!(p.versao_do_aviso, None);
+        assert!(p.geracao > g);
+    }
+
+    #[test]
+    fn so_pendencias_do_motor_nao_somem_com_a_versao_nova() {
+        let m: Id<Movel> = Id::novo();
+        let mut p = EstadoDoPainel::default();
+        p.mostrar_depois_de_completar(m, Vec::new(), vec!["pendência".to_string()], 7);
+        assert_eq!(p.versao_do_aviso, None);
+
+        let g = p.geracao;
+        p.esquecer_aviso_velho(8);
+        assert_eq!(p.pendencias, vec!["pendência".to_string()]);
+        assert_eq!(p.titulo_das_pendencias, "O motor não conseguiu gerar tudo:");
+        assert_eq!(p.geracao, g);
+    }
+
+    #[test]
     fn movel_livre_ou_inexistente_nao_tem_painel() {
         let (s, _, c) = com_balcao();
         assert!(montar(&s, &c, Id::novo()).is_none());
@@ -5104,5 +5286,82 @@ pub(crate) mod testes {
         assert_eq!(linha.titulo, "Ambiente");
         // Só há um ambiente no projeto da sessão nova: nada habilita.
         assert!(linha.botoes.iter().all(|b| !b.habilitado));
+    }
+
+    #[test]
+    fn o_painel_diz_em_frase_o_que_falta_no_movel() {
+        // O móvel do Windows completo: nada falta, e a frase fica vazia.
+        let (s, m, c) = com_balcao();
+        assert_eq!(montar(&s, &c, m).unwrap().falta, "");
+
+        // Sem minifix: falta só ele, com a frase no singular.
+        let mut s = Sessao::nova();
+        let m = s
+            .inserir_movel_de_partida(
+                &PedidoDeInsercao {
+                    minifix: None,
+                    ..pedido()
+                },
+                &c,
+            )
+            .unwrap();
+        assert_eq!(montar(&s, &c, m).unwrap().falta, "Falta escolher: minifix.");
+
+        // Sem minifix nem cavilha: os dois, ligados por "e".
+        let mut s = Sessao::nova();
+        let m = s
+            .inserir_movel_de_partida(
+                &PedidoDeInsercao {
+                    minifix: None,
+                    cavilha: None,
+                    ..pedido()
+                },
+                &c,
+            )
+            .unwrap();
+        assert_eq!(
+            montar(&s, &c, m).unwrap().falta,
+            "Falta escolher: minifix e cavilha."
+        );
+
+        // O móvel do iPad (chapas provisórias e sem ferragem): vários, com vírgulas e o "e".
+        let mut s = Sessao::nova();
+        let c_ipad = CatalogoDaEmpresa {
+            materiais: vec![
+                chapa(modelo::CODIGO_A_DEFINIR, "A definir 18 mm", 18),
+                chapa(modelo::CODIGO_A_DEFINIR_FUNDO, "A definir 6 mm", 6),
+            ],
+            ..CatalogoDaEmpresa::default()
+        };
+        let m = s
+            .inserir_movel_de_partida(
+                &PedidoDeInsercao {
+                    partida: PontoDePartida::Balcao,
+                    material_caixa: modelo::CODIGO_A_DEFINIR.into(),
+                    material_fundo: modelo::CODIGO_A_DEFINIR_FUNDO.into(),
+                    material_frente: modelo::CODIGO_A_DEFINIR.into(),
+                    fita_caixa: None,
+                    fita_frente: None,
+                    minifix: None,
+                    cavilha: None,
+                    parafuso: None,
+                    suporte_prateleira: None,
+                    dobradica: None,
+                    puxador: None,
+                    pistao: None,
+                    trilho: None,
+                    roldanas: None,
+                    ligacao: None,
+                    ferragem_de_canto: None,
+                    corredica: None,
+                    ..pedido()
+                },
+                &c_ipad,
+            )
+            .unwrap();
+        assert_eq!(
+            montar(&s, &c_ipad, m).unwrap().falta,
+            "Falta escolher: chapa da caixa, chapa do fundo, chapa da frente, minifix, cavilha e suporte de prateleira."
+        );
     }
 }

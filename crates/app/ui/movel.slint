@@ -35,9 +35,15 @@ export global MovelUi {
     in property <[string]> dimensoes: ["", "", ""];
     in property <[SecaoMovelUi]> secoes;
     in property <[string]> pendencias;
+    // O título da caixa de pendências: "O motor não conseguiu gerar tudo:", ou, depois de completar
+    // com o catálogo com avisos, "Confira depois de completar:".
+    in property <string> pendencias-titulo: "O motor não conseguiu gerar tudo:";
     in property <string> erro;
     in property <string> cabecalho: "PROPRIEDADES DO MÓVEL";
     in property <bool> motor-defasado: false;
+    // O que falta no móvel (chapa provisória, ferragem): "" quando nada falta. Com texto, aparece a
+    // caixa com o botão "Completar com o catálogo".
+    in property <string> falta-texto;
     // Ajustes manuais cujo alvo o motor não gera mais: a linha "N ajustes órfãos" e as frases.
     in property <string> orfaos-texto;
     in property <[string]> orfaos;
@@ -50,6 +56,7 @@ export global MovelUi {
     callback valor-campo(int, string);
     callback recalcular();
     callback apagar-orfaos();
+    callback completar();
 }
 
 export component BotaoPequeno inherits Rectangle {
@@ -221,6 +228,28 @@ export component PainelDoMovel inherits Rectangle {
                     wrap: word-wrap;
                 }
             }
+            if MovelUi.falta-texto != "": Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Paleta.ambar-borda;
+                background: Paleta.ambar-fundo;
+                height: falta-box.preferred-height + 14px;
+                falta-box := VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    Text {
+                        text: MovelUi.falta-texto;
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        color: Paleta.ambar-texto;
+                        wrap: word-wrap;
+                    }
+                    BotaoPequeno {
+                        texto: "Completar com o catálogo";
+                        clicado => { MovelUi.completar(); }
+                    }
+                }
+            }
             if MovelUi.motor-defasado: Rectangle {
                 border-radius: 6px;
                 border-width: 1px;
@@ -283,7 +312,7 @@ export component PainelDoMovel inherits Rectangle {
                     padding: 8px;
                     spacing: 3px;
                     Text {
-                        text: "O motor não conseguiu gerar tudo:";
+                        text: MovelUi.pendencias-titulo;
                         font-family: Paleta.sans;
                         font-size: 12px;
                         font-weight: 600;

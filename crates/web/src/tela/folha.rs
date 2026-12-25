@@ -2003,6 +2003,8 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
         }
         // A marcação de ponto é da vista da parede (`parede.rs`); a folha da planta não faz nada com ela.
         AcaoDoPainel::MarcarTipo(_) => {}
+        // A grade do "Móvel novo" é da vista da parede (`parede`); a planta não a mostra.
+        AcaoDoPainel::TipoDeMovel(_) => {}
     }
 }
 

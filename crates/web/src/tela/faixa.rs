@@ -11,6 +11,14 @@ use super::{Ctx, Fechamento};
 /// A faixa "Projetos abertos". Só aparece com ao menos um projeto aberto. Rola na horizontal se não
 /// couber. A aba da frente leva `aria-current="page"`.
 pub(super) fn barra_de_abas(ctx: Ctx) -> impl IntoView {
+    // Trocou a aba da frente, ou a faixa mudou de largura (o "•" de uma alteração não salva alarga a aba): a
+    // faixa rola (só ela, nunca a página) até a aba atual ficar inteira à vista. O desenho da faixa é refeito
+    // depois da troca, então a rolagem vai num turno de evento à frente.
+    Effect::new(move |_| {
+        let _ = ctx.frente.get();
+        let _ = ctx.faixa.get();
+        leptos::prelude::set_timeout(rolar_ate_a_frente, std::time::Duration::ZERO);
+    });
     move || {
         let abas_abertas = ctx.faixa.get();
         if abas_abertas.is_empty() {
@@ -36,6 +44,36 @@ pub(super) fn barra_de_abas(ctx: Ctx) -> impl IntoView {
     }
 }
 
+/// Rola a faixa na horizontal o mínimo para a aba atual (`.projeto-aberto.atual`) ficar inteira dentro dela.
+/// Sem aba atual (a lista) ou sem faixa na tela, não faz nada.
+#[cfg(target_arch = "wasm32")]
+fn rolar_ate_a_frente() {
+    let Some(documento) = web_sys::window().and_then(|janela| janela.document()) else {
+        return;
+    };
+    let Some(faixa) = documento.query_selector(".projetos-abertos").ok().flatten() else {
+        return;
+    };
+    let Some(aba) = faixa.query_selector(".projeto-aberto.atual").ok().flatten() else {
+        return;
+    };
+    let caixa_da_faixa = faixa.get_bounding_client_rect();
+    let caixa_da_aba = aba.get_bounding_client_rect();
+    let falta = if caixa_da_aba.left() < caixa_da_faixa.left() {
+        caixa_da_aba.left() - caixa_da_faixa.left()
+    } else if caixa_da_aba.right() > caixa_da_faixa.right() {
+        caixa_da_aba.right() - caixa_da_faixa.right()
+    } else {
+        0.0
+    };
+    if falta != 0.0 {
+        faixa.set_scroll_left(faixa.scroll_left() + falta.round() as i32);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn rolar_ate_a_frente() {}
+
 /// Um projeto na faixa: o nome (com "•" se há alteração não salva) e o "×".
 fn item_da_faixa(ctx: Ctx, aba: Faixa, frente: Option<u64>) -> impl IntoView {
     let id = aba.id;
@@ -57,8 +95,9 @@ fn item_da_faixa(ctx: Ctx, aba: Faixa, frente: Option<u64>) -> impl IntoView {
                 aria-current=atual.then_some("page")
                 on:click=move |_| abas::trocar_para(ctx, id)
             >
-                {nome}
-                {pendente.then_some(" •")}
+                // O nome encolhe e corta com reticências; o "•" fica inteiro, mesmo com o nome cortado.
+                <span class="projeto-aberto-nome-texto">{nome}</span>
+                {pendente.then(|| view! { <span class="projeto-aberto-pendente">{" •"}</span> })}
             </button>
             <button
                 type="button"

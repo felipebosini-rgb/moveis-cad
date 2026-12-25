@@ -131,8 +131,8 @@ function ligarErros(pagina, erros) {
   });
 }
 
-async function novoContexto(navegador) {
-  const contexto = await navegador.newContext(OPCOES_IPAD);
+async function novoContexto(navegador, largura = 1180) {
+  const contexto = await navegador.newContext({ ...OPCOES_IPAD, viewport: { width: largura, height: 820 } });
   await contexto.addInitScript(GANCHO);
   return contexto;
 }
@@ -360,8 +360,8 @@ const navegador = await chromium.launch({ headless: true, args: ARGS_WEBGPU });
 const errosGerais = [];
 
 // Um bloco por contexto: cada um começa com o OPFS vazio.
-async function bloco(nome, corpo) {
-  const contexto = await novoContexto(navegador);
+async function bloco(nome, corpo, { largura = 1180 } = {}) {
+  const contexto = await novoContexto(navegador, largura);
   const erros = [];
   try {
     await corpo(contexto, erros);
@@ -951,6 +951,301 @@ await bloco('recuperação com aviso e toque', async (contexto, erros) => {
   await pagina.waitForFunction(() => !document.querySelector('button.projeto-aberto-fechar[aria-label="Fechar quarto"]'), null, { timeout: 5_000 });
   confere((await pagina.locator('.confirmar-fechar').count()) === 0 && !(await pagina.innerText('body')).includes('não foi fechado'), 'com a gravação parada, fechar a recuperação fecha na hora (sem espera, sem erro)');
 }, {});
+
+// Medidas da faixa na tela (em px da janela): a caixa da faixa e a do "×" da aba atual, se o toque no centro
+// do "×" acha o próprio botão, as linhas em que os itens da faixa estão, e a rolagem da página.
+async function medidasDaBarra(pagina) {
+  return pagina.evaluate(() => {
+    const caixa = (el) => {
+      if (!el) return null;
+      const b = el.getBoundingClientRect();
+      return { esq: b.left, dir: b.right, topo: b.top, base: b.bottom, altura: b.height };
+    };
+    const faixa = document.querySelector('nav.projetos-abertos');
+    const fechar = document.querySelector('.projeto-aberto.atual button.projeto-aberto-fechar');
+    let tocoNoFechar = false;
+    if (fechar) {
+      const b = fechar.getBoundingClientRect();
+      const alvo = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+      tocoNoFechar = !!alvo && fechar.contains(alvo);
+    }
+    // Numa linha = todos os itens se cruzam na vertical (itens de alturas diferentes não têm o mesmo topo).
+    const caixas = faixa ? [...faixa.children].map((el) => el.getBoundingClientRect()) : [];
+    const numaLinha = caixas.length > 0 && Math.max(...caixas.map((b) => b.top)) < Math.min(...caixas.map((b) => b.bottom));
+    return {
+      tela: document.documentElement.clientWidth,
+      faixa: caixa(faixa),
+      fechar: caixa(fechar),
+      atual: caixa(document.querySelector('.projeto-aberto.atual')),
+      cabecalho: caixa(document.querySelector('header.barra')),
+      tocoNoFechar,
+      itensNumaLinha: faixa ? numaLinha : null,
+      rolagemHorizontal: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      rolagemDaJanela: window.scrollX,
+    };
+  });
+}
+
+const arred = (n) => (n == null ? '-' : Math.round(n * 10) / 10);
+
+// O "×" da aba atual inteiro dentro da faixa e da tela, com o toque nele achando o botão, e a página sem
+// rolagem na horizontal.
+function confereBarra(m, rotulo) {
+  const fechar = m.fechar;
+  const faixa = m.faixa;
+  const dentroDaFaixa = !!fechar && !!faixa && fechar.esq >= faixa.esq - 0.5 && fechar.dir <= faixa.dir + 0.5;
+  const dentroDaTela = !!fechar && fechar.esq >= -0.5 && fechar.dir <= m.tela + 0.5;
+  const medidas = `"×" de ${arred(fechar?.esq)} a ${arred(fechar?.dir)}, faixa de ${arred(faixa?.esq)} a ${arred(faixa?.dir)}, tela ${m.tela}`;
+  confere(dentroDaFaixa, `${rotulo}: o "×" da aba atual inteiro dentro da faixa (${medidas})`);
+  confere(dentroDaTela, `${rotulo}: o "×" da aba atual inteiro dentro da tela (${medidas})`);
+  confere(m.tocoNoFechar, `${rotulo}: o toque no centro do "×" acha o próprio botão`);
+  confere(m.rolagemHorizontal <= 0 && m.rolagemDaJanela === 0, `${rotulo}: a página não rola na horizontal (rolagem ${m.rolagemHorizontal}, janela ${m.rolagemDaJanela})`);
+}
+
+// Pelo clique do DOM (não pelo toque do Playwright): o Playwright rola a faixa até o alvo antes de tocar, o que
+// esconderia a falta de rolagem da própria faixa. Trocar de aba é o que o teste quer medir.
+async function trocarPorClique(pagina, base) {
+  await botaoDaAba(pagina, base, await temPendente(pagina, base)).evaluate((b) => b.click());
+  await resumoDaTela(pagina);
+  await pagina.waitForTimeout(400); // a rolagem da faixa (se houver) acontece depois do desenho
+}
+
+// O "×" da aba `base` pelo toque de verdade (o Playwright toca no centro, como o dedo).
+async function tocarFechar(pagina, base) {
+  try {
+    await pagina.getByRole('button', { name: `Fechar ${base}`, exact: true }).tap({ timeout: 5_000 });
+    return true;
+  } catch (erro) {
+    console.log(`  toque em "Fechar ${base}" não entrou: ${erro.message.split('\n')[0]}`);
+    return false;
+  }
+}
+
+const NOME_LONGO = 'cozinha-com-ilha-e-despensa-de-granito-importado';
+
+// 14. Barra no celular (defeito visto no aparelho): com 375, 393 e 430 px, o "×" da aba atual aparece inteiro
+//     (a faixa tem linha própria, abaixo de "Abrir…"). Um projeto; um nome longo (com reticências); três projetos
+//     com a troca para o último e a volta ao primeiro. Sem projeto aberto, a barra não ganha linha vazia.
+for (const largura of [375, 393, 430]) {
+  await bloco(`barra no celular ${largura}`, async (contexto, erros) => {
+    const pagina = await paginaNova(contexto, erros);
+    await pagina.setInputFiles('input[type=file]', [
+      arquivo('sala.axarq', EXEMPLO_BYTES),
+      arquivo('quarto.axarq', EXEMPLO_BYTES),
+      arquivo(`${NOME_LONGO}.axarq`, EXEMPLO_BYTES),
+    ]);
+    await esperarListaCom(pagina, ['sala', 'quarto', NOME_LONGO]);
+
+    const lista = await medidasDaBarra(pagina);
+    console.log(`  medida ${largura}: barra na lista, altura ${arred(lista.cabecalho?.altura)} px, sem faixa: ${lista.faixa === null}`);
+    confere(lista.faixa === null, `${largura} px, sem projeto aberto: a faixa não aparece`);
+    // Hoje a barra na lista tem 76 px a 375 (o rótulo "Abrir projetos (.axarq)" quebra dentro do botão) e 68 a 430.
+    // A faixa fora da tela não pode fazer a barra crescer além disso.
+    confere(lista.cabecalho.altura <= 76.5, `${largura} px, sem projeto aberto: a barra não cresce com a faixa fora (${arred(lista.cabecalho.altura)} px, até 76)`);
+    confere(lista.rolagemHorizontal <= 0, `${largura} px, na lista: a página não rola na horizontal`);
+
+    // Um projeto, nome curto.
+    await abrirDaLista(pagina, 'sala');
+    await resumoDaTela(pagina);
+    const um = await medidasDaBarra(pagina);
+    console.log(`  medida ${largura}: um projeto, barra ${arred(um.cabecalho.altura)} px, "×" de ${arred(um.fechar?.esq)} a ${arred(um.fechar?.dir)}`);
+    confereBarra(um, `${largura} px, um projeto`);
+    confere(um.itensNumaLinha === true, `${largura} px, um projeto: os itens da faixa estão numa linha`);
+    await pagina.locator('header.barra').screenshot({ path: join(CAPTURAS, `barra-${largura}-um.png`) });
+    await capturar(pagina, `barra-${largura}-um-pagina.png`);
+
+    // Fechar sala (pelo toque) e deixar só o projeto de nome longo.
+    await tocarFechar(pagina, 'sala');
+    await pagina.waitForFunction(() => !document.querySelector('button.projeto-aberto-fechar[aria-label="Fechar sala"]'), null, { timeout: 20_000 });
+    await abrirDaLista(pagina, NOME_LONGO);
+    await resumoDaTela(pagina);
+    const longo = await medidasDaBarra(pagina);
+    const nomeLongo = await pagina.locator('.projeto-aberto.atual .projeto-aberto-nome').evaluate((el) => ({
+      largura: el.getBoundingClientRect().width,
+      tamanho: parseFloat(getComputedStyle(el).fontSize),
+      // As reticências são do texto do nome (o "•" fica fora dele, num <span> que não encolhe).
+      reticencias: getComputedStyle(el.querySelector('.projeto-aberto-nome-texto')).textOverflow === 'ellipsis',
+      cortado: el.querySelector('.projeto-aberto-nome-texto').scrollWidth > el.querySelector('.projeto-aberto-nome-texto').clientWidth,
+    }));
+    console.log(`  medida ${largura}: nome longo, "×" de ${arred(longo.fechar?.esq)} a ${arred(longo.fechar?.dir)}, nome ${arred(nomeLongo.largura)} px`);
+    confereBarra(longo, `${largura} px, nome longo`);
+    confere(nomeLongo.largura <= 9 * nomeLongo.tamanho + 0.5, `${largura} px, nome longo: o nome tem no máximo 9em (${arred(nomeLongo.largura)} px)`);
+    confere(nomeLongo.reticencias && nomeLongo.cortado, `${largura} px, nome longo: corta com reticências`);
+    await pagina.locator('header.barra').screenshot({ path: join(CAPTURAS, `barra-${largura}-nome-longo.png`) });
+
+    // Três projetos: a troca para o último e a volta ao primeiro (a faixa rola para mostrar a aba atual).
+    await abrirDaLista(pagina, 'sala');
+    await abrirDaLista(pagina, 'quarto');
+    await resumoDaTela(pagina);
+    confere((await abasDaFaixa(pagina)).length === 3, `${largura} px: três projetos abertos`);
+    await trocarPorClique(pagina, NOME_LONGO);
+    const primeiro = await medidasDaBarra(pagina);
+    console.log(`  medida ${largura}: três, volta ao primeiro, faixa rolada ${arred(await pagina.locator('nav.projetos-abertos').evaluate((el) => el.scrollLeft))} px`);
+    confereBarra(primeiro, `${largura} px, três projetos, aba do nome longo na frente`);
+    await pagina.locator('header.barra').screenshot({ path: join(CAPTURAS, `barra-${largura}-tres.png`) });
+    await trocarPorClique(pagina, 'quarto');
+    const ultimo = await medidasDaBarra(pagina);
+    confereBarra(ultimo, `${largura} px, três projetos, troca para o último (quarto)`);
+    await trocarPorClique(pagina, 'sala');
+    confereBarra(await medidasDaBarra(pagina), `${largura} px, três projetos, aba sala na frente`);
+    await trocarPorClique(pagina, NOME_LONGO);
+    const volta = await medidasDaBarra(pagina);
+    confereBarra(volta, `${largura} px, três projetos, volta ao primeiro`);
+
+    // O toque no "×" da aba atual fecha a aba (ela não estava pendente).
+    const tocou = await tocarFechar(pagina, NOME_LONGO);
+    await pagina.waitForFunction(() => !document.querySelector('button.projeto-aberto-fechar[aria-label^="Fechar cozinha"]'), null, { timeout: 20_000 }).catch(() => {});
+    confere(tocou && (await abasDaFaixa(pagina)).length === 2, `${largura} px: o toque no "×" da aba atual fecha a aba (restam ${(await abasDaFaixa(pagina)).length})`);
+    confereBarra(await medidasDaBarra(pagina), `${largura} px, depois de fechar a aba do nome longo`);
+  }, { largura });
+}
+
+// 15. Barra em 1180 px: a mesma faixa, numa linha só (os itens na mesma linha, e a altura da barra registrada).
+await bloco('barra em 1180', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setInputFiles('input[type=file]', [
+    arquivo('sala.axarq', EXEMPLO_BYTES),
+    arquivo('quarto.axarq', EXEMPLO_BYTES),
+    arquivo(`${NOME_LONGO}.axarq`, EXEMPLO_BYTES),
+  ]);
+  await esperarListaCom(pagina, ['sala', 'quarto', NOME_LONGO]);
+  await abrirDaLista(pagina, 'sala');
+  await abrirDaLista(pagina, 'quarto');
+  await abrirDaLista(pagina, NOME_LONGO);
+  await resumoDaTela(pagina);
+  const m = await medidasDaBarra(pagina);
+  console.log(`  medida 1180: três projetos, barra ${arred(m.cabecalho.altura)} px, itens numa linha: ${m.itensNumaLinha}`);
+  confere(m.itensNumaLinha === true, `1180 px, três projetos: os itens da faixa numa linha só`);
+  confere(m.cabecalho.altura <= 72.5, `1180 px, três projetos: a barra numa linha (${arred(m.cabecalho.altura)} px, até 72)`);
+  confereBarra(m, '1180 px, três projetos');
+  await pagina.locator('header.barra').screenshot({ path: join(CAPTURAS, 'barra-1180-tres.png') });
+}, { largura: 1180 });
+
+// 16. Renomear sem salvar com a aba curta na frente, por último (375 px): o nome novo alarga a aba e põe o "•";
+//     a faixa tem de rolar de novo para o "×" continuar inteiro à vista (não só quando a aba da frente muda).
+await bloco('barra: renomear sem salvar com a aba da frente (375)', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setInputFiles('input[type=file]', [
+    arquivo('sala.axarq', EXEMPLO_BYTES),
+    arquivo('quarto.axarq', EXEMPLO_BYTES),
+    arquivo(`${NOME_LONGO}.axarq`, EXEMPLO_BYTES),
+  ]);
+  await esperarListaCom(pagina, ['sala', 'quarto', NOME_LONGO]);
+  await abrirDaLista(pagina, NOME_LONGO);
+  await abrirDaLista(pagina, 'sala');
+  await abrirDaLista(pagina, 'quarto');
+  await resumoDaTela(pagina);
+  await pagina.waitForTimeout(400); // a rolagem da faixa (se houver) acontece depois do desenho
+  const antes = await medidasDaBarra(pagina);
+  confereBarra(antes, '375 px, três projetos, "quarto" (curto) na frente, antes de renomear');
+
+  await renomearSemEsperar(pagina, 'Quarto de hóspedes da casa de praia');
+  await pagina.waitForFunction(
+    () => document.querySelector('.projeto-aberto.atual .projeto-aberto-nome')?.getAttribute('aria-label')?.includes('alterações não salvas'),
+    null,
+    { timeout: 20_000 },
+  );
+  await pagina.waitForTimeout(400);
+  const depois = await medidasDaBarra(pagina);
+  const alargou = depois.atual.dir - depois.atual.esq > antes.atual.dir - antes.atual.esq + 5;
+  console.log(`  medida 375: renomeada sem salvar, aba ${arred(antes.atual.dir - antes.atual.esq)} -> ${arred(depois.atual.dir - depois.atual.esq)} px, "×" de ${arred(depois.fechar?.esq)} a ${arred(depois.fechar?.dir)}, faixa de ${arred(depois.faixa?.esq)} a ${arred(depois.faixa?.dir)}`);
+  confere(alargou, '375 px: renomear sem salvar alarga a aba da frente (o cenário do defeito)');
+  confere((await abasDaFaixa(pagina)).some((aba) => aba.atual && aba.pendente), '375 px: a aba da frente mostra o "•" (alteração não salva)');
+  confereBarra(depois, '375 px, renomeada sem salvar, "×" da aba atual');
+  await pagina.locator('header.barra').screenshot({ path: join(CAPTURAS, 'barra-375-renomeada-pendente.png') });
+}, { largura: 375 });
+
+// 17. Nome longo com alteração pendente: o "•" inteiro dentro do botão da aba (não some nas reticências), a 375 e
+//     a 1180 px. O texto do botão ("nome •") e o rótulo de acessibilidade ("nome, alterações não salvas") são os de
+//     sempre. Também confere a regra da faixa no @media (375 px) escrita com :has(), para o Safari antigo cair na barra de antes.
+// O nome da faixa é o salvo: renomear sem salvar só acrescenta o "•".
+for (const largura of [375, 1180]) {
+  await bloco(`nome longo pendente ${largura}`, async (contexto, erros) => {
+    const pagina = await paginaNova(contexto, erros);
+    await pagina.setInputFiles('input[type=file]', [arquivo(`${NOME_LONGO}.axarq`, EXEMPLO_BYTES), arquivo('sala.axarq', EXEMPLO_BYTES)]);
+    await esperarListaCom(pagina, [NOME_LONGO, 'sala']);
+    await abrirDaLista(pagina, NOME_LONGO);
+    await resumoDaTela(pagina);
+    await renomearSemEsperar(pagina, `${NOME_LONGO}-revisado`);
+    await pagina.waitForFunction(
+      () => document.querySelector('.projeto-aberto.atual .projeto-aberto-nome')?.getAttribute('aria-label')?.includes('alterações não salvas'),
+      null,
+      { timeout: 20_000 },
+    );
+    await pagina.waitForTimeout(400);
+
+    const botao = pagina.locator('.projeto-aberto.atual .projeto-aberto-nome');
+    const bolinha = await botao.evaluate((el) => {
+      const caminhar = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let no = caminhar.nextNode();
+      while (no && !no.textContent.includes('•')) no = caminhar.nextNode();
+      if (!no) return null;
+      const r = document.createRange();
+      r.selectNodeContents(no);
+      const q = r.getBoundingClientRect();
+      const b = el.getBoundingClientRect();
+      const nomeCortado = el.querySelector('span') ?? el;
+      return {
+        esq: q.left,
+        dir: q.right,
+        topo: q.top,
+        base: q.bottom,
+        largura: q.width,
+        botaoEsq: b.left,
+        botaoDir: b.right,
+        botaoTopo: b.top,
+        botaoBase: b.bottom,
+        texto: el.textContent,
+        rotulo: el.getAttribute('aria-label'),
+        reticencias: getComputedStyle(nomeCortado).textOverflow === 'ellipsis',
+      };
+    });
+    console.log(`  medida ${largura}: "•" de ${arred(bolinha?.esq)} a ${arred(bolinha?.dir)}, botão de ${arred(bolinha?.botaoEsq)} a ${arred(bolinha?.botaoDir)}`);
+    confere(bolinha !== null && bolinha.largura > 0, `${largura} px, nome longo pendente: o "•" está no botão da aba`);
+    confere(
+      bolinha !== null &&
+        bolinha.esq >= bolinha.botaoEsq - 0.5 &&
+        bolinha.dir <= bolinha.botaoDir + 0.5 &&
+        bolinha.topo >= bolinha.botaoTopo - 0.5 &&
+        bolinha.base <= bolinha.botaoBase + 0.5,
+      `${largura} px, nome longo pendente: o retângulo do "•" inteiro dentro do botão`,
+    );
+    confere(bolinha?.texto === `${NOME_LONGO} •`, `${largura} px, nome longo pendente: o texto do botão é "nome •" (${JSON.stringify(bolinha?.texto)})`);
+    confere(bolinha?.rotulo === `${NOME_LONGO}, alterações não salvas`, `${largura} px, nome longo pendente: o rótulo de acessibilidade não mudou`);
+    confere(bolinha?.reticencias === true, `${largura} px, nome longo pendente: o nome corta com reticências`);
+    await pagina.locator('header.barra').screenshot({ path: join(CAPTURAS, `barra-${largura}-longo-pendente.png`) });
+
+    const medidas = await medidasDaBarra(pagina);
+    console.log(`  medida ${largura}: barra ${arred(medidas.cabecalho.altura)} px`);
+    confereBarra(medidas, `${largura} px, nome longo pendente`);
+    if (largura === 1180) {
+      confere(medidas.cabecalho.altura <= 72.5, `1180 px, nome longo pendente: a barra segue com 72 px (${arred(medidas.cabecalho.altura)} px)`);
+    }
+    if (largura === 375) {
+      const seletores = await pagina.evaluate(() => {
+        const saida = [];
+        for (const folha of document.styleSheets) {
+          let regras;
+          try {
+            regras = folha.cssRules;
+          } catch {
+            continue;
+          }
+          for (const regra of regras) {
+            if (regra instanceof CSSMediaRule && /600px/.test(regra.media.mediaText)) {
+              for (const filha of regra.cssRules) saida.push(filha.selectorText);
+            }
+          }
+        }
+        return saida;
+      });
+      confere(
+        seletores.includes('.barra:has(> .projetos-abertos) .projetos-abertos'),
+        `375 px: a regra da faixa no @media é ".barra:has(> .projetos-abertos) .projetos-abertos" (sem :has(), o Safari antigo ignora a regra toda e a barra fica como antes)`,
+      );
+    }
+  }, { largura });
+}
 
 await navegador.close();
 servidor.close();

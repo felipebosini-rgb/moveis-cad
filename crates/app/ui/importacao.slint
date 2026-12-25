@@ -89,6 +89,10 @@ export global ImportacaoUi {
     in property <string> saude-aviso-exame;
     in property <bool> saude-pode-confirmar: true;
     in property <int> saude-decisoes-pendentes: 0;
+    // Por que "Importar" está desligado; vazio quando ele vale.
+    in property <string> saude-motivo-do-bloqueio;
+    // As perguntas que travam "Importar": sempre à vista, fora da lista rolável do laudo.
+    in property <[AchadoSaudeUi]> saude-perguntas;
     in property <[AchadoSaudeUi]> saude-achados;
     in property <[AchadoSaudeUi]> saude-detalhes;
 
@@ -414,7 +418,7 @@ export component TelaImportacao inherits Dialogo {
     largura: 1180px;
     altura: 780px;
     property <bool> avisos-abertos: false;
-    property <bool> saude-aberta: ImportacaoUi.saude-decisoes-pendentes > 0 || ImportacaoUi.saude-nivel == "isolado";
+    property <bool> saude-aberta: ImportacaoUi.saude-nivel == "isolado" && ImportacaoUi.saude-perguntas.length == 0;
     property <bool> mostrar-detalhes-saude: false;
     // Os avisos começam recolhidos, só com a contagem.
 
@@ -517,8 +521,19 @@ export component TelaImportacao inherits Dialogo {
                             clicked => { root.saude-aberta = !root.saude-aberta; }
                         }
                     }
+                    // Uma ou duas perguntas cabem inteiras; só um monte delas rola, e numa área própria.
+                    if ImportacaoUi.saude-perguntas.length > 0: Flickable {
+                        height: min(lista-perguntas.preferred-height, 240px);
+                        content-height: lista-perguntas.preferred-height;
+                        lista-perguntas := VerticalLayout {
+                            spacing: 6px;
+                            for item in ImportacaoUi.saude-perguntas: CartaoAchadoSaude {
+                                item: item;
+                            }
+                        }
+                    }
                     if root.saude-aberta && (ImportacaoUi.saude-achados.length > 0 || ImportacaoUi.saude-detalhes.length > 0 || ImportacaoUi.saude-aviso-exame != ""): Flickable {
-                        height: min(lista-saude.preferred-height, 180px);
+                        height: min(lista-saude.preferred-height, ImportacaoUi.saude-perguntas.length > 0 ? 120px : 180px);
                         content-height: lista-saude.preferred-height;
                         lista-saude := VerticalLayout {
                             spacing: 6px;
@@ -830,7 +845,9 @@ export component TelaImportacao inherits Dialogo {
                         border-color: Paleta.borda;
                         // Mais alto quando o aviso da peça aparece, e em "Chapas livres" (a linha de
                         // marcar o material).
-                        height: 244px
+                        // Sem peça selecionada só há a dica: com perguntas ou o laudo à vista, a altura fica
+                        // para eles, e "Importar" não sai da tela num monitor de 768 px.
+                        height: (!ImportacaoUi.tem-detalhe && (ImportacaoUi.saude-perguntas.length > 0 || root.saude-aberta) ? 64px : 244px)
                             + ((!ImportacaoUi.det-travada && ImportacaoUi.det-aviso != "") ? 52px : 0px)
                             + ((!ImportacaoUi.det-travada && ImportacaoUi.entrar-como == 1) ? 42px : 0px);
                         if !ImportacaoUi.tem-detalhe: Text {
@@ -983,7 +1000,8 @@ export component TelaImportacao inherits Dialogo {
                     clicado => { ImportacaoUi.escolher-como(1); }
                 }
                 Text {
-                    text: ImportacaoUi.erro;
+                    // Sem recusa a mostrar, diz por que "Importar" está desligado.
+                    text: ImportacaoUi.erro != "" ? ImportacaoUi.erro : ImportacaoUi.saude-motivo-do-bloqueio;
                     font-family: Paleta.sans;
                     font-size: 13px;
                     color: #8a2d1c;

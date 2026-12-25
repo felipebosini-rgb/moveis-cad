@@ -33,13 +33,14 @@ let resumo = projeto.transacao("importar IFC", |tx| {
 - `RelatorioConversao { unidade, mm_por_unidade, deslocamento_mm, zero_vertical_mm, altitude_do_site_mm, origem_do_deslocamento, tempo, contagens }`.
   `contagens` é um `BTreeMap` por tipo IFC com `Contagem { lidos, nativos, para_referencia, ignorados }`. O deslocamento
   (x, y) e o zero vertical (z) estão em "Regra de deslocamento".
-- `AvisoIfc { codigo, global_id, nome, texto }`: o código `IR001`...`IR021` (tabela abaixo), o objeto e o texto em português.
+- `AvisoIfc { codigo, global_id, nome, texto }`: o código `IR001`...`IR029` (tabela abaixo), o objeto e o texto em português.
 - `PendenteDeReferencia { id_express, global_id, tipo_ifc, nome, motivo }`: o que não virou objeto nativo, e por quê.
 - `ResumoAplicacao { niveis, ambientes, comodos, paredes, aberturas, pisos, forros, referencias, recursos, reatribuidos, avisos }`.
   `aplicar(tx, registrar)` devolve `ErroAplicacao<E>`: `Modelo(modelo::Erro)` ou `Registro(E)`, o erro do registrador.
 - `OpcoesConversao` tem o tempo máximo (`tempo_maximo`, o da leitura), a trava de leituras simultâneas (a mesma vaga da leitura),
   a profundidade de placements (64), os pontos de polilinha (`modelo::MAX_PONTOS_CONTORNO`, 5000), as aberturas por parede (256) e
-  `aceitar_pontas_em_angulo` (padrão `true`, ver "Critérios de nativo"). `geometria` (`Opcoes`) são os limites da malha das
+  `aceitar_pontas_em_angulo` (padrão `true`, ver "Critérios de nativo"). `revit` (`OpcoesDoRevit`) são as regras que só valem para o
+  IFC tirado de um `.rvt`, todas desligadas por padrão (ver "Opções do Revit"). `geometria` (`Opcoes`) são os limites da malha das
   referências (padrão: os da leitura); `gerar_geometria` não vale aqui, porque a malha é gerada só para os pendentes.
 
 ## Garantias
@@ -194,6 +195,64 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `IR026` | Pé-direito do ambiente no arquivo difere do pé-direito do projeto na reimportação: mantido o do projeto (o pé-direito é campo do projeto; ver "Reimportação") |
 | `IR027` | Laje de cobertura (`.ROOF.` ou agregada a `IfcRoof`) ou de patamar (`.LANDING.`, ou agregada a escada): não é laje estrutural e vai como malha de referência, para a geometria não sumir (a leitura nativa de cobertura ainda não existe). Se o projeto já tem a cobertura (ou a escada) cujo Id é o GlobalId do `IfcRoof` (ou do `IfcStair`), a malha não entra de novo (ida e volta do Axiordos), na aplicação e na prévia; o aviso sai na aplicação |
 | `IR028` | Reimportação: o elemento que o arquivo agora traz como malha de referência é nativo no projeto (mesmo UUID de parede, abertura, pilar, viga, laje, cobertura, escada, cômodo, piso ou forro). Fica o nativo; a malha não entra, para não haver duas cópias, e a geometria do arquivo para esse objeto é descartada (o aviso diz qual objeto é, e que o do projeto pode estar desatualizado: para trazer a versão do arquivo, apagar o objeto e reimportar). A prévia conta como **conflito**, não como mudança |
+| `IR029` | Só com `OpcoesDoRevit::eixo_pela_espessura`: o arquivo não diz qual lado da parede é a espessura. O lado maior entra como comprimento; com os lados iguais (0,1 mm), o X do placement. Só para parede que fica nativa |
+
+## Opções do Revit
+
+`OpcoesConversao::revit` (`OpcoesDoRevit`) guarda as regras que só valem para o IFC que o `leitor_rvt` tira de um `.rvt`. Todas vêm
+**desligadas**, e desligadas a conversão é a de sempre. Quem abre o `.rvt` usa `OpcoesDoRevit::ligadas()`; regra nova entra como mais
+um campo dela.
+
+**Prova de que o IFC comum não muda** (`tests/conversao_congelada.rs`): a conversão inteira do corpus público, do projeto de exemplo
+exportado e de um arquivo sintético é comparada com os retratos de `tests/dados/retrato/`, gravados pelo mesmo teste no commit
+`6ddec77`, antes de a opção existir. Os Ids sorteados do projeto de exemplo são trocados por rótulos.
+
+### `eixo_pela_espessura`
+
+Sem ela, o comprimento da parede é sempre o X do placement. A `rvt` grava parte das paredes com a espessura no X, e uma parede de
+2,37 m por 16 cm vira 16 cm de comprimento por 2,37 m de espessura, com os vãos recusados por não atravessarem a parede.
+
+- **De onde vem o eixo**, na ordem: `IfcMaterialLayerSetUsage.LayerSetDirection` da parede (`AXIS1`: a espessura é o X do placement;
+  `AXIS2`: o Y); o do tipo da parede; o lado menor da caixa do contorno, com `IR029`; com os lados iguais, o Y, com `IR029`. `AXIS3` é
+  direção de laje: vale como arquivo que não diz.
+- **O uso vence o lado maior.** Existe parede mais curta que grossa, e nela o Revit confirma o uso (abaixo).
+- **Sentido:** do início para o fim é sempre o X positivo do placement (comprimento no X) ou o Y positivo (comprimento no Y). A parede
+  no Y é lida num placement girado +90° em torno do Z local, que é giro e não espelho: lado de referência, faces, vãos, sentido da
+  porta, tetos, pontas em ângulo e conferência do `Axis` seguem as regras de sempre, sem caso especial. O retângulo no mundo é o mesmo.
+- **O sentido não é o do Revit.** Ele coincide com o da linha de localização da parede em cerca de metade dos casos, também na parede
+  de comprimento no X, que não mudou.
+
+**Quanto confiar no uso.** A `rvt` 0.31.0 só associa o conjunto de camadas à parede quando a soma das camadas bate com a medida do corpo
+naquele eixo (`material_layer_set_usage`, em `ifc/mod.rs`). O escritor tem `.AXIS2.` como valor de quem não tem uso
+(`ifc/step_writer.rs`), mas quem não tem uso também não tem o conjunto, então esse padrão não chega ao arquivo. Medido em 25/12/2026:
+
+- Nos 11 pares, o eixo do uso é o da linha `Axis` do IFC do Revit nas 3.275 paredes comparadas (1.643 `AXIS1` e 1.632 `AXIS2`).
+  Nenhuma discorda.
+- Nesses pares, o uso contradiz o lado maior em 6 registros, que são 2 paredes repetidas nas versões do mesmo prédio (100 mm de
+  comprimento por 200 de espessura; 50 por 100). `Length` e `Width` do IFC do Revit confirmam o uso nas duas. No Snowdon são mais 4,
+  sem IFC do Revit para conferir.
+- Parede em extrusão sem o uso só aparece nas amostras da Autodesk: 97 no Snowdon e 5 nas outras. São as de um material só e as de
+  camadas que não formam o corpo.
+
+**Resultado**, com a altura dos pavimentos já corrigida (PR 1):
+
+| Projeto | Nativas, antes | Nativas, agora | Espessura maior que o comprimento, antes | Agora | Vãos nativos, antes | Agora |
+|---|---:|---:|---:|---:|---:|---:|
+| Habitação de concreto As-Built | 158 | 191 | 70 | 1 | 7 | 36 |
+| Escritório de madeira As-Built | 88 | 114 | 41 | 0 | 33 | 70 |
+| Casa de amostra 2023 | 15 | 20 | 6 | 0 | 6 | 12 |
+| Snowdon, arquitetura | 91 | 95 | 39 | 1 | 23 | 32 |
+
+Nenhuma parede deixou de ser nativa. As que entraram tinham os vãos recusados (58), passavam do teto de 10 m de espessura (6) ou são de
+pontas em ângulo com as faces no Y (4). As duas mais grossas que longas são as do uso que contradiz o lado maior.
+
+Certas em 5 mm contra o IFC do Revit (eixo, espessura, comprimento, faces e altura): habitação, de 81 em 158 para 179 em 191; escritório,
+de 47 em 88 para 114 em 114. As 12 que faltam na habitação têm só a ponta diferente (de 30 a 270 mm, o canto que a `rvt` calcula de
+outro jeito).
+
+**Se alguém ligar num IFC comum:** nos três arquivos de arquitetura do corpus grande nada muda (todos trazem `AXIS2`). No IFC do
+Axiordos, que não traz o uso, os objetos saem iguais e cada parede ganha um `IR029`. Só mudaria de eixo a parede mais curta que grossa
+sem o uso.
 
 ## Regra de Ids
 
@@ -422,7 +481,10 @@ Motivos das paredes em referência por arquivo:
 1. **Origem georreferenciada (Esplanades_AR):** resolvida pelo deslocamento antes do limite (B2). As paredes entram como nativas.
 2. **Malhas:** resolvida no PR 3 (ver "Referências (PR 3)").
 3. **Id do vão sem folha:** resolvida no PR 3 (o exportador dá ao vazio o GlobalId da abertura).
-4. **Sentido de abertura:** falta confirmar a convenção de lado do IFC para porta e janela (`IfcDoor.OperationType`/lado).
+4. **Sentido de abertura:** falta confirmar a convenção de lado do IFC para porta e janela (`IfcDoor.OperationType`/lado). O IFC conta
+   a dobradiça olhando para o Y positivo da porta, e o `modelo`, olhando do lado de referência da parede: quando a porta abre para
+   esse lado, os dois olhares são opostos, e hoje `SINGLE_SWING_LEFT` vira `Esquerda` nos dois casos. Vale para todo IFC que traz a
+   operação, inclusive o tirado do Revit.
 5. **Material de piso e forro:** a conversão não cria `Material` (fica `None`).
 6. **Perfis não retangulares:** trapézio e paralelogramo de pontas em ângulo são nativos pela opção `aceitar_pontas_em_angulo`. Os
    demais (L, perfis compostos, mapeados) continuam em referência.
@@ -439,12 +501,12 @@ Motivos das paredes em referência por arquivo:
 11. **Vãos do Esplanades:** 182 paredes com vão que não virou nativo (IR018). A causa principal é `VariosItensNoCorpo` nos vãos.
     Ler vãos com mais de um item no corpo é do PR 3 ou de uma etapa própria.
 12. **Menores da revisão não atendidos nesta correção:** M3 (a `Leitura` não guarda as `Opcoes`; o escaneio usa `Opcoes::default`),
-    M4 (parede com o X do placement na espessura troca comprimento e espessura: mesmo volume, eixo trocado; hoje não há teste
-    definitivo), M8, M9, M10 (revestimento sem representação `Body`) e M11 (teste de 30° só gira o pavimento). Os detalhes estão na
+    M4 (parede com o X do placement na espessura troca comprimento e espessura: mesmo volume, eixo trocado; resolvido só para o
+    arquivo do Revit, ver "Opções do Revit"), M8, M9, M10 (revestimento sem representação `Body`) e M11 (teste de 30° só gira o pavimento). Os detalhes estão na
     revisão (`/mnt/project-files/leitor-ifc/revisao-pr2.md`).
 13. **Aplicar não roda protegido:** `aplicar` não passa por `executar_protegido`, então não tem tempo máximo nem vaga própria.
 14. **Pendências de conversão (I8 da revisão):** sentido de abertura (IR006), material de piso e forro `None`,
-    `IfcMaterialLayerSetUsage` não confere eixo (só `Axis`), e Ids determinísticos por registro (ver "Regra de Ids").
+    `IfcMaterialLayerSetUsage` não confere eixo no IFC comum (só `Axis`), e Ids determinísticos por registro (ver "Regra de Ids").
 15. **Zero vertical sem `IfcBuilding` nem `IfcSite` (D6):** o zero é a cota do pavimento declarado menos o `Elevation` dele. O
     briefing da segunda revisão falava em "zero = 0"; a regra escolhida mantém o teste `zero_vertical_e_o_pavimento_do_edificio`
     (pavimento a 3000 com `Elevation` 0 dá zero 3000) e corrige o subsolo (`Elevation` -3000 dá zero 0). Confirmar com um arquivo
@@ -499,7 +561,8 @@ Motivos das paredes em referência por arquivo:
   IR017 só. Os três arquivos do corpus ficam entre 6,6 mil e 32 mil propriedades, longe do limite. Medido com o arquivo hostil de 2000 objetos x 2000 propriedades: pico de 1,9 MB (teste
   `propriedades_memoria.rs`, limite de 50 MB). A versão anterior copiava o conjunto para cada objeto.
 - **Sentido de abertura não lido** (desvio do briefing, que pedia o sentido): nunca chutar. Aviso `IR006`.
-- **Material de piso e forro `None`, e `MaterialLayerSetUsage` não usado** para confirmar eixo de parede: só `Axis` (`IR005`).
+- **Material de piso e forro `None`, e `MaterialLayerSetUsage` não usado** para confirmar eixo de parede no IFC comum: só `Axis`
+  (`IR005`). Com as opções do Revit, é ele que diz o eixo.
   Desvio do briefing, registrado.
 - **Escaneio com `Opcoes::default()`**: a conversão usa os limites padrão do escaneio do texto (M3 da revisão).
 - **Pé-direito**: `Axiordos.PeDireito` tem prioridade sobre a distância entre níveis (no exemplo, a distância daria 2800 em vez de

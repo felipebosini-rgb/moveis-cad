@@ -2,6 +2,7 @@
 //! projeto de exemplo (o mesmo do exportador) e gravação de `.ifczip` nos testes.
 #![allow(dead_code)]
 
+pub mod eixo;
 pub mod oraculo;
 
 /// O projeto de exemplo e os perfis do exportador (`crates/ifc/tests/comum`).

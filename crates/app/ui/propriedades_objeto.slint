@@ -32,6 +32,7 @@ export global PropriedadesObjetoUi {
     callback fechar();
     callback aplicar-parede();
     callback aplicar-abertura();
+    callback confirmar-abertura();
 }
 
 export component PainelPropriedadesObjeto inherits Dialogo {
@@ -155,10 +156,20 @@ export component PainelPropriedadesObjeto inherits Dialogo {
                     current-index <=> PropriedadesObjetoUi.sentido;
                 }
             }
-            Botao {
-                texto: "Aplicar";
-                ativo: true;
-                clicado => { PropriedadesObjetoUi.aplicar-abertura(); }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                Botao {
+                    texto: "Aplicar";
+                    ativo: true;
+                    clicado => { PropriedadesObjetoUi.aplicar-abertura(); }
+                }
+                if PropriedadesObjetoUi.altura-abertura-a-definir || PropriedadesObjetoUi.peitoril-a-definir: Botao {
+                    texto: (PropriedadesObjetoUi.altura-abertura-a-definir && PropriedadesObjetoUi.peitoril-a-definir)
+                        ? "Confirmar valores"
+                        : "Confirmar valor";
+                    clicado => { PropriedadesObjetoUi.confirmar-abertura(); }
+                }
             }
         }
     }

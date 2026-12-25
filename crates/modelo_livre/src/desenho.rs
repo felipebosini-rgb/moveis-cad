@@ -58,7 +58,7 @@ use sketchcraft::model::{Edge, Id, Model, pairs};
 
 use crate::alvos::{AlvoRef, AlvosLivres};
 use crate::celulas;
-use crate::grupos::{Bloqueio, bloqueio_do_grupo};
+use crate::grupos::{Bloqueio, FiltroDeGrupo, bloqueio_do_grupo};
 use crate::paralelo;
 use crate::seguro::{ErroLivre, ModeloLivre};
 
@@ -281,24 +281,26 @@ pub(crate) struct ContornoDaCopia {
     pub curva: bool,
 }
 
-/// O grupo onde se refaz a cópia de uma forma: o grupo de origem `origem` se algum ponto toca a origem; senão, o grupo do
-/// primeiro ponto que toca outra coisa; senão `None` (solto).
+/// O grupo onde se refaz a cópia de uma forma: o grupo de origem `origem` se algum ponto toca a origem (e o filtro a
+/// deixa); senão, o grupo do primeiro ponto que toca outra coisa. `Some(None)` é a geometria solta; `None`, que nada
+/// que o filtro deixa foi tocado. Entidade que o filtro não permite é ignorada, e a procura segue entre as outras do
+/// mesmo ponto: não se olha o vencedor para depois recusá-lo.
 pub(crate) fn contexto_dos_pontos(
     modelo: &Model,
     alvos: &AlvosLivres,
     origem: Contexto,
     pontos: &[DVec3],
-) -> Contexto {
+    filtro: FiltroDeGrupo,
+) -> Option<Contexto> {
     if pontos
         .iter()
-        .any(|p| grupo_tocado(modelo, alvos, *p, Some(origem)).is_some())
+        .any(|p| grupo_tocado(modelo, alvos, *p, Some(origem), filtro).is_some())
     {
-        return origem;
+        return Some(origem);
     }
     pontos
         .iter()
-        .find_map(|p| grupo_tocado(modelo, alvos, *p, None))
-        .flatten()
+        .find_map(|p| grupo_tocado(modelo, alvos, *p, None, filtro))
 }
 
 /// Refaz, no grupo `contexto`, contornos e linhas que uma cópia leva para outra posição. Confere as medidas e o grupo,
@@ -640,18 +642,19 @@ pub fn contexto_do_desenho_com(
 /// do plano, dentro do contorno e fora dos furos). Dentro de cada tipo, vale o menor id. `None`: não toca nada de
 /// nenhum grupo. Uma varredura só, e só quando não há alvo (quem tem alvo não chega aqui).
 fn grupo_que_o_ponto_toca(modelo: &Model, alvos: &AlvosLivres, p: DVec3) -> Option<Option<u32>> {
-    grupo_tocado(modelo, alvos, p, None)
+    grupo_tocado(modelo, alvos, p, None, FiltroDeGrupo::Tudo)
 }
 
 /// `grupo_que_o_ponto_toca` com filtro: com `so` (um grupo), só a ponta, a aresta e a face desse grupo contam. Com `None`,
-/// é a regra de sempre.
+/// é a regra de sempre. `filtro` tira o que ele não permite; `Tudo` não tira nada.
 fn grupo_tocado(
     modelo: &Model,
     alvos: &AlvosLivres,
     p: DVec3,
     so: Option<Contexto>,
+    filtro: FiltroDeGrupo,
 ) -> Option<Option<u32>> {
-    let serve = |g: Contexto| so.is_none_or(|s| s == g);
+    let serve = |g: Contexto| so.is_none_or(|s| s == g) && filtro.permite(&alvos.grupos, g);
     let ponta = alvos
         .vertices
         .iter()

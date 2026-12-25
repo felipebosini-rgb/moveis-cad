@@ -294,6 +294,19 @@ impl Chapa {
             })
             .collect()
     }
+    /// Se algum [`Usinagem::Recorte`] fica fora de [`partes_poligonais`](Self::partes_poligonais):
+    /// nem retângulo alinhado aos eixos, nem chanfro. A vista de marcenaria não tapa linha atrás de
+    /// peça com recorte assim (a aresta fica visível) e avisa.
+    pub fn tem_recorte_ignorado(&self) -> bool {
+        let (comprimento, largura) = (self.comprimento.um(), self.largura.um());
+        self.usinagens.iter().any(|u| match u {
+            Usinagem::Recorte { contorno, .. } => {
+                retangulo_alinhado(contorno).is_none()
+                    && chanfro_de(contorno, comprimento, largura).is_none()
+            }
+            _ => false,
+        })
+    }
 }
 
 /// Um chanfro da chapa: a aresta `a`-`b` que fica dentro da chapa, e o lado do semiplano que
@@ -639,6 +652,36 @@ mod testes {
             .map(|i| p[i].0 * p[(i + 1) % n].1 - p[(i + 1) % n].0 * p[i].1)
             .sum();
         dobro / 2.0
+    }
+
+    #[test]
+    fn recorte_ignorado_so_quando_nao_e_retangulo_nem_chanfro() {
+        // Sem recorte, e com retângulo ou chanfro de canto: nada é ignorado.
+        assert!(!chapa(500.0, 400.0, vec![]).tem_recorte_ignorado());
+        let retangulo = recorte(&[
+            (100.0, 100.0),
+            (200.0, 100.0),
+            (200.0, 200.0),
+            (100.0, 200.0),
+        ]);
+        assert!(!chapa(500.0, 400.0, vec![retangulo]).tem_recorte_ignorado());
+        let chanfro = recorte(&[(0.0, 0.0), (100.0, 0.0), (0.0, 100.0)]);
+        assert!(!chapa(500.0, 400.0, vec![chanfro]).tem_recorte_ignorado());
+        // Losango no meio da chapa: nem retângulo nem chanfro, então é ignorado por
+        // `partes_poligonais` e a flag sai.
+        let losango = recorte(&[
+            (200.0, 100.0),
+            (300.0, 200.0),
+            (200.0, 300.0),
+            (100.0, 200.0),
+        ]);
+        let c = chapa(500.0, 400.0, vec![losango]);
+        assert!(c.tem_recorte_ignorado());
+        assert_eq!(
+            partes_mm(&c).len(),
+            1,
+            "a chapa segue inteira, como sem recorte"
+        );
     }
 
     #[test]

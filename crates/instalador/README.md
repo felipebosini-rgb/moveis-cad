@@ -53,6 +53,10 @@ ordem importa: primeiro o pacote, depois o instalador.
 
    O binário sai em `target\release\axiordos-arq.exe`.
 
+   Compile de dentro do repositório e sem a variável `RUSTFLAGS`. No alvo `x86_64-pc-windows-msvc`, o
+   `.cargo/config.toml` da raiz embute o runtime do Visual C++ no `.exe`. Sem ele, o programa e o
+   instalador pedem a `VCRUNTIME140.dll`, que não vem com o Windows, e não abrem num computador limpo.
+
 2. Preparar uma pasta só com os arquivos do programa. O empacotador leva **tudo** que estiver
    dentro da pasta, então não aponte para `target\release` inteiro (ali há arquivos de build que
    não fazem parte do programa). Crie uma pasta vazia e copie para ela o `axiordos-arq.exe` e os

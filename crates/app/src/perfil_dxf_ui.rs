@@ -11,7 +11,7 @@ use slint::SharedString;
 
 use crate::exportacao_ui::{
     CAMADAS, canto_do_indice, eixo_do_indice, momento_do_indice, unidade_do_indice,
-    versao_dxf_do_indice,
+    usinagem_da_edicao, versao_dxf_do_indice,
 };
 use crate::{EdicaoPerfil, NotasDoDxf};
 
@@ -24,7 +24,7 @@ const SOMA_ESPELHO: &str = " A figura sai espelhada: só serve à máquina que m
 /// perfil salvo: rasgo, furo de borda, faces, alívio de canto e a virada do verso não estão na
 /// tela, e vêm dele. As notas de cada modelo de camada e o aviso das camadas vêm no fim.
 pub fn notas_do_dxf(base: &Perfil, e: &EdicaoPerfil) -> NotasDoDxf {
-    let u = &base.usinagem;
+    let u = &usinagem_da_edicao(&base.usinagem, e);
     let so_chapa = !e.dxf && e.chapas;
     let origem = OrigemPeca {
         canto: canto_do_indice(e.canto),
@@ -388,7 +388,7 @@ mod testes {
     use fabricacao::verificacao::Nivel;
     use modelo::{
         Ambiente, Borda, Chapa, Face, Fitas, Material, Medida, Movel, Origem, OrigemUsinagem,
-        Papel, Projeto, TipoMaterial, Transformacao, Usinagem, Veio,
+        Papel, Ponto2, Projeto, TipoMaterial, Transformacao, Usinagem, Veio,
     };
 
     use super::notas_do_dxf;
@@ -1330,6 +1330,166 @@ mod testes {
         assert_eq!(t.retorno_da_edicao(&e).problema, "");
         let pasta = exportar_pela_tela(&mut t, |e| e.cam_recorte = "CONTORNO".into(), &p, &raiz);
         assert!(pasta.join("dxf/A-01-01.dxf").is_file());
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn rasgo_faces_borda_e_virada_chegam_ao_dxf() {
+        let rasgo = Usinagem::Rasgo {
+            face: Face::Principal,
+            de: Ponto2::novo(mm(100), mm(200)),
+            ate: Ponto2::novo(mm(500), mm(200)),
+            largura: mm(6),
+            profundidade: mm(8),
+            origem: OrigemUsinagem::Manual,
+        };
+
+        // Rasgo de serra: uma linha no meio do rasgo, com a largura só no nome da camada.
+        let raiz = pasta_temp("rasgo-serra");
+        let p = projeto_de_pecas(vec![rasgo.clone()], &[]);
+        let mut t = tela_com(|_| {});
+        let pasta = exportar_pela_tela(&mut t, |e| e.rasgo_com = 1, &p, &raiz);
+        let principal = ler(&pasta, "dxf/A-01-01.dxf");
+        let linha_do_meio = trecho(&[
+            (0, "LINE"),
+            (8, "RASGO_L6_P8"),
+            (10, "100.0"),
+            (20, "200.0"),
+            (30, "0.0"),
+            (11, "500.0"),
+            (21, "200.0"),
+            (31, "0.0"),
+        ]);
+        assert!(
+            principal.contains(&linha_do_meio),
+            "falta a linha:\n{linha_do_meio}\no arquivo:\n{principal}"
+        );
+        let _ = std::fs::remove_dir_all(&raiz);
+
+        // Rasgo de fresa (o padrão): retângulo de 6 mm, de y 197 a 203, sem linha com a camada.
+        let raiz = pasta_temp("rasgo-fresa");
+        let mut t = tela_com(|_| {});
+        let pasta = exportar_pela_tela(&mut t, |e| e.rasgo_com = 0, &p, &raiz);
+        let principal = ler(&pasta, "dxf/A-01-01.dxf");
+        let retangulo = trecho(&[
+            (0, "VERTEX"),
+            (8, "RASGO_L6_P8"),
+            (10, "100.0"),
+            (20, "203.0"),
+            (30, "0.0"),
+            (0, "VERTEX"),
+            (8, "RASGO_L6_P8"),
+            (10, "500.0"),
+            (20, "203.0"),
+            (30, "0.0"),
+            (0, "VERTEX"),
+            (8, "RASGO_L6_P8"),
+            (10, "500.0"),
+            (20, "197.0"),
+            (30, "0.0"),
+            (0, "VERTEX"),
+            (8, "RASGO_L6_P8"),
+            (10, "100.0"),
+            (20, "197.0"),
+            (30, "0.0"),
+        ]);
+        assert!(
+            principal.contains(&retangulo),
+            "falta o retângulo:\n{retangulo}\no arquivo:\n{principal}"
+        );
+        assert!(
+            !principal.contains(&trecho(&[(0, "LINE"), (8, "RASGO_L6_P8")])),
+            "o rasgo de fresa não pode ter linha com a camada"
+        );
+        let _ = std::fs::remove_dir_all(&raiz);
+
+        // Furo de borda na face C1: sai na camada de furo de borda, com a face marcada.
+        let raiz = pasta_temp("furo-borda");
+        let p = projeto_de_pecas(vec![furo(Face::C1, 250, 9, 8, 12)], &[]);
+        let mut t = tela_com(|_| {});
+        let pasta = exportar_pela_tela(
+            &mut t,
+            |e| {
+                e.furo_de_borda = true;
+                e.face_c1 = true;
+            },
+            &p,
+            &raiz,
+        );
+        let principal = ler(&pasta, "dxf/A-01-01.dxf");
+        let linha_do_furo = trecho(&[
+            (0, "LINE"),
+            (8, "FURO_BORDA_D8_P12"),
+            (10, "250.0"),
+            (20, "0.0"),
+            (30, "9.0"),
+            (11, "250.0"),
+            (21, "12.0"),
+            (31, "9.0"),
+        ]);
+        assert!(
+            principal.contains(&linha_do_furo),
+            "falta o furo de borda:\n{linha_do_furo}\no arquivo:\n{principal}"
+        );
+        let _ = std::fs::remove_dir_all(&raiz);
+
+        // O mesmo furo, com só o furo de borda ligado: a face C1 não está marcada, então o furo
+        // vira operação de bancada (FB006) e não sai no DXF.
+        let raiz = pasta_temp("furo-borda-sem-face");
+        let mut t = tela_com(|_| {});
+        conferir(&mut t, |e| e.furo_de_borda = true, &p);
+        assert!(
+            t.linhas().iter().any(|l| l.codigo == "FB006"),
+            "falta o FB006 do furo fora das faces"
+        );
+        let pasta = sair(&mut t, &p, &raiz);
+        let principal = ler(&pasta, "dxf/A-01-01.dxf");
+        assert!(
+            !principal.contains("FURO_BORDA"),
+            "não devia sair furo de borda"
+        );
+        let _ = std::fs::remove_dir_all(&raiz);
+
+        // Virada em torno do comprimento: o furo do verso (200, 150) espelha a largura, 400 - 150 = 250.
+        let raiz = pasta_temp("virada");
+        let p = projeto_de_pecas(vec![furo(Face::Verso, 200, 150, 5, 10)], &[]);
+        let mut t = tela_com(|_| {});
+        let pasta = exportar_pela_tela(&mut t, |e| e.virar = 1, &p, &raiz);
+        let verso = ler(&pasta, "dxf/A-01-01_verso.dxf");
+        let furo_do_verso = trecho(&[
+            (0, "CIRCLE"),
+            (8, "FURO_D5_P10"),
+            (10, "200.0"),
+            (20, "250.0"),
+            (30, "0.0"),
+            (40, "2.5"),
+        ]);
+        assert!(
+            verso.contains(&furo_do_verso),
+            "falta o furo do verso virado:\n{furo_do_verso}\no arquivo:\n{verso}"
+        );
+        let _ = std::fs::remove_dir_all(&raiz);
+
+        // Sem a face do verso marcada, o furo do verso vira bancada: o arquivo do verso não sai.
+        let raiz = pasta_temp("virada-sem-verso");
+        let mut t = tela_com(|_| {});
+        conferir(
+            &mut t,
+            |e| {
+                e.virar = 1;
+                e.face_verso = false;
+            },
+            &p,
+        );
+        assert!(
+            t.linhas().iter().any(|l| l.codigo == "FB006"),
+            "falta o FB006 do furo do verso"
+        );
+        let pasta = sair(&mut t, &p, &raiz);
+        assert!(
+            !pasta.join("dxf/A-01-01_verso.dxf").exists(),
+            "não devia sair o arquivo do verso"
+        );
         let _ = std::fs::remove_dir_all(&raiz);
     }
 }

@@ -83,6 +83,19 @@ export struct EdicaoPerfil {
     cam-rebaixo: string,
     cam-recorte: string,
     cam-contorno: string,
+    // Ferramenta do rasgo: 0 fresa, 1 serra.
+    rasgo-com: int,
+    // Faces que a máquina usina: marcada = está na lista `faces_usinadas`.
+    face-principal: bool,
+    face-verso: bool,
+    face-c1: bool,
+    face-c2: bool,
+    face-l1: bool,
+    face-l2: bool,
+    // A máquina faz furo de borda.
+    furo-de-borda: bool,
+    // Em torno de que eixo o verso é virado: 0 largura, 1 comprimento.
+    virar: int,
 }
 
 // O texto ao lado de cada opção da lista: o que a escolha de agora faz.

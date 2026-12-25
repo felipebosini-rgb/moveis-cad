@@ -19,9 +19,10 @@ use catalogo::CatalogoDaEmpresa;
 use catalogo::empresa::{SISTEMA_MARCENARIA_APP, chave_do_sistema, e_marcenaria_app};
 use editor::{ErroEdicao, ResumoDosCodigos, Sessao};
 use fabricacao::perfil::{
-    ArquivoPor, CampoColuna, Canto, Codificacao, Coluna, ErroPerfil, FitaComo, LadoDaPeca,
-    MedidaEnviada, MomentoDaUsinagem, OrigemPeca, Perfil, PrimeiroLado, SeparadorColunas,
-    SeparadorDecimal, SituacaoDoTeste, TextosDaLista, UnidadeDxf, VersaoDxf,
+    ArquivoPor, CampoColuna, Canto, Codificacao, Coluna, ConfigUsinagem, ErroPerfil,
+    FerramentaRasgo, FitaComo, LadoDaPeca, MedidaEnviada, MomentoDaUsinagem, OrigemPeca, Perfil,
+    PrimeiroLado, SeparadorColunas, SeparadorDecimal, SituacaoDoTeste, TextosDaLista, UnidadeDxf,
+    VersaoDxf,
 };
 use fabricacao::perfis_da_empresa::{CatalogoDePerfis, ErroCatalogo};
 use fabricacao::sessao_de_exportacao::{
@@ -30,7 +31,7 @@ use fabricacao::sessao_de_exportacao::{
 use fabricacao::verificacao::{Nivel, Saidas};
 use fabricacao::{ArquivoDeMaquina, PerfilDoArquivo};
 use fabricacao::{PecaFabricacao, ferragens_do_projeto, pecas_do_projeto, primeiras_linhas};
-use modelo::{Medida, Projeto};
+use modelo::{Face, Medida, Projeto};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::arquivo_ui::Ctx;
@@ -332,6 +333,74 @@ pub(crate) fn momento_do_indice(i: i32) -> MomentoDaUsinagem {
     }
 }
 
+pub(crate) fn indice_do_rasgo(f: FerramentaRasgo) -> i32 {
+    match f {
+        FerramentaRasgo::Fresa => 0,
+        FerramentaRasgo::Serra => 1,
+    }
+}
+
+pub(crate) fn rasgo_do_indice(i: i32) -> FerramentaRasgo {
+    match i {
+        1 => FerramentaRasgo::Serra,
+        _ => FerramentaRasgo::Fresa,
+    }
+}
+
+/// A virada segue a ordem da tela (largura, depois comprimento), que não é a da origem do DXF.
+pub(crate) fn indice_da_virada(l: LadoDaPeca) -> i32 {
+    match l {
+        LadoDaPeca::Largura => 0,
+        LadoDaPeca::Comprimento => 1,
+    }
+}
+
+pub(crate) fn virada_do_indice(i: i32) -> LadoDaPeca {
+    match i {
+        1 => LadoDaPeca::Comprimento,
+        _ => LadoDaPeca::Largura,
+    }
+}
+
+/// As faces da edição, na ordem da base: as que continuam marcadas ficam onde estavam, e as novas
+/// vão no fim, na ordem de `Face::TODAS`. Assim, abrir e salvar sem mexer grava a lista igual.
+fn faces_da_edicao(base: &[Face], marcadas: &[Face]) -> Vec<Face> {
+    let mut faces: Vec<Face> = base
+        .iter()
+        .copied()
+        .filter(|f| marcadas.contains(f))
+        .collect();
+    faces.extend(
+        Face::TODAS
+            .into_iter()
+            .filter(|f| marcadas.contains(f) && !base.contains(f)),
+    );
+    faces
+}
+
+/// A usinagem da edição: a da `base` com só o rasgo, as faces, o furo de borda e a virada trocados.
+pub(crate) fn usinagem_da_edicao(base: &ConfigUsinagem, e: &EdicaoPerfil) -> ConfigUsinagem {
+    let marcas = [
+        (e.face_principal, Face::Principal),
+        (e.face_verso, Face::Verso),
+        (e.face_c1, Face::C1),
+        (e.face_c2, Face::C2),
+        (e.face_l1, Face::L1),
+        (e.face_l2, Face::L2),
+    ];
+    let marcadas: Vec<Face> = marcas
+        .into_iter()
+        .filter(|(marcada, _)| *marcada)
+        .map(|(_, face)| face)
+        .collect();
+    let mut u = base.clone();
+    u.rasgo = rasgo_do_indice(e.rasgo_com);
+    u.faces_usinadas = faces_da_edicao(&base.faces_usinadas, &marcadas);
+    u.aceita_furo_de_borda = e.furo_de_borda;
+    u.virar_em_torno_de = virada_do_indice(e.virar);
+    u
+}
+
 /// A chave com que a lista de "Sistema dos códigos" compara os sistemas: a de
 /// [`chave_do_sistema`], com os dois nomes do Marcenaria App reunidos no nome da constante (como a
 /// planilha faz ao ler).
@@ -439,6 +508,15 @@ pub fn edicao_do_perfil(p: &Perfil, sistemas: &[Option<String>]) -> EdicaoPerfil
         cam_rebaixo: u.camadas.rebaixo.as_str().into(),
         cam_recorte: u.camadas.recorte.as_str().into(),
         cam_contorno: u.camadas.contorno.as_str().into(),
+        rasgo_com: indice_do_rasgo(u.rasgo),
+        face_principal: u.faces_usinadas.contains(&Face::Principal),
+        face_verso: u.faces_usinadas.contains(&Face::Verso),
+        face_c1: u.faces_usinadas.contains(&Face::C1),
+        face_c2: u.faces_usinadas.contains(&Face::C2),
+        face_l1: u.faces_usinadas.contains(&Face::L1),
+        face_l2: u.faces_usinadas.contains(&Face::L2),
+        furo_de_borda: u.aceita_furo_de_borda,
+        virar: indice_da_virada(u.virar_em_torno_de),
     }
 }
 
@@ -453,6 +531,7 @@ pub fn montar_perfil(
 ) -> Result<Perfil, Vec<String>> {
     let mut erros = Vec::new();
     let mut p = base.clone();
+    p.usinagem = usinagem_da_edicao(&base.usinagem, e);
     p.identificacao.nome = e.nome.trim().to_owned();
     match usize::try_from(e.sistema)
         .ok()
@@ -2594,6 +2673,117 @@ mod testes {
         }
     }
 
+    /// O campo de marca de uma face na edição.
+    fn marca_da_face(e: &mut EdicaoPerfil, face: Face) -> &mut bool {
+        match face {
+            Face::Principal => &mut e.face_principal,
+            Face::Verso => &mut e.face_verso,
+            Face::C1 => &mut e.face_c1,
+            Face::C2 => &mut e.face_c2,
+            Face::L1 => &mut e.face_l1,
+            Face::L2 => &mut e.face_l2,
+        }
+    }
+
+    #[test]
+    fn cada_opcao_da_usinagem_muda_so_o_seu_campo() {
+        let base = fabricacao::perfis_de_fabrica().remove(1);
+        let sistemas = opcoes_de_sistema(&[], base.identificacao.sistema_codigo_externo.as_deref());
+        let edicao = edicao_do_perfil(&base, &sistemas);
+        let montado = |e: &EdicaoPerfil| montar_perfil(&base, e, &sistemas).expect("a edição vale");
+
+        let mut e = edicao.clone();
+        e.rasgo_com = 1;
+        let mut esperado = base.clone();
+        esperado.usinagem.rasgo = FerramentaRasgo::Serra;
+        assert_eq!(montado(&e), esperado, "rasgo_com = 1");
+
+        let mut e = edicao.clone();
+        e.virar = 1;
+        let mut esperado = base.clone();
+        esperado.usinagem.virar_em_torno_de = LadoDaPeca::Comprimento;
+        assert_eq!(montado(&e), esperado, "virar = 1");
+
+        let mut e = edicao.clone();
+        e.furo_de_borda = true;
+        let mut esperado = base.clone();
+        esperado.usinagem.aceita_furo_de_borda = true;
+        assert_eq!(montado(&e), esperado, "furo_de_borda ligado");
+
+        // Cada face trocada uma de cada vez: sai da lista se estava, e entra no fim se não estava.
+        for face in Face::TODAS {
+            let mut e = edicao.clone();
+            let estava = base.usinagem.faces_usinadas.contains(&face);
+            *marca_da_face(&mut e, face) = !estava;
+            let mut esperado = base.clone();
+            if estava {
+                esperado.usinagem.faces_usinadas.retain(|f| *f != face);
+            } else {
+                esperado.usinagem.faces_usinadas.push(face);
+            }
+            assert_eq!(montado(&e), esperado, "face {face:?} trocada");
+        }
+
+        // Fora da lista, a primeira opção: fresa e em torno da largura.
+        for fora in [-1, 9] {
+            let mut e = edicao.clone();
+            e.rasgo_com = fora;
+            e.virar = fora;
+            let mut esperado = base.clone();
+            esperado.usinagem.rasgo = FerramentaRasgo::Fresa;
+            esperado.usinagem.virar_em_torno_de = LadoDaPeca::Largura;
+            assert_eq!(montado(&e), esperado, "índice {fora} fora da lista");
+        }
+    }
+
+    #[test]
+    fn faces_da_edicao_guarda_a_ordem() {
+        let base = [Face::Verso, Face::Principal, Face::C1];
+        assert_eq!(
+            faces_da_edicao(&base, &[Face::Principal, Face::C1, Face::L2]),
+            [Face::Principal, Face::C1, Face::L2]
+        );
+        assert_eq!(
+            faces_da_edicao(
+                &[Face::Verso, Face::Principal],
+                &[Face::Verso, Face::Principal]
+            ),
+            [Face::Verso, Face::Principal]
+        );
+        assert!(faces_da_edicao(&[Face::Verso, Face::Principal], &[]).is_empty());
+        // Faces novas, sem base: na ordem de `Face::TODAS`, não na ordem em que foram marcadas.
+        assert_eq!(
+            faces_da_edicao(&[], &[Face::L2, Face::Principal]),
+            [Face::Principal, Face::L2]
+        );
+    }
+
+    #[test]
+    fn serra_e_face_principal_se_explicam_na_hora() {
+        // O perfil 3 ("CNC de exemplo") tem G-code: a serra no rasgo e a face principal sem marca
+        // são problemas da saída de G-code.
+        let mut t = tela_com_copia_de(3);
+        let mut e = editar(&mut t);
+        e.rasgo_com = 1;
+        let r = t.retorno_da_edicao(&e);
+        assert!(
+            r.problema
+                .starts_with("Ferramenta do rasgo: o G-code faz o rasgo com fresa"),
+            "{}",
+            r.problema
+        );
+
+        let mut e = editar(&mut t);
+        e.face_principal = false;
+        let r = t.retorno_da_edicao(&e);
+        assert!(
+            r.problema
+                .starts_with("Faces usinadas: o G-code usina a face principal"),
+            "{}",
+            r.problema
+        );
+    }
+
     /// Uma tela com a cópia "Central" do perfil de fábrica `indice` (cópia não é de fábrica: tem
     /// mudança quando a edição muda).
     fn tela_com_copia_de(indice: usize) -> TelaDeExportacao {
@@ -2897,7 +3087,8 @@ mod testes {
             mudar(&mut e);
             t.retorno_da_edicao(&e).aviso
         };
-        let desenho: Vec<(&str, Box<dyn Fn(&mut EdicaoPerfil)>)> = vec![
+        type Mudanca = Box<dyn Fn(&mut EdicaoPerfil)>;
+        let desenho: Vec<(&str, Mudanca)> = vec![
             ("unidade", Box::new(|e| e.unidade = 1)),
             ("canto", Box::new(|e| e.canto = 1)),
             ("momento", Box::new(|e| e.momento = 1)),
@@ -2911,7 +3102,7 @@ mod testes {
             assert!(aviso.ends_with(PECA_DE_TESTE), "{nome}: {aviso}");
         }
         // Brocas, profundidade e só o nome não mudam o desenho.
-        let sem_desenho: Vec<(&str, Box<dyn Fn(&mut EdicaoPerfil)>)> = vec![
+        let sem_desenho: Vec<(&str, Mudanca)> = vec![
             ("brocas", Box::new(|e| e.brocas = "8".into())),
             ("profundidade", Box::new(|e| e.profundidade = "15".into())),
             ("nome", Box::new(|e| e.nome = "Outra".into())),

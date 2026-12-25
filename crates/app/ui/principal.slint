@@ -8,7 +8,7 @@ import {
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
     SeletorDeVista, BotaoModo, BotaoLista,
 } from "estilo.slint";
-import { Exportacao, TelaExportacao, TelaImportarMaquina } from "exportacao.slint";
+import { Exportacao, TelaExportacao, TelaImportarMaquina, TelaImportarPerfil } from "exportacao.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil, NotasDoPerfil, FerramentaDaMaquina, ResumoDaMaquina, ResumoDoPerfil, ColunaDoPerfil, LinhaDaPrevia } from "exportacao.slint";
 import { TelaCaminho, CaminhoUi } from "caminho.slint";
 export { CaminhoUi, PecaCaminhoUi, FerramentaCaminhoUi, MotivoCaminhoUi } from "caminho.slint";
@@ -2912,6 +2912,7 @@ export component Janela inherits Window {
     if Exportacao.visivel: TelaExportacao { }
     if CaminhoUi.aberta: TelaCaminho { }
     if Exportacao.importando-maquina: TelaImportarMaquina { }
+    if Exportacao.importando-perfil: TelaImportarPerfil { }
 
     // ---- saídas da arquitetura (quantitativos e IFC4; o caderno é direto pelo menu)
     if SaidasArquitetura.aberta: TelaSaidasArquitetura { }

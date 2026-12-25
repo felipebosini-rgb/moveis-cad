@@ -13,18 +13,25 @@ use fabricacao::perfil::{
     CampoColuna, Coluna, DescontoFita, FitaComo, MedidaEnviada, Perfil, PrimeiroLado,
     SeparadorColunas, SeparadorDecimal, SobraEm,
 };
+use fabricacao::sanear_nome;
 use fabricacao::verificacao::Saidas;
 use fabricacao::{
     ErroDoArquivoDePerfil, PerfilDoArquivo, arquivo_do_perfil, ler_arquivo_de_perfil,
 };
+use slint::ComponentHandle;
 
-use crate::ResumoDoPerfil;
+use crate::arquivo_ui::Ctx;
 use crate::exportacao_ui::{
-    TelaDeExportacao, descrever_saidas, plural, rotulo_do_sistema, texto_de_mm,
-    texto_do_erro_do_catalogo, texto_do_problema,
+    Compartilhada, ProjetoDaPrevia, TelaDeExportacao, agir, carregar_edicao, descrever_saidas,
+    limpar_teste, plural, rotulo_do_sistema, texto_de_mm, texto_do_erro_do_catalogo,
+    texto_do_problema,
 };
-use crate::maquina_ui::{com_a_extensao, ler_limitado, linha_da_ferramenta, linha_da_maquina};
+use crate::maquina_ui::{
+    caminho_de_teste, com_a_extensao, com_dialogo, ler_limitado, linha_da_ferramenta,
+    linha_da_maquina,
+};
 use crate::tabelas_disco::gravar_atomico;
+use crate::{Exportacao, Janela, ResumoDoPerfil};
 
 /// Extensão do arquivo de perfil, sem ponto.
 const EXTENSAO: &str = "axperfil";
@@ -566,6 +573,171 @@ fn texto_do_separador(separador: SeparadorColunas) -> &'static str {
         SeparadorColunas::Virgula => "vírgula",
         SeparadorColunas::Tabulacao => "tabulação",
     }
+}
+
+/// Lê o arquivo e abre a janela com o resumo, ou com o motivo da recusa. O nome que entra é livre desde já.
+fn abrir_importacao_de_perfil(app: &Janela, t: &mut TelaDeExportacao, caminho: &Path) {
+    let g = app.global::<Exportacao>();
+    match t.abrir_perfil(caminho) {
+        Ok(arquivo) => {
+            let nome_do_arquivo = arquivo.perfil.identificacao.nome.trim().to_owned();
+            let resumo = resumo_do_perfil(arquivo);
+            let nome = t.nome_livre(&nome_do_arquivo);
+            let (vale, situacao) = t.situacao_do_nome(&nome);
+            g.set_imp_perfil(resumo);
+            g.set_imp_perfil_nome(nome.as_str().into());
+            g.set_imp_perfil_vale(vale);
+            g.set_imp_perfil_situacao(situacao.into());
+        }
+        Err(motivo) => {
+            g.set_imp_perfil(ResumoDoPerfil {
+                erro: motivo.into(),
+                ..ResumoDoPerfil::default()
+            });
+        }
+    }
+    g.set_importando_perfil(true);
+}
+
+/// A situação do nome que a pessoa digita: se entra, e o texto que a tela mostra.
+fn mostrar_situacao_do_perfil(app: &Janela, t: &TelaDeExportacao, nome: &str) {
+    let g = app.global::<Exportacao>();
+    let (vale, situacao) = t.situacao_do_nome(nome);
+    g.set_imp_perfil_vale(vale);
+    g.set_imp_perfil_situacao(situacao.into());
+}
+
+/// Aceita o arquivo como perfil novo com `nome`. Com erro, a janela fica para tentar outro nome.
+fn aceitar_importacao_de_perfil(
+    app: &Janela,
+    t: &mut TelaDeExportacao,
+    projeto: ProjetoDaPrevia<'_>,
+    nome: &str,
+) {
+    let g = app.global::<Exportacao>();
+    match t.aceitar_perfil(nome) {
+        Ok(()) => {
+            g.set_importando_perfil(false);
+            carregar_edicao(app, t, projeto, None);
+            // O perfil em uso passou a ser outro: a marca digitada para o anterior sai do editor.
+            limpar_teste(app);
+        }
+        Err(motivo) => {
+            let (vale, _) = t.situacao_do_nome(nome);
+            g.set_imp_perfil_vale(vale);
+            g.set_imp_perfil_situacao(format!("Não foi importado: {motivo}").into());
+        }
+    }
+}
+
+async fn escolher_perfil() -> Option<PathBuf> {
+    if let Some(c) = caminho_de_teste("AXIORDOS_TESTE_PERFIL_ARQUIVO") {
+        return Some(c);
+    }
+    rfd::AsyncFileDialog::new()
+        .set_title("Importar perfil")
+        .add_filter("Perfil Axiordos", &[EXTENSAO])
+        .pick_file()
+        .await
+        .map(|a| a.path().to_path_buf())
+}
+
+async fn escolher_destino_do_perfil(nome: String) -> Option<PathBuf> {
+    if let Some(c) = caminho_de_teste("AXIORDOS_TESTE_PERFIL_SAIDA") {
+        return Some(c);
+    }
+    rfd::AsyncFileDialog::new()
+        .set_title("Salvar perfil em arquivo")
+        .add_filter("Perfil Axiordos", &[EXTENSAO])
+        .set_file_name(format!("{}.{EXTENSAO}", sanear_nome(&nome)))
+        .save_file()
+        .await
+        .map(|a| a.path().to_path_buf())
+}
+
+/// Liga os callbacks do perfil em arquivo (a tela fica em `ui/exportacao.slint`). Roda logo antes da
+/// máquina, que cuida da máquina avulsa.
+pub fn ligar(ctx: &Ctx, tela: &Compartilhada) {
+    let Some(app) = ctx.app.upgrade() else { return };
+    let g = app.global::<Exportacao>();
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        g.on_importar_perfil(move || {
+            let tela = tela.clone();
+            com_dialogo(&ctx, escolher_perfil(), move |ctx, caminho| {
+                agir(ctx, &tela, |app, t, _| {
+                    abrir_importacao_de_perfil(app, t, &caminho)
+                });
+            });
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        g.on_importar_perfil_nome_mudou(move |nome| {
+            agir(&ctx, &tela, |app, t, _| {
+                mostrar_situacao_do_perfil(app, t, &nome)
+            });
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        g.on_importar_perfil_aceitar(move |nome| {
+            agir(&ctx, &tela, |app, t, e| {
+                aceitar_importacao_de_perfil(app, t, ProjetoDaPrevia::do_estado(e), &nome);
+            });
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        g.on_importar_perfil_cancelar(move || {
+            agir(&ctx, &tela, |app, t, _| {
+                t.importacao_de_perfil = None;
+                app.global::<Exportacao>().set_importando_perfil(false);
+            });
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
+        g.on_salvar_perfil_em_arquivo(move || {
+            // O nome e o conteúdo saem do mesmo perfil, antes do diálogo.
+            let mut pronto = None;
+            agir(&ctx, &tela, |_, t, _| match t.perfil_para_salvar() {
+                Ok(p) => pronto = Some(p),
+                Err(motivo) => {
+                    t.resultado = format!("O perfil não foi salvo em arquivo: {motivo}.");
+                }
+            });
+            let Some(perfil) = pronto else { return };
+            let tela = tela.clone();
+            let escolha = escolher_destino_do_perfil(perfil.nome.clone());
+            com_dialogo(&ctx, escolha, move |ctx, c| {
+                // Na linha do resultado, que está sempre à vista.
+                agir(ctx, &tela, |_, t, _| {
+                    t.resultado = match perfil.gravar(&c) {
+                        Ok(onde) => perfil.resultado(&onde),
+                        Err(motivo) => format!("O perfil não foi salvo em arquivo: {motivo}."),
+                    };
+                });
+            });
+        });
+    }
+    if cfg!(debug_assertions) {
+        preparar_captura(ctx, tela);
+    }
+}
+
+/// Só nas compilações de teste, para as capturas sob Xvfb: `AXIORDOS_TESTE_EXPORTACAO=importar-perfil`
+/// abre o resumo do arquivo de `AXIORDOS_TESTE_PERFIL_ARQUIVO`. Os outros modos são os da `maquina_ui`.
+fn preparar_captura(ctx: &Ctx, tela: &Compartilhada) {
+    if std::env::var("AXIORDOS_TESTE_EXPORTACAO").as_deref() != Ok("importar-perfil") {
+        return;
+    }
+    let Some(caminho) = caminho_de_teste("AXIORDOS_TESTE_PERFIL_ARQUIVO") else {
+        return;
+    };
+    agir(ctx, tela, |app, t, _| {
+        abrir_importacao_de_perfil(app, t, &caminho)
+    });
 }
 
 #[cfg(test)]
@@ -1144,5 +1316,94 @@ Observações: {obs}"
         p.lista.colunas[0].titulo = "=A1+1".to_owned();
         p.identificacao.saidas.lista = false;
         assert_eq!(resumo_do_perfil(&chegado(p)).alertas.as_str(), "");
+    }
+
+    // --------------------------------------------------------------------------------------
+    // A janela de verdade, sem desenhar (o molde é o de `exportacao_ui`).
+    // --------------------------------------------------------------------------------------
+
+    struct Plataforma(std::time::Instant);
+
+    impl slint::platform::Platform for Plataforma {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<std::rc::Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+            Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+        }
+
+        fn duration_since_start(&self) -> std::time::Duration {
+            self.0.elapsed()
+        }
+    }
+
+    /// Cria o que os `if` da tela pedem e roda os `changed` e os `init`.
+    fn assentar(app: &Janela) {
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+            // Um evento sem efeito: antes de entregá-lo o Slint monta o que falta na tela.
+            app.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                    position: slint::LogicalPosition::new(1.0, 1.0),
+                });
+        }
+    }
+
+    fn clique(app: &Janela, x: f32, y: f32) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        app.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        app.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        assentar(app);
+    }
+
+    #[test]
+    fn importar_fica_travado_com_edicao_nao_salva() {
+        use std::cell::Cell;
+
+        slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+            .expect("plataforma de teste");
+        let app = Janela::new().expect("janela de teste");
+        app.window()
+            .set_size(slint::LogicalSize::new(1366.0, 768.0));
+        app.show().expect("mostra");
+        let g = app.global::<Exportacao>();
+        g.set_importando_perfil(true);
+        g.set_imp_perfil_vale(true);
+        g.set_imp_perfil_nome("Central Norte".into());
+        let aceitou = std::rc::Rc::new(Cell::new(0));
+        {
+            let aceitou = aceitou.clone();
+            g.on_importar_perfil_aceitar(move |_| aceitou.set(aceitou.get() + 1));
+        }
+        assentar(&app);
+
+        // Com edição não salva, o "Importar" não aceita, por mais que se clique nele.
+        g.set_ed_mudou(true);
+        assentar(&app);
+        for y in (500..=720).step_by(10) {
+            clique(&app, 1060.0, y as f32);
+        }
+        assert_eq!(aceitou.get(), 0, "o Importar aceita com edição não salva");
+
+        // Sem edição não salva e com o nome livre, o mesmo clique aceita.
+        g.set_ed_mudou(false);
+        assentar(&app);
+        for y in (500..=720).step_by(10) {
+            clique(&app, 1060.0, y as f32);
+        }
+        assert!(aceitou.get() >= 1, "o Importar não está ali: pare e relate");
+
+        // Com o nome que não vale, o "Importar" fica desligado.
+        aceitou.set(0);
+        g.set_imp_perfil_vale(false);
+        assentar(&app);
+        for y in (500..=720).step_by(10) {
+            clique(&app, 1060.0, y as f32);
+        }
+        assert_eq!(aceitou.get(), 0, "o Importar aceita nome que não vale");
     }
 }

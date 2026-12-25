@@ -215,6 +215,17 @@ export global Exportacao {
     callback importar-aceitar(string, bool);
     callback importar-cancelar();
     callback salvar-maquina();
+    // Importação de perfil: a janela, o resumo, e o nome com que ele entra.
+    in-out property <bool> importando-perfil: false;
+    in property <ResumoDoPerfil> imp-perfil;
+    in-out property <string> imp-perfil-nome;
+    in property <bool> imp-perfil-vale: false;
+    in property <string> imp-perfil-situacao;
+    callback importar-perfil();
+    callback importar-perfil-nome-mudou(string);
+    callback importar-perfil-aceitar(string);
+    callback importar-perfil-cancelar();
+    callback salvar-perfil-em-arquivo();
     callback trazer-codigos();
 }
 
@@ -349,6 +360,16 @@ component PainelDoPerfil inherits ScrollView {
                 rotulo: "Nome";
                 valor <=> Exportacao.ed.nome;
                 habilitado: !Exportacao.perfil-de-fabrica;
+            }
+            LinhaDeOpcao {
+                rotulo: "Passar adiante";
+                nota: "O perfil inteiro, com as colunas, as medidas e a máquina, para abrir em outro computador.";
+                Botao {
+                    texto: "Salvar perfil em arquivo…";
+                    altura: 32px;
+                    habilitado: !Exportacao.ed-mudou;
+                    clicado => { Exportacao.salvar-perfil-em-arquivo(); }
+                }
             }
             HorizontalLayout {
                 spacing: 8px;
@@ -870,6 +891,12 @@ export component TelaExportacao inherits Dialogo {
                 }
             }
         }
+        Botao {
+            texto: "Importar perfil…";
+            altura: 36px;
+            habilitado: !Exportacao.ed-mudou;
+            clicado => { Exportacao.importar-perfil(); }
+        }
         Rectangle { horizontal-stretch: 1; }
         if !Exportacao.editando: Botao {
             texto: "Verificar";
@@ -1376,6 +1403,116 @@ export component TelaImportarMaquina inherits Dialogo {
             ativo: Exportacao.imp-destino != 2;
             habilitado: Exportacao.imp-destino != 2 && !Exportacao.ed-mudou;
             clicado => { Exportacao.importar-aceitar(Exportacao.imp-nome, Exportacao.imp-destino == 1); }
+        }
+    }
+}
+
+// O resumo do arquivo `.axperfil` antes de aceitar. Nada é gravado antes do "Importar". Fica por cima da tela
+// de exportação, no desenho da `TelaImportarMaquina`.
+export component TelaImportarPerfil inherits Dialogo {
+    largura: 860px;
+    altura: 680px;
+    property <bool> recusado: Exportacao.imp-perfil.erro != "";
+
+    Text {
+        text: root.recusado ? "Perfil não importado" : "Importar perfil";
+        font-family: Paleta.titulo;
+        font-size: 22px;
+        font-weight: 600;
+        color: Paleta.petroleo;
+    }
+    if root.recusado: Text {
+        text: Exportacao.imp-perfil.erro;
+        font-size: 14px;
+        color: Paleta.erro-texto;
+        wrap: word-wrap;
+    }
+    if root.recusado: Text {
+        text: "Nada mudou nos perfis.";
+        font-size: 13px;
+        color: Paleta.texto-suave;
+    }
+    if !root.recusado: VerticalLayout {
+        spacing: 12px;
+        Rectangle {
+            // O texto de baixo tem a altura que precisa; o resumo fica com o resto.
+            height: max(180px, root.altura-util - 174px - situacao.preferred-height - (Exportacao.ed-mudou ? 28px : 0px));
+            border-width: 1px;
+            border-color: Paleta.borda;
+            background: Paleta.creme;
+            ScrollView {
+                horizontal-scrollbar-policy: always-off;
+                VerticalLayout {
+                    padding: 12px;
+                    padding-right: 20px;
+                    spacing: 10px;
+                    alignment: start;
+                    if Exportacao.imp-perfil.alertas != "": Rectangle {
+                        background: Paleta.ambar-fundo;
+                        border-width: 1px;
+                        border-color: Paleta.ambar-borda;
+                        border-radius: 6px;
+                        VerticalLayout {
+                            padding: 10px;
+                            Text {
+                                text: Exportacao.imp-perfil.alertas;
+                                font-size: 13px;
+                                font-weight: 500;
+                                color: Paleta.ambar-texto;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    TextoDoResumo { titulo: "O que sai"; texto: Exportacao.imp-perfil.saidas; }
+                    TextoDoResumo { titulo: "Lista"; texto: Exportacao.imp-perfil.lista; }
+                    TextoDoResumo { titulo: "Colunas"; texto: Exportacao.imp-perfil.colunas; }
+                    TextoDoResumo { titulo: "Máquina CNC"; texto: Exportacao.imp-perfil.maquina; }
+                    if Exportacao.imp-perfil.conferir != "": TextoDoResumo { titulo: "Para conferir no destino"; texto: Exportacao.imp-perfil.conferir; }
+                    Text {
+                        text: "A usinagem e as camadas do DXF, as etiquetas, a serra e os limites de peça vêm como estão no arquivo e não aparecem aqui.";
+                        font-size: 12px;
+                        color: Paleta.rotulo;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            height: 36px;
+            Campo {
+                rotulo: "Nome do perfil";
+                largura-rotulo: 120px;
+                valor <=> Exportacao.imp-perfil-nome;
+                editado(t) => { Exportacao.importar-perfil-nome-mudou(t); }
+            }
+        }
+        situacao := Text {
+            text: Exportacao.imp-perfil-situacao;
+            font-size: 13px;
+            color: Exportacao.imp-perfil-vale ? Paleta.texto-suave : Paleta.erro-texto;
+            wrap: word-wrap;
+        }
+    }
+    if !root.recusado && Exportacao.ed-mudou: Text {
+        text: "Há mudanças não salvas neste perfil: cancele, salve ou descarte, e importe de novo.";
+        font-size: 13px;
+        color: Paleta.erro-texto;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: end;
+        Botao {
+            texto: root.recusado ? "Fechar" : "Cancelar";
+            altura: 40px;
+            clicado => { Exportacao.importar-perfil-cancelar(); }
+        }
+        if !root.recusado: Botao {
+            texto: "Importar";
+            altura: 40px;
+            ativo: Exportacao.imp-perfil-vale;
+            habilitado: Exportacao.imp-perfil-vale && !Exportacao.ed-mudou;
+            clicado => { Exportacao.importar-perfil-aceitar(Exportacao.imp-perfil-nome); }
         }
     }
 }

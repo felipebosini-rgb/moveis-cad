@@ -2099,6 +2099,7 @@ pub fn ligar(ctx: &Ctx) {
         });
     }
     ligar_edicao(&app, &tela, &acesso);
+    crate::perfil_arquivo_ui::ligar(ctx, &tela);
     maquina_ui::ligar(ctx, &tela);
 }
 

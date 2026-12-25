@@ -2275,7 +2275,7 @@ impl Sessao {
                 "o vão {no} não tem espaço livre para uma chapa"
             )));
         };
-        conferir_posicao(ferramenta, &vao, primeira)
+        conferir_posicao(ferramenta, &vao, primeira).map_err(ErroEdicao::from)
     }
 
     /// A corrediça telescópica que o projeto já tem (a que o botão "Gaveteiro" do painel usa):

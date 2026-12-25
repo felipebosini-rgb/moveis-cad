@@ -13,16 +13,24 @@
 //! [`corrigir_movel`] faz o mesmo pela cota: a pessoa digita a distância do canto, a largura, a
 //! altura, a altura da base ou a profundidade do móvel que já está na parede, e a conta é refeita
 //! aqui (sem tela). [`moveis_da_face`] e [`avisos`] leem a parede como quem olha a vê.
+//!
+//! [`por_peca`] põe uma divisória (risco em pé) ou uma prateleira fixa (risco deitado) dentro de
+//! um móvel simples; [`pecas_do_movel`], [`corrigir_peca`] e [`tirar_peca`] listam, corrigem e
+//! tiram essas peças. Móvel que não é simples fica com o Windows.
 
 #![forbid(unsafe_code)]
 
 mod avisos;
 mod corrigir;
 mod na_face;
+mod pecas;
 
 pub use avisos::{AvisoDoMovel, avisos};
 pub use corrigir::{MudancaDoMovel, corrigir_movel};
 pub use na_face::{MovelDaFace, moveis_da_face};
+pub use pecas::{
+    IdDaPeca, PecaDoMovel, PecaPosta, corrigir_peca, pecas_do_movel, por_peca, tirar_peca,
+};
 
 use chapas::limites::LimitesDaCaixa;
 use chapas::pontos_de_partida::{self, FerragensPartida, MateriaisPartida};

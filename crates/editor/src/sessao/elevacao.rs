@@ -323,7 +323,11 @@ impl Sessao {
                     };
                     let primeira = vao.primeira_da_entrada(ferramenta, entrada);
                     if let Err(e) = vao.conferir(ferramenta, primeira) {
-                        return self.recusar_na_elevacao(com_o_vao(e, i, alvos.len()));
+                        return self.recusar_na_elevacao(com_o_vao(
+                            ErroEdicao::from(e),
+                            i,
+                            alvos.len(),
+                        ));
                     }
                     match ferramenta.sentido() {
                         Some(sentido) => EdicaoDoMovel::DividirVaoEm {

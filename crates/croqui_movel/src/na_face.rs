@@ -282,7 +282,7 @@ fn uniao(caixas: &[Local]) -> Option<Local> {
 /// permitido: o que o Windows inventar depois nasce recusado. Gaveta, cabideiro, porta de correr,
 /// basculante e ajuste manual têm conferências que moram no `editor` do Windows; tamponamento e
 /// dois trechos também ficam de fora.
-fn simples(movel: &Movel) -> bool {
+pub(crate) fn simples(movel: &Movel) -> bool {
     let Some(r) = &movel.receita else {
         return false;
     };

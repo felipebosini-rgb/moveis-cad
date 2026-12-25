@@ -140,17 +140,26 @@ fn grupo_e_agrupar(
     alvos: &AlvosLivres,
     escolhidos: &BTreeSet<AlvoRef>,
 ) -> (Option<LinhaDoGrupo>, bool) {
-    let grupos = grupos_da_escolha(alvos, escolhidos);
-    let tudo = tudo_dos_grupos(alvos, &grupos);
-    // Exatamente um grupo inteiro e nada mais: agrupar não tem o que juntar.
-    let inteiro = grupos.len() == 1 && tudo.values().all(|t| t == escolhidos);
-    let pode_agrupar = escolhidos
+    // Sem alvo que seja peça ou linha, nem grupo no modelo, nem grupo na escolha: só conta o que não é instância.
+    let tem_algo_que_junta = escolhidos
         .iter()
-        .any(|a| !matches!(a, AlvoRef::Instancia(_)))
-        && !inteiro;
-    if grupos.is_empty() {
-        return (None, pode_agrupar);
+        .any(|a| !matches!(a, AlvoRef::Instancia(_)));
+    if alvos.grupos.vazia() {
+        return (None, tem_algo_que_junta);
     }
+    let grupos = grupos_da_escolha(alvos, escolhidos);
+    if grupos.is_empty() {
+        return (None, tem_algo_que_junta);
+    }
+    let tudo = tudo_dos_grupos(alvos, &grupos);
+    // Exatamente um grupo inteiro e nada mais: agrupar não tem o que juntar. Toda a escolha é desse grupo, e tudo o que
+    // ele tem visível está nela (arestas e pontas dele podem estar junto).
+    let inteiro = grupos.len() == 1
+        && escolhidos
+            .iter()
+            .all(|a| alvos.grupo_de_cima(*a).is_some_and(|g| grupos.contains(&g)))
+        && tudo.values().all(|t| t.is_subset(escolhidos));
+    let pode_agrupar = tem_algo_que_junta && !inteiro;
     let texto = match grupos.iter().copied().next() {
         Some(p)
             if grupos.len() == 1

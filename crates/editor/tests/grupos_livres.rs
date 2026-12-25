@@ -334,6 +334,20 @@ fn s9_painel_do_grupo_nos_casos_da_escolha() {
     conferir_painel(&s, Some(("Grupo: 2 peças", true)), true, "uma face de P1");
     s.escolher_o_grupo_todo();
     conferir_painel(&s, Some(("Grupo: 2 peças", false)), false, "P1 inteiro");
+    // P1 inteiro e um vértice dele (Ctrl): a escolha tem mais que o grupo, mas tudo é de P1, então não agrupa.
+    clicar(&mut s, id, v(0.0, 0.0, 0.6), ctrl());
+    assert!(
+        s.escolhidos_livres()
+            .iter()
+            .any(|a| !matches!(a, AlvoRef::Face(_))),
+        "um vértice de P1 entrou na escolha"
+    );
+    conferir_painel(
+        &s,
+        Some(("Grupo: 2 peças", false)),
+        false,
+        "P1 inteiro e um vértice dele",
+    );
     clicar(&mut s, id, v(6.3, 0.3, 0.6), ctrl());
     conferir_painel(&s, Some(("Na escolha: 1 grupo", false)), true, "P1 e solta");
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
@@ -576,4 +590,30 @@ fn s8_salvar_e_abrir_o_grupo_continua_sem_reparo() {
         .fechar()
         .expect("fechar o documento aberto");
     let _ = std::fs::remove_dir_all(&pasta);
+}
+
+#[test]
+fn s15_painel_da_sessao_muda_com_a_escolha_e_volta_ao_mesmo() {
+    // P1 com duas peças (x 0 e x 2) e uma caixa solta (x 6): o painel guardado não pode ficar velho.
+    let mut m = ModeloLivre::novo();
+    let a = peca(&mut m, v(0.0, 0.0, 0.0));
+    let c = peca(&mut m, v(2.0, 0.0, 0.0));
+    agrupar_em(&mut m, &[a, c]);
+    caixa_solta(&mut m, v(6.0, 0.0, 0.0));
+    let (mut s, id) = sessao_com(&m);
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    let so_p1 = s.painel_da_escolha().expect("o modo está aberto");
+    clicar(&mut s, id, v(6.3, 0.3, 0.6), ctrl());
+    let com_solta = s.painel_da_escolha().expect("o modo está aberto");
+    assert_ne!(com_solta, so_p1, "a escolha nova muda o painel");
+    let shift = Modificadores {
+        shift: true,
+        ..Modificadores::default()
+    };
+    clicar(&mut s, id, v(6.3, 0.3, 0.6), shift);
+    assert_eq!(
+        s.painel_da_escolha().expect("o modo está aberto"),
+        so_p1,
+        "de volta à escolha de antes, o mesmo painel"
+    );
 }

@@ -169,6 +169,8 @@ pub fn ferramenta_do_id(id: &str) -> Option<Ferramenta> {
         "empurrar" => Ferramenta::Puxar,
         "deslocar" => Ferramenta::Offset,
         "mover" => Ferramenta::Mover,
+        "girar" => Ferramenta::Girar,
+        "escala" => Ferramenta::Escala,
         _ => return None,
     })
 }

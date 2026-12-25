@@ -736,14 +736,18 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
             }
             return;
         }
-        // O Puxar e o Contorno pegam a face, e o Mover marca a partida, quando o arrasto passa do limiar; a prévia e a
-        // distância acompanham o cursor (D3).
+        // O Puxar e o Contorno pegam a face, e o Mover, o Girar e a Escala marcam o primeiro ponto, quando o arrasto
+        // passa do limiar; a prévia e a distância acompanham o cursor (D3).
         if botoes.esquerdo
             && !botoes.meio
             && !e.camera_arrastada
             && matches!(
                 e.projeto.sessao.ferramenta(),
-                Ferramenta::Puxar | Ferramenta::Offset | Ferramenta::Mover
+                Ferramenta::Puxar
+                    | Ferramenta::Offset
+                    | Ferramenta::Mover
+                    | Ferramenta::Girar
+                    | Ferramenta::Escala
             )
         {
             e.projeto.sessao.arrastar_puxar(pos, LIMIAR_DE_ARRASTO * k);
@@ -988,8 +992,8 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
         redesenhar(app, e);
         return;
     }
-    // No modo de edição, L, R, C e E trocam para linha, retângulo, círculo e borracha (com a caixa vazia): antes do R
-    // de girar a peça (B1).
+    // No modo de edição, com a caixa vazia e sem Ctrl, L, R, C, E, P, F, M, Q e S trocam de ferramenta (linha,
+    // retângulo, círculo, borracha, puxar, contorno, mover, girar e escala). O Ctrl+S é o de salvar, e não entra aqui.
     if let Some(f) = edicao_livre_ui::ferramenta_da_letra(&e.projeto.sessao, texto)
         && !ctrl
     {

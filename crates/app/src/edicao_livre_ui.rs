@@ -142,7 +142,7 @@ pub fn entrar_pelo_botao(sessao: &mut Sessao) -> bool {
 }
 
 /// A letra de atalho de uma ferramenta do modo, com a caixa do rodapé vazia: L (linha), R (retângulo), C (círculo), E
-/// (borracha), P (puxar), F (contorno) e M (mover). `None` fora disso: com texto na caixa a letra é da caixa, e fora do modo ela segue como antes.
+/// (borracha), P (puxar), F (contorno), M (mover), Q (girar) e S (escala). `None` fora disso: com texto na caixa a letra é da caixa, e fora do modo ela segue como antes.
 pub fn ferramenta_da_letra(sessao: &Sessao, texto: &str) -> Option<Ferramenta> {
     if sessao.editando_livre().is_none()
         || sessao
@@ -160,6 +160,9 @@ pub fn ferramenta_da_letra(sessao: &Sessao, texto: &str) -> Option<Ferramenta> {
         "f" | "F" => Ferramenta::Offset,
         // M (Mover): com a caixa vazia e sem Ctrl, como as outras letras de ferramenta. Com texto, a letra é unidade.
         "m" | "M" => Ferramenta::Mover,
+        // Q (Girar) e S (Escala): com a caixa vazia e sem Ctrl. O Ctrl+S é o de salvar, e não chega aqui (ver `ao_digitar`).
+        "q" | "Q" => Ferramenta::Girar,
+        "s" | "S" => Ferramenta::Escala,
         _ => return None,
     })
 }
@@ -184,6 +187,8 @@ pub fn tecla(sessao: &mut Sessao, texto: &str) -> bool {
             | Ferramenta::Puxar
             | Ferramenta::Offset
             | Ferramenta::Mover
+            | Ferramenta::Girar
+            | Ferramenta::Escala
     );
     let seta = |k: Key| tecla_do_slint(k).to_string();
     let caixa_tem_texto = sessao

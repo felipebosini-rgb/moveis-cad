@@ -18,17 +18,20 @@ pub const LEITURAS_SIMULTANEAS_MAXIMAS: usize = 1;
 ///
 /// A biblioteca lê essa malha nos projetos de 2015 a 2027; nos outros anos os três modos dão o mesmo
 /// modelo. Em qualquer modo, algumas paredes já saem da exportação pela malha (ver
-/// [`Relatorio::paredes_da_malha`](crate::Relatorio::paredes_da_malha)).
+/// [`Relatorio::paredes_da_malha`](crate::Relatorio::paredes_da_malha)). O modo só decide a parede: a
+/// altura do pavimento vai para a posição dele nos três.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Paredes {
-    /// A parede fica com o contorno calculado, e a malha salva é lida só para conferir. O que não
-    /// confere vai para [`Relatorio::paredes_a_conferir`](crate::Relatorio::paredes_a_conferir).
+    /// A parede fica com o contorno calculado, e a malha salva confere. O que não confere vai para
+    /// [`Relatorio::paredes_a_conferir`](crate::Relatorio::paredes_a_conferir). Só a parede em que a malha
+    /// contradiz a base, o topo ou a espessura é desenhada por ela, e continua a conferir.
     #[default]
     CalculadaConferida,
     /// A parede (e a laje de patamar de escada em `partition_landing_slab`) é desenhada pela malha
     /// salva. Ocupa o espaço certo, mas reparte os cantos de outro jeito que o IFC do Revit.
     PelaMalha,
-    /// Só o contorno calculado: a malha não é lida de novo. Serve para comparar.
+    /// Só o contorno calculado: a malha não é lida de novo, e nenhum corte de vão sai do IFC. Serve para
+    /// comparar.
     SoCalculada,
 }
 

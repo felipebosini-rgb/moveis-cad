@@ -19,6 +19,18 @@ dentro de limites de tamanho, memória e tempo, e entrega o projeto como IFC4 em
 - Não grava RVT, não lê famílias `.rfa`, não lê parâmetros com nome e não lê instalações (MEP).
 - Não mede fidelidade por conta própria: a confiança de cada versão é o que a matriz da `rvt` declara, não uma medição daqui.
 
+## Altura dos pavimentos
+
+A `rvt` 0.31.0 escreve a altura do pavimento só no atributo `Elevation` e deixa a posição dele no zero. O `leitor_ifc` confia
+na posição, como o IFC manda, e acharia que as paredes de cima flutuam. Depois da escrita, `src/pavimentos.rs` põe a altura na
+posição do pavimento e a desconta de tudo o que tem essa posição como pai. **Nenhum elemento sai do lugar**, e vale nos três
+modos de `Paredes`.
+
+- O que é relativo a um elemento (o vão na parede) desce com ele e não é descontado de novo. Elemento sem pavimento não muda.
+- Só age no pavimento que está no zero: se uma versão nova da biblioteca já o puser na altura, nada muda.
+- Com qualquer coisa fora do que a `rvt` escreve, o IFC **inteiro** fica como estava, com um aviso no relatório.
+- Conta no limite do IFC gerado e para quando a leitura é cancelada.
+
 ## Paredes: calculadas e conferidas pela malha salva
 
 A `rvt` calcula o contorno da parede pelo eixo e pelas regras de encontro, e às vezes erra. O arquivo também guarda a malha
@@ -27,17 +39,20 @@ A `rvt` calcula o contorno da parede pelo eixo e pelas regras de encontro, e às
 
 | `Paredes` | O que faz |
 |---|---|
-| `CalculadaConferida` (padrão) | A parede fica com o contorno calculado. A malha só confere, e o que não confere vai para `paredes_a_conferir`. |
+| `CalculadaConferida` (padrão) | A parede fica com o contorno calculado, e a malha confere. O que não confere vai para `paredes_a_conferir`. Só a parede em que a malha contradiz a **base, o topo ou a espessura** é desenhada por ela. |
 | `PelaMalha` | Paredes e lajes de patamar em `partition_landing_slab` são desenhadas pela malha. |
-| `SoCalculada` | A malha não é lida de novo. Serve para comparar. |
+| `SoCalculada` | A malha não é lida de novo, e nenhum corte de vão sai do IFC. Serve para comparar. |
 
 O padrão mudou com a 0.31.0. Nos 7 projetos grandes de 2024 comparados com o IFC do Revit, parede por parede, o cálculo
 acerta 95,6% dentro de 5 mm, e a malha 67,1%, porque reparte os cantos de outro jeito. Pelo espaço ocupado as duas ficam
-perto (93,4% e 94,9%). Números, por projeto: [docs/leitor-rvt-resultado-v031.md](../../docs/leitor-rvt-resultado-v031.md).
+perto (93,4% e 94,9%). Com a parede contradita desenhada pela malha, o padrão chega a 96,6% e 94,3%. Números, por projeto: [docs/leitor-rvt-resultado-v031.md](../../docs/leitor-rvt-resultado-v031.md).
 
+- **A parede contradita na altura ou na espessura** entra em `paredes_da_malha`, sai de `paredes_calculadas` e continua em
+  `paredes_a_conferir`, com o motivo e a diferença em mm. Propriedades, quantidades e vãos dela seguem a regra das paredes da
+  malha, abaixo. Se a malha não servir para desenhar (sem triângulo, ou com coordenada inválida), fica o cálculo, com aviso.
 - **`paredes_a_conferir`** traz o GlobalId, o motivo e a diferença em mm: base, topo ou espessura diferente da malha,
   comprimento que a repartição do canto não explica, parede sem malha para conferir, ou parede que a exportação já desenhou
-  pela malha. A regra está no topo de `malha_salva.rs`. O que ela vale, nos 11 pares:
+  pela malha. A regra está no topo de `malha_salva.rs`. O que ela valia nos 11 pares, com todas ainda calculadas:
 
   | Motivos | Precisão | Cobertura | Precisão, sem repetir a parede | Cobertura, sem repetir a parede |
   |---|---:|---:|---:|---:|
@@ -64,13 +79,14 @@ perto (93,4% e 94,9%). Números, por projeto: [docs/leitor-rvt-resultado-v031.md
 - **Limite declarado:** se a biblioteca gastar o orçamento de trabalho dela dentro da segunda passada, isso não aparece no
   diagnóstico. A parede afetada sai como parede sem malha.
 
-Só com `PelaMalha`:
+Nas paredes desenhadas pela malha, com `PelaMalha` ou por serem contraditas:
 
 - **Quem não recebe malha fica exatamente como era.** Ficam de fora a parede sem malha inteira e as peças que dividem o
   mesmo ElementId (pedaços da mesma parede, patamar copiado nos andares de uma escada).
 - **Quantidades (`Qto_WallBaseQuantities`) e materiais** são os da exportação; a segunda passada não mexe neles:
   - `Length` vem da curva da parede, não da malha, e só sai quando a biblioteca tem certeza dele: falta na maioria;
-  - `Height` é a altura do corpo calculado, que a biblioteca tira quando a malha mede outra;
+  - `Height` é a altura do corpo calculado, que a biblioteca tira quando a malha mede outra. Na malha que ela não consegue medir, a altura
+    fica: nas 161 paredes contraditas dos arquivos medidos com a 0.31.0, aconteceu em 1, com 864 mm de diferença;
   - `NetVolume` é o da malha, quando ela é fechada, de faces planas e de uma peça só. Sem isso a biblioteca só o escreve em
     parede reta sem nenhum corte, pela caixa, o que não apareceu nos projetos medidos.
 
@@ -132,8 +148,9 @@ saída inteira de um arquivo, rode o teste com `LEITOR_RVT_FILHO` no número del
 - `reais_estragados`: 40 casos estragados (`LEITOR_RVT_CASOS`) sobre o menor `.rvt` da pasta em que a segunda passada rodou e
   pôs parede em malha, cada um lido no padrão e com `PelaMalha`. Só informa quantas leituras abertas têm menos elementos que o original e nenhum sinal de `incompleto`.
 - `malha_salva_reais`: lê cada `.rvt` nos três modos e compara os IFC com o de `SoCalculada`. Com `PelaMalha` só podem mudar
-  as paredes da malha e as lajes calculadas como patamar; no padrão, nenhuma peça. Nenhum vínculo de vão pode se perder, e
-  fora de 2015 a 2027 nada pode mudar. O pico da segunda e da terceira leitura do filho inclui o que sobrou da primeira. Roda à parte:
+  as paredes da malha e as lajes calculadas como patamar; no padrão, só as paredes contraditas na altura ou na espessura. Nenhum
+  vínculo de vão pode se perder, fora de 2015 a 2027 nada pode mudar, e nos três modos todo pavimento tem que estar na altura
+  dele. O pico da segunda e da terceira leitura do filho inclui o que sobrou da primeira. Roda à parte:
 
 ```
 LEITOR_RVT_REAIS=/caminho/da/pasta cargo test -p leitor_rvt --release --locked --test malha_salva_reais -- --ignored --nocapture

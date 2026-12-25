@@ -2,6 +2,8 @@
 
 Status: medido em 25/12/2026. Aprovação: card de 25/12/2026, 11:06 UTC ("Atualizar e escrever o plano"). Mesmas amostras e mesmas medidas da R0 ([leitor-rvt-resultado-r0.md](leitor-rvt-resultado-r0.md)) e da R0b ([leitor-rvt-resultado-r0b.md](leitor-rvt-resultado-r0b.md)). Nenhuma amostra está no repositório.
 
+**As seções 1 a 7 são a medição de antes de duas mudanças aprovadas no mesmo dia:** a altura dos pavimentos e a parede contradita desenhada pelo desenho salvo. Os números de depois estão na [seção 8](#8-depois-altura-dos-pavimentos-e-paredes-contraditas).
+
 ## 1. Veredito
 
 - **O Revit 2024 continua reprovado** pelo critério da R0. Nenhum dos 11 pares passa em tudo (seção 3).
@@ -53,7 +55,7 @@ O critério pede, em pelo menos 3 arquivos da versão: cota dos pavimentos até 
 
 O que falta, em todos os 11:
 
-- **Cota dos pavimentos:** sai zero no posicionamento. O atributo `Elevation` bate em 65 de 65. O conserto é nosso e continua para a R1.
+- **Cota dos pavimentos:** sai zero no posicionamento. O atributo `Elevation` bate em 65 de 65. **Resolvido depois** (seção 8).
 - **Eixo e comprimento de parede nativa:** sem dado. O `leitor_ifc` não acha parede nativa em nenhum dos lados.
 
 Os três escritórios grandes são os que chegam mais perto. Além desses dois pontos, falta neles:
@@ -108,7 +110,7 @@ Sem repetir, a parede conta como apontada certa quando está apontada e errada n
 - **A regra foi escolhida e medida nestes mesmos projetos**, que são poucos edifícios repetidos. Num projeto novo a precisão pode ser outra.
 - Parede em arco ou de seção afunilada (mais grossa embaixo) não aparece nos pares. Na amostra 7 da Autodesk, o desenho salvo contradiz 16 das 24 em arco e 7 das 21 afuniladas, e não sabemos quantas são alarme falso.
 
-**Ponto a decidir.** Nas 65 do motivo 1, o desenho salvo acerta a caixa inteira em 33, e o cálculo em 1. Usar o desenho salvo só nessas melhoraria o resultado, mas muda o padrão aprovado e não foi feito.
+**Decidido.** Nas 65 do motivo 1, o desenho salvo acerta a caixa inteira em 33, e o cálculo em 1. O Felipe aprovou em 25/12/2026 (card das 14:11 UTC) usar o desenho salvo só nessas. O resultado está na seção 8.
 
 ## 5. O que mais mudou na 0.31.0
 
@@ -151,3 +153,33 @@ As 12 abriram dentro de 180 s e 2 GB, e o `leitor_ifc` leu os 12 IFC sem falha p
 - O pacote publicado da 0.31.0 não traz lista de mudanças. O que mudou foi levantado comparando o código das duas versões.
 - A origem dos números das seções 4 e 5 está guardada fora do repositório, em `resultados/v0.31-final/` (`numeros.txt`, `composicao.txt`, `produtos-029-031.txt`, `telhados-e-tirados.txt` e `sem-desenho-pares.txt`), com os programas que os geraram.
 - Como repetir: README do pacote (`crates/leitor_rvt/README.md`).
+
+## 8. Depois: altura dos pavimentos e paredes contraditas
+
+Medido em 25/12/2026, nos mesmos 11 pares e 12 amostras. O Revit 2024 **continua reprovado** pelo critério da R0: portas, cômodos, lajes e paredes casadas fora de 5 mm seguem como falta, e parede nativa segue sem dado no IFC do Revit.
+
+**Altura dos pavimentos.** A posição do pavimento agora leva a `Elevation`, nos três modos.
+
+- Nos 11 pares, todos os pavimentos têm a mesma cota do IFC do Revit.
+- Nenhum elemento saiu do lugar: 67.131 com malha nos 23 arquivos, diferença zero na caixa.
+- O `leitor_ifc` passou a reconhecer paredes nativas do nosso IFC, porque a base delas agora está no piso do pavimento: 241 de 607 no Office_Concrete_As-Built e 158 de 369 no Housing_Concrete_As-Built, onde antes não achava nenhuma. Falta conferir eixo e comprimento, porque o IFC do Revit não dá com o que comparar.
+- Custa até 0,7 s nos arquivos maiores, sem subir o pico de memória.
+
+**Paredes contraditas.** A parede em que o desenho salvo contradiz a base, o topo ou a espessura calculada sai pelo desenho salvo. São 65 nos 11 pares, e as que ficam com a caixa certa passam de 1 para 33. Nenhum projeto piorou em nenhuma das duas medidas:
+
+| Projeto | Trocadas | Uma a uma, antes | Uma a uma, depois | Mesmo espaço, antes | Mesmo espaço, depois |
+|---|---:|---:|---:|---:|---:|
+| Housing_Concrete_As-Built | 13 | 352/369 (95,4%) | 357/369 (96,7%) | 345/369 (93,5%) | 351/369 (95,1%) |
+| Housing_Concrete_BuildingPermit | 12 | 333/345 (96,5%) | 338/345 (98,0%) | 321/345 (93,0%) | 326/345 (94,5%) |
+| Housing_Timber_As-Built | 18 | 342/367 (93,2%) | 351/367 (95,6%) | 333/367 (90,7%) | 342/367 (93,2%) |
+| Housing_Timber_BuildingPermit | 14 | 334/355 (94,1%) | 341/355 (96,1%) | 324/355 (91,3%) | 332/355 (93,5%) |
+| Office_Concrete_As-Built | 1 | 591/607 (97,4%) | 592/607 (97,5%) | 584/607 (96,2%) | 585/607 (96,4%) |
+| Office_Concrete_BuildingPermit | 0 | 569/589 (96,6%) | 569/589 (96,6%) | 561/589 (95,2%) | 561/589 (95,2%) |
+| Office_Timber_As-Built | 7 | 580/611 (94,9%) | 585/611 (95,7%) | 560/611 (91,7%) | 562/611 (92,0%) |
+| **Total dos 7** | **65** | **3.101/3.243 (95,6%)** | **3.133/3.243 (96,6%)** | **3.028/3.243 (93,4%)** | **3.059/3.243 (94,3%)** |
+| Terrenos (4) | 0 | 32/32 | 32/32 | 28/32 | 28/32 |
+
+- **Casadas:** de 3.133 para 3.173 nos 7 projetos. Entre as casadas, as fora de 5 mm sobem de 32 para 40: nos dois Housing_Concrete, paredes que nem casavam agora casam, ainda com erro.
+- **A lista de paredes a conferir não mudou**, mas agora aponta mais parede certa: pelos motivos 1 e 2, são 105 apontadas e 55 delas erradas (52%), contra 87 (83%) antes. Das 110 que ainda estão erradas, ela pega 55 (50%), e 32 das trocadas estão entre elas.
+- **Vãos sem corte no IFC:** 11, em 8 paredes dos pares (5 com porta, nenhum com janela, 6 sem nada). Nas amostras da Autodesk são 10, em 8 paredes (2 com porta, 7 com janela, 1 sem nada). A malha já traz o furo, e o vínculo está no relatório.
+- Nas amostras da Autodesk são 96 trocadas, 92 delas nos arquivos 6 e 7. Sem o IFC do Revit, não dá para dizer se melhoraram.

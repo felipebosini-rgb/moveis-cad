@@ -466,8 +466,15 @@ impl Planta {
         self.que_mostrar
     }
 
-    /// Muda o que o seletor mostra. Não enquadra sozinho: [`Planta::enquadrar_tudo`].
+    /// Muda o que o seletor mostra. Pedir uma vista, mesmo a que já está na tela, encerra a volta
+    /// ao nível desfeito: foi a pessoa que escolheu. Não enquadra sozinho: [`Planta::enquadrar_tudo`].
     pub fn mostrar(&mut self, que: QueMostrar) {
+        self.niveis_que_sumiram.clear();
+        self.trocar_vista(que);
+    }
+
+    /// A troca de vista em si, sem mexer na pilha de níveis desfeitos (quem a usa é a própria volta).
+    pub(super) fn trocar_vista(&mut self, que: QueMostrar) {
         if self.que_mostrar != que {
             self.que_mostrar = que;
             self.cache_gerada = None;

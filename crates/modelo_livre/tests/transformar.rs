@@ -1395,6 +1395,14 @@ fn b13_16_campanha_contra_o_conferidor_independente() {
             Ok(r) => {
                 aceitos += 1;
                 com_dobra += usize::from(r.dobradas > 0);
+                // a face escolhida anda inteira: nunca é dobrada, e fica com o mesmo id e o mesmo contorno
+                if let [AlvoRef::Face(f0)] = alvos.as_slice() {
+                    assert_eq!(
+                        m.modelo().faces.get(f0).map(|f| f.outer.len()),
+                        Some(md_antes.faces[f0].outer.len()),
+                        "caso {caso}: a face escolhida foi dobrada"
+                    );
+                }
                 for (v, vt) in &md_antes.vertices {
                     let esperado = if vm.contains(v) {
                         t.transform_point3(vt.p)

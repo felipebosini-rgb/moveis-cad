@@ -5,6 +5,7 @@
 //! - [`planta`]: a planta do primeiro nível em SVG (pelo `cad2d`).
 //! - [`gesto`]: zoom e deslocamento da planta pelo toque (um dedo, dois dedos).
 //! - [`orbita`]: giro, zoom e deslocamento da vista 3D pelo toque, e o tamanho do desenho.
+//! - [`passagem`]: a conta da passagem da planta até a parede de frente, e o que engolir do toque (sem web_sys).
 //! - [`relogio`]: o relógio do navegador para o `arquivo`.
 //! - [`vista_3d`]: a vista 3D com WebGPU num canvas (só no alvo do navegador).
 //! - [`tela`]: as telas em Leptos (só montam na página do navegador).
@@ -28,6 +29,7 @@ pub mod guarda;
 pub mod medir_parede;
 pub mod opfs;
 pub mod orbita;
+pub mod passagem;
 pub mod planta;
 pub mod ponto_da_parede;
 pub mod prazo;

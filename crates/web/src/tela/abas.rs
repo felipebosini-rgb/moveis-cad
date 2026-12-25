@@ -113,6 +113,10 @@ pub struct CroquiSinais {
     /// A câmera que a pessoa deixou na vista, com a parede: a vista montada de novo (salvar, trocar de aba) a usa.
     /// Apagada no "Ajustar", ao trocar de lado e ao voltar para a planta.
     pub camera_da_parede: RwSignal<Option<(AlvoDaFace, Camera)>>,
+    /// A passagem pedida ou em curso entre a planta e a parede (só desenho; ver `tela/passagem.rs`).
+    pub passagem: RwSignal<Option<super::passagem::Passagem>>,
+    /// A câmera de agora da vista da parede, para a passagem saber onde chegar. `None` sem vista montada e medida.
+    pub camera_da_vista: RwSignal<Option<Camera>>,
 }
 
 /// Um aviso da faixa da folha. `numero` identifica o aviso: o timer de 6 s só apaga o que ainda é ele. Quem
@@ -594,6 +598,8 @@ fn descartar_aba(aba: Aberta) {
         erro_do_aparelho_visto,
         detalhe,
         camera_da_parede,
+        passagem,
+        camera_da_vista,
     } = croqui;
     depois_de_desmontar(move || {
         sinal_da_aba.dispose();
@@ -614,6 +620,8 @@ fn descartar_aba(aba: Aberta) {
         erro_do_aparelho_visto.dispose();
         detalhe.dispose();
         camera_da_parede.dispose();
+        passagem.dispose();
+        camera_da_vista.dispose();
     });
 }
 
@@ -663,6 +671,8 @@ fn abrir_aba(ctx: Ctx, base: String, na_frente: bool, aba_inicial: Aba) -> u64 {
             erro_do_aparelho_visto: RwSignal::new(None),
             detalhe: RwSignal::new(None),
             camera_da_parede: RwSignal::new(None),
+            passagem: RwSignal::new(None),
+            camera_da_vista: RwSignal::new(None),
         },
     };
     ctx.abertos.update_value(|abertas| {

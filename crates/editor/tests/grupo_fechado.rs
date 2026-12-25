@@ -866,7 +866,7 @@ fn m6_p_bloqueado_recusa_com_a_frase_de_grupo_bloqueado_e_o_clique_escolhe_p() {
         let (mut s, id) = sessao_com_p_escolhido(&m, p);
         let antes = assinatura(&s, id);
         s.desagrupar_escolhidos_livres();
-        // O Desagrupar recusa antes de chamar a gravação: a frase dele é a curta.
+        // O Desagrupar tem erro próprio para o bloqueio, sem o complemento do modelo: a frase dele é a curta.
         assert_eq!(s.mensagem(), "o grupo está bloqueado", "desagrupar");
         assert_eq!(
             assinatura(&s, id),
@@ -1176,6 +1176,14 @@ fn c1a_duplo_com_a_chave_nao_traz_face_que_agora_e_de_p() {
         "a escolha não tem face de P: {:?}",
         escolha(&s)
     );
+    assert!(
+        matches!(
+            escolha(&s).iter().collect::<Vec<_>>()[..],
+            [AlvoRef::Grupo(_)]
+        ),
+        "a escolha é P: {:?}",
+        escolha(&s)
+    );
 }
 
 #[test]
@@ -1216,6 +1224,14 @@ fn c4_previa_do_mover_de_p_tem_as_arestas_das_duas_pecas() {
         24,
         "a prévia tem as 12 arestas de cada caixa de P"
     );
+    // A cópia tem conta própria para a prévia: também leva as duas peças.
+    s.alternar_copia_livre();
+    s.fita_mover(destino.0, destino.1);
+    assert_eq!(
+        s.previa_do_desenho_livre().len(),
+        24,
+        "a prévia da cópia tem as 12 arestas de cada caixa de P"
+    );
 }
 
 /// Desfazer volta ao `antes`, refazer dá de novo o `depois`, e a escolha só tem alvo que existe no modelo.
@@ -1227,8 +1243,14 @@ fn conferir_desfazer_refazer(
 ) {
     assert!(s.desfazer().is_some(), "desfazer existe");
     assert_eq!(assinatura(s, id), *antes, "desfazer volta ao de antes");
+    conferir_escolha_existe(s, id);
     assert!(s.refazer().is_some(), "refazer existe");
     assert_eq!(assinatura(s, id), *depois, "refazer dá de novo o de depois");
+    conferir_escolha_existe(s, id);
+}
+
+/// Todo alvo da escolha existe no modelo.
+fn conferir_escolha_existe(s: &Sessao, id: Id<ObjetoLivre>) {
     let alvos = AlvosLivres::de_modelo(&modelo_do(s, id));
     for a in escolha(s) {
         assert!(alvos.contem(a), "a escolha tem alvo que não existe: {a:?}");

@@ -1060,6 +1060,29 @@ fn e8b_referencia_fora_do_eixo_mede_no_eixo_com_a_trava() {
 }
 
 #[test]
+fn e8f_meio_da_borda_de_cima_nao_prende_o_fator_em_1() {
+    // Com a trava Z, F na base (0;0;0) e R no topo (0;0;0,72): o meio da borda de cima (0,3;0;0,72) é uma captura exata
+    // que cai sobre a reta, mas a referência fica longe do cursor. Como no Mover, a captura não prende: o fator vem do raio.
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_a_escala(s, id);
+        fixo_e_referencia(
+            s,
+            id,
+            v(0.0, 0.0, 0.0),
+            v(0.0, 0.0, 0.72),
+            Some(EixoMundo::Z),
+        );
+        cursor_em(s, id, v(0.3, 0.0, 0.72));
+        assert!(s.status().contains("Escala: "), "{nome}: {}", s.status());
+        assert!(
+            !s.status().contains("Escala: 1 ("),
+            "{nome}: a captura do meio prendeu o fator em 1: {}",
+            s.status()
+        );
+    });
+}
+
+#[test]
 fn e8c_fixo_no_topo_e_referencia_embaixo_grava_por_baixo() {
     // Medida final não espelha: F no topo (0;0;0,72), R na base; 900mm leva a base a z −0,18.
     nos_arranjos(&caixa_de_prova(), |s, id, nome| {

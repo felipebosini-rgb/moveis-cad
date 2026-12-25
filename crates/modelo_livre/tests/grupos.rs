@@ -579,3 +579,74 @@ fn t15_salvar_e_abrir_nao_tem_reparo_e_a_mesma_tabela() {
         AlvosLivres::de_modelo(&m).grupos
     );
 }
+
+/// Uma classe posta no id dado (o núcleo recusa classe de id que não é grupo nem instância).
+fn com_classe(m: &mut ModeloLivre, id: u32) {
+    m.operar(None, |x| {
+        x.classes.insert(id, "estante".into());
+        Ok(())
+    })
+    .expect("classe de teste");
+}
+
+#[test]
+fn r1_i_classe_de_a_sai_com_a() {
+    let mut m = ModeloLivre::novo();
+    let a = peca(&mut m, 0.0);
+    let b = peca(&mut m, 0.6);
+    let _pai = grupo(&mut m, &[a, b], "P");
+    com_classe(&mut m, a);
+    let al = AlvosLivres::de_modelo(&m);
+    desenho::apagar(&mut m, &alvos_do_grupo(&al, a), None).expect("apaga A");
+    assert!(!m.modelo().groups.contains_key(&a), "A some");
+    assert!(
+        !m.modelo().classes.contains_key(&a),
+        "a classe de A sai junto"
+    );
+}
+
+#[test]
+fn r1_ii_classes_de_a_e_de_p_saem_com_p() {
+    let mut m = ModeloLivre::novo();
+    let a = peca(&mut m, 0.0);
+    let b = peca(&mut m, 0.6);
+    let pai = grupo(&mut m, &[a, b], "P");
+    com_classe(&mut m, a);
+    com_classe(&mut m, pai);
+    desenho::apagar(&mut m, &[AlvoRef::Grupo(pai)], None).expect("apaga P");
+    assert!(!m.modelo().classes.contains_key(&a), "a classe de A sai");
+    assert!(!m.modelo().classes.contains_key(&pai), "a classe de P sai");
+}
+
+#[test]
+fn r1_iii_p_que_se_desfaz_com_classe_perde_a_classe() {
+    let mut m = ModeloLivre::novo();
+    let a = peca(&mut m, 0.0);
+    let pai = grupo(&mut m, &[a], "P");
+    m.operar(None, |x| {
+        let v1 = x.vertex_in(ponto(0.1, 0.1, 0.1), Some(pai));
+        let v2 = x.vertex_in(ponto(0.2, 0.1, 0.1), Some(pai));
+        let e = x.edge(v1, v2);
+        x.edges.get_mut(&e).expect("aresta").group = Some(pai);
+        Ok(())
+    })
+    .expect("linha direta em P");
+    com_classe(&mut m, pai);
+    let antes = AlvosLivres::de_modelo(&m);
+    desenho::apagar(&mut m, &alvos_do_grupo(&antes, a), None).expect("apaga A");
+    assert!(!m.modelo().groups.contains_key(&pai), "P some");
+    assert!(!m.modelo().classes.contains_key(&pai), "a classe de P sai");
+}
+
+#[test]
+fn r1_iv_instancia_com_classe_apagada_leva_a_classe() {
+    let mut m = ModeloLivre::novo();
+    let i = instancia_solta(&mut m);
+    com_classe(&mut m, i);
+    desenho::apagar(&mut m, &[AlvoRef::Instancia(i)], None).expect("apaga a instância");
+    assert!(!m.modelo().instances.contains_key(&i), "a instância some");
+    assert!(
+        !m.modelo().classes.contains_key(&i),
+        "a classe da instância sai"
+    );
+}

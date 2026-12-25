@@ -237,6 +237,7 @@ pub(crate) fn limpar_grupos_vazios(antes: &Model, depois: &mut Model) {
     }
     let com_antes = com_conteudo(antes);
     let com_depois = com_conteudo(depois);
+    let mut mudou = false;
     for p in candidatos {
         let perdeu = antes
             .subtree(p)
@@ -249,7 +250,11 @@ pub(crate) fn limpar_grupos_vazios(antes: &Model, depois: &mut Model) {
             });
         if perdeu {
             limpar_um(depois, p, &com_depois);
+            mudou = true;
         }
+    }
+    if mudou {
+        tirar_orfaos(depois);
     }
 }
 
@@ -334,4 +339,12 @@ fn tirar_grupo(m: &mut Model, g: u32) {
             v.group = None;
         }
     }
+}
+
+/// Tira de `classes` e de `cages` o que deixou de ser grupo ou instância: o núcleo recusa classe de id que não existe.
+/// Só olha o que ficou órfão agora, porque a porta parte de um modelo sem órfãos.
+pub(crate) fn tirar_orfaos(m: &mut Model) {
+    m.classes
+        .retain(|id, _| m.groups.contains_key(id) || m.instances.contains_key(id));
+    m.cages.retain(|id, _| m.groups.contains_key(id));
 }

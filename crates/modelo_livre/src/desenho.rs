@@ -438,6 +438,8 @@ pub fn apagar(
         );
         if !primeiro.is_empty() {
             modelo.delete(&primeiro)?;
+            // o núcleo recusa classe de id que já não é grupo nem instância: a classe de quem saiu sai junto
+            crate::grupos::tirar_orfaos(modelo);
         }
         let grupos: Vec<u32> = pedidos_grupos
             .iter()

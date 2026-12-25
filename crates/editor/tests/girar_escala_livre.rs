@@ -2,9 +2,11 @@
 //! em (1234,5; −678,9) mm, na cota 2800 mm; cada um em perspectiva e paralela. A caixa é de 600 x 560 x 720 mm, com canto
 //! em (0, 0, 0) no sistema do objeto.
 
+use editor::fita::EixoMundo;
 use editor::{Ferramenta, Modificadores, Sessao};
-use modelo::{Ambiente, Id, Nivel, ObjetoLivre, Transformacao};
-use modelo_livre::{DVec3, ModeloLivre, caixa_em_mm, de_geometria, para_geometria};
+use modelo::{Ambiente, GeometriaLivre, Id, Nivel, ObjetoLivre, Transformacao};
+use modelo_livre::guias::criar_ponto_guia;
+use modelo_livre::{DVec3, ModeloLivre, caixa_em_mm, de_geometria, desenho, para_geometria};
 use vista3d::ReferenciaObjeto;
 
 fn v(x: f64, y: f64, z: f64) -> DVec3 {
@@ -182,5 +184,612 @@ fn esc_no_arrasto_com_o_centro_ja_marcado_nao_marca_outro_ponto() {
                 "{f:?} {nome}: o soltar marcou outra partida depois do Esc"
             );
         }
+    }
+}
+
+/// Os 8 desvios de 1e-9 px no cursor, em volta do pixel: o clique tem de dar o mesmo resultado em todos.
+const DESVIOS: [(f64, f64); 8] = [
+    (1e-9, 0.0),
+    (-1e-9, 0.0),
+    (0.0, 1e-9),
+    (0.0, -1e-9),
+    (1e-9, 1e-9),
+    (-1e-9, 1e-9),
+    (1e-9, -1e-9),
+    (-1e-9, -1e-9),
+];
+
+/// Clica em `p` (metros, no objeto) com um desvio de pixel.
+fn clicar_desviado(s: &mut Sessao, id: Id<ObjetoLivre>, p: DVec3, (dx, dy): (f64, f64)) {
+    let q = pixel_do_ponto(s, id, p);
+    let q = (q.0 + dx, q.1 + dy);
+    s.fita_mover(q.0, q.1);
+    s.clicar_em(0, q.0, q.1, Modificadores::default());
+}
+
+/// Põe o cursor em `p` (metros, no objeto), sem clicar.
+fn cursor_em(s: &mut Sessao, id: Id<ObjetoLivre>, p: DVec3) {
+    ir(s, id, p);
+}
+
+fn digitar(s: &mut Sessao, texto: &str) {
+    for c in texto.chars() {
+        s.fita_digitar(c);
+    }
+}
+
+fn geometria(s: &Sessao, id: Id<ObjetoLivre>) -> GeometriaLivre {
+    s.projeto()
+        .modelos_livres()
+        .obter(id)
+        .unwrap()
+        .geometria
+        .clone()
+}
+
+/// Vértices, arestas e faces do objeto.
+fn contagem(s: &Sessao, id: Id<ObjetoLivre>) -> (usize, usize, usize) {
+    let m = de_geometria(&geometria(s, id)).unwrap().0;
+    let md = m.modelo();
+    (md.vertices.len(), md.edges.len(), md.faces.len())
+}
+
+fn pontos(s: &Sessao, id: Id<ObjetoLivre>) -> Vec<DVec3> {
+    de_geometria(&geometria(s, id))
+        .unwrap()
+        .0
+        .modelo()
+        .vertices
+        .values()
+        .map(|v| v.p)
+        .collect()
+}
+
+/// Há um vértice em `p`, a menos de `tol` metros.
+fn tem_vertice(s: &Sessao, id: Id<ObjetoLivre>, p: DVec3, tol: f64) -> bool {
+    pontos(s, id).iter().any(|q| (*q - p).length() <= tol)
+}
+
+/// O volume do objeto (metros cúbicos), pela soma dos tetraedros das faces.
+fn volume(s: &Sessao, id: Id<ObjetoLivre>) -> f64 {
+    let m = de_geometria(&geometria(s, id)).unwrap().0;
+    let md = m.modelo();
+    let mut total = 0.0;
+    for f in md.faces.values() {
+        let p: Vec<DVec3> = f.outer.iter().map(|i| md.vertices[i].p).collect();
+        for k in 1..p.len() - 1 {
+            total += p[0].dot(p[k].cross(p[k + 1])) / 6.0;
+        }
+    }
+    total
+}
+
+/// O que um giro ou uma escala gravada deixa: versão +1, nada pego, trava e caixa vazias, prévia vazia, a contagem e o
+/// volume dados, e o `desfazer` devolve a geometria de antes.
+fn confere_gravado(
+    s: &mut Sessao,
+    id: Id<ObjetoLivre>,
+    versao: u64,
+    antes: &GeometriaLivre,
+    (vertices, arestas, faces): (usize, usize, usize),
+    vol: Option<f64>,
+    nome: &str,
+) {
+    assert_eq!(
+        s.versao_do_projeto(),
+        versao + 1,
+        "{nome}: a versão não subiu 1"
+    );
+    assert!(!s.mover_tem_pegada(), "{nome}: a pegada ficou");
+    assert!(s.trava_livre().is_none(), "{nome}: a trava ficou");
+    assert!(
+        s.caixa_de_medidas_livre().is_none_or(str::is_empty),
+        "{nome}: a caixa ficou"
+    );
+    assert!(
+        s.previa_do_desenho_livre().is_empty(),
+        "{nome}: a prévia ficou"
+    );
+    assert_eq!(
+        contagem(s, id),
+        (vertices, arestas, faces),
+        "{nome}: a contagem"
+    );
+    if let Some(vol) = vol {
+        assert!(
+            (volume(s, id) - vol).abs() < 1e-9,
+            "{nome}: o volume {}",
+            volume(s, id)
+        );
+    }
+    s.desfazer();
+    assert!(
+        geometria(s, id) == *antes,
+        "{nome}: o desfazer não devolveu a geometria"
+    );
+}
+
+/// A recusa: a frase no rodapé, a versão e a geometria iguais, a pegada de pé.
+fn confere_recusa(
+    s: &Sessao,
+    id: Id<ObjetoLivre>,
+    versao: u64,
+    antes: &GeometriaLivre,
+    frase: &str,
+    nome: &str,
+) {
+    assert!(
+        s.status().contains(frase),
+        "{nome}: o rodapé é {:?}",
+        s.status()
+    );
+    assert_eq!(s.versao_do_projeto(), versao, "{nome}: a versão mudou");
+    assert!(geometria(s, id) == *antes, "{nome}: a geometria mudou");
+    assert!(s.mover_tem_pegada(), "{nome}: a pegada caiu");
+}
+
+/// Roda `f` nos seis arranjos, cada um numa sessão nova sobre `m`.
+fn nos_arranjos(m: &ModeloLivre, f: impl Fn(&mut Sessao, Id<ObjetoLivre>, &str)) {
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, m);
+        f(&mut s, id, &nome);
+    }
+}
+
+/// O cursor em `p` e o clique com a ferramenta `f`, com a escolha que já houver.
+fn tudo_com_o_girar(s: &mut Sessao, id: Id<ObjetoLivre>) {
+    escolher_tudo(s, id);
+    s.definir_ferramenta(Ferramenta::Girar);
+}
+
+/// Centro e direção do giro nas duas pontas do cubo de prova, com a trava dada (se houver).
+fn centro_e_direcao(s: &mut Sessao, id: Id<ObjetoLivre>, trava: Option<EixoMundo>) {
+    clicar(s, id, v(0.0, 0.0, 0.0));
+    if let Some(eixo) = trava {
+        s.alternar_trava_na_edicao(eixo);
+    }
+    clicar(s, id, v(0.6, 0.0, 0.0));
+}
+
+#[test]
+fn g1_girar_90_com_as_oito_pontas_exatas() {
+    // Com e sem trava, e com os 8 desvios de 1e-9 px no cursor. Antes de digitar: 14 linhas e "Girar: 0°". Depois de
+    // 90: os 8 vértices são exatos.
+    for trava in [Some(EixoMundo::Z), None] {
+        for desvio in std::iter::once((0.0, 0.0)).chain(DESVIOS) {
+            nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+                let nome = format!("{nome} trava={trava:?} desvio={desvio:?}");
+                tudo_com_o_girar(s, id);
+                let versao = s.versao_do_projeto();
+                let antes = geometria(s, id);
+                clicar_desviado(s, id, v(0.0, 0.0, 0.0), desvio);
+                if let Some(eixo) = trava {
+                    s.alternar_trava_na_edicao(eixo);
+                }
+                clicar_desviado(s, id, v(0.6, 0.0, 0.0), desvio);
+                assert!(s.status().contains("Girar: 0°"), "{nome}: {}", s.status());
+                assert_eq!(s.previa_do_desenho_livre().len(), 14, "{nome}: a prévia");
+                cursor_em(s, id, v(0.5, -0.3, 0.0));
+                digitar(s, "90");
+                s.enter_do_rodape();
+                assert!(s.status().contains("Girado 90°."), "{nome}: {}", s.status());
+                for x in [-0.56, 0.0] {
+                    for y in [0.0, 0.6] {
+                        for z in [0.0, 0.72] {
+                            assert!(
+                                tem_vertice(s, id, v(x, y, z), 0.0),
+                                "{nome}: falta o vértice ({x}; {y}; {z})"
+                            );
+                        }
+                    }
+                }
+                confere_gravado(s, id, versao, &antes, (8, 12, 6), Some(0.241920), &nome);
+            });
+        }
+    }
+}
+
+#[test]
+fn g1b_girar_menos_90_leva_o_canto_para_o_outro_lado() {
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_o_girar(s, id);
+        centro_e_direcao(s, id, Some(EixoMundo::Z));
+        cursor_em(s, id, v(0.5, -0.3, 0.0));
+        digitar(s, "-90");
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("Girado -90°."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert!(
+            tem_vertice(s, id, v(0.56, -0.6, 0.0), 0.0),
+            "{nome}: sem (0,56; -0,6; 0)"
+        );
+    });
+}
+
+#[test]
+fn g2_girar_30_e_22_5_com_a_ponta_no_lugar() {
+    for (graus, texto) in [(30.0f64, "30"), (22.5, "22,5")] {
+        nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+            tudo_com_o_girar(s, id);
+            centro_e_direcao(s, id, Some(EixoMundo::Z));
+            digitar(s, texto);
+            s.enter_do_rodape();
+            let a = graus.to_radians();
+            let esperado = v(0.6 * a.cos(), 0.6 * a.sin(), 0.0);
+            assert!(
+                tem_vertice(s, id, esperado, 1e-9),
+                "{nome}: a ponta não foi a ({esperado:?})"
+            );
+            assert!(s.status().contains("Girado"), "{nome}: {}", s.status());
+        });
+    }
+}
+
+#[test]
+fn g4b_topo_girado_por_inteiro_recusa_e_g4c_so_o_topo() {
+    // G4b: o topo da caixa dentro de uma cena com um retângulo. G4c: só o topo da caixa.
+    let com_retangulo = com_retangulo();
+    nos_arranjos(&com_retangulo, |s, id, nome| {
+        escolher_a_face_em(s, id, v(0.4, 0.25, 0.72));
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        s.definir_ferramenta(Ferramenta::Girar);
+        clicar(s, id, v(0.4, 0.25, 0.72));
+        clicar(s, id, v(0.5, 0.25, 0.72));
+        digitar(s, "20");
+        assert_eq!(s.previa_do_desenho_livre().len(), 14, "{nome}: a prévia");
+        s.enter_do_rodape();
+        confere_recusa(s, id, versao, &antes, GIRO_ENTORTA, nome);
+    });
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        escolher_o_topo(s, id);
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        s.definir_ferramenta(Ferramenta::Girar);
+        clicar(s, id, v(0.0, 0.0, 0.72));
+        clicar(s, id, v(0.6, 0.0, 0.72));
+        digitar(s, "20");
+        assert_eq!(s.previa_do_desenho_livre().len(), 10, "{nome}: a prévia");
+        s.enter_do_rodape();
+        confere_recusa(s, id, versao, &antes, GIRO_ENTORTA, nome);
+    });
+}
+
+const GIRO_ENTORTA: &str =
+    "Uma face deixaria de ser plana. Gire a peça inteira. Nada foi alterado.";
+
+/// Escolhe o topo da caixa de prova com o Selecionar (uma face).
+fn escolher_o_topo(s: &mut Sessao, id: Id<ObjetoLivre>) {
+    escolher_a_face_em(s, id, v(0.3, 0.28, 0.72));
+}
+
+/// Escolhe a face sob `p` (metros, no objeto) com um clique do Selecionar, e deixa o Girar pronto.
+fn escolher_a_face_em(s: &mut Sessao, id: Id<ObjetoLivre>, p: DVec3) {
+    let q = pixel_do_ponto(s, id, p);
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    s.fita_mover(q.0, q.1);
+    s.clicar_na_edicao_livre(q, Modificadores::default(), 1);
+    assert_eq!(
+        s.escolhidos_livres().len(),
+        1,
+        "a face em {p:?} não ficou escolhida"
+    );
+    s.definir_ferramenta(Ferramenta::Girar);
+}
+
+/// A caixa de prova com um retângulo de 0,1 x 0,1 m no topo, canto em (0,05; 0,2; 0,72).
+fn com_retangulo() -> ModeloLivre {
+    let mut m = caixa_de_prova();
+    let g = *m.modelo().groups.keys().next().unwrap();
+    desenho::desenhar_retangulo(
+        &mut m,
+        Some(g),
+        [
+            v(0.05, 0.2, 0.72),
+            v(0.15, 0.2, 0.72),
+            v(0.15, 0.3, 0.72),
+            v(0.05, 0.3, 0.72),
+        ],
+        None,
+    )
+    .unwrap();
+    m
+}
+
+/// Um retângulo solto de 0,4 x 0,3 m no piso (z 0), sem ser caixa.
+fn retangulo_solto() -> ModeloLivre {
+    let mut m = ModeloLivre::novo();
+    desenho::desenhar_retangulo(
+        &mut m,
+        None,
+        [
+            v(0.0, 0.0, 0.0),
+            v(0.4, 0.0, 0.0),
+            v(0.4, 0.3, 0.0),
+            v(0.0, 0.3, 0.0),
+        ],
+        None,
+    )
+    .unwrap();
+    m
+}
+
+#[test]
+fn g3_retangulo_solto_gira_por_cima_e_por_baixo() {
+    // A normal vira para quem olha: de cima, o giro de 30° é anti-horário; de baixo, o outro sentido.
+    let m = retangulo_solto();
+    for elevacao in [80.0, -80.0] {
+        nos_arranjos(&m, |s, id, nome| {
+            s.definir_elevacao_da_camera(elevacao);
+            s.definir_ferramenta(Ferramenta::Girar);
+            // O retângulo é escolhido com um clique, como o Selecionar faz.
+            let q = pixel_do_ponto(s, id, v(0.2, 0.1, 0.0));
+            s.definir_ferramenta(Ferramenta::Selecionar);
+            s.fita_mover(q.0, q.1);
+            s.clicar_na_edicao_livre(q, Modificadores::default(), 1);
+            s.definir_ferramenta(Ferramenta::Girar);
+            clicar(s, id, v(0.0, 0.0, 0.0));
+            clicar(s, id, v(0.4, 0.0, 0.0));
+            digitar(s, "30");
+            s.enter_do_rodape();
+            let nome = format!("{nome} elevacao={elevacao}");
+            let mut ys: Vec<f64> = pontos(s, id).iter().map(|p| p.y).collect();
+            ys.sort_by(f64::total_cmp);
+            let esperado: &[f64] = if elevacao > 0.0 {
+                &[0.0, 0.2, 0.259808, 0.459808]
+            } else {
+                &[-0.2, 0.0, 0.059808, 0.259808]
+            };
+            assert_eq!(ys.len(), esperado.len(), "{nome}: os vértices {ys:?}");
+            for (y, e) in ys.iter().zip(esperado) {
+                assert!((y - e).abs() < 1e-6, "{nome}: y {y} em vez de {e}");
+            }
+        });
+    }
+}
+
+#[test]
+fn g4_face_do_retangulo_gira_30_com_o_cursor_e_grava() {
+    let m = com_retangulo();
+    nos_arranjos(&m, |s, id, nome| {
+        escolher_a_face_em(s, id, v(0.1, 0.25, 0.72));
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        clicar(s, id, v(0.1, 0.25, 0.72));
+        clicar(s, id, v(0.3, 0.25, 0.72));
+        cursor_em(s, id, v(0.3, 0.4, 0.72));
+        assert!(s.status().contains("Girar: 37°"), "{nome}: {}", s.status());
+        assert_eq!(s.previa_do_desenho_livre().len(), 6, "{nome}: a prévia");
+        digitar(s, "30");
+        s.enter_do_rodape();
+        assert!(s.status().contains("Girado 30°."), "{nome}: {}", s.status());
+        confere_gravado(s, id, versao, &antes, (12, 16, 7), None, nome);
+    });
+}
+
+#[test]
+fn g5_clique_sem_captura_arredonda_o_angulo_ao_grau() {
+    // Clique no piso a 29,6° e raio 0,9: "Girado 30°." Outro giro, a -50,3°: "Girado -50°.". Com os desvios de pixel.
+    for desvio in std::iter::once((0.0, 0.0)).chain(DESVIOS) {
+        for (angulo, esperado) in [(29.6f64, "Girado 30°."), (-50.3, "Girado -50°.")] {
+            nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+                let nome = format!("{nome} a {angulo} desvio={desvio:?}");
+                tudo_com_o_girar(s, id);
+                let a = angulo.to_radians();
+                clicar_desviado(s, id, v(0.0, 0.0, 0.0), desvio);
+                s.alternar_trava_na_edicao(EixoMundo::Z);
+                clicar_desviado(s, id, v(0.6, 0.0, 0.0), desvio);
+                clicar_desviado(s, id, v(0.9 * a.cos(), 0.9 * a.sin(), 0.0), desvio);
+                assert!(s.status().contains(esperado), "{nome}: {}", s.status());
+            });
+        }
+    }
+}
+
+#[test]
+fn g5b_ponto_guia_a_29_6_grava_a_ponta_no_angulo() {
+    let mut m = retangulo_solto();
+    let a = 29.6f64.to_radians();
+    criar_ponto_guia(&mut m, v(0.6 * a.cos(), 0.6 * a.sin(), 0.0)).unwrap();
+    for desvio in std::iter::once((0.0, 0.0)).chain(DESVIOS) {
+        nos_arranjos(&m, |s, id, nome| {
+            escolher_tudo_do_retangulo(s, id);
+            let versao = s.versao_do_projeto();
+            clicar_desviado(s, id, v(0.0, 0.0, 0.0), desvio);
+            clicar_desviado(s, id, v(0.4, 0.0, 0.0), desvio);
+            clicar_desviado(s, id, v(0.6 * a.cos(), 0.6 * a.sin(), 0.0), desvio);
+            assert!(
+                s.status().contains("Girado 29,6°."),
+                "{nome}: {}",
+                s.status()
+            );
+            assert_eq!(s.versao_do_projeto(), versao + 1, "{nome}: não gravou");
+            let ponta = v(0.4 * a.cos(), 0.4 * a.sin(), 0.0);
+            assert!(
+                tem_vertice(s, id, ponta, 1e-9),
+                "{nome}: a ponta não foi a {ponta:?}"
+            );
+        });
+    }
+}
+
+/// Escolhe o retângulo solto (um clique do Selecionar no meio dele) e deixa o Girar pronto.
+fn escolher_tudo_do_retangulo(s: &mut Sessao, id: Id<ObjetoLivre>) {
+    let q = pixel_do_ponto(s, id, v(0.2, 0.1, 0.0));
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    s.fita_mover(q.0, q.1);
+    s.clicar_na_edicao_livre(q, Modificadores::default(), 1);
+    s.definir_ferramenta(Ferramenta::Girar);
+}
+
+#[test]
+fn g5c_trava_z_com_a_referencia_fora_do_centro_mede_no_plano_do_segundo_ponto() {
+    // O raio mede no plano que passa pelo segundo ponto (z 0,72), e não no plano do centro.
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_o_girar(s, id);
+        clicar(s, id, v(0.0, 0.0, 0.0));
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        clicar(s, id, v(0.6, 0.0, 0.72));
+        assert!(s.status().contains("Girar: 0°"), "{nome}: {}", s.status());
+        let a = 29.6f64.to_radians();
+        cursor_em(s, id, v(0.9 * a.cos(), 0.9 * a.sin(), 0.72));
+        clicar(s, id, v(0.9 * a.cos(), 0.9 * a.sin(), 0.72));
+        assert!(s.status().contains("Girado 30°."), "{nome}: {}", s.status());
+    });
+}
+
+#[test]
+fn g5d_o_rodape_nao_mostra_o_zero_quando_o_cursor_esta_na_borda() {
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_o_girar(s, id);
+        clicar(s, id, v(0.0, 0.0, 0.0));
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        clicar(s, id, v(0.6, 0.0, 0.0));
+        cursor_em(s, id, v(0.3, 0.0, 0.72));
+        assert!(!s.status().contains("Girar: 0°"), "{nome}: {}", s.status());
+    });
+}
+
+#[test]
+fn g6_vista_de_lado_recusa_o_clique_e_o_numero_grava() {
+    let m = retangulo_solto();
+    nos_arranjos(&m, |s, id, nome| {
+        s.definir_elevacao_da_camera(5.0);
+        escolher_tudo_do_retangulo(s, id);
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        clicar(s, id, v(0.0, 0.0, 0.0));
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        clicar(s, id, v(0.4, 0.0, 0.0));
+        cursor_em(s, id, v(0.15, -0.1, 0.0));
+        clicar(s, id, v(0.15, -0.1, 0.0));
+        assert!(
+            s.status().contains("Vista de lado:"),
+            "{nome}: {}",
+            s.status()
+        );
+        assert_eq!(s.versao_do_projeto(), versao, "{nome}: o clique gravou");
+        digitar(s, "30");
+        s.enter_do_rodape();
+        assert!(s.status().contains("Girado 30°."), "{nome}: {}", s.status());
+        assert!(geometria(s, id) != antes, "{nome}: o número não girou");
+    });
+}
+
+#[test]
+fn g7_angulos_fora_da_faixa_e_com_unidade_sao_recusados() {
+    let cx = caixa_de_prova();
+    for (texto, frase) in [
+        ("0", "Esse ângulo não muda nada."),
+        ("360", "Esse ângulo não muda nada."),
+        ("361", "Digite um ângulo entre -360 e 360."),
+        ("30mm", "Digite o ângulo em graus."),
+    ] {
+        nos_arranjos(&cx, |s, id, nome| {
+            tudo_com_o_girar(s, id);
+            let versao = s.versao_do_projeto();
+            let antes = geometria(s, id);
+            centro_e_direcao(s, id, Some(EixoMundo::Z));
+            digitar(s, texto);
+            s.enter_do_rodape();
+            confere_recusa(s, id, versao, &antes, frase, &format!("{nome} {texto}"));
+        });
+    }
+}
+
+#[test]
+fn g8_o_proprio_centro_e_recusado_e_a_previa_segue() {
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_o_girar(s, id);
+        clicar(s, id, v(0.0, 0.0, 0.0));
+        clicar(s, id, v(0.0, 0.0, 0.0));
+        assert!(
+            s.status()
+                .contains("Esse ponto é o próprio centro: escolha outro."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert!(s.mover_tem_pegada(), "{nome}: a pegada caiu");
+        assert_eq!(s.previa_do_desenho_livre().len(), 1, "{nome}: a prévia");
+    });
+}
+
+#[test]
+fn g9_aresta_sem_escolha_e_recusa_a_entorta() {
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        s.definir_ferramenta(Ferramenta::Girar);
+        clicar(s, id, v(0.2, 0.0, 0.72));
+        clicar(s, id, v(0.6, 0.0, 0.72));
+        digitar(s, "90");
+        assert_eq!(s.previa_do_desenho_livre().len(), 7, "{nome}: a prévia");
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        s.enter_do_rodape();
+        confere_recusa(s, id, versao, &antes, GIRO_ENTORTA, nome);
+        assert!(s.escolhidos_livres().is_empty(), "{nome}: ficou escolha");
+    });
+}
+
+#[test]
+fn g10_clique_no_vazio_nao_pega_nada() {
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        s.definir_ferramenta(Ferramenta::Girar);
+        clicar(s, id, v(-0.3, 0.0, 0.0));
+        assert!(
+            s.status()
+                .contains("Clique em cima do que quer girar, ou escolha antes com Selecionar."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert!(!s.mover_tem_pegada(), "{nome}: pegou");
+    });
+}
+
+#[test]
+fn g11_centro_no_meio_de_uma_aresta_gira_no_plano_da_vista() {
+    // [P4]: o centro numa aresta não usa a face sob o cursor; o plano é o da vista.
+    for desvio in std::iter::once((0.0, 0.0)).chain(DESVIOS) {
+        nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+            tudo_com_o_girar(s, id);
+            clicar_desviado(s, id, v(0.3, 0.0, 0.72), desvio);
+            clicar_desviado(s, id, v(0.6, 0.0, 0.72), desvio);
+            digitar(s, "90");
+            s.enter_do_rodape();
+            assert!(s.status().contains("Girado 90°."), "{nome}: {}", s.status());
+            let ps = pontos(s, id);
+            let minimo = |f: fn(&DVec3) -> f64| ps.iter().map(f).fold(f64::MAX, f64::min);
+            let maximo = |f: fn(&DVec3) -> f64| ps.iter().map(f).fold(f64::MIN, f64::max);
+            assert!((minimo(|p| p.x) + 0.26).abs() < 1e-6, "{nome}: x mínimo");
+            assert!((minimo(|p| p.y) + 0.3).abs() < 1e-6, "{nome}: y mínimo");
+            assert!((maximo(|p| p.x) - 0.3).abs() < 1e-6, "{nome}: x máximo");
+            assert!((maximo(|p| p.y) - 0.3).abs() < 1e-6, "{nome}: y máximo");
+            assert!((maximo(|p| p.z) - 0.72).abs() < 1e-6, "{nome}: z máximo");
+        });
+    }
+}
+
+#[test]
+fn g11b_centro_numa_ponta_com_a_aresta_vertical_passa_ao_plano_da_frente() {
+    for desvio in std::iter::once((0.0, 0.0)).chain(DESVIOS) {
+        nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+            tudo_com_o_girar(s, id);
+            clicar_desviado(s, id, v(0.0, 0.0, 0.0), desvio);
+            clicar_desviado(s, id, v(0.0, 0.0, 0.72), desvio);
+            digitar(s, "90");
+            s.enter_do_rodape();
+            assert!(s.status().contains("Girado 90°."), "{nome}: {}", s.status());
+            let ps = pontos(s, id);
+            let minimo = |f: fn(&DVec3) -> f64| ps.iter().map(f).fold(f64::MAX, f64::min);
+            let maximo = |f: fn(&DVec3) -> f64| ps.iter().map(f).fold(f64::MIN, f64::max);
+            assert!((minimo(|p| p.x) + 0.72).abs() < 1e-6, "{nome}: x mínimo");
+            assert!(maximo(|p| p.x).abs() < 1e-6, "{nome}: x máximo");
+            assert!(minimo(|p| p.y).abs() < 1e-6, "{nome}: y mínimo");
+            assert!((maximo(|p| p.y) - 0.56).abs() < 1e-6, "{nome}: y máximo");
+            assert!(minimo(|p| p.z).abs() < 1e-6, "{nome}: z mínimo");
+            assert!((maximo(|p| p.z) - 0.6).abs() < 1e-6, "{nome}: z máximo");
+        });
     }
 }

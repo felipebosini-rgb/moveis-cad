@@ -831,9 +831,10 @@ fn refazer_paineis(
 }
 
 /// Regra final: toda gravação com sucesso devolve TODOS os campos de medida ao valor do projeto,
-/// com ou sem medida digitada sem Enter (painéis e a `versao` da decoração). `Digitacao.pendente`
-/// só escolhe a frase da barra: desliga o aviso e devolve se havia essa medida.
-fn campos_voltam_ao_salvo(app: &Janela, e: &mut Estado) -> bool {
+/// com ou sem medida digitada sem Enter (painéis, a `versao` da decoração e a bandeja do
+/// eletrodoméstico). `Digitacao.pendente` só escolhe a frase da barra: desliga o aviso e devolve
+/// se havia essa medida. Usada também pela faxina, que grava por outro caminho.
+pub(crate) fn campos_voltam_ao_salvo(app: &Janela, e: &mut Estado) -> bool {
     let digitacao = app.global::<Digitacao>();
     let pendente = digitacao.get_pendente();
     refazer_paineis(
@@ -844,6 +845,7 @@ fn campos_voltam_ao_salvo(app: &Janela, e: &mut Estado) -> bool {
     );
     let decoracao = app.global::<DecoracaoUi>();
     decoracao.set_versao(decoracao.get_versao().wrapping_add(1));
+    crate::eletro_ui::espelhar_bandeja(app, &e.projeto.sessao, &mut e.eletro);
     digitacao.set_pendente(false);
     pendente
 }

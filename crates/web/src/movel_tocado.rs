@@ -31,9 +31,9 @@ const SOBRA_DO_LADO_PX: f64 = 60.0;
 /// Folga entre o texto de vertical que não cabe e a linha (a mesma de `elevacao_tela`, que é privada).
 const FOLGA_DO_TEXTO_AO_LADO_PX: f64 = 6.0;
 /// Normais na tela (Y para baixo): para cima, para baixo, para a direita e para a esquerda.
-const CIMA: (f64, f64) = (0.0, -1.0);
+pub(crate) const CIMA: (f64, f64) = (0.0, -1.0);
 const BAIXO: (f64, f64) = (0.0, 1.0);
-const DIREITA: (f64, f64) = (1.0, 0.0);
+pub(crate) const DIREITA: (f64, f64) = (1.0, 0.0);
 const ESQUERDA: (f64, f64) = (-1.0, 0.0);
 /// Os tipos de móvel que a frase de "corrigido" nomeia.
 const TIPOS_NOMEADOS: [&str; 4] = ["Balcão", "Aéreo", "Nicho", "Torre"];
@@ -80,9 +80,11 @@ pub struct PainelDoMovel {
     pub pendencias: Vec<String>,
     pub mais_pendencias: usize,
     pub erro: Option<String>,
-    /// A pergunta de "Apagar" está na tela (móvel que não é simples): o miolo mostra só ela, e o rodapé é
-    /// "Apagar" e "Voltar". Nasce `false`.
+    /// A pergunta de "Apagar" está na tela (móvel que não é simples ou tem bancada): o miolo mostra só ela, e o
+    /// rodapé é "Voltar e Apagar". Nasce `false`.
     pub apagando: bool,
+    /// As peças do móvel que não cabem (ver `peca_tocada::frase_do_que_nao_cabe`): as frases e a primeira peça.
+    pub nao_cabem: Option<(Vec<String>, croqui_movel::IdDaPeca)>,
     /// O móvel tem bancada visual (`Movel::bancada`): "Apagar" pergunta mesmo quando ele é simples.
     bancada: bool,
     exato: MovelDaFace,
@@ -281,6 +283,9 @@ impl PainelDoMovel {
             mais_pendencias,
             erro: None,
             apagando: false,
+            nao_cabem: crate::peca_tocada::frase_do_que_nao_cabe(
+                &croqui_movel::pecas_do_movel(projeto, face, movel).unwrap_or_default(),
+            ),
             bancada: projeto.obter(movel).is_some_and(|m| m.bancada.is_some()),
             exato,
             largura_da_face,
@@ -498,7 +503,7 @@ pub fn frase_do_corrigido(nome: &str, avisos: &[AvisoDoMovel]) -> String {
     frase
 }
 
-/// A pergunta de "Apagar" de um móvel que não é simples (as partes feitas no Windows vão junto).
+/// A pergunta de "Apagar" de um móvel que não é simples ou tem bancada (as partes feitas no Windows vão junto).
 pub const PERGUNTA_DE_APAGAR: &str =
     "Este móvel tem partes feitas no Axiordos do Windows. Apagar mesmo assim?";
 
@@ -692,25 +697,22 @@ fn cabe_na_linha(de: Ponto, ate: Ponto, valor_mm: f64) -> bool {
     (ate.x - de.x).hypot(ate.y - de.y) >= largura_texto + FOLGA_DO_TEXTO_PX
 }
 
-/// Uma cota pronta: a geometria da cota, o texto e o que ocupa. Texto que não cabe na linha sai para
-/// fora dela: a horizontal `recuo_px` na direção da normal, sem ângulo (a vertical não usa o recuo); a
-/// vertical deitada ao lado.
-fn cota_pronta(
-    movel: Id<Movel>,
-    campo: CampoDoMovel,
+/// Onde sai o texto da cota de `linha` (a geometria `g` dela) e o ângulo dele. Cabe na linha: o centro da
+/// geometria, como ela vem. Não cabe: a vertical deitada ao lado da linha; a horizontal `recuo_px` na direção
+/// da normal, sem ângulo. Usada também pela cota da peça (`peca_tocada::cota_da_peca`).
+pub(crate) fn texto_da_cota(
     linha: (Ponto, Ponto),
-    normal: (f64, f64),
+    g: &ct::GeometriaDaCota,
     valor_mm: f64,
-    estimada: bool,
+    vertical: bool,
+    normal: (f64, f64),
     recuo_px: f64,
-) -> CotaDoMovel {
-    // Altura e do piso são as verticais; as outras, horizontais.
-    let vertical = matches!(campo, CampoDoMovel::Altura | CampoDoMovel::DoPiso);
-    let valor = ct::texto_do_valor(valor_mm, false);
-    let g = ct::geometria_da_cota(linha.0, linha.1, normal);
-    let (texto, angulo) = if cabe_na_linha(linha.0, linha.1, valor_mm) {
-        (g.texto, g.angulo)
-    } else if vertical {
+) -> (Ponto, f64) {
+    if cabe_na_linha(linha.0, linha.1, valor_mm) {
+        return (g.texto, g.angulo);
+    }
+    if vertical {
+        let valor = ct::texto_do_valor(valor_mm, false);
         let largura_texto = ct::largura_do_texto_px(&valor, ct::ALTURA_DO_VALOR_PX);
         let lado = if normal.0 > 0.0 { 1.0 } else { -1.0 };
         (
@@ -728,7 +730,26 @@ fn cota_pronta(
             },
             0.0,
         )
-    };
+    }
+}
+
+/// Uma cota pronta: a geometria da cota, o texto e o que ocupa. Texto que não cabe na linha sai para
+/// fora dela: a horizontal `recuo_px` na direção da normal, sem ângulo (a vertical não usa o recuo); a
+/// vertical deitada ao lado.
+fn cota_pronta(
+    movel: Id<Movel>,
+    campo: CampoDoMovel,
+    linha: (Ponto, Ponto),
+    normal: (f64, f64),
+    valor_mm: f64,
+    estimada: bool,
+    recuo_px: f64,
+) -> CotaDoMovel {
+    // Altura e do piso são as verticais; as outras, horizontais.
+    let vertical = matches!(campo, CampoDoMovel::Altura | CampoDoMovel::DoPiso);
+    let valor = ct::texto_do_valor(valor_mm, false);
+    let g = ct::geometria_da_cota(linha.0, linha.1, normal);
+    let (texto, angulo) = texto_da_cota(linha, &g, valor_mm, vertical, normal, recuo_px);
     CotaDoMovel {
         movel,
         campo,

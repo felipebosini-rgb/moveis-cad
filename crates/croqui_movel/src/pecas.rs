@@ -6,6 +6,7 @@
 //! divisória ou embaixo da prateleira) e [`tirar_peca`] tira a peça. Só móvel simples: os outros
 //! recusam com a frase do Windows. Cada operação é uma transação com um passo de desfazer.
 
+use chapas::geometria::caixa_envolvente;
 use chapas::insercao::{FOLGA_MINIMA, FerramentaDaElevacao, ItensDoVao, VaoNaElevacao, vao_sob};
 use chapas::limites::MEDIDA_MINIMA;
 use chapas::vaos::{
@@ -14,10 +15,13 @@ use chapas::vaos::{
 };
 use chapas::{FonteIds, GeometriaDoVao, Pendencia, geometria_dos_vaos};
 use croqui::elevacao::Face;
-use modelo::{Conteudo, Id, Item, Movel, Projeto, Receita, Registro, Sentido, Tamanho, Vao};
+use modelo::{
+    Chave, Conteudo, Id, Item, Movel, Papel, Projeto, Receita, Registro, Sentido, Tamanho,
+    TipoFrente, Vao,
+};
 
 use crate::avisos::mm;
-use crate::na_face::{MovelDaFace, Volume, refazer, simples, vistos};
+use crate::na_face::{MovelDaFace, Visto, Volume, refazer, simples, vistos};
 use crate::{LIMITE_MODULO_MM, medida_de_mm, recalcular_no_registro};
 
 /// Frase do traço que não serve (poucos pontos, número inválido ou grande demais).
@@ -73,11 +77,39 @@ pub struct PecaDoMovel {
     pub z1: f64,
     /// O vão livre à esquerda da divisória ou embaixo da prateleira: a cota que se corrige.
     pub livre: f64,
-    /// Quantas prateleiras e divisórias de dentro saem junto se ela for tirada.
-    pub leva_junto: u32,
-    /// Quantas portas ou frentes saem junto se a divisória for tirada (duas portas passariam a
-    /// cobrir o mesmo vão, e só uma fica, mais larga: a regra do Windows).
-    pub frentes_que_saem: u32,
+    /// O que sai junto se ela for tirada (zero na prateleira).
+    pub leva: LevaJunto,
+    /// Se existe no móvel a chapa que o motor fez para ela. Divisória ou prateleira que não cabe
+    /// fica na lista sem chapa (`false`).
+    pub cabe: bool,
+}
+
+/// O que sai junto com uma divisória se ela for tirada: as prateleiras e as divisões de dentro
+/// (como o Windows), e as portas e frentes fixas que cobriam as partes (duas portas, uma por
+/// parte, viram uma só: a regra do Windows). Aberto não conta.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LevaJunto {
+    pub prateleiras: u32,
+    pub divisorias: u32,
+    pub portas: u32,
+    pub frentes_fixas: u32,
+}
+
+impl LevaJunto {
+    /// Se nada sai junto.
+    pub fn nada(&self) -> bool {
+        self.prateleiras == 0 && self.divisorias == 0 && self.portas == 0 && self.frentes_fixas == 0
+    }
+}
+
+/// Uma chapa do móvel que não é a de nenhuma peça de `pecas` (divisória ou prateleira que sobra,
+/// como a de um balcão com reguláveis ou a de um vão dividido em três partes), em mm na face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContornoDeDentro {
+    pub x0: f64,
+    pub x1: f64,
+    pub z0: f64,
+    pub z1: f64,
 }
 
 /// O que `por_peca` fez: o móvel, a peça nova e as pendências do motor.
@@ -108,6 +140,8 @@ pub fn pecas_do_movel(
 pub struct PecasNaFace {
     pub movel: MovelDaFace,
     pub pecas: Vec<PecaDoMovel>,
+    /// Chapas de divisória ou prateleira do móvel que não são de nenhuma peça de `pecas`.
+    pub outras: Vec<ContornoDeDentro>,
 }
 
 /// As peças de todos os móveis da face, na ordem de `moveis_da_face`. A face é refeita do projeto uma vez, e a
@@ -117,12 +151,52 @@ pub fn pecas_da_face(projeto: &Projeto, face: &Face) -> Result<Vec<PecasNaFace>,
     Ok(vistos(projeto, &face)?
         .into_iter()
         .map(|v| {
-            let pecas = receita_de_simples(projeto, v.m.movel)
-                .and_then(|receita| pecas_na_receita(projeto, &receita, &v.m).ok())
+            let com_chave = receita_de_simples(projeto, v.m.movel)
+                .and_then(|receita| pecas_e_chaves(projeto, &receita, &v.m).ok())
                 .unwrap_or_default();
-            PecasNaFace { movel: v.m, pecas }
+            let chaves: Vec<Chave> = com_chave.iter().map(|(_, k)| k.clone()).collect();
+            let outras = contornos_de_dentro(projeto, &v, &chaves);
+            let pecas = com_chave.into_iter().map(|(p, _)| p).collect();
+            PecasNaFace {
+                movel: v.m,
+                pecas,
+                outras,
+            }
         })
         .collect())
+}
+
+/// As chapas de divisória e de prateleira do móvel (fixa ou regulável) que não são as de `chaves`
+/// (as das peças), levadas à face pela origem do móvel (`v.ox`, `v.oz`). Só as que cabem no
+/// retângulo do móvel (folga de 0,5 mm); chapa que a geometria recusa é pulada.
+fn contornos_de_dentro(projeto: &Projeto, v: &Visto, chaves: &[Chave]) -> Vec<ContornoDeDentro> {
+    const FOLGA: f64 = 0.5;
+    let m = &v.m;
+    let mut saida: Vec<ContornoDeDentro> = projeto
+        .chapas_do_movel(m.movel)
+        .filter(|(_, c)| {
+            matches!(
+                c.papel,
+                Papel::Divisoria | Papel::PrateleiraFixa | Papel::PrateleiraRegulavel
+            )
+        })
+        .filter(|(_, c)| !c.chave().is_some_and(|k| chaves.contains(k)))
+        .filter_map(|(_, c)| caixa_envolvente(c).ok())
+        .map(|b| ContornoDeDentro {
+            x0: v.ox + b.min[0].mm(),
+            x1: v.ox + b.max[0].mm(),
+            z0: v.oz + b.min[2].mm(),
+            z1: v.oz + b.max[2].mm(),
+        })
+        .filter(|k| {
+            k.x0 >= m.distancia - FOLGA
+                && k.x1 <= m.distancia + m.largura + FOLGA
+                && k.z0 >= m.base - FOLGA
+                && k.z1 <= m.base + m.altura + FOLGA
+        })
+        .collect();
+    saida.sort_by(|a, b| a.x0.total_cmp(&b.x0).then(a.z0.total_cmp(&b.z0)));
+    saida
 }
 
 /// Põe uma divisória (risco em pé) ou uma prateleira fixa (risco deitado) no vão livre que contém o
@@ -526,9 +600,8 @@ fn tem_regulaveis(receita: &Receita, no: u32) -> bool {
     })
 }
 
-/// Quantas peças de dentro de um vão saem junto com ele: a prateleira fixa conta 1, a regulável
-/// a quantidade, e cada divisão de dentro conta `partes − 1`.
-fn pecas_de_dentro(vao: &Vao) -> u32 {
+/// Quantas prateleiras saem junto com um vão: a fixa conta 1, a regulável a quantidade.
+fn prateleiras_de_dentro(vao: &Vao) -> u32 {
     match &vao.conteudo {
         Conteudo::Livre(itens) => itens
             .iter()
@@ -539,10 +612,23 @@ fn pecas_de_dentro(vao: &Vao) -> u32 {
             })
             .sum(),
         Conteudo::Dividido { partes, .. } => {
+            partes.iter().map(|p| prateleiras_de_dentro(&p.vao)).sum()
+        }
+    }
+}
+
+/// Quantas divisões saem junto com um vão: cada vão dividido conta `partes − 1`, e as de dentro.
+fn divisorias_de_dentro(vao: &Vao) -> u32 {
+    match &vao.conteudo {
+        Conteudo::Livre(_) => 0,
+        Conteudo::Dividido { partes, .. } => {
             u32::try_from(partes.len())
                 .unwrap_or(u32::MAX)
                 .saturating_sub(1)
-                + partes.iter().map(|p| pecas_de_dentro(&p.vao)).sum::<u32>()
+                + partes
+                    .iter()
+                    .map(|p| divisorias_de_dentro(&p.vao))
+                    .sum::<u32>()
         }
     }
 }
@@ -554,8 +640,25 @@ fn pecas_na_receita(
     receita: &Receita,
     m: &MovelDaFace,
 ) -> Result<Vec<PecaDoMovel>, String> {
+    Ok(pecas_e_chaves(projeto, receita, m)?
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect())
+}
+
+/// As peças da receita, cada uma com a chave da chapa que o motor faz para ela (trecho 0, índice 0):
+/// a divisória leva o nó da primeira parte; a prateleira fixa, o nó do item.
+fn pecas_e_chaves(
+    projeto: &Projeto,
+    receita: &Receita,
+    m: &MovelDaFace,
+) -> Result<Vec<(PecaDoMovel, Chave)>, String> {
     let geos = geometria(projeto, receita)?;
     let vaos = todos_os_vaos(receita);
+    let chapas: Vec<Chave> = projeto
+        .chapas_do_movel(m.movel)
+        .filter_map(|(_, c)| c.chave().cloned())
+        .collect();
     let mut pecas = Vec::new();
 
     for vao in &vaos {
@@ -592,16 +695,24 @@ fn pecas_na_receita(
             },
         };
         let x0 = d.min.0 + livre;
-        pecas.push(PecaDoMovel {
+        let chave = Chave::no_trecho(0, esquerda.vao.no, Papel::Divisoria, 0);
+        let (portas, frentes_fixas) = frentes_que_saem(receita, vao.no);
+        let peca = PecaDoMovel {
             peca: IdDaPeca::Divisoria { vao: vao.no },
             x0,
             x1: x0 + d.espessura.mm(),
             z0: d.min.1,
             z1: d.max.1,
             livre,
-            leva_junto: partes.iter().map(|p| pecas_de_dentro(&p.vao)).sum(),
-            frentes_que_saem: frentes_que_saem(receita, vao.no),
-        });
+            leva: LevaJunto {
+                prateleiras: partes.iter().map(|p| prateleiras_de_dentro(&p.vao)).sum(),
+                divisorias: partes.iter().map(|p| divisorias_de_dentro(&p.vao)).sum(),
+                portas,
+                frentes_fixas,
+            },
+            cabe: chapas.contains(&chave),
+        };
+        pecas.push((peca, chave));
     }
 
     for vao in &vaos {
@@ -616,33 +727,51 @@ fn pecas_na_receita(
             continue;
         };
         for p in &lidos.prateleiras_fixas {
-            pecas.push(PecaDoMovel {
+            let chave = Chave::no_trecho(0, p.no, Papel::PrateleiraFixa, 0);
+            let peca = PecaDoMovel {
                 peca: IdDaPeca::Prateleira { no: p.no },
                 x0: v.min.0,
                 x1: v.max.0,
                 z0: v.min.1 + p.base.mm(),
                 z1: v.min.1 + p.topo.mm(),
                 livre: p.base.mm(),
-                leva_junto: 0,
-                frentes_que_saem: 0,
-            });
+                leva: LevaJunto::default(),
+                cabe: chapas.contains(&chave),
+            };
+            pecas.push((peca, chave));
         }
     }
 
-    pecas.sort_by(|a, b| a.x0.total_cmp(&b.x0).then(a.z0.total_cmp(&b.z0)));
+    pecas.sort_by(|(a, _), (b, _)| a.x0.total_cmp(&b.x0).then(a.z0.total_cmp(&b.z0)));
     Ok(pecas)
 }
 
-/// Quantas frentes saem junto se a divisória `vao_no` for tirada: as que cobrem as duas partes
-/// viram uma só (`juntar_vao` numa cópia da receita).
-fn frentes_que_saem(receita: &Receita, vao_no: u32) -> u32 {
+/// Quantas portas e frentes fixas saem junto se a divisória `vao_no` for tirada: as frentes cujo
+/// `no` some com `juntar_vao` (numa cópia da receita). Porta conta 1, par de portas 2, frente fixa
+/// 1; aberto não conta. `(portas, frentes_fixas)`.
+fn frentes_que_saem(receita: &Receita, vao_no: u32) -> (u32, u32) {
     let mut nova = receita.clone();
     if juntar_vao(&mut nova, vao_no).is_err() {
-        return 0;
+        return (0, 0);
     }
-    let antes: usize = receita.trechos.iter().map(|t| t.frentes.len()).sum();
-    let depois: usize = nova.trechos.iter().map(|t| t.frentes.len()).sum();
-    u32::try_from(antes.saturating_sub(depois)).unwrap_or(0)
+    let depois: Vec<u32> = nova
+        .trechos
+        .iter()
+        .flat_map(|t| t.frentes.iter().map(|f| f.no))
+        .collect();
+    let (mut portas, mut frentes_fixas) = (0, 0);
+    for f in receita.trechos.iter().flat_map(|t| t.frentes.iter()) {
+        if depois.contains(&f.no) {
+            continue;
+        }
+        match f.tipo {
+            TipoFrente::Porta { .. } => portas += 1,
+            TipoFrente::ParDePortas => portas += 2,
+            TipoFrente::Fixa => frentes_fixas += 1,
+            _ => {}
+        }
+    }
+    (portas, frentes_fixas)
 }
 
 /// Na cópia, a altura da prateleira fixa `no` do vão livre `vao_no` vira `altura`. `false` se não

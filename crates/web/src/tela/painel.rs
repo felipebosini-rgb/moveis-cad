@@ -126,6 +126,10 @@ pub(super) enum Acao {
     DetalharParede,
     /// "Apagar" da confirmação.
     ConfirmarApagar,
+    /// "Medidas do móvel" do painel da peça: troca para o painel do móvel dela (M3b-2).
+    VerMovel,
+    /// "Ver" de uma peça que não cabe, no painel do móvel: abre o painel desta peça (M3b-2).
+    VerPeca(croqui_movel::IdDaPeca),
     TrocarDobradica,
     OutroLado,
     Fechar,

@@ -61,6 +61,8 @@ struct Trabalho {
     id: u64,
     s: CroquiSinais,
     tela: RwSignal<Tela>,
+    /// O desenho da planta do nível (o que a passagem leva para a parede).
+    planta: RwSignal<Option<ct::PlantaDoCroqui>>,
     /// A revisão do projeto (a que o painel guarda ao abrir).
     rev: RwSignal<u64>,
     /// A ferramenta da barra e o painel aberto sobre a folha.
@@ -130,6 +132,7 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
         id,
         s,
         tela,
+        planta,
         rev,
         ferramenta,
         painel,
@@ -1969,6 +1972,15 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
             }) = t.painel.get_untracked()
             {
                 t.painel.set(None);
+                // A passagem (só desenho) é pedida antes: ela mede a planta que sai, e o detalhe troca logo depois.
+                super::passagem::pedir_ida(
+                    t.ctx,
+                    t.id,
+                    t.s,
+                    nivel_da_folha(t),
+                    alvo,
+                    t.planta.get_untracked(),
+                );
                 let topo = abas::topo_do_historico(t.ctx, t.id);
                 t.s.detalhe.set(Some(abas::Detalhe {
                     alvo,

@@ -82,6 +82,7 @@ mod obra_objetos_ui;
 mod obra_ui;
 mod peca_ui;
 mod perfil_arquivo_ui;
+mod perfil_dxf_ui;
 mod peso_projeto_ui;
 mod planta_botoes;
 #[cfg(test)]

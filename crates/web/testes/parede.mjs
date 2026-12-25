@@ -42,6 +42,10 @@
 //      dentro da porta, a tela baixa, a medida digitada que não se perde (38a a 38e) e o recado dentro do painel
 //      (39a a 39d: a frase de "Salvar" na metade direita, a tecla que a tira, o foco por cota com medida digitada, e o
 //      painel que não cobre o ponto baixo em retrato);
+//  40 (P3, a passagem): 40a ida, 40b sentido, 40c volta, 40d toque no meio (sobre a porta), 40d2 toque no "Voltar" no
+//      meio, 40e tecla, 40f palma, 40g aba, 40h salvar não anima, 40i faixa acima da camada, 40j "Ver do outro lado" e o
+//      sem movimento; 40k obra grande, com o relógio real (o intervalo entre quadros, sem conferir tempo);
+//  os blocos 3, 14 e 28 também rodam "(com movimento)", com o mesmo corpo (a passagem anima de verdade);
 //  por último: nenhum erro no console.
 // Capturas nos blocos 1, 2, 7, 8, 13, 14, 16, 18, 20, 21, 23, 30, 30b, 37 (ponto-grade-*, ponto-novo-*) e 39
 // (ponto-recado-*) (AXIORDOS_CAPTURAS). O bloco 7 tem porta a 97 mm do canto e janela.
@@ -49,7 +53,9 @@
 // Uso (depois de `trunk build --release` em crates/web):
 //   NODE_PATH=/opt/node-tools/node_modules node crates/web/testes/parede.mjs
 //
-// Variáveis: AXIORDOS_DIST (pasta do build; padrão ../dist) e AXIORDOS_CAPTURAS (pasta das capturas; padrão /tmp).
+// Variáveis: AXIORDOS_DIST (pasta do build; padrão ../dist), AXIORDOS_CAPTURAS (pasta das capturas; padrão /tmp) e
+// AXIORDOS_SO (só roda os blocos cujo nome começa por ele, ex.: AXIORDOS_SO=40; sem ele, roda tudo; se nenhum bloco
+// começar por ele, falha com "nenhum bloco rodou").
 
 import { createServer } from 'node:http';
 import { readFile, stat, mkdtemp } from 'node:fs/promises';
@@ -67,6 +73,9 @@ const AQUI = dirname(fileURLToPath(import.meta.url));
 const DIST = process.env.AXIORDOS_DIST ?? join(AQUI, '..', 'dist');
 const OBRA = join(AQUI, 'dados', 'obra-com-moveis.axarq');
 const CAPTURAS = process.env.AXIORDOS_CAPTURAS ?? '/tmp';
+const SO = process.env.AXIORDOS_SO ?? '';
+// Quantos blocos rodaram (com AXIORDOS_SO, zero é falha: o filtro não casou com nenhum).
+let blocosRodados = 0;
 
 const TIPOS = {
   '.html': 'text/html; charset=utf-8',
@@ -140,8 +149,9 @@ function ligarErros(pagina, erros) {
   });
 }
 
-async function novoContexto(navegador) {
-  const contexto = await navegador.newContext(OPCOES_IPAD);
+async function novoContexto(navegador, movimento = false) {
+  // com movimento, a passagem anima (blocos 40 e os repetidos "(com movimento)"); sem, a passagem nem começa
+  const contexto = await navegador.newContext({ ...OPCOES_IPAD, reducedMotion: movimento ? 'no-preference' : 'reduce' });
   await contexto.addInitScript(GANCHO);
   return contexto;
 }
@@ -322,8 +332,10 @@ async function paginaNova(contexto, erros) {
   return pagina;
 }
 
-async function bloco(nome, corpo) {
-  const contexto = await novoContexto(navegador);
+async function bloco(nome, corpo, { movimento = false } = {}) {
+  if (SO && !nome.startsWith(SO)) return;
+  blocosRodados += 1;
+  const contexto = await novoContexto(navegador, movimento);
   const erros = [];
   try {
     await corpo(contexto, erros);
@@ -438,6 +450,12 @@ async function abrirVistaEm(pagina, x, y) {
   await pagina.waitForSelector('section[aria-label="Parede"]', { timeout: 5_000 }).catch(() => {});
   await pagina.getByRole('button', { name: 'Detalhar parede', exact: true }).click();
   await pagina.waitForSelector('section.vista-parede', { timeout: 5_000 });
+  await semCamada(pagina);
+}
+
+// Espera a camada da passagem sumir (com movimento ela dura uns 600 ms; sem movimento nunca existe).
+async function semCamada(pagina) {
+  await pagina.waitForFunction(() => document.querySelector('.camada-da-passagem') === null, undefined, { timeout: 5_000 });
 }
 
 // O aviso da faixa da vista (o primeiro), ou `null`.
@@ -509,7 +527,7 @@ await bloco('2 espelho: o mesmo trecho dos dois lados', async (contexto, erros) 
   await capturar(pagina, 'parede-2-espelho.png');
 });
 
-await bloco('3 voltar para a planta e trocar de aba', async (contexto, erros) => {
+async function corpo3(contexto, erros) {
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Voltar');
   await tracar(pagina, RETANGULO);
@@ -519,6 +537,7 @@ await bloco('3 voltar para a planta e trocar de aba', async (contexto, erros) =>
   await abrirVistaEm(pagina, ...POR_DENTRO_DA_PAREDE_DE_BAIXO);
   await pagina.getByRole('button', { name: 'Voltar para a planta', exact: true }).click();
   await pagina.waitForSelector('svg.folha', { timeout: 5_000 });
+  await semCamada(pagina);
   confere((await transformacaoDaCamera(pagina)) === antes, '3. "Voltar para a planta" devolve a câmera da planta como estava');
 
   await abrirVistaEm(pagina, ...POR_DENTRO_DA_PAREDE_DE_BAIXO);
@@ -529,6 +548,7 @@ await bloco('3 voltar para a planta e trocar de aba', async (contexto, erros) =>
   confere((await pagina.locator('section.vista-parede').count()) === 1, '3. trocar para a Planta e voltar ao Croqui mantém a vista aberta');
   await pagina.getByRole('button', { name: 'Voltar para a planta', exact: true }).click();
   await pagina.waitForSelector('svg.folha', { timeout: 5_000 });
+  await semCamada(pagina);
 
   // (a) Ampliada, trocar de aba e voltar: a câmera é a mesma.
   await abrirVistaEm(pagina, ...POR_DENTRO_DA_PAREDE_DE_BAIXO);
@@ -547,6 +567,7 @@ await bloco('3 voltar para a planta e trocar de aba', async (contexto, erros) =>
   );
   await pagina.getByRole('button', { name: 'Voltar para a planta', exact: true }).click();
   await pagina.waitForSelector('svg.folha', { timeout: 5_000 });
+  await semCamada(pagina);
 
   // (b) "Ajustar" depois de ampliar, trocar de aba e voltar: a câmera é a do enquadramento, não a ampliada.
   await abrirVistaEm(pagina, ...POR_DENTRO_DA_PAREDE_DE_BAIXO);
@@ -566,7 +587,9 @@ await bloco('3 voltar para a planta e trocar de aba', async (contexto, erros) =>
     (await pagina.locator('section.vista-parede').count()) === 1 && (await transformacaoDaVista(pagina)) === enquadradaB,
     '3b. "Ajustar", trocar de aba e voltar: a câmera é a do enquadramento, não a ampliada',
   );
-});
+}
+await bloco('3 voltar para a planta e trocar de aba', corpo3);
+await bloco('3 voltar para a planta e trocar de aba (com movimento)', corpo3, { movimento: true });
 
 // (c) Numa sala com divisória, "Ver do outro lado" mostra de novo o aviso de largura estimada: o primeiro sai
 // antes (6 s), então o que aparece depois é um aviso novo.
@@ -1022,7 +1045,7 @@ async function salaComAbertura(pagina, nome, x) {
   await pagina.waitForTimeout(300);
 }
 
-await bloco('14 corrigir a porta', async (contexto, erros) => {
+async function corpo14(contexto, erros) {
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Corrigir porta');
   await salaComAbertura(pagina, 'Porta', -1519);
@@ -1062,7 +1085,9 @@ await bloco('14 corrigir a porta', async (contexto, erros) => {
   confere(((await avisoDaVista(pagina)) ?? '').includes(MSG_LIMITE), '14. um segundo "Desfazer" mostra o limite (era uma mudança só)');
   const depois = (await cotasDe(pagina, 'trecho'))[0].valor;
   confere(Math.abs(depois - antes) <= 1, `14. o limite não muda a porta (${depois} de ${antes})`);
-});
+}
+await bloco('14 corrigir a porta', corpo14);
+await bloco('14 corrigir a porta (com movimento)', corpo14, { movimento: true });
 
 await bloco('15 largura e altura juntas pelo corpo da porta', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
@@ -1580,7 +1605,7 @@ await bloco('27 largura 900 e depois o canto direito', async (contexto, erros) =
   confere(Math.abs(dir - mostrado.direito) <= 1, `27. a cota do canto direito é a do painel (${dir} de ${mostrado.direito})`);
 });
 
-await bloco('28 toque com tremor não mexe na câmera', async (contexto, erros) => {
+async function corpo28(contexto, erros) {
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Tremor');
   await salaComAbertura(pagina, 'Porta', -1519);
@@ -1598,7 +1623,9 @@ await bloco('28 toque com tremor não mexe na câmera', async (contexto, erros) 
   await esperarPainel(pagina);
   confere((await tituloDoPainel(pagina)) === 'Porta', `28. o tremor abre o painel da porta (${await tituloDoPainel(pagina)})`);
   confere((await transformacaoDaCamera(pagina)) === camera, '28. o transform da câmera é o mesmo depois do toque com tremor');
-});
+}
+await bloco('28 toque com tremor não mexe na câmera', corpo28);
+await bloco('28 toque com tremor não mexe na câmera (com movimento)', corpo28, { movimento: true });
 
 await bloco('29 caneta com o dedo apoiado', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
@@ -2601,9 +2628,550 @@ await bloco('39 recado dentro do painel: a frase de salvar, a tecla, o foco por 
   confere(circulo !== null && !cobre, '39d. em retrato, o painel não cobre o círculo do ponto gravado baixo');
 });
 
+// ---- Bloco 40: a passagem da planta para a parede (P3), com relógio controlado. ----
+// Os blocos 40 pedem movimento (`reducedMotion: 'no-preference'`). O relógio troca o `requestAnimationFrame` por uma
+// fila e o `performance.now` por um número: `quadro(pagina, ms)` anda até `ms` depois do primeiro quadro (o da
+// chegada medida) e roda a fila de uma vez. O `desligarRelogio` devolve os originais.
+
+// Instala o relógio na página (o que o `RELOGIO` de `/tmp/passagem-capturas/capturar.mjs` faz), e mede o tempo real de cada quadro.
+const INSTALAR_RELOGIO = () => {
+  const real = { agora: performance.now, quadro: window.requestAnimationFrame };
+  const agoraReal = () => real.agora.call(performance);
+  let agora = 1000;
+  let inicio = null;
+  const fila = [];
+  Object.defineProperty(performance, 'now', { value: () => agora, configurable: true, writable: true });
+  window.requestAnimationFrame = (f) => {
+    fila.push(f);
+    return fila.length;
+  };
+  window.__relogio = {
+    // Anda até `ms` depois do primeiro `ir` (ou depois do `recomecar`) e roda a fila; devolve o tempo real gasto.
+    ir(ms) {
+      if (inicio === null) inicio = agora;
+      agora = inicio + ms;
+      const t0 = agoraReal();
+      for (const f of fila.splice(0)) f(agora);
+      return agoraReal() - t0;
+    },
+    recomecar() {
+      inicio = null;
+    },
+    // Devolve os originais e agenda no tempo real o que ficou na fila.
+    desligar() {
+      Object.defineProperty(performance, 'now', { value: real.agora, configurable: true, writable: true });
+      window.requestAnimationFrame = real.quadro;
+      for (const f of fila.splice(0)) real.quadro.call(window, f);
+      delete window.__relogio;
+    },
+  };
+};
+
+const ligarRelogio = (pagina) => pagina.evaluate(INSTALAR_RELOGIO);
+const recomecarRelogio = (pagina) => pagina.evaluate(() => window.__relogio.recomecar());
+const quadro = (pagina, ms) => pagina.evaluate((m) => window.__relogio.ir(m), ms);
+const desligarRelogio = (pagina) => pagina.evaluate(() => window.__relogio?.desligar());
+
+// O estado da camada agora: `null` sem camada; senão o `data-u` e a opacidade.
+const estadoDaCamada = (pagina) =>
+  pagina.evaluate(() => {
+    const el = document.querySelector('.camada-da-passagem');
+    return el ? { u: Number(el.getAttribute('data-u')), opacidade: Number(getComputedStyle(el).opacity) } : null;
+  });
+
+// Conta as aparições da camada no DOM (um MutationObserver), a partir de agora.
+async function vigiarCamadas(pagina) {
+  await pagina.evaluate(() => {
+    window.__vigia?.disconnect();
+    window.__aparicoes = 0;
+    window.__vigia = new MutationObserver((lista) => {
+      for (const m of lista) {
+        for (const n of m.addedNodes) {
+          if (n.nodeType === 1 && (n.matches('.camada-da-passagem') || n.querySelector('.camada-da-passagem'))) {
+            window.__aparicoes += 1;
+          }
+        }
+      }
+    });
+    window.__vigia.observe(document.body, { childList: true, subtree: true });
+  });
+}
+const aparicoesDaCamada = (pagina) => pagina.evaluate(() => window.__aparicoes ?? -1);
+
+// Os 4 cantos do primeiro quadro de `.passagem-frentes` na tela: piso esquerdo, piso direito, topo direito, topo esquerdo.
+const cantosDaFrente = (pagina) =>
+  pagina.evaluate(() => {
+    const camada = document.querySelector('.camada-da-passagem');
+    const d = camada?.querySelector('.passagem-frentes')?.getAttribute('d') ?? '';
+    const numeros = (d.split(/(?=M)/)[0] ?? '').match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+    if (numeros.length < 8) return null;
+    const r = camada.getBoundingClientRect();
+    return [0, 2, 4, 6].map((i) => ({ x: r.left + numeros[i], y: r.top + numeros[i + 1] }));
+  });
+
+// Os mesmos 4 cantos da parede de frente, como a vista a desenha (x de 0 à largura, z de 0 a 2700), na tela (com a
+// borda de 1 px do svg, como a prévia cai).
+async function cantosDaVista(pagina, largura) {
+  const saida = [];
+  for (const [x, z] of [[0, 0], [largura, 0], [largura, 2700], [0, 2700]]) {
+    const [px, py] = await naVistaExata(pagina, x, z);
+    saida.push({ x: px, y: py });
+  }
+  return saida;
+}
+
+// A câmera da planta (a folha que não é a vista), como `camera`, mas com o seletor da passagem: a folha da planta
+// fica na página mesmo com a vista aberta, e a primeira `svg.folha` pode ser a vista.
+async function cameraDaPlanta(pagina) {
+  return pagina.evaluate(() => {
+    const svg = document.querySelector('section.croqui-secao svg.folha:not(.vista-da-parede)');
+    const r = svg.getBoundingClientRect();
+    const [a, , , d, e, f] = svg
+      .querySelector('g.camera')
+      .getAttribute('transform')
+      .replace(/matrix\(|\)/g, '')
+      .trim()
+      .split(/\s+/)
+      .map(Number);
+    return { a, d, e, f, esquerda: r.left + svg.clientLeft, topo: r.top + svg.clientTop };
+  });
+}
+
+// Os 2 cantos do piso da face de baixo da sala, na planta (mm), do contorno do cômodo no projeto exportado: a aresta
+// de baixo do cômodo, de dentro. Devolve [esquerdo, direito] de quem olha a parede de dentro (esquerdo a leste).
+// Lê o contorno, e não a sala de ajudante: o traço da caneta não sai exato.
+function cantosDoPisoDaSala(projeto) {
+  const contorno = Object.values(projeto.comodos ?? {})[0]?.contorno ?? [];
+  const yMin = Math.min(...contorno.map((p) => p.y));
+  const xs = contorno.filter((p) => Math.abs(p.y - yMin) <= 1).map((p) => p.x);
+  return [
+    { x: Math.max(...xs), y: yMin },
+    { x: Math.min(...xs), y: yMin },
+  ];
+}
+
+// A maior distância (px) entre dois conjuntos de pontos de mesmo tamanho, pareados por ordem.
+const maiorDistancia = (dos, aos) => Math.max(...dos.map((p, i) => Math.hypot(p.x - aos[i].x, p.y - aos[i].y)));
+
+// A sala 4 x 3 m com uma porta na parede de baixo (sem painel aberto).
+async function salaComPorta(pagina) {
+  await salaComDivisoria(pagina, { divisoria: false });
+  await ferramenta(pagina, 'Porta').click();
+  await tocarMm(pagina, -1519, -1500);
+  await pagina.keyboard.press('Escape');
+  await pagina.waitForTimeout(200);
+}
+
+// O painel da parede aberto por dentro. O toque é longe da porta (ela vai de x = -1519 para a direita): à direita.
+async function abrirPainelDaParede(pagina) {
+  await tocarMm(pagina, 1000, -1470);
+  await pagina.waitForSelector('section[aria-label="Parede"]', { timeout: 5_000 });
+  await pagina.waitForTimeout(200);
+}
+
+async function plantaComPainelDaParede(pagina) {
+  await salaComPorta(pagina);
+  await abrirPainelDaParede(pagina);
+}
+
+// "Detalhar parede" com o relógio já ligado: a ida começa no primeiro `quadro`.
+async function detalharComRelogio(pagina) {
+  await pagina.getByRole('button', { name: 'Detalhar parede', exact: true }).click();
+  await recomecarRelogio(pagina);
+}
+
+// Toques e cliques no ponto (px) da janela, no elemento que está ali (o que o navegador faria).
+async function despachar(pagina, x, y, eventos) {
+  await pagina.evaluate(
+    ([x, y, lista]) => {
+      const alvo = document.elementFromPoint(x, y) ?? document.body;
+      for (const e of lista) {
+        const base = {
+          clientX: x,
+          clientY: y,
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          button: 0,
+          buttons: e.tipo === 'pointerdown' ? 1 : 0,
+        };
+        if (e.tipo === 'click') alvo.dispatchEvent(new MouseEvent('click', base));
+        else alvo.dispatchEvent(new PointerEvent(e.tipo, { ...base, pointerId: e.id, pointerType: 'touch', isPrimary: e.id === 1 }));
+      }
+    },
+    [x, y, eventos],
+  );
+}
+
+const TOQUE_COM_CLIQUE = [{ tipo: 'pointerdown', id: 1 }, { tipo: 'pointerup', id: 1 }, { tipo: 'click' }];
+
+async function centroDaVista(pagina) {
+  const caixa = await pagina.locator('svg.vista-da-parede').boundingBox();
+  return [caixa.x + caixa.width / 2, caixa.y + caixa.height / 2];
+}
+
+// O meio do corpo da primeira porta da vista (como o bloco 28).
+async function pontoDaPorta(pagina) {
+  const d = (await cotasDe(pagina, 'trecho'))[0].valor;
+  const l = (await cotasDe(pagina, 'abertura-largura'))[0].valor;
+  const h = (await cotasDe(pagina, 'abertura-altura'))[0].valor;
+  return naVista(pagina, d + l / 2, h / 2);
+}
+
+// O estado do "Desfazer" da planta (fora da vista): o texto e se está desabilitado.
+const estadoDoDesfazer = (pagina) =>
+  pagina.$$eval('button', (els) =>
+    els
+      .filter((b) => /^Desfazer/.test(b.textContent.trim()) && !b.closest('section.vista-parede'))
+      .map((b) => ({ texto: b.textContent.trim(), desabilitado: b.disabled })),
+  );
+
+await bloco('40a ida: a camada começa na hora, chega à parede em 480 ms e some em 600 ms', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Passagem ida');
+  await salaComPorta(pagina);
+  // Os 2 cantos do piso da face na planta, lidos antes de tocar em "Detalhar parede" (a exportação troca de aba e
+  // fecha o painel, por isso ela vem antes de abri-lo).
+  const piso = cantosDoPisoDaSala(await exportarProjeto(pagina));
+  const camPlanta = await cameraDaPlanta(pagina);
+  const pisoNaTela = piso.map((p) => {
+    const [x, y] = naTela(camPlanta, p.x, p.y);
+    return { x, y };
+  });
+  await abrirPainelDaParede(pagina);
+  await ligarRelogio(pagina);
+  await detalharComRelogio(pagina);
+  const naHora = await estadoDaCamada(pagina);
+  confere(naHora !== null && naHora.u === 0, `40a. a camada existe na hora, com data-u 0 (${JSON.stringify(naHora)})`);
+  await quadro(pagina, 0);
+  const emZero = await cantosDaFrente(pagina);
+  const difZero = emZero ? maiorDistancia(emZero.slice(0, 2), pisoNaTela) : NaN;
+  confere(difZero <= 0.5, `40a. em 0 ms, os 2 cantos do piso da frente coincidem com os da face na planta (maior diferença ${difZero.toFixed(2)} px)`);
+  await quadro(pagina, 240);
+  const meio = await estadoDaCamada(pagina);
+  confere(meio !== null && Math.abs(meio.u - 0.5) <= 0.02, `40a. em 240 ms, data-u é 0,5 (${meio?.u})`);
+  const d = await pagina.evaluate(() => document.querySelector('.camada-da-passagem .passagem-frentes')?.getAttribute('d') ?? '');
+  confere(d.length > 0, '40a. em 240 ms, o `d` dos frentes não é vazio');
+  await quadro(pagina, 480);
+  const largura = (await cotasDaVista(pagina)).find((c) => c.qual === 'largura')?.valor ?? NaN;
+  const frente = await cantosDaFrente(pagina);
+  const parede = await cantosDaVista(pagina, largura);
+  const diferenca = frente ? Math.max(...frente.map((p, i) => Math.hypot(p.x - parede[i].x, p.y - parede[i].y))) : NaN;
+  confere(diferenca <= 0.5, `40a. em 480 ms, os 4 cantos da frente coincidem com os da parede da vista (maior diferença ${diferenca.toFixed(2)} px)`);
+  await quadro(pagina, 540);
+  const apagando = await estadoDaCamada(pagina);
+  confere(apagando !== null && Math.abs(apagando.opacidade - 0.5) <= 0.05, `40a. em 540 ms, a opacidade é 0,5 (${apagando?.opacidade})`);
+  await quadro(pagina, 600);
+  confere((await estadoDaCamada(pagina)) === null, '40a. em 600 ms a camada não existe');
+  await desligarRelogio(pagina);
+}, { movimento: true });
+
+await bloco('40b sentido: o canto esquerdo da parede gira no sentido anti-horário', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Passagem sentido');
+  await plantaComPainelDaParede(pagina);
+  await ligarRelogio(pagina);
+  await detalharComRelogio(pagina);
+  const quadros = {};
+  for (let ms = 0; ms <= 480; ms += 60) {
+    await quadro(pagina, ms);
+    quadros[ms] = await cantosDaFrente(pagina);
+  }
+  const [c0, c120, c480] = [quadros[0], quadros[120], quadros[480]];
+  confere(c0 !== null && c0[0].x > c0[1].x, `40b. em 0 ms, o canto esquerdo começa à direita do outro (${JSON.stringify(c0)})`);
+  confere(c120 !== null && c120[0].y < c120[1].y, '40b. em 120 ms, o canto esquerdo está acima do outro (Y menor)');
+  confere(c480 !== null && c480[0].x < c480[1].x, `40b. em 480 ms, o canto esquerdo termina à esquerda do outro (${JSON.stringify(c480)})`);
+  await desligarRelogio(pagina);
+}, { movimento: true });
+
+await bloco('40c volta: a camada volta à planta em 450 ms; o projeto e o "Desfazer" ficam como antes', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Passagem volta');
+  await salaComPorta(pagina);
+  const plantaAntes = await transformacaoDaCamera(pagina);
+  // (a exportação troca de aba e fecha o painel: o painel abre depois dela)
+  const projetoAntes = await exportarProjeto(pagina);
+  const desfazerAntes = await estadoDoDesfazer(pagina);
+  await abrirPainelDaParede(pagina);
+  await ligarRelogio(pagina);
+  await detalharComRelogio(pagina);
+  await quadro(pagina, 0);
+  await quadro(pagina, 600);
+  await pagina.waitForSelector('section.vista-parede', { timeout: 5_000 });
+  // Os 4 cantos da vista, guardados antes de voltar: a volta começa neles.
+  const cantosDaParede = await cantosDaVista(pagina, await larguraDaVista(pagina));
+  await pagina.getByRole('button', { name: 'Voltar para a planta', exact: true }).click();
+  await recomecarRelogio(pagina);
+  const naHora = await estadoDaCamada(pagina);
+  confere(naHora !== null && naHora.u === 1, `40c. a volta: a camada existe na hora, com data-u 1 (${JSON.stringify(naHora)})`);
+  await quadro(pagina, 0);
+  const emZero = await cantosDaFrente(pagina);
+  const difZero = emZero ? maiorDistancia(emZero, cantosDaParede) : NaN;
+  confere(difZero <= 0.5, `40c. em 0 ms da volta, os 4 cantos coincidem com os da vista guardada (maior diferença ${difZero.toFixed(2)} px)`);
+  await quadro(pagina, 175);
+  const meio = await estadoDaCamada(pagina);
+  confere(meio !== null && Math.abs(meio.u - 0.5) <= 0.02, `40c. em 175 ms, data-u é 0,5 (${meio?.u})`);
+  await quadro(pagina, 350);
+  // Em 350 ms o piso da frente já está na planta: os 2 cantos de baixo coincidem com os da face na planta.
+  const camPlanta = await cameraDaPlanta(pagina);
+  const pisoNaTela = cantosDoPisoDaSala(projetoAntes).map((p) => {
+    const [x, y] = naTela(camPlanta, p.x, p.y);
+    return { x, y };
+  });
+  const emFim = await cantosDaFrente(pagina);
+  const difFim = emFim ? maiorDistancia(emFim.slice(0, 2), pisoNaTela) : NaN;
+  confere(difFim <= 0.5, `40c. em 350 ms, os 2 cantos do piso coincidem com os da planta (maior diferença ${difFim.toFixed(2)} px)`);
+  await quadro(pagina, 450);
+  confere((await estadoDaCamada(pagina)) === null, '40c. em 450 ms a camada some');
+  await desligarRelogio(pagina);
+  confere((await transformacaoDaCamera(pagina)) === plantaAntes, '40c. o transform da planta é o de antes de abrir');
+  confere(isDeepStrictEqual(await exportarProjeto(pagina), projetoAntes), '40c. o projeto exportado é o de antes de abrir');
+  confere(isDeepStrictEqual(await estadoDoDesfazer(pagina), desfazerAntes), '40c. o "Desfazer" continua como antes');
+}, { movimento: true });
+
+await bloco('40d toque no meio da passagem, sobre a porta: ela some e nenhum painel abre; o mesmo toque depois do fim abre a porta', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Passagem toque');
+  await plantaComPainelDaParede(pagina);
+  await ligarRelogio(pagina);
+  await detalharComRelogio(pagina);
+  await quadro(pagina, 0);
+  await quadro(pagina, 200);
+  // Sobre a porta, onde ela está na vista final (a camada não recebe toque: é `pointer-events: none`). Conta-se o
+  // `pointerdown` que chega à vista: o toque engolido não pode chegar a ela.
+  await pagina.evaluate(() => {
+    window.__toquesNaVista = 0;
+    document.querySelector('section.vista-parede').addEventListener('pointerdown', () => (window.__toquesNaVista += 1));
+  });
+  const [px, py] = await pontoDaPorta(pagina);
+  await despachar(pagina, px, py, TOQUE_COM_CLIQUE);
+  confere((await estadoDaCamada(pagina)) === null, '40d. o toque no meio tira a camada');
+  const toquesNaVista = await pagina.evaluate(() => window.__toquesNaVista);
+  confere(toquesNaVista === 0, `40d. o toque no meio não chegou à vista (${toquesNaVista} pointerdown)`);
+  confere(
+    (await pagina.locator('section[aria-label="Parede"], section.painel-croqui').count()) === 0,
+    '40d. nenhum painel abre com o toque no meio',
+  );
+  await desligarRelogio(pagina);
+  await despachar(pagina, px, py, TOQUE_COM_CLIQUE);
+  const abriu = await esperarPainel(pagina).then(() => true, () => false);
+  const titulo = abriu ? await tituloDoPainel(pagina) : '';
+  confere(titulo === 'Porta', `40d. o mesmo toque, depois do fim, abre o painel da porta (${abriu ? titulo : 'nenhum painel'})`);
+}, { movimento: true });
+
+await bloco('40d2 toque no "Voltar para a planta" no meio da ida: a camada some e a vista continua aberta', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Passagem toque voltar');
+  await plantaComPainelDaParede(pagina);
+  await ligarRelogio(pagina);
+  await detalharComRelogio(pagina);
+  await quadro(pagina, 0);
+  await quadro(pagina, 200);
+  // Conta-se o `pointerdown` que chega à vista (o botão está dentro dela): o toque engolido não pode chegar ao botão.
+  await pagina.evaluate(() => {
+    window.__toquesNaVista = 0;
+    document.querySelector('section.vista-parede').addEventListener('pointerdown', () => (window.__toquesNaVista += 1));
+  });
+  const caixa = await pagina.getByRole('button', { name: 'Voltar para a planta', exact: true }).boundingBox();
+  await despachar(pagina, caixa.x + caixa.width / 2, caixa.y + caixa.height / 2, TOQUE_COM_CLIQUE);
+  confere((await estadoDaCamada(pagina)) === null, '40d2. o toque no botão tira a camada');
+  const toquesNaVista = await pagina.evaluate(() => window.__toquesNaVista);
+  confere(toquesNaVista === 0, `40d2. o toque no botão não chegou à vista (${toquesNaVista} pointerdown)`);
+  confere((await pagina.locator('section.vista-parede').count()) === 1, '40d2. a vista continua aberta');
+  await desligarRelogio(pagina);
+}, { movimento: true });
+
+await bloco('40e tecla no meio da passagem: Escape tira a camada e a vista continua aberta', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Passagem tecla');
+  await plantaComPainelDaParede(pagina);
+  await ligarRelogio(pagina);
+  await detalharComRelogio(pagina);
+  await quadro(pagina, 0);
+  await quadro(pagina, 200);
+  // Um ouvinte de `keydown` em bolha na janela: conta as teclas que chegam até ele (o engolido não chega).
+  await pagina.evaluate(() => {
+    window.__teclas = [];
+    window.addEventListener('keydown', (e) => window.__teclas.push(e.key));
+  });
+  await pagina.keyboard.press('Escape');
+  confere((await estadoDaCamada(pagina)) === null, '40e. Escape em 200 ms tira a camada');
+  confere((await pagina.locator('section.vista-parede').count()) === 1, '40e. a vista continua aberta');
+  const escapeEngolido = await pagina.evaluate(() => window.__teclas.filter((k) => k === 'Escape').length);
+  confere(escapeEngolido === 0, `40e. o Escape engolido não chegou à janela (${escapeEngolido})`);
+  await desligarRelogio(pagina);
+  await pagina.keyboard.press('Escape');
+  const depois = await pagina.evaluate(() => window.__teclas.filter((k) => k === 'Escape').length);
+  confere(depois === 1, `40e. a tecla depois do fim chega à janela (${depois})`);
+}, { movimento: true });
+
+await bloco('40f palma apoiada: um pointerup que não desceu na passagem não a termina', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Passagem palma');
+  await plantaComPainelDaParede(pagina);
+  await ligarRelogio(pagina);
+  await detalharComRelogio(pagina);
+  await quadro(pagina, 0);
+  await quadro(pagina, 200);
+  const [cx, cy] = await centroDaVista(pagina);
+  await despachar(pagina, cx, cy, [{ tipo: 'pointerup', id: 7 }]);
+  await quadro(pagina, 240);
+  confere((await estadoDaCamada(pagina)) !== null, '40f. o pointerup de um ponteiro que não desceu não tira a camada');
+  await desligarRelogio(pagina);
+}, { movimento: true });
+
+await bloco('40g aba no meio da passagem: trocar de aba leva a vista de volta sem camada', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Passagem aba');
+  await plantaComPainelDaParede(pagina);
+  await ligarRelogio(pagina);
+  await detalharComRelogio(pagina);
+  await quadro(pagina, 0);
+  await quadro(pagina, 200);
+  await clicarAba(pagina, 'Planta');
+  await clicarAba(pagina, 'Croqui');
+  await pagina.waitForSelector('section.vista-parede', { timeout: 5_000 });
+  confere(
+    (await pagina.locator('section.vista-parede').count()) === 1 && (await estadoDaCamada(pagina)) === null,
+    '40g. de volta em "Croqui", a vista está aberta e sem camada',
+  );
+  await desligarRelogio(pagina);
+}, { movimento: true });
+
+await bloco('40h "Salvar" não anima: com a ida terminada, a camada nunca aparece depois', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Passagem salvar');
+  await plantaComPainelDaParede(pagina);
+  await ligarRelogio(pagina);
+  await detalharComRelogio(pagina);
+  await quadro(pagina, 0);
+  await quadro(pagina, 600);
+  await vigiarCamadas(pagina);
+  await botaoDaVista(pagina, /^Salvar/).click();
+  const depois = [];
+  for (const ms of [616, 632, 648, 664, 680]) {
+    await quadro(pagina, ms);
+    depois.push(await estadoDaCamada(pagina));
+  }
+  const aparicoes = await aparicoesDaCamada(pagina);
+  confere(
+    depois.every((e) => e === null) && aparicoes === 0,
+    `40h. "Salvar" não anima: nos 5 quadros depois, a camada não existiu (${aparicoes} aparições)`,
+  );
+  await desligarRelogio(pagina);
+}, { movimento: true });
+
+await bloco('40i faixa visível: a faixa da largura estimada fica acima da camada', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Passagem faixa');
+  await plantaComPainelDaParede(pagina);
+  await ligarRelogio(pagina);
+  await detalharComRelogio(pagina);
+  await quadro(pagina, 0);
+  await quadro(pagina, 200);
+  const medido = await pagina.evaluate(() => {
+    const faixa = document.querySelector('.faixas-folha');
+    const camada = document.querySelector('.camada-da-passagem');
+    return {
+      temCamada: camada !== null,
+      texto: faixa?.textContent ?? '',
+      zFaixa: faixa ? Number(getComputedStyle(faixa).zIndex) : NaN,
+      zCamada: camada ? Number(getComputedStyle(camada).zIndex) : NaN,
+    };
+  });
+  confere(medido.temCamada && medido.texto.includes('ainda é estimada'), `40i. em 200 ms, a faixa da largura estimada está na tela (${medido.texto})`);
+  confere(medido.zFaixa > medido.zCamada, `40i. o z-index da faixa é maior que o da camada (${medido.zFaixa} e ${medido.zCamada})`);
+  await capturar(pagina, 'passagem-meio.png');
+  await desligarRelogio(pagina);
+}, { movimento: true });
+
+await bloco('40j "Ver do outro lado" não cria camada', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Outro lado');
+  await salaComDivisoria(pagina, { divisoria: true });
+  await abrirVistaEm(pagina, -40, -900);
+  await vigiarCamadas(pagina);
+  await pagina.getByRole('button', { name: 'Ver do outro lado', exact: true }).click();
+  await pagina.waitForTimeout(400);
+  const aparicoes = await aparicoesDaCamada(pagina);
+  confere(aparicoes === 0 && (await estadoDaCamada(pagina)) === null, `40j. "Ver do outro lado" não cria camada (${aparicoes} aparições)`);
+}, { movimento: true });
+
+await bloco('40j sem movimento: "Detalhar parede" e "Voltar para a planta" não criam camada', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Sem movimento');
+  await plantaComPainelDaParede(pagina);
+  await vigiarCamadas(pagina);
+  await pagina.getByRole('button', { name: 'Detalhar parede', exact: true }).click();
+  await pagina.waitForSelector('section.vista-parede', { timeout: 5_000 });
+  await pagina.getByRole('button', { name: 'Voltar para a planta', exact: true }).click();
+  await pagina.waitForSelector('section.vista-parede', { state: 'detached', timeout: 5_000 });
+  const aparicoes = await aparicoesDaCamada(pagina);
+  confere(aparicoes === 0 && (await estadoDaCamada(pagina)) === null, `40j. sem movimento, nenhuma camada aparece (${aparicoes} aparições)`);
+});
+
+await bloco('40k obra grande: 200 paredes, até 61 blocos na camada e o tempo real dos quadros numa ida', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Obra grande');
+  // A sala de 4 x 3 m e, dentro dela, 200 paredes soltas e separadas (cada traço de 100 mm faz uma parede): 20 colunas por 10 linhas.
+  await tracar(pagina, RETANGULO);
+  await ajustar(pagina);
+  await pagina.waitForTimeout(200);
+  const inicioObra = Date.now();
+  for (let linha = 0; linha < 10; linha++) {
+    for (let coluna = 0; coluna < 20; coluna++) {
+      const x = -1800 + 180 * coluna;
+      const y = -1000 + 200 * linha;
+      await tracar(pagina, [[x, y], [x + 100, y]]);
+    }
+  }
+  console.log(`40k. montar as 200 paredes levou ${((Date.now() - inicioObra) / 1000).toFixed(1)} s`);
+  await pagina.waitForTimeout(300);
+  const paredes = await contarParedes(pagina);
+  confere(paredes >= 190, `40k. o projeto tem perto de 200 paredes (${paredes})`);
+  await tocarMm(pagina, 50, 0);
+  await pagina.waitForSelector('section[aria-label="Parede"]', { timeout: 5_000 });
+  await pagina.waitForTimeout(200);
+  // Sem relógio: a ida corre no tempo real. Um `requestAnimationFrame` seguido anota o intervalo entre quadros e, em
+  // cada um, quantos blocos a camada tem.
+  await pagina.evaluate(() => {
+    const amostras = { intervalos: [], blocos: 0, visto: false, parar: false };
+    window.__amostras = amostras;
+    let anterior = null;
+    const passo = (t) => {
+      if (anterior !== null) amostras.intervalos.push(t - anterior);
+      anterior = t;
+      const camada = document.querySelector('.camada-da-passagem');
+      if (camada) {
+        amostras.visto = true;
+        const d = camada.querySelector('.passagem-outras')?.getAttribute('d') ?? '';
+        amostras.blocos = Math.max(amostras.blocos, (d.match(/M /g) ?? []).length / 6);
+      }
+      if (!amostras.parar) requestAnimationFrame(passo);
+    };
+    requestAnimationFrame(passo);
+  });
+  await pagina.getByRole('button', { name: 'Detalhar parede', exact: true }).click();
+  await pagina.waitForFunction(
+    () => window.__amostras.visto && document.querySelector('.camada-da-passagem') === null,
+    undefined,
+    { timeout: 10_000 },
+  );
+  const { intervalos, blocos } = await pagina.evaluate(() => {
+    window.__amostras.parar = true;
+    return window.__amostras;
+  });
+  const media = intervalos.reduce((soma, t) => soma + t, 0) / intervalos.length;
+  console.log(
+    `40k. intervalo real entre requestAnimationFrame numa ida (${intervalos.length} intervalos, relógio desligado): média ${media.toFixed(2)} ms, pior ${Math.max(...intervalos).toFixed(2)} ms; neste Chromium por software; não prova o iPad`,
+  );
+  confere(blocos >= 1 && blocos <= 61, `40k. a camada tem no máximo 61 blocos em .passagem-outras (maior: ${blocos})`);
+}, { movimento: true });
+
 await navegador.close();
 servidor.close();
 
+if (SO && blocosRodados === 0) falhas.push(`AXIORDOS_SO=${SO}: nenhum bloco rodou`);
 confere(errosGerais.length === 0, `sem erro no console (${errosGerais.length})`);
 for (const e of errosGerais) console.log(`  ${e}`);
 

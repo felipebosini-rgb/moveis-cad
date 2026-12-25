@@ -563,7 +563,10 @@ fn a2_com_o_grupo_aberto_1_2_e_3_cliques_numa_face_dao_o_que_numa_caixa_comum() 
     for k in 1..=3u8 {
         clicar_n(&mut sc, idc, v(4.3, 0.3, 0.6), Modificadores::default(), k);
         clicar_n(&mut sp, idp, v(0.3, 0.3, 0.6), Modificadores::default(), k);
-        assert!(contar(&sc).0 > 0, "a caixa comum escolhe faces no {k}º clique");
+        assert!(
+            contar(&sc).0 > 0,
+            "a caixa comum escolhe faces no {k}º clique"
+        );
         assert_eq!(contar(&sp), contar(&sc), "no {k}º clique");
     }
 }
@@ -574,7 +577,8 @@ fn a3_entrar_em_outro_objeto_com_grupo_aberto_sai_do_modo_e_fecha() {
     let (mut s, _id) = sessao_com_chave(&m);
     s.abrir_grupo(p);
     let segundo = s.inserir_modelo_livre().expect("segundo objeto");
-    s.entrar_na_edicao_livre(segundo).expect("entrar no segundo");
+    s.entrar_na_edicao_livre(segundo)
+        .expect("entrar no segundo");
     assert_eq!(s.editando_livre(), Some(segundo));
     assert_eq!(s.grupo_em_edicao(), None, "o grupo fecha com o modo");
 }
@@ -585,7 +589,10 @@ fn a4_corte_ligado_clique_na_tampa_nao_fecha_so_limpa_a_escolha() {
     let (mut s, id) = sessao_com_chave(&m);
     s.abrir_grupo(p);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
-    assert!(!escolha(&s).is_empty(), "uma face de P escolhida antes do corte");
+    assert!(
+        !escolha(&s).is_empty(),
+        "uma face de P escolhida antes do corte"
+    );
     s.definir_altura_corte_3d(300.0);
     s.alternar_corte_3d();
     assert!(s.corte_3d().is_some(), "o corte está ligado");
@@ -669,7 +676,10 @@ fn a7_caixa_em_volta_de_tudo_com_grupo_aberto_so_pega_alvos_de_p_nos_dois_sentid
             s.selecionar_caixa_na_edicao(fim, ini, Modificadores::default());
         }
         let e = escolha(&s);
-        assert!(!e.is_empty(), "da esquerda {da_esquerda}: a caixa pega algo de P");
+        assert!(
+            !e.is_empty(),
+            "da esquerda {da_esquerda}: a caixa pega algo de P"
+        );
         for alvo in &e {
             assert_eq!(
                 grupo_de(&m, *alvo),
@@ -772,7 +782,11 @@ fn a9_apagar_tudo_dentro_do_grupo_aberto_tira_o_pai_e_o_desfazer_devolve_fechado
         "P sumiu do modelo"
     );
     assert!(s.desfazer().is_some(), "desfaz o apagar");
-    assert_eq!(s.grupo_em_edicao(), None, "desfazer devolve o grupo fechado");
+    assert_eq!(
+        s.grupo_em_edicao(),
+        None,
+        "desfazer devolve o grupo fechado"
+    );
     assert_eq!(assinatura(&s, id), antes, "o modelo volta ao de antes");
 }
 

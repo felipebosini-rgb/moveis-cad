@@ -3265,6 +3265,7 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.get_abrindo()
         || app.global::<Exportacao>().get_visivel()
         || app.global::<Exportacao>().get_importando_maquina()
+        || app.global::<Exportacao>().get_importando_perfil()
         || app.global::<CaminhoUi>().get_aberta()
         || app.global::<ImportacaoUi>().get_aberta()
         || app.global::<ImportacaoUi>().get_b18_visivel()

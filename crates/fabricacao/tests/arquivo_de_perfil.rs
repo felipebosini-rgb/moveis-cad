@@ -3,8 +3,8 @@
 mod comum;
 
 use comum::{cadastro_de_maquina, mm};
-use fabricacao::arquivo_de_perfil::TAMANHO_MAXIMO;
-use fabricacao::maquina::ConfigGcode;
+use fabricacao::arquivo_de_perfil::{TAMANHO_MAXIMO, problema_do_nome};
+use fabricacao::maquina::{ConfigGcode, UsoDaFresa};
 use fabricacao::perfil::{FichaDaMaquina, SituacaoDoTeste};
 use fabricacao::{
     ErroDoArquivoDePerfil, Perfil, PerfilDoArquivo, arquivo_do_perfil, ler_arquivo_de_perfil,
@@ -56,7 +56,9 @@ fn invisiveis() -> Vec<char> {
     .chain(0x2060..=0x2069)
     .chain([0x3164, 0xFEFF, 0xFFA0])
     .chain(0xFE00..=0xFE0F)
-    .chain(0xFFF9..=0xFFFB)
+    .chain(0xFFF0..=0xFFFB)
+    .chain(0x1BCA0..=0x1BCA3)
+    .chain(0x1D173..=0x1D17A)
     .chain(0xE0000..=0xE0FFF)
     .collect();
     pontos
@@ -336,12 +338,16 @@ fn a_maquina_embutida_passa_pelo_autoteste() {
     let bytes = arquivo_do_perfil(&base).expect("a máquina de teste passa");
     ler_arquivo_de_perfil(bytes.as_bytes()).expect("e volta");
 
+    // O texto da máquina diz o que mudou no programa, sem o aviso "não seria aceito de volta" (que é do programa).
     let mut com_exemplo_errado = perfil_com_maquina(true);
     com_exemplo_errado.ficha_da_maquina = Some(ficha_com_exemplo(&["G0 X0"]));
-    assert!(matches!(
-        arquivo_do_perfil(&com_exemplo_errado),
-        Err(ErroDoArquivoDePerfil::Maquina(_))
-    ));
+    match arquivo_do_perfil(&com_exemplo_errado) {
+        Err(ErroDoArquivoDePerfil::Maquina(texto)) => {
+            assert!(texto.starts_with("este programa não gera mais"), "{texto}");
+            assert!(!texto.contains("não seria aceito de volta"), "{texto}");
+        }
+        outro => panic!("devia ser Maquina: {outro:?}"),
+    }
 
     let mut diametro_zero = perfil_com_maquina(true);
     diametro_zero.maquina.as_mut().unwrap().ferramentas[0].diametro = mm(0.0);
@@ -874,11 +880,16 @@ fn texto_do_arquivo_sai_limpo_nas_mensagens() {
         limpo(&erro);
     }
 
-    // A linha de G-code com quebra e U+202E: a mensagem da máquina sai limpa e sem o aviso do programa.
+    // A linha de G-code com quebra e U+202E: a recusa é `Problemas` (a linha não vale em `validar`, antes do
+    // autoteste), e a mensagem sai limpa.
     let mut perfil = perfil_com_maquina(true);
     let gcode = perfil.maquina.as_mut().unwrap().gcode.as_mut().unwrap();
     gcode.inicio.push("G1 {a\nb\u{202E}}".to_owned());
     let recusado = arquivo_do_perfil(&perfil).expect_err("a linha não vale");
+    assert!(
+        matches!(recusado, ErroDoArquivoDePerfil::Problemas { .. }),
+        "{recusado:?}"
+    );
     limpo(&recusado);
     assert!(
         !recusado.to_string().contains("não seria aceito de volta"),
@@ -1050,4 +1061,120 @@ fn versao_e_perfil_fora_do_formato_sao_recusados() {
         erro(&json_do(&perfil_0(), |v| v["perfil"] = json!("x"))),
         ErroDoArquivoDePerfil::Json(_)
     ));
+}
+
+/// O arquivo de uma máquina de teste (com G-code) com uma mudança no JSON.
+fn json_da_maquina(mudar: impl FnOnce(&mut Value)) -> Vec<u8> {
+    json_do(&perfil_com_maquina(true), mudar)
+}
+
+#[test]
+fn campo_da_maquina_que_nao_se_regrava_nao_e_campo_ignorado() {
+    // Cada um é lido e não regravado quando vazio ou falso: a leitura não desce na máquina, e não avisa.
+    let sem_aviso = |bytes: Vec<u8>| {
+        let lido = le(&bytes);
+        assert!(
+            lido.campos_ignorados.is_empty(),
+            "{:?}",
+            lido.campos_ignorados
+        );
+    };
+    // Broca (a ferramenta 1 do cadastro) com `usos` vazio.
+    sem_aviso(json_da_maquina(|v| {
+        v["perfil"]["maquina"]["ferramentas"][1]["usos"] = json!([])
+    }));
+    // `de_exemplo` falso na máquina.
+    sem_aviso(json_da_maquina(|v| {
+        v["perfil"]["maquina"]["de_exemplo"] = json!(false)
+    }));
+    // `troca_so_com_t` falso no G-code.
+    sem_aviso(json_da_maquina(|v| {
+        v["perfil"]["maquina"]["gcode"]["troca_so_com_t"] = json!(false)
+    }));
+    // Sem corte e sem G-code: nada a testar, e nenhum aviso.
+    sem_aviso(json_do(&perfil_com_maquina(false), |v| {
+        v["perfil"]["maquina"]["corte"] = json!(null);
+        v["perfil"]["maquina"]["gcode"] = json!(null);
+    }));
+}
+
+#[test]
+fn separador_de_linha_unicode_em_conferir_e_recusado() {
+    for c in ['\u{2028}', '\u{2029}'] {
+        recusa_com(
+            &json_com(move |v| {
+                v["perfil"]["conferir_no_destino"][0] = json!(format!("Confira{c}o corte"))
+            }),
+            "conferir_no_destino[0]",
+            "tem caractere de controle",
+        );
+    }
+}
+
+#[test]
+fn nome_digitado_segue_as_regras_do_nome_do_arquivo() {
+    assert_eq!(
+        problema_do_nome("Cortecloud\u{200B}"),
+        Some("tem caractere invisível".to_owned())
+    );
+    assert_eq!(
+        problema_do_nome("CNC\u{00A0}de exemplo"),
+        Some("tem espaço repetido ou que não é o comum".to_owned())
+    );
+    assert_eq!(
+        problema_do_nome("CNC  de exemplo"),
+        Some("tem espaço repetido ou que não é o comum".to_owned())
+    );
+    assert_eq!(
+        problema_do_nome("Padra\u{0303}o"),
+        Some("tem acento separado da letra: escreva o nome de novo".to_owned())
+    );
+    assert_eq!(
+        problema_do_nome("Central\u{2028}Norte"),
+        Some("tem caractere de controle".to_owned())
+    );
+    assert_eq!(problema_do_nome("Padrão"), None);
+    assert_eq!(problema_do_nome("Central Norte"), None);
+}
+
+#[test]
+fn emoji_comum_passa_na_observacao_e_no_ponto_de_conferir() {
+    // ⚠️ é U+26A0 seguido do seletor de variação U+FE0F: o seletor passa onde o texto é livre.
+    passa(&json_do(&perfis_de_fabrica()[3], |v| {
+        v["perfil"]["ficha_da_maquina"]["observacoes"] = json!("Atenção \u{26A0}\u{FE0F}");
+    }));
+    passa(&json_com(|v| {
+        v["perfil"]["conferir_no_destino"][0] = json!("Confira \u{26A0}\u{FE0F}");
+    }));
+    // Num nome, o mesmo seletor continua recusado.
+    recusa_com(
+        &json_com(|v| v["perfil"]["identificacao"]["nome"] = json!("Cortecloud\u{26A0}\u{FE0F}")),
+        "identificacao.nome",
+        "tem caractere invisível",
+    );
+}
+
+#[test]
+fn cem_ferramentas_e_quatro_usos_passam() {
+    // Posições de 1 a 100 e as quatro operações numa fresa: no limite, o arquivo passa inteiro.
+    let mut perfil = perfil_com_maquina(true);
+    let maquina = perfil.maquina.as_mut().expect("máquina de teste");
+    let modelo = maquina.ferramentas[0].clone();
+    maquina.ferramentas = (1..=100)
+        .map(|posicao| {
+            let mut ferramenta = modelo.clone();
+            ferramenta.posicao = posicao;
+            ferramenta.nome = format!("Fresa {posicao}");
+            ferramenta
+        })
+        .collect();
+    maquina.ferramentas[0].usos = vec![
+        UsoDaFresa::Contorno,
+        UsoDaFresa::Rasgo,
+        UsoDaFresa::Rebaixo,
+        UsoDaFresa::Furo,
+    ];
+    let bytes = arquivo_do_perfil(&perfil).expect("cem ferramentas e quatro usos passam");
+    let lido = le(bytes.as_bytes());
+    assert_eq!(lido.perfil.maquina.expect("máquina").ferramentas.len(), 100);
 }

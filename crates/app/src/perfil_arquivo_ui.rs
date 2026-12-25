@@ -7,11 +7,11 @@
 
 use std::path::{Path, PathBuf};
 
-use fabricacao::arquivo_de_perfil::NOME_MAXIMO;
-use fabricacao::maquina::ZeroZ;
+use fabricacao::arquivo_de_perfil::{NOME_MAXIMO, problema_do_nome};
+use fabricacao::maquina::{TipoFerramenta, ZeroZ};
 use fabricacao::perfil::{
-    CampoColuna, Coluna, DescontoFita, FitaComo, MedidaEnviada, Perfil, PrimeiroLado,
-    SeparadorColunas, SeparadorDecimal, SobraEm,
+    CampoColuna, Coluna, ConfigMedidas, DescontoFita, FitaComo, MedidaEnviada, Perfil,
+    PrimeiroLado, SeparadorColunas, SeparadorDecimal, SobraEm,
 };
 use fabricacao::sanear_nome;
 use fabricacao::verificacao::Saidas;
@@ -72,6 +72,11 @@ impl TelaDeExportacao {
         }
         if nome.chars().count() > NOME_MAXIMO {
             return (false, format!("Use até {NOME_MAXIMO} caracteres no nome."));
+        }
+        // As mesmas conferências do nome do arquivo: um caractere invisível ou um espaço estranho faz outro
+        // nome que parece igual ao de fábrica.
+        if let Some(problema) = problema_do_nome(nome) {
+            return (false, format!("O nome {problema}."));
         }
         match self.catalogo.buscar(nome) {
             Some(existente) if self.catalogo.e_de_fabrica(nome) => (
@@ -253,32 +258,21 @@ fn resumo_do_perfil(a: &PerfilDoArquivo) -> ResumoDoPerfil {
     }
 }
 
-/// Uma linha por coisa que a lista faz. Com a lista desligada, só essa diz: o resto descreveria um arquivo
-/// que não sai.
+/// Uma linha por coisa que a lista faz. Com a lista desligada, a linha que diz isso vem primeiro, e saem só
+/// a sobra e o desconto da fita, quando valem: eles mudam a medida de corte de toda peça, que o plano de corte
+/// e as etiquetas usam. O resto descreveria um arquivo que não sai.
 fn itens_da_lista(p: &Perfil) -> Vec<String> {
-    if !p.identificacao.saidas.lista {
-        return vec!["A lista está desligada neste perfil.".to_owned()];
-    }
     let (lista, medidas) = (&p.lista, &p.medidas);
+    if !p.identificacao.saidas.lista {
+        let mut itens = vec!["A lista está desligada neste perfil.".to_owned()];
+        itens.extend(sobra_e_desconto(medidas));
+        return itens;
+    }
     let mut itens = vec![match medidas.medida_enviada {
         MedidaEnviada::Corte => "Medida de corte, já sem a fita.".to_owned(),
         MedidaEnviada::Final => "Medida final, com a fita.".to_owned(),
     }];
-    if medidas.sobra_esquadrejar.um() > 0 {
-        let mm = texto_de_mm(medidas.sobra_esquadrejar);
-        itens.push(match medidas.sobra_em {
-            SobraEm::Sempre => format!("Soma {mm} mm de sobra a cada medida de corte."),
-            SobraEm::SoBordasComFita => {
-                format!("Soma {mm} mm de sobra à medida de corte, só na dimensão com fita.")
-            }
-        });
-    }
-    if let DescontoFita::DescontaAPartirDe(limite) = medidas.desconto_fita {
-        itens.push(format!(
-            "Desconta a fita de {} mm para cima, e não pelo padrão do móvel.",
-            texto_de_mm(limite)
-        ));
-    }
+    itens.extend(sobra_e_desconto(medidas));
     let decimal = match medidas.separador_decimal {
         SeparadorDecimal::Virgula => "vírgula",
         SeparadorDecimal::Ponto => "ponto",
@@ -361,6 +355,27 @@ fn itens_da_lista(p: &Perfil) -> Vec<String> {
     itens
 }
 
+/// A sobra para esquadrejar e o desconto da fita, quando valem. Saem com a lista ligada ou não.
+fn sobra_e_desconto(medidas: &ConfigMedidas) -> Vec<String> {
+    let mut itens = Vec::new();
+    if medidas.sobra_esquadrejar.um() > 0 {
+        let mm = texto_de_mm(medidas.sobra_esquadrejar);
+        itens.push(match medidas.sobra_em {
+            SobraEm::Sempre => format!("Soma {mm} mm de sobra a cada medida de corte."),
+            SobraEm::SoBordasComFita => {
+                format!("Soma {mm} mm de sobra à medida de corte, só na dimensão com fita.")
+            }
+        });
+    }
+    if let DescontoFita::DescontaAPartirDe(limite) = medidas.desconto_fita {
+        itens.push(format!(
+            "Desconta a fita de {} mm para cima, e não pelo padrão do móvel.",
+            texto_de_mm(limite)
+        ));
+    }
+    itens
+}
+
 /// Uma coluna por linha: posição, título e o dado que ela leva. A de texto fixo mostra o texto.
 fn texto_das_colunas(p: &Perfil) -> String {
     p.lista
@@ -418,8 +433,13 @@ fn texto_da_maquina(p: &Perfil) -> String {
     ));
     for f in &m.ferramentas {
         let l = linha_da_ferramenta(f);
+        // Na fresa, a velocidade é a de corte: a de entrada sai à parte. Na broca, a velocidade já é a de entrada.
+        let entrada = match f.tipo {
+            TipoFerramenta::Fresa => format!(" · entrada {} mm/min", f.avanco_de_entrada),
+            TipoFerramenta::Broca => String::new(),
+        };
         linhas.push(format!(
-            "{} · {} · {} · {} · {} · até {} mm por passada",
+            "{} · {} · {} · {} · {}{entrada} · até {} mm por passada",
             l.posicao,
             l.nome,
             l.tipo,
@@ -932,6 +952,41 @@ mod testes {
     }
 
     #[test]
+    fn nome_com_caractere_que_nao_se_ve_nao_vale() {
+        let t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        let (livre, texto) = t.situacao_do_nome("Cortecloud\u{200B}");
+        assert!(!livre);
+        assert_eq!(texto, "O nome tem caractere invisível.");
+        let (livre, texto) = t.situacao_do_nome("CNC\u{00A0}de exemplo");
+        assert!(!livre);
+        assert_eq!(texto, "O nome tem espaço repetido ou que não é o comum.");
+        assert!(!t.situacao_do_nome("CNC  de exemplo").0);
+        let (livre, texto) = t.situacao_do_nome("Padra\u{0303}o");
+        assert!(!livre);
+        assert_eq!(
+            texto,
+            "O nome tem acento separado da letra: escreva o nome de novo."
+        );
+        assert!(t.situacao_do_nome("Padrão").0);
+    }
+
+    #[test]
+    fn aceitar_recusa_o_nome_que_nao_vale() {
+        let pasta = pasta_temp("nome-que-nao-vale");
+        let mut t = tela(&pasta);
+        let caminho = arquivo_do_perfil_de_teste(&pasta, "Central Norte", |_| {});
+        t.abrir_perfil(&caminho).expect("abre o arquivo");
+        let antes = conteudo_da_pasta(&pasta);
+        let erro = t
+            .aceitar_perfil("Cortecloud\u{200B}")
+            .expect_err("o nome não vale");
+        assert_eq!(erro, "O nome tem caractere invisível.");
+        assert_eq!(conteudo_da_pasta(&pasta), antes);
+        assert!(t.importacao_de_perfil.is_some());
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
     fn falha_ao_gravar_nao_muda_nada() {
         let raiz = pasta_temp("falha");
         let caminho = arquivo_do_perfil_de_teste(&raiz, "Central Norte", |_| {});
@@ -1176,8 +1231,15 @@ mod testes {
             r.colunas.as_str(),
             "1. Peça: Nome da peça\n2. Obs: texto fixo \"X-1\""
         );
-        // Com a lista desligada, só a linha que diz isso.
+        // Com a lista desligada, a linha que diz isso, e a sobra e o desconto que mudam a medida de corte.
         p.identificacao.saidas.lista = false;
+        assert_eq!(
+            resumo_do_perfil(&chegado(p.clone())).lista.as_str(),
+            "A lista está desligada neste perfil.\nSoma 10 mm de sobra à medida de corte, só na dimensão com fita.\nDesconta a fita de 0,4 mm para cima, e não pelo padrão do móvel."
+        );
+        // Sem sobra nem desconto, com a lista desligada: só a primeira linha.
+        p.medidas.sobra_esquadrejar = Medida::de_um(0);
+        p.medidas.desconto_fita = DescontoFita::UsarPadraoEmpresa;
         assert_eq!(
             resumo_do_perfil(&chegado(p)).lista.as_str(),
             "A lista está desligada neste perfil."
@@ -1221,8 +1283,8 @@ mod testes {
             "DE EXEMPLO: NÃO GRAVA G-CODE. Máquina de exemplo · Mesa 2850 × 1950 mm · 7 ferramentas · troca automática\n\
 Fabricante: não informado\nModelo: não informado\nComando: não informado\n\
 Altura segura: 15 mm acima da chapa.\nAltura de troca: 50 mm acima da chapa.\nZero do Z: no topo da chapa.\nEntrada na mesa: até 0,5 mm.\n\
-T1 · Fresa 6 de contorno · Fresa 6 mm · contorno · 18000 rpm, 6000 mm/min · até 6 mm por passada\n\
-T2 · Fresa 5 de rasgo e furo · Fresa 5 mm · rasgo, rebaixo, furo · 18000 rpm, 6000 mm/min · até 6 mm por passada\n\
+T1 · Fresa 6 de contorno · Fresa 6 mm · contorno · 18000 rpm, 6000 mm/min · entrada 2000 mm/min · até 6 mm por passada\n\
+T2 · Fresa 5 de rasgo e furo · Fresa 5 mm · rasgo, rebaixo, furo · 18000 rpm, 6000 mm/min · entrada 2000 mm/min · até 6 mm por passada\n\
 T3 · Broca 3 · Broca 3 mm · furo · 4500 rpm, 1500 mm/min · até 30 mm por passada\n\
 T4 · Broca 5 · Broca 5 mm · furo · 4500 rpm, 1500 mm/min · até 30 mm por passada\n\
 T5 · Broca 8 · Broca 8 mm · furo · 4500 rpm, 1500 mm/min · até 30 mm por passada\n\

@@ -41,7 +41,7 @@ pub const NOME_DE_CAMADA_MAXIMO: usize = 100;
 pub const COLUNAS_MAXIMAS: usize = 100;
 /// Maior número de brocas e de espessuras aceitas.
 pub const ITENS_MAXIMOS: usize = 100;
-/// Maior número de ferramentas da máquina, e de usos de cada uma (são quatro: broca, fresa, rasgo, contorno).
+/// Maior número de ferramentas da máquina, e de usos de cada uma (são quatro: contorno, rasgo, rebaixo e furo).
 pub const FERRAMENTAS_MAXIMAS: usize = 100;
 pub const USOS_DA_FERRAMENTA_MAXIMOS: usize = 4;
 /// Maior ficha de exemplo: linhas e tamanho de cada linha, em caracteres.
@@ -50,23 +50,22 @@ pub const LINHA_DO_EXEMPLO_MAXIMA: usize = 300;
 /// Menor altura segura, em milímetros, para o arquivo de fora. Quem escreve em metros (0,015) teria o
 /// movimento rápido encostado na chapa. Só vale acima de zero: zero e negativo são de `validar`.
 const ALTURA_SEGURA_MINIMA_MM: f64 = 2.0;
-/// Maior caminho de campo que sai numa lista de campos conhecidos mas não regravados, em caracteres.
+/// Maior caminho de campo que o programa não conhece e que sai na lista, em caracteres.
 const CAMINHO_DO_CAMPO_MAXIMO: usize = 80;
+
+/// Partes do perfil que o serde já confere campo a campo (`deny_unknown_fields`): a leitura não desce nelas.
+/// Sem isso, um campo que o programa lê e não regrava (ex.: `"usos": []` na broca) seria tomado por campo
+/// desconhecido.
+const NAO_DESCE_NO_CAMPO: [&str; 3] = ["maquina", "ficha_da_maquina", "plano.nesting"];
 
 /// Campos que o programa lê mas não regrava quando têm o valor padrão ou nulo (o `skip_serializing_if` de
 /// `perfil.rs`). Sem esta lista, um campo assim seria tomado por "campo que o programa não conhece". Um
-/// item de lista aparece com `[]` no lugar do índice.
-const CAMPOS_CONHECIDOS_SEM_REGRAVAR: [&str; 20] = [
+/// item de lista aparece com `[]` no lugar do índice. Os de dentro de `NAO_DESCE_NO_CAMPO` não entram aqui.
+const CAMPOS_CONHECIDOS_SEM_REGRAVAR: [&str; 14] = [
     "maquina",
     "ficha_da_maquina",
-    "ficha_da_maquina.fabricante",
-    "ficha_da_maquina.modelo",
-    "ficha_da_maquina.comando",
-    "ficha_da_maquina.observacoes",
-    "ficha_da_maquina.exemplo_de_saida",
     "conferir_no_destino",
     "plano.nesting",
-    "plano.nesting.diametro_da_fresa",
     "identificacao.saidas.chapas",
     "identificacao.saidas.gcode",
     "lista.cabecalho",
@@ -88,6 +87,18 @@ pub const SOBRA_MAXIMA_MM: f64 = 100.0;
 pub const ALIVIO_MAXIMO_MM: f64 = DIAMETRO_MAXIMO_DA_FRESA_MM / 2.0;
 /// Quantos pontos de conferir no destino o perfil leva. É o mesmo de `Perfil::validar`.
 const PONTOS_PARA_CONFERIR_MAXIMO: usize = 20;
+
+/// Onde um texto aparece: diz o que ele pode ter além do comum.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Onde {
+    /// Uma linha só: nenhuma quebra, nenhum seletor de variação.
+    Linha,
+    /// A observação da ficha: várias linhas, e o emoji comum (`⚠️`, com U+FE0F) passa.
+    Observacao,
+    /// Um ponto de conferir no destino: uma linha, e o emoji comum passa. O controle é conferido à parte,
+    /// só com U+2028 e U+2029 (o resto é de `validar`).
+    Ponto,
+}
 
 /// Um perfil lido de um arquivo, já conferido, e o que dizer dele.
 #[derive(Clone, Debug, PartialEq)]
@@ -254,7 +265,9 @@ fn campos_ignorados_em(
                 };
                 match volta.get(chave) {
                     Some(igual) => {
-                        campos_ignorados_em(valor, igual, &caminho_da_chave, saida);
+                        if !NAO_DESCE_NO_CAMPO.contains(&caminho_da_chave.as_str()) {
+                            campos_ignorados_em(valor, igual, &caminho_da_chave, saida);
+                        }
                     }
                     None => {
                         let conhecido = CAMPOS_CONHECIDOS_SEM_REGRAVAR
@@ -362,7 +375,9 @@ fn e_invisivel(c: char) -> bool {
             | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
             | '\u{FFA0}'
-            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
             | '\u{E0000}'..='\u{E0FFF}'
     )
 }
@@ -405,8 +420,23 @@ fn separacao_do_nome(erros: &mut Vec<ErroPerfil>, campo: &str, nome: &str) {
     }
 }
 
+/// O primeiro problema do nome digitado para um perfil novo, ou `None`. São as conferências de `limites` para
+/// o nome do arquivo (controle, invisível, acento solto e espaço), na mesma ordem. O tamanho não entra: quem
+/// chama confere antes. A mensagem vem sem o ponto final, para caber em `O nome {mensagem}.`.
+pub fn problema_do_nome(nome: &str) -> Option<String> {
+    if nome.chars().any(|c| e_de_controle(c, false)) {
+        return Some("tem caractere de controle".to_owned());
+    }
+    if nome.chars().any(e_invisivel) {
+        return Some("tem caractere invisível".to_owned());
+    }
+    let mut erros = Vec::new();
+    separacao_do_nome(&mut erros, "", nome);
+    erros.into_iter().next().map(|erro| erro.mensagem)
+}
+
 /// Um texto do arquivo: o tamanho em caracteres, e as duas conferências, uma mensagem cada.
-fn texto_ate(erros: &mut Vec<ErroPerfil>, campo: &str, texto: &str, maximo: usize, quebra: bool) {
+fn texto_ate(erros: &mut Vec<ErroPerfil>, campo: &str, texto: &str, maximo: usize, onde: Onde) {
     let tamanho = texto.chars().count();
     if tamanho > maximo {
         erros.push(problema(
@@ -414,16 +444,21 @@ fn texto_ate(erros: &mut Vec<ErroPerfil>, campo: &str, texto: &str, maximo: usiz
             format!("tem {tamanho} caracteres, e o limite é {maximo}"),
         ));
     }
+    let quebra = onde == Onde::Observacao;
     if texto.chars().any(|c| e_de_controle(c, quebra)) {
         erros.push(problema(campo, "tem caractere de controle"));
     }
-    invisivel_em(erros, campo, texto);
+    invisivel_em(erros, campo, texto, onde);
 }
 
-/// Só a conferência de caractere invisível. Os pontos de `conferir_no_destino` já têm a de controle em
-/// `validar`, então não se repete aqui.
-fn invisivel_em(erros: &mut Vec<ErroPerfil>, campo: &str, texto: &str) {
-    if texto.chars().any(e_invisivel) {
+/// Só a conferência de caractere invisível. O emoji comum (U+FE0F, em `⚠️`) passa onde o texto não é de
+/// uma linha só: a observação e o ponto de conferir. Nos outros textos continua recusado.
+fn invisivel_em(erros: &mut Vec<ErroPerfil>, campo: &str, texto: &str, onde: Onde) {
+    let emoji_passa = onde != Onde::Linha;
+    if texto
+        .chars()
+        .any(|c| e_invisivel(c) && !(emoji_passa && c == '\u{FE0F}'))
+    {
         erros.push(problema(campo, "tem caractere invisível"));
     }
 }
@@ -462,7 +497,7 @@ fn limites(perfil: &Perfil) -> Vec<ErroPerfil> {
         "identificacao.nome",
         &identificacao.nome,
         NOME_MAXIMO,
-        false,
+        Onde::Linha,
     );
     separacao_do_nome(&mut erros, "identificacao.nome", &identificacao.nome);
     if let Some(sistema) = &identificacao.sistema_codigo_externo {
@@ -471,7 +506,7 @@ fn limites(perfil: &Perfil) -> Vec<ErroPerfil> {
             "identificacao.sistema_codigo_externo",
             sistema,
             NOME_MAXIMO,
-            false,
+            Onde::Linha,
         );
     }
 
@@ -488,7 +523,7 @@ fn limites(perfil: &Perfil) -> Vec<ErroPerfil> {
                 &format!("lista.colunas[{i}].titulo"),
                 &coluna.titulo,
                 TEXTO_DA_LISTA_MAXIMO,
-                false,
+                Onde::Linha,
             );
             if let Some(texto) = &coluna.texto {
                 texto_ate(
@@ -496,7 +531,7 @@ fn limites(perfil: &Perfil) -> Vec<ErroPerfil> {
                     &format!("lista.colunas[{i}].texto"),
                     texto,
                     TEXTO_DA_COLUNA_MAXIMO,
-                    false,
+                    Onde::Linha,
                 );
             }
         }
@@ -521,7 +556,7 @@ fn limites(perfil: &Perfil) -> Vec<ErroPerfil> {
             &format!("lista.textos.{campo}"),
             texto,
             TEXTO_DA_LISTA_MAXIMO,
-            false,
+            Onde::Linha,
         );
     }
 
@@ -541,7 +576,7 @@ fn limites(perfil: &Perfil) -> Vec<ErroPerfil> {
             &format!("usinagem.camadas.{campo}"),
             modelo,
             NOME_DE_CAMADA_MAXIMO,
-            false,
+            Onde::Linha,
         );
     }
     lista_ate(
@@ -570,7 +605,7 @@ fn limites(perfil: &Perfil) -> Vec<ErroPerfil> {
         "etiquetas.conteudo_do_codigo",
         &perfil.etiquetas.conteudo_do_codigo,
         NOME_DE_CAMADA_MAXIMO,
-        false,
+        Onde::Linha,
     );
 
     let medidas = &perfil.medidas;
@@ -593,7 +628,7 @@ fn limites(perfil: &Perfil) -> Vec<ErroPerfil> {
             "ficha_da_maquina.nome",
             &ficha.nome,
             NOME_MAXIMO,
-            false,
+            Onde::Linha,
         );
         for (campo, texto) in [
             ("fabricante", &ficha.fabricante),
@@ -606,7 +641,7 @@ fn limites(perfil: &Perfil) -> Vec<ErroPerfil> {
                     &format!("ficha_da_maquina.{campo}"),
                     texto,
                     NOME_MAXIMO,
-                    false,
+                    Onde::Linha,
                 );
             }
         }
@@ -616,7 +651,7 @@ fn limites(perfil: &Perfil) -> Vec<ErroPerfil> {
                 "ficha_da_maquina.observacoes",
                 observacoes,
                 arquivo_de_maquina::OBSERVACOES_MAXIMO,
-                true,
+                Onde::Observacao,
             );
         }
         if let Some(exemplo) = &ficha.exemplo_de_saida
@@ -633,7 +668,7 @@ fn limites(perfil: &Perfil) -> Vec<ErroPerfil> {
                     &format!("ficha_da_maquina.exemplo_de_saida[{i}]"),
                     linha,
                     LINHA_DO_EXEMPLO_MAXIMA,
-                    false,
+                    Onde::Linha,
                 );
             }
         }
@@ -658,6 +693,7 @@ fn limites(perfil: &Perfil) -> Vec<ErroPerfil> {
                     &mut erros,
                     &format!("maquina.ferramentas[{i}].nome"),
                     &ferramenta.nome,
+                    Onde::Linha,
                 );
                 lista_ate(
                     &mut erros,
@@ -672,7 +708,12 @@ fn limites(perfil: &Perfil) -> Vec<ErroPerfil> {
     // Com mais de 20 pontos, `validar` já aponta a quantidade e não há o que percorrer.
     if perfil.conferir_no_destino.len() <= PONTOS_PARA_CONFERIR_MAXIMO {
         for (i, ponto) in perfil.conferir_no_destino.iter().enumerate() {
-            invisivel_em(&mut erros, &format!("conferir_no_destino[{i}]"), ponto);
+            let campo = format!("conferir_no_destino[{i}]");
+            // Só U+2028 e U+2029 aqui: os outros controles são de `validar`, e não se repetem.
+            if ponto.chars().any(|c| c == '\u{2028}' || c == '\u{2029}') {
+                erros.push(problema(&campo, "tem caractere de controle"));
+            }
+            invisivel_em(&mut erros, &campo, ponto, Onde::Ponto);
         }
     }
 

@@ -24,7 +24,7 @@ const NOME_DO_PASSO: &str = "Mover";
 const NOME_DO_PASSO_DA_COPIA: &str = "Copiar";
 const SEM_DIRECAO: &str = "Aponte a direção antes de digitar a distância.";
 const DISTANCIA_ZERO: &str = "A distância é zero: nada foi movido.";
-const COPIA_NO_MESMO_LUGAR: &str = "A cópia ficaria em cima do original.";
+pub(crate) const COPIA_NO_MESMO_LUGAR: &str = "A cópia ficaria em cima do original.";
 const COPIA_REPETIDA: &str = "Já existe um desenho igual nesse lugar. Nada foi copiado.";
 const PONTO_NAO_SE_COPIA: &str =
     "Um ponto só não se copia: escolha uma face, uma aresta ou a peça inteira.";

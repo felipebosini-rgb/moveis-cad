@@ -15,6 +15,29 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Processo do usuário comum (-Interno): ele herda do administrador as variáveis TEMP, APPDATA,
+# LOCALAPPDATA e USERPROFILE, que não podem ser escritas por ele. Aponta todas para o perfil dele
+# antes do primeiro Add-Type. Se isto falhar, grava o motivo em C:\piloto\saida e sai com 1.
+if ($Interno) {
+    try {
+        $perfil = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+        $env:USERPROFILE = $perfil
+        $env:LOCALAPPDATA = Join-Path $perfil 'AppData\Local'
+        $env:APPDATA = Join-Path $perfil 'AppData\Roaming'
+        $env:TEMP = Join-Path $env:LOCALAPPDATA 'Temp'
+        $env:TMP = $env:TEMP
+        foreach ($pasta in @($env:LOCALAPPDATA, $env:APPDATA, $env:TEMP)) {
+            New-Item -ItemType Directory -Force -Path $pasta | Out-Null
+        }
+    } catch {
+        $pastaErro = 'C:\piloto\saida'
+        New-Item -ItemType Directory -Force -Path $pastaErro | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $pastaErro 'mim-erro-inicial.txt'), ('falha antes do Add-Type: ' + $_.Exception.Message), (New-Object System.Text.UTF8Encoding -ArgumentList $false))
+        exit 1
+    }
+}
+
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 if (-not ('Piloto.Janela' -as [type])) {
@@ -191,7 +214,8 @@ function Abrir-Projeto {
     return (Start-Process -FilePath $ProjetoUsuario -PassThru)
 }
 
-# 'abriu' (janela com título), 'saiu' (o programa terminou sozinho), 'sem_janela' ou 'sem_processo'.
+# 'abriu' (título com ' - Axiordos Arq'), 'caixa_de_erro' (título igual a 'Axiordos Arq': caixa de erro
+# do programa), 'saiu' (o programa terminou sozinho), 'sem_janela' ou 'sem_processo'.
 function Esperar-Janela {
     param($Processo, [int]$Segundos = 60)
     if ($null -eq $Processo) { return 'sem_processo' }
@@ -200,7 +224,9 @@ function Esperar-Janela {
         if ($Processo.HasExited) { return 'saiu' }
         $Processo.Refresh()
         if (($Processo.MainWindowHandle -ne [IntPtr]::Zero) -and (-not [string]::IsNullOrEmpty($Processo.MainWindowTitle))) {
-            return 'abriu'
+            $titulo = [string]$Processo.MainWindowTitle
+            if ($titulo -eq 'Axiordos Arq') { return 'caixa_de_erro' }
+            if ($titulo.Contains(' - Axiordos Arq')) { return 'abriu' }
         }
         Start-Sleep -Milliseconds 500
     }
@@ -211,6 +237,7 @@ function Esperar-Janela {
 function Valor-Abertura {
     param([string]$Estado)
     if ($Estado -eq 'abriu') { return $true }
+    if ($Estado -eq 'caixa_de_erro') { return $false }
     if (($Estado -eq 'sem_janela') -and ($Escopo -eq 'mim')) { return 'nao_coberto' }
     return $false
 }
@@ -219,6 +246,20 @@ function Sem-Janela {
     param([string]$Nome)
     $valor = Valor-Abertura 'sem_janela'
     Registrar $Nome $valor 'a janela do programa não abriu, então esta conferência não rodou'
+}
+
+# Detalhe de uma abertura: o estado e, na caixa de erro, o título dela.
+function Detalhe-Abertura {
+    param($Processo, [string]$Estado)
+    if ($Estado -eq 'caixa_de_erro') { return 'caixa de erro, título: ' + [string]$Processo.MainWindowTitle }
+    return 'estado: ' + $Estado
+}
+
+# Caixa de erro na abertura: a conferência já falhou (Valor-Abertura). Tira a captura e encerra o processo.
+function Fechar-Caixa-De-Erro {
+    param($Processo)
+    Capturar 'erro-na-abertura'
+    Encerrar-App $Processo
 }
 
 function Detalhe-Saida {
@@ -317,11 +358,14 @@ function Rodar-Fluxo {
         }
     }
 
-    # 2. Região pt-BR (só neste usuário).
+    # 2. Região pt-BR (só neste usuário). Set-Culture só vale em processo novo: a conferência
+    #    pergunta a um powershell.exe recém-aberto, não ao processo atual.
     Passo 'regiao pt-BR' {
         Conferir 'região do usuário: pt-BR' {
             Set-Culture pt-BR | Out-Null
-            (Get-Culture).Name -eq 'pt-BR'
+            $cultura = (& powershell.exe -NoProfile -Command '(Get-Culture).Name') | Out-String
+            $script:Detalhe = 'cultura de processo novo: ' + $cultura.Trim()
+            $cultura.Trim() -eq 'pt-BR'
         }
     }
 
@@ -343,6 +387,13 @@ function Rodar-Fluxo {
             $script:JanelaOk = $true
             Capturar '01-primeira-abertura'
             Parar-App $p
+        } elseif ($estado -eq 'caixa_de_erro') {
+            # Sem refazer com SLINT_WGPU_CPU: a caixa de erro não é 'saiu' nem 'sem_janela', que são os casos do refazer.
+            Conferir 'primeira abertura: janela com título em 60 s' {
+                $script:Detalhe = Detalhe-Abertura $p $estado
+                Valor-Abertura $estado
+            }
+            Fechar-Caixa-De-Erro $p
         } else {
             Conferir 'primeira abertura: janela com título em 60 s' {
                 $script:Detalhe = 'estado: ' + $estado + '. ' + (Detalhe-Saida $p 'primeira-abertura')
@@ -354,10 +405,11 @@ function Rodar-Fluxo {
             $estado2 = Esperar-Janela $p2 60
             if ($estado2 -eq 'abriu') { Start-Sleep -Seconds 10 }
             Conferir 'abre_com_placa_simulada' {
-                $script:Detalhe = 'estado: ' + $estado2 + '. ' + (Detalhe-Saida $p2 'abre-com-placa-simulada')
+                $script:Detalhe = (Detalhe-Abertura $p2 $estado2) + '. ' + (Detalhe-Saida $p2 'abre-com-placa-simulada')
                 Valor-Abertura $estado2
             }
             $script:JanelaOk = ($estado2 -eq 'abriu')
+            if ($estado2 -eq 'caixa_de_erro') { Fechar-Caixa-De-Erro $p2 }
             Parar-App $p2
         }
     }
@@ -598,7 +650,7 @@ function Rodar-Mim-Pai {
         try {
             $credencial = New-Object System.Management.Automation.PSCredential -ArgumentList @(($env:COMPUTERNAME + '\' + $nome), $segura)
             $argumentos = '-NoProfile -ExecutionPolicy Bypass -File "C:\piloto\ensaio.ps1" -Escopo mim -Interno'
-            $filho = Start-Process -FilePath 'powershell.exe' -Credential $credencial -LoadUserProfile -Wait -PassThru -WorkingDirectory $Base -ArgumentList $argumentos
+            $filho = Start-Process -FilePath 'powershell.exe' -Credential $credencial -LoadUserProfile -Wait -PassThru -WorkingDirectory $Base -ArgumentList $argumentos -RedirectStandardOutput (Join-Path $Saida 'mim-processo-saida.txt') -RedirectStandardError (Join-Path $Saida 'mim-processo-erro.txt')
             $codigoFilho = $filho.ExitCode
         } catch {
             Registrar 'processo do usuário comum: iniciou' $false $_.Exception.Message
@@ -610,7 +662,16 @@ function Rodar-Mim-Pai {
             $lista = @(Get-Content -LiteralPath $caminhoFilho -Raw -Encoding UTF8 | ConvertFrom-Json)
             foreach ($item in $lista) { $script:Resultados += $item }
         } else {
-            Registrar 'resultado do processo do usuário comum' $false 'resultado-mim.json não foi gerado'
+            $resumoErroFilho = ''
+            $erroFilho = Join-Path $Saida 'mim-processo-erro.txt'
+            if (Test-Path -LiteralPath $erroFilho) {
+                $resumoErroFilho = Resumo (Get-Content -LiteralPath $erroFilho -Raw -ErrorAction SilentlyContinue)
+            }
+            $erroInicial = Join-Path $Saida 'mim-erro-inicial.txt'
+            if (Test-Path -LiteralPath $erroInicial) {
+                $resumoErroFilho = ($resumoErroFilho + ' ' + (Resumo (Get-Content -LiteralPath $erroInicial -Raw -ErrorAction SilentlyContinue))).Trim()
+            }
+            Registrar 'resultado do processo do usuário comum' $false ('resultado-mim.json não foi gerado. stderr: ' + $resumoErroFilho)
         }
         Registrar 'processo do usuário comum: código de saída 0' ($codigoFilho -eq 0) ('código ' + $codigoFilho)
     } finally {
@@ -638,6 +699,12 @@ function Mostrar-Resultado {
     foreach ($r in $script:Resultados) {
         $detalhe = (Resumo ([string]$r.detalhe)) -replace '\|', '/'
         $linhas.Add("| $Escopo | $($r.nome) | $($r.ok) | $detalhe |")
+    }
+    # Não reprova: só avisa o que não foi coberto neste ambiente.
+    $naoCobertos = @($script:Resultados | Where-Object { ($_.ok -is [string]) -and ($_.ok -eq 'nao_coberto') } | ForEach-Object { $_.nome })
+    if ($naoCobertos.Count -gt 0) {
+        $linhas.Add('')
+        $linhas.Add('Não coberto: ' + ($naoCobertos -join '; '))
     }
     $texto = $linhas -join "`n"
     Write-Host $texto

@@ -11,7 +11,7 @@ $arquivoSaida = Join-Path $saida 'dlls.txt'
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 if (-not (Test-Path -LiteralPath $vswhere)) {
-    throw "vswhere.exe não encontrado em $vswhere: sem ele não dá para achar o dumpbin"
+    throw "vswhere.exe não encontrado em ${vswhere}: sem ele não dá para achar o dumpbin"
 }
 $dumpbin = & $vswhere -latest -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
 if (-not $dumpbin) {
@@ -36,7 +36,7 @@ foreach ($alvo in $alvos) {
     $dlls = @($texto | ForEach-Object {
         if ("$_" -match '^\s+([A-Za-z0-9_.\-]+\.dll)\s*$') { $Matches[1] }
     } | Sort-Object -Unique)
-    if ($dlls.Count -eq 0) { throw "dumpbin não listou nenhuma DLL de $nomeAlvo: saída inesperada" }
+    if ($dlls.Count -eq 0) { throw "dumpbin não listou nenhuma DLL de ${nomeAlvo}: saída inesperada" }
 
     $linhas.Add("== $nomeAlvo")
     foreach ($dll in $dlls) {

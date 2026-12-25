@@ -6,8 +6,13 @@ projeto, salva pela janela nativa de salvar e fecha; a pasta de instalação e o
 desinstalação e a configuração do usuário fica; nenhuma DLL do Visual C++ é exigida.
 
 **Como rodar:** na aba Actions, workflow "Piloto simulado (ensaio Windows)", botão "Run workflow".
-Ele também roda sozinho quando muda o próprio workflow ou `scripts/piloto/`. A saída vem no
-artefato `piloto-saida` (capturas PNG, `resultado-todos.json`, `resultado-mim.json`, `dlls.txt`).
+Ele também roda sozinho em PR que muda o próprio workflow, `scripts/piloto/`, `crates/instalador/`
+ou a abertura do programa (`crates/app/src/main.rs` e `abertura_gpu.rs`). A saída vem no artefato
+`piloto-saida` (capturas PNG, `resultado-todos.json`, `resultado-mim.json`, `dlls.txt`; e, do
+processo do usuário comum, `mim-processo-saida.txt`, `mim-processo-erro.txt` e, se ele não chegou
+a começar, `mim-erro-inicial.txt`).
+Os testes do arquivo (`cargo test -p arquivo`) rodam depois do ensaio, sempre; uma falha neles
+não impede a saída de ser guardada.
 Rodar aqui no Linux: não roda; os scripts são só para o Windows.
 
 **Arquivos:** `dlls.ps1` (dependências via dumpbin), `ensaio.ps1 -Escopo todos|mim` (o escopo mim

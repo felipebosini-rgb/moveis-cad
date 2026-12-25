@@ -37,23 +37,31 @@ impl Filho {
         Filho { processo, saida }
     }
 
-    /// Lê a saída até a linha `PRONTO`; se o filho sair antes, falha.
-    fn esperar_pronto(&mut self) {
+    /// Lê a saída até uma linha que contenha `texto`; se o filho sair antes, falha.
+    fn esperar_linha(&mut self, texto: &str) {
         loop {
             let mut linha = String::new();
             let lidos = self
                 .saida
                 .read_line(&mut linha)
                 .expect("lê a saída do filho");
-            assert!(lidos > 0, "o filho saiu sem dizer PRONTO");
-            if linha.contains("PRONTO") {
+            assert!(lidos > 0, "o filho saiu sem dizer {texto}");
+            if linha.contains(texto) {
                 return;
             }
         }
     }
 
-    /// Kill de verdade e espera pelo fim.
+    /// Kill de verdade e espera pelo fim. Antes do kill, o filho ainda tem de estar vivo: se
+    /// saiu sozinho, a gravação falhou e o teste não prova a morte no meio dela.
     fn matar(&mut self) {
+        assert!(
+            self.processo
+                .try_wait()
+                .expect("consulta o filho")
+                .is_none(),
+            "o filho saiu sozinho antes de ser morto: a gravação falhou"
+        );
         self.processo.kill().expect("mata o filho");
         self.processo.wait().expect("espera o filho morrer");
     }
@@ -66,8 +74,12 @@ impl Drop for Filho {
     }
 }
 
+/// Tempo máximo do filho. Se o pai sumir sem matá-lo, o filho para sozinho e não fica órfão.
+const TEMPO_MAXIMO_FILHO: Duration = Duration::from_secs(60);
+
 /// Só faz algo quando a variável `AXIORDOS_FILHO_GRAVA` está definida (o processo filho). Abre
-/// o arquivo, diz `PRONTO` e grava renomeando sem parar, até ser morto.
+/// o arquivo, diz `PRONTO` e grava renomeando sem parar, até ser morto. Depois da primeira
+/// gravação concluída, diz `GRAVOU`.
 #[test]
 fn filho_que_grava_sem_parar() {
     let Some(caminho) = std::env::var_os(VARIAVEL_FILHO) else {
@@ -81,14 +93,29 @@ fn filho_que_grava_sem_parar() {
     } = aberto(Documento::abrir(&caminho, Configuracao::padrao()).expect("o filho abre o arquivo"));
     println!("PRONTO");
     std::io::stdout().flush().expect("descarrega a saída");
+    let inicio = std::time::Instant::now();
     let mut i: u64 = 1;
+    let mut gravou_a_primeira = false;
     loop {
+        assert!(
+            inicio.elapsed() < TEMPO_MAXIMO_FILHO,
+            "o filho passou de {TEMPO_MAXIMO_FILHO:?} sem ser morto: o pai sumiu?"
+        );
         let registro = renomear(&mut projeto, &format!("Versão {i}"));
         documento.registrar(&registro).expect("o filho registra");
         documento.salvar(&projeto).expect("o filho grava");
+        if !gravou_a_primeira {
+            gravou_a_primeira = true;
+            println!("GRAVOU");
+            std::io::stdout().flush().expect("descarrega a saída");
+        }
         i += 1;
     }
 }
+
+/// Quantas vezes, depois da morte, o pai tenta abrir de novo enquanto vier `Travado`: a trava
+/// do processo morto pode ainda estar viva por um instante.
+const TENTATIVAS_TRAVADO: u32 = 20;
 
 #[test]
 fn matar_o_processo_no_meio_da_gravacao_deixa_o_arquivo_inteiro() {
@@ -96,6 +123,7 @@ fn matar_o_processo_no_meio_da_gravacao_deixa_o_arquivo_inteiro() {
     let mut recuperados = 0;
     let mut travados = 0;
     let mut gravaram = 0;
+    let mut deixaram_temporario = 0;
     for rodada in 0..RODADAS {
         let pasta = PastaTemp::nova(&format!("morto-{rodada}"));
         let caminho = pasta.caminho("obra.axarq");
@@ -104,9 +132,21 @@ fn matar_o_processo_no_meio_da_gravacao_deixa_o_arquivo_inteiro() {
         criar_arquivo(&caminho, &original, Configuracao::padrao());
 
         let mut filho = Filho::iniciar(&caminho);
-        filho.esperar_pronto();
-        std::thread::sleep(Duration::from_millis(7 + 13 * rodada));
+        filho.esperar_linha("PRONTO");
+        if rodada % 2 == 1 {
+            // Rodada ímpar: a morte cai depois da primeira gravação concluída, no meio de uma
+            // das seguintes.
+            filho.esperar_linha("GRAVOU");
+            std::thread::sleep(Duration::from_millis(3 + 7 * (rodada % 13)));
+        } else {
+            std::thread::sleep(Duration::from_millis(7 + 13 * rodada));
+        }
         filho.matar();
+        // Temporários do pacote: `.<arquivo>.<hex>.tmp` (gravação) e `<arquivo>.<rótulo>.<hex>.tmp`
+        // (cópia de segurança, recuperação e trava), ver `gravar_definitivo` e `disco.rs`.
+        if pasta.listar().iter().any(|nome| nome.ends_with(".tmp")) {
+            deixaram_temporario += 1;
+        }
 
         let lido = Documento::abrir_somente_leitura(&caminho, Configuracao::padrao())
             .expect("o arquivo abre só para leitura depois da morte");
@@ -115,6 +155,12 @@ fn matar_o_processo_no_meio_da_gravacao_deixa_o_arquivo_inteiro() {
             nome.starts_with("Versão "),
             "rodada {rodada}: nome estranho {nome:?}"
         );
+        if rodada % 2 == 1 {
+            assert!(
+                nome != "Versão 0",
+                "rodada {rodada}: o filho gravou antes da morte e o arquivo ficou na Versão 0"
+            );
+        }
         if nome != "Versão 0" {
             gravaram += 1;
         }
@@ -126,9 +172,19 @@ fn matar_o_processo_no_meio_da_gravacao_deixa_o_arquivo_inteiro() {
         );
         drop(lido);
 
-        match Documento::abrir(&caminho, Configuracao::padrao())
-            .expect("o arquivo abre depois da morte")
-        {
+        let mut tentativas = 0;
+        let abertura = loop {
+            let abertura = Documento::abrir(&caminho, Configuracao::padrao())
+                .expect("o arquivo abre depois da morte");
+            match abertura {
+                Abertura::Travado(_) if tentativas < TENTATIVAS_TRAVADO => {
+                    tentativas += 1;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                outro => break outro,
+            }
+        };
+        match abertura {
             Abertura::Aberto(_) => abertos += 1,
             Abertura::Recuperacao(pendente) => {
                 recuperados += 1;
@@ -141,11 +197,13 @@ fn matar_o_processo_no_meio_da_gravacao_deixa_o_arquivo_inteiro() {
     }
     println!(
         "processo morto em {RODADAS} rodadas: {abertos} abertos, {recuperados} com recuperação, \
-         {travados} travados; gravou pelo menos uma vez em {gravaram}"
+         {travados} travados; gravou pelo menos uma vez em {gravaram}; deixou temporário em \
+         {deixaram_temporario}"
     );
-    assert!(
-        gravaram * 2 >= RODADAS,
-        "o filho gravou em só {gravaram} de {RODADAS} rodadas: o teste não prova nada; aumente a espera"
+    assert_eq!(
+        travados, 0,
+        "{travados} de {RODADAS} rodadas seguiram travadas depois da morte, mesmo com \
+         {TENTATIVAS_TRAVADO} tentativas de 100 ms"
     );
 }
 

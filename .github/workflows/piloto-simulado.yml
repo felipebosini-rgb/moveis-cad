@@ -1,13 +1,17 @@
 name: Piloto simulado (ensaio Windows)
 
 # Ensaio do instalador e do programa no Windows (etapa A1 do piloto simulado).
-# Roda sob pedido ou quando mudam este arquivo e scripts/piloto/. Ver scripts/piloto/README.md.
+# Roda sob pedido, e em PR que muda este arquivo, scripts/piloto/, o instalador (crates/instalador/)
+# ou a abertura do programa (crates/app/src/main.rs, abertura_gpu.rs). Ver scripts/piloto/README.md.
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - ".github/workflows/piloto-simulado.yml"
       - "scripts/piloto/**"
+      - "crates/instalador/**"
+      - "crates/app/src/main.rs"
+      - "crates/app/src/abertura_gpu.rs"
 
 permissions:
   contents: read
@@ -58,12 +62,6 @@ jobs:
           cargo build --release --locked -p instalador --bin axiordos-arq-instalador --bin empacotar
           if ($LASTEXITCODE -ne 0) { throw "cargo build do instalador falhou com código $LASTEXITCODE" }
 
-      - name: Testes do arquivo no Windows
-        shell: pwsh
-        run: |
-          cargo test -p arquivo --locked --no-fail-fast
-          if ($LASTEXITCODE -ne 0) { throw "cargo test -p arquivo falhou com código $LASTEXITCODE" }
-
       - name: Montar as pastas de programa e os instaladores de ensaio
         shell: pwsh
         run: |
@@ -109,7 +107,7 @@ jobs:
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Value "- instalador-0.1.0.exe: $sha010"
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Value "- instalador-0.1.1.exe: $sha011"
 
-      # Os três passos abaixo rodam sempre (if: always), para um defeito não esconder o outro.
+      # Os passos abaixo rodam sempre (if: always), para um defeito não esconder o outro.
       - name: Conferir as DLLs dos executáveis
         if: always()
         shell: pwsh
@@ -130,6 +128,14 @@ jobs:
         run: |
           & (Join-Path $PWD "scripts\piloto\ensaio.ps1") -Escopo mim
           if ($LASTEXITCODE -ne 0) { throw "ensaio (mim) falhou com código $LASTEXITCODE" }
+
+      # Depois do ensaio e antes da guarda: uma falha aqui não impede a guarda da saída do ensaio.
+      - name: Testes do arquivo no Windows
+        if: always()
+        shell: pwsh
+        run: |
+          cargo test -p arquivo --locked --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { throw "cargo test -p arquivo falhou com código $LASTEXITCODE" }
 
       - name: Guardar a saída do ensaio (capturas, logs e resultados)
         if: always()

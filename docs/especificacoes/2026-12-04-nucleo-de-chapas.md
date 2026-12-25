@@ -206,6 +206,36 @@ Os valores iniciais abaixo são os de uso corrente no mercado, escritos de memó
 - **Furo de ferragem não se edita solto.** O usuário move ou troca a ferragem, e os furos acompanham. Isso já estava na especificação do modelo.
 - **Regra nova sem versão nova do programa** só quando ela couber num dos modelos. Um modelo novo (por exemplo, corrediça oculta; o pistão foi o primeiro depois do MVP) é programação, e a lista de modelos cresce depois do MVP.
 
+## Caixa da gaveta
+
+Regra que o motor já segue, escrita aqui em 24/12/2026 (antes só existia no comentário do código). Todos os valores são **proposta de fábrica, a conferir com a marcenaria**, e a última coluna diz onde cada um se troca.
+
+| Medida | Regra | Valor de fábrica | Onde se troca |
+| --- | --- | --- | --- |
+| Largura externa | Largura do vão menos a folga da corrediça dos dois lados | 12,7 mm por lado | Cadastro da corrediça |
+| Comprimento (profundidade) | Igual ao comprimento nominal da corrediça: o maior de 250 a 600, de 50 em 50, que cabe entre onde a caixa começa (linha abaixo) e o fim da profundidade interna, menos a folga traseira | Folga traseira de 10 mm; faixa de 250 a 600 | Cadastro da corrediça |
+| Onde começa | Com frente sobreposta, na borda da frente da caixa do móvel. Com frente embutida, ou em vão recuado (frente por dentro), logo atrás da frente, ou seja, a espessura dela para dentro. O recuo frontal se soma aos dois casos | Recuo frontal zero | Só no gaveteiro |
+| Borda de baixo | Acima da borda de baixo da frente, e nunca a menos que a folga do vão do piso do vão (vale a mais alta) | 20 mm acima da frente, folga do vão de 5 mm | Padrão construtivo ou gaveteiro |
+| Borda de cima | Abaixo da borda de cima da frente, e nunca a menos que a folga do vão do teto do vão (vale a mais baixa) | 25 mm abaixo da frente, folga do vão de 5 mm | Padrão construtivo ou gaveteiro |
+| Altura mínima da caixa | Menor que isso, a caixa não é gerada e sai erro | 60 mm | Padrão construtivo ou gaveteiro |
+
+A altura da caixa vai da borda de baixo à de cima e **inclui o fundo**.
+
+| Peça | Quantidade | Comprimento | Largura | Material |
+| --- | --- | --- | --- | --- |
+| Fundo | 1 | Largura externa | Comprimento da corrediça | O do fundo do móvel |
+| Lateral | 2 | Comprimento da corrediça | Altura da caixa menos a espessura do fundo | O da caixa do móvel |
+| Contrafrente | 1 | Largura externa menos duas espessuras da caixa | Altura da caixa menos a espessura do fundo | O da caixa do móvel |
+| Traseira | 1 | Igual à contrafrente | Igual à contrafrente | O da caixa do móvel |
+
+- O fundo é **pregado por baixo**: as laterais, a contrafrente e a traseira apoiam sobre ele. Não há rasgo.
+- A contrafrente e a traseira ficam **entre** as laterais.
+- Fita só na borda de cima das laterais, da contrafrente e da traseira. O fundo não leva fita.
+- A união das peças da caixa (parafuso ou cola) não gera furo.
+- **Corrediça:** uma de cada lado. A linha de furos fica a 22,5 mm da borda de baixo da **lateral da gaveta** (não do fundo), igual na lateral do móvel.
+
+**Exemplo.** Frente sobreposta. Vão de 770 mm de largura, profundidade interna de 526 mm, frente de 140 mm de altura longe do piso e do teto do vão, caixa de 15 mm e fundo de 6 mm. Largura externa: 770 − 2 × 12,7 = 744,6 mm. Corrediça: cabe até 526 − 10 = 516, então 500 mm. Altura da caixa: 140 − 20 − 25 = 95 mm. Peças: fundo 744,6 × 500; laterais 500 × 89; contrafrente e traseira 714,6 × 89. Com a frente embutida de 18 mm, o mesmo vão só aceita 526 − 18 − 10 = 498, então corrediça de 450.
+
 ## Padrão construtivo e cadastro de materiais
 
 O padrão construtivo é o jeito de montar da empresa, cadastrado uma vez e copiado para cada móvel. Mudar o padrão não altera móvel antigo, e cada valor pode ser trocado num móvel só.

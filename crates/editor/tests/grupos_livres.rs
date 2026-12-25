@@ -651,3 +651,22 @@ fn s13_desagrupar_com_uma_peca_que_encosta_em_outra_avisa_do_juntar() {
         "Grupo desfeito. 1 peça encosta em outra e continua separada. Para unir, use o Juntar."
     );
 }
+
+#[test]
+fn s14_com_a_trena_com_o_primeiro_ponto_agrupar_nao_muda_nada() {
+    let (mut s, id) = sessao_com(&duas_pecas_separadas());
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    clicar(&mut s, id, v(2.3, 0.3, 0.6), ctrl());
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    let (x, y) = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.0));
+    s.fita_mover(x, y);
+    s.clicar_em(0, x, y, Modificadores::default());
+    let antes = estado(&s, id);
+    s.agrupar_escolhidos_livres();
+    assert_eq!(
+        estado(&s, id),
+        antes,
+        "agrupar não muda o modelo com a medida começada"
+    );
+    assert!(s.desfazer().is_none(), "e não cria passo");
+}

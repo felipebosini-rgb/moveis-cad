@@ -29,6 +29,8 @@ use crate::edicao::completar_cota_ligada;
 ///   mexe e sai um aviso [`CodigoDeAviso::LigacaoNaoAvaliavel`]. Uma falha passageira (a parede
 ///   apagada e depois desfeita) não destrói as ligações do desenho guardado.
 /// - Cota sem ligação a objeto, e entidade que não é cota, ficam como estão.
+/// - Na projeção de marcenaria, a cota que anda ganha as casas que a medida nova pede (o ajuste 271
+///   só sobe; ver `marcenaria::ajustar_casas_ao_religar`).
 ///
 /// A `projecao` é a da vista em que o documento foi gerado (a planta, a elevação da mesma
 /// parede, o detalhe). As cotas do corte não são ligadas.
@@ -102,6 +104,9 @@ pub fn religar_cotas(
         c.ponto_definicao = n10;
         c.ponto_texto = n11;
         c.desatualizada = true;
+        if matches!(projecao, ProjecaoDaVista::DetalheDeMarcenaria { .. }) {
+            super::marcenaria::ajustar_casas_ao_religar(c);
+        }
         mudadas.insert(e.id);
     }
     if !mudadas.is_empty() {

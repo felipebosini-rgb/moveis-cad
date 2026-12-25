@@ -2070,8 +2070,12 @@ await bloco('33 desarmar', async (contexto, erros) => {
     '33. "Voltar para a planta" e reabrir a parede: desarmado',
   );
 
-  // Trocar de aba e voltar desarma.
+  // Trocar de aba e voltar desarma, e a faixa que pedia o toque na parede some.
   await armarTipo(pagina, 'Tomada baixa');
+  confere(
+    ((await avisoDaVista(pagina)) ?? '').includes(MSG_MARCAR),
+    '33. armado, antes de trocar de aba, a faixa pede o toque na parede',
+  );
   await clicarAba(pagina, 'Planta');
   await pagina.waitForTimeout(300);
   await clicarAba(pagina, 'Croqui');
@@ -2079,6 +2083,10 @@ await bloco('33 desarmar', async (contexto, erros) => {
   confere(
     (await pagina.getByRole('button', { name: 'Marcar ponto', exact: true }).count()) === 1,
     '33. trocar de aba e voltar: desarmado',
+  );
+  confere(
+    !((await avisoDaVista(pagina)) ?? '').includes(MSG_MARCAR),
+    '33. trocar de aba e voltar: a faixa não diz mais "Toque na parede, no lugar do ponto."',
   );
 
   // Armado, uma cota fora do corpo da parede abre a cota, não um ponto (sem abertura, a corrente é só a largura).
@@ -2175,7 +2183,7 @@ await bloco('35 contador', async (contexto, erros) => {
     '35. tocar no contador abre o ponto com a altura ativa',
   );
 
-  // Com medida digitada, o contador e "Marcar ponto" não trocam o painel nem apagam o que foi digitado, e a faixa diz
+  // Com medida digitada, o contador e "Marcar ponto" não trocam o painel nem apagam o que foi digitado, e o painel diz
   // "Confirme ou cancele a medida primeiro.". O contador é clicado de verdade (sem `evaluate`).
   await digitarNoTeclado(pagina, '500');
   await botaoArmado(pagina, 'Tomada baixa').click();
@@ -2329,7 +2337,7 @@ await bloco('38a e 38b medida digitada no ponto: o toque e "Salvar" não a perde
     '38a. o painel diz "Confirme ou cancele a medida primeiro."',
   );
 
-  // 38b. Com 1100 ainda digitado, "Salvar alterações" não salva: o painel e o 1100 continuam e a faixa diz por quê.
+  // 38b. Com 1100 ainda digitado, "Salvar alterações" não salva: o painel e o 1100 continuam e o painel diz por quê.
   const salvarPendente = botaoSalvarDaVista(pagina, 'Salvar alterações');
   await salvarPendente.click();
   await pagina.waitForTimeout(300);
@@ -2437,6 +2445,21 @@ await bloco('38e "×" sem painel tira a faixa que pedia o toque', async (context
   await botaoArmado(pagina, 'Tomada baixa').click();
   // Sem esperar: a faixa tem de sumir logo depois do toque.
   confere(!((await avisoDaVista(pagina)) ?? '').includes(MSG_MARCAR), '38e. o "×" tira a faixa "Toque na parede, no lugar do ponto." na hora');
+
+  // Armado de novo e "Salvar" sem medida digitada: a faixa some e o botão de volta a "Marcar ponto".
+  await armarTipo(pagina, 'Tomada baixa');
+  confere((await avisoDaVista(pagina) ?? '').includes(MSG_MARCAR), '38e. armado de novo, a faixa pede o toque na parede');
+  const salvar = (await botaoSalvarDaVista(pagina, 'Salvar').count()) === 1 ? 'Salvar' : 'Salvar alterações';
+  await botaoSalvarDaVista(pagina, salvar).click();
+  await pagina.waitForTimeout(300);
+  confere(
+    !((await avisoDaVista(pagina)) ?? '').includes(MSG_MARCAR),
+    `38e. "${salvar}" sem medida digitada tira a faixa "Toque na parede, no lugar do ponto."`,
+  );
+  confere(
+    (await pagina.getByRole('button', { name: 'Marcar ponto', exact: true }).count()) === 1,
+    `38e. depois de "${salvar}", o botão volta a "Marcar ponto"`,
+  );
 });
 
 // ---- Bloco 39 (P3, decisões 11 a 15): o recado fica dentro do painel, some com a próxima ação e não cobre o ponto. ----
@@ -2529,6 +2552,14 @@ await bloco('39 recado dentro do painel: a frase de salvar, a tecla, o foco por 
       (await valorDoCampo(pagina, 'Largura')) === '900' &&
       (await recadoDoPainel(pagina)).includes(MSG_CONFIRME_PRIMEIRO),
     '39c. tocar na outra abertura não troca o painel e o painel diz "Confirme ou cancele a medida primeiro."',
+  );
+  // A frase da outra abertura ainda está no painel: o pé-direito só passa a ser testado depois que ela some. Tocar de
+  // novo na cota da altura da porta tira a frase e deixa a largura digitada.
+  await tocarCota(pagina, 'abertura-altura', 1);
+  await pagina.waitForTimeout(200);
+  confere(
+    (await recadoDoPainel(pagina)) === '' && (await valorDoCampo(pagina, 'Largura')) === '900',
+    '39c. tocar de novo na cota da altura da porta tira a frase e deixa a largura digitada (900)',
   );
   await tocarCota(pagina, 'pe-direito', 0);
   await pagina.waitForTimeout(200);

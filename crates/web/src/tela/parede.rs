@@ -56,17 +56,18 @@ const MSG_ESTIMADA: &str = "A largura desta parede ainda é estimada. Confira na
 /// Parede solta: as medidas até as pontas vão pelo eixo, no lugar do aviso de estimada.
 const MSG_SOLTA: &str =
     "Parede solta: as medidas até as pontas vão pelo eixo da parede, não pela face.";
-/// A faixa pede a confirmação da medida digitada antes de um toque na parede, no contador ou em "Marcar ponto"
-/// (decisão 12).
+/// O painel pede a confirmação da medida digitada antes de um toque na parede, no contador ou em "Marcar ponto"
+/// (decisão 12). Com painel aberto, a frase fica nele; sem painel, a faixa é que a mostra.
 const MSG_CONFIRME_PRIMEIRO: &str = "Confirme ou cancele a medida primeiro.";
-/// A faixa diz por que "Salvar" não salva com medida digitada (decisão 11).
+/// O painel diz por que "Salvar" não salva com medida digitada (decisão 11).
 const MSG_ANTES_DE_SALVAR: &str = "Confirme ou cancele a medida antes de salvar.";
 
 /// O que um toque na vista faz. Decidido dentro do empréstimo do projeto e aplicado depois (`Vista::tocar`).
 enum Resposta {
     /// Nada a abrir. Com medida digitada, o painel fica calado.
     Nada,
-    /// Um ponto (gravado ou novo) tocado com medida digitada no painel: o painel fica e a faixa pede a confirmação.
+    /// Um ponto (gravado ou novo), uma cota ou outra abertura tocados com medida digitada no painel: o painel fica e
+    /// o recado do painel pede a confirmação.
     Ocupado,
     /// Abre este painel.
     Abrir(PainelDaVista),
@@ -386,7 +387,7 @@ impl Vista {
             .with_untracked(|p| p.as_ref().is_some_and(|(_, aberto)| aberto.tem_digitado()))
     }
 
-    /// "Salvar" da vista: com medida digitada em qualquer painel, não salva e a faixa diz por quê. Senão, salva
+    /// "Salvar" da vista: com medida digitada em qualquer painel, não salva e o painel diz por quê. Senão, salva
     /// como a planta (`abas::salvar_id`).
     fn salvar(self, rolagem: &Cell<i32>) {
         if self.tem_medida_digitada() {

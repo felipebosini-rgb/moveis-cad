@@ -193,6 +193,11 @@ pub enum TipoMaterial {
     Outro,
 }
 
+/// Código da chapa provisória "A definir" da caixa e da frente: o material ainda não foi escolhido.
+pub const CODIGO_A_DEFINIR: &str = "axiordos:a-definir";
+/// Código da chapa provisória "A definir" do fundo.
+pub const CODIGO_A_DEFINIR_FUNDO: &str = "axiordos:a-definir-fundo";
+
 impl Material {
     /// Espessura da chapa ou da fita.
     pub const fn espessura(&self) -> Option<Medida> {
@@ -210,6 +215,14 @@ impl Material {
 
     pub const fn e_fita(&self) -> bool {
         matches!(self.tipo, TipoMaterial::Fita { .. })
+    }
+
+    /// Se é um material provisório "A definir" (a chapa da caixa, da frente ou do fundo cujo
+    /// material ainda não foi escolhido). Enquanto uma chapa o usar, trava o pedido de corte
+    /// (`FB026`). A marca é o código, comparado exatamente: nenhum campo novo no arquivo, então
+    /// `VERSAO_FORMATO` não muda.
+    pub fn a_definir(&self) -> bool {
+        self.codigo == CODIGO_A_DEFINIR || self.codigo == CODIGO_A_DEFINIR_FUNDO
     }
 }
 
@@ -1276,6 +1289,20 @@ mod testes {
             textura: None,
             aparencia: None,
         }
+    }
+
+    #[test]
+    fn a_definir_so_pelos_dois_codigos_exatos() {
+        let com_codigo = |codigo: &str| Material {
+            codigo: codigo.into(),
+            ..material_de_teste()
+        };
+        assert!(com_codigo(CODIGO_A_DEFINIR).a_definir());
+        assert!(com_codigo(CODIGO_A_DEFINIR_FUNDO).a_definir());
+        assert!(!com_codigo("").a_definir());
+        assert!(!com_codigo("MDF-B18").a_definir());
+        assert!(!com_codigo("A-DEFINIR").a_definir());
+        assert!(!com_codigo("axiordos:a-definir ").a_definir());
     }
 
     #[test]

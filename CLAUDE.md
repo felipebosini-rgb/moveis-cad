@@ -30,7 +30,7 @@ cargo test -p leitor_dwg --locked   # mexeu nele, em cad2d, modelo, objetos, qua
 cargo test -p leitor_ifc --locked   # mexeu nele, em modelo, chapas, ifc, quantitativos ou importador
 cargo test -p leitor_rvt --locked   # mexeu nele, em leitor_ifc ou modelo
 rustup target add wasm32-unknown-unknown   # uma vez
-cargo check --locked --target wasm32-unknown-unknown -p modelo -p chapas -p importador -p vista3d -p editor -p cad2d -p arquivo -p catalogo -p fabricacao -p quantitativos -p ifc -p inspecao -p acervo -p web -p croqui
+cargo check --locked --target wasm32-unknown-unknown -p modelo -p chapas -p importador -p vista3d -p editor -p cad2d -p arquivo -p catalogo -p fabricacao -p quantitativos -p ifc -p inspecao -p acervo -p web -p croqui -p croqui_movel
 cargo check --locked --target wasm32-unknown-unknown -p editor --no-default-features   # como no iPad
 AXIORDOS_EXIGIR_GPU=1 cargo test --locked -p vista3d -p editor   # precisa de mesa-vulkan-drivers sem placa
 cargo deny --locked check advisories licenses   # mexeu em dependência (cargo install --locked cargo-deny@0.22.3)

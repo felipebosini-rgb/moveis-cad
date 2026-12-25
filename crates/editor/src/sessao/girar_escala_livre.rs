@@ -14,9 +14,12 @@ use super::transformar_livre::{
     COPIA_NO_MESMO_LUGAR, FrasesDaAcao, PegadaDeTransformar, com_o_ctrl, linha_no_mundo,
     linhas_da_previa,
 };
-use crate::inferencia::{Captura, TOLERANCIA_CAPTURA_PX, TipoCaptura, mundo_de_metros};
+use crate::inferencia::{
+    Captura, TOLERANCIA_CAPTURA_PX, TipoCaptura, mundo_de_metros, ponto_objeto_de_mundo,
+};
+use crate::medida::formatar_mm;
 use crate::plano_de_desenho::{
-    EIXOS_DO_OBJETO, eixo_do_objeto, normal_do_plano, projetar_no_plano,
+    EIXOS_DO_OBJETO, eixo_do_objeto, normal_do_plano, ponto_do_desenho, projetar_no_plano,
 };
 
 /// Abaixo disto (metros), o segundo ponto é o próprio centro (ou o próprio ponto fixo).
@@ -33,6 +36,18 @@ const ANGULO_GRANDE: &str = "Digite um ângulo entre -360 e 360.";
 const ANGULO_ZERO: &str = "Esse ângulo não muda nada.";
 const GIRO_ENTORTA: &str =
     "Uma face deixaria de ser plana. Gire a peça inteira. Nada foi alterado.";
+/// O fator, em módulo, vai de 1e-6 a 1e6.
+const MENOR_FATOR: f64 = 1e-6;
+const MAIOR_FATOR: f64 = 1e6;
+const E_O_PONTO_FIXO: &str = "A referência é o próprio ponto fixo: escolha outro.";
+const REFERENCIA_NO_EIXO: &str =
+    "Nesse eixo a referência está na mesma posição do ponto fixo: escolha outra ou solte a trava.";
+const ESCALA_NAO_MEDE: &str =
+    "Nesta vista o cursor não mede: digite o fator ou a medida, ou gire a vista.";
+const FATOR_NAO_SERVE: &str = "Esse fator não serve.";
+const TAMANHO_IGUAL: &str = "O tamanho não mudou.";
+const ESCALA_ENTORTA: &str =
+    "Uma face deixaria de ser plana. Escolha a peça inteira. Nada foi alterado.";
 
 /// Um número com até `casas` decimais, vírgula, sem zeros à direita e sem "-0".
 fn numero_curto(x: f64, casas: i32) -> String {
@@ -176,6 +191,94 @@ fn angulo_digitado(e: &EdicaoLivre) -> DoCursor {
         Err(ANGULO_GRANDE)
     } else {
         Ok(a)
+    }
+}
+
+/// A matriz da escala de fator `k` por `fixo` (metros do objeto): nos três eixos, ou só no `eixo` do objeto.
+fn matriz_da_escala(fixo: DVec3, eixo: Option<usize>, k: f64) -> DMat4 {
+    let mut s = eixo.map_or(DVec3::splat(k), |_| DVec3::ONE);
+    if let Some(i) = eixo {
+        s[i] = k;
+    }
+    DMat4::from_translation(fixo - fixo * s) * DMat4::from_scale(s)
+}
+
+/// A direção e o comprimento da escala: a unitária de F a R (uniforme), ou o eixo travado, e quanto R está de F nela
+/// (com sinal no eixo).
+fn regua_da_escala(
+    fixo: DVec3,
+    referencia: DVec3,
+    eixo: Option<usize>,
+) -> Result<(DVec3, f64), &'static str> {
+    let v = referencia - fixo;
+    if v.length() < MESMO_CENTRO_M {
+        return Err(E_O_PONTO_FIXO);
+    }
+    match eixo {
+        None => Ok((v.normalize(), v.length())),
+        Some(i) if v[i].abs() < MESMO_CENTRO_M => Err(REFERENCIA_NO_EIXO),
+        Some(i) => Ok((EIXOS_DO_OBJETO[i], v[i])),
+    }
+}
+
+/// O fator do cursor: a posição, ao longo da direção da escala, da captura exata, ou do ponto mais perto do raio na reta
+/// que passa pela referência (nesse caso, com 3 casas). Com o cursor em cima da referência, o fator é 1.
+fn fator_do_cursor(
+    pecas: &Pecas,
+    fixo: DVec3,
+    referencia: DVec3,
+    (dir, comprimento): (DVec3, f64),
+    captura: Option<&Captura>,
+    pos: Option<(f64, f64)>,
+) -> DoCursor {
+    let pos = pos.ok_or(ESCALA_NAO_MEDE)?;
+    if let Some(cap) = captura.filter(|cap| captura_exata(cap.tipo)) {
+        let d = (cap.ponto_objeto - fixo).dot(dir);
+        let nada = d.abs() < MESMO_CENTRO_M || (d - comprimento).abs() < MESMO_CENTRO_M;
+        if !(nada && longe_do_cursor(pecas, referencia + dir * (d - comprimento), pos)) {
+            return Ok(d / comprimento);
+        }
+    }
+    let t = &pecas.transformacao;
+    let (w, h) = pecas.viewport;
+    let raio = pecas
+        .camera
+        .raio_do_pixel(pos.0, pos.1, w, h)
+        .ok_or(ESCALA_NAO_MEDE)?;
+    let d_raio = direcao_no_objeto(t, raio.direcao);
+    if d_raio.cross(dir).length() < ANGULO_MINIMO_DO_RAIO_GRAUS.to_radians().sin() {
+        return Err(ESCALA_NAO_MEDE);
+    }
+    let dir_mundo = t.aplicar_vetor([dir.x, dir.y, dir.z]);
+    let q = crate::fita::raio_reta(&raio, mundo_de_metros(t, referencia), dir_mundo)
+        .ok_or(ESCALA_NAO_MEDE)?;
+    let k = (ponto_objeto_de_mundo(t, q) - fixo).dot(dir) / comprimento;
+    Ok((k * 1000.0).round() / 1000.0)
+}
+
+/// O fator digitado: número puro é o fator; com unidade, é a medida final de F a R (que não espelha).
+fn fator_digitado(e: &EdicaoLivre, comprimento: f64) -> Result<f64, String> {
+    if e.caixa.texto().chars().any(char::is_alphabetic) {
+        let mm = e.caixa.valor_mm().map_err(|erro| erro.to_string())?;
+        return Ok(mm / 1000.0 / comprimento.abs());
+    }
+    match e.caixa.numero_puro() {
+        Some(k) => Ok(k),
+        None => Err(e
+            .caixa
+            .valor_com_sinal_mm()
+            .map_or_else(|erro| erro.to_string(), |_| FATOR_NAO_SERVE.to_owned())),
+    }
+}
+
+/// A frase do fator que não serve, ou que não muda nada.
+fn recusa_do_fator(k: f64) -> Option<&'static str> {
+    if !(MENOR_FATOR..=MAIOR_FATOR).contains(&k.abs()) {
+        Some(FATOR_NAO_SERVE)
+    } else if (k - 1.0).abs() < 1e-9 {
+        Some(TAMANHO_IGUAL)
+    } else {
+        None
     }
 }
 
@@ -390,34 +493,174 @@ impl Sessao {
 }
 
 impl Sessao {
-    /// Um clique com Escala: a captura é a do cursor. (Passo 5: só o ponto fixo; a referência e o tamanho vêm no passo 6.)
+    /// Um clique com Escala: a captura é a do cursor.
     pub(crate) fn clicar_escala(&mut self, pos: (f64, f64)) {
         self.garantir_captura();
         let captura = self.edicao_livre.as_ref().and_then(|e| e.captura);
         self.clicar_escala_com(pos, captura);
     }
 
-    /// O clique da Escala com a captura dada: sem pegada, pega o ponto fixo. Com pegada, ainda não faz nada.
+    /// O clique da Escala com a captura dada: o ponto fixo (e o que é pego), a referência, ou o tamanho.
     pub(crate) fn clicar_escala_com(&mut self, pos: (f64, f64), captura: Option<Captura>) {
-        if !self.mover_tem_pegada() && self.pegar_o_alvo(pos, captura) {
-            self.atualizar_previa_da_escala();
+        if !self.mover_tem_pegada() {
+            if self.pegar_o_alvo(pos, captura) {
+                self.atualizar_previa_da_escala();
+            }
+            return;
         }
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        let Some(e) = self.edicao_livre.as_mut() else {
+            return;
+        };
+        let eixo = indice_da_trava(e.inferencia.trava);
+        let Some(pegada) = e.transformar.pegada.as_deref_mut() else {
+            return;
+        };
+        let fixo = pegada.partida;
+        if let Some(r) = pegada.segundo {
+            let k = regua_da_escala(fixo, r, eixo).and_then(|regua| {
+                fator_do_cursor(&pecas, fixo, r, regua, captura.as_ref(), Some(pos))
+            });
+            match k {
+                Ok(k) => {
+                    self.gravar_escala(k);
+                }
+                Err(frase) => self.mensagem = frase.to_owned(),
+            }
+            return;
+        }
+        let Some(captura) = captura else {
+            return;
+        };
+        // A referência é a captura, com o mesmo alinhamento do destino do Mover (a partir do ponto fixo).
+        let r = ponto_do_desenho(Some(fixo), &captura);
+        if let Err(frase) = regua_da_escala(fixo, r, eixo) {
+            self.mensagem = frase.to_owned();
+            return;
+        }
+        pegada.segundo = Some(r);
+        e.caixa.limpar();
+        self.mensagem.clear();
+        self.atualizar_previa_da_escala();
     }
 
-    /// O Enter da Escala. (Passo 5: nada ainda; o passo 6 põe a conta.)
+    /// Grava a escala de fator `k` (nos três eixos, ou só no travado).
+    fn gravar_escala(&mut self, k: f64) -> bool {
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return false;
+        };
+        let Some(pegada) = e.transformar.pegada.as_deref() else {
+            return false;
+        };
+        if let Some(frase) = recusa_do_fator(k) {
+            let igual = frase == TAMANHO_IGUAL && self.copia_ligada();
+            self.mensagem = if igual { COPIA_NO_MESMO_LUGAR } else { frase }.to_owned();
+            return false;
+        }
+        let matriz = matriz_da_escala(pegada.partida, indice_da_trava(e.inferencia.trava), k);
+        let fator = numero_curto(k, 3);
+        self.gravar_matriz(
+            matriz,
+            FrasesDaAcao {
+                nome: "Escala",
+                nada: TAMANHO_IGUAL,
+                entorta: Some(ESCALA_ENTORTA),
+                feito: format!("Escala de {fator} aplicada."),
+                copiado: format!("Copiado com escala de {fator}."),
+            },
+        )
+    }
+
+    /// O Enter da Escala: com a caixa vazia vale como o clique no cursor; sem letra é o fator, com unidade é a medida.
     pub(crate) fn enter_escala(&mut self) {
         self.garantir_captura();
-    }
-
-    /// A prévia da Escala. (Passo 5: só zera a prévia sem pegada; o passo 6 põe a conta.)
-    pub(crate) fn atualizar_previa_da_escala(&mut self) {
-        if let Some(e) = self.edicao_livre.as_mut() {
-            e.desenho.previa.clear();
-            e.desenho.medidas = None;
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return;
+        };
+        let pegada = e.transformar.pegada.as_deref();
+        if pegada.is_none_or(|p| p.segundo.is_none() && !e.caixa.vazia()) {
+            self.mensagem = "Clique no ponto fixo e na referência antes de digitar.".to_owned();
+            return;
+        }
+        if e.caixa.vazia() {
+            let captura = e.captura;
+            match e.cursor {
+                Some(pos) => self.clicar_escala_com(pos, captura),
+                None => self.mensagem = ESCALA_NAO_MEDE.to_owned(),
+            }
+            return;
+        }
+        let eixo = indice_da_trava(e.inferencia.trava);
+        let Some((fixo, Some(r))) = pegada.map(|p| (p.partida, p.segundo)) else {
+            return;
+        };
+        let k = regua_da_escala(fixo, r, eixo)
+            .map_err(str::to_owned)
+            .and_then(|(_, c)| fator_digitado(e, c));
+        match k {
+            Ok(k) => {
+                self.gravar_escala(k);
+            }
+            Err(frase) => self.mensagem = frase,
         }
     }
 
-    /// O rodapé da Escala. (Passo 5: só o rodapé sem pegada; o passo 6 põe os outros.)
+    /// A prévia da Escala: depois do ponto fixo, a linha até o cursor; depois da referência, a peça no tamanho novo e a
+    /// linha do ponto fixo até onde a referência vai.
+    pub(crate) fn atualizar_previa_da_escala(&mut self) {
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return;
+        };
+        let t = pecas.transformacao;
+        let (linhas, medidas) = match e.transformar.pegada.as_deref().map(|p| (p, p.segundo)) {
+            None => (Vec::new(), None),
+            Some((p, None)) => (linha_ate_o_cursor(&t, p.partida, e.captura.as_ref()), None),
+            Some((p, Some(r))) => {
+                let eixo = indice_da_trava(e.inferencia.trava);
+                let regua = regua_da_escala(p.partida, r, eixo);
+                let do_cursor = regua
+                    .and_then(|regua| {
+                        fator_do_cursor(&pecas, p.partida, r, regua, e.captura.as_ref(), e.cursor)
+                    })
+                    .map_err(str::to_owned);
+                let valor = match regua {
+                    Ok((_, c)) if !e.caixa.vazia() => fator_digitado(e, c),
+                    _ => do_cursor.clone(),
+                };
+                let k = valor.clone().or(do_cursor).unwrap_or(1.0);
+                let m = matriz_da_escala(p.partida, eixo, k);
+                let mut linhas =
+                    linhas_da_previa(&t, p, e.transformar.copia, |q| m.transform_point3(q));
+                linhas.push(linha_no_mundo(&t, p.partida, m.transform_point3(r)));
+                let verbo = if e.transformar.copia {
+                    "Copiar"
+                } else {
+                    "Escala"
+                };
+                let comprimento = regua.map_or(0.0, |(_, c)| c);
+                let medidas = match valor {
+                    Ok(k) => format!(
+                        "{verbo}: {} ({})",
+                        numero_curto(k, 3),
+                        formatar_mm((k * comprimento).abs() * 1000.0)
+                    ),
+                    Err(frase) => frase,
+                };
+                (linhas, Some(medidas))
+            }
+        };
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.desenho.previa = linhas;
+            e.desenho.medidas = medidas;
+        }
+    }
+
+    /// O rodapé da Escala.
     pub(crate) fn texto_do_passo_da_escala(&self) -> String {
         let Some(e) = self.edicao_livre.as_ref() else {
             return String::new();
@@ -433,9 +676,13 @@ impl Sessao {
             }
             None if copia => "Copiar: clique no ponto fixo da escala. Esc sai.".to_owned(),
             None => "Clique no ponto fixo da escala. Esc sai.".to_owned(),
-            Some(_) => {
+            Some(p) if p.segundo.is_none() => {
                 "Clique no ponto de referência. Setas escalam num eixo só. Esc cancela.".to_owned()
             }
+            Some(_) => self.medidas_e_proximo(
+                e.desenho.medidas.as_deref(),
+                "Clique no tamanho, ou digite o fator (2) ou a medida (900mm) e tecle Enter. Esc cancela.",
+            ),
         };
         com_o_ctrl(&texto, copia, "escalar")
     }
@@ -482,6 +729,47 @@ mod testes {
             let ponto = m.transform_point3(centro + DVec3::X) - centro;
             assert_eq!(ponto, esperado, "giro de {graus}°");
         }
+    }
+
+    #[test]
+    fn a_escala_e_o_giro_deixam_o_ponto_fixo_no_lugar() {
+        // Conta: a escala com trava Z, a uniforme e o giro levam o próprio ponto fixo nele mesmo (± 1e-12).
+        let fixo = DVec3::new(0.3, -0.2, 0.72);
+        for m in [
+            matriz_da_escala(fixo, Some(2), 0.5),
+            matriz_da_escala(fixo, None, 2.5),
+            matriz_do_giro(fixo, DVec3::Z, 37.0),
+        ] {
+            assert!((m.transform_point3(fixo) - fixo).length() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn escala_uniforme_multiplica_a_distancia_ao_fixo() {
+        let fixo = DVec3::ZERO;
+        let m = matriz_da_escala(fixo, None, 2.0);
+        assert_eq!(
+            m.transform_point3(DVec3::new(0.6, 0.56, 0.72)),
+            DVec3::new(1.2, 1.12, 1.44)
+        );
+    }
+
+    #[test]
+    fn regua_recusa_referencia_no_fixo_e_no_eixo_travado() {
+        // |R − F| < 1e-6 m, e, com trava, |(R − F)·eixo| < 1e-6 m: as duas frases próprias.
+        assert_eq!(
+            regua_da_escala(DVec3::ZERO, DVec3::ZERO, None).unwrap_err(),
+            E_O_PONTO_FIXO
+        );
+        assert_eq!(
+            regua_da_escala(DVec3::ZERO, DVec3::new(0.6, 0.0, 0.0), Some(2)).unwrap_err(),
+            REFERENCIA_NO_EIXO
+        );
+        // Com trava, o comprimento é o do eixo, com sinal; sem trava, a unitária de F a R e o módulo.
+        let (dir, c) = regua_da_escala(DVec3::ZERO, DVec3::new(0.0, 0.0, -0.72), Some(2)).unwrap();
+        assert_eq!((dir, c), (DVec3::Z, -0.72));
+        let (dir, c) = regua_da_escala(DVec3::ZERO, DVec3::new(0.6, 0.0, 0.0), None).unwrap();
+        assert_eq!((dir, c), (DVec3::X, 0.6));
     }
 
     #[test]

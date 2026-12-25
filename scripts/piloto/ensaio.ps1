@@ -67,7 +67,10 @@ $ChaveDesinstalar = $RaizRegistro + '\Software\Microsoft\Windows\CurrentVersion\
 $ChaveAxarq = $RaizRegistro + '\Software\Classes\.axarq'
 $ChaveComando = $RaizRegistro + '\Software\Classes\AxiordosArq.Projeto\shell\open\command'
 $PastaConfig = Join-Path $env:APPDATA 'AxiordosArq'
-$ProjetoUsuario = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Orçamento da José\projeto ção.axarq'
+# Num perfil recém-criado a pasta Documentos pode ainda não existir, e o GetFolderPath devolve vazio.
+$Documentos = [Environment]::GetFolderPath('MyDocuments')
+if ([string]::IsNullOrEmpty($Documentos)) { $Documentos = Join-Path $env:USERPROFILE 'Documents' }
+$ProjetoUsuario = Join-Path $Documentos 'Orçamento da José\projeto ção.axarq'
 
 $script:Resultados = @()
 $script:Detalhe = ''

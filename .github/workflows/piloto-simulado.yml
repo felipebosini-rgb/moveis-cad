@@ -9,6 +9,7 @@ on:
     paths:
       - ".github/workflows/piloto-simulado.yml"
       - "scripts/piloto/**"
+      - ".cargo/**"
       - "crates/instalador/**"
       - "crates/app/src/main.rs"
       - "crates/app/src/abertura_gpu.rs"

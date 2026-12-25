@@ -11,6 +11,7 @@ use modelo::{
 };
 
 use super::Sessao;
+use crate::medida::formatar_mm;
 use crate::planta::objeto_do_modelo::{escrever_plano, planejar_troca_de_lado};
 
 /// O centro, em mm (no eixo da parede), do corpo de uma parede de espessura `e` com o lado de
@@ -346,16 +347,64 @@ impl Sessao {
         self.mensagem = "Abertura editada.".to_owned();
         Ok(())
     }
+
+    /// Confirma, sem mudar valor, os campos "A DEFINIR" pedidos de uma abertura (altura, peitoril). Uma transação;
+    /// sem marca nos campos pedidos, não grava nada.
+    pub fn confirmar_campos_da_abertura(
+        &mut self,
+        abertura: Id<Abertura>,
+        campos: CamposADefinir,
+    ) -> Result<(), String> {
+        let atual = self
+            .projeto
+            .aberturas()
+            .obter(abertura)
+            .ok_or_else(|| "Essa abertura não existe mais.".to_owned())?;
+        let marcados = self.campos_a_definir_da_abertura(abertura);
+        let sai = CamposADefinir {
+            altura: campos.altura && marcados.altura,
+            peitoril: campos.peitoril && marcados.peitoril,
+        };
+        let mut nomes = Vec::new();
+        if sai.altura {
+            nomes.push(ETIQUETA_A_DEFINIR_ALTURA);
+        }
+        if sai.peitoril {
+            nomes.push(ETIQUETA_A_DEFINIR_PEITORIL);
+        }
+        let marcas = self.projeto.marcas_a_definir(&atual.etiquetas, &nomes);
+        if marcas.is_empty() {
+            self.mensagem = "Nada a confirmar nesta abertura.".to_owned();
+            return Ok(());
+        }
+        let mensagem = match (sai.altura, sai.peitoril) {
+            (true, true) => format!(
+                "Altura e peitoril confirmados: {} e {}.",
+                formatar_mm(atual.altura),
+                formatar_mm(atual.peitoril)
+            ),
+            (true, false) => format!("Altura confirmada: {}.", formatar_mm(atual.altura)),
+            _ => format!("Peitoril confirmado: {}.", formatar_mm(atual.peitoril)),
+        };
+        self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Confirmar valor A DEFINIR", |tx| {
+                tx.alterar(abertura, |a| a.etiquetas.retain(|id| !marcas.contains(id)))
+            })
+        })?;
+        self.mensagem = mensagem;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod testes {
     use cad2d::vistas::Escopo;
     use modelo::{
-        Abertura, Ambiente, Fase, Id, LadoReferencia, Nivel, Parede, PontoPlanta, Projeto,
-        SentidoAbertura, TipoAbertura,
+        Abertura, Ambiente, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL, Fase, Id,
+        LadoReferencia, Nivel, Parede, PontoPlanta, Projeto, SentidoAbertura, TipoAbertura,
     };
 
+    use super::CamposADefinir;
     use crate::mouse::Modificadores;
     use crate::planta::QueMostrar;
     use crate::selecao::Item;
@@ -1114,5 +1163,201 @@ mod testes {
             "o pilar sobre a viga devia ser selecionado (viga e pilar: o pilar é mais forte)"
         );
         assert_eq!(s.selecao().len(), 1);
+    }
+
+    /// Uma sala com uma janela de 1200 x 1000 e peitoril de 900, que leva as marcas "A DEFINIR" de
+    /// altura e de peitoril e uma etiqueta comum. Devolve a sessão, a janela e a etiqueta comum.
+    fn sessao_com_janela_a_definir() -> (Sessao, Id<Abertura>, Id<modelo::Etiqueta>) {
+        let mut projeto = Projeto::novo("Teste");
+        let ((janela, comum), _) = projeto
+            .transacao("janela a definir", |tx| {
+                let nivel = tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                });
+                let amb = tx.inserir(Ambiente {
+                    nome: "Sala".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: Some(nivel),
+                    etiquetas: Vec::new(),
+                    codigo: 0,
+                });
+                let baixo = tx.inserir(parede(amb, pt(0.0, 0.0), pt(6000.0, 0.0)));
+                let marca_altura = tx.inserir(modelo::Etiqueta {
+                    nome: modelo::ETIQUETA_A_DEFINIR_ALTURA.into(),
+                    cor: [255, 0, 0],
+                    visivel: true,
+                });
+                let marca_peitoril = tx.inserir(modelo::Etiqueta {
+                    nome: modelo::ETIQUETA_A_DEFINIR_PEITORIL.into(),
+                    cor: [255, 0, 0],
+                    visivel: true,
+                });
+                let comum = tx.inserir(modelo::Etiqueta {
+                    nome: "Conferido pelo arquiteto".into(),
+                    cor: [0, 0, 0],
+                    visivel: true,
+                });
+                let janela = tx.inserir(Abertura {
+                    parede: baixo,
+                    tipo: TipoAbertura::Janela,
+                    posicao: 2000.0,
+                    largura: 1200.0,
+                    altura: 1000.0,
+                    peitoril: 900.0,
+                    sentido: None::<SentidoAbertura>,
+                    detalhe: None,
+                    fase: Fase::Existente,
+                    etiquetas: vec![marca_altura, marca_peitoril, comum],
+                });
+                Ok((janela, comum))
+            })
+            .unwrap();
+        (Sessao::com_projeto(projeto), janela, comum)
+    }
+
+    /// As medidas da janela e da parede dela, para provar que confirmar não mudou nenhuma.
+    fn medidas_da_janela(s: &Sessao, janela: Id<Abertura>) -> (f64, f64, f64, f64, bool, f64, f64) {
+        let a = s.projeto().aberturas().obter(janela).unwrap();
+        let w = s.projeto().paredes().obter(a.parede).unwrap();
+        (
+            a.largura,
+            a.altura,
+            a.peitoril,
+            a.posicao,
+            a.sentido.is_none(),
+            w.altura,
+            w.espessura,
+        )
+    }
+
+    #[test]
+    fn confirmar_altura_e_peitoril_tira_so_as_marcas_e_nenhuma_medida_muda() {
+        let (mut s, janela, comum) = sessao_com_janela_a_definir();
+        let medidas_antes = medidas_da_janela(&s, janela);
+        let passos_antes = passos(&s);
+        s.confirmar_campos_da_abertura(
+            janela,
+            CamposADefinir {
+                altura: true,
+                peitoril: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            s.mensagem(),
+            "Altura e peitoril confirmados: 1000 mm e 900 mm."
+        );
+        let a = s.projeto().aberturas().obter(janela).unwrap();
+        assert!(
+            !s.projeto()
+                .campo_a_definir(&a.etiquetas, ETIQUETA_A_DEFINIR_ALTURA)
+        );
+        assert!(
+            !s.projeto()
+                .campo_a_definir(&a.etiquetas, ETIQUETA_A_DEFINIR_PEITORIL)
+        );
+        assert_eq!(a.etiquetas, vec![comum], "a etiqueta comum fica");
+        assert_eq!(medidas_da_janela(&s, janela), medidas_antes);
+        assert_eq!(passos(&s), passos_antes + 1, "um passo só");
+        // Um passo de desfazer devolve as duas marcas.
+        s.desfazer();
+        let a = s.projeto().aberturas().obter(janela).unwrap();
+        assert!(
+            s.projeto()
+                .campo_a_definir(&a.etiquetas, ETIQUETA_A_DEFINIR_ALTURA)
+        );
+        assert!(
+            s.projeto()
+                .campo_a_definir(&a.etiquetas, ETIQUETA_A_DEFINIR_PEITORIL)
+        );
+        assert!(a.etiquetas.contains(&comum));
+    }
+
+    #[test]
+    fn confirmar_so_a_altura_deixa_a_marca_do_peitoril() {
+        let (mut s, janela, _) = sessao_com_janela_a_definir();
+        let passos_antes = passos(&s);
+        s.confirmar_campos_da_abertura(
+            janela,
+            CamposADefinir {
+                altura: true,
+                peitoril: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(s.mensagem(), "Altura confirmada: 1000 mm.");
+        let a = s.projeto().aberturas().obter(janela).unwrap();
+        assert!(
+            !s.projeto()
+                .campo_a_definir(&a.etiquetas, ETIQUETA_A_DEFINIR_ALTURA)
+        );
+        assert!(
+            s.projeto()
+                .campo_a_definir(&a.etiquetas, ETIQUETA_A_DEFINIR_PEITORIL)
+        );
+        assert_eq!((a.altura, a.peitoril), (1000.0, 900.0));
+        assert_eq!(passos(&s), passos_antes + 1);
+    }
+
+    #[test]
+    fn sem_marca_nos_campos_pedidos_nao_grava_nada() {
+        let (mut s, janela, _) = sessao_com_janela_a_definir();
+        let todos = CamposADefinir {
+            altura: true,
+            peitoril: true,
+        };
+        s.confirmar_campos_da_abertura(janela, todos).unwrap();
+        let passos_antes = passos(&s);
+        s.confirmar_campos_da_abertura(janela, todos).unwrap();
+        assert_eq!(s.mensagem(), "Nada a confirmar nesta abertura.");
+        assert_eq!(passos(&s), passos_antes, "nenhum passo novo");
+    }
+
+    #[test]
+    fn abertura_inexistente_recusa_com_a_razao() {
+        let (mut s, _, _) = sessao_com_janela_a_definir();
+        let fantasma: Id<Abertura> = Id::novo();
+        let erro = s
+            .confirmar_campos_da_abertura(
+                fantasma,
+                CamposADefinir {
+                    altura: true,
+                    peitoril: true,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(erro, "Essa abertura não existe mais.");
+    }
+
+    #[test]
+    fn somente_leitura_recusa_e_nada_muda() {
+        let (mut s, janela, _) = sessao_com_janela_a_definir();
+        s.definir_somente_leitura(true);
+        let passos_antes = passos(&s);
+        let erro = s
+            .confirmar_campos_da_abertura(
+                janela,
+                CamposADefinir {
+                    altura: true,
+                    peitoril: true,
+                },
+            )
+            .unwrap_err();
+        assert!(erro.contains("somente leitura"), "{erro}");
+        let a = s.projeto().aberturas().obter(janela).unwrap();
+        assert!(
+            s.projeto()
+                .campo_a_definir(&a.etiquetas, ETIQUETA_A_DEFINIR_ALTURA)
+        );
+        assert!(
+            s.projeto()
+                .campo_a_definir(&a.etiquetas, ETIQUETA_A_DEFINIR_PEITORIL)
+        );
+        assert_eq!(passos(&s), passos_antes);
     }
 }

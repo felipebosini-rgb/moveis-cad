@@ -1,5 +1,6 @@
 //! Modo de edição do modelo livre (PR 2A): entrar por dentro de um modelo livre, escolher faces, arestas e
-//! pontas, marcar medidas e sair. **Nada muda a geometria nesta etapa**: o desenho é da 2B e o puxar, da 2C.
+//! pontas, marcar medidas e sair. **A geometria não muda nesta etapa**: o desenho é da 2B e o puxar, da 2C. A Trena,
+//! dentro do modo, cria linhas-guia e pontos-guia: ficam gravados no modelo, mas não são geometria.
 //!
 //! **Entrada.** Duplo clique num modelo livre com a ferramenta Selecionar (`duplo_clique`). Entrar, escolher e
 //! sair não passam pelo histórico e não mudam a versão do projeto.
@@ -11,14 +12,17 @@
 //!
 //! **Medidas.** A fita dentro do modo usa a inferência (`inferencia.rs`): o primeiro clique marca o ponto inicial,
 //! o segundo fecha a medida. A caixa de medidas do rodapé aceita um valor digitado, aplicado na direção travada
-//! (setas) ou na direção do cursor.
+//! (setas) ou na direção do cursor. O Mover (`transformar_livre.rs`) usa a mesma inferência: o primeiro clique marca a
+//! partida, e o segundo, ou a distância digitada, a chegada; a pegada fica até gravar ou Esc.
 //!
-//! **Esc em camadas.** Trava de eixo; medida em andamento; a fita; a escolha; e por fim sai do modo.
+//! **Esc em camadas.** Trava de eixo; caixa com texto; pegada (da face ou do Mover); medida em andamento; a fita; a
+//! escolha; e por fim sai do modo.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use modelo::{Id, ObjetoLivre, Transformacao};
+use modelo_livre::guias::{ErroGuia, MAXIMO_DE_GUIAS, criar_linha_guia, criar_ponto_guia};
 use modelo_livre::{AlvoRef, AlvosLivres, DVec3, de_geometria};
 use vista3d::matematica::{V3, cruz, distancia, dot, escalar, normalizar, somar, subtrair};
 use vista3d::{CameraVista, CenaVista, PlanoDeCorte, ReferenciaObjeto};
@@ -27,7 +31,7 @@ use super::{Ferramenta, Sessao};
 use crate::caixa_de_medidas::{CaixaDeMedidas, ErroCaixa};
 use crate::escolha::{self, Escolha};
 use crate::fita::{EixoMundo, ErroFita, Medicao};
-use crate::inferencia::{self, Captura, Contexto, EstadoDaInferencia};
+use crate::inferencia::{self, AlvoDaCaptura, Captura, Contexto, EstadoDaInferencia, TipoCaptura};
 use crate::mouse::Modificadores;
 use crate::painel_da_escolha::resumo_da_escolha;
 use crate::selecao::{Item, ModoSelecao, Retangulo};
@@ -44,6 +48,13 @@ const METADE_DA_LINHA_GUIA_M: f64 = 20.0;
 
 /// Metade do comprimento de cada uma das três marcas de um ponto-guia, em milímetros (30 mm no total).
 const METADE_DA_MARCA_DO_PONTO_GUIA_MM: f64 = 15.0;
+
+/// Abaixo deste desvio (mm, no mundo), o ponto do segundo clique de uma medida da reta está sobre a própria reta: a
+/// guia sai sobre a aresta, e não há medida. É a mesma folga da medida digitada.
+const LIMITE_DA_RETA_SOBRE_A_ARESTA_MM: f64 = 1e-3;
+
+/// Com a trava de um eixo, a medida da reta só tem lado se o eixo faz pelo menos este ângulo (graus) com a reta.
+const ANGULO_MINIMO_DA_TRAVA_GRAUS: f64 = 15.0;
 
 /// Cor da aresta que a borracha marca enquanto o botão está apertado (vermelho: é a que vai sair no soltar). Mesma
 /// faixa de 3 px das arestas escolhidas, só a cor muda.
@@ -98,6 +109,14 @@ pub(crate) struct EdicaoLivre {
     /// O que o puxar tem: a face pega (depois do primeiro clique) e a face sob o cursor (antes dele).
     pub(crate) puxar: super::puxar_livre::EstadoDoPuxar,
     pub(crate) offset: super::offset_livre::EstadoDoOffset,
+    /// O que o Mover tem: a pegada (partida e prévia), a escolha temporária e a geometria em que vale.
+    pub(crate) transformar: super::transformar_livre::EstadoDeTransformar,
+    /// O arrasto em curso já marcou a partida do Mover. Se ela sair antes do soltar (Esc, Ctrl+Z), o soltar não marca
+    /// outra. Fica fora de `transformar`, que se zera justamente nesses casos.
+    pub(crate) arrasto_do_mover: bool,
+    /// A direção (unitária, no mundo) da reta que a Trena mede: a da aresta ou da linha-guia do primeiro clique. `None`
+    /// quando a medida é de ponto. Só se lê por `Sessao::direcao_da_medida`, que confere a ferramenta e o ponto inicial.
+    pub(crate) direcao_da_trena: Option<V3>,
 }
 
 /// O que a captura depende, fora o cursor: a câmera, o corte, a posição do objeto, a vista, a geometria (os alvos) e
@@ -176,6 +195,9 @@ impl EdicaoLivre {
             borracha: Default::default(),
             puxar: Default::default(),
             offset: Default::default(),
+            transformar: Default::default(),
+            arrasto_do_mover: false,
+            direcao_da_trena: None,
         }
     }
 }
@@ -285,6 +307,56 @@ pub(crate) fn no_quadro((x, y, z): (f64, f64, f64), w: f64, h: f64) -> bool {
 
 pub(crate) fn plano_fica(corte: &Option<PlanoDeCorte>, p: V3) -> bool {
     corte.as_ref().is_none_or(|c| c.fica(p))
+}
+
+/// A mensagem da faixa depois de uma medida: "Linha-guia: {medida}", ou "{medida}. {aviso}" quando a guia não coube.
+fn mensagem_da_medida(medida: &Medicao, aviso: Option<String>) -> String {
+    match aviso {
+        None => format!("Linha-guia: {}", medida.texto()),
+        Some(aviso) => format!("{}. {aviso}", medida.texto()),
+    }
+}
+
+/// A frase de um erro de guia para quem usa. Montada aqui, dentro do fecho de `gravar_acao_livre`, porque depois dele o
+/// tipo do erro já não se distingue.
+pub(crate) fn texto_do_erro_de_guia(erro: ErroGuia) -> String {
+    match erro {
+        ErroGuia::Demais => format!(
+            "Há linhas-guia demais neste modelo ({MAXIMO_DE_GUIAS}): apague algumas para guardar esta."
+        ),
+        ErroGuia::Invalida => "O ponto fica longe demais para guardar a linha-guia.".to_owned(),
+        ErroGuia::Livre(e) => e.to_string(),
+    }
+}
+
+/// A parte de `p - p1` perpendicular à reta (`p1`, `d`), no mundo (mm). Com `d` unitária, é o vetor da distância entre
+/// as duas retas paralelas: `p1` (200; 0; 0), `d` = X e `p` (350; 0; 400) dão (0; 0; 400).
+fn perpendicular_a_reta(p1: V3, d: V3, p: V3) -> V3 {
+    let v = subtrair(p, p1);
+    subtrair(v, escalar(d, dot(v, d)))
+}
+
+/// A direção, no mundo e unitária, da reta que a Trena mede a partir da captura do primeiro clique: a da aresta do
+/// próprio objeto, ou a da linha-guia (com direção). `None` para qualquer outra captura, e para aresta sem comprimento.
+fn direcao_da_reta(pecas: &Pecas, c: &Captura) -> Option<V3> {
+    let t = &pecas.transformacao;
+    match (c.tipo, c.alvo) {
+        (TipoCaptura::Aresta, AlvoDaCaptura::DoObjeto(AlvoRef::Aresta(id))) => {
+            let a = pecas.alvos.aresta(id)?;
+            let pa = inferencia::mundo_de_metros(t, a.a);
+            let pb = inferencia::mundo_de_metros(t, a.b);
+            let d = subtrair(pb, pa);
+            if dot(d, d) <= 1e-18 {
+                return None;
+            }
+            Some(normalizar(d))
+        }
+        (TipoCaptura::Guia, AlvoDaCaptura::Guia(id)) => {
+            let dir = pecas.alvos.guias.iter().find(|g| g.id == id)?.direcao?;
+            Some(normalizar(t.aplicar_vetor(dir.to_array())))
+        }
+        _ => None,
+    }
 }
 
 /// O sentido, na tela, em que o cursor está do ponto inicial ao longo do eixo travado: `1.0` se o cursor fica do lado da
@@ -563,6 +635,17 @@ impl Sessao {
         }
     }
 
+    /// A direção da reta que a Trena mede agora. `None` se a ferramenta não é a Trena ou não há ponto inicial: todo uso
+    /// da direção passa por aqui.
+    pub(crate) fn direcao_da_medida(&self) -> Option<V3> {
+        if self.ferramenta != Ferramenta::FitaMetrica {
+            return None;
+        }
+        let e = self.edicao_livre.as_ref()?;
+        e.inferencia.ponto_inicial?;
+        e.direcao_da_trena
+    }
+
     /// Zera a medida em andamento do modo: o ponto inicial, a trava, a referência e a caixa de texto. A captura refaz-se
     /// a partir do cursor (com o estado novo). Chamada ao trocar de ferramenta, e depois de desfazer e refazer.
     pub(crate) fn zerar_medida_livre(&mut self) {
@@ -573,6 +656,8 @@ impl Sessao {
             e.borracha = Default::default();
             e.puxar = Default::default();
             e.offset = Default::default();
+            e.transformar = Default::default();
+            e.direcao_da_trena = None;
         }
         self.garantir_captura();
     }
@@ -616,6 +701,34 @@ impl Sessao {
             .is_some_and(|(m, _)| m.vazio())
     }
 
+    /// A geometria de cada modelo livre do projeto (cópias rasas), para saber depois o que um passo mudou.
+    pub(crate) fn geometrias_livres(&self) -> Vec<(Id<ObjetoLivre>, modelo::GeometriaLivre)> {
+        self.projeto
+            .modelos_livres()
+            .iter()
+            .map(|(id, o)| (id, o.geometria.clone()))
+            .collect()
+    }
+
+    /// Se algum modelo livre que voltou ou mudou desde `antes` está sem geometria e não é o que está em edição. Um
+    /// objeto assim não aparece na vista, e não pode ficar no projeto (ver `sair_da_edicao_livre`).
+    pub(crate) fn ficou_vazio_fora_do_modo(
+        &mut self,
+        antes: &[(Id<ObjetoLivre>, modelo::GeometriaLivre)],
+    ) -> bool {
+        let em_edicao = self.editando_livre();
+        // Os modelos já abertos do cache: a malha do que mudou se refaria de qualquer modo no próximo quadro.
+        self.atualizar_malhas_livres();
+        self.projeto.modelos_livres().iter().any(|(id, o)| {
+            Some(id) != em_edicao
+                && !antes.iter().any(|(i, g)| *i == id && *g == o.geometria)
+                && self
+                    .malhas_livres
+                    .get(&id)
+                    .is_some_and(|m| m.modelo.vazio())
+        })
+    }
+
     /// O ponto único de saída do modo para as ações que põem algo no projeto (I4): inserir modelo livre, móvel,
     /// eletrodoméstico, objeto do acervo, importar (todos os formatos). Cada uma chama esta função **antes** de agir:
     /// o modo não sobrevive a uma inserção. Sem modo aberto, não faz nada. Abrir e criar projeto usam `fechar_modo`.
@@ -641,10 +754,15 @@ impl Sessao {
             let corrente = self
                 .captura_livre()
                 .map(|c| {
-                    format!(
-                        "Distância: {}. ",
-                        crate::medida::formatar_mm(distancia(inicio, c.ponto))
-                    )
+                    // Medida da reta: a distância é |w|, a que há entre as duas retas paralelas.
+                    let mm = match self.direcao_da_medida() {
+                        Some(d) => {
+                            let w = perpendicular_a_reta(inicio, d, c.ponto);
+                            dot(w, w).sqrt()
+                        }
+                        None => distancia(inicio, c.ponto),
+                    };
+                    format!("Distância: {}. ", crate::medida::formatar_mm(mm))
                 })
                 .unwrap_or_default();
             let proximo = if !e.caixa.vazia() {
@@ -886,6 +1004,8 @@ impl Sessao {
         };
         let mut sob_cursor = None;
         let mut alvos_do_puxar = None;
+        let mut sob_do_mover = None;
+        let mut alvos_do_mover = None;
         let (captura, chave) = match ferramenta {
             Ferramenta::Selecionar
             | Ferramenta::FitaMetrica
@@ -911,6 +1031,25 @@ impl Sessao {
                     Some(ChaveDaCaptura::de(ferramenta, &pecas, &estado)),
                 )
             }
+            Ferramenta::Mover | Ferramenta::Girar | Ferramenta::Escala => {
+                let Some(pecas) = self.pecas_da_edicao() else {
+                    return;
+                };
+                let captura = inferencia::capturar(&pecas.contexto(), &estado, pos);
+                // Sem nada escolhido nem pegada, a marca mostra o que o clique pegaria (a mesma conta do Selecionar).
+                let sem_escolha = self
+                    .edicao_livre
+                    .as_ref()
+                    .is_some_and(|e| e.escolhidos.is_empty() && e.transformar.pegada.is_none());
+                if sem_escolha {
+                    sob_do_mover = Some(super::transformar_livre::sob_o_cursor(&pecas, pos));
+                }
+                alvos_do_mover = Some(Arc::clone(&pecas.alvos));
+                (
+                    captura,
+                    Some(ChaveDaCaptura::de(ferramenta, &pecas, &estado)),
+                )
+            }
             _ => (None, None),
         };
         if let Some(e) = self.edicao_livre.as_mut() {
@@ -922,6 +1061,10 @@ impl Sessao {
             e.captura = captura;
             e.cursor = Some(pos);
             e.chave_da_captura = chave;
+            if ferramenta.e_de_transformacao() {
+                e.transformar.alvos = alvos_do_mover;
+                e.transformar.sob_o_cursor = sob_do_mover.unwrap_or_default();
+            }
             if let Some(alvos) = alvos_do_puxar {
                 if ferramenta == Ferramenta::Offset {
                     e.offset.alvos = Some(alvos);
@@ -1005,41 +1148,137 @@ impl Sessao {
         self.garantir_captura();
     }
 
-    /// Clique da fita no modo: o primeiro marca o ponto inicial; o segundo fecha a medida e guarda a linha.
+    /// Guarda no modelo em edição uma linha-guia (com `direcao`, no mundo) ou um ponto-guia (sem ela), num passo
+    /// "Linha-guia". Devolve o aviso para quem usa, ou `None` quando não há o que avisar (inclusive se a guia já existia).
+    /// Em só leitura não chama `gravar_acao_livre`: a medida segue, sem guia e sem erro.
+    fn guardar_guia_livre(&mut self, ponto: V3, direcao: Option<V3>) -> Option<String> {
+        if self.somente_leitura {
+            return None;
+        }
+        let Some(objeto) = self.editando_livre() else {
+            return Some("Não há modelo em edição: a guia não foi guardada.".to_owned());
+        };
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return Some("Não há malha do modelo em edição: a guia não foi guardada.".to_owned());
+        };
+        let t = pecas.transformacao;
+        let p = inferencia::ponto_objeto_de_mundo(&t, ponto);
+        let resultado = match direcao {
+            Some(d) => {
+                let d = normalizar(t.inversa().aplicar_vetor(d));
+                let d = DVec3::new(d[0], d[1], d[2]);
+                self.gravar_acao_livre(objeto, "Linha-guia", |m| {
+                    criar_linha_guia(m, p, d).map_err(texto_do_erro_de_guia)
+                })
+            }
+            None => self.gravar_acao_livre(objeto, "Linha-guia", |m| {
+                criar_ponto_guia(m, p).map_err(texto_do_erro_de_guia)
+            }),
+        };
+        match resultado {
+            Ok(_) => None,
+            Err(erro) => Some(erro.to_string()),
+        }
+    }
+
+    /// Clique da fita no modo. O primeiro marca o ponto inicial e, numa aresta ou numa linha-guia, a direção da reta. O
+    /// segundo fecha a medida: se é da reta, a distância é a que há entre as duas retas paralelas e a guia sai por P;
+    /// se é de ponto, a medida é a de sempre e a guia (um ponto-guia) sai no fim, salvo nas pontas e nos pontos-guia
+    /// que o cursor marca sem projeção.
     pub(crate) fn fita_clicar_na_edicao(&mut self) {
         self.garantir_captura();
+        let Some(c) = self.edicao_livre.as_ref().and_then(|e| e.captura) else {
+            return;
+        };
+        let primeiro = self
+            .edicao_livre
+            .as_ref()
+            .is_some_and(|e| e.inferencia.ponto_inicial.is_none());
+        let da_reta = if primeiro {
+            self.pecas_da_edicao().and_then(|p| direcao_da_reta(&p, &c))
+        } else {
+            None
+        };
+        let dir_reta = self.direcao_da_medida();
         let Some(e) = self.edicao_livre.as_mut() else {
             return;
         };
-        let Some(c) = e.captura else {
+        e.inferencia.observar(&c);
+        let Some(inicio) = e.inferencia.ponto_inicial else {
+            e.inferencia.ponto_inicial = Some(c.ponto);
+            e.direcao_da_trena = da_reta;
+            e.caixa.limpar();
+            // A guia da medida anterior não fica no rodapé (N6).
+            self.mensagem.clear();
             return;
         };
-        e.inferencia.observar(&c);
-        match e.inferencia.ponto_inicial {
-            None => {
-                e.inferencia.ponto_inicial = Some(c.ponto);
-                e.caixa.limpar();
-                // A guia da medida anterior não fica no rodapé (N6).
-                self.mensagem.clear();
+        // Medida da reta primeiro: dois cliques no mesmo lugar da aresta dão a linha-guia sobre ela, não o aviso abaixo.
+        if let Some(d) = dir_reta {
+            self.fechar_medida_da_reta(inicio, d, c.ponto);
+            return;
+        }
+        // O segundo clique no mesmo ponto não fecha uma medida de zero: a medida segue, à espera de outro ponto.
+        if distancia(inicio, c.ponto) < 1e-6 {
+            self.mensagem = "O segundo ponto é o mesmo do primeiro: escolha outro.".to_owned();
+            return;
+        }
+        let medida = Medicao {
+            inicio,
+            fim: c.ponto,
+            distancia: distancia(inicio, c.ponto),
+            digitada: false,
+        };
+        self.fechar_medida_na_edicao();
+        // Numa ponta, numa origem ou num ponto-guia que o cursor marca sem projeção, o ponto já está ali: não cria outro.
+        let ja_e_ponto = matches!(
+            c.tipo,
+            TipoCaptura::Ponta | TipoCaptura::Origem | TipoCaptura::PontoGuia
+        ) && !c.projetada;
+        let aviso = if ja_e_ponto {
+            None
+        } else {
+            self.guardar_guia_livre(c.ponto, None)
+        };
+        self.mensagem = mensagem_da_medida(&medida, aviso);
+        self.guias.push(medida);
+    }
+
+    /// O segundo clique de uma medida da reta (`d` é a direção dela, `inicio` o primeiro ponto, `ponto` o do cursor). A
+    /// distância é a perpendicular entre as duas retas; a guia sai por `ponto` com a direção `d`. Quase sobre a própria
+    /// aresta (menos de `LIMITE_DA_RETA_SOBRE_A_ARESTA_MM`), a guia sai por `inicio` e não há medida.
+    fn fechar_medida_da_reta(&mut self, inicio: V3, d: V3, ponto: V3) {
+        let w = perpendicular_a_reta(inicio, d, ponto);
+        let tamanho = dot(w, w).sqrt();
+        if tamanho < LIMITE_DA_RETA_SOBRE_A_ARESTA_MM {
+            if self.somente_leitura {
+                self.mensagem = "Esse ponto fica sobre a própria aresta: escolha outro, ou comece numa ponta para medir ao longo dela.".to_owned();
+                return;
             }
-            // O segundo clique no mesmo ponto não fecha uma medida de zero: a medida segue, à espera de outro ponto.
-            Some(inicio) if distancia(inicio, c.ponto) < 1e-6 => {
-                self.mensagem = "O segundo ponto é o mesmo do primeiro: escolha outro.".to_owned();
-            }
-            Some(inicio) => {
-                let medida = Medicao {
-                    inicio,
-                    fim: c.ponto,
-                    distancia: distancia(inicio, c.ponto),
-                    digitada: false,
-                };
-                e.inferencia.ponto_inicial = None;
-                e.inferencia.trava = None;
-                e.caixa.limpar();
-                e.inferencia.referencia = None;
-                self.mensagem = format!("Linha-guia: {}", medida.texto());
-                self.guias.push(medida);
-            }
+            let aviso = self.guardar_guia_livre(inicio, Some(d));
+            self.mensagem = aviso.unwrap_or_else(|| "Linha-guia sobre a aresta.".to_owned());
+            self.fechar_medida_na_edicao();
+            return;
+        }
+        let medida = Medicao {
+            inicio: subtrair(ponto, w),
+            fim: ponto,
+            distancia: tamanho,
+            digitada: false,
+        };
+        let aviso = self.guardar_guia_livre(ponto, Some(d));
+        self.mensagem = mensagem_da_medida(&medida, aviso);
+        self.guias.push(medida);
+        self.fechar_medida_na_edicao();
+    }
+
+    /// Fecha a medida em andamento: o ponto inicial, a trava, a referência, a caixa e a direção da reta.
+    fn fechar_medida_na_edicao(&mut self) {
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.inferencia.ponto_inicial = None;
+            e.inferencia.trava = None;
+            e.inferencia.referencia = None;
+            e.caixa.limpar();
+            e.direcao_da_trena = None;
         }
     }
 
@@ -1069,11 +1308,16 @@ impl Sessao {
     }
 
     /// Enter na caixa de medidas do modo: aplica o valor digitado a partir do ponto inicial, na direção da trava
-    /// (no sentido do cursor) ou na direção do cursor.
+    /// (no sentido do cursor) ou na direção do cursor. Numa medida da reta, a direção é a perpendicular à reta.
     pub(crate) fn fita_enter_na_edicao(&mut self) -> Result<Medicao, ErroFita> {
         let resultado = self.aplicar_medida_na_edicao();
         if let Err(erro) = &resultado {
-            self.mensagem = erro.to_string();
+            self.mensagem =
+                if matches!(erro, ErroFita::SemDirecao) && self.direcao_da_medida().is_some() {
+                    "Aponte para o lado da aresta antes de digitar a medida.".to_owned()
+                } else {
+                    erro.to_string()
+                };
         }
         resultado
     }
@@ -1081,6 +1325,7 @@ impl Sessao {
     fn aplicar_medida_na_edicao(&mut self) -> Result<Medicao, ErroFita> {
         self.garantir_captura();
         let pecas = self.pecas_da_edicao().ok_or(ErroFita::SemPontoInicial)?;
+        let reta = self.direcao_da_medida();
         let e = self
             .edicao_livre
             .as_mut()
@@ -1089,8 +1334,30 @@ impl Sessao {
             .inferencia
             .ponto_inicial
             .ok_or(ErroFita::SemPontoInicial)?;
-        let direcao = match e.inferencia.trava {
-            Some(eixo) => {
+        let direcao = match (reta, e.inferencia.trava) {
+            // Medida da reta com trava: a parte do eixo perpendicular à reta, no sentido do cursor na tela. Eixo quase
+            // paralelo à reta (menos de `ANGULO_MINIMO_DA_TRAVA_GRAUS`) não tem esse lado.
+            (Some(d), Some(eixo)) => {
+                let e_eixo = inferencia::direcao_do_eixo(&pecas.transformacao, eixo);
+                if dot(e_eixo, d).abs() > ANGULO_MINIMO_DA_TRAVA_GRAUS.to_radians().cos() {
+                    return Err(ErroFita::SemDirecao);
+                }
+                let cursor = e.cursor.ok_or(ErroFita::SemDirecao)?;
+                let perp = normalizar(perpendicular_a_reta([0.0; 3], d, e_eixo));
+                let sentido = sentido_do_eixo_na_tela(&pecas, inicio, perp, cursor)
+                    .ok_or(ErroFita::SemDirecao)?;
+                escalar(perp, sentido)
+            }
+            // Medida da reta sem trava: a perpendicular do cursor à reta. Quase sobre a reta, não há lado.
+            (Some(d), None) => {
+                let c = e.captura.ok_or(ErroFita::SemDirecao)?;
+                let w = perpendicular_a_reta(inicio, d, c.ponto);
+                if dot(w, w).sqrt() < LIMITE_DA_RETA_SOBRE_A_ARESTA_MM {
+                    return Err(ErroFita::SemDirecao);
+                }
+                normalizar(w)
+            }
+            (None, Some(eixo)) => {
                 // O sentido vem do cursor na tela, nunca da projeção (que pode cair no próprio ponto inicial).
                 let d = inferencia::direcao_do_eixo(&pecas.transformacao, eixo);
                 let cursor = e.cursor.ok_or(ErroFita::SemDirecao)?;
@@ -1098,7 +1365,7 @@ impl Sessao {
                     .ok_or(ErroFita::SemDirecao)?;
                 [d[0] * sentido, d[1] * sentido, d[2] * sentido]
             }
-            None => {
+            (None, None) => {
                 let c = e.captura.ok_or(ErroFita::SemDirecao)?;
                 let v = subtrair(c.ponto, inicio);
                 if distancia(inicio, c.ponto) <= 1e-9 {
@@ -1121,10 +1388,10 @@ impl Sessao {
             distancia: distancia(inicio, fim),
             digitada: true,
         };
-        e.inferencia.ponto_inicial = None;
-        e.inferencia.trava = None;
-        e.inferencia.referencia = None;
-        self.mensagem = format!("Linha-guia: {}", medida.texto());
+        self.fechar_medida_na_edicao();
+        // Com medida da reta, a guia sai por `fim` na direção dela; sem ela, é um ponto-guia em `fim`.
+        let aviso = self.guardar_guia_livre(fim, reta);
+        self.mensagem = mensagem_da_medida(&medida, aviso);
         self.guias.push(medida);
         Ok(medida)
     }
@@ -1150,6 +1417,17 @@ impl Sessao {
         let Some(e) = self.edicao_livre.as_mut() else {
             return;
         };
+        // Com o botão apertado no Mover, no Girar ou na Escala, o Esc cancela a operação inteira, como o da borracha. Por
+        // camadas ele tiraria só a trava (ou o número), e o soltar gravaria o que a pessoa acabou de cancelar. O
+        // `arrasto_do_mover` fica: é ele que faz o soltar não marcar outro ponto.
+        if e.arrasto_do_mover && e.transformar.pegada.is_some() {
+            e.inferencia = Default::default();
+            e.desenho = Default::default();
+            e.transformar = Default::default();
+            e.caixa.limpar();
+            self.mensagem.clear();
+            return;
+        }
         if e.inferencia.trava.is_some() {
             e.inferencia.trava = None;
         } else if !e.caixa.vazia() {
@@ -1160,14 +1438,18 @@ impl Sessao {
             || e.desenho.inicio.is_some()
             || e.puxar.pegada.is_some()
             || e.offset.pegada.is_some()
+            || e.transformar.pegada.is_some()
         {
             // O aviso de recusa do puxar sai com a face (item 8): o segundo Esc o tira da faixa na hora.
-            let soltou_a_face = e.puxar.pegada.is_some() || e.offset.pegada.is_some();
+            let soltou_a_face = e.puxar.pegada.is_some()
+                || e.offset.pegada.is_some()
+                || e.transformar.pegada.is_some();
             e.inferencia.ponto_inicial = None;
             e.inferencia.referencia = None;
             e.desenho = Default::default();
             e.puxar.pegada = None;
             e.offset.pegada = None;
+            e.transformar = Default::default();
             e.offset.recusado = false;
             e.puxar.cabe_menor = false;
             e.caixa.limpar();
@@ -1192,6 +1474,9 @@ impl Sessao {
         if self.ferramenta == Ferramenta::Offset {
             return Some(self.texto_do_passo_do_offset());
         }
+        if self.ferramenta.e_de_transformacao() {
+            return Some(self.texto_do_passo_da_transformacao());
+        }
         let comeco = e.desenho.inicio.is_some();
         let texto = match self.ferramenta {
             // Antes do primeiro ponto, o rodapé só pede o ponto: a medida digitada é do passo seguinte (o Enter a
@@ -1206,7 +1491,7 @@ impl Sessao {
             }
             Ferramenta::Circulo => "Clique no raio, ou digite o raio e Enter. Esc volta.",
             Ferramenta::Borracha => {
-                "Clique numa aresta para apagá-la, ou aperte e arraste. Delete apaga o escolhido. Esc sai."
+                "Clique numa aresta ou numa linha-guia para apagá-la, ou aperte e arraste. Delete apaga o escolhido. Esc sai."
             }
             _ => return None,
         };
@@ -1253,6 +1538,19 @@ impl Sessao {
                     {
                         e.offset = Default::default();
                     }
+                    // O Mover guarda a geometria em que pegou: uma malha nova larga a pegada (e a escolha temporária).
+                    if e.transformar
+                        .alvos
+                        .as_ref()
+                        .is_some_and(|a| !Arc::ptr_eq(a, &alvos))
+                    {
+                        let tinha_pegada = e.transformar.pegada.is_some();
+                        e.transformar = Default::default();
+                        if tinha_pegada {
+                            e.inferencia.ponto_inicial = None;
+                            e.desenho = Default::default();
+                        }
+                    }
                 }
             }
             // O objeto sumiu: o modo fecha sem tirar nada (não há o que apagar).
@@ -1273,8 +1571,13 @@ impl Sessao {
         if self.ferramenta != Ferramenta::FitaMetrica && self.ferramenta != Ferramenta::Linha {
             return None;
         }
-        let a = e.inferencia.ponto_inicial?;
-        let b = e.captura.as_ref()?.ponto;
+        let inicio = e.inferencia.ponto_inicial?;
+        let p = e.captura.as_ref()?.ponto;
+        // Medida da reta: o trecho é a perpendicular entre as duas retas, de P - w a P (a distância que a medida mostra).
+        let (a, b) = match self.direcao_da_medida() {
+            Some(d) => (subtrair(p, perpendicular_a_reta(inicio, d, p)), p),
+            None => (inicio, p),
+        };
         let cor = match self.eixo_da_medida_livre(a, b) {
             Some(eixo) => eixo.cor(),
             None => [20, 90, 220, 255],
@@ -1282,11 +1585,31 @@ impl Sessao {
         Some(vista3d::Linha3d { a, b, cor })
     }
 
+    /// A reta que a guia da Trena vai ter se o clique for agora: por P, na direção da reta medida, com
+    /// `METADE_DA_LINHA_GUIA_M` (em mm, 20 000) para cada lado. Só existe com a medida da reta e uma captura; em só
+    /// leitura, não há guia para prever.
+    pub fn linha_da_guia_futura(&self) -> Option<vista3d::Linha3d> {
+        if self.somente_leitura {
+            return None;
+        }
+        let d = self.direcao_da_medida()?;
+        let p = self.captura_livre()?.ponto;
+        let meia = METADE_DA_LINHA_GUIA_M * 1000.0;
+        Some(vista3d::Linha3d {
+            a: subtrair(p, escalar(d, meia)),
+            b: somar(p, escalar(d, meia)),
+            cor: super::puxar_livre::COR_DA_PREVIA,
+        })
+    }
+
     /// O eixo do objeto em que a medida de `a` a `b` anda: a trava, ou a direção de um dos eixos do objeto quando `b`
     /// está alinhado com `a` numa delas. `None` se não anda em eixo nenhum.
     fn eixo_da_medida_livre(&self, a: V3, b: V3) -> Option<EixoMundo> {
         let e = self.edicao_livre.as_ref()?;
-        if let Some(eixo) = e.inferencia.trava {
+        // Na medida da reta, o trecho é a perpendicular a ela: com a trava e uma reta inclinada, ele não anda no eixo.
+        if let Some(eixo) = e.inferencia.trava
+            && self.direcao_da_medida().is_none()
+        {
             return Some(eixo);
         }
         let objeto = self.editando_livre()?;
@@ -1300,6 +1623,49 @@ impl Sessao {
         EixoMundo::TODOS
             .into_iter()
             .find(|eixo| dot(u, inferencia::direcao_do_eixo(&t, *eixo)).abs() > 1.0 - 1e-9)
+    }
+
+    /// Se o modelo em edição tem linha-guia ou ponto-guia gravado. Lê os alvos já prontos (`atualizar_malhas_livres`
+    /// refaz só as malhas que mudaram), sem abrir o modelo a cada chamada. `false` se o modelo não abre ou não existe.
+    fn modelo_tem_guias(&mut self, objeto: Id<ObjetoLivre>) -> bool {
+        self.atualizar_malhas_livres();
+        self.malhas_livres
+            .get(&objeto)
+            .is_some_and(|m| !m.alvos.guias.is_empty())
+    }
+
+    /// Se o botão "Apagar guias" fica habilitado: dentro do modo, com medida de guia na sessão, ou com guia gravada no
+    /// modelo que o projeto pode apagar (fora de só leitura). Fora do modo, `false`.
+    pub fn tem_guias_livres(&mut self) -> bool {
+        let Some(objeto) = self.editando_livre() else {
+            return false;
+        };
+        !self.guias.is_empty() || (!self.somente_leitura && self.modelo_tem_guias(objeto))
+    }
+
+    /// O comando "Apagar guias": tira do modelo em edição todas as linhas-guia e pontos-guia, num passo, e as medidas da
+    /// sessão. Sem modo aberto, não faz nada. A medida em andamento não muda. Em só leitura, o modelo não é mexido: as
+    /// medidas saem, e a frase diz que as guias dele ficam.
+    pub fn apagar_guias_livres(&mut self) {
+        let Some(objeto) = self.editando_livre() else {
+            return;
+        };
+        self.mensagem.clear();
+        self.limpar_guias();
+        if self.somente_leitura {
+            if self.modelo_tem_guias(objeto) {
+                self.mensagem =
+                    "Projeto só para leitura: as linhas-guia do modelo ficam.".to_owned();
+            }
+            return;
+        }
+        if let Err(erro) = self.gravar_acao_livre(objeto, "Apagar guias", |m| {
+            modelo_livre::guias::apagar_todas_as_guias(m)
+                .map(|n| (n, n > 0))
+                .map_err(texto_do_erro_de_guia)
+        }) {
+            self.mensagem = erro.to_string();
+        }
     }
 
     /// A linha pontilhada da referência até a medida em andamento, quando a captura é um alinhado (ela anda na reta
@@ -1371,13 +1737,23 @@ impl Sessao {
         };
         let t = vista3d::cena::posicao_do_modelo_livre(&self.projeto, o);
         let eixos = inferencia::eixos_do_objeto(&t);
+        // A guia que a borracha marca sai na cor dela; as outras, na da guia.
+        let marcadas = self.edicao_livre.as_ref().map(|e| &e.borracha.guias);
+        let cor_de = |id: u32| {
+            if marcadas.is_some_and(|m| m.contains(&id)) {
+                COR_DA_BORRACHA
+            } else {
+                COR_DA_GUIA
+            }
+        };
         let mut linhas = Vec::new();
         for g in &malha.alvos.guias {
+            let cor = cor_de(g.id);
             match g.direcao {
                 Some(d) => linhas.push(vista3d::Linha3d {
                     a: inferencia::mundo_de_metros(&t, g.ponto - d * METADE_DA_LINHA_GUIA_M),
                     b: inferencia::mundo_de_metros(&t, g.ponto + d * METADE_DA_LINHA_GUIA_M),
-                    cor: COR_DA_GUIA,
+                    cor,
                 }),
                 None => {
                     let p = inferencia::mundo_de_metros(&t, g.ponto);
@@ -1386,7 +1762,7 @@ impl Sessao {
                         linhas.push(vista3d::Linha3d {
                             a: subtrair(p, meio),
                             b: somar(p, meio),
-                            cor: COR_DA_GUIA,
+                            cor,
                         });
                     }
                 }
@@ -1404,8 +1780,12 @@ impl Sessao {
     /// a posição do objeto, a vista ou a geometria. Num quadro igual ao anterior, é só entregar o que já está pronto.
     pub fn destaques_livres(&mut self) -> Arc<Vec<vista3d::Destaque3d>> {
         let puxar = self.face_do_puxar_destacada();
+        let pegos = self.pegos_para_mover();
         if self.edicao_livre.as_ref().is_none_or(|e| {
-            e.escolhidos.is_empty() && e.borracha.marcadas.is_empty() && puxar.is_none()
+            e.escolhidos.is_empty()
+                && e.borracha.marcadas.is_empty()
+                && puxar.is_none()
+                && pegos.is_empty()
         }) {
             return Arc::new(Vec::new());
         }
@@ -1415,13 +1795,19 @@ impl Sessao {
         let Some(e) = self.edicao_livre.as_mut() else {
             return Arc::new(Vec::new());
         };
+        // Com a pegada do Mover, o que se destaca é a pegada; senão, a escolha.
+        let destacados = if pegos.is_empty() {
+            &e.escolhidos
+        } else {
+            &pegos
+        };
         if let Some(c) = e.destaques.as_ref()
             && c.camera == pecas.camera
             && c.corte == pecas.corte
             && c.transformacao == pecas.transformacao
             && c.viewport == pecas.viewport
             && c.escala == pecas.escala
-            && c.escolhidos == e.escolhidos
+            && c.escolhidos == *destacados
             && c.marcadas == e.borracha.marcadas
             && c.puxar == puxar
             && Arc::ptr_eq(&c.alvos, &pecas.alvos)
@@ -1430,7 +1816,7 @@ impl Sessao {
         }
         let lista = Arc::new(montar_destaques(
             &pecas,
-            &e.escolhidos,
+            destacados,
             &e.borracha.marcadas,
             puxar,
         ));
@@ -1440,7 +1826,7 @@ impl Sessao {
             transformacao: pecas.transformacao,
             viewport: pecas.viewport,
             escala: pecas.escala,
-            escolhidos: e.escolhidos.clone(),
+            escolhidos: destacados.clone(),
             marcadas: e.borracha.marcadas.clone(),
             puxar,
             alvos: Arc::clone(&pecas.alvos),
@@ -1480,9 +1866,18 @@ impl Sessao {
 
 #[cfg(test)]
 mod testes {
-    use super::{direcao_ao_observador, no_quadro};
+    use super::{direcao_ao_observador, no_quadro, perpendicular_a_reta};
     use crate::Sessao;
     use vista3d::matematica::{cruz, dot, escalar, normalizar, somar, subtrair};
+
+    /// A perpendicular tira a parte da reta: p1 (200; 0; 0), d = X, p (350; 0; 400) dá (0; 0; 400).
+    #[test]
+    fn perpendicular_a_reta_tira_a_parte_ao_longo_dela() {
+        let w = perpendicular_a_reta([200.0, 0.0, 0.0], [1.0, 0.0, 0.0], [350.0, 0.0, 400.0]);
+        for (a, b) in w.iter().zip([0.0, 0.0, 400.0]) {
+            assert!((a - b).abs() < 1e-9, "{w:?}");
+        }
+    }
 
     /// Na paralela, `olho - ponto` sai da reta de visão quando o ponto está longe do eixo (com zoom, o olho fica a uma
     /// distância que não cobre o canto): o destaque iria para trás da face e sumia. A direção ao observador é o contrário

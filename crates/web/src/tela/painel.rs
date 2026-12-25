@@ -3,16 +3,20 @@
 //! guarda o estado e executa as ações (`Acao`); aqui só se desenha e se devolve o que a pessoa tocou.
 //!
 //! Cada painel tem um miolo, que rola, e um rodapé com as ações, que fica sempre à vista. O lado em que ele
-//! aparece sobre a folha vem de `ct::posicao_do_painel` (decidido quando o painel abre).
+//! aparece sobre a folha vem de `ct::posicao_do_painel` (decidido quando o painel abre). No P3, a grade de tipos
+//! da vista da parede (`Acao::MarcarTipo`) também passa por aqui, mas os painéis de ponto são de `parede`; a grade
+//! do "Móvel novo" (`Acao::TipoDeMovel`) também é de lá.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
+use croqui::elevacao::AlvoDaFace;
 use croqui::itens::Item;
 use croqui::medidas::{Cota, Previa, Situacao, Trava};
+use croqui_movel::TipoDeMovel;
 use leptos::html;
 use leptos::prelude::*;
-use modelo::{Abertura, Id, Nivel, Parede, TipoAbertura};
+use modelo::{Abertura, Id, Nivel, Parede, TipoAbertura, TipoDePonto};
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
@@ -45,12 +49,18 @@ pub(super) enum Painel {
         campos: Vec<CampoDeValor>,
         ativo: usize,
         erro: Option<String>,
+        /// A altura ou o peitoril ainda tem a marca "A DEFINIR" (ninguém os mediu): a frase
+        /// "Medidas ainda não conferidas" aparece logo abaixo dos campos, sem erro.
+        a_conferir: bool,
     },
-    /// Parede tocada, com a ferramenta Parede.
+    /// Parede tocada, com a ferramenta Parede. `detalhe`: a face de frente (se a parede tem uma; ela abre a vista).
+    /// `vista`: o título da vista ("Vista de dentro: ..."), para a segunda linha do painel.
     Parede {
         rev: u64,
         id: Id<Parede>,
         espessura: f64,
+        detalhe: Option<AlvoDaFace>,
+        vista: Option<String>,
     },
     /// O que sai junto ao apagar, antes de confirmar. `traco`: o gesto que pediu o apagar (se foi a caneta),
     /// para o "Era parede" deste painel (ver `abas::TracoDoGesto`).
@@ -112,6 +122,8 @@ pub(super) enum Acao {
     AlternarTravar,
     /// "Apagar" da abertura ou da parede (pergunta se houver o que sai junto).
     Apagar,
+    /// "Detalhar parede": abre a parede vista de frente (`VistaDaParede`).
+    DetalharParede,
     /// "Apagar" da confirmação.
     ConfirmarApagar,
     TrocarDobradica,
@@ -126,12 +138,16 @@ pub(super) enum Acao {
     EraParede,
     /// Abre ou fecha "Como desenhar" (o botão "?" da barra).
     AbrirAjuda,
+    /// Um tipo escolhido na grade "Marcar ponto" da vista da parede: arma o tipo e fecha a grade (P3).
+    MarcarTipo(TipoDePonto),
+    /// Um tipo escolhido na grade do "Móvel novo" da vista da parede: troca o tipo da prévia (M3a-1).
+    TipoDeMovel(TipoDeMovel),
 }
 
 /// Uma ação sem argumento de dados, como o painel a passa à folha.
 pub(super) type Quando = Rc<dyn Fn(Acao)>;
 
-fn botao(quando: &Quando, rotulo: &str, acao: Acao, classe: &'static str) -> AnyView {
+pub(super) fn botao(quando: &Quando, rotulo: &str, acao: Acao, classe: &'static str) -> AnyView {
     let quando = Rc::clone(quando);
     let rotulo = rotulo.to_owned();
     view! {
@@ -141,7 +157,7 @@ fn botao(quando: &Quando, rotulo: &str, acao: Acao, classe: &'static str) -> Any
 }
 
 /// O teclado numérico da medida e da abertura: 0 a 9, vírgula, apagar um dígito e limpar. Botões de 44 px ou mais.
-fn teclado(quando: &Quando) -> AnyView {
+pub(super) fn teclado(quando: &Quando) -> AnyView {
     let digitos = [1u8, 2, 3, 4, 5, 6, 7, 8, 9];
     let mut teclas: Vec<AnyView> = digitos
         .iter()
@@ -225,9 +241,11 @@ pub(super) fn painel_view(
             campos,
             ativo,
             erro,
+            a_conferir,
             ..
         } => {
-            let (titulo, conteudo, acoes) = abertura_partes(&quando, tipo, &campos, ativo, erro);
+            let (titulo, conteudo, acoes) =
+                abertura_partes(&quando, tipo, &campos, ativo, erro, a_conferir);
             moldura(
                 titulo,
                 &format!("{titulo} na parede"),
@@ -237,8 +255,13 @@ pub(super) fn painel_view(
                 acoes,
             )
         }
-        Painel::Parede { espessura, .. } => {
-            let (conteudo, acoes) = parede_partes(&quando, espessura);
+        Painel::Parede {
+            espessura,
+            detalhe,
+            vista,
+            ..
+        } => {
+            let (conteudo, acoes) = parede_partes(&quando, espessura, detalhe.is_some(), vista);
             moldura("Parede", "Parede", posicao, rolagem, conteudo, acoes)
         }
         Painel::Apagar { frases, traco, .. } => {
@@ -282,7 +305,7 @@ pub(super) fn painel_view(
 
 /// A moldura de todo painel: o miolo (título e conteúdo, que rola) e o rodapé com as ações (sempre à vista).
 /// `titulo` aparece no topo do miolo; `aria` é o nome do diálogo.
-fn moldura(
+pub(super) fn moldura(
     titulo: &str,
     aria: &str,
     posicao: PosicaoDoPainel,
@@ -464,6 +487,7 @@ fn abertura_partes(
     campos: &[CampoDeValor],
     ativo: usize,
     erro: Option<String>,
+    a_conferir: bool,
 ) -> (&'static str, AnyView, AnyView) {
     let (titulo, porta, janela, apagar) = match tipo {
         TipoAbertura::Porta => ("Porta", true, false, "Apagar porta"),
@@ -492,6 +516,9 @@ fn abertura_partes(
             .into_any()
         })
         .collect();
+    // Com erro, a frase não aparece: o painel não cresce duas linhas.
+    let frase = (a_conferir && erro.is_none())
+        .then(|| view! { <p class="painel-frase">{ct::FRASE_A_CONFERIR}</p> });
     let erro = erro.map(|texto| view! { <p class="painel-erro" role="alert">{texto}</p> });
     let trocar = porta.then(|| {
         view! {
@@ -504,7 +531,8 @@ fn abertura_partes(
     let conteudo = view! {
         {erro}
         <div class="campos-medida">{linhas}</div>
-        {teclado(quando)}
+        {frase}
+        <div class="teclado-compacto">{teclado(quando)}</div>
         {trocar}
     }
     .into_any();
@@ -519,18 +547,37 @@ fn abertura_partes(
     (titulo, conteudo, acoes)
 }
 
-fn parede_partes(quando: &Quando, espessura: f64) -> (AnyView, AnyView) {
+/// O painel da parede. Com `detalhar` (a parede tem face de frente), "Detalhar parede" é o primeiro botão do
+/// rodapé, e "Apagar parede" passa a secundário. `vista` é a segunda linha (o título da vista).
+fn parede_partes(
+    quando: &Quando,
+    espessura: f64,
+    detalhar: bool,
+    vista: Option<String>,
+) -> (AnyView, AnyView) {
     let conteudo = view! {
         <p class="painel-frase">{ct::frase_da_espessura(espessura)}</p>
+        {vista.map(|titulo| view! { <p class="painel-frase">{titulo}</p> })}
     }
     .into_any();
-    let acoes = view! {
-        <div class="painel-acoes">
-            {botao(quando, "Apagar parede", Acao::Apagar, "botao")}
-            {botao(quando, "Fechar", Acao::Fechar, "botao secundario")}
-        </div>
-    }
-    .into_any();
+    let acoes = if detalhar {
+        view! {
+            <div class="painel-acoes">
+                {botao(quando, "Detalhar parede", Acao::DetalharParede, "botao")}
+                {botao(quando, "Apagar parede", Acao::Apagar, "botao secundario")}
+                {botao(quando, "Fechar", Acao::Fechar, "botao secundario")}
+            </div>
+        }
+        .into_any()
+    } else {
+        view! {
+            <div class="painel-acoes">
+                {botao(quando, "Apagar parede", Acao::Apagar, "botao")}
+                {botao(quando, "Fechar", Acao::Fechar, "botao secundario")}
+            </div>
+        }
+        .into_any()
+    };
     (conteudo, acoes)
 }
 

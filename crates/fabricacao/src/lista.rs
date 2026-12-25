@@ -14,7 +14,8 @@
 //!   da última linha. O perfil não escolhe o fim de linha (os leitores de planilha aceitam
 //!   CRLF; o `resumo.txt` é que usa LF).
 //! - **Escape**: campo com separador, aspas, CR ou LF vai entre aspas, com as aspas duplicadas.
-//! - **Codificação**: UTF-8, com BOM (`EF BB BF`) ou sem, conforme o perfil.
+//! - **Codificação**: UTF-8, com BOM (`EF BB BF`) ou sem, conforme o perfil. Sem a linha de
+//!   títulos não sai BOM, mesmo que o perfil o peça: ele grudaria na primeira célula.
 //!
 //! # Peças iguais
 //!
@@ -284,19 +285,6 @@ fn formatar_medida(medida: Medida, f: FormatoMedida) -> String {
         s.push_str(" mm");
     }
     s
-}
-
-/// Medida exata em milímetros, sem unidade: vírgula decimal, até 3 casas, sem zeros à direita
-/// (`350`, `716,5`). Usada em nomes de linha.
-pub(crate) fn medida_exata(medida: Medida) -> String {
-    formatar_medida(
-        medida,
-        FormatoMedida {
-            casas: None,
-            separador: ',',
-            unidade: false,
-        },
-    )
 }
 
 /// Campo CSV com o escape do separador, aspas e quebras de linha.
@@ -601,6 +589,46 @@ fn celula_de_ferragem(coluna: &Coluna, f: &FerragemAgregada, estilo: &Estilo<'_>
     }
 }
 
+/// As linhas da lista (títulos, se o estilo pede; peças; ferragens), com as células como são:
+/// sem escape, sem separador e sem fim de linha. Quem escreve o arquivo e quem copia para colar
+/// partem daqui. `limite` conta linhas de dados (a de títulos não conta): primeiro as peças,
+/// depois as ferragens, até completar. O agrupamento é o do projeto inteiro, senão a quantidade
+/// sairia errada.
+fn montar_linhas(
+    projeto: &Projeto,
+    estilo: &Estilo<'_>,
+    pecas: &[PecaFabricacao],
+    ferragens: &[FerragemAgregada],
+    limite: usize,
+) -> Vec<Vec<String>> {
+    let mut linhas: Vec<Vec<String>> = Vec::new();
+    if estilo.cabecalho {
+        linhas.push(estilo.colunas.iter().map(|c| c.titulo.clone()).collect());
+    }
+    let mut de_pecas = 0usize;
+    for g in agrupar(pecas, estilo.agrupar).iter().take(limite) {
+        linhas.push(
+            estilo
+                .colunas
+                .iter()
+                .map(|c| celula_de_peca(projeto, c, g, estilo))
+                .collect(),
+        );
+        de_pecas += 1;
+    }
+    let restam = limite.saturating_sub(de_pecas);
+    for f in ferragens.iter().filter(|_| estilo.ferragens).take(restam) {
+        linhas.push(
+            estilo
+                .colunas
+                .iter()
+                .map(|c| celula_de_ferragem(c, f, estilo))
+                .collect(),
+        );
+    }
+    linhas
+}
+
 fn escrever(
     projeto: &Projeto,
     estilo: &Estilo<'_>,
@@ -609,31 +637,10 @@ fn escrever(
 ) -> Vec<u8> {
     let sep = estilo.separador;
     let mut texto = String::new();
-    let mut linha = |celulas: Vec<String>| {
+    for celulas in montar_linhas(projeto, estilo, pecas, ferragens, usize::MAX) {
         let campos: Vec<String> = celulas.iter().map(|c| escapar(c, sep)).collect();
         texto.push_str(&campos.join(&sep.to_string()));
         texto.push_str(FIM_DE_LINHA);
-    };
-    if estilo.cabecalho {
-        linha(estilo.colunas.iter().map(|c| c.titulo.clone()).collect());
-    }
-    for g in agrupar(pecas, estilo.agrupar) {
-        linha(
-            estilo
-                .colunas
-                .iter()
-                .map(|c| celula_de_peca(projeto, c, &g, estilo))
-                .collect(),
-        );
-    }
-    for f in ferragens.iter().filter(|_| estilo.ferragens) {
-        linha(
-            estilo
-                .colunas
-                .iter()
-                .map(|c| celula_de_ferragem(c, f, estilo))
-                .collect(),
-        );
     }
     let mut bytes = Vec::with_capacity(texto.len() + 3);
     if estilo.bom {
@@ -653,10 +660,16 @@ pub fn escrever_lista(
     pecas: &[PecaFabricacao],
     ferragens: &[FerragemAgregada],
 ) -> Vec<u8> {
-    let estilo = Estilo {
+    escrever(projeto, &estilo_do_perfil(perfil), pecas, ferragens)
+}
+
+/// O estilo da lista do perfil: o que o arquivo e a cópia para colar escrevem.
+fn estilo_do_perfil(perfil: &Perfil) -> Estilo<'_> {
+    Estilo {
         colunas: &perfil.lista.colunas,
         separador: perfil.lista.separador.caractere(),
-        bom: perfil.lista.codificacao == Codificacao::Utf8ComBom,
+        // Sem a linha de títulos o BOM grudaria na primeira célula: não sai (ver "Codificação").
+        bom: perfil.lista.codificacao == Codificacao::Utf8ComBom && perfil.lista.cabecalho,
         agrupar: perfil.lista.agrupar_iguais,
         numero_do_grupo: perfil.lista.numero_do_grupo,
         fita_como: perfil.lista.fita_como,
@@ -671,8 +684,56 @@ pub fn escrever_lista(
         textos: &perfil.lista.textos,
         cabecalho: perfil.lista.cabecalho,
         primeiro_lado: perfil.lista.primeiro_lado,
+    }
+}
+
+/// As linhas da lista para colar numa planilha ou no programa da central: as mesmas células do
+/// arquivo, sempre separadas por tabulação, sem BOM e sem aspas (colar não é ler CSV). Tabulação,
+/// `\r` ou `\n` dentro de uma célula viram um espaço (`\r\n` vira um só), senão quebrariam a linha
+/// colada. Cada linha, a última inclusive, termina em `\r\n`, como o Excel copia.
+///
+/// Limite conhecido: célula que começa com =, +, - ou @ vira fórmula se for colada no Excel. O texto não é mudado, porque um apóstrofo de proteção chegaria à central como parte do nome.
+pub fn linhas_para_colar(
+    projeto: &Projeto,
+    perfil: &Perfil,
+    pecas: &[PecaFabricacao],
+    ferragens: &[FerragemAgregada],
+) -> String {
+    let mut texto = String::new();
+    for celulas in montar_linhas(
+        projeto,
+        &estilo_do_perfil(perfil),
+        pecas,
+        ferragens,
+        usize::MAX,
+    ) {
+        let campos: Vec<String> = celulas.iter().map(|c| sem_quebra(c)).collect();
+        texto.push_str(&campos.join("\t"));
+        texto.push_str(FIM_DE_LINHA);
+    }
+    texto
+}
+
+/// As primeiras `quantas` linhas de dados da lista (peças e depois ferragens, sem a linha de
+/// títulos), célula por célula, sem escape: a prévia da tela. O perfil pode ainda não passar em
+/// `validar`.
+pub fn primeiras_linhas(
+    projeto: &Projeto,
+    perfil: &Perfil,
+    pecas: &[PecaFabricacao],
+    ferragens: &[FerragemAgregada],
+    quantas: usize,
+) -> Vec<Vec<String>> {
+    let estilo = Estilo {
+        cabecalho: false,
+        ..estilo_do_perfil(perfil)
     };
-    escrever(projeto, &estilo, pecas, ferragens)
+    montar_linhas(projeto, &estilo, pecas, ferragens, quantas)
+}
+
+/// Célula para colar: tabulação e quebras de linha viram espaço; `\r\n` vira um só.
+fn sem_quebra(celula: &str) -> String {
+    celula.replace("\r\n", " ").replace(['\t', '\r', '\n'], " ")
 }
 
 /// Escreve o `orcamento.csv`: lista no modelo OpenCutList com ferragens e ambiente, em formato
@@ -946,5 +1007,27 @@ mod testes {
         assert_eq!(formatar_medida(Medida::de_um(716_450), exato()), "716,45");
         assert_eq!(formatar_medida(Medida::de_um(716_001), exato()), "716,001");
         assert_eq!(formatar_medida(Medida::ZERO, exato()), "0");
+    }
+
+    /// A medida exata da lista é a mesma do `modelo` (o quadro de peças usa a dele): mesmo texto para
+    /// zero, inteiro, fração com zeros a direita, negativo.
+    #[test]
+    fn formatar_medida_exata_bate_com_o_modelo() {
+        let casos = [
+            (0, "0"),
+            (18_000, "18"),
+            (716_500, "716,5"),
+            (716_001, "716,001"),
+            (-1_250, "-1,25"),
+            (-18_000, "-18"),
+        ];
+        for (um, texto) in casos {
+            let medida = Medida::de_um(um);
+            assert_eq!(
+                formatar_medida(medida, exato()),
+                modelo::medida_exata(medida)
+            );
+            assert_eq!(formatar_medida(medida, exato()), texto);
+        }
     }
 }

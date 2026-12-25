@@ -23,8 +23,8 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::arquivo_ui::Ctx;
 use crate::exportacao_ui::{
-    Compartilhada, TelaDeExportacao, agir, carregar_edicao, plural, texto_de_mm,
-    texto_do_erro_do_catalogo,
+    Compartilhada, ProjetoDaPrevia, TelaDeExportacao, agir, carregar_edicao, limpar_teste, plural,
+    texto_de_mm, texto_do_erro_do_catalogo,
 };
 use crate::{CaminhoUi, Exportacao, FerramentaDaMaquina, Janela, ResumoDaMaquina, caminho_ui};
 
@@ -86,7 +86,7 @@ fn nome_do_uso(uso: UsoDaFresa) -> &'static str {
     }
 }
 
-fn linha_da_ferramenta(f: &Ferramenta) -> FerramentaDaMaquina {
+pub(crate) fn linha_da_ferramenta(f: &Ferramenta) -> FerramentaDaMaquina {
     let (tipo, usos, avanco) = match f.tipo {
         TipoFerramenta::Broca => ("Broca", "furo".to_owned(), f.avanco_de_entrada),
         TipoFerramenta::Fresa if f.usos.is_empty() => {
@@ -172,7 +172,7 @@ fn texto_depois_da_troca(mudancas: &[String]) -> String {
 
 /// Lê o arquivo até o limite do pacote e um byte a mais: o bastante para ele dizer "grande demais" sem
 /// carregar um arquivo gigante escolhido por engano.
-fn ler_limitado(caminho: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn ler_limitado(caminho: &Path) -> Result<Vec<u8>, String> {
     let erro = |e: std::io::Error| format!("não deu para ler «{}»: {e}", caminho.display());
     // Só arquivo comum: abrir um dispositivo ou uma fila poderia esperar para sempre.
     if !std::fs::metadata(caminho).map_err(erro)?.is_file() {
@@ -189,14 +189,19 @@ fn ler_limitado(caminho: &Path) -> Result<Vec<u8>, String> {
 
 /// Acrescenta `.axmaq` se a pessoa não escreveu essa extensão.
 fn com_extensao(caminho: PathBuf) -> PathBuf {
+    com_a_extensao(caminho, EXTENSAO)
+}
+
+/// Acrescenta a `extensao` (sem ponto) se o caminho não a tem. Também usada pelo `.axperfil`.
+pub(crate) fn com_a_extensao(caminho: PathBuf, extensao: &str) -> PathBuf {
     if caminho
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSAO))
+        .is_some_and(|e| e.eq_ignore_ascii_case(extensao))
     {
         return caminho;
     }
     let mut nome = caminho.file_name().unwrap_or_default().to_os_string();
-    nome.push(format!(".{EXTENSAO}"));
+    nome.push(format!(".{extensao}"));
     caminho.with_file_name(nome)
 }
 
@@ -374,12 +379,20 @@ fn abrir_importacao(app: &Janela, t: &mut TelaDeExportacao, caminho: &Path) {
     g.set_importando_maquina(true);
 }
 
-fn aceitar_importacao(app: &Janela, t: &mut TelaDeExportacao, nome: &str, trocar: bool) {
+fn aceitar_importacao(
+    app: &Janela,
+    t: &mut TelaDeExportacao,
+    projeto: ProjetoDaPrevia<'_>,
+    nome: &str,
+    trocar: bool,
+) {
     let g = app.global::<Exportacao>();
     match t.aceitar_maquina(nome, trocar) {
         Ok(()) => {
             g.set_importando_maquina(false);
-            carregar_edicao(app, t, None);
+            carregar_edicao(app, t, projeto, None);
+            // A importação cria ou troca o perfil em uso: a marca digitada sai do editor.
+            limpar_teste(app);
         }
         // A janela continua aberta, para tentar de novo ou desistir.
         Err(motivo) => {
@@ -391,7 +404,7 @@ fn aceitar_importacao(app: &Janela, t: &mut TelaDeExportacao, nome: &str, trocar
 }
 
 /// Um caminho vindo do ambiente no lugar do diálogo (só nas compilações de teste).
-fn caminho_de_teste(variavel: &str) -> Option<PathBuf> {
+pub(crate) fn caminho_de_teste(variavel: &str) -> Option<PathBuf> {
     if !cfg!(debug_assertions) {
         return None;
     }
@@ -427,7 +440,7 @@ async fn escolher_destino_da_maquina(nome: String) -> Option<PathBuf> {
 
 /// Roda um diálogo do sistema sem travar o laço de eventos, com a trava `ocupado` de "Exportar…": um
 /// diálogo por vez, no programa inteiro.
-fn com_dialogo(
+pub(crate) fn com_dialogo(
     ctx: &Ctx,
     escolha: impl Future<Output = Option<PathBuf>> + 'static,
     depois: impl FnOnce(&Ctx, PathBuf) + 'static,
@@ -483,8 +496,8 @@ pub fn ligar(ctx: &Ctx, tela: &Compartilhada) {
     {
         let (ctx, tela) = (ctx.clone(), tela.clone());
         g.on_importar_aceitar(move |nome, trocar| {
-            agir(&ctx, &tela, |app, t, _| {
-                aceitar_importacao(app, t, &nome, trocar);
+            agir(&ctx, &tela, |app, t, e| {
+                aceitar_importacao(app, t, ProjetoDaPrevia::do_estado(e), &nome, trocar);
             });
         });
     }
@@ -510,7 +523,7 @@ pub fn ligar(ctx: &Ctx, tela: &Compartilhada) {
             let tela = tela.clone();
             let escolha = escolher_destino_da_maquina(maquina.nome.clone());
             com_dialogo(&ctx, escolha, move |ctx, c| {
-                // Na linha do resultado, que está sempre à vista (a mensagem do editor rola com ele).
+                // Na linha do resultado, que está sempre à vista (a mensagem do editor fica fora da rolagem).
                 agir(ctx, &tela, |_, t, _| {
                     t.resultado = match maquina.gravar(&c) {
                         Ok(onde) => format!("Máquina salva em {}.", onde.display()),
@@ -525,30 +538,66 @@ pub fn ligar(ctx: &Ctx, tela: &Compartilhada) {
     }
 }
 
+/// O índice do perfil de exemplo de CNC, pelo nome (não pela posição: os perfis novos de fábrica
+/// vêm depois dele). `None` se o catálogo não o tem.
+fn indice_do_exemplo(t: &TelaDeExportacao) -> Option<usize> {
+    t.catalogo
+        .todos()
+        .iter()
+        .position(|p| p.identificacao.nome == fabricacao::perfil::NOME_DO_EXEMPLO_DE_CNC)
+}
+
 /// Só nas compilações de teste, para as capturas sob Xvfb: `AXIORDOS_TESTE_EXPORTACAO=exemplo` escolhe o
 /// perfil de exemplo; `=importar` abre o resumo do arquivo de `AXIORDOS_TESTE_MAQUINA`; `=importada`
 /// também o aceita e confere o projeto; `=editar` faz isso e abre o editor do perfil.
+/// `=perfil` escolhe o perfil de nome `AXIORDOS_TESTE_PERFIL` e confere o projeto; `=perfil-editar`
+/// faz isso e abre o editor. Nome que não existe no catálogo: não faz nada. `AXIORDOS_TESTE_ABA` (número)
+/// põe a aba do editor antes de tudo; ausente ou inválido, não faz nada.
 fn preparar_captura(ctx: &Ctx, tela: &Compartilhada) {
     let Ok(modo) = std::env::var("AXIORDOS_TESTE_EXPORTACAO") else {
         return;
     };
     agir(ctx, tela, |app, t, e| {
-        let projeto = e.projeto.sessao.projeto();
+        // `AXIORDOS_TESTE_ABA` (número da aba do editor) vem antes do resto; ausente ou inválido, não faz nada.
+        if let Some(aba) = std::env::var("AXIORDOS_TESTE_ABA")
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+        {
+            app.global::<Exportacao>().set_aba(aba);
+        }
+        let projeto = ProjetoDaPrevia::do_estado(e);
         let maquina = caminho_de_teste("AXIORDOS_TESTE_MAQUINA");
         match (modo.as_str(), maquina) {
             ("exemplo", _) => {
-                let ultimo = t.rotulos().len().saturating_sub(1);
-                if t.escolher(ultimo).is_ok() {
-                    carregar_edicao(app, t, None);
-                    t.verificar(projeto);
+                if let Some(i) = indice_do_exemplo(t)
+                    && t.escolher(i).is_ok()
+                {
+                    carregar_edicao(app, t, projeto, None);
+                    t.verificar(projeto.projeto);
+                }
+            }
+            ("perfil" | "perfil-editar", _) => {
+                let nome = std::env::var("AXIORDOS_TESTE_PERFIL").unwrap_or_default();
+                let indice = t
+                    .catalogo
+                    .todos()
+                    .iter()
+                    .position(|p| p.identificacao.nome == nome);
+                if let Some(i) = indice
+                    && t.escolher(i).is_ok()
+                {
+                    carregar_edicao(app, t, projeto, None);
+                    t.verificar(projeto.projeto);
+                    app.global::<Exportacao>()
+                        .set_editando(modo == "perfil-editar");
                 }
             }
             ("importar", Some(caminho)) => abrir_importacao(app, t, &caminho),
             ("importada" | "editar", Some(caminho)) => {
                 abrir_importacao(app, t, &caminho);
                 let nome = app.global::<Exportacao>().get_imp_nome();
-                aceitar_importacao(app, t, &nome, t.destino_do_nome(&nome).0 == 1);
-                t.verificar(projeto);
+                aceitar_importacao(app, t, projeto, &nome, t.destino_do_nome(&nome).0 == 1);
+                t.verificar(projeto.projeto);
                 app.global::<Exportacao>().set_editando(modo == "editar");
             }
             _ => {}
@@ -587,6 +636,24 @@ mod testes {
         let caminho = pasta.join("maquina.axmaq");
         std::fs::write(&caminho, json.to_string()).expect("grava");
         caminho
+    }
+
+    #[test]
+    fn o_exemplo_de_cnc_se_acha_pelo_nome() {
+        // Com os perfis de fábrica, o exemplo é o de índice 3.
+        let t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        assert_eq!(indice_do_exemplo(&t), Some(3));
+
+        // Um perfil duplicado vai para o fim da lista; o exemplo continua achado pelo nome.
+        let mut c = CatalogoDePerfis::novo();
+        let primeiro = fabricacao::perfis_de_fabrica()[0]
+            .identificacao
+            .nome
+            .clone();
+        c.duplicar(&primeiro, "Zeta").expect("duplicar");
+        let t = TelaDeExportacao::nova(c, None);
+        assert_eq!(t.rotulos().len(), 7);
+        assert_eq!(indice_do_exemplo(&t), Some(3));
     }
 
     /// Duas peças planas, sem furo: um projeto que passa na conferência com qualquer máquina.
@@ -667,7 +734,7 @@ mod testes {
         t.abrir_maquina(&caminho).expect("lê");
         // Nada foi gravado nem mudou antes do "Importar".
         assert!(!raiz.join("perfis").exists());
-        assert_eq!(t.rotulos().len(), 4);
+        assert_eq!(t.rotulos().len(), 6);
         assert_eq!(t.destino_do_nome("Router").0, 0);
         t.aceitar_maquina("Router", false).expect("importa");
         assert_eq!(t.nome_do_perfil(), "Router");
@@ -800,7 +867,7 @@ mod testes {
             f.retain(|f| f["tipo"] == "broca");
         });
         recusa(&mut t, &furadeira, "fresa de contorno");
-        assert_eq!(t.rotulos().len(), 4);
+        assert_eq!(t.rotulos().len(), 6);
         assert!(!raiz.join("perfis").exists());
         let _ = std::fs::remove_dir_all(&raiz);
     }

@@ -228,14 +228,27 @@ fn mm_do_limite_da_porta(metros: f64) -> f64 {
 }
 
 /// Se a captura do cursor é um encosto exato (C3): uma ponta, um meio ou uma aresta que não é do contorno da própria
-/// face, ou uma face paralela à puxada que não é ela. Uma face de outro objeto não tem a normal aqui: vai pelo raio.
+/// face, ou uma face paralela à puxada que não é ela, ou um ponto-guia, ou uma linha-guia no plano da puxada. Uma face de
+/// outro objeto não tem a normal aqui: vai pelo raio.
 fn e_encosto_exato(pecas: &Pecas, pegada: &Pegada, c: &Captura) -> bool {
     match c.tipo {
         TipoCaptura::Ponta | TipoCaptura::Meio | TipoCaptura::Aresta => {
             !do_contorno_da_face(pecas, pegada.face, c.alvo)
         }
-        // Puxar até uma guia (ponto ou linha) é encosto exato, como a ponta.
-        TipoCaptura::PontoGuia | TipoCaptura::Guia => true,
+        // Puxar até um ponto-guia é encosto exato, como a ponta. Até uma linha-guia, só se ela está no plano da puxada
+        // (a direção é perpendicular à normal da face): a reta deitada define a altura. A em pé não define plano, e a
+        // face cai na conta do raio, no milímetro.
+        TipoCaptura::PontoGuia => true,
+        TipoCaptura::Guia => match c.alvo {
+            AlvoDaCaptura::Guia(id) => pecas
+                .alvos
+                .guias
+                .iter()
+                .find(|g| g.id == id)
+                .and_then(|g| g.direcao)
+                .is_some_and(|d| d.dot(pegada.normal).abs() < 1e-6),
+            _ => false,
+        },
         TipoCaptura::Face => match c.alvo {
             AlvoDaCaptura::DoObjeto(AlvoRef::Face(f)) => {
                 f != pegada.face
@@ -273,7 +286,8 @@ pub(crate) fn normal_no_mundo(pecas: &Pecas, normal: DVec3) -> V3 {
 }
 
 /// A distância que o cursor dá (C3), em metros com sinal, sem limite. Dentro da zona morta do clique (B1), zero. Encosto
-/// exato (B2: só se a distância passa da folga): a distância do ponto capturado ao plano do clique. Senão, o ponto da
+/// exato (B2: só se a distância passa da folga): a distância do ponto capturado ao plano do clique. Linha-guia em pé ou
+/// inclinada: a distância do ponto marcado na guia ao plano do clique, arredondada para 1 mm. Senão, o ponto da
 /// normal da face mais perto do raio do cursor, arredondado para 1 mm. `None` se o raio é quase paralelo à normal
 /// (menos de `ANGULO_MINIMO_DO_RAIO_GRAUS`) ou não há raio: quem chama mantém a última.
 pub(crate) fn distancia_do_cursor(
@@ -306,6 +320,16 @@ pub(crate) fn medida_do_cursor(
         // Face do mesmo plano, ou captura que já está na altura do clique: não é encosto (B2), vale o raio.
         if d.abs() > FOLGA_DO_ENCOSTO_M {
             return Some(d);
+        }
+    }
+    // Linha-guia em pé ou inclinada (não foi encosto exato): a altura é a do ponto que o cursor marca na guia, no
+    // milímetro. Pelo raio, o topo ficava longe do que se via (0,798 com o cursor marcado em 0,970).
+    if let Some(c) = captura
+        && c.tipo == TipoCaptura::Guia
+    {
+        let d = (c.ponto_objeto - pegada.clique).dot(pegada.normal);
+        if d.abs() > FOLGA_DO_ENCOSTO_M {
+            return Some((d * 1000.0).round() / 1000.0);
         }
     }
     let (w, h) = pecas.viewport;
@@ -728,12 +752,18 @@ impl Sessao {
         }
     }
 
-    /// O arrasto do Puxar com o botão apertado (D3): a face do aperto é pega quando o arrasto passa de `limiar_px`
-    /// (vezes a escala), para a face destacar e a prévia e a distância acompanharem o cursor. O soltar grava como um
-    /// clique (ver `soltar_com_desenho`). Sem aperto com captura, só move.
+    /// O arrasto do Puxar, do Contorno, do Mover, do Girar e da Escala com o botão apertado (D3): quando ele passa de
+    /// `limiar_px` (vezes a escala), a face do aperto é pega, ou o primeiro ponto é marcado no aperto, e a prévia
+    /// acompanha o cursor. O soltar grava como um clique (ver `soltar_com_desenho`). Sem aperto com captura, só move.
     pub fn arrastar_puxar(&mut self, pos: (f64, f64), limiar_px: f64) {
-        if !matches!(self.ferramenta, Ferramenta::Puxar | Ferramenta::Offset)
-            || self.edicao_livre.is_none()
+        if !matches!(
+            self.ferramenta,
+            Ferramenta::Puxar
+                | Ferramenta::Offset
+                | Ferramenta::Mover
+                | Ferramenta::Girar
+                | Ferramenta::Escala
+        ) || self.edicao_livre.is_none()
         {
             return;
         }
@@ -741,12 +771,20 @@ impl Sessao {
         let aperto = self
             .edicao_livre
             .as_ref()
-            .filter(|e| e.puxar.pegada.is_none() && e.offset.pegada.is_none())
+            .filter(|e| {
+                e.puxar.pegada.is_none()
+                    && e.offset.pegada.is_none()
+                    && e.transformar.pegada.is_none()
+            })
             .and_then(|e| e.desenho.aperto.map(|(p, _)| p));
         if let Some(aperto) = aperto
             && e_arrasto(aperto, pos, limiar_px)
         {
             self.clicar_no_aperto_do_desenho();
+            let marcou = self.mover_tem_pegada();
+            if let Some(e) = self.edicao_livre.as_mut() {
+                e.arrasto_do_mover = marcou;
+            }
         }
         self.mover_na_edicao_livre(pos);
     }

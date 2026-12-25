@@ -71,6 +71,7 @@ mod livre;
 mod malha;
 mod medida;
 mod movel;
+mod numeracao;
 mod objeto;
 mod padrao;
 mod prancha;
@@ -96,14 +97,14 @@ pub use apresentacao::{
 };
 pub use aviso::{AvisoAceito, RefObjeto};
 pub use catalogo::{
-    AparenciaMaterial, Conferencia, FaixaQuantidade, FixacaoDeCanto, FixacaoTrilho, FormaFerragem,
-    ItemFerragem, LadoDeReferencia, MapasMaterial, Material, OrigemAcervo,
-    PLANOS_MAXIMOS_DO_TRILHO, PLANOS_MINIMOS_DO_TRILHO, PadraoMaterial, PerfilPuxador,
-    ProfundidadeTambor, ReferenciaDeProfundidade, RegraCavilha, RegraCorredicaTelescopica,
-    RegraDobradicaCaneco, RegraDobradicaDeLigacao, RegraFerragemDeCanto, RegraFuracao,
-    RegraMinifix, RegraParafusoMontagem, RegraPistao, RegraPuxador, RegraSuporteCabideiro,
-    RegraSuportePrateleira, RegraTrilho, RegraTuboCabideiro, TabelaQuantidade, TipoFerragemDeCanto,
-    TipoMaterial,
+    AparenciaMaterial, CODIGO_A_DEFINIR, CODIGO_A_DEFINIR_FUNDO, Conferencia, FaixaQuantidade,
+    FixacaoDeCanto, FixacaoTrilho, FormaFerragem, ItemFerragem, LadoDeReferencia, MapasMaterial,
+    Material, OrigemAcervo, PLANOS_MAXIMOS_DO_TRILHO, PLANOS_MINIMOS_DO_TRILHO, PadraoMaterial,
+    PerfilPuxador, ProfundidadeTambor, ReferenciaDeProfundidade, RegraCavilha,
+    RegraCorredicaTelescopica, RegraDobradicaCaneco, RegraDobradicaDeLigacao, RegraFerragemDeCanto,
+    RegraFuracao, RegraMinifix, RegraParafusoMontagem, RegraPistao, RegraPuxador,
+    RegraSuporteCabideiro, RegraSuportePrateleira, RegraTrilho, RegraTuboCabideiro,
+    TabelaQuantidade, TipoFerragemDeCanto, TipoMaterial,
 };
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};
@@ -152,6 +153,10 @@ pub use malha::{
 };
 pub use medida::{Medida, Ponto2, Ponto3, UM_POR_MM};
 pub use movel::{BancadaVisual, ESPESSURA_BANCADA_PADRAO_MM, FerragemAplicada, Movel};
+pub use numeracao::{
+    letra_do_ambiente, medida_exata, nome_da_ferragem, nome_da_peca_no_movel, numero_da_peca,
+    numero_do_movel, peca_numerada,
+};
 pub use objeto::{Alteracao, IdQualquer, NomeTabela, Objeto};
 pub use padrao::{
     BordasComFita, BordasDePainel, ConstrucaoGaveta, FixacaoFundoGaveta, Folgas, FolgasPrateleira,

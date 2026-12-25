@@ -64,7 +64,7 @@ mod selecionar;
 
 use cad2d::comandos::MemoriaDosComandos;
 use cad2d::selecao::Selecao;
-use modelo::{Ambiente, Desenho2D, Entidade2D, Id, Ponto2D};
+use modelo::{Ambiente, Desenho2D, Entidade2D, Id, Nivel, Ponto2D};
 
 pub use alvo::AlvoDaEdicao;
 pub use ferramentas::Ferramenta2D;
@@ -177,6 +177,9 @@ pub struct Planta {
     alvo: AlvoDaEdicao,
     /// A caixa que `ZOOM E` enquadra no lugar do conteúdo (a folha, na prancha).
     area_de_enquadramento: Option<(Ponto2D, Ponto2D)>,
+    /// O nível que a tela mostrava e que um desfazer tirou, com o escopo para onde a planta foi.
+    /// Um refazer que traz o nível de volta devolve a planta a ele (emenda B do `ambientes`).
+    niveis_que_sumiram: Vec<(Id<Nivel>, cad2d::vistas::Escopo)>,
 }
 
 impl Default for Planta {
@@ -225,6 +228,7 @@ impl Planta {
             erro_da_vista: None,
             alvo: AlvoDaEdicao::Livre,
             area_de_enquadramento: None,
+            niveis_que_sumiram: Vec::new(),
         };
         p.dizer_onde_esta("Planta");
         p
@@ -314,7 +318,9 @@ impl Planta {
         self.cursor
     }
 
-    /// O ambiente onde as paredes novas entram (`None`: o primeiro por ordem).
+    /// O ambiente onde as paredes novas entram. Não escolhido (`None`): o da planta na tela ou, se
+    /// não há, um novo criado com a parede. No desenho livre vale o primeiro do projeto, e só nasce
+    /// um se não houver nenhum (emenda C).
     pub fn ambiente_de_construcao(&self) -> Option<Id<Ambiente>> {
         self.ambiente
     }

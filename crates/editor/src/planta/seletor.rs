@@ -3,7 +3,8 @@
 //!
 //! A escolha vira um [`QueMostrar`] com valores padrão que dependem do projeto:
 //!
-//! - **Planta**: o nível do primeiro ambiente por ordem (a planta de todos os ambientes do nível).
+//! - **Planta**: o nível do primeiro ambiente por ordem (a planta de todos os ambientes do nível);
+//!   sem nível nele, ou sem ambiente, o nível mais baixo do projeto.
 //! - **Elevação "olhando para" X**: a parede do escopo que mais se atravessa à direção (mais
 //!   perpendicular) e que está **mais longe do observador** nessa direção: "Elevação Sul" mostra a
 //!   parede do fundo de quem olha para o sul, vista de dentro da sala. Sem parede que sirva, erro
@@ -95,24 +96,34 @@ impl OpcaoDeVista {
     }
 }
 
-/// O escopo da planta: o nível do primeiro ambiente por ordem; sem ambiente, o nível implícito.
+/// O escopo da planta: o nível do primeiro ambiente por ordem. Se ele não tem nível, ou se não há
+/// ambiente, o nível mais baixo do projeto (sem nível nenhum, o nível implícito). A Planta não abre
+/// num nível vazio quando o projeto já tem nível.
 pub fn escopo_padrao(projeto: &Projeto) -> Escopo {
     let primeiro = projeto
         .ambientes()
         .iter()
         .map(|(_, a)| a)
         .min_by_key(|a| (a.ordem, a.codigo));
-    Escopo::Nivel(primeiro.and_then(|a| a.nivel))
+    Escopo::Nivel(
+        primeiro
+            .and_then(|a| a.nivel)
+            .or_else(|| projeto.vista().nivel_mais_baixo()),
+    )
 }
 
-/// As paredes do escopo.
+/// As paredes do escopo. Parede sem nível próprio nem de ambiente conta no nível mais baixo (S3),
+/// como no desenho (`cad2d`, `parede_do_nivel`); o mais baixo é calculado uma vez, fora do filtro.
+/// Escopo sem nível (`Nivel(None)`) pega só as paredes sem nível nenhum.
 pub fn paredes_do_escopo(projeto: &Projeto, escopo: Escopo) -> Vec<(Id<Parede>, &Parede)> {
+    let mais_baixo = projeto.vista().nivel_mais_baixo();
     projeto
         .paredes()
         .iter()
         .filter(|(_, p)| match escopo {
             Escopo::Ambiente(a) => p.ambiente == a,
-            Escopo::Nivel(n) => projeto.vista().nivel_da_parede(p) == n,
+            Escopo::Nivel(Some(n)) => projeto.vista().nivel_da_parede(p).or(mais_baixo) == Some(n),
+            Escopo::Nivel(None) => projeto.vista().nivel_da_parede(p).is_none(),
             // O prédio inteiro não é escolhido na planta da tela: nenhuma parede dele entra aqui.
             Escopo::Predio => false,
         })

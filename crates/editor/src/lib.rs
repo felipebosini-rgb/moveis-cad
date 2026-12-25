@@ -55,7 +55,7 @@ pub mod gaveteiro;
 pub mod importacao;
 pub mod inferencia;
 pub mod leitura_de_modelo;
-pub mod limites;
+pub use chapas::limites;
 pub mod materiais_do_acervo;
 pub mod medida;
 pub mod mouse;
@@ -134,6 +134,10 @@ pub use sessao::{
     SaidaCorrecaoBloco, Sessao, SuspeitoDoRender, TEMPERATURA_LUMINARIA_PADRAO_K,
     TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame, buscar_recurso_por_impressao_de_geometria,
     deduplicar_recurso_por_geometria, estourou_limiar_fusivel,
+};
+pub use sessao::{
+    AlvoDaAtualizacao, EnsaioDaAtualizacao, FerragemAtualizada, FerragemDeFora, MotivoDeFora,
+    MovelAtualizado,
 };
 pub use sessao::{LinhaADefinir, LinhaDaPrevia, PreviaDoCaderno, aviso_de_versao_anterior};
 pub use simplificacao_bloco::{

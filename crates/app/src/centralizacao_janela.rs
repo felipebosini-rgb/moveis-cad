@@ -13,9 +13,12 @@
 //! (winit 0.30). Em Wayland a posição é ignorada pelo protocolo, sem erro.
 //!
 //! As decisões e as contas são funções puras (`deve_agir`, `planejar`, `tamanho_que_cabe`,
-//! `posicao_centralizada`), testadas abaixo. Só `ligar` toca na janela.
+//! `posicao_centralizada`), testadas abaixo. Só `filtro` toca na janela.
+//!
+//! O filtro não é registrado aqui: a janela aceita um único filtro de eventos, então quem o liga é
+//! `filtro_da_janela::ligar`, que o chama junto com o dos atalhos do arquivo.
 
-use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
+use slint::winit_030::{WinitWindowAccessor, winit};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 
 /// Tamanho normal da janela em lógicos: o `preferred` de `Janela` (principal.slint).
@@ -108,18 +111,14 @@ pub fn planejar(interno: (u32, u32), moldura: (u32, u32), monitor: Monitor, esca
     }
 }
 
-/// Liga o tratamento à janela principal. Chame uma vez, logo depois de criar a janela.
-///
-/// Olha os eventos de redimensionamento e trata a primeira vez em que a janela fica restaurada
-/// (ver a documentação do módulo). Os eventos seguintes são deixados passar sem efeito.
-pub fn ligar(janela_principal: &slint::Window) {
-    // `on_winit_window_event` guarda um único filtro por janela: se outro código registrar um
-    // filtro depois deste, este deixa de rodar, sem aviso. Quem registrar outro filtro na janela
-    // principal precisa encadear este aqui.
+/// O tratamento da primeira vez restaurada, como filtro de eventos da janela principal. Olha os
+/// eventos de redimensionamento (ver a documentação do módulo). Os eventos seguintes são ignorados
+/// sem efeito. Quem o registra é `filtro_da_janela::ligar`, uma vez, logo depois de criar a janela.
+pub fn filtro() -> impl FnMut(&slint::Window, &winit::event::WindowEvent) {
     let mut ja_agiu = false;
-    janela_principal.on_winit_window_event(move |janela, evento| {
+    move |janela, evento| {
         if ja_agiu || !matches!(evento, winit::event::WindowEvent::Resized(_)) {
-            return EventResult::Propagate;
+            return;
         }
         let escala = f64::from(janela.scale_factor());
         janela.with_winit_window(|w| {
@@ -157,8 +156,7 @@ pub fn ligar(janela_principal: &slint::Window) {
                 w.set_outer_position(PhysicalPosition::new(posicao.0, posicao.1));
             }
         });
-        EventResult::Propagate
-    });
+    }
 }
 
 #[cfg(test)]

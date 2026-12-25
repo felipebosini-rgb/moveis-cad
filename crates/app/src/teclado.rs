@@ -12,7 +12,9 @@
 //!    (e Ctrl+Shift+Z), Ctrl+A, Ctrl+W, Delete (com a linha vazia), Esc, Tab, as setas para cima e
 //!    para baixo (histórico) e Enter e Espaço (que mandam a linha, ou repetem o último comando se
 //!    ela está vazia; o Espaço é parte do texto quando o pedido é um texto livre).
-//! 3. **Atalhos do arquivo** (Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S) valem nas duas vistas.
+//! 3. **Atalhos do arquivo** (Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S) valem nas duas vistas. Os quatro
+//!    também são apanhados na janela (`filtro_da_janela`), antes de qualquer campo: valem com o foco
+//!    num campo de medida ou de texto, e com nenhum foco, desde que nenhum diálogo esteja aberto.
 //!    **Ctrl+W** é "fechar projeto" na vista 3D e "ciclo de seleção" na planta (o do AutoCAD); o
 //!    menu Arquivo continua fechando o projeto.
 //! 4. **Com o foco na vista 3D** nada muda: os atalhos do arquivo e depois `ao_digitar` (as
@@ -325,6 +327,69 @@ fn rotear_na_planta(
     }
 }
 
+/// Estado do Ctrl para a cópia no Mover: o Ctrl apertado e solto sozinho alterna a cópia.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EstadoDoCtrl {
+    /// Nenhum Ctrl apertado.
+    #[default]
+    Solto,
+    /// Ctrl apertado e nada mais: ao soltar, alterna a cópia.
+    Limpo,
+    /// Ctrl apertado com outra tecla ou com clique (ou roda): ao soltar, não alterna.
+    Sujo,
+}
+
+/// O que chegou do teclado ou do mouse, do ponto de vista do Ctrl.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventoDoCtrl {
+    /// Uma tecla Ctrl (esquerda ou direita) foi apertada; o Ctrl repetido também conta.
+    CtrlApertado,
+    /// Uma tecla Ctrl foi solta.
+    CtrlSolto,
+    /// Qualquer outra tecla foi apertada.
+    OutraTecla,
+    /// Clique ou roda do mouse.
+    Mouse,
+    /// A janela perdeu o foco ou um diálogo está aberto: o Ctrl não conta mais.
+    DialogoOuFoco,
+}
+
+/// Um passo da máquina do Ctrl. Devolve o estado novo e se a cópia do Mover deve alternar.
+pub fn passo_do_ctrl(estado: EstadoDoCtrl, evento: EventoDoCtrl) -> (EstadoDoCtrl, bool) {
+    use EstadoDoCtrl::{Limpo, Solto, Sujo};
+    use EventoDoCtrl::{CtrlApertado, CtrlSolto, DialogoOuFoco, Mouse, OutraTecla};
+    match (evento, estado) {
+        (CtrlApertado, Solto | Limpo) => (Limpo, false),
+        (CtrlApertado, Sujo) => (Sujo, false),
+        (OutraTecla | Mouse, Solto) => (Solto, false),
+        (OutraTecla | Mouse, Limpo | Sujo) => (Sujo, false),
+        (CtrlSolto, Limpo) => (Solto, true),
+        (CtrlSolto, Solto | Sujo) => (Solto, false),
+        (DialogoOuFoco, _) => (Solto, false),
+    }
+}
+
+/// `true` se o texto da tecla é o Ctrl, esquerdo ou direito. Só um caractere conta.
+pub fn e_ctrl(texto: &str) -> bool {
+    let mut cs = texto.chars();
+    match (cs.next(), cs.next()) {
+        (Some(c), None) => c == tecla_do_slint(Key::Control) || c == tecla_do_slint(Key::ControlR),
+        _ => false,
+    }
+}
+
+/// O evento do Ctrl para uma tecla apertada. Com a janela sem foco ou com diálogo aberto, a tecla
+/// não conta (`DialogoOuFoco`).
+pub fn evento_da_tecla(texto: &str, na_vista: bool) -> EventoDoCtrl {
+    if !na_vista {
+        EventoDoCtrl::DialogoOuFoco
+    } else if e_ctrl(texto) {
+        EventoDoCtrl::CtrlApertado
+    } else {
+        EventoDoCtrl::OutraTecla
+    }
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -598,6 +663,109 @@ mod testes {
         assert_eq!(
             rotear(Foco::Planta, "w", true, false, false, VAZIO, TELA_LIVRE),
             Destino::Planta(T::CtrlW)
+        );
+    }
+
+    /// Quantas vezes a máquina do Ctrl alterna a cópia, a partir do estado inicial.
+    fn alternancias(eventos: &[EventoDoCtrl]) -> usize {
+        let mut estado = EstadoDoCtrl::default();
+        let mut vezes = 0;
+        for &ev in eventos {
+            let (novo, alterna) = passo_do_ctrl(estado, ev);
+            estado = novo;
+            vezes += usize::from(alterna);
+        }
+        vezes
+    }
+
+    #[test]
+    fn as_15_casas_da_tabela_do_ctrl() {
+        use EstadoDoCtrl::{Limpo, Solto, Sujo};
+        use EventoDoCtrl::{CtrlApertado, CtrlSolto, DialogoOuFoco, Mouse, OutraTecla};
+        let casas = [
+            (Solto, CtrlApertado, Limpo, false),
+            (Limpo, CtrlApertado, Limpo, false),
+            (Sujo, CtrlApertado, Sujo, false),
+            (Solto, OutraTecla, Solto, false),
+            (Limpo, OutraTecla, Sujo, false),
+            (Sujo, OutraTecla, Sujo, false),
+            (Solto, Mouse, Solto, false),
+            (Limpo, Mouse, Sujo, false),
+            (Sujo, Mouse, Sujo, false),
+            (Solto, CtrlSolto, Solto, false),
+            (Limpo, CtrlSolto, Solto, true),
+            (Sujo, CtrlSolto, Solto, false),
+            (Solto, DialogoOuFoco, Solto, false),
+            (Limpo, DialogoOuFoco, Solto, false),
+            (Sujo, DialogoOuFoco, Solto, false),
+        ];
+        assert_eq!(casas.len(), 15);
+        for (estado, ev, esperado, alterna) in casas {
+            assert_eq!(
+                passo_do_ctrl(estado, ev),
+                (esperado, alterna),
+                "{estado:?} com {ev:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn o_ctrl_sozinho_alterna_a_copia_uma_vez() {
+        use EventoDoCtrl::{CtrlApertado, CtrlSolto};
+        assert_eq!(alternancias(&[CtrlApertado, CtrlSolto]), 1);
+        // Ctrl direito: aperta o esquerdo, aperta o direito, solta um, solta o outro.
+        assert_eq!(
+            alternancias(&[CtrlApertado, CtrlApertado, CtrlSolto, CtrlSolto]),
+            1
+        );
+        // Ctrl segurado com repetição (no Windows): dez repetições e a soltura.
+        let mut repetido = vec![CtrlApertado; 10];
+        repetido.push(CtrlSolto);
+        assert_eq!(alternancias(&repetido), 1);
+    }
+
+    #[test]
+    fn atalhos_com_ctrl_nao_alternam_a_copia() {
+        use EventoDoCtrl::{CtrlApertado, CtrlSolto, DialogoOuFoco, Mouse, OutraTecla};
+        // Ctrl+Z, Ctrl+Y, Ctrl+S, Ctrl+O, Ctrl+Delete e AltGr (Ctrl e Alt) têm a mesma forma: a
+        // tecla vem entre o aperto e a soltura do Ctrl.
+        assert_eq!(alternancias(&[CtrlApertado, OutraTecla, CtrlSolto]), 0);
+        // Ctrl e clique, com ou sem repetição; Ctrl e roda (a roda também é Mouse).
+        let mut clique_repetido = vec![CtrlApertado, Mouse];
+        clique_repetido.extend(vec![CtrlApertado; 10]);
+        clique_repetido.push(CtrlSolto);
+        assert_eq!(alternancias(&[CtrlApertado, Mouse, CtrlSolto]), 0);
+        assert_eq!(alternancias(&clique_repetido), 0);
+        // Ctrl e o foco saindo da janela.
+        assert_eq!(alternancias(&[CtrlApertado, DialogoOuFoco, CtrlSolto]), 0);
+        // Ctrl+S inteiro e depois o Ctrl sozinho: só o segundo alterna.
+        assert_eq!(
+            alternancias(&[CtrlApertado, OutraTecla, CtrlSolto, CtrlApertado, CtrlSolto]),
+            1
+        );
+    }
+
+    #[test]
+    fn e_ctrl_e_o_evento_da_tecla() {
+        let (ctrl_esq, ctrl_dir) = (
+            char::from(Key::Control).to_string(),
+            char::from(Key::ControlR).to_string(),
+        );
+        assert!(e_ctrl(&ctrl_esq));
+        assert!(e_ctrl(&ctrl_dir));
+        assert!(!e_ctrl("s"));
+        assert!(!e_ctrl("\u{13}x"));
+        assert!(!e_ctrl(""));
+        assert_eq!(evento_da_tecla(&ctrl_esq, true), EventoDoCtrl::CtrlApertado);
+        assert_eq!(evento_da_tecla("s", true), EventoDoCtrl::OutraTecla);
+        assert_eq!(
+            evento_da_tecla(&ctrl_esq, false),
+            EventoDoCtrl::DialogoOuFoco
+        );
+        // Ctrl+S: o atalho do arquivo continua indo para o arquivo.
+        assert_eq!(
+            rotear(Foco::Planta, "s", true, false, false, VAZIO, TELA_LIVRE),
+            Destino::Arquivo(AtalhoDeArquivo::Salvar)
         );
     }
 

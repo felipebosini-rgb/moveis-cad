@@ -18,7 +18,8 @@ use fabricacao::{
     verificar_exportacao,
 };
 use modelo::{
-    Chapa, Face, Material, OrigemUsinagem, Ponto2, Projeto, TipoMaterial, Usinagem, Veio,
+    CODIGO_A_DEFINIR, Chapa, Face, Material, OrigemUsinagem, Ponto2, Projeto, TipoMaterial,
+    Usinagem, Veio,
 };
 
 const GENERICA: &[u8] = include_bytes!("dados/maquina-generica.axmaq");
@@ -459,6 +460,63 @@ fn fb009_mostra_o_caminho_e_marca_a_peca_da_ferragem() {
 }
 
 #[test]
+fn fb026_marca_todas_as_pecas_a_definir_e_so_elas() {
+    let mut projeto = projeto_de_pecas_com_usinagens(vec![vec![]; 3], 600.0, 400.0, 18.0);
+    let normal = projeto
+        .materiais()
+        .iter()
+        .next()
+        .map(|(id, _)| id)
+        .expect("o material do projeto");
+    let copia = projeto.materiais().obter(normal).expect("material").clone();
+    let pecas: Vec<_> = projeto
+        .chapas()
+        .iter()
+        .map(|(id, c)| (id, c.nome.clone()))
+        .collect();
+    let id_da_peca = |nome: &str| {
+        pecas
+            .iter()
+            .find(|(_, n)| n.as_deref() == Some(nome))
+            .expect("peça")
+            .0
+    };
+    let (zero, um) = (id_da_peca("Peça 0"), id_da_peca("Peça 1"));
+    projeto
+        .transacao("peças a definir", |tx| {
+            let a_definir = tx.inserir(Material {
+                nome: "A definir 18 mm".into(),
+                codigo: CODIGO_A_DEFINIR.into(),
+                ..copia.clone()
+            });
+            for peca in [zero, um] {
+                tx.alterar(peca, |c: &mut Chapa| c.material = a_definir)?;
+            }
+            Ok(())
+        })
+        .expect("pôr as peças 0 e 1 no material a definir");
+
+    let cena = previa_com_erro(&projeto, &importado());
+    assert_eq!(codigos(&cena), ["FB026"]);
+    let total: usize = cena.chapas.iter().map(|c| c.pecas.len()).sum();
+    assert_eq!(total, 3);
+    let com_erro_total: usize = cena.chapas.iter().map(|c| com_erro(c).len()).sum();
+    assert_eq!(com_erro_total, 2);
+    let marcada = cena
+        .chapas
+        .iter()
+        .find(|c| c.material == "A definir 18 mm")
+        .expect("a chapa do material a definir");
+    assert_eq!(com_erro(marcada).len(), 2);
+    let normal_da_cena = cena
+        .chapas
+        .iter()
+        .find(|c| c.material == "MDF Branco 18")
+        .expect("a chapa do material normal");
+    assert!(com_erro(normal_da_cena).is_empty());
+}
+
+#[test]
 fn fb023_por_refilo_zero_marca_so_as_pecas_da_beira() {
     // Peças de 1000 x 600 na chapa de 2750 x 1850: a do meio não encosta na beira da mesa. Com uma mesa
     // maior que a chapa no X, só o zero (embaixo e à esquerda) fica apertado.
@@ -546,7 +604,10 @@ fn sem_plano_so_ha_motivos() {
 
 #[test]
 fn a_maquina_de_exemplo_mostra_o_caminho_e_diz_que_nao_grava() {
-    let exemplo = perfis_de_fabrica().pop().expect("o de exemplo é o último");
+    let exemplo = perfis_de_fabrica()
+        .into_iter()
+        .find(|p| p.identificacao.nome == fabricacao::perfil::NOME_DO_EXEMPLO_DE_CNC)
+        .expect("o de exemplo de CNC");
     assert!(exemplo.maquina.as_ref().is_some_and(|m| m.de_exemplo));
     let cena = previa_com_erro(&amostra(), &exemplo);
     assert_eq!(codigos(&cena), ["PF005"]);

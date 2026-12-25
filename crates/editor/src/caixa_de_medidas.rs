@@ -87,6 +87,15 @@ impl CaixaDeMedidas {
         ler_posicao(&self.texto).map_err(ErroCaixa::Medida)
     }
 
+    /// O número digitado, sem unidade (o ângulo do Girar, o fator da Escala). `None` se há letra, ou se o texto não se
+    /// lê (vazio, dois sinais, o ponto de milhar "1.200").
+    pub fn numero_puro(&self) -> Option<f64> {
+        if self.texto.chars().any(char::is_alphabetic) {
+            return None;
+        }
+        ler_posicao(&self.texto).ok()
+    }
+
     /// O ponto a `valor` mm do `inicio`, na direção `dir` (qualquer comprimento; só importa o sentido). Com sucesso,
     /// esvazia a caixa e devolve o ponto. Com erro, não muda nada.
     pub fn confirmar(&mut self, inicio: V3, dir: V3) -> Result<V3, ErroCaixa> {
@@ -178,5 +187,21 @@ mod testes {
     #[test]
     fn valor_negativo_nao_passa() {
         assert!(caixa("-100").valor_mm().is_err());
+    }
+
+    #[test]
+    fn numero_puro_le_o_numero_sem_unidade() {
+        assert_eq!(caixa("2").numero_puro(), Some(2.0));
+        assert_eq!(caixa("0,5").numero_puro(), Some(0.5));
+        assert_eq!(caixa("-1").numero_puro(), Some(-1.0));
+        assert_eq!(caixa("22,5").numero_puro(), Some(22.5));
+    }
+
+    #[test]
+    fn numero_puro_recusa_letra_e_o_que_nao_se_le() {
+        assert_eq!(caixa("30mm").numero_puro(), None);
+        assert_eq!(caixa("2x").numero_puro(), None);
+        assert_eq!(caixa("").numero_puro(), None);
+        assert_eq!(caixa("1.200").numero_puro(), None);
     }
 }

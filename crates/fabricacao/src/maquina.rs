@@ -1329,10 +1329,11 @@ mod testes {
 
     #[test]
     fn perfis_de_fabrica_continuam_sem_maquina() {
-        // Os três de sempre; o quarto é o de exemplo, que existe para mostrar uma máquina.
+        // Os três de sempre e as duas centrais novas; o quarto é o de exemplo, que existe para mostrar
+        // uma máquina. Só ele tem máquina.
         let perfis = crate::perfil::perfis_de_fabrica();
-        assert_eq!(perfis.len(), 4);
-        for p in &perfis[..3] {
+        assert_eq!(perfis.len(), 6);
+        for p in perfis[..3].iter().chain(&perfis[4..]) {
             assert!(p.maquina.is_none(), "{}", p.identificacao.nome);
             // A chave `maquina` do JSON (não confundir com `"tipo": "maquina"`).
             let json: serde_json::Value = serde_json::from_str(&p.para_json()).expect("json");

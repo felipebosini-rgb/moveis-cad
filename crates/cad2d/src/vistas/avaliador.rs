@@ -121,6 +121,26 @@ pub(crate) fn limpar(v: f64) -> f64 {
     (v * 1e6).round() / 1e6
 }
 
+/// A posição de um ponto (no sistema do móvel) nos quadros do detalhe, no 1º diedro. É a conta que
+/// a vista `Detalhe` e a externa de marcenaria (M1b) dividem: frontal (vista 0) `h = x - x0`,
+/// `v = z - z0`; superior (1) `h = x - x0`, `v = (y - y0) - folga - d`; lateral esquerda (2)
+/// `h = w + folga + (y1 - y)`, `v = z - z0` (a frente fica à direita). Outra vista: `None`.
+pub(crate) fn posicao_no_detalhe(
+    c: &CaixaDoMovel,
+    vista: u8,
+    folga: f64,
+    local: [f64; 3],
+) -> Option<(f64, f64)> {
+    let (w, d) = (c.max[0] - c.min[0], c.max[1] - c.min[1]);
+    let [x, y, z] = local;
+    match vista {
+        0 => Some((x - c.min[0], z - c.min[2])),
+        1 => Some((x - c.min[0], (y - c.min[1]) - folga - d)),
+        2 => Some((w + folga + (c.max[1] - y), z - c.min[2])),
+        _ => None,
+    }
+}
+
 /// As paredes de um nível, com o índice delas por `Id` e (quando alguma ligação a abertura
 /// pede) os vãos de todas, calculados **uma vez** por nível: sem isto cada ponta ligada a uma
 /// abertura varria todas as aberturas do projeto e todas as paredes do nível (custo quadrático).
@@ -419,15 +439,8 @@ impl<'a> Avaliador<'a> {
             ProjecaoDaVista::Detalhe => {
                 let id: Id<Movel> = Id::de_uuid(l.objeto.id);
                 let c = self.caixa(id)?;
-                let (w, d) = (c.max[0] - c.min[0], c.max[1] - c.min[1]);
                 let folga = 12.0 * self.parametros.escala_valida();
-                let [x, y, z] = p.local;
-                match l.vista {
-                    0 => (x - c.min[0], z - c.min[2]),
-                    1 => (x - c.min[0], (y - c.min[1]) - folga - d),
-                    2 => (w + folga + (c.max[1] - y), z - c.min[2]),
-                    _ => return None,
-                }
+                posicao_no_detalhe(&c, l.vista, folga, p.local)?
             }
         };
         (r.0.is_finite() && r.1.is_finite()).then_some((limpar(r.0), limpar(r.1)))

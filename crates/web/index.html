@@ -466,6 +466,42 @@
         .cota-conferir .cota-valor { fill: #b45309; }
         .rotulo-nome { font-size: 15px; fill: #3d3d38; }
         .rotulo-area { font-size: 13px; fill: #5a5a55; }
+        /* Parede vista de frente (P2a): o título na barra, a miniatura da planta no canto de cima à direita (sem
+           toque) e os pontos de instalação. As linhas da miniatura têm espessura em px, não na medida da planta. */
+        .vista-parede .titulo-da-vista { margin: 0; min-height: 44px; max-width: 100%; display: flex; align-items: center; font-weight: 600; flex: 1 1 8em; min-width: 0; }
+        /* O nome da vista corta com reticências quando não cabe na barra; o nome inteiro fica no title do parágrafo. */
+        .vista-parede .titulo-da-vista span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        /* A barra da vista cabe numa linha a 1180 px, com "Salvar alterações" e "Móvel ×". */
+        .vista-parede .croqui-barra button { padding: 0 9px; }
+        /* Largura mínima fixa dos dois botões que trocam de texto, para a barra não quebrar quando "Salvar" vira
+           "Salvar alterações" nem quando "Móvel" vira "Móvel ×". Em em (o botão tem 18 px): "Salvar alterações" mede
+           165,0 px (9,2 em) e "Móvel ×" mede 86,3 px (4,8 em). O botão de salvar não tem classe própria
+           (`folha::botao_salvar`): é o último botão da barra quando existe. Em só leitura, sem ele, o último é o
+           "Ajustar", que ganha a mesma largura mínima. */
+        .vista-parede .croqui-barra > button:last-child { min-width: 9.2em; }
+        .vista-parede .croqui-barra .botao-movel { min-width: 4.8em; }
+        .desenho-da-parede { pointer-events: none; }
+        .cota-chamada { stroke: var(--texto); stroke-width: 0.8; fill: none; }
+        .ponto-da-parede circle { fill: var(--azul); stroke: #fff; stroke-width: 2; }
+        .ponto-texto { font-size: 16px; fill: var(--texto); stroke: #fff; stroke-width: 4px; paint-order: stroke; stroke-linejoin: round; }
+        .guia-da-parede { stroke: #b45309; stroke-width: 2; stroke-dasharray: 6 4; fill: none; }
+        .miniatura-da-parede { position: absolute; top: 12px; right: 12px; z-index: 1; width: 176px; height: 116px; background: #fff; border: 1px solid #d8d2c4; border-radius: 6px; pointer-events: none; }
+        .miniatura-da-parede line { vector-effect: non-scaling-stroke; }
+        .miniatura-parede { stroke: var(--azul); stroke-width: 4px; stroke-linecap: round; fill: none; }
+        .miniatura-seta { stroke: var(--azul); stroke-width: 2px; fill: none; }
+        .miniatura-ponta { fill: var(--azul); }
+        /* "Desenhar móvel" na parede (M3a-1): a prévia do móvel (tracejada; vermelha quando a conta recusa), e a grade
+           dos quatro tipos do "Móvel novo" em duas colunas. A tinta do traço usa a classe `.tinta` da folha. */
+        .previa-do-movel { fill: rgba(31, 78, 121, 0.12); stroke: var(--azul); stroke-width: 2; stroke-dasharray: 8 5; pointer-events: none; }
+        .previa-do-movel.recusada { stroke: #b3261e; fill: rgba(179, 38, 30, 0.10); }
+        .grade-de-tipos.quatro-tipos { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        /* A passagem da planta para a parede: uma camada só de desenho, sobre a folha, sem toque. As faixas de aviso ficam por cima. */
+        .camada-da-passagem { position: fixed; z-index: 3; overflow: hidden; pointer-events: none; border-radius: 9px; }
+        .camada-da-passagem ~ .croqui-secao .faixas-folha { z-index: 4; }
+        .passagem-fundo { fill: #fff; }
+        .passagem-outras, .passagem-blocos { fill: none; stroke: #6b6b66; stroke-width: 1; stroke-linejoin: round; }
+        .passagem-frentes { fill: #dfe9ea; fill-opacity: .75; stroke: var(--azul); stroke-width: 2; stroke-linejoin: round; }
+        .passagem-aberturas { fill: #fff; stroke: var(--azul); stroke-width: 1.5; }
         /* S7: a cota que a última correção mudou: linha de 3 px e texto em --azul (o único :root com contraste no
            branco; --ouro fica abaixo de 3:1). Sem círculo: o círculo caía na parede. */
         .cota-destacada:not(.cota-edicao) .cota-linha, .cota-destacada:not(.cota-edicao) .cota-tracos { stroke: var(--azul); stroke-width: 3; }
@@ -515,10 +551,35 @@
         .campo-medida { flex: 1 1 0; min-height: 44px; display: flex; flex-direction: column; align-items: flex-start; padding: 4px 8px; border: 2px solid #d8d2c4; border-radius: 8px; background: #fff; font-size: 14px; }
         .campo-medida.ativo { border-color: var(--azul); }
         .campo-medida strong { font-size: 28px; font-weight: 700; }
+        /* O painel de uma abertura na parede: grade de 6 colunas; cada linha leva a sua classe de largura (campo-col-N). */
+        .campos-da-parede { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+        .campos-da-parede .campo-col-6 { grid-column: span 6; }
+        .campos-da-parede .campo-col-3 { grid-column: span 3; }
+        .campos-da-parede .campo-col-2 { grid-column: span 2; }
+        /* O teclado dos painéis da vista, para caber em paisagem: 4 colunas. Os dígitos nas 3 primeiras (na ordem de
+           sempre), "⌫" na 4ª nas fileiras 1 e 2, "Limpar" na 4ª nas fileiras 3 e 4; na 4ª fileira, "," na 1ª e "0" na
+           2ª e 3ª. Posição por nth-child, só neste prefixo: `teclado()` não muda. */
+        .teclado-compacto .teclado-medida { grid-template-columns: repeat(4, minmax(44px, 1fr)); }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(1) { grid-column: 1; grid-row: 1; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(2) { grid-column: 2; grid-row: 1; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(3) { grid-column: 3; grid-row: 1; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(4) { grid-column: 1; grid-row: 2; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(5) { grid-column: 2; grid-row: 2; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(6) { grid-column: 3; grid-row: 2; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(7) { grid-column: 1; grid-row: 3; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(8) { grid-column: 2; grid-row: 3; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(9) { grid-column: 3; grid-row: 3; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(10) { grid-column: 1; grid-row: 4; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(11) { grid-column: 2 / 4; grid-row: 4; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(12) { grid-column: 4; grid-row: 1 / span 2; }
+        .teclado-compacto .teclado-medida > .tecla:nth-child(13) { grid-column: 4; grid-row: 3 / span 2; }
         .numero-do-painel { font-size: 28px; font-weight: 700; }
         .escolhas { display: flex; flex-wrap: wrap; gap: 8px; }
         .escolha { min-width: 44px; min-height: 44px; padding: 0 10px; border: 2px solid var(--azul); border-radius: 8px; background: #fff; color: var(--azul); font-size: 17px; }
         .escolha[aria-pressed="true"] { background: var(--azul); color: var(--creme); }
+        .grade-de-tipos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+        .grade-de-tipos .escolha { font-size: 15px; padding: 0 6px; line-height: 1.15; }
+        .painel-rotulo + .grade-de-tipos { margin-top: -4px; }
         .rodape {
             position: fixed;
             left: 0;

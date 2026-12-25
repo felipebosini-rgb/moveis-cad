@@ -19,7 +19,7 @@
 use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
-use modelo::{OrigemUsinagem, Projeto};
+use modelo::{Material, OrigemUsinagem, Projeto};
 
 use crate::maquina::Ferramenta;
 use crate::peca::PecaFabricacao;
@@ -188,12 +188,27 @@ pub fn cena_do_caminho(projeto: &Projeto, perfil: &Perfil) -> CenaDoCaminho {
 }
 
 /// As peças (índices) de que um achado fala: a dele, senão as que a ferragem fura, senão as do móvel. Vazio
-/// quando ele é do projeto ou do perfil inteiro.
+/// quando ele é do projeto ou do perfil inteiro. No `FB026`, todas as peças a definir do móvel (a `chapa`
+/// dele é só a primeira, para a tela mostrar).
 fn pecas_do_achado(
     projeto: &Projeto,
     pecas: &[PecaFabricacao],
     v: &Verificacao,
 ) -> BTreeSet<usize> {
+    if v.codigo == "FB026" {
+        return pecas
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                Some(p.movel) == v.movel
+                    && projeto
+                        .materiais()
+                        .obter(p.material)
+                        .is_some_and(Material::a_definir)
+            })
+            .map(|(i, _)| i)
+            .collect();
+    }
     let da_ferragem = |p: &PecaFabricacao, item| {
         p.usinagens.iter().any(|u| match u.origem() {
             OrigemUsinagem::Ferragem(id) => projeto

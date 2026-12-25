@@ -31,6 +31,7 @@ members = [
     "crates/biblioteca",
     "crates/preparar-objeto",
     "crates/croqui",
+    "crates/croqui_movel",
 ]
 # Ferramenta de avaliação de leitores 3DM e STEP (fora do programa, com workspace próprio): não
 # entra no `cargo build --workspace` nem puxa os codecs do cadmpeg para o programa.
@@ -80,6 +81,7 @@ objetos = { path = "crates/objetos" }
 arquivo = { path = "crates/arquivo" }
 catalogo = { path = "crates/catalogo" }
 croqui = { path = "crates/croqui" }
+croqui_movel = { path = "crates/croqui_movel" }
 render-cena = { path = "crates/render-cena" }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"

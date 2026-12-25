@@ -413,9 +413,13 @@ fn perfil_v1_com_agrupar_sem_quantidade_carrega_desligado_e_sem_problema() {
 }
 
 #[test]
-fn perfil_de_fabrica_grava_versao_1_e_cada_recurso_novo_grava_2() {
-    for p in perfis_de_fabrica() {
+fn os_quatro_primeiros_de_fabrica_gravam_1_e_cada_recurso_novo_grava_2() {
+    for p in perfis_de_fabrica().into_iter().take(4) {
         assert_eq!(versao_no_json(&p), 1, "{}", p.identificacao.nome);
+    }
+    // As centrais de lista colada (e o Cut Pro, que importa arquivo) têm o que conferir no destino: gravam 3 (ver perfis_das_centrais.rs).
+    for p in perfis_de_fabrica().into_iter().skip(4) {
+        assert_eq!(versao_no_json(&p), 3, "{}", p.identificacao.nome);
     }
     type Mudanca = fn(&mut Perfil);
     let recursos: Vec<(&str, Mudanca)> = vec![
@@ -490,11 +494,11 @@ fn perfil_v2_sem_cabecalho_salva_e_recarrega_igual() {
 
 #[test]
 fn versao_mais_nova_que_o_programa_e_recusada_com_mensagem_de_atualizar() {
-    // O arquivo de um programa mais novo: a versão 3 no JSON (o `para_json` não a grava assim).
+    // O arquivo de um programa mais novo: a versão 4 no JSON (o `para_json` não a grava assim).
     let mut json: serde_json::Value =
         serde_json::from_str(&perfil_de_teste().para_json()).expect("json");
-    json["versao_formato"] = serde_json::json!(3);
-    let erro = Perfil::de_json(&json.to_string()).expect_err("versão 3 não entra");
+    json["versao_formato"] = serde_json::json!(4);
+    let erro = Perfil::de_json(&json.to_string()).expect_err("versão 4 não entra");
     assert!(erro.contains("versão mais nova do programa"), "{erro}");
     assert!(erro.contains("atualize o programa"), "{erro}");
 }
@@ -1588,6 +1592,18 @@ fn fb007_da_ferragem_so_com_a_coluna_material() {
             .iter()
             .any(|v| v.mensagem.starts_with("A ferragem"))
     );
+    // O último conselho da ferragem manda atualizar pelo catálogo da empresa, não trocar no móvel.
+    let msg = com_coluna
+        .iter()
+        .find(|v| v.mensagem.starts_with("A ferragem"))
+        .map(|v| v.mensagem.clone())
+        .expect("o aviso da ferragem");
+    assert!(
+        msg.ends_with(
+            "Se ela tem outra medida no catálogo, use \"Atualizar ferragens do projeto\" em Móveis > Catálogo da empresa; se não é do catálogo, troque-a no móvel."
+        ),
+        "{msg}"
+    );
 }
 
 /// Um perfil que escreve a fita por código numa coluna de borda, sem sistema escolhido.
@@ -1732,12 +1748,13 @@ fn fb007_diz_onde_cadastrar_o_codigo_e_que_fazer_com_o_item_fora_do_catalogo() {
             "{msg}"
         );
         assert!(msg.contains("\"Trazer códigos do catálogo\""), "{msg}");
-        assert!(
-            msg.ends_with(
-                "Se o item não é do catálogo ou tem outra medida lá, troque-o no móvel pelo do catálogo."
-            ),
-            "{msg}"
-        );
+        // A ferragem tem o seu último conselho; material e fita, o de sempre.
+        let fim = if msg.starts_with("A ferragem") {
+            "Se ela tem outra medida no catálogo, use \"Atualizar ferragens do projeto\" em Móveis > Catálogo da empresa; se não é do catálogo, troque-a no móvel."
+        } else {
+            "Se o item não é do catálogo ou tem outra medida lá, troque-o no móvel pelo do catálogo."
+        };
+        assert!(msg.ends_with(fim), "{msg}");
     }
     perfil.identificacao.sistema_codigo_externo =
         Some(fabricacao::perfil::SISTEMA_MARCENARIA_APP.into());

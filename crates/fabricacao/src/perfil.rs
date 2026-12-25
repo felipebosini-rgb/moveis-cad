@@ -20,10 +20,11 @@ use crate::maquina::ConfigMaquina;
 /// Versão do formato JSON do perfil. Sobe quando um campo muda de sentido.
 ///
 /// A 2 é a dos campos da lista sem cabeçalho, do primeiro lado no sentido do veio, da coluna de
-/// texto fixo e das colunas e textos novos. O programa antigo os ignoraria e os apagaria ao salvar,
-/// então ele precisa recusar o arquivo. O perfil que não usa nada disso grava 1 (ver
+/// texto fixo e das colunas e textos novos. A 3 é a da marca de teste e do que conferir no destino.
+/// O programa antigo ignoraria esses campos e os apagaria ao salvar, então ele precisa recusar o
+/// arquivo (o "não testado" sumiria). O perfil que não usa nada disso grava 1 ou 2 (ver
 /// [`Perfil::versao_necessaria`]).
-pub const VERSAO_FORMATO_PERFIL: u32 = 2;
+pub const VERSAO_FORMATO_PERFIL: u32 = 3;
 
 /// Nome do sistema do Marcenaria App em `codigos_externos` (o mesmo de `catalogo::SISTEMA_MARCENARIA_APP`).
 /// Constante própria: `fabricacao` não depende de `catalogo`, e o `app` tem um teste de que as duas são iguais.
@@ -122,6 +123,25 @@ pub struct Perfil {
     /// arquivo. Nada dela entra em conta nenhuma. Não é escrito no JSON quando `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ficha_da_maquina: Option<FichaDaMaquina>,
+    /// O que só o programa de destino confirma (o formato foi montado pela documentação publicada, sem teste
+    /// lá). Um ponto por item, em frase inteira. Vazio = nada a dizer, e não é escrito no JSON.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conferir_no_destino: Vec<String>,
+    /// Quem importou a lista deste perfil no destino, quando, e o que viu. `None` = ninguém marcou. Não é
+    /// escrito no JSON quando `None`. Mudar o que a lista escreve tira a marca (ver [`Perfil::escreve_a_mesma_lista`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub situacao_do_teste: Option<SituacaoDoTeste>,
+}
+
+/// Quem testou a lista deste perfil no programa de destino, e o que aconteceu (ver [`Perfil::situacao_do_teste`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SituacaoDoTeste {
+    /// O que foi testado e o que aconteceu.
+    pub texto: String,
+    /// `AAAA-MM-DD`.
+    pub data: String,
+    pub quem: String,
 }
 
 /// O que o arquivo de máquina diz além do cadastro (ver [`crate::arquivo_de_maquina`]).
@@ -586,6 +606,113 @@ impl CampoColuna {
                 | CampoColuna::TextoFixo
         )
     }
+
+    /// Todos os dados, na ordem da tela (o combo de "Incluir coluna"). Um dado novo entra aqui
+    /// e nos dois `match` abaixo, que não têm `_` de propósito.
+    pub const TODOS: [CampoColuna; 28] = [
+        CampoColuna::Quantidade,
+        CampoColuna::Nome,
+        CampoColuna::Comprimento,
+        CampoColuna::Largura,
+        CampoColuna::ComprimentoCorte,
+        CampoColuna::LarguraCorte,
+        CampoColuna::Espessura,
+        CampoColuna::Material,
+        CampoColuna::NomeDoMaterial,
+        CampoColuna::TipoMaterial,
+        CampoColuna::BordaYmin,
+        CampoColuna::BordaYmax,
+        CampoColuna::BordaXmin,
+        CampoColuna::BordaXmax,
+        CampoColuna::Veio,
+        CampoColuna::PodeGirar,
+        CampoColuna::Numero,
+        CampoColuna::Movel,
+        CampoColuna::Ambiente,
+        CampoColuna::Etiquetas,
+        CampoColuna::Observacao,
+        CampoColuna::BordaInclinada,
+        CampoColuna::FitaDaBordaInclinada,
+        CampoColuna::ComprimentoDaBordaInclinada,
+        CampoColuna::ChapaComprimento,
+        CampoColuna::ChapaLargura,
+        CampoColuna::ChapaTemVeio,
+        CampoColuna::TextoFixo,
+    ];
+
+    /// O nome do dado na tela.
+    pub const fn rotulo(self) -> &'static str {
+        match self {
+            CampoColuna::Quantidade => "Quantidade",
+            CampoColuna::Nome => "Nome da peça",
+            CampoColuna::Comprimento => "Comprimento",
+            CampoColuna::Largura => "Largura",
+            CampoColuna::ComprimentoCorte => "Comprimento de corte",
+            CampoColuna::LarguraCorte => "Largura de corte",
+            CampoColuna::Espessura => "Espessura",
+            CampoColuna::Material => "Material",
+            CampoColuna::NomeDoMaterial => "Nome do material",
+            CampoColuna::TipoMaterial => "Tipo de material",
+            CampoColuna::BordaYmin => "Fita C1",
+            CampoColuna::BordaYmax => "Fita C2",
+            CampoColuna::BordaXmin => "Fita L1",
+            CampoColuna::BordaXmax => "Fita L2",
+            CampoColuna::Veio => "Veio",
+            CampoColuna::PodeGirar => "Pode girar",
+            CampoColuna::Numero => "Número da peça",
+            CampoColuna::Movel => "Móvel",
+            CampoColuna::Ambiente => "Ambiente",
+            CampoColuna::Etiquetas => "Etiquetas",
+            CampoColuna::Observacao => "Observação",
+            CampoColuna::BordaInclinada => "Borda inclinada",
+            CampoColuna::FitaDaBordaInclinada => "Fita da borda inclinada",
+            CampoColuna::ComprimentoDaBordaInclinada => "Comprimento da borda inclinada",
+            CampoColuna::ChapaComprimento => "Comprimento da chapa",
+            CampoColuna::ChapaLargura => "Largura da chapa",
+            CampoColuna::ChapaTemVeio => "Chapa tem veio",
+            CampoColuna::TextoFixo => "Texto fixo",
+        }
+    }
+
+    /// O que o dado é, em uma frase, para quem escolhe a coluna.
+    pub const fn explicacao(self) -> &'static str {
+        match self {
+            CampoColuna::Quantidade => "Quantas peças iguais a linha junta.",
+            CampoColuna::Nome => "Lateral esquerda, porta, prateleira.",
+            CampoColuna::Comprimento => "De corte ou final, conforme a medida enviada.",
+            CampoColuna::Largura => "De corte ou final, conforme a medida enviada.",
+            CampoColuna::ComprimentoCorte => "Sempre o de corte, seja qual for a medida enviada.",
+            CampoColuna::LarguraCorte => "Sempre a de corte, seja qual for a medida enviada.",
+            CampoColuna::Espessura => "A espessura da chapa.",
+            CampoColuna::Material => "O código no sistema escolhido; sem código, o nome.",
+            CampoColuna::NomeDoMaterial => {
+                "Sempre o nome do cadastro, mesmo com sistema de códigos."
+            }
+            CampoColuna::TipoMaterial => "Chapa, fita ou ferragem, com os textos da aba Textos.",
+            CampoColuna::BordaYmin => "Fita da primeira borda que corre no comprimento.",
+            CampoColuna::BordaYmax => "Fita da outra borda que corre no comprimento.",
+            CampoColuna::BordaXmin => "Fita da primeira borda que corre na largura.",
+            CampoColuna::BordaXmax => "Fita da outra borda que corre na largura.",
+            CampoColuna::Veio => "Para que lado o veio corre, com os textos da aba Textos.",
+            CampoColuna::PodeGirar => "Se a peça pode girar na chapa, pelo veio.",
+            CampoColuna::Numero => "O número que está na etiqueta.",
+            CampoColuna::Movel => "O nome do móvel.",
+            CampoColuna::Ambiente => "O nome do ambiente.",
+            CampoColuna::Etiquetas => "O nome do ambiente, na coluna que o Marcenaria App lê.",
+            CampoColuna::Observacao => {
+                "Recado da peça, como a sobra do arremate para recorte em obra."
+            }
+            CampoColuna::BordaInclinada => "A fita e o comprimento das bordas do canto diagonal.",
+            CampoColuna::FitaDaBordaInclinada => "Só a fita da maior borda inclinada.",
+            CampoColuna::ComprimentoDaBordaInclinada => {
+                "Só o comprimento da maior borda inclinada."
+            }
+            CampoColuna::ChapaComprimento => "Da chapa inteira, como está no cadastro.",
+            CampoColuna::ChapaLargura => "Da chapa inteira, como está no cadastro.",
+            CampoColuna::ChapaTemVeio => "Se a chapa do cadastro tem veio.",
+            CampoColuna::TextoFixo => "O mesmo texto em toda linha.",
+        }
+    }
 }
 
 /// Separador de colunas do arquivo.
@@ -612,6 +739,8 @@ impl SeparadorColunas {
 #[serde(rename_all = "snake_case")]
 pub enum Codificacao {
     Utf8,
+    /// Com BOM (`EF BB BF`), só se a lista tem a linha de títulos: sem ela o BOM grudaria na
+    /// primeira célula e a central leria a primeira quantidade errada (ver `lista.rs`).
     Utf8ComBom,
 }
 
@@ -1040,6 +1169,28 @@ fn erro(campo: &str, mensagem: impl Into<String>) -> ErroPerfil {
     }
 }
 
+/// Texto de uma linha só, sem controle, com até `limite` caracteres (o `resumo.txt` tem uma linha por item).
+fn so_uma_linha_ate(texto: &str, limite: usize) -> bool {
+    !texto.chars().any(char::is_control) && texto.chars().count() <= limite
+}
+
+/// `AAAA-MM-DD`: formato, mês de 1 a 12 e dia de 1 a 31. O calendário não é conferido (31 de fevereiro passa).
+fn e_data_aaaa_mm_dd(texto: &str) -> bool {
+    let b = texto.as_bytes();
+    if b.len() != 10 {
+        return false;
+    }
+    let digitos = [0, 1, 2, 3, 5, 6, 8, 9]
+        .iter()
+        .all(|&i| b[i].is_ascii_digit());
+    if !digitos || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let mes: u32 = texto[5..7].parse().unwrap_or(0);
+    let dia: u32 = texto[8..10].parse().unwrap_or(0);
+    (1..=12).contains(&mes) && (1..=31).contains(&dia)
+}
+
 impl Perfil {
     /// Liga o que a CNC precisa: arranjo livre com a fresa do cadastro, usinagem antes da fita na face
     /// principal, rasgo com fresa e a saída de G-code. O resto do perfil fica como está, inclusive a
@@ -1099,6 +1250,7 @@ impl Perfil {
         self.validar_usinagem(&mut erros);
         self.validar_etiquetas(&mut erros);
         self.validar_plano(&mut erros);
+        self.validar_teste(&mut erros);
         if let Some(maquina) = &self.maquina {
             crate::maquina::validar(maquina, &mut erros);
         }
@@ -1341,6 +1493,49 @@ impl Perfil {
         }
     }
 
+    /// A marca de teste e o que conferir no destino (formato 3). O texto vai para o `resumo.txt`, que
+    /// tem uma linha por item: por isso nada de quebra de linha nem de controle.
+    fn validar_teste(&self, erros: &mut Vec<ErroPerfil>) {
+        if self.conferir_no_destino.len() > 20 {
+            erros.push(erro(
+                "conferir_no_destino",
+                "use no máximo 20 pontos para conferir",
+            ));
+        }
+        for (i, ponto) in self.conferir_no_destino.iter().enumerate() {
+            let campo = format!("conferir_no_destino[{i}]");
+            if ponto.trim().is_empty() {
+                erros.push(erro(&campo, "ponto vazio"));
+            } else if !so_uma_linha_ate(ponto, 300) {
+                erros.push(erro(&campo, "use até 300 caracteres, numa linha só"));
+            }
+        }
+        if let Some(situacao) = &self.situacao_do_teste {
+            if situacao.quem.trim().is_empty() {
+                erros.push(erro("situacao_do_teste.quem", "diga quem testou"));
+            } else if !so_uma_linha_ate(&situacao.quem, 80) {
+                erros.push(erro(
+                    "situacao_do_teste.quem",
+                    "use até 80 caracteres, numa linha só",
+                ));
+            }
+            if situacao.texto.trim().is_empty() {
+                erros.push(erro("situacao_do_teste.texto", "diga o que foi testado"));
+            } else if !so_uma_linha_ate(&situacao.texto, 300) {
+                erros.push(erro(
+                    "situacao_do_teste.texto",
+                    "use até 300 caracteres, numa linha só",
+                ));
+            }
+            if !e_data_aaaa_mm_dd(&situacao.data) {
+                erros.push(erro(
+                    "situacao_do_teste.data",
+                    "use a data no formato AAAA-MM-DD",
+                ));
+            }
+        }
+    }
+
     fn validar_plano(&self, erros: &mut Vec<ErroPerfil>) {
         let serra = self.plano.espessura_serra;
         if serra.e_negativa() || serra.mm() > SERRA_MAXIMA_MM {
@@ -1556,10 +1751,14 @@ impl Perfil {
         }
     }
 
-    /// A versão do formato que o conteúdo pede: 2 se o perfil usa algum campo ou valor do formato 2
-    /// (ver [`VERSAO_FORMATO_PERFIL`]), senão 1. O perfil que não usa nada novo segue abrindo no
-    /// programa antigo e mantém o SHA-256 de antes.
+    /// A versão do formato que o conteúdo pede: 3 se o perfil traz a marca de teste ou o que conferir
+    /// no destino (os perfis de Cortecloud e Cut Pro, de fábrica, caem aqui); 2 se usa algum campo ou
+    /// valor do formato 2; senão 1 (ver [`VERSAO_FORMATO_PERFIL`]). O perfil que não usa nada novo segue
+    /// abrindo no programa antigo e mantém o SHA-256 de antes.
     pub fn versao_necessaria(&self) -> u32 {
+        if !self.conferir_no_destino.is_empty() || self.situacao_do_teste.is_some() {
+            return 3;
+        }
         let lista = &self.lista;
         let usa_formato_2 = !lista.cabecalho
             || !lista.primeiro_lado.e_padrao()
@@ -1569,6 +1768,15 @@ impl Perfil {
                 .iter()
                 .any(|c| c.texto.is_some() || c.campo.e_do_formato_2());
         if usa_formato_2 { 2 } else { 1 }
+    }
+
+    /// Se os dois perfis escrevem a mesma lista: as colunas, as medidas e o sistema dos códigos. Só o que
+    /// muda isso tira a marca de teste ([`Perfil::situacao_do_teste`]); o nome, a máquina e as saídas não.
+    pub fn escreve_a_mesma_lista(&self, outro: &Perfil) -> bool {
+        self.lista == outro.lista
+            && self.medidas == outro.medidas
+            && self.identificacao.sistema_codigo_externo
+                == outro.identificacao.sistema_codigo_externo
     }
 
     /// O perfil em JSON, na forma que o `resumo.txt` usa para o SHA-256 do perfil: JSON
@@ -2032,8 +2240,15 @@ fn saidas(lista: bool, etiquetas: bool, dxf: bool, plano: bool, orcamento: bool)
 ///    perfil real do fornecedor dela.
 /// 4. "CNC de exemplo (só para ver)": o 3 com uma máquina inventada. Mostra como fica, e não grava
 ///    G-code (`PF005`).
+/// 5. "Cortecloud": a lista colada, sem linha de títulos, com a medida final e milímetro inteiro.
+/// 6. "Promob Cut Pro com código": a lista do Cut Pro, uma linha por peça, com os códigos
+///    do sistema "Promob Cut Pro".
+///
+/// O 5 e o 6 vêm **depois** do 4: o exemplo de CNC é clone do último da lista naquele ponto
+/// (`perfis.last()`), e um perfil novo antes dele faria o exemplo sair como clone da central.
 pub fn perfis_de_fabrica() -> Vec<Perfil> {
-    // Versão 1: nenhum deles usa campo do formato 2 (ver `Perfil::versao_necessaria`).
+    // Versão 1: os três primeiros não usam campo do formato 2 (ver `Perfil::versao_necessaria`); o
+    // 4 é cópia do terceiro. Os 5 e 6 são formato 3: têm o que conferir no destino.
     let mut perfis = vec![
         Perfil {
             versao_formato: 1,
@@ -2050,6 +2265,8 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             plano: ConfigPlano::default(),
             maquina: None,
             ficha_da_maquina: None,
+            conferir_no_destino: Vec::new(),
+            situacao_do_teste: None,
         },
         Perfil {
             versao_formato: 1,
@@ -2066,6 +2283,8 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             plano: ConfigPlano::default(),
             maquina: None,
             ficha_da_maquina: None,
+            conferir_no_destino: Vec::new(),
+            situacao_do_teste: None,
         },
         Perfil {
             versao_formato: 1,
@@ -2082,6 +2301,8 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             plano: ConfigPlano::default(),
             maquina: None,
             ficha_da_maquina: None,
+            conferir_no_destino: Vec::new(),
+            situacao_do_teste: None,
         },
     ];
     if let Some(mut exemplo) = perfis.last().cloned() {
@@ -2098,13 +2319,166 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
         exemplo.ajustar_para_cnc();
         perfis.push(exemplo);
     }
+    // Depois do exemplo de CNC, de propósito (ver o comentário da função).
+    // Fontes: só o endereço da ajuda; nada foi copiado delas. Cortecloud: colar sem cabeçalho; "S" ou
+    // "1" em "Girar" libera o giro; o modelo de planilha que a página oferece.
+    // https://ajuda.cortecloud.com.br/help/como-importar-lista-de-pecas-do-excel-para-o-cortecloud
+    perfis.push(perfil_de_central(
+        NOME_DA_CORTECLOUD,
+        None,
+        medidas_da_central(0, SeparadorDecimal::Virgula),
+        lista_da_cortecloud(),
+        &[
+            "A medida da peça é a final, com a fita? O perfil de fábrica manda a final. Se a central espera a de corte, a peça sai do tamanho errado.",
+            "As fitas C1 e C2 correm no comprimento, e L1 e L2 na largura? Confira com uma peça de fita em uma borda só de cada tipo.",
+            "O comprimento segue o sentido do veio da chapa?",
+            "A peça com \"Girar\" vazio fica mesmo sem girar na chapa com veio? S libera o giro.",
+            "Cada nome de chapa e de fita foi ligado ao cadastro certo de lá? A lista não leva a espessura: o nome da chapa precisa dizê-la.",
+            "O Complemento chegou inteiro? Ele leva o número de cada peça, o mesmo da etiqueta.",
+            "O perfil de fábrica escreve milímetro inteiro, sem casa decimal, e não leva furação nem ferragens: combine à parte o que a lista não levar.",
+        ],
+    ));
+    // Cut Pro: ";" de separador, decimal com ponto, layout "simplificado com código de material" (da
+    // configuração Completa). Sem a coluna `AlinhamentoVeioItem`, o veio segue a `LarguraItem`, que é o
+    // nosso comprimento: por isso `SentidoDoVeio`. Títulos só no arquivo de exemplo.
+    // https://suporte.promob.com/hc/pt-br/articles/31121864703761-Cut-Pro-Importar-arquivos
+    perfis.push(perfil_de_central(
+        NOME_DO_CUT_PRO,
+        Some("Promob Cut Pro"),
+        medidas_da_central(1, SeparadorDecimal::Ponto),
+        lista_do_cut_pro(),
+        &[
+            "A medida da peça é a final, com a fita? O perfil de fábrica manda a final. Se o Cut Pro espera a de corte, a peça sai do tamanho errado.",
+            "Ao importar, escolha o layout simplificado com código de material e milímetro como unidade. Veja se a linha de títulos não virou um item.",
+            "As fitas esquerda, superior, direita e inferior caíram nas bordas certas? Confira com uma peça de fita em uma borda só.",
+            "A largura do item segue o sentido do veio da chapa? Confira se as peças com veio não ficaram liberadas para girar (\"Rotacionar\").",
+            "Os códigos das chapas e das fitas são os do cadastro do Cut Pro? Na planilha do catálogo, escreva o sistema como \"Promob Cut Pro\"; se lá estiver diferente, duplique este perfil, escolha o sistema da lista e salve.",
+            "Os acentos das descrições saíram certos?",
+            "O perfil de fábrica escreve uma linha por peça, sem quantidade, e não leva furação nem ferragens: combine à parte o que a lista não levar.",
+        ],
+    ));
     perfis
+}
+
+/// Perfil de uma central que recebe a lista colada ou um arquivo importado (o Cut Pro). Nasce no formato 3, porque traz o que conferir no
+/// destino (ver `Perfil::versao_necessaria`). Sem máquina, sem ficha e sem marca de teste.
+fn perfil_de_central(
+    nome: &str,
+    sistema: Option<&str>,
+    medidas: ConfigMedidas,
+    lista: ConfigLista,
+    conferir: &[&str],
+) -> Perfil {
+    Perfil {
+        versao_formato: 3,
+        identificacao: Identificacao {
+            nome: nome.to_owned(),
+            tipo: TipoPerfil::Fornecedor,
+            saidas: saidas(true, true, false, false, true),
+            sistema_codigo_externo: sistema.map(str::to_owned),
+        },
+        medidas,
+        lista,
+        usinagem: usinagem_de_fabrica(),
+        etiquetas: ConfigEtiquetas::default(),
+        plano: ConfigPlano::default(),
+        maquina: None,
+        ficha_da_maquina: None,
+        conferir_no_destino: conferir.iter().map(|p| (*p).to_owned()).collect(),
+        situacao_do_teste: None,
+    }
+}
+
+/// Medidas das centrais de lista colada ou importada: a peça vai com a fita (medida final), que a central confere.
+fn medidas_da_central(casas_decimais: u8, separador_decimal: SeparadorDecimal) -> ConfigMedidas {
+    ConfigMedidas {
+        medida_enviada: MedidaEnviada::Final,
+        casas_decimais,
+        separador_decimal,
+        ..medidas_de_fabrica()
+    }
+}
+
+/// Uma coluna por par (campo, título), sem texto fixo.
+fn colunas_de(pares: &[(CampoColuna, &str)]) -> Vec<Coluna> {
+    pares
+        .iter()
+        .map(|(campo, titulo)| Coluna {
+            campo: *campo,
+            titulo: (*titulo).to_owned(),
+            texto: None,
+        })
+        .collect()
+}
+
+/// Lista da Cortecloud: 11 colunas, sem linha de títulos (a central cola a lista como está), tabulação e
+/// `Girar` vazio quando a peça não pode girar (a ajuda diz que S ou 1 libera o giro; vazio é o lado seguro).
+fn lista_da_cortecloud() -> ConfigLista {
+    ConfigLista {
+        colunas: colunas_de(&[
+            (CampoColuna::Quantidade, "Quantidade"),
+            (CampoColuna::Comprimento, "Comprimento"),
+            (CampoColuna::Largura, "Largura"),
+            (CampoColuna::Nome, "Função"),
+            (CampoColuna::BordaYmin, "Fita C1"),
+            (CampoColuna::BordaYmax, "Fita C2"),
+            (CampoColuna::BordaXmin, "Fita L1"),
+            (CampoColuna::BordaXmax, "Fita L2"),
+            (CampoColuna::Material, "Material"),
+            // "Complemento" é o número da peça da etiqueta: liga a peça devolvida à etiqueta.
+            (CampoColuna::Numero, "Complemento"),
+            (CampoColuna::PodeGirar, "Girar"),
+        ]),
+        separador: SeparadorColunas::Tabulacao,
+        codificacao: Codificacao::Utf8,
+        agrupar_iguais: true,
+        numero_do_grupo: NumeroDoGrupo::Todos,
+        fita_como: FitaComo::Nome,
+        incluir_ferragens: false,
+        textos: TextosDaLista {
+            nao_pode_girar: String::new(),
+            ..TextosDaLista::default()
+        },
+        cabecalho: false,
+        primeiro_lado: PrimeiroLado::SentidoDoVeio,
+    }
+}
+
+/// Lista do Cut Pro: 8 colunas com títulos, `;` de separador, uma linha por peça (sem quantidade) e o
+/// código da chapa e da fita no lugar do nome. A "largura" do Cut Pro é a horizontal: o nosso comprimento.
+fn lista_do_cut_pro() -> ConfigLista {
+    ConfigLista {
+        colunas: colunas_de(&[
+            (CampoColuna::Nome, "Descrição Item"),
+            (CampoColuna::Comprimento, "Largura Item"),
+            (CampoColuna::Largura, "Profundidade Item"),
+            (CampoColuna::Material, "Código Chapa"),
+            // L1 é a borda da esquerda; C2, a de cima; L2, a da direita; C1, a de baixo.
+            (CampoColuna::BordaXmin, "Fita Lateral Esquerda"),
+            (CampoColuna::BordaYmax, "Fita Superior"),
+            (CampoColuna::BordaXmax, "Fita Lateral Direita"),
+            (CampoColuna::BordaYmin, "Fita Inferior"),
+        ]),
+        separador: SeparadorColunas::PontoEVirgula,
+        codificacao: Codificacao::Utf8,
+        agrupar_iguais: false,
+        numero_do_grupo: NumeroDoGrupo::Todos,
+        fita_como: FitaComo::Codigo,
+        incluir_ferragens: false,
+        textos: TextosDaLista::default(),
+        cabecalho: true,
+        primeiro_lado: PrimeiroLado::SentidoDoVeio,
+    }
 }
 
 /// Nome do perfil de fábrica de onde parte o de uma máquina importada.
 pub(crate) const NOME_DO_FORNECEDOR_PADRAO: &str = "Fornecedor padrão (OpenCutList + DXF genérico)";
 /// Nome do perfil de fábrica com a máquina inventada.
 pub const NOME_DO_EXEMPLO_DE_CNC: &str = "CNC de exemplo (só para ver)";
+/// Nome do perfil de fábrica da Cortecloud. É dado do perfil: nenhuma decisão do programa olha para ele.
+pub const NOME_DA_CORTECLOUD: &str = "Cortecloud";
+/// Nome do perfil de fábrica do Cut Pro. É dado do perfil: nenhuma decisão do programa olha para ele.
+pub const NOME_DO_CUT_PRO: &str = "Promob Cut Pro com código";
 
 #[cfg(test)]
 mod testes {
@@ -2119,9 +2493,26 @@ mod testes {
     }
 
     #[test]
+    fn todo_dado_de_coluna_tem_nome_e_explicacao() {
+        let distintos: std::collections::HashSet<CampoColuna> =
+            CampoColuna::TODOS.into_iter().collect();
+        assert_eq!(distintos.len(), 28);
+        let rotulos: std::collections::HashSet<&str> =
+            CampoColuna::TODOS.iter().map(|c| c.rotulo()).collect();
+        assert_eq!(rotulos.len(), 28);
+        for c in CampoColuna::TODOS {
+            assert!(!c.rotulo().is_empty(), "{c:?} sem rótulo");
+            assert!(!c.explicacao().is_empty(), "{c:?} sem explicação");
+        }
+        for coluna in colunas_do_orcamento() {
+            assert!(distintos.contains(&coluna.campo), "{:?}", coluna.campo);
+        }
+    }
+
+    #[test]
     fn perfis_de_fabrica_sao_validos() {
         let perfis = perfis_de_fabrica();
-        assert_eq!(perfis.len(), 4);
+        assert_eq!(perfis.len(), 6);
         for p in &perfis {
             assert_eq!(p.validar(), vec![], "{}", p.identificacao.nome);
         }
@@ -2815,6 +3206,19 @@ mod testes {
                 p.identificacao.nome
             );
         }
+    }
+
+    #[test]
+    fn json_do_exemplo_de_cnc_nao_muda_um_byte() {
+        // Fixado antes do F2: o exemplo de CNC é o último da lista e não pode mudar de forma por causa
+        // dos perfis novos (ver `perfis_de_fabrica`).
+        let exemplo = &perfis_de_fabrica()[3];
+        assert_eq!(
+            crate::resumo::sha256_do_perfil(exemplo),
+            "aa3d1834191228d5f2f0f761446912277521b7c82b722da31b0a3024770f62ce",
+            "{}",
+            exemplo.identificacao.nome
+        );
     }
 
     #[test]

@@ -21,7 +21,7 @@ use vista3d::CameraVista;
 use vista3d::matematica::V3;
 
 use super::Sessao;
-use super::edicao_livre::Pecas;
+use super::edicao_livre::{Pecas, texto_do_erro_de_guia};
 
 /// Um mebibyte, para as mensagens de tamanho.
 const MIB: f64 = 1024.0 * 1024.0;
@@ -35,7 +35,7 @@ use crate::{Ferramenta, Modificadores};
 pub(crate) const PRAZO_DA_ACAO: Duration = Duration::from_secs(5);
 
 /// Quanto dois pontos do mesmo trecho podem ficar e ainda serem o mesmo ponto (metros do objeto).
-const MESMO_PONTO_M: f64 = 1e-9;
+pub(crate) const MESMO_PONTO_M: f64 = 1e-9;
 
 /// O ponto de um trecho em andamento: em metros do objeto (exato), em mm no mundo (para a tela e a captura) e de onde
 /// veio (para o grupo do desenho).
@@ -79,6 +79,8 @@ pub(crate) const PASSO_DA_BORRACHA_PX: f64 = 3.0;
 pub(crate) struct EstadoDaBorracha {
     /// As arestas marcadas (com o círculo inteiro, quando a aresta é de um círculo).
     pub(crate) marcadas: BTreeSet<AlvoRef>,
+    /// As linhas-guia e os pontos-guia marcados, pelo id no modelo. Saem com as arestas, no mesmo passo.
+    pub(crate) guias: BTreeSet<u32>,
     /// O botão está apertado com a borracha.
     pub(crate) arrastando: bool,
 }
@@ -498,6 +500,9 @@ impl Sessao {
                     | Ferramenta::Circulo
                     | Ferramenta::Puxar
                     | Ferramenta::Offset
+                    | Ferramenta::Mover
+                    | Ferramenta::Girar
+                    | Ferramenta::Escala
             )
         {
             return;
@@ -505,6 +510,7 @@ impl Sessao {
         self.mover_na_edicao_livre(pos);
         if let Some(e) = self.edicao_livre.as_mut() {
             e.desenho.aperto = e.captura.map(|c| (pos, c));
+            e.arrasto_do_mover = e.transformar.pegada.is_some();
         }
     }
 
@@ -519,6 +525,16 @@ impl Sessao {
         mods: Modificadores,
         limiar_px: f64,
     ) {
+        // O arrasto do Mover, do Girar ou da Escala que já tinha marcado o primeiro ponto e o perdeu com o botão apertado
+        // (Esc, Ctrl+Z) foi cancelado: o soltar não começa outro.
+        let marcou = self
+            .edicao_livre
+            .as_mut()
+            .is_some_and(|e| std::mem::take(&mut e.arrasto_do_mover));
+        if marcou && self.ferramenta.e_de_transformacao() && !self.mover_tem_pegada() {
+            self.fita_mover(solto.0, solto.1);
+            return;
+        }
         let limiar = limiar_px * self.escala();
         if e_arrasto(aperto, solto, limiar) && self.desenho_esperando_inicio() {
             self.clicar_no_aperto_do_desenho();
@@ -545,6 +561,9 @@ impl Sessao {
             }
             Ferramenta::Puxar => self.clicar_puxar_com(pos, Some(captura)),
             Ferramenta::Offset => self.clicar_offset_com(pos, Some(captura)),
+            Ferramenta::Mover => self.clicar_mover_com(pos, Some(captura)),
+            Ferramenta::Girar => self.clicar_girar_com(pos, Some(captura)),
+            Ferramenta::Escala => self.clicar_escala_com(pos, Some(captura)),
             _ => {}
         }
     }
@@ -557,6 +576,9 @@ impl Sessao {
             Ferramenta::Retangulo | Ferramenta::Circulo => self.enter_retangulo_ou_circulo(),
             Ferramenta::Puxar => self.enter_puxar(),
             Ferramenta::Offset => self.enter_offset(),
+            Ferramenta::Mover => self.enter_mover(),
+            Ferramenta::Girar => self.enter_girar(),
+            Ferramenta::Escala => self.enter_escala(),
             Ferramenta::Selecionar
             | Ferramenta::FitaMetrica
             | Ferramenta::Orbitar
@@ -949,7 +971,7 @@ pub(crate) fn medidas_da_forma(forma: &Forma) -> String {
 }
 
 /// Direção do mundo para o sistema do objeto (sem a translação), unitária.
-fn direcao_no_objeto(t: &Transformacao, d: vista3d::matematica::V3) -> DVec3 {
+pub(crate) fn direcao_no_objeto(t: &Transformacao, d: vista3d::matematica::V3) -> DVec3 {
     let v = t.inversa().aplicar_vetor(d);
     DVec3::new(v[0], v[1], v[2]).normalize_or_zero()
 }
@@ -958,7 +980,11 @@ fn direcao_no_objeto(t: &Transformacao, d: vista3d::matematica::V3) -> DVec3 {
 /// perspectiva é `olho - ponto`. Na paralela o olho é só a origem do raio: com zoom, o alvo anda até o canto e o olho
 /// sai da reta de visão do ponto, então `olho - ponto` erra. Lá vale o contrário da direção de visão, igual para todo
 /// ponto.
-fn direcao_para_o_observador(camera: &CameraVista, t: &Transformacao, ponto: DVec3) -> DVec3 {
+pub(crate) fn direcao_para_o_observador(
+    camera: &CameraVista,
+    t: &Transformacao,
+    ponto: DVec3,
+) -> DVec3 {
     match camera.projecao {
         modelo::Projecao::Perspectiva { .. } => {
             (inferencia::ponto_objeto_de_mundo(t, camera.olho) - ponto).normalize_or_zero()
@@ -971,7 +997,7 @@ fn direcao_para_o_observador(camera: &CameraVista, t: &Transformacao, ponto: DVe
 }
 
 /// Índice do eixo travado (X, Y, Z do objeto), se há trava.
-fn indice_da_trava(trava: Option<EixoMundo>) -> Option<usize> {
+pub(crate) fn indice_da_trava(trava: Option<EixoMundo>) -> Option<usize> {
     trava.map(|e| match e {
         EixoMundo::X => 0,
         EixoMundo::Y => 1,
@@ -992,11 +1018,25 @@ fn plano_atual(plano: PlanoDoClique, trava: Option<EixoMundo>) -> (DVec3, DVec3,
     }
 }
 
+/// Se a captura aponta para geometria ou guia (o ponto dela vale); as outras (face, piso, eixo) valem pelo raio.
+pub(crate) fn captura_exata(tipo: TipoCaptura) -> bool {
+    matches!(
+        tipo,
+        TipoCaptura::Ponta
+            | TipoCaptura::Origem
+            | TipoCaptura::Meio
+            | TipoCaptura::Aresta
+            | TipoCaptura::Alinhado
+            | TipoCaptura::PontoGuia
+            | TipoCaptura::Guia
+    )
+}
+
 /// O segundo ponto de um retângulo ou círculo, no plano (B4): ponta, meio, aresta, origem e alinhado são projetados no
 /// plano; o resto (face, piso, o que sobrar) é o raio do cursor cortando o plano. `captura` é a do cursor em `pos`, sem
 /// trava nem ponto inicial (quem chama a faz). `None` se o raio não corta o plano (paralelo, atrás da câmera ou a mais
 /// de 100 m).
-fn segundo_ponto_no_plano(
+pub(crate) fn segundo_ponto_no_plano(
     pecas: &Pecas,
     pos: (f64, f64),
     captura: Option<&Captura>,
@@ -1005,16 +1045,7 @@ fn segundo_ponto_no_plano(
     t: &Transformacao,
 ) -> Option<DVec3> {
     if let Some(c) = captura
-        && matches!(
-            c.tipo,
-            TipoCaptura::Ponta
-                | TipoCaptura::Origem
-                | TipoCaptura::Meio
-                | TipoCaptura::Aresta
-                | TipoCaptura::Alinhado
-                | TipoCaptura::PontoGuia
-                | TipoCaptura::Guia
-        )
+        && captura_exata(c.tipo)
     {
         return Some(plano_de_desenho::projetar_no_plano(
             c.ponto_objeto,
@@ -1091,7 +1122,7 @@ fn normal_da_face_do_segundo_ponto(
 /// inteira: a prévia, o clique, o arrasto e o Enter (com o cursor) passam por aqui, para o que se vê ser o que se grava.
 /// Devolve a origem, a normal, a normal da face (se o plano veio de uma) e o segundo ponto (`None` sem ponto no plano).
 /// Com trava de eixo, a trava manda e não se procura face.
-fn plano_e_segundo_ponto(
+pub(crate) fn plano_e_segundo_ponto(
     pecas: &Pecas,
     pos: (f64, f64),
     inicio: PontoDoDesenho,
@@ -1208,6 +1239,27 @@ fn vista_e_subida(pecas: &Pecas, t: &Transformacao, origem: DVec3) -> (DVec3, DV
     (vista, subida)
 }
 
+/// O plano do primeiro clique (B4): a face sob o cursor, se o ponto capturado está nela; senão, o da vista. É o de baixo,
+/// sem a trava: a trava, se houver, vale por cima em `plano_atual`, e soltá-la volta a este plano.
+pub(crate) fn plano_do_clique(pecas: &Pecas, pos: (f64, f64), captura: &Captura) -> PlanoDoClique {
+    let t = pecas.transformacao;
+    let origem = plano_de_desenho::ponto_do_desenho(None, captura);
+    let vista = direcao_para_o_observador(&pecas.camera, &t, origem);
+    // A face sob o cursor vale se o ponto capturado está nela (1e-6 m, ou 1e-3 mm).
+    let face =
+        inferencia::face_sob_o_cursor(&pecas.contexto(), pos).and_then(|(acerto, n_mundo)| {
+            let folga = (captura.ponto[0] - acerto.ponto[0]) * n_mundo[0]
+                + (captura.ponto[1] - acerto.ponto[1]) * n_mundo[1]
+                + (captura.ponto[2] - acerto.ponto[2]) * n_mundo[2];
+            (folga.abs() <= 1e-3).then(|| direcao_no_objeto(&t, n_mundo))
+        });
+    PlanoDoClique {
+        origem,
+        normal: plano_de_desenho::normal_do_plano(None, face, vista),
+        da_face: face.is_some(),
+    }
+}
+
 impl Sessao {
     /// Um clique com Retângulo ou Círculo. O primeiro fixa o plano (B4) e o início; o segundo grava a forma. Sem o
     /// segundo ponto no plano (sem interseção, atrás da câmera ou longe demais), o clique não faz nada.
@@ -1231,28 +1283,10 @@ impl Sessao {
         let t = pecas.transformacao;
         match inicio {
             None => {
-                let origem = plano_de_desenho::ponto_do_desenho(None, &captura);
-                let vista = direcao_para_o_observador(&pecas.camera, &t, origem);
-                // A face sob o cursor vale se o ponto capturado está nela (1e-6 m, ou 1e-3 mm).
-                let face = inferencia::face_sob_o_cursor(&pecas.contexto(), pos).and_then(
-                    |(acerto, n_mundo)| {
-                        let folga = (captura.ponto[0] - acerto.ponto[0]) * n_mundo[0]
-                            + (captura.ponto[1] - acerto.ponto[1]) * n_mundo[1]
-                            + (captura.ponto[2] - acerto.ponto[2]) * n_mundo[2];
-                        (folga.abs() <= 1e-3).then(|| direcao_no_objeto(&t, n_mundo))
-                    },
-                );
-                // O plano guardado é o de baixo (sem a trava): a trava, se houver, vale por cima em `plano_atual`, e
-                // soltá-la volta a este plano (B4).
-                let normal = plano_de_desenho::normal_do_plano(None, face, vista);
-                let da_face = face.is_some();
-                self.comecar_trecho_de_desenho(origem, captura.ponto, captura.alvo);
+                let plano = plano_do_clique(&pecas, pos, &captura);
+                self.comecar_trecho_de_desenho(plano.origem, captura.ponto, captura.alvo);
                 if let Some(e) = self.edicao_livre.as_mut() {
-                    e.desenho.plano = Some(PlanoDoClique {
-                        origem,
-                        normal,
-                        da_face,
-                    });
+                    e.desenho.plano = Some(plano);
                 }
                 self.mensagem.clear();
             }
@@ -1417,6 +1451,10 @@ impl Sessao {
         }
         if self.ferramenta == Ferramenta::Offset {
             self.atualizar_previa_do_offset();
+            return;
+        }
+        if self.ferramenta.e_de_transformacao() {
+            self.atualizar_previa_da_transformacao();
             return;
         }
         let Some(e) = self.edicao_livre.as_ref() else {
@@ -1597,29 +1635,49 @@ pub(crate) fn arestas_do_mesmo_circulo(
 }
 
 impl Sessao {
-    /// Apaga do modelo livre os alvos dados num passo ("Apagar do modelo livre"). Sem nada que mude, avisa. A escolha
-    /// que sobra fica (`sincronizar_edicao_livre` tira o que não existe mais).
-    pub(crate) fn apagar_alvos_livres(&mut self, alvos: &[AlvoRef]) {
+    /// Apaga do modelo livre os alvos e as guias dados, num passo ("Apagar do modelo livre"). Sem nada que mude, avisa.
+    /// A escolha que sobra fica (`sincronizar_edicao_livre` tira o que não existe mais). Os alvos vazios não chamam
+    /// `desenho::apagar` (ele recusa lista vazia); as guias vazias não chamam `apagar_guias`.
+    pub(crate) fn apagar_alvos_livres(&mut self, alvos: &[AlvoRef], guias: &[u32]) {
         let Some(objeto) = self.editando_livre() else {
             return;
         };
         let resultado = self.gravar_acao_livre(objeto, "Apagar do modelo livre", |m| {
-            desenho::apagar(m, alvos, Some(PRAZO_DA_ACAO)).map(|a| {
-                let mudou = a.mudou;
-                (a, mudou)
-            })
+            let mut mudou = false;
+            let geometria = if alvos.is_empty() {
+                None
+            } else {
+                let a =
+                    desenho::apagar(m, alvos, Some(PRAZO_DA_ACAO)).map_err(|e| e.to_string())?;
+                mudou |= a.mudou;
+                Some(a)
+            };
+            let tiradas = if guias.is_empty() {
+                0
+            } else {
+                let n =
+                    modelo_livre::guias::apagar_guias(m, guias).map_err(texto_do_erro_de_guia)?;
+                mudou |= n > 0;
+                n
+            };
+            Ok::<_, String>(((geometria, tiradas), mudou))
         });
         match resultado {
             Err(erro) => self.mensagem = erro.to_string(),
             Ok(None) => self.mensagem = "Nada para apagar aqui.".to_owned(),
-            Ok(Some(a)) => {
-                let n = a.faces.len() + a.arestas.len() + a.instancias.len();
-                self.mensagem =
-                    if a.arestas.is_empty() && a.faces.is_empty() && a.instancias.is_empty() {
-                        "Apagado.".to_owned()
-                    } else {
-                        format!("Apagado: {n} item(ns) do modelo.")
-                    };
+            Ok(Some((geometria, tiradas))) => {
+                let n = geometria
+                    .map_or(0, |a| a.faces.len() + a.arestas.len() + a.instancias.len())
+                    + tiradas;
+                // Saiu alguma guia: as medidas da sessão saem junto (senão o traço ficaria onde a guia sumiu).
+                if tiradas > 0 {
+                    self.limpar_guias();
+                }
+                self.mensagem = if n == 0 {
+                    "Apagado.".to_owned()
+                } else {
+                    format!("Apagado: {n} item(ns) do modelo.")
+                };
             }
         }
     }
@@ -1636,7 +1694,7 @@ impl Sessao {
                     .to_owned();
             return;
         }
-        self.apagar_alvos_livres(&escolhidos);
+        self.apagar_alvos_livres(&escolhidos, &[]);
     }
 
     /// Com uma ferramenta de desenho, ainda não há o início do trecho: o próximo clique é o primeiro ponto (B6).
@@ -1647,6 +1705,9 @@ impl Sessao {
             .is_some_and(|e| match ferramenta {
                 Ferramenta::Puxar => e.puxar.pegada.is_none(),
                 Ferramenta::Offset => e.offset.pegada.is_none(),
+                Ferramenta::Mover | Ferramenta::Girar | Ferramenta::Escala => {
+                    e.transformar.pegada.is_none()
+                }
                 _ => e.desenho.inicio.is_none(),
             })
     }
@@ -1679,19 +1740,22 @@ impl Sessao {
         }
     }
 
-    /// O botão soltou: as marcas viram um passo (uma ação, um Ctrl+Z). Sem marcas, nada muda.
+    /// O botão soltou: as marcas (arestas e guias) viram um passo (uma ação, um Ctrl+Z). Sem marcas, nada muda.
     pub fn borracha_soltar(&mut self) {
-        let marcadas: Vec<AlvoRef> = match self.edicao_livre.as_mut() {
+        let (marcadas, guias): (Vec<AlvoRef>, Vec<u32>) = match self.edicao_livre.as_mut() {
             Some(e) => {
                 e.borracha.arrastando = false;
-                std::mem::take(&mut e.borracha.marcadas)
-                    .into_iter()
-                    .collect()
+                (
+                    std::mem::take(&mut e.borracha.marcadas)
+                        .into_iter()
+                        .collect(),
+                    std::mem::take(&mut e.borracha.guias).into_iter().collect(),
+                )
             }
             None => return,
         };
-        if !marcadas.is_empty() {
-            self.apagar_alvos_livres(&marcadas);
+        if !marcadas.is_empty() || !guias.is_empty() {
+            self.apagar_alvos_livres(&marcadas, &guias);
         }
     }
 
@@ -1700,11 +1764,13 @@ impl Sessao {
     pub fn cancelar_borracha(&mut self) {
         if let Some(e) = self.edicao_livre.as_mut() {
             e.borracha.marcadas.clear();
+            e.borracha.guias.clear();
             e.borracha.arrastando = false;
         }
     }
 
-    /// Marca a aresta sob `pos` e o círculo dela (se a aresta é de um círculo).
+    /// Marca a aresta sob `pos` e o círculo dela (se a aresta é de um círculo). Sem aresta ali, marca a linha-guia ou o
+    /// ponto-guia sob o cursor (ver `guia_sob_o_cursor`).
     fn borracha_marcar_em(&mut self, pos: (f64, f64)) {
         let Some(pecas) = self.pecas_da_edicao() else {
             return;
@@ -1715,13 +1781,59 @@ impl Sessao {
         if !e.borracha.arrastando {
             return;
         }
-        let Some(aresta) = crate::escolha::aresta_sob_o_cursor(&pecas.contexto(), pos) else {
-            return;
-        };
-        for a in arestas_do_mesmo_circulo(&pecas.alvos, aresta) {
-            e.borracha.marcadas.insert(a);
+        match crate::escolha::aresta_sob_o_cursor(&pecas.contexto(), pos) {
+            Some(aresta) => {
+                for a in arestas_do_mesmo_circulo(&pecas.alvos, aresta) {
+                    e.borracha.marcadas.insert(a);
+                }
+            }
+            None => {
+                if let Some(id) = guia_sob_o_cursor(&pecas, pos) {
+                    e.borracha.guias.insert(id);
+                }
+            }
         }
     }
+}
+
+/// A linha-guia ou o ponto-guia que a borracha pega sob o cursor. A conta é a da captura (`candidatos_das_guias`): a
+/// linha pelo raio do cursor, o ponto pela projeção, dentro de `TOLERANCIA_CAPTURA_PX` (vezes a escala). Sem oclusão e
+/// sem corte: a borracha pega a guia que está atrás da peça. Entre várias: o ponto-guia antes da linha; depois a mais
+/// perto (em centésimos de pixel); depois a de menor id. `None` se nenhuma está ao alcance.
+fn guia_sob_o_cursor(pecas: &Pecas, cursor: (f64, f64)) -> Option<u32> {
+    let ctx = pecas.contexto();
+    let tol = inferencia::TOLERANCIA_CAPTURA_PX * pecas.escala;
+    let t = &pecas.transformacao;
+    inferencia::com_contexto(&ctx, cursor, |_snap, proj, raio| {
+        let mut melhor: Option<(u8, i64, u32)> = None;
+        for g in &pecas.alvos.guias {
+            let p = inferencia::mundo_de_metros(t, g.ponto);
+            let (ordem, ponto_da_guia) = match g.direcao {
+                None => (0u8, Some(p)),
+                Some(dir) => {
+                    let dir_mundo =
+                        vista3d::matematica::normalizar(t.aplicar_vetor(dir.to_array()));
+                    (1u8, crate::fita::raio_reta(raio, p, dir_mundo))
+                }
+            };
+            let Some(q) = ponto_da_guia else {
+                continue;
+            };
+            let Some(px) = proj.px(q) else {
+                continue;
+            };
+            let d = crate::fita::dist2(px, cursor);
+            if d > tol {
+                continue;
+            }
+            let chave = (ordem, (d * 100.0).round() as i64, g.id);
+            if melhor.is_none_or(|m| chave < m) {
+                melhor = Some(chave);
+            }
+        }
+        melhor.map(|(_, _, id)| id)
+    })
+    .flatten()
 }
 
 #[cfg(test)]
@@ -2090,7 +2202,7 @@ mod testes_do_modelo_vazio_e_das_linhas {
             .keys()
             .next()
             .expect("uma face");
-        s.apagar_alvos_livres(&[AlvoRef::Face(face)]);
+        s.apagar_alvos_livres(&[AlvoRef::Face(face)], &[]);
         conferir(&mut s, "apagar uma face");
         s.desfazer();
         conferir(&mut s, "desfazer");

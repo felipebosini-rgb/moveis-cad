@@ -127,10 +127,28 @@ pub fn info(ferramenta: Ferramenta, esquema: EsquemaMouse) -> InfoFerramenta {
             dica: "Clique na face e clique de novo, ou digite a distância e tecle Enter. Positivo vai para o lado do cursor; negativo, para o contrário.",
             medida: "Distância",
         },
+        Ferramenta::Mover => InfoFerramenta {
+            id: "mover",
+            nome: "Mover",
+            dica: "Clique na partida e clique no destino, ou digite a distância e tecle Enter. Sem nada escolhido, move o que está sob o cursor. Ctrl, apertado e solto sozinho, copia em vez de mover.",
+            medida: "Distância",
+        },
+        Ferramenta::Girar => InfoFerramenta {
+            id: "girar",
+            nome: "Girar",
+            dica: "Clique no centro, clique na direção de onde o giro começa e clique na direção final, ou digite o ângulo em graus e tecle Enter. Positivo é anti-horário. As setas escolhem o eixo. Ctrl, apertado e solto sozinho, copia em vez de girar.",
+            medida: "Ângulo",
+        },
+        Ferramenta::Escala => InfoFerramenta {
+            id: "escala",
+            nome: "Escala",
+            dica: "Clique no ponto fixo, clique num ponto de referência e clique no tamanho, ou digite o fator (2) ou a medida (900mm) e tecle Enter. As setas escalam num eixo só. Ctrl, apertado e solto sozinho, copia em vez de escalar.",
+            medida: "Fator ou medida",
+        },
         Ferramenta::Borracha => InfoFerramenta {
             id: "borracha",
             nome: "Borracha",
-            dica: "Clique numa aresta para apagá-la, ou aperte e arraste por cima das arestas. Delete apaga o escolhido.",
+            dica: "Clique numa aresta ou numa linha-guia para apagá-la, ou aperte e arraste por cima. Delete apaga o escolhido.",
             medida: "Medidas",
         },
     }
@@ -150,6 +168,9 @@ pub fn ferramenta_do_id(id: &str) -> Option<Ferramenta> {
         "borracha" => Ferramenta::Borracha,
         "empurrar" => Ferramenta::Puxar,
         "deslocar" => Ferramenta::Offset,
+        "mover" => Ferramenta::Mover,
+        "girar" => Ferramenta::Girar,
+        "escala" => Ferramenta::Escala,
         _ => return None,
     })
 }
@@ -232,6 +253,12 @@ mod testes {
     }
 
     #[test]
+    fn apagar_guias_e_comando_e_nao_ferramenta() {
+        // "Apagar guias" é um botão de comando, fora da paleta de ferramentas: não tem id de ferramenta.
+        assert_eq!(ferramenta_do_id("apagar-guias"), None);
+    }
+
+    #[test]
     fn deslocar_tem_o_id_da_paleta_e_a_medida_de_distancia() {
         // O contorno paralelo (2C, parte D) é o botão "deslocar" da paleta, com a tecla F; a caixa diz "Distância".
         assert_eq!(ferramenta_do_id("deslocar"), Some(Ferramenta::Offset));
@@ -239,6 +266,57 @@ mod testes {
         assert_eq!(
             (info.id, info.nome, info.medida),
             ("deslocar", "Contorno paralelo", "Distância")
+        );
+    }
+
+    #[test]
+    fn mover_tem_o_id_da_paleta_e_a_medida_de_distancia() {
+        // O Mover (2D, parte C) é o botão "mover" da paleta, com a tecla M; a caixa diz "Distância".
+        assert_eq!(ferramenta_do_id("mover"), Some(Ferramenta::Mover));
+        let info = info(Ferramenta::Mover, EsquemaMouse::SketchUp);
+        assert_eq!(
+            (info.id, info.nome, info.medida),
+            ("mover", "Mover", "Distância")
+        );
+        assert!(info.dica.contains("Enter"), "{}", info.dica);
+        assert!(
+            info.dica
+                .ends_with("Ctrl, apertado e solto sozinho, copia em vez de mover."),
+            "{}",
+            info.dica
+        );
+    }
+
+    #[test]
+    fn girar_e_escala_tem_o_id_da_paleta_e_a_medida_de_angulo_e_fator() {
+        // O Girar (Q) e a Escala (S), 2D parte E: o botão "girar" e o "escala" da paleta; a caixa diz "Ângulo" e
+        // "Fator ou medida". A dica acaba com a frase do Ctrl, como a do Mover.
+        assert_eq!(ferramenta_do_id("girar"), Some(Ferramenta::Girar));
+        assert_eq!(ferramenta_do_id("escala"), Some(Ferramenta::Escala));
+        let girar = info(Ferramenta::Girar, EsquemaMouse::SketchUp);
+        assert_eq!(
+            (girar.id, girar.nome, girar.medida),
+            ("girar", "Girar", "Ângulo")
+        );
+        assert!(
+            girar
+                .dica
+                .ends_with("Ctrl, apertado e solto sozinho, copia em vez de girar."),
+            "{}",
+            girar.dica
+        );
+        let escala = info(Ferramenta::Escala, EsquemaMouse::SketchUp);
+        assert_eq!(
+            (escala.id, escala.nome, escala.medida),
+            ("escala", "Escala", "Fator ou medida")
+        );
+        assert!(escala.dica.contains("Enter"), "{}", escala.dica);
+        assert!(
+            escala
+                .dica
+                .ends_with("Ctrl, apertado e solto sozinho, copia em vez de escalar."),
+            "{}",
+            escala.dica
         );
     }
 

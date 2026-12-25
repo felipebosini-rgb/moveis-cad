@@ -83,6 +83,156 @@ impl DadosDoPonto {
     }
 }
 
+/// A frase da recusa se o recálculo de uma edição de receita deixou um ajuste manual da peça
+/// (o painel da peça grava a medida "somar -280" e o recuo) sem caber na medida nova do móvel.
+/// Dois casos, os dois só quando já não eram assim antes da edição:
+///
+/// - o motor **passou a ignorar** a medida de uma chapa que também tem deslocamento (a
+///   medida ficaria negativa; o deslocamento vale e a peça iria parar fora da caixa);
+/// - uma chapa com medida e deslocamento em Y ficou com a medida em Y abaixo de
+///   [`MEDIDA_MINIMA`] (o painel recusaria esse valor se digitado).
+///
+/// `atual` é o móvel antes da edição (os ajustes são os mesmos depois), `pendencias` as do
+/// recálculo e `antes` o que o motor gerava antes da troca (ver [`simular_no`]). `antes` tem de
+/// ser calculado **antes** de trocar a receita ou a ferragem: depois, sairia com a regra nova, igual
+/// ao "depois", e a recusa nunca aconteceria. `projeto` já está recalculado. `None` se não há o que
+/// recusar.
+pub(super) fn ajuste_manual_que_nao_cabe_mais(
+    projeto: &Projeto,
+    movel: Id<Movel>,
+    atual: &Movel,
+    pendencias: &[Pendencia],
+    antes: Option<&Geracao>,
+) -> Option<String> {
+    let trechos = atual.receita.as_ref().map_or(1, |r| r.trechos.len());
+    let chave = medida_ignorada_com_deslocamento(atual, pendencias, antes)
+        .or_else(|| medida_em_y_abaixo_do_minimo(projeto, movel, atual, antes))?;
+    Some(format!(
+        "{} tem ajuste manual de profundidade/recuo que não cabe na medida nova do móvel; \
+         mude ou desfaça o ajuste no painel da peça antes",
+        nome_da_peca(&chave, trechos)
+    ))
+}
+
+/// A chave da chapa cuja medida o motor passou a ignorar, tendo ela também um deslocamento.
+pub(super) fn medida_ignorada_com_deslocamento(
+    atual: &Movel,
+    pendencias: &[Pendencia],
+    antes: Option<&Geracao>,
+) -> Option<Chave> {
+    // As posições (em `Movel::ajustes`) de medidas que o motor ignorou, "ajuste N ignorado".
+    let ignoradas = |pendencias: &[Pendencia]| -> Vec<usize> {
+        pendencias
+            .iter()
+            .filter(|p| p.codigo == CodigoPendencia::AjusteIgnorado)
+            .filter_map(|p| {
+                let i: usize = p
+                    .mensagem
+                    .strip_prefix("ajuste ")?
+                    .split_whitespace()
+                    .next()?
+                    .parse()
+                    .ok()?;
+                matches!(atual.ajustes.get(i)?.mudanca, Mudanca::Medida { .. }).then_some(i)
+            })
+            .collect()
+    };
+    let agora = ignoradas(pendencias);
+    if agora.is_empty() {
+        return None;
+    }
+    let antes = antes.map(|g| ignoradas(&g.pendencias)).unwrap_or_default();
+    agora
+        .into_iter()
+        .filter(|i| !antes.contains(i))
+        .find_map(|i| {
+            let alvo = &atual.ajustes[i].alvo;
+            let Alvo::Chapa(chave) = alvo else {
+                return None;
+            };
+            atual
+                .ajustes
+                .iter()
+                .any(|a| &a.alvo == alvo && matches!(a.mudanca, Mudanca::Deslocar { .. }))
+                .then(|| chave.clone())
+        })
+}
+
+/// A chave da chapa com ajuste de medida e de deslocamento em Y que, depois do recálculo, tem
+/// menos de [`MEDIDA_MINIMA`] em Y e antes da edição não tinha. `projeto` é o já recalculado.
+pub(super) fn medida_em_y_abaixo_do_minimo(
+    projeto: &Projeto,
+    movel: Id<Movel>,
+    atual: &Movel,
+    antes: Option<&Geracao>,
+) -> Option<Chave> {
+    let antes = antes?;
+    // A profundidade em Y é a do sistema reto do trecho (o trecho girado no móvel não é).
+    // `antes` foi simulado com o móvel de antes (a receita de `atual`); `agora`, com a receita
+    // nova do projeto. Cada uma mede no próprio sistema reto.
+    let receita_agora = projeto.obter(movel).and_then(|m| m.receita.as_ref());
+    let receita_antes = atual.receita.as_ref();
+    let em_y = |c: &Chapa, receita: Option<&Receita>| {
+        let do_trecho = receita.map_or_else(Transformacao::identidade, |r| {
+            r.transformacao_do_trecho(usize::from(c.chave().map_or(0, |k| k.trecho)))
+        });
+        caixa_envolvente(&chapa_no_sistema_do_trecho(c, &do_trecho))
+            .ok()
+            .map(|caixa| caixa.max[1] - caixa.min[1])
+    };
+    let mut vistas: Vec<&Chave> = Vec::new();
+    for aj in &atual.ajustes {
+        let Alvo::Chapa(chave) = &aj.alvo else {
+            continue;
+        };
+        if vistas.contains(&chave) {
+            continue;
+        }
+        vistas.push(chave);
+        let da_chapa = || atual.ajustes.iter().filter(|a| a.alvo == aj.alvo);
+        let gerenciada = da_chapa().any(|a| matches!(a.mudanca, Mudanca::Medida { .. }))
+            && da_chapa()
+                .any(|a| matches!(a.mudanca, Mudanca::Deslocar { dy, .. } if dy != Medida::ZERO));
+        if !gerenciada {
+            continue;
+        }
+        let Some(agora) = projeto
+            .chapas_do_movel(movel)
+            .find(|(_, c)| c.chave() == Some(chave))
+            .and_then(|(_, c)| em_y(c, receita_agora))
+        else {
+            continue;
+        };
+        let antes = antes
+            .chapas
+            .iter()
+            .find(|g| g.chapa.chave() == Some(chave))
+            .and_then(|g| em_y(&g.chapa, receita_antes));
+        if agora < MEDIDA_MINIMA && antes.is_some_and(|a| a >= MEDIDA_MINIMA) {
+            return Some(chave.clone());
+        }
+    }
+    None
+}
+
+/// O que o motor geraria para o móvel `m`, com `projeto` como catálogo, sem tocar no projeto (`None`
+/// se nem gerar dá). Chamado com o projeto de antes da troca, dá o "antes" de uma atualização.
+pub(super) fn simular_no(projeto: &Projeto, movel: Id<Movel>, m: &Movel) -> Option<Geracao> {
+    let receita = m.receita.as_ref()?;
+    gerar(
+        &Entrada {
+            movel,
+            receita,
+            ajustes: &m.ajustes,
+            catalogo: projeto,
+            chapas_existentes: &BTreeMap::new(),
+            ferragens_existentes: &BTreeMap::new(),
+        },
+        &mut IdsSequenciais::novo(1),
+    )
+    .ok()
+}
+
 /// Medida de milímetros (sem o erro de `Medida::de_mm`, que só recusa o que não se representa).
 fn mm(v: f64) -> Medida {
     Medida::de_mm(v).unwrap_or(Medida::ZERO)
@@ -1932,12 +2082,18 @@ impl Sessao {
                     // A caixa que encolhe depois de um ajuste manual da peça: o motor ignoraria
                     // a medida (ficaria negativa) e a peça sairia da caixa, ou a medida em Y
                     // ficaria abaixo do mínimo. Recusa, sem mudar nada.
-                    if !edicao.e_de_ajuste()
-                        && let Some(frase) =
-                            self.ajuste_manual_que_nao_cabe_mais(movel, &atual, &resumo.pendencias)
-                    {
-                        self.desfazer_registro(&registro);
-                        return Err(ErroEdicao::DaPeca(frase));
+                    if !edicao.e_de_ajuste() {
+                        let antes = self.simular(movel, &atual);
+                        if let Some(frase) = ajuste_manual_que_nao_cabe_mais(
+                            &self.projeto,
+                            movel,
+                            &atual,
+                            &resumo.pendencias,
+                            antes.as_ref(),
+                        ) {
+                            self.desfazer_registro(&registro);
+                            return Err(ErroEdicao::DaPeca(frase));
+                        }
                     }
                 }
                 Err(e) => {
@@ -1948,6 +2104,17 @@ impl Sessao {
             }
         }
         self.registrar_passo(registro);
+        self.depois_de_mudar_moveis();
+        Ok(ResultadoDaEdicao {
+            resumo,
+            avisos_do_acervo: Vec::new(),
+        })
+    }
+
+    /// O que muda depois de qualquer mudança nos móveis: a cena é refeita, a seleção sai dos itens
+    /// que deixaram de existir e a edição da elevação é lida de novo. Usado pela edição de um móvel e
+    /// pela atualização das ferragens pelo catálogo (`sessao::atualizar_ferragens`).
+    pub(super) fn depois_de_mudar_moveis(&mut self) {
         self.invalidar_cena();
         self.selecao.manter_so(|i| match i {
             Item::Movel(m) => self.projeto.moveis().contem(m),
@@ -1966,10 +2133,6 @@ impl Sessao {
         });
         // O que a inserção pela elevação guardava (vãos escolhidos, alvo) era do projeto de antes.
         self.sincronizar_edicao_do_movel();
-        Ok(ResultadoDaEdicao {
-            resumo,
-            avisos_do_acervo: Vec::new(),
-        })
     }
 
     /// Aplica uma edição de ajuste (ver [`EdicaoDoMovel::e_de_ajuste`]) à lista de ajustes do
@@ -2112,7 +2275,7 @@ impl Sessao {
                 "o vão {no} não tem espaço livre para uma chapa"
             )));
         };
-        conferir_posicao(ferramenta, &vao, primeira)
+        conferir_posicao(ferramenta, &vao, primeira).map_err(ErroEdicao::from)
     }
 
     /// A corrediça telescópica que o projeto já tem (a que o botão "Gaveteiro" do painel usa):
@@ -2136,154 +2299,9 @@ impl Sessao {
         LimitesDaCaixa::novo(caixa, fundo)
     }
 
-    /// A frase da recusa se o recálculo de uma edição de receita deixou um ajuste manual da peça
-    /// (o painel da peça grava a medida "somar -280" e o recuo) sem caber na medida nova do móvel.
-    /// Dois casos, os dois só quando já não eram assim antes da edição:
-    ///
-    /// - o motor **passou a ignorar** a medida de uma chapa que também tem deslocamento (a
-    ///   medida ficaria negativa; o deslocamento vale e a peça iria parar fora da caixa);
-    /// - uma chapa com medida e deslocamento em Y ficou com a medida em Y abaixo de
-    ///   [`MEDIDA_MINIMA`] (o painel recusaria esse valor se digitado).
-    ///
-    /// `atual` é o móvel antes da edição (os ajustes são os mesmos depois) e `pendencias` as do
-    /// recálculo; o projeto já está recalculado. `None` se não há o que recusar.
-    fn ajuste_manual_que_nao_cabe_mais(
-        &self,
-        movel: Id<Movel>,
-        atual: &Movel,
-        pendencias: &[Pendencia],
-    ) -> Option<String> {
-        let antes = self.simular(movel, atual);
-        let trechos = atual.receita.as_ref().map_or(1, |r| r.trechos.len());
-        let chave = self
-            .medida_ignorada_com_deslocamento(atual, pendencias, antes.as_ref())
-            .or_else(|| self.medida_em_y_abaixo_do_minimo(movel, atual, antes.as_ref()))?;
-        Some(format!(
-            "{} tem ajuste manual de profundidade/recuo que não cabe na medida nova do móvel; \
-             mude ou desfaça o ajuste no painel da peça antes",
-            nome_da_peca(&chave, trechos)
-        ))
-    }
-
-    /// A chave da chapa cuja medida o motor passou a ignorar, tendo ela também um deslocamento.
-    fn medida_ignorada_com_deslocamento(
-        &self,
-        atual: &Movel,
-        pendencias: &[Pendencia],
-        antes: Option<&Geracao>,
-    ) -> Option<Chave> {
-        // As posições (em `Movel::ajustes`) de medidas que o motor ignorou, "ajuste N ignorado".
-        let ignoradas = |pendencias: &[Pendencia]| -> Vec<usize> {
-            pendencias
-                .iter()
-                .filter(|p| p.codigo == CodigoPendencia::AjusteIgnorado)
-                .filter_map(|p| {
-                    let i: usize = p
-                        .mensagem
-                        .strip_prefix("ajuste ")?
-                        .split_whitespace()
-                        .next()?
-                        .parse()
-                        .ok()?;
-                    matches!(atual.ajustes.get(i)?.mudanca, Mudanca::Medida { .. }).then_some(i)
-                })
-                .collect()
-        };
-        let agora = ignoradas(pendencias);
-        if agora.is_empty() {
-            return None;
-        }
-        let antes = antes.map(|g| ignoradas(&g.pendencias)).unwrap_or_default();
-        agora
-            .into_iter()
-            .filter(|i| !antes.contains(i))
-            .find_map(|i| {
-                let alvo = &atual.ajustes[i].alvo;
-                let Alvo::Chapa(chave) = alvo else {
-                    return None;
-                };
-                atual
-                    .ajustes
-                    .iter()
-                    .any(|a| &a.alvo == alvo && matches!(a.mudanca, Mudanca::Deslocar { .. }))
-                    .then(|| chave.clone())
-            })
-    }
-
-    /// A chave da chapa com ajuste de medida e de deslocamento em Y que, depois do recálculo,
-    /// tem menos de [`MEDIDA_MINIMA`] em Y e antes da edição não tinha.
-    fn medida_em_y_abaixo_do_minimo(
-        &self,
-        movel: Id<Movel>,
-        atual: &Movel,
-        antes: Option<&Geracao>,
-    ) -> Option<Chave> {
-        let antes = antes?;
-        // A profundidade em Y é a do sistema reto do trecho (o trecho girado no móvel não é).
-        // `antes` foi simulado com o móvel de antes (a receita de `atual`); `agora`, com a receita
-        // nova do projeto. Cada uma mede no próprio sistema reto.
-        let receita_agora = self.projeto.obter(movel).and_then(|m| m.receita.as_ref());
-        let receita_antes = atual.receita.as_ref();
-        let em_y = |c: &Chapa, receita: Option<&Receita>| {
-            let do_trecho = receita.map_or_else(Transformacao::identidade, |r| {
-                r.transformacao_do_trecho(usize::from(c.chave().map_or(0, |k| k.trecho)))
-            });
-            caixa_envolvente(&chapa_no_sistema_do_trecho(c, &do_trecho))
-                .ok()
-                .map(|caixa| caixa.max[1] - caixa.min[1])
-        };
-        let mut vistas: Vec<&Chave> = Vec::new();
-        for aj in &atual.ajustes {
-            let Alvo::Chapa(chave) = &aj.alvo else {
-                continue;
-            };
-            if vistas.contains(&chave) {
-                continue;
-            }
-            vistas.push(chave);
-            let da_chapa = || atual.ajustes.iter().filter(|a| a.alvo == aj.alvo);
-            let gerenciada = da_chapa().any(|a| matches!(a.mudanca, Mudanca::Medida { .. }))
-                && da_chapa().any(
-                    |a| matches!(a.mudanca, Mudanca::Deslocar { dy, .. } if dy != Medida::ZERO),
-                );
-            if !gerenciada {
-                continue;
-            }
-            let Some(agora) = self
-                .projeto
-                .chapas_do_movel(movel)
-                .find(|(_, c)| c.chave() == Some(chave))
-                .and_then(|(_, c)| em_y(c, receita_agora))
-            else {
-                continue;
-            };
-            let antes = antes
-                .chapas
-                .iter()
-                .find(|g| g.chapa.chave() == Some(chave))
-                .and_then(|g| em_y(&g.chapa, receita_antes));
-            if agora < MEDIDA_MINIMA && antes.is_some_and(|a| a >= MEDIDA_MINIMA) {
-                return Some(chave.clone());
-            }
-        }
-        None
-    }
-
     /// O que o motor geraria para o móvel, sem tocar no projeto (`None` se nem gerar dá).
     pub(super) fn simular(&self, movel: Id<Movel>, m: &Movel) -> Option<Geracao> {
-        let receita = m.receita.as_ref()?;
-        gerar(
-            &Entrada {
-                movel,
-                receita,
-                ajustes: &m.ajustes,
-                catalogo: &self.projeto,
-                chapas_existentes: &BTreeMap::new(),
-                ferragens_existentes: &BTreeMap::new(),
-            },
-            &mut IdsSequenciais::novo(1),
-        )
-        .ok()
+        simular_no(&self.projeto, movel, m)
     }
 
     /// Recusa a edição de gaveteiro que deixaria as gavetas sem sair: frentes que não cabem no

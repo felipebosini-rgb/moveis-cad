@@ -75,6 +75,13 @@ pub enum Ferramenta {
     /// No modo de edição (2C, parte D): contorno paralelo da face (para dentro ou para fora), por clique ou digitado.
     /// Clique na face e clique de novo (ou digite a distância e tecle Enter). Só existe dentro do modo.
     Offset,
+    /// No modo de edição (2D, parte C): move o que está escolhido, ou o que está sob o cursor, da partida à chegada.
+    /// Só existe dentro do modo.
+    Mover,
+    /// No modo de edição (2D, parte E): gira o que está escolhido, em três cliques (centro, direção e ângulo).
+    Girar,
+    /// No modo de edição (2D, parte E): escala o que está escolhido, em três cliques (ponto fixo, referência e tamanho).
+    Escala,
     /// Apaga arestas, faces ou componentes do modo de edição, por clique ou arrasto.
     Borracha,
 }
@@ -104,6 +111,17 @@ impl Ferramenta {
                 | Ferramenta::Borracha
                 | Ferramenta::Puxar
                 | Ferramenta::Offset
+                | Ferramenta::Mover
+                | Ferramenta::Girar
+                | Ferramenta::Escala
+        )
+    }
+
+    /// Se é Mover, Girar ou Escala: as três pegam o que está escolhido, marcam um ponto e gravam com o mesmo Ctrl.
+    pub const fn e_de_transformacao(self) -> bool {
+        matches!(
+            self,
+            Ferramenta::Mover | Ferramenta::Girar | Ferramenta::Escala
         )
     }
 }
@@ -117,6 +135,7 @@ const TOLERANCIA_DO_EIXO: f64 = 0.05;
 
 mod a_definir;
 mod aparencia;
+mod atualizar_ferragens;
 mod cabideiro;
 mod codigos_externos;
 mod conferencia;
@@ -125,6 +144,10 @@ pub use aparencia::{
     AplicacaoDoAcervo, ComodoParaRevestimento, ElegibilidadeRevestimento, MaterialDaSelecao,
 };
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
+pub use atualizar_ferragens::{
+    AlvoDaAtualizacao, EnsaioDaAtualizacao, FerragemAtualizada, FerragemDeFora, MotivoDeFora,
+    MovelAtualizado,
+};
 pub use cabideiro::PainelDoCabideiro;
 pub use codigos_externos::ResumoDosCodigos;
 pub use conferencia::CopiasNoProjeto;
@@ -142,6 +165,7 @@ pub use importar::{
     deduplicar_recurso_por_geometria,
 };
 pub use modelo_livre::ErroModeloLivre;
+pub(crate) use obra::nome_de_ambiente_sugerido;
 pub use obra::{DadosDeForro, DadosDeNivel, DadosDePiso};
 pub use obra_objetos::{DadosDeLaje, DadosDePilar, DadosDePonto, DadosDeViga};
 use quarentena::PassoSessao;
@@ -160,8 +184,10 @@ mod dados_do_projeto;
 mod decoracao;
 mod desenho_livre;
 mod edicao_livre;
+mod girar_escala_livre;
 mod offset_livre;
 mod puxar_livre;
+mod transformar_livre;
 pub use desenho_livre::ErroDesenhoLivre;
 pub use edicao_livre::ErroEdicaoLivre;
 mod eletro;
@@ -2041,6 +2067,9 @@ impl Sessao {
                 | Ferramenta::Circulo
                 | Ferramenta::Puxar
                 | Ferramenta::Offset
+                | Ferramenta::Mover
+                | Ferramenta::Girar
+                | Ferramenta::Escala
                 | Ferramenta::Borracha => AcaoCamera::Nada,
             };
         }
@@ -2112,6 +2141,9 @@ impl Sessao {
             | Ferramenta::Circulo
             | Ferramenta::Puxar
             | Ferramenta::Offset
+            | Ferramenta::Mover
+            | Ferramenta::Girar
+            | Ferramenta::Escala
             | Ferramenta::Borracha => {}
         }
         self.manter_o_contexto_da_edicao();
@@ -2133,6 +2165,9 @@ impl Sessao {
                 }
                 Ferramenta::Puxar => self.clicar_puxar((x, y)),
                 Ferramenta::Offset => self.clicar_offset((x, y)),
+                Ferramenta::Mover => self.clicar_mover((x, y)),
+                Ferramenta::Girar => self.clicar_girar((x, y)),
+                Ferramenta::Escala => self.clicar_escala((x, y)),
                 Ferramenta::Borracha => {}
                 Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
             }
@@ -2165,6 +2200,9 @@ impl Sessao {
             | Ferramenta::Circulo
             | Ferramenta::Puxar
             | Ferramenta::Offset
+            | Ferramenta::Mover
+            | Ferramenta::Girar
+            | Ferramenta::Escala
             | Ferramenta::Borracha => {}
         }
         self.manter_o_contexto_da_edicao();
@@ -2736,6 +2774,9 @@ impl Sessao {
             let verbo = match ferramenta {
                 Ferramenta::Puxar => "puxar",
                 Ferramenta::Offset => "fazer o contorno paralelo",
+                Ferramenta::Mover => "mover",
+                Ferramenta::Girar => "girar",
+                Ferramenta::Escala => "escalar",
                 _ => "desenhar",
             };
             if self.edicao_livre.is_none() {
@@ -2762,6 +2803,9 @@ impl Sessao {
             | Ferramenta::Circulo
             | Ferramenta::Puxar
             | Ferramenta::Offset
+            | Ferramenta::Mover
+            | Ferramenta::Girar
+            | Ferramenta::Escala
             | Ferramenta::Borracha => self.fita.desativar(),
         }
         // No modo, trocar de ferramenta zera a medida em andamento (ponto, trava, referência e caixa).
@@ -2905,6 +2949,7 @@ impl Sessao {
         linhas.extend(self.caixa_tracejada_da_edicao());
         linhas.extend(self.linhas_das_guias());
         linhas.extend(self.linha_da_medida_livre());
+        linhas.extend(self.linha_da_guia_futura());
         linhas.extend(self.linha_de_referencia_livre());
         linhas.extend(self.previa_do_desenho_livre());
         if let Some(l) = self.fita.linha_provisoria() {
@@ -3298,13 +3343,20 @@ impl Sessao {
 
     /// Desfaz o último passo do projeto. Devolve o nome do passo, se havia.
     pub fn desfazer(&mut self) -> Option<String> {
+        let antes = self.geometrias_livres();
         let mut nome = self.passo_do_historico(false);
         // Tirar o modelo livre que ficou vazio é o fim do passo que o esvaziou: desfazer a remoção desfaz também
-        // esse passo anterior (B8). Sem o par, o objeto voltaria vazio.
-        if nome.as_deref() == Some(crate::sessao::modelo_livre::NOME_DO_PASSO_DO_VAZIO)
-            && self.historico.proximo_desfazer().is_some()
-        {
-            nome = self.passo_do_historico(false).or(nome);
+        // esse passo anterior (B8). Sem o par, o objeto voltaria vazio. Entre os dois pode haver passos de linha-guia
+        // (criar ou apagar guia num modelo já sem geometria): eles também se desfazem, até a geometria voltar.
+        if nome.as_deref() == Some(crate::sessao::modelo_livre::NOME_DO_PASSO_DO_VAZIO) {
+            while self.historico.proximo_desfazer().is_some()
+                && self.ficou_vazio_fora_do_modo(&antes)
+            {
+                let Some(n) = self.passo_do_historico(false) else {
+                    break;
+                };
+                nome = Some(n);
+            }
         }
         self.sincronizar_edicao_livre();
         self.zerar_medida_livre();
@@ -3313,13 +3365,21 @@ impl Sessao {
 
     /// Refaz o último passo desfeito. Devolve o nome do passo, se havia.
     pub fn refazer(&mut self) -> Option<String> {
+        let antes = self.geometrias_livres();
         let mut nome = self.passo_do_historico(true);
-        // Refazer o passo que esvaziou o modelo refaz também a remoção do vazio, que vem logo depois (B8).
-        if self.historico.proximo_refazer()
-            == Some(crate::sessao::modelo_livre::NOME_DO_PASSO_DO_VAZIO)
-            && nome.as_deref() != Some(crate::sessao::modelo_livre::NOME_DO_PASSO_DO_VAZIO)
+        // Refazer o passo que esvaziou o modelo refaz também a remoção do vazio (B8), que vem logo depois ou depois dos
+        // passos de linha-guia feitos no modelo já vazio.
+        let vazio = crate::sessao::modelo_livre::NOME_DO_PASSO_DO_VAZIO;
+        while nome.is_some()
+            && nome.as_deref() != Some(vazio)
+            && (self.historico.proximo_refazer() == Some(vazio)
+                || (self.historico.proximo_refazer().is_some()
+                    && self.ficou_vazio_fora_do_modo(&antes)))
         {
-            nome = self.passo_do_historico(true).or(nome);
+            let Some(n) = self.passo_do_historico(true) else {
+                break;
+            };
+            nome = Some(n);
         }
         self.sincronizar_edicao_livre();
         self.zerar_medida_livre();

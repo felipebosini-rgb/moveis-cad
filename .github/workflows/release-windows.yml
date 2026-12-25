@@ -124,7 +124,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/release
-          key: windows-release-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          key: windows-release-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
 
       - name: Definir versão do pacote
         id: versao

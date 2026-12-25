@@ -57,6 +57,7 @@ mod edicao_movel_ui;
 mod eletro_ui;
 mod exportacao_ui;
 mod faxina_projeto_ui;
+mod filtro_da_janela;
 mod formato;
 mod gaveteiro_ui;
 #[cfg(test)]
@@ -68,6 +69,8 @@ mod importacao_ui;
 mod indireta_ui;
 mod inserir_ui;
 mod maquina_ui;
+#[cfg(test)]
+mod marcenaria_quadros_teste;
 mod miniatura_objeto;
 #[cfg(test)]
 mod modelos_de_canto_teste;
@@ -78,6 +81,8 @@ mod niveis_ui;
 mod obra_objetos_ui;
 mod obra_ui;
 mod peca_ui;
+mod perfil_arquivo_ui;
+mod perfil_dxf_ui;
 mod peso_projeto_ui;
 mod planta_botoes;
 #[cfg(test)]
@@ -110,6 +115,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::arquivo_ui::{faixa_da_troca, juntar_faixa};
 use crate::importacao_ui::{AchadoTela, Pedido, TelaArquivoNaoAbre, TelaDeImportacao};
 use crate::projeto_aberto::ProjetoAberto;
 use crate::teclado::{
@@ -156,6 +162,8 @@ struct Estado {
     /// Avisos do Realista que já foram para o terminal (cada um sai uma vez).
     avisos_impressos: Vec<String>,
     botoes: Botoes,
+    /// A máquina do Ctrl da cópia no Mover (2D-5): o Ctrl apertado e solto sozinho alterna a cópia.
+    ctrl_da_copia: teclado::EstadoDoCtrl,
     cursor: (f64, f64),
     pressionado_em: (f64, f64),
     camera_arrastada: bool,
@@ -184,6 +192,9 @@ struct Estado {
     dialogo: Option<arquivo_ui::DialogoAtivo>,
     /// Aviso discreto sob as abas (some ao ser dispensado).
     faixa: String,
+    /// O programa abriu pelo processador (sem placa de vídeo usável): o aviso volta a cada troca
+    /// de projeto, por último na faixa.
+    aviso_sem_placa: bool,
     /// Quando a trava da recuperação pendente foi renovada pela última vez.
     renovada_em: Instant,
     /// A trava foi perdida enquanto outro diálogo estava aberto: o aviso espera ele fechar.
@@ -732,13 +743,18 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
             }
             return;
         }
-        // O Puxar pega a face quando o arrasto passa do limiar, e a prévia e a distância acompanham o cursor (D3).
+        // O Puxar e o Contorno pegam a face, e o Mover, o Girar e a Escala marcam o primeiro ponto, quando o arrasto
+        // passa do limiar; a prévia e a distância acompanham o cursor (D3).
         if botoes.esquerdo
             && !botoes.meio
             && !e.camera_arrastada
             && matches!(
                 e.projeto.sessao.ferramenta(),
-                Ferramenta::Puxar | Ferramenta::Offset
+                Ferramenta::Puxar
+                    | Ferramenta::Offset
+                    | Ferramenta::Mover
+                    | Ferramenta::Girar
+                    | Ferramenta::Escala
             )
         {
             e.projeto.sessao.arrastar_puxar(pos, LIMIAR_DE_ARRASTO * k);
@@ -795,6 +811,7 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
 }
 
 fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
+    passo_da_copia(e, teclado::EventoDoCtrl::Mouse);
     match botao {
         0 => e.botoes.esquerdo = true,
         1 => e.botoes.meio = true,
@@ -844,6 +861,8 @@ fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
 }
 
 fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Modificadores) {
+    // Soltar o botão com o Ctrl apertado também o desarma: o Ctrl segurado no fim de um arrasto não liga a cópia depois.
+    passo_da_copia(e, teclado::EventoDoCtrl::Mouse);
     match botao {
         0 => e.botoes.esquerdo = false,
         1 => e.botoes.meio = false,
@@ -980,8 +999,8 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
         redesenhar(app, e);
         return;
     }
-    // No modo de edição, L, R, C e E trocam para linha, retângulo, círculo e borracha (com a caixa vazia): antes do R
-    // de girar a peça (B1).
+    // No modo de edição, com a caixa vazia e sem Ctrl, L, R, C, E, P, F, M, Q e S trocam de ferramenta (linha,
+    // retângulo, círculo, borracha, puxar, contorno, mover, girar e escala). O Ctrl+S é o de salvar, e não entra aqui.
     if let Some(f) = edicao_livre_ui::ferramenta_da_letra(&e.projeto.sessao, texto)
         && !ctrl
     {
@@ -1704,6 +1723,42 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
     });
 }
 
+/// Mostra o motivo de o programa não abrir e sai com código 1. No programa entregue
+/// (`windows_subsystem = "windows"`) o `eprintln!` ninguém vê; no Windows, por isso, também abre
+/// uma janela de mensagem.
+fn avisar_e_sair(titulo: &str, texto: &str) -> ! {
+    eprintln!("{texto}");
+    #[cfg(windows)]
+    {
+        let _ = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title(titulo)
+            .set_description(texto)
+            .show();
+    }
+    #[cfg(not(windows))]
+    let _ = titulo;
+    std::process::exit(1);
+}
+
+/// O texto que a janela de erro mostra quando o programa fecha por um problema de vídeo (o
+/// `app.run()` falhou): diz o que fazer e o que pode ter ficado para trás, e põe o erro técnico no fim.
+fn texto_do_erro_de_video(erro: &str) -> String {
+    format!(
+        "O programa precisou fechar por um problema de vídeo. Se ele nem chegou a abrir, atualize o driver da placa de vídeo e tente de novo.\n\nSe havia alterações não salvas, o salvamento automático as oferece quando você abrir o programa ou, se o projeto já tinha arquivo, quando abrir esse arquivo. Se o programa avisou que o salvamento automático estava parado, elas podem ter se perdido.\n\nDetalhe técnico: {erro}"
+    )
+}
+
+/// Sai com o aviso de que o programa não conseguiu iniciar a vista 3D ou a janela.
+fn falha_ao_abrir(erro: impl std::fmt::Display) -> ! {
+    avisar_e_sair(
+        "Axiordos Arq",
+        &format!(
+            "O programa não conseguiu iniciar a vista 3D neste computador. Atualize o driver da placa de vídeo e tente de novo.\n\nDetalhe técnico: {erro}"
+        ),
+    )
+}
+
 fn main() {
     let configuracao_arquivo = configuracao_disco::caminho_do_arquivo();
     let configuracao = configuracao_disco::carregar(configuracao_arquivo.as_deref());
@@ -1714,13 +1769,12 @@ fn main() {
     if let Some(aviso) = &abertura.aviso {
         eprintln!("{aviso}");
     }
+    // Antes do `select`: o Slint lê a variável nesse momento.
+    abertura_gpu::liberar_processador(abertura.sem_placa);
     slint::BackendSelector::new()
         .require_wgpu_30(abertura.configuracao)
         .select()
-        .unwrap_or_else(|erro| {
-            eprintln!("Não foi possível iniciar a vista 3D (wgpu): {erro}");
-            std::process::exit(1);
-        });
+        .unwrap_or_else(|erro| falha_ao_abrir(erro));
 
     // O projeto (e a recuperação dele) só nascem depois de a vista 3D ter iniciado: sair antes
     // não deixa arquivos para trás.
@@ -1728,8 +1782,11 @@ fn main() {
     let (mut projeto, aviso_inicial) =
         ProjetoAberto::novo(projeto_de_exemplo_com_obra(), &cfg_arquivo);
     projeto.sessao.definir_configuracao(configuracao);
+    // A faixa inicial traz só os textos. O aviso sem placa entra por último depois que as tabelas
+    // e o carimbo forem lidos (bloco logo abaixo do `Estado`).
+    let faixa_inicial = aviso_inicial.unwrap_or_default();
 
-    let app = Janela::new().expect("Não foi possível criar a janela");
+    let app = Janela::new().unwrap_or_else(|erro| falha_ao_abrir(erro));
     // A janela nasce no tamanho preferido (1440×900 lógicos), sem ser centralizada. Em tela com
     // escala de 125% ela já passa da área de trabalho e parece solta. Maximizada, o sistema a põe
     // na área útil do monitor, desde que ela comporte o tamanho mínimo (1280×620 lógicos). Não vale
@@ -1738,8 +1795,6 @@ fn main() {
         cfg!(debug_assertions) && std::env::var_os("AXIORDOS_TESTE_JANELA").is_some();
     if !captura_com_tamanho_fixo {
         app.window().set_maximized(true);
-        // Depois de restaurada pela primeira vez, a janela é centralizada (uma única vez).
-        centralizacao_janela::ligar(app.window());
     }
     // A tela Sobre põe o crédito da OpenSKP só quando o programa leva o leitor de .skp.
     app.set_leitor_skp_presente(cfg!(feature = "skp"));
@@ -1754,6 +1809,7 @@ fn main() {
         diagnostico_no_terminal: indireta_ui::DiagnosticoNoTerminal::do_ambiente(),
         avisos_impressos: Vec::new(),
         botoes: Botoes::NENHUM,
+        ctrl_da_copia: teclado::EstadoDoCtrl::default(),
         cursor: (0.0, 0.0),
         pressionado_em: (0.0, 0.0),
         camera_arrastada: false,
@@ -1769,7 +1825,8 @@ fn main() {
         realista: OpcoesRealista::default(),
         cfg: cfg_arquivo,
         dialogo: None,
-        faixa: aviso_inicial.unwrap_or_default(),
+        faixa: faixa_inicial,
+        aviso_sem_placa: abertura.sem_placa,
         renovada_em: Instant::now(),
         trava_perdida_pendente: None,
         importacao: None,
@@ -1829,15 +1886,20 @@ fn main() {
             &mut e.projeto.sessao,
             caminho_do_carimbo.as_deref(),
         ));
-        if !avisos.is_empty() {
-            e.faixa = avisos.join(" ");
-        }
+        // Os avisos das tabelas e do carimbo entram depois do que já está na faixa; o aviso sem
+        // placa continua por último (é o que a faixa corta, se faltar espaço).
+        let antes = std::mem::take(&mut e.faixa);
+        let textos = juntar_faixa(&antes, &avisos.join(" "));
+        e.faixa = faixa_da_troca(e.aviso_sem_placa, &[textos]);
     }
     let ctx = arquivo_ui::Ctx {
         estado: Rc::clone(&estado),
         app: app.as_weak(),
         ocupado: Rc::new(Cell::new(false)),
     };
+    // Os atalhos do arquivo valem com o foco em qualquer campo (ver `filtro_da_janela`). A primeira
+    // vez restaurada também é tratada no mesmo filtro, e só fora da captura de testes.
+    filtro_da_janela::ligar(&ctx, !captura_com_tamanho_fixo);
 
     prancha_ui::ligar(&ctx);
     app.set_mostrar_escolha(primeira_abertura);
@@ -1899,7 +1961,7 @@ fn main() {
                 }
                 _ => {}
             })
-            .expect("Não foi possível registrar o desenho da vista 3D");
+            .unwrap_or_else(|erro| falha_ao_abrir(erro));
     }
 
     // ---- eventos
@@ -1975,6 +2037,7 @@ fn main() {
         }
     });
     ligar!(on_roda, |app, e, delta, x, y| {
+        passo_da_copia(e, teclado::EventoDoCtrl::Mouse);
         if e.importacao.is_some() {
             return;
         }
@@ -2047,6 +2110,10 @@ fn main() {
     });
     ligar!(on_concluir_edicao_livre, |app, e| {
         e.projeto.sessao.sair_da_edicao_livre();
+        redesenhar(&app, e);
+    });
+    ligar!(on_apagar_guias, |app, e| {
+        e.projeto.sessao.apagar_guias_livres();
         redesenhar(&app, e);
     });
     ligar!(on_concluir_edicao, |app, e| {
@@ -2261,6 +2328,18 @@ fn main() {
         app.on_tecla(move |texto, ctrl, shift| {
             // A vista 3D tem o foco (ou a planta o tem por engano: aba da planta e o foco ficou aqui).
             tratar_tecla(&ctx, texto.as_str(), ctrl, shift, false, false);
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        app.on_tecla_solta(move |texto| ao_soltar_tecla(&ctx, texto.as_str()));
+    }
+    {
+        let ctx = ctx.clone();
+        app.on_vista_perdeu_o_foco(move || {
+            if let Ok(mut e) = ctx.estado.try_borrow_mut() {
+                passo_da_copia(&mut e, teclado::EventoDoCtrl::DialogoOuFoco);
+            }
         });
     }
     {
@@ -2811,7 +2890,14 @@ fn main() {
             });
         }
     }
-    app.run().expect("Falha ao executar a janela");
+    if let Err(erro) = app.run() {
+        // Sair sem `encerrar` deixaria o que não foi salvo sem a recuperação. Se a memória do
+        // programa estiver emprestada agora, não há como encerrar: a mensagem sai mesmo assim.
+        if let Ok(mut e) = estado.try_borrow_mut() {
+            let _ = e.projeto.encerrar(false);
+        }
+        avisar_e_sair("Axiordos Arq", &texto_do_erro_de_video(&erro.to_string()));
+    }
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.
     let _ = estado.borrow_mut().projeto.encerrar(false);
     drop(tique);
@@ -3260,6 +3346,7 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.get_abrindo()
         || app.global::<Exportacao>().get_visivel()
         || app.global::<Exportacao>().get_importando_maquina()
+        || app.global::<Exportacao>().get_importando_perfil()
         || app.global::<CaminhoUi>().get_aberta()
         || app.global::<ImportacaoUi>().get_aberta()
         || app.global::<ImportacaoUi>().get_b18_visivel()
@@ -3291,6 +3378,51 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.global::<PranchaUi>().get_carimbo_importar_aberta()
 }
 
+/// Um passo da máquina do Ctrl da cópia: guarda o estado novo e devolve se a cópia do Mover deve alternar.
+fn passo_da_copia(e: &mut Estado, evento: teclado::EventoDoCtrl) -> bool {
+    let (novo, alterna) = teclado::passo_do_ctrl(e.ctrl_da_copia, evento);
+    e.ctrl_da_copia = novo;
+    alterna
+}
+
+/// Uma tecla foi solta na vista. Só o Ctrl conta. Se o passo manda alternar a cópia, a troca vai
+/// para um temporizador zero: a janela manda um "soltar" falso do Ctrl antes do aviso de perda de
+/// foco, e no temporizador o foco já é o de verdade (medido 5 em 5). Não use `on_winit_window_event`
+/// (ver `centralizacao_janela.rs`).
+fn ao_soltar_tecla(ctx: &arquivo_ui::Ctx, texto: &str) {
+    if !teclado::e_ctrl(texto) {
+        return;
+    }
+    let Some(app) = ctx.app.upgrade() else {
+        return;
+    };
+    let evento = match ctx.estado.try_borrow() {
+        Ok(e) if algum_dialogo_aberto(&app, &e) => teclado::EventoDoCtrl::DialogoOuFoco,
+        Ok(_) => teclado::EventoDoCtrl::CtrlSolto,
+        Err(_) => return,
+    };
+    let alterna = match ctx.estado.try_borrow_mut() {
+        Ok(mut e) => passo_da_copia(&mut e, evento),
+        Err(_) => false,
+    };
+    if alterna {
+        let ctx = ctx.clone();
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            let Some(app) = ctx.app.upgrade() else {
+                return;
+            };
+            // Se a janela perdeu o foco de verdade, o Ctrl solto não é da vista.
+            if !app.get_foco_na_vista() {
+                return;
+            }
+            if let Ok(mut e) = ctx.estado.try_borrow_mut() {
+                e.projeto.sessao.alternar_copia_livre();
+                redesenhar(&app, &mut e);
+            }
+        });
+    }
+}
+
 /// Uma tecla: para onde ela vai (a decisão é [`teclado::rotear`]) e o que acontece lá. `da_linha`
 /// diz que ela veio do campo de texto da planta (a planta tem o foco). Devolve `true` se a tecla foi
 /// tratada; `false` deixa o campo de texto da linha de comando recebê-la.
@@ -3302,6 +3434,18 @@ fn tratar_tecla(
     alt: bool,
     da_linha: bool,
 ) -> bool {
+    // A máquina do Ctrl da cópia vê toda tecla antes de qualquer `return`. Com a linha de comando
+    // com o foco, ou um diálogo aberto, a tecla não é da vista: o Ctrl não conta.
+    {
+        let app = ctx.app.upgrade();
+        let na_vista = match (&app, ctx.estado.try_borrow()) {
+            (Some(app), Ok(e)) => !da_linha && !algum_dialogo_aberto(app, &e),
+            _ => false,
+        };
+        if let Ok(mut e) = ctx.estado.try_borrow_mut() {
+            passo_da_copia(&mut e, teclado::evento_da_tecla(texto, na_vista));
+        }
+    }
     // Com a importação, o IFC ou a faxina em conta, o teclado fica parado.
     if ctx
         .com_estado(|e| e.ifc.ocupado() || e.faxina_projeto.calculando())
@@ -3676,6 +3820,30 @@ mod testes {
     use super::*;
 
     #[test]
+    fn juntar_faixa_nao_perde_o_aviso_que_ja_estava() {
+        assert_eq!(juntar_faixa("", ""), "");
+        assert_eq!(juntar_faixa("um", ""), "um");
+        assert_eq!(juntar_faixa("", "dois"), "dois");
+        assert_eq!(juntar_faixa("um", "dois"), "um dois");
+    }
+
+    #[test]
+    fn texto_do_erro_de_video_comeca_dizendo_o_problema_e_o_driver() {
+        let texto = texto_do_erro_de_video("dispositivo perdido");
+        assert!(texto.starts_with(
+            "O programa precisou fechar por um problema de vídeo. Se ele nem chegou a abrir, atualize o driver da placa de vídeo e tente de novo.\n\nSe havia alterações não salvas, o salvamento automático as oferece"
+        ));
+    }
+
+    #[test]
+    fn texto_do_erro_de_video_termina_com_o_detalhe_tecnico() {
+        let texto = texto_do_erro_de_video("dispositivo perdido");
+        assert!(texto.ends_with(
+            "Se o programa avisou que o salvamento automático estava parado, elas podem ter se perdido.\n\nDetalhe técnico: dispositivo perdido"
+        ));
+    }
+
+    #[test]
     fn o_botao_de_compatibilidade_passa_pelos_tres_modos_e_volta() {
         let a = ModoCompatibilidade::Automatico;
         let b = proxima_compatibilidade(a);
@@ -3707,6 +3875,115 @@ mod testes {
         let mut s = Sessao::nova();
         s.inserir_modelo_livre().expect("inserir");
         assert_eq!(legenda_da_selecao(&s), "1 modelo livre selecionado");
+    }
+
+    /// O botão "Apagar guias" da tela chama o callback `apagar-guias`, e o `main.rs` o liga ao comando.
+    #[test]
+    fn apagar_guias_do_botao_chega_ao_comando() {
+        let principal = include_str!("../ui/principal.slint");
+        let codigo = include_str!("main.rs");
+        assert!(principal.contains("callback apagar-guias();"));
+        assert!(principal.contains("root.apagar-guias();"));
+        assert!(principal.contains("in property <bool> livre-tem-guias;"));
+        assert!(codigo.contains("ligar!(on_apagar_guias"));
+    }
+
+    /// 2D-5, passo 14: a máquina do Ctrl da cópia está ligada na janela. O `Estado` não se monta em teste, então
+    /// a prova é de fonte: cada corpo é lido até o fim da sua função (o do próprio teste também está no arquivo).
+    #[test]
+    fn a_maquina_do_ctrl_da_copia_esta_ligada_na_janela() {
+        let principal = include_str!("../ui/principal.slint");
+        let codigo = include_str!("main.rs");
+        // O primeiro `return` de código (o texto de comentário que cita a palavra não conta).
+        let primeiro_return = |corpo: &str| {
+            ["return;", "return "]
+                .iter()
+                .filter_map(|p| corpo.find(p))
+                .min()
+        };
+        let fim_de_funcao = |assinatura: &str| -> &str {
+            let inicio = codigo
+                .find(assinatura)
+                .unwrap_or_else(|| panic!("{assinatura} não existe"));
+            let resto = &codigo[inicio..];
+            &resto[..resto.find("\n}\n").expect("o fim da função")]
+        };
+        // tratar_tecla: o evento do Ctrl sai antes do primeiro `return`.
+        let tecla = fim_de_funcao("fn tratar_tecla(");
+        let evento = tecla
+            .find("teclado::evento_da_tecla(")
+            .expect("tratar_tecla passa a tecla pela máquina do Ctrl");
+        assert!(
+            primeiro_return(tecla).is_none_or(|r| evento < r),
+            "o Ctrl vem depois de um return de tratar_tecla"
+        );
+        // ao_apertar: clique desarma o Ctrl, antes do primeiro `return`.
+        let apertar = fim_de_funcao("fn ao_apertar(");
+        let mouse = apertar
+            .find("teclado::EventoDoCtrl::Mouse")
+            .expect("ao_apertar desarma o Ctrl");
+        assert!(primeiro_return(apertar).is_none_or(|r| mouse < r));
+        // ao_soltar: o Ctrl apertado no meio do arrasto e solto depois do botão não liga a cópia.
+        let soltar = fim_de_funcao("fn ao_soltar(");
+        let mouse = soltar
+            .find("teclado::EventoDoCtrl::Mouse")
+            .expect("ao_soltar desarma o Ctrl");
+        assert!(primeiro_return(soltar).is_none_or(|r| mouse < r));
+        // A roda da vista também desarma o Ctrl, na primeira linha do corpo.
+        let roda = codigo
+            .split("    ligar!(on_roda, |app, e, delta, x, y| {\n")
+            .nth(1)
+            .and_then(|r| r.split("\n    });\n").next())
+            .expect("o on_roda da vista");
+        assert!(
+            roda.trim_start()
+                .starts_with("passo_da_copia(e, teclado::EventoDoCtrl::Mouse);")
+        );
+        // A soltura e a perda de foco chegam à máquina; a troca vai para um temporizador zero.
+        assert!(codigo.contains("app.on_tecla_solta(move |texto|"));
+        assert!(codigo.contains("app.on_vista_perdeu_o_foco(move ||"));
+        assert!(fim_de_funcao("fn ao_soltar_tecla(").contains("single_shot(Duration::ZERO"));
+        // A janela: o foco da vista avisa a perda, e a tecla solta chega ao Slint.
+        assert!(principal.contains("callback tecla-solta(string);"));
+        assert!(principal.contains("callback vista-perdeu-o-foco();"));
+        assert!(principal.contains("out property <bool> foco-na-vista: foco.has-focus;"));
+        assert!(principal.contains("key-released(evento) => {"));
+        assert!(principal.contains("changed has-focus => {"));
+    }
+
+    /// 2D-6c (Q e S): o `ao_digitar` só chama `ferramenta_da_letra` sem Ctrl, para o Ctrl+S ser o de salvar; e o
+    /// `ao_mover_o_ponteiro` põe o Girar e a Escala na lista do arrasto que marca o primeiro ponto. Prova de fonte: cada
+    /// corpo é lido até o fim da própria função.
+    #[test]
+    fn q_e_s_nao_trocam_com_ctrl_e_o_arrasto_do_girar_e_da_escala_esta_na_lista() {
+        let codigo = include_str!("main.rs");
+        let fim_de_funcao = |assinatura: &str| -> &str {
+            let inicio = codigo
+                .find(assinatura)
+                .unwrap_or_else(|| panic!("{assinatura} não existe"));
+            let resto = &codigo[inicio..];
+            &resto[..resto.find("\n}\n").expect("o fim da função")]
+        };
+        // ao_digitar: a condição que chama ferramenta_da_letra tem `!ctrl`.
+        let digitar = fim_de_funcao("fn ao_digitar(");
+        let chamada = "if let Some(f) = edicao_livre_ui::ferramenta_da_letra(";
+        let inicio = digitar
+            .find(chamada)
+            .expect("ao_digitar chama ferramenta_da_letra");
+        let condicao = &digitar[inicio..];
+        let condicao = &condicao[..condicao.find("\n    {\n").expect("o corpo do if")];
+        assert!(
+            condicao.contains("&& !ctrl"),
+            "a letra de ferramenta vale com Ctrl: {condicao}"
+        );
+        // ao_mover_o_ponteiro: o Girar e a Escala estão na lista antes do arrasto.
+        let mover = fim_de_funcao("fn ao_mover_o_ponteiro(");
+        let arrasto = mover
+            .find("e.projeto.sessao.arrastar_puxar(")
+            .expect("o arrasto do Puxar, do Contorno, do Mover, do Girar e da Escala");
+        let lista = &mover[..arrasto];
+        assert!(lista.contains("Ferramenta::Girar"), "o Girar não arrasta");
+        assert!(lista.contains("Ferramenta::Escala"), "a Escala não arrasta");
     }
 
     /// B2: todo overlay da raiz do `principal.slint` (uma linha `    if <tela>: Tela/Painel/Dialogo`) tem de estar na

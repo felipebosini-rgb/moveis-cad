@@ -475,6 +475,36 @@ impl<'a> Construtor<'a> {
             }),
         )
     }
+
+    /// Texto sem giro na camada dada (o quadro da marcenaria escreve na `AX-QUADRO`). Mesmas regras de
+    /// [`Construtor::texto`].
+    pub(crate) fn texto_na_camada(
+        &mut self,
+        id: Id<Entidade2D>,
+        camada: &str,
+        ponto: (f64, f64),
+        altura: f64,
+        valor: &str,
+        alinhamento: (i32, i32),
+    ) -> bool {
+        if !(super::geo::finito(ponto) && altura.is_finite() && altura > 0.0) {
+            return false;
+        }
+        let p = Vetor3D::novo(ponto.0, ponto.1, 0.0);
+        self.empurrar(
+            id,
+            camada,
+            Forma2D::Texto(Texto {
+                posicao: p,
+                ponto_alinhamento: p,
+                altura,
+                valor: valor.to_owned(),
+                alinhamento_h: alinhamento.0,
+                alinhamento_v: alinhamento.1,
+                ..Texto::default()
+            }),
+        )
+    }
 }
 
 /// O padrão de uma hachura gerada.

@@ -8,7 +8,7 @@
 //! - [`maquina`]: o cadastro da máquina CNC (mesa, ferramentas, troca automática) dentro do perfil.
 //! - [`peca`]: a peça de fabricação (medida de corte, fitas, usinagens em coordenadas de
 //!   corte, número) e as ferragens por ambiente.
-//! - [`verificacao`]: as travas `FB001`..`FB019` e `FB025`, e as `CH` do pacote `chapas`, num relatório só.
+//! - [`verificacao`]: as travas `FB001`..`FB019`, `FB025` e `FB026`, e as `CH` do pacote `chapas`, num relatório só.
 //! - [`lista`]: `lista.csv` do perfil e `orcamento.csv` (contrato com o Marcenaria App).
 //! - [`resumo`]: `resumo.txt` com perfil, motor, avisos aceitos e SHA-256 dos arquivos.
 //! - [`dxf`]: escritor de DXF R12 por peça (contorno, furos, rasgos, rebaixos em camadas do perfil).
@@ -24,9 +24,11 @@
 //! - [`saida_gcode`]: junta trajetória, gerador e conferidor: os programas do projeto, um por chapa.
 //! - [`caminho_da_fresa`]: a cena da janela "Caminho da fresa" (peças, cortes, tempo), sem interface.
 //! - [`arquivo_de_maquina`]: o arquivo `.axmaq`, o cadastro de uma CNC para instalar em outro computador.
+//! - [`arquivo_de_perfil`]: o arquivo `.axperfil`, o perfil inteiro (com a máquina) para levar a outra empresa ou central.
 //! - [`maquina_no_perfil`]: importar o `.axmaq` para um perfil da empresa e salvar a máquina de volta.
 
 pub mod arquivo_de_maquina;
+pub mod arquivo_de_perfil;
 pub mod caminho_da_fresa;
 pub(crate) mod code128;
 pub mod conferidor;
@@ -55,12 +57,17 @@ pub mod verificacao;
 mod testes_comuns;
 
 pub use arquivo_de_maquina::{ArquivoDeMaquina, ErroDoArquivo, ler_arquivo_de_maquina};
+pub use arquivo_de_perfil::{
+    ErroDoArquivoDePerfil, PerfilDoArquivo, arquivo_do_perfil, ler_arquivo_de_perfil,
+};
 pub use dxf::{DxfDaPeca, SaidaDxf};
 pub use exportar::{
     ErroExportacao, Exportacao, chave_do_aviso, exportar, gravar_pasta, sanear_nome,
     verificar_exportacao,
 };
-pub use lista::{FIM_DE_LINHA, escrever_lista, escrever_orcamento};
+pub use lista::{
+    FIM_DE_LINHA, escrever_lista, escrever_orcamento, linhas_para_colar, primeiras_linhas,
+};
 pub use maquina::{ConfigMaquina, EixoDaMesa, Ferramenta, Mesa, TipoFerramenta, UsoDaFresa, ZeroZ};
 pub use peca::{
     BordaInclinada, FerragemAgregada, FitaDaBorda, FitasDaPeca, PecaFabricacao,
@@ -69,8 +76,8 @@ pub use peca::{
 };
 pub use perfil::{
     CamposDaEtiqueta, ConfigEtiquetas, ConfigNesting, ConfigPlano, ErroPerfil, FichaDaMaquina,
-    FormatoEtiqueta, MomentoDaUsinagem, NumeroDoGrupo, Perfil, PrimeiroLado, SobraEm,
-    TextosDaLista, VERSAO_FORMATO_PERFIL, Variaveis, perfis_de_fabrica, renderizar_camada,
+    FormatoEtiqueta, MomentoDaUsinagem, NumeroDoGrupo, Perfil, PrimeiroLado, SituacaoDoTeste,
+    SobraEm, TextosDaLista, VERSAO_FORMATO_PERFIL, Variaveis, perfis_de_fabrica, renderizar_camada,
     renderizar_camada_para, validar_nome_de_camada,
 };
 pub use plano_corte::{

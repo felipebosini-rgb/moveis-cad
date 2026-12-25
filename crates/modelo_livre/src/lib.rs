@@ -4,6 +4,7 @@
 //! - `unidades`: a única conversão de unidades (metros do núcleo, milímetros e `Medida` do nosso modelo).
 //! - `malha`: a malha do modelo livre para a cena (triângulos, arestas e materiais em mm).
 //! - `seguro`: `ModeloLivre`, a única porta de alteração (`operar`), com checagens, desfazer e prazo.
+//! - `peca_fechada`: conferência de peça fechada (volume e faces viradas para dentro). Só a conta, sem tela.
 //! - `casos`: casos de prova (o modelo acima do teto de cantos). Só com a feature `casos`, que os testes ligam.
 //!
 //! Os testes de aprovação da etapa 0 estão em `tests/aprovacao.rs`; os das lacunas do núcleo, em `tests/lacunas.rs`.
@@ -18,6 +19,7 @@ pub mod geometria;
 pub mod guias;
 pub mod malha;
 mod paralelo;
+pub mod peca_fechada;
 pub mod puxar;
 pub mod seguro;
 pub mod transformar;

@@ -189,6 +189,12 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
   da vista (fica para o leitor de tela). "•" se há alteração não salva ou ainda não confirmada pelo aparelho;
   "×" fecha. Trocar de aba ou ir a "Projetos" não fecha nada e não solta a posse. Cada aba guarda a sua vista
   (planta, zoom, 3D, órbita) e o rascunho do nome. A cena 3D é solta quando a aba sai da frente.
+  No celular (até 600 px), com a faixa aberta, ela ocupa uma linha inteira abaixo de "Abrir…" (à direita) e rola
+  na horizontal; o nome da aba corta com reticências em 9em, e o " •" de alteração não salva fica de fora do corte
+  (nome e "•" são dois `<span>` dentro do botão). Ao trocar de aba, ou quando a faixa muda de largura (renomear sem
+  salvar acrescenta o "•"), a faixa rola só o necessário para a aba atual ficar inteira à vista (`rolar_ate_a_frente`
+  em `src/tela/faixa.rs`). A regra da faixa no `@media` usa `:has()`: sem ele, a barra fica como antes. Testes: blocos
+  14 a 17 de `testes/abas.mjs` (375, 393, 430 e 1180 px).
 - **Fechar:** sem alteração, fecha depois de o aparelho confirmar o que a aba mandou (a aba fica em "Fechando…"
   enquanto espera; se a confirmação falha, segue aberta com o aviso). Com alteração, pergunta na tela: "Salvar e
   fechar", "Fechar sem salvar" ou "Cancelar". Com a gravação parada, "Exportar agora", "Fechar e perder" ou

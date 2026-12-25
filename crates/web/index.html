@@ -282,6 +282,8 @@
         }
         .projeto-aberto.atual { background: var(--creme); color: var(--azul); }
         .projeto-aberto-nome {
+            display: inline-flex;
+            align-items: center;
             min-height: 44px;
             max-width: 16em;
             padding: 0 12px;
@@ -291,10 +293,19 @@
             font: inherit;
             font-size: 17px;
             font-weight: 600;
-            white-space: nowrap;
+            overflow: hidden;
+            cursor: pointer;
+        }
+        /* O nome encolhe e corta com reticências; o " •" (alteração não salva) não encolhe, para não sumir. */
+        .projeto-aberto-nome-texto {
+            min-width: 0;
             overflow: hidden;
             text-overflow: ellipsis;
-            cursor: pointer;
+            white-space: nowrap;
+        }
+        .projeto-aberto-pendente {
+            flex: none;
+            white-space: pre;
         }
         .projeto-aberto-fechar {
             flex: none;
@@ -309,6 +320,13 @@
             font-size: 22px;
             line-height: 1;
             cursor: pointer;
+        }
+        /* Celular (até 600 px): a faixa ocupa uma linha inteira, abaixo de "Abrir…" (à direita), e rola na
+           horizontal dentro dela. Com a faixa fora (lista), a barra fica como estava. */
+        @media (max-width: 600px) {
+            .barra:has(> .projetos-abertos) { flex-wrap: wrap; justify-content: flex-end; }
+            .barra:has(> .projetos-abertos) .projetos-abertos { order: 1; flex: 1 0 100%; }
+            .projeto-aberto-nome { max-width: 9em; }
         }
         /* A pergunta de fechar uma aba com alteração não salva (na própria tela, sem confirm()). Fica abaixo
            da barra, com 16 px de margem dos lados. */

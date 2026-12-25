@@ -3,7 +3,8 @@
 //! guarda o estado e executa as ações (`Acao`); aqui só se desenha e se devolve o que a pessoa tocou.
 //!
 //! Cada painel tem um miolo, que rola, e um rodapé com as ações, que fica sempre à vista. O lado em que ele
-//! aparece sobre a folha vem de `ct::posicao_do_painel` (decidido quando o painel abre).
+//! aparece sobre a folha vem de `ct::posicao_do_painel` (decidido quando o painel abre). No P3, a grade de tipos
+//! da vista da parede (`Acao::MarcarTipo`) também passa por aqui, mas os painéis de ponto são de `parede`.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,7 +14,7 @@ use croqui::itens::Item;
 use croqui::medidas::{Cota, Previa, Situacao, Trava};
 use leptos::html;
 use leptos::prelude::*;
-use modelo::{Abertura, Id, Nivel, Parede, TipoAbertura};
+use modelo::{Abertura, Id, Nivel, Parede, TipoAbertura, TipoDePonto};
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
@@ -46,6 +47,9 @@ pub(super) enum Painel {
         campos: Vec<CampoDeValor>,
         ativo: usize,
         erro: Option<String>,
+        /// A altura ou o peitoril ainda tem a marca "A DEFINIR" (ninguém os mediu): a frase
+        /// "Medidas ainda não conferidas" aparece logo abaixo dos campos, sem erro.
+        a_conferir: bool,
     },
     /// Parede tocada, com a ferramenta Parede. `detalhe`: a face de frente (se a parede tem uma; ela abre a vista).
     /// `vista`: o título da vista ("Vista de dentro: ..."), para a segunda linha do painel.
@@ -132,6 +136,8 @@ pub(super) enum Acao {
     EraParede,
     /// Abre ou fecha "Como desenhar" (o botão "?" da barra).
     AbrirAjuda,
+    /// Um tipo escolhido na grade "Marcar ponto" da vista da parede: arma o tipo e fecha a grade (P3).
+    MarcarTipo(TipoDePonto),
 }
 
 /// Uma ação sem argumento de dados, como o painel a passa à folha.
@@ -231,9 +237,11 @@ pub(super) fn painel_view(
             campos,
             ativo,
             erro,
+            a_conferir,
             ..
         } => {
-            let (titulo, conteudo, acoes) = abertura_partes(&quando, tipo, &campos, ativo, erro);
+            let (titulo, conteudo, acoes) =
+                abertura_partes(&quando, tipo, &campos, ativo, erro, a_conferir);
             moldura(
                 titulo,
                 &format!("{titulo} na parede"),
@@ -475,6 +483,7 @@ fn abertura_partes(
     campos: &[CampoDeValor],
     ativo: usize,
     erro: Option<String>,
+    a_conferir: bool,
 ) -> (&'static str, AnyView, AnyView) {
     let (titulo, porta, janela, apagar) = match tipo {
         TipoAbertura::Porta => ("Porta", true, false, "Apagar porta"),
@@ -503,6 +512,9 @@ fn abertura_partes(
             .into_any()
         })
         .collect();
+    // Com erro, a frase não aparece: o painel não cresce duas linhas.
+    let frase = (a_conferir && erro.is_none())
+        .then(|| view! { <p class="painel-frase">{ct::FRASE_A_CONFERIR}</p> });
     let erro = erro.map(|texto| view! { <p class="painel-erro" role="alert">{texto}</p> });
     let trocar = porta.then(|| {
         view! {
@@ -515,7 +527,8 @@ fn abertura_partes(
     let conteudo = view! {
         {erro}
         <div class="campos-medida">{linhas}</div>
-        {teclado(quando)}
+        {frase}
+        <div class="teclado-compacto">{teclado(quando)}</div>
         {trocar}
     }
     .into_any();

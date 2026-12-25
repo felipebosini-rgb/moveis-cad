@@ -5,7 +5,8 @@
 //!
 //! - [`inserir_abertura`]: a abertura fica centrada no toque, dentro do espaço útil do trecho da
 //!   parede. O espaço útil é o trecho menos as margens das paredes que chegam nas pontas dele.
-//! - [`alterar_abertura`]: as mesmas conferências, sem contar a própria abertura.
+//! - [`alterar_abertura`]: as mesmas conferências, sem contar a própria abertura. Não tira a marca
+//!   "A DEFINIR" da altura nem do peitoril (a da vista da parede é que tira).
 //! - [`virar_porta`]: inverte a dobradiça e/ou o lado para onde a folha abre.
 //! - [`apagar`]: apaga a abertura, ou a parede (e então o que ela leva e o que acontece com os
 //!   cômodos). [`vai_junto`] diz o que sai antes, para a tela confirmar.
@@ -15,8 +16,9 @@ use std::collections::BTreeMap;
 
 use modelo::{
     Abertura, Ambiente, ApoioDoPonto, Comodo, ETIQUETA_A_DEFINIR_ALTURA,
-    ETIQUETA_A_DEFINIR_PEITORIL, Fase, Id, LadoPorta, LadoReferencia, MedidaTravada, Nivel, Parede,
-    PontoPlanta, Projeto, Registro, SentidoAbertura, TipoAbertura, TipoDaVista, VistaProjeto,
+    ETIQUETA_A_DEFINIR_PEITORIL, Etiqueta, Fase, Id, LadoPorta, LadoReferencia, MedidaTravada,
+    Nivel, Parede, PontoPlanta, Projeto, Registro, SentidoAbertura, TipoAbertura, TipoDaVista, Tx,
+    VistaProjeto,
 };
 
 use crate::rede::{RAIO_DO_NO, Rede, Trecho};
@@ -439,7 +441,30 @@ pub(crate) fn trocado(lado: LadoPorta) -> LadoPorta {
     }
 }
 
-/// Insere porta, janela ou vão no toque (`ponto`, até `raio` mm de uma parede do nível).
+/// Cor da marca "A DEFINIR" nova (laranja), a mesma do padrão do reconhecimento.
+const COR_A_DEFINIR: [u8; 3] = [230, 126, 34];
+
+/// Id da etiqueta "A DEFINIR" `nome`, na transação `tx`: a primeira etiqueta de mesmo nome que o
+/// projeto já tem (com a cor e a visibilidade que tiver), ou uma nova, laranja e oculta. É a
+/// `etiqueta_de_nome` do `reconhecimento`, que o `croqui` não pode usar.
+fn etiqueta_a_definir(tx: &mut Tx<'_>, nome: &str) -> Id<Etiqueta> {
+    let existente = tx
+        .projeto()
+        .etiquetas()
+        .iter()
+        .find(|(_, e)| e.nome == nome)
+        .map(|(id, _)| id);
+    existente.unwrap_or_else(|| {
+        tx.inserir(Etiqueta {
+            nome: nome.to_owned(),
+            cor: COR_A_DEFINIR,
+            visivel: false,
+        })
+    })
+}
+
+/// Insere porta, janela ou vão no toque (`ponto`, até `raio` mm de uma parede do nível). A abertura
+/// nasce com a marca "A DEFINIR" da altura (e, na janela, do peitoril): veio do padrão, não de medida.
 pub fn inserir_abertura(
     projeto: &mut Projeto,
     nivel: Id<Nivel>,
@@ -467,7 +492,9 @@ pub fn inserir_abertura(
 
 /// Insere a abertura na parede `parede_id`, com o centro em `s` (mm do início da parede), numa
 /// transação só. `sentido` vale para a porta (sem ele, a porta sai com o padrão); janela e vão não
-/// têm sentido. As conferências e as mensagens são as de [`inserir_abertura`].
+/// têm sentido. As conferências e as mensagens são as de [`inserir_abertura`]. Porta e vão levam a
+/// marca "A DEFINIR" da altura; a janela leva também a do peitoril, nessa ordem. A etiqueta que
+/// faltar nasce na mesma transação, então desfazer a inserção tira também a etiqueta.
 pub(crate) fn inserir_abertura_na_parede(
     projeto: &mut Projeto,
     nivel: Id<Nivel>,
@@ -497,6 +524,10 @@ pub(crate) fn inserir_abertura_na_parede(
     };
     let (id, registro) = projeto
         .transacao(nome_da_criacao(modelo.tipo), |tx| {
+            let mut etiquetas = vec![etiqueta_a_definir(tx, ETIQUETA_A_DEFINIR_ALTURA)];
+            if modelo.tipo == TipoAbertura::Janela {
+                etiquetas.push(etiqueta_a_definir(tx, ETIQUETA_A_DEFINIR_PEITORIL));
+            }
             Ok(tx.inserir(Abertura {
                 parede: parede_id,
                 tipo: modelo.tipo,
@@ -507,7 +538,7 @@ pub(crate) fn inserir_abertura_na_parede(
                 sentido,
                 detalhe: None,
                 fase,
-                etiquetas: Vec::new(),
+                etiquetas,
             }))
         })
         .map_err(|_| MSG_RECUSA.to_owned())?;
@@ -516,6 +547,10 @@ pub(crate) fn inserir_abertura_na_parede(
 
 /// Altera as medidas e o tipo da abertura, mantendo o centro (ou a posição livre mais perto dele).
 /// Se a largura não mudou, a posição fica como está: só o topo e os limites são conferidos.
+/// A marca "A DEFINIR" não sai aqui, nem a da altura nem a do peitoril: a marca sai na vista da
+/// parede, quando a medida foi conferida (`croqui::elevacao::definir_abertura`). A exceção é a do
+/// peitoril, quando o tipo deixa de ser janela (o campo deixa de existir). Trocar o tipo para
+/// janela não põe a marca do peitoril: a tela não troca o tipo, e quem passar a trocar decide.
 pub fn alterar_abertura(
     projeto: &mut Projeto,
     id: Id<Abertura>,
@@ -563,15 +598,13 @@ pub fn alterar_abertura(
     } else {
         None
     };
-    // A DEFINIR: só a marca do campo que mudou sai (a largura não tira nenhuma).
-    let mut campos_mudados: Vec<&str> = Vec::new();
-    if modelo.altura != atual.altura {
-        campos_mudados.push(ETIQUETA_A_DEFINIR_ALTURA);
-    }
-    if modelo.peitoril != atual.peitoril {
-        campos_mudados.push(ETIQUETA_A_DEFINIR_PEITORIL);
-    }
-    let marcas = projeto.marcas_a_definir(&atual.etiquetas, &campos_mudados);
+    // A DEFINIR: a planta não tira marca de altura nem de peitoril. Só sai a do peitoril, quando o
+    // tipo muda para um que não tem peitoril (o campo deixa de existir).
+    let marcas = if modelo.tipo != atual.tipo && modelo.tipo != TipoAbertura::Janela {
+        projeto.marcas_a_definir(&atual.etiquetas, &[ETIQUETA_A_DEFINIR_PEITORIL])
+    } else {
+        Vec::new()
+    };
     let (_, registro) = projeto
         .transacao("Alterar porta/janela/vão", |tx| {
             tx.alterar(id, |a| {

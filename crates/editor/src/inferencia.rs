@@ -294,10 +294,32 @@ pub fn capturar(
         preferir_o_do_objeto_em_edicao(&mut cands);
         cands
             .into_iter()
+            .filter(|c| !projeta_no_inicio(ctx, estado, proj, cursor, c))
             .find(|c| !c.verificar || !escondido_no_modo(ctx, snap, c.ponto))
             .map(|c| finalizar(ctx, estado, c))
     })
     .flatten()
+}
+
+/// Com o eixo travado, um alvo cuja projeção no eixo cai no próprio ponto inicial (a borda da face de onde a medida
+/// saiu, com a trava na normal dela) não diz aonde ir: a medida ficaria presa em zero com o cursor longe. Responde o
+/// eixo sob o cursor, como já é com a face (ver o passo 5 de `candidatos`). Perto do ponto inicial na tela, ele vale.
+fn projeta_no_inicio(
+    ctx: &Contexto,
+    estado: &EstadoDaInferencia,
+    proj: &Projetor,
+    cursor: (f64, f64),
+    c: &Candidato,
+) -> bool {
+    let (Some(eixo), Some(p0)) = (estado.trava, estado.ponto_inicial) else {
+        return false;
+    };
+    let dir = direcao_do_eixo(&ctx.transformacao, eixo);
+    c.projetavel
+        && distancia(projetar_na_reta(p0, dir, c.ponto), p0) < 1.0
+        && proj
+            .px(p0)
+            .is_none_or(|px| dist2(px, cursor) > TOLERANCIA_CAPTURA_PX * ctx.escala)
 }
 
 /// Gera os candidatos. `inferir` falso deixa só o que a escolha usa (ponta, aresta, face): sem origem, meio, eixo,

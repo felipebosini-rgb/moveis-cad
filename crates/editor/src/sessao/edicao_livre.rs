@@ -12,9 +12,11 @@
 //!
 //! **Medidas.** A fita dentro do modo usa a inferência (`inferencia.rs`): o primeiro clique marca o ponto inicial,
 //! o segundo fecha a medida. A caixa de medidas do rodapé aceita um valor digitado, aplicado na direção travada
-//! (setas) ou na direção do cursor.
+//! (setas) ou na direção do cursor. O Mover (`transformar_livre.rs`) usa a mesma inferência: o primeiro clique marca a
+//! partida, e o segundo, ou a distância digitada, a chegada; a pegada fica até gravar ou Esc.
 //!
-//! **Esc em camadas.** Trava de eixo; medida em andamento; a fita; a escolha; e por fim sai do modo.
+//! **Esc em camadas.** Trava de eixo; caixa com texto; pegada (da face ou do Mover); medida em andamento; a fita; a
+//! escolha; e por fim sai do modo.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -107,6 +109,11 @@ pub(crate) struct EdicaoLivre {
     /// O que o puxar tem: a face pega (depois do primeiro clique) e a face sob o cursor (antes dele).
     pub(crate) puxar: super::puxar_livre::EstadoDoPuxar,
     pub(crate) offset: super::offset_livre::EstadoDoOffset,
+    /// O que o Mover tem: a pegada (partida e prévia), a escolha temporária e a geometria em que vale.
+    pub(crate) transformar: super::transformar_livre::EstadoDeTransformar,
+    /// O arrasto em curso já marcou a partida do Mover. Se ela sair antes do soltar (Esc, Ctrl+Z), o soltar não marca
+    /// outra. Fica fora de `transformar`, que se zera justamente nesses casos.
+    pub(crate) arrasto_do_mover: bool,
     /// A direção (unitária, no mundo) da reta que a Trena mede: a da aresta ou da linha-guia do primeiro clique. `None`
     /// quando a medida é de ponto. Só se lê por `Sessao::direcao_da_medida`, que confere a ferramenta e o ponto inicial.
     pub(crate) direcao_da_trena: Option<V3>,
@@ -188,6 +195,8 @@ impl EdicaoLivre {
             borracha: Default::default(),
             puxar: Default::default(),
             offset: Default::default(),
+            transformar: Default::default(),
+            arrasto_do_mover: false,
             direcao_da_trena: None,
         }
     }
@@ -647,6 +656,7 @@ impl Sessao {
             e.borracha = Default::default();
             e.puxar = Default::default();
             e.offset = Default::default();
+            e.transformar = Default::default();
             e.direcao_da_trena = None;
         }
         self.garantir_captura();
@@ -994,6 +1004,8 @@ impl Sessao {
         };
         let mut sob_cursor = None;
         let mut alvos_do_puxar = None;
+        let mut sob_do_mover = None;
+        let mut alvos_do_mover = None;
         let (captura, chave) = match ferramenta {
             Ferramenta::Selecionar
             | Ferramenta::FitaMetrica
@@ -1019,6 +1031,25 @@ impl Sessao {
                     Some(ChaveDaCaptura::de(ferramenta, &pecas, &estado)),
                 )
             }
+            Ferramenta::Mover => {
+                let Some(pecas) = self.pecas_da_edicao() else {
+                    return;
+                };
+                let captura = inferencia::capturar(&pecas.contexto(), &estado, pos);
+                // Sem nada escolhido nem pegada, a marca mostra o que o clique pegaria (a mesma conta do Selecionar).
+                let sem_escolha = self
+                    .edicao_livre
+                    .as_ref()
+                    .is_some_and(|e| e.escolhidos.is_empty() && e.transformar.pegada.is_none());
+                if sem_escolha {
+                    sob_do_mover = Some(super::transformar_livre::sob_o_cursor(&pecas, pos));
+                }
+                alvos_do_mover = Some(Arc::clone(&pecas.alvos));
+                (
+                    captura,
+                    Some(ChaveDaCaptura::de(ferramenta, &pecas, &estado)),
+                )
+            }
             _ => (None, None),
         };
         if let Some(e) = self.edicao_livre.as_mut() {
@@ -1030,6 +1061,10 @@ impl Sessao {
             e.captura = captura;
             e.cursor = Some(pos);
             e.chave_da_captura = chave;
+            if ferramenta == Ferramenta::Mover {
+                e.transformar.alvos = alvos_do_mover;
+                e.transformar.sob_o_cursor = sob_do_mover.unwrap_or_default();
+            }
             if let Some(alvos) = alvos_do_puxar {
                 if ferramenta == Ferramenta::Offset {
                     e.offset.alvos = Some(alvos);
@@ -1392,14 +1427,18 @@ impl Sessao {
             || e.desenho.inicio.is_some()
             || e.puxar.pegada.is_some()
             || e.offset.pegada.is_some()
+            || e.transformar.pegada.is_some()
         {
             // O aviso de recusa do puxar sai com a face (item 8): o segundo Esc o tira da faixa na hora.
-            let soltou_a_face = e.puxar.pegada.is_some() || e.offset.pegada.is_some();
+            let soltou_a_face = e.puxar.pegada.is_some()
+                || e.offset.pegada.is_some()
+                || e.transformar.pegada.is_some();
             e.inferencia.ponto_inicial = None;
             e.inferencia.referencia = None;
             e.desenho = Default::default();
             e.puxar.pegada = None;
             e.offset.pegada = None;
+            e.transformar = Default::default();
             e.offset.recusado = false;
             e.puxar.cabe_menor = false;
             e.caixa.limpar();
@@ -1423,6 +1462,9 @@ impl Sessao {
         }
         if self.ferramenta == Ferramenta::Offset {
             return Some(self.texto_do_passo_do_offset());
+        }
+        if self.ferramenta == Ferramenta::Mover {
+            return Some(self.texto_do_passo_do_mover());
         }
         let comeco = e.desenho.inicio.is_some();
         let texto = match self.ferramenta {
@@ -1484,6 +1526,19 @@ impl Sessao {
                         .is_some_and(|a| !Arc::ptr_eq(a, &alvos))
                     {
                         e.offset = Default::default();
+                    }
+                    // O Mover guarda a geometria em que pegou: uma malha nova larga a pegada (e a escolha temporária).
+                    if e.transformar
+                        .alvos
+                        .as_ref()
+                        .is_some_and(|a| !Arc::ptr_eq(a, &alvos))
+                    {
+                        let tinha_pegada = e.transformar.pegada.is_some();
+                        e.transformar = Default::default();
+                        if tinha_pegada {
+                            e.inferencia.ponto_inicial = None;
+                            e.desenho = Default::default();
+                        }
                     }
                 }
             }
@@ -1714,8 +1769,12 @@ impl Sessao {
     /// a posição do objeto, a vista ou a geometria. Num quadro igual ao anterior, é só entregar o que já está pronto.
     pub fn destaques_livres(&mut self) -> Arc<Vec<vista3d::Destaque3d>> {
         let puxar = self.face_do_puxar_destacada();
+        let pegos = self.pegos_para_mover();
         if self.edicao_livre.as_ref().is_none_or(|e| {
-            e.escolhidos.is_empty() && e.borracha.marcadas.is_empty() && puxar.is_none()
+            e.escolhidos.is_empty()
+                && e.borracha.marcadas.is_empty()
+                && puxar.is_none()
+                && pegos.is_empty()
         }) {
             return Arc::new(Vec::new());
         }
@@ -1725,13 +1784,19 @@ impl Sessao {
         let Some(e) = self.edicao_livre.as_mut() else {
             return Arc::new(Vec::new());
         };
+        // Com a pegada do Mover, o que se destaca é a pegada; senão, a escolha.
+        let destacados = if pegos.is_empty() {
+            &e.escolhidos
+        } else {
+            &pegos
+        };
         if let Some(c) = e.destaques.as_ref()
             && c.camera == pecas.camera
             && c.corte == pecas.corte
             && c.transformacao == pecas.transformacao
             && c.viewport == pecas.viewport
             && c.escala == pecas.escala
-            && c.escolhidos == e.escolhidos
+            && c.escolhidos == *destacados
             && c.marcadas == e.borracha.marcadas
             && c.puxar == puxar
             && Arc::ptr_eq(&c.alvos, &pecas.alvos)
@@ -1740,7 +1805,7 @@ impl Sessao {
         }
         let lista = Arc::new(montar_destaques(
             &pecas,
-            &e.escolhidos,
+            destacados,
             &e.borracha.marcadas,
             puxar,
         ));
@@ -1750,7 +1815,7 @@ impl Sessao {
             transformacao: pecas.transformacao,
             viewport: pecas.viewport,
             escala: pecas.escala,
-            escolhidos: e.escolhidos.clone(),
+            escolhidos: destacados.clone(),
             marcadas: e.borracha.marcadas.clone(),
             puxar,
             alvos: Arc::clone(&pecas.alvos),

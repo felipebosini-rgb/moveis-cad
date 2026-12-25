@@ -472,7 +472,14 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                         </button>
                     }
                 }}
-                {botao_salvar(ctx, t_salvar_id, rev)}
+                {botao_salvar(
+                    ctx,
+                    t_salvar_id,
+                    rev,
+                    StoredValue::new_local(Rc::new(move || {
+                        let _ = abas::salvar_id(ctx, t_salvar_id);
+                    }) as Rc<dyn Fn()>),
+                )}
             </div>
             <div class="folha-caixa">
                 <div class="faixas-folha">
@@ -733,15 +740,20 @@ pub(super) fn botao_refazer(ctx: Ctx, id: u64, rev: RwSignal<u64>) -> impl IntoV
 }
 
 /// O botão "Salvar" (ou "Salvar alterações", com alteração pendente). Some em só leitura.
-pub(super) fn botao_salvar(ctx: Ctx, id: u64, rev: RwSignal<u64>) -> impl IntoView {
+/// `ao_clicar` é o que ele faz: a folha da planta passa `abas::salvar_id`; a vista passa a regra
+/// dela (com medida digitada, não salva).
+pub(super) fn botao_salvar(
+    ctx: Ctx,
+    id: u64,
+    rev: RwSignal<u64>,
+    ao_clicar: StoredValue<Rc<dyn Fn()>, LocalStorage>,
+) -> impl IntoView {
     move || {
         let _ = rev.get();
         let pendentes = abas::alteracoes_pendentes(ctx, id);
         (!abas::somente_leitura(ctx, id)).then(|| {
             view! {
-                <button class="botao" on:click=move |_| {
-                    let _ = abas::salvar_id(ctx, id);
-                }>
+                <button class="botao" on:click=move |_| ao_clicar.with_value(|acao| acao())>
                     {if pendentes { "Salvar alterações" } else { "Salvar" }}
                 </button>
             }
@@ -1606,6 +1618,7 @@ fn abrir_abertura(t: &Trabalho, id: Id<Abertura>) {
     let Some((tipo, largura, altura, peitoril)) = dados else {
         return;
     };
+    let a_conferir = abas::ler(t.ctx, t.id, |p, _| ct::abertura_a_conferir(p, id)).unwrap_or(false);
     zerar_rolagem(t);
     t.painel.set(Some(Painel::Abertura {
         rev: t.rev.get_untracked(),
@@ -1618,6 +1631,7 @@ fn abrir_abertura(t: &Trabalho, id: Id<Abertura>) {
         ],
         ativo: 0,
         erro: None,
+        a_conferir,
     }));
 }
 
@@ -1975,6 +1989,8 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
                 };
             });
         }
+        // A marcação de ponto é da vista da parede (`parede.rs`); a folha da planta não faz nada com ela.
+        AcaoDoPainel::MarcarTipo(_) => {}
     }
 }
 

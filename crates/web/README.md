@@ -319,24 +319,37 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
 
 ## Parede vista de frente (P2a)
 
-Tocar numa parede do croqui e apertar "Detalhar parede" (no painel) abre a vista de frente, como quem está
-dentro do cômodo: a parede e os móveis, a corrente de cotas (com a largura), o pé-direito, a altura e o peitoril
-de cada abertura, os pontos de instalação, e a miniatura da planta com a seta. Corrigir é o P2b: um toque numa cota,
-ou no corpo de uma porta, janela ou vão, abre um painel (`src/tela/painel_da_parede.rs`; a decisão está em
+Tocar numa parede do croqui e apertar "Detalhar parede" (no painel) abre a vista de frente, como quem está dentro
+do cômodo: a parede e os móveis, a corrente de cotas (com a largura), o pé-direito, a altura e o peitoril de cada
+abertura, os pontos de instalação, e a miniatura da planta com a seta. Corrigir é o P2b: um toque numa cota, ou no
+corpo de uma porta, janela ou vão, abre um painel (`src/tela/painel_da_parede.rs`; a decisão está em
 `src/medir_parede.rs`) onde se digitam as medidas da trena, e "Confirmar" grava; o toque no pé-direito corrige o do
 cômodo. Numa abertura, o painel se põe do lado oposto ao centro dela, e o miolo do painel (não a vista) rola para o
-topo ao mostrar um erro ou um aviso. O toque no vazio da vista fecha o painel, mas não quando há algo digitado nele:
-a medida digitada não se perde por um toque sem querer. Com o canto direito bloqueado (largura ainda estimada), não há teclado: a medida se trava na planta. A
-vista troca com a folha em `ProjetoAberto` pelo `Detalhe` da aba (sobrevive a trocar de aba).
-A câmera da vista é própria, e a da planta não muda. A câmera que a pessoa deixou na parede volta se a vista for
-montada de novo (salvar, trocar de aba) e se apaga no "Ajustar", ao trocar de lado e ao voltar à planta. "Desfazer"
-na vista não passa do topo do histórico que ela guardou ao abrir. Parede solta mede pelo eixo (a faixa avisa), e a
-seta da miniatura nasce dentro do cômodo, até a parede vizinha. Regras de contagem e de desenho: `src/elevacao_tela.rs`
-(sem `web_sys`, testado no Linux).
+topo ao mostrar um erro ou um aviso. O toque no vazio da vista fecha o painel, mas não quando há algo digitado
+nele: a medida digitada não se perde por um toque sem querer. Com o canto direito bloqueado (largura ainda
+estimada), não há teclado: a medida se trava na planta. A porta e a janela desenhadas nascem "A DEFINIR", e a marca
+só sai na vista, com todas as medidas tocadas. A vista troca com a folha em `ProjetoAberto` pelo `Detalhe` da aba
+(sobrevive a trocar de aba). A câmera da vista é própria, e a da planta não muda. A câmera que a pessoa deixou na
+parede volta se a vista for montada de novo (salvar, trocar de aba) e se apaga no "Ajustar", ao trocar de lado e ao
+voltar à planta. "Desfazer" na vista não passa do topo do histórico que ela guardou ao abrir. Parede solta mede
+pelo eixo (a faixa avisa), e a seta da miniatura nasce dentro do cômodo, até a parede vizinha. Regras de contagem e
+de desenho: `src/elevacao_tela.rs` (sem `web_sys`, testado no Linux).
+
+Marcar pontos (P3): "Marcar ponto" abre a grade com os tipos em três grupos; escolhido um, ele fica armado, e um
+toque na parede, no x tocado, abre um ponto novo. A distância se confirma tocando ou digitando (só a distância do
+toque é arredondada a 10 mm; a digitada vale como foi digitada); sem altura, o ponto nasce com "altura?". Tocar num ponto abre a correção (distância, altura, "Apagar", e "Desfazer"
+traz de volta). O contador "Faltam N medidas nesta parede", no canto da vista, abre a primeira medida que falta.
+Desarma pelo botão do tipo, por Esc sem painel, ao salvar, ao voltar à planta e ao trocar de aba.
+Medida digitada e não confirmada (regras 11 a 15): "Salvar", um toque na parede, o contador e "Marcar ponto" não a
+perdem e não salvam nem trocam o painel. Com painel aberto, a frase de recusa aparece dentro dele, no lugar do aviso;
+sem painel, na faixa. Um toque numa cota da própria abertura leva o foco à linha dela, sem perder nada; no corpo dela
+e no pé-direito, nada acontece. A frase some na próxima ação do painel e quando ele fecha. Com um tipo armado, todo toque dentro da parede vale como marcação; com medida digitada, ele é recusado, também sobre a cota da porta aberta. Código em
+`src/ponto_da_parede.rs` (as contas) e `src/tela/painel_da_parede.rs` (a grade e o painel do ponto).
 
 - **Testes:** `cargo test -p web`, e no navegador `NODE_PATH=/opt/node-tools/node_modules node testes/parede.mjs`
   (depois de `trunk build --release`). Os blocos de cota, espelho, desfazer, saiu do desenho, câmera, parede solta,
-  gestos e layout ficam nele. A correção pelo painel (P2b) fica nos blocos 14 a 28.
+  gestos e layout ficam nele. A correção pelo painel (P2b) fica nos blocos 14 a 30b; a marcação de pontos (P3), nos
+  blocos 31 a 39.
 
 ## Onde fica o quê
 
@@ -349,7 +362,7 @@ seta da miniatura nasce dentro do cômodo, até a parede vizinha. Regras de cont
 - `src/relogio.rs`: relógio do navegador (`Date.now()`, `performance.now()`).
 - `src/abertos.rs`: as regras das abas (ordem, quem fica na frente ao fechar, nome repetido, teto de quantidade e de memória). Função pura.
 - `src/tela/folha.rs`: a folha do croqui (svg, pointer events, barra, dica e faixa de avisos). `testes/croqui.mjs`: o teste de navegador do croqui.
-- `src/tela/parede.rs`: a parede vista de frente (`VistaDaParede`: a barra, a câmera própria, o desenho, as cotas, os pontos e a miniatura). `src/elevacao_tela.rs`: as contas dela (cotas, enquadramento, silhueta, desenho do `cad2d`). `testes/parede.mjs`: o teste de navegador da vista.
+- `src/tela/parede.rs`: a parede vista de frente (`VistaDaParede`: a barra, a câmera própria, o desenho, as cotas, os pontos e a miniatura). `src/elevacao_tela.rs`: as contas dela (cotas, enquadramento, silhueta, desenho do `cad2d`). `src/ponto_da_parede.rs`: o painel de um ponto de instalação na vista (P3), sem tela. `testes/parede.mjs`: o teste de navegador da vista.
 - `src/tela.rs`: as telas em Leptos (a lista, a importação, o projeto aberto, a recuperação). `src/tela/abas.rs`: os projetos abertos (estado, abrir, fechar, teto, confirmação do aparelho); `src/tela/faixa.rs`: a faixa e as perguntas de fechar e exportar.
 - `index.html`: casca, CSS, meta viewport do iPad, registro do service worker.
 - `sw.js`: service worker. O bloco entre os marcadores `@@BUILD` é reescrito pelo gancho.

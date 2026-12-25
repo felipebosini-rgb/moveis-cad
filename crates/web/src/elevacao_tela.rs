@@ -708,7 +708,7 @@ pub fn pontos_na_vista(face: &Face, camera: Camera, tela: Tela) -> Vec<PontoNaVi
             match p.altura.filter(|a| a.is_finite()) {
                 Some(altura) => PontoNaVista {
                     id: p.id,
-                    texto: sigla.to_owned(),
+                    texto: format!("{sigla} h={}", ct::texto_do_valor(altura, false)),
                     centro: camera.para_tela(PontoPlanta::novo(p.distancia, altura), tela),
                     guia: None,
                 },
@@ -1445,7 +1445,7 @@ mod testes {
             ..face
         };
         let p = &pontos_na_vista(&com_altura, camera, tela)[0];
-        assert_eq!(p.texto, "TB");
+        assert_eq!(p.texto, "TB h=1100");
         assert!(p.guia.is_none());
         perto(
             p.centro.y,

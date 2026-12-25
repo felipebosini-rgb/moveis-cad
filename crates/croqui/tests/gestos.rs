@@ -12,7 +12,10 @@ use comum::{
 };
 use croqui::gestos::{Gesto, inserir, reconhecer};
 use croqui::itens::Item;
-use modelo::{Fase, Historico, Id, LadoReferencia, Parede, PontoPlanta, Projeto, TipoAbertura};
+use modelo::{
+    Abertura, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL, Fase, Historico, Id,
+    LadoReferencia, Parede, PontoPlanta, Projeto, TipoAbertura,
+};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -2183,4 +2186,61 @@ fn amostrar_pontos(a: PontoPlanta, b: PontoPlanta) -> Vec<PontoPlanta> {
             PontoPlanta::novo(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
         })
         .collect()
+}
+
+/// Nomes das etiquetas da abertura gravada pelo gesto, na ordem em que ela as leva.
+fn nomes_da_abertura_gravada(c: &Cena, id: Id<Abertura>) -> Vec<String> {
+    c.projeto
+        .aberturas()
+        .obter(id)
+        .expect("abertura")
+        .etiquetas
+        .iter()
+        .map(|e| {
+            c.projeto
+                .etiquetas()
+                .obter(*e)
+                .expect("etiqueta")
+                .nome
+                .clone()
+        })
+        .collect()
+}
+
+#[test]
+fn porta_e_janela_pelos_gestos_nascem_com_as_marcas_a_definir() {
+    // Porta: só a marca da altura. Janela: a da altura e a do peitoril, nessa ordem.
+    let (mut c, _, q) = cenario(0.0, LadoReferencia::Centro, false);
+    let pontos = traco_na_planta(
+        Forma::PortaArco { corda: 900.0 },
+        &q,
+        LadoReferencia::Centro,
+        1.0,
+        false,
+        5.0,
+        None,
+    );
+    let g = reconhecer(&c.projeto, c.nivel, &pontos, 5.0, 22.5);
+    let (id_porta, _, _) = inserir(&mut c.projeto, c.nivel, &g, Fase::Existente).expect("porta");
+    assert_eq!(
+        nomes_da_abertura_gravada(&c, id_porta),
+        vec![ETIQUETA_A_DEFINIR_ALTURA]
+    );
+
+    let (mut c, _, q) = cenario(0.0, LadoReferencia::Centro, false);
+    let pontos = traco_na_planta(
+        Forma::Janela { largura: 1200.0 },
+        &q,
+        LadoReferencia::Centro,
+        1.0,
+        false,
+        5.0,
+        None,
+    );
+    let g = reconhecer(&c.projeto, c.nivel, &pontos, 5.0, 22.5);
+    let (id_janela, _, _) = inserir(&mut c.projeto, c.nivel, &g, Fase::Existente).expect("janela");
+    assert_eq!(
+        nomes_da_abertura_gravada(&c, id_janela),
+        vec![ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL]
+    );
 }

@@ -489,7 +489,7 @@ fn t12_peca_bloqueada_dentro_recusa_com_a_frase_e_nada_muda() {
         x.groups.get_mut(&a).expect("A").locked = true;
         Ok(())
     })
-    .expect("tranca A");
+    .expect("bloqueia A");
     let antes = AlvosLivres::de_modelo(&m);
     let erro = desenho::apagar(&mut m, &[AlvoRef::Grupo(pai)], None).expect_err("recusa");
     assert_eq!(erro.to_string(), "Há uma peça bloqueada no grupo.");
@@ -508,7 +508,7 @@ fn t12_peca_bloqueada_dentro_recusa_com_a_frase_e_nada_muda() {
         x.groups.get_mut(&pai2).expect("P").locked = true;
         Ok(())
     })
-    .expect("tranca P");
+    .expect("bloqueia P");
     let erro2 = desenho::apagar(&mut m2, &[AlvoRef::Grupo(pai2)], None).expect_err("recusa");
     assert!(
         erro2.to_string().contains("o grupo está bloqueado"),
@@ -670,5 +670,139 @@ fn tempo_da_limpeza_com_385_grupos_do_usuario() {
     println!(
         "limpeza: 770 peças em 385 grupos, operar sem mudança: {:.1} ms",
         tempo.as_secs_f64() * 1e3
+    );
+}
+
+#[test]
+fn r3_a_tirar_de_p_os_dois_e_p_some_so_com_um_p_fica() {
+    let mut m = ModeloLivre::novo();
+    let a = peca(&mut m, 0.0);
+    let b = peca(&mut m, 0.6);
+    let pai = grupo(&mut m, &[a, b], "P");
+    m.operar(None, |x| x.set_parent(&[a, b], None))
+        .expect("tira A e B de P");
+    assert!(!m.modelo().groups.contains_key(&pai), "P sem nada some");
+    let al = AlvosLivres::de_modelo(&m);
+    assert!(
+        !alvos_do_grupo(&al, a).is_empty() && !alvos_do_grupo(&al, b).is_empty(),
+        "A e B ficam com as faces"
+    );
+    assert!(al.grupos.vazia(), "sem P, nenhum grupo do usuário");
+
+    // só A sai: P fica com B
+    let mut m2 = ModeloLivre::novo();
+    let a2 = peca(&mut m2, 0.0);
+    let b2 = peca(&mut m2, 0.6);
+    let pai2 = grupo(&mut m2, &[a2, b2], "P");
+    m2.operar(None, |x| x.set_parent(&[a2], None))
+        .expect("tira A de P");
+    assert!(m2.modelo().groups.contains_key(&pai2), "P fica com B");
+    assert_eq!(m2.modelo().groups[&a2].parent, None, "A saiu de P");
+    assert_eq!(
+        AlvosLivres::de_modelo(&m2)
+            .grupos
+            .grupo(pai2)
+            .expect("P")
+            .numero_de_pecas(),
+        1
+    );
+}
+
+#[test]
+fn r3_b_p_com_a_e_instancia_se_desfaz_e_a_instancia_fica_solta() {
+    let mut m = ModeloLivre::novo();
+    let a = peca(&mut m, 0.0);
+    let pai = grupo(&mut m, &[a], "P");
+    let i = instancia_solta(&mut m);
+    m.operar(None, |x| x.set_parent(&[i], Some(pai)))
+        .expect("põe a instância em P");
+    let al = AlvosLivres::de_modelo(&m);
+    desenho::apagar(&mut m, &alvos_do_grupo(&al, a), None).expect("apaga A");
+    assert!(
+        !m.modelo().groups.contains_key(&pai),
+        "P some: sem grupo filho, desfaz-se"
+    );
+    assert_eq!(
+        m.modelo().instances[&i].parent,
+        None,
+        "a instância fica solta"
+    );
+}
+
+#[test]
+fn r3_c_tres_niveis_cada_apagada_leva_so_o_seu_nivel() {
+    // P1 contém P2 (que contém A) e C: apagar A tira A e P2, e P1 fica com C
+    let mut m = ModeloLivre::novo();
+    let a = peca(&mut m, 0.0);
+    let c = peca(&mut m, 3.0);
+    let p2 = grupo(&mut m, &[a], "P2");
+    let p1 = grupo(&mut m, &[p2, c], "P1");
+    let al = AlvosLivres::de_modelo(&m);
+    desenho::apagar(&mut m, &alvos_do_grupo(&al, a), None).expect("apaga A");
+    let g = m.modelo();
+    assert!(
+        !g.groups.contains_key(&a) && !g.groups.contains_key(&p2),
+        "A e P2 somem"
+    );
+    assert!(
+        g.groups.contains_key(&p1) && g.groups.contains_key(&c),
+        "P1 fica com C"
+    );
+    assert_eq!(g.groups[&c].parent, Some(p1), "C continua dentro de P1");
+
+    // apagar C (P1 contém P2, com A): P1, P2 e A ficam
+    let mut m2 = ModeloLivre::novo();
+    let a2 = peca(&mut m2, 0.0);
+    let c2 = peca(&mut m2, 3.0);
+    let p2b = grupo(&mut m2, &[a2], "P2");
+    let p1b = grupo(&mut m2, &[p2b, c2], "P1");
+    let al2 = AlvosLivres::de_modelo(&m2);
+    desenho::apagar(&mut m2, &alvos_do_grupo(&al2, c2), None).expect("apaga C");
+    let g2 = m2.modelo();
+    assert!(!g2.groups.contains_key(&c2), "C some");
+    assert!(
+        g2.groups.contains_key(&p1b) && g2.groups.contains_key(&p2b) && g2.groups.contains_key(&a2),
+        "P1, P2 e A ficam"
+    );
+}
+
+#[test]
+fn r3_d_etiqueta_bloqueada_dentro_de_p_recusa_e_nada_muda() {
+    let mut m = ModeloLivre::novo();
+    let a = peca(&mut m, 0.0);
+    let pai = grupo(&mut m, &[a], "P");
+    let i = instancia_solta(&mut m);
+    m.operar(None, |x| {
+        x.set_parent(&[i], Some(pai))?;
+        x.instances.get_mut(&i).expect("instância").tag = Some("Ferragem".to_string());
+        x.locked_tags.insert("Ferragem".to_string());
+        Ok(())
+    })
+    .expect("etiqueta bloqueada dentro de P");
+    let antes = AlvosLivres::de_modelo(&m);
+    let erro = desenho::apagar(&mut m, &[AlvoRef::Grupo(pai)], None).expect_err("recusa");
+    assert_eq!(erro.to_string(), "Há uma peça bloqueada no grupo.");
+    assert_eq!(
+        AlvosLivres::de_modelo(&m),
+        antes,
+        "o modelo fica como estava"
+    );
+}
+
+#[test]
+fn r3_e_previa_de_grupo_nao_tem_segmento() {
+    let mut m = ModeloLivre::novo();
+    let a = peca(&mut m, 0.0);
+    let b = peca(&mut m, 0.6);
+    let pai = grupo(&mut m, &[a, b], "P");
+    let previa = transformar::previa(&m, &[AlvoRef::Grupo(pai)]);
+    assert!(
+        previa.segmentos.is_empty(),
+        "prévia de grupo: nenhum segmento"
+    );
+    let copia = transformar::previa_da_copia(&m, &[AlvoRef::Grupo(pai)]);
+    assert!(
+        copia.segmentos.is_empty(),
+        "prévia da cópia: nenhum segmento"
     );
 }

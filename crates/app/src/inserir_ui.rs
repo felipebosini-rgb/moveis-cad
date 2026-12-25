@@ -406,7 +406,7 @@ impl EstadoDeInsercao {
     /// O aviso que o diálogo mostra junto dos botões quando não há chapas no catálogo; vazio se há.
     pub fn aviso_sem_chapas(&self) -> &'static str {
         if self.sem_chapas() {
-            "O catálogo da empresa ainda não tem chapas, e o móvel sai delas. Cancele e traga a sua planilha em Móveis > Catálogo da empresa."
+            "O catálogo da empresa está sem chapas, e o móvel sai delas. Cancele e traga a sua planilha em Móveis > Catálogo da empresa."
         } else {
             ""
         }
@@ -1165,7 +1165,7 @@ mod testes {
         assert!(vazio.sem_chapas());
         assert_eq!(
             vazio.aviso_sem_chapas(),
-            "O catálogo da empresa ainda não tem chapas, e o móvel sai delas. Cancele e traga a sua planilha em Móveis > Catálogo da empresa."
+            "O catálogo da empresa está sem chapas, e o móvel sai delas. Cancele e traga a sua planilha em Móveis > Catálogo da empresa."
         );
         let erro = vazio.pedido().unwrap_err();
         assert!(erro.contains("Importe"), "{erro}");

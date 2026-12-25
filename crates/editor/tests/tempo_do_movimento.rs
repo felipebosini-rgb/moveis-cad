@@ -231,29 +231,31 @@ fn movimento_com_200_mil_entidades_no_objeto_em_edicao() {
 }
 
 /// As caixas de `caixas`, com a metade das primeiras (cada caixa tem 6 faces, em ordem de id) num grupo de peça e
-/// esses grupos dentro de um grupo do usuário: é o objeto com grupo fechado.
-fn caixas_com_metade_num_grupo(caixas: usize) -> ModeloLivre {
+/// esses grupos dentro de um grupo do usuário: é o objeto com grupo fechado. Devolve o modelo e o id desse grupo (P).
+fn caixas_com_metade_num_grupo(caixas: usize) -> (ModeloLivre, u32) {
     let mut m = casos::caixas_diretas(caixas);
     let mut faces: Vec<u32> = m.modelo().faces.keys().copied().collect();
     faces.sort_unstable();
     assert_eq!(faces.len(), caixas * 6, "cada caixa tem 6 faces");
     let metade = caixas / 2;
-    m.operar(None, |x| {
-        let mut pecas = Vec::with_capacity(metade);
-        for caixa in faces.chunks(6).take(metade) {
-            pecas.push(x.group(caixa, "Peça".to_string())?);
-        }
-        x.group(&pecas, "Conjunto".to_string())
-    })
-    .expect("grupo do usuário sobre a metade das caixas");
-    m
+    let p = m
+        .operar(None, |x| {
+            let mut pecas = Vec::with_capacity(metade);
+            for caixa in faces.chunks(6).take(metade) {
+                pecas.push(x.group(caixa, "Peça".to_string())?);
+            }
+            x.group(&pecas, "Conjunto".to_string())
+        })
+        .expect("grupo do usuário sobre a metade das caixas");
+    (m, p)
 }
 
 /// Como `medir`, mas só a escolha (clique) e com o objeto de metade num grupo: a mesma escolha com `Fechados`
 /// (o clique com grupo fechado) e com `Desligada` (o de antes), nas mesmas vistas.
 fn medir_com_grupo_fechado(nome: &str, caixas: usize, distancia_em_larguras: f64, parede: bool) {
     let t0 = Instant::now();
-    let mut c = cenario_do_modelo(caixas_com_metade_num_grupo(caixas));
+    let (modelo, p) = caixas_com_metade_num_grupo(caixas);
+    let mut c = cenario_do_modelo(modelo);
     let montagem = t0.elapsed();
     let cam = camera_de(c.centro, c.largura * distancia_em_larguras);
     if parede {
@@ -284,12 +286,16 @@ fn medir_com_grupo_fechado(nome: &str, caixas: usize, distancia_em_larguras: f64
     };
     let (dm, dp, dx) = resumo(tempos(RegraDeGrupo::Desligada));
     let (fm, fp, fx) = resumo(tempos(RegraDeGrupo::Fechados));
+    // Com o grupo P aberto (G4b): o clique dentro de P, com as peças de P à vista.
+    let (am, ap, ax) = resumo(tempos(RegraDeGrupo::Aberto(p)));
     println!(
         "{nome} ({} entidades no objeto): montagem {:.0} ms; escolher Desligada mediana {dm:.3}, p95 {dp:.3}, máx {dx:.3} ms; \
-         escolher Fechados mediana {fm:.3}, p95 {fp:.3}, máx {fx:.3} ms; razão p95 {:.2}; pontos {}",
+         escolher Fechados mediana {fm:.3}, p95 {fp:.3}, máx {fx:.3} ms; escolher Aberto(P) mediana {am:.3}, p95 {ap:.3}, máx {ax:.3} ms; \
+         razão p95 {:.2}; razão Aberto(P) p95 {:.2}; pontos {}",
         c.entidades,
         montagem.as_secs_f64() * 1e3,
         fp / dp,
+        ap / dp,
         pontos.len()
     );
 }

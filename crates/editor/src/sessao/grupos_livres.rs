@@ -173,7 +173,14 @@ impl Sessao {
     /// Agrupa o que está escolhido num grupo do usuário novo, num passo ("Agrupar"). Depois, a escolha é o grupo
     /// inteiro. Escolha vazia avisa. Com uma operação em andamento, não faz nada.
     pub fn agrupar_escolhidos_livres(&mut self) {
+        // Operação no meio (Puxar, Mover...) manda: G não diz nada e não solta a peça (item 3 do G4).
         if self.operacao_em_andamento() {
+            return;
+        }
+        // Com grupo aberto, não há grupo dentro de grupo: nada muda e a frase diz para fechar (G4a).
+        if self.grupo_em_edicao().is_some() {
+            self.mensagem = "Feche o grupo para agrupar. Não há grupo dentro de grupo.".to_owned();
+            self.guardar_aviso_do_comando();
             return;
         }
         let Some(objeto) = self.editando_livre() else {
@@ -218,7 +225,14 @@ impl Sessao {
     /// Desfaz os grupos do usuário da escolha, num passo ("Desagrupar"). A escolha fica vazia. Sem grupo na escolha,
     /// avisa. Com uma operação em andamento, não faz nada.
     pub fn desagrupar_escolhidos_livres(&mut self) {
+        // Operação no meio (Puxar, Mover...) manda: nada muda e a mensagem fica como está (item 3 do G4).
         if self.operacao_em_andamento() {
+            return;
+        }
+        // Com grupo aberto, nada muda e a frase diz para fechar (G4a).
+        if self.grupo_em_edicao().is_some() {
+            self.mensagem = "Feche o grupo para desagrupar.".to_owned();
+            self.guardar_aviso_do_comando();
             return;
         }
         let Some(objeto) = self.editando_livre() else {
@@ -295,6 +309,10 @@ impl Sessao {
     /// superfícies, para a marca e a escolha se refazerem. Desligar tira os `Grupo` da escolha: sem a chave, o grupo
     /// não é alvo.
     pub fn definir_clique_em_grupo(&mut self, ligado: bool) {
+        // Sem a chave não há grupo aberto: desligar fecha o que estiver aberto.
+        if !ligado {
+            self.fechar_grupo();
+        }
         self.clique_em_grupo = ligado;
         self.esquecer_contas_do_grupo(!ligado);
         self.sincronizar_edicao_livre();
@@ -305,13 +323,15 @@ impl Sessao {
         self.clique_em_grupo
     }
 
-    /// A regra de grupo do clique e da caixa: `Fechados` com a chave, senão `Desligada`. O grupo aberto (`Aberto(P)`)
-    /// entra no G4, quando o grupo abre com duplo clique.
+    /// A regra de grupo do clique e da caixa: sem a chave, `Desligada`; com a chave, `Aberto(P)` se há grupo aberto e
+    /// `Fechados` se não há.
     pub(crate) fn regra_de_grupo(&self) -> RegraDeGrupo {
-        if self.clique_em_grupo {
-            RegraDeGrupo::Fechados
-        } else {
-            RegraDeGrupo::Desligada
+        if !self.clique_em_grupo {
+            return RegraDeGrupo::Desligada;
+        }
+        match self.grupo_em_edicao() {
+            Some(p) => RegraDeGrupo::Aberto(p),
+            None => RegraDeGrupo::Fechados,
         }
     }
 }
@@ -435,5 +455,86 @@ impl Sessao {
             }
         }
         linhas
+    }
+}
+
+impl Sessao {
+    /// O grupo do usuário aberto (G4a), se há. Sem modo, ou com a chave desligada, não há.
+    pub fn grupo_em_edicao(&self) -> Option<u32> {
+        self.edicao_livre.as_ref().and_then(|e| e.grupo_em_edicao)
+    }
+
+    /// Zera o que está no meio (inferência, desenho, puxar, offset, Mover, Girar e Escala, caixa de medidas e a captura),
+    /// sem gravar nem criar passo. Abrir e fechar o grupo trocam a escolha: o que estava pendente não vale mais.
+    pub(crate) fn largar_operacoes(&mut self) {
+        let Some(e) = self.edicao_livre.as_mut() else {
+            return;
+        };
+        e.inferencia = Default::default();
+        e.desenho = Default::default();
+        e.puxar = Default::default();
+        e.offset = Default::default();
+        e.transformar = Default::default();
+        e.caixa.limpar();
+        self.esquecer_contas_do_grupo(false);
+    }
+
+    /// Abre o grupo `p` (G4a): só com a chave, e com `p` na tabela. Grupo bloqueado não abre: a escolha vira `{Grupo(p)}`
+    /// e a frase diz por quê. Abrir zera a escolha e a base da sequência.
+    pub fn abrir_grupo(&mut self, p: u32) {
+        if !self.clique_em_grupo {
+            return;
+        }
+        let Some(objeto) = self.editando_livre() else {
+            return;
+        };
+        // Depois de um desfazer, a malha só se refaz no próximo desenho: aqui ela tem de ser a de agora.
+        self.atualizar_malhas_livres();
+        let Some(malha) = self.malhas_livres.get(&objeto) else {
+            return;
+        };
+        if !malha.alvos.contem(AlvoRef::Grupo(p)) {
+            return;
+        }
+        let bloqueado = self
+            .modelo_da_edicao()
+            .and_then(|m| bloqueio_do_grupo(m.modelo(), p));
+        if bloqueado == Some(Bloqueio::Grupo) {
+            if let Some(e) = self.edicao_livre.as_mut() {
+                e.escolhidos = BTreeSet::from([AlvoRef::Grupo(p)]);
+            }
+            self.mensagem = "Grupo bloqueado.".to_owned();
+            return;
+        }
+        self.largar_operacoes();
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.escolhidos.clear();
+            e.base_da_sequencia.clear();
+            e.grupo_em_edicao = Some(p);
+        }
+        self.mensagem.clear();
+    }
+
+    /// Fecha o grupo aberto (G4a): a escolha fica `{Grupo(p)}`. Sem grupo aberto, não faz nada.
+    pub fn fechar_grupo(&mut self) {
+        let Some(p) = self.grupo_em_edicao() else {
+            return;
+        };
+        // A frase de quem estava com o grupo aberto não vale depois de fechar (item 2 do G4).
+        self.mensagem.clear();
+        self.largar_operacoes();
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.grupo_em_edicao = None;
+            e.escolhidos = BTreeSet::from([AlvoRef::Grupo(p)]);
+            e.base_da_sequencia = e.escolhidos.clone();
+        }
+    }
+
+    /// Abre o grupo quando a escolha é um grupo só (`Grupo(p)`). Senão, não faz nada.
+    pub fn abrir_grupo_escolhido(&mut self) {
+        if let [AlvoRef::Grupo(p)] = self.escolhidos_livres().as_slice() {
+            let p = *p;
+            self.abrir_grupo(p);
+        }
     }
 }

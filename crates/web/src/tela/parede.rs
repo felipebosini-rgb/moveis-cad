@@ -19,13 +19,13 @@ use croqui::elevacao::{self, AlvoDaFace, Face};
 use croqui_movel::{self as cm, IdsAleatorios, Risco, TipoDeMovel};
 use js_sys::Array;
 use leptos::prelude::*;
-use modelo::{Id, Nivel, PontoPlanta, Projeto, TipoDePonto};
+use modelo::{Id, Movel, Nivel, PontoPlanta, Projeto, TipoDePonto};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{Element, KeyboardEvent, PointerEvent, ResizeObserver};
 
 use super::Ctx;
-use super::abas::{self, CroquiSinais};
+use super::abas::{self, CroquiSinais, PreviaGuardada};
 use super::folha::{self, Medida};
 use super::painel::{Acao as AcaoDoPainel, Quando};
 use super::painel_da_parede::painel_da_parede_view;
@@ -42,6 +42,10 @@ use crate::medir_parede::{
     frase_do_pe_direito, frase_do_que_falta,
 };
 use crate::movel_na_parede::{self as movel, PainelDoMovelNovo};
+use crate::movel_tocado::{
+    CampoDoMovel, CotaDoMovel, PainelDoMovel, PedidoDoMovel, cotas_do_movel,
+    e_frase_dos_encostados, frase_do_corrigido, frase_dos_encostados,
+};
 use crate::ponto_da_parede::{
     AlvoDoToque, CONFIRME_A_DISTANCIA, Falta, NaVista, PainelDoPonto, PedidoDoPonto, alvo_do_toque,
     faltas, frase_do_vao, texto_das_faltas,
@@ -67,6 +71,28 @@ const MSG_CONFIRME_PRIMEIRO: &str = "Confirme ou cancele a medida primeiro.";
 /// O painel diz por que "Salvar" não salva com medida digitada (decisão 11).
 const MSG_ANTES_DE_SALVAR: &str = "Confirme ou cancele a medida antes de salvar.";
 
+/// Se `texto` começa com uma das medidas da abertura (`MSG_ESTIMADA` ou `MSG_SOLTA`). Quando a medida deixa de ser
+/// estimada ou solta, a faixa tira esse aviso (ver o efeito da face).
+fn aviso_das_medidas(texto: &str) -> bool {
+    texto.starts_with(MSG_ESTIMADA) || texto.starts_with(MSG_SOLTA)
+}
+
+/// Se `texto` é um aviso da abertura da parede: as medidas (`aviso_das_medidas`) ou a frase dos móveis encostados
+/// (`e_frase_dos_encostados`). "Desfazer" e "Refazer" não o tiram da faixa (ver `Vista::limpar_faixa`).
+fn aviso_da_abertura(texto: &str) -> bool {
+    aviso_das_medidas(texto) || e_frase_dos_encostados(texto)
+}
+
+/// O aviso da abertura: a medida (`MSG_SOLTA` ou `MSG_ESTIMADA`, se houver) e a frase dos móveis encostados (se
+/// houver), juntas com um espaço. `None` se não há nenhuma das duas.
+fn mensagem_da_abertura(medidas: Option<&str>, encostados: Option<&str>) -> Option<String> {
+    match (medidas, encostados) {
+        (Some(medida), Some(encostados)) => Some(format!("{medida} {encostados}")),
+        (Some(medida), None) => Some(medida.to_owned()),
+        (None, encostados) => encostados.map(str::to_owned),
+    }
+}
+
 /// O que um toque na vista faz. Decidido dentro do empréstimo do projeto e aplicado depois (`Vista::tocar`).
 enum Resposta {
     /// Nada a abrir. Com medida digitada, o painel fica calado.
@@ -78,6 +104,15 @@ enum Resposta {
     Abrir(PainelDaVista),
     /// Com medida digitada, o toque numa cota da própria abertura aberta: o foco vai para este campo (decisão 14).
     Foco(medir::Campo),
+    /// O toque numa cota do próprio móvel aberto: o foco vai para o campo dela, sem reabrir o painel.
+    FocoNoMovel(CampoDoMovel),
+    /// Um móvel tocado (outro que o aberto, ou nenhum aberto): abre o painel dele.
+    AbrirMovel {
+        movel: Id<Movel>,
+        campo: Option<CampoDoMovel>,
+    },
+    /// Nada a fazer, e o painel aberto (do próprio móvel) fica como está.
+    Fica,
 }
 
 /// O traço em curso do "Desenhar móvel": os pontos (px) e a marca de tinta agendada. Fica fora de `Vista` (que é
@@ -120,9 +155,14 @@ struct Dados {
     desenho: DesenhoDaFace,
     /// As divisórias e prateleiras dos móveis da face (`pecas_dos_moveis`), desenhadas por cima do móvel.
     pecas: Vec<cm::PecaDoMovel>,
+    /// Os móveis da face (`moveis_da_face`); vazio se não se lê.
+    moveis: Vec<cm::MovelDaFace>,
     titulo: String,
     miniatura: Option<Miniatura>,
     outro_lado: Option<AlvoDaFace>,
+    /// A frase dos móveis encostados nesta parede que a vista não mostra (`frase_dos_encostados`); `None` se não há
+    /// nenhum, ou se a lista não se lê.
+    encostados: Option<String>,
 }
 
 /// O nível da vista: o escolhido na folha, ou o mais baixo do projeto. Sem nível, o provisório (só serve para ler).
@@ -145,15 +185,20 @@ fn ler_dados(
         let face = elevacao::face(p, nivel, &alvo)?;
         let estimados = vista::estimados(p, nivel, &face);
         let cotas = vista::cotas_da_face(&face, estimados);
+        let encostados = cm::encostados_fora(p, &face)
+            .ok()
+            .and_then(|nomes| frase_dos_encostados(&nomes));
         Ok(Dados {
             alvo,
             faixas: vista::quantas_faixas(&cotas),
             estimados,
             desenho: vista::desenho_da_face(p, &face),
             pecas: vista::pecas_dos_moveis(p, &face),
+            moveis: cm::moveis_da_face(p, &face).unwrap_or_default(),
             titulo: vista::titulo_da_face(p, &face),
             miniatura: vista::miniatura(p, escolhido, &alvo),
             outro_lado: elevacao::outro_lado(p, nivel, &alvo),
+            encostados,
             cotas,
             face,
         })
@@ -274,6 +319,52 @@ fn desenhar_cota(cota: &CotaDaFace, n: CotaNaVista) -> AnyView {
                 dominant-baseline="central"
             >
                 {n.valor}
+            </text>
+        </g>
+    }
+    .into_any()
+}
+
+/// Uma cota do móvel tocado, com as classes de `desenhar_cota` (`cota`, `cota-linha`, `cota-tracos`,
+/// `cota-valor`, `cota-estimada`), mais `data-cota-do-movel` e `cota-edicao` no campo que o teclado mexe.
+fn desenhar_cota_do_movel(cota: &CotaDoMovel, edicao: bool) -> AnyView {
+    let mut classe = String::from("cota");
+    if cota.estimada {
+        classe.push_str(" cota-estimada");
+    }
+    if edicao {
+        classe.push_str(" cota-edicao");
+    }
+    let data = match cota.campo {
+        CampoDoMovel::CantoEsquerdo => "canto-esquerdo",
+        CampoDoMovel::Largura => "largura",
+        CampoDoMovel::CantoDireito => "canto-direito",
+        CampoDoMovel::Altura => "altura",
+        CampoDoMovel::DoPiso => "do-piso",
+        CampoDoMovel::Profundidade => "profundidade",
+    };
+    let (a, b) = cota.linha;
+    let tracos: String = cota
+        .tracos
+        .iter()
+        .map(|(p, q)| format!("M{} {} L{} {}", p.x, p.y, q.x, q.y))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let girada = (cota.angulo != 0.0)
+        .then(|| format!("rotate({} {} {})", cota.angulo, cota.texto.x, cota.texto.y));
+    view! {
+        <g class=classe data-cota-do-movel=data>
+            <line class="cota-linha" x1=a.x y1=a.y x2=b.x y2=b.y />
+            <path class="cota-tracos" d=tracos />
+            <text
+                class="cota-valor"
+                transform=girada
+                x=cota.texto.x
+                y=cota.texto.y
+                text-anchor="middle"
+                dominant-baseline="central"
+            >
+                {cota.valor.clone()}
             </text>
         </g>
     }
@@ -438,8 +529,8 @@ impl Vista {
         self.tinta.try_set(Vec::new());
     }
 
-    /// Se o "Móvel novo" está aberto. Um toque no vazio não fecha a prévia. Um toque numa cota, ponto, porta ou janela
-    /// troca o painel, e Salvar, Voltar e Desfazer a fecham.
+    /// Se o "Móvel novo" está aberto. Um toque no vazio ou no corpo de um móvel não fecha a prévia. Um toque numa cota,
+    /// ponto, porta ou janela troca o painel. Salvar mantém a prévia; Voltar, Desfazer e Cancelar a fecham.
     fn movel_novo_aberto(self) -> bool {
         self.painel
             .with_untracked(|p| matches!(p, Some((_, PainelDaVista::MovelNovo(_)))))
@@ -476,10 +567,7 @@ impl Vista {
     /// entrada (ver `Detalhe::avisado`).
     fn limpar_faixa(self) {
         self.s.aviso.try_update(|aviso| {
-            if aviso
-                .as_ref()
-                .is_some_and(|a| a.texto != MSG_ESTIMADA && a.texto != MSG_SOLTA)
-            {
+            if aviso.as_ref().is_some_and(|a| !aviso_da_abertura(&a.texto)) {
                 *aviso = None;
             }
         });
@@ -491,10 +579,7 @@ impl Vista {
     fn tirar_pedido_do_desenho(self) {
         let pedido = self
             .faixa
-            .try_with_untracked(|f| {
-                f.as_deref()
-                    .is_some_and(|t| t == movel::CONTORNE || t == cm::MSG_DENTRO)
-            })
+            .try_with_untracked(|f| f.as_deref().is_some_and(movel::e_pedido_do_desenho))
             .unwrap_or(false);
         if pedido {
             self.tirar_faixa_do_desenho();
@@ -533,7 +618,9 @@ impl Vista {
         self.fechar();
         self.desenhando.set(true);
         let tem = self.tem_movel_na_parede();
-        self.avisar_do_desenho(movel::pedido_do_desenho(tem).to_owned());
+        // Só a caneta desenha quando "Desenhar com o dedo" está desligado (sem rastrear).
+        let so_caneta = !self.s.dedo.get_untracked();
+        self.avisar_do_desenho(movel::pedido_do_desenho(tem, so_caneta).to_owned());
     }
 
     /// Se a parede aberta tem móvel na face (`moveis_da_face` da face relida, não vazia). Face que não se lê, ou erro: `false`.
@@ -745,6 +832,7 @@ impl Vista {
                         | PainelDaVista::PeDireito(_)
                         | PainelDaVista::Ponto(_)
                         | PainelDaVista::MovelNovo(_)
+                        | PainelDaVista::Movel(_)
                 ))
             )
         });
@@ -770,15 +858,33 @@ impl Vista {
             self.recusar(MSG_ANTES_DE_SALVAR, rolagem);
             return;
         }
-        // Salva como a planta; a marcação armada não sobra na faixa depois de salvar.
-        self.desarmar();
+        // Com o "Móvel novo" aberto, a prévia e o desenho ficam (B): a prévia vai guardada para a vista que o salvar
+        // monta de novo (ver `PreviaGuardada`). Sem ela, o desenho e a marcação desarmam, como antes.
+        let aberta = self.painel.with_untracked(|p| match p {
+            Some((rev, PainelDaVista::MovelNovo(painel))) => Some((*rev, painel.clone())),
+            _ => None,
+        });
+        if let (Some((rev, painel)), Some(alvo)) = (aberta, self.alvo()) {
+            self.largar_traco();
+            self.s.previa_guardada.set(Some(PreviaGuardada {
+                alvo,
+                rev,
+                painel,
+                posicao: self.posicao.get_untracked(),
+            }));
+        } else {
+            // Salva como a planta; a marcação armada não sobra na faixa depois de salvar.
+            self.desarmar();
+        }
         let _ = abas::salvar_id(self.ctx, self.id);
     }
 
-    /// Fecha o painel, sem aplicar nada. O recado vai com ele.
+    /// Fecha o painel, sem aplicar nada. O recado vai com ele, e a prévia guardada pelo salvar também (ver
+    /// `PreviaGuardada`).
     fn fechar(self) {
         self.recado.set(None);
         self.painel.set(None);
+        self.s.previa_guardada.set(None);
     }
 
     /// Volta à planta: o painel, a câmera guardada, a parede aberta e a marcação de ponto vão embora.
@@ -802,7 +908,14 @@ impl Vista {
         self.recado.set(None);
         self.painel.set(None);
         self.s.camera_da_parede.set(None);
+        self.s.previa_guardada.set(None);
         self.s.detalhe.set(None);
+        // O aviso da abertura (as frases de "desta parede" e "nesta parede") não faz sentido na planta: sai da faixa.
+        self.s.aviso.try_update(|aviso| {
+            if aviso.as_ref().is_some_and(|a| aviso_da_abertura(&a.texto)) {
+                *aviso = None;
+            }
+        });
     }
 
     /// O que o painel pede (teclado, campo, "Confirmar", "Cancelar", "Apagar", um tipo da grade). Qualquer uma delas
@@ -827,15 +940,17 @@ impl Vista {
             Some((_, PainelDaVista::Abertura(a))) => a.tecla(tecla),
             Some((_, PainelDaVista::PeDireito(pe))) => pe.tecla(tecla),
             Some((_, PainelDaVista::Ponto(q))) => q.tecla(tecla),
+            Some((_, PainelDaVista::Movel(m))) => m.tecla(tecla),
             _ => {}
         });
     }
 
-    /// Dá o foco a um campo da abertura ou do ponto. (Um toque na cota, com medida digitada, vai por `tocar`.)
+    /// Dá o foco a um campo da abertura, do ponto ou do móvel. (Um toque na cota, com medida digitada, vai por `tocar`.)
     fn escolher(self, i: usize) {
         self.painel.update(|p| match p {
             Some((_, PainelDaVista::Abertura(a))) => a.escolher(i),
             Some((_, PainelDaVista::Ponto(q))) => q.escolher(i),
+            Some((_, PainelDaVista::Movel(m))) => m.escolher(i),
             _ => {}
         });
     }
@@ -848,12 +963,86 @@ impl Vista {
             Some((_, PainelDaVista::PeDireito(pe))) => pe.erro = Some(texto),
             Some((_, PainelDaVista::Ponto(q))) => q.erro = Some(texto),
             Some((_, PainelDaVista::MovelNovo(m))) => m.erro = Some(texto),
+            Some((_, PainelDaVista::Movel(m))) => m.erro = Some(texto),
             _ => {}
         });
     }
 
+    /// O id do móvel do painel aberto, se o painel é de um móvel tocado.
+    fn movel_aberto_id(self) -> Option<Id<Movel>> {
+        self.painel.with_untracked(|p| match p {
+            Some((_, PainelDaVista::Movel(m))) => Some(m.id),
+            _ => None,
+        })
+    }
+
+    /// "Confirmar" do móvel tocado: `pedido()` dá o erro (no painel), nada (fecha) ou a correção. A correção é
+    /// `corrigir_movel` numa edição só, com a face relida: erro deixa o painel com a frase e nada muda; certo fecha
+    /// e a faixa diz o nome e o primeiro aviso. As pendências devolvidas não vão para a faixa.
+    fn confirmar_movel_tocado(self, m: &PainelDoMovel, rolagem: &Cell<i32>) {
+        let (mudanca, canto) = match m.pedido() {
+            Ok(PedidoDoMovel::Nada) => return self.fechar(),
+            Ok(PedidoDoMovel::Corrigir { mudanca, canto }) => (mudanca, canto),
+            Err(motivo) => return self.erro_no_painel(motivo, rolagem),
+        };
+        let Some(face) = self.ler_face() else {
+            return self.fechar();
+        };
+        let movel = m.id;
+        let corrigido = abas::editar(self.ctx, self.id, |p, _| {
+            cm::corrigir_movel(p, &face, movel, &mudanca, canto, &mut IdsAleatorios)
+        });
+        match corrigido {
+            Err(motivo) => self.erro_no_painel(motivo, rolagem),
+            Ok(_) => {
+                self.fechar();
+                let avisos = match self.ler_face() {
+                    Some(depois) => {
+                        abas::ler(self.ctx, self.id, |p, _| cm::avisos(p, &depois, movel))
+                            .and_then(Result::ok)
+                            .unwrap_or_default()
+                    }
+                    None => Vec::new(),
+                };
+                abas::avisar_folha(self.ctx, self.id, frase_do_corrigido(&m.nome, &avisos));
+            }
+        }
+    }
+
+    /// Abre o painel de um móvel tocado, lido do projeto na face. Sem o móvel na face, nada.
+    fn abrir_movel(
+        self,
+        movel: Id<Movel>,
+        campo: Option<CampoDoMovel>,
+        ponto: Ponto,
+        camera: Camera,
+        tela: Tela,
+        rolagem: &Cell<i32>,
+    ) {
+        let Some(face) = self.ler_face() else {
+            return;
+        };
+        let estimados = self
+            .dados
+            .with_untracked(|d| d.as_ref().map(|d| d.estimados));
+        let Some(estimados) = estimados else {
+            return;
+        };
+        let painel = abas::ler(self.ctx, self.id, |p, _| {
+            PainelDoMovel::novo(p, &face, estimados, movel, campo)
+        })
+        .flatten();
+        let Some(painel) = painel else {
+            return;
+        };
+        let aberto = PainelDaVista::Movel(Box::new(painel));
+        let posicao = self.lado_do_painel(&aberto, Some(ponto), camera, tela);
+        self.abrir_painel(aberto, posicao, rolagem);
+    }
+
     /// Abre `painel` sobre a revisão atual, do lado `posicao`, com o miolo no topo.
     fn abrir_painel(self, painel: PainelDaVista, posicao: PosicaoDoPainel, rolagem: &Cell<i32>) {
+        self.s.previa_guardada.set(None);
         self.recado.set(None);
         self.painel.set(Some((self.rev.get_untracked(), painel)));
         self.posicao.set(posicao);
@@ -880,6 +1069,20 @@ impl Vista {
                         PontoPlanta::novo(
                             ab.distancia + ab.largura / 2.0,
                             ab.peitoril + ab.altura / 2.0,
+                        ),
+                        tela,
+                    ))
+                })
+                .or(toque),
+            // O móvel tocado sai do lado oposto ao centro dele (como o "Móvel novo" e a prévia).
+            PainelDaVista::Movel(m) => self
+                .dados
+                .with_untracked(|d| {
+                    let mv = d.as_ref()?.moveis.iter().find(|x| x.movel == m.id)?;
+                    Some(camera.para_tela(
+                        PontoPlanta::novo(
+                            mv.distancia + mv.largura / 2.0,
+                            mv.base + mv.altura / 2.0,
                         ),
                         tela,
                     ))
@@ -1110,6 +1313,7 @@ impl Vista {
             PainelDaVista::PeDireito(pe) => self.confirmar_pe_direito(&pe, rolagem),
             PainelDaVista::Ponto(ponto) => self.confirmar_ponto(&ponto, rolagem),
             PainelDaVista::MovelNovo(novo) => self.confirmar_movel(&novo, rolagem),
+            PainelDaVista::Movel(m) => self.confirmar_movel_tocado(&m, rolagem),
             PainelDaVista::Tipos | PainelDaVista::Explicacao { .. } => {}
         }
     }
@@ -1200,7 +1404,8 @@ impl Vista {
     /// Um toque curto na vista. Só com leitura, nada abre. Senão, o que foi tocado abre o painel dele, trocando o
     /// que estava aberto: um ponto (`PainelDoPonto::existente`); com um tipo armado, um ponto novo no x tocado (sem
     /// armado, o toque na parede é o de sempre); a cota ou o corpo de uma abertura (`medir_parede`). O vazio fecha o
-    /// painel, a não ser que ele tenha medida digitada. Com medida digitada, nenhum toque troca o painel: é o que
+    /// painel, a não ser que ele tenha medida digitada ou seja o "Móvel novo"; o corpo de um móvel, com o "Móvel novo"
+    /// aberto, não faz nada. Com medida digitada, nenhum toque troca o painel: é o que
     /// `toque_com_digitado` decide (foco na própria abertura, nada, ou a recusa).
     fn tocar(self, ponto: Ponto, rolagem: &Cell<i32>) {
         if abas::somente_leitura(self.ctx, self.id) {
@@ -1217,10 +1422,18 @@ impl Vista {
             };
             let na_vista = vista::cotas_na_vista(&d.cotas, camera, tela);
             let pontos = vista::pontos_na_vista(&d.face, camera, tela);
+            // As cotas do móvel aberto, refeitas com a câmera (o que o projeto grava, não o que se digita).
+            let cotas_do = self
+                .movel_aberto_id()
+                .and_then(|id| d.moveis.iter().find(|m| m.movel == id))
+                .map(|m| cotas_do_movel(m, &d.face, d.estimados, camera, tela))
+                .unwrap_or_default();
             let na = NaVista {
                 cotas: &d.cotas,
                 cotas_na_vista: &na_vista,
                 pontos: &pontos,
+                moveis: &d.moveis,
+                cotas_do_movel: &cotas_do,
                 camera,
                 tela,
             };
@@ -1228,6 +1441,20 @@ impl Vista {
                 return Resposta::Nada;
             };
             match alvo {
+                // Um móvel: o do painel aberto dá só o foco (na cota) ou nada (no corpo); outro, abre o dele (sem
+                // medida digitada); com medida digitada, recusa.
+                AlvoDoToque::Movel { movel, campo } => {
+                    // Com o "Móvel novo" aberto, o corpo de um móvel não faz nada (um toque esbarrado não troca a prévia).
+                    if campo.is_none() && self.movel_novo_aberto() {
+                        Resposta::Fica
+                    } else if self.movel_aberto_id() == Some(movel) {
+                        campo.map_or(Resposta::Fica, Resposta::FocoNoMovel)
+                    } else if digitado {
+                        Resposta::Ocupado
+                    } else {
+                        Resposta::AbrirMovel { movel, campo }
+                    }
+                }
                 // Com medida digitada, nem um ponto gravado nem um novo troca o painel (a medida se perderia).
                 AlvoDoToque::Ponto(_) | AlvoDoToque::Novo { .. } if digitado => Resposta::Ocupado,
                 AlvoDoToque::Vista(toque) if digitado => self.toque_com_digitado(toque),
@@ -1247,10 +1474,10 @@ impl Vista {
             }
         });
         match resposta {
-            // O vazio fecha o painel, a não ser que haja medida digitada (ela se perderia) ou que seja o "Móvel novo"
-            // (a prévia só sai por Cancelar, Esc, o botão ou um contorno novo). Calado com medida digitada.
-            // Um toque no vazio não fecha a prévia. Um toque numa cota, ponto, porta ou janela troca o painel, e Salvar,
-            // Voltar e Desfazer a fecham.
+            // O vazio fecha o painel, a não ser que haja medida digitada (ela se perderia) ou que seja o "Móvel novo".
+            // Com o "Móvel novo" aberto, o vazio e o corpo de um móvel não fazem nada; ponto, cota, porta e janela
+            // trocam o painel. Salvar mantém a prévia; Voltar para a planta, Desfazer e Cancelar a fecham. Calado com
+            // medida digitada.
             Resposta::Nada => {
                 if !digitado && !self.movel_novo_aberto() {
                     self.fechar();
@@ -1265,6 +1492,18 @@ impl Vista {
                         a.escolher_campo(campo);
                     }
                 });
+            }
+            Resposta::FocoNoMovel(campo) => {
+                self.recado.set(None);
+                self.painel.update(|p| {
+                    if let Some((_, PainelDaVista::Movel(m))) = p {
+                        m.escolher_campo(campo);
+                    }
+                });
+            }
+            Resposta::Fica => {}
+            Resposta::AbrirMovel { movel, campo } => {
+                self.abrir_movel(movel, campo, ponto, camera, tela, rolagem);
             }
             Resposta::Abrir(painel) => {
                 let posicao = self.lado_do_painel(&painel, Some(ponto), camera, tela);
@@ -1341,6 +1580,24 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         esquerda: false,
         em_cima: false,
     });
+    // "Salvar" com o "Móvel novo" aberto (B): a vista que o salvar montou de novo põe a prévia de volta, na mesma
+    // posição e com o desenho ligado, se é da mesma parede e da mesma revisão. Senão, ela se descarta.
+    if let Some(guardada) = s.previa_guardada.try_update(Option::take).flatten() {
+        let mesma_parede = s
+            .detalhe
+            .with_untracked(|d| d.as_ref().is_some_and(|d| d.alvo == guardada.alvo));
+        if mesma_parede && guardada.rev == rev.get_untracked() {
+            painel.set(Some((
+                guardada.rev,
+                PainelDaVista::MovelNovo(guardada.painel),
+            )));
+            posicao.set(guardada.posicao);
+            desenhando.set(true);
+        }
+    }
+    // "Desfazer" com o "Móvel novo" aberto só tira a prévia (A): a barra liga o botão e o nome por este sinal.
+    let previa =
+        Memo::new(move |_| painel.with(|p| matches!(p, Some((_, PainelDaVista::MovelNovo(_))))));
     let rolagem = Rc::new(Cell::new(0_i32));
     // O estado da câmera quando cada contato encostou (a chave é o `pointer_id`): a câmera, `movida` e a câmera
     // guardada. Um toque (que não mexe na câmera) as devolve a este contato, para um dedo que treme não mudar a vista
@@ -1442,13 +1699,23 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
             Some(Ok(novos)) => {
                 let trocou = antes != Some(novos.alvo);
                 let alvo = novos.alvo;
-                let mensagem = match alvo {
+                let medidas = match alvo {
                     AlvoDaFace::Solta { .. } => Some(MSG_SOLTA),
                     AlvoDaFace::Aresta { .. } if novos.estimados.largura => Some(MSG_ESTIMADA),
                     AlvoDaFace::Aresta { .. } => None,
                 };
+                // O aviso da abertura: a medida e, se há, a frase dos móveis encostados que a vista não mostra.
+                let mensagem = mensagem_da_abertura(medidas, novos.encostados.as_deref());
                 dados.set(Some(novos));
                 if trocou {
+                    // Parede nova sem aviso da abertura: tira da faixa o da parede de antes (medida ou encostados).
+                    if mensagem.is_none() {
+                        s.aviso.update(|aviso| {
+                            if aviso.as_ref().is_some_and(|a| aviso_da_abertura(&a.texto)) {
+                                *aviso = None;
+                            }
+                        });
+                    }
                     // A câmera que a pessoa deixou nesta parede volta (a vista foi montada de novo); senão, enquadra.
                     match s
                         .camera_da_parede
@@ -1465,26 +1732,23 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                     let ja_avisou = s
                         .detalhe
                         .with_untracked(|d| d.as_ref().is_some_and(|d| d.avisado));
-                    match mensagem {
-                        Some(texto) if !ja_avisou => {
-                            abas::avisar_folha(ctx, id, texto.to_owned());
-                            s.detalhe.update_untracked(|d| {
-                                if let Some(d) = d {
-                                    d.avisado = true;
-                                }
-                            });
-                        }
-                        Some(_) => {}
-                        // Medida travada: os avisos da vista que uma abertura anterior deixou não valem mais.
-                        None => s.aviso.update(|aviso| {
-                            if aviso
-                                .as_ref()
-                                .is_some_and(|a| a.texto == MSG_ESTIMADA || a.texto == MSG_SOLTA)
-                            {
-                                *aviso = None;
+                    if let Some(texto) = mensagem.filter(|_| !ja_avisou) {
+                        abas::avisar_folha(ctx, id, texto);
+                        s.detalhe.update_untracked(|d| {
+                            if let Some(d) = d {
+                                d.avisado = true;
                             }
-                        }),
+                        });
                     }
+                }
+                // Sem medida estimada ou solta a dizer (a largura foi refeita, "Refazer" de uma medida), a faixa tira o
+                // aviso das medidas que ficou. O dos móveis encostados fica.
+                if medidas.is_none() {
+                    s.aviso.update(|aviso| {
+                        if aviso.as_ref().is_some_and(|a| aviso_das_medidas(&a.texto)) {
+                            *aviso = None;
+                        }
+                    });
                 }
             }
         }
@@ -1886,7 +2150,13 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                     ctx,
                     id,
                     rev,
+                    previa.into(),
                     StoredValue::new_local(Rc::new(move || {
+                        // Com o "Móvel novo" aberto, "Desfazer" só tira a prévia: nada é desfeito e o desenho segue.
+                        if vista_do_painel.movel_novo_aberto() {
+                            vista_do_painel.fechar();
+                            return;
+                        }
                         vista_do_painel.limpar_faixa();
                         desfazer_na_vista(ctx, id, s)
                     })),
@@ -2099,6 +2369,50 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                             })
                         }}
                     </g>
+                    <g class="movel-tocado">
+                        {move || {
+                            let c = camera.get();
+                            let t = tela.get();
+                            let movel = painel.with(|p| match p {
+                                Some((_, PainelDaVista::Movel(m))) => Some(m.id),
+                                _ => None,
+                            })?;
+                            dados.with(|d| {
+                                let m = d.as_ref()?.moveis.iter().find(|m| m.movel == movel)?;
+                                let a = c.para_tela(PontoPlanta::novo(m.distancia, m.base + m.altura), t);
+                                let b = c.para_tela(PontoPlanta::novo(m.distancia + m.largura, m.base), t);
+                                let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                                let (w, h) = ((a.x - b.x).abs(), (a.y - b.y).abs());
+                                Some(view! {
+                                    <rect class="item-selecionado" x=x y=y width=w height=h />
+                                })
+                            })
+                        }}
+                    </g>
+                    <g class="cotas-do-movel">
+                        {move || {
+                            let c = camera.get();
+                            let t = tela.get();
+                            let (movel, ativo) = painel.with(|p| match p {
+                                Some((_, PainelDaVista::Movel(m))) => Some((
+                                    m.id,
+                                    m.ativo.and_then(|i| m.linhas.get(i)).map(|l| l.campo),
+                                )),
+                                _ => None,
+                            })?;
+                            dados.with(|d| {
+                                let d = d.as_ref()?;
+                                let m = d.moveis.iter().find(|m| m.movel == movel)?;
+                                let cotas = cotas_do_movel(m, &d.face, d.estimados, c, t);
+                                Some(
+                                    cotas
+                                        .iter()
+                                        .map(|cota| desenhar_cota_do_movel(cota, Some(cota.campo) == ativo))
+                                        .collect_view(),
+                                )
+                            })
+                        }}
+                    </g>
                     <polyline
                         class="tinta"
                         fill="none"
@@ -2181,5 +2495,36 @@ mod testes {
         for (x, _) in vertices {
             assert!(x >= 5.0 - 1e-9, "ponta passa da metade: x = {x}");
         }
+    }
+
+    /// O aviso da abertura junta a medida e a dos encostados com um espaço, e as duas funções que dizem se um aviso
+    /// da faixa é dele. Sem medida nem encostados, não há aviso.
+    #[test]
+    fn aviso_da_abertura_junta_e_reconhece() {
+        let encostados = frase_dos_encostados(&["Balcão".to_string()]).expect("uma frase");
+        assert_eq!(
+            mensagem_da_abertura(Some(MSG_ESTIMADA), None).as_deref(),
+            Some(MSG_ESTIMADA)
+        );
+        assert_eq!(
+            mensagem_da_abertura(None, Some(encostados.as_str())).as_deref(),
+            Some(encostados.as_str())
+        );
+        assert_eq!(
+            mensagem_da_abertura(Some(MSG_ESTIMADA), Some(encostados.as_str())).as_deref(),
+            Some(
+                "A largura desta parede ainda é estimada. Confira na planta. O móvel \"Balcão\" está encostado nesta parede, mas girado ou fora dela. Arrume no Axiordos do Windows."
+            )
+        );
+        assert_eq!(mensagem_da_abertura(None, None), None);
+        assert!(aviso_da_abertura(MSG_SOLTA));
+        assert!(aviso_da_abertura(&encostados));
+        assert!(aviso_da_abertura(&format!("{MSG_SOLTA} {encostados}")));
+        assert!(!aviso_da_abertura("Balcão criado."));
+        assert!(!aviso_da_abertura(""));
+        // Só as medidas saem com a troca de medida: o aviso dos encostados fica na faixa.
+        assert!(aviso_das_medidas(MSG_ESTIMADA));
+        assert!(aviso_das_medidas(&format!("{MSG_ESTIMADA} {encostados}")));
+        assert!(!aviso_das_medidas(&encostados));
     }
 }

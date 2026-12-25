@@ -187,6 +187,7 @@ mod decoracao;
 mod desenho_livre;
 mod edicao_livre;
 mod girar_escala_livre;
+mod juntar_livre;
 mod offset_livre;
 mod puxar_livre;
 mod transformar_livre;

@@ -21,6 +21,11 @@ pub const PARAR: &str = "Parar de desenhar móvel";
 pub const MOVEL: &str = "Móvel";
 /// A faixa pede o contorno quando o desenho liga, com a parede sem móvel.
 pub const CONTORNE: &str = "Contorne o lugar do móvel num traço só.";
+/// A faixa pede o contorno com a caneta, com a parede sem móvel, quando só a caneta desenha (o dedo está desligado).
+pub const CONTORNE_COM_CANETA: &str = "Contorne com a caneta o lugar do móvel, num traço só.";
+/// A faixa pede o contorno com a caneta, com a parede com móvel, quando só a caneta desenha: a frase do risco reto
+/// dentro de móvel vem depois.
+pub const DENTRO_COM_CANETA: &str = "Contorne com a caneta o lugar do móvel, num traço só. Um risco reto põe divisória ou prateleira dentro de um móvel.";
 /// A recusa do risco reto quando o painel "Móvel novo" está aberto: primeiro se cria ou cancela o móvel.
 pub const PRIMEIRO_O_NOVO: &str = "Crie ou cancele o móvel novo primeiro.";
 /// A faixa depois de uma divisória que não foi achada na lista do móvel (o risco já foi posto).
@@ -153,13 +158,26 @@ pub fn frase_do_criado(
 }
 
 /// A faixa do desenho ligado: a frase do risco dentro de móvel (`MSG_DENTRO`) quando a parede tem móvel, senão
-/// `CONTORNE`.
-pub fn pedido_do_desenho(tem_movel: bool) -> &'static str {
-    if tem_movel {
-        croqui_movel::MSG_DENTRO
-    } else {
-        CONTORNE
+/// `CONTORNE`. Com `so_caneta` (o dedo não desenha), a frase diz "com a caneta" (`CONTORNE_COM_CANETA` e
+/// `DENTRO_COM_CANETA`).
+pub fn pedido_do_desenho(tem_movel: bool, so_caneta: bool) -> &'static str {
+    match (tem_movel, so_caneta) {
+        (false, false) => CONTORNE,
+        (false, true) => CONTORNE_COM_CANETA,
+        (true, false) => croqui_movel::MSG_DENTRO,
+        (true, true) => DENTRO_COM_CANETA,
     }
+}
+
+/// Se `texto` é uma das quatro frases de `pedido_do_desenho`, inteira.
+pub fn e_pedido_do_desenho(texto: &str) -> bool {
+    [
+        CONTORNE,
+        CONTORNE_COM_CANETA,
+        croqui_movel::MSG_DENTRO,
+        DENTRO_COM_CANETA,
+    ]
+    .contains(&texto)
 }
 
 /// A faixa depois de pôr a peça: "Divisória com 280 mm livres à esquerda. Desfazer volta atrás." ou "Prateleira com
@@ -395,18 +413,47 @@ mod testes {
     }
 
     /// O pedido do desenho: com móvel na parede, a frase longa do `croqui_movel`; sem, `CONTORNE`. Os dois textos são
-    /// os de hoje e o novo, palavra por palavra.
+    /// os de hoje, palavra por palavra (com o dedo desenhando).
     #[test]
     fn pedido_do_desenho_com_e_sem_movel() {
         assert_eq!(
-            pedido_do_desenho(false),
+            pedido_do_desenho(false, false),
             "Contorne o lugar do móvel num traço só."
         );
         assert_eq!(
-            pedido_do_desenho(true),
+            pedido_do_desenho(true, false),
             "Contorne o lugar do móvel num traço só. Um risco reto põe divisória ou prateleira dentro de um móvel."
         );
         assert_eq!(PRIMEIRO_O_NOVO, "Crie ou cancele o móvel novo primeiro.");
+    }
+
+    /// Com só a caneta desenhando, o pedido fala dela: as duas frases novas, palavra por palavra.
+    #[test]
+    fn pedido_do_desenho_so_caneta() {
+        assert_eq!(
+            pedido_do_desenho(false, true),
+            "Contorne com a caneta o lugar do móvel, num traço só."
+        );
+        assert_eq!(
+            pedido_do_desenho(true, true),
+            "Contorne com a caneta o lugar do móvel, num traço só. Um risco reto põe divisória ou prateleira dentro de um móvel."
+        );
+    }
+
+    /// `e_pedido_do_desenho` pega as quatro frases inteiras e nenhuma outra da faixa.
+    #[test]
+    fn e_pedido_do_desenho_so_as_quatro_frases() {
+        for tem in [false, true] {
+            for caneta in [false, true] {
+                assert!(e_pedido_do_desenho(pedido_do_desenho(tem, caneta)));
+            }
+        }
+        assert!(!e_pedido_do_desenho(PRIMEIRO_O_NOVO));
+        assert!(!e_pedido_do_desenho("Balcão criado."));
+        assert!(!e_pedido_do_desenho(""));
+        assert!(!e_pedido_do_desenho(
+            "Contorne com a caneta o lugar do móvel, num traço só. Um risco"
+        ));
     }
 
     /// As duas frases da peça: com 280.0 o número sai inteiro; com 351.5, com vírgula.

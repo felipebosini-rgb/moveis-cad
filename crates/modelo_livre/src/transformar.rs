@@ -729,7 +729,7 @@ fn pares_usados(m: &Model) -> BTreeSet<(Id, Id)> {
     usados
 }
 
-fn arestas_soltas(m: &Model) -> Vec<Id> {
+pub(crate) fn arestas_soltas(m: &Model) -> Vec<Id> {
     let usados = pares_usados(m);
     m.edges
         .iter()
@@ -761,7 +761,7 @@ fn vm_com_linhas_apoiadas(m: &Model, mut vm: BTreeSet<Id>, soltas: &[Id]) -> BTr
 /// Pares (aresta solta, face) em que as duas pontas, nas posições antigas, ficam a até a folga do plano da face **de
 /// algum triângulo dela**. Não basta o plano: uma linha noutra peça da mesma altura, ou no mesmo chão, está no plano da
 /// face e não tem nada com ela. Só faces do mesmo grupo da aresta, e no máximo uma face por aresta.
-fn apoiadas(m: &Model, soltas: &[Id], faces: &[Id]) -> Vec<(Id, Id)> {
+pub(crate) fn apoiadas(m: &Model, soltas: &[Id], faces: &[Id]) -> Vec<(Id, Id)> {
     if soltas.is_empty() {
         return Vec::new();
     }
@@ -812,10 +812,10 @@ fn apoiadas(m: &Model, soltas: &[Id], faces: &[Id]) -> Vec<(Id, Id)> {
 // ------------------------------------------------------------------------------------------- B5: peças e volume
 
 /// Uma peça: faces do mesmo grupo ligadas por vértices comuns (aresta solta não liga).
-struct Peca {
-    faces: Vec<Id>,
-    vertices: BTreeSet<Id>,
-    grupo: Option<Id>,
+pub(crate) struct Peca {
+    pub(crate) faces: Vec<Id>,
+    pub(crate) vertices: BTreeSet<Id>,
+    pub(crate) grupo: Option<Id>,
 }
 
 fn raiz(pai: &mut [usize], mut x: usize) -> usize {
@@ -831,7 +831,7 @@ fn pecas(m: &Model) -> Vec<Peca> {
 }
 
 /// As peças só das faces `ids` (a união pelos vértices comuns é entre elas).
-fn pecas_de(m: &Model, ids: Vec<Id>) -> Vec<Peca> {
+pub(crate) fn pecas_de(m: &Model, ids: Vec<Id>) -> Vec<Peca> {
     let mut pai: Vec<usize> = (0..ids.len()).collect();
     let mut dono: HashMap<(Option<Id>, Id), usize> = HashMap::new();
     for (i, f) in ids.iter().enumerate() {

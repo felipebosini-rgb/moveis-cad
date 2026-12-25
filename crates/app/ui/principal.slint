@@ -1387,16 +1387,18 @@ export component Janela inherits Window {
                         Row {
                             Ferr {
                                 icone: @image-url("../icones/girar.svg");
-                                titulo: "Girar (Q)";
+                                titulo: root.livre-editando || root.modo-planta ? "Girar (Q)" : "Girar (Q): dentro de um modelo livre";
+                                sem-em-breve: !root.modo-planta;
                                 ativa: root.aceso(9, "girar");
-                                habilitada: root.hab(9, false);
+                                habilitada: root.hab(9, root.livre-editando);
                                 clicado => { root.clicar-ferr("girar", 9); }
                             }
                             Ferr {
                                 icone: @image-url("../icones/escala.svg");
-                                titulo: "Escala (S)";
+                                titulo: root.livre-editando || root.modo-planta ? "Escala (S)" : "Escala (S): dentro de um modelo livre";
+                                sem-em-breve: !root.modo-planta;
                                 ativa: root.aceso(10, "escala");
-                                habilitada: root.hab(10, false);
+                                habilitada: root.hab(10, root.livre-editando);
                                 clicado => { root.clicar-ferr("escala", 10); }
                             }
                         }

@@ -444,6 +444,27 @@ fn continuar(app: &Janela, e: &mut Estado, depois: Depois, descartar: bool) {
     }
 }
 
+/// Junta dois textos de aviso da faixa, cada um vazio ou não, com um espaço entre eles.
+pub(crate) fn juntar_faixa(atual: &str, novo: &str) -> String {
+    match (atual.is_empty(), novo.is_empty()) {
+        (true, _) => novo.to_string(),
+        (false, true) => atual.to_string(),
+        (false, false) => format!("{atual} {novo}"),
+    }
+}
+
+/// A faixa depois de uma troca de projeto ou de uma abertura: os textos vêm primeiro e o aviso sem
+/// placa (se for o caso) por último, com um espaço entre eles. A faixa corta o fim, então o aviso
+/// de trabalho não salvo (nos textos) fica na frente e o aviso sem placa é o que pode ser cortado.
+pub(crate) fn faixa_da_troca(sem_placa: bool, textos: &[String]) -> String {
+    let aviso = if sem_placa {
+        crate::abertura_gpu::AVISO_SEM_PLACA
+    } else {
+        ""
+    };
+    juntar_faixa(&textos.join(" "), aviso)
+}
+
 /// Troca o projeto aberto por `novo`: o antigo é encerrado (descartando ou não as alterações) e
 /// a configuração do usuário passa para a sessão nova.
 pub fn substituir(
@@ -495,7 +516,7 @@ pub fn substituir(
         ));
     }
     drop(antigo);
-    e.faixa = textos.join(" ");
+    e.faixa = faixa_da_troca(e.aviso_sem_placa, &textos);
     e.versao_da_cena = 0;
     // Os níveis de detalhe do projeto anterior não servem a este: cancela e esvazia o cache.
     e.niveis.novo_projeto();
@@ -1630,6 +1651,35 @@ mod testes {
         assert_eq!(
             linha(&["axiordos-arq", "/a.txt", "/b.axarq", "/c.axarq"]),
             Some(PathBuf::from("/b.axarq"))
+        );
+    }
+
+    #[test]
+    fn faixa_da_troca_sem_placa_e_sem_textos_mostra_so_o_aviso() {
+        assert_eq!(
+            faixa_da_troca(true, &[]),
+            crate::abertura_gpu::AVISO_SEM_PLACA
+        );
+    }
+
+    #[test]
+    fn faixa_da_troca_sem_placa_com_texto_poe_o_aviso_por_ultimo() {
+        assert_eq!(
+            faixa_da_troca(true, &["Um texto.".to_string()]),
+            format!("Um texto. {}", crate::abertura_gpu::AVISO_SEM_PLACA)
+        );
+    }
+
+    #[test]
+    fn faixa_da_troca_com_placa_e_sem_textos_fica_vazia() {
+        assert_eq!(faixa_da_troca(false, &[]), "");
+    }
+
+    #[test]
+    fn faixa_da_troca_com_placa_junta_os_textos() {
+        assert_eq!(
+            faixa_da_troca(false, &["um".to_string(), "dois".to_string()]),
+            "um dois"
         );
     }
 }

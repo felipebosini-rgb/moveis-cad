@@ -48,6 +48,14 @@ impl Sessao {
         };
         self.mensagem.clear();
         let alvos = self.escolhidos_livres();
+        // Um grupo na escolha: o Juntar pede uma face de cada peça (o G6 troca isto).
+        if alvos.iter().any(|a| matches!(a, AlvoRef::Grupo(_))) {
+            self.mensagem =
+                "Para juntar peças de um grupo, abra o grupo e escolha uma face de cada peça."
+                    .to_owned();
+            self.guardar_aviso_do_comando();
+            return false;
+        }
         let resultado = self.gravar_acao_livre(objeto, NOME_DO_PASSO_JUNTAR, |m| {
             juntar(m, &alvos, Some(PRAZO_DA_ACAO)).map(|j| (j, true))
         });

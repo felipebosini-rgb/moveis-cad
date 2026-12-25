@@ -908,6 +908,9 @@ pub struct Sessao {
     /// passada por valor, e o estado grande por valor estourava a pilha de 512 KiB do CI (ver
     /// `.github/workflows/ci.yml`, passo "Testes com pilha reduzida").
     edicao_livre: Option<Box<edicao_livre::EdicaoLivre>>,
+    /// A chave do grupo fechado (G3b). Ligada, o clique e a caixa de seleção escolhem o grupo do usuário inteiro
+    /// (`Grupo(P)`). Desligada, nada disso muda.
+    clique_em_grupo: bool,
     /// A frontal da edição já gerada, com a chave `(versão do projeto, móvel, frentes
     /// ocultas, trecho)`: gera-se uma vez por mudança, não por quadro nem por clique.
     frontal_em_cache: Option<(ChaveDaFrontal, Arc<FrontalDeEdicao>)>,
@@ -1065,6 +1068,7 @@ impl Sessao {
             prancha: crate::prancha::EstadoDaPrancha::novo(),
             edicao_movel: None,
             edicao_livre: None,
+            clique_em_grupo: false,
             frontal_em_cache: None,
             vaos_em_cache: None,
             erro_dos_vaos: None,
@@ -2954,6 +2958,7 @@ impl Sessao {
             linhas.extend(linhas_do_corte(cena, &plano));
         }
         linhas.extend(self.caixa_tracejada_da_edicao());
+        linhas.extend(self.linhas_dos_grupos());
         linhas.extend(self.linhas_das_guias());
         linhas.extend(self.linha_da_medida_livre());
         linhas.extend(self.linha_da_guia_futura());

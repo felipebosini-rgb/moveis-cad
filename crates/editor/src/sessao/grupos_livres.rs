@@ -8,11 +8,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use modelo::Transformacao;
 use modelo_livre::agrupar::{agrupar, desagrupar};
-use modelo_livre::{AlvoRef, AlvosLivres};
+use modelo_livre::grupos::{Bloqueio, bloqueio_do_grupo, expandir_grupo};
+use modelo_livre::{AlvoRef, AlvosLivres, DVec3, ModeloLivre};
+use vista3d::Linha3d;
 
-use super::Sessao;
+use crate::escolha::RegraDeGrupo;
+use crate::inferencia::AlvoDaCaptura;
+
 use super::desenho_livre::PRAZO_DA_ACAO;
+use super::edicao_livre::cantos_no_mundo;
+use super::{Ferramenta, Sessao};
 
 /// O grupo do usuário de cima (P) de cada alvo escolhido. Alvo sem grupo do usuário não entra.
 pub(crate) fn grupos_da_escolha(
@@ -83,6 +90,53 @@ pub(crate) fn inteiros_na_escolha(alvos: &AlvosLivres, escolhidos: &BTreeSet<Alv
         .collect()
 }
 
+/// Troca cada `Grupo(p)` pelo que `expandir_grupo` dá (com o oculto e as linhas macias), para as operações que só
+/// aceitam peça. Devolve a lista e os `p` trocados, sem repetir. Sem `Grupo`, a lista volta igual e vazio, sem custo.
+pub(crate) fn expandir_para_operar(m: &ModeloLivre, alvos: &[AlvoRef]) -> (Vec<AlvoRef>, Vec<u32>) {
+    if !alvos.iter().any(|a| matches!(a, AlvoRef::Grupo(_))) {
+        return (alvos.to_vec(), Vec::new());
+    }
+    let mut saida: Vec<AlvoRef> = Vec::new();
+    let mut vistos: BTreeSet<AlvoRef> = BTreeSet::new();
+    let mut grupos: Vec<u32> = Vec::new();
+    for alvo in alvos {
+        let trocados = match alvo {
+            AlvoRef::Grupo(p) => {
+                if !grupos.contains(p) {
+                    grupos.push(*p);
+                }
+                expandir_grupo(m.modelo(), *p)
+            }
+            outro => vec![*outro],
+        };
+        for a in trocados {
+            if vistos.insert(a) {
+                saida.push(a);
+            }
+        }
+    }
+    (saida, grupos)
+}
+
+/// Algum `p` de `grupos` tem peça bloqueada dentro. Grupo bloqueado por si (`Bloqueio::Grupo`) fica para a recusa
+/// que a operação já faz.
+pub(crate) fn peca_bloqueada_dentro(m: &ModeloLivre, grupos: &[u32]) -> bool {
+    grupos
+        .iter()
+        .any(|p| bloqueio_do_grupo(m.modelo(), *p) == Some(Bloqueio::PecaDentro))
+}
+
+/// Os grupos de `a` e depois os de `b`, sem repetir, na ordem.
+pub(crate) fn sem_repetir(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let mut saida: Vec<u32> = Vec::new();
+    for g in a.iter().chain(b) {
+        if !saida.contains(g) {
+            saida.push(*g);
+        }
+    }
+    saida
+}
+
 /// A frase do Agrupar: o que virou peça inteira e as linhas que foram junto.
 fn frase_do_agrupar(pecas: usize, linhas: usize) -> String {
     let base = if pecas == 1 {
@@ -146,8 +200,14 @@ impl Sessao {
                     .get(&objeto)
                     .map(|m| tudo_do_grupo(&m.alvos, feito.grupo))
                     .unwrap_or_default();
+                // Com a chave, a escolha vira o grupo novo (`Grupo(novo)`); sem ela, as faces do grupo, como antes.
+                let nova = if self.clique_em_grupo {
+                    BTreeSet::from([AlvoRef::Grupo(feito.grupo)])
+                } else {
+                    juntos
+                };
                 if let Some(e) = self.edicao_livre.as_mut() {
-                    e.escolhidos = juntos;
+                    e.escolhidos = nova;
                 }
                 self.mensagem = frase_do_agrupar(feito.pecas, feito.linhas);
                 self.guardar_aviso_do_comando();
@@ -199,7 +259,8 @@ impl Sessao {
 
     /// Soma à escolha tudo o que há nos grupos do usuário que ela toca. Não cria passo. Sem grupo, não faz nada.
     pub fn escolher_o_grupo_todo(&mut self) {
-        if self.operacao_em_andamento() {
+        // Com a chave, o clique e a caixa já escolhem o grupo inteiro (`Grupo(P)`): este comando não faz nada.
+        if self.clique_em_grupo || self.operacao_em_andamento() {
             return;
         }
         let Some(objeto) = self.editando_livre() else {
@@ -226,5 +287,153 @@ impl Sessao {
     /// Agrupar, desagrupar e escolher o grupo não mexem nela: fazem nada.
     fn operacao_em_andamento(&self) -> bool {
         self.edicao_livre.is_some() && !self.pode_juntar_livres()
+    }
+}
+
+impl Sessao {
+    /// Liga ou desliga a chave do grupo fechado (G3b). Mudar a chave esquece a captura guardada e a conta das
+    /// superfícies, para a marca e a escolha se refazerem. Desligar tira os `Grupo` da escolha: sem a chave, o grupo
+    /// não é alvo.
+    pub fn definir_clique_em_grupo(&mut self, ligado: bool) {
+        self.clique_em_grupo = ligado;
+        self.esquecer_contas_do_grupo(!ligado);
+        self.sincronizar_edicao_livre();
+    }
+
+    /// A chave do grupo fechado está ligada: o clique e a caixa escolhem o grupo do usuário inteiro.
+    pub fn clique_em_grupo(&self) -> bool {
+        self.clique_em_grupo
+    }
+
+    /// A regra de grupo do clique e da caixa: `Fechados` com a chave, senão `Desligada`. O grupo aberto (`Aberto(P)`)
+    /// entra no G4, quando o grupo abre com duplo clique.
+    pub(crate) fn regra_de_grupo(&self) -> RegraDeGrupo {
+        if self.clique_em_grupo {
+            RegraDeGrupo::Fechados
+        } else {
+            RegraDeGrupo::Desligada
+        }
+    }
+}
+
+/// A caixa com a chave do grupo fechado (G3b). Um achado de um grupo do usuário P sai, e entra `Grupo(P)`. Da direita
+/// para a esquerda (`janela` falso), `Grupo(P)` entra sempre que P tem achado. Da esquerda para a direita, só entra
+/// se P não tem parte visível de fora da caixa (`fora`). O achado comum fica como está.
+pub(crate) fn trocar_por_grupos(
+    alvos: &AlvosLivres,
+    achados: Vec<AlvoRef>,
+    fora: &BTreeSet<u32>,
+    janela: bool,
+) -> Vec<AlvoRef> {
+    let mut saida = Vec::new();
+    let mut tocados: BTreeSet<u32> = BTreeSet::new();
+    for a in achados {
+        match alvos.grupo_de_cima(a) {
+            Some(p) => {
+                tocados.insert(p);
+            }
+            None => saida.push(a),
+        }
+    }
+    for p in tocados {
+        if !janela || !fora.contains(&p) {
+            saida.push(AlvoRef::Grupo(p));
+        }
+    }
+    saida
+}
+
+/// Cor da caixa do grupo escolhido (ou pego pelo Mover), e a do grupo só sob o cursor (G3d).
+const COR_DO_GRUPO_ESCOLHIDO: [u8; 4] = [30, 100, 255, 255];
+const COR_DO_GRUPO_SOB_CURSOR: [u8; 4] = [130, 170, 255, 255];
+
+/// As 12 arestas da caixa de `p` no mundo, 1 mm maior para cada lado (a linha não cai dentro da face). Vazia se P não
+/// tem caixa. A caixa do grupo está em metros, no sistema do objeto.
+fn caixa_do_grupo(alvos: &AlvosLivres, t: &Transformacao, p: u32, cor: [u8; 4]) -> Vec<Linha3d> {
+    let Some((lo, hi)) = alvos.grupos.grupo(p).and_then(|g| g.caixa) else {
+        return Vec::new();
+    };
+    let folga = DVec3::splat(0.001);
+    let cantos = cantos_no_mundo(t, lo - folga, hi + folga);
+    let mut linhas = Vec::with_capacity(12);
+    for i in 0..8 {
+        for bit in [1usize, 2, 4] {
+            if i & bit == 0 {
+                linhas.push(Linha3d {
+                    a: cantos[i],
+                    b: cantos[i | bit],
+                    cor,
+                });
+            }
+        }
+    }
+    linhas
+}
+
+impl Sessao {
+    /// As caixas dos grupos fechados (G3d, passo 2), só com a chave. Cheia nos `Grupo` escolhidos e na pegada
+    /// temporária do Mover. Clara no grupo sob o cursor que não está escolhido: com o Selecionar, o alvo da captura;
+    /// com Mover, Girar ou Escala sem escolha, o que eles pegariam. Vazia sem objeto em edição.
+    pub fn linhas_dos_grupos(&self) -> Vec<Linha3d> {
+        if !self.clique_em_grupo {
+            return Vec::new();
+        }
+        let Some(objeto) = self.editando_livre() else {
+            return Vec::new();
+        };
+        let (Some(malha), Some(o), Some(e)) = (
+            self.malhas_livres.get(&objeto),
+            self.projeto.modelos_livres().obter(objeto),
+            self.edicao_livre.as_ref(),
+        ) else {
+            return Vec::new();
+        };
+        let t = vista3d::cena::posicao_do_modelo_livre(&self.projeto, o);
+        let pegada: Vec<AlvoRef> = e
+            .transformar
+            .pegada
+            .as_deref()
+            .filter(|p| p.temporaria)
+            .map(|p| p.alvos.clone())
+            .unwrap_or_default();
+        let cheios: BTreeSet<u32> = e
+            .escolhidos
+            .iter()
+            .chain(pegada.iter())
+            .filter_map(|a| match a {
+                AlvoRef::Grupo(p) => Some(*p),
+                _ => None,
+            })
+            .collect();
+        let sob: BTreeSet<AlvoRef> = if self.ferramenta == Ferramenta::Selecionar {
+            self.captura_livre()
+                .and_then(|c| match &c.alvo {
+                    AlvoDaCaptura::DoObjeto(a) => Some(*a),
+                    _ => None,
+                })
+                .into_iter()
+                .collect()
+        } else if e.escolhidos.is_empty() {
+            e.transformar.sob_o_cursor.clone()
+        } else {
+            BTreeSet::new()
+        };
+        let mut linhas = Vec::new();
+        for p in &cheios {
+            linhas.extend(caixa_do_grupo(&malha.alvos, &t, *p, COR_DO_GRUPO_ESCOLHIDO));
+        }
+        for a in &sob {
+            if let AlvoRef::Grupo(p) = a
+                && !cheios.contains(p)
+            {
+                linhas.extend(caixa_do_grupo(
+                    &malha.alvos,
+                    &t,
+                    *p,
+                    COR_DO_GRUPO_SOB_CURSOR,
+                ));
+            }
+        }
+        linhas
     }
 }

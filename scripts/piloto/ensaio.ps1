@@ -430,7 +430,7 @@ function Rodar-Fluxo {
             $script:Projeto = Abrir-Projeto
             $estado = Esperar-Janela $script:Projeto 60
             Conferir 'projeto aberto: janela com título em 60 s' {
-                $script:Detalhe = 'aberto por ' + $script:ModoProjeto + '. estado: ' + $estado
+                $script:Detalhe = 'aberto por ' + $script:ModoProjeto + '. ' + (Detalhe-Abertura $script:Projeto $estado)
                 Valor-Abertura $estado
             }
             $script:JanelaOk = ($estado -eq 'abriu')
@@ -443,6 +443,8 @@ function Rodar-Fluxo {
                     $titulo.Contains('projeto ção')
                 }
                 Capturar '02-projeto-aberto'
+            } elseif ($estado -eq 'caixa_de_erro') {
+                Fechar-Caixa-De-Erro $script:Projeto
             } else {
                 Parar-App $script:Projeto
             }
@@ -512,14 +514,18 @@ function Rodar-Fluxo {
             $script:Projeto = Abrir-Projeto
             $estado = Esperar-Janela $script:Projeto 60
             Conferir 'reabrir projeto na 0.1.1: janela com título em 60 s' {
-                $script:Detalhe = 'estado: ' + $estado
+                $script:Detalhe = Detalhe-Abertura $script:Projeto $estado
                 Valor-Abertura $estado
             }
             if ($estado -eq 'abriu') {
                 Start-Sleep -Seconds 10
                 Capturar '06-na-011'
             }
-            Encerrar-App $script:Projeto
+            if ($estado -eq 'caixa_de_erro') {
+                Fechar-Caixa-De-Erro $script:Projeto
+            } else {
+                Encerrar-App $script:Projeto
+            }
         }
     }
 
@@ -532,6 +538,9 @@ function Rodar-Fluxo {
             if ($estado -eq 'abriu') {
                 Start-Sleep -Seconds 10
                 $abertoAgora = $true
+            } else {
+                # Sem 'abriu' o processo não pode ficar vivo no reparo e na desinstalação.
+                Encerrar-App $script:Projeto
             }
         }
         $r = Executar-Instalador $Instalador011 ('reparar --pasta "' + $PastaInstalacao + '"') 'reparar-com-programa'

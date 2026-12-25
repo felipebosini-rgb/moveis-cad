@@ -214,12 +214,12 @@ Regra que o motor já segue, escrita aqui em 24/12/2026 (antes só existia no co
 | --- | --- | --- | --- |
 | Largura externa | Largura do vão menos a folga da corrediça dos dois lados | 12,7 mm por lado | Cadastro da corrediça |
 | Comprimento (profundidade) | Igual ao comprimento nominal da corrediça: o maior de 250 a 600, de 50 em 50, que cabe entre onde a caixa começa (linha abaixo) e o fim da profundidade interna, menos a folga traseira | Folga traseira de 10 mm; faixa de 250 a 600 | Cadastro da corrediça |
-| Onde começa | Com frente sobreposta, na borda da frente da caixa do móvel. Com frente embutida, ou em vão recuado (frente por dentro), logo atrás da frente, ou seja, a espessura dela para dentro. O recuo frontal se soma aos dois casos | Recuo frontal zero | Só no gaveteiro |
+| Onde começa | Com frente sobreposta, na borda da frente da caixa do móvel. Com frente embutida, logo atrás da frente, ou seja, a espessura dela para dentro, contada da borda da frente da caixa do móvel. Em vão recuado (frente por dentro), a posição conta do começo do interior recuado, não da borda da frente da caixa do móvel: a espessura da frente para dentro desse começo. O recuo frontal se soma a todos os casos | Recuo frontal zero | Só no gaveteiro |
 | Borda de baixo | Acima da borda de baixo da frente, e nunca a menos que a folga do vão do piso do vão (vale a mais alta) | 20 mm acima da frente, folga do vão de 5 mm | Padrão construtivo ou gaveteiro |
 | Borda de cima | Abaixo da borda de cima da frente, e nunca a menos que a folga do vão do teto do vão (vale a mais baixa) | 25 mm abaixo da frente, folga do vão de 5 mm | Padrão construtivo ou gaveteiro |
 | Altura mínima da caixa | Menor que isso, a caixa não é gerada e sai erro | 60 mm | Padrão construtivo ou gaveteiro |
 
-A altura da caixa vai da borda de baixo à de cima e **inclui o fundo**.
+A altura da caixa vai da borda de baixo à de cima e **inclui o fundo**. O material da caixa e o do fundo podem ser trocados no gaveteiro (`material_caixa` e `material_fundo` em `ConstrucaoDoGaveteiro`, `crates/modelo/src/receita.rs`); sem troca, valem os do trecho. O motor recusa caixa de altura menor ou igual à espessura do fundo, e a gaveta não é gerada.
 
 | Peça | Quantidade | Comprimento | Largura | Material |
 | --- | --- | --- | --- | --- |

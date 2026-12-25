@@ -9,6 +9,7 @@
 //! Grupos não se enxergam: cada grupo é conferido sozinho, e vale tudo ou nada. Peça inteira com volume que chega
 //! perto de outra peça do mesmo grupo passa para grupo próprio (B9), em vez de ser recusada ou fundida.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::time::Duration;
@@ -2123,6 +2124,19 @@ pub fn copiar(
                         curva,
                     });
                 }
+                // a face de origem: a normal que a cópia deve ter (com o sinal do espelho) e o material dela
+                let contorno: Vec<DVec3> = face.outer.iter().map(|v| novo(*v)).collect();
+                let normal = geom::newell(&contorno);
+                d.faces.push(FaceDeOrigem {
+                    furos: face
+                        .holes
+                        .iter()
+                        .map(|h| h.iter().map(|v| novo(*v)).collect())
+                        .collect(),
+                    normal: if espelho { -normal } else { normal },
+                    material: face.material.clone(),
+                    contorno,
+                });
             }
         } else if k < np + nv {
             let v = &voltas[k - np];
@@ -2166,8 +2180,7 @@ pub fn copiar(
     if !desenhos.is_empty() {
         // o grupo de cada desenho sai do modelo que já tem os volumes novos
         let vivos = AlvosLivres::de_modelo(&c);
-        let mut por_contexto: BTreeMap<Contexto, (Vec<ContornoDaCopia>, Vec<[DVec3; 2]>)> =
-            BTreeMap::new();
+        let mut por_contexto: BTreeMap<Contexto, PorContexto> = BTreeMap::new();
         for d in desenhos.into_values() {
             let pontos: Vec<DVec3> = d
                 .contornos
@@ -2179,11 +2192,17 @@ pub fn copiar(
                 Some(k) => Some(grupos_dos_volumes[k]),
                 None => contexto_dos_pontos(c.modelo(), &vivos, d.origem, &pontos),
             };
-            let (contornos, linhas) = por_contexto.entry(ctx).or_default();
-            contornos.extend(d.contornos);
-            linhas.extend(d.linhas);
+            let grupo = por_contexto.entry(ctx).or_default();
+            grupo.contornos.extend(d.contornos);
+            grupo.linhas.extend(d.linhas);
+            grupo.faces.extend(d.faces);
         }
-        for (ctx, (contornos, linhas)) in por_contexto {
+        for (ctx, grupo) in por_contexto {
+            let PorContexto {
+                contornos,
+                linhas,
+                faces: origens,
+            } = grupo;
             let antes: HashMap<Id, Face> = c
                 .modelo()
                 .faces
@@ -2197,6 +2216,34 @@ pub fn copiar(
                     _ => ErroTransformar::Colapsa,
                 })?;
             mudou |= r.mudou;
+            // material e lado das faces que têm origem: a leitura e a gravação saem na mesma operação, e só se há origem
+            let mudancas = if origens.is_empty() {
+                Vec::new()
+            } else {
+                c.operar(prazo, |modelo| {
+                    let mudancas = mudancas_da_copia(modelo, ctx, &antes, &origens);
+                    for mu in &mudancas {
+                        deadline::poll();
+                        let face = modelo
+                            .faces
+                            .get_mut(&mu.face)
+                            .ok_or_else(|| anyhow!("face da cópia sumiu"))?;
+                        if let Some(nome) = &mu.material {
+                            face.material = Some(nome.clone());
+                            face.tex = None;
+                            face.uv = None;
+                            face.uv2 = None;
+                            face.vcol = None;
+                        }
+                        if mu.virar {
+                            face.reverse();
+                        }
+                    }
+                    Ok(mudancas)
+                })
+                .map_err(ErroTransformar::Livre)?
+            };
+            mudou |= mudancas.iter().any(|mu| mu.material.is_some());
             // alvos: faces nascidas com o contorno de fora sobre os lados dos contornos; arestas nascidas com as duas
             // pontas sobre uma linha
             let md = c.modelo();
@@ -2243,6 +2290,12 @@ pub fn copiar(
                     nasceu.push(AlvoRef::Aresta(*e));
                 }
             }
+            // a face que mudou de material também é alvo, uma vez só
+            for mu in mudancas.iter().filter(|mu| mu.material.is_some()) {
+                if !nasceu.contains(&AlvoRef::Face(mu.face)) {
+                    nasceu.push(AlvoRef::Face(mu.face));
+                }
+            }
         }
     }
     *m = c;
@@ -2263,17 +2316,333 @@ fn face_dentro(m: &Model, face: &Face, contorno: &[DVec3]) -> bool {
     {
         return false;
     }
-    let furos: Vec<Vec<DVec3>> = face.holes.iter().map(|h| m.pts(h)).collect();
-    let area = |t: &[DVec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).length();
-    let Some(maior) = geom::triangulate(&ext, &furos, geom::newell(&ext))
-        .into_iter()
-        .max_by(|a, b| area(a).total_cmp(&area(b)))
-    else {
+    let Some(meio) = meio_da_face(m, face) else {
         return false;
     };
     let (u, v) = geom::basis(n);
-    let meio = (maior[0] + maior[1] + maior[2]) / 3.0;
     geom::inside(geom::to2d(&[meio], u, v)[0], &geom::to2d(contorno, u, v))
+}
+
+/// O meio do maior triângulo da face (no espaço, fora dos furos): um ponto de dentro dela. `None` se a face não tem
+/// triângulo.
+fn meio_da_face(m: &Model, face: &Face) -> Option<DVec3> {
+    let ext = m.pts(&face.outer);
+    let furos: Vec<Vec<DVec3>> = face.holes.iter().map(|h| m.pts(h)).collect();
+    let area = |t: &[DVec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).length();
+    let maior = geom::triangulate(&ext, &furos, geom::newell(&ext))
+        .into_iter()
+        .max_by(|a, b| area(a).total_cmp(&area(b)))?;
+    Some((maior[0] + maior[1] + maior[2]) / 3.0)
+}
+
+/// A primeira origem que cobre a face (ver `Recorte::cobre`). Cópia de face plana: o material e o lado da face nova vêm dela.
+fn origem_da_face<'a>(
+    m: &Model,
+    medida: &Medida<'_>,
+    origens: &[(&'a FaceDeOrigem, Recorte)],
+) -> Option<&'a FaceDeOrigem> {
+    origens
+        .iter()
+        .find(|(_, r)| r.cobre(m, medida))
+        .map(|(o, _)| *o)
+}
+
+/// Uma face de origem de uma cópia, já na posição nova: o contorno de fora, os furos, a normal que a cópia deve ter e o
+/// material. A normal já sai com o sinal trocado se a matriz espelha: o espelho inverte o sentido em que os pontos
+/// giram, e sem trocar a frente virava fundo.
+struct FaceDeOrigem {
+    contorno: Vec<DVec3>,
+    furos: Vec<Vec<DVec3>>,
+    normal: DVec3,
+    material: Option<String>,
+}
+
+/// Uma mudança numa face copiada, decidida só com a leitura do modelo: o material novo (se muda) e se a face vira.
+struct Mudanca {
+    face: Id,
+    material: Option<String>,
+    virar: bool,
+}
+
+/// Uma face do grupo da cópia, medida uma vez: o contorno de fora (com as posições atuais) e o meio, que só é calculado
+/// quando uma conta precisa dele.
+struct Medida<'a> {
+    id: Id,
+    face: &'a Face,
+    pontos: Vec<DVec3>,
+    meio: OnceCell<Option<DVec3>>,
+}
+
+impl Medida<'_> {
+    fn meio(&self, m: &Model) -> Option<DVec3> {
+        *self.meio.get_or_init(|| meio_da_face(m, self.face))
+    }
+}
+
+/// Um contorno com furos, medido uma vez para a cópia: o plano (um ponto e a normal), a caixa do contorno de fora e os
+/// contornos em 2D no plano. Os testes de dentro descartam por plano e por caixa antes de olhar o 2D.
+struct Recorte {
+    ponto: DVec3,
+    normal: DVec3,
+    caixa: (DVec3, DVec3),
+    u: DVec3,
+    v: DVec3,
+    contorno: Vec<DVec2>,
+    furos: Vec<Vec<DVec2>>,
+}
+
+impl Recorte {
+    /// `None` se o contorno não tem área (menos de 3 pontos, ou todos alinhados).
+    fn de(contorno: &[DVec3], furos: &[Vec<DVec3>]) -> Option<Recorte> {
+        let normal = geom::newell(contorno);
+        if contorno.len() < 3 || normal == DVec3::ZERO {
+            return None;
+        }
+        let (u, v) = geom::basis(normal);
+        Some(Recorte {
+            ponto: contorno[0],
+            normal,
+            caixa: caixa_inflada(contorno),
+            u,
+            v,
+            contorno: geom::to2d(contorno, u, v),
+            furos: furos.iter().map(|f| geom::to2d(f, u, v)).collect(),
+        })
+    }
+
+    /// Se `q` está no plano, na caixa, dentro do contorno e fora dos furos. A distância é de `q` ao plano deste contorno.
+    fn contem(&self, q: DVec3) -> bool {
+        if (q - self.ponto).dot(self.normal).abs() > MENOR_MEDIDA_M {
+            return false;
+        }
+        if !caixas_cruzam(caixa_inflada(&[q]), self.caixa) {
+            return false;
+        }
+        let p = geom::to2d(&[q], self.u, self.v)[0];
+        geom::inside(p, &self.contorno) && !self.furos.iter().any(|f| geom::inside(p, f))
+    }
+
+    /// Se a face está no plano deste contorno e o meio dela cai dentro, fora dos furos (a conta de `face_dentro`, com o
+    /// desconto dos furos). A caixa da face corta antes do meio, que é o caro.
+    fn cobre(&self, m: &Model, medida: &Medida<'_>) -> bool {
+        if medida
+            .pontos
+            .iter()
+            .any(|p| (*p - self.ponto).dot(self.normal).abs() > MENOR_MEDIDA_M)
+        {
+            return false;
+        }
+        if !caixas_cruzam(caixa_inflada(&medida.pontos), self.caixa) {
+            return false;
+        }
+        medida.meio(m).is_some_and(|q| self.contem(q))
+    }
+}
+
+/// Os lados das faces do grupo que não nasceram do vazio: para cada aresta (a→b), as faces que a percorrem a→b ou b→a.
+/// São as vizinhas que votam no lado das faces nascidas do vazio.
+fn mapa_de_arestas(m: &Model, ctx: Contexto, vazias: &BTreeSet<Id>) -> HashMap<(Id, Id), Vec<Id>> {
+    let mut mapa: HashMap<(Id, Id), Vec<Id>> = HashMap::new();
+    for (id, face) in m.faces.iter() {
+        if face.group != ctx || vazias.contains(id) {
+            continue;
+        }
+        deadline::poll();
+        for laco in face.loops() {
+            for i in 0..laco.len() {
+                mapa.entry((laco[i], laco[(i + 1) % laco.len()]))
+                    .or_default()
+                    .push(*id);
+            }
+        }
+    }
+    mapa
+}
+
+/// As faces nascidas do vazio que viram. Elas se juntam em conjuntos: as que dividem uma aresta usada só por elas duas no
+/// grupo e estão no mesmo plano. Os votos são somados no conjunto inteiro; votam as vizinhas que não são nascidas do
+/// vazio (aresta com exatamente uma vizinha; vizinha que percorre b→a concorda, a→b discorda). Mais discordância: o
+/// conjunto todo vira. Mais concordância: o conjunto todo fica. Empate ou zero: cada face com
+/// origem segue a origem dela, e a sem origem segue a da face com origem de menor id do conjunto. Conjunto sem nenhuma
+/// origem não muda.
+fn viram_os_vazios(
+    m: &Model,
+    ctx: Contexto,
+    vazias: &BTreeSet<Id>,
+    com_origem: &HashMap<Id, &FaceDeOrigem>,
+) -> BTreeSet<Id> {
+    if vazias.is_empty() {
+        return BTreeSet::new();
+    }
+    // as faces do grupo por aresta: as que dividem uma aresta só entre elas duas formam um conjunto (se coplanares)
+    let mut usos: HashMap<(Id, Id), Vec<Id>> = HashMap::new();
+    for (id, face) in m.faces.iter().filter(|(_, f)| f.group == ctx) {
+        deadline::poll();
+        for laco in face.loops() {
+            for i in 0..laco.len() {
+                let (a, b) = (laco[i], laco[(i + 1) % laco.len()]);
+                usos.entry((a.min(b), a.max(b))).or_default().push(*id);
+            }
+        }
+    }
+    let vz: Vec<Id> = vazias.iter().copied().collect();
+    let pos: HashMap<Id, usize> = vz.iter().enumerate().map(|(i, f)| (*f, i)).collect();
+    let mut pai: Vec<usize> = (0..vz.len()).collect();
+    for fs in usos.values() {
+        let [a, b] = fs.as_slice() else {
+            continue;
+        };
+        if vazias.contains(a)
+            && vazias.contains(b)
+            && m.normal(*a).dot(m.normal(*b)).abs() > 1.0 - 1e-9
+        {
+            let (ra, rb) = (raiz(&mut pai, pos[a]), raiz(&mut pai, pos[b]));
+            pai[ra] = rb;
+        }
+    }
+    let mut conjuntos: BTreeMap<usize, Vec<Id>> = BTreeMap::new();
+    for (i, f) in vz.iter().enumerate() {
+        let r = raiz(&mut pai, i);
+        conjuntos.entry(r).or_default().push(*f);
+    }
+    let mapa = mapa_de_arestas(m, ctx, vazias);
+    let mut viram = BTreeSet::new();
+    for membros in conjuntos.values() {
+        let (mut concorda, mut discorda) = (0usize, 0usize);
+        for f in membros {
+            deadline::poll();
+            for laco in m.faces[f].loops() {
+                for i in 0..laco.len() {
+                    let (a, b) = (laco[i], laco[(i + 1) % laco.len()]);
+                    let de_ab = mapa.get(&(a, b)).map_or(0, Vec::len);
+                    let de_ba = mapa.get(&(b, a)).map_or(0, Vec::len);
+                    if de_ab + de_ba != 1 {
+                        continue;
+                    }
+                    if de_ba == 1 {
+                        concorda += 1;
+                    } else {
+                        discorda += 1;
+                    }
+                }
+            }
+        }
+        // conjunto sem origem não muda; a face sem origem segue a de menor id que tem origem
+        let Some(menor) = membros
+            .iter()
+            .copied()
+            .filter(|f| com_origem.contains_key(f))
+            .min()
+        else {
+            continue;
+        };
+        let pela_origem = |f: Id| m.normal(f).dot(com_origem[&f].normal) < 0.0;
+        let maioria = (discorda != concorda).then_some(discorda > concorda);
+        for f in membros {
+            let segue = if com_origem.contains_key(f) {
+                *f
+            } else {
+                menor
+            };
+            if maioria.unwrap_or_else(|| pela_origem(segue)) {
+                viram.insert(*f);
+            }
+        }
+    }
+    viram
+}
+
+/// O que mudar nas faces do grupo `ctx` numa cópia: o material da origem (quando ela tem material e a face tem outro) e o
+/// lado das faces nascidas do vazio. Só lê o modelo; cada face é medida uma vez, e as contas de dentro descartam por plano
+/// e por caixa antes do teste 2D.
+fn mudancas_da_copia(
+    m: &Model,
+    ctx: Contexto,
+    antes: &HashMap<Id, Face>,
+    origens: &[FaceDeOrigem],
+) -> Vec<Mudanca> {
+    let medidas: Vec<Medida> = m
+        .faces
+        .iter()
+        .filter(|(_, f)| f.group == ctx)
+        .map(|(id, f)| {
+            deadline::poll();
+            Medida {
+                id: *id,
+                face: f,
+                pontos: m.pts(&f.outer),
+                meio: OnceCell::new(),
+            }
+        })
+        .collect();
+    // as faces que já estavam antes da cópia, com as posições atuais; a que perdeu vértice fica de fora
+    let antigas: Vec<Recorte> = antes
+        .values()
+        .filter(|a| {
+            a.outer
+                .iter()
+                .chain(a.holes.iter().flatten())
+                .all(|v| m.vertices.contains_key(v))
+        })
+        .filter_map(|a| {
+            deadline::poll();
+            let furos: Vec<Vec<DVec3>> = a.holes.iter().map(|h| m.pts(h)).collect();
+            Recorte::de(&m.pts(&a.outer), &furos)
+        })
+        .collect();
+    let origens_medidas: Vec<(&FaceDeOrigem, Recorte)> = origens
+        .iter()
+        .filter_map(|o| Recorte::de(&o.contorno, &o.furos).map(|r| (o, r)))
+        .collect();
+    // nascidas do vazio: não estavam antes e o meio não cai dentro de nenhuma face antiga (no plano dela)
+    let mut vazias: BTreeSet<Id> = BTreeSet::new();
+    for x in medidas.iter().filter(|x| !antes.contains_key(&x.id)) {
+        deadline::poll();
+        // só conta a face antiga de plano paralelo (o mesmo critério de `refazer_plano`): uma divisória que só cruza o
+        // plano da cópia não é a face dele
+        if x.meio(m).is_some_and(|q| {
+            !antigas
+                .iter()
+                .any(|a| m.normal(x.id).dot(a.normal).abs() > 0.5 && a.contem(q))
+        }) {
+            vazias.insert(x.id);
+        }
+    }
+    let com_origem: HashMap<Id, &FaceDeOrigem> = medidas
+        .iter()
+        .filter_map(|x| {
+            deadline::poll();
+            origem_da_face(m, x, &origens_medidas).map(|o| (x.id, o))
+        })
+        .collect();
+    let virar = viram_os_vazios(m, ctx, &vazias, &com_origem);
+    let mut mudancas = Vec::new();
+    for x in &medidas {
+        let atual = &m.faces[&x.id].material;
+        let material = com_origem
+            .get(&x.id)
+            .copied()
+            .and_then(|o| o.material.as_ref())
+            .filter(|nome| Some(*nome) != atual.as_ref())
+            .cloned();
+        let vira = virar.contains(&x.id);
+        if material.is_some() || vira {
+            mudancas.push(Mudanca {
+                face: x.id,
+                material,
+                virar: vira,
+            });
+        }
+    }
+    mudancas
+}
+
+/// O que vai para um contexto: os contornos e as linhas a refazer, e as faces de origem delas.
+#[derive(Default)]
+struct PorContexto {
+    contornos: Vec<ContornoDaCopia>,
+    linhas: Vec<[DVec3; 2]>,
+    faces: Vec<FaceDeOrigem>,
 }
 
 /// Um conjunto de desenho a refazer na cópia: os contornos e as linhas (já na posição nova), o grupo de origem e o
@@ -2284,6 +2653,7 @@ struct Desenho {
     volume: Option<usize>,
     contornos: Vec<ContornoDaCopia>,
     linhas: Vec<[DVec3; 2]>,
+    faces: Vec<FaceDeOrigem>,
 }
 
 /// Uma volta fechada de arestas de um mesmo círculo escolhido: as arestas e os vértices na ordem da volta.

@@ -32,7 +32,7 @@ const PONTO_NAO_SE_COPIA: &str =
 /// O que o Mover guarda entre um clique e outro.
 #[derive(Debug, Default)]
 pub(crate) struct EstadoDeTransformar {
-    /// Sem nada escolhido e antes do primeiro clique: o que o clique pegaria (o círculo vem inteiro).
+    /// Sem nada escolhido e antes do primeiro clique: o que o clique pegaria (o círculo vem inteiro; uma face curva, a superfície inteira).
     pub(crate) sob_o_cursor: BTreeSet<AlvoRef>,
     pub(crate) pegada: Option<Box<PegadaDeTransformar>>,
     /// A geometria em que o estado vale: malha nova larga tudo.
@@ -164,11 +164,11 @@ pub(crate) fn linha_no_mundo(t: &modelo::Transformacao, a: DVec3, b: DVec3) -> v
     }
 }
 
-/// O que o Mover pegaria sob o cursor sem escolha: a mesma conta do clique do Selecionar, com o círculo inteiro
-/// (`arestas_do_mesmo_circulo`). Fora de alvo, vazio.
+/// O que o Mover pegaria sob o cursor sem escolha: a mesma conta do clique do Selecionar, com a superfície da face
+/// ou o círculo inteiro (`alvos_do_clique`). Fora de alvo, vazio.
 pub(crate) fn sob_o_cursor(pecas: &Pecas, pos: (f64, f64)) -> BTreeSet<AlvoRef> {
     match escolha::escolher_com_captura(&pecas.contexto(), pos).0 {
-        Escolha::Alvo(alvo) => super::desenho_livre::arestas_do_mesmo_circulo(&pecas.alvos, alvo)
+        Escolha::Alvo(alvo) => super::desenho_livre::alvos_do_clique(&pecas.alvos, alvo)
             .into_iter()
             .collect(),
         Escolha::Outro(_) | Escolha::Nada => BTreeSet::new(),

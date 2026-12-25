@@ -1634,6 +1634,20 @@ pub(crate) fn arestas_do_mesmo_circulo(
     }
 }
 
+/// O que um clique pega: numa face, a superfície inteira dela (a face e o que se alcança por aresta macia do mesmo
+/// grupo, `AlvosLivres::superficie`); no resto, o círculo inteiro (`arestas_do_mesmo_circulo`). A Borracha não usa
+/// esta função: ela continua com o círculo.
+pub(crate) fn alvos_do_clique(alvos: &modelo_livre::AlvosLivres, a: AlvoRef) -> Vec<AlvoRef> {
+    match a {
+        AlvoRef::Face(id) => alvos
+            .superficie(id)
+            .into_iter()
+            .map(AlvoRef::Face)
+            .collect(),
+        _ => arestas_do_mesmo_circulo(alvos, a),
+    }
+}
+
 impl Sessao {
     /// Apaga do modelo livre os alvos e as guias dados, num passo ("Apagar do modelo livre"). Sem nada que mude, avisa.
     /// A escolha que sobra fica (`sincronizar_edicao_livre` tira o que não existe mais). Os alvos vazios não chamam

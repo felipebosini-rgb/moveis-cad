@@ -158,8 +158,8 @@ fn o_primeiro_clique_do_girar_pega_o_escolhido_e_pede_a_direcao() {
 #[test]
 fn esc_no_arrasto_com_o_centro_ja_marcado_nao_marca_outro_ponto() {
     // F3: o aperto com a partida já marcada guarda que um arrasto está em curso. O Esc o cancela, e o soltar não começa
-    // outra partida. Vale para o Mover e para o Girar.
-    for f in [Ferramenta::Mover, Ferramenta::Girar] {
+    // outra partida. Vale para o Mover, o Girar e a Escala.
+    for f in [Ferramenta::Mover, Ferramenta::Girar, Ferramenta::Escala] {
         for (nome, posicao, cota, par) in arranjos() {
             let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
             escolher_tudo(&mut s, id);
@@ -1268,4 +1268,528 @@ fn e13_circulo_escalado_fica_com_as_vinte_e_quatro_arestas_em_curva() {
             "{nome}: as arestas não são uma curva de 24"
         );
     }
+}
+
+// ------------------------------------------------------------------------ Provas comuns (passo 8, 2D-6b)
+
+/// As pontas da prévia, em metros do objeto.
+fn pontas_da_previa(s: &Sessao, id: Id<ObjetoLivre>) -> Vec<DVec3> {
+    let t = vista3d::cena::posicao_do_modelo_livre(
+        s.projeto(),
+        s.projeto().modelos_livres().obter(id).unwrap(),
+    );
+    s.previa_do_desenho_livre()
+        .iter()
+        .flat_map(|l| [l.a, l.b])
+        .map(|p| editor::inferencia::ponto_objeto_de_mundo(&t, p))
+        .collect()
+}
+
+/// Há uma ponta da prévia a menos de 1e-6 m de `p` (metros, no objeto).
+fn ponta_na_previa(s: &Sessao, id: Id<ObjetoLivre>, p: DVec3) -> bool {
+    pontas_da_previa(s, id)
+        .iter()
+        .any(|q| (*q - p).length() < 1e-6)
+}
+
+/// Os dois arrastos: aperta em `a` (metros), arrasta até `b` e devolve os pixels.
+fn apertar_e_arrastar(
+    s: &mut Sessao,
+    id: Id<ObjetoLivre>,
+    a: DVec3,
+    b: DVec3,
+) -> ((f64, f64), (f64, f64)) {
+    let (pa, pb) = (pixel_do_ponto(s, id, a), pixel_do_ponto(s, id, b));
+    s.fita_mover(pa.0, pa.1);
+    s.desenho_apertar(pa);
+    s.arrastar_puxar(pb, 4.0);
+    (pa, pb)
+}
+
+#[test]
+fn f1_arrasto_marca_o_segundo_ponto_e_nao_grava() {
+    // Antes de soltar: a partida marcada e 1 linha. Soltar marca o segundo ponto e não grava.
+    for f in [Ferramenta::Girar, Ferramenta::Escala] {
+        nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+            escolher_tudo(s, id);
+            s.definir_ferramenta(f);
+            let versao = s.versao_do_projeto();
+            let (pa, pb) = apertar_e_arrastar(s, id, v(0.0, 0.0, 0.0), v(0.6, 0.0, 0.0));
+            assert!(
+                s.mover_tem_pegada(),
+                "{f:?} {nome}: sem partida antes de soltar"
+            );
+            assert_eq!(
+                s.previa_do_desenho_livre().len(),
+                1,
+                "{f:?} {nome}: 1 linha antes de soltar"
+            );
+            let cid = id_na_cena(s, id);
+            s.soltar_com_desenho(cid, pa, pb, Modificadores::default(), 4.0);
+            assert_eq!(
+                s.versao_do_projeto(),
+                versao,
+                "{f:?} {nome}: o soltar gravou"
+            );
+            assert!(
+                s.mover_tem_pegada(),
+                "{f:?} {nome}: o soltar não marcou o segundo ponto"
+            );
+            if f == Ferramenta::Girar {
+                assert_eq!(
+                    s.previa_do_desenho_livre().len(),
+                    14,
+                    "{nome}: a prévia do Girar"
+                );
+                assert!(s.status().contains("Girar: 0°"), "{nome}: {}", s.status());
+            } else {
+                assert_eq!(
+                    s.previa_do_desenho_livre().len(),
+                    13,
+                    "{nome}: a prévia da Escala"
+                );
+                assert!(
+                    s.status().contains("Escala: 1 (600 mm)"),
+                    "{nome}: {}",
+                    s.status()
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn f2_esc_ou_desfazer_no_arrasto_antes_de_soltar_nao_marca_nada() {
+    for f in [Ferramenta::Girar, Ferramenta::Escala] {
+        for cancelar_com_esc in [true, false] {
+            nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+                escolher_tudo(s, id);
+                s.definir_ferramenta(f);
+                let versao = s.versao_do_projeto();
+                let (pa, pb) = apertar_e_arrastar(s, id, v(0.0, 0.0, 0.0), v(0.6, 0.0, 0.0));
+                if cancelar_com_esc {
+                    s.esc_na_edicao_livre();
+                } else {
+                    s.desfazer();
+                }
+                let cid = id_na_cena(s, id);
+                s.soltar_com_desenho(cid, pa, pb, Modificadores::default(), 4.0);
+                assert!(
+                    !s.mover_tem_pegada(),
+                    "{f:?} {nome} esc={cancelar_com_esc}: o soltar marcou"
+                );
+                assert_eq!(
+                    s.versao_do_projeto(),
+                    versao,
+                    "{f:?} {nome} esc={cancelar_com_esc}: a versão mudou"
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn f4_esc_em_camadas_do_girar() {
+    // Girar com os dois pontos, a trava Z e "5" na caixa: seis Esc tiram, nesta ordem, a trava, a caixa, a pegada,
+    // a ferramenta (que volta a Selecionar), a escolha e, por fim, o modo.
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_o_girar(s, id);
+        clicar(s, id, v(0.0, 0.0, 0.0));
+        clicar(s, id, v(0.6, 0.0, 0.0));
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        digitar(s, "5");
+        s.esc_na_edicao_livre();
+        assert!(s.trava_livre().is_none(), "{nome}: a trava ficou no 1º Esc");
+        assert!(
+            s.caixa_de_medidas_livre().is_some_and(|t| !t.is_empty()),
+            "{nome}: a caixa saiu cedo"
+        );
+        s.esc_na_edicao_livre();
+        assert!(
+            s.caixa_de_medidas_livre().is_none_or(str::is_empty),
+            "{nome}: a caixa ficou no 2º Esc"
+        );
+        assert!(s.mover_tem_pegada(), "{nome}: a pegada saiu cedo");
+        s.esc_na_edicao_livre();
+        assert!(!s.mover_tem_pegada(), "{nome}: a pegada ficou no 3º Esc");
+        assert_eq!(
+            s.ferramenta(),
+            Ferramenta::Girar,
+            "{nome}: a ferramenta saiu cedo"
+        );
+        s.esc_na_edicao_livre();
+        assert_eq!(
+            s.ferramenta(),
+            Ferramenta::Selecionar,
+            "{nome}: a ferramenta ficou no 4º Esc"
+        );
+        assert!(
+            !s.escolhidos_livres().is_empty(),
+            "{nome}: a escolha saiu cedo"
+        );
+        s.esc_na_edicao_livre();
+        assert!(
+            s.escolhidos_livres().is_empty(),
+            "{nome}: a escolha ficou no 5º Esc"
+        );
+        assert!(s.editando_livre().is_some(), "{nome}: o modo saiu cedo");
+        s.esc_na_edicao_livre();
+        assert!(
+            s.editando_livre().is_none(),
+            "{nome}: o modo ficou no 6º Esc"
+        );
+    });
+}
+
+#[test]
+fn f5_trocar_a_trava_depois_da_direcao_e_o_numero_grava_mesmo_assim() {
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_o_girar(s, id);
+        clicar(s, id, v(0.0, 0.0, 0.0));
+        clicar(s, id, v(0.6, 0.0, 0.0));
+        s.alternar_trava_na_edicao(EixoMundo::X);
+        assert!(
+            s.status()
+                .contains("Esse ponto é o próprio centro: escolha outro."),
+            "{nome}: {}",
+            s.status()
+        );
+        let versao = s.versao_do_projeto();
+        digitar(s, "90");
+        s.enter_do_rodape();
+        assert!(s.status().contains("Girado 90°."), "{nome}: {}", s.status());
+        assert_eq!(s.versao_do_projeto(), versao + 1, "{nome}: não gravou");
+    });
+}
+
+#[test]
+fn f6_enter_com_a_caixa_vazia_vale_como_clique() {
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_o_girar(s, id);
+        s.enter_do_rodape();
+        assert!(
+            s.status()
+                .contains("Clique no centro e na direção antes de digitar o ângulo."),
+            "{nome}: {}",
+            s.status()
+        );
+        clicar(s, id, v(0.0, 0.0, 0.0));
+        cursor_em(s, id, v(0.6, 0.0, 0.0));
+        s.enter_do_rodape();
+        assert!(s.status().contains("Girar: 0°"), "{nome}: {}", s.status());
+        let r = std::f64::consts::FRAC_1_SQRT_2;
+        cursor_em(s, id, v(r, r, 0.0));
+        s.enter_do_rodape();
+        assert!(s.status().contains("Girado 45°."), "{nome}: {}", s.status());
+    });
+}
+
+#[test]
+fn f7_copia_girada_com_o_ctrl() {
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        escolher_tudo(s, id);
+        s.definir_ferramenta(Ferramenta::Girar);
+        s.alternar_copia_livre();
+        clicar(s, id, v(-0.4, 0.0, 0.0));
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        clicar(s, id, v(0.0, 0.0, 0.0));
+        digitar(s, "90");
+        assert!(s.status().contains("Copiar: 90°"), "{nome}: {}", s.status());
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("Copiado com giro de 90°."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert_eq!(
+            s.escolhidos_livres().len(),
+            6,
+            "{nome}: a escolha não são as 6 faces da cópia"
+        );
+        assert!(!s.copia_ligada(), "{nome}: a cópia ficou ligada");
+        let grupos = de_geometria(&geometria(s, id))
+            .unwrap()
+            .0
+            .modelo()
+            .groups
+            .len();
+        assert_eq!(grupos, 2, "{nome}: os grupos");
+        confere_gravado(s, id, versao, &antes, (16, 24, 12), Some(0.483840), nome);
+    });
+}
+
+#[test]
+fn f8_copia_escalada_com_o_ctrl() {
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        escolher_tudo(s, id);
+        s.definir_ferramenta(Ferramenta::Escala);
+        s.alternar_copia_livre();
+        clicar(s, id, v(-0.4, 0.0, 0.0));
+        clicar(s, id, v(0.0, 0.0, 0.0));
+        digitar(s, "3");
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("Copiado com escala de 3."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert!(!s.copia_ligada(), "{nome}: a cópia ficou ligada");
+        confere_gravado(s, id, versao, &antes, (16, 24, 12), Some(6.773760), nome);
+    });
+}
+
+#[test]
+fn f9_copia_do_retangulo_no_topo_nasce_no_grupo_da_caixa() {
+    nos_arranjos(&com_retangulo(), |s, id, nome| {
+        escolher_a_face_em(s, id, v(0.1, 0.25, 0.72));
+        s.alternar_copia_livre();
+        clicar(s, id, v(0.31, 0.27, 0.72));
+        clicar(s, id, v(0.5, 0.27, 0.72));
+        digitar(s, "90");
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("Copiado com giro de 90°."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert_eq!(
+            s.escolhidos_livres().len(),
+            1,
+            "{nome}: a escolha não é 1 face"
+        );
+        let grupos = de_geometria(&geometria(s, id))
+            .unwrap()
+            .0
+            .modelo()
+            .groups
+            .len();
+        assert_eq!(grupos, 1, "{nome}: a cópia saiu de grupo");
+        confere_gravado(s, id, versao, &antes, (16, 20, 8), None, nome);
+    });
+}
+
+#[test]
+fn f10_ctrl_no_meio_do_girar_liga_a_copia_e_a_previa_muda() {
+    nos_arranjos(&com_retangulo(), |s, id, nome| {
+        escolher_a_face_em(s, id, v(0.4, 0.25, 0.72));
+        clicar(s, id, v(0.4, 0.25, 0.72));
+        clicar(s, id, v(0.5, 0.25, 0.72));
+        digitar(s, "90");
+        assert_eq!(s.previa_do_desenho_livre().len(), 14, "{nome}: desligada");
+        s.alternar_copia_livre();
+        assert_eq!(s.previa_do_desenho_livre().len(), 10, "{nome}: ligada");
+        assert!(s.status().contains("Copiar: 90°"), "{nome}: {}", s.status());
+    });
+}
+
+#[test]
+fn f11_copia_sem_mudanca_e_recusada_com_a_frase_propria() {
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_o_girar(s, id);
+        s.alternar_copia_livre();
+        clicar(s, id, v(0.0, 0.0, 0.0));
+        clicar(s, id, v(0.6, 0.0, 0.0));
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        digitar(s, "0");
+        s.enter_do_rodape();
+        confere_recusa(
+            s,
+            id,
+            versao,
+            &antes,
+            "A cópia ficaria em cima do original.",
+            nome,
+        );
+    });
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_a_escala(s, id);
+        s.alternar_copia_livre();
+        fixo_e_referencia(s, id, v(0.0, 0.0, 0.0), v(0.6, 0.0, 0.0), None);
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        digitar(s, "1");
+        s.enter_do_rodape();
+        confere_recusa(
+            s,
+            id,
+            versao,
+            &antes,
+            "A cópia ficaria em cima do original.",
+            nome,
+        );
+    });
+}
+
+#[test]
+fn f12_fora_do_modo_e_so_leitura() {
+    let mut s = Sessao::nova();
+    s.definir_ferramenta(Ferramenta::Girar);
+    assert!(
+        s.status()
+            .contains("Entre num modelo livre (duplo clique) para girar."),
+        "{}",
+        s.status()
+    );
+    s.definir_ferramenta(Ferramenta::Escala);
+    assert!(
+        s.status()
+            .contains("Entre num modelo livre (duplo clique) para escalar."),
+        "{}",
+        s.status()
+    );
+    for (ferramenta, verbo) in [
+        (Ferramenta::Girar, "girar"),
+        (Ferramenta::Escala, "escalar"),
+    ] {
+        let (mut s, _id) = sessao(Transformacao::identidade(), 0.0, false, &caixa_de_prova());
+        s.definir_somente_leitura(true);
+        s.definir_ferramenta(ferramenta);
+        assert_ne!(s.ferramenta(), ferramenta, "só leitura trocou a ferramenta");
+        assert!(
+            s.status().contains(&format!(
+                "O projeto está aberto só para leitura: não dá para {verbo}."
+            )),
+            "só leitura: {}",
+            s.status()
+        );
+    }
+    // Só leitura ligada no meio do giro e da escala: o número não grava.
+    let (mut s, id) = sessao(Transformacao::identidade(), 0.0, false, &caixa_de_prova());
+    tudo_com_o_girar(&mut s, id);
+    clicar(&mut s, id, v(0.0, 0.0, 0.0));
+    clicar(&mut s, id, v(0.6, 0.0, 0.0));
+    s.definir_somente_leitura(true);
+    digitar(&mut s, "90");
+    s.enter_do_rodape();
+    assert!(
+        s.status()
+            .contains("O projeto está aberto só para leitura: nada foi alterado."),
+        "girar: {}",
+        s.status()
+    );
+    let (mut s, id) = sessao(Transformacao::identidade(), 0.0, false, &caixa_de_prova());
+    tudo_com_a_escala(&mut s, id);
+    fixo_e_referencia(&mut s, id, v(0.0, 0.0, 0.0), v(0.6, 0.0, 0.0), None);
+    s.definir_somente_leitura(true);
+    digitar(&mut s, "2");
+    s.enter_do_rodape();
+    assert!(
+        s.status()
+            .contains("O projeto está aberto só para leitura: nada foi alterado."),
+        "escala: {}",
+        s.status()
+    );
+}
+
+#[test]
+fn f13_o_modulo_nao_abre_o_modelo() {
+    // Regra de `alternar_copia_livre`: nenhuma função do módulo abre o modelo por movimento.
+    let fonte = include_str!("../src/sessao/girar_escala_livre.rs");
+    for proibido in [
+        "copiar(",
+        "transformar(",
+        "de_geometria",
+        "modelo_da_edicao",
+        "modelo_livre_do_projeto",
+    ] {
+        assert!(!fonte.contains(proibido), "o módulo contém {proibido}");
+    }
+}
+
+#[test]
+fn f14_a_previa_segue_o_numero_e_volta_ao_cursor() {
+    // Girar, como a G1: com 90, a prévia tem as pontas do giro; ao apagar e digitar 361, a peça volta a seguir o cursor.
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_o_girar(s, id);
+        clicar(s, id, v(0.0, 0.0, 0.0));
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        clicar(s, id, v(0.6, 0.0, 0.0));
+        digitar(s, "90");
+        assert!(
+            ponta_na_previa(s, id, v(-0.56, 0.6, 0.0)),
+            "{nome}: sem a ponta de 90°"
+        );
+        assert!(
+            ponta_na_previa(s, id, v(0.0, 0.6, 0.0)),
+            "{nome}: sem a ponta (0; 0,6)"
+        );
+        s.fita_apagar();
+        s.fita_apagar();
+        digitar(s, "361");
+        assert!(
+            s.status().contains("Digite um ângulo entre -360 e 360."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert!(
+            !ponta_na_previa(s, id, v(-0.56, 0.6, 0.0)),
+            "{nome}: a prévia não voltou ao cursor"
+        );
+    });
+    // Escala da E7: com 2, há uma ponta em (1,2; 1,12; 1,44).
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_a_escala(s, id);
+        fixo_e_referencia(s, id, v(0.0, 0.0, 0.0), v(0.6, 0.0, 0.0), None);
+        digitar(s, "2");
+        assert!(
+            ponta_na_previa(s, id, v(1.2, 1.12, 1.44)),
+            "{nome}: sem a ponta do 2"
+        );
+    });
+}
+
+#[test]
+fn f15_a_caixa_limpa_nos_cliques() {
+    for f in [Ferramenta::Girar, Ferramenta::Escala] {
+        nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+            escolher_tudo(s, id);
+            s.definir_ferramenta(f);
+            digitar(s, "7");
+            clicar(s, id, v(0.0, 0.0, 0.0));
+            assert!(
+                s.caixa_de_medidas_livre().is_none_or(str::is_empty),
+                "{f:?} {nome}: a caixa ficou no 1º clique"
+            );
+            digitar(s, "5");
+            clicar(s, id, v(0.6, 0.0, 0.0));
+            assert!(
+                s.caixa_de_medidas_livre().is_none_or(str::is_empty),
+                "{f:?} {nome}: a caixa ficou no 2º clique"
+            );
+        });
+    }
+}
+
+#[test]
+fn f16_clique_com_numero_na_caixa_grava_o_do_cursor() {
+    // Como o Mover e o Puxar: o clique grava o que o cursor mede, e o número da caixa não entra.
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_a_escala(s, id);
+        fixo_e_referencia(s, id, v(0.0, 0.0, 0.0), v(0.6, 0.0, 0.0), None);
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        digitar(s, "3");
+        clicar(s, id, v(0.9, 0.0, 0.0));
+        assert!(
+            s.status().contains("Escala de 1,5 aplicada."),
+            "{nome}: {}",
+            s.status()
+        );
+        confere_gravado(
+            s,
+            id,
+            versao,
+            &antes,
+            (8, 12, 6),
+            Some(0.24192 * 1.5f64.powi(3)),
+            nome,
+        );
+    });
 }

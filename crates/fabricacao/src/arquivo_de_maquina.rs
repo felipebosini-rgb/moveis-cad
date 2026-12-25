@@ -187,7 +187,7 @@ fn linha_citada(linha: Option<&str>) -> String {
 }
 
 /// O motivo de um JSON ruim em até [`MOTIVO_DO_JSON_MAXIMO`] caracteres.
-fn cortar(motivo: &str) -> String {
+pub(crate) fn cortar(motivo: &str) -> String {
     if motivo.chars().count() <= MOTIVO_DO_JSON_MAXIMO {
         return motivo.to_owned();
     }

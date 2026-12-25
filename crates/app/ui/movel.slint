@@ -2,7 +2,7 @@
 // materiais, árvore de vãos e frentes. Cada botão só devolve o número da sua ação; o que ele faz
 // (e a recusa, se houver) é decidido em `movel_ui.rs` e no pacote `editor`.
 
-import { Paleta, RotuloGrupo, Secao } from "estilo.slint";
+import { Paleta, RotuloGrupo, Secao, Digitacao } from "estilo.slint";
 
 export struct BotaoMovelUi {
     texto: string,
@@ -122,7 +122,8 @@ component CampoDeMedida inherits VerticalLayout {
             single-line: true;
             // Só o Enter aplica: o que ficou digitado ao trocar de móvel é descartado, nunca
             // aplicado ao móvel errado.
-            accepted => { root.valor-aceito(self.text); }
+            edited => { if (self.text != root.origem) { Digitacao.pendente = true; } }
+            accepted => { Digitacao.pendente = false; root.valor-aceito(self.text); }
         }
     }
 }

@@ -4,7 +4,7 @@
 // tabela das caixas de gaveta e os avisos. Cada controle só devolve o número da sua ação; o que
 // ele faz (e a recusa, se houver) é decidido em `gaveteiro_ui.rs` e no pacote `editor`.
 
-import { Paleta, RotuloGrupo, Secao } from "estilo.slint";
+import { Paleta, RotuloGrupo, Secao, Digitacao } from "estilo.slint";
 import { BotaoPequeno } from "movel.slint";
 
 export struct OpcaoGaveteiroUi {
@@ -125,9 +125,9 @@ component CampoDeTexto inherits Rectangle {
         horizontal-alignment: right;
         vertical-alignment: center;
         single-line: true;
-        edited => { root.digitado = true; }
+        edited => { root.digitado = true; if (self.text != root.origem) { Digitacao.pendente = true; } }
         // Só o Enter aplica; o que ficou digitado ao fechar é descartado.
-        accepted => { root.valor-aceito(self.text); }
+        accepted => { Digitacao.pendente = false; root.valor-aceito(self.text); }
     }
 }
 

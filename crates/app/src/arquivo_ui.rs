@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use arquivo::{EXTENSAO, RecuperacaoPendente, Vida};
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::abertura_fundo::{self, AberturaEmCurso, AoAbrir, Desfecho, Tarefa};
 use crate::projeto_aberto::{
@@ -23,7 +23,7 @@ use crate::projeto_aberto::{
     texto_do_dono, texto_ha,
 };
 use crate::tipo_de_arquivo::{self, TipoDeArquivo};
-use crate::{Estado, Janela, redesenhar};
+use crate::{DecoracaoUi, Digitacao, Estado, Janela, redesenhar};
 
 /// De quanto em quanto tempo o tique roda.
 pub const TIQUE: Duration = Duration::from_millis(250);
@@ -444,6 +444,27 @@ fn continuar(app: &Janela, e: &mut Estado, depois: Depois, descartar: bool) {
     }
 }
 
+/// Junta dois textos de aviso da faixa, cada um vazio ou não, com um espaço entre eles.
+pub(crate) fn juntar_faixa(atual: &str, novo: &str) -> String {
+    match (atual.is_empty(), novo.is_empty()) {
+        (true, _) => novo.to_string(),
+        (false, true) => atual.to_string(),
+        (false, false) => format!("{atual} {novo}"),
+    }
+}
+
+/// A faixa depois de uma troca de projeto ou de uma abertura: os textos vêm primeiro e o aviso sem
+/// placa (se for o caso) por último, com um espaço entre eles. A faixa corta o fim, então o aviso
+/// de trabalho não salvo (nos textos) fica na frente e o aviso sem placa é o que pode ser cortado.
+pub(crate) fn faixa_da_troca(sem_placa: bool, textos: &[String]) -> String {
+    let aviso = if sem_placa {
+        crate::abertura_gpu::AVISO_SEM_PLACA
+    } else {
+        ""
+    };
+    juntar_faixa(&textos.join(" "), aviso)
+}
+
 /// Troca o projeto aberto por `novo`: o antigo é encerrado (descartando ou não as alterações) e
 /// a configuração do usuário passa para a sessão nova.
 pub fn substituir(
@@ -456,6 +477,8 @@ pub fn substituir(
     // Abrir ou criar projeto fecha o modo de edição do modelo livre antes de trocar (I4); não tira o objeto vazio.
     e.projeto.sessao.fechar_modo();
     e.ultimo_clique_livre = None;
+    // A medida digitada sem Enter era do projeto que sai: o campo deixa de existir com ela.
+    app.global::<Digitacao>().set_pendente(false);
     novo.sessao
         .definir_configuracao(e.projeto.sessao.configuracao().clone());
     // O que da empresa ficou por gravar (uma gravação anterior falhou) tenta de novo agora, antes
@@ -495,7 +518,7 @@ pub fn substituir(
         ));
     }
     drop(antigo);
-    e.faixa = textos.join(" ");
+    e.faixa = faixa_da_troca(e.aviso_sem_placa, &textos);
     e.versao_da_cena = 0;
     // Os níveis de detalhe do projeto anterior não servem a este: cancela e esvazia o cache.
     e.niveis.novo_projeto();
@@ -800,6 +823,55 @@ fn nome_do(caminho: &Path) -> String {
     )
 }
 
+/// A mensagem depois de gravar: "Projeto salvo." (com `destino`, "… em {destino}."). Com
+/// `pendente`, diz que a medida digitada sem Enter não entrou e o campo voltou ao valor salvo.
+fn mensagem_de_salvo(destino: Option<&Path>, pendente: bool) -> String {
+    let base = match destino {
+        None => "Projeto salvo.".to_owned(),
+        Some(d) => format!("Projeto salvo em {}.", d.display()),
+    };
+    if pendente {
+        format!("{base} A medida digitada sem Enter não entrou e o campo voltou ao valor salvo.")
+    } else {
+        base
+    }
+}
+
+/// Sobe a geração dos quatro painéis de medida: a janela monta os campos de novo, com o valor
+/// que está no projeto. Não apaga erro nem pendências.
+fn refazer_paineis(
+    movel: &mut crate::movel_ui::EstadoDoPainel,
+    peca: &mut crate::peca_ui::EstadoDaPeca,
+    correr: &mut crate::correr_ui::EstadoDoCorrer,
+    gaveteiro: &mut crate::gaveteiro_ui::EstadoDoGaveteiro,
+) {
+    movel.refazer();
+    peca.refazer();
+    correr.refazer();
+    gaveteiro.refazer();
+}
+
+/// Regra final: toda gravação com sucesso devolve os campos que só o Enter aplica ao valor do projeto,
+/// com ou sem medida digitada sem Enter (painéis, a `versao` da decoração e a bandeja do
+/// eletrodoméstico). `Digitacao.pendente` só escolhe a frase da barra: desliga o aviso e devolve
+/// se havia essa medida. Usada também pela faxina, que grava por outro caminho. O painel de obra
+/// aplica pelo botão e fica de fora.
+pub(crate) fn campos_voltam_ao_salvo(app: &Janela, e: &mut Estado) -> bool {
+    let digitacao = app.global::<Digitacao>();
+    let pendente = digitacao.get_pendente();
+    refazer_paineis(
+        &mut e.painel_movel,
+        &mut e.painel_peca,
+        &mut e.correr,
+        &mut e.gaveteiro,
+    );
+    let decoracao = app.global::<DecoracaoUi>();
+    decoracao.set_versao(decoracao.get_versao().wrapping_add(1));
+    crate::eletro_ui::espelhar_bandeja(app, &e.projeto.sessao, &mut e.eletro);
+    digitacao.set_pendente(false);
+    pendente
+}
+
 /// Salva no arquivo atual; `depois`: o que fazer se gravar.
 fn salvar_agora(app: &Janela, e: &mut Estado, depois: Option<Depois>) {
     match e.projeto.salvar() {
@@ -809,10 +881,13 @@ fn salvar_agora(app: &Janela, e: &mut Estado, depois: Option<Depois>) {
                 .map(texto_do_aviso)
                 .collect::<Vec<_>>()
                 .join(" ");
+            let pendente = campos_voltam_ao_salvo(app, e);
             if decoracoes_que_ficaram_de_fora(app, e) {
                 return;
             }
-            e.projeto.sessao.definir_mensagem("Projeto salvo.");
+            e.projeto
+                .sessao
+                .definir_mensagem(mensagem_de_salvo(None, pendente));
             if let Some(d) = depois {
                 continuar(app, e, d, false);
             } else {
@@ -831,12 +906,13 @@ fn salvar_como_em(app: &Janela, e: &mut Estado, destino: &Path, depois: Option<D
                 .map(texto_do_aviso)
                 .collect::<Vec<_>>()
                 .join(" ");
+            let pendente = campos_voltam_ao_salvo(app, e);
             if decoracoes_que_ficaram_de_fora(app, e) {
                 return;
             }
             e.projeto
                 .sessao
-                .definir_mensagem(format!("Projeto salvo em {}.", destino.display()));
+                .definir_mensagem(mensagem_de_salvo(Some(destino), pendente));
             if let Some(d) = depois {
                 continuar(app, e, d, false);
             } else {
@@ -1630,6 +1706,97 @@ mod testes {
         assert_eq!(
             linha(&["axiordos-arq", "/a.txt", "/b.axarq", "/c.axarq"]),
             Some(PathBuf::from("/b.axarq"))
+        );
+    }
+
+    #[test]
+    fn mensagem_de_salvo_sem_destino_e_sem_pendencia() {
+        assert_eq!(mensagem_de_salvo(None, false), "Projeto salvo.");
+    }
+
+    #[test]
+    fn mensagem_de_salvo_com_destino_e_sem_pendencia() {
+        assert_eq!(
+            mensagem_de_salvo(Some(Path::new("/d/casa.axarq")), false),
+            "Projeto salvo em /d/casa.axarq."
+        );
+    }
+
+    #[test]
+    fn mensagem_de_salvo_avisa_medida_digitada_sem_enter() {
+        assert_eq!(
+            mensagem_de_salvo(None, true),
+            "Projeto salvo. A medida digitada sem Enter não entrou e o campo voltou ao valor salvo."
+        );
+    }
+
+    #[test]
+    fn mensagem_de_salvo_com_destino_avisa_medida_digitada_sem_enter() {
+        assert_eq!(
+            mensagem_de_salvo(Some(Path::new("/d/casa.axarq")), true),
+            "Projeto salvo em /d/casa.axarq. A medida digitada sem Enter não entrou e o campo voltou ao valor salvo."
+        );
+    }
+
+    #[test]
+    fn refazer_paineis_sobe_as_quatro_geracoes_com_e_sem_texto_pendente() {
+        let mut movel = crate::movel_ui::EstadoDoPainel::default();
+        let mut peca = crate::peca_ui::EstadoDaPeca::default();
+        let mut correr = crate::correr_ui::EstadoDoCorrer::default();
+        let mut gaveteiro = crate::gaveteiro_ui::EstadoDoGaveteiro::default();
+        // Primeira gravação: como se havia medida digitada sem Enter.
+        let (m, p, c, g) = (
+            movel.geracao(),
+            peca.geracao(),
+            correr.geracao(),
+            gaveteiro.geracao(),
+        );
+        refazer_paineis(&mut movel, &mut peca, &mut correr, &mut gaveteiro);
+        assert_eq!(movel.geracao(), m + 1);
+        assert_eq!(peca.geracao(), p + 1);
+        assert_eq!(correr.geracao(), c + 1);
+        assert_eq!(gaveteiro.geracao(), g + 1);
+        // Segunda gravação: sem texto pendente. A função não recebe o aviso, então a geração
+        // sobe do mesmo jeito.
+        let (m, p, c, g) = (
+            movel.geracao(),
+            peca.geracao(),
+            correr.geracao(),
+            gaveteiro.geracao(),
+        );
+        refazer_paineis(&mut movel, &mut peca, &mut correr, &mut gaveteiro);
+        assert_eq!(movel.geracao(), m + 1);
+        assert_eq!(peca.geracao(), p + 1);
+        assert_eq!(correr.geracao(), c + 1);
+        assert_eq!(gaveteiro.geracao(), g + 1);
+    }
+
+    #[test]
+    fn faixa_da_troca_sem_placa_e_sem_textos_mostra_so_o_aviso() {
+        assert_eq!(
+            faixa_da_troca(true, &[]),
+            crate::abertura_gpu::AVISO_SEM_PLACA
+        );
+    }
+
+    #[test]
+    fn faixa_da_troca_sem_placa_com_texto_poe_o_aviso_por_ultimo() {
+        assert_eq!(
+            faixa_da_troca(true, &["Um texto.".to_string()]),
+            format!("Um texto. {}", crate::abertura_gpu::AVISO_SEM_PLACA)
+        );
+    }
+
+    #[test]
+    fn faixa_da_troca_com_placa_e_sem_textos_fica_vazia() {
+        assert_eq!(faixa_da_troca(false, &[]), "");
+    }
+
+    #[test]
+    fn faixa_da_troca_com_placa_junta_os_textos() {
+        assert_eq!(
+            faixa_da_troca(false, &["um".to_string(), "dois".to_string()]),
+            "um dois"
         );
     }
 }

@@ -2,7 +2,7 @@
 // acabamento, medida L × A × P, folga do nicho) e o painel da bandeja para o eletrodoméstico
 // selecionado. A conta e a validação moram em `eletro_ui.rs` e no pacote `objetos`; aqui só se mostra.
 
-import { Paleta, Botao, Dialogo } from "estilo.slint";
+import { Paleta, Botao, Dialogo, Digitacao } from "estilo.slint";
 import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
 
 export struct CampoEletroUi {
@@ -152,16 +152,16 @@ export component PainelDoEletro inherits VerticalLayout {
     GridLayout {
         spacing: 10px;
         Row {
-            CampoEletro { rotulo: "Largura (mm)"; valor: EletroUi.bandeja-campos[0].valor; editavel: EletroUi.bandeja-campos[0].editavel; aceito(t) => { EletroUi.aplicar-campo(0, t); } }
-            CampoEletro { rotulo: "Altura (mm)"; valor: EletroUi.bandeja-campos[1].valor; editavel: EletroUi.bandeja-campos[1].editavel; aceito(t) => { EletroUi.aplicar-campo(1, t); } }
+            CampoEletro { rotulo: "Largura (mm)"; valor: EletroUi.bandeja-campos[0].valor; editavel: EletroUi.bandeja-campos[0].editavel; editado(t) => { if (t != EletroUi.bandeja-campos[0].valor) { Digitacao.pendente = true; } } aceito(t) => { Digitacao.pendente = false; EletroUi.aplicar-campo(0, t); } }
+            CampoEletro { rotulo: "Altura (mm)"; valor: EletroUi.bandeja-campos[1].valor; editavel: EletroUi.bandeja-campos[1].editavel; editado(t) => { if (t != EletroUi.bandeja-campos[1].valor) { Digitacao.pendente = true; } } aceito(t) => { Digitacao.pendente = false; EletroUi.aplicar-campo(1, t); } }
         }
         Row {
-            CampoEletro { rotulo: "Profundidade (mm)"; valor: EletroUi.bandeja-campos[2].valor; editavel: EletroUi.bandeja-campos[2].editavel; aceito(t) => { EletroUi.aplicar-campo(2, t); } }
-            CampoEletro { rotulo: "Folga L (mm)"; valor: EletroUi.bandeja-campos[3].valor; editavel: EletroUi.bandeja-campos[3].editavel; aceito(t) => { EletroUi.aplicar-campo(3, t); } }
+            CampoEletro { rotulo: "Profundidade (mm)"; valor: EletroUi.bandeja-campos[2].valor; editavel: EletroUi.bandeja-campos[2].editavel; editado(t) => { if (t != EletroUi.bandeja-campos[2].valor) { Digitacao.pendente = true; } } aceito(t) => { Digitacao.pendente = false; EletroUi.aplicar-campo(2, t); } }
+            CampoEletro { rotulo: "Folga L (mm)"; valor: EletroUi.bandeja-campos[3].valor; editavel: EletroUi.bandeja-campos[3].editavel; editado(t) => { if (t != EletroUi.bandeja-campos[3].valor) { Digitacao.pendente = true; } } aceito(t) => { Digitacao.pendente = false; EletroUi.aplicar-campo(3, t); } }
         }
         Row {
-            CampoEletro { rotulo: "Folga A (mm)"; valor: EletroUi.bandeja-campos[4].valor; editavel: EletroUi.bandeja-campos[4].editavel; aceito(t) => { EletroUi.aplicar-campo(4, t); } }
-            CampoEletro { rotulo: "Folga P (mm)"; valor: EletroUi.bandeja-campos[5].valor; editavel: EletroUi.bandeja-campos[5].editavel; aceito(t) => { EletroUi.aplicar-campo(5, t); } }
+            CampoEletro { rotulo: "Folga A (mm)"; valor: EletroUi.bandeja-campos[4].valor; editavel: EletroUi.bandeja-campos[4].editavel; editado(t) => { if (t != EletroUi.bandeja-campos[4].valor) { Digitacao.pendente = true; } } aceito(t) => { Digitacao.pendente = false; EletroUi.aplicar-campo(4, t); } }
+            CampoEletro { rotulo: "Folga P (mm)"; valor: EletroUi.bandeja-campos[5].valor; editavel: EletroUi.bandeja-campos[5].editavel; editado(t) => { if (t != EletroUi.bandeja-campos[5].valor) { Digitacao.pendente = true; } } aceito(t) => { Digitacao.pendente = false; EletroUi.aplicar-campo(5, t); } }
         }
     }
     Text {

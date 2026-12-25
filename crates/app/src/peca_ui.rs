@@ -379,6 +379,18 @@ pub struct EstadoDaPeca {
 }
 
 impl EstadoDaPeca {
+    /// Pede para montar o painel de novo (a janela volta ao valor real). Não apaga erro nem
+    /// pendências.
+    pub fn refazer(&mut self) {
+        self.geracao += 1;
+    }
+
+    /// A geração atual, para o teste de `arquivo_ui` conferir que `refazer` sobe.
+    #[cfg(test)]
+    pub(crate) fn geracao(&self) -> u64 {
+        self.geracao
+    }
+
     /// Troca de seleção: a mensagem e o último pedido da peça anterior somem.
     fn selecionar(&mut self, selecao: Vec<Item>) {
         if self.selecao != selecao {
@@ -956,6 +968,19 @@ mod testes {
             aviso: Some("2 de 5 peças".into()),
             pendencias: vec!["dobradiça descartada".into()],
         }
+    }
+
+    #[test]
+    fn refazer_sobe_a_geracao_sem_apagar_erro_nem_pendencias() {
+        let mut e = EstadoDaPeca::default();
+        e.registrar(Ok(resposta_com_aviso()));
+        e.erro = "recusado".to_string();
+        let g = e.geracao;
+        e.refazer();
+        assert_eq!(e.geracao, g + 1);
+        assert_eq!(e.erro, "recusado");
+        assert_eq!(e.aviso, "2 de 5 peças");
+        assert_eq!(e.pendencias.len(), 1);
     }
 
     #[test]

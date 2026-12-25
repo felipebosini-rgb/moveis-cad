@@ -191,11 +191,12 @@ struct CacheDosDestaques {
     lista: Arc<Vec<vista3d::Destaque3d>>,
 }
 
-/// O painel da escolha com a chave que diz quando ele vale: os alvos (o mesmo `Arc`) e a escolha.
+/// O painel da escolha com a chave que diz quando ele vale: os alvos (o mesmo `Arc`), a escolha e o grupo aberto (G4b).
 #[derive(Debug)]
 struct CacheDoPainel {
     alvos: Arc<AlvosLivres>,
     escolhidos: BTreeSet<AlvoRef>,
+    aberto: Option<u32>,
     painel: crate::painel_da_escolha::PainelDaEscolha,
 }
 
@@ -2148,13 +2149,16 @@ impl Sessao {
         if let Some(c) = guardado.as_ref()
             && Arc::ptr_eq(&c.alvos, &malha.alvos)
             && c.escolhidos == e.escolhidos
+            && c.aberto == e.grupo_em_edicao
         {
             return Some(c.painel.clone());
         }
-        let painel = crate::painel_da_escolha::painel(&malha.alvos, &e.escolhidos);
+        let painel =
+            crate::painel_da_escolha::painel(&malha.alvos, &e.escolhidos, e.grupo_em_edicao);
         *guardado = Some(CacheDoPainel {
             alvos: Arc::clone(&malha.alvos),
             escolhidos: e.escolhidos.clone(),
+            aberto: e.grupo_em_edicao,
             painel: painel.clone(),
         });
         Some(painel)

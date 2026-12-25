@@ -803,3 +803,76 @@ fn a5_ids_invertidos_nao_mudam_qual_grupo_e_o_da_aresta_comum() {
     }
     assert_ne!(a, b);
 }
+
+// G4b, passo 1 (B1): o painel com o grupo aberto e o cache dele.
+
+#[test]
+fn g4b_b1_painel_aberto_sem_escolha_diz_clique_na_peca() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, _id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    let painel = s.painel_da_escolha().expect("há painel");
+    assert_eq!(painel.aberto.as_deref(), Some("Grupo aberto: 2 peças"));
+    assert_eq!(painel.dica, "Clique numa peça do grupo. Esc fecha o grupo.");
+    assert!(painel.grupo.is_none());
+    assert!(!painel.pode_agrupar);
+    assert!(!painel.pode_abrir_grupo);
+}
+
+#[test]
+fn g4b_b1_painel_aberto_com_uma_face_mostra_a_medida_sem_agrupar() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    let painel = s.painel_da_escolha().expect("há painel");
+    assert_eq!(painel.titulo, "Escolhido: 1 face");
+    assert_eq!(painel.aberto.as_deref(), Some("Grupo aberto: 2 peças"));
+    assert!(painel.grupo.is_none());
+    assert!(!painel.pode_agrupar);
+    assert!(!painel.pode_abrir_grupo);
+    assert_eq!(painel.linhas[0], ("Área".to_owned(), "0,36 m²".to_owned()));
+}
+
+#[test]
+fn g4b_b1_grupo_fechado_escolhido_pode_abrir_e_diz_o_duplo_clique() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    assert_eq!(escolha(&s), BTreeSet::from([AlvoRef::Grupo(p)]));
+    let painel = s.painel_da_escolha().expect("há painel");
+    assert_eq!(painel.aberto, None);
+    assert!(painel.pode_abrir_grupo);
+    assert_eq!(
+        painel.dica,
+        "Duplo clique abre o grupo. Ctrl soma, Shift alterna. Esc limpa a escolha."
+    );
+}
+
+#[test]
+fn g4b_b1_com_a_chave_desligada_abrir_nao_muda_o_painel() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com(&m);
+    s.abrir_grupo(p);
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    let painel = s.painel_da_escolha().expect("há painel");
+    assert_eq!(painel.aberto, None);
+    assert!(!painel.pode_abrir_grupo);
+    assert_eq!(
+        painel.dica,
+        "Ctrl soma, Shift alterna. Esc limpa a escolha, e de novo sai do modo."
+    );
+}
+
+#[test]
+fn g4b_b1_abrir_com_a_escolha_vazia_nao_reusa_o_painel_de_antes() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, _id) = sessao_com_chave(&m);
+    let antes = s.painel_da_escolha().expect("há painel");
+    assert_eq!(antes.aberto, None);
+    s.abrir_grupo(p);
+    let depois = s.painel_da_escolha().expect("há painel");
+    assert_eq!(depois.aberto.as_deref(), Some("Grupo aberto: 2 peças"));
+    s.fechar_grupo();
+    assert_eq!(s.painel_da_escolha().expect("há painel").aberto, None);
+}

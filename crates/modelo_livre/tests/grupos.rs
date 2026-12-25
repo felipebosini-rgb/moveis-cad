@@ -233,8 +233,24 @@ fn t5_oculto_conta_na_lista_e_a_caixa_nao_conta_o_que_esta_oculto() {
     let a = peca(&mut m, 0.0);
     let b = peca(&mut m, 0.6);
     let pai = grupo(&mut m, &[a, b], "P");
+    // Uma face e uma aresta de A com `hidden` próprio (da entidade, não do grupo): continuam na expansão.
+    let face_de_a = m
+        .modelo()
+        .faces
+        .iter()
+        .find(|(_, f)| f.group == Some(a))
+        .map(|(k, _)| *k)
+        .expect("face de A");
+    let aresta_de_a = m
+        .modelo()
+        .edges
+        .iter()
+        .find(|(_, e)| e.group == Some(a))
+        .map(|(k, _)| *k)
+        .expect("aresta de A");
     m.operar(None, |x| {
         x.set_hidden(&[b], true)?;
+        x.set_hidden(&[face_de_a, aresta_de_a], true)?;
         // Uma linha solta, desenhada direto em P, dentro da caixa A (assim a caixa só cresce pelo que é visível).
         let v1 = x.vertex_in(ponto(0.1, 0.1, 0.1), Some(pai));
         let v2 = x.vertex_in(ponto(0.2, 0.1, 0.1), Some(pai));
@@ -475,9 +491,7 @@ fn t12_peca_bloqueada_dentro_recusa_com_a_frase_e_nada_muda() {
     })
     .expect("tranca A");
     let antes = AlvosLivres::de_modelo(&m);
-    let erro = desenho::apagar(&mut m, &[AlvoRef::Grupo(pai)], None)
-        .err()
-        .expect("recusa");
+    let erro = desenho::apagar(&mut m, &[AlvoRef::Grupo(pai)], None).expect_err("recusa");
     assert_eq!(erro.to_string(), "Há uma peça bloqueada no grupo.");
     assert_eq!(
         AlvosLivres::de_modelo(&m),
@@ -485,7 +499,7 @@ fn t12_peca_bloqueada_dentro_recusa_com_a_frase_e_nada_muda() {
         "o modelo fica como estava"
     );
 
-    // P trancado: o erro de grupo bloqueado de hoje.
+    // P bloqueado: o erro de grupo bloqueado de hoje.
     let mut m2 = ModeloLivre::novo();
     let a2 = peca(&mut m2, 0.0);
     let b2 = peca(&mut m2, 0.6);
@@ -495,9 +509,7 @@ fn t12_peca_bloqueada_dentro_recusa_com_a_frase_e_nada_muda() {
         Ok(())
     })
     .expect("tranca P");
-    let erro2 = desenho::apagar(&mut m2, &[AlvoRef::Grupo(pai2)], None)
-        .err()
-        .expect("recusa");
+    let erro2 = desenho::apagar(&mut m2, &[AlvoRef::Grupo(pai2)], None).expect_err("recusa");
     assert!(
         erro2.to_string().contains("o grupo está bloqueado"),
         "{erro2}"
@@ -513,15 +525,13 @@ fn t13_transformar_e_copiar_recusam_grupo_sem_expandir() {
     let antes = AlvosLivres::de_modelo(&m);
     let t = DMat4::from_translation(ponto(0.5, 0.0, 0.0));
     let e1 = transformar::transformar(&mut m, &[AlvoRef::Grupo(pai)], t, None)
-        .err()
-        .expect("transformar recusa");
+        .expect_err("transformar recusa");
     assert!(
         matches!(&e1, ErroTransformar::Livre(ErroLivre::Inconsistente(s)) if s == "grupo sem expandir"),
         "transformar: {e1:?}"
     );
-    let e2 = transformar::copiar(&mut m, &[AlvoRef::Grupo(pai)], t, None)
-        .err()
-        .expect("copiar recusa");
+    let e2 =
+        transformar::copiar(&mut m, &[AlvoRef::Grupo(pai)], t, None).expect_err("copiar recusa");
     assert!(
         matches!(&e2, ErroTransformar::Livre(ErroLivre::Inconsistente(s)) if s == "grupo sem expandir"),
         "copiar: {e2:?}"

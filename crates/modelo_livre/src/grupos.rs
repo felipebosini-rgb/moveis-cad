@@ -143,12 +143,12 @@ pub fn bloqueio_do_grupo(m: &Model, id: u32) -> Option<Bloqueio> {
         return Some(Bloqueio::Grupo);
     }
     let dentro = m.subtree(id);
-    let grupo_trancado = dentro.iter().any(|g| m.locked_by(Some(*g)).is_some());
-    let etiqueta_trancada = m
+    let grupo_bloqueado = dentro.iter().any(|g| m.locked_by(Some(*g)).is_some());
+    let etiqueta_bloqueada = m
         .instances
         .values()
         .any(|i| i.parent.is_some_and(|p| dentro.contains(&p)) && m.tag_locked(&i.tag));
-    (grupo_trancado || etiqueta_trancada).then_some(Bloqueio::PecaDentro)
+    (grupo_bloqueado || etiqueta_bloqueada).then_some(Bloqueio::PecaDentro)
 }
 
 /// Tudo o que está dentro do grupo `id` (o próprio grupo e os de qualquer nível abaixo): as faces, as arestas (as
@@ -291,8 +291,7 @@ fn topo_de(m: &Model, g: u32) -> Option<u32> {
     }
     m.ancestors(Some(g))
         .into_iter()
-        .filter(|a| m.groups.contains_key(a))
-        .last()
+        .rfind(|a| m.groups.contains_key(a))
 }
 
 /// A limpeza de um P (ver `limpar_grupos_vazios`). `com` é o conjunto de grupos com conteúdo direto em `depois`.
@@ -317,6 +316,7 @@ fn limpar_um(depois: &mut Model, p: u32, com: &BTreeSet<u32>) {
         tirar_grupo(depois, p);
     } else if !depois.groups.values().any(|g| g.parent == Some(p)) {
         // (c) P não tem mais grupo filho: desfaz P, a geometria direta e as instâncias ficam soltas
+        // `ungroup` só falha se o grupo não existe; P existe aqui (passou por `vivos` e não foi tirado acima)
         let _ = depois.ungroup(p);
     }
 }

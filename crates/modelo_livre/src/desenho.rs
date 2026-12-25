@@ -101,7 +101,7 @@ pub enum ErroDesenho {
     /// Contorno paralelo que não cabe no contorno (etapa 2C, parte D): lados que se encontram, cruzamento ou menos de
     /// três lados.
     NaoCabe,
-    /// Apagar um grupo que tem uma peça bloqueada dentro dele (um grupo de dentro, ou uma etiqueta trancada).
+    /// Apagar um grupo que tem uma peça bloqueada dentro dele (um grupo de dentro, ou uma etiqueta bloqueada).
     PecaBloqueadaNoGrupo,
     /// O núcleo ou a porta recusou a alteração; o modelo continua como estava.
     Nucleo(ErroLivre),
@@ -378,7 +378,7 @@ pub fn apagar(
             return Err(erro_grupo_bloqueado());
         }
     }
-    // um grupo pedido: o próprio grupo bloqueado, ou uma peça trancada dentro dele, recusa tudo antes de mudar
+    // um grupo pedido: o próprio grupo bloqueado, ou uma peça bloqueada dentro dele, recusa tudo antes de mudar
     for alvo in alvos {
         if let AlvoRef::Grupo(id) = alvo {
             match bloqueio_do_grupo(m.modelo(), *id) {

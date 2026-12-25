@@ -172,7 +172,7 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `IR003` | Pé-direito do último nível não é conhecido: 2800 mm |
 | `IR004` | GlobalId inválido ou repetido: o objeto entra com Id determinístico |
 | `IR005` | Eixo da representação `Axis` não coincide com o eixo do corpo: vale o corpo. Só para parede que fica nativa; no trapézio, conferido pela reta |
-| `IR006` | Sentido de abertura de porta ou janela não lido (ver "Campos que não voltam") |
+| `IR006` | Sentido de abertura de porta ou janela não lido: sem operação de giro simples, sem a posição da folha, ou folha fora do plano da parede (ver "Campos que não voltam") |
 | `IR007` | Vão sai da parede ou não atravessa a espessura: vai para referência |
 | `IR008` | Revestimento sem corpo: espessura zero, como o arquivo traz |
 | `IR009` | Entidade ilegível ou sem placement: ignorada |
@@ -289,8 +289,8 @@ reaproveitáveis: o PR 3 aplica o mesmo deslocamento às malhas (a `MalhaLida` d
 
 O teste `ida_e_volta` (`tests/conversao_ida_e_volta.rs`) exporta o projeto de exemplo (perfil completo e leve) e converte de volta:
 
-- **Sentido de abertura** (`SentidoAbertura`): não é lido. A convenção de lado do IFC não foi confirmada, e a conversão não chuta
-  (aviso `IR006`). Todo vão volta com `sentido: None`.
+- **Sentido de abertura** (`SentidoAbertura`): o exportador não escreve a operação da porta, e a conversão não chuta
+  (aviso `IR006`). Todo vão do nosso arquivo volta com `sentido: None`.
 - **Material de piso e de forro**: `None`. O acabamento volta por `Axiordos.Acabamento`, senão pelo material ou nome.
 - **Id do vão sem folha** (`Vao`): resolvido no PR 3. O exportador passou a dar ao vazio o GlobalId da própria abertura, então
   o vão volta com o Id original (o teste de ida e volta confere o Id).
@@ -481,10 +481,9 @@ Motivos das paredes em referência por arquivo:
 1. **Origem georreferenciada (Esplanades_AR):** resolvida pelo deslocamento antes do limite (B2). As paredes entram como nativas.
 2. **Malhas:** resolvida no PR 3 (ver "Referências (PR 3)").
 3. **Id do vão sem folha:** resolvida no PR 3 (o exportador dá ao vazio o GlobalId da abertura).
-4. **Sentido de abertura, defeito conhecido:** o IFC conta a dobradiça olhando para o Y positivo da porta, e o `modelo`, olhando do
-   lado de referência da parede. Quando a porta abre para esse lado, os dois olhares são opostos, mas `SINGLE_SWING_LEFT` vira
-   `Esquerda` nos dois casos, e a planta desenha a dobradiça na ponta errada. Vale para todo IFC que traz a operação, inclusive o
-   tirado do Revit. O conserto vai em PR próprio.
+4. **Sentido de abertura:** resolvida em 25/12/2026. O IFC põe a dobradiça no X negativo da porta em `SINGLE_SWING_LEFT` e no
+   positivo em `SINGLE_SWING_RIGHT`; a leitura acha a ponta da parede e grava o lado visto da referência, como o `modelo` pede
+   (`tests/dobradica_da_porta.rs`). Trazer de novo um arquivo não corrige a porta que já está no projeto: o sentido dela é mantido.
 5. **Material de piso e forro:** a conversão não cria `Material` (fica `None`).
 6. **Perfis não retangulares:** trapézio e paralelogramo de pontas em ângulo são nativos pela opção `aceitar_pontas_em_angulo`. Os
    demais (L, perfis compostos, mapeados) continuam em referência.
@@ -505,7 +504,7 @@ Motivos das paredes em referência por arquivo:
     arquivo do Revit, ver "Opções do Revit"), M8, M9, M10 (revestimento sem representação `Body`) e M11 (teste de 30° só gira o pavimento). Os detalhes estão na
     revisão (`/mnt/project-files/leitor-ifc/revisao-pr2.md`).
 13. **Aplicar não roda protegido:** `aplicar` não passa por `executar_protegido`, então não tem tempo máximo nem vaga própria.
-14. **Pendências de conversão (I8 da revisão):** sentido de abertura (IR006), material de piso e forro `None`,
+14. **Pendências de conversão (I8 da revisão):** material de piso e forro `None`,
     `IfcMaterialLayerSetUsage` não confere eixo no IFC comum (só `Axis`), e Ids determinísticos por registro (ver "Regra de Ids").
 15. **Zero vertical sem `IfcBuilding` nem `IfcSite` (D6):** o zero é a cota do pavimento declarado menos o `Elevation` dele. O
     briefing da segunda revisão falava em "zero = 0"; a regra escolhida mantém o teste `zero_vertical_e_o_pavimento_do_edificio`

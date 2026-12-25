@@ -228,7 +228,7 @@ pub fn abrir_para_recurso(app: &Janela, e: &mut Estado, recurso: Id<Recurso>) {
 }
 
 /// Abre a prévia sobre a cena que está sendo importada (B12 "Ver versão mais leve"). Ainda não há
-/// recurso no projeto: a prévia só mostra; "Aplicar" avisa que é preciso confirmar a importação.
+/// recurso no projeto: a prévia só mostra, sem "Aplicar", e [`RECADO_SO_PREVIA`] diz onde aplicar.
 pub fn abrir_para_importacao(
     app: &Janela,
     e: &mut Estado,

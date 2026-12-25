@@ -23,6 +23,7 @@ use glam::DVec3;
 use sketchcraft::geom;
 
 use crate::arvore::ArvoreDeTriangulos;
+use crate::grupos::GruposDoUsuario;
 use crate::guias::{self, GuiaLivre};
 use crate::seguro::ModeloLivre;
 
@@ -66,6 +67,8 @@ pub struct AlvoAresta {
 pub struct AlvoVertice {
     pub id: u32,
     pub ponto: DVec3,
+    /// Grupo do vértice no núcleo (`Vertex.group`), `None` se solto.
+    pub grupo: Option<u32>,
 }
 
 /// Uma instância de componente como um alvo só: os triângulos de todas as cópias, no sistema do objeto, e a
@@ -75,15 +78,19 @@ pub struct AlvoInstancia {
     pub id: u32,
     pub triangulos: Vec<[DVec3; 3]>,
     pub caixa: (DVec3, DVec3),
+    /// Grupo onde a instância está (`Instance.parent`), `None` se solta.
+    pub grupo: Option<u32>,
 }
 
-/// Um alvo, por tipo e id.
+/// Um alvo, por tipo e id. `Grupo` é um grupo do usuário inteiro (ver `grupos.rs`); fica por último, para a ordem dos
+/// outros não mudar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AlvoRef {
     Face(u32),
     Aresta(u32),
     Vertice(u32),
     Instancia(u32),
+    Grupo(u32),
 }
 
 /// O que está ligado a um alvo (ver [`AlvosLivres::ligados`]). Não inclui o próprio alvo, e só traz alvos visíveis
@@ -103,6 +110,8 @@ pub struct AlvosLivres {
     pub instancias: Vec<AlvoInstancia>,
     /// As linhas-guia e pontos-guia válidos do objeto (ver `guias::guias`). Só a captura e o desenho os leem.
     pub guias: Vec<GuiaLivre>,
+    /// Os grupos do usuário de cima, com o que há dentro (ver `grupos.rs`). `de_modelo` preenche; `montar` deixa vazio.
+    pub grupos: GruposDoUsuario,
     /// Os triângulos de faces (por id) e depois de instâncias (por id), com o alvo de cada um. A posição é o índice
     /// da árvore: a ordem é a da varredura, então o desempate é o mesmo.
     triangulos: Vec<(AlvoRef, [DVec3; 3])>,
@@ -183,14 +192,15 @@ impl AlvosLivres {
         let vertices = cantos
             .into_iter()
             .filter_map(|id| {
-                modelo
-                    .vertices
-                    .get(&id)
-                    .map(|v| AlvoVertice { id, ponto: v.p })
+                modelo.vertices.get(&id).map(|v| AlvoVertice {
+                    id,
+                    ponto: v.p,
+                    grupo: v.group,
+                })
             })
             .collect();
 
-        let instancias = instancias
+        let instancias: Vec<AlvoInstancia> = instancias
             .into_iter()
             .filter(|(_, t)| !t.is_empty())
             .map(|(id, triangulos)| {
@@ -199,12 +209,20 @@ impl AlvosLivres {
                     id,
                     triangulos,
                     caixa,
+                    grupo: modelo.instances.get(&id).and_then(|i| i.parent),
                 }
             })
             .collect();
 
+        // A caixa de cada grupo do usuário sai da geometria visível desta lista (oculto não conta).
+        let mut grupos = GruposDoUsuario::de_modelo(modelo);
+        for (p, caixa) in caixas_dos_grupos(&grupos, &faces, &arestas, &instancias) {
+            grupos.definir_caixa(p, caixa);
+        }
+
         let mut alvos = AlvosLivres::montar(faces, arestas, vertices, instancias);
         alvos.guias = guias::guias(modelo);
+        alvos.grupos = grupos;
         alvos
     }
 
@@ -241,6 +259,7 @@ impl AlvosLivres {
             vertices,
             instancias,
             guias: Vec::new(),
+            grupos: GruposDoUsuario::default(),
             triangulos,
             arvore,
             faces_do_vertice,
@@ -291,14 +310,29 @@ impl AlvosLivres {
         self.arestas.iter().filter(|a| !a.soft)
     }
 
-    /// `true` se o alvo existe e é escolhível (uma aresta `soft` não é).
+    /// `true` se o alvo existe e é escolhível (uma aresta `soft` não é). Um grupo é escolhível se está na tabela e
+    /// tem caixa visível (com tudo oculto, não).
     pub fn contem(&self, alvo: AlvoRef) -> bool {
         match alvo {
             AlvoRef::Face(id) => self.face(id).is_some(),
             AlvoRef::Aresta(id) => self.aresta(id).is_some_and(|a| !a.soft),
             AlvoRef::Vertice(id) => self.vertice(id).is_some(),
             AlvoRef::Instancia(id) => self.instancia(id).is_some(),
+            AlvoRef::Grupo(id) => self.grupos.grupo(id).is_some_and(|g| g.caixa.is_some()),
         }
+    }
+
+    /// O grupo do usuário de cima (P) em que o alvo está. `Grupo(id)` devolve `id` se é P na tabela. Alvo comum, ou
+    /// que não é alvo do modelo: `None`.
+    pub fn grupo_de_cima(&self, alvo: AlvoRef) -> Option<u32> {
+        let grupo = match alvo {
+            AlvoRef::Face(id) => self.face(id)?.grupo,
+            AlvoRef::Aresta(id) => self.aresta(id)?.grupo,
+            AlvoRef::Vertice(id) => self.vertice(id)?.grupo,
+            AlvoRef::Instancia(id) => self.instancia(id)?.grupo,
+            AlvoRef::Grupo(id) => return self.grupos.grupo(id).map(|g| g.id),
+        };
+        self.grupos.de_cima(grupo)
     }
 
     /// Uma face pelo id, se é alvo.
@@ -357,6 +391,8 @@ impl AlvosLivres {
                 self.instancia(id)?;
                 return Some(Ligados::default());
             }
+            // Grupo não tem ligação nesta etapa: vazio se é alvo escolhível, `None` se não.
+            AlvoRef::Grupo(_) => return self.contem(alvo).then(Ligados::default),
         };
         let (faces, arestas) = objeto.modelo().connected(id, tudo).ok()?;
         let mut out = Ligados {
@@ -381,6 +417,49 @@ impl AlvosLivres {
         out.arestas.sort_unstable();
         Some(out)
     }
+}
+
+/// A caixa (mínimo, máximo) de cada grupo do usuário de cima, com a geometria visível desta lista: os triângulos das
+/// faces, as pontas das arestas e as caixas das instâncias. O que está oculto não está na lista, então não conta; peça
+/// que não está em nenhum P também não entra. P sem nada visível dentro não aparece no resultado.
+fn caixas_dos_grupos(
+    grupos: &GruposDoUsuario,
+    faces: &[AlvoFace],
+    arestas: &[AlvoAresta],
+    instancias: &[AlvoInstancia],
+) -> BTreeMap<u32, (DVec3, DVec3)> {
+    let mut caixas: BTreeMap<u32, (DVec3, DVec3)> = BTreeMap::new();
+    for f in faces {
+        if let Some(p) = grupos.de_cima(f.grupo) {
+            for q in f.triangulos.iter().flatten() {
+                acumula(&mut caixas, p, *q);
+            }
+        }
+    }
+    for a in arestas {
+        if let Some(p) = grupos.de_cima(a.grupo) {
+            acumula(&mut caixas, p, a.a);
+            acumula(&mut caixas, p, a.b);
+        }
+    }
+    for i in instancias {
+        if let Some(p) = grupos.de_cima(i.grupo) {
+            acumula(&mut caixas, p, i.caixa.0);
+            acumula(&mut caixas, p, i.caixa.1);
+        }
+    }
+    caixas
+}
+
+/// Estende a caixa do grupo `p` até cobrir o ponto `q`; a primeira vez, a caixa é o próprio ponto.
+fn acumula(caixas: &mut BTreeMap<u32, (DVec3, DVec3)>, p: u32, q: DVec3) {
+    caixas
+        .entry(p)
+        .and_modify(|(lo, hi)| {
+            *lo = lo.min(q);
+            *hi = hi.max(q);
+        })
+        .or_insert((q, q));
 }
 
 /// Chave de uma aresta no grupo: as duas pontas em ordem crescente, para a aresta não depender do sentido.

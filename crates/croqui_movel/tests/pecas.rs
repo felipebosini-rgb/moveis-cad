@@ -13,7 +13,7 @@ use comum::{
 use croqui::elevacao::{Canto, face, face_no_toque};
 use croqui_movel::{
     IdDaPeca, MudancaDoMovel, PecaDoMovel, PecaPosta, TipoDeMovel, corrigir_movel, corrigir_peca,
-    criar_movel, moveis_da_face, pecas_do_movel, por_peca, tirar_peca,
+    criar_movel, moveis_da_face, pecas_da_face, pecas_do_movel, por_peca, tirar_peca,
 };
 use editor::{EdicaoDoMovel, PontoDePartida, Sessao};
 use modelo::{
@@ -626,13 +626,80 @@ fn regulaveis_recusam_a_fixa_com_a_frase_do_editor() {
             quantidade: 2,
         },
     );
+    // Prateleira fixa deitada num vão livre com reguláveis: a frase é a do Windows (a do motor saiu). O projeto
+    // fica igual (`recusa`).
     let frase = recusa(&mut c, &[[600.0, 1300.0], [1000.0, 1310.0]]);
     assert_eq!(
         frase,
-        format!(
-            "O vão {raiz} tem prateleiras reguláveis; tire-as ou divida o vão antes de pôr prateleira fixa."
-        )
+        "Este vão tem prateleiras reguláveis. Mude no Axiordos do Windows."
     );
+}
+
+#[test]
+fn regulaveis_em_pe_nao_recebem_a_frase_do_windows() {
+    // Divisória (risco em pé) no mesmo vão com reguláveis: ou põe a peça, ou recusa pela regra de hoje, mas nunca
+    // com a frase nova (que é só da prateleira deitada).
+    let mut c = cena(0.0);
+    let m = nicho(&mut c);
+    let raiz = no_raiz(&c.projeto, m);
+    editar(
+        &mut c,
+        m,
+        EdicaoDoMovel::Prateleiras {
+            no: raiz,
+            quantidade: 2,
+        },
+    );
+    let antes = c.projeto.clone();
+    let f = face_de(&c, c.baixo, 2000.0, -75.0);
+    match por_peca(
+        &mut c.projeto,
+        &f,
+        &[[900.0, 1200.0], [900.0, 1600.0]],
+        &mut IdsAleatorios,
+    ) {
+        Ok(_) => {}
+        Err(frase) => {
+            assert_ne!(
+                frase,
+                "Este vão tem prateleiras reguláveis. Mude no Axiordos do Windows."
+            );
+            assert!(c.projeto == antes, "a recusa mexeu no projeto: {frase}");
+        }
+    }
+}
+
+#[test]
+fn pecas_da_face_sao_as_de_cada_movel_como_pecas_do_movel() {
+    // Dois nichos na mesma parede (500 a 1300 e 1500 a 2300), uma divisória em cada: `pecas_da_face` devolve os dois
+    // móveis na ordem de `moveis_da_face`, cada um com a lista que `pecas_do_movel` daria.
+    let mut c = cena(0.0);
+    nicho(&mut c);
+    let f = face_de(&c, c.baixo, 2000.0, -75.0);
+    criar_movel(
+        &mut c.projeto,
+        &f,
+        TipoDeMovel::Nicho,
+        &ret(1500.0, 2300.0, 1000.0, 1700.0),
+        &mut IdsAleatorios,
+    )
+    .expect("o segundo nicho é criado");
+    risco(&mut c, &[[900.0, 1200.0], [900.0, 1600.0]]);
+    risco(&mut c, &[[2000.0, 1200.0], [2000.0, 1600.0]]);
+
+    let f = face_de(&c, c.baixo, 2000.0, -75.0);
+    let moveis = moveis_da_face(&c.projeto, &f).expect("os móveis da face");
+    let da_face = pecas_da_face(&c.projeto, &f).expect("as peças da face");
+    assert_eq!(moveis.len(), 2, "dois móveis: {moveis:?}");
+    assert_eq!(da_face.len(), 2);
+    for (par, m) in da_face.iter().zip(&moveis) {
+        assert_eq!(par.movel, *m);
+        assert_eq!(
+            par.pecas,
+            pecas_do_movel(&c.projeto, &f, m.movel).expect("a lista do móvel")
+        );
+        assert_eq!(par.pecas.len(), 1, "uma divisória em cada: {par:?}");
+    }
 }
 
 #[test]

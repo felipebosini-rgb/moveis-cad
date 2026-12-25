@@ -481,7 +481,7 @@ fn ler_com(
                     })
                 }
             });
-            // Os bytes do arquivo (até 200 MB) saem antes da vaga: a vaga libera a próxima leitura,
+            // Os bytes do arquivo (até 256 MB) saem antes da vaga: a vaga libera a próxima leitura,
             // e ela não pode começar enquanto esta ainda segura a memória.
             drop(bytes);
             if cancelar_no_fim.load(Ordering::SeqCst) {

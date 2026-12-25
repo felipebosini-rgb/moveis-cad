@@ -3,8 +3,8 @@
 // A lógica mora em `src/exportacao_ui.rs`; aqui só há o desenho e o estado trocado com o Rust
 // (a global `Exportacao`, também usada pela janela principal para abrir a tela).
 
-import { ComboBox, LineEdit, CheckBox, ListView, ScrollView } from "std-widgets.slint";
-import { Paleta, Botao, Selo, Dialogo, Divisor } from "estilo.slint";
+import { LineEdit, CheckBox, ListView, ScrollView } from "std-widgets.slint";
+import { Paleta, Botao, Selo, Dialogo, Divisor, CaixaDeOpcoes } from "estilo.slint";
 import { CaminhoUi } from "caminho.slint";
 
 // Uma linha da lista de achados. `nivel`: 0 erro, 1 aviso, 2 informação.
@@ -444,7 +444,7 @@ component OpcoesDoDxf inherits VerticalLayout {
     LinhaDeOpcao {
         rotulo: "Unidade";
         nota: Exportacao.ed-notas-dxf.unidade;
-        ComboBox {
+        CaixaDeOpcoes {
             model: ["Milímetro", "Centímetro", "Polegada"];
             current-index <=> Exportacao.ed.unidade;
             width: 270px;
@@ -454,7 +454,7 @@ component OpcoesDoDxf inherits VerticalLayout {
     LinhaDeOpcao {
         rotulo: "Canto do zero";
         nota: Exportacao.ed-notas-dxf.canto;
-        ComboBox {
+        CaixaDeOpcoes {
             model: ["Inferior esquerdo (L1 e C1)", "Inferior direito (L2 e C1)", "Superior esquerdo (L1 e C2)", "Superior direito (L2 e C2)"];
             current-index <=> Exportacao.ed.canto;
             width: 270px;
@@ -464,7 +464,7 @@ component OpcoesDoDxf inherits VerticalLayout {
     LinhaDeOpcao {
         rotulo: "Eixo X";
         nota: Exportacao.ed-notas-dxf.eixo-x;
-        ComboBox {
+        CaixaDeOpcoes {
             model: ["Ao longo do comprimento", "Ao longo da largura"];
             current-index <=> Exportacao.ed.eixo-x;
             width: 270px;
@@ -474,7 +474,7 @@ component OpcoesDoDxf inherits VerticalLayout {
     LinhaDeOpcao {
         rotulo: "Momento da usinagem";
         nota: Exportacao.ed-notas-dxf.momento;
-        ComboBox {
+        CaixaDeOpcoes {
             model: ["Antes da fita", "Depois da fita"];
             current-index <=> Exportacao.ed.momento;
             width: 270px;
@@ -484,7 +484,7 @@ component OpcoesDoDxf inherits VerticalLayout {
     LinhaDeOpcao {
         rotulo: "Ferramenta do rasgo";
         nota: Exportacao.ed-notas-dxf.rasgo-com;
-        ComboBox {
+        CaixaDeOpcoes {
             model: ["Fresa", "Serra"];
             current-index <=> Exportacao.ed.rasgo-com;
             width: 270px;
@@ -519,7 +519,7 @@ component OpcoesDoDxf inherits VerticalLayout {
     LinhaDeOpcao {
         rotulo: "Virar para o verso";
         nota: Exportacao.ed-notas-dxf.virar;
-        ComboBox {
+        CaixaDeOpcoes {
             model: ["Em torno da largura", "Em torno do comprimento"];
             current-index <=> Exportacao.ed.virar;
             width: 270px;
@@ -669,9 +669,9 @@ component PainelDoPerfil inherits ScrollView {
             // Os códigos de cada item saem do sistema escolhido; "Nome do catálogo" não tem código.
             LinhaDeOpcao {
                 rotulo: "Sistema dos códigos";
-                ComboBox {
+                CaixaDeOpcoes {
                     model: Exportacao.sistemas-codigo;
-                    // In-out, como o separador: o ComboBox corrige o índice quando a lista muda.
+                    // In-out, como o separador: a CaixaDeOpcoes corrige o índice quando a lista muda.
                     current-index <=> Exportacao.ed.sistema;
                     width: 270px;
                     enabled: !Exportacao.perfil-de-fabrica;
@@ -680,7 +680,7 @@ component PainelDoPerfil inherits ScrollView {
             LinhaDeOpcao {
                 rotulo: "Fita na lista";
                 nota: Exportacao.ed-notas.fita;
-                ComboBox {
+                CaixaDeOpcoes {
                     model: ["Nome", "Código", "Símbolo"];
                     current-index <=> Exportacao.ed.fita-como;
                     width: 270px;
@@ -689,7 +689,7 @@ component PainelDoPerfil inherits ScrollView {
             }
             LinhaDeOpcao {
                 rotulo: "Separador de colunas";
-                ComboBox {
+                CaixaDeOpcoes {
                     model: ["Ponto e vírgula ( ; )", "Vírgula ( , )", "Tabulação"];
                     current-index <=> Exportacao.ed.separador;
                     width: 270px;
@@ -699,7 +699,7 @@ component PainelDoPerfil inherits ScrollView {
             LinhaDeOpcao {
                 rotulo: "Separador decimal";
                 nota: "Vale também nas etiquetas.";
-                ComboBox {
+                CaixaDeOpcoes {
                     model: ["Vírgula ( , )", "Ponto ( . )"];
                     current-index <=> Exportacao.ed.decimal;
                     width: 270px;
@@ -719,7 +719,7 @@ component PainelDoPerfil inherits ScrollView {
             LinhaDeOpcao {
                 rotulo: "Medida enviada";
                 nota: Exportacao.ed-notas.medida;
-                ComboBox {
+                CaixaDeOpcoes {
                     model: ["De corte (sem a fita)", "Final (com a fita)"];
                     current-index <=> Exportacao.ed.medida;
                     width: 270px;
@@ -729,7 +729,7 @@ component PainelDoPerfil inherits ScrollView {
             LinhaDeOpcao {
                 rotulo: "Primeiro lado";
                 nota: Exportacao.ed-notas.primeiro-lado;
-                ComboBox {
+                CaixaDeOpcoes {
                     model: ["Comprimento da peça", "Sentido do veio"];
                     current-index <=> Exportacao.ed.primeiro-lado;
                     width: 270px;
@@ -950,7 +950,7 @@ component PainelDasColunas inherits VerticalLayout {
     // tira-se uma e inclui-se outra.
     if !Exportacao.perfil-de-fabrica: HorizontalLayout {
         spacing: 8px;
-        ComboBox {
+        CaixaDeOpcoes {
             model: Exportacao.dados-rotulos;
             current-index <=> Exportacao.dado-escolhido;
             width: 260px;
@@ -1094,10 +1094,10 @@ export component TelaExportacao inherits Dialogo {
             font-size: 14px;
             color: Paleta.texto-suave;
             vertical-alignment: center;
-            // Fechada a janela "Caminho da fresa" ou a de importar perfil, o foco volta para cá: o Tab vai ao Perfil,
-            // e nenhuma seta troca o perfil sem querer. Sem isto o foco se perderia, e o Tab andaria no que está
-            // atrás desta tela.
-            property <bool> janela-aberta: CaminhoUi.aberta || Exportacao.importando-perfil;
+            // Fechada a janela "Caminho da fresa", a de importar perfil ou a de importar máquina, o foco volta para
+            // cá: o Tab vai ao Perfil, e nenhuma seta troca o perfil sem querer. Sem isto o foco se perderia, e o
+            // Tab andaria no que está atrás desta tela.
+            property <bool> janela-aberta: CaminhoUi.aberta || Exportacao.importando-perfil || Exportacao.importando-maquina;
             changed janela-aberta => {
                 if (!self.janela-aberta) {
                     volta-do-caminho.focus();
@@ -1109,7 +1109,7 @@ export component TelaExportacao inherits Dialogo {
                 focus-on-tab-navigation: false;
             }
         }
-        ComboBox {
+        CaixaDeOpcoes {
             model: Exportacao.perfis;
             current-index <=> Exportacao.perfil-indice;
             width: 360px;
@@ -1532,7 +1532,7 @@ component CelulaDaFerramenta inherits Text {
 
 // O resumo do arquivo `.axmaq` antes de aceitar. Nada é gravado antes do "Importar". Fica por cima da tela
 // de exportação.
-export component TelaImportarMaquina inherits Dialogo {
+component CartaoImportarMaquina inherits Dialogo {
     largura: 860px;
     altura: 680px;
     property <bool> recusado: Exportacao.imp.erro != "";
@@ -1632,9 +1632,11 @@ export component TelaImportarMaquina inherits Dialogo {
         color: Paleta.erro-texto;
         wrap: word-wrap;
     }
+    // À esquerda, como na janela de perfil: à direita, o "Importar" cai sobre "Descartar mudanças" e "Salvar",
+    // que ficam na mesma altura embaixo da tela, e um segundo clique num dos botões chega a eles.
     HorizontalLayout {
         spacing: 10px;
-        alignment: end;
+        alignment: start;
         Botao {
             texto: root.recusado ? "Fechar" : "Cancelar";
             altura: 40px;
@@ -1648,6 +1650,24 @@ export component TelaImportarMaquina inherits Dialogo {
             clicado => { Exportacao.importar-aceitar(Exportacao.imp-nome, Exportacao.imp-destino == 1); }
         }
     }
+}
+
+// A janela "Importar máquina" com o teclado e a roda: como a de perfil, enquanto ela está aberta, a tecla e a
+// roda são dela, e a tela de baixo (a de exportação) não muda. Toda tecla para aqui, inclusive o Tab; o Esc
+// cancela. O cartão é o `CartaoImportarMaquina`.
+export component TelaImportarMaquina inherits FocusScope {
+    init => { self.focus(); }
+    key-pressed(ev) => {
+        if (ev.text == Key.Escape) {
+            Exportacao.importar-cancelar();
+        }
+        accept
+    }
+    // Por baixo do cartão: a roda que o desenho e as listas não usam para aqui.
+    TouchArea {
+        scroll-event(_) => { accept }
+    }
+    CartaoImportarMaquina { }
 }
 
 // O resumo do arquivo `.axperfil` antes de aceitar. Nada é gravado antes do "Importar". Fica por cima da tela

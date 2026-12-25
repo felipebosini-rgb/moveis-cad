@@ -11,6 +11,7 @@ use std::fmt::Write;
 use cad2d::vistas::{Olhar, ParametrosVista, camadas, gerar_elevacao, para_svg};
 use croqui::elevacao::{AberturaDaFace, AlvoDaFace, Face, ParedeDaFace};
 use croqui::medidas::{Alvo, Situacao, cotas_com_situacao};
+use croqui_movel::{self as cm, PecaDoMovel};
 use modelo::{
     Abertura, Documento2D, ETIQUETA_A_DEFINIR_PE_DIREITO, Id, Nivel, PontoPlanta, Projeto,
     TipoAbertura,
@@ -723,6 +724,30 @@ pub fn pontos_na_vista(face: &Face, camera: Camera, tela: Tela) -> Vec<PontoNaVi
                     )),
                 },
             }
+        })
+        .collect()
+}
+
+/// As peças (divisórias e prateleiras) de cada móvel encostado na face, na ordem de `moveis_da_face`. Erro na face
+/// tira todas; um móvel com erro perde só as peças dele. A peça que sai do volume do móvel (x fora de `distancia` ou
+/// de `distancia + largura`, ou z fora de `base` ou de `base + altura`, com 0,5 mm de tolerância) não é desenhada: a
+/// vista não a mostra, mas `pecas_do_movel` a segue listando.
+pub fn pecas_dos_moveis(projeto: &Projeto, face: &Face) -> Vec<PecaDoMovel> {
+    // Tolerância (mm) em x e em z: a borda do móvel conta como dentro.
+    const FOLGA_MM: f64 = 0.5;
+    let Ok(moveis) = cm::pecas_da_face(projeto, face) else {
+        return Vec::new();
+    };
+    moveis
+        .into_iter()
+        .flat_map(|m| {
+            let esquerda = m.movel.distancia - FOLGA_MM;
+            let direita = m.movel.distancia + m.movel.largura + FOLGA_MM;
+            let embaixo = m.movel.base - FOLGA_MM;
+            let em_cima = m.movel.base + m.movel.altura + FOLGA_MM;
+            m.pecas.into_iter().filter(move |p| {
+                p.x0 >= esquerda && p.x1 <= direita && p.z0 >= embaixo && p.z1 <= em_cima
+            })
         })
         .collect()
 }

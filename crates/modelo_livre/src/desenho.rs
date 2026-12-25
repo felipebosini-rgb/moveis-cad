@@ -58,6 +58,7 @@ use sketchcraft::model::{Edge, Id, Model, pairs};
 
 use crate::alvos::{AlvoRef, AlvosLivres};
 use crate::celulas;
+use crate::grupos::{Bloqueio, bloqueio_do_grupo};
 use crate::paralelo;
 use crate::seguro::{ErroLivre, ModeloLivre};
 
@@ -100,6 +101,8 @@ pub enum ErroDesenho {
     /// Contorno paralelo que não cabe no contorno (etapa 2C, parte D): lados que se encontram, cruzamento ou menos de
     /// três lados.
     NaoCabe,
+    /// Apagar um grupo que tem uma peça bloqueada dentro dele (um grupo de dentro, ou uma etiqueta bloqueada).
+    PecaBloqueadaNoGrupo,
     /// O núcleo ou a porta recusou a alteração; o modelo continua como estava.
     Nucleo(ErroLivre),
 }
@@ -119,6 +122,7 @@ impl fmt::Display for ErroDesenho {
             ),
             ErroDesenho::Medida(motivo) => write!(f, "{motivo}; nada foi desenhado"),
             ErroDesenho::NaoCabe => write!(f, "Essa distância não cabe neste contorno."),
+            ErroDesenho::PecaBloqueadaNoGrupo => write!(f, "Há uma peça bloqueada no grupo."),
             // A mensagem do núcleo vem em inglês e tem os pontos do desenho: não se mostra.
             ErroDesenho::Nucleo(ErroLivre::Operacao(_)) => write!(
                 f,
@@ -158,6 +162,8 @@ pub struct Apagado {
     pub faces: Vec<u32>,
     pub arestas: Vec<u32>,
     pub instancias: Vec<u32>,
+    /// Os grupos pedidos (`AlvoRef::Grupo`) que existiam e saíram, em ordem.
+    pub grupos: Vec<u32>,
     pub mudou: bool,
 }
 
@@ -372,9 +378,20 @@ pub fn apagar(
             return Err(erro_grupo_bloqueado());
         }
     }
+    // um grupo pedido: o próprio grupo bloqueado, ou uma peça bloqueada dentro dele, recusa tudo antes de mudar
+    for alvo in alvos {
+        if let AlvoRef::Grupo(id) = alvo {
+            match bloqueio_do_grupo(m.modelo(), *id) {
+                Some(Bloqueio::Grupo) => return Err(erro_grupo_bloqueado()),
+                Some(Bloqueio::PecaDentro) => return Err(ErroDesenho::PecaBloqueadaNoGrupo),
+                None => {}
+            }
+        }
+    }
     let mut pedidas_faces: BTreeSet<Id> = BTreeSet::new();
     let mut pedidas_arestas: BTreeSet<Id> = BTreeSet::new();
     let mut pedidas_instancias: BTreeSet<Id> = BTreeSet::new();
+    let mut pedidos_grupos: BTreeSet<Id> = BTreeSet::new();
     for alvo in alvos {
         match alvo {
             AlvoRef::Face(id) => {
@@ -385,6 +402,11 @@ pub fn apagar(
             }
             AlvoRef::Instancia(id) => {
                 pedidas_instancias.insert(*id);
+            }
+            AlvoRef::Grupo(id) => {
+                if m.modelo().groups.contains_key(id) {
+                    pedidos_grupos.insert(*id);
+                }
             }
             AlvoRef::Vertice(_) => {}
         }
@@ -407,9 +429,23 @@ pub fn apagar(
                 .filter(|id| modelo.instances.contains_key(id))
                 .copied(),
         );
+        // os grupos pedidos saem com tudo o que há dentro deles (o oculto também): o núcleo tira a árvore inteira
+        primeiro.extend(
+            pedidos_grupos
+                .iter()
+                .filter(|id| modelo.groups.contains_key(id))
+                .copied(),
+        );
         if !primeiro.is_empty() {
             modelo.delete(&primeiro)?;
+            // o núcleo recusa classe de id que já não é grupo nem instância: a classe de quem saiu sai junto
+            crate::grupos::tirar_orfaos(modelo);
         }
+        let grupos: Vec<u32> = pedidos_grupos
+            .iter()
+            .filter(|id| !modelo.groups.contains_key(id))
+            .copied()
+            .collect();
 
         // 2. arestas: quem existe agora, com a curva inteira (mesma `curve` e mesmo grupo)
         let mut arestas: BTreeSet<Id> = pedidas_arestas
@@ -501,11 +537,13 @@ pub fn apagar(
             .filter(|id| !modelo.instances.contains_key(id))
             .copied()
             .collect();
-        let mudou = !(faces.is_empty() && arestas.is_empty() && instancias.is_empty());
+        let mudou =
+            !(faces.is_empty() && arestas.is_empty() && instancias.is_empty() && grupos.is_empty());
         Ok(Apagado {
             faces,
             arestas,
             instancias,
+            grupos,
             mudou,
         })
     })
@@ -583,7 +621,7 @@ pub fn contexto_do_desenho_com(
                 .vertice(id)
                 .and_then(|_| modelo.vertices.get(&id))
                 .map(|v| v.group),
-            AlvoRef::Instancia(_) => None,
+            AlvoRef::Instancia(_) | AlvoRef::Grupo(_) => None,
         }
     };
     for ponto in [primeiro, segundo] {

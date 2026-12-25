@@ -14,8 +14,9 @@
 //!
 //! No Windows a ordem é outra: a janela é mostrada restaurada, centralizada e só então maximizada.
 //! Maximizar antes de mostrar não serve: no primeiro `show` o Slint chama `resize_window` com o
-//! tamanho preferido, e isso desfaz a maximização. Por isso, lá, `filtro` espera a janela aparecer
-//! (`deve_maximizar`) e só então centraliza e maximiza. Nos outros sistemas continua como antes.
+//! tamanho preferido (1440×900 lógicos). A janela continua maximizada para o Windows, mas com esse
+//! tamanho errado. Por isso, lá, `filtro` espera a janela aparecer (`deve_maximizar`) e só então
+//! centraliza e maximiza. Nos outros sistemas continua como antes.
 //!
 //! As decisões e as contas são funções puras (`deve_agir`, `planejar`, `tamanho_que_cabe`,
 //! `posicao_centralizada`), testadas abaixo. Só `filtro` toca na janela.
@@ -134,8 +135,9 @@ pub fn planejar(interno: (u32, u32), moldura: (u32, u32), monitor: Monitor, esca
 }
 
 /// Centraliza a janela no monitor atual, na posição que `planejar` decide (encolhendo o tamanho se
-/// não couber). Não mexe na maximização: quem chama decide.
-fn centralizar(w: &winit::window::Window, escala: f64) {
+/// não couber). Não mexe na maximização: quem chama decide. Devolve `true` se centralizou, e `false`
+/// se não havia monitor atual ou se `planejar` disse que não era o tamanho normal (`Ajuste::Nenhum`).
+fn centralizar(w: &winit::window::Window, escala: f64) -> bool {
     let interno = w.inner_size();
     let interno = (interno.width, interno.height);
     let externo = w.outer_size();
@@ -144,23 +146,26 @@ fn centralizar(w: &winit::window::Window, escala: f64) {
         externo.height.saturating_sub(interno.1),
     );
     let Some(monitor) = w.current_monitor() else {
-        return;
+        return false;
     };
     let monitor: Monitor = (
         (monitor.position().x, monitor.position().y),
         (monitor.size().width, monitor.size().height),
     );
-    if let Ajuste::Centralizar {
-        interno: novo,
-        posicao,
-    } = planejar(interno, moldura, monitor, escala)
-    {
-        if novo != interno {
-            // Some(_) quando o tamanho já foi aplicado; None quando chega depois, como evento.
-            // A posição usa o tamanho pedido de qualquer forma.
-            let _ = w.request_inner_size(PhysicalSize::new(novo.0, novo.1));
+    match planejar(interno, moldura, monitor, escala) {
+        Ajuste::Nenhum => false,
+        Ajuste::Centralizar {
+            interno: novo,
+            posicao,
+        } => {
+            if novo != interno {
+                // Some(_) quando o tamanho já foi aplicado; None quando chega depois, como evento.
+                // A posição usa o tamanho pedido de qualquer forma.
+                let _ = w.request_inner_size(PhysicalSize::new(novo.0, novo.1));
+            }
+            w.set_outer_position(PhysicalPosition::new(posicao.0, posicao.1));
+            true
         }
-        w.set_outer_position(PhysicalPosition::new(posicao.0, posicao.1));
     }
 }
 
@@ -188,10 +193,10 @@ pub fn filtro() -> impl FnMut(&slint::Window, &winit::event::WindowEvent) {
                 ) {
                     return;
                 }
-                // Marca antes de mexer, como no caminho de redimensionar abaixo.
+                // Marca antes de mexer, como no caminho de redimensionar abaixo. `ja_agiu` vem do
+                // resultado: se não centralizou, o tratamento de `Resized` abaixo segue valendo.
                 ja_abriu = true;
-                ja_agiu = true;
-                centralizar(w, escala);
+                ja_agiu = centralizar(w, escala);
                 w.set_maximized(true);
             });
             return;

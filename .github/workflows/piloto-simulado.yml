@@ -2,7 +2,8 @@ name: Piloto simulado (ensaio Windows)
 
 # Ensaio do instalador e do programa no Windows (etapa A1 do piloto simulado).
 # Roda sob pedido, e em PR que muda este arquivo, .cargo/, scripts/piloto/, o instalador (crates/instalador/)
-# ou a abertura do programa (crates/app/src/main.rs, abertura_gpu.rs, centralizacao_janela.rs). Ver scripts/piloto/README.md.
+# ou a abertura do programa (crates/app/src/main.rs, abertura_gpu.rs, centralizacao_janela.rs, filtro_da_janela.rs)
+# e as dependências travadas (Cargo.lock). A janela é medida em 100%, 125% e 150%. Ver scripts/piloto/README.md.
 on:
   workflow_dispatch:
   pull_request:
@@ -14,6 +15,8 @@ on:
       - "crates/app/src/main.rs"
       - "crates/app/src/abertura_gpu.rs"
       - "crates/app/src/centralizacao_janela.rs"
+      - "crates/app/src/filtro_da_janela.rs"
+      - "Cargo.lock"
 
 permissions:
   contents: read
@@ -131,13 +134,13 @@ jobs:
           & (Join-Path $PWD "scripts\piloto\ensaio.ps1") -Escopo mim
           if ($LASTEXITCODE -ne 0) { throw "ensaio (mim) falhou com código $LASTEXITCODE" }
 
-      # Mede a janela de verdade: maximizada tem de ocupar a área útil, também com escala de 125%.
-      - name: Janela maximizada em 100% e 125%
+      # Mede a janela de verdade: maximizada tem de ocupar a área útil, em 100%, 125% e 150%.
+      - name: Janela maximizada em 100%, 125% e 150%
         if: always()
         shell: pwsh
         run: |
           $falhou = $false
-          foreach ($escala in 100, 125) {
+          foreach ($escala in 100, 125, 150) {
             & (Join-Path $PWD "scripts\piloto\janela.ps1") -Exe (Join-Path $PWD "target\release\axiordos-arq.exe") -Nome "janela-$escala" -Escala $escala
             if ($LASTEXITCODE -ne 0) { $falhou = $true }
           }

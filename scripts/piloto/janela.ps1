@@ -19,6 +19,7 @@ $Raiz = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Saida = Join-Path $Raiz 'piloto-saida'
 $EscalasPossiveis = @(100, 125, 150, 175, 200, 225, 250, 300, 350)
 $ToleranciaBorda = 24
+$ToleranciaCentro = 8
 $MargemRestaurada = 16
 
 # Chamadas nativas. Escala (DisplayConfig) usa a API não documentada: GET = -3 (tamanho 32),
@@ -144,6 +145,16 @@ namespace PilotoJanela
             info.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
             if (!Win.GetMonitorInfo(monitor, ref info)) return null;
             return new int[] { info.rcWork.Left, info.rcWork.Top, info.rcWork.Right, info.rcWork.Bottom };
+        }
+
+        // Monitor inteiro (rcMonitor) do monitor da janela, no mesmo formato.
+        public static int[] MonitorInteiro(IntPtr janela)
+        {
+            IntPtr monitor = Win.MonitorFromWindow(janela, 2);
+            MONITORINFO info = new MONITORINFO();
+            info.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+            if (!Win.GetMonitorInfo(monitor, ref info)) return null;
+            return new int[] { info.rcMonitor.Left, info.rcMonitor.Top, info.rcMonitor.Right, info.rcMonitor.Bottom };
         }
     }
 
@@ -273,6 +284,30 @@ function Dentro-Da-Tela {
     return (($r[0] -ge ($a[0] - $MargemRestaurada)) -and ($r[1] -ge ($a[1] - $MargemRestaurada)))
 }
 
+function Descrever-Monitor {
+    param([IntPtr]$Janela)
+    $m = [PilotoJanela.Medida]::MonitorInteiro($Janela)
+    if ($null -eq $m) { return 'monitor sem medida' }
+    return ('monitor ' + ($m -join ','))
+}
+
+# Restaurada cabe na área útil (com a folga de $ToleranciaBorda, direita e base) e o centro da janela
+# fica a até $ToleranciaCentro do centro do monitor, em x e em y.
+function Cabe-E-Centro {
+    param([IntPtr]$Janela)
+    $r = [PilotoJanela.Medida]::Retangulo($Janela)
+    $a = [PilotoJanela.Medida]::AreaUtil($Janela)
+    $m = [PilotoJanela.Medida]::MonitorInteiro($Janela)
+    if (($null -eq $r) -or ($null -eq $a) -or ($null -eq $m)) { return $false }
+    $cabe = ($r[2] -le ($a[2] + $ToleranciaBorda)) -and ($r[3] -le ($a[3] + $ToleranciaBorda))
+    $centroX = ($r[0] + $r[2]) / 2
+    $centroY = ($r[1] + $r[3]) / 2
+    $monitorX = ($m[0] + $m[2]) / 2
+    $monitorY = ($m[1] + $m[3]) / 2
+    $centrada = ([Math]::Abs($centroX - $monitorX) -le $ToleranciaCentro) -and ([Math]::Abs($centroY - $monitorY) -le $ToleranciaCentro)
+    return ($cabe -and $centrada)
+}
+
 function Capturar {
     param([string]$Sufixo)
     $arquivo = Join-Path $Saida ($Nome + $Sufixo + '.png')
@@ -328,6 +363,7 @@ function Encerrar {
 $resolucaoAntes = $null
 $resolucaoTrocada = $false
 $escalaLida = $null
+$escalaReal = $null
 $envAntes = $env:SLINT_SCALE_FACTOR
 $p = $null
 
@@ -344,7 +380,8 @@ try {
     # Antes de qualquer medida: sem isto, GetWindowRect devolve coordenadas virtualizadas.
     # Falha não derruba (ex.: Windows antigo sem a função).
     try {
-        [void][PilotoJanela.Win]::SetProcessDpiAwarenessContext([IntPtr](-4))
+        $dpiAjustado = [PilotoJanela.Win]::SetProcessDpiAwarenessContext([IntPtr](-4))
+        Anotar 'DPI awareness por monitor' ('retorno ' + $(if ($dpiAjustado) { 'verdadeiro' } else { 'falso' }))
     } catch {
         Anotar 'DPI awareness por monitor' ('falhou: ' + $_.Exception.Message)
     }
@@ -382,11 +419,18 @@ try {
         $escalaReal = [Math]::Round([double]$dpi * 100 / 96)
         Anotar 'escala real na janela (GetDpiForWindow)' ('dpi ' + $dpi + ', escala real ' + $escalaReal + '%, esperado dpi ' + $dpiEsperado)
         if ($dpi -ne $dpiEsperado) {
+            Write-Host ('::warning::escala pedida ' + $Escala + '%, escala real ' + $escalaReal + '% (dpi ' + $dpi + '); o programa vai com SLINT_SCALE_FACTOR')
             Encerrar $p
             $env:SLINT_SCALE_FACTOR = ([double]$Escala / 100).ToString('0.00', [System.Globalization.CultureInfo]::InvariantCulture)
             Anotar 'escala: não pegou pelo DisplayConfig, usou SLINT_SCALE_FACTOR' ('valor ' + $env:SLINT_SCALE_FACTOR)
             $p = Start-Process -FilePath $Exe -PassThru
             $abriu = Esperar-Janela $p 60
+            if ($abriu) {
+                # A escala que vale agora é a da segunda abertura: é ela que as conferências usam.
+                $dpi = [PilotoJanela.Win]::GetDpiForWindow($p.MainWindowHandle)
+                $escalaReal = [Math]::Round([double]$dpi * 100 / 96)
+                Anotar 'escala real depois de SLINT_SCALE_FACTOR' ('dpi ' + $dpi + ', escala real ' + $escalaReal + '%')
+            }
         }
     }
     Conferir 'janela com título em 60 s' $abriu ('abriu: ' + $abriu)
@@ -403,6 +447,13 @@ try {
         Start-Sleep -Seconds 2
         Conferir 'restaura sem maximizar' (-not [PilotoJanela.Win]::IsZoomed($h)) (Descrever $h)
         Conferir 'restaurada começa dentro da tela' (Dentro-Da-Tela $h) (Descrever $h)
+        # Abaixo de 150%, a restaurada cabe na área útil e fica no centro. A partir de 150%, o tamanho
+        # mínimo (1280 lógicos) já ocupa 1920 px, e a conta não se aplica.
+        if ($escalaReal -lt 150) {
+            Conferir 'restaurada cabe e fica no centro' (Cabe-E-Centro $h) ((Descrever $h) + '; ' + (Descrever-Monitor $h))
+        } else {
+            Anotar 'restaurada cabe e fica no centro' ('não se aplica: escala real ' + $escalaReal + '%; o tamanho mínimo 1280x620 lógicos já ocupa 1920 px')
+        }
         Capturar '-restaurada'
 
         # Maximiza de novo: tem de ficar certo outra vez (maximizada e ocupando a área útil).

@@ -2,8 +2,8 @@
 // item da empresa, e excluir um item (vai para `lixeira/`, sem mexer em projeto). Os textos e as ações são do
 // Rust (`biblioteca_ui.rs`); a tela só mostra o que ele manda e devolve o que a pessoa digitou ou escolheu.
 
-import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { Paleta, Botao, Dialogo, CampoLeitura } from "estilo.slint";
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { Paleta, Botao, Dialogo, CampoLeitura, CaixaDeOpcoes } from "estilo.slint";
 
 export global BibliotecaUi {
     // ---- guardar um objeto importado (menu Móveis e bandeja da decoração pedem por `abrir-guardar`)
@@ -156,7 +156,7 @@ export component PainelGuardarNaBiblioteca inherits Rectangle {
                             font-size: 14px;
                             color: Paleta.texto;
                         }
-                        ComboBox {
+                        CaixaDeOpcoes {
                             model: BibliotecaUi.subcategorias;
                             current-index <=> BibliotecaUi.guardar-subcategoria;
                         }
@@ -171,7 +171,7 @@ export component PainelGuardarNaBiblioteca inherits Rectangle {
                             font-size: 14px;
                             color: Paleta.texto;
                         }
-                        ComboBox {
+                        CaixaDeOpcoes {
                             model: BibliotecaUi.apoios;
                             current-index <=> BibliotecaUi.guardar-apoio;
                         }
@@ -261,7 +261,7 @@ export component PainelEditarNaBiblioteca inherits Dialogo {
                 font-size: 14px;
                 color: Paleta.texto;
             }
-            ComboBox {
+            CaixaDeOpcoes {
                 model: BibliotecaUi.subcategorias;
                 current-index <=> BibliotecaUi.editar-subcategoria;
             }

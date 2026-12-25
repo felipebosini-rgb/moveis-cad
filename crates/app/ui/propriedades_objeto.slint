@@ -2,8 +2,8 @@
 // planta. Os valores vêm e voltam em texto e índices; a validação e a transação são do `editor`
 // (Sessao::editar_parede e Sessao::editar_abertura), que recusam valor inválido com mensagem.
 
-import { LineEdit, ComboBox, ScrollView } from "std-widgets.slint";
-import { Paleta, Botao, Dialogo } from "estilo.slint";
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { Paleta, Botao, Dialogo, CaixaDeOpcoes } from "estilo.slint";
 
 export global PropriedadesObjetoUi {
     in-out property <bool> aberto: false;
@@ -104,7 +104,7 @@ export component PainelPropriedadesObjeto inherits Dialogo {
             HorizontalLayout {
                 spacing: 8px;
                 Text { text: "Lado de referência"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
-                ComboBox {
+                CaixaDeOpcoes {
                     model: ["Esquerdo", "Centro", "Direito"];
                     current-index <=> PropriedadesObjetoUi.lado;
                 }
@@ -112,7 +112,7 @@ export component PainelPropriedadesObjeto inherits Dialogo {
             HorizontalLayout {
                 spacing: 8px;
                 Text { text: "Fase"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
-                ComboBox {
+                CaixaDeOpcoes {
                     model: ["Existente", "Demolir", "Construir"];
                     current-index <=> PropriedadesObjetoUi.fase;
                 }
@@ -151,7 +151,7 @@ export component PainelPropriedadesObjeto inherits Dialogo {
             HorizontalLayout {
                 spacing: 8px;
                 Text { text: "Sentido"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
-                ComboBox {
+                CaixaDeOpcoes {
                     model: ["Sem sentido", "Dobradiça à esquerda, abre para a referência", "Dobradiça à esquerda, abre contra a referência", "Dobradiça à direita, abre para a referência", "Dobradiça à direita, abre contra a referência"];
                     current-index <=> PropriedadesObjetoUi.sentido;
                 }

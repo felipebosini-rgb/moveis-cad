@@ -18,8 +18,7 @@ use crate::{EdicaoPerfil, NotasDoDxf};
 const SO_CHAPA: &str =
     "Só vale no DXF por peça, que está desligado: o DXF por chapa não usa esta origem.";
 const SOMA_CHAPA: &str = " O DXF por chapa não usa esta origem.";
-const SOMA_ESPELHO: &str =
-    " A figura sai espelhada: só serve à máquina que mede a partir desse canto (aviso FB018).";
+const SOMA_ESPELHO: &str = " A figura sai espelhada: só serve à máquina que mede a partir desse canto e com o X nesse mesmo lado (aviso FB018).";
 
 /// O texto ao lado de cada opção do DXF: o que a escolha da edição muda no arquivo. `base` é o
 /// perfil salvo: rasgo, furo de borda, faces, alívio de canto e a virada do verso não estão na
@@ -39,7 +38,8 @@ pub fn notas_do_dxf(base: &Perfil, e: &EdicaoPerfil) -> NotasDoDxf {
             "Na face principal, o zero fica no canto das bordas {a}. No arquivo do verso, com a peça virada, ele fica no canto das bordas {b}."
         );
         // O aviso FB018 só existe com o DXF por peça: sem ele, a figura espelhada não sai.
-        if e.dxf && origem.espelha_a_figura() {
+        let espelha = e.dxf && origem.espelha_a_figura();
+        if espelha {
             t.push_str(SOMA_ESPELHO);
         }
         if e.chapas {
@@ -55,6 +55,10 @@ pub fn notas_do_dxf(base: &Perfil, e: &EdicaoPerfil) -> NotasDoDxf {
             LadoDaPeca::Largura => "X é a largura da peça e Y, o comprimento.",
         }
         .to_owned();
+        // O eixo também espelha a figura: a mesma condição do canto.
+        if e.dxf && origem.espelha_a_figura() {
+            t.push_str(SOMA_ESPELHO);
+        }
         if e.chapas {
             t.push_str(SOMA_CHAPA);
         }
@@ -68,7 +72,7 @@ pub fn notas_do_dxf(base: &Perfil, e: &EdicaoPerfil) -> NotasDoDxf {
         unidade: nota_da_unidade(e.unidade).into(),
         canto: canto.into(),
         eixo_x: eixo_x.into(),
-        momento: nota_do_momento(e.momento).into(),
+        momento: nota_do_momento(e.momento, so_chapa).into(),
         cam_furo_face: camada("furo_face"),
         cam_furo_escareado: camada("furo_escareado"),
         cam_furo_borda: camada("furo_borda"),
@@ -110,10 +114,21 @@ fn nota_da_unidade(i: i32) -> String {
     }
 }
 
-fn nota_do_momento(i: i32) -> String {
+/// `so_chapa`: só o DXF por chapa sai. Ele não leva o furo de borda, então a nota não fala da
+/// profundidade dele.
+fn nota_do_momento(i: i32, so_chapa: bool) -> String {
     match momento_do_indice(i) {
-        MomentoDaUsinagem::AntesDaFita => "O contorno sai na medida de corte, e as posições e a profundidade do furo de borda acompanham. Só desconta a fita que o padrão do móvel ou este perfil manda descontar: a mais fina que o limite não entra na conta.".to_owned(),
-        MomentoDaUsinagem::DepoisDaFita => "O contorno sai na medida final, com a fita: posições e profundidades como no projeto. Não vale com o arranjo livre (DXF por chapa e G-code).".to_owned(),
+        MomentoDaUsinagem::AntesDaFita => {
+            let posicoes = if so_chapa {
+                "e as posições acompanham."
+            } else {
+                "e as posições e a profundidade do furo de borda acompanham."
+            };
+            format!(
+                "O contorno sai na medida de corte, {posicoes} Só desconta a fita que o padrão do móvel ou este perfil manda descontar: a mais fina que o limite não entra na conta."
+            )
+        }
+        MomentoDaUsinagem::DepoisDaFita => "O contorno sai na medida final, com a fita: posições e profundidades como no projeto. Não vale em perfil com arranjo livre, mesmo com o DXF por chapa e o G-code desligados.".to_owned(),
     }
 }
 
@@ -363,10 +378,12 @@ fn bordas_do_zero(canto: Canto, virar: LadoDaPeca) -> (&'static str, &'static st
 }
 
 #[cfg(test)]
-mod tests {
+mod testes {
     use std::path::{Path, PathBuf};
 
-    use fabricacao::perfil::{DescontoFita, FerramentaRasgo, LadoDaPeca, Perfil};
+    use fabricacao::perfil::{
+        DescontoFita, FerramentaRasgo, LadoDaPeca, MomentoDaUsinagem, Perfil,
+    };
     use fabricacao::perfis_da_empresa::CatalogoDePerfis;
     use fabricacao::verificacao::Nivel;
     use modelo::{
@@ -615,28 +632,23 @@ mod tests {
                 (30, "0.0"),
                 (40, "0.4"),
             ]),
+            // Os quatro vértices do contorno, nesta ordem e um após o outro.
             trecho(&[
                 (0, "VERTEX"),
                 (8, "CORTE"),
                 (10, "40.0"),
                 (20, "60.0"),
                 (30, "0.0"),
-            ]),
-            trecho(&[
                 (0, "VERTEX"),
                 (8, "CORTE"),
                 (10, "40.0"),
                 (20, "0.0"),
                 (30, "0.0"),
-            ]),
-            trecho(&[
                 (0, "VERTEX"),
                 (8, "CORTE"),
                 (10, "0.0"),
                 (20, "0.0"),
                 (30, "0.0"),
-            ]),
-            trecho(&[
                 (0, "VERTEX"),
                 (8, "CORTE"),
                 (10, "0.0"),
@@ -763,6 +775,8 @@ mod tests {
             ],
         );
         let mut t = tela_com(|_| {});
+        // O perfil salvo está em AntesDaFita: é nele que a fita fina é conferida.
+        assert_eq!(t.perfil().usinagem.momento, MomentoDaUsinagem::AntesDaFita);
         let pasta = exportar_pela_tela(&mut t, |_| {}, &p, &raiz);
         let principal = ler(&pasta, "dxf/A-01-01.dxf");
         assert!(
@@ -853,8 +867,7 @@ mod tests {
         t
     }
 
-    const ESPELHO: &str =
-        " A figura sai espelhada: só serve à máquina que mede a partir desse canto (aviso FB018).";
+    const ESPELHO: &str = " A figura sai espelhada: só serve à máquina que mede a partir desse canto e com o X nesse mesmo lado (aviso FB018).";
     const SUFIXO_CHAPA: &str = " O DXF por chapa não usa esta origem.";
     const SO_CHAPA: &str =
         "Só vale no DXF por peça, que está desligado: o DXF por chapa não usa esta origem.";
@@ -923,9 +936,20 @@ mod tests {
             notas_de(&t, |e| e.momento = 0).momento.as_str(),
             "O contorno sai na medida de corte, e as posições e a profundidade do furo de borda acompanham. Só desconta a fita que o padrão do móvel ou este perfil manda descontar: a mais fina que o limite não entra na conta."
         );
+        // Só o DXF por chapa: não há furo de borda, então a nota não fala da profundidade dele.
+        assert_eq!(
+            notas_de(&t, |e| {
+                e.dxf = false;
+                e.chapas = true;
+                e.momento = 0;
+            })
+            .momento
+            .as_str(),
+            "O contorno sai na medida de corte, e as posições acompanham. Só desconta a fita que o padrão do móvel ou este perfil manda descontar: a mais fina que o limite não entra na conta."
+        );
         assert_eq!(
             notas_de(&t, |e| e.momento = 1).momento.as_str(),
-            "O contorno sai na medida final, com a fita: posições e profundidades como no projeto. Não vale com o arranjo livre (DXF por chapa e G-code)."
+            "O contorno sai na medida final, com a fita: posições e profundidades como no projeto. Não vale em perfil com arranjo livre, mesmo com o DXF por chapa e o G-code desligados."
         );
 
         // Canto: as oito linhas da tabela, com o texto inteiro, eixo ao longo do comprimento. O
@@ -976,8 +1000,23 @@ mod tests {
                     "canto {canto}, eixo {eixo}: {}",
                     n.canto
                 );
+                // O eixo espelha pelo mesmo critério, e a nota do eixo também diz isso.
+                assert_eq!(
+                    n.eixo_x.contains("espelhada"),
+                    espelha.contains(&(canto, eixo)),
+                    "canto {canto}, eixo {eixo}: {}",
+                    n.eixo_x
+                );
             }
         }
+        // Sem o DXF por peça, nenhuma das duas notas diz que a figura espelha.
+        let sem_dxf = notas_de(&t, |e| {
+            e.dxf = false;
+            e.chapas = false;
+            e.canto = 1;
+        });
+        assert!(!sem_dxf.canto.contains("espelhada"), "{}", sem_dxf.canto);
+        assert!(!sem_dxf.eixo_x.contains("espelhada"), "{}", sem_dxf.eixo_x);
 
         // Eixo X.
         assert_eq!(
@@ -986,7 +1025,7 @@ mod tests {
         );
         assert_eq!(
             notas_de(&t, |e| e.eixo_x = 1).eixo_x.as_str(),
-            "X é a largura da peça e Y, o comprimento."
+            format!("X é a largura da peça e Y, o comprimento.{ESPELHO}")
         );
     }
 
@@ -1005,13 +1044,21 @@ mod tests {
         assert!(!so.canto.contains("espelhada"));
 
         // Com o DXF e a chapa ligados: as duas notas terminam com a soma da chapa.
+        // Canto 1 com o eixo do comprimento espelha a figura: o aviso FB018 vai antes da soma.
         let os_dois = notas_de(&t, |e| {
             e.dxf = true;
             e.chapas = true;
             e.canto = 1;
+            e.eixo_x = 0;
         });
-        assert!(os_dois.canto.ends_with(SUFIXO_CHAPA), "{}", os_dois.canto);
-        assert!(os_dois.eixo_x.ends_with(SUFIXO_CHAPA), "{}", os_dois.eixo_x);
+        assert_eq!(
+            os_dois.canto.as_str(),
+            format!("{}{ESPELHO}{SUFIXO_CHAPA}", zero("L2 e C1", "L1 e C1"))
+        );
+        assert_eq!(
+            os_dois.eixo_x.as_str(),
+            format!("X é o comprimento da peça e Y, a largura.{ESPELHO}{SUFIXO_CHAPA}")
+        );
     }
 
     #[test]

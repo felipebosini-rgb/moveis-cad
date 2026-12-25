@@ -1110,14 +1110,17 @@ impl TelaDeExportacao {
                     "Mudanças não salvas: a conferência e a exportação usam o perfil salvo.",
                 );
                 // Unidade, momento, camadas e origem (esta só no DXF por peça) mudam o desenho:
-                // a máquina precisa de uma peça de teste.
+                // a máquina precisa de uma peça de teste. O DXF por chapa usa só a unidade e as
+                // camadas (`dxf_da_chapa`, em `fabricacao::dxf`).
                 let antes = &self.perfil().usinagem;
                 let depois = &novo.usinagem;
-                let desenho_muda = novo.identificacao.saidas.dxf
+                let desenho_muda = (novo.identificacao.saidas.dxf
                     && (antes.unidade != depois.unidade
                         || antes.momento != depois.momento
                         || antes.camadas != depois.camadas
-                        || antes.origem != depois.origem);
+                        || antes.origem != depois.origem))
+                    || (novo.identificacao.saidas.chapas
+                        && (antes.unidade != depois.unidade || antes.camadas != depois.camadas));
                 if desenho_muda {
                     aviso.push_str(AVISO_DESENHO_MUDOU);
                 }
@@ -2649,6 +2652,12 @@ mod testes {
                 esperado,
                 "unidade {valor}"
             );
+            // A ida: o perfil esperado, visto pela tela, dá a mesma edição.
+            assert_eq!(
+                edicao_do_perfil(&esperado, &sistemas),
+                e,
+                "ida da unidade {valor}"
+            );
         }
 
         for (valor, canto) in [
@@ -2666,6 +2675,11 @@ mod testes {
                 esperado,
                 "canto {valor}"
             );
+            assert_eq!(
+                edicao_do_perfil(&esperado, &sistemas),
+                e,
+                "ida do canto {valor}"
+            );
         }
 
         for (valor, eixo) in [(0, LadoDaPeca::Comprimento), (1, LadoDaPeca::Largura)] {
@@ -2677,6 +2691,11 @@ mod testes {
                 perfil_da_edicao(&base, &e, &sistemas).expect("vale"),
                 esperado,
                 "eixo X {valor}"
+            );
+            assert_eq!(
+                edicao_do_perfil(&esperado, &sistemas),
+                e,
+                "ida do eixo X {valor}"
             );
         }
 
@@ -2692,6 +2711,11 @@ mod testes {
                 perfil_da_edicao(&base, &e, &sistemas).expect("vale"),
                 esperado,
                 "momento {valor}"
+            );
+            assert_eq!(
+                edicao_do_perfil(&esperado, &sistemas),
+                e,
+                "ida do momento {valor}"
             );
         }
     }
@@ -2901,6 +2925,23 @@ mod testes {
             e.unidade = 1;
         });
         assert!(!desligado.contains("peça de teste"), "{desligado}");
+
+        // Só o DXF por chapa (perfil 3, com arranjo livre): a unidade e a camada pedem a peça de
+        // teste; o canto não, porque a chapa não usa a origem.
+        let so_chapa = |mudar: &dyn Fn(&mut EdicaoPerfil)| {
+            let mut t = tela_com_copia_de(3);
+            let mut e = editar(&mut t);
+            e.dxf = false;
+            e.chapas = true;
+            mudar(&mut e);
+            t.retorno_da_edicao(&e).aviso
+        };
+        let aviso_unidade = so_chapa(&|e| e.unidade = 1);
+        assert!(aviso_unidade.ends_with(PECA_DE_TESTE), "{aviso_unidade}");
+        let aviso_camada = so_chapa(&|e| e.cam_contorno = "CORTE_CHAPA".into());
+        assert!(aviso_camada.ends_with(PECA_DE_TESTE), "{aviso_camada}");
+        let aviso_canto = so_chapa(&|e| e.canto = 3);
+        assert!(!aviso_canto.contains("peça de teste"), "{aviso_canto}");
     }
 
     #[test]

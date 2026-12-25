@@ -1,0 +1,469 @@
+//! Mover no modo de edição (2D, parte C): pega o que está escolhido (ou o que está sob o cursor), marca a partida e a
+//! chegada, e move pela translação. A distância pode ser digitada, e cada movimento vira um passo de desfazer.
+//! Só existe dentro do modo.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use modelo_livre::transformar::{Previa, transformar};
+use modelo_livre::{AlvoRef, AlvosLivres, DMat4, DVec3};
+use vista3d::matematica::V3;
+
+use super::Sessao;
+use super::desenho_livre::{MESMO_PONTO_M, PRAZO_DA_ACAO};
+use super::edicao_livre::Pecas;
+use super::puxar_livre::COR_DA_PREVIA;
+use crate::escolha::{self, Escolha};
+use crate::fita::EixoMundo;
+use crate::inferencia::{self, Captura};
+use crate::medida::formatar_mm;
+use crate::plano_de_desenho::{EIXOS_DO_OBJETO, direcao_da_medida, ponto_do_desenho};
+
+const MENSAGEM_SEM_ALVO: &str =
+    "Clique em cima do que quer mover, ou escolha antes com Selecionar.";
+const NOME_DO_PASSO: &str = "Mover";
+const SEM_DIRECAO: &str = "Aponte a direção antes de digitar a distância.";
+const DISTANCIA_ZERO: &str = "A distância é zero: nada foi movido.";
+
+/// O que o Mover guarda entre um clique e outro.
+#[derive(Debug, Default)]
+pub(crate) struct EstadoDeTransformar {
+    /// Sem nada escolhido e antes do primeiro clique: o que o clique pegaria (o círculo vem inteiro).
+    pub(crate) sob_o_cursor: BTreeSet<AlvoRef>,
+    pub(crate) pegada: Option<Box<PegadaDeTransformar>>,
+    /// A geometria em que o estado vale: malha nova larga tudo.
+    pub(crate) alvos: Option<Arc<AlvosLivres>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct PegadaDeTransformar {
+    pub(crate) alvos: Vec<AlvoRef>,
+    /// Veio do cursor, e não da escolha: some ao gravar ou largar.
+    pub(crate) temporaria: bool,
+    pub(crate) partida: DVec3,    // metros, no objeto
+    pub(crate) partida_mundo: V3, // mm, no mundo
+    pub(crate) previa: Previa,    // calculada uma vez, no primeiro clique
+}
+
+/// O deslocamento do cursor, em metros do objeto. Já vem com a trava (a captura é projetada no eixo), e nasce no objeto:
+/// a captura já fez a conta da cota e da transformação, então basta a diferença de dois pontos do objeto.
+pub(crate) fn delta_do_cursor(partida: DVec3, captura: &Captura) -> DVec3 {
+    ponto_do_desenho(Some(partida), captura) - partida
+}
+
+/// O deslocamento da caixa, em metros do objeto, com o sinal da medida. `None`: não há direção. Com trava, vale o eixo
+/// do objeto no sentido em que o cursor está na tela; sem trava, a direção da partida até a captura.
+fn delta_digitado(
+    pecas: &Pecas,
+    pegada: &PegadaDeTransformar,
+    trava: Option<EixoMundo>,
+    captura: Option<&Captura>,
+    cursor: Option<(f64, f64)>,
+    mm: f64,
+) -> Option<DVec3> {
+    let direcao = match trava {
+        Some(eixo) => {
+            let d_mundo = inferencia::direcao_do_eixo(&pecas.transformacao, eixo);
+            let sentido = super::edicao_livre::sentido_do_eixo_na_tela(
+                pecas,
+                pegada.partida_mundo,
+                d_mundo,
+                cursor?,
+            )?;
+            let i = match eixo {
+                EixoMundo::X => 0,
+                EixoMundo::Y => 1,
+                EixoMundo::Z => 2,
+            };
+            EIXOS_DO_OBJETO[i] * sentido
+        }
+        None => {
+            let v = captura?.ponto_objeto - pegada.partida;
+            if v.length() < MESMO_PONTO_M {
+                return None;
+            }
+            direcao_da_medida(v)?
+        }
+    };
+    Some(direcao * (mm / 1000.0))
+}
+
+/// O que o Mover pegaria sob o cursor sem escolha: a mesma conta do clique do Selecionar, com o círculo inteiro
+/// (`arestas_do_mesmo_circulo`). Fora de alvo, vazio.
+pub(crate) fn sob_o_cursor(pecas: &Pecas, pos: (f64, f64)) -> BTreeSet<AlvoRef> {
+    match escolha::escolher_com_captura(&pecas.contexto(), pos).0 {
+        Escolha::Alvo(alvo) => super::desenho_livre::arestas_do_mesmo_circulo(&pecas.alvos, alvo)
+            .into_iter()
+            .collect(),
+        Escolha::Outro(_) | Escolha::Nada => BTreeSet::new(),
+    }
+}
+
+impl Sessao {
+    /// O que o Mover pega no próximo clique e mostra destacado: a pegada temporária, ou o que está sob o cursor antes
+    /// do primeiro clique. Com a escolha, vazio (a escolha já está destacada).
+    pub fn pegos_para_mover(&self) -> BTreeSet<AlvoRef> {
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return BTreeSet::new();
+        };
+        match e.transformar.pegada.as_deref() {
+            Some(pegada) if pegada.temporaria => pegada.alvos.iter().copied().collect(),
+            Some(_) => BTreeSet::new(),
+            None if e.escolhidos.is_empty() => e.transformar.sob_o_cursor.clone(),
+            None => BTreeSet::new(),
+        }
+    }
+
+    /// Um clique com Mover: a captura é a do cursor.
+    pub(crate) fn clicar_mover(&mut self, pos: (f64, f64)) {
+        self.garantir_captura();
+        let captura = self.edicao_livre.as_ref().and_then(|e| e.captura);
+        self.clicar_mover_com(pos, captura);
+    }
+
+    /// O clique do Mover com a captura dada (a do cursor, ou a do aperto de um arrasto). Sem pegada, pega o escolhido
+    /// ou o que está sob o cursor e marca a partida. Com pegada, o clique é o destino e grava.
+    pub(crate) fn clicar_mover_com(&mut self, pos: (f64, f64), captura: Option<Captura>) {
+        if self.mover_tem_pegada() {
+            // Com a partida marcada, o clique é o destino. Sem captura, não faz nada (como a Linha); o clique usa o
+            // cursor mesmo com número na caixa.
+            let Some(captura) = captura else {
+                return;
+            };
+            let Some(partida) = self
+                .edicao_livre
+                .as_ref()
+                .and_then(|e| e.transformar.pegada.as_deref())
+                .map(|p| p.partida)
+            else {
+                return;
+            };
+            self.gravar_mover(delta_do_cursor(partida, &captura));
+            return;
+        }
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return;
+        };
+        let (alvos, temporaria): (Vec<AlvoRef>, bool) = if e.escolhidos.is_empty() {
+            (sob_o_cursor(&pecas, pos).into_iter().collect(), true)
+        } else {
+            (e.escolhidos.iter().copied().collect(), false)
+        };
+        if alvos.is_empty() {
+            self.mensagem = MENSAGEM_SEM_ALVO.to_owned();
+            return;
+        }
+        // Sem captura, o clique não faz nada (como a Linha).
+        let Some(captura) = captura else {
+            return;
+        };
+        let Some(objeto) = self.editando_livre() else {
+            return;
+        };
+        // O modelo pronto da malha (um Arc): nunca se abre o modelo por movimento.
+        let Some(malha) = self.malhas_livres.get(&objeto) else {
+            return;
+        };
+        let modelo = Arc::clone(&malha.modelo);
+        let partida = ponto_do_desenho(None, &captura);
+        let partida_mundo = captura.ponto;
+        let previa = modelo_livre::transformar::previa(&modelo, &alvos);
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.transformar.pegada = Some(Box::new(PegadaDeTransformar {
+                alvos,
+                temporaria,
+                partida,
+                partida_mundo,
+                previa,
+            }));
+            e.transformar.sob_o_cursor.clear();
+            e.inferencia.ponto_inicial = Some(partida_mundo);
+            e.caixa.limpar();
+        }
+        self.mensagem.clear();
+        self.atualizar_previa_do_mover();
+    }
+
+    /// Grava o Mover de `delta` (metros do objeto) sobre os alvos da pegada, num passo "Mover". Recusado, a pegada e a
+    /// caixa ficam e a mensagem diz por quê (a frase do erro, sem outra). Gravado, a partida, a caixa e a trava saem; a
+    /// escolha fica como estava e a ferramenta segue ativa.
+    fn gravar_mover(&mut self, delta: DVec3) -> bool {
+        if delta.length() < MESMO_PONTO_M {
+            self.mensagem = DISTANCIA_ZERO.to_owned();
+            return false;
+        }
+        let Some(objeto) = self.editando_livre() else {
+            return false;
+        };
+        let Some(alvos) = self
+            .edicao_livre
+            .as_ref()
+            .and_then(|e| e.transformar.pegada.as_deref())
+            .map(|p| p.alvos.clone())
+        else {
+            return false;
+        };
+        let resultado = self.gravar_acao_livre(objeto, NOME_DO_PASSO, |m| {
+            transformar(
+                m,
+                &alvos,
+                DMat4::from_translation(delta),
+                Some(PRAZO_DA_ACAO),
+            )
+            .map(|r| {
+                let mudou = r.mudou;
+                (r, mudou)
+            })
+        });
+        match resultado {
+            Err(erro) => {
+                self.mensagem = erro.to_string();
+                false
+            }
+            Ok(None) => {
+                self.mensagem = DISTANCIA_ZERO.to_owned();
+                false
+            }
+            Ok(Some(_)) => {
+                if let Some(e) = self.edicao_livre.as_mut() {
+                    e.transformar = Default::default();
+                    e.desenho = Default::default();
+                    e.inferencia = Default::default();
+                    e.caixa.limpar();
+                }
+                self.mensagem = format!("Movido {}.", formatar_mm(delta.length() * 1000.0));
+                true
+            }
+        }
+    }
+
+    /// O rodapé do Mover: sem pegada, o passo da partida; com ela, a distância corrente e o passo do destino. Como no
+    /// Puxar, a frase da recusa (que já é a mensagem) não se repete.
+    pub(crate) fn texto_do_passo_do_mover(&self) -> String {
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return String::new();
+        };
+        let proximo = "Clique no destino, ou digite a distância e tecle Enter. Esc cancela.";
+        match (e.transformar.pegada.is_some(), e.desenho.medidas.as_deref()) {
+            (false, _) if e.escolhidos.is_empty() => {
+                "Clique no que quer mover: o ponto do clique é a partida. Esc sai.".to_owned()
+            }
+            (false, _) => "Clique no ponto de partida. Esc sai.".to_owned(),
+            (true, Some(medidas))
+                if self.mensagem.trim_end_matches('.') == medidas.trim_end_matches('.') =>
+            {
+                proximo.to_owned()
+            }
+            (true, Some(medidas)) => {
+                // A frase de recusa já termina em ponto.
+                let ponto = if medidas.ends_with('.') { "" } else { "." };
+                format!("{medidas}{ponto} {proximo}")
+            }
+            (true, None) => proximo.to_owned(),
+        }
+    }
+
+    /// Se o Mover tem a partida marcada (a pegada), à espera do destino.
+    pub fn mover_tem_pegada(&self) -> bool {
+        self.edicao_livre
+            .as_ref()
+            .is_some_and(|e| e.transformar.pegada.is_some())
+    }
+
+    /// O Enter do Mover. Sem partida, pede o clique antes. Com a caixa vazia, vale como o clique no cursor. Com número,
+    /// é a distância na direção (ou no eixo travado) e grava. Zero e direção ausente têm frase própria.
+    pub(crate) fn enter_mover(&mut self) {
+        self.garantir_captura();
+        if !self.mover_tem_pegada() {
+            self.mensagem = "Clique no ponto de partida antes de digitar a distância.".to_owned();
+            return;
+        }
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return;
+        };
+        let Some(pegada) = e.transformar.pegada.as_deref() else {
+            return;
+        };
+        if e.caixa.vazia() {
+            // Sem número, o Enter é o clique no cursor (como no Puxar). Sem cursor ou captura, não há direção.
+            let (Some(pos), Some(captura)) = (e.cursor, e.captura) else {
+                self.mensagem = SEM_DIRECAO.to_owned();
+                return;
+            };
+            self.clicar_mover_com(pos, Some(captura));
+            return;
+        }
+        let mm = match e.caixa.valor_com_sinal_mm() {
+            Ok(mm) => mm,
+            Err(erro) => {
+                self.mensagem = erro.to_string();
+                return;
+            }
+        };
+        if mm.abs() < 1e-6 {
+            self.mensagem = DISTANCIA_ZERO.to_owned();
+            return;
+        }
+        let Some(delta) = delta_digitado(
+            &pecas,
+            pegada,
+            e.inferencia.trava,
+            e.captura.as_ref(),
+            e.cursor,
+            mm,
+        ) else {
+            self.mensagem = SEM_DIRECAO.to_owned();
+            return;
+        };
+        self.gravar_mover(delta);
+    }
+
+    /// A prévia e o rodapé do Mover com a pegada. O cursor dá o deslocamento, e a caixa, se lê, manda (mesma conta do
+    /// Enter). Os segmentos da `Previa` andam só nas pontas marcadas, e saem no mundo, em mm. Sem pegada, zera tudo.
+    pub(crate) fn atualizar_previa_do_mover(&mut self) {
+        if !self.mover_tem_pegada() {
+            if let Some(e) = self.edicao_livre.as_mut() {
+                e.desenho.previa.clear();
+                e.desenho.medidas = None;
+            }
+            return;
+        }
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return;
+        };
+        let Some(pegada) = e.transformar.pegada.as_deref() else {
+            return;
+        };
+        let captura = e.captura;
+        let do_cursor = captura
+            .as_ref()
+            .map_or(DVec3::ZERO, |c| delta_do_cursor(pegada.partida, c));
+        let (delta, medidas) = if e.caixa.vazia() {
+            (
+                do_cursor,
+                format!("Mover: {}", formatar_mm(do_cursor.length() * 1000.0)),
+            )
+        } else {
+            match e.caixa.valor_com_sinal_mm() {
+                Ok(mm) => match delta_digitado(
+                    &pecas,
+                    pegada,
+                    e.inferencia.trava,
+                    captura.as_ref(),
+                    e.cursor,
+                    mm,
+                ) {
+                    Some(d) => (d, format!("Mover: {}", formatar_mm(d.length() * 1000.0))),
+                    None => (do_cursor, SEM_DIRECAO.to_owned()),
+                },
+                Err(_) => (do_cursor, "Medida não entendida.".to_owned()),
+            }
+        };
+        let t = pecas.transformacao;
+        let mut linhas = Vec::with_capacity(pegada.previa.segmentos.len());
+        for ([a, b], [anda_a, anda_b]) in &pegada.previa.segmentos {
+            let pa = if *anda_a { *a + delta } else { *a };
+            let pb = if *anda_b { *b + delta } else { *b };
+            linhas.push(vista3d::Linha3d {
+                a: inferencia::mundo_de_metros(&t, pa),
+                b: inferencia::mundo_de_metros(&t, pb),
+                cor: COR_DA_PREVIA,
+            });
+        }
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.desenho.previa = linhas;
+            e.desenho.medidas = Some(medidas);
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::sessao::Ferramenta;
+
+    /// Uma sessão com uma caixa de 600 x 560 x 720 mm, já em edição, na origem e em perspectiva.
+    fn sessao_com_caixa() -> (Sessao, modelo::Id<modelo::ObjetoLivre>) {
+        let mut s = Sessao::nova();
+        s.definir_viewport(1000.0, 800.0);
+        let id = s.inserir_modelo_livre().unwrap();
+        let modelo =
+            modelo_livre::de_geometria(&modelo_livre::caixa_em_mm([600.0, 560.0, 720.0]).unwrap())
+                .unwrap()
+                .0;
+        let geometria = modelo_livre::para_geometria(&modelo).unwrap();
+        let mut projeto = s.projeto().clone();
+        projeto
+            .transacao("t", |tx| {
+                tx.alterar(id, |o: &mut modelo::ObjetoLivre| {
+                    o.geometria = geometria.clone()
+                })?;
+                Ok(())
+            })
+            .unwrap();
+        let mut s = Sessao::com_projeto(projeto);
+        s.definir_viewport(1000.0, 800.0);
+        s.atualizar_modelos_livres();
+        let cena = s
+            .cena()
+            .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: id })
+            .unwrap();
+        s.duplo_clique(cena);
+        (s, id)
+    }
+
+    /// O pixel do centro do topo da caixa de prova (metros, no objeto: 0,3; 0,28; 0,72).
+    fn pixel_do_topo(s: &mut Sessao, id: modelo::Id<modelo::ObjetoLivre>) -> (f64, f64) {
+        let t = vista3d::cena::posicao_do_modelo_livre(
+            s.projeto(),
+            s.projeto().modelos_livres().obter(id).unwrap(),
+        );
+        let (w, h) = s.viewport();
+        let matriz = s.camera_vista().matriz_visao_projecao(w / h);
+        let (x, y, _) = vista3d::projetar_com(
+            &matriz,
+            crate::inferencia::mundo_de_metros(&t, modelo_livre::DVec3::new(0.3, 0.28, 0.72)),
+            w,
+            h,
+        )
+        .unwrap();
+        (x, y)
+    }
+
+    #[test]
+    fn geometria_nova_no_meio_do_mover_larga_a_pegada() {
+        // A pegada guarda a malha em que foi pega: uma malha nova (outra geometria no objeto) a larga, com a partida.
+        let (mut s, id) = sessao_com_caixa();
+        s.definir_ferramenta(Ferramenta::Mover);
+        let topo = pixel_do_topo(&mut s, id);
+        s.fita_mover(topo.0, topo.1);
+        s.clicar_em(0, topo.0, topo.1, crate::Modificadores::default());
+        assert!(
+            s.edicao_livre
+                .as_ref()
+                .is_some_and(|e| e.transformar.pegada.is_some()),
+            "o topo não foi pego"
+        );
+        let outra = modelo_livre::caixa_em_mm([400.0, 400.0, 400.0]).expect("caixa");
+        s.gravar_geometria_livre(id, outra, "Outra")
+            .expect("gravar");
+        let e = s.edicao_livre.as_ref().expect("modo");
+        assert!(
+            e.transformar.pegada.is_none(),
+            "a pegada sobreviveu a uma malha nova"
+        );
+        assert!(
+            e.inferencia.ponto_inicial.is_none(),
+            "a partida sobreviveu a uma malha nova"
+        );
+    }
+}

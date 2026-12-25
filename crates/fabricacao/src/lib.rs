@@ -60,7 +60,9 @@ pub use exportar::{
     ErroExportacao, Exportacao, chave_do_aviso, exportar, gravar_pasta, sanear_nome,
     verificar_exportacao,
 };
-pub use lista::{FIM_DE_LINHA, escrever_lista, escrever_orcamento, linhas_para_colar};
+pub use lista::{
+    FIM_DE_LINHA, escrever_lista, escrever_orcamento, linhas_para_colar, primeiras_linhas,
+};
 pub use maquina::{ConfigMaquina, EixoDaMesa, Ferramenta, Mesa, TipoFerramenta, UsoDaFresa, ZeroZ};
 pub use peca::{
     BordaInclinada, FerragemAgregada, FitaDaBorda, FitasDaPeca, PecaFabricacao,

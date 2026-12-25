@@ -606,6 +606,113 @@ impl CampoColuna {
                 | CampoColuna::TextoFixo
         )
     }
+
+    /// Todos os dados, na ordem da tela (o combo de "Incluir coluna"). Um dado novo entra aqui
+    /// e nos dois `match` abaixo, que não têm `_` de propósito.
+    pub const TODOS: [CampoColuna; 28] = [
+        CampoColuna::Quantidade,
+        CampoColuna::Nome,
+        CampoColuna::Comprimento,
+        CampoColuna::Largura,
+        CampoColuna::ComprimentoCorte,
+        CampoColuna::LarguraCorte,
+        CampoColuna::Espessura,
+        CampoColuna::Material,
+        CampoColuna::NomeDoMaterial,
+        CampoColuna::TipoMaterial,
+        CampoColuna::BordaYmin,
+        CampoColuna::BordaYmax,
+        CampoColuna::BordaXmin,
+        CampoColuna::BordaXmax,
+        CampoColuna::Veio,
+        CampoColuna::PodeGirar,
+        CampoColuna::Numero,
+        CampoColuna::Movel,
+        CampoColuna::Ambiente,
+        CampoColuna::Etiquetas,
+        CampoColuna::Observacao,
+        CampoColuna::BordaInclinada,
+        CampoColuna::FitaDaBordaInclinada,
+        CampoColuna::ComprimentoDaBordaInclinada,
+        CampoColuna::ChapaComprimento,
+        CampoColuna::ChapaLargura,
+        CampoColuna::ChapaTemVeio,
+        CampoColuna::TextoFixo,
+    ];
+
+    /// O nome do dado na tela.
+    pub const fn rotulo(self) -> &'static str {
+        match self {
+            CampoColuna::Quantidade => "Quantidade",
+            CampoColuna::Nome => "Nome da peça",
+            CampoColuna::Comprimento => "Comprimento",
+            CampoColuna::Largura => "Largura",
+            CampoColuna::ComprimentoCorte => "Comprimento de corte",
+            CampoColuna::LarguraCorte => "Largura de corte",
+            CampoColuna::Espessura => "Espessura",
+            CampoColuna::Material => "Material",
+            CampoColuna::NomeDoMaterial => "Nome do material",
+            CampoColuna::TipoMaterial => "Tipo de material",
+            CampoColuna::BordaYmin => "Fita C1",
+            CampoColuna::BordaYmax => "Fita C2",
+            CampoColuna::BordaXmin => "Fita L1",
+            CampoColuna::BordaXmax => "Fita L2",
+            CampoColuna::Veio => "Veio",
+            CampoColuna::PodeGirar => "Pode girar",
+            CampoColuna::Numero => "Número da peça",
+            CampoColuna::Movel => "Móvel",
+            CampoColuna::Ambiente => "Ambiente",
+            CampoColuna::Etiquetas => "Etiquetas",
+            CampoColuna::Observacao => "Observação",
+            CampoColuna::BordaInclinada => "Borda inclinada",
+            CampoColuna::FitaDaBordaInclinada => "Fita da borda inclinada",
+            CampoColuna::ComprimentoDaBordaInclinada => "Comprimento da borda inclinada",
+            CampoColuna::ChapaComprimento => "Comprimento da chapa",
+            CampoColuna::ChapaLargura => "Largura da chapa",
+            CampoColuna::ChapaTemVeio => "Chapa tem veio",
+            CampoColuna::TextoFixo => "Texto fixo",
+        }
+    }
+
+    /// O que o dado é, em uma frase, para quem escolhe a coluna.
+    pub const fn explicacao(self) -> &'static str {
+        match self {
+            CampoColuna::Quantidade => "Quantas peças iguais a linha junta.",
+            CampoColuna::Nome => "Lateral esquerda, porta, prateleira.",
+            CampoColuna::Comprimento => "De corte ou final, conforme a medida enviada.",
+            CampoColuna::Largura => "De corte ou final, conforme a medida enviada.",
+            CampoColuna::ComprimentoCorte => "Sempre o de corte, seja qual for a medida enviada.",
+            CampoColuna::LarguraCorte => "Sempre a de corte, seja qual for a medida enviada.",
+            CampoColuna::Espessura => "A espessura da chapa.",
+            CampoColuna::Material => "O código no sistema escolhido; sem código, o nome.",
+            CampoColuna::NomeDoMaterial => {
+                "Sempre o nome do cadastro, mesmo com sistema de códigos."
+            }
+            CampoColuna::TipoMaterial => "Chapa, fita ou ferragem, com os textos da aba Textos.",
+            CampoColuna::BordaYmin => "Fita da primeira borda que corre no comprimento.",
+            CampoColuna::BordaYmax => "Fita da outra borda que corre no comprimento.",
+            CampoColuna::BordaXmin => "Fita da primeira borda que corre na largura.",
+            CampoColuna::BordaXmax => "Fita da outra borda que corre na largura.",
+            CampoColuna::Veio => "Para que lado o veio corre, com os textos da aba Textos.",
+            CampoColuna::PodeGirar => "Se a peça pode girar na chapa, pelo veio.",
+            CampoColuna::Numero => "O número que está na etiqueta.",
+            CampoColuna::Movel => "O nome do móvel.",
+            CampoColuna::Ambiente => "O nome do ambiente.",
+            CampoColuna::Etiquetas => "O nome do ambiente, na coluna que o Marcenaria App lê.",
+            CampoColuna::Observacao => {
+                "Recado da peça, como a sobra do arremate para recorte em obra."
+            }
+            CampoColuna::BordaInclinada => "A fita e o comprimento das bordas do canto diagonal.",
+            CampoColuna::FitaDaBordaInclinada => "Só a fita da maior borda inclinada.",
+            CampoColuna::ComprimentoDaBordaInclinada => {
+                "Só o comprimento da maior borda inclinada."
+            }
+            CampoColuna::ChapaComprimento => "Da chapa inteira, como está no cadastro.",
+            CampoColuna::ChapaLargura => "Da chapa inteira, como está no cadastro.",
+            CampoColuna::ChapaTemVeio => "Se a chapa do cadastro tem veio.",
+            CampoColuna::TextoFixo => "O mesmo texto em toda linha.",
+        }
+    }
 }
 
 /// Separador de colunas do arquivo.
@@ -2383,6 +2490,23 @@ mod testes {
 
     fn campos(erros: &[ErroPerfil]) -> Vec<&str> {
         erros.iter().map(|e| e.campo.as_str()).collect()
+    }
+
+    #[test]
+    fn todo_dado_de_coluna_tem_nome_e_explicacao() {
+        let distintos: std::collections::HashSet<CampoColuna> =
+            CampoColuna::TODOS.into_iter().collect();
+        assert_eq!(distintos.len(), 28);
+        let rotulos: std::collections::HashSet<&str> =
+            CampoColuna::TODOS.iter().map(|c| c.rotulo()).collect();
+        assert_eq!(rotulos.len(), 28);
+        for c in CampoColuna::TODOS {
+            assert!(!c.rotulo().is_empty(), "{c:?} sem rótulo");
+            assert!(!c.explicacao().is_empty(), "{c:?} sem explicação");
+        }
+        for coluna in colunas_do_orcamento() {
+            assert!(distintos.contains(&coluna.campo), "{:?}", coluna.campo);
+        }
     }
 
     #[test]

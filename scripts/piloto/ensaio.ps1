@@ -21,6 +21,8 @@ $ErrorActionPreference = 'Stop'
 # antes do primeiro Add-Type. Se isto falhar, grava o motivo em C:\piloto\saida e sai com 1.
 if ($Interno) {
     try {
+        # O pai é o pwsh 7, e o caminho de módulos dele esconde o Get-FileHash do Windows PowerShell 5.1.
+        $env:PSModulePath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
         $perfil = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
         $env:USERPROFILE = $perfil
         $env:LOCALAPPDATA = Join-Path $perfil 'AppData\Local'
@@ -196,7 +198,7 @@ function Executar-Instalador {
     $saidaTxt = Join-Path $Saida ($Escopo + '-' + $Nome + '-saida.txt')
     $erroTxt = Join-Path $Saida ($Escopo + '-' + $Nome + '-erro.txt')
     $p = Start-Process -FilePath $Exe -ArgumentList $Argumentos -Wait -PassThru -RedirectStandardOutput $saidaTxt -RedirectStandardError $erroTxt
-    $texto = [string](Get-Content -LiteralPath $saidaTxt -Raw -ErrorAction SilentlyContinue) + "`n" + [string](Get-Content -LiteralPath $erroTxt -Raw -ErrorAction SilentlyContinue)
+    $texto = [string](Get-Content -LiteralPath $saidaTxt -Raw -Encoding UTF8 -ErrorAction SilentlyContinue) + "`n" + [string](Get-Content -LiteralPath $erroTxt -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)
     return [pscustomobject]@{ Codigo = $p.ExitCode; Texto = $texto }
 }
 

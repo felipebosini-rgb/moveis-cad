@@ -46,7 +46,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/release
-          key: piloto-windows-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          key: piloto-windows-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
 
       # Uma etapa por `cargo build`: o pwsh só olha o código de saída do último comando da etapa.
       - name: Compilar programa (release)

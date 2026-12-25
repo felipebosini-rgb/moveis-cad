@@ -4,9 +4,10 @@
 
 use std::collections::BTreeSet;
 
+use arquivo::{Abertura, Configuracao as ConfigArquivo, Documento};
 use editor::{Ferramenta, Modificadores, Sessao};
 use modelo::{Ambiente, Id, Nivel, ObjetoLivre, Transformacao};
-use modelo_livre::{AlvoRef, DVec3, ModeloLivre, desenho, para_geometria, puxar};
+use modelo_livre::{AlvoRef, DVec3, ModeloLivre, de_geometria, desenho, para_geometria, puxar};
 use vista3d::ReferenciaObjeto;
 
 fn v(x: f64, y: f64, z: f64) -> DVec3 {
@@ -967,4 +968,61 @@ fn g4b_b2_caixa_fechada_e_a_do_objeto_aberta_e_a_de_p_e_fechou_volta() {
         (max_depois - max_objeto).abs() < 1e-9,
         "{max_depois} e {max_objeto}"
     );
+}
+
+// G4b, passo 5 (B3): salvar com o grupo aberto e reabrir (imita `s8_` de `grupos_livres.rs`).
+
+#[test]
+fn g4b_b3_salvar_com_o_grupo_aberto_e_reabrir_leva_o_grupo_e_nada_fica_aberto() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    assert_eq!(s.grupo_em_edicao(), Some(p));
+    let pasta = std::env::temp_dir().join(format!(
+        "axiordos-g4b-b3-{}-{}",
+        std::process::id(),
+        modelo::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&pasta).expect("pasta temporária");
+    let caminho = pasta.join("grupo-aberto.axarq");
+    let mut doc = Documento::novo(s.projeto(), ConfigArquivo::padrao()).expect("doc novo");
+    doc.salvar_como(&caminho, s.projeto()).expect("salvar");
+    doc.fechar().expect("fechar o documento que gravou");
+    let aberto = match Documento::abrir(&caminho, ConfigArquivo::padrao()).expect("abrir") {
+        Abertura::Aberto(a) => a,
+        _ => panic!("esperava Abertura::Aberto"),
+    };
+    let o = aberto
+        .projeto
+        .modelos_livres()
+        .obter(id)
+        .expect("o objeto volta do arquivo");
+    let (m2, reparos) = de_geometria(&o.geometria).expect("abre a geometria");
+    assert!(reparos.is_empty(), "sem reparo: {reparos:?}");
+    assert!(
+        !faces_de(&m2, p).is_empty(),
+        "P tem faces depois de reabrir"
+    );
+    assert_eq!(faces_de(&m2, p), faces_de(&m, p), "as faces de P voltam");
+    assert_eq!(
+        grupo_de_cada_face(&m2),
+        grupo_de_cada_face(&m),
+        "o pai de cada face voltou igual"
+    );
+    let nova = Sessao::com_projeto(aberto.projeto.clone());
+    assert_eq!(
+        nova.grupo_em_edicao(),
+        None,
+        "sessão nova: nenhum grupo aberto"
+    );
+    assert_eq!(
+        nova.editando_livre(),
+        None,
+        "sessão nova: nenhum objeto em edição"
+    );
+    aberto
+        .documento
+        .fechar()
+        .expect("fechar o documento aberto");
+    let _ = std::fs::remove_dir_all(&pasta);
 }

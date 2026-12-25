@@ -385,6 +385,12 @@ impl EstadoDaPeca {
         self.geracao += 1;
     }
 
+    /// A geração atual, para o teste de `arquivo_ui` conferir que `refazer` sobe.
+    #[cfg(test)]
+    pub(crate) fn geracao(&self) -> u64 {
+        self.geracao
+    }
+
     /// Troca de seleção: a mensagem e o último pedido da peça anterior somem.
     fn selecionar(&mut self, selecao: Vec<Item>) {
         if self.selecao != selecao {

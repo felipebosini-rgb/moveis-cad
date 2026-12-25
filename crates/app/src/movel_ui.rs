@@ -2010,6 +2010,12 @@ impl EstadoDoPainel {
         self.geracao += 1;
     }
 
+    /// A geração atual, para o teste de `arquivo_ui` conferir que `refazer` sobe.
+    #[cfg(test)]
+    pub(crate) fn geracao(&self) -> u64 {
+        self.geracao
+    }
+
     /// Avisa qual móvel está selecionado agora. Ao trocar de móvel, o erro e as pendências do
     /// anterior somem e a geração sobe: os campos de medida da janela voltam ao valor real
     /// (o que ficou digitado no móvel anterior nunca vai para o novo, mesmo com medidas iguais).

@@ -782,6 +782,12 @@ impl EstadoDoGaveteiro {
         self.geracao += 1;
     }
 
+    /// A geração atual, para o teste de `arquivo_ui` conferir que `refazer` sobe.
+    #[cfg(test)]
+    pub(crate) fn geracao(&self) -> u64 {
+        self.geracao
+    }
+
     fn registrar(&mut self, resultado: Result<Vec<String>, String>) {
         self.geracao += 1;
         match resultado {

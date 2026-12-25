@@ -42,8 +42,9 @@ export global Paleta {
     out property <string> titulo: "Archivo";
 }
 
-// Há uma medida digitada num campo que ainda não foi aplicada com Enter. O Rust lê este aviso
-// ao salvar; cada campo de medida liga e desliga.
+// Há uma medida digitada num campo que ainda não foi aplicada com Enter. Cada campo de medida liga
+// e desliga. Ao salvar, o Rust lê este aviso só para escolher a frase da barra: os campos voltam ao
+// valor do projeto de qualquer jeito.
 export global Digitacao {
     in-out property <bool> pendente: false;
 }

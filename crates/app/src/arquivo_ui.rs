@@ -816,21 +816,35 @@ fn mensagem_de_salvo(destino: Option<&Path>, pendente: bool) -> String {
     }
 }
 
-/// Ao gravar com sucesso, cada campo de medida volta a mostrar o valor que foi para o arquivo.
-/// Só age se havia medida digitada sem Enter: sobe a geração dos painéis e a `versao` da
-/// decoração (a janela refaz os campos) e desliga o aviso. Devolve se havia essa medida.
+/// Sobe a geração dos quatro painéis de medida: a janela monta os campos de novo, com o valor
+/// que está no projeto. Não apaga erro nem pendências.
+fn refazer_paineis(
+    movel: &mut crate::movel_ui::EstadoDoPainel,
+    peca: &mut crate::peca_ui::EstadoDaPeca,
+    correr: &mut crate::correr_ui::EstadoDoCorrer,
+    gaveteiro: &mut crate::gaveteiro_ui::EstadoDoGaveteiro,
+) {
+    movel.refazer();
+    peca.refazer();
+    correr.refazer();
+    gaveteiro.refazer();
+}
+
+/// Regra final: toda gravação com sucesso devolve TODOS os campos de medida ao valor do projeto,
+/// com ou sem medida digitada sem Enter (painéis e a `versao` da decoração). `Digitacao.pendente`
+/// só escolhe a frase da barra: desliga o aviso e devolve se havia essa medida.
 fn campos_voltam_ao_salvo(app: &Janela, e: &mut Estado) -> bool {
     let digitacao = app.global::<Digitacao>();
     let pendente = digitacao.get_pendente();
-    if pendente {
-        e.painel_movel.refazer();
-        e.painel_peca.refazer();
-        e.correr.refazer();
-        e.gaveteiro.refazer();
-        let decoracao = app.global::<DecoracaoUi>();
-        decoracao.set_versao(decoracao.get_versao().wrapping_add(1));
-        digitacao.set_pendente(false);
-    }
+    refazer_paineis(
+        &mut e.painel_movel,
+        &mut e.painel_peca,
+        &mut e.correr,
+        &mut e.gaveteiro,
+    );
+    let decoracao = app.global::<DecoracaoUi>();
+    decoracao.set_versao(decoracao.get_versao().wrapping_add(1));
+    digitacao.set_pendente(false);
     pendente
 }
 
@@ -1698,5 +1712,38 @@ mod testes {
             mensagem_de_salvo(Some(Path::new("/d/casa.axarq")), true),
             "Projeto salvo em /d/casa.axarq. A medida digitada sem Enter não entrou e o campo voltou ao valor salvo."
         );
+    }
+
+    #[test]
+    fn refazer_paineis_sobe_as_quatro_geracoes_com_e_sem_texto_pendente() {
+        let mut movel = crate::movel_ui::EstadoDoPainel::default();
+        let mut peca = crate::peca_ui::EstadoDaPeca::default();
+        let mut correr = crate::correr_ui::EstadoDoCorrer::default();
+        let mut gaveteiro = crate::gaveteiro_ui::EstadoDoGaveteiro::default();
+        // Primeira gravação: como se havia medida digitada sem Enter.
+        let (m, p, c, g) = (
+            movel.geracao(),
+            peca.geracao(),
+            correr.geracao(),
+            gaveteiro.geracao(),
+        );
+        refazer_paineis(&mut movel, &mut peca, &mut correr, &mut gaveteiro);
+        assert_eq!(movel.geracao(), m + 1);
+        assert_eq!(peca.geracao(), p + 1);
+        assert_eq!(correr.geracao(), c + 1);
+        assert_eq!(gaveteiro.geracao(), g + 1);
+        // Segunda gravação: sem texto pendente. A função não recebe o aviso, então a geração
+        // sobe do mesmo jeito.
+        let (m, p, c, g) = (
+            movel.geracao(),
+            peca.geracao(),
+            correr.geracao(),
+            gaveteiro.geracao(),
+        );
+        refazer_paineis(&mut movel, &mut peca, &mut correr, &mut gaveteiro);
+        assert_eq!(movel.geracao(), m + 1);
+        assert_eq!(peca.geracao(), p + 1);
+        assert_eq!(correr.geracao(), c + 1);
+        assert_eq!(gaveteiro.geracao(), g + 1);
     }
 }

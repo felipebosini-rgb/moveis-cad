@@ -305,7 +305,7 @@ export component PainelDaPeca inherits Rectangle {
             }
             if PecaUi.varias: BotaoPequeno {
                 texto: PecaUi.texto-aplicar;
-                clicado => { PecaUi.aplicar-selecionadas(PecaUi.digitado, PecaUi.texto-digitado); }
+                clicado => { Digitacao.pendente = false; PecaUi.aplicar-selecionadas(PecaUi.digitado, PecaUi.texto-digitado); }
             }
 
             if PecaUi.erro != "": Rectangle {

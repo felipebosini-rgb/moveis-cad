@@ -37,6 +37,8 @@ pub fn texto_do_botao(ligada: bool, disponivel: bool, estado: &EstadoDaIndireta)
             format!("Luz indireta: {amostras} (completa)")
         }
         EstadoDaIndireta::Indisponivel(motivo) => {
+            // O detalhe técnico entre parênteses não cabe no botão; o motivo em si, sim.
+            let motivo = motivo.split(" (").next().unwrap_or(motivo);
             if motivo.chars().count() <= MOTIVO_CURTO_MAXIMO {
                 format!("Luz indireta: indisponível ({motivo})")
             } else {
@@ -564,7 +566,7 @@ mod testes {
             texto_do_botao(true, true, &EstadoDaIndireta::Completa { amostras: 1024 }),
             "Luz indireta: 1024 (completa)"
         );
-        // O motivo curto aparece; o longo fica só no terminal.
+        // O motivo aparece sem o detalhe entre parênteses; o comprido fica só no terminal.
         assert_eq!(
             texto_do_botao(
                 true,
@@ -579,6 +581,16 @@ mod testes {
                 true,
                 &EstadoDaIndireta::Indisponivel(
                     "a placa não tem compute (ou os limites dela são pequenos demais)".into()
+                )
+            ),
+            "Luz indireta: indisponível (a placa não tem compute)"
+        );
+        assert_eq!(
+            texto_do_botao(
+                true,
+                true,
+                &EstadoDaIndireta::Indisponivel(
+                    "um motivo comprido demais para caber num botão tão estreito".into()
                 )
             ),
             "Luz indireta: indisponível"

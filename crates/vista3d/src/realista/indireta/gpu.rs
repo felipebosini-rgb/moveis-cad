@@ -146,10 +146,11 @@ impl PilhaDaIndireta {
         }
     }
 
-    /// Profundidade a que a BVH da montagem é limitada com esta pilha (só a de 32 níveis limita:
-    /// nas de 64, uma BVH mais funda é recusada no envio, como no B3).
+    /// Profundidade a que a BVH da montagem é limitada com esta pilha: a que ela guarda. Cena real
+    /// passa de 64 níveis (uma suíte real chegou a 292), e uma BVH mais
+    /// funda que a pilha é recusada no envio.
     pub fn limite_da_bvh(self) -> Option<u32> {
-        (self == PilhaDaIndireta::Grupo32).then_some(self.niveis())
+        Some(self.niveis())
     }
 }
 
@@ -382,7 +383,7 @@ impl std::fmt::Display for ErroDeEnvio {
                 maximo,
             } => write!(
                 f,
-                "a BVH tem {profundidade} níveis e a pilha da placa guarda {maximo}"
+                "a cena é complexa demais: {profundidade} níveis, e a placa aceita {maximo}"
             ),
         }
     }
@@ -2407,7 +2408,7 @@ mod testes {
             PilhaDaIndireta::Grupo
         );
         // O padrão é o do B3: 64 níveis em memória de grupo, 16 KiB por grupo de 64 invocações (o que a
-        // abertura do dispositivo exige), sem limitar a BVH.
+        // abertura do dispositivo exige). A BVH é limitada ao que a pilha guarda.
         let (g, p, g32) = (
             PilhaDaIndireta::Grupo,
             PilhaDaIndireta::Privada,
@@ -2423,7 +2424,7 @@ mod testes {
         assert_eq!(g32.memoria_de_grupo(64), 8 << 10);
         assert_eq!(
             (g.limite_da_bvh(), p.limite_da_bvh(), g32.limite_da_bvh()),
-            (None, None, Some(32))
+            (Some(64), Some(64), Some(32))
         );
         assert_eq!(PilhaDaIndireta::default(), g);
         assert_eq!(VarianteDoCaminho::default().grupo, GRUPO_PADRAO);

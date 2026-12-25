@@ -617,3 +617,37 @@ fn s15_painel_da_sessao_muda_com_a_escolha_e_volta_ao_mesmo() {
         "de volta à escolha de antes, o mesmo painel"
     );
 }
+
+#[test]
+fn s12_juntar_duas_pecas_encostadas_agrupadas_fica_uma_peca_no_mesmo_grupo() {
+    let mut m = ModeloLivre::novo();
+    let a = peca(&mut m, v(0.0, 0.0, 0.0));
+    let b = peca(&mut m, v(0.6, 0.0, 0.0));
+    agrupar_em(&mut m, &[a, b]);
+    let (mut s, id) = sessao_com(&m);
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    clicar(&mut s, id, v(0.9, 0.3, 0.6), ctrl());
+    assert_eq!(s.escolhidos_livres().len(), 2, "uma face de cada peça");
+    assert!(s.juntar_livres(), "o Juntar une as duas peças");
+    assert_eq!(
+        pecas_dos_grupos(&modelo_do(&s, id)),
+        vec![1],
+        "uma peça, no único grupo"
+    );
+}
+
+#[test]
+fn s13_desagrupar_com_uma_peca_que_encosta_em_outra_avisa_do_juntar() {
+    let mut m = ModeloLivre::novo();
+    let a = peca(&mut m, v(0.0, 0.0, 0.0));
+    peca(&mut m, v(0.6, 0.0, 0.0));
+    agrupar_em(&mut m, &[a]);
+    let (mut s, id) = sessao_com(&m);
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    s.escolher_o_grupo_todo();
+    s.desagrupar_escolhidos_livres();
+    assert_eq!(
+        s.mensagem(),
+        "Grupo desfeito. 1 peça encosta em outra e continua separada. Para unir, use o Juntar."
+    );
+}

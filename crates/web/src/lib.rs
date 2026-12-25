@@ -28,6 +28,7 @@ pub mod gesto;
 pub mod guarda;
 pub mod medir_parede;
 pub mod movel_na_parede;
+pub mod movel_tocado;
 pub mod opfs;
 pub mod orbita;
 pub mod passagem;

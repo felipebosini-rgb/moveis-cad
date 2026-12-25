@@ -21,6 +21,9 @@
 //! [`ler_risco`] lê o traço da caneta: quase reto (divisória ou prateleira) ou um contorno (móvel).
 //! [`palpite`] diz que tipo de móvel o contorno parece, e [`previa`] diz o retângulo exato que
 //! [`criar_movel`] criaria, com a frase de recusa se houver uma. Nada disso grava.
+//!
+//! [`situacao_do_movel`] diz o que falta no móvel (material a definir e pendências do motor), e
+//! [`encostados_fora`] lista os móveis encostados nesta parede que a vista não mostra. Nada disso grava.
 
 #![forbid(unsafe_code)]
 
@@ -29,6 +32,7 @@ mod corrigir;
 mod na_face;
 mod pecas;
 mod risco;
+mod situacao;
 
 pub use avisos::{AvisoDoMovel, avisos};
 pub use corrigir::{MudancaDoMovel, corrigir_movel};
@@ -38,6 +42,7 @@ pub use pecas::{
     pecas_do_movel, por_peca, tirar_peca,
 };
 pub use risco::{Risco, ler_risco, palpite};
+pub use situacao::{SituacaoDoMovel, encostados_fora, situacao_do_movel};
 
 /// A fonte de ids da tela (`IdsAleatorios`), para o `web` não depender do `chapas`.
 pub use chapas::IdsAleatorios;

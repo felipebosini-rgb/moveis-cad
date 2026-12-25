@@ -793,3 +793,479 @@ fn g11b_centro_numa_ponta_com_a_aresta_vertical_passa_ao_plano_da_frente() {
         });
     }
 }
+
+// ------------------------------------------------------------------------------------------------ Escala (2D-6b)
+
+/// Escolhe tudo o que há na caixa de prova e deixa a Escala pronta.
+fn tudo_com_a_escala(s: &mut Sessao, id: Id<ObjetoLivre>) {
+    escolher_tudo(s, id);
+    s.definir_ferramenta(Ferramenta::Escala);
+}
+
+/// Ponto fixo `f` e referência `r` (metros, no objeto); a trava, se há, entra depois do primeiro clique.
+fn fixo_e_referencia(
+    s: &mut Sessao,
+    id: Id<ObjetoLivre>,
+    f: DVec3,
+    r: DVec3,
+    trava: Option<EixoMundo>,
+) {
+    clicar(s, id, f);
+    if let Some(eixo) = trava {
+        s.alternar_trava_na_edicao(eixo);
+    }
+    clicar(s, id, r);
+}
+
+/// Escolhe a face (ou o que há) sob `p` e deixa a Escala pronta.
+fn escolher_a_face_para_escalar(s: &mut Sessao, id: Id<ObjetoLivre>, p: DVec3) {
+    escolher_a_face_em(s, id, p);
+    s.definir_ferramenta(Ferramenta::Escala);
+}
+
+const ESCALA_ENTORTA: &str =
+    "Uma face deixaria de ser plana. Escolha a peça inteira. Nada foi alterado.";
+const ESCALA_NAO_MEDE: &str =
+    "Nesta vista o cursor não mede: digite o fator ou a medida, ou gire a vista.";
+
+#[test]
+fn e7_escala_uniforme_com_fatores_e_medidas() {
+    // F (0;0;0) e R (0,6;0;0), as duas pontas. Cada número dá o volume da tabela (a caixa tem 0,24192 m³).
+    let casos: [(&str, f64, &str); 6] = [
+        ("2", 1.935360, "Escala de 2 aplicada."),
+        ("0,5", 0.030240, "Escala de 0,5 aplicada."),
+        ("300mm", 0.030240, "Escala de 0,5 aplicada."),
+        ("30cm", 0.030240, "Escala de 0,5 aplicada."),
+        ("-1", 0.241920, "Escala de -1 aplicada."),
+        (
+            "1,2345",
+            0.24192 * 1.2345f64.powi(3),
+            "Escala de 1,235 aplicada.",
+        ),
+    ];
+    for (digitado, vol, feito) in casos {
+        nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+            tudo_com_a_escala(s, id);
+            fixo_e_referencia(s, id, v(0.0, 0.0, 0.0), v(0.6, 0.0, 0.0), None);
+            let versao = s.versao_do_projeto();
+            let antes = geometria(s, id);
+            digitar(s, digitado);
+            assert_eq!(
+                s.previa_do_desenho_livre().len(),
+                13,
+                "{nome} {digitado}: a prévia"
+            );
+            s.enter_do_rodape();
+            assert!(
+                s.status().contains(feito),
+                "{nome} {digitado}: {}",
+                s.status()
+            );
+            confere_gravado(
+                s,
+                id,
+                versao,
+                &antes,
+                (8, 12, 6),
+                Some(vol),
+                &format!("{nome} {digitado}"),
+            );
+        });
+    }
+}
+
+#[test]
+fn e7b_recusas_do_fator_e_da_medida() {
+    let casos = [
+        ("1", "O tamanho não mudou."),
+        ("600mm", "O tamanho não mudou."),
+        ("0", "Esse fator não serve."),
+        ("10000000", "Esse fator não serve."),
+        ("-300mm", "A medida precisa ser maior que zero."),
+        ("2x", "Medida não entendida."),
+        ("1.200", "Medida ambígua"),
+    ];
+    for (digitado, frase) in casos {
+        nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+            tudo_com_a_escala(s, id);
+            fixo_e_referencia(s, id, v(0.0, 0.0, 0.0), v(0.6, 0.0, 0.0), None);
+            let versao = s.versao_do_projeto();
+            let antes = geometria(s, id);
+            digitar(s, digitado);
+            s.enter_do_rodape();
+            confere_recusa(s, id, versao, &antes, frase, &format!("{nome} {digitado}"));
+        });
+    }
+}
+
+#[test]
+fn e7c_clique_no_piso_arredonda_o_fator_a_3_casas() {
+    // [P1] O clique no piso não tem captura exata: 0,9 m dá 1,5; 0,91234 m dá 1,521 (3 casas) e a medida sai de 1,521.
+    for (x, frase, k) in [
+        (0.9f64, "Escala: 1,5 (900 mm)", 1.5f64),
+        (0.91234f64, "Escala: 1,521 (912,6 mm)", 1.521f64),
+    ] {
+        nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+            tudo_com_a_escala(s, id);
+            fixo_e_referencia(s, id, v(0.0, 0.0, 0.0), v(0.6, 0.0, 0.0), None);
+            let versao = s.versao_do_projeto();
+            let antes = geometria(s, id);
+            cursor_em(s, id, v(x, 0.0, 0.0));
+            assert!(s.status().contains(frase), "{nome} {x}: {}", s.status());
+            clicar(s, id, v(x, 0.0, 0.0));
+            confere_gravado(
+                s,
+                id,
+                versao,
+                &antes,
+                (8, 12, 6),
+                Some(0.24192 * k.powi(3)),
+                &format!("{nome} {x}"),
+            );
+        });
+    }
+}
+
+#[test]
+fn e7d_ponto_guia_nao_arredonda_o_fator() {
+    // O ponto-guia em (0,9123;0;0) é captura exata: a medida sai de 912,3 mm, e a ponta vai exatamente até ele.
+    let mut m = caixa_de_prova();
+    criar_ponto_guia(&mut m, v(0.9123, 0.0, 0.0)).unwrap();
+    nos_arranjos(&m, |s, id, nome| {
+        tudo_com_a_escala(s, id);
+        fixo_e_referencia(s, id, v(0.0, 0.0, 0.0), v(0.6, 0.0, 0.0), None);
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        cursor_em(s, id, v(0.9123, 0.0, 0.0));
+        assert!(
+            s.status().contains("Escala: 1,521 (912,3 mm)"),
+            "{nome}: {}",
+            s.status()
+        );
+        clicar(s, id, v(0.9123, 0.0, 0.0));
+        assert!(
+            tem_vertice(s, id, v(0.9123, 0.0, 0.0), 1e-9),
+            "{nome}: a ponta não foi a 0,9123 m"
+        );
+        confere_gravado(
+            s,
+            id,
+            versao,
+            &antes,
+            (8, 12, 6),
+            Some(0.24192 * 1.5205f64.powi(3)),
+            nome,
+        );
+    });
+}
+
+#[test]
+fn e8_trava_z_mede_a_altura_da_referencia() {
+    // F na base (0;0;0) e R no topo (0;0;0,72), com a trava Z: 900mm dá 1,25 em z; 2 dobra a altura; -1 espelha em z.
+    for (digitado, vol) in [("900mm", 0.302400), ("2", 0.483840), ("-1", 0.241920)] {
+        nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+            tudo_com_a_escala(s, id);
+            fixo_e_referencia(
+                s,
+                id,
+                v(0.0, 0.0, 0.0),
+                v(0.0, 0.0, 0.72),
+                Some(EixoMundo::Z),
+            );
+            let versao = s.versao_do_projeto();
+            let antes = geometria(s, id);
+            digitar(s, digitado);
+            assert_eq!(
+                s.previa_do_desenho_livre().len(),
+                13,
+                "{nome} {digitado}: a prévia"
+            );
+            s.enter_do_rodape();
+            confere_gravado(
+                s,
+                id,
+                versao,
+                &antes,
+                (8, 12, 6),
+                Some(vol),
+                &format!("{nome} {digitado}"),
+            );
+        });
+    }
+    // E8: o clique em (0;0;0,9) mede 1,25 e grava 0,302400.
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_a_escala(s, id);
+        fixo_e_referencia(
+            s,
+            id,
+            v(0.0, 0.0, 0.0),
+            v(0.0, 0.0, 0.72),
+            Some(EixoMundo::Z),
+        );
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        cursor_em(s, id, v(0.0, 0.0, 0.9));
+        assert!(
+            s.status().contains("Escala: 1,25 (900 mm)"),
+            "{nome}: {}",
+            s.status()
+        );
+        clicar(s, id, v(0.0, 0.0, 0.9));
+        confere_gravado(s, id, versao, &antes, (8, 12, 6), Some(0.302400), nome);
+    });
+}
+
+#[test]
+fn e8b_referencia_fora_do_eixo_mede_no_eixo_com_a_trava() {
+    // [P5] R em (0,6;0;0,72), com a trava Z: a medida é a de z (720 mm), e não a distância até F.
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_a_escala(s, id);
+        fixo_e_referencia(
+            s,
+            id,
+            v(0.0, 0.0, 0.0),
+            v(0.6, 0.0, 0.72),
+            Some(EixoMundo::Z),
+        );
+        assert!(
+            s.status().contains("Escala: 1 (720 mm)"),
+            "{nome}: {}",
+            s.status()
+        );
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        digitar(s, "900mm");
+        cursor_em(s, id, v(0.6, 0.0, 0.9));
+        s.enter_do_rodape();
+        confere_gravado(s, id, versao, &antes, (8, 12, 6), Some(0.302400), nome);
+    });
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_a_escala(s, id);
+        fixo_e_referencia(
+            s,
+            id,
+            v(0.0, 0.0, 0.0),
+            v(0.6, 0.0, 0.72),
+            Some(EixoMundo::Z),
+        );
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        clicar(s, id, v(0.6, 0.0, 0.9));
+        confere_gravado(s, id, versao, &antes, (8, 12, 6), Some(0.302400), nome);
+    });
+}
+
+#[test]
+fn e8c_fixo_no_topo_e_referencia_embaixo_grava_por_baixo() {
+    // Medida final não espelha: F no topo (0;0;0,72), R na base; 900mm leva a base a z −0,18.
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_a_escala(s, id);
+        fixo_e_referencia(
+            s,
+            id,
+            v(0.0, 0.0, 0.72),
+            v(0.0, 0.0, 0.0),
+            Some(EixoMundo::Z),
+        );
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        digitar(s, "900mm");
+        s.enter_do_rodape();
+        assert!(
+            s.status().contains("Escala de 1,25 aplicada."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert!(
+            tem_vertice(s, id, v(0.0, 0.0, -0.18), 1e-9),
+            "{nome}: não há vértice em z −0,18"
+        );
+        confere_gravado(s, id, versao, &antes, (8, 12, 6), Some(0.302400), nome);
+    });
+}
+
+#[test]
+fn e8d_espelhar_so_o_topo_e_recusado() {
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        escolher_a_face_para_escalar(s, id, v(0.3, 0.28, 0.72));
+        fixo_e_referencia(
+            s,
+            id,
+            v(0.0, 0.0, 0.72),
+            v(0.6, 0.0, 0.72),
+            Some(EixoMundo::X),
+        );
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        digitar(s, "-1");
+        assert_eq!(s.previa_do_desenho_livre().len(), 9, "{nome}: a prévia");
+        s.enter_do_rodape();
+        confere_recusa(
+            s,
+            id,
+            versao,
+            &antes,
+            "Não dá para espelhar só uma parte: escolha a peça inteira.",
+            nome,
+        );
+    });
+}
+
+#[test]
+fn e8e_topo_escalado_pelo_ponto_guia_vira_tronco_plano() {
+    // O topo (clicado em 0,2; 0,2; 0,72), F no ponto-guia do centro, R numa ponta. 0,5 dá o tronco de volume 0,14112.
+    let mut m = caixa_de_prova();
+    criar_ponto_guia(&mut m, v(0.3, 0.28, 0.72)).unwrap();
+    nos_arranjos(&m, |s, id, nome| {
+        escolher_a_face_para_escalar(s, id, v(0.2, 0.2, 0.72));
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        clicar(s, id, v(0.3, 0.28, 0.72));
+        clicar(s, id, v(0.6, 0.0, 0.72));
+        digitar(s, "0,5");
+        assert!(
+            s.status().contains("Escala: 0,5 (205,2 mm)"),
+            "{nome}: {}",
+            s.status()
+        );
+        s.enter_do_rodape();
+        confere_gravado(s, id, versao, &antes, (8, 12, 6), Some(0.141120), nome);
+    });
+}
+
+#[test]
+fn e9_aresta_sem_escolha_recusa_a_entorta_da_escala() {
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        s.definir_ferramenta(Ferramenta::Escala);
+        let versao = s.versao_do_projeto();
+        let antes = geometria(s, id);
+        fixo_e_referencia(
+            s,
+            id,
+            v(0.2, 0.0, 0.72),
+            v(0.6, 0.0, 0.72),
+            Some(EixoMundo::X),
+        );
+        digitar(s, "2");
+        assert_eq!(s.previa_do_desenho_livre().len(), 6, "{nome}: a prévia");
+        s.enter_do_rodape();
+        confere_recusa(s, id, versao, &antes, ESCALA_ENTORTA, nome);
+    });
+}
+
+#[test]
+fn e10_referencia_no_eixo_da_trava_e_recusada_e_a_previa_segue() {
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_a_escala(s, id);
+        clicar(s, id, v(0.0, 0.0, 0.0));
+        s.alternar_trava_na_edicao(EixoMundo::X);
+        clicar(s, id, v(0.0, 0.0, 0.72));
+        assert!(
+            s.status().contains(
+                "Nesse eixo a referência está na mesma posição do ponto fixo: escolha outra ou solte a trava."
+            ),
+            "{nome}: {}",
+            s.status()
+        );
+        assert_eq!(
+            s.previa_do_desenho_livre().len(),
+            1,
+            "{nome}: a prévia segue com 1 linha"
+        );
+    });
+}
+
+#[test]
+fn e11_referencia_no_proprio_fixo_e_recusada() {
+    nos_arranjos(&caixa_de_prova(), |s, id, nome| {
+        tudo_com_a_escala(s, id);
+        clicar(s, id, v(0.0, 0.0, 0.0));
+        clicar(s, id, v(0.0, 0.0, 0.0));
+        assert!(
+            s.status()
+                .contains("A referência é o próprio ponto fixo: escolha outro."),
+            "{nome}: {}",
+            s.status()
+        );
+    });
+}
+
+#[test]
+fn e12_vista_de_quase_cima_recusa_o_clique_e_o_numero_grava() {
+    // Só nos arranjos paralelos: com a câmera quase de cima, o raio não mede a altura, e o número grava.
+    for (nome, posicao, cota, par) in arranjos() {
+        if !par {
+            continue;
+        }
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        tudo_com_a_escala(&mut s, id);
+        fixo_e_referencia(
+            &mut s,
+            id,
+            v(0.0, 0.0, 0.0),
+            v(0.0, 0.0, 0.72),
+            Some(EixoMundo::Z),
+        );
+        s.definir_elevacao_da_camera(89.0);
+        let versao = s.versao_do_projeto();
+        let antes = geometria(&s, id);
+        cursor_em(&mut s, id, v(0.3, -0.2, 0.72));
+        clicar(&mut s, id, v(0.3, -0.2, 0.72));
+        assert!(
+            s.status().contains(ESCALA_NAO_MEDE),
+            "{nome}: {}",
+            s.status()
+        );
+        confere_recusa(&s, id, versao, &antes, ESCALA_NAO_MEDE, &nome);
+        digitar(&mut s, "2");
+        s.enter_do_rodape();
+        confere_gravado(
+            &mut s,
+            id,
+            versao,
+            &antes,
+            (8, 12, 6),
+            Some(0.483840),
+            &nome,
+        );
+    }
+}
+
+#[test]
+fn e13_circulo_escalado_fica_com_as_vinte_e_quatro_arestas_em_curva() {
+    // Um círculo de 24 lados, raio 0,15 m. O meio de um lado (a 7,5°) pega o círculo inteiro; R na ponta de −X.
+    let mut m = ModeloLivre::novo();
+    desenho::desenhar_circulo(
+        &mut m,
+        None,
+        v(0.0, 0.0, 0.0),
+        DVec3::Z,
+        DVec3::X,
+        0.15,
+        24,
+        None,
+    )
+    .unwrap();
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &m);
+        s.definir_ferramenta(Ferramenta::Escala);
+        let a = 7.5f64.to_radians();
+        let meio = v(0.15 * a.cos() * a.cos(), 0.15 * a.cos() * a.sin(), 0.0);
+        clicar(&mut s, id, meio);
+        clicar(&mut s, id, v(-0.15, 0.0, 0.0));
+        digitar(&mut s, "2");
+        assert_eq!(s.previa_do_desenho_livre().len(), 25, "{nome}: a prévia");
+        s.enter_do_rodape();
+        assert_eq!(contagem(&s, id), (24, 24, 1), "{nome}: a contagem");
+        let mesh = de_geometria(&geometria(&s, id)).unwrap().0;
+        let mut por_curva = std::collections::BTreeMap::new();
+        for e in mesh.modelo().edges.values() {
+            *por_curva.entry(e.curve).or_insert(0usize) += 1;
+        }
+        assert_eq!(
+            por_curva.values().copied().collect::<Vec<_>>(),
+            vec![24],
+            "{nome}: as arestas não são uma curva de 24"
+        );
+    }
+}

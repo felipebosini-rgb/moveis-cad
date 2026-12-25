@@ -9,7 +9,7 @@ import {
     SeletorDeVista, BotaoModo, BotaoLista,
 } from "estilo.slint";
 import { Exportacao, TelaExportacao, TelaImportarMaquina, TelaImportarPerfil } from "exportacao.slint";
-export { Exportacao, LinhaExportacao, EdicaoPerfil, NotasDoPerfil, FerramentaDaMaquina, ResumoDaMaquina, ResumoDoPerfil, ColunaDoPerfil, LinhaDaPrevia } from "exportacao.slint";
+export { Exportacao, LinhaExportacao, EdicaoPerfil, NotasDoPerfil, NotasDoDxf, FerramentaDaMaquina, ResumoDaMaquina, ResumoDoPerfil, ColunaDoPerfil, LinhaDaPrevia } from "exportacao.slint";
 import { TelaCaminho, CaminhoUi } from "caminho.slint";
 export { CaminhoUi, PecaCaminhoUi, FerramentaCaminhoUi, MotivoCaminhoUi } from "caminho.slint";
 import { TelaImportacao, TelaArquivoNaoAbre, ImportacaoUi, LinhaImpUi, AchadoSaudeUi } from "importacao.slint";
@@ -47,7 +47,7 @@ import { TelaPesoProjeto, PesoProjetoUi, LinhaPesoUi } from "peso_projeto.slint"
 import { TelaFaxinaProjeto, FaxinaProjetoUi } from "faxina_projeto.slint";
 import { TelaVistaCorte, VistaCorteUi } from "vista_corte.slint";
 import { TelaSimplificacao, SimplificacaoUi } from "simplificacao.slint";
-import { PainelDeObra, ObraUi, NivelObraUi, ComodoObraUi, ItemDeObraUi } from "obra.slint";
+import { PainelDeObra, BlocoDeAmbientes, ObraUi, NivelObraUi, ComodoObraUi, AmbienteObraUi, ItemDeObraUi } from "obra.slint";
 
 // A tela de importação conversa com o Rust por esta global.
 export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
@@ -56,7 +56,7 @@ export { DecoracaoUi, ModeloLivreUi }
 export { Digitacao }
 export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi, VistaCorteUi }
 export { SimplificacaoUi }
-export { ObraUi, NivelObraUi, ComodoObraUi, ItemDeObraUi }
+export { ObraUi, NivelObraUi, ComodoObraUi, AmbienteObraUi, ItemDeObraUi }
 export { SaidasArquitetura, ADefinirUi, LinhaADefinirUi, IfcUi, NivelIfcUi, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, EletroUi, CampoEletroUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MedidaCatUi, TabelaCatUi, LinhaTabelaCatUi, LinhaAtualizacaoCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, LinhaCcByUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
 
@@ -2345,14 +2345,10 @@ export component Janela inherits Window {
 
                         Secao {
                             espacamento: 6px;
+                            BlocoDeAmbientes { }
                             RotuloGrupo {
                                 text: "ESTRUTURA DO AMBIENTE";
                                 letter-spacing: 0.96px;
-                            }
-                            if root.estrutura.length == 0: Text {
-                                text: "O projeto ainda não tem ambientes.";
-                                font-size: 13px;
-                                color: Paleta.rotulo;
                             }
                             VerticalLayout {
                                 for l in root.estrutura: Rectangle {

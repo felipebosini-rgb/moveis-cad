@@ -19,8 +19,10 @@ use catalogo::CatalogoDaEmpresa;
 use catalogo::empresa::{SISTEMA_MARCENARIA_APP, chave_do_sistema, e_marcenaria_app};
 use editor::{ErroEdicao, ResumoDosCodigos, Sessao};
 use fabricacao::perfil::{
-    ArquivoPor, CampoColuna, Codificacao, Coluna, ErroPerfil, FitaComo, MedidaEnviada, Perfil,
-    PrimeiroLado, SeparadorColunas, SeparadorDecimal, SituacaoDoTeste, TextosDaLista,
+    ArquivoPor, CampoColuna, Canto, Codificacao, Coluna, ConfigUsinagem, ErroPerfil,
+    FerramentaRasgo, FitaComo, LadoDaPeca, MedidaEnviada, MomentoDaUsinagem, OrigemPeca, Perfil,
+    PrimeiroLado, SeparadorColunas, SeparadorDecimal, SituacaoDoTeste, TextosDaLista, UnidadeDxf,
+    VersaoDxf,
 };
 use fabricacao::perfis_da_empresa::{CatalogoDePerfis, ErroCatalogo};
 use fabricacao::sessao_de_exportacao::{
@@ -29,11 +31,12 @@ use fabricacao::sessao_de_exportacao::{
 use fabricacao::verificacao::{Nivel, Saidas};
 use fabricacao::{ArquivoDeMaquina, PerfilDoArquivo};
 use fabricacao::{PecaFabricacao, ferragens_do_projeto, pecas_do_projeto, primeiras_linhas};
-use modelo::{Medida, Projeto};
+use modelo::{Face, Medida, Projeto};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::arquivo_ui::Ctx;
 use crate::catalogo_ui::data_para_tela;
+use crate::perfil_dxf_ui::faz_furo_de_borda;
 use crate::{
     ColunaDoPerfil, EdicaoPerfil, Estado, Exportacao, Janela, LinhaDaPrevia, LinhaExportacao,
     NotasDoPerfil, caminho_ui, configuracao_disco, maquina_ui,
@@ -242,6 +245,163 @@ fn primeiro_lado_do_indice(i: i32) -> PrimeiroLado {
     }
 }
 
+/// Os sete modelos de nome de camada do DXF, com o nome que a tela mostra, na ordem da aba.
+pub(crate) const CAMADAS: [(&str, &str); 7] = [
+    ("furo_face", "Furo de face"),
+    ("furo_escareado", "Furo escareado"),
+    ("furo_borda", "Furo de borda"),
+    ("rasgo", "Rasgo"),
+    ("rebaixo", "Rebaixo"),
+    ("recorte", "Recorte"),
+    ("contorno", "Contorno"),
+];
+
+// Os pares de índice do DXF seguem o molde acima: índice fora da lista vale a primeira opção.
+
+pub(crate) fn indice_da_versao_dxf(v: VersaoDxf) -> i32 {
+    match v {
+        VersaoDxf::R12 => 0,
+        VersaoDxf::R2000 => 1,
+    }
+}
+
+pub(crate) fn versao_dxf_do_indice(i: i32) -> VersaoDxf {
+    match i {
+        1 => VersaoDxf::R2000,
+        _ => VersaoDxf::R12,
+    }
+}
+
+pub(crate) fn indice_da_unidade(u: UnidadeDxf) -> i32 {
+    match u {
+        UnidadeDxf::Milimetro => 0,
+        UnidadeDxf::Centimetro => 1,
+        UnidadeDxf::Polegada => 2,
+    }
+}
+
+pub(crate) fn unidade_do_indice(i: i32) -> UnidadeDxf {
+    match i {
+        1 => UnidadeDxf::Centimetro,
+        2 => UnidadeDxf::Polegada,
+        _ => UnidadeDxf::Milimetro,
+    }
+}
+
+pub(crate) fn indice_do_canto(c: Canto) -> i32 {
+    match c {
+        Canto::InferiorEsquerdo => 0,
+        Canto::InferiorDireito => 1,
+        Canto::SuperiorEsquerdo => 2,
+        Canto::SuperiorDireito => 3,
+    }
+}
+
+pub(crate) fn canto_do_indice(i: i32) -> Canto {
+    match i {
+        1 => Canto::InferiorDireito,
+        2 => Canto::SuperiorEsquerdo,
+        3 => Canto::SuperiorDireito,
+        _ => Canto::InferiorEsquerdo,
+    }
+}
+
+pub(crate) fn indice_do_eixo(l: LadoDaPeca) -> i32 {
+    match l {
+        LadoDaPeca::Comprimento => 0,
+        LadoDaPeca::Largura => 1,
+    }
+}
+
+pub(crate) fn eixo_do_indice(i: i32) -> LadoDaPeca {
+    match i {
+        1 => LadoDaPeca::Largura,
+        _ => LadoDaPeca::Comprimento,
+    }
+}
+
+pub(crate) fn indice_do_momento(m: MomentoDaUsinagem) -> i32 {
+    match m {
+        MomentoDaUsinagem::AntesDaFita => 0,
+        MomentoDaUsinagem::DepoisDaFita => 1,
+    }
+}
+
+pub(crate) fn momento_do_indice(i: i32) -> MomentoDaUsinagem {
+    match i {
+        1 => MomentoDaUsinagem::DepoisDaFita,
+        _ => MomentoDaUsinagem::AntesDaFita,
+    }
+}
+
+pub(crate) fn indice_do_rasgo(f: FerramentaRasgo) -> i32 {
+    match f {
+        FerramentaRasgo::Fresa => 0,
+        FerramentaRasgo::Serra => 1,
+    }
+}
+
+pub(crate) fn rasgo_do_indice(i: i32) -> FerramentaRasgo {
+    match i {
+        1 => FerramentaRasgo::Serra,
+        _ => FerramentaRasgo::Fresa,
+    }
+}
+
+/// A virada segue a ordem da tela (largura, depois comprimento), que não é a da origem do DXF.
+pub(crate) fn indice_da_virada(l: LadoDaPeca) -> i32 {
+    match l {
+        LadoDaPeca::Largura => 0,
+        LadoDaPeca::Comprimento => 1,
+    }
+}
+
+pub(crate) fn virada_do_indice(i: i32) -> LadoDaPeca {
+    match i {
+        1 => LadoDaPeca::Comprimento,
+        _ => LadoDaPeca::Largura,
+    }
+}
+
+/// As faces da edição, na ordem da base: as que continuam marcadas ficam onde estavam, e as novas
+/// vão no fim, na ordem de `Face::TODAS`. Assim, abrir e salvar sem mexer grava a lista igual.
+fn faces_da_edicao(base: &[Face], marcadas: &[Face]) -> Vec<Face> {
+    let mut faces: Vec<Face> = base
+        .iter()
+        .copied()
+        .filter(|f| marcadas.contains(f))
+        .collect();
+    faces.extend(
+        Face::TODAS
+            .into_iter()
+            .filter(|f| marcadas.contains(f) && !base.contains(f)),
+    );
+    faces
+}
+
+/// A usinagem da edição: a da `base` com só o rasgo, as faces, o furo de borda e a virada trocados.
+pub(crate) fn usinagem_da_edicao(base: &ConfigUsinagem, e: &EdicaoPerfil) -> ConfigUsinagem {
+    let marcas = [
+        (e.face_principal, Face::Principal),
+        (e.face_verso, Face::Verso),
+        (e.face_c1, Face::C1),
+        (e.face_c2, Face::C2),
+        (e.face_l1, Face::L1),
+        (e.face_l2, Face::L2),
+    ];
+    let marcadas: Vec<Face> = marcas
+        .into_iter()
+        .filter(|(marcada, _)| *marcada)
+        .map(|(_, face)| face)
+        .collect();
+    let mut u = base.clone();
+    u.rasgo = rasgo_do_indice(e.rasgo_com);
+    u.faces_usinadas = faces_da_edicao(&base.faces_usinadas, &marcadas);
+    u.aceita_furo_de_borda = e.furo_de_borda;
+    u.virar_em_torno_de = virada_do_indice(e.virar);
+    u
+}
+
 /// A chave com que a lista de "Sistema dos códigos" compara os sistemas: a de
 /// [`chave_do_sistema`], com os dois nomes do Marcenaria App reunidos no nome da constante (como a
 /// planilha faz ao ler).
@@ -297,6 +457,7 @@ fn indice_do_sistema(opcoes: &[Option<String>], do_perfil: Option<&str>) -> i32 
 /// "Sistema dos códigos" (ver [`opcoes_de_sistema`]).
 pub fn edicao_do_perfil(p: &Perfil, sistemas: &[Option<String>]) -> EdicaoPerfil {
     let s = &p.identificacao.saidas;
+    let u = &p.usinagem;
     EdicaoPerfil {
         sistema: indice_do_sistema(sistemas, p.identificacao.sistema_codigo_externo.as_deref()),
         fita_como: indice_da_fita(p.lista.fita_como),
@@ -331,6 +492,32 @@ pub fn edicao_do_perfil(p: &Perfil, sistemas: &[Option<String>]) -> EdicaoPerfil
         txt_chapa_sem_veio: p.lista.textos.chapa_sem_veio.as_str().into(),
         txt_pode_girar: p.lista.textos.pode_girar.as_str().into(),
         txt_nao_pode_girar: p.lista.textos.nao_pode_girar.as_str().into(),
+        versao_dxf: indice_da_versao_dxf(u.versao_dxf),
+        unidade: indice_da_unidade(u.unidade),
+        canto: indice_do_canto(u.origem.canto),
+        eixo_x: indice_do_eixo(u.origem.eixo_x),
+        momento: indice_do_momento(u.momento),
+        profundidade: u
+            .profundidade_maxima
+            .map(texto_de_mm)
+            .unwrap_or_default()
+            .into(),
+        cam_furo_face: u.camadas.furo_face.as_str().into(),
+        cam_furo_escareado: u.camadas.furo_escareado.as_str().into(),
+        cam_furo_borda: u.camadas.furo_borda.as_str().into(),
+        cam_rasgo: u.camadas.rasgo.as_str().into(),
+        cam_rebaixo: u.camadas.rebaixo.as_str().into(),
+        cam_recorte: u.camadas.recorte.as_str().into(),
+        cam_contorno: u.camadas.contorno.as_str().into(),
+        rasgo_com: indice_do_rasgo(u.rasgo),
+        face_principal: u.faces_usinadas.contains(&Face::Principal),
+        face_verso: u.faces_usinadas.contains(&Face::Verso),
+        face_c1: u.faces_usinadas.contains(&Face::C1),
+        face_c2: u.faces_usinadas.contains(&Face::C2),
+        face_l1: u.faces_usinadas.contains(&Face::L1),
+        face_l2: u.faces_usinadas.contains(&Face::L2),
+        furo_de_borda: u.aceita_furo_de_borda,
+        virar: indice_da_virada(u.virar_em_torno_de),
     }
 }
 
@@ -345,6 +532,7 @@ pub fn montar_perfil(
 ) -> Result<Perfil, Vec<String>> {
     let mut erros = Vec::new();
     let mut p = base.clone();
+    p.usinagem = usinagem_da_edicao(&base.usinagem, e);
     p.identificacao.nome = e.nome.trim().to_owned();
     match usize::try_from(e.sistema)
         .ok()
@@ -374,6 +562,31 @@ pub fn montar_perfil(
         Ok(b) => p.usinagem.brocas = b,
         Err(m) => erros.push(m),
     }
+    p.usinagem.versao_dxf = versao_dxf_do_indice(e.versao_dxf);
+    p.usinagem.unidade = unidade_do_indice(e.unidade);
+    p.usinagem.origem = OrigemPeca {
+        canto: canto_do_indice(e.canto),
+        eixo_x: eixo_do_indice(e.eixo_x),
+    };
+    p.usinagem.momento = momento_do_indice(e.momento);
+    // Vazio é sem limite. Zero passa aqui e `Perfil::validar` recusa; negativo e texto, `ler_mm`.
+    if e.profundidade.trim().is_empty() {
+        p.usinagem.profundidade_maxima = None;
+    } else {
+        match ler_mm(&e.profundidade, "profundidade máxima") {
+            Ok(m) => p.usinagem.profundidade_maxima = Some(m),
+            Err(m) => erros.push(m),
+        }
+    }
+    // O nome da camada é o que foi digitado: sem aparar nem converter (a regra do R12 é do `validar`).
+    let c = &mut p.usinagem.camadas;
+    c.furo_face = e.cam_furo_face.to_string();
+    c.furo_escareado = e.cam_furo_escareado.to_string();
+    c.furo_borda = e.cam_furo_borda.to_string();
+    c.rasgo = e.cam_rasgo.to_string();
+    c.rebaixo = e.cam_rebaixo.to_string();
+    c.recorte = e.cam_recorte.to_string();
+    c.contorno = e.cam_contorno.to_string();
     p.medidas.separador_decimal = decimal_do_indice(e.decimal);
     p.medidas.medida_enviada = medida_do_indice(e.medida);
     p.lista.primeiro_lado = primeiro_lado_do_indice(e.primeiro_lado);
@@ -425,6 +638,8 @@ pub fn rotulo_do_campo(campo: &str) -> String {
         "usinagem.rasgo" => "Ferramenta do rasgo",
         "usinagem.faces_usinadas" => "Faces usinadas",
         "usinagem.versao_dxf" => "Versão do DXF",
+        "usinagem.momento" => "Momento da usinagem",
+        "usinagem.profundidade_maxima" => "Profundidade máxima",
         "identificacao.saidas.chapas" => "DXF por chapa",
         "identificacao.saidas.gcode" => "G-code",
         "lista.agrupar_iguais" => "Juntar peças iguais",
@@ -433,6 +648,13 @@ pub fn rotulo_do_campo(campo: &str) -> String {
     };
     if !fixo.is_empty() {
         return fixo.to_owned();
+    }
+    // Nome que não está na tabela volta como veio (`usinagem.camadas.x`).
+    if let Some((_, rotulo)) = campo
+        .strip_prefix("usinagem.camadas.")
+        .and_then(|nome| CAMADAS.iter().find(|(c, _)| *c == nome))
+    {
+        return format!("Camada \"{rotulo}\"");
     }
     if let Some((indice, parte)) = campo
         .strip_prefix("lista.colunas[")
@@ -782,6 +1004,9 @@ const AVISO_QUEDA_DA_MARCA: &str = "Ao salvar, a marca de teste no destino sai, 
 const AVISO_TESTE_NAO_MARCADO: &str =
     " O teste que você digitou não foi marcado: use \"Marcar como testado\".";
 
+/// Frase do aviso quando a mudança não salva altera o desenho do DXF (ver `desenho_muda`).
+const AVISO_DESENHO_MUDOU: &str =
+    " O DXF sai diferente: faça uma peça de teste na máquina antes de produzir.";
 /// Frase do aviso depois de marcar ou tirar a marca, quando a ciência dos avisos caiu.
 const AVISO_DAR_CIENCIA: &str = " Dê ciência dos avisos antes de exportar.";
 
@@ -885,6 +1110,47 @@ pub struct TelaDeExportacao {
     pecas_da_previa: Option<((u64, u64), Vec<PecaFabricacao>)>,
 }
 
+/// Se a mudança de `antes` para `depois` muda o desenho do DXF. As saídas são as de `depois`. Conta
+/// o que vai ao arquivo, não o texto da tela: as faces valem como conjunto (a ordem não muda nada),
+/// e a virada só conta se o verso sai num dos dois lados. Com o DXF por chapa, só a unidade, as
+/// camadas e o rasgo valem (ver `dxf_da_chapa`, em `fabricacao::dxf`).
+fn desenho_muda(antes: &Perfil, depois: &Perfil) -> bool {
+    let (a, d) = (&antes.usinagem, &depois.usinagem);
+    let saidas = &depois.identificacao.saidas;
+    // O furo de borda só entra na conta se sai num dos dois lados: sem ele, a camada não vale.
+    let borda_sai = saidas.dxf && (faz_furo_de_borda(a) || faz_furo_de_borda(d));
+    let mut camadas_d = d.camadas.clone();
+    if !borda_sai {
+        camadas_d.furo_borda = a.camadas.furo_borda.clone();
+    }
+    let camadas_mudaram = a.camadas != camadas_d;
+    let faces_a = faces_que_valem(a);
+    let faces_d = faces_que_valem(d);
+    let verso_vale = faces_a.contains(&Face::Verso) || faces_d.contains(&Face::Verso);
+    let dxf = saidas.dxf
+        && (a.unidade != d.unidade
+            || a.momento != d.momento
+            || camadas_mudaram
+            || a.origem != d.origem
+            || a.rasgo != d.rasgo
+            || faces_a != faces_d
+            || (verso_vale && a.virar_em_torno_de != d.virar_em_torno_de));
+    let chapas = saidas.chapas && (a.unidade != d.unidade || camadas_mudaram || a.rasgo != d.rasgo);
+    dxf || chapas
+}
+
+/// As faces que valem no DXF: principal e verso, se marcadas; as bordas, só com o furo de borda.
+fn faces_que_valem(u: &ConfigUsinagem) -> Vec<Face> {
+    Face::TODAS
+        .iter()
+        .copied()
+        .filter(|f| match f.borda() {
+            None => u.faces_usinadas.contains(f),
+            Some(_) => u.aceita_furo_de_borda && u.faces_usinadas.contains(f),
+        })
+        .collect()
+}
+
 impl TelaDeExportacao {
     /// Começa no primeiro perfil do catálogo. `pasta` é onde os perfis da empresa são gravados
     /// (`None` = sem pasta de configuração: mudanças só valem nesta sessão).
@@ -965,6 +1231,9 @@ impl TelaDeExportacao {
                 aviso.push_str(
                     "Mudanças não salvas: a conferência e a exportação usam o perfil salvo.",
                 );
+                if desenho_muda(self.perfil(), &novo) {
+                    aviso.push_str(AVISO_DESENHO_MUDOU);
+                }
                 RetornoDaEdicao {
                     mudou: true,
                     problema: String::new(),
@@ -1364,7 +1633,11 @@ impl TelaDeExportacao {
         self.trocar(&antigo, perfil).map_err(|m| vec![m])
     }
 
-    fn trocar(&mut self, antigo: &str, perfil: Perfil) -> Result<Option<String>, String> {
+    pub(crate) fn trocar(
+        &mut self,
+        antigo: &str,
+        perfil: Perfil,
+    ) -> Result<Option<String>, String> {
         let novo = self
             .catalogo
             .substituir(antigo, perfil)
@@ -1692,6 +1965,7 @@ fn espelhar_mudanca(app: &Janela, t: &TelaDeExportacao) {
     g.set_ed_problema(r.problema.into());
     g.set_ed_aviso(r.aviso.into());
     g.set_ed_notas(notas_do_perfil(&t.base_da_edicao(), &ed));
+    g.set_ed_notas_dxf(crate::perfil_dxf_ui::notas_do_dxf(t.perfil(), &ed));
     if r.mudou {
         g.set_ed_mensagem("".into());
     } else {
@@ -2193,6 +2467,7 @@ fn ligar_edicao(app: &Janela, tela: &Compartilhada, acesso: &AcessoAoProjeto) {
 mod testes {
     use super::*;
     use configuracao_disco::{Sistema, pasta_a_partir_do_ambiente};
+    use fabricacao::perfil::Camadas;
     use modelo::{
         Ambiente, Chapa, Fitas, Material, Medida, Movel, Origem, Papel, TipoMaterial,
         Transformacao, Usinagem, Veio,
@@ -2427,6 +2702,559 @@ mod testes {
                 p.identificacao.nome
             );
         }
+    }
+
+    /// O campo de marca de uma face na edição.
+    fn marca_da_face(e: &mut EdicaoPerfil, face: Face) -> &mut bool {
+        match face {
+            Face::Principal => &mut e.face_principal,
+            Face::Verso => &mut e.face_verso,
+            Face::C1 => &mut e.face_c1,
+            Face::C2 => &mut e.face_c2,
+            Face::L1 => &mut e.face_l1,
+            Face::L2 => &mut e.face_l2,
+        }
+    }
+
+    #[test]
+    fn cada_opcao_da_usinagem_muda_so_o_seu_campo() {
+        let base = fabricacao::perfis_de_fabrica().remove(1);
+        let sistemas = opcoes_de_sistema(&[], base.identificacao.sistema_codigo_externo.as_deref());
+        let edicao = edicao_do_perfil(&base, &sistemas);
+        let montado = |e: &EdicaoPerfil| montar_perfil(&base, e, &sistemas).expect("a edição vale");
+
+        let mut e = edicao.clone();
+        e.rasgo_com = 1;
+        let mut esperado = base.clone();
+        esperado.usinagem.rasgo = FerramentaRasgo::Serra;
+        assert_eq!(montado(&e), esperado, "rasgo_com = 1");
+
+        let mut e = edicao.clone();
+        e.virar = 1;
+        let mut esperado = base.clone();
+        esperado.usinagem.virar_em_torno_de = LadoDaPeca::Comprimento;
+        assert_eq!(montado(&e), esperado, "virar = 1");
+
+        let mut e = edicao.clone();
+        e.furo_de_borda = true;
+        let mut esperado = base.clone();
+        esperado.usinagem.aceita_furo_de_borda = true;
+        assert_eq!(montado(&e), esperado, "furo_de_borda ligado");
+
+        // Cada face trocada uma de cada vez: sai da lista se estava, e entra no fim se não estava.
+        for face in Face::TODAS {
+            let mut e = edicao.clone();
+            let estava = base.usinagem.faces_usinadas.contains(&face);
+            *marca_da_face(&mut e, face) = !estava;
+            let mut esperado = base.clone();
+            if estava {
+                esperado.usinagem.faces_usinadas.retain(|f| *f != face);
+            } else {
+                esperado.usinagem.faces_usinadas.push(face);
+            }
+            assert_eq!(montado(&e), esperado, "face {face:?} trocada");
+        }
+
+        // Fora da lista, a primeira opção: fresa e em torno da largura.
+        for fora in [-1, 9] {
+            let mut e = edicao.clone();
+            e.rasgo_com = fora;
+            e.virar = fora;
+            let mut esperado = base.clone();
+            esperado.usinagem.rasgo = FerramentaRasgo::Fresa;
+            esperado.usinagem.virar_em_torno_de = LadoDaPeca::Largura;
+            assert_eq!(montado(&e), esperado, "índice {fora} fora da lista");
+        }
+    }
+
+    #[test]
+    fn faces_da_edicao_guarda_a_ordem() {
+        let base = [Face::Verso, Face::Principal, Face::C1];
+        assert_eq!(
+            faces_da_edicao(&base, &[Face::Principal, Face::C1, Face::L2]),
+            [Face::Principal, Face::C1, Face::L2]
+        );
+        assert_eq!(
+            faces_da_edicao(
+                &[Face::Verso, Face::Principal],
+                &[Face::Verso, Face::Principal]
+            ),
+            [Face::Verso, Face::Principal]
+        );
+        assert!(faces_da_edicao(&[Face::Verso, Face::Principal], &[]).is_empty());
+        // Faces novas, sem base: na ordem de `Face::TODAS`, não na ordem em que foram marcadas.
+        assert_eq!(
+            faces_da_edicao(&[], &[Face::L2, Face::Principal]),
+            [Face::Principal, Face::L2]
+        );
+    }
+
+    #[test]
+    fn serra_e_face_principal_se_explicam_na_hora() {
+        // O perfil 3 ("CNC de exemplo") tem G-code: a serra no rasgo e a face principal sem marca
+        // são problemas da saída de G-code.
+        let mut t = tela_com_copia_de(3);
+        let mut e = editar(&mut t);
+        e.rasgo_com = 1;
+        let r = t.retorno_da_edicao(&e);
+        assert!(
+            r.problema
+                .starts_with("Ferramenta do rasgo: o G-code faz o rasgo com fresa"),
+            "{}",
+            r.problema
+        );
+
+        let mut e = editar(&mut t);
+        e.face_principal = false;
+        let r = t.retorno_da_edicao(&e);
+        assert!(
+            r.problema
+                .starts_with("Faces usinadas: o G-code usina a face principal"),
+            "{}",
+            r.problema
+        );
+    }
+
+    /// Uma tela com a cópia "Central" do perfil de fábrica `indice` (cópia não é de fábrica: tem
+    /// mudança quando a edição muda).
+    fn tela_com_copia_de(indice: usize) -> TelaDeExportacao {
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        t.escolher(indice).expect("perfil de fábrica");
+        assert!(t.duplicar("Central").is_ok());
+        t
+    }
+
+    /// O problema do nome "furo" no DXF R12 (minúscula não vale, e o programa não converte).
+    const PROBLEMA_FURO_MINUSCULO: &str = "Camada \"Furo de face\": caractere 'f' não vale em camada do DXF R12, que só aceita A-Z 0-9 _ - $ (o R12 só aceita maiúsculas, e o programa não converte)";
+
+    #[test]
+    fn opcoes_do_dxf_vao_e_voltam() {
+        let mut p = fabricacao::perfis_de_fabrica().remove(1);
+        p.identificacao.saidas.dxf = false;
+        p.usinagem.versao_dxf = VersaoDxf::R2000;
+        p.usinagem.unidade = UnidadeDxf::Polegada;
+        p.usinagem.origem = OrigemPeca {
+            canto: Canto::SuperiorDireito,
+            eixo_x: LadoDaPeca::Largura,
+        };
+        p.usinagem.momento = MomentoDaUsinagem::DepoisDaFita;
+        p.usinagem.profundidade_maxima = Medida::de_mm(12.5);
+        p.usinagem.camadas = Camadas {
+            furo_face: "T1".to_owned(),
+            furo_escareado: "T2".to_owned(),
+            furo_borda: "T3".to_owned(),
+            rasgo: "T4".to_owned(),
+            rebaixo: "T5".to_owned(),
+            recorte: "T6".to_owned(),
+            contorno: "T7".to_owned(),
+        };
+        let sistemas = opcoes_de_sistema(&[], p.identificacao.sistema_codigo_externo.as_deref());
+        let e = edicao_do_perfil(&p, &sistemas);
+        assert_eq!(e.profundidade.as_str(), "12,5");
+        assert_eq!(perfil_da_edicao(&p, &e, &sistemas).expect("vai e volta"), p);
+    }
+
+    #[test]
+    fn cada_opcao_do_dxf_muda_so_o_seu_campo() {
+        let base = fabricacao::perfis_de_fabrica().remove(1);
+        let sistemas = opcoes_de_sistema(&[], base.identificacao.sistema_codigo_externo.as_deref());
+        let ida = edicao_do_perfil(&base, &sistemas);
+
+        for (valor, unidade) in [
+            (0, UnidadeDxf::Milimetro),
+            (1, UnidadeDxf::Centimetro),
+            (2, UnidadeDxf::Polegada),
+        ] {
+            let mut e = ida.clone();
+            e.unidade = valor;
+            let mut esperado = base.clone();
+            esperado.usinagem.unidade = unidade;
+            assert_eq!(
+                perfil_da_edicao(&base, &e, &sistemas).expect("vale"),
+                esperado,
+                "unidade {valor}"
+            );
+            // A ida: o perfil esperado, visto pela tela, dá a mesma edição.
+            assert_eq!(
+                edicao_do_perfil(&esperado, &sistemas),
+                e,
+                "ida da unidade {valor}"
+            );
+        }
+
+        for (valor, canto) in [
+            (0, Canto::InferiorEsquerdo),
+            (1, Canto::InferiorDireito),
+            (2, Canto::SuperiorEsquerdo),
+            (3, Canto::SuperiorDireito),
+        ] {
+            let mut e = ida.clone();
+            e.canto = valor;
+            let mut esperado = base.clone();
+            esperado.usinagem.origem.canto = canto;
+            assert_eq!(
+                perfil_da_edicao(&base, &e, &sistemas).expect("vale"),
+                esperado,
+                "canto {valor}"
+            );
+            assert_eq!(
+                edicao_do_perfil(&esperado, &sistemas),
+                e,
+                "ida do canto {valor}"
+            );
+        }
+
+        for (valor, eixo) in [(0, LadoDaPeca::Comprimento), (1, LadoDaPeca::Largura)] {
+            let mut e = ida.clone();
+            e.eixo_x = valor;
+            let mut esperado = base.clone();
+            esperado.usinagem.origem.eixo_x = eixo;
+            assert_eq!(
+                perfil_da_edicao(&base, &e, &sistemas).expect("vale"),
+                esperado,
+                "eixo X {valor}"
+            );
+            assert_eq!(
+                edicao_do_perfil(&esperado, &sistemas),
+                e,
+                "ida do eixo X {valor}"
+            );
+        }
+
+        for (valor, momento) in [
+            (0, MomentoDaUsinagem::AntesDaFita),
+            (1, MomentoDaUsinagem::DepoisDaFita),
+        ] {
+            let mut e = ida.clone();
+            e.momento = valor;
+            let mut esperado = base.clone();
+            esperado.usinagem.momento = momento;
+            assert_eq!(
+                perfil_da_edicao(&base, &e, &sistemas).expect("vale"),
+                esperado,
+                "momento {valor}"
+            );
+            assert_eq!(
+                edicao_do_perfil(&esperado, &sistemas),
+                e,
+                "ida do momento {valor}"
+            );
+        }
+    }
+
+    #[test]
+    fn as_sete_camadas_vao_para_o_lugar_certo() {
+        let base = fabricacao::perfis_de_fabrica().remove(1);
+        let sistemas = opcoes_de_sistema(&[], base.identificacao.sistema_codigo_externo.as_deref());
+        let mut e = edicao_do_perfil(&base, &sistemas);
+        e.cam_furo_face = "C1".into();
+        e.cam_furo_escareado = "C2".into();
+        e.cam_furo_borda = "C3".into();
+        e.cam_rasgo = "C4".into();
+        e.cam_rebaixo = "C5".into();
+        e.cam_recorte = "C6".into();
+        e.cam_contorno = "C7".into();
+        let mut esperado = base.clone();
+        esperado.usinagem.camadas = Camadas {
+            furo_face: "C1".to_owned(),
+            furo_escareado: "C2".to_owned(),
+            furo_borda: "C3".to_owned(),
+            rasgo: "C4".to_owned(),
+            rebaixo: "C5".to_owned(),
+            recorte: "C6".to_owned(),
+            contorno: "C7".to_owned(),
+        };
+        assert_eq!(
+            perfil_da_edicao(&base, &e, &sistemas).expect("vale"),
+            esperado
+        );
+    }
+
+    #[test]
+    fn indice_do_dxf_fora_da_lista_vale_a_primeira_opcao() {
+        for i in [-1, 9] {
+            assert_eq!(versao_dxf_do_indice(i), VersaoDxf::R12, "versão {i}");
+            assert_eq!(unidade_do_indice(i), UnidadeDxf::Milimetro, "unidade {i}");
+            assert_eq!(canto_do_indice(i), Canto::InferiorEsquerdo, "canto {i}");
+            assert_eq!(eixo_do_indice(i), LadoDaPeca::Comprimento, "eixo {i}");
+            assert_eq!(
+                momento_do_indice(i),
+                MomentoDaUsinagem::AntesDaFita,
+                "momento {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn profundidade_maxima_na_tela() {
+        let base = fabricacao::perfis_de_fabrica().remove(1);
+        let sistemas = opcoes_de_sistema(&[], base.identificacao.sistema_codigo_externo.as_deref());
+        let ida = edicao_do_perfil(&base, &sistemas);
+
+        for vazio in ["", "  "] {
+            let mut e = ida.clone();
+            e.profundidade = vazio.into();
+            let p = montar_perfil(&base, &e, &sistemas).expect("vazio é sem limite");
+            assert_eq!(p.usinagem.profundidade_maxima, None, "{vazio:?}");
+        }
+        for (texto, mm) in [("15", 15.0), ("12,5", 12.5)] {
+            let mut e = ida.clone();
+            e.profundidade = texto.into();
+            let p = montar_perfil(&base, &e, &sistemas).expect("vale");
+            assert_eq!(p.usinagem.profundidade_maxima, Medida::de_mm(mm), "{texto}");
+        }
+
+        let casos = [
+            (
+                "0",
+                "Profundidade máxima: precisa ser maior que zero (ou vazia, sem limite)",
+            ),
+            ("-1", "profundidade máxima: use um número de zero para cima"),
+            ("x", "profundidade máxima: \"x\" não é um número"),
+        ];
+        for (texto, esperado) in casos {
+            let mut e = ida.clone();
+            e.profundidade = texto.into();
+            let erros = perfil_da_edicao(&base, &e, &sistemas).expect_err(texto);
+            assert_eq!(erros, vec![esperado.to_owned()], "{texto}");
+        }
+    }
+
+    #[test]
+    fn problema_na_camada_se_explica_na_hora() {
+        let mut t = tela_com_copia_de(1);
+        let mut e = editar(&mut t);
+        let a31 = "A".repeat(31);
+        let a32 = "A".repeat(32);
+        let casos = [
+            ("furo", PROBLEMA_FURO_MINUSCULO),
+            ("", "Camada \"Furo de face\": modelo de camada vazio"),
+            (
+                "FURO_{largura}",
+                "Camada \"Furo de face\": a variável {largura} não existe nessa operação (valem: diametro, profundidade, face, ferramenta, passante)",
+            ),
+            (
+                "FURO_{diametro",
+                "Camada \"Furo de face\": chave '{' sem '}' no fim",
+            ),
+            (
+                "FURO_{diametro}_{profundidade}_{passante}_{face}",
+                "Camada \"Furo de face\": no pior caso o nome tem 39 caracteres e o DXF R12 aceita no máximo 31: encurte o modelo",
+            ),
+            (a31.as_str(), ""),
+            (
+                a32.as_str(),
+                "Camada \"Furo de face\": no pior caso o nome tem 32 caracteres e o DXF R12 aceita no máximo 31: encurte o modelo",
+            ),
+        ];
+        for (modelo, esperado) in casos {
+            e.cam_furo_face = modelo.into();
+            assert_eq!(t.retorno_da_edicao(&e).problema, esperado, "{modelo}");
+        }
+    }
+
+    #[test]
+    fn r2000_so_e_problema_com_o_dxf_ligado() {
+        let mut t = tela_com_copia_de(1);
+        let mut p = t.perfil().clone();
+        p.identificacao.saidas.dxf = false;
+        p.usinagem.versao_dxf = VersaoDxf::R2000;
+        assert!(t.trocar("Central", p).is_ok());
+        let mut e = editar(&mut t);
+        e.unidade = 1; // uma mudança, para a conferência rodar
+        assert_eq!(t.retorno_da_edicao(&e).problema, "", "DXF desligado");
+        e.dxf = true;
+        assert!(
+            t.retorno_da_edicao(&e)
+                .problema
+                .starts_with("Versão do DXF: R2000 ainda não suportado"),
+            "DXF ligado"
+        );
+        e.versao_dxf = 0;
+        assert_eq!(t.retorno_da_edicao(&e).problema, "", "R12 com DXF ligado");
+    }
+
+    #[test]
+    fn usar_r12_passa_as_camadas_pela_regra_do_r12() {
+        let mut t = tela_com_copia_de(1);
+        let mut p = t.perfil().clone();
+        p.identificacao.saidas.dxf = false;
+        p.usinagem.versao_dxf = VersaoDxf::R2000;
+        p.usinagem.camadas.furo_face = "furo".to_owned();
+        assert!(t.trocar("Central", p).is_ok());
+        let mut e = editar(&mut t);
+        e.nome = "Outra central".into();
+        assert_eq!(
+            t.retorno_da_edicao(&e).problema,
+            "",
+            "R2000 aceita minúscula"
+        );
+        e.versao_dxf = 0;
+        assert_eq!(t.retorno_da_edicao(&e).problema, PROBLEMA_FURO_MINUSCULO);
+    }
+
+    #[test]
+    fn depois_da_fita_nao_vale_com_arranjo_livre() {
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        t.escolher(3).expect("CNC de exemplo");
+        assert!(t.duplicar("Central").is_ok());
+        let mut e = editar(&mut t);
+        e.momento = 1;
+        let problema = t.retorno_da_edicao(&e).problema;
+        assert!(
+            problema.starts_with("Momento da usinagem: o arranjo livre põe"),
+            "{problema}"
+        );
+    }
+
+    #[test]
+    fn mudar_o_desenho_pede_peca_de_teste() {
+        const PECA_DE_TESTE: &str =
+            " O DXF sai diferente: faça uma peça de teste na máquina antes de produzir.";
+        // Mudança de um campo só, sobre a cópia do perfil 1 (DXF por peça ligado).
+        let aviso_com = |mudar: &dyn Fn(&mut EdicaoPerfil)| {
+            let mut t = tela_com_copia_de(1);
+            let mut e = editar(&mut t);
+            mudar(&mut e);
+            t.retorno_da_edicao(&e).aviso
+        };
+        type Mudanca = Box<dyn Fn(&mut EdicaoPerfil)>;
+        let desenho: Vec<(&str, Mudanca)> = vec![
+            ("unidade", Box::new(|e| e.unidade = 1)),
+            ("canto", Box::new(|e| e.canto = 1)),
+            ("momento", Box::new(|e| e.momento = 1)),
+            (
+                "cam_rasgo",
+                Box::new(|e| e.cam_rasgo = "RASGO_P{profundidade}".into()),
+            ),
+            ("rasgo_com", Box::new(|e| e.rasgo_com = 1)),
+            ("face_verso", Box::new(|e| e.face_verso = false)),
+            ("virar", Box::new(|e| e.virar = 1)),
+            (
+                "furo de borda com face_c1",
+                Box::new(|e| {
+                    e.furo_de_borda = true;
+                    e.face_c1 = true;
+                }),
+            ),
+            (
+                "furo de borda, face_c1 e cam_furo_borda",
+                Box::new(|e| {
+                    e.furo_de_borda = true;
+                    e.face_c1 = true;
+                    e.cam_furo_borda = "BORDA_D{diametro}_P{profundidade}".into();
+                }),
+            ),
+        ];
+        for (nome, mudar) in &desenho {
+            let aviso = aviso_com(mudar.as_ref());
+            assert!(aviso.ends_with(PECA_DE_TESTE), "{nome}: {aviso}");
+        }
+        // Perfil salvo com furo de borda e a face C1: a camada do furo de borda sai, e só mudar o
+        // nome dela pede a peça de teste (`desenho_muda` só olha essa camada quando ela sai).
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        t.escolher(1).expect("perfil 1 de fábrica");
+        assert!(t.duplicar("Central").is_ok());
+        let mut salvo = t.perfil().clone();
+        salvo.usinagem.aceita_furo_de_borda = true;
+        salvo.usinagem.faces_usinadas.push(Face::C1);
+        assert!(t.trocar("Central", salvo).is_ok());
+        let mut e = editar(&mut t);
+        e.cam_furo_borda = "BORDA_D{diametro}_P{profundidade}".into();
+        let aviso = t.retorno_da_edicao(&e).aviso;
+        assert!(
+            aviso.ends_with(PECA_DE_TESTE),
+            "furo de borda salvo, só a camada muda: {aviso}"
+        );
+        // Brocas, profundidade e só o nome não mudam o desenho. Nem o furo de borda sem borda
+        // marcada, nem a camada do furo de borda, nem a face de borda sem o furo: nada sai.
+        let sem_desenho: Vec<(&str, Mudanca)> = vec![
+            ("brocas", Box::new(|e| e.brocas = "8".into())),
+            ("profundidade", Box::new(|e| e.profundidade = "15".into())),
+            ("nome", Box::new(|e| e.nome = "Outra".into())),
+            (
+                "furo_de_borda sem borda",
+                Box::new(|e| e.furo_de_borda = true),
+            ),
+            (
+                "cam_furo_borda sozinha",
+                Box::new(|e| e.cam_furo_borda = "BORDA_D{diametro}_P{profundidade}".into()),
+            ),
+            ("face_c1 sem furo de borda", Box::new(|e| e.face_c1 = true)),
+        ];
+        for (nome, mudar) in &sem_desenho {
+            let aviso = aviso_com(mudar.as_ref());
+            assert!(!aviso.contains("peça de teste"), "{nome}: {aviso}");
+        }
+        // Com o DXF desligado, a unidade não pede a peça de teste.
+        let desligado = aviso_com(&|e: &mut EdicaoPerfil| {
+            e.dxf = false;
+            e.unidade = 1;
+        });
+        assert!(!desligado.contains("peça de teste"), "{desligado}");
+
+        // Só o DXF por chapa (perfil 3, com arranjo livre): a unidade e a camada pedem a peça de
+        // teste; o canto não, porque a chapa não usa a origem; o furo de borda e a virada não,
+        // porque a chapa não os leva.
+        let so_chapa = |mudar: &dyn Fn(&mut EdicaoPerfil)| {
+            let mut t = tela_com_copia_de(3);
+            let mut e = editar(&mut t);
+            e.dxf = false;
+            e.chapas = true;
+            mudar(&mut e);
+            t.retorno_da_edicao(&e).aviso
+        };
+        let aviso_unidade = so_chapa(&|e| e.unidade = 1);
+        assert!(aviso_unidade.ends_with(PECA_DE_TESTE), "{aviso_unidade}");
+        let aviso_camada = so_chapa(&|e| e.cam_contorno = "CORTE_CHAPA".into());
+        assert!(aviso_camada.ends_with(PECA_DE_TESTE), "{aviso_camada}");
+        let aviso_canto = so_chapa(&|e| e.canto = 3);
+        assert!(!aviso_canto.contains("peça de teste"), "{aviso_canto}");
+        let aviso_borda =
+            so_chapa(&|e| e.cam_furo_borda = "BORDA_D{diametro}_P{profundidade}".into());
+        assert!(!aviso_borda.contains("peça de teste"), "{aviso_borda}");
+        let aviso_virada = so_chapa(&|e| e.virar = 1);
+        assert!(!aviso_virada.contains("peça de teste"), "{aviso_virada}");
+
+        // Verso desmarcado no perfil salvo (o perfil é trocado antes, como a E-2 faz): a virada não
+        // vale nem antes nem depois, então não pede a peça de teste.
+        let mut t = tela_com_copia_de(1);
+        let mut salvo = t.perfil().clone();
+        salvo.usinagem.faces_usinadas.retain(|f| *f != Face::Verso);
+        t.trocar("Central", salvo).expect("troca");
+        let mut e = editar(&mut t);
+        e.virar = 1;
+        let aviso_virar_sem_verso = t.retorno_da_edicao(&e).aviso;
+        assert!(
+            !aviso_virar_sem_verso.contains("peça de teste"),
+            "{aviso_virar_sem_verso}"
+        );
+    }
+
+    #[test]
+    fn mudar_o_dxf_nao_tira_a_marca_de_teste() {
+        let raiz = pasta_temp("marca-dxf");
+        let pasta = pasta_dos_perfis_em(&raiz);
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), Some(pasta));
+        t.escolher(4).expect("Cortecloud");
+        assert_eq!(t.duplicar("Minha central"), Ok(None));
+        assert_eq!(
+            t.marcar_teste("Ana", "colei 12 peças e a central confirmou", "2026-12-24"),
+            Ok(None)
+        );
+        let mut e = editar(&mut t);
+        e.unidade = 1;
+        e.cam_contorno = "CORTE".into();
+        let r = t.retorno_da_edicao(&e);
+        assert!(r.mudou);
+        assert_eq!(r.problema, "");
+        assert!(!r.aviso.contains("marca"), "{}", r.aviso);
+        assert_eq!(t.salvar_edicao(&e), Ok(None));
+        assert!(
+            t.perfil().situacao_do_teste.is_some(),
+            "mudar o DXF não tira a marca"
+        );
+        let _ = std::fs::remove_dir_all(&raiz);
     }
 
     #[test]
@@ -3807,6 +4635,19 @@ mod testes {
             ("usinagem.rasgo", "Ferramenta do rasgo"),
             ("usinagem.faces_usinadas", "Faces usinadas"),
             ("usinagem.versao_dxf", "Versão do DXF"),
+            ("usinagem.momento", "Momento da usinagem"),
+            ("usinagem.profundidade_maxima", "Profundidade máxima"),
+            ("usinagem.camadas.furo_face", "Camada \"Furo de face\""),
+            (
+                "usinagem.camadas.furo_escareado",
+                "Camada \"Furo escareado\"",
+            ),
+            ("usinagem.camadas.furo_borda", "Camada \"Furo de borda\""),
+            ("usinagem.camadas.rasgo", "Camada \"Rasgo\""),
+            ("usinagem.camadas.rebaixo", "Camada \"Rebaixo\""),
+            ("usinagem.camadas.recorte", "Camada \"Recorte\""),
+            ("usinagem.camadas.contorno", "Camada \"Contorno\""),
+            ("usinagem.camadas.x", "usinagem.camadas.x"),
             ("identificacao.saidas.chapas", "DXF por chapa"),
             ("identificacao.saidas.gcode", "G-code"),
             ("lista.agrupar_iguais", "Juntar peças iguais"),
@@ -4280,6 +5121,39 @@ mod testes {
         (0..modelo.row_count())
             .map(|i| modelo.row_data(i).unwrap().titulo.to_string())
             .collect()
+    }
+
+    #[test]
+    fn a_aba_do_dxf_segue_a_edicao() {
+        slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+            .expect("plataforma de teste");
+        let app = Janela::new().expect("janela de teste");
+        let g = app.global::<Exportacao>();
+        let projeto = Projeto::novo("Teste");
+        let mut t = TelaDeExportacao::nova(CatalogoDePerfis::novo(), None);
+        assert!(t.escolher(1).is_ok());
+        assert!(t.duplicar("Central").is_ok());
+        carregar_edicao(&app, &mut t, previa_de(&projeto), None);
+
+        // A aba 5 é a do DXF, com e sem a aba do teste.
+        g.set_aba(5);
+        assert_eq!(g.get_aba_vista(), 5);
+        g.set_teste_detalhe("Teste: colado no destino.".into());
+        assert_eq!(g.get_aba_vista(), 5);
+
+        // A unidade mudada na edição chega ao texto da aba, e a edição vira mudança não salva.
+        let mut ed = g.get_ed();
+        ed.unidade = 1;
+        g.set_ed(ed);
+        espelhar_edicao(&app, &mut t, previa_de(&projeto));
+        assert!(
+            g.get_ed_notas_dxf()
+                .unidade
+                .starts_with("Coordenadas em centímetros"),
+            "{}",
+            g.get_ed_notas_dxf().unidade
+        );
+        assert!(g.get_ed_mudou());
     }
 
     #[test]

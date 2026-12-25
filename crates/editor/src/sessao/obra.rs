@@ -6,13 +6,15 @@
 
 use std::collections::BTreeSet;
 
+use cad2d::vistas::Escopo;
 use modelo::{
     Ambiente, CaminhoDaEscada, Comodo, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL,
     ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO, Erro, Escada, Etiqueta, Fase, Forro,
-    Id, Nivel, Piso, PontoPlanta, Tx, VistaProjeto, poligono_contido_em,
+    Id, Nivel, Piso, PontoPlanta, Projeto, Tx, VistaProjeto, poligono_contido_em,
 };
 
 use super::Sessao;
+use crate::planta::QueMostrar;
 
 /// Diferença máxima, em mm, para dois pés-direitos serem tidos como iguais (N2).
 const TOLERANCIA_MM: f64 = 1e-6;
@@ -105,6 +107,24 @@ fn validar_piso(dados: &DadosDePiso) -> Result<String, String> {
         return Err("A espessura do piso não pode ser negativa.".into());
     }
     Ok(acabamento)
+}
+
+/// Nome sugerido para um ambiente novo: "Ambiente N", com N = quantidade de ambientes + 1, subindo
+/// até não repetir o nome de outro ambiente (sem diferenciar maiúscula e sem espaços nas pontas).
+pub(crate) fn nome_de_ambiente_sugerido(projeto: &Projeto) -> String {
+    let usados: BTreeSet<String> = projeto
+        .ambientes()
+        .iter()
+        .map(|(_, a)| a.nome.trim().to_lowercase())
+        .collect();
+    let mut n = projeto.ambientes().iter().count() + 1;
+    loop {
+        let candidato = format!("Ambiente {n}");
+        if !usados.contains(&candidato.to_lowercase()) {
+            return candidato;
+        }
+        n += 1;
+    }
 }
 
 impl Sessao {
@@ -364,6 +384,92 @@ impl Sessao {
             })
         })?;
         self.mensagem = "Cômodo renomeado.".into();
+        Ok(())
+    }
+
+    /// Cria um ambiente com o nome sugerido ("Ambiente N") no `nivel` (`None`: sem nível). O código
+    /// vem da transação; o pé-direito é o do nível, ou 2700 mm sem nível. Um passo de desfazer. Se a
+    /// Planta mostra uma planta, passa a mostrar o nível do ambiente (sem nível, o mais baixo do
+    /// projeto); outra vista fica como está.
+    pub fn criar_ambiente(&mut self, nivel: Option<Id<Nivel>>) -> Result<Id<Ambiente>, String> {
+        if self.somente_leitura {
+            return Err("O projeto está aberto só para leitura.".into());
+        }
+        let (pe_direito, nome_do_nivel) = match nivel {
+            Some(id) => {
+                let Some(n) = self.projeto.niveis().obter(id) else {
+                    return Err("Esse nível não existe mais.".into());
+                };
+                (n.pe_direito, Some(n.nome.clone()))
+            }
+            None => (2700.0, None),
+        };
+        let nome = nome_de_ambiente_sugerido(&self.projeto);
+        let ordem = self
+            .projeto
+            .ambientes()
+            .iter()
+            .map(|(_, a)| a.ordem.saturating_add(1))
+            .max()
+            .unwrap_or(0);
+        let id = self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Criar ambiente", |tx| {
+                Ok(tx.inserir(Ambiente {
+                    nome: nome.clone(),
+                    pe_direito,
+                    ordem,
+                    nivel,
+                    etiquetas: Vec::new(),
+                    codigo: 0,
+                }))
+            })
+        })?;
+        if matches!(self.planta.que_mostrar(), QueMostrar::Planta(_)) {
+            let escopo = Escopo::Nivel(nivel.or_else(|| self.projeto.vista().nivel_mais_baixo()));
+            self.planta.mostrar(QueMostrar::Planta(escopo));
+        }
+        self.mensagem = match nome_do_nivel {
+            Some(n) => format!("Criado o {nome} no nível {n}."),
+            None => format!("Criado o {nome}."),
+        };
+        Ok(id)
+    }
+
+    /// Troca o nome de um ambiente, num passo de desfazer. O nome vale sem espaços nas pontas: não
+    /// pode ter quebra de linha nem caractere de controle, passar de 40 letras, nem repetir o de
+    /// outro ambiente sem diferenciar maiúscula. Igual ao atual: aceito, sem passo.
+    pub fn renomear_ambiente(&mut self, id: Id<Ambiente>, nome: &str) -> Result<(), String> {
+        if self.somente_leitura {
+            return Err("O projeto está aberto só para leitura.".into());
+        }
+        let Some(ambiente) = self.projeto.ambientes().obter(id) else {
+            return Err("Esse ambiente não existe mais.".into());
+        };
+        let atual = ambiente.nome.clone();
+        if nome.chars().any(char::is_control) {
+            return Err("O nome do ambiente não pode ter quebra de linha.".into());
+        }
+        let nome = nome_valido(nome, "o nome do ambiente")?;
+        if nome.chars().count() > 40 {
+            return Err("O nome do ambiente pode ter até 40 letras.".into());
+        }
+        if nome == atual {
+            return Ok(());
+        }
+        let minusculo = nome.to_lowercase();
+        let repetido = self
+            .projeto
+            .ambientes()
+            .iter()
+            .any(|(outro, a)| outro != id && a.nome.trim().to_lowercase() == minusculo);
+        if repetido {
+            return Err("Já existe um ambiente com esse nome.".into());
+        }
+        self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Renomear ambiente", |tx| tx.alterar(id, |a| a.nome = nome))
+        })?;
+        self.mensagem =
+            "Ambiente renomeado. O que já foi exportado continua com o nome antigo.".into();
         Ok(())
     }
 

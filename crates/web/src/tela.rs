@@ -13,6 +13,7 @@ mod folha;
 mod painel;
 mod painel_da_parede;
 mod parede;
+mod passagem;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -1273,6 +1274,7 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
                 "3D"
             </button>
         </nav>
+        {move || (aba.get() == Aba::Croqui).then(|| view! { <passagem::Camada ctx=ctx id=id /> })}
         {move || match aba.get() {
             Aba::Croqui => match detalhe_aberto {
                 Some(aberto) if aberto.get() => {

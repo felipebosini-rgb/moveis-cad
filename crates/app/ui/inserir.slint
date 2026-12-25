@@ -24,6 +24,7 @@ export global InserirUi {
     in property <CampoInserirUi> campo-ambiente;
     in property <string> erro;
     in property <bool> sem-chapas: false;
+    in property <string> aviso-sem-chapas;
     // "Altura total (com pés)" só nas partidas que têm pés; nas outras, "Altura".
     in property <string> rotulo-altura: "Altura";
     // A largura sugerida pela fita (já sem a folga de encaixe) e a folga descontada, em mm.
@@ -336,6 +337,13 @@ export component TelaInserir inherits Dialogo {
             }
             if InserirUi.erro != "": Text {
                 text: InserirUi.erro;
+                font-family: Paleta.sans;
+                font-size: 13px;
+                color: #8a2d1c;
+                wrap: word-wrap;
+            }
+            if InserirUi.erro == "" && InserirUi.aviso-sem-chapas != "": Text {
+                text: InserirUi.aviso-sem-chapas;
                 font-family: Paleta.sans;
                 font-size: 13px;
                 color: #8a2d1c;

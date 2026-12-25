@@ -3,7 +3,7 @@
 
 use glam::{DMat4, DVec3};
 use modelo_livre::AlvoRef;
-use modelo_livre::alvos::AlvosLivres;
+use modelo_livre::alvos::{AlvoAresta, AlvoFace, AlvosLivres};
 use modelo_livre::seguro::ModeloLivre;
 use sketchcraft::csg::{self, Op, Poly};
 
@@ -384,5 +384,246 @@ fn pontos_nao_redondos_voltam_bit_a_bit_do_nucleo() {
     assert!(
         conferidos > 0,
         "o teste precisa de pontos com decimais que o arredondamento mudaria"
+    );
+}
+
+/// Desenha um círculo de `lados` lados (raio 0,05 m, normal para cima) com centro em `centro`, no `grupo`, e puxa 0,1 m.
+/// A face nova é a que não existia antes do desenho.
+fn cilindro(m: &mut ModeloLivre, grupo: Option<u32>, centro: DVec3, lados: usize) {
+    let antes: std::collections::BTreeSet<u32> = AlvosLivres::de_modelo(m)
+        .faces
+        .iter()
+        .map(|f| f.id)
+        .collect();
+    modelo_livre::desenho::desenhar_circulo(
+        m,
+        grupo,
+        centro,
+        p(0.0, 0.0, 1.0),
+        p(1.0, 0.0, 0.0),
+        0.05,
+        lados,
+        None,
+    )
+    .expect("o círculo entra");
+    let nova = AlvosLivres::de_modelo(m)
+        .faces
+        .iter()
+        .map(|f| f.id)
+        .find(|id| !antes.contains(id))
+        .expect("a face do círculo");
+    modelo_livre::puxar::puxar(m, nova, 0.1, None).expect("o puxar cabe");
+}
+
+/// Uma faixa (normal horizontal) e uma tampa (normal vertical) de um cilindro sem outros objetos.
+fn faixa_e_tampa(a: &AlvosLivres) -> (u32, u32) {
+    let faixa = a
+        .faces
+        .iter()
+        .find(|f| f.normal.z.abs() < 1e-9)
+        .expect("uma faixa")
+        .id;
+    let tampa = a
+        .faces
+        .iter()
+        .find(|f| f.normal.z.abs() > 0.99)
+        .expect("uma tampa")
+        .id;
+    (faixa, tampa)
+}
+
+#[test]
+fn cilindro_de_24_lados_a_faixa_da_24_faces_e_a_tampa_da_1() {
+    let mut m = ModeloLivre::novo();
+    cilindro(&mut m, None, p(0.0, 0.0, 0.0), 24);
+    let a = AlvosLivres::de_modelo(&m);
+    assert_eq!(a.faces.len(), 26, "faces do cilindro");
+    let (faixa, tampa) = faixa_e_tampa(&a);
+    let sf = a.superficie(faixa);
+    assert_eq!(sf.len(), 24, "superfície da faixa");
+    assert!(sf.contains(&faixa), "a superfície tem a própria face");
+    assert_eq!(a.superficie(tampa), vec![tampa], "superfície da tampa");
+}
+
+#[test]
+fn circulo_de_360_lados_puxado_da_360_faces_na_superficie() {
+    let mut m = ModeloLivre::novo();
+    cilindro(&mut m, None, p(0.0, 0.0, 0.0), 360);
+    let a = AlvosLivres::de_modelo(&m);
+    let (faixa, _) = faixa_e_tampa(&a);
+    assert_eq!(a.superficie(faixa).len(), 360);
+}
+
+#[test]
+fn caixa_cada_face_da_so_ela() {
+    let m = caixa_600();
+    let a = AlvosLivres::de_modelo(&m);
+    assert_eq!(a.faces.len(), 6);
+    for f in &a.faces {
+        assert_eq!(a.superficie(f.id), vec![f.id], "face {}", f.id);
+    }
+}
+
+#[test]
+fn caixa_com_canto_do_topo_dobrado_o_topo_da_2_e_as_outras_1() {
+    let mut m = caixa_600();
+    let v = AlvosLivres::de_modelo(&m)
+        .vertices
+        .iter()
+        .find(|v| (v.ponto - p(0.6, 0.6, 0.6)).length() < 1e-9)
+        .expect("o canto do topo")
+        .id;
+    modelo_livre::transformar::transformar(
+        &mut m,
+        &[AlvoRef::Vertice(v)],
+        DMat4::from_translation(p(0.0, 0.0, 0.1)),
+        None,
+    )
+    .expect("o canto anda");
+    let a = AlvosLivres::de_modelo(&m);
+    let topo: Vec<u32> = a
+        .faces
+        .iter()
+        .filter(|f| f.normal.z > 0.5)
+        .map(|f| f.id)
+        .collect();
+    assert_eq!(topo.len(), 2, "triângulos do topo");
+    assert_eq!(a.superficie(topo[0]), topo, "o topo inteiro");
+    for f in a.faces.iter().filter(|f| !topo.contains(&f.id)) {
+        assert_eq!(a.superficie(f.id).len(), 1, "face {}", f.id);
+    }
+}
+
+#[test]
+fn dois_cilindros_em_grupos_diferentes_nao_se_misturam() {
+    let mut m = ModeloLivre::novo();
+    let g1 = por_grupo(&mut m, &caixa(2.0, 0.0, 0.0, 0.1, 0.1, 0.1), "Caixa 1");
+    let g2 = por_grupo(&mut m, &caixa(4.0, 0.0, 0.0, 0.1, 0.1, 0.1), "Caixa 2");
+    cilindro(&mut m, Some(g1), p(0.0, 0.0, 0.0), 24);
+    cilindro(&mut m, Some(g2), p(1.0, 0.0, 0.0), 24);
+    let a = AlvosLivres::de_modelo(&m);
+    for g in [g1, g2] {
+        // As faixas do cilindro são as faces de superfície maior que 1 (a caixa e as tampas dão 1).
+        let faixas: Vec<u32> = a
+            .faces
+            .iter()
+            .filter(|f| f.grupo == Some(g) && a.superficie(f.id).len() > 1)
+            .map(|f| f.id)
+            .collect();
+        assert_eq!(faixas.len(), 24, "faixas do grupo {g}");
+        for f in faixas {
+            for id in a.superficie(f) {
+                assert_eq!(
+                    a.face(id).and_then(|x| x.grupo),
+                    Some(g),
+                    "face {id} misturada"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn id_que_nao_e_face_da_superficie_vazia() {
+    let m = caixa_600();
+    let a = AlvosLivres::de_modelo(&m);
+    assert!(a.superficie(999_999).is_empty());
+}
+
+/// Duas duplas de faces com as mesmas pontas 100 e 101 na aresta que dividem: a do grupo 10 é macia, a do grupo 20
+/// não. Sem o grupo na chave, a macia do grupo 10 ligaria as faces 3 e 4 também.
+#[test]
+fn mesmas_pontas_em_grupos_diferentes_so_ligam_pela_macia_do_proprio_grupo() {
+    let face = |id: u32, grupo: u32, contorno: [u32; 4]| AlvoFace {
+        id,
+        grupo: Some(grupo),
+        normal: p(0.0, 0.0, 1.0),
+        area_m2: 0.01,
+        triangulos: Vec::new(),
+        contorno: contorno.to_vec(),
+        vertices: contorno.to_vec(),
+    };
+    let aresta = |id: u32, grupo: u32, soft: bool| AlvoAresta {
+        id,
+        vertices: [100, 101],
+        a: p(0.0, 0.0, 0.0),
+        b: p(0.1, 0.0, 0.0),
+        soft,
+        grupo: Some(grupo),
+        curva: None,
+    };
+    let faces = vec![
+        face(1, 10, [100, 101, 102, 103]),
+        face(2, 10, [101, 100, 104, 105]),
+        face(3, 20, [100, 101, 106, 107]),
+        face(4, 20, [101, 100, 108, 109]),
+    ];
+    let arestas = vec![aresta(1, 10, true), aresta(2, 20, false)];
+    let a = AlvosLivres::montar(faces, arestas, Vec::new(), Vec::new());
+    assert_eq!(a.superficie(1), vec![1, 2], "a dupla macia do grupo 10");
+    assert_eq!(
+        a.superficie(2),
+        vec![1, 2],
+        "a dupla macia, pela outra face"
+    );
+    assert_eq!(
+        a.superficie(3),
+        vec![3],
+        "a dupla do grupo 20 tem a aresta dura"
+    );
+    assert_eq!(
+        a.superficie(4),
+        vec![4],
+        "a dupla do grupo 20, pela outra face"
+    );
+}
+
+/// Uma aresta macia que só está no furo de uma face (fora do contorno) não une as duas faces: a superfície é o que se
+/// alcança pelo contorno de fora. A contraprova une duas faces que dividem a aresta macia no contorno.
+#[test]
+fn aresta_macia_so_no_furo_nao_une_as_faces() {
+    let face = |id: u32, contorno: [u32; 4], vertices: Vec<u32>| AlvoFace {
+        id,
+        grupo: Some(10),
+        normal: p(0.0, 0.0, 1.0),
+        area_m2: 0.01,
+        triangulos: Vec::new(),
+        contorno: contorno.to_vec(),
+        vertices,
+    };
+    let macia = |id: u32, vertices: [u32; 2]| AlvoAresta {
+        id,
+        vertices,
+        a: p(0.0, 0.0, 0.0),
+        b: p(0.1, 0.0, 0.0),
+        soft: true,
+        grupo: Some(10),
+        curva: None,
+    };
+    let faces = vec![
+        // A face 1 tem a aresta 200-201 só no furo (o contorno é 100-101-102-103).
+        face(
+            1,
+            [100, 101, 102, 103],
+            vec![100, 101, 102, 103, 200, 201, 202],
+        ),
+        // A face 2 tem a mesma aresta no contorno dela.
+        face(2, [200, 201, 204, 205], vec![200, 201, 204, 205]),
+        // A contraprova: as faces 3 e 4 dividem a aresta 300-301 no contorno.
+        face(3, [300, 301, 302, 303], vec![300, 301, 302, 303]),
+        face(4, [301, 300, 304, 305], vec![301, 300, 304, 305]),
+    ];
+    let arestas = vec![macia(1, [200, 201]), macia(2, [300, 301])];
+    let a = AlvosLivres::montar(faces, arestas, Vec::new(), Vec::new());
+    assert_eq!(a.superficie(1), vec![1], "o furo não liga a face 1");
+    assert_eq!(
+        a.superficie(2),
+        vec![2],
+        "pela face 2, o furo também não liga"
+    );
+    assert_eq!(
+        a.superficie(3),
+        vec![3, 4],
+        "contraprova: a aresta do contorno liga"
     );
 }

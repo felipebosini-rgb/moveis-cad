@@ -925,6 +925,37 @@ fn d16_peca_em_l() {
 }
 
 #[test]
+fn d17_a_face_dobrada_apagada_nao_deixa_linha_escondida() {
+    // a tampa dobrada se apaga em dois cliques: com uma parte, a macia é a borda dela e aparece; sem nenhuma, ela sai
+    let q = p(0.6, 0.0, 0.72);
+    let mut m = caixa_do_programa();
+    mover_ponta(&mut m, q, p(0.0, 0.0, 0.1)).expect("sobe");
+    let g = grupo_de(&m, face_em(&m, p(0.3, 0.0, 0.36)));
+    let faces = m.modelo().faces.iter();
+    let topo: Vec<Id> = faces
+        .filter(|(_, f)| f.outer.len() == 3)
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!((topo.len(), macias(&m)), (2, 1));
+    desenho::apagar(&mut m, &alvo_face(topo[0]), None).expect("uma parte");
+    assert_eq!((contagem(&m), macias(&m)), ((8, 13, 6), 0));
+    let r = desenho::apagar(&mut m, &alvo_face(topo[1]), None).expect("a outra");
+    assert_eq!((contagem(&m), r.arestas.len()), ((8, 13, 5), 0));
+    // de uma vez só: a linha de dentro vai junto
+    let mut m = caixa_do_programa();
+    mover_ponta(&mut m, q, p(0.0, 0.0, 0.1)).expect("sobe");
+    let topo: Vec<AlvoRef> = topo.into_iter().map(AlvoRef::Face).collect();
+    let r = desenho::apagar(&mut m, &topo, None).expect("as duas");
+    assert_eq!((contagem(&m), r.arestas.len()), ((8, 12, 5), 1));
+    // a tampa nova pela outra diagonal: o canto desce sem esbarrar numa linha que ninguém vê
+    let (a, b) = (p(0.6, 0.0, 0.82), p(0.0, 0.56, 0.72));
+    desenho::desenhar_linha(&mut m, g, a, b, None).expect("a tampa nova");
+    assert_eq!(contagem(&m), (8, 13, 7));
+    mover_ponta(&mut m, a, p(0.0, 0.0, -0.1)).expect("desce");
+    assert!(fechado(&m));
+}
+
+#[test]
 #[cfg_attr(
     debug_assertions,
     ignore = "tempos medidos em release: cargo test --release"

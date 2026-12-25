@@ -48,7 +48,7 @@ pub enum ErroTransformar {
     MatrizInvalida,
     /// Uma aresta ou uma face ficaria sem tamanho.
     Colapsa,
-    /// Uma face (sem furo) deixaria de ser plana.
+    /// Uma face sem furo deixaria de ser plana e não dá para dobrá-la (parte F): a diagonal já é aresta do modelo.
     Entorta,
     /// Uma face com furo deixaria de ser plana.
     EntortaComFuro,
@@ -560,8 +560,8 @@ fn triangulos_da_face(
 
 // --------------------------------------------------------------------------------------------- B6: face esticada
 
-/// Face esticada (B6): as posições novas continuam plano? Se sim, tem de continuar um polígono válido. Se não, a face
-/// entortaria (`Entorta`, ou `EntortaComFuro`).
+/// Face esticada (B6): as posições novas continuam plano? Se sim (`true`), tem de continuar um polígono válido. Se não, a
+/// face entortaria: sem furo, `false` (quem chama a dobra); com furo, `EntortaComFuro`.
 fn checar_esticada(pl: &Plano, face: &Face) -> Result<bool, ErroTransformar> {
     let ext_o = pl.pts_o(&face.outer);
     let ext_n = pl.pts_n(&face.outer);
@@ -1723,7 +1723,9 @@ fn aplicar(
 fn gravar_dobra(r: &mut Model, f: Id, tris: &[[Id; 3]]) -> Result<(), ErroTransformar> {
     let falha = |e: anyhow::Error| ErroTransformar::Livre(ErroLivre::Operacao(format!("{e:#}")));
     let Some(face) = r.faces.get(&f).cloned() else {
-        return Ok(());
+        return Err(ErroTransformar::Livre(ErroLivre::Inconsistente(
+            "a face a dobrar não está no modelo".to_string(),
+        )));
     };
     for (k, t) in tris.iter().enumerate() {
         deadline::poll();

@@ -54,7 +54,7 @@ use std::time::Duration;
 use anyhow::anyhow;
 use glam::{DVec2, DVec3};
 use sketchcraft::geom;
-use sketchcraft::model::{Id, Model, pairs};
+use sketchcraft::model::{Edge, Id, Model, pairs};
 
 use crate::alvos::{AlvoRef, AlvosLivres};
 use crate::celulas;
@@ -393,6 +393,7 @@ pub fn apagar(
         let antes_faces = ids(&modelo.faces);
         let antes_arestas = ids(&modelo.edges);
         let antes_instancias = ids(&modelo.instances);
+        let macias = macias_entre_faces(modelo);
 
         // 1. faces e instâncias que ainda existem, num passo só
         let mut primeiro: Vec<Id> = pedidas_faces
@@ -483,6 +484,7 @@ pub fn apagar(
             tirar_divisorias(modelo, &divisorias)?;
             modelo.gc();
         }
+        acertar_macias(modelo, &macias);
 
         let faces: Vec<u32> = antes_faces
             .iter()
@@ -508,6 +510,47 @@ pub fn apagar(
         })
     })
     .map_err(ErroDesenho::Nucleo)
+}
+
+/// As arestas macias que são lado de duas faces ou mais.
+fn macias_entre_faces(modelo: &Model) -> Vec<Id> {
+    if !modelo.edges.values().any(|e| e.soft) {
+        return Vec::new();
+    }
+    let indice = indice_de_lados(modelo);
+    let entre = |e: &Edge| indice.get(&chave(e.a, e.b)).is_some_and(|f| f.len() >= 2);
+    modelo
+        .edges
+        .iter()
+        .filter(|(_, e)| e.soft && entre(e))
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+/// A aresta macia não se vê nem se escolhe: só vale entre duas faces. Das que valiam (`macias`), a que ficou com uma face
+/// é a borda dela, e aparece; a que ficou sem nenhuma sai (senão seria uma linha solta que ninguém acha para apagar).
+fn acertar_macias(modelo: &mut Model, macias: &[Id]) {
+    if macias.is_empty() {
+        return;
+    }
+    let indice = indice_de_lados(modelo);
+    let mut sairam = false;
+    for id in macias {
+        let Some(e) = modelo.edges.get_mut(id) else {
+            continue;
+        };
+        match indice.get(&chave(e.a, e.b)).map_or(0, Vec::len) {
+            0 => {
+                modelo.edges.remove(id);
+                sairam = true;
+            }
+            1 => e.soft = false,
+            _ => {}
+        }
+    }
+    if sairam {
+        modelo.gc();
+    }
 }
 
 /// O grupo onde se desenha, para o primeiro ponto e o segundo (ver a documentação do módulo). `None`: a geometria

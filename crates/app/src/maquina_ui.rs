@@ -86,7 +86,7 @@ fn nome_do_uso(uso: UsoDaFresa) -> &'static str {
     }
 }
 
-fn linha_da_ferramenta(f: &Ferramenta) -> FerramentaDaMaquina {
+pub(crate) fn linha_da_ferramenta(f: &Ferramenta) -> FerramentaDaMaquina {
     let (tipo, usos, avanco) = match f.tipo {
         TipoFerramenta::Broca => ("Broca", "furo".to_owned(), f.avanco_de_entrada),
         TipoFerramenta::Fresa if f.usos.is_empty() => {
@@ -172,7 +172,7 @@ fn texto_depois_da_troca(mudancas: &[String]) -> String {
 
 /// Lê o arquivo até o limite do pacote e um byte a mais: o bastante para ele dizer "grande demais" sem
 /// carregar um arquivo gigante escolhido por engano.
-fn ler_limitado(caminho: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn ler_limitado(caminho: &Path) -> Result<Vec<u8>, String> {
     let erro = |e: std::io::Error| format!("não deu para ler «{}»: {e}", caminho.display());
     // Só arquivo comum: abrir um dispositivo ou uma fila poderia esperar para sempre.
     if !std::fs::metadata(caminho).map_err(erro)?.is_file() {
@@ -189,14 +189,19 @@ fn ler_limitado(caminho: &Path) -> Result<Vec<u8>, String> {
 
 /// Acrescenta `.axmaq` se a pessoa não escreveu essa extensão.
 fn com_extensao(caminho: PathBuf) -> PathBuf {
+    com_a_extensao(caminho, EXTENSAO)
+}
+
+/// Acrescenta a `extensao` (sem ponto) se o caminho não a tem. Também usada pelo `.axperfil`.
+pub(crate) fn com_a_extensao(caminho: PathBuf, extensao: &str) -> PathBuf {
     if caminho
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSAO))
+        .is_some_and(|e| e.eq_ignore_ascii_case(extensao))
     {
         return caminho;
     }
     let mut nome = caminho.file_name().unwrap_or_default().to_os_string();
-    nome.push(format!(".{EXTENSAO}"));
+    nome.push(format!(".{extensao}"));
     caminho.with_file_name(nome)
 }
 
@@ -399,7 +404,7 @@ fn aceitar_importacao(
 }
 
 /// Um caminho vindo do ambiente no lugar do diálogo (só nas compilações de teste).
-fn caminho_de_teste(variavel: &str) -> Option<PathBuf> {
+pub(crate) fn caminho_de_teste(variavel: &str) -> Option<PathBuf> {
     if !cfg!(debug_assertions) {
         return None;
     }
@@ -435,7 +440,7 @@ async fn escolher_destino_da_maquina(nome: String) -> Option<PathBuf> {
 
 /// Roda um diálogo do sistema sem travar o laço de eventos, com a trava `ocupado` de "Exportar…": um
 /// diálogo por vez, no programa inteiro.
-fn com_dialogo(
+pub(crate) fn com_dialogo(
     ctx: &Ctx,
     escolha: impl Future<Output = Option<PathBuf>> + 'static,
     depois: impl FnOnce(&Ctx, PathBuf) + 'static,

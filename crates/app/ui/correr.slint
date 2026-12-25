@@ -58,8 +58,8 @@ component CampoDeLargura inherits Rectangle {
     border-width: 1px;
     border-color: root.digitado ? Paleta.ambar-borda : (entrada.has-focus ? Paleta.petroleo : Paleta.borda);
     background: Paleta.campo;
-    changed origem => { entrada.text = root.origem; root.digitado = false; Digitacao.pendente = false; }
-    changed versao => { entrada.text = root.origem; root.digitado = false; Digitacao.pendente = false; }
+    changed origem => { entrada.text = root.origem; root.digitado = false; }
+    changed versao => { entrada.text = root.origem; root.digitado = false; }
     if root.fixa: Rectangle {
         x: 0px;
         width: 4px;
@@ -79,7 +79,7 @@ component CampoDeLargura inherits Rectangle {
         horizontal-alignment: right;
         vertical-alignment: center;
         single-line: true;
-        edited => { root.digitado = true; Digitacao.pendente = self.text != root.origem; }
+        edited => { root.digitado = true; if (self.text != root.origem) { Digitacao.pendente = true; } }
         // Só o Enter aplica; o que ficou digitado ao sair é descartado.
         accepted => { Digitacao.pendente = false; root.valor-aceito(self.text); }
     }

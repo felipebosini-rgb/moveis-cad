@@ -319,6 +319,12 @@ pub struct EstadoDoCorrer {
 }
 
 impl EstadoDoCorrer {
+    /// Pede para montar o painel de novo (a janela volta ao valor real). Não apaga erro nem
+    /// pendências.
+    pub fn refazer(&mut self) {
+        self.geracao += 1;
+    }
+
     fn registrar(&mut self, resultado: Result<Vec<String>, String>) {
         self.geracao += 1;
         match resultado {
@@ -585,6 +591,18 @@ mod testes {
         assert_eq!(mm_do_campo(Medida::de_mm(720.0).unwrap()), "720");
         assert_eq!(mm_do_campo(Medida::de_mm(1780.0).unwrap()), "1780");
         assert_eq!(mm_do_campo(Medida::de_mm(582.5).unwrap()), "582,5");
+    }
+
+    #[test]
+    fn refazer_sobe_a_geracao_sem_apagar_erro_nem_pendencias() {
+        let mut e = EstadoDoCorrer::default();
+        e.registrar(Ok(vec!["pendencia".to_string()]));
+        e.erro = "recusa".to_string();
+        let g = e.geracao;
+        e.refazer();
+        assert_eq!(e.geracao, g + 1);
+        assert_eq!(e.erro, "recusa");
+        assert_eq!(e.pendencias, vec!["pendencia".to_string()]);
     }
 
     #[test]

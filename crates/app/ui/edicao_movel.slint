@@ -5,7 +5,7 @@
 // O ponteiro e a roda voltam ao Rust em pixels físicos (o clique escolhe a chapa ou age no vão; o
 // botão do meio desloca). Toda a conta (vão sob o mouse, medidas, limites) é do Rust.
 
-import { Paleta, Botao, Digitacao } from "estilo.slint";
+import { Paleta, Botao } from "estilo.slint";
 
 // Um campo de medida da faixa: só o Enter aplica; cada tecla avisa o Rust (o outro campo se
 // ajusta). O texto vem do Rust, que não o reescreve enquanto a pessoa digita neste campo.
@@ -17,8 +17,8 @@ component CampoDaElevacao inherits Rectangle {
     callback editado(string);
     callback aceito(string);
     callback esc();
-    changed origem => { entrada.text = root.origem; Digitacao.pendente = false; }
-    changed versao => { entrada.text = root.origem; Digitacao.pendente = false; }
+    changed origem => { entrada.text = root.origem; }
+    changed versao => { entrada.text = root.origem; }
     horizontal-stretch: 1;
     min-width: 96px;
     height: 36px;
@@ -48,8 +48,8 @@ component CampoDaElevacao inherits Rectangle {
         horizontal-alignment: right;
         vertical-alignment: center;
         single-line: true;
-        edited => { Digitacao.pendente = self.text != root.origem; root.editado(self.text); }
-        accepted => { Digitacao.pendente = false; root.aceito(self.text); }
+        edited => { root.editado(self.text); }
+        accepted => { root.aceito(self.text); }
         key-pressed(ev) => {
             if (ev.text == Key.Escape) {
                 root.esc();

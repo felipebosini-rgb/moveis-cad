@@ -356,7 +356,7 @@ pub fn apagar_orfaos(sessao: &mut Sessao, movel: Id<Movel>) -> Result<Vec<String
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::arquivo_ui::Ctx;
-use crate::{CampoPecaUi, Digitacao, Estado, Janela, OpcaoPecaUi, PecaUi};
+use crate::{CampoPecaUi, Estado, Janela, OpcaoPecaUi, PecaUi};
 
 /// O que a bandeja guarda do painel da peça entre um quadro e outro.
 #[derive(Default)]
@@ -379,9 +379,14 @@ pub struct EstadoDaPeca {
 }
 
 impl EstadoDaPeca {
-    /// Troca de seleção: a mensagem e o último pedido da peça anterior somem. Devolve `true` se
-    /// a seleção mudou.
-    fn selecionar(&mut self, selecao: Vec<Item>) -> bool {
+    /// Pede para montar o painel de novo (a janela volta ao valor real). Não apaga erro nem
+    /// pendências.
+    pub fn refazer(&mut self) {
+        self.geracao += 1;
+    }
+
+    /// Troca de seleção: a mensagem e o último pedido da peça anterior somem.
+    fn selecionar(&mut self, selecao: Vec<Item>) {
         if self.selecao != selecao {
             self.selecao = selecao;
             self.geracao += 1;
@@ -389,9 +394,7 @@ impl EstadoDaPeca {
             self.aviso.clear();
             self.pendencias.clear();
             self.ultimo = None;
-            return true;
         }
-        false
     }
 
     /// O `ultimo` só vale se o projeto continua como a última ação do painel o deixou.
@@ -425,10 +428,7 @@ fn lista<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
 /// Copia o painel da peça para a janela (só refaz o que mudou).
 pub fn espelhar(app: &Janela, e: &mut Estado) {
     let selecao: Vec<Item> = e.projeto.sessao.selecao().itens().collect();
-    if e.painel_peca.selecionar(selecao.clone()) {
-        // A medida digitada sem Enter era da peça anterior: o campo novo volta ao valor real.
-        app.global::<Digitacao>().set_pendente(false);
-    }
+    e.painel_peca.selecionar(selecao.clone());
     e.painel_peca
         .conferir_versao(e.projeto.sessao.versao_do_projeto());
     let ui = app.global::<PecaUi>();
@@ -962,6 +962,19 @@ mod testes {
             aviso: Some("2 de 5 peças".into()),
             pendencias: vec!["dobradiça descartada".into()],
         }
+    }
+
+    #[test]
+    fn refazer_sobe_a_geracao_sem_apagar_erro_nem_pendencias() {
+        let mut e = EstadoDaPeca::default();
+        e.registrar(Ok(resposta_com_aviso()));
+        e.erro = "recusado".to_string();
+        let g = e.geracao;
+        e.refazer();
+        assert_eq!(e.geracao, g + 1);
+        assert_eq!(e.erro, "recusado");
+        assert_eq!(e.aviso, "2 de 5 peças");
+        assert_eq!(e.pendencias.len(), 1);
     }
 
     #[test]

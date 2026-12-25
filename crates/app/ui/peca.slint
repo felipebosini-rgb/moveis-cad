@@ -74,8 +74,8 @@ component CampoDaPeca inherits VerticalLayout {
     callback editado(string);
     horizontal-stretch: 1;
     spacing: 3px;
-    changed origem => { entrada.text = root.origem; root.digitado = false; Digitacao.pendente = false; }
-    changed versao => { entrada.text = root.origem; root.digitado = false; Digitacao.pendente = false; }
+    changed origem => { entrada.text = root.origem; root.digitado = false; }
+    changed versao => { entrada.text = root.origem; root.digitado = false; }
     Text {
         text: root.rotulo;
         font-family: Paleta.sans;
@@ -101,7 +101,7 @@ component CampoDaPeca inherits VerticalLayout {
             horizontal-alignment: right;
             vertical-alignment: center;
             single-line: true;
-            edited => { root.digitado = true; Digitacao.pendente = self.text != root.origem; root.editado(self.text); }
+            edited => { root.digitado = true; if (self.text != root.origem) { Digitacao.pendente = true; } root.editado(self.text); }
             // Só o Enter aplica; o que ficou digitado ao trocar de peça é descartado.
             accepted => { Digitacao.pendente = false; root.valor-aceito(self.text); }
         }

@@ -103,8 +103,8 @@ component CampoDeTexto inherits Rectangle {
     border-width: 1px;
     border-color: root.digitado ? Paleta.ambar-borda : (entrada.has-focus ? Paleta.petroleo : Paleta.borda);
     background: Paleta.campo;
-    changed origem => { entrada.text = root.origem; root.digitado = false; Digitacao.pendente = false; }
-    changed versao => { entrada.text = root.origem; root.digitado = false; Digitacao.pendente = false; }
+    changed origem => { entrada.text = root.origem; root.digitado = false; }
+    changed versao => { entrada.text = root.origem; root.digitado = false; }
     // A marca laranja de "sobrescrito".
     if root.sobrescrito: Rectangle {
         x: 0px;
@@ -125,7 +125,7 @@ component CampoDeTexto inherits Rectangle {
         horizontal-alignment: right;
         vertical-alignment: center;
         single-line: true;
-        edited => { root.digitado = true; Digitacao.pendente = self.text != root.origem; }
+        edited => { root.digitado = true; if (self.text != root.origem) { Digitacao.pendente = true; } }
         // Só o Enter aplica; o que ficou digitado ao fechar é descartado.
         accepted => { Digitacao.pendente = false; root.valor-aceito(self.text); }
     }

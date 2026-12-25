@@ -23,7 +23,7 @@ use crate::projeto_aberto::{
     texto_do_dono, texto_ha,
 };
 use crate::tipo_de_arquivo::{self, TipoDeArquivo};
-use crate::{Digitacao, Estado, Janela, redesenhar};
+use crate::{DecoracaoUi, Digitacao, Estado, Janela, redesenhar};
 
 /// De quanto em quanto tempo o tique roda.
 pub const TIQUE: Duration = Duration::from_millis(250);
@@ -803,19 +803,35 @@ fn nome_do(caminho: &Path) -> String {
 }
 
 /// A mensagem depois de gravar: "Projeto salvo." (com `destino`, "… em {destino}."). Com
-/// `pendente`, diz que a medida digitada sem Enter ficou de fora do arquivo.
+/// `pendente`, diz que a medida digitada sem Enter não entrou e o campo voltou ao valor salvo.
 fn mensagem_de_salvo(destino: Option<&Path>, pendente: bool) -> String {
     let base = match destino {
         None => "Projeto salvo.".to_owned(),
         Some(d) => format!("Projeto salvo em {}.", d.display()),
     };
     if pendente {
-        format!(
-            "{base} A medida digitada sem Enter ficou de fora: aperte Enter no campo e salve de novo."
-        )
+        format!("{base} A medida digitada sem Enter não entrou e o campo voltou ao valor salvo.")
     } else {
         base
     }
+}
+
+/// Ao gravar com sucesso, cada campo de medida volta a mostrar o valor que foi para o arquivo.
+/// Só age se havia medida digitada sem Enter: sobe a geração dos painéis e a `versao` da
+/// decoração (a janela refaz os campos) e desliga o aviso. Devolve se havia essa medida.
+fn campos_voltam_ao_salvo(app: &Janela, e: &mut Estado) -> bool {
+    let digitacao = app.global::<Digitacao>();
+    let pendente = digitacao.get_pendente();
+    if pendente {
+        e.painel_movel.refazer();
+        e.painel_peca.refazer();
+        e.correr.refazer();
+        e.gaveteiro.refazer();
+        let decoracao = app.global::<DecoracaoUi>();
+        decoracao.set_versao(decoracao.get_versao().wrapping_add(1));
+        digitacao.set_pendente(false);
+    }
+    pendente
 }
 
 /// Salva no arquivo atual; `depois`: o que fazer se gravar.
@@ -827,10 +843,10 @@ fn salvar_agora(app: &Janela, e: &mut Estado, depois: Option<Depois>) {
                 .map(texto_do_aviso)
                 .collect::<Vec<_>>()
                 .join(" ");
+            let pendente = campos_voltam_ao_salvo(app, e);
             if decoracoes_que_ficaram_de_fora(app, e) {
                 return;
             }
-            let pendente = app.global::<Digitacao>().get_pendente();
             e.projeto
                 .sessao
                 .definir_mensagem(mensagem_de_salvo(None, pendente));
@@ -852,10 +868,10 @@ fn salvar_como_em(app: &Janela, e: &mut Estado, destino: &Path, depois: Option<D
                 .map(texto_do_aviso)
                 .collect::<Vec<_>>()
                 .join(" ");
+            let pendente = campos_voltam_ao_salvo(app, e);
             if decoracoes_que_ficaram_de_fora(app, e) {
                 return;
             }
-            let pendente = app.global::<Digitacao>().get_pendente();
             e.projeto
                 .sessao
                 .definir_mensagem(mensagem_de_salvo(Some(destino), pendente));
@@ -1672,7 +1688,7 @@ mod testes {
     fn mensagem_de_salvo_avisa_medida_digitada_sem_enter() {
         assert_eq!(
             mensagem_de_salvo(None, true),
-            "Projeto salvo. A medida digitada sem Enter ficou de fora: aperte Enter no campo e salve de novo."
+            "Projeto salvo. A medida digitada sem Enter não entrou e o campo voltou ao valor salvo."
         );
     }
 
@@ -1680,7 +1696,7 @@ mod testes {
     fn mensagem_de_salvo_com_destino_avisa_medida_digitada_sem_enter() {
         assert_eq!(
             mensagem_de_salvo(Some(Path::new("/d/casa.axarq")), true),
-            "Projeto salvo em /d/casa.axarq. A medida digitada sem Enter ficou de fora: aperte Enter no campo e salve de novo."
+            "Projeto salvo em /d/casa.axarq. A medida digitada sem Enter não entrou e o campo voltou ao valor salvo."
         );
     }
 }

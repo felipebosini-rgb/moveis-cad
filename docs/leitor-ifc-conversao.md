@@ -203,7 +203,7 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 **desligadas**, e desligadas a conversão é a de sempre. Quem abre o `.rvt` usa `OpcoesDoRevit::ligadas()`; regra nova entra como mais
 um campo dela.
 
-**Prova de que o IFC comum não muda** (`tests/conversao_congelada.rs`): a conversão inteira do corpus público, do projeto de exemplo
+**Prova de que o IFC comum não muda** (`tests/conversao_congelada.rs`): a conversão (objetos, avisos, contagens; das malhas, só as contagens e a caixa) do corpus público, do projeto de exemplo
 exportado e de um arquivo sintético é comparada com os retratos de `tests/dados/retrato/`, gravados pelo mesmo teste no commit
 `6ddec77`, antes de a opção existir. Os Ids sorteados do projeto de exemplo são trocados por rótulos.
 
@@ -481,10 +481,10 @@ Motivos das paredes em referência por arquivo:
 1. **Origem georreferenciada (Esplanades_AR):** resolvida pelo deslocamento antes do limite (B2). As paredes entram como nativas.
 2. **Malhas:** resolvida no PR 3 (ver "Referências (PR 3)").
 3. **Id do vão sem folha:** resolvida no PR 3 (o exportador dá ao vazio o GlobalId da abertura).
-4. **Sentido de abertura:** falta confirmar a convenção de lado do IFC para porta e janela (`IfcDoor.OperationType`/lado). O IFC conta
-   a dobradiça olhando para o Y positivo da porta, e o `modelo`, olhando do lado de referência da parede: quando a porta abre para
-   esse lado, os dois olhares são opostos, e hoje `SINGLE_SWING_LEFT` vira `Esquerda` nos dois casos. Vale para todo IFC que traz a
-   operação, inclusive o tirado do Revit.
+4. **Sentido de abertura, defeito conhecido:** o IFC conta a dobradiça olhando para o Y positivo da porta, e o `modelo`, olhando do
+   lado de referência da parede. Quando a porta abre para esse lado, os dois olhares são opostos, mas `SINGLE_SWING_LEFT` vira
+   `Esquerda` nos dois casos, e a planta desenha a dobradiça na ponta errada. Vale para todo IFC que traz a operação, inclusive o
+   tirado do Revit. O conserto vai em PR próprio.
 5. **Material de piso e forro:** a conversão não cria `Material` (fica `None`).
 6. **Perfis não retangulares:** trapézio e paralelogramo de pontas em ângulo são nativos pela opção `aceitar_pontas_em_angulo`. Os
    demais (L, perfis compostos, mapeados) continuam em referência.

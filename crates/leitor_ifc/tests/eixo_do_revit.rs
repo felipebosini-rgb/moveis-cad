@@ -23,11 +23,15 @@ fn converter_com(ifc: Vec<u8>, revit: OpcoesDoRevit) -> Conversao {
     c
 }
 
+/// Só a opção deste arquivo de testes: as outras regras do Revit têm os testes delas.
+fn so_o_eixo() -> OpcoesDoRevit {
+    OpcoesDoRevit {
+        eixo_pela_espessura: true,
+    }
+}
+
 fn ligada(p: &ParedeTeste) -> Conversao {
-    converter_com(
-        ifc_de_paredes(std::slice::from_ref(p)),
-        OpcoesDoRevit::ligadas(),
-    )
+    converter_com(ifc_de_paredes(std::slice::from_ref(p)), so_o_eixo())
 }
 
 fn desligada(p: &ParedeTeste) -> Conversao {
@@ -309,7 +313,8 @@ fn porta_janela_e_vao_acompanham_a_parede_trocada() {
         [2550.0, 300.0, 100.0, 500.0]
     );
     // A porta tem o Y local no X negativo da parede, que é a esquerda de quem vai do início ao fim: o
-    // lado de referência da parede de eixo no centro.
+    // lado de referência da parede de eixo no centro. A dobradiça segue a regra de hoje, que tem defeito
+    // conhecido quando a porta abre para a referência (docs/leitor-ifc-conversao.md, pendência 4).
     assert_eq!(
         de(TipoAbertura::Porta).sentido,
         Some(SentidoAbertura {
@@ -345,6 +350,57 @@ fn trocada_da_o_mesmo_que_a_parede_escrita_com_o_comprimento_no_x() {
             }
         }
     }
+}
+
+/// Troca um trecho que tem de aparecer uma vez só no arquivo.
+fn trocar(ifc: String, de: &str, para: &str) -> String {
+    assert_eq!(ifc.matches(de).count(), 1, "{de}");
+    ifc.replacen(de, para, 1)
+}
+
+/// A mesma parede trocada, escrita com `IfcRectangleProfileDef` e o sólido girado 90° no `Position`:
+/// o comprimento está no X do perfil, mas no Y da parede.
+#[test]
+fn perfil_retangular_com_o_solido_girado_da_o_mesmo() {
+    let teste = trocada();
+    let ifc = String::from_utf8(ifc_de_paredes(std::slice::from_ref(&teste))).expect("texto");
+    let ifc = trocar(
+        ifc,
+        "#1006=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#1005);",
+        "#900=IFCCARTESIANPOINT((0.,1185.,0.));\n#901=IFCDIRECTION((0.,1.,0.));\n\
+#902=IFCAXIS2PLACEMENT3D(#900,#7,#901);\n#1006=IFCRECTANGLEPROFILEDEF(.AREA.,$,$,2370.,160.);",
+    );
+    let ifc = trocar(
+        ifc,
+        "IFCEXTRUDEDAREASOLID(#1006,#5,",
+        "IFCEXTRUDEDAREASOLID(#1006,#902,",
+    );
+    let c = converter_com(ifc.into_bytes(), so_o_eixo());
+    assert!(mesmo_retangulo(unica(&c), &teste));
+    mesma_conversao(&c, &ligada(&teste), "perfil retangular girado");
+}
+
+/// O vão desenhado de frente (perfil no plano da parede) e extrudado ao longo da espessura dá o mesmo
+/// que o desenhado em planta.
+#[test]
+fn vao_extrudado_na_espessura_da_parede_trocada_da_o_mesmo() {
+    let teste = trocada().com_vao(porta((0.0, 700.0), (400.0, 800.0), 90.0));
+    let ifc = String::from_utf8(ifc_de_paredes(std::slice::from_ref(&teste))).expect("texto");
+    let ifc = trocar(
+        ifc,
+        "#1109=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#1108);",
+        "#900=IFCCARTESIANPOINT((-200.,0.,1050.));\n#901=IFCDIRECTION((0.,1.,0.));\n\
+#902=IFCDIRECTION((1.,0.,0.));\n#903=IFCAXIS2PLACEMENT3D(#900,#902,#901);\n\
+#1109=IFCRECTANGLEPROFILEDEF(.AREA.,$,$,800.,2100.);",
+    );
+    let ifc = trocar(
+        ifc,
+        "IFCEXTRUDEDAREASOLID(#1109,#5,#7,2100.000000000)",
+        "IFCEXTRUDEDAREASOLID(#1109,#903,#7,400.)",
+    );
+    let c = converter_com(ifc.into_bytes(), so_o_eixo());
+    assert_eq!(c.aberturas.len(), 1, "{:?}", c.avisos);
+    mesma_conversao(&c, &ligada(&teste), "vão de frente");
 }
 
 #[test]
@@ -481,7 +537,7 @@ fn trazer_de_novo_nao_muda_nada_e_corrige_a_parede_que_entrou_trocada() {
 fn ligada_num_ifc_do_axiordos_so_acrescenta_o_aviso() {
     let (ifc, _, _, _) = exportar_exemplo(0);
     let antes = converter_com(ifc.clone(), OpcoesDoRevit::default());
-    let mut depois = converter_com(ifc, OpcoesDoRevit::ligadas());
+    let mut depois = converter_com(ifc, so_o_eixo());
     assert_eq!(avisos(&depois, "IR029"), depois.paredes.len());
     depois.avisos.retain(|a| a.codigo != "IR029");
     depois.relatorio.tempo = antes.relatorio.tempo;

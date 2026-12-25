@@ -4,7 +4,7 @@
 //! aninhamento de listas profundo (dentro de um produto que a geometria decodifica). Propriedade:
 //! `ler_bytes` devolve `Ok` ou `Err` no prazo, sem derrubar o processo. Panic pego pela proteção
 //! e `TempoEsgotado` reprovam: são defeitos a investigar. As bases são o nosso exportador (completo
-//! e leve) e os 14 arquivos do corpus pequeno.
+//! e leve), os 14 arquivos do corpus pequeno e um sintético com paredes como a `rvt` as grava.
 //!
 //! Semente fixa por padrão (`LEITOR_IFC_SEMENTE`, número ou `aleatoria`); casos em
 //! `LEITOR_IFC_CASOS` (padrão 3000 no teste normal). `fuzz_100_mil` (ignorado) roda 100 mil.
@@ -15,8 +15,9 @@ use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use comum::eixo::{Folha, ParedeTeste, Uso, VaoTeste, ifc_de_paredes};
 use comum::{arquivos_publicos, exportar_exemplo, opcoes};
-use leitor_ifc::{Erro, Opcoes, OpcoesConversao, ler_bytes};
+use leitor_ifc::{Erro, Opcoes, OpcoesConversao, OpcoesDoRevit, ler_bytes};
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 
@@ -251,11 +252,32 @@ fn bases() -> Vec<(String, Vec<u8>)> {
             std::fs::read(&caminho).expect("ler corpus"),
         ));
     }
+    // Paredes com a espessura no X e um vão: o que as opções do Revit leem.
+    let parede = |uso| {
+        ParedeTeste::caixa(-80.0, 80.0, 0.0, 2370.0)
+            .com_uso(uso)
+            .com_vao(VaoTeste {
+                centro: (0.0, 700.0),
+                medidas: (400.0, 800.0),
+                z: 0.0,
+                altura: 2100.0,
+                folha: Folha::Porta("SINGLE_SWING_LEFT", 90.0),
+            })
+    };
+    lista.push((
+        "paredes-do-revit".to_string(),
+        ifc_de_paredes(&[
+            parede(Uso::NaParede("AXIS1")),
+            parede(Uso::NoTipo("AXIS1")).em(5000.0, 0.0, 30.0),
+            parede(Uso::Nenhum).em(9000.0, 0.0, 0.0),
+        ]),
+    ));
     lista
 }
 
 /// Roda `casos` mutações. Com `converter`, cada arquivo que a leitura aceita também passa pela
-/// conversão: panic ou tempo esgotado na conversão reprovam o caso.
+/// conversão, metade dos casos com as opções do Revit: panic ou tempo esgotado na conversão reprovam o
+/// caso.
 fn roda(casos: u32, nome: &str, converter: bool) {
     silenciar_panics_da_leitura();
     let bases = bases();
@@ -281,6 +303,8 @@ fn roda(casos: u32, nome: &str, converter: bool) {
     let mut executor = proptest::test_runner::TestRunner::new(config);
     let resultado = executor.run(&estrategia, |(i, m)| {
         let bytes = aplicar(&bases[i].1, &m);
+        // Pelo conteúdo, e não ao acaso, para o caso que falhar se repetir igual.
+        let do_revit = bytes.iter().fold(0u8, |a, b| a ^ b).count_ones() % 2 == 1;
         let inicio = Instant::now();
         let r = ler_bytes(bytes, &opcoes_do_fuzz());
         let tempo = inicio.elapsed();
@@ -293,6 +317,11 @@ fn roda(casos: u32, nome: &str, converter: bool) {
             let opcoes_conversao = OpcoesConversao {
                 tempo_maximo: TEMPO_POR_CASO,
                 leituras_simultaneas_maximas: usize::MAX,
+                revit: if do_revit {
+                    OpcoesDoRevit::ligadas()
+                } else {
+                    OpcoesDoRevit::default()
+                },
                 ..OpcoesConversao::default()
             };
             let inicio_conversao = Instant::now();

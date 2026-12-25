@@ -1,5 +1,5 @@
 //! A importação de IFC comum não muda com as opções só do Revit (`OpcoesConversao::revit`), que vêm
-//! desligadas: a conversão inteira de cada arquivo do repositório é comparada com o retrato dela em
+//! desligadas: a conversão de cada arquivo do repositório (das malhas, só contagens e caixa) é comparada com o retrato dela em
 //! `tests/dados/retrato/`.
 //!
 //! **De onde veio o "antes":** os retratos foram gravados por este mesmo teste no commit `6ddec77`,

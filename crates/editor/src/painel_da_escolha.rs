@@ -234,7 +234,10 @@ pub fn painel(
             aberto: aberto_texto,
         };
     }
-    let dica = if pode_abrir_grupo {
+    // Com grupo aberto, o Esc que sobra fecha o grupo; sem ele, sai do modo.
+    let dica = if aberto.is_some() {
+        "Ctrl soma, Shift alterna. Esc limpa a escolha, e de novo fecha o grupo."
+    } else if pode_abrir_grupo {
         "Duplo clique abre o grupo. Ctrl soma, Shift alterna. Esc limpa a escolha."
     } else {
         "Ctrl soma, Shift alterna. Esc limpa a escolha, e de novo sai do modo."

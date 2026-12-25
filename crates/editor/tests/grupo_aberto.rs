@@ -1026,3 +1026,194 @@ fn g4b_b3_salvar_com_o_grupo_aberto_e_reabrir_leva_o_grupo_e_nada_fica_aberto() 
         .expect("fechar o documento aberto");
     let _ = std::fs::remove_dir_all(&pasta);
 }
+
+// ----- Correções do G4 (revisão do Opus, correcoes-G4.md) -----
+
+/// Sessão como `sessao_com`, com um segundo objeto (`outro`, no mesmo nível, com posição identidade) e a edição no
+/// primeiro. Devolve (sessão, id do primeiro, id do segundo).
+fn sessao_com_dois_objetos(
+    m: &ModeloLivre,
+    outro: &ModeloLivre,
+) -> (Sessao, Id<ObjetoLivre>, Id<ObjetoLivre>) {
+    let mut s = Sessao::nova();
+    s.definir_viewport(1000.0, 800.0);
+    let id = s.inserir_modelo_livre().unwrap();
+    let segundo = s.inserir_modelo_livre().unwrap();
+    let geometria = para_geometria(m).unwrap();
+    let geometria_outro = para_geometria(outro).unwrap();
+    let mut projeto = s.projeto().clone();
+    let ambiente = projeto.modelos_livres().obter(id).unwrap().ambiente;
+    let ambiente_outro = projeto.modelos_livres().obter(segundo).unwrap().ambiente;
+    projeto
+        .transacao("t", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "P".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            tx.alterar(ambiente, |a: &mut Ambiente| a.nivel = Some(nivel))?;
+            tx.alterar(ambiente_outro, |a: &mut Ambiente| a.nivel = Some(nivel))?;
+            tx.alterar(id, |o: &mut ObjetoLivre| {
+                o.geometria = geometria.clone();
+                o.posicao = Transformacao::identidade();
+            })?;
+            tx.alterar(segundo, |o: &mut ObjetoLivre| {
+                o.geometria = geometria_outro.clone();
+                o.posicao = Transformacao::identidade();
+            })?;
+            Ok(())
+        })
+        .unwrap();
+    let mut s = Sessao::com_projeto(projeto);
+    s.definir_viewport(1000.0, 800.0);
+    s.atualizar_modelos_livres();
+    let cena = s
+        .cena()
+        .id_de(ReferenciaObjeto::ModeloLivre { objeto: id })
+        .unwrap();
+    s.duplo_clique(cena);
+    assert_eq!(s.editando_livre(), Some(id));
+    s.enquadrar_selecao();
+    (s, id, segundo)
+}
+
+/// Item 1: o painel com grupo aberto e uma face escolhida diz a frase com "fecha o grupo".
+#[test]
+fn c1_painel_aberto_com_uma_face_diz_que_esc_de_novo_fecha_o_grupo() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    let painel = s.painel_da_escolha().expect("há painel");
+    assert_eq!(
+        painel.dica,
+        "Ctrl soma, Shift alterna. Esc limpa a escolha, e de novo fecha o grupo."
+    );
+}
+
+/// Item 2: fechar o grupo limpa a mensagem que ficou (o G com P aberto deixa uma).
+#[test]
+fn c2_fechar_grupo_limpa_a_mensagem_do_grupo_aberto() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    s.agrupar_escolhidos_livres();
+    assert_eq!(
+        s.mensagem(),
+        "Feche o grupo para agrupar. Não há grupo dentro de grupo."
+    );
+    s.fechar_grupo();
+    assert_eq!(s.grupo_em_edicao(), None);
+    assert_eq!(s.mensagem(), "", "fechar o grupo limpa a mensagem");
+}
+
+/// Item 2: o Esc que fecha o grupo também limpa a mensagem.
+#[test]
+fn c2_esc_que_fecha_o_grupo_limpa_a_mensagem() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    s.agrupar_escolhidos_livres();
+    s.esc_na_edicao_livre();
+    s.esc_na_edicao_livre();
+    assert_eq!(s.grupo_em_edicao(), None, "o 2º Esc fecha");
+    assert_eq!(s.mensagem(), "", "o fechar limpa a mensagem");
+}
+
+/// Item 3: com uma face pega no Puxar, G e Shift+G não mudam a mensagem nem soltam a face (a operação vem antes).
+#[test]
+fn c3_agrupar_e_desagrupar_com_puxar_pego_e_grupo_aberto_nao_mudam_nada() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    let cid = s
+        .cena()
+        .id_de(ReferenciaObjeto::ModeloLivre { objeto: id })
+        .unwrap();
+    let pos = pixel_do_ponto(&mut s, id, v(0.3, 0.3, 0.6));
+    s.definir_ferramenta(Ferramenta::Puxar);
+    s.fita_mover(pos.0, pos.1);
+    s.clicar_em(cid, pos.0, pos.1, Modificadores::default());
+    let antes = s.mensagem().to_owned();
+    s.agrupar_escolhidos_livres();
+    assert_eq!(
+        s.mensagem(),
+        antes,
+        "G com o Puxar pego: a mensagem não muda"
+    );
+    s.desagrupar_escolhidos_livres();
+    assert_eq!(
+        s.mensagem(),
+        antes,
+        "Shift+G com o Puxar pego: a mensagem não muda"
+    );
+    assert_eq!(s.grupo_em_edicao(), Some(p), "P segue aberto");
+}
+
+/// Item 5: triplo clique com o grupo aberto escolhe só o que é de P (as faces que a face clicada liga, de fora, ficam
+/// de fora).
+#[test]
+fn c5_triplo_com_grupo_aberto_so_escolhe_o_que_e_de_p() {
+    for trocada in [false, true] {
+        let (m, a, _b) = armarios_encostados(trocada);
+        let (mut s, id) = sessao_com_chave(&m);
+        s.abrir_grupo(a);
+        clicar_n(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default(), 3);
+        assert_eq!(
+            s.grupo_em_edicao(),
+            Some(a),
+            "trocada {trocada}: segue aberto"
+        );
+        assert!(!escolha(&s).is_empty(), "trocada {trocada}: algo escolhido");
+        for alvo in escolha(&s) {
+            assert_eq!(
+                grupo_de(&m, alvo),
+                Some(a),
+                "trocada {trocada}: {alvo:?} não é de A"
+            );
+        }
+    }
+}
+
+/// Item 6 (A3): clique em outro objeto com P aberto: devolve true, sai do modo, fecha P e deixa o outro selecionado.
+#[test]
+fn a3_clique_em_outro_objeto_com_p_aberto_sai_do_modo_e_seleciona_o_outro() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let mut outro = ModeloLivre::novo();
+    caixa_solta(&mut outro, v(6.0, 0.0, 0.0));
+    let (mut s, id, segundo) = sessao_com_dois_objetos(&m, &outro);
+    s.definir_clique_em_grupo(true);
+    s.abrir_grupo(p);
+    assert_eq!(s.grupo_em_edicao(), Some(p));
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    let pos = pixel_do_ponto(&mut s, id, v(6.3, 0.3, 0.6));
+    assert!(
+        pos.0 >= 0.0 && pos.0 <= 1000.0 && pos.1 >= 0.0 && pos.1 <= 800.0,
+        "o outro objeto aparece na vista: {pos:?}"
+    );
+    s.fita_mover(pos.0, pos.1);
+    let saiu = s.clicar_na_edicao_livre(pos, Modificadores::default(), 1);
+    assert!(saiu, "o clique em outro objeto devolve true");
+    assert_eq!(s.editando_livre(), None, "o modo fecha");
+    assert_eq!(s.grupo_em_edicao(), None, "P fecha");
+    assert!(
+        s.selecao().contem(editor::Item::ModeloLivre(segundo)),
+        "o outro objeto fica selecionado"
+    );
+}
+
+/// Item 7: Shift em face comum com P aberto não muda nada: P segue aberto e a escolha fica como estava.
+#[test]
+fn c7_shift_em_face_comum_com_p_aberto_nao_muda_nada() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    let antes = escolha(&s);
+    clicar(&mut s, id, v(4.3, 0.3, 0.6), shift());
+    assert_eq!(s.grupo_em_edicao(), Some(p), "P segue aberto");
+    assert_eq!(escolha(&s), antes, "Shift em face comum não escolhe nada");
+}

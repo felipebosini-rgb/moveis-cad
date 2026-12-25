@@ -38,7 +38,7 @@ O perfil tem dois cadastros de usinagem, e nenhum substitui o outro por enquanto
 | `origem` | canto | | Canto da mesa onde fica o zero (`inferior_esquerdo`, `inferior_direito`, `superior_esquerdo`, `superior_direito`). Os eixos não mudam: ver a seção seguinte | um dos quatro |
 | `comprimento_da_chapa_em` | eixo | | Eixo da mesa ao longo do qual corre o comprimento da chapa (`x` ou `y`). `y` gira a chapa 90 graus (ver a seção seguinte). Ausente vale `x` | `x` ou `y` |
 | `zero_z` | texto | | Altura do zero do Z: `topo_da_chapa` ou `mesa_de_sacrificio` (face da mesa) | um dos dois |
-| `altura_segura` | medida | mm | Altura acima do topo da chapa em que a ferramenta anda rápido sem tocar em nada | mais que 0 e até 500 mm |
+| `altura_segura` | medida | mm | Altura acima do topo da chapa em que a ferramenta anda rápido sem tocar em nada | mais que 0 e até 500 mm; em arquivo que se importa ou se salva (`.axmaq`, `.axperfil`), no mínimo 2 mm |
 | `entrada_maxima_na_mesa` | medida | mm | Quanto a ferramenta pode entrar na mesa de sacrifício ao cortar passante. Zero = não entra | de 0 a 5 mm (acima disso é engano de unidade) |
 
 ## Origem e eixos da mesa

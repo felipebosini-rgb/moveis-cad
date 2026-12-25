@@ -4506,7 +4506,7 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
 
 ### D8, M2 e M3: vista interna e corte do móvel
 
-- **Estado.** No M1b só existem as ferramentas de `trecho.rs`; a interna entra no M2 e o corte no M3.
+- **Estado.** A interna é desenhada desde o M2; o corte entra no M3.
 - **Coordenadas**: sistema reto do trecho, sem somar caixa nem folga (interna h = x, v = z; corte h = -y, v = z),
   arredondadas ao µm em `trecho::projetar_no_trecho`. Só `Chapa` projeta; ligação a `Movel` é mantida.
 - **Cadeias**: limites em µm, lidos das chapas gravadas; pontas da caixa do trecho mais as faces das peças que cruzam

@@ -1,5 +1,5 @@
 //! Agrupar e desagrupar (etapa 2E, contrato 2E-6a): a conta de juntar peças num grupo do usuário e de desfazer um. A
-//! tela vem no 6b; aqui só o modelo.
+//! tela fica no editor (sessão e painel); aqui só o modelo.
 //!
 //! Uma **unidade** é o que vira uma peça do grupo novo: as faces ligadas por vértice comum dentro do mesmo grupo de
 //! origem, as arestas soltas ligadas a elas por vértice (em cadeia), e as soltas apoiadas numa face da unidade (ver

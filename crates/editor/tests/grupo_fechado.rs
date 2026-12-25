@@ -866,7 +866,8 @@ fn m6_p_bloqueado_recusa_com_a_frase_de_grupo_bloqueado_e_o_clique_escolhe_p() {
         let (mut s, id) = sessao_com_p_escolhido(&m, p);
         let antes = assinatura(&s, id);
         s.desagrupar_escolhidos_livres();
-        assert_eq!(s.mensagem(), frase, "desagrupar");
+        // O Desagrupar recusa antes de chamar a gravação: a frase dele é a curta.
+        assert_eq!(s.mensagem(), "o grupo está bloqueado", "desagrupar");
         assert_eq!(
             assinatura(&s, id),
             antes,

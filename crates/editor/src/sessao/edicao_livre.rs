@@ -567,6 +567,7 @@ fn montar_destaques(
                     cor: cor_da_aresta,
                 });
             }
+            AlvoRef::Grupo(_) => {}
             AlvoRef::Vertice(id) => {
                 let Some(v) = pecas.alvos.vertice(id) else {
                     continue;

@@ -17,6 +17,10 @@
 //! [`por_peca`] põe uma divisória (risco em pé) ou uma prateleira fixa (risco deitado) dentro de
 //! um móvel simples; [`pecas_do_movel`], [`corrigir_peca`] e [`tirar_peca`] listam, corrigem e
 //! tiram essas peças. Móvel que não é simples fica com o Windows.
+//!
+//! [`ler_risco`] lê o traço da caneta: quase reto (divisória ou prateleira) ou um contorno (móvel).
+//! [`palpite`] diz que tipo de móvel o contorno parece, e [`previa`] diz o retângulo exato que
+//! [`criar_movel`] criaria, com a frase de recusa se houver uma. Nada disso grava.
 
 #![forbid(unsafe_code)]
 
@@ -24,6 +28,7 @@ mod avisos;
 mod corrigir;
 mod na_face;
 mod pecas;
+mod risco;
 
 pub use avisos::{AvisoDoMovel, avisos};
 pub use corrigir::{MudancaDoMovel, corrigir_movel};
@@ -31,6 +36,10 @@ pub use na_face::{MovelDaFace, moveis_da_face};
 pub use pecas::{
     IdDaPeca, PecaDoMovel, PecaPosta, corrigir_peca, pecas_do_movel, por_peca, tirar_peca,
 };
+pub use risco::{Risco, ler_risco, palpite};
+
+/// A fonte de ids da tela (`IdsAleatorios`), para o `web` não depender do `chapas`.
+pub use chapas::IdsAleatorios;
 
 use chapas::limites::LimitesDaCaixa;
 use chapas::pontos_de_partida::{self, FerragensPartida, MateriaisPartida};
@@ -133,24 +142,8 @@ pub fn criar_movel(
     let face_atual = refazer(projeto, face)?;
     let face = &face_atual;
 
-    let (x_a, x_b) = ordenar(retangulo.x0, retangulo.x1);
-    let (z_a, z_b) = ordenar(retangulo.z0, retangulo.z1);
-
-    // Largura, em mm e arredondada a 10 mm nas bordas; depois limitada à face.
-    let esquerda = borda_esquerda(x_a, face.largura);
-    let direita = borda_direita(x_b, face.largura);
-    let largura_mm = ((((direita - esquerda) * 10.0) + 1e-6).floor() / 10.0).max(0.0);
-
-    // Altura. Base e torre vão ao piso; aéreo e nicho sobem a partir do menor z.
-    let topo = a_dez(z_b);
-    let (z, altura_total) = if tipo.no_piso() {
-        (0.0, topo)
-    } else {
-        let z = a_dez(z_a).max(0.0);
-        (z, topo - z)
-    };
-    let largura_m = medida_de_mm(largura_mm);
-    let altura_m = medida_de_mm(altura_total);
+    let medidas = medidas_do_retangulo(face, tipo, retangulo);
+    let (esquerda, direita) = (medidas.esquerda, medidas.direita);
 
     // Parede e materiais são achados antes da conferência, porque o material da caixa muda a
     // conta; a recusa da parede (sem trecho na face) só sai depois da conferência.
@@ -161,25 +154,11 @@ pub fn criar_movel(
     let plano = plano_de_materiais(projeto, ambiente_da_parede_achada, tipo);
 
     // Limites da caixa, conferidos antes de tocar no projeto.
-    let rascunho = montar(
-        tipo,
-        &MateriaisPartida {
-            caixa: Id::novo(),
-            fundo: Id::novo(),
-            frente: Id::novo(),
-            fita_caixa: None,
-            fita_frente: None,
-        },
-        &FerragensPartida::default(),
-        largura_m,
-        altura_m,
-    );
-    let pes = rascunho.trechos[0].caixa.base.altura_da_base();
-    let profundidade = rascunho.trechos[0].caixa.profundidade.mm();
-    let caixa_mat = valor_do_material(projeto, &plano.caixa).ok_or(MSG_DESENHO)?;
-    let fundo_mat = valor_do_material(projeto, &plano.fundo).ok_or(MSG_DESENHO)?;
-    let limites = LimitesDaCaixa::novo(&caixa_mat, Some(&fundo_mat)).ok_or(MSG_DESENHO)?;
-    limites.conferir_medidas(Some(largura_m), Some(altura_m), None, pes)?;
+    let profundidade = match conferir_caixa(projeto, &plano, tipo, &medidas) {
+        Ok(profundidade) => profundidade,
+        Err(Recusa::Desenho) => return Err(MSG_DESENHO.into()),
+        Err(Recusa::Medida(frase)) => return Err(frase),
+    };
 
     // A parede da face, e ela tem de existir no projeto.
     let parede_da_face: ParedeDaFace = candidato.ok_or(MSG_MUDOU)?;
@@ -196,7 +175,7 @@ pub fn criar_movel(
     let py = q.e.y + r[1] * esquerda + n[1] * profundidade;
 
     // A altura é relativa ao nível da face; o móvel é relativo ao piso do ambiente.
-    let pz = z + elevacao - projeto.cota_do_ambiente(ambiente);
+    let pz = medidas.z + elevacao - projeto.cota_do_ambiente(ambiente);
     let posicao = Transformacao {
         translacao: [px, py, pz],
         rotacao: [[r[0], -n[0], 0.0], [r[1], -n[1], 0.0], [0.0, 0.0, 1.0]],
@@ -235,7 +214,13 @@ pub fn criar_movel(
                 fita_caixa: plano.fita_caixa,
                 fita_frente: plano.fita_frente,
             };
-            let mut receita = montar(tipo, &materiais, &plano.ferragens, largura_m, altura_m);
+            let mut receita = montar(
+                tipo,
+                &materiais,
+                &plano.ferragens,
+                medidas.largura_m,
+                medidas.altura_m,
+            );
             if let Some(fundo) = plano.padrao_fundo {
                 receita.padrao.fundo = fundo;
             }
@@ -272,6 +257,69 @@ pub fn criar_movel(
         },
         registro,
     ))
+}
+
+/// O que `criar_movel` faria com o retângulo: o retângulo já cortado nos cantos e arredondado (em
+/// mm na face, `x0 <= x1` e `z0 <= z1`), e a frase com que recusaria, se recusa.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Previa {
+    pub retangulo: Retangulo,
+    /// A frase com que `criar_movel` recusaria (medida fora do limite). `None`: pode criar.
+    pub recusa: Option<String>,
+}
+
+/// A prévia de `criar_movel` no mesmo retângulo, sem gravar nada: a mesma conta e as mesmas
+/// conferências, na mesma ordem. Desenho inválido ou parede que mudou saem como `Err` com a frase
+/// de `criar_movel`; medida fora do limite sai como `Ok` com `recusa`.
+pub fn previa(
+    projeto: &Projeto,
+    face: &Face,
+    tipo: TipoDeMovel,
+    retangulo: &Retangulo,
+) -> Result<Previa, String> {
+    if ![retangulo.x0, retangulo.x1, retangulo.z0, retangulo.z1]
+        .iter()
+        .all(|v| v.is_finite() && v.abs() <= LIMITE_MODULO_MM)
+    {
+        return Err(MSG_DESENHO.into());
+    }
+    let face_atual = refazer(projeto, face)?;
+    let face = &face_atual;
+
+    let medidas = medidas_do_retangulo(face, tipo, retangulo);
+    let (esquerda, direita) = (medidas.esquerda, medidas.direita);
+    let candidato = escolher_parede(face, esquerda, direita);
+    let ambiente_da_parede_achada = candidato
+        .and_then(|p| projeto.obter(p.parede))
+        .map(|p| p.ambiente);
+    let plano = plano_de_materiais(projeto, ambiente_da_parede_achada, tipo);
+
+    let riscado = Retangulo {
+        x0: esquerda,
+        x1: direita,
+        z0: medidas.z,
+        // Altura zero ou negativa (contorno todo abaixo do piso): o retângulo fica sem altura.
+        z1: medidas.z + medidas.altura_total.max(0.0),
+    };
+    match conferir_caixa(projeto, &plano, tipo, &medidas) {
+        Ok(_) => {}
+        Err(Recusa::Desenho) => return Err(MSG_DESENHO.into()),
+        Err(Recusa::Medida(frase)) => {
+            return Ok(Previa {
+                retangulo: riscado,
+                recusa: Some(frase),
+            });
+        }
+    }
+
+    // A mesma parede e posição que `criar_movel` exige antes de gravar.
+    let parede = candidato.ok_or(MSG_MUDOU)?;
+    projeto.obter(parede.parede).ok_or(MSG_MUDOU)?;
+    quadro(projeto, face).ok_or(MSG_MUDOU)?;
+    Ok(Previa {
+        retangulo: riscado,
+        recusa: None,
+    })
 }
 
 /// Recalcula as chapas do móvel e funde o registro delas no `registro` da transação, para o passo
@@ -345,6 +393,86 @@ fn medida_de_mm(mm: f64) -> Medida {
 
 fn ordenar(a: f64, b: f64) -> (f64, f64) {
     if a <= b { (a, b) } else { (b, a) }
+}
+
+/// As medidas que `criar_movel` e `previa` tiram do retângulo, na face, em mm: as bordas, o piso e
+/// a altura (arredondados a 10 mm e limitados à face).
+struct Medidas {
+    /// Borda esquerda e direita, desde o canto esquerdo da face.
+    esquerda: f64,
+    direita: f64,
+    /// Piso do móvel (z) e altura do pé ao topo (pode sair zero ou negativa).
+    z: f64,
+    altura_total: f64,
+    largura_m: Medida,
+    altura_m: Medida,
+}
+
+/// Bordas, piso e altura do retângulo na `face`: a conta de `criar_movel`, num lugar só.
+fn medidas_do_retangulo(face: &Face, tipo: TipoDeMovel, retangulo: &Retangulo) -> Medidas {
+    let (x_a, x_b) = ordenar(retangulo.x0, retangulo.x1);
+    let (z_a, z_b) = ordenar(retangulo.z0, retangulo.z1);
+
+    // Largura, em mm e arredondada a 10 mm nas bordas; depois limitada à face.
+    let esquerda = borda_esquerda(x_a, face.largura);
+    let direita = borda_direita(x_b, face.largura);
+    let largura_mm = ((((direita - esquerda) * 10.0) + 1e-6).floor() / 10.0).max(0.0);
+
+    // Altura. Base e torre vão ao piso; aéreo e nicho sobem a partir do menor z.
+    let topo = a_dez(z_b);
+    let (z, altura_total) = if tipo.no_piso() {
+        (0.0, topo)
+    } else {
+        let z = a_dez(z_a).max(0.0);
+        (z, topo - z)
+    };
+    Medidas {
+        esquerda,
+        direita,
+        z,
+        altura_total,
+        largura_m: medida_de_mm(largura_mm),
+        altura_m: medida_de_mm(altura_total),
+    }
+}
+
+/// Por que a caixa não serve: o desenho (material ou limite que não se confere) ou a medida fora
+/// do limite, com a frase que `criar_movel` diz.
+enum Recusa {
+    Desenho,
+    Medida(String),
+}
+
+/// Confere largura e altura com os limites da caixa do `plano`. Devolve a profundidade do ponto de
+/// partida: a traseira nasce essa distância para dentro da parede.
+fn conferir_caixa(
+    projeto: &Projeto,
+    plano: &Plano,
+    tipo: TipoDeMovel,
+    medidas: &Medidas,
+) -> Result<f64, Recusa> {
+    let rascunho = montar(
+        tipo,
+        &MateriaisPartida {
+            caixa: Id::novo(),
+            fundo: Id::novo(),
+            frente: Id::novo(),
+            fita_caixa: None,
+            fita_frente: None,
+        },
+        &FerragensPartida::default(),
+        medidas.largura_m,
+        medidas.altura_m,
+    );
+    let pes = rascunho.trechos[0].caixa.base.altura_da_base();
+    let profundidade = rascunho.trechos[0].caixa.profundidade.mm();
+    let caixa_mat = valor_do_material(projeto, &plano.caixa).ok_or(Recusa::Desenho)?;
+    let fundo_mat = valor_do_material(projeto, &plano.fundo).ok_or(Recusa::Desenho)?;
+    let limites = LimitesDaCaixa::novo(&caixa_mat, Some(&fundo_mat)).ok_or(Recusa::Desenho)?;
+    limites
+        .conferir_medidas(Some(medidas.largura_m), Some(medidas.altura_m), None, pes)
+        .map_err(Recusa::Medida)?;
+    Ok(profundidade)
 }
 
 /// A parede da face de maior sobreposição com `[esquerda, direita]` (só conta o que passa de 0);

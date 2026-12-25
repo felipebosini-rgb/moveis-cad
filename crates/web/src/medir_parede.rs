@@ -16,6 +16,7 @@ use modelo::{Abertura, Id, TipoAbertura};
 use crate::croqui_tela::{self as ct, Camera, CampoDeValor, TeclaDoValor, Tela};
 use crate::elevacao_tela::{CotaDaFace, CotaNaVista, Estimados, QualCota};
 use crate::gesto::Ponto;
+use crate::movel_na_parede::PainelDoMovelNovo;
 use crate::ponto_da_parede::PainelDoPonto;
 
 /// Quanto um valor digitado pode diferir do exato e ainda contar como não mudado, em mm.
@@ -110,6 +111,8 @@ pub enum PainelDaVista {
     Ponto(PainelDoPonto),
     /// A grade de tipos, aberta pelo botão "Marcar ponto".
     Tipos,
+    /// O "Móvel novo" do desenho de móvel na parede (M3a-1): o contorno riscado, o tipo e a prévia.
+    MovelNovo(PainelDoMovelNovo),
     Explicacao {
         titulo: &'static str,
         texto: &'static str,
@@ -124,7 +127,9 @@ impl PainelDaVista {
             PainelDaVista::Abertura(p) => p.linhas.iter().any(|l| l.digitado),
             PainelDaVista::PeDireito(p) => p.digitado,
             PainelDaVista::Ponto(p) => p.tem_digitado(),
-            PainelDaVista::Tipos | PainelDaVista::Explicacao { .. } => false,
+            PainelDaVista::Tipos
+            | PainelDaVista::Explicacao { .. }
+            | PainelDaVista::MovelNovo(_) => false,
         }
     }
 }

@@ -126,7 +126,7 @@ fn recusas_do_traco_dizem_a_frase_e_nao_mexem_no_projeto() {
     );
     assert_eq!(
         recusa(&mut c, &[[1400.0, 1100.0], [1400.0, 1500.0]]),
-        "Risque dentro de um móvel."
+        "Contorne o lugar do móvel num traço só. Um risco reto põe divisória ou prateleira dentro de um móvel."
     );
     assert_eq!(
         recusa(&mut c, &[[505.0, 1100.0], [505.0, 1500.0]]),

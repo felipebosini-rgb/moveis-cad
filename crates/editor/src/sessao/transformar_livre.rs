@@ -49,9 +49,10 @@ pub(crate) struct PegadaDeTransformar {
     pub(crate) alvos: Vec<AlvoRef>,
     /// Veio do cursor, e não da escolha: some ao gravar ou largar.
     pub(crate) temporaria: bool,
-    pub(crate) partida: DVec3,    // metros, no objeto
-    pub(crate) partida_mundo: V3, // mm, no mundo
-    pub(crate) previa: Previa,    // calculada uma vez, no primeiro clique
+    pub(crate) partida: DVec3,          // metros, no objeto
+    pub(crate) partida_mundo: V3,       // mm, no mundo
+    pub(crate) previa: Previa,          // calculada uma vez, no primeiro clique
+    pub(crate) previa_da_copia: Previa, // idem: o que aparece com a cópia ligada
 }
 
 /// O deslocamento do cursor, em metros do objeto. Já vem com a trava (a captura é projetada no eixo), e nasce no objeto:
@@ -209,6 +210,7 @@ impl Sessao {
         let partida = ponto_do_desenho(None, &captura);
         let partida_mundo = captura.ponto;
         let previa = modelo_livre::transformar::previa(&modelo, &alvos);
+        let previa_da_copia = modelo_livre::transformar::previa_da_copia(&modelo, &alvos);
         if let Some(e) = self.edicao_livre.as_mut() {
             e.transformar.pegada = Some(Box::new(PegadaDeTransformar {
                 alvos,
@@ -216,6 +218,7 @@ impl Sessao {
                 partida,
                 partida_mundo,
                 previa,
+                previa_da_copia,
             }));
             e.transformar.sob_o_cursor.clear();
             e.inferencia.ponto_inicial = Some(partida_mundo);
@@ -448,7 +451,7 @@ impl Sessao {
             return;
         };
         let captura = e.captura;
-        // Com a cópia, o original não estica: só os segmentos com as duas pontas marcadas aparecem [P2].
+        // Com a cópia, o original não estica: só aparece o que vai ser copiado.
         let copia = e.transformar.copia;
         let verbo = if copia { "Copiar" } else { "Mover" };
         let do_cursor = captura
@@ -476,11 +479,13 @@ impl Sessao {
             }
         };
         let t = pecas.transformacao;
-        let mut linhas = Vec::with_capacity(pegada.previa.segmentos.len());
-        for ([a, b], [anda_a, anda_b]) in &pegada.previa.segmentos {
-            if copia && !(*anda_a && *anda_b) {
-                continue;
-            }
+        let previa = if copia {
+            &pegada.previa_da_copia
+        } else {
+            &pegada.previa
+        };
+        let mut linhas = Vec::with_capacity(previa.segmentos.len());
+        for ([a, b], [anda_a, anda_b]) in &previa.segmentos {
             let pa = if *anda_a { *a + delta } else { *a };
             let pb = if *anda_b { *b + delta } else { *b };
             linhas.push(vista3d::Linha3d {

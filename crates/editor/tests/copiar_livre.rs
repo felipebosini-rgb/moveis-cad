@@ -712,9 +712,10 @@ fn prova_9j_arrasto_com_a_copia_mostra_a_previa_e_grava_uma_vez() {
         s.desenho_apertar(aperto);
         s.fita_mover(ate.0, ate.1);
         s.arrastar_puxar(ate, 4.0 * s.escala());
-        assert!(
-            !s.previa_do_desenho_livre().is_empty(),
-            "{nome}: a prévia do arrasto está vazia"
+        assert_eq!(
+            s.previa_do_desenho_livre().len(),
+            12,
+            "{nome}: a prévia do arrasto não é a caixa inteira"
         );
         assert!(
             s.status().contains("Copiar: 600 mm"),
@@ -818,4 +819,127 @@ fn prova_9l_o_corpo_do_alternar_da_previa_e_do_rodape_nao_abre_o_modelo() {
             );
         }
     }
+}
+
+// ----------------------------------------------------------------- revisão independente (24/12/2026)
+
+/// Três lados do topo escolhidos: a prévia da cópia tem os três, e não o quarto, que liga duas pontas marcadas e não é
+/// copiado. A do Mover mostra o quarto, porque ele anda.
+#[test]
+fn a_previa_da_copia_nao_mostra_a_aresta_que_nao_e_copiada() {
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        s.definir_ferramenta(Ferramenta::Selecionar);
+        let mais = Modificadores {
+            ctrl: true,
+            ..Default::default()
+        };
+        for p in [v(0.2, 0.0, 0.72), v(0.6, 0.2, 0.72), v(0.0, 0.2, 0.72)] {
+            let q = pixel_do_ponto(&mut s, id, p);
+            s.fita_mover(q.0, q.1);
+            s.clicar_na_edicao_livre(q, mais, 1);
+        }
+        assert_eq!(tipos(&s), (0, 3, 0), "{nome}: os três lados");
+        pegar_a_ponta_do_topo(&mut s, id);
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        let q = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.95));
+        s.fita_mover(q.0, q.1);
+        s.alternar_copia_livre();
+        let previa = previa_no_objeto(&s, id);
+        assert_eq!(previa.len(), 3, "{nome}: {previa:?}");
+        digitar(&mut s, "500");
+        s.enter_do_rodape();
+        assert!(
+            estado(&s, id).starts_with("12/15/6"),
+            "{nome}: {}",
+            estado(&s, id)
+        );
+        assert_eq!(tipos(&s), (0, 3, 0), "{nome}: a escolha são as três cópias");
+    }
+}
+
+/// Três cópias seguidas da peça, cada uma da anterior: três passos "Copiar". Desfazer e refazer voltam a cada geometria,
+/// e a geometria gravada aos pedaços é a mesma de uma gravação completa.
+#[test]
+fn tres_copias_seguidas_desfazem_e_refazem_uma_a_uma() {
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        escolher_tudo(&mut s, id);
+        let mut geometrias = vec![geometria_de(&s, id)];
+        for k in 1..=3 {
+            s.definir_ferramenta(Ferramenta::Mover);
+            s.alternar_copia_livre();
+            pegar_a_ponta_do_topo(&mut s, id);
+            s.alternar_trava_na_edicao(EixoMundo::X);
+            let q = pixel_do_ponto(&mut s, id, v(0.35, 0.0, 0.72));
+            s.fita_mover(q.0, q.1);
+            digitar(&mut s, "700");
+            s.enter_do_rodape();
+            assert_eq!(tipos(&s), (6, 0, 0), "{nome}: cópia {k}");
+            let g = geometria_de(&s, id);
+            let completa = para_geometria(&de_geometria(&g).unwrap().0).unwrap();
+            assert_eq!(completa, g, "{nome}: cópia {k}: gravação incompleta");
+            geometrias.push(g);
+        }
+        assert!(estado(&s, id).starts_with("32/48/24 g4"), "{nome}");
+        for k in (0..3).rev() {
+            assert_eq!(s.desfazer().as_deref(), Some("Copiar"), "{nome}: o passo");
+            assert_eq!(geometria_de(&s, id), geometrias[k], "{nome}: desfazer {k}");
+        }
+        for (k, g) in geometrias.iter().enumerate().skip(1) {
+            s.refazer();
+            assert_eq!(&geometria_de(&s, id), g, "{nome}: refazer {k}");
+        }
+    }
+}
+
+/// O clique que volta à partida, com a cópia ligada, recusa com a frase da cópia; e ligar a cópia apaga a recusa do
+/// Mover que estava no rodapé.
+#[test]
+fn clique_na_partida_com_a_copia_diz_que_ficaria_em_cima_do_original() {
+    for (nome, posicao, cota, par) in arranjos() {
+        let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+        escolher_tudo(&mut s, id);
+        let q = pegar_a_ponta_do_topo(&mut s, id);
+        s.clicar_em(0, q.0, q.1, Modificadores::default());
+        assert!(
+            s.status().contains("nada foi movido"),
+            "{nome}: {}",
+            s.status()
+        );
+        s.alternar_copia_livre();
+        assert!(
+            !s.status().contains("nada foi movido"),
+            "{nome}: a frase do Mover ficou: {}",
+            s.status()
+        );
+        s.clicar_em(0, q.0, q.1, Modificadores::default());
+        assert!(
+            s.status().contains("A cópia ficaria em cima do original."),
+            "{nome}: {}",
+            s.status()
+        );
+        assert!(s.copia_ligada() && s.mover_tem_pegada(), "{nome}");
+    }
+}
+
+/// Recusada pelo cálculo (a cópia sairia do limite de 1000 m), a pegada, a caixa e a cópia ficam.
+#[test]
+fn copia_recusada_pelo_calculo_mantem_a_pegada_a_caixa_e_a_copia() {
+    let (_, posicao, cota, par) = arranjos().remove(0);
+    let (mut s, id) = sessao(posicao, cota, par, &caixa_de_prova());
+    escolher_tudo(&mut s, id);
+    pegar_a_ponta_do_topo(&mut s, id);
+    s.alternar_copia_livre();
+    s.alternar_trava_na_edicao(EixoMundo::X);
+    let q = pixel_do_ponto(&mut s, id, v(0.35, 0.0, 0.72));
+    s.fita_mover(q.0, q.1);
+    let (versao, antes) = (s.versao_do_projeto(), geometria_de(&s, id));
+    digitar(&mut s, "2000000");
+    s.enter_do_rodape();
+    assert!(s.status().contains("fora do limite"), "{}", s.status());
+    assert_eq!(s.versao_do_projeto(), versao);
+    assert_eq!(geometria_de(&s, id), antes);
+    assert!(s.mover_tem_pegada() && s.copia_ligada());
+    assert_eq!(s.caixa_de_medidas_livre(), Some("2000000"));
 }

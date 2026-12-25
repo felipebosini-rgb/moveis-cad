@@ -141,9 +141,9 @@ pub struct Transformado {
 /// O resultado de uma cópia gravada (`copiar`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Copiado {
-    /// Se algo nasceu. Falso só quando o que se copia já existe igual no lugar (passo 5 do contrato 2D-5).
+    /// Se algo nasceu. Falso só quando o que se copia já existe igual no lugar.
     pub mudou: bool,
-    /// O que nasceu: as faces novas (sem as arestas) e as instâncias novas.
+    /// O que nasceu: as faces novas (sem as arestas delas), as linhas novas e as instâncias novas.
     pub alvos: Vec<AlvoRef>,
 }
 
@@ -1836,8 +1836,12 @@ pub fn copiar(
             origem: p.grupo,
         });
     }
-    // Desenho (um conjunto plano, ou uma aresta escolhida que nenhum volume levou) ainda não se copia: o passo 5 do
-    // contrato 2D-5 traz isso. Até lá, a cópia recusa.
+    // As soltas desenhadas sobre uma face plana escolhida vão com ela, escolhidas ou não, como no volume e como a prévia
+    // mostra: a aresta e a face em que ela se apoia.
+    let faces_planas: Vec<Id> = planos.iter().flat_map(|p| p.faces.clone()).collect();
+    let apoio: BTreeMap<Id, Id> = apoiadas(modelo, &todas_soltas, &faces_planas)
+        .into_iter()
+        .collect();
     let mut lados: BTreeSet<(Option<Id>, Id, Id)> = BTreeSet::new();
     for f in &esc.faces {
         let Some(face) = modelo.faces.get(f) else {
@@ -1850,12 +1854,11 @@ pub fn copiar(
             }
         }
     }
-    // Arestas escolhidas que sobram: nem lado de face escolhida, nem levadas por um volume. Uma volta fechada de um
-    // mesmo círculo vira um contorno só [P1]; o resto é linha.
-    let sozinhas: Vec<Id> = esc
-        .arestas
-        .iter()
-        .copied()
+    // Arestas que sobram: nem lado de face escolhida, nem levadas por um volume. Uma volta fechada de um mesmo círculo
+    // vira um contorno só; o resto é linha.
+    let candidatas: BTreeSet<Id> = esc.arestas.iter().chain(apoio.keys()).copied().collect();
+    let sozinhas: Vec<Id> = candidatas
+        .into_iter()
         .filter(|e| {
             let Some(ed) = modelo.edges.get(e) else {
                 return false;
@@ -1912,6 +1915,32 @@ pub fn copiar(
             pai[a] = b;
         }
     }
+    // a linha apoiada numa face plana é do desenho dela, mesmo sem vértice comum
+    let plano_da_face: HashMap<Id, usize> = planos
+        .iter()
+        .enumerate()
+        .flat_map(|(k, p)| p.faces.iter().map(move |f| (*f, k)))
+        .collect();
+    for (i, e) in linhas_soltas.iter().enumerate() {
+        if let Some(o) = apoio.get(e).and_then(|f| plano_da_face.get(f)) {
+            let (a, b) = (raiz(&mut pai, *o), raiz(&mut pai, np + nv + i));
+            pai[a] = b;
+        }
+    }
+    // o desenho preso por um vértice a um volume copiado (uma haste no canto da peça) vai para o grupo novo dele
+    let volume_do_vertice: HashMap<Id, usize> = cheios
+        .iter()
+        .enumerate()
+        .flat_map(|(k, p)| p.vertices.iter().map(move |v| (*v, k)))
+        .collect();
+    let mut volume_do_desenho: BTreeMap<usize, usize> = BTreeMap::new();
+    for (v, k) in &dono {
+        if let Some(volume) = volume_do_vertice.get(v) {
+            let r = raiz(&mut pai, *k);
+            let menor = volume_do_desenho.entry(r).or_insert(*volume);
+            *menor = (*menor).min(*volume);
+        }
+    }
     // a curva de cada aresta, pelo par de vértices: diz se um laço plano inteiro é de uma curva só
     let curva_de: HashMap<(Id, Id), Option<Id>> = if planos.is_empty() {
         HashMap::new()
@@ -1922,10 +1951,13 @@ pub fn copiar(
             .map(|e| ((e.a.min(e.b), e.a.max(e.b)), e.curve))
             .collect()
     };
+    // tudo o que se copia anda inteiro, também a linha apoiada, que não está em Vm
+    let novo = |v: Id| t.transform_point3(pl.po(v));
     let mut desenhos: BTreeMap<usize, Desenho> = BTreeMap::new();
     for k in 0..n {
         let r = raiz(&mut pai, k);
         let d = desenhos.entry(r).or_default();
+        d.volume = volume_do_desenho.get(&r).copied();
         if k < np {
             d.origem = planos[k].grupo;
             for f in &planos[k].faces {
@@ -1941,7 +1973,7 @@ pub fn copiar(
                         .collect();
                     let curva = rigida && cs.len() == 1 && !cs.contains(&None);
                     d.contornos.push(ContornoDaCopia {
-                        pontos: laco.iter().map(|v| pl.pn(*v)).collect(),
+                        pontos: laco.iter().map(|v| novo(*v)).collect(),
                         curva,
                     });
                 }
@@ -1950,7 +1982,7 @@ pub fn copiar(
             let v = &voltas[k - np];
             d.origem = v.grupo;
             d.contornos.push(ContornoDaCopia {
-                pontos: v.pontos.iter().map(|x| pl.pn(*x)).collect(),
+                pontos: v.pontos.iter().map(|x| novo(*x)).collect(),
                 curva: rigida,
             });
         } else {
@@ -1958,17 +1990,18 @@ pub fn copiar(
                 continue;
             };
             d.origem = ed.group;
-            d.linhas.push([pl.pn(ed.a), pl.pn(ed.b)]);
+            d.linhas.push([novo(ed.a), novo(ed.b)]);
         }
     }
     let instancias: Vec<Id> = esc.instancias.iter().copied().collect();
     let mut c = m.clone();
-    let mut nasceu = c
+    let (mut nasceu, grupos_dos_volumes) = c
         .operar(prazo, |r| {
             deadline::poll_now();
             let mut feitos = Vec::new();
+            let mut grupos = Vec::with_capacity(volumes.len());
             for v in &volumes {
-                copiar_volume(r, v, t, espelho, rigida, &mut feitos)?;
+                grupos.push(copiar_volume(r, v, t, espelho, rigida, &mut feitos)?);
             }
             for i in &instancias {
                 deadline::poll();
@@ -1980,7 +2013,7 @@ pub fn copiar(
                 r.instances.insert(id, inst);
                 feitos.push(AlvoRef::Instancia(id));
             }
-            Ok(feitos)
+            Ok((feitos, grupos))
         })
         .map_err(ErroTransformar::Livre)?;
     let mut mudou = !nasceu.is_empty();
@@ -1996,7 +2029,10 @@ pub fn copiar(
                 .flat_map(|x| x.pontos.iter().copied())
                 .chain(d.linhas.iter().flatten().copied())
                 .collect();
-            let ctx = contexto_dos_pontos(c.modelo(), &vivos, d.origem, &pontos);
+            let ctx = match d.volume {
+                Some(k) => Some(grupos_dos_volumes[k]),
+                None => contexto_dos_pontos(c.modelo(), &vivos, d.origem, &pontos),
+            };
             let (contornos, linhas) = por_contexto.entry(ctx).or_default();
             contornos.extend(d.contornos);
             linhas.extend(d.linhas);
@@ -2053,10 +2089,12 @@ pub fn copiar(
     })
 }
 
-/// Um conjunto de desenho a refazer na cópia: os contornos e as linhas (já na posição nova) e o grupo de origem.
+/// Um conjunto de desenho a refazer na cópia: os contornos e as linhas (já na posição nova), o grupo de origem e o
+/// volume copiado a que ele está preso por um vértice, se há.
 #[derive(Default)]
 struct Desenho {
     origem: Option<Id>,
+    volume: Option<usize>,
     contornos: Vec<ContornoDaCopia>,
     linhas: Vec<[DVec3; 2]>,
 }
@@ -2100,6 +2138,7 @@ struct Volume {
 
 /// Copia um conjunto com volume para um grupo novo (B9): as faces, as arestas que são lado delas e as soltas que vão
 /// junto, com vértices, arestas e faces novos. Nada é conferido contra o resto do modelo: a cópia pode encostar.
+/// Devolve o grupo novo.
 fn copiar_volume(
     r: &mut Model,
     v: &Volume,
@@ -2107,7 +2146,7 @@ fn copiar_volume(
     espelho: bool,
     rigida: bool,
     feitos: &mut Vec<AlvoRef>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Id> {
     let grupo_id = celulas::proximo_id(r)?;
     let grupo = match v.origem.and_then(|g| r.groups.get(&g).cloned()) {
         Some(origem) => Group {
@@ -2210,7 +2249,7 @@ fn copiar_volume(
         r.faces.insert(id, face);
         feitos.push(AlvoRef::Face(id));
     }
-    Ok(())
+    Ok(grupo_id)
 }
 
 /// Os segmentos que a tela desenha antes do clique: as arestas inteiras e esticadas, com a posição antiga de cada ponta
@@ -2234,7 +2273,58 @@ pub fn previa(m: &ModeloLivre, alvos: &[AlvoRef]) -> Previa {
             segmentos.push(([pl.po(e.a), pl.po(e.b)], [pl.anda(e.a), pl.anda(e.b)]));
         }
     }
-    let mut do_resumo: Vec<DVec3> = vm.iter().map(|v| pl.po(*v)).collect();
+    fechar_previa(
+        modelo,
+        &esc,
+        segmentos,
+        vm.iter().map(|v| pl.po(*v)).collect(),
+    )
+}
+
+/// A prévia de uma cópia (`copiar`): só o que nasce. São as arestas das faces escolhidas, as arestas escolhidas e as
+/// linhas desenhadas sobre essas faces, todas com as duas pontas marcadas. Uma aresta que só liga dois pontos escolhidos
+/// (as verticais, com o topo e a base de uma caixa escolhidos) não entra, porque não é copiada.
+pub fn previa_da_copia(m: &ModeloLivre, alvos: &[AlvoRef]) -> Previa {
+    let modelo = m.modelo();
+    let mut esc = Escolha::de(modelo, alvos);
+    esc.vertices.clear();
+    let faces: Vec<Id> = esc.faces.iter().copied().collect();
+    let sobre: BTreeSet<Id> = apoiadas(modelo, &arestas_soltas(modelo), &faces)
+        .into_iter()
+        .map(|(e, _)| e)
+        .collect();
+    let mut lados: BTreeSet<(Option<Id>, Id, Id)> = BTreeSet::new();
+    for face in faces.iter().filter_map(|f| modelo.faces.get(f)) {
+        for laco in face.loops() {
+            for i in 0..laco.len() {
+                let (a, b) = (laco[i], laco[(i + 1) % laco.len()]);
+                lados.insert((face.group, a.min(b), a.max(b)));
+            }
+        }
+    }
+    let ponto = |v: Id| modelo.vertices.get(&v).map_or(DVec3::ZERO, |x| x.p);
+    let segmentos: Vec<([DVec3; 2], [bool; 2])> = modelo
+        .edges
+        .iter()
+        .filter(|(id, e)| {
+            !e.soft
+                && (esc.arestas.contains(id)
+                    || sobre.contains(id)
+                    || lados.contains(&(e.group, e.a.min(e.b), e.a.max(e.b))))
+        })
+        .map(|(_, e)| ([ponto(e.a), ponto(e.b)], [true, true]))
+        .collect();
+    let pontos = segmentos.iter().flat_map(|(s, _)| *s).collect();
+    fechar_previa(modelo, &esc, segmentos, pontos)
+}
+
+/// Junta aos segmentos as caixas das instâncias escolhidas e, acima do limite, troca tudo pela caixa envolvente.
+fn fechar_previa(
+    modelo: &Model,
+    esc: &Escolha,
+    mut segmentos: Vec<([DVec3; 2], [bool; 2])>,
+    mut do_resumo: Vec<DVec3>,
+) -> Previa {
     for i in &esc.instancias {
         let Some(inst) = modelo.instances.get(i) else {
             continue;

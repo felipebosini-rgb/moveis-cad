@@ -850,6 +850,8 @@ fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
 }
 
 fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Modificadores) {
+    // Soltar o botão com o Ctrl apertado também o desarma: o Ctrl segurado no fim de um arrasto não liga a cópia depois.
+    passo_da_copia(e, teclado::EventoDoCtrl::Mouse);
     match botao {
         0 => e.botoes.esquerdo = false,
         1 => e.botoes.meio = false,
@@ -3836,6 +3838,12 @@ mod testes {
             .find("teclado::EventoDoCtrl::Mouse")
             .expect("ao_apertar desarma o Ctrl");
         assert!(primeiro_return(apertar).is_none_or(|r| mouse < r));
+        // ao_soltar: o Ctrl apertado no meio do arrasto e solto depois do botão não liga a cópia.
+        let soltar = fim_de_funcao("fn ao_soltar(");
+        let mouse = soltar
+            .find("teclado::EventoDoCtrl::Mouse")
+            .expect("ao_soltar desarma o Ctrl");
+        assert!(primeiro_return(soltar).is_none_or(|r| mouse < r));
         // A roda da vista também desarma o Ctrl, na primeira linha do corpo.
         let roda = codigo
             .split("    ligar!(on_roda, |app, e, delta, x, y| {\n")

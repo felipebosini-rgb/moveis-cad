@@ -5,6 +5,11 @@
 
 use std::fmt::Write as _;
 
+use leitor_ifc::{Conversao, OpcoesConversao, OpcoesDoRevit, converter_bytes};
+use modelo::{LadoReferencia, Parede};
+
+use super::{aplicar_e_validar, opcoes};
+
 /// Onde fica o `IfcMaterialLayerSetUsage` da parede.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Uso {
@@ -411,4 +416,96 @@ fn vao(d: &mut String, b: usize, i: usize, k: usize, v: &VaoTeste, sobe: &str, s
         o + 14
     )
     .expect("texto");
+}
+
+/// Converte com as opções do Revit dadas, e confere que o resultado entra num projeto válido.
+pub fn converter_com(ifc: Vec<u8>, revit: OpcoesDoRevit) -> Conversao {
+    let oc = OpcoesConversao {
+        leituras_simultaneas_maximas: usize::MAX,
+        revit,
+        ..OpcoesConversao::default()
+    };
+    let c = converter_bytes(ifc, &opcoes(false), &oc).expect("converter");
+    aplicar_e_validar("parede sintética", &c).expect("aplicar e validar");
+    c
+}
+
+/// A única parede nativa da conversão.
+pub fn unica(c: &Conversao) -> &Parede {
+    assert_eq!(c.paredes.len(), 1, "{:?}", c.avisos);
+    &c.paredes[0].1
+}
+
+/// Comprimento do eixo, mm.
+pub fn comprimento(p: &Parede) -> f64 {
+    (p.fim.x - p.inicio.x).hypot(p.fim.y - p.inicio.y)
+}
+
+pub fn perto(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-5
+}
+
+/// Quantos avisos com este código.
+pub fn avisos(c: &Conversao, codigo: &str) -> usize {
+    c.avisos.iter().filter(|a| a.codigo == codigo).count()
+}
+
+/// Os quatro cantos da parede do modelo, no mundo.
+pub fn cantos(p: &Parede) -> Vec<[f64; 2]> {
+    let l = comprimento(p);
+    let u = [(p.fim.x - p.inicio.x) / l, (p.fim.y - p.inicio.y) / l];
+    let e = p.espessura;
+    let (lo, hi) = match p.lado_referencia {
+        LadoReferencia::Centro => (-e / 2.0, e / 2.0),
+        LadoReferencia::Esquerdo => (-e, 0.0),
+        LadoReferencia::Direito => (0.0, e),
+    };
+    [(0.0, lo), (l, lo), (l, hi), (0.0, hi)]
+        .iter()
+        .map(|(s, n)| {
+            [
+                p.inicio.x + s * u[0] - n * u[1],
+                p.inicio.y + s * u[1] + n * u[0],
+            ]
+        })
+        .collect()
+}
+
+/// Compara as paredes e as aberturas de duas conversões, campo a campo.
+pub fn mesma_conversao(a: &Conversao, b: &Conversao, caso: &str) {
+    assert_eq!(a.paredes.len(), b.paredes.len(), "{caso}: paredes");
+    for ((ia, p), (ib, q)) in a.paredes.iter().zip(&b.paredes) {
+        assert_eq!(ia, ib, "{caso}");
+        assert!(
+            perto(p.inicio.x, q.inicio.x)
+                && perto(p.inicio.y, q.inicio.y)
+                && perto(p.fim.x, q.fim.x)
+                && perto(p.fim.y, q.fim.y)
+                && perto(p.espessura, q.espessura)
+                && perto(p.altura, q.altura)
+                && p.lado_referencia == q.lado_referencia,
+            "{caso}:\n{p:?}\n{q:?}"
+        );
+    }
+    assert_eq!(a.aberturas.len(), b.aberturas.len(), "{caso}: aberturas");
+    for ((ia, p), (ib, q)) in a.aberturas.iter().zip(&b.aberturas) {
+        assert_eq!((ia, p.parede, p.tipo), (ib, q.parede, q.tipo), "{caso}");
+        assert!(
+            perto(p.posicao, q.posicao)
+                && perto(p.largura, q.largura)
+                && perto(p.altura, q.altura)
+                && perto(p.peitoril, q.peitoril)
+                && p.sentido == q.sentido
+                && p.detalhe == q.detalhe,
+            "{caso}:\n{p:?}\n{q:?}"
+        );
+    }
+    assert_eq!(a.avisos, b.avisos, "{caso}: avisos");
+    assert_eq!(a.relatorio.contagens, b.relatorio.contagens, "{caso}");
+}
+
+/// Troca um trecho que tem de aparecer uma vez só no arquivo.
+pub fn trocar(ifc: String, de: &str, para: &str) -> String {
+    assert_eq!(ifc.matches(de).count(), 1, "{de}");
+    ifc.replacen(de, para, 1)
 }

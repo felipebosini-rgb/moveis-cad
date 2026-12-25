@@ -13,6 +13,9 @@
 //! **Comprimento no Y** (só com `OpcoesDoRevit::eixo_pela_espessura`): quando a espessura é o X do
 //! placement, a parede é lida num placement girado um quarto de volta (ver `QUARTO_DE_VOLTA`), em que
 //! o comprimento volta a ser o X. Daí em diante vale tudo o que está acima, sem caso especial.
+//!
+//! **Ponta em degrau** (só com `OpcoesDoRevit::aceitar_pontas_em_degrau`): o contorno de faces paralelas
+//! com escadinha só nas pontas entra reto até o ponto mais distante (ver `degrau.rs`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,13 +28,14 @@ use modelo::{
 use super::contexto::{
     Contexto, Desfecho, EixoLocal, TIPOS_JANELA, TIPOS_PAREDE, TIPOS_PORTA, TIPOS_VAO,
 };
+use super::degrau::{PontasLidas, PontasSimplificadas, ler_pontas};
 use super::forma::{Extrusao, cota_no_mundo, retangulo_alinhado, retangulo_de_pontas_em_angulo};
 use super::geom::{
     TOLERANCIA_ANGULAR, TOLERANCIA_ELEVACAO_MM, TOLERANCIA_MM, Transformacao, e_vertical_unitario,
     proximo, unitario,
 };
 use super::niveis::NivelLido;
-use super::tipos::{MotivoReferencia, PendenteDeReferencia};
+use super::tipos::{MotivoReferencia, ParedeSimplificada, PendenteDeReferencia};
 use crate::erro::Erro;
 
 /// O placement da parede de comprimento no Y, visto do placement do arquivo: o X novo é o **Y
@@ -74,6 +78,8 @@ pub(super) struct ParedeGeo {
     /// é sempre o da linha do meio, e o `Axis` do arquivo vai de canto a canto da face: a conferência
     /// do eixo (`IR005`) é pela reta, não pelas pontas.
     pub em_angulo: bool,
+    /// As pontas do início e do fim, se alguma tem degrau (ver `PontasLidas::simplificada`).
+    pub simplificada: Option<PontasSimplificadas>,
     /// Preenchido quando o comprimento foi escolhido sem o arquivo dizer qual lado é a espessura (só
     /// com `OpcoesDoRevit::eixo_pela_espessura`).
     pub eixo_presumido: Option<EixoPresumido>,
@@ -177,14 +183,31 @@ impl Contexto<'_> {
             }
         };
         // Retângulo alinhado; senão, perfil de pontas em ângulo (trapézio ou paralelogramo), se a
-        // opção estiver ligada. O resto continua referência, com o motivo do retângulo.
-        let (r, em_angulo) = match retangulo_alinhado(&extrusao.pontos) {
-            Ok(r) => (r, false),
+        // opção estiver ligada; senão, com a opção do Revit, pontas em degrau. O resto continua
+        // referência, com o motivo do retângulo.
+        let em_angulo_ligado = self.opcoes.aceitar_pontas_em_angulo;
+        let sem_degrau = |retangulo, em_angulo| PontasLidas {
+            retangulo,
+            em_angulo,
+            simplificada: None,
+        };
+        let pontas = match retangulo_alinhado(&extrusao.pontos) {
+            Ok(r) => sem_degrau(r, false),
             Err(motivo) => match retangulo_de_pontas_em_angulo(&extrusao.pontos) {
-                Some(r) if self.opcoes.aceitar_pontas_em_angulo => (r, true),
-                _ => return Err(motivo),
+                Some(r) if em_angulo_ligado => sem_degrau(r, true),
+                _ if !self.opcoes.revit.aceitar_pontas_em_degrau => return Err(motivo),
+                _ if motivo == MotivoReferencia::RetanguloGiradoNoPlacement => return Err(motivo),
+                _ => match ler_pontas(&extrusao.pontos)? {
+                    p if p.em_angulo && !em_angulo_ligado => return Err(motivo),
+                    p => p,
+                },
             },
         };
+        let PontasLidas {
+            retangulo: r,
+            em_angulo,
+            simplificada,
+        } = pontas;
         let comprimento = r.x1 - r.x0;
         let espessura = r.y1 - r.y0;
         let altura = extrusao.profundidade;
@@ -239,6 +262,7 @@ impl Contexto<'_> {
                 base_z,
                 lado,
                 em_angulo,
+                simplificada,
                 eixo_presumido,
             },
             m,
@@ -286,7 +310,9 @@ impl Contexto<'_> {
     /// Parede de retângulo: as pontas do `Axis` têm de casar com as do eixo lido. Parede de
     /// trapézio ou paralelogramo (`em_angulo`): o `Axis` do ArchiCAD vai de canto a canto da face,
     /// e o eixo lido vai de meio a meio das pontas. Então só se confere a reta: o `Axis` tem de
-    /// estar sobre uma das faces ou sobre a linha do meio, com a direção da parede.
+    /// estar sobre uma das faces ou sobre a linha do meio, com a direção da parede. Na parede de ponta
+    /// em degrau também: o `Axis` termina onde o Revit parou a linha da parede, e não no ponto mais
+    /// distante.
     pub(super) fn confere_eixo_axis(
         &mut self,
         e: &DecodedEntity,
@@ -306,7 +332,7 @@ impl Contexto<'_> {
         let a = self.ponto_2d(ids[0])?;
         let b = self.ponto_2d(ids[1])?;
         let (pa, pb) = (plano(m, [a[0], a[1], 0.0]), plano(m, [b[0], b[1], 0.0]));
-        if geo.em_angulo {
+        if geo.em_angulo || geo.simplificada.is_some() {
             // Coordenadas (s, n) de cada ponta no sistema da parede: s ao longo do eixo, n na normal.
             let nl = [-geo.u[1], geo.u[0]];
             let sn = |p: [f64; 2]| {
@@ -615,6 +641,41 @@ impl Contexto<'_> {
             };
             self.aviso("IR029", Some(&p.global_id), Some(&p.nome), texto);
         }
+    }
+
+    /// `IR030` para as paredes nativas com a ponta em degrau simplificada, com a forma de cada ponta, e
+    /// a lista delas para quem marca o que conferir. Como o `IR005`, só a parede que ficou nativa entra.
+    pub(super) fn avisar_pontas_simplificadas(
+        &mut self,
+        paredes: &[ParedeLida],
+    ) -> Vec<ParedeSimplificada> {
+        let mut lista = Vec::new();
+        for p in paredes {
+            let Some(PontasSimplificadas {
+                pontas: [inicio, fim],
+                trecho_cheio,
+            }) = p.geo.simplificada
+            else {
+                continue;
+            };
+            self.aviso(
+                "IR030",
+                Some(&p.global_id),
+                Some(&p.nome),
+                format!(
+                    "ponta em degrau simplificada: a parede entrou reta até o ponto mais distante ({inicio} no início e {fim} no fim)"
+                ),
+            );
+            lista.push(ParedeSimplificada {
+                parede: p.id,
+                global_id: p.global_id.clone(),
+                inicio,
+                fim,
+                trecho_cheio_mm: trecho_cheio,
+                espessura_mm: p.geo.espessura,
+            });
+        }
+        lista
     }
 
     /// Lê os vãos (`IfcOpeningElement` e o `StandardCase`) das paredes nativas e conta o que cada um

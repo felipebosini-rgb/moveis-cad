@@ -36,7 +36,10 @@ fn converter(ifc: Vec<u8>) -> Conversao {
         leituras_simultaneas_maximas: usize::MAX,
         ..OpcoesConversao::default()
     };
-    converter_bytes(ifc, &opcoes(false), &oc).expect("converter")
+    let c = converter_bytes(ifc, &opcoes(false), &oc).expect("converter");
+    // Fora do retrato, que é de antes desta lista: com as opções do Revit desligadas ela vem vazia.
+    assert!(c.paredes_simplificadas.is_empty());
+    c
 }
 
 /// A forma de um .glb: vértices, índices e caixa de cada parte (o bloco `accessors` do JSON dele).

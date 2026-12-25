@@ -4,7 +4,7 @@
 // número da sua ação; o que ele faz (e a recusa, se houver) é decidido em `peca_ui.rs` e no
 // pacote `editor`.
 
-import { Paleta, RotuloGrupo, Secao } from "estilo.slint";
+import { Paleta, RotuloGrupo, Secao, Digitacao } from "estilo.slint";
 import { BotaoPequeno } from "movel.slint";
 import { GaveteiroUi } from "gaveteiro.slint";
 
@@ -101,9 +101,9 @@ component CampoDaPeca inherits VerticalLayout {
             horizontal-alignment: right;
             vertical-alignment: center;
             single-line: true;
-            edited => { root.digitado = true; root.editado(self.text); }
+            edited => { root.digitado = true; if (self.text != root.origem) { Digitacao.pendente = true; } root.editado(self.text); }
             // Só o Enter aplica; o que ficou digitado ao trocar de peça é descartado.
-            accepted => { root.valor-aceito(self.text); }
+            accepted => { Digitacao.pendente = false; root.valor-aceito(self.text); }
         }
         if root.vazio && entrada.text == "" && !entrada.has-focus: Text {
             x: 8px;
@@ -305,7 +305,7 @@ export component PainelDaPeca inherits Rectangle {
             }
             if PecaUi.varias: BotaoPequeno {
                 texto: PecaUi.texto-aplicar;
-                clicado => { PecaUi.aplicar-selecionadas(PecaUi.digitado, PecaUi.texto-digitado); }
+                clicado => { Digitacao.pendente = false; PecaUi.aplicar-selecionadas(PecaUi.digitado, PecaUi.texto-digitado); }
             }
 
             if PecaUi.erro != "": Rectangle {

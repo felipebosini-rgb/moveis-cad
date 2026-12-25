@@ -219,10 +219,16 @@ pub fn tique(ctx: &Ctx) {
                                 return;
                             }
                             relatorio.caminho_copia_seguranca = Some(destino);
-                            if let Err(err) = e.projeto.salvar() {
-                                e.faxina_projeto.erro = format!(
-                                    "A faxina foi aplicada, mas houve erro ao salvar o projeto: {err}"
-                                );
+                            match e.projeto.salvar() {
+                                Ok(_) => {
+                                    // Gravou: os campos de medida voltam ao valor do projeto, como no Ctrl+S.
+                                    crate::arquivo_ui::campos_voltam_ao_salvo(app, e);
+                                }
+                                Err(err) => {
+                                    e.faxina_projeto.erro = format!(
+                                        "A faxina foi aplicada, mas houve erro ao salvar o projeto: {err}"
+                                    );
+                                }
                             }
                         }
                         // O refazer da cópia troca a mensagem da barra: a final é a da faxina.

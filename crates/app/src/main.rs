@@ -71,6 +71,13 @@ mod importacao_fundo;
 mod importacao_ui;
 mod indireta_ui;
 mod inserir_ui;
+#[cfg(feature = "rvt")]
+#[expect(
+    dead_code,
+    unused_imports,
+    reason = "a tela que chama a leitura vem no PR seguinte; aí esta linha sai"
+)]
+mod leitura_rvt;
 mod maquina_ui;
 #[cfg(test)]
 mod marcenaria_quadros_teste;
@@ -1765,6 +1772,11 @@ fn falha_ao_abrir(erro: impl std::fmt::Display) -> ! {
 }
 
 fn main() {
+    // Antes de tudo: chamado por ele mesmo para ler um .rvt, o programa só lê e sai.
+    #[cfg(feature = "rvt")]
+    if let Some(codigo) = leitura_rvt::desviar(std::env::args_os()) {
+        std::process::exit(codigo);
+    }
     let configuracao_arquivo = configuracao_disco::caminho_do_arquivo();
     let configuracao = configuracao_disco::carregar(configuracao_arquivo.as_deref());
     let primeira_abertura = configuracao.e_primeira_abertura();
@@ -2774,6 +2786,13 @@ fn main() {
     if cfg!(debug_assertions) && std::env::var_os("AXIORDOS_TESTE_ABRIR").is_some() {
         arquivo_ui::pedir_abrir(&ctx);
     }
+
+    // A pasta temporária de uma leitura de .rvt que uma queda deixou. Fora da thread da janela, e sem ela
+    // (a thread não nasceu), a sobra espera a próxima abertura.
+    #[cfg(feature = "rvt")]
+    let _ = std::thread::Builder::new()
+        .name("limpeza-leitura-revit".into())
+        .spawn(leitura_rvt::limpar_sobras);
 
     // Recuperação de projetos que nunca foram gravados e que uma queda deixou para trás.
     {

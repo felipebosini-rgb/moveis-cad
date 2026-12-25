@@ -16,6 +16,9 @@ default = ["skp"]
 # Leitura de arquivos .skp (SketchUp) pelo `leitor_skp`, repassada ao `editor`. Sem ela, o filtro
 # do diálogo não traz .skp e o programa não credita a OpenSKP na tela Sobre.
 skp = ["editor/skp"]
+# Leitura de projetos do Revit (.rvt) em outro processo (`src/leitura_rvt/`, `docs/leitor-rvt-processo.md`). Desligada até o
+# parecer jurídico sobre a biblioteca `rvt`: sem ela, nenhuma das duas dependências entra no programa.
+rvt = ["dep:leitor_rvt", "dep:windows-sys"]
 
 [dependencies]
 # Sem os padrões do `editor`: a feature `skp` é a do app (repassada acima). Por caminho, e não
@@ -40,11 +43,26 @@ cad2d.workspace = true
 quantitativos.workspace = true
 ifc.workspace = true
 leitor_dwg.workspace = true
+leitor_rvt = { workspace = true, optional = true }
 reconhecimento.workspace = true
 serde_json.workspace = true
 slint.workspace = true
 rfd.workspace = true
 chrono.workspace = true
 
+# O teto de memória do processo que lê o .rvt (*Job Object*). A mesma versão do `instalador`, que já está no Cargo.lock.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 [build-dependencies]
 slint-build.workspace = true
+
+# Chama o executável de verdade no papel de quem lê o .rvt.
+[[test]]
+name = "leitura_rvt"
+required-features = ["rvt"]

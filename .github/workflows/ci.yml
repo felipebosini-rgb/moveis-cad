@@ -88,6 +88,18 @@ jobs:
       - name: Testes
         run: cargo test --workspace --locked --no-fail-fast --exclude leitor_dwg --exclude leitor_ifc --exclude leitor_rvt ${{ runner.os == 'Windows' && '--exclude vista3d' || '' }}
 
+      # O `app` com a chave `rvt` (desligada no programa entregue): a leitura do .rvt em outro processo. O resto do programa já foi
+      # testado acima, então aqui só se compila tudo e se rodam os testes da leitura e os do executável de verdade no papel de quem lê.
+      # `--workspace` com as mesmas exclusões do passo acima, e não `-p app`, para o cargo reaproveitar o que já compilou: no Linux são
+      # 35 unidades novas, contra 257 com `-p`, em que as opções das dependências mudam e o Slint compila de novo. `leitura_rvt` é o filtro dos testes; o outro binário roda inteiro.
+      # `bash` também no Windows: no PowerShell, só a falha do último comando derruba o passo.
+      - name: App com a leitura de Revit (chave rvt)
+        shell: bash
+        run: |
+          cargo clippy --workspace --all-targets --locked --exclude openskp --exclude sketchcraft-core --features app/rvt -- -D warnings
+          cargo test --workspace --locked --exclude leitor_dwg --exclude leitor_ifc --exclude leitor_rvt ${{ runner.os == 'Windows' && '--exclude vista3d' || '' }} --features app/rvt --bin axiordos-arq -- leitura_rvt
+          cargo test --workspace --locked --exclude leitor_dwg --exclude leitor_ifc --exclude leitor_rvt ${{ runner.os == 'Windows' && '--exclude vista3d' || '' }} --features app/rvt --test leitura_rvt
+
       - name: Python 3.12 (para o ezdxf)
         if: runner.os == 'Linux'
         uses: actions/setup-python@v5

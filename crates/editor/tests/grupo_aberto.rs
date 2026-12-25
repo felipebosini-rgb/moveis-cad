@@ -364,3 +364,428 @@ fn a10_agrupar_e_desagrupar_com_grupo_aberto_avisam_e_nada_muda() {
         "desagrupar recusado não grava passo"
     );
 }
+
+// ----- Testes A1 a A9 (o que faltava do contrato G4a) -----
+
+/// Quantas faces e quantas arestas há na escolha: (faces, arestas).
+fn contar(s: &Sessao) -> (usize, usize) {
+    let e = escolha(s);
+    (
+        e.iter().filter(|a| matches!(a, AlvoRef::Face(_))).count(),
+        e.iter().filter(|a| matches!(a, AlvoRef::Aresta(_))).count(),
+    )
+}
+
+/// O modelo gravado do objeto `id`.
+fn modelo_do(s: &Sessao, id: Id<ObjetoLivre>) -> ModeloLivre {
+    let o = s.projeto().modelos_livres().obter(id).unwrap();
+    modelo_livre::de_geometria(&o.geometria).unwrap().0
+}
+
+/// A geometria de cada face, em metros (pelos vértices do contorno).
+fn faces_em_metros(m: &ModeloLivre) -> std::collections::BTreeMap<u32, Vec<DVec3>> {
+    let md = m.modelo();
+    md.faces
+        .iter()
+        .map(|(id, f)| (*id, f.outer.iter().map(|i| md.vertices[i].p).collect()))
+        .collect()
+}
+
+/// O que um passo pode mudar: a geometria das faces e a quantidade de grupos.
+fn assinatura(
+    s: &Sessao,
+    id: Id<ObjetoLivre>,
+) -> (std::collections::BTreeMap<u32, Vec<DVec3>>, usize) {
+    let m = modelo_do(s, id);
+    (faces_em_metros(&m), m.modelo().groups.len())
+}
+
+/// As faces de `p` (com as ocultas), pelo id.
+fn faces_de(m: &ModeloLivre, p: u32) -> BTreeSet<u32> {
+    modelo_livre::grupos::expandir_grupo(m.modelo(), p)
+        .into_iter()
+        .filter_map(|a| match a {
+            AlvoRef::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect()
+}
+
+/// O grupo de cima de cada face (`None` se a face é comum).
+fn grupo_de_cada_face(m: &ModeloLivre) -> std::collections::BTreeMap<u32, Option<u32>> {
+    let alvos = modelo_livre::AlvosLivres::de_modelo(m);
+    m.modelo()
+        .faces
+        .keys()
+        .map(|f| (*f, alvos.grupo_de_cima(AlvoRef::Face(*f))))
+        .collect()
+}
+
+/// O grupo de cima de um alvo (`None` se é comum).
+fn grupo_de(m: &ModeloLivre, a: AlvoRef) -> Option<u32> {
+    modelo_livre::AlvosLivres::de_modelo(m).grupo_de_cima(a)
+}
+
+fn perto(a: &[DVec3], b: &[DVec3]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (*x - *y).length() < 1e-6)
+}
+
+/// As faces de `de_p` estão em `f` (metros); as outras ficaram iguais; nenhuma troca de grupo.
+fn conferir_movimento(
+    antes: &ModeloLivre,
+    depois: &ModeloLivre,
+    de_p: &BTreeSet<u32>,
+    f: impl Fn(DVec3) -> DVec3,
+) {
+    let (pa, pd) = (faces_em_metros(antes), faces_em_metros(depois));
+    assert_eq!(pd.len(), pa.len(), "quantidade de faces");
+    assert_eq!(
+        grupo_de_cada_face(depois),
+        grupo_de_cada_face(antes),
+        "grupo de cada face"
+    );
+    for (face, pontos) in &pa {
+        let esperado: Vec<DVec3> = if de_p.contains(face) {
+            pontos.iter().map(|q| f(*q)).collect()
+        } else {
+            pontos.clone()
+        };
+        assert!(
+            perto(&pd[face], &esperado),
+            "face {face}: {:?} != {:?}",
+            pd[face],
+            esperado
+        );
+    }
+}
+
+/// A caixa de tela que envolve os 8 cantos de `lo`..`hi` (metros): (inicio, fim) no sentido de cima à esquerda.
+fn caixa_da_tela(
+    s: &mut Sessao,
+    id: Id<ObjetoLivre>,
+    lo: DVec3,
+    hi: DVec3,
+) -> ((f64, f64), (f64, f64)) {
+    let mut pontos = Vec::new();
+    for x in [lo.x, hi.x] {
+        for y in [lo.y, hi.y] {
+            for z in [lo.z, hi.z] {
+                pontos.push(pixel_do_ponto(s, id, v(x, y, z)));
+            }
+        }
+    }
+    let xs: Vec<f64> = pontos.iter().map(|p| p.0).collect();
+    let ys: Vec<f64> = pontos.iter().map(|p| p.1).collect();
+    let menor = |vals: &[f64]| vals.iter().copied().fold(f64::INFINITY, f64::min);
+    let maior = |vals: &[f64]| vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    ((menor(&xs), menor(&ys)), (maior(&xs), maior(&ys)))
+}
+
+/// Clica sem trocar a ferramenta ativa (o `clicar_n` de cima chama Selecionar).
+fn clicar_sem_trocar(s: &mut Sessao, id: Id<ObjetoLivre>, p: DVec3) {
+    let pos = pixel_do_ponto(s, id, p);
+    s.fita_mover(pos.0, pos.1);
+    let cid = s
+        .cena()
+        .id_de(ReferenciaObjeto::ModeloLivre { objeto: id })
+        .unwrap_or(0);
+    s.clicar_em(cid, pos.0, pos.1, Modificadores::default());
+}
+
+/// Digita `texto` na caixa de medidas, uma tecla por caractere.
+fn digitar(s: &mut Sessao, texto: &str) {
+    for c in texto.chars() {
+        s.fita_digitar(c);
+    }
+}
+
+/// Com o Mover, pega o canto (0; 0; 0,6) do escolhido e anda `mm` em X (trava em X).
+fn mover_em_x(s: &mut Sessao, id: Id<ObjetoLivre>, mm: &str) {
+    let canto = pixel_do_ponto(s, id, v(0.0, 0.0, 0.6));
+    s.fita_mover(canto.0, canto.1);
+    s.clicar_em(0, canto.0, canto.1, Modificadores::default());
+    assert!(s.mover_tem_pegada(), "a partida não foi marcada");
+    s.alternar_trava_na_edicao(editor::fita::EixoMundo::X);
+    let destino = pixel_do_ponto(s, id, v(0.5, 0.0, 0.6));
+    s.fita_mover(destino.0, destino.1);
+    digitar(s, mm);
+    s.enter_do_rodape();
+}
+
+/// Um grupo do usuário com uma caixa (peça) em `o`. Devolve o id do grupo.
+fn grupo_de_caixa(m: &mut ModeloLivre, o: DVec3) -> u32 {
+    let p = peca(m, o);
+    agrupar_em(m, &[p])
+}
+
+/// Dois armários de uma caixa cada, encostados (A em x 0 e B em x 0,6 m). `trocada` cria B antes, então os ids
+/// invertem. Devolve o modelo e os grupos de A e de B.
+fn armarios_encostados(trocada: bool) -> (ModeloLivre, u32, u32) {
+    let mut m = ModeloLivre::novo();
+    if trocada {
+        let b = grupo_de_caixa(&mut m, v(0.6, 0.0, 0.0));
+        let a = grupo_de_caixa(&mut m, v(0.0, 0.0, 0.0));
+        (m, a, b)
+    } else {
+        let a = grupo_de_caixa(&mut m, v(0.0, 0.0, 0.0));
+        let b = grupo_de_caixa(&mut m, v(0.6, 0.0, 0.0));
+        (m, a, b)
+    }
+}
+
+#[test]
+fn a1_grupo_bloqueado_nao_abre_e_diz_a_frase() {
+    let (mut m, p) = modelo_com_grupo_e_comum();
+    m.operar(None, |x| {
+        x.groups.get_mut(&p).expect("P").locked = true;
+        Ok(())
+    })
+    .expect("bloqueia P");
+    let (mut s, id) = sessao_com_chave(&m);
+    clicar_n(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default(), 1);
+    clicar_n(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default(), 2);
+    assert_eq!(s.grupo_em_edicao(), None, "o duplo não abre o bloqueado");
+    assert_eq!(escolha(&s), BTreeSet::from([AlvoRef::Grupo(p)]));
+    assert_eq!(s.mensagem(), "Grupo bloqueado.");
+    s.abrir_grupo(p);
+    assert_eq!(s.grupo_em_edicao(), None, "abrir direto também não abre");
+    assert_eq!(s.mensagem(), "Grupo bloqueado.");
+}
+
+#[test]
+fn a2_com_o_grupo_aberto_1_2_e_3_cliques_numa_face_dao_o_que_numa_caixa_comum() {
+    // Caixa comum (fora de grupo) e face de P com o grupo aberto: cada clique seguido é o mesmo tipo de clique.
+    let (m_comum, _) = modelo_com_grupo_e_comum();
+    let (mut sc, idc) = sessao_com_chave(&m_comum);
+    let (m_p, p) = modelo_com_grupo_e_comum();
+    let (mut sp, idp) = sessao_com_chave(&m_p);
+    sp.abrir_grupo(p);
+    for k in 1..=3u8 {
+        clicar_n(&mut sc, idc, v(4.3, 0.3, 0.6), Modificadores::default(), k);
+        clicar_n(&mut sp, idp, v(0.3, 0.3, 0.6), Modificadores::default(), k);
+        assert!(contar(&sc).0 > 0, "a caixa comum escolhe faces no {k}º clique");
+        assert_eq!(contar(&sp), contar(&sc), "no {k}º clique");
+    }
+}
+
+#[test]
+fn a3_entrar_em_outro_objeto_com_grupo_aberto_sai_do_modo_e_fecha() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, _id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    let segundo = s.inserir_modelo_livre().expect("segundo objeto");
+    s.entrar_na_edicao_livre(segundo).expect("entrar no segundo");
+    assert_eq!(s.editando_livre(), Some(segundo));
+    assert_eq!(s.grupo_em_edicao(), None, "o grupo fecha com o modo");
+}
+
+#[test]
+fn a4_corte_ligado_clique_na_tampa_nao_fecha_so_limpa_a_escolha() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    assert!(!escolha(&s).is_empty(), "uma face de P escolhida antes do corte");
+    s.definir_altura_corte_3d(300.0);
+    s.alternar_corte_3d();
+    assert!(s.corte_3d().is_some(), "o corte está ligado");
+    // Ponto do topo cortado de P (z 0,3 m): a tampa.
+    clicar(&mut s, id, v(0.3, 0.3, 0.3), Modificadores::default());
+    assert!(escolha(&s).is_empty(), "a tampa limpa a escolha");
+    assert_eq!(s.grupo_em_edicao(), Some(p), "a tampa não fecha o grupo");
+}
+
+#[test]
+fn a5_dois_armarios_encostados_a_aresta_comum_e_do_aberto_nas_duas_ordens_de_id() {
+    for trocada in [false, true] {
+        for abrir_a in [true, false] {
+            let (m, a, b) = armarios_encostados(trocada);
+            let aberto = if abrir_a { a } else { b };
+            let (mut s, id) = sessao_com_chave(&m);
+            s.abrir_grupo(aberto);
+            // Aresta vertical comum a A e B (x 0,6 m, y 0).
+            clicar(&mut s, id, v(0.6, 0.0, 0.3), Modificadores::default());
+            assert_eq!(
+                s.grupo_em_edicao(),
+                Some(aberto),
+                "trocada {trocada}, aberto {aberto}: segue aberto"
+            );
+            let e = escolha(&s);
+            assert!(contar(&s).1 > 0, "trocada {trocada}: a aresta comum: {e:?}");
+            for alvo in &e {
+                assert_eq!(
+                    grupo_de(&m, *alvo),
+                    Some(aberto),
+                    "trocada {trocada}: {alvo:?} não é do aberto"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a6_linha_comecada_o_primeiro_esc_cancela_a_linha_e_o_grupo_segue() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    s.definir_ferramenta(Ferramenta::Linha);
+    clicar_sem_trocar(&mut s, id, v(0.3, 0.3, 0.6));
+    assert!(!s.desenho_esperando_inicio(), "a linha começou");
+    let antes = assinatura(&s, id);
+    s.esc_na_edicao_livre();
+    assert!(s.desenho_esperando_inicio(), "o Esc cancela a linha");
+    assert_eq!(s.grupo_em_edicao(), Some(p), "o grupo segue aberto");
+    assert_eq!(assinatura(&s, id), antes, "o modelo fica igual");
+    assert!(s.desfazer().is_none(), "nenhum passo gravado");
+}
+
+#[test]
+fn a6_fechar_grupo_no_meio_da_linha_nao_grava_nada() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    s.definir_ferramenta(Ferramenta::Linha);
+    clicar_sem_trocar(&mut s, id, v(0.3, 0.3, 0.6));
+    assert!(!s.desenho_esperando_inicio(), "a linha começou");
+    let antes = assinatura(&s, id);
+    s.fechar_grupo();
+    assert_eq!(s.grupo_em_edicao(), None, "fechou");
+    assert!(s.desenho_esperando_inicio(), "nada começado");
+    assert_eq!(assinatura(&s, id), antes, "o modelo fica igual");
+    assert!(s.desfazer().is_none(), "sem passo novo no histórico");
+}
+
+#[test]
+fn a7_caixa_em_volta_de_tudo_com_grupo_aberto_so_pega_alvos_de_p_nos_dois_sentidos() {
+    for da_esquerda in [true, false] {
+        let (m, p) = modelo_com_grupo_e_comum();
+        let (mut s, id) = sessao_com_chave(&m);
+        s.abrir_grupo(p);
+        // A caixa pega o comum de x 4 m também, então o filtro é o que se testa.
+        let (ini, fim) = caixa_da_tela(&mut s, id, v(-0.1, -0.1, -0.1), v(4.7, 0.7, 0.7));
+        if da_esquerda {
+            s.selecionar_caixa_na_edicao(ini, fim, Modificadores::default());
+        } else {
+            s.selecionar_caixa_na_edicao(fim, ini, Modificadores::default());
+        }
+        let e = escolha(&s);
+        assert!(!e.is_empty(), "da esquerda {da_esquerda}: a caixa pega algo de P");
+        for alvo in &e {
+            assert_eq!(
+                grupo_de(&m, *alvo),
+                Some(p),
+                "da esquerda {da_esquerda}: {alvo:?} fora de P"
+            );
+        }
+        assert_eq!(s.grupo_em_edicao(), Some(p), "a caixa não fecha o grupo");
+    }
+}
+
+#[test]
+fn a8_mover_uma_peca_de_p_ate_encostar_numa_comum_deixa_a_comum_e_o_pai() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    // A caixa em volta da peça de x 0 m pega só as faces e arestas dela, que são de P.
+    let (ini, fim) = caixa_da_tela(&mut s, id, v(-0.1, -0.1, -0.1), v(0.7, 0.7, 0.7));
+    s.selecionar_caixa_na_edicao(ini, fim, Modificadores::default());
+    assert!(!escolha(&s).is_empty(), "a peça de P escolhida");
+    let antes = modelo_do(&s, id);
+    let pa = faces_em_metros(&antes);
+    let de_p: BTreeSet<u32> = faces_de(&antes, p)
+        .into_iter()
+        .filter(|f| pa[f].iter().all(|q| q.x < 1.0))
+        .collect();
+    assert!(!de_p.is_empty(), "a peça de x 0 m tem faces de P");
+    s.definir_ferramenta(Ferramenta::Mover);
+    // 3,4 m: a peça de 0,6 m fica de x 3,4 a 4,0 m, encostada na caixa comum (x 4 m).
+    mover_em_x(&mut s, id, "3400");
+    let depois = modelo_do(&s, id);
+    conferir_movimento(&antes, &depois, &de_p, |q| q + v(3.4, 0.0, 0.0));
+    assert_eq!(s.grupo_em_edicao(), Some(p), "segue aberto");
+}
+
+#[test]
+fn a8_copiar_todas_as_pecas_de_p_com_o_grupo_aberto_nao_cria_grupo() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    let antes = modelo_do(&s, id);
+    // A caixa pega as duas peças de P (x 0 e x 2 m) e não a comum (x 4 m).
+    let (ini, fim) = caixa_da_tela(&mut s, id, v(-0.1, -0.1, -0.1), v(2.7, 0.7, 0.7));
+    s.selecionar_caixa_na_edicao(ini, fim, Modificadores::default());
+    s.definir_ferramenta(Ferramenta::Mover);
+    s.alternar_copia_livre();
+    mover_em_x(&mut s, id, "1000");
+    let depois = modelo_do(&s, id);
+    assert_eq!(
+        faces_de(&depois, p).len(),
+        2 * faces_de(&antes, p).len(),
+        "P tem o dobro de faces, ou seja, o dobro de peças"
+    );
+    assert!(
+        grupo_de_cada_face(&depois)
+            .values()
+            .all(|g| g.is_none() || *g == Some(p)),
+        "nenhum grupo do usuário novo: {:?}",
+        grupo_de_cada_face(&depois)
+    );
+    for alvo in escolha(&s) {
+        assert_eq!(grupo_de(&depois, alvo), Some(p), "{alvo:?} fora de P");
+    }
+    assert_eq!(s.grupo_em_edicao(), Some(p), "segue aberto");
+}
+
+#[test]
+fn a9_desfazer_o_agrupar_com_o_grupo_aberto_fecha() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    clicar(&mut s, id, v(4.3, 0.3, 0.6), ctrl());
+    let antes = assinatura(&s, id);
+    s.agrupar_escolhidos_livres();
+    let n = match escolha(&s).iter().next() {
+        Some(AlvoRef::Grupo(n)) if escolha(&s).len() == 1 => *n,
+        outro => panic!("a escolha devia ser {{Grupo(novo)}}: {outro:?}"),
+    };
+    assert_ne!(n, p, "o Agrupar fez um grupo novo");
+    s.abrir_grupo(n);
+    assert_eq!(s.grupo_em_edicao(), Some(n), "o grupo novo abre");
+    assert!(s.desfazer().is_some(), "desfaz o Agrupar");
+    assert_eq!(s.grupo_em_edicao(), None, "o grupo some e o modo fecha");
+    assert_eq!(assinatura(&s, id), antes, "o modelo volta ao de antes");
+}
+
+#[test]
+fn a9_apagar_tudo_dentro_do_grupo_aberto_tira_o_pai_e_o_desfazer_devolve_fechado() {
+    let (m, p) = modelo_com_grupo_e_comum();
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    let antes = assinatura(&s, id);
+    let (ini, fim) = caixa_da_tela(&mut s, id, v(-0.1, -0.1, -0.1), v(2.7, 0.7, 0.7));
+    s.selecionar_caixa_na_edicao(ini, fim, Modificadores::default());
+    s.apagar_escolhidos_livres();
+    assert_eq!(s.grupo_em_edicao(), None, "o pai sumiu e o modo fecha");
+    assert_eq!(s.mensagem(), "O grupo ficou vazio e foi removido.");
+    assert!(
+        !modelo_do(&s, id).modelo().groups.contains_key(&p),
+        "P sumiu do modelo"
+    );
+    assert!(s.desfazer().is_some(), "desfaz o apagar");
+    assert_eq!(s.grupo_em_edicao(), None, "desfazer devolve o grupo fechado");
+    assert_eq!(assinatura(&s, id), antes, "o modelo volta ao de antes");
+}
+
+#[test]
+fn a5_ids_invertidos_nao_mudam_qual_grupo_e_o_da_aresta_comum() {
+    // Mesmo que `a5`, mas o clique vem depois de abrir o grupo do lado B (o de id menor quando `trocada`).
+    let (m, a, b) = armarios_encostados(true);
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(b);
+    clicar(&mut s, id, v(0.6, 0.0, 0.3), Modificadores::default());
+    assert_eq!(s.grupo_em_edicao(), Some(b));
+    for alvo in escolha(&s) {
+        assert_eq!(grupo_de(&m, alvo), Some(b), "{alvo:?} não é de B");
+    }
+    assert_ne!(a, b);
+}

@@ -451,6 +451,30 @@ fn numero_no_caderno(projeto: &Projeto, m: &Movel) -> (String, bool) {
     }
 }
 
+/// Os móveis do caderno, na ordem dele, sem as pranchas (`pranchas` vazia): o número, o nome, o ambiente e se o
+/// móvel não tem peça. A geração e a tela (M6a) usam esta mesma conta, para não duplicá-la.
+pub fn moveis_do_caderno(projeto: &Projeto, selecao: &SelecaoDeMoveis) -> Vec<MovelNoCaderno> {
+    ordem_dos_moveis(projeto, selecao)
+        .into_iter()
+        .filter_map(|movel| {
+            let m = projeto.moveis().obter(movel)?;
+            let (numero, _) = numero_no_caderno(projeto, m);
+            let ambiente = projeto
+                .ambientes()
+                .obter(m.ambiente)
+                .map_or_else(String::new, |a| a.nome.clone());
+            Some(MovelNoCaderno {
+                movel,
+                numero,
+                nome: sem_controle(&m.nome),
+                ambiente,
+                sem_pecas: projeto.chapas_do_movel(movel).next().is_none(),
+                pranchas: Vec::new(),
+            })
+        })
+        .collect()
+}
+
 /// Uma string sem caractere de controle: cada um vira espaço (um nome com quebra de linha sai numa linha só).
 fn sem_controle(texto: &str) -> String {
     texto
@@ -2926,7 +2950,9 @@ pub fn gerar_caderno_dos_moveis(
     } else {
         folhas
     };
-    let ordem = ordem_dos_moveis(projeto, selecao);
+    // A conta dos móveis (ordem, número, nome, ambiente, sem peça) é a de `moveis_do_caderno`, a mesma da tela.
+    let base = moveis_do_caderno(projeto, selecao);
+    let ordem: Vec<Id<Movel>> = base.iter().map(|m| m.movel).collect();
 
     let (campos, avisos_do_carimbo) = campos_do_caderno_sem_areas(projeto, &opcoes.fase, dados);
     avisos.extend(avisos_do_carimbo);
@@ -2991,25 +3017,10 @@ pub fn gerar_caderno_dos_moveis(
         ));
     }
 
-    for movel in &ordem {
-        let Some(m) = projeto.moveis().obter(*movel) else {
-            continue;
-        };
+    for (movel, entrada_base) in ordem.iter().zip(base) {
         let rotulo = rotulos.get(movel).cloned().unwrap_or_default();
-        let (numero, _) = numero_no_caderno(projeto, m);
-        let ambiente = projeto
-            .ambientes()
-            .obter(m.ambiente)
-            .map_or_else(String::new, |a| a.nome.clone());
-        let sem = projeto.chapas_do_movel(*movel).next().is_none();
-        let mut entrada = MovelNoCaderno {
-            movel: *movel,
-            numero,
-            nome: sem_controle(&m.nome),
-            ambiente,
-            sem_pecas: sem,
-            pranchas: Vec::new(),
-        };
+        let sem = entrada_base.sem_pecas;
+        let mut entrada = entrada_base;
         if sem {
             moveis_no_caderno.push(entrada);
             continue;

@@ -644,6 +644,8 @@ pub enum ErroEdicao {
     Recalculo(ErroAplicacao),
     /// A atualização das ferragens pelo catálogo não pode ser feita: a frase diz o porquê (nada mudou).
     AtualizarFerragens(String),
+    /// Completar com o catálogo não pode ser feito: a frase diz o porquê (nada mudou).
+    Completar(String),
     /// O modelo do projeto recusou a mudança (nada mudou).
     Projeto(modelo::Erro),
 }
@@ -698,7 +700,8 @@ impl fmt::Display for ErroEdicao {
             | ErroEdicao::Cabideiro(m)
             | ErroEdicao::Tamponamento(m)
             | ErroEdicao::Arremate(m)
-            | ErroEdicao::AtualizarFerragens(m) => f.write_str(m),
+            | ErroEdicao::AtualizarFerragens(m)
+            | ErroEdicao::Completar(m) => f.write_str(m),
             ErroEdicao::FrenteSemVao => f.write_str("a frente precisa cobrir pelo menos um vão"),
             ErroEdicao::ForaDosLimites(m) => f.write_str(m),
             ErroEdicao::LoteSoDeVaos { posicao } => write!(

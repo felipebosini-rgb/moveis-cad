@@ -44,6 +44,7 @@ mod centralizacao_janela;
 mod ceu_ui;
 #[cfg(test)]
 mod codigos_sistema_teste;
+mod completar_ui;
 mod conferir_planta_ui;
 mod configuracao_disco;
 mod correr_ui;
@@ -253,6 +254,8 @@ struct Estado {
     correr: correr_ui::EstadoDoCorrer,
     /// O diálogo "Inserir móvel".
     insercao: inserir_ui::EstadoDeInsercao,
+    /// O diálogo "Completar com o catálogo" (o que falta no móvel do iPad).
+    completar: completar_ui::EstadoDeCompletar,
     /// O diálogo "Inserir eletrodoméstico" e a bandeja do eletrodoméstico selecionado (PR 5).
     eletro: eletro_ui::EstadoDoEletro,
     /// A exportação de imagem (o dispositivo do Slint e a thread de exportação).
@@ -1862,6 +1865,7 @@ fn main() {
         gaveteiro: gaveteiro_ui::EstadoDoGaveteiro::default(),
         correr: correr_ui::EstadoDoCorrer::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
+        completar: completar_ui::EstadoDeCompletar::default(),
         eletro: eletro_ui::EstadoDoEletro::default(),
         acervo: acervo_ui::EstadoDoAcervo::default(),
         biblioteca: biblioteca_ui::EstadoDaBiblioteca::default(),
@@ -1991,6 +1995,7 @@ fn main() {
     gaveteiro_ui::ligar(&ctx);
     correr_ui::ligar(&ctx);
     inserir_ui::ligar(&ctx);
+    completar_ui::ligar(&ctx);
     eletro_ui::ligar(&ctx);
     acervo_ui::ligar(&ctx);
     biblioteca_ui::ligar(&ctx);
@@ -3357,6 +3362,7 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.global::<ConferirPlantaUi>().get_aberta()
         || app.global::<CatalogoUi>().get_aberta()
         || app.global::<InserirUi>().get_aberta()
+        || app.global::<CompletarUi>().get_aberta()
         || app.global::<EletroUi>().get_aberta()
         || app.global::<AcervoUi>().get_aberta()
         || app.global::<CreditosUi>().get_aberta()

@@ -927,7 +927,7 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
             linhas.extend(linhas_do_vao(
                 &mut c,
                 v,
-                cobertos.contains(&v.no),
+                cobertos.get(&v.no).copied(),
                 p.trechos,
                 (&p.tubos_de_cabideiro, &p.suportes_de_cabideiro),
             ));
@@ -1174,27 +1174,70 @@ fn mesma_posicao(a: &Transformacao, b: &Transformacao) -> bool {
 
 /// Os vãos que já têm frente (de verdade, não "aberto") neles ou num vão acima: pôr porta ou
 /// gaveteiro ali faria duas frentes sobre o mesmo lugar, e o motor só gera uma.
-fn vaos_cobertos(p: &ParametrosDoMovel) -> std::collections::HashSet<u32> {
-    let diretos: std::collections::HashSet<u32> = p
-        .frentes
-        .iter()
-        .filter(|f| f.tipo != TipoFrente::Aberto)
-        .flat_map(|f| f.cobre.iter().copied())
-        .collect();
-    let mut cobertos = std::collections::HashSet::new();
-    // Os vãos vêm em profundidade: a pilha guarda (nível, coberto) dos ancestrais.
-    let mut pilha: Vec<(usize, bool)> = Vec::new();
+/// A frente que cobre o vão (direta ou de um vão acima), com o tipo dela. Se há mais de uma, a de
+/// correr ou a de canto ganha.
+fn vaos_cobertos(p: &ParametrosDoMovel) -> std::collections::HashMap<u32, TipoFrente> {
+    let mut diretos: std::collections::HashMap<u32, TipoFrente> = std::collections::HashMap::new();
+    for f in p.frentes.iter().filter(|f| f.tipo != TipoFrente::Aberto) {
+        for no in &f.cobre {
+            diretos
+                .entry(*no)
+                .and_modify(|t| *t = mais_forte(*t, f.tipo))
+                .or_insert(f.tipo);
+        }
+    }
+    let mut cobertos = std::collections::HashMap::new();
+    // Os vãos vêm em profundidade: a pilha guarda (nível, quem cobre) dos ancestrais.
+    let mut pilha: Vec<(usize, Option<TipoFrente>)> = Vec::new();
     for v in &p.vaos {
         while pilha.last().is_some_and(|(n, _)| *n >= v.nivel) {
             pilha.pop();
         }
-        let coberto = pilha.last().is_some_and(|(_, c)| *c) || diretos.contains(&v.no);
-        if coberto {
-            cobertos.insert(v.no);
+        let de_cima = pilha.last().and_then(|(_, c)| *c);
+        let quem = match (diretos.get(&v.no).copied(), de_cima) {
+            (Some(d), Some(a)) => Some(mais_forte(d, a)),
+            (d, a) => d.or(a),
+        };
+        if let Some(t) = quem {
+            cobertos.insert(v.no, t);
         }
-        pilha.push((v.nivel, coberto));
+        pilha.push((v.nivel, quem));
     }
     cobertos
+}
+
+/// Entre duas frentes que cobrem o mesmo vão, a de correr ou a de canto ganha; senão, `a`.
+fn mais_forte(a: TipoFrente, b: TipoFrente) -> TipoFrente {
+    let prevalece = |t: TipoFrente| matches!(t, TipoFrente::Correr | TipoFrente::PortaDeCanto);
+    if prevalece(b) && !prevalece(a) { b } else { a }
+}
+
+/// A dica do vão livre: o que fazer para pôr gaveta ou porta nele. `None` quando não há o que
+/// dizer: o vão tem gaveteiro; a frente que o cobre é de correr ou de canto (não se repõe assim);
+/// ou o vão está vazio e sem cobertura.
+fn dica_do_vao(
+    quem_cobre: Option<TipoFrente>,
+    tem_itens: bool,
+    tem_gaveteiro: bool,
+    tem_cabideiro: bool,
+) -> Option<[&'static str; 2]> {
+    if tem_gaveteiro {
+        return None;
+    }
+    match quem_cobre {
+        Some(TipoFrente::Correr | TipoFrente::PortaDeCanto) => None,
+        Some(_) => Some([
+            "Para pôr gaveta ou outra porta,",
+            "clique antes em \"Remover frente\".",
+        ]),
+        // Vão com cabideiro não se divide.
+        None if tem_cabideiro => Some(["Para pôr gaveta, tire antes o que há", "no vão."]),
+        None if tem_itens => Some([
+            "Para pôr gaveta, tire antes o que há",
+            "no vão, ou divida o vão.",
+        ]),
+        None => None,
+    }
 }
 
 /// Um item de ferragem do projeto para escolher (id e nome).
@@ -1204,10 +1247,11 @@ type OpcaoDeFerragem = (Id<ItemFerragem>, String);
 fn linhas_do_vao(
     c: &mut Construtor,
     v: &LinhaDeVao,
-    coberto: bool,
+    quem_cobre: Option<TipoFrente>,
     trechos: usize,
     cabideiros: (&[OpcaoDeFerragem], &[OpcaoDeFerragem]),
 ) -> Vec<LinhaDoPainel> {
+    let coberto = quem_cobre.is_some();
     let nivel = v.nivel as i32;
     let prefixo = prefixo_do_trecho(v.trecho, trechos);
     let titulo = if v.nivel == 0 {
@@ -1384,32 +1428,16 @@ fn linhas_do_vao(
             // Vão sem frente que já tem itens (ex.: a prateleira de fábrica) e sem gaveteiro também
             // esconde "Gaveteiro 3" e "Número de gavetas": a linha diz o que tirar. Uma exclui a outra.
             // Cada dica são duas linhas só de título (o texto da tela cortava quando era uma).
-            if coberto {
-                linhas.extend(Construtor::linhas(
-                    "Para pôr gaveta ou outra porta,",
-                    "",
-                    nivel + 1,
-                    Vec::new(),
-                ));
-                linhas.extend(Construtor::linhas(
-                    "clique antes em \"Remover frente\".",
-                    "",
-                    nivel + 1,
-                    Vec::new(),
-                ));
-            } else if !itens.is_empty() && !tem_gaveteiro {
-                linhas.extend(Construtor::linhas(
-                    "Para pôr gaveta, tire antes o que há",
-                    "",
-                    nivel + 1,
-                    Vec::new(),
-                ));
-                linhas.extend(Construtor::linhas(
-                    "no vão, ou divida o vão.",
-                    "",
-                    nivel + 1,
-                    Vec::new(),
-                ));
+            // A dica só sai quando o que ela manda fazer funciona (ver `dica_do_vao`).
+            if let Some(dica) = dica_do_vao(
+                quem_cobre,
+                !itens.is_empty(),
+                tem_gaveteiro,
+                v.cabideiro.is_some(),
+            ) {
+                for texto in dica {
+                    linhas.extend(Construtor::linhas(texto, "", nivel + 1, Vec::new()));
+                }
             }
             linhas
         }
@@ -3280,6 +3308,179 @@ pub(crate) mod testes {
             .position(|l| l.botoes.iter().any(|b| b.texto == "Juntar"))
             .unwrap();
         assert_ne!(vaos[juntar + 1].titulo, DICA_DO_VAO_COBERTO);
+    }
+
+    #[test]
+    fn dica_do_vao_com_gaveteiro_nao_diz_nada() {
+        // Gaveteiro vence até a frente que cobre e o cabideiro.
+        assert_eq!(
+            dica_do_vao(Some(TipoFrente::ParDePortas), true, true, true),
+            None
+        );
+        assert_eq!(dica_do_vao(None, true, true, false), None);
+    }
+
+    #[test]
+    fn dica_do_vao_coberto_por_correr_nao_diz_nada() {
+        assert_eq!(
+            dica_do_vao(Some(TipoFrente::Correr), true, false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn dica_do_vao_coberto_por_porta_de_canto_nao_diz_nada() {
+        assert_eq!(
+            dica_do_vao(Some(TipoFrente::PortaDeCanto), false, false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn dica_do_vao_coberto_por_outra_frente_manda_remover_a_frente() {
+        assert_eq!(
+            dica_do_vao(Some(TipoFrente::ParDePortas), false, false, false),
+            Some([
+                "Para pôr gaveta ou outra porta,",
+                "clique antes em \"Remover frente\".",
+            ])
+        );
+    }
+
+    #[test]
+    fn dica_do_vao_sem_cobertura_com_cabideiro_nao_diz_divida() {
+        assert_eq!(
+            dica_do_vao(None, true, false, true),
+            Some(["Para pôr gaveta, tire antes o que há", "no vão."])
+        );
+    }
+
+    #[test]
+    fn dica_do_vao_sem_cobertura_com_itens_manda_tirar_ou_dividir() {
+        assert_eq!(
+            dica_do_vao(None, true, false, false),
+            Some([
+                "Para pôr gaveta, tire antes o que há",
+                "no vão, ou divida o vão.",
+            ])
+        );
+    }
+
+    #[test]
+    fn dica_do_vao_sem_cobertura_e_vazio_nao_diz_nada() {
+        assert_eq!(dica_do_vao(None, false, false, false), None);
+    }
+
+    /// Diz se a seção VÃOS tem alguma linha de dica: a de frente que cobre, a de tirar o que há
+    /// no vão ou a de dividir.
+    fn tem_dica_do_vao(p: &Painel) -> bool {
+        linhas_da_secao(p, "VÃOS").iter().any(|l| {
+            l.titulo.starts_with("Para pôr gaveta")
+                || l.titulo.starts_with("clique antes em")
+                || l.titulo.starts_with("no vão")
+        })
+    }
+
+    #[test]
+    fn vao_dividido_de_roupeiro_de_correr_nao_mostra_dica() {
+        let c = catalogo();
+        let mut s = Sessao::nova();
+        let mut pedido = pedido();
+        pedido.partida = PontoDePartida::RoupeiroDeCorrer;
+        let m = s.inserir_movel_de_partida(&pedido, &c).unwrap();
+        // A porta de correr cobre o vão inteiro. Dividido, nenhuma parte mostra a dica: o painel
+        // não sabe repor a porta de correr sobre vão dividido.
+        let p = montar(&s, &c, m).unwrap();
+        assert!(!tem_dica_do_vao(&p));
+        clicar(&mut s, &c, m, &p, botao(&p, "VÃOS", "Vão", "Dividir ┃ 2"));
+        let p = montar(&s, &c, m).unwrap();
+        assert!(!tem_dica_do_vao(&p));
+    }
+
+    #[test]
+    fn balcao_de_porta_dividido_em_dois_mostra_a_dica_nas_duas_partes() {
+        let (mut s, m, c) = com_balcao();
+        // O par de portas cobre o vão. Dividido em duas partes, cada uma diz como liberar.
+        let p = montar(&s, &c, m).unwrap();
+        clicar(&mut s, &c, m, &p, botao(&p, "VÃOS", "Vão", "Dividir ┃ 2"));
+        let p = montar(&s, &c, m).unwrap();
+        let vaos = linhas_da_secao(&p, "VÃOS");
+        let posicoes: Vec<usize> = vaos
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.titulo == DICA_DO_VAO_COBERTO)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(posicoes.len(), 2);
+        for i in posicoes {
+            assert_eq!(vaos[i + 1].titulo, "clique antes em \"Remover frente\".");
+        }
+    }
+
+    #[test]
+    fn gaveteiro_com_frente_por_cima_nao_mostra_dica() {
+        let c = catalogo();
+        let mut s = Sessao::nova();
+        let mut pedido = pedido();
+        pedido.partida = PontoDePartida::Gaveteiro;
+        let m = s.inserir_movel_de_partida(&pedido, &c).unwrap();
+        // O vão tem o gaveteiro: a frente que o cobre não gera dica, porque a dica manda tirar
+        // o que há no vão e o gaveteiro não se tira assim.
+        let p = montar(&s, &c, m).unwrap();
+        let vaos = linhas_da_secao(&p, "VÃOS");
+        assert!(vaos.iter().any(|l| l.titulo == "Gaveteiro de 3 gavetas"));
+        assert!(!tem_dica_do_vao(&p));
+    }
+
+    #[test]
+    fn closet_com_cabideiro_sem_frente_diz_tire_o_que_ha_sem_dizer_divida() {
+        let mut c = catalogo();
+        c.itens.push(item("TUBO", RegraFuracao::tubo_cabideiro()));
+        c.itens
+            .push(item("SUP-CAB", RegraFuracao::suporte_cabideiro()));
+        let mut s = Sessao::nova();
+        let m = s
+            .inserir_movel_de_partida(&pedido_do_ponto(PontoDePartida::ClosetEmL), &c)
+            .unwrap();
+        // O closet não tem frente: o vão com cabideiro não se divide, e a dica manda tirá-lo.
+        assert!(s.parametros_do_movel(m).unwrap().frentes.is_empty());
+        assert!(
+            s.parametros_do_movel(m)
+                .unwrap()
+                .vaos
+                .iter()
+                .any(|v| v.cabideiro.is_some())
+        );
+        // Só o bloco do vão com cabideiro é olhado: outros vãos do closet têm itens e, com razão,
+        // dizem "divida".
+        let no = s
+            .parametros_do_movel(m)
+            .unwrap()
+            .vaos
+            .iter()
+            .find(|v| v.cabideiro.is_some())
+            .unwrap()
+            .no;
+        let p = montar(&s, &c, m).unwrap();
+        let vaos = linhas_da_secao(&p, "VÃOS");
+        let ini = vaos
+            .iter()
+            .position(|l| {
+                l.titulo.ends_with(&format!("Vão {no}"))
+                    || l.titulo.ends_with(&format!("Vão {no} (inteiro)"))
+            })
+            .unwrap();
+        let bloco: Vec<&str> = vaos[ini + 1..]
+            .iter()
+            .map(|l| l.titulo.as_str())
+            .take_while(|t| !t.contains("Vão "))
+            .collect();
+        assert!(
+            bloco.contains(&"Para pôr gaveta, tire antes o que há"),
+            "{bloco:?}"
+        );
+        assert!(bloco.contains(&"no vão."), "{bloco:?}");
+        assert!(!bloco.iter().any(|t| t.contains("divida")), "{bloco:?}");
     }
 
     #[test]

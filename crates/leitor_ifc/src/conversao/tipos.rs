@@ -23,6 +23,28 @@ pub const PE_DIREITO_DO_ULTIMO_NIVEL_MM: f64 = 2800.0;
 /// Tempo máximo padrão da conversão, o mesmo da leitura.
 pub const TEMPO_MAXIMO_CONVERSAO: Duration = crate::opcoes::TEMPO_MAXIMO;
 
+/// Regras que só valem para o IFC tirado de um arquivo do Revit (`.rvt`) pelo `leitor_rvt`, que a
+/// biblioteca `rvt` escreve de um jeito próprio. Todas vêm **desligadas**: assim a importação de um
+/// IFC comum é a de sempre (`tests/conversao_congelada.rs`). Quem abre o `.rvt` liga com
+/// [`OpcoesDoRevit::ligadas`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OpcoesDoRevit {
+    /// Acha o eixo da parede pelo lado que é a espessura, em vez de supor que o X do placement é o
+    /// comprimento. A `rvt` grava parte das paredes com a espessura no X. O lado vem de
+    /// `IfcMaterialLayerSetUsage.LayerSetDirection`; sem ele, o lado maior é o comprimento, com o
+    /// aviso `IR029` (regra em `docs/leitor-ifc-conversao.md`, "Opções do Revit").
+    pub eixo_pela_espessura: bool,
+}
+
+impl OpcoesDoRevit {
+    /// Todas as regras do Revit ligadas.
+    pub fn ligadas() -> Self {
+        Self {
+            eixo_pela_espessura: true,
+        }
+    }
+}
+
 /// Opções da conversão. O padrão traz os limites do produto.
 ///
 /// Os limites de entidades e de tamanho já foram conferidos pela leitura (`ler_arquivo`); a
@@ -49,6 +71,8 @@ pub struct OpcoesConversao {
     /// meio. Desligado, esses perfis vão para referência (`PerfilNaoRetangular`). Padrão: ligado
     /// (decisão em `docs/leitor-ifc-conversao.md`).
     pub aceitar_pontas_em_angulo: bool,
+    /// Regras só do arquivo do Revit. Padrão: desligadas.
+    pub revit: OpcoesDoRevit,
     /// Limites da geração das malhas de referência (padrão: os da leitura, `Opcoes::default()`).
     /// Teto de memória do modelo (`bytes_maximos_malhas`, 800 MB), de triângulos e de trabalho por
     /// objeto. `gerar_geometria` não vale aqui: a conversão gera malha só para os pendentes.
@@ -64,6 +88,7 @@ impl Default for OpcoesConversao {
             pontos_maximos_polilinha: PONTOS_MAXIMOS_POLILINHA,
             aberturas_maximas_por_parede: ABERTURAS_MAXIMAS_POR_PAREDE,
             aceitar_pontas_em_angulo: true,
+            revit: OpcoesDoRevit::default(),
             geometria: Opcoes::default(),
         }
     }

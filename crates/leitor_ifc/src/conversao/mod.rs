@@ -40,8 +40,9 @@ pub use geom::Deslocamento;
 pub use reimportacao::{Comparacao, TipoObjeto};
 pub use tipos::{
     ABERTURAS_MAXIMAS_POR_PAREDE, AvisoIfc, Contagem, Conversao, ErroAplicacao, MotivoReferencia,
-    OpcoesConversao, PE_DIREITO_DO_ULTIMO_NIVEL_MM, PONTOS_MAXIMOS_POLILINHA, PendenteDeReferencia,
-    ReferenciaLida, RelatorioConversao, ResumoAplicacao, TEMPO_MAXIMO_CONVERSAO,
+    OpcoesConversao, OpcoesDoRevit, PE_DIREITO_DO_ULTIMO_NIVEL_MM, PONTOS_MAXIMOS_POLILINHA,
+    PendenteDeReferencia, ReferenciaLida, RelatorioConversao, ResumoAplicacao,
+    TEMPO_MAXIMO_CONVERSAO,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -137,6 +138,8 @@ fn converter_no_texto(
     cx.rebaixar_paredes_com_vao_nao_nativo(&mut paredes, &mut resultado_vaos)?;
     // O aviso de eixo (IR005) só para as paredes que ficaram nativas.
     cx.avisar_eixos_divergentes(&paredes);
+    // E o da parede cujo comprimento o arquivo não diz (IR029, só com as opções do Revit).
+    cx.avisar_eixos_presumidos(&paredes);
     cx.contar_preenchedores(&resultado_vaos)?;
 
     let comodos = cx.ler_comodos(&niveis, &nivel_de)?;

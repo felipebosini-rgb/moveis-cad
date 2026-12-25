@@ -10,6 +10,8 @@
 //! conferidos, e só então sai a recusa de parede sem trecho na face; por fim posição e gravação.
 //! Em qualquer `Err` o projeto fica como estava.
 //!
+//! [`apagar_movel`] tira o móvel da parede com as chapas e as ferragens dele, num passo de desfazer.
+//!
 //! [`corrigir_movel`] faz o mesmo pela cota: a pessoa digita a distância do canto, a largura, a
 //! altura, a altura da base ou a profundidade do móvel que já está na parede, e a conta é refeita
 //! aqui (sem tela). [`moveis_da_face`] e [`avisos`] leem a parede como quem olha a vê.
@@ -27,6 +29,7 @@
 
 #![forbid(unsafe_code)]
 
+mod apagar;
 mod avisos;
 mod corrigir;
 mod na_face;
@@ -34,6 +37,7 @@ mod pecas;
 mod risco;
 mod situacao;
 
+pub use apagar::apagar_movel;
 pub use avisos::{AvisoDoMovel, avisos};
 pub use corrigir::{MudancaDoMovel, corrigir_movel};
 pub use na_face::{MovelDaFace, moveis_da_face};

@@ -32,13 +32,108 @@ const ROLDANAS: usize = 14;
 const LIGACAO: usize = 15;
 const FERRAGEM_DE_CANTO: usize = 16;
 
+/// Um campo do catálogo na janela: as opções (código e texto) e a escolha atual. Os dois diálogos
+/// (Inserir móvel e Completar com o catálogo) usam o mesmo.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Campo {
-    rotulo: &'static str,
+pub(crate) struct Campo {
+    pub(crate) rotulo: &'static str,
     /// (código, texto mostrado).
-    opcoes: Vec<(String, String)>,
-    obrigatorio: bool,
-    atual: Option<usize>,
+    pub(crate) opcoes: Vec<(String, String)>,
+    pub(crate) obrigatorio: bool,
+    pub(crate) atual: Option<usize>,
+}
+
+impl Campo {
+    /// Passa para a opção seguinte (`+1`) ou anterior (`-1`). Os campos opcionais têm
+    /// "(nenhum)" entre a última e a primeira opção.
+    pub(crate) fn ciclar(&mut self, passo: i32) {
+        let n = self.opcoes.len();
+        if n == 0 {
+            return;
+        }
+        // Posições 0..n são as opções; o opcional ganha a posição n para "(nenhum)".
+        let total = if self.obrigatorio { n } else { n + 1 };
+        let hoje = self.atual.unwrap_or(n);
+        let nova = (hoje as i64 + i64::from(passo)).rem_euclid(total as i64) as usize;
+        self.atual = if nova < n { Some(nova) } else { None };
+    }
+
+    /// O texto do valor que a janela mostra.
+    pub(crate) fn texto(&self) -> String {
+        match (self.atual, self.opcoes.is_empty()) {
+            (Some(i), _) => self.opcoes[i].1.clone(),
+            (None, true) => "(o catálogo não tem opções)".to_owned(),
+            (None, false) => "(nenhum)".to_owned(),
+        }
+    }
+
+    /// Tem mais de uma opção para escolher (ou é opcional e tem alguma, para o "(nenhum)").
+    pub(crate) fn pode_trocar(&self) -> bool {
+        self.opcoes.len() > 1 || (!self.obrigatorio && !self.opcoes.is_empty())
+    }
+}
+
+/// Os campos do catálogo, na ordem da janela "Inserir móvel" (o índice é o da constante do campo).
+/// Os nove primeiros são os do "Completar com o catálogo", na ordem de `CampoDeCompletar::TODOS`.
+pub(crate) fn campos_do_catalogo(catalogo: &CatalogoDaEmpresa) -> Vec<Campo> {
+    let chapas: Vec<_> = catalogo.chapas().collect();
+    let opcoes_de_chapa: Vec<(String, String)> = chapas
+        .iter()
+        .map(|m| (m.codigo.clone(), texto_do(&m.codigo, &m.nome)))
+        .collect();
+    let opcoes_de_fita: Vec<(String, String)> = catalogo
+        .fitas()
+        .map(|m| (m.codigo.clone(), texto_do(&m.codigo, &m.nome)))
+        .collect();
+    let mais_fina = chapas
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, m)| m.espessura().map(|e| e.um()))
+        .map(|(i, _)| i);
+    let ferragens = |serve: fn(&RegraFuracao) -> bool| -> Vec<(String, String)> {
+        catalogo
+            .itens
+            .iter()
+            .filter(|i| serve(&i.regra))
+            .map(|i| (i.codigo.clone(), texto_do(&i.codigo, &i.nome)))
+            .collect()
+    };
+    let primeira = |o: &Vec<(String, String)>| if o.is_empty() { None } else { Some(0) };
+    let mut campos = Vec::new();
+    let mut campo = |rotulo, opcoes: Vec<(String, String)>, obrigatorio, atual: Option<usize>| {
+        campos.push(Campo {
+            rotulo,
+            opcoes,
+            obrigatorio,
+            atual,
+        });
+    };
+    let c0 = primeira(&opcoes_de_chapa);
+    campo("Chapa da caixa", opcoes_de_chapa.clone(), true, c0);
+    campo("Chapa do fundo", opcoes_de_chapa.clone(), true, mais_fina);
+    campo("Chapa da frente", opcoes_de_chapa, true, c0);
+    let f0 = primeira(&opcoes_de_fita);
+    campo("Fita da caixa", opcoes_de_fita.clone(), false, f0);
+    campo("Fita da frente", opcoes_de_fita, false, f0);
+    for (rotulo, serve, padrao) in [
+        ("Minifix", e_minifix as fn(&RegraFuracao) -> bool, true),
+        ("Cavilha", e_cavilha, true),
+        ("Parafuso de montagem", e_parafuso, false),
+        ("Suporte de prateleira", e_suporte, true),
+        ("Dobradiça", e_dobradica, true),
+        ("Puxador", e_puxador, true),
+        ("Corrediça (gavetas)", e_corredica, true),
+        ("Pistão (basculante)", e_pistao, true),
+        ("Trilho (portas de correr)", e_trilho, true),
+        ("Roldanas (portas de correr)", e_roldanas, true),
+        ("Dobradiça de ligação (porta em L)", e_ligacao, true),
+        ("Ferragem de canto", e_ferragem_de_canto, false),
+    ] {
+        let o = ferragens(serve);
+        let atual = if padrao { primeira(&o) } else { None };
+        campo(rotulo, o, false, atual);
+    }
+    campos
 }
 
 /// O que a janela mostra de um campo.
@@ -127,7 +222,7 @@ pub fn opcoes_de_ambiente(projeto: &Projeto) -> Vec<(Id<Ambiente>, String)> {
         .collect()
 }
 
-fn texto_do(codigo: &str, nome: &str) -> String {
+pub(crate) fn texto_do(codigo: &str, nome: &str) -> String {
     if nome.is_empty() || nome == codigo {
         codigo.to_owned()
     } else {
@@ -141,64 +236,6 @@ impl EstadoDeInsercao {
     /// de montagem, que a junção padrão não usa). A corrediça das gavetas também começa na
     /// primeira telescópica; [`Self::preferir_corredica`] a troca pela que o projeto já usa.
     pub fn abrir(&mut self, catalogo: &CatalogoDaEmpresa) {
-        let chapas: Vec<_> = catalogo.chapas().collect();
-        let opcoes_de_chapa: Vec<(String, String)> = chapas
-            .iter()
-            .map(|m| (m.codigo.clone(), texto_do(&m.codigo, &m.nome)))
-            .collect();
-        let opcoes_de_fita: Vec<(String, String)> = catalogo
-            .fitas()
-            .map(|m| (m.codigo.clone(), texto_do(&m.codigo, &m.nome)))
-            .collect();
-        let mais_fina = chapas
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, m)| m.espessura().map(|e| e.um()))
-            .map(|(i, _)| i);
-        let ferragens = |serve: fn(&RegraFuracao) -> bool| -> Vec<(String, String)> {
-            catalogo
-                .itens
-                .iter()
-                .filter(|i| serve(&i.regra))
-                .map(|i| (i.codigo.clone(), texto_do(&i.codigo, &i.nome)))
-                .collect()
-        };
-        let primeira = |o: &Vec<(String, String)>| if o.is_empty() { None } else { Some(0) };
-        let mut campos = Vec::new();
-        let mut campo =
-            |rotulo, opcoes: Vec<(String, String)>, obrigatorio, atual: Option<usize>| {
-                campos.push(Campo {
-                    rotulo,
-                    opcoes,
-                    obrigatorio,
-                    atual,
-                });
-            };
-        let c0 = primeira(&opcoes_de_chapa);
-        campo("Chapa da caixa", opcoes_de_chapa.clone(), true, c0);
-        campo("Chapa do fundo", opcoes_de_chapa.clone(), true, mais_fina);
-        campo("Chapa da frente", opcoes_de_chapa, true, c0);
-        let f0 = primeira(&opcoes_de_fita);
-        campo("Fita da caixa", opcoes_de_fita.clone(), false, f0);
-        campo("Fita da frente", opcoes_de_fita, false, f0);
-        for (rotulo, serve, padrao) in [
-            ("Minifix", e_minifix as fn(&RegraFuracao) -> bool, true),
-            ("Cavilha", e_cavilha, true),
-            ("Parafuso de montagem", e_parafuso, false),
-            ("Suporte de prateleira", e_suporte, true),
-            ("Dobradiça", e_dobradica, true),
-            ("Puxador", e_puxador, true),
-            ("Corrediça (gavetas)", e_corredica, true),
-            ("Pistão (basculante)", e_pistao, true),
-            ("Trilho (portas de correr)", e_trilho, true),
-            ("Roldanas (portas de correr)", e_roldanas, true),
-            ("Dobradiça de ligação (porta em L)", e_ligacao, true),
-            ("Ferragem de canto", e_ferragem_de_canto, false),
-        ] {
-            let o = ferragens(serve);
-            let atual = if padrao { primeira(&o) } else { None };
-            campo(rotulo, o, false, atual);
-        }
         self.tipos_de_canto = catalogo
             .itens
             .iter()
@@ -207,7 +244,7 @@ impl EstadoDeInsercao {
                 _ => None,
             })
             .collect();
-        self.campos = campos;
+        self.campos = campos_do_catalogo(catalogo);
         self.atualizar_ferragem_de_canto();
         self.nome.clear();
         self.erro.clear();
@@ -415,18 +452,9 @@ impl EstadoDeInsercao {
     /// Passa para a opção seguinte (`+1`) ou anterior (`-1`) do campo. Os campos opcionais têm
     /// "(nenhum)" entre a última e a primeira opção.
     pub fn ciclar(&mut self, campo: usize, passo: i32) {
-        let Some(c) = self.campos.get_mut(campo) else {
-            return;
-        };
-        let n = c.opcoes.len();
-        if n == 0 {
-            return;
+        if let Some(c) = self.campos.get_mut(campo) {
+            c.ciclar(passo);
         }
-        // Posições 0..n são as opções; o opcional ganha a posição n para "(nenhum)".
-        let total = if c.obrigatorio { n } else { n + 1 };
-        let hoje = c.atual.unwrap_or(n);
-        let nova = (hoje as i64 + i64::from(passo)).rem_euclid(total as i64) as usize;
-        c.atual = if nova < n { Some(nova) } else { None };
     }
 
     pub fn campos(&self) -> Vec<CampoTela> {
@@ -434,12 +462,8 @@ impl EstadoDeInsercao {
             .iter()
             .map(|c| CampoTela {
                 rotulo: c.rotulo.to_owned(),
-                valor: match (c.atual, c.opcoes.is_empty()) {
-                    (Some(i), _) => c.opcoes[i].1.clone(),
-                    (None, true) => "(o catálogo não tem opções)".to_owned(),
-                    (None, false) => "(nenhum)".to_owned(),
-                },
-                pode_trocar: c.opcoes.len() > 1 || (!c.obrigatorio && !c.opcoes.is_empty()),
+                valor: c.texto(),
+                pode_trocar: c.pode_trocar(),
             })
             .collect()
     }

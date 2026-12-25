@@ -138,6 +138,7 @@ mod aparencia;
 mod atualizar_ferragens;
 mod cabideiro;
 mod codigos_externos;
+mod completar;
 mod conferencia;
 use crate::materiais_do_acervo;
 pub use aparencia::{
@@ -150,6 +151,7 @@ pub use atualizar_ferragens::{
 };
 pub use cabideiro::PainelDoCabideiro;
 pub use codigos_externos::ResumoDosCodigos;
+pub use completar::{CampoDeCompletar, PedidoDeCompletar, ResultadoDeCompletar, SituacaoDoCampo};
 pub use conferencia::CopiasNoProjeto;
 pub use dados_do_projeto::DadosDoProjeto;
 pub use decoracao::{Alvo, ErroDecoracao, LIMITE_DE_POSICAO_MM, PASSO_DE_GIRO_DECORACAO_GRAUS};

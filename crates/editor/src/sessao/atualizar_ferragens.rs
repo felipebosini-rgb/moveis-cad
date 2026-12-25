@@ -331,7 +331,7 @@ fn motivo_de_fora_dos_moveis(
 /// que ligam um dos móveis a recalcular (o móvel da ferragem ou o de uma chapa que ela une). Só
 /// estas podem travar a troca: uma que já não tinha furo antes não trava. Com cada uma, se ela já
 /// servia antes da troca (`chapas::usinagens_da_ferragem` sem erro): a frase da recusa depende disso.
-fn manuais_com_furo(
+pub(super) fn manuais_com_furo(
     projeto: &Projeto,
     moveis: &BTreeSet<Id<Movel>>,
 ) -> Vec<(Id<FerragemAplicada>, bool)> {

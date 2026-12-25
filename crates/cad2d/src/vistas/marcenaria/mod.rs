@@ -15,6 +15,7 @@
 
 #[cfg(test)]
 mod apoio_de_teste;
+mod baloes;
 mod bancada;
 mod cadeia;
 mod corte;

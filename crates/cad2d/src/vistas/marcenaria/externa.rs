@@ -14,6 +14,7 @@ use super::super::geo::P;
 use super::super::movel::caixa_do_movel;
 use super::super::planta::vista_vazia;
 use super::super::{CodigoDeAviso, Vista};
+use super::baloes::{self, FOLGA_NA_EXTERNA, FOLGA_VISIVEL, Folgas, Visao};
 use super::bancada::placas_da_bancada;
 use super::cadeia::casas_da_cadeia;
 use super::pecas::pecas_do_movel;
@@ -44,6 +45,19 @@ pub(super) fn gerar(mut c: Construtor<'_>, projeto: &Projeto, movel: Id<Movel>) 
     let placas = placas_da_bancada(projeto, movel);
     // O orçamento é da vista inteira: os três quadros gastam do mesmo.
     let mut trabalho = ORCAMENTO_DE_COMPARACOES;
+    // Os quadros dos balões são só a moldura: a conta de cada peça nasce em `escrever`, peça a peça.
+    let quadros_dos_baloes: Vec<Quadro> = if c.p.baloes {
+        PlanoDeVista::TODOS
+            .iter()
+            .map(|&plano| Quadro {
+                plano,
+                caixa,
+                folga,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut estourou = false;
     let mut sem_tapar: BTreeSet<usize> = BTreeSet::new();
     for plano in PlanoDeVista::TODOS {
@@ -136,6 +150,19 @@ pub(super) fn gerar(mut c: Construtor<'_>, projeto: &Projeto, movel: Id<Movel>) 
         },
         Some(casas_da_cadeia),
     );
+    // Os balões saem depois das cotas e do título: o que eles evitam já está no desenho.
+    let visoes: Vec<Visao> = quadros_dos_baloes
+        .iter()
+        .map(|q| Visao::Pecas {
+            pecas: &pecas.pecas,
+            q,
+        })
+        .collect();
+    let folgas = Folgas {
+        tapam: FOLGA_NA_EXTERNA,
+        silhueta: FOLGA_VISIVEL,
+    };
+    let origens = baloes::escrever(&mut c, movel, "vista externa", folgas, &visoes);
     Vista {
         documento: c.doc,
         avisos: c.avisos,
@@ -143,7 +170,7 @@ pub(super) fn gerar(mut c: Construtor<'_>, projeto: &Projeto, movel: Id<Movel>) 
         aberturas: 0,
         moveis: 1,
         cotas,
-        origens: Default::default(),
+        origens,
     }
 }
 

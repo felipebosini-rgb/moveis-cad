@@ -1,5 +1,7 @@
 # Leitor de RVT, etapa R0b: paredes pela malha salva
 
+> Atualização de 25/12/2026: com a `rvt` 0.31.0, a parede voltou a sair com o contorno calculado, e a malha salva só confere. Desenhar pela malha virou opção (`Paredes::PelaMalha`). Os números atuais estão em [leitor-rvt-resultado-v031.md](leitor-rvt-resultado-v031.md). O que segue é o registro da 0.29.0.
+
 Status: medido em 23/12/2026, com a `rvt` 0.29.0. Plano aprovado pelo Felipe em 23/12/2026, 00:22 UTC. Continua a prova R0 ([leitor-rvt-resultado-r0.md](leitor-rvt-resultado-r0.md)), com as mesmas amostras, que não estão no repositório.
 
 ## 1. Veredito

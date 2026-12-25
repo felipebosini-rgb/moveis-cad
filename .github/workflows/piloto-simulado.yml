@@ -1,7 +1,7 @@
 name: Piloto simulado (ensaio Windows)
 
 # Ensaio do instalador e do programa no Windows (etapa A1 do piloto simulado).
-# Roda sob pedido, e em PR que muda este arquivo, scripts/piloto/, o instalador (crates/instalador/)
+# Roda sob pedido, e em PR que muda este arquivo, .cargo/, scripts/piloto/, o instalador (crates/instalador/)
 # ou a abertura do programa (crates/app/src/main.rs, abertura_gpu.rs). Ver scripts/piloto/README.md.
 on:
   workflow_dispatch:

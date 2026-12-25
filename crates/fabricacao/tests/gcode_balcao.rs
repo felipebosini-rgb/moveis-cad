@@ -35,8 +35,9 @@
 //! gaveta). Dessas só se confere que são tantas quantas o balcão tem.
 //!
 //! **Corte a mais.** Nas travessas, na prateleira e no fundo da gaveta, qualquer corte por dentro é acusado.
-//! Na lateral, na base e na porta, um rasgo ou sulco a mais que não atravesse a chapa, longe dos furos e
-//! do rasgo conferidos, NÃO é visto.
+//! Na lateral, na base e na porta, longe dos furos e do rasgo conferidos, NÃO é visto um rasgo, sulco ou
+//! furo a mais que não atravesse a chapa, nem um furo de broca a mais mesmo que atravesse. Nas peças sem
+//! medida no gabarito, também não.
 
 #![allow(dead_code)]
 

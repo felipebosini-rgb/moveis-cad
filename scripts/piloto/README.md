@@ -6,7 +6,7 @@ projeto, salva pela janela nativa de salvar e fecha; a pasta de instalação e o
 desinstalação e a configuração do usuário fica; nenhuma DLL do Visual C++ é exigida.
 
 **Como rodar:** na aba Actions, workflow "Piloto simulado (ensaio Windows)", botão "Run workflow".
-Ele também roda sozinho em PR que muda o próprio workflow, `scripts/piloto/`, `crates/instalador/`
+Ele também roda sozinho em PR que muda o próprio workflow, `.cargo/`, `scripts/piloto/`, `crates/instalador/`
 ou a abertura do programa (`crates/app/src/main.rs` e `abertura_gpu.rs`). A saída vem no artefato
 `piloto-saida` (capturas PNG, `resultado-todos.json`, `resultado-mim.json`, `dlls.txt`; e, do
 processo do usuário comum, `mim-processo-saida.txt`, `mim-processo-erro.txt` e, se ele não chegou

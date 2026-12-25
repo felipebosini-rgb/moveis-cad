@@ -1987,7 +1987,7 @@ pub fn recalcular(sessao: &mut Sessao, movel: Id<Movel>) -> Result<Vec<String>, 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::arquivo_ui::Ctx;
-use crate::{BotaoMovelUi, Estado, Janela, LinhaMovelUi, MovelUi, SecaoMovelUi};
+use crate::{BotaoMovelUi, Digitacao, Estado, Janela, LinhaMovelUi, MovelUi, SecaoMovelUi};
 use editor::Item;
 
 /// O que a bandeja guarda do painel entre um quadro e outro.
@@ -2013,13 +2013,16 @@ impl EstadoDoPainel {
     /// Avisa qual móvel está selecionado agora. Ao trocar de móvel, o erro e as pendências do
     /// anterior somem e a geração sobe: os campos de medida da janela voltam ao valor real
     /// (o que ficou digitado no móvel anterior nunca vai para o novo, mesmo com medidas iguais).
-    fn selecionar(&mut self, movel: Option<Id<Movel>>) {
+    /// Devolve `true` se o móvel mudou.
+    fn selecionar(&mut self, movel: Option<Id<Movel>>) -> bool {
         if self.ultimo_movel != movel {
             self.ultimo_movel = movel;
             self.geracao += 1;
             self.erro.clear();
             self.pendencias.clear();
+            return true;
         }
+        false
     }
 
     /// Mostra no painel do `movel` as pendências que o motor deixou ao gerá-lo (a inserção).
@@ -2085,7 +2088,10 @@ fn texto_dos_orfaos(n: usize) -> String {
 /// Copia o painel do móvel selecionado para a janela (só refaz o que mudou).
 pub fn espelhar(app: &Janela, e: &mut Estado) {
     let movel = movel_selecionado(&e.projeto.sessao);
-    e.painel_movel.selecionar(movel);
+    if e.painel_movel.selecionar(movel) {
+        // A medida digitada sem Enter era do móvel anterior: o campo novo volta ao valor real.
+        app.global::<Digitacao>().set_pendente(false);
+    }
     let ui = app.global::<MovelUi>();
     let Some(movel) = movel else {
         e.painel_movel.painel = None;

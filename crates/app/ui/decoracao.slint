@@ -2,7 +2,7 @@
 // (graus). Cada Enter aplica um campo (um passo de desfazer, "Mover <nome>"); os botões −90° e +90°
 // giram em torno do centro da caixa do modelo. Os valores vêm de `decoracao_ui.rs`.
 
-import { Paleta, Botao } from "estilo.slint";
+import { Paleta, Botao, Digitacao } from "estilo.slint";
 
 export global DecoracaoUi {
     // Só com uma decoração com modelo selecionada; sem o modelo (arquivo ilegível), o painel fica desligado.
@@ -49,8 +49,8 @@ component CampoDaDecoracao inherits VerticalLayout {
     property <int> versao: DecoracaoUi.versao;
     horizontal-stretch: 1;
     spacing: 3px;
-    changed origem => { entrada.text = root.origem; }
-    changed versao => { entrada.text = root.origem; }
+    changed origem => { entrada.text = root.origem; Digitacao.pendente = false; }
+    changed versao => { entrada.text = root.origem; Digitacao.pendente = false; }
     Text {
         text: root.rotulo;
         font-family: Paleta.sans;
@@ -77,7 +77,8 @@ component CampoDaDecoracao inherits VerticalLayout {
             vertical-alignment: center;
             single-line: true;
             // Só o Enter aplica; o que ficou digitado ao trocar de decoração é descartado.
-            accepted => { DecoracaoUi.aplicar(root.campo, self.text); }
+            edited => { Digitacao.pendente = self.text != root.origem; }
+            accepted => { Digitacao.pendente = false; DecoracaoUi.aplicar(root.campo, self.text); }
         }
     }
 }

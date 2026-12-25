@@ -42,6 +42,12 @@ export global Paleta {
     out property <string> titulo: "Archivo";
 }
 
+// Há uma medida digitada num campo que ainda não foi aplicada com Enter. O Rust lê este aviso
+// ao salvar; cada campo de medida liga e desliga.
+export global Digitacao {
+    in-out property <bool> pendente: false;
+}
+
 // Dica flutuante (tooltip): quem passa o mouse escreve aqui, a janela desenha.
 export global Dica {
     in-out property <bool> visivel: false;

@@ -11,8 +11,8 @@
 //! tecla segue para a tela, que decide como sempre. Ctrl+W continua sendo "ciclo de seleção" na
 //! planta, por isso não passa por aqui. No macOS o comando é Super, e nada muda para ele.
 //!
-//! A decisão da tecla é a função pura [`atalho_da_janela`], testada abaixo. Só [`ligar`] toca na
-//! janela.
+//! A decisão da tecla é a função pura [`atalho_da_janela`], testada abaixo. [`ligar`] registra o
+//! filtro.
 
 use crate::arquivo_ui;
 use crate::centralizacao_janela;
@@ -32,6 +32,9 @@ pub fn atalho_da_janela(
     repetida: bool,
     mods: ModifiersState,
 ) -> Option<AtalhoDeArquivo> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
     if estado != ElementState::Pressed || repetida {
         return None;
     }
@@ -67,7 +70,13 @@ pub fn ligar(ctx: &arquivo_ui::Ctx, centralizar: bool) {
         if let Some(filtro) = centralizacao.as_mut() {
             filtro(janela, evento);
         }
-        let WindowEvent::KeyboardInput { event, .. } = evento else {
+        // A tecla que o sistema inventa ao ganhar o foco (`is_synthetic`) não salva.
+        let WindowEvent::KeyboardInput {
+            event,
+            is_synthetic: false,
+            ..
+        } = evento
+        else {
             return EventResult::Propagate;
         };
         let Some(atalho) = atalho_da_janela(&event.logical_key, event.state, event.repeat, mods)
@@ -89,7 +98,7 @@ fn pode_agir(ctx: &arquivo_ui::Ctx) -> bool {
     let Some(app) = ctx.app.upgrade() else {
         return false;
     };
-    let Ok(e) = ctx.estado.try_borrow() else {
+    let Ok(e) = ctx.estado.try_borrow_mut() else {
         return false;
     };
     if e.ifc.ocupado() || e.faxina_projeto.calculando() {
@@ -113,6 +122,7 @@ mod testes {
     const APERTADA: ElementState = ElementState::Pressed;
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn ctrl_s_salva() {
         assert_eq!(
             atalho_da_janela(&letra("s"), APERTADA, false, ModifiersState::CONTROL),
@@ -121,6 +131,7 @@ mod testes {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn ctrl_s_maiusculo_sem_shift_e_o_que_o_teclado_responde() {
         // Caps Lock: o texto vem "S" sem Shift. A decisão é a de `atalho_de_arquivo`.
         assert_eq!(
@@ -134,6 +145,7 @@ mod testes {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn ctrl_shift_s_salva_como() {
         assert_eq!(
             atalho_da_janela(
@@ -147,6 +159,7 @@ mod testes {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn ctrl_n_novo_e_ctrl_o_abrir() {
         assert_eq!(
             atalho_da_janela(&letra("n"), APERTADA, false, ModifiersState::CONTROL),

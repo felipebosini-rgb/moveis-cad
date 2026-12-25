@@ -4,7 +4,7 @@
 // avisos do motor. Cada controle só devolve o número da sua ação; o que ela faz (e a recusa, se
 // houver) é decidido em `correr_ui.rs` e no pacote `editor`.
 
-import { Paleta, RotuloGrupo, Secao } from "estilo.slint";
+import { Paleta, RotuloGrupo, Secao, Digitacao } from "estilo.slint";
 import { BotaoPequeno } from "movel.slint";
 
 export struct OpcaoCorrerUi {
@@ -58,8 +58,8 @@ component CampoDeLargura inherits Rectangle {
     border-width: 1px;
     border-color: root.digitado ? Paleta.ambar-borda : (entrada.has-focus ? Paleta.petroleo : Paleta.borda);
     background: Paleta.campo;
-    changed origem => { entrada.text = root.origem; root.digitado = false; }
-    changed versao => { entrada.text = root.origem; root.digitado = false; }
+    changed origem => { entrada.text = root.origem; root.digitado = false; Digitacao.pendente = false; }
+    changed versao => { entrada.text = root.origem; root.digitado = false; Digitacao.pendente = false; }
     if root.fixa: Rectangle {
         x: 0px;
         width: 4px;
@@ -79,9 +79,9 @@ component CampoDeLargura inherits Rectangle {
         horizontal-alignment: right;
         vertical-alignment: center;
         single-line: true;
-        edited => { root.digitado = true; }
+        edited => { root.digitado = true; Digitacao.pendente = self.text != root.origem; }
         // Só o Enter aplica; o que ficou digitado ao sair é descartado.
-        accepted => { root.valor-aceito(self.text); }
+        accepted => { Digitacao.pendente = false; root.valor-aceito(self.text); }
     }
 }
 

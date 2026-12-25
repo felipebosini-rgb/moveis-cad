@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use arquivo::{EXTENSAO, RecuperacaoPendente, Vida};
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::abertura_fundo::{self, AberturaEmCurso, AoAbrir, Desfecho, Tarefa};
 use crate::projeto_aberto::{
@@ -23,7 +23,7 @@ use crate::projeto_aberto::{
     texto_do_dono, texto_ha,
 };
 use crate::tipo_de_arquivo::{self, TipoDeArquivo};
-use crate::{Estado, Janela, redesenhar};
+use crate::{Digitacao, Estado, Janela, redesenhar};
 
 /// De quanto em quanto tempo o tique roda.
 pub const TIQUE: Duration = Duration::from_millis(250);
@@ -456,6 +456,8 @@ pub fn substituir(
     // Abrir ou criar projeto fecha o modo de edição do modelo livre antes de trocar (I4); não tira o objeto vazio.
     e.projeto.sessao.fechar_modo();
     e.ultimo_clique_livre = None;
+    // A medida digitada sem Enter era do projeto que sai: o campo deixa de existir com ela.
+    app.global::<Digitacao>().set_pendente(false);
     novo.sessao
         .definir_configuracao(e.projeto.sessao.configuracao().clone());
     // O que da empresa ficou por gravar (uma gravação anterior falhou) tenta de novo agora, antes
@@ -800,6 +802,22 @@ fn nome_do(caminho: &Path) -> String {
     )
 }
 
+/// A mensagem depois de gravar: "Projeto salvo." (com `destino`, "… em {destino}."). Com
+/// `pendente`, diz que a medida digitada sem Enter ficou de fora do arquivo.
+fn mensagem_de_salvo(destino: Option<&Path>, pendente: bool) -> String {
+    let base = match destino {
+        None => "Projeto salvo.".to_owned(),
+        Some(d) => format!("Projeto salvo em {}.", d.display()),
+    };
+    if pendente {
+        format!(
+            "{base} A medida digitada sem Enter ficou de fora: aperte Enter no campo e salve de novo."
+        )
+    } else {
+        base
+    }
+}
+
 /// Salva no arquivo atual; `depois`: o que fazer se gravar.
 fn salvar_agora(app: &Janela, e: &mut Estado, depois: Option<Depois>) {
     match e.projeto.salvar() {
@@ -812,7 +830,10 @@ fn salvar_agora(app: &Janela, e: &mut Estado, depois: Option<Depois>) {
             if decoracoes_que_ficaram_de_fora(app, e) {
                 return;
             }
-            e.projeto.sessao.definir_mensagem("Projeto salvo.");
+            let pendente = app.global::<Digitacao>().get_pendente();
+            e.projeto
+                .sessao
+                .definir_mensagem(mensagem_de_salvo(None, pendente));
             if let Some(d) = depois {
                 continuar(app, e, d, false);
             } else {
@@ -834,9 +855,10 @@ fn salvar_como_em(app: &Janela, e: &mut Estado, destino: &Path, depois: Option<D
             if decoracoes_que_ficaram_de_fora(app, e) {
                 return;
             }
+            let pendente = app.global::<Digitacao>().get_pendente();
             e.projeto
                 .sessao
-                .definir_mensagem(format!("Projeto salvo em {}.", destino.display()));
+                .definir_mensagem(mensagem_de_salvo(Some(destino), pendente));
             if let Some(d) = depois {
                 continuar(app, e, d, false);
             } else {
@@ -1630,6 +1652,35 @@ mod testes {
         assert_eq!(
             linha(&["axiordos-arq", "/a.txt", "/b.axarq", "/c.axarq"]),
             Some(PathBuf::from("/b.axarq"))
+        );
+    }
+
+    #[test]
+    fn mensagem_de_salvo_sem_destino_e_sem_pendencia() {
+        assert_eq!(mensagem_de_salvo(None, false), "Projeto salvo.");
+    }
+
+    #[test]
+    fn mensagem_de_salvo_com_destino_e_sem_pendencia() {
+        assert_eq!(
+            mensagem_de_salvo(Some(Path::new("/d/casa.axarq")), false),
+            "Projeto salvo em /d/casa.axarq."
+        );
+    }
+
+    #[test]
+    fn mensagem_de_salvo_avisa_medida_digitada_sem_enter() {
+        assert_eq!(
+            mensagem_de_salvo(None, true),
+            "Projeto salvo. A medida digitada sem Enter ficou de fora: aperte Enter no campo e salve de novo."
+        );
+    }
+
+    #[test]
+    fn mensagem_de_salvo_com_destino_avisa_medida_digitada_sem_enter() {
+        assert_eq!(
+            mensagem_de_salvo(Some(Path::new("/d/casa.axarq")), true),
+            "Projeto salvo em /d/casa.axarq. A medida digitada sem Enter ficou de fora: aperte Enter no campo e salve de novo."
         );
     }
 }

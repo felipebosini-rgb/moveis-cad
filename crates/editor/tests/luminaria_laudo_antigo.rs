@@ -93,6 +93,7 @@ fn sessao_com(cena: Option<importador::Cena>, laudo: &Laudo) -> (Sessao, Id<Obje
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: Some(chave.clone()),
             });
             Ok((rec, id))

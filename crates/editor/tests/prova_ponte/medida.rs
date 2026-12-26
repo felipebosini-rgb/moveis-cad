@@ -1090,7 +1090,7 @@ pub fn medir_projeto(bytes: &[u8], nome: &str) -> Result<Medicao, String> {
     }
     let quarentena_codigos = importacao.quarentena_codigos().len();
     let quarentena_partes = importacao.partes_em_quarentena().len();
-    let precisa_guardar_original = importacao.precisa_guardar_original();
+    let precisa_guardar_original = importacao.correcao_mudou_o_visual();
     let nos_fora_da_cena_limpa = importacao.laudo().map(|laudo| {
         laudo
             .achados

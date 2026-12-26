@@ -589,8 +589,8 @@ fn separar_milhares(n: usize) -> String {
 /// Não mexe no projeto até [`crate::Sessao::confirmar_importacao`].
 #[derive(Clone, Debug)]
 pub struct Importacao {
-    /// Arquivo original lido (guardado como `recurso_original` apenas se alguma correção
-    /// mudou o visual, e usado para reler ao trocar a unidade).
+    /// Arquivo recebido, como a pessoa trouxe (usado para reler ao trocar a unidade). O projeto
+    /// guarda só a impressão digital dele (`arquivo_original`, ver `registro_do_arquivo`).
     arquivos: ArquivosDoRecurso,
     /// Versão limpa `.glb` produzida pelo escritor Q3.
     arquivos_limpos: ArquivosDoRecurso,
@@ -809,7 +809,7 @@ impl Importacao {
         self.impressao_da_cena.get().is_some()
     }
 
-    /// Arquivo original lido (usado como `recurso_original` quando `precisa_guardar_original()`).
+    /// Arquivo recebido lido, com os externos (usado para reler e para o cache de reimportação).
     pub(crate) fn arquivos(&self) -> &ArquivosDoRecurso {
         &self.arquivos
     }
@@ -822,6 +822,16 @@ impl Importacao {
     /// SHA-256 do arquivo original (chave do cache de reimportação).
     pub fn hash_original(&self) -> &str {
         &self.hash_original
+    }
+
+    /// A impressão digital do arquivo que a pessoa trouxe (nome, tamanho e SHA-256), que o bloco
+    /// guarda em `arquivo_original`. Usa o `hash_original` já calculado.
+    pub fn registro_do_arquivo(&self) -> modelo::ArquivoRecebido {
+        modelo::ArquivoRecebido::novo(
+            &self.arquivos.nome_arquivo,
+            self.arquivos.principal.len() as u64,
+            self.hash_original.clone(),
+        )
     }
 
     /// Laudo do exame deste bloco (`None` apenas se o exame falhou internamente).
@@ -839,9 +849,9 @@ impl Importacao {
         self.falha_exame
     }
 
-    /// `true` quando alguma correção automática aplicada muda o aspecto visual do bloco
-    /// (Decisão 1: apenas nesses casos o arquivo original é guardado em `recurso_original`).
-    pub fn precisa_guardar_original(&self) -> bool {
+    /// `true` quando alguma correção automática aplicada muda o aspecto visual do bloco. Nesse caso
+    /// o bloco não se deduplica por geometria e ganha o crédito de malha corrigida.
+    pub fn correcao_mudou_o_visual(&self) -> bool {
         self.correcoes.iter().any(|c| c.muda_o_visual)
     }
 
@@ -981,7 +991,7 @@ impl Importacao {
                 let (cena_sem_perdidos, removidos) =
                     remover_pontos_perdidos(&self.cena_corrigida, caixa, parte_alvo)?;
                 // Reexame da cena que sobrou: laudo, quarentena e versão limpa são refeitos. A
-                // remoção é uma mudança visual, então o original fica guardado (Decisão 1).
+                // remoção é uma mudança visual (o bloco segue com o registro do arquivo recebido).
                 let regras = inspecao::RegrasDeInspecao::padrao();
                 let mut saida =
                     examinar_e_limpar(cena_sem_perdidos, &regras, &Acompanhamento::default())?;

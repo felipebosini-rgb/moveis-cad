@@ -2,7 +2,7 @@ Resumo dos quantitativos
 Obra: Casa Silva (reforma)
 Perfil: Critério TCPO (excedente de 2 m²) (formato versão 1)
 SHA-256 do perfil: e743727dc03e34dc677035fbeafb9cad8c536f9e9e7f2920369498ab056d7d07
-Formato do projeto: versão 26
+Formato do projeto: versão 27
 
 Contagens
 Níveis: 2

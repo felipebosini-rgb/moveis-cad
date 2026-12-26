@@ -808,8 +808,8 @@ impl Sessao {
     }
 
     /// Aplica a correção B11 do Q2 nas texturas de um bloco importado, regrava a versão limpa em
-    /// GLB pelo Q3 e troca o recurso do bloco (guardando `recurso_original` pela Decisão 1, já que
-    /// B11 altera o aspecto visual), tudo numa operação desfazível. É a sequência de
+    /// GLB pelo Q3 e troca o recurso do bloco (registrando o arquivo recebido em `arquivo_original`),
+    /// tudo numa operação desfazível. É a sequência de
     /// [`Sessao::pedido_de_reducao_de_texturas_do_bloco`], [`PedidoDeReducaoTexturas::calcular`] e
     /// [`Sessao::aplicar_reducao_de_texturas`].
     pub fn reduzir_texturas_do_bloco(
@@ -822,7 +822,7 @@ impl Sessao {
     }
 
     /// Aplica a correção B11 em todas as cópias que compartilham `recurso`, numa única transação
-    /// desfazível, preservando `recurso_original` pela Decisão 1.
+    /// desfazível, registrando o arquivo recebido em `arquivo_original`.
     pub fn reduzir_texturas_do_recurso(
         &mut self,
         recurso: Id<Recurso>,
@@ -1021,7 +1021,7 @@ impl Sessao {
 
                 let mut atualizadas = 0usize;
                 for &id_obj in &objetos_vec {
-                    sessao.trocar_recurso_preservando_original(
+                    sessao.trocar_recurso_registrando_arquivo(
                         id_obj,
                         id_novo,
                         Some(nova_chave.clone()),

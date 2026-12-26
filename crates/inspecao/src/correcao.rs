@@ -30,7 +30,7 @@ pub struct CorrecaoFeita {
     pub parte: Option<ParteDaMalha>,
     pub quantidade: u64,
     /// Verdadeiro apenas quando a correção pode mudar o aspecto visual do bloco
-    /// (`B01`, `B03`, `B04`, `B05`, `B08`, `B09`, `B11`), caso em que o arquivo original é guardado.
+    /// (`B01`, `B03`, `B04`, `B05`, `B08`, `B09`, `B11`). O projeto guarda só a impressão digital do arquivo recebido.
     pub muda_o_visual: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dados_extras: Option<Value>,

@@ -59,6 +59,7 @@ fn sessao_com_bloco(nome: &str, liberado: bool) -> (Sessao, Id<ObjetoMalha>, Cen
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: liberado,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok(id)

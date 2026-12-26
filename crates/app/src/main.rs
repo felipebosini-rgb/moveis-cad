@@ -1476,6 +1476,7 @@ fn desenhar_previa(app: &Janela, e: &mut Estado) {
             modo: ModoVista::SombreadoComArestas,
             selecionados,
             anotacoes: tela.anotacoes(),
+            veu: None,
             destaques: &[],
             fundo: FUNDO_MAQUETE,
             realista: None,
@@ -3716,6 +3717,8 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     let anotacoes = sessao.anotacoes();
     // A escolha do modo de edição do modelo livre (faces, arestas, pontas) por cima da cena.
     let destaques = sessao.destaques_livres();
+    // O véu do grupo aberto sai antes das anotações (ver `OpcoesDesenho::veu`).
+    let veu = sessao.veu_livre();
     render.definir_corte(sessao.corte_3d());
     let textura = render.desenhar(
         &camera,
@@ -3723,6 +3726,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
             modo: sessao.modo_vista(),
             selecionados: &selecionados,
             anotacoes: &anotacoes,
+            veu: Some(&veu),
             destaques: destaques.as_slice(),
             fundo: FUNDO_MAQUETE,
             realista: Some(realista),

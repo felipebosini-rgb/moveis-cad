@@ -163,6 +163,7 @@ fn vista_3d(
     let _ = r.desenhar(
         camera,
         &OpcoesDesenho {
+            veu: None,
             modo: ModoVista::SombreadoComArestas,
             selecionados: &[],
             anotacoes: &[],

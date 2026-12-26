@@ -293,7 +293,7 @@ impl TarefaDeSimplificacao {
     /// Inicia o cálculo da prévia de simplificação numa thread própria, usando `acomp` para
     /// progresso e cancelamento.
     pub fn iniciar(
-        cena: Cena,
+        cena: Arc<Cena>,
         mm_por_unidade_sobrescrito: Option<f64>,
         nivel: NivelDeReducao,
         acomp: Acompanhamento,
@@ -835,35 +835,31 @@ pub fn malha_mundo_para_importador(
 impl Sessao {
     /// Recupera `(cena_original, mm_por_unidade_sobrescrito, nome_do_bloco)` para abrir a prévia
     /// de simplificação de um recurso compartilhado (por exemplo, a partir do painel Peso do projeto).
+    /// A cena é a da sessão, compartilhada (`Arc::clone`, sem copiar).
     pub fn cena_do_recurso_para_simplificar(
         &self,
         recurso: Id<Recurso>,
-    ) -> Option<(Cena, Option<f64>, String)> {
+    ) -> Option<(Arc<Cena>, Option<f64>, String)> {
         let (_, primeiro) = self
             .projeto()
             .malhas()
             .iter()
             .find(|(_, m)| m.recurso == recurso)?;
-        let cena = self
-            .cenas_importadas()
-            .get(&ChaveCena::do_objeto(primeiro))?
-            .as_ref()
-            .clone();
+        let cena = Arc::clone(
+            self.cenas_importadas()
+                .get(&ChaveCena::do_objeto(primeiro))?,
+        );
         Some((cena, primeiro.mm_por_unidade, primeiro.nome.clone()))
     }
 
     /// Recupera `(cena_original, mm_por_unidade_sobrescrito, nome_do_bloco)` para abrir a prévia
-    /// de simplificação de um bloco específico.
+    /// de simplificação de um bloco específico. A cena é a da sessão, compartilhada (sem copiar).
     pub fn cena_do_bloco_para_simplificar(
         &self,
         objeto: Id<ObjetoMalha>,
-    ) -> Option<(Cena, Option<f64>, String)> {
+    ) -> Option<(Arc<Cena>, Option<f64>, String)> {
         let obj = self.projeto().obter(objeto)?;
-        let cena = self
-            .cenas_importadas()
-            .get(&ChaveCena::do_objeto(obj))?
-            .as_ref()
-            .clone();
+        let cena = Arc::clone(self.cenas_importadas().get(&ChaveCena::do_objeto(obj))?);
         Some((cena, obj.mm_por_unidade, obj.nome.clone()))
     }
 
@@ -885,9 +881,8 @@ impl Sessao {
                 ErroQuarentena::Invalido(
                     "o modelo deste bloco não está carregado na sessão".to_owned(),
                 )
-            })?
-            .as_ref()
-            .clone();
+            })?;
+        let cena = Arc::clone(cena);
         Ok(TarefaDeSimplificacao::iniciar(
             cena,
             obj.mm_por_unidade,

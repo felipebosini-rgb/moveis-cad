@@ -246,12 +246,12 @@ impl<'a> Aplicacao<'a> {
         });
     }
 
-    /// Os avisos `IR038` de um piso ou forro que a reimportação manteve do projeto (ver `preservar_piso`), com o
-    /// nome do cômodo no projeto.
-    fn avisar_revestimento(&mut self, comodo: Option<&str>, textos: Vec<String>) {
-        for texto in textos {
+    /// Os avisos `IR038` e `IR039` de um piso ou forro da reimportação (ver `preservar_piso`), cada um com o seu código,
+    /// e com o nome do cômodo no projeto.
+    fn avisar_revestimento(&mut self, comodo: Option<&str>, avisos: Vec<(&'static str, String)>) {
+        for (codigo, texto) in avisos {
             self.resumo.avisos.push(AvisoIfc {
-                codigo: "IR038",
+                codigo,
                 global_id: None,
                 nome: comodo.map(str::to_string),
                 texto,
@@ -479,7 +479,7 @@ impl Conversao {
         let mut mapas = Mapas::default();
         // Antes de qualquer inserção.
         let depois = NiveisDepois::calcular(self, tx.projeto());
-        let alturas = AlturasDosComodos::calcular(self, tx.projeto());
+        let alturas = AlturasDosComodos::calcular(self, tx.projeto(), reimportar);
         let mut ap = Aplicacao::nova(self, tx.projeto(), resumo);
 
         for (id, nivel) in &self.niveis {

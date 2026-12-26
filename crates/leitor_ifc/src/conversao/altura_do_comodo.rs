@@ -2,17 +2,24 @@
 //! importação inteira. Ao trazer de novo, o pé-direito do pavimento pode ficar menor que o que coube ali: o do
 //! arquivo baixou e a pessoa tem um forro no cômodo, ou a pessoa o baixou e o arquivo traz um forro mais alto. O
 //! cômodo em que isso acontece ganha pé-direito próprio, o menor entre o do arquivo e o de antes que sirva.
+//!
+//! Ao trazer de novo, o forro que o arquivo traz e que o projeto já tem (mesmo Id) fica com a espessura que fica (a do
+//! projeto, se ela cabe; ver `espacos::prender_forro` e `reimportacao::preservar_forro`), e não com a do arquivo. Por
+//! isso a conta usa essa espessura: o topo é a altura do arquivo mais a espessura que fica, e o pé-direito do arquivo
+//! ou o do projeto, o maior que valer, é o que o cabe. Com o forro novo, ou sem reimportar, a conta é a de sempre.
 
 use std::collections::{HashMap, HashSet};
 
 use modelo::{ApoioDoPonto, Comodo, Forro, Id, VistaProjeto};
 
+use super::espacos::prender_forro;
 use super::tipos::Conversao;
 
 pub(super) struct AlturasDosComodos {
     /// Por cômodo do arquivo: o pé-direito que o arquivo dá a ele e o topo dos forros que vêm junto.
     do_arquivo: HashMap<Id<Comodo>, (f64, f64)>,
-    /// Por cômodo do projeto: o pé-direito de antes e o topo do que há nele e o arquivo não traz.
+    /// Por cômodo do projeto: o pé-direito de antes e o topo do que há nele e o arquivo não traz (e dos forros que
+    /// vêm com o mesmo Id, com a espessura que fica).
     do_projeto: HashMap<Id<Comodo>, (f64, f64)>,
 }
 
@@ -23,40 +30,74 @@ pub(super) struct AlturaMantida {
 }
 
 impl AlturasDosComodos {
-    /// Conta sobre o projeto antes da importação. Quem aplica chama antes de inserir qualquer objeto.
-    pub(super) fn calcular(conversao: &Conversao, projeto: VistaProjeto<'_>) -> Self {
+    /// Conta sobre o projeto antes da importação. Quem aplica chama antes de inserir qualquer objeto. `reimportar` é
+    /// `true` só ao trazer de novo: aí o forro que o projeto já tem (mesmo Id) conta com a espessura que fica.
+    pub(super) fn calcular(
+        conversao: &Conversao,
+        projeto: VistaProjeto<'_>,
+        reimportar: bool,
+    ) -> Self {
         fn juntar(topos: &mut HashMap<Id<Comodo>, f64>, comodo: Id<Comodo>, topo: f64) {
             let maior = topos.entry(comodo).or_insert(topo);
             *maior = maior.max(topo);
         }
         let topo = |f: &Forro| f.altura + f.espessura;
 
-        let mut topos = HashMap::new();
-        for (_, f) in &conversao.forros {
-            juntar(&mut topos, f.comodo, topo(f));
-        }
         let niveis: HashMap<_, _> = conversao
             .niveis
             .iter()
             .map(|(id, n)| (*id, n.pe_direito))
             .collect();
-        let do_arquivo = conversao
+        let pe_do_arquivo: HashMap<Id<Comodo>, f64> = conversao
             .comodos
             .iter()
             .filter_map(|(id, c)| {
                 let pe = c.pe_direito.or_else(|| niveis.get(&c.nivel).copied())?;
-                Some((*id, (pe, topos.get(id).copied().unwrap_or(0.0))))
+                Some((*id, pe))
             })
+            .collect();
+
+        // O topo de cada forro que o arquivo traz. Com `reimportar`, o que o projeto já tem (mesmo Id) fica com a
+        // espessura que cabe no maior pé-direito (o do arquivo ou o do projeto); se nenhuma cabe, vale o do arquivo.
+        let mut topo_que_fica: HashMap<Id<Forro>, f64> = HashMap::new();
+        let mut topos = HashMap::new();
+        for (id, f) in &conversao.forros {
+            let mut t = topo(f);
+            let atual = if reimportar {
+                projeto.forros().obter(*id)
+            } else {
+                None
+            };
+            if let Some(atual) = atual {
+                let maior = [
+                    pe_do_arquivo.get(&f.comodo).copied(),
+                    projeto.pe_direito_efetivo(f.comodo),
+                ]
+                .into_iter()
+                .flatten()
+                .reduce(f64::max);
+                if let Some((altura, espessura)) =
+                    maior.and_then(|pe| prender_forro(f.altura, atual.espessura, pe))
+                {
+                    t = altura + espessura;
+                    topo_que_fica.insert(*id, t);
+                }
+            }
+            juntar(&mut topos, f.comodo, t);
+        }
+        let do_arquivo = pe_do_arquivo
+            .iter()
+            .map(|(id, pe)| (*id, (*pe, topos.get(id).copied().unwrap_or(0.0))))
             .collect();
 
         let que_vem: HashSet<Id<Forro>> = conversao.forros.iter().map(|(id, _)| *id).collect();
         let mut topos = HashMap::new();
-        for (_, f) in projeto
-            .forros()
-            .iter()
-            .filter(|(id, _)| !que_vem.contains(id))
-        {
-            juntar(&mut topos, f.comodo, topo(f));
+        for (id, f) in projeto.forros().iter() {
+            if !que_vem.contains(&id) {
+                juntar(&mut topos, f.comodo, topo(f));
+            } else if let Some(t) = topo_que_fica.get(&id) {
+                juntar(&mut topos, f.comodo, *t);
+            }
         }
         for (_, p) in projeto.pontos().iter() {
             if let (

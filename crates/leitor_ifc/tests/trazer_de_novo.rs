@@ -1541,7 +1541,7 @@ fn a_previa_diz_quando_o_projeto_vai_recusar_a_importacao() {
     assert_eq!(p, antes);
 }
 
-// ---------------------------------------------- piso e forro: o acabamento e a espessura do projeto (IR038)
+// ---------------------------------------------- piso e forro: o acabamento e a espessura do projeto (IR038 e IR039)
 
 /// Um piso ou um forro com corpo no cômodo de `com_comodo(0.0, 3000.0)`, de 2.600 mm. `nome` é o nome do revestimento
 /// no arquivo (sem material, é o acabamento de reserva); `espessura` `None` é sem corpo; `altura` é a face de baixo (no
@@ -1666,6 +1666,15 @@ fn com_piso_e_forro(piso: Revestimento, forro: Revestimento) -> String {
     )
 }
 
+/// Como `com_piso_e_forro`, com o cômodo de `altura` mm (o de `com_comodo` é de 2.600 mm).
+fn com_altura_do_comodo(ifc: String, altura: f64) -> String {
+    trocar(
+        ifc,
+        "#809=IFCEXTRUDEDAREASOLID(#808,#5,#7,2600.);",
+        &format!("#809=IFCEXTRUDEDAREASOLID(#808,#5,#7,{altura:.3});"),
+    )
+}
+
 /// O piso e o forro do projeto (o cômodo da seção tem um de cada).
 fn piso_e_forro(p: &Projeto) -> (Id<Piso>, Id<Forro>) {
     let piso = p.pisos().iter().map(|(id, _)| id).next().expect("um piso");
@@ -1694,13 +1703,18 @@ fn digitar(p: &mut Projeto, piso: (&str, f64), forro: (&str, f64)) {
     .expect("digitar");
 }
 
-/// Os avisos IR038 de uma comparação ou de uma aplicação, pelo texto.
-fn avisos_38(avisos: &[leitor_ifc::AvisoIfc]) -> Vec<String> {
+/// Os avisos de um código (IR026, IR038, IR039...) de uma comparação ou de uma aplicação, pelo texto.
+fn avisos_de(avisos: &[leitor_ifc::AvisoIfc], codigo: &str) -> Vec<String> {
     avisos
         .iter()
-        .filter(|a| a.codigo == "IR038")
+        .filter(|a| a.codigo == codigo)
         .map(|a| a.texto.clone())
         .collect()
+}
+
+/// Os pés-direitos gravados nos cômodos do projeto (um, na seção).
+fn pes_direitos_dos_comodos(p: &Projeto) -> Vec<Option<f64>> {
+    p.comodos().iter().map(|(_, c)| c.pe_direito).collect()
 }
 
 /// 1: o arquivo que não mudou, depois de o programa ter o acabamento e a espessura digitados, não muda nada.
@@ -1741,9 +1755,24 @@ fn confere(p: &Projeto, piso: (&str, f64), forro: (&str, f64)) {
     assert_eq!((do_forro.acabamento.as_str(), do_forro.espessura), forro);
 }
 
-/// 2: o arquivo traz outro material e outra espessura: ficam os do projeto, com um aviso para cada campo.
+/// 2: a primeira importação traz outro material e outra espessura; a pessoa digita; o arquivo novo traz outros dois:
+/// ficam os do projeto, com um aviso para cada campo.
 #[test]
 fn arquivo_com_outro_acabamento_e_outra_espessura_fica_o_do_projeto() {
+    let antes = comum_(com_piso_e_forro(
+        Revestimento {
+            material: Some("Cerâmica"),
+            espessura: Some(10.0),
+            ..PISO_DO_ARQUIVO
+        },
+        Revestimento {
+            material: Some("PVC"),
+            espessura: Some(10.0),
+            ..FORRO_DO_ARQUIVO
+        },
+    ));
+    let mut p = aplicar(&antes);
+    digitar(&mut p, ("Porcelanato 90x90", 35.0), ("Gesso liso", 35.0));
     let piso_arq = Revestimento {
         material: Some("Vinílico"),
         ..PISO_DO_ARQUIVO
@@ -1753,11 +1782,9 @@ fn arquivo_com_outro_acabamento_e_outra_espessura_fica_o_do_projeto() {
         ..FORRO_DO_ARQUIVO
     };
     let c = comum_(com_piso_e_forro(piso_arq, forro_arq));
-    let mut p = aplicar(&c);
-    digitar(&mut p, ("Porcelanato 90x90", 35.0), ("Gesso liso", 35.0));
     let resumo = trazer(&mut p, &c);
     assert_eq!(
-        avisos_38(&resumo.avisos),
+        avisos_de(&resumo.avisos, "IR038"),
         vec![
             "o acabamento do piso no arquivo (\"Vinílico\") difere do projeto (\"Porcelanato 90x90\"): mantido o do projeto"
                 .to_string(),
@@ -1768,6 +1795,11 @@ fn arquivo_com_outro_acabamento_e_outra_espessura_fica_o_do_projeto() {
             "a espessura do forro no arquivo (20 mm) difere do projeto (35 mm): mantida a do projeto"
                 .to_string(),
         ]
+    );
+    assert!(
+        avisos_de(&resumo.avisos, "IR039").is_empty(),
+        "{:?}",
+        resumo.avisos
     );
     assert!(
         resumo
@@ -1781,7 +1813,8 @@ fn arquivo_com_outro_acabamento_e_outra_espessura_fica_o_do_projeto() {
     confere(&p, ("Porcelanato 90x90", 35.0), ("Gesso liso", 35.0));
 }
 
-/// 3: o arquivo só tem o nome do piso e do forro: o acabamento digitado fica, e não há aviso de acabamento.
+/// 3: o arquivo só tem o nome do piso e do forro: o acabamento digitado fica, com o aviso IR038 (o arquivo diz outro
+/// texto, que é só o nome do elemento). A espessura é a mesma: não avisa.
 #[test]
 fn arquivo_so_com_o_nome_nao_tira_o_acabamento_digitado() {
     let c = comum_(com_piso_e_forro(
@@ -1791,11 +1824,20 @@ fn arquivo_so_com_o_nome_nao_tira_o_acabamento_digitado() {
     let mut p = aplicar(&c);
     digitar(&mut p, ("Porcelanato 90x90", 20.0), ("Gesso liso", 20.0));
     let resumo = trazer(&mut p, &c);
-    assert!(avisos_38(&resumo.avisos).is_empty(), "{:?}", resumo.avisos);
+    assert_eq!(
+        avisos_de(&resumo.avisos, "IR038"),
+        vec![
+            "o acabamento do piso no arquivo (\"Piso Sala\") difere do projeto (\"Porcelanato 90x90\"): mantido o do projeto"
+                .to_string(),
+            "o acabamento do forro no arquivo (\"Forro Sala\") difere do projeto (\"Gesso liso\"): mantido o do projeto"
+                .to_string(),
+        ]
+    );
     confere(&p, ("Porcelanato 90x90", 20.0), ("Gesso liso", 20.0));
 }
 
-/// 4: ninguém digitou o acabamento (é o nome), e o arquivo novo traz material: entra o do material, sem aviso.
+/// 4: ninguém digitou o acabamento (é o nome do elemento), e o arquivo novo traz material: entra o do material, com o
+/// aviso IR039 (o arquivo diz outro acabamento, que não é só o nome). A espessura é a mesma: não avisa.
 #[test]
 fn acabamento_que_ninguem_digitou_entra_o_do_material_do_arquivo() {
     let antes = comum_(com_piso_e_forro(
@@ -1805,7 +1847,20 @@ fn acabamento_que_ninguem_digitou_entra_o_do_material_do_arquivo() {
     let mut p = aplicar(&antes);
     let depois = comum_(com_piso_e_forro(PISO_DO_ARQUIVO, FORRO_DO_ARQUIVO));
     let resumo = trazer(&mut p, &depois);
-    assert!(avisos_38(&resumo.avisos).is_empty(), "{:?}", resumo.avisos);
+    assert!(
+        avisos_de(&resumo.avisos, "IR038").is_empty(),
+        "{:?}",
+        resumo.avisos
+    );
+    assert_eq!(
+        avisos_de(&resumo.avisos, "IR039"),
+        vec![
+            "o acabamento do piso era \"Piso Sala\" e passou a \"Porcelanato\", como no arquivo"
+                .to_string(),
+            "o acabamento do forro era \"Forro Sala\" e passou a \"Gesso\", como no arquivo"
+                .to_string(),
+        ]
+    );
     confere(&p, ("Porcelanato", 20.0), ("Gesso", 20.0));
 }
 
@@ -1823,7 +1878,7 @@ fn forro_que_muda_de_altura_e_contorno_mantem_o_que_a_pessoa_digitou() {
     let c2 = comum_(com_piso_e_forro(PISO_DO_ARQUIVO, forro_novo));
     let resumo = trazer(&mut p, &c2);
     assert!(
-        !avisos_38(&resumo.avisos)
+        !avisos_de(&resumo.avisos, "IR038")
             .iter()
             .any(|t| t.contains("não cabe")),
         "{:?}",
@@ -1836,8 +1891,9 @@ fn forro_que_muda_de_altura_e_contorno_mantem_o_que_a_pessoa_digitou() {
     assert_eq!(forro.acabamento, "Gesso liso");
 }
 
-/// 6: a espessura do forro digitada deixa de caber na altura nova do arquivo: fica a do arquivo, com o aviso, e a
-/// importação não é recusada. Com a soma exatamente igual ao pé-direito (2.300 + 300 = 2.600), ela cabe e fica.
+/// 6: a espessura do forro digitada deixa de caber na altura nova do arquivo: fica a do arquivo, com o aviso IR039, e a
+/// importação não é recusada. Com a soma exatamente igual ao pé-direito (2.300 + 300 = 2.600), ela cabe e fica. Com a
+/// folga de 0,1 mm, a espessura é cortada para caber (2.300,05 + 299,95 = 2.600) e não há aviso.
 #[test]
 fn espessura_do_forro_que_nao_cabe_na_altura_nova_fica_a_do_arquivo() {
     let c = comum_(com_piso_e_forro(PISO_DO_ARQUIVO, FORRO_DO_ARQUIVO));
@@ -1845,7 +1901,7 @@ fn espessura_do_forro_que_nao_cabe_na_altura_nova_fica_a_do_arquivo() {
     digitar(&mut p, ("Porcelanato 90x90", 35.0), ("Gesso liso", 300.0));
     let igual = trazer(&mut p, &c);
     assert!(
-        avisos_38(&igual.avisos).contains(
+        avisos_de(&igual.avisos, "IR038").contains(
             &"a espessura do forro no arquivo (20 mm) difere do projeto (300 mm): mantida a do projeto"
                 .to_string()
         ),
@@ -1863,19 +1919,42 @@ fn espessura_do_forro_que_nao_cabe_na_altura_nova_fica_a_do_arquivo() {
     ));
     assert_eq!(c2.comparar(&p).recusa, None);
     let resumo = trazer(&mut p, &c2);
-    assert!(
-        avisos_38(&resumo.avisos).contains(
-            &"a espessura do forro no projeto (300 mm) não cabe no pé-direito do cômodo (2600 mm): ficou a do arquivo (20 mm)"
+    assert_eq!(
+        avisos_de(&resumo.avisos, "IR039"),
+        vec![
+            "a espessura do forro no projeto (300 mm) não cabe no pé-direito do cômodo (2600 mm) com a altura do arquivo (2301 mm; no projeto era 2300 mm): ficou a do arquivo (20 mm)"
                 .to_string()
-        ),
+        ]
+    );
+    let (_, id_forro) = piso_e_forro(&p);
+    assert_eq!(p.forros().obter(id_forro).expect("forro").espessura, 20.0);
+
+    trazer(&mut p, &c);
+    digitar(&mut p, ("Porcelanato 90x90", 35.0), ("Gesso liso", 300.0));
+    let folga = comum_(com_piso_e_forro(
+        PISO_DO_ARQUIVO,
+        Revestimento {
+            altura: 2300.05,
+            ..FORRO_DO_ARQUIVO
+        },
+    ));
+    let resumo = trazer(&mut p, &folga);
+    assert!(
+        avisos_de(&resumo.avisos, "IR039").is_empty(),
         "{:?}",
         resumo.avisos
     );
     let (_, id_forro) = piso_e_forro(&p);
-    assert_eq!(p.forros().obter(id_forro).expect("forro").espessura, 20.0);
+    let forro = p.forros().obter(id_forro).expect("forro");
+    assert!(
+        (forro.espessura - 299.95).abs() < 1e-6,
+        "{}",
+        forro.espessura
+    );
+    assert!((forro.altura - 2300.05).abs() < 1e-6, "{}", forro.altura);
 }
 
-/// 7: a espessura 0 digitada no piso fica; o arquivo com espessura 0 (sem corpo) não avisa.
+/// 7: a espessura 0 digitada no piso fica; o arquivo sem corpo (espessura zero) não avisa a espessura.
 #[test]
 fn espessura_zero_do_piso_digitada_fica_e_arquivo_sem_corpo_nao_avisa() {
     let c = comum_(com_piso_e_forro(PISO_DO_ARQUIVO, FORRO_DO_ARQUIVO));
@@ -1883,7 +1962,7 @@ fn espessura_zero_do_piso_digitada_fica_e_arquivo_sem_corpo_nao_avisa() {
     digitar(&mut p, ("Porcelanato 90x90", 0.0), ("Gesso liso", 35.0));
     let resumo = trazer(&mut p, &c);
     assert!(
-        avisos_38(&resumo.avisos).contains(
+        avisos_de(&resumo.avisos, "IR038").contains(
             &"a espessura do piso no arquivo (20 mm) difere do projeto (0 mm): mantida a do projeto"
                 .to_string()
         ),
@@ -1895,14 +1974,15 @@ fn espessura_zero_do_piso_digitada_fica_e_arquivo_sem_corpo_nao_avisa() {
     digitar(&mut p, ("Porcelanato 90x90", 35.0), ("Gesso liso", 35.0));
     let sem_corpo = comum_(com_piso_e_forro(
         Revestimento {
-            espessura: Some(0.0),
+            espessura: None,
             ..PISO_DO_ARQUIVO
         },
         FORRO_DO_ARQUIVO,
     ));
+    assert_eq!(sem_corpo.pisos.len(), 1);
     let resumo = trazer(&mut p, &sem_corpo);
     assert!(
-        !avisos_38(&resumo.avisos)
+        !avisos_de(&resumo.avisos, "IR038")
             .iter()
             .any(|t| t.contains("espessura do piso")),
         "{:?}",
@@ -1912,7 +1992,8 @@ fn espessura_zero_do_piso_digitada_fica_e_arquivo_sem_corpo_nao_avisa() {
 }
 
 /// 8: a primeira importação dá o que o arquivo traz; e a conversão só com um nível (`so_niveis`) ainda reconhece o
-/// acabamento de reserva dos pisos que ficaram, então o acabamento digitado não vira aviso.
+/// acabamento de reserva dos pisos que ficaram: o acabamento digitado é diferente da reserva, então o aviso IR038 sai,
+/// e nada entra nem muda.
 #[test]
 fn primeira_importacao_e_so_niveis_seguem_o_acabamento_de_reserva() {
     let c = comum_(com_piso_e_forro(PISO_DO_ARQUIVO, FORRO_DO_ARQUIVO));
@@ -1928,7 +2009,15 @@ fn primeira_importacao_e_so_niveis_seguem_o_acabamento_de_reserva() {
     let nivel = c.niveis[0].0;
     let so_do_nivel = c.so_niveis(&[nivel]).comparar(&p);
     assert!(so_do_nivel.nada_a_aplicar(), "{so_do_nivel:?}");
-    assert!(avisos_38(&so_do_nivel.avisos).is_empty(), "{so_do_nivel:?}");
+    assert_eq!(
+        avisos_de(&so_do_nivel.avisos, "IR038"),
+        vec![
+            "o acabamento do piso no arquivo (\"Piso Sala\") difere do projeto (\"Porcelanato 90x90\"): mantido o do projeto"
+                .to_string(),
+            "o acabamento do forro no arquivo (\"Forro Sala\") difere do projeto (\"Gesso liso\"): mantido o do projeto"
+                .to_string(),
+        ]
+    );
     assert!(c.so_niveis(&[]).comparar(&p).nada_a_aplicar());
 }
 
@@ -1941,4 +2030,162 @@ fn mesmo_arquivo_do_revit_depois_de_digitar_piso_e_forro_nao_muda_nada() {
     assert!(c.comparar(&p).nada_a_aplicar(), "{:?}", c.comparar(&p));
     trazer(&mut p, &c);
     confere(&p, ("Porcelanato 90x90", 35.0), ("Gesso liso", 35.0));
+}
+
+/// 10: o acabamento de reserva é o do material (o arquivo traz "Contrapiso" para um piso de nome "Porcelanato 60x60"),
+/// e a pessoa digita o nome do elemento. Não dá para distinguir de quem não digitou: o arquivo entra, com o aviso IR039.
+#[test]
+fn nome_digitado_igual_ao_da_reserva_entra_o_do_arquivo_com_aviso() {
+    let c = comum_(com_piso_e_forro(
+        Revestimento {
+            nome: "Porcelanato 60x60",
+            material: Some("Contrapiso"),
+            ..PISO_DO_ARQUIVO
+        },
+        FORRO_DO_ARQUIVO,
+    ));
+    let mut p = aplicar(&c);
+    digitar(&mut p, ("Porcelanato 60x60", 20.0), ("Gesso", 20.0));
+    let resumo = trazer(&mut p, &c);
+    assert_eq!(
+        avisos_de(&resumo.avisos, "IR039"),
+        vec![
+            "o acabamento do piso era \"Porcelanato 60x60\" e passou a \"Contrapiso\", como no arquivo".to_string()
+        ]
+    );
+    assert!(
+        avisos_de(&resumo.avisos, "IR038").is_empty(),
+        "{:?}",
+        resumo.avisos
+    );
+    confere(&p, ("Contrapiso", 20.0), ("Gesso", 20.0));
+}
+
+/// 11: o arquivo sem material dá o nome como acabamento. Quando o nome muda no arquivo, e ninguém digitou, o que ficou
+/// é o do projeto ("Forro Gesso"), e o aviso IR038 diz que o arquivo traz outro texto.
+#[test]
+fn nome_que_muda_no_arquivo_sem_digitacao_fica_o_do_projeto() {
+    let c = comum_(com_piso_e_forro(
+        PISO_DO_ARQUIVO,
+        Revestimento {
+            nome: "Forro Gesso",
+            ..sem_material(FORRO_DO_ARQUIVO)
+        },
+    ));
+    let mut p = aplicar(&c);
+    let depois = comum_(com_piso_e_forro(
+        PISO_DO_ARQUIVO,
+        Revestimento {
+            nome: "Forro Madeira",
+            ..sem_material(FORRO_DO_ARQUIVO)
+        },
+    ));
+    let resumo = trazer(&mut p, &depois);
+    assert_eq!(
+        avisos_de(&resumo.avisos, "IR038"),
+        vec![
+            "o acabamento do forro no arquivo (\"Forro Madeira\") difere do projeto (\"Forro Gesso\"): mantido o do projeto"
+                .to_string()
+        ]
+    );
+    confere(&p, ("Porcelanato", 20.0), ("Forro Gesso", 20.0));
+}
+
+/// 12: o nome do elemento tem espaço no fim ("Piso Sala "). A tela aparou o acabamento digitado ("Piso Sala"); o arquivo
+/// novo traz material: a reserva, aparada, é igual ao projeto, então entra o material, com o aviso IR039 (e a espessura
+/// digitada fica, com o IR038).
+#[test]
+fn nome_com_espaco_no_fim_conta_como_o_nome_aparado() {
+    let c = comum_(com_piso_e_forro(
+        Revestimento {
+            nome: "Piso Sala ",
+            ..sem_material(PISO_DO_ARQUIVO)
+        },
+        FORRO_DO_ARQUIVO,
+    ));
+    let mut p = aplicar(&c);
+    digitar(&mut p, ("Piso Sala", 35.0), ("Gesso", 20.0));
+    let depois = comum_(com_piso_e_forro(
+        Revestimento {
+            nome: "Piso Sala ",
+            ..PISO_DO_ARQUIVO
+        },
+        FORRO_DO_ARQUIVO,
+    ));
+    let resumo = trazer(&mut p, &depois);
+    assert_eq!(
+        avisos_de(&resumo.avisos, "IR039"),
+        vec![
+            "o acabamento do piso era \"Piso Sala\" e passou a \"Porcelanato\", como no arquivo"
+                .to_string()
+        ]
+    );
+    assert_eq!(
+        avisos_de(&resumo.avisos, "IR038"),
+        vec![
+            "a espessura do piso no arquivo (20 mm) difere do projeto (35 mm): mantida a do projeto".to_string()
+        ]
+    );
+    confere(&p, ("Porcelanato", 35.0), ("Gesso", 20.0));
+}
+
+/// 13: o forro do arquivo tem 2.250 + 150 mm e a pessoa digita 50 mm. Depois da importação, o pé-direito do cômodo é
+/// o do arquivo, 2.400 mm: a espessura digitada fica (50), o cômodo não ganha pé-direito próprio além desse, e não sai
+/// o IR026 de "não cabe".
+#[test]
+fn forro_que_a_pessoa_afinou_cabe_no_pe_direito_do_arquivo_sem_mexer_no_comodo() {
+    let forro_150 = Revestimento {
+        altura: 2250.0,
+        espessura: Some(150.0),
+        ..FORRO_DO_ARQUIVO
+    };
+    let c = comum_(com_piso_e_forro(PISO_DO_ARQUIVO, forro_150));
+    let mut p = aplicar(&c);
+    digitar(&mut p, ("Porcelanato 90x90", 20.0), ("Gesso", 50.0));
+    let c2 = comum_(com_altura_do_comodo(
+        com_piso_e_forro(PISO_DO_ARQUIVO, forro_150),
+        2400.0,
+    ));
+    let resumo = trazer(&mut p, &c2);
+    assert!(
+        avisos_de(&resumo.avisos, "IR026").is_empty(),
+        "{:?}",
+        resumo.avisos
+    );
+    let (_, id_forro) = piso_e_forro(&p);
+    let forro = p.forros().obter(id_forro).expect("forro");
+    assert_eq!((forro.altura, forro.espessura), (2250.0, 50.0));
+    assert_eq!(pes_direitos_dos_comodos(&p), vec![Some(2400.0)]);
+}
+
+/// 14: o pavimento baixa de 2.800 para 2.500 mm no arquivo, e a pessoa tinha digitado 150 mm no forro (que cabe nos
+/// 2.800). A espessura digitada fica, e o cômodo fica com 2.800 mm próprios, com o aviso IR026.
+#[test]
+fn forro_digitado_que_cabia_no_pe_direito_antigo_fica_e_o_comodo_guarda_o_que_cabe() {
+    let forro_20 = Revestimento {
+        altura: 2400.0,
+        espessura: Some(20.0),
+        ..FORRO_DO_ARQUIVO
+    };
+    let c = comum_(com_altura_do_comodo(
+        com_piso_e_forro(PISO_DO_ARQUIVO, forro_20),
+        2800.0,
+    ));
+    let mut p = aplicar(&c);
+    digitar(&mut p, ("Porcelanato 90x90", 20.0), ("Gesso", 150.0));
+    let c2 = comum_(com_altura_do_comodo(
+        com_piso_e_forro(PISO_DO_ARQUIVO, forro_20),
+        2500.0,
+    ));
+    let resumo = trazer(&mut p, &c2);
+    assert_eq!(
+        avisos_de(&resumo.avisos, "IR026"),
+        vec![
+            "o forro ou um ponto do cômodo não cabe no pé-direito de 2500 mm: o cômodo ficou com 2800 mm".to_string()
+        ]
+    );
+    let (_, id_forro) = piso_e_forro(&p);
+    let forro = p.forros().obter(id_forro).expect("forro");
+    assert_eq!((forro.altura, forro.espessura), (2400.0, 150.0));
+    assert_eq!(pes_direitos_dos_comodos(&p), vec![Some(2800.0)]);
 }

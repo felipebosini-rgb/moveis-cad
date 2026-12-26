@@ -708,7 +708,7 @@ pub struct ResumoAplicacao {
     pub mantidos: usize,
     /// O que entrou, mudou e ficou como estava, por tipo: a mesma conta que `Conversao::comparar` dá antes.
     pub comparacao: Comparacao,
-    /// Os avisos da aplicação (IR012, IR025, IR026, IR027, IR028 e IR038).
+    /// Os avisos da aplicação (IR012, IR025, IR026, IR027, IR028, IR038 e IR039).
     pub avisos: Vec<AvisoIfc>,
 }
 

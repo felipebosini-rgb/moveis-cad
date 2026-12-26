@@ -64,7 +64,7 @@ pub(super) enum RevestimentoLido {
 /// do arquivo, como 1e-9 mm no topo) é cortado: primeiro na espessura, e na altura só se a altura
 /// passar do pé-direito. Excesso maior: `None` (o forro não cabe). Com a soma em `f64` na mesma
 /// ordem da validação, o resultado sempre passa nela.
-fn prender_forro(altura: f64, espessura: f64, pe: f64) -> Option<(f64, f64)> {
+pub(super) fn prender_forro(altura: f64, espessura: f64, pe: f64) -> Option<(f64, f64)> {
     if altura + espessura <= pe {
         return Some((altura, espessura));
     }

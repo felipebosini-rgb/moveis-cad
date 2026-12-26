@@ -4,6 +4,7 @@
 
 use editor::exemplo::projeto_de_exemplo;
 use editor::recurso_arquivo::hash_sha256;
+use editor::simplificacao_bloco::{DEFORMACAO_MAXIMA_MM, limite_de_deformacao_mm};
 use editor::{
     ErroQuarentena, MENSAGEM_QUASE_NAO_ALIVIA, NivelDeReducao, Sessao, TarefaDeSimplificacao,
     calcular_previa_simplificacao, peso_do_projeto,
@@ -316,6 +317,122 @@ fn malha_densa_reduzida_a_50_fica_dentro_de_50_mais_ou_menos_5_porcento_e_erro_c
         previa_50.triangulos_depois,
         previa_75.triangulos_depois
     );
+}
+
+/// Caixa fechada de 12 triângulos (medidas em metros).
+fn triangulos_da_caixa(lado: [f64; 3]) -> Vec<Triangulo> {
+    let v = |i: usize| {
+        [
+            if i & 1 == 0 { 0.0 } else { lado[0] },
+            if i & 2 == 0 { 0.0 } else { lado[1] },
+            if i & 4 == 0 { 0.0 } else { lado[2] },
+        ]
+    };
+    [
+        [0, 2, 3],
+        [0, 3, 1],
+        [4, 5, 7],
+        [4, 7, 6],
+        [0, 1, 5],
+        [0, 5, 4],
+        [2, 6, 7],
+        [2, 7, 3],
+        [0, 4, 6],
+        [0, 6, 2],
+        [1, 3, 7],
+        [1, 7, 5],
+    ]
+    .into_iter()
+    .map(|t: [usize; 3]| Triangulo {
+        posicoes: t.map(v),
+        material: Some(0),
+        uvs: None,
+        uv_para_veio: true,
+    })
+    .collect()
+}
+
+#[test]
+fn num_ambiente_a_peca_simples_fica_intacta_e_so_a_densa_emagrece() {
+    // Uma parede de 6 m, um fundo de armário de 6 mm e uma esfera densa: o ambiente de uma suíte.
+    let mut cena = cena_esfera_densa(0.25, 24, 48);
+    for (nome, lado) in [("Parede", [6.0, 2.7, 0.15]), ("Fundo", [0.8, 2.0, 0.006])] {
+        let mut no = cena.nos[0].clone();
+        no.nome = Some(nome.to_owned());
+        no.malha = Some(cena.malhas.len());
+        no.indice_origem = cena.nos.len();
+        cena.raizes.push(cena.nos.len());
+        cena.nos.push(no);
+        cena.malhas.push(Malha {
+            nome: Some(nome.to_owned()),
+            triangulos: triangulos_da_caixa(lado),
+            extras: None,
+        });
+    }
+    let posicoes = |c: &Cena, m: usize| -> Vec<[[f64; 3]; 3]> {
+        c.malhas[m].triangulos.iter().map(|t| t.posicoes).collect()
+    };
+
+    for nivel in [
+        NivelDeReducao::Leve25,
+        NivelDeReducao::Media50,
+        NivelDeReducao::Forte75,
+    ] {
+        let previa =
+            calcular_previa_simplificacao(&cena, None, nivel, &Acompanhamento::default()).unwrap();
+        for m in [1, 2] {
+            assert_eq!(
+                posicoes(&previa.cena_simplificada, m),
+                posicoes(&cena, m),
+                "a peça simples {m} mudou em {nivel:?}"
+            );
+        }
+        assert!(
+            previa.cena_simplificada.malhas[0].triangulos.len() < cena.malhas[0].triangulos.len()
+        );
+        assert!(
+            previa.erro_maximo_mm > 0.0 && previa.erro_maximo_mm <= DEFORMACAO_MAXIMA_MM * 1.0001,
+            "erro de {} mm em {nivel:?}",
+            previa.erro_maximo_mm
+        );
+    }
+}
+
+#[test]
+fn pedir_mais_reducao_nunca_alivia_menos_mesmo_quando_o_limite_barra() {
+    // Esfera em que 75% passa do limite: vale a maior redução que coube, não a malha original.
+    let cena = cena_esfera_densa(0.625, 24, 48);
+    let depois = NivelDeReducao::TODOS.map(|nivel| {
+        let previa =
+            calcular_previa_simplificacao(&cena, None, nivel, &Acompanhamento::default()).unwrap();
+        assert!(previa.erro_maximo_mm <= DEFORMACAO_MAXIMA_MM * 1.0001);
+        previa.triangulos_depois
+    });
+    assert!(depois[0] < cena.malhas[0].triangulos.len() as u64);
+    assert!(
+        depois[0] >= depois[1] && depois[1] >= depois[2],
+        "{depois:?}"
+    );
+}
+
+#[test]
+fn o_limite_de_deformacao_segue_o_tamanho_e_a_espessura_da_peca() {
+    let limite = |lados, esperado: f64| {
+        let l = limite_de_deformacao_mm(lados);
+        assert!(
+            (l - esperado).abs() < 1e-9,
+            "{lados:?}: {l} em vez de {esperado}"
+        );
+    };
+    // Peça pequena: 2% da diagonal.
+    limite([30.0, 40.0, 0.0], 1.0);
+    // Chapa de 6 mm: 10% da espessura.
+    limite([800.0, 2000.0, 6.0], 0.6);
+    // Ambiente inteiro: o teto.
+    limite([30_000.0, 12_000.0, 3_000.0], DEFORMACAO_MAXIMA_MM);
+    // Sem tamanho ou sem vértice, nada se mexe.
+    limite([0.0; 3], 0.0);
+    limite([f64::NEG_INFINITY; 3], 0.0);
 }
 
 #[test]

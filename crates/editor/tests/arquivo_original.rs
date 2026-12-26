@@ -829,9 +829,9 @@ fn original_obj_que_e_recurso_de_outro_bloco_sai_da_tabela_e_os_dois_blocos_guar
 
     let relatorio = executar_faxina(&mut s).expect("faxina");
     assert_eq!(relatorio.originais_removidos, 0);
-    assert!(
-        relatorio.recursos_removidos >= 1,
-        "o recurso .obj sai como sobra"
+    assert_eq!(
+        relatorio.recursos_removidos, 2,
+        "saem o recurso .obj e o .glb antigo de A"
     );
     assert!(
         !s.projeto().recursos().contem(id_cru),

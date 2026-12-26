@@ -3210,8 +3210,6 @@ mod sondas {
         assert_eq!(recuperacoes_sem_arquivo_esperando(&cfg), 1);
     }
 
-    // Projeto antigo: o recurso do bloco é o OBJ com o .mtl (o pacote). Corrigir e salvar tira o OBJ do
-    // arquivo; desfazer, salvar de novo no MESMO documento e reabrir devolvem os mesmos bytes.
     #[test]
     fn copia_que_perderia_o_original_guardado_e_recusada_sem_gravar_o_destino() {
         let pasta = Pasta::nova();
@@ -3298,6 +3296,8 @@ mod sondas {
         assert!(!destino.exists(), "a cópia incompleta não pode ser gravada");
     }
 
+    // Projeto antigo: o recurso do bloco é o OBJ com o .mtl (o pacote). Corrigir e salvar tira o OBJ do
+    // arquivo; desfazer, salvar de novo no MESMO documento e reabrir devolvem os mesmos bytes.
     #[test]
     fn obj_com_mtl_corrigido_salvo_desfeito_e_salvo_de_novo_volta_com_os_mesmos_bytes() {
         use editor::recurso_arquivo::empacotar;

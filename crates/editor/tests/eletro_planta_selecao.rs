@@ -73,6 +73,7 @@ fn eletro_no_projeto(
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             }))
         })
@@ -319,6 +320,7 @@ fn importado_em_quarentena(
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             }))
         })

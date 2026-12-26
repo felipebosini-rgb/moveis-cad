@@ -6,8 +6,8 @@ use modelo::{
 };
 
 #[test]
-fn versao_do_formato_e_22() {
-    assert_eq!(VERSAO_FORMATO, 26);
+fn versao_do_formato_e_a_atual() {
+    assert_eq!(VERSAO_FORMATO, 27);
 }
 
 #[test]

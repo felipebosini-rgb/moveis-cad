@@ -1,6 +1,7 @@
 //! Os dois limites andam juntos: o leitor de .skp aceita até o tamanho que o `.axarq` guarda por
-//! recurso. O .skp original é gravado dentro do projeto quando a limpeza muda o visual; acima do
-//! limite do `.axarq`, a importação falharia só na confirmação, depois de lido e medido.
+//! recurso. O projeto não guarda o .skp (só nome, tamanho e SHA-256), mas o limite segue o do
+//! `.axarq`, que vale para a versão limpa gravada junto: acima dele, a confirmação falharia depois de
+//! lido e medido.
 //!
 //! O .glb limpo, gravado junto no projeto, passa pelo mesmo teto do `.axarq` e não é coberto
 //! por este teste (nos três arquivos reais ele ficou entre 72 e 102 MB).

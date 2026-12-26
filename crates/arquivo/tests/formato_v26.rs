@@ -324,17 +324,23 @@ fn exemplo_v26_abre_e_e_igual_ao_esperado() {
 fn exemplo_v26_regravado_e_igual_byte_a_byte() {
     let mut gravado = esperado().para_entradas().unwrap();
     gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
-    let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
-        v.into_iter()
-            .map(|mut e| {
-                if e.nome.ends_with(".json") {
-                    e.bytes.retain(|&b| b != b'\r');
-                }
-                e
-            })
-            .collect()
-    };
-    assert_eq!(gravado, sem_cr(ler_pasta(&dados("v26"))));
+    // O exemplo, sem `\r` nos `.json` e com o número da versão trocado para o atual, em texto.
+    let mut exemplo = ler_pasta(&dados("v26"));
+    for e in exemplo.iter_mut().filter(|e| e.nome.ends_with(".json")) {
+        e.bytes.retain(|&b| b != b'\r');
+        let texto = String::from_utf8(std::mem::take(&mut e.bytes)).expect("json em UTF-8");
+        let trocado = texto
+            .replace(
+                "\"versao_formato\":26",
+                &format!("\"versao_formato\":{VERSAO_FORMATO}"),
+            )
+            .replace(
+                "\"versao_formato\": 26",
+                &format!("\"versao_formato\": {VERSAO_FORMATO}"),
+            );
+        e.bytes = trocado.into_bytes();
+    }
+    assert_eq!(gravado, exemplo);
 }
 
 #[test]
@@ -345,7 +351,15 @@ fn exemplo_v26_abre_como_documento_e_confere_vistas_e_ligacao() {
     fs::write(&caminho, em_bytes(&ler_pasta(&dados("v26")))).unwrap();
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(a.projeto, projeto_completo_v26());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    // Abrir uma versão anterior avisa uma vez (o programa grava a versão atual ao salvar).
+    assert!(
+        matches!(
+            a.avisos.as_slice(),
+            [Aviso::ArquivoDeVersaoAnterior { arquivo: 26, programa }] if *programa == VERSAO_FORMATO
+        ),
+        "{:?}",
+        a.avisos
+    );
     // As sete vistas de marcenaria vêm do arquivo, com o conteúdo e a escala de cada uma.
     for (n, (nome, definicao)) in vistas_do_exemplo().into_iter().enumerate() {
         let lida = a

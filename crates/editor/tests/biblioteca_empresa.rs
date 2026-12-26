@@ -180,6 +180,7 @@ fn sessao_com_objeto_em_quarentena(bloco_inteiro: bool) -> (Sessao, Id<ObjetoMal
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok(())
@@ -955,6 +956,7 @@ fn sessao_com_objeto_com_partes_ocultas() -> (Sessao, Id<ObjetoMalha>) {
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok(())

@@ -1,6 +1,7 @@
 //! Testes de aceite da etapa Q8c: simplificação de blocos com prévia antes/depois,
 //! regra de bloqueio "Este bloco quase não fica mais leve", execução em segundo plano
-//! cancelável, gravação limpa via Q3, preservação de `recurso_original` e `desfazer()`.
+//! cancelável, gravação limpa via Q3, troca de recurso sem guardar original (`recurso_original`
+//! e `arquivo_original` ficam `None` quando o anterior é `.glb`) e `desfazer()`.
 
 use editor::exemplo::projeto_de_exemplo;
 use editor::recurso_arquivo::hash_sha256;
@@ -237,6 +238,7 @@ fn sessao_com_bloco(
                     impressoes_das_partes_em_quarentena: Vec::new(),
                     liberado_pela_pessoa: false,
                     recurso_original: None,
+                    arquivo_original: None,
                     laudo: None,
                 });
                 ids_objetos.push(id_obj);
@@ -495,7 +497,7 @@ fn folhagem_desconexa_dispara_quase_nao_alivia_e_bloqueia_aplicacao() {
 }
 
 #[test]
-fn aplicar_grava_glb_limpo_preserva_recurso_original_e_desfazer_restaura() {
+fn aplicar_grava_glb_limpo_sem_guardar_original_e_desfazer_restaura() {
     let cena = cena_esfera_densa(0.25, 20, 40);
     let (mut sessao, id_recurso_orig, objetos) = sessao_com_bloco("LuminariaEsfera", &cena, 2);
 
@@ -523,15 +525,17 @@ fn aplicar_grava_glb_limpo_preserva_recurso_original_e_desfazer_restaura() {
     assert_ne!(res.novo_recurso, id_recurso_orig);
     assert_eq!(res.copias_atualizadas, 2);
 
-    // Ambas as cópias apontam para o novo recurso limpo e preservam `recurso_original` (muda_o_visual = true).
+    // Ambas as cópias apontam para o novo recurso limpo. O recurso anterior era `.glb` (versão limpa
+    // feita por nós, não o arquivo recebido): nenhuma cópia guarda `recurso_original` nem `arquivo_original`.
     for &id_obj in &objetos {
         let obj = sessao.projeto().obter(id_obj).expect("objeto existe");
         assert_eq!(obj.recurso, res.novo_recurso);
-        assert_eq!(obj.recurso_original, Some(id_recurso_orig));
+        assert_eq!(obj.recurso_original, None);
+        assert_eq!(obj.arquivo_original, None);
         assert!(obj.laudo.is_some());
     }
 
-    // O recurso novo foi gravado como GLB limpo e o recurso original continua na tabela.
+    // O recurso novo foi gravado como GLB limpo e o anterior, sem uso, sai da tabela.
     let rec_novo = sessao
         .projeto()
         .obter(res.novo_recurso)
@@ -542,8 +546,8 @@ fn aplicar_grava_glb_limpo_preserva_recurso_original_e_desfazer_restaura() {
         "bytes do GLB limpo devem estar registrados na sessão"
     );
     assert!(
-        sessao.projeto().recursos().contem(id_recurso_orig),
-        "recurso original deve continuar na tabela para preservar o original"
+        !sessao.projeto().recursos().contem(id_recurso_orig),
+        "o recurso anterior não tem mais uso e deve sair da tabela"
     );
 
     // O peso do projeto refletiu a redução de triângulos.
@@ -559,20 +563,25 @@ fn aplicar_grava_glb_limpo_preserva_recurso_original_e_desfazer_restaura() {
         "triângulos deveriam cair: antes={tris_bloco_antes}, depois={tris_bloco_depois}"
     );
 
-    // Um único `desfazer()` volta exatamente ao recurso original e limpa `recurso_original`.
+    // Um único `desfazer()` volta exatamente ao recurso anterior, que volta à tabela, e mantém
+    // `recurso_original` e `arquivo_original` como `None`.
     assert!(sessao.desfazer().is_some());
+    assert!(sessao.projeto().recursos().contem(id_recurso_orig));
     for &id_obj in &objetos {
         let obj = sessao.projeto().obter(id_obj).expect("objeto existe");
         assert_eq!(obj.recurso, id_recurso_orig);
         assert_eq!(obj.recurso_original, None);
+        assert_eq!(obj.arquivo_original, None);
     }
 
-    // `refazer()` reaplica o recurso simplificado preservando `recurso_original`.
+    // `refazer()` reaplica o recurso simplificado, sem guardar original, e o anterior sai da tabela de novo.
     assert!(sessao.refazer().is_some());
+    assert!(!sessao.projeto().recursos().contem(id_recurso_orig));
     for &id_obj in &objetos {
         let obj = sessao.projeto().obter(id_obj).expect("objeto existe");
         assert_eq!(obj.recurso, res.novo_recurso);
-        assert_eq!(obj.recurso_original, Some(id_recurso_orig));
+        assert_eq!(obj.recurso_original, None);
+        assert_eq!(obj.arquivo_original, None);
     }
 }
 

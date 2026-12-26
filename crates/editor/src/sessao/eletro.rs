@@ -269,6 +269,8 @@ impl Sessao {
                     m.ambiente = a;
                 }
                 m.parametrico = Some(receita);
+                // A malha é a gerada pelo programa: não tem arquivo recebido.
+                m.arquivo_original = None;
                 m.posicao.translacao[2] += base;
             })?;
             Ok(id)
@@ -305,6 +307,7 @@ impl Sessao {
             .ok_or_else(|| ErroImportar::Eletrodomestico("a malha nova não existe".into()))?;
         let posicao = posicao_com_costas_no_lugar(&antigo.posicao, antiga, &nova);
         let recurso_anterior = antigo.recurso;
+        let original_anterior = antigo.recurso_original;
         let ((), registro) = self
             .projeto
             .transacao(passo, |tx| {
@@ -312,6 +315,8 @@ impl Sessao {
                     m.recurso = novo.recurso;
                     m.mm_por_unidade = novo.mm_por_unidade;
                     m.recurso_original = novo.recurso_original;
+                    // A malha virou a gerada pelo programa: não tem arquivo recebido.
+                    m.arquivo_original = None;
                     m.laudo = novo.laudo.clone();
                     m.partes_ocultas = novo.partes_ocultas.clone();
                     m.impressoes_das_partes = novo.impressoes_das_partes.clone();
@@ -328,14 +333,10 @@ impl Sessao {
                 })?;
                 tx.remover(novo_id)?;
                 if recurso_anterior != novo.recurso {
-                    let livre = {
-                        let projeto = tx.projeto();
-                        !recurso_citado(&projeto, recurso_anterior)
-                            && projeto.recursos().contem(recurso_anterior)
-                    };
-                    if livre {
-                        tx.remover(recurso_anterior)?;
-                    }
+                    remover_recurso_sem_uso(tx, recurso_anterior)?;
+                }
+                if let Some(original) = original_anterior {
+                    remover_recurso_sem_uso(tx, original)?;
                 }
                 Ok(())
             })
@@ -375,7 +376,10 @@ fn base_depois_da_troca(base: f64, antiga: &ObjetoParametrico, nova: &ObjetoPara
 }
 
 /// Se alguma malha ou imagem (textura, relevo, rugosidade) ainda cita o recurso `recurso`.
-fn recurso_citado(projeto: &modelo::VistaProjeto<'_>, recurso: Id<modelo::Recurso>) -> bool {
+pub(super) fn recurso_citado(
+    projeto: &modelo::VistaProjeto<'_>,
+    recurso: Id<modelo::Recurso>,
+) -> bool {
     let por_malha = projeto
         .malhas()
         .iter()
@@ -390,6 +394,22 @@ fn recurso_citado(projeto: &modelo::VistaProjeto<'_>, recurso: Id<modelo::Recurs
                 })
     });
     por_malha || por_imagem
+}
+
+/// Tira `recurso` da tabela se ele ainda está nela e nenhuma malha nem imagem o cita. Se ainda é
+/// citado, ou se já não está na tabela, não faz nada.
+pub(super) fn remover_recurso_sem_uso(
+    tx: &mut modelo::Tx<'_>,
+    recurso: Id<modelo::Recurso>,
+) -> Result<(), modelo::Erro> {
+    let livre = {
+        let projeto = tx.projeto();
+        !recurso_citado(&projeto, recurso) && projeto.recursos().contem(recurso)
+    };
+    if livre {
+        tx.remover(recurso)?;
+    }
+    Ok(())
 }
 
 /// Apaga o eletrodoméstico `id` na transação `tx` (quem chama escolhe o passo de desfazer). O GLB

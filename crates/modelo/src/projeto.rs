@@ -39,7 +39,11 @@ use crate::vista::DefinicaoDeVista;
 /// `ConteudoDaMarcenaria`) e a ligação de cota a um canto de chapa (`ReferenciaObjeto::Chapa`). Um
 /// programa antigo não conhece a vista nem a referência e recusaria o JSON; a subida faz a recusa
 /// ser clara, pela versão.
-pub const VERSAO_FORMATO: u32 = 26;
+///
+/// A versão 27 traz `ObjetoMalha::arquivo_original` ([`ArquivoRecebido`]), a impressão digital do arquivo
+/// que a pessoa trouxe (nome, tamanho e SHA-256). Um programa antigo o apagaria ao salvar, e a origem do
+/// bloco se perderia.
+pub const VERSAO_FORMATO: u32 = 27;
 
 /// Dados gerais do projeto.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

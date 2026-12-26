@@ -36,17 +36,28 @@ use crate::{
     redesenhar, trocar_de_aba,
 };
 
-/// As cinco vistas dos móveis, na ordem das linhas da tela (0 a 4). Os dois quadros são 1:1.
-pub const VISTAS_DA_TELA: [&str; 5] = [
+/// As seis vistas dos móveis, na ordem das linhas da tela (0 a 5). Os dois quadros são 1:1; a ficha de cada
+/// peça (D8, M7b) é a última, com escala própria.
+pub const VISTAS_DA_TELA: [&str; 6] = [
     "Externa",
     "Interna",
     "Corte",
     "Quadro de peças",
     "Quadro de ferragens",
+    "Ficha de cada peça",
 ];
 
-/// Quantas vistas têm escala escolhível: as três primeiras (externa, interna e corte). Os quadros são 1:1.
-const VISTAS_COM_ESCALA: usize = 3;
+/// A linha da ficha de cada peça (D8, M7b): a última de `VISTAS_DA_TELA`.
+const VISTA_DA_FICHA: usize = 5;
+
+/// As escalas do seletor da ficha de cada peça (D8, M7b), sem a faixa do caderno: 1:2, 1:5, 1:10 e 1:20.
+const ESCALAS_DA_FICHA: [u32; 4] = [2, 5, 10, 20];
+
+/// Se a vista tem seletor de escala: externa, interna, corte e ficha. Os quadros são 1:1 (e uma vista que não
+/// existe não tem nada).
+pub fn tem_escala(vista: usize) -> bool {
+    vista < VISTAS_DA_TELA.len() && !matches!(vista, 3 | 4)
+}
 
 /// Quantas linhas cada lista da tela mostra (avisos e falta conferir); o resto vira "… e mais N".
 pub const LINHAS_DA_LISTA: usize = 30;
@@ -222,19 +233,24 @@ pub fn resposta_vale(numero_atual: u64, numero: u64) -> bool {
     numero == numero_atual
 }
 
-/// As linhas das vistas (`nomes-vistas`) nascem de novo quando a lista de escala ou de folha muda de conteúdo: a
-/// caixa de cada linha guarda o índice do seletor, e um seletor com outros itens não pode herdar o índice velho (D1).
-/// Mudar só o índice escolhido não recria as linhas.
+/// As linhas das vistas (`nomes-vistas`) nascem de novo quando uma das listas de escala (a das vistas de corpo e a
+/// da ficha) ou de folha muda de conteúdo: a caixa de cada linha guarda o índice do seletor, e um seletor com outros
+/// itens não pode herdar o índice velho (D1, e D8 M7b: a lista da ficha também entra aqui). Mudar só o índice
+/// escolhido não recria as linhas.
 pub fn recriar_as_linhas(
     escala_atual: &[String],
     escala_nova: &[String],
+    escala_ficha_atual: &[String],
+    escala_ficha_nova: &[String],
     folha_atual: &[String],
     folha_nova: &[String],
 ) -> bool {
-    escala_atual != escala_nova || folha_atual != folha_nova
+    escala_atual != escala_nova
+        || escala_ficha_atual != escala_ficha_nova
+        || folha_atual != folha_nova
 }
 
-/// A caixa de cada vista (0 a 4) na ordem de [`VISTAS_DA_TELA`]; `None` se o índice não existe.
+/// A caixa de cada vista (0 a 5) na ordem de [`VISTAS_DA_TELA`]; `None` se o índice não existe.
 fn config_da_vista(opcoes: &OpcoesDoCadernoDosMoveis, vista: usize) -> Option<&ConfigDaVista> {
     let v = &opcoes.vistas;
     match vista {
@@ -243,6 +259,7 @@ fn config_da_vista(opcoes: &OpcoesDoCadernoDosMoveis, vista: usize) -> Option<&C
         2 => Some(&v.corte),
         3 => Some(&v.quadro_de_pecas),
         4 => Some(&v.quadro_de_ferragens),
+        5 => Some(&v.ficha_de_peca),
         _ => None,
     }
 }
@@ -258,6 +275,7 @@ fn config_da_vista_mut(
         2 => Some(&mut v.corte),
         3 => Some(&mut v.quadro_de_pecas),
         4 => Some(&mut v.quadro_de_ferragens),
+        5 => Some(&mut v.ficha_de_peca),
         _ => None,
     }
 }
@@ -270,6 +288,7 @@ fn incluida(opcoes: &OpcoesDoCadernoDosMoveis, vista: usize) -> bool {
         2 => opcoes.incluir_corte,
         3 => opcoes.incluir_quadro_de_pecas,
         4 => opcoes.incluir_quadro_de_ferragens,
+        5 => opcoes.incluir_ficha_de_peca,
         _ => false,
     }
 }
@@ -281,20 +300,29 @@ fn incluida_mut(opcoes: &mut OpcoesDoCadernoDosMoveis, vista: usize) -> Option<&
         2 => Some(&mut opcoes.incluir_corte),
         3 => Some(&mut opcoes.incluir_quadro_de_pecas),
         4 => Some(&mut opcoes.incluir_quadro_de_ferragens),
+        5 => Some(&mut opcoes.incluir_ficha_de_peca),
         _ => None,
     }
 }
 
-/// Os denominadores do seletor de escala: os normalizados dentro da faixa, mais as escalas fixas que as vistas
-/// com escala usam (para o seletor mostrar o que está na configuração), em ordem, sem repetir.
-pub fn denominadores_da_tela(opcoes: &OpcoesDoCadernoDosMoveis) -> Vec<u32> {
-    let mut lista: Vec<u32> = ESCALAS_NORMALIZADAS
-        .iter()
-        .copied()
-        .filter(|d| opcoes.faixa.teto <= *d && *d <= opcoes.faixa.piso)
-        .collect();
-    for vista in 0..VISTAS_COM_ESCALA {
-        if let Some(config) = config_da_vista(opcoes, vista)
+/// Os denominadores do seletor de escala da vista `vista`. Externa, interna e corte (e os quadros, que não têm
+/// seletor): os normalizados dentro da faixa, mais as escalas fixas dessas três, em ordem, sem repetir. A ficha de
+/// cada peça: [`ESCALAS_DA_FICHA`], sem a faixa, mais a fixa dela. As duas listas não se misturam.
+pub fn denominadores_da_vista(opcoes: &OpcoesDoCadernoDosMoveis, vista: usize) -> Vec<u32> {
+    let (mut lista, fixas): (Vec<u32>, &[usize]) = if vista == VISTA_DA_FICHA {
+        (ESCALAS_DA_FICHA.to_vec(), &[VISTA_DA_FICHA])
+    } else {
+        (
+            ESCALAS_NORMALIZADAS
+                .iter()
+                .copied()
+                .filter(|d| opcoes.faixa.teto <= *d && *d <= opcoes.faixa.piso)
+                .collect(),
+            &[0, 1, 2],
+        )
+    };
+    for v in fixas {
+        if let Some(config) = config_da_vista(opcoes, *v)
             && let EscalaPedida::Fixa(d) = config.escala
         {
             lista.push(d);
@@ -319,14 +347,19 @@ pub fn folhas_da_tela(opcoes: &OpcoesDoCadernoDosMoveis) -> Vec<FormatoDaPrancha
     lista
 }
 
-/// Os textos do seletor de escala: `Automática` e depois `1:10`...
+/// Os textos do seletor de escala das vistas externa, interna e corte: `Automática` e depois `1:10`...
 pub fn opcoes_de_escala(opcoes: &OpcoesDoCadernoDosMoveis) -> Vec<String> {
+    textos_de_escala(denominadores_da_vista(opcoes, 0))
+}
+
+/// Os textos do seletor de escala da ficha de cada peça: `Automática`, `1:2`, `1:5`, `1:10`, `1:20` e a fixa dela.
+pub fn opcoes_de_escala_da_ficha(opcoes: &OpcoesDoCadernoDosMoveis) -> Vec<String> {
+    textos_de_escala(denominadores_da_vista(opcoes, VISTA_DA_FICHA))
+}
+
+fn textos_de_escala(denominadores: Vec<u32>) -> Vec<String> {
     std::iter::once("Automática".to_owned())
-        .chain(
-            denominadores_da_tela(opcoes)
-                .into_iter()
-                .map(|d| format!("1:{d}")),
-        )
+        .chain(denominadores.into_iter().map(|d| format!("1:{d}")))
         .collect()
 }
 
@@ -337,10 +370,10 @@ pub fn opcoes_de_folha(opcoes: &OpcoesDoCadernoDosMoveis) -> Vec<String> {
         .collect()
 }
 
-fn indice_da_escala(pedida: EscalaPedida, opcoes: &OpcoesDoCadernoDosMoveis) -> i32 {
+fn indice_da_escala(pedida: EscalaPedida, opcoes: &OpcoesDoCadernoDosMoveis, vista: usize) -> i32 {
     let i = match pedida {
         EscalaPedida::Automatica => 0,
-        EscalaPedida::Fixa(d) => denominadores_da_tela(opcoes)
+        EscalaPedida::Fixa(d) => denominadores_da_vista(opcoes, vista)
             .iter()
             .position(|x| *x == d)
             .map_or(0, |p| p + 1),
@@ -362,13 +395,13 @@ fn indice_da_folha(pedida: FolhaPedida, opcoes: &OpcoesDoCadernoDosMoveis) -> i3
 /// Troca a escala da vista `vista` pelo item `indice` do seletor. `false` (nada muda) se a vista não tem escala
 /// escolhível (os quadros são 1:1) ou se o índice não existe.
 pub fn escolher_escala(opcoes: &mut OpcoesDoCadernoDosMoveis, vista: usize, indice: usize) -> bool {
-    if vista >= VISTAS_COM_ESCALA {
+    if !tem_escala(vista) {
         return false;
     }
     let escolha = if indice == 0 {
         EscalaPedida::Automatica
     } else {
-        match denominadores_da_tela(opcoes).get(indice - 1) {
+        match denominadores_da_vista(opcoes, vista).get(indice - 1) {
             Some(d) => EscalaPedida::Fixa(*d),
             None => return false,
         }
@@ -623,7 +656,7 @@ fn linhas_moveis(tela: &TelaCadernoDosMoveis) -> Vec<LinhaCadernoMoveisUi> {
 
 /// O índice do seletor de escala da vista (0 para os quadros, que não têm seletor).
 fn indice_de_escala_da_vista(opcoes: &OpcoesDoCadernoDosMoveis, vista: usize) -> i32 {
-    config_da_vista(opcoes, vista).map_or(0, |c| indice_da_escala(c.escala, opcoes))
+    config_da_vista(opcoes, vista).map_or(0, |c| indice_da_escala(c.escala, opcoes, vista))
 }
 
 fn indice_de_folha_da_vista(opcoes: &OpcoesDoCadernoDosMoveis, vista: usize) -> i32 {
@@ -1035,6 +1068,11 @@ fn espelhar_controles(app: &Janela, e: &Estado) {
             .map(|s| s.to_string())
             .collect::<Vec<String>>(),
         &opcoes_de_escala(o),
+        &ui.get_opcoes_escala_ficha()
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<String>>(),
+        &opcoes_de_escala_da_ficha(o),
         &ui.get_opcoes_folha()
             .iter()
             .map(|s| s.to_string())
@@ -1054,14 +1092,17 @@ fn espelhar_controles(app: &Janela, e: &Estado) {
     );
     se_mudou(
         ui.get_quadros(),
-        (0..VISTAS_DA_TELA.len())
-            .map(|v| v >= VISTAS_COM_ESCALA)
-            .collect(),
+        (0..VISTAS_DA_TELA.len()).map(|v| !tem_escala(v)).collect(),
         |m| ui.set_quadros(m),
     );
     se_mudou(ui.get_opcoes_escala(), sstr(opcoes_de_escala(o)), |m| {
         ui.set_opcoes_escala(m)
     });
+    se_mudou(
+        ui.get_opcoes_escala_ficha(),
+        sstr(opcoes_de_escala_da_ficha(o)),
+        |m| ui.set_opcoes_escala_ficha(m),
+    );
     se_mudou(
         ui.get_indices_escala(),
         (0..VISTAS_DA_TELA.len())
@@ -1350,11 +1391,12 @@ fn agendar_gancho(ctx: Ctx, modo: String, atraso: Duration, tentativas: u32) {
 }
 
 /// O gancho de `AXIORDOS_TESTE_CADERNO_MOVEIS`: abre a tela e, nos modos de aplicar, aplica quando a prévia fica pronta.
+/// O modo `fichas` abre a tela com a ficha de cada peça ligada (captura de tela da D8, M7b).
 fn gancho_de_teste(app: &Janela, e: &mut Estado, ctx: &Ctx, modo: &str) {
     e.caderno_moveis.gancho = match modo {
         "abrir-aplicar" => Some(Gancho::Aplicar),
         "abrir-aplicar-exportar" => Some(Gancho::AplicarEExportar),
-        "abrir" => None,
+        "abrir" | "fichas" => None,
         "calculando" => {
             e.caderno_moveis.sem_conta = true;
             None
@@ -1362,6 +1404,12 @@ fn gancho_de_teste(app: &Janela, e: &mut Estado, ctx: &Ctx, modo: &str) {
         _ => return,
     };
     abrir(app, e, ctx);
+    if modo == "fichas" {
+        mudar(app, e, ctx, |tela| {
+            tela.opcoes.incluir_ficha_de_peca = true;
+            true
+        });
+    }
 }
 
 /// Depois de uma prévia pronta, o gancho aplica (uma vez) e, no modo de exportar, abre o PDF depois da gravação.
@@ -1486,7 +1534,7 @@ mod testes {
         assert_eq!(opcoes_de_folha(&opcoes)[0], "Automática");
         assert!(escolher_escala(&mut opcoes, 0, 2));
         assert_eq!(opcoes.vistas.externa.escala, EscalaPedida::Fixa(20));
-        assert_eq!(indice_da_escala(EscalaPedida::Fixa(20), &opcoes), 2);
+        assert_eq!(indice_da_escala(EscalaPedida::Fixa(20), &opcoes, 0), 2);
         assert!(escolher_escala(&mut opcoes, 0, 0));
         assert_eq!(opcoes.vistas.externa.escala, EscalaPedida::Automatica);
         assert_eq!(
@@ -1508,7 +1556,7 @@ mod testes {
         opcoes.vistas.corte.escala = EscalaPedida::Fixa(100);
         // 1:100 não está na faixa de 1:10 a 1:25, mas tem de aparecer para o seletor mostrar o uso.
         assert!(opcoes_de_escala(&opcoes).contains(&"1:100".to_owned()));
-        assert_eq!(indice_da_escala(EscalaPedida::Fixa(100), &opcoes), 4);
+        assert_eq!(indice_da_escala(EscalaPedida::Fixa(100), &opcoes, 0), 4);
     }
 
     #[test]
@@ -1823,6 +1871,8 @@ mod testes {
         assert!(recriar_as_linhas(
             &opcoes_de_escala(&antes),
             &opcoes_de_escala(&depois),
+            &opcoes_de_escala_da_ficha(&antes),
+            &opcoes_de_escala_da_ficha(&depois),
             &opcoes_de_folha(&antes),
             &opcoes_de_folha(&depois),
         ));
@@ -1833,7 +1883,7 @@ mod testes {
     #[test]
     fn mudar_so_o_indice_nao_recria_as_linhas() {
         let antes = OpcoesDoCadernoDosMoveis::default();
-        let d = denominadores_da_tela(&antes)[0];
+        let d = denominadores_da_vista(&antes, 0)[0];
         let mut depois = antes.clone();
         depois.vistas.externa.escala = EscalaPedida::Fixa(d);
         assert_ne!(
@@ -1844,6 +1894,57 @@ mod testes {
         assert!(!recriar_as_linhas(
             &opcoes_de_escala(&antes),
             &opcoes_de_escala(&depois),
+            &opcoes_de_escala_da_ficha(&antes),
+            &opcoes_de_escala_da_ficha(&depois),
+            &opcoes_de_folha(&antes),
+            &opcoes_de_folha(&depois),
+        ));
+    }
+
+    /// D8, M7b: a ficha tem a própria lista de escala (1:2, 1:5, 1:10 e 1:20, sem a faixa), e a fixa dela não
+    /// entra nas outras três, nem as fixas delas na ficha.
+    #[test]
+    fn ficha_tem_lista_propria_de_escala_e_nao_se_mistura() {
+        assert_eq!(VISTAS_DA_TELA.len(), 6);
+        assert_eq!(VISTAS_DA_TELA[5], "Ficha de cada peça");
+        assert!(tem_escala(0) && tem_escala(1) && tem_escala(2) && tem_escala(5));
+        assert!(!tem_escala(3) && !tem_escala(4) && !tem_escala(9));
+
+        let padrao = OpcoesDoCadernoDosMoveis::default();
+        assert_eq!(denominadores_da_vista(&padrao, 5), vec![2, 5, 10, 20]);
+        assert_eq!(opcoes_de_escala_da_ficha(&padrao)[0], "Automática");
+        assert_eq!(opcoes_de_escala_da_ficha(&padrao)[1], "1:2");
+
+        let mut o = padrao.clone();
+        o.vistas.ficha_de_peca.escala = EscalaPedida::Fixa(50);
+        o.vistas.interna.escala = EscalaPedida::Fixa(40);
+        assert!(denominadores_da_vista(&o, 5).contains(&50));
+        assert!(!denominadores_da_vista(&o, 5).contains(&40));
+        assert!(denominadores_da_vista(&o, 0).contains(&40));
+        assert!(!denominadores_da_vista(&o, 0).contains(&50));
+        assert_eq!(indice_da_escala(EscalaPedida::Fixa(50), &o, 5), 5);
+    }
+
+    /// D8, M7b: o seletor da ficha escolhe a escala só dela, e a lista da ficha que muda recria as linhas.
+    #[test]
+    fn escolher_escala_da_ficha_muda_so_a_ficha() {
+        let mut o = OpcoesDoCadernoDosMoveis::default();
+        assert!(escolher_escala(&mut o, 5, 3));
+        assert_eq!(o.vistas.ficha_de_peca.escala, EscalaPedida::Fixa(10));
+        assert_eq!(o.vistas.externa.escala, EscalaPedida::Automatica);
+        assert!(escolher_escala(&mut o, 5, 0));
+        assert_eq!(o.vistas.ficha_de_peca.escala, EscalaPedida::Automatica);
+        assert!(!escolher_escala(&mut o, 5, 99), "índice fora da lista");
+        assert!(!escolher_escala(&mut o, 4, 1), "quadro não tem escala");
+
+        let antes = OpcoesDoCadernoDosMoveis::default();
+        let mut depois = antes.clone();
+        depois.vistas.ficha_de_peca.escala = EscalaPedida::Fixa(50);
+        assert!(recriar_as_linhas(
+            &opcoes_de_escala(&antes),
+            &opcoes_de_escala(&depois),
+            &opcoes_de_escala_da_ficha(&antes),
+            &opcoes_de_escala_da_ficha(&depois),
             &opcoes_de_folha(&antes),
             &opcoes_de_folha(&depois),
         ));

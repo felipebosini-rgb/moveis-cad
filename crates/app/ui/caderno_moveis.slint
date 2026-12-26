@@ -31,6 +31,8 @@ export global CadernoMoveisUi {
     // Os dois quadros (os últimos) são 1:1: a escala vira texto, sem seletor.
     in property <[bool]> quadros;
     in property <[string]> opcoes-escala;
+    // A ficha de cada peça (a última linha) tem a própria lista de escala.
+    in property <[string]> opcoes-escala-ficha;
     in property <[int]> indices-escala;
     in property <[string]> opcoes-folha;
     in property <[int]> indices-folha;
@@ -195,7 +197,7 @@ export component TelaCadernoMoveis inherits Dialogo {
                             CaixaDeOpcoes {
                                 width: 120px;
                                 enabled: CadernoMoveisUi.incluidas[i];
-                                model: CadernoMoveisUi.opcoes-escala;
+                                model: i == 5 ? CadernoMoveisUi.opcoes-escala-ficha : CadernoMoveisUi.opcoes-escala;
                                 current-index: CadernoMoveisUi.indices-escala[i];
                                 selected(valor) => { CadernoMoveisUi.escolher-escala(i, self.current-index); }
                             }
@@ -216,6 +218,12 @@ export component TelaCadernoMoveis inherits Dialogo {
                                 selected(valor) => { CadernoMoveisUi.escolher-folha(i, self.current-index); }
                             }
                         }
+                    }
+                    Text {
+                        text: "Ficha: furos e rasgos de cada peça, cotados. As peças sem usinagem já estão inteiras no quadro de peças.";
+                        font-size: 12px;
+                        color: Paleta.texto-suave;
+                        wrap: word-wrap;
                     }
                     CaixaDeMarcarCaderno {
                         texto: "Índice dos móveis na frente";

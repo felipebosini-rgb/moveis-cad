@@ -26,9 +26,9 @@ use cad2d::vistas::{
 use catalogo::CatalogoDaEmpresa;
 use editor::{PedidoDeInsercao, PontoDePartida, Sessao};
 use modelo::{
-    ConteudoDaMarcenaria, DefinicaoDeVista, Forma2D, FormatoDaPrancha, Historico, Id, ItemFerragem,
-    MargensDaPrancha, Material, Medida, Movel, Nivel, Orientacao, Prancha, Projeto, RegraFuracao,
-    SerieDePapel, TipoDaVista, TipoMaterial,
+    Chapa, ConteudoDaMarcenaria, DefinicaoDeVista, Face, Forma2D, FormatoDaPrancha, Historico, Id,
+    ItemFerragem, MargensDaPrancha, Material, Medida, Movel, Nivel, Orientacao, OrigemUsinagem,
+    Prancha, Projeto, RegraFuracao, SerieDePapel, TipoDaVista, TipoMaterial, Usinagem,
 };
 
 fn chapa_em_decimos(codigo: &str, nome: &str, decimos: i32, veio: bool) -> Material {
@@ -1184,6 +1184,45 @@ fn medicao_do_caderno_dos_moveis() {
     }
 }
 
+/// Medição da ficha de cada peça (D8, M7b): 100 móveis do motor, com a ficha desligada e ligada, cada uma numa
+/// sessão nova. Não roda no `cargo test` normal. Rode com
+/// `cargo test --release -p editor --test caderno_moveis medicao_da_ficha -- --ignored --nocapture`.
+#[test]
+#[ignore = "medição: rode em --release com --ignored --nocapture"]
+fn medicao_da_ficha_de_peca_com_cem_moveis() {
+    let partidas: Vec<PontoDePartida> = (0..100usize)
+        .map(|i| PontoDePartida::TODOS[i % PontoDePartida::TODOS.len()])
+        .collect();
+    println!("ficha\tpranchas\tvistas\tpreparar_executar_ms\tgerar_ms");
+    for (nome, op) in [("desligada", opcoes()), ("ligada", opcoes_com_ficha())] {
+        let (s, _) = sessao_com(&partidas);
+        let t = Instant::now();
+        let pronto = s
+            .preparar_caderno_dos_moveis(&op, &sel_todos())
+            .executar()
+            .expect("executar");
+        let preparar_executar = t.elapsed();
+        let fichas = pronto
+            .previa
+            .conteudos
+            .iter()
+            .filter(|c| c.contains("ficha"))
+            .count();
+
+        let (mut s, _) = sessao_com(&partidas);
+        let t = Instant::now();
+        let res = s.gerar_caderno_dos_moveis(&op, &sel_todos()).expect("gera");
+        let gerar = t.elapsed();
+        println!(
+            "{nome}\t{}\t{}\t{}\t{}\t(pranchas com ficha: {fichas})",
+            res.pranchas_criadas.len(),
+            res.vistas_criadas.len(),
+            preparar_executar.as_millis(),
+            gerar.as_millis(),
+        );
+    }
+}
+
 /// PDF de rascunho do caderno dos móveis, com 4 móveis e dados inventados, em
 /// `caderno-dos-moveis.pdf`, na pasta temporária do sistema. Não roda no `cargo test` normal. Rode com
 /// `cargo test -p editor --test caderno_moveis pdf_de_rascunho -- --ignored --nocapture`.
@@ -2124,4 +2163,92 @@ fn pranchas_do_caderno_dos_moveis_com_editada_e_arquitetura_no_projeto() {
         "a arquitetura não entra"
     );
     assert!(!do_caderno.contains(&a_mao[0]), "a prancha à mão não entra");
+}
+
+/// Uma sessão com um balcão cujas chapas de número em `numeros` ganham um furo: a ficha de peça pede furação.
+fn sessao_com_furos(numeros: &[u32]) -> (Sessao, Id<Movel>) {
+    let (s, ids) = sessao_com(&PontoDePartida::TODOS[..1]);
+    let m = ids[0];
+    let mut projeto = s.projeto().clone();
+    let chapas: Vec<Id<Chapa>> = projeto
+        .chapas_do_movel(m)
+        .filter(|(_, c)| numeros.contains(&c.numero))
+        .map(|(id, _)| id)
+        .collect();
+    projeto
+        .transacao("furos da ficha", |tx| {
+            for id in chapas {
+                tx.alterar(id, |c: &mut Chapa| {
+                    c.usinagens.push(Usinagem::Furo {
+                        face: Face::Principal,
+                        x: Medida::de_mm(50.0).expect("x"),
+                        y: Medida::de_mm(50.0).expect("y"),
+                        diametro: Medida::de_mm(5.0).expect("diâmetro"),
+                        profundidade: Medida::de_mm(11.0).expect("profundidade"),
+                        passante: false,
+                        escareado: false,
+                        origem: OrigemUsinagem::Manual,
+                    })
+                })?;
+            }
+            Ok(())
+        })
+        .expect("furos");
+    (Sessao::com_projeto(projeto), m)
+}
+
+/// As opções com a ficha de peça ligada.
+fn opcoes_com_ficha() -> OpcoesDoCadernoDosMoveis {
+    OpcoesDoCadernoDosMoveis {
+        incluir_ficha_de_peca: true,
+        ..opcoes()
+    }
+}
+
+#[test]
+fn previa_mostra_as_fichas_da_prancha_e_so_com_a_ficha_ligada() {
+    // Sem a ficha ligada, nenhum item de ficha na prévia.
+    let (s, _) = sessao_com_furos(&[2]);
+    let sem = s
+        .previa_do_caderno_dos_moveis(&opcoes(), &sel_todos())
+        .expect("prévia");
+    assert!(
+        sem.conteudos.iter().all(|c| !c.contains("ficha")),
+        "{:?}",
+        sem.conteudos
+    );
+
+    // Com a ficha ligada, as fichas de cada prancha saem num item só: as peças 1 e 2 juntas, 3 e 4 juntas, a 5
+    // sozinha e as 9 e 10 juntas (o balcão de partida já tem furação em todas as chapas, então cada uma tem
+    // ficha; a 6, a 7 e a 8 ficam numa prancha sem ficha).
+    let (s, _) = sessao_com_furos(&[2]);
+    let com = s
+        .previa_do_caderno_dos_moveis(&opcoes_com_ficha(), &sel_todos())
+        .expect("prévia");
+    assert!(
+        com.conteudos.iter().any(|c| c == "fichas das peças 1 e 2"),
+        "{:?}",
+        com.conteudos
+    );
+    assert!(
+        com.conteudos.iter().any(|c| c == "ficha da peça 5"),
+        "{:?}",
+        com.conteudos
+    );
+    assert!(
+        com.conteudos.iter().any(|c| c == "fichas das peças 9 e 10"),
+        "{:?}",
+        com.conteudos
+    );
+}
+
+#[test]
+fn gerar_com_ficha_entra_no_desfazer() {
+    let (mut s, _) = sessao_com_furos(&[2]);
+    let antes = s.projeto().pranchas().len();
+    s.gerar_caderno_dos_moveis(&opcoes_com_ficha(), &sel_todos())
+        .expect("gera com a ficha");
+    assert!(s.projeto().pranchas().len() > antes);
+    assert!(s.desfazer().is_some(), "a geração entra no desfazer");
+    assert_eq!(s.projeto().pranchas().len(), antes);
 }

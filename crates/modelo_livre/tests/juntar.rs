@@ -2252,3 +2252,110 @@ fn j47_canto_vivo_sobre_linha_do_cilindro_tem_11_arestas_macias() {
     let j = juntar_grupos(&mut m, &[a, cilindro]);
     assert_eq!(arestas_macias(&m, j.grupo), 11);
 }
+
+#[test]
+fn j50_pecas_de_cima_iguais_dao_o_pai_p_com_subgrupo() {
+    // P tem A e o subgrupo G2 (com B e C, C longe): A e B se juntam, o resultado fica em P, e P segue com C
+    let mut m = ModeloLivre::novo();
+    let a = cabe_em_a(&mut m);
+    let b = caixa(&mut m, p(0.6, 0.0, 0.0), [0.2, 0.5, 0.7]);
+    let c = caixa(&mut m, p(2.0, 0.0, 0.0), [0.6, 0.5, 0.7]);
+    let mut pai = 0;
+    m.operar(None, |x| {
+        let g2 = x.group(&[b, c], "G2".into())?;
+        pai = x.group(&[a, g2], "P".into())?;
+        Ok(())
+    })
+    .expect("pai com subgrupo");
+    let j = juntar_grupos(&mut m, &[a, b]);
+    assert_eq!(m.modelo().groups[&j.grupo].parent, Some(pai));
+    assert!(
+        m.modelo().groups.contains_key(&pai),
+        "P não some: ainda tem C"
+    );
+}
+
+#[test]
+fn j51_peca_direta_de_p_com_filho_de_p_da_o_pai_p() {
+    // P tem o filho A e, direto, a geometria de B (encostada em A): o resultado fica em P
+    let mut m = ModeloLivre::novo();
+    let a = cabe_em_a(&mut m);
+    let b = caixa(&mut m, p(0.6, 0.0, 0.0), [0.2, 0.5, 0.7]);
+    let fb: Vec<Id> = faces_do(&m, b).into_iter().collect();
+    let mut pai = 0;
+    m.operar(None, |x| {
+        pai = x.group(&[a], "P".into())?;
+        for f in x.faces.values_mut() {
+            if f.group == Some(b) {
+                f.group = Some(pai);
+            }
+        }
+        for e in x.edges.values_mut() {
+            if e.group == Some(b) {
+                e.group = Some(pai);
+            }
+        }
+        for v in x.vertices.values_mut() {
+            if v.group == Some(b) {
+                v.group = Some(pai);
+            }
+        }
+        x.groups.remove(&b);
+        Ok(())
+    })
+    .expect("peça direta em P");
+    let mut alvos = alvos_dos_grupos(&m, &[a]);
+    alvos.push(AlvoRef::Face(fb[0]));
+    let j = juntar_ok(&mut m, &alvos);
+    assert_eq!(m.modelo().groups[&j.grupo].parent, Some(pai));
+}
+
+/// Põe o conteúdo direto do grupo `tmp` (faces, arestas e pontas) no grupo `g`, sem grupo filho, e tira `tmp`.
+fn direto_em_grupo(m: &mut ModeloLivre, tmp: Id, g: Id) {
+    m.operar(None, |r| {
+        for f in r.faces.values_mut() {
+            if f.group == Some(tmp) {
+                f.group = Some(g);
+            }
+        }
+        for e in r.edges.values_mut() {
+            if e.group == Some(tmp) {
+                e.group = Some(g);
+            }
+        }
+        for v in r.vertices.values_mut() {
+            if v.group == Some(tmp) {
+                v.group = Some(g);
+            }
+        }
+        r.groups.remove(&tmp);
+        Ok(())
+    })
+    .expect("geometria direta");
+}
+
+#[test]
+fn j52_duas_pecas_diretas_de_p_e_um_filho_longe_dao_pai_p() {
+    // A e B são geometria direta de P (grupo P, sem grupo filho) e encostadas; C é grupo filho de P, longe
+    let mut m = ModeloLivre::novo();
+    let a = caixa(&mut m, p(0.0, 0.0, 0.0), [0.6, 0.5, 0.7]);
+    let b = caixa(&mut m, p(0.6, 0.0, 0.0), [0.2, 0.5, 0.7]);
+    let c = caixa(&mut m, p(3.0, 0.0, 0.0), [0.2, 0.5, 0.7]);
+    let (fa, fb) = (faces_do(&m, a), faces_do(&m, b));
+    let alvos = [primeira(&fa), primeira(&fb)];
+    direto_em_grupo(&mut m, b, a);
+    m.operar(None, |x| {
+        x.groups.get_mut(&c).expect("c").parent = Some(a);
+        Ok(())
+    })
+    .expect("C filho de P");
+    let j = juntar_ok(&mut m, &alvos);
+    let md = m.modelo();
+    assert_eq!(
+        md.groups[&j.grupo].parent,
+        Some(a),
+        "o pai do resultado é P"
+    );
+    assert!(md.groups.contains_key(&a), "P não some");
+    assert_eq!(md.groups[&c].parent, Some(a), "o filho C segue em P");
+}

@@ -212,7 +212,7 @@ fn u1_duas_pecas_encostadas_viram_uma_num_passo() {
     let (mut s, id) = sessao_com(&duas_encostadas());
     escolher(&mut s, id, v(0.3, 0.25, 0.7), false);
     escolher(&mut s, id, v(0.7, 0.25, 0.7), true);
-    assert_eq!(s.faces_escolhidas_para_juntar(), 2, "uma face de cada");
+    assert_eq!(s.escolhidos_para_juntar(), 2, "uma face de cada");
     let passos = s.historico().passos_desfazer();
     assert!(s.juntar_livres(), "o Juntar devolve true");
     assert_eq!(s.historico().passos_desfazer(), passos + 1, "um passo novo");
@@ -295,7 +295,7 @@ fn u4_pecas_afastadas_recusam_e_a_escolha_fica() {
         "status: {}",
         s.mensagem()
     );
-    assert_eq!(s.faces_escolhidas_para_juntar(), 2, "a escolha continua");
+    assert_eq!(s.escolhidos_para_juntar(), 2, "a escolha continua");
     assert_eq!(s.historico().passos_desfazer(), passos, "sem passo");
     assert_eq!(geometria_de(&s, id), geometria, "o modelo não muda");
 }
@@ -306,7 +306,7 @@ fn u5_caixa_dentro_de_outra_some_na_uniao() {
     let (inicio, fim) = retangulo_da_caixa_maior(&mut s, id);
     s.selecionar_caixa_na_edicao(inicio, fim, Modificadores::default());
     assert!(
-        s.faces_escolhidas_para_juntar() >= 2,
+        s.escolhidos_para_juntar() >= 2,
         "a caixa de seleção pega as duas peças"
     );
     let passos = s.historico().passos_desfazer();
@@ -373,7 +373,7 @@ fn u7_so_leitura_recusa_e_o_modelo_fica() {
         versao,
         "a versão do projeto é a mesma"
     );
-    assert_eq!(s.faces_escolhidas_para_juntar(), 2, "a escolha fica");
+    assert_eq!(s.escolhidos_para_juntar(), 2, "a escolha fica");
 }
 
 #[test]
@@ -383,7 +383,7 @@ fn u8_fora_do_modo_nada_muda() {
     let versao = s.versao_do_projeto();
     assert!(!s.pode_juntar_livres(), "fora do modo não pode");
     assert!(!s.juntar_livres(), "fora do modo não junta");
-    assert_eq!(s.faces_escolhidas_para_juntar(), 0);
+    assert_eq!(s.escolhidos_para_juntar(), 0);
     assert_eq!(geometria_de(&s, id), geometria, "o modelo não muda");
     assert_eq!(
         s.versao_do_projeto(),

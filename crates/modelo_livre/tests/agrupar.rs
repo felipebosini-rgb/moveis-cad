@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use glam::{DMat4, DVec3};
 use modelo_livre::AlvoRef;
-use modelo_livre::agrupar::{Desagrupado, ErroAgrupar, ErroDesagrupar, agrupar, desagrupar};
+use modelo_livre::agrupar::{
+    Desagrupado, ErroAgrupar, ErroDesagrupar, Tirado, agrupar, desagrupar, tirar_do_grupo,
+};
 use modelo_livre::desenho;
 use modelo_livre::geometria::{de_geometria, para_geometria};
 use modelo_livre::grupos::GruposDoUsuario;
@@ -1289,4 +1291,366 @@ fn prazo_zero_recusa_agrupar_e_desagrupar_sem_mudar_nada() {
     let erro = desagrupar(&mut m, &[grupo], Some(Duration::ZERO)).expect_err("prazo zero");
     assert_eq!(erro, ErroDesagrupar::Livre(ErroLivre::PrazoEstourado));
     assert_eq!(fotografia(&m), depois);
+}
+
+// --------------------------------------------------------------------------- tirar do grupo aberto (G6a, t1 a t8)
+
+/// t1: uma face de A tirada de P: A sai solta, e P segue com C e E como estavam.
+#[test]
+fn t1_uma_face_sai_solta_e_p_segue_com_as_outras() {
+    let mut m = ModeloLivre::novo();
+    let a = caixa_solta(&mut m, 0.0);
+    let c = caixa_solta(&mut m, 2.0);
+    let e = caixa_solta(&mut m, 4.0);
+    let pai = grupo(&mut m, &[a, c, e], "P");
+    let faces_a = faces_de(&m, a);
+    let rc = retrato(&m, c);
+    let re = retrato(&m, e);
+    let fa = faces_a[0];
+    let r = tirar_do_grupo(&mut m, pai, &[AlvoRef::Face(fa)], None).expect("tira uma face de A");
+    assert_eq!(
+        r,
+        Tirado {
+            pecas: 1,
+            separadas: 0
+        }
+    );
+    let md = m.modelo();
+    assert!(
+        faces_a
+            .iter()
+            .all(|f| md.faces.get(f).is_some_and(|x| x.group.is_none())),
+        "A sai solta: as faces dela ficam sem grupo"
+    );
+    assert!(!md.groups.contains_key(&a), "o grupo de A some");
+    let g = GruposDoUsuario::de_modelo(md);
+    assert_eq!(g.grupo(pai).expect("P segue").pecas.len(), 2);
+    assert_eq!(retrato(&m, c), rc, "C igual");
+    assert_eq!(retrato(&m, e), re, "E igual");
+}
+
+/// t2: as faces das três peças são o grupo inteiro: P some e nenhum grupo sobra.
+#[test]
+fn t2_faces_das_tres_pecas_desfazem_p() {
+    let mut m = ModeloLivre::novo();
+    let a = caixa_solta(&mut m, 0.0);
+    let c = caixa_solta(&mut m, 2.0);
+    let e = caixa_solta(&mut m, 4.0);
+    let pai = grupo(&mut m, &[a, c, e], "P");
+    let alvos = [
+        AlvoRef::Face(faces_de(&m, a)[0]),
+        AlvoRef::Face(faces_de(&m, c)[0]),
+        AlvoRef::Face(faces_de(&m, e)[0]),
+    ];
+    let r = tirar_do_grupo(&mut m, pai, &alvos, None).expect("tira as três");
+    assert_eq!(
+        r,
+        Tirado {
+            pecas: 3,
+            separadas: 0
+        }
+    );
+    assert!(!m.modelo().groups.contains_key(&pai), "P some");
+    assert!(m.modelo().groups.is_empty(), "nenhum grupo sobra");
+}
+
+/// t3: A e B encostadas dentro de P, C longe. Tirar A: A fica em grupo próprio, sem pai, porque encosta em B; B segue em P
+/// sem mudança.
+#[test]
+fn t3_peca_que_encosta_em_outra_de_p_fica_grupo_sem_pai() {
+    let mut m = ModeloLivre::novo();
+    let a = caixa_solta(&mut m, 0.0);
+    let b = caixa_solta(&mut m, 0.6);
+    let c = caixa_solta(&mut m, 2.0);
+    let pai = grupo(&mut m, &[a, b, c], "P");
+    let rb = retrato(&m, b);
+    let fa = faces_de(&m, a)[0];
+    let r = tirar_do_grupo(&mut m, pai, &[AlvoRef::Face(fa)], None).expect("tira A");
+    assert_eq!(
+        r,
+        Tirado {
+            pecas: 1,
+            separadas: 1
+        }
+    );
+    let md = m.modelo();
+    assert!(
+        md.groups.get(&a).is_some_and(|g| g.parent.is_none()),
+        "A em grupo próprio, sem pai"
+    );
+    assert_eq!(retrato(&m, b), rb, "B segue em P sem mudança");
+    assert_eq!(md.groups[&b].parent, Some(pai));
+    assert!(md.groups.contains_key(&pai), "P segue com B e C");
+}
+
+/// t4: P com etiqueta: a peça tirada fica em grupo próprio com a mesma etiqueta (regra de `desagrupar`).
+#[test]
+fn t4_peca_tirada_de_p_com_etiqueta_fica_com_a_mesma_etiqueta() {
+    let mut m = ModeloLivre::novo();
+    let a = caixa_solta(&mut m, 0.0);
+    let c = caixa_solta(&mut m, 2.0);
+    let pai = grupo(&mut m, &[a, c], "P");
+    etiquetar(&mut m, pai, "Gaveta");
+    let fa = faces_de(&m, a)[0];
+    let r = tirar_do_grupo(&mut m, pai, &[AlvoRef::Face(fa)], None).expect("tira A");
+    assert_eq!(
+        r,
+        Tirado {
+            pecas: 1,
+            separadas: 0
+        }
+    );
+    let md = m.modelo();
+    assert_eq!(
+        md.groups.get(&a).and_then(|g| g.tag.as_deref()),
+        Some("Gaveta"),
+        "A leva a etiqueta de P"
+    );
+    assert!(
+        md.groups.get(&a).is_some_and(|g| g.parent.is_none()),
+        "A sem pai"
+    );
+    assert_eq!(
+        md.groups.get(&pai).and_then(|g| g.tag.as_deref()),
+        Some("Gaveta"),
+        "P segue com a etiqueta"
+    );
+}
+
+/// t5: peça bloqueada escolhida: recusa, e o modelo fica igual.
+#[test]
+fn t5_peca_bloqueada_escolhida_recusa_sem_mudar() {
+    let mut m = ModeloLivre::novo();
+    let a = caixa_solta(&mut m, 0.0);
+    let c = caixa_solta(&mut m, 2.0);
+    let pai = grupo(&mut m, &[a, c], "P");
+    trancar(&mut m, a, true);
+    let antes = fotografia(&m);
+    let fa = faces_de(&m, a)[0];
+    assert_eq!(
+        tirar_do_grupo(&mut m, pai, &[AlvoRef::Face(fa)], None),
+        Err(ErroDesagrupar::PecaBloqueadaNoGrupo)
+    );
+    assert_eq!(fotografia(&m), antes, "modelo idêntico");
+}
+
+/// t6: lista vazia, alvo de fora de P, só uma linha de P, e um id que não é grupo do usuário: recusam sem mudar nada.
+#[test]
+fn t6_nada_escolhido_recusa_sem_mudar() {
+    let mut m = ModeloLivre::novo();
+    let a = caixa_solta(&mut m, 0.0);
+    let c = caixa_solta(&mut m, 2.0);
+    let d = caixa_solta(&mut m, 5.0);
+    let pai = grupo(&mut m, &[a, c], "P");
+    let linha = desenho::desenhar_linha(
+        &mut m,
+        Some(pai),
+        p(-3.0, -3.0, 0.0),
+        p(-2.7, -3.0, 0.0),
+        None,
+    )
+    .expect("linha de P")
+    .arestas[0];
+    let fd = faces_de(&m, d)[0];
+    let fa = faces_de(&m, a)[0];
+    let antes = fotografia(&m);
+    assert_eq!(
+        tirar_do_grupo(&mut m, pai, &[], None),
+        Err(ErroDesagrupar::NadaEscolhido),
+        "lista vazia"
+    );
+    assert_eq!(
+        tirar_do_grupo(&mut m, pai, &[AlvoRef::Face(fd)], None),
+        Err(ErroDesagrupar::NadaEscolhido),
+        "alvo de fora de P"
+    );
+    assert_eq!(
+        tirar_do_grupo(&mut m, pai, &[AlvoRef::Aresta(linha)], None),
+        Err(ErroDesagrupar::NadaEscolhido),
+        "só linha de P"
+    );
+    assert_eq!(
+        tirar_do_grupo(&mut m, a, &[AlvoRef::Face(fa)], None),
+        Err(ErroDesagrupar::NadaEscolhido),
+        "A não é grupo do usuário"
+    );
+    assert_eq!(fotografia(&m), antes, "nada muda");
+}
+
+/// t7: alvo de P e alvo de fora na mesma lista: só o de P sai, e o de fora fica como estava.
+#[test]
+fn t7_alvo_de_p_sai_e_o_de_fora_fica_igual() {
+    let mut m = ModeloLivre::novo();
+    let a = caixa_solta(&mut m, 0.0);
+    let c = caixa_solta(&mut m, 2.0);
+    let d = caixa_solta(&mut m, 5.0);
+    let pai = grupo(&mut m, &[a, c], "P");
+    let rd = retrato(&m, d);
+    let fa = faces_de(&m, a)[0];
+    let fd = faces_de(&m, d)[0];
+    let r =
+        tirar_do_grupo(&mut m, pai, &[AlvoRef::Face(fa), AlvoRef::Face(fd)], None).expect("tira A");
+    assert_eq!(
+        r,
+        Tirado {
+            pecas: 1,
+            separadas: 0
+        }
+    );
+    assert_eq!(retrato(&m, d), rd, "D fica igual");
+    assert!(m.modelo().groups.contains_key(&d), "D segue grupo");
+}
+
+/// t8: prazo zero: recusa com `PrazoEstourado` antes de mudar, e o modelo fica igual.
+#[test]
+fn t8_prazo_zero_recusa_sem_mudar() {
+    let mut m = ModeloLivre::novo();
+    let a = caixa_solta(&mut m, 0.0);
+    let c = caixa_solta(&mut m, 2.0);
+    let pai = grupo(&mut m, &[a, c], "P");
+    let fa = faces_de(&m, a)[0];
+    let antes = fotografia(&m);
+    assert_eq!(
+        tirar_do_grupo(&mut m, pai, &[AlvoRef::Face(fa)], Some(Duration::ZERO)),
+        Err(ErroDesagrupar::Livre(ErroLivre::PrazoEstourado))
+    );
+    assert_eq!(fotografia(&m), antes, "modelo idêntico");
+}
+
+/// t9: a peça tirada leva a etiqueta do ancestral mais próximo (G2, "Gaveta"), não a de P, que não tem etiqueta.
+#[test]
+fn t9_peca_tirada_leva_a_etiqueta_do_ancestral_mais_proximo() {
+    let mut m = ModeloLivre::novo();
+    let a = caixa_solta(&mut m, 0.0);
+    let b = caixa_solta(&mut m, 0.6);
+    let g2 = grupo(&mut m, &[a, b], "G2");
+    etiquetar(&mut m, g2, "Gaveta");
+    let pai = grupo(&mut m, &[g2], "P");
+    let rb = retrato(&m, b);
+    let fa = faces_de(&m, a)[0];
+    let r = tirar_do_grupo(&mut m, pai, &[AlvoRef::Face(fa)], None).expect("tira A");
+    assert_eq!(r.pecas, 1);
+    let md = m.modelo();
+    assert_eq!(
+        md.groups.get(&a).and_then(|g| g.tag.as_deref()),
+        Some("Gaveta"),
+        "A leva a etiqueta de G2"
+    );
+    assert!(
+        md.groups.get(&a).is_some_and(|g| g.parent.is_none()),
+        "A sem pai"
+    );
+    assert_eq!(retrato(&m, b), rb, "B não muda");
+}
+
+/// t10: um vértice só de A tira A (o vértice não toca peça de fora de P).
+#[test]
+fn t10_vertice_so_de_a_tira_a() {
+    let mut m = ModeloLivre::novo();
+    let a = caixa_solta(&mut m, 0.0);
+    let c = caixa_solta(&mut m, 2.0);
+    let pai = grupo(&mut m, &[a, c], "P");
+    let fa = faces_de(&m, a)[0];
+    let v = *m.modelo().faces[&fa]
+        .loops()
+        .flatten()
+        .next()
+        .expect("um vértice");
+    let r = tirar_do_grupo(&mut m, pai, &[AlvoRef::Vertice(v)], None).expect("tira pelo vértice");
+    assert_eq!(r.pecas, 1);
+    assert!(faces_de(&m, a).is_empty(), "A saiu de P, solta");
+}
+
+/// t11: P oculto: a peça tirada fica em grupo próprio e oculta; P segue oculto.
+#[test]
+fn t11_p_oculto_deixa_a_peca_tirada_oculta_em_grupo_proprio() {
+    let mut m = ModeloLivre::novo();
+    let a = caixa_solta(&mut m, 0.0);
+    let c = caixa_solta(&mut m, 2.0);
+    let pai = grupo(&mut m, &[a, c], "P");
+    ocultar(&mut m, pai);
+    let fa = faces_de(&m, a)[0];
+    let r = tirar_do_grupo(&mut m, pai, &[AlvoRef::Face(fa)], None).expect("tira A de P oculto");
+    assert_eq!(r.pecas, 1);
+    let md = m.modelo();
+    assert!(
+        md.groups
+            .get(&a)
+            .is_some_and(|g| g.hidden && g.parent.is_none()),
+        "A em grupo próprio e oculta"
+    );
+    assert!(
+        md.groups.get(&pai).is_some_and(|g| g.hidden),
+        "P segue oculto"
+    );
+}
+
+/// t12a: P com o filho A e, à parte, uma caixa com geometria direta em P. Tirar A: P deixa de ser grupo (sem filho,
+/// some) e a caixa fica solta, no mesmo lugar, sem vértice mexido.
+#[test]
+fn t12a_sobra_com_caixa_direta_fica_solta_no_lugar() {
+    let mut m = ModeloLivre::novo();
+    let a = caixa_solta(&mut m, 0.0);
+    let pai = grupo(&mut m, &[a], "P");
+    caixa_direta_em(&mut m, pai, 2.0);
+    let sobra = faces_de(&m, pai);
+    assert!(!sobra.is_empty(), "a caixa direta tem faces em P");
+    let antes = posicoes(&m);
+    let fa = faces_de(&m, a)[0];
+    let r = tirar_do_grupo(&mut m, pai, &[AlvoRef::Face(fa)], None).expect("tira A");
+    assert_eq!((r.pecas, r.separadas), (1, 0));
+    assert!(!m.modelo().groups.contains_key(&pai), "P sem filho some");
+    for f in &sobra {
+        assert!(
+            m.modelo().faces.get(f).is_some_and(|x| x.group.is_none()),
+            "a face da caixa fica solta"
+        );
+    }
+    assert_eq!(posicoes(&m), antes, "nenhum vértice se mexeu");
+}
+
+/// t12b: P com o filho A e, à parte, uma linha solta em P. Tirar A: P some e a linha fica solta, no lugar.
+#[test]
+fn t12b_sobra_com_linha_fica_solta_no_lugar() {
+    let mut m = ModeloLivre::novo();
+    let a = caixa_solta(&mut m, 0.0);
+    let pai = grupo(&mut m, &[a], "P");
+    desenho::desenhar_linha(&mut m, Some(pai), p(2.0, 2.0, 0.0), p(2.3, 2.0, 0.0), None)
+        .expect("linha em P");
+    let linhas = arestas_de(&m, pai);
+    assert!(!linhas.is_empty(), "a linha está em P");
+    let antes = posicoes(&m);
+    let fa = faces_de(&m, a)[0];
+    let r = tirar_do_grupo(&mut m, pai, &[AlvoRef::Face(fa)], None).expect("tira A");
+    assert_eq!((r.pecas, r.separadas), (1, 0));
+    assert!(!m.modelo().groups.contains_key(&pai), "P sem filho some");
+    for e in &linhas {
+        assert!(
+            m.modelo().edges.get(e).is_some_and(|x| x.group.is_none()),
+            "a linha fica solta"
+        );
+    }
+    assert_eq!(posicoes(&m), antes, "nenhum vértice se mexeu");
+}
+
+/// t12c: P com o filho A e, à parte, um componente dentro de P. Tirar A: P some e o componente fica solto, com a
+/// mesma posição.
+#[test]
+fn t12c_sobra_com_componente_fica_solto_no_lugar() {
+    let mut m = ModeloLivre::novo();
+    let a = caixa_solta(&mut m, 0.0);
+    let pai = grupo(&mut m, &[a], "P");
+    let comp = modelo_livre::casos::componente_no_grupo(&mut m, pai, p(2.0, 0.0, 0.0));
+    let transformacao = m.modelo().instances[&comp].transform;
+    let fa = faces_de(&m, a)[0];
+    let r = tirar_do_grupo(&mut m, pai, &[AlvoRef::Face(fa)], None).expect("tira A");
+    assert_eq!((r.pecas, r.separadas), (1, 0));
+    assert!(!m.modelo().groups.contains_key(&pai), "P sem filho some");
+    let inst = m
+        .modelo()
+        .instances
+        .get(&comp)
+        .expect("o componente segue no modelo");
+    assert_eq!(inst.parent, None, "o componente fica solto");
+    assert_eq!(inst.transform, transformacao, "o componente não se mexeu");
 }

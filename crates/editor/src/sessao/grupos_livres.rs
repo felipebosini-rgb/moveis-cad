@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use modelo::Transformacao;
-use modelo_livre::agrupar::{agrupar, desagrupar};
+use modelo_livre::agrupar::{ErroDesagrupar, agrupar, desagrupar, tirar_do_grupo};
 use modelo_livre::grupos::{Bloqueio, FiltroDeGrupo, bloqueio_do_grupo, expandir_grupo};
 use modelo_livre::{AlvoRef, AlvosLivres, DVec3, ModeloLivre};
 use vista3d::Linha3d;
@@ -142,6 +142,16 @@ pub(crate) fn peca_bloqueada_dentro(m: &ModeloLivre, grupos: &[u32]) -> bool {
         .any(|p| bloqueio_do_grupo(m.modelo(), *p) == Some(Bloqueio::PecaDentro))
 }
 
+/// Alguma face de `todos` (a lista expandida dos grupos) não está em `AlvosLivres`, que é o que a tela escolhe: é peça
+/// oculta (grupo, um de cima ou etiqueta ocultos). Componente fica de fora: não entra no Juntar e continua no grupo,
+/// oculto ou não. Linha também: a macia não se escolhe, e a solta tem recusa própria do Juntar.
+pub(crate) fn peca_oculta_dentro(m: &ModeloLivre, todos: &[AlvoRef]) -> bool {
+    let visiveis = AlvosLivres::de_modelo(m);
+    todos
+        .iter()
+        .any(|a| matches!(a, AlvoRef::Face(_)) && !visiveis.contem(*a))
+}
+
 /// Os grupos de `a` e depois os de `b`, sem repetir, na ordem.
 pub(crate) fn sem_repetir(a: &[u32], b: &[u32]) -> Vec<u32> {
     let mut saida: Vec<u32> = Vec::new();
@@ -167,6 +177,17 @@ fn frase_do_agrupar(pecas: usize, linhas: usize) -> String {
     }
 }
 
+/// O fim da frase das peças que encostam em outra e continuam separadas (`separadas`). Vazio se nenhuma.
+fn fim_das_separadas(separadas: usize) -> String {
+    match separadas {
+        0 => String::new(),
+        1 => " 1 peça encosta em outra e continua separada. Para unir, use o Juntar.".to_owned(),
+        n => {
+            format!(" {n} peças encostam em outras e continuam separadas. Para unir, use o Juntar.")
+        }
+    }
+}
+
 /// A frase do Desagrupar: quantos grupos saíram e quantas peças continuam grupo porque encostam em outra.
 fn frase_do_desagrupar(grupos: usize, separadas: usize) -> String {
     let base = if grupos == 1 {
@@ -174,14 +195,28 @@ fn frase_do_desagrupar(grupos: usize, separadas: usize) -> String {
     } else {
         format!("{grupos} grupos desfeitos.")
     };
-    match separadas {
-        0 => base,
-        1 => {
-            format!("{base} 1 peça encosta em outra e continua separada. Para unir, use o Juntar.")
-        }
-        n => format!(
-            "{base} {n} peças encostam em outras e continuam separadas. Para unir, use o Juntar."
-        ),
+    format!("{base}{}", fim_das_separadas(separadas))
+}
+
+/// A frase do Desagrupar com grupo aberto: quantas peças saíram de P.
+fn frase_do_tirar(pecas: usize, separadas: usize) -> String {
+    let base = if pecas == 1 {
+        "1 peça saiu do grupo.".to_owned()
+    } else {
+        format!("{pecas} peças saíram do grupo.")
+    };
+    format!("{base}{}", fim_das_separadas(separadas))
+}
+
+/// Frase para quando nenhuma peça escolhida é de P, com o grupo aberto.
+const FRASE_ESCOLHA_PARA_TIRAR: &str =
+    "Escolha as peças para tirar do grupo, ou feche o grupo para desagrupar tudo.";
+
+/// A frase da recusa de tirar peças de P: sem peça de P escolhida, a que pede a escolha.
+fn mensagem_de_tirar(erro: &ErroDesagrupar) -> String {
+    match erro {
+        ErroDesagrupar::NadaEscolhido => FRASE_ESCOLHA_PARA_TIRAR.to_owned(),
+        outro => outro.to_string(),
     }
 }
 
@@ -245,10 +280,9 @@ impl Sessao {
         if self.operacao_em_andamento() {
             return;
         }
-        // Com grupo aberto, nada muda e a frase diz para fechar (G4a).
-        if self.grupo_em_edicao().is_some() {
-            self.mensagem = "Feche o grupo para desagrupar.".to_owned();
-            self.guardar_aviso_do_comando();
+        // Com grupo aberto, tira de P só as peças escolhidas (G6b); o resto de P fica como está.
+        if let Some(p) = self.grupo_em_edicao() {
+            self.tirar_escolhidas_do_grupo_aberto(p);
             return;
         }
         let Some(objeto) = self.editando_livre() else {
@@ -282,6 +316,34 @@ impl Sessao {
                     e.escolhidos.clear();
                 }
                 self.mensagem = frase_do_desagrupar(feito.grupos, feito.separadas);
+                self.guardar_aviso_do_comando();
+            }
+        }
+    }
+
+    /// Com grupo aberto P, tira de P as peças escolhidas, num passo "Desagrupar" (G6b). Sem peça de P escolhida, avisa e
+    /// não muda nada. O resto de P fica como está; a escolha fica vazia.
+    fn tirar_escolhidas_do_grupo_aberto(&mut self, p: u32) {
+        let Some(objeto) = self.editando_livre() else {
+            return;
+        };
+        let alvos = self.escolhidos_livres();
+        let resultado = self.gravar_acao_livre(objeto, "Desagrupar", |m| {
+            tirar_do_grupo(m, p, &alvos, Some(PRAZO_DA_ACAO))
+                .map(|t| (t, true))
+                .map_err(|erro| mensagem_de_tirar(&erro))
+        });
+        match resultado {
+            Err(erro) => {
+                self.mensagem = erro.to_string();
+                self.guardar_aviso_do_comando();
+            }
+            Ok(None) => {}
+            Ok(Some(feito)) => {
+                if let Some(e) = self.edicao_livre.as_mut() {
+                    e.escolhidos.clear();
+                }
+                self.mensagem = frase_do_tirar(feito.pecas, feito.separadas);
                 self.guardar_aviso_do_comando();
             }
         }

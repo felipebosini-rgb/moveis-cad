@@ -107,8 +107,7 @@ fn sessao_com(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
 
 /// Sessão com o modelo `m` e a chave do grupo fechado ligada.
 fn sessao_com_chave(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
-    let (mut s, id) = sessao_com(m);
-    s.definir_clique_em_grupo(true);
+    let (s, id) = sessao_com(m);
     (s, id)
 }
 
@@ -660,6 +659,7 @@ fn d6_com_p_aberto_linha_de_p_copiada_para_o_ar_fica_em_p() {
 fn d7_com_a_chave_desligada_o_retangulo_corta_a_face_de_cima_como_hoje() {
     let (m, p, _, _) = cena(false);
     let (mut s, id) = sessao_com(&m);
+    s.definir_clique_em_grupo(false);
     let antes = modelo_do(&s, id);
     assert_eq!(
         faces_no_topo_de_a(&antes),

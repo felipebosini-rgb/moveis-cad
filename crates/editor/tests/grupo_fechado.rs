@@ -168,7 +168,6 @@ fn escolha(s: &Sessao) -> BTreeSet<AlvoRef> {
 fn f1_com_a_chave_face_aresta_e_ponta_do_grupo_escolhem_o_grupo_inteiro() {
     let (m, p) = modelo_com_grupo_e_comum();
     let (mut s, id) = sessao_com(&m);
-    s.definir_clique_em_grupo(true);
     assert!(s.clique_em_grupo());
     let grupo = BTreeSet::from([AlvoRef::Grupo(p)]);
     for ponto in [v(0.3, 0.3, 0.6), v(0.3, 0.0, 0.6), v(0.0, 0.0, 0.6)] {
@@ -196,7 +195,6 @@ fn f1_com_a_chave_face_aresta_e_ponta_do_grupo_escolhem_o_grupo_inteiro() {
 fn f2_com_a_chave_ctrl_soma_shift_alterna_e_ctrl_shift_tira() {
     let (m, p, q) = modelo_dois_grupos_e_comum();
     let (mut s, id) = sessao_com(&m);
-    s.definir_clique_em_grupo(true);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     assert_eq!(
         escolha(&s),
@@ -235,7 +233,6 @@ fn f2_com_a_chave_ctrl_soma_shift_alterna_e_ctrl_shift_tira() {
 fn f3_duplo_abre_o_grupo_e_shift_duplo_nao_zera() {
     let (m, p, _q) = modelo_dois_grupos_e_comum();
     let (mut s, id) = sessao_com(&m);
-    s.definir_clique_em_grupo(true);
     let grupo_p = BTreeSet::from([AlvoRef::Grupo(p)]);
     let ponto = v(0.3, 0.3, 0.6);
     clicar_n(&mut s, id, ponto, Modificadores::default(), 1);
@@ -258,7 +255,6 @@ fn f3_duplo_abre_o_grupo_e_shift_duplo_nao_zera() {
 
     // Shift num grupo ainda não escolhido: o duplo parte da base (vazia) e alterna P, sem zerar.
     let (mut s, id) = sessao_com(&m);
-    s.definir_clique_em_grupo(true);
     clicar_n(&mut s, id, ponto, shift(), 1);
     assert_eq!(escolha(&s), grupo_p, "shift simples alterna P");
     clicar_n(&mut s, id, ponto, shift(), 2);
@@ -301,7 +297,6 @@ fn retangulo_de(s: &mut Sessao, id: Id<ObjetoLivre>, pontos: &[DVec3]) -> ((f64,
 fn f4_caixa_com_a_chave_so_escolhe_o_grupo_inteiro_ou_nada_dele() {
     let (m, p) = modelo_com_grupo_e_comum();
     let (mut s, id) = sessao_com(&m);
-    s.definir_clique_em_grupo(true);
     let a = pontos_da_caixa(v(0.0, 0.0, 0.0));
     let b = pontos_da_caixa(v(2.0, 0.0, 0.0));
     let c = pontos_da_caixa(v(4.0, 0.0, 0.0));
@@ -336,6 +331,7 @@ fn f4_caixa_com_a_chave_so_escolhe_o_grupo_inteiro_ou_nada_dele() {
     s.selecionar_caixa_na_edicao(ini_t, fim_t, Modificadores::default());
     let com_chave = escolha(&s);
     let (mut s2, id2) = sessao_com(&m);
+    s2.definir_clique_em_grupo(false);
     let (ini_c, fim_c) = retangulo_de(&mut s2, id2, &c);
     s2.selecionar_caixa_na_edicao(ini_c, fim_c, Modificadores::default());
     let mut esperado = escolha(&s2);
@@ -350,7 +346,6 @@ fn f4_caixa_com_a_chave_so_escolhe_o_grupo_inteiro_ou_nada_dele() {
 fn f6_cem_cursores_a_marca_e_o_clique_combinam_com_a_chave() {
     let (m, _p) = modelo_com_grupo_e_comum();
     let (mut s, _id) = sessao_com(&m);
-    s.definir_clique_em_grupo(true);
     let mut semente: u64 = 0x2E_6B_3A;
     let mut sorteio = |limite: f64| -> f64 {
         semente = semente
@@ -392,6 +387,7 @@ fn f7_faces_escolhidas_com_a_chave_desligada_viram_o_grupo_ao_refazer_com_a_chav
     peca(&mut m, v(0.0, 0.0, 0.0));
     peca(&mut m, v(2.0, 0.0, 0.0));
     let (mut s, id) = sessao_com(&m);
+    s.definir_clique_em_grupo(false);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     clicar(&mut s, id, v(2.3, 0.3, 0.6), ctrl());
     s.agrupar_escolhidos_livres();
@@ -420,7 +416,6 @@ fn f5_corte_que_retira_uma_caixa_do_grupo_nao_impede_a_caixa_da_outra() {
     let b = peca(&mut m, v(2.0, 0.0, 1.0));
     let p = agrupar_em(&mut m, &[a, b]);
     let (mut s, id) = sessao_com(&m);
-    s.definir_clique_em_grupo(true);
     s.alternar_corte_3d();
     assert!(s.definir_altura_corte_3d(800.0));
     let pontos_de_a = pontos_da_caixa(v(0.0, 0.0, 0.0));
@@ -522,8 +517,7 @@ fn mesmo_conjunto(a: &[DVec3], b: &[DVec3]) -> bool {
 
 /// Sessão com o modelo `m` e a chave do grupo fechado ligada.
 fn sessao_com_chave(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
-    let (mut s, id) = sessao_com(m);
-    s.definir_clique_em_grupo(true);
+    let (s, id) = sessao_com(m);
     (s, id)
 }
 
@@ -943,7 +937,7 @@ fn m8_juntar_com_grupo_na_escolha_recusa_e_nada_muda() {
     assert!(!s.juntar_livres(), "juntar recusa");
     assert_eq!(
         s.mensagem(),
-        "Para juntar peças de um grupo, abra o grupo e escolha uma face de cada peça."
+        "As peças não se encostam todas. Encoste uma na outra por uma face e tente de novo."
     );
     assert_eq!(assinatura(&s, id), antes, "modelo igual");
     assert_eq!(escolha(&s), esc, "a escolha igual");
@@ -968,7 +962,6 @@ fn p1_um_grupo_mostra_as_medidas_de_p_e_nao_pode_agrupar() {
     );
     let grupo = painel.grupo.expect("linha do grupo");
     assert_eq!(grupo.texto, "Grupo: 2 peças");
-    assert!(!grupo.pode_escolher_todo);
     assert!(!painel.pode_agrupar);
     assert!(s.status().contains("Escolhido: 1 grupo"), "{}", s.status());
 }
@@ -1087,7 +1080,10 @@ fn sessao_girada(m: &ModeloLivre, graus: f64) -> (Sessao, Id<ObjetoLivre>) {
 #[test]
 fn p2_sem_a_chave_ou_sem_grupo_nao_ha_caixa() {
     let (m, _p) = modelo_com_grupo_e_comum();
-    let (s, _id) = sessao_com(&m);
+    let (mut s, id) = sessao_com(&m);
+    s.definir_clique_em_grupo(false);
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    assert!(!escolha(&s).is_empty(), "uma face de P escolhida");
     assert!(s.linhas_dos_grupos().is_empty(), "sem a chave");
     let (s, _id) = sessao_com_chave(&m);
     assert!(s.linhas_dos_grupos().is_empty(), "com a chave, sem escolha");
@@ -1138,7 +1134,6 @@ fn p3_grupo_escolhido_nao_se_pinta_nos_destaques() {
 fn p3_objeto_girado_30_graus_gira_a_caixa_com_ele() {
     let (m, p) = modelo_com_grupo_e_comum();
     let (mut s, id) = sessao_girada(&m, 30.0);
-    s.definir_clique_em_grupo(true);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     assert_eq!(
         escolha(&s),

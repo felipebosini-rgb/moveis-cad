@@ -13,6 +13,7 @@
 //! grupos começam recolhidos quando ela passa de uma página.
 
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use editor::{LinhaAConferir, PassoConferido, Sessao};
 use modelo::IdQualquer;
@@ -23,6 +24,10 @@ use crate::{AConferirUi, Estado, ItemAConferirUi, Janela, redesenhar};
 
 /// Linhas por página. Cada linha tem textos e botões: milhares de uma vez travariam a janela.
 const POR_PAGINA: usize = 100;
+
+/// Até quanto depois de abrir ou recolher um grupo um clique em "Ver" ainda é o segundo de um duplo clique: a
+/// lista pode ter rolado, e o "Ver" de uma linha ter ficado onde estava o "Mostrar".
+const DUPLO_CLIQUE: Duration = Duration::from_millis(500);
 
 /// As linhas seguidas de mesmo motivo e tipo de objeto.
 struct Grupo {
@@ -61,6 +66,11 @@ pub struct EstadoAConferir {
     destaque: Option<usize>,
     /// O item até onde a tela rola na próxima vez que for desenhada.
     rolar_ate: Option<Item>,
+    /// O grupo que acabou de abrir nesta página: a tela só rola se as linhas dele não couberem abaixo do
+    /// cabeçalho.
+    abriu: Option<usize>,
+    /// Quando a pessoa abriu ou recolheu um grupo por último.
+    alternou_em: Option<Instant>,
     ultimo: Option<Ultimo>,
     mensagem: String,
 }
@@ -101,6 +111,8 @@ impl EstadoAConferir {
                 .position(|l| l.objeto == objeto && marca.as_ref().is_none_or(|m| *m == l.marca))
         });
         self.rolar_ate = self.destaque.map(Item::Linha);
+        self.abriu = None;
+        self.alternou_em = None;
         if let Some(i) = self.destaque {
             if let Some(g) = self.grupos.iter_mut().find(|g| g.linhas.contains(&i)) {
                 g.aberto = true;
@@ -168,8 +180,8 @@ impl EstadoAConferir {
         antes.min(total.saturating_sub(1)) / POR_PAGINA * POR_PAGINA
     }
 
-    /// Abre ou recolhe o grupo. A página passa a ser a do cabeçalho dele. A tela rola até ele ao abrir, para as
-    /// linhas aparecerem, e ao trocar de página.
+    /// Abre ou recolhe o grupo. A página passa a ser a do cabeçalho dele, e aí a tela rola até ele. Na mesma
+    /// página, só rola ao abrir, e se as linhas não couberem.
     fn alternar(&mut self, g: i32) {
         let Some(g) = self.grupo(g) else {
             return;
@@ -181,10 +193,19 @@ impl EstadoAConferir {
             .map(|g| g.linhas.len())
             .sum();
         let pagina = self.pagina_do_cabecalho(antes, self.total_aberto());
-        if pagina != self.inicio || self.grupos[g].aberto {
+        if pagina != self.inicio {
             self.inicio = pagina;
             self.rolar_ate = Some(Item::Grupo(g));
+        } else if self.grupos[g].aberto {
+            self.abriu = Some(g);
         }
+        self.alternou_em = Some(Instant::now());
+    }
+
+    /// O clique de `agora` é o segundo de um duplo clique em "Mostrar" ou "Recolher".
+    fn e_duplo_clique(&self, agora: Instant) -> bool {
+        self.alternou_em
+            .is_some_and(|antes| agora.duration_since(antes) < DUPLO_CLIQUE)
     }
 
     fn grupo(&self, g: i32) -> Option<usize> {
@@ -324,7 +345,15 @@ impl EstadoAConferir {
             .as_ref()
             .filter(|u| sessao.pode_desfazer_conferido(u.passo))
             .map(|u| u.item);
-        self.itens()
+        let itens = self.itens();
+        // A última linha, nesta página, do grupo que acabou de abrir.
+        let fim_do_aberto = self.abriu.and_then(|g| {
+            itens
+                .iter()
+                .copied()
+                .rfind(|item| matches!(item, Item::Linha(i) if self.grupos[g].linhas.contains(i)))
+        });
+        itens
             .into_iter()
             .map(|item| {
                 let mut ui = match item {
@@ -333,6 +362,8 @@ impl EstadoAConferir {
                 };
                 ui.pode_desfazer = desfazivel == Some(item);
                 ui.rolar_ate = self.rolar_ate == Some(item);
+                ui.abriu = self.abriu.map(Item::Grupo) == Some(item);
+                ui.fim_do_aberto = fim_do_aberto == Some(item);
                 ui
             })
             .collect()
@@ -428,6 +459,7 @@ fn espelhar_lista(app: &Janela, e: &mut Estado) {
     };
     // Rola uma vez só: o próximo clique não tira a lista de onde a pessoa a deixou.
     lista.rolar_ate = None;
+    lista.abriu = None;
     ui.set_itens(ModelRc::new(VecModel::from(itens)));
     ui.set_resumo(lista.resumo().into());
     ui.set_pagina(lista.texto_da_pagina().into());
@@ -452,6 +484,12 @@ pub fn abrir_no_objeto(app: &Janela, e: &mut Estado, objeto: IdQualquer) {
 
 fn fechar(app: &Janela, e: &mut Estado) {
     e.a_conferir.aberto = false;
+    espelhar_lista(app, e);
+}
+
+/// O projeto trocou: nada do que a lista guarda (as linhas, a última vista, o "Desfazer") é do novo.
+pub fn abandonar(app: &Janela, e: &mut Estado) {
+    e.a_conferir = EstadoAConferir::default();
     espelhar_lista(app, e);
 }
 
@@ -485,7 +523,11 @@ pub fn ligar(ctx: &Ctx) {
     ligar!(on_alternar, |app, e, g| folhear(app, e, |l| l.alternar(g)));
     ligar!(on_anterior, |app, e| folhear(app, e, |l| l.anterior()));
     ligar!(on_proxima, |app, e| folhear(app, e, |l| l.proxima()));
-    ligar!(on_ver, |app, e, i| agir(app, e, |l, s| l.ver(s, i)));
+    ligar!(on_ver, |app, e, i| {
+        if !e.a_conferir.e_duplo_clique(Instant::now()) {
+            agir(app, e, |l, s| l.ver(s, i));
+        }
+    });
     ligar!(on_conferido, |app, e, i| agir(app, e, |l, s| l
         .conferir(s, i)));
     ligar!(on_conferir_grupo, |app, e, g| agir(app, e, |l, s| l
@@ -839,13 +881,51 @@ mod testes {
         lista.alternar(1);
         assert_eq!((lista.inicio, lista.rolar_ate), (0, Some(Item::Grupo(1))));
         assert_eq!(cabecalhos(&lista, &sessao).len(), 3);
-        // Na mesma página, abrir rola até o cabeçalho, para as linhas aparecerem; recolher não mexe na rolagem.
-        lista.rolar_ate = None;
-        lista.alternar(0);
-        assert_eq!((lista.inicio, lista.rolar_ate), (0, Some(Item::Grupo(0))));
-        lista.rolar_ate = None;
+        // Na mesma página, abrir só marca onde o grupo começa e acaba, para a tela rolar se ele não couber;
+        // recolher não mexe na rolagem.
+        let marcados = |lista: &EstadoAConferir| -> Vec<(bool, i32, bool, bool)> {
+            lista
+                .pagina(&sessao)
+                .iter()
+                .filter(|i| i.abriu || i.fim_do_aberto)
+                .map(|i| (i.cabecalho, i.indice, i.abriu, i.fim_do_aberto))
+                .collect()
+        };
+        // Depois de desenhada, a tela esquece os dois.
+        (lista.rolar_ate, lista.abriu) = (None, None);
+        assert!(marcados(&lista).is_empty());
         lista.alternar(0);
         assert_eq!((lista.inicio, lista.rolar_ate), (0, None));
+        assert_eq!(
+            marcados(&lista),
+            [(true, 0, true, false), (false, 0, false, true)]
+        );
+        lista.abriu = None;
+        lista.alternar(0);
+        assert_eq!(
+            (lista.inicio, lista.rolar_ate, lista.abriu),
+            (0, None, None)
+        );
+        // O grupo que passa da página acaba, para a rolagem, na última linha dela.
+        lista.alternar(1);
+        assert_eq!(
+            marcados(&lista),
+            [(true, 1, true, false), (false, 100, false, true)]
+        );
+    }
+
+    #[test]
+    fn o_segundo_clique_em_mostrar_nao_aciona_o_ver() {
+        let sessao = sessao_com(150);
+        let mut lista = aberta(&sessao);
+        let agora = Instant::now();
+        assert!(!lista.e_duplo_clique(agora), "nenhum grupo foi mexido");
+        lista.alternar(1);
+        let em = lista.alternou_em.expect("anotou o clique");
+        assert!(lista.e_duplo_clique(em + Duration::from_millis(300)));
+        assert!(!lista.e_duplo_clique(em + DUPLO_CLIQUE));
+        reabrir(&mut lista, &sessao);
+        assert!(!lista.e_duplo_clique(em), "a lista nova começa sem clique");
     }
 
     /// Todo grupo aparece em alguma página e toda linha aberta aparece uma vez só, qualquer que seja a

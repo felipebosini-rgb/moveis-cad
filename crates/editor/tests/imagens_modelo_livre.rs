@@ -8,17 +8,19 @@
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 use editor::Sessao;
-use modelo::{Id, ObjetoLivre};
+use modelo::{Ambiente, Id, Nivel, ObjetoLivre, Transformacao};
+use modelo_livre::{DVec3, ModeloLivre, casos, desenho, para_geometria, puxar};
 use vista3d::exportacao::png::{FormatoPng, codificar_png};
 use vista3d::gpu::COR_DA_TAMPA;
 use vista3d::maquete::{FUNDO_MAQUETE, VarianteMaquete};
 use vista3d::wgpu as wgpu_;
 use vista3d::{
-    COR_DO_CONTORNO_DE_SELECAO, Caixa3, CameraVista, CenaVista, ImagemCor, ImagemId, MalhaMundo,
-    ModoVista, OpcoesDesenho, OpcoesRealista, PlanoDeCorte, ReferenciaObjeto, Renderizador,
-    camera_isometrica_para,
+    COR_DO_CONTORNO_DE_SELECAO, Caixa3, CameraVista, CenaVista, Destaque3d, ImagemCor, ImagemId,
+    MalhaMundo, ModoVista, OpcoesDesenho, OpcoesRealista, PlanoDeCorte, ReferenciaObjeto,
+    Renderizador, camera_isometrica_para,
 };
 
 const LARGURA: u32 = 960;
@@ -567,4 +569,333 @@ fn tempo_ate_a_primeira_imagem_com_20_mil_entidades() {
         primeira_maquete.as_secs_f64(),
         (primeiro_realista - primeira_maquete).as_secs_f64(),
     );
+}
+
+fn v(x: f64, y: f64, z: f64) -> DVec3 {
+    DVec3::new(x, y, z)
+}
+
+/// Uma caixa de 600 mm no ponto `o`, solta na raiz, sem grupo.
+fn caixa_solta(m: &mut ModeloLivre, o: DVec3) {
+    let r = [
+        o,
+        o + v(0.6, 0.0, 0.0),
+        o + v(0.6, 0.6, 0.0),
+        o + v(0.0, 0.6, 0.0),
+    ];
+    let f = desenho::desenhar_retangulo(m, None, r, None).unwrap().faces[0];
+    let sinal = m.modelo().normal(f).z.signum();
+    puxar::puxar(m, f, 0.6 * sinal, None).unwrap();
+}
+
+/// Uma caixa de 600 mm como grupo automático (peça, sem grupo filho). Devolve o id do grupo.
+fn peca(m: &mut ModeloLivre, o: DVec3) -> u32 {
+    let antes: BTreeSet<u32> = m.modelo().faces.keys().copied().collect();
+    caixa_solta(m, o);
+    let novas: Vec<u32> = m
+        .modelo()
+        .faces
+        .keys()
+        .copied()
+        .filter(|f| !antes.contains(f))
+        .collect();
+    m.operar(None, |x| x.group(&novas, "Peça".to_string()))
+        .expect("peça")
+}
+
+/// Põe `ids` (grupos de peça) dentro de um grupo do usuário novo.
+fn agrupar_em(m: &mut ModeloLivre, ids: &[u32]) -> u32 {
+    m.operar(None, |x| x.group(ids, "Conjunto".to_string()))
+        .expect("grupo do usuário")
+}
+
+/// Sessão com o modelo `m` em edição, como em `grupo_veu.rs`. A câmera da sessão não importa: a imagem usa a sua.
+fn sessao_com(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
+    let mut s = Sessao::nova();
+    s.definir_viewport(1000.0, 800.0);
+    let id = s.inserir_modelo_livre().unwrap();
+    let geometria = para_geometria(m).unwrap();
+    let mut projeto = s.projeto().clone();
+    let ambiente = projeto.modelos_livres().obter(id).unwrap().ambiente;
+    projeto
+        .transacao("t", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "P".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            tx.alterar(ambiente, |a: &mut Ambiente| a.nivel = Some(nivel))?;
+            tx.alterar(id, |o: &mut ObjetoLivre| {
+                o.geometria = geometria.clone();
+                o.posicao = Transformacao::identidade();
+            })?;
+            Ok(())
+        })
+        .unwrap();
+    let mut s = Sessao::com_projeto(projeto);
+    s.definir_viewport(1000.0, 800.0);
+    s.atualizar_modelos_livres();
+    let cena = s
+        .cena()
+        .id_de(ReferenciaObjeto::ModeloLivre { objeto: id })
+        .unwrap();
+    s.duplo_clique(cena);
+    assert_eq!(s.editando_livre(), Some(id));
+    s.enquadrar_selecao();
+    (s, id)
+}
+
+/// O pixel (x, y) em que o ponto `p` (metros, no objeto) cai na câmera `cam`, na imagem de LARGURA por ALTURA.
+fn pixel_do_objeto_em(s: &Sessao, id: Id<ObjetoLivre>, cam: &CameraVista, p: DVec3) -> (u32, u32) {
+    let t = vista3d::cena::posicao_do_modelo_livre(
+        s.projeto(),
+        s.projeto().modelos_livres().obter(id).unwrap(),
+    );
+    let mundo = editor::inferencia::mundo_de_metros(&t, p);
+    let (x, y, _) = cam
+        .projetar(mundo, f64::from(LARGURA), f64::from(ALTURA))
+        .expect("o ponto aparece na câmera");
+    (x.round() as u32, y.round() as u32)
+}
+
+/// Desenha a Maquete com o véu dado (ou a lista vazia).
+fn desenhar_com_veu(
+    r: &mut Renderizador,
+    cena: &Arc<CenaVista>,
+    camera: &CameraVista,
+    veu: Option<&Arc<Vec<Destaque3d>>>,
+) -> (ImagemCor, ImagemId) {
+    r.definir_cena(cena.clone(), camera.alvo);
+    r.definir_corte(None);
+    r.desenhar(
+        camera,
+        &OpcoesDesenho {
+            modo: ModoVista::Maquete {
+                variante: VarianteMaquete::Colorida,
+            },
+            veu,
+            fundo: FUNDO_MAQUETE,
+            ..Default::default()
+        },
+        LARGURA,
+        ALTURA,
+    );
+    (
+        r.ler_imagem_cor().expect("cor"),
+        r.ler_imagem_id().expect("ids"),
+    )
+}
+
+/// Distância do pixel ao fundo da Maquete, somada nos três canais.
+fn distancia_ao_fundo(c: [u8; 3]) -> f64 {
+    (0..3)
+        .map(|k| (f64::from(c[k]) - f64::from(FUNDO_MAQUETE[k])).abs())
+        .sum()
+}
+
+#[test]
+fn veu_clareia_o_que_esta_fora_do_grupo_aberto() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // P: a caixa A (0 a 0,6 m) num grupo do usuário. B: caixa comum ao lado, de 0,9 a 1,5 m em x.
+    let mut m = ModeloLivre::novo();
+    let a = peca(&mut m, v(0.0, 0.0, 0.0));
+    let p = agrupar_em(&mut m, &[a]);
+    caixa_solta(&mut m, v(0.9, 0.0, 0.0));
+    let (mut s, id) = sessao_com(&m);
+    let cena = s.cena();
+    let id_na_cena = cena
+        .id_de(ReferenciaObjeto::ModeloLivre { objeto: id })
+        .expect("o modelo está na cena");
+    // Enquadra o objeto inteiro, vista isométrica (como em `montar`).
+    let pontos: Vec<[f64; 3]> = cena
+        .objetos
+        .iter()
+        .filter(|o| matches!(o.referencia, ReferenciaObjeto::ModeloLivre { .. }))
+        .flat_map(|o| o.malha.posicoes.iter().copied())
+        .collect();
+    let camera = camera_isometrica_para(pontos, f64::from(LARGURA) / f64::from(ALTURA));
+    let mut r = Renderizador::novo(&device, &queue);
+
+    // Grupo fechado: não há escolha, logo nenhum destaque.
+    s.fechar_grupo();
+    let fechado = s.veu_livre();
+    let (img_fechado, ids_fechado) = desenhar_com_veu(&mut r, &cena, &camera, Some(&fechado));
+    gravar_png("veu-maquete-fechado.png", &img_fechado);
+
+    // Grupo P aberto: o véu cobre B (a caixa comum). Quebra da prova: trocar esta linha por lista vazia.
+    s.abrir_grupo(p);
+    let aberto = s.veu_livre();
+    let (img_aberto, _ids_aberto) = desenhar_com_veu(&mut r, &cena, &camera, Some(&aberto));
+    gravar_png("veu-maquete-aberto.png", &img_aberto);
+
+    // Meio da face de cima de B (x 1,2 m, y 0,3 m, z 0,6 m): o véu chega aqui.
+    let (xb, yb) = pixel_do_objeto_em(&s, id, &camera, v(1.2, 0.3, 0.6));
+    assert_eq!(
+        ids_fechado.id_em(xb, yb),
+        id_na_cena,
+        "o pixel da caixa comum é do objeto"
+    );
+    let antes = cor(&img_fechado, xb, yb);
+    let depois = cor(&img_aberto, xb, yb);
+    assert!(
+        distancia_ao_fundo(antes) > 30.0,
+        "a face de B devia aparecer contra o fundo: {antes:?}"
+    );
+    for k in 0..3 {
+        assert!(
+            (f64::from(depois[k]) - f64::from(FUNDO_MAQUETE[k])).abs()
+                <= (f64::from(antes[k]) - f64::from(FUNDO_MAQUETE[k])).abs(),
+            "canal {k} de B devia ficar mais perto do fundo: {antes:?} -> {depois:?}"
+        );
+    }
+    assert!(
+        distancia_ao_fundo(depois) <= 0.7 * distancia_ao_fundo(antes),
+        "a diferença ao fundo de B devia cair 30%: {antes:?} -> {depois:?}"
+    );
+
+    // Meio da face de cima de A (x 0,3 m, y 0,3 m, z 0,6 m): é de P, o véu não passa, a cor é a mesma.
+    let (xp, yp) = pixel_do_objeto_em(&s, id, &camera, v(0.3, 0.3, 0.6));
+    assert!(
+        distancia_ao_fundo(cor(&img_fechado, xp, yp)) > 30.0,
+        "a face de P devia aparecer contra o fundo"
+    );
+    assert_eq!(
+        cor(&img_fechado, xp, yp),
+        cor(&img_aberto, xp, yp),
+        "a face de P não muda com o grupo aberto"
+    );
+    eprintln!(
+        "veu: pixel de B ({xb}, {yb}) fechado {antes:?} aberto {depois:?}; pixel de P ({xp}, {yp}) fechado {:?} aberto {:?}; PNG em {}",
+        cor(&img_fechado, xp, yp),
+        cor(&img_aberto, xp, yp),
+        pasta_das_imagens().display()
+    );
+}
+
+/// Tempo do quadro com 20 mil entidades (769 caixas de 26 entidades) e um grupo aberto, com véu em quase tudo: duas
+/// caixas postas num grupo P, as outras 767 saem cobertas. Medida, não regra: rodar em release, com
+/// `cargo test --release --locked -j 2 -p editor --test imagens_modelo_livre -- --ignored --nocapture --test-threads=1 tempo_do_quadro_com`.
+#[test]
+#[ignore]
+fn tempo_do_quadro_com_20_mil_entidades_e_grupo_aberto() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let mut m = casos::caixas_diretas(769);
+    let faces_a = faces_da_caixa_em(&m, 0.0);
+    let faces_b = faces_da_caixa_em(&m, 0.7);
+    assert_eq!(faces_a.len(), 6, "a primeira caixa tem 6 faces");
+    assert_eq!(faces_b.len(), 6, "a segunda caixa tem 6 faces");
+    let ga = m
+        .operar(None, |x| x.group(&faces_a, "Peça".to_string()))
+        .expect("peça");
+    let gb = m
+        .operar(None, |x| x.group(&faces_b, "Peça".to_string()))
+        .expect("peça");
+    let p = m
+        .operar(None, |x| x.group(&[ga, gb], "Conjunto".to_string()))
+        .expect("grupo do usuário");
+    let (mut s, _id) = sessao_com(&m);
+    let cena = s.cena();
+    let pontos: Vec<[f64; 3]> = cena
+        .objetos
+        .iter()
+        .filter(|o| matches!(o.referencia, ReferenciaObjeto::ModeloLivre { .. }))
+        .flat_map(|o| o.malha.posicoes.iter().copied())
+        .collect();
+    let base = camera_isometrica_para(pontos, f64::from(LARGURA) / f64::from(ALTURA));
+    let mut r = Renderizador::novo(&device, &queue);
+    // Como o programa, que só troca a cena quando ela muda: uma vez, fora do laço.
+    r.definir_cena(cena.clone(), base.alvo);
+    r.definir_corte(None);
+
+    // 5 quadros de aquecimento e depois 80 quadros que alternam fechado (par) e aberto (ímpar): 40 de cada.
+    const AQUECIMENTO: usize = 5;
+    const QUADROS: usize = AQUECIMENTO + 80;
+    let mut fechado_ms = Vec::new();
+    let mut aberto_ms = Vec::new();
+    let mut listas_aberto_ms = Vec::new();
+    for quadro in 0..QUADROS {
+        let aberto_agora = quadro % 2 == 1;
+        if aberto_agora {
+            s.abrir_grupo(p);
+        } else {
+            s.fechar_grupo();
+        }
+        // A câmera anda a cada quadro: desloca o olho e o alvo em x (15 mm por passo, de 0 a 90 mm).
+        let mut camera = base;
+        let deslocamento = 15.0 * (quadro % 7) as f64;
+        camera.olho[0] += deslocamento;
+        camera.alvo[0] += deslocamento;
+        // A câmera da sessão também anda (azimute diferente por quadro), para o véu ser refeito: é o caso caro.
+        s.definir_azimute_da_camera(quadro as f64 * 0.5);
+
+        let inicio = Instant::now();
+        let veu = s.veu_livre();
+        let destaques = s.destaques_livres();
+        let t_listas = inicio.elapsed();
+        r.desenhar(
+            &camera,
+            &OpcoesDesenho {
+                modo: ModoVista::Maquete {
+                    variante: VarianteMaquete::Colorida,
+                },
+                veu: Some(&veu),
+                destaques: destaques.as_slice(),
+                fundo: FUNDO_MAQUETE,
+                ..Default::default()
+            },
+            LARGURA,
+            ALTURA,
+        );
+        let _ = device.poll(wgpu_::PollType::wait_indefinitely());
+        let total = inicio.elapsed();
+
+        if quadro >= AQUECIMENTO {
+            if aberto_agora {
+                aberto_ms.push(total);
+                listas_aberto_ms.push(t_listas);
+                // Duas caixas no grupo: as 767 outras (6 faces de 2 triângulos) saem com véu.
+                assert_eq!(veu.len(), 767 * 12, "o véu cobre as 767 caixas fora de P");
+            } else {
+                fechado_ms.push(total);
+            }
+        }
+    }
+
+    let (med_f, p90_f) = resumo(fechado_ms);
+    let (med_a, p90_a) = resumo(aberto_ms);
+    let (med_l, _) = resumo(listas_aberto_ms);
+    eprintln!("quadro fechado: mediana {med_f:.2} ms, p90 {p90_f:.2} ms (40 quadros)");
+    eprintln!(
+        "quadro aberto (véu em 767 caixas): mediana {med_a:.2} ms, p90 {p90_a:.2} ms (40 quadros)"
+    );
+    eprintln!(
+        "razão das medianas (aberto / fechado): {:.3}",
+        med_a / med_f
+    );
+    eprintln!("veu_livre() + destaques_livres() com o grupo aberto: mediana {med_l:.3} ms");
+}
+
+/// As faces de uma caixa de `caixas_diretas` com o canto em (x0, 0): todos os pontos do contorno dentro dela.
+fn faces_da_caixa_em(m: &ModeloLivre, x0: f64) -> Vec<u32> {
+    let md = m.modelo();
+    md.faces
+        .iter()
+        .filter(|(_, f)| {
+            f.outer.iter().all(|i| {
+                let p = md.vertices[i].p;
+                p.x >= x0 - 1e-9 && p.x <= x0 + 0.6 + 1e-9 && p.y >= -1e-9 && p.y <= 0.6 + 1e-9
+            })
+        })
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+/// Mediana e p90 de uma lista de tempos, em milissegundos.
+fn resumo(mut tempos: Vec<Duration>) -> (f64, f64) {
+    tempos.sort();
+    let n = tempos.len();
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
+    (ms(tempos[n / 2]), ms(tempos[(n * 9) / 10]))
 }

@@ -13,6 +13,7 @@
 //!    anotação. Nos modos opacos a profundidade do passe de id é reaproveitada.
 //! 3. **Silhueta** (só no modo Maquete): lê a imagem de id e desenha o traço grosso onde o
 //!    grupo (móvel ou decoração) muda. Ver [`crate::maquete`].
+//! 3b. **Véu** (só se há): triângulos translúcidos do que está fora do grupo aberto, antes das anotações.
 //! 4. **Anotações**: linhas de medida e guias, sempre por cima.
 //! 5. **Passe de contorno**: lê a imagem de id e desenha um contorno ao redor dos objetos
 //!    selecionados (a cor do objeto não muda).
@@ -108,6 +109,10 @@ pub struct OpcoesDesenho<'a> {
     pub selecionados: &'a [u32],
     /// Linhas de anotação (medidas, guias), sempre visíveis por cima da cena.
     pub anotacoes: &'a [Linha3d],
+    /// Véu: triângulos translúcidos que esmaecem parte da cena (o que está fora do grupo aberto). Desenhados depois da
+    /// silhueta e antes das anotações, com teste de profundidade. `None` ou lista vazia não desenha nada. O `Arc` diz se
+    /// a lista é a mesma do quadro anterior: o buffer da GPU só se refaz quando ela ou a origem muda.
+    pub veu: Option<&'a Arc<Vec<Destaque3d>>>,
     /// Triângulos de destaque (a escolha do modo de edição): por cima da cena, com teste de profundidade. Vazio não
     /// desenha nada: a imagem sai igual à de antes.
     pub destaques: &'a [Destaque3d],
@@ -124,6 +129,7 @@ impl Default for OpcoesDesenho<'_> {
             modo: ModoVista::default(),
             selecionados: &[],
             anotacoes: &[],
+            veu: None,
             destaques: &[],
             fundo: [236, 238, 242],
             realista: None,
@@ -347,6 +353,15 @@ fn escrever_pedaco<T: bytemuck::Pod>(
     pedaco.clear();
 }
 
+/// O véu já na GPU: o buffer da lista `lista`, relativo à `origem` em que foi montado. Guardar o `Arc` impede que o
+/// endereço seja reaproveitado por outra lista.
+struct VeuNaGpu {
+    lista: Arc<Vec<Destaque3d>>,
+    origem: V3,
+    buffer: wgpu::Buffer,
+    vertices: u32,
+}
+
 /// Desenha a cena. Ver o [módulo](self).
 pub struct Renderizador {
     device: wgpu::Device,
@@ -397,6 +412,8 @@ pub struct Renderizador {
     capacidades: Capacidades,
     origem: V3,
     alvos: Option<Alvos>,
+    /// O véu já na GPU (ver `atualizar_veu`).
+    veu_na_gpu: Option<VeuNaGpu>,
     /// O modo Realista: criado na primeira vez que ele é usado (os outros modos não pagam nada).
     realista: Option<RenderRealista>,
     /// A câmera está parada (a luz indireta do Realista só acumula assim).
@@ -896,6 +913,7 @@ impl Renderizador {
             capacidades,
             origem: [0.0; 3],
             alvos: None,
+            veu_na_gpu: None,
             realista: None,
             camera_parada: false,
             corte: None,
@@ -1379,6 +1397,72 @@ impl Renderizador {
         });
     }
 
+    /// Põe o véu na GPU. A lista só vai de novo quando é outra (outro `Arc`) ou quando a origem muda (o buffer é
+    /// relativo a ela). Lista ausente ou vazia tira o véu. Sem `Arc::ptr_eq`, o véu antigo seria desenhado no lugar do novo.
+    fn atualizar_veu(&mut self, veu: Option<&Arc<Vec<Destaque3d>>>) {
+        let Some(lista) = veu.filter(|l| !l.is_empty()) else {
+            self.veu_na_gpu = None;
+            return;
+        };
+        if let Some(v) = &self.veu_na_gpu
+            && Arc::ptr_eq(&v.lista, lista)
+            && v.origem == self.origem
+        {
+            return;
+        }
+        let pontos = montar_destaques(lista.as_slice(), self.origem);
+        let buffer = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("veu"),
+                contents: cast_slice(&pontos),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        self.veu_na_gpu = Some(VeuNaGpu {
+            lista: Arc::clone(lista),
+            origem: self.origem,
+            buffer,
+            vertices: pontos.len() as u32,
+        });
+    }
+
+    /// Um passe de triângulos (véu e destaques): com a profundidade da cena, sem gravá-la, por cima do que já está na
+    /// cor. Quem chama só passa o buffer quando há triângulos.
+    fn passe_de_triangulos(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        vista_cor: &wgpu::TextureView,
+        vista_prof: &wgpu::TextureView,
+        rotulo: &str,
+        buf: &wgpu::Buffer,
+        n: u32,
+    ) {
+        let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(rotulo),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: vista_cor,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: vista_prof,
+                depth_ops: None,
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        p.set_bind_group(0, &self.grupo_globais, &[]);
+        p.set_pipeline(&self.pipeline_destaques);
+        p.set_vertex_buffer(0, buf.slice(..));
+        p.draw(0..n, 0..1);
+    }
+
     /// Desenha um quadro `largura × altura` e devolve a textura de cor (a mesma a cada
     /// chamada com o mesmo tamanho). A imagem de id do mesmo quadro fica disponível em
     /// [`ler_id_em`](Self::ler_id_em) e [`ler_imagem_id`](Self::ler_imagem_id).
@@ -1581,6 +1665,10 @@ impl Renderizador {
                     usage: wgpu::BufferUsages::VERTEX,
                 })
         });
+
+        // O véu (o que está fora do grupo aberto) tem buffer próprio, guardado na GPU entre quadros: desenhado antes
+        // das anotações.
+        self.atualizar_veu(opcoes.veu);
 
         // Níveis simplificados: só na navegação do Realista e nunca durante uma exportação.
         let usa_niveis = em_realista
@@ -1928,6 +2016,18 @@ impl Renderizador {
             p.draw(0..3, 0..1);
         }
 
+        // 3b. Véu do que está fora do grupo aberto: antes das anotações, que ficam por cima dele.
+        if let Some(v) = &self.veu_na_gpu {
+            self.passe_de_triangulos(
+                &mut enc,
+                &vista_cor,
+                &vista_prof,
+                "veu",
+                &v.buffer,
+                v.vertices,
+            );
+        }
+
         // 4. Anotações (medidas e guias), por cima da silhueta.
         if let Some(buf) = &buffer_anotacoes {
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1958,30 +2058,14 @@ impl Renderizador {
 
         // 4b. Destaques (a escolha do modo de edição): triângulos translúcidos com a profundidade da cena.
         if let Some(buf) = &buffer_destaques {
-            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("destaques"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &vista_cor,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &vista_prof,
-                    depth_ops: None,
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            p.set_bind_group(0, &self.grupo_globais, &[]);
-            p.set_pipeline(&self.pipeline_destaques);
-            p.set_vertex_buffer(0, buf.slice(..));
-            p.draw(0..destaques.len() as u32, 0..1);
+            self.passe_de_triangulos(
+                &mut enc,
+                &vista_cor,
+                &vista_prof,
+                "destaques",
+                buf,
+                destaques.len() as u32,
+            );
         }
 
         // 5. Contorno da seleção.
@@ -2571,6 +2655,8 @@ impl Renderizador {
                     niveis: None,
                 };
                 self.layout = Arc::new(LayoutDeMalhas::default());
+                // O véu também sai com a geometria: ele fica guardado na GPU entre quadros.
+                self.veu_na_gpu = None;
             }
         }
         // `anterior` já era a cena ajustada ao limite: o aviso dela volta como estava.

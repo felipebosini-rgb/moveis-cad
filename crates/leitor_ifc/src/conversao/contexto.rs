@@ -11,6 +11,7 @@ use ifc_lite_core::{DecodedEntity, EntityDecoder};
 
 use super::geom::{Deslocamento, Transformacao, de_eixos_2d, de_eixos_3d};
 use super::guid::{id_deterministico, id_do_guid};
+use super::marcas::{DonoDoGuid, DonosDoGuid};
 use super::tipos::{AvisoIfc, Contagem, MotivoReferencia, OpcoesConversao, PendenteDeReferencia};
 use crate::Controle;
 use crate::erro::Erro;
@@ -192,6 +193,8 @@ pub(super) struct Contexto<'a> {
     /// GUID e depois vai para referência (ou é ignorado) o solta (`liberar_guid`), para que o
     /// objeto que o recebe na referência ganhe o mesmo Id sem IR004.
     pub guids_usados: HashMap<String, u32>,
+    /// Os Ids dados a cada GlobalId, para as marcas do Revit (`marcas.rs`). Vazio sem `OpcoesDoRevit::marcar`.
+    pub donos_do_guid: DonosDoGuid,
     pub contagens: BTreeMap<String, Contagem>,
     pub pendentes: Vec<PendenteDeReferencia>,
     /// Elementos já contados fora dos tipos lidos (vão ou preenchedor de outro tipo, com IR013), para
@@ -259,6 +262,7 @@ impl<'a> Contexto<'a> {
             altitude_do_site: None,
             avisos: Vec::new(),
             guids_usados: HashMap::new(),
+            donos_do_guid: HashMap::new(),
             contagens,
             pendentes: Vec::new(),
             ja_contados: HashSet::new(),
@@ -695,7 +699,7 @@ impl<'a> Contexto<'a> {
     ) -> Id<T> {
         let de_registro =
             || id_deterministico::<T>(&format!("{}#{express}", std::any::type_name::<T>()));
-        match id_do_guid::<T>(guid) {
+        let id = match id_do_guid::<T>(guid) {
             Some(id) => match self.guids_usados.entry(guid.to_string()) {
                 Entry::Vacant(vaga) => {
                     vaga.insert(express);
@@ -720,6 +724,28 @@ impl<'a> Contexto<'a> {
                 );
                 de_registro()
             }
+        };
+        self.anotar_dono(guid, id, nome, false);
+        id
+    }
+
+    /// Anota que o GlobalId `guid` leva ao objeto `id`, para as marcas do Revit. `pelo_vao`: ver [`DonoDoGuid`].
+    pub(super) fn anotar_dono<T>(
+        &mut self,
+        guid: &str,
+        id: Id<T>,
+        nome: Option<&str>,
+        pelo_vao: bool,
+    ) {
+        if self.opcoes.revit.marcar {
+            self.donos_do_guid
+                .entry(guid.to_string())
+                .or_default()
+                .push(DonoDoGuid {
+                    id: id.uuid(),
+                    nome: nome.map(str::to_string),
+                    pelo_vao,
+                });
         }
     }
 

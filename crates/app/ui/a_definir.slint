@@ -1,8 +1,9 @@
 // Painel "A DEFINIR" (PR 9b, item 6): as pendências do caderno por objeto, com o campo, o motivo e
 // a prancha. Ver na planta seleciona o objeto e o enquadra; Propriedades abre o painel do objeto
 // (altura e peitoril de parede ou abertura); Confirmar tira a marca A DEFINIR, sem mudar o valor
-// (só altura e peitoril de abertura), e a linha fica no lugar como "Confirmado.". A conta é do
-// `editor` (Sessao::linhas_a_definir).
+// (só altura e peitoril de abertura), e a linha fica no lugar como "Confirmado.". A marca que veio do
+// Revit sai pela lista "A conferir", que abre no lugar deste painel. A conta é do `editor`
+// (Sessao::linhas_a_definir).
 
 import { Paleta, Botao, Dialogo } from "estilo.slint";
 import { ScrollView } from "std-widgets.slint";
@@ -12,6 +13,8 @@ export struct LinhaADefinirUi {
     detalhe: string,
     pode-ver: bool,
     pode-propriedades: bool,
+    // A marca veio do Revit: quem a tira é a lista "A conferir".
+    pode-conferir: bool,
     // Vazio = sem botão de confirmar; senão, o texto do botão (ex.: "Confirmar 2100 mm").
     confirmar: string,
 }
@@ -26,6 +29,7 @@ export global ADefinirUi {
     callback ver(int);
     callback propriedades(int);
     callback confirmar(int);
+    callback conferir(int);
 }
 
 export component PainelADefinir inherits Dialogo {
@@ -71,7 +75,7 @@ export component PainelADefinir inherits Dialogo {
                         spacing: 6px;
                         // 44 px em toda linha que tem botão: ao confirmar, a linha perde o botão e a
                         // de baixo não sobe para baixo do ponteiro.
-                        min-height: (linha.pode-ver || linha.pode-propriedades || linha.confirmar != "") ? 44px : 0px;
+                        min-height: (linha.pode-ver || linha.pode-propriedades || linha.pode-conferir || linha.confirmar != "") ? 44px : 0px;
                         if linha.pode-ver: Botao {
                             texto: "Ver na planta";
                             clicado => { ADefinirUi.ver(i); }
@@ -79,6 +83,10 @@ export component PainelADefinir inherits Dialogo {
                         if linha.pode-propriedades: Botao {
                             texto: "Propriedades";
                             clicado => { ADefinirUi.propriedades(i); }
+                        }
+                        if linha.pode-conferir: Botao {
+                            texto: "Abrir em A conferir";
+                            clicado => { ADefinirUi.conferir(i); }
                         }
                         if linha.confirmar != "": Botao {
                             texto: linha.confirmar;

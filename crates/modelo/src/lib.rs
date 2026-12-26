@@ -93,7 +93,8 @@ pub use ambiente::{
 pub use apresentacao::{
     Camera, Cena, Desenho2D, DonoDesenho, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA,
     ETIQUETA_A_DEFINIR_NIVEL, ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO,
-    ETIQUETA_A_DEFINIR_PEITORIL, ETIQUETA_RECONHECIDO_DO_DWG, Etiqueta, OrigemDesenho, Projecao,
+    ETIQUETA_A_DEFINIR_PEITORIL, ETIQUETA_RECONHECIDO_DO_DWG, ETIQUETA_VEIO_DO_REVIT, Etiqueta,
+    MotivoAConferir, OrigemDesenho, PREFIXO_A_CONFERIR, Projecao,
 };
 pub use aviso::{AvisoAceito, RefObjeto};
 pub use catalogo::{

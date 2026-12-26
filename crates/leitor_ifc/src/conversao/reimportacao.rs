@@ -641,6 +641,8 @@ impl Conversao {
         }));
         c.materiais.retain(|(id, _)| usados.contains(id));
         c.referencias.retain(|r| ambientes.contains(&r.ambiente));
+        let ficaram = c.objetos_por_uuid();
+        c.a_conferir.retain(|a| ficaram.contains_key(&a.objeto.id));
         c.paredes_sem_fase.retain(|id| paredes.contains(id));
         c.aberturas_sem_fase.retain(|id| aberturas.contains(id));
         c.pisos_sem_fase.retain(|id| pisos.contains(id));

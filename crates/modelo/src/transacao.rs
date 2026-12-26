@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ambiente::{Ambiente, Parede};
-use crate::apresentacao::{Desenho2D, DonoDesenho};
+use crate::apresentacao::{Desenho2D, DonoDesenho, Etiqueta};
 use crate::aviso::RefObjeto;
 use crate::catalogo::ItemFerragem;
 use crate::chapa::Chapa;
@@ -166,6 +166,24 @@ impl Tx<'_> {
         }
         self.definir(id, Some(valor));
         id
+    }
+
+    /// O Id da etiqueta de nome `nome`: a primeira que o projeto já tem com esse nome (com a cor e a
+    /// visibilidade que tiver) ou uma nova, oculta, da `cor` dada. É como as marcas do programa entram.
+    pub fn etiqueta_de_nome(&mut self, nome: &str, cor: [u8; 3]) -> Id<Etiqueta> {
+        let existente = self
+            .projeto
+            .etiquetas()
+            .iter()
+            .find(|(_, e)| e.nome == nome)
+            .map(|(id, _)| id);
+        existente.unwrap_or_else(|| {
+            self.inserir(Etiqueta {
+                nome: nome.to_owned(),
+                cor,
+                visivel: false,
+            })
+        })
     }
 
     /// Insere um móvel e dá a ele o próximo número fixo do projeto

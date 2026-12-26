@@ -1004,6 +1004,9 @@ impl Contexto<'_> {
                         &guid_do_objeto,
                         Some(&nome_do_objeto),
                     );
+                    if guid != guid_do_objeto {
+                        self.anotar_dono(&guid, id_abertura, Some(&nome_do_objeto), true);
+                    }
                     let fase = self.fase_do_elemento(preenchedor.unwrap_or(id));
                     let sentido =
                         preenchedor.and_then(|p| self.ler_sentido_abertura(p, &parede.geo));

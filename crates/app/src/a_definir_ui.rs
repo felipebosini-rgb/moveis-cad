@@ -9,6 +9,9 @@
 //! Confirmar (só altura e peitoril de abertura, com a marca "A DEFINIR") tira a marca sem mudar o
 //! valor. A linha confirmada fica no mesmo lugar, com "Confirmado.", sem Propriedades nem Confirmar:
 //! um segundo clique nela não faz nada e não atinge a linha de baixo.
+//!
+//! A parede ou a abertura marcada pela leitura do Revit tem "Abrir em A conferir": a marca sai por aquela lista
+//! (`a_conferir_ui`), que abre no lugar deste painel, na linha do objeto.
 
 use editor::{LinhaADefinir, Sessao, medida::formatar_mm};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -170,6 +173,7 @@ fn linha_da_tela(linha: &LinhaADefinir, confirmada: bool) -> LinhaADefinirUi {
         detalhe: SharedString::from(detalhe),
         pode_ver: acoes.ver,
         pode_propriedades,
+        pode_conferir: linha.a_conferir,
         confirmar: SharedString::from(confirmar),
     }
 }
@@ -276,6 +280,18 @@ fn propriedades(app: &Janela, e: &mut Estado, i: i32) {
     redesenhar(app, e);
 }
 
+/// "Abrir em A conferir": fecha o painel e abre a lista do Revit na linha do objeto.
+fn conferir(app: &Janela, e: &mut Estado, i: i32) {
+    let Some(objeto) = linha(e, i)
+        .filter(|l| l.a_conferir)
+        .and_then(|l| l.pendencia.objeto)
+    else {
+        return;
+    };
+    fechar(app, e);
+    crate::a_conferir_ui::abrir_no_objeto(app, e, objeto);
+}
+
 /// Liga os callbacks da global `ADefinirUi` (a tela fica em `ui/a_definir.slint`).
 pub fn ligar(ctx: &Ctx) {
     let Some(app) = ctx.app.upgrade() else {
@@ -301,6 +317,10 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         g.on_confirmar(move |i| ctx.com_estado_e_janela(|app, e| confirmar(app, e, i)));
+    }
+    {
+        let ctx = ctx.clone();
+        g.on_conferir(move |i| ctx.com_estado_e_janela(|app, e| conferir(app, e, i)));
     }
 }
 
@@ -335,6 +355,7 @@ mod testes {
             nivel,
             selecionavel,
             abre_propriedades: propriedades,
+            a_conferir: false,
             confirmar: None,
             qual: None,
         }
@@ -356,6 +377,14 @@ mod testes {
         );
         let sem = linha_de_teste(NomeTabela::Paredes, "altura", true, true, Some(Id::novo()));
         assert_eq!(linha_da_tela(&sem, false).confirmar.as_str(), "");
+    }
+
+    #[test]
+    fn so_a_linha_marcada_pelo_revit_abre_a_lista_a_conferir() {
+        let mut linha = linha_de_teste(NomeTabela::Paredes, "parede", true, false, None);
+        assert!(!linha_da_tela(&linha, false).pode_conferir);
+        linha.a_conferir = true;
+        assert!(linha_da_tela(&linha, false).pode_conferir);
     }
 
     #[test]

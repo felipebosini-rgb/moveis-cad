@@ -17,10 +17,11 @@
 use std::collections::HashMap;
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Etiqueta, Forro, Id, Laje, Material, Nivel, Objeto, ObjetoMalha,
-    Parede, Pilar, Piso, Recurso, TipoMaterial, Tx, Viga, VistaProjeto,
+    Abertura, Ambiente, Comodo, Etiqueta, Forro, Id, Laje, Material, MotivoAConferir, Nivel,
+    Objeto, ObjetoMalha, Parede, Pilar, Piso, Recurso, TipoMaterial, Tx, Viga, VistaProjeto,
 };
 
+use super::marcas::Marcador;
 use super::reimportacao::{
     NiveisDepois, agregador_no_projeto, nativo_no_projeto, preservar_abertura, preservar_ambiente,
     preservar_comodo, preservar_forro, preservar_laje, preservar_malha, preservar_nivel,
@@ -80,15 +81,25 @@ fn recurso_em_uso(projeto: VistaProjeto<'_>, recurso: Id<Recurso>) -> bool {
 }
 
 /// O nativo que toma o lugar de uma malha herda o que a pessoa deu a ela: nome, etiquetas e ambiente
-/// (o mesmo que `preservar_pilar` faz quando o nativo já existe no projeto).
+/// (o mesmo que `preservar_pilar` faz quando o nativo já existe no projeto). A marca "forma em caixa" só passa
+/// se o nativo também `e_caixa`: ela fala da forma, e a do nativo é outra.
 fn herdar_da_malha(
+    projeto: VistaProjeto<'_>,
     malha: &ObjetoMalha,
+    e_caixa: bool,
     nome: &mut String,
     etiquetas: &mut Vec<Id<Etiqueta>>,
     ambiente: &mut Option<Id<Ambiente>>,
 ) {
     *nome = malha.nome.clone();
     *etiquetas = malha.etiquetas.clone();
+    if !e_caixa {
+        etiquetas.retain(|e| {
+            projeto
+                .obter(*e)
+                .is_none_or(|e| e.nome != MotivoAConferir::FormaEmCaixa.etiqueta())
+        });
+    }
     *ambiente = Some(malha.ambiente);
 }
 
@@ -185,19 +196,15 @@ impl Conversao {
     ) -> Result<ResumoAplicacao, ErroAplicacao<E>> {
         let mut resumo = ResumoAplicacao::default();
         let mut mapas = Mapas::default();
+        let marcador = Marcador::novo(self);
         // Antes de qualquer inserção: a mesma conta que a prévia faz sobre o projeto de antes.
         let depois = NiveisDepois::calcular(self, tx.projeto());
 
         for (id, nivel) in &self.niveis {
             let novo = escolher(tx, reimportar, *id, Some(&nivel.nome), &mut resumo);
-            gravar(
-                tx,
-                novo,
-                nivel.clone(),
-                reimportar,
-                preservar_nivel,
-                &mut resumo,
-            )?;
+            let mut n = nivel.clone();
+            n.etiquetas = marcador.etiquetas(tx, *id, novo);
+            gravar(tx, novo, n, reimportar, preservar_nivel, &mut resumo)?;
             mapas.niveis.insert(*id, novo);
             resumo.niveis += 1;
         }
@@ -219,6 +226,7 @@ impl Conversao {
                 });
             }
             let mut a = ambiente.clone();
+            a.etiquetas = marcador.etiquetas(tx, *id, novo);
             a.nivel = a.nivel.map(|n| mapas.niveis.get(&n).copied().unwrap_or(n));
             gravar(tx, novo, a, reimportar, preservar_ambiente, &mut resumo)?;
             mapas.ambientes.insert(*id, novo);
@@ -228,6 +236,7 @@ impl Conversao {
         for (id, comodo) in &self.comodos {
             let novo = escolher(tx, reimportar, *id, Some(&comodo.nome), &mut resumo);
             let mut c = comodo.clone();
+            c.etiquetas = marcador.etiquetas(tx, *id, novo);
             c.nivel = mapas.niveis.get(&c.nivel).copied().unwrap_or(c.nivel);
             c.ambiente = c
                 .ambiente
@@ -240,6 +249,7 @@ impl Conversao {
         for (id, parede) in &self.paredes {
             let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut p = parede.clone();
+            p.etiquetas = marcador.etiquetas(tx, *id, novo);
             p.ambiente = mapas
                 .ambientes
                 .get(&p.ambiente)
@@ -267,6 +277,7 @@ impl Conversao {
         for (id, abertura) in &self.aberturas {
             let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut a: Abertura = abertura.clone();
+            a.etiquetas = marcador.etiquetas(tx, *id, novo);
             a.parede = mapas.paredes.get(&a.parede).copied().unwrap_or(a.parede);
             gravar(
                 tx,
@@ -314,6 +325,7 @@ impl Conversao {
         for (id, piso) in &self.pisos {
             let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut p: Piso = piso.clone();
+            p.etiquetas = marcador.etiquetas(tx, *id, novo);
             p.comodo = mapas.comodos.get(&p.comodo).copied().unwrap_or(p.comodo);
             p.material = p
                 .material
@@ -337,6 +349,7 @@ impl Conversao {
         for (id, forro) in &self.forros {
             let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut f: Forro = forro.clone();
+            f.etiquetas = marcador.etiquetas(tx, *id, novo);
             f.comodo = mapas.comodos.get(&f.comodo).copied().unwrap_or(f.comodo);
             f.material = f
                 .material
@@ -366,7 +379,16 @@ impl Conversao {
                 .ambiente
                 .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
             if let Some(malha) = &troca {
-                herdar_da_malha(malha, &mut pl.nome, &mut pl.etiquetas, &mut pl.ambiente);
+                herdar_da_malha(
+                    tx.projeto(),
+                    malha,
+                    marcador.e_caixa(*id),
+                    &mut pl.nome,
+                    &mut pl.etiquetas,
+                    &mut pl.ambiente,
+                );
+            } else {
+                pl.etiquetas = marcador.etiquetas(tx, *id, novo);
             }
             gravar(
                 tx,
@@ -393,7 +415,16 @@ impl Conversao {
                 .ambiente
                 .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
             if let Some(malha) = &troca {
-                herdar_da_malha(malha, &mut v.nome, &mut v.etiquetas, &mut v.ambiente);
+                herdar_da_malha(
+                    tx.projeto(),
+                    malha,
+                    marcador.e_caixa(*id),
+                    &mut v.nome,
+                    &mut v.etiquetas,
+                    &mut v.ambiente,
+                );
+            } else {
+                v.etiquetas = marcador.etiquetas(tx, *id, novo);
             }
             gravar(
                 tx,
@@ -420,7 +451,16 @@ impl Conversao {
                 .ambiente
                 .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
             if let Some(malha) = &troca {
-                herdar_da_malha(malha, &mut l.nome, &mut l.etiquetas, &mut l.ambiente);
+                herdar_da_malha(
+                    tx.projeto(),
+                    malha,
+                    marcador.e_caixa(*id),
+                    &mut l.nome,
+                    &mut l.etiquetas,
+                    &mut l.ambiente,
+                );
+            } else {
+                l.etiquetas = marcador.etiquetas(tx, *id, novo);
             }
             gravar(
                 tx,
@@ -508,6 +548,7 @@ impl Conversao {
                 Some(atual) if reimportar => atual.ambiente,
                 _ => ambiente,
             };
+            let etiquetas = marcador.etiquetas(tx, r.id, novo);
             let mut posicao = r.posicao;
             posicao.translacao[2] -= tx.projeto().cota_do_ambiente(ambiente_final);
             gravar(
@@ -521,7 +562,7 @@ impl Conversao {
                     nome: r.nome.clone(),
                     posicao,
                     dicas: None,
-                    etiquetas: Vec::new(),
+                    etiquetas,
                     partes_ocultas: Vec::new(),
                     mm_por_unidade: None,
                     impressoes_das_partes: Vec::new(),

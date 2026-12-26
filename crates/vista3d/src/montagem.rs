@@ -155,23 +155,23 @@ pub fn para_cada_triangulo_no_intervalo(
     }
 }
 
-/// Como [`para_cada_triangulo_no_intervalo`], percorrendo apenas os objetos cujos índices em
-/// `cena.objetos` estão em `diretos` (na ordem dada).
+/// Como [`para_cada_triangulo_no_intervalo`], percorrendo apenas os `trechos` diretos (na ordem
+/// dada), que são partes de objetos.
 pub fn para_cada_triangulo_direto_no_intervalo(
     cena: &CenaVista,
-    diretos: &[usize],
+    trechos: &[crate::desenho::TrechoDireto],
     tris: Range<u32>,
     mut f: impl FnMut(&ObjetoVista, usize, u32),
 ) {
     let mut inicio = 0u32;
-    for &idx in diretos {
+    for trecho in trechos {
         if inicio >= tris.end {
             break;
         }
-        let o = &cena.objetos[idx];
-        let fim = inicio + o.malha.triangulos.len() as u32;
+        let o = &cena.objetos[trecho.objeto];
+        let fim = inicio + trecho.triangulos.len() as u32;
         for t in tris.start.max(inicio)..tris.end.min(fim) {
-            f(o, (t - inicio) as usize, t);
+            f(o, (trecho.triangulos.start + (t - inicio)) as usize, t);
         }
         inicio = fim;
     }
@@ -180,12 +180,12 @@ pub fn para_cada_triangulo_direto_no_intervalo(
 /// Como [`para_cada_vertice_do_intervalo`], mas apenas para os objetos diretos (não instanciados).
 pub fn para_cada_vertice_direto_do_intervalo(
     cena: &CenaVista,
-    diretos: &[usize],
+    trechos: &[crate::desenho::TrechoDireto],
     origem: V3,
     tris: Range<u32>,
     mut f: impl FnMut(Vertice),
 ) {
-    para_cada_triangulo_direto_no_intervalo(cena, diretos, tris, |o, i, _| {
+    para_cada_triangulo_direto_no_intervalo(cena, trechos, tris, |o, i, _| {
         let n = o.malha.normal_do_triangulo(i);
         let normal = [n[0] as f32, n[1] as f32, n[2] as f32];
         for k in o.malha.triangulos[i] {
@@ -199,17 +199,25 @@ pub fn para_cada_vertice_direto_do_intervalo(
     });
 }
 
+/// Os triângulos `inicio + tris` de uma malha com `total` triângulos, cortados ao que ela tem: devolve
+/// `(primeiro, depois do último)` como índices da malha.
+pub(crate) fn intervalo_da_base(total: usize, inicio: u32, tris: &Range<u32>) -> (usize, usize) {
+    let fim = (inicio as usize + tris.end as usize).min(total);
+    let ini = (inicio as usize + tris.start as usize).min(fim);
+    (ini, fim)
+}
+
 /// Emite os vértices de um intervalo de triângulos de uma única [`MalhaMundo`] (usada para subir
 /// malhas-base locais de decorações instanciadas, relativas a `ponto_base`).
 pub fn para_cada_vertice_da_malha_no_intervalo(
     malha: &MalhaMundo,
     ponto_base: V3,
+    inicio: u32,
     tris: Range<u32>,
     mut f: impl FnMut(Vertice),
 ) {
-    let fim = (tris.end as usize).min(malha.triangulos.len());
-    let inicio = (tris.start as usize).min(fim);
-    for i in inicio..fim {
+    let (ini, fim) = intervalo_da_base(malha.triangulos.len(), inicio, &tris);
+    for i in ini..fim {
         let n = malha.normal_do_triangulo(i);
         let normal = [n[0] as f32, n[1] as f32, n[2] as f32];
         for k in malha.triangulos[i] {

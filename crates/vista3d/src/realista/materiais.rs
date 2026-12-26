@@ -140,11 +140,11 @@ pub fn para_cada_dados_do_intervalo(
 /// Como [`para_cada_dados_do_intervalo`], mas apenas para os objetos diretos (não instanciados).
 pub fn para_cada_dados_diretos_do_intervalo(
     cena: &CenaVista,
-    diretos: &[usize],
+    trechos: &[crate::desenho::TrechoDireto],
     tris: Range<u32>,
     mut f: impl FnMut(DadosVertice),
 ) {
-    crate::montagem::para_cada_triangulo_direto_no_intervalo(cena, diretos, tris, |o, i, _| {
+    crate::montagem::para_cada_triangulo_direto_no_intervalo(cena, trechos, tris, |o, i, _| {
         let id = o.malha.aparencia_do_triangulo(i);
         let id = if (id as usize) <= cena.aparencias.len().min(CAPACIDADE) {
             id
@@ -162,13 +162,13 @@ pub fn para_cada_dados_diretos_do_intervalo(
 pub fn para_cada_dados_da_malha_no_intervalo(
     cena: &CenaVista,
     malha: &MalhaMundo,
+    inicio: u32,
     origem_uv: crate::matematica::V3,
     tris: Range<u32>,
     mut f: impl FnMut(DadosVertice),
 ) {
     let limite = cena.aparencias.len().min(CAPACIDADE);
-    let fim = (tris.end as usize).min(malha.triangulos.len());
-    let inicio = (tris.start as usize).min(fim);
+    let (inicio, fim) = crate::montagem::intervalo_da_base(malha.triangulos.len(), inicio, &tris);
     for i in inicio..fim {
         let id = malha.aparencia_do_triangulo(i);
         let id = if (id as usize) <= limite { id } else { 0 };
@@ -258,14 +258,14 @@ pub fn indices_do_intervalo(cena: &CenaVista, tris: Range<u32>) -> (Vec<u32>, Ve
 /// Como [`indices_do_intervalo`], mas apenas para os objetos diretos (não instanciados).
 pub fn indices_diretos_do_intervalo(
     cena: &CenaVista,
-    diretos: &[usize],
+    trechos: &[crate::desenho::TrechoDireto],
     tris: Range<u32>,
 ) -> (Vec<u32>, Vec<u32>) {
     let (mut opacos, mut vidro) = (Vec::new(), Vec::new());
     let inicio = tris.start;
     crate::montagem::para_cada_triangulo_direto_no_intervalo(
         cena,
-        diretos,
+        trechos,
         tris.clone(),
         |o, i, t| {
             let base = 3 * (t - inicio);
@@ -285,13 +285,13 @@ pub fn indices_diretos_do_intervalo(
 pub fn indices_da_malha_no_intervalo(
     cena: &CenaVista,
     malha: &MalhaMundo,
+    inicio: u32,
     tris: Range<u32>,
 ) -> (Vec<u32>, Vec<u32>) {
     let (mut opacos, mut vidro) = (Vec::new(), Vec::new());
-    let inicio = tris.start;
-    let fim = (tris.end as usize).min(malha.triangulos.len());
-    for i in (inicio as usize).min(fim)..fim {
-        let base = 3 * (i as u32 - inicio);
+    let (ini, fim) = crate::montagem::intervalo_da_base(malha.triangulos.len(), inicio, &tris);
+    for i in ini..fim {
+        let base = 3 * (i as u32 - inicio - tris.start);
         let destino = if vidro_do_triangulo(cena, malha.aparencia_do_triangulo(i)) {
             &mut vidro
         } else {

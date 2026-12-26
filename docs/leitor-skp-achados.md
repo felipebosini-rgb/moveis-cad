@@ -520,3 +520,19 @@ Cada item do briefing, com a decisão e o número medido. Os testes e os comando
 - Visibilidade no nível da face (etapa 1, item 7).
 - Arquivos reais: tamanho, tempo e memória foram medidos em três arquivos reais em 25/12/2026 (seção "Arquivos reais"), fora da pasta do repositório; falta validar o veio.
 - Decisão de CI sobre o `third_party/openskp` (achado 12).
+
+## Cópias de dentro do modelo desenhadas por instância (PR 3b, parte 2)
+
+Um modelo importado repete peças (puxadores, cadeiras). Cada nó do arquivo que usa a mesma malha e só muda de lugar ou de giro é uma cópia rígida: a placa de vídeo guarda os triângulos uma vez e recebe só a posição de cada cópia. A malha da cena não muda, porque corte, medida e seleção leem nela.
+
+Como a cópia é achada: `CenaVista::montar` junta os nós por malha e pela forma da matriz (MᵀM, que não muda com giro) e prova que a transformação é rígida. Antes de usar, `LayoutDeMalhas` confere canto por canto (folga de 0,01 mm), cor, aparência e UV. Ficam no caminho direto: espelhadas e em escala diferente da base, vidro, textura sem UV própria, grupo que poupa menos de 2.000 triângulos e decoração repetida no projeto (essa já é instanciada inteira).
+
+| Arquivo | Triângulos na vista | Guardados na placa | Redução | Grupos | Cópias |
+|---|---:|---:|---:|---:|---:|
+| real-1 | 4.439.720 | 3.244.325 | 27% | 30 | 247 |
+| real-2 | 1.806.807 | 1.282.165 | 29% | 13 | 55 |
+| real-3 | 2.394.540 | 2.177.897 | 9% | 22 | 86 |
+
+Achar e conferir custou de 23 a 91 ms por montagem da lista (Linux, release). A memória do processo não muda; o ganho é na da placa.
+
+Limites conhecidos: no Raio X as faces se somam na ordem de desenho, e a cor de faces sobrepostas pode mudar um pouco; duas faces no mesmo lugar, de nós diferentes, podem piscar se só uma for instanciada.

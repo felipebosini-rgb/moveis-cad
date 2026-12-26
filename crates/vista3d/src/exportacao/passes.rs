@@ -449,6 +449,7 @@ mod testes {
             instancia: None,
             soltas: Vec::new(),
             afastamento_do_desenho_mm: 0.0,
+            grupos_internos: Vec::new(),
         }
     }
 

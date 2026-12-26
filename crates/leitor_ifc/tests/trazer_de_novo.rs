@@ -1920,7 +1920,7 @@ fn forro_que_muda_de_altura_e_contorno_mantem_o_que_a_pessoa_digitou() {
 /// 6: a altura e a espessura do forro que a pessoa digitou ficam, com um IR038 para cada campo que o arquivo diz outro.
 /// Com a soma igual ao pé-direito (2.265 + 335 = 2.600) não há exceção: não sai `IR039` e a importação não é recusada.
 #[test]
-fn espessura_do_forro_que_nao_cabe_na_altura_nova_fica_a_do_arquivo() {
+fn altura_e_espessura_do_forro_digitadas_ficam_no_limite_do_pe_direito() {
     let c = comum_(com_piso_e_forro(PISO_DO_ARQUIVO, FORRO_DO_ARQUIVO));
     let mut p = aplicar(&c);
     digitar_altura(&mut p, 2265.0);

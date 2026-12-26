@@ -82,7 +82,7 @@ impl AlturasDosComodos {
                 let topo_antes = topo(antes);
                 projeto
                     .pe_direito_efetivo(f.comodo)
-                    .is_some_and(|pe| topo_antes > pe)
+                    .is_none_or(|pe| topo_antes > pe)
                     && pes_do_arquivo
                         .get(&f.comodo)
                         .is_none_or(|pe| topo_antes > *pe)

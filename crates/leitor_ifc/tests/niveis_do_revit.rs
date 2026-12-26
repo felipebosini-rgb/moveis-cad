@@ -493,7 +493,172 @@ fn o_forro_que_nao_cabe_no_pe_direito_corrigido_nao_derruba_a_importacao() {
     assert_eq!(forro(2900.0), Some(3000.0));
 }
 
-/// O forro do projeto, de 2.640 + 100 mm (topo em 2.740), não tira o pé-direito que a pessoa corrigiu: ela põe o forro
+/// A pessoa põe o forro da Sala em 2.900 + 50, e o arquivo novo o leva para um Quarto que o projeto ainda não tem, com
+/// pé-direito próprio de 2.400. O topo de 2.950 não cabe nele: o forro fica com a altura e a espessura do arquivo
+/// (2.300 + 20), com `IR039`, e a importação não é recusada. Antes da correção, o cômodo novo não disparava a exceção.
+#[test]
+fn o_forro_que_vai_para_um_comodo_novo_mais_baixo_nao_derruba_a_importacao() {
+    let quarto: Id<Comodo> = Id::de_uuid(modelo::Uuid::from_u128(9));
+    let forro: Id<Forro> = Id::de_uuid(modelo::Uuid::from_u128(8));
+    let sala = do_revit(&com_comodo(dois_pavimentos(3000.0), 3000.0)).comodos[0].0;
+    // O projeto só tem a Sala, com o forro em 2.300 + 20.
+    let mut antes = do_revit(&com_comodo(dois_pavimentos(3000.0), 3000.0));
+    antes.forros = vec![(
+        forro,
+        Forro {
+            altura: 2300.0,
+            espessura: 20.0,
+            ..forro_da_pessoa(sala)
+        },
+    )];
+    let mut p = aplicar(&antes);
+    p.transacao("a pessoa", |tx| {
+        tx.alterar(forro, |f| {
+            f.altura = 2900.0;
+            f.espessura = 50.0;
+        })
+    })
+    .expect("a pessoa");
+    // O arquivo novo traz a Sala e o Quarto (Id novo, com pé-direito de 2.400), e o forro no Quarto, em 2.300 + 20.
+    let mut c = do_revit(&com_comodo(dois_pavimentos(3000.0), 3000.0));
+    let base = c.comodos[0].1.clone();
+    c.comodos.push((
+        quarto,
+        Comodo {
+            nome: "Quarto".into(),
+            ambiente: None,
+            pe_direito: Some(2400.0),
+            ..base
+        },
+    ));
+    c.forros = vec![(
+        forro,
+        Forro {
+            altura: 2300.0,
+            espessura: 20.0,
+            ..forro_da_pessoa(quarto)
+        },
+    )];
+    assert_eq!(c.comparar(&p).recusa, None);
+    let avisos = trazer(&mut p, &c);
+    let do_forro = p.forros().obter(forro).expect("forro");
+    assert_eq!(
+        (do_forro.comodo, do_forro.altura, do_forro.espessura),
+        (quarto, 2300.0, 20.0)
+    );
+    let ir039: Vec<&str> = avisos
+        .iter()
+        .filter(|a| a.codigo == "IR039")
+        .map(|a| a.texto.as_str())
+        .collect();
+    assert_eq!(
+        ir039,
+        [
+            "o forro do projeto (altura 2900 mm, espessura 50 mm) não cabe no cômodo em que o arquivo o pôs: ficaram a altura e a espessura do arquivo (2300 mm e 20 mm)"
+        ]
+    );
+}
+
+/// Dois forros da Sala, que o arquivo leva para o Quarto novo de pé-direito 2.400: o que cabe (topo de 2.150, o do projeto)
+/// fica com a altura e a espessura do projeto, e o que não cabe (topo de 2.950) fica com as do arquivo, com `IR039` só para ele.
+#[test]
+fn o_forro_que_cabe_fica_e_o_que_nao_cabe_vai_com_o_arquivo_no_mesmo_comodo_novo() {
+    let quarto: Id<Comodo> = Id::de_uuid(modelo::Uuid::from_u128(9));
+    let cabe: Id<Forro> = Id::de_uuid(modelo::Uuid::from_u128(10));
+    let nao_cabe: Id<Forro> = Id::de_uuid(modelo::Uuid::from_u128(8));
+    let sala = do_revit(&com_comodo(dois_pavimentos(3000.0), 3000.0)).comodos[0].0;
+    // O projeto só tem a Sala, com os dois forros em 2.000 + 20 e 2.300 + 20.
+    let mut antes = do_revit(&com_comodo(dois_pavimentos(3000.0), 3000.0));
+    antes.forros = vec![
+        (
+            cabe,
+            Forro {
+                altura: 2000.0,
+                espessura: 20.0,
+                ..forro_da_pessoa(sala)
+            },
+        ),
+        (
+            nao_cabe,
+            Forro {
+                altura: 2300.0,
+                espessura: 20.0,
+                ..forro_da_pessoa(sala)
+            },
+        ),
+    ];
+    let mut p = aplicar(&antes);
+    p.transacao("a pessoa", |tx| {
+        tx.alterar(cabe, |f| {
+            f.altura = 2100.0;
+            f.espessura = 50.0;
+        })?;
+        tx.alterar(nao_cabe, |f| {
+            f.altura = 2900.0;
+            f.espessura = 50.0;
+        })
+    })
+    .expect("a pessoa");
+    // O arquivo novo traz a Sala e o Quarto (Id novo, com pé-direito de 2.400), e os dois forros no Quarto.
+    let mut c = do_revit(&com_comodo(dois_pavimentos(3000.0), 3000.0));
+    let base = c.comodos[0].1.clone();
+    c.comodos.push((
+        quarto,
+        Comodo {
+            nome: "Quarto".into(),
+            ambiente: None,
+            pe_direito: Some(2400.0),
+            ..base
+        },
+    ));
+    c.forros = vec![
+        (
+            cabe,
+            Forro {
+                altura: 2000.0,
+                espessura: 20.0,
+                ..forro_da_pessoa(quarto)
+            },
+        ),
+        (
+            nao_cabe,
+            Forro {
+                altura: 2300.0,
+                espessura: 20.0,
+                ..forro_da_pessoa(quarto)
+            },
+        ),
+    ];
+    assert_eq!(c.comparar(&p).recusa, None);
+    let avisos = trazer(&mut p, &c);
+    let do_cabe = p.forros().obter(cabe).expect("forro");
+    assert_eq!(
+        (do_cabe.comodo, do_cabe.altura, do_cabe.espessura),
+        (quarto, 2100.0, 50.0)
+    );
+    let do_nao_cabe = p.forros().obter(nao_cabe).expect("forro");
+    assert_eq!(
+        (
+            do_nao_cabe.comodo,
+            do_nao_cabe.altura,
+            do_nao_cabe.espessura
+        ),
+        (quarto, 2300.0, 20.0)
+    );
+    let ir039: Vec<&str> = avisos
+        .iter()
+        .filter(|a| a.codigo == "IR039")
+        .map(|a| a.texto.as_str())
+        .collect();
+    assert_eq!(
+        ir039,
+        [
+            "o forro do projeto (altura 2900 mm, espessura 50 mm) não cabe no cômodo em que o arquivo o pôs: ficaram a altura e a espessura do arquivo (2300 mm e 20 mm)"
+        ]
+    );
+}
+
+/// O forro do arquivo, de 2.640 + 100 mm (topo em 2.740), não tira o pé-direito que a pessoa corrigiu: ela põe o forro
 /// em 2.500 + 50, o pavimento em 2.700 e o cômodo em 2.600. Trazer de novo deixa o forro em 2.500 + 50, sem `IR026` por
 /// não caber.
 #[test]
@@ -671,6 +836,45 @@ fn o_forro_que_o_arquivo_leva_para_outro_comodo() {
     );
     assert_eq!(p.obter(quarto).expect("quarto").pe_direito, Some(3000.0));
     assert!(!ir026(&avisos, "Quarto").is_empty(), "{avisos:?}");
+
+    // (d) A Sala também baixa no arquivo, para 2.600. O forro da pessoa, 2.700 + 50, vai para o Quarto, que tem 2.800 no
+    // arquivo e nele cabe: a Sala fica com 2.600, sem pé-direito próprio, e sem `IR026` de "não cabe", porque o topo que
+    // ela perdeu não conta nela.
+    let mut p = aplicar(&com(sala, 2700.0, 50.0, None));
+    let mut c = do_revit(&com_comodo(dois_pavimentos(2600.0), 2600.0));
+    let base = c.comodos[0].1.clone();
+    c.comodos.push((
+        quarto,
+        Comodo {
+            nome: "Quarto".into(),
+            ambiente: None,
+            pe_direito: Some(2800.0),
+            ..base
+        },
+    ));
+    c.forros = vec![(
+        forro,
+        Forro {
+            altura: 2700.0,
+            espessura: 50.0,
+            ..forro_da_pessoa(quarto)
+        },
+    )];
+    assert_eq!(c.comparar(&p).recusa, None);
+    let avisos = trazer(&mut p, &c);
+    let do_forro = p.forros().obter(forro).expect("forro");
+    assert_eq!(
+        (do_forro.comodo, do_forro.altura, do_forro.espessura),
+        (quarto, 2700.0, 50.0)
+    );
+    assert_eq!(terreo(&p).1.pe_direito, 2600.0);
+    assert_eq!(p.obter(sala).expect("sala").pe_direito, None);
+    assert!(
+        ir026(&avisos, "Sala")
+            .iter()
+            .all(|t| !t.contains("não cabe")),
+        "{avisos:?}"
+    );
 }
 
 /// O forro da pessoa, com o topo em 2.800 mm.

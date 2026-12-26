@@ -231,7 +231,7 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `IR036` | Só com `OpcoesDoRevit::pe_direito_na_faixa`: a distância até o próximo pavimento não está entre 2 e 6 m. Entram 2.800 mm, com a marca "A DEFINIR: pé-direito". O texto traz a distância. Um por pavimento |
 | `IR037` | Só com `OpcoesDoRevit::criar_pavimento_que_falta`: o arquivo não tem pavimento, e entrou um só. O texto traz a cota, de onde ela saiu e quantas paredes (ou elementos) têm a base nela |
 | `IR038` | Reimportação: o acabamento ou a espessura do piso ou do forro, ou a altura do forro, no arquivo difere do projeto: mantido o do projeto. Um aviso por campo, com o nome do cômodo. Vale também quando o arquivo traz só o nome do elemento como acabamento. Não sai para espessura 0 no arquivo (revestimento sem corpo) nem para acabamento vazio no projeto |
-| `IR039` | Reimportação: o acabamento do projeto era o texto de reserva do arquivo (o nome do elemento, aparado) e o arquivo traz outro, que entra ("como no arquivo"); ou o forro que o projeto já tem não cabe no cômodo em que o arquivo o pôs, e ficam a altura e a espessura do arquivo. O texto diz o que mudou. Um aviso por campo, com o nome do cômodo |
+| `IR039` | Reimportação: o acabamento do projeto era o texto de reserva do arquivo (o nome do elemento, aparado) e o arquivo traz outro, que entra ("como no arquivo"); ou o forro que o projeto já tem não cabe no cômodo em que o arquivo o pôs, e ficam a altura e a espessura do arquivo. A conta usa o pé-direito do cômodo antes da importação e o do arquivo; o pavimento que a pessoa corrigiu para cima não entra nela. O texto diz o que mudou. Um aviso por campo, com o nome do cômodo |
 
 ## Opções do Revit
 

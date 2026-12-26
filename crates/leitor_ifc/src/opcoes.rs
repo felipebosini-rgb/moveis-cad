@@ -48,6 +48,13 @@ pub const APLICAR_VAZIOS: bool = true;
 /// quase cúbico nos itens (um vão de 600 blocos levava ~6 s, e a conversão não o interrompe). Um vão
 /// real tem 1 a 3 itens.
 pub(crate) const ITENS_MAXIMOS_DO_VAO: usize = 32;
+/// Cantos de face (a soma dos pontos de todas as faces) da malha de um vão, até os quais ela é analisada
+/// (ver `conversao::furo`). A malha de furo dos projetos medidos tem no máximo 64 triângulos.
+pub(crate) const CANTOS_MAXIMOS_DO_FURO: usize = 1024;
+/// Bytes dos registros da malha de um vão (o item, cada citação de face e a lista de pontos, somados) até os
+/// quais ela é lida. Sem isso, milhares de vãos citando a mesma lista de um milhão de pontos, ou um vão citando
+/// centenas de vezes a mesma face inflada, custariam uma leitura do registro por citação.
+pub(crate) const BYTES_MAXIMOS_DA_MALHA_DO_FURO: usize = 128 * 1024;
 /// Aviso de memória estimada: 1,5 GiB.
 pub const MEMORIA_AVISO: u64 = 1536 * 1024 * 1024;
 /// Razão máxima entre o descompactado e o compactado de um `.ifczip`: 1000:1.

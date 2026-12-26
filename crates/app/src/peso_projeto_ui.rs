@@ -202,6 +202,7 @@ fn espelhar_painel(ui: &PesoProjetoUi<'_>, peso: &PesoDoProjeto, estado: &mut Es
 
     ui.set_moveis_rotulo(peso.moveis.rotulo.clone().into());
     ui.set_moveis_triangulos(triangulos_em_texto(peso.moveis.triangulos).into());
+    ui.set_texto_originais(peso.texto_originais().unwrap_or_default().into());
 
     let total_blocos = peso.blocos.len();
     let limite = if estado.mostrar_todos {

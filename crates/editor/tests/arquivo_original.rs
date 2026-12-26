@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use arquivo::{Abertura, Configuracao as ConfigArquivo, Documento};
-use editor::faxina::executar_faxina;
+use editor::faxina::{EstimativaDaFaxina, estimar_faxina, executar_faxina};
 use editor::{ComoEntra, LimitesDeDecoracao, NivelDeReducao, ResultadoCorrecaoBloco, Sessao};
 use importador::recursos::{RecursosEmMemoria, SemRecursos};
 use importador::{Acompanhamento, Formato, Opcoes};
@@ -186,6 +186,21 @@ fn importar_e_confirmar(
     unico_bloco(s)
 }
 
+/// Bytes do GLB limpo que a importação de `obj` deixa em uso: o recurso do bloco, já sadio.
+fn glb_sadio_em_uso(obj: &str) -> Vec<u8> {
+    let bytes = glb_de(obj);
+    let mut sessao = Sessao::nova();
+    let (_, bloco) = importar_e_confirmar(&mut sessao, &bytes, "cubo_sadio.glb");
+    let em_uso = sessao
+        .projeto()
+        .obter(bloco.recurso)
+        .expect("recurso em uso")
+        .clone();
+    sessao.arquivos_dos_recursos()[&em_uso.hash]
+        .conteudo_no_arquivo()
+        .into_owned()
+}
+
 /// Um projeto como os antigos: o recurso principal (`ext_principal`), e opcionalmente o
 /// `recurso_original` com o arquivo cru. Os bytes ficam na sessão, como ao abrir um `.axarq`.
 struct Montagem {
@@ -199,6 +214,18 @@ fn projeto_com_blocos(
     principal: (&str, &[u8]),
     original: Option<(&str, &[u8])>,
     copias: usize,
+) -> Montagem {
+    projeto_com_blocos_com(principal, original, copias, None, true)
+}
+
+/// Como [`projeto_com_blocos`], com o `arquivo_original` que as malhas já têm (`registro_antigo`) e,
+/// com `original_na_sessao` falso, sem os bytes do `recurso_original` na sessão.
+fn projeto_com_blocos_com(
+    principal: (&str, &[u8]),
+    original: Option<(&str, &[u8])>,
+    copias: usize,
+    registro_antigo: Option<ArquivoRecebido>,
+    original_na_sessao: bool,
 ) -> Montagem {
     let (ext_principal, bytes_principal) = principal;
     let hash_principal = sha256_hex(bytes_principal);
@@ -246,7 +273,7 @@ fn projeto_com_blocos(
                     impressoes_das_partes_em_quarentena: vec![],
                     liberado_pela_pessoa: false,
                     recurso_original: id_original,
-                    arquivo_original: None,
+                    arquivo_original: registro_antigo.clone(),
                     laudo: None,
                 });
                 objetos.push(id);
@@ -260,7 +287,7 @@ fn projeto_com_blocos(
         format!("{hash_principal}.{ext_principal}"),
         bytes_principal.to_vec(),
     );
-    if let Some((ext, bytes)) = original {
+    if let Some((ext, bytes)) = original.filter(|_| original_na_sessao) {
         recursos.insert(format!("{}.{ext}", sha256_hex(bytes)), bytes.to_vec());
     }
     let (sessao, _avisos) = Sessao::de_arquivo(projeto, &recursos);
@@ -541,17 +568,457 @@ fn projeto_antigo_com_recurso_original_mantem_o_original_ao_simplificar() {
 }
 
 #[test]
-fn projeto_antigo_com_recurso_original_mantem_o_original_na_faxina() {
+fn projeto_antigo_com_recurso_original_tira_o_original_na_faxina_e_um_desfazer_devolve() {
     let original = CUBO_OBJ.as_bytes();
     let limpo = glb_de(CUBO_DUPLICADO_OBJ);
     let m = projeto_com_blocos(("glb", &limpo), Some(("obj", original)), 1);
     let mut s = m.sessao;
     let id = m.objetos[0];
+    let id_original = m.original.expect("original");
+    let antes = json(s.projeto());
 
     let relatorio = executar_faxina(&mut s).expect("faxina");
     assert!(relatorio.blocos_corrigidos > 0, "a faxina corrige o bloco");
+    let depois = json(s.projeto());
     let objeto = s.projeto().obter(id).expect("bloco").clone();
-    conferir_recurso_original_mantido(&s, &objeto, m.original.expect("original"), original);
+    assert_eq!(objeto.recurso_original, None, "a ligação ao original sai");
+    let registro = objeto
+        .arquivo_original
+        .clone()
+        .expect("registro do original");
+    conferir_registro(&registro, "bloco_cru.obj", original);
+    assert!(
+        !s.projeto().recursos().contem(id_original),
+        "o original sai da tabela"
+    );
+    assert_eq!(relatorio.originais_removidos, 1);
+
+    assert!(s.desfazer().is_some());
+    assert!(!s.pode_desfazer(), "a faxina inteira é um único desfazer");
+    assert_eq!(
+        json(s.projeto()),
+        antes,
+        "um desfazer devolve o projeto igual"
+    );
+    assert!(s.refazer().is_some());
+    assert_eq!(json(s.projeto()), depois, "refazer reaplica a faxina");
+}
+
+#[test]
+fn duas_copias_citando_o_mesmo_original_ganham_o_registro_e_o_peso_conta_uma_vez() {
+    let original = CUBO_OBJ.as_bytes();
+    let limpo = glb_de(CUBO_DUPLICADO_OBJ);
+    let m = projeto_com_blocos(("glb", &limpo), Some(("obj", original)), 2);
+    let mut s = m.sessao;
+
+    let peso = s.peso_do_projeto();
+    assert_eq!(peso.originais_guardados, 1, "um original, com duas cópias");
+    assert_eq!(
+        peso.bytes_originais,
+        original.len() as u64,
+        "bytes contados uma vez"
+    );
+
+    let relatorio = executar_faxina(&mut s).expect("faxina");
+    assert_eq!(relatorio.originais_removidos, 1);
+    for id in &m.objetos {
+        let objeto = s.projeto().obter(*id).expect("bloco").clone();
+        assert_eq!(objeto.recurso_original, None, "a ligação sai em cada cópia");
+        let registro = objeto
+            .arquivo_original
+            .clone()
+            .expect("registro do original");
+        conferir_registro(&registro, "bloco_cru.obj", original);
+    }
+}
+
+#[test]
+fn malha_antiga_com_registro_e_original_mantem_o_registro_que_ja_tinha() {
+    let original = CUBO_OBJ.as_bytes();
+    let limpo = glb_de(CUBO_DUPLICADO_OBJ);
+    let antigo = ArquivoRecebido::novo("antigo.obj", 10, "ab".repeat(32));
+    let m = projeto_com_blocos_com(
+        ("glb", &limpo),
+        Some(("obj", original)),
+        1,
+        Some(antigo.clone()),
+        true,
+    );
+    let mut s = m.sessao;
+    let id = m.objetos[0];
+
+    let relatorio = executar_faxina(&mut s).expect("faxina");
+    assert_eq!(relatorio.originais_removidos, 1);
+    let objeto = s.projeto().obter(id).expect("bloco").clone();
+    assert_eq!(objeto.recurso_original, None);
+    assert_eq!(
+        objeto.arquivo_original,
+        Some(antigo),
+        "o registro que existia fica"
+    );
+}
+
+/// Projeto com dois blocos: o `A` usa o GLB limpo e tem o `cru` como `recurso_original`; o `B` usa
+/// o próprio `cru` como `recurso`, então o original também é recurso de outro bloco.
+fn projeto_com_original_usado_por_outro_bloco(
+    limpo: &[u8],
+    cru: &[u8],
+) -> (Sessao, Id<ObjetoMalha>, Id<ObjetoMalha>, Id<Recurso>) {
+    let mut projeto = Projeto::novo("Projeto antigo");
+    let mut id_cru = Id::novo();
+    let mut ids: Vec<Id<ObjetoMalha>> = Vec::new();
+    projeto
+        .transacao("Montar projeto antigo", |tx| {
+            let ambiente = tx.inserir(Ambiente {
+                nome: "Sala".into(),
+                pe_direito: 2600.0,
+                ordem: 1,
+                etiquetas: vec![],
+                nivel: None,
+                codigo: 0,
+            });
+            let id_limpo = tx.inserir(Recurso {
+                hash: sha256_hex(limpo),
+                extensao: "glb".into(),
+                nome_original: "bloco.glb".into(),
+            });
+            id_cru = tx.inserir(Recurso {
+                hash: sha256_hex(cru),
+                extensao: "glb".into(),
+                nome_original: "bloco_cru.glb".into(),
+            });
+            let blocos = [
+                (id_limpo, Some(id_cru), "Bloco 1", 0.0),
+                (id_cru, None, "Bloco 2", 600.0),
+            ];
+            for (recurso, original, nome, x) in blocos {
+                ids.push(tx.inserir(ObjetoMalha {
+                    credito: None,
+                    parametrico: None,
+                    ambiente,
+                    recurso,
+                    nome: nome.into(),
+                    posicao: Transformacao::translacao(x, 0.0, 0.0),
+                    dicas: None,
+                    etiquetas: vec![],
+                    partes_ocultas: vec![],
+                    mm_por_unidade: None,
+                    impressoes_das_partes: vec![],
+                    quarentena: None,
+                    partes_em_quarentena: vec![],
+                    impressoes_das_partes_em_quarentena: vec![],
+                    liberado_pela_pessoa: false,
+                    recurso_original: original,
+                    arquivo_original: None,
+                    laudo: None,
+                }));
+            }
+            Ok(())
+        })
+        .expect("montar projeto antigo");
+
+    let mut recursos = BTreeMap::new();
+    recursos.insert(format!("{}.glb", sha256_hex(limpo)), limpo.to_vec());
+    recursos.insert(format!("{}.glb", sha256_hex(cru)), cru.to_vec());
+    let (sessao, _avisos) = Sessao::de_arquivo(projeto, &recursos);
+    (sessao, ids[0], ids[1], id_cru)
+}
+
+#[test]
+fn original_que_tambem_e_recurso_de_outro_bloco_nao_conta_e_fica_na_tabela() {
+    let limpo = glb_de(CUBO_DUPLICADO_OBJ);
+    // O recurso do bloco B é um .glb já limpo e sadio: a Faxina o reescreve com os mesmos bytes.
+    let cru = glb_sadio_em_uso(CUBO_OBJ);
+    let (mut s, a, b, id_cru) = projeto_com_original_usado_por_outro_bloco(&limpo, &cru);
+    assert_eq!(
+        s.peso_do_projeto().originais_guardados,
+        0,
+        "o recurso é de outro bloco: não conta"
+    );
+    assert_eq!(s.peso_do_projeto().bytes_originais, 0);
+
+    let relatorio = executar_faxina(&mut s).expect("faxina");
+    assert_eq!(relatorio.originais_removidos, 0);
+    let objeto_a = s.projeto().obter(a).expect("bloco A").clone();
+    assert_eq!(objeto_a.recurso_original, None, "a ligação some");
+    let registro = objeto_a
+        .arquivo_original
+        .clone()
+        .expect("registro do original");
+    conferir_registro(&registro, "bloco_cru.glb", &cru);
+    let objeto_b = s.projeto().obter(b).expect("bloco B").clone();
+    assert_eq!(objeto_b.recurso, id_cru, "o bloco B continua no recurso");
+    assert!(
+        s.projeto().recursos().contem(id_cru),
+        "o recurso fica na tabela"
+    );
+}
+
+#[test]
+fn original_obj_que_e_recurso_de_outro_bloco_sai_da_tabela_e_os_dois_blocos_guardam_o_registro() {
+    let limpo = glb_de(CUBO_DUPLICADO_OBJ);
+    let cru = CUBO_OBJ.as_bytes();
+    let hash_cru = sha256_hex(cru);
+    let mut projeto = Projeto::novo("Projeto antigo");
+    let mut ids: Vec<Id<ObjetoMalha>> = Vec::new();
+    let mut id_cru = Id::novo();
+    projeto
+        .transacao("Montar projeto antigo", |tx| {
+            let ambiente = tx.inserir(Ambiente {
+                nome: "Sala".into(),
+                pe_direito: 2600.0,
+                ordem: 1,
+                etiquetas: vec![],
+                nivel: None,
+                codigo: 0,
+            });
+            let id_limpo = tx.inserir(Recurso {
+                hash: sha256_hex(&limpo),
+                extensao: "glb".into(),
+                nome_original: "bloco.glb".into(),
+            });
+            id_cru = tx.inserir(Recurso {
+                hash: hash_cru.clone(),
+                extensao: "obj".into(),
+                nome_original: "bloco_cru.obj".into(),
+            });
+            let blocos = [
+                (id_limpo, Some(id_cru), "Bloco A", 0.0),
+                (id_cru, None, "Bloco B", 600.0),
+            ];
+            for (recurso, original, nome, x) in blocos {
+                ids.push(tx.inserir(ObjetoMalha {
+                    credito: None,
+                    parametrico: None,
+                    ambiente,
+                    recurso,
+                    nome: nome.into(),
+                    posicao: Transformacao::translacao(x, 0.0, 0.0),
+                    dicas: None,
+                    etiquetas: vec![],
+                    partes_ocultas: vec![],
+                    mm_por_unidade: None,
+                    impressoes_das_partes: vec![],
+                    quarentena: None,
+                    partes_em_quarentena: vec![],
+                    impressoes_das_partes_em_quarentena: vec![],
+                    liberado_pela_pessoa: false,
+                    recurso_original: original,
+                    arquivo_original: None,
+                    laudo: None,
+                }));
+            }
+            Ok(())
+        })
+        .expect("montar projeto antigo");
+    let mut recursos = BTreeMap::new();
+    recursos.insert(format!("{}.glb", sha256_hex(&limpo)), limpo.clone());
+    recursos.insert(format!("{hash_cru}.obj"), cru.to_vec());
+    let (mut s, _avisos) = Sessao::de_arquivo(projeto, &recursos);
+    let (a, b) = (ids[0], ids[1]);
+
+    assert_eq!(
+        s.peso_do_projeto().originais_guardados,
+        0,
+        "o recurso é de outro bloco: não conta"
+    );
+    assert_eq!(s.peso_do_projeto().bytes_originais, 0);
+    let estimativa = estimar_faxina(&s);
+    assert_eq!(estimativa.originais_guardados, 0);
+    assert_eq!(estimativa.bytes_originais, 0);
+
+    let relatorio = executar_faxina(&mut s).expect("faxina");
+    assert_eq!(relatorio.originais_removidos, 0);
+    assert!(
+        relatorio.recursos_removidos >= 1,
+        "o recurso .obj sai como sobra"
+    );
+    assert!(
+        !s.projeto().recursos().contem(id_cru),
+        "o .obj sai da tabela"
+    );
+
+    let objeto_a = s.projeto().obter(a).expect("bloco A").clone();
+    assert_eq!(objeto_a.recurso_original, None, "a ligação some");
+    conferir_registro(
+        objeto_a.arquivo_original.as_ref().expect("registro de A"),
+        "bloco_cru.obj",
+        cru,
+    );
+    let objeto_b = s.projeto().obter(b).expect("bloco B").clone();
+    conferir_registro(
+        objeto_b.arquivo_original.as_ref().expect("registro de B"),
+        "bloco_cru.obj",
+        cru,
+    );
+}
+
+#[test]
+fn original_sem_bytes_na_sessao_nao_muda_a_malha_nem_conta_no_peso() {
+    let original = CUBO_OBJ.as_bytes();
+    let limpo = glb_de(CUBO_DUPLICADO_OBJ);
+    let m = projeto_com_blocos_com(("glb", &limpo), Some(("obj", original)), 1, None, false);
+    let mut s = m.sessao;
+    let id = m.objetos[0];
+    let id_original = m.original.expect("original");
+    assert_eq!(s.peso_do_projeto().originais_guardados, 0);
+    assert_eq!(s.peso_do_projeto().bytes_originais, 0);
+
+    let relatorio = executar_faxina(&mut s).expect("faxina");
+    assert_eq!(relatorio.originais_removidos, 0);
+    let objeto = s.projeto().obter(id).expect("bloco").clone();
+    assert_eq!(objeto.recurso_original, Some(id_original), "a ligação fica");
+    assert_eq!(objeto.arquivo_original, None, "sem bytes, sem registro");
+    assert!(
+        s.projeto().recursos().contem(id_original),
+        "o original fica na tabela"
+    );
+}
+
+#[test]
+fn bloco_sem_cena_carregada_mantem_o_original_e_a_ligacao() {
+    let original = CUBO_OBJ.as_bytes();
+    let m = projeto_com_blocos(("glb", &b"lixo"[..]), Some(("obj", original)), 1);
+    let mut s = m.sessao;
+    let id = m.objetos[0];
+    let id_original = m.original.expect("original");
+
+    let estimativa = estimar_faxina(&s);
+    assert_eq!(estimativa.originais_mantidos, 1, "a versão em uso não abre");
+    assert_eq!(estimativa.originais_guardados, 0);
+    assert!(
+        estimativa
+            .linhas_resumo()
+            .contains(&"Manter 1 original: a versão em uso do bloco não foi aberta".to_owned()),
+        "{:?}",
+        estimativa.linhas_resumo()
+    );
+    assert_eq!(
+        s.peso_do_projeto().originais_guardados,
+        0,
+        "não conta no peso"
+    );
+    assert_eq!(s.peso_do_projeto().bytes_originais, 0);
+
+    let relatorio = executar_faxina(&mut s).expect("faxina");
+    assert_eq!(relatorio.originais_removidos, 0);
+    assert_eq!(relatorio.originais_mantidos, 1);
+    let objeto = s.projeto().obter(id).expect("bloco").clone();
+    assert_eq!(
+        objeto.recurso, m.principal,
+        "o recurso ilegível fica como está"
+    );
+    assert_eq!(objeto.recurso_original, Some(id_original), "a ligação fica");
+    assert_eq!(objeto.arquivo_original, None, "sem cena, sem registro");
+    assert!(
+        s.projeto().recursos().contem(id_original),
+        "o original fica na tabela"
+    );
+}
+
+#[test]
+fn faxina_salva_e_reabre_sem_o_original_e_o_registro_volta() {
+    let original = CUBO_OBJ.as_bytes();
+    let limpo = glb_de(CUBO_DUPLICADO_OBJ);
+    let m = projeto_com_blocos(("glb", &limpo), Some(("obj", original)), 1);
+    let mut s = m.sessao;
+    let id = m.objetos[0];
+    executar_faxina(&mut s).expect("faxina");
+    let registro = s
+        .projeto()
+        .obter(id)
+        .expect("bloco")
+        .arquivo_original
+        .clone()
+        .expect("registro");
+
+    let dir = pasta_temporaria("faxina-salvar");
+    let caminho = dir.join("bloco.axarq");
+    salvar_sessao_em(&s, &caminho);
+    let (reaberta, doc) = abrir_sessao_de(&caminho);
+
+    let (_, reaberto) = unico_bloco(&reaberta);
+    assert_eq!(
+        reaberto.arquivo_original,
+        Some(registro),
+        "o registro volta"
+    );
+    let hash_original = sha256_hex(original);
+    for (nome, conteudo) in doc.recursos() {
+        assert!(
+            !nome.contains(&hash_original),
+            "nenhuma entrada de recursos/ leva o nome do original: {nome}"
+        );
+        assert_ne!(
+            sha256_hex(conteudo),
+            hash_original,
+            "nenhuma entrada de recursos/ tem os bytes do original"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn estimativa_conta_os_originais_e_o_resumo_sai_no_singular_e_no_plural() {
+    let original = vec![b'x'; 4_404_019];
+    let limpo = glb_de(CUBO_DUPLICADO_OBJ);
+    let m = projeto_com_blocos(("glb", &limpo), Some(("obj", original.as_slice())), 1);
+    let s = m.sessao;
+
+    let est = estimar_faxina(&s);
+    assert_eq!(est.originais_guardados, 1);
+    assert_eq!(est.bytes_originais, original.len() as u64);
+    assert!(est.tem_trabalho());
+    assert!(
+        est.linhas_resumo()
+            .contains(&"Tirar 1 original guardado (cerca de 4,2 MB)".to_owned()),
+        "{:?}",
+        est.linhas_resumo()
+    );
+    assert!(
+        est.bytes_atuais - est.bytes_depois_estimado >= est.bytes_originais,
+        "a economia cobre os originais"
+    );
+    assert!(est.bytes_depois_estimado < est.bytes_atuais);
+
+    let mut peso_de_tres = s.peso_do_projeto();
+    peso_de_tres.originais_guardados = 3;
+    peso_de_tres.bytes_originais = 12_582_912;
+    assert_eq!(
+        peso_de_tres.texto_originais().as_deref(),
+        Some(
+            "3 arquivos originais guardados: cerca de 12,0 MB. O programa não usa mais; a Faxina tira."
+        )
+    );
+    let de_tres = EstimativaDaFaxina {
+        originais_guardados: 3,
+        bytes_originais: 12_582_912,
+        originais_mantidos: 0,
+        ..est.clone()
+    };
+    assert!(
+        de_tres
+            .linhas_resumo()
+            .contains(&"Tirar 3 originais guardados (cerca de 12,0 MB)".to_owned()),
+        "{:?}",
+        de_tres.linhas_resumo()
+    );
+}
+
+#[test]
+fn projeto_sem_originais_nao_tem_texto_nem_linha_de_tirar() {
+    let limpo = glb_de(CUBO_DUPLICADO_OBJ);
+    let m = projeto_com_blocos(("glb", &limpo), None, 1);
+    let s = m.sessao;
+
+    assert_eq!(s.peso_do_projeto().texto_originais(), None);
+    let est = estimar_faxina(&s);
+    assert_eq!(est.originais_guardados, 0);
+    assert!(
+        !est.linhas_resumo().iter().any(|l| l.starts_with("Tirar")),
+        "{:?}",
+        est.linhas_resumo()
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -939,4 +1406,137 @@ fn limite_por_decoracao_nao_conta_o_original_quando_so_a_versao_limpa_cabe() {
     s.confirmar_importacao(&imp, ComoEntra::Decoracao)
         .expect("a versão limpa cabe no limite: a importação passa");
     assert_eq!(s.projeto().malhas().len(), 1);
+}
+
+#[test]
+fn duas_malhas_com_o_mesmo_original_uma_com_cena_e_outra_sem_ganha_so_a_primeira() {
+    let original = CUBO_OBJ.as_bytes();
+    let limpo = glb_de(CUBO_DUPLICADO_OBJ);
+    let ilegivel: &[u8] = b"lixo";
+    let mut projeto = Projeto::novo("Projeto antigo");
+    let mut objetos = Vec::new();
+    let mut id_original = None;
+    projeto
+        .transacao("Montar projeto antigo", |tx| {
+            let ambiente = tx.inserir(Ambiente {
+                nome: "Sala".into(),
+                pe_direito: 2600.0,
+                ordem: 1,
+                etiquetas: vec![],
+                nivel: None,
+                codigo: 0,
+            });
+            let original_id = tx.inserir(Recurso {
+                hash: sha256_hex(original),
+                extensao: "obj".into(),
+                nome_original: "bloco_cru.obj".into(),
+            });
+            id_original = Some(original_id);
+            let recurso_limpo = tx.inserir(Recurso {
+                hash: sha256_hex(&limpo),
+                extensao: "glb".into(),
+                nome_original: "bloco.glb".into(),
+            });
+            let recurso_ilegivel = tx.inserir(Recurso {
+                hash: sha256_hex(ilegivel),
+                extensao: "glb".into(),
+                nome_original: "ruim.glb".into(),
+            });
+            for (c, recurso) in [recurso_limpo, recurso_ilegivel].into_iter().enumerate() {
+                let id = tx.inserir(ObjetoMalha {
+                    credito: None,
+                    parametrico: None,
+                    ambiente,
+                    recurso,
+                    nome: format!("Bloco {}", c + 1),
+                    posicao: Transformacao::translacao(c as f64 * 600.0, 0.0, 0.0),
+                    dicas: None,
+                    etiquetas: vec![],
+                    partes_ocultas: vec![],
+                    mm_por_unidade: None,
+                    impressoes_das_partes: vec![],
+                    quarentena: None,
+                    partes_em_quarentena: vec![],
+                    impressoes_das_partes_em_quarentena: vec![],
+                    liberado_pela_pessoa: false,
+                    recurso_original: Some(original_id),
+                    arquivo_original: None,
+                    laudo: None,
+                });
+                objetos.push(id);
+            }
+            Ok(())
+        })
+        .expect("montar projeto antigo");
+    let id_original = id_original.expect("original");
+    let mut recursos = BTreeMap::new();
+    recursos.insert(format!("{}.glb", sha256_hex(&limpo)), limpo.clone());
+    recursos.insert(format!("{}.glb", sha256_hex(ilegivel)), ilegivel.to_vec());
+    recursos.insert(format!("{}.obj", sha256_hex(original)), original.to_vec());
+    let (mut s, _avisos) = Sessao::de_arquivo(projeto, &recursos);
+    let (a, b) = (objetos[0], objetos[1]);
+
+    let relatorio = executar_faxina(&mut s).expect("faxina");
+    assert_eq!(
+        relatorio.originais_removidos, 0,
+        "o original fica para a malha sem cena"
+    );
+    let objeto_a = s.projeto().obter(a).expect("bloco A").clone();
+    assert_eq!(
+        objeto_a.recurso_original, None,
+        "a malha com cena perde a ligação"
+    );
+    let registro = objeto_a
+        .arquivo_original
+        .clone()
+        .expect("registro do original");
+    conferir_registro(&registro, "bloco_cru.obj", original);
+    let objeto_b = s.projeto().obter(b).expect("bloco B").clone();
+    assert_eq!(
+        objeto_b.recurso_original,
+        Some(id_original),
+        "a malha sem cena mantém a ligação"
+    );
+    assert_eq!(objeto_b.arquivo_original, None);
+    assert!(
+        s.projeto().recursos().contem(id_original),
+        "o original fica na tabela"
+    );
+}
+
+#[test]
+fn original_empacotado_grava_o_registro_do_obj_e_conta_o_tamanho_do_pacote() {
+    let obj = CUBO_OBJ.as_bytes();
+    let mut externos = BTreeMap::new();
+    externos.insert(
+        "bloco_cru.mtl".to_owned(),
+        b"newmtl Madeira\nKd 0.5 0.3 0.1\n".to_vec(),
+    );
+    let pacote = editor::recurso_arquivo::empacotar("bloco_cru.obj", obj, &externos);
+    let limpo = glb_de(CUBO_DUPLICADO_OBJ);
+    let m = projeto_com_blocos(("glb", &limpo), Some(("axmod", pacote.as_slice())), 1);
+    let mut s = m.sessao;
+    let id = m.objetos[0];
+    assert_eq!(
+        s.peso_do_projeto().bytes_originais,
+        pacote.len() as u64,
+        "o pacote inteiro é o que ocupa"
+    );
+
+    let relatorio = executar_faxina(&mut s).expect("faxina");
+    assert_eq!(relatorio.originais_removidos, 1);
+    let objeto = s.projeto().obter(id).expect("bloco").clone();
+    let registro = objeto
+        .arquivo_original
+        .clone()
+        .expect("registro do original");
+    conferir_registro(&registro, "bloco_cru.obj", obj);
+}
+
+#[test]
+fn estimativa_conta_os_blocos_que_ainda_usam_o_arquivo_cru() {
+    let obj = projeto_com_blocos(("obj", CUBO_OBJ.as_bytes()), None, 2);
+    assert_eq!(estimar_faxina(&obj.sessao).blocos_com_arquivo_cru, 2);
+    let glb = projeto_com_blocos(("glb", &glb_de(CUBO_OBJ)), None, 2);
+    assert_eq!(estimar_faxina(&glb.sessao).blocos_com_arquivo_cru, 0);
 }

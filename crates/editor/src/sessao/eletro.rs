@@ -431,13 +431,7 @@ pub(crate) fn apagar_eletro_no_tx(
         .unwrap_or_default();
     tx.remover(id)?;
     for recurso in recursos {
-        let livre = {
-            let projeto = tx.projeto();
-            !recurso_citado(&projeto, recurso) && projeto.recursos().contem(recurso)
-        };
-        if livre {
-            tx.remover(recurso)?;
-        }
+        remover_recurso_sem_uso(tx, recurso)?;
     }
     Ok(())
 }

@@ -850,7 +850,15 @@ impl ProjetoAberto {
             *guarda = Some(Documento::novo(self.sessao.projeto(), self.cfg.clone())?);
         }
         let d = guarda.as_mut().expect("documento criado acima");
-        let _ = entregar_recursos(&self.sessao, d, &mut self.entregues);
+        let falhas = entregar_recursos(&self.sessao, d, &mut self.entregues);
+        // A faxina tira os originais do projeto, e a cópia é onde eles ficam: sem um deles, não grava a
+        // cópia incompleta. Falha de outro recurso segue como antes.
+        let originais = hashes_dos_originais(&self.sessao);
+        if let Some((_, texto)) = falhas.iter().find(|(hash, _)| originais.contains(hash)) {
+            return Err(ErroAoSalvar::CopiaIncompleta(format!(
+                "a cópia ficaria sem um arquivo original guardado ({texto})"
+            )));
+        }
         d.definir_laudos(self.sessao.laudos().clone());
         d.gravar_copia(destino, self.sessao.projeto())?;
         Ok(())
@@ -1018,11 +1026,25 @@ fn entregar_recursos(
     falhas
 }
 
+/// Hashes dos originais guardados: os recursos citados como `recurso_original` por alguma malha.
+fn hashes_dos_originais(sessao: &Sessao) -> HashSet<String> {
+    let projeto = sessao.projeto();
+    projeto
+        .malhas()
+        .iter()
+        .filter_map(|(_, malha)| malha.recurso_original)
+        .filter_map(|id| projeto.obter(id))
+        .map(|recurso| recurso.hash.clone())
+        .collect()
+}
+
 /// Por que salvar não deu certo.
 #[derive(Debug)]
 pub enum ErroAoSalvar {
     /// O pacote `arquivo` recusou ou falhou (nada do arquivo anterior foi substituído).
     Arquivo(Erro),
+    /// A cópia ficaria sem um arquivo original guardado. O texto diz qual e por quê.
+    CopiaIncompleta(String),
 }
 
 impl From<Erro> for ErroAoSalvar {
@@ -1038,6 +1060,7 @@ impl std::fmt::Display for ErroAoSalvar {
                 f.write_str("O projeto está aberto só para leitura. Use Salvar como…")
             }
             ErroAoSalvar::Arquivo(e) => e.fmt(f),
+            ErroAoSalvar::CopiaIncompleta(texto) => f.write_str(texto),
         }
     }
 }
@@ -3189,6 +3212,92 @@ mod sondas {
 
     // Projeto antigo: o recurso do bloco é o OBJ com o .mtl (o pacote). Corrigir e salvar tira o OBJ do
     // arquivo; desfazer, salvar de novo no MESMO documento e reabrir devolvem os mesmos bytes.
+    #[test]
+    fn copia_que_perderia_o_original_guardado_e_recusada_sem_gravar_o_destino() {
+        let pasta = Pasta::nova();
+        let mut cfg = pasta.cfg();
+        cfg.limites.max_total = 10 << 20;
+        cfg.limites.max_entrada = 9 << 20;
+        // Original `.obj` legível de ~340 KB: um triângulo e comentários `#` até completar.
+        let mut obj = String::from("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+        while obj.len() < 340 * 1024 {
+            obj.push_str("# preenchimento do original\n");
+        }
+        let cena = importador::ler_bytes(
+            importador::Formato::Obj,
+            b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+            &SemRecursos,
+            &importador::Opcoes::default(),
+        )
+        .expect("ler obj");
+        let glb_limpo = importador::escrita_glb::escrever_glb(&cena).expect("escrever glb");
+        // `.axarq` antigo: bloco .glb limpo com o .obj como `recurso_original`.
+        let a = pasta.arquivo("antigo.axarq");
+        let mut projeto = Projeto::novo("Obra");
+        let mut doc = Documento::novo(&projeto, cfg.clone()).unwrap();
+        let rec_obj = doc
+            .adicionar_recurso(obj.into_bytes(), "obj", "original.obj")
+            .unwrap();
+        let rec_glb = doc
+            .adicionar_recurso(glb_limpo, "glb", "bloco.glb")
+            .unwrap();
+        projeto
+            .transacao("Montar projeto antigo", |tx| {
+                let id_glb = tx.inserir(rec_glb.clone());
+                let id_obj = tx.inserir(rec_obj.clone());
+                let ambiente = tx.inserir(modelo::Ambiente {
+                    codigo: 0,
+                    nome: "A".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: None,
+                    etiquetas: vec![],
+                });
+                tx.inserir(modelo::ObjetoMalha {
+                    credito: None,
+                    parametrico: None,
+                    ambiente,
+                    recurso: id_glb,
+                    nome: "bloco".into(),
+                    posicao: modelo::Transformacao::translacao(0.0, 0.0, 0.0),
+                    dicas: None,
+                    etiquetas: vec![],
+                    partes_ocultas: vec![],
+                    mm_por_unidade: None,
+                    impressoes_das_partes: vec![],
+                    quarentena: None,
+                    partes_em_quarentena: vec![],
+                    impressoes_das_partes_em_quarentena: vec![],
+                    liberado_pela_pessoa: false,
+                    recurso_original: Some(id_obj),
+                    arquivo_original: None,
+                    laudo: None,
+                });
+                Ok(())
+            })
+            .expect("montar projeto antigo");
+        doc.gravar_copia(&a, &projeto).unwrap();
+
+        let Aberta::Pronta(pronta, _) = ProjetoAberto::abrir(&a, &cfg).expect("abrir") else {
+            panic!("o .axarq antigo devia abrir pronto");
+        };
+        let mut p = *pronta;
+        editor::faxina::executar_faxina(&mut p.sessao).expect("faxina");
+        p.salvar().unwrap();
+        // Um recurso que enche o documento: a cópia não cabe mais, e o original sairia dela.
+        travar(&p.documento)
+            .as_mut()
+            .unwrap()
+            .adicionar_recurso(vec![0; 8_900_000], "bin", "enche.bin")
+            .unwrap();
+        assert!(p.sessao.desfazer().is_some());
+
+        let destino = pasta.arquivo("copia.axarq");
+        let erro = p.salvar_copia_de_seguranca(&destino).unwrap_err();
+        assert!(matches!(erro, ErroAoSalvar::CopiaIncompleta(_)), "{erro}");
+        assert!(!destino.exists(), "a cópia incompleta não pode ser gravada");
+    }
+
     #[test]
     fn obj_com_mtl_corrigido_salvo_desfeito_e_salvo_de_novo_volta_com_os_mesmos_bytes() {
         use editor::recurso_arquivo::empacotar;

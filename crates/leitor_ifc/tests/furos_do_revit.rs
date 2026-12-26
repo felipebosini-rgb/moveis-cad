@@ -958,3 +958,53 @@ fn parede_que_cai_por_outro_vao_ruim_nao_tem_aviso_de_marca() {
     assert!(c.marcas_do_giro.is_empty());
     assert_eq!(avisos_ir035(&c).len(), 0);
 }
+
+/// A `parede()` começa em x = 0. Com `dx` = -990 o vão vai de 10 a 810 mm, e a marca de -10 a 830 mm: ela passa
+/// 10 mm da ponta da parede, e 20 mm da lateral do vão (`alem_da_lateral_mm`, como nos outros testes).
+#[test]
+fn a_marca_que_passa_da_ponta_da_parede_nao_barra_a_porta() {
+    let porta = porta_com_marca(Folha::Porta("SINGLE_SWING_LEFT", 0.0), 0.0, 1.0, -990.0);
+    let c = ligada(&[parede().com_malha(porta)]);
+    unica(&c);
+    let a = unica_abertura(&c);
+    assert_eq!(a.tipo, TipoAbertura::Porta);
+    assert!(medidas(a, (10.0, 800.0, 2100.0, 0.0)), "{a:?}");
+    assert!(c.peitoris_simplificados.is_empty());
+
+    let [m] = &c.marcas_do_giro[..] else {
+        panic!("{:?}", c.marcas_do_giro);
+    };
+    assert!(
+        perto(m.altura_mm, 1.0) && perto(m.alem_da_lateral_mm, 20.0),
+        "{m:?}"
+    );
+    let [_] = &avisos_ir035(&c)[..] else {
+        panic!("{:?}", c.avisos);
+    };
+}
+
+/// Duas portas vizinhas, com 30 mm entre os vãos: `dx` = 0 é o vão de 1000 a 1800 mm, e `dx` = 830 é o de 1830
+/// a 2630 mm. As marcas de 20 mm de cada uma se cruzam (a primeira vai de 980 a 1820 mm, a segunda de 1810 a
+/// 2650 mm). As duas entram, e a parede segue nativa.
+#[test]
+fn duas_portas_vizinhas_com_as_marcas_cruzadas_entram_as_duas() {
+    let primeira = porta_com_marca(Folha::Porta("SINGLE_SWING_LEFT", 0.0), 0.0, 1.0, 0.0);
+    let segunda = porta_com_marca(Folha::Porta("SINGLE_SWING_LEFT", 0.0), 0.0, 1.0, 830.0);
+    let c = ligada(&[parede().com_malha(primeira).com_malha(segunda)]);
+    unica(&c);
+    assert_eq!(c.aberturas.len(), 2, "{:?}", c.avisos);
+    let mut abertas: Vec<&Abertura> = c.aberturas.iter().map(|(_, a)| a).collect();
+    abertas.sort_by(|a, b| a.posicao.total_cmp(&b.posicao));
+    assert!(
+        medidas(abertas[0], (1000.0, 800.0, 2100.0, 0.0)),
+        "{:?}",
+        abertas[0]
+    );
+    assert!(
+        medidas(abertas[1], (1830.0, 800.0, 2100.0, 0.0)),
+        "{:?}",
+        abertas[1]
+    );
+    assert_eq!(c.marcas_do_giro.len(), 2, "{:?}", c.marcas_do_giro);
+    assert_eq!(avisos_ir035(&c).len(), 2, "{:?}", c.avisos);
+}

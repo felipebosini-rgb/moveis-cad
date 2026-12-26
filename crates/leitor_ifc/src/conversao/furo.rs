@@ -1096,4 +1096,41 @@ mod testes {
         );
         assert!(ler_furo_com_marca(&com_topo(101.0), LO, HI).is_ok());
     }
+
+    /// A malha de `com_marca` com as faces trocadas por triângulos escritos à mão. Os índices são os de
+    /// `com_marca`: 0 a 7 no perfil de `n0` (a face 0, na ordem do perfil) e 8 a 15 no de `n1` (a face 1, na
+    /// ordem invertida). Cada lateral `[a, b, c, d]` vira `[a, b, c]` e `[a, c, d]`.
+    #[test]
+    fn a_marca_em_triangulos_da_o_mesmo_que_em_faces_inteiras() {
+        let inteira = com_marca(1.0, [20.0, 20.0], 2100.0, ENTRE_AS_FACES);
+        let ponta_de_baixo: [[usize; 3]; 6] = [
+            [0, 1, 2],
+            [0, 2, 3],
+            [0, 3, 6],
+            [0, 6, 7],
+            [6, 3, 4],
+            [6, 4, 5],
+        ];
+        let mut faces: Vec<Vec<usize>> = ponta_de_baixo
+            .iter()
+            .map(|t| vec![t[0], t[1], t[2]])
+            .collect();
+        faces.extend(
+            ponta_de_baixo
+                .iter()
+                .map(|t| vec![t[0] + 8, t[2] + 8, t[1] + 8]),
+        );
+        for i in 0..8 {
+            let j = (i + 1) % 8;
+            faces.push(vec![j, i, i + 8]);
+            faces.push(vec![j, i + 8, j + 8]);
+        }
+        let em_triangulos = Malha {
+            faces,
+            ..inteira.clone()
+        };
+        let esperado = ler_furo_com_marca(&inteira, LO, HI);
+        assert!(esperado.is_ok(), "{esperado:?}");
+        assert_eq!(ler_furo_com_marca(&em_triangulos, LO, HI), esperado);
+    }
 }

@@ -395,6 +395,9 @@ No Revit o fundo do furo da janela desce para o lado de fora, para a água escor
   Revit). Com ela, o vão entra reto, sem a marca, e a porta fica nativa e editável, desde que o pé da marca esteja na base da parede
   (dentro da tolerância). A marca não é gravada, e a conversão sai com `IR035` (GlobalId, altura e quanto passa da lateral). Acima de
   1 mm, lateral inclinada ou pé fora da base, continua em referência, com o motivo. Decisão do Felipe, 26/12/2026: aceitar, em PR à parte.
+  Nas 24 portas medidas, a marca tem 1 mm de altura e passa 243 mm da lateral. Ela pode passar da ponta da parede ou chegar ao vão
+  vizinho: não entra em conta nenhuma, porque o vão é lido pelo topo. O limite de 1 mm tem a folga de 0,1 mm das outras medidas. A
+  malha é lida uma segunda vez só na porta que o leitor comum recusou.
 
 **Vão que não corta nada.** A `rvt` também escreve vãos vazios que só encostam na face da parede. A caixa do vão toca a da parede, e o
 que as duas têm em comum numa das direções é zero (até 0,1 mm). Sem porta nem janela, ele é ignorado com `IR032` e a parede segue nativa.
@@ -403,28 +406,28 @@ comprimento não basta, só na espessura ou na altura: o comprimento para no mei
 cai por causa de outro vão, o `IR032` não sai, e o vão vai com ela (`ParedeHospedeiraNaoNativa`). O vão **afastado** da parede também
 continua: a posição de um dos dois pode estar errada. O nicho (não atravessa) e o vão que passa da ponta continuam em referência, e nada é aparado.
 
-**Resultado** (medido em 25/12/2026, direto do `.rvt`; antes = as outras duas opções ligadas). Paredes que "batem" seguem o critério de
+**Resultado** (medido em 26/12/2026, direto do `.rvt`; antes = as outras duas opções ligadas). Paredes que "batem" seguem o critério de
 `aceitar_pontas_em_degrau`.
 
-| Projeto | Paredes nativas, antes | Agora | Batem | Janelas, antes | Agora | Portas, antes | Agora | Vãos vazios | `IR031` | `IR032` |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Habitação de concreto As-Built | 245 | 263 | 247 | 0 | 42 | 47 | 48 | 4 | 37 | 0 |
-| Habitação de concreto, licença | 247 | 268 | 268 | 0 | 42 | 47 | 48 | 4 | 37 | 3 |
-| Habitação de madeira As-Built | 237 | 249 | 235 | 0 | 23 | 42 | 42 | 7 | 23 | 0 |
-| Habitação de madeira, licença | 229 | 241 | 230 | 0 | 23 | 41 | 41 | 7 | 23 | 0 |
-| Escritório de concreto As-Built | 408 | 426 | 423 | 0 | 4 | 147 | 152 | 57 | 0 | 17 |
-| Escritório de concreto, licença | 400 | 426 | 423 | 0 | 0 | 142 | 146 | 50 | 0 | 27 |
-| Escritório de madeira As-Built | 354 | 371 | 364 | 0 | 66 | 113 | 119 | 40 | 0 | 14 |
-| Casa de amostra 2023 | 20 | 20 | | 0 | 0 | 10 | 10 | 2 | 0 | 0 |
-| Snowdon, arquitetura | 462 | 462 | | 0 | 0 | 73 | 73 | 44 | 0 | 0 |
+| Projeto | Paredes nativas, antes | Agora | Batem | Janelas, antes | Agora | Portas, antes | Agora | Vãos vazios | `IR031` | `IR032` | `IR035` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Habitação de concreto As-Built | 245 | 270 | 253 | 0 | 54 | 47 | 56 | 4 | 49 | 0 | 7 |
+| Habitação de concreto, licença | 247 | 275 | 275 | 0 | 54 | 47 | 56 | 4 | 49 | 3 | 7 |
+| Habitação de madeira As-Built | 237 | 254 | 239 | 0 | 31 | 42 | 48 | 7 | 31 | 0 | 5 |
+| Habitação de madeira, licença | 229 | 246 | 235 | 0 | 31 | 41 | 47 | 7 | 31 | 0 | 5 |
+| Escritório de concreto As-Built | 408 | 426 | 423 | 0 | 4 | 147 | 152 | 57 | 0 | 17 | 0 |
+| Escritório de concreto, licença | 400 | 426 | 423 | 0 | 0 | 142 | 146 | 50 | 0 | 27 | 0 |
+| Escritório de madeira As-Built | 354 | 371 | 364 | 0 | 66 | 113 | 119 | 40 | 0 | 14 | 0 |
+| Casa de amostra 2023 | 20 | 20 | | 0 | 0 | 10 | 10 | 2 | 0 | 0 | 0 |
+| Snowdon, arquitetura | 462 | 462 | | 0 | 0 | 73 | 73 | 44 | 0 | 0 | 0 |
 
-Nenhuma parede nem abertura que já era nativa se perdeu ou mudou de medida. Das 124 paredes que entraram, 11 não batem no comprimento: são
-as de corte oblíquo na outra ponta, com a meia espessura exata já explicada acima. As 960 aberturas nativas com malha no IFC do Revit (200
-janelas e 17 portas novas) batem em 5 mm na posição, na largura, na altura e no peitoril; a maior diferença é de 0,01 mm. O peitoril do
+Nenhuma parede nem abertura que já era nativa se perdeu ou mudou de medida. Das 148 paredes que entraram, 13 não batem no comprimento: são
+as de corte oblíquo na outra ponta, com a meia espessura exata já explicada acima. As 1.028 aberturas nativas com malha no IFC do Revit (240
+janelas e 45 portas novas) batem em 5 mm na posição, na largura, na altura e no peitoril; a maior diferença é de 0,01 mm. O peitoril do
 IFC do Revit foi lido na malha do próprio vão dele, como a cota mais frequente do fundo em 41 linhas ao longo da espessura da parede: é a
 mesma regra do trecho plano, e não um campo escrito pelo Revit.
 
-**Tamanho da queda.** Habitação de concreto: 34 de 46 mm e 3 de 23 mm em cada versão. Habitação de madeira: 23 de 46 mm em cada versão.
+**Tamanho da queda.** Habitação de concreto: 46 de 46 mm e 3 de 23 mm em cada versão. Habitação de madeira: 31 de 46 mm em cada versão.
 Nos escritórios o trecho plano está na base da parede, e a rampa desce por fora dela: queda zero. Na casa e no Snowdon não há malha de
 fundo inclinado lida. O máximo é 46 mm; `QUEDA_GRANDE_MM` (50 mm) fica logo acima e hoje não marca nenhuma. A conversão não recusa
 nada por ela; com `marcar`, a abertura que passa ganha "A CONFERIR: peitoril simplificado".

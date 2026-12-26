@@ -7,15 +7,16 @@ mod comum;
 use comum::aplicar_em_memoria;
 use comum::eixo::{Folha, ParedeTeste, Uso, VaoTeste, guid_da_parede, ifc_de_paredes, trocar};
 use leitor_ifc::{
-    Conversao, ETIQUETA_SO_A_FORMA, OpcoesConversao, OpcoesDoRevit, ResumoAplicacao,
-    SuspeitaDoRevit, TipoObjeto, converter_bytes,
+    Conversao, OpcoesConversao, OpcoesDoRevit, ResumoAplicacao, SuspeitaDoRevit, TipoObjeto,
+    converter_bytes,
 };
 use modelo::{
-    Abertura, Ambiente, Comodo, ETIQUETA_VEIO_DO_REVIT, Etiqueta, Fase, Id, LadoPorta,
-    LadoReferencia, MotivoAConferir, ObjetoMalha, Parede, Projeto, SentidoAbertura, Uuid,
+    Abertura, Ambiente, ApoioDoPonto, Comodo, ETIQUETA_VEIO_DO_REVIT, Etiqueta, Fase, Id,
+    LadoPorta, LadoReferencia, MotivoAConferir, ObjetoMalha, Parede, Ponto, PontoPlanta, Projeto,
+    Recurso, SentidoAbertura, TipoDePonto, Uuid,
 };
 
-use MotivoAConferir::{Comprimento, FormaEmCaixa, SemDesenhoSalvo};
+use MotivoAConferir::{Comprimento, FormaEmCaixa, SemDesenhoSalvo, SoAForma};
 
 const GUID_DO_COMODO: &str = "1ComodoDeTeste00000001";
 const GUID_DA_PORTA: &str = "1Porta_____00000000000";
@@ -283,8 +284,8 @@ fn porta_que_era_malha_troca_no_lugar_com_a_parede_dela() {
 
 #[test]
 fn comodo_que_era_malha_troca_no_lugar_com_o_que_a_pessoa_deu() {
-    // (nome que a pessoa deu, nome esperado). Sem nome dela, vale o do arquivo, sem o tipo do IFC.
-    for (dado, esperado) in [(None, "Sala"), (Some("Home office"), "Home office")] {
+    // O nome do cômodo vem do arquivo, como em todo IFC. Se o da malha era da pessoa, o aviso diz que ele saiu.
+    for dado in [None, Some("Home office")] {
         let mut p = aplicar(&comum_(com_comodo(500.0, 3000.0)));
         assert_eq!(p.comodos().len(), 0);
         let (malha, m) = p.malhas().iter().next().expect("referência");
@@ -302,11 +303,14 @@ fn comodo_que_era_malha_troca_no_lugar_com_o_que_a_pessoa_deu() {
         }
         let c = comum_(com_comodo(0.0, 3000.0));
         assert_eq!(c.comparar(&p).mudam.get(&TipoObjeto::Comodo), Some(&1));
-        trazer(&mut p, &c);
+        let resumo = trazer(&mut p, &c);
+        let ir025 = resumo.avisos.iter().find(|a| a.codigo == "IR025");
+        let ir025 = &ir025.expect("IR025").texto;
+        assert_eq!(ir025.contains("o nome dado"), dado.is_some(), "{ir025}");
         assert_eq!((p.comodos().len(), p.malhas().len()), (1, 0));
         let comodo = p.obter(Id::<Comodo>::de_uuid(malha.uuid()));
         let comodo = comodo.expect("cômodo");
-        assert_eq!(comodo.nome, esperado);
+        assert_eq!(comodo.nome, "Sala");
         assert_eq!(comodo.etiquetas, [etiqueta]);
         // O ambiente "Importado do IFC" não foi a pessoa que deu: ali vale o do cômodo.
         let ambiente = match dado {
@@ -314,6 +318,23 @@ fn comodo_que_era_malha_troca_no_lugar_com_o_que_a_pessoa_deu() {
             None => c.comodos[0].1.ambiente,
         };
         assert_eq!(comodo.ambiente, ambiente);
+    }
+}
+
+/// O arquiteto renomeou o cômodo: o nome novo chega, também onde a pessoa tinha posto outro.
+#[test]
+fn o_nome_do_comodo_vem_do_arquivo() {
+    for converter in [comum_ as fn(String) -> Conversao, |ifc| do_revit(ifc, &[])] {
+        let mut p = aplicar(&converter(com_comodo(0.0, 3000.0)));
+        let id = p.comodos().iter().next().expect("cômodo").0;
+        let renomeado = trocar(com_comodo(0.0, 3000.0), "'Sala'", "'Jantar'");
+        let resumo = trazer(&mut p, &converter(renomeado.clone()));
+        assert_eq!(resumo.atualizados, 1);
+        assert_eq!(p.obter(id).expect("cômodo").nome, "Jantar");
+        p.transacao("renomear", |tx| tx.alterar(id, |c| c.nome = "Copa".into()))
+            .expect("renomear");
+        trazer(&mut p, &converter(renomeado));
+        assert_eq!(p.obter(id).expect("cômodo").nome, "Jantar");
     }
 }
 
@@ -348,6 +369,62 @@ fn porta_no_mundo(p: &Projeto, id: Id<Abertura>) -> ([f64; 2], [f64; 2]) {
 
 fn perto(a: [f64; 2], b: [f64; 2]) -> bool {
     (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3
+}
+
+/// Uma tomada da pessoa na parede.
+fn com_tomada(p: &mut Projeto, parede: Id<Parede>, posicao: f64, referencia: bool) -> Id<Ponto> {
+    p.transacao("tomada", |tx| {
+        Ok(tx.inserir(Ponto {
+            tipo: TipoDePonto::TomadaBaixa,
+            apoio: ApoioDoPonto::Parede {
+                parede,
+                posicao,
+                lado_referencia: referencia,
+            },
+            altura: Some(300.0),
+            circuito: None,
+            observacao: String::new(),
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        }))
+    })
+    .expect("tomada")
+    .0
+}
+
+/// Onde a tomada está, na face da parede em que ela fica, e para onde essa face olha, no mundo.
+fn tomada_no_mundo(p: &Projeto, id: Id<Ponto>) -> ([f64; 2], [f64; 2]) {
+    let ApoioDoPonto::Parede {
+        parede,
+        posicao,
+        lado_referencia,
+    } = p.obter(id).expect("tomada").apoio
+    else {
+        panic!("apoio na parede");
+    };
+    let w = p.obter(parede).expect("parede");
+    let (dx, dy) = (w.fim.x - w.inicio.x, w.fim.y - w.inicio.y);
+    let l = dx.hypot(dy);
+    let (u, n) = ([dx / l, dy / l], [-dy / l, dx / l]);
+    let a_esquerda = (w.lado_referencia != LadoReferencia::Direito) == lado_referencia;
+    // A distância da linha de referência à face da esquerda, e à da direita.
+    let faces = match w.lado_referencia {
+        LadoReferencia::Centro => [w.espessura / 2.0, -w.espessura / 2.0],
+        LadoReferencia::Esquerdo => [0.0, -w.espessura],
+        LadoReferencia::Direito => [w.espessura, 0.0],
+    };
+    let (d, sinal) = if a_esquerda {
+        (faces[0], 1.0)
+    } else {
+        (faces[1], -1.0)
+    };
+    (
+        [
+            w.inicio.x + u[0] * posicao + n[0] * d,
+            w.inicio.y + u[1] * posicao + n[1] * d,
+        ],
+        [n[0] * sinal, n[1] * sinal],
+    )
 }
 
 /// Pendência do PR da dobradiça: a porta mantém o sentido que a pessoa deu, e com a parede invertida no arquivo
@@ -432,8 +509,18 @@ fn a_face_de_referencia_que_muda_no_arquivo_nao_muda_o_sentido_da_porta() {
                     })
                     .expect("outra porta")
                     .0;
+                let parede = id_da_parede(&p);
+                let tomadas = [true, false].map(|r| com_tomada(&mut p, parede, 2850.0, r));
                 let antes = [porta, da_pessoa].map(|id| porta_no_mundo(&p, id));
+                let tomadas_antes = tomadas.map(|id| tomada_no_mundo(&p, id));
                 let resumo = trazer(&mut p, &comum_(texto(&[para(vira)])));
+                for (id, antes) in tomadas.into_iter().zip(tomadas_antes) {
+                    let depois = tomada_no_mundo(&p, id);
+                    assert!(
+                        perto(antes.0, depois.0) && perto(antes.1, depois.1),
+                        "tomada, {i} -> {j}, {vira}: {antes:?} -> {depois:?}"
+                    );
+                }
                 for (id, antes) in [porta, da_pessoa].into_iter().zip(antes) {
                     let depois = porta_no_mundo(&p, id);
                     // A dobradiça fica no mesmo lugar ao longo da parede (a linha de referência é que andou).
@@ -516,6 +603,91 @@ fn a_parede_que_girou_fica_com_o_sentido_do_arquivo() {
     }
 }
 
+/// O prédio girou meia volta em torno de um ponto fora da parede: as paredes vêm no sentido contrário, mas não são as
+/// mesmas escritas ao contrário. A porta, o sentido que a pessoa deu, a porta e a tomada dela giram junto.
+#[test]
+fn o_predio_girado_meia_volta_leva_a_porta_e_a_tomada_com_a_parede() {
+    let (cx, cy) = (9000.0, 4000.0);
+    for (y0, y1) in [(-75.0, 75.0), (0.0, 150.0), (-150.0, 0.0)] {
+        for graus in [0.0, 30.0] {
+            let parede = ParedeTeste::caixa(0.0, 3000.0, y0, y1)
+                .em(500.0, -700.0, graus)
+                .com_vao(VaoTeste {
+                    centro: (1100.0, (y0 + y1) / 2.0),
+                    medidas: (800.0, 400.0),
+                    z: 0.0,
+                    altura: 2100.0,
+                    folha: Folha::Porta("SINGLE_SWING_LEFT", 0.0),
+                });
+            let girada = parede
+                .clone()
+                .em(2.0 * cx - 500.0, 2.0 * cy + 700.0, graus + 180.0);
+            let mut p = aplicar(&comum_(texto(&[parede])));
+            let porta = p.aberturas().iter().next().expect("porta").0;
+            let sentido = SentidoAbertura {
+                dobradica: LadoPorta::Direita,
+                abre_para_referencia: false,
+            };
+            let da_pessoa = p
+                .transacao("da pessoa", |tx| {
+                    tx.alterar(porta, |a| a.sentido = Some(sentido))?;
+                    let mut a = tx.obter(porta).expect("porta").clone();
+                    a.posicao = 1800.0;
+                    Ok(tx.inserir(a))
+                })
+                .expect("da pessoa")
+                .0;
+            let parede = id_da_parede(&p);
+            let tomada = com_tomada(&mut p, parede, 2850.0, true);
+            let mundo = |p: &Projeto| {
+                [
+                    porta_no_mundo(p, porta),
+                    porta_no_mundo(p, da_pessoa),
+                    tomada_no_mundo(p, tomada),
+                ]
+            };
+            let antes = mundo(&p);
+            trazer(&mut p, &comum_(texto(&[girada])));
+            for (antes, depois) in antes.into_iter().zip(mundo(&p)) {
+                let girado = [2.0 * cx - antes.0[0], 2.0 * cy - antes.0[1]];
+                assert!(
+                    perto(girado, depois.0) && perto([-antes.1[0], -antes.1[1]], depois.1),
+                    "{y0} {graus}: {antes:?} -> {depois:?}"
+                );
+            }
+        }
+    }
+}
+
+/// O que separa a invertida da girada é a ponta que ficou perto (até 1 m): a parede invertida que também cresceu, por
+/// uma ponta ou pelas duas, continua no sentido do projeto; a que foi para mais longe fica no do arquivo.
+#[test]
+fn a_parede_invertida_que_cresceu_continua_no_sentido_do_projeto() {
+    let de_ate = |x0: f64, x1: f64| {
+        ParedeTeste::caixa(x0, x1, -100.0, 100.0).com_uso(Uso::NaParede("AXIS2"))
+    };
+    for (nova, no_sentido_do_projeto) in [
+        (de_ate(0.0, 9000.0), true),
+        (de_ate(-5000.0, 4000.0), true),
+        (de_ate(-300.0, 4300.0), true),
+        (de_ate(999.0, 4999.0), true),
+        (de_ate(1001.0, 5001.0), false),
+        (de_ate(-1001.0, 5001.0), false),
+    ] {
+        let mut p = aplicar(&comum_(texto(&[de_ate(0.0, 4000.0)])));
+        let c = comum_(texto(&[invertida(&nova)]));
+        let do_arquivo = &c.paredes[0].1;
+        trazer(&mut p, &c);
+        let w = p.obter(id_da_parede(&p)).expect("parede");
+        let esperado = if no_sentido_do_projeto {
+            (do_arquivo.fim, do_arquivo.inicio)
+        } else {
+            (do_arquivo.inicio, do_arquivo.fim)
+        };
+        assert_eq!((w.inicio, w.fim), esperado);
+    }
+}
+
 // ---------------------------------------------------------- nativo que o arquivo traz em malha
 
 /// (o arquivo com o elemento nativo, o arquivo com ele em malha, o tipo).
@@ -532,7 +704,7 @@ fn nos_dois_sentidos() -> [(String, String, TipoObjeto); 3] {
 }
 
 fn com_a_marca(p: &Projeto) -> usize {
-    let tem = |e: &[Id<Etiqueta>]| usize::from(nomes(p, e).contains(&ETIQUETA_SO_A_FORMA.into()));
+    let tem = |e: &[Id<Etiqueta>]| usize::from(nomes(p, e).contains(&SoAForma.etiqueta().into()));
     p.paredes()
         .iter()
         .map(|(_, o)| tem(&o.etiquetas))
@@ -563,6 +735,36 @@ fn o_nativo_do_revit_fica_e_ganha_a_marca_ate_o_revit_trazer_a_forma_de_novo() {
         assert_eq!(com_a_marca(&p), conflitos, "{tipo:?}");
         let ir028 = resumo.avisos.iter().filter(|a| a.codigo == "IR028");
         assert_eq!(ir028.count(), conflitos, "{tipo:?}: sai aviso");
+
+        // Conferida e trazido o mesmo arquivo, a marca volta: o projeto não guarda que já foi conferida.
+        let marcado = p.clone();
+        let marca = p
+            .etiquetas()
+            .iter()
+            .find(|(_, e)| e.nome == SoAForma.etiqueta())
+            .expect("marca")
+            .0;
+        let (paredes, aberturas, comodos): (Vec<_>, Vec<_>, Vec<_>) = (
+            p.paredes().iter().map(|(id, _)| id).collect(),
+            p.aberturas().iter().map(|(id, _)| id).collect(),
+            p.comodos().iter().map(|(id, _)| id).collect(),
+        );
+        p.transacao("conferido", |tx| {
+            for id in paredes {
+                tx.alterar(id, |o| o.etiquetas.retain(|e| *e != marca))?;
+            }
+            for id in aberturas {
+                tx.alterar(id, |o| o.etiquetas.retain(|e| *e != marca))?;
+            }
+            for id in comodos {
+                tx.alterar(id, |o| o.etiquetas.retain(|e| *e != marca))?;
+            }
+            Ok(())
+        })
+        .expect("conferido");
+        assert_eq!(com_a_marca(&p), 0);
+        trazer(&mut p, &em_malha);
+        assert_eq!(p, marcado, "{tipo:?}");
 
         // Voltou a vir nativo, igual: a marca não vale mais, e o projeto é o de antes.
         trazer(&mut p, &nativo);
@@ -687,6 +889,31 @@ fn o_que_e_da_pessoa_nao_traz_a_marca_de_volta() {
     assert_eq!(p.obter(id).expect("parede").ambiente, sala);
 }
 
+/// A pessoa esticou a parede no programa. O projeto não guarda a medida do arquivo anterior, então para ele a parede
+/// mudou: o mesmo arquivo de novo a devolve à medida dele, e a marca que ela tinha tirado volta.
+#[test]
+fn a_parede_que_a_pessoa_esticou_volta_a_medida_do_arquivo_e_e_marcada() {
+    let c = do_revit(texto(&[reta()]), &[suspeita(Comprimento)]);
+    let mut p = aplicar(&c);
+    conferir(&mut p);
+    let id = id_da_parede(&p);
+    let fim = p.obter(id).expect("parede").fim;
+    p.transacao("esticar", |tx| {
+        tx.alterar(id, |w| w.fim = PontoPlanta::novo(4500.0, 0.0))
+    })
+    .expect("esticar");
+    let previa = c.comparar(&p);
+    assert_eq!(
+        previa.mudam.get(&TipoObjeto::Parede),
+        Some(&1),
+        "a prévia avisa"
+    );
+    trazer(&mut p, &c);
+    assert_eq!(p.obter(id).expect("parede").fim, fim);
+    let esperado = [ETIQUETA_VEIO_DO_REVIT, Comprimento.etiqueta()];
+    assert_eq!(etiquetas_da_parede(&p), esperado);
+}
+
 // ---------------------------------------------------------------- importado de IFC antes
 
 /// O mesmo projeto importado do IFC e depois do `.rvt`: a prévia diz quantos objetos do IFC mudam. Os que ficam
@@ -719,6 +946,187 @@ fn a_previa_conta_os_que_vieram_de_ifc() {
     let mut p = de_ifc;
     trazer(&mut p, &do_rvt(&segunda));
     assert_eq!((p.paredes().len(), p.malhas().len()), (3, 0));
+}
+
+/// O que veio de IFC e o `.rvt` muda passa a ser do Revit: ganha a origem e as suspeitas, em todos os tipos. O que o
+/// `.rvt` não muda fica como está.
+#[test]
+fn o_que_veio_de_ifc_e_o_rvt_muda_ganha_a_origem_e_as_suspeitas() {
+    use leitor_ifc::ObjetoAConferir;
+    use modelo::IdQualquer;
+
+    let (ifc, _, _, _) = comum::exportar_exemplo(0);
+    let mut de_ifc = comum_(String::from_utf8(ifc).expect("texto"));
+    let nivel = de_ifc.niveis[0].0;
+    let reto = |x: f64, y: f64| PontoPlanta::novo(x, y);
+    for i in 0..2 {
+        de_ifc.pilares.push((
+            Id::novo(),
+            modelo::Pilar {
+                nome: "P".into(),
+                nivel,
+                ambiente: None,
+                material: None,
+                perfil: modelo::PerfilPilar::Circular {
+                    centro: reto(500.0 * f64::from(i), 500.0),
+                    raio: 150.0,
+                },
+                elevacao_base: 0.0,
+                altura: 2700.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            },
+        ));
+        de_ifc.vigas.push((
+            Id::novo(),
+            modelo::Viga {
+                nome: "V".into(),
+                nivel,
+                ambiente: None,
+                material: None,
+                inicio: reto(0.0, 0.0),
+                fim: reto(3000.0, 0.0),
+                largura: 150.0,
+                altura: 400.0,
+                elevacao_base: 2300.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            },
+        ));
+        de_ifc.lajes.push((
+            Id::novo(),
+            modelo::Laje {
+                nome: "L".into(),
+                nivel,
+                ambiente: None,
+                material: None,
+                contorno: vec![
+                    reto(0.0, 0.0),
+                    reto(3000.0, 0.0),
+                    reto(3000.0, 3000.0),
+                    reto(0.0, 3000.0),
+                ],
+                aberturas: Vec::new(),
+                elevacao_topo: 0.0,
+                espessura: 120.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            },
+        ));
+    }
+    let mut p = aplicar(&de_ifc);
+    assert_eq!(p.etiquetas().len(), 0);
+
+    // O `.rvt` muda o primeiro de cada tipo e tem suspeita de todos.
+    let mut rvt = de_ifc.clone();
+    rvt.veio_do_revit = true;
+    rvt.niveis[0].1.nome.push_str(" novo");
+    rvt.comodos[0].1.nome.push_str(" novo");
+    rvt.paredes[0].1.altura += 10.0;
+    rvt.aberturas[0].1.largura -= 10.0;
+    rvt.pisos[0].1.espessura += 10.0;
+    rvt.forros[0].1.espessura += 1.0;
+    rvt.pilares[0].1.altura += 10.0;
+    rvt.vigas[0].1.altura += 10.0;
+    rvt.lajes[0].1.espessura += 10.0;
+    rvt.referencias[0].posicao.translacao[0] += 10.0;
+    rvt.ambientes[0].1.nivel = match rvt.ambientes[0].1.nivel {
+        Some(n) if n == rvt.niveis[1].0 => Some(nivel),
+        _ => Some(rvt.niveis[1].0),
+    };
+    let mut mudados: Vec<Uuid> = Vec::new();
+    macro_rules! tabelas {
+        ($($t:ident),*) => {$(
+            mudados.push(rvt.$t[0].0.uuid());
+            for (id, _) in &rvt.$t {
+                rvt.a_conferir.push(ObjetoAConferir { objeto: IdQualquer::de(*id), motivo: SemDesenhoSalvo });
+            }
+        )*};
+    }
+    tabelas!(
+        niveis, ambientes, comodos, paredes, aberturas, pisos, forros, pilares, vigas, lajes
+    );
+    mudados.push(rvt.referencias[0].id.uuid());
+    for r in &rvt.referencias {
+        rvt.a_conferir.push(ObjetoAConferir {
+            objeto: IdQualquer::de(r.id),
+            motivo: SemDesenhoSalvo,
+        });
+    }
+
+    let previa = rvt.comparar(&p);
+    assert_eq!(previa.vieram_de_ifc, previa.total_mudam(), "{previa:?}");
+    assert_eq!(previa.mudam.len(), 11, "todos os tipos: {previa:?}");
+    trazer(&mut p, &rvt);
+    let mut iguais = 0;
+    macro_rules! conferir {
+        ($($t:ident),*) => {$(
+            for (id, o) in p.$t().iter() {
+                let mut marcas = nomes(&p, &o.etiquetas);
+                marcas.sort_unstable();
+                if mudados.contains(&id.uuid()) {
+                    assert_eq!(marcas, [SemDesenhoSalvo.etiqueta(), ETIQUETA_VEIO_DO_REVIT], stringify!($t));
+                } else {
+                    iguais += 1;
+                    assert!(marcas.is_empty(), "{}: {marcas:?}", stringify!($t));
+                }
+            }
+        )*};
+    }
+    conferir!(
+        niveis, ambientes, comodos, paredes, aberturas, pisos, forros, pilares, vigas, lajes,
+        malhas
+    );
+    assert!(iguais >= 11, "sobra o que não mudou: {iguais}");
+
+    // Dali em diante a marca é da pessoa, e o objeto já não conta como vindo de IFC.
+    rvt.pilares[0].1.altura += 10.0;
+    assert_eq!(rvt.comparar(&p).vieram_de_ifc, 0);
+}
+
+/// A porta e a tomada que a pessoa pôs na parede mudam com a linha de referência, mas não vieram de IFC nem do Revit.
+#[test]
+fn o_que_a_pessoa_pos_na_parede_nao_vira_do_revit() {
+    let com = |y0: f64, y1: f64, origem: f64| {
+        texto(&[ParedeTeste::caixa(0.0, 4000.0, y0, y1)
+            .com_uso(Uso::NaParede("AXIS2"))
+            .em(0.0, origem, 0.0)])
+    };
+    let mut p = aplicar(&comum_(com(0.0, 200.0, 0.0)));
+    let parede = id_da_parede(&p);
+    let porta = p
+        .transacao("porta", |tx| {
+            Ok(tx.inserir(Abertura {
+                parede,
+                tipo: modelo::TipoAbertura::Porta,
+                posicao: 1000.0,
+                largura: 800.0,
+                altura: 2100.0,
+                peitoril: 0.0,
+                sentido: Some(SentidoAbertura {
+                    dobradica: LadoPorta::Direita,
+                    abre_para_referencia: true,
+                }),
+                detalhe: None,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            }))
+        })
+        .expect("porta")
+        .0;
+    let tomada = com_tomada(&mut p, parede, 3000.0, true);
+    let sem_a_faixa = OpcoesDoRevit {
+        pe_direito_na_faixa: false,
+        ..OpcoesDoRevit::ligadas()
+    };
+    let outra_face = converter_com(com(-200.0, 0.0, 200.0), sem_a_faixa, &[]);
+    let resumo = trazer(&mut p, &outra_face);
+    let c = &resumo.comparacao;
+    assert_eq!(c.mudam.get(&TipoObjeto::Abertura), Some(&1), "{c:?}");
+    assert_eq!(c.mudam.get(&TipoObjeto::Ponto), Some(&1), "{c:?}");
+    assert_eq!(c.vieram_de_ifc, 1, "{c:?}");
+    assert!(p.obter(porta).expect("porta").etiquetas.is_empty());
+    assert!(p.obter(tomada).expect("tomada").etiquetas.is_empty());
 }
 
 /// O nativo no lugar de uma malha recebe as marcas do Revit: o objeto é novo, e ninguém o conferiu.
@@ -763,4 +1171,54 @@ fn o_glb_fica_enquanto_alguma_malha_o_usa() {
         &comum_(texto(&[reta(), reta().em(0.0, 5000.0, 0.0)])),
     );
     assert_eq!((p.malhas().len(), p.recursos().len()), (0, 0));
+}
+
+/// A malha que o programa corrigiu guarda também o .glb original (`recurso_original`). Se ela muda no arquivo, saem
+/// os dois.
+#[test]
+fn o_glb_original_da_malha_que_mudou_tambem_sai() {
+    let mut p = aplicar(&comum_(texto(&[em_l()])));
+    let malha = p.malhas().iter().next().expect("malha").0;
+    p.transacao("corrigir", |tx| {
+        let corrigido = tx.inserir(Recurso {
+            hash: "corrigido".into(),
+            extensao: "glb".into(),
+            nome_original: "x.glb".into(),
+        });
+        tx.alterar(malha, |m| {
+            m.recurso_original = Some(m.recurso);
+            m.recurso = corrigido;
+        })
+    })
+    .expect("corrigir");
+    let maior = ParedeTeste {
+        altura: 3500.0,
+        ..em_l()
+    };
+    trazer(&mut p, &comum_(texto(&[maior])));
+    assert_eq!((p.malhas().len(), p.recursos().len()), (1, 1));
+}
+
+/// A parede encurtou no arquivo, e a tomada da pessoa ficou para fora dela: o projeto recusa a importação inteira, e a
+/// prévia diz isso antes.
+#[test]
+fn a_previa_diz_quando_o_projeto_vai_recusar_a_importacao() {
+    let mut p = aplicar(&comum_(texto(&[reta()])));
+    let parede = id_da_parede(&p);
+    com_tomada(&mut p, parede, 3800.0, true);
+    let curta = ParedeTeste::caixa(0.0, 3000.0, -100.0, 100.0).com_uso(Uso::NaParede("AXIS2"));
+    let c = comum_(texto(&[curta]));
+    let antes = p.clone();
+    let previa = c.comparar(&p);
+    let erro = p
+        .transacao("reimportar", |tx| {
+            c.aplicar_reimportacao(tx, &mut |b, n| comum::registrar_em_memoria(b, n))
+                .map_err(|e| match e {
+                    leitor_ifc::ErroAplicacao::Modelo(m) => m,
+                    leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
+                })
+        })
+        .expect_err("a tomada fica fora da parede");
+    assert_eq!(previa.recusa, Some(erro.to_string()));
+    assert_eq!(p, antes);
 }

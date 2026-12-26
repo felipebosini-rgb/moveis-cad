@@ -20,15 +20,18 @@
 use std::collections::{HashMap, HashSet};
 
 use modelo::{
-    Abertura, Ambiente, Comodo, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_VEIO_DO_REVIT, Etiqueta,
-    Forro, Id, IdQualquer, Laje, Material, Nivel, Objeto, ObjetoMalha, Parede, Pilar, Piso,
-    Recurso, TipoMaterial, Tx, Uuid, Viga, VistaProjeto,
+    Abertura, Ambiente, ApoioDoPonto, Comodo, ETIQUETA_A_DEFINIR_PE_DIREITO,
+    ETIQUETA_VEIO_DO_REVIT, Etiqueta, Forro, Id, IdQualquer, Laje, Material, MotivoAConferir,
+    Nivel, Objeto, ObjetoMalha, Parede, Pilar, Piso, Ponto, Recurso, TipoMaterial, Tx, Uuid, Viga,
+    VistaProjeto,
 };
 
+use super::altura_do_comodo::{AlturaMantida, AlturasDosComodos};
 use super::guid::id_deterministico;
 use super::marcas::{Marcador, marcar_pe_direito, marcar_so_a_forma, tem_etiqueta, tirar_etiqueta};
 use super::parede_de_novo::{
-    assentar, assentar_abertura, converter_sentido, invertidas, mudou, virar, virar_abertura,
+    assentar, assentar_abertura, converter_sentido, invertidas, mudou, referencia_trocou_de_face,
+    virar, virar_abertura,
 };
 use super::reimportacao::{
     DoArquivo, NiveisDepois, PeDireito, SobreOPeDireito, TipoObjeto, agregador_no_projeto,
@@ -37,8 +40,8 @@ use super::reimportacao::{
     preservar_pilar, preservar_piso, preservar_viga,
 };
 use super::tipos::{
-    AvisoIfc, Conversao, ETIQUETA_SO_A_FORMA, ErroAplicacao, PE_DIREITO_DO_ULTIMO_NIVEL_MM,
-    ReferenciaLida, ResumoAplicacao,
+    AvisoIfc, Conversao, ErroAplicacao, PE_DIREITO_DO_ULTIMO_NIVEL_MM, ReferenciaLida,
+    ResumoAplicacao,
 };
 
 /// O registrador de .glb que `Conversao::aplicar` recebe: (bytes, nome do arquivo) -> `Recurso`.
@@ -174,7 +177,8 @@ impl<'a> Aplicacao<'a> {
         if let Some(atual) = atual {
             if self.conversao.veio_do_revit {
                 // O Revit voltou a trazer o objeto inteiro.
-                tirar_etiqueta(tx.projeto(), valor.etiquetas_mut(), ETIQUETA_SO_A_FORMA);
+                let marca = MotivoAConferir::SoAForma.etiqueta();
+                tirar_etiqueta(tx.projeto(), valor.etiquetas_mut(), marca);
             }
             if valor == atual {
                 self.resumo.mantidos += 1;
@@ -182,6 +186,10 @@ impl<'a> Aplicacao<'a> {
                 return Ok(());
             }
             self.contar_mudanca(tx, T::TIPO, atual.etiquetas());
+            if self.veio_de_ifc(tx, atual.etiquetas()) {
+                // Dali em diante ele é do Revit. Só o que mudou: o igual não é tocado.
+                self.marcador.passar_ao_revit(tx, id, valor.etiquetas_mut());
+            }
             tx.substituir(destino, valor)?;
             self.resumo.atualizados += 1;
             return Ok(());
@@ -197,15 +205,44 @@ impl<'a> Aplicacao<'a> {
         tx.inserir_com_id(destino, valor)
     }
 
-    /// Um objeto do projeto, com estas etiquetas, muda.
-    fn contar_mudanca(&mut self, tx: &Tx<'_>, tipo: TipoObjeto, etiquetas: &[Id<Etiqueta>]) {
-        let comparacao = &mut self.resumo.comparacao;
-        comparacao.registrar_mudanca(tipo);
-        if self.conversao.veio_do_revit
+    /// O arquivo é do Revit, e o objeto do projeto que ele traz de novo, com estas etiquetas, não era.
+    fn veio_de_ifc(&self, tx: &Tx<'_>, etiquetas: &[Id<Etiqueta>]) -> bool {
+        self.conversao.veio_do_revit
             && !tem_etiqueta(tx.projeto(), etiquetas, ETIQUETA_VEIO_DO_REVIT)
-        {
-            comparacao.vieram_de_ifc += 1;
+    }
+
+    /// Um objeto do projeto que o arquivo traz, com estas etiquetas, muda.
+    fn contar_mudanca(&mut self, tx: &Tx<'_>, tipo: TipoObjeto, etiquetas: &[Id<Etiqueta>]) {
+        self.resumo.comparacao.registrar_mudanca(tipo);
+        if self.veio_de_ifc(tx, etiquetas) {
+            self.resumo.comparacao.vieram_de_ifc += 1;
         }
+    }
+
+    /// Um objeto que o arquivo não traz muda, por causa do que ele traz. Não ganha a origem.
+    fn mudar_o_da_pessoa<T: Objeto>(
+        &mut self,
+        tx: &mut Tx<'_>,
+        id: Id<T>,
+        tipo: TipoObjeto,
+        mudar: impl FnOnce(&mut T),
+    ) -> Result<(), modelo::Erro> {
+        self.resumo.comparacao.registrar_mudanca(tipo);
+        self.resumo.atualizados += 1;
+        tx.alterar(id, mudar)
+    }
+
+    /// Diz que o cômodo ficou com pé-direito próprio.
+    fn avisar_altura_mantida(&mut self, nome: &str, altura: &AlturaMantida) {
+        self.resumo.avisos.push(AvisoIfc {
+            codigo: "IR026",
+            global_id: None,
+            nome: Some(nome.to_string()),
+            texto: format!(
+                "o forro ou um ponto do cômodo não cabe no pé-direito de {} mm: o cômodo ficou com {} mm",
+                altura.nao_serve, altura.ficou
+            ),
+        });
     }
 
     /// Um objeto de malha de referência com o mesmo Id (GlobalId) de um nativo que entra é o mesmo elemento: antes ele
@@ -224,20 +261,21 @@ impl<'a> Aplicacao<'a> {
         let malha = tx.remover(id)?;
         self.soltos.push(malha.recurso);
         self.soltos.extend(malha.recurso_original);
-        use TipoObjeto::{Abertura, Forro, Parede, Piso};
-        let nome_perdido =
-            matches!(tipo, Parede | Abertura | Piso | Forro) && !nome_gerado(&malha.nome);
+        use TipoObjeto::{Abertura, Comodo, Forro, Parede, Piso};
+        let nome_perdido = match tipo {
+            _ if nome_gerado(&malha.nome) => "",
+            Comodo => "; o nome dado a ele saiu junto, porque o nome do cômodo vem do arquivo",
+            Parede | Abertura | Piso | Forro => {
+                "; o nome dado a ele saiu junto, porque esse tipo de objeto não tem nome"
+            }
+            _ => "",
+        };
         self.resumo.avisos.push(AvisoIfc {
             codigo: "IR025",
             global_id: None,
             nome: Some(malha.nome.clone()),
             texto: format!(
-                "objeto de malha de referência com o mesmo GlobalId: saiu, e o objeto nativo entrou no lugar{}",
-                if nome_perdido {
-                    "; o nome dado a ele saiu junto, porque esse tipo de objeto não tem nome"
-                } else {
-                    ""
-                }
+                "objeto de malha de referência com o mesmo GlobalId: saiu, e o objeto nativo entrou no lugar{nome_perdido}"
             ),
         });
         Ok(Some(malha))
@@ -267,7 +305,7 @@ impl<'a> Aplicacao<'a> {
                 presumido: self.conversao.pes_direitos_a_definir.get(&objeto).copied(),
                 veio_do_revit,
                 a_definir: tem_etiqueta(tx.projeto(), etiquetas, ETIQUETA_A_DEFINIR_PE_DIREITO),
-                segue_o_arquivo: e_nivel && (!veio_do_revit || ninguem_corrigiu),
+                segue_o_arquivo: e_nivel && ninguem_corrigiu,
             };
             PeDireito::escolher(do_arquivo, do_projeto, &sobre)
         } else if e_nivel {
@@ -338,7 +376,7 @@ impl<'a> Aplicacao<'a> {
             return Ok(());
         };
         let tem = |nome| tem_etiqueta(tx.projeto(), valor.etiquetas(), nome);
-        if !tem(ETIQUETA_VEIO_DO_REVIT) || tem(ETIQUETA_SO_A_FORMA) {
+        if !tem(ETIQUETA_VEIO_DO_REVIT) || tem(MotivoAConferir::SoAForma.etiqueta()) {
             return Ok(());
         }
         self.contar_mudanca(tx, T::TIPO, valor.etiquetas());
@@ -406,6 +444,7 @@ impl Conversao {
         let mut mapas = Mapas::default();
         // Antes de qualquer inserção.
         let depois = NiveisDepois::calcular(self, tx.projeto());
+        let alturas = AlturasDosComodos::calcular(self, tx.projeto());
         let mut ap = Aplicacao::nova(self, tx.projeto(), resumo);
 
         for (id, nivel) in &self.niveis {
@@ -465,19 +504,31 @@ impl Conversao {
             if let Some(atual) = &atual {
                 preservar_comodo(&mut c, atual);
             }
-            self.caber_o_forro(tx, *id, &mut c);
-            let da_pessoa = |ap: &Aplicacao<'_>, m: &ObjetoMalha| {
-                let nome = (!nome_gerado(&m.nome)).then(|| m.nome.clone());
-                (nome, ap.ambiente_da_pessoa(m))
-            };
+            if let Some(altura) = alturas.caber(tx.projeto(), Some(*id), novo, &mut c) {
+                ap.avisar_altura_mantida(&c.nome, &altura);
+            }
             let malha = tx.obter(Id::<ObjetoMalha>::de_uuid(novo.uuid()));
-            let (nome, sala) = malha.map_or((None, None), |m| da_pessoa(&ap, m));
+            let sala = malha.and_then(|m| ap.ambiente_da_pessoa(m));
             ap.gravar(tx, *id, novo, c, atual, |c, _| {
-                c.nome = nome.unwrap_or(std::mem::take(&mut c.nome));
                 c.ambiente = sala.or(c.ambiente);
             })?;
             mapas.comodos.insert(*id, novo);
             ap.resumo.comodos += 1;
+        }
+        // O cômodo que o arquivo não traz também segue o pavimento, que pode ter baixado.
+        let trazidos: HashSet<Id<Comodo>> = mapas.comodos.values().copied().collect();
+        let so_do_projeto: Vec<(Id<Comodo>, Comodo)> = tx
+            .projeto()
+            .comodos()
+            .iter()
+            .filter(|(id, _)| alturas.tem_o_que_caber(*id) && !trazidos.contains(id))
+            .map(|(id, c)| (id, c.clone()))
+            .collect();
+        for (id, mut c) in so_do_projeto {
+            if let Some(altura) = alturas.caber(tx.projeto(), None, id, &mut c) {
+                ap.avisar_altura_mantida(&c.nome, &altura);
+                ap.mudar_o_da_pessoa(tx, id, TipoObjeto::Comodo, |atual: &mut Comodo| *atual = c)?;
+            }
         }
 
         // As paredes do projeto como eram, e as que o arquivo escreveu ao contrário (a dele e a mesma virada): é
@@ -549,12 +600,13 @@ impl Conversao {
             do_arquivo.insert(novo);
             ap.resumo.aberturas += 1;
         }
-        // A porta que a pessoa pôs na parede e o arquivo não traz também segue a face de referência.
+        // A porta que a pessoa pôs na parede e o arquivo não traz também segue a face de referência, e a tomada (que
+        // ele nunca traz) também. A posição das duas ao longo da parede não muda: o início dela é o do projeto.
         let trocadas: HashMap<Id<Parede>, Parede> = antes
             .into_iter()
             .filter(|(id, de)| {
                 tx.obter(*id)
-                    .is_some_and(|p| p.lado_referencia != de.lado_referencia)
+                    .is_some_and(|para| referencia_trocou_de_face(de, para))
             })
             .collect();
         if !trocadas.is_empty() {
@@ -565,17 +617,32 @@ impl Conversao {
                 .filter(|(id, a)| trocadas.contains_key(&a.parede) && !do_arquivo.contains(id))
                 .map(|(id, a)| (id, a.clone()))
                 .collect();
-            for (id, mut a) in da_pessoa {
+            for (id, a) in da_pessoa {
                 let (Some(sentido), Some(para)) = (a.sentido, tx.obter(a.parede)) else {
                     continue;
                 };
                 let convertido = converter_sentido(sentido, &trocadas[&a.parede], para);
-                if convertido != sentido {
-                    ap.contar_mudanca(tx, TipoObjeto::Abertura, &a.etiquetas);
-                    ap.resumo.atualizados += 1;
+                ap.mudar_o_da_pessoa(tx, id, TipoObjeto::Abertura, |a: &mut Abertura| {
                     a.sentido = Some(convertido);
-                    tx.substituir(id, a)?;
-                }
+                })?;
+            }
+            let na_parede_trocada = |p: &Ponto| matches!(p.apoio, ApoioDoPonto::Parede { parede, .. } if trocadas.contains_key(&parede));
+            let pontos: Vec<Id<Ponto>> = tx
+                .projeto()
+                .pontos()
+                .iter()
+                .filter(|(_, p)| na_parede_trocada(p))
+                .map(|(id, _)| id)
+                .collect();
+            for id in pontos {
+                ap.mudar_o_da_pessoa(tx, id, TipoObjeto::Ponto, |p: &mut Ponto| {
+                    if let ApoioDoPonto::Parede {
+                        lado_referencia, ..
+                    } = &mut p.apoio
+                    {
+                        *lado_referencia = !*lado_referencia;
+                    }
+                })?;
             }
         }
 
@@ -792,6 +859,7 @@ impl Conversao {
                 if atual.recurso != recurso {
                     ap.soltos.push(atual.recurso);
                 }
+                ap.soltos.extend(atual.recurso_original);
             }
             ap.gravar(tx, r.id, novo, malha, atual, |_, _| {})?;
             ap.resumo.referencias += 1;
@@ -799,27 +867,6 @@ impl Conversao {
 
         ap.remover_soltos(tx)?;
         Ok(())
-    }
-
-    /// O pé-direito do pavimento que ficou no projeto pode ser menor que o do arquivo, e um forro do arquivo não caber
-    /// no cômodo que o usa: o projeto inteiro seria recusado. Esse cômodo fica com o pé-direito do arquivo.
-    fn caber_o_forro(&self, tx: &Tx<'_>, id: Id<Comodo>, comodo: &mut Comodo) {
-        let Some(no_projeto) = tx.obter(comodo.nivel).map(|n| n.pe_direito) else {
-            return;
-        };
-        if !self.pe_direito_na_faixa || comodo.pe_direito.is_some() {
-            return;
-        }
-        let topo = |f: &Forro| f.altura + f.espessura;
-        let forros = self.forros.iter().filter(|(_, f)| f.comodo == id);
-        if forros.map(|(_, f)| topo(f)).any(|t| t > no_projeto) {
-            let do_arquivo = self
-                .comodos
-                .iter()
-                .find(|(outro, _)| *outro == id)
-                .and_then(|(_, c)| self.niveis.iter().find(|(n, _)| *n == c.nivel));
-            comodo.pe_direito = do_arquivo.map(|(_, n)| n.pe_direito);
-        }
     }
 }
 

@@ -27,9 +27,6 @@ pub const PE_DIREITO_DO_ULTIMO_NIVEL_MM: f64 = 2800.0;
 pub const PE_DIREITO_MINIMO_DO_REVIT_MM: f64 = 2000.0;
 /// E a maior, também aceita.
 pub const PE_DIREITO_MAXIMO_DO_REVIT_MM: f64 = 6000.0;
-/// Marca do objeto nativo que o arquivo novo do Revit traz só como malha: ele fica no projeto com a forma antiga.
-/// Começa por `modelo::PREFIXO_A_CONFERIR`. Fica gravada nos projetos: não muda.
-pub const ETIQUETA_SO_A_FORMA: &str = "A CONFERIR: o Revit agora traz só a forma";
 /// Tempo máximo padrão da conversão, o mesmo da leitura.
 pub const TEMPO_MAXIMO_CONVERSAO: Duration = crate::opcoes::TEMPO_MAXIMO;
 

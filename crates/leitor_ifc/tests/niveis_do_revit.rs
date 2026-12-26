@@ -9,8 +9,8 @@ use leitor_ifc::{
     AvisoIfc, Conversao, OpcoesConversao, OpcoesDoRevit, TipoObjeto, converter_bytes,
 };
 use modelo::{
-    Ambiente, Comodo, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_VEIO_DO_REVIT, Etiqueta, Fase, Forro,
-    Id, Nivel, Projeto,
+    Ambiente, ApoioDoPonto, Comodo, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_VEIO_DO_REVIT,
+    Etiqueta, Fase, Forro, Id, Nivel, Ponto, PontoPlanta, Projeto, TipoDePonto,
 };
 
 const DE_CIMA: &str = "1PavimentoDeCima000001";
@@ -341,6 +341,45 @@ fn importado_sem_a_opcao_e_depois_com_ela() {
     assert_eq!(do_terreo(&p), par(3100.0, &[]));
 }
 
+/// Importado do IFC, corrigido pela pessoa para um valor também plausível, e depois trazido do `.rvt`: fica o dela.
+/// Sem correção, segue o arquivo, também no último pavimento, que não tinha distância.
+#[test]
+fn a_correcao_no_projeto_que_veio_de_ifc_fica_ao_trazer_o_rvt() {
+    let mut p = aplicar(&de_ifc(&dois_pavimentos(3000.0)));
+    corrigir(&mut p, 2700.0);
+    for distancia in [3000.0, 3200.0] {
+        let avisos = trazer(&mut p, &do_revit(&dois_pavimentos(distancia)));
+        assert_eq!(terreo(&p).1.pe_direito, 2700.0, "{distancia}");
+        let do_nivel = |a: &&AvisoIfc| a.codigo == "IR026" && a.nome.as_deref() == Some("Terreo");
+        assert_eq!(avisos.iter().filter(do_nivel).count(), 1, "{avisos:?}");
+    }
+
+    let mut p = aplicar(&de_ifc(&dois_pavimentos(3000.0)));
+    trazer(&mut p, &do_revit(&dois_pavimentos(3200.0)));
+    assert_eq!(terreo(&p).1.pe_direito, 3200.0);
+
+    // Só o térreo no IFC: 2.800 mm. O `.rvt` traz o de cima, logo ou depois de uma versão que só tinha o térreo, em
+    // outra cota.
+    let um = texto(&[reta()]);
+    let mut subiu = do_revit(&um);
+    subiu.niveis[0].1.elevacao = 50.0;
+    for no_meio in [None, Some(subiu)] {
+        let mut p = aplicar(&de_ifc(&um));
+        assert_eq!(terreo(&p).1.pe_direito, 2800.0);
+        if let Some(c) = no_meio {
+            trazer(&mut p, &c);
+            assert_eq!(terreo(&p).1.elevacao, 50.0);
+            assert_eq!(do_terreo(&p), par(2800.0, &MARCADO), "ninguém confirmou");
+        }
+        trazer(&mut p, &do_revit(&dois_pavimentos(3000.0)));
+        assert_eq!(terreo(&p).1.pe_direito, 3000.0);
+    }
+    let mut p = aplicar(&de_ifc(&um));
+    corrigir(&mut p, 2700.0);
+    trazer(&mut p, &do_revit(&dois_pavimentos(3000.0)));
+    assert_eq!(terreo(&p).1.pe_direito, 2700.0);
+}
+
 /// A pessoa baixou o pé-direito, e o arquivo novo traz um forro que só cabe no dele: o cômodo fica com a altura do
 /// arquivo, em vez de o projeto recusar a importação inteira.
 #[test]
@@ -370,6 +409,84 @@ fn o_forro_que_nao_cabe_no_pe_direito_corrigido_nao_derruba_a_importacao() {
     };
     assert_eq!(forro(2600.0), None);
     assert_eq!(forro(2900.0), Some(3000.0));
+}
+
+/// O forro da pessoa, com o topo em 2.800 mm.
+fn forro_da_pessoa(comodo: Id<Comodo>) -> Forro {
+    Forro {
+        comodo,
+        material: None,
+        altura: 2780.0,
+        espessura: 20.0,
+        acabamento: String::new(),
+        contorno: None,
+        fase: Fase::Existente,
+        etiquetas: Vec::new(),
+    }
+}
+
+/// A luz de teto da pessoa, a 2.750 mm.
+fn luz_da_pessoa(comodo: Id<Comodo>, ponto: PontoPlanta) -> Ponto {
+    Ponto {
+        tipo: TipoDePonto::LuzDeTeto,
+        apoio: ApoioDoPonto::Forro { comodo, ponto },
+        altura: Some(2750.0),
+        circuito: None,
+        observacao: String::new(),
+        fase: Fase::Existente,
+        etiquetas: Vec::new(),
+    }
+}
+
+/// O pavimento baixou no arquivo novo, e o forro que a pessoa desenhou não cabe mais: o cômodo dele fica com a altura
+/// de antes, com aviso, em vez de o projeto recusar a importação inteira. Vale para todo IFC, e também para o cômodo
+/// que o arquivo não tem.
+#[test]
+fn o_forro_da_pessoa_que_deixa_de_caber_nao_derruba_a_importacao() {
+    for converter in [de_ifc as fn(&str) -> Conversao, do_revit] {
+        let com = |distancia: f64| converter(&com_comodo(dois_pavimentos(distancia), distancia));
+        let mut p = aplicar(&com(3000.0));
+        let do_arquivo = p.comodos().iter().next().expect("cômodo").0;
+        let da_pessoa = p
+            .transacao("cômodo da pessoa", |tx| {
+                let mut c = tx.obter(do_arquivo).expect("cômodo").clone();
+                assert_eq!(c.pe_direito, None);
+                c.nome = "Da pessoa".into();
+                Ok(tx.inserir(c))
+            })
+            .expect("cômodo da pessoa")
+            .0;
+        // O forro num, só a luz no outro: o modelo confere os dois.
+        p.transacao("da pessoa", |tx| {
+            let canto = tx.obter(da_pessoa).expect("cômodo").contorno[0];
+            tx.inserir(forro_da_pessoa(do_arquivo));
+            tx.inserir(luz_da_pessoa(da_pessoa, canto));
+            Ok(())
+        })
+        .expect("da pessoa");
+        let altura = |p: &Projeto, id: Id<Comodo>| p.obter(id).expect("cômodo").pe_direito;
+
+        // Cabe: nada muda no cômodo.
+        trazer(&mut p, &com(2800.0));
+        assert_eq!(terreo(&p).1.pe_direito, 2800.0);
+        assert_eq!([do_arquivo, da_pessoa].map(|id| altura(&p, id)), [None; 2]);
+
+        let c = com(2600.0);
+        assert_eq!(c.comparar(&p).mudam.get(&TipoObjeto::Comodo), Some(&2));
+        let avisos = trazer(&mut p, &c);
+        assert_eq!(terreo(&p).1.pe_direito, 2600.0);
+        let esperado = [Some(2800.0); 2];
+        assert_eq!([do_arquivo, da_pessoa].map(|id| altura(&p, id)), esperado);
+        let ir026 = |nome: &str| {
+            let do_comodo = |a: &&AvisoIfc| {
+                a.codigo == "IR026"
+                    && a.nome.as_deref() == Some(nome)
+                    && a.texto.contains("não cabe")
+            };
+            avisos.iter().filter(do_comodo).count()
+        };
+        assert_eq!((ir026("Sala"), ir026("Da pessoa")), (1, 1), "{avisos:?}");
+    }
 }
 
 /// No IFC comum nada muda: o nível segue o arquivo, e o ambiente fica com o do projeto, com o aviso.

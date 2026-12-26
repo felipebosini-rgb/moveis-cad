@@ -22,6 +22,7 @@
 //!
 //! Detalhes, tabela de avisos e de motivos: `docs/leitor-ifc-conversao.md`.
 
+mod altura_do_comodo;
 mod aplicar;
 mod contexto;
 mod degrau;
@@ -43,12 +44,12 @@ mod tipos;
 pub use geom::Deslocamento;
 pub use reimportacao::{Comparacao, TipoObjeto};
 pub use tipos::{
-    ABERTURAS_MAXIMAS_POR_PAREDE, AvisoIfc, Contagem, Conversao, DEGRAU_GRANDE_MM,
-    ETIQUETA_SO_A_FORMA, ErroAplicacao, MotivoReferencia, ObjetoAConferir, OpcoesConversao,
-    OpcoesDoRevit, PE_DIREITO_DO_ULTIMO_NIVEL_MM, PE_DIREITO_MAXIMO_DO_REVIT_MM,
-    PE_DIREITO_MINIMO_DO_REVIT_MM, PONTOS_MAXIMOS_POLILINHA, ParedeSimplificada,
-    PeitorilSimplificado, PendenteDeReferencia, PontaDaParede, QUEDA_GRANDE_MM, ReferenciaLida,
-    RelatorioConversao, ResumoAplicacao, SuspeitaDoRevit, TEMPO_MAXIMO_CONVERSAO,
+    ABERTURAS_MAXIMAS_POR_PAREDE, AvisoIfc, Contagem, Conversao, DEGRAU_GRANDE_MM, ErroAplicacao,
+    MotivoReferencia, ObjetoAConferir, OpcoesConversao, OpcoesDoRevit,
+    PE_DIREITO_DO_ULTIMO_NIVEL_MM, PE_DIREITO_MAXIMO_DO_REVIT_MM, PE_DIREITO_MINIMO_DO_REVIT_MM,
+    PONTOS_MAXIMOS_POLILINHA, ParedeSimplificada, PeitorilSimplificado, PendenteDeReferencia,
+    PontaDaParede, QUEDA_GRANDE_MM, ReferenciaLida, RelatorioConversao, ResumoAplicacao,
+    SuspeitaDoRevit, TEMPO_MAXIMO_CONVERSAO,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

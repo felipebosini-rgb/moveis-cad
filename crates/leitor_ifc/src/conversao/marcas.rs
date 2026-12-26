@@ -4,10 +4,11 @@
 //!
 //! A conversão junta as suspeitas de duas origens em `Conversao::a_conferir`: as dela (ponta e peitoril
 //! simplificados de risco) e as da leitura do `.rvt` (`OpcoesConversao::suspeitas_do_revit`, por GlobalId). As
-//! etiquetas só nascem na aplicação, no objeto que ela **cria**. O que já está no projeto fica com as etiquetas
-//! dele, então a marca que a pessoa tirou não volta, com duas exceções: a parede que mudou no arquivo recebe de
-//! novo as suspeitas, e o nativo que o arquivo novo só traz como malha recebe [`ETIQUETA_SO_A_FORMA`] (ver
-//! "Reimportação" no documento). A marca "A DEFINIR: pé-direito" nasce do mesmo jeito.
+//! etiquetas só nascem na aplicação, no objeto que ela **cria** e no que veio de IFC e ela **muda**, que passa a ser
+//! do Revit. O que já está no projeto fica com as etiquetas dele, então a marca que a pessoa tirou não volta, com
+//! duas exceções: a parede que mudou no arquivo recebe de novo as suspeitas, e o nativo que o arquivo novo só traz
+//! como malha recebe `MotivoAConferir::SoAForma` (ver "Reimportação" no documento). A marca "A DEFINIR: pé-direito"
+//! nasce do mesmo jeito.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -16,7 +17,7 @@ use modelo::{
     MotivoAConferir, NomeTabela, Objeto, Tx, Uuid, VistaProjeto,
 };
 
-use super::tipos::{AvisoIfc, Conversao, ETIQUETA_SO_A_FORMA, ObjetoAConferir, SuspeitaDoRevit};
+use super::tipos::{AvisoIfc, Conversao, ObjetoAConferir, SuspeitaDoRevit};
 
 /// Cinza da marca de origem e laranja da "A CONFERIR": as mesmas cores das marcas do reconhecimento do DWG.
 const COR_DA_ORIGEM: [u8; 3] = [120, 120, 120];
@@ -169,7 +170,8 @@ fn acrescentar(tx: &mut Tx<'_>, etiquetas: &mut Vec<Id<Etiqueta>>, nome: &str, c
 
 /// Marca o nativo do projeto que o arquivo novo do Revit só traz como malha.
 pub(super) fn marcar_so_a_forma(tx: &mut Tx<'_>, etiquetas: &mut Vec<Id<Etiqueta>>) {
-    acrescentar(tx, etiquetas, ETIQUETA_SO_A_FORMA, COR_A_CONFERIR);
+    let nome = MotivoAConferir::SoAForma.etiqueta();
+    acrescentar(tx, etiquetas, nome, COR_A_CONFERIR);
 }
 
 /// Marca o pé-direito de 2.800 mm num pavimento ou ambiente que o projeto já tinha. "Veio do Revit" vai junto: é
@@ -204,8 +206,7 @@ impl Marcador {
     pub(super) fn etiquetas<T: Objeto>(&self, tx: &mut Tx<'_>, id: Id<T>) -> Vec<Id<Etiqueta>> {
         let mut etiquetas = Vec::new();
         if self.veio_do_revit {
-            acrescentar(tx, &mut etiquetas, ETIQUETA_VEIO_DO_REVIT, COR_DA_ORIGEM);
-            self.acrescentar_suspeitas(tx, id, &mut etiquetas);
+            self.passar_ao_revit(tx, id, &mut etiquetas);
         }
         if self.a_definir.contains(&IdQualquer::de(id)) {
             let nome = ETIQUETA_A_DEFINIR_PE_DIREITO;
@@ -239,6 +240,17 @@ impl Marcador {
             }
         }
         etiquetas
+    }
+
+    /// A origem e as suspeitas do objeto `id` da conversão, que entra ou que veio de IFC e o arquivo do Revit mudou.
+    pub(super) fn passar_ao_revit<T: Objeto>(
+        &self,
+        tx: &mut Tx<'_>,
+        id: Id<T>,
+        etiquetas: &mut Vec<Id<Etiqueta>>,
+    ) {
+        acrescentar(tx, etiquetas, ETIQUETA_VEIO_DO_REVIT, COR_DA_ORIGEM);
+        self.acrescentar_suspeitas(tx, id, etiquetas);
     }
 
     /// Acrescenta as marcas de suspeita do objeto `id` da conversão que `etiquetas` ainda não tem.

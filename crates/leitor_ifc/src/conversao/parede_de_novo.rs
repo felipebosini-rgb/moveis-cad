@@ -4,7 +4,9 @@
 //! A posição da abertura conta a partir do início da parede, e a dobradiça e o lado para onde a folha abre contam
 //! do lado de referência dela (ver `modelo::SentidoAbertura`). Os três mudam de valor quando a parede é escrita ao
 //! contrário, sem nada mudar na obra. Aqui a parede do arquivo é reescrita no sentido da do projeto, com as
-//! aberturas dela, e o sentido que a pessoa deu à porta é convertido quando o lado de referência troca de face.
+//! aberturas dela, e o sentido que a pessoa deu à porta é convertido quando o lado de referência troca de face. O
+//! ponto de instalação da parede (tomada, interruptor) também conta do início e do lado de referência: a posição
+//! dele continua valendo, porque o início fica onde estava, e o lado é convertido como o sentido da porta.
 
 use modelo::{Abertura, LadoPorta, LadoReferencia, Parede, PontoPlanta, SentidoAbertura};
 
@@ -14,6 +16,15 @@ use super::geom::proximo;
 /// diferença). Uma parede que só girou no arquivo novo fica com o sentido dele.
 const COSSENO_DA_INVERTIDA: f64 = -0.99;
 
+/// Até onde, em mm, uma das pontas pode ter ido para a parede ainda ser a mesma escrita ao contrário. É o que a separa
+/// da parede de um prédio que girou meia volta.
+///
+/// Vale a ponta que andou menos, porque a parede cresce ou encurta por uma ponta, quanto for, com a outra no canto. O
+/// metro cobre a ponta que também andou: o canto refeito com outra espessura (até 570 mm nos projetos medidos) e um
+/// ajuste de posição na mesma revisão. No giro, as duas pontas andam o mesmo tanto, o dobro da distância do meio da
+/// parede ao centro do giro: só passa por invertida a parede que tem o meio a menos de 500 mm dele.
+const PONTA_QUE_FICOU_MM: f64 = 1000.0;
+
 /// Direção unitária do início ao fim, ou zero na parede sem comprimento.
 fn direcao(p: &Parede) -> [f64; 2] {
     let (x, y) = (p.fim.x - p.inicio.x, p.fim.y - p.inicio.y);
@@ -21,9 +32,12 @@ fn direcao(p: &Parede) -> [f64; 2] {
     if l > 0.0 { [x / l, y / l] } else { [0.0, 0.0] }
 }
 
+/// Se as duas são a mesma parede, com o início de uma no fim da outra.
 pub(super) fn invertidas(a: &Parede, b: &Parede) -> bool {
     let (u, v) = (direcao(a), direcao(b));
+    let andou = |p: PontoPlanta, q: PontoPlanta| (p.x - q.x).hypot(p.y - q.y);
     u[0] * v[0] + u[1] * v[1] < COSSENO_DA_INVERTIDA
+        && andou(a.inicio, b.fim).min(andou(a.fim, b.inicio)) <= PONTA_QUE_FICOU_MM
 }
 
 /// A mesma parede, do fim para o início.
@@ -116,11 +130,17 @@ fn referencia_a_esquerda(p: &Parede) -> bool {
     p.lado_referencia != LadoReferencia::Direito
 }
 
+/// Se o lado de referência de `para` é a outra face da parede `de`. Virar a parede troca as faces de lado, e o lado de
+/// referência passa ou não junto. É a condição para converter o que se conta a partir dele: o sentido da porta e o
+/// lado do ponto de instalação (`ApoioDoPonto::Parede`).
+pub(super) fn referencia_trocou_de_face(de: &Parede, para: &Parede) -> bool {
+    (referencia_a_esquerda(de) == referencia_a_esquerda(para)) == invertidas(de, para)
+}
+
 /// O sentido `s`, dado na parede `de`, escrito na parede `para` sem mudar a porta na obra: a dobradiça segue na mesma
 /// ponta do vão, e a folha abre para a mesma face.
 pub(super) fn converter_sentido(s: SentidoAbertura, de: &Parede, para: &Parede) -> SentidoAbertura {
-    // Virar a parede troca as pontas e as faces, e o lado de referência passa ou não junto.
-    if (referencia_a_esquerda(de) == referencia_a_esquerda(para)) != invertidas(de, para) {
+    if !referencia_trocou_de_face(de, para) {
         return s;
     }
     SentidoAbertura {

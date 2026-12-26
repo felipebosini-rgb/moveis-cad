@@ -18,14 +18,17 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::Infallible;
 
 use modelo::{
-    Abertura, Ambiente, Cobertura, Comodo, DetalheDaEsquadria, Erro, Escada, Etiqueta, Forro, Id,
-    IdQualquer, Laje, Material, Nivel, Objeto, ObjetoMalha, Parede, Pilar, Piso, Projeto, Recurso,
-    TipoDeFolha, Uuid, Viga, VistaProjeto,
+    Abertura, Ambiente, Cobertura, Comodo, DetalheDaEsquadria, ETIQUETA_VEIO_DO_REVIT, Escada,
+    Etiqueta, Forro, Id, Laje, Material, Nivel, Objeto, ObjetoMalha, Parede, Pilar, Piso, Projeto,
+    Recurso, TipoDeFolha, Uuid, Viga, VistaProjeto,
 };
 use sha2::{Digest, Sha256};
 
 use super::geom::proximo;
-use super::tipos::{AgregadorNativo, Conversao, ErroAplicacao, ResumoAplicacao};
+use super::marcas::tem_etiqueta;
+use super::tipos::{
+    AgregadorNativo, Conversao, ErroAplicacao, PE_DIREITO_DO_ULTIMO_NIVEL_MM, ResumoAplicacao,
+};
 
 /// Um objeto que a conversão traz: o tipo dele na prévia e as etiquetas.
 pub(super) trait DoArquivo: Objeto + PartialEq {
@@ -62,7 +65,7 @@ do_arquivo!(
     ObjetoMalha => Referencia,
 );
 
-/// Os tipos de objeto que a conversão produz, na ordem de dependência.
+/// Os tipos de objeto que a conversão produz ou que mudam com ela, na ordem de dependência.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TipoObjeto {
     Nivel,
@@ -75,6 +78,9 @@ pub enum TipoObjeto {
     Pilar,
     Viga,
     Laje,
+    /// Ponto de instalação da pessoa (tomada, interruptor...): o arquivo não traz nenhum, mas o lado dele segue o lado
+    /// de referência da parede.
+    Ponto,
     /// Malha de referência (laje, pilar, móvel de outro programa...).
     Referencia,
 }
@@ -93,6 +99,7 @@ impl TipoObjeto {
             TipoObjeto::Pilar => "pilares",
             TipoObjeto::Viga => "vigas",
             TipoObjeto::Laje => "lajes",
+            TipoObjeto::Ponto => "pontos de instalação",
             TipoObjeto::Referencia => "objetos de referência",
         }
     }
@@ -115,9 +122,14 @@ pub struct Comparacao {
     /// Só no arquivo do Revit, e só da primeira vez, o nativo ganha a marca de que o Revit agora traz só a forma:
     /// isso é uma mudança, e conta também em `mudam`, no tipo do nativo.
     pub conflitos: BTreeMap<TipoObjeto, usize>,
-    /// Dos que mudam, quantos vieram de um IFC comum e agora são atualizados pelo arquivo do Revit: os que não têm a
-    /// etiqueta "Veio do Revit". Sempre zero se a conversão não é de um `.rvt` (`OpcoesDoRevit::marcar`).
+    /// Dos que mudam, quantos vieram de um IFC comum e agora são atualizados pelo arquivo do Revit: os que ele traz e
+    /// não têm a etiqueta "Veio do Revit", que passam a ter. O que é da pessoa e muda junto (a porta e a tomada dela)
+    /// não conta. Sempre zero se a conversão não é de um `.rvt` (`OpcoesDoRevit::marcar`).
     pub vieram_de_ifc: usize,
+    /// Por que o projeto recusaria a importação inteira, se a pessoa aplicasse: por exemplo, a parede encurtou no
+    /// arquivo e a tomada dela ficou para fora. `None` é que ela entra. Com a recusa, a conta dos objetos pode parar no
+    /// meio.
+    pub recusa: Option<String>,
 }
 
 impl Comparacao {
@@ -194,7 +206,7 @@ pub(crate) fn preservar_nivel_da_parede(
 pub(super) struct NiveisDepois {
     mais_baixo: Option<Id<Nivel>>,
     ambientes: HashMap<Id<Ambiente>, Option<Id<Nivel>>>,
-    /// Só com `OpcoesDoRevit::pe_direito_na_faixa`: ver [`na_distancia_do_proximo`].
+    /// Só com `OpcoesDoRevit::pe_direito_na_faixa`: ver [`com_o_valor_da_conversao`].
     pe_direito_do_arquivo: HashSet<Id<Nivel>>,
 }
 
@@ -239,8 +251,9 @@ impl NiveisDepois {
             let do_arquivo: HashSet<Id<Nivel>> =
                 conversao.niveis.iter().map(|(id, _)| *id).collect();
             let todos = || projeto.niveis().iter();
-            pe_direito_do_arquivo.extend(na_distancia_do_proximo(todos().collect()));
-            pe_direito_do_arquivo.extend(na_distancia_do_proximo(
+            pe_direito_do_arquivo.extend(com_o_valor_da_conversao(projeto, todos().collect()));
+            pe_direito_do_arquivo.extend(com_o_valor_da_conversao(
+                projeto,
                 todos().filter(|(id, _)| do_arquivo.contains(id)).collect(),
             ));
         }
@@ -267,16 +280,27 @@ impl NiveisDepois {
     }
 }
 
-/// Os pavimentos em que o pé-direito é a distância até o próximo, que é a conta da conversão. O projeto não guarda de
-/// onde veio o valor, mas guarda as cotas: se ele confere com elas, não foi a pessoa que o pôs.
-fn na_distancia_do_proximo(mut niveis: Vec<(Id<Nivel>, &Nivel)>) -> Vec<Id<Nivel>> {
+/// Os pavimentos em que o pé-direito é o que a conversão dá: a distância até o próximo ou, no último, os 2.800 mm. O
+/// projeto não guarda de onde veio o valor, mas guarda as cotas: se ele confere com elas, não foi a pessoa que o pôs.
+/// No último que veio do Revit os 2.800 mm sem a marca "A DEFINIR" são os que a pessoa confirmou, e não contam.
+fn com_o_valor_da_conversao(
+    projeto: VistaProjeto<'_>,
+    mut niveis: Vec<(Id<Nivel>, &Nivel)>,
+) -> Vec<Id<Nivel>> {
     niveis.sort_by(|(_, a), (_, b)| a.elevacao.total_cmp(&b.elevacao));
     let mut achados = Vec::new();
     for (i, (id, n)) in niveis.iter().enumerate() {
         let proximo_nivel = niveis[i + 1..]
             .iter()
             .find(|(_, outro)| outro.elevacao > n.elevacao);
-        if proximo_nivel.is_some_and(|(_, p)| proximo(p.elevacao - n.elevacao, n.pe_direito)) {
+        let da_conversao = match proximo_nivel {
+            Some((_, p)) => proximo(p.elevacao - n.elevacao, n.pe_direito),
+            None => {
+                proximo(n.pe_direito, PE_DIREITO_DO_ULTIMO_NIVEL_MM)
+                    && !tem_etiqueta(projeto, &n.etiquetas, ETIQUETA_VEIO_DO_REVIT)
+            }
+        };
+        if da_conversao {
             achados.push(*id);
         }
     }
@@ -292,7 +316,8 @@ pub(super) enum PeDireito {
     DoProjeto,
     /// O do projeto, com o aviso `IR026`.
     DoProjetoComAviso,
-    /// Os 2.800 mm, com a marca: o projeto tem a distância que não serve, de uma importação sem a regra.
+    /// Os 2.800 mm, com a marca: o projeto tem a distância que não serve, ou os 2.800 mm sem marca, de uma importação
+    /// sem a regra.
     ADefinir,
 }
 
@@ -304,8 +329,8 @@ pub(super) struct SobreOPeDireito {
     pub veio_do_revit: bool,
     /// O objeto do projeto ainda tem a marca "A DEFINIR: pé-direito".
     pub a_definir: bool,
-    /// Se ninguém mexeu, vale o do arquivo: o pavimento que veio de IFC ou que guarda o valor do arquivo de antes. O
-    /// ambiente, nunca: o pé-direito dele é do projeto.
+    /// Se ninguém mexeu, vale o do arquivo: o pavimento, vindo de IFC ou do Revit, que guarda o valor do arquivo de
+    /// antes. O ambiente, nunca: o pé-direito dele é do projeto.
     pub segue_o_arquivo: bool,
 }
 
@@ -314,8 +339,14 @@ impl PeDireito {
     /// marca, nunca sai.
     pub(super) fn escolher(do_arquivo: f64, do_projeto: f64, s: &SobreOPeDireito) -> Self {
         match s.presumido {
-            Some(Some(distancia))
-                if !s.veio_do_revit && !s.a_definir && proximo(do_projeto, distancia) =>
+            // Sem a marca, o valor da conversão passaria por confirmado assim que o objeto fosse do Revit.
+            Some(distancia)
+                if !s.veio_do_revit
+                    && !s.a_definir
+                    && proximo(
+                        do_projeto,
+                        distancia.unwrap_or(PE_DIREITO_DO_ULTIMO_NIVEL_MM),
+                    ) =>
             {
                 PeDireito::ADefinir
             }
@@ -329,10 +360,9 @@ impl PeDireito {
 
 /// O cômodo pode ter sido reagrupado pela pessoa em outro ambiente: o ambiente é o do projeto. As
 /// medidas travadas (conferidas na obra) são da pessoa: o arquivo não as traz, então ficam as do
-/// projeto, mesmo que o contorno do arquivo tenha mudado. O nome também, como no ambiente e no pilar: senão,
-/// o que o cômodo herda da malha de que ele tomou o lugar se perderia na vez seguinte.
+/// projeto, mesmo que o contorno do arquivo tenha mudado. O nome vem do arquivo: o cômodo que o arquiteto
+/// renomeou chega com o nome novo.
 pub(crate) fn preservar_comodo(novo: &mut Comodo, atual: &Comodo) {
-    novo.nome = atual.nome.clone();
     novo.ambiente = atual.ambiente;
     novo.etiquetas = atual.etiquetas.clone();
     novo.medidas_travadas = atual.medidas_travadas.clone();
@@ -486,19 +516,17 @@ impl Conversao {
             })
         };
         let mut resumo = ResumoAplicacao::default();
-        // O erro de propósito encerra a transação sem validar a cópia. Se a aplicação parar antes, fica o que ela
-        // contou: é ela que diz o erro, quando a pessoa aplicar.
-        let fim_do_ensaio = Erro::ObjetoInexistente {
-            objeto: IdQualquer::de(Id::<Nivel>::de_uuid(Uuid::nil())),
-        };
-        let _ = projeto.clone().transacao("prévia do IFC", |tx| {
-            match self.aplicar_com(tx, &mut registrar, true, &mut resumo) {
-                Ok(()) => Err::<(), Erro>(fim_do_ensaio),
-                Err(ErroAplicacao::Modelo(e)) => Err(e),
-                Err(ErroAplicacao::Registro(nunca)) => match nunca {},
-            }
+        // A transação valida a cópia como vai validar o projeto: o que ela recusar, a pessoa fica sabendo antes.
+        let ensaio = projeto.clone().transacao("prévia do IFC", |tx| {
+            self.aplicar_com(tx, &mut registrar, true, &mut resumo)
+                .map_err(|e| match e {
+                    ErroAplicacao::Modelo(e) => e,
+                    ErroAplicacao::Registro(nunca) => match nunca {},
+                })
         });
-        resumo.comparacao
+        let mut comparacao = resumo.comparacao;
+        comparacao.recusa = ensaio.err().map(|e| e.to_string());
+        comparacao
     }
 
     /// A conversão só com os níveis escolhidos (os Ids de `niveis`). Um ambiente sem nível fica. Um

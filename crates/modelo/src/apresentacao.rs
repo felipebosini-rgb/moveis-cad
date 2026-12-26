@@ -58,17 +58,22 @@ pub enum MotivoAConferir {
     PontaSimplificada,
     /// O fundo do furo era inclinado com queda grande, e o peitoril entrou pelo trecho plano.
     PeitorilSimplificado,
+    /// O arquivo novo do Revit traz este objeto só como malha, sem as medidas: ele ficou no projeto como estava. É a
+    /// aplicação que dá e tira esta marca, e não a leitura. O projeto não guarda que ela já foi conferida: trazer o
+    /// mesmo arquivo de novo a repõe.
+    SoAForma,
 }
 
 impl MotivoAConferir {
     /// Todos os motivos, na ordem da lista.
-    pub const TODOS: [MotivoAConferir; 6] = [
+    pub const TODOS: [MotivoAConferir; 7] = [
         MotivoAConferir::FormaEmCaixa,
         MotivoAConferir::AlturaOuEspessura,
         MotivoAConferir::Comprimento,
         MotivoAConferir::SemDesenhoSalvo,
         MotivoAConferir::PontaSimplificada,
         MotivoAConferir::PeitorilSimplificado,
+        MotivoAConferir::SoAForma,
     ];
 
     /// O nome da etiqueta. Fica gravado nos projetos: não muda. Começa sempre por [`PREFIXO_A_CONFERIR`].
@@ -80,6 +85,7 @@ impl MotivoAConferir {
             MotivoAConferir::SemDesenhoSalvo => "A CONFERIR: sem desenho salvo",
             MotivoAConferir::PontaSimplificada => "A CONFERIR: ponta simplificada",
             MotivoAConferir::PeitorilSimplificado => "A CONFERIR: peitoril simplificado",
+            MotivoAConferir::SoAForma => "A CONFERIR: o Revit agora traz só a forma",
         }
     }
 
@@ -103,6 +109,9 @@ impl MotivoAConferir {
             }
             MotivoAConferir::PeitorilSimplificado => {
                 "o fundo do vão é inclinado e o peitoril entrou pelo trecho plano: confira a altura"
+            }
+            MotivoAConferir::SoAForma => {
+                "o arquivo novo do Revit não traz as medidas deste objeto: ele ficou como estava e pode ter mudado"
             }
         }
     }
@@ -229,6 +238,7 @@ mod testes {
                 "A CONFERIR: sem desenho salvo",
                 "A CONFERIR: ponta simplificada",
                 "A CONFERIR: peitoril simplificado",
+                "A CONFERIR: o Revit agora traz só a forma",
             ],
             "o nome fica gravado nos projetos"
         );
@@ -238,6 +248,7 @@ mod testes {
             assert!(nome.to_ascii_lowercase().contains("conferir"), "{nome}");
             assert!(!nome.to_lowercase().contains("perfil"), "{nome}");
             assert_eq!(MotivoAConferir::da_etiqueta(nome), Some(m));
+            assert!(!m.explicacao().is_empty(), "{nome}");
         }
         assert_eq!(ETIQUETA_VEIO_DO_REVIT, "Veio do Revit");
         let origem = ETIQUETA_VEIO_DO_REVIT.to_lowercase();

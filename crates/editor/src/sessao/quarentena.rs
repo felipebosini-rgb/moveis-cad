@@ -1517,6 +1517,14 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
         let mut s = Sessao::nova();
         s.importar_decoracao(CUBO_OBJ.as_bytes(), "cubo.obj", &SemRecursos)
             .expect("importar");
+        // A sessão pode compartilhar a cena com outros guardados dela (a memória de reimportação):
+        // o que conta é quantas referências o exame acrescenta.
+        let antes = s
+            .cenas_importadas()
+            .values()
+            .next()
+            .map(Arc::strong_count)
+            .expect("a cena está na sessão");
         // Uma versão de regras acima da do laudo: o objeto entra no exame.
         let itens = s.montar_itens_de_exame(inspecao::VERSAO_REGRAS_PADRAO + 1);
         assert_eq!(itens.len(), 1);
@@ -1526,7 +1534,7 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
             .next()
             .expect("a cena está na sessão");
         assert!(Arc::ptr_eq(&itens[0].cena, guardada));
-        // Uma referência no mapa e uma no item: nenhuma cópia.
-        assert_eq!(Arc::strong_count(guardada), 2);
+        // Uma referência a mais, a do item: nenhuma cópia.
+        assert_eq!(Arc::strong_count(guardada), antes + 1);
     }
 }

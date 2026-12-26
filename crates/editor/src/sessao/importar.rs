@@ -28,7 +28,8 @@ use crate::selecao::Item;
 const FOLGA_DA_IMPORTACAO: f64 = 500.0;
 
 /// Entrada de cache para reaproveitar a versão limpa e o laudo quando o mesmo arquivo
-/// (mesmo SHA-256) é reimportado na sessão ou no projeto.
+/// (mesmo SHA-256) é reimportado na sessão ou no projeto. As cenas e os bytes são compartilhados
+/// (`Arc`) com a sessão e com a `Importacao`, então a memória de reimportação quase não pesa.
 #[derive(Clone, Debug)]
 pub(crate) struct CacheDeReimportacao {
     pub formato: Formato,
@@ -59,7 +60,7 @@ impl Recursos for Registrador<'_> {
 /// versão limpa podem rodar numa thread de trabalho. Vem de [`Sessao::pedido_de_importacao`].
 pub struct PedidoDeImportacao {
     limites: LimitesDeEspessura,
-    cache_reimportacao: BTreeMap<String, CacheDeReimportacao>,
+    cache_reimportacao: BTreeMap<String, Arc<CacheDeReimportacao>>,
 }
 
 impl PedidoDeImportacao {
@@ -640,7 +641,7 @@ impl Sessao {
         resultado
     }
 
-    /// O que a preparação de uma importação precisa da sessão, copiado: o [`PedidoDeImportacao`]
+    /// O que a preparação de uma importação precisa da sessão, sem copiar cenas nem bytes: o [`PedidoDeImportacao`]
     /// roda fora da sessão (por exemplo, numa thread de trabalho enquanto a tela segue
     /// respondendo). Em sessão somente leitura, dá [`ErroImportar::SomenteLeitura`].
     pub fn pedido_de_importacao(&self) -> Result<PedidoDeImportacao, ErroImportar> {
@@ -691,9 +692,8 @@ impl Sessao {
                 .map_or_else(Vec::new, |q| q.codigos.clone());
             let falha_exame = quarentena_codigos.iter().any(|c| c == "B00");
             for hash in chaves_hash {
-                cache_reimportacao
-                    .entry(hash)
-                    .or_insert_with(|| CacheDeReimportacao {
+                cache_reimportacao.entry(hash).or_insert_with(|| {
+                    Arc::new(CacheDeReimportacao {
                         formato,
                         unidade_informada_original: cena_limpa.unidade_informada,
                         mm_por_unidade_original: malha
@@ -701,9 +701,9 @@ impl Sessao {
                             .unwrap_or(cena_limpa.mm_por_unidade),
                         externos: BTreeMap::new(),
                         saida: SaidaDoExame {
-                            cena_limpa: cena_limpa.as_ref().clone(),
-                            cena_corrigida: cena_limpa.as_ref().clone(),
-                            bytes_limpos: arq_limpo.principal.to_vec(),
+                            cena_limpa: Arc::clone(cena_limpa),
+                            cena_corrigida: Arc::clone(cena_limpa),
+                            bytes_limpos: Arc::clone(&arq_limpo.principal),
                             laudo: Some(laudo.clone()),
                             correcoes: Vec::new(),
                             falha_exame,
@@ -712,7 +712,8 @@ impl Sessao {
                             // A cena guardada já é a corrigida: os índices não mudaram.
                             mapa_nos: (0..cena_limpa.nos.len()).map(Some).collect(),
                         },
-                    });
+                    })
+                });
             }
         }
 
@@ -1459,7 +1460,7 @@ impl Sessao {
                 // está na sessão (talvez a que o refazer vai reinserir) fica como está.
                 self.importadas
                     .entry(ChaveCena::nova(recurso, mm_por_unidade))
-                    .or_insert_with(|| Arc::new(cena.clone()));
+                    .or_insert_with(|| Arc::clone(importacao.cena_compartilhada()));
                 self.arquivos
                     .entry(hash_limpo.clone())
                     .or_insert_with(|| arquivos_limpos.clone());
@@ -1487,22 +1488,26 @@ impl Sessao {
                 // próxima vez).
                 self.cache_reimportacao
                     .entry(importacao.hash_original().to_owned())
-                    .or_insert_with(|| CacheDeReimportacao {
-                        formato: importacao.formato(),
-                        unidade_informada_original: importacao.unidade_informada_original(),
-                        mm_por_unidade_original: importacao.mm_por_unidade_original(),
-                        externos: arquivos_originais.externos.clone(),
-                        saida: SaidaDoExame {
-                            cena_limpa: cena.clone(),
-                            cena_corrigida: importacao.cena_corrigida().clone(),
-                            bytes_limpos: arquivos_limpos.principal.to_vec(),
-                            laudo: importacao.laudo().cloned(),
-                            correcoes: importacao.correcoes().to_vec(),
-                            falha_exame: importacao.falha_exame(),
-                            quarentena_codigos: importacao.quarentena_codigos().to_vec(),
-                            partes_em_quarentena: importacao.partes_em_quarentena().to_vec(),
-                            mapa_nos: importacao.mapa_nos_corrigidos().to_vec(),
-                        },
+                    .or_insert_with(|| {
+                        Arc::new(CacheDeReimportacao {
+                            formato: importacao.formato(),
+                            unidade_informada_original: importacao.unidade_informada_original(),
+                            mm_por_unidade_original: importacao.mm_por_unidade_original(),
+                            externos: arquivos_originais.externos.clone(),
+                            saida: SaidaDoExame {
+                                cena_limpa: Arc::clone(importacao.cena_compartilhada()),
+                                cena_corrigida: Arc::clone(
+                                    importacao.cena_corrigida_compartilhada(),
+                                ),
+                                bytes_limpos: Arc::clone(&arquivos_limpos.principal),
+                                laudo: importacao.laudo().cloned(),
+                                correcoes: importacao.correcoes().to_vec(),
+                                falha_exame: importacao.falha_exame(),
+                                quarentena_codigos: importacao.quarentena_codigos().to_vec(),
+                                partes_em_quarentena: importacao.partes_em_quarentena().to_vec(),
+                                mapa_nos: importacao.mapa_nos_corrigidos().to_vec(),
+                            },
+                        })
                     });
             }
         }
@@ -1593,6 +1598,180 @@ mod testes_da_troca_por_arquivo {
                 .starts_with("Não foi possível trocar antigo por novo.obj"),
             "{}",
             s.mensagem()
+        );
+    }
+}
+
+#[cfg(test)]
+mod testes_do_compartilhamento {
+    use super::*;
+    use importador::recursos::RecursosEmMemoria;
+
+    /// Um cubo de 300 mm em OBJ (o mesmo de `testes_da_troca_por_arquivo`).
+    const CUBO: &str = "o Cubo\n\
+        v 0 0 0\nv 300 0 0\nv 300 300 0\nv 0 300 0\n\
+        v 0 0 300\nv 300 0 300\nv 300 300 300\nv 0 300 300\n\
+        f 1 2 3 4\nf 5 8 7 6\nf 1 5 6 2\nf 2 6 7 3\nf 3 7 8 4\nf 4 8 5 1\n";
+
+    /// Um cubo de 400 mm em OBJ com as faces viradas para fora. O `CUBO` acima tem faces viradas
+    /// e recebe correção visual (o original é guardado); este não recebe.
+    const CUBO_SADIO: &str = "o cubo\n\
+        v 0 0 0\nv 400 0 0\nv 400 400 0\nv 0 400 0\n\
+        v 0 0 400\nv 400 0 400\nv 400 400 400\nv 0 400 400\n\
+        f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\n\
+        f 2 3 7\nf 2 7 6\nf 3 4 8\nf 3 8 7\nf 4 1 5\nf 4 5 8\n";
+
+    fn preparar(s: &mut Sessao, nome: &str) -> Importacao {
+        s.preparar_importacao(CUBO.as_bytes(), nome, &RecursosEmMemoria::novo())
+            .expect("prepara")
+    }
+
+    /// O `CUBO_SADIO`, como "sadio.obj".
+    fn preparar_sadio(s: &mut Sessao) -> Importacao {
+        s.preparar_importacao(
+            CUBO_SADIO.as_bytes(),
+            "sadio.obj",
+            &RecursosEmMemoria::novo(),
+        )
+        .expect("prepara")
+    }
+
+    /// Hash do recurso limpo do único bloco do projeto.
+    fn hash_do_recurso_limpo(s: &Sessao) -> String {
+        let malha = s.projeto().malhas().iter().next().expect("um bloco").1;
+        s.projeto()
+            .obter(malha.recurso)
+            .expect("recurso")
+            .hash
+            .clone()
+    }
+
+    #[test]
+    fn depois_de_confirmar_cena_e_bytes_sao_os_mesmos_por_ponteiro() {
+        let mut s = Sessao::nova();
+        let i = preparar(&mut s, "antigo.obj");
+        s.confirmar_importacao(&i, ComoEntra::Decoracao).unwrap();
+        assert_eq!(s.importadas.len(), 1);
+        let na_sessao = s.importadas.values().next().unwrap();
+        let cache = s.cache_reimportacao.get(i.hash_original()).expect("cache");
+        assert!(Arc::ptr_eq(na_sessao, i.cena_compartilhada()));
+        assert!(Arc::ptr_eq(na_sessao, &cache.saida.cena_limpa));
+        assert!(Arc::ptr_eq(
+            i.cena_corrigida_compartilhada(),
+            &cache.saida.cena_corrigida
+        ));
+        let hash = hash_do_recurso_limpo(&s);
+        assert!(Arc::ptr_eq(
+            &i.arquivos_limpos().principal,
+            &s.arquivos[&hash].principal
+        ));
+        assert!(Arc::ptr_eq(
+            &i.arquivos_limpos().principal,
+            &cache.saida.bytes_limpos
+        ));
+    }
+
+    #[test]
+    fn o_pedido_de_importacao_compartilha_o_cache_da_sessao_sem_copiar() {
+        let mut s = Sessao::nova();
+        let i = preparar(&mut s, "antigo.obj");
+        s.confirmar_importacao(&i, ComoEntra::Decoracao).unwrap();
+        let pedido = s.pedido_de_importacao().unwrap();
+        let do_pedido = pedido
+            .cache_reimportacao
+            .get(i.hash_original())
+            .expect("entrada do arquivo original");
+        let da_sessao = s
+            .cache_reimportacao
+            .get(i.hash_original())
+            .expect("cache da sessão");
+        assert!(Arc::ptr_eq(do_pedido, da_sessao));
+    }
+
+    /// Sem o cache da sessão (como depois de reabrir o projeto), o pedido monta a entrada do
+    /// `.glb` limpo a partir da própria sessão, e ela aponta para as mesmas cenas e bytes.
+    #[test]
+    fn o_pedido_monta_a_entrada_do_glb_limpo_sem_copiar() {
+        let mut s = Sessao::nova();
+        let i = preparar_sadio(&mut s);
+        let limpo: Arc<[u8]> = Arc::clone(&i.arquivos_limpos().principal);
+        s.confirmar_importacao(&i, ComoEntra::Decoracao).unwrap();
+
+        let mut s2 = Sessao::nova();
+        let i2 = s2
+            .preparar_importacao(&limpo, "limpo.glb", &RecursosEmMemoria::novo())
+            .expect("prepara o glb limpo");
+        s2.confirmar_importacao(&i2, ComoEntra::Decoracao).unwrap();
+        let hash_em_uso = hash_do_recurso_limpo(&s2);
+        assert_eq!(i2.hash_original(), hash_em_uso.as_str());
+
+        s2.cache_reimportacao.clear();
+        let pedido = s2.pedido_de_importacao().unwrap();
+        let entrada = pedido
+            .cache_reimportacao
+            .get(&hash_em_uso)
+            .expect("entrada do glb limpo");
+        let cena_na_sessao = s2.importadas.values().next().unwrap();
+        assert!(Arc::ptr_eq(&entrada.saida.cena_limpa, cena_na_sessao));
+        assert!(Arc::ptr_eq(&entrada.saida.cena_corrigida, cena_na_sessao));
+        assert!(Arc::ptr_eq(
+            &entrada.saida.bytes_limpos,
+            &s2.arquivos[&hash_em_uso].principal
+        ));
+    }
+
+    #[test]
+    fn preparar_de_novo_o_mesmo_arquivo_reaproveita_a_cena_sem_copiar() {
+        let mut s = Sessao::nova();
+        let i1 = preparar(&mut s, "antigo.obj");
+        s.confirmar_importacao(&i1, ComoEntra::Decoracao).unwrap();
+        let i2 = preparar(&mut s, "antigo.obj");
+        assert!(i2.reaproveitado());
+        assert!(Arc::ptr_eq(
+            i1.cena_compartilhada(),
+            i2.cena_compartilhada()
+        ));
+        assert_eq!(i2.cena(), i1.cena());
+        assert_eq!(i2.laudo(), i1.laudo());
+        assert_eq!(i2.sugestoes(), i1.sugestoes());
+        assert_eq!(
+            i2.arquivos_limpos().principal,
+            i1.arquivos_limpos().principal
+        );
+    }
+
+    #[test]
+    fn duas_confirmacoes_do_mesmo_arquivo_nao_duplicam_recurso_nem_cena() {
+        let mut s = Sessao::nova();
+        let i1 = preparar_sadio(&mut s);
+        s.confirmar_importacao(&i1, ComoEntra::Decoracao).unwrap();
+        let i2 = preparar_sadio(&mut s);
+        s.confirmar_importacao(&i2, ComoEntra::Decoracao).unwrap();
+        assert_eq!(s.projeto().malhas().len(), 2);
+        assert_eq!(s.projeto().recursos().len(), 1);
+        assert_eq!(s.importadas.len(), 1);
+    }
+
+    #[test]
+    fn clonar_a_importacao_compartilha_a_cena_e_definir_unidade_no_clone_nao_mexe_na_original() {
+        let mut s = Sessao::nova();
+        let i = preparar(&mut s, "antigo.obj");
+        s.confirmar_importacao(&i, ComoEntra::Decoracao).unwrap();
+        let mut copia = i.clone();
+        assert!(Arc::ptr_eq(
+            copia.cena_compartilhada(),
+            i.cena_compartilhada()
+        ));
+        let mm_original = i.mm_por_unidade();
+        let cena_original: Cena = i.cena().clone();
+        let cena_na_sessao: Cena = s.importadas.values().next().unwrap().as_ref().clone();
+        copia.definir_unidade(10.0).unwrap();
+        assert_eq!(copia.mm_por_unidade(), 10.0);
+        assert_eq!(i.mm_por_unidade(), mm_original);
+        assert_eq!(i.cena(), &cena_original);
+        assert_eq!(
+            s.importadas.values().next().unwrap().as_ref(),
+            &cena_na_sessao
         );
     }
 }

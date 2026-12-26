@@ -12,7 +12,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use modelo::{Id, Transformacao};
+use modelo::{Id, ParteDaMalha, Transformacao};
 use vista3d::limite_de_malha::BYTES_POR_TRIANGULO;
 use vista3d::wgpu as wgpu_;
 use vista3d::{
@@ -515,8 +515,52 @@ fn chapas_e_decoracao_unica_ficam_diretas_e_blocos_pequenos_instanciados_batem()
     );
 }
 
-#[test]
-fn montar_agrupa_decoracoes_repetidas_em_uma_unica_malha_base() {
+/// OBJ com dois `o` (dois nós, um tetraedro cada): ocultar o nó 0 deixa o nó 1 visível.
+const OBJ_DOIS_NOS: &[u8] = b"o primeiro
+v 0 0 0
+v 100 0 0
+v 100 100 0
+v 0 100 100
+f 1 2 3
+f 1 2 4
+f 2 3 4
+f 3 1 4
+o segundo
+v 300 0 0
+v 400 0 0
+v 400 100 0
+v 300 100 100
+f 5 6 7
+f 5 6 8
+f 6 7 8
+f 7 5 8
+";
+
+/// OBJ de um nó só (um tetraedro).
+const OBJ_UM_NO: &[u8] =
+    b"v 0 0 0\nv 100 0 0\nv 100 100 0\nv 0 100 100\nf 1 2 3\nf 1 2 4\nf 2 3 4\nf 3 1 4\n";
+
+/// Monta a cena de decorações do OBJ `obj`: uma decoração por entrada de `objetos` (posição na
+/// obra e partes ocultas dela). Todas do mesmo recurso, em 1 mm por unidade.
+fn montar_decoracoes(obj: &[u8], objetos: &[(Transformacao, Vec<ParteDaMalha>)]) -> CenaVista {
+    let cena_imp = importador::ler_bytes(
+        importador::Formato::Obj,
+        obj,
+        &importador::recursos::SemRecursos,
+        &importador::Opcoes {
+            mm_por_unidade_padrao: 1.0,
+            ..importador::Opcoes::default()
+        },
+    )
+    .expect("obj válido");
+    montar_decoracoes_de(cena_imp, objetos)
+}
+
+/// Como [`montar_decoracoes`], com a cena importada pronta (o caso texturizado monta a sua).
+fn montar_decoracoes_de(
+    cena_imp: importador::Cena,
+    objetos: &[(Transformacao, Vec<ParteDaMalha>)],
+) -> CenaVista {
     use modelo::{Ambiente, ObjetoMalha, Projeto, Recurso};
 
     let mut projeto = Projeto::novo("Teste instâncias");
@@ -535,17 +579,17 @@ fn montar_agrupa_decoracoes_repetidas_em_uma_unica_malha_base() {
                 nivel: None,
                 etiquetas: vec![],
             });
-            for i in 0..3 {
+            for (posicao, ocultas) in objetos {
                 tx.inserir(ObjetoMalha {
                     credito: None,
                     parametrico: None,
                     ambiente,
                     recurso,
                     nome: "Vaso".into(),
-                    posicao: Transformacao::translacao((i as f64) * 300.0, 0.0, 0.0),
+                    posicao: *posicao,
                     dicas: None,
                     etiquetas: vec![],
-                    partes_ocultas: vec![],
+                    partes_ocultas: ocultas.clone(),
                     mm_por_unidade: Some(1.0),
                     impressoes_das_partes: vec![],
                     quarentena: None,
@@ -562,23 +606,223 @@ fn montar_agrupa_decoracoes_repetidas_em_uma_unica_malha_base() {
         .unwrap()
         .0;
 
-    let obj = b"v 0 0 0\nv 100 0 0\nv 100 100 0\nv 0 100 100\nf 1 2 3\nf 1 2 4\nf 2 3 4\nf 3 1 4\n";
-    let cena_imp = importador::ler_bytes(
-        importador::Formato::Obj,
-        obj,
-        &importador::recursos::SemRecursos,
-        &importador::Opcoes {
-            mm_por_unidade_padrao: 1.0,
-            ..importador::Opcoes::default()
-        },
-    )
-    .expect("obj válido");
     let mut cenas = CenasImportadas::new();
     cenas.insert(
         ChaveCena::nova(recurso, Some(1.0)),
         std::sync::Arc::new(cena_imp),
     );
-    let cena = CenaVista::montar(&projeto, &cenas);
+    CenaVista::montar(&projeto, &cenas)
+}
+
+/// Posição com rotação e deslocamento (graus em `rotacao_z`).
+fn posicao_com_giro() -> Transformacao {
+    Transformacao::translacao(1200.0, -450.0, 0.0).compor(&Transformacao::rotacao_z(30.0))
+}
+
+#[test]
+fn decoracao_unica_nao_guarda_malha_base_e_sai_igual_a_da_cena_com_duas() {
+    let unica = montar_decoracoes(OBJ_DOIS_NOS, &[(posicao_com_giro(), vec![])]);
+    assert!(unica.malhas_base.is_empty());
+    assert_eq!(unica.objetos.len(), 1);
+    assert!(unica.objetos[0].instancia.is_none());
+
+    let duas = montar_decoracoes(
+        OBJ_DOIS_NOS,
+        &[(posicao_com_giro(), vec![]), (posicao_com_giro(), vec![])],
+    );
+    let (a, b) = (&unica.objetos[0].malha, &duas.objetos[0].malha);
+    assert_eq!(a, b);
+    assert_eq!(unica.objetos[0].caixa, duas.objetos[0].caixa);
+}
+
+#[test]
+fn duas_copias_iguais_usam_uma_malha_base_e_as_duas_instanciam() {
+    let cena = montar_decoracoes(
+        OBJ_DOIS_NOS,
+        &[(posicao_com_giro(), vec![]), (posicao_com_giro(), vec![])],
+    );
+    assert_eq!(cena.malhas_base.len(), 1);
+    assert_eq!(cena.objetos.len(), 2);
+    for o in &cena.objetos {
+        let inst = o
+            .instancia
+            .as_ref()
+            .expect("cópia repetida deve referenciar malha-base");
+        assert_eq!(inst.base, 0);
+    }
+}
+
+/// PNG 4 x 4 opaca (a textura de cor do material).
+fn textura_png() -> Vec<u8> {
+    use image::ImageEncoder;
+    let imagem = image::RgbaImage::from_fn(4, 4, |x, y| {
+        image::Rgba([(x * 60) as u8, (y * 60) as u8, 90, 255])
+    });
+    let mut saida = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut saida)
+        .write_image(imagem.as_raw(), 4, 4, image::ExtendedColorType::Rgba8)
+        .expect("PNG de teste");
+    saida
+}
+
+/// Cena importada com dois nós de um triângulo cada, os dois no material 0 (cor e textura PNG).
+fn cena_importada_texturizada() -> importador::Cena {
+    use importador::Formato;
+    use importador::candidatas::Triangulo;
+    use importador::cena::{Eixo, Malha, Material, No, Textura};
+
+    const IDENTIDADE: [f64; 16] = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let t = |p: [[f64; 3]; 3]| Triangulo {
+        posicoes: p,
+        uvs: Some([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+        uv_para_veio: true,
+        material: Some(0),
+    };
+    importador::Cena {
+        formato: Formato::Glb,
+        nos: vec![
+            No {
+                indice_origem: 0,
+                nome: Some("primeiro".into()),
+                pai: None,
+                filhos: Vec::new(),
+                matriz_local: IDENTIDADE,
+                matriz_global: IDENTIDADE,
+                malha: Some(0),
+                extras: None,
+                candidata: None,
+                corpos: Vec::new(),
+            },
+            No {
+                indice_origem: 1,
+                nome: Some("segundo".into()),
+                pai: None,
+                filhos: Vec::new(),
+                matriz_local: IDENTIDADE,
+                matriz_global: IDENTIDADE,
+                malha: Some(1),
+                extras: None,
+                candidata: None,
+                corpos: Vec::new(),
+            },
+        ],
+        raizes: vec![0, 1],
+        malhas: vec![
+            Malha {
+                nome: Some("a".into()),
+                triangulos: vec![t([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0]])],
+                extras: None,
+            },
+            Malha {
+                nome: Some("b".into()),
+                triangulos: vec![t([
+                    [300.0, 0.0, 0.0],
+                    [400.0, 0.0, 0.0],
+                    [300.0, 100.0, 0.0],
+                ])],
+                extras: None,
+            },
+        ],
+        materiais: vec![Material {
+            nome: Some("Madeira".into()),
+            cor_base: [0.8, 0.4, 0.2, 1.0],
+            textura_cor_base: Some(0),
+            opacidade: 1.0,
+            vidro: false,
+            extras: None,
+        }],
+        texturas: vec![Textura {
+            nome: Some("cor".into()),
+            arquivo: None,
+            bytes: Some(Arc::from(textura_png())),
+        }],
+        mm_por_unidade: 1.0,
+        unidade_informada: true,
+        eixo_para_cima: Eixo::Z,
+        avisos: Vec::new(),
+        ocorrencias: Vec::new(),
+        gerador: Some("teste".to_owned()),
+        extras: None,
+        medicao_incompleta: None,
+    }
+}
+
+#[test]
+fn texturas_nao_se_repetem_entre_copias_com_partes_ocultas_diferentes() {
+    let cena = montar_decoracoes_de(
+        cena_importada_texturizada(),
+        &[
+            (posicao_com_giro(), vec![]),
+            (
+                posicao_com_giro(),
+                vec![ParteDaMalha { no: 0, corpo: None }],
+            ),
+            (posicao_com_giro(), vec![]),
+        ],
+    );
+    assert_eq!(cena.objetos.len(), 3);
+    assert_eq!(
+        cena.texturas.len(),
+        1,
+        "a textura do modelo entra uma vez só"
+    );
+    assert_eq!(
+        cena.malhas_base.len(),
+        1,
+        "só as duas cópias iguais ficam na base"
+    );
+    for (i, a) in cena.aparencias.iter().enumerate() {
+        for b in &cena.aparencias[i + 1..] {
+            assert_ne!(a, b, "aparência repetida: {a:?}");
+        }
+    }
+}
+
+#[test]
+fn decoracao_com_partes_ocultas_diferentes_fica_fora_da_base() {
+    let oculta_no_zero = vec![ParteDaMalha { no: 0, corpo: None }];
+    let cena = montar_decoracoes(
+        OBJ_DOIS_NOS,
+        &[
+            (posicao_com_giro(), vec![]),
+            (posicao_com_giro(), oculta_no_zero),
+            (posicao_com_giro(), vec![]),
+        ],
+    );
+    assert_eq!(cena.malhas_base.len(), 1, "a do meio não entra na base");
+    assert_eq!(cena.objetos.len(), 3);
+    // A cena segue a ordem dos ids, que são sorteados: a do meio é achada pela falta de instância.
+    let (sem, com): (Vec<_>, Vec<_>) = cena.objetos.iter().partition(|o| o.instancia.is_none());
+    assert_eq!((sem.len(), com.len()), (1, 2));
+    assert!(com.iter().all(|o| o.instancia.is_some_and(|i| i.base == 0)));
+    assert!(!sem[0].malha.triangulos.is_empty());
+    assert!(sem[0].malha.triangulos.len() < com[0].malha.triangulos.len());
+}
+
+#[test]
+fn decoracao_unica_com_tudo_oculto_nao_gera_objeto() {
+    let tudo = vec![
+        ParteDaMalha { no: 0, corpo: None },
+        ParteDaMalha { no: 1, corpo: None },
+    ];
+    let cena = montar_decoracoes(OBJ_DOIS_NOS, &[(posicao_com_giro(), tudo)]);
+    assert!(cena.objetos.is_empty());
+    assert!(cena.malhas_base.is_empty());
+}
+
+#[test]
+fn montar_agrupa_decoracoes_repetidas_em_uma_unica_malha_base() {
+    let objetos: Vec<(Transformacao, Vec<ParteDaMalha>)> = (0..3)
+        .map(|i| {
+            (
+                Transformacao::translacao((i as f64) * 300.0, 0.0, 0.0),
+                vec![],
+            )
+        })
+        .collect();
+    let cena = montar_decoracoes(OBJ_UM_NO, &objetos);
 
     assert_eq!(cena.malhas_base.len(), 1);
     assert_eq!(cena.objetos.len(), 3);

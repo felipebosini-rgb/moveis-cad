@@ -298,6 +298,17 @@ Somando tudo o que mudou em 26/12 (a conversão que consome a cena, a memória d
 
 O programa estima a memória pelo conteúdo descompactado declarado (4 vezes quando a leitura vai em peças, 5 em arquivo menor que 32 MiB, que é lido inteiro), compara com a memória livre e pergunta se a pessoa quer continuar quando falta. Um arquivo grande que não dá para ler em peças é lido inteiro e pode passar da estimativa, porque só se sabe disso durante a leitura. A medida do Windows não foi conferida.
 
+### A malha uma vez só na vista (26/12/2026)
+
+Cada decoração importada ficava duas vezes na memória: a malha no sistema dela, que a placa usa para repetir cópias iguais, e a malha na posição da obra. Com uma cópia só, a primeira não serve para nada e não é mais guardada. A malha também passou a ser montada triângulo a triângulo, sem uma lista de todos os triângulos soltos antes. Uma rodada por arquivo (MB), com a leitura de uma peça por vez dos dois lados:
+
+| Etapa | 161 MB | 194 MB | 229 MB |
+|---|---:|---:|---:|
+| Na vista (vivos) | 1171 → 894 | 684 → 527 | 1670 → 1138 |
+| Na vista (pico vivo) | 1752 → 1545 | 975 → 825 | 2498 → 1951 |
+
+O pico residente do processo quase não muda (2417 → 2416 MB no de 229 MB): agora ele é o da leitura.
+
 ### Peso do arquivo, salvar e reabrir (26/12/2026)
 
 Cinco rodadas por arquivo: memória é o maior valor, tempo é a mediana. MB = 1024².

@@ -796,7 +796,7 @@ impl Importacao {
         &self.cena
     }
 
-    /// A cena corrigida (de [`Importacao::cena_corrigida`]), compartilhada (sem copiar).
+    /// A cena corrigida guardada no campo `cena_corrigida`, compartilhada (sem copiar).
     pub(crate) fn cena_corrigida_compartilhada(&self) -> &Arc<Cena> {
         &self.cena_corrigida
     }
@@ -1068,7 +1068,7 @@ impl Importacao {
         self.reaplicar_escolhas();
     }
 
-    /// Só os testes leem a cena corrigida por valor; a sessão usa [`Importacao::cena_corrigida_compartilhada`].
+    /// Só os testes leem por aqui; a sessão usa [`Importacao::cena_corrigida_compartilhada`].
     #[cfg(test)]
     pub(crate) fn cena_corrigida(&self) -> &Cena {
         &self.cena_corrigida

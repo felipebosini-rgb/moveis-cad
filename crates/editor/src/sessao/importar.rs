@@ -28,8 +28,9 @@ use crate::selecao::Item;
 const FOLGA_DA_IMPORTACAO: f64 = 500.0;
 
 /// Entrada de cache para reaproveitar a versão limpa e o laudo quando o mesmo arquivo
-/// (mesmo SHA-256) é reimportado na sessão ou no projeto. As cenas e os bytes são compartilhados
-/// (`Arc`) com a sessão e com a `Importacao`, então a memória de reimportação quase não pesa.
+/// (mesmo SHA-256) é reimportado na sessão ou no projeto. A cena limpa e os bytes limpos são
+/// compartilhados (`Arc`) com a sessão; a cena corrigida fica só aqui depois que a tela fecha,
+/// para o B17 na reimportação.
 #[derive(Clone, Debug)]
 pub(crate) struct CacheDeReimportacao {
     pub formato: Formato,
@@ -641,9 +642,9 @@ impl Sessao {
         resultado
     }
 
-    /// O que a preparação de uma importação precisa da sessão, sem copiar cenas nem bytes: o [`PedidoDeImportacao`]
-    /// roda fora da sessão (por exemplo, numa thread de trabalho enquanto a tela segue
-    /// respondendo). Em sessão somente leitura, dá [`ErroImportar::SomenteLeitura`].
+    /// O que a preparação de uma importação precisa da sessão, sem copiar cenas nem bytes. O
+    /// [`PedidoDeImportacao`] roda fora da sessão (por exemplo, numa thread de trabalho enquanto a
+    /// tela segue respondendo). Em sessão somente leitura, dá [`ErroImportar::SomenteLeitura`].
     pub fn pedido_de_importacao(&self) -> Result<PedidoDeImportacao, ErroImportar> {
         if self.somente_leitura {
             return Err(ErroImportar::SomenteLeitura);
@@ -1731,6 +1732,14 @@ mod testes_do_compartilhamento {
             i1.cena_compartilhada(),
             i2.cena_compartilhada()
         ));
+        assert!(Arc::ptr_eq(
+            i1.cena_corrigida_compartilhada(),
+            i2.cena_corrigida_compartilhada()
+        ));
+        assert!(Arc::ptr_eq(
+            &i1.arquivos_limpos().principal,
+            &i2.arquivos_limpos().principal
+        ));
         assert_eq!(i2.cena(), i1.cena());
         assert_eq!(i2.laudo(), i1.laudo());
         assert_eq!(i2.sugestoes(), i1.sugestoes());
@@ -1769,9 +1778,200 @@ mod testes_do_compartilhamento {
         assert_eq!(copia.mm_por_unidade(), 10.0);
         assert_eq!(i.mm_por_unidade(), mm_original);
         assert_eq!(i.cena(), &cena_original);
+        // A cópia trocou a cena por uma nova (não aponta mais para a mesma), e o cache segue com a
+        // cena antiga por ponteiro.
+        assert!(!Arc::ptr_eq(
+            copia.cena_compartilhada(),
+            i.cena_compartilhada()
+        ));
+        let cache = s.cache_reimportacao.get(i.hash_original()).expect("cache");
+        assert!(Arc::ptr_eq(&cache.saida.cena_limpa, i.cena_compartilhada()));
         assert_eq!(
             s.importadas.values().next().unwrap().as_ref(),
             &cena_na_sessao
         );
+    }
+
+    /// Um OBJ de 20 × 20 quadrados de 100 mm a 20 km da origem, com um triângulo perdido a 5 km:
+    /// a decisão B17 ("Remover pontos perdidos") é pedida (o mesmo de `tests/importacao_b17.rs`).
+    fn obj_malha_longe_com_ponto_perdido() -> String {
+        let x0 = 20_000_000.0;
+        let n = 20usize;
+        let mut obj = String::from("o C\n");
+        for j in 0..=n {
+            for i in 0..=n {
+                obj.push_str(&format!(
+                    "v {} {} 0\n",
+                    x0 + (i as f64) * 100.0,
+                    (j as f64) * 100.0
+                ));
+            }
+        }
+        let idx = |i: usize, j: usize| j * (n + 1) + i + 1;
+        for j in 0..n {
+            for i in 0..n {
+                let (a, b, c, d) = (idx(i, j), idx(i + 1, j), idx(i + 1, j + 1), idx(i, j + 1));
+                obj.push_str(&format!("f {a} {b} {c}\nf {a} {c} {d}\n"));
+            }
+        }
+        // Triângulo perdido a 5 km (fora do corpo principal).
+        let base = (n + 1) * (n + 1) + 1;
+        obj.push_str(&format!(
+            "v 5000000 0 0\nv 5000100 0 0\nv 5000000 100 0\nf {} {} {}\n",
+            base,
+            base + 1,
+            base + 2
+        ));
+        obj
+    }
+
+    fn preparar_longe(s: &mut Sessao) -> Importacao {
+        s.preparar_importacao(
+            obj_malha_longe_com_ponto_perdido().as_bytes(),
+            "longe.obj",
+            &RecursosEmMemoria::novo(),
+        )
+        .expect("prepara")
+    }
+
+    fn posicao_da_decisao(imp: &Importacao, codigo: inspecao::Codigo) -> usize {
+        imp.decisoes()
+            .iter()
+            .position(|d| d.codigo == codigo)
+            .expect("decisão pedida")
+    }
+
+    /// Responde "Manter" a todas as decisões da importação.
+    fn manter_todas(imp: &mut Importacao) {
+        for idx in 0..imp.decisoes().len() {
+            imp.responder_decisao(idx, false).expect("manter");
+        }
+    }
+
+    /// O que a sessão e o cache guardam de um arquivo, por valor (para conferir que não mudaram).
+    struct Guardado {
+        cena_sessao: Cena,
+        cena_limpa: Cena,
+        cena_corrigida: Cena,
+        bytes_limpos: Vec<u8>,
+    }
+
+    fn guardar(s: &Sessao, hash: &str) -> Guardado {
+        let entrada = s.cache_reimportacao.get(hash).expect("cache da sessão");
+        Guardado {
+            cena_sessao: s
+                .importadas
+                .values()
+                .next()
+                .expect("uma cena na sessão")
+                .as_ref()
+                .clone(),
+            cena_limpa: entrada.saida.cena_limpa.as_ref().clone(),
+            cena_corrigida: entrada.saida.cena_corrigida.as_ref().clone(),
+            bytes_limpos: entrada.saida.bytes_limpos.to_vec(),
+        }
+    }
+
+    fn conferir_guardado(s: &Sessao, hash: &str, g: &Guardado) {
+        let entrada = s.cache_reimportacao.get(hash).expect("cache da sessão");
+        assert_eq!(
+            s.importadas.values().next().unwrap().as_ref(),
+            &g.cena_sessao,
+            "a cena da sessão mudou"
+        );
+        assert_eq!(entrada.saida.cena_limpa.as_ref(), &g.cena_limpa);
+        assert_eq!(entrada.saida.cena_corrigida.as_ref(), &g.cena_corrigida);
+        assert_eq!(entrada.saida.bytes_limpos.to_vec(), g.bytes_limpos);
+    }
+
+    #[test]
+    fn b17_na_importacao_reaproveitada_muda_a_sua_cena_e_nao_mexe_na_sessao_nem_no_cache() {
+        let mut s = Sessao::nova();
+        let mut i1 = preparar_longe(&mut s);
+        manter_todas(&mut i1);
+        s.confirmar_importacao(&i1, ComoEntra::Decoracao).unwrap();
+        let hash = i1.hash_original().to_owned();
+
+        let mut i2 = preparar_longe(&mut s);
+        assert!(i2.reaproveitado());
+        let guardado = guardar(&s, &hash);
+
+        let pos = posicao_da_decisao(&i2, inspecao::Codigo::B17);
+        i2.responder_decisao(pos, true)
+            .expect("remover os pontos perdidos na reimportação");
+        assert_ne!(i2.cena(), &guardado.cena_sessao, "a cena não mudou");
+        assert!(!Arc::ptr_eq(
+            i2.cena_compartilhada(),
+            s.importadas.values().next().unwrap()
+        ));
+        conferir_guardado(&s, &hash, &guardado);
+
+        // Terceira preparação: volta a cena guardada, a de antes da remoção.
+        let i3 = preparar_longe(&mut s);
+        assert!(i3.reaproveitado());
+        assert_eq!(i3.cena(), &guardado.cena_sessao);
+        conferir_guardado(&s, &hash, &guardado);
+    }
+
+    #[test]
+    fn b06_no_glb_reimportado_muda_a_sua_cena_e_nao_mexe_na_sessao_nem_no_cache() {
+        let bloco = inspecao::sinteticos::gerar_colecao_padrao()
+            .into_iter()
+            .find(|b| {
+                b.nome_arquivo.ends_with(".glb")
+                    && b.esperado
+                        .achados
+                        .iter()
+                        .any(|a| a.codigo == inspecao::Codigo::B06)
+            })
+            .expect("bloco .glb com B06 na coleção sintética");
+        let mut s = Sessao::nova();
+        let mut i1 = s
+            .preparar_importacao(
+                &bloco.bytes,
+                &bloco.nome_arquivo,
+                &RecursosEmMemoria::novo(),
+            )
+            .expect("prepara o bloco com B06");
+        manter_todas(&mut i1);
+        s.confirmar_importacao(&i1, ComoEntra::Decoracao).unwrap();
+        let hash = i1.hash_original().to_owned();
+
+        let mut i2 = s
+            .preparar_importacao(
+                &bloco.bytes,
+                &bloco.nome_arquivo,
+                &RecursosEmMemoria::novo(),
+            )
+            .expect("reimporta o bloco");
+        assert!(i2.reaproveitado());
+        let guardado = guardar(&s, &hash);
+
+        let pos = posicao_da_decisao(&i2, inspecao::Codigo::B06);
+        let mm_antes = i2.mm_por_unidade();
+        let tamanho_antes = i2.tamanho_total_mm();
+        i2.responder_decisao(pos, true)
+            .expect("aplicar o tamanho sugerido na reimportação");
+        assert!(
+            i2.mm_por_unidade() != mm_antes || i2.tamanho_total_mm() != tamanho_antes,
+            "o B06 não mudou a escala nem o tamanho"
+        );
+        assert_ne!(i2.cena(), &guardado.cena_sessao, "a cena não mudou");
+        assert!(!Arc::ptr_eq(
+            i2.cena_compartilhada(),
+            s.importadas.values().next().unwrap()
+        ));
+        conferir_guardado(&s, &hash, &guardado);
+
+        let i3 = s
+            .preparar_importacao(
+                &bloco.bytes,
+                &bloco.nome_arquivo,
+                &RecursosEmMemoria::novo(),
+            )
+            .expect("terceira preparação");
+        assert!(i3.reaproveitado());
+        assert_eq!(i3.cena(), &guardado.cena_sessao);
+        conferir_guardado(&s, &hash, &guardado);
     }
 }

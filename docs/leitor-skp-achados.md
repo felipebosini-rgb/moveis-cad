@@ -246,6 +246,18 @@ Depois de ler, o programa já soltou o que usou, mas o alocador guarda os blocos
 
 O pico de bytes vivos não muda. Sem a devolução, a etapa seguinte pedia memória nova em cima da que estava parada. No Windows a chamada é outra (`HeapSetInformation` e `HeapCompact`) e o ganho ainda não foi medido.
 
+### Importação sem cópias da cena (26/12/2026)
+
+A memória de reimportação (que evita ler de novo o mesmo arquivo) guardava uma cópia inteira das cenas e do `.glb` limpo a cada confirmação. Agora ela aponta para os mesmos dados da importação e do projeto (`Arc`). Memória viva em uma rodada por arquivo (MB), antes e depois:
+
+| Etapa | 161 MB | 194 MB | 229 MB |
+|---|---:|---:|---:|
+| Confirmada (vivos) | 2461 → 1328 | 1532 → 882 | 3017 → 1654 |
+| Na vista (pico vivo) | 3417 → 2284 | 2046 → 1397 | 4549 → 3186 |
+| Importação solta (vivos) | 1811 → 1507 | 1206 → 1009 | 2474 → 2120 |
+
+O pico da leitura não muda (é o da OpenSKP). O `.glb` limpo e o laudo dos três arquivos saíram iguais aos de antes. Medido antes da devolução de memória livre da seção anterior, que não altera os bytes vivos.
+
 ### Peso do arquivo, salvar e reabrir (26/12/2026)
 
 Cinco rodadas por arquivo: memória é o maior valor, tempo é a mediana. MB = 1024².

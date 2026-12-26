@@ -824,7 +824,7 @@ pub struct Sessao {
     laudos_pendentes: BTreeMap<Id<modelo::ObjetoMalha>, LaudoPendente>,
     /// Cache de reimportação por SHA-256 do arquivo original: reaproveita a versão limpa e o
     /// laudo já calculados quando o mesmo arquivo é importado novamente.
-    cache_reimportacao: BTreeMap<String, importar::CacheDeReimportacao>,
+    cache_reimportacao: BTreeMap<String, Arc<importar::CacheDeReimportacao>>,
     /// Estado transitório do fusível do render (Q7): suspeitos e ignorados nesta sessão.
     fusivel_render: EstadoFusivelRender,
     /// Luminárias criadas na sessão (ex.: botão "Pôr luminária aqui" de blocos com B14).

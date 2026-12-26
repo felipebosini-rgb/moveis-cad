@@ -32,6 +32,9 @@ const LARGURA_MINIMA_DO_TRECHO_PLANO_MM: f64 = 20.0;
 /// arredondamento de quem escreveu o arquivo, bem menor que [`TOLERANCIA_MM`], para não engolir uma quina.
 const FOLGA_DA_RETA_MM: f64 = 0.01;
 
+/// Altura máxima, em mm, da marca do giro da folha no pé do vão da porta.
+const ALTURA_DA_MARCA_DO_GIRO_MM: f64 = 1.0;
+
 /// O furo lido, nas coordenadas da parede: `s` ao longo do comprimento, `n` na espessura e `z` a cota.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct FuroLido {
@@ -70,6 +73,98 @@ pub(super) fn ler_furo(malha: &Malha, lo: f64, hi: f64) -> Result<FuroLido, Moti
         piso,
         topo: topo[1],
         mais_baixo,
+    })
+}
+
+/// O furo de uma porta com a marca do giro da folha no chão, e quanto ela mede.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct FuroComMarca {
+    pub furo: FuroLido,
+    /// Altura da marca, em mm.
+    pub altura: f64,
+    /// Quanto ela passa da lateral do vão, em mm (o maior dos dois lados).
+    pub alem_da_lateral: f64,
+}
+
+/// Lê o furo de uma porta cujo pé tem a marca do giro da folha: uma faixa de até
+/// [`ALTURA_DA_MARCA_DO_GIRO_MM`] que passa das laterais do vão. O resto da malha é o vão reto, como em
+/// [`ler_furo`]. Toda recusa sem motivo dito é `LateraisDoVaoNaoRetas`.
+pub(super) fn ler_furo_com_marca(
+    malha: &Malha,
+    lo: f64,
+    hi: f64,
+) -> Result<FuroComMarca, MotivoReferencia> {
+    let recusa = || MotivoReferencia::LateraisDoVaoNaoRetas;
+    let malha = soldar(malha);
+    conferir_fechada(&malha)?;
+    let usados: HashSet<usize> = malha.faces.iter().flatten().copied().collect();
+    // Cotas do vão: `z[0]` é o pé (o trecho plano e a marca), `z[1]` o topo.
+    let z = extremos(usados.iter().map(|&i| malha.pontos[i][2]));
+    if z[1] - z[0] <= 100.0 {
+        return Err(recusa());
+    }
+    let no_topo = |i: usize| proximo(malha.pontos[i][2], z[1]);
+    let no_pe = |i: usize| malha.pontos[i][2] <= z[0] + ALTURA_DA_MARCA_DO_GIRO_MM + TOLERANCIA_MM;
+    if usados.iter().any(|&i| !no_topo(i) && !no_pe(i)) {
+        return Err(recusa());
+    }
+    // O retângulo do vão, pelos pontos do topo.
+    let topo: Vec<usize> = usados.iter().copied().filter(|&i| no_topo(i)).collect();
+    let s = extremos(topo.iter().map(|&i| malha.pontos[i][0]));
+    let n = extremos(topo.iter().map(|&i| malha.pontos[i][1]));
+    let (largura, profundidade) = (s[1] - s[0], n[1] - n[0]);
+    if largura <= 2.0 * TOLERANCIA_MM || profundidade <= 2.0 * TOLERANCIA_MM {
+        return Err(MotivoReferencia::DimensaoNula);
+    }
+    // As faces do topo somam a área do retângulo, e uma face que tem pontos no topo e no pé só fica num lado
+    // do retângulo (é uma lateral ou uma face da parede, reta). A face toda no pé é a marca: não entra.
+    let mut area_do_topo = 0.0;
+    for face in &malha.faces {
+        let no_topo_na_face = face.iter().filter(|&&i| no_topo(i)).count();
+        if no_topo_na_face == 0 {
+            continue;
+        }
+        let normal = normal_com_area(&malha, face);
+        let area = produto(normal, normal).sqrt() / 2.0;
+        if no_topo_na_face == face.len() {
+            area_do_topo += area;
+            continue;
+        }
+        let lados = [(0, s[0]), (0, s[1]), (1, n[0]), (1, n[1])];
+        let num_lado_so = lados
+            .iter()
+            .any(|&(k, v)| face.iter().all(|&i| proximo(malha.pontos[i][k], v)));
+        if !num_lado_so {
+            return Err(recusa());
+        }
+    }
+    let folga = 2.0 * TOLERANCIA_MM * (largura + profundidade);
+    if (area_do_topo - largura * profundidade).abs() > folga {
+        return Err(recusa());
+    }
+    conferir_travessia(n, [lo, hi])?;
+    // A marca: o pé do vão, do ponto mais alto dele até a cota do pé.
+    let pe: Vec<usize> = usados.iter().copied().filter(|&i| !no_topo(i)).collect();
+    let altura = pe
+        .iter()
+        .map(|&i| malha.pontos[i][2])
+        .fold(f64::NEG_INFINITY, f64::max)
+        - z[0];
+    if altura <= TOLERANCIA_MM {
+        return Err(recusa());
+    }
+    let pe_s = extremos(pe.iter().map(|&i| malha.pontos[i][0]));
+    let alem_da_lateral = (s[0] - pe_s[0]).max(pe_s[1] - s[1]).max(0.0);
+    Ok(FuroComMarca {
+        furo: FuroLido {
+            s,
+            n,
+            piso: z[0],
+            topo: z[1],
+            mais_baixo: z[0],
+        },
+        altura,
+        alem_da_lateral,
     })
 }
 
@@ -875,5 +970,130 @@ mod testes {
         let bloco = [(0.0, 900.0), (200.0, 900.0), (200.0, 2100.0), (0.0, 2100.0)];
         assert_eq!(ler(&prisma(&bloco, 1000.0, 1000.15)), Err(DimensaoNula));
         assert!(ler(&prisma(&bloco, 1000.0, 1000.05)).is_err());
+    }
+
+    /// O perfil `(s, z)` levado de `n0` a `n1`, na espessura: o vão de uma porta com a marca no pé.
+    fn na_espessura(perfil: &[(f64, f64)], n0: f64, n1: f64) -> Malha {
+        let n = perfil.len();
+        let mut faces = vec![(0..n).collect::<Vec<_>>(), (n..2 * n).rev().collect()];
+        faces.extend((0..n).map(|i| vec![(i + 1) % n, i, i + n, (i + 1) % n + n]));
+        Malha {
+            pontos: [n0, n1]
+                .iter()
+                .flat_map(|n| perfil.iter().map(move |(s, z)| [*s, *n, *z]))
+                .collect(),
+            faces,
+        }
+    }
+
+    /// O vão de 1000 a 1800 com a marca de `altura` mm no pé, que passa `alem[0]` à esquerda e `alem[1]` à
+    /// direita, e o topo em `topo`, entre as faces `n` da malha.
+    fn com_marca(altura: f64, alem: [f64; 2], topo: f64, n: [f64; 2]) -> Malha {
+        let [esq, dir] = alem;
+        let (e, d) = (1000.0 - esq, 1800.0 + dir);
+        let mut perfil = vec![(e, 0.0), (d, 0.0)];
+        if dir > 0.0 {
+            perfil.extend([(d, altura), (1800.0, altura)]);
+        }
+        perfil.extend([(1800.0, topo), (1000.0, topo)]);
+        if esq > 0.0 {
+            perfil.extend([(1000.0, altura), (e, altura)]);
+        }
+        na_espessura(&perfil, n[0], n[1])
+    }
+
+    const ENTRE_AS_FACES: [f64; 2] = [-50.0, 250.0];
+
+    #[test]
+    fn a_marca_do_giro_no_pe_do_vao_e_aceita_e_medida() {
+        let m = com_marca(1.0, [20.0, 20.0], 2100.0, ENTRE_AS_FACES);
+        assert_eq!(
+            ler_furo_com_marca(&m, LO, HI),
+            Ok(FuroComMarca {
+                furo: FuroLido {
+                    s: [1000.0, 1800.0],
+                    n: [-50.0, 250.0],
+                    piso: 0.0,
+                    topo: 2100.0,
+                    mais_baixo: 0.0,
+                },
+                altura: 1.0,
+                alem_da_lateral: 20.0,
+            })
+        );
+        // O leitor comum recusa esta mesma malha: é o caso que a marca existe para cobrir.
+        assert_eq!(ler_furo(&m, LO, HI), Err(LateraisDoVaoNaoRetas));
+    }
+
+    #[test]
+    fn a_marca_so_vale_ate_1_mm_de_altura() {
+        let com_altura = |altura: f64| com_marca(altura, [20.0, 20.0], 2100.0, ENTRE_AS_FACES);
+        assert!(ler_furo_com_marca(&com_altura(1.05), LO, HI).is_ok());
+        assert_eq!(
+            ler_furo_com_marca(&com_altura(1.2), LO, HI),
+            Err(LateraisDoVaoNaoRetas)
+        );
+        // Com 0,05 mm, a marca some na soldagem dos pontos: o que importa é ser recusada.
+        assert!(ler_furo_com_marca(&com_altura(0.05), LO, HI).is_err());
+    }
+
+    #[test]
+    fn a_marca_de_um_lado_so_e_aceita_com_o_alem_do_lado_dela() {
+        for (alem, esperado) in [([20.0, 0.0], 20.0), ([0.0, 20.0], 20.0)] {
+            let m = com_marca(1.0, alem, 2100.0, ENTRE_AS_FACES);
+            let f = ler_furo_com_marca(&m, LO, HI).expect("aceita");
+            assert_eq!(
+                (f.furo.s, f.altura, f.alem_da_lateral),
+                ([1000.0, 1800.0], 1.0, esperado),
+                "{alem:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn lateral_inclinada_acima_da_marca_e_recusada() {
+        // O topo da lateral esquerda vai de 1000 no pé a 1700 no alto: não é uma lateral reta.
+        let perfil = [
+            (980.0, 0.0),
+            (1820.0, 0.0),
+            (1820.0, 1.0),
+            (1800.0, 1.0),
+            (1800.0, 2100.0),
+            (1700.0, 2100.0),
+            (1000.0, 1.0),
+            (980.0, 1.0),
+        ];
+        let m = na_espessura(&perfil, ENTRE_AS_FACES[0], ENTRE_AS_FACES[1]);
+        assert_eq!(ler_furo_com_marca(&m, LO, HI), Err(LateraisDoVaoNaoRetas));
+    }
+
+    #[test]
+    fn nao_atravessa_a_parede_e_recusado() {
+        let m = com_marca(1.0, [20.0, 20.0], 2100.0, [50.0, 250.0]);
+        assert_eq!(ler_furo_com_marca(&m, LO, HI), Err(VaoNaoAtravessa));
+    }
+
+    #[test]
+    fn malha_sem_uma_face_e_recusada() {
+        let boa = com_marca(1.0, [20.0, 20.0], 2100.0, ENTRE_AS_FACES);
+        for i in 0..boa.faces.len() {
+            let mut m = boa.clone();
+            m.faces.remove(i);
+            assert_eq!(
+                ler_furo_com_marca(&m, LO, HI),
+                Err(MalhaDoVaoAberta),
+                "sem a face {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn vao_de_100_mm_de_altura_ou_menos_e_recusado() {
+        let com_topo = |topo: f64| com_marca(1.0, [20.0, 20.0], topo, ENTRE_AS_FACES);
+        assert_eq!(
+            ler_furo_com_marca(&com_topo(100.0), LO, HI),
+            Err(LateraisDoVaoNaoRetas)
+        );
+        assert!(ler_furo_com_marca(&com_topo(101.0), LO, HI).is_ok());
     }
 }

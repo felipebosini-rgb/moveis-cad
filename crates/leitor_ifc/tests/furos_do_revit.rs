@@ -849,3 +849,112 @@ fn ligada_no_corpus_publico_nao_muda_nada() {
         assert_eq!(com.avisos, sem.avisos, "{caminho:?}");
     }
 }
+
+/// O furo de porta com a marca do giro no pé, como o Revit grava: o perfil `(x, z)` com a marca de `altura` mm
+/// que passa 20 mm de cada lado do vão de `dx + 1000` a `dx + 1800`, levado de y = -150 a y = 150 (as faces da
+/// `parede()` estão em -100 e 100). `subir` sobe o furo inteiro.
+fn porta_com_marca(folha: Folha, subir: f64, altura: f64, dx: f64) -> MalhaTeste {
+    let perfil = [
+        (980.0, 0.0),
+        (1820.0, 0.0),
+        (1820.0, altura),
+        (1800.0, altura),
+        (1800.0, 2100.0),
+        (1000.0, 2100.0),
+        (1000.0, altura),
+        (980.0, altura),
+    ];
+    let n = perfil.len();
+    let pontos = [-150.0, 150.0]
+        .iter()
+        .flat_map(|y| perfil.iter().map(move |(x, z)| [x + dx, *y, z + subir]))
+        .collect();
+    let mut faces = vec![(0..n).collect(), (n..2 * n).rev().collect()];
+    faces.extend((0..n).map(|i| {
+        let j = (i + 1) % n;
+        vec![j, i, i + n, j + n]
+    }));
+    MalhaTeste {
+        pontos,
+        faces,
+        em_triangulos: false,
+        folha,
+    }
+}
+
+/// GlobalId da porta que preenche a malha `k` da parede `i` (`1Porta_____` e `i * 100 + 50 + k`, como a janela).
+const GUID_DA_PORTA: &str = "1Porta_____00000000050";
+
+fn avisos_ir035(c: &Conversao) -> Vec<&leitor_ifc::AvisoIfc> {
+    c.avisos.iter().filter(|a| a.codigo == "IR035").collect()
+}
+
+#[test]
+fn a_porta_com_a_marca_do_giro_entra_editavel_com_o_aviso() {
+    let porta = porta_com_marca(Folha::Porta("SINGLE_SWING_LEFT", 0.0), 0.0, 1.0, 0.0);
+    let c = ligada(&[parede().com_malha(porta)]);
+    unica(&c);
+    let a = unica_abertura(&c);
+    assert_eq!(a.tipo, TipoAbertura::Porta);
+    assert!(medidas(a, (1000.0, 800.0, 2100.0, 0.0)), "{a:?}");
+    assert!(c.peitoris_simplificados.is_empty());
+
+    let [m] = &c.marcas_do_giro[..] else {
+        panic!("{:?}", c.marcas_do_giro);
+    };
+    assert_eq!((m.abertura, m.parede), (c.aberturas[0].0, c.paredes[0].0));
+    assert_eq!(m.global_id, GUID_DA_PORTA);
+    assert!(
+        perto(m.altura_mm, 1.0) && perto(m.alem_da_lateral_mm, 20.0),
+        "{m:?}"
+    );
+
+    let [aviso] = &avisos_ir035(&c)[..] else {
+        panic!("{:?}", c.avisos);
+    };
+    assert_eq!(aviso.global_id.as_deref(), Some(GUID_DA_PORTA));
+    assert_eq!(aviso.nome.as_deref(), Some("Porta"));
+    assert!(
+        aviso.texto.contains("1.0 mm") && aviso.texto.contains("20 mm"),
+        "{}",
+        aviso.texto
+    );
+}
+
+#[test]
+fn so_a_porta_com_a_marca_entra_e_janela_ou_vao_vazio_vao_para_referencia() {
+    for folha in [Folha::Janela, Folha::Nenhuma] {
+        let c = ligada(&[parede().com_malha(porta_com_marca(folha, 0.0, 1.0, 0.0))]);
+        assert!(c.paredes.is_empty(), "{folha:?}: {:?}", c.avisos);
+        assert!(c.marcas_do_giro.is_empty());
+        assert_eq!(avisos_ir035(&c).len(), 0, "{folha:?}");
+    }
+}
+
+#[test]
+fn marca_do_giro_com_o_pe_acima_do_piso_vai_para_referencia() {
+    let porta = porta_com_marca(Folha::Porta("SINGLE_SWING_LEFT", 0.0), 500.0, 1.0, 0.0);
+    let c = ligada(&[parede().com_malha(porta)]);
+    assert!(c.paredes.is_empty(), "{:?}", c.avisos);
+    assert!(c.marcas_do_giro.is_empty());
+    assert_eq!(avisos_ir035(&c).len(), 0);
+}
+
+#[test]
+fn com_a_opcao_desligada_a_marca_do_giro_vai_para_referencia() {
+    let porta = porta_com_marca(Folha::Porta("SINGLE_SWING_LEFT", 0.0), 0.0, 1.0, 0.0);
+    let c = converter_com(ifc_de_paredes(&[parede().com_malha(porta)]), sem_os_furos());
+    assert!(c.paredes.is_empty() && c.marcas_do_giro.is_empty());
+    assert_eq!(avisos_ir035(&c).len(), 0);
+}
+
+#[test]
+fn parede_que_cai_por_outro_vao_ruim_nao_tem_aviso_de_marca() {
+    // A segunda porta tem a marca de 1,2 mm: é recusada, e a parede inteira vai para referência.
+    let boa = porta_com_marca(Folha::Porta("SINGLE_SWING_LEFT", 0.0), 0.0, 1.0, 0.0);
+    let ruim = porta_com_marca(Folha::Porta("SINGLE_SWING_LEFT", 0.0), 0.0, 1.2, 2000.0);
+    let c = ligada(&[parede().com_malha(boa).com_malha(ruim)]);
+    assert!(c.paredes.is_empty(), "{:?}", c.avisos);
+    assert!(c.marcas_do_giro.is_empty());
+    assert_eq!(avisos_ir035(&c).len(), 0);
+}

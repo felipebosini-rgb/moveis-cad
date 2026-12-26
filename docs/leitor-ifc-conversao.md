@@ -33,7 +33,7 @@ let resumo = projeto.transacao("importar IFC", |tx| {
 - `RelatorioConversao { unidade, mm_por_unidade, deslocamento_mm, zero_vertical_mm, altitude_do_site_mm, origem_do_deslocamento, tempo, contagens }`.
   `contagens` é um `BTreeMap` por tipo IFC com `Contagem { lidos, nativos, para_referencia, ignorados }`. O deslocamento
   (x, y) e o zero vertical (z) estão em "Regra de deslocamento".
-- `AvisoIfc { codigo, global_id, nome, texto }`: o código `IR001`...`IR032` (tabela abaixo), o objeto e o texto em português.
+- `AvisoIfc { codigo, global_id, nome, texto }`: o código `IR001`...`IR035` (tabela abaixo), o objeto e o texto em português.
 - `Conversao::paredes_simplificadas`: uma `ParedeSimplificada { parede, global_id, inicio, fim, trecho_cheio_mm, espessura_mm }` por
   parede nativa com a ponta em degrau simplificada (as do `IR030`), para a tela marcar o que conferir. Vazia sem a opção do Revit.
   Cada ponta é uma `PontaDaParede`: `Reta`, `Degrau(mm)` ou `CorteObliquo`. `tem_degrau_e_corte_obliquo()`,
@@ -42,6 +42,8 @@ let resumo = projeto.transacao("importar IFC", |tx| {
 - `Conversao::peitoris_simplificados`: um `PeitorilSimplificado { abertura, parede, global_id, queda_mm }` por abertura nativa cujo furo
   tinha o fundo inclinado (as do `IR031`). `tem_queda_grande()` responde se a queda passa de `QUEDA_GRANDE_MM` (50 mm). Vazia sem a
   opção do Revit.
+- `Conversao::marcas_do_giro`: um `MarcaDoGiro { abertura, parede, global_id, altura_mm, alem_da_lateral_mm }` por porta nativa com a
+  marca do giro no pé do vão (as do `IR035`). A altura e o quanto ela passa da lateral vão em mm. Vazia sem a opção do Revit.
 - `PendenteDeReferencia { id_express, global_id, tipo_ifc, nome, motivo }`: o que não virou objeto nativo, e por quê.
 - `ResumoAplicacao { niveis, ambientes, comodos, paredes, aberturas, pisos, forros, referencias, recursos, reatribuidos, avisos }`.
   `aplicar(tx, registrar)` devolve `ErroAplicacao<E>`: `Modelo(modelo::Erro)` ou `Registro(E)`, o erro do registrador.
@@ -218,6 +220,7 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `IR030` | Só com `OpcoesDoRevit::aceitar_pontas_em_degrau`: a parede entrou reta até o ponto mais distante da ponta em degrau. O texto traz a forma da ponta do início e da do fim (ponta reta, degrau de N mm ou corte oblíquo). Só para parede que fica nativa |
 | `IR031` | Só com `OpcoesDoRevit::aceitar_furos_do_revit`: o fundo do furo é inclinado, e o peitoril entrou pela altura do trecho plano. O texto traz a queda, em mm. Só para abertura que fica nativa |
 | `IR032` | Só com `OpcoesDoRevit::aceitar_furos_do_revit`: vão sem porta nem janela que só encosta na parede e não a corta: ignorado, e a parede segue nativa. Só para parede que fica nativa |
+| `IR035` | Só com `OpcoesDoRevit::aceitar_furos_do_revit`: a porta tem a marca do giro da folha no pé do vão (faixa de até 1 mm de altura que passa das laterais), e o vão entrou reto, sem ela. O texto traz a altura e quanto ela passa da lateral, em mm. Só para abertura que fica nativa |
 
 ## Opções do Revit
 
@@ -383,6 +386,10 @@ No Revit o fundo do furo da janela desce para o lado de fora, para a água escor
   128 KiB de texto por malha, somando cada registro a cada vez que é citado. Acima disso, `MalhaDoVaoComFacesDemais`, sem análise. O vão é
   lido no máximo duas vezes (o furo e a caixa do `IR032`), e o tempo máximo e o cancelamento são conferidos a cada vão. `PnIndex` e face com furos não são lidos (`GeometriaNaoSuportada`).
 - **Vão no trecho do degrau:** a mesma regra de `aceitar_pontas_em_degrau`. O furo tem de atravessar a espessura cheia da parede.
+- **Marca do giro da folha:** a porta tem no chão uma faixa de até 1 mm de altura que passa das laterais do vão (o risco do giro no
+  Revit). Com ela, o vão entra reto, sem a marca, e a porta fica nativa e editável, desde que o pé da marca esteja na base da parede
+  (dentro da tolerância). A marca não é gravada, e a conversão sai com `IR035` (GlobalId, altura e quanto passa da lateral). Acima de
+  1 mm, lateral inclinada ou pé fora da base, continua em referência, com o motivo. Decisão do Felipe, 26/12/2026: aceitar, em PR à parte.
 
 **Vão que não corta nada.** A `rvt` também escreve vãos vazios que só encostam na face da parede. A caixa do vão toca a da parede, e o
 que as duas têm em comum numa das direções é zero (até 0,1 mm). Sem porta nem janela, ele é ignorado com `IR032` e a parede segue nativa.
@@ -417,9 +424,9 @@ Nos escritórios o trecho plano está na base da parede, e a rampa desce por for
 fundo inclinado lida. O máximo é 46 mm; `QUEDA_GRANDE_MM` (50 mm) fica logo acima e hoje não marca nenhuma. A conversão entrega o dado e não
 recusa nada por ele.
 
-**O que ainda segura a parede:** o nicho (700 × 700 × 50 mm na maioria), o vão que passa da ponta da parede e 27 portas com
-`LateraisDoVaoNaoRetas`. Em 24 delas a malha traz a marca de 1 mm de altura do giro da folha; as outras 3 são uma mesma porta com rebaixo de
-verdade em toda a volta. A marca de 1 mm segue recusada: aceitar ou não é uma decisão em aberto. Um furo com degrau no topo entra quando o degrau está fora da parede, e
+**O que ainda segura a parede:** o nicho (700 × 700 × 50 mm na maioria), o vão que passa da ponta da parede e 3 portas com
+`LateraisDoVaoNaoRetas`, as que têm rebaixo de verdade em toda a volta. As outras 24, com a marca de 1 mm de altura do giro da folha no
+pé do vão, entram editáveis (ver "Marca do giro da folha" acima), cada uma com o aviso `IR035`. Um furo com degrau no topo entra quando o degrau está fora da parede, e
 é `TopoDoVaoNaoHorizontal` quando está dentro.
 
 **Se alguém ligar num IFC comum:** no corpus pequeno nada muda (`ligada_no_corpus_publico_nao_muda_nada`). No grande, entram mais 2 paredes

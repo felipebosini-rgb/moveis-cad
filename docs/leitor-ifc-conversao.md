@@ -503,7 +503,7 @@ comprimento, sem desenho salvo, ponta simplificada).
 Medido no programa inteiro (release, 4 núcleos, sem placa de vídeo), num escritório com 12.740 malhas e 186 MB, o clique leva de 34 a 56 ms
 com o 3D na tela e de 36 a 44 ms com a planta; remontando a cena, seriam cerca de 1,2 s nos dois. A maior parte (de 23 a 40 ms) é o peso do
 projeto, que serializa o projeto inteiro a cada mudança; a entrega ao arquivo leva de 3 a 9 ms. O desenho do quadro 3D vem depois e não
-entra na conta. O Ctrl+Z dado na planta segue o caminho das edições dela: não há garantia de que a cena não seja remontada.
+entra na conta: sem placa, 2 de 12 cliques tiveram um quadro de cerca de 830 ms, de causa não confirmada; com placa não foi medido. O Ctrl+Z dado na planta segue o caminho das edições dela: não há garantia de que a cena não seja remontada.
 
 ### `pe_direito_na_faixa`
 

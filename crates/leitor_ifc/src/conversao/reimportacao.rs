@@ -27,7 +27,8 @@ use sha2::{Digest, Sha256};
 use super::geom::proximo;
 use super::marcas::tem_etiqueta;
 use super::tipos::{
-    AgregadorNativo, Conversao, ErroAplicacao, PE_DIREITO_DO_ULTIMO_NIVEL_MM, ResumoAplicacao,
+    AgregadorNativo, AvisoIfc, Conversao, ErroAplicacao, PE_DIREITO_DO_ULTIMO_NIVEL_MM,
+    ResumoAplicacao,
 };
 
 /// Um objeto que a conversão traz: o tipo dele na prévia e as etiquetas.
@@ -106,7 +107,8 @@ impl TipoObjeto {
 }
 
 /// O resultado da comparação de uma conversão com um projeto: quantos objetos entram, quantos
-/// mudam, por tipo, e quantos ficam iguais. Não tem nada do projeto.
+/// mudam, por tipo, quantos ficam iguais e o que a aplicação avisa. Do projeto, só os nomes e as medidas citados nos
+/// avisos.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Comparacao {
     /// Objetos que não existem no projeto (Id novo no arquivo), por tipo.
@@ -127,9 +129,13 @@ pub struct Comparacao {
     /// não conta. Sempre zero se a conversão não é de um `.rvt` (`OpcoesDoRevit::marcar`).
     pub vieram_de_ifc: usize,
     /// Por que o projeto recusaria a importação inteira, se a pessoa aplicasse: por exemplo, a parede encurtou no
-    /// arquivo e a tomada dela ficou para fora. `None` é que ela entra. Com a recusa, a conta dos objetos pode parar no
-    /// meio.
+    /// arquivo e a tomada dela ficou para fora. `None` é que o modelo aceita, e não que ela entra: a sessão do
+    /// programa ainda recusa o projeto aberto só para leitura e as malhas que passam do limite de tamanho. Com a
+    /// recusa, a conta dos objetos e os avisos podem parar no meio.
     pub recusa: Option<String>,
+    /// Os avisos que a aplicação dá sobre o que está no projeto (IR025, IR026, IR027 e IR028), os mesmos de
+    /// `ResumoAplicacao::avisos`. Os da conversão estão em `Conversao::avisos`.
+    pub avisos: Vec<AvisoIfc>,
 }
 
 impl Comparacao {
@@ -208,6 +214,8 @@ pub(super) struct NiveisDepois {
     ambientes: HashMap<Id<Ambiente>, Option<Id<Nivel>>>,
     /// Só com `OpcoesDoRevit::pe_direito_na_faixa`: ver [`com_o_valor_da_conversao`].
     pe_direito_do_arquivo: HashSet<Id<Nivel>>,
+    /// Os pavimentos do projeto, antes da importação, sem outro acima.
+    ultimos: HashSet<Id<Nivel>>,
 }
 
 impl NiveisDepois {
@@ -251,16 +259,33 @@ impl NiveisDepois {
             let do_arquivo: HashSet<Id<Nivel>> =
                 conversao.niveis.iter().map(|(id, _)| *id).collect();
             let todos = || projeto.niveis().iter();
-            pe_direito_do_arquivo.extend(com_o_valor_da_conversao(projeto, todos().collect()));
+            pe_direito_do_arquivo.extend(com_o_valor_da_conversao(
+                projeto,
+                todos().collect(),
+                true,
+            ));
             pe_direito_do_arquivo.extend(com_o_valor_da_conversao(
                 projeto,
                 todos().filter(|(id, _)| do_arquivo.contains(id)).collect(),
+                false,
             ));
         }
+        let mais_alto = projeto
+            .niveis()
+            .iter()
+            .map(|(_, n)| n.elevacao)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let ultimos = projeto
+            .niveis()
+            .iter()
+            .filter(|(_, n)| n.elevacao >= mais_alto)
+            .map(|(id, _)| id)
+            .collect();
         Self {
             mais_baixo,
             ambientes,
             pe_direito_do_arquivo,
+            ultimos,
         }
     }
 
@@ -278,14 +303,23 @@ impl NiveisDepois {
     pub(super) fn pe_direito_do_arquivo(&self, nivel: Id<Nivel>) -> bool {
         self.pe_direito_do_arquivo.contains(&nivel)
     }
+
+    /// O pavimento era o último do projeto.
+    pub(super) fn ultimo_do_projeto(&self, nivel: Id<Nivel>) -> bool {
+        self.ultimos.contains(&nivel)
+    }
 }
 
 /// Os pavimentos em que o pé-direito é o que a conversão dá: a distância até o próximo ou, no último, os 2.800 mm. O
 /// projeto não guarda de onde veio o valor, mas guarda as cotas: se ele confere com elas, não foi a pessoa que o pôs.
 /// No último que veio do Revit os 2.800 mm sem a marca "A DEFINIR" são os que a pessoa confirmou, e não contam.
+///
+/// `todos` diz se `niveis` são todos os do projeto. Sem alguns deles, um pavimento do meio parece o último, e os
+/// 2.800 mm que a pessoa digitou nele passariam pelos da conversão: ali só vale a distância.
 fn com_o_valor_da_conversao(
     projeto: VistaProjeto<'_>,
     mut niveis: Vec<(Id<Nivel>, &Nivel)>,
+    todos: bool,
 ) -> Vec<Id<Nivel>> {
     niveis.sort_by(|(_, a), (_, b)| a.elevacao.total_cmp(&b.elevacao));
     let mut achados = Vec::new();
@@ -296,7 +330,8 @@ fn com_o_valor_da_conversao(
         let da_conversao = match proximo_nivel {
             Some((_, p)) => proximo(p.elevacao - n.elevacao, n.pe_direito),
             None => {
-                proximo(n.pe_direito, PE_DIREITO_DO_ULTIMO_NIVEL_MM)
+                todos
+                    && proximo(n.pe_direito, PE_DIREITO_DO_ULTIMO_NIVEL_MM)
                     && !tem_etiqueta(projeto, &n.etiquetas, ETIQUETA_VEIO_DO_REVIT)
             }
         };
@@ -329,6 +364,9 @@ pub(super) struct SobreOPeDireito {
     pub veio_do_revit: bool,
     /// O objeto do projeto ainda tem a marca "A DEFINIR: pé-direito".
     pub a_definir: bool,
+    /// O pavimento (o do objeto, se ele é um ambiente) era o último do projeto. Fora dele, os 2.800 mm no projeto são
+    /// os que a pessoa digitou, mesmo que no arquivo novo ele seja o último.
+    pub ultimo_no_projeto: bool,
     /// Se ninguém mexeu, vale o do arquivo: o pavimento, vindo de IFC ou do Revit, que guarda o valor do arquivo de
     /// antes. O ambiente, nunca: o pé-direito dele é do projeto.
     pub segue_o_arquivo: bool,
@@ -343,10 +381,13 @@ impl PeDireito {
             Some(distancia)
                 if !s.veio_do_revit
                     && !s.a_definir
-                    && proximo(
-                        do_projeto,
-                        distancia.unwrap_or(PE_DIREITO_DO_ULTIMO_NIVEL_MM),
-                    ) =>
+                    && match distancia {
+                        Some(distancia) => proximo(do_projeto, distancia),
+                        None => {
+                            s.ultimo_no_projeto
+                                && proximo(do_projeto, PE_DIREITO_DO_ULTIMO_NIVEL_MM)
+                        }
+                    } =>
             {
                 PeDireito::ADefinir
             }
@@ -525,6 +566,7 @@ impl Conversao {
                 })
         });
         let mut comparacao = resumo.comparacao;
+        comparacao.avisos = resumo.avisos;
         comparacao.recusa = ensaio.err().map(|e| e.to_string());
         comparacao
     }

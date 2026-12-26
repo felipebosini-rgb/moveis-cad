@@ -27,6 +27,7 @@ use modelo::{
 };
 
 use super::altura_do_comodo::{AlturaMantida, AlturasDosComodos};
+use super::geom::proximo;
 use super::guid::id_deterministico;
 use super::marcas::{Marcador, marcar_pe_direito, marcar_so_a_forma, tem_etiqueta, tirar_etiqueta};
 use super::parede_de_novo::{
@@ -295,7 +296,7 @@ impl<'a> Aplicacao<'a> {
         nome: &str,
         (valor, etiquetas): (&mut f64, &mut Vec<Id<Etiqueta>>),
         do_projeto: f64,
-        ninguem_corrigiu: bool,
+        (ninguem_corrigiu, ultimo_no_projeto): (bool, bool),
     ) {
         let do_arquivo = *valor;
         let e_nivel = objeto.tabela == Nivel::TABELA;
@@ -305,6 +306,7 @@ impl<'a> Aplicacao<'a> {
                 presumido: self.conversao.pes_direitos_a_definir.get(&objeto).copied(),
                 veio_do_revit,
                 a_definir: tem_etiqueta(tx.projeto(), etiquetas, ETIQUETA_A_DEFINIR_PE_DIREITO),
+                ultimo_no_projeto,
                 segue_o_arquivo: e_nivel && ninguem_corrigiu,
             };
             PeDireito::escolher(do_arquivo, do_projeto, &sobre)
@@ -335,6 +337,24 @@ impl<'a> Aplicacao<'a> {
                     ),
                 });
             }
+        }
+        // Só chega aqui com outro valor o pavimento do arquivo do Revit: no IFC comum ele segue o arquivo, calado.
+        if e_nivel && !proximo(*valor, do_projeto) {
+            let mm = |v: f64| (v * 10.0).round() / 10.0;
+            let origem = match escolha {
+                PeDireito::ADefinir => "a definir",
+                _ => "como no arquivo",
+            };
+            self.resumo.avisos.push(AvisoIfc {
+                codigo: "IR026",
+                global_id: None,
+                nome: Some(nome.to_string()),
+                texto: format!(
+                    "o pé-direito do pavimento era {} mm e passou a {} mm, {origem}",
+                    mm(do_projeto),
+                    mm(*valor)
+                ),
+            });
         }
     }
 
@@ -415,6 +435,7 @@ impl Conversao {
     ) -> Result<ResumoAplicacao, ErroAplicacao<E>> {
         let mut resumo = ResumoAplicacao::default();
         self.aplicar_com(tx, registrar, false, &mut resumo)?;
+        resumo.comparacao.avisos = resumo.avisos.clone();
         Ok(resumo)
     }
 
@@ -429,6 +450,7 @@ impl Conversao {
     ) -> Result<ResumoAplicacao, ErroAplicacao<E>> {
         let mut resumo = ResumoAplicacao::default();
         self.aplicar_com(tx, registrar, true, &mut resumo)?;
+        resumo.comparacao.avisos = resumo.avisos.clone();
         Ok(resumo)
     }
 
@@ -463,7 +485,10 @@ impl Conversao {
                     &nivel.nome,
                     (&mut n.pe_direito, &mut n.etiquetas),
                     atual.pe_direito,
-                    depois.pe_direito_do_arquivo(novo),
+                    (
+                        depois.pe_direito_do_arquivo(novo),
+                        depois.ultimo_do_projeto(novo),
+                    ),
                 );
             }
             ap.gravar(tx, *id, novo, n, atual, |_, _| {})?;
@@ -475,7 +500,6 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, Some(&ambiente.nome), ap.resumo);
             let atual = tx.obter(novo).cloned();
             let mut a = ambiente.clone();
-            a.etiquetas = marcador.etiquetas(tx, *id, novo);
             a.nivel = a.nivel.map(|n| mapas.niveis.get(&n).copied().unwrap_or(n));
             if let Some(atual) = &atual {
                 preservar_ambiente(&mut a, atual);
@@ -486,7 +510,10 @@ impl Conversao {
                     &ambiente.nome,
                     (&mut a.pe_direito, &mut a.etiquetas),
                     atual.pe_direito,
-                    false,
+                    (
+                        false,
+                        atual.nivel.is_none_or(|n| depois.ultimo_do_projeto(n)),
+                    ),
                 );
             }
             ap.gravar(tx, *id, novo, a, atual, |_, _| {})?;
@@ -498,7 +525,6 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, Some(&comodo.nome), ap.resumo);
             let atual = tx.obter(novo).cloned();
             let mut c = comodo.clone();
-            c.etiquetas = marcador.etiquetas(tx, *id, novo);
             c.nivel = mapas.niveis.get(&c.nivel).copied().unwrap_or(c.nivel);
             c.ambiente = c
                 .ambiente
@@ -541,7 +567,6 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, None, ap.resumo);
             let atual = tx.obter(novo).cloned();
             let mut p = parede.clone();
-            p.etiquetas = marcador.etiquetas(tx, *id, novo);
             p.ambiente = mapas
                 .ambientes
                 .get(&p.ambiente)
@@ -580,7 +605,6 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, None, ap.resumo);
             let atual = tx.obter(novo).cloned();
             let mut a: Abertura = abertura.clone();
-            a.etiquetas = marcador.etiquetas(tx, *id, novo);
             a.parede = mapas.paredes.get(&a.parede).copied().unwrap_or(a.parede);
             if let Some((de, para)) = viradas.get(&a.parede) {
                 virar_abertura(&mut a, de, para);
@@ -605,7 +629,8 @@ impl Conversao {
             ap.resumo.aberturas += 1;
         }
         // A porta que a pessoa pôs na parede e o arquivo não traz também segue a face de referência, e a tomada (que
-        // ele nunca traz) também. A posição das duas ao longo da parede não muda: o início dela é o do projeto.
+        // ele nunca traz) também. A posição das duas não se converte: a parede fica no sentido do projeto, e elas
+        // continuam contando da mesma ponta (se ela andou, andam junto, como na parede que não inverteu).
         let trocadas: HashMap<Id<Parede>, Parede> = antes
             .into_iter()
             .filter(|(id, de)| {
@@ -681,7 +706,6 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, None, ap.resumo);
             let atual = tx.obter(novo).cloned();
             let mut p: Piso = piso.clone();
-            p.etiquetas = marcador.etiquetas(tx, *id, novo);
             p.comodo = mapas.comodos.get(&p.comodo).copied().unwrap_or(p.comodo);
             p.material = p
                 .material
@@ -700,7 +724,6 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, None, ap.resumo);
             let atual = tx.obter(novo).cloned();
             let mut f: Forro = forro.clone();
-            f.etiquetas = marcador.etiquetas(tx, *id, novo);
             f.comodo = mapas.comodos.get(&f.comodo).copied().unwrap_or(f.comodo);
             f.material = f
                 .material

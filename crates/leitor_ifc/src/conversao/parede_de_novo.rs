@@ -5,8 +5,10 @@
 //! do lado de referência dela (ver `modelo::SentidoAbertura`). Os três mudam de valor quando a parede é escrita ao
 //! contrário, sem nada mudar na obra. Aqui a parede do arquivo é reescrita no sentido da do projeto, com as
 //! aberturas dela, e o sentido que a pessoa deu à porta é convertido quando o lado de referência troca de face. O
-//! ponto de instalação da parede (tomada, interruptor) também conta do início e do lado de referência: a posição
-//! dele continua valendo, porque o início fica onde estava, e o lado é convertido como o sentido da porta.
+//! ponto de instalação da parede (tomada, interruptor) também conta do início e do lado de referência. A posição dele,
+//! e a da porta que o arquivo não traz, fica como está, porque o início é a mesma ponta de antes: se a parede cresceu
+//! ou encurtou por ela, o ponto e a porta andam junto, como na parede que não inverteu. O lado é convertido como o
+//! sentido da porta.
 
 use modelo::{Abertura, LadoPorta, LadoReferencia, Parede, PontoPlanta, SentidoAbertura};
 
@@ -20,9 +22,14 @@ const COSSENO_DA_INVERTIDA: f64 = -0.99;
 /// da parede de um prédio que girou meia volta.
 ///
 /// Vale a ponta que andou menos, porque a parede cresce ou encurta por uma ponta, quanto for, com a outra no canto. O
-/// metro cobre a ponta que também andou: o canto refeito com outra espessura (até 570 mm nos projetos medidos) e um
-/// ajuste de posição na mesma revisão. No giro, as duas pontas andam o mesmo tanto, o dobro da distância do meio da
-/// parede ao centro do giro: só passa por invertida a parede que tem o meio a menos de 500 mm dele.
+/// metro cobre a ponta que também andou: o canto refeito com outra espessura, que leva a ponta até uma espessura de
+/// parede (há paredes de 570 mm de espessura nos projetos medidos), e um ajuste de posição na mesma revisão. É uma
+/// folga escolhida: quanto a ponta anda de uma revisão para outra não foi medido.
+///
+/// Erra para os dois lados. No giro, as duas pontas andam o mesmo tanto, o dobro da distância do meio da parede ao
+/// centro do giro: passa por invertida a parede que tem o meio a até 500 mm dele. E a parede invertida que andou mais
+/// de 1 m nas duas pontas passa por girada: fica no sentido do arquivo, e a porta e o ponto da pessoa passam a contar
+/// da outra ponta e da outra face.
 const PONTA_QUE_FICOU_MM: f64 = 1000.0;
 
 /// Direção unitária do início ao fim, ou zero na parede sem comprimento.

@@ -11,9 +11,9 @@ use leitor_ifc::{
     converter_bytes,
 };
 use modelo::{
-    Abertura, Ambiente, ApoioDoPonto, Comodo, ETIQUETA_VEIO_DO_REVIT, Etiqueta, Fase, Id,
-    LadoPorta, LadoReferencia, MotivoAConferir, ObjetoMalha, Parede, Ponto, PontoPlanta, Projeto,
-    Recurso, SentidoAbertura, TipoDePonto, Uuid,
+    Abertura, Ambiente, ApoioDoPonto, Comodo, ETIQUETA_VEIO_DO_REVIT, Etiqueta, Fase, Forro, Id,
+    LadoPorta, LadoReferencia, MotivoAConferir, ObjetoMalha, Parede, Piso, Ponto, PontoPlanta,
+    Projeto, Recurso, SentidoAbertura, TipoDePonto, Uuid,
 };
 
 use MotivoAConferir::{Comprimento, FormaEmCaixa, SemDesenhoSalvo, SoAForma};
@@ -72,6 +72,7 @@ fn trazer(projeto: &mut Projeto, c: &Conversao) -> ResumoAplicacao {
         resumo.comparacao, previa,
         "a prévia conta o que a aplicação faz"
     );
+    assert_eq!(previa.avisos, resumo.avisos, "e avisa o que ela avisa");
     projeto.validar().expect("projeto válido");
     sem_repetidos(projeto);
     sem_recurso_orfao(projeto);
@@ -318,6 +319,83 @@ fn comodo_que_era_malha_troca_no_lugar_com_o_que_a_pessoa_deu() {
             None => c.comodos[0].1.ambiente,
         };
         assert_eq!(comodo.ambiente, ambiente);
+    }
+}
+
+/// A parede, a abertura, o piso e o forro não têm nome no programa: se a pessoa deu um à malha, o `IR025` diz que ele
+/// saiu junto. Com o nome que a conversão deu, não há o que dizer.
+#[test]
+fn o_ir025_diz_quando_o_nome_da_malha_se_perde_em_quem_nao_tem_nome() {
+    const SAIU: &str = "objeto de malha de referência com o mesmo GlobalId: saiu, e o objeto nativo entrou no lugar";
+    const SEM_NOME: &str =
+        "; o nome dado a ele saiu junto, porque esse tipo de objeto não tem nome";
+    let piso: Id<Piso> = Id::de_uuid(Uuid::from_u128(21));
+    let forro: Id<Forro> = Id::de_uuid(Uuid::from_u128(22));
+    // O nativo de cada tipo, no arquivo novo.
+    let parede = comum_(texto(&[reta()]));
+    let abertura = comum_(com_porta(false));
+    let mut revestimentos = comum_(com_comodo(0.0, 3000.0));
+    let comodo = revestimentos.comodos[0].0;
+    revestimentos.pisos.push((
+        piso,
+        Piso {
+            comodo,
+            material: None,
+            espessura: 10.0,
+            acabamento: String::new(),
+            contorno: None,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        },
+    ));
+    revestimentos.forros.push((
+        forro,
+        Forro {
+            comodo,
+            material: None,
+            altura: 2500.0,
+            espessura: 20.0,
+            acabamento: String::new(),
+            contorno: None,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        },
+    ));
+    let casos = [
+        (TipoObjeto::Parede, parede.paredes[0].0.uuid(), &parede),
+        (
+            TipoObjeto::Abertura,
+            abertura.aberturas[0].0.uuid(),
+            &abertura,
+        ),
+        (TipoObjeto::Piso, piso.uuid(), &revestimentos),
+        (TipoObjeto::Forro, forro.uuid(), &revestimentos),
+    ];
+    for (tipo, uuid, c) in casos {
+        for (nome, perdido) in [("Forma (IfcCovering)", ""), ("Da pessoa", SEM_NOME)] {
+            // Uma malha qualquer, com o GlobalId do que vem nativo.
+            let mut p = aplicar(&comum_(texto(&[em_l()])));
+            let (outra, malha) = p.malhas().iter().next().expect("referência");
+            let malha = ObjetoMalha {
+                nome: nome.into(),
+                ..malha.clone()
+            };
+            p.transacao("malha", |tx| {
+                tx.remover(outra)?;
+                tx.inserir_com_id(Id::<ObjetoMalha>::de_uuid(uuid), malha)
+            })
+            .expect("malha");
+            let resumo = trazer(&mut p, c);
+            assert_eq!(resumo.comparacao.mudam.get(&tipo), Some(&1), "{tipo:?}");
+            let ir025: Vec<_> = resumo
+                .avisos
+                .iter()
+                .filter(|a| a.codigo == "IR025")
+                .map(|a| (a.nome.as_deref(), a.texto.clone()))
+                .collect();
+            let esperado = [(Some(nome), format!("{SAIU}{perdido}"))];
+            assert_eq!(ir025, esperado, "{tipo:?}");
+        }
     }
 }
 
@@ -1197,6 +1275,38 @@ fn o_glb_original_da_malha_que_mudou_tambem_sai() {
     };
     trazer(&mut p, &comum_(texto(&[maior])));
     assert_eq!((p.malhas().len(), p.recursos().len()), (1, 1));
+}
+
+/// O que a aplicação vai avisar sai antes, na prévia: a malha que sai, o nativo que fica e o pé-direito mantido. Também
+/// quando o projeto vai recusar a importação.
+#[test]
+fn a_previa_traz_os_avisos_da_aplicacao() {
+    let codigos = |c: &Conversao, p: &Projeto| -> Vec<&'static str> {
+        c.comparar(p).avisos.iter().map(|a| a.codigo).collect()
+    };
+    let (nativa, malha) = (comum_(texto(&[reta()])), comum_(texto(&[em_l()])));
+    assert_eq!(codigos(&nativa, &Projeto::novo("vazio")), [""; 0]);
+    assert_eq!(codigos(&nativa, &aplicar(&nativa)), [""; 0]);
+    assert_eq!(codigos(&nativa, &aplicar(&malha)), ["IR025"]);
+    assert_eq!(codigos(&malha, &aplicar(&nativa)), ["IR028"]);
+
+    let mut p = aplicar(&nativa);
+    let ambiente = p.ambientes().iter().next().expect("ambiente").0;
+    p.transacao("pé-direito", |tx| {
+        tx.alterar(ambiente, |a| a.pe_direito = 2650.0)
+    })
+    .expect("pé-direito");
+    let avisos = nativa.comparar(&p).avisos;
+    assert_eq!(avisos.len(), 1, "{avisos:?}");
+    assert_eq!(avisos[0].codigo, "IR026");
+    assert!(avisos[0].texto.contains("2650 mm"), "{avisos:?}");
+
+    let parede = id_da_parede(&p);
+    com_tomada(&mut p, parede, 3800.0, true);
+    let curta = ParedeTeste::caixa(0.0, 3000.0, -100.0, 100.0).com_uso(Uso::NaParede("AXIS2"));
+    let previa = comum_(texto(&[curta])).comparar(&p);
+    assert!(previa.recusa.is_some());
+    assert_eq!(previa.avisos, avisos, "com a recusa também");
 }
 
 /// A parede encurtou no arquivo, e a tomada da pessoa ficou para fora dela: o projeto recusa a importação inteira, e a

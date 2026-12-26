@@ -104,6 +104,15 @@ fn com_comodo(ifc: String, altura: f64) -> String {
     )
 }
 
+/// O `Axiordos.PeDireito` do térreo, para pôr no lugar de "#11=IFCRELCONTAINED".
+fn pe_direito_gravado(pe: f64) -> String {
+    format!(
+        "#920=IFCPROPERTYSINGLEVALUE('PeDireito',$,IFCLENGTHMEASURE({pe:.3}),$);\n\
+#921=IFCPROPERTYSET('1ConjuntoDeTeste000001',$,'Axiordos',$,(#920));\n\
+#922=IFCRELDEFINESBYPROPERTIES('1RelDoConjunto00000001',$,$,$,(#10),#921);\n#11=IFCRELCONTAINED"
+    )
+}
+
 /// As paredes, sem pavimento nenhum, cada uma com a base em `cotas[i]` mm.
 fn sem_pavimento(cotas: &[f64]) -> String {
     let paredes: Vec<_> = cotas
@@ -158,6 +167,15 @@ fn do_terreo(p: &Projeto) -> [(f64, Vec<String>); 2] {
 fn par(pe: f64, marcas: &[&str]) -> [(f64, Vec<String>); 2] {
     let marcas: Vec<String> = marcas.iter().map(|m| m.to_string()).collect();
     [(pe, marcas.clone()), (pe, marcas)]
+}
+
+/// Os textos do `IR026` sobre o objeto `nome`.
+fn ir026(avisos: &[AvisoIfc], nome: &str) -> Vec<String> {
+    avisos
+        .iter()
+        .filter(|a| a.codigo == "IR026" && a.nome.as_deref() == Some(nome))
+        .map(|a| a.texto.clone())
+        .collect()
 }
 
 /// O que o editor faz ao salvar o nível: o valor vai para o nível e os ambientes marcados, e a marca sai.
@@ -246,9 +264,7 @@ fn o_pe_direito_gravado_no_arquivo_vale_fora_da_faixa() {
     let ifc = trocar(
         dois_pavimentos(300.0),
         "#11=IFCRELCONTAINED",
-        "#920=IFCPROPERTYSINGLEVALUE('PeDireito',$,IFCLENGTHMEASURE(1900.),$);\n\
-#921=IFCPROPERTYSET('1ConjuntoDeTeste000001',$,'Axiordos',$,(#920));\n\
-#922=IFCRELDEFINESBYPROPERTIES('1RelDoConjunto00000001',$,$,$,(#10),#921);\n#11=IFCRELCONTAINED",
+        &pe_direito_gravado(1900.0),
     );
     let c = do_revit(&ifc);
     assert_eq!(avisos(&c, "IR036"), 0);
@@ -380,6 +396,72 @@ fn a_correcao_no_projeto_que_veio_de_ifc_fica_ao_trazer_o_rvt() {
     assert_eq!(terreo(&p).1.pe_direito, 2700.0);
 }
 
+/// Os 2.800 mm são também o valor que a conversão dá ao último pavimento. No que não é o último no projeto, foi a
+/// pessoa que os digitou: ficam, sem a marca, mesmo que no arquivo novo o de cima falte ou venha com outro GlobalId.
+#[test]
+fn os_2800_que_a_pessoa_digitou_fora_do_ultimo_pavimento_ficam() {
+    let so_o_terreo = texto(&[reta()]);
+    let com_valor = trocar(
+        so_o_terreo.clone(),
+        "#11=IFCRELCONTAINED",
+        &pe_direito_gravado(3200.0),
+    );
+    let outro_de_cima = trocar(dois_pavimentos(3200.0), DE_CIMA, "1OutroPavimento0000001");
+    for (caso, ifc, difere) in [
+        ("só o térreo", so_o_terreo, false),
+        ("só o térreo, com o valor", com_valor, true),
+        ("o de cima com outro GlobalId", outro_de_cima, true),
+    ] {
+        let mut p = aplicar(&de_ifc(&dois_pavimentos(3000.0)));
+        corrigir(&mut p, 2800.0);
+        let avisos = trazer(&mut p, &do_revit(&ifc));
+        assert_eq!(do_terreo(&p), par(2800.0, &[]), "{caso}");
+        let esperado: &[&str] = if difere {
+            &["pé-direito do arquivo (3200 mm) difere do projeto (2800 mm): mantido o do projeto"]
+        } else {
+            &[] // 2.800 dos dois lados: não há o que dizer.
+        };
+        assert_eq!(ir026(&avisos, "Terreo"), esperado, "{caso}");
+    }
+}
+
+/// O pavimento que já existia e muda de pé-direito com o arquivo do Revit sai no `IR026`, com o antes e o depois. O
+/// IFC comum continua calado.
+#[test]
+fn o_pavimento_que_segue_o_arquivo_do_revit_diz_o_antes_e_o_depois() {
+    let seguiu = |antes: &str, depois: &str| {
+        vec![format!(
+            "o pé-direito do pavimento era {antes} mm e passou a {depois} mm, como no arquivo"
+        )]
+    };
+    type Converter = fn(&str) -> Conversao;
+    let casos: [(Converter, f64, f64, Vec<String>); 6] = [
+        (do_revit, 3000.0, 3200.0, seguiu("3000", "3200")),
+        (de_ifc, 3000.0, 3200.0, seguiu("3000", "3200")),
+        (do_revit, 3000.0, 3000.4, seguiu("3000", "3000.4")),
+        (do_revit, 3000.0, 3000.0, vec![]),
+        // Estava a definir, e a distância passou a servir.
+        (do_revit, 300.0, 3000.0, seguiu("2800", "3000")),
+        // A distância que não serve, importada sem a regra.
+        (
+            de_ifc,
+            300.0,
+            300.0,
+            vec!["o pé-direito do pavimento era 300 mm e passou a 2800 mm, a definir".into()],
+        ),
+    ];
+    for (primeiro, antes, depois, esperado) in casos {
+        let mut p = aplicar(&primeiro(&dois_pavimentos(antes)));
+        let avisos = trazer(&mut p, &do_revit(&dois_pavimentos(depois)));
+        assert_eq!(ir026(&avisos, "Terreo"), esperado, "{antes} {depois}");
+    }
+
+    let mut p = aplicar(&de_ifc(&dois_pavimentos(3000.0)));
+    let avisos = trazer(&mut p, &de_ifc(&dois_pavimentos(3200.0)));
+    assert_eq!(terreo(&p).1.pe_direito, 3200.0);
+    assert!(ir026(&avisos, "Terreo").is_empty(), "{avisos:?}");
+}
+
 /// A pessoa baixou o pé-direito, e o arquivo novo traz um forro que só cabe no dele: o cômodo fica com a altura do
 /// arquivo, em vez de o projeto recusar a importação inteira.
 #[test]
@@ -486,6 +568,64 @@ fn o_forro_da_pessoa_que_deixa_de_caber_nao_derruba_a_importacao() {
             avisos.iter().filter(do_comodo).count()
         };
         assert_eq!((ir026("Sala"), ir026("Da pessoa")), (1, 1), "{avisos:?}");
+
+        // O pavimento volta a subir: o cômodo do arquivo o segue de novo, e o que o arquivo não traz fica com o próprio.
+        trazer(&mut p, &com(3000.0));
+        assert_eq!(terreo(&p).1.pe_direito, 3000.0);
+        let esperado = [None, Some(2800.0)];
+        assert_eq!([do_arquivo, da_pessoa].map(|id| altura(&p, id)), esperado);
+    }
+}
+
+/// Dois pés-direitos servem, o do arquivo e o próprio que a pessoa deu ao cômodo: fica o menor.
+#[test]
+fn o_comodo_em_que_o_forro_nao_cabe_fica_com_o_menor_pe_direito_que_serve() {
+    let c = do_revit(&com_comodo(dois_pavimentos(3000.0), 3000.0));
+    let comodo = c.comodos[0].0;
+    let mut p = aplicar(&c);
+    corrigir(&mut p, 2700.0);
+    p.transacao("da pessoa", |tx| {
+        tx.alterar(comodo, |c| c.pe_direito = Some(3100.0))?;
+        tx.inserir(Forro {
+            altura: 2880.0, // Topo em 2.900 mm.
+            ..forro_da_pessoa(comodo)
+        });
+        Ok(())
+    })
+    .expect("da pessoa");
+    let avisos = trazer(&mut p, &c);
+    assert_eq!(terreo(&p).1.pe_direito, 2700.0);
+    assert_eq!(p.obter(comodo).expect("cômodo").pe_direito, Some(3000.0));
+    // O ambiente do cômodo tem o mesmo nome, e o pé-direito dele, corrigido, também sai no `IR026`.
+    assert_eq!(
+        ir026(&avisos, "Sala").last().map(String::as_str),
+        Some(
+            "o forro ou um ponto do cômodo não cabe no pé-direito de 2700 mm: o cômodo ficou com 3000 mm"
+        )
+    );
+}
+
+/// O ponto apoiado no piso também tem altura, e tem de caber como o do forro.
+#[test]
+fn o_ponto_apoiado_no_piso_tambem_tem_de_caber() {
+    let com = |distancia: f64| do_revit(&com_comodo(dois_pavimentos(distancia), distancia));
+    let c = com(3000.0);
+    let comodo = c.comodos[0].0;
+    let mut p = aplicar(&c);
+    p.transacao("da pessoa", |tx| {
+        let ponto = tx.obter(comodo).expect("cômodo").contorno[0];
+        tx.inserir(Ponto {
+            apoio: ApoioDoPonto::Piso { comodo, ponto },
+            ..luz_da_pessoa(comodo, ponto)
+        });
+        Ok(())
+    })
+    .expect("da pessoa");
+    // Cabe nos 2.800, e não nos 2.600.
+    for (distancia, esperado) in [(2800.0, None), (2600.0, Some(2800.0))] {
+        trazer(&mut p, &com(distancia));
+        assert_eq!(terreo(&p).1.pe_direito, distancia);
+        assert_eq!(p.obter(comodo).expect("cômodo").pe_direito, esperado);
     }
 }
 

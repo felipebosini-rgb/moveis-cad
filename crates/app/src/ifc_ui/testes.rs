@@ -189,6 +189,12 @@ fn lista_por_tipo_diz_nenhum_quando_vazia() {
     vazia.insert(TipoObjeto::Parede, 3);
     vazia.insert(TipoObjeto::Comodo, 0);
     assert_eq!(lista_por_tipo(&vazia), "3 paredes");
+    vazia.insert(TipoObjeto::Nivel, 1);
+    vazia.insert(TipoObjeto::Abertura, 1);
+    assert_eq!(
+        lista_por_tipo(&vazia),
+        "1 nível, 3 paredes, 1 porta, janela ou vão"
+    );
 }
 
 #[test]
@@ -246,7 +252,7 @@ fn a_recusa_desliga_o_importar_e_se_explica_sem_termo_interno() {
     let mut estado = aberta_com(&sessao, 1000.0);
     let t = textos_na_tela(&estado).clone();
     assert!(!t.pode_importar);
-    assert!(t.recusa.starts_with("O projeto não aceita esta importação, e nada foi mudado. O problema está em: Tomada média."), "{}", t.recusa);
+    assert!(t.recusa.starts_with("O projeto não aceita esta importação, e nada foi mudado. O problema está em: Tomada média (ambiente Térreo, pavimento Térreo). Costuma acontecer quando o arquivo novo encurta"), "{}", t.recusa);
     assert!(!t.recusa.contains("campo") && !t.recusa.contains("posicao"));
     assert!(
         !t.recusa
@@ -297,8 +303,76 @@ fn projeto_que_mudou_com_a_tela_aberta_refaz_a_previa() {
         })
         .unwrap();
     assert_eq!(estado.confirmar(&mut sessao), None);
+    // A tela diz por que não entrou, também depois de a prévia nova chegar.
+    let mensagem = tela(&estado).na_tela().mensagem;
+    assert_eq!(mensagem, format!("{PREVIA_REFEITA} Atualizando a prévia…"));
     ate(&mut estado, &sessao, com_previa);
+    let t = tela(&estado).na_tela();
+    assert_eq!(t.mensagem, PREVIA_REFEITA);
+    assert!(t.pode_importar);
+    // O clique seguinte tira o aviso.
+    estado.pedir_importacao();
+    assert_eq!(tela(&estado).na_tela().mensagem, IMPORTANDO);
     assert!(estado.confirmar(&mut sessao).is_some());
+}
+
+/// A prévia que falha não fica em "Comparando…": diz o que houve, e mexer num nível tenta de novo.
+#[test]
+fn a_previa_que_falha_se_diz_e_se_tenta_de_novo() {
+    let _vez = vez();
+    let mut sessao = vazia();
+    let mut estado = aberta_com(&sessao, 4000.0);
+    let Fase::Tela(aberta) = &mut estado.fase else {
+        unreachable!()
+    };
+    // A thread da conta caiu antes de responder, na primeira prévia.
+    aberta.previa = None;
+    aberta.conta = Some(mpsc::channel().1);
+    assert!(aberta.comparando());
+    assert_eq!(
+        aberta.na_tela().titulo,
+        "Comparando casa.ifc com o projeto…"
+    );
+    assert_eq!(estado.passo(&sessao), Passo::Mudou);
+    assert!(!tela(&estado).comparando());
+    let t = tela(&estado).na_tela();
+    assert_eq!(t.titulo, "Não foi possível comparar casa.ifc com o projeto");
+    assert!(t.mensagem.contains("a conta foi interrompida"), "{t:?}");
+    assert!(!t.pode_importar);
+    assert_eq!(estado.confirmar(&mut sessao), None);
+
+    estado.alternar_nivel(&sessao, 0);
+    ate(&mut estado, &sessao, com_previa);
+    let t = tela(&estado).na_tela();
+    assert!(t.pode_importar && t.mensagem.is_empty(), "{t:?}");
+}
+
+/// Na primeira importação não há arquivo novo nem nada preso na parede. Sem objeto citado, a tela diz que não sabe.
+#[test]
+fn a_recusa_da_primeira_importacao_nao_fala_em_arquivo_novo() {
+    let _vez = vez();
+    let conversao = editor::ler_ifc(ifc_da_casa(4000.0)).unwrap();
+    let vazio = Projeto::novo("Obra");
+    let parede = conversao.paredes[0].0;
+    let texto = explicar_recusa(
+        &vazio,
+        &conversao,
+        &format!("parede {parede}: o campo x não serve"),
+    );
+    assert!(texto.starts_with("O projeto não aceita esta importação, e nada foi mudado. O problema está em: Parede que vem no arquivo."), "{texto}");
+    assert!(texto.contains("medida ou posição que o programa não aceita"));
+    assert!(!texto.contains("arquivo novo"), "{texto}");
+    let texto = explicar_recusa(&vazio, &conversao, "outra coisa");
+    assert!(
+        texto.contains("não conseguiu identificar em qual objeto"),
+        "{texto}"
+    );
+    // O projeto que já tem a casa: é o arquivo de novo.
+    let texto = explicar_recusa(&casa(4000.0), &conversao, "outra coisa");
+    assert!(
+        texto.contains("não conseguiu identificar") && texto.contains("arquivo novo encurta"),
+        "{texto}"
+    );
 }
 
 #[test]
@@ -306,23 +380,28 @@ fn o_clique_em_importar_so_aplica_depois_de_a_tela_avisar() {
     let _vez = vez();
     let mut sessao = vazia();
     let mut estado = aberta_com(&sessao, 4000.0);
-    assert!(!estado.hora_de_importar());
+    // Bem depois de qualquer clique deste teste.
+    let muito_depois = Instant::now() + NO_MAXIMO * 60;
+    assert!(!estado.hora_de_importar(muito_depois));
 
     // O clique não aplica: marca, e o tique aplica depois do tempo de desenhar o aviso.
     estado.pedir_importacao();
-    assert!(!estado.hora_de_importar());
+    let desde = tela(&estado).importar.unwrap();
+    assert!(!estado.hora_de_importar(desde));
+    assert!(!estado.hora_de_importar(desde + ANTES_DE_IMPORTAR - Duration::from_millis(1)));
+    assert!(estado.hora_de_importar(desde + ANTES_DE_IMPORTAR));
     assert_eq!(sessao.projeto().paredes().len(), 0);
+    assert_eq!(
+        tela(&estado).na_tela().mensagem,
+        "Importando… A janela pode ficar parada por até um minuto. Não feche o programa."
+    );
     // Um segundo clique não recomeça a espera.
-    let desde = tela(&estado).importar;
-    assert!(desde.is_some());
     estado.pedir_importacao();
-    assert_eq!(tela(&estado).importar, desde);
-    std::thread::sleep(ANTES_DE_IMPORTAR);
-    assert!(estado.hora_de_importar());
+    assert_eq!(tela(&estado).importar, Some(desde));
 
     // Mexer num nível antes de aplicar desiste: a prévia que a pessoa leu mudou.
     estado.alternar_nivel(&sessao, 0);
-    assert!(!estado.hora_de_importar());
+    assert!(!estado.hora_de_importar(muito_depois));
     // Com a prévia ainda na conta, o clique não vale.
     estado.pedir_importacao();
     assert!(tela(&estado).importar.is_none());
@@ -332,16 +411,14 @@ fn o_clique_em_importar_so_aplica_depois_de_a_tela_avisar() {
     // Cancelar no meio da espera também desiste.
     estado.pedir_importacao();
     estado.cancelar();
-    std::thread::sleep(ANTES_DE_IMPORTAR);
-    assert!(!estado.hora_de_importar());
+    assert!(!estado.hora_de_importar(muito_depois));
     assert_eq!(sessao.projeto().paredes().len(), 0);
 
     let mut estado = aberta_com(&sessao, 4000.0);
     estado.pedir_importacao();
-    std::thread::sleep(ANTES_DE_IMPORTAR);
-    assert!(estado.hora_de_importar());
+    assert!(estado.hora_de_importar(muito_depois));
     assert!(estado.confirmar(&mut sessao).is_some());
-    assert!(!estado.hora_de_importar());
+    assert!(!estado.hora_de_importar(muito_depois));
     assert!(!sessao.projeto().paredes().is_empty());
 }
 
@@ -365,7 +442,7 @@ fn ifc_que_nao_abre_vai_para_a_faixa_e_libera_a_tela() {
     }
 }
 
-/// Cancelar volta na hora mesmo com a conversão presa; a próxima espera a vaga em vez de falhar.
+/// Cancelar volta mesmo com a conversão presa, e ela só se solta depois; a próxima espera a vaga em vez de falhar.
 #[test]
 fn cancelar_a_conversao_e_imediato_e_a_proxima_espera_a_vez() {
     let _vez = vez();
@@ -383,11 +460,11 @@ fn cancelar_a_conversao_e_imediato_e_a_proxima_espera_a_vez() {
     estado.fase = Fase::Convertendo(presa);
     prendeu.recv_timeout(NO_MAXIMO).unwrap();
     assert_eq!(estado.passo(&sessao), Passo::Igual);
-    let inicio = Instant::now();
     estado.cancelar();
-    assert!(inicio.elapsed() < Duration::from_millis(100));
     assert!(!estado.ocupado());
     assert_eq!(estado.conversoes_soltas.len(), 1, "guardada até acabar");
+    // Ela continua presa: se o cancelar a esperasse, só voltaria com ela acabada.
+    assert!(!estado.conversoes_soltas[0].is_finished());
 
     // A segunda espera, e também se cancela na hora: nem começa.
     let comecou = Arc::new(AtomicBool::new(false));
@@ -444,6 +521,16 @@ fn os_avisos_do_projeto_vem_primeiro_e_os_iguais_se_juntam() {
         lista_de_avisos(&conversao, &comparacao),
         "Avisos (42):\nIR028 Parede 1: algo\nIR029: algo (e mais 39 como este)\nIR036 Térreo: algo"
     );
+    // As linhas que sobram vão para os outros nomes, uma para cada código por vez, sem repetir nome.
+    conversao.avisos = ["a", "b", "b", "c", "d", "e", "f"]
+        .map(|nome| aviso("IR007", Some(nome)))
+        .to_vec();
+    conversao.avisos.push(aviso("IR036", Some("Térreo")));
+    conversao.avisos.push(aviso("IR036", Some("Em cima")));
+    assert_eq!(
+        lista_de_avisos(&conversao, &comparacao),
+        "Avisos (10):\nIR028 Parede 1: algo\nIR007 a: algo\nIR007 b: algo\nIR007 c: algo (e mais 4 como este)\nIR036 Térreo: algo\nIR036 Em cima: algo"
+    );
     conversao.avisos = ["A", "B", "C", "D", "E", "F", "F"]
         .map(|codigo| aviso(codigo, None))
         .to_vec();
@@ -456,13 +543,32 @@ fn os_avisos_do_projeto_vem_primeiro_e_os_iguais_se_juntam() {
     assert_eq!(lista_de_avisos(&conversao, &Comparacao::default()), "");
 }
 
+/// Os dois fins do `main` param a leitura em curso: o do erro sai por `process::exit`, que não desmonta nada. Prova de
+/// fonte: o `main` só roda no programa de verdade.
+#[test]
+fn os_dois_fins_do_main_encerram_a_importacao() {
+    let codigo = include_str!("../main.rs");
+    let fim = &codigo[codigo
+        .find("if let Err(erro) = app.run() {")
+        .expect("o fim do main")..];
+    let fim = &fim[..fim.find("\n}\n").expect("o fim da função")];
+    let (com_erro, sem_erro) = fim
+        .split_once("avisar_e_sair(")
+        .expect("o caminho do erro sai daqui");
+    for caminho in [com_erro, sem_erro] {
+        let chama = |l: &str| l.trim() == "e.ifc.encerrar();";
+        assert!(caminho.lines().any(chama), "{caminho}");
+    }
+}
+
 #[cfg(feature = "rvt")]
 mod do_revit {
     //! As duas fases do `.rvt`, com o filho de mentira de `leitura_rvt::testes`.
 
     use super::*;
     use crate::leitura_rvt::Falha;
-    use crate::leitura_rvt::testes::{Cena, esperar_ate, esta_vivo};
+    use crate::leitura_rvt::testes::{Cena, PastaDeTeste, esperar_ate, esta_vivo};
+    use crate::projeto_aberto::ProjetoAberto;
 
     /// Começa a ler `arquivo` com o filho no `papel`.
     fn lendo(cena: &Cena, papel: &'static str, arquivo: &Arquivo) -> EstadoIfc {
@@ -472,6 +578,7 @@ mod do_revit {
             .ler_revit(
                 EmCurso::iniciar_com(arquivo.0.clone(), cena.ajustes(papel)),
                 &nome,
+                None,
             )
             .unwrap();
         assert!(estado.ocupado());
@@ -510,7 +617,7 @@ mod do_revit {
         assert!(!t.confianca_baixa);
         assert!(
             t.paredes
-                .starts_with("Paredes: 2 editáveis; 0 em referência")
+                .starts_with("Paredes: 2 editáveis; 0 como malha de referência.")
         );
         let faixa = estado.confirmar(&mut sessao).unwrap();
         assert!(faixa.starts_with("Importado: 2024.rvt."), "{faixa}");
@@ -555,14 +662,12 @@ mod do_revit {
         let arquivo = Arquivo::novo("2024.rvt", b"x");
         let mut estado = lendo(&cena, "mudo", &arquivo);
         esperar_ate("o filho começou", || esta_vivo(&cena.vivo()));
-        let inicio = Instant::now();
         estado.cancelar();
-        assert!(inicio.elapsed() < Duration::from_millis(100));
+        // Voltou sem esperar: quem espera a thread a tira daqui.
         assert!(!estado.ocupado());
         assert_eq!(estado.leituras_soltas.len(), 1);
         ate(&mut estado, &sessao, |e| e.leituras_soltas.is_empty());
-        // O filho mudo vive 30 s: se acabou bem antes, foi porque o cancelamento o matou.
-        assert!(inicio.elapsed() < Duration::from_secs(10));
+        // Confere também que o filho não saiu sozinho: foi o cancelamento que o matou.
         cena.conferir_que_nada_sobrou();
         assert_eq!(estado.passo(&sessao), Passo::Igual);
     }
@@ -583,7 +688,7 @@ mod do_revit {
                 });
             }
             esperar_ate("a fase acabou", || match &estado.fase {
-                Fase::LendoRevit(leitura, _) => leitura.terminou(),
+                Fase::LendoRevit(leitura, ..) => leitura.terminou(),
                 Fase::Convertendo(c) => c.fio.is_finished(),
                 _ => panic!("fase errada"),
             });
@@ -648,6 +753,248 @@ mod do_revit {
         assert_eq!(*sessao.projeto(), antes);
     }
 
+    /// Um projeto aberto com alterações que ninguém salvou.
+    fn aberto_e_alterado(pasta: &PastaDeTeste) -> ProjetoAberto {
+        let cfg = arquivo::Configuracao {
+            pasta_recuperacao: Some(pasta.0.join("rec")),
+            ..arquivo::Configuracao::padrao()
+        };
+        let (mut aberto, _) = ProjetoAberto::novo(Projeto::novo("Obra do cliente"), &cfg);
+        aberto
+            .sessao
+            .aplicar_ifc(
+                &editor::ler_ifc(ifc_da_casa(4000.0)).unwrap(),
+                true,
+                "casa.ifc",
+            )
+            .unwrap();
+        assert!(aberto.alterado());
+        aberto
+    }
+
+    /// Começa a leitura pelo Abrir (para um projeto novo) ou pelo Trazer (para o aberto).
+    fn comecando(
+        cena: &Cena,
+        papel: &'static str,
+        arquivo: &Arquivo,
+        pelo_abrir: bool,
+        aberto: &ProjetoAberto,
+    ) -> EstadoIfc {
+        let mut estado = EstadoIfc::default();
+        let novo = pelo_abrir.then(|| ProjetoNovo::novo("2024".into(), true, &aberto.sessao));
+        let leitura = EmCurso::iniciar_com(arquivo.0.clone(), cena.ajustes(papel));
+        estado.ler_revit(leitura, "2024.rvt", novo).unwrap();
+        assert_eq!(estado.vai_trocar_o_projeto(), pelo_abrir);
+        estado
+    }
+
+    /// Como `ate`, mas falha se a importação pedir a troca do projeto.
+    fn ate_sem_trocar(
+        estado: &mut EstadoIfc,
+        aberto: &ProjetoAberto,
+        pronto: impl Fn(&EstadoIfc) -> bool,
+    ) {
+        esperar_ate_com("não aconteceu a tempo", || {
+            let passo = estado.passo(&aberto.sessao);
+            assert!(!matches!(passo, Passo::Trocar(_)), "trocou o projeto");
+            pronto(estado)
+        });
+    }
+
+    fn esperar_ate_com(o_que: &str, mut pronto: impl FnMut() -> bool) {
+        let inicio = Instant::now();
+        while !pronto() {
+            assert!(inicio.elapsed() < NO_MAXIMO, "{o_que}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Pelo Abrir e pelo Trazer: recusa, falha e cancelamento em cada fase deixam o projeto aberto, com o que não foi
+    /// salvo, como estava.
+    #[test]
+    fn sem_dar_certo_o_projeto_aberto_continua_igual() {
+        let _vez = vez();
+        let pasta = PastaDeTeste::nova();
+        let aberto = aberto_e_alterado(&pasta);
+        let (antes, versao) = (aberto.sessao.projeto().clone(), chave(&aberto.sessao));
+        let como_estava = |caso: &str| {
+            assert_eq!(chave(&aberto.sessao), versao, "{caso}");
+            assert!(
+                *aberto.sessao.projeto() == antes && aberto.alterado(),
+                "{caso}"
+            );
+        };
+        for pelo_abrir in [false, true] {
+            for (papel, nome) in [
+                // A recusa do leitor e a da versão, a queda, e o IFC que não converte.
+                ("certo", "2024.rvt"),
+                ("entrega_o_arquivo", "2012.rvt"),
+                ("cai", "2024.rvt"),
+                ("entrega_o_arquivo", "2023.rvt"),
+            ] {
+                let cena = Cena::nova();
+                let arquivo = Arquivo::novo(nome, b"nada");
+                let mut estado = comecando(&cena, papel, &arquivo, pelo_abrir, &aberto);
+                ate_sem_trocar(&mut estado, &aberto, |e| falhou(e).is_some());
+                let falha = falhou(&estado).unwrap();
+                assert!(falha.texto.ends_with("O projeto aberto continua igual."));
+                assert!(!estado.vai_trocar_o_projeto());
+                estado.cancelar();
+                como_estava(papel);
+            }
+            // O cancelamento lendo, montando, e com a conversão pronta antes do tique que a receberia.
+            for fase in 0..3 {
+                let cena = Cena::nova();
+                let arquivo = Arquivo::novo("2024.rvt", &ifc_da_casa(3000.0));
+                let papel = if fase == 0 {
+                    "mudo"
+                } else {
+                    "entrega_o_arquivo"
+                };
+                let mut estado = comecando(&cena, papel, &arquivo, pelo_abrir, &aberto);
+                if fase > 0 {
+                    ate_sem_trocar(&mut estado, &aberto, |e| {
+                        matches!(e.fase, Fase::Convertendo(_))
+                    });
+                    assert_eq!(estado.vai_trocar_o_projeto(), pelo_abrir);
+                }
+                if let (2, Fase::Convertendo(c)) = (fase, &estado.fase) {
+                    esperar_ate("a conversão acabou", || c.fio.is_finished());
+                }
+                estado.cancelar();
+                assert!(!estado.ocupado() && !estado.vai_trocar_o_projeto());
+                for _ in 0..5 {
+                    assert_eq!(estado.passo(&aberto.sessao), Passo::Igual);
+                }
+                como_estava("cancelar");
+                estado.encerrar();
+            }
+        }
+    }
+
+    /// Pelo Abrir, a troca só se pede com a conversão pronta, e a prévia já é contra o projeto novo.
+    #[test]
+    fn pelo_abrir_a_troca_vem_depois_da_conversao() {
+        let _vez = vez();
+        let pasta = PastaDeTeste::nova();
+        let aberto = aberto_e_alterado(&pasta);
+        let cena = Cena::nova();
+        let arquivo = Arquivo::novo("2024.rvt", &ifc_da_casa(4000.0));
+        let mut estado = comecando(&cena, "entrega_o_arquivo", &arquivo, true, &aberto);
+        let mut pedido = None;
+        esperar_ate_com("a troca", || {
+            if let Passo::Trocar(novo) = estado.passo(&aberto.sessao) {
+                pedido = Some(novo);
+            }
+            pedido.is_some()
+        });
+        let novo = pedido.unwrap();
+        assert_eq!(novo.nome, "2024");
+        assert!(novo.descartar(&aberto.sessao), "a resposta da pessoa vale");
+        // A janela do meio: o projeto está sendo trocado, e ninguém fecha nem abre outro.
+        assert!(estado.ocupado() && estado.vai_trocar_o_projeto());
+
+        let mut do_arquivo = Sessao::com_projeto(Projeto::novo(novo.nome));
+        assert_eq!(estado.passo(&do_arquivo), Passo::Mudou);
+        assert!(!estado.vai_trocar_o_projeto() && estado.no_projeto_novo());
+        ate(&mut estado, &do_arquivo, com_previa);
+        let t = textos_na_tela(&estado);
+        // O projeto aberto tem a mesma casa: contra ele, seria "Reimportar".
+        assert_eq!(t.titulo, "Importar projeto do Revit: 2024.rvt");
+        assert!(t.pode_importar, "{t:?}");
+        estado.confirmar(&mut do_arquivo).unwrap();
+        assert_eq!(do_arquivo.projeto().paredes().len(), 2);
+    }
+
+    /// "Não salvar" vale para o que a pessoa tinha quando respondeu. O que entrou depois não se joga fora calado.
+    #[test]
+    fn a_resposta_de_nao_salvar_nao_vale_para_o_que_mudou_depois() {
+        let _vez = vez();
+        let pasta = PastaDeTeste::nova();
+        let mut aberto = aberto_e_alterado(&pasta);
+        let nao_salvar = ProjetoNovo::novo("x".into(), true, &aberto.sessao);
+        let salvo = ProjetoNovo::novo("x".into(), false, &aberto.sessao);
+        assert!(nao_salvar.descartar(&aberto.sessao) && !salvo.descartar(&aberto.sessao));
+        aberto
+            .sessao
+            .aplicar_no_projeto(|p| {
+                p.transacao("mudar", |tx| {
+                    tx.alterar(id::<Parede>(DA_TOMADA), |p| p.altura = 2600.0)
+                        .map(|_| ())
+                })
+            })
+            .unwrap();
+        assert!(nao_salvar.mudou_depois(&aberto.sessao));
+        assert!(!nao_salvar.descartar(&aberto.sessao) && !salvo.descartar(&aberto.sessao));
+    }
+
+    /// Uma tela com a casa vinda do Revit e a parede de cada nível a conferir.
+    fn com_paredes_a_conferir(sessao: &Sessao) -> EstadoIfc {
+        let suspeita = |n: u128, motivo| editor::SuspeitaDoRevit {
+            global_id: ifc::guid_ifc(*id::<Parede>(DA_TOMADA + n).uuid().as_bytes()),
+            motivo,
+            diferenca_mm: None,
+        };
+        use modelo::MotivoAConferir as M;
+        let suspeitas = vec![
+            suspeita(TERREO, M::Comprimento),
+            suspeita(TERREO, M::SemDesenhoSalvo),
+            suspeita(EM_CIMA, M::Comprimento),
+        ];
+        let conversao = editor::ler_ifc_do_revit(ifc_da_casa(4000.0), suspeitas).unwrap();
+        let mut estado = EstadoIfc::default();
+        let convertendo = estado
+            .converter("casa.rvt".into(), move || Ok(conversao))
+            .unwrap();
+        estado.fase = Fase::Convertendo(Convertendo {
+            revit: DadosDoRevit::do_relatorio(&leitor_rvt::Relatorio {
+                ano: 2024,
+                ..Default::default()
+            }),
+            ..convertendo
+        });
+        ate(&mut estado, sessao, com_previa);
+        estado
+    }
+
+    /// A prévia e a faixa dizem o mesmo número, e é só o que esta importação pôs na lista.
+    #[test]
+    fn a_previa_e_a_faixa_contam_so_o_que_entra_agora() {
+        let _vez = vez();
+        let mut sessao = vazia();
+        // Primeiro só o pavimento de cima.
+        let mut estado = com_paredes_a_conferir(&sessao);
+        let t = textos_na_tela(&estado);
+        assert!(t.paredes.contains("\nParedes a conferir: 2\n"), "{t:?}");
+        assert!(
+            t.paredes.ends_with(
+                "\nNa lista \"A conferir\" entram 3 itens, um para cada objeto e motivo."
+            ),
+            "{t:?}"
+        );
+        let terreo = tela(&estado)
+            .niveis
+            .iter()
+            .position(|(_, nome, _)| nome == "Térreo")
+            .unwrap();
+        estado.alternar_nivel(&sessao, terreo);
+        ate(&mut estado, &sessao, com_previa);
+        let t = textos_na_tela(&estado);
+        assert!(t.paredes.contains(" entra 1 item,"), "{t:?}");
+        let faixa = estado.confirmar(&mut sessao).unwrap();
+        assert!(faixa.contains("Entrou 1 item na lista"), "{faixa}");
+        assert_eq!(sessao.total_a_conferir(), 1);
+
+        // Depois os dois: o item que já estava na lista não conta de novo.
+        let mut estado = com_paredes_a_conferir(&sessao);
+        let t = textos_na_tela(&estado);
+        assert!(t.paredes.contains("\nParedes a conferir: 1\n"), "{t:?}");
+        assert!(t.paredes.contains(" entram 2 itens,"), "{t:?}");
+        let faixa = estado.confirmar(&mut sessao).unwrap();
+        assert!(faixa.contains("Entraram 2 itens na lista"), "{faixa}");
+        assert_eq!(sessao.total_a_conferir(), 3);
+    }
+
     #[test]
     fn passado_o_prazo_a_tela_diz_e_solta_a_leitura() {
         let _vez = vez();
@@ -658,7 +1005,11 @@ mod do_revit {
         ajustes.prazo = Duration::from_millis(300);
         let mut estado = EstadoIfc::default();
         estado
-            .ler_revit(EmCurso::iniciar_com(arquivo.0.clone(), ajustes), "2024.rvt")
+            .ler_revit(
+                EmCurso::iniciar_com(arquivo.0.clone(), ajustes),
+                "2024.rvt",
+                None,
+            )
             .unwrap();
         ate(&mut estado, &sessao, |e| falhou(e).is_some());
         assert_eq!(
@@ -677,8 +1028,7 @@ mod do_revit {
     #[test]
     #[ignore = "lê arquivos reais; depende de LEITOR_RVT_REAIS"]
     fn arquivos_de_verdade_entram_salvam_e_reabrem_iguais() {
-        use crate::leitura_rvt::testes::PastaDeTeste;
-        use crate::projeto_aberto::{Aberta, ProjetoAberto};
+        use crate::projeto_aberto::Aberta;
 
         let _vez = vez();
         let Ok(pasta) = std::env::var("LEITOR_RVT_REAIS") else {
@@ -714,7 +1064,11 @@ mod do_revit {
             let mut estado = EstadoIfc::default();
             let inicio = Instant::now();
             estado
-                .ler_revit(EmCurso::iniciar_com(caminho.clone(), ajustes), "obra.rvt")
+                .ler_revit(
+                    EmCurso::iniciar_com(caminho.clone(), ajustes),
+                    "obra.rvt",
+                    None,
+                )
                 .unwrap();
             let espera =
                 |estado: &mut EstadoIfc, sessao: &Sessao, pronto: &dyn Fn(&EstadoIfc) -> bool| {
@@ -811,6 +1165,15 @@ mod do_revit {
             assert_eq!(antes.0[10], filtrada.referencias.len());
             assert!(antes.1.contains_key(modelo::ETIQUETA_VEIO_DO_REVIT));
             let a_conferir = aberto.sessao.total_a_conferir();
+            // O projeto era vazio: a prévia, a faixa e a lista dizem o mesmo número.
+            if a_conferir > 0 {
+                assert!(faixa.contains(&format!(" {a_conferir} ite")), "{faixa}");
+                assert!(
+                    t.paredes.contains(&format!(" {a_conferir} ite")),
+                    "{}",
+                    t.paredes
+                );
+            }
             println!("no projeto: {antes:?}; a conferir: {a_conferir}");
 
             let inicio = Instant::now();

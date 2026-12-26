@@ -133,6 +133,10 @@ impl Cena {
     }
 
     pub fn conferir_que_nada_sobrou(&self) {
+        assert!(
+            !saiu_sozinho(&self.vivo()).exists(),
+            "o filho viveu até o fim: ninguém o encerrou"
+        );
         assert!(self.base.vazia(), "sobrou pasta de leitura");
         assert!(!esta_vivo(&self.vivo()), "sobrou o filho");
         // No Linux, também não pode sobrar zumbi: o número dele some do sistema.
@@ -200,11 +204,19 @@ fn desgovernado(destino: &mut impl Write) -> ! {
     viver_demais()
 }
 
-/// Fica até ser morto. Se ninguém matar, sai com um código que nenhum teste aceita.
+/// Fica até ser morto. Se ninguém matar, deixa a marca de [`saiu_sozinho`] e sai com um código que nenhum teste aceita.
 fn viver_demais() -> ! {
     sleep(VIDA_DO_FILHO);
+    if let Some(vivo) = std::env::var_os(VAR_VIVO) {
+        File::create(saiu_sozinho(Path::new(&vivo))).unwrap();
+    }
     eprintln!("ninguém encerrou este processo em {VIDA_DO_FILHO:?}");
     exit(NINGUEM_ENCERROU);
+}
+
+/// O arquivo que o filho cria quando ninguém o encerrou: prova, sem cronômetro, que o cancelamento não o matou.
+fn saiu_sozinho(vivo: &Path) -> PathBuf {
+    vivo.with_extension("sozinho")
 }
 
 /// O arquivo que o papel `surdo` cria ao receber o sinal de começar.
@@ -782,15 +794,14 @@ fn em_segundo_plano_a_tela_nunca_espera() {
         leitura.passo(),
         Evento::Progresso(texto) if texto.starts_with("Lendo architectural-2024.rvt… ")
     ));
-    let inicio = Instant::now();
     leitura.cancelar();
+    // A tela já tem o fim, tenha o filho morrido ou não.
     assert!(matches!(
         leitura.passo(),
         Evento::Fim(Err(Falha::Cancelada))
     ));
-    // A tela segue sem esperar a morte do filho.
-    assert!(inicio.elapsed() < Duration::from_millis(100));
     esperar_ate("a pasta sumiu", || cena.base.vazia());
+    // E ele morreu pelo cancelamento, e não sozinho.
     cena.conferir_que_nada_sobrou();
 }
 

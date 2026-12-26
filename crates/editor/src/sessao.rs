@@ -162,7 +162,7 @@ pub use fusivel::{
     SuspeitoDoRender, estourou_limiar_fusivel,
 };
 #[cfg(feature = "ifc_leitura")]
-pub use ifc::{ler_ifc, ler_ifc_do_revit};
+pub use ifc::{ler_ifc, ler_ifc_do_revit, novos_a_conferir};
 pub use importar::{
     ObjetoDoAcervoPreparado, PedidoDeImportacao, buscar_recurso_por_impressao_de_geometria,
     deduplicar_recurso_por_geometria,

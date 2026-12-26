@@ -2,16 +2,18 @@
 //! só (um desfazer), e as malhas de referência ganham a cena para a vista 3D. A leitura
 //! ([`ler_ifc`]) é pesada: quem chama põe numa thread de trabalho, como a importação de modelos.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::convert::Infallible;
 use std::sync::Arc;
 
 use leitor_ifc::{
-    Conversao, ErroAplicacao, OpcoesConversao, OpcoesDoRevit, ResumoAplicacao, SuspeitaDoRevit,
+    Conversao, ErroAplicacao, ObjetoAConferir, OpcoesConversao, OpcoesDoRevit, ResumoAplicacao,
+    SuspeitaDoRevit,
 };
-use modelo::Recurso;
+use modelo::{Projeto, Recurso};
 use vista3d::ChaveCena;
 
+use super::a_conferir::marcas_novas;
 use super::{ErroImportar, Sessao};
 use crate::recurso_arquivo::hash_sha256;
 
@@ -40,6 +42,47 @@ pub fn ler_ifc_do_revit(
             ..OpcoesConversao::default()
         },
     )
+}
+
+/// O que a importação da `conversao` acrescentaria agora à lista "A conferir" deste projeto: um item por objeto e
+/// motivo. O que já estava na lista, e o que o arquivo traz e não muda no projeto, não entram. Aplica numa cópia, como
+/// `Conversao::comparar`. Vazio se o projeto recusa a importação.
+pub fn novos_a_conferir(conversao: &Conversao, projeto: &Projeto) -> Vec<ObjetoAConferir> {
+    // Como em `comparar`: o hash custa a leitura do .glb inteiro, e só conta onde o projeto já tem a malha.
+    let comparados: HashSet<*const u8> = conversao
+        .referencias
+        .iter()
+        .filter(|r| projeto.obter(r.id).is_some())
+        .map(|r| r.glb.as_ptr())
+        .collect();
+    let mut registrar = |bytes: &[u8], nome: &str| -> Result<Recurso, Infallible> {
+        Ok(Recurso {
+            hash: if comparados.contains(&bytes.as_ptr()) {
+                hash_sha256(bytes)
+            } else {
+                format!("ensaio-{:p}", bytes.as_ptr())
+            },
+            extensao: "glb".into(),
+            nome_original: nome.to_string(),
+        })
+    };
+    let mut copia = projeto.clone();
+    let ensaio = copia.transacao("prévia do IFC", |tx| {
+        conversao
+            .aplicar_reimportacao(tx, &mut registrar)
+            .map(|_| ())
+            .map_err(|e| match e {
+                ErroAplicacao::Modelo(m) => m,
+                ErroAplicacao::Registro(nunca) => match nunca {},
+            })
+    });
+    if ensaio.is_err() {
+        return Vec::new();
+    }
+    marcas_novas(projeto, &copia)
+        .into_iter()
+        .map(|(objeto, motivo)| ObjetoAConferir { objeto, motivo })
+        .collect()
 }
 
 impl Sessao {

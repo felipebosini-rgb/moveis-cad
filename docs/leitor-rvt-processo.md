@@ -78,7 +78,16 @@ O `leitor_rvt` aceita também de 2008 a 2014; a recusa desses anos é do program
 
 ## A tela
 
-A pessoa escolhe o `.rvt` pelo mesmo caminho do IFC (Abrir, ou "Trazer arquivo para este projeto"). As fases são as de `ifc_ui::Fase`:
+A pessoa escolhe o `.rvt` pelo mesmo caminho do IFC (Abrir, ou "Trazer arquivo para este projeto").
+
+**Pelo Abrir**, o arquivo vai para um projeto novo, e o que está aberto só sai quando a leitura e a conversão deram certo (`Passo::Trocar`, `arquivo_ui::trocar_pelo_novo`). Recusa, falha e cancelamento até ali o deixam como estava, com o que não foi salvo. É a mesma ordem de abrir um `.axarq`:
+
+- "Salvar alterações?" vem antes da leitura. Durante ela a pessoa não edita: a tela é modal (`Dialogo`, em `ifc.slint`, cobre a janela e o menu), as teclas da vista param em `algum_dialogo_aberto` e as do arquivo em `filtro_da_janela::pode_agir`.
+- "Não salvar" só vale para o que havia quando a pessoa respondeu. Se um trabalho de bloco que já estava em curso mudar o projeto durante a leitura, ele fecha com a recuperação guardada, e a faixa diz.
+- O X da janela cancela essa leitura antes de perguntar por salvar, e o aviso de trava perdida espera ela acabar: a troca não cai no meio de uma pergunta sobre o projeto que sai.
+- Cancelar já na prévia deixa o projeto novo, vazio, e a faixa diz isso. O IFC comum continua trocando o projeto antes de ler.
+
+As fases são as de `ifc_ui::Fase`:
 
 1. **Lendo**, no processo filho, com o tempo corrido.
 2. **Montando**: o IFC vira objetos nossos (`editor::ler_ifc_do_revit`), numa thread de trabalho do programa.
@@ -86,9 +95,10 @@ A pessoa escolhe o `.rvt` pelo mesmo caminho do IFC (Abrir, ou "Trazer arquivo p
 4. **Prévia**, ou **falha**, com a mensagem, o passo a passo do IFC e o detalhe para o suporte. Nada entra no projeto antes de a pessoa confirmar.
 
 - **Cancelar** vale em todas as fases e fecha a tela na hora. A leitura e a conversão canceladas ficam guardadas até acabarem, e o que elas entregarem é jogado fora. A conversão não para no meio: a próxima espera a cancelada terminar.
-- **A prévia mostra** o ano; as paredes editáveis, em referência e a conferir, por motivo; as de comprimento não garantido (`JaEmMalha`); o que pode faltar no modelo; os objetos que vieram de um IFC e passariam a ser do Revit; a comparação e os avisos.
+- **A prévia mostra** o ano; as paredes editáveis, como malha de referência e a conferir, por motivo, com a explicação curta de cada um; as de comprimento não garantido (`JaEmMalha`); o que pode faltar no modelo; os objetos que vieram de um IFC e passariam a ser do Revit; a comparação e os avisos.
 - **`Comparacao::recusa`** desliga Importar e diz qual objeto impede, sem nome de campo. Vale também para o IFC comum.
-- **A faixa depois de importar** diz quantos itens ficaram a conferir e onde está a lista.
+- **A prévia e a faixa** dizem o mesmo número de itens a conferir: os que esta importação põe na lista, um por objeto e motivo (`editor::novos_a_conferir`, que aplica numa cópia). O que já estava nela não conta.
+- **A prévia que falha** diz isso, e mexer num nível tenta de novo. Se o projeto mudou depois da prévia, Importar não aplica: refaz a prévia e avisa.
 - **Aplicar** ainda roda na thread da janela, como no IFC: num projeto grande a janela para enquanto os objetos entram. A tela mostra "Importando…" antes de começar.
 
 Tempos em release, com 12 amostras de 6 a 132 MB (4 núcleos, Linux; em debug, a leitura da maior de arquitetura passa de 60 s):
@@ -100,6 +110,8 @@ Tempos em release, com 12 amostras de 6 a 132 MB (4 núcleos, Linux; em debug, a
 | Conversão | 0,4 s | 7,4 s |
 | Prévia (comparação com um projeto vazio) | 5 ms | 36 ms |
 | Aplicar (a janela para) | 0,4 s | 14,3 s |
+
+Para quem usa, a espera é maior que o "Aplicar", porque inclui montar o primeiro quadro: do clique em Importar até a janela voltar com o projeto na tela, na maior amostra de arquitetura, foram 20,7 s e 22,8 s (duas vezes, release, Linux, 4 núcleos, com o desenho feito pelo processador; não medido no Windows). É por isso que a tela avisa "até um minuto".
 
 ## Instalador
 

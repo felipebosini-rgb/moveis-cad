@@ -147,7 +147,7 @@ pub use sessao::{
 };
 pub use sessao::{CampoDeCompletar, PedidoDeCompletar, ResultadoDeCompletar, SituacaoDoCampo};
 #[cfg(feature = "ifc_leitura")]
-pub use sessao::{ler_ifc, ler_ifc_do_revit};
+pub use sessao::{ler_ifc, ler_ifc_do_revit, novos_a_conferir};
 pub use simplificacao_bloco::{
     LIMIAR_FRACAO_DO_PEDIDO, MENSAGEM_QUASE_NAO_ALIVIA, NivelDeReducao, PedidoDeSimplificacao,
     PreviaDeSimplificacao, ResultadoSimplificacao, TarefaDeSimplificacao, VersaoSimplificada,

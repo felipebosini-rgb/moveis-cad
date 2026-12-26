@@ -7,6 +7,10 @@
 //! converte esse IFC. O `.ifc` só tem a segunda. A prévia de cada escolha de níveis também se calcula fora da
 //! janela, porque copia o projeto inteiro.
 //!
+//! Pelo Abrir, o arquivo vai para um projeto novo. No IFC, ele já está aberto quando a leitura começa. No `.rvt`, que
+//! pode ser recusado ou falhar depois de minutos, o projeto aberto só sai com a conversão pronta
+//! ([`Passo::Trocar`]): até lá, recusa, falha e cancelamento o deixam como estava.
+//!
 //! [`EstadoIfc`] não fala com o Slint: as funções soltas, no fim, ligam ele à janela. Os textos que só o Revit
 //! tem estão em `revit_ui`.
 
@@ -19,10 +23,11 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use editor::{Comparacao, Conversao, ErroImportar, Sessao, TipoObjeto};
+use editor::{AvisoIfc, Comparacao, Conversao, ErroImportar, Sessao, TipoObjeto};
 use modelo::{Id, Nivel, Projeto};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
+use crate::arquivo_ui::juntar_faixa;
 #[cfg(feature = "rvt")]
 use crate::leitura_rvt::{EmCurso, Evento};
 #[cfg(feature = "rvt")]
@@ -34,9 +39,15 @@ pub const TIQUE: Duration = Duration::from_millis(100);
 
 /// Do clique em Importar até aplicar: o tempo de a janela desenhar [`IMPORTANDO`].
 const ANTES_DE_IMPORTAR: Duration = TIQUE;
-/// O que a tela diz enquanto aplica (medido em release: de 0,4 a 3 s nas amostras, 14 s na maior).
+/// O que a tela diz enquanto aplica. O tempo medido, do clique até a janela voltar, está em
+/// `docs/leitor-rvt-processo.md`.
 const IMPORTANDO: &str =
-    "Importando… Num projeto grande, a janela pode ficar parada por alguns segundos.";
+    "Importando… A janela pode ficar parada por até um minuto. Não feche o programa.";
+/// O projeto mudou entre a prévia e o clique em Importar.
+const PREVIA_REFEITA: &str = "O projeto mudou depois desta prévia, e nada foi importado. A prévia foi refeita: confira e clique em Importar de novo.";
+const VEJA_O_MOTIVO: &str = "Não dá para importar assim: veja o motivo no começo desta tela.";
+/// A faixa de quem abriu um projeto do Revit e cancelou na prévia.
+const PROJETO_NOVO_VAZIO: &str = "Nada foi importado; o projeto novo está vazio.";
 
 /// Quantos avisos a tela lista; o resto vira uma linha com a contagem.
 const AVISOS_NA_TELA: usize = 6;
@@ -59,8 +70,11 @@ enum Fase {
     Parada,
     /// O filho lê o `.rvt`. O texto é o do último tique.
     #[cfg(feature = "rvt")]
-    LendoRevit(EmCurso, String),
+    LendoRevit(EmCurso, String, Option<ProjetoNovo>),
     Convertendo(Convertendo),
+    /// A conversão pelo Abrir deu certo, e quem chamou está trocando o projeto: o próximo passo abre a tela.
+    #[cfg(feature = "rvt")]
+    Pronta(Convertendo, Box<Conversao>),
     Tela(Box<TelaIfc>),
     #[cfg(feature = "rvt")]
     Falhou(TelaDeFalha),
@@ -75,6 +89,41 @@ struct Convertendo {
     fio: JoinHandle<()>,
     #[cfg(feature = "rvt")]
     revit: Option<DadosDoRevit>,
+    #[cfg(feature = "rvt")]
+    novo: Option<ProjetoNovo>,
+}
+
+/// O projeto novo em que o Abrir põe o `.rvt`: toma o lugar do aberto quando a conversão dá certo.
+#[cfg(feature = "rvt")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct ProjetoNovo {
+    pub nome: String,
+    /// O que a pessoa respondeu ao "Salvar alterações?", antes da leitura.
+    descartar: bool,
+    /// De que sessão e versão do projeto aberto é a resposta.
+    respondido_em: (u64, u64),
+}
+
+#[cfg(feature = "rvt")]
+impl ProjetoNovo {
+    pub fn novo(nome: String, descartar: bool, aberto: &Sessao) -> Self {
+        Self {
+            nome,
+            descartar,
+            respondido_em: chave(aberto),
+        }
+    }
+
+    /// O projeto aberto mudou depois da resposta. A tela de leitura não deixa a pessoa editar; um trabalho de bloco que
+    /// já estava em curso ainda pode entrar.
+    pub fn mudou_depois(&self, aberto: &Sessao) -> bool {
+        self.respondido_em != chave(aberto)
+    }
+
+    /// Se as alterações do projeto aberto são mesmo para descartar: a resposta não vale para o que veio depois dela.
+    pub fn descartar(&self, aberto: &Sessao) -> bool {
+        self.descartar && !self.mudou_depois(aberto)
+    }
 }
 
 /// A tela aberta: a conversão inteira do arquivo e, por nível, se ele entra.
@@ -84,6 +133,9 @@ struct TelaIfc {
     niveis: Vec<(Id<Nivel>, String, bool)>,
     #[cfg(feature = "rvt")]
     revit: Option<Arc<DadosDoRevit>>,
+    /// O projeto foi criado pelo Abrir para este arquivo, e está vazio.
+    #[cfg(feature = "rvt")]
+    no_projeto_novo: bool,
     /// A cópia do projeto com que se compara, e de que sessão e versão ela é.
     projeto: ((u64, u64), Arc<Projeto>),
     /// A prévia que está sendo calculada.
@@ -92,7 +144,7 @@ struct TelaIfc {
     refazer: bool,
     /// A última prévia pronta. `None` até a primeira.
     previa: Option<Previa>,
-    /// Por que a importação confirmada não entrou.
+    /// Por que a prévia não saiu, ou por que a importação confirmada não entrou.
     mensagem: String,
     /// A pessoa clicou em Importar: a tela já diz isso, e o tique aplica depois de [`ANTES_DE_IMPORTAR`].
     importar: Option<Instant>,
@@ -103,6 +155,9 @@ struct Previa {
     textos: Textos,
     /// A conversão só com os níveis escolhidos: é ela que entra ao confirmar.
     filtrada: Arc<Conversao>,
+    /// Quantos itens entram na lista "A conferir": a prévia e a faixa dizem este número.
+    #[cfg(feature = "rvt")]
+    a_conferir: usize,
 }
 
 /// Os textos da tela e se o botão Importar vale, calculados da conversão já filtrada pelos níveis. Texto vazio
@@ -139,13 +194,15 @@ pub fn textos(
     comparacao: &Comparacao,
     projeto: &Projeto,
 ) -> Textos {
-    let reimportacao = comparacao.mantidos > 0 || comparacao.total_mudam() > 0;
+    let reimportacao = comparacao.mantidos > 0
+        || comparacao.total_mudam() > 0
+        || ja_tem_do_arquivo(projeto, conversao);
     let titulo = if reimportacao {
         format!("Reimportar {origem}: {nome}")
     } else {
         format!("Importar {origem}: {nome}")
     };
-    let resumo = format!(
+    let mut resumo = format!(
         "Níveis: {} · Ambientes: {} · Cômodos: {} · Paredes: {} · Portas, janelas e vãos: {} · \
          Pisos: {} · Forros: {} · Malhas de referência: {}",
         conversao.niveis.len(),
@@ -157,10 +214,15 @@ pub fn textos(
         conversao.forros.len(),
         conversao.referencias.len(),
     );
+    if !conversao.referencias.is_empty() {
+        resumo.push_str(
+            "\nMalha de referência é o objeto que entra só com a forma, sem medidas para editar.",
+        );
+    }
     let recusa = comparacao
         .recusa
         .as_deref()
-        .map(|motivo| explicar_recusa(projeto, motivo))
+        .map(|motivo| explicar_recusa(projeto, conversao, motivo))
         .unwrap_or_default();
     let diferencas = if !recusa.is_empty() {
         // A conta parou no objeto recusado: não vale.
@@ -191,7 +253,7 @@ pub fn textos(
     let mensagem = if conversao.niveis.is_empty() {
         "Escolha pelo menos um nível.".to_string()
     } else if !recusa.is_empty() {
-        "Não dá para importar assim: veja o motivo no começo desta tela.".to_string()
+        VEJA_O_MOTIVO.to_string()
     } else if comparacao.nada_a_aplicar() {
         "Nada a importar: o projeto já tem o que o arquivo traz.".to_string()
     } else {
@@ -210,14 +272,34 @@ pub fn textos(
     }
 }
 
+/// O projeto já tem algum objeto que o arquivo traz: é o arquivo de novo, e não a primeira vez.
+fn ja_tem_do_arquivo(projeto: &Projeto, conversao: &Conversao) -> bool {
+    conversao
+        .niveis
+        .iter()
+        .any(|(id, _)| projeto.niveis().contem(*id))
+        || conversao
+            .paredes
+            .iter()
+            .any(|(id, _)| projeto.paredes().contem(*id))
+        || conversao
+            .referencias
+            .iter()
+            .any(|r| projeto.malhas().contem(r.id))
+}
+
 /// Por que o projeto recusou a importação, sem o nome do campo nem o id que a mensagem do `modelo` traz.
-fn explicar_recusa(projeto: &Projeto, motivo: &str) -> String {
-    let onde = editor::objeto_citado(projeto, motivo)
-        .map(|objeto| format!(" O problema está em: {objeto}."))
-        .unwrap_or_default();
-    format!(
-        "O projeto não aceita esta importação, e nada foi mudado.{onde} Costuma acontecer quando o arquivo novo encurta ou tira do lugar uma parede que tem algo preso nela, como uma tomada, uma porta ou um móvel, que ficaria para fora. Ajuste ou apague esse item no projeto e traga o arquivo de novo, ou desmarque o nível dele."
-    )
+fn explicar_recusa(projeto: &Projeto, conversao: &Conversao, motivo: &str) -> String {
+    let onde = match editor::objeto_citado(projeto, motivo) {
+        Some(objeto) => format!("O problema está em: {objeto}."),
+        None => "O programa não conseguiu identificar em qual objeto está o problema.".to_string(),
+    };
+    let causa = if ja_tem_do_arquivo(projeto, conversao) {
+        "Costuma acontecer quando o arquivo novo encurta ou tira do lugar uma parede que tem algo preso nela, como uma tomada, uma porta ou um móvel, que ficaria para fora. Ajuste ou apague esse item no projeto e traga o arquivo de novo, ou desmarque o nível dele."
+    } else {
+        "Costuma ser um objeto do arquivo com medida ou posição que o programa não aceita. Desmarque o nível dele para trazer o resto, ou corrija o desenho no programa de origem e traga o arquivo de novo."
+    };
+    format!("O projeto não aceita esta importação, e nada foi mudado. {onde} {causa}")
 }
 
 /// "3 paredes, 1 cômodo" a partir da contagem por tipo; "nenhum" quando não há nada.
@@ -225,7 +307,14 @@ fn lista_por_tipo(contagem: &std::collections::BTreeMap<TipoObjeto, usize>) -> S
     let partes: Vec<String> = contagem
         .iter()
         .filter(|(_, n)| **n > 0)
-        .map(|(tipo, n)| format!("{n} {}", tipo.nome_plural()))
+        .map(|(tipo, n)| {
+            let nome = if *n == 1 {
+                nome_singular(*tipo)
+            } else {
+                tipo.nome_plural()
+            };
+            format!("{n} {nome}")
+        })
         .collect();
     if partes.is_empty() {
         "nenhum".to_string()
@@ -234,40 +323,96 @@ fn lista_por_tipo(contagem: &std::collections::BTreeMap<TipoObjeto, usize>) -> S
     }
 }
 
+fn nome_singular(tipo: TipoObjeto) -> &'static str {
+    match tipo {
+        TipoObjeto::Nivel => "nível",
+        TipoObjeto::Ambiente => "ambiente",
+        TipoObjeto::Comodo => "cômodo",
+        TipoObjeto::Parede => "parede",
+        TipoObjeto::Abertura => "porta, janela ou vão",
+        TipoObjeto::Piso => "piso",
+        TipoObjeto::Forro => "forro",
+        TipoObjeto::Pilar => "pilar",
+        TipoObjeto::Viga => "viga",
+        TipoObjeto::Laje => "laje",
+        TipoObjeto::Ponto => "ponto de instalação",
+        TipoObjeto::Referencia => "objeto de referência",
+    }
+}
+
 /// Os avisos, um por linha: primeiro os da comparação, que são sobre o que já está no projeto, depois os da
-/// conversão. Se não cabem em [`AVISOS_NA_TELA`] linhas, uma por código, com a contagem dos iguais.
+/// conversão. Se não cabem em [`AVISOS_NA_TELA`] linhas, uma por código, com a contagem dos iguais; as linhas que
+/// sobram vão, uma para cada código por vez, para os outros nomes dele.
 fn lista_de_avisos(conversao: &Conversao, comparacao: &Comparacao) -> String {
-    let avisos: Vec<_> = comparacao.avisos.iter().chain(&conversao.avisos).collect();
+    let avisos: Vec<&AvisoIfc> = comparacao.avisos.iter().chain(&conversao.avisos).collect();
     if avisos.is_empty() {
         return String::new();
     }
-    let mut linhas = Vec::new();
-    if avisos.len() <= AVISOS_NA_TELA {
-        linhas.extend(avisos.iter().map(|a| (*a, 1)));
-    } else {
-        for aviso in &avisos {
-            match linhas.iter_mut().find(|(a, _)| a.codigo == aviso.codigo) {
-                Some((_, vezes)) => *vezes += 1,
-                None => linhas.push((aviso, 1)),
+    let mut grupos: Vec<GrupoDeAvisos> = Vec::new();
+    for aviso in &avisos {
+        let do_codigo = (avisos.len() > AVISOS_NA_TELA)
+            .then(|| {
+                grupos
+                    .iter_mut()
+                    .find(|g| g.nomes[0].codigo == aviso.codigo)
+            })
+            .flatten();
+        match do_codigo {
+            Some(grupo) => {
+                grupo.total += 1;
+                if aviso.nome.is_some() && grupo.nomes.iter().all(|a| a.nome != aviso.nome) {
+                    grupo.nomes.push(aviso);
+                }
+            }
+            None => grupos.push(GrupoDeAvisos {
+                nomes: vec![aviso],
+                mostrar: 1,
+                total: 1,
+            }),
+        }
+    }
+    let resto: usize = grupos.iter().skip(AVISOS_NA_TELA).map(|g| g.total).sum();
+    grupos.truncate(AVISOS_NA_TELA);
+    let mut sobram = AVISOS_NA_TELA - grupos.len();
+    while sobram > 0 && grupos.iter().any(|g| g.mostrar < g.nomes.len()) {
+        for grupo in grupos.iter_mut().filter(|g| g.mostrar < g.nomes.len()) {
+            if sobram > 0 {
+                grupo.mostrar += 1;
+                sobram -= 1;
             }
         }
     }
     let mut texto = format!("Avisos ({}):", avisos.len());
-    for (aviso, vezes) in linhas.iter().take(AVISOS_NA_TELA) {
-        let _ = write!(texto, "\n{}", aviso.codigo);
-        if let Some(nome) = &aviso.nome {
-            let _ = write!(texto, " {nome}");
+    for grupo in &grupos {
+        for aviso in &grupo.nomes[..grupo.mostrar] {
+            let _ = write!(texto, "\n{}", aviso.codigo);
+            if let Some(nome) = &aviso.nome {
+                let _ = write!(texto, " {nome}");
+            }
+            let _ = write!(texto, ": {}", aviso.texto);
         }
-        let _ = write!(texto, ": {}", aviso.texto);
-        if *vezes > 1 {
-            let _ = write!(texto, " (e mais {} como este)", vezes - 1);
+        if grupo.total > grupo.mostrar {
+            let _ = write!(texto, " (e mais {} como este)", grupo.total - grupo.mostrar);
         }
     }
-    let resto: usize = linhas.iter().skip(AVISOS_NA_TELA).map(|(_, n)| n).sum();
     if resto > 0 {
-        let _ = write!(texto, "\n… e mais {resto} de outros tipos");
+        let tipos = if resto == 1 {
+            "outro tipo"
+        } else {
+            "outros tipos"
+        };
+        let _ = write!(texto, "\n… e mais {resto} de {tipos}");
     }
     texto
+}
+
+/// Os avisos de um código.
+struct GrupoDeAvisos<'a> {
+    /// O primeiro, e um para cada outro nome.
+    nomes: Vec<&'a AvisoIfc>,
+    /// Quantos deles ganham linha.
+    mostrar: usize,
+    total: usize,
 }
 
 /// O que o tique faz com a tela.
@@ -279,12 +424,38 @@ pub enum Passo {
     Mudou,
     /// A importação acabou sem tela: o texto vai para a faixa.
     Faixa(String),
+    /// O arquivo do Abrir está lido e convertido: quem chamou troca o projeto aberto pelo novo e pede outro passo, que
+    /// abre a tela.
+    #[cfg(feature = "rvt")]
+    Trocar(ProjetoNovo),
 }
 
 impl EstadoIfc {
     /// Há uma leitura ou uma tela aberta: outra importação (de IFC ou de modelo) espera.
     pub fn ocupado(&self) -> bool {
         !matches!(self.fase, Fase::Parada)
+    }
+
+    /// Lê um arquivo que, se der certo, troca o projeto aberto. Até lá ele não pode sair nem ser salvo em outro lugar.
+    pub fn vai_trocar_o_projeto(&self) -> bool {
+        match &self.fase {
+            #[cfg(feature = "rvt")]
+            Fase::LendoRevit(_, _, novo) => novo.is_some(),
+            #[cfg(feature = "rvt")]
+            Fase::Convertendo(convertendo) => convertendo.novo.is_some(),
+            #[cfg(feature = "rvt")]
+            Fase::Pronta(..) => true,
+            _ => false,
+        }
+    }
+
+    /// A tela aberta é a de um projeto que o Abrir criou para o arquivo.
+    fn no_projeto_novo(&self) -> bool {
+        match &self.fase {
+            #[cfg(feature = "rvt")]
+            Fase::Tela(tela) => tela.no_projeto_novo,
+            _ => false,
+        }
     }
 
     /// Começa a ler o IFC `caminho`.
@@ -304,11 +475,16 @@ impl EstadoIfc {
         Ok(())
     }
 
-    /// Começa a ler um projeto do Revit.
+    /// Começa a ler um projeto do Revit: para o projeto aberto ou, pelo Abrir, para um projeto `novo`.
     #[cfg(feature = "rvt")]
-    pub fn ler_revit(&mut self, leitura: io::Result<EmCurso>, nome: &str) -> Result<(), String> {
+    pub fn ler_revit(
+        &mut self,
+        leitura: io::Result<EmCurso>,
+        nome: &str,
+        novo: Option<ProjetoNovo>,
+    ) -> Result<(), String> {
         let leitura = leitura.map_err(|erro| format!("Não foi possível ler {nome}: {erro}"))?;
-        self.fase = Fase::LendoRevit(leitura, String::new());
+        self.fase = Fase::LendoRevit(leitura, String::new(), novo);
         Ok(())
     }
 
@@ -339,6 +515,8 @@ impl EstadoIfc {
             fio,
             #[cfg(feature = "rvt")]
             revit: None,
+            #[cfg(feature = "rvt")]
+            novo: None,
         })
     }
 
@@ -350,8 +528,15 @@ impl EstadoIfc {
         match std::mem::take(&mut self.fase) {
             Fase::Parada => Passo::Igual,
             #[cfg(feature = "rvt")]
-            Fase::LendoRevit(leitura, texto) => self.passo_da_leitura(leitura, texto),
+            Fase::LendoRevit(leitura, texto, novo) => self.passo_da_leitura(leitura, texto, novo),
             Fase::Convertendo(convertendo) => self.passo_da_conversao(convertendo, sessao),
+            #[cfg(feature = "rvt")]
+            Fase::Pronta(convertendo, conversao) => {
+                let mut tela = TelaIfc::nova(convertendo, *conversao, sessao);
+                tela.no_projeto_novo = true;
+                self.fase = Fase::Tela(Box::new(tela));
+                Passo::Mudou
+            }
             Fase::Tela(mut tela) => {
                 let passo = tela.passo(sessao);
                 self.fase = Fase::Tela(tela);
@@ -366,7 +551,12 @@ impl EstadoIfc {
     }
 
     #[cfg(feature = "rvt")]
-    fn passo_da_leitura(&mut self, leitura: EmCurso, texto: String) -> Passo {
+    fn passo_da_leitura(
+        &mut self,
+        leitura: EmCurso,
+        texto: String,
+        projeto_novo: Option<ProjetoNovo>,
+    ) -> Passo {
         let nome = leitura.nome().to_owned();
         let resultado = match leitura.passo() {
             Evento::Progresso(novo) => {
@@ -375,7 +565,7 @@ impl EstadoIfc {
                 } else {
                     Passo::Mudou
                 };
-                self.fase = Fase::LendoRevit(leitura, novo);
+                self.fase = Fase::LendoRevit(leitura, novo, projeto_novo);
                 return passo;
             }
             Evento::Fim(resultado) => resultado,
@@ -400,6 +590,7 @@ impl EstadoIfc {
         self.fase = match convertendo {
             Ok(convertendo) => Fase::Convertendo(Convertendo {
                 revit: Some(dados),
+                novo: projeto_novo,
                 ..convertendo
             }),
             Err(erro) => Fase::Falhou(TelaDeFalha::da_conversao(&nome, &erro.to_string())),
@@ -407,7 +598,11 @@ impl EstadoIfc {
         Passo::Mudou
     }
 
-    fn passo_da_conversao(&mut self, convertendo: Convertendo, sessao: &Sessao) -> Passo {
+    fn passo_da_conversao(
+        &mut self,
+        #[cfg_attr(not(feature = "rvt"), expect(unused_mut))] mut convertendo: Convertendo,
+        sessao: &Sessao,
+    ) -> Passo {
         let resultado = match convertendo.recebimento.try_recv() {
             Ok(resultado) => resultado,
             Err(TryRecvError::Empty) => {
@@ -421,6 +616,11 @@ impl EstadoIfc {
         };
         match resultado {
             Ok(conversao) => {
+                #[cfg(feature = "rvt")]
+                if let Some(novo) = convertendo.novo.take() {
+                    self.fase = Fase::Pronta(convertendo, Box::new(conversao));
+                    return Passo::Trocar(novo);
+                }
                 self.fase = Fase::Tela(Box::new(TelaIfc::nova(convertendo, conversao, sessao)));
                 Passo::Mudou
             }
@@ -458,9 +658,9 @@ impl EstadoIfc {
     }
 
     /// O aviso do clique em Importar já teve tempo de aparecer.
-    fn hora_de_importar(&self) -> bool {
+    fn hora_de_importar(&self, agora: Instant) -> bool {
         matches!(&self.fase, Fase::Tela(tela)
-            if tela.importar.is_some_and(|desde| desde.elapsed() >= ANTES_DE_IMPORTAR))
+            if tela.importar.is_some_and(|desde| agora.duration_since(desde) >= ANTES_DE_IMPORTAR))
     }
 
     /// Aplica ao projeto o que a prévia mostrou, numa transação, e devolve o texto da faixa. `None` se não
@@ -475,6 +675,7 @@ impl EstadoIfc {
         }
         if tela.projeto.0 != chave(sessao) {
             // O projeto mudou por baixo da tela: o que a pessoa leu não vale mais.
+            tela.mensagem = PREVIA_REFEITA.to_string();
             tela.pedir_previa(sessao);
             return None;
         }
@@ -483,7 +684,7 @@ impl EstadoIfc {
             Ok(_) => {
                 #[cfg(feature = "rvt")]
                 let faixa = if tela.revit.is_some() {
-                    revit_ui::faixa(&tela.nome, sessao.total_a_conferir())
+                    revit_ui::faixa(&tela.nome, previa.a_conferir)
                 } else {
                     format!("Importado: {}", tela.nome)
                 };
@@ -493,10 +694,10 @@ impl EstadoIfc {
                 Some(faixa)
             }
             Err(ErroImportar::Projeto(erro)) => {
-                previa.textos.recusa = explicar_recusa(sessao.projeto(), &erro.to_string());
+                previa.textos.recusa =
+                    explicar_recusa(sessao.projeto(), &previa.filtrada, &erro.to_string());
                 previa.textos.pode_importar = false;
-                tela.mensagem =
-                    "Não dá para importar assim: veja o motivo no começo desta tela.".to_string();
+                previa.textos.mensagem = VEJA_O_MOTIVO.to_string();
                 None
             }
             Err(erro) => {
@@ -512,7 +713,7 @@ impl EstadoIfc {
         match std::mem::take(&mut self.fase) {
             Fase::Parada | Fase::Tela(_) => {}
             #[cfg(feature = "rvt")]
-            Fase::LendoRevit(mut leitura, _) => {
+            Fase::LendoRevit(mut leitura, ..) => {
                 leitura.cancelar();
                 self.leituras_soltas.push(leitura);
             }
@@ -521,7 +722,7 @@ impl EstadoIfc {
                 self.conversoes_soltas.push(convertendo.fio);
             }
             #[cfg(feature = "rvt")]
-            Fase::Falhou(_) => {}
+            Fase::Pronta(..) | Fase::Falhou(_) => {}
         }
     }
 
@@ -568,6 +769,8 @@ impl TelaIfc {
             niveis,
             #[cfg(feature = "rvt")]
             revit: convertendo.revit.map(Arc::new),
+            #[cfg(feature = "rvt")]
+            no_projeto_novo: false,
             projeto: (chave(sessao), Arc::new(sessao.projeto().clone())),
             conta: None,
             refazer: false,
@@ -608,18 +811,25 @@ impl TelaIfc {
             let filtrada = conversao.so_niveis(&escolhidos);
             let comparacao = filtrada.comparar(&projeto);
             #[cfg(feature = "rvt")]
-            let textos = match &revit {
+            let (textos, a_conferir) = match &revit {
                 Some(dados) => {
                     let base = textos(revit_ui::ORIGEM, &nome, &filtrada, &comparacao, &projeto);
-                    dados.completar(base, &filtrada)
+                    let novos = if comparacao.recusa.is_none() {
+                        editor::novos_a_conferir(&filtrada, &projeto)
+                    } else {
+                        Vec::new()
+                    };
+                    (dados.completar(base, &filtrada, &novos), novos.len())
                 }
-                None => textos("IFC", &nome, &filtrada, &comparacao, &projeto),
+                None => (textos("IFC", &nome, &filtrada, &comparacao, &projeto), 0),
             };
             #[cfg(not(feature = "rvt"))]
             let textos = textos("IFC", &nome, &filtrada, &comparacao, &projeto);
             Previa {
                 textos,
                 filtrada: Arc::new(filtrada),
+                #[cfg(feature = "rvt")]
+                a_conferir,
             }
         };
         let (envio, recebimento) = mpsc::channel();
@@ -637,7 +847,39 @@ impl TelaIfc {
     /// A conta não saiu: sem ela não se importa.
     fn sem_previa(&mut self, motivo: &str) {
         self.previa = None;
-        self.mensagem = format!("Não foi possível comparar com o projeto: {motivo}");
+        self.mensagem = format!(
+            "A comparação com o projeto não terminou ({motivo}), e sem ela não dá para importar. Marque ou desmarque um nível para tentar de novo, ou cancele."
+        );
+    }
+
+    /// A primeira prévia ainda está na conta: a tela só tem o nome e o Cancelar.
+    fn comparando(&self) -> bool {
+        self.previa.is_none() && self.conta.is_some()
+    }
+
+    /// O que a tela mostra agora.
+    fn na_tela(&self) -> Textos {
+        let mut t = match &self.previa {
+            Some(previa) => previa.textos.clone(),
+            None if self.comparando() => Textos {
+                titulo: format!("Comparando {} com o projeto…", self.nome),
+                ..Textos::default()
+            },
+            None => Textos {
+                titulo: format!("Não foi possível comparar {} com o projeto", self.nome),
+                ..Textos::default()
+            },
+        };
+        t.pode_importar = self.pode_importar() && self.importar.is_none();
+        if self.importar.is_some() {
+            t.mensagem = IMPORTANDO.to_string();
+            return t;
+        }
+        if self.conta.is_some() && self.previa.is_some() {
+            t.mensagem = "Atualizando a prévia…".to_string();
+        }
+        t.mensagem = juntar_faixa(&self.mensagem, &t.mensagem);
+        t
     }
 
     fn passo(&mut self, sessao: &Sessao) -> Passo {
@@ -656,7 +898,7 @@ impl TelaIfc {
         }
         match previa {
             Some(previa) => self.previa = Some(previa),
-            None => self.sem_previa("a conta foi interrompida."),
+            None => self.sem_previa("a conta foi interrompida"),
         }
         Passo::Mudou
     }
@@ -668,11 +910,12 @@ pub fn comecar(app: &Janela, e: &mut Estado, caminho: PathBuf) {
     mostrar_o_comeco(app, e, resultado);
 }
 
-/// Começa a ler o projeto do Revit `caminho` em outro processo. A tela é a do IFC.
+/// Começa a ler o projeto do Revit `caminho` em outro processo. A tela é a do IFC. Pelo Abrir, `novo` é o projeto que
+/// toma o lugar do aberto se a leitura der certo.
 #[cfg(feature = "rvt")]
-pub fn comecar_revit(app: &Janela, e: &mut Estado, caminho: PathBuf) {
+pub fn comecar_revit(app: &Janela, e: &mut Estado, caminho: PathBuf, novo: Option<ProjetoNovo>) {
     let nome = nome_do_arquivo(&caminho);
-    let resultado = e.ifc.ler_revit(EmCurso::iniciar(caminho), &nome);
+    let resultado = e.ifc.ler_revit(EmCurso::iniciar(caminho), &nome, novo);
     mostrar_o_comeco(app, e, resultado);
 }
 
@@ -686,14 +929,26 @@ fn mostrar_o_comeco(app: &Janela, e: &mut Estado, resultado: Result<(), String>)
 
 /// Recebe o que a leitura, a conversão e a prévia entregaram. Chamado pelo tique da janela.
 pub fn tique(app: &Janela, e: &mut Estado) {
-    if e.ifc.hora_de_importar() {
+    if e.ifc.hora_de_importar(Instant::now()) {
         confirmar(app, e);
         return;
     }
-    match e.ifc.passo(&e.projeto.sessao) {
+    let passo = e.ifc.passo(&e.projeto.sessao);
+    #[cfg(feature = "rvt")]
+    let passo = match passo {
+        Passo::Trocar(novo) => {
+            crate::arquivo_ui::trocar_pelo_novo(app, e, novo);
+            // A tela abre já com a comparação contra o projeto novo.
+            e.ifc.passo(&e.projeto.sessao)
+        }
+        outro => outro,
+    };
+    match passo {
         Passo::Igual => return,
         Passo::Mudou => {}
         Passo::Faixa(texto) => e.faixa = texto,
+        #[cfg(feature = "rvt")]
+        Passo::Trocar(_) => unreachable!("a troca só se pede uma vez"),
     }
     espelhar(app, e);
     redesenhar(app, e);
@@ -713,15 +968,29 @@ pub fn pedir_importacao(app: &Janela, e: &mut Estado) {
 
 /// Aplica a conversão, só com os níveis marcados, ao projeto (numa transação).
 fn confirmar(app: &Janela, e: &mut Estado) {
+    let no_projeto_novo = e.ifc.no_projeto_novo();
     if let Some(faixa) = e.ifc.confirmar(&mut e.projeto.sessao) {
-        e.faixa = faixa;
+        por_na_faixa(e, faixa, no_projeto_novo);
     }
     espelhar(app, e);
     redesenhar(app, e);
 }
 
+/// Põe `texto` na faixa. No projeto que o Abrir acabou de criar, o que a troca deixou na faixa (o projeto anterior, o
+/// salvamento automático) continua depois dele: a tela por cima não deixava ler.
+fn por_na_faixa(e: &mut Estado, texto: String, no_projeto_novo: bool) {
+    e.faixa = if no_projeto_novo {
+        juntar_faixa(&texto, &e.faixa)
+    } else {
+        texto
+    };
+}
+
 /// Fecha a tela (ou cancela a leitura) sem pôr nada no projeto.
 pub fn cancelar(app: &Janela, e: &mut Estado) {
+    if e.ifc.no_projeto_novo() {
+        por_na_faixa(e, PROJETO_NOVO_VAZIO.to_string(), true);
+    }
     e.ifc.cancelar();
     espelhar(app, e);
     redesenhar(app, e);
@@ -734,6 +1003,24 @@ fn textos_da_falha(fase: &Fase) -> (bool, String, String) {
         #[cfg(feature = "rvt")]
         Fase::Falhou(falha) => (true, falha.passos.clone(), falha.detalhe.clone()),
         _ => (false, String::new(), String::new()),
+    }
+}
+
+fn textos_da_conversao(convertendo: &Convertendo) -> Textos {
+    #[cfg(feature = "rvt")]
+    if convertendo.revit.is_some() {
+        return Textos {
+            titulo: format!(
+                "Montando as paredes e os ambientes de {}…",
+                convertendo.nome
+            ),
+            resumo: revit_ui::ENQUANTO_LE.to_string(),
+            ..Textos::default()
+        };
+    }
+    Textos {
+        titulo: format!("Lendo {}…", convertendo.nome),
+        ..Textos::default()
     }
 }
 
@@ -750,7 +1037,7 @@ fn espelhar(app: &Janela, e: &Estado) {
             return;
         }
         #[cfg(feature = "rvt")]
-        Fase::LendoRevit(leitura, texto) => Textos {
+        Fase::LendoRevit(leitura, texto, _) => Textos {
             titulo: if texto.is_empty() {
                 format!("Lendo {}…", leitura.nome())
             } else {
@@ -759,50 +1046,18 @@ fn espelhar(app: &Janela, e: &Estado) {
             resumo: revit_ui::ENQUANTO_LE.to_string(),
             ..Textos::default()
         },
-        Fase::Convertendo(convertendo) => {
-            let textos = Textos {
-                titulo: format!("Lendo {}…", convertendo.nome),
-                ..Textos::default()
-            };
-            #[cfg(feature = "rvt")]
-            let textos = if convertendo.revit.is_some() {
-                Textos {
-                    titulo: format!(
-                        "Montando as paredes e os ambientes de {}…",
-                        convertendo.nome
-                    ),
-                    resumo: revit_ui::ENQUANTO_LE.to_string(),
-                    ..Textos::default()
-                }
-            } else {
-                textos
-            };
-            textos
-        }
+        Fase::Convertendo(convertendo) => textos_da_conversao(convertendo),
+        #[cfg(feature = "rvt")]
+        Fase::Pronta(convertendo, _) => textos_da_conversao(convertendo),
         Fase::Tela(tela) => {
-            let mut t = match &tela.previa {
-                Some(previa) => {
-                    lendo = false;
-                    niveis.extend(tela.niveis.iter().map(|(_, nome, marcado)| NivelIfcUi {
-                        nome: SharedString::from(nome.as_str()),
-                        marcado: *marcado,
-                    }));
-                    previa.textos.clone()
-                }
-                None => Textos {
-                    titulo: format!("Comparando {} com o projeto…", tela.nome),
-                    ..Textos::default()
-                },
-            };
-            t.pode_importar = tela.pode_importar() && tela.importar.is_none();
-            if tela.importar.is_some() {
-                t.mensagem = IMPORTANDO.to_string();
-            } else if !tela.mensagem.is_empty() {
-                t.mensagem.clone_from(&tela.mensagem);
-            } else if tela.conta.is_some() && !lendo {
-                t.mensagem = "Atualizando a prévia…".to_string();
+            lendo = tela.comparando();
+            if !lendo {
+                niveis.extend(tela.niveis.iter().map(|(_, nome, marcado)| NivelIfcUi {
+                    nome: SharedString::from(nome.as_str()),
+                    marcado: *marcado,
+                }));
             }
-            t
+            tela.na_tela()
         }
         #[cfg(feature = "rvt")]
         Fase::Falhou(falha) => {

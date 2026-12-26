@@ -1157,7 +1157,7 @@ pub(crate) fn comecar_importacao(
         Some(Rota::Modelo3d) => abrir_importacao(app, e, caminho),
         Some(Rota::Ifc) => ifc_ui::comecar(app, e, caminho),
         #[cfg(feature = "rvt")]
-        Some(Rota::Revit) => ifc_ui::comecar_revit(app, e, caminho),
+        Some(Rota::Revit) => ifc_ui::comecar_revit(app, e, caminho, None),
         Some(Rota::Planta) => conferir_planta_ui::comecar(app, e, caminho),
         None => {}
     }

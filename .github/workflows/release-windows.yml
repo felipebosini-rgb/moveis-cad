@@ -190,8 +190,11 @@ jobs:
         shell: pwsh
         run: |
           Remove-Item Env:AXARQ_PACOTE_INSTALADOR -ErrorAction SilentlyContinue
-          $chave = if ($env:LEITURA_REVIT -eq "true") { @("--features", "rvt") } else { @() }
-          cargo build --release --locked -p app @chave
+          $args = @("build", "--release", "--locked", "-p", "app")
+          if ($env:LEITURA_REVIT -eq "true") {
+            $args += @("--features", "rvt")
+          }
+          cargo @args
 
       - name: Compilar instalador base (release)
         shell: pwsh
@@ -239,8 +242,11 @@ jobs:
         shell: pwsh
         run: |
           $saida = Join-Path $PWD "dist\programa\LICENCAS-DE-TERCEIROS.txt"
-          $revit = if ($env:LEITURA_REVIT -eq "true") { @("--com-leitor-de-revit") } else { @() }
-          python scripts/licencas/gerar.py --saida $saida @revit
+          $args = @("scripts/licencas/gerar.py", "--saida", $saida)
+          if ($env:LEITURA_REVIT -eq "true") {
+            $args += @("--com-leitor-de-revit")
+          }
+          python @args
           if ($LASTEXITCODE -ne 0) {
             throw "gerar.py falhou com código $LASTEXITCODE"
           }

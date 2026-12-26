@@ -51,13 +51,19 @@ impl DadosDoRevit {
         })
     }
 
-    /// Põe nos textos do IFC os do Revit. `conversao` é a dos níveis escolhidos.
-    pub fn completar(&self, textos: Textos, conversao: &Conversao) -> Textos {
+    /// Põe nos textos do IFC os do Revit. `conversao` é a dos níveis escolhidos, e `a_conferir`, o que ela acrescenta à
+    /// lista "A conferir" do projeto (`editor::novos_a_conferir`).
+    pub fn completar(
+        &self,
+        textos: Textos,
+        conversao: &Conversao,
+        a_conferir: &[ObjetoAConferir],
+    ) -> Textos {
         Textos {
             confianca: texto_da_versao(self.ano, self.versao),
             confianca_baixa: self.versao == Versao::NaoConferida,
             incompleto: self.texto_do_incompleto(),
-            paredes: self.texto_das_paredes(conversao),
+            paredes: self.texto_das_paredes(conversao, a_conferir),
             ..textos
         }
     }
@@ -80,14 +86,14 @@ impl DadosDoRevit {
         texto
     }
 
-    fn texto_das_paredes(&self, conversao: &Conversao) -> String {
+    fn texto_das_paredes(&self, conversao: &Conversao, a_conferir: &[ObjetoAConferir]) -> String {
         let em_referencia: Vec<_> = conversao
             .referencias
             .iter()
             .filter(|r| TIPOS_DE_PAREDE.contains(&r.tipo_ifc.as_str()))
             .collect();
         let mut texto = format!(
-            "Paredes: {}; {} em referência (só a forma, sem medidas para editar).",
+            "Paredes: {}; {} como malha de referência.",
             contar(conversao.paredes.len(), "editável", "editáveis"),
             em_referencia.len(),
         );
@@ -98,15 +104,14 @@ impl DadosDoRevit {
         if pelo_desenho > 0 {
             let _ = write!(
                 texto,
-                "\nDas que ficam em referência, {pelo_desenho} {} do último desenho salvo pelo Revit: comprimento não garantido.",
+                "\nDas que entram como malha, {pelo_desenho} {} do último desenho salvo pelo Revit: comprimento não garantido.",
                 if pelo_desenho == 1 { "vem" } else { "vêm" },
             );
         }
         let referencias: HashSet<_> = em_referencia.iter().map(|r| r.id.uuid()).collect();
-        let (paredes, outros): (Vec<&ObjetoAConferir>, Vec<_>) =
-            conversao.a_conferir.iter().partition(|a| {
-                a.objeto.tabela == NomeTabela::Paredes || referencias.contains(&a.objeto.id)
-            });
+        let (paredes, outros): (Vec<&ObjetoAConferir>, Vec<_>) = a_conferir.iter().partition(|a| {
+            a.objeto.tabela == NomeTabela::Paredes || referencias.contains(&a.objeto.id)
+        });
         for (nome, lista) in [("Paredes", paredes), ("Outros objetos", outros)] {
             let objetos: BTreeSet<_> = lista.iter().map(|a| a.objeto).collect();
             if objetos.is_empty() {
@@ -118,8 +123,25 @@ impl DadosDoRevit {
             }
             let _ = write!(texto, "\n{nome} a conferir: {}", objetos.len());
             for (motivo, vezes) in por_motivo {
-                let _ = write!(texto, "\n· {}: {vezes}", nome_do_motivo(motivo));
+                let _ = write!(
+                    texto,
+                    "\n· {}: {vezes} ({})",
+                    nome_do_motivo(motivo),
+                    motivo.explicacao()
+                );
             }
+        }
+        if !a_conferir.is_empty() {
+            let _ = write!(
+                texto,
+                "\nNa lista \"A conferir\" {} {}, um para cada objeto e motivo.",
+                if a_conferir.len() == 1 {
+                    "entra"
+                } else {
+                    "entram"
+                },
+                contar(a_conferir.len(), "item", "itens"),
+            );
         }
         texto
     }
@@ -176,12 +198,13 @@ pub fn suspeitas(relatorio: &Relatorio) -> Vec<SuspeitaDoRevit> {
     aproximados.chain(paredes).chain(divergentes).collect()
 }
 
-/// A faixa depois de importar.
+/// A faixa depois de importar. `a_conferir` é quantos itens esta importação pôs na lista, o mesmo número da prévia.
 pub fn faixa(nome: &str, a_conferir: usize) -> String {
     match a_conferir {
         0 => format!("Importado: {nome}. {EM_TESTE}"),
         n => format!(
-            "Importado: {nome}. {} a conferir: a lista está no menu Projeto > A conferir.",
+            "Importado: {nome}. {} {} na lista do menu Projeto > A conferir.",
+            if n == 1 { "Entrou" } else { "Entraram" },
             contar(n, "item", "itens")
         ),
     }
@@ -377,17 +400,21 @@ mod testes {
         })
         .unwrap();
         assert_eq!(
-            dados.texto_das_paredes(&conversao),
-            "Paredes: 0 editáveis; 2 em referência (só a forma, sem medidas para editar).\n\
-             Das que ficam em referência, 1 vem do último desenho salvo pelo Revit: comprimento não garantido.\n\
-             Paredes a conferir: 2\n· comprimento: 2\n· ponta simplificada: 1\n\
-             Outros objetos a conferir: 1\n· forma em caixa: 1"
+            dados.texto_das_paredes(&conversao, &conversao.a_conferir),
+            "Paredes: 0 editáveis; 2 como malha de referência.\n\
+             Das que entram como malha, 1 vem do último desenho salvo pelo Revit: comprimento não garantido.\n\
+             Paredes a conferir: 2\n\
+             · comprimento: 2 (o comprimento calculado é diferente do último desenho salvo pelo Revit)\n\
+             · ponta simplificada: 1 (a ponta em degrau ou inclinada entrou reta: confira o comprimento e o canto)\n\
+             Outros objetos a conferir: 1\n\
+             · forma em caixa: 1 (a forma não foi lida do Revit: entrou uma caixa no lugar dela)\n\
+             Na lista \"A conferir\" entram 4 itens, um para cada objeto e motivo."
         );
         conversao.referencias.clear();
         conversao.a_conferir.clear();
         assert_eq!(
-            dados.texto_das_paredes(&conversao),
-            "Paredes: 0 editáveis; 0 em referência (só a forma, sem medidas para editar)."
+            dados.texto_das_paredes(&conversao, &conversao.a_conferir),
+            "Paredes: 0 editáveis; 0 como malha de referência."
         );
     }
 
@@ -414,10 +441,28 @@ mod testes {
     fn a_faixa_diz_quantos_e_onde() {
         assert_eq!(
             faixa("casa.rvt", 7),
-            "Importado: casa.rvt. 7 itens a conferir: a lista está no menu Projeto > A conferir."
+            "Importado: casa.rvt. Entraram 7 itens na lista do menu Projeto > A conferir."
         );
-        assert!(faixa("casa.rvt", 1).contains(" 1 item a conferir"));
+        assert!(faixa("casa.rvt", 1).contains(" Entrou 1 item na lista"));
         assert!(faixa("casa.rvt", 0).ends_with(EM_TESTE));
+    }
+
+    /// A licença e o aviso que vão com o programa são, byte a byte, os do pacote publicado da `rvt`. A soma é a dos
+    /// arquivos do pacote da versão que `crates/leitor_rvt/tests/licenca.rs` confere: subiu a versão, trocam as duas.
+    #[test]
+    fn a_licenca_e_o_aviso_da_rvt_sao_os_do_pacote() {
+        for (arquivo, soma) in [
+            (
+                &include_bytes!("../../leitor_rvt/licencas/LICENSE-rvt.txt")[..],
+                "695b2081d14e924747438aa1ca7afb59a0f32a5d0948aa52240e37e0fcf4baf1",
+            ),
+            (
+                leitor_rvt::AVISO_DA_RVT.as_bytes(),
+                "7c57ff2142c099c08a04cc5c45542124ade3b845e50573c3bf34c55c99c64af5",
+            ),
+        ] {
+            assert_eq!(arquivo::hash_sha256(arquivo), soma);
+        }
     }
 
     /// Quem não é projeto do Revit não tem o que exportar: o passo a passo só aparece quando resolve.

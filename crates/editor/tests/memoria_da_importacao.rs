@@ -1,10 +1,10 @@
 //! Medida de memória da importação de um .skp pelo caminho do programa (`ler_em_fundo`, em
-//! `crates/app/src/importacao_fundo.rs`): o arquivo entra como `Arc<[u8]>`, a importação é preparada e
+//! `crates/app/src/importacao_fundo.rs`): o arquivo é lido do disco, a importação é preparada e
 //! aquecida, a prévia é feita, as decisões são respondidas, a importação é confirmada e a vista é
 //! montada. Depois a importação é solta, o projeto é salvo numa pasta temporária e reaberto. Segue o
 //! programa, mas não inclui a placa de vídeo nem a janela. Só mede: não muda o programa.
 //!
-//! Etapas, nesta ordem: arquivo na memória, preparada, prévia, decidida, confirmada, na vista, importação
+//! Etapas, nesta ordem: preparada, prévia, decidida, confirmada, na vista, importação
 //! solta, salva, reaberta. A prévia sai junto com a importação (`drop(importacao)`), como no programa, onde a
 //! tela fecha depois de a vista montar (`crates/app/src/main.rs`).
 //!
@@ -45,8 +45,8 @@ use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hasher};
 use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use arquivo::{
@@ -60,8 +60,7 @@ use openskp::create::{DefinitionOptions, FaceOptions, InstanceOptions, create};
 use vista3d::limite_de_malha::{TETO_TOTAL_TRIANGULOS, ajustar_ao_teto_de_triangulos};
 
 /// Ordem das etapas da importação pelo caminho do programa.
-const ETAPAS: [&str; 9] = [
-    "arquivo na memória",
+const ETAPAS: [&str; 8] = [
     "preparada",
     "prévia",
     "decidida",
@@ -110,6 +109,13 @@ fn listar_skp(pasta: &Path) -> Vec<PathBuf> {
         .collect();
     arquivos.sort();
     arquivos
+}
+
+/// Grava o .skp pequeno na pasta da medida (como `projeto.skp`) e devolve o caminho.
+fn gravar_skp_pequeno(pasta: &PastaTemporaria) -> PathBuf {
+    let caminho = pasta.caminho.join("projeto.skp");
+    std::fs::write(&caminho, skp_pequeno()).expect("gravar o .skp de teste");
+    caminho
 }
 
 /// Um .skp pequeno e sintético, igual ao de `tests/leitura_de_modelo.rs`: uma face de 100 x 100 na
@@ -333,21 +339,17 @@ fn entregar_recursos(sessao: &Sessao, documento: &mut Documento) -> Result<(), S
 }
 
 /// Passa pelas etapas do caminho do programa, marcando cada uma. Devolve os números da importação, ou a
-/// categoria do erro. O `Arc` do arquivo é dono do buffer; o `Vec` de quem chama sai antes da marca.
+/// categoria do erro. O arquivo é lido do disco pelo `preparar_do_disco`, como no programa.
 fn importar_etapas(
-    bytes: Vec<u8>,
+    caminho: &Path,
     medidor: &Medidor,
     pasta: PastaTemporaria,
 ) -> Result<Feito, String> {
-    // Como `ler_em_fundo`: o `Vec` vira `Arc<[u8]>` e sai; a importação guarda só o `Arc`.
-    let bytes: Arc<[u8]> = Arc::from(bytes);
-    medidor.marcar("arquivo na memória");
-
     let mut sessao = Sessao::nova();
     let pedido = sessao.pedido_de_importacao().map_err(|e| categoria(&e))?;
     let mut importacao = pedido
-        .preparar_compartilhado(
-            bytes,
+        .preparar_do_disco(
+            caminho,
             "projeto.skp",
             &SemRecursos,
             &Acompanhamento::default(),
@@ -462,12 +464,12 @@ fn importar_etapas(
 /// Mede a importação de um arquivo pelo caminho do programa, um por vez. Devolve as medidas e o
 /// resultado; as impressões são feitas por quem chama, depois das medidas.
 fn importar_medindo(
-    bytes: Vec<u8>,
+    caminho: &Path,
     pasta: PastaTemporaria,
 ) -> (Vec<Medida>, Result<Feito, String>) {
     let _trava = TRAVA.lock().unwrap_or_else(|p| p.into_inner());
     let medidor = Medidor::novo();
-    let resultado = importar_etapas(bytes, &medidor, pasta);
+    let resultado = importar_etapas(caminho, &medidor, pasta);
     (medidor.linhas(), resultado)
 }
 
@@ -591,10 +593,9 @@ fn reabrir_reprovado_na_saida(saida: &str) -> bool {
 
 #[test]
 fn etapas_da_importacao_saem_na_ordem() {
-    let (medidas, resultado) = importar_medindo(
-        skp_pequeno(),
-        PastaTemporaria::nova().expect("criar a pasta da medida"),
-    );
+    let pasta = PastaTemporaria::nova().expect("criar a pasta da medida");
+    let caminho = gravar_skp_pequeno(&pasta);
+    let (medidas, resultado) = importar_medindo(&caminho, pasta);
     let feito = match resultado {
         Ok(feito) => feito,
         Err(motivo) => panic!("a importação do .skp de teste não entrou ({motivo})"),
@@ -648,10 +649,9 @@ fn etapas_da_importacao_saem_na_ordem() {
         c.sem_compactar
     );
 
-    let (_, segunda) = importar_medindo(
-        skp_pequeno(),
-        PastaTemporaria::nova().expect("criar a pasta da medida"),
-    );
+    let pasta_segunda = PastaTemporaria::nova().expect("criar a pasta da medida");
+    let caminho_segundo = gravar_skp_pequeno(&pasta_segunda);
+    let (_, segunda) = importar_medindo(&caminho_segundo, pasta_segunda);
     let segunda = match segunda {
         Ok(segunda) => segunda,
         Err(motivo) => panic!("a segunda importação não entrou ({motivo})"),
@@ -676,18 +676,12 @@ fn memoria_da_importacao_de_um_arquivo() {
         return;
     };
     let rotulo = std::env::var("LEITOR_SKP_ROTULO").unwrap_or_else(|_| "real".to_string());
-    let bytes = match std::fs::read(Path::new(&caminho)) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            escrever_stderr(&format!("{rotulo}: não entrou (disco)\n"));
-            return;
-        }
-    };
+    let caminho = Path::new(&caminho);
     let pasta = match std::env::var_os(VARIAVEL_DA_PASTA) {
         Some(caminho) => PastaTemporaria::emprestada(PathBuf::from(caminho)),
         None => PastaTemporaria::nova().expect("criar a pasta da medida"),
     };
-    let (medidas, resultado) = importar_medindo(bytes, pasta);
+    let (medidas, resultado) = importar_medindo(caminho, pasta);
     escrever_stderr(&tabela(&rotulo, &medidas));
     match resultado {
         Ok(feito) => {

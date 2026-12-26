@@ -39,6 +39,7 @@ use vista3d::{
     rotacao_do_eixo_para_cima,
 };
 
+use crate::original_recebido::OriginalRecebido;
 use crate::sessao::{ArquivosDoRecurso, ErroImportar};
 
 /// Unidades que a tela oferece para OBJ e 3DS: nome e quantos milímetros vale cada uma.
@@ -611,14 +612,12 @@ fn separar_milhares(n: usize) -> String {
 pub struct Importacao {
     /// Arquivo recebido, como a pessoa trouxe (usado para reler ao trocar a unidade). O projeto
     /// guarda só a impressão digital dele (`arquivo_original`, ver `registro_do_arquivo`).
-    arquivos: ArquivosDoRecurso,
+    original: OriginalRecebido,
     /// Versão limpa `.glb` produzida pelo escritor Q3.
     arquivos_limpos: ArquivosDoRecurso,
     /// Para cada nó da cena lida (índices dos laudos e das decisões), o índice dele em
     /// `cena_corrigida`, ou `None` se o B13/B15 tirou o nó.
     mapa_nos_corrigidos: Vec<Option<usize>>,
-    /// SHA-256 do arquivo principal original (para reaproveitar versão limpa e laudo ao reimportar).
-    hash_original: String,
     nome: String,
     formato: Formato,
     /// Cena relida a partir da versão limpa `.glb` (base para árvore, sugestões e prévia).
@@ -672,7 +671,15 @@ impl Importacao {
         cena: Cena,
         limites: LimitesDeEspessura,
     ) -> Self {
-        let hash_original = crate::recurso_arquivo::hash_sha256(&arquivos.principal);
+        let original = OriginalRecebido {
+            nome_arquivo: arquivos.nome_arquivo.clone(),
+            tamanho: arquivos.principal.len() as u64,
+            sha256: crate::recurso_arquivo::hash_sha256(&arquivos.principal),
+            fonte: crate::original_recebido::FonteDoOriginal::Memoria(Arc::clone(
+                &arquivos.principal,
+            )),
+            externos: Arc::new(arquivos.externos.clone()),
+        };
         let unidade_informada_original = cena.unidade_informada;
         let mm_por_unidade_original = cena.mm_por_unidade;
         let arquivos_limpos = arquivos.clone();
@@ -682,10 +689,9 @@ impl Importacao {
         let sugestoes = criar_sugestoes(&cena, limites);
         let caixa = caixa_da_decoracao(&cena);
         Importacao {
-            arquivos,
+            original,
             arquivos_limpos,
             mapa_nos_corrigidos,
-            hash_original,
             nome,
             formato,
             cena,
@@ -712,8 +718,7 @@ impl Importacao {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn nova_examinada(
-        arquivos_originais: ArquivosDoRecurso,
-        hash_original: String,
+        original: OriginalRecebido,
         nome: String,
         formato: Formato,
         unidade_informada_original: bool,
@@ -723,7 +728,7 @@ impl Importacao {
         reaproveitado: bool,
     ) -> Self {
         let arquivos_limpos = ArquivosDoRecurso {
-            nome_arquivo: arquivos_originais.nome_arquivo.clone(),
+            nome_arquivo: original.nome_arquivo.clone(),
             extensao_do_formato: "glb".to_owned(),
             principal: saida.bytes_limpos,
             externos: BTreeMap::new(),
@@ -732,10 +737,9 @@ impl Importacao {
         let sugestoes = criar_sugestoes(&saida.cena_limpa, limites);
         let caixa = caixa_da_decoracao(&saida.cena_limpa);
         Importacao {
-            arquivos: arquivos_originais,
+            original,
             arquivos_limpos,
             mapa_nos_corrigidos: saida.mapa_nos,
-            hash_original,
             nome,
             formato,
             cena: saida.cena_limpa,
@@ -764,7 +768,7 @@ impl Importacao {
 
     /// Nome do arquivo, sem pasta (`armario.obj`).
     pub fn nome_do_arquivo(&self) -> &str {
-        &self.arquivos.nome_arquivo
+        &self.original.nome_arquivo
     }
 
     /// Nome do modelo: o do arquivo sem a extensão (o do móvel e o da decoração).
@@ -842,9 +846,9 @@ impl Importacao {
         self.impressao_da_cena.get().is_some()
     }
 
-    /// Arquivo recebido lido, com os externos (usado para reler e para o cache de reimportação).
-    pub(crate) fn arquivos(&self) -> &ArquivosDoRecurso {
-        &self.arquivos
+    /// Os externos do arquivo recebido, compartilhados (para o cache de reimportação).
+    pub(crate) fn externos_compartilhados(&self) -> &Arc<BTreeMap<String, Vec<u8>>> {
+        &self.original.externos
     }
 
     /// Versão limpa `.glb` pronta para ser gravada no projeto.
@@ -854,16 +858,22 @@ impl Importacao {
 
     /// SHA-256 do arquivo original (chave do cache de reimportação).
     pub fn hash_original(&self) -> &str {
-        &self.hash_original
+        &self.original.sha256
+    }
+
+    /// Por onde se relê o arquivo principal (memória ou disco). Só para os testes do disco.
+    #[cfg(test)]
+    pub(crate) fn fonte_do_original(&self) -> &crate::original_recebido::FonteDoOriginal {
+        &self.original.fonte
     }
 
     /// A impressão digital do arquivo que a pessoa trouxe (nome, tamanho e SHA-256), que o bloco
     /// guarda em `arquivo_original`. Usa o `hash_original` já calculado.
     pub fn registro_do_arquivo(&self) -> modelo::ArquivoRecebido {
         modelo::ArquivoRecebido::novo(
-            &self.arquivos.nome_arquivo,
-            self.arquivos.principal.len() as u64,
-            self.hash_original.clone(),
+            &self.original.nome_arquivo,
+            self.original.tamanho,
+            self.original.sha256.clone(),
         )
     }
 
@@ -1062,15 +1072,16 @@ impl Importacao {
     /// Aplica um fator de escala sugerido pelo `B06` em formatos com unidade fixa (ex.: GLB/SKP),
     /// refazendo exame, correção e versão limpa.
     fn aplicar_escala_b06(&mut self, fator: f64) -> Result<(), ErroImportar> {
+        let bytes = self.original.reler()?;
         let novo_fator = self.escala_extra_b06 * fator;
         let mut fonte = RecursosEmMemoria::novo();
-        for (nome, conteudo) in &self.arquivos.externos {
+        for (nome, conteudo) in self.original.externos.iter() {
             fonte = fonte.com(nome, conteudo.clone());
         }
         let opcoes = opcoes_de_leitura(self.formato, None);
-        let mut cena_lida = crate::leitura_de_modelo::ler_com_prazo(
+        let mut cena_lida = crate::leitura_de_modelo::ler_com_prazo_compartilhado(
             self.formato,
-            &self.arquivos.principal,
+            bytes,
             &fonte,
             &opcoes,
             &Acompanhamento::default(),
@@ -1292,14 +1303,15 @@ impl Importacao {
         if (mm_por_unidade - self.mm_por_unidade_original).abs() < f64::EPSILON {
             return Ok(());
         }
+        let bytes = self.original.reler()?;
         let mut fonte = RecursosEmMemoria::novo();
-        for (nome, conteudo) in &self.arquivos.externos {
+        for (nome, conteudo) in self.original.externos.iter() {
             fonte = fonte.com(nome, conteudo.clone());
         }
         let opcoes = opcoes_de_leitura(self.formato, Some(mm_por_unidade));
         let cena_lida = crate::leitura_de_modelo::ler_compartilhado(
             self.formato,
-            Arc::clone(&self.arquivos.principal),
+            bytes,
             &fonte,
             &opcoes,
             &Acompanhamento::default(),

@@ -183,7 +183,7 @@ Três arquivos reais, anônimos (sem nome de arquivo, ambiente ou pessoa). MB = 
 | 194 MB | 460 MB | 1,5 milhão | 16 s | pico 3,4 GB | 194 + 72 MB |
 | 229 MB | 761 MB | 3,4 milhões | 24 s, pico 3,6 GB | pico 6,7 GB | 229 + 102 MB |
 
-O limite de arquivo sobe de 200 MB para 256 MB. Ele não sobe sem o limite do `.axarq` (`arquivo::Limites::max_entrada`, 256 MB por recurso), porque o limite vale para a versão limpa gravada no projeto (o .skp não é guardado: só nome, tamanho e SHA-256): acima de 256 MB a confirmação falharia. Os três arquivos reais cabem. O limite de bytes descomprimidos fica em 1 GB, só para VFF (ver a tabela de limites), e os três arquivos ficam abaixo dele. O pico de memória da importação completa continua alto (pendência 1).
+O limite de arquivo sobe de 200 MB para 256 MB. Ele não sobe sem o limite do `.axarq` (`arquivo::Limites::max_entrada`, 256 MB por recurso), porque o limite vale para a versão limpa gravada no projeto (o .skp não é guardado: só nome, tamanho e SHA-256): uma versão limpa acima de 256 MB seria recusada na confirmação. Manter o limite do .skp igual é uma escolha, até o pico de memória baixar. A coluna "gravado no projeto" da tabela é de antes do formato 27: hoje só o .glb é gravado. Os três arquivos reais cabem. O limite de bytes descomprimidos fica em 1 GB, só para VFF (ver a tabela de limites), e os três arquivos ficam abaixo dele. O pico de memória da importação completa continua alto (pendência 1).
 
 ## Memória por etapa (26/12/2026, na nuvem, Linux, release)
 

@@ -17,7 +17,8 @@ use super::tipos::Conversao;
 pub(super) struct AlturasDosComodos {
     /// Por cômodo do arquivo: o pé-direito que o arquivo dá a ele e o topo dos forros que vêm junto.
     do_arquivo: HashMap<Id<Comodo>, (f64, f64)>,
-    /// Por cômodo do projeto: o pé-direito de antes e o topo do que há nele e o arquivo não traz.
+    /// Por cômodo do projeto: o pé-direito de antes e o topo do que há nele e o arquivo não traz, e dos forros que ficam
+    /// com a altura e a espessura do projeto.
     do_projeto: HashMap<Id<Comodo>, (f64, f64)>,
     /// Os forros que a reimportação leva com a altura e a espessura do arquivo (a exceção do `//!`).
     segue_o_arquivo: HashSet<Id<Forro>>,
@@ -173,7 +174,7 @@ impl AlturasDosComodos {
         Some(AlturaMantida { nao_serve, ficou })
     }
 
-    /// Se há no cômodo do projeto algo que o arquivo não traz e que precisa caber.
+    /// Se há no cômodo do projeto algo da pessoa que precisa caber (o que o arquivo não traz, ou um forro que fica).
     pub(super) fn tem_o_que_caber(&self, comodo: Id<Comodo>) -> bool {
         self.do_projeto.contains_key(&comodo)
     }

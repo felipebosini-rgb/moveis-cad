@@ -12,13 +12,16 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use modelo::{Id, ParteDaMalha, Transformacao};
+use modelo::{Id, PadraoMaterial, ParteDaMalha, Transformacao};
+use vista3d::cena::GrupoInterno;
 use vista3d::limite_de_malha::BYTES_POR_TRIANGULO;
+use vista3d::realista::texturas::TexturaCena;
+use vista3d::simplificacao::{CacheDeNiveis, ConfigNiveis, NiveisDaCena};
 use vista3d::wgpu as wgpu_;
 use vista3d::{
-    Aparencia, CenaVista, CenasImportadas, ChaveCena, ImagemCor, MalhaMundo, ModoVista,
-    OpcoesDesenho, OpcoesRealista, QualidadeRealista, ReferenciaObjeto, Renderizador,
-    VarianteMaquete, camera_isometrica,
+    Aparencia, CameraVista, CenaVista, CenasImportadas, ChaveCena, ImagemCor, MalhaMundo,
+    ModoVista, OpcoesDesenho, OpcoesRealista, OrigemDoSol, QualidadeRealista, ReferenciaObjeto,
+    Renderizador, VarianteMaquete, camera_isometrica,
 };
 
 fn criar_dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
@@ -155,6 +158,28 @@ fn clonar_sem_instanciamento(origem: &CenaVista) -> CenaVista {
     c
 }
 
+/// Confere a imagem de cor de uma vista nas duas cenas: a diferença média e a fração de pixels acima
+/// de `limiar` têm que ficar dentro de 0,5 e 0,5 % (ver [`diferenca_de_imagem`]).
+fn conferir_cor(img_inst: &ImagemCor, img_dir: &ImagemCor, limiar: u8, modo: &str) {
+    let (media, frac) = diferenca_de_imagem(img_inst, img_dir, limiar);
+    assert!(
+        media <= 0.5 && frac <= 0.005,
+        "divergência visual no modo {modo}: media={media:.4}, frac_pixels={:.4}%",
+        frac * 100.0
+    );
+}
+
+/// Confere a imagem de id: no máximo 0,2 % dos pixels diferentes.
+fn conferir_id<T: PartialEq>(id_inst: &[T], id_dir: &[T], modo: &str) {
+    let ids_diff = id_inst.iter().zip(id_dir).filter(|(a, b)| a != b).count();
+    let frac_id = ids_diff as f64 / id_inst.len() as f64;
+    assert!(
+        frac_id <= 0.002,
+        "divergência na imagem de ID no modo {modo}: {ids_diff} pixels ({:.4}%)",
+        frac_id * 100.0
+    );
+}
+
 /// Diferença média absoluta por canal (0..255) e fração de pixels que diferem em mais de `limiar`.
 fn diferenca_de_imagem(a: &ImagemCor, b: &ImagemCor, limiar: u8) -> (f64, f64) {
     assert_eq!(a.largura, b.largura);
@@ -200,7 +225,8 @@ fn vinte_copias_de_cem_mil_triangulos_usam_menos_de_25_por_cento_da_memoria_de_g
     for i in 0..n_copias {
         let col = (i % 5) as f64;
         let lin = (i / 5) as f64;
-        let rot = Transformacao::rotacao_z((i as f64) * 0.31);
+        // Graus (0,31 rad = 17,76°).
+        let rot = Transformacao::rotacao_z((i as f64) * 17.76);
         let tr = Transformacao::translacao(col * 500.0, lin * 500.0, 0.0);
         let t = tr.compor(&rot);
         cena_inst.adicionar_instancia_decoracao(
@@ -332,11 +358,11 @@ fn imagem_instanciada_bate_com_sem_instanciamento_em_todos_os_modos_e_no_realist
 
     let posicoes = [
         (-650.0, -350.0, 20.0, 0.0_f64),
-        (0.0, -350.0, 20.0, 0.45),
-        (650.0, -350.0, 20.0, 1.1),
-        (-650.0, 350.0, 20.0, 1.57),
-        (0.0, 350.0, 20.0, 2.3),
-        (650.0, 350.0, 20.0, 3.0),
+        (0.0, -350.0, 20.0, 26.0),
+        (650.0, -350.0, 20.0, 63.0),
+        (-650.0, 350.0, 20.0, 90.0),
+        (0.0, 350.0, 20.0, 132.0),
+        (650.0, 350.0, 20.0, 172.0),
     ];
     let mut ids_instancias = Vec::new();
     for (i, &(x, y, z, ang)) in posicoes.iter().enumerate() {
@@ -396,25 +422,8 @@ fn imagem_instanciada_bate_com_sem_instanciamento_em_todos_os_modos_e_no_realist
         let img_dir = r_dir.ler_imagem_cor().expect("cor direta");
         let id_dir = r_dir.ler_imagem_id().expect("id direto");
 
-        let (media, frac) = diferenca_de_imagem(&img_inst, &img_dir, 2);
-        assert!(
-            media <= 0.5 && frac <= 0.005,
-            "divergência visual no modo {modo:?}: media={media:.4}, frac_pixels={:.4}%",
-            frac * 100.0
-        );
-
-        let ids_diff = id_inst
-            .dados
-            .iter()
-            .zip(&id_dir.dados)
-            .filter(|(a, b)| a != b)
-            .count();
-        let frac_id = ids_diff as f64 / id_inst.dados.len() as f64;
-        assert!(
-            frac_id <= 0.002,
-            "divergência na imagem de ID no modo {modo:?}: {ids_diff} pixels ({:.4}%)",
-            frac_id * 100.0
-        );
+        conferir_cor(&img_inst, &img_dir, 2, &format!("{modo:?}"));
+        conferir_id(&id_inst.dados, &id_dir.dados, &format!("{modo:?}"));
     }
 
     // Modo Realista (navegação, sem luz indireta para comparação direta da fase A).
@@ -434,11 +443,257 @@ fn imagem_instanciada_bate_com_sem_instanciamento_em_todos_os_modos_e_no_realist
     r_dir.desenhar(&camera, &opcoes_r, largura, altura);
     let img_dir_r = r_dir.ler_imagem_cor().expect("realista direto");
 
-    let (media_r, frac_r) = diferenca_de_imagem(&img_inst_r, &img_dir_r, 3);
+    conferir_cor(&img_inst_r, &img_dir_r, 3, "Realista");
+}
+
+/// Cena das cópias internas: um trecho próprio (12 triângulos, uma caixa de 100 mm), UMA decoração
+/// feita à mão com 5 trechos de uma grade de 1.200 triângulos (o primeiro sem giro, os outros em
+/// giros diferentes, e o último tombado 90 graus em X), com UV e textura, uma caixa própria e um
+/// vidro (decoração própria, transparência 0,8). A decoração leva o grupo interno dos 5 trechos, que
+/// começa depois do trecho próprio: a base é 12..1212 e as cópias começam em 12 + k * 1200. Devolve a
+/// cena e o id da decoração.
+fn cena_de_copias_internas() -> (CenaVista, u32) {
+    let mut cena = CenaVista::vazia();
+    let ap_piso = cena.adicionar_aparencia(Aparencia::opaca("Piso", [217, 217, 212], 0.65, 0.0));
+    let textura = cena.adicionar_textura(TexturaCena::gerada(PadraoMaterial::Azulejo {
+        cor_peca: [220, 218, 210],
+        cor_rejunte: [150, 148, 140],
+        peca_mm: [100.0, 100.0],
+        rejunte_mm: 12.0,
+        semente: 21,
+    }));
+    let mut ap_deco = Aparencia::opaca("Deco", [61, 122, 173], 0.35, 0.1);
+    ap_deco.textura_cor = Some(textura);
+    let ap_deco = cena.adicionar_aparencia(ap_deco);
+
+    let mut malha_piso = malha_caixa_local(2200.0, 1600.0, 20.0, [217, 217, 212, 255]);
+    malha_piso.aparencias = vec![ap_piso; malha_piso.triangulos.len()];
+    cena.adicionar(
+        ReferenciaObjeto::Chapa {
+            movel: Id::novo(),
+            chapa: Id::novo(),
+        },
+        "Piso".into(),
+        malha_piso,
+    );
+
+    // Trecho próprio, antes dos 5 trechos: 12 triângulos de uma caixa de 100 mm na mesma malha da
+    // decoração, somados [0, -650, 20], com a aparência do piso e sem UV. Por isso a base começa em 12.
+    let cor_deco = [61, 122, 173, 255];
+    let mut sopa = Vec::new();
+    let caixa_propria = malha_caixa_local(100.0, 100.0, 100.0, cor_deco);
+    for &tri in &caixa_propria.triangulos {
+        let mundo = tri.map(|i| {
+            let p = caixa_propria.posicoes[i as usize];
+            [p[0], p[1] - 650.0, p[2] + 20.0]
+        });
+        sopa.push((mundo, cor_deco, ap_piso, None));
+    }
+    let base = sopa.len() as u32;
+
+    // Os 5 trechos: o primeiro na origem, sem giro (é a base); os outros com giros diferentes. O último
+    // tomba 90 graus em torno de X (linhas), para a cópia não ser só um giro em Z.
+    let trechos = [
+        Transformacao::default(),
+        Transformacao::translacao(-650.0, -350.0, 20.0).compor(&Transformacao::rotacao_z(26.0)),
+        Transformacao::translacao(650.0, -350.0, 20.0).compor(&Transformacao::rotacao_z(63.0)),
+        Transformacao::translacao(-650.0, 350.0, 20.0).compor(&Transformacao::rotacao_z(132.0)),
+        Transformacao {
+            translacao: [650.0, 350.0, 200.0],
+            rotacao: [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]],
+        },
+    ];
+    let grade = malha_grade(20, 30, 240.0, 180.0, 320.0, [61, 122, 173, 255]);
+    // Cada triângulo com os seus três vértices (o montador solda); o UV sai da posição local, então
+    // as cópias têm o mesmo UV da base.
+    for t in &trechos {
+        for (j, &tri) in grade.triangulos.iter().enumerate() {
+            let locais = tri.map(|i| grade.posicoes[i as usize]);
+            let uv = locais.map(|p| [(p[0] / 240.0 + 0.5) as f32, (p[1] / 180.0 + 0.5) as f32]);
+            let mundo = locais.map(|p| t.aplicar(p));
+            sopa.push((mundo, grade.cores[j], ap_deco, Some(uv)));
+        }
+    }
+    let malha_deco = MalhaMundo::de_sopa_com_uvs(sopa);
+    assert_eq!(
+        malha_deco.triangulos.len(),
+        base as usize + trechos.len() * grade.triangulos.len(),
+        "a sopa não pode perder triângulos"
+    );
+    let id = cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "Decoracao".into(),
+        malha_deco,
+    );
+    let n = grade.triangulos.len() as u32;
+    let copias = trechos
+        .iter()
+        .enumerate()
+        .skip(1)
+        .map(|(k, t)| {
+            let ini = base + k as u32 * n;
+            (ini..ini + n, *t)
+        })
+        .collect();
+    cena.objetos
+        .last_mut()
+        .expect("a decoração")
+        .grupos_internos = vec![GrupoInterno {
+        base: base..base + n,
+        copias,
+    }];
+
+    // Uma caixa própria, deslocada para longe dos trechos, sem grupo.
+    let mut caixa = malha_caixa_local(240.0, 180.0, 320.0, [61, 122, 173, 255]);
+    for p in caixa.posicoes.iter_mut() {
+        p[0] += 1500.0;
+    }
+    caixa.aparencias = vec![ap_piso; caixa.triangulos.len()];
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "Caixa".into(),
+        caixa,
+    );
+
+    // Um vidro: outra decoração, sem grupo, de 300 x 20 x 400 em [0, 500, 20], com transparência 0,8.
+    let mut ap_vidro = Aparencia::opaca("Vidro", [200, 220, 230], 0.05, 0.0);
+    ap_vidro.transparencia = 0.8;
+    let ap_vidro = cena.adicionar_aparencia(ap_vidro);
+    let mut vidro = malha_caixa_local(300.0, 20.0, 400.0, [200, 220, 230, 255]);
+    for p in vidro.posicoes.iter_mut() {
+        p[1] += 500.0;
+        p[2] += 20.0;
+    }
+    vidro.aparencias = vec![ap_vidro; vidro.triangulos.len()];
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "Vidro".into(),
+        vidro,
+    );
+    (cena, id)
+}
+
+/// Teto de bloco pequeno do teste das cópias internas (em bytes).
+const TETO_PEQUENO_DE_BLOCO: u64 = 100_000;
+/// Triângulos da base das cópias internas (a grade de 20 x 30 células).
+const TRIANGULOS_DA_BASE_DAS_COPIAS: u64 = 2 * 20 * 30;
+/// A base tem de passar de um bloco com o teto pequeno (checado em tempo de compilação).
+const _: () = assert!(TRIANGULOS_DA_BASE_DAS_COPIAS * BYTES_POR_TRIANGULO > TETO_PEQUENO_DE_BLOCO);
+
+/// Confere as duas cenas (a instanciada e a direta) em todos os modos de vista, com a seleção, e no
+/// Realista de navegação: a cor tem de bater e o id também.
+fn conferir_cenas(
+    r_inst: &mut Renderizador,
+    r_dir: &mut Renderizador,
+    camera: &CameraVista,
+    selecionados: &[u32],
+    largura: u32,
+    altura: u32,
+) {
+    let modos = [
+        ModoVista::Sombreado,
+        ModoVista::SombreadoComArestas,
+        ModoVista::RaioX,
+        ModoVista::SoArestas,
+        ModoVista::Maquete {
+            variante: VarianteMaquete::Colorida,
+        },
+    ];
+
+    for modo in modos {
+        let opcoes = OpcoesDesenho {
+            modo,
+            selecionados,
+            ..OpcoesDesenho::default()
+        };
+        r_inst.desenhar(camera, &opcoes, largura, altura);
+        let img_inst = r_inst.ler_imagem_cor().expect("cor instanciada");
+        let id_inst = r_inst.ler_imagem_id().expect("id instanciado");
+
+        r_dir.desenhar(camera, &opcoes, largura, altura);
+        let img_dir = r_dir.ler_imagem_cor().expect("cor direta");
+        let id_dir = r_dir.ler_imagem_id().expect("id direto");
+
+        conferir_cor(&img_inst, &img_dir, 2, &format!("{modo:?}"));
+        conferir_id(&id_inst.dados, &id_dir.dados, &format!("{modo:?}"));
+    }
+
+    let op_realista = OpcoesRealista {
+        qualidade: QualidadeRealista::navegacao(),
+        luz_indireta: false,
+        ..OpcoesRealista::default()
+    };
+    let opcoes_r = OpcoesDesenho {
+        modo: ModoVista::Realista,
+        realista: Some(&op_realista),
+        ..OpcoesDesenho::default()
+    };
+    r_inst.desenhar(camera, &opcoes_r, largura, altura);
+    let img_inst_r = r_inst.ler_imagem_cor().expect("realista instanciado");
+    r_dir.desenhar(camera, &opcoes_r, largura, altura);
+    let img_dir_r = r_dir.ler_imagem_cor().expect("realista direto");
+    conferir_cor(&img_inst_r, &img_dir_r, 3, "Realista");
+}
+
+#[test]
+fn imagem_das_copias_internas_bate_com_a_direta_em_todos_os_modos() {
+    let _trava = trava_de_gpu();
+    let Some((device, queue)) = dispositivo() else {
+        assert!(!exigir_gpu(), "sem adaptador GPU disponível");
+        eprintln!("aviso: sem adaptador GPU; teste de cópias internas pulado");
+        return;
+    };
+
+    let (cena, id_deco) = cena_de_copias_internas();
+    // A mesma cena sem o grupo interno: cada trecho vai direto para o buffer.
+    let cena_direta = Arc::new(clonar_sem_instanciamento(&cena));
+    let cena_inst = Arc::new(cena);
+
+    let (largura, altura) = (256, 192);
+    let camera = camera_isometrica(&cena_inst.caixa(), f64::from(largura) / f64::from(altura));
+    let selecionados = [id_deco];
+
+    let mut r_inst = Renderizador::novo(&device, &queue);
+    r_inst.definir_cena(Arc::clone(&cena_inst), camera.alvo);
+    let mem_inst = r_inst.memoria_geometria_gpu();
+    assert_eq!(mem_inst.grupos_instanciados, 1);
+    assert_eq!(mem_inst.total_instancias, 5);
+
+    let mut r_dir = Renderizador::novo(&device, &queue);
+    r_dir.definir_cena(Arc::clone(&cena_direta), camera.alvo);
+    let mem_dir = r_dir.memoria_geometria_gpu();
+    assert_eq!(mem_dir.grupos_instanciados, 0);
+    assert_eq!(
+        mem_dir.triangulos_desenhados,
+        mem_inst.triangulos_desenhados
+    );
     assert!(
-        media_r <= 0.5 && frac_r <= 0.005,
-        "divergência visual no modo Realista: media={media_r:.4}, frac_pixels={:.4}%",
-        frac_r * 100.0
+        mem_inst.bytes_vertices_com_instanciamento() < mem_dir.bytes_vertices_com_instanciamento(),
+        "instanciada: {} B, direta: {} B",
+        mem_inst.bytes_vertices_com_instanciamento(),
+        mem_dir.bytes_vertices_com_instanciamento()
+    );
+
+    conferir_cenas(
+        &mut r_inst,
+        &mut r_dir,
+        &camera,
+        &selecionados,
+        largura,
+        altura,
+    );
+
+    // Com o teto de bloco pequeno, a base tem de passar de um bloco: as cópias saem de blocos
+    // diferentes e a imagem não pode mudar.
+    r_inst.definir_teto_do_bloco(TETO_PEQUENO_DE_BLOCO);
+    r_dir.definir_teto_do_bloco(TETO_PEQUENO_DE_BLOCO);
+    conferir_cenas(
+        &mut r_inst,
+        &mut r_dir,
+        &camera,
+        &selecionados,
+        largura,
+        altura,
     );
 }
 
@@ -833,4 +1088,190 @@ fn montar_agrupa_decoracoes_repetidas_em_uma_unica_malha_base() {
             .expect("decoração repetida deve referenciar malha-base");
         assert_eq!(inst.base, 0);
     }
+}
+
+/// Cena toda agrupada: uma decoração sem piso e sem trecho próprio, com 4 trechos iguais de uma
+/// grade de 40 triângulos por linha (20 colunas e `triangulos_da_peca / 40` linhas). As cópias ficam
+/// em [0,0,0] (a base), [500,0,0], [0,500,0] e [0,0,500] (esta fica sobre a base, em mm). Assim a
+/// cena não tem nenhum triângulo direto: tudo vai pelo grupo instanciado.
+fn cena_toda_agrupada(triangulos_da_peca: usize) -> CenaVista {
+    let grade = malha_grade(
+        20,
+        triangulos_da_peca / 40,
+        240.0,
+        180.0,
+        320.0,
+        [61, 122, 173, 255],
+    );
+    let n = grade.triangulos.len() as u32;
+    let trechos = [
+        Transformacao::default(),
+        Transformacao::translacao(500.0, 0.0, 0.0),
+        Transformacao::translacao(0.0, 500.0, 0.0),
+        Transformacao::translacao(0.0, 0.0, 500.0),
+    ];
+    let mut cena = CenaVista::vazia();
+    let ap = cena.adicionar_aparencia(Aparencia::opaca("Deco", [61, 122, 173], 0.35, 0.1));
+    let mut sopa = Vec::with_capacity(trechos.len() * grade.triangulos.len());
+    for t in &trechos {
+        for &tri in &grade.triangulos {
+            let locais = tri.map(|i| grade.posicoes[i as usize]);
+            let mundo = locais.map(|p| t.aplicar(p));
+            sopa.push((mundo, grade.cores[0], ap, None));
+        }
+    }
+    let malha = MalhaMundo::de_sopa_com_uvs(sopa);
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "Agrupada".into(),
+        malha,
+    );
+    let copias = trechos
+        .iter()
+        .enumerate()
+        .skip(1)
+        .map(|(k, t)| {
+            let ini = k as u32 * n;
+            (ini..ini + n, *t)
+        })
+        .collect();
+    cena.objetos
+        .last_mut()
+        .expect("a decoração")
+        .grupos_internos = vec![GrupoInterno { base: 0..n, copias }];
+    cena
+}
+
+/// Imagem do Realista de navegação (sem luz indireta) da cena na câmera dada.
+fn imagem_realista(
+    r: &mut Renderizador,
+    camera: &CameraVista,
+    op: &OpcoesRealista,
+    largura: u32,
+    altura: u32,
+) -> ImagemCor {
+    let opcoes = OpcoesDesenho {
+        modo: ModoVista::Realista,
+        realista: Some(op),
+        ..OpcoesDesenho::default()
+    };
+    r.desenhar(camera, &opcoes, largura, altura);
+    r.ler_imagem_cor().expect("imagem do Realista")
+}
+
+/// Quantos pixels diferem em mais de `limiar` em algum canal de cor.
+fn pixels_diferentes(a: &ImagemCor, b: &ImagemCor, limiar: u8) -> usize {
+    a.dados
+        .chunks_exact(4)
+        .zip(b.dados.chunks_exact(4))
+        .filter(|(pa, pb)| (0..3).any(|k| pa[k].abs_diff(pb[k]) > limiar))
+        .count()
+}
+
+fn opcoes_de_navegacao() -> OpcoesRealista {
+    OpcoesRealista {
+        qualidade: QualidadeRealista::navegacao(),
+        luz_indireta: false,
+        ..OpcoesRealista::default()
+    }
+}
+
+#[test]
+fn realista_com_sol_em_cena_toda_agrupada_bate_com_a_direta() {
+    let _trava = trava_de_gpu();
+    let Some((device, queue)) = dispositivo() else {
+        assert!(!exigir_gpu(), "sem adaptador GPU disponível");
+        eprintln!("aviso: sem adaptador GPU; teste de cena toda agrupada pulado");
+        return;
+    };
+
+    let cena = cena_toda_agrupada(1200);
+    let cena_direta = Arc::new(clonar_sem_instanciamento(&cena));
+    let cena_inst = Arc::new(cena);
+    let (largura, altura) = (256, 192);
+    let camera = camera_isometrica(&cena_inst.caixa(), f64::from(largura) / f64::from(altura));
+
+    let mut r_inst = Renderizador::novo(&device, &queue);
+    r_inst.definir_cena(Arc::clone(&cena_inst), camera.alvo);
+    assert_eq!(r_inst.memoria_geometria_gpu().grupos_instanciados, 1);
+    let mut r_dir = Renderizador::novo(&device, &queue);
+    r_dir.definir_cena(Arc::clone(&cena_direta), camera.alvo);
+    assert_eq!(r_dir.memoria_geometria_gpu().grupos_instanciados, 0);
+
+    // Sol quase a pino: a cópia de cima faz sombra na base, e a câmera isométrica a vê de cima.
+    let mut com_sol = opcoes_de_navegacao();
+    com_sol.sol.origem = OrigemDoSol::Manual {
+        azimute_graus: 225.0,
+        altura_graus: 80.0,
+    };
+
+    let img_inst = imagem_realista(&mut r_inst, &camera, &com_sol, largura, altura);
+    let img_dir = imagem_realista(&mut r_dir, &camera, &com_sol, largura, altura);
+    conferir_cor(&img_inst, &img_dir, 3, "Realista com sol");
+
+    // Prova de que o sol pesa nesta cena: a direta com o sol desligado tem de sair diferente.
+    // (Com `alcance_sombra_mm = 1.0` a diferença ficou abaixo do limite, então usa-se `ligado`.)
+    let mut sem_sol = opcoes_de_navegacao();
+    sem_sol.sol = com_sol.sol;
+    sem_sol.sol.ligado = false;
+    let dir_sem_sol = imagem_realista(&mut r_dir, &camera, &sem_sol, largura, altura);
+    let (media, frac) = diferenca_de_imagem(&img_dir, &dir_sem_sol, 3);
+    assert!(
+        media > 0.5 || frac > 0.005,
+        "o sol não muda a imagem direta: media={media:.4}, frac_pixels={:.4}%",
+        frac * 100.0
+    );
+}
+
+#[test]
+fn niveis_em_cena_toda_agrupada_aparecem() {
+    let _trava = trava_de_gpu();
+    let Some((device, queue)) = dispositivo() else {
+        assert!(!exigir_gpu(), "sem adaptador GPU disponível");
+        eprintln!("aviso: sem adaptador GPU; teste de níveis pulado");
+        return;
+    };
+
+    // Peça de 3.000 triângulos, com a configuração de tests/blocos_gpu.rs (níveis a partir de 1000).
+    let cena = Arc::new(cena_toda_agrupada(3000));
+    let config = ConfigNiveis {
+        triangulos_minimos: 1000,
+        triangulos_de_decoracao_para_gerar: 0,
+        ..ConfigNiveis::default()
+    };
+    let niveis = Arc::new(NiveisDaCena::gerar(&cena, &CacheDeNiveis::novo(), &config));
+    assert!(niveis.objetos_com_niveis() > 0, "a peça não ganhou níveis");
+    let cena_direta = Arc::new(clonar_sem_instanciamento(&cena));
+
+    let (largura, altura) = (256, 192);
+    let perto = camera_isometrica(&cena.caixa(), f64::from(largura) / f64::from(altura));
+    // Câmera apontada para longe da peça: alvo e olho deslocados 1.000.000 mm em X.
+    let mut longe = perto;
+    longe.alvo[0] += 1_000_000.0;
+    longe.olho[0] += 1_000_000.0;
+
+    let mut r_inst = Renderizador::novo(&device, &queue);
+    r_inst.definir_cena(Arc::clone(&cena), perto.alvo);
+    let mut r_dir = Renderizador::novo(&device, &queue);
+    r_dir.definir_cena(Arc::clone(&cena_direta), perto.alvo);
+    r_inst.definir_niveis(Arc::clone(&niveis));
+    r_dir.definir_niveis(Arc::clone(&niveis));
+
+    let op = opcoes_de_navegacao();
+    let com_inst = imagem_realista(&mut r_inst, &perto, &op, largura, altura);
+    let com_dir = imagem_realista(&mut r_dir, &perto, &op, largura, altura);
+    let com_nivel = r_inst
+        .estatisticas_realista()
+        .expect("estatísticas do Realista")
+        .com_nivel;
+    assert!(com_nivel > 0, "nenhum objeto em nível na navegação");
+    conferir_cor(&com_inst, &com_dir, 3, "Realista com níveis");
+
+    // Prova de que o objeto aparece: a câmera longe não o vê, então as duas imagens têm de diferir.
+    let longe_inst = imagem_realista(&mut r_inst, &longe, &op, largura, altura);
+    let trocados = pixels_diferentes(&longe_inst, &com_inst, 3);
+    assert!(
+        trocados >= 50,
+        "o objeto da cena agrupada não aparece: {trocados} pixels diferentes da vista para longe"
+    );
 }

@@ -122,6 +122,8 @@ pub fn aplicar_fase_da_reforma(cena: &mut CenaVista, projeto: &Projeto, mostrar_
         // o levam. Hoje a obra não tem objeto a demolir instanciado (só decoração é), mas o afastamento não pode
         // ficar de fora.
         o.instancia = None;
+        // Os grupos internos são da malha antiga: sem eles, o desenho usa a malha inteira.
+        o.grupos_internos.clear();
         let n = o.malha.triangulos.len();
         let e_esquadria = matches!(o.referencia, ReferenciaObjeto::Abertura { .. });
         let antigas_ap = o.malha.aparencias.clone();

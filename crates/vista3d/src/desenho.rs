@@ -42,7 +42,9 @@ use std::ops::Range;
 use modelo::Transformacao;
 
 use crate::blocos::{bloco_de, planejar};
-use crate::cena::{CenaVista, IdMalhaBase, ReferenciaObjeto};
+use crate::cena::{
+    CenaVista, GrupoInterno, IdMalhaBase, MalhaMundo, ObjetoVista, ReferenciaObjeto,
+};
 use crate::matematica::{Caixa3, Mat4, V3, recortar};
 use crate::realista::materiais::{CAPACIDADE, LIMIAR_VIDRO};
 use crate::simplificacao::NiveisDaCena;
@@ -71,6 +73,29 @@ pub struct Faixa {
     pub intervalo: Range<u32>,
 }
 
+/// De onde vêm os triângulos de um grupo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BaseDoGrupo {
+    /// Malha-base inteira, em [`CenaVista::malhas_base`] (cópias iguais no projeto).
+    Malha(IdMalhaBase),
+    /// Trecho da malha de um objeto (peça repetida dentro de um modelo importado), já no mundo.
+    ///
+    /// No Raio X as faces se somam na ordem de desenho, e as cópias saem depois dos blocos diretos:
+    /// a cor de faces sobrepostas pode mudar um pouco. A ordem já era arbitrária (grupos `Malha`
+    /// fazem o mesmo).
+    Trecho {
+        objeto: usize,
+        triangulos: Range<u32>,
+    },
+}
+
+/// Um trecho de triângulos de um objeto que vai no buffer direto.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrechoDireto {
+    pub objeto: usize,
+    pub triangulos: Range<u32>,
+}
+
 /// Uma cópia dentro de um [`GrupoInstanciadoNoLayout`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct InstanciaNoLayout {
@@ -80,7 +105,7 @@ pub struct InstanciaNoLayout {
     pub id: u32,
     /// Caixa no mundo (usada pelo recorte pela visão).
     pub caixa: Caixa3,
-    /// Transformação local da malha-base → mundo (mm).
+    /// Da base (malha-base local, ou trecho já no mundo) para o mundo (mm).
     pub transformacao: Transformacao,
 }
 
@@ -88,8 +113,8 @@ pub struct InstanciaNoLayout {
 /// sobem uma única vez para a GPU com instanciamento.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GrupoInstanciadoNoLayout {
-    /// Índice em [`CenaVista::malhas_base`].
-    pub base: IdMalhaBase,
+    /// De onde vêm os triângulos da base: a malha-base (`Malha`) ou um trecho de objeto (`Trecho`).
+    pub base: BaseDoGrupo,
     /// Origem local subtraída dos vértices da malha-base para preservar precisão `f32`.
     pub ponto_base: V3,
     /// Blocos de triângulos da malha-base (intervalos locais à malha-base, respeitando o teto do
@@ -99,8 +124,27 @@ pub struct GrupoInstanciadoNoLayout {
     pub triangulos_da_base: u32,
     /// Se a malha-base tem algum triângulo com aparência de vidro.
     pub com_vidro: bool,
-    /// Todas as cópias ativas deste grupo, na ordem em que aparecem em [`CenaVista::objetos`].
+    /// Todas as cópias ativas deste grupo, na ordem em que aparecem em [`CenaVista::objetos`]. Num
+    /// grupo `Trecho`, as instâncias são a base e as cópias do mesmo objeto.
     pub instancias: Vec<InstanciaNoLayout>,
+}
+
+impl GrupoInstanciadoNoLayout {
+    /// A malha de onde vêm os triângulos da base: a malha-base (`Malha`) ou a malha do objeto (`Trecho`).
+    pub fn malha<'a>(&self, cena: &'a CenaVista) -> &'a MalhaMundo {
+        match &self.base {
+            BaseDoGrupo::Malha(id) => &cena.malhas_base[*id as usize],
+            BaseDoGrupo::Trecho { objeto, .. } => &cena.objetos[*objeto].malha,
+        }
+    }
+
+    /// Onde a base começa na malha (0 para `Malha`; o início do trecho para `Trecho`).
+    pub fn inicio(&self) -> u32 {
+        match &self.base {
+            BaseDoGrupo::Malha(_) => 0,
+            BaseDoGrupo::Trecho { triangulos, .. } => triangulos.start,
+        }
+    }
 }
 
 /// Uma faixa contígua de instâncias de um grupo a desenhar num passe.
@@ -120,10 +164,11 @@ pub struct ObjetoNoLayout {
     /// Caixa no mundo.
     pub caixa: Caixa3,
     /// Os pedaços da malha completa direta, na ordem dos triângulos (um por bloco que o objeto
-    /// ocupa). Vazio quando o objeto pertence a um grupo instanciado.
+    /// ocupa), só dos trechos diretos do objeto.
     pub pedacos: Vec<Pedaco>,
-    /// Se o objeto é desenhado via instanciamento GPU: `(indice_do_grupo, indice_da_instancia)`.
-    pub instancia: Option<(u32, u32)>,
+    /// As cópias do objeto desenhadas por instanciamento GPU: `(indice_do_grupo, faixa)`, uma faixa de
+    /// instâncias por grupo (a faixa são os índices das cópias dele dentro de [`GrupoInstanciadoNoLayout::instancias`]).
+    pub instancias: Vec<(u32, Range<u32>)>,
     /// Os pedaços de cada nível (`[0]` = o nível 1, o mais fino) no buffer de níveis.
     pub niveis: Vec<Vec<Pedaco>>,
     /// Erro (mm) de cada nível, na mesma ordem.
@@ -134,14 +179,17 @@ pub struct ObjetoNoLayout {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayoutDeMalhas {
     pub objetos: Vec<ObjetoNoLayout>,
-    /// Índices em [`CenaVista::objetos`] que vão nos blocos diretos (chapas, ferragens, decorações
-    /// sem malha-base ou com apenas 1 cópia ativa).
+    /// Objetos fora de grupo `Malha`; só as arestas o usam.
     pub diretos: Vec<usize>,
+    /// Os trechos diretos: na ordem dos objetos, os triângulos que NÃO estão em grupo `Malha` nem em
+    /// grupo `Trecho`. Blocos e pedaços seguem esta ordem; `diretos` serve só às arestas.
+    pub trechos: Vec<TrechoDireto>,
     /// Grupos de decorações repetidas (2 ou mais cópias ativas da mesma malha-base) desenhados por
     /// instanciamento GPU.
     pub instanciados: Vec<GrupoInstanciadoNoLayout>,
     /// Os triângulos de cada bloco da malha completa direta (intervalos **globais**, contíguos,
-    /// cobrindo [`diretos`](Self::diretos)). Bloco `k` = os vértices `3·início..3·fim`.
+    /// cobrindo os [`trechos`](Self::trechos), não os [`diretos`](Self::diretos)). Bloco `k` = os
+    /// vértices `3·início..3·fim`.
     pub blocos: Vec<Range<u32>>,
     /// Os triângulos de cada bloco dos níveis (intervalos globais na ordem dos níveis).
     pub blocos_niveis: Vec<Range<u32>>,
@@ -171,6 +219,14 @@ impl LayoutDeMalhas {
                 && id <= cena.aparencias.len().min(CAPACIDADE)
                 && cena.aparencias[id - 1].transparencia > LIMIAR_VIDRO
         };
+        // Mesma guarda do id: a aparência tem textura (`textura_cor`) ou veio (`veio`).
+        let texturizada_de = |id: u32| {
+            let id = id as usize;
+            id > 0 && id <= cena.aparencias.len().min(CAPACIDADE) && {
+                let a = &cena.aparencias[id - 1];
+                a.textura_cor.is_some() || a.veio.is_some()
+            }
+        };
         let niveis_do = |i: usize| {
             niveis
                 .and_then(|v| v.por_objeto.get(i))
@@ -194,7 +250,11 @@ impl LayoutDeMalhas {
                 copias_por_base.entry(inst.base).or_default().push(i);
             }
         }
-        let mut grupo_do_objeto: Vec<Option<(u32, u32)>> = vec![None; cena.objetos.len()];
+        // Objetos que saem dos blocos diretos por estarem num grupo `Malha`, e as instâncias de cada
+        // objeto (grupo, cópia), em qualquer tipo de grupo.
+        let mut grupo_do_objeto = vec![false; cena.objetos.len()];
+        let mut instancias_do_objeto: Vec<Vec<(u32, Range<u32>)>> =
+            vec![Vec::new(); cena.objetos.len()];
         let mut instanciados = Vec::new();
         let mut com_vidro_instanciado = false;
         for (base, indices) in copias_por_base {
@@ -221,7 +281,8 @@ impl LayoutDeMalhas {
                     .instancia
                     .expect("objeto no grupo tem instancia")
                     .transformacao;
-                grupo_do_objeto[indice_objeto] = Some((idx_grupo, k as u32));
+                grupo_do_objeto[indice_objeto] = true;
+                instancias_do_objeto[indice_objeto].push((idx_grupo, (k as u32)..(k as u32) + 1));
                 instancias.push(InstanciaNoLayout {
                     indice_objeto,
                     id: o.id,
@@ -230,7 +291,7 @@ impl LayoutDeMalhas {
                 });
             }
             instanciados.push(GrupoInstanciadoNoLayout {
-                base,
+                base: BaseDoGrupo::Malha(base),
                 ponto_base,
                 blocos: blocos_base,
                 triangulos_da_base: n_base,
@@ -239,15 +300,95 @@ impl LayoutDeMalhas {
             });
         }
 
+        // Cópias iguais de trechos dentro de um objeto direto (ver `copias_que_valem`): a base sobe
+        // uma vez e cada cópia é uma instância dela. Os grupos `Trecho` vêm depois dos `Malha`.
+        let mut nos_grupos: Vec<Vec<Range<u32>>> = vec![Vec::new(); cena.objetos.len()];
+        for (i, o) in cena.objetos.iter().enumerate() {
+            if grupo_do_objeto[i] {
+                continue;
+            }
+            for g in copias_que_valem(o, &vidro_de, &texturizada_de) {
+                let malha = &o.malha;
+                let n_base = g.base.len() as u32;
+                let caixa_base = Caixa3::de_pontos(
+                    g.base
+                        .clone()
+                        .flat_map(|t| malha.vertices_do_triangulo(t as usize)),
+                );
+                let ponto_base = if caixa_base.e_vazia() {
+                    [0.0; 3]
+                } else {
+                    caixa_base.min
+                };
+                let idx_grupo = instanciados.len() as u32;
+                let base_e_copias = std::iter::once((g.base.clone(), Transformacao::default()))
+                    .chain(g.copias.iter().cloned());
+                let mut instancias = Vec::with_capacity(1 + g.copias.len());
+                for (trecho, transformacao) in base_e_copias {
+                    let caixa = Caixa3::de_pontos(
+                        trecho
+                            .clone()
+                            .flat_map(|t| malha.vertices_do_triangulo(t as usize)),
+                    );
+                    instancias.push(InstanciaNoLayout {
+                        indice_objeto: i,
+                        id: o.id,
+                        caixa,
+                        transformacao,
+                    });
+                }
+                instancias_do_objeto[i].push((idx_grupo, 0..instancias.len() as u32));
+                nos_grupos[i].push(g.base.clone());
+                nos_grupos[i].extend(g.copias.iter().map(|(t, _)| t.clone()));
+                instanciados.push(GrupoInstanciadoNoLayout {
+                    base: BaseDoGrupo::Trecho {
+                        objeto: i,
+                        triangulos: g.base.clone(),
+                    },
+                    ponto_base,
+                    blocos: planejar([n_base], triangulos_por_bloco),
+                    triangulos_da_base: n_base,
+                    com_vidro: false,
+                    instancias,
+                });
+            }
+        }
+
         let diretos: Vec<usize> = (0..cena.objetos.len())
-            .filter(|&i| grupo_do_objeto[i].is_none())
+            .filter(|&i| !grupo_do_objeto[i])
             .collect();
+
+        // Os trechos diretos: na ordem dos objetos, o que não está em grupo `Malha` nem em grupo
+        // `Trecho`. Objeto sem grupo interno tem um trecho com a malha toda.
+        let mut trechos = Vec::new();
+        for (i, o) in cena.objetos.iter().enumerate() {
+            if grupo_do_objeto[i] {
+                continue;
+            }
+            let n = o.malha.triangulos.len() as u32;
+            let mut ocupados = nos_grupos[i].clone();
+            ocupados.sort_by_key(|r| r.start);
+            let mut inicio = 0u32;
+            for r in ocupados {
+                if r.start > inicio {
+                    trechos.push(TrechoDireto {
+                        objeto: i,
+                        triangulos: inicio..r.start,
+                    });
+                }
+                inicio = inicio.max(r.end);
+            }
+            if inicio < n {
+                trechos.push(TrechoDireto {
+                    objeto: i,
+                    triangulos: inicio..n,
+                });
+            }
+        }
 
         // Os blocos da malha completa direta e dos níveis, cada um na sua sequência.
         let blocos = planejar(
-            diretos
-                .iter()
-                .map(|&i| cena.objetos[i].malha.triangulos.len() as u32),
+            trechos.iter().map(|t| t.triangulos.len() as u32),
             triangulos_por_bloco,
         );
         let blocos_niveis = planejar(
@@ -261,6 +402,7 @@ impl LayoutDeMalhas {
         let mut l = LayoutDeMalhas {
             diretos,
             instanciados,
+            trechos,
             total_vertices: 3 * blocos.last().map_or(0, |r| r.end),
             total_vertices_niveis: 3 * blocos_niveis.last().map_or(0, |r| r.end),
             blocos,
@@ -271,23 +413,19 @@ impl LayoutDeMalhas {
         let mut cont = vec![(0, 0); l.blocos.len()];
         let mut cont_niveis = vec![(0, 0); l.blocos_niveis.len()];
         let (mut t_global, mut t_nivel) = (0u32, 0u32);
+        // `kt` percorre os trechos diretos, que estão na ordem dos objetos.
+        let mut kt = 0usize;
         for (i, o) in cena.objetos.iter().enumerate() {
-            let instancia = grupo_do_objeto[i];
             let mut pedacos = Vec::new();
-            if instancia.is_none() {
-                let n = o.malha.triangulos.len() as u32;
-                for t in 0..n {
+            while kt < l.trechos.len() && l.trechos[kt].objeto == i {
+                let faixa = l.trechos[kt].triangulos.clone();
+                for t in faixa {
                     let vidro = vidro_de(o.malha.aparencia_do_triangulo(t as usize));
                     l.com_vidro |= vidro;
-                    acrescentar(
-                        &mut pedacos,
-                        &l.blocos,
-                        &mut cont,
-                        t_global + t,
-                        Some(vidro),
-                    );
+                    acrescentar(&mut pedacos, &l.blocos, &mut cont, t_global, Some(vidro));
+                    t_global += 1;
                 }
-                t_global += n;
+                kt += 1;
             }
             let mut niveis_do_objeto = Vec::new();
             let mut erros_mm = Vec::new();
@@ -311,7 +449,7 @@ impl LayoutDeMalhas {
             l.objetos.push(ObjetoNoLayout {
                 caixa: o.caixa,
                 pedacos,
-                instancia,
+                instancias: std::mem::take(&mut instancias_do_objeto[i]),
                 niveis: niveis_do_objeto,
                 erros_mm,
             });
@@ -325,16 +463,17 @@ impl LayoutDeMalhas {
     }
 
     /// Monta a lista de desenho de um passe: os objetos que `visivel` aceita, cada um no nível de
-    /// `escolhas` (`0` = completo; `k` = nível `k`; faltando ou fora da faixa = completo).
+    /// `escolhas` (`0` = completo; `k` = nível `k`; faltando ou fora da faixa = completo). Um objeto
+    /// desenha todas as suas cópias por instanciamento e os seus trechos diretos.
     pub fn listar(&self, escolhas: &[u8], visivel: &dyn Fn(&Caixa3) -> bool) -> PlanoDeDesenho {
         let mut p = PlanoDeDesenho::default();
         // Faixas de instâncias com a posição (ordem do objeto) da primeira cópia, para manter a
         // ordem de desenho dos vidros. As cópias opacas de um mesmo grupo se juntam mesmo com
         // outros grupos no meio (M10): a ordem entre opacos não muda a imagem.
         let mut faixas_inst: Vec<(usize, FaixaInstanciada)> = Vec::new();
-        let mut opacas: BTreeMap<u32, (usize, Vec<u32>)> = BTreeMap::new();
+        let mut opacas: BTreeMap<u32, (usize, Vec<Range<u32>>)> = BTreeMap::new();
         for (i, o) in self.objetos.iter().enumerate() {
-            if o.pedacos.is_empty() && o.instancia.is_none() && o.niveis.is_empty() {
+            if o.pedacos.is_empty() && o.instancias.is_empty() && o.niveis.is_empty() {
                 continue;
             }
             if !visivel(&o.caixa) {
@@ -353,19 +492,20 @@ impl LayoutDeMalhas {
                 p.com_nivel += 1;
                 continue;
             }
-            if let Some((grupo, idx_inst)) = o.instancia {
+            for (grupo, faixa) in &o.instancias {
+                let grupo = *grupo;
                 let g = &self.instanciados[grupo as usize];
                 if g.com_vidro {
                     let blocos = g.blocos.len() as u32;
                     match faixas_inst.last_mut() {
-                        Some((_, f)) if f.grupo == grupo && f.instancias.end == idx_inst => {
-                            f.instancias.end = idx_inst + 1;
+                        Some((_, f)) if f.grupo == grupo && f.instancias.end == faixa.start => {
+                            f.instancias.end = faixa.end;
                         }
                         _ => faixas_inst.push((
                             i,
                             FaixaInstanciada {
                                 grupo,
-                                instancias: idx_inst..idx_inst + 1,
+                                instancias: faixa.clone(),
                                 blocos,
                             },
                         )),
@@ -375,10 +515,9 @@ impl LayoutDeMalhas {
                         .entry(grupo)
                         .or_insert_with(|| (i, Vec::new()))
                         .1
-                        .push(idx_inst);
+                        .push(faixa.clone());
                 }
-                p.vertices += 3 * g.triangulos_da_base;
-                continue;
+                p.vertices += 3 * g.triangulos_da_base * (faixa.end - faixa.start);
             }
             for q in &o.pedacos {
                 juntar(&mut p.completo, q.bloco, q.vertices.clone());
@@ -387,9 +526,9 @@ impl LayoutDeMalhas {
                 p.vertices += q.vertices.end - q.vertices.start;
             }
         }
-        for (grupo, (primeira, idxs)) in opacas {
+        for (grupo, (primeira, faixas)) in opacas {
             let blocos = self.instanciados[grupo as usize].blocos.len() as u32;
-            for r in intervalos_contiguos(idxs) {
+            for r in intervalos_contiguos(faixas) {
                 faixas_inst.push((
                     primeira,
                     FaixaInstanciada {
@@ -409,6 +548,117 @@ impl LayoutDeMalhas {
     pub fn tudo(&self) -> PlanoDeDesenho {
         self.listar(&[], &|_| true)
     }
+}
+
+/// Abaixo deste número de triângulos poupados, um grupo interno não vale: ele custa um buffer e uma
+/// chamada de desenho a mais (ver [`copias_que_valem`]).
+const POUPANCA_MINIMA_TRIANGULOS: u64 = 2000;
+
+/// Folga, em mm, entre cada canto de uma cópia e o canto correspondente da base transformada.
+const TOLERANCIA_DA_COPIA_MM: f64 = 0.01;
+
+/// Os grupos internos de um objeto direto que valem a pena. Só entram as cópias que conferem com a
+/// base (ver [`copia_confere`]) e que não sobrepõem trechos já aceitos; um grupo só vale se poupa
+/// [`POUPANCA_MINIMA_TRIANGULOS`] triângulos. Objeto com afastamento do desenho não tem grupo, e grupo
+/// cuja base tem triângulo de vidro fica de fora (a ordem do vidro importa). Grupo cuja base tem
+/// triângulo texturizado sem UV próprio também fica de fora: sem UV, a textura sairia da posição no
+/// mundo e a cópia mostraria outro trecho dela.
+fn copias_que_valem(
+    o: &ObjetoVista,
+    vidro_de: &dyn Fn(u32) -> bool,
+    texturizada_de: &dyn Fn(u32) -> bool,
+) -> Vec<GrupoInterno> {
+    let mut grupos = Vec::new();
+    if o.afastamento_do_desenho_mm != 0.0 {
+        return grupos;
+    }
+    let malha = &o.malha;
+    let n = malha.triangulos.len() as u32;
+    // Trechos já aceitos, por início (início -> fim): disjuntos e não vazios.
+    let mut ocupados: BTreeMap<u32, u32> = BTreeMap::new();
+    for g in &o.grupos_internos {
+        if !trecho_cabe(&g.base, n) || g.base.is_empty() || sobrepoe(&ocupados, &g.base) {
+            continue;
+        }
+        if g.base.clone().any(|t| {
+            let aparencia = malha.aparencia_do_triangulo(t as usize);
+            vidro_de(aparencia)
+                || (malha.uvs.get(t as usize).is_none() && texturizada_de(aparencia))
+        }) {
+            continue;
+        }
+        let mut aceitos: BTreeMap<u32, u32> = BTreeMap::new();
+        aceitos.insert(g.base.start, g.base.end);
+        let mut copias = Vec::new();
+        for (trecho, transformacao) in &g.copias {
+            if !trecho_cabe(trecho, n)
+                || sobrepoe(&ocupados, trecho)
+                || sobrepoe(&aceitos, trecho)
+                || !copia_confere(malha, &g.base, trecho, transformacao)
+            {
+                continue;
+            }
+            aceitos.insert(trecho.start, trecho.end);
+            copias.push((trecho.clone(), *transformacao));
+        }
+        let poupanca = u64::from(g.base.len() as u32) * copias.len() as u64;
+        if poupanca < POUPANCA_MINIMA_TRIANGULOS {
+            continue;
+        }
+        // Só o que vale entra em `ocupados`: as cópias de um grupo que não vale não ficam marcadas.
+        for (inicio, fim) in aceitos {
+            ocupados.insert(inicio, fim);
+        }
+        grupos.push(GrupoInterno {
+            base: g.base.clone(),
+            copias,
+        });
+    }
+    grupos
+}
+
+/// A cópia confere com a base: mesmo número de triângulos e, triângulo a triângulo, mesma cor,
+/// aparência e UV (dois sem UV também conferem), e cada canto da cópia a no máximo
+/// [`TOLERANCIA_DA_COPIA_MM`] do canto correspondente da base transformado por `t`, na mesma ordem.
+fn copia_confere(
+    malha: &MalhaMundo,
+    base: &Range<u32>,
+    copia: &Range<u32>,
+    t: &Transformacao,
+) -> bool {
+    if base.len() != copia.len() {
+        return false;
+    }
+    let limite = TOLERANCIA_DA_COPIA_MM * TOLERANCIA_DA_COPIA_MM;
+    base.clone().zip(copia.clone()).all(|(a, b)| {
+        let (a, b) = (a as usize, b as usize);
+        if malha.cores.get(a) != malha.cores.get(b)
+            || malha.aparencia_do_triangulo(a) != malha.aparencia_do_triangulo(b)
+            || malha.uvs.get(a) != malha.uvs.get(b)
+        {
+            return false;
+        }
+        let va = malha.vertices_do_triangulo(a);
+        let vb = malha.vertices_do_triangulo(b);
+        va.iter().zip(vb.iter()).all(|(p, q)| {
+            let esperado = t.aplicar(*p);
+            (0..3).map(|k| (esperado[k] - q[k]).powi(2)).sum::<f64>() <= limite
+        })
+    })
+}
+
+/// O intervalo cabe na malha (início antes do fim e fim dentro dos `n` triângulos).
+fn trecho_cabe(r: &Range<u32>, n: u32) -> bool {
+    r.start <= r.end && r.end <= n
+}
+
+/// Algum trecho de `a` (início -> fim, disjuntos e não vazios) se sobrepõe a `r`. Basta olhar o
+/// vizinho da esquerda, o último início antes do fim de `r`: se ele termina antes do início de `r`,
+/// os trechos mais à esquerda também terminam (são disjuntos e ordenados).
+fn sobrepoe(a: &BTreeMap<u32, u32>, r: &Range<u32>) -> bool {
+    a.range(..r.end)
+        .next_back()
+        .is_some_and(|(_, &fim)| fim > r.start)
 }
 
 /// Põe o triângulo `g` (global na sequência do seu conjunto de blocos) no pedaço certo: no último
@@ -491,14 +741,14 @@ fn juntar(lista: &mut Vec<Faixa>, bloco: u32, r: Range<u32>) {
     });
 }
 
-/// Os intervalos de índices seguidos de uma lista crescente (`[0, 1, 2, 5]` dá `0..3` e `5..6`).
-fn intervalos_contiguos(mut idxs: Vec<u32>) -> Vec<Range<u32>> {
-    idxs.sort_unstable();
+/// Os intervalos seguidos de uma lista de intervalos (`[0..1, 1..3, 5..6]` dá `0..3` e `5..6`).
+fn intervalos_contiguos(mut faixas: Vec<Range<u32>>) -> Vec<Range<u32>> {
+    faixas.sort_unstable_by_key(|r| r.start);
     let mut saida: Vec<Range<u32>> = Vec::new();
-    for i in idxs {
+    for f in faixas {
         match saida.last_mut() {
-            Some(r) if r.end == i => r.end = i + 1,
-            _ => saida.push(i..i + 1),
+            Some(r) if r.end == f.start => r.end = f.end,
+            _ => saida.push(f),
         }
     }
     saida

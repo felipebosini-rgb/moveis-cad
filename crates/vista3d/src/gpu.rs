@@ -33,7 +33,7 @@ use crate::blocos::{TETO_DO_BLOCO_BYTES, cortar_em_intervalos, vertices_de_linha
 use crate::camera::{CameraVista, camera_isometrica_para};
 use crate::cena::{CenaVista, CenasImportadas};
 use crate::corte::PlanoDeCorte;
-use crate::desenho::{LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
+use crate::desenho::{BaseDoGrupo, LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
 use crate::limite_de_malha::{
     BYTES_POR_TRIANGULO, ExcessoDeMalha, TETO_TOTAL_TRIANGULOS, ajustar_ao_teto_de_triangulos,
 };
@@ -252,6 +252,14 @@ struct Geometria {
     arestas_soltas: Vec<(wgpu::Buffer, u32)>,
     /// Os níveis simplificados dos objetos pesados (só o Realista na navegação os desenha).
     niveis: Option<NiveisNaGpu>,
+}
+
+impl Geometria {
+    /// A geometria direta que o Realista recebe: `Some` se há bloco direto ou grupo instanciado (o
+    /// sol e os espelhos dependem dela mesmo quando só há cópias), `None` se a cena não tem nada.
+    fn geometria_do_realista(&self) -> Option<&[BlocoNaGpu]> {
+        (!self.blocos.is_empty() || !self.instanciados.is_empty()).then_some(self.blocos.as_slice())
+    }
 }
 
 /// Um bloco da malha completa na GPU: o buffer de vértices (32 bytes por vértice, sem índice) e
@@ -1182,6 +1190,7 @@ impl Renderizador {
         // bloco (no máximo 128 MiB), não da cena inteira.
         let device = &self.device;
         let diretos = &self.layout.diretos;
+        let trechos = &self.layout.trechos;
         let blocos = self
             .layout
             .blocos
@@ -1190,7 +1199,7 @@ impl Renderizador {
                 let n = 3 * r.len();
                 let vertices =
                     criar_buffer_de_faixa(device, "triangulos", n, |f: &mut dyn FnMut(Vertice)| {
-                        para_cada_vertice_direto_do_intervalo(cena, diretos, origem, r.clone(), f);
+                        para_cada_vertice_direto_do_intervalo(cena, trechos, origem, r.clone(), f);
                     });
                 BlocoNaGpu {
                     vertices,
@@ -1205,7 +1214,8 @@ impl Renderizador {
             .instanciados
             .iter()
             .map(|grupo| {
-                let malha_base = &cena.malhas_base[grupo.base as usize];
+                let malha_base = grupo.malha(cena);
+                let inicio = grupo.inicio();
                 let ponto_base = grupo.ponto_base;
                 let blocos_base = grupo
                     .blocos
@@ -1220,6 +1230,7 @@ impl Renderizador {
                                 para_cada_vertice_da_malha_no_intervalo(
                                     malha_base,
                                     ponto_base,
+                                    inicio,
                                     r.clone(),
                                     f,
                                 );
@@ -1231,7 +1242,11 @@ impl Renderizador {
                         }
                     })
                     .collect();
-                let a_base = montar_arestas_da_malha(malha_base, ponto_base);
+                let a_base = if matches!(grupo.base, BaseDoGrupo::Malha(_)) {
+                    montar_arestas_da_malha(malha_base, ponto_base)
+                } else {
+                    Vec::new()
+                };
                 let arestas_base = cortar_em_intervalos(a_base.len(), por_bloco_linha)
                     .into_iter()
                     .map(|r| {
@@ -1807,8 +1822,7 @@ impl Renderizador {
                 .as_ref()
                 .map(|c| c.caixa())
                 .unwrap_or(crate::matematica::Caixa3::VAZIA);
-            let geometria =
-                (!self.geometria.blocos.is_empty()).then_some(self.geometria.blocos.as_slice());
+            let geometria = self.geometria.geometria_do_realista();
             let niveis = self
                 .geometria
                 .niveis
@@ -2125,8 +2139,7 @@ impl Renderizador {
             .as_ref()
             .map(|c| c.caixa())
             .unwrap_or(crate::matematica::Caixa3::VAZIA);
-        let geometria =
-            (!self.geometria.blocos.is_empty()).then_some(self.geometria.blocos.as_slice());
+        let geometria = self.geometria.geometria_do_realista();
         // O `ContextoRealista` pede um destino de cor, mas os passes não desenham nele.
         let destino = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("destino dos passes (não usado)"),

@@ -771,7 +771,7 @@ fn s1_desfazer_e_refazer_o_agrupar_escolha_valida_e_grupo_volta() {
         "desfeito o grupo, a escolha não tem grupo"
     );
     assert!(s.refazer().is_some(), "refazer existe");
-    // Depois do refazer, com a chave ligada, a escolha é o grupo que voltou, e não as peças soltas.
+    // Depois do refazer, com o grupo fechado, a escolha é o grupo que voltou, e não as peças soltas.
     assert!(
         matches!(s.escolhidos_livres().as_slice(), [AlvoRef::Grupo(_)]),
         "depois do refazer, a escolha é Grupo: {:?}",

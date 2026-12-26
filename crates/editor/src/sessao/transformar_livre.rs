@@ -16,9 +16,7 @@ use super::Ferramenta;
 use super::Sessao;
 use super::desenho_livre::{MESMO_PONTO_M, PRAZO_DA_ACAO, PlanoDoClique};
 use super::edicao_livre::Pecas;
-use super::grupos_livres::{
-    expandir_para_operar, inteiros_na_escolha, peca_bloqueada_dentro, sem_repetir,
-};
+use super::grupos_livres::{expandir_para_operar, peca_bloqueada_dentro};
 use super::puxar_livre::COR_DA_PREVIA;
 use crate::escolha::{self, Escolha};
 use crate::fita::EixoMundo;
@@ -397,18 +395,8 @@ impl Sessao {
             self.mensagem = PONTO_NAO_SE_COPIA.to_owned();
             return false;
         }
-        // Os grupos do usuário que a escolha leva inteiros: cada um se copia com o que há dentro (ver `copiar_com`).
-        let escolha: BTreeSet<AlvoRef> = alvos.iter().copied().collect();
         // Com grupo aberto, a cópia não cria grupo novo: as peças copiadas ficam em P (G4a).
         let aberto = self.grupo_em_edicao();
-        let inteiros: Vec<u32> = if aberto.is_some() {
-            Vec::new()
-        } else {
-            self.malhas_livres
-                .get(&objeto)
-                .map(|m| inteiros_na_escolha(&m.alvos, &escolha))
-                .unwrap_or_default()
-        };
         // Os alvos que nasceram, na cópia; `None` quando não é cópia (a escolha fica como estava).
         let filtro = self.filtro_de_grupo();
         let resultado = if copia {
@@ -418,10 +406,9 @@ impl Sessao {
                 if peca_bloqueada_dentro(m, &do_grupo) {
                     return Err(ErroTransformar::PecaBloqueadaNoGrupo);
                 }
-                let grupos = sem_repetir(&do_grupo, &inteiros);
                 let opcoes = OpcoesDaCopia {
                     filtro,
-                    grupos: &grupos,
+                    grupos: &do_grupo,
                 };
                 copiar_com(m, &todos, matriz, opcoes, Some(PRAZO_DA_ACAO))
                     .map(|Copiado { mudou, alvos, .. }| ((Some(alvos), 0), mudou))
@@ -451,9 +438,9 @@ impl Sessao {
                 false
             }
             Ok(Some((nascidos, dobradas))) => {
-                // Com a chave, a cópia que nasce vai para o grupo de cima (`Grupo(novo)`), como o clique faz.
+                // A cópia que nasce vai para o grupo de cima (`Grupo(novo)`), como o clique faz.
                 let nascidos = match (nascidos, self.malhas_livres.get(&objeto)) {
-                    (Some(nascidos), Some(malha)) if self.clique_em_grupo => {
+                    (Some(nascidos), Some(malha)) => {
                         let nascidos: BTreeSet<AlvoRef> = nascidos.into_iter().collect();
                         Some(normalizar_escolha(&malha.alvos, aberto, &nascidos).1)
                     }

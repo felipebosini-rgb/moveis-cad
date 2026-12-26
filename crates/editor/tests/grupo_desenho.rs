@@ -1,4 +1,4 @@
-//! Desenho e cópia com o filtro de grupo na sessão (contrato G5a, passo 2): a chave do grupo fechado ligada, o desenho
+//! Desenho e cópia com o filtro de grupo na sessão (contrato G5a, passo 2): com o grupo fechado, o desenho
 //! sobre P fechado não corta P, e com P aberto a linha e a peça nova ficam em P. Caixas de 600 mm inventadas, câmera
 //! fixa, como em `grupo_aberto.rs`, de onde copiamos os auxiliares. A geometria é em metros; a tela, em mm.
 
@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use editor::{Ferramenta, Modificadores, Sessao};
 use modelo::{Ambiente, Id, Nivel, ObjetoLivre, Transformacao};
+use modelo_livre::agrupar::desagrupar;
 use modelo_livre::{
     AlvoRef, AlvosLivres, DVec3, ModeloLivre, de_geometria, desenho, para_geometria, puxar,
 };
@@ -102,12 +103,6 @@ fn sessao_com(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
     s.duplo_clique(cena);
     assert_eq!(s.editando_livre(), Some(id));
     s.enquadrar_selecao();
-    (s, id)
-}
-
-/// Sessão com o modelo `m` e a chave do grupo fechado ligada.
-fn sessao_com_chave(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
-    let (s, id) = sessao_com(m);
     (s, id)
 }
 
@@ -294,7 +289,7 @@ fn puxar_topo_de_a_100(s: &mut Sessao, id: Id<ObjetoLivre>) {
 #[test]
 fn d1_retangulo_sobre_a_face_de_p_fechado_fica_solto_e_p_nao_muda() {
     let (m, p, _, _) = cena(false);
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     let antes = modelo_do(&s, id);
     let (faces_p, arestas_p, pontos_p) = (
         faces_de_p(&antes, p),
@@ -346,7 +341,7 @@ fn d1_retangulo_sobre_a_face_de_p_fechado_fica_solto_e_p_nao_muda() {
     let com_retangulo = volume_de_p(&com_modelo, p);
 
     let (m_sem, p_sem, _, _) = cena(false);
-    let (mut controle, id_c) = sessao_com_chave(&m_sem);
+    let (mut controle, id_c) = sessao_com(&m_sem);
     controle.abrir_grupo(p_sem);
     puxar_topo_de_a_100(&mut controle, id_c);
     let controle_modelo = modelo_do(&controle, id_c);
@@ -377,7 +372,7 @@ fn d1_retangulo_sobre_a_face_de_p_fechado_fica_solto_e_p_nao_muda() {
 fn d3_p_aberto_linha_de_ponta_entra_na_peca_e_no_ar_nasce_peca_nova() {
     for b_primeiro in [false, true] {
         let (m, p, a, _) = cena(b_primeiro);
-        let (mut s, id) = sessao_com_chave(&m);
+        let (mut s, id) = sessao_com(&m);
         s.abrir_grupo(p);
 
         // a linha vai de uma ponta de A a outra ponta dela: fica em A
@@ -486,7 +481,7 @@ fn faces_no_topo_de_a(m: &ModeloLivre) -> usize {
 fn d2_linha_da_aresta_comum_com_p_fechado_entra_em_b_nas_duas_ordens() {
     for b_primeiro in [false, true] {
         let (m, _, a, b) = cena(b_primeiro);
-        let (mut s, id) = sessao_com_chave(&m);
+        let (mut s, id) = sessao_com(&m);
         let foto_a = foto_de(&modelo_do(&s, id), a);
 
         // a linha começa na aresta comum de A e B (x 0,6 m, y 0, z 0,3 m) e termina na face de cima de B
@@ -510,7 +505,7 @@ fn d2_linha_da_aresta_comum_com_p_fechado_entra_em_b_nas_duas_ordens() {
 fn d4_p_aberto_linha_de_peca_de_p_ate_peca_de_fora_fica_em_p_e_a_de_fora_igual() {
     for b_primeiro in [false, true] {
         let (m, p, a, b) = cena(b_primeiro);
-        let (mut s, id) = sessao_com_chave(&m);
+        let (mut s, id) = sessao_com(&m);
         s.abrir_grupo(p);
         let foto_b = foto_de(&modelo_do(&s, id), b);
 
@@ -543,7 +538,7 @@ fn d4_p_aberto_linha_de_peca_de_p_ate_peca_de_fora_fica_em_p_e_a_de_fora_igual()
 fn d5_p_aberto_retangulo_no_ar_puxado_200_mm_e_peca_filha_de_p_fechada() {
     for b_primeiro in [false, true] {
         let (m, p, _, _) = cena(b_primeiro);
-        let (mut s, id) = sessao_com_chave(&m);
+        let (mut s, id) = sessao_com(&m);
         s.abrir_grupo(p);
         let antes = modelo_do(&s, id);
 
@@ -583,7 +578,7 @@ fn d5_p_aberto_retangulo_no_ar_puxado_200_mm_e_peca_filha_de_p_fechada() {
 #[test]
 fn d6_copia_de_retangulo_solto_sobre_p_fechado_fica_solta_e_p_igual() {
     let (m, p, _, _) = cena(false);
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
 
     // retângulo solto no piso, longe de tudo
     s.definir_ferramenta(Ferramenta::Retangulo);
@@ -631,7 +626,7 @@ fn d6_copia_de_retangulo_solto_sobre_p_fechado_fica_solta_e_p_igual() {
 #[test]
 fn d6_com_p_aberto_linha_de_p_copiada_para_o_ar_fica_em_p() {
     let (m, p, _, _) = cena(false);
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = modelo_do(&s, id);
 
@@ -656,10 +651,10 @@ fn d6_com_p_aberto_linha_de_p_copiada_para_o_ar_fica_em_p() {
 }
 
 #[test]
-fn d7_com_a_chave_desligada_o_retangulo_corta_a_face_de_cima_como_hoje() {
-    let (m, p, _, _) = cena(false);
+fn d7_na_peca_comum_o_retangulo_corta_a_face_de_cima() {
+    let (mut m, p, a, _) = cena(false);
+    desagrupar(&mut m, &[p], None).unwrap();
     let (mut s, id) = sessao_com(&m);
-    s.definir_clique_em_grupo(false);
     let antes = modelo_do(&s, id);
     assert_eq!(
         faces_no_topo_de_a(&antes),
@@ -667,32 +662,28 @@ fn d7_com_a_chave_desligada_o_retangulo_corta_a_face_de_cima_como_hoje() {
         "antes, o topo de A é uma face"
     );
     let faces_antes = antes.modelo().faces.len();
-    let foto_p = foto_de(&antes, p);
+    let foto_a = foto_de(&antes, a);
 
     retangulo_no_topo_de_a(&mut s, id);
 
     let depois = modelo_do(&s, id);
-    assert_eq!(
-        faces_no_topo_de_a(&depois),
-        2,
-        "com a chave desligada, a face de cima vira duas"
-    );
+    assert_eq!(faces_no_topo_de_a(&depois), 2, "a face de cima vira duas");
     assert_eq!(
         depois.modelo().faces.len(),
         faces_antes + 1,
         "uma face a mais no total"
     );
     assert_ne!(
-        foto_de(&depois, p),
-        foto_p,
-        "as faces de P mudam, como hoje"
+        foto_de(&depois, a),
+        foto_a,
+        "as faces de A mudam, como hoje"
     );
 }
 
 #[test]
 fn linha_no_ar_desfeita_nao_deixa_sobra_e_a_proxima_nasce_peca_nova() {
     let (m, p, _, _) = cena(false);
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = modelo_do(&s, id);
 
@@ -744,7 +735,7 @@ fn retangulo_recusado_com_medida_zero_nao_cria_grupo() {
         ("dois cliques no mesmo lugar", v(1.0, 1.5, 0.0)),
         ("medida zero", v(1.5, 1.5, 0.0)),
     ] {
-        let (mut s, id) = sessao_com_chave(&m);
+        let (mut s, id) = sessao_com(&m);
         s.abrir_grupo(p);
         let antes = modelo_do(&s, id);
         s.definir_ferramenta(Ferramenta::Retangulo);
@@ -767,7 +758,7 @@ fn retangulo_recusado_com_medida_zero_nao_cria_grupo() {
 #[test]
 fn p_fechado_no_meio_da_linha_faz_a_proxima_linha_nascer_solta() {
     let (m, p, _, _) = cena(false);
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     s.definir_ferramenta(Ferramenta::Linha);
     clicar_no(&mut s, id, v(1.0, 2.2, 0.0));

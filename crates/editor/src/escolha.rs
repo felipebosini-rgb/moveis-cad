@@ -6,18 +6,18 @@
 //! geometria não conta, inclusive atrás de outro objeto da cena; o que o corte 3D retirou também não. Se a face mais
 //! perto é de outro objeto, a escolha é esse objeto (clicar no móvel da frente é clicar no móvel).
 //!
-//! **Grupo do usuário (`RegraDeGrupo`).** Com a regra ligada, um grupo do usuário inteiro vira um alvo só
-//! (`Grupo(P)`), ou, com `Aberto(P)`, só o que é de P se escolhe e o resto é `Fora`. A conta de quem está sob o
-//! cursor é a mesma; muda o que pode ser escolhido.
+//! **Grupo do usuário (`RegraDeGrupo`).** Sem grupo aberto (`Fechados`), um grupo do usuário inteiro vira um alvo só
+//! (`Grupo(P)`). Com `Aberto(P)`, só o que é de P se escolhe e o resto é `Fora`. A conta de quem está sob o cursor
+//! é a mesma; muda o que pode ser escolhido.
 
 use modelo_livre::{AlvoRef, AlvosLivres};
 use vista3d::Raio;
 use vista3d::matematica::{V3, distancia};
 
 use crate::inferencia::{
-    Acerto, AlvoDaCaptura, Candidato, Captura, Contexto, EstadoDaInferencia, FaceSob, TipoCaptura,
+    AlvoDaCaptura, Candidato, Captura, Contexto, EstadoDaInferencia, FaceSob, TipoCaptura,
     candidatos, com_contexto, escondido_no_modo, face_sob_com_regra, ordenar,
-    ponto_objeto_de_mundo, primeiro_acerto,
+    ponto_objeto_de_mundo,
 };
 
 /// O que o clique escolheu.
@@ -29,7 +29,7 @@ pub enum Escolha {
     Outro(u32),
     /// Um alvo do objeto que não é do grupo aberto: está sob o cursor, mas não se escolhe (só com `Aberto`).
     Fora(AlvoRef),
-    /// A tampa do corte: tapa, mas não é alvo (só com grupo, `Fechados` ou `Aberto`).
+    /// A tampa do corte: tapa, mas não é alvo.
     Tampa,
     /// Nada (fundo).
     Nada,
@@ -38,10 +38,8 @@ pub enum Escolha {
 /// Que grupo do usuário manda no clique.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RegraDeGrupo {
-    /// A chave está desligada: não há grupo fechado nem aberto (o de sempre).
-    #[default]
-    Desligada,
     /// Nenhum grupo aberto: o que é de um P vira `Grupo(P)`.
+    #[default]
     Fechados,
     /// `P` aberto: só o que é de P se escolhe.
     Aberto(u32),
@@ -51,7 +49,6 @@ impl RegraDeGrupo {
     /// `true` se o alvo pode ser escolhido com esta regra.
     pub fn editavel(self, alvos: &AlvosLivres, a: AlvoRef) -> bool {
         match self {
-            RegraDeGrupo::Desligada => true,
             RegraDeGrupo::Fechados => alvos.grupo_de_cima(a).is_none(),
             RegraDeGrupo::Aberto(p) => alvos.grupo_de_cima(a) == Some(p),
         }
@@ -68,13 +65,13 @@ pub fn escolher(ctx: &Contexto, cursor: (f64, f64)) -> Escolha {
 
 /// A escolha e, quando ela é um alvo do objeto em edição, a captura do mesmo lugar: o ponto onde a marca do
 /// cursor fica (a ponta, o ponto mais perto da aresta, ou o ponto da face), o tipo e o alvo. É a mesma conta do
-/// clique: a marca da tela e o clique não podem divergir (ver `edicao_livre_ui`).
+/// clique sem grupo aberto; a sessão chama `escolher_com_regra`, com a regra do momento.
 pub fn escolher_com_captura(ctx: &Contexto, cursor: (f64, f64)) -> (Escolha, Option<Captura>) {
-    escolher_com_regra(ctx, RegraDeGrupo::Desligada, cursor)
+    // Sem grupo aberto: o que é de um grupo do usuário vira `Grupo(P)`.
+    escolher_com_regra(ctx, RegraDeGrupo::Fechados, cursor)
 }
 
-/// A escolha com a regra de grupo (ver a documentação do módulo). Com `Desligada` faz exatamente o que
-/// `escolher_com_captura` fazia antes da regra existir.
+/// A escolha com a regra de grupo (ver a documentação do módulo).
 pub fn escolher_com_regra(
     ctx: &Contexto,
     regra: RegraDeGrupo,
@@ -98,28 +95,6 @@ pub fn escolher_com_regra(
         ordenar(&mut cands);
         let visivel = |c: &Candidato| !c.verificar || !escondido_no_modo(ctx, snap, c.ponto);
         match regra {
-            RegraDeGrupo::Desligada => {
-                let primeiro = cands.iter().find(|c| visivel(c)).copied();
-                if let Some(c) = primeiro
-                    && let AlvoDaCaptura::DoObjeto(a) = c.alvo
-                {
-                    return (Escolha::Alvo(a), Some(captura_do_candidato(ctx, &c, a)));
-                }
-                match primeiro_acerto(ctx, raio) {
-                    Some(Acerto {
-                        ponto,
-                        alvo: AlvoDaCaptura::DoObjeto(a),
-                    }) => (
-                        Escolha::Alvo(a),
-                        Some(captura_de_face(ctx, ponto, AlvoDaCaptura::DoObjeto(a))),
-                    ),
-                    Some(Acerto {
-                        alvo: AlvoDaCaptura::OutroObjeto(id),
-                        ..
-                    }) => (Escolha::Outro(id), None),
-                    _ => (Escolha::Nada, None),
-                }
-            }
             RegraDeGrupo::Fechados => escolher_fechados(ctx, regra, &cands, &visivel, raio),
             RegraDeGrupo::Aberto(_) => escolher_aberto(ctx, regra, &cands, &visivel, raio),
         }
@@ -420,14 +395,6 @@ pub fn aresta_sob_a_borracha(ctx: &Contexto, regra: RegraDeGrupo, cursor: (f64, 
         }
     })
     .unwrap_or(ArestaSob::Nada)
-}
-
-/// A aresta do objeto em edição sob o cursor, sem regra de grupo (B5). `None` se não há aresta ali.
-pub fn aresta_sob_o_cursor(ctx: &Contexto, cursor: (f64, f64)) -> Option<AlvoRef> {
-    match aresta_sob_a_borracha(ctx, RegraDeGrupo::Desligada, cursor) {
-        ArestaSob::Aresta(a) => Some(a),
-        ArestaSob::Nada | ArestaSob::Recusada => None,
-    }
 }
 
 #[cfg(test)]

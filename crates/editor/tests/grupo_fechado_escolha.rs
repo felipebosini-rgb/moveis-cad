@@ -4,6 +4,7 @@
 use editor::escolha::{Escolha, RegraDeGrupo, escolher_com_captura, escolher_com_regra};
 use editor::inferencia::{AlvoDaCaptura, Captura, Contexto, TipoCaptura};
 use modelo::{Id, ObjetoLivre, Projecao, Transformacao};
+use modelo_livre::agrupar::desagrupar;
 use modelo_livre::{AlvoRef, AlvosLivres, DVec3, ModeloLivre, desenho, malha_do_modelo, puxar};
 use vista3d::matematica::V3;
 use vista3d::{CameraVista, CenaVista, MalhaMundo, PlanoDeCorte, ReferenciaObjeto};
@@ -236,25 +237,25 @@ fn t1_fechados_pega_o_grupo_inteiro_e_o_comum_fica_comum() {
         px(&cam, mm(4.0, 0.0, 0.6)),
     );
     assert!(matches!(e, Escolha::Alvo(AlvoRef::Vertice(_))), "{e:?}");
-    // Desligada: as mesmas posições dão as peças do grupo, nunca o grupo.
+    // Aberto(P): as mesmas posições dão as peças do grupo, nunca o grupo.
     let (e, _) = sob(
         &c,
         &cam,
-        RegraDeGrupo::Desligada,
+        RegraDeGrupo::Aberto(p),
         px(&cam, mm(0.3, 0.3, 0.6)),
     );
     assert!(matches!(e, Escolha::Alvo(AlvoRef::Face(_))), "{e:?}");
     let (e, _) = sob(
         &c,
         &cam,
-        RegraDeGrupo::Desligada,
+        RegraDeGrupo::Aberto(p),
         px(&cam, mm(0.3, 0.0, 0.6)),
     );
     assert!(matches!(e, Escolha::Alvo(AlvoRef::Aresta(_))), "{e:?}");
     let (e, _) = sob(
         &c,
         &cam,
-        RegraDeGrupo::Desligada,
+        RegraDeGrupo::Aberto(p),
         px(&cam, mm(0.0, 0.0, 0.6)),
     );
     assert!(matches!(e, Escolha::Alvo(AlvoRef::Vertice(_))), "{e:?}");
@@ -410,7 +411,7 @@ fn t4_face_solta_sobre_o_grupo_fechado_ganha_em_200_cursores() {
 }
 
 #[test]
-fn t5_tampa_do_corte_com_grupo_e_nada_sem_ele() {
+fn t5_tampa_do_corte_tapa_com_e_sem_grupo() {
     let (m, pa, _pb) = modelo_encostados(false);
     let c = cena_de(&m);
     let cam = camera_topo();
@@ -424,12 +425,16 @@ fn t5_tampa_do_corte_com_grupo_e_nada_sem_ele() {
         cursor,
     );
     assert_eq!(e, Escolha::Tampa);
-    let (e, _) = escolher_com_regra(&ctx(&c, &cam, com_corte()), RegraDeGrupo::Desligada, cursor);
-    assert_eq!(e, Escolha::Nada);
+    // Sem grupo nenhum, a tampa do corte também aparece como Tampa.
+    let mut so = ModeloLivre::novo();
+    caixa_solta(&mut so, v(0.0, 0.0, 0.0));
+    let c3 = cena_de(&so);
+    let (e, _) = escolher_com_regra(&ctx(&c3, &cam, com_corte()), RegraDeGrupo::Fechados, cursor);
+    assert_eq!(e, Escolha::Tampa);
 }
 
 #[test]
-fn t6_desligada_igual_a_de_antes_e_fechados_igual_sem_grupo() {
+fn t6_sem_regra_e_fechados_e_sem_grupo_fechados_da_o_mesmo_que_o_grupo_aberto() {
     let (m, _p) = modelo_t1();
     let c = cena_de(&m);
     let cam = camera_perspectiva();
@@ -437,18 +442,30 @@ fn t6_desligada_igual_a_de_antes_e_fechados_igual_sem_grupo() {
     for _ in 0..100 {
         let cursor = (rng.prox() * L, rng.prox() * A);
         let antes = escolher_com_captura(&ctx(&c, &cam, None), cursor);
-        let depois = escolher_com_regra(&ctx(&c, &cam, None), RegraDeGrupo::Desligada, cursor);
+        let depois = escolher_com_regra(&ctx(&c, &cam, None), RegraDeGrupo::Fechados, cursor);
         assert_eq!(assinatura(antes), assinatura(depois), "em {cursor:?}");
     }
-    // Sem grupo no modelo, Fechados dá o mesmo que Desligada.
-    let mut sem = ModeloLivre::novo();
-    caixa_solta(&mut sem, v(0.0, 0.0, 0.0));
-    caixa_solta(&mut sem, v(2.0, 0.0, 0.0));
-    let c2 = cena_de(&sem);
-    for _ in 0..100 {
+    // Dois caminhos de código: o grupo aberto em `com`, e o mesmo modelo sem o grupo (`sem`) pelo grupo fechado.
+    let mut com = ModeloLivre::novo();
+    let a = peca(&mut com, v(0.0, 0.0, 0.0));
+    let b = peca(&mut com, v(2.0, 0.0, 0.0));
+    let p = agrupar_em(&mut com, &[a, b]);
+    let mut sem = com.clone();
+    desagrupar(&mut sem, &[p], None).unwrap();
+    let c_com = cena_de(&com);
+    let c_sem = cena_de(&sem);
+    let mut com_alvo = 0;
+    for _ in 0..400 {
         let cursor = (rng.prox() * L, rng.prox() * A);
-        let desligada = sob(&c2, &cam, RegraDeGrupo::Desligada, cursor);
-        let fechados = sob(&c2, &cam, RegraDeGrupo::Fechados, cursor);
-        assert_eq!(assinatura(desligada), assinatura(fechados), "em {cursor:?}");
+        let fechados = sob(&c_sem, &cam, RegraDeGrupo::Fechados, cursor);
+        let aberto = sob(&c_com, &cam, RegraDeGrupo::Aberto(p), cursor);
+        if matches!(fechados.0, Escolha::Alvo(_)) {
+            com_alvo += 1;
+        }
+        assert_eq!(assinatura(fechados), assinatura(aberto), "em {cursor:?}");
     }
+    assert!(
+        com_alvo >= 10,
+        "só {com_alvo} de 400 cursores acertaram uma peça"
+    );
 }

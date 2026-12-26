@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use glam::DVec3;
+use sketchcraft::clock::Instant;
 use sketchcraft::deadline;
 use sketchcraft::model::{Group, Id, Model};
 
@@ -925,4 +926,211 @@ pub fn desagrupar(
         grupos: ps.len(),
         separadas,
     })
+}
+
+/// O que `tirar_do_grupo` fez: quantas peças saíram do grupo P e quantas ficaram como grupo porque encostam em outra peça
+/// ou em geometria de fora (como em `Desagrupado`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tirado {
+    pub pecas: usize,
+    pub separadas: usize,
+}
+
+/// O prazo conta do começo da operação, um só para tudo: cada conta recebe o que resta. Acabou: `PrazoEstourado`, como a
+/// porta dá (a mesma regra do `resta` do `juntar.rs`, que é privado de lá).
+fn resta_do_prazo(prazo: Option<Duration>, inicio: Instant) -> Result<Option<Duration>, ErroLivre> {
+    let Some(total) = prazo else {
+        return Ok(None);
+    };
+    let gasto = inicio.elapsed();
+    if gasto >= total {
+        return Err(ErroLivre::PrazoEstourado);
+    }
+    Ok(Some(total - gasto))
+}
+
+/// Se o alvo é de `p` (grupo do usuário de cima). Vértice só é de `p` se todas as unidades que o usam são de `p`: um
+/// vértice que também toca geometria de fora não entra.
+fn alvo_e_de(m: &Model, mapa: &Mapa, de_usuario: &GruposDoUsuario, p: Id, alvo: &AlvoRef) -> bool {
+    let de = |g: Option<Id>| de_usuario.de_cima(g) == Some(p);
+    match *alvo {
+        AlvoRef::Face(f) => de(m.faces.get(&f).and_then(|x| x.group)),
+        AlvoRef::Aresta(a) => mapa
+            .da_aresta
+            .get(&a)
+            .is_some_and(|u| de(mapa.unidades[*u].grupo)),
+        AlvoRef::Vertice(v) => mapa
+            .do_vertice
+            .get(&v)
+            .is_some_and(|us| !us.is_empty() && us.iter().all(|u| de(mapa.unidades[*u].grupo))),
+        AlvoRef::Instancia(i) => de(m.instances.get(&i).and_then(|x| x.parent)),
+        AlvoRef::Grupo(a) => de(m.groups.contains_key(&a).then_some(a)),
+    }
+}
+
+/// A etiqueta e o oculto que uma peça tirada de `p` leva: os do grupo `g` de origem e, sem etiqueta própria, os do
+/// ancestral mais próximo que tem, subindo até `p` (que entra). Oculto se algum deles, até `p`, é oculto.
+fn de_cima_ate(m: &Model, g: Id, p: Id) -> (Option<String>, bool) {
+    let mut tag: Option<String> = None;
+    let mut oculto = false;
+    let mut atual = Some(g);
+    while let Some(x) = atual {
+        let Some(grupo) = m.groups.get(&x) else {
+            break;
+        };
+        if tag.is_none() {
+            tag = grupo.tag.clone();
+        }
+        oculto |= grupo.hidden;
+        if x == p {
+            break;
+        }
+        atual = grupo.parent;
+    }
+    (tag, oculto)
+}
+
+/// Depois de `agrupar`, cada peça que ficou filha do grupo provisório `pai` leva a etiqueta e o oculto de `de_cima_ate`,
+/// pela origem: o próprio grupo, se já existia (grupo inteiro), ou o grupo de origem da face ou da aresta que hoje está
+/// nela. `antes` é o modelo de antes de `agrupar`, com os mesmos ids.
+fn levar_do_ancestral(r: &mut Model, antes: &Model, pai: Id, p: Id) {
+    let filhos: BTreeSet<Id> = r
+        .groups
+        .iter()
+        .filter(|(_, g)| g.parent == Some(pai))
+        .map(|(k, _)| *k)
+        .collect();
+    let mut origem: HashMap<Id, Id> = HashMap::new();
+    for (k, f) in &r.faces {
+        let Some(c) = f.group.filter(|c| filhos.contains(c)) else {
+            continue;
+        };
+        if let Some(o) = antes.faces.get(k).and_then(|x| x.group) {
+            origem.entry(c).or_insert(o);
+        }
+    }
+    for (k, ed) in &r.edges {
+        let Some(c) = ed.group.filter(|c| filhos.contains(c)) else {
+            continue;
+        };
+        if let Some(o) = antes.edges.get(k).and_then(|x| x.group) {
+            origem.entry(c).or_insert(o);
+        }
+    }
+    let ajustes: Vec<(Id, Option<String>, bool)> = filhos
+        .iter()
+        .filter_map(|c| {
+            let o = if antes.groups.contains_key(c) {
+                Some(*c)
+            } else {
+                origem.get(c).copied()
+            }?;
+            let (tag, oculto) = de_cima_ate(antes, o, p);
+            Some((*c, tag, oculto))
+        })
+        .collect();
+    for (c, tag, oculto) in ajustes {
+        if let Some(g) = r.groups.get_mut(&c) {
+            if g.tag.is_none() {
+                g.tag = tag;
+            }
+            g.hidden |= oculto;
+        }
+    }
+}
+
+/// Tira do grupo do usuário `p` só as peças escolhidas (os `alvos` que são de `p`); o resto de `p` fica como estava. Cada
+/// peça tirada vira solta, ou grupo próprio se encosta em outra peça ou em geometria de fora (regra de `desagrupar`). Se
+/// as escolhidas são o grupo inteiro, desfaz `p`. Recusa, sem mudar nada, o que `agrupar` e `desagrupar` recusam. Tudo
+/// sai numa cópia, e só no fim o modelo recebe a cópia.
+pub fn tirar_do_grupo(
+    m: &mut ModeloLivre,
+    p: u32,
+    alvos: &[AlvoRef],
+    prazo: Option<Duration>,
+) -> Result<Tirado, ErroDesagrupar> {
+    let inicio = Instant::now();
+    let resta = || resta_do_prazo(prazo, inicio).map_err(ErroDesagrupar::Livre);
+    let modelo = m.modelo();
+    let de_usuario = GruposDoUsuario::de_modelo(modelo);
+    let Some(grupo_p) = de_usuario.grupo(p) else {
+        return Err(ErroDesagrupar::NadaEscolhido);
+    };
+    let pecas_de_p = grupo_p.numero_de_pecas();
+    let Some(g_p) = modelo.groups.get(&p) else {
+        return Err(ErroDesagrupar::NadaEscolhido);
+    };
+    let (etiqueta, oculto) = (g_p.tag.clone(), g_p.hidden);
+    // o mapa de unidades só é montado quando há vértice ou aresta entre os alvos: só eles o leem
+    let mapa = if alvos
+        .iter()
+        .any(|a| matches!(a, AlvoRef::Vertice(_) | AlvoRef::Aresta(_)))
+    {
+        unidades(modelo)
+    } else {
+        Mapa {
+            unidades: Vec::new(),
+            da_face: HashMap::new(),
+            da_aresta: HashMap::new(),
+            do_vertice: HashMap::new(),
+        }
+    };
+    let dentro: Vec<AlvoRef> = alvos
+        .iter()
+        .filter(|a| alvo_e_de(modelo, &mapa, &de_usuario, p, a))
+        .copied()
+        .collect();
+    if dentro.is_empty() {
+        return Err(ErroDesagrupar::NadaEscolhido);
+    }
+    let mut copia = m.clone();
+    let (pecas, separadas) = match agrupar(&mut copia, &dentro, resta()?) {
+        Ok(a) => {
+            // o grupo provisório herda a etiqueta e o oculto de P, para a peça tirada seguir as regras de P
+            if etiqueta.is_some() || oculto {
+                copia
+                    .operar(resta()?, |r| {
+                        let g = r
+                            .groups
+                            .get_mut(&a.grupo)
+                            .ok_or_else(|| anyhow!("grupo {} sumiu do modelo", a.grupo))?;
+                        g.tag = etiqueta;
+                        g.hidden = oculto;
+                        Ok(())
+                    })
+                    .map_err(ErroDesagrupar::Livre)?;
+            }
+            // cada peça tirada leva a etiqueta e o oculto do ancestral mais próximo, até P
+            copia
+                .operar(resta()?, |r| {
+                    levar_do_ancestral(r, modelo, a.grupo, p);
+                    Ok(())
+                })
+                .map_err(ErroDesagrupar::Livre)?;
+            let des = desagrupar(&mut copia, &[a.grupo], resta()?)?;
+            (a.pecas, des.separadas)
+        }
+        Err(ErroAgrupar::JaEGrupo) => {
+            // as escolhidas são o grupo inteiro: desfaz P de uma vez
+            let des = desagrupar(&mut copia, &[p], resta()?)?;
+            (pecas_de_p, des.separadas)
+        }
+        Err(ErroAgrupar::NadaEscolhido) => return Err(ErroDesagrupar::NadaEscolhido),
+        // o bloqueio de uma peça dentro de P é a frase da peça, a menos que o próprio P esteja bloqueado
+        Err(ErroAgrupar::Bloqueado) => {
+            return Err(
+                if matches!(bloqueio_do_grupo(modelo, p), Some(Bloqueio::Grupo)) {
+                    ErroDesagrupar::Bloqueado
+                } else {
+                    ErroDesagrupar::PecaBloqueadaNoGrupo
+                },
+            );
+        }
+        Err(ErroAgrupar::PecaBloqueadaNoGrupo) => {
+            return Err(ErroDesagrupar::PecaBloqueadaNoGrupo);
+        }
+        Err(ErroAgrupar::Livre(e)) => return Err(ErroDesagrupar::Livre(e)),
+    };
+    *m = copia;
+    Ok(Tirado { pecas, separadas })
 }

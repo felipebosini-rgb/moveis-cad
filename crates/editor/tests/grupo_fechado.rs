@@ -943,7 +943,7 @@ fn m8_juntar_com_grupo_na_escolha_recusa_e_nada_muda() {
     assert!(!s.juntar_livres(), "juntar recusa");
     assert_eq!(
         s.mensagem(),
-        "Para juntar peças de um grupo, abra o grupo e escolha uma face de cada peça."
+        "As peças não se encostam todas. Encoste uma na outra por uma face e tente de novo."
     );
     assert_eq!(assinatura(&s, id), antes, "modelo igual");
     assert_eq!(escolha(&s), esc, "a escolha igual");

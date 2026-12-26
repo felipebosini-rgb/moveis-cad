@@ -62,10 +62,7 @@ pub fn sincronizar(app: &Janela, sessao: &mut Sessao) {
 /// não refazer o layout a cada quadro. Fora do modo, o painel volta aos campos de posição.
 fn espelhar_painel(app: &Janela, sessao: &Sessao) {
     let ui = app.global::<DecoracaoUi>();
-    let pode = juntar_no_painel(
-        sessao.pode_juntar_livres(),
-        sessao.faces_escolhidas_para_juntar(),
-    );
+    let pode = juntar_no_painel(sessao.pode_juntar_livres(), sessao.escolhidos_para_juntar());
     if ui.get_pode_juntar() != pode {
         ui.set_pode_juntar(pode);
     }
@@ -119,9 +116,10 @@ fn espelhar_painel(app: &Janela, sessao: &Sessao) {
     }
 }
 
-/// O botão Juntar do painel: só com o Juntar possível e 2 faces ou mais escolhidas (uma face só não junta).
-fn juntar_no_painel(pode: bool, faces: usize) -> bool {
-    pode && faces >= 2
+/// O botão Juntar do painel: só com o Juntar possível e 2 escolhidos ou mais (faces e peças de grupo escolhidas).
+/// Um só não junta.
+fn juntar_no_painel(pode: bool, escolhidos: usize) -> bool {
+    pode && escolhidos >= 2
 }
 
 /// A marca fica **em cima do ponto capturado**, projetado na tela (pixels físicos convertidos para lógicos). O rótulo

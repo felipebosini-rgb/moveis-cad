@@ -343,7 +343,7 @@ fn a8_mover_sem_escolha_com_o_cursor_fora_do_grupo_aberto_so_avisa() {
 }
 
 #[test]
-fn a10_agrupar_e_desagrupar_com_grupo_aberto_avisam_e_nada_muda() {
+fn a10_agrupar_com_grupo_aberto_recusa_e_desagrupar_tira_so_a_escolhida() {
     let (m, p) = modelo_com_grupo_e_comum();
     let (mut s, id) = sessao_com_chave(&m);
     s.abrir_grupo(p);
@@ -357,13 +357,12 @@ fn a10_agrupar_e_desagrupar_com_grupo_aberto_avisam_e_nada_muda() {
     assert_eq!(escolha(&s), antes);
     assert_eq!(s.grupo_em_edicao(), Some(p));
     assert!(s.desfazer().is_none(), "agrupar recusado não grava passo");
+    // Com grupo aberto, desagrupar tira de P só a peça escolhida (G6b): a face de A sai de P.
     s.desagrupar_escolhidos_livres();
-    assert_eq!(s.mensagem(), "Feche o grupo para desagrupar.");
-    assert_eq!(escolha(&s), antes);
-    assert!(
-        s.desfazer().is_none(),
-        "desagrupar recusado não grava passo"
-    );
+    assert_eq!(s.mensagem(), "1 peça saiu do grupo.");
+    assert!(escolha(&s).is_empty(), "a escolha sai");
+    assert_eq!(s.grupo_em_edicao(), Some(p), "P segue aberto");
+    assert!(s.desfazer().is_some(), "tirar grava um passo");
 }
 
 // ----- Testes A1 a A9 (o que faltava do contrato G4a) -----

@@ -111,6 +111,8 @@ pub(crate) struct EdicaoLivre {
     pub(crate) grupo_em_edicao: Option<u32>,
     /// Os destaques da escolha, guardados entre quadros (ver `destaques_livres`).
     destaques: Option<CacheDosDestaques>,
+    /// O véu do grupo aberto, guardado entre quadros (ver `veu_livre`).
+    veu: Option<CacheDoVeu>,
     /// O painel da escolha, guardado entre chamadas (ver `painel_da_escolha`). Fica num `RefCell` porque o painel se lê com `&self`.
     painel: RefCell<Option<CacheDoPainel>>,
     /// O trecho em andamento da ferramenta de desenho (o início e o grupo da sequência).
@@ -193,6 +195,17 @@ struct CacheDosDestaques {
     lista: Arc<Vec<vista3d::Destaque3d>>,
 }
 
+/// O véu do grupo aberto, com a chave que diz quando ele vale: o corte, a posição do objeto, o grupo aberto e a
+/// geometria (os alvos). Sem a câmera, o `viewport` nem a `escala`: o véu não depende deles.
+#[derive(Debug)]
+struct CacheDoVeu {
+    corte: Option<PlanoDeCorte>,
+    transformacao: Transformacao,
+    aberto: u32,
+    alvos: Arc<AlvosLivres>,
+    lista: Arc<Vec<vista3d::Destaque3d>>,
+}
+
 /// O painel da escolha com a chave que diz quando ele vale: os alvos (o mesmo `Arc`), a escolha e o grupo aberto (G4b).
 #[derive(Debug)]
 struct CacheDoPainel {
@@ -215,6 +228,7 @@ impl EdicaoLivre {
             base_da_sequencia: BTreeSet::new(),
             grupo_em_edicao: None,
             destaques: None,
+            veu: None,
             painel: RefCell::new(None),
             desenho: Default::default(),
             borracha: Default::default(),
@@ -493,6 +507,66 @@ pub(crate) fn direcao_ao_observador(camera: &CameraVista, ponto: V3) -> V3 {
     }
 }
 
+/// A cor do véu do que está fora do grupo aberto: o fundo da Maquete (`vista3d::FUNDO_MAQUETE`), meio transparente.
+pub const COR_DO_VEU: [u8; 4] = [0xf7, 0xf2, 0xe9, 150];
+
+/// Cobre os triângulos com `cor`, pelo que o corte deixa (o corte tira o que ele retira). Com `afastar` (a escolha), a
+/// normal sai um pouco para o lado do observador, para o destaque vencer a profundidade da face. Sem ele (o véu), os
+/// vértices ficam como estão: quem vence a profundidade é o `vs_linha`, que já puxa o desenho para a câmera.
+fn cobrir_triangulos(
+    out: &mut Vec<vista3d::Destaque3d>,
+    pecas: &Pecas,
+    triangulos: &[[DVec3; 3]],
+    cor: [u8; 4],
+    afastar: bool,
+) {
+    let t = pecas.transformacao;
+    let camera = &pecas.camera;
+    for tri in triangulos {
+        let tri_mundo = tri.map(|q| inferencia::mundo_de_metros(&t, q));
+        for v in partes_que_ficam(tri_mundo, &pecas.corte) {
+            let v = if afastar {
+                // A normal do próprio triângulo, no mundo: a face (ou a peça) sai um pouco do lado da câmera,
+                // para o destaque vencer a profundidade dela.
+                let n = normalizar(cruz(subtrair(v[1], v[0]), subtrair(v[2], v[0])));
+                let centro = escalar(somar(somar(v[0], v[1]), v[2]), 1.0 / 3.0);
+                let lado = if dot(n, direcao_ao_observador(camera, centro)) >= 0.0 {
+                    0.5
+                } else {
+                    -0.5
+                };
+                let off = escalar(n, lado);
+                [somar(v[0], off), somar(v[1], off), somar(v[2], off)]
+            } else {
+                v
+            };
+            out.push(vista3d::Destaque3d {
+                a: v[0],
+                b: v[1],
+                c: v[2],
+                cor,
+            });
+        }
+    }
+}
+
+/// O véu do grupo aberto `aberto`: o que é do mesmo objeto e está fora dele (faces e instâncias), coberto por
+/// `COR_DO_VEU`. Tem lista própria (ver `veu_livre`), desenhada antes das anotações.
+fn montar_veu(pecas: &Pecas, aberto: u32) -> Vec<vista3d::Destaque3d> {
+    let mut out = Vec::new();
+    for f in &pecas.alvos.faces {
+        if pecas.alvos.grupos.de_cima(f.grupo) != Some(aberto) {
+            cobrir_triangulos(&mut out, pecas, &f.triangulos, COR_DO_VEU, false);
+        }
+    }
+    for i in &pecas.alvos.instancias {
+        if pecas.alvos.grupos.de_cima(i.grupo) != Some(aberto) {
+            cobrir_triangulos(&mut out, pecas, &i.triangulos, COR_DO_VEU, false);
+        }
+    }
+    out
+}
+
 /// A lista de destaques de uma escolha e das arestas que a borracha marca (ver `destaques_livres`). Cada alvo sai pelo
 /// id, em busca binária (`AlvosLivres` mantém as listas ordenadas por id): o custo cresce com a escolha, não com o
 /// modelo inteiro. A borracha só marca arestas: uma aresta marcada sai em `COR_DA_BORRACHA`, mesmo que também esteja
@@ -534,27 +608,7 @@ fn montar_destaques(
                 let Some(triangulos) = triangulos else {
                     continue;
                 };
-                for tri in triangulos {
-                    let tri_mundo = tri.map(|q| inferencia::mundo_de_metros(&t, q));
-                    for v in partes_que_ficam(tri_mundo, &pecas.corte) {
-                        // A normal do próprio triângulo, no mundo: a face (ou a peça) sai um pouco do lado da câmera,
-                        // para o destaque vencer a profundidade dela.
-                        let n = normalizar(cruz(subtrair(v[1], v[0]), subtrair(v[2], v[0])));
-                        let centro = escalar(somar(somar(v[0], v[1]), v[2]), 1.0 / 3.0);
-                        let lado = if dot(n, direcao_ao_observador(camera, centro)) >= 0.0 {
-                            0.5
-                        } else {
-                            -0.5
-                        };
-                        let off = escalar(n, lado);
-                        out.push(vista3d::Destaque3d {
-                            a: somar(v[0], off),
-                            b: somar(v[1], off),
-                            c: somar(v[2], off),
-                            cor: azul_face,
-                        });
-                    }
-                }
+                cobrir_triangulos(&mut out, pecas, triangulos, azul_face, true);
             }
             AlvoRef::Aresta(id) => {
                 let Some(a) = pecas.alvos.aresta(id) else {
@@ -2170,6 +2224,53 @@ impl Sessao {
             escolhidos: destacados.clone(),
             marcadas: e.borracha.marcadas.clone(),
             puxar,
+            alvos: Arc::clone(&pecas.alvos),
+            lista: Arc::clone(&lista),
+        });
+        lista
+    }
+
+    /// O véu do grupo aberto (G8): o que é do mesmo objeto e está fora dele sai coberto por `COR_DO_VEU`, para se ver o
+    /// que se edita. Lista vazia sem grupo aberto e no raio X (ali as faces não gravam profundidade e os véus se
+    /// somariam). É só desenho: a malha, a captura e o projeto não mudam.
+    ///
+    /// Tem cache próprio e não depende da câmera, do viewport nem da escala: só se refaz quando muda o corte (o efetivo,
+    /// ver abaixo), a posição, o grupo aberto ou a geometria.
+    pub fn veu_livre(&mut self) -> Arc<Vec<vista3d::Destaque3d>> {
+        if self.grupo_em_edicao().is_none() {
+            return Arc::new(Vec::new());
+        }
+        // Antes de ler o grupo de novo: `pecas_da_edicao` fecha um grupo que sumiu.
+        let Some(mut pecas) = self.pecas_da_edicao() else {
+            return Arc::new(Vec::new());
+        };
+        // No Realista o corte não vale na tela (`corte_rel`, em `gpu.rs`), então o véu também não recorta. A chave
+        // guarda o corte usado: ao trocar de modo, o véu se refaz.
+        if self.modo_vista() == vista3d::ModoVista::Realista {
+            pecas.corte = None;
+        }
+        let Some(aberto) = self
+            .grupo_em_edicao()
+            .filter(|_| self.modo_vista() != vista3d::ModoVista::RaioX)
+        else {
+            return Arc::new(Vec::new());
+        };
+        let Some(e) = self.edicao_livre.as_mut() else {
+            return Arc::new(Vec::new());
+        };
+        if let Some(c) = e.veu.as_ref()
+            && c.corte == pecas.corte
+            && c.transformacao == pecas.transformacao
+            && c.aberto == aberto
+            && Arc::ptr_eq(&c.alvos, &pecas.alvos)
+        {
+            return Arc::clone(&c.lista);
+        }
+        let lista = Arc::new(montar_veu(&pecas, aberto));
+        e.veu = Some(CacheDoVeu {
+            corte: pecas.corte,
+            transformacao: pecas.transformacao,
+            aberto,
             alvos: Arc::clone(&pecas.alvos),
             lista: Arc::clone(&lista),
         });

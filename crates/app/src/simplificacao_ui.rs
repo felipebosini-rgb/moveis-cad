@@ -531,6 +531,7 @@ pub fn desenhar_previas(app: &Janela, e: &mut Estado) {
 
     let camera = s.camera(f64::from(largura) / f64::from(altura));
     let opcoes = OpcoesDesenho {
+        veu: None,
         modo: ModoVista::SombreadoComArestas,
         selecionados: &[],
         anotacoes: &[],

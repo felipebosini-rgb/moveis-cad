@@ -12,7 +12,7 @@ Como o clique e as ferramentas do modelo livre tratam os grupos. O código da re
 ## Clique
 
 - **Grupo fechado:** um clique em qualquer peça escolhe o grupo inteiro (`AlvoRef::Grupo`). Ctrl soma, Shift alterna, Ctrl + Shift tira. O duplo clique abre.
-- **Grupo aberto:** escolhe-se só o que está dentro, com as regras da peça solta. Com Selecionar e sem Ctrl nem Shift, clicar fora ou no vazio sai dele (na tampa do corte, não); o botão "Fechar o grupo" também. O Esc primeiro larga a operação e a ferramenta, como sempre; depois limpa a escolha e, no seguinte, fecha o grupo e o deixa escolhido.
+- **Grupo aberto:** escolhe-se só o que está dentro, com as regras da peça solta. Com Selecionar e sem Ctrl nem Shift, clicar fora ou no vazio sai dele (na tampa do corte, não); o botão "Fechar o grupo" também. O Esc primeiro larga a operação e a ferramenta, como sempre; depois limpa a escolha e, no seguinte, fecha o grupo e o deixa escolhido. As faces do mesmo objeto que estão fora do grupo aberto ficam esmaecidas por um véu claro (menos no Raio X); linhas soltas não esmaecem. Com a câmera longe, uma peça do grupo com poucos milímetros, encostada numa de fora, pode receber parte do véu de trás. O véu fica por baixo das linhas-guia e das medidas, que continuam por cima. É só desenho: as medidas e a captura não mudam.
 - **Caixa de seleção:** da esquerda para a direita, o grupo entra se está inteiro nela; da direita para a esquerda, se ela toca nele.
 - **Empate:** quando uma face editável e uma que não é estão no mesmo lugar (até 0,001 mm), vale a editável. É o caso do desenho solto apoiado na face de um grupo.
 - Abrir e fechar não são passos de desfazer.

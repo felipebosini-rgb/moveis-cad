@@ -2062,6 +2062,7 @@ mod testes {
                     impressoes_das_partes_em_quarentena: Vec::new(),
                     liberado_pela_pessoa: false,
                     recurso_original: None,
+                    arquivo_original: None,
                     laudo: Some(chave.clone()),
                     parametrico: None,
                 });
@@ -2796,6 +2797,7 @@ mod sondas {
                     impressoes_das_partes_em_quarentena: Vec::new(),
                     liberado_pela_pessoa: false,
                     recurso_original: None,
+                    arquivo_original: None,
                     laudo: None,
                 });
                 Ok(())
@@ -3061,6 +3063,7 @@ mod sondas {
                     impressoes_das_partes_em_quarentena: Vec::new(),
                     liberado_pela_pessoa: false,
                     recurso_original: None,
+                    arquivo_original: None,
                     laudo: None,
                 });
                 Ok(())

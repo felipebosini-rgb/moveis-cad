@@ -133,6 +133,47 @@ fn eh_falso(v: &bool) -> bool {
     !*v
 }
 
+/// Maior nome de arquivo recebido guardado, em caracteres (ver [`ArquivoRecebido::novo`]).
+pub const LIMITE_NOME_DO_ARQUIVO: usize = 300;
+
+/// Impressão digital de um arquivo que a pessoa trouxe para o projeto: o nome, o tamanho e o SHA-256.
+/// Os bytes não ficam no projeto. Serve para saber de onde o bloco veio e para conferir se um arquivo é
+/// o mesmo; é o arquivo principal, então num OBJ com .mtl é só o .obj.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArquivoRecebido {
+    /// Nome do arquivo, sem a pasta.
+    pub nome: String,
+    /// Tamanho em bytes.
+    pub tamanho: u64,
+    /// SHA-256 do conteúdo em hexadecimal minúsculo (64 caracteres).
+    pub sha256: String,
+}
+
+impl ArquivoRecebido {
+    /// Monta a impressão digital arrumando só o nome, para o registro nunca impedir uma importação: fica
+    /// o trecho depois da última `/` ou `\`, saem os caracteres de controle, tira os espaços das pontas,
+    /// corta em [`LIMITE_NOME_DO_ARQUIVO`] caracteres e, se sobrar vazio, vale `"arquivo"`.
+    pub fn novo(nome: &str, tamanho: u64, sha256: String) -> Self {
+        let sem_pasta = nome.rsplit(['/', '\\']).next().unwrap_or("");
+        let sem_controle: String = sem_pasta.chars().filter(|c| !c.is_control()).collect();
+        let cortado: String = sem_controle
+            .trim()
+            .chars()
+            .take(LIMITE_NOME_DO_ARQUIVO)
+            .collect();
+        let nome = if cortado.is_empty() {
+            "arquivo".to_owned()
+        } else {
+            cortado
+        };
+        Self {
+            nome,
+            tamanho,
+            sha256,
+        }
+    }
+}
+
 /// Modelo importado (glTF, OBJ, Collada, 3DS ou plugin do SketchUp), guardado como recurso.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ObjetoMalha {
@@ -183,10 +224,15 @@ pub struct ObjetoMalha {
     #[serde(default, skip_serializing_if = "eh_falso")]
     pub liberado_pela_pessoa: bool,
     /// O arquivo original como veio, guardado apenas quando alguma correção automática mudou o
-    /// visual. Precisa existir na tabela de recursos e ser diferente de `recurso`.
+    /// visual. Precisa existir na tabela de recursos e ser diferente de `recurso`. Só dos projetos até a
+    /// versão 26, que guardavam os bytes do original; o programa não o cria mais.
     /// Ausente no JSON vale `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recurso_original: Option<Id<Recurso>>,
+    /// De qual arquivo o bloco veio (ver [`ArquivoRecebido`]). `None` = não se sabe, ou a malha foi
+    /// gerada pelo programa. Ausente no JSON vale `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arquivo_original: Option<ArquivoRecebido>,
     /// Chave do laudo de inspeção guardado em `laudos/` no pacote `.axarq`.
     /// Ausente no JSON vale `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -255,6 +255,7 @@ fn montar_sessao_suja() -> (Sessao, Id<ObjetoMalha>, Id<ObjetoMalha>) {
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             id_dup = tx.inserir(ObjetoMalha {
@@ -283,6 +284,7 @@ fn montar_sessao_suja() -> (Sessao, Id<ObjetoMalha>, Id<ObjetoMalha>) {
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok(())
@@ -533,6 +535,7 @@ fn aceite_4_parte_oculta_cuja_impressao_nao_confere_continua_visivel_e_entra_no_
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok(())
@@ -667,6 +670,7 @@ fn respeita_liberado_pela_pessoa_e_isola_bloco_bloqueante() {
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             id_liberado = tx.inserir(ObjetoMalha {
@@ -686,6 +690,7 @@ fn respeita_liberado_pela_pessoa_e_isola_bloco_bloqueante() {
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: true,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok(())

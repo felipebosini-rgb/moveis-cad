@@ -1406,6 +1406,7 @@ impl Sessao {
                             .clone(),
                         liberado_pela_pessoa: false,
                         recurso_original,
+                        arquivo_original: None,
                         laudo: chave_laudo.clone(),
                     };
                     // Se a correção mudou a malha (o original ficou guardado), o crédito diz isso.

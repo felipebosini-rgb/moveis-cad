@@ -219,6 +219,7 @@ fn adicionar_bloco_glb(
                     impressoes_das_partes_em_quarentena: Vec::new(),
                     liberado_pela_pessoa: false,
                     recurso_original: None,
+                    arquivo_original: None,
                     laudo: None,
                 });
                 ids.push(id_obj);
@@ -366,6 +367,7 @@ fn aceite_2_cena_acima_de_8m_bate_exatamente_com_excesso_de_malha() {
                     impressoes_das_partes_em_quarentena: Vec::new(),
                     liberado_pela_pessoa: false,
                     recurso_original: None,
+                    arquivo_original: None,
                     laudo: None,
                 });
                 lista.push((id_rec, id_obj));
@@ -665,6 +667,7 @@ fn faixas_de_peso_e_partes_ocultas_e_quarentena() {
                 impressoes_das_partes_em_quarentena: Vec::new(),
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok((id_rec, id_obj))
@@ -730,6 +733,7 @@ fn bloco_inteiro_em_quarentena_nao_pesa_mesmo_sem_cena_montada() {
                 impressoes_das_partes_em_quarentena: Vec::new(),
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok((id_rec, id_obj))

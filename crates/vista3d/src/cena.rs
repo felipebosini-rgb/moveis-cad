@@ -4150,6 +4150,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     impressoes_das_partes_em_quarentena: Vec::new(),
                     liberado_pela_pessoa: false,
                     recurso_original: None,
+                    arquivo_original: None,
                     laudo: None,
                 });
                 Ok((malha, recurso))
@@ -4223,6 +4224,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     impressoes_das_partes_em_quarentena: Vec::new(),
                     liberado_pela_pessoa: false,
                     recurso_original: None,
+                    arquivo_original: None,
                     laudo: None,
                 });
                 Ok(recurso)
@@ -4317,6 +4319,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
             impressoes_das_partes_em_quarentena: Vec::new(),
             liberado_pela_pessoa: false,
             recurso_original: None,
+            arquivo_original: None,
             laudo: None,
         };
         let boa0 = impressao_da_parte(&cena, corpo(0)).unwrap();
@@ -4678,6 +4681,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                         impressoes_das_partes_em_quarentena: Vec::new(),
                         liberado_pela_pessoa: false,
                         recurso_original: None,
+                        arquivo_original: None,
                         laudo: None,
                     });
                 }
@@ -6553,6 +6557,7 @@ mod testes_texturas_de_decoracao {
                             impressoes_das_partes_em_quarentena: Vec::new(),
                             liberado_pela_pessoa: false,
                             recurso_original: None,
+                            arquivo_original: None,
                             laudo: None,
                         })
                     })

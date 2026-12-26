@@ -553,6 +553,7 @@ fn montar_agrupa_decoracoes_repetidas_em_uma_unica_malha_base() {
                     impressoes_das_partes_em_quarentena: vec![],
                     liberado_pela_pessoa: false,
                     recurso_original: None,
+                    arquivo_original: None,
                     laudo: None,
                 });
             }

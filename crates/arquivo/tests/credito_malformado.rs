@@ -9,7 +9,7 @@ use std::fs;
 
 use arquivo::*;
 use comum::*;
-use modelo::{Id, LIMITE_TEXTO_DO_CREDITO, ObjetoMalha, Uuid};
+use modelo::{Id, LIMITE_TEXTO_DO_CREDITO, ObjetoMalha, Uuid, VERSAO_FORMATO};
 use serde_json::{Value, json};
 
 /// O objeto de malha do exemplo v26 que leva o crédito (ver `formato_v26.rs`).
@@ -65,8 +65,15 @@ fn credito_estragado_abre_le_o_que_da_e_regrava_limpo() {
     });
     let (_pasta, mut a, caminho) = abrir(&arquivo_com_credito(estragado), "estragado");
 
-    // Abre sem avisos novos: o arquivo é da versão atual e o crédito é só dado de fora.
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    // Abrir uma versão anterior avisa uma vez; o crédito é só dado de fora.
+    assert!(
+        matches!(
+            a.avisos.as_slice(),
+            [Aviso::ArquivoDeVersaoAnterior { arquivo: 26, programa }] if *programa == VERSAO_FORMATO
+        ),
+        "{:?}",
+        a.avisos
+    );
     let lido = credito_do_objeto(&a.projeto).expect("o crédito continua no objeto");
     assert_eq!(lido.titulo.chars().count(), LIMITE_TEXTO_DO_CREDITO);
     assert_eq!(lido.autor, "Maria Teste");
@@ -129,7 +136,14 @@ fn credito_valido_no_arquivo_sobrevive_ida_e_volta() {
         "fonte": "Acervo de exemplo",
     });
     let (_pasta, mut a, caminho) = abrir(&arquivo_com_credito(valido.clone()), "valido");
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    assert!(
+        matches!(
+            a.avisos.as_slice(),
+            [Aviso::ArquivoDeVersaoAnterior { arquivo: 26, programa }] if *programa == VERSAO_FORMATO
+        ),
+        "{:?}",
+        a.avisos
+    );
     let antes = credito_do_objeto(&a.projeto).expect("crédito lido");
     assert_eq!(antes.url, "https://exemplo.org/obras/geladeira");
     a.documento.salvar(&a.projeto).expect("salva");

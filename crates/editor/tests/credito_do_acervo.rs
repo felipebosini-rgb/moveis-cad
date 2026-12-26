@@ -523,6 +523,7 @@ fn sessao_com_objeto_creditado() -> (
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             ids = Some((objeto, rec_b));

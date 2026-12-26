@@ -43,6 +43,7 @@ fn projeto_com_malha() -> (Projeto, Id<ObjetoMalha>, Id<Recurso>, Id<Recurso>) {
                 impressoes_das_partes_em_quarentena: Vec::new(),
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok((id_rec_limpo, id_rec_original, id_malha))
@@ -54,7 +55,7 @@ fn projeto_com_malha() -> (Projeto, Id<ObjetoMalha>, Id<Recurso>, Id<Recurso>) {
 
 #[test]
 fn versao_do_formato_subiu_para_20() {
-    assert_eq!(VERSAO_FORMATO, 26);
+    assert_eq!(VERSAO_FORMATO, 27);
 }
 
 #[test]
@@ -67,6 +68,7 @@ fn campos_novos_vazios_sao_omitidos_no_json() {
     assert!(malha.get("impressoes_das_partes_em_quarentena").is_none());
     assert!(malha.get("liberado_pela_pessoa").is_none());
     assert!(malha.get("recurso_original").is_none());
+    assert!(malha.get("arquivo_original").is_none());
     assert!(malha.get("laudo").is_none());
 }
 
@@ -378,6 +380,7 @@ fn malhas_ativas_exclui_blocos_em_quarentena_inteira_e_mantem_ativos() {
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             }))
         })
@@ -392,4 +395,127 @@ fn malhas_ativas_exclui_blocos_em_quarentena_inteira_e_mantem_ativos() {
     assert!(!p.obter(id_ativo).unwrap().em_quarentena());
     assert!(p.obter(id_isolado).unwrap().em_quarentena());
     assert!(p.obter(id_isolado).unwrap().tem_quarentena());
+}
+
+/// Monta a impressão digital num bloco de teste e devolve o erro, se a validação recusar.
+fn erro_da_impressao_digital(a: ArquivoRecebido) -> Option<Erro> {
+    let (mut projeto, id_malha, _, _) = projeto_com_malha();
+    projeto
+        .transacao("impressão digital do arquivo", |tx| {
+            tx.alterar(id_malha, |m| {
+                m.arquivo_original = Some(a.clone());
+            })
+        })
+        .err()
+}
+
+#[test]
+fn arquivo_original_com_valor_vai_e_volta_no_json_com_os_tres_campos() {
+    let (mut projeto, id_malha, _, _) = projeto_com_malha();
+    let valor = serde_json::to_value(&projeto).unwrap();
+    let malha = &valor["malhas"][id_malha.to_string()];
+    assert!(malha.get("arquivo_original").is_none());
+    projeto
+        .transacao("impressão digital do arquivo", |tx| {
+            tx.alterar(id_malha, |m| {
+                m.arquivo_original = Some(ArquivoRecebido::novo("casa.skp", 4096, "a".repeat(64)));
+            })
+        })
+        .expect("impressão digital válida");
+    let texto = serde_json::to_string_pretty(&projeto).unwrap();
+    let reaberto: Projeto = serde_json::from_str(&texto).unwrap();
+    assert_eq!(reaberto, projeto);
+    reaberto.validar().unwrap();
+    let a = reaberto
+        .malhas()
+        .obter(id_malha)
+        .and_then(|m| m.arquivo_original.clone())
+        .expect("a impressão digital volta");
+    assert_eq!(a.nome, "casa.skp");
+    assert_eq!(a.tamanho, 4096);
+    assert_eq!(a.sha256, "a".repeat(64));
+}
+
+#[test]
+fn arquivo_recebido_novo_arruma_so_o_nome() {
+    let sha = "0".repeat(64);
+    let nome = |n: &str| ArquivoRecebido::novo(n, 1, sha.clone()).nome;
+    assert_eq!(nome("C:\\obras\\casa.skp"), "casa.skp");
+    assert_eq!(nome("/tmp/a/b.obj"), "b.obj");
+    assert_eq!(nome(""), "arquivo");
+    assert_eq!(nome("   "), "arquivo");
+    assert_eq!(nome("pasta/"), "arquivo");
+    assert_eq!(nome("ca\u{7}sa.skp"), "casa.skp");
+    let cortado = nome(&"ã".repeat(400));
+    assert_eq!(LIMITE_NOME_DO_ARQUIVO, 300);
+    assert_eq!(cortado.chars().count(), LIMITE_NOME_DO_ARQUIVO);
+    assert_eq!(cortado, "ã".repeat(300));
+}
+
+#[test]
+fn validacao_recusa_impressao_digital_com_nome_ou_sha_invalidos() {
+    let ok = || "0".repeat(64);
+    let com_nome = |nome: String| ArquivoRecebido {
+        nome,
+        tamanho: 1,
+        sha256: ok(),
+    };
+    assert!(
+        matches!(
+            erro_da_impressao_digital(com_nome(String::new())),
+            Some(Erro::TextoInvalido { .. })
+        ),
+        "nome vazio"
+    );
+    assert!(
+        matches!(
+            erro_da_impressao_digital(com_nome("a".repeat(301))),
+            Some(Erro::TextoInvalido { .. })
+        ),
+        "nome com 301 caracteres"
+    );
+    assert!(
+        matches!(
+            erro_da_impressao_digital(com_nome("ca\nsa.skp".into())),
+            Some(Erro::TextoInvalido { .. })
+        ),
+        "nome com quebra de linha"
+    );
+    let com_sha = |sha: String| ArquivoRecebido {
+        nome: "casa.skp".into(),
+        tamanho: 1,
+        sha256: sha,
+    };
+    assert!(
+        matches!(
+            erro_da_impressao_digital(com_sha("0".repeat(63))),
+            Some(Erro::TextoInvalido { .. })
+        ),
+        "SHA-256 com 63 caracteres"
+    );
+    assert!(
+        matches!(
+            erro_da_impressao_digital(com_sha(format!("A{}", "0".repeat(63)))),
+            Some(Erro::TextoInvalido { .. })
+        ),
+        "SHA-256 com letra maiúscula"
+    );
+    assert!(
+        matches!(
+            erro_da_impressao_digital(com_sha("g".repeat(64))),
+            Some(Erro::TextoInvalido { .. })
+        ),
+        "SHA-256 com g"
+    );
+    for tamanho in [0, u64::MAX] {
+        let a = ArquivoRecebido {
+            nome: "casa.skp".into(),
+            tamanho,
+            sha256: ok(),
+        };
+        assert!(
+            erro_da_impressao_digital(a).is_none(),
+            "tamanho {tamanho} é aceito"
+        );
+    }
 }

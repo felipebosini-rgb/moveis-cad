@@ -767,6 +767,7 @@ fn caixa_de_quarentena_da_decoracao_no_piso_elevado_apoia_no_piso() {
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok(malha)

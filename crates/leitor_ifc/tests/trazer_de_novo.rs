@@ -1879,7 +1879,8 @@ fn forro_que_muda_de_altura_e_contorno_mantem_o_que_a_pessoa_digitou() {
 
 /// 6: a espessura do forro digitada deixa de caber na altura nova do arquivo: fica a do arquivo, com o aviso IR039, e a
 /// importação não é recusada. Com a soma exatamente igual ao pé-direito (2.300 + 300 = 2.600), ela cabe e fica. Com a
-/// folga de 0,1 mm, a espessura é cortada para caber (2.300,05 + 299,95 = 2.600) e não há aviso.
+/// folga de 0,1 mm, a espessura é cortada para caber (2.300,05 + 299,95 = 2.600): não sai o `IR039`; o `IR038` da
+/// espessura sai, porque o arquivo traz outra espessura (20 mm).
 #[test]
 fn espessura_do_forro_que_nao_cabe_na_altura_nova_fica_a_do_arquivo() {
     let c = comum_(com_piso_e_forro(PISO_DO_ARQUIVO, FORRO_DO_ARQUIVO));
@@ -2113,4 +2114,22 @@ fn nome_com_espaco_no_fim_conta_como_o_nome_aparado() {
         ]
     );
     confere(&p, ("Porcelanato", 35.0), ("Gesso", 20.0));
+}
+
+/// 13: o nome do elemento tem espaço no fim ("Piso Sala "), e a pessoa muda só a espessura do piso: a tela apara o
+/// acabamento ("Piso Sala"). O mesmo arquivo não muda nada, e o acabamento segue "Piso Sala".
+#[test]
+fn nome_com_espaco_no_fim_e_o_mesmo_arquivo_nao_muda_nada() {
+    let c = comum_(com_piso_e_forro(
+        Revestimento {
+            nome: "Piso Sala ",
+            ..sem_material(PISO_DO_ARQUIVO)
+        },
+        FORRO_DO_ARQUIVO,
+    ));
+    let mut p = aplicar(&c);
+    digitar(&mut p, ("Piso Sala", 35.0), ("Gesso", 20.0));
+    assert!(c.comparar(&p).nada_a_aplicar(), "{:?}", c.comparar(&p));
+    trazer(&mut p, &c);
+    confere(&p, ("Piso Sala", 35.0), ("Gesso", 20.0));
 }

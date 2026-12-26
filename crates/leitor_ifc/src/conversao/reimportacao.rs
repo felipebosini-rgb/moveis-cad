@@ -455,9 +455,10 @@ pub(crate) fn preservar_abertura(novo: &mut Abertura, atual: &Abertura) {
 
 /// O acabamento do piso e do forro é do projeto. O texto de reserva do arquivo (ver
 /// `Conversao::acabamentos_de_reserva`) é o que ele dá quando não diz o acabamento. Os dois lados são comparados
-/// aparados. Quem tem o texto de reserva no projeto, ou nada, não digitou nada: entra o do arquivo, e só avisa
-/// (`IR039`) se o arquivo diz outro texto. Senão fica o do projeto, e sai `IR038` sempre que o arquivo diz outro texto,
-/// também quando é só o nome do elemento. `de_que` é "piso" ou "forro", para o aviso.
+/// aparados. Igual ao do arquivo: fica o do projeto, calado. Vazio no projeto: entra o do arquivo, calado. Igual ao
+/// texto de reserva: entra o do arquivo, com `IR039` se o arquivo diz outro texto. Senão fica o do projeto, e sai
+/// `IR038` sempre que o arquivo diz outro texto, também quando é só o nome do elemento. `de_que` é "piso" ou "forro",
+/// para o aviso.
 fn preservar_acabamento(
     novo: &mut String,
     atual: &str,
@@ -466,10 +467,14 @@ fn preservar_acabamento(
 ) -> Vec<(&'static str, String)> {
     let do_projeto = atual.trim();
     let do_arquivo = novo.trim().to_string();
-    if do_projeto.is_empty() || reserva.map(str::trim) == Some(do_projeto) {
-        if do_projeto.is_empty() || do_arquivo == do_projeto {
-            return Vec::new();
-        }
+    if do_arquivo == do_projeto {
+        *novo = atual.to_string();
+        return Vec::new();
+    }
+    if do_projeto.is_empty() {
+        return Vec::new();
+    }
+    if reserva.map(str::trim) == Some(do_projeto) {
         return vec![(
             "IR039",
             format!(
@@ -478,9 +483,6 @@ fn preservar_acabamento(
         )];
     }
     *novo = atual.to_string();
-    if do_arquivo == do_projeto {
-        return Vec::new();
-    }
     vec![(
         "IR038",
         format!(

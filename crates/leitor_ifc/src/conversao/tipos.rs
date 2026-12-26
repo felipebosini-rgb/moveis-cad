@@ -12,6 +12,7 @@ use modelo::{
 };
 
 use super::geom::TOLERANCIA_MM;
+use super::reimportacao::Comparacao;
 use crate::opcoes::{Opcoes, PROFUNDIDADE_MAXIMA_REFERENCIAS};
 
 /// Pontos de uma polilinha de contorno (cômodo, cobertura, perfil): o teto do modelo.
@@ -19,8 +20,13 @@ pub const PONTOS_MAXIMOS_POLILINHA: usize = modelo::MAX_PONTOS_CONTORNO;
 /// Aberturas por parede até as quais a parede pode ser nativa: 256, o mesmo teto por hospedeiro
 /// da geometria (`Opcoes::aberturas_maximas_por_hospedeiro`).
 pub const ABERTURAS_MAXIMAS_POR_PAREDE: usize = 256;
-/// Pé-direito dado ao último pavimento quando o arquivo não diz qual é: 2.800 mm (aviso IR003).
+/// Pé-direito dado ao último pavimento quando o arquivo não diz qual é: 2.800 mm (aviso IR003). Com
+/// `OpcoesDoRevit::pe_direito_na_faixa`, também o do pavimento em que a distância até o próximo não serve.
 pub const PE_DIREITO_DO_ULTIMO_NIVEL_MM: f64 = 2800.0;
+/// Com `OpcoesDoRevit::pe_direito_na_faixa`, a menor distância entre pavimentos aceita como pé-direito, em mm.
+pub const PE_DIREITO_MINIMO_DO_REVIT_MM: f64 = 2000.0;
+/// E a maior, também aceita.
+pub const PE_DIREITO_MAXIMO_DO_REVIT_MM: f64 = 6000.0;
 /// Tempo máximo padrão da conversão, o mesmo da leitura.
 pub const TEMPO_MAXIMO_CONVERSAO: Duration = crate::opcoes::TEMPO_MAXIMO;
 
@@ -52,6 +58,13 @@ pub struct OpcoesDoRevit {
     /// que tem suspeita, que são as pontas e os peitoris simplificados de risco e as
     /// `OpcoesConversao::suspeitas_do_revit` (regra em `docs/leitor-ifc-conversao.md`, "Opções do Revit").
     pub marcar: bool,
+    /// O pé-direito é a distância até o próximo pavimento só de 2 a 6 m. No Revit há nível que não é piso
+    /// (fundação, topo de laje, respaldo), e a distância até ele não é pé-direito. Fora da faixa, e no último
+    /// pavimento, entram 2.800 mm com a marca "A DEFINIR: pé-direito" (`IR036` e `IR003`).
+    pub pe_direito_na_faixa: bool,
+    /// Arquivo sem pavimento ganha um só, na base mais baixa das paredes, com o aviso `IR037`. Sem ele, nada do
+    /// arquivo vira nativo.
+    pub criar_pavimento_que_falta: bool,
 }
 
 impl OpcoesDoRevit {
@@ -62,6 +75,8 @@ impl OpcoesDoRevit {
             aceitar_pontas_em_degrau: true,
             aceitar_furos_do_revit: true,
             marcar: true,
+            pe_direito_na_faixa: true,
+            criar_pavimento_que_falta: true,
         }
     }
 }
@@ -624,6 +639,15 @@ pub struct Conversao {
     /// Os objetos que a aplicação marca "A CONFERIR", sem repetição e em ordem (vazio sem
     /// `OpcoesDoRevit::marcar`).
     pub a_conferir: Vec<ObjetoAConferir>,
+    /// Os pavimentos e os ambientes com os 2.800 mm no lugar do pé-direito, que a aplicação marca "A DEFINIR:
+    /// pé-direito", com a distância até o próximo pavimento, em mm, que não serviu (`None` se não há próximo).
+    /// Vazio sem `OpcoesDoRevit::pe_direito_na_faixa`.
+    pub pes_direitos_a_definir: BTreeMap<IdQualquer, Option<f64>>,
+    /// O pavimento criado porque o arquivo não tem nenhum (`OpcoesDoRevit::criar_pavimento_que_falta`).
+    pub pavimento_criado: Option<Id<Nivel>>,
+    /// A conversão usou `OpcoesDoRevit::pe_direito_na_faixa`: ao trazer de novo, o pé-direito que a pessoa
+    /// corrigiu ou confirmou fica.
+    pub(crate) pe_direito_na_faixa: bool,
     /// Paredes cuja fase não veio do arquivo (`Axiordos.Fase` nem `Pset_*Common.Status`): na
     /// primeira importação entram como `Existente`, e na reimportação preservam a fase do projeto.
     pub(crate) paredes_sem_fase: HashSet<Id<Parede>>,
@@ -677,7 +701,9 @@ pub struct ResumoAplicacao {
     pub atualizados: usize,
     /// Só na reimportação: objetos que já existiam e estavam iguais (não foram tocados).
     pub mantidos: usize,
-    /// Os avisos da aplicação (só o IR012).
+    /// O que entrou, mudou e ficou como estava, por tipo: a mesma conta que `Conversao::comparar` dá antes.
+    pub comparacao: Comparacao,
+    /// Os avisos da aplicação (IR012, IR025, IR026, IR027 e IR028).
     pub avisos: Vec<AvisoIfc>,
 }
 

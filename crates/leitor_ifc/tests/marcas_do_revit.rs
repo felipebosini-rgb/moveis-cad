@@ -38,8 +38,16 @@ fn converter(
     converter_bytes(ifc_de_paredes(paredes), &comum::opcoes(false), &oc).expect("converter")
 }
 
+/// Sem a regra do pé-direito, que tem a marca dela no pavimento e nos ambientes (`niveis_do_revit.rs`).
+fn ligadas() -> OpcoesDoRevit {
+    OpcoesDoRevit {
+        pe_direito_na_faixa: false,
+        ..OpcoesDoRevit::ligadas()
+    }
+}
+
 fn do_revit(paredes: &[ParedeTeste], suspeitas: &[SuspeitaDoRevit]) -> Conversao {
-    converter(paredes, OpcoesDoRevit::ligadas(), suspeitas)
+    converter(paredes, ligadas(), suspeitas)
 }
 
 fn suspeita(guid: &str, motivo: MotivoAConferir, diferenca_mm: Option<u32>) -> SuspeitaDoRevit {
@@ -194,7 +202,7 @@ fn vem_desligada_e_so_o_arquivo_do_revit_marca() {
     ];
     let sem = OpcoesDoRevit {
         marcar: false,
-        ..OpcoesDoRevit::ligadas()
+        ..ligadas()
     };
     for revit in [OpcoesDoRevit::default(), sem] {
         let c = converter(&paredes, revit, &suspeitas);
@@ -636,7 +644,8 @@ fn as_marcas_ficam_depois_de_gravar_e_ler_o_projeto() {
 }
 
 /// Trazer de novo: o que está no projeto fica com as etiquetas dele. A marca que a pessoa tirou não volta, a
-/// que ela não tirou não repete, e a prévia não conta isso como mudança. O objeto que entra agora vem marcado.
+/// que ela não tirou não repete, e a prévia não conta isso como mudança. O objeto que entra agora vem marcado, e
+/// a parede que mudou no arquivo é marcada de novo (os limites estão em `trazer_de_novo.rs`).
 #[test]
 fn trazer_de_novo_nao_devolve_a_marca_que_a_pessoa_tirou() {
     let suspeitas = [
@@ -673,8 +682,8 @@ fn trazer_de_novo_nao_devolve_a_marca_que_a_pessoa_tirou() {
     let resumo = reimportar(&mut p, &segunda);
     assert_eq!(resumo.atualizados, 1);
     assert_eq!(p.obter(conferida).expect("parede").altura, 3000.0);
-    assert_eq!(da_parede(&p, 0), [ETIQUETA_VEIO_DO_REVIT]);
     let marcada = [ETIQUETA_VEIO_DO_REVIT, Comprimento.etiqueta()];
+    assert_eq!(da_parede(&p, 0), marcada, "a medida conferida era outra");
     assert_eq!(da_parede(&p, 1), marcada);
     assert_eq!(da_parede(&p, 2), marcada);
     let a_conferir = p

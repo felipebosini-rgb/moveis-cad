@@ -5,24 +5,68 @@
 //! O Id de cada objeto é o UUID do GlobalId, então a chave da comparação é o próprio Id. Para cada
 //! objeto que a conversão produz: se o projeto não tem o Id, ele **entra**; se tem, os campos do
 //! projeto são copiados para o objeto novo (`preservar_*`) e, se o resultado é igual ao que está no
-//! projeto, ele **fica como está**; se é diferente, ele **muda** (é trocado no lugar na aplicação).
+//! projeto, ele **fica como está**; se é diferente, ele **muda** (é trocado no lugar na aplicação). A malha de
+//! referência que agora vem nativa muda: o nativo entra no lugar dela. O contrário é conflito: fica o nativo.
+//!
+//! A prévia é um ensaio da aplicação numa cópia do projeto: não há uma segunda conta que possa divergir.
 //!
 //! Não há "saiu": o que estava no projeto e não está no arquivo novo continua lá. Não dá para
 //! distinguir um objeto que veio do IFC de um desenhado pela pessoa sem guardar a origem no
 //! arquivo, e essa mudança de formato ainda não foi aprovada.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::convert::Infallible;
 
 use modelo::{
-    Abertura, Ambiente, Cobertura, Comodo, DetalheDaEsquadria, Escada, Forro, Id, Laje, Material,
-    Nivel, Objeto, ObjetoMalha, Parede, Pilar, Piso, Projeto, TipoDeFolha, Uuid, Viga,
-    VistaProjeto,
+    Abertura, Ambiente, Cobertura, Comodo, DetalheDaEsquadria, ETIQUETA_VEIO_DO_REVIT, Escada,
+    Etiqueta, Forro, Id, Laje, Material, Nivel, Objeto, ObjetoMalha, Parede, Pilar, Piso, Projeto,
+    Recurso, TipoDeFolha, Uuid, Viga, VistaProjeto,
 };
 use sha2::{Digest, Sha256};
 
-use super::tipos::{AgregadorNativo, Conversao, ReferenciaLida};
+use super::geom::proximo;
+use super::marcas::tem_etiqueta;
+use super::tipos::{
+    AgregadorNativo, AvisoIfc, Conversao, ErroAplicacao, PE_DIREITO_DO_ULTIMO_NIVEL_MM,
+    ResumoAplicacao,
+};
 
-/// Os tipos de objeto que a conversão produz, na ordem de dependência.
+/// Um objeto que a conversão traz: o tipo dele na prévia e as etiquetas.
+pub(super) trait DoArquivo: Objeto + PartialEq {
+    const TIPO: TipoObjeto;
+    fn etiquetas(&self) -> &[Id<Etiqueta>];
+    fn etiquetas_mut(&mut self) -> &mut Vec<Id<Etiqueta>>;
+}
+
+macro_rules! do_arquivo {
+    ($($objeto:ident => $tipo:ident),* $(,)?) => {$(
+        impl DoArquivo for $objeto {
+            const TIPO: TipoObjeto = TipoObjeto::$tipo;
+            fn etiquetas(&self) -> &[Id<Etiqueta>] {
+                &self.etiquetas
+            }
+            fn etiquetas_mut(&mut self) -> &mut Vec<Id<Etiqueta>> {
+                &mut self.etiquetas
+            }
+        }
+    )*};
+}
+
+do_arquivo!(
+    Nivel => Nivel,
+    Ambiente => Ambiente,
+    Comodo => Comodo,
+    Parede => Parede,
+    Abertura => Abertura,
+    Piso => Piso,
+    Forro => Forro,
+    Pilar => Pilar,
+    Viga => Viga,
+    Laje => Laje,
+    ObjetoMalha => Referencia,
+);
+
+/// Os tipos de objeto que a conversão produz ou que mudam com ela, na ordem de dependência.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TipoObjeto {
     Nivel,
@@ -35,6 +79,9 @@ pub enum TipoObjeto {
     Pilar,
     Viga,
     Laje,
+    /// Ponto de instalação da pessoa (tomada, interruptor...): o arquivo não traz nenhum, mas o lado dele segue o lado
+    /// de referência da parede.
+    Ponto,
     /// Malha de referência (laje, pilar, móvel de outro programa...).
     Referencia,
 }
@@ -53,13 +100,15 @@ impl TipoObjeto {
             TipoObjeto::Pilar => "pilares",
             TipoObjeto::Viga => "vigas",
             TipoObjeto::Laje => "lajes",
+            TipoObjeto::Ponto => "pontos de instalação",
             TipoObjeto::Referencia => "objetos de referência",
         }
     }
 }
 
 /// O resultado da comparação de uma conversão com um projeto: quantos objetos entram, quantos
-/// mudam, por tipo, e quantos ficam iguais. Não tem nada do projeto.
+/// mudam, por tipo, quantos ficam iguais e o que a aplicação avisa. Do projeto, só os nomes e as medidas citados nos
+/// avisos.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Comparacao {
     /// Objetos que não existem no projeto (Id novo no arquivo), por tipo.
@@ -71,7 +120,22 @@ pub struct Comparacao {
     /// Conflitos: o arquivo traz como malha de referência o que o projeto tem como nativo. O projeto
     /// fica como está (a malha não entra e a geometria do arquivo não é aplicada), então isto não conta
     /// como algo a aplicar: não entra em `nada_a_aplicar`.
+    ///
+    /// Só no arquivo do Revit, e só da primeira vez, o nativo ganha a marca de que o Revit agora traz só a forma:
+    /// isso é uma mudança, e conta também em `mudam`, no tipo do nativo.
     pub conflitos: BTreeMap<TipoObjeto, usize>,
+    /// Dos que mudam, quantos vieram de um IFC comum e agora são atualizados pelo arquivo do Revit: os que ele traz e
+    /// não têm a etiqueta "Veio do Revit", que passam a ter. O que é da pessoa e muda junto (a porta e a tomada dela)
+    /// não conta. Sempre zero se a conversão não é de um `.rvt` (`OpcoesDoRevit::marcar`).
+    pub vieram_de_ifc: usize,
+    /// Por que o projeto recusaria a importação inteira, se a pessoa aplicasse: por exemplo, a parede encurtou no
+    /// arquivo e a tomada dela ficou para fora. `None` é que o modelo aceita, e não que ela entra: a sessão do
+    /// programa ainda recusa o projeto aberto só para leitura e as malhas que passam do limite de tamanho. Com a
+    /// recusa, a conta dos objetos e os avisos podem parar no meio.
+    pub recusa: Option<String>,
+    /// Os avisos que a aplicação dá (do IR025 ao IR028, sobre o que está no projeto, e o IR012), os mesmos de
+    /// `ResumoAplicacao::avisos`. Os da conversão estão em `Conversao::avisos`.
+    pub avisos: Vec<AvisoIfc>,
 }
 
 impl Comparacao {
@@ -95,21 +159,22 @@ impl Comparacao {
         self.total_entram() == 0 && self.total_mudam() == 0
     }
 
-    fn registrar_entrada(&mut self, tipo: TipoObjeto) {
+    pub(super) fn registrar_entrada(&mut self, tipo: TipoObjeto) {
         *self.entram.entry(tipo).or_default() += 1;
     }
 
-    fn registrar_mudanca(&mut self, tipo: TipoObjeto) {
+    pub(super) fn registrar_mudanca(&mut self, tipo: TipoObjeto) {
         *self.mudam.entry(tipo).or_default() += 1;
     }
 
-    fn registrar_conflito(&mut self, tipo: TipoObjeto) {
+    pub(super) fn registrar_conflito(&mut self, tipo: TipoObjeto) {
         *self.conflitos.entry(tipo).or_default() += 1;
     }
 }
 
 /// Campos do projeto que a reimportação não troca: a etiqueta é da pessoa, e o código e a ordem
-/// são numeração do projeto. Para os que o arquivo traz (nome, geometria, nível), vale o arquivo.
+/// são numeração do projeto. Para os que o arquivo traz (nome, geometria, nível), vale o arquivo. O pé-direito tem
+/// a sua regra no arquivo do Revit: ver [`PeDireito`].
 pub(crate) fn preservar_nivel(novo: &mut Nivel, atual: &Nivel) {
     novo.etiquetas = atual.etiquetas.clone();
     novo.ordem = atual.ordem;
@@ -140,16 +205,17 @@ pub(crate) fn preservar_nivel_da_parede(
     }
 }
 
-/// Os níveis que valem depois da reimportação, contados antes dela e pelo que o arquivo traz: o nível
-/// mais baixo do projeto (os níveis do arquivo, com a ordem e as etiquetas do projeto, somados aos
-/// que o projeto não tem) e o nível de cada ambiente (o do arquivo, quando ele traz o ambiente; senão
-/// o do projeto). A prévia (`comparar`) e a aplicação usam esta mesma conta: antes, uma usava o nível
-/// mais baixo de antes da importação e a outra o de depois, e um subsolo no arquivo as separava.
+/// O que vale depois da reimportação, contado antes dela e pelo que o arquivo traz: o nível mais baixo do projeto
+/// (os níveis do arquivo, com a ordem e as etiquetas do projeto, somados aos que o projeto não tem), o nível de
+/// cada ambiente (o do arquivo, quando ele traz o ambiente; senão o do projeto) e os pavimentos cujo pé-direito
+/// ninguém corrigiu.
 pub(super) struct NiveisDepois {
     mais_baixo: Option<Id<Nivel>>,
     ambientes: HashMap<Id<Ambiente>, Option<Id<Nivel>>>,
-    /// Elevação (mm) de cada nível que o projeto terá depois da importação.
-    elevacoes: HashMap<Id<Nivel>, f64>,
+    /// Só com `OpcoesDoRevit::pe_direito_na_faixa`: ver [`com_o_valor_da_conversao`].
+    pe_direito_do_arquivo: HashSet<Id<Nivel>>,
+    /// Os pavimentos do projeto, antes da importação, sem outro acima.
+    ultimos: HashSet<Id<Nivel>>,
 }
 
 impl NiveisDepois {
@@ -187,11 +253,39 @@ impl NiveisDepois {
         for (id, a) in &conversao.ambientes {
             ambientes.insert(*id, a.nivel);
         }
-        let elevacoes = niveis.iter().map(|(id, n)| (*id, n.elevacao)).collect();
+        let mut pe_direito_do_arquivo = HashSet::new();
+        if conversao.pe_direito_na_faixa {
+            // Entre os pavimentos do arquivo e entre todos: a pessoa pode ter criado um no meio.
+            let do_arquivo: HashSet<Id<Nivel>> =
+                conversao.niveis.iter().map(|(id, _)| *id).collect();
+            let todos = || projeto.niveis().iter();
+            pe_direito_do_arquivo.extend(com_o_valor_da_conversao(
+                projeto,
+                todos().collect(),
+                true,
+            ));
+            pe_direito_do_arquivo.extend(com_o_valor_da_conversao(
+                projeto,
+                todos().filter(|(id, _)| do_arquivo.contains(id)).collect(),
+                false,
+            ));
+        }
+        let mais_alto = projeto
+            .niveis()
+            .iter()
+            .map(|(_, n)| n.elevacao)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let ultimos = projeto
+            .niveis()
+            .iter()
+            .filter(|(_, n)| n.elevacao >= mais_alto)
+            .map(|(id, _)| id)
+            .collect();
         Self {
             mais_baixo,
             ambientes,
-            elevacoes,
+            pe_direito_do_arquivo,
+            ultimos,
         }
     }
 
@@ -205,19 +299,110 @@ impl NiveisDepois {
             .or(self.mais_baixo)
     }
 
-    /// A cota do piso do ambiente depois da importação, em mm: a do nível efetivo dele, ou zero se não
-    /// há nível. É a conta de `VistaProjeto::cota_do_ambiente` sobre o projeto já com os níveis
-    /// inseridos, usada na aplicação e na prévia para pôr a referência relativa ao piso.
-    pub(super) fn cota(&self, ambiente: Id<Ambiente>) -> f64 {
-        self.efetivo(ambiente)
-            .and_then(|n| self.elevacoes.get(&n).copied())
-            .unwrap_or(0.0)
+    /// O pé-direito do pavimento no projeto é o que o arquivo de antes deu: ninguém o corrigiu.
+    pub(super) fn pe_direito_do_arquivo(&self, nivel: Id<Nivel>) -> bool {
+        self.pe_direito_do_arquivo.contains(&nivel)
+    }
+
+    /// O pavimento era o último do projeto.
+    pub(super) fn ultimo_do_projeto(&self, nivel: Id<Nivel>) -> bool {
+        self.ultimos.contains(&nivel)
+    }
+}
+
+/// Os pavimentos em que o pé-direito é o que a conversão dá: a distância até o próximo ou, no último, os 2.800 mm. O
+/// projeto não guarda de onde veio o valor, mas guarda as cotas: se ele confere com elas, não foi a pessoa que o pôs.
+/// No último que veio do Revit os 2.800 mm sem a marca "A DEFINIR" são os que a pessoa confirmou, e não contam.
+///
+/// `todos` diz se `niveis` são todos os do projeto. Sem alguns deles, um pavimento do meio parece o último, e os
+/// 2.800 mm que a pessoa digitou nele passariam pelos da conversão: ali só vale a distância.
+fn com_o_valor_da_conversao(
+    projeto: VistaProjeto<'_>,
+    mut niveis: Vec<(Id<Nivel>, &Nivel)>,
+    todos: bool,
+) -> Vec<Id<Nivel>> {
+    niveis.sort_by(|(_, a), (_, b)| a.elevacao.total_cmp(&b.elevacao));
+    let mut achados = Vec::new();
+    for (i, (id, n)) in niveis.iter().enumerate() {
+        let proximo_nivel = niveis[i + 1..]
+            .iter()
+            .find(|(_, outro)| outro.elevacao > n.elevacao);
+        let da_conversao = match proximo_nivel {
+            Some((_, p)) => proximo(p.elevacao - n.elevacao, n.pe_direito),
+            None => {
+                todos
+                    && proximo(n.pe_direito, PE_DIREITO_DO_ULTIMO_NIVEL_MM)
+                    && !tem_etiqueta(projeto, &n.etiquetas, ETIQUETA_VEIO_DO_REVIT)
+            }
+        };
+        if da_conversao {
+            achados.push(*id);
+        }
+    }
+    achados
+}
+
+/// Qual pé-direito vale num pavimento ou num ambiente que o projeto já tem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PeDireito {
+    /// O do arquivo; sai a marca "A DEFINIR", se havia.
+    DoArquivo,
+    /// O do projeto, calado: o do arquivo é presumido, ou é o mesmo.
+    DoProjeto,
+    /// O do projeto, com o aviso `IR026`.
+    DoProjetoComAviso,
+    /// Os 2.800 mm, com a marca: o projeto tem a distância que não serve, ou os 2.800 mm sem marca, de uma importação
+    /// sem a regra.
+    ADefinir,
+}
+
+/// O que decide [`PeDireito`], além dos dois valores.
+pub(super) struct SobreOPeDireito {
+    /// O do arquivo é presumido: a distância que não serviu, ou `None` se não havia próximo pavimento.
+    pub presumido: Option<Option<f64>>,
+    /// O objeto do projeto tem a etiqueta "Veio do Revit".
+    pub veio_do_revit: bool,
+    /// O objeto do projeto ainda tem a marca "A DEFINIR: pé-direito".
+    pub a_definir: bool,
+    /// O pavimento (o do objeto, se ele é um ambiente) era o último do projeto. Fora dele, os 2.800 mm no projeto são
+    /// os que a pessoa digitou, mesmo que no arquivo novo ele seja o último.
+    pub ultimo_no_projeto: bool,
+    /// Se ninguém mexeu, vale o do arquivo: o pavimento, vindo de IFC ou do Revit, que guarda o valor do arquivo de
+    /// antes. O ambiente, nunca: o pé-direito dele é do projeto.
+    pub segue_o_arquivo: bool,
+}
+
+impl PeDireito {
+    /// Só com `OpcoesDoRevit::pe_direito_na_faixa`. O valor que a pessoa corrigiu, ou que ela confirmou tirando a
+    /// marca, nunca sai.
+    pub(super) fn escolher(do_arquivo: f64, do_projeto: f64, s: &SobreOPeDireito) -> Self {
+        match s.presumido {
+            // Sem a marca, o valor da conversão passaria por confirmado assim que o objeto fosse do Revit.
+            Some(distancia)
+                if !s.veio_do_revit
+                    && !s.a_definir
+                    && match distancia {
+                        Some(distancia) => proximo(do_projeto, distancia),
+                        None => {
+                            s.ultimo_no_projeto
+                                && proximo(do_projeto, PE_DIREITO_DO_ULTIMO_NIVEL_MM)
+                        }
+                    } =>
+            {
+                PeDireito::ADefinir
+            }
+            Some(_) => PeDireito::DoProjeto,
+            None if s.a_definir || s.segue_o_arquivo => PeDireito::DoArquivo,
+            None if proximo(do_arquivo, do_projeto) => PeDireito::DoProjeto,
+            None => PeDireito::DoProjetoComAviso,
+        }
     }
 }
 
 /// O cômodo pode ter sido reagrupado pela pessoa em outro ambiente: o ambiente é o do projeto. As
 /// medidas travadas (conferidas na obra) são da pessoa: o arquivo não as traz, então ficam as do
-/// projeto, mesmo que o contorno do arquivo tenha mudado.
+/// projeto, mesmo que o contorno do arquivo tenha mudado. O nome vem do arquivo: o cômodo que o arquiteto
+/// renomeou chega com o nome novo.
 pub(crate) fn preservar_comodo(novo: &mut Comodo, atual: &Comodo) {
     novo.ambiente = atual.ambiente;
     novo.etiquetas = atual.etiquetas.clone();
@@ -296,8 +481,7 @@ pub(crate) fn preservar_laje(novo: &mut Laje, atual: &Laje) {
 }
 
 /// A malha de referência: o ambiente, as dicas de chapa e as partes ocultas são da pessoa; a
-/// posição e o nome vêm do arquivo. O recurso (.glb) é trocado só quando o conteúdo muda (ver
-/// `Conversao::comparar`).
+/// posição e o nome vêm do arquivo. O recurso (.glb) é trocado só quando o conteúdo muda.
 pub(crate) fn preservar_malha(novo: &mut ObjetoMalha, atual: &ObjetoMalha) {
     novo.ambiente = atual.ambiente;
     novo.dicas = atual.dicas.clone();
@@ -305,15 +489,6 @@ pub(crate) fn preservar_malha(novo: &mut ObjetoMalha, atual: &ObjetoMalha) {
     novo.partes_ocultas = atual.partes_ocultas.clone();
     novo.mm_por_unidade = atual.mm_por_unidade;
     novo.impressoes_das_partes = atual.impressoes_das_partes.clone();
-}
-
-/// Um pilar, viga ou laje com o Id de um objeto de malha do projeto (importação antiga do mesmo
-/// elemento) muda: a malha sai e o nativo entra no lugar (ver `aplicar::trocar_malha_por_nativo`).
-fn substitui_malha<T: Objeto>(projeto: &Projeto, id: Id<T>) -> bool {
-    projeto
-        .obter(Id::<ObjetoMalha>::de_uuid(id.uuid()))
-        .is_some()
-        && projeto.obter(id).is_none()
 }
 
 /// R2 (ida e volta do Axiordos): a cobertura (ou a escada) de que a laje de cobertura (ou de patamar)
@@ -356,247 +531,44 @@ fn hash_do_conteudo(bytes: &[u8]) -> String {
     texto
 }
 
-/// Situa um objeto que não é malha: entra, muda ou fica igual (depois de preservar os campos do
-/// projeto).
-fn situar<T: Objeto>(
-    projeto: &Projeto,
-    id: Id<T>,
-    mut valor: T,
-    preservar: impl FnOnce(&mut T, &T),
-    tipo: TipoObjeto,
-    comparacao: &mut Comparacao,
-) {
-    match projeto.obter(id) {
-        None => comparacao.registrar_entrada(tipo),
-        Some(atual) => {
-            preservar(&mut valor, atual);
-            if valor == *atual {
-                comparacao.mantidos += 1;
-            } else {
-                comparacao.registrar_mudanca(tipo);
-            }
-        }
-    }
-}
-
-/// Situa uma malha de referência. Compara o objeto (sem o recurso) e o conteúdo do .glb com o
-/// hash do recurso que o projeto já tem.
-fn situar_malha(
-    projeto: &Projeto,
-    referencia: &ReferenciaLida,
-    depois: &NiveisDepois,
-    comparacao: &mut Comparacao,
-) {
-    let tipo = TipoObjeto::Referencia;
-    let Some(atual) = projeto.obter(referencia.id) else {
-        comparacao.registrar_entrada(tipo);
-        return;
-    };
-    // A malha fica no ambiente do projeto (`preservar_malha`), e a posição sai relativa ao piso dele
-    // (ver `Conversao::aplicar_com`, que faz a mesma conta).
-    let mut posicao = referencia.posicao;
-    posicao.translacao[2] -= depois.cota(atual.ambiente);
-    let mut esperado = ObjetoMalha {
-        credito: None,
-        parametrico: None,
-        ambiente: referencia.ambiente,
-        recurso: atual.recurso,
-        nome: referencia.nome.clone(),
-        posicao,
-        dicas: None,
-        etiquetas: Vec::new(),
-        partes_ocultas: Vec::new(),
-        mm_por_unidade: None,
-        impressoes_das_partes: Vec::new(),
-        quarentena: None,
-        partes_em_quarentena: Vec::new(),
-        impressoes_das_partes_em_quarentena: Vec::new(),
-        liberado_pela_pessoa: false,
-        recurso_original: None,
-        laudo: None,
-    };
-    preservar_malha(&mut esperado, atual);
-    let conteudo_mudou = projeto
-        .obter(atual.recurso)
-        .is_none_or(|recurso| recurso.hash != hash_do_conteudo(&referencia.glb));
-    if esperado == *atual && !conteudo_mudou {
-        comparacao.mantidos += 1;
-    } else {
-        comparacao.registrar_mudanca(tipo);
-    }
-}
-
 impl Conversao {
     /// Compara esta conversão com o projeto, pelo Id (GlobalId): o que entra, o que muda e o que
     /// fica igual. Não muda o projeto. É a prévia da reimportação; a aplicação é
-    /// [`Conversao::aplicar_reimportacao`].
+    /// [`Conversao::aplicar_reimportacao`], e a conta é a mesma: aqui ela roda numa cópia, que se joga fora.
     pub fn comparar(&self, projeto: &Projeto) -> Comparacao {
-        let mut c = Comparacao::default();
-        for (id, nivel) in &self.niveis {
-            situar(
-                projeto,
-                *id,
-                nivel.clone(),
-                preservar_nivel,
-                TipoObjeto::Nivel,
-                &mut c,
-            );
-        }
-        for (id, ambiente) in &self.ambientes {
-            situar(
-                projeto,
-                *id,
-                ambiente.clone(),
-                preservar_ambiente,
-                TipoObjeto::Ambiente,
-                &mut c,
-            );
-        }
-        for (id, comodo) in &self.comodos {
-            situar(
-                projeto,
-                *id,
-                comodo.clone(),
-                preservar_comodo,
-                TipoObjeto::Comodo,
-                &mut c,
-            );
-        }
-        let depois = NiveisDepois::calcular(self, projeto.vista());
-        for (id, parede) in &self.paredes {
-            situar(
-                projeto,
-                *id,
-                parede.clone(),
-                |novo, atual| {
-                    preservar_parede(novo, atual);
-                    preservar_nivel_da_parede(novo, atual, depois.efetivo(atual.ambiente));
-                    if self.paredes_sem_fase.contains(id) {
-                        novo.fase = atual.fase;
-                    }
-                },
-                TipoObjeto::Parede,
-                &mut c,
-            );
-        }
-        for (id, abertura) in &self.aberturas {
-            situar(
-                projeto,
-                *id,
-                abertura.clone(),
-                |novo, atual| {
-                    preservar_abertura(novo, atual);
-                    if self.aberturas_sem_fase.contains(id) {
-                        novo.fase = atual.fase;
-                    }
-                },
-                TipoObjeto::Abertura,
-                &mut c,
-            );
-        }
-        for (id, piso) in &self.pisos {
-            situar(
-                projeto,
-                *id,
-                piso.clone(),
-                |novo, atual| {
-                    preservar_piso(novo, atual);
-                    if self.pisos_sem_fase.contains(id) {
-                        novo.fase = atual.fase;
-                    }
-                },
-                TipoObjeto::Piso,
-                &mut c,
-            );
-        }
-        for (id, forro) in &self.forros {
-            situar(
-                projeto,
-                *id,
-                forro.clone(),
-                |novo, atual| {
-                    preservar_forro(novo, atual);
-                    if self.forros_sem_fase.contains(id) {
-                        novo.fase = atual.fase;
-                    }
-                },
-                TipoObjeto::Forro,
-                &mut c,
-            );
-        }
-        for (id, pilar) in &self.pilares {
-            if substitui_malha(projeto, *id) {
-                c.registrar_mudanca(TipoObjeto::Pilar);
-                continue;
-            }
-            situar(
-                projeto,
-                *id,
-                pilar.clone(),
-                |novo, atual| {
-                    preservar_pilar(novo, atual);
-                    if self.pilares_sem_fase.contains(id) {
-                        novo.fase = atual.fase;
-                    }
-                },
-                TipoObjeto::Pilar,
-                &mut c,
-            );
-        }
-        for (id, viga) in &self.vigas {
-            if substitui_malha(projeto, *id) {
-                c.registrar_mudanca(TipoObjeto::Viga);
-                continue;
-            }
-            situar(
-                projeto,
-                *id,
-                viga.clone(),
-                |novo, atual| {
-                    preservar_viga(novo, atual);
-                    if self.vigas_sem_fase.contains(id) {
-                        novo.fase = atual.fase;
-                    }
-                },
-                TipoObjeto::Viga,
-                &mut c,
-            );
-        }
-        for (id, laje) in &self.lajes {
-            if substitui_malha(projeto, *id) {
-                c.registrar_mudanca(TipoObjeto::Laje);
-                continue;
-            }
-            situar(
-                projeto,
-                *id,
-                laje.clone(),
-                |novo, atual| {
-                    preservar_laje(novo, atual);
-                    if self.lajes_sem_fase.contains(id) {
-                        novo.fase = atual.fase;
-                    }
-                },
-                TipoObjeto::Laje,
-                &mut c,
-            );
-        }
-        for referencia in &self.referencias {
-            if referencia
-                .agregador_nativo
-                .is_some_and(|a| agregador_no_projeto(projeto.vista(), a))
-            {
-                continue;
-            }
-            // R5: o nativo fica; a malha não entra e a geometria do arquivo não é aplicada. Conta como
-            // conflito, não como mudança: aplicar não muda nada, e a prévia converge.
-            if nativo_no_projeto(projeto.vista(), referencia.id.uuid()) {
-                c.registrar_conflito(TipoObjeto::Referencia);
-                continue;
-            }
-            situar_malha(projeto, referencia, &depois, &mut c);
-        }
-        c
+        // O hash custa a leitura do .glb inteiro, e só conta onde o projeto já tem a malha. Os outros levam um nome
+        // que não repete: a malha entra de qualquer jeito.
+        let comparados: HashSet<*const u8> = self
+            .referencias
+            .iter()
+            .filter(|r| projeto.obter(r.id).is_some())
+            .map(|r| r.glb.as_ptr())
+            .collect();
+        let mut registrar = |bytes: &[u8], nome: &str| -> Result<Recurso, Infallible> {
+            let hash = if comparados.contains(&bytes.as_ptr()) {
+                hash_do_conteudo(bytes)
+            } else {
+                format!("ensaio-{:p}", bytes.as_ptr())
+            };
+            Ok(Recurso {
+                hash,
+                extensao: "glb".into(),
+                nome_original: nome.to_string(),
+            })
+        };
+        let mut resumo = ResumoAplicacao::default();
+        // A transação valida a cópia como vai validar o projeto: o que ela recusar, a pessoa fica sabendo antes.
+        let ensaio = projeto.clone().transacao("prévia do IFC", |tx| {
+            self.aplicar_com(tx, &mut registrar, true, &mut resumo)
+                .map_err(|e| match e {
+                    ErroAplicacao::Modelo(e) => e,
+                    ErroAplicacao::Registro(nunca) => match nunca {},
+                })
+        });
+        let mut comparacao = resumo.comparacao;
+        comparacao.avisos = resumo.avisos;
+        comparacao.recusa = ensaio.err().map(|e| e.to_string());
+        comparacao
     }
 
     /// A conversão só com os níveis escolhidos (os Ids de `niveis`). Um ambiente sem nível fica. Um
@@ -643,6 +615,10 @@ impl Conversao {
         c.referencias.retain(|r| ambientes.contains(&r.ambiente));
         let ficaram = c.objetos_por_uuid();
         c.a_conferir.retain(|a| ficaram.contains_key(&a.objeto.id));
+        c.pes_direitos_a_definir.retain(|objeto, _| {
+            ficaram.contains_key(&objeto.id) || ambientes.contains(&Id::de_uuid(objeto.id))
+        });
+        c.pavimento_criado = c.pavimento_criado.filter(|id| niveis.contains(id));
         c.paredes_sem_fase.retain(|id| paredes.contains(id));
         c.aberturas_sem_fase.retain(|id| aberturas.contains(id));
         c.pisos_sem_fase.retain(|id| pisos.contains(id));

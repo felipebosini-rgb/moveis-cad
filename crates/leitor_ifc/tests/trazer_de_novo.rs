@@ -815,6 +815,31 @@ fn projeto_pintado(esquerda: Option<&str>, direita: Option<&str>) -> Projeto {
     p
 }
 
+/// A normal, no mundo, da face da parede em que está o material: a esquerda (olhando do início para o fim) é
+/// `[-u.y, u.x]`; a direita, `[u.y, -u.x]`.
+fn normal_pintada(p: &Projeto, material: Id<Material>) -> [f64; 2] {
+    let w = p.obter(id_da_parede(p)).expect("parede");
+    let (dx, dy) = (w.fim.x - w.inicio.x, w.fim.y - w.inicio.y);
+    let l = dx.hypot(dy);
+    let u = [dx / l, dy / l];
+    if w.material_face_esquerda == Some(material) {
+        [-u[1], u[0]]
+    } else if w.material_face_direita == Some(material) {
+        [u[1], -u[0]]
+    } else {
+        panic!("o material não está em nenhuma face da parede")
+    }
+}
+
+/// As normais das faces A (esquerda) e B (direita) da parede pintada.
+fn normais_pintadas(p: &Projeto) -> [[f64; 2]; 2] {
+    let (esquerda, direita) = faces(p);
+    [
+        normal_pintada(p, esquerda.expect("material A")),
+        normal_pintada(p, direita.expect("material B")),
+    ]
+}
+
 #[test]
 fn o_acabamento_das_faces_fica_ao_trazer_de_novo() {
     // (a) o mesmo arquivo: os dois ficam e nada conta como mudança.
@@ -863,6 +888,78 @@ fn o_acabamento_das_faces_fica_ao_trazer_de_novo() {
     );
     for id in [esq, dir].into_iter().flatten() {
         assert!(p.obter(id).is_some(), "o material pintado sumiu");
+    }
+}
+
+/// (c) isolado: a parede invertida, sem o resto do teste de acabamento. A pintura segue o sentido do projeto.
+#[test]
+fn a_parede_invertida_leva_o_acabamento_no_sentido_do_projeto() {
+    let mut p = projeto_pintado(Some("Pintura A"), Some("Pintura B"));
+    let antes = faces(&p);
+    let normais = normais_pintadas(&p);
+    let (inicio, fim) = {
+        let w = p.obter(id_da_parede(&p)).expect("parede");
+        (w.inicio, w.fim)
+    };
+    trazer(&mut p, &comum_(texto(&[invertida(&reta())])));
+    let w = p.obter(id_da_parede(&p)).expect("parede");
+    assert_eq!(
+        (w.inicio, w.fim),
+        (inicio, fim),
+        "o início e o fim são os de antes"
+    );
+    assert_eq!(faces(&p), antes, "o sentido é o do projeto");
+    for (a, d) in normais.iter().zip(normais_pintadas(&p)) {
+        assert!(
+            perto(*a, d),
+            "a normal de A e de B é a mesma: {a:?} -> {d:?}"
+        );
+    }
+}
+
+/// (e) parede girada meia volta em torno de um ponto a mais de 1 m dela: a parede girou com a pintura, então a
+/// normal de A e de B passa a ser a oposta.
+#[test]
+fn a_parede_girada_meia_volta_inverte_a_normal_da_pintura() {
+    let (cx, cy) = (9000.0, 4000.0);
+    let base = reta().em(500.0, -700.0, 0.0);
+    let girada = base.clone().em(2.0 * cx - 500.0, 2.0 * cy + 700.0, 180.0);
+    let mut p = aplicar(&comum_(texto(&[base])));
+    pintar_as_faces(&mut p, Some("Pintura A"), Some("Pintura B"));
+    let antes = normais_pintadas(&p);
+    trazer(&mut p, &comum_(texto(&[girada])));
+    let depois = normais_pintadas(&p);
+    for (a, d) in antes.iter().zip(depois) {
+        assert!(perto([-a[0], -a[1]], d), "{antes:?} -> {depois:?}");
+    }
+}
+
+/// (f) a face de referência muda no arquivo, com a mesma parede no mundo: a normal de A e de B não muda.
+#[test]
+fn a_face_de_referencia_trocada_no_arquivo_nao_muda_a_normal_da_pintura() {
+    let na_face = |y0: f64, y1: f64, origem: f64| {
+        ParedeTeste::caixa(0.0, 4000.0, y0, y1)
+            .em(0.0, origem, 0.0)
+            .com_uso(Uso::NaParede("AXIS2"))
+    };
+    // A mesma parede de 200 mm que `reta`, com a referência no meio, na face de baixo e na de cima.
+    let variantes = [
+        na_face(-100.0, 100.0, 0.0),
+        na_face(0.0, 200.0, -100.0),
+        na_face(-200.0, 0.0, 100.0),
+    ];
+    for nova in variantes {
+        for vira in [false, true] {
+            let mut p = projeto_pintado(Some("Pintura A"), Some("Pintura B"));
+            let antes = normais_pintadas(&p);
+            let faces_antes = faces(&p);
+            let arquivo = if vira { invertida(&nova) } else { nova.clone() };
+            trazer(&mut p, &comum_(texto(&[arquivo])));
+            assert_eq!(faces(&p), faces_antes, "as faces ficam");
+            for (a, d) in antes.iter().zip(normais_pintadas(&p)) {
+                assert!(perto(*a, d), "vira {vira}: {antes:?} -> {d:?}");
+            }
+        }
     }
 }
 

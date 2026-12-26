@@ -411,7 +411,8 @@ pub(crate) fn preservar_comodo(novo: &mut Comodo, atual: &Comodo) {
 
 /// Como o cômodo: a parede pode ter sido levada para outro ambiente. O material de cada face é o que a
 /// pessoa pintou: em cada face, se o projeto tem material fica o dele; se não tem e o arquivo trouxe um,
-/// entra o do arquivo (a mesma regra do piso). `novo` já está no sentido do projeto.
+/// entra o do arquivo (a mesma regra do piso). `novo` já foi virado se o arquivo só escreveu a parede ao
+/// contrário; na parede que girou, a pintura gira com ela. Hoje o arquivo nunca traz material de face.
 pub(crate) fn preservar_parede(novo: &mut Parede, atual: &Parede) {
     novo.ambiente = atual.ambiente;
     novo.etiquetas = atual.etiquetas.clone();

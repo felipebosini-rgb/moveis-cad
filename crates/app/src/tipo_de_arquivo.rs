@@ -15,6 +15,9 @@ pub enum TipoDeArquivo {
     Modelo3d,
     /// Um IFC (ou IFCZIP).
     Ifc,
+    /// Um projeto do Revit, com a feature `rvt`.
+    #[cfg(feature = "rvt")]
+    Revit,
     /// Uma planta CAD (DWG ou DXF).
     Planta,
 }
@@ -24,6 +27,9 @@ const EXTENSOES_MODELO_3D: &[&str] = &["glb", "gltf", "obj", "dae", "3ds", "fbx"
 /// Modelos 3D do SketchUp: só com a feature `skp` (o leitor de .skp, ver `Cargo.toml`).
 const EXTENSOES_SKP: &[&str] = &["skp"];
 const EXTENSOES_IFC: &[&str] = &["ifc", "ifczip"];
+/// Projetos do Revit: só com a feature `rvt`. A família (`.rfa`) e o modelo (`.rte`) não são projetos.
+#[cfg(feature = "rvt")]
+const EXTENSOES_RVT: &[&str] = &["rvt"];
 const EXTENSOES_PLANTA: &[&str] = &["dwg", "dxf"];
 
 /// O tipo do arquivo `caminho`, com a feature `skp` deste programa. `None`: extensão que o
@@ -47,6 +53,10 @@ pub fn tipo_do_arquivo_com(caminho: &Path, com_skp: bool) -> Option<TipoDeArquiv
     } else if EXTENSOES_PLANTA.contains(&extensao) {
         Some(TipoDeArquivo::Planta)
     } else {
+        #[cfg(feature = "rvt")]
+        if EXTENSOES_RVT.contains(&extensao) {
+            return Some(TipoDeArquivo::Revit);
+        }
         None
     }
 }
@@ -83,6 +93,8 @@ pub fn grupos_de_filtro(com_projeto: bool, com_skp: bool) -> Vec<(&'static str, 
     }
     grupos.push(("Modelos 3D", com_caixa(&modelos)));
     grupos.push(("IFC", com_caixa(EXTENSOES_IFC)));
+    #[cfg(feature = "rvt")]
+    grupos.push(("Revit", com_caixa(EXTENSOES_RVT)));
     grupos.push(("Plantas CAD (DWG, DXF)", com_caixa(EXTENSOES_PLANTA)));
     grupos
 }
@@ -102,6 +114,8 @@ pub fn aplicar_filtros(dialogo: rfd::AsyncFileDialog, com_projeto: bool) -> rfd:
 pub enum Rota {
     Modelo3d,
     Ifc,
+    #[cfg(feature = "rvt")]
+    Revit,
     Planta,
 }
 
@@ -111,6 +125,8 @@ pub fn rota_de_importacao(tipo: TipoDeArquivo) -> Option<Rota> {
         TipoDeArquivo::Projeto => None,
         TipoDeArquivo::Modelo3d => Some(Rota::Modelo3d),
         TipoDeArquivo::Ifc => Some(Rota::Ifc),
+        #[cfg(feature = "rvt")]
+        TipoDeArquivo::Revit => Some(Rota::Revit),
         TipoDeArquivo::Planta => Some(Rota::Planta),
     }
 }
@@ -153,6 +169,31 @@ mod testes {
     fn ifc_e_ifczip() {
         assert_eq!(tipo("casa.ifc"), Some(TipoDeArquivo::Ifc));
         assert_eq!(tipo("casa.ifczip"), Some(TipoDeArquivo::Ifc));
+    }
+
+    /// Sem a chave, o `.rvt` é uma extensão desconhecida, como sempre foi.
+    #[test]
+    fn rvt_so_existe_com_a_chave() {
+        let com_a_chave = cfg!(feature = "rvt");
+        for nome in ["casa.rvt", "CASA.RVT"] {
+            assert_eq!(tipo(nome).is_some(), com_a_chave, "{nome}");
+        }
+        for com_projeto in [true, false] {
+            let grupos = grupos_de_filtro(com_projeto, true);
+            let tem = grupos.iter().any(|(nome, extensoes)| {
+                *nome == "Revit" && extensoes == &["rvt".to_string(), "RVT".to_string()]
+            });
+            assert_eq!(tem, com_a_chave);
+            assert_eq!(grupos.iter().any(|(nome, _)| *nome == "Revit"), com_a_chave);
+        }
+        for outro in ["porta.rfa", "modelo.rte", "casa.rvt.bak"] {
+            assert_eq!(tipo(outro), None, "{outro}");
+        }
+        #[cfg(feature = "rvt")]
+        {
+            assert_eq!(tipo("casa.rvt"), Some(TipoDeArquivo::Revit));
+            assert_eq!(rota_de_importacao(TipoDeArquivo::Revit), Some(Rota::Revit));
+        }
     }
 
     #[test]
@@ -214,6 +255,6 @@ mod testes {
                 .all(|(_, e)| !e.contains(&"axarq".to_string()))
         );
         assert!(grupos.iter().all(|(_, e)| !e.contains(&"skp".to_string())));
-        assert_eq!(grupos.len(), 3);
+        assert_eq!(grupos.len(), 3 + usize::from(cfg!(feature = "rvt")));
     }
 }

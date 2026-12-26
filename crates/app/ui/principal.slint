@@ -434,6 +434,10 @@ export component Janela inherits Window {
     in-out property <bool> pode-pular-modelo-abrindo: false;
     // O programa leva o leitor de .skp (feature `skp`): a tela Sobre credita a OpenSKP.
     in-out property <bool> leitor-skp-presente: false;
+    // O NOTICE da biblioteca rvt, só no programa que leva o leitor de .rvt (feature `rvt`): a tela Sobre
+    // credita a rvt e a windows-sys, e o mostra inteiro. Vazio = sem o leitor.
+    in-out property <string> aviso-da-rvt;
+    property <bool> mostrar-aviso-da-rvt: false;
     // Devolve o teclado à vista 3D (depois de fechar a tela de importação).
     public function focar-vista() {
         root.focar-area();
@@ -840,7 +844,8 @@ export component Janela inherits Window {
                         // Cabe o texto mais longo ("Trazer planta, IFC ou modelo 3D…") sem cortar.
                         largura-menu: 420px;
                         ItemMenu {
-                            texto: "Trazer planta, IFC ou modelo 3D para este projeto…";
+                            texto: root.aviso-da-rvt != "" ? "Trazer planta, IFC, Revit ou modelo 3D para este projeto…"
+                                : "Trazer planta, IFC ou modelo 3D para este projeto…";
                             habilitado: !root.somente-leitura && !root.importando;
                             ativado => { root.trazer-arquivo(); }
                         }
@@ -2840,9 +2845,11 @@ export component Janela inherits Window {
 
     // ---- sobre (o crédito ao Slint é exigência da licença royalty-free)
     if root.mostrar-sobre: Dialogo {
-        largura: 480px;
+        // O aviso da rvt tem linhas de 78 letras: mais estreito que isto, elas alargam o miolo e cortam o resto.
+        largura: root.mostrar-aviso-da-rvt ? 620px : 480px;
         // Com o leitor de .skp, a linha de crédito da OpenSKP e o AboutSlint pedem mais altura.
-        altura: root.leitor-skp-presente ? 664px : 624px;
+        // Com o de .rvt, mais três linhas de crédito; na janela baixa o cartão rola.
+        altura: (root.leitor-skp-presente ? 664px : 624px) + (root.aviso-da-rvt != "" ? 64px : 0px);
         Text {
             text: "Axiordos Arq";
             font-family: Paleta.titulo;
@@ -2880,6 +2887,12 @@ export component Janela inherits Window {
             color: Paleta.texto-suave;
             wrap: word-wrap;
         }
+        if root.aviso-da-rvt != "": Text {
+            text: "Leitura de projetos do Revit (.rvt), em teste, pela biblioteca rvt (Griffin Long), licença Apache-2.0. Limite de memória da leitura pela biblioteca windows-sys (Microsoft), licença MIT ou Apache-2.0.";
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
         Text {
             text: "Interface construída com Slint (slint.dev), usada sob a licença Slint Royalty-free.";
             font-size: 14px;
@@ -2903,7 +2916,20 @@ export component Janela inherits Window {
             alignment: start;
             spacing: 8px;
             Botao { texto: "Créditos"; clicado => { CreditosUi.abrir(); } }
+            if root.aviso-da-rvt != "": Botao {
+                texto: "Aviso da biblioteca rvt";
+                ativo: root.mostrar-aviso-da-rvt;
+                clicado => { root.mostrar-aviso-da-rvt = !root.mostrar-aviso-da-rvt; }
+            }
             Botao { texto: "Fechar"; clicado => { root.mostrar-sobre = false; } }
+        }
+        // No mesmo cartão, que rola: o texto é o do pacote da biblioteca, sem mudança.
+        if root.mostrar-aviso-da-rvt: Text {
+            text: root.aviso-da-rvt;
+            font-family: Paleta.mono;
+            font-size: 11px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
         }
     }
     // Os créditos ficam por cima do Sobre (a ordem no Slint é a de desenho).

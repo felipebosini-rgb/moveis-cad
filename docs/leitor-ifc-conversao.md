@@ -475,7 +475,7 @@ GlobalId vazio ou desconhecido só conta no `IR034`. GlobalId repetido no arquiv
 **`JaEmMalha` não ganha marca.** A parede é o último desenho salvo pelo Revit e entra em referência, sem cálculo com que comparar. Isso não
 quer dizer que ela está certa: o **comprimento não é garantido**, porque o desenho divide os cantos de outro jeito
 (`leitor_rvt::Relatorio::paredes_da_malha`). São de 2 a 31 por projeto nas amostras. Quem mostra essa contagem à pessoa é a tela da
-importação (PR 8 do plano).
+importação ("comprimento não garantido"; ver `docs/leitor-rvt-processo.md`).
 
 **Vão com dúvida.** Quando o GlobalId é o do vão (`IfcOpeningElement`), a marca vai para a abertura, que tem o Id da porta ou da janela dele.
 Se a parede vai para referência, o vão não entra, e a porta em referência não herda a marca: ela tem a própria forma. No Snowdon, os 47
@@ -913,5 +913,5 @@ Quando o arquivo já foi importado e a pessoa importa a versão nova, a compara�
 - **Fase de parede, abertura, piso e forro**: a conversão guarda quando a fase não veio do arquivo (`Axiordos.Fase` nem `Pset_*Common.Status`). Na primeira importação entra como `Existente`; na reimportação, quando ausente no arquivo, preserva a fase marcada no projeto (e sobrescreve quando o arquivo traz `Status` ou `Axiordos.Fase`).
 - **Não há "saiu"**: o que está no projeto e não está no arquivo novo fica como está. Mostrar o que saiu exige guardar de qual arquivo IFC cada objeto veio, o que muda o formato `.axarq`. Decisão pendente com o Felipe (card da etapa 2).
 - **Escolha de níveis**: `Conversao::so_niveis(&[Id<Nivel>])` mantém os níveis escolhidos; um ambiente sem nível fica; cômodo, parede, abertura, piso, forro e malha seguem o que os contém. Os avisos e o relatório continuam os do arquivo inteiro.
-- **App**: a tela de IFC (`crates/app/src/ifc_ui.rs`, `crates/app/ui/ifc.slint`) lê o arquivo numa thread, mostra o resumo, a comparação, os avisos e os níveis, e aplica com `Sessao::aplicar_ifc` (em `crates/editor/src/sessao/ifc.rs`). Importar e Abrir aceitam `.ifc` e `.ifczip`.
+- **App**: a tela de IFC (`crates/app/src/ifc_ui.rs`, `crates/app/ui/ifc.slint`) lê o arquivo numa thread, mostra o resumo, a comparação, os avisos e os níveis, e aplica com `Sessao::aplicar_ifc` (em `crates/editor/src/sessao/ifc.rs`). A comparação também roda em thread, sobre uma cópia do projeto. A tela mostra os avisos da comparação junto dos da conversão, primeiro os dela; com mais de 6, um por código, com "e mais N como este". `recusa` desliga Importar e diz qual objeto impede. Importar e Abrir aceitam `.ifc` e `.ifczip`; com a chave `rvt`, a mesma tela recebe o `.rvt` (`docs/leitor-rvt-processo.md`).
 - **Crédito**: a tela Sobre cita a ifc-lite (LTplus AG), licença MPL-2.0, e o endereço do código-fonte (ver `docs/leitor-ifc-licencas.md`).

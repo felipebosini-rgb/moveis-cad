@@ -162,7 +162,7 @@ pub use fusivel::{
     SuspeitoDoRender, estourou_limiar_fusivel,
 };
 #[cfg(feature = "ifc_leitura")]
-pub use ifc::ler_ifc;
+pub use ifc::{ler_ifc, ler_ifc_do_revit};
 pub use importar::{
     ObjetoDoAcervoPreparado, PedidoDeImportacao, buscar_recurso_por_impressao_de_geometria,
     deduplicar_recurso_por_geometria,
@@ -212,7 +212,7 @@ mod planta_modelo;
 pub use planta_modelo::{CamposADefinir, PropriedadesDaAbertura, PropriedadesDaParede};
 mod saidas;
 mod vista_de_corte;
-pub use a_conferir::{LinhaAConferir, PassoConferido, TipoAConferir};
+pub use a_conferir::{LinhaAConferir, PassoConferido, TipoAConferir, objeto_citado};
 pub use a_definir::LinhaADefinir;
 pub use saidas::aviso_de_versao_anterior;
 pub use saidas::{

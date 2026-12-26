@@ -1,6 +1,6 @@
 # Leitura do Revit em outro processo
 
-Status: 25/12/2026, etapa "PR 7" do plano de abrir arquivos do Revit. O mecanismo está pronto; a tela que o usa vem na etapa seguinte. Código em `crates/app/src/leitura_rvt/`, só com a chave `rvt` do `app`, **desligada por padrão**. Sem ela, o programa entregue não ganha dependência nem comportamento.
+Status: 26/12/2026, etapa "PR 8" do plano de abrir arquivos do Revit: a leitura e a tela que a usa. Código em `crates/app/src/leitura_rvt/` (o processo), `crates/app/src/revit_ui.rs` (os textos) e `crates/app/src/ifc_ui.rs` (a tela, a mesma do IFC), só com a chave `rvt` do `app`, **desligada por padrão**. Sem ela, o programa entregue não ganha dependência nem comportamento.
 
 ## Por que
 
@@ -13,7 +13,7 @@ A proteção vale para a leitura do `.rvt`. A conversão do IFC para os nossos o
 1. O programa cria uma pasta de leitura e grava nela o **pedido**: o caminho do `.rvt` e o prazo.
 2. Chama a si mesmo com `--axiordos-interno-ler-revit <pasta>`. Reconhecer esse argumento é a primeira coisa do `main`, antes da configuração, da janela e da placa de vídeo.
 3. No Windows, põe o filho num *Job Object* com teto de 4 GB. Só então manda o sinal de começar, um byte pela entrada padrão. O filho não lê nada antes dele.
-4. O filho lê o arquivo com o `leitor_rvt` e grava a **resposta**: o IFC e o relatório inteiro, ou a mensagem de erro.
+4. O filho confere o ano do arquivo, que sai em milissegundos, e recusa logo a versão que o programa não aceita (ver "Versões"). Depois lê o arquivo com o `leitor_rvt` e grava a **resposta**: o IFC e o relatório inteiro, ou a mensagem de erro.
 5. O programa confere a resposta (assinatura com versão, tamanho exato, SHA-256 do IFC e do relatório, todos os campos) e apaga a pasta. Resposta cortada, a mais ou estragada é erro, nunca projeto pela metade.
 
 O argumento passado à mão não faz nada: sem uma pasta de leitura com um pedido de verdade, o programa sai com código 2, sem ler nem gravar.
@@ -30,7 +30,7 @@ O argumento passado à mão não faz nada: sem uma pasta de leitura com um pedid
 | Memória do filho, **só no Windows** | 4 GB |
 
 - **Cancelar** não espera a leitura: o filho é morto na hora. Soltar o `EmCurso` também cancela.
-- **A tela nunca passa do prazo mais a folga:** se a thread de trabalho ficar presa numa chamada do sistema (disco de rede que não responde, por exemplo), `passo()` devolve o tempo esgotado assim mesmo. Quem usa `ler` direto não tem essa garantia.
+- **A tela nunca passa do prazo mais a folga:** se a thread de trabalho ficar presa numa chamada do sistema (disco de rede que não responde, por exemplo), `passo()` devolve o tempo esgotado assim mesmo.
 - **O programa sumiu:** a entrada padrão do filho fecha e ele se encerra. No Windows, o sistema também o encerra quando o *Job Object* fecha.
 - Se o *Job Object* não puder ser criado, a leitura não começa.
 - O filho não tem cano que encha: a saída padrão é descartada, e a de erro vai para um arquivo da pasta, com limite.
@@ -60,23 +60,63 @@ A mensagem própria ("Faltou memória para ler este projeto") sai em dois casos:
 - Fica na pasta de cache do usuário (`%LOCALAPPDATA%\AxiordosArq\leitura-revit` no Windows), e não na temporária do sistema, que pode ser de todos. No Unix, só o dono entra. No Windows, vale a permissão que ela herda da pasta do usuário.
 - O nome é sorteado, e criar falha se ele já existir.
 - É apagada em todo caminho de uma leitura que chega ao fim: sucesso, erro, cancelamento e prazo.
-- **Fechar o programa no meio da leitura:** a thread de trabalho morre com o programa, antes de apagar a pasta. Por isso a saída tem que chamar `EmCurso::encerrar()`, que cancela e espera até 1 s pela limpeza. Sem essa chamada, ou se 1 s não bastar, o filho se encerra sozinho, mas a pasta, com o pedido e talvez parte do IFC, fica até a próxima abertura.
+- **Fechar o programa no meio da leitura:** a thread de trabalho morre com o programa, antes de apagar a pasta. Por isso o `main` chama `EstadoIfc::encerrar()` nos dois fins dele (depois do `app.run()` e no caminho de erro, que sai por `process::exit`): ela cancela tudo e espera até 1 s, somando as leituras já canceladas, pela limpeza. Se 1 s não bastar, o filho se encerra sozinho, mas a pasta, com o pedido e talvez parte do IFC, fica até a próxima abertura.
 - Se o programa cair no meio, a sobra é limpa na próxima abertura. Quem lê segura um bloqueio do sistema num arquivo da pasta, então a limpeza não toca na de outra janela aberta do programa. Ela só apaga os arquivos que conhece e não segue ligações.
 - O nome e o caminho do arquivo do cliente não vão para log. Ficam no pedido (e talvez na saída de erro do filho), e somem com a pasta.
 
-## Para a tela
+## Versões
 
-- `EmCurso::iniciar(caminho)` começa; o tique da janela chama `passo()`, que devolve o progresso ou o fim; `cancelar()` faz o `passo()` seguinte já devolver o fim.
-- **Ao fechar o programa**, chame `encerrar()`, no fim do `main`, depois do `app.run()`, junto de `projeto.encerrar(false)`. Chame também no caminho de erro do `app.run()`, que sai por `process::exit` e nunca chega ao fim do `main`. Depois de `cancelar()`, guarde o `EmCurso` até a thread acabar: sem ele, ninguém espera a limpeza. Ainda não está ligado: até a tela existir, não há leitura para encerrar.
-- `ler(caminho, &cancelar)` é a mesma leitura sem thread própria, para seguir com a conversão do IFC na mesma thread de trabalho. Bloqueia: nunca na thread da janela. Quem a usa cuida também da espera ao fechar o programa.
-- O `Display` da `Falha` é a mensagem para a pessoa.
-- A linha `#[expect(dead_code, ...)]` do módulo, no `main.rs`, sai quando a tela usar tudo.
+Decididas em `leitura_rvt/versao.rs`, pelo ano gravado no arquivo. O filho confere antes de ler, e a tela confere de novo com o ano do relatório.
+
+| Ano | O que acontece |
+|---|---|
+| 2024 | Entra, com o aviso "Leitura do Revit em teste: confira as medidas antes de orçar ou cortar" |
+| 2015 a 2023 e 2025 a 2027 | Entra, com o aviso forte "Versão não conferida" |
+| Outros, ou sem ano | Recusada, com o passo a passo para exportar o IFC no Revit |
+
+O `leitor_rvt` aceita também de 2008 a 2014; a recusa desses anos é do programa.
+
+## A tela
+
+A pessoa escolhe o `.rvt` pelo mesmo caminho do IFC (Abrir, ou "Trazer arquivo para este projeto"). As fases são as de `ifc_ui::Fase`:
+
+1. **Lendo**, no processo filho, com o tempo corrido.
+2. **Montando**: o IFC vira objetos nossos (`editor::ler_ifc_do_revit`), numa thread de trabalho do programa.
+3. **Comparando**: a prévia contra uma cópia do projeto, também em thread. Se o projeto ou os níveis marcados mudarem no meio, a conta é refeita, e Importar espera.
+4. **Prévia**, ou **falha**, com a mensagem, o passo a passo do IFC e o detalhe para o suporte. Nada entra no projeto antes de a pessoa confirmar.
+
+- **Cancelar** vale em todas as fases e fecha a tela na hora. A leitura e a conversão canceladas ficam guardadas até acabarem, e o que elas entregarem é jogado fora. A conversão não para no meio: a próxima espera a cancelada terminar.
+- **A prévia mostra** o ano; as paredes editáveis, em referência e a conferir, por motivo; as de comprimento não garantido (`JaEmMalha`); o que pode faltar no modelo; os objetos que vieram de um IFC e passariam a ser do Revit; a comparação e os avisos.
+- **`Comparacao::recusa`** desliga Importar e diz qual objeto impede, sem nome de campo. Vale também para o IFC comum.
+- **A faixa depois de importar** diz quantos itens ficaram a conferir e onde está a lista.
+- **Aplicar** ainda roda na thread da janela, como no IFC: num projeto grande a janela para enquanto os objetos entram. A tela mostra "Importando…" antes de começar.
+
+Tempos em release, com 12 amostras de 6 a 132 MB (4 núcleos, Linux; em debug, a leitura da maior de arquitetura passa de 60 s):
+
+| Etapa | Menor | Maior |
+|---|---|---|
+| Ano do arquivo | 7 ms | 0,5 s |
+| Leitura no outro processo | 2 s | 50 s |
+| Conversão | 0,4 s | 7,4 s |
+| Prévia (comparação com um projeto vazio) | 5 ms | 36 ms |
+| Aplicar (a janela para) | 0,4 s | 14,3 s |
+
+## Instalador
+
+O instalador de venda sai **sem** a chave. O `release-windows.yml` tem a entrada `leitura_revit`, desligada por padrão, que gera um instalador com outro nome (`teste-revit`) e não aceita ser publicado como release. O `empacotar` confere pelos bytes do programa se o leitor está dentro: recusa empacotar um programa com o leitor sem o pedido expresso, e o contrário. Os créditos da `rvt` só aparecem quando o leitor está lá.
 
 ## Testes
 
 ```
 cargo test -p app --locked --features rvt leitura_rvt      # o pai contra filhos bons e defeituosos
 cargo test -p app --locked --features rvt --test leitura_rvt   # o executável de verdade no papel do filho
+cargo test -p app --locked --features rvt -- revit_ui ifc_ui tipo_de_arquivo   # os textos, as fases e o cancelamento
+```
+
+Com projetos de verdade, que não entram no repositório (ler, converter, prévia, aplicar, salvar e reabrir igual, um por vez):
+
+```
+LEITOR_RVT_REAIS=/pasta cargo test --release -p app --locked --features rvt --bin axiordos-arq -- --ignored --nocapture arquivos_de_verdade
 ```
 
 Só rodam no Windows, pelo CI: o teto (`o_teto_do_windows_derruba_so_o_filho` e `quem_encosta_no_teto_e_sai_calado_ficou_sem_memoria`), o encerramento junto com o programa (`o_windows_encerra_o_filho_junto_com_o_programa`) e a limpeza com junção (`a_limpeza_nao_segue_juncao`).

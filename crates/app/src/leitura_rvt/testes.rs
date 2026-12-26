@@ -87,16 +87,16 @@ fn chamar_papel(papel: &str, pasta: &Path, vivo: &Path) -> Command {
     comando
 }
 
-/// Um teste com a base das leituras, o arquivo de vida do filho e o canal de cancelar.
-struct Cena {
-    base: PastaDeTeste,
+/// Um teste com a base das leituras, o arquivo de vida do filho e o canal de cancelar. A tela também a usa.
+pub struct Cena {
+    pub base: PastaDeTeste,
     vivo: PastaDeTeste,
     seguir: Option<Sender<()>>,
     cancelar: Receiver<()>,
 }
 
 impl Cena {
-    fn nova() -> Self {
+    pub fn nova() -> Self {
         let (seguir, cancelar) = mpsc::channel();
         Self {
             base: PastaDeTeste::nova(),
@@ -106,11 +106,11 @@ impl Cena {
         }
     }
 
-    fn vivo(&self) -> PathBuf {
+    pub fn vivo(&self) -> PathBuf {
         self.vivo.0.join("vivo")
     }
 
-    fn ajustes(&self, papel: &'static str) -> Ajustes {
+    pub fn ajustes(&self, papel: &'static str) -> Ajustes {
         let vivo = self.vivo();
         Ajustes {
             base: Some(self.base.0.clone()),
@@ -132,7 +132,7 @@ impl Cena {
         resultado
     }
 
-    fn conferir_que_nada_sobrou(&self) {
+    pub fn conferir_que_nada_sobrou(&self) {
         assert!(self.base.vazia(), "sobrou pasta de leitura");
         assert!(!esta_vivo(&self.vivo()), "sobrou o filho");
         // No Linux, também não pode sobrar zumbi: o número dele some do sistema.
@@ -145,11 +145,11 @@ impl Cena {
 }
 
 /// Se algum processo segura o arquivo de vida.
-fn esta_vivo(vivo: &Path) -> bool {
+pub fn esta_vivo(vivo: &Path) -> bool {
     File::open(vivo).is_ok_and(|arquivo| arquivo.try_lock().is_err())
 }
 
-fn esperar_ate(o_que: &str, pronto: impl Fn() -> bool) {
+pub fn esperar_ate(o_que: &str, pronto: impl Fn() -> bool) {
     let inicio = Instant::now();
     while !pronto() {
         assert!(inicio.elapsed() < NO_MAXIMO, "não aconteceu: {o_que}");
@@ -270,6 +270,20 @@ fn papel_do_filho() {
     };
     match papel.as_str() {
         "certo" => exit(filho::atender(&pasta)),
+        // Entrega o arquivo do pedido como se fosse o IFC que a leitura escreveu, com o ano que está no nome.
+        "entrega_o_arquivo" => {
+            assert!(filho::esperar_o_comeco());
+            let pedido = Pedido::de_bytes(&fs::read(pasta.join(PEDIDO)).unwrap()).unwrap();
+            let ano = pedido.caminho.file_stem().unwrap().to_str().unwrap();
+            let leitura = Leitura {
+                ifc: fs::read(&pedido.caminho).unwrap(),
+                relatorio: Relatorio {
+                    ano: ano.parse().unwrap(),
+                    ..Relatorio::default()
+                },
+            };
+            exit(filho::responder(&pasta, &Ok(leitura)));
+        }
         "cai" => {
             assert!(filho::esperar_o_comeco());
             gravar(&resposta_certa()[..1000]);
@@ -404,6 +418,40 @@ fn a_recusa_do_leitor_chega_com_a_mensagem_dele() {
             Falha::Recusada(erro.to_string())
         );
     }
+}
+
+/// A versão que o programa não aceita sai com o ano e o caminho pelo IFC, sem a leitura completa: a amostra com o
+/// ano trocado se leria até o fim.
+#[test]
+fn a_versao_nao_aceita_e_recusada_com_o_ano() {
+    let cena = Cena::nova();
+    let fora = PastaDeTeste::nova();
+    let caminho = fora.0.join("antigo.rvt");
+    for (ano, aceito) in [(2014, false), (2015, true), (2027, true), (2028, false)] {
+        fs::write(&caminho, amostra_do_ano(ano)).unwrap();
+        let resultado = cena.ler_com(&caminho, &cena.ajustes("certo"));
+        if aceito {
+            assert_eq!(resultado.unwrap().relatorio.ano, ano);
+        } else {
+            let erro = leitor_rvt::Erro::VersaoNaoLida { ano }.to_string();
+            assert!(erro.contains(&ano.to_string()) && erro.contains("IFC"));
+            assert_eq!(resultado.unwrap_err(), Falha::Recusada(erro));
+        }
+    }
+}
+
+/// A amostra de 2024 com outro ano no cabeçalho.
+fn amostra_do_ano(ano: u32) -> Vec<u8> {
+    let utf16 = |t: &str| -> Vec<u8> { t.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let mut bytes = fs::read(amostra()).unwrap();
+    let achado = utf16("2024 ");
+    let onde = bytes
+        .windows(achado.len())
+        .position(|j| j == achado)
+        .expect("o ano no cabeçalho");
+    let novo = utf16(&ano.to_string());
+    bytes[onde..onde + novo.len()].copy_from_slice(&novo);
+    bytes
 }
 
 /// Lê a amostra copiada com o nome dado e confere que o original não mudou.
@@ -838,7 +886,7 @@ fn encerrar_limpa_tudo_e_tem_limite() {
     let leitura = EmCurso::iniciar_com(amostra(), cena.ajustes("mudo")).unwrap();
     esperar_ate("o filho começou", || esta_vivo(&cena.vivo()));
     assert!(leitura.encerrar_em(LOGO), "não encerrou a tempo");
-    // Sem esperar mais nada: quando `encerrar` volta, já está limpo.
+    // Sem esperar mais nada: quando `encerrar_em` volta, já está limpo.
     cena.conferir_que_nada_sobrou();
 
     let cena = Cena::nova();
@@ -846,7 +894,7 @@ fn encerrar_limpa_tudo_e_tem_limite() {
     let leitura = EmCurso::iniciar_com(amostra(), ajustes).unwrap();
     esperar_ate("a leitura começou", || !cena.base.vazia());
     let inicio = Instant::now();
-    assert!(!leitura.encerrar());
+    assert!(!leitura.encerrar_em(ESPERA_AO_FECHAR));
     let tempo = inicio.elapsed();
     assert!(
         tempo >= ESPERA_AO_FECHAR && tempo < ESPERA_AO_FECHAR + LOGO,

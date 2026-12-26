@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 
-use leitor_ifc::{Conversao, ErroAplicacao, OpcoesConversao, ResumoAplicacao};
+use leitor_ifc::{
+    Conversao, ErroAplicacao, OpcoesConversao, OpcoesDoRevit, ResumoAplicacao, SuspeitaDoRevit,
+};
 use modelo::Recurso;
 use vista3d::ChaveCena;
 
@@ -20,6 +22,23 @@ pub fn ler_ifc(bytes: Vec<u8>) -> Result<Conversao, leitor_ifc::Erro> {
         bytes,
         &leitor_ifc::Opcoes::default(),
         &OpcoesConversao::default(),
+    )
+}
+
+/// Como [`ler_ifc`], para o IFC que o `leitor_rvt` escreveu a partir de um `.rvt`: liga as regras do Revit e
+/// marca "A CONFERIR" o que as `suspeitas` (o relatório daquela leitura) apontam.
+pub fn ler_ifc_do_revit(
+    bytes: Vec<u8>,
+    suspeitas: Vec<SuspeitaDoRevit>,
+) -> Result<Conversao, leitor_ifc::Erro> {
+    leitor_ifc::converter_bytes(
+        bytes,
+        &leitor_ifc::Opcoes::default(),
+        &OpcoesConversao {
+            revit: OpcoesDoRevit::ligadas(),
+            suspeitas_do_revit: suspeitas,
+            ..OpcoesConversao::default()
+        },
     )
 }
 

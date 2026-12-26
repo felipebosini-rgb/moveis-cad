@@ -124,6 +124,9 @@ const PILHA_THREAD: usize = 64 * 1024 * 1024;
 /// Assinatura de contêiner OLE/CFB, que todo arquivo do Revit tem no começo.
 const ASSINATURA_OLE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
+/// O `NOTICE` da biblioteca `rvt`, inteiro: a Apache-2.0 pede que ele acompanhe o programa que a leva.
+pub const AVISO_DA_RVT: &str = include_str!("../licencas/NOTICE-rvt.txt");
+
 /// Um projeto lido: o IFC4 em memória e o relatório do que a leitura encontrou.
 pub struct Leitura {
     /// IFC4 em STEP, pronto para `leitor_ifc::ler_bytes`.
@@ -189,6 +192,30 @@ pub fn ler_arquivo(caminho: impl AsRef<Path>, opcoes: &Opcoes) -> Result<Leitura
         return Err(Erro::ArquivoMudou);
     }
     ler_bytes(bytes, opcoes)
+}
+
+/// O ano da versão do Revit em que o projeto foi salvo, sem ler o resto dele. Serve para recusar logo a versão
+/// que quem chama não aceita; a leitura completa só a informa no fim.
+///
+/// `None` se o ano não saiu, por qualquer motivo (não abriu, não é do Revit, passa do limite, está danificado):
+/// quem diz o motivo é [`ler_arquivo`]. Lê o arquivo inteiro para a memória, na thread de quem chamou, e o solta.
+pub fn ano_do_arquivo(caminho: impl AsRef<Path>, opcoes: &Opcoes) -> Option<u32> {
+    let caminho = caminho.as_ref();
+    // Antes do `open`: abrir um FIFO bloquearia para sempre.
+    if !std::fs::metadata(caminho).ok()?.is_file() {
+        return None;
+    }
+    let limites = OpenLimits {
+        max_file_bytes: opcoes.tamanho_maximo_arquivo,
+        max_stream_bytes: opcoes.conteudo_maximo_por_fluxo,
+        ..OpenLimits::default()
+    };
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut arquivo = RevitFile::open_with_limits(caminho, limites).ok()?;
+        Some(arquivo.basic_file_info().ok()?.version)
+    }))
+    .ok()
+    .flatten()
 }
 
 /// Lê um projeto do Revit que já está na memória (aceita `Vec<u8>`, sem cópia, ou `&[u8]`).

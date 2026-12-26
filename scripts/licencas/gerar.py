@@ -1,7 +1,9 @@
 """Gera o LICENCAS-DE-TERCEIROS.txt: os avisos de licença das bibliotecas que vão dentro do programa.
 
 Uso, na raiz do repositório:
-  python scripts/licencas/gerar.py --saida <arquivo>
+  python scripts/licencas/gerar.py --saida <arquivo> [--com-leitor-de-revit]
+
+O --com-leitor-de-revit é só do instalador de teste: o programa compilado com a chave rvt.
 
 Roda o cargo-about 0.9.3 (configurado em about.toml, com o modelo about.hbs) para o programa
 (crates/app) e para o instalador (crates/instalador), e junta o resultado com os textos fixos
@@ -54,6 +56,17 @@ TEXTOS_DE_TERCEIROS = (
         "SketchCraft (vista 2D do corte 3D), licença MIT",
         RAIZ / "third_party" / "sketchcraft-core" / "LICENSE",
     ),
+)
+
+# Só com o leitor de .rvt (--com-leitor-de-revit): a chave do crates/app, os textos da rvt e o nome dela na lista
+# de bibliotecas do programa. A Apache-2.0 pede o NOTICE junto.
+CHAVE_DO_REVIT = "rvt"
+TEXTOS_DO_REVIT = (
+    (
+        "rvt (leitura de .rvt), licença Apache-2.0",
+        RAIZ / "crates" / "leitor_rvt" / "licencas" / "LICENSE-rvt.txt",
+    ),
+    ("rvt (leitura de .rvt), NOTICE", RAIZ / "crates" / "leitor_rvt" / "licencas" / "NOTICE-rvt.txt"),
 )
 
 # Bibliotecas que o programa traz: cada uma tem de aparecer como item da lista "Bibliotecas do
@@ -236,13 +249,19 @@ def conferir_nomes_no_arquivo(texto):
         raise ErroDeLicencas("o resultado não cita: " + ", ".join(faltam))
 
 
-def conferir_bibliotecas_do_programa(texto_programa):
-    """Cada biblioteca obrigatória tem de ser um item da lista do cargo-about ("- nome versão")."""
-    faltam = [
-        nome
-        for nome in NOMES_NO_PROGRAMA
-        if not re.search(rf"(?m)^- {re.escape(nome)} \S", texto_programa)
-    ]
+def conferir_bibliotecas_do_programa(texto_programa, com_revit=False):
+    """Cada biblioteca obrigatória tem de ser um item da lista do cargo-about ("- nome versão"). A rvt está nela
+    se, e só se, o programa leva o leitor de .rvt."""
+
+    def na_lista(nome):
+        return re.search(rf"(?m)^- {re.escape(nome)} \S", texto_programa) is not None
+
+    if na_lista(CHAVE_DO_REVIT) and not com_revit:
+        raise ErroDeLicencas(
+            f"a lista '{TITULO_PROGRAMA}' traz a rvt sem --com-leitor-de-revit: ela não vai ao programa de venda"
+        )
+    esperados = NOMES_NO_PROGRAMA + ((CHAVE_DO_REVIT,) if com_revit else ())
+    faltam = [nome for nome in esperados if not na_lista(nome)]
     if faltam:
         raise ErroDeLicencas(
             f"a lista '{TITULO_PROGRAMA}' do cargo-about não traz: " + ", ".join(faltam)
@@ -399,7 +418,7 @@ def montar_texto(partes):
     return "\n\n".join(parte.strip() for parte in partes if parte.strip()) + "\n"
 
 
-def gerar_bibliotecas(comando, manifesto, nome_temporario, pasta_tmp):
+def gerar_bibliotecas(comando, manifesto, nome_temporario, pasta_tmp, chaves=()):
     saida = pasta_tmp / nome_temporario
     cmd = comando + [
         "about",
@@ -414,6 +433,8 @@ def gerar_bibliotecas(comando, manifesto, nome_temporario, pasta_tmp):
         "-o",
         str(saida),
     ]
+    for chave in chaves:
+        cmd += ["--features", chave]
     try:
         resultado = subprocess.run(
             cmd,
@@ -438,19 +459,29 @@ def gerar_bibliotecas(comando, manifesto, nome_temporario, pasta_tmp):
     return ler_texto(saida)
 
 
-def gerar_todas_as_bibliotecas(comando):
+def gerar_todas_as_bibliotecas(comando, com_revit=False):
     """Roda o cargo-about para o programa e para o instalador ao mesmo tempo, numa pasta temporária."""
     with tempfile.TemporaryDirectory(prefix="licencas-") as pasta:
         pasta_tmp = Path(pasta)
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(MANIFESTOS)) as pool:
             futuros = [
-                (titulo, pool.submit(gerar_bibliotecas, comando, manifesto, nome, pasta_tmp))
+                (
+                    titulo,
+                    pool.submit(
+                        gerar_bibliotecas,
+                        comando,
+                        manifesto,
+                        nome,
+                        pasta_tmp,
+                        (CHAVE_DO_REVIT,) if com_revit and titulo == TITULO_PROGRAMA else (),
+                    ),
+                )
                 for titulo, manifesto, nome in MANIFESTOS
             ]
             return [(titulo, futuro.result()) for titulo, futuro in futuros]
 
 
-def montar_arquivo():
+def montar_arquivo(com_revit=False):
     comando = comando_cargo()
     conferir_cargo_about(comando)
     avisos = ler_texto(AVISOS_FIXOS)
@@ -462,11 +493,13 @@ def montar_arquivo():
     fontes.append(bloco(f"Arquivo {FONTES[1].name}", ler_texto(FONTES[1])))
 
     textos = [bloco(titulo, ler_texto(caminho)) for titulo, caminho in TEXTOS_DE_TERCEIROS]
+    if com_revit:
+        textos += [bloco(titulo, ler_texto(caminho)) for titulo, caminho in TEXTOS_DO_REVIT]
 
-    bibliotecas = gerar_todas_as_bibliotecas(comando)
+    bibliotecas = gerar_todas_as_bibliotecas(comando, com_revit)
     for titulo, texto in bibliotecas:
         if titulo == TITULO_PROGRAMA:
-            conferir_bibliotecas_do_programa(texto)
+            conferir_bibliotecas_do_programa(texto, com_revit)
     citadas = versoes_citadas(avisos)
     bibliotecas = [
         (titulo, conferir_copyright_generico(texto, titulo, citadas)) for titulo, texto in bibliotecas
@@ -503,9 +536,14 @@ def principal(argv=None):
         type=Path,
         help="arquivo de texto a gravar (ex.: dist\\programa\\LICENCAS-DE-TERCEIROS.txt)",
     )
+    analisador.add_argument(
+        "--com-leitor-de-revit",
+        action="store_true",
+        help="o programa foi compilado com a chave rvt (só o instalador de teste)",
+    )
     argumentos = analisador.parse_args(argv)
     try:
-        texto = montar_arquivo()
+        texto = montar_arquivo(argumentos.com_leitor_de_revit)
         argumentos.saida.parent.mkdir(parents=True, exist_ok=True)
         argumentos.saida.write_text(texto, encoding="utf-8")
     except ErroDeLicencas as erro:

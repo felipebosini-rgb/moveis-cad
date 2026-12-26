@@ -1,9 +1,10 @@
-// Tela de importação de IFC: o que entra e o que muda no projeto (comparação por GlobalId), os
-// avisos e os níveis a trazer. Toda a conta mora no `editor` e em `ifc_ui.rs`; aqui só se desenha
-// o que o Rust manda e se devolvem os cliques.
+// Tela de importação de IFC e de projeto do Revit: o que entra e o que muda no projeto (comparação por
+// GlobalId), os avisos e os níveis a trazer. O título e os botões ficam parados e o meio rola. Toda a conta
+// mora no `editor`, em `ifc_ui.rs` e em `revit_ui.rs`; aqui só se desenha o que o Rust manda (texto vazio não
+// aparece) e se devolvem os cliques.
 
 import { Paleta, Botao, Dialogo } from "estilo.slint";
-import { CheckBox } from "std-widgets.slint";
+import { CheckBox, ScrollView } from "std-widgets.slint";
 
 export struct NivelIfcUi {
     nome: string,
@@ -14,9 +15,21 @@ export global IfcUi {
     in property <bool> aberta: false;
     // Enquanto o arquivo é lido em segundo plano: a tela mostra só o nome e o botão Cancelar.
     in property <bool> lendo: false;
+    // O projeto do Revit não foi lido: o motivo vem em `recusa`, e só há o que fechar.
+    in property <bool> falhou: false;
     in property <string> titulo;
+    // O quanto confiar na leitura do Revit; com `confianca-baixa`, o aviso sai mais forte.
+    in property <string> confianca;
+    in property <bool> confianca-baixa: false;
+    in property <string> recusa;
+    in property <string> incompleto;
+    in property <string> vieram-de-ifc;
     in property <string> resumo;
+    in property <string> paredes;
     in property <string> diferencas;
+    // Na falha: o passo a passo do IFC e o detalhe para o suporte.
+    in property <string> passos;
+    in property <string> detalhe;
     in property <string> avisos;
     in property <[NivelIfcUi]> niveis;
     in property <bool> pode-importar: false;
@@ -26,10 +39,38 @@ export global IfcUi {
     callback cancelar();
 }
 
+// Um aviso que a pessoa precisa ler antes de importar.
+component CaixaDeAviso inherits Rectangle {
+    in property <string> texto;
+    in property <bool> forte: false;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.forte ? Paleta.erro-borda : Paleta.ambar-borda;
+    background: root.forte ? Paleta.erro-fundo : Paleta.ambar-fundo;
+    VerticalLayout {
+        padding: 10px;
+        Text {
+            text: root.texto;
+            font-size: 14px;
+            font-weight: root.forte ? 600 : 400;
+            color: root.forte ? Paleta.erro-texto : Paleta.ambar-texto;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component Trecho inherits Text {
+    font-size: 14px;
+    color: Paleta.texto-suave;
+    wrap: word-wrap;
+}
+
 export component TelaIfc inherits Dialogo {
     largura: 640px;
     altura: 620px;
     VerticalLayout {
+        // Enche o cartão: o meio rola e os botões ficam sempre à vista.
+        height: root.altura-util;
         spacing: 10px;
         Text {
             text: IfcUi.titulo;
@@ -38,39 +79,49 @@ export component TelaIfc inherits Dialogo {
             color: Paleta.petroleo;
             wrap: word-wrap;
         }
-        Text {
-            text: IfcUi.resumo;
-            font-size: 14px;
-            color: Paleta.texto-suave;
-            wrap: word-wrap;
-        }
-        Text {
-            text: IfcUi.diferencas;
-            font-size: 14px;
-            color: Paleta.texto-suave;
-            wrap: word-wrap;
-        }
-        if !IfcUi.lendo && IfcUi.niveis.length > 0: VerticalLayout {
-            spacing: 4px;
-            Text {
-                text: "Níveis a trazer";
-                font-size: 13px;
-                font-weight: 600;
-                color: Paleta.rotulo;
+        ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            VerticalLayout {
+                alignment: start;
+                spacing: 10px;
+                // O lugar da barra de rolagem.
+                padding-right: 14px;
+                if IfcUi.recusa != "": CaixaDeAviso { texto: IfcUi.recusa; forte: true; }
+                if IfcUi.confianca != "": CaixaDeAviso { texto: IfcUi.confianca; forte: IfcUi.confianca-baixa; }
+                if IfcUi.vieram-de-ifc != "": CaixaDeAviso { texto: IfcUi.vieram-de-ifc; }
+                if IfcUi.incompleto != "": CaixaDeAviso { texto: IfcUi.incompleto; }
+                if IfcUi.passos != "": Trecho { text: IfcUi.passos; }
+                if IfcUi.resumo != "": Trecho { text: IfcUi.resumo; }
+                if IfcUi.paredes != "": Trecho { text: IfcUi.paredes; }
+                if IfcUi.diferencas != "": Trecho { text: IfcUi.diferencas; }
+                if IfcUi.niveis.length > 0: VerticalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: "Níveis a trazer";
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: Paleta.rotulo;
+                    }
+                    for nivel[i] in IfcUi.niveis: CheckBox {
+                        text: nivel.nome;
+                        checked: nivel.marcado;
+                        toggled => { IfcUi.alternar-nivel(i); }
+                    }
+                }
+                if IfcUi.avisos != "": Trecho {
+                    text: IfcUi.avisos;
+                    font-size: 13px;
+                    color: Paleta.rotulo;
+                }
+                if IfcUi.detalhe != "": Trecho {
+                    text: IfcUi.detalhe;
+                    font-size: 12px;
+                    color: Paleta.rotulo;
+                }
             }
-            for nivel[i] in IfcUi.niveis: CheckBox {
-                text: nivel.nome;
-                checked: nivel.marcado;
-                toggled => { IfcUi.alternar-nivel(i); }
-            }
         }
-        if IfcUi.avisos != "": Text {
-            text: IfcUi.avisos;
-            font-size: 13px;
-            color: Paleta.rotulo;
-            wrap: word-wrap;
-        }
-        Text {
+        if IfcUi.mensagem != "": Text {
             text: IfcUi.mensagem;
             font-size: 13px;
             color: Paleta.rotulo;
@@ -79,13 +130,16 @@ export component TelaIfc inherits Dialogo {
         HorizontalLayout {
             alignment: start;
             spacing: 8px;
-            Botao {
+            if !IfcUi.falhou: Botao {
                 texto: "Importar";
                 ativo: true;
                 habilitado: IfcUi.pode-importar;
                 clicado => { IfcUi.confirmar(); }
             }
-            Botao { texto: "Cancelar"; clicado => { IfcUi.cancelar(); } }
+            Botao {
+                texto: IfcUi.falhou ? "Fechar" : "Cancelar";
+                clicado => { IfcUi.cancelar(); }
+            }
         }
     }
 }

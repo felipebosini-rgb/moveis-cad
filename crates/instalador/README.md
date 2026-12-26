@@ -72,6 +72,12 @@ ordem importa: primeiro o pacote, depois o instalador.
    pasta com `python scripts\licencas\gerar.py --saida <pasta>\LICENCAS-DE-TERCEIROS.txt`. O script
    roda o cargo-about 0.9.3 (`cargo install --locked cargo-about@0.9.3 --features cli`) e leva uns dois
    minutos. Sem o arquivo, a pasta do programa é recusada.
+   **Instalador de teste com a leitura do Revit:** o instalador de venda sai sem ela, e o empacotador
+   recusa um programa compilado com a chave `rvt`. Para um instalador de teste, compile com
+   `cargo build --release --locked -p app --features rvt`, copie também
+   `crates\leitor_rvt\licencas\LICENSE-rvt.txt` e `NOTICE-rvt.txt`, gere os avisos com
+   `gerar.py --com-leitor-de-revit` e passe `--instalador-de-teste revit` ao empacotador. O nome do arquivo
+   de saída tem de conter `teste-revit`.
 
 3. Gerar o pacote (use caminhos absolutos):
 

@@ -8,7 +8,7 @@
 
 use modelo::{
     Alteracao, Etiqueta, Forro, Id, IdQualquer, MotivoAConferir, Nivel, NomeTabela, Objeto,
-    ObjetoMalha, PREFIXO_A_CONFERIR, Piso, PontoPlanta, Projeto, Registro,
+    ObjetoMalha, PREFIXO_A_CONFERIR, Piso, Ponto, PontoPlanta, Projeto, Registro,
 };
 use vista3d::matematica::Caixa3;
 
@@ -353,6 +353,58 @@ fn descricao_do_objeto(projeto: &Projeto, objeto: IdQualquer) -> String {
         _ => None,
     };
     com_nome(nome)
+}
+
+/// Qual é o objeto citado na mensagem de um `modelo::Erro` ("parede <id>: o campo..."), como a pessoa o conhece: o
+/// primeiro que está no projeto ou, se nenhum está, o tipo do primeiro. `None` se a mensagem não cita objeto da obra.
+pub fn objeto_citado(projeto: &Projeto, mensagem: &str) -> Option<String> {
+    const DA_OBRA: [NomeTabela; 15] = [
+        NomeTabela::Niveis,
+        NomeTabela::Ambientes,
+        NomeTabela::Paredes,
+        NomeTabela::Aberturas,
+        NomeTabela::Comodos,
+        NomeTabela::Pisos,
+        NomeTabela::Forros,
+        NomeTabela::Pilares,
+        NomeTabela::Vigas,
+        NomeTabela::Lajes,
+        NomeTabela::Coberturas,
+        NomeTabela::Escadas,
+        NomeTabela::Pontos,
+        NomeTabela::Moveis,
+        NomeTabela::Malhas,
+    ];
+    let mut citados = Vec::new();
+    let mut fim_do_anterior = 0;
+    for palavra in mensagem.split([' ', ':', ',', '(', ')']) {
+        let inicio = palavra.as_ptr() as usize - mensagem.as_ptr() as usize;
+        let Ok(id) = modelo::Uuid::parse_str(palavra) else {
+            continue;
+        };
+        let antes = mensagem[fim_do_anterior..inicio].trim_end();
+        fim_do_anterior = inicio + palavra.len();
+        // "objeto de malha" acaba como outro nome poderia acabar: vale o mais comprido.
+        let tabela = DA_OBRA
+            .into_iter()
+            .filter(|t| antes.ends_with(t.singular()))
+            .max_by_key(|t| t.singular().len());
+        if let Some(tabela) = tabela {
+            citados.push(IdQualquer { tabela, id });
+        }
+    }
+    let escolhido = citados
+        .iter()
+        .find(|c| etiquetas_do_objeto(projeto, **c).is_some())
+        .or(citados.first())?;
+    // A lista "A conferir" não tem pontos; aqui o que interessa é saber que é a tomada.
+    let ponto = (escolhido.tabela == NomeTabela::Pontos)
+        .then(|| projeto.obter(Id::<Ponto>::de_uuid(escolhido.id)))
+        .flatten();
+    Some(match ponto {
+        Some(ponto) => ponto.tipo.nome().to_owned(),
+        None => descricao_do_objeto(projeto, *escolhido),
+    })
 }
 
 fn maiuscula(texto: &str) -> String {
@@ -1443,6 +1495,37 @@ mod testes {
         assert_eq!(linhas[0].nivel, "", "sem nível no projeto");
         s.conferir(linhas[0].objeto, &linhas[0].marca).unwrap();
         assert_eq!(s.total_a_conferir(), 2 * PAREDES - 1);
+    }
+
+    /// O que a recusa cita sai como a pessoa conhece, sem id: o que está no projeto antes do que vinha no arquivo.
+    #[test]
+    fn objeto_citado_na_recusa_sai_sem_o_id() {
+        let c = cena_com(false);
+        let p = c.sessao.projeto();
+        let (parede, _) = p.paredes().iter().next().unwrap();
+        let (nova, ponto) = (Id::<Parede>::novo(), Id::<Ponto>::novo());
+        let citado = |texto: String| objeto_citado(p, &texto);
+        let da_parede = citado(format!(
+            "parede {parede}: o campo fim não é um número válido"
+        ));
+        assert!(da_parede.as_deref().unwrap().starts_with("Parede de "));
+        assert_eq!(
+            citado(format!(
+                "não é possível remover parede {nova}: ainda é usado por parede {parede} (campo x)"
+            )),
+            da_parede
+        );
+        assert_eq!(
+            citado(format!("já existe parede {nova}")).as_deref(),
+            Some("Parede")
+        );
+        assert_eq!(
+            citado(format!("ponto {ponto} não existe")).as_deref(),
+            Some("Ponto")
+        );
+        assert_eq!(citado(format!("material {nova} não existe")), None);
+        assert_eq!(citado("dados do projeto: nada".into()), None);
+        assert_eq!(citado(String::new()), None);
     }
 
     /// A parede e a janela sem `Name` no arquivo entram com o nome que a conversão inventa, e continuam no

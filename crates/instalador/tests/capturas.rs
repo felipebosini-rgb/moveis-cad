@@ -86,6 +86,7 @@ fn entrada(manutencao: bool) -> Entrada {
                 },
             ],
             tamanho_instalador: 0,
+            leitor_de_revit: false,
         },
         instalacao: manutencao.then(|| InstalacaoAtual {
             versao: "1.1.0".into(),

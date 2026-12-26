@@ -23,6 +23,11 @@ on:
         required: false
         default: false
         type: boolean
+      leitura_revit:
+        description: "Instalador de TESTE com a leitura do Revit (.rvt). Não é o de venda: tem outro nome e não pode ser publicado"
+        required: false
+        default: false
+        type: boolean
       publicar_release:
         description: "Publicar também na aba Releases do GitHub (como pré-release; só na branch padrão)"
         required: false
@@ -51,6 +56,10 @@ jobs:
     # Só leitura: quem publica é o job `publicar-release`, que recebe o artefato daqui.
     permissions:
       contents: read
+    # O instalador de teste com a leitura do Revit. Na tag não há entrada, e as duas ficam no valor de venda.
+    env:
+      LEITURA_REVIT: ${{ inputs.leitura_revit && 'true' || 'false' }}
+      NOME_INSTALADOR: ${{ inputs.leitura_revit && 'axiordos-arq-instalador-teste-revit' || 'axiordos-arq-instalador' }}
     outputs:
       versao: ${{ steps.versao.outputs.versao }}
       tag: ${{ steps.versao.outputs.tag }}
@@ -58,6 +67,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Recusar a publicação do instalador de teste
+        if: ${{ inputs.leitura_revit && inputs.publicar_release }}
+        shell: pwsh
+        run: throw "O instalador de teste com a leitura do Revit não vai para a aba Releases. Desmarque uma das duas opções."
 
       # Barato, antes de compilar: se alguma release pedida não existe, para aqui com a causa. As tags
       # `v*` levam os objetos (exigidos) e o extra só se a release dele existir (opcional).
@@ -124,7 +138,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/release
-          key: windows-release-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+          key: windows-release-1.97-v1${{ inputs.leitura_revit && '-revit' || '' }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
 
       - name: Definir versão do pacote
         id: versao
@@ -176,7 +190,8 @@ jobs:
         shell: pwsh
         run: |
           Remove-Item Env:AXARQ_PACOTE_INSTALADOR -ErrorAction SilentlyContinue
-          cargo build --release --locked -p app
+          $chave = if ($env:LEITURA_REVIT -eq "true") { @("--features", "rvt") } else { @() }
+          cargo build --release --locked -p app @chave
 
       - name: Compilar instalador base (release)
         shell: pwsh
@@ -199,6 +214,10 @@ jobs:
           Copy-Item "target\release\axiordos-arq.exe" (Join-Path $prog "axiordos-arq.exe")
           Copy-Item "third_party\openskp\LICENSE" (Join-Path $prog "LICENSE-OpenSKP.txt")
           Copy-Item "third_party\sketchcraft-core\LICENSE" (Join-Path $prog "LICENSE-SketchCraft.txt")
+          if ($env:LEITURA_REVIT -eq "true") {
+            Copy-Item "crates\leitor_rvt\licencas\LICENSE-rvt.txt" $prog
+            Copy-Item "crates\leitor_rvt\licencas\NOTICE-rvt.txt" $prog
+          }
 
       - name: Cache do cargo-about 0.9.3
         id: cache-about
@@ -220,7 +239,8 @@ jobs:
         shell: pwsh
         run: |
           $saida = Join-Path $PWD "dist\programa\LICENCAS-DE-TERCEIROS.txt"
-          python scripts/licencas/gerar.py --saida $saida
+          $revit = if ($env:LEITURA_REVIT -eq "true") { @("--com-leitor-de-revit") } else { @() }
+          python scripts/licencas/gerar.py --saida $saida @revit
           if ($LASTEXITCODE -ne 0) {
             throw "gerar.py falhou com código $LASTEXITCODE"
           }
@@ -321,7 +341,7 @@ jobs:
           $dist = Join-Path $PWD "dist"
           $prog = Join-Path $dist "programa"
           $base = Join-Path $PWD "target\release\axiordos-arq-instalador.exe"
-          $saida = Join-Path $dist "axiordos-arq-instalador.exe"
+          $saida = Join-Path $dist "$env:NOME_INSTALADOR.exe"
           $args = @(
             "--programa", $prog,
             "--versao", $env:VERSAO,
@@ -337,6 +357,10 @@ jobs:
           if ($env:INCLUIR_EXTRA -eq "true") {
             $args += @("--extra", (Join-Path $dist "acervo-extra"))
           }
+          # O empacotador recusa o programa com o leitor de .rvt sem esta opção, e a opção sem o leitor.
+          if ($env:LEITURA_REVIT -eq "true") {
+            $args += @("--instalador-de-teste", "revit")
+          }
           & (Join-Path $PWD "target\release\empacotar.exe") @args
           if ($LASTEXITCODE -ne 0) {
             throw "empacotar falhou com código $LASTEXITCODE"
@@ -349,23 +373,23 @@ jobs:
           }
 
           $hash = (Get-FileHash -Algorithm SHA256 -Path $saida).Hash.ToLowerInvariant()
-          "$hash  axiordos-arq-instalador.exe" | Set-Content -Path (Join-Path $dist "SHA256SUMS.txt") -Encoding ascii
+          "$hash  $env:NOME_INSTALADOR.exe" | Set-Content -Path (Join-Path $dist "SHA256SUMS.txt") -Encoding ascii
           Get-Item $saida | Select-Object Name, Length
           Get-Content (Join-Path $dist "SHA256SUMS.txt")
 
       - name: Disponibilizar instalador como artefato do Actions
         uses: actions/upload-artifact@v4
         with:
-          name: axiordos-arq-instalador-windows-${{ steps.versao.outputs.versao }}
+          name: ${{ env.NOME_INSTALADOR }}-windows-${{ steps.versao.outputs.versao }}
           path: |
-            dist/axiordos-arq-instalador.exe
+            dist/${{ env.NOME_INSTALADOR }}.exe
             dist/SHA256SUMS.txt
           retention-days: 30
 
   publicar-release:
     name: Publicar na aba Releases do GitHub
     needs: instalador-windows
-    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publicar_release && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publicar_release && !inputs.leitura_revit && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
     runs-on: windows-latest
     timeout-minutes: 15
     # Único job com escrita no repositório. Não faz checkout: só recebe o artefato do job acima.

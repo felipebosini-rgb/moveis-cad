@@ -43,8 +43,10 @@ pub struct OpcoesDoRevit {
     pub aceitar_pontas_em_degrau: bool,
     /// Lê o furo de porta, janela ou vão que vem como malha, também com o fundo inclinado para fora: o
     /// peitoril vale pela altura do trecho plano, com o aviso `IR031` e um [`PeitorilSimplificado`]. E
-    /// ignora, com o aviso `IR032`, o vão sem porta nem janela que só encosta na parede e não a corta
-    /// (regra em `docs/leitor-ifc-conversao.md`, "Opções do Revit").
+    /// ignora, com o aviso `IR032`, o vão sem porta nem janela que só encosta na parede e não a corta.
+    /// Na porta, a marca do giro da folha no pé do vão (até 1 mm de altura, que passa das laterais) não barra
+    /// a leitura: o vão entra editável, com o aviso `IR035` e uma [`MarcaDoGiro`] (regra em
+    /// `docs/leitor-ifc-conversao.md`, "Opções do Revit").
     pub aceitar_furos_do_revit: bool,
     /// Marca o que entra: "Veio do Revit" em todo objeto que a aplicação cria, e "A CONFERIR: <motivo>" no
     /// que tem suspeita, que são as pontas e os peitoris simplificados de risco e as
@@ -557,6 +559,23 @@ impl PeitorilSimplificado {
     }
 }
 
+/// Uma porta nativa com a marca do giro da folha no pé do vão (`OpcoesDoRevit::aceitar_furos_do_revit`): a
+/// marca é uma faixa de até 1 mm de altura que passa das laterais, e o vão entrou reto, sem ela. A conversão não
+/// marca nada.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MarcaDoGiro {
+    /// A abertura, em `Conversao::aberturas`.
+    pub abertura: Id<Abertura>,
+    /// A parede dela, em `Conversao::paredes`.
+    pub parede: Id<Parede>,
+    /// GlobalId da porta, como está no arquivo.
+    pub global_id: String,
+    /// Altura da marca, em mm.
+    pub altura_mm: f64,
+    /// Quanto a marca passa da lateral do vão, em mm (o maior dos dois lados).
+    pub alem_da_lateral_mm: f64,
+}
+
 /// O resultado da conversão: os objetos prontos, com Id já escolhido, o que ficou para referência,
 /// os avisos e o relatório. Não tem nada da `ifc-lite`.
 #[derive(Debug, Clone, PartialEq)]
@@ -597,6 +616,9 @@ pub struct Conversao {
     /// As aberturas nativas cujo furo tinha o fundo inclinado, na ordem do arquivo (vazio sem
     /// `OpcoesDoRevit::aceitar_furos_do_revit`).
     pub peitoris_simplificados: Vec<PeitorilSimplificado>,
+    /// As portas nativas com a marca do giro da folha no pé do vão, na ordem do arquivo (vazio sem
+    /// `OpcoesDoRevit::aceitar_furos_do_revit`). Cada uma tem o aviso `IR035`.
+    pub marcas_do_giro: Vec<MarcaDoGiro>,
     /// A aplicação marca "Veio do Revit" no que ela cria (`OpcoesDoRevit::marcar`).
     pub veio_do_revit: bool,
     /// Os objetos que a aplicação marca "A CONFERIR", sem repetição e em ordem (vazio sem

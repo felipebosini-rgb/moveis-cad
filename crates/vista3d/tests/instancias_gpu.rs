@@ -1275,3 +1275,345 @@ fn niveis_em_cena_toda_agrupada_aparecem() {
         "o objeto da cena agrupada não aparece: {trocados} pixels diferentes da vista para longe"
     );
 }
+
+/// Os modos comuns de vista, em que o recorte pela câmera vale sempre.
+fn modos_comuns() -> [ModoVista; 5] {
+    [
+        ModoVista::Sombreado,
+        ModoVista::SombreadoComArestas,
+        ModoVista::RaioX,
+        ModoVista::SoArestas,
+        ModoVista::Maquete {
+            variante: VarianteMaquete::Colorida,
+        },
+    ]
+}
+
+/// Câmera em perspectiva de olho e alvo dados (o resto, fixo para os testes de recorte).
+fn camera_perspectiva(olho: [f64; 3], alvo: [f64; 3]) -> CameraVista {
+    CameraVista {
+        olho,
+        alvo,
+        cima: [0.0, 0.0, 1.0],
+        projecao: modelo::Projecao::Perspectiva {
+            campo_de_visao: 60.0,
+        },
+        perto: 50.0,
+        longe: 20_000.0,
+    }
+}
+
+/// Quantas posições diferem entre duas listas (uma a mais ou a menos também conta).
+fn quantos_diferem<T: PartialEq>(a: &[T], b: &[T]) -> usize {
+    a.iter().zip(b).filter(|(x, y)| x != y).count() + a.len().abs_diff(b.len())
+}
+
+/// A imagem é só o fundo: todos os pixels iguais ao primeiro.
+fn so_fundo(img: &ImagemCor) -> bool {
+    let primeiro = &img.dados[0..4];
+    img.dados.chunks_exact(4).all(|p| p == primeiro)
+}
+
+#[test]
+fn recorte_pela_camera_nao_muda_a_imagem() {
+    let _trava = trava_de_gpu();
+    let Some((device, queue)) = dispositivo() else {
+        assert!(!exigir_gpu(), "sem adaptador GPU disponível");
+        eprintln!("aviso: sem adaptador GPU; teste do recorte pela câmera pulado");
+        return;
+    };
+
+    let (cena, id_deco) = cena_de_copias_internas();
+    let total: u64 = cena
+        .objetos
+        .iter()
+        .map(|o| o.malha.triangulos.len() as u64)
+        .sum();
+    let cena = Arc::new(cena);
+    let (largura, altura) = (256, 192);
+    // Câmera dentro da cena, perto da cópia em [650, -350, 20], olhando para -X: as cópias da direita
+    // (x = 650) ficam de fora e as da esquerda, dentro.
+    let camera = camera_perspectiva([650.0, -700.0, 150.0], [-300.0, -700.0, 150.0]);
+    let selecionados = [id_deco];
+
+    let mut r_recorta = Renderizador::novo(&device, &queue);
+    r_recorta.definir_cena(Arc::clone(&cena), camera.alvo);
+    let mut r_inteira = Renderizador::novo(&device, &queue);
+    r_inteira.definir_cena(Arc::clone(&cena), camera.alvo);
+    r_inteira.definir_recorte_da_vista(false);
+
+    // Modos comuns: a imagem de cor e a de id têm de ser iguais byte a byte.
+    for modo in modos_comuns() {
+        let opcoes = OpcoesDesenho {
+            modo,
+            selecionados: &selecionados,
+            ..OpcoesDesenho::default()
+        };
+        r_recorta.desenhar(&camera, &opcoes, largura, altura);
+        let cor_recorta = r_recorta.ler_imagem_cor().expect("cor com recorte");
+        let id_recorta = r_recorta.ler_imagem_id().expect("id com recorte");
+        let est = r_recorta
+            .estatisticas_da_vista()
+            .expect("com recorte há estatísticas da vista");
+        assert!(
+            est.triangulos > 0
+                && total - u64::from(est.triangulos) >= TRIANGULOS_DA_BASE_DAS_COPIAS,
+            "{modo:?}: o recorte tem de tirar pelo menos uma cópia inteira: {est:?} de {total} triângulos"
+        );
+
+        r_inteira.desenhar(&camera, &opcoes, largura, altura);
+        assert!(
+            r_inteira.estatisticas_da_vista().is_none(),
+            "sem recorte não há estatísticas da vista"
+        );
+        let cor_inteira = r_inteira.ler_imagem_cor().expect("cor sem recorte");
+        let id_inteira = r_inteira.ler_imagem_id().expect("id sem recorte");
+
+        let difere_cor = quantos_diferem(&cor_recorta.dados, &cor_inteira.dados);
+        assert_eq!(difere_cor, 0, "cor diferente no modo {modo:?}");
+        let difere_id = quantos_diferem(&id_recorta.dados, &id_inteira.dados);
+        assert_eq!(difere_id, 0, "id diferente no modo {modo:?}");
+    }
+
+    // Realista: a cor e o id batem byte a byte.
+    let qualidade_com = QualidadeRealista::navegacao();
+    let qualidade_sem = QualidadeRealista {
+        recorte_pela_visao: false,
+        ..QualidadeRealista::navegacao()
+    };
+    let op_com = OpcoesRealista {
+        qualidade: qualidade_com,
+        luz_indireta: false,
+        ..OpcoesRealista::default()
+    };
+    let op_sem = OpcoesRealista {
+        qualidade: qualidade_sem,
+        luz_indireta: false,
+        ..OpcoesRealista::default()
+    };
+    let od_com = OpcoesDesenho {
+        modo: ModoVista::Realista,
+        realista: Some(&op_com),
+        selecionados: &selecionados,
+        ..OpcoesDesenho::default()
+    };
+    let od_sem = OpcoesDesenho {
+        modo: ModoVista::Realista,
+        realista: Some(&op_sem),
+        selecionados: &selecionados,
+        ..OpcoesDesenho::default()
+    };
+    r_recorta.desenhar(&camera, &od_com, largura, altura);
+    let cor_recorta = r_recorta.ler_imagem_cor().expect("realista com recorte");
+    let id_recorta = r_recorta.ler_imagem_id().expect("id realista com recorte");
+    let est = r_recorta
+        .estatisticas_da_vista()
+        .expect("realista com recorte tem estatísticas");
+    assert!(
+        est.triangulos > 0 && total - u64::from(est.triangulos) >= TRIANGULOS_DA_BASE_DAS_COPIAS,
+        "Realista: o recorte tem de tirar pelo menos uma cópia inteira: {est:?} de {total} triângulos"
+    );
+    r_inteira.desenhar(&camera, &od_sem, largura, altura);
+    let cor_inteira = r_inteira.ler_imagem_cor().expect("realista sem recorte");
+    let id_inteira = r_inteira.ler_imagem_id().expect("id realista sem recorte");
+    assert_eq!(
+        quantos_diferem(&cor_recorta.dados, &cor_inteira.dados),
+        0,
+        "Realista: a cor tem de ser igual byte a byte"
+    );
+    assert_eq!(
+        quantos_diferem(&id_recorta.dados, &id_inteira.dados),
+        0,
+        "id diferente no Realista"
+    );
+}
+
+#[test]
+fn recorte_com_a_camera_de_costas_para_a_cena_nao_desenha_nada() {
+    let _trava = trava_de_gpu();
+    let Some((device, queue)) = dispositivo() else {
+        assert!(!exigir_gpu(), "sem adaptador GPU disponível");
+        eprintln!("aviso: sem adaptador GPU; teste da câmera de costas pulado");
+        return;
+    };
+
+    let (cena, id_deco) = cena_de_copias_internas();
+    let cena = Arc::new(cena);
+    let (largura, altura) = (256, 192);
+    // A cena fica toda atrás do olho (ela está em y até cerca de 800 mm; o olho está em y = 4.000).
+    let camera = camera_perspectiva([0.0, 4000.0, 300.0], [0.0, 8000.0, 300.0]);
+    let selecionados = [id_deco];
+
+    let mut r_recorta = Renderizador::novo(&device, &queue);
+    r_recorta.definir_cena(Arc::clone(&cena), camera.alvo);
+    let mut r_inteira = Renderizador::novo(&device, &queue);
+    r_inteira.definir_cena(Arc::clone(&cena), camera.alvo);
+    r_inteira.definir_recorte_da_vista(false);
+
+    for modo in modos_comuns() {
+        let opcoes = OpcoesDesenho {
+            modo,
+            selecionados: &selecionados,
+            ..OpcoesDesenho::default()
+        };
+        r_recorta.desenhar(&camera, &opcoes, largura, altura);
+        let est = r_recorta
+            .estatisticas_da_vista()
+            .expect("com recorte há estatísticas da vista");
+        assert_eq!(est.triangulos, 0, "{modo:?}: nada na frente da câmera");
+        let cor_recorta = r_recorta.ler_imagem_cor().expect("cor com recorte");
+        assert!(
+            so_fundo(&cor_recorta),
+            "{modo:?}: a imagem tem de ser só o fundo"
+        );
+
+        r_inteira.desenhar(&camera, &opcoes, largura, altura);
+        let cor_inteira = r_inteira.ler_imagem_cor().expect("cor sem recorte");
+        assert_eq!(
+            quantos_diferem(&cor_recorta.dados, &cor_inteira.dados),
+            0,
+            "cor diferente no modo {modo:?}"
+        );
+        let id_recorta = r_recorta.ler_imagem_id().expect("id com recorte");
+        let id_inteira = r_inteira.ler_imagem_id().expect("id sem recorte");
+        assert_eq!(
+            quantos_diferem(&id_recorta.dados, &id_inteira.dados),
+            0,
+            "id diferente no modo {modo:?}"
+        );
+    }
+}
+
+/// Câmera ortográfica com a mesma base de [`camera_perspectiva`]; `altura` é a altura da área visível em mm.
+fn camera_ortogonal(olho: [f64; 3], alvo: [f64; 3], altura: f64) -> CameraVista {
+    CameraVista {
+        olho,
+        alvo,
+        cima: [0.0, 0.0, 1.0],
+        projecao: modelo::Projecao::Ortogonal { altura },
+        perto: 50.0,
+        longe: 20_000.0,
+    }
+}
+
+#[test]
+fn recorte_pela_camera_ortogonal_nao_muda_a_imagem() {
+    let _trava = trava_de_gpu();
+    let Some((device, queue)) = dispositivo() else {
+        assert!(!exigir_gpu(), "sem adaptador GPU disponível");
+        eprintln!("aviso: sem adaptador GPU; teste do recorte ortográfico pulado");
+        return;
+    };
+
+    let (cena, id_deco) = cena_de_copias_internas();
+    let total: u64 = cena
+        .objetos
+        .iter()
+        .map(|o| o.malha.triangulos.len() as u64)
+        .sum();
+    let cena = Arc::new(cena);
+    let (largura, altura) = (256, 192);
+    // Ortográfica a partir de x = 650, olhando para -X, com 1.000 mm de altura visível: parte das cópias
+    // (as de um lado da área visível) fica de fora e parte fica dentro. O teste confere as duas coisas.
+    let camera = camera_ortogonal([650.0, -700.0, 150.0], [-300.0, -700.0, 150.0], 1000.0);
+    let selecionados = [id_deco];
+
+    let mut r_recorta = Renderizador::novo(&device, &queue);
+    r_recorta.definir_cena(Arc::clone(&cena), camera.alvo);
+    let mut r_inteira = Renderizador::novo(&device, &queue);
+    r_inteira.definir_cena(Arc::clone(&cena), camera.alvo);
+    r_inteira.definir_recorte_da_vista(false);
+
+    for modo in modos_comuns() {
+        let opcoes = OpcoesDesenho {
+            modo,
+            selecionados: &selecionados,
+            ..OpcoesDesenho::default()
+        };
+        r_recorta.desenhar(&camera, &opcoes, largura, altura);
+        let cor_recorta = r_recorta.ler_imagem_cor().expect("cor com recorte");
+        let id_recorta = r_recorta.ler_imagem_id().expect("id com recorte");
+        let est = r_recorta
+            .estatisticas_da_vista()
+            .expect("com recorte há estatísticas da vista");
+        assert!(
+            est.triangulos > 0
+                && total - u64::from(est.triangulos) >= TRIANGULOS_DA_BASE_DAS_COPIAS,
+            "{modo:?}: a ortográfica tem de deixar de fora pelo menos uma cópia inteira e manter alguma: {est:?} de {total} triângulos"
+        );
+
+        r_inteira.desenhar(&camera, &opcoes, largura, altura);
+        let cor_inteira = r_inteira.ler_imagem_cor().expect("cor sem recorte");
+        let id_inteira = r_inteira.ler_imagem_id().expect("id sem recorte");
+        assert_eq!(
+            quantos_diferem(&cor_recorta.dados, &cor_inteira.dados),
+            0,
+            "cor diferente no modo {modo:?} (ortográfica)"
+        );
+        assert_eq!(
+            quantos_diferem(&id_recorta.dados, &id_inteira.dados),
+            0,
+            "id diferente no modo {modo:?} (ortográfica)"
+        );
+    }
+}
+
+#[test]
+fn raio_x_com_dois_grupos_nao_muda_com_o_recorte() {
+    let _trava = trava_de_gpu();
+    let Some((device, queue)) = dispositivo() else {
+        assert!(!exigir_gpu(), "sem adaptador GPU disponível");
+        eprintln!("aviso: sem adaptador GPU; teste da ordem entre grupos do Raio X pulado");
+        return;
+    };
+
+    // Duas malhas-base registradas nessa ordem (A vermelha, B azul) e quatro cópias sobrepostas na tela,
+    // na ordem B, A, B, A. O Raio X é translúcido: a cor depende da ordem entre os grupos. Com e sem recorte
+    // (a câmera vê todas as cópias), a imagem tem de ser a mesma.
+    let mut cena = CenaVista::vazia();
+    let ap_a = cena.adicionar_aparencia(Aparencia::opaca("A", [220, 30, 30], 0.35, 0.1));
+    let ap_b = cena.adicionar_aparencia(Aparencia::opaca("B", [30, 60, 220], 0.35, 0.1));
+    let mut malha_a = malha_caixa_local(240.0, 180.0, 320.0, [220, 30, 30, 255]);
+    malha_a.aparencias = vec![ap_a; malha_a.triangulos.len()];
+    let mut malha_b = malha_caixa_local(240.0, 180.0, 320.0, [30, 60, 220, 255]);
+    malha_b.aparencias = vec![ap_b; malha_b.triangulos.len()];
+    let base_a = cena.registrar_malha_base(malha_a);
+    let base_b = cena.registrar_malha_base(malha_b);
+    let pecas = [
+        (base_b, 0.0),
+        (base_a, 60.0),
+        (base_b, 120.0),
+        (base_a, 180.0),
+    ];
+    for (k, (base, x)) in pecas.into_iter().enumerate() {
+        cena.adicionar_instancia_decoracao(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("Peca {}", k + 1),
+            base,
+            Transformacao::translacao(x, 0.0, 20.0),
+        );
+    }
+    let cena = Arc::new(cena);
+    let (largura, altura) = (256, 192);
+    let camera = camera_perspectiva([120.0, -2500.0, 200.0], [120.0, 0.0, 200.0]);
+    let opcoes = OpcoesDesenho {
+        modo: ModoVista::RaioX,
+        ..OpcoesDesenho::default()
+    };
+
+    let mut r_recorta = Renderizador::novo(&device, &queue);
+    r_recorta.definir_cena(Arc::clone(&cena), camera.alvo);
+    let mut r_inteira = Renderizador::novo(&device, &queue);
+    r_inteira.definir_cena(Arc::clone(&cena), camera.alvo);
+    r_inteira.definir_recorte_da_vista(false);
+
+    r_recorta.desenhar(&camera, &opcoes, largura, altura);
+    let cor_recorta = r_recorta.ler_imagem_cor().expect("cor com recorte");
+    r_inteira.desenhar(&camera, &opcoes, largura, altura);
+    let cor_inteira = r_inteira.ler_imagem_cor().expect("cor sem recorte");
+    assert_eq!(
+        quantos_diferem(&cor_recorta.dados, &cor_inteira.dados),
+        0,
+        "a ordem entre os grupos mudou a cor do Raio X"
+    );
+}

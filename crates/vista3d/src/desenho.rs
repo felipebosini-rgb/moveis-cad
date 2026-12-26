@@ -1,4 +1,5 @@
-//! O que desenhar em cada passe: recorte pela pirâmide de visão (a caixa de cada objeto) e
+//! O que desenhar em cada passe: recorte pela pirâmide de visão (a caixa de cada objeto e, nas cópias,
+//! a de cada cópia; testes em `desenho/testes.rs`) e
 //! escolha do nível de detalhe, sem tocar na GPU (por isso é testável sempre).
 //!
 //! # Layout
@@ -24,6 +25,11 @@
 //! imagem**: o que sai da lista não teria nenhum fragmento. Os passes de sombra testam só os
 //! planos laterais (um objeto fora deles não escreve em nenhum texel do mapa, qualquer que seja a
 //! profundidade).
+//!
+//! Um objeto com 2 a [`COPIAS_TESTADAS_POR_OBJETO`] cópias passa cada cópia pela visão, pela caixa
+//! dela (ver [`LayoutDeMalhas::copias_visiveis`]); com uma cópia só, ou acima do limite, vale a caixa do
+//! objeto e entram todas as cópias. Os buracos pequenos entre duas cópias visíveis também são desenhados
+//! (até [`BURACO_MAXIMO_TRIANGULOS`] triângulos), para poupar chamadas de desenho.
 //!
 //! Os intervalos vizinhos do **mesmo bloco** são **fundidos** num `draw` só: sem recorte, sem níveis
 //! e com a cena num bloco só, a lista de um quadro é exatamente `0..n`, a chamada de antes.
@@ -161,7 +167,8 @@ pub struct FaixaInstanciada {
 /// Onde um objeto está nos blocos.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObjetoNoLayout {
-    /// Caixa no mundo.
+    /// Caixa no mundo que o recorte testa: a do objeto, crescida pelo afastamento do desenho nos seis
+    /// lados (ver [`caixa_do_desenho`]). Sem afastamento, é a própria caixa do objeto.
     pub caixa: Caixa3,
     /// Os pedaços da malha completa direta, na ordem dos triângulos (um por bloco que o objeto
     /// ocupa), só dos trechos diretos do objeto.
@@ -447,7 +454,7 @@ impl LayoutDeMalhas {
                 }
             }
             l.objetos.push(ObjetoNoLayout {
-                caixa: o.caixa,
+                caixa: caixa_do_desenho(o),
                 pedacos,
                 instancias: std::mem::take(&mut instancias_do_objeto[i]),
                 niveis: niveis_do_objeto,
@@ -464,7 +471,8 @@ impl LayoutDeMalhas {
 
     /// Monta a lista de desenho de um passe: os objetos que `visivel` aceita, cada um no nível de
     /// `escolhas` (`0` = completo; `k` = nível `k`; faltando ou fora da faixa = completo). Um objeto
-    /// desenha todas as suas cópias por instanciamento e os seus trechos diretos.
+    /// desenha os seus trechos diretos e as suas cópias por instanciamento; com 2 a
+    /// [`COPIAS_TESTADAS_POR_OBJETO`] cópias, `visivel` decide cada cópia (ver `copias_visiveis`).
     pub fn listar(&self, escolhas: &[u8], visivel: &dyn Fn(&Caixa3) -> bool) -> PlanoDeDesenho {
         let mut p = PlanoDeDesenho::default();
         // Faixas de instâncias com a posição (ordem do objeto) da primeira cópia, para manter a
@@ -492,32 +500,40 @@ impl LayoutDeMalhas {
                 p.com_nivel += 1;
                 continue;
             }
+            // Com mais de uma cópia (e no máximo `COPIAS_TESTADAS_POR_OBJETO`), a visão testa cada uma;
+            // com uma só, a caixa do objeto já é a dela.
+            let total: usize = o.instancias.iter().map(|(_, faixa)| faixa.len()).sum();
+            let testar = (2..=COPIAS_TESTADAS_POR_OBJETO).contains(&total);
             for (grupo, faixa) in &o.instancias {
                 let grupo = *grupo;
                 let g = &self.instanciados[grupo as usize];
-                if g.com_vidro {
-                    let blocos = g.blocos.len() as u32;
-                    match faixas_inst.last_mut() {
-                        Some((_, f)) if f.grupo == grupo && f.instancias.end == faixa.start => {
-                            f.instancias.end = faixa.end;
+                for trecho in self.copias_visiveis(grupo, faixa, testar, visivel) {
+                    if g.com_vidro {
+                        let blocos = g.blocos.len() as u32;
+                        match faixas_inst.last_mut() {
+                            Some((_, f))
+                                if f.grupo == grupo && f.instancias.end == trecho.start =>
+                            {
+                                f.instancias.end = trecho.end;
+                            }
+                            _ => faixas_inst.push((
+                                i,
+                                FaixaInstanciada {
+                                    grupo,
+                                    instancias: trecho.clone(),
+                                    blocos,
+                                },
+                            )),
                         }
-                        _ => faixas_inst.push((
-                            i,
-                            FaixaInstanciada {
-                                grupo,
-                                instancias: faixa.clone(),
-                                blocos,
-                            },
-                        )),
+                    } else {
+                        opacas
+                            .entry(grupo)
+                            .or_insert_with(|| (i, Vec::new()))
+                            .1
+                            .push(trecho.clone());
                     }
-                } else {
-                    opacas
-                        .entry(grupo)
-                        .or_insert_with(|| (i, Vec::new()))
-                        .1
-                        .push(faixa.clone());
+                    p.vertices += 3 * g.triangulos_da_base * (trecho.end - trecho.start);
                 }
-                p.vertices += 3 * g.triangulos_da_base * (faixa.end - faixa.start);
             }
             for q in &o.pedacos {
                 juntar(&mut p.completo, q.bloco, q.vertices.clone());
@@ -544,6 +560,41 @@ impl LayoutDeMalhas {
         p
     }
 
+    /// As partes da faixa `faixa` (índices em [`GrupoInstanciadoNoLayout::instancias`] do grupo) que a
+    /// visão deixa passar. Duas partes visíveis viram uma só quando as cópias invisíveis entre elas
+    /// somam no máximo [`BURACO_MAXIMO_TRIANGULOS`] triângulos (desenhar esses buracos custa menos que
+    /// outra chamada de desenho; a imagem é a mesma). Nas pontas da faixa não se junta nada. Com
+    /// `testar` falso, a faixa inteira, sem olhar cópia.
+    fn copias_visiveis(
+        &self,
+        grupo: u32,
+        faixa: &Range<u32>,
+        testar: bool,
+        visivel: &dyn Fn(&Caixa3) -> bool,
+    ) -> Vec<Range<u32>> {
+        if !testar {
+            return vec![faixa.clone()];
+        }
+        let g = &self.instanciados[grupo as usize];
+        let triangulos_por_copia = u64::from(g.triangulos_da_base);
+        let mut partes: Vec<Range<u32>> = Vec::new();
+        for k in faixa.clone() {
+            if !visivel(&g.instancias[k as usize].caixa) {
+                continue;
+            }
+            match partes.last_mut() {
+                // `r.end` é a última cópia visível + 1: entre ela e `k` estão as invisíveis do buraco.
+                Some(r)
+                    if (k - r.end) as u64 * triangulos_por_copia <= BURACO_MAXIMO_TRIANGULOS =>
+                {
+                    r.end = k + 1
+                }
+                _ => partes.push(k..k + 1),
+            }
+        }
+        partes
+    }
+
     /// A lista de tudo, no nível completo, sem recorte.
     pub fn tudo(&self) -> PlanoDeDesenho {
         self.listar(&[], &|_| true)
@@ -553,6 +604,28 @@ impl LayoutDeMalhas {
 /// Abaixo deste número de triângulos poupados, um grupo interno não vale: ele custa um buffer e uma
 /// chamada de desenho a mais (ver [`copias_que_valem`]).
 const POUPANCA_MINIMA_TRIANGULOS: u64 = 2000;
+
+/// Até este número de cópias de um objeto (contando a base), a visão testa cada uma. Acima dele o
+/// objeto desenha todas, para o teste não custar mais que o desenho.
+const COPIAS_TESTADAS_POR_OBJETO: usize = 10_000;
+
+/// Até este número de triângulos de cópias invisíveis entre duas partes visíveis de um grupo, as duas
+/// partes viram uma faixa só (ver [`LayoutDeMalhas::copias_visiveis`]).
+const BURACO_MAXIMO_TRIANGULOS: u64 = 500;
+
+/// A caixa que o recorte testa: a do objeto, crescida `|afastamento_do_desenho_mm|` nos seis lados, porque
+/// os vértices saem afastados da malha (ver [`crate::montagem::posicao_do_canto_no_desenho`]). Sem afastamento, a própria
+/// caixa; caixa vazia continua vazia (os infinitos não mudam com a conta).
+fn caixa_do_desenho(o: &ObjetoVista) -> Caixa3 {
+    let a = o.afastamento_do_desenho_mm.abs();
+    if a == 0.0 {
+        return o.caixa;
+    }
+    Caixa3 {
+        min: o.caixa.min.map(|v| v - a),
+        max: o.caixa.max.map(|v| v + a),
+    }
+}
 
 /// Folga, em mm, entre cada canto de uma cópia e o canto correspondente da base transformada.
 const TOLERANCIA_DA_COPIA_MM: f64 = 0.01;
@@ -905,7 +978,9 @@ impl Volume {
         if self.planos.tem(Planos::PERTO) && fora(&|c| c[2] + 1e-6 * c[3].abs()) {
             return false;
         }
-        if self.planos.tem(Planos::LONGE) && fora(&|c| c[3] - c[2] + 1e-6 * c[3].abs()) {
+        // Folga de 5e-6: as linhas são puxadas 4e-6 em profundidade no shader, então a folga de 1e-6 deixava
+        // de fora uma linha que ainda aparece.
+        if self.planos.tem(Planos::LONGE) && fora(&|c| c[3] - c[2] + 5e-6 * c[3].abs()) {
             return false;
         }
         true

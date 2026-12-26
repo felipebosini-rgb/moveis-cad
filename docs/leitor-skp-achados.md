@@ -536,3 +536,15 @@ Como a cópia é achada: `CenaVista::montar` junta os nós por malha e pela form
 Achar e conferir custou de 23 a 91 ms por montagem da lista (Linux, release). A memória do processo não muda; o ganho é na da placa.
 
 Limites conhecidos: no Raio X as faces se somam na ordem de desenho, e a cor de faces sobrepostas pode mudar um pouco; duas faces no mesmo lugar, de nós diferentes, podem piscar se só uma for instanciada.
+
+## O que está fora da câmera não vai para a placa (PR 3c)
+
+Em todos os modos, a caixa de cada objeto e a de cada cópia é testada contra o campo de visão antes do desenho. Sombra, spot e espelho usam o volume deles, então a peça fora da tela que faz sombra dentro dela continua valendo. Câmera no centro do modelo, a 1,60 m do piso, 45 graus de abertura vertical, média de 8 direções:
+
+| Arquivo | Triângulos na vista | Desenhados, em média | Redução |
+|---|---:|---:|---:|
+| real-1 | 4.439.720 | 3.223.528 | 27% |
+| real-2 | 1.806.807 | 1.214.696 | 33% |
+| real-3 | 2.394.540 | 2.153.696 | 10% |
+
+Escolher o que desenhar levou menos de 1 ms. Limite conhecido: as partes não repetidas de um modelo importado formam um objeto só e vão inteiras quando qualquer pedaço dele aparece.

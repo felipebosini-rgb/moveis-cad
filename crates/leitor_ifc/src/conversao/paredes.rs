@@ -33,14 +33,14 @@ use super::contexto::{
 };
 use super::degrau::{PontasLidas, PontasSimplificadas, ler_pontas};
 use super::forma::{Extrusao, cota_no_mundo, retangulo_alinhado, retangulo_de_pontas_em_angulo};
-use super::furo::{conferir_travessia, extremos, ler_furo};
+use super::furo::{conferir_travessia, extremos, ler_furo, ler_furo_com_marca};
 use super::geom::{
     TOLERANCIA_ANGULAR, TOLERANCIA_ELEVACAO_MM, TOLERANCIA_MM, Transformacao, e_vertical_unitario,
     proximo, unitario,
 };
 use super::niveis::NivelLido;
 use super::tipos::{
-    MotivoReferencia, ParedeSimplificada, PeitorilSimplificado, PendenteDeReferencia,
+    MarcaDoGiro, MotivoReferencia, ParedeSimplificada, PeitorilSimplificado, PendenteDeReferencia,
 };
 use crate::erro::Erro;
 use crate::opcoes::BYTES_MAXIMOS_DA_MALHA_DO_FURO;
@@ -134,6 +134,8 @@ pub(super) struct AberturaLida {
     pub nome: String,
     /// Quanto o fundo do furo desce abaixo do peitoril, em mm (zero no fundo plano).
     pub queda: f64,
+    /// A marca do giro da folha no pé do vão, se a porta tem uma: (altura, quanto passa da lateral), em mm.
+    pub marca: Option<[f64; 2]>,
 }
 
 /// Medidas de uma abertura na parede, em mm.
@@ -145,6 +147,8 @@ pub(super) struct AberturaGeo {
     pub peitoril: f64,
     /// Ver `AberturaLida::queda`.
     pub queda: f64,
+    /// Ver `AberturaLida::marca`.
+    pub marca: Option<[f64; 2]>,
 }
 
 /// Tolerância de posição (início, fim, peitoril) das aberturas dentro da parede, em mm.
@@ -382,12 +386,13 @@ impl Contexto<'_> {
         )
     }
 
-    /// Geometria de uma abertura dentro de uma parede nativa: posição, largura, altura, peitoril e queda.
-    /// `Err` com `AberturaSaiDaParede` quando ela passa do vão.
+    /// Geometria de uma abertura dentro de uma parede nativa: posição, largura, altura, peitoril, queda e a marca
+    /// do giro (só porta, `e_porta`). `Err` com `AberturaSaiDaParede` quando ela passa do vão.
     pub(super) fn ler_geometria_da_abertura(
         &mut self,
         e: &DecodedEntity,
         parede: &ParedeGeo,
+        e_porta: bool,
     ) -> Result<AberturaGeo, MotivoReferencia> {
         let placement_id = e.get_ref(5).ok_or(MotivoReferencia::PlacementAusente)?;
         let m = self.placement_do_mundo(placement_id)?;
@@ -411,6 +416,8 @@ impl Contexto<'_> {
         let mut z1_uni = f64::NEG_INFINITY;
         // Ponto mais baixo do fundo, quando o vão é uma malha de fundo inclinado.
         let mut mais_baixo = None;
+        // A marca do giro da folha no pé, quando a porta tem uma (ver `ler_furo_com_marca`).
+        let mut marca = None;
         let um_so = itens.len() == 1;
         for item in itens {
             let caixa = if um_so && self.e_malha_do_revit(item) {
@@ -418,7 +425,19 @@ impl Contexto<'_> {
                 for p in &mut malha.pontos {
                     *p = na_parede(&m, parede, *p);
                 }
-                let furo = ler_furo(&malha, parede.lo, parede.hi)?;
+                let furo = match ler_furo(&malha, parede.lo, parede.hi) {
+                    // A porta com a marca do giro: se o pé está na base da parede, o vão entra reto, sem a marca.
+                    Err(MotivoReferencia::LateraisDoVaoNaoRetas) if e_porta => {
+                        match ler_furo_com_marca(&malha, parede.lo, parede.hi) {
+                            Ok(com) if (com.furo.piso - parede.base_z).abs() <= TOLERANCIA_MM => {
+                                marca = Some([com.altura, com.alem_da_lateral]);
+                                com.furo
+                            }
+                            _ => return Err(MotivoReferencia::LateraisDoVaoNaoRetas),
+                        }
+                    }
+                    resultado => resultado?,
+                };
                 mais_baixo = Some(furo.mais_baixo);
                 let ([s0, s1], [n0, n1]) = (furo.s, furo.n);
                 (s0, s1, n0, n1, furo.piso, furo.topo)
@@ -470,6 +489,7 @@ impl Contexto<'_> {
             altura,
             peitoril,
             queda: if queda > TOLERANCIA_MM { queda } else { 0.0 },
+            marca,
         })
     }
 
@@ -809,6 +829,33 @@ impl Contexto<'_> {
         lista
     }
 
+    /// `IR035` para as portas nativas com a marca do giro da folha no pé do vão, com a altura e quanto ela passa
+    /// da lateral, e a lista delas para quem marca o que conferir. Como o `IR031`, só a que ficou nativa entra.
+    pub(super) fn avisar_marcas_do_giro(&mut self, aberturas: &[AberturaLida]) -> Vec<MarcaDoGiro> {
+        let mut lista = Vec::new();
+        for a in aberturas {
+            let Some([altura, alem]) = a.marca else {
+                continue;
+            };
+            self.aviso(
+                "IR035",
+                Some(&a.guid),
+                Some(&a.nome),
+                format!(
+                    "marca do giro da folha no pé do vão, de {altura:.1} mm de altura, que passa {alem:.0} mm da lateral: o vão entrou reto, sem ela"
+                ),
+            );
+            lista.push(MarcaDoGiro {
+                abertura: a.id,
+                parede: a.parede,
+                global_id: a.guid.clone(),
+                altura_mm: altura,
+                alem_da_lateral_mm: alem,
+            });
+        }
+        lista
+    }
+
     /// `IR032` para os vãos que só encostam na parede. Como o `IR005`, só com a parede nativa: os da que foi
     /// para referência já saíram de `so_encostam`.
     pub(super) fn avisar_vaos_que_so_encostam(&mut self, res: &ResultadoAberturas) {
@@ -908,7 +955,7 @@ impl Contexto<'_> {
                     continue;
                 }
             };
-            match self.ler_geometria_da_abertura(&e, &parede.geo) {
+            match self.ler_geometria_da_abertura(&e, &parede.geo, tipo_vao == TipoAbertura::Porta) {
                 Err(_)
                     if self.opcoes.revit.aceitar_furos_do_revit
                         && preenchedor.is_none()
@@ -997,6 +1044,7 @@ impl Contexto<'_> {
                         fase,
                         nome: nome_do_objeto,
                         queda: geo.queda,
+                        marca: geo.marca,
                     });
                 }
             }

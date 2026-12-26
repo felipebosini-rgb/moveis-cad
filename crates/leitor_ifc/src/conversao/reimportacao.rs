@@ -133,7 +133,7 @@ pub struct Comparacao {
     /// programa ainda recusa o projeto aberto só para leitura e as malhas que passam do limite de tamanho. Com a
     /// recusa, a conta dos objetos e os avisos podem parar no meio.
     pub recusa: Option<String>,
-    /// Os avisos que a aplicação dá sobre o que está no projeto (IR025, IR026, IR027 e IR028), os mesmos de
+    /// Os avisos que a aplicação dá (do IR025 ao IR028, sobre o que está no projeto, e o IR012), os mesmos de
     /// `ResumoAplicacao::avisos`. Os da conversão estão em `Conversao::avisos`.
     pub avisos: Vec<AvisoIfc>,
 }

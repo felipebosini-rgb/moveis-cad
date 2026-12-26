@@ -979,6 +979,58 @@ pub mod interno_para_testes {
         .map(|s| s.leitura)
     }
 
+    /// Marcos de dentro da OpenSKP, para medir a memória por etapa.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Marco {
+        /// A varredura do arquivo (`TlvWalk`) acabou: o `model.dat` já foi percorrido.
+        FimDaVarredura,
+        /// A montagem da cena instanciada começou.
+        InicioDaMontagem,
+        /// A montagem da cena instanciada acabou.
+        FimDaMontagem,
+        /// A OpenSKP devolveu a cena; a geometria bruta já saiu da memória.
+        Terminou,
+    }
+
+    /// Leitor de verdade (a OpenSKP) que avisa `ao_marcar` em cada [`Marco`] e repassa o progresso e o registro.
+    pub fn leitor_com_marcos(ao_marcar: Arc<dyn Fn(Marco) + Send + Sync>) -> Leitor {
+        Leitor(Box::new(move |bytes, opcoes, _| {
+            let progresso_original = opcoes.progress.clone();
+            let registro_original = opcoes.log.clone();
+            let marcar_progresso = Arc::clone(&ao_marcar);
+            let marcar_registro = Arc::clone(&ao_marcar);
+            let marcar_fim = ao_marcar;
+            let medidas = ParseOptions {
+                progress: Some(Arc::new(move |progresso: &ParseProgress| {
+                    if progresso.stage == ParseStage::TlvWalk
+                        && progresso.current == progresso.total
+                    {
+                        marcar_progresso(Marco::FimDaVarredura);
+                    }
+                    if let Some(original) = &progresso_original {
+                        original(progresso);
+                    }
+                })),
+                log: Some(Arc::new(move |nivel: LogLevel, mensagem: &str| {
+                    if mensagem.starts_with("Building instanced scene:") {
+                        marcar_registro(Marco::InicioDaMontagem);
+                    } else if mensagem.starts_with("Instanced scene build complete") {
+                        marcar_registro(Marco::FimDaMontagem);
+                    }
+                    if let Some(original) = &registro_original {
+                        original(nivel, mensagem);
+                    }
+                })),
+                ..opcoes.clone()
+            };
+            let resultado = openskp::parser::build_instanced_scene(bytes, &medidas);
+            if resultado.is_ok() {
+                marcar_fim(Marco::Terminou);
+            }
+            resultado
+        }))
+    }
+
     /// Leitor que dá panic com este texto.
     pub fn leitor_com_panic(texto: &'static str) -> Leitor {
         Leitor(Box::new(move |_, _, _| panic!("{texto}")))

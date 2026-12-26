@@ -89,6 +89,8 @@ LEITOR_SKP_REAIS=<pasta> LEITOR_SKP_RELATORIO=<arquivo.md> \
 
 Com `LEITOR_SKP_REAIS` definida, uma pasta **sem arquivos .skp reprova** a bateria: a variável foi pedida de propósito. Sem a variável, a bateria pula.
 
+Medida de memória por etapa (só mede; o programa não muda): com `LEITOR_SKP_REAIS=<pasta>` e `LEITOR_SKP_RELATORIO=<arquivo.md>`, o comando `cargo test --release -p leitor_skp --locked --test memoria -- --ignored --nocapture memoria_dos_arquivos_reais` mede cada arquivo da pasta, num processo filho por arquivo, e grava uma tabela (vivos, pico e residente por etapa). Para a importação pelo caminho do produto, o mesmo com `cargo test --release -p editor --locked --test memoria_da_importacao -- --ignored --nocapture memoria_da_importacao_reais`. A saída é anônima, como a da bateria acima. Sem `LEITOR_SKP_REAIS`, os dois escrevem NÃO RODOU e passam. O gerado grande (400 definições x 1000 faces, num processo filho) roda com `cargo test --release -p leitor_skp --locked --test memoria -- --ignored --nocapture memoria_do_gerado_grande`, e as impressões do corpus público com o mesmo comando trocando o nome do teste por `impressoes_do_corpus` (com `LEITOR_SKP_RELATORIO`, gravam).
+
 ## Regra: arquivos reais nunca entram no repositório
 
 Arquivos .skp de clientes ou de usuários **nunca** são copiados para o repositório, nem os nomes, nem o conteúdo (camadas, textos, medidas) em código, testes ou documentos. Os testes reais leem direto da pasta indicada, e os relatórios mostram só números e categorias de erro. O `.gitignore` da raiz também barra `*.skp`.

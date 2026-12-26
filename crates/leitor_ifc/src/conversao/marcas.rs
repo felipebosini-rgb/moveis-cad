@@ -9,7 +9,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use modelo::{ETIQUETA_VEIO_DO_REVIT, Etiqueta, Id, IdQualquer, MotivoAConferir, Objeto, Tx, Uuid};
+use modelo::{
+    ETIQUETA_VEIO_DO_REVIT, Etiqueta, Id, IdQualquer, MotivoAConferir, NomeTabela, Objeto, Tx, Uuid,
+};
 
 use super::tipos::{AvisoIfc, Conversao, ObjetoAConferir, SuspeitaDoRevit};
 
@@ -17,9 +19,18 @@ use super::tipos::{AvisoIfc, Conversao, ObjetoAConferir, SuspeitaDoRevit};
 const COR_DA_ORIGEM: [u8; 3] = [120, 120, 120];
 const COR_A_CONFERIR: [u8; 3] = [230, 126, 34];
 
-/// Quem ganhou um Id de cada GlobalId do arquivo: o Id e o nome, na ordem. Mais de um quando o GlobalId se
-/// repete, e também quando a parede vai para referência (os dois com o mesmo Id).
-pub(super) type DonosDoGuid = HashMap<String, Vec<(Uuid, Option<String>)>>;
+/// Quem ganhou um Id de cada GlobalId do arquivo, na ordem. Mais de um quando o GlobalId se repete, e também
+/// quando a parede vai para referência (os dois com o mesmo Id).
+pub(super) type DonosDoGuid = HashMap<String, Vec<DonoDoGuid>>;
+
+/// Um objeto a que o GlobalId leva.
+pub(super) struct DonoDoGuid {
+    pub id: Uuid,
+    pub nome: Option<String>,
+    /// O GlobalId é o do vão, e a abertura tem o Id da porta ou da janela dele. Só vale para a abertura
+    /// nativa: em referência, a porta com esse Id entra com a forma dela, e a dúvida era do vão.
+    pub pelo_vao: bool,
+}
 
 impl Conversao {
     /// Liga as marcas e junta o que conferir. Uma suspeita sem objeto não derruba nada: só conta no `IR034`.
@@ -68,7 +79,9 @@ impl Conversao {
                 .get(guid)
                 .into_iter()
                 .flatten()
-                .filter_map(|(uuid, nome)| Some((*objetos.get(uuid)?, nome.as_ref())))
+                .filter_map(|dono| Some((*objetos.get(&dono.id)?, dono)))
+                .filter(|(objeto, dono)| !dono.pelo_vao || objeto.tabela == NomeTabela::Aberturas)
+                .map(|(objeto, dono)| (objeto, dono.nome.as_ref()))
                 .collect();
             let Some((_, nome)) = achados.first() else {
                 desconhecidos.insert(guid);
@@ -140,6 +153,13 @@ impl Marcador {
             veio_do_revit: conversao.veio_do_revit,
             motivos,
         }
+    }
+
+    /// O objeto `id` da conversão é uma caixa no lugar da forma do Revit.
+    pub(super) fn e_caixa<T: Objeto>(&self, id: Id<T>) -> bool {
+        self.motivos
+            .get(&IdQualquer::de(id))
+            .is_some_and(|m| m.contains(&MotivoAConferir::FormaEmCaixa))
     }
 
     /// As marcas do objeto `id` da conversão, que vai entrar no projeto como `destino`. Nenhuma se o arquivo

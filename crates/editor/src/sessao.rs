@@ -212,7 +212,7 @@ mod planta_modelo;
 pub use planta_modelo::{CamposADefinir, PropriedadesDaAbertura, PropriedadesDaParede};
 mod saidas;
 mod vista_de_corte;
-pub use a_conferir::LinhaAConferir;
+pub use a_conferir::{LinhaAConferir, PassoConferido, TipoAConferir};
 pub use a_definir::LinhaADefinir;
 pub use saidas::aviso_de_versao_anterior;
 pub use saidas::{
@@ -1533,7 +1533,8 @@ impl Sessao {
     }
 
     /// Executa uma operação transacional direta no projeto (como a aplicação de uma planta
-    /// reconhecida em D3) e invalida a cena 3D em caso de sucesso.
+    /// reconhecida em D3) e invalida a cena 3D em caso de sucesso. O passo que só muda etiquetas não a
+    /// invalida: ela não as lê, e remontá-la num projeto do Revit leva centenas de milissegundos.
     pub fn aplicar_no_projeto<R>(
         &mut self,
         f: impl FnOnce(&mut Projeto) -> Result<(R, modelo::Registro), modelo::Erro>,
@@ -1542,9 +1543,14 @@ impl Sessao {
             return Err("projeto aberto em modo somente leitura".to_string());
         }
         let (resultado, registro) = f(&mut self.projeto).map_err(|e| e.to_string())?;
+        let so_etiquetas = a_conferir::so_muda_etiquetas(&registro);
         // O passo entra como qualquer outro já aplicado: versão, fila do arquivo e desfazer.
         self.registrar_passo(registro);
-        self.invalidar_cena();
+        if so_etiquetas {
+            self.mudou_o_que_a_planta_le();
+        } else {
+            self.invalidar_cena();
+        }
         Ok(resultado)
     }
     pub fn camera(&self) -> &Camera {
@@ -3658,8 +3664,10 @@ impl Sessao {
         } else {
             self.historico.desfazer(&mut self.projeto)
         };
+        let mut so_etiquetas = false;
         let nome: Option<String> = match resultado {
             Ok(registro) => registro.map(|r| {
+                so_etiquetas = a_conferir::so_muda_etiquetas(&r);
                 self.registrar_aplicado(&r);
                 r.nome
             }),
@@ -3685,7 +3693,9 @@ impl Sessao {
             }
             self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
             self.mudou_o_que_a_planta_le();
-            self.invalidar_cena();
+            if !so_etiquetas {
+                self.invalidar_cena();
+            }
             let projeto = &self.projeto;
             let luminarias = &self.luminarias;
             self.selecao.manter_so(|i| match i {

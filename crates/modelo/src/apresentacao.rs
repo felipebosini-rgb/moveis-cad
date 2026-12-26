@@ -90,7 +90,7 @@ impl MotivoAConferir {
                 "a forma não foi lida do Revit: entrou uma caixa no lugar dela"
             }
             MotivoAConferir::AlturaOuEspessura => {
-                "a altura ou a espessura calculada é diferente da do último desenho salvo pelo Revit"
+                "o desenho salvo pelo Revit não bate com o cálculo: confira altura, espessura e comprimento"
             }
             MotivoAConferir::Comprimento => {
                 "o comprimento calculado é diferente do último desenho salvo pelo Revit"

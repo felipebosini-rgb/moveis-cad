@@ -448,10 +448,19 @@ depois de salvar e reabrir sem mudar o formato do arquivo:
 | `paredes_a_conferir`, `AlturaOuEspessura` | `AlturaOuEspessura` | a do relatório |
 | `paredes_a_conferir`, `Comprimento` | `Comprimento` | a do relatório |
 | `paredes_a_conferir`, `SemMalha` | `SemDesenhoSalvo` | nenhuma |
-| `paredes_a_conferir`, `JaEmMalha` | não entra: a parede já é a malha do Revit, sem cálculo a conferir | |
+| `paredes_a_conferir`, `JaEmMalha` | não entra (ver abaixo) | |
 | `paredes_com_malha_divergente` | `AlturaOuEspessura` | nenhuma |
 
 GlobalId vazio ou desconhecido só conta no `IR034`. GlobalId repetido no arquivo marca todos os que o têm.
+
+**`JaEmMalha` não ganha marca.** A parede é o último desenho salvo pelo Revit e entra em referência, sem cálculo com que comparar. Isso não
+quer dizer que ela está certa: o **comprimento não é garantido**, porque o desenho divide os cantos de outro jeito
+(`leitor_rvt::Relatorio::paredes_da_malha`). São de 2 a 31 por projeto nas amostras. Quem mostra essa contagem à pessoa é a tela da
+importação (PR 8 do plano).
+
+**Vão com dúvida.** Quando o GlobalId é o do vão (`IfcOpeningElement`), a marca vai para a abertura, que tem o Id da porta ou da janela dele.
+Se a parede vai para referência, o vão não entra, e a porta em referência não herda a marca: ela tem a própria forma. No Snowdon, os 47
+vãos aproximados não têm porta nem janela: 19 estão em parede nativa e são marcados, e 28 estão em parede em referência.
 
 **Quanto marca**, nos nove projetos de amostra (paredes nativas e em referência; a porcentagem é das paredes do projeto):
 
@@ -470,8 +479,10 @@ GlobalId vazio ou desconhecido só conta no `IR034`. GlobalId repetido no arquiv
 Nenhum motivo passa de 11% das paredes. Fora delas, "forma em caixa" pega quase todo cômodo dos sete projetos de habitação e escritório
 (de 83% a 100%), porque o ambiente entra pela caixa gravada no `.rvt`, e não pelo contorno. `PeitorilSimplificado` não marca nenhuma.
 
-**Na tela.** A lista "A conferir" (`Sessao::linhas_a_conferir`, no `editor`) mostra uma linha por objeto e motivo, e "Conferido" tira só a
-marca daquele motivo.
+**Na tela.** A lista "A conferir" (`Sessao::linhas_a_conferir`, no `editor`) agrupa por motivo e tipo de objeto, com uma linha por objeto e
+motivo. "Conferido" tira só a marca daquele motivo, e "Conferir os N" tira a do grupo inteiro num passo de desfazer só. Parede (nativa ou em
+referência) e abertura não têm o botão do grupo: na nativa a marca segura o PDF final, e a conferência é uma a uma. Esses passos só mudam
+etiquetas, que a cena 3D não lê: ela não é remontada (num escritório com 11.906 malhas, o clique caiu de cerca de 430 ms para 5 ms).
 
 ## Regra de Ids
 
@@ -813,7 +824,7 @@ Quando o arquivo já foi importado e a pessoa importa a versão nova, a compara�
 
 - **Prévia**: `Conversao::comparar(&projeto)` devolve, por tipo, quantos objetos **entram** (o Id não existe no projeto) e quantos **mudam**; quantos ficam **iguais**; e os **conflitos** (o arquivo traz como malha o que o projeto tem como nativo, ver `IR028`). Conflito não conta em `nada_a_aplicar`: aplicar não muda nada, e a prévia converge. Não muda o projeto.
 - **Campos do projeto que não voltam do arquivo**: etiquetas (de todos os tipos); código e ordem do ambiente e ordem do nível; **nome e pé-direito do ambiente** (a pessoa pode renomear ou editar o pé-direito; se o arquivo traz outro valor, sai o aviso `IR026` e vale o do projeto); **nome de pilar, viga e laje**; ambiente do cômodo, da parede, do pilar, da viga, da laje e da malha (a pessoa pode reagrupar); **medidas travadas do cômodo** (`Comodo::medidas_travadas`, as medidas conferidas na obra, desde o formato 25: o arquivo não as traz, então ficam as do projeto, mesmo se o contorno do arquivo mudou, e a reimportação com as mesmas medidas conta como **mantida**, não como mudança); material de piso e forro; dicas, partes ocultas e mm por unidade da malha. Os demais campos vêm do arquivo. Um objeto que só difere nesses campos conta como **igual**.
-- **Marcas do Revit** (`OpcoesDoRevit::marcar`): são etiquetas, então valem as do projeto. A marca "A CONFERIR" que a pessoa tirou não volta; a suspeita nova num objeto que já está no projeto sai só no aviso `IR033`, sem marca; e o objeto trazido antes de a marca existir não ganha "Veio do Revit". Só o objeto que entra agora é marcado. O pilar, a viga ou a laje que entra no lugar de uma malha herda as etiquetas dela.
+- **Marcas do Revit** (`OpcoesDoRevit::marcar`): são etiquetas, então valem as do projeto. A marca "A CONFERIR" que a pessoa tirou não volta; a suspeita nova num objeto que já está no projeto sai só no aviso `IR033`, sem marca; e o objeto trazido antes de a marca existir não ganha "Veio do Revit". Só o objeto que entra agora é marcado. O pilar, a viga ou a laje que entra no lugar de uma malha herda as etiquetas dela, menos "forma em caixa" se o nativo não é uma caixa.
 - **Parede sem nível em projeto antigo**: a parede gravada sem nível vale o nível efetivo, o do ambiente dela ou, sem ele, o mais baixo do arquivo (`nivel_da_parede(p).or(mais_baixo)`), na prévia e na aplicação. Se o arquivo a põe nesse nível, não conta como mudança.
 - **Malha de referência**: muda se o nome, a posição ou o conteúdo do .glb mudam (SHA-256 do conteúdo contra o hash do recurso do projeto).
 - **Aplicação**: `Conversao::aplicar_reimportacao(tx, registrar)`, numa transação só (um desfazer). Igual: não é tocado. Mudou: trocado no lugar (`substituir`). Entrou: inserido com o mesmo Id. Não há IR012 nem Id novo nesse caminho.

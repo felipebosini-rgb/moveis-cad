@@ -1,17 +1,141 @@
 //! A lista "A conferir": o que entrou do Revit com alguma dúvida, uma linha por objeto e por motivo, com o
 //! nível. A marca é a etiqueta "A CONFERIR: <motivo>" (`modelo::MotivoAConferir`), que a leitura põe e só a
-//! pessoa tira: "Conferido" tira a daquele motivo, num passo que se desfaz com Ctrl+Z. A marca de origem
-//! ("Veio do Revit") e as etiquetas dos outros motivos ficam.
+//! pessoa tira: "Conferido" tira a daquele motivo, num passo que se desfaz. A marca de origem ("Veio do
+//! Revit") e as etiquetas dos outros motivos ficam.
+//!
+//! As linhas saem agrupadas por motivo e tipo de objeto. O grupo inteiro se confere de uma vez, num passo só,
+//! menos o de parede e o de abertura: ali a marca segura o PDF final, e a conferência é uma a uma.
 
 use modelo::{
-    Etiqueta, Id, IdQualquer, MotivoAConferir, Nivel, NomeTabela, Objeto, PREFIXO_A_CONFERIR,
-    Projeto,
+    Alteracao, Etiqueta, Forro, Id, IdQualquer, MotivoAConferir, Nivel, NomeTabela, Objeto,
+    ObjetoMalha, PREFIXO_A_CONFERIR, Piso, PontoPlanta, Projeto, Registro,
 };
+use vista3d::matematica::Caixa3;
 
 use super::Sessao;
 use super::a_definir::{etiquetas_do_objeto, item_do_objeto, nivel_do_objeto, qual_e_a_abertura};
 use crate::abas::Aba;
 use crate::medida::formatar_mm;
+
+/// O nome do passo de desfazer do "Conferido", de uma linha ou de um grupo.
+const NOME_DO_PASSO: &str = "Conferido";
+
+/// O tipo de objeto de um grupo da lista. A ordem é a dos grupos: primeiro o que se confere um a um.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TipoAConferir {
+    Parede,
+    ParedeEmReferencia,
+    Abertura,
+    Comodo,
+    Piso,
+    Forro,
+    Laje,
+    Pilar,
+    Viga,
+    Cobertura,
+    Escada,
+    Ponto,
+    Movel,
+    Nivel,
+    Ambiente,
+    Objeto,
+}
+
+impl TipoAConferir {
+    fn do_objeto(projeto: &Projeto, objeto: IdQualquer, marca: &str) -> Self {
+        match objeto.tabela {
+            NomeTabela::Paredes => Self::Parede,
+            NomeTabela::Aberturas => Self::Abertura,
+            NomeTabela::Comodos => Self::Comodo,
+            NomeTabela::Pisos => Self::Piso,
+            NomeTabela::Forros => Self::Forro,
+            NomeTabela::Lajes => Self::Laje,
+            NomeTabela::Pilares => Self::Pilar,
+            NomeTabela::Vigas => Self::Viga,
+            NomeTabela::Coberturas => Self::Cobertura,
+            NomeTabela::Escadas => Self::Escada,
+            NomeTabela::Pontos => Self::Ponto,
+            NomeTabela::Moveis => Self::Movel,
+            NomeTabela::Niveis => Self::Nivel,
+            NomeTabela::Ambientes => Self::Ambiente,
+            NomeTabela::Malhas if e_parede_em_referencia(projeto, objeto, marca) => {
+                Self::ParedeEmReferencia
+            }
+            _ => Self::Objeto,
+        }
+    }
+
+    /// O nome do tipo no plural, para o título do grupo.
+    pub const fn plural(self) -> &'static str {
+        match self {
+            Self::Parede => "paredes",
+            Self::ParedeEmReferencia => "paredes em referência",
+            Self::Abertura => "aberturas",
+            Self::Comodo => "cômodos",
+            Self::Piso => "pisos",
+            Self::Forro => "forros",
+            Self::Laje => "lajes",
+            Self::Pilar => "pilares",
+            Self::Viga => "vigas",
+            Self::Cobertura => "coberturas",
+            Self::Escada => "escadas",
+            Self::Ponto => "pontos",
+            Self::Movel => "móveis",
+            Self::Nivel => "níveis",
+            Self::Ambiente => "ambientes",
+            Self::Objeto => "objetos",
+        }
+    }
+
+    /// "os" ou "as": "Conferir os 162", "Conferir as 25".
+    pub const fn artigo(self) -> &'static str {
+        match self {
+            Self::Parede
+            | Self::ParedeEmReferencia
+            | Self::Abertura
+            | Self::Laje
+            | Self::Viga
+            | Self::Cobertura
+            | Self::Escada => "as",
+            _ => "os",
+        }
+    }
+
+    /// Só se confere linha a linha. Parede, abertura, cobertura e ponto marcados seguram o PDF final
+    /// (`cad2d::caderno::pendencias`). A parede em referência não segura, mas é parede: tem medida a conferir.
+    pub const fn so_um_a_um(self) -> bool {
+        matches!(
+            self,
+            Self::Parede
+                | Self::ParedeEmReferencia
+                | Self::Abertura
+                | Self::Cobertura
+                | Self::Ponto
+        )
+    }
+}
+
+/// O objeto trazido é uma parede que não virou nativa: pelo motivo, que só parede tem, ou pelo tipo do IFC,
+/// que a conversão escreve no fim do nome ("Alvenaria (IfcWall)").
+fn e_parede_em_referencia(projeto: &Projeto, objeto: IdQualquer, marca: &str) -> bool {
+    match MotivoAConferir::da_etiqueta(marca) {
+        Some(
+            MotivoAConferir::AlturaOuEspessura
+            | MotivoAConferir::Comprimento
+            | MotivoAConferir::SemDesenhoSalvo
+            | MotivoAConferir::PontaSimplificada,
+        ) => true,
+        _ => projeto
+            .obter(Id::<ObjetoMalha>::de_uuid(objeto.id))
+            .and_then(|m| m.nome.rsplit_once('('))
+            .is_some_and(|(_, tipo)| {
+                matches!(
+                    tipo,
+                    "IfcWall)" | "IfcWallStandardCase)" | "IfcWallElementedCase)"
+                )
+            }),
+    }
+}
 
 /// Uma linha da lista: um objeto e um motivo. O objeto com dois motivos tem duas.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,8 +151,55 @@ pub struct LinhaAConferir {
     pub descricao: String,
     /// O nome do nível do objeto. Vazio se ele não tem nível.
     pub nivel: String,
-    /// O objeto se seleciona. Cômodo, piso, forro e nível não se selecionam no desenho.
-    pub selecionavel: bool,
+    /// O tipo do objeto: com o motivo, é o grupo da linha.
+    pub tipo: TipoAConferir,
+    /// "Ver" acha o objeto. O cômodo, o piso e o forro não se selecionam, mas se enquadram pelo contorno.
+    pub pode_ver: bool,
+}
+
+/// O passo de um "Conferido", para o desfazer da lista só desfazer esse passo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PassoConferido {
+    /// A versão do projeto logo depois do passo: qualquer outra alteração a muda.
+    versao: u64,
+}
+
+/// O contorno em planta e a caixa 3D (na cota da obra) do que não se seleciona no desenho: cômodo, piso e
+/// forro. `None` para os outros, e para o que não existe mais.
+struct AreaDoObjeto {
+    nivel: Id<Nivel>,
+    caixa: Caixa3,
+}
+
+fn area_do_objeto(projeto: &Projeto, objeto: IdQualquer) -> Option<AreaDoObjeto> {
+    let (comodo_id, regiao, altura) = match objeto.tabela {
+        NomeTabela::Comodos => (Id::de_uuid(objeto.id), None, None),
+        NomeTabela::Pisos => {
+            let p = projeto.obter(Id::<Piso>::de_uuid(objeto.id))?;
+            (p.comodo, p.contorno.as_deref(), Some(0.0))
+        }
+        NomeTabela::Forros => {
+            let f = projeto.obter(Id::<Forro>::de_uuid(objeto.id))?;
+            (f.comodo, f.contorno.as_deref(), Some(f.altura))
+        }
+        _ => return None,
+    };
+    let comodo = projeto.comodos().obter(comodo_id)?;
+    let cota = projeto.niveis().obter(comodo.nivel)?.elevacao;
+    let (base, topo) = match altura {
+        Some(altura) => (altura, altura),
+        None => (0.0, projeto.pe_direito_efetivo(comodo_id)?),
+    };
+    let contorno: &[PontoPlanta] = regiao.unwrap_or(&comodo.contorno);
+    let caixa = Caixa3::de_pontos(
+        contorno
+            .iter()
+            .flat_map(|p| [base, topo].map(|z| [p.x, p.y, cota + z])),
+    );
+    (!caixa.e_vazia()).then_some(AreaDoObjeto {
+        nivel: comodo.nivel,
+        caixa,
+    })
 }
 
 /// Todos os objetos de um projeto que levam alguma etiqueta, com as etiquetas deles.
@@ -59,6 +230,16 @@ fn marcas_a_conferir(projeto: &Projeto) -> Vec<(Id<Etiqueta>, &str)> {
         .collect()
 }
 
+/// Alguma das `etiquetas` é "A CONFERIR: <motivo>": o objeto está na lista.
+pub(super) fn tem_marca_a_conferir(projeto: &Projeto, etiquetas: &[Id<Etiqueta>]) -> bool {
+    etiquetas.iter().any(|id| {
+        projeto
+            .etiquetas()
+            .obter(*id)
+            .is_some_and(|e| e.nome.starts_with(PREFIXO_A_CONFERIR))
+    })
+}
+
 /// As marcas a conferir de um objeto, sem repetir nome (duas etiquetas de mesmo nome são uma linha só).
 fn marcas_do_objeto<'a>(
     marcas: &[(Id<Etiqueta>, &'a str)],
@@ -80,6 +261,10 @@ fn descricao_do_objeto(projeto: &Projeto, objeto: IdQualquer) -> String {
     let com_nome = |nome: Option<&str>| {
         let tipo = maiuscula(objeto.tabela.singular());
         match nome.map(str::trim).filter(|n| !n.is_empty()) {
+            // "Cômodo 12" já diz o tipo.
+            Some(nome) if nome.to_lowercase().starts_with(objeto.tabela.singular()) => {
+                nome.to_owned()
+            }
             Some(nome) => format!("{tipo} {nome}"),
             None => tipo,
         }
@@ -173,8 +358,8 @@ impl Sessao {
             .sum()
     }
 
-    /// A lista "A conferir", por nível (de baixo para cima; sem nível no fim), motivo e objeto. Só lê o
-    /// projeto.
+    /// A lista "A conferir", agrupada por tipo e motivo (primeiro o que se confere um a um) e, dentro do grupo,
+    /// por nível (de baixo para cima; sem nível no fim) e objeto. Só lê o projeto.
     pub fn linhas_a_conferir(&self) -> Vec<LinhaAConferir> {
         let projeto = &self.projeto;
         let marcas = marcas_a_conferir(projeto);
@@ -212,13 +397,21 @@ impl Sessao {
                             .unwrap_or_default(),
                         descricao: descricao.clone(),
                         nivel: nome_do_nivel.clone().unwrap_or_default(),
-                        selecionavel: item_do_objeto(objeto).is_some(),
+                        tipo: TipoAConferir::do_objeto(projeto, objeto, marca),
+                        pode_ver: item_do_objeto(objeto).is_some()
+                            || area_do_objeto(projeto, objeto).is_some(),
                     },
                 ));
             }
         }
         linhas.sort_by(|(la, a), (lb, b)| {
-            (la, &a.marca, &a.descricao, a.objeto).cmp(&(lb, &b.marca, &b.descricao, b.objeto))
+            (a.tipo, &a.marca, la, &a.descricao, a.objeto).cmp(&(
+                b.tipo,
+                &b.marca,
+                lb,
+                &b.descricao,
+                b.objeto,
+            ))
         });
         linhas.into_iter().map(|(_, linha)| linha).collect()
     }
@@ -226,36 +419,114 @@ impl Sessao {
     /// "Conferido": tira de `objeto` só a etiqueta de nome `marca`, num passo de desfazer. Nenhuma medida
     /// muda, e as outras etiquetas ficam. Recusa marca que não é "A CONFERIR", a que já saiu, o objeto que
     /// não existe mais e o projeto somente leitura.
-    pub fn conferir(&mut self, objeto: IdQualquer, marca: &str) -> Result<(), String> {
-        if !marca.starts_with(PREFIXO_A_CONFERIR) {
-            return Err("Essa etiqueta não é de conferência.".to_owned());
-        }
-        let etiquetas = etiquetas_do_objeto(&self.projeto, objeto)
-            .ok_or_else(|| "Esse objeto não existe mais no projeto.".to_owned())?;
-        let saem = self.projeto.marcas_a_definir(etiquetas, &[marca]);
-        if saem.is_empty() {
-            return Err("Esse motivo já foi conferido.".to_owned());
-        }
+    pub fn conferir(&mut self, objeto: IdQualquer, marca: &str) -> Result<PassoConferido, String> {
+        let passo = self.tirar_marcas_a_conferir(&[(objeto, marca)])?;
         let descricao = descricao_do_objeto(&self.projeto, objeto);
         let motivo = marca[PREFIXO_A_CONFERIR.len()..].trim();
-        self.aplicar_no_projeto(|projeto| {
-            projeto.transacao("Conferido", |tx| tirar_etiquetas(tx, objeto, &saem))
-        })?;
         self.mensagem = format!("Conferido: {descricao} ({motivo}).");
-        Ok(())
+        Ok(passo)
     }
 
-    /// Seleciona o objeto e o enquadra na vista que está na tela (nas duas, com a tela dividida). O erro diz
-    /// por que ele não aparece e o que fazer; aí a seleção já mudou, se o objeto se seleciona.
-    pub fn ver_objeto_a_conferir(&mut self, objeto: IdQualquer) -> Result<(), String> {
-        self.selecionar_objeto_a_definir(objeto)?;
-        let mut apareceu = false;
-        if self.abas().esta_visivel(Aba::Planta) {
-            apareceu |= self.enquadrar_selecao_na_planta();
+    /// "Conferir os N": o [`Sessao::conferir`] das linhas de um grupo, num passo só. Ou todas saem, ou nenhuma:
+    /// uma linha recusada recusa o grupo. Recusa também linha de tipo que só se confere uma a uma.
+    pub fn conferir_grupo(&mut self, linhas: &[&LinhaAConferir]) -> Result<PassoConferido, String> {
+        if linhas.iter().any(|l| l.tipo.so_um_a_um()) {
+            return Err("Parede e abertura se conferem uma a uma.".to_owned());
         }
-        if self.abas().esta_visivel(Aba::Vista3d) && !self.ids_destacados().is_empty() {
-            self.enquadrar_selecao();
-            apareceu = true;
+        let pares: Vec<(IdQualquer, &str)> = linhas
+            .iter()
+            .map(|l| (l.objeto, l.marca.as_str()))
+            .collect();
+        let passo = self.tirar_marcas_a_conferir(&pares)?;
+        if let Some(l) = linhas.first() {
+            self.mensagem = format!(
+                "Conferido: {} {} ({}).",
+                linhas.len(),
+                l.tipo.plural(),
+                l.motivo
+            );
+        }
+        Ok(passo)
+    }
+
+    fn tirar_marcas_a_conferir(
+        &mut self,
+        pares: &[(IdQualquer, &str)],
+    ) -> Result<PassoConferido, String> {
+        let mut saem: Vec<(IdQualquer, Vec<Id<Etiqueta>>)> = Vec::with_capacity(pares.len());
+        for (objeto, marca) in pares {
+            if !marca.starts_with(PREFIXO_A_CONFERIR) {
+                return Err("Essa etiqueta não é de conferência.".to_owned());
+            }
+            let etiquetas = etiquetas_do_objeto(&self.projeto, *objeto)
+                .ok_or_else(|| "Esse objeto não existe mais no projeto.".to_owned())?;
+            let marcas = self.projeto.marcas_a_definir(etiquetas, &[*marca]);
+            if marcas.is_empty() {
+                return Err("Esse motivo já foi conferido.".to_owned());
+            }
+            saem.push((*objeto, marcas));
+        }
+        if saem.is_empty() {
+            return Err("Nada a conferir.".to_owned());
+        }
+        self.aplicar_no_projeto(|projeto| {
+            projeto.transacao(NOME_DO_PASSO, |tx| {
+                saem.iter()
+                    .try_for_each(|(objeto, marcas)| tirar_etiquetas(tx, *objeto, marcas))
+            })
+        })?;
+        Ok(PassoConferido {
+            versao: self.versao_do_projeto,
+        })
+    }
+
+    /// O próximo desfazer é este "Conferido": nada mudou no projeto depois dele.
+    pub fn pode_desfazer_conferido(&self, passo: PassoConferido) -> bool {
+        !self.somente_leitura
+            && self.versao_do_projeto == passo.versao
+            && self.topo_da_sessao().desfazer.is_none()
+            && self.historico.proximo_desfazer() == Some(NOME_DO_PASSO)
+    }
+
+    /// Desfaz este "Conferido", se ele ainda é o último passo: as marcas voltam. Senão, recusa sem mudar nada.
+    pub fn desfazer_conferido(&mut self, passo: PassoConferido) -> Result<(), String> {
+        if !self.pode_desfazer_conferido(passo) {
+            return Err("O projeto mudou depois: feche a lista e use Ctrl+Z.".to_owned());
+        }
+        match self.desfazer() {
+            Some(_) => Ok(()),
+            None => Err(self.mensagem.clone()),
+        }
+    }
+
+    /// Mostra o objeto na vista que está na tela (nas duas, com a tela dividida): seleciona e enquadra. O
+    /// cômodo, o piso e o forro não se selecionam: a seleção fica vazia e o contorno deles é enquadrado. O erro
+    /// diz por que o objeto não aparece e o que fazer; aí a seleção já mudou.
+    pub fn ver_objeto_a_conferir(&mut self, objeto: IdQualquer) -> Result<(), String> {
+        let area = area_do_objeto(&self.projeto, objeto);
+        let mut apareceu = false;
+        if let Some(area) = &area {
+            self.substituir_selecao_por_itens(Vec::new());
+            let (min, max) = (area.caixa.min, area.caixa.max);
+            if self.abas().esta_visivel(Aba::Planta) {
+                let contorno = [min, max].map(|p| PontoPlanta::novo(p[0], p[1]));
+                let nivel = area.nivel;
+                apareceu |= self.planta_com(|p, m| p.enquadrar_no_nivel(m, nivel, contorno));
+            }
+            if self.abas().esta_visivel(Aba::Vista3d) {
+                let aspecto = self.aspecto();
+                self.camera.enquadrar(&area.caixa, aspecto);
+                apareceu = true;
+            }
+        } else {
+            self.selecionar_objeto_a_definir(objeto)?;
+            if self.abas().esta_visivel(Aba::Planta) {
+                apareceu |= self.enquadrar_selecao_na_planta();
+            }
+            if self.abas().esta_visivel(Aba::Vista3d) && !self.ids_destacados().is_empty() {
+                self.enquadrar_selecao();
+                apareceu = true;
+            }
         }
         if apareceu {
             return Ok(());
@@ -264,10 +535,41 @@ impl Sessao {
             .and_then(|n| self.projeto.niveis().obter(n))
             .map(|n| format!(" Ele está no nível {}.", n.nome))
             .unwrap_or_default();
+        let comeco = if area.is_some() {
+            "O objeto"
+        } else {
+            "O objeto está selecionado, mas"
+        };
         Err(format!(
-            "O objeto está selecionado, mas não aparece na vista atual.{onde} Escolha a planta do nível dele ou abra a vista 3D e clique de novo."
+            "{comeco} não aparece na vista atual.{onde} Escolha a planta do nível dele ou abra a vista 3D e clique de novo."
         ))
     }
+}
+
+/// O passo só troca etiquetas de objetos que já existiam e continuam: nada do que a cena 3D lê mudou.
+pub(super) fn so_muda_etiquetas(registro: &Registro) -> bool {
+    macro_rules! so_etiquetas {
+        ($alteracao:expr, $($tabela:ident),*) => {
+            match $alteracao {
+                $(Alteracao::$tabela(e) => match (&e.antes, &e.depois) {
+                    (Some(antes), Some(depois)) => {
+                        let mut antes = antes.clone();
+                        antes.etiquetas.clone_from(&depois.etiquetas);
+                        antes == *depois
+                    }
+                    _ => false,
+                },)*
+                _ => false,
+            }
+        };
+    }
+    !registro.e_vazio()
+        && registro.alteracoes.iter().all(|a| {
+            so_etiquetas!(
+                a, Niveis, Ambientes, Paredes, Aberturas, Comodos, Pisos, Forros, Pilares, Vigas,
+                Lajes, Coberturas, Escadas, Pontos, Moveis, Malhas
+            )
+        })
 }
 
 /// Tira as etiquetas `saem` de `objeto`, na tabela dele.
@@ -507,7 +809,7 @@ mod testes {
                     l.nivel.as_str(),
                     l.motivo.as_str(),
                     l.descricao.as_str(),
-                    l.selecionavel,
+                    l.pode_ver,
                 )
             })
             .collect();
@@ -516,21 +818,206 @@ mod testes {
             vistas,
             [
                 ("Térreo", "altura ou espessura", da_parede, true),
-                ("Térreo", "forma em caixa", "Cômodo Estar", false),
-                ("Térreo", "forma em caixa", "Objeto Cadeira", true),
+                ("Térreo", "ponta simplificada", da_parede, true),
                 (
                     "Térreo",
                     "peitoril simplificado",
                     "Janela de 1000 x 1100 mm, peitoril 900 mm, a 500 mm do início da parede",
                     true
                 ),
-                ("Térreo", "ponta simplificada", da_parede, true),
+                ("Térreo", "forma em caixa", "Cômodo Estar", true),
+                ("Térreo", "forma em caixa", "Objeto Cadeira", true),
             ]
         );
         assert_eq!(c.sessao.total_a_conferir(), linhas.len());
         assert!(linhas.iter().all(|l| l.objeto != c.sem_duvida));
         assert_eq!(linhas[0].explicacao, AlturaOuEspessura.explicacao());
         assert_eq!(linhas[0].marca, AlturaOuEspessura.etiqueta());
+        let tipos: Vec<_> = linhas.iter().map(|l| l.tipo).collect();
+        use TipoAConferir as T;
+        assert_eq!(
+            tipos,
+            [T::Parede, T::Parede, T::Abertura, T::Comodo, T::Objeto]
+        );
+    }
+
+    /// Motivos só de parede, ou o tipo do IFC no fim do nome: a malha é uma parede em referência.
+    #[test]
+    fn a_parede_em_referencia_tem_grupo_proprio_e_se_confere_uma_a_uma() {
+        let mut c = cena();
+        let malha = Id::<ObjetoMalha>::de_uuid(c.malha.id);
+        for (nome, motivo, tipo) in [
+            ("Alvenaria", Comprimento, TipoAConferir::ParedeEmReferencia),
+            (
+                "Alvenaria (IfcWall)",
+                FormaEmCaixa,
+                TipoAConferir::ParedeEmReferencia,
+            ),
+            (
+                "Parede (nova) (IfcWallStandardCase)",
+                FormaEmCaixa,
+                TipoAConferir::ParedeEmReferencia,
+            ),
+            (
+                "Painel (IfcCurtainWall)",
+                FormaEmCaixa,
+                TipoAConferir::Objeto,
+            ),
+            ("Cadeira", FormaEmCaixa, TipoAConferir::Objeto),
+        ] {
+            c.sessao
+                .projeto
+                .transacao("trocar", |tx| {
+                    let marca = tx.etiqueta_de_nome(motivo.etiqueta(), [0; 3]);
+                    tx.alterar(malha, |m| {
+                        m.nome = nome.into();
+                        m.etiquetas = vec![marca];
+                    })
+                })
+                .unwrap();
+            let linhas = c.sessao.linhas_a_conferir();
+            let linha = linhas.iter().find(|l| l.objeto == c.malha).unwrap();
+            assert_eq!(linha.tipo, tipo, "{nome}");
+            assert_eq!(
+                linha.tipo.so_um_a_um(),
+                tipo == TipoAConferir::ParedeEmReferencia
+            );
+        }
+    }
+
+    #[test]
+    fn conferir_o_grupo_e_um_passo_so_e_nao_vale_para_parede_nem_abertura() {
+        let mut c = cena();
+        let passos_antes = passos(&c.sessao);
+        let linhas = c.sessao.linhas_a_conferir();
+        let (um_a_um, em_grupo): (Vec<_>, Vec<_>) =
+            linhas.iter().partition(|l| l.tipo.so_um_a_um());
+        assert_eq!((um_a_um.len(), em_grupo.len()), (3, 2));
+        for l in &um_a_um {
+            // Nem sozinha, nem escondida no meio de um grupo que se confere.
+            for lista in [vec![*l], [em_grupo.clone(), vec![*l]].concat()] {
+                let erro = c.sessao.conferir_grupo(&lista).unwrap_err();
+                assert!(erro.contains("uma a uma"), "{erro}");
+            }
+        }
+        assert!(c.sessao.conferir_grupo(&[]).is_err());
+        assert_eq!(passos(&c.sessao), passos_antes);
+
+        let passo = c.sessao.conferir_grupo(&em_grupo).unwrap();
+        assert_eq!(passos(&c.sessao), passos_antes + 1, "um passo só");
+        assert_eq!(c.sessao.total_a_conferir(), 3);
+        for o in [c.comodo, c.malha] {
+            assert_eq!(nomes(&c.sessao, o), [ETIQUETA_VEIO_DO_REVIT]);
+        }
+        assert!(c.sessao.pode_desfazer_conferido(passo));
+        c.sessao.desfazer_conferido(passo).unwrap();
+        assert_eq!(
+            c.sessao.linhas_a_conferir(),
+            linhas,
+            "volta tudo de uma vez"
+        );
+
+        // Uma linha que já saiu recusa o grupo inteiro.
+        c.sessao
+            .conferir(em_grupo[0].objeto, &em_grupo[0].marca)
+            .unwrap();
+        assert!(c.sessao.conferir_grupo(&em_grupo).is_err());
+        assert_eq!(c.sessao.total_a_conferir(), 4);
+    }
+
+    #[test]
+    fn o_desfazer_da_lista_so_vale_para_o_ultimo_passo() {
+        let mut c = cena();
+        let marca = |m: MotivoAConferir| m.etiqueta();
+        let primeiro = c
+            .sessao
+            .conferir(c.parede, marca(AlturaOuEspessura))
+            .unwrap();
+        let segundo = c
+            .sessao
+            .conferir(c.parede, marca(PontaSimplificada))
+            .unwrap();
+        assert!(!c.sessao.pode_desfazer_conferido(primeiro));
+        assert!(c.sessao.desfazer_conferido(primeiro).is_err());
+        assert_eq!(c.sessao.total_a_conferir(), 3, "nada foi desfeito");
+
+        // Outra alteração qualquer depois: o Ctrl+Z desfaria ela, não o conferido.
+        let parede = Id::<Parede>::de_uuid(c.parede.id);
+        c.sessao
+            .aplicar_no_projeto(|p| {
+                p.transacao("altura", |tx| tx.alterar(parede, |w| w.altura = 2600.0))
+            })
+            .unwrap();
+        assert!(!c.sessao.pode_desfazer_conferido(segundo));
+        assert!(c.sessao.desfazer_conferido(segundo).is_err());
+        assert_eq!(c.sessao.projeto().obter(parede).unwrap().altura, 2600.0);
+
+        let terceiro = c
+            .sessao
+            .conferir(c.janela, marca(PeitorilSimplificado))
+            .unwrap();
+        c.sessao.definir_somente_leitura(true);
+        assert!(!c.sessao.pode_desfazer_conferido(terceiro));
+        c.sessao.definir_somente_leitura(false);
+        assert!(c.sessao.pode_desfazer_conferido(terceiro));
+        c.sessao.desfazer_conferido(terceiro).unwrap();
+        assert_eq!(c.sessao.total_a_conferir(), 3);
+        assert!(!c.sessao.pode_desfazer_conferido(terceiro), "já foi");
+    }
+
+    /// "Conferido" e o desfazer dele não remontam a cena 3D, e a que fica na tela é igual à que seria montada
+    /// de novo. Qualquer outra mudança, junto ou não com a etiqueta, remonta.
+    #[test]
+    fn conferir_nao_remonta_a_cena_e_ela_nao_fica_velha() {
+        let mut c = cena();
+        c.sessao.abas_mut().selecionar(Aba::Vista3d);
+        let versao = c.sessao.versao_da_cena();
+        let antes = format!("{:?}", c.sessao.cena());
+        c.sessao
+            .conferir(c.parede, AlturaOuEspessura.etiqueta())
+            .unwrap();
+        assert_eq!(c.sessao.versao_da_cena(), versao);
+        c.sessao.desfazer();
+        assert_eq!(c.sessao.versao_da_cena(), versao);
+        c.sessao.refazer();
+        assert_eq!(c.sessao.versao_da_cena(), versao);
+        c.sessao.invalidar_cena();
+        assert_eq!(format!("{:?}", c.sessao.cena()), antes, "a mesma cena");
+
+        let versao = c.sessao.versao_da_cena();
+        let parede = Id::<Parede>::de_uuid(c.parede.id);
+        c.sessao
+            .aplicar_no_projeto(|p| {
+                p.transacao("etiqueta e medida", |tx| {
+                    tx.alterar(parede, |w| {
+                        w.etiquetas.clear();
+                        w.altura = 2500.0;
+                    })
+                })
+            })
+            .unwrap();
+        let alterada = c.sessao.versao_da_cena();
+        assert_ne!(alterada, versao);
+        c.sessao.desfazer();
+        assert_ne!(c.sessao.versao_da_cena(), alterada);
+    }
+
+    #[test]
+    fn o_tipo_nao_se_repete_no_nome_que_ja_o_traz() {
+        let mut c = cena();
+        let comodo = Id::<Comodo>::de_uuid(c.comodo.id);
+        for (nome, esperado) in [
+            ("Cômodo 12", "Cômodo 12"),
+            ("CÔMODO 12", "CÔMODO 12"),
+            ("Quarto", "Cômodo Quarto"),
+            ("  ", "Cômodo"),
+        ] {
+            c.sessao
+                .projeto
+                .transacao("nome", |tx| tx.alterar(comodo, |c| c.nome = nome.into()))
+                .unwrap();
+            assert_eq!(descricao_do_objeto(c.sessao.projeto(), c.comodo), esperado);
+        }
     }
 
     #[test]
@@ -615,7 +1102,10 @@ mod testes {
                 tx.alterar(parede, |p| p.etiquetas.push(nova))
             })
             .unwrap();
-        let linha = c.sessao.linhas_a_conferir().pop().unwrap();
+        let mut linhas = c.sessao.linhas_a_conferir();
+        linhas.retain(|l| l.objeto == c.sem_duvida);
+        let linha = linhas.pop().unwrap();
+        assert!(linhas.is_empty());
         assert_eq!(
             (linha.nivel.as_str(), linha.motivo.as_str()),
             ("Pavimento 1", "motivo novo")
@@ -664,11 +1154,104 @@ mod testes {
         c.sessao.ver_objeto_a_conferir(c.parede).unwrap();
         let erro = c.sessao.ver_objeto_a_conferir(c.sem_duvida).unwrap_err();
         assert!(erro.contains("no nível Pavimento 1"), "{erro}");
-        let erro = c.sessao.ver_objeto_a_conferir(c.comodo).unwrap_err();
-        assert!(erro.contains("não se seleciona"), "{erro}");
         let fantasma = IdQualquer::de(Id::<Parede>::novo());
         let erro = c.sessao.ver_objeto_a_conferir(fantasma).unwrap_err();
         assert!(erro.contains("não existe mais"), "{erro}");
+    }
+
+    /// O cômodo, o piso e o forro não se selecionam: a vista enquadra o contorno deles, e nada fica selecionado.
+    #[test]
+    fn ver_o_comodo_enquadra_o_contorno_sem_selecionar() {
+        let mut c = cena();
+        let comodo = Id::<Comodo>::de_uuid(c.comodo.id);
+        let forro = c
+            .sessao
+            .projeto
+            .transacao("forro", |tx| {
+                Ok(tx.inserir(Forro {
+                    comodo,
+                    acabamento: String::new(),
+                    material: None,
+                    altura: 2500.0,
+                    espessura: 10.0,
+                    contorno: Some(vec![pt(0.0, 0.0), pt(1000.0, 0.0), pt(1000.0, 500.0)]),
+                    fase: Fase::Existente,
+                    etiquetas: vec![],
+                }))
+            })
+            .unwrap()
+            .0;
+        c.sessao.abas_mut().selecionar(Aba::Vista3d);
+        c.sessao.ver_objeto_a_conferir(c.parede).unwrap();
+        let camera = *c.sessao.camera();
+        c.sessao.ver_objeto_a_conferir(c.comodo).unwrap();
+        assert_ne!(*c.sessao.camera(), camera, "a câmera foi ao cômodo");
+        assert_eq!(c.sessao.selecao().itens().count(), 0);
+
+        c.sessao.abas_mut().selecionar(Aba::Planta);
+        let erro = c.sessao.ver_objeto_a_conferir(c.comodo).unwrap_err();
+        assert!(
+            erro.contains("não aparece na vista atual") && erro.contains("no nível Térreo"),
+            "o desenho livre não mostra o cômodo: {erro}"
+        );
+        c.sessao
+            .planta_com(|p, m| p.escolher_vista(m, crate::planta::OpcaoDeVista::Planta, None))
+            .expect("a planta do nível escolhe");
+        for (objeto, centro) in [
+            (c.comodo, (1500.0, 1500.0)),
+            (IdQualquer::de(forro), (500.0, 250.0)),
+        ] {
+            c.sessao.ver_objeto_a_conferir(objeto).unwrap();
+            let (a, b) = c.sessao.planta().visao().caixa_visivel();
+            let meio = ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+            assert!(
+                (meio.0 - centro.0).abs() < 1e-6 && (meio.1 - centro.1).abs() < 1e-6,
+                "{meio:?}"
+            );
+        }
+
+        // Com a planta de outro nível na tela, diz em que nível o cômodo está e não mexe na vista.
+        let de_cima = nivel_do_objeto(c.sessao.projeto(), c.sem_duvida).unwrap();
+        c.sessao.planta_com(|p, _| {
+            p.mostrar(crate::planta::QueMostrar::Planta(
+                cad2d::vistas::Escopo::Nivel(Some(de_cima)),
+            ));
+        });
+        let visao = *c.sessao.planta().visao();
+        let erro = c.sessao.ver_objeto_a_conferir(c.comodo).unwrap_err();
+        assert!(erro.contains("no nível Térreo"), "{erro}");
+        assert_eq!(*c.sessao.planta().visao(), visao);
+    }
+
+    /// A pendência da marca do Revit diz que sai pela lista "A conferir"; a de outra etiqueta "conferir", não.
+    #[test]
+    fn a_linha_a_definir_da_parede_do_revit_aponta_para_a_lista() {
+        use cad2d::caderno::TipoDePendencia::ItemNaoConferido;
+        let mut c = cena();
+        let outra = Id::<Parede>::de_uuid(c.sem_duvida.id);
+        c.sessao
+            .projeto
+            .transacao("à mão", |tx| {
+                let marca = tx.etiqueta_de_nome("Conferir na obra", [0; 3]);
+                tx.alterar(outra, |p| p.etiquetas.push(marca))
+            })
+            .unwrap();
+        let linhas = c.sessao.linhas_a_definir();
+        let da_lista = |o: IdQualquer| -> Vec<bool> {
+            linhas
+                .iter()
+                .filter(|l| l.pendencia.tipo == ItemNaoConferido && l.pendencia.objeto == Some(o))
+                .map(|l| l.a_conferir)
+                .collect()
+        };
+        assert_eq!(da_lista(c.parede), [true]);
+        assert_eq!(da_lista(c.janela), [true]);
+        assert_eq!(da_lista(c.sem_duvida), [false]);
+        assert!(
+            linhas
+                .iter()
+                .all(|l| l.pendencia.tipo == ItemNaoConferido || !l.a_conferir)
+        );
     }
 
     /// O caderno olha a marca só em parede, abertura, cobertura e ponto (`cad2d::caderno::pendencias`). Um

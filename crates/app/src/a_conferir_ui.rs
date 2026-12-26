@@ -1,20 +1,49 @@
-//! A lista "A conferir": o que entrou do Revit com dúvida, uma linha por objeto e motivo. A conta (o que está
-//! marcado, o nível, tirar a marca, selecionar e enquadrar) mora no `editor` (`Sessao::linhas_a_conferir`,
-//! `conferir` e `ver_objeto_a_conferir`); aqui se traduz para a tela e se devolvem os cliques. A tela fica em
-//! `ui/a_conferir.slint`. Abre pelo menu Projeto e pela barra de status, e só há o que clicar quando há marca.
+//! A lista "A conferir": o que entrou do Revit com dúvida, uma linha por objeto e motivo, em grupos por motivo
+//! e tipo de objeto. A conta (o que está marcado, o grupo, tirar a marca, selecionar e enquadrar) mora no
+//! `editor` (`Sessao::linhas_a_conferir`, `conferir`, `conferir_grupo` e `ver_objeto_a_conferir`); aqui se
+//! traduz para a tela e se devolvem os cliques. A tela fica em `ui/a_conferir.slint`. Abre pelo menu Projeto,
+//! pela barra de status e pelo painel "A DEFINIR", e só há o que clicar quando há marca.
 //!
-//! "Ver" seleciona o objeto, enquadra e fecha a lista; ao abri-la de novo, ela começa na linha vista.
-//! "Conferido" tira a marca daquele motivo, e a linha fica no lugar: um segundo clique não atinge a de baixo.
-//! A lista mostra uma página por vez, porque um projeto grande tem centenas de marcas.
+//! "Ver" enquadra o objeto e fecha a lista; ao abri-la de novo, ela vem na página da linha vista, rolada até
+//! ela. "Conferido" tira a marca daquele motivo, e a linha fica no lugar: um segundo clique não atinge a de
+//! baixo. "Desfazer" aparece só no que acabou de ser conferido, enquanto esse for o último passo do projeto: com
+//! a lista aberta, o teclado (e o Ctrl+Z) não chega ao desenho.
+//!
+//! A lista mostra uma página por vez, porque um projeto grande tem centenas de marcas; pelo mesmo motivo, os
+//! grupos começam recolhidos quando ela passa de uma página.
 
-use editor::{LinhaAConferir, Sessao};
+use std::ops::Range;
+
+use editor::{LinhaAConferir, PassoConferido, Sessao};
+use modelo::IdQualquer;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::arquivo_ui::Ctx;
-use crate::{AConferirUi, Estado, Janela, LinhaAConferirUi, redesenhar, sincronizar};
+use crate::{AConferirUi, Estado, ItemAConferirUi, Janela, redesenhar};
 
 /// Linhas por página. Cada linha tem textos e botões: milhares de uma vez travariam a janela.
 const POR_PAGINA: usize = 100;
+
+/// As linhas seguidas de mesmo motivo e tipo de objeto.
+struct Grupo {
+    linhas: Range<usize>,
+    aberto: bool,
+}
+
+/// Um item da tela: o cabeçalho de um grupo ou uma linha, pelo número na lista.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Item {
+    Grupo(usize),
+    Linha(usize),
+}
+
+/// O que acabou de ser conferido.
+struct Ultimo {
+    passo: PassoConferido,
+    /// Onde fica o "Desfazer".
+    item: Item,
+    linhas: Vec<usize>,
+}
 
 /// O que a lista guarda enquanto está aberta. As linhas são as da abertura: a conferida fica no lugar.
 #[derive(Default)]
@@ -23,38 +52,85 @@ pub struct EstadoAConferir {
     linhas: Vec<LinhaAConferir>,
     /// Uma por linha: `true` se foi conferida nesta abertura.
     conferidas: Vec<bool>,
-    /// A primeira linha da página.
+    grupos: Vec<Grupo>,
+    /// A primeira linha da página, contada só entre as dos grupos abertos: sempre múltiplo de [`POR_PAGINA`].
     inicio: usize,
-    /// A última linha que a pessoa mandou ver: a lista volta nela.
-    vista: Option<LinhaAConferir>,
+    /// A linha que a pessoa mandou ver por último: a lista volta nela. Sem marca, a primeira do objeto.
+    vista: Option<(IdQualquer, Option<String>)>,
+    /// A linha a que a lista voltou, em destaque.
+    destaque: Option<usize>,
+    /// O item até onde a tela rola na próxima vez que for desenhada.
+    rolar_ate: Option<Item>,
+    ultimo: Option<Ultimo>,
     mensagem: String,
 }
 
+/// Os grupos das linhas, que já vêm em ordem de grupo.
+fn agrupar(linhas: &[LinhaAConferir], aberto: bool) -> Vec<Grupo> {
+    let mut grupos: Vec<Grupo> = Vec::new();
+    for (i, linha) in linhas.iter().enumerate() {
+        match grupos.last_mut() {
+            Some(g)
+                if linhas[g.linhas.start].tipo == linha.tipo
+                    && linhas[g.linhas.start].marca == linha.marca =>
+            {
+                g.linhas.end = i + 1;
+            }
+            _ => grupos.push(Grupo {
+                linhas: i..i + 1,
+                aberto,
+            }),
+        }
+    }
+    grupos
+}
+
 impl EstadoAConferir {
-    /// Refaz a lista com as marcas de agora. Começa na última linha vista, se ela ainda está na lista.
+    /// Refaz a lista com as marcas de agora. Se a última linha vista ainda está nela, abre o grupo e a página
+    /// dessa linha.
     fn refazer(&mut self, linhas: Vec<LinhaAConferir>) {
-        self.inicio = self
-            .vista
-            .take()
-            .and_then(|v| {
-                linhas
-                    .iter()
-                    .position(|l| l.objeto == v.objeto && l.marca == v.marca)
-            })
-            .unwrap_or(0);
+        self.grupos = agrupar(&linhas, linhas.len() <= POR_PAGINA);
         self.conferidas = vec![false; linhas.len()];
         self.linhas = linhas;
+        self.inicio = 0;
+        self.ultimo = None;
         self.mensagem.clear();
+        self.destaque = self.vista.take().and_then(|(objeto, marca)| {
+            self.linhas
+                .iter()
+                .position(|l| l.objeto == objeto && marca.as_ref().is_none_or(|m| *m == l.marca))
+        });
+        self.rolar_ate = self.destaque.map(Item::Linha);
+        if let Some(i) = self.destaque {
+            if let Some(g) = self.grupos.iter_mut().find(|g| g.linhas.contains(&i)) {
+                g.aberto = true;
+            }
+            let lugar = self.linhas_abertas().position(|l| l == i).unwrap_or(0);
+            self.inicio = lugar / POR_PAGINA * POR_PAGINA;
+        }
+    }
+
+    /// As linhas dos grupos abertos, na ordem.
+    fn linhas_abertas(&self) -> impl Iterator<Item = usize> + '_ {
+        self.grupos
+            .iter()
+            .filter(|g| g.aberto)
+            .flat_map(|g| g.linhas.clone())
+    }
+
+    /// Quantas linhas os grupos abertos têm: é o que se divide em páginas.
+    fn total_aberto(&self) -> usize {
+        self.linhas_abertas().count()
     }
 
     /// O fim da página (a primeira linha de fora).
     fn fim(&self) -> usize {
-        (self.inicio + POR_PAGINA).min(self.linhas.len())
+        (self.inicio + POR_PAGINA).min(self.total_aberto())
     }
 
     fn proxima(&mut self) {
-        if self.fim() < self.linhas.len() {
-            self.inicio = self.fim();
+        if self.fim() < self.total_aberto() {
+            self.inicio += POR_PAGINA;
         }
     }
 
@@ -62,30 +138,141 @@ impl EstadoAConferir {
         self.inicio = self.inicio.saturating_sub(POR_PAGINA);
     }
 
-    /// O índice na lista da linha `i` da página.
-    fn indice(&self, i: i32) -> Option<usize> {
-        let indice = self.inicio.checked_add(usize::try_from(i).ok()?)?;
-        (indice < self.fim()).then_some(indice)
+    /// O que a página mostra. O cabeçalho se repete em toda página que tem linha do grupo; o do grupo recolhido
+    /// fica onde as linhas dele começariam.
+    fn itens(&self) -> Vec<Item> {
+        let total = self.total_aberto();
+        let mut itens = Vec::new();
+        let mut antes = 0;
+        for (g, grupo) in self.grupos.iter().enumerate() {
+            if !grupo.aberto {
+                if self.pagina_do_cabecalho(antes, total) == self.inicio {
+                    itens.push(Item::Grupo(g));
+                }
+                continue;
+            }
+            let quantas = grupo.linhas.len();
+            let de = self.inicio.clamp(antes, antes + quantas) - antes;
+            let ate = self.fim().clamp(antes, antes + quantas) - antes;
+            if de < ate {
+                itens.push(Item::Grupo(g));
+                itens.extend((de..ate).map(|k| Item::Linha(grupo.linhas.start + k)));
+            }
+            antes += quantas;
+        }
+        itens
     }
 
-    /// "Conferido" na linha `i` da página, sem janela. A linha já conferida não faz nada.
-    fn conferir(&mut self, sessao: &mut Sessao, i: i32) {
-        let Some(indice) = self.indice(i).filter(|i| !self.conferidas[*i]) else {
+    /// O começo da página do cabeçalho que tem `antes` linhas abertas acima dele, de `total`.
+    fn pagina_do_cabecalho(&self, antes: usize, total: usize) -> usize {
+        antes.min(total.saturating_sub(1)) / POR_PAGINA * POR_PAGINA
+    }
+
+    /// Abre ou recolhe o grupo. A página passa a ser a do cabeçalho dele. A tela rola até ele ao abrir, para as
+    /// linhas aparecerem, e ao trocar de página.
+    fn alternar(&mut self, g: i32) {
+        let Some(g) = self.grupo(g) else {
             return;
         };
-        let linha = &self.linhas[indice];
-        self.mensagem = match sessao.conferir(linha.objeto, &linha.marca) {
-            Ok(()) => {
-                self.conferidas[indice] = true;
+        self.grupos[g].aberto = !self.grupos[g].aberto;
+        let antes = self.grupos[..g]
+            .iter()
+            .filter(|g| g.aberto)
+            .map(|g| g.linhas.len())
+            .sum();
+        let pagina = self.pagina_do_cabecalho(antes, self.total_aberto());
+        if pagina != self.inicio || self.grupos[g].aberto {
+            self.inicio = pagina;
+            self.rolar_ate = Some(Item::Grupo(g));
+        }
+    }
+
+    fn grupo(&self, g: i32) -> Option<usize> {
+        usize::try_from(g).ok().filter(|g| *g < self.grupos.len())
+    }
+
+    fn linha(&self, i: i32) -> Option<usize> {
+        usize::try_from(i).ok().filter(|i| *i < self.linhas.len())
+    }
+
+    /// As linhas do grupo que faltam conferir.
+    fn faltam_no_grupo(&self, g: usize) -> Vec<usize> {
+        self.grupos[g]
+            .linhas
+            .clone()
+            .filter(|i| !self.conferidas[*i])
+            .collect()
+    }
+
+    /// "Conferido" na linha `i`, sem janela. A linha já conferida não faz nada.
+    fn conferir(&mut self, sessao: &mut Sessao, i: i32) {
+        let Some(i) = self.linha(i).filter(|i| !self.conferidas[*i]) else {
+            return;
+        };
+        let linha = &self.linhas[i];
+        let resultado = sessao.conferir(linha.objeto, &linha.marca);
+        self.anotar_conferido(sessao, resultado, Item::Linha(i), vec![i]);
+    }
+
+    /// "Conferir os N" no grupo `g`, sem janela: as linhas que faltam, num passo só.
+    fn conferir_grupo(&mut self, sessao: &mut Sessao, g: i32) {
+        let Some(g) = self.grupo(g) else {
+            return;
+        };
+        let faltam = self.faltam_no_grupo(g);
+        if faltam.is_empty() {
+            return;
+        }
+        let linhas: Vec<&LinhaAConferir> = faltam.iter().map(|i| &self.linhas[*i]).collect();
+        let resultado = sessao.conferir_grupo(&linhas);
+        self.anotar_conferido(sessao, resultado, Item::Grupo(g), faltam);
+    }
+
+    fn anotar_conferido(
+        &mut self,
+        sessao: &Sessao,
+        resultado: Result<PassoConferido, String>,
+        item: Item,
+        linhas: Vec<usize>,
+    ) {
+        self.mensagem = match resultado {
+            Ok(passo) => {
+                for i in &linhas {
+                    self.conferidas[*i] = true;
+                }
+                self.ultimo = Some(Ultimo {
+                    passo,
+                    item,
+                    linhas,
+                });
                 sessao.mensagem().to_owned()
             }
             Err(erro) => erro,
         };
     }
 
-    /// "Ver" na linha `i` da página, sem janela: fecha a lista se o objeto apareceu; senão, diz por quê.
+    /// "Desfazer" do que acabou de ser conferido, sem janela.
+    fn desfazer(&mut self, sessao: &mut Sessao) {
+        let Some(ultimo) = self.ultimo.take() else {
+            return;
+        };
+        self.mensagem = match sessao.desfazer_conferido(ultimo.passo) {
+            Ok(()) => {
+                for i in &ultimo.linhas {
+                    self.conferidas[*i] = false;
+                }
+                match ultimo.linhas.len() {
+                    1 => "Desfeito: a marca voltou.".to_owned(),
+                    n => format!("Desfeito: as {n} marcas voltaram."),
+                }
+            }
+            Err(erro) => erro,
+        };
+    }
+
+    /// "Ver" na linha `i`, sem janela: fecha a lista se o objeto apareceu; senão, diz por quê.
     fn ver(&mut self, sessao: &mut Sessao, i: i32) {
-        let Some(linha) = self.indice(i).map(|i| self.linhas[i].clone()) else {
+        let Some(linha) = self.linha(i).map(|i| self.linhas[i].clone()) else {
             return;
         };
         match sessao.ver_objeto_a_conferir(linha.objeto) {
@@ -95,86 +282,123 @@ impl EstadoAConferir {
             }
             Err(erro) => self.mensagem = erro,
         }
-        self.vista = Some(linha);
+        self.vista = Some((linha.objeto, Some(linha.marca)));
     }
 
-    /// A frase do topo: quantas faltam, no total e por motivo.
+    /// A frase do topo: quantas faltam. Os grupos dizem de quê.
     fn resumo(&self) -> String {
-        let mut por_motivo: Vec<(&str, usize)> = Vec::new();
-        for (linha, _) in self
-            .linhas
-            .iter()
-            .zip(&self.conferidas)
-            .filter(|(_, c)| !**c)
-        {
-            match por_motivo.iter_mut().find(|(m, _)| *m == linha.motivo) {
-                Some((_, quantas)) => *quantas += 1,
-                None => por_motivo.push((&linha.motivo, 1)),
-            }
+        let faltam = self.conferidas.iter().filter(|c| !**c).count();
+        let grupos = (0..self.grupos.len())
+            .filter(|g| !self.faltam_no_grupo(*g).is_empty())
+            .count();
+        match (faltam, grupos) {
+            (0, _) => "Nada a conferir.".to_owned(),
+            (1, _) => "Falta 1.".to_owned(),
+            (n, 1) => format!("Faltam {n}, em 1 grupo."),
+            (n, g) => format!("Faltam {n}, em {g} grupos."),
         }
-        por_motivo.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        let total: usize = por_motivo.iter().map(|(_, n)| n).sum();
-        if total == 0 {
-            return "Nada a conferir.".to_owned();
-        }
-        let motivos: Vec<String> = por_motivo
-            .iter()
-            .map(|(m, n)| format!("{m} ({n})"))
-            .collect();
-        let faltam = if total == 1 { "Falta" } else { "Faltam" };
-        format!("{faltam} {total}: {}.", motivos.join(", "))
     }
 
-    /// "Mostrando 1 a 100 de 412 linhas." Vazio quando tudo cabe numa página.
+    /// "Mostrando 1 a 100 de 189. Mais 89 nas próximas páginas." Vazio quando tudo cabe numa página.
     fn texto_da_pagina(&self) -> String {
-        if self.linhas.len() <= POR_PAGINA {
+        let total = self.total_aberto();
+        if total <= POR_PAGINA {
             return String::new();
         }
-        let resto = self.linhas.len() - self.fim();
-        let adiante = match resto {
+        let adiante = match total - self.fim() {
             0 => String::new(),
-            1 => " Falta 1 adiante.".to_owned(),
-            n => format!(" Faltam {n} adiante."),
+            n if n <= POR_PAGINA => format!(" Mais {n} na próxima página."),
+            n => format!(" Mais {n} nas próximas páginas."),
         };
         format!(
-            "Mostrando {} a {} de {}.{adiante}",
+            "Mostrando {} a {} de {total}.{adiante}",
             self.inicio + 1,
             self.fim(),
-            self.linhas.len()
         )
     }
 
-    /// As linhas da página, como a tela as desenha.
-    fn pagina(&self, somente_leitura: bool) -> Vec<LinhaAConferirUi> {
-        (self.inicio..self.fim())
-            .map(|i| linha_da_tela(&self.linhas[i], self.conferidas[i], somente_leitura))
+    /// Os itens da página, como a tela os desenha.
+    fn pagina(&self, sessao: &Sessao) -> Vec<ItemAConferirUi> {
+        let desfazivel = self
+            .ultimo
+            .as_ref()
+            .filter(|u| sessao.pode_desfazer_conferido(u.passo))
+            .map(|u| u.item);
+        self.itens()
+            .into_iter()
+            .map(|item| {
+                let mut ui = match item {
+                    Item::Grupo(g) => self.cabecalho(g, sessao.somente_leitura()),
+                    Item::Linha(i) => self.linha_da_tela(i, sessao.somente_leitura()),
+                };
+                ui.pode_desfazer = desfazivel == Some(item);
+                ui.rolar_ate = self.rolar_ate == Some(item);
+                ui
+            })
             .collect()
+    }
+
+    /// "Forma em caixa: cômodos (162)", com a explicação do motivo e o "Conferir os 162".
+    fn cabecalho(&self, g: usize, somente_leitura: bool) -> ItemAConferirUi {
+        let grupo = &self.grupos[g];
+        let linha = &self.linhas[grupo.linhas.start];
+        let faltam = self.faltam_no_grupo(g).len();
+        // Com uma linha só, o "Conferido" dela basta.
+        let em_grupo = !linha.tipo.so_um_a_um() && !somente_leitura && faltam > 1;
+        ItemAConferirUi {
+            cabecalho: true,
+            indice: indice_da_tela(g),
+            titulo: format!(
+                "{}: {} ({faltam})",
+                maiuscula(&linha.motivo),
+                linha.tipo.plural()
+            )
+            .into(),
+            detalhe: maiuscula(&linha.explicacao).into(),
+            aberto: grupo.aberto,
+            conferida: faltam == 0,
+            conferir: if em_grupo {
+                format!("Conferir {} {faltam}", linha.tipo.artigo()).into()
+            } else {
+                SharedString::new()
+            },
+            ..ItemAConferirUi::default()
+        }
+    }
+
+    fn linha_da_tela(&self, i: usize, somente_leitura: bool) -> ItemAConferirUi {
+        let (linha, conferida) = (&self.linhas[i], self.conferidas[i]);
+        let titulo = if linha.nivel.is_empty() {
+            linha.descricao.clone()
+        } else {
+            format!("{} · {}", linha.nivel, linha.descricao)
+        };
+        ItemAConferirUi {
+            indice: indice_da_tela(i),
+            titulo: titulo.into(),
+            conferida,
+            destaque: self.destaque == Some(i),
+            pode_ver: linha.pode_ver,
+            conferir: if conferida || somente_leitura {
+                SharedString::new()
+            } else {
+                "Conferido".into()
+            },
+            ..ItemAConferirUi::default()
+        }
     }
 }
 
-fn linha_da_tela(
-    linha: &LinhaAConferir,
-    conferida: bool,
-    somente_leitura: bool,
-) -> LinhaAConferirUi {
-    // Conferida, a linha guarda o mesmo texto: se encolhesse, a de baixo subiria para o ponteiro.
-    let comeco = if conferida { "Conferido" } else { "Motivo" };
-    let detalhe = if linha.explicacao.is_empty() {
-        format!("{comeco}: {}", linha.motivo)
-    } else {
-        format!("{comeco}: {} ({})", linha.motivo, linha.explicacao)
-    };
-    let titulo = if linha.nivel.is_empty() {
-        linha.descricao.clone()
-    } else {
-        format!("{} · {}", linha.nivel, linha.descricao)
-    };
-    LinhaAConferirUi {
-        titulo: titulo.into(),
-        detalhe: detalhe.into(),
-        pode_ver: linha.selecionavel,
-        pode_conferir: !conferida && !somente_leitura,
-    }
+fn indice_da_tela(i: usize) -> i32 {
+    i32::try_from(i).unwrap_or(i32::MAX)
+}
+
+fn maiuscula(texto: &str) -> String {
+    let mut letras = texto.chars();
+    letras
+        .next()
+        .map(|c| c.to_uppercase().chain(letras).collect())
+        .unwrap_or_default()
 }
 
 /// O texto do botão da barra de status e do menu. Vazio sem marca: os dois somem.
@@ -193,20 +417,22 @@ pub fn espelhar(app: &Janela, sessao: &Sessao) {
 }
 
 /// Manda a lista para a tela.
-fn espelhar_lista(app: &Janela, e: &Estado) {
+fn espelhar_lista(app: &Janela, e: &mut Estado) {
     let ui = app.global::<AConferirUi>();
-    let lista = &e.a_conferir;
+    let lista = &mut e.a_conferir;
     ui.set_aberto(lista.aberto);
-    let linhas = if lista.aberto {
-        lista.pagina(e.projeto.sessao.somente_leitura())
+    let itens = if lista.aberto {
+        lista.pagina(&e.projeto.sessao)
     } else {
         Vec::new()
     };
-    ui.set_linhas(ModelRc::new(VecModel::from(linhas)));
+    // Rola uma vez só: o próximo clique não tira a lista de onde a pessoa a deixou.
+    lista.rolar_ate = None;
+    ui.set_itens(ModelRc::new(VecModel::from(itens)));
     ui.set_resumo(lista.resumo().into());
     ui.set_pagina(lista.texto_da_pagina().into());
     ui.set_tem_anterior(lista.inicio > 0);
-    ui.set_tem_proxima(lista.fim() < lista.linhas.len());
+    ui.set_tem_proxima(lista.fim() < lista.total_aberto());
     ui.set_mensagem(SharedString::from(lista.mensagem.as_str()));
 }
 
@@ -218,23 +444,28 @@ fn abrir(app: &Janela, e: &mut Estado) {
     redesenhar(app, e);
 }
 
+/// Abre a lista na primeira linha de `objeto` (o painel "A DEFINIR" manda para cá a parede marcada).
+pub fn abrir_no_objeto(app: &Janela, e: &mut Estado, objeto: IdQualquer) {
+    e.a_conferir.vista = Some((objeto, None));
+    abrir(app, e);
+}
+
 fn fechar(app: &Janela, e: &mut Estado) {
     e.a_conferir.aberto = false;
     espelhar_lista(app, e);
 }
 
-fn ver(app: &Janela, e: &mut Estado, i: i32) {
-    e.a_conferir.ver(&mut e.projeto.sessao, i);
-    sincronizar(app, e);
+/// Um clique que mexe na sessão: o projeto, a seleção ou a vista.
+fn agir(app: &Janela, e: &mut Estado, f: impl FnOnce(&mut EstadoAConferir, &mut Sessao)) {
+    f(&mut e.a_conferir, &mut e.projeto.sessao);
     espelhar_lista(app, e);
     redesenhar(app, e);
 }
 
-fn conferido(app: &Janela, e: &mut Estado, i: i32) {
-    e.a_conferir.conferir(&mut e.projeto.sessao, i);
-    sincronizar(app, e);
+/// Um clique que só mexe na lista: abrir um grupo ou trocar de página.
+fn folhear(app: &Janela, e: &mut Estado, f: impl FnOnce(&mut EstadoAConferir)) {
+    f(&mut e.a_conferir);
     espelhar_lista(app, e);
-    redesenhar(app, e);
 }
 
 /// Liga os callbacks da global `AConferirUi` (a tela fica em `ui/a_conferir.slint`).
@@ -243,61 +474,46 @@ pub fn ligar(ctx: &Ctx) {
         return;
     };
     let g = app.global::<AConferirUi>();
-    {
-        let ctx = ctx.clone();
-        g.on_abrir(move || ctx.com_estado_e_janela(abrir));
+    macro_rules! ligar {
+        ($evento:ident, |$app:ident, $e:ident $(, $i:ident)?| $corpo:expr) => {{
+            let ctx = ctx.clone();
+            g.$evento(move |$($i)?| ctx.com_estado_e_janela(|$app, $e| $corpo));
+        }};
     }
-    {
-        let ctx = ctx.clone();
-        g.on_fechar(move || ctx.com_estado_e_janela(fechar));
-    }
-    {
-        let ctx = ctx.clone();
-        g.on_ver(move |i| ctx.com_estado_e_janela(|app, e| ver(app, e, i)));
-    }
-    {
-        let ctx = ctx.clone();
-        g.on_conferido(move |i| ctx.com_estado_e_janela(|app, e| conferido(app, e, i)));
-    }
-    {
-        let ctx = ctx.clone();
-        g.on_anterior(move || {
-            ctx.com_estado_e_janela(|app, e| {
-                e.a_conferir.anterior();
-                espelhar_lista(app, e);
-            });
-        });
-    }
-    {
-        let ctx = ctx.clone();
-        g.on_proxima(move || {
-            ctx.com_estado_e_janela(|app, e| {
-                e.a_conferir.proxima();
-                espelhar_lista(app, e);
-            });
-        });
-    }
+    ligar!(on_abrir, |app, e| abrir(app, e));
+    ligar!(on_fechar, |app, e| fechar(app, e));
+    ligar!(on_alternar, |app, e, g| folhear(app, e, |l| l.alternar(g)));
+    ligar!(on_anterior, |app, e| folhear(app, e, |l| l.anterior()));
+    ligar!(on_proxima, |app, e| folhear(app, e, |l| l.proxima()));
+    ligar!(on_ver, |app, e, i| agir(app, e, |l, s| l.ver(s, i)));
+    ligar!(on_conferido, |app, e, i| agir(app, e, |l, s| l
+        .conferir(s, i)));
+    ligar!(on_conferir_grupo, |app, e, g| agir(app, e, |l, s| l
+        .conferir_grupo(s, g)));
+    ligar!(on_desfazer, |app, e| agir(app, e, |l, s| l.desfazer(s)));
 }
 
 #[cfg(test)]
 mod testes {
     use super::*;
     use modelo::{
-        Ambiente, ETIQUETA_VEIO_DO_REVIT, Fase, LadoReferencia, MotivoAConferir, Nivel, Parede,
-        PontoPlanta, Projeto,
+        Ambiente, Comodo, ETIQUETA_VEIO_DO_REVIT, Fase, LadoReferencia, MotivoAConferir, Nivel,
+        Parede, PontoPlanta, Projeto,
     };
 
-    /// Uma sessão com `quantas` paredes, cada uma com a marca de origem e a "sem desenho salvo"; a primeira
-    /// leva também a de comprimento.
-    fn sessao_com(quantas: usize) -> Sessao {
+    /// Uma sessão com `paredes` paredes "sem desenho salvo" (a primeira leva também "comprimento") e `comodos`
+    /// cômodos "forma em caixa", tudo no térreo.
+    fn sessao_com_comodos(paredes: usize, comodos: usize) -> Sessao {
         let mut projeto = Projeto::novo("Teste da lista A conferir");
         projeto
             .transacao("montar", |tx| {
                 let origem = tx.etiqueta_de_nome(ETIQUETA_VEIO_DO_REVIT, [120; 3]);
-                let sem_desenho =
-                    tx.etiqueta_de_nome(MotivoAConferir::SemDesenhoSalvo.etiqueta(), [0; 3]);
-                let comprimento =
-                    tx.etiqueta_de_nome(MotivoAConferir::Comprimento.etiqueta(), [0; 3]);
+                let [sem_desenho, comprimento, caixa] = [
+                    MotivoAConferir::SemDesenhoSalvo,
+                    MotivoAConferir::Comprimento,
+                    MotivoAConferir::FormaEmCaixa,
+                ]
+                .map(|m| tx.etiqueta_de_nome(m.etiqueta(), [0; 3]));
                 let terreo = tx.inserir(Nivel {
                     nome: "Térreo".into(),
                     elevacao: 0.0,
@@ -313,7 +529,7 @@ mod testes {
                     etiquetas: vec![],
                     codigo: 0,
                 });
-                for i in 0..quantas {
+                for i in 0..paredes {
                     let y = 1000.0 * i as f64;
                     let mut etiquetas = vec![origem, sem_desenho];
                     if i == 0 {
@@ -333,50 +549,130 @@ mod testes {
                         etiquetas,
                     });
                 }
+                for i in 0..comodos {
+                    let x = 10_000.0 + 3000.0 * i as f64;
+                    let canto = |dx, dy| PontoPlanta::novo(x + dx, dy);
+                    tx.inserir(Comodo {
+                        nome: format!("Quarto {i:04}"),
+                        nivel: terreo,
+                        ambiente: Some(ambiente),
+                        contorno: vec![
+                            canto(0.0, 0.0),
+                            canto(2900.0, 0.0),
+                            canto(2900.0, 2900.0),
+                            canto(0.0, 2900.0),
+                        ],
+                        pe_direito: None,
+                        etiquetas: vec![origem, caixa],
+                        medidas_travadas: vec![],
+                    });
+                }
                 Ok(())
             })
             .unwrap();
         Sessao::com_projeto(projeto)
     }
 
+    fn sessao_com(paredes: usize) -> Sessao {
+        sessao_com_comodos(paredes, 0)
+    }
+
     fn aberta(sessao: &Sessao) -> EstadoAConferir {
-        let mut lista = EstadoAConferir {
-            aberto: true,
-            ..EstadoAConferir::default()
-        };
-        lista.refazer(sessao.linhas_a_conferir());
+        let mut lista = EstadoAConferir::default();
+        reabrir(&mut lista, sessao);
         lista
+    }
+
+    fn reabrir(lista: &mut EstadoAConferir, sessao: &Sessao) {
+        lista.refazer(sessao.linhas_a_conferir());
+        lista.aberto = true;
+    }
+
+    fn cabecalhos(lista: &EstadoAConferir, sessao: &Sessao) -> Vec<String> {
+        lista
+            .pagina(sessao)
+            .iter()
+            .filter(|i| i.cabecalho)
+            .map(|i| i.titulo.to_string())
+            .collect()
+    }
+
+    /// Os índices das linhas da página.
+    fn linhas(lista: &EstadoAConferir, sessao: &Sessao) -> Vec<i32> {
+        lista
+            .pagina(sessao)
+            .iter()
+            .filter(|i| !i.cabecalho)
+            .map(|i| i.indice)
+            .collect()
+    }
+
+    /// Os itens com "Desfazer": (é cabeçalho, índice).
+    fn com_desfazer(lista: &EstadoAConferir, sessao: &Sessao) -> Vec<(bool, i32)> {
+        lista
+            .pagina(sessao)
+            .iter()
+            .filter(|i| i.pode_desfazer)
+            .map(|i| (i.cabecalho, i.indice))
+            .collect()
     }
 
     #[test]
     fn o_botao_so_existe_quando_ha_marca() {
         assert_eq!(texto_do_botao(0), "");
         assert_eq!(texto_do_botao(1), "A conferir (1)");
-        let vazio = aberta(&Sessao::com_projeto(Projeto::novo("Vazio")));
-        assert_eq!(vazio.resumo(), "Nada a conferir.");
-        assert!(vazio.pagina(false).is_empty());
-        assert_eq!(vazio.texto_da_pagina(), "");
+        let sessao = Sessao::com_projeto(Projeto::novo("Vazio"));
+        let vazia = aberta(&sessao);
+        assert_eq!(vazia.resumo(), "Nada a conferir.");
+        assert!(vazia.pagina(&sessao).is_empty());
+        assert_eq!(vazia.texto_da_pagina(), "");
     }
 
     #[test]
-    fn a_linha_diz_o_nivel_o_objeto_e_o_motivo_por_extenso() {
-        let sessao = sessao_com(1);
+    fn o_grupo_diz_o_motivo_o_tipo_e_a_explicacao_e_a_linha_o_nivel_e_o_objeto() {
+        let mut sessao = sessao_com_comodos(1, 3);
         let lista = aberta(&sessao);
+        assert_eq!(lista.resumo(), "Faltam 5, em 3 grupos.");
         assert_eq!(
-            lista.resumo(),
-            "Faltam 2: comprimento (1), sem desenho salvo (1)."
+            cabecalhos(&lista, &sessao),
+            [
+                "Comprimento: paredes (1)",
+                "Sem desenho salvo: paredes (1)",
+                "Forma em caixa: cômodos (3)",
+            ]
         );
-        let linhas = lista.pagina(false);
+        let itens = lista.pagina(&sessao);
         assert_eq!(
-            linhas[0].titulo.as_str(),
+            itens[0].detalhe.as_str(),
+            "O comprimento calculado é diferente do último desenho salvo pelo Revit"
+        );
+        assert_eq!(
+            itens[1].titulo.as_str(),
             "Térreo · Parede de 2000 mm, espessura 150 mm, altura 2700 mm"
         );
-        assert_eq!(
-            linhas[0].detalhe.as_str(),
-            "Motivo: comprimento (o comprimento calculado é diferente do último desenho salvo pelo Revit)"
-        );
-        assert!(linhas[0].pode_ver && linhas[0].pode_conferir);
-        assert!(!lista.pagina(true)[0].pode_conferir, "somente leitura");
+        assert_eq!(itens[1].detalhe.as_str(), "", "a explicação é do grupo");
+        assert!(itens[1].pode_ver && itens[1].conferir == "Conferido");
+        assert_eq!(itens[5].titulo.as_str(), "Térreo · Cômodo Quarto 0000");
+        assert!(itens[5].pode_ver, "o cômodo se enquadra");
+        assert_eq!(itens[4].conferir.as_str(), "Conferir os 3");
+        assert!(itens.iter().all(|i| !i.conferida && !i.pode_desfazer));
+
+        sessao.definir_somente_leitura(true);
+        assert!(lista.pagina(&sessao).iter().all(|i| i.conferir.is_empty()));
+    }
+
+    #[test]
+    fn so_o_grupo_que_nao_e_de_parede_se_confere_de_uma_vez() {
+        let mut sessao = sessao_com_comodos(3, 1);
+        let mut lista = aberta(&sessao);
+        for item in lista.pagina(&sessao).iter().filter(|i| i.cabecalho) {
+            assert_eq!(item.conferir.as_str(), "", "{}", item.titulo);
+        }
+        // Nem com um clique que a tela não oferece.
+        lista.conferir_grupo(&mut sessao, 1);
+        assert_eq!(lista.mensagem, "Parede e abertura se conferem uma a uma.");
+        assert_eq!(sessao.total_a_conferir(), 5);
+        assert!(lista.ultimo.is_none());
     }
 
     #[test]
@@ -396,18 +692,67 @@ mod testes {
             1,
             "o segundo clique não faz nada"
         );
-        let linhas = lista.pagina(false);
-        assert_eq!(linhas.len(), 2);
-        assert!(linhas[0].detalhe.starts_with("Conferido: comprimento ("));
-        assert!(!linhas[0].pode_conferir && linhas[0].pode_ver);
-        assert!(linhas[1].pode_conferir);
-        assert_eq!(lista.resumo(), "Falta 1: sem desenho salvo (1).");
+        assert_eq!(linhas(&lista, &sessao), [0, 1]);
+        let itens = lista.pagina(&sessao);
+        assert!(itens[0].conferida, "o grupo dela acabou");
+        assert_eq!(itens[0].titulo.as_str(), "Comprimento: paredes (0)");
+        assert!(itens[1].conferida && itens[1].conferir.is_empty() && itens[1].pode_ver);
+        assert!(!itens[3].conferida && itens[3].conferir == "Conferido");
+        assert_eq!(lista.resumo(), "Falta 1.");
+    }
 
-        // Desfazer devolve a marca, e a lista aberta de novo a mostra.
-        sessao.desfazer();
-        lista.refazer(sessao.linhas_a_conferir());
-        assert_eq!(lista.pagina(false).len(), 2);
-        assert!(lista.pagina(false)[0].pode_conferir);
+    #[test]
+    fn desfazer_aparece_so_no_que_acabou_de_ser_conferido() {
+        let mut sessao = sessao_com_comodos(2, 4);
+        let mut lista = aberta(&sessao);
+        assert!(com_desfazer(&lista, &sessao).is_empty());
+        lista.desfazer(&mut sessao);
+        assert_eq!(lista.mensagem, "", "sem nada conferido, não faz nada");
+
+        lista.conferir(&mut sessao, 0);
+        assert_eq!(com_desfazer(&lista, &sessao), [(false, 0)]);
+        lista.conferir(&mut sessao, 1);
+        assert_eq!(com_desfazer(&lista, &sessao), [(false, 1)]);
+        lista.desfazer(&mut sessao);
+        assert_eq!(lista.mensagem, "Desfeito: a marca voltou.");
+        assert_eq!(
+            lista.conferidas,
+            [true, false, false, false, false, false, false]
+        );
+        assert_eq!(sessao.total_a_conferir(), 6);
+        assert!(com_desfazer(&lista, &sessao).is_empty());
+
+        // O grupo dos cômodos, com um já conferido antes: o desfazer devolve só os outros três.
+        lista.conferir(&mut sessao, 4);
+        lista.conferir_grupo(&mut sessao, 2);
+        assert_eq!(lista.mensagem, "Conferido: 3 cômodos (forma em caixa).");
+        assert_eq!(com_desfazer(&lista, &sessao), [(true, 2)]);
+        assert_eq!(sessao.total_a_conferir(), 2);
+        lista.conferir_grupo(&mut sessao, 2);
+        assert_eq!(com_desfazer(&lista, &sessao), [(true, 2)], "nada a fazer");
+        lista.desfazer(&mut sessao);
+        assert_eq!(lista.mensagem, "Desfeito: as 3 marcas voltaram.");
+        assert_eq!(sessao.total_a_conferir(), 5);
+        assert!(lista.conferidas[4] && !lista.conferidas[3] && !lista.conferidas[6]);
+    }
+
+    /// Outra alteração no projeto depois do "Conferido": o botão some, e um clique atrasado não a desfaz.
+    #[test]
+    fn desfazer_some_quando_o_projeto_muda_depois() {
+        let mut sessao = sessao_com(1);
+        let mut lista = aberta(&sessao);
+        lista.conferir(&mut sessao, 0);
+        let nivel = sessao.projeto().niveis().iter().next().unwrap().0;
+        sessao
+            .aplicar_no_projeto(|p| {
+                p.transacao("nome", |tx| tx.alterar(nivel, |n| n.nome = "Outro".into()))
+            })
+            .unwrap();
+        assert!(com_desfazer(&lista, &sessao).is_empty());
+        lista.desfazer(&mut sessao);
+        assert!(lista.mensagem.contains("use Ctrl+Z"), "{}", lista.mensagem);
+        assert_eq!(sessao.projeto().obter(nivel).unwrap().nome, "Outro");
+        assert!(lista.conferidas[0]);
     }
 
     #[test]
@@ -419,58 +764,176 @@ mod testes {
         lista.conferir(&mut sessao, 0);
         assert_eq!(lista.mensagem, "Esse motivo já foi conferido.");
         assert!(!lista.conferidas[0]);
+        assert!(com_desfazer(&lista, &sessao).is_empty());
+    }
+
+    #[test]
+    fn a_lista_de_mais_de_uma_pagina_comeca_recolhida() {
+        for (paredes, aberto) in [(99, true), (100, false)] {
+            let sessao = sessao_com(paredes);
+            let lista = aberta(&sessao);
+            assert_eq!(lista.linhas.len(), paredes + 1);
+            assert_eq!(cabecalhos(&lista, &sessao).len(), 2, "os grupos aparecem");
+            assert_eq!(!linhas(&lista, &sessao).is_empty(), aberto);
+            assert_eq!(lista.texto_da_pagina(), "");
+        }
     }
 
     #[test]
     fn a_lista_grande_vem_por_paginas_e_diz_quantas_faltam() {
-        let mut sessao = sessao_com(2_499);
+        // Grupos: 0, comprimento (1 linha); 1, sem desenho salvo (2.499); 2, cômodos (150).
+        let mut sessao = sessao_com_comodos(2_499, 150);
         let mut lista = aberta(&sessao);
-        assert_eq!(lista.linhas.len(), 2_500);
-        assert_eq!(lista.pagina(false).len(), POR_PAGINA);
+        lista.alternar(1);
+        assert_eq!(linhas(&lista, &sessao).len(), POR_PAGINA);
         assert_eq!(
             lista.texto_da_pagina(),
-            "Mostrando 1 a 100 de 2500. Faltam 2400 adiante."
+            "Mostrando 1 a 100 de 2499. Mais 2399 nas próximas páginas."
+        );
+        assert_eq!(
+            cabecalhos(&lista, &sessao).len(),
+            2,
+            "o dos cômodos vem no fim"
         );
         lista.anterior();
         assert_eq!(lista.inicio, 0);
         lista.proxima();
         assert_eq!(
             lista.texto_da_pagina(),
-            "Mostrando 101 a 200 de 2500. Faltam 2300 adiante."
+            "Mostrando 101 a 200 de 2499. Mais 2299 nas próximas páginas."
         );
-        // O clique vale para a linha da página, não para a de mesmo número na primeira.
-        lista.conferir(&mut sessao, 3);
-        assert!(lista.conferidas[103] && !lista.conferidas[3]);
-        lista.conferir(&mut sessao, 100);
-        lista.conferir(&mut sessao, -1);
+        assert_eq!(
+            cabecalhos(&lista, &sessao),
+            ["Sem desenho salvo: paredes (2499)"],
+            "o cabeçalho se repete na página seguinte do grupo"
+        );
+        assert_eq!(linhas(&lista, &sessao), (101..=200).collect::<Vec<_>>());
+        lista.conferir(&mut sessao, 104);
+        assert!(lista.conferidas[104]);
+        for fora in [-1, 2_650, i32::MAX] {
+            lista.conferir(&mut sessao, fora);
+            lista.conferir_grupo(&mut sessao, fora);
+            lista.alternar(fora);
+            lista.ver(&mut sessao, fora);
+        }
         assert_eq!(
             sessao.total_a_conferir(),
-            2_499,
+            2_649,
             "índice de fora não faz nada"
         );
-        for _ in 0..40 {
+        for _ in 0..22 {
             lista.proxima();
         }
-        assert_eq!(lista.texto_da_pagina(), "Mostrando 2401 a 2500 de 2500.");
+        assert_eq!(
+            lista.texto_da_pagina(),
+            "Mostrando 2301 a 2400 de 2499. Mais 99 na próxima página."
+        );
+        for _ in 0..5 {
+            lista.proxima();
+        }
+        assert_eq!(lista.texto_da_pagina(), "Mostrando 2401 a 2499 de 2499.");
+        assert_eq!(cabecalhos(&lista, &sessao).len(), 2, "e o dos cômodos");
+
+        // Recolher o grupo volta à página do cabeçalho dele, e a tela rola até lá.
+        lista.rolar_ate = None;
+        lista.alternar(1);
+        assert_eq!((lista.inicio, lista.rolar_ate), (0, Some(Item::Grupo(1))));
+        assert_eq!(cabecalhos(&lista, &sessao).len(), 3);
+        // Na mesma página, abrir rola até o cabeçalho, para as linhas aparecerem; recolher não mexe na rolagem.
+        lista.rolar_ate = None;
+        lista.alternar(0);
+        assert_eq!((lista.inicio, lista.rolar_ate), (0, Some(Item::Grupo(0))));
+        lista.rolar_ate = None;
+        lista.alternar(0);
+        assert_eq!((lista.inicio, lista.rolar_ate), (0, None));
+    }
+
+    /// Todo grupo aparece em alguma página e toda linha aberta aparece uma vez só, qualquer que seja a
+    /// combinação de abertos.
+    #[test]
+    fn nenhum_grupo_e_nenhuma_linha_somem_entre_as_paginas() {
+        let sessao = sessao_com_comodos(100, 200);
+        for combinacao in 0..8u8 {
+            let mut lista = aberta(&sessao);
+            for g in 0..3 {
+                if combinacao & (1 << g) != 0 {
+                    lista.alternar(g);
+                }
+            }
+            lista.inicio = 0;
+            let (mut vistos, mut vistas) = ([false; 3], Vec::new());
+            loop {
+                assert_eq!(lista.inicio % POR_PAGINA, 0);
+                for item in lista.itens() {
+                    match item {
+                        Item::Grupo(g) => vistos[g] = true,
+                        Item::Linha(i) => vistas.push(i),
+                    }
+                }
+                let antes = lista.inicio;
+                lista.proxima();
+                if lista.inicio == antes {
+                    break;
+                }
+            }
+            assert_eq!(vistos, [true; 3], "combinação {combinacao}");
+            assert_eq!(vistas, lista.linhas_abertas().collect::<Vec<_>>());
+        }
     }
 
     #[test]
-    fn ver_fecha_a_lista_e_ela_volta_na_mesma_linha() {
+    fn com_uma_pagina_so_a_lista_reaberta_mostra_todas_e_rola_ate_a_vista() {
+        let mut sessao = sessao_com(36);
+        sessao.abas_mut().selecionar(editor::Aba::Vista3d);
+        let mut lista = aberta(&sessao);
+        assert_eq!(lista.linhas.len(), 37);
+        assert_eq!(lista.rolar_ate, None);
+        lista.ver(&mut sessao, 20);
+        assert!(!lista.aberto, "{}", lista.mensagem);
+        reabrir(&mut lista, &sessao);
+        assert_eq!(lista.inicio, 0);
+        assert_eq!(linhas(&lista, &sessao).len(), 37);
+        assert_eq!(lista.rolar_ate, Some(Item::Linha(20)));
+        let itens = lista.pagina(&sessao);
+        let marcados: Vec<i32> = itens
+            .iter()
+            .filter(|i| i.rolar_ate && i.destaque)
+            .map(|i| i.indice)
+            .collect();
+        assert_eq!(marcados, [20]);
+        assert_eq!(itens.iter().filter(|i| i.rolar_ate).count(), 1);
+    }
+
+    #[test]
+    fn ver_fecha_a_lista_e_ela_volta_na_pagina_da_linha() {
         let mut sessao = sessao_com(250);
         sessao.abas_mut().selecionar(editor::Aba::Vista3d);
         let mut lista = aberta(&sessao);
+        lista.alternar(1);
         lista.proxima();
-        lista.ver(&mut sessao, 7);
+        let i = linhas(&lista, &sessao)[7];
+        assert_eq!(i, 108);
+        lista.ver(&mut sessao, i);
         assert!(!lista.aberto, "{}", lista.mensagem);
         assert_eq!(sessao.selecao().itens().count(), 1);
-        lista.refazer(sessao.linhas_a_conferir());
-        assert_eq!(lista.inicio, 107);
-        // Sem linha vista, começa do começo.
-        lista.refazer(sessao.linhas_a_conferir());
-        assert_eq!(lista.inicio, 0);
+        reabrir(&mut lista, &sessao);
+        assert_eq!(lista.inicio, 100);
+        assert_eq!(lista.rolar_ate, Some(Item::Linha(108)));
+        assert!(linhas(&lista, &sessao).contains(&108), "o grupo dela abre");
+        assert!(!lista.grupos[0].aberto, "e só o dela");
+        // Sem linha vista, começa do começo, recolhida.
+        reabrir(&mut lista, &sessao);
+        assert_eq!((lista.inicio, lista.rolar_ate), (0, None));
+        assert!(linhas(&lista, &sessao).is_empty());
+
+        // Conferida a linha vista, ela não está mais na lista.
+        lista.ver(&mut sessao, 0);
+        let vista = lista.linhas[0].clone();
+        sessao.conferir(vista.objeto, &vista.marca).unwrap();
+        reabrir(&mut lista, &sessao);
+        assert_eq!((lista.inicio, lista.rolar_ate), (0, None));
 
         // Na prancha o objeto não aparece: a lista fica aberta com o motivo.
-        lista.aberto = true;
         sessao.abas_mut().selecionar(editor::Aba::Prancha);
         lista.ver(&mut sessao, 0);
         assert!(lista.aberto);
@@ -479,5 +942,18 @@ mod testes {
             "{}",
             lista.mensagem
         );
+    }
+
+    /// O painel "A DEFINIR" abre a lista só com o objeto, sem o motivo: vale a primeira linha dele.
+    #[test]
+    fn aberta_pelo_objeto_a_lista_vem_na_primeira_linha_dele() {
+        let sessao = sessao_com(150);
+        let mut lista = aberta(&sessao);
+        let objeto = lista.linhas[0].objeto;
+        assert!(lista.linhas[1..].iter().any(|l| l.objeto == objeto));
+        lista.vista = Some((objeto, None));
+        reabrir(&mut lista, &sessao);
+        assert_eq!(lista.rolar_ate, Some(Item::Linha(0)));
+        assert_eq!(linhas(&lista, &sessao), [0]);
     }
 }

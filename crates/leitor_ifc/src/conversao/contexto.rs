@@ -11,7 +11,7 @@ use ifc_lite_core::{DecodedEntity, EntityDecoder};
 
 use super::geom::{Deslocamento, Transformacao, de_eixos_2d, de_eixos_3d};
 use super::guid::{id_deterministico, id_do_guid};
-use super::marcas::DonosDoGuid;
+use super::marcas::{DonoDoGuid, DonosDoGuid};
 use super::tipos::{AvisoIfc, Contagem, MotivoReferencia, OpcoesConversao, PendenteDeReferencia};
 use crate::Controle;
 use crate::erro::Erro;
@@ -725,13 +725,28 @@ impl<'a> Contexto<'a> {
                 de_registro()
             }
         };
+        self.anotar_dono(guid, id, nome, false);
+        id
+    }
+
+    /// Anota que o GlobalId `guid` leva ao objeto `id`, para as marcas do Revit. `pelo_vao`: ver [`DonoDoGuid`].
+    pub(super) fn anotar_dono<T>(
+        &mut self,
+        guid: &str,
+        id: Id<T>,
+        nome: Option<&str>,
+        pelo_vao: bool,
+    ) {
         if self.opcoes.revit.marcar {
             self.donos_do_guid
                 .entry(guid.to_string())
                 .or_default()
-                .push((id.uuid(), nome.map(str::to_string)));
+                .push(DonoDoGuid {
+                    id: id.uuid(),
+                    nome: nome.map(str::to_string),
+                    pelo_vao,
+                });
         }
-        id
     }
 
     /// Solta o GlobalId que o registro `express` tomou em `id_novo_ou_do_guid`. Usado quando o

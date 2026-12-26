@@ -1,22 +1,38 @@
-// Lista "A conferir": o que entrou do Revit com dúvida, uma linha por objeto e motivo. Ver seleciona o objeto,
-// enquadra e fecha a lista; Conferido tira a marca daquele motivo, e a linha fica no lugar. Uma página por
-// vez. A conta é do `editor` (Sessao::linhas_a_conferir) e a página, de `a_conferir_ui.rs`.
+// Lista "A conferir": o que entrou do Revit com dúvida, em grupos por motivo e tipo de objeto, uma linha por
+// objeto. Ver enquadra o objeto e fecha a lista; Conferido tira a marca daquele motivo, e a linha fica no
+// lugar; Conferir os N faz isso com o grupo todo; Desfazer volta o que acabou de ser conferido. Uma página por
+// vez. A conta é do `editor` (Sessao::linhas_a_conferir) e os grupos e a página, de `a_conferir_ui.rs`.
 
 import { Paleta, Botao, Dialogo } from "estilo.slint";
 import { ScrollView } from "std-widgets.slint";
 
-export struct LinhaAConferirUi {
+// Um item da lista: o cabeçalho de um grupo ou uma linha.
+export struct ItemAConferirUi {
+    cabecalho: bool,
+    // O número do grupo ou da linha na lista inteira, e não na página.
+    indice: int,
     titulo: string,
+    // Só no cabeçalho: a explicação do motivo.
     detalhe: string,
+    // Só no cabeçalho: as linhas do grupo aparecem.
+    aberto: bool,
+    // A linha foi conferida nesta abertura; no cabeçalho, todas as do grupo.
+    conferida: bool,
+    // Só na linha: a última que a pessoa mandou ver.
+    destaque: bool,
     pode-ver: bool,
-    pode-conferir: bool,
+    pode-desfazer: bool,
+    // O texto do botão de conferir. Vazio = sem botão.
+    conferir: string,
+    // A lista rola até este item ao ser desenhada.
+    rolar-ate: bool,
 }
 
 export global AConferirUi {
     in property <bool> aberto: false;
     // Vazio = nada a conferir: o menu e a barra de status não mostram o botão.
     in property <string> texto-do-botao;
-    in property <[LinhaAConferirUi]> linhas;
+    in property <[ItemAConferirUi]> itens;
     in property <string> resumo;
     // Vazio quando a lista cabe numa página.
     in property <string> pagina;
@@ -25,14 +41,93 @@ export global AConferirUi {
     in property <string> mensagem;
     callback abrir();
     callback fechar();
+    callback alternar(int);
     callback ver(int);
     callback conferido(int);
+    callback conferir-grupo(int);
+    callback desfazer();
     callback anterior();
     callback proxima();
 }
 
+// O cabeçalho ou a linha. Cada botão tem o lugar dele, com ou sem os outros: o segundo clique em Conferido cai no
+// "✓ Conferido", e não no Desfazer, no Ver nem na linha de baixo.
+component ItemDaLista inherits Rectangle {
+    in property <ItemAConferirUi> item;
+    border-radius: 6px;
+    background: root.item.cabecalho ? Paleta.campo
+        : root.item.destaque ? Paleta.ambar-fundo : transparent;
+    HorizontalLayout {
+        padding-left: root.item.cabecalho ? 12px : 24px;
+        padding-right: 6px;
+        padding-top: root.item.cabecalho ? 6px : 2px;
+        padding-bottom: root.item.cabecalho ? 6px : 2px;
+        spacing: 6px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            Text {
+                text: root.item.titulo;
+                font-size: 14px;
+                font-weight: root.item.cabecalho ? 600 : 400;
+                color: root.item.conferida ? Paleta.petroleo-traco : Paleta.texto;
+                wrap: word-wrap;
+            }
+            if root.item.detalhe != "": Text {
+                text: root.item.detalhe;
+                font-size: 12px;
+                color: Paleta.rotulo;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            width: 92px;
+            min-height: 44px;
+            alignment: center;
+            if root.item.pode-desfazer: Botao {
+                texto: "Desfazer";
+                clicado => { AConferirUi.desfazer(); }
+            }
+        }
+        VerticalLayout {
+            width: 100px;
+            alignment: center;
+            if root.item.cabecalho: Botao {
+                texto: root.item.aberto ? "Recolher" : "Mostrar";
+                clicado => { AConferirUi.alternar(root.item.indice); }
+            }
+            if root.item.pode-ver: Botao {
+                texto: "Ver";
+                clicado => { AConferirUi.ver(root.item.indice); }
+            }
+        }
+        VerticalLayout {
+            width: 140px;
+            alignment: center;
+            if root.item.conferida: Text {
+                text: "✓ Conferido";
+                font-size: 14px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+                horizontal-alignment: center;
+            }
+            if root.item.conferir != "": Botao {
+                texto: root.item.conferir;
+                clicado => {
+                    if (root.item.cabecalho) {
+                        AConferirUi.conferir-grupo(root.item.indice);
+                    } else {
+                        AConferirUi.conferido(root.item.indice);
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component PainelAConferir inherits Dialogo {
-    largura: 760px;
+    largura: 860px;
     altura: 640px;
     VerticalLayout {
         // Enche o cartão: sem isso o `Dialogo` (alinhamento start) dá à lista só a altura mínima.
@@ -45,7 +140,7 @@ export component PainelAConferir inherits Dialogo {
             color: Paleta.petroleo;
         }
         Text {
-            text: "O que veio do Revit com alguma dúvida. Confira a medida ou a forma e clique em Conferido: a marca sai, e Ctrl+Z a devolve.";
+            text: "O que veio do Revit com alguma dúvida. Confira a medida ou a forma e clique em Conferido: a marca sai. Desfazer, ao lado, volta atrás no que acabou de ser conferido; com a lista fechada, use Ctrl+Z.";
             font-size: 13px;
             color: Paleta.texto-suave;
             wrap: word-wrap;
@@ -59,51 +154,27 @@ export component PainelAConferir inherits Dialogo {
         lista := ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
-                spacing: 10px;
+                spacing: 6px;
                 padding-right: 12px;
                 alignment: start;
-                for linha[i] in AConferirUi.linhas: HorizontalLayout {
-                    spacing: 6px;
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        spacing: 3px;
-                        Text {
-                            text: linha.titulo;
-                            font-size: 14px;
-                            wrap: word-wrap;
-                        }
-                        Text {
-                            text: linha.detalhe;
-                            font-size: 12px;
-                            color: Paleta.rotulo;
-                            wrap: word-wrap;
-                        }
-                    }
-                    // Cada botão tem o lugar dele, com ou sem o outro: o segundo clique em Conferido cai no
-                    // vazio, e não no Ver nem na linha de baixo.
-                    VerticalLayout {
-                        width: 56px;
-                        min-height: 44px;
-                        alignment: center;
-                        if linha.pode-ver: Botao {
-                            texto: "Ver";
-                            clicado => { AConferirUi.ver(i); }
-                        }
-                    }
-                    VerticalLayout {
-                        width: 104px;
-                        alignment: center;
-                        if linha.pode-conferir: Botao {
-                            texto: "Conferido";
-                            clicado => { AConferirUi.conferido(i); }
+                for item in AConferirUi.itens: linha := ItemDaLista {
+                    item: item;
+                    // A posição só existe depois de a lista ser arrumada: rola no próximo instante.
+                    Timer {
+                        interval: 20ms;
+                        running: item.rolar-ate;
+                        triggered => {
+                            self.running = false;
+                            // Com folga em cima, para o cabeçalho e as vizinhas aparecerem.
+                            lista.content-y = -max(0px, min(linha.y - lista.visible-height / 3, lista.content-height - lista.visible-height));
                         }
                     }
                 }
             }
         }
-        if AConferirUi.mensagem != "": Text {
-            text: AConferirUi.mensagem;
+        // Sempre com o lugar dela: se aparecesse só com texto, a lista encolheria debaixo do ponteiro.
+        Text {
+            text: AConferirUi.mensagem == "" ? " " : AConferirUi.mensagem;
             font-size: 13px;
             color: Paleta.rotulo;
             wrap: word-wrap;

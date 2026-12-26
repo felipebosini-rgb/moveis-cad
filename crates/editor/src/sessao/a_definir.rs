@@ -5,7 +5,7 @@
 //! As etiquetas de um objeto e o nível dele são casados por tipo (`NomeTabela`): cada tabela tem
 //! o seu tipo. Nada aqui inventa dado: só tira uma marca.
 
-use cad2d::caderno::{self, Pendencia};
+use cad2d::caderno::{self, Pendencia, TipoDePendencia};
 use modelo::{
     Abertura, Ambiente, ApoioDoPonto, Cobertura, Comodo, Escada, Etiqueta, Forro, Id, IdQualquer,
     Laje, Movel, Nivel, NomeTabela, ObjetoMalha, Parede, Pilar, Piso, Ponto, Projeto, TipoAbertura,
@@ -13,6 +13,7 @@ use modelo::{
 };
 
 use super::Sessao;
+use super::a_conferir::tem_marca_a_conferir;
 use super::planta_modelo::CamposADefinir;
 use crate::medida::formatar_mm;
 use crate::selecao::Item;
@@ -27,6 +28,8 @@ pub struct LinhaADefinir {
     pub selecionavel: bool,
     /// Altura ou peitoril de parede ou abertura: abre o painel de propriedades do objeto.
     pub abre_propriedades: bool,
+    /// A pendência é a marca "A CONFERIR" que veio do Revit: ela sai pela lista "A conferir", e não por aqui.
+    pub a_conferir: bool,
     /// O valor em mm que o clique "Confirmar" grava sem mudar. `Some` só para a altura ou o peitoril
     /// de uma abertura que leva a marca "A DEFINIR" desse campo; parede fica de fora (`None`).
     pub confirmar: Option<f64>,
@@ -230,9 +233,14 @@ impl Sessao {
                     (Some(_), Some(o)) => qual_e_a_abertura(projeto, o, nivel),
                     _ => None,
                 };
+                let a_conferir = pendencia.tipo == TipoDePendencia::ItemNaoConferido
+                    && objeto
+                        .and_then(|o| etiquetas_do_objeto(projeto, o))
+                        .is_some_and(|lista| tem_marca_a_conferir(projeto, lista));
                 LinhaADefinir {
                     pendencia,
                     nivel,
+                    a_conferir,
                     selecionavel,
                     abre_propriedades,
                     confirmar,

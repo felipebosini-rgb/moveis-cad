@@ -141,8 +141,8 @@ pub use sessao::{
 };
 pub use sessao::{
     CadernoDosMoveisPronto, DadosDoProjeto, LinhaAConferir, LinhaADefinir, LinhaDaPrevia,
-    MovelParaOCaderno, PreviaDoCaderno, PreviaDoCadernoDosMoveis, TrabalhoDoCadernoDosMoveis,
-    aviso_de_versao_anterior,
+    MovelParaOCaderno, PassoConferido, PreviaDoCaderno, PreviaDoCadernoDosMoveis, TipoAConferir,
+    TrabalhoDoCadernoDosMoveis, aviso_de_versao_anterior,
 };
 pub use sessao::{CampoDeCompletar, PedidoDeCompletar, ResultadoDeCompletar, SituacaoDoCampo};
 pub use simplificacao_bloco::{

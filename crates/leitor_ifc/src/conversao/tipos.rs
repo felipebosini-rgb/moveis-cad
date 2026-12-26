@@ -74,13 +74,13 @@ impl OpcoesDoRevit {
 /// | `paredes_a_conferir`, `AlturaOuEspessura` | `AlturaOuEspessura` | a do relatório |
 /// | `paredes_a_conferir`, `Comprimento` | `Comprimento` | a do relatório |
 /// | `paredes_a_conferir`, `SemMalha` | `SemDesenhoSalvo` | `None` |
-/// | `paredes_a_conferir`, `JaEmMalha` | não entra | |
+/// | `paredes_a_conferir`, `JaEmMalha` | não entra: já é o desenho do Revit, em referência (o comprimento não é garantido) | |
 /// | `paredes_com_malha_divergente` | `AlturaOuEspessura` | `None` |
 ///
 /// Repetir o par (GlobalId, motivo) não faz mal: vira uma marca só, com a maior diferença.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuspeitaDoRevit {
-    /// GlobalId do elemento no IFC. Vazio, ou de um elemento que não entrou, só conta no aviso `IR034`.
+    /// GlobalId do elemento no IFC. O do vão marca a porta ou a janela dele. Vazio, ou de um elemento que não entrou, só conta no aviso `IR034`.
     pub global_id: String,
     /// O que conferir: é a etiqueta que o objeto ganha.
     pub motivo: MotivoAConferir,

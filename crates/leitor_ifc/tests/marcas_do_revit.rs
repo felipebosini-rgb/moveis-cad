@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use comum::aplicar_em_memoria;
 use comum::eixo::{
     Folha, MalhaTeste, ParedeTeste, Uso, VaoTeste, avisos, guid_da_janela_da_malha, guid_da_parede,
-    ifc_de_paredes,
+    guid_do_vao_em_malha, ifc_de_paredes,
 };
 use leitor_ifc::{
     Conversao, ObjetoAConferir, OpcoesConversao, OpcoesDoRevit, SuspeitaDoRevit, converter_bytes,
@@ -335,6 +335,38 @@ fn o_nativo_no_lugar_da_malha_herda_as_marcas_dela() {
     assert_eq!(p.etiquetas().len(), 1);
 }
 
+/// A malha entrou como caixa, e agora o elemento vem nativo. Com a forma lida, "forma em caixa" não vale mais; se
+/// o nativo também é uma caixa, a marca segue a que estava na malha (sem ela, a pessoa já conferiu).
+#[test]
+fn o_nativo_de_forma_lida_nao_herda_a_marca_de_caixa_da_malha() {
+    for (nativo_em_caixa, esperado) in [
+        (false, vec![ETIQUETA_VEIO_DO_REVIT]),
+        (true, vec![ETIQUETA_VEIO_DO_REVIT, FormaEmCaixa.etiqueta()]),
+    ] {
+        let c = do_revit(
+            &[em_l(0.0)],
+            &[suspeita(&guid_da_parede(0), FormaEmCaixa, None)],
+        );
+        let mut p = aplicar(&c);
+        let (malha, o) = p.malhas().iter().next().expect("referência");
+        assert_eq!(nomes(&p, &o.etiquetas).len(), 2);
+        let id: Id<Pilar> = Id::de_uuid(malha.uuid());
+        let mut segunda = c.clone();
+        segunda.referencias.clear();
+        segunda.pilares.push((id, pilar(c.niveis[0].0)));
+        segunda.a_conferir = Vec::new();
+        if nativo_em_caixa {
+            segunda.a_conferir.push(ObjetoAConferir {
+                objeto: IdQualquer::de(id),
+                motivo: FormaEmCaixa,
+            });
+        }
+        reimportar(&mut p, &segunda);
+        assert_eq!(p.malhas().len(), 0);
+        assert_eq!(nomes(&p, &p.obter(id).expect("pilar").etiquetas), esperado);
+    }
+}
+
 #[test]
 fn cada_motivo_da_leitura_marca_o_objeto_com_a_diferenca_so_no_aviso() {
     for (motivo, diferenca) in [
@@ -467,6 +499,77 @@ fn a_referencia_tambem_e_marcada_e_o_preenchedor_leva_a_marca_da_janela() {
         nomes(&p, &janela.etiquetas),
         [ETIQUETA_VEIO_DO_REVIT, FormaEmCaixa.etiqueta()]
     );
+}
+
+/// O Revit aponta a dúvida no vão (`IfcOpeningElement`), e a abertura leva o Id da janela: a marca é dela.
+#[test]
+fn a_suspeita_do_vao_marca_a_janela_que_o_preenche() {
+    let (vao, janela) = (guid_do_vao_em_malha(0, 0), guid_da_janela_da_malha(0, 0));
+    for (guids, quantos_avisos) in [(vec![&vao], 1), (vec![&vao, &janela], 2)] {
+        let suspeitas: Vec<_> = guids
+            .iter()
+            .map(|g| suspeita(g, FormaEmCaixa, None))
+            .collect();
+        let c = do_revit(&[com_janela(40.0)], &suspeitas);
+        assert_eq!((c.paredes.len(), c.aberturas.len()), (1, 1));
+        assert_eq!(
+            c.a_conferir,
+            [ObjetoAConferir {
+                objeto: IdQualquer::de(c.aberturas[0].0),
+                motivo: FormaEmCaixa,
+            }],
+            "uma marca só"
+        );
+        assert_eq!(
+            (avisos(&c, "IR033"), avisos(&c, "IR034")),
+            (quantos_avisos, 0)
+        );
+        let p = aplicar(&c);
+        let (_, a) = p.aberturas().iter().next().expect("janela");
+        assert_eq!(
+            nomes(&p, &a.etiquetas),
+            [ETIQUETA_VEIO_DO_REVIT, FormaEmCaixa.etiqueta()]
+        );
+        assert_eq!(da_parede(&p, 0), [ETIQUETA_VEIO_DO_REVIT], "a parede não");
+    }
+}
+
+/// Com outro vão recusado, a parede vai para referência e a janela também, com a forma dela: a dúvida era do
+/// vão, que não entrou.
+#[test]
+fn a_janela_em_referencia_nao_herda_a_marca_do_vao() {
+    let recesso = VaoTeste {
+        centro: (3000.0, 80.0),
+        medidas: (500.0, 100.0),
+        z: 900.0,
+        altura: 600.0,
+        folha: Folha::Nenhuma,
+    };
+    let ifc = String::from_utf8(ifc_de_paredes(&[com_janela(40.0).com_vao(recesso)])).unwrap();
+    // A janela do arquivo de teste não tem corpo: ganha o do vão dela.
+    let vao = guid_do_vao_em_malha(0, 0);
+    let linha_do_vao = ifc.lines().find(|l| l.contains(&vao)).expect("o vão");
+    let corpo = linha_do_vao.split(',').nth(6).expect("o corpo do vão");
+    let janela = guid_da_janela_da_malha(0, 0);
+    let linha = ifc.lines().find(|l| l.contains(&janela)).expect("a janela");
+    let mut campos: Vec<&str> = linha.split(',').collect();
+    campos[6] = corpo;
+    let ifc = ifc.replace(linha, &campos.join(","));
+    let oc = OpcoesConversao {
+        leituras_simultaneas_maximas: usize::MAX,
+        revit: OpcoesDoRevit::ligadas(),
+        suspeitas_do_revit: vec![suspeita(&vao, FormaEmCaixa, None)],
+        ..OpcoesConversao::default()
+    };
+    let c = converter_bytes(ifc, &comum::opcoes(false), &oc).expect("converter");
+    assert_eq!((c.paredes.len(), c.aberturas.len()), (0, 0));
+    assert!(
+        c.referencias.iter().any(|r| r.global_id == janela),
+        "a janela entrou em referência: {:?}",
+        c.avisos
+    );
+    assert!(c.a_conferir.is_empty(), "{:?}", c.a_conferir);
+    assert_eq!((avisos(&c, "IR033"), avisos(&c, "IR034")), (0, 1));
 }
 
 #[test]

@@ -246,6 +246,19 @@ impl<'a> Aplicacao<'a> {
         });
     }
 
+    /// Os avisos `IR038` de um piso ou forro que a reimportação manteve do projeto (ver `preservar_piso`), com o
+    /// nome do cômodo no projeto.
+    fn avisar_revestimento(&mut self, comodo: Option<&str>, textos: Vec<String>) {
+        for texto in textos {
+            self.resumo.avisos.push(AvisoIfc {
+                codigo: "IR038",
+                global_id: None,
+                nome: comodo.map(str::to_string),
+                texto,
+            });
+        }
+    }
+
     /// Um objeto de malha de referência com o mesmo Id (GlobalId) de um nativo que entra é o mesmo elemento: antes ele
     /// não cabia no modelo do programa, ou o leitor não o convertia. A malha sai, com o aviso IR025, e não sobram duas
     /// cópias no 3D nem na exportação.
@@ -711,7 +724,13 @@ impl Conversao {
                 .material
                 .map(|m| mapas.materiais.get(&m).copied().unwrap_or(m));
             if let Some(atual) = &atual {
-                preservar_piso(&mut p, atual);
+                let reserva = self
+                    .acabamentos_de_reserva
+                    .get(&id.uuid())
+                    .map(String::as_str);
+                let avisos = preservar_piso(&mut p, atual, reserva);
+                let comodo = tx.projeto().obter(p.comodo).map(|c| c.nome.clone());
+                ap.avisar_revestimento(comodo.as_deref(), avisos);
                 if self.pisos_sem_fase.contains(id) {
                     p.fase = atual.fase;
                 }
@@ -729,7 +748,14 @@ impl Conversao {
                 .material
                 .map(|m| mapas.materiais.get(&m).copied().unwrap_or(m));
             if let Some(atual) = &atual {
-                preservar_forro(&mut f, atual);
+                let reserva = self
+                    .acabamentos_de_reserva
+                    .get(&id.uuid())
+                    .map(String::as_str);
+                let pe_direito = tx.projeto().pe_direito_efetivo(f.comodo);
+                let avisos = preservar_forro(&mut f, atual, reserva, pe_direito);
+                let comodo = tx.projeto().obter(f.comodo).map(|c| c.nome.clone());
+                ap.avisar_revestimento(comodo.as_deref(), avisos);
                 if self.forros_sem_fase.contains(id) {
                     f.fase = atual.fase;
                 }

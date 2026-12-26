@@ -185,6 +185,39 @@ Três arquivos reais, anônimos (sem nome de arquivo, ambiente ou pessoa). MB = 
 
 O limite de arquivo sobe de 200 MB para 256 MB. Ele não sobe sem o limite do `.axarq` (`arquivo::Limites::max_entrada`, 256 MB por recurso), porque o .skp original é guardado dentro do projeto quando a limpeza muda o visual: acima de 256 MB a importação falharia só na confirmação. Os três arquivos reais cabem. O limite de bytes descomprimidos fica em 1 GB, só para VFF (ver a tabela de limites), e os três arquivos ficam abaixo dele. O pico de memória da importação completa continua alto (pendência 1).
 
+## Memória por etapa (26/12/2026, na nuvem, Linux, release)
+
+Vivos é o que o programa ainda usa no fim da etapa; pico na etapa é o maior valor de vivos dentro dela; residente é o que o sistema entregou ao processo. MB = 1024².
+
+Leitura (MB):
+
+| Leitura | 161 MB | 194 MB | 229 MB |
+|---|---:|---:|---:|
+| Pico da varredura (pico vivo) | 2005 | 1739 | 3600 |
+| OpenSKP terminou (vivos / residente) | 379 / 1573 | 392 / 1293 | 585 / 2729 |
+| Conversão (pico vivo) | 687 | 643 | 987 |
+| Medição das chapas (pico vivo) | 788 | 721 | 1236 |
+| Resultado entregue (vivos / residente) | 557 / 1413 | 463 / 1100 | 778 / 2572 |
+
+Importação (MB):
+
+| Importação | 161 MB | 194 MB | 229 MB |
+|---|---:|---:|---:|
+| Preparada (pico vivo) | 2005 | 1739 | 3600 |
+| Confirmada (vivos) | 2461 | 1532 | 3017 |
+| Na vista (pico vivo / pico residente) | 3417 / 4610 | 2046 / 3057 | 4549 / 6531 |
+| Importação solta (vivos / residente) | 1811 / 4019 | 1206 / 2579 | 2474 / 5698 |
+
+O que os números dizem:
+
+1. O pico da leitura é a varredura da OpenSKP. A conversão nossa fica entre 27% e 37% desse pico (cerca de um terço).
+2. No fim da leitura do arquivo de 229 MB, 778 MB estão em uso e 2572 MB seguem com o processo: o alocador não devolve blocos com um pedaço ainda em uso.
+3. O pico da importação é ao montar a vista, depois de confirmar, e não na leitura: o pico vivo de "na vista" é 4549, 3417 e 2046 MB (arquivos de 229, 161 e 194 MB), contra 3600, 2005 e 1739 MB em "preparada".
+
+Como repetir: os comandos estão no parágrafo "Medida de memória por etapa" do [README do `leitor_skp`](../crates/leitor_skp/README.md).
+
+O que falta: medir no Windows com arquivo grande. A medida não inclui a placa de vídeo nem a janela.
+
 ## Limites escolhidos e por quê
 
 Todos em `crates/leitor_skp/src/opcoes.rs`.
@@ -218,7 +251,7 @@ Foram desfeitas, uma de cada vez, sete correções (em uma cópia de `lib.rs` re
 
 ## Pendências
 
-1. **Baixar o pico de memória** da importação completa, que nos arquivos reais de 161 a 229 MB ficou entre 3,4 e 6,7 GB. O limite de arquivo foi revisto para 256 MB (25/12/2026), para casar com o limite do `.axarq`; o de bytes descomprimidos ficou em 1 GB, com as medidas de "Arquivos reais".
+1. **Baixar o pico de memória** da importação completa, que nos arquivos reais de 161 a 229 MB ficou entre 3,4 e 6,7 GB. O limite de arquivo foi revisto para 256 MB (25/12/2026), para casar com o limite do `.axarq`; o de bytes descomprimidos ficou em 1 GB, com as medidas de "Arquivos reais" (por etapa: ver "Memória por etapa").
 2. **Validar o veio com arquivos reais** de chapa de madeira texturizada, na pasta `/mnt/project-files/leitor-skp/reais` (hoje vazia).
 3. **Medir a pilha** de 64 MB (não medida): a profundidade de recursão da OpenSKP nos arquivos reais ainda não foi conferida. O pico por arquivo real já foi medido (ver "Arquivos reais"). O limite de arquivo (256 MB) não muda esta pendência.
 4. **Cancelamento dentro do GLB e do importador:** não há ponto de consulta. Para cortar no meio, o importador precisa de um gancho (etapa 1, ou outra correção do importador).

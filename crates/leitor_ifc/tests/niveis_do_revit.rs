@@ -493,6 +493,44 @@ fn o_forro_que_nao_cabe_no_pe_direito_corrigido_nao_derruba_a_importacao() {
     assert_eq!(forro(2900.0), Some(3000.0));
 }
 
+/// A pessoa afina a espessura do forro, de 150 para 50 mm, e só depois baixa o pavimento para 2.600 mm. O forro cabe
+/// com 50 mm, então o cômodo não ganha pé-direito próprio e não sai o aviso de que não cabe: fica a espessura do
+/// projeto, e não a do arquivo.
+#[test]
+fn o_forro_que_a_pessoa_afinou_nao_muda_o_pe_direito_do_comodo() {
+    let mut c = do_revit(&com_comodo(dois_pavimentos(3000.0), 3000.0));
+    let comodo = c.comodos[0].0;
+    let forro = Id::de_uuid(modelo::Uuid::from_u128(8));
+    c.forros = vec![(
+        forro,
+        Forro {
+            comodo,
+            material: None,
+            altura: 2500.0,
+            espessura: 150.0,
+            acabamento: String::new(),
+            contorno: None,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        },
+    )];
+    let mut p = aplicar(&c);
+    p.transacao("afinar", |tx| tx.alterar(forro, |f| f.espessura = 50.0))
+        .expect("afinar");
+    corrigir(&mut p, 2600.0);
+    let avisos = trazer(&mut p, &c);
+    assert_eq!(terreo(&p).1.pe_direito, 2600.0);
+    let do_projeto = p.forros().obter(forro).expect("forro");
+    assert_eq!((do_projeto.altura, do_projeto.espessura), (2500.0, 50.0));
+    assert_eq!(p.obter(comodo).expect("cômodo").pe_direito, None);
+    assert!(
+        !avisos
+            .iter()
+            .any(|a| a.codigo == "IR026" && a.texto.contains("não cabe")),
+        "{avisos:?}"
+    );
+}
+
 /// O forro da pessoa, com o topo em 2.800 mm.
 fn forro_da_pessoa(comodo: Id<Comodo>) -> Forro {
     Forro {

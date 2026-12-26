@@ -62,17 +62,13 @@ pub fn sincronizar(app: &Janela, sessao: &mut Sessao) {
 /// não refazer o layout a cada quadro. Fora do modo, o painel volta aos campos de posição.
 fn espelhar_painel(app: &Janela, sessao: &Sessao) {
     let ui = app.global::<DecoracaoUi>();
-    let pode = juntar_no_painel(
-        sessao.pode_juntar_livres(),
-        sessao.faces_escolhidas_para_juntar(),
-    );
+    let pode = juntar_no_painel(sessao.pode_juntar_livres(), sessao.escolhidos_para_juntar());
     if ui.get_pode_juntar() != pode {
         ui.set_pode_juntar(pode);
     }
     let Some(painel) = sessao.painel_da_escolha() else {
         ui.set_em_edicao_livre(false);
         ui.set_grupo_texto("".into());
-        ui.set_grupo_pode_escolher_todo(false);
         ui.set_pode_agrupar(false);
         ui.set_grupo_aberto_texto("".into());
         ui.set_pode_abrir_grupo(false);
@@ -84,12 +80,8 @@ fn espelhar_painel(app: &Janela, sessao: &Sessao) {
         .as_ref()
         .map(|g| g.texto.clone())
         .unwrap_or_default();
-    let pode_todo = painel.grupo.as_ref().is_some_and(|g| g.pode_escolher_todo);
     if ui.get_grupo_texto().as_str() != grupo_texto {
         ui.set_grupo_texto(grupo_texto.into());
-    }
-    if ui.get_grupo_pode_escolher_todo() != pode_todo {
-        ui.set_grupo_pode_escolher_todo(pode_todo);
     }
     if ui.get_pode_agrupar() != painel.pode_agrupar {
         ui.set_pode_agrupar(painel.pode_agrupar);
@@ -119,9 +111,10 @@ fn espelhar_painel(app: &Janela, sessao: &Sessao) {
     }
 }
 
-/// O botão Juntar do painel: só com o Juntar possível e 2 faces ou mais escolhidas (uma face só não junta).
-fn juntar_no_painel(pode: bool, faces: usize) -> bool {
-    pode && faces >= 2
+/// O botão Juntar do painel: só com o Juntar possível e 2 escolhidos ou mais (faces e peças de grupo escolhidas).
+/// Um só não junta.
+fn juntar_no_painel(pode: bool, escolhidos: usize) -> bool {
+    pode && escolhidos >= 2
 }
 
 /// A marca fica **em cima do ponto capturado**, projetado na tela (pixels físicos convertidos para lógicos). O rótulo

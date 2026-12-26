@@ -1,4 +1,4 @@
-//! Agrupar, desagrupar e escolher o grupo todo na sessão (contrato 2E-6b): os casos S1 a S9.
+//! Agrupar, desagrupar e escolher o grupo pelo clique na sessão (contrato 2E-6b): os casos S1 a S9.
 //! Caixas de 600 mm, inventadas. A geometria é em metros; a tela, em mm.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,7 +7,7 @@ use arquivo::{Abertura, Configuracao as ConfigArquivo, Documento};
 use editor::fita::EixoMundo;
 use editor::{Ferramenta, Modificadores, Sessao};
 use modelo::{Ambiente, Id, Nivel, ObjetoLivre, Transformacao};
-use modelo_livre::grupos::GruposDoUsuario;
+use modelo_livre::grupos::{GruposDoUsuario, expandir_grupo};
 use modelo_livre::{AlvoRef, DVec3, ModeloLivre, de_geometria, desenho, para_geometria, puxar};
 use vista3d::ReferenciaObjeto;
 
@@ -64,13 +64,17 @@ fn duas_pecas_separadas() -> ModeloLivre {
     m
 }
 
-/// As duas peças separadas, já dentro de um grupo do usuário.
-fn modelo_com_um_grupo() -> ModeloLivre {
+/// As duas peças separadas, já dentro de um grupo do usuário. Devolve também o id desse grupo.
+fn modelo_com_um_grupo_com_id() -> (ModeloLivre, u32) {
     let mut m = ModeloLivre::novo();
     let a = peca(&mut m, v(0.0, 0.0, 0.0));
     let c = peca(&mut m, v(2.0, 0.0, 0.0));
-    agrupar_em(&mut m, &[a, c]);
-    m
+    let p = agrupar_em(&mut m, &[a, c]);
+    (m, p)
+}
+
+fn modelo_com_um_grupo() -> ModeloLivre {
+    modelo_com_um_grupo_com_id().0
 }
 
 /// Sessão com o modelo `m` em edição (como `sessao` de `copiar_livre.rs`, sem giro e sem cota).
@@ -154,15 +158,27 @@ fn estado(s: &Sessao, id: Id<ObjetoLivre>) -> String {
     )
 }
 
-/// Confere o grupo e o botão Agrupar do painel.
-fn conferir_painel(s: &Sessao, esperado: Option<(&str, bool)>, pode_agrupar: bool, caso: &str) {
+/// Confere a linha do grupo e o botão Agrupar do painel.
+fn conferir_painel(s: &Sessao, esperado: Option<&str>, pode_agrupar: bool, caso: &str) {
     let p = s.painel_da_escolha().expect("o modo está aberto");
-    let grupo = p
-        .grupo
-        .as_ref()
-        .map(|g| (g.texto.as_str(), g.pode_escolher_todo));
+    let grupo = p.grupo.as_ref().map(|g| g.texto.as_str());
     assert_eq!(grupo, esperado, "{caso}: linha do grupo");
     assert_eq!(p.pode_agrupar, pode_agrupar, "{caso}: pode agrupar");
+}
+
+/// A escolha é um grupo do usuário só, e esse grupo tem as 12 faces das duas caixas. Devolve o id do grupo.
+fn grupo_inteiro_na_escolha(s: &Sessao, id: Id<ObjetoLivre>) -> u32 {
+    let escolha = s.escolhidos_livres();
+    let [AlvoRef::Grupo(p)] = escolha.as_slice() else {
+        panic!("a escolha é um grupo só: {escolha:?}");
+    };
+    let md = modelo_do(s, id);
+    let faces = expandir_grupo(md.modelo(), *p)
+        .iter()
+        .filter(|a| matches!(a, AlvoRef::Face(_)))
+        .count();
+    assert_eq!(faces, 12, "o grupo tem as 12 faces");
+    *p
 }
 
 #[test]
@@ -174,11 +190,7 @@ fn s1_agrupar_duas_pecas_separadas_e_um_passo_de_historico() {
     assert_eq!(s.escolhidos_livres().len(), 2, "duas faces escolhidas");
     s.agrupar_escolhidos_livres();
     assert_eq!(s.mensagem(), "Grupo criado com 2 peças inteiras.");
-    assert_eq!(
-        s.escolhidos_livres().len(),
-        12,
-        "a escolha é o grupo inteiro"
-    );
+    grupo_inteiro_na_escolha(&s, id);
     let depois = estado(&s, id);
     assert_ne!(depois, antes, "agrupar muda o modelo");
     assert!(s.desfazer().is_some(), "agrupar é um passo");
@@ -188,12 +200,10 @@ fn s1_agrupar_duas_pecas_separadas_e_um_passo_de_historico() {
 }
 
 #[test]
-fn s2_escolher_o_grupo_todo_a_partir_de_uma_face_nao_cria_passo() {
+fn s2_um_clique_numa_face_escolhe_o_grupo_inteiro_e_nao_cria_passo() {
     let (mut s, id) = sessao_com(&modelo_com_um_grupo());
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
-    assert_eq!(s.escolhidos_livres().len(), 1, "uma face escolhida");
-    s.escolher_o_grupo_todo();
-    assert_eq!(s.escolhidos_livres().len(), 12, "as 12 faces do grupo");
+    grupo_inteiro_na_escolha(&s, id);
     assert!(s.desfazer().is_none(), "escolher não é passo de histórico");
 }
 
@@ -217,7 +227,6 @@ fn s6_desagrupar_sem_escolha_avisa_e_nao_cria_passo() {
 fn s6_agrupar_um_grupo_que_ja_e_inteiro_diz_ja_e_um_grupo() {
     let (mut s, id) = sessao_com(&modelo_com_um_grupo());
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
-    s.escolher_o_grupo_todo();
     s.agrupar_escolhidos_livres();
     assert_eq!(s.mensagem(), "Já é um grupo.");
     assert!(s.desfazer().is_none(), "a recusa não cria passo");
@@ -253,7 +262,6 @@ fn s6_desagrupar_duas_pecas_encostadas_diz_que_continuam_separadas() {
     agrupar_em(&mut m, &[a, b]);
     let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
-    s.escolher_o_grupo_todo();
     s.desagrupar_escolhidos_livres();
     assert_eq!(
         s.mensagem(),
@@ -322,7 +330,7 @@ fn s9_painel_do_grupo_nos_casos_da_escolha() {
     let mut m = ModeloLivre::novo();
     let a = peca(&mut m, v(0.0, 0.0, 0.0));
     let c = peca(&mut m, v(2.0, 0.0, 0.0));
-    agrupar_em(&mut m, &[a, c]);
+    let p1 = agrupar_em(&mut m, &[a, c]);
     let b = peca(&mut m, v(4.0, 0.0, 0.0));
     agrupar_em(&mut m, &[b]);
     caixa_solta(&mut m, v(6.0, 0.0, 0.0));
@@ -330,36 +338,48 @@ fn s9_painel_do_grupo_nos_casos_da_escolha() {
     conferir_painel(&s, None, false, "nada escolhido");
     clicar(&mut s, id, v(6.3, 0.3, 0.6), Modificadores::default());
     conferir_painel(&s, None, true, "uma face solta");
+    // Com P1 fechado, uma face de P1 escolhe o grupo inteiro: não tem o que agrupar.
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
-    conferir_painel(&s, Some(("Grupo: 2 peças", true)), true, "uma face de P1");
-    s.escolher_o_grupo_todo();
-    conferir_painel(&s, Some(("Grupo: 2 peças", false)), false, "P1 inteiro");
-    // P1 inteiro e um vértice dele (Ctrl): a escolha tem mais que o grupo, mas tudo é de P1, então não agrupa.
+    conferir_painel(
+        &s,
+        Some("Grupo: 2 peças"),
+        false,
+        "uma face de P1 com P1 fechado",
+    );
+    // Com P1 aberto, a face é só a face: sem linha de grupo, e o painel mostra o grupo aberto.
+    s.abrir_grupo_escolhido();
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    conferir_painel(&s, None, false, "uma face de P1 com P1 aberto");
+    assert_eq!(
+        s.painel_da_escolha()
+            .expect("o modo está aberto")
+            .aberto
+            .as_deref(),
+        Some("Grupo aberto: 2 peças"),
+        "P1 aberto: a linha do grupo aberto"
+    );
+    s.fechar_grupo();
+    // P1 inteiro: o clique já escolhe o grupo.
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    conferir_painel(&s, Some("Grupo: 2 peças"), false, "P1 inteiro");
+    // P1 inteiro e um vértice dele (Ctrl): o canto de P1 não acrescenta nada.
     clicar(&mut s, id, v(0.0, 0.0, 0.6), ctrl());
-    assert!(
-        s.escolhidos_livres()
-            .iter()
-            .any(|a| !matches!(a, AlvoRef::Face(_))),
-        "um vértice de P1 entrou na escolha"
+    assert_eq!(
+        s.escolhidos_livres(),
+        vec![AlvoRef::Grupo(p1)],
+        "o Ctrl num canto de P1 não acrescenta nada"
     );
     conferir_painel(
         &s,
-        Some(("Grupo: 2 peças", false)),
+        Some("Grupo: 2 peças"),
         false,
         "P1 inteiro e um vértice dele",
     );
     clicar(&mut s, id, v(6.3, 0.3, 0.6), ctrl());
-    conferir_painel(&s, Some(("Na escolha: 1 grupo", false)), true, "P1 e solta");
+    conferir_painel(&s, Some("Na escolha: 1 grupo"), true, "P1 e solta");
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
-    s.escolher_o_grupo_todo();
     clicar(&mut s, id, v(4.3, 0.3, 0.6), ctrl());
-    s.escolher_o_grupo_todo();
-    conferir_painel(
-        &s,
-        Some(("Na escolha: 2 grupos", false)),
-        true,
-        "dois grupos",
-    );
+    conferir_painel(&s, Some("Na escolha: 2 grupos"), true, "dois grupos");
 }
 
 // ----- sentada 2: copiar o grupo inteiro (S3)
@@ -416,8 +436,7 @@ fn s3_copiar_o_grupo_todo_pela_caixa_do_rodape_faz_dois_grupos_de_duas_pecas() {
     clicar(&mut s, id, v(2.3, 0.3, 0.6), ctrl());
     s.agrupar_escolhidos_livres();
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
-    s.escolher_o_grupo_todo();
-    assert_eq!(s.escolhidos_livres().len(), 12, "o grupo inteiro escolhido");
+    grupo_inteiro_na_escolha(&s, id);
     let antes = faces_em_metros(&modelo_do(&s, id));
     s.definir_ferramenta(Ferramenta::Mover);
     s.alternar_copia_livre();
@@ -440,7 +459,9 @@ fn s3_copiar_o_grupo_todo_pela_caixa_do_rodape_faz_dois_grupos_de_duas_pecas() {
 
 #[test]
 fn s3_copiar_so_as_seis_faces_de_uma_peca_fica_no_grupo_com_tres_pecas() {
-    let (mut s, id) = sessao_com(&modelo_com_um_grupo());
+    let (m, p) = modelo_com_um_grupo_com_id();
+    let (mut s, id) = sessao_com(&m);
+    s.abrir_grupo(p);
     // A peça da esquerda, toda: três cliques no topo, como a caixa de prova do `copiar_livre.rs`.
     let topo = pixel_do_ponto(&mut s, id, v(0.3, 0.3, 0.6));
     s.definir_ferramenta(Ferramenta::Selecionar);
@@ -468,8 +489,7 @@ fn s3_copiar_so_as_seis_faces_de_uma_peca_fica_no_grupo_com_tres_pecas() {
 fn s4_mover_o_grupo_todo_500_mm_segue_as_duas_pecas() {
     let (mut s, id) = sessao_com(&modelo_com_um_grupo());
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
-    s.escolher_o_grupo_todo();
-    assert_eq!(s.escolhidos_livres().len(), 12, "o grupo inteiro escolhido");
+    grupo_inteiro_na_escolha(&s, id);
     mover_em_x(&mut s, id, "500");
     let m = modelo_do(&s, id);
     assert_eq!(
@@ -505,7 +525,7 @@ fn s5_puxar_o_topo_de_uma_peca_do_grupo_nao_e_recusado() {
         .copied()
         .filter(|f| !antes_da_segunda.contains(f))
         .collect();
-    agrupar_em(&mut m, &[a, c]);
+    let p = agrupar_em(&mut m, &[a, c]);
     let (mut s, id) = sessao_com(&m);
     let antes = faces_em_metros(&modelo_do(&s, id));
     let estado_antes = estado(&s, id);
@@ -522,6 +542,22 @@ fn s5_puxar_o_topo_de_uma_peca_do_grupo_nao_e_recusado() {
         .cena()
         .id_de(ReferenciaObjeto::ModeloLivre { objeto: id })
         .unwrap();
+    // Com o grupo fechado, o Puxar recusa o clique e avisa; depois abre o grupo e puxa.
+    let pos = pixel_do_ponto(&mut s, id, v(0.3, 0.3, 0.6));
+    s.definir_ferramenta(Ferramenta::Puxar);
+    s.fita_mover(pos.0, pos.1);
+    s.clicar_em(cid, pos.0, pos.1, Modificadores::default());
+    assert_eq!(
+        s.mensagem(),
+        "Grupo fechado: com Selecionar, duplo clique abre o grupo.",
+        "o Puxar recusa o grupo fechado"
+    );
+    assert_eq!(
+        faces_em_metros(&modelo_do(&s, id)),
+        antes,
+        "a recusa não muda o modelo"
+    );
+    s.abrir_grupo(p);
     let pos = pixel_do_ponto(&mut s, id, v(0.3, 0.3, 0.6));
     s.definir_ferramenta(Ferramenta::Puxar);
     s.fita_mover(pos.0, pos.1);
@@ -623,11 +659,13 @@ fn s12_juntar_duas_pecas_encostadas_agrupadas_fica_uma_peca_no_mesmo_grupo() {
     let mut m = ModeloLivre::novo();
     let a = peca(&mut m, v(0.0, 0.0, 0.0));
     let b = peca(&mut m, v(0.6, 0.0, 0.0));
-    agrupar_em(&mut m, &[a, b]);
+    let g = agrupar_em(&mut m, &[a, b]);
     let (mut s, id) = sessao_com(&m);
+    s.abrir_grupo(g);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     clicar(&mut s, id, v(0.9, 0.3, 0.6), ctrl());
     assert_eq!(s.escolhidos_livres().len(), 2, "uma face de cada peça");
+    // O Juntar também une um grupo fechado (j1 de grupo_juntar.rs); aqui, as peças dentro do grupo aberto.
     assert!(s.juntar_livres(), "o Juntar une as duas peças");
     assert_eq!(
         pecas_dos_grupos(&modelo_do(&s, id)),
@@ -644,7 +682,6 @@ fn s13_desagrupar_com_uma_peca_que_encosta_em_outra_avisa_do_juntar() {
     agrupar_em(&mut m, &[a]);
     let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
-    s.escolher_o_grupo_todo();
     s.desagrupar_escolhidos_livres();
     assert_eq!(
         s.mensagem(),
@@ -680,8 +717,7 @@ fn grupo_inteiro_escolhido() -> (Sessao, Id<ObjetoLivre>) {
     clicar(&mut s, id, v(2.3, 0.3, 0.6), ctrl());
     s.agrupar_escolhidos_livres();
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
-    s.escolher_o_grupo_todo();
-    assert_eq!(s.escolhidos_livres().len(), 12, "o grupo inteiro escolhido");
+    grupo_inteiro_na_escolha(&s, id);
     (s, id)
 }
 
@@ -710,6 +746,12 @@ fn s1_desfazer_e_refazer_o_agrupar_escolha_valida_e_grupo_volta() {
     clicar(&mut s, id, v(2.3, 0.3, 0.6), ctrl());
     s.agrupar_escolhidos_livres();
     assert!(s.desfazer().is_some(), "agrupar é um passo");
+    assert!(
+        s.escolhidos_livres().is_empty(),
+        "o grupo desfeito sai da escolha"
+    );
+    // Uma face das peças separadas, para a escolha ter o que conferir.
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     assert!(!s.escolhidos_livres().is_empty(), "a escolha sobrou");
     let modelo = modelo_do(&s, id);
     let md = modelo.modelo();
@@ -729,6 +771,12 @@ fn s1_desfazer_e_refazer_o_agrupar_escolha_valida_e_grupo_volta() {
         "desfeito o grupo, a escolha não tem grupo"
     );
     assert!(s.refazer().is_some(), "refazer existe");
+    // Depois do refazer, com a chave ligada, a escolha é o grupo que voltou, e não as peças soltas.
+    assert!(
+        matches!(s.escolhidos_livres().as_slice(), [AlvoRef::Grupo(_)]),
+        "depois do refazer, a escolha é Grupo: {:?}",
+        s.escolhidos_livres()
+    );
     assert_eq!(
         pecas_dos_grupos(&modelo_do(&s, id)),
         vec![2],
@@ -737,9 +785,9 @@ fn s1_desfazer_e_refazer_o_agrupar_escolha_valida_e_grupo_volta() {
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     conferir_painel(
         &s,
-        Some(("Grupo: 2 peças", true)),
-        true,
-        "depois de refazer, uma face do grupo",
+        Some("Grupo: 2 peças"),
+        false,
+        "depois de refazer, um clique no grupo",
     );
 }
 

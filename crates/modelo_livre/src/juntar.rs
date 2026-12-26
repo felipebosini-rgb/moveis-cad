@@ -23,6 +23,7 @@ use sketchcraft::model::{Edge, Group, Id, Material, Model, Vertex};
 
 use crate::alvos::AlvoRef;
 use crate::celulas;
+use crate::grupos::GruposDoUsuario;
 use crate::peca_fechada::{self, DefeitoDaPeca, area_pelo_contorno};
 use crate::puxar::retirar_retos;
 use crate::seguro::{ErroLivre, ModeloLivre};
@@ -272,11 +273,23 @@ pub fn juntar(
                         .and_then(|gr| gr.parent)
                 })
                 .collect();
-            let pai = if pais.len() == 1 {
+            // o pai direto vale se é o mesmo para todas as peças e existe. Peça que é geometria direta de P não tem
+            // pai direto: aí o pai é o grupo do usuário de cima, se for o mesmo para todas as peças; senão, sem pai
+            let direto = if pais.len() == 1 {
                 pais.into_iter().next().flatten()
             } else {
                 None
             };
+            let pai = direto.or_else(|| {
+                let de_usuario = GruposDoUsuario::de_modelo(modelo);
+                let cimas: BTreeSet<Option<Id>> =
+                    pecas.iter().map(|p| de_usuario.de_cima(p.grupo)).collect();
+                if cimas.len() == 1 {
+                    cimas.into_iter().next().flatten()
+                } else {
+                    None
+                }
+            });
             let res = celulas::proximo_id(r)?;
             r.groups.insert(
                 res,

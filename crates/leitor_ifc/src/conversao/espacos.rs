@@ -51,11 +51,12 @@ pub(super) struct ComodoLido {
     pub pe_efetivo: f64,
 }
 
-/// Um revestimento nativo: piso ou forro, já com o Id escolhido.
+/// Um revestimento nativo: piso ou forro, já com o Id escolhido. O `String` é o acabamento de reserva (ver
+/// `Conversao::acabamentos_de_reserva`).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum RevestimentoLido {
-    Piso(Id<Piso>, Piso, bool),
-    Forro(Id<Forro>, Forro, bool),
+    Piso(Id<Piso>, Piso, bool, String),
+    Forro(Id<Forro>, Forro, bool, String),
 }
 
 /// Prende a altura e a espessura de um forro ao pé-direito efetivo do cômodo. A validação do modelo
@@ -63,7 +64,7 @@ pub(super) enum RevestimentoLido {
 /// do arquivo, como 1e-9 mm no topo) é cortado: primeiro na espessura, e na altura só se a altura
 /// passar do pé-direito. Excesso maior: `None` (o forro não cabe). Com a soma em `f64` na mesma
 /// ordem da validação, o resultado sempre passa nela.
-fn prender_forro(altura: f64, espessura: f64, pe: f64) -> Option<(f64, f64)> {
+pub(super) fn prender_forro(altura: f64, espessura: f64, pe: f64) -> Option<(f64, f64)> {
     if altura + espessura <= pe {
         return Some((altura, espessura));
     }
@@ -434,22 +435,23 @@ impl Contexto<'_> {
             .nome_do_material(id)
             .map(|m| m.trim().to_string())
             .filter(|m| !m.is_empty());
+        // A reserva é o acabamento quando o arquivo não diz nenhum: a reimportação a guarda para saber se a pessoa
+        // digitou o dela (ver `preservar_piso`).
+        let reserva = if nome.trim().is_empty() {
+            if predefinido == "CEILING" {
+                "Forro".to_string()
+            } else {
+                "Piso".to_string()
+            }
+        } else {
+            nome.clone()
+        };
         let acabamento = self
             .propriedade_texto(id, "Axiordos", "Acabamento")
             .map(str::to_string)
             .or_else(|| nome_mat.clone())
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| {
-                if nome.trim().is_empty() {
-                    if predefinido == "CEILING" {
-                        "Forro".into()
-                    } else {
-                        "Piso".into()
-                    }
-                } else {
-                    nome.clone()
-                }
-            });
+            .unwrap_or_else(|| reserva.clone());
         let fase_lida = self.fase_do_elemento(id);
         let fase = fase_lida.unwrap_or(Fase::Existente);
         if predefinido == "CEILING" {
@@ -475,6 +477,7 @@ impl Contexto<'_> {
                     etiquetas: Vec::new(),
                 },
                 fase_lida.is_some(),
+                reserva,
             ))
         } else {
             let material = registrar_material(nome_mat.as_deref(), materiais);
@@ -491,6 +494,7 @@ impl Contexto<'_> {
                     etiquetas: Vec::new(),
                 },
                 fase_lida.is_some(),
+                reserva,
             ))
         }
     }

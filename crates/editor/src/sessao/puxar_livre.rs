@@ -473,36 +473,20 @@ pub(crate) fn face_do_clique(
     let Some(raio) = pecas.camera.raio_do_pixel(pos.0, pos.1, w, h) else {
         return FaceDoClique::Nenhuma;
     };
-    if regra == crate::escolha::RegraDeGrupo::Desligada {
-        // Outro objeto ou uma peça mais perto: o cursor não está numa face do modelo em edição. Uma instância de grupo
-        // que a regra não deixa mexer é recusada, para a frase dizer por quê.
-        if let Some((acerto, _)) = inferencia::face_sob_o_cursor(&pecas.contexto(), pos) {
-            match acerto.alvo {
-                AlvoDaCaptura::DoObjeto(AlvoRef::Face(_)) => {}
-                AlvoDaCaptura::DoObjeto(a @ AlvoRef::Instancia(_))
-                    if !regra.editavel(&pecas.alvos, a) =>
-                {
-                    return FaceDoClique::Recusada;
-                }
-                _ => return FaceDoClique::Nenhuma,
+    // Uma face solta vence a instância de P fechado que está sob ela. Nada e Tampa seguem para o laço, como quando
+    // `face_sob_o_cursor` não acha face.
+    match inferencia::face_sob_com_regra(&pecas.contexto(), regra, &raio) {
+        inferencia::FaceSob::Outro(_) => return FaceDoClique::Nenhuma,
+        inferencia::FaceSob::DoObjeto(acerto) => match acerto.alvo {
+            AlvoDaCaptura::DoObjeto(AlvoRef::Face(_)) => {}
+            AlvoDaCaptura::DoObjeto(a @ AlvoRef::Instancia(_))
+                if !regra.editavel(&pecas.alvos, a) =>
+            {
+                return FaceDoClique::Recusada;
             }
-        }
-    } else {
-        // Com a regra ligada, uma face solta vence a instância de P fechado que está sob ela. Nada e Tampa seguem
-        // para o laço, como quando `face_sob_o_cursor` não acha face.
-        match inferencia::face_sob_com_regra(&pecas.contexto(), regra, &raio) {
-            inferencia::FaceSob::Outro(_) => return FaceDoClique::Nenhuma,
-            inferencia::FaceSob::DoObjeto(acerto) => match acerto.alvo {
-                AlvoDaCaptura::DoObjeto(AlvoRef::Face(_)) => {}
-                AlvoDaCaptura::DoObjeto(a @ AlvoRef::Instancia(_))
-                    if !regra.editavel(&pecas.alvos, a) =>
-                {
-                    return FaceDoClique::Recusada;
-                }
-                _ => return FaceDoClique::Nenhuma,
-            },
-            inferencia::FaceSob::Nada | inferencia::FaceSob::Tampa => {}
-        }
+            _ => return FaceDoClique::Nenhuma,
+        },
+        inferencia::FaceSob::Nada | inferencia::FaceSob::Tampa => {}
     }
     let t = pecas.transformacao;
     let dir = normalizar(raio.direcao);

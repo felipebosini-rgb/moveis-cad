@@ -12,6 +12,10 @@
 //!   reduziu menos de 5%), a prévia marca `quase_nao_alivia = true` com a mensagem exata
 //!   [`MENSAGEM_QUASE_NAO_ALIVIA`] e [`Sessao::aplicar_simplificacao_do_bloco`] /
 //!   [`Sessao::aplicar_simplificacao_do_recurso`] recusam aplicar.
+//! - **Limite de deformação por malha:** nenhuma malha sai mais de [`limite_de_deformacao_mm`] do
+//!   lugar. A redução pedida é uma meta: a malha que não chega a ela sem passar do limite para
+//!   antes, e a que não tem o que tirar (uma caixa de 12 triângulos) fica como veio. Sem isso, num
+//!   ambiente inteiro as peças simples perdiam os mesmos 50% que as densas e saíam deformadas.
 //! - **Aplicação:** grava nova versão limpa em GLB compacto pelo Q3
 //!   ([`importador::escrita_glb::escrever_glb`]) e atualiza os blocos via `trocar_recurso`
 //!   preservando `recurso_original` (simplificar **sempre** muda o visual — Decisão 1), tudo numa
@@ -30,7 +34,8 @@ use importador::{Acompanhamento, Formato, Opcoes, Progresso};
 use inspecao::RegrasDeInspecao;
 use modelo::{ChaveDoLaudo, Id, ObjetoMalha, Recurso};
 use vista3d::simplificacao::{
-    AMOSTRAS_DA_MEDIDA, FATIA_DE_COLAPSOS, Parada, Simplificador, medir_desvio_cancelavel,
+    AMOSTRAS_DA_MEDIDA, ERRO_MAXIMO_RELATIVO, FATIA_DE_COLAPSOS, Parada, Simplificador,
+    medir_desvio_cancelavel,
 };
 use vista3d::{CenaVista, ChaveCena, MalhaMundo, ReferenciaObjeto, partes_da_importada};
 
@@ -42,6 +47,108 @@ pub const MENSAGEM_QUASE_NAO_ALIVIA: &str = "Este bloco quase não fica mais lev
 
 /// Fração mínima do pedido que precisa ser reduzida para permitir a aplicação (10% do pedido).
 pub const LIMIAR_FRACAO_DO_PEDIDO: f64 = 0.10;
+
+/// Teto da deformação de uma malha, em mm, por maior que ela seja. Uma chapa fina soldada na mesma
+/// malha de uma peça grande ainda pode afinar até este tanto; a chapa em malha própria, reta ou
+/// inclinada, fica em 10% da espessura (`limite_da_malha_mm`).
+pub const DEFORMACAO_MAXIMA_MM: f64 = 5.0;
+
+/// Fração do lado mais fino da malha que a deformação pode alcançar.
+const FRACAO_DO_LADO_MAIS_FINO: f64 = 0.1;
+
+/// Lado menor que isto (mm) é de malha plana: não há espessura a proteger.
+const LADO_SEM_ESPESSURA_MM: f64 = 0.01;
+
+/// Quanto uma malha de caixa `lados_mm` pode se deformar ao simplificar: o menor entre 2% da
+/// diagonal ([`ERRO_MAXIMO_RELATIVO`], o mesmo dos níveis de detalhe da vista), 10% do lado mais
+/// fino e [`DEFORMACAO_MAXIMA_MM`].
+pub fn limite_de_deformacao_mm(lados_mm: [f64; 3]) -> f64 {
+    if !lados_mm.iter().all(|l| l.is_finite()) {
+        return 0.0;
+    }
+    let diagonal = lados_mm.iter().map(|l| l * l).sum::<f64>().sqrt();
+    let mais_fino = lados_mm
+        .into_iter()
+        .filter(|l| *l > LADO_SEM_ESPESSURA_MM)
+        .fold(f64::INFINITY, f64::min);
+    (ERRO_MAXIMO_RELATIVO * diagonal)
+        .min(FRACAO_DO_LADO_MAIS_FINO * mais_fino)
+        .min(DEFORMACAO_MAXIMA_MM)
+}
+
+/// Em quantas direções de face a espessura da malha é medida (as de maior área).
+const DIRECOES_DA_ESPESSURA: usize = 16;
+
+/// [`limite_de_deformacao_mm`] da malha, com a espessura medida também na direção das faces dela: a
+/// chapa inclinada nos próprios vértices tem a caixa grande nos três lados e continua fina.
+fn limite_da_malha_mm(malha: &MalhaMundo) -> f64 {
+    // Só os vértices em uso: um vértice solto aumentaria a caixa e afrouxaria o limite.
+    let mut em_uso = vec![false; malha.posicoes.len()];
+    for i in malha.triangulos.iter().flatten() {
+        em_uso[*i as usize] = true;
+    }
+    let extensao = |d: [f64; 3]| {
+        let (menor, maior) = malha
+            .posicoes
+            .iter()
+            .zip(&em_uso)
+            .filter(|(_, usado)| **usado)
+            .map(|(p, _)| p[0] * d[0] + p[1] * d[1] + p[2] * d[2])
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
+                (a.min(x), b.max(x))
+            });
+        maior - menor
+    };
+    let limite = limite_de_deformacao_mm([
+        extensao([1.0, 0.0, 0.0]),
+        extensao([0.0, 1.0, 0.0]),
+        extensao([0.0, 0.0, 1.0]),
+    ]);
+    let mais_fino = direcoes_das_faces(malha)
+        .into_iter()
+        .map(extensao)
+        .filter(|l| *l > LADO_SEM_ESPESSURA_MM)
+        .fold(f64::INFINITY, f64::min);
+    limite.min(FRACAO_DO_LADO_MAIS_FINO * mais_fino)
+}
+
+/// As direções (unitárias, sem sentido) para onde está virada a maior área da malha. Direções quase
+/// iguais contam juntas, e vale a do maior triângulo delas.
+fn direcoes_das_faces(malha: &MalhaMundo) -> Vec<[f64; 3]> {
+    // Por direção arredondada: área somada, maior triângulo e a direção dele.
+    let mut grupos: BTreeMap<[i32; 3], (f64, f64, [f64; 3])> = BTreeMap::new();
+    for t in &malha.triangulos {
+        let [a, b, c] = t.map(|i| malha.posicoes[i as usize]);
+        let (u, v): ([f64; 3], [f64; 3]) = (
+            std::array::from_fn(|e| b[e] - a[e]),
+            std::array::from_fn(|e| c[e] - a[e]),
+        );
+        let n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let area = n.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if !area.is_finite() || area <= 0.0 {
+            continue;
+        }
+        let d = n.map(|x| x / area);
+        let mut chave = d.map(|x| (x * 32.0).round() as i32);
+        // As duas faces de uma chapa olham para lados opostos: é a mesma direção.
+        if chave < [0; 3] {
+            chave = chave.map(|x| -x);
+        }
+        let grupo = grupos.entry(chave).or_insert((0.0, 0.0, d));
+        grupo.0 += area;
+        if area > grupo.1 {
+            (grupo.1, grupo.2) = (area, d);
+        }
+    }
+    let mut grupos: Vec<_> = grupos.into_values().collect();
+    grupos.sort_by(|a, b| b.0.total_cmp(&a.0));
+    grupos.truncate(DIRECOES_DA_ESPESSURA);
+    grupos.into_iter().map(|g| g.2).collect()
+}
 
 /// Quantidade de consultas de distância por lote na medição de desvio cancelável.
 const LOTE_MEDIDA_DESVIO: usize = 8_192;
@@ -389,9 +496,12 @@ pub fn calcular_previa_simplificacao(
             continue;
         }
 
-        let alvo = ((n_orig as f64) * nivel.fracao_mantida())
-            .round()
-            .clamp(4.0, n_orig as f64) as usize;
+        let alvo_do = |n: NivelDeReducao| {
+            ((n_orig as f64) * n.fracao_mantida())
+                .round()
+                .clamp(4.0, n_orig as f64) as usize
+        };
+        let alvo = alvo_do(nivel);
         if alvo >= n_orig {
             continue;
         }
@@ -409,19 +519,33 @@ pub fn calcular_previa_simplificacao(
             orig_validos.saturating_sub(alvo) as u64,
         );
 
+        let limite_mm = limite_da_malha_mm(&malha_mm);
         let mut simp = Simplificador::novo(&malha_mm);
         let a_remover = simp.triangulos_originais().saturating_sub(alvo);
-        loop {
-            if acomp.cancelado() {
-                return None;
+        // Guarda a malha em cada nível até o pedido: se o mais forte deformar demais, vale o anterior,
+        // e pedir mais redução nunca alivia menos.
+        let mut candidatas: Vec<(MalhaMundo, f64)> = Vec::new();
+        let mut menor = orig_validos;
+        for etapa in NivelDeReducao::TODOS
+            .into_iter()
+            .filter(|n| n.indice() <= nivel.indice())
+        {
+            loop {
+                if acomp.cancelado() {
+                    return None;
+                }
+                let parada = simp.avancar(alvo_do(etapa), limite_mm, FATIA_DE_COLAPSOS);
+                let removidos = simp
+                    .triangulos_originais()
+                    .saturating_sub(simp.triangulos_vivos());
+                acomp.avancar(removidos.min(a_remover) as u64);
+                if parada != Parada::Orcamento {
+                    break;
+                }
             }
-            let parada = simp.avancar(alvo, f64::INFINITY, FATIA_DE_COLAPSOS);
-            let removidos = simp
-                .triangulos_originais()
-                .saturating_sub(simp.triangulos_vivos());
-            acomp.avancar(removidos.min(a_remover) as u64);
-            if parada != Parada::Orcamento {
-                break;
+            if simp.triangulos_vivos() < menor {
+                menor = simp.triangulos_vivos();
+                candidatas.push((simp.extrair(), simp.erro_mm()));
             }
         }
 
@@ -429,30 +553,33 @@ pub fn calcular_previa_simplificacao(
             return None;
         }
 
-        let saida_mm = simp.extrair();
-        if saida_mm.triangulos.len() >= orig_validos {
-            continue;
-        }
-
+        // O desvio medido manda: vale a malha mais leve que não passa do limite.
         acomp.trecho(meio_trecho, fim_trecho);
-        acomp.etapa("Medindo erro geométrico", 100);
-        let desvio_medido = medir_desvio_cancelavel(
-            &malha_mm,
-            &saida_mm,
-            AMOSTRAS_DA_MEDIDA,
-            LOTE_MEDIDA_DESVIO,
-            || acomp.cancelado(),
-            |feitas, total| {
-                if total > 0 {
-                    acomp.avancar(((feitas as u64) * 100 / total as u64).min(100));
-                }
-            },
-        )?;
-
-        let erro_malha = simp.erro_mm().max(desvio_medido);
-        if erro_malha.is_finite() {
-            erro_maximo_mm = erro_maximo_mm.max(erro_malha);
+        let mut escolhida = None;
+        while let Some((saida_mm, erro_estimado)) = candidatas.pop() {
+            acomp.etapa("Medindo erro geométrico", 100);
+            let desvio_medido = medir_desvio_cancelavel(
+                &malha_mm,
+                &saida_mm,
+                AMOSTRAS_DA_MEDIDA,
+                LOTE_MEDIDA_DESVIO,
+                || acomp.cancelado(),
+                |feitas, total| {
+                    if total > 0 {
+                        acomp.avancar(((feitas as u64) * 100 / total as u64).min(100));
+                    }
+                },
+            )?;
+            let erro_malha = erro_estimado.max(desvio_medido);
+            if erro_malha.is_finite() && erro_malha <= limite_mm * 1.0001 {
+                escolhida = Some((saida_mm, erro_malha));
+                break;
+            }
         }
+        let Some((saida_mm, erro_malha)) = escolhida else {
+            continue;
+        };
+        erro_maximo_mm = erro_maximo_mm.max(erro_malha);
 
         let malha_nova = malha_mundo_para_importador(
             &saida_mm,
@@ -1147,5 +1274,70 @@ mod testes {
             texto_partes_soltas(2),
             "2 partes ocultas ficaram soltas e voltam a aparecer"
         );
+    }
+}
+
+#[cfg(test)]
+mod testes_do_limite {
+    use super::*;
+
+    /// Chapa de 800 x 2000 x 6 mm, girada `graus` em X e depois em Z nos próprios vértices.
+    fn chapa(graus: f64) -> MalhaMundo {
+        let (s, c) = graus.to_radians().sin_cos();
+        let posicoes = (0..8)
+            .map(|i| {
+                let p = [
+                    if i & 1 == 0 { 0.0 } else { 800.0 },
+                    if i & 2 == 0 { 0.0 } else { 2000.0 },
+                    if i & 4 == 0 { 0.0 } else { 6.0 },
+                ];
+                let p = [p[0], c * p[1] - s * p[2], s * p[1] + c * p[2]];
+                [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]]
+            })
+            .collect();
+        MalhaMundo {
+            posicoes,
+            triangulos: vec![
+                [0, 2, 3],
+                [0, 3, 1],
+                [4, 5, 7],
+                [4, 7, 6],
+                [0, 1, 5],
+                [0, 5, 4],
+                [2, 6, 7],
+                [2, 7, 3],
+                [0, 4, 6],
+                [0, 6, 2],
+                [1, 3, 7],
+                [1, 7, 5],
+            ],
+            ..MalhaMundo::default()
+        }
+    }
+
+    #[test]
+    fn a_chapa_inclinada_e_tao_protegida_quanto_a_reta() {
+        for graus in [0.0, 10.0, 30.0, 45.0, 77.0, 90.0] {
+            let limite = limite_da_malha_mm(&chapa(graus));
+            assert!((limite - 0.6).abs() < 1e-6, "{limite} mm a {graus} graus");
+        }
+    }
+
+    #[test]
+    fn vertice_solto_nao_afrouxa_o_limite() {
+        let mut m = chapa(0.0);
+        m.posicoes = m.posicoes.iter().map(|p| p.map(|x| x / 100.0)).collect();
+        let antes = limite_da_malha_mm(&m);
+        m.posicoes.push([9_000.0; 3]);
+        assert_eq!(limite_da_malha_mm(&m), antes);
+    }
+
+    #[test]
+    fn malha_vazia_ou_plana_nao_quebra() {
+        assert_eq!(limite_da_malha_mm(&MalhaMundo::default()), 0.0);
+        // Uma folha inclinada, sem espessura: só os 2% da diagonal e o teto valem.
+        let mut folha = chapa(45.0);
+        folha.triangulos.truncate(2);
+        assert_eq!(limite_da_malha_mm(&folha), DEFORMACAO_MAXIMA_MM);
     }
 }

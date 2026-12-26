@@ -1,4 +1,4 @@
-//! Juntar com grupo na escolha e Desagrupar com grupo aberto na tela (contrato G6b): com a chave ligada, o Juntar aceita
+//! Juntar com grupo na escolha e Desagrupar com grupo aberto na tela (contrato G6b): com o grupo fechado, o Juntar aceita
 //! um grupo escolhido e une as peças dele; o Desagrupar com grupo aberto tira de P só as peças escolhidas. Caixas de
 //! 600 mm inventadas, em metros, câmera fixa, como em `grupo_ferramentas.rs`, de onde copiamos os auxiliares.
 
@@ -147,12 +147,6 @@ fn sessao_com(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
     (s, id)
 }
 
-/// Sessão com o modelo `m` e a chave do grupo fechado ligada.
-fn sessao_com_chave(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
-    let (s, id) = sessao_com(m);
-    (s, id)
-}
-
 /// O pixel (lógico) onde o ponto `p` (metros, no objeto) aparece na vista.
 fn pixel_do_ponto(s: &mut Sessao, id: Id<ObjetoLivre>, p: DVec3) -> (f64, f64) {
     let t = vista3d::cena::posicao_do_modelo_livre(
@@ -262,7 +256,7 @@ fn volume_do_objeto(s: &Sessao, id: Id<ObjetoLivre>) -> f64 {
 #[test]
 fn j1_juntar_com_grupo_na_escolha_faz_um_passo_e_desfaz_de_uma_vez() {
     let (m, p) = duas_encostadas();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     assert_eq!(
         escolha(&s),
@@ -284,7 +278,7 @@ fn j1_juntar_com_grupo_na_escolha_faz_um_passo_e_desfaz_de_uma_vez() {
 #[test]
 fn j2_dois_grupos_escolhidos_com_ctrl_viram_um_sem_pai() {
     let (m, p, q) = dois_grupos_encostados();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     clicar(&mut s, id, v(0.9, 0.3, 0.6), ctrl());
     assert_eq!(
@@ -310,7 +304,7 @@ fn j3_grupo_com_peca_solta_encostada_vira_um_sem_pai() {
     let a = peca(&mut m, v(0.0, 0.0, 0.0));
     let p = agrupar_em(&mut m, &[a]);
     caixa_solta(&mut m, v(0.6, 0.0, 0.0));
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     clicar(&mut s, id, v(0.9, 0.3, 0.6), ctrl());
     assert_eq!(s.escolhidos_para_juntar(), 2, "P e a peça solta");
@@ -333,7 +327,7 @@ fn j3_grupo_com_peca_solta_encostada_vira_um_sem_pai() {
 #[test]
 fn j4_grupo_de_uma_peca_recusa_com_a_frase_de_menos_de_duas() {
     let (m, p) = uma_so();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     assert_eq!(
         escolha(&s),
@@ -364,7 +358,7 @@ fn j5_grupo_com_peca_bloqueada_recusa_sem_passo() {
         Ok(())
     })
     .expect("bloqueia a");
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     assert_eq!(
         escolha(&s),
@@ -381,7 +375,7 @@ fn j5_grupo_com_peca_bloqueada_recusa_sem_passo() {
 #[test]
 fn j6_grupo_com_uma_peca_longe_recusa_com_a_frase_de_nao_encostar() {
     let (m, p) = tres_com_uma_longe();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     assert_eq!(
         escolha(&s),
@@ -398,7 +392,7 @@ fn j6_grupo_com_uma_peca_longe_recusa_com_a_frase_de_nao_encostar() {
 #[test]
 fn j7_grupo_aberto_juntar_duas_faces_fica_dentro_de_p_e_p_segue_aberto() {
     let (m, p) = duas_encostadas();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     clicar(&mut s, id, v(0.9, 0.3, 0.6), ctrl());
@@ -425,7 +419,7 @@ fn j8_grupo_com_peca_oculta_recusa_sem_passo() {
         Ok(())
     })
     .expect("esconde a");
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.9, 0.3, 0.6), Modificadores::default());
     assert_eq!(
         escolha(&s),
@@ -445,7 +439,7 @@ fn j9_juntar_deixa_a_linha_solta_e_o_componente_dentro_de_p() {
     desenho::desenhar_linha(&mut m, Some(p), v(3.0, 0.0, 0.0), v(3.3, 0.0, 0.0), None)
         .expect("linha longe em P");
     modelo_livre::casos::componente_no_grupo(&mut m, p, v(5.0, 0.0, 0.0));
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     assert!(s.juntar_livres(), "o Juntar une as duas");
     let depois = modelo_do(&s, id);
@@ -469,7 +463,7 @@ fn j11_componente_oculto_em_p_nao_recusa_e_segue_em_p() {
         Ok(())
     })
     .expect("componente oculto");
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     assert!(
         s.juntar_livres(),
@@ -497,7 +491,7 @@ fn j10_linha_solta_presa_a_peca_de_p_recusa_sem_passo() {
     // em P, e não no grupo da peça, não a prende (j9).
     desenho::desenhar_linha(&mut m, Some(a), v(0.2, 0.2, 0.6), v(0.4, 0.2, 0.6), None)
         .expect("linha presa em A");
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     let antes = assinatura(&s, id);
     assert!(!s.juntar_livres(), "linha solta presa não junta");
@@ -514,7 +508,7 @@ fn j10_linha_solta_presa_a_peca_de_p_recusa_sem_passo() {
 #[test]
 fn d1_tirar_uma_peca_do_grupo_aberto_deixa_as_outras_e_desfaz_de_uma_vez() {
     let (m, p) = tres_afastadas();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = assinatura(&s, id);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
@@ -532,7 +526,7 @@ fn d1_tirar_uma_peca_do_grupo_aberto_deixa_as_outras_e_desfaz_de_uma_vez() {
 #[test]
 fn d2_tirar_todas_as_pecas_do_grupo_aberto_fecha_e_desfaz_p() {
     let (m, p) = tres_afastadas();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = assinatura(&s, id);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
@@ -559,7 +553,7 @@ fn d6_tirar_a_unica_peca_de_p_com_linha_solta_fecha_p_e_a_frase_fica() {
     let p = agrupar_em(&mut m, &[a]);
     desenho::desenhar_linha(&mut m, Some(p), v(2.0, 2.0, 0.0), v(2.3, 2.0, 0.0), None)
         .expect("linha solta em P");
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = assinatura(&s, id);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
@@ -575,7 +569,7 @@ fn d6_tirar_a_unica_peca_de_p_com_linha_solta_fecha_p_e_a_frase_fica() {
 #[test]
 fn d3_sem_peca_escolhida_no_grupo_aberto_avisa_e_nada_muda() {
     let (m, p) = tres_afastadas();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = assinatura(&s, id);
     s.desagrupar_escolhidos_livres();
@@ -588,7 +582,7 @@ fn d3_sem_peca_escolhida_no_grupo_aberto_avisa_e_nada_muda() {
 #[test]
 fn d4_peca_que_encosta_em_outra_de_p_continua_separada_e_avisa_o_juntar() {
     let (m, p) = duas_encostadas();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = assinatura(&s, id);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
@@ -617,7 +611,7 @@ fn d5_peca_bloqueada_escolhida_no_grupo_aberto_recusa_sem_passo() {
         Ok(())
     })
     .expect("bloqueia a");
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = assinatura(&s, id);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());

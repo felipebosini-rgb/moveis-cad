@@ -1,4 +1,4 @@
-//! Grupo nas ferramentas de Puxar, Contorno e borracha (contrato G5b): com a chave ligada, o grupo fechado e o aberto
+//! Grupo nas ferramentas de Puxar, Contorno e borracha (contrato G5b): com o grupo fechado e o aberto
 //! deixam ou recusam o que é de cada um, com a frase da regra. Caixas de 600 mm inventadas, câmera fixa, como em
 //! `grupo_desenho.rs`, de onde copiamos os auxiliares. A geometria é em metros; a tela, em mm.
 
@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use editor::fita::EixoMundo;
 use editor::{Ferramenta, Modificadores, Sessao};
 use modelo::{Ambiente, Id, Nivel, ObjetoLivre, Transformacao};
+use modelo_livre::agrupar::desagrupar;
 use modelo_livre::casos::componente_no_grupo;
 use modelo_livre::guias::criar_linha_guia;
 use modelo_livre::{
@@ -115,12 +116,6 @@ fn sessao_com(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
     s.duplo_clique(cena);
     assert_eq!(s.editando_livre(), Some(id));
     s.enquadrar_selecao();
-    (s, id)
-}
-
-/// Sessão com o modelo `m` e a chave do grupo fechado ligada.
-fn sessao_com_chave(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
-    let (s, id) = sessao_com(m);
     (s, id)
 }
 
@@ -357,7 +352,7 @@ fn f1_puxar_e_contorno_recusam_a_face_de_p_fechado_com_a_frase_a() {
         None,
     )
     .unwrap();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     let antes = modelo_do(&s, id);
     for (nome, ferramenta) in [
         ("Puxar", Ferramenta::Puxar),
@@ -417,13 +412,12 @@ fn f1_puxar_e_contorno_recusam_a_face_de_p_fechado_com_a_frase_a() {
 #[test]
 fn f2_com_p_aberto_puxar_e_contorno_gravam_como_numa_caixa_comum() {
     let (m, p, _) = cena(false);
-    // Controle: a mesma cena com a chave desligada, que é o de sempre.
-    let (mut c, id_c) = sessao_com(&m);
-    c.definir_clique_em_grupo(false);
+    // Controle: a mesma cena sem grupo, que é o de sempre.
+    let (mut c, id_c) = sessao_com(&cena_sem_grupo());
     puxar_topo_de_a_100(&mut c, id_c);
     let controle = modelo_do(&c, id_c);
 
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     puxar_topo_de_a_100(&mut s, id);
     let depois = modelo_do(&s, id);
@@ -438,10 +432,9 @@ fn f2_com_p_aberto_puxar_e_contorno_gravam_como_numa_caixa_comum() {
         faces_em_metros(&controle),
         "a geometria do Puxar"
     );
-    assert_eq!(
-        volume_de_p(&depois, p),
-        volume_de_p(&controle, p),
-        "o volume de P"
+    assert!(
+        (volume_de_p(&depois, p) - 2.6 * 0.6 * 0.7).abs() < 1e-9,
+        "o volume de P: 2,6 m por 0,6 m por 0,7 m"
     );
     assert!(
         ha_ponto_em_z(&pontos_de_p(&depois, p), 0.7),
@@ -450,10 +443,9 @@ fn f2_com_p_aberto_puxar_e_contorno_gravam_como_numa_caixa_comum() {
     assert!(volume_de_p(&depois, p) > 0.0);
 
     // O Contorno de 50 mm, do mesmo jeito.
-    let (mut c2, id_c2) = sessao_com(&m);
-    c2.definir_clique_em_grupo(false);
+    let (mut c2, id_c2) = sessao_com(&cena_sem_grupo());
     contorno_50_no_topo_de_a(&mut c2, id_c2);
-    let (mut s2, id2) = sessao_com_chave(&m);
+    let (mut s2, id2) = sessao_com(&m);
     s2.abrir_grupo(p);
     contorno_50_no_topo_de_a(&mut s2, id2);
     let (depois2, controle2) = (modelo_do(&s2, id2), modelo_do(&c2, id_c2));
@@ -474,7 +466,7 @@ fn f3_retangulo_solto_sobre_p_fechado_e_pego_pelo_puxar_com_nenhum_aberto() {
     let (m, p, _) = cena(false);
     for x in [0.2, 0.3, 0.4] {
         for y in [0.2, 0.3, 0.4] {
-            let (mut s, id) = sessao_com_chave(&m);
+            let (mut s, id) = sessao_com(&m);
             let antes = modelo_do(&s, id);
             retangulo_no_topo_de_a(&mut s, id);
             assert!(s.status().contains("Retângulo desenhado"), "{}", s.status());
@@ -524,7 +516,7 @@ fn f4_duas_pecas_de_p_aberto_a_200_mm_puxar_uma_contra_a_outra_funciona() {
     let a = peca(&mut m, v(0.0, 0.0, 0.0));
     let c = peca(&mut m, v(0.8, 0.0, 0.0));
     let p = agrupar_em(&mut m, &[a, c]);
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = modelo_do(&s, id);
     let faces_antes = faces_de(&antes, p);
@@ -554,7 +546,7 @@ fn f4_duas_pecas_de_p_aberto_a_200_mm_puxar_uma_contra_a_outra_funciona() {
 #[test]
 fn f5_destaque_do_puxar_nao_acende_em_grupo_fechado_e_acende_na_face_comum() {
     let (m, _, _) = cena(false);
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.definir_ferramenta(Ferramenta::Puxar);
     mover_para(&mut s, id, v(0.3, 0.3, 0.6));
     assert!(
@@ -570,7 +562,7 @@ fn f6_borracha_sobre_p_fechado_recusa_com_a_frase_de_delete_e_na_aresta_comum_ap
     for b_primeiro in [false, true] {
         // Arrasto por cima da aresta do topo de A (de P fechado): nada marcado.
         let (m, _, _) = cena(b_primeiro);
-        let (mut s, id) = sessao_com_chave(&m);
+        let (mut s, id) = sessao_com(&m);
         let antes = modelo_do(&s, id);
         let versao = s.versao_do_projeto();
         s.definir_ferramenta(Ferramenta::Borracha);
@@ -597,7 +589,7 @@ fn f6_borracha_sobre_p_fechado_recusa_com_a_frase_de_delete_e_na_aresta_comum_ap
 
         // Na aresta comum de A (de P) e B (comum): com P fechado, só a de B sai.
         let (m, p2, _) = cena(b_primeiro);
-        let (mut s, id) = sessao_com_chave(&m);
+        let (mut s, id) = sessao_com(&m);
         let (x, y) = (v(0.6, 0.0, 0.0), v(0.6, 0.0, 0.6));
         let antes = arestas_entre(&modelo_do(&s, id), x, y);
         assert_eq!(antes.len(), 2, "ordem {b_primeiro}: duas arestas no lugar");
@@ -612,7 +604,7 @@ fn f6_borracha_sobre_p_fechado_recusa_com_a_frase_de_delete_e_na_aresta_comum_ap
         );
 
         // Com P aberto, na mesma aresta: só a de A sai.
-        let (mut s, id) = sessao_com_chave(&m);
+        let (mut s, id) = sessao_com(&m);
         s.abrir_grupo(p2);
         let at = pixel_do_ponto(&mut s, id, v(0.6, 0.0, 0.3));
         s.definir_ferramenta(Ferramenta::Borracha);
@@ -625,7 +617,7 @@ fn f6_borracha_sobre_p_fechado_recusa_com_a_frase_de_delete_e_na_aresta_comum_ap
         );
 
         // Com P aberto, sobre a aresta comum longe (a direita de B): a frase do grupo aberto, sem passo.
-        let (mut s, id) = sessao_com_chave(&m);
+        let (mut s, id) = sessao_com(&m);
         s.abrir_grupo(p2);
         let versao = s.versao_do_projeto();
         let at = pixel_do_ponto(&mut s, id, v(1.2, 0.0, 0.3));
@@ -645,7 +637,7 @@ fn f6_borracha_sobre_p_fechado_recusa_com_a_frase_de_delete_e_na_aresta_comum_ap
 fn f7_linha_guia_sobre_a_aresta_de_p_fechado_a_borracha_apaga_a_guia() {
     let (mut m, _, _) = cena(false);
     criar_linha_guia(&mut m, v(0.0, 0.0, 0.6), v(1.0, 0.0, 0.0)).expect("guia");
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     let antes = modelo_do(&s, id);
     let guias = quantas_guias(&s, id);
     assert_eq!(guias, 1, "a guia está no objeto");
@@ -665,21 +657,27 @@ fn f7_linha_guia_sobre_a_aresta_de_p_fechado_a_borracha_apaga_a_guia() {
 }
 
 #[test]
-fn f8_com_a_chave_desligada_o_puxar_pega_a_face_de_p_e_a_borracha_apaga_a_aresta() {
-    let (m, p, _) = cena(false);
+fn f8_na_peca_comum_o_puxar_pega_a_face_e_a_borracha_apaga_a_aresta() {
+    let m = cena_sem_grupo();
     let (mut s, id) = sessao_com(&m);
-    s.definir_clique_em_grupo(false);
-    assert!(!ha_ponto_em_z(&pontos_de_p(&modelo_do(&s, id), p), 0.7));
+    assert!(
+        !faces_em_metros(&modelo_do(&s, id))
+            .values()
+            .flatten()
+            .any(|q| (q.z - 0.7).abs() < 1e-9)
+    );
     puxar_topo_de_a_100(&mut s, id);
     let depois = modelo_do(&s, id);
     assert!(
-        ha_ponto_em_z(&pontos_de_p(&depois, p), 0.7),
-        "o Puxar pega a face de P, como hoje (msg {:?})",
+        faces_em_metros(&depois)
+            .values()
+            .flatten()
+            .any(|q| (q.z - 0.7).abs() < 1e-9),
+        "o Puxar pega a face da peça, como hoje (msg {:?})",
         s.mensagem()
     );
 
     let (mut s2, id2) = sessao_com(&m);
-    s2.definir_clique_em_grupo(false);
     let (x, y) = (v(0.6, 0.0, 0.0), v(0.6, 0.0, 0.6));
     let antes2 = arestas_entre(&modelo_do(&s2, id2), x, y).len();
     let versao = s2.versao_do_projeto();
@@ -693,6 +691,13 @@ fn f8_com_a_chave_desligada_o_puxar_pega_a_face_de_p_e_a_borracha_apaga_a_aresta
         antes2 - 1,
         "a borracha apaga uma aresta, como hoje"
     );
+}
+
+/// A cena de `cena(false)` com P e Q desagrupados. Os ids das faces são os mesmos, por isso serve de controle.
+fn cena_sem_grupo() -> ModeloLivre {
+    let (mut m, p, q) = cena(false);
+    desagrupar(&mut m, &[p, q], None).unwrap();
+    m
 }
 
 /// P (grupo do usuário) com a peça A em (0; 0; 0) e um componente (instância de caixa de 0,6 m) em (2,0; 0; 0).
@@ -739,7 +744,7 @@ fn f9_face_solta_sobre_componente_de_p_fechado_se_puxa_e_o_componente_nao() {
     // P fechado: em cada ponto do retângulo, a face pega é a dele, que sobe 100 mm.
     for x in grade_x {
         for y in grade_y {
-            let (mut s, id) = sessao_com_chave(&m);
+            let (mut s, id) = sessao_com(&m);
             let antes = modelo_do(&s, id);
             s.definir_ferramenta(Ferramenta::Puxar);
             clicar_no(&mut s, id, v(x, y, 0.6));
@@ -756,7 +761,7 @@ fn f9_face_solta_sobre_componente_de_p_fechado_se_puxa_e_o_componente_nao() {
     }
 
     // P fechado, fora do retângulo, sobre o topo do componente: a instância não se puxa; a frase é a de P fechado.
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     let antes = modelo_do(&s, id);
     let versao = s.versao_do_projeto();
     s.definir_ferramenta(Ferramenta::Puxar);
@@ -772,7 +777,7 @@ fn f9_face_solta_sobre_componente_de_p_fechado_se_puxa_e_o_componente_nao() {
     // P aberto: no empate vale o que é de P, o componente, que não se puxa; o retângulo de fora fica como está.
     for x in grade_x {
         for y in grade_y {
-            let (mut s, id) = sessao_com_chave(&m);
+            let (mut s, id) = sessao_com(&m);
             s.abrir_grupo(p);
             let versao = s.versao_do_projeto();
             s.definir_ferramenta(Ferramenta::Puxar);
@@ -785,7 +790,7 @@ fn f9_face_solta_sobre_componente_de_p_fechado_se_puxa_e_o_componente_nao() {
             assert_eq!(s.versao_do_projeto(), versao, "sem passo em ({x}, {y})");
         }
     }
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let versao = s.versao_do_projeto();
     s.definir_ferramenta(Ferramenta::Puxar);
@@ -800,7 +805,7 @@ fn f9_face_solta_sobre_componente_de_p_fechado_se_puxa_e_o_componente_nao() {
 #[test]
 fn f10_a_frase_de_recusa_da_borracha_sai_no_aperto_seguinte() {
     let (m, p, _) = cena(false);
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     // Aresta comum longe de P aberto: a frase de recusa do grupo aberto.
     let longe = pixel_do_ponto(&mut s, id, v(1.2, 0.0, 0.3));
@@ -820,7 +825,7 @@ fn f10_a_frase_de_recusa_da_borracha_sai_no_aperto_seguinte() {
     );
 }
 
-// ----- G7: o grupo nas ferramentas com a chave ligada (g1 a g7)
+// ----- G7: o grupo nas ferramentas (g1 a g7)
 
 /// Ctrl ligado, o resto desligado.
 fn ctrl() -> Modificadores {
@@ -918,7 +923,7 @@ fn circulo_no_topo_de_a(s: &mut Sessao, id: Id<ObjetoLivre>) {
 fn g1_trena_de_canto_a_canto_e_guia_por_aresta_de_a_com_p_fechado_e_aberto() {
     for aberto in [false, true] {
         let (m, p, _) = cena(false);
-        let (mut s, id) = sessao_com_chave(&m);
+        let (mut s, id) = sessao_com(&m);
         if aberto {
             s.abrir_grupo(p);
         }
@@ -976,7 +981,7 @@ fn g1_trena_de_canto_a_canto_e_guia_por_aresta_de_a_com_p_fechado_e_aberto() {
 #[test]
 fn g2_girar_e_escala_sem_escolha_sobre_p_fechado_pegam_o_grupo_e_valem_para_a_e_c() {
     let (m, p, _) = cena(false);
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     let antes = modelo_do(&s, id);
     let de_p = faces_de(&antes, p);
     let versao = s.versao_do_projeto();
@@ -1016,20 +1021,19 @@ fn g2_girar_e_escala_sem_escolha_sobre_p_fechado_pegam_o_grupo_e_valem_para_a_e_
 }
 
 /// g3: Mover sem escolha com P aberto pega só o alvo sob o cursor, como numa peça comum (o controle é a mesma
-/// cena com a chave desligada). Sobre B não pega nada, dá a frase de fora e P continua aberto.
+/// cena sem grupo). Sobre B não pega nada, dá a frase de fora e P continua aberto.
 #[test]
 fn g3_mover_sem_escolha_com_p_aberto_pega_so_o_alvo_sob_o_cursor() {
     let (m, p, _) = cena(false);
-    // Controle: a mesma cena com a chave desligada, sobre a face de cima de A.
-    let (mut controle, id_c) = sessao_com(&m);
-    controle.definir_clique_em_grupo(false);
+    // Controle: a mesma cena sem grupo, sobre a face de cima de A.
+    let (mut controle, id_c) = sessao_com(&cena_sem_grupo());
     controle.definir_ferramenta(Ferramenta::Mover);
     let sobre_a = pixel_do_ponto(&mut controle, id_c, v(0.3, 0.3, 0.6));
     controle.fita_mover(sobre_a.0, sobre_a.1);
     let pega_controle = controle.pegos_para_mover();
     assert!(!pega_controle.is_empty(), "o controle pega a face");
 
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     s.definir_ferramenta(Ferramenta::Mover);
     let pixel_a = pixel_do_ponto(&mut s, id, v(0.3, 0.3, 0.6));
@@ -1053,7 +1057,7 @@ fn g3_mover_sem_escolha_com_p_aberto_pega_so_o_alvo_sob_o_cursor() {
 fn g4_circulo_no_topo_de_a_com_p_fechado_nasce_solto_e_com_p_aberto_fica_no_grupo_de_a() {
     let (m, p, _) = cena(false);
     // Fechado.
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     let antes = modelo_do(&s, id);
     circulo_no_topo_de_a(&mut s, id);
     let depois = modelo_do(&s, id);
@@ -1085,7 +1089,7 @@ fn g4_circulo_no_topo_de_a_com_p_fechado_nasce_solto_e_com_p_aberto_fica_no_grup
     fora_iguais_nos_antigos(&antes, &depois, |g| !de_p(g));
 
     // Aberto.
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = modelo_do(&s, id);
     let filhas_antes = pecas_filhas(&antes, p);
@@ -1119,7 +1123,7 @@ fn g4_circulo_no_topo_de_a_com_p_fechado_nasce_solto_e_com_p_aberto_fica_no_grup
 #[test]
 fn g5_desenho_so_sobre_b_com_p_aberto_nasce_em_peca_nova_filha_de_p_e_b_fica_igual() {
     let (m, p, _) = cena(false);
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = modelo_do(&s, id);
     let filhas_antes = pecas_filhas(&antes, p);
@@ -1158,7 +1162,7 @@ fn g5_desenho_so_sobre_b_com_p_aberto_nasce_em_peca_nova_filha_de_p_e_b_fica_igu
 fn g6_borracha_sobre_linha_guia_com_p_aberto_apaga_a_guia_e_nada_mais() {
     let (mut m, p, _) = cena(false);
     criar_linha_guia(&mut m, v(0.0, 0.0, 0.6), v(1.0, 0.0, 0.0)).expect("guia");
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = modelo_do(&s, id);
     let guias = quantas_guias(&s, id);
@@ -1193,7 +1197,7 @@ fn g7_grupo_bloqueado_e_peca_bloqueada_recusam_agrupar_e_juntar_sem_passo() {
         Ok(())
     })
     .expect("bloqueia P");
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.definir_ferramenta(Ferramenta::Selecionar);
     clicar_com(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     clicar_com(&mut s, id, v(0.9, 0.3, 0.6), ctrl());
@@ -1247,7 +1251,7 @@ fn g7_grupo_bloqueado_e_peca_bloqueada_recusam_agrupar_e_juntar_sem_passo() {
         Ok(())
     })
     .expect("bloqueia a peça");
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.definir_ferramenta(Ferramenta::Selecionar);
     clicar_com(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     clicar_com(&mut s, id, v(0.9, 0.3, 0.6), ctrl());

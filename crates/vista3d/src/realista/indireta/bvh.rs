@@ -57,8 +57,10 @@
 //! calculado uma vez), vai primeiro ao filho mais perto e empilha o outro com a distância de
 //! entrada (descartado depois se já há um acerto mais perto). Em cada folha testa os triângulos
 //! pelo método de Möller-Trumbore (as duas faces). [`BvhPlana::ocluido`] é a mesma travessia que
-//! para no primeiro acerto (raio de sombra). A profundidade máxima da árvore é conferida na
-//! montagem: se passar de [`PILHA_MAXIMA`], a montagem falha ([`ErroBvh::ProfundidadeExcessiva`]).
+//! para no primeiro acerto (raio de sombra). A montagem limita a profundidade da árvore à pilha da
+//! GPU ([`OpcoesBvh::profundidade_maxima`]): cena real com peças de tamanhos muito diferentes chega a
+//! centenas de níveis. Sem esse limite, uma árvore com mais de [`PILHA_MAXIMA`] níveis é recusada
+//! ([`ErroBvh::ProfundidadeExcessiva`]).
 //!
 //! # Montagem cancelável
 //!
@@ -197,10 +199,10 @@ pub struct OpcoesBvh {
     /// Com níveis de detalhe: o nível mais grosso cujo erro (mm) não passa disto. `None` = sempre
     /// a malha completa.
     pub tolerancia_de_nivel_mm: Option<f64>,
-    /// Limita a árvore a este número de níveis (a raiz é o 1): o que passaria disso vira uma folha
-    /// com todos os triângulos da subárvore (maior que `triangulos_por_folha`). Serve à pilha de 32
-    /// níveis da GPU (`PilhaDaIndireta::Grupo32`); `None` (o padrão das outras pilhas) não limita, e
-    /// uma árvore funda demais para a pilha é recusada no envio.
+    /// Limita a árvore a este número de níveis (a raiz é o 1): os ramos que passariam disso são
+    /// refeitos equilibrados. O padrão é a pilha da GPU em uso
+    /// ([`limite_da_bvh`](super::gpu::PilhaDaIndireta::limite_da_bvh)); `None` não limita, e uma árvore
+    /// funda demais é recusada na montagem ou no envio.
     pub profundidade_maxima: Option<u32>,
 }
 
@@ -239,17 +241,23 @@ pub enum ErroBvh {
     ProfundidadeExcessiva { profundidade: u32 },
     /// Mais triângulos do que um índice `u32` guarda.
     TriangulosDemais,
+    /// A montagem entrou em pânico (só o [`ReconstrutorDaBvh`] a devolve).
+    Interrompida,
+    /// O sistema não criou a thread da montagem (só o [`ReconstrutorDaBvh`] a devolve).
+    SemThread,
 }
 
+/// O texto aparece para quem usa o programa (o botão da luz indireta): sem termos técnicos.
 impl std::fmt::Display for ErroBvh {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ErroBvh::Cancelada => write!(f, "montagem da BVH cancelada"),
-            ErroBvh::ProfundidadeExcessiva { profundidade } => write!(
-                f,
-                "a BVH ficou com {profundidade} níveis (o máximo é {PILHA_MAXIMA})"
-            ),
-            ErroBvh::TriangulosDemais => write!(f, "triângulos demais para a BVH"),
+            ErroBvh::Cancelada => write!(f, "a preparação da cena foi cancelada"),
+            ErroBvh::ProfundidadeExcessiva { .. } => {
+                write!(f, "a cena é complexa demais")
+            }
+            ErroBvh::TriangulosDemais => write!(f, "a cena tem triângulos demais"),
+            ErroBvh::Interrompida => write!(f, "erro interno ao preparar a cena"),
+            ErroBvh::SemThread => write!(f, "o computador está sem recursos livres"),
         }
     }
 }
@@ -990,13 +998,17 @@ pub fn montar_cancelavel_sem_objetos(
         .profundidade_maxima
         .filter(|&m| m >= 1 && profundidade > m)
     {
-        let (nos, triangulos) = limitar_a_profundidade(&bvh.nos, &bvh.triangulos, maxima);
+        let (nos, triangulos) = limitar_a_profundidade(
+            &bvh.nos,
+            &bvh.triangulos,
+            maxima,
+            opcoes.triangulos_por_folha.clamp(1, 8),
+            &parar,
+        )
+        .ok_or(ErroBvh::Cancelada)?;
         bvh.nos = nos;
         bvh.triangulos = triangulos;
         (profundidade, folhas, nos_alcancados, nas_folhas) = medir_a_arvore(&bvh);
-        if parar() {
-            return Err(ErroBvh::Cancelada);
-        }
     }
     if profundidade as usize > PILHA_MAXIMA {
         return Err(ErroBvh::ProfundidadeExcessiva { profundidade });
@@ -1058,52 +1070,87 @@ fn permutar_no_lugar<T: Copy>(v: &mut [T], indices: &[u32]) -> bool {
     true
 }
 
-/// A mesma árvore com no máximo `maxima` níveis (a raiz é o nível 1): a subárvore que começaria no
-/// nível `maxima` e tem filhos vira uma folha com **todos** os triângulos dela (a caixa do nó já a
-/// envolve). Os triângulos são reordenados para cada folha ficar contígua; nenhum é repetido ou
-/// perdido. Só a pilha de 32 níveis da GPU a usa (a montagem do `obvhs` chega a 46 níveis nas cenas
-/// de milhões de triângulos); recursiva, mas a profundidade da entrada é no máximo [`PILHA_MAXIMA`].
+/// A mesma árvore com no máximo `maxima` níveis (a raiz é o nível 1). O que cabe fica como está. Uma
+/// subárvore funda demais é seguida enquanto sobra nível para refazê-la **equilibrada** com até
+/// `por_folha` triângulos por folha; no último nível em que isso ainda dá, ela é refeita (metade dos
+/// triângulos para cada lado, pelo eixo mais longo). Só com uma `maxima` pequena demais para a cena as
+/// folhas passam de `por_folha`. Cortar a árvore e juntar o resto numa folha seria mais simples, mas em
+/// cena real dá folhas de centenas de triângulos, que travam a travessia. Nenhum triângulo é repetido
+/// ou perdido, e cada folha continua contígua. A recursão vai no máximo a `maxima` níveis; o que
+/// percorre a árvore de entrada (que pode ter centenas de níveis) usa pilha própria. `None` se `parar`
+/// pedir: ele é consultado antes de cada subárvore grande refeita e no fim.
 fn limitar_a_profundidade(
     nos: &[NoBvh],
     triangulos: &[TrianguloBvh],
     maxima: u32,
-) -> (Vec<NoBvh>, Vec<TrianguloBvh>) {
+    por_folha: u32,
+    parar: &dyn Fn() -> bool,
+) -> Option<(Vec<NoBvh>, Vec<TrianguloBvh>)> {
+    /// A partir de quantos triângulos vale consultar `parar` antes de dividir.
+    const MUITOS: usize = 10_000;
     struct Limite<'a> {
+        parar: &'a dyn Fn() -> bool,
+        /// `parar` já pediu: nada mais é refeito, e a saída é jogada fora.
+        parou: bool,
         nos: &'a [NoBvh],
         triangulos: &'a [TrianguloBvh],
         maxima: u32,
+        por_folha: usize,
+        /// Por nó de entrada: triângulos e níveis da subárvore dele.
+        medidas: Vec<(u32, u32)>,
         saida_nos: Vec<NoBvh>,
         saida_tris: Vec<TrianguloBvh>,
     }
     impl Limite<'_> {
-        /// Copia os triângulos de todas as folhas da subárvore de `i`, em ordem.
-        fn copiar(&mut self, i: u32) {
-            let n = self.nos[i as usize];
-            if n.contagem > 0 {
-                let (ini, fim) = (n.primeiro as usize, (n.primeiro + n.contagem) as usize);
-                self.saida_tris
-                    .extend_from_slice(&self.triangulos[ini..fim]);
-            } else {
-                self.copiar(n.primeiro);
-                self.copiar(n.primeiro + 1);
+        /// Os triângulos de todas as folhas da subárvore de `i`.
+        fn juntar(&self, i: u32) -> Vec<TrianguloBvh> {
+            let mut juntos = Vec::with_capacity(self.medidas[i as usize].0 as usize);
+            let mut pilha = vec![i];
+            while let Some(i) = pilha.pop() {
+                let n = self.nos[i as usize];
+                if n.contagem > 0 {
+                    let (ini, fim) = (n.primeiro as usize, (n.primeiro + n.contagem) as usize);
+                    juntos.extend_from_slice(&self.triangulos[ini..fim]);
+                } else {
+                    pilha.push(n.primeiro + 1);
+                    pilha.push(n.primeiro);
+                }
             }
+            juntos
+        }
+
+        /// Reserva os dois filhos lado a lado (o direito é `primeiro + 1`) e devolve o esquerdo.
+        fn reservar_filhos(&mut self) -> usize {
+            let filhos = self.saida_nos.len();
+            self.saida_nos.extend([NoBvh::default(); 2]);
+            filhos
         }
 
         /// Escreve o nó `i`, no nível `nivel`, na posição `posicao` da saída.
         fn emitir(&mut self, i: u32, nivel: u32, posicao: usize) {
             let n = self.nos[i as usize];
-            let inicio = self.saida_tris.len();
-            if n.contagem > 0 || nivel >= self.maxima {
-                self.copiar(i);
+            let (quantos, altura) = self.medidas[i as usize];
+            let restam = self.maxima.saturating_sub(nivel);
+            if n.contagem > 0 {
+                let inicio = self.saida_tris.len();
+                let (ini, fim) = (n.primeiro as usize, (n.primeiro + n.contagem) as usize);
+                self.saida_tris
+                    .extend_from_slice(&self.triangulos[ini..fim]);
                 self.saida_nos[posicao] = NoBvh {
-                    contagem: (self.saida_tris.len() - inicio) as u32,
                     primeiro: inicio as u32,
                     ..n
                 };
+            } else if altura > restam + 1
+                && restam <= divisoes_para_equilibrar(quantos as usize, self.por_folha)
+            {
+                self.parou = self.parou || (self.parar)();
+                if self.parou {
+                    return;
+                }
+                let mut juntos = self.juntar(i);
+                self.equilibrar(&mut juntos, nivel, posicao);
             } else {
-                // Os dois filhos ficam lado a lado (o direito é `primeiro + 1`).
-                let filhos = self.saida_nos.len();
-                self.saida_nos.extend([NoBvh::default(); 2]);
+                let filhos = self.reservar_filhos();
                 self.saida_nos[posicao] = NoBvh {
                     primeiro: filhos as u32,
                     ..n
@@ -1112,18 +1159,116 @@ fn limitar_a_profundidade(
                 self.emitir(n.primeiro + 1, nivel + 1, filhos + 1);
             }
         }
+
+        /// Escreve uma árvore equilibrada com `tris`, a partir do nível `nivel`, em `posicao`.
+        fn equilibrar(&mut self, tris: &mut [TrianguloBvh], nivel: u32, posicao: usize) {
+            self.parou = self.parou || (tris.len() >= MUITOS && (self.parar)());
+            if self.parou {
+                return;
+            }
+            let mut no = caixa_dos_triangulos(tris);
+            if tris.len() <= self.por_folha || nivel >= self.maxima {
+                no.contagem = tris.len() as u32;
+                no.primeiro = self.saida_tris.len() as u32;
+                self.saida_tris.extend_from_slice(tris);
+                self.saida_nos[posicao] = no;
+                return;
+            }
+            // O eixo em que os centros mais se espalham (três vezes o centro: só serve à ordem).
+            let centro = |t: &TrianguloBvh, e: usize| 3.0 * t.v0[e] + t.e1[e] + t.e2[e];
+            let espalhamento = |e: usize| {
+                let (menor, maior) = tris
+                    .iter()
+                    .map(|t| centro(t, e))
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), c| {
+                        (a.min(c), b.max(c))
+                    });
+                maior - menor
+            };
+            let larguras = [espalhamento(0), espalhamento(1), espalhamento(2)];
+            let eixo = (1..3).fold(0, |m, e| if larguras[e] > larguras[m] { e } else { m });
+            let meio = tris.len().div_ceil(2);
+            tris.select_nth_unstable_by(meio, |a, b| centro(a, eixo).total_cmp(&centro(b, eixo)));
+            let filhos = self.reservar_filhos();
+            no.primeiro = filhos as u32;
+            self.saida_nos[posicao] = no;
+            let (esquerda, direita) = tris.split_at_mut(meio);
+            self.equilibrar(esquerda, nivel + 1, filhos);
+            self.equilibrar(direita, nivel + 1, filhos + 1);
+        }
+    }
+    if nos.is_empty() {
+        return Some((Vec::new(), Vec::new()));
     }
     let mut l = Limite {
+        parar,
+        parou: false,
         nos,
         triangulos,
         maxima,
-        saida_nos: vec![NoBvh::default()],
+        por_folha: por_folha.max(1) as usize,
+        medidas: medir_as_subarvores(nos),
+        saida_nos: Vec::with_capacity(nos.len()),
         saida_tris: Vec::with_capacity(triangulos.len()),
     };
-    if !nos.is_empty() {
-        l.emitir(0, 1, 0);
+    l.saida_nos.push(NoBvh::default());
+    l.emitir(0, 1, 0);
+    (!l.parou && !parar()).then_some((l.saida_nos, l.saida_tris))
+}
+
+/// Quantas vezes é preciso dividir `n` triângulos ao meio para cada parte ter até `por_folha`.
+fn divisoes_para_equilibrar(n: usize, por_folha: usize) -> u32 {
+    let (mut n, mut vezes) = (n, 0);
+    while n > por_folha {
+        n = n.div_ceil(2);
+        vezes += 1;
     }
-    (l.saida_nos, l.saida_tris)
+    vezes
+}
+
+/// Triângulos e níveis da subárvore de cada nó (um nó que a raiz não alcança fica com zeros).
+fn medir_as_subarvores(nos: &[NoBvh]) -> Vec<(u32, u32)> {
+    let mut medidas = vec![(0, 0); nos.len()];
+    // Pais antes dos filhos; de trás para a frente, os filhos já estão medidos.
+    let mut ordem = Vec::with_capacity(nos.len());
+    let mut pilha = vec![0u32];
+    while let Some(i) = pilha.pop() {
+        ordem.push(i);
+        let n = &nos[i as usize];
+        if n.contagem == 0 {
+            pilha.extend([n.primeiro, n.primeiro + 1]);
+        }
+    }
+    for &i in ordem.iter().rev() {
+        let n = &nos[i as usize];
+        medidas[i as usize] = if n.contagem > 0 {
+            (n.contagem, 1)
+        } else {
+            let (a, b) = (
+                medidas[n.primeiro as usize],
+                medidas[n.primeiro as usize + 1],
+            );
+            (a.0 + b.0, 1 + a.1.max(b.1))
+        };
+    }
+    medidas
+}
+
+/// Um nó (sem `contagem` nem `primeiro`) com a caixa conservadora que envolve `tris`.
+fn caixa_dos_triangulos(tris: &[TrianguloBvh]) -> NoBvh {
+    let (mut minimo, mut maximo) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for t in tris {
+        for e in 0..3 {
+            let (a, b, c) = (t.v0[e], t.v0[e] + t.e1[e], t.v0[e] + t.e2[e]);
+            minimo[e] = minimo[e].min(a).min(b).min(c);
+            maximo[e] = maximo[e].max(a).max(b).max(c);
+        }
+    }
+    NoBvh {
+        minimo: caixa_conservadora(minimo, -1.0),
+        maximo: caixa_conservadora(maximo, 1.0),
+        ..NoBvh::default()
+    }
 }
 
 /// Profundidade, folhas, nós alcançáveis e triângulos nas folhas.
@@ -1169,6 +1314,8 @@ struct Fila {
     rodando: bool,
     /// O último resultado, esperando quem o pegue.
     entrega: Option<Arc<BvhPlana>>,
+    /// Por que o último pedido não deu em nada (um pedido novo ou um cancelamento limpa).
+    falha: Option<ErroBvh>,
 }
 
 struct Estado {
@@ -1198,7 +1345,8 @@ impl Default for ReconstrutorDaBvh {
 }
 
 impl ReconstrutorDaBvh {
-    /// `avisar` roda (na thread de montagem) quando há um resultado novo para pegar.
+    /// `avisar` roda (na thread de montagem) quando há um resultado novo para pegar ou a montagem
+    /// falhou ([`falha`](Self::falha)).
     pub fn novo(avisar: impl Fn() + Send + Sync + 'static) -> Self {
         ReconstrutorDaBvh {
             estado: Arc::new(Estado {
@@ -1240,6 +1388,7 @@ impl ReconstrutorDaBvh {
                 epoca,
             });
             f.entrega = None;
+            f.falha = None;
             !std::mem::replace(&mut f.rodando, true)
         };
         if lancar {
@@ -1248,7 +1397,10 @@ impl ReconstrutorDaBvh {
                 .name("bvh-da-luz-indireta".into())
                 .spawn(move || trabalhar(&estado));
             if lancada.is_err() {
-                travar(&self.estado.fila).rodando = false;
+                let mut f = travar(&self.estado.fila);
+                f.rodando = false;
+                f.proxima = None;
+                f.falha = Some(ErroBvh::SemThread);
             }
         }
     }
@@ -1259,11 +1411,17 @@ impl ReconstrutorDaBvh {
         self.estado.epoca.fetch_add(1, Ordering::SeqCst);
         f.proxima = None;
         f.entrega = None;
+        f.falha = None;
     }
 
     /// O resultado novo, se uma montagem terminou desde a última chamada.
     pub fn receber(&self) -> Option<Arc<BvhPlana>> {
         travar(&self.estado.fila).entrega.take()
+    }
+
+    /// Por que o último pedido falhou (`None` enquanto monta, se deu certo ou se foi cancelado).
+    pub fn falha(&self) -> Option<ErroBvh> {
+        travar(&self.estado.fila).falha
     }
 
     /// Há uma montagem em curso ou esperando.
@@ -1314,7 +1472,7 @@ fn trabalhar(estado: &Estado) {
             }
         };
         let parar = || estado.epoca.load(Ordering::SeqCst) != pedido.epoca;
-        // Uma malha que derrube a montagem não derruba o programa: fica sem BVH.
+        // Uma malha que derrube a montagem não derruba o programa: fica sem BVH, com o motivo.
         let feita = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             montar_cancelavel_sem_objetos(
                 &pedido.cena,
@@ -1323,18 +1481,20 @@ fn trabalhar(estado: &Estado) {
                 &pedido.excluidos,
                 &parar,
             )
-        }));
-        if let Ok(Ok(bvh)) = feita {
-            // A conferência da época é feita **dentro** do lock da entrega.
-            let mut f = travar(&estado.fila);
-            if !parar() {
-                f.entrega = Some(Arc::new(bvh));
-                drop(f);
-                // Um `avisar` que entra em pânico não derruba a thread nem trava a fila.
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    (estado.avisar)();
-                }));
+        }))
+        .unwrap_or(Err(ErroBvh::Interrompida));
+        // A conferência da época é feita **dentro** do lock da entrega.
+        let mut f = travar(&estado.fila);
+        if !parar() {
+            match feita {
+                Ok(bvh) => f.entrega = Some(Arc::new(bvh)),
+                Err(e) => f.falha = Some(e),
             }
+            drop(f);
+            // Um `avisar` que entra em pânico não derruba a thread nem trava a fila.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (estado.avisar)();
+            }));
         }
     }
 }
@@ -1389,6 +1549,110 @@ mod testes_internos {
             let mut v = vec![10u32, 20, 30];
             assert!(!permutar_no_lugar(&mut v, &indices), "{indices:?}");
             assert_eq!(v, [10, 20, 30]);
+        }
+    }
+
+    /// Uma árvore em corrente: cada nó interno tem uma folha de um triângulo e o resto da corrente.
+    fn corrente(n: u32) -> (Vec<NoBvh>, Vec<TrianguloBvh>) {
+        let tris: Vec<TrianguloBvh> = (0..n)
+            .map(|i| TrianguloBvh {
+                v0: [i as f32 * 10.0, (i % 7) as f32, 0.0],
+                e1: [8.0, 0.0, 0.0],
+                e2: [0.0, 8.0, 1.0],
+                objeto: i,
+                ..TrianguloBvh::default()
+            })
+            .collect();
+        let mut nos = vec![NoBvh::default()];
+        let mut atual = 0;
+        for i in 0..n {
+            let resto = &tris[i as usize..];
+            nos[atual] = caixa_dos_triangulos(resto);
+            if resto.len() == 1 {
+                (nos[atual].contagem, nos[atual].primeiro) = (1, i);
+                break;
+            }
+            let filhos = nos.len();
+            nos[atual].primeiro = filhos as u32;
+            let folha = NoBvh {
+                contagem: 1,
+                primeiro: i,
+                ..caixa_dos_triangulos(&resto[..1])
+            };
+            nos.extend([folha, NoBvh::default()]);
+            atual = filhos + 1;
+        }
+        (nos, tris)
+    }
+
+    #[test]
+    fn uma_arvore_de_centenas_de_niveis_cabe_na_pilha_sem_folhas_gigantes() {
+        for (n, maxima) in [(300, 64), (5000, 64), (5000, 32), (60, 64), (5, 3)] {
+            let (nos, tris) = corrente(n);
+            let medir = |nos: &[NoBvh]| {
+                let medidas = medir_as_subarvores(nos);
+                (medidas[0].0, medidas[0].1)
+            };
+            assert_eq!(medir(&nos), (n, n), "a corrente do teste");
+            let (nos, saida) = limitar_a_profundidade(&nos, &tris, maxima, 4, &|| false).unwrap();
+            let (quantos, niveis) = medir(&nos);
+            assert_eq!(quantos, n);
+            assert!(niveis <= maxima, "{n} em {maxima}: {niveis} níveis");
+            let maior = nos.iter().map(|n| n.contagem).max().unwrap_or(0);
+            assert!(maior <= 4, "{n} em {maxima}: folha de {maior}");
+            // Nenhum triângulo se perde nem se repete.
+            let mut ids: Vec<u32> = saida.iter().map(|t| t.objeto).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, (0..n).collect::<Vec<_>>());
+            // Cada folha está dentro da caixa de todos os nós acima dela.
+            let mut pilha = vec![(0usize, [f32::NEG_INFINITY; 3], [f32::INFINITY; 3])];
+            while let Some((i, minimo, maximo)) = pilha.pop() {
+                let no = nos[i];
+                if no.contagem == 0 {
+                    let mn = std::array::from_fn(|e| no.minimo[e].max(minimo[e]));
+                    let mx = std::array::from_fn(|e| no.maximo[e].min(maximo[e]));
+                    pilha.push((no.primeiro as usize, mn, mx));
+                    pilha.push((no.primeiro as usize + 1, mn, mx));
+                    continue;
+                }
+                let (a, b) = (no.primeiro as usize, (no.primeiro + no.contagem) as usize);
+                for t in &saida[a..b] {
+                    for e in 0..3 {
+                        for p in [t.v0[e], t.v0[e] + t.e1[e], t.v0[e] + t.e2[e]] {
+                            assert!(minimo[e] <= p && p <= maximo[e]);
+                            assert!(no.minimo[e] <= p && p <= no.maximo[e]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn triangulos_no_mesmo_lugar_tambem_sao_divididos() {
+        // Centros iguais não têm eixo que os separe: a divisão é por quantidade, então termina.
+        let (nos, mut tris) = corrente(1000);
+        for t in &mut tris {
+            t.v0 = [1.0, 2.0, 3.0];
+        }
+        let (nos, saida) = limitar_a_profundidade(&nos, &tris, 64, 4, &|| false).unwrap();
+        assert_eq!(saida.len(), 1000);
+        assert!(medir_as_subarvores(&nos)[0].1 <= 64);
+        assert!(nos.iter().all(|n| n.contagem <= 4));
+    }
+
+    #[test]
+    fn refazer_a_arvore_funda_para_no_meio_quando_pedem() {
+        let (nos, tris) = corrente(12_000);
+        // Para na n-ésima consulta: antes de refazer e no meio das divisões.
+        for n in [1, 3] {
+            let consultas = std::cell::Cell::new(0);
+            let parar = || {
+                consultas.set(consultas.get() + 1);
+                consultas.get() >= n
+            };
+            assert!(limitar_a_profundidade(&nos, &tris, 64, 4, &parar).is_none());
+            assert_eq!(consultas.get(), n, "continuou depois do pedido");
         }
     }
 

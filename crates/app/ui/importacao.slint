@@ -2,6 +2,7 @@
 // unidade e o rodapé "Entrar como". Toda a lógica mora no pacote `editor` (e em
 // `importacao_ui.rs`); aqui só se desenha o que o Rust manda e se devolvem os cliques.
 
+import { ScrollView } from "std-widgets.slint";
 import { Paleta, Botao, Selo, Dialogo, Secao, RotuloGrupo } from "estilo.slint";
 
 export struct LinhaImpUi {
@@ -89,6 +90,10 @@ export global ImportacaoUi {
     in property <string> saude-aviso-exame;
     in property <bool> saude-pode-confirmar: true;
     in property <int> saude-decisoes-pendentes: 0;
+    // Por que "Importar" está desligado; vazio quando ele vale.
+    in property <string> saude-motivo-do-bloqueio;
+    // As perguntas que travam "Importar": sempre à vista, fora da lista rolável do laudo.
+    in property <[AchadoSaudeUi]> saude-perguntas;
     in property <[AchadoSaudeUi]> saude-achados;
     in property <[AchadoSaudeUi]> saude-detalhes;
 
@@ -414,7 +419,7 @@ export component TelaImportacao inherits Dialogo {
     largura: 1180px;
     altura: 780px;
     property <bool> avisos-abertos: false;
-    property <bool> saude-aberta: ImportacaoUi.saude-decisoes-pendentes > 0 || ImportacaoUi.saude-nivel == "isolado";
+    property <bool> saude-aberta: ImportacaoUi.saude-nivel == "isolado" && ImportacaoUi.saude-decisoes-pendentes == 0;
     property <bool> mostrar-detalhes-saude: false;
     // Os avisos começam recolhidos, só com a contagem.
 
@@ -517,8 +522,19 @@ export component TelaImportacao inherits Dialogo {
                             clicked => { root.saude-aberta = !root.saude-aberta; }
                         }
                     }
+                    // Uma ou duas perguntas cabem inteiras; só um monte delas rola, e numa área própria.
+                    if ImportacaoUi.saude-perguntas.length > 0: Flickable {
+                        height: min(lista-perguntas.preferred-height, 240px);
+                        content-height: lista-perguntas.preferred-height;
+                        lista-perguntas := VerticalLayout {
+                            spacing: 6px;
+                            for item in ImportacaoUi.saude-perguntas: CartaoAchadoSaude {
+                                item: item;
+                            }
+                        }
+                    }
                     if root.saude-aberta && (ImportacaoUi.saude-achados.length > 0 || ImportacaoUi.saude-detalhes.length > 0 || ImportacaoUi.saude-aviso-exame != ""): Flickable {
-                        height: min(lista-saude.preferred-height, 180px);
+                        height: min(lista-saude.preferred-height, ImportacaoUi.saude-perguntas.length > 0 ? 120px : 180px);
                         content-height: lista-saude.preferred-height;
                         lista-saude := VerticalLayout {
                             spacing: 6px;
@@ -699,261 +715,272 @@ export component TelaImportacao inherits Dialogo {
                     }
                 }
 
-                VerticalLayout {
+                // Com perguntas, laudo ou uma peça selecionada, esta coluna pode ficar mais alta que o espaço.
+                // Ela rola sozinha, e o rodapé com "Importar" não sai da tela.
+                rolagem-da-direita := ScrollView {
                     width: 440px;
-                    spacing: 12px;
+                    min-height: 0px;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, coluna.min-height);
+                    coluna := VerticalLayout {
+                        width: rolagem-da-direita.visible-width;
+                        spacing: 12px;
 
-                    // ---- unidade e tamanho total
-                    Rectangle {
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: Paleta.borda;
-                        height: unid.preferred-height;
-                        unid := VerticalLayout {
-                            padding: 12px;
-                            spacing: 8px;
-                            HorizontalLayout {
+                        // ---- unidade e tamanho total
+                        Rectangle {
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Paleta.borda;
+                            height: unid.preferred-height;
+                            unid := VerticalLayout {
+                                padding: 12px;
                                 spacing: 8px;
-                                RotuloGrupo { text: "UNIDADE"; font-size: 11px; }
-                                Rectangle { horizontal-stretch: 1; }
-                                Text {
-                                    text: ImportacaoUi.tamanho-total;
-                                    font-family: Paleta.mono;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    RotuloGrupo { text: "UNIDADE"; font-size: 11px; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Text {
+                                        text: ImportacaoUi.tamanho-total;
+                                        font-family: Paleta.mono;
+                                        font-size: 12px;
+                                        font-weight: 500;
+                                        color: Paleta.texto;
+                                        vertical-alignment: center;
+                                        accessible-label: "Tamanho total do modelo";
+                                    }
+                                }
+                                if ImportacaoUi.pode-trocar-unidade: HorizontalLayout {
+                                    spacing: 6px;
+                                    for nome[i] in ImportacaoUi.unidades: Botao {
+                                        texto: nome;
+                                        altura: 34px;
+                                        ativo: i == ImportacaoUi.unidade;
+                                        clicado => { ImportacaoUi.escolher-unidade(i); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                if !ImportacaoUi.pode-trocar-unidade: Text {
+                                    text: ImportacaoUi.unidade-texto;
+                                    font-family: Paleta.sans;
+                                    font-size: 13px;
+                                    color: Paleta.texto-suave;
+                                    wrap: word-wrap;
+                                }
+                                if ImportacaoUi.pode-trocar-unidade: Text {
+                                    text: "O arquivo não diz a unidade: escolha a que faz o tamanho total bater.";
+                                    font-family: Paleta.sans;
                                     font-size: 12px;
-                                    font-weight: 500;
-                                    color: Paleta.texto;
-                                    vertical-alignment: center;
-                                    accessible-label: "Tamanho total do modelo";
+                                    color: Paleta.texto-suave;
+                                    wrap: word-wrap;
                                 }
                             }
-                            if ImportacaoUi.pode-trocar-unidade: HorizontalLayout {
+                        }
+
+                        // ---- árvore de nós
+                        Rectangle {
+                            vertical-stretch: 1;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Paleta.borda;
+                            VerticalLayout {
+                                padding: 8px;
                                 spacing: 6px;
-                                for nome[i] in ImportacaoUi.unidades: Botao {
-                                    texto: nome;
-                                    altura: 34px;
-                                    ativo: i == ImportacaoUi.unidade;
-                                    clicado => { ImportacaoUi.escolher-unidade(i); }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    RotuloGrupo { text: "PEÇAS DO MODELO"; font-size: 11px; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    // Só em "Chapas livres", como os botões de marcar: em "Decoração"
+                                    // nada vira chapa, e a contagem não se aplica.
+                                    if ImportacaoUi.entrar-como == 1: Text {
+                                        text: ImportacaoUi.contagem-marcadas;
+                                        font-family: Paleta.mono;
+                                        font-size: 12px;
+                                        color: Paleta.texto-suave;
+                                        vertical-alignment: center;
+                                        accessible-label: "Peças marcadas";
+                                    }
                                 }
-                                Rectangle { horizontal-stretch: 1; }
+                                if ImportacaoUi.entrar-como == 0: Text {
+                                    text: "Em \"Decoração\" nada vira chapa. Para marcar peças, escolha \"Chapas livres\".";
+                                    font-family: Paleta.sans;
+                                    font-size: 12px;
+                                    color: Paleta.texto-suave;
+                                    wrap: word-wrap;
+                                }
+                                // Marcar em lote (só em "Chapas livres": em "Decoração" nada vira chapa).
+                                if ImportacaoUi.entrar-como == 1: HorizontalLayout {
+                                    spacing: 6px;
+                                    height: 34px;
+                                    Botao {
+                                        texto: "Marcar todas";
+                                        altura: 34px;
+                                        habilitado: ImportacaoUi.pode-marcar-todas;
+                                        clicado => { ImportacaoUi.marcar-todas(true); }
+                                    }
+                                    Botao {
+                                        texto: "Desmarcar todas";
+                                        altura: 34px;
+                                        habilitado: ImportacaoUi.pode-desmarcar-todas;
+                                        clicado => { ImportacaoUi.marcar-todas(false); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                if ImportacaoUi.entrar-como == 1: HorizontalLayout {
+                                    spacing: 6px;
+                                    height: 34px;
+                                    Botao {
+                                        texto: "Marcar este grupo";
+                                        altura: 34px;
+                                        habilitado: ImportacaoUi.pode-marcar-grupo;
+                                        clicado => { ImportacaoUi.marcar-do-grupo(true); }
+                                    }
+                                    Botao {
+                                        texto: "Desmarcar este grupo";
+                                        altura: 34px;
+                                        habilitado: ImportacaoUi.pode-desmarcar-grupo;
+                                        clicado => { ImportacaoUi.marcar-do-grupo(false); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                ArvoreRolavel { min-height: 108px; }
                             }
-                            if !ImportacaoUi.pode-trocar-unidade: Text {
-                                text: ImportacaoUi.unidade-texto;
+                        }
+
+                        // ---- detalhe da peça selecionada
+                        Rectangle {
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Paleta.borda;
+                            // Mais alto quando o aviso da peça aparece, e em "Chapas livres" (a linha de
+                            // marcar o material).
+                            // Sem peça selecionada só há a dica: com perguntas ou o laudo à vista, a altura fica
+                            // para eles.
+                            height: (!ImportacaoUi.tem-detalhe && (ImportacaoUi.saude-perguntas.length > 0 || root.saude-aberta) ? 64px : 244px)
+                                + ((!ImportacaoUi.det-travada && ImportacaoUi.det-aviso != "") ? 52px : 0px)
+                                + ((!ImportacaoUi.det-travada && ImportacaoUi.entrar-como == 1) ? 42px : 0px);
+                            if !ImportacaoUi.tem-detalhe: Text {
+                                x: 12px;
+                                width: parent.width - 24px;
+                                text: "Selecione uma peça com sugestão de chapa para ver as medidas, o material e o veio.";
                                 font-family: Paleta.sans;
                                 font-size: 13px;
                                 color: Paleta.texto-suave;
                                 wrap: word-wrap;
+                                vertical-alignment: center;
                             }
-                            if ImportacaoUi.pode-trocar-unidade: Text {
-                                text: "O arquivo não diz a unidade: escolha a que faz o tamanho total bater.";
-                                font-family: Paleta.sans;
-                                font-size: 12px;
-                                color: Paleta.texto-suave;
-                                wrap: word-wrap;
-                            }
-                        }
-                    }
-
-                    // ---- árvore de nós
-                    Rectangle {
-                        vertical-stretch: 1;
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: Paleta.borda;
-                        VerticalLayout {
-                            padding: 8px;
-                            spacing: 6px;
-                            HorizontalLayout {
+                            if ImportacaoUi.tem-detalhe: VerticalLayout {
+                                padding: 12px;
                                 spacing: 8px;
-                                RotuloGrupo { text: "PEÇAS DO MODELO"; font-size: 11px; }
-                                Rectangle { horizontal-stretch: 1; }
-                                // Só em "Chapas livres", como os botões de marcar: em "Decoração"
-                                // nada vira chapa, e a contagem não se aplica.
-                                if ImportacaoUi.entrar-como == 1: Text {
-                                    text: ImportacaoUi.contagem-marcadas;
-                                    font-family: Paleta.mono;
-                                    font-size: 12px;
-                                    color: Paleta.texto-suave;
-                                    vertical-alignment: center;
-                                    accessible-label: "Peças marcadas";
+                                alignment: start;
+                                Text {
+                                    text: ImportacaoUi.det-nome;
+                                    font-family: Paleta.titulo;
+                                    font-size: 16px;
+                                    font-weight: 600;
+                                    color: Paleta.petroleo;
+                                    overflow: elide;
                                 }
-                            }
-                            if ImportacaoUi.entrar-como == 0: Text {
-                                text: "Em \"Decoração\" nada vira chapa. Para marcar peças, escolha \"Chapas livres\".";
-                                font-family: Paleta.sans;
-                                font-size: 12px;
-                                color: Paleta.texto-suave;
-                                wrap: word-wrap;
-                            }
-                            // Marcar em lote (só em "Chapas livres": em "Decoração" nada vira chapa).
-                            if ImportacaoUi.entrar-como == 1: HorizontalLayout {
-                                spacing: 6px;
-                                height: 34px;
-                                Botao {
-                                    texto: "Marcar todas";
-                                    altura: 34px;
-                                    habilitado: ImportacaoUi.pode-marcar-todas;
-                                    clicado => { ImportacaoUi.marcar-todas(true); }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    MedidaDoDetalhe { rotulo: "Espessura"; valor: ImportacaoUi.det-espessura; }
+                                    MedidaDoDetalhe { rotulo: "Largura"; valor: ImportacaoUi.det-largura; }
+                                    MedidaDoDetalhe { rotulo: "Comprimento"; valor: ImportacaoUi.det-comprimento; }
                                 }
-                                Botao {
-                                    texto: "Desmarcar todas";
-                                    altura: 34px;
-                                    habilitado: ImportacaoUi.pode-desmarcar-todas;
-                                    clicado => { ImportacaoUi.marcar-todas(false); }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    height: 22px;
+                                    if ImportacaoUi.det-tem-cor: Rectangle {
+                                        y: (parent.height - self.height) / 2;
+                                        width: 16px;
+                                        height: 16px;
+                                        border-radius: 3px;
+                                        border-width: 1px;
+                                        border-color: Paleta.borda-forte;
+                                        background: ImportacaoUi.det-cor;
+                                    }
+                                    Text {
+                                        text: "Material: " + ImportacaoUi.det-material;
+                                        font-family: Paleta.sans;
+                                        font-size: 13px;
+                                        color: Paleta.texto;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
                                 }
-                                Rectangle { horizontal-stretch: 1; }
-                            }
-                            if ImportacaoUi.entrar-como == 1: HorizontalLayout {
-                                spacing: 6px;
-                                height: 34px;
-                                Botao {
-                                    texto: "Marcar este grupo";
-                                    altura: 34px;
-                                    habilitado: ImportacaoUi.pode-marcar-grupo;
-                                    clicado => { ImportacaoUi.marcar-do-grupo(true); }
+                                if !ImportacaoUi.det-travada: HorizontalLayout {
+                                    spacing: 8px;
+                                    height: 34px;
+                                    Text {
+                                        text: "Veio: " + ImportacaoUi.det-veio;
+                                        font-family: Paleta.sans;
+                                        font-size: 13px;
+                                        color: Paleta.texto;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Botao {
+                                        texto: "Girar veio 90°";
+                                        altura: 34px;
+                                        habilitado: ImportacaoUi.det-pode-girar;
+                                        clicado => { ImportacaoUi.girar-veio(); }
+                                    }
                                 }
-                                Botao {
-                                    texto: "Desmarcar este grupo";
-                                    altura: 34px;
-                                    habilitado: ImportacaoUi.pode-desmarcar-grupo;
-                                    clicado => { ImportacaoUi.marcar-do-grupo(false); }
+                                if !ImportacaoUi.det-travada: HorizontalLayout {
+                                    height: 34px;
+                                    alignment: end;
+                                    Botao {
+                                        texto: "Girar veio de todas as peças deste material";
+                                        altura: 34px;
+                                        habilitado: ImportacaoUi.det-pode-girar-material;
+                                        clicado => { ImportacaoUi.girar-veio-do-material(); }
+                                    }
                                 }
-                                Rectangle { horizontal-stretch: 1; }
-                            }
-                            ArvoreRolavel { }
-                        }
-                    }
-
-                    // ---- detalhe da peça selecionada
-                    Rectangle {
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: Paleta.borda;
-                        // Mais alto quando o aviso da peça aparece, e em "Chapas livres" (a linha de
-                        // marcar o material).
-                        height: 244px
-                            + ((!ImportacaoUi.det-travada && ImportacaoUi.det-aviso != "") ? 52px : 0px)
-                            + ((!ImportacaoUi.det-travada && ImportacaoUi.entrar-como == 1) ? 42px : 0px);
-                        if !ImportacaoUi.tem-detalhe: Text {
-                            x: 12px;
-                            width: parent.width - 24px;
-                            text: "Selecione uma peça com sugestão de chapa para ver as medidas, o material e o veio.";
-                            font-family: Paleta.sans;
-                            font-size: 13px;
-                            color: Paleta.texto-suave;
-                            wrap: word-wrap;
-                            vertical-alignment: center;
-                        }
-                        if ImportacaoUi.tem-detalhe: VerticalLayout {
-                            padding: 12px;
-                            spacing: 8px;
-                            alignment: start;
-                            Text {
-                                text: ImportacaoUi.det-nome;
-                                font-family: Paleta.titulo;
-                                font-size: 16px;
-                                font-weight: 600;
-                                color: Paleta.petroleo;
-                                overflow: elide;
-                            }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                MedidaDoDetalhe { rotulo: "Espessura"; valor: ImportacaoUi.det-espessura; }
-                                MedidaDoDetalhe { rotulo: "Largura"; valor: ImportacaoUi.det-largura; }
-                                MedidaDoDetalhe { rotulo: "Comprimento"; valor: ImportacaoUi.det-comprimento; }
-                            }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                height: 22px;
-                                if ImportacaoUi.det-tem-cor: Rectangle {
-                                    y: (parent.height - self.height) / 2;
-                                    width: 16px;
-                                    height: 16px;
-                                    border-radius: 3px;
+                                if !ImportacaoUi.det-travada && ImportacaoUi.entrar-como == 1: HorizontalLayout {
+                                    height: 34px;
+                                    alignment: end;
+                                    Botao {
+                                        texto: "Marcar todas deste material";
+                                        altura: 34px;
+                                        habilitado: ImportacaoUi.pode-marcar-material;
+                                        clicado => { ImportacaoUi.marcar-do-material(); }
+                                    }
+                                }
+                                if !ImportacaoUi.det-travada && ImportacaoUi.det-aviso != "": Rectangle {
+                                    border-radius: 6px;
+                                    background: Paleta.ambar-fundo;
                                     border-width: 1px;
-                                    border-color: Paleta.borda-forte;
-                                    background: ImportacaoUi.det-cor;
+                                    border-color: Paleta.ambar-borda;
+                                    height: aviso-da-peca.preferred-height + 16px;
+                                    aviso-da-peca := Text {
+                                        x: 10px;
+                                        y: 8px;
+                                        width: parent.width - 20px;
+                                        text: ImportacaoUi.det-aviso;
+                                        font-family: Paleta.sans;
+                                        font-size: 13px;
+                                        color: Paleta.ambar-texto;
+                                        wrap: word-wrap;
+                                    }
                                 }
-                                Text {
-                                    text: "Material: " + ImportacaoUi.det-material;
-                                    font-family: Paleta.sans;
-                                    font-size: 13px;
-                                    color: Paleta.texto;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
-                                }
-                            }
-                            if !ImportacaoUi.det-travada: HorizontalLayout {
-                                spacing: 8px;
-                                height: 34px;
-                                Text {
-                                    text: "Veio: " + ImportacaoUi.det-veio;
-                                    font-family: Paleta.sans;
-                                    font-size: 13px;
-                                    color: Paleta.texto;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
-                                }
-                                Botao {
-                                    texto: "Girar veio 90°";
-                                    altura: 34px;
-                                    habilitado: ImportacaoUi.det-pode-girar;
-                                    clicado => { ImportacaoUi.girar-veio(); }
-                                }
-                            }
-                            if !ImportacaoUi.det-travada: HorizontalLayout {
-                                height: 34px;
-                                alignment: end;
-                                Botao {
-                                    texto: "Girar veio de todas as peças deste material";
-                                    altura: 34px;
-                                    habilitado: ImportacaoUi.det-pode-girar-material;
-                                    clicado => { ImportacaoUi.girar-veio-do-material(); }
-                                }
-                            }
-                            if !ImportacaoUi.det-travada && ImportacaoUi.entrar-como == 1: HorizontalLayout {
-                                height: 34px;
-                                alignment: end;
-                                Botao {
-                                    texto: "Marcar todas deste material";
-                                    altura: 34px;
-                                    habilitado: ImportacaoUi.pode-marcar-material;
-                                    clicado => { ImportacaoUi.marcar-do-material(); }
-                                }
-                            }
-                            if !ImportacaoUi.det-travada && ImportacaoUi.det-aviso != "": Rectangle {
-                                border-radius: 6px;
-                                background: Paleta.ambar-fundo;
-                                border-width: 1px;
-                                border-color: Paleta.ambar-borda;
-                                height: aviso-da-peca.preferred-height + 16px;
-                                aviso-da-peca := Text {
-                                    x: 10px;
-                                    y: 8px;
-                                    width: parent.width - 20px;
-                                    text: ImportacaoUi.det-aviso;
-                                    font-family: Paleta.sans;
-                                    font-size: 13px;
-                                    color: Paleta.ambar-texto;
-                                    wrap: word-wrap;
-                                }
-                            }
-                            if ImportacaoUi.det-travada: Rectangle {
-                                border-radius: 6px;
-                                background: Paleta.ambar-fundo;
-                                border-width: 1px;
-                                border-color: Paleta.ambar-borda;
-                                height: motivo.preferred-height + 16px;
-                                motivo := Text {
-                                    x: 10px;
-                                    y: 8px;
-                                    width: parent.width - 20px;
-                                    text: "Não vira chapa: " + ImportacaoUi.det-motivo;
-                                    font-family: Paleta.sans;
-                                    font-size: 13px;
-                                    color: Paleta.ambar-texto;
-                                    wrap: word-wrap;
+                                if ImportacaoUi.det-travada: Rectangle {
+                                    border-radius: 6px;
+                                    background: Paleta.ambar-fundo;
+                                    border-width: 1px;
+                                    border-color: Paleta.ambar-borda;
+                                    height: motivo.preferred-height + 16px;
+                                    motivo := Text {
+                                        x: 10px;
+                                        y: 8px;
+                                        width: parent.width - 20px;
+                                        text: "Não vira chapa: " + ImportacaoUi.det-motivo;
+                                        font-family: Paleta.sans;
+                                        font-size: 13px;
+                                        color: Paleta.ambar-texto;
+                                        wrap: word-wrap;
+                                    }
                                 }
                             }
                         }
@@ -983,7 +1010,8 @@ export component TelaImportacao inherits Dialogo {
                     clicado => { ImportacaoUi.escolher-como(1); }
                 }
                 Text {
-                    text: ImportacaoUi.erro;
+                    // Sem recusa a mostrar, diz por que "Importar" está desligado.
+                    text: ImportacaoUi.erro != "" ? ImportacaoUi.erro : ImportacaoUi.saude-motivo-do-bloqueio;
                     font-family: Paleta.sans;
                     font-size: 13px;
                     color: #8a2d1c;

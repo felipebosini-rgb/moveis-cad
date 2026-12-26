@@ -96,12 +96,6 @@ fn sessao_com(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
     (s, id)
 }
 
-/// Sessão com o modelo `m` e a chave do grupo fechado ligada.
-fn sessao_com_chave(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
-    let (s, id) = sessao_com(m);
-    (s, id)
-}
-
 /// O pixel (lógico) onde o ponto `p` (metros, no objeto) aparece na vista.
 fn pixel_do_ponto(s: &mut Sessao, id: Id<ObjetoLivre>, p: DVec3) -> (f64, f64) {
     let t = vista3d::cena::posicao_do_modelo_livre(
@@ -133,21 +127,25 @@ fn escolha(s: &Sessao) -> BTreeSet<AlvoRef> {
 }
 
 #[test]
-fn passo1_sem_a_chave_abrir_nao_muda_nada() {
+fn passo1_abrir_id_que_nao_e_grupo_do_usuario_nao_muda_nada() {
     let (m, p) = modelo_com_grupo_e_comum();
     let (mut s, id) = sessao_com(&m);
-    s.definir_clique_em_grupo(false);
-    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    clicar(&mut s, id, v(4.3, 0.3, 0.6), Modificadores::default());
     let antes = escolha(&s);
-    s.abrir_grupo(p);
-    assert_eq!(s.grupo_em_edicao(), None, "sem a chave, o grupo não abre");
+    assert!(!antes.is_empty(), "a caixa comum escolhida");
+    s.abrir_grupo(p + 1000);
+    assert_eq!(
+        s.grupo_em_edicao(),
+        None,
+        "um id que não é grupo do usuário não abre"
+    );
     assert_eq!(escolha(&s), antes, "a escolha fica como estava");
 }
 
 #[test]
-fn passo1_abrir_e_fechar_com_a_chave() {
+fn passo1_abrir_e_fechar() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, _id) = sessao_com_chave(&m);
+    let (mut s, _id) = sessao_com(&m);
     s.abrir_grupo(p);
     assert_eq!(s.grupo_em_edicao(), Some(p));
     assert!(escolha(&s).is_empty(), "abrir zera a escolha");
@@ -165,21 +163,11 @@ fn passo1_abrir_e_fechar_com_a_chave() {
 #[test]
 fn passo1_abrir_grupo_escolhido_so_abre_um_grupo_escolhido() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     assert_eq!(escolha(&s), BTreeSet::from([AlvoRef::Grupo(p)]));
     s.abrir_grupo_escolhido();
     assert_eq!(s.grupo_em_edicao(), Some(p));
-}
-
-#[test]
-fn passo1_desligar_a_chave_fecha_o_grupo_e_tira_o_grupo_da_escolha() {
-    let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, _id) = sessao_com_chave(&m);
-    s.abrir_grupo(p);
-    s.definir_clique_em_grupo(false);
-    assert_eq!(s.grupo_em_edicao(), None);
-    assert!(escolha(&s).is_empty());
 }
 
 fn ctrl() -> Modificadores {
@@ -212,7 +200,7 @@ fn modelo_dois_grupos_e_comum() -> (ModeloLivre, u32, u32) {
 #[test]
 fn passo2_duplo_clique_no_grupo_fechado_abre_o_grupo() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar_n(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default(), 1);
     clicar_n(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default(), 2);
     assert_eq!(s.grupo_em_edicao(), Some(p));
@@ -222,7 +210,7 @@ fn passo2_duplo_clique_no_grupo_fechado_abre_o_grupo() {
 #[test]
 fn passo2_duplo_com_ctrl_nao_abre() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar_n(&mut s, id, v(0.3, 0.3, 0.6), ctrl(), 1);
     clicar_n(&mut s, id, v(0.3, 0.3, 0.6), ctrl(), 2);
     assert_eq!(s.grupo_em_edicao(), None);
@@ -232,7 +220,7 @@ fn passo2_duplo_com_ctrl_nao_abre() {
 #[test]
 fn passo2_triplo_abre_e_escolhe_a_peca_ligada() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     for c in 1..=3 {
         clicar_n(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default(), c);
     }
@@ -252,7 +240,7 @@ fn passo2_triplo_abre_e_escolhe_a_peca_ligada() {
 #[test]
 fn passo2_clique_no_vazio_com_grupo_aberto_fecha_e_esvazia_a_escolha() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     s.definir_ferramenta(Ferramenta::Selecionar);
     s.clicar_na_edicao_livre((2.0, 2.0), Modificadores::default(), 1);
@@ -264,7 +252,7 @@ fn passo2_clique_no_vazio_com_grupo_aberto_fecha_e_esvazia_a_escolha() {
 #[test]
 fn passo2_clique_em_outro_grupo_fecha_o_aberto_e_o_segundo_abre_o_outro() {
     let (m, p, q) = modelo_dois_grupos_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     clicar_n(&mut s, id, v(4.3, 0.3, 0.6), Modificadores::default(), 1);
     assert_eq!(s.grupo_em_edicao(), None);
@@ -276,7 +264,7 @@ fn passo2_clique_em_outro_grupo_fecha_o_aberto_e_o_segundo_abre_o_outro() {
 #[test]
 fn passo2_clique_em_face_comum_com_grupo_aberto_fecha_e_escolhe_a_face() {
     let (m, p, _q) = modelo_dois_grupos_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     clicar_n(&mut s, id, v(8.3, 0.3, 0.6), Modificadores::default(), 1);
     assert_eq!(s.grupo_em_edicao(), None);
@@ -290,7 +278,7 @@ fn passo2_clique_em_face_comum_com_grupo_aberto_fecha_e_escolhe_a_face() {
 #[test]
 fn passo2_shift_em_outro_grupo_ou_no_vazio_nao_muda_nada() {
     let (m, p, _q) = modelo_dois_grupos_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = escolha(&s);
     clicar_n(&mut s, id, v(4.3, 0.3, 0.6), shift(), 1);
@@ -308,7 +296,7 @@ fn passo2_shift_em_outro_grupo_ou_no_vazio_nao_muda_nada() {
 #[test]
 fn a6_esc_com_face_dentro_limpa_fecha_limpa_e_sai() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     s.definir_ferramenta(Ferramenta::Selecionar);
     clicar_n(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default(), 1);
@@ -329,7 +317,7 @@ fn a6_esc_com_face_dentro_limpa_fecha_limpa_e_sai() {
 #[test]
 fn a8_mover_sem_escolha_com_o_cursor_fora_do_grupo_aberto_so_avisa() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     s.definir_ferramenta(Ferramenta::Mover);
     let (x, y) = pixel_do_ponto(&mut s, id, v(4.3, 0.3, 0.6));
@@ -345,7 +333,7 @@ fn a8_mover_sem_escolha_com_o_cursor_fora_do_grupo_aberto_so_avisa() {
 #[test]
 fn a10_agrupar_com_grupo_aberto_recusa_e_desagrupar_tira_so_a_escolhida() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     clicar_n(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default(), 1);
     let antes = escolha(&s);
@@ -541,7 +529,7 @@ fn a1_grupo_bloqueado_nao_abre_e_diz_a_frase() {
         Ok(())
     })
     .expect("bloqueia P");
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar_n(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default(), 1);
     clicar_n(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default(), 2);
     assert_eq!(s.grupo_em_edicao(), None, "o duplo não abre o bloqueado");
@@ -556,9 +544,9 @@ fn a1_grupo_bloqueado_nao_abre_e_diz_a_frase() {
 fn a2_com_o_grupo_aberto_1_2_e_3_cliques_numa_face_dao_o_que_numa_caixa_comum() {
     // Caixa comum (fora de grupo) e face de P com o grupo aberto: cada clique seguido é o mesmo tipo de clique.
     let (m_comum, _) = modelo_com_grupo_e_comum();
-    let (mut sc, idc) = sessao_com_chave(&m_comum);
+    let (mut sc, idc) = sessao_com(&m_comum);
     let (m_p, p) = modelo_com_grupo_e_comum();
-    let (mut sp, idp) = sessao_com_chave(&m_p);
+    let (mut sp, idp) = sessao_com(&m_p);
     sp.abrir_grupo(p);
     for k in 1..=3u8 {
         clicar_n(&mut sc, idc, v(4.3, 0.3, 0.6), Modificadores::default(), k);
@@ -574,7 +562,7 @@ fn a2_com_o_grupo_aberto_1_2_e_3_cliques_numa_face_dao_o_que_numa_caixa_comum() 
 #[test]
 fn a3_entrar_em_outro_objeto_com_grupo_aberto_sai_do_modo_e_fecha() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, _id) = sessao_com_chave(&m);
+    let (mut s, _id) = sessao_com(&m);
     s.abrir_grupo(p);
     let segundo = s.inserir_modelo_livre().expect("segundo objeto");
     s.entrar_na_edicao_livre(segundo)
@@ -586,7 +574,7 @@ fn a3_entrar_em_outro_objeto_com_grupo_aberto_sai_do_modo_e_fecha() {
 #[test]
 fn a4_corte_ligado_clique_na_tampa_nao_fecha_so_limpa_a_escolha() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     assert!(
@@ -608,7 +596,7 @@ fn a5_dois_armarios_encostados_a_aresta_comum_e_do_aberto_nas_duas_ordens_de_id(
         for abrir_a in [true, false] {
             let (m, a, b) = armarios_encostados(trocada);
             let aberto = if abrir_a { a } else { b };
-            let (mut s, id) = sessao_com_chave(&m);
+            let (mut s, id) = sessao_com(&m);
             s.abrir_grupo(aberto);
             // Aresta vertical comum a A e B (x 0,6 m, y 0).
             clicar(&mut s, id, v(0.6, 0.0, 0.3), Modificadores::default());
@@ -633,7 +621,7 @@ fn a5_dois_armarios_encostados_a_aresta_comum_e_do_aberto_nas_duas_ordens_de_id(
 #[test]
 fn a6_linha_comecada_o_primeiro_esc_cancela_a_linha_e_o_grupo_segue() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     s.definir_ferramenta(Ferramenta::Linha);
     clicar_sem_trocar(&mut s, id, v(0.3, 0.3, 0.6));
@@ -649,7 +637,7 @@ fn a6_linha_comecada_o_primeiro_esc_cancela_a_linha_e_o_grupo_segue() {
 #[test]
 fn a6_fechar_grupo_no_meio_da_linha_nao_grava_nada() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     s.definir_ferramenta(Ferramenta::Linha);
     clicar_sem_trocar(&mut s, id, v(0.3, 0.3, 0.6));
@@ -666,7 +654,7 @@ fn a6_fechar_grupo_no_meio_da_linha_nao_grava_nada() {
 fn a7_caixa_em_volta_de_tudo_com_grupo_aberto_so_pega_alvos_de_p_nos_dois_sentidos() {
     for da_esquerda in [true, false] {
         let (m, p) = modelo_com_grupo_e_comum();
-        let (mut s, id) = sessao_com_chave(&m);
+        let (mut s, id) = sessao_com(&m);
         s.abrir_grupo(p);
         // A caixa pega o comum de x 4 m também, então o filtro é o que se testa.
         let (ini, fim) = caixa_da_tela(&mut s, id, v(-0.1, -0.1, -0.1), v(4.7, 0.7, 0.7));
@@ -694,7 +682,7 @@ fn a7_caixa_em_volta_de_tudo_com_grupo_aberto_so_pega_alvos_de_p_nos_dois_sentid
 #[test]
 fn a8_mover_uma_peca_de_p_ate_encostar_numa_comum_deixa_a_comum_e_o_pai() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     // A caixa em volta da peça de x 0 m pega só as faces e arestas dela, que são de P.
     let (ini, fim) = caixa_da_tela(&mut s, id, v(-0.1, -0.1, -0.1), v(0.7, 0.7, 0.7));
@@ -718,7 +706,7 @@ fn a8_mover_uma_peca_de_p_ate_encostar_numa_comum_deixa_a_comum_e_o_pai() {
 #[test]
 fn a8_copiar_todas_as_pecas_de_p_com_o_grupo_aberto_nao_cria_grupo() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = modelo_do(&s, id);
     // A caixa pega as duas peças de P (x 0 e x 2 m) e não a comum (x 4 m).
@@ -749,7 +737,7 @@ fn a8_copiar_todas_as_pecas_de_p_com_o_grupo_aberto_nao_cria_grupo() {
 #[test]
 fn a9_desfazer_o_agrupar_com_o_grupo_aberto_fecha() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     clicar(&mut s, id, v(4.3, 0.3, 0.6), ctrl());
     let antes = assinatura(&s, id);
@@ -769,7 +757,7 @@ fn a9_desfazer_o_agrupar_com_o_grupo_aberto_fecha() {
 #[test]
 fn a9_apagar_tudo_dentro_do_grupo_aberto_tira_o_pai_e_o_desfazer_devolve_fechado() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = assinatura(&s, id);
     let (ini, fim) = caixa_da_tela(&mut s, id, v(-0.1, -0.1, -0.1), v(2.7, 0.7, 0.7));
@@ -794,7 +782,7 @@ fn a9_apagar_tudo_dentro_do_grupo_aberto_tira_o_pai_e_o_desfazer_devolve_fechado
 fn a5_ids_invertidos_nao_mudam_qual_grupo_e_o_da_aresta_comum() {
     // Mesmo que `a5`, mas o clique vem depois de abrir o grupo do lado B (o de id menor quando `trocada`).
     let (m, a, b) = armarios_encostados(true);
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(b);
     clicar(&mut s, id, v(0.6, 0.0, 0.3), Modificadores::default());
     assert_eq!(s.grupo_em_edicao(), Some(b));
@@ -809,7 +797,7 @@ fn a5_ids_invertidos_nao_mudam_qual_grupo_e_o_da_aresta_comum() {
 #[test]
 fn g4b_b1_painel_aberto_sem_escolha_diz_clique_na_peca() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, _id) = sessao_com_chave(&m);
+    let (mut s, _id) = sessao_com(&m);
     s.abrir_grupo(p);
     let painel = s.painel_da_escolha().expect("há painel");
     assert_eq!(painel.aberto.as_deref(), Some("Grupo aberto: 2 peças"));
@@ -822,7 +810,7 @@ fn g4b_b1_painel_aberto_sem_escolha_diz_clique_na_peca() {
 #[test]
 fn g4b_b1_painel_aberto_com_uma_face_mostra_a_medida_sem_agrupar() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     let painel = s.painel_da_escolha().expect("há painel");
@@ -837,7 +825,7 @@ fn g4b_b1_painel_aberto_com_uma_face_mostra_a_medida_sem_agrupar() {
 #[test]
 fn g4b_b1_grupo_fechado_escolhido_pode_abrir_e_diz_o_duplo_clique() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     assert_eq!(escolha(&s), BTreeSet::from([AlvoRef::Grupo(p)]));
     let painel = s.painel_da_escolha().expect("há painel");
@@ -850,12 +838,11 @@ fn g4b_b1_grupo_fechado_escolhido_pode_abrir_e_diz_o_duplo_clique() {
 }
 
 #[test]
-fn g4b_b1_com_a_chave_desligada_abrir_nao_muda_o_painel() {
+fn g4b_b1_peca_comum_escolhida_nao_oferece_abrir() {
     let (m, p) = modelo_com_grupo_e_comum();
     let (mut s, id) = sessao_com(&m);
-    s.definir_clique_em_grupo(false);
-    s.abrir_grupo(p);
-    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    s.abrir_grupo(p + 1000);
+    clicar(&mut s, id, v(4.3, 0.3, 0.6), Modificadores::default());
     let painel = s.painel_da_escolha().expect("há painel");
     assert_eq!(painel.aberto, None);
     assert!(!painel.pode_abrir_grupo);
@@ -868,7 +855,7 @@ fn g4b_b1_com_a_chave_desligada_abrir_nao_muda_o_painel() {
 #[test]
 fn g4b_b1_abrir_com_a_escolha_vazia_nao_reusa_o_painel_de_antes() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, _id) = sessao_com_chave(&m);
+    let (mut s, _id) = sessao_com(&m);
     let antes = s.painel_da_escolha().expect("há painel");
     assert_eq!(antes.aberto, None);
     s.abrir_grupo(p);
@@ -883,7 +870,7 @@ fn g4b_b1_abrir_com_a_escolha_vazia_nao_reusa_o_painel_de_antes() {
 #[test]
 fn g4b_b1_rodape_com_grupo_aberto_comeca_pelo_grupo() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     assert_eq!(
         s.status(),
@@ -899,7 +886,7 @@ fn g4b_b1_rodape_com_grupo_aberto_comeca_pelo_grupo() {
 #[test]
 fn g4b_b1_rodape_com_grupo_fechado_escolhido_diz_o_duplo_clique_abre() {
     let (m, _p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     assert_eq!(
         s.status(),
@@ -908,11 +895,10 @@ fn g4b_b1_rodape_com_grupo_fechado_escolhido_diz_o_duplo_clique_abre() {
 }
 
 #[test]
-fn g4b_b1_rodape_com_a_chave_desligada_e_o_de_antes() {
+fn g4b_b1_rodape_com_face_comum_escolhida() {
     let (m, _p) = modelo_com_grupo_e_comum();
     let (mut s, id) = sessao_com(&m);
-    s.definir_clique_em_grupo(false);
-    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    clicar(&mut s, id, v(4.3, 0.3, 0.6), Modificadores::default());
     assert_eq!(
         s.status(),
         "Escolhido: 1 face. Clique escolhe; Ctrl soma, Shift alterna, duplo clique leva a face. Esc sai."
@@ -935,7 +921,7 @@ fn caixa_x(s: &Sessao) -> (f64, f64, BTreeSet<[u8; 4]>) {
 fn g4b_b2_caixa_fechada_e_a_do_objeto_aberta_e_a_de_p_e_fechou_volta() {
     // P vai de x 0 a x 2,6 m; o objeto, de x 0 a x 4,6 m (a caixa comum). A razão dos extremos é a das medidas.
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, _id) = sessao_com_chave(&m);
+    let (mut s, _id) = sessao_com(&m);
     let (min_objeto, max_objeto, cores) = caixa_x(&s);
     assert_eq!(
         cores,
@@ -976,7 +962,7 @@ fn g4b_b2_caixa_fechada_e_a_do_objeto_aberta_e_a_de_p_e_fechou_volta() {
 #[test]
 fn g4b_b3_salvar_com_o_grupo_aberto_e_reabrir_leva_o_grupo_e_nada_fica_aberto() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     assert_eq!(s.grupo_em_edicao(), Some(p));
     let pasta = std::env::temp_dir().join(format!(
@@ -1084,7 +1070,7 @@ fn sessao_com_dois_objetos(
 #[test]
 fn c1_painel_aberto_com_uma_face_diz_que_esc_de_novo_fecha_o_grupo() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     let painel = s.painel_da_escolha().expect("há painel");
@@ -1098,7 +1084,7 @@ fn c1_painel_aberto_com_uma_face_diz_que_esc_de_novo_fecha_o_grupo() {
 #[test]
 fn c2_fechar_grupo_limpa_a_mensagem_do_grupo_aberto() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     s.agrupar_escolhidos_livres();
@@ -1115,7 +1101,7 @@ fn c2_fechar_grupo_limpa_a_mensagem_do_grupo_aberto() {
 #[test]
 fn c2_esc_que_fecha_o_grupo_limpa_a_mensagem() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     s.agrupar_escolhidos_livres();
@@ -1129,7 +1115,7 @@ fn c2_esc_que_fecha_o_grupo_limpa_a_mensagem() {
 #[test]
 fn c3_agrupar_e_desagrupar_com_puxar_pego_e_grupo_aberto_nao_mudam_nada() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let cid = s
         .cena()
@@ -1162,7 +1148,7 @@ fn c3_agrupar_e_desagrupar_com_puxar_pego_e_grupo_aberto_nao_mudam_nada() {
 fn c5_triplo_com_grupo_aberto_so_escolhe_o_que_e_de_p() {
     for trocada in [false, true] {
         let (m, a, _b) = armarios_encostados(trocada);
-        let (mut s, id) = sessao_com_chave(&m);
+        let (mut s, id) = sessao_com(&m);
         s.abrir_grupo(a);
         clicar_n(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default(), 3);
         assert_eq!(
@@ -1211,7 +1197,7 @@ fn a3_clique_em_outro_objeto_com_p_aberto_sai_do_modo_e_seleciona_o_outro() {
 #[test]
 fn c7_shift_em_face_comum_com_p_aberto_nao_muda_nada() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = escolha(&s);
     clicar(&mut s, id, v(4.3, 0.3, 0.6), shift());
@@ -1223,7 +1209,7 @@ fn c7_shift_em_face_comum_com_p_aberto_nao_muda_nada() {
 #[test]
 fn g4s2_4a_apagar_uma_peca_de_p_com_p_aberto_segue_aberto() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = faces_de(&m, p);
     let (ini, fim) = caixa_da_tela(&mut s, id, v(-0.1, -0.1, -0.1), v(0.7, 0.7, 0.7));
@@ -1254,7 +1240,7 @@ fn g4s2_4a_apagar_uma_peca_de_p_com_p_aberto_segue_aberto() {
 #[test]
 fn g4s2_7_girar_sem_escolha_com_cursor_fora_nao_muda_nada() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = assinatura(&s, id);
     s.definir_ferramenta(Ferramenta::Girar);
@@ -1276,7 +1262,7 @@ fn g4s2_7_girar_sem_escolha_com_cursor_fora_nao_muda_nada() {
 #[test]
 fn g4s2_7_escala_sem_escolha_com_cursor_fora_nao_muda_nada() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let antes = assinatura(&s, id);
     s.definir_ferramenta(Ferramenta::Escala);
@@ -1298,7 +1284,7 @@ fn g4s2_7_escala_sem_escolha_com_cursor_fora_nao_muda_nada() {
 #[test]
 fn g4s2_7_fechar_grupo_com_mover_pego_nao_grava_nada() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let (ini, fim) = caixa_da_tela(&mut s, id, v(-0.1, -0.1, -0.1), v(0.7, 0.7, 0.7));
     s.selecionar_caixa_na_edicao(ini, fim, Modificadores::default());
@@ -1319,7 +1305,7 @@ fn g4s2_7_fechar_grupo_com_mover_pego_nao_grava_nada() {
 #[test]
 fn g4s2_7_fechar_grupo_com_puxar_pego_nao_grava_nada() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let cid = s
         .cena()
@@ -1342,7 +1328,7 @@ fn g4s2_7_fechar_grupo_com_puxar_pego_nao_grava_nada() {
 #[test]
 fn g4s2_7_refazer_o_apagar_com_p_reaberto_fecha_de_novo() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.abrir_grupo(p);
     let (ini, fim) = caixa_da_tela(&mut s, id, v(-0.1, -0.1, -0.1), v(2.7, 0.7, 0.7));
     s.selecionar_caixa_na_edicao(ini, fim, Modificadores::default());
@@ -1378,7 +1364,7 @@ fn g4s2_7_grupo_livre_com_peca_bloqueada_dentro_abre() {
         Ok(())
     })
     .expect("bloqueia a peça");
-    let (mut s, _id) = sessao_com_chave(&m);
+    let (mut s, _id) = sessao_com(&m);
     s.abrir_grupo(p);
     assert_eq!(
         s.grupo_em_edicao(),
@@ -1391,7 +1377,7 @@ fn g4s2_7_grupo_livre_com_peca_bloqueada_dentro_abre() {
 #[test]
 fn g4s2_7_so_leitura_abre_fecha_e_recusa_o_delete_com_p_aberto() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     s.definir_somente_leitura(true);
     s.abrir_grupo(p);
     assert_eq!(s.grupo_em_edicao(), Some(p), "abre na leitura");

@@ -1163,7 +1163,8 @@ impl RenderRealista {
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
                     r.envio_da_bvh = None;
-                    r.fase = FaseDaBvh::Indisponivel("o envio da BVH à placa falhou".into());
+                    r.fase =
+                        FaseDaBvh::Indisponivel("erro no envio da cena à placa de vídeo".into());
                 }
             }
             return;
@@ -1207,12 +1208,15 @@ impl RenderRealista {
                     });
                 }
                 Err(e) => {
-                    r.fase =
-                        FaseDaBvh::Indisponivel(format!("não foi possível enviar a BVH ({e})"));
+                    r.fase = FaseDaBvh::Indisponivel(format!(
+                        "erro no envio da cena à placa de vídeo ({e})"
+                    ));
                 }
             }
+        } else if let Some(falha) = r.reconstrutor().falha() {
+            r.fase = FaseDaBvh::Indisponivel(falha.to_string());
         } else if !ocupado {
-            r.fase = FaseDaBvh::Indisponivel("a BVH da cena não pôde ser montada".into());
+            r.fase = FaseDaBvh::Indisponivel("não foi possível preparar a cena".into());
         }
     }
 
@@ -1243,10 +1247,12 @@ impl RenderRealista {
                         );
                     }
                     SeNaoCouber::Desistir => {
-                        r.fase = FaseDaBvh::Indisponivel(if e.e_falta_de_memoria() {
-                            e.to_string()
-                        } else {
-                            format!("a cena não cabe na memória da placa ({e})")
+                        r.fase = FaseDaBvh::Indisponivel(match e {
+                            ErroDeEnvio::NaoCabe { .. } => {
+                                format!("a cena não cabe na memória da placa ({e})")
+                            }
+                            // A falta de memória e a árvore funda demais já dizem o motivo inteiro.
+                            _ => e.to_string(),
                         });
                     }
                 }

@@ -47,7 +47,7 @@ fn le_de_volta_o_que_o_escritor_gravou() {
 #[test]
 fn ler_como_cena_leva_o_modelo_ao_importador() {
     let saida = ler_como_cena(gerar_skp(), &opcoes_padrao()).expect("leitura e cena");
-    let r = &saida.leitura.relatorio;
+    let r = &saida.relatorio;
     assert_eq!(
         r.triangulos_importador, 4,
         "a malha do importador leva só a frente (4 triângulos); o verso (4) vai para os extras"
@@ -76,7 +76,7 @@ fn ler_como_cena_leva_o_modelo_ao_importador() {
 #[test]
 fn chapa_texturizada_chega_ao_importador_com_uv_e_veio() {
     let saida = ler_como_cena(gerar_chapa_texturizada(), &opcoes_padrao()).expect("cena");
-    let r = &saida.leitura.relatorio;
+    let r = &saida.relatorio;
     assert_eq!(r.texturas, 1);
     assert_eq!(r.primitivas_texturizadas, 1);
     assert_eq!(
@@ -362,7 +362,7 @@ fn faces_sem_material_numa_instancia_pintada_nao_tem_veio() {
         &opcoes_padrao(),
     )
     .expect("leitura e cena");
-    let r = &saida.leitura.relatorio;
+    let r = &saida.relatorio;
     assert_eq!(saida.cena.malhas.len(), 1, "uma malha: a chapa componente");
     let skp = &saida.cena.malhas[0]
         .extras
@@ -417,7 +417,7 @@ fn faces_proprias_giradas_com_o_nome_do_herdado_dao_veio_na_largura() {
         produto(veio_direto, comprimento).abs() < 0.001,
         "o veio gira 90°: corre na largura, perpendicular a {comprimento:?}, deu {veio_direto:?}"
     );
-    assert_eq!(direto.leitura.relatorio.chapas_com_veio, 1);
+    assert_eq!(direto.relatorio.chapas_com_veio, 1);
     let (veio_glb, _) = veio_e_comprimento(&glb.cena);
     if let Some(veio_glb) = veio_glb {
         assert!(
@@ -446,8 +446,8 @@ fn faces_proprias_giradas_sem_pintura_da_instancia_dao_o_mesmo_veio_que_o_glb() 
         "direto {veio_direto:?} e GLB {veio_glb:?} diferem"
     );
     assert_eq!(
-        direto.leitura.relatorio.chapas_com_veio,
-        glb.leitura.relatorio.chapas_com_veio
+        direto.relatorio.chapas_com_veio,
+        glb.relatorio.chapas_com_veio
     );
 }
 
@@ -459,11 +459,11 @@ fn faces_proprias_com_uv_padrao_do_mesmo_nome_perdem_o_veio() {
     let direto = ler_como_cena(bytes.clone(), &opcoes_padrao()).expect("leitura direta");
     let glb = ler_como_cena_pelo_glb(bytes, &opcoes_padrao()).expect("leitura pelo GLB");
     assert_eq!(
-        direto.leitura.relatorio.chapas_com_veio, 0,
+        direto.relatorio.chapas_com_veio, 0,
         "caso residual: UV padrão do mesmo nome sai"
     );
     assert_eq!(
-        glb.leitura.relatorio.chapas_com_veio, 1,
+        glb.relatorio.chapas_com_veio, 1,
         "o GLB tem o veio que as faces próprias dão"
     );
     let skp = &direto.cena.malhas[0].extras.as_ref().expect("extras")["skp"];

@@ -563,7 +563,7 @@ fn caixa_do_modelo(cena: &Cena) -> Option<([f64; 3], [f64; 3])> {
 }
 
 /// Triângulo que o editor não põe na cena: alguma coordenada não finita, ou sem área (o produto vetorial
-/// das duas arestas tem quadrado menor que 1e-12). É o mesmo critério de `vista3d` (`de_sopa_alinhada`).
+/// das duas arestas tem quadrado menor que 1e-12). É o mesmo critério de `vista3d` (`MontadorDeMalha`).
 fn triangulo_descartavel(tri: &[[f64; 3]; 3]) -> bool {
     if tri.iter().any(|p| p.iter().any(|c| !c.is_finite())) {
         return true;

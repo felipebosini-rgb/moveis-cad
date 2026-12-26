@@ -78,6 +78,7 @@ mod leitura_rvt;
 mod maquina_ui;
 #[cfg(test)]
 mod marcenaria_quadros_teste;
+mod memoria_do_sistema;
 mod miniatura_objeto;
 #[cfg(test)]
 mod modelos_de_canto_teste;
@@ -2731,6 +2732,10 @@ fn main() {
     }
     ligar!(on_cancelar_importacao, |app, e| {
         importacao_fundo::cancelar_em_curso(&app, e);
+        redesenhar(&app, e);
+    });
+    ligar!(on_continuar_importacao, |app, e| {
+        importacao_fundo::continuar_em_curso(&app, e);
         redesenhar(&app, e);
     });
     ligar!(on_cancelar_abertura, |app, e| {

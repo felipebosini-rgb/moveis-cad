@@ -283,6 +283,32 @@ A importação guardava três cenas: a lida, a corrigida e a relida do `.glb` li
 | Confirmada (vivos) | 1328 → 957 | 882 → 655 | 1654 → 1195 |
 | Na vista (pico vivo) | 2284 → 1913 | 1397 → 1169 | 3186 → 2727 |
 
+### Os bytes do arquivo saem depois da leitura (26/12/2026)
+
+O programa confere o tamanho antes de ler, lê o arquivo uma vez só (antes havia uma segunda cópia por um instante) e solta os bytes quando o modelo foi lido. A pergunta de escala (B06) e a troca de unidade releem do disco e conferem o SHA-256; se o arquivo sumiu ou mudou, a tela pede para importar de novo. Uma rodada por arquivo (MB):
+
+| Etapa | 161 MB | 194 MB | 229 MB |
+|---|---:|---:|---:|
+| Confirmada (vivos) | 957 → 796 | 655 → 461 | 1195 → 966 |
+| Na vista (pico vivo) | 1913 → 1752 | 1169 → 975 | 2727 → 2498 |
+
+Somando tudo o que mudou em 26/12 (a conversão que consome a cena, a memória devolvida ao sistema, uma peça por vez e as três mudanças da importação), o pico residente do processo ao importar, salvar e reabrir foi de 4797 para 1824 MB (161 MB), de 3532 para 1135 MB (194 MB) e de 6709 para 2417 MB (229 MB). O `.glb` limpo e o laudo dos três arquivos continuam iguais aos do começo. As tabelas desta seção e da anterior foram medidas antes de juntar a leitura de uma peça por vez.
+
+### Aviso antes de ler (26/12/2026)
+
+O programa estima a memória pelo conteúdo descompactado declarado (4 vezes quando a leitura vai em peças, 5 em arquivo menor que 32 MiB, que é lido inteiro), compara com a memória livre e pergunta se a pessoa quer continuar quando falta. Um arquivo grande que não dá para ler em peças é lido inteiro e pode passar da estimativa, porque só se sabe disso durante a leitura. A medida do Windows não foi conferida.
+
+### A malha uma vez só na vista (26/12/2026)
+
+Cada decoração importada ficava duas vezes na memória: a malha no sistema dela, que a placa usa para repetir cópias iguais, e a malha na posição da obra. Com uma cópia só, a primeira não serve para nada e não é mais guardada. A malha também passou a ser montada triângulo a triângulo, sem uma lista de todos os triângulos soltos antes. Uma rodada por arquivo (MB), com a leitura de uma peça por vez dos dois lados:
+
+| Etapa | 161 MB | 194 MB | 229 MB |
+|---|---:|---:|---:|
+| Na vista (vivos) | 1171 → 894 | 684 → 527 | 1670 → 1138 |
+| Na vista (pico vivo) | 1752 → 1545 | 975 → 825 | 2498 → 1951 |
+
+O pico residente do processo quase não muda (2417 → 2416 MB no de 229 MB): agora ele é o da leitura.
+
 ### Peso do arquivo, salvar e reabrir (26/12/2026)
 
 Cinco rodadas por arquivo: memória é o maior valor, tempo é a mediana. MB = 1024².
@@ -320,8 +346,8 @@ Todos em `crates/leitor_skp/src/opcoes.rs`.
 
 | Limite | Valor | Por quê |
 |---|---|---|
-| Tamanho do arquivo | 256 MB | Medido com três arquivos reais de 161 a 229 MB (ver "Arquivos reais"). Não sobe sem subir também o limite do `.axarq` (256 MB por recurso), que vale para a versão limpa gravada no projeto (o .skp não é guardado: só nome, tamanho e SHA-256). A OpenSKP lê o arquivo inteiro e monta o modelo depois: o pico de memória da importação (3,4 a 6,7 GB) é a pendência 1. |
-| Bytes descomprimidos (VFF) | 1 GB | Barra a bomba de descompressão e vale só para VFF (SketchUp 2021 ou mais novo). O clássico (até 2020) não passa por esta conta, e nenhum clássico grande foi medido. Os três arquivos reais declaram de 460 MB a 761 MB, abaixo do limite. A bomba de referência passa do limite por 11 KB. No limite, o pico de memória projetado na importação completa é de uns 9 GB (estimativa: 9 vezes o declarado), e ele cresce com o conteúdo descomprimido. |
+| Tamanho do arquivo | 256 MB | Medido com três arquivos reais de 161 a 229 MB (ver "Arquivos reais"). Não sobe sem subir também o limite do `.axarq` (256 MB por recurso), que vale para a versão limpa gravada no projeto (o .skp não é guardado: só nome, tamanho e SHA-256). A partir de 32 MiB a leitura vai uma peça por vez: o pico de memória da importação (era de 3,4 a 6,7 GB, está entre 1,1 e 2,4 GB) é a pendência 1. |
+| Bytes descomprimidos (VFF) | 1 GB | Barra a bomba de descompressão e vale só para VFF (SketchUp 2021 ou mais novo). O clássico (até 2020) não passa por esta conta, e nenhum clássico grande foi medido. Os três arquivos reais declaram de 460 MB a 761 MB, abaixo do limite. A bomba de referência passa do limite por 11 KB. No limite, o pico de memória projetado na importação completa é de uns 4 GB lido em peças e 5 GB lido inteiro (estimativa: 4 e 5 vezes o declarado), e ele cresce com o conteúdo descomprimido. |
 | Tempo máximo | 30 s | Igual ao `leitor_dwg`. A maioria das leituras leva menos de 1 ms; o maior fixture converte em 0,6 s. |
 | Triângulos (definições) | 4.000.000 | Igual ao `max_triangulos_lidos` do importador. |
 | Instâncias | 100.000 | Igual ao `max_nos` do importador. Agora é conferido na montagem (achado 1), a cada 500 instâncias. |
@@ -347,7 +373,7 @@ Foram desfeitas, uma de cada vez, sete correções (em uma cópia de `lib.rs` re
 
 ## Pendências
 
-1. **Baixar o pico de memória** da importação completa, que nos arquivos reais de 161 a 229 MB ficou entre 3,4 e 6,7 GB. O limite de arquivo foi revisto para 256 MB (25/12/2026), para casar com o limite do `.axarq`; o de bytes descomprimidos ficou em 1 GB, com as medidas de "Arquivos reais" (por etapa: ver "Memória por etapa").
+1. **Baixar o pico de memória** da importação completa: nos arquivos reais de 161 a 229 MB ele era de 3,4 a 6,7 GB e está entre 1,1 e 2,4 GB. O limite de arquivo foi revisto para 256 MB (25/12/2026), para casar com o limite do `.axarq`; o de bytes descomprimidos ficou em 1 GB, com as medidas de "Arquivos reais" (por etapa: ver "Memória por etapa").
 2. **Validar o veio com arquivos reais** de chapa de madeira texturizada, na pasta `/mnt/project-files/leitor-skp/reais` (hoje vazia).
 3. **Pilha** de 64 MB: medida em 26/12/2026 nos três arquivos reais, com uso de até 44 KB no fim da OpenSKP. Falta um arquivo com muitos níveis de grupo dentro de grupo.
 4. **Cancelamento dentro do GLB e do importador:** não há ponto de consulta. Para cortar no meio, o importador precisa de um gancho (etapa 1, ou outra correção do importador).
@@ -411,6 +437,7 @@ Decisões tomadas nas correções (Opus, revisão alta):
 - **Cor**: `cor_base` era linear, como o glTF (revogado na etapa 2: agora é sRGB, ver "Etapa 2"). Com textura, `cor_base` não é multiplicador da imagem.
 - **Unidades**: páginas em polegadas e Z para cima; `limites` em metros e Y para cima; `posicao_mm` nos eixos do SketchUp (Z para cima).
 - **Teste da comparação com as três igualdades afirmadas** (nós com malha, frente + verso = GLB, chapas ±0,1 mm) nos pares Ok/Ok. Hoje 193 de 193 nas três.
+
 
 ## Etapa 2: importação, cor, verso, cancelamento e app
 
@@ -483,7 +510,7 @@ Cada item do briefing, com a decisão e o número medido. Os testes e os comando
 - **M2:** granularidade do cancelamento e do progresso. Não há consulta dentro de `separar_corpos` nem de `medir` numa malha enorme, nem nas leituras de glTF, OBJ, Collada e 3DS. "Lendo o .skp" fica sem fração, embora a OpenSKP relate progresso a cada 500 instâncias.
 - **M7:** reabrir projeto com decoração .skp roda na thread da interface, com prazo de 30 s por recurso. Um .skp grande congela a abertura e, se passar do prazo, a decoração fica "ilegível".
 - **M8:** o teste de salvar e abrir o .skp não grava nem lê um `.axarq` de verdade. Os .skp de 2021 em diante já são zip e não estão em `JA_COMPRIMIDAS`, então são recomprimidos à toa.
-- **M9:** cópias do arquivo inteiro na memória: `leitura_de_modelo.rs` (`bytes.to_vec()` para o leitor), `ArquivosDoRecurso::principal` e os bytes da thread do app. Num .skp de 300 MB são três cópias.
+- **M9 (resolvido em 26/12/2026):** eram três cópias do arquivo inteiro na memória. Agora é uma só, e ela sai depois da leitura (ver "Os bytes do arquivo saem depois da leitura").
 - **N6 (registrar):** a vaga do leitor volta cerca de 145 ms depois do prazo ou do cancelamento (a thread desmonta o modelo antes de soltar a vaga). Uma leitura de .skp que começa nesse intervalo recebe "Uma leitura anterior de .skp ainda está terminando…". Só acontece se a pessoa cancelar e importar outro .skp no mesmo instante (`crates/leitor_skp/src/lib.rs`, perto de 455-470).
 - **N7 (registrar):** o teste `prazo_no_meio_da_leitura_libera_a_vaga_e_a_leitura_seguinte_funciona` (`leitor_skp/tests/acompanhamento.rs`) passa com e sem a correção de prazo, porque o prazo de 300 ms cai na leitura da OpenSKP. A montagem é provada pelo teste de `opcoes.cancelamento`. Falta um teste de prazo que caia na montagem.
 - **Licenças sem texto no pacote:** Apache-2.0 (Cycles, Open Image Denoise), MIT (serde_json) e as outras da lista de créditos não têm texto empacotado. O rodapé só fala da OpenSKP. Item próprio.

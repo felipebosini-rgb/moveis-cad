@@ -404,6 +404,8 @@ pub fn janela_pode_fechar(ctx: &Ctx) -> bool {
         if e.ifc.vai_trocar_o_projeto() {
             crate::ifc_ui::cancelar(app, e);
         }
+        // A pergunta de memória de um .skp aberta prenderia a pessoa: o "Salvar alterações?" abriria por trás dela.
+        crate::importacao_fundo::soltar_pergunta(app, e);
         // Última chance das tabelas de penas que ainda não gravaram.
         e.prancha
             .gravar_tabelas_pendentes(&mut e.projeto.sessao, true);
@@ -1639,6 +1641,28 @@ mod testes {
             .find("e.ifc.vai_trocar_o_projeto()")
             .expect("para a leitura");
         assert!(para < fechar.find("e.projeto.alterado()").expect("a pergunta"));
+    }
+
+    /// Prova de fonte: com a pergunta de memória de um .skp aberta, o X solta a leitura antes da pergunta de salvar.
+    /// Sem o cfg de rvt: vale em todo build.
+    #[test]
+    fn fechar_com_a_pergunta_de_memoria_aberta_solta_a_leitura_antes_de_perguntar() {
+        let codigo = include_str!("arquivo_ui.rs");
+        let corpo = |nome: &str| {
+            let inicio = codigo.find(nome).expect("a função existe");
+            let resto = &codigo[inicio..];
+            &resto[..resto.find("\n}\n").expect("o fim da função")]
+        };
+        let fechar = corpo("pub fn janela_pode_fechar(");
+        let solta = fechar
+            .find("soltar_pergunta(")
+            .expect("solta a pergunta de memória");
+        assert!(
+            solta
+                < fechar
+                    .find("e.projeto.alterado()")
+                    .expect("a pergunta de salvar")
+        );
     }
 
     #[test]

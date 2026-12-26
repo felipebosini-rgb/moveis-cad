@@ -164,18 +164,34 @@ impl PedidoDeImportacao {
         recursos: &dyn Recursos,
         acomp: &Acompanhamento,
     ) -> Result<Importacao, ErroImportar> {
+        self.preparar_do_disco_com_aviso(caminho, nome_arquivo, recursos, acomp, &mut |_: u64| true)
+    }
+
+    /// Como [`PedidoDeImportacao::preparar_do_disco`], mas antes de ler um .skp chama `autorizar` com a
+    /// memória estimada em bytes (`leitor_skp::memoria_estimada`). `false` cancela com
+    /// [`ErroImportacao::Cancelado`], sem ler o modelo. A chamada vem depois da consulta ao cache (uma
+    /// reimportação reaproveitada não pergunta) e acontece uma vez; outros formatos nunca chamam.
+    pub fn preparar_do_disco_com_aviso(
+        self,
+        caminho: &Path,
+        nome_arquivo: &str,
+        recursos: &dyn Recursos,
+        acomp: &Acompanhamento,
+        autorizar: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<Importacao, ErroImportar> {
         if acomp.cancelado() {
             return Err(ErroImportar::Arquivo(ErroImportacao::Cancelado));
         }
         let bytes = ler_do_disco(caminho).map_err(ErroImportar::Arquivo)?;
         let fonte = FonteDoOriginal::Disco(caminho.to_path_buf());
-        self.preparar_com_fonte(
+        self.preparar_com_fonte_e_aviso(
             bytes,
             fonte,
             nome_arquivo,
             recursos,
             acomp,
             inspecao::inspecionar_acompanhado,
+            autorizar,
         )
     }
 
@@ -189,6 +205,38 @@ impl PedidoDeImportacao {
         recursos: &dyn Recursos,
         acomp: &Acompanhamento,
         examinador: F,
+    ) -> Result<Importacao, ErroImportar>
+    where
+        F: FnOnce(
+            &Cena,
+            &[importador::Ocorrencia],
+            &inspecao::RegrasDeInspecao,
+            &Acompanhamento,
+        ) -> inspecao::Laudo,
+    {
+        self.preparar_com_fonte_e_aviso(
+            bytes,
+            fonte,
+            nome_arquivo,
+            recursos,
+            acomp,
+            examinador,
+            &mut |_: u64| true,
+        )
+    }
+
+    /// [`PedidoDeImportacao::preparar_com_fonte`] com `autorizar` (ver
+    /// [`PedidoDeImportacao::preparar_do_disco_com_aviso`]).
+    #[allow(clippy::too_many_arguments)]
+    fn preparar_com_fonte_e_aviso<F>(
+        self,
+        bytes: Arc<[u8]>,
+        fonte: FonteDoOriginal,
+        nome_arquivo: &str,
+        recursos: &dyn Recursos,
+        acomp: &Acompanhamento,
+        examinador: F,
+        autorizar: &mut dyn FnMut(u64) -> bool,
     ) -> Result<Importacao, ErroImportar>
     where
         F: FnOnce(
@@ -258,6 +306,22 @@ impl PedidoDeImportacao {
                 extensao: extensao.map(str::to_string),
             })
         })?;
+        // Um .skp pode precisar de muita memória: quem importa confirma antes da leitura. Os outros
+        // formatos não perguntam. Um .skp que a leitura recusaria antes de ler (`None`) não pergunta:
+        // segue, e a leitura dá o erro de sempre.
+        #[cfg(feature = "skp")]
+        {
+            if formato == Formato::Skp
+                && let Some(memoria) =
+                    leitor_skp::memoria_estimada(&bytes, &leitor_skp::Opcoes::default())
+                && !autorizar(memoria)
+            {
+                return Err(ErroImportar::Arquivo(ErroImportacao::Cancelado));
+            }
+        }
+        #[cfg(not(feature = "skp"))]
+        let _ = autorizar;
+
         let registrador = Registrador {
             interno: recursos,
             lidos: RefCell::new(BTreeMap::new()),
@@ -2189,6 +2253,15 @@ mod testes_do_disco {
             .expect("decisão pedida")
     }
 
+    /// O leitor de .skp aceita uma leitura por vez no processo: os testes que leem um .skp entram um de cada
+    /// vez, senão um deles pode achar o leitor ocupado.
+    #[cfg(feature = "skp")]
+    fn vez_do_skp() -> std::sync::MutexGuard<'static, ()> {
+        static VEZ: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        VEZ.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Um .skp pequeno e sintético, como o de `tests/leitura_de_modelo.rs`: uma face na raiz e a
     /// definição "Caixa" colocada uma vez.
     #[cfg(feature = "skp")]
@@ -2276,10 +2349,131 @@ mod testes_do_disco {
     #[cfg(feature = "skp")]
     #[test]
     fn skp_do_disco_sai_da_memoria_antes_do_exame_e_depois_da_importacao() {
+        let _vez = vez_do_skp();
         let pasta = Pasta::nova("bytes-saem-skp");
         let caminho = gravar(&pasta, "caixa.skp", &skp_pequeno());
         let mut s = Sessao::nova();
         let _importacao = importar_provando_que_os_bytes_saem(&mut s, &caminho);
+    }
+
+    /// Importa do disco com a pergunta de memória `autorizar`.
+    fn importar_com_aviso(
+        s: &mut Sessao,
+        caminho: &Path,
+        autorizar: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<Importacao, ErroImportar> {
+        s.pedido_de_importacao()?.preparar_do_disco_com_aviso(
+            caminho,
+            &nome_de(caminho),
+            &RecursosEmMemoria::novo(),
+            &Acompanhamento::default(),
+            autorizar,
+        )
+    }
+
+    #[cfg(feature = "skp")]
+    #[test]
+    fn skp_recusado_na_pergunta_de_memoria_cancela_com_a_memoria_estimada() {
+        let _vez = vez_do_skp();
+        let pasta = Pasta::nova("aviso-recusado");
+        let bytes = skp_pequeno();
+        let caminho = gravar(&pasta, "caixa.skp", &bytes);
+        let mut s = Sessao::nova();
+        let mut chamadas: Vec<u64> = Vec::new();
+        let resultado = importar_com_aviso(&mut s, &caminho, &mut |memoria: u64| {
+            chamadas.push(memoria);
+            false
+        });
+        assert!(matches!(
+            resultado,
+            Err(ErroImportar::Arquivo(ErroImportacao::Cancelado))
+        ));
+        assert_eq!(
+            chamadas,
+            vec![leitor_skp::memoria_estimada(&bytes, &leitor_skp::Opcoes::default()).unwrap()]
+        );
+    }
+
+    #[cfg(feature = "skp")]
+    #[test]
+    fn skp_que_o_leitor_recusa_nao_pergunta() {
+        let _vez = vez_do_skp();
+        let pasta = Pasta::nova("nao-pergunta");
+        let caminho = gravar(&pasta, "caixa.skp", b"nao sou um skp");
+        let mut s = Sessao::nova();
+        let mut chamadas: Vec<u64> = Vec::new();
+        let resultado = importar_com_aviso(&mut s, &caminho, &mut |memoria: u64| {
+            chamadas.push(memoria);
+            false
+        });
+        assert!(
+            chamadas.is_empty(),
+            "o leitor recusa antes de ler: não pergunta"
+        );
+        assert!(resultado.is_err(), "a leitura dá o erro de sempre");
+        assert!(
+            !matches!(
+                resultado,
+                Err(ErroImportar::Arquivo(ErroImportacao::Cancelado))
+            ),
+            "recusar sem pergunta não é cancelamento do usuário"
+        );
+    }
+
+    #[cfg(feature = "skp")]
+    #[test]
+    fn skp_aceito_na_pergunta_importa_e_pergunta_uma_vez() {
+        let _vez = vez_do_skp();
+        let pasta = Pasta::nova("aviso-aceito");
+        let bytes = skp_pequeno();
+        let caminho = gravar(&pasta, "caixa.skp", &bytes);
+        let mut s = Sessao::nova();
+        let mut chamadas: Vec<u64> = Vec::new();
+        let importacao = importar_com_aviso(&mut s, &caminho, &mut |memoria: u64| {
+            chamadas.push(memoria);
+            true
+        })
+        .expect("importa depois de aceitar a memória");
+        assert!(!importacao.reaproveitado());
+        assert_eq!(
+            chamadas,
+            vec![leitor_skp::memoria_estimada(&bytes, &leitor_skp::Opcoes::default()).unwrap()]
+        );
+    }
+
+    #[test]
+    fn obj_nao_pergunta_memoria() {
+        let pasta = Pasta::nova("aviso-obj");
+        let caminho = gravar(&pasta, "sadio.obj", CUBO_SADIO.as_bytes());
+        let mut s = Sessao::nova();
+        let mut chamadas: Vec<u64> = Vec::new();
+        importar_com_aviso(&mut s, &caminho, &mut |memoria: u64| {
+            chamadas.push(memoria);
+            true
+        })
+        .expect("importa o OBJ");
+        assert!(chamadas.is_empty(), "OBJ não tem medida de memória");
+    }
+
+    #[cfg(feature = "skp")]
+    #[test]
+    fn reimportacao_do_skp_pelo_cache_nao_pergunta() {
+        let _vez = vez_do_skp();
+        let pasta = Pasta::nova("aviso-cache");
+        let caminho = gravar(&pasta, "caixa.skp", &skp_pequeno());
+        let mut s = Sessao::nova();
+        let primeira =
+            importar_com_aviso(&mut s, &caminho, &mut |_: u64| true).expect("primeira importação");
+        s.confirmar_importacao(&primeira, ComoEntra::Decoracao)
+            .unwrap();
+        let mut chamadas: Vec<u64> = Vec::new();
+        let segunda = importar_com_aviso(&mut s, &caminho, &mut |memoria: u64| {
+            chamadas.push(memoria);
+            true
+        })
+        .expect("reimportação");
+        assert!(segunda.reaproveitado());
+        assert!(chamadas.is_empty(), "reaproveitado pelo cache não pergunta");
     }
 
     #[test]

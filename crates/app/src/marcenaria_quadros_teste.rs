@@ -3,17 +3,17 @@
 //! corte (`fabricacao::pecas_do_projeto`); o material, a fita por borda e o veio saem do projeto; as
 //! ferragens do quadro somam as aplicadas do projeto, num móvel só e em dois móveis do mesmo ambiente.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cad2d::vistas::{
-    ParametrosVista, Vista, camadas, gerar_detalhe_de_marcenaria, paginas_do_quadro_de_ferragens,
-    paginas_do_quadro_de_pecas,
+    CodigoDeAviso, ParametrosVista, Vista, camadas, chapas_com_ficha, gerar_detalhe_de_marcenaria,
+    paginas_do_quadro_de_ferragens, paginas_do_quadro_de_pecas,
 };
 use editor::{PedidoDeInsercao, PontoDePartida, Sessao};
 use fabricacao::{PecaFabricacao, Perfil};
 use modelo::{
-    Borda, ConteudoDaMarcenaria, Forma2D, Id, Material, Movel, Projeto, TipoMaterial, Veio,
-    medida_exata,
+    Borda, Chapa, ConteudoDaMarcenaria, Face, Forma2D, Id, Material, Medida, Movel, Projeto,
+    TipoMaterial, Usinagem, Veio, medida_exata,
 };
 
 use crate::movel_ui::testes::{catalogo, pedido_do_ponto};
@@ -290,4 +290,109 @@ fn pedido_no_ambiente(
         ambiente: Some(ambiente),
         ..pedido_do_ponto(partida)
     }
+}
+
+/// As coordenadas que a ficha de uma chapa tem de mostrar, como texto (`medida_exata`), pela regra do M7a
+/// (`contrato-7a.md`, "Valores"): furo, o centro; rasgo paralelo a um eixo, as pontas no eixo dele e os dois
+/// limites da largura no outro (`min − largura/2` e `min − largura/2 + largura`); rasgo inclinado, `de` e `ate`;
+/// rebaixo e recorte, todos os vértices. Só as maiores que zero e menores que a medida da chapa no eixo. Sai das
+/// usinagens da chapa (faces principal e verso, e o recorte, que é só da principal), sem o código da ficha.
+fn coordenadas_esperadas(chapa: &Chapa) -> BTreeSet<String> {
+    let mut xs: Vec<i32> = Vec::new();
+    let mut ys: Vec<i32> = Vec::new();
+    for u in &chapa.usinagens {
+        if !matches!(u.face(), Some(Face::Principal) | Some(Face::Verso) | None) {
+            continue;
+        }
+        match u {
+            Usinagem::Furo { x, y, .. } => {
+                xs.push(x.um());
+                ys.push(y.um());
+            }
+            Usinagem::Rasgo {
+                de, ate, largura, ..
+            } => {
+                let w = largura.um();
+                let meio = w / 2;
+                if de.y == ate.y {
+                    xs.extend([de.x.um(), ate.x.um()]);
+                    ys.extend([de.y.um() - meio, de.y.um() - meio + w]);
+                } else if de.x == ate.x {
+                    xs.extend([de.x.um() - meio, de.x.um() - meio + w]);
+                    ys.extend([de.y.um(), ate.y.um()]);
+                } else {
+                    xs.extend([de.x.um(), ate.x.um()]);
+                    ys.extend([de.y.um(), ate.y.um()]);
+                }
+            }
+            Usinagem::Rebaixo { contorno, .. } | Usinagem::Recorte { contorno, .. } => {
+                for p in contorno {
+                    xs.push(p.x.um());
+                    ys.push(p.y.um());
+                }
+            }
+        }
+    }
+    let mut saida = BTreeSet::new();
+    for (valores, tamanho) in [(&xs, chapa.comprimento.um()), (&ys, chapa.largura.um())] {
+        for v in valores {
+            if *v > 0 && *v < tamanho {
+                saida.insert(medida_exata(Medida::de_um(*v)));
+            }
+        }
+    }
+    saida
+}
+
+/// D8, M7b: em todos os pontos de partida, a ficha de cada peça com usinagem mostra, nos textos de cota, todas as
+/// coordenadas das usinagens das faces principal e verso. Nenhuma ficha dá peça não desenhada nem cota incompleta.
+#[test]
+fn ficha_de_peca_mostra_todas_as_coordenadas_das_usinagens_em_todos_os_pontos_de_partida() {
+    let c = catalogo();
+    let mut fichas = 0;
+    let mut faltam: Vec<String> = Vec::new();
+    for partida in PontoDePartida::TODOS {
+        let mut s = Sessao::nova();
+        let m = s
+            .inserir_movel_de_partida(&pedido_do_ponto(partida), &c)
+            .unwrap();
+        let projeto = s.projeto();
+        for chapa_id in chapas_com_ficha(projeto, m) {
+            fichas += 1;
+            let chapa = projeto.obter(chapa_id).expect("chapa da ficha");
+            let vista = gerar_detalhe_de_marcenaria(
+                projeto,
+                m,
+                ConteudoDaMarcenaria::FichaDePeca { chapa: chapa_id },
+                &ParametrosVista::default(),
+            );
+            assert!(
+                vista
+                    .avisos
+                    .iter()
+                    .all(|a| a.codigo != CodigoDeAviso::PecaNaoDesenhada
+                        && a.codigo != CodigoDeAviso::CotasIncompletas),
+                "{partida:?}, peça {}: {:?}",
+                chapa.numero,
+                vista.avisos
+            );
+            let textos: BTreeSet<String> = vista
+                .documento
+                .modelo
+                .iter()
+                .filter(|e| e.comuns.camada == camadas::COTA)
+                .filter_map(|e| match &e.forma {
+                    Forma2D::Texto(t) => Some(t.valor.clone()),
+                    _ => None,
+                })
+                .collect();
+            for coordenada in coordenadas_esperadas(chapa) {
+                if !textos.contains(&coordenada) {
+                    faltam.push(format!("{partida:?}, peça {}: {coordenada}", chapa.numero));
+                }
+            }
+        }
+    }
+    assert!(fichas > 0, "nenhum ponto de partida tem chapa com ficha");
+    assert!(faltam.is_empty(), "coordenadas sem cota: {faltam:?}");
 }

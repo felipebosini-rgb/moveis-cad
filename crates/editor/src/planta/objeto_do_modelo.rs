@@ -7,13 +7,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cad2d::comandos::{Comando, NomeDoComando};
+use cad2d::vistas::Escopo;
 use modelo::{
-    Abertura, ApoioDoPonto, Entidade2D, Id, LadoReferencia, Parede, Ponto, Ponto2D, PontoPlanta,
-    Projeto, Tx,
+    Abertura, ApoioDoPonto, Entidade2D, Id, LadoReferencia, Nivel, Parede, Ponto, Ponto2D,
+    PontoPlanta, Projeto, Tx,
 };
 
 use super::maquina::limites;
-use super::vista::item_do_modelo;
+use super::vista::{QueMostrar, item_do_modelo};
 use super::{Mundo, Planta};
 use crate::selecao::Item;
 
@@ -928,6 +929,35 @@ impl Planta {
             return false;
         };
         self.visao_mut().enquadrar(caixa);
+        true
+    }
+
+    /// Enquadra `contorno` (dois cantos, em mm) se a tela mostra a planta do `nivel` (a planta, a de forro ou a
+    /// paginação de piso). `false` com outra vista ou outro nível, e nada muda. É para o que a planta não
+    /// seleciona: o cômodo, o piso e o forro.
+    pub fn enquadrar_no_nivel(
+        &mut self,
+        mundo: &Mundo<'_>,
+        nivel: Id<Nivel>,
+        contorno: [PontoPlanta; 2],
+    ) -> bool {
+        let escopo = match self.que_mostrar() {
+            QueMostrar::Planta(escopo)
+            | QueMostrar::PlantaDeForro(escopo)
+            | QueMostrar::PaginacaoDePiso { escopo, .. } => escopo,
+            _ => return false,
+        };
+        let vista = mundo.projeto.vista();
+        let da_tela = match escopo {
+            Escopo::Nivel(n) => n,
+            Escopo::Ambiente(a) => mundo.projeto.ambientes().obter(a).and_then(|a| a.nivel),
+            Escopo::Predio => return false,
+        };
+        if da_tela.or_else(|| vista.nivel_mais_baixo()) != Some(nivel) {
+            return false;
+        }
+        let [a, b] = contorno.map(|p| Ponto2D::novo(p.x, p.y));
+        self.visao_mut().enquadrar((a, b));
         true
     }
 

@@ -17,6 +17,7 @@
 // No Windows, a versão de release é um programa de janela (sem a janela de console atrás).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod a_conferir_ui;
 mod a_definir_ui;
 mod abertura_fundo;
 mod abertura_gpu;
@@ -219,6 +220,7 @@ struct Estado {
     saidas: saidas_arquitetura_ui::EstadoSaidas,
     /// O caderno dos móveis (M6b): a tela, a prévia em segundo plano e o pronto para aplicar.
     caderno_moveis: caderno_moveis_ui::EstadoDoCadernoMoveis,
+    a_conferir: a_conferir_ui::EstadoAConferir,
     a_definir: a_definir_ui::EstadoADefinir,
     planta_dwg: conferir_planta_ui::EstadoPlantaDwg,
     /// O segundo `Renderizador`, o da prévia 3D da tela de importação.
@@ -664,6 +666,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     // O diálogo da vista 2D: ao trocar de projeto, ele sai de "calculando" junto com o cálculo solto (R1).
     vista_corte_ui::espelhar(app, e);
     quarentena_ui::espelhar(app, &e.projeto.sessao);
+    a_conferir_ui::espelhar(app, &e.projeto.sessao);
     arquivo_ui::espelhar(app, e);
 }
 
@@ -1868,6 +1871,7 @@ fn main() {
         ifc: ifc_ui::EstadoIfc::default(),
         saidas: saidas_arquitetura_ui::EstadoSaidas::default(),
         caderno_moveis: caderno_moveis_ui::EstadoDoCadernoMoveis::default(),
+        a_conferir: a_conferir_ui::EstadoAConferir::default(),
         a_definir: a_definir_ui::EstadoADefinir::default(),
         planta_dwg: conferir_planta_ui::EstadoPlantaDwg::default(),
         render_previa: None,
@@ -2801,6 +2805,7 @@ fn main() {
     exportacao_ui::ligar(&ctx);
     saidas_arquitetura_ui::ligar(&ctx);
     caderno_moveis_ui::ligar(&ctx);
+    a_conferir_ui::ligar(&ctx);
     a_definir_ui::ligar(&ctx);
     {
         let ctx = ctx.clone();
@@ -3429,6 +3434,7 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.global::<CadernoMoveisUi>().get_aberta()
         || app.global::<QuarentenaUi>().get_aberto()
         || app.global::<PropriedadesObjetoUi>().get_aberto()
+        || app.global::<AConferirUi>().get_aberto()
         || app.global::<ADefinirUi>().get_aberto()
         || app.global::<BibliotecaUi>().get_guardar_aberto()
         || app.global::<BibliotecaUi>().get_editar_aberto()

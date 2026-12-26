@@ -109,7 +109,7 @@
 //  47b (iPhone, 402 x 714 e 375 x 667; capturas com deviceScaleFactor 2): o painel do balcão com um campo ativo e sem
 //      erro (as teclas inteiras e sem rolar, "Apagar", "Cancelar" e "Confirmar" numa linha, com 44 px ou mais, e o rótulo
 //      "Do canto esquerdo (mm)" numa linha em 402);
-//  47c (iPhone, só 402 x 714): com erro (largura 3000), a frase, as 13 teclas inteiras e sem rolar, e os três botões;
+//  47c (iPhone, só 402 x 714): com erro (altura 3000), a frase, as 13 teclas inteiras e sem rolar, e os três botões;
 //  47d (iPhone, só 402 x 714): a divisória com "Medidas do móvel", "Tirar", "Cancelar" e "Confirmar" inteiros;
 //  47h (iPhone, só 402 x 714; a segunda, com erro): o "×" de uma aba com alteração não salva abre a pergunta por cima do
 //      painel preso, com os três botões inteiros e cada um no próprio centro; "Cancelar" da pergunta a tira, e o painel
@@ -119,6 +119,19 @@
 //  47e, 47f, 47g (iPhone, 402 x 714; 47e também em 440 x 956): a folha com o mesmo tamanho antes do toque e com o painel
 //      aberto; com o painel aberto e a página rolada ao fim, o painel no lugar e a folha a 60 px ou menos do alto; "Cancelar"
 //      e "Voltar para a planta" alcançável ao rolar para o alto; o painel de medida da planta inteiro na janela, com as teclas;
+//  48 (M3b, balcão de 3000, mais largo que a chapa de 2750; escala 2): "Confirmar" abre a pergunta "Dividir em módulos?"
+//      sem teclado nem campo; "−" (desabilitado no 2), "+" (3), "5" e Enter não mudam nada; nos três tamanhos, os botões
+//      inteiros e numa linha, o miolo sem rolar e as frases na janela (capturas parede-48-pergunta-402, -375 e -1024); "Voltar"
+//      e Esc devolvem o painel com 3000; um toque duplo em "Confirmar" não cria; "Criar 2 módulos" fecha o painel, a faixa
+//      diz a frase e o projeto tem dois balcões de 1500 mm (captura parede-48-criados-402); "Desfazer" devolve o projeto
+//      igual; com divisória no balcão, 3000 continua dando o erro de sempre, sem pergunta; dois toques em "Voltar" (402,
+//      375, 1024 e 820 x 1180) deixam o painel com 3000; o toque duplo em "Confirmar" cai no ponto comum às duas caixas
+//      ("Criar 2 módulos" e "Confirmar"); com a pergunta na tela, "Salvar alterações" e "Móvel" dizem "Crie os módulos ou
+//      toque em Voltar primeiro."; a cota da largura não muda a pergunta, e depois de criar a vista mostra os dois balcões;
+//      a faixa dos módulos fica por cima da miniatura em 402 e 375; as cotas do canto e da largura, tocadas com a pergunta
+//      na tela, não trocam o campo ativo; com "Móvel" ligado, um risco reto na parede diz a frase da pergunta (1024 x 768);
+//  48b: 3000 por 800, "+" e "Criar 3 módulos": três balcões de 1000 mm, de altura 800 (painel), "Desfazer" devolve;
+//  48c: balcão a 500 na parede de 4001, largura 3600: o erro do canto direito, sem pergunta, e o projeto igual;
 //  43e, acréscimo (1024 x 768, com o aéreo): o "0" e a vírgula são conferidos rolando o miolo (`conferirRolagem43e`);
 //  os blocos 3, 14 e 28 também rodam "(com movimento)", com o mesmo corpo (a passagem anima de verdade);
 //  por último: nenhum erro no console.
@@ -6752,7 +6765,7 @@ await bloco('47c iPhone com erro: a frase do erro inteira, as 13 teclas inteiras
   await novoProjeto(pagina, 'Iphone erro');
   await balcaoNaSala(pagina);
   await tocarNoBalcao(pagina);
-  await campoDoPainel(pagina, 'Largura').click();
+  await campoDoPainel(pagina, 'Altura').click();
   await digitarNoTeclado(pagina, '3000');
   await botaoDoPainel(pagina, 'Confirmar').click();
   await pagina.waitForTimeout(300);
@@ -6760,7 +6773,8 @@ await bloco('47c iPhone com erro: a frase do erro inteira, as 13 teclas inteiras
   await pagina.setViewportSize(tamanho);
   await pagina.waitForTimeout(400);
   const erro = await erroDoPainel(pagina);
-  confere(erro.length > 0, `47c. a largura 3000 dá erro no painel (${erro})`);
+  confere(erro.length > 0, `47c. a altura 3000 dá erro no painel (${erro})`);
+  confere(erro.includes('passa do tamanho da chapa'), `47c. o erro diz "passa do tamanho da chapa" (${erro})`);
   const caixaDoErro = await painelDaVista(pagina).locator('.painel-erro').boundingBox();
   confere(
     caixaDoErro !== null &&
@@ -6792,6 +6806,436 @@ await bloco('47d iPhone, divisória: o teclado, "Medidas do móvel", "Tirar", "C
   await capturar(pagina, 'parede-47-divisoria-402.png');
 }, { escala: 2 });
 
+// 48 (M3b): o balcão de 3000 (mais largo que a chapa de 2750). Ver o comentário do topo.
+const TOTAL_48 = '3000 mm passa da chapa (2750 × 1850 mm).';
+const DIVIDIR_2_48 = 'Dividir em 2 módulos de 1500 mm?';
+const DIVIDIR_3_48 = 'Dividir em 3 módulos de 1000 mm?';
+const PADRAO_3_48 = 'Com 3 módulos de 1000 mm, portas e prateleiras ficam dentro do limite do padrão.';
+const NESSA_LARGURA_48 = 'Nessa largura, portas e prateleiras ficam dentro do limite do padrão.';
+const UNIAO_48 = 'A ferragem que une os módulos ainda não é gerada pelo programa: não entra na lista nem na furação.';
+const FAIXA_48 = '2 balcões. A ferragem de união não entra na lista.';
+const TELAS_48 = [IPHONE_402, { width: 375, height: 667 }, { width: 1024, height: 768 }];
+// A receita exportada grava a largura em mm: 1500 são 1500 mm.
+const LARGURA_1500_48 = 1500;
+
+// A pergunta "Dividir em módulos?" está na tela (a frase "Dividir em " só existe nela).
+const estaNaDivisao48 = async (pagina) => (await textoDoPainel(pagina)).includes('Dividir em ');
+const MSG_COM_MODULOS_48 = 'Crie os módulos ou toque em Voltar primeiro.';
+
+// O ponto comum às duas caixas (o centro da parte em que se cruzam), ou `null` se não se cruzam.
+function pontoComum48(a, b) {
+  if (!a || !b) return null;
+  const x0 = Math.max(a.x, b.x);
+  const x1 = Math.min(a.x + a.width, b.x + b.width);
+  const y0 = Math.max(a.y, b.y);
+  const y1 = Math.min(a.y + a.height, b.y + b.height);
+  return x0 < x1 && y0 < y1 ? { x: (x0 + x1) / 2, y: (y0 + y1) / 2 } : null;
+}
+
+// A cota do móvel tocado de um campo (`data-cota-do-movel`) na vista: o centro do texto dela tem de estar dentro da folha
+// (`svg.folha`), e o `elementFromPoint` ali tem de cair na própria cota, não num painel nem noutra cota por cima.
+const cotaAVista48 = (pagina, qual) =>
+  pagina.evaluate((qual) => {
+    const grupo = document.querySelector(`section.vista-parede g.cotas-do-movel g.cota[data-cota-do-movel="${qual}"]`);
+    const texto = grupo?.querySelector('text.cota-valor');
+    const folha = document.querySelector('svg.folha');
+    if (!grupo || !texto || !folha) return { ok: false, motivo: 'sem a cota ou a folha' };
+    const r = texto.getBoundingClientRect();
+    const f = folha.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    const naFolha = x >= f.left && x <= f.right && y >= f.top && y <= f.bottom;
+    const el = document.elementFromPoint(x, y);
+    const naCota = !!el && grupo.contains(el);
+    return { ok: naFolha && naCota, x, y, naFolha, naCota };
+  }, qual);
+
+// A faixa da vista (depois de criar) por cima da miniatura da planta. A miniatura tem `pointer-events: none`, então o
+// `elementFromPoint` não a devolve nunca: a conta que vale é o `z-index` calculado da faixa, maior que o da miniatura.
+// O `elementFromPoint` vai junto, para mostrar o que está em cada um dos cinco pontos da primeira linha da faixa.
+const faixaSobreAMiniatura48 = (pagina) =>
+  pagina.evaluate(() => {
+    const faixa = document.querySelector('section.vista-parede .faixas-folha');
+    const miniatura = document.querySelector('section.vista-parede .miniatura-da-parede');
+    if (!faixa || !miniatura) return { ok: false, motivo: 'sem a faixa ou sem a miniatura' };
+    const caminho = document.createTreeWalker(faixa, NodeFilter.SHOW_TEXT);
+    let no = caminho.nextNode();
+    while (no && !no.textContent.trim()) no = caminho.nextNode();
+    if (!no) return { ok: false, motivo: 'faixa sem texto' };
+    const r = document.createRange();
+    r.selectNodeContents(no);
+    const linha = r.getClientRects()[0];
+    if (!linha) return { ok: false, motivo: 'sem caixa para o texto' };
+    const cobertos = [0.02, 0.25, 0.5, 0.75, 0.98].filter((f) => {
+      const el = document.elementFromPoint(linha.left + linha.width * f, linha.top + linha.height / 2);
+      return el === miniatura || miniatura.contains(el);
+    }).length;
+    const zFaixa = Number(getComputedStyle(faixa).zIndex);
+    const zMiniatura = Number(getComputedStyle(miniatura).zIndex);
+    return { ok: cobertos === 0 && zFaixa > zMiniatura, cobertos, zFaixa, zMiniatura };
+  });
+
+// O balcão com 3000 digitado na largura e "Confirmar".
+async function pedirDividir48(pagina) {
+  await tocarNoBalcao(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '3000');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+}
+
+// "−" e "+" (o texto é só o sinal; o nome é o aria-label): inteiros, numa linha, com 44 px ou mais, e com o próprio
+// botão no centro (nada por cima).
+async function conferirMaisMenos48(pagina, tamanho, rotulo) {
+  const nomes = ['Menos módulos', 'Mais módulos'];
+  const caixas = await Promise.all(nomes.map((nome) => botaoDoPainel(pagina, nome).boundingBox()));
+  confere(
+    caixas.every((c) => c !== null && c.x >= 0 && c.y >= 0 && c.x + c.width <= tamanho.width && c.y + c.height <= tamanho.height),
+    `48. ${rotulo}: "−" e "+" inteiros dentro da janela (${JSON.stringify(caixas)})`,
+  );
+  confere(
+    caixas.every((c) => c !== null && Math.abs(c.y - caixas[0].y) <= 1 && c.height >= 44),
+    `48. ${rotulo}: "−" e "+" numa linha, com 44 px de altura ou mais`,
+  );
+  const cobertos = await pagina.evaluate((nomes) =>
+    nomes.map((nome) => {
+      const b = [...document.querySelectorAll('section.painel-croqui button')].find((e) => e.getAttribute('aria-label') === nome);
+      if (!b) return 'sem o botão';
+      const r = b.getBoundingClientRect();
+      const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return b === el || b.contains(el) ? 'ok' : `coberto por ${el?.tagName ?? 'nada'}`;
+    }),
+  nomes);
+  confere(cobertos.every((c) => c === 'ok'), `48. ${rotulo}: no centro de "−" e de "+" está o próprio botão (${cobertos.join(', ')})`);
+}
+
+// A pergunta à vista no tamanho: "Voltar" e "Criar 2 módulos" inteiros e numa linha; "−", a contagem e "+" também;
+// o miolo sem rolar; as frases dentro da janela; sem rolagem lateral na página.
+async function conferirPergunta48(pagina, tamanho, rotulo) {
+  await conferirBotoes47(pagina, tamanho, ['Voltar', 'Criar 2 módulos'], `pergunta 48 ${rotulo}`);
+  await conferirMaisMenos48(pagina, tamanho, rotulo);
+  const medidas = await pagina.evaluate(() => {
+    const miolo = document.querySelector('section.painel-croqui .painel-miolo');
+    const frases = [...document.querySelectorAll('section.painel-croqui .painel-frase, section.painel-croqui .painel-rotulo')];
+    return {
+      rolagem: miolo ? miolo.scrollHeight - miolo.clientHeight : -1,
+      lateral: document.documentElement.scrollWidth - window.innerWidth,
+      foraDaJanela: frases.filter((e) => {
+        const r = e.getBoundingClientRect();
+        return r.left < 0 || r.right > window.innerWidth || r.bottom > window.innerHeight;
+      }).length,
+    };
+  });
+  confere(medidas.rolagem <= 0, `48. ${rotulo}: o miolo da pergunta não rola (${medidas.rolagem} px)`);
+  confere(medidas.foraDaJanela === 0, `48. ${rotulo}: as frases da pergunta estão inteiras na janela`);
+  confere(medidas.lateral <= 0, `48. ${rotulo}: sem rolagem lateral na página (${medidas.lateral} px)`);
+}
+
+await bloco('48 balcão de 3000 (mais largo que a chapa): a pergunta "Dividir em módulos?", "−", "+", "Voltar", criar e desfazer; com divisória, o erro de sempre', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Pergunta dividir');
+  await balcaoNaSala(pagina);
+  const antes = await exportarProjeto(pagina);
+  confere(moveisDoProjeto(antes).length === 1, `48. a sala tem um balcão (${moveisDoProjeto(antes).length})`);
+
+  // A pergunta: as frases, sem teclado e sem campo.
+  await pedirDividir48(pagina);
+  const texto = await textoDoPainel(pagina);
+  confere(await estaNaDivisao48(pagina), `48. 3000 abre a pergunta "Dividir em módulos?" (${texto.slice(0, 160)})`);
+  for (const frase of [TOTAL_48, DIVIDIR_2_48, PADRAO_3_48, UNIAO_48]) {
+    confere(texto.includes(frase), `48. a pergunta traz "${frase}"`);
+  }
+  confere(!(await temTeclado(pagina)), '48. a pergunta não tem teclado');
+  confere((await painelDaVista(pagina).locator('button.campo-medida').count()) === 0, '48. a pergunta não tem campo');
+
+  // "−" desabilitado no 2; "+" leva a 3; "−" volta ao 2.
+  confere(await botaoDoPainel(pagina, 'Menos módulos').isDisabled(), '48. com 2 módulos, "−" está desabilitado');
+  await botaoDoPainel(pagina, 'Mais módulos').click();
+  await pagina.waitForTimeout(300);
+  let depois = await textoDoPainel(pagina);
+  confere(
+    depois.includes(DIVIDIR_3_48) && depois.includes(NESSA_LARGURA_48) && depois.includes('Criar 3 módulos'),
+    `48. "+" leva a 3 módulos (${depois.slice(0, 200)})`,
+  );
+  await botaoDoPainel(pagina, 'Menos módulos').click();
+  await pagina.waitForTimeout(300);
+  depois = await textoDoPainel(pagina);
+  confere(depois.includes(DIVIDIR_2_48) && depois.includes('Criar 2 módulos'), '48. "−" volta a 2 módulos');
+
+  // "5" e Enter (com o foco fora dos botões) e um toque no corpo do balcão não mudam nada.
+  await pagina.evaluate(() => document.activeElement?.blur?.());
+  await pagina.keyboard.press('5');
+  await pagina.keyboard.press('Enter');
+  await pagina.waitForTimeout(300);
+  confere(await estaNaDivisao48(pagina) && (await textoDoPainel(pagina)).includes(DIVIDIR_2_48), '48. "5" e Enter não mudam a pergunta');
+  await tocarNaVista(pagina, 900, 400);
+  await pagina.waitForTimeout(300);
+  confere(await estaNaDivisao48(pagina), '48. tocar no corpo do balcão não muda a pergunta');
+
+  // Nos três tamanhos: à vista, inteira, com a captura.
+  for (const tamanho of TELAS_48) {
+    const rotulo = `${tamanho.width} x ${tamanho.height}`;
+    await pagina.setViewportSize(tamanho);
+    await pagina.waitForTimeout(400);
+    await conferirPergunta48(pagina, tamanho, rotulo);
+    await capturar(pagina, `parede-48-pergunta-${tamanho.width}.png`);
+    if (tamanho.width === 1024) {
+      // As duas cotas do móvel, cada uma pelo seu atributo, à vista: tocar em cada uma não muda a pergunta.
+      // A do canto por último: se o toque nela trocasse o campo por trás da pergunta, o "Largura" de depois do "Voltar"
+      // não estaria ativo (a conferência do campo ativo pega a quebra do `movel_perguntando()` no toque).
+      for (const [qual, rotulo] of [
+        ['largura', 'da largura'],
+        ['canto-esquerdo', 'do canto esquerdo'],
+      ]) {
+        const cota = await cotaAVista48(pagina, qual);
+        confere(cota.ok, `48. a cota ${rotulo} está à vista na folha e nada cobre o centro dela (${JSON.stringify(cota)})`);
+        if (!cota.ok) continue;
+        await tocarPx(pagina, cota.x, cota.y);
+        await pagina.waitForTimeout(300);
+        confere(
+          (await estaNaDivisao48(pagina)) && (await textoDoPainel(pagina)).includes(TOTAL_48),
+          `48. tocar na cota ${rotulo} não muda a pergunta`,
+        );
+      }
+    }
+  }
+
+  // "Voltar" devolve o painel com 3000; "Confirmar" pergunta de novo; Esc também volta ao painel com 3000.
+  await pagina.setViewportSize(IPHONE_402);
+  await pagina.waitForTimeout(400);
+  await botaoDoPainel(pagina, 'Voltar').click();
+  await pagina.waitForTimeout(300);
+  confere(
+    !(await estaNaDivisao48(pagina)) && (await numeroDoCampo(pagina, 'Largura')) === 3000,
+    `48. "Voltar" devolve o painel com 3000 (${await valorDoCampo(pagina, 'Largura')})`,
+  );
+  // Os toques nas cotas, com a pergunta na tela, não trocaram o campo ativo por trás dela.
+  confere(
+    (await campoAtivo(pagina)).includes('Largura'),
+    `48. depois de "Voltar", o campo ativo continua "Largura" (${await campoAtivo(pagina)})`,
+  );
+  // Até 500 ms depois de "Voltar", o painel que voltou não age (`voltou_agora`): espera 600 ms antes de "Confirmar".
+  await pagina.waitForTimeout(600);
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+  confere(await estaNaDivisao48(pagina), '48. "Confirmar" pergunta de novo');
+  // Com a pergunta na tela, "Salvar alterações" e "Móvel" dizem a frase de recusa; a pergunta continua.
+  await botaoSalvarDaVista(pagina, 'Salvar alterações').click();
+  await pagina.waitForTimeout(300);
+  confere(
+    (await textoDoPainel(pagina)).includes(MSG_COM_MODULOS_48) && (await estaNaDivisao48(pagina)),
+    `48. com a pergunta na tela, "Salvar alterações" diz "${MSG_COM_MODULOS_48}" (${(await textoDoPainel(pagina)).slice(0, 160)})`,
+  );
+  await pagina.locator('section.vista-parede button').filter({ hasText: /^Móvel$/ }).first().click();
+  await pagina.waitForTimeout(300);
+  confere(
+    (await textoDoPainel(pagina)).includes(MSG_COM_MODULOS_48) && (await estaNaDivisao48(pagina)),
+    '48. com a pergunta na tela, "Móvel" diz a mesma frase, e a pergunta continua',
+  );
+  await pagina.keyboard.press('Escape');
+  await pagina.waitForTimeout(300);
+  confere(
+    !(await estaNaDivisao48(pagina)) && (await painelDaVista(pagina).count()) === 1 && (await numeroDoCampo(pagina, 'Largura')) === 3000,
+    '48. Esc tira a pergunta e o painel volta com 3000',
+  );
+  // O painel que acabou de voltar não age por 500 ms (`voltou_agora`): espera 600 ms antes do próximo toque.
+  await pagina.waitForTimeout(600);
+
+  // Toque duplo em "Confirmar": o segundo toque tem de cair em "Criar 2 módulos", senão nada se prova. Medem-se as duas
+  // caixas (a pergunta uma vez; "Voltar"; 600 ms; "Confirmar") e o toque duplo vai ao ponto comum às duas. A pergunta
+  // fica, e o projeto continua com um balcão.
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+  const criarCaixa = await botaoDoPainel(pagina, 'Criar 2 módulos').boundingBox();
+  await botaoDoPainel(pagina, 'Voltar').click();
+  await pagina.waitForTimeout(600);
+  const confirmarCaixa = await botaoDoPainel(pagina, 'Confirmar').boundingBox();
+  const ponto = pontoComum48(criarCaixa, confirmarCaixa) ?? { x: 0, y: 0 };
+  confere(
+    pontoComum48(criarCaixa, confirmarCaixa) !== null,
+    `48. "Confirmar" e "Criar 2 módulos" têm um ponto comum (${JSON.stringify([criarCaixa, confirmarCaixa])})`,
+  );
+  await pagina.mouse.click(ponto.x, ponto.y);
+  await pagina.mouse.click(ponto.x, ponto.y);
+  await pagina.waitForTimeout(300);
+  confere(await estaNaDivisao48(pagina), '48. o toque duplo em "Confirmar" deixa a pergunta na tela');
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '48. o toque duplo não muda o projeto (continua com um balcão)');
+
+  // "Criar 2 módulos", depois de 600 ms: o painel fecha, a faixa diz a frase, e há dois balcões de 1500 mm.
+  await pedirDividir48(pagina);
+  confere(await estaNaDivisao48(pagina), '48. a pergunta abre de novo para criar');
+  await pagina.waitForTimeout(600);
+  await botaoDoPainel(pagina, 'Criar 2 módulos').click();
+  confere(await painelSumiu(pagina), '48. "Criar 2 módulos" fecha o painel');
+  const faixa = await textoDaFaixa(pagina);
+  confere(faixa.includes(FAIXA_48), `48. a faixa diz "${FAIXA_48}" (${faixa})`);
+  const criado = await exportarProjeto(pagina);
+  const dois = moveisDoProjeto(criado);
+  confere(dois.length === 2, `48. o projeto tem dois balcões (${dois.length})`);
+  const xs = dois.map((m) => m.posicao?.translacao?.[0]).sort((a, b) => a - b);
+  confere(xs.length === 2 && xs[1] - xs[0] === 1500, `48. os dois balcões ficam a 1500 mm um do outro (${xs})`);
+  const larguras = dois.map((m) => m.receita?.trechos?.[0]?.caixa?.largura);
+  confere(
+    larguras.every((l) => l === LARGURA_1500_48),
+    `48. cada balcão tem 1500 mm na receita (${JSON.stringify(larguras)})`,
+  );
+  for (const tamanho of [IPHONE_402, { width: 375, height: 667 }]) {
+    await pagina.setViewportSize(tamanho);
+    await pagina.waitForTimeout(400);
+    const faixaLivre = await faixaSobreAMiniatura48(pagina);
+    confere(faixaLivre.ok, `48. ${tamanho.width} x ${tamanho.height}: a faixa dos módulos está por cima da miniatura (${JSON.stringify(faixaLivre)})`);
+  }
+  await pagina.setViewportSize(IPHONE_402);
+  await pagina.waitForTimeout(400);
+  await capturar(pagina, 'parede-48-criados-402.png');
+
+  // A vista mostra os dois balcões: o meio de cada um abre "Balcão" com 1500 de largura e o seu canto esquerdo.
+  for (const [x, canto] of [[1250, 500], [2750, 2000]]) {
+    await tocarNaVista(pagina, x, 400);
+    await esperarPainel(pagina);
+    confere(
+      (await tituloDoPainel(pagina)).includes('Balcão') && (await numeroDoCampo(pagina, 'Largura')) === LARGURA_1500_48 &&
+        (await numeroDoCampo(pagina, 'Do canto esquerdo')) === canto,
+      `48. o meio do balcão em ${x} mm abre "Balcão" com 1500 e canto ${canto} (${await tituloDoPainel(pagina)})`,
+    );
+  }
+
+  // Um "Desfazer" na vista devolve o projeto igual ao de antes (o Esc tira o painel do balcão tocado, que a cobre).
+  await pagina.keyboard.press('Escape');
+  await pagina.waitForTimeout(300);
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '48. "Desfazer" devolve o projeto igual ao de antes');
+
+  // Dois cliques seguidos em "Voltar" (o segundo cai no "Apagar" do rodapé normal) nos quatro tamanhos: o painel continua
+  // aberto com 3000 e o projeto é o de antes. (Exportar fecha o painel: o 3000 é conferido antes.)
+  for (const tamanho of [IPHONE_402, { width: 375, height: 667 }, { width: 1024, height: 768 }, { width: 820, height: 1180 }]) {
+    const rotulo = `${tamanho.width} x ${tamanho.height}`;
+    await pagina.setViewportSize(tamanho);
+    await pagina.waitForTimeout(400);
+    await pedirDividir48(pagina);
+    confere(await estaNaDivisao48(pagina), `48. toque duplo em "Voltar" (${rotulo}): a pergunta abre`);
+    const voltar = await botaoDoPainel(pagina, 'Voltar').boundingBox();
+    const vx = voltar.x + voltar.width / 2;
+    const vy = voltar.y + voltar.height / 2;
+    await pagina.mouse.click(vx, vy);
+    await pagina.mouse.click(vx, vy);
+    await pagina.waitForTimeout(300);
+    confere(
+      !(await estaNaDivisao48(pagina)) && (await painelDaVista(pagina).count()) === 1 && (await numeroDoCampo(pagina, 'Largura')) === 3000,
+      `48. toque duplo em "Voltar" (${rotulo}): o painel continua aberto com 3000 (${(await textoDoPainel(pagina)).slice(0, 120)})`,
+    );
+    confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), `48. toque duplo em "Voltar" (${rotulo}): o projeto é o de antes`);
+  }
+
+  // Com uma divisória no balcão, 3000 continua dando o erro de sempre, sem pergunta.
+  const comDivisoria = await paginaNova(contexto, erros);
+  await novoProjeto(comDivisoria, 'Pergunta com divisoria');
+  await balcaoComDivisoria(comDivisoria);
+  await tocarNaVista(comDivisoria, 600, 400);
+  await esperarPainel(comDivisoria);
+  await campoDoPainel(comDivisoria, 'Largura').click();
+  await digitarNoTeclado(comDivisoria, '3000');
+  await botaoDoPainel(comDivisoria, 'Confirmar').click();
+  await comDivisoria.waitForTimeout(300);
+  confere(
+    !(await estaNaDivisao48(comDivisoria)) && (await erroDoPainel(comDivisoria)).length > 0,
+    '48. com divisória, 3000 dá o erro de sempre, sem pergunta',
+  );
+  confere(
+    (await erroDoPainel(comDivisoria)).includes('passa do tamanho da chapa'),
+    `48. com divisória, o erro diz "passa do tamanho da chapa" (${await erroDoPainel(comDivisoria)})`,
+  );
+
+  // Com "Móvel" ligado e a pergunta na tela (1024 x 768): um risco reto na parede, fora do balcão, é recusado com a frase
+  // da pergunta, e não com a da medida digitada; a pergunta continua e o projeto não muda. Exportar fecha o painel: o
+  // projeto é conferido por último.
+  const comRisco = await paginaNova(contexto, erros);
+  await comRisco.setViewportSize({ width: 1024, height: 768 });
+  await novoProjeto(comRisco, 'Risco com a pergunta');
+  await balcaoNaSala(comRisco);
+  const antesDoRisco = await exportarProjeto(comRisco);
+  await ligarDesenho(comRisco);
+  await tocarNoBalcao(comRisco);
+  confere(
+    (await tituloDoPainel(comRisco)).includes('Balcão'),
+    `48. com "Móvel" ligado, tocar no balcão abre o painel "Balcão" (${await tituloDoPainel(comRisco)})`,
+  );
+  await campoDoPainel(comRisco, 'Largura').click();
+  await digitarNoTeclado(comRisco, '3000');
+  await botaoDoPainel(comRisco, 'Confirmar').click();
+  await comRisco.waitForTimeout(300);
+  confere(await estaNaDivisao48(comRisco), '48. com "Móvel" ligado, "Confirmar" com 3000 põe a pergunta');
+  // Um risco reto na parede, de 1000 a 2000 mm, a 1200 mm de altura: acima do balcão, fora de qualquer móvel.
+  await riscarNaVista(comRisco, [[1000, 1200], [2000, 1200]], { tipo: 'pen' });
+  await comRisco.waitForTimeout(300);
+  const textoDoRisco = await textoDoPainel(comRisco);
+  confere(
+    textoDoRisco.includes(MSG_COM_MODULOS_48) && !textoDoRisco.includes('Confirme ou cancele a medida primeiro.'),
+    `48. o risco recusado diz "${MSG_COM_MODULOS_48}" (${textoDoRisco.slice(0, 160)})`,
+  );
+  confere(await estaNaDivisao48(comRisco), '48. a pergunta continua depois do risco recusado');
+  confere(isDeepStrictEqual(antesDoRisco, await exportarProjeto(comRisco)), '48. o risco recusado não muda o projeto');
+}, { escala: 2 });
+
+await bloco('48b criar com outro número e outra medida: 3000 por 800, "+" e "Criar 3 módulos": três balcões de 1000 mm, de altura 800, e "Desfazer" devolve o projeto', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Tres modulos');
+  await balcaoNaSala(pagina);
+  const antes = await exportarProjeto(pagina);
+  await tocarNoBalcao(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '3000');
+  await campoDoPainel(pagina, 'Altura').click();
+  await digitarNoTeclado(pagina, '800');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+  confere(await estaNaDivisao48(pagina), '48b. 3000 de largura e 800 de altura abrem a pergunta');
+  await botaoDoPainel(pagina, 'Mais módulos').click();
+  await pagina.waitForTimeout(600);
+  confere((await textoDoPainel(pagina)).includes('Criar 3 módulos'), '48b. "+" leva a "Criar 3 módulos"');
+  await botaoDoPainel(pagina, 'Criar 3 módulos').click();
+  await pagina.waitForTimeout(300);
+  confere(await painelSumiu(pagina), '48b. "Criar 3 módulos" fecha o painel');
+  const faixa = await textoDaFaixa(pagina);
+  confere(faixa.includes('3 balcões. A ferragem de união não entra na lista.'), `48b. a faixa diz "3 balcões..." (${faixa})`);
+  const criado = await exportarProjeto(pagina);
+  const tres = moveisDoProjeto(criado);
+  confere(tres.length === 3, `48b. o projeto tem três balcões (${tres.length})`);
+  const xs = tres.map((m) => m.posicao?.translacao?.[0]).sort((a, b) => a - b);
+  confere(xs.length === 3 && xs[1] - xs[0] === 1000 && xs[2] - xs[1] === 1000, `48b. os três ficam a 1000 mm um do outro (${xs})`);
+  const larguras = tres.map((m) => m.receita?.trechos?.[0]?.caixa?.largura);
+  confere(larguras.every((l) => l === 1000), `48b. cada balcão tem 1000 mm na receita (${JSON.stringify(larguras)})`);
+  // A altura de cada um, pelo painel: tocar no meio e ler "Altura" 800.
+  for (const x of [1000, 2000, 3000]) {
+    await tocarNaVista(pagina, x, 400);
+    await esperarPainel(pagina);
+    confere((await numeroDoCampo(pagina, 'Altura')) === 800, `48b. o balcão do meio em ${x} mm tem altura 800 (${await valorDoCampo(pagina, 'Altura')})`);
+  }
+  await pagina.keyboard.press('Escape');
+  await pagina.waitForTimeout(300);
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '48b. "Desfazer" devolve o projeto igual ao de antes');
+}, { escala: 2 });
+
+await bloco('48c recusa do canto na tela: balcão a 500 na parede de 4001, largura 3600: erro com "do canto direito", sem pergunta, com 3600 no campo e o projeto igual', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Recusa do canto');
+  await balcaoNaSala(pagina);
+  const antes = await exportarProjeto(pagina);
+  await tocarNoBalcao(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '3600');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+  const erro = await erroDoPainel(pagina);
+  confere(erro.includes('do canto direito'), `48c. o erro diz "do canto direito" (${erro})`);
+  confere(!(await estaNaDivisao48(pagina)), '48c. sem pergunta');
+  confere((await numeroDoCampo(pagina, 'Largura')) === 3600, '48c. o campo tem 3600');
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '48c. o projeto é o de antes');
+}, { escala: 2 });
+
 // Os botões da pergunta de fechar a aba (`.confirmar-fechar`): três, inteiros na janela, e cada um com ele mesmo no centro.
 async function conferirPergunta47h(pagina, tamanho, rotulo) {
   const botoes = await pagina.evaluate(() =>
@@ -6821,7 +7265,7 @@ async function conferirPergunta47h(pagina, tamanho, rotulo) {
   );
 }
 
-// O "×" da aba com alteração não salva, com um campo ativo no balcão (e, com `comErro`, a largura 3000 e "Confirmar" antes).
+// O "×" da aba com alteração não salva, com um campo ativo no balcão (e, com `comErro`, a altura 3000 e "Confirmar" antes).
 // A pergunta aparece por cima do painel; "Cancelar" da pergunta, com um toque de verdade no centro dele, a tira e o
 // painel fica com o que estava digitado.
 async function fecharAbaComPainel47h(contexto, erros, nome, { comErro }) {
@@ -6829,7 +7273,8 @@ async function fecharAbaComPainel47h(contexto, erros, nome, { comErro }) {
   await novoProjeto(pagina, nome);
   await balcaoNaSala(pagina);
   await tocarNoBalcao(pagina);
-  await campoDoPainel(pagina, 'Largura').click();
+  const campo = comErro ? 'Altura' : 'Largura';
+  await campoDoPainel(pagina, campo).click();
   await digitarNoTeclado(pagina, comErro ? '3000' : '900');
   if (comErro) {
     await botaoDoPainel(pagina, 'Confirmar').click();
@@ -6837,13 +7282,16 @@ async function fecharAbaComPainel47h(contexto, erros, nome, { comErro }) {
   }
   await pagina.setViewportSize(IPHONE_402);
   await pagina.waitForTimeout(400);
-  const rotulo = `balcão 402 x 714, ${comErro ? 'com erro (largura 3000)' : 'com um campo ativo (900)'}`;
-  const valorAntes = await valorDoCampo(pagina, 'Largura');
+  const rotulo = `balcão 402 x 714, ${comErro ? 'com erro (altura 3000)' : 'com um campo ativo (900)'}`;
+  const valorAntes = await valorDoCampo(pagina, campo);
   const erroAntes = await erroDoPainel(pagina);
   confere(
     comErro ? erroAntes.length > 0 : erroAntes === '',
     `47h. ${rotulo}: ${comErro ? 'a frase do erro no painel' : 'sem frase de erro'} (${erroAntes})`,
   );
+  if (comErro) {
+    confere(erroAntes.includes('passa do tamanho da chapa'), `47h. ${rotulo}: o erro diz "passa do tamanho da chapa" (${erroAntes})`);
+  }
 
   await pagina.getByRole('button', { name: `Fechar ${nome}`, exact: true }).click();
   await pagina.waitForTimeout(300);
@@ -6860,8 +7308,8 @@ async function fecharAbaComPainel47h(contexto, erros, nome, { comErro }) {
   confere(painelFicou, `47h. ${rotulo}: o painel continua aberto depois de "Cancelar" da pergunta`);
   if (painelFicou) {
     confere(
-      (await valorDoCampo(pagina, 'Largura')) === valorAntes,
-      `47h. ${rotulo}: o campo "Largura" continua com "${valorAntes}"`,
+      (await valorDoCampo(pagina, campo)) === valorAntes,
+      `47h. ${rotulo}: o campo "${campo}" continua com "${valorAntes}"`,
     );
     if (comErro) {
       const erroDepois = await erroDoPainel(pagina);

@@ -24,6 +24,7 @@ use modelo::{
 };
 use sha2::{Digest, Sha256};
 
+use super::espacos::prender_forro;
 use super::geom::proximo;
 use super::marcas::tem_etiqueta;
 use super::tipos::{
@@ -133,7 +134,7 @@ pub struct Comparacao {
     /// programa ainda recusa o projeto aberto só para leitura e as malhas que passam do limite de tamanho. Com a
     /// recusa, a conta dos objetos e os avisos podem parar no meio.
     pub recusa: Option<String>,
-    /// Os avisos que a aplicação dá (do IR025 ao IR028, sobre o que está no projeto, e o IR012), os mesmos de
+    /// Os avisos que a aplicação dá (do IR025 ao IR028, o IR038 e o IR039, sobre o que está no projeto, e o IR012), os mesmos de
     /// `ResumoAplicacao::avisos`. Os da conversão estão em `Conversao::avisos`.
     pub avisos: Vec<AvisoIfc>,
 }
@@ -452,20 +453,146 @@ pub(crate) fn preservar_abertura(novo: &mut Abertura, atual: &Abertura) {
     };
 }
 
-/// O material do piso e do forro pode ter sido escolhido no programa: se já houver no projeto,
-/// fica o do projeto; se não houver e o IFC trouxe um, entra o do arquivo.
-pub(crate) fn preservar_piso(novo: &mut Piso, atual: &Piso) {
-    if atual.material.is_some() || novo.material.is_none() {
-        novo.material = atual.material;
+/// O acabamento do piso e do forro é do projeto. O texto de reserva do arquivo (ver
+/// `Conversao::acabamentos_de_reserva`) é o que ele dá quando não diz o acabamento. Os dois lados são comparados
+/// aparados. Igual ao do arquivo: fica o do projeto, calado. Vazio no projeto: entra o do arquivo, calado. Igual ao
+/// texto de reserva: entra o do arquivo, com `IR039` se o arquivo diz outro texto. Senão fica o do projeto, e sai
+/// `IR038` sempre que o arquivo diz outro texto, também quando é só o nome do elemento. `de_que` é "piso" ou "forro",
+/// para o aviso.
+fn preservar_acabamento(
+    novo: &mut String,
+    atual: &str,
+    reserva: Option<&str>,
+    de_que: &str,
+) -> Vec<(&'static str, String)> {
+    let do_projeto = atual.trim();
+    let do_arquivo = novo.trim().to_string();
+    if do_arquivo == do_projeto {
+        *novo = atual.to_string();
+        return Vec::new();
     }
-    novo.etiquetas = atual.etiquetas.clone();
+    if do_projeto.is_empty() {
+        return Vec::new();
+    }
+    if reserva.map(str::trim) == Some(do_projeto) {
+        return vec![(
+            "IR039",
+            format!(
+                "o acabamento do {de_que} era \"{do_projeto}\" e passou a \"{do_arquivo}\", como no arquivo"
+            ),
+        )];
+    }
+    *novo = atual.to_string();
+    vec![(
+        "IR038",
+        format!(
+            "o acabamento do {de_que} no arquivo (\"{do_arquivo}\") difere do projeto (\"{do_projeto}\"): mantido o do projeto"
+        ),
+    )]
 }
 
-pub(crate) fn preservar_forro(novo: &mut Forro, atual: &Forro) {
+/// A espessura do piso e do forro fica sempre a do projeto, inclusive 0 (a tela aceita 0). Arquivo com 0 é
+/// revestimento sem corpo: não avisa. Senão, avisa (`IR038`) se a espessura do arquivo é outra.
+fn preservar_espessura(novo: &mut f64, atual: f64, de_que: &str) -> Vec<(&'static str, String)> {
+    let do_arquivo = std::mem::replace(novo, atual);
+    if do_arquivo <= 0.0 || proximo(do_arquivo, atual) {
+        return Vec::new();
+    }
+    vec![(
+        "IR038",
+        format!(
+            "a espessura do {de_que} no arquivo ({} mm) difere do projeto ({} mm): mantida a do projeto",
+            mm(do_arquivo),
+            mm(atual)
+        ),
+    )]
+}
+
+/// Milímetros arredondados a 0,1, como no aviso do pé-direito (`aplicar::acertar_pe_direito`).
+fn mm(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+/// O material, o acabamento e a espessura do piso são do projeto, com as regras de `preservar_acabamento` e
+/// `preservar_espessura`. Se o material não existe no projeto e o IFC trouxe um, entra o do arquivo. Devolve os avisos,
+/// com o código (`IR038` ou `IR039`) e o texto; a aplicação os põe com o nome do cômodo.
+pub(crate) fn preservar_piso(
+    novo: &mut Piso,
+    atual: &Piso,
+    reserva: Option<&str>,
+) -> Vec<(&'static str, String)> {
     if atual.material.is_some() || novo.material.is_none() {
         novo.material = atual.material;
     }
     novo.etiquetas = atual.etiquetas.clone();
+    let mut avisos = preservar_acabamento(&mut novo.acabamento, &atual.acabamento, reserva, "piso");
+    avisos.extend(preservar_espessura(
+        &mut novo.espessura,
+        atual.espessura,
+        "piso",
+    ));
+    avisos
+}
+
+/// Como o piso, com uma exceção na espessura: a do projeto fica se ela cabe na altura que o arquivo traz, com a folga de
+/// 0,1 mm (`prender_forro`). Se não cabe, fica a do arquivo, com `IR039`: o modelo recusaria a importação inteira.
+/// `pe_direito` é o pé-direito efetivo do cômodo; `None` (sem pé-direito) vale a regra do piso.
+pub(crate) fn preservar_forro(
+    novo: &mut Forro,
+    atual: &Forro,
+    reserva: Option<&str>,
+    pe_direito: Option<f64>,
+) -> Vec<(&'static str, String)> {
+    if atual.material.is_some() || novo.material.is_none() {
+        novo.material = atual.material;
+    }
+    novo.etiquetas = atual.etiquetas.clone();
+    let mut avisos =
+        preservar_acabamento(&mut novo.acabamento, &atual.acabamento, reserva, "forro");
+    let Some(pe) = pe_direito else {
+        avisos.extend(preservar_espessura(
+            &mut novo.espessura,
+            atual.espessura,
+            "forro",
+        ));
+        return avisos;
+    };
+    match prender_forro(novo.altura, atual.espessura, pe) {
+        Some((altura, espessura)) => {
+            novo.altura = altura;
+            let do_arquivo = std::mem::replace(&mut novo.espessura, espessura);
+            if do_arquivo > 0.0 && !proximo(do_arquivo, atual.espessura) {
+                avisos.push((
+                    "IR038",
+                    format!(
+                        "a espessura do forro no arquivo ({} mm) difere do projeto ({} mm): mantida a do projeto",
+                        mm(do_arquivo),
+                        mm(atual.espessura)
+                    ),
+                ));
+            }
+        }
+        None => {
+            if !proximo(novo.espessura, atual.espessura) {
+                let no_projeto = if proximo(novo.altura, atual.altura) {
+                    String::new()
+                } else {
+                    format!("; no projeto era {} mm", mm(atual.altura))
+                };
+                avisos.push((
+                    "IR039",
+                    format!(
+                        "a espessura do forro no projeto ({} mm) não cabe no pé-direito do cômodo ({} mm) com a altura do arquivo ({} mm{no_projeto}): ficou a do arquivo ({} mm)",
+                        mm(atual.espessura),
+                        mm(pe),
+                        mm(novo.altura),
+                        mm(novo.espessura)
+                    ),
+                ));
+            }
+        }
+    }
+    avisos
 }
 
 pub(crate) fn preservar_pilar(novo: &mut Pilar, atual: &Pilar) {
@@ -632,6 +759,14 @@ impl Conversao {
         c.aberturas_sem_fase.retain(|id| aberturas.contains(id));
         c.pisos_sem_fase.retain(|id| pisos.contains(id));
         c.forros_sem_fase.retain(|id| forros.contains(id));
+        // O acabamento de reserva só segue os pisos e forros que ficaram.
+        let com_reserva: HashSet<Uuid> = pisos
+            .iter()
+            .map(|p| p.uuid())
+            .chain(forros.iter().map(|f| f.uuid()))
+            .collect();
+        c.acabamentos_de_reserva
+            .retain(|uuid, _| com_reserva.contains(uuid));
         c.pilares_sem_fase.retain(|id| pilares.contains(id));
         c.vigas_sem_fase.retain(|id| vigas.contains(id));
         c.lajes_sem_fase.retain(|id| lajes.contains(id));

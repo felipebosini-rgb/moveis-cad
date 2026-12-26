@@ -6,8 +6,8 @@
 
 use croqui::elevacao::{AlvoDaFace, Canto, Face};
 use croqui_movel::{
-    AvisoDoMovel, MovelDaFace, MudancaDoMovel, SituacaoDoMovel, avisos, moveis_da_face,
-    situacao_do_movel,
+    AvisoDoMovel, MovelDaFace, MudancaDoMovel, OfertaDeModulos, SituacaoDoMovel, avisos,
+    moveis_da_face, situacao_do_movel,
 };
 use modelo::{Id, Movel, PontoPlanta, Projeto};
 
@@ -17,6 +17,7 @@ use crate::gesto::Ponto;
 use crate::medir_parede::{
     PARTIR_DA_ESQUERDA, SEM_COMODO, TOLERANCIA_DO_DIGITADO_MM, campo_de, sobra_com_tolerancia,
 };
+use crate::modulos_na_parede::PerguntaDeModulos;
 
 /// Frase do móvel cujo material ainda é "a definir" (as chapas vão ao corte depois).
 pub const MATERIAL_A_DEFINIR: &str = "Material a definir no Windows antes do corte.";
@@ -83,6 +84,12 @@ pub struct PainelDoMovel {
     /// A pergunta de "Apagar" está na tela (móvel que não é simples ou tem bancada): o miolo mostra só ela, e o
     /// rodapé é "Voltar e Apagar". Nasce `false`.
     pub apagando: bool,
+    /// A pergunta "Dividir em módulos?" está na tela: o miolo mostra só ela. O digitado fica guardado nas linhas, e
+    /// "Criar" lê o `pedido()` de novo. Nasce `None`.
+    pub dividindo: Option<PerguntaDeModulos>,
+    /// Quando a pergunta de dividir fechou (ms do relógio): um segundo toque rápido não age no painel que voltou.
+    /// Nasce `None`.
+    pub voltou_em_ms: Option<f64>,
     /// As peças do móvel que não cabem (ver `peca_tocada::frase_do_que_nao_cabe`): as frases e a primeira peça.
     pub nao_cabem: Option<(Vec<String>, croqui_movel::IdDaPeca)>,
     /// O móvel tem bancada visual (`Movel::bancada`): "Apagar" pergunta mesmo quando ele é simples.
@@ -117,7 +124,7 @@ pub struct CotaDoMovel {
 
 /// Um número de mm para a tela, como `movel_na_parede::numero_mm` (privada lá): inteiro quando está a
 /// menos de 0,05 do inteiro, senão uma casa com vírgula.
-fn numero_mm(valor: f64) -> String {
+pub(crate) fn numero_mm(valor: f64) -> String {
     if (valor - valor.round()).abs() < 0.05 {
         format!("{valor:.0}")
     } else {
@@ -283,6 +290,8 @@ impl PainelDoMovel {
             mais_pendencias,
             erro: None,
             apagando: false,
+            dividindo: None,
+            voltou_em_ms: None,
             nao_cabem: crate::peca_tocada::frase_do_que_nao_cabe(
                 &croqui_movel::pecas_do_movel(projeto, face, movel).unwrap_or_default(),
             ),
@@ -296,6 +305,31 @@ impl PainelDoMovel {
     /// simples, e o que tem bancada, pede a pergunta. As medidas continuam editáveis do mesmo jeito.
     pub fn apaga_sem_perguntar(&self) -> bool {
         self.exato.muda_de_medida && !self.bancada
+    }
+
+    /// Abre a pergunta com a oferta (tira o erro).
+    pub fn perguntar_modulos(&mut self, oferta: OfertaDeModulos, agora_ms: f64) {
+        self.erro = None;
+        self.dividindo = Some(PerguntaDeModulos::nova(oferta, agora_ms));
+    }
+
+    /// Se uma pergunta (de apagar ou de dividir) esconde os campos.
+    pub fn perguntando(&self) -> bool {
+        self.apagando || self.dividindo.is_some()
+    }
+
+    /// Tira a pergunta "Dividir em módulos?" e o erro, e guarda a hora: o segundo toque de um toque duplo em "Voltar"
+    /// cai no "Apagar" do rodapé normal, e `voltou_agora` faz a tela ignorá-lo.
+    pub fn fechar_modulos(&mut self, agora_ms: f64) {
+        self.dividindo = None;
+        self.erro = None;
+        self.voltou_em_ms = Some(agora_ms);
+    }
+
+    /// Se o painel acabou de voltar de uma pergunta de dividir (menos de 500 ms, ver `aplicar_cedo_demais`): o
+    /// toque que chega agora não age nele. Sem volta, `false`.
+    pub fn voltou_agora(&self, agora_ms: f64) -> bool {
+        crate::croqui_tela::aplicar_cedo_demais(self.voltou_em_ms, agora_ms)
     }
 
     /// O nome do campo na tela.
@@ -486,11 +520,17 @@ impl PainelDoMovel {
 /// A frase depois de confirmar: o nome do tipo ("Balcão corrigido.", "Torre corrigida."; sem tipo,
 /// "Móvel corrigido."), o primeiro aviso e "E mais N aviso(s).".
 pub fn frase_do_corrigido(nome: &str, avisos: &[AvisoDoMovel]) -> String {
-    let mut frase = match tipo_do_nome(nome) {
+    let frase = match tipo_do_nome(nome) {
         Some("Torre") => "Torre corrigida.".to_owned(),
         Some(tipo) => format!("{tipo} corrigido."),
         None => "Móvel corrigido.".to_owned(),
     };
+    com_avisos(frase, avisos)
+}
+
+/// A frase com o primeiro aviso e "E mais N aviso(s).", depois do que a frase já diz (como em `frase_do_corrigido`).
+pub(crate) fn com_avisos(frase: String, avisos: &[AvisoDoMovel]) -> String {
+    let mut frase = frase;
     if let Some(primeiro) = avisos.first() {
         frase.push(' ');
         frase.push_str(&primeiro.frase());
@@ -519,7 +559,7 @@ pub fn frase_do_apagado(nome: &str) -> String {
 }
 
 /// O tipo de móvel que o começo do nome diz: o nome igual, ou seguido de espaço ("Torre 2").
-fn tipo_do_nome(nome: &str) -> Option<&'static str> {
+pub(crate) fn tipo_do_nome(nome: &str) -> Option<&'static str> {
     TIPOS_NOMEADOS.into_iter().find(|tipo| {
         nome == *tipo
             || nome
@@ -810,7 +850,7 @@ mod testes {
     use croqui::elevacao::{face, face_no_toque};
     use croqui_movel::{
         IdsAleatorios, Retangulo, TipoDeMovel, corrigir_movel, criar_movel, encostados_fora,
-        moveis_da_face as moveis, situacao_do_movel,
+        moveis_da_face as moveis, oferta_de_modulos, situacao_do_movel,
     };
     use modelo::{
         Ambiente, BancadaVisual, Canto as ModeloCanto, Comodo, Fase, Frente, Lado, LadoReferencia,
@@ -2168,6 +2208,74 @@ mod testes {
                 }
             }
         }
+    }
+
+    #[test]
+    fn painel_nasce_sem_pergunta_e_a_pergunta_nao_muda_o_digitado() {
+        let mut s = sala(true);
+        let id = balcao(&mut s);
+        let mut p = painel(&s, id, None);
+        assert!(p.dividindo.is_none());
+        assert!(!p.perguntando());
+        escolhe(&mut p, CampoDoMovel::Largura);
+        digita(&mut p, "3000");
+        p.erro = Some("Digite a largura.".into());
+        let antes = dos_campos(&p);
+        let pedido_antes = p.pedido();
+        let oferta = OfertaDeModulos {
+            total: 3000.0,
+            limite: "da chapa (2750 × 1850 mm)".into(),
+            cada_ate: None,
+            minimo: 2,
+            maximo: 8,
+            sem_aviso: None,
+        };
+        p.perguntar_modulos(oferta, 0.0);
+        assert!(p.perguntando());
+        assert!(p.erro.is_none(), "a pergunta tira o erro");
+        assert_eq!(dos_campos(&p), antes, "o digitado continua nas linhas");
+        assert_eq!(p.pedido(), pedido_antes, "o pedido não muda com a pergunta");
+    }
+
+    #[test]
+    fn voltar_da_pergunta_segura_um_toque_rapido_so_ate_500_ms() {
+        let mut s = sala(true);
+        let id = balcao(&mut s);
+        let mut p = painel(&s, id, None);
+        assert!(
+            !p.voltou_agora(0.0),
+            "o painel que nasce não voltou de nada"
+        );
+        let oferta = OfertaDeModulos {
+            total: 3000.0,
+            limite: "da chapa (2750 × 1850 mm)".into(),
+            cada_ate: None,
+            minimo: 2,
+            maximo: 8,
+            sem_aviso: None,
+        };
+        p.perguntar_modulos(oferta, 0.0);
+        p.fechar_modulos(1000.0);
+        assert!(!p.perguntando(), "a pergunta saiu");
+        assert!(
+            p.voltou_agora(1499.0),
+            "499 ms depois, o toque rápido não age"
+        );
+        assert!(!p.voltou_agora(1500.0), "500 ms depois, age");
+    }
+
+    #[test]
+    fn balcao_vazio_com_3000_tem_oferta_de_dois_modulos() {
+        let mut s = sala(true);
+        let id = balcao(&mut s);
+        let mut p = painel(&s, id, None);
+        escolhe(&mut p, CampoDoMovel::Largura);
+        digita(&mut p, "3000");
+        let (mudanca, canto) = pedido_de(&p);
+        let oferta = oferta_de_modulos(&s.projeto, &face_de_baixo(&s), id, &mudanca, canto)
+            .expect("a oferta não dá erro")
+            .expect("há oferta de dividir");
+        assert_eq!(oferta.minimo, 2);
     }
 
     #[test]

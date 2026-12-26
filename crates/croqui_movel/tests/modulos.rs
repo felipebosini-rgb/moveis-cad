@@ -163,6 +163,7 @@ fn caso_do_felipe_oferece_dois_a_oito_com_chapa_e_sem_aviso_3() {
     assert_eq!((o.minimo, o.maximo), (2, 8));
     assert_eq!(o.sem_aviso, Some(3));
     assert_eq!(o.larguras(2), vec![1500.0, 1500.0]);
+    assert_eq!(o.cada_ate, None, "a chapa de 2750 explica o caso do Felipe");
 }
 
 #[test]
@@ -752,6 +753,32 @@ fn chapa_do_fundo_menor_limita_e_a_frase_diz_qual() {
         perto(b.distancia, 1450.0) && perto(b.largura, 1250.0),
         "segundo: {b:?}"
     );
+}
+
+#[test]
+fn fundo_de_2440_com_5000_diz_que_cada_modulo_vai_ate_2440() {
+    // Sala larga, balcão de 2000 de largura e fundo de 2440: 5000 pede 3 módulos, porque 2 de 2500
+    // não cabem no fundo. A chapa citada é a da caixa (5000 passa de 2750), e 2 de 2500 cabem nela:
+    // por isso o maior módulo que a conta explica é o que o fundo deixa, 2440.
+    let mut c = sala(0.0, ComodoDe::Sala, 6075.0);
+    let id = balcao(&mut c);
+    let fundo = inserir_fundo_2440(&mut c);
+    c.projeto
+        .transacao("fundo de 2440 menor", |tx| {
+            tx.alterar(id, |m: &mut Movel| {
+                if let Some(r) = m.receita.as_mut() {
+                    r.trechos[0].caixa.material_fundo = fundo;
+                }
+            })?;
+            Ok(())
+        })
+        .expect("troca o fundo");
+    let o = oferta(&c, id, largura(5000.0), Canto::Esquerdo)
+        .expect("a oferta")
+        .expect("há oferta");
+    assert_eq!(o.limite, "da chapa (2750 × 1850 mm)");
+    assert_eq!(o.minimo, 3);
+    assert_eq!(o.cada_ate, Some(2440.0));
 }
 
 #[test]

@@ -2032,7 +2032,7 @@ fn mesmo_arquivo_do_revit_depois_de_digitar_piso_e_forro_nao_muda_nada() {
     confere(&p, ("Porcelanato 90x90", 35.0), ("Gesso liso", 35.0));
 }
 
-/// 10: o acabamento de reserva é o do material (o arquivo traz "Contrapiso" para um piso de nome "Porcelanato 60x60"),
+/// 10: o acabamento de reserva é o nome do elemento (o arquivo traz "Contrapiso" para um piso de nome "Porcelanato 60x60"),
 /// e a pessoa digita o nome do elemento. Não dá para distinguir de quem não digitou: o arquivo entra, com o aviso IR039.
 #[test]
 fn nome_digitado_igual_ao_da_reserva_entra_o_do_arquivo_com_aviso() {

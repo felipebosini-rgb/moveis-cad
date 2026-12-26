@@ -3,10 +3,11 @@
 //! arquivo baixou e a pessoa tem um forro no cômodo, ou a pessoa o baixou e o arquivo traz um forro mais alto. O
 //! cômodo em que isso acontece ganha pé-direito próprio, o menor entre o do arquivo e o de antes que sirva.
 //!
-//! Ao trazer de novo, o forro que o arquivo traz e que o projeto já tem (mesmo Id) fica com a espessura que fica (a do
-//! projeto, se ela cabe; ver `espacos::prender_forro` e `reimportacao::preservar_forro`), e não com a do arquivo. Por
-//! isso a conta usa essa espessura: o topo é a altura do arquivo mais a espessura que fica, e o pé-direito do arquivo
-//! ou o do projeto, o maior que valer, é o que o cabe. Com o forro novo, ou sem reimportar, a conta é a de sempre.
+//! Ao trazer de novo, o forro que o arquivo traz e que o projeto já tem (mesmo Id) fica com a espessura que fica: a do
+//! projeto, se ela cabe no pé-direito que o cômodo tem no projeto (no cômodo novo, no do arquivo); se não cabe, a do
+//! arquivo (ver `espacos::prender_forro` e `reimportacao::preservar_forro`). Por isso a conta usa essa espessura: o
+//! topo é a altura do arquivo mais a espessura que fica, e o cômodo ganha o menor pé-direito, do arquivo ou do projeto,
+//! que cabe esse topo. Com o forro novo, ou sem reimportar, a conta é a de sempre.
 
 use std::collections::{HashMap, HashSet};
 
@@ -57,10 +58,8 @@ impl AlturasDosComodos {
             })
             .collect();
 
-        // O topo de cada forro que o arquivo traz. Com `reimportar`, o que o projeto já tem (mesmo Id) fica com a
-        // espessura que cabe no maior pé-direito (o do arquivo ou o do projeto); se nenhuma cabe, vale o do arquivo.
-        // Por cômodo do arquivo, como `do_arquivo`: o topo dos forros que o arquivo traz e que ficam com a espessura do
-        // projeto. Vai para o cômodo que o arquivo dá ao forro, que pode não ser o do projeto (o forro mudou de cômodo).
+        // Topo dos forros que ficam com a espessura do projeto, por cômodo que o arquivo dá a eles (o forro pode ter
+        // mudado de cômodo, então não é necessariamente o do projeto).
         let mut topo_que_fica: HashMap<Id<Comodo>, f64> = HashMap::new();
         let mut topos = HashMap::new();
         for (id, f) in &conversao.forros {
@@ -71,15 +70,14 @@ impl AlturasDosComodos {
                 None
             };
             if let Some(atual) = atual {
-                let maior = [
-                    pe_do_arquivo.get(&f.comodo).copied(),
-                    projeto.pe_direito_efetivo(f.comodo),
-                ]
-                .into_iter()
-                .flatten()
-                .reduce(f64::max);
+                // Com `reimportar`, o forro que o projeto já tem (mesmo Id) fica com a espessura do projeto se ela cabe no
+                // pé-direito que o cômodo tem no projeto (no cômodo novo, no do arquivo); se não cabe, `prender_forro` dá
+                // `None` e o topo fica com a do arquivo.
+                let pe = projeto
+                    .pe_direito_efetivo(f.comodo)
+                    .or_else(|| pe_do_arquivo.get(&f.comodo).copied());
                 if let Some((altura, espessura)) =
-                    maior.and_then(|pe| prender_forro(f.altura, atual.espessura, pe))
+                    pe.and_then(|pe| prender_forro(f.altura, atual.espessura, pe))
                 {
                     t = altura + espessura;
                     juntar(&mut topo_que_fica, f.comodo, t);

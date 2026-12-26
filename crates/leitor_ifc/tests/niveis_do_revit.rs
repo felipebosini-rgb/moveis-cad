@@ -531,6 +531,61 @@ fn o_forro_que_a_pessoa_afinou_nao_muda_o_pe_direito_do_comodo() {
     );
 }
 
+/// A pessoa corrige o pavimento para 2.700 mm e depois afina o forro para 2.500 mm de altura com 150 mm de espessura.
+/// O arquivo traz o forro a 2.600 mm com 20 mm. A espessura do projeto não cabe no pé-direito que a pessoa corrigiu, então
+/// fica a do arquivo, com `IR039`; o cômodo não ganha pé-direito próprio e não vai a 3.000 mm, que é o do arquivo.
+#[test]
+fn a_espessura_digitada_nao_tira_o_pe_direito_que_a_pessoa_corrigiu() {
+    let mut c = do_revit(&com_comodo(dois_pavimentos(3000.0), 3000.0));
+    let comodo = c.comodos[0].0;
+    let forro = Id::de_uuid(modelo::Uuid::from_u128(8));
+    c.forros = vec![(
+        forro,
+        Forro {
+            comodo,
+            material: None,
+            altura: 2600.0,
+            espessura: 20.0,
+            acabamento: String::new(),
+            contorno: None,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        },
+    )];
+    let mut p = aplicar(&c);
+    corrigir(&mut p, 2700.0);
+    p.transacao("afinar", |tx| {
+        tx.alterar(forro, |f| {
+            f.altura = 2500.0;
+            f.espessura = 150.0;
+        })
+    })
+    .expect("afinar");
+    let avisos = trazer(&mut p, &c);
+    assert_eq!(terreo(&p).1.pe_direito, 2700.0);
+    let do_arquivo = p.forros().obter(forro).expect("forro");
+    assert_eq!((do_arquivo.altura, do_arquivo.espessura), (2600.0, 20.0));
+    assert_eq!(p.obter(comodo).expect("cômodo").pe_direito, None);
+    let ir039: Vec<&str> = avisos
+        .iter()
+        .filter(|a| a.codigo == "IR039")
+        .map(|a| a.texto.as_str())
+        .collect();
+    assert_eq!(
+        ir039,
+        vec![
+            "a espessura do forro no projeto (150 mm) não cabe no pé-direito do cômodo (2700 mm) com a altura do arquivo (2600 mm; no projeto era 2500 mm): ficou a do arquivo (20 mm)"
+        ],
+        "{avisos:?}"
+    );
+    assert!(
+        !avisos
+            .iter()
+            .any(|a| a.codigo == "IR026" && a.texto.contains("não cabe")),
+        "{avisos:?}"
+    );
+}
+
 /// O arquivo leva o forro da Sala para o Quarto, e o forro fica mais alto (topo em 2.450 mm). A Sala perde o forro e
 /// não ganha pé-direito próprio; o Quarto ganha o do arquivo, que cabe, com aviso.
 #[test]

@@ -43,14 +43,11 @@ export global DecoracaoUi {
     callback juntar();
     // Linha do grupo na escolha, por exemplo "Grupo: 2 peças" (vazio: a escolha não toca nenhum grupo).
     in property <string> grupo-texto;
-    // Verdadeiro quando "Escolher o grupo todo" faz sentido: algum grupo da escolha não está inteiro.
-    in property <bool> grupo-pode-escolher-todo: false;
     // Verdadeiro quando a escolha pode virar um grupo novo (Agrupar).
     in property <bool> pode-agrupar: false;
-    // Agrupa a escolha, desagrupa os grupos dela, ou escolhe o grupo inteiro (decoracao_ui.rs).
+    // Agrupa a escolha ou desagrupa os grupos dela (decoracao_ui.rs).
     callback agrupar();
     callback desagrupar();
-    callback escolher-grupo-todo();
     // Abrir o grupo, quando a escolha é um grupo só; fechar, quando há grupo aberto (G4b). O texto do grupo aberto
     // aparece logo abaixo do título da escolha.
     in property <bool> pode-abrir-grupo: false;
@@ -182,14 +179,6 @@ export component PainelDaDecoracao inherits VerticalLayout {
             if DecoracaoUi.grupo-texto != "": Botao {
                 texto: "Desagrupar";
                 clicado => { DecoracaoUi.desagrupar(); }
-            }
-            Rectangle { }
-        }
-        if DecoracaoUi.grupo-texto != "" && DecoracaoUi.grupo-pode-escolher-todo: HorizontalLayout {
-            spacing: 8px;
-            Botao {
-                texto: "Escolher o grupo todo";
-                clicado => { DecoracaoUi.escolher-grupo-todo(); }
             }
             Rectangle { }
         }

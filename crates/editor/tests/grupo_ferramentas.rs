@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use editor::fita::EixoMundo;
 use editor::{Ferramenta, Modificadores, Sessao};
 use modelo::{Ambiente, Id, Nivel, ObjetoLivre, Transformacao};
 use modelo_livre::casos::componente_no_grupo;
@@ -119,8 +120,7 @@ fn sessao_com(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
 
 /// Sessão com o modelo `m` e a chave do grupo fechado ligada.
 fn sessao_com_chave(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
-    let (mut s, id) = sessao_com(m);
-    s.definir_clique_em_grupo(true);
+    let (s, id) = sessao_com(m);
     (s, id)
 }
 
@@ -336,6 +336,7 @@ fn f2_com_p_aberto_puxar_e_contorno_gravam_como_numa_caixa_comum() {
     let (m, p, _) = cena(false);
     // Controle: a mesma cena com a chave desligada, que é o de sempre.
     let (mut c, id_c) = sessao_com(&m);
+    c.definir_clique_em_grupo(false);
     puxar_topo_de_a_100(&mut c, id_c);
     let controle = modelo_do(&c, id_c);
 
@@ -367,6 +368,7 @@ fn f2_com_p_aberto_puxar_e_contorno_gravam_como_numa_caixa_comum() {
 
     // O Contorno de 50 mm, do mesmo jeito.
     let (mut c2, id_c2) = sessao_com(&m);
+    c2.definir_clique_em_grupo(false);
     contorno_50_no_topo_de_a(&mut c2, id_c2);
     let (mut s2, id2) = sessao_com_chave(&m);
     s2.abrir_grupo(p);
@@ -583,6 +585,7 @@ fn f7_linha_guia_sobre_a_aresta_de_p_fechado_a_borracha_apaga_a_guia() {
 fn f8_com_a_chave_desligada_o_puxar_pega_a_face_de_p_e_a_borracha_apaga_a_aresta() {
     let (m, p, _) = cena(false);
     let (mut s, id) = sessao_com(&m);
+    s.definir_clique_em_grupo(false);
     assert!(!ha_ponto_em_z(&pontos_de_p(&modelo_do(&s, id), p), 0.7));
     puxar_topo_de_a_100(&mut s, id);
     let depois = modelo_do(&s, id);
@@ -593,6 +596,7 @@ fn f8_com_a_chave_desligada_o_puxar_pega_a_face_de_p_e_a_borracha_apaga_a_aresta
     );
 
     let (mut s2, id2) = sessao_com(&m);
+    s2.definir_clique_em_grupo(false);
     let (x, y) = (v(0.6, 0.0, 0.0), v(0.6, 0.0, 0.6));
     let antes2 = arestas_entre(&modelo_do(&s2, id2), x, y).len();
     let versao = s2.versao_do_projeto();
@@ -730,5 +734,413 @@ fn f10_a_frase_de_recusa_da_borracha_sai_no_aperto_seguinte() {
         s.mensagem(),
         FRASE_FORA,
         "a frase velha saiu no aperto novo"
+    );
+}
+
+// ----- G7: o grupo nas ferramentas com a chave ligada (g1 a g7)
+
+/// Ctrl ligado, o resto desligado.
+fn ctrl() -> Modificadores {
+    Modificadores {
+        ctrl: true,
+        ..Modificadores::default()
+    }
+}
+
+/// Clica no ponto `p` com `mods`, como a tela: movimento, depois o clique.
+fn clicar_com(s: &mut Sessao, id: Id<ObjetoLivre>, p: DVec3, mods: Modificadores) {
+    let pos = pixel_do_ponto(s, id, p);
+    s.fita_mover(pos.0, pos.1);
+    let cid = cid_do(s, id);
+    s.clicar_em(cid, pos.0, pos.1, mods);
+}
+
+/// Os grupos do modelo, com nome e pai: o que a conta de grupos vê.
+fn grupos_do(m: &ModeloLivre) -> BTreeMap<u32, (String, Option<u32>)> {
+    m.modelo()
+        .groups
+        .iter()
+        .map(|(id, g)| (*id, (g.name.clone(), g.parent)))
+        .collect()
+}
+
+/// Os grupos filhos diretos de `p`, com as faces de cada um.
+fn pecas_filhas(m: &ModeloLivre, p: u32) -> BTreeMap<u32, BTreeSet<u32>> {
+    m.modelo()
+        .groups
+        .iter()
+        .filter(|(_, g)| g.parent == Some(p))
+        .map(|(id, _)| (*id, faces_de(m, *id)))
+        .collect()
+}
+
+/// As faces que o modelo tem agora e não tinha antes.
+fn faces_novas(antes: &ModeloLivre, depois: &ModeloLivre) -> BTreeSet<u32> {
+    let antigas: BTreeSet<u32> = antes.modelo().faces.keys().copied().collect();
+    depois
+        .modelo()
+        .faces
+        .keys()
+        .copied()
+        .filter(|f| !antigas.contains(f))
+        .collect()
+}
+
+/// Dois contornos iguais, ponto a ponto, a 1e-9 m.
+fn iguais(a: &[DVec3], b: &[DVec3]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.distance(*y) < 1e-9)
+}
+
+/// As faces fora de `de_p` ficaram como estavam (mesmo id, mesma geometria).
+fn fora_de_p_iguais(antes: &ModeloLivre, depois: &ModeloLivre, de_p: &BTreeSet<u32>) {
+    let (pa, pd) = (faces_em_metros(antes), faces_em_metros(depois));
+    for (f, pts) in pa.iter().filter(|(f, _)| !de_p.contains(f)) {
+        assert_eq!(pd.get(f), Some(pts), "face {f} fora de P ficou igual");
+    }
+}
+
+/// Um passo que leva as faces de P pela função `f` (metros) e deixa as demais como estavam.
+fn conferir_so_p_mudou(
+    antes: &ModeloLivre,
+    depois: &ModeloLivre,
+    de_p: &BTreeSet<u32>,
+    f: impl Fn(DVec3) -> DVec3,
+) {
+    let (pa, pd) = (faces_em_metros(antes), faces_em_metros(depois));
+    assert_eq!(pd.len(), pa.len(), "quantidade de faces");
+    for (id, pts) in &pa {
+        if de_p.contains(id) {
+            let esperado: Vec<DVec3> = pts.iter().map(|q| f(*q)).collect();
+            assert!(
+                iguais(&pd[id], &esperado),
+                "face {id} de P: {:?} != {:?}",
+                pd[id],
+                esperado
+            );
+        }
+    }
+    fora_de_p_iguais(antes, depois, de_p);
+}
+
+/// Círculo de 0,15 m no topo de A (centro em 0,3; 0,3; 0,6), por centro e um ponto do raio.
+fn circulo_no_topo_de_a(s: &mut Sessao, id: Id<ObjetoLivre>) {
+    s.definir_ferramenta(Ferramenta::Circulo);
+    clicar_no(s, id, v(0.3, 0.3, 0.6));
+    clicar_no(s, id, v(0.45, 0.3, 0.6));
+}
+
+/// g1: a Trena mede de canto a canto (600 mm no rodapé de A) sem criar nada, e uma guia por uma aresta de A nasce
+/// sem mexer na geometria nem nos grupos. Com P fechado e com P aberto; o estado de abrir P não muda.
+#[test]
+fn g1_trena_de_canto_a_canto_e_guia_por_aresta_de_a_com_p_fechado_e_aberto() {
+    for aberto in [false, true] {
+        let (m, p, _) = cena(false);
+        let (mut s, id) = sessao_com_chave(&m);
+        if aberto {
+            s.abrir_grupo(p);
+        }
+        let antes = modelo_do(&s, id);
+        let guias = quantas_guias(&s, id);
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        let versao = s.versao_do_projeto();
+        clicar_no(&mut s, id, v(0.0, 0.0, 0.0));
+        clicar_no(&mut s, id, v(0.6, 0.0, 0.0));
+        let medida = s.guias().last().copied().expect("há medida");
+        assert!(
+            (medida.distancia - 600.0).abs() < 1e-6,
+            "aberto {aberto}: distância {}",
+            medida.distancia
+        );
+        assert_eq!(
+            s.versao_do_projeto(),
+            versao,
+            "aberto {aberto}: medir não é passo"
+        );
+        assert_eq!(
+            quantas_guias(&s, id),
+            guias,
+            "aberto {aberto}: medir não cria guia"
+        );
+        // Guia pela aresta de baixo da frente de A, até a face da frente, a 400 mm dela.
+        clicar_no(&mut s, id, v(0.2, 0.0, 0.0));
+        clicar_no(&mut s, id, v(0.35, 0.0, 0.4));
+        assert_eq!(
+            quantas_guias(&s, id),
+            guias + 1,
+            "aberto {aberto}: a guia nasce"
+        );
+        let depois = modelo_do(&s, id);
+        assert_eq!(
+            faces_em_metros(&depois),
+            faces_em_metros(&antes),
+            "aberto {aberto}: geometria igual"
+        );
+        assert_eq!(
+            grupos_do(&depois),
+            grupos_do(&antes),
+            "aberto {aberto}: grupos iguais"
+        );
+        assert_eq!(
+            s.grupo_em_edicao(),
+            if aberto { Some(p) } else { None },
+            "aberto {aberto}: o estado aberto não muda"
+        );
+    }
+}
+
+/// g2: Girar e Escala sem escolha sobre P fechado: o clique pega P e o gesto vale para A e C. Um passo cada;
+/// B e Q ficam como estavam; desfazer duas vezes volta ao modelo de antes.
+#[test]
+fn g2_girar_e_escala_sem_escolha_sobre_p_fechado_pegam_o_grupo_e_valem_para_a_e_c() {
+    let (m, p, _) = cena(false);
+    let (mut s, id) = sessao_com_chave(&m);
+    let antes = modelo_do(&s, id);
+    let de_p = faces_de(&antes, p);
+    let versao = s.versao_do_projeto();
+    // Girar 90° em torno de Z pela origem, um canto da caixa de A.
+    s.definir_ferramenta(Ferramenta::Girar);
+    clicar_no(&mut s, id, v(0.0, 0.0, 0.0));
+    s.alternar_trava_na_edicao(EixoMundo::Z);
+    clicar_no(&mut s, id, v(0.6, 0.0, 0.0));
+    digitar(&mut s, "90");
+    s.enter_do_rodape();
+    let girado = modelo_do(&s, id);
+    conferir_so_p_mudou(&antes, &girado, &de_p, |w| DVec3::new(-w.y, w.x, w.z));
+    assert_eq!(s.versao_do_projeto(), versao + 1, "o giro é um passo");
+    // Escala de 2 pela mesma origem.
+    s.definir_ferramenta(Ferramenta::Escala);
+    clicar_no(&mut s, id, v(0.0, 0.0, 0.0));
+    clicar_no(&mut s, id, v(0.6, 0.0, 0.0));
+    digitar(&mut s, "2");
+    s.enter_do_rodape();
+    let escalado = modelo_do(&s, id);
+    conferir_so_p_mudou(&girado, &escalado, &de_p, |w| w * 2.0);
+    fora_de_p_iguais(&antes, &escalado, &de_p);
+    assert_eq!(s.versao_do_projeto(), versao + 2, "a escala é outro passo");
+    // Desfazer volta um passo de cada vez.
+    assert!(s.desfazer().is_some(), "desfazer a escala");
+    assert_eq!(
+        faces_em_metros(&modelo_do(&s, id)),
+        faces_em_metros(&girado),
+        "volta ao giro"
+    );
+    assert!(s.desfazer().is_some(), "desfazer o giro");
+    assert_eq!(
+        faces_em_metros(&modelo_do(&s, id)),
+        faces_em_metros(&antes),
+        "volta ao de antes"
+    );
+}
+
+/// g3: Mover sem escolha com P aberto pega só o alvo sob o cursor, como numa peça comum (o controle é a mesma
+/// cena com a chave desligada). Sobre B não pega nada, dá a frase de fora e P continua aberto.
+#[test]
+fn g3_mover_sem_escolha_com_p_aberto_pega_so_o_alvo_sob_o_cursor() {
+    let (m, p, _) = cena(false);
+    // Controle: a mesma cena com a chave desligada, sobre a face de cima de A.
+    let (mut controle, id_c) = sessao_com(&m);
+    controle.definir_clique_em_grupo(false);
+    controle.definir_ferramenta(Ferramenta::Mover);
+    let sobre_a = pixel_do_ponto(&mut controle, id_c, v(0.3, 0.3, 0.6));
+    controle.fita_mover(sobre_a.0, sobre_a.1);
+    let pega_controle = controle.pegos_para_mover();
+    assert!(!pega_controle.is_empty(), "o controle pega a face");
+
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    s.definir_ferramenta(Ferramenta::Mover);
+    let pixel_a = pixel_do_ponto(&mut s, id, v(0.3, 0.3, 0.6));
+    s.fita_mover(pixel_a.0, pixel_a.1);
+    assert_eq!(
+        s.pegos_para_mover(),
+        pega_controle,
+        "com P aberto, pega o que pegaria uma peça comum"
+    );
+    // Sobre B, a caixa comum vizinha: não pega nada, dá a frase de fora e P continua aberto.
+    clicar_no(&mut s, id, v(0.9, 0.3, 0.6));
+    assert!(s.pegos_para_mover().is_empty(), "sobre B não pega nada");
+    assert_eq!(s.mensagem(), FRASE_FORA, "a frase de fora");
+    assert!(!s.mover_tem_pegada(), "sem partida sobre B");
+    assert_eq!(s.grupo_em_edicao(), Some(p), "P continua aberto");
+}
+
+/// g4: com P fechado, o círculo no topo de A nasce solto e P fica igual. Com P aberto, nasce na peça de A (que já
+/// era de P), e nenhuma peça nova nasce.
+#[test]
+fn g4_circulo_no_topo_de_a_com_p_fechado_nasce_solto_e_com_p_aberto_fica_no_grupo_de_a() {
+    let (m, p, _) = cena(false);
+    // Fechado.
+    let (mut s, id) = sessao_com_chave(&m);
+    let antes = modelo_do(&s, id);
+    circulo_no_topo_de_a(&mut s, id);
+    let depois = modelo_do(&s, id);
+    let novas = faces_novas(&antes, &depois);
+    assert!(!novas.is_empty(), "fechado: o círculo fez face");
+    assert!(
+        novas.is_disjoint(&faces_de(&depois, p)),
+        "fechado: o círculo está fora de P"
+    );
+    assert_eq!(
+        faces_de(&depois, p),
+        faces_de(&antes, p),
+        "fechado: P tem as mesmas faces"
+    );
+    assert_eq!(
+        pontos_de_p(&depois, p),
+        pontos_de_p(&antes, p),
+        "fechado: P tem os mesmos pontos"
+    );
+
+    // Aberto.
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    let antes = modelo_do(&s, id);
+    let filhas_antes = pecas_filhas(&antes, p);
+    circulo_no_topo_de_a(&mut s, id);
+    let depois = modelo_do(&s, id);
+    let novas = faces_novas(&antes, &depois);
+    assert!(!novas.is_empty(), "aberto: o círculo fez face");
+    let filhas = pecas_filhas(&depois, p);
+    assert_eq!(
+        filhas.len(),
+        filhas_antes.len(),
+        "aberto: nenhuma peça nova"
+    );
+    for f in &novas {
+        let dona = filhas
+            .iter()
+            .find(|(_, fs)| fs.contains(f))
+            .map(|(g, _)| *g)
+            .expect("aberto: a face nova é de uma peça de P");
+        assert!(
+            filhas_antes.contains_key(&dona),
+            "aberto: a face nova é da peça que já era de A"
+        );
+    }
+}
+
+/// g5: com P aberto, retângulo só sobre B nasce em peça nova filha de P, e B fica como estava.
+#[test]
+fn g5_desenho_so_sobre_b_com_p_aberto_nasce_em_peca_nova_filha_de_p_e_b_fica_igual() {
+    let (m, p, _) = cena(false);
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    let antes = modelo_do(&s, id);
+    let filhas_antes = pecas_filhas(&antes, p);
+    // Retângulo no topo de B (caixa comum em x 0,6 a 1,2 m), longe de A.
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    clicar_no(&mut s, id, v(0.7, 0.1, 0.6));
+    mover_para(&mut s, id, v(1.1, 0.5, 0.6));
+    clicar_no(&mut s, id, v(1.1, 0.5, 0.6));
+    let depois = modelo_do(&s, id);
+    let novas = faces_novas(&antes, &depois);
+    assert!(!novas.is_empty(), "o retângulo fez face");
+    let filhas = pecas_filhas(&depois, p);
+    assert_eq!(
+        filhas.len(),
+        filhas_antes.len() + 1,
+        "uma peça nova filha de P"
+    );
+    let nova = filhas
+        .iter()
+        .find(|(g, _)| !filhas_antes.contains_key(g))
+        .map(|(_, fs)| fs.clone())
+        .expect("a peça nova");
+    assert!(novas.is_subset(&nova), "o retângulo está na peça nova");
+    // B (e Q) de fora de P: como estavam.
+    fora_de_p_iguais(&antes, &depois, &faces_de(&antes, p));
+}
+
+/// g6: com P aberto, a Borracha sobre a linha-guia da aresta de A apaga a guia e nada mais.
+#[test]
+fn g6_borracha_sobre_linha_guia_com_p_aberto_apaga_a_guia_e_nada_mais() {
+    let (mut m, p, _) = cena(false);
+    criar_linha_guia(&mut m, v(0.0, 0.0, 0.6), v(1.0, 0.0, 0.0)).expect("guia");
+    let (mut s, id) = sessao_com_chave(&m);
+    s.abrir_grupo(p);
+    let antes = modelo_do(&s, id);
+    let guias = quantas_guias(&s, id);
+    assert_eq!(guias, 1, "a guia está no objeto");
+    s.definir_ferramenta(Ferramenta::Borracha);
+    // Sobre a aresta de B, que é de fora: a aresta não sai, a guia sim. Sobre uma aresta de P vale a aresta, como sempre.
+    let de = pixel_do_ponto(&mut s, id, v(0.8, 0.0, 0.6));
+    let ate = pixel_do_ponto(&mut s, id, v(1.0, 0.0, 0.6));
+    s.borracha_apertar(de);
+    s.borracha_arrastar(de, ate);
+    s.borracha_soltar();
+    assert_eq!(quantas_guias(&s, id), guias - 1, "a guia sai");
+    assert_eq!(
+        faces_em_metros(&modelo_do(&s, id)),
+        faces_em_metros(&antes),
+        "nada mais sai"
+    );
+    assert_eq!(s.grupo_em_edicao(), Some(p), "P continua aberto");
+}
+
+/// g7: com P bloqueado, Agrupar (Grupo(P) e B escolhidos) recusa com a frase do grupo bloqueado. Com uma peça
+/// bloqueada dentro de P, Juntar (Grupo(P) e B escolhidos) recusa com a frase da peça. Nas duas, sem passo.
+#[test]
+fn g7_grupo_bloqueado_e_peca_bloqueada_recusam_agrupar_e_juntar_sem_passo() {
+    const FRASE_BLOQUEADO: &str = "o grupo está bloqueado";
+
+    // P bloqueado.
+    let (mut m, p, _) = cena(false);
+    m.operar(None, |x| {
+        x.groups.get_mut(&p).expect("P").locked = true;
+        Ok(())
+    })
+    .expect("bloqueia P");
+    let (mut s, id) = sessao_com_chave(&m);
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    clicar_com(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    clicar_com(&mut s, id, v(0.9, 0.3, 0.6), ctrl());
+    assert!(
+        s.escolhidos_livres().contains(&AlvoRef::Grupo(p)),
+        "P na escolha"
+    );
+    let antes = modelo_do(&s, id);
+    let versao = s.versao_do_projeto();
+    s.agrupar_escolhidos_livres();
+    assert_eq!(
+        s.mensagem(),
+        FRASE_BLOQUEADO,
+        "agrupar: a frase do grupo bloqueado"
+    );
+    assert_eq!(s.versao_do_projeto(), versao, "agrupar: sem passo");
+    assert_eq!(
+        faces_em_metros(&modelo_do(&s, id)),
+        faces_em_metros(&antes),
+        "agrupar: modelo igual"
+    );
+
+    // Uma peça bloqueada dentro de P.
+    let (mut m, p, _) = cena(false);
+    let filha = *pecas_filhas(&m, p).keys().next().expect("P tem peças");
+    m.operar(None, |x| {
+        x.groups.get_mut(&filha).expect("peça de P").locked = true;
+        Ok(())
+    })
+    .expect("bloqueia a peça");
+    let (mut s, id) = sessao_com_chave(&m);
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    clicar_com(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    clicar_com(&mut s, id, v(0.9, 0.3, 0.6), ctrl());
+    assert!(
+        s.escolhidos_livres().contains(&AlvoRef::Grupo(p)),
+        "P na escolha"
+    );
+    let antes = modelo_do(&s, id);
+    let versao = s.versao_do_projeto();
+    assert!(!s.juntar_livres(), "juntar: recusado");
+    assert_eq!(
+        s.mensagem(),
+        "Há uma peça bloqueada no grupo.",
+        "juntar: a frase da peça bloqueada"
+    );
+    assert_eq!(s.versao_do_projeto(), versao, "juntar: sem passo");
+    assert_eq!(
+        faces_em_metros(&modelo_do(&s, id)),
+        faces_em_metros(&antes),
+        "juntar: modelo igual"
     );
 }

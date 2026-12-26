@@ -88,15 +88,6 @@ pub fn ligar(ctx: &Ctx) {
     }
     {
         let ctx = ctx.clone();
-        ui.on_escolher_grupo_todo(move || {
-            ctx.com_estado_e_janela(|app, e| {
-                e.projeto.sessao.escolher_o_grupo_todo();
-                crate::redesenhar(app, e);
-            });
-        });
-    }
-    {
-        let ctx = ctx.clone();
         ui.on_abrir_grupo(move || {
             ctx.com_estado_e_janela(|app, e| {
                 e.projeto.sessao.abrir_grupo_escolhido();
@@ -334,7 +325,7 @@ mod testes {
 
     /// Prova de fonte: o painel não se lê sem a janela. Cada botão do grupo chama o método da sessão e redesenha.
     #[test]
-    fn os_tres_botoes_do_grupo_chamam_a_sessao() {
+    fn os_dois_botoes_do_grupo_chamam_a_sessao() {
         let codigo = include_str!("decoracao_ui.rs");
         let callback = |gancho: &str| -> &str {
             let inicio = codigo
@@ -351,10 +342,6 @@ mod testes {
             (
                 "ui.on_desagrupar(",
                 "e.projeto.sessao.desagrupar_escolhidos_livres();",
-            ),
-            (
-                "ui.on_escolher_grupo_todo(",
-                "e.projeto.sessao.escolher_o_grupo_todo();",
             ),
         ];
         for (gancho, chamada) in pares {

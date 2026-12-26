@@ -661,7 +661,6 @@ fn s12_juntar_duas_pecas_encostadas_agrupadas_fica_uma_peca_no_mesmo_grupo() {
     let b = peca(&mut m, v(0.6, 0.0, 0.0));
     let g = agrupar_em(&mut m, &[a, b]);
     let (mut s, id) = sessao_com(&m);
-    // Juntar atua nas peças dentro de um grupo aberto: as duas faces são de peças diferentes.
     s.abrir_grupo(g);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     clicar(&mut s, id, v(0.9, 0.3, 0.6), ctrl());

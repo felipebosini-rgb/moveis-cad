@@ -1,6 +1,6 @@
 # Grupos no modelo livre
 
-Como o clique, as ferramentas e o painel tratam os grupos do modelo livre. O código da regra está em `crates/modelo_livre/src/grupos.rs` (o que é grupo e o que há nele), `crates/editor/src/escolha.rs` (`RegraDeGrupo`, o alvo do clique) e `crates/editor/src/sessao/grupos_livres.rs` (abrir, fechar, agrupar e desagrupar).
+Como o clique e as ferramentas do modelo livre tratam os grupos. O código da regra está em `crates/modelo_livre/src/grupos.rs` (o que é grupo e o que há nele), `crates/editor/src/escolha.rs` (`RegraDeGrupo`, o alvo do clique) e `crates/editor/src/sessao/grupos_livres.rs` (abrir, fechar, agrupar e desagrupar).
 
 ## O que é um grupo
 

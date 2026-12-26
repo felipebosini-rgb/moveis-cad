@@ -179,6 +179,89 @@ fn faces_em_metros(m: &ModeloLivre) -> BTreeMap<u32, Vec<DVec3>> {
         .collect()
 }
 
+/// Tudo o que define as faces e as arestas cujo grupo passa em `fica`: a face, com o grupo, os pontos do contorno e
+/// dos furos; a aresta, com o grupo e as duas pontas. Um mapa para as faces e outro para as arestas, pelo id.
+fn fotografia(
+    m: &ModeloLivre,
+    fica: impl Fn(Option<u32>) -> bool,
+) -> (BTreeMap<u32, String>, BTreeMap<u32, String>) {
+    let md = m.modelo();
+    let faces = md
+        .faces
+        .iter()
+        .filter(|(_, f)| fica(f.group))
+        .map(|(id, f)| {
+            let contorno: Vec<DVec3> = f.outer.iter().map(|i| md.vertices[i].p).collect();
+            let furos: Vec<Vec<DVec3>> = f
+                .holes
+                .iter()
+                .map(|h| h.iter().map(|i| md.vertices[i].p).collect())
+                .collect();
+            (*id, format!("{:?} {:?} {:?}", f.group, contorno, furos))
+        })
+        .collect();
+    let arestas = md
+        .edges
+        .iter()
+        .filter(|(_, e)| fica(e.group))
+        .map(|(id, e)| {
+            (
+                *id,
+                format!(
+                    "{:?} {:?} {:?}",
+                    e.group, md.vertices[&e.a].p, md.vertices[&e.b].p
+                ),
+            )
+        })
+        .collect();
+    (faces, arestas)
+}
+
+/// A face de cima de `m` (todos os pontos do contorno em z 0,6 m) com x entre `x0` e `x1` (m, tolerância 1e-6).
+/// Tem de haver uma só.
+fn topo_entre(m: &ModeloLivre, x0: f64, x1: f64) -> u32 {
+    let md = m.modelo();
+    let achadas: Vec<u32> = md
+        .faces
+        .iter()
+        .filter(|(_, f)| {
+            f.outer.iter().all(|i| {
+                let p = md.vertices[i].p;
+                (p.z - 0.6).abs() < 1e-6 && p.x >= x0 - 1e-6 && p.x <= x1 + 1e-6
+            })
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(
+        achadas.len(),
+        1,
+        "uma só face de cima entre x {x0} e {x1}: {achadas:?}"
+    );
+    achadas[0]
+}
+
+/// As faces e arestas de `antes` que `fica` deixa passar ficam iguais em `depois`. O que é novo em `depois` (o
+/// círculo, o retângulo) não entra: só os ids que já existiam em `antes`.
+fn fora_iguais_nos_antigos(
+    antes: &ModeloLivre,
+    depois: &ModeloLivre,
+    fica: impl Fn(Option<u32>) -> bool,
+) {
+    let (faces_a, arestas_a) = fotografia(antes, &fica);
+    let (faces_d, arestas_d) = fotografia(depois, &fica);
+    let (todas_faces, todas_arestas) = fotografia(antes, |_| true);
+    let faces_d: BTreeMap<u32, String> = faces_d
+        .into_iter()
+        .filter(|(id, _)| todas_faces.contains_key(id))
+        .collect();
+    let arestas_d: BTreeMap<u32, String> = arestas_d
+        .into_iter()
+        .filter(|(id, _)| todas_arestas.contains_key(id))
+        .collect();
+    assert_eq!(faces_d, faces_a, "faces fora de P iguais");
+    assert_eq!(arestas_d, arestas_a, "arestas fora de P iguais");
+}
+
 /// As faces de `p` (com as ocultas), pelo id.
 fn faces_de(m: &ModeloLivre, p: u32) -> BTreeSet<u32> {
     modelo_livre::grupos::expandir_grupo(m.modelo(), p)
@@ -990,12 +1073,28 @@ fn g4_circulo_no_topo_de_a_com_p_fechado_nasce_solto_e_com_p_aberto_fica_no_grup
         pontos_de_p(&antes, p),
         "fechado: P tem os mesmos pontos"
     );
+    let grupos_de_p: BTreeSet<u32> = std::iter::once(p)
+        .chain(pecas_filhas(&antes, p).into_keys())
+        .collect();
+    let de_p = |g: Option<u32>| g.is_some_and(|x| grupos_de_p.contains(&x));
+    assert_eq!(
+        fotografia(&depois, de_p),
+        fotografia(&antes, de_p),
+        "fechado: P igual, com furos e arestas"
+    );
+    fora_iguais_nos_antigos(&antes, &depois, |g| !de_p(g));
 
     // Aberto.
     let (mut s, id) = sessao_com_chave(&m);
     s.abrir_grupo(p);
     let antes = modelo_do(&s, id);
     let filhas_antes = pecas_filhas(&antes, p);
+    let topo_a = topo_entre(&antes, 0.0, 0.6);
+    let a = *filhas_antes
+        .iter()
+        .find(|(_, fs)| fs.contains(&topo_a))
+        .map(|(g, _)| g)
+        .expect("aberto: o topo de A é de uma peça de P");
     circulo_no_topo_de_a(&mut s, id);
     let depois = modelo_do(&s, id);
     let novas = faces_novas(&antes, &depois);
@@ -1012,10 +1111,7 @@ fn g4_circulo_no_topo_de_a_com_p_fechado_nasce_solto_e_com_p_aberto_fica_no_grup
             .find(|(_, fs)| fs.contains(f))
             .map(|(g, _)| *g)
             .expect("aberto: a face nova é de uma peça de P");
-        assert!(
-            filhas_antes.contains_key(&dona),
-            "aberto: a face nova é da peça que já era de A"
-        );
+        assert_eq!(dona, a, "aberto: a face nova é da peça A");
     }
 }
 
@@ -1049,9 +1145,15 @@ fn g5_desenho_so_sobre_b_com_p_aberto_nasce_em_peca_nova_filha_de_p_e_b_fica_igu
     assert!(novas.is_subset(&nova), "o retângulo está na peça nova");
     // B (e Q) de fora de P: como estavam.
     fora_de_p_iguais(&antes, &depois, &faces_de(&antes, p));
+    let grupos_de_p: BTreeSet<u32> = std::iter::once(p)
+        .chain(filhas_antes.keys().copied())
+        .collect();
+    fora_iguais_nos_antigos(&antes, &depois, |g| {
+        !g.is_some_and(|x| grupos_de_p.contains(&x))
+    });
 }
 
-/// g6: com P aberto, a Borracha sobre a linha-guia da aresta de A apaga a guia e nada mais.
+/// g6: com P aberto, a Borracha sobre a linha-guia que passa pela aresta de B apaga a guia e nada mais.
 #[test]
 fn g6_borracha_sobre_linha_guia_com_p_aberto_apaga_a_guia_e_nada_mais() {
     let (mut m, p, _) = cena(false);
@@ -1077,8 +1179,9 @@ fn g6_borracha_sobre_linha_guia_com_p_aberto_apaga_a_guia_e_nada_mais() {
     assert_eq!(s.grupo_em_edicao(), Some(p), "P continua aberto");
 }
 
-/// g7: com P bloqueado, Agrupar (Grupo(P) e B escolhidos) recusa com a frase do grupo bloqueado. Com uma peça
-/// bloqueada dentro de P, Juntar (Grupo(P) e B escolhidos) recusa com a frase da peça. Nas duas, sem passo.
+/// g7: com P bloqueado, Agrupar (Grupo(P) e B escolhidos) recusa com a frase do grupo bloqueado, e Juntar com
+/// "Uma das peças está num grupo bloqueado.". Com uma peça bloqueada dentro de P, Juntar e Agrupar recusam com
+/// "Há uma peça bloqueada no grupo.". Nas quatro, sem passo e com o modelo igual.
 #[test]
 fn g7_grupo_bloqueado_e_peca_bloqueada_recusam_agrupar_e_juntar_sem_passo() {
     const FRASE_BLOQUEADO: &str = "o grupo está bloqueado";
@@ -1094,11 +1197,22 @@ fn g7_grupo_bloqueado_e_peca_bloqueada_recusam_agrupar_e_juntar_sem_passo() {
     s.definir_ferramenta(Ferramenta::Selecionar);
     clicar_com(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     clicar_com(&mut s, id, v(0.9, 0.3, 0.6), ctrl());
+    let topo_b = topo_entre(&m, 0.6, 1.2);
+    assert_eq!(
+        s.escolhidos_livres().len(),
+        2,
+        "a escolha é P e a face de cima de B"
+    );
     assert!(
         s.escolhidos_livres().contains(&AlvoRef::Grupo(p)),
         "P na escolha"
     );
+    assert!(
+        s.escolhidos_livres().contains(&AlvoRef::Face(topo_b)),
+        "a face de cima de B na escolha"
+    );
     let antes = modelo_do(&s, id);
+    let foto = fotografia(&antes, |_| true);
     let versao = s.versao_do_projeto();
     s.agrupar_escolhidos_livres();
     assert_eq!(
@@ -1111,6 +1225,18 @@ fn g7_grupo_bloqueado_e_peca_bloqueada_recusam_agrupar_e_juntar_sem_passo() {
         faces_em_metros(&modelo_do(&s, id)),
         faces_em_metros(&antes),
         "agrupar: modelo igual"
+    );
+    assert!(!s.juntar_livres(), "juntar: recusado");
+    assert_eq!(
+        s.mensagem(),
+        "Uma das peças está num grupo bloqueado.",
+        "juntar: a frase de grupo com peça bloqueada"
+    );
+    assert_eq!(s.versao_do_projeto(), versao, "juntar: sem passo");
+    assert_eq!(
+        fotografia(&modelo_do(&s, id), |_| true),
+        foto,
+        "juntar: grupos iguais"
     );
 
     // Uma peça bloqueada dentro de P.
@@ -1125,11 +1251,22 @@ fn g7_grupo_bloqueado_e_peca_bloqueada_recusam_agrupar_e_juntar_sem_passo() {
     s.definir_ferramenta(Ferramenta::Selecionar);
     clicar_com(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     clicar_com(&mut s, id, v(0.9, 0.3, 0.6), ctrl());
+    let topo_b = topo_entre(&m, 0.6, 1.2);
+    assert_eq!(
+        s.escolhidos_livres().len(),
+        2,
+        "a escolha é P e a face de cima de B"
+    );
     assert!(
         s.escolhidos_livres().contains(&AlvoRef::Grupo(p)),
         "P na escolha"
     );
+    assert!(
+        s.escolhidos_livres().contains(&AlvoRef::Face(topo_b)),
+        "a face de cima de B na escolha"
+    );
     let antes = modelo_do(&s, id);
+    let foto = fotografia(&antes, |_| true);
     let versao = s.versao_do_projeto();
     assert!(!s.juntar_livres(), "juntar: recusado");
     assert_eq!(
@@ -1142,5 +1279,21 @@ fn g7_grupo_bloqueado_e_peca_bloqueada_recusam_agrupar_e_juntar_sem_passo() {
         faces_em_metros(&modelo_do(&s, id)),
         faces_em_metros(&antes),
         "juntar: modelo igual"
+    );
+    s.agrupar_escolhidos_livres();
+    assert_eq!(
+        s.mensagem(),
+        "Há uma peça bloqueada no grupo.",
+        "agrupar: a frase da peça bloqueada"
+    );
+    assert_eq!(
+        s.versao_do_projeto(),
+        versao,
+        "agrupar (peça bloqueada): sem passo"
+    );
+    assert_eq!(
+        fotografia(&modelo_do(&s, id), |_| true),
+        foto,
+        "agrupar (peça bloqueada): grupos iguais"
     );
 }

@@ -258,6 +258,22 @@ A memória de reimportação (que evita ler de novo o mesmo arquivo) guardava um
 
 O pico da leitura não muda (é o da OpenSKP). O `.glb` limpo e o laudo dos três arquivos saíram iguais aos de antes. Medido antes da devolução de memória livre da seção anterior, que não altera os bytes vivos.
 
+### Uma peça por vez (26/12/2026)
+
+A OpenSKP abre todas as peças (definições com geometria) ao mesmo tempo. Em arquivo de 32 MiB ou mais, a leitura agora abre uma, converte, guarda o resultado pequeno e fecha (módulo `duas_passadas`, só com a API pública da OpenSKP). Na dúvida, o arquivo é lido inteiro, como antes, e o motivo fica em `Relatorio::leitura_inteira`. Uma rodada (MB), antes (já com a devolução da memória livre) e depois:
+
+| Medida | 161 MB | 194 MB | 229 MB |
+|---|---:|---:|---:|
+| Pico vivo da leitura | 2005 → 1039 | 1739 → 1109 | 3600 → 2318 |
+| Pico residente em "preparada" | 2187 → 2178 | 1657 → 1506 | 3499 → 2602 |
+| Pico residente em "na vista" | 3620 → 3549 | 2370 → 2366 | 4354 → 4313 |
+| Tempo da leitura pela OpenSKP (s) | 18,5 → 21,9 | 14,2 → 19,2 | 32,6 → 31,0 |
+
+1. Os três arquivos reais saem com a mesma `InstancedScene`, o mesmo `.glb` limpo e o mesmo laudo, sem cair na reserva.
+2. A tabela foi medida antes de "Importação sem cópias da cena". Com as três mudanças juntas (memória livre, sem cópias, uma peça por vez), o pico residente do processo ao importar, salvar e reabrir passou de 4797 para 2415 MB (161 MB), de 3532 para 1733 MB (194 MB) e de 6709 para 2954 MB (229 MB). O pico continua na vista 3D: ler em lotes a peça grande, que faz o pico da leitura, só compensa depois de baixar a vista.
+3. Os avisos do relatório passaram a sair em ordem alfabética e sem repetição, para não dependerem da ordem de leitura.
+4. O ganho no Windows não foi medido.
+
 ### Peso do arquivo, salvar e reabrir (26/12/2026)
 
 Cinco rodadas por arquivo: memória é o maior valor, tempo é a mediana. MB = 1024².

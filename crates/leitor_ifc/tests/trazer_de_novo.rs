@@ -1666,15 +1666,6 @@ fn com_piso_e_forro(piso: Revestimento, forro: Revestimento) -> String {
     )
 }
 
-/// Como `com_piso_e_forro`, com o cômodo de `altura` mm (o de `com_comodo` é de 2.600 mm).
-fn com_altura_do_comodo(ifc: String, altura: f64) -> String {
-    trocar(
-        ifc,
-        "#809=IFCEXTRUDEDAREASOLID(#808,#5,#7,2600.);",
-        &format!("#809=IFCEXTRUDEDAREASOLID(#808,#5,#7,{altura:.3});"),
-    )
-}
-
 /// O piso e o forro do projeto (o cômodo da seção tem um de cada).
 fn piso_e_forro(p: &Projeto) -> (Id<Piso>, Id<Forro>) {
     let piso = p.pisos().iter().map(|(id, _)| id).next().expect("um piso");
@@ -1710,11 +1701,6 @@ fn avisos_de(avisos: &[leitor_ifc::AvisoIfc], codigo: &str) -> Vec<String> {
         .filter(|a| a.codigo == codigo)
         .map(|a| a.texto.clone())
         .collect()
-}
-
-/// Os pés-direitos gravados nos cômodos do projeto (um, na seção).
-fn pes_direitos_dos_comodos(p: &Projeto) -> Vec<Option<f64>> {
-    p.comodos().iter().map(|(_, c)| c.pe_direito).collect()
 }
 
 /// 1: o arquivo que não mudou, depois de o programa ter o acabamento e a espessura digitados, não muda nada.
@@ -2127,65 +2113,4 @@ fn nome_com_espaco_no_fim_conta_como_o_nome_aparado() {
         ]
     );
     confere(&p, ("Porcelanato", 35.0), ("Gesso", 20.0));
-}
-
-/// 13: o forro do arquivo tem 2.250 + 150 mm e a pessoa digita 50 mm. Depois da importação, o pé-direito do cômodo é
-/// o do arquivo, 2.400 mm: a espessura digitada fica (50), o cômodo não ganha pé-direito próprio além desse, e não sai
-/// o IR026 de "não cabe".
-#[test]
-fn forro_que_a_pessoa_afinou_cabe_no_pe_direito_do_arquivo_sem_mexer_no_comodo() {
-    let forro_150 = Revestimento {
-        altura: 2250.0,
-        espessura: Some(150.0),
-        ..FORRO_DO_ARQUIVO
-    };
-    let c = comum_(com_piso_e_forro(PISO_DO_ARQUIVO, forro_150));
-    let mut p = aplicar(&c);
-    digitar(&mut p, ("Porcelanato 90x90", 20.0), ("Gesso", 50.0));
-    let c2 = comum_(com_altura_do_comodo(
-        com_piso_e_forro(PISO_DO_ARQUIVO, forro_150),
-        2400.0,
-    ));
-    let resumo = trazer(&mut p, &c2);
-    assert!(
-        avisos_de(&resumo.avisos, "IR026").is_empty(),
-        "{:?}",
-        resumo.avisos
-    );
-    let (_, id_forro) = piso_e_forro(&p);
-    let forro = p.forros().obter(id_forro).expect("forro");
-    assert_eq!((forro.altura, forro.espessura), (2250.0, 50.0));
-    assert_eq!(pes_direitos_dos_comodos(&p), vec![Some(2400.0)]);
-}
-
-/// 14: o pavimento baixa de 2.800 para 2.500 mm no arquivo, e a pessoa tinha digitado 150 mm no forro (que cabe nos
-/// 2.800). A espessura digitada fica, e o cômodo fica com 2.800 mm próprios, com o aviso IR026.
-#[test]
-fn forro_digitado_que_cabia_no_pe_direito_antigo_fica_e_o_comodo_guarda_o_que_cabe() {
-    let forro_20 = Revestimento {
-        altura: 2400.0,
-        espessura: Some(20.0),
-        ..FORRO_DO_ARQUIVO
-    };
-    let c = comum_(com_altura_do_comodo(
-        com_piso_e_forro(PISO_DO_ARQUIVO, forro_20),
-        2800.0,
-    ));
-    let mut p = aplicar(&c);
-    digitar(&mut p, ("Porcelanato 90x90", 20.0), ("Gesso", 150.0));
-    let c2 = comum_(com_altura_do_comodo(
-        com_piso_e_forro(PISO_DO_ARQUIVO, forro_20),
-        2500.0,
-    ));
-    let resumo = trazer(&mut p, &c2);
-    assert_eq!(
-        avisos_de(&resumo.avisos, "IR026"),
-        vec![
-            "o forro ou um ponto do cômodo não cabe no pé-direito de 2500 mm: o cômodo ficou com 2800 mm".to_string()
-        ]
-    );
-    let (_, id_forro) = piso_e_forro(&p);
-    let forro = p.forros().obter(id_forro).expect("forro");
-    assert_eq!((forro.altura, forro.espessura), (2400.0, 150.0));
-    assert_eq!(pes_direitos_dos_comodos(&p), vec![Some(2800.0)]);
 }

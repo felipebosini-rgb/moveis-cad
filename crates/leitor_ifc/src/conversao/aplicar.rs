@@ -479,7 +479,7 @@ impl Conversao {
         let mut mapas = Mapas::default();
         // Antes de qualquer inserção.
         let depois = NiveisDepois::calcular(self, tx.projeto());
-        let alturas = AlturasDosComodos::calcular(self, tx.projeto(), reimportar);
+        let alturas = AlturasDosComodos::calcular(self, tx.projeto());
         let mut ap = Aplicacao::nova(self, tx.projeto(), resumo);
 
         for (id, nivel) in &self.niveis {

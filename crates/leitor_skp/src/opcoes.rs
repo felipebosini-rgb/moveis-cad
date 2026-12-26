@@ -5,9 +5,10 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 /// Tamanho máximo do arquivo em disco: 256 MB (base 1024). Não sobe sem subir também o limite do
-/// `.axarq` (`arquivo::Limites::max_entrada`, 256 MB por recurso): o .skp original é gravado dentro
-/// do projeto quando a limpeza muda o visual, e acima desse limite a importação falharia só na
-/// confirmação. O teste em `crates/editor/tests/limite_do_skp.rs` amarra os dois limites: quem
+/// `.axarq` (`arquivo::Limites::max_entrada`, 256 MB por recurso), que vale para a versão limpa: o
+/// projeto não guarda o .skp (só nome, tamanho e SHA-256), mas o limite segue igual ao do `.axarq`;
+/// subir é decisão separada, depois de baixar o pico de memória. O teste em
+/// `crates/editor/tests/limite_do_skp.rs` amarra os dois limites: quem
 /// subir um sobe o outro. Três arquivos reais de 161 a 229 MB ficam abaixo dele (ver
 /// `docs/leitor-skp-achados.md`). A OpenSKP lê o arquivo inteiro na memória e monta o modelo em
 /// seguida, e o pico de memória cresce com o conteúdo descomprimido: esse pico (3,4 a 6,7 GB na

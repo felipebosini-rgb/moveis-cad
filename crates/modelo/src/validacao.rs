@@ -47,8 +47,9 @@ use crate::livre::{
     MAX_ELEMENTOS_DO_MODELO_LIVRE, MAX_PROFUNDIDADE_DO_MODELO_LIVRE, ObjetoLivre, Secao,
 };
 use crate::malha::{
-    ChaveDoLaudo, DefeitoParametrico, MAX_CODIGOS_QUARENTENA, MAX_PARTES_OCULTAS,
-    MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha, ObjetoParametrico, Quarentena,
+    ChaveDoLaudo, DefeitoParametrico, LIMITE_NOME_DO_ARQUIVO, MAX_CODIGOS_QUARENTENA,
+    MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha,
+    ObjetoParametrico, Quarentena,
 };
 use crate::medida::Medida;
 use crate::movel::Movel;
@@ -897,7 +898,32 @@ fn quarentena_e_laudo(o: IdQualquer, m: &ObjetoMalha) -> R {
     if let Some(chave) = &m.laudo {
         validar_chave_do_laudo(o, chave)?;
     }
+    if let Some(a) = &m.arquivo_original {
+        texto(
+            o,
+            "arquivo_original.nome",
+            &a.nome,
+            LIMITE_NOME_DO_ARQUIVO,
+            true,
+            false,
+        )?;
+        if !sha256_bom(&a.sha256) {
+            return Err(Erro::TextoInvalido {
+                objeto: o,
+                campo: "arquivo_original.sha256".to_owned(),
+                motivo: "o SHA-256 do arquivo precisa ter 64 caracteres hexadecimais minúsculos",
+            });
+        }
+    }
     Ok(())
+}
+
+/// SHA-256 em texto: 64 caracteres `0-9` e `a-f`, sem maiúscula.
+fn sha256_bom(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn validar_quarentena(o: IdQualquer, q: &Quarentena) -> R {
@@ -946,12 +972,7 @@ fn validar_quarentena(o: IdQualquer, q: &Quarentena) -> R {
 }
 
 fn validar_chave_do_laudo(o: IdQualquer, chave: &ChaveDoLaudo) -> R {
-    let hash_bom = chave.hash_recurso.len() == 64
-        && chave
-            .hash_recurso
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if !hash_bom {
+    if !sha256_bom(&chave.hash_recurso) {
         return Err(Erro::TextoInvalido {
             objeto: o,
             campo: "laudo.hash_recurso".to_owned(),

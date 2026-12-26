@@ -492,6 +492,17 @@ fn etapas_da_leitura_saem_na_ordem() {
         medidas[5].pico_da_etapa,
         medidas[1].pico_da_etapa
     );
+    // Só Linux gnu: depois da leitura, a memória livre do alocador volta ao sistema (`malloc_trim`), então o
+    // residente do resultado entregue tem de ficar abaixo da metade do residente da medição das chapas.
+    if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        let residente = |m: &Medida| m.residente.as_ref().map(|r| r.agora);
+        if let (Some(chapas), Some(entregue)) = (residente(&medidas[6]), residente(&medidas[7])) {
+            assert!(
+                entregue < chapas / 2,
+                "resultado entregue ({entregue} bytes de residente) não ficou abaixo da metade da medição das chapas ({chapas} bytes)"
+            );
+        }
+    }
     escrever_stderr(&tabela("gerado 40 x 500", &medidas));
 }
 

@@ -110,7 +110,6 @@ pub struct SaidaCorrecaoBloco {
     objeto: Id<ObjetoMalha>,
     esperado: ObjetoMalha,
     correcoes: usize,
-    muda_o_visual: bool,
     nova_posicao: Option<Transformacao>,
     novas_ocultas: Vec<ParteDaMalha>,
     novas_impressoes: Vec<ImpressaoDaParte>,
@@ -168,7 +167,6 @@ impl EntradaCorrecaoBloco {
             ));
         }
 
-        let muda_o_visual = feitas.iter().any(|c| c.muda_o_visual);
         let deslocamento_b07_mm = crate::faxina::extrair_deslocamento_b07(&feitas);
         // Mesmo caminho da Faxina (Q8b): normaliza o eixo, grava a versão limpa GLB (em metros) e
         // relê. A unidade e a cena guardadas são as do GLB, não as do OBJ.
@@ -209,7 +207,6 @@ impl EntradaCorrecaoBloco {
             objeto,
             esperado,
             correcoes: feitas.len(),
-            muda_o_visual,
             nova_posicao,
             novas_ocultas,
             novas_impressoes,
@@ -769,9 +766,10 @@ impl Sessao {
         )
     }
 
-    /// Troca o recurso guardando o original. `trecho` é o que o crédito do acervo passa a dizer da
+    /// Troca o recurso registrando o arquivo recebido em `arquivo_original` (o projeto guarda só a
+    /// impressão digital dele). `trecho` é o que o crédito do acervo passa a dizer da
     /// malha (ver [`ObjetoMalha::registrar_mudanca_de_malha`]): a malha simplificada, as texturas reduzidas.
-    pub(crate) fn trocar_recurso_preservando_original(
+    pub(crate) fn trocar_recurso_registrando_arquivo(
         &mut self,
         objeto: Id<ObjetoMalha>,
         novo_recurso: Id<Recurso>,
@@ -793,7 +791,7 @@ impl Sessao {
         objeto: Id<ObjetoMalha>,
         novo_recurso: Id<Recurso>,
         nova_chave_de_laudo: Option<ChaveDoLaudo>,
-        preservar_original: bool,
+        registrar_arquivo: bool,
         limpar_mm_por_unidade: bool,
         trecho: &str,
     ) -> Result<(), ErroQuarentena> {
@@ -811,6 +809,11 @@ impl Sessao {
             .clone();
         let nome = atual.nome.clone();
         let recurso_anterior = atual.recurso;
+        let registro_arquivo = if registrar_arquivo {
+            self.registro_ao_trocar_recurso(&atual)
+        } else {
+            None
+        };
         let unidade_nova = if limpar_mm_por_unidade {
             None
         } else {
@@ -836,11 +839,10 @@ impl Sessao {
             .projeto
             .transacao(&format!("Trocar recurso de {nome}"), move |tx| {
                 tx.alterar(objeto, |m| {
-                    if preservar_original
-                        && m.recurso_original.is_none()
-                        && recurso_anterior != novo_recurso
+                    if recurso_anterior != novo_recurso
+                        && let Some(registro) = &registro_arquivo
                     {
-                        m.recurso_original = Some(recurso_anterior);
+                        m.arquivo_original = Some(registro.clone());
                     }
                     if recurso_anterior != novo_recurso {
                         // A malha deixou de ser a gerada: a receita sai.
@@ -863,27 +865,7 @@ impl Sessao {
                     }
                 })?;
                 if recurso_anterior != novo_recurso {
-                    let projeto = tx.projeto();
-                    let citado_por_imagem = projeto.materiais().iter().any(|(_, m)| {
-                        m.textura == Some(recurso_anterior)
-                            || m.aparencia
-                                .as_ref()
-                                .and_then(|a| a.mapas.as_ref())
-                                .is_some_and(|mapas| {
-                                    mapas.relevo == Some(recurso_anterior)
-                                        || mapas.rugosidade == Some(recurso_anterior)
-                                })
-                    });
-                    let citado_por_malha = projeto.malhas().iter().any(|(_, m)| {
-                        m.recurso == recurso_anterior
-                            || m.recurso_original == Some(recurso_anterior)
-                    });
-                    if !citado_por_imagem
-                        && !citado_por_malha
-                        && projeto.recursos().contem(recurso_anterior)
-                    {
-                        tx.remover(recurso_anterior)?;
-                    }
+                    super::eletro::remover_recurso_sem_uso(tx, recurso_anterior)?;
                 }
                 Ok(())
             })
@@ -1060,8 +1042,8 @@ impl Sessao {
     ///
     /// - Se sobrar algum achado `Bloqueante` depois da correção, devolve
     ///   [`ResultadoCorrecaoBloco::SobrouBloqueante`] avisando que não deu, sem mudar o projeto.
-    /// - Caso contrário, gera a versão limpa (`.glb`), guarda o original em `recurso_original`
-    ///   apenas se alguma correção mudou o visual (decisão 1), atualiza o laudo e tira o bloco da
+    /// - Caso contrário, gera a versão limpa (`.glb`), registra o arquivo recebido em
+    ///   `arquivo_original` (se o bloco ainda não tem registro), atualiza o laudo e tira o bloco da
     ///   quarentena numa única transação de desfazer/refazer.
     pub fn corrigir_bloco(
         &mut self,
@@ -1126,7 +1108,6 @@ impl Sessao {
             objeto,
             esperado,
             correcoes,
-            muda_o_visual,
             nova_posicao,
             novas_ocultas,
             novas_impressoes,
@@ -1147,6 +1128,7 @@ impl Sessao {
             .find(|(_, r)| r.hash == novo_hash)
             .map(|(id, _)| id);
 
+        let registro_arquivo = self.registro_ao_trocar_recurso(&esperado);
         let chave_laudo = nova_chave.clone();
         let (novo_recurso_id, registro) = self
             .projeto
@@ -1160,16 +1142,13 @@ impl Sessao {
                     }),
                 };
                 tx.alterar(objeto, |m| {
-                    if muda_o_visual
-                        && m.recurso_original.is_none()
-                        && recurso_anterior != novo_recurso
-                    {
-                        m.recurso_original = Some(recurso_anterior);
-                    }
                     if recurso_anterior != novo_recurso {
                         // A malha mudou: a receita de eletrodoméstico gerado não vale mais.
                         m.parametrico = None;
                         m.registrar_mudanca_de_malha(modelo::TRECHO_MALHA_CORRIGIDA);
+                        if let Some(registro) = &registro_arquivo {
+                            m.arquivo_original = Some(registro.clone());
+                        }
                     }
                     m.recurso = novo_recurso;
                     // GLB está em metros: a unidade do OBJ/DXF original não vale mais no bloco.
@@ -1184,6 +1163,9 @@ impl Sessao {
                     m.partes_em_quarentena.clear();
                     m.impressoes_das_partes_em_quarentena.clear();
                 })?;
+                if recurso_anterior != novo_recurso {
+                    super::eletro::remover_recurso_sem_uso(tx, recurso_anterior)?;
+                }
                 Ok(novo_recurso)
             })
             .map_err(ErroQuarentena::Projeto)?;

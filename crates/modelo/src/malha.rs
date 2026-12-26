@@ -151,11 +151,15 @@ pub struct ArquivoRecebido {
 
 impl ArquivoRecebido {
     /// Monta a impressão digital arrumando só o nome, para o registro nunca impedir uma importação: fica
-    /// o trecho depois da última `/` ou `\`, saem os caracteres de controle, tira os espaços das pontas,
-    /// corta em [`LIMITE_NOME_DO_ARQUIVO`] caracteres e, se sobrar vazio, vale `"arquivo"`.
+    /// o trecho depois da última `/` ou `\`, saem os caracteres proibidos no crédito (controle, marcas de
+    /// direção, largura zero e formatação invisível, ver [`caractere_proibido_no_credito`]), tira os espaços
+    /// das pontas, corta em [`LIMITE_NOME_DO_ARQUIVO`] caracteres e, se sobrar vazio, vale `"arquivo"`.
     pub fn novo(nome: &str, tamanho: u64, sha256: String) -> Self {
         let sem_pasta = nome.rsplit(['/', '\\']).next().unwrap_or("");
-        let sem_controle: String = sem_pasta.chars().filter(|c| !c.is_control()).collect();
+        let sem_controle: String = sem_pasta
+            .chars()
+            .filter(|c| !caractere_proibido_no_credito(*c))
+            .collect();
         let cortado: String = sem_controle
             .trim()
             .chars()

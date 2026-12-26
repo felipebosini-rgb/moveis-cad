@@ -183,7 +183,7 @@ Três arquivos reais, anônimos (sem nome de arquivo, ambiente ou pessoa). MB = 
 | 194 MB | 460 MB | 1,5 milhão | 16 s | pico 3,4 GB | 194 + 72 MB |
 | 229 MB | 761 MB | 3,4 milhões | 24 s, pico 3,6 GB | pico 6,7 GB | 229 + 102 MB |
 
-O limite de arquivo sobe de 200 MB para 256 MB. Ele não sobe sem o limite do `.axarq` (`arquivo::Limites::max_entrada`, 256 MB por recurso), porque o .skp original é guardado dentro do projeto quando a limpeza muda o visual: acima de 256 MB a importação falharia só na confirmação. Os três arquivos reais cabem. O limite de bytes descomprimidos fica em 1 GB, só para VFF (ver a tabela de limites), e os três arquivos ficam abaixo dele. O pico de memória da importação completa continua alto (pendência 1).
+O limite de arquivo sobe de 200 MB para 256 MB. Ele não sobe sem o limite do `.axarq` (`arquivo::Limites::max_entrada`, 256 MB por recurso), porque o limite vale para a versão limpa gravada no projeto (o .skp não é guardado: só nome, tamanho e SHA-256): acima de 256 MB a confirmação falharia. Os três arquivos reais cabem. O limite de bytes descomprimidos fica em 1 GB, só para VFF (ver a tabela de limites), e os três arquivos ficam abaixo dele. O pico de memória da importação completa continua alto (pendência 1).
 
 ## Memória por etapa (26/12/2026, na nuvem, Linux, release)
 
@@ -239,7 +239,7 @@ Todos em `crates/leitor_skp/src/opcoes.rs`.
 
 | Limite | Valor | Por quê |
 |---|---|---|
-| Tamanho do arquivo | 256 MB | Medido com três arquivos reais de 161 a 229 MB (ver "Arquivos reais"). Não sobe sem subir também o limite do `.axarq` (256 MB por recurso), que guarda o .skp original no projeto. A OpenSKP lê o arquivo inteiro e monta o modelo depois: o pico de memória da importação (3,4 a 6,7 GB) é a pendência 1. |
+| Tamanho do arquivo | 256 MB | Medido com três arquivos reais de 161 a 229 MB (ver "Arquivos reais"). Não sobe sem subir também o limite do `.axarq` (256 MB por recurso), que vale para a versão limpa gravada no projeto (o .skp não é guardado: só nome, tamanho e SHA-256). A OpenSKP lê o arquivo inteiro e monta o modelo depois: o pico de memória da importação (3,4 a 6,7 GB) é a pendência 1. |
 | Bytes descomprimidos (VFF) | 1 GB | Barra a bomba de descompressão e vale só para VFF (SketchUp 2021 ou mais novo). O clássico (até 2020) não passa por esta conta, e nenhum clássico grande foi medido. Os três arquivos reais declaram de 460 MB a 761 MB, abaixo do limite. A bomba de referência passa do limite por 11 KB. No limite, o pico de memória projetado na importação completa é de uns 9 GB (estimativa: 9 vezes o declarado), e ele cresce com o conteúdo descomprimido. |
 | Tempo máximo | 30 s | Igual ao `leitor_dwg`. A maioria das leituras leva menos de 1 ms; o maior fixture converte em 0,6 s. |
 | Triângulos (definições) | 4.000.000 | Igual ao `max_triangulos_lidos` do importador. |

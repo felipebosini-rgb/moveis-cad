@@ -897,7 +897,7 @@ pub fn aplicar_plano_faxina(
         .map(|r| (r.hash.clone(), r.nome_arquivo.clone()))
         .collect();
     let atualizacoes = plano.atualizacoes_objetos;
-    // Registro do arquivo recebido de cada bloco que troca de recurso
+    // Registro do arquivo recebido de cada bloco que troca de recurso.
     // Os bytes ficam na sessão, não no plano: calcula-se aqui, antes da transação.
     let registros: Vec<Option<modelo::ArquivoRecebido>> = atualizacoes
         .iter()
@@ -999,7 +999,8 @@ pub fn aplicar_plano_faxina(
             }
 
             // 4. Passo 4b: remover recursos sem citação (órfãos, incluindo texturas dos materiais
-            //    removidos e recursos antigos de blocos que não precisaram guardar original).
+            //    removidos e o recurso antigo de um bloco que trocou de recurso e não guarda original,
+            //    que sai aqui por ter ficado sem citação).
             let rec_citados = recursos_citados(tx.projeto());
             let rec_orfaos: Vec<Id<Recurso>> = tx
                 .projeto()

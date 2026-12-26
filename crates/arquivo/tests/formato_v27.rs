@@ -1,8 +1,9 @@
 //! O exemplo da versão 27 do formato (D8, M1a): um projeto com as sete vistas de detalhamento de
 //! marcenaria (`TipoDaVista::DetalheDeMarcenaria`, uma por `ConteudoDaMarcenaria`, e um segundo corte) e
 //! uma cota da vista externa ligada a dois cantos de chapas do móvel (`ReferenciaObjeto::Chapa`) abre, é
-//! igual ao esperado e faz ida e volta sem perda; o projeto da versão 26 abre e, regravado, muda só o
-//! número da versão; o programa atual recusa arquivo de versão mais nova.
+//! igual ao esperado e faz ida e volta sem perda; a novidade da 27, o bloco `0x5c0` com a impressão
+//! digital do arquivo recebido (`arquivo_original`), também; o projeto da versão 26 abre e, regravado,
+//! muda só o número da versão; o programa atual recusa arquivo de versão mais nova.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v27/`, e o ZIP real
 //! `tests/dados/exemplo-v27.axarq` (gravado pelo programa de hoje e **nunca mais regravado**).
@@ -181,8 +182,9 @@ pub fn cota_do_exemplo() -> Cota {
 }
 
 /// O projeto do exemplo da versão 27: o da versão 25 (o da 17, com o crédito CC-BY 4.0 e as duas medidas
-/// travadas da cozinha) mais as sete vistas de marcenaria e a cota ligada a chapas. Os exemplos antigos são
-/// de `tests/dados/`.
+/// travadas da cozinha) mais as sete vistas de marcenaria, a cota ligada a chapas e o bloco `0x5c0`, com a
+/// impressão digital do arquivo recebido (`arquivo_original`), que é a novidade da 27. Os exemplos antigos
+/// são de `tests/dados/`.
 pub fn projeto_completo_v27() -> Projeto {
     let mut p = projeto_completo_v17();
     let id_malha: Id<ObjetoMalha> = fixo(0x3c);
@@ -509,9 +511,9 @@ fn projeto_v26_regrava_so_a_versao() {
     let bytes = fs::read(dados("exemplo-v26.axarq")).expect("o exemplo da versão 26 existe");
     let original = ConteinerZip
         .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
-        .expect("o ZIP do exemplo v25 abre");
+        .expect("o ZIP do exemplo v26 abre");
     let lido = Pacote::de_entradas(original.clone(), &Limites::default())
-        .expect("o exemplo v25 abre no programa atual");
+        .expect("o exemplo v26 abre no programa atual");
     for (n, (nome, definicao)) in vistas_do_exemplo().into_iter().enumerate() {
         assert_eq!(
             lido.projeto.vistas().obter(fixo(0x5a0 + n as u128)),

@@ -453,6 +453,13 @@ fn arquivo_recebido_novo_arruma_so_o_nome() {
 }
 
 #[test]
+fn arquivo_recebido_novo_tira_marcas_de_direcao_e_largura_zero_do_nome() {
+    let sha = "0".repeat(64);
+    let nome = ArquivoRecebido::novo("a\u{202E}b\u{200B}.skp", 1, sha).nome;
+    assert_eq!(nome, "ab.skp");
+}
+
+#[test]
 fn validacao_recusa_impressao_digital_com_nome_ou_sha_invalidos() {
     let ok = || "0".repeat(64);
     let com_nome = |nome: String| ArquivoRecebido {

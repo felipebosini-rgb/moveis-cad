@@ -307,6 +307,7 @@ impl Sessao {
             .ok_or_else(|| ErroImportar::Eletrodomestico("a malha nova não existe".into()))?;
         let posicao = posicao_com_costas_no_lugar(&antigo.posicao, antiga, &nova);
         let recurso_anterior = antigo.recurso;
+        let original_anterior = antigo.recurso_original;
         let ((), registro) = self
             .projeto
             .transacao(passo, |tx| {
@@ -332,14 +333,10 @@ impl Sessao {
                 })?;
                 tx.remover(novo_id)?;
                 if recurso_anterior != novo.recurso {
-                    let livre = {
-                        let projeto = tx.projeto();
-                        !recurso_citado(&projeto, recurso_anterior)
-                            && projeto.recursos().contem(recurso_anterior)
-                    };
-                    if livre {
-                        tx.remover(recurso_anterior)?;
-                    }
+                    remover_recurso_sem_uso(tx, recurso_anterior)?;
+                }
+                if let Some(original) = original_anterior {
+                    remover_recurso_sem_uso(tx, original)?;
                 }
                 Ok(())
             })
@@ -397,6 +394,22 @@ pub(super) fn recurso_citado(
                 })
     });
     por_malha || por_imagem
+}
+
+/// Tira `recurso` da tabela se ele ainda está nela e nenhuma malha nem imagem o cita. Se ainda é
+/// citado, ou se já não está na tabela, não faz nada.
+pub(super) fn remover_recurso_sem_uso(
+    tx: &mut modelo::Tx<'_>,
+    recurso: Id<modelo::Recurso>,
+) -> Result<(), modelo::Erro> {
+    let livre = {
+        let projeto = tx.projeto();
+        !recurso_citado(&projeto, recurso) && projeto.recursos().contem(recurso)
+    };
+    if livre {
+        tx.remover(recurso)?;
+    }
+    Ok(())
 }
 
 /// Apaga o eletrodoméstico `id` na transação `tx` (quem chama escolhe o passo de desfazer). O GLB

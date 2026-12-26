@@ -659,7 +659,8 @@ impl Sessao {
             let Some(rec_limpo) = self.projeto.obter(malha.recurso) else {
                 continue;
             };
-            // Arquivo recebido diferente do limpo: o bloco teve correção visual e não entra no cache.
+            // Arquivo recebido diferente do limpo: o hash em uso não é o do arquivo que a pessoa trouxe, e o
+            // bloco pode ter tido correção visual. Não entra na memória; no pior caso o exame é refeito.
             if malha
                 .arquivo_original
                 .as_ref()
@@ -1046,6 +1047,7 @@ impl Sessao {
         self.sair_do_modo_antes_de_agir();
         let nome = antigo.nome.clone();
         let recurso_anterior = antigo.recurso;
+        let original_anterior = antigo.recurso_original;
         let passo_importar = format!(
             "Importar {} (troca de {nome})",
             importacao.nome_do_arquivo()
@@ -1100,27 +1102,10 @@ impl Sessao {
                 })?;
                 tx.remover(novo_id)?;
                 if recurso_anterior != novo.recurso {
-                    let projeto = tx.projeto();
-                    let citado_por_malha = projeto.malhas().iter().any(|(_, m)| {
-                        m.recurso == recurso_anterior
-                            || m.recurso_original == Some(recurso_anterior)
-                    });
-                    let citado_por_imagem = projeto.materiais().iter().any(|(_, m)| {
-                        m.textura == Some(recurso_anterior)
-                            || m.aparencia
-                                .as_ref()
-                                .and_then(|a| a.mapas.as_ref())
-                                .is_some_and(|mapas| {
-                                    mapas.relevo == Some(recurso_anterior)
-                                        || mapas.rugosidade == Some(recurso_anterior)
-                                })
-                    });
-                    if !citado_por_malha
-                        && !citado_por_imagem
-                        && projeto.recursos().contem(recurso_anterior)
-                    {
-                        tx.remover(recurso_anterior)?;
-                    }
+                    super::eletro::remover_recurso_sem_uso(tx, recurso_anterior)?;
+                }
+                if let Some(original) = original_anterior {
+                    super::eletro::remover_recurso_sem_uso(tx, original)?;
                 }
                 ultimo_passo(tx)
             });

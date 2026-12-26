@@ -865,14 +865,7 @@ impl Sessao {
                     }
                 })?;
                 if recurso_anterior != novo_recurso {
-                    let livre = {
-                        let projeto = tx.projeto();
-                        !super::eletro::recurso_citado(&projeto, recurso_anterior)
-                            && projeto.recursos().contem(recurso_anterior)
-                    };
-                    if livre {
-                        tx.remover(recurso_anterior)?;
-                    }
+                    super::eletro::remover_recurso_sem_uso(tx, recurso_anterior)?;
                 }
                 Ok(())
             })
@@ -1171,14 +1164,7 @@ impl Sessao {
                     m.impressoes_das_partes_em_quarentena.clear();
                 })?;
                 if recurso_anterior != novo_recurso {
-                    let livre = {
-                        let projeto = tx.projeto();
-                        !super::eletro::recurso_citado(&projeto, recurso_anterior)
-                            && projeto.recursos().contem(recurso_anterior)
-                    };
-                    if livre {
-                        tx.remover(recurso_anterior)?;
-                    }
+                    super::eletro::remover_recurso_sem_uso(tx, recurso_anterior)?;
                 }
                 Ok(novo_recurso)
             })

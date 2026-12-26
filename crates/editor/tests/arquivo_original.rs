@@ -661,21 +661,54 @@ fn reimportar_com_correcao_visual_depois_de_salvar_e_reabrir_refaz_a_leitura() {
 
 #[test]
 fn glb_sadio_ja_limpo_e_reaproveitado_na_reimportacao() {
+    // Primeira sessão: importa o .glb sadio e guarda os bytes da versão limpa, a que fica em uso.
     let bytes = glb_de(CUBO_OBJ);
-    let mut s = Sessao::nova();
-    let imp1 = s
-        .preparar_importacao(&bytes, "cubo_sadio.glb", &SemRecursos)
-        .expect("primeira");
-    s.confirmar_importacao(&imp1, ComoEntra::Decoracao)
-        .expect("confirmar");
+    let mut primeira = Sessao::nova();
+    let (_, bloco_sadio) = importar_e_confirmar(&mut primeira, &bytes, "cubo_sadio.glb");
+    let em_uso_sadio = primeira
+        .projeto()
+        .obter(bloco_sadio.recurso)
+        .expect("recurso limpo")
+        .clone();
+    let limpo = primeira.arquivos_dos_recursos()[&em_uso_sadio.hash]
+        .conteudo_no_arquivo()
+        .into_owned();
 
-    let imp2 = s
-        .preparar_importacao(&bytes, "cubo_sadio_copia.glb", &SemRecursos)
-        .expect("segunda");
-    assert!(
-        imp2.reaproveitado(),
-        "o .glb sadio já limpo é reaproveitado"
+    // Sessão nova: importa esses bytes limpos. O registro do arquivo recebido tem o SHA-256 deles,
+    // que tem de ser o do recurso em uso (a limpeza não pode mudar os bytes de um .glb já limpo).
+    let mut segunda = Sessao::nova();
+    let (_, bloco) = importar_e_confirmar(&mut segunda, &limpo, "cubo_limpo.glb");
+    let em_uso = segunda
+        .projeto()
+        .obter(bloco.recurso)
+        .expect("recurso em uso")
+        .clone();
+    let tamanho_em_uso = segunda.arquivos_dos_recursos()[&em_uso.hash]
+        .conteudo_no_arquivo()
+        .len();
+    let registro = bloco
+        .arquivo_original
+        .clone()
+        .expect("registro da importação");
+    assert_eq!(
+        registro.sha256, em_uso.hash,
+        "recebido: SHA-256 {} e {} bytes; em uso: SHA-256 {} e {} bytes",
+        registro.sha256, registro.tamanho, em_uso.hash, tamanho_em_uso
     );
+
+    // Salva, reabre e importa os mesmos bytes: o bloco limpo entra na memória de reimportação.
+    let dir = pasta_temporaria("glb-sadio-limpo");
+    let caminho = dir.join("cubo.axarq");
+    salvar_sessao_em(&segunda, &caminho);
+    let (mut reaberta, _doc) = abrir_sessao_de(&caminho);
+    let imp = reaberta
+        .preparar_importacao(&limpo, "cubo_limpo_copia.glb", &SemRecursos)
+        .expect("reimportar");
+    assert!(
+        imp.reaproveitado(),
+        "o .glb sadio já limpo é reaproveitado depois de salvar e reabrir"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -712,6 +745,97 @@ fn trocar_por_outro_arquivo_grava_o_registro_novo_e_desfazer_devolve_o_antigo() 
         desfeito.arquivo_original,
         Some(registro_antigo),
         "desfazer devolve o registro do arquivo antigo"
+    );
+}
+
+/// Trocar um bloco antigo (`.glb` limpo + `.obj` original, cada um na sua entrada da tabela) tira da
+/// tabela os dois recursos que só ele citava; desfazer a troca devolve o bloco e os dois.
+#[test]
+fn trocar_bloco_antigo_tira_o_limpo_e_o_original_da_tabela_e_desfazer_devolve() {
+    let limpo = glb_de(CUBO_DUPLICADO_OBJ);
+    let original = CUBO_OBJ.as_bytes();
+    let m = projeto_com_blocos(("glb", &limpo), Some(("obj", original)), 1);
+    let mut s = m.sessao;
+    let id = m.objetos[0];
+    let original_id = m.original.expect("recurso original");
+    let hash_limpo = sha256_hex(&limpo);
+    let hash_original = sha256_hex(original);
+    let antes = json(s.projeto());
+    let bloco_antes = s.projeto().obter(id).expect("bloco").clone();
+
+    let novo = glb_de(CUBO_OBJ);
+    let imp = s
+        .preparar_importacao(&novo, "cubo_novo.glb", &SemRecursos)
+        .expect("preparar o arquivo novo");
+    s.trocar_por_arquivo_importado(id, &imp, ComoEntra::Decoracao)
+        .expect("trocar");
+
+    let trocado = s.projeto().obter(id).expect("bloco trocado").clone();
+    assert_eq!(
+        trocado.recurso_original, None,
+        "o bloco novo não tem original"
+    );
+    assert!(
+        s.projeto().recursos().contem(trocado.recurso),
+        "o recurso novo está na tabela"
+    );
+    assert!(
+        !s.projeto().recursos().contem(m.principal),
+        "o .glb limpo antigo sai da tabela"
+    );
+    assert!(
+        !s.projeto().recursos().contem(original_id),
+        "o .obj original antigo sai da tabela"
+    );
+
+    // A troca são dois passos, como sempre foi: a troca e a importação do bloco novo.
+    assert!(s.desfazer().is_some());
+    assert_eq!(*s.projeto().obter(id).expect("bloco"), bloco_antes);
+    assert!(
+        s.projeto().recursos().contem(m.principal),
+        "o desfazer devolve o .glb limpo"
+    );
+    assert!(
+        s.projeto().recursos().contem(original_id),
+        "o desfazer devolve o .obj original"
+    );
+    assert!(s.desfazer().is_some());
+    assert!(!s.pode_desfazer());
+    assert_eq!(json(s.projeto()), antes, "o projeto volta igual");
+    assert!(s.arquivos_dos_recursos().contains_key(&hash_limpo));
+    assert!(s.arquivos_dos_recursos().contains_key(&hash_original));
+}
+
+/// Outra cópia que ainda cita o mesmo original (e o mesmo limpo) impede que eles saiam da tabela.
+#[test]
+fn trocar_bloco_antigo_mantem_o_original_que_outra_copia_cita() {
+    let limpo = glb_de(CUBO_DUPLICADO_OBJ);
+    let original = CUBO_OBJ.as_bytes();
+    let m = projeto_com_blocos(("glb", &limpo), Some(("obj", original)), 2);
+    let mut s = m.sessao;
+    let (primeiro, segundo) = (m.objetos[0], m.objetos[1]);
+    let original_id = m.original.expect("recurso original");
+
+    let novo = glb_de(CUBO_OBJ);
+    let imp = s
+        .preparar_importacao(&novo, "cubo_novo.glb", &SemRecursos)
+        .expect("preparar o arquivo novo");
+    s.trocar_por_arquivo_importado(primeiro, &imp, ComoEntra::Decoracao)
+        .expect("trocar o primeiro");
+
+    let outra = s.projeto().obter(segundo).expect("a outra cópia").clone();
+    assert_eq!(
+        outra.recurso_original,
+        Some(original_id),
+        "a outra cópia ainda cita o original"
+    );
+    assert!(
+        s.projeto().recursos().contem(original_id),
+        "o original citado pela outra cópia fica na tabela"
+    );
+    assert!(
+        s.projeto().recursos().contem(m.principal),
+        "o limpo citado pela outra cópia fica na tabela"
     );
 }
 

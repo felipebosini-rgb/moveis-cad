@@ -168,8 +168,22 @@ pub const CREDITO_EXTRA: Credito = Credito {
     licenca: "CC BY 4.0",
 };
 
-/// Os créditos da aba, na ordem do desenho: os fixos e, se os modelos extras estão no pacote ou na
-/// instalação (e no disco), o do extra no fim.
+/// Os créditos do leitor de .rvt, só com o programa compilado com a chave `rvt` (`PacoteInfo::leitor_de_revit`).
+pub const CREDITOS_DO_REVIT: [Credito; 2] = [
+    Credito {
+        nome: "rvt",
+        uso: "Leitura de projetos do Revit, em teste (© 2026 Griffin Long)",
+        licenca: "Apache-2.0",
+    },
+    Credito {
+        nome: "windows-sys",
+        uso: "Limite de memória da leitura do Revit (© Microsoft)",
+        licenca: "MIT ou Apache-2.0",
+    },
+];
+
+/// Os créditos da aba, na ordem do desenho: os fixos, os do leitor de .rvt, se o programa o leva, e, se os
+/// modelos extras estão no pacote ou na instalação (e no disco), o do extra no fim.
 pub fn creditos_para(entrada: &Entrada) -> Vec<Credito> {
     let no_pacote = entrada
         .pacote
@@ -181,6 +195,9 @@ pub fn creditos_para(entrada: &Entrada) -> Vec<Credito> {
         .as_ref()
         .is_some_and(|i| i.componentes.iter().any(|c| c == COMPONENTE_EXTRA));
     let mut lista = CREDITOS.to_vec();
+    if entrada.pacote.leitor_de_revit {
+        lista.extend(CREDITOS_DO_REVIT);
+    }
     if no_pacote || instalado {
         lista.push(CREDITO_EXTRA);
     }
@@ -219,6 +236,8 @@ pub struct PacoteInfo {
     pub componentes: Vec<ComponentePacote>,
     /// Tamanho em bytes do executável do instalador (inclui o overlay ZIP quando houver).
     pub tamanho_instalador: u64,
+    /// O programa do pacote leva o leitor de .rvt: é o instalador de teste.
+    pub leitor_de_revit: bool,
 }
 
 /// Uma instalação achada pelo `main` (registro do Windows ou `instalacao.json` na pasta).
@@ -1840,6 +1859,7 @@ mod testes {
                 versao: "1.2.0".into(),
                 componentes,
                 tamanho_instalador: 0,
+                leitor_de_revit: false,
             },
             instalacao: instalada.map(|v| InstalacaoAtual {
                 versao: v.into(),
@@ -2131,6 +2151,20 @@ mod testes {
             "Modelos extras, adaptados (© Amazon.com)"
         );
         assert_eq!(CREDITO_EXTRA.licenca, "CC BY 4.0");
+    }
+
+    #[test]
+    fn creditos_do_revit_so_aparecem_com_o_leitor_no_programa() {
+        let mut dados = entrada(10 * GB, None, false);
+        assert_eq!(creditos_para(&dados), CREDITOS);
+        dados.pacote.leitor_de_revit = true;
+        let lista = creditos_para(&dados);
+        assert_eq!(lista[CREDITOS.len()..], CREDITOS_DO_REVIT);
+        assert!(
+            lista
+                .iter()
+                .any(|c| c.nome == "rvt" && c.licenca == "Apache-2.0")
+        );
     }
 
     #[test]

@@ -399,6 +399,11 @@ pub fn janela_pode_fechar(ctx: &Ctx) -> bool {
             e.faixa = TEXTO_ABERTURA_EM_CURSO.into();
             return false;
         }
+        // Uma leitura que trocaria este projeto para aqui: ele não pode ser trocado com a pergunta de salvar, ou o
+        // "Salvar como", na tela.
+        if e.ifc.vai_trocar_o_projeto() {
+            crate::ifc_ui::cancelar(app, e);
+        }
         // Última chance das tabelas de penas que ainda não gravaram.
         e.prancha
             .gravar_tabelas_pendentes(&mut e.projeto.sessao, true);
@@ -543,7 +548,7 @@ pub fn nome_do_projeto_novo(caminho: &Path) -> String {
 
 /// Um modelo, IFC ou planta escolhido no Abrir: troca o projeto atual por um projeto novo, com o
 /// nome do arquivo, e começa a tela de importação dele. Nada entra no projeto antes de a pessoa
-/// confirmar essa tela.
+/// confirmar essa tela. O `.rvt` é lido antes da troca (ver [`trocar_pelo_novo`]).
 fn novo_com_arquivo(
     app: &Janela,
     e: &mut Estado,
@@ -558,9 +563,29 @@ fn novo_com_arquivo(
         return;
     }
     let nome = nome_do_projeto_novo(&caminho);
+    #[cfg(feature = "rvt")]
+    if tipo == TipoDeArquivo::Revit {
+        let novo = crate::ifc_ui::ProjetoNovo::novo(nome, descartar, &e.projeto.sessao);
+        crate::ifc_ui::comecar_revit(app, e, caminho, Some(novo));
+        return;
+    }
     let (novo, aviso) = ProjetoAberto::novo(modelo::Projeto::novo(nome), &e.cfg);
     substituir(app, e, novo, descartar, aviso.into_iter().collect());
     crate::comecar_importacao(app, e, caminho, tipo);
+}
+
+/// O `.rvt` escolhido no Abrir foi lido e convertido: agora sim o projeto atual sai. As alterações dele saem como a
+/// pessoa respondeu antes da leitura; o que mudou depois da resposta fica guardado para recuperar.
+#[cfg(feature = "rvt")]
+pub fn trocar_pelo_novo(app: &Janela, e: &mut Estado, novo: crate::ifc_ui::ProjetoNovo) {
+    let descartar = novo.descartar(&e.projeto.sessao);
+    let mudou = novo.mudou_depois(&e.projeto.sessao) && e.projeto.alterado();
+    let (projeto, aviso) = ProjetoAberto::novo(modelo::Projeto::novo(novo.nome), &e.cfg);
+    let mut textos: Vec<String> = aviso.into_iter().collect();
+    if mudou {
+        textos.push("O projeto anterior mudou durante a leitura: as alterações não salvas ficaram guardadas e são oferecidas quando você o abrir de novo ou, se ele nunca foi salvo, quando abrir o programa.".into());
+    }
+    substituir(app, e, projeto, descartar, textos);
 }
 
 fn abrir_caminho(app: &Janela, e: &mut Estado, caminho: &Path, descartar: bool) {
@@ -1220,7 +1245,7 @@ pub fn tique(app: &Janela, e: &mut Estado) {
         // A perda guardada era do arquivo anterior (um "salvar como" deu trava nova).
         e.trava_perdida_pendente = None;
     }
-    if pode_mostrar_aviso(e.dialogo.is_some(), e.abertura_em_curso.is_some())
+    if pode_mostrar_aviso(e.dialogo.is_some(), vai_trocar_de_projeto(e))
         && let Some(dono) = e.trava_perdida_pendente.take()
     {
         let d = dialogo_trava_perdida(&e.projeto, dono, None);
@@ -1290,13 +1315,18 @@ fn pode_mostrar_aviso(tem_dialogo: bool, tem_abertura: bool) -> bool {
     !tem_dialogo && !tem_abertura
 }
 
+/// Há uma abertura ou uma leitura do Abrir em curso: se der certo, o projeto atual sai.
+fn vai_trocar_de_projeto(e: &Estado) -> bool {
+    e.abertura_em_curso.is_some() || e.ifc.vai_trocar_o_projeto()
+}
+
 /// Mostra o que a entrega ao arquivo e a thread de trabalho descobriram.
 pub fn tratar_eventos(app: &Janela, e: &mut Estado, eventos: Vec<Evento>) {
     for evento in eventos {
         match evento {
             Evento::TravaPerdida { dono } => {
                 let dono = dono.as_ref().map(texto_de_quem);
-                if pode_mostrar_aviso(e.dialogo.is_some(), e.abertura_em_curso.is_some()) {
+                if pode_mostrar_aviso(e.dialogo.is_some(), vai_trocar_de_projeto(e)) {
                     let d = dialogo_trava_perdida(&e.projeto, dono, None);
                     abrir_dialogo(app, e, d);
                 } else {
@@ -1582,6 +1612,33 @@ mod testes {
         );
         // Com uma abertura, o aviso espera: ela pode trocar o projeto, e o aviso é do que saiu.
         assert!(!pode_mostrar_aviso(false, true));
+    }
+
+    /// O `.rvt` pode ser recusado, falhar ou ser cancelado depois de minutos: o projeto aberto não pode sair antes de
+    /// a leitura dar certo. Prova de fonte: o `Estado` da janela só existe no programa de verdade.
+    #[cfg(feature = "rvt")]
+    #[test]
+    fn o_abrir_le_o_revit_antes_de_trocar_o_projeto() {
+        let codigo = include_str!("arquivo_ui.rs");
+        let corpo = |nome: &str| {
+            let inicio = codigo.find(nome).expect("a função existe");
+            let resto = &codigo[inicio..];
+            &resto[..resto.find("\n}\n").expect("o fim da função")]
+        };
+        let abrir = corpo("fn novo_com_arquivo(");
+        let do_revit = abrir
+            .find("TipoDeArquivo::Revit")
+            .expect("o .rvt tem caminho próprio");
+        let sai = do_revit + abrir[do_revit..].find("return;").expect("e ele sai antes");
+        let le = abrir.find("comecar_revit(").expect("começa a ler");
+        let troca = abrir.find("substituir(").expect("os outros trocam já");
+        assert!(do_revit < le && le < sai && sai < troca);
+        // O X da janela para essa leitura antes de perguntar: a troca não pode cair no meio da pergunta de salvar.
+        let fechar = corpo("pub fn janela_pode_fechar(");
+        let para = fechar
+            .find("e.ifc.vai_trocar_o_projeto()")
+            .expect("para a leitura");
+        assert!(para < fechar.find("e.projeto.alterado()").expect("a pergunta"));
     }
 
     #[test]

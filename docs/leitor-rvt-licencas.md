@@ -34,14 +34,14 @@ Este documento lista as dependências normais novas que a prova R0 trouxe para o
 
 A lista é a das entradas novas do `Cargo.lock`.
 
-## Se a rvt for para o programa
+## No programa
 
-Se a `rvt` entrar num binário distribuído, valem estas obrigações (Apache-2.0):
+O instalador de venda não leva a `rvt`. No programa compilado com a chave `rvt`, e só nele, valem as obrigações da Apache-2.0:
 
-- O arquivo `NOTICE` do crate tem que aparecer inteiro na tela Sobre e no instalador.
-- O crédito à `rvt` (Apache-2.0) entra nas mesmas duas telas.
+- O `NOTICE` do crate aparece inteiro na tela Sobre (botão "Aviso da biblioteca rvt") e vai no instalador de teste, junto com a licença.
+- O crédito à `rvt` (Apache-2.0) e à `windows-sys` (MIT ou Apache-2.0) está nas mesmas duas telas.
 
-Isso não é feito nesta prova. É pendência da R2, se a tela de importação for aprovada.
+As cópias da licença e do aviso ficam em `crates/leitor_rvt/licencas/`. Um teste confere que a versão delas é a do `Cargo.lock`.
 
 ## Pontos para o parecer jurídico
 

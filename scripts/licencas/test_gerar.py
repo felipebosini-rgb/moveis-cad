@@ -396,6 +396,11 @@ if args[:2] == ["about", "generate"]:
     manifesto = args[args.index("-m") + 1]
     saida = args[args.index("-o") + 1]
     nomes = [n for n in os.environ["FAKE_NOMES"].split(",") if n]
+    if "--features" in args:
+        # O instalador não tem a chave: o cargo de verdade recusaria.
+        if "instalador" in manifesto:
+            sys.exit(4)
+        nomes.append(args[args.index("--features") + 1])
     if "instalador" in manifesto:
         nomes = ["libm"]
     if modo == "sem_acadrust" and "instalador" not in manifesto:
@@ -437,7 +442,7 @@ class TestPrincipalComFerramentasFalsas(unittest.TestCase):
     def tearDown(self):
         self.pasta.cleanup()
 
-    def rodar(self, modo="ok", nomes=None, cargo=None, cargo_lock=None, avisos=None):
+    def rodar(self, modo="ok", nomes=None, cargo=None, cargo_lock=None, avisos=None, argumentos=()):
         ambiente = dict(self.ambiente, FAKE_CARGO_MODO=modo)
         if nomes is not None:
             ambiente["FAKE_NOMES"] = ",".join(nomes)
@@ -451,7 +456,7 @@ class TestPrincipalComFerramentasFalsas(unittest.TestCase):
                 pilha.enter_context(mock.patch.object(gerar, "AVISOS_FIXOS", avisos))
             saida_padrao, erro = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(saida_padrao), contextlib.redirect_stderr(erro):
-                codigo = gerar.principal(["--saida", str(self.saida)])
+                codigo = gerar.principal(["--saida", str(self.saida), *argumentos])
         return codigo, saida_padrao.getvalue(), erro.getvalue()
 
     def test_caminho_feliz_junta_tudo_e_inclui_a_biblioteca_padrao(self):
@@ -462,6 +467,27 @@ class TestPrincipalComFerramentasFalsas(unittest.TestCase):
         self.assertIn("Copyright da biblioteca padrão.", texto)
         self.assertIn("BIBLIOTECAS DO PROGRAMA", texto)
         self.assertNotIn("os autores listados acima", texto)
+
+    def test_a_rvt_so_entra_com_o_leitor_de_revit(self):
+        notice = gerar.ler_texto(gerar.TEXTOS_DO_REVIT[1][1]).strip()
+        codigo, _, erro = self.rodar(argumentos=["--com-leitor-de-revit"])
+        self.assertEqual(codigo, 0, erro)
+        com = self.saida.read_text(encoding="utf-8")
+        self.assertIn(notice, com)
+        self.assertIn("\n- rvt 1.0.0\n", com)
+
+        codigo, _, erro = self.rodar()
+        self.assertEqual(codigo, 0, erro)
+        sem = self.saida.read_text(encoding="utf-8")
+        self.assertNotIn(notice, sem)
+        self.assertNotIn("rvt (leitura", sem)
+
+        # A biblioteca no programa de venda, por engano, para tudo.
+        self.saida.unlink()
+        codigo, _, erro = self.rodar(nomes=[*gerar.NOMES_NO_PROGRAMA, "rvt"])
+        self.assertEqual(codigo, 1)
+        self.assertIn("programa de venda", erro)
+        self.assertFalse(self.saida.exists())
 
     def test_cargo_about_sem_acadrust_faz_o_script_falhar(self):
         codigo, _, erro = self.rodar(modo="sem_acadrust")

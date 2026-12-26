@@ -26,12 +26,17 @@
 //!
 //! [`situacao_do_movel`] diz o que falta no móvel (material a definir e pendências do motor), e
 //! [`encostados_fora`] lista os móveis encostados nesta parede que a vista não mostra. Nada disso grava.
+//!
+//! Largura maior que a chapa num móvel vazio: [`oferta_de_modulos`] diz se a tela pode perguntar
+//! "Dividir em módulos?" (e de quantos a quantos, e quais são sem aviso), e [`dividir_movel`] cria
+//! os módulos lado a lado num passo só de desfazer. Sem oferta, [`corrigir_movel`] segue como antes.
 
 #![forbid(unsafe_code)]
 
 mod apagar;
 mod avisos;
 mod corrigir;
+mod modulos;
 mod na_face;
 mod pecas;
 mod risco;
@@ -40,6 +45,7 @@ mod situacao;
 pub use apagar::apagar_movel;
 pub use avisos::{AvisoDoMovel, avisos};
 pub use corrigir::{MudancaDoMovel, corrigir_movel};
+pub use modulos::{ModulosCriados, OfertaDeModulos, dividir_movel, oferta_de_modulos};
 pub use na_face::{MovelDaFace, moveis_da_face};
 pub use pecas::{
     ContornoDeDentro, IdDaPeca, LevaJunto, MSG_DENTRO, PecaDoMovel, PecaPosta, PecasNaFace,

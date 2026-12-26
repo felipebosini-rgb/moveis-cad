@@ -7,8 +7,8 @@
 //! menos o de parede e o de abertura: ali a marca segura o PDF final, e a conferência é uma a uma.
 
 use modelo::{
-    Alteracao, Etiqueta, Forro, Id, IdQualquer, MotivoAConferir, Nivel, NomeTabela, Objeto,
-    ObjetoMalha, PREFIXO_A_CONFERIR, Piso, PontoPlanta, Projeto, Registro,
+    Alteracao, ApoioDoPonto, Etiqueta, Forro, Id, IdQualquer, MotivoAConferir, Nivel, NomeTabela,
+    Objeto, ObjetoMalha, PREFIXO_A_CONFERIR, Piso, Ponto, PontoPlanta, Projeto, Registro,
 };
 use vista3d::matematica::Caixa3;
 
@@ -353,6 +353,134 @@ fn descricao_do_objeto(projeto: &Projeto, objeto: IdQualquer) -> String {
         _ => None,
     };
     com_nome(nome)
+}
+
+/// As marcas a conferir que o projeto `depois` tem e o `antes` não tinha: uma por objeto e motivo, como as linhas da
+/// lista. O objeto que mudou de tabela com o mesmo id (a malha que virou parede) não é novo.
+#[cfg(feature = "ifc_leitura")]
+pub(super) fn marcas_novas(
+    antes: &Projeto,
+    depois: &Projeto,
+) -> Vec<(IdQualquer, MotivoAConferir)> {
+    let marcas = marcas_a_conferir(antes);
+    let ja_havia: std::collections::HashSet<(modelo::Uuid, &str)> = objetos_com_etiquetas(antes)
+        .flat_map(|(objeto, etiquetas)| {
+            marcas_do_objeto(&marcas, etiquetas)
+                .into_iter()
+                .map(move |nome| (objeto.id, nome))
+        })
+        .collect();
+    let marcas = marcas_a_conferir(depois);
+    objetos_com_etiquetas(depois)
+        .flat_map(|(objeto, etiquetas)| {
+            marcas_do_objeto(&marcas, etiquetas)
+                .into_iter()
+                .map(move |nome| (objeto, nome))
+        })
+        .filter(|(objeto, nome)| !ja_havia.contains(&(objeto.id, *nome)))
+        .filter_map(|(objeto, nome)| Some((objeto, MotivoAConferir::da_etiqueta(nome)?)))
+        .collect()
+}
+
+/// Onde o objeto está, para a pessoa o achar: "ambiente Cozinha, pavimento Térreo". Vazio se não dá para saber.
+fn lugar_do_objeto(projeto: &Projeto, objeto: IdQualquer) -> String {
+    let u = objeto.id;
+    let da_parede = |parede| projeto.paredes().obter(parede).map(|p| p.ambiente);
+    let do_comodo = |comodo| projeto.comodos().obter(comodo).and_then(|c| c.ambiente);
+    let ambiente = match objeto.tabela {
+        NomeTabela::Paredes => da_parede(Id::de_uuid(u)),
+        NomeTabela::Aberturas => projeto
+            .aberturas()
+            .obter(Id::de_uuid(u))
+            .and_then(|a| da_parede(a.parede)),
+        NomeTabela::Pontos => projeto
+            .obter(Id::<Ponto>::de_uuid(u))
+            .and_then(|p| match p.apoio {
+                ApoioDoPonto::Parede { parede, .. } => da_parede(parede),
+                ApoioDoPonto::Forro { comodo, .. } | ApoioDoPonto::Piso { comodo, .. } => {
+                    do_comodo(comodo)
+                }
+            }),
+        NomeTabela::Comodos => do_comodo(Id::de_uuid(u)),
+        NomeTabela::Moveis => projeto.moveis().obter(Id::de_uuid(u)).map(|m| m.ambiente),
+        NomeTabela::Malhas => projeto.malhas().obter(Id::de_uuid(u)).map(|m| m.ambiente),
+        _ => None,
+    };
+    let ambiente = ambiente.and_then(|id| projeto.ambientes().obter(id));
+    let nivel = (objeto.tabela != NomeTabela::Niveis)
+        .then(|| nivel_do_objeto(projeto, objeto))
+        .flatten()
+        .and_then(|id| projeto.niveis().obter(id));
+    [
+        ambiente.map(|a| format!("ambiente {}", a.nome)),
+        nivel.map(|n| format!("pavimento {}", n.nome)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
+/// Qual é o objeto citado na mensagem de um `modelo::Erro` ("parede <id>: o campo..."), como a pessoa o conhece: o
+/// primeiro que está no projeto, com o lugar dele, ou, se nenhum está, o tipo do primeiro, que vem no arquivo. `None`
+/// se a mensagem não cita objeto da obra.
+pub fn objeto_citado(projeto: &Projeto, mensagem: &str) -> Option<String> {
+    const DA_OBRA: [NomeTabela; 15] = [
+        NomeTabela::Niveis,
+        NomeTabela::Ambientes,
+        NomeTabela::Paredes,
+        NomeTabela::Aberturas,
+        NomeTabela::Comodos,
+        NomeTabela::Pisos,
+        NomeTabela::Forros,
+        NomeTabela::Pilares,
+        NomeTabela::Vigas,
+        NomeTabela::Lajes,
+        NomeTabela::Coberturas,
+        NomeTabela::Escadas,
+        NomeTabela::Pontos,
+        NomeTabela::Moveis,
+        NomeTabela::Malhas,
+    ];
+    let mut citados = Vec::new();
+    let mut fim_do_anterior = 0;
+    for palavra in mensagem.split([' ', ':', ',', '(', ')']) {
+        let inicio = palavra.as_ptr() as usize - mensagem.as_ptr() as usize;
+        let Ok(id) = modelo::Uuid::parse_str(palavra) else {
+            continue;
+        };
+        let antes = mensagem[fim_do_anterior..inicio].trim_end();
+        fim_do_anterior = inicio + palavra.len();
+        // "objeto de malha" acaba como outro nome poderia acabar: vale o mais comprido.
+        let tabela = DA_OBRA
+            .into_iter()
+            .filter(|t| antes.ends_with(t.singular()))
+            .max_by_key(|t| t.singular().len());
+        if let Some(tabela) = tabela {
+            citados.push(IdQualquer { tabela, id });
+        }
+    }
+    let Some(escolhido) = citados
+        .iter()
+        .find(|c| etiquetas_do_objeto(projeto, **c).is_some())
+    else {
+        let tipo = maiuscula(citados.first()?.tabela.singular());
+        return Some(format!("{tipo} que vem no arquivo"));
+    };
+    // A lista "A conferir" não tem pontos; aqui o que interessa é saber que é a tomada.
+    let ponto = (escolhido.tabela == NomeTabela::Pontos)
+        .then(|| projeto.obter(Id::<Ponto>::de_uuid(escolhido.id)))
+        .flatten();
+    let qual = match ponto {
+        Some(ponto) => ponto.tipo.nome().to_owned(),
+        None => descricao_do_objeto(projeto, *escolhido),
+    };
+    let lugar = lugar_do_objeto(projeto, *escolhido);
+    Some(if lugar.is_empty() {
+        qual
+    } else {
+        format!("{qual} ({lugar})")
+    })
 }
 
 fn maiuscula(texto: &str) -> String {
@@ -1444,6 +1572,44 @@ mod testes {
         assert_eq!(linhas[0].nivel, "", "sem nível no projeto");
         s.conferir(linhas[0].objeto, &linhas[0].marca).unwrap();
         assert_eq!(s.total_a_conferir(), 2 * PAREDES - 1);
+    }
+
+    /// O que a recusa cita sai como a pessoa conhece, sem id: o que está no projeto antes do que vinha no arquivo.
+    #[test]
+    fn objeto_citado_na_recusa_sai_sem_o_id() {
+        let c = cena_com(false);
+        let p = c.sessao.projeto();
+        let (parede, _) = p.paredes().iter().next().unwrap();
+        let (nova, ponto) = (Id::<Parede>::novo(), Id::<Ponto>::novo());
+        let citado = |texto: String| objeto_citado(p, &texto);
+        let da_parede = citado(format!(
+            "parede {parede}: o campo fim não é um número válido"
+        ));
+        let da_parede_texto = da_parede.as_deref().unwrap();
+        assert!(da_parede_texto.starts_with("Parede de "));
+        let (_, dela) = p.paredes().iter().next().unwrap();
+        let ambiente = &p.ambientes().obter(dela.ambiente).unwrap().nome;
+        assert!(
+            da_parede_texto.contains(&format!("(ambiente {ambiente}, pavimento ")),
+            "{da_parede_texto}"
+        );
+        assert_eq!(
+            citado(format!(
+                "não é possível remover parede {nova}: ainda é usado por parede {parede} (campo x)"
+            )),
+            da_parede
+        );
+        assert_eq!(
+            citado(format!("já existe parede {nova}")).as_deref(),
+            Some("Parede que vem no arquivo")
+        );
+        assert_eq!(
+            citado(format!("ponto {ponto} não existe")).as_deref(),
+            Some("Ponto que vem no arquivo")
+        );
+        assert_eq!(citado(format!("material {nova} não existe")), None);
+        assert_eq!(citado("dados do projeto: nada".into()), None);
+        assert_eq!(citado(String::new()), None);
     }
 
     /// A parede e a janela sem `Name` no arquivo entram com o nome que a conversão inventa, e continuam no

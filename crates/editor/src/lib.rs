@@ -99,7 +99,10 @@ pub use importacao::{
     Sugestao, UNIDADES,
 };
 #[cfg(feature = "ifc_leitura")]
-pub use leitor_ifc::{Comparacao, Conversao, ResumoAplicacao, TipoObjeto};
+pub use leitor_ifc::{
+    AvisoIfc, Comparacao, Conversao, ObjetoAConferir, ReferenciaLida, ResumoAplicacao,
+    SuspeitaDoRevit, TipoObjeto,
+};
 pub use medida::{ErroMedida, ler_medida, ler_posicao};
 pub use mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
 pub use movel::{
@@ -117,8 +120,6 @@ pub use peso::{
     peso_do_projeto,
 };
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
-#[cfg(feature = "ifc_leitura")]
-pub use sessao::ler_ifc;
 pub use sessao::{
     AchadoDoPainel, Alvo, ArquivosDoRecurso, AvisoAoAbrir, AvisosFerragens3dNaTela,
     CalculoCorrecaoBloco, CamposADefinir, ComodoParaRevestimento, CopiasNoProjeto, DadosDeForro,
@@ -142,9 +143,11 @@ pub use sessao::{
 pub use sessao::{
     CadernoDosMoveisPronto, DadosDoProjeto, LinhaAConferir, LinhaADefinir, LinhaDaPrevia,
     MovelParaOCaderno, PassoConferido, PreviaDoCaderno, PreviaDoCadernoDosMoveis, TipoAConferir,
-    TrabalhoDoCadernoDosMoveis, aviso_de_versao_anterior,
+    TrabalhoDoCadernoDosMoveis, aviso_de_versao_anterior, objeto_citado,
 };
 pub use sessao::{CampoDeCompletar, PedidoDeCompletar, ResultadoDeCompletar, SituacaoDoCampo};
+#[cfg(feature = "ifc_leitura")]
+pub use sessao::{ler_ifc, ler_ifc_do_revit, novos_a_conferir};
 pub use simplificacao_bloco::{
     LIMIAR_FRACAO_DO_PEDIDO, MENSAGEM_QUASE_NAO_ALIVIA, NivelDeReducao, PedidoDeSimplificacao,
     PreviaDeSimplificacao, ResultadoSimplificacao, TarefaDeSimplificacao, VersaoSimplificada,

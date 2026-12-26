@@ -132,6 +132,14 @@
 //      na tela, não trocam o campo ativo; com "Móvel" ligado, um risco reto na parede diz a frase da pergunta (1024 x 768);
 //  48b: 3000 por 800, "+" e "Criar 3 módulos": três balcões de 1000 mm, de altura 800 (painel), "Desfazer" devolve;
 //  48c: balcão a 500 na parede de 4001, largura 3600: o erro do canto direito, sem pergunta, e o projeto igual;
+//  49 (M5, traço de 3000, mais largo que a chapa): o "Móvel novo" pergunta "Dividir em 2 módulos de 1500 mm?" com a prévia
+//      repartida em uma divisa (49); "+", "Nicho" e "Balcão" mantêm 3; "Salvar alterações" devolve a prévia com 3; Enter não
+//      cria; "Criar" cedo, com o clique dentro da página assim que o botão aparece, não cria; "Criar 2 módulos" cria dois
+//      de 1500 mm, e "Desfazer" devolve; "Cancelar" não grava; altura de 3000 não tem pergunta nem "Criar" (49);
+//  49b (M5, os casos que a 49 não cobre): Esc com a pergunta fecha a prévia sem gravar (a); "Desfazer" da barra só tira a
+//      prévia e o desenho segue (b); risco reto com a pergunta põe o recado "Crie ou cancele..." e um contorno de 800 troca a
+//      prévia (c); dois cliques seguidos em "Criar 2 módulos", "Nicho", "+" e "−" a 820 x 1180, com o traço de 4001 (d); "Balcão"
+//      recusado no meio da pergunta de "Aéreo", e "Aéreo" de volta com 3 (e); 820 x 1180 com a pergunta à vista (f);
 //  43e, acréscimo (1024 x 768, com o aéreo): o "0" e a vírgula são conferidos rolando o miolo (`conferirRolagem43e`);
 //  os blocos 3, 14 e 28 também rodam "(com movimento)", com o mesmo corpo (a passagem anima de verdade);
 //  por último: nenhum erro no console.
@@ -7478,6 +7486,411 @@ await bloco('47i iPhone, planta: o painel "Corrigir medida" da cota de parede in
     );
     if (tamanho.width === 375) await capturar(planta, 'parede-47i-corrigir-375.png');
   }
+}, { escala: 2 });
+
+// M5: o traço de 500 a 3500 (3000 mm, mais largo que a chapa) pergunta "Dividir em 2 módulos de 1500 mm?" no "Móvel novo",
+// com a prévia repartida, e "Criar 2 módulos" cria os dois com um toque.
+const DIVIDIR_2_49 = 'Dividir em 2 módulos de 1500 mm?';
+const DIVIDIR_3_49 = 'Dividir em 3 módulos de 1000 mm?';
+const CRIAR_2_49 = 'Criar 2 módulos';
+const AVISO_AMBIENTE_49 = 'Os móveis ficaram no ambiente da parede, que não é o deste cômodo.';
+// Os contornos com o mesmo meio-pixel de folga de `CONTORNO_BALCAO_EXATO`: 500 a 3500 mm, de 0 a 870 mm, e de 0 a 3000 mm.
+const CONTORNO_3000_EXATO = [[503.4, 42], [3503.4, 42], [3503.4, 866.6], [503.4, 866.6], [503.4, 42]];
+const CONTORNO_ALTO_3000_EXATO = [[503.4, 42], [3503.4, 42], [3503.4, 2996.6], [503.4, 2996.6], [503.4, 42]];
+
+// As divisas da prévia (`line.divisa-de-modulo`), em px da página, da esquerda para a direita.
+async function divisasNaTela(pagina) {
+  const linhas = await pagina.$$eval('svg.vista-da-parede line.divisa-de-modulo', (els) =>
+    els.map((l) => {
+      const r = l.getBoundingClientRect();
+      return { x: r.left + r.width / 2, alto: r.top, baixo: r.bottom };
+    }),
+  );
+  return linhas.sort((a, b) => a.x - b.x);
+}
+
+// A pergunta "Dividir em módulos?" do "Móvel novo" cabe no miolo (a frase e a primeira linha da grade à vista) e a
+// linha de passo, "Cancelar" e "Criar 2 módulos" cabem na janela, numa linha só. O miolo pode rolar.
+async function conferirPergunta49(pagina, tamanho, rotulo) {
+  await conferirBotoes47(pagina, tamanho, ['Cancelar', CRIAR_2_49], `pergunta 49 ${rotulo}`);
+  await conferirMaisMenos48(pagina, tamanho, rotulo);
+  const medidas = await pagina.evaluate(() => {
+    const miolo = document.querySelector('section.painel-croqui .painel-miolo');
+    const m = miolo ? miolo.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+    const visivel = (e) => {
+      if (!e) return false;
+      const r = e.getBoundingClientRect();
+      return r.top >= m.top - 1 && r.bottom <= m.bottom + 1 && r.left >= 0 && r.right <= window.innerWidth;
+    };
+    const pergunta = [...document.querySelectorAll('section.painel-croqui .painel-frase strong')].find((e) =>
+      e.textContent.startsWith('Dividir em '),
+    );
+    return {
+      pergunta: visivel(pergunta),
+      primeiraDaGrade: visivel(document.querySelector('section.painel-croqui .grade-de-tipos button')),
+      lateral: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  const titulo = await painelDaVista(pagina).locator('.painel-titulo').boundingBox();
+  confere(
+    titulo !== null && titulo.x >= 0 && titulo.x + titulo.width <= tamanho.width && titulo.y >= 0 && titulo.y + titulo.height <= tamanho.height,
+    `49. ${rotulo}: o título do painel está inteiro na janela (${JSON.stringify(titulo)})`,
+  );
+  confere(medidas.pergunta, `49. ${rotulo}: a frase da pergunta está à vista no miolo`);
+  confere(medidas.primeiraDaGrade, `49. ${rotulo}: a primeira linha da grade de tipos está à vista`);
+  confere(medidas.lateral <= 0, `49. ${rotulo}: sem rolagem lateral na página (${medidas.lateral} px)`);
+}
+
+// "Criar" cedo sem contar com a pressa da máquina: armado antes do risco, um observador da página clica no botão assim
+// que ele aparece (no mesmo quadro em que a pergunta abre, bem dentro dos 500 ms). `criarCedoFoi` diz se o clique saiu.
+async function armarCriarCedo(pagina, rotulo) {
+  await pagina.evaluate((nome) => {
+    window.__criarCedo = false;
+    const observador = new MutationObserver(() => {
+      const botao = [...document.querySelectorAll('section.painel-croqui button')].find(
+        (b) => b.textContent.trim() === nome,
+      );
+      if (botao && !window.__criarCedo) {
+        window.__criarCedo = true;
+        botao.click();
+        observador.disconnect();
+      }
+    });
+    observador.observe(document.body, { childList: true, subtree: true });
+  }, rotulo);
+}
+const criarCedoFoi = (pagina) => pagina.evaluate(() => window.__criarCedo === true);
+
+await bloco('49 traço de 3000 (mais largo que a chapa): o "Móvel novo" pergunta "Dividir em 2 módulos de 1500 mm?", com a prévia repartida; "Criar 2 módulos" cria os dois; "Cancelar" e a altura não gravam', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Dividir contorno 3000');
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  // Exportar troca de aba, e a vista que sai desarma o desenho (`on_cleanup`): o projeto se lê antes de ligá-lo.
+  const antes = await exportarProjeto(pagina);
+  await ligarDesenho(pagina);
+
+  // Criar logo depois de a pergunta abrir (menos de 500 ms) não cria nada: a pergunta segue na tela, e a faixa não diz
+  // que ela criou (criar fecha o painel).
+  // O clique é da própria página, no quadro em que o botão aparece (não depende da pressa da máquina): armado antes do risco.
+  await armarCriarCedo(pagina, CRIAR_2_49);
+  await riscarNaVista(pagina, CONTORNO_3000_EXATO, { tremor: false });
+  await pagina.waitForTimeout(600);
+  confere(await criarCedoFoi(pagina), '49. o botão "Criar 2 módulos" apareceu e foi tocado logo ao abrir a pergunta');
+  confere(
+    (await estaNaDivisao48(pagina)) && !(await textoDaFaixa(pagina)).includes('A ferragem de união'),
+    '49. "Criar 2 módulos" cedo, logo depois de a pergunta abrir, não cria nada',
+  );
+  await esperarPainel(pagina);
+
+  // A pergunta: as frases, sem erro, sem teclado; a prévia não sai recusada, com uma divisa no meio (2000 mm).
+  confere((await tituloDoPainel(pagina)).includes('Móvel novo'), '49. o contorno de 3000 abre o painel "Móvel novo"');
+  confere(await estaNaDivisao48(pagina), `49. o contorno de 3000 abre a pergunta "Dividir em módulos?" (${(await textoDoPainel(pagina)).slice(0, 160)})`);
+  const texto = await textoDoPainel(pagina);
+  for (const frase of [TOTAL_48, DIVIDIR_2_49, 'Criar 2 módulos']) {
+    confere(texto.includes(frase), `49. a pergunta traz "${frase}"`);
+  }
+  confere((await erroDoPainel(pagina)) === '', '49. a pergunta não tem erro');
+  confere(!(await temTeclado(pagina)), '49. a pergunta não tem teclado');
+  const previa = await previaDoMovel(pagina);
+  confere(Boolean(previa) && !previa.recusada, '49. a prévia não sai recusada');
+  let divisas = await divisasNaTela(pagina);
+  const [xMeio] = await naVistaExata(pagina, 2000, 0);
+  confere(
+    divisas.length === 1 && Math.abs(divisas[0].x - xMeio) <= 1,
+    `49. uma divisa no meio da prévia, a 2000 mm (${JSON.stringify(divisas)}; x ${xMeio})`,
+  );
+
+  // "+": três módulos e duas divisas, a um terço e a dois terços; "Nicho" e de volta a "Balcão" mantêm 3; "−" leva a 2.
+  await botaoDoPainel(pagina, 'Mais módulos').click();
+  await pagina.waitForTimeout(300);
+  confere(
+    (await textoDoPainel(pagina)).includes(DIVIDIR_3_49) && (await textoDoPainel(pagina)).includes('Criar 3 módulos'),
+    '49. "+" leva a 3 módulos',
+  );
+  divisas = await divisasNaTela(pagina);
+  const [x1500] = await naVistaExata(pagina, 1500, 0);
+  const [x2500] = await naVistaExata(pagina, 2500, 0);
+  confere(
+    divisas.length === 2 && Math.abs(divisas[0].x - x1500) <= 1 && Math.abs(divisas[1].x - x2500) <= 1,
+    `49. duas divisas, a 1500 e a 2500 mm (${JSON.stringify(divisas)}; x ${x1500} e ${x2500})`,
+  );
+  await painelDaVista(pagina).getByRole('button', { name: 'Nicho', exact: true }).click();
+  await esperarEscolha(pagina, 'Nicho');
+  confere(await escolhaMarcada(pagina, 'Nicho'), `49. "Nicho" fica marcado (${(await textoDoPainel(pagina)).slice(0, 300)})`);
+  confere((await textoDoPainel(pagina)).includes('Criar 3 módulos'), '49. com "Nicho", a pergunta segue em 3 módulos');
+  await painelDaVista(pagina).getByRole('button', { name: 'Balcão', exact: true }).click();
+  await esperarEscolha(pagina, 'Balcão');
+  confere((await textoDoPainel(pagina)).includes('Criar 3 módulos'), '49. de volta a "Balcão", continua 3 módulos');
+  await botaoDoPainel(pagina, 'Menos módulos').click();
+  await pagina.waitForTimeout(300);
+  confere(
+    (await textoDoPainel(pagina)).includes(DIVIDIR_2_49) && (await textoDoPainel(pagina)).includes('Criar 2 módulos'),
+    '49. "−" volta a 2 módulos',
+  );
+
+  // "Salvar alterações" com a pergunta em 3: a prévia volta com 3 módulos e as duas divisas. Depois volta a 2.
+  await botaoDoPainel(pagina, 'Mais módulos').click();
+  await pagina.waitForTimeout(300);
+  await botaoSalvarDaVista(pagina, 'Salvar alterações').click();
+  await esperarPainel(pagina);
+  await pagina.waitForTimeout(400);
+  confere(
+    (await textoDoPainel(pagina)).includes(DIVIDIR_3_49) && (await textoDoPainel(pagina)).includes('Criar 3 módulos'),
+    `49. "Salvar alterações" devolve a prévia com a pergunta em 3 (${(await textoDoPainel(pagina)).slice(0, 160)})`,
+  );
+  confere((await divisasNaTela(pagina)).length === 2, '49. depois de salvar, as duas divisas voltam');
+  await botaoDoPainel(pagina, 'Menos módulos').click();
+  await pagina.waitForTimeout(300);
+  confere((await textoDoPainel(pagina)).includes('Criar 2 módulos'), '49. volta a 2 módulos depois de salvar');
+
+  // Enter não cria: a pergunta segue e nenhum móvel aparece.
+  await pagina.evaluate(() => document.activeElement?.blur?.());
+  await pagina.keyboard.press('Enter');
+  await pagina.waitForTimeout(300);
+  confere(
+    (await estaNaDivisao48(pagina)) && !(await textoDaFaixa(pagina)).includes('A ferragem de união'),
+    '49. Enter não cria e a pergunta segue na tela',
+  );
+
+  // "Criar 2 módulos": o painel fecha; a faixa diz "2 balcões..."; o desenho segue ligado; dois balcões de 1500 mm,
+  // a 1500 mm um do outro.
+  await botaoDoPainel(pagina, CRIAR_2_49).click();
+  await pagina.waitForTimeout(300);
+  confere(await painelSumiu(pagina), '49. "Criar 2 módulos" fecha o painel');
+  const faixa = await textoDaFaixa(pagina);
+  confere(faixa.includes('2 balcões. A ferragem de união não entra na lista.'), `49. a faixa diz "2 balcões..." (${faixa})`);
+  confere(!faixa.includes(AVISO_AMBIENTE_49), '49. a faixa não traz o aviso de ambiente (o móvel ficou no cômodo)');
+  confere(await desenhoLigado(pagina), '49. o desenho continua ligado depois de criar');
+  const dois = moveisDoProjeto(await exportarProjeto(pagina));
+  confere(dois.length === 2, `49. o projeto tem dois balcões (${dois.length})`);
+  const xs = dois.map((m) => m.posicao?.translacao?.[0]).sort((a, b) => a - b);
+  confere(xs.length === 2 && xs[1] - xs[0] === 1500, `49. os dois ficam a 1500 mm um do outro (${xs})`);
+  const larguras = dois.map((m) => m.receita?.trechos?.[0]?.caixa?.largura);
+  confere(larguras.every((l) => l === 1500), `49. cada balcão tem 1500 mm na receita (${JSON.stringify(larguras)})`);
+
+  // "Desfazer" uma vez devolve o projeto igual ao de antes do risco.
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '49. "Desfazer" devolve o projeto igual ao de antes do risco');
+
+  // A pergunta de novo, nos três tamanhos: à vista, com a captura. (O projeto lido acima trocou de aba: liga-se o desenho.)
+  await ligarDesenho(pagina);
+  await riscarNaVista(pagina, CONTORNO_3000_EXATO, { tremor: false });
+  await esperarPainel(pagina);
+  await pagina.waitForTimeout(600);
+  for (const tamanho of TELAS_48) {
+    const rotulo = `${tamanho.width} x ${tamanho.height}`;
+    await pagina.setViewportSize(tamanho);
+    await pagina.waitForTimeout(400);
+    await conferirPergunta49(pagina, tamanho, rotulo);
+    await capturar(pagina, `parede-49-${tamanho.width}.png`);
+  }
+
+  // "Cancelar" fecha a prévia e não grava nada: o projeto segue igual ao de antes do risco (o "Desfazer" acima o devolveu).
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await pagina.waitForTimeout(300);
+  confere(await painelSumiu(pagina), '49. "Cancelar" fecha a prévia');
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '49. "Cancelar" não grava nada');
+
+  // A altura de 3000 mm impede a divisão: sem a pergunta e sem "Criar". (O projeto lido acima trocou de aba.)
+  await ligarDesenho(pagina);
+  await riscarNaVista(pagina, CONTORNO_ALTO_3000_EXATO, { tremor: false });
+  await pagina.waitForTimeout(600);
+  confere(!(await estaNaDivisao48(pagina)), '49. altura de 3000: sem a pergunta "Dividir em módulos?"');
+  confere(
+    (await painelDaVista(pagina).getByRole('button', { name: 'Criar', exact: true }).count()) === 0,
+    '49. altura de 3000: sem "Criar"',
+  );
+  const recusa = `${await erroDoPainel(pagina)}${await textoDaFaixa(pagina)}`;
+  confere(recusa.trim().length > 0, `49. altura de 3000: a recusa aparece (${recusa.slice(0, 160)})`);
+}, { escala: 2 });
+
+// M5 (49b): os casos que a 49 não cobre. Sala de 4000 do bloco 49, com a caneta.
+const CONTORNO_PAREDE_4001 = [[0, 42], [4001, 42], [4001, 866.6], [0, 866.6], [0, 42]];
+const CONTORNO_300_3000 = [[503.4, 302], [3503.4, 302], [3503.4, 2996.6], [503.4, 2996.6], [503.4, 302]];
+const TELA_820_1180 = { width: 820, height: 1180 };
+const ligarDesenhoSeDesligado = async (pagina) => {
+  if (!(await desenhoLigado(pagina))) await ligarDesenho(pagina);
+};
+const ALTURA_DA_RECUSA_49B = /A altura total de \d+ mm/;
+
+await bloco('49b traço de 3000: Esc e "Desfazer" com a pergunta só tiram a prévia; risco reto põe o recado; contorno de 800 troca a prévia; dois cliques seguidos em 820 x 1180; "Balcão" recusado no meio; a tela inteira', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Dividir contorno 3000 b');
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  const antes = await exportarProjeto(pagina);
+
+  // (a) Esc com a pergunta na tela fecha a prévia, e nada é gravado.
+  await ligarDesenho(pagina);
+  await riscarNaVista(pagina, CONTORNO_3000_EXATO, { tremor: false });
+  await esperarPainel(pagina);
+  await pagina.waitForTimeout(600);
+  confere(await estaNaDivisao48(pagina), '49b. (a) o contorno de 3000 abre a pergunta');
+  await pagina.keyboard.press('Escape');
+  await pagina.waitForTimeout(300);
+  confere(await painelSumiu(pagina), '49b. (a) Esc fecha a prévia com a pergunta na tela');
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '49b. (a) Esc não grava nada');
+
+  // (b) "Desfazer" da barra com a pergunta só tira a prévia: o projeto não muda e o desenho continua ligado.
+  await ligarDesenho(pagina);
+  await riscarNaVista(pagina, CONTORNO_3000_EXATO, { tremor: false });
+  await esperarPainel(pagina);
+  await pagina.waitForTimeout(600);
+  confere(await estaNaDivisao48(pagina), '49b. (b) a pergunta está na tela');
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere(await painelSumiu(pagina), '49b. (b) "Desfazer" tira a prévia e a pergunta');
+  confere(await desenhoLigado(pagina), '49b. (b) o desenho continua ligado');
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '49b. (b) "Desfazer" não muda o projeto');
+
+  // (c) Risco reto com a pergunta: o recado manda criar ou cancelar o móvel novo, e a pergunta segue. Um contorno novo
+  // de 800 troca a prévia e tira a pergunta; "Cancelar" depois não grava nada.
+  await ligarDesenho(pagina);
+  await riscarNaVista(pagina, CONTORNO_3000_EXATO, { tremor: false });
+  await esperarPainel(pagina);
+  await pagina.waitForTimeout(600);
+  await riscarNaVista(pagina, [[2000, 300], [2000, 1200]], { tremor: false });
+  await pagina.waitForTimeout(400);
+  confere(
+    (await textoDoPainel(pagina)).includes('Crie ou cancele o móvel novo primeiro.') && (await estaNaDivisao48(pagina)),
+    `49b. (c) risco reto com a pergunta: o recado e a pergunta segue (${(await textoDoPainel(pagina)).slice(0, 200)})`,
+  );
+  await riscarNaVista(pagina, CONTORNO_BALCAO_EXATO, { tremor: false });
+  await pagina.waitForTimeout(600);
+  confere(!(await estaNaDivisao48(pagina)), '49b. (c) o contorno de 800 tira a pergunta');
+  confere(
+    (await textoDoPainel(pagina)).includes('Largura 800 mm'),
+    `49b. (c) o contorno de 800 troca a prévia (${(await textoDoPainel(pagina)).slice(0, 200)})`,
+  );
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await pagina.waitForTimeout(300);
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '49b. (c) "Cancelar" depois não grava nada');
+
+  // (d) A 820 x 1180, dois cliques seguidos: "Criar 2 módulos" (só dois móveis nascem; "Desfazer" devolve o projeto),
+  // "Nicho" (marcado, pergunta na tela, nada criado), "+" (de 2 para 4) e "−" (de 4 para 2, com o rodapé que sobe
+  // depois do primeiro toque). A parede de 4001 inteira.
+  await pagina.setViewportSize(TELA_820_1180);
+  await pagina.waitForTimeout(400);
+  await ligarDesenho(pagina);
+  await riscarNaVista(pagina, CONTORNO_3000_EXATO, { tremor: false });
+  await esperarPainel(pagina);
+  await pagina.waitForTimeout(600);
+  await botaoDoPainel(pagina, CRIAR_2_49).dblclick();
+  await pagina.waitForTimeout(400);
+  confere(await painelSumiu(pagina), '49b. (d) dois cliques em "Criar 2 módulos" fecham o painel');
+  const criados = moveisDoProjeto(await exportarProjeto(pagina));
+  confere(criados.length === 2, `49b. (d) dois cliques em "Criar 2 módulos": só dois móveis nascem (${criados.length})`);
+  await ligarDesenho(pagina);
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '49b. (d) "Desfazer" devolve o projeto igual ao de antes');
+
+  await ligarDesenho(pagina);
+  await riscarNaVista(pagina, CONTORNO_PAREDE_4001, { tremor: false });
+  await esperarPainel(pagina);
+  await pagina.waitForTimeout(600);
+  await painelDaVista(pagina).getByRole('button', { name: 'Nicho', exact: true }).dblclick();
+  await esperarEscolha(pagina, 'Nicho');
+  await pagina.waitForTimeout(300);
+  confere(await escolhaMarcada(pagina, 'Nicho'), '49b. (d) dois cliques em "Nicho": Nicho marcado');
+  confere(
+    (await estaNaDivisao48(pagina)) && (await textoDoPainel(pagina)).includes('Criar 2 módulos'),
+    `49b. (d) com "Nicho", a pergunta segue na tela com 2 módulos (${(await textoDoPainel(pagina)).slice(0, 200)})`,
+  );
+  confere(
+    moveisDoProjeto(await exportarProjeto(pagina)).length === 0,
+    '49b. (d) "Nicho" com dois cliques não cria nada',
+  );
+  await ligarDesenho(pagina);
+  await riscarNaVista(pagina, CONTORNO_PAREDE_4001, { tremor: false });
+  await esperarPainel(pagina);
+  await pagina.waitForTimeout(600);
+  await botaoDoPainel(pagina, 'Mais módulos').dblclick();
+  await pagina.waitForTimeout(400);
+  confere(
+    (await estaNaDivisao48(pagina)) && (await textoDoPainel(pagina)).includes('Criar 4 módulos'),
+    `49b. (d) "+" em dois cliques leva de 2 a 4 módulos (${(await textoDoPainel(pagina)).slice(0, 200)})`,
+  );
+  // Toque duplo em "−" no centro do botão (como `dblclick`): o rodapé sobe depois do primeiro toque, mas o centro do
+  // botão ainda é de "−" (a caixa vai de 580 a 624 px, e o toque é em 622), então os dois toques contam: 4 → 2. As caixas
+  // de "−" e "Cancelar" são lidas antes e depois do primeiro toque, e vão para o log.
+  const menos = await botaoDoPainel(pagina, 'Menos módulos').boundingBox();
+  const ponto = { x: menos.x + menos.width / 2, y: menos.y + menos.height / 2 };
+  const cancelarAntes = await botaoDoPainel(pagina, 'Cancelar').boundingBox();
+  await pagina.mouse.click(ponto.x, ponto.y);
+  const menosDepois = await botaoDoPainel(pagina, 'Menos módulos').boundingBox();
+  const cancelarDepois = await botaoDoPainel(pagina, 'Cancelar').boundingBox();
+  console.log(
+    `  49b. (d) toque em "−" no centro (${ponto.x}, ${ponto.y}); "−" antes ${JSON.stringify(menos)}, depois ${JSON.stringify(menosDepois)}; ` +
+      `"Cancelar" antes ${JSON.stringify(cancelarAntes)}, depois ${JSON.stringify(cancelarDepois)}`,
+  );
+  await pagina.mouse.click(ponto.x, ponto.y);
+  await pagina.waitForTimeout(400);
+  confere(
+    (await estaNaDivisao48(pagina)) && (await textoDoPainel(pagina)).includes('Criar 2 módulos'),
+    `49b. (d) "−" em dois cliques, de 4, deixa a pergunta aberta com 2 módulos (${(await textoDoPainel(pagina)).slice(0, 200)})`,
+  );
+
+  // Toque duplo em "−" perto da borda de baixo (6 px acima), de 2 para 4 com "+" antes. Depois do primeiro toque (4 → 3)
+  // o rodapé sobe 20 px, e o segundo toque cai em "Cancelar": que não age nos 500 ms depois do "−". Então a pergunta
+  // segue aberta com 3 módulos. Sem essa regra, o "Cancelar" fecharia o painel (quebra de propósito).
+  for (let k = 0; k < 2; k++) {
+    await botaoDoPainel(pagina, 'Mais módulos').click();
+    await pagina.waitForTimeout(300);
+  }
+  confere((await textoDoPainel(pagina)).includes('Criar 4 módulos'), '49b. (d) "+" leva de 2 a 4 para o toque da borda');
+  await pagina.waitForTimeout(600);
+  const menos4 = await botaoDoPainel(pagina, 'Menos módulos').boundingBox();
+  const baixo = { x: menos4.x + menos4.width / 2, y: menos4.y + menos4.height - 6 };
+  await pagina.mouse.click(baixo.x, baixo.y);
+  await pagina.mouse.click(baixo.x, baixo.y);
+  await pagina.waitForTimeout(400);
+  confere(
+    (await estaNaDivisao48(pagina)) && (await textoDoPainel(pagina)).includes('Criar 3 módulos'),
+    `49b. (d) toque duplo na borda de baixo de "−": o segundo cai em "Cancelar", que não age; a pergunta segue com 3 (${(await textoDoPainel(pagina)).slice(0, 200)})`,
+  );
+  await pagina.waitForTimeout(600);
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await pagina.waitForTimeout(300);
+
+  // (e) "Balcão" recusado no meio da pergunta: "Aéreo" com 3, "Balcão" (a altura de 2700 recusa), "Aéreo" de volta com 3.
+  // O desenho segue ligado depois do "Cancelar" de (d): só se liga se estiver desligado.
+  await ligarDesenhoSeDesligado(pagina);
+  await riscarNaVista(pagina, CONTORNO_300_3000, { tremor: false });
+  await esperarPainel(pagina);
+  await pagina.waitForTimeout(600);
+  await painelDaVista(pagina).getByRole('button', { name: 'Aéreo', exact: true }).click();
+  await esperarEscolha(pagina, 'Aéreo');
+  await botaoDoPainel(pagina, 'Mais módulos').click();
+  await pagina.waitForTimeout(300);
+  confere((await textoDoPainel(pagina)).includes('Criar 3 módulos'), '49b. (e) "Aéreo" com "+" leva a 3 módulos');
+  await painelDaVista(pagina).getByRole('button', { name: 'Balcão', exact: true }).click();
+  await esperarEscolha(pagina, 'Balcão');
+  await pagina.waitForTimeout(300);
+  confere(
+    !(await estaNaDivisao48(pagina)) && ALTURA_DA_RECUSA_49B.test(await textoDoPainel(pagina)),
+    `49b. (e) "Balcão" recusa a altura no meio, sem pergunta (${(await textoDoPainel(pagina)).slice(0, 200)})`,
+  );
+  await painelDaVista(pagina).getByRole('button', { name: 'Aéreo', exact: true }).click();
+  await esperarEscolha(pagina, 'Aéreo');
+  await pagina.waitForTimeout(300);
+  confere(
+    (await estaNaDivisao48(pagina)) && (await textoDoPainel(pagina)).includes('Criar 3 módulos'),
+    `49b. (e) "Aéreo" de volta com 3 módulos (${(await textoDoPainel(pagina)).slice(0, 200)})`,
+  );
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await pagina.waitForTimeout(300);
+
+  // (f) A 820 x 1180, com a pergunta de 2 módulos na tela: título, frase, "−", "+", "Cancelar" e "Criar" à vista e inteiros.
+  await ligarDesenhoSeDesligado(pagina);
+  await riscarNaVista(pagina, CONTORNO_3000_EXATO, { tremor: false });
+  await esperarPainel(pagina);
+  await pagina.waitForTimeout(600);
+  await conferirPergunta49(pagina, TELA_820_1180, '820 x 1180');
+  await capturar(pagina, 'parede-49b-820.png');
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await pagina.waitForTimeout(300);
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '49b. (f) "Cancelar" no fim não grava nada');
 }, { escala: 2 });
 
 await navegador.close();

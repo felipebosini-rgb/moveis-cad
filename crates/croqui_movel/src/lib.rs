@@ -30,6 +30,8 @@
 //! Largura maior que a chapa num móvel vazio: [`oferta_de_modulos`] diz se a tela pode perguntar
 //! "Dividir em módulos?" (e de quantos a quantos, e quais são sem aviso), e [`dividir_movel`] cria
 //! os módulos lado a lado num passo só de desfazer. Sem oferta, [`corrigir_movel`] segue como antes.
+//! No traço riscado, [`oferta_no_traco`] faz a mesma conta sem gravar, e [`criar_modulos`] cria os
+//! módulos de uma vez: um móvel pequeno no começo do traço e depois a divisão com a largura do traço.
 
 #![forbid(unsafe_code)]
 
@@ -45,7 +47,10 @@ mod situacao;
 pub use apagar::apagar_movel;
 pub use avisos::{AvisoDoMovel, avisos};
 pub use corrigir::{MudancaDoMovel, corrigir_movel};
-pub use modulos::{ModulosCriados, OfertaDeModulos, dividir_movel, oferta_de_modulos};
+pub use modulos::{
+    ModulosCriados, ModulosDoTraco, OfertaDeModulos, criar_modulos, dividir_movel,
+    oferta_de_modulos, oferta_no_traco,
+};
 pub use na_face::{MovelDaFace, moveis_da_face};
 pub use pecas::{
     ContornoDeDentro, IdDaPeca, LevaJunto, MSG_DENTRO, PecaDoMovel, PecaPosta, PecasNaFace,
@@ -146,6 +151,20 @@ pub fn criar_movel(
     retangulo: &Retangulo,
     ids: &mut dyn FonteIds,
 ) -> Result<(MovelCriado, Registro), String> {
+    criar_com_caixa(projeto, face, tipo, retangulo, None, ids)
+}
+
+/// `criar_movel` com a largura da caixa trocada. Com `caixa = Some(l)`, a caixa tem `l` de largura,
+/// e parede, ambiente, materiais e posição continuam os do `retangulo` inteiro (é o que
+/// `criar_modulos` usa para o móvel pequeno do traço). Com `None`, é o próprio `criar_movel`.
+pub(crate) fn criar_com_caixa(
+    projeto: &mut Projeto,
+    face: &Face,
+    tipo: TipoDeMovel,
+    retangulo: &Retangulo,
+    caixa: Option<Medida>,
+    ids: &mut dyn FonteIds,
+) -> Result<(MovelCriado, Registro), String> {
     // Número válido, e não maior que o limite do desenho.
     if ![retangulo.x0, retangulo.x1, retangulo.z0, retangulo.z1]
         .iter()
@@ -158,7 +177,10 @@ pub fn criar_movel(
     let face_atual = refazer(projeto, face)?;
     let face = &face_atual;
 
-    let medidas = medidas_do_retangulo(face, tipo, retangulo);
+    let mut medidas = medidas_do_retangulo(face, tipo, retangulo);
+    if let Some(largura) = caixa {
+        medidas.largura_m = largura;
+    }
     let (esquerda, direita) = (medidas.esquerda, medidas.direita);
 
     // Parede e materiais são achados antes da conferência, porque o material da caixa muda a
@@ -422,6 +444,18 @@ struct Medidas {
     altura_total: f64,
     largura_m: Medida,
     altura_m: Medida,
+}
+
+/// A largura total do traço, como `criar_movel` a daria: a face refeita do projeto e a largura de
+/// `medidas_do_retangulo` (cortada para baixo a 0,1 mm, para não passar da parede).
+pub(crate) fn largura_do_traco(
+    projeto: &Projeto,
+    face: &Face,
+    tipo: TipoDeMovel,
+    retangulo: &Retangulo,
+) -> Result<Medida, String> {
+    let face_atual = refazer(projeto, face)?;
+    Ok(medidas_do_retangulo(&face_atual, tipo, retangulo).largura_m)
 }
 
 /// Bordas, piso e altura do retângulo na `face`: a conta de `criar_movel`, num lugar só.

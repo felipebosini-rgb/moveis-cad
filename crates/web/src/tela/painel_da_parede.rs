@@ -16,7 +16,7 @@ use crate::medir_parede::{
     CONFIRA_A_LARGURA, Campo, PainelDaAbertura, PainelDaVista, PainelDoPeDireito, SEM_A_GUARNICAO,
     VALE_PARA_O_COMODO,
 };
-use crate::modulos_na_parede::PerguntaDeModulos;
+use crate::modulos_na_parede::{PerguntaDeModulos, e_a_pergunta};
 use crate::movel_na_parede::{CRIAR, PainelDoMovelNovo};
 use crate::movel_tocado::{
     CampoDoMovel, MATERIAL_A_DEFINIR, MEDIDAS_NO_WINDOWS, PERGUNTA_DE_APAGAR, PainelDoMovel,
@@ -460,7 +460,8 @@ fn conteudo_da_grade(quando: &Quando) -> AnyView {
 }
 
 /// As frases de `frases()` de uma pergunta "Dividir em módulos?", a partir do índice `de` (o de `frases` no todo): a
-/// primeira da lista e a da pergunta ("Dividir em ...", em negrito) em `painel-frase`; as outras em `painel-rotulo`.
+/// primeira da lista e a da pergunta ("Dividir em ..." ou "Criar ao lado ...", em negrito) em `painel-frase`; as outras em
+/// `painel-rotulo`.
 /// Usada pelo móvel tocado e pelo "Móvel novo", com o mesmo estilo.
 fn frases_da_pergunta(frases: &[String], de: usize) -> Vec<AnyView> {
     frases
@@ -468,7 +469,7 @@ fn frases_da_pergunta(frases: &[String], de: usize) -> Vec<AnyView> {
         .enumerate()
         .map(|(i, frase)| (i + de, frase))
         .map(|(i, frase)| {
-            if frase.starts_with("Dividir em ") {
+            if e_a_pergunta(frase) {
                 view! { <p class="painel-frase"><strong>{frase.clone()}</strong></p> }.into_any()
             } else if i == 0 {
                 view! { <p class="painel-frase">{frase.clone()}</p> }.into_any()
@@ -809,7 +810,7 @@ fn conteudo_do_movel_novo(
             let frases = pergunta.frases();
             let ate = frases
                 .iter()
-                .position(|f| f.starts_with("Dividir em "))
+                .position(|f| e_a_pergunta(f))
                 .map_or(frases.len(), |i| i + 1);
             (
                 frases_da_pergunta(&frases[..ate], 0),

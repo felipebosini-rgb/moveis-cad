@@ -17,6 +17,7 @@
 // No Windows, a versão de release é um programa de janela (sem a janela de console atrás).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod a_conferir_ui;
 mod a_definir_ui;
 mod abertura_fundo;
 mod abertura_gpu;
@@ -35,6 +36,7 @@ mod biblioteca_ui;
 mod build_icone;
 #[cfg(test)]
 mod cabideiro_teste;
+mod caderno_moveis_ui;
 #[cfg(test)]
 mod caixa_de_opcoes_teste;
 mod caminho_ui;
@@ -71,6 +73,13 @@ mod importacao_fundo;
 mod importacao_ui;
 mod indireta_ui;
 mod inserir_ui;
+#[cfg(feature = "rvt")]
+#[expect(
+    dead_code,
+    unused_imports,
+    reason = "a tela que chama a leitura vem no PR seguinte; aí esta linha sai"
+)]
+mod leitura_rvt;
 mod maquina_ui;
 #[cfg(test)]
 mod marcenaria_quadros_teste;
@@ -209,6 +218,9 @@ struct Estado {
     /// A importação de IFC (leitura em segundo plano e a tela de níveis e diferenças).
     ifc: ifc_ui::EstadoIfc,
     saidas: saidas_arquitetura_ui::EstadoSaidas,
+    /// O caderno dos móveis (M6b): a tela, a prévia em segundo plano e o pronto para aplicar.
+    caderno_moveis: caderno_moveis_ui::EstadoDoCadernoMoveis,
+    a_conferir: a_conferir_ui::EstadoAConferir,
     a_definir: a_definir_ui::EstadoADefinir,
     planta_dwg: conferir_planta_ui::EstadoPlantaDwg,
     /// O segundo `Renderizador`, o da prévia 3D da tela de importação.
@@ -654,6 +666,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     // O diálogo da vista 2D: ao trocar de projeto, ele sai de "calculando" junto com o cálculo solto (R1).
     vista_corte_ui::espelhar(app, e);
     quarentena_ui::espelhar(app, &e.projeto.sessao);
+    a_conferir_ui::espelhar(app, &e.projeto.sessao);
     arquivo_ui::espelhar(app, e);
 }
 
@@ -1004,8 +1017,18 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
         redesenhar(app, e);
         return;
     }
+    // G agrupa e Shift + G desagrupa, no modo e com a caixa vazia. Vale com qualquer ferramenta: com uma operação no
+    // meio, a sessão não faz nada.
+    if let Some(c) = edicao_livre_ui::comando_de_grupo(&e.projeto.sessao, texto, shift)
+        && !ctrl
+    {
+        edicao_livre_ui::executar_comando_de_grupo(&mut e.projeto.sessao, c);
+        redesenhar(app, e);
+        return;
+    }
     // No modo de edição, com a caixa vazia e sem Ctrl, L, R, C, E, P, F, M, Q e S trocam de ferramenta (linha,
-    // retângulo, círculo, borracha, puxar, contorno, mover, girar e escala). O Ctrl+S é o de salvar, e não entra aqui.
+    // retângulo, círculo, borracha, puxar, contorno, mover, girar e escala). G e Shift + G são de grupo, e vêm antes.
+    // O Ctrl+S é o de salvar, e não entra aqui.
     if let Some(f) = edicao_livre_ui::ferramenta_da_letra(&e.projeto.sessao, texto)
         && !ctrl
     {
@@ -1277,6 +1300,7 @@ fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
         ui.set_previa_textura(slint::Image::default());
         ui.set_linhas(ModelRc::default());
         ui.set_avisos(ModelRc::default());
+        ui.set_saude_perguntas(ModelRc::default());
         ui.set_saude_achados(ModelRc::default());
         ui.set_saude_detalhes(ModelRc::default());
         e.linhas_importacao = None;
@@ -1389,6 +1413,8 @@ fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
     ui.set_saude_aviso_exame(saude.aviso_exame.into());
     ui.set_saude_pode_confirmar(saude.pode_confirmar);
     ui.set_saude_decisoes_pendentes(saude.decisoes_pendentes as i32);
+    ui.set_saude_motivo_do_bloqueio(saude.motivo_do_bloqueio.into());
+    let perguntas: Vec<AchadoSaudeUi> = saude.perguntas.into_iter().map(converter).collect();
     let principais: Vec<AchadoSaudeUi> = saude
         .achados_principais
         .into_iter()
@@ -1399,6 +1425,7 @@ fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
         .into_iter()
         .map(converter)
         .collect();
+    ui.set_saude_perguntas(ModelRc::new(VecModel::from(perguntas)));
     ui.set_saude_achados(ModelRc::new(VecModel::from(principais)));
     ui.set_saude_detalhes(ModelRc::new(VecModel::from(detalhes)));
 }
@@ -1453,6 +1480,7 @@ fn desenhar_previa(app: &Janela, e: &mut Estado) {
             modo: ModoVista::SombreadoComArestas,
             selecionados,
             anotacoes: tela.anotacoes(),
+            veu: None,
             destaques: &[],
             fundo: FUNDO_MAQUETE,
             realista: None,
@@ -1765,6 +1793,11 @@ fn falha_ao_abrir(erro: impl std::fmt::Display) -> ! {
 }
 
 fn main() {
+    // Antes de tudo: chamado por ele mesmo para ler um .rvt, o programa só lê e sai.
+    #[cfg(feature = "rvt")]
+    if let Some(codigo) = leitura_rvt::desviar(std::env::args_os()) {
+        std::process::exit(codigo);
+    }
     let configuracao_arquivo = configuracao_disco::caminho_do_arquivo();
     let configuracao = configuracao_disco::carregar(configuracao_arquivo.as_deref());
     let primeira_abertura = configuracao.e_primeira_abertura();
@@ -1841,6 +1874,8 @@ fn main() {
         arquivo_nao_abre: None,
         ifc: ifc_ui::EstadoIfc::default(),
         saidas: saidas_arquitetura_ui::EstadoSaidas::default(),
+        caderno_moveis: caderno_moveis_ui::EstadoDoCadernoMoveis::default(),
+        a_conferir: a_conferir_ui::EstadoAConferir::default(),
         a_definir: a_definir_ui::EstadoADefinir::default(),
         planta_dwg: conferir_planta_ui::EstadoPlantaDwg::default(),
         render_previa: None,
@@ -2773,6 +2808,8 @@ fn main() {
     caminho_ui::ligar(&ctx);
     exportacao_ui::ligar(&ctx);
     saidas_arquitetura_ui::ligar(&ctx);
+    caderno_moveis_ui::ligar(&ctx);
+    a_conferir_ui::ligar(&ctx);
     a_definir_ui::ligar(&ctx);
     {
         let ctx = ctx.clone();
@@ -2791,6 +2828,13 @@ fn main() {
     if cfg!(debug_assertions) && std::env::var_os("AXIORDOS_TESTE_ABRIR").is_some() {
         arquivo_ui::pedir_abrir(&ctx);
     }
+
+    // A pasta temporária de uma leitura de .rvt que uma queda deixou. Fora da thread da janela, e sem ela
+    // (a thread não nasceu), a sobra espera a próxima abertura.
+    #[cfg(feature = "rvt")]
+    let _ = std::thread::Builder::new()
+        .name("limpeza-leitura-revit".into())
+        .spawn(leitura_rvt::limpar_sobras);
 
     // Recuperação de projetos que nunca foram gravados e que uma queda deixou para trás.
     {
@@ -3391,8 +3435,10 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.global::<SimplificacaoUi>().get_aberta()
         || app.global::<SaidasArquitetura>().get_aberta()
         || app.global::<SaidasArquitetura>().get_caderno_aberto()
+        || app.global::<CadernoMoveisUi>().get_aberta()
         || app.global::<QuarentenaUi>().get_aberto()
         || app.global::<PropriedadesObjetoUi>().get_aberto()
+        || app.global::<AConferirUi>().get_aberto()
         || app.global::<ADefinirUi>().get_aberto()
         || app.global::<BibliotecaUi>().get_guardar_aberto()
         || app.global::<BibliotecaUi>().get_editar_aberto()
@@ -3675,6 +3721,8 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     let anotacoes = sessao.anotacoes();
     // A escolha do modo de edição do modelo livre (faces, arestas, pontas) por cima da cena.
     let destaques = sessao.destaques_livres();
+    // O véu do grupo aberto sai antes das anotações (ver `OpcoesDesenho::veu`).
+    let veu = sessao.veu_livre();
     render.definir_corte(sessao.corte_3d());
     let textura = render.desenhar(
         &camera,
@@ -3682,6 +3730,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
             modo: sessao.modo_vista(),
             selecionados: &selecionados,
             anotacoes: &anotacoes,
+            veu: Some(&veu),
             destaques: destaques.as_slice(),
             fundo: FUNDO_MAQUETE,
             realista: Some(realista),
@@ -4022,6 +4071,29 @@ mod testes",
         assert!(principal.contains("out property <bool> foco-na-vista: foco.has-focus;"));
         assert!(principal.contains("key-released(evento) => {"));
         assert!(principal.contains("changed has-focus => {"));
+    }
+
+    /// 2E-6c (G): o `ao_digitar` chama `comando_de_grupo` com o Shift, e só sem Ctrl. Prova de fonte, como a de Q e S.
+    #[test]
+    fn g_chama_o_comando_de_grupo_com_shift_e_sem_ctrl() {
+        let codigo = include_str!("main.rs");
+        let inicio = codigo.find("fn ao_digitar(").expect("ao_digitar existe");
+        let resto = &codigo[inicio..];
+        let digitar = &resto[..resto.find("\n}\n").expect("o fim da função")];
+        let chamada = digitar
+            .find("edicao_livre_ui::comando_de_grupo(&e.projeto.sessao, texto, shift)")
+            .expect("ao_digitar chama comando_de_grupo com o Shift");
+        let condicao = &digitar[chamada..];
+        let condicao = &condicao[..condicao.find(" {\n").expect("o corpo do if")];
+        assert!(
+            condicao.contains("&& !ctrl"),
+            "o G vale com Ctrl: {condicao}"
+        );
+        assert!(
+            digitar
+                .contains("edicao_livre_ui::executar_comando_de_grupo(&mut e.projeto.sessao, c)"),
+            "o G manda o comando para executar_comando_de_grupo"
+        );
     }
 
     /// 2D-6c (Q e S): o `ao_digitar` só chama `ferramenta_da_letra` sem Ctrl, para o Ctrl+S ser o de salvar; e o

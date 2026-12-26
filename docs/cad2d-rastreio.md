@@ -4599,3 +4599,102 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
 - **Correções 5, parte A** (`m5b/correcoes-5a.md`): o dono da prancha é o PRIMEIRO móvel de `MOVEIS_DO_CADERNO`; sem dono (móvel apagado), a prancha não retitula nem pende rótulo. `ROTULO_DO_MOVEL` e `ROTULO_ANTIGO_DO_MOVEL` têm uma linha `uuid=rótulo` por móvel, separada no primeiro `=`; a editada guarda as janelas de outro móvel, e o mapa do caderno cobre a janela posta depois da geração. `rotulos_das_pranchas` usa o mapa de desenhos de quem chama (desempenho).
 - **Correções 5, parte B** (`m5b/correcoes-5b.md`): a citação também pega o NÚMERO velho como palavra inteira, quando o número mudou ("A-01: vista frontal" com o móvel virando A-05); "A DEFINIR" não tem número; a tabela de casos está no teste `cita_pega_o_numero_velho_so_como_palavra_inteira`. Nome trocado que passa de 200 caracteres (`modelo::MAX_CARACTERES_DO_NOME`) não troca, e a pendência avisa. O nome do `Desenho2D` da prancha e o da vista acompanham a troca, como `renomear_prancha` e `renomear_vista`. O texto da pendência termina em "gere o caderno de novo; se continuar, corrija o nome da prancha ou o título da vista". Provas de quebra em `m5b/provas-r5.txt`.
 - **Correções 6** (`m5b/correcoes-6.md`): as funções de troca não trocam o que já tem o rótulo novo (prancha: `novo` ou `novo (n)`; vista: `novo: `), então o sufixo não cresce a cada geração; `texto_de_rotulos` corta nas linhas inteiras que passam de `modelo::MAX_CARACTERES_DO_CAMPO`, o dono primeiro; prancha de índice editada com janela de marcenaria entra na troca das vistas (o nome da prancha de índice não muda); a pendência de móvel apagado com o dono ainda existente manda "apague a janela dele". Provas em `m5b/provas-r6.txt`.
+
+### D8, M6: caderno dos móveis pela janela (`app`, `editor`)
+
+- **Módulos**: `app/src/caderno_moveis_ui.rs` (a tela, a fila da prévia, a função pura da chegada da resposta, o gancho de captura) e `app/ui/caderno_moveis.slint`; `editor/src/sessao/saidas.rs` (`preparar_caderno_dos_moveis`, `TrabalhoDoCadernoDosMoveis::executar`, `aplicar_caderno_dos_moveis_pronto`, `conteudos` da prévia); `prancha_ui.rs` (`abrir_exportar_com`, só as pranchas pedidas marcadas).
+- **Menu**: Fabricação (modo marcenaria), primeiro item "Caderno dos móveis…", com separador. Desabilitado em somente leitura e durante importação.
+- **Prévia**: 500 ms depois da última mudança (o `Adiamento` da arquitetura). Cada pedido tem número; só o número da última mudança vale. Uma thread por vez: o pedido que chega com uma rodando fica no lugar do que esperava (`Fila`). A chegada da resposta é a função pura `chegada` (tela + fila + resposta -> resultado que vale + próximo pedido). Se a janela está ocupada, a resposta tenta de novo em 50 ms, até 40 vezes. Pânico vira "Prévia não calculada: …" (`conta_com_guarda`).
+- **Controles e prévia**: `espelhar_controles` (abrir, mudar, aplicar, gravar) e `espelhar_previa` (resumo, listas, mensagem, botões). A prévia não recria os controles; cada modelo só é trocado se o conteúdo mudou (`se_mudou`).
+- **Linhas da prévia**: "A-01 Balcão (2) · A3 paisagem · 1:10 · interna, corte e peças"; sem escala (índice e quadros) a escala some. A lista da prévia vai até 200 pranchas; a dos móveis é um `ListView`.
+- **Aplicar**: grava `caderno-moveis.json` (falha: aplica e avisa), mostra "Gravando as pranchas…", deixa a janela desenhar (30 ms) e aplica o pronto. A tela continua aberta, com "Caderno dos móveis gerado: N pranchas[, k editadas à mão preservadas]." e a prévia recalculada. Com a gravação em curso, a tela ignora mudança, exportar e fechar.
+- **Exportar PDF…**: fecha a tela, conclui a edição de móvel se houver (como o Concluir), vai para a aba Prancha e abre o diálogo de exportar com só as pranchas do caderno dos móveis marcadas. Sai o que está gravado; o texto ao lado dos botões diz isso quando há mudança não aplicada.
+- **Troca de projeto**: `substituir` fecha a tela e limpa o pedido guardado (`abandonar`); a conta que roda termina e a resposta é jogada fora.
+- **Identidade**: o pronto guarda `identidade()` da sessão e a versão. Pronto de outra sessão na mesma versão dá o erro da versão, e nada muda (`pronto_de_outra_sessao_na_mesma_versao_da_erro_e_nada_muda`).
+- **Fase**: a do `caderno-moveis.json`. Não há função em `cad2d` que leia a fase das pranchas do caderno dos móveis (só existe a da arquitetura), então a fase do arquivo é usada.
+- **Testes**: em `app`, 30 do caderno (agrupar, marcar, seleção, seletores, resumo, avisos, chegada da resposta com os casos da fila, pânico, linhas, mensagem, rótulo com parte marcada, `se_mudou`, exportar só as pedidas). Em `editor/tests/caderno_moveis.rs`: previa de conteúdos, pendências por conteúdo, pranchas do caderno com editada, arquitetura e prancha à mão, somente leitura antes de preparar, mensagem igual à da geração, `retituladas == 0`.
+- **Não coberto por teste**: troca de projeto fechar a tela, a gravação bloqueando clique, e a caixa de escala aberta durante a prévia (o caso de a lista fechar aos 500 ms; o clique rápido não abriu a lista nem na versão anterior).
+- **Capturas** (`m6/capturas/`, Xvfb): `abrir` (prévia, linhas com conteúdo, dica), `aplicar` (mensagem depois de aplicar), `exportar` (o diálogo na aba Prancha com as pranchas do caderno marcadas, lista rolada), `aplicar-720` (1280x720, tela inteira). Também conferido: traço e "Ambiente 1 · 2 de 4" ao desmarcar dois móveis.
+- **Gancho de captura**: `AXIORDOS_TESTE_CADERNO_MOVEIS` com `abrir`, `abrir-aplicar`, `abrir-aplicar-exportar` e `calculando` (abre sem começar a conta; para a captura de "Calculando a prévia…"), só em compilação de teste.
+- **Fora**: sem mudança de formato, de `chapas`, de `cad2d` ou de dependência. Esc não fecha a tela (igual à arquitetura).
+
+### D8, M7a: ficha de peça (desenho)
+
+- **O que é:** `crates/cad2d/src/vistas/marcenaria/ficha.rs`. A vista `FichaDePeca { chapa }` desenha a peça com
+  furos, rasgos, rebaixos e recortes, cotados a partir do zero (canto L1/C1). Blocos de cima para baixo: a face
+  principal (sempre), a oposta (só com usinagem na face Verso, espelhada: `x de desenho = comprimento - x`), e cada
+  borda C1, C2, L1, L2 que tem usinagem. Cabeçalho com número, medidas finais, material, fita e veio; legenda no fim.
+- **Letras:** uma letra por tipo (espécie e medidas), a mesma na ficha inteira. Ordem: faces Principal, Verso, C1,
+  C2, L1, L2; em cada uma, furo < rasgo < rebaixo < recorte, e depois as medidas.
+- **Valores:** 0 sempre; furo no centro; rasgo paralelo, os limites do retângulo; rasgo inclinado, `de` e `ate`;
+  rebaixo e recorte, os vértices. Fora de 0 e do tamanho da face (que já está na cota total, a não ser numa borda).
+  Teto de 150 por eixo e bloco, e de 600 letras por bloco, com aviso.
+- **Leque:** os textos de um eixo ficam a pelo menos 2,8 mm de papel (mínimos quadrados com o passo, em
+  `leque`, depois uma passada para a frente).
+- **Cota total:** comprimento em cima (de C2) e largura à direita (de L2), ligadas à chapa com
+  `ReferenciaObjeto::Chapa`. `projetar` devolve o canto da chapa na face principal, então `religar_cotas` acompanha a
+  mudança de medida. Só sai com cotas ligadas no desenho.
+- **Avisos:** peça sem corpo (vista vazia); usinagem inválida fica de fora; usinagem que passa da borda; valores ou
+  letras acima do teto; letra sem lugar; dado A DEFINIR (número, material ou fita); cabeçalho cortado.
+- **Sem mudança de formato nem de motor:** `VERSAO_FORMATO` continua 26, `VERSAO_MOTOR` continua 14, e `chapas`
+  não muda. `ainda_nao_disponivel` fica em `mod.rs` com `#[allow(dead_code)]`, sem uso por enquanto.
+- **Testes:** `crates/cad2d/tests/marcenaria_ficha.rs` (exemplo do contrato com números, valores conferidos em todas as
+  chapas a 1:5 e 1:10 sem texto sobreposto, letras e legenda, rasgo que passa da borda, recorte de canto e chanfro
+  espelhados, passante só na face gravada, chapa sem corpo, teto de 150 valores, cota ligada, determinismo e ids).
+  Testes de unidade do `leque` e das contas de rasgo em `ficha.rs`. Os testes de `marcenaria_m1a.rs` que esperavam
+  o aviso da ficha foram trocados por provas de outro motivo real (chapa de outro móvel).
+- **Correções 1 e 2 (7a1 e 7a2):** a borda C2 e a L1 são espelhadas (zero à direita, `espelhado()` explica a conta);
+  o C2 da principal fica a 12,5 mm de papel do contorno e o L2 a 11 mm, cada um depois da cota dele; os nomes das
+  pontas das faixas a 4,5 mm (não encostam no círculo do zero); a letra de furo segue a regra da rodada 4, abaixo; rasgo
+  com menos de 2,6 mm de papel de largura leva a letra fora do eixo, do lado do centro da face; o contorno que não
+  termina avisa `LimiteDeTrabalho`, e a peça de 1 µm de lado avisa `PecaNaoDesenhada`; o cabeçalho corta só o nome;
+  profundidade fora da espessura avisa; com cotas desligadas, só as duas cotas totais somem.
+- **Correções 4 (7a4, última rodada do desenho):** (1) a letra de furo sai por uma regra só, em `lugar_da_letra`, função pura que recebe tudo por parâmetro (`Busca` e `Zona`). Para cada passo k = 0, 1, 2, 3 e 4 mm de papel depois de raio + 1,6, as oito direções (na face larga: NE, NO, SE, SO, L, O, N, S; na faixa de borda: N, NE, NO, L, O, SE, SO, S). Fica o primeiro lugar que cumpre: (a) não toca letra posta, caixa de furo do bloco nem o círculo do zero; (b) não toca rasgo paralelo a um eixo; (c) na face larga, cabe no retângulo com 0,3 mm de papel de folga; na faixa, cabe dentro dela (0,2 de folga) ou acima do contorno (0,2 de folga, topo a no máximo 4,8 acima); (d) leitura certa: o centro da letra está mais perto do próprio furo que de qualquer furo de outro tipo do bloco, com 0,3 mm de papel de sobra; (e) a linha fina (k > 0) não cruza caixa de outro furo nem letra posta. Sem lugar, a busca larga, nesta ordem, (b); (b, e); (b, e, c). (a) e (d) não caem. Se ainda não há, sai no primeiro passo em que alguma direção cumpre (d), com a de menos toques, e conta em `sobrepostas` (o aviso). (2) Cabeçalho: se a medida final ou o material já passa da coluna, as linhas 1 e 2 cortam a linha inteira pelo fim (`tabela::cortar`), em vez de sair vazias. (3) Testes: a torre lateral (2100), a base do L (1464, Ø15 em x = 1430) e a divisória com L2 de mais três furos entram na lista das peças reais, a 1:5 e 1:10, com (i) a letra mais perto de cada furo ser a do tipo dele (uma letra por tipo, tipos diferentes com letras diferentes), (ii) nenhuma letra tocar outra caixa, o círculo do zero, um furo ou o contorno da faixa de borda, e (iii) nenhum aviso `EtiquetaSemLugar`. Cabeçalho com material de 80 caracteres; `segmento_toca` tem teste de unidade. Provas por defeito: sem (d), cai (i) na lateral a 1:10; sem (c) nas bordas, cai (ii) na divisória a 1:5. (4) Imagens: `m7/caderno-com-fichas.pdf` (37 páginas, 26 com ficha), e as `m7/pagina-1-base-e-travessa.png` (página 6), `pagina-2-torre-2100.png` (20), `pagina-3-balcao-em-l.png` (29) e `pagina-4-frente-de-gaveta.png` (13), a -r 130. Vistas a -r 130, as páginas 6, 20, 21, 22, 29 e 32: em cada uma, a letra de x = 9, de x = 895 e das bordas L1 e L2 está ao lado do furo do tipo dela.
+
+### D8, M7b: ficha de cada peça no caderno e na tela
+
+- **O que é:** a opção "Ficha de cada peça" do caderno dos móveis (`OpcoesDoCadernoDosMoveis::incluir_ficha_de_peca`,
+  padrão desligada; `VistasDosMoveis::ficha_de_peca` para a escala e a folha). Uma ficha por chapa com usinagem, depois
+  dos quadros do móvel, com `Grupo::Sozinha` e o arranjo que já existe (`pranchas_do_movel`). Nome: "{rotulo}: ficha da
+  peça {numero}"; sem número, "ficha da peça sem número", "... sem número 2", e assim por diante.
+- **Quem escolhe quais:** `chapas_com_ficha` (em `vistas/marcenaria/quadro_de_pecas.rs`) são as chapas do móvel com
+  usinagem e as três medidas maiores que zero, na ordem do quadro. Peça sem usinagem fica inteira no quadro de peças.
+- **Escala própria:** `Modo::Propria` (escala automática da ficha) passa por `escolher_automatica` só com a própria ficha,
+  na faixa de 1:5 a 1:10 (`FAIXA_DA_FICHA`, que não é `opcoes.faixa`). A ficha não entra em `autos`: não muda a escala
+  das vistas do móvel. Com escala fixa, `Modo::Fixa`. Se a escolha desceu além de 1:10, um aviso por ficha; a escala desce pela lista normalizada até caber, como nas outras vistas.
+- **Pendência:** a conta de "falta página" (`pendencias_do_caderno_dos_moveis`) usa as opções com a ficha ligada. Uma
+  prancha editada que mostra fichas acusa a peça nova com furação ("ficha da peça N"); prancha editada sem ficha não acusa nada.
+- **Aviso do móvel:** a mesma mensagem para mais de 6 vistas lista 6 e "e mais N" (`lista_de_vistas`).
+- **Editor:** `conteudo_da_prancha` junta as fichas num item só, no fim: "ficha da peça 3", "fichas das peças 3, 4 e 7",
+  e acima de 8 as 8 primeiras e "e mais N" (`texto_das_fichas`).
+- **App:** a sexta linha (índice 5) da tela, com a lista de escala própria (1:2, 1:5, 1:10, 1:20, mais a fixa gravada).
+  `tem_escala(vista)` é falso só para os quadros (3 e 4); `denominadores_da_vista` separa as duas listas;
+  `recriar_as_linhas` também olha a lista da ficha. Modo de captura `fichas` (`AXIORDOS_TESTE_CADERNO_MOVEIS=fichas`).
+- **Sem mudança de formato nem de motor:** `VERSAO_FORMATO` continua 26, `VERSAO_MOTOR` continua 14, `VERSAO_DO_DESENHO`
+  continua 1. A digital do móvel já leva as usinagens, então o móvel que ganha um furo fica "mudou".
+- **Testes:** `crates/cad2d/tests/caderno_moveis.rs` (ficha desligada, uma por chapa na ordem, escala 5 e 10, escala e folha
+  fixas, aviso de não cabe de 1:5 a 1:10, nomes sem número, arquivo antigo e inválido, ida e volta, ids, "mudou",
+  pendência da editada), `crates/editor/tests/caderno_moveis.rs` (prévia e desfazer), `saidas.rs` e `caderno/marcenaria.rs`
+  (textos de unidade), `crates/app/src/caderno_moveis_ui.rs` (listas e recriação das linhas) e
+  `crates/app/src/marcenaria_quadros_teste.rs` (em todos os pontos de partida, toda coordenada das usinagens aparece nas
+  cotas da ficha, pela regra do M7a: rasgo pelos limites da largura, rebaixo e recorte pelos vértices).
+- **Tempo (100 móveis, `medicao_da_ficha_de_peca_com_cem_moveis`, `--release`):** sem a ficha, 307 pranchas, preparar e
+  executar 4,4 s, gerar 3,7 s; com a ficha, 1.187 pranchas (896 com ficha), 5,2 s e 5,0 s. Fica em cerca de 1,2 a 1,3 vez
+  o tempo sem ficha, abaixo de 4 vezes. Nada foi otimizado.
+- **Provas por defeito:** com a ficha em `autos`, a escala das outras vistas cai de 1:10 para 1:20 e
+  `ficha_nao_muda_a_escala_das_outras_vistas_do_movel` cai; sem o item da "falta vista", cai
+  `ficha_editada_com_peca_nova_com_furo_pende_e_editada_sem_ficha_nao_pende`.
+- **Capturas:** `m7/tela-abrir.png` e `m7/tela-fichas.png`.
+- **Correções 2 (7a2):** o caderno usa o desenho da ficha do M7a já corrigido (posições e letras). O PDF do
+  `quatro.axarq` com fichas, gerado sem pendências, está em `m7/caderno-com-fichas.pdf`.
+- **Correções 3 (7a3):** (1) o centro do C2 da principal é `max(meio da peça; fim do título "FACE PRINCIPAL" + 4 mm de
+  papel)`, uma regra só (`x_do_c2_na_principal`); na peça de 177,8 o C2 sai depois do título. (2) Na busca do lugar da
+  letra de furo nas faces largas, as caixas dos rasgos paralelos a um eixo (o retângulo inteiro) contam como obstáculo.
+  A ordem de busca desta rodada foi substituída pela regra única das correções 4 (7a4).
+  A letra do próprio rasgo continua no centro dele. (3) O teste `ficha_escala_cinco_quando_cabe_em_a3` usa uma peça extra
+  de 500 x 300 com um furo: a "peça 1" do balcão de teste muda de número de um processo para outro (ordem de
+  `chapas_do_movel`), e a Porta de 820 de altura dá 235,97 mm de papel a 1:5, contra 221 mm úteis em A3; ela desce a 1:10,
+  como deve. A prévia do editor passa a conferir "ficha da peça 5" e "fichas das peças 9 e 10".
+  Testes: `marcenaria_ficha.rs` (peças estreita, travessa e de 60 x 60 no teste de sobreposição; letra de furo fora dos
+  rasgos da Base e da travessa a 1:5 e 1:10; C2 da peça estreita). Na peça de 60 x 60 a 1:10 nenhum lugar cabe inteiro na
+  face, e a conferência de letra dentro da face é dispensada só para ela nessa escala.

@@ -300,7 +300,7 @@ pub fn escolher_folha(opcoes: &mut OpcoesDoCaderno, tipo: usize, indice: usize) 
 }
 
 /// Uma linha da prévia: `nome · folha · escala · N vista(s) · pendências · NÃO CABE`.
-fn linha_da_previa(l: &LinhaDaPrevia) -> String {
+pub(crate) fn linha_da_previa(l: &LinhaDaPrevia) -> String {
     let escala = if l.escala.is_empty() {
         "—".to_owned()
     } else {

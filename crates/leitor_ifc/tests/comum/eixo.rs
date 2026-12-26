@@ -5,6 +5,11 @@
 
 use std::fmt::Write as _;
 
+use leitor_ifc::{Conversao, OpcoesConversao, OpcoesDoRevit, converter_bytes};
+use modelo::{LadoReferencia, Parede};
+
+use super::{aplicar_e_validar, opcoes};
+
 /// Onde fica o `IfcMaterialLayerSetUsage` da parede.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Uso {
@@ -36,6 +41,47 @@ pub struct VaoTeste {
     pub folha: Folha,
 }
 
+/// Um vão cujo corpo é uma malha, como a `rvt` grava o furo da janela.
+#[derive(Clone, Debug)]
+pub struct MalhaTeste {
+    /// Pontos no referencial da parede (x, y) e a altura acima da base dela, mm.
+    pub pontos: Vec<[f64; 3]>,
+    /// Faces, com os índices dos pontos a partir de zero.
+    pub faces: Vec<Vec<usize>>,
+    /// Grava `IfcTriangulatedFaceSet`, com cada face cortada em triângulos a partir do primeiro ponto dela (só
+    /// serve para face convexa). Senão, `IfcPolygonalFaceSet`.
+    pub em_triangulos: bool,
+    /// Preenchimento.
+    pub folha: Folha,
+}
+
+impl MalhaTeste {
+    /// O perfil `(y, altura)` levado de `x0` a `x1`: o furo de uma parede com o comprimento no X.
+    pub fn prisma(perfil: &[(f64, f64)], x0: f64, x1: f64, folha: Folha) -> Self {
+        let n = perfil.len();
+        let pontos = [x0, x1]
+            .iter()
+            .flat_map(|x| perfil.iter().map(move |(y, z)| [*x, *y, *z]))
+            .collect();
+        let mut faces = vec![(0..n).collect(), (n..2 * n).rev().collect()];
+        faces.extend((0..n).map(|i| {
+            let j = (i + 1) % n;
+            vec![j, i, i + n, j + n]
+        }));
+        Self {
+            pontos,
+            faces,
+            em_triangulos: false,
+            folha,
+        }
+    }
+
+    pub fn em_triangulos(mut self) -> Self {
+        self.em_triangulos = true;
+        self
+    }
+}
+
 /// O que preenche o vão.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Folha {
@@ -61,6 +107,7 @@ pub struct ParedeTeste {
     /// Representação `Axis` (dois pontos no referencial da parede).
     pub axis: Option<[(f64, f64); 2]>,
     pub vaos: Vec<VaoTeste>,
+    pub malhas: Vec<MalhaTeste>,
 }
 
 impl ParedeTeste {
@@ -75,6 +122,7 @@ impl ParedeTeste {
             uso: Uso::Nenhum,
             axis: None,
             vaos: Vec::new(),
+            malhas: Vec::new(),
         }
     }
 
@@ -91,6 +139,11 @@ impl ParedeTeste {
 
     pub fn com_vao(mut self, vao: VaoTeste) -> Self {
         self.vaos.push(vao);
+        self
+    }
+
+    pub fn com_malha(mut self, malha: MalhaTeste) -> Self {
+        self.malhas.push(malha);
         self
     }
 
@@ -123,6 +176,14 @@ impl ParedeTeste {
                         outra => outra,
                     },
                     ..*v
+                })
+                .collect(),
+            malhas: self
+                .malhas
+                .iter()
+                .map(|m| MalhaTeste {
+                    pontos: m.pontos.iter().map(|p| [p[1], -p[0], p[2]]).collect(),
+                    ..m.clone()
                 })
                 .collect(),
             ..self.clone()
@@ -242,6 +303,9 @@ pub fn ifc_de_paredes(paredes: &[ParedeTeste]) -> Vec<u8> {
         material(&mut d, b, i, p.uso);
         for (k, v) in p.vaos.iter().enumerate() {
             vao(&mut d, b, i, k, v, sobe, sinal);
+        }
+        for (k, m) in p.malhas.iter().enumerate() {
+            vao_em_malha(&mut d, b, i, k, m, sinal);
         }
     }
     format!(
@@ -375,14 +439,132 @@ fn vao(d: &mut String, b: usize, i: usize, k: usize, v: &VaoTeste, sobe: &str, s
         o + 13
     )
     .expect("texto");
-    let folha = match v.folha {
+    preencher(d, o, n, v.folha, v.altura, v.medidas.0.max(v.medidas.1));
+}
+
+/// A face em leque, a partir de um canto que enxergue todos os outros: de um canto qualquer, a face que não é
+/// convexa sairia com triângulo dobrado.
+fn triangulos_da_face(pontos: &[[f64; 3]], face: &[usize]) -> Vec<[usize; 3]> {
+    let normal = |[a, b, c]: [usize; 3]| {
+        let v = |i: usize| -> [f64; 3] { std::array::from_fn(|k| pontos[i][k] - pontos[a][k]) };
+        let (u, w) = (v(b), v(c));
+        [
+            u[1] * w[2] - u[2] * w[1],
+            u[2] * w[0] - u[0] * w[2],
+            u[0] * w[1] - u[1] * w[0],
+        ]
+    };
+    let mesmo_lado = |p: [f64; 3], q: [f64; 3]| p.iter().zip(q).map(|(a, b)| a * b).sum::<f64>();
+    (0..face.len())
+        .map(|inicio| {
+            let mut f = face.to_vec();
+            f.rotate_left(inicio);
+            (2..f.len())
+                .map(|j| [f[0], f[j - 1], f[j]])
+                .collect::<Vec<_>>()
+        })
+        .find(|leque| {
+            let total = leque
+                .iter()
+                .map(|t| normal(*t))
+                .fold([0.0; 3], |s, n| std::array::from_fn(|k| s[k] + n[k]));
+            leque.iter().all(|t| mesmo_lado(normal(*t), total) > 1.0)
+        })
+        .expect("nenhum canto enxerga a face inteira")
+}
+
+/// O vão em malha `k` da parede `i`, com o placement da parede.
+fn vao_em_malha(d: &mut String, b: usize, i: usize, k: usize, m: &MalhaTeste, sinal: f64) {
+    let o = 1_000_000 + 10_000 * i + 1_000 * k;
+    let n = i * 100 + 50 + k;
+    let lista = |itens: Vec<String>| itens.join(",");
+    let pontos = lista(
+        m.pontos
+            .iter()
+            .map(|[x, y, z]| format!("({x:.9},{y:.9},{:.9})", sinal * z))
+            .collect(),
+    );
+    let indices = |f: &[usize]| {
+        let f = f.iter().map(|i| (i + 1).to_string()).collect();
+        format!("({})", lista(f))
+    };
+    writeln!(
+        d,
+        "#{}=IFCLOCALPLACEMENT(#{},#5);\n#{}=IFCCARTESIANPOINTLIST3D(({pontos}));",
+        o + 3,
+        b + 4,
+        o + 4
+    )
+    .expect("texto");
+    if m.em_triangulos {
+        let triangulos = m
+            .faces
+            .iter()
+            .flat_map(|f| triangulos_da_face(&m.pontos, f))
+            .map(|t| indices(&t))
+            .collect();
+        writeln!(
+            d,
+            "#{}=IFCTRIANGULATEDFACESET(#{},$,.T.,({}),$);",
+            o + 5,
+            o + 4,
+            lista(triangulos)
+        )
+        .expect("texto");
+    } else {
+        for (j, f) in m.faces.iter().enumerate() {
+            let face = o + 100 + j;
+            writeln!(d, "#{face}=IFCINDEXEDPOLYGONALFACE({});", indices(f)).expect("texto");
+        }
+        let faces = (0..m.faces.len()).map(|j| format!("#{}", o + 100 + j));
+        writeln!(
+            d,
+            "#{}=IFCPOLYGONALFACESET(#{},.T.,({}),$);",
+            o + 5,
+            o + 4,
+            lista(faces.collect())
+        )
+        .expect("texto");
+    }
+    write!(
+        d,
+        "#{}=IFCSHAPEREPRESENTATION(#3,'Body','Tessellation',(#{}));\n\
+#{}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{}));\n\
+#{o}=IFCOPENINGELEMENT('{}',$,'Vao em malha',$,$,#{},#{},$,.OPENING.);\n\
+#{}=IFCRELVOIDSELEMENT('1RelDoVao__{n:011}',$,$,$,#{b},#{o});\n",
+        o + 11,
+        o + 5,
+        o + 12,
+        o + 11,
+        guid_do_vao_em_malha(i, k),
+        o + 3,
+        o + 12,
+        o + 13
+    )
+    .expect("texto");
+    preencher(d, o, n, m.folha, 1000.0, 1000.0);
+}
+
+/// GlobalId do vão em malha `k` da parede `i`.
+pub fn guid_do_vao_em_malha(i: usize, k: usize) -> String {
+    format!("1VaoDoEixo_{:011}", i * 100 + 50 + k)
+}
+
+/// GlobalId da janela que preenche o vão em malha `k` da parede `i`.
+pub fn guid_da_janela_da_malha(i: usize, k: usize) -> String {
+    format!("1Janela____{:011}", i * 100 + 50 + k)
+}
+
+/// A porta ou janela `n` do vão `o`, cujo placement é o registro `o + 3`.
+fn preencher(d: &mut String, o: usize, n: usize, folha: Folha, altura: f64, largura: f64) {
+    let folha = match folha {
         Folha::Nenhuma => return,
         Folha::Janela => format!(
             "#{}=IFCWINDOW('1Janela____{n:011}',$,'Janela',$,$,#{},$,$,{:.1},{:.1},.WINDOW.,$,$);\n",
             o + 14,
             o + 3,
-            v.altura,
-            v.medidas.0.max(v.medidas.1)
+            altura,
+            largura
         ),
         Folha::Porta(operacao, graus) => {
             let (s, c) = graus.to_radians().sin_cos();
@@ -398,8 +580,8 @@ fn vao(d: &mut String, b: usize, i: usize, k: usize, v: &VaoTeste, sobe: &str, s
                 o + 16,
                 o + 14,
                 o + 17,
-                v.altura,
-                v.medidas.0.max(v.medidas.1)
+                altura,
+                largura
             )
         }
     };
@@ -411,4 +593,96 @@ fn vao(d: &mut String, b: usize, i: usize, k: usize, v: &VaoTeste, sobe: &str, s
         o + 14
     )
     .expect("texto");
+}
+
+/// Converte com as opções do Revit dadas, e confere que o resultado entra num projeto válido.
+pub fn converter_com(ifc: Vec<u8>, revit: OpcoesDoRevit) -> Conversao {
+    let oc = OpcoesConversao {
+        leituras_simultaneas_maximas: usize::MAX,
+        revit,
+        ..OpcoesConversao::default()
+    };
+    let c = converter_bytes(ifc, &opcoes(false), &oc).expect("converter");
+    aplicar_e_validar("parede sintética", &c).expect("aplicar e validar");
+    c
+}
+
+/// A única parede nativa da conversão.
+pub fn unica(c: &Conversao) -> &Parede {
+    assert_eq!(c.paredes.len(), 1, "{:?}", c.avisos);
+    &c.paredes[0].1
+}
+
+/// Comprimento do eixo, mm.
+pub fn comprimento(p: &Parede) -> f64 {
+    (p.fim.x - p.inicio.x).hypot(p.fim.y - p.inicio.y)
+}
+
+pub fn perto(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-5
+}
+
+/// Quantos avisos com este código.
+pub fn avisos(c: &Conversao, codigo: &str) -> usize {
+    c.avisos.iter().filter(|a| a.codigo == codigo).count()
+}
+
+/// Os quatro cantos da parede do modelo, no mundo.
+pub fn cantos(p: &Parede) -> Vec<[f64; 2]> {
+    let l = comprimento(p);
+    let u = [(p.fim.x - p.inicio.x) / l, (p.fim.y - p.inicio.y) / l];
+    let e = p.espessura;
+    let (lo, hi) = match p.lado_referencia {
+        LadoReferencia::Centro => (-e / 2.0, e / 2.0),
+        LadoReferencia::Esquerdo => (-e, 0.0),
+        LadoReferencia::Direito => (0.0, e),
+    };
+    [(0.0, lo), (l, lo), (l, hi), (0.0, hi)]
+        .iter()
+        .map(|(s, n)| {
+            [
+                p.inicio.x + s * u[0] - n * u[1],
+                p.inicio.y + s * u[1] + n * u[0],
+            ]
+        })
+        .collect()
+}
+
+/// Compara as paredes e as aberturas de duas conversões, campo a campo.
+pub fn mesma_conversao(a: &Conversao, b: &Conversao, caso: &str) {
+    assert_eq!(a.paredes.len(), b.paredes.len(), "{caso}: paredes");
+    for ((ia, p), (ib, q)) in a.paredes.iter().zip(&b.paredes) {
+        assert_eq!(ia, ib, "{caso}");
+        assert!(
+            perto(p.inicio.x, q.inicio.x)
+                && perto(p.inicio.y, q.inicio.y)
+                && perto(p.fim.x, q.fim.x)
+                && perto(p.fim.y, q.fim.y)
+                && perto(p.espessura, q.espessura)
+                && perto(p.altura, q.altura)
+                && p.lado_referencia == q.lado_referencia,
+            "{caso}:\n{p:?}\n{q:?}"
+        );
+    }
+    assert_eq!(a.aberturas.len(), b.aberturas.len(), "{caso}: aberturas");
+    for ((ia, p), (ib, q)) in a.aberturas.iter().zip(&b.aberturas) {
+        assert_eq!((ia, p.parede, p.tipo), (ib, q.parede, q.tipo), "{caso}");
+        assert!(
+            perto(p.posicao, q.posicao)
+                && perto(p.largura, q.largura)
+                && perto(p.altura, q.altura)
+                && perto(p.peitoril, q.peitoril)
+                && p.sentido == q.sentido
+                && p.detalhe == q.detalhe,
+            "{caso}:\n{p:?}\n{q:?}"
+        );
+    }
+    assert_eq!(a.avisos, b.avisos, "{caso}: avisos");
+    assert_eq!(a.relatorio.contagens, b.relatorio.contagens, "{caso}");
+}
+
+/// Troca um trecho que tem de aparecer uma vez só no arquivo.
+pub fn trocar(ifc: String, de: &str, para: &str) -> String {
+    assert_eq!(ifc.matches(de).count(), 1, "{de}");
+    ifc.replacen(de, para, 1)
 }

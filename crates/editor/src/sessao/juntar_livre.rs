@@ -7,6 +7,7 @@ use modelo_livre::juntar::juntar;
 
 use super::Sessao;
 use super::desenho_livre::PRAZO_DA_ACAO;
+use super::grupos_livres::{expandir_para_operar, peca_bloqueada_dentro, peca_oculta_dentro};
 use crate::Ferramenta;
 
 /// Nome do passo de desfazer do Juntar.
@@ -28,12 +29,36 @@ impl Sessao {
             && !e.borracha.arrastando
     }
 
-    /// Quantas faces estão escolhidas para o Juntar (0 fora do modo).
-    pub fn faces_escolhidas_para_juntar(&self) -> usize {
-        self.escolhidos_livres()
+    /// Quantas peças estão escolhidas para o Juntar (0 fora do modo): cada face conta uma, e cada grupo escolhido conta
+    /// as peças dele com geometria (G6b).
+    pub fn escolhidos_para_juntar(&self) -> usize {
+        let escolhidos = self.escolhidos_livres();
+        let faces = escolhidos
             .iter()
             .filter(|a| matches!(a, AlvoRef::Face(_)))
-            .count()
+            .count();
+        let grupos: Vec<u32> = escolhidos
+            .iter()
+            .filter_map(|a| match a {
+                AlvoRef::Grupo(p) => Some(*p),
+                _ => None,
+            })
+            .collect();
+        if grupos.is_empty() {
+            return faces;
+        }
+        // Sem reler o modelo inteiro: a malha guardada já tem os grupos do usuário (a tela chama isto a cada movimento).
+        let Some(malha) = self
+            .editando_livre()
+            .and_then(|objeto| self.malhas_livres.get(&objeto))
+        else {
+            return faces;
+        };
+        faces
+            + grupos
+                .iter()
+                .map(|p| malha.alvos.grupos.grupo(*p).map_or(0, |g| g.pecas.len()))
+                .sum::<usize>()
     }
 
     /// O comando Juntar: une as peças das faces escolhidas num passo "Juntar". Sem modo aberto ou com operação no meio,
@@ -49,12 +74,23 @@ impl Sessao {
         self.mensagem.clear();
         let alvos = self.escolhidos_livres();
         let resultado = self.gravar_acao_livre(objeto, NOME_DO_PASSO_JUNTAR, |m| {
-            juntar(m, &alvos, Some(PRAZO_DA_ACAO)).map(|j| (j, true))
+            // Um grupo da escolha vira as peças dele; peça bloqueada dentro recusa antes (G6b).
+            let (todos, do_grupo) = expandir_para_operar(m, &alvos);
+            if peca_bloqueada_dentro(m, &do_grupo) {
+                return Err("Há uma peça bloqueada no grupo.".to_owned());
+            }
+            // Peça oculta no grupo também recusa: o Juntar não une o que a tela não mostra (G6b, correção 2).
+            if !do_grupo.is_empty() && peca_oculta_dentro(m, &todos) {
+                return Err("Há uma peça oculta no grupo.".to_owned());
+            }
+            juntar(m, &todos, Some(PRAZO_DA_ACAO))
+                .map(|j| (j, true))
+                .map_err(|erro| erro.to_string())
         });
         match resultado {
             Err(erro) => {
                 self.mensagem = erro.to_string();
-                self.guardar_aviso_do_juntar();
+                self.guardar_aviso_do_comando();
                 false
             }
             // O Juntar sempre diz que mudou: a resposta sem passo não acontece.
@@ -64,15 +100,16 @@ impl Sessao {
                     e.escolhidos.clear();
                 }
                 self.mensagem = mensagem_do_juntar(juntado.sumidas);
-                self.guardar_aviso_do_juntar();
+                self.guardar_aviso_do_comando();
                 true
             }
         }
     }
 
-    /// A frase do Juntar fica no rodapé até uma tecla ou uma face pega, como a do Puxar e a do Contorno. Sem marcar a
-    /// gravação da ferramenta ativa, o movimento do cursor (`mover_aviso_do_puxar`) a apagaria.
-    fn guardar_aviso_do_juntar(&mut self) {
+    /// A frase de um comando (Juntar, Agrupar, Desagrupar) fica no rodapé até uma tecla ou uma face pega, como a do
+    /// Puxar e a do Contorno. Sem marcar a gravação da ferramenta ativa, o movimento do cursor
+    /// (`mover_aviso_do_puxar`) a apagaria.
+    pub(crate) fn guardar_aviso_do_comando(&mut self) {
         let ferramenta = self.ferramenta;
         let Some(e) = self.edicao_livre.as_mut() else {
             return;

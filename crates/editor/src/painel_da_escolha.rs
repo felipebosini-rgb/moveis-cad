@@ -20,6 +20,7 @@ use modelo_livre::unidades::metros_para_mm;
 use modelo_livre::{AlvoRef, DVec3};
 
 use crate::medida::formatar_mm;
+use crate::sessao::grupos_livres::{grupos_da_escolha, tudo_dos_grupos};
 
 /// O painel do modo: o título (o que está escolhido), as linhas de medida (rótulo e valor) e a dica do que fazer.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +28,20 @@ pub struct PainelDaEscolha {
     pub titulo: String,
     pub linhas: Vec<(String, String)>,
     pub dica: String,
+    /// O grupo do usuário que a escolha toca, se toca algum (ver `LinhaDoGrupo`).
+    pub grupo: Option<LinhaDoGrupo>,
+    /// A escolha tem o que o Agrupar junta: algo que não é só instância, e não é exatamente um grupo inteiro.
+    pub pode_agrupar: bool,
+    /// A escolha é um `Grupo` só e nenhum grupo está aberto: dá para abrir (duplo clique ou o botão Abrir, G4b).
+    pub pode_abrir_grupo: bool,
+    /// Com um grupo aberto, a linha dele: "Grupo aberto: 2 peças" (singular "1 peça"). `None` sem grupo aberto.
+    pub aberto: Option<String>,
+}
+
+/// A linha do grupo do usuário no painel: o texto ("Grupo: 2 peças", "Na escolha: 2 grupos").
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinhaDoGrupo {
+    pub texto: String,
 }
 
 /// Área em m², com duas casas e vírgula decimal ("0,36 m²").
@@ -34,7 +49,7 @@ pub fn formatar_m2(m2: f64) -> String {
     format!("{m2:.2} m²").replace('.', ",")
 }
 
-fn plural(n: usize, um: &str, varios: &str) -> String {
+pub(crate) fn plural(n: usize, um: &str, varios: &str) -> String {
     if n == 1 {
         format!("1 {um}")
     } else {
@@ -44,17 +59,21 @@ fn plural(n: usize, um: &str, varios: &str) -> String {
 
 /// Resumo do que está escolhido, em português simples ("Escolhido: 1 face", "Escolhido: 3 faces, 4 arestas").
 pub fn resumo_da_escolha(escolhidos: &BTreeSet<AlvoRef>) -> String {
-    let (mut faces, mut arestas, mut pontas, mut pecas) = (0, 0, 0, 0);
+    let (mut grupos, mut faces, mut arestas, mut pontas, mut pecas) = (0, 0, 0, 0, 0);
     for a in escolhidos {
         match a {
             AlvoRef::Face(_) => faces += 1,
             AlvoRef::Aresta(_) => arestas += 1,
             AlvoRef::Vertice(_) => pontas += 1,
             AlvoRef::Instancia(_) => pecas += 1,
-            AlvoRef::Grupo(_) => {}
+            AlvoRef::Grupo(_) => grupos += 1,
         }
     }
     let mut partes = Vec::new();
+    // Os grupos vêm primeiro: "Escolhido: 2 grupos, 1 face".
+    if grupos > 0 {
+        partes.push(plural(grupos, "grupo", "grupos"));
+    }
     if faces > 0 {
         partes.push(plural(faces, "face", "faces"));
     }
@@ -122,17 +141,99 @@ fn mm3(p: DVec3) -> [f64; 3] {
     [p.x, p.y, p.z].map(metros_para_mm)
 }
 
-/// O painel do modo para a escolha dada, sobre os alvos do objeto em edição. Só lê: não muda nada.
-pub fn painel(alvos: &AlvosLivres, escolhidos: &BTreeSet<AlvoRef>) -> PainelDaEscolha {
+/// O grupo do usuário da escolha e se ela tem o que o Agrupar junta. Sem grupo na escolha, o primeiro é `None`.
+fn grupo_e_agrupar(
+    alvos: &AlvosLivres,
+    escolhidos: &BTreeSet<AlvoRef>,
+) -> (Option<LinhaDoGrupo>, bool) {
+    // Sem alvo que seja peça ou linha, nem grupo no modelo, nem grupo na escolha: só conta o que não é instância.
+    let tem_algo_que_junta = escolhidos
+        .iter()
+        .any(|a| !matches!(a, AlvoRef::Instancia(_)));
+    if alvos.grupos.vazia() {
+        return (None, tem_algo_que_junta);
+    }
+    let grupos = grupos_da_escolha(alvos, escolhidos);
+    if grupos.is_empty() {
+        return (None, tem_algo_que_junta);
+    }
+    let tudo = tudo_dos_grupos(alvos, &grupos);
+    // `Grupo(p)` na escolha vale como p inteiro: o que p tem visível conta como escolhido.
+    let mut cobertos = escolhidos.clone();
+    for a in escolhidos {
+        if let AlvoRef::Grupo(p) = a {
+            cobertos.extend(tudo.get(p).into_iter().flatten().copied());
+        }
+    }
+    // Exatamente um grupo inteiro e nada mais: agrupar não tem o que juntar. Toda a escolha é desse grupo, e tudo o que
+    // ele tem visível está nela (arestas e pontas dele podem estar junto).
+    let inteiro = grupos.len() == 1
+        && escolhidos
+            .iter()
+            .all(|a| alvos.grupo_de_cima(*a).is_some_and(|g| grupos.contains(&g)))
+        && tudo.values().all(|t| t.is_subset(&cobertos));
+    let pode_agrupar = tem_algo_que_junta && !inteiro;
+    let texto = match grupos.iter().copied().next() {
+        Some(p)
+            if grupos.len() == 1
+                && escolhidos
+                    .iter()
+                    .all(|a| alvos.grupo_de_cima(*a) == Some(p)) =>
+        {
+            let pecas = alvos.grupos.grupo(p).map_or(0, |g| g.numero_de_pecas());
+            format!("Grupo: {}", plural(pecas, "peça", "peças"))
+        }
+        _ => format!("Na escolha: {}", plural(grupos.len(), "grupo", "grupos")),
+    };
+    (Some(LinhaDoGrupo { texto }), pode_agrupar)
+}
+
+/// O painel do modo para a escolha dada, sobre os alvos do objeto em edição, e o grupo aberto (`aberto`, G4b). Só lê:
+/// não muda nada. Com grupo aberto, a linha do grupo e o Agrupar saem: o que se faz é dentro do grupo.
+pub fn painel(
+    alvos: &AlvosLivres,
+    escolhidos: &BTreeSet<AlvoRef>,
+    aberto: Option<u32>,
+) -> PainelDaEscolha {
     let titulo = resumo_da_escolha(escolhidos);
+    let (grupo, pode_agrupar) = if aberto.is_some() {
+        (None, false)
+    } else {
+        grupo_e_agrupar(alvos, escolhidos)
+    };
+    // Só um `Grupo` escolhido, sem grupo aberto: dá para abrir (duplo clique ou o botão Abrir).
+    let pode_abrir_grupo = aberto.is_none()
+        && escolhidos.len() == 1
+        && matches!(escolhidos.iter().next(), Some(AlvoRef::Grupo(_)));
+    let aberto_texto = aberto.map(|p| {
+        let pecas = alvos.grupos.grupo(p).map_or(0, |g| g.numero_de_pecas());
+        format!("Grupo aberto: {}", plural(pecas, "peça", "peças"))
+    });
     if escolhidos.is_empty() {
+        let dica = if aberto.is_some() {
+            "Clique numa peça do grupo. Esc fecha o grupo."
+        } else {
+            "Clique numa face, aresta ou ponta para ver as medidas."
+        };
         return PainelDaEscolha {
             titulo,
             linhas: Vec::new(),
-            dica: "Clique numa face, aresta ou ponta para ver as medidas.".to_owned(),
+            dica: dica.to_owned(),
+            grupo,
+            pode_agrupar,
+            pode_abrir_grupo,
+            aberto: aberto_texto,
         };
     }
-    let dica = "Ctrl soma, Shift alterna. Esc limpa a escolha, e de novo sai do modo.".to_owned();
+    // Com grupo aberto, o Esc que sobra fecha o grupo; sem ele, sai do modo.
+    let dica = if aberto.is_some() {
+        "Ctrl soma, Shift alterna. Esc limpa a escolha, e de novo fecha o grupo."
+    } else if pode_abrir_grupo {
+        "Duplo clique abre o grupo. Ctrl soma, Shift alterna. Esc limpa a escolha."
+    } else {
+        "Ctrl soma, Shift alterna. Esc limpa a escolha, e de novo sai do modo."
+    }
+    .to_owned();
     let (mut faces, mut arestas, mut pontas, mut pecas) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for a in escolhidos {
@@ -154,6 +255,14 @@ pub fn painel(alvos: &AlvosLivres, escolhidos: &BTreeSet<AlvoRef>) -> PainelDaEs
     .filter(|t| **t)
     .count();
     let mut linhas: Vec<(String, String)> = Vec::new();
+    // Grupo misturado com outras coisas: a contagem vem antes das medidas.
+    let grupos_na_escolha = escolhidos
+        .iter()
+        .filter(|a| matches!(a, AlvoRef::Grupo(_)))
+        .count();
+    if grupos_na_escolha > 0 && grupos_na_escolha < escolhidos.len() {
+        linhas.push(("Grupos".into(), grupos_na_escolha.to_string()));
+    }
     if tipos > 1 {
         // Misturados: a contagem por tipo.
         if !faces.is_empty() {
@@ -172,6 +281,10 @@ pub fn painel(alvos: &AlvosLivres, escolhidos: &BTreeSet<AlvoRef>) -> PainelDaEs
             titulo,
             linhas,
             dica,
+            grupo,
+            pode_agrupar,
+            pode_abrir_grupo,
+            aberto: aberto_texto,
         };
     }
     if let [face] = faces.as_slice() {
@@ -227,10 +340,23 @@ pub fn painel(alvos: &AlvosLivres, escolhidos: &BTreeSet<AlvoRef>) -> PainelDaEs
         linhas.push(("Profundidade".into(), formatar_mm(dim[1])));
         linhas.push(("Altura".into(), formatar_mm(dim[2])));
     }
+    // Um grupo só, sem mais nada: as medidas da caixa de P, como as da peça.
+    if let Some(AlvoRef::Grupo(p)) = escolhidos.iter().next().filter(|_| escolhidos.len() == 1)
+        && let Some((lo, hi)) = alvos.grupos.grupo(*p).and_then(|g| g.caixa)
+    {
+        let dim = [hi.x - lo.x, hi.y - lo.y, hi.z - lo.z].map(metros_para_mm);
+        linhas.push(("Largura".into(), formatar_mm(dim[0])));
+        linhas.push(("Profundidade".into(), formatar_mm(dim[1])));
+        linhas.push(("Altura".into(), formatar_mm(dim[2])));
+    }
     PainelDaEscolha {
         titulo,
         linhas,
         dica,
+        grupo,
+        pode_agrupar,
+        pode_abrir_grupo,
+        aberto: aberto_texto,
     }
 }
 
@@ -238,6 +364,11 @@ pub fn painel(alvos: &AlvosLivres, escolhidos: &BTreeSet<AlvoRef>) -> PainelDaEs
 mod testes {
     use super::*;
     use modelo_livre::alvos::{AlvoAresta, AlvoInstancia, AlvoVertice};
+
+    /// Os testes de antes do grupo aberto (G4b): o painel sem grupo aberto.
+    fn painel(a: &AlvosLivres, e: &BTreeSet<AlvoRef>) -> PainelDaEscolha {
+        super::painel(a, e, None)
+    }
 
     /// Uma face de contorno dado (ids dos cantos), com a área que o núcleo daria e dois triângulos de apoio.
     fn face(id: u32, contorno: Vec<u32>, area_m2: f64) -> AlvoFace {

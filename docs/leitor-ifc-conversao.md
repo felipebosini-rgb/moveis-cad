@@ -33,14 +33,29 @@ let resumo = projeto.transacao("importar IFC", |tx| {
 - `RelatorioConversao { unidade, mm_por_unidade, deslocamento_mm, zero_vertical_mm, altitude_do_site_mm, origem_do_deslocamento, tempo, contagens }`.
   `contagens` é um `BTreeMap` por tipo IFC com `Contagem { lidos, nativos, para_referencia, ignorados }`. O deslocamento
   (x, y) e o zero vertical (z) estão em "Regra de deslocamento".
-- `AvisoIfc { codigo, global_id, nome, texto }`: o código `IR001`...`IR029` (tabela abaixo), o objeto e o texto em português.
+- `AvisoIfc { codigo, global_id, nome, texto }`: o código `IR001`...`IR037` (tabela abaixo), o objeto e o texto em português.
+- `Conversao::paredes_simplificadas`: uma `ParedeSimplificada { parede, global_id, inicio, fim, trecho_cheio_mm, espessura_mm }` por
+  parede nativa com a ponta em degrau simplificada (as do `IR030`). Vazia sem a opção do Revit.
+  Cada ponta é uma `PontaDaParede`: `Reta`, `Degrau(mm)` ou `CorteObliquo`. `tem_degrau_e_corte_obliquo()`,
+  `trecho_cheio_menor_que_a_espessura()` e `tem_degrau_grande()` respondem uma condição cada; com `marcar`, a parede que responde sim a
+  uma delas entra em `a_conferir` (ver "O que conferir", em "Opções do Revit").
+- `Conversao::peitoris_simplificados`: um `PeitorilSimplificado { abertura, parede, global_id, queda_mm }` por abertura nativa cujo furo
+  tinha o fundo inclinado (as do `IR031`). `tem_queda_grande()` responde se a queda passa de `QUEDA_GRANDE_MM` (50 mm). Vazia sem a
+  opção do Revit.
+- `Conversao::marcas_do_giro`: um `MarcaDoGiro { abertura, parede, global_id, altura_mm, alem_da_lateral_mm }` por porta nativa com a
+  marca do giro no pé do vão (as do `IR035`). A altura e o quanto ela passa da lateral vão em mm. Vazia sem a opção do Revit.
+- `Conversao::a_conferir`: um `ObjetoAConferir { objeto, motivo }` por marca "A CONFERIR" que a aplicação vai pôr, e
+  `Conversao::veio_do_revit`, que liga a marca de origem. Vazio e `false` sem `OpcoesDoRevit::marcar` (ver "`marcar`").
+- `Conversao::pes_direitos_a_definir`: os pavimentos e ambientes que entram com 2.800 mm "A DEFINIR", com a distância que não serviu.
+  `Conversao::pavimento_criado`: o pavimento que o arquivo não tinha. Vazios sem as opções do Revit.
 - `PendenteDeReferencia { id_express, global_id, tipo_ifc, nome, motivo }`: o que não virou objeto nativo, e por quê.
-- `ResumoAplicacao { niveis, ambientes, comodos, paredes, aberturas, pisos, forros, referencias, recursos, reatribuidos, avisos }`.
+- `ResumoAplicacao { niveis, ambientes, comodos, paredes, aberturas, pisos, forros, referencias, recursos, reatribuidos, atualizados, mantidos, comparacao, avisos }`.
+  `comparacao` é a conta da prévia, feita pela própria aplicação.
   `aplicar(tx, registrar)` devolve `ErroAplicacao<E>`: `Modelo(modelo::Erro)` ou `Registro(E)`, o erro do registrador.
 - `OpcoesConversao` tem o tempo máximo (`tempo_maximo`, o da leitura), a trava de leituras simultâneas (a mesma vaga da leitura),
   a profundidade de placements (64), os pontos de polilinha (`modelo::MAX_PONTOS_CONTORNO`, 5000), as aberturas por parede (256) e
   `aceitar_pontas_em_angulo` (padrão `true`, ver "Critérios de nativo"). `revit` (`OpcoesDoRevit`) são as regras que só valem para o
-  IFC tirado de um `.rvt`, todas desligadas por padrão (ver "Opções do Revit"). `geometria` (`Opcoes`) são os limites da malha das
+  IFC tirado de um `.rvt`, todas desligadas por padrão (ver "Opções do Revit"), e `suspeitas_do_revit` é o que a leitura do `.rvt` mandou conferir. `geometria` (`Opcoes`) são os limites da malha das
   referências (padrão: os da leitura); `gerar_geometria` não vale aqui, porque a malha é gerada só para os pendentes.
 
 ## Garantias
@@ -132,12 +147,15 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `VariosItensNoCorpo` / `SemRepresentacaoDeCorpo` | Representação com mais de um item que não forma um bloco (os sólidos se sobrepõem, ou deixam lacuna maior que 0,1 mm na caixa que os envolve: vão em L ou T), ou sem corpo. Vão com vários itens só vira abertura pela envolvente quando é um paralelepípedo. Acima de 32 itens (`ITENS_MAXIMOS_DO_VAO`), o vão vai para referência sem conta de cobertura: um vão real tem de 1 a 3 itens. O hospedeiro desse vão sai da malha sem os vazios (aviso com `Relatorio::elementos_sem_vazios_por_itens`) |
 | `ItemBooleano` | `IfcBooleanResult` ou `IfcBooleanClippingResult` |
 | `ItemMapeado` | `IfcMappedItem` |
-| `GeometriaNaoSuportada(tipo)` | Malha, BRep, `IfcFaceBasedSurfaceModel`... (malhas são do PR 3) |
+| `GeometriaNaoSuportada(tipo)` | Malha, BRep, `IfcFaceBasedSurfaceModel`... (malhas são do PR 3). Com `aceitar_furos_do_revit`, a malha fechada de um vão é lida |
 | `PerfilNaoSuportado(tipo)` | Perfil que não é retângulo nem polilinha fechada (`IfcCompositeCurve`...) |
 | `ExtrusaoInclinada` | Direção da extrusão não é vertical (parede) ou não é a normal da parede (vão) |
 | `PlanoDoPerfilInclinado` | Plano do perfil não é horizontal (parede) |
-| `PerfilNaoRetangular` | Perfil com outra forma que não retângulo alinhado, nem trapézio/paralelogramo aceito (faces curtas, sem sobreposição em X, ponta acima de 60°) |
+| `PerfilNaoRetangular` | Perfil com outra forma que não retângulo alinhado, nem trapézio/paralelogramo aceito (faces curtas, sem sobreposição em X, ponta acima de 60°), ou degrau com corte oblíquo na outra ponta e uma face mais curta que a espessura |
 | `RetanguloGiradoNoPlacement` | Retângulo girado em relação ao placement |
+| `FacesNaoParalelas` | Só com `aceitar_pontas_em_degrau`: o contorno da parede não tem duas faces paralelas ao comprimento (cunha, arco) |
+| `DegrauMaiorQueAEspessura` | Só com `aceitar_pontas_em_degrau`: a ponta em degrau é mais comprida que a espessura da parede |
+| `RecorteForaDasPontas` | Só com `aceitar_pontas_em_degrau`: reentrância ou ressalto que não é degrau da ponta, ou parede sem trecho do meio com a espessura cheia |
 | `PlacementInclinado` / `PlacementAusente` | Placement não vertical, ou ausente |
 | `PlacementProfundo` / `PlacementCiclico` | Cadeia de placements passa do limite, ou volta sobre si |
 | `BaseForaDoPisoDoNivel` | Base da parede a mais de 1 mm da cota do nível, ou base do cômodo a mais de 300 mm |
@@ -148,6 +166,14 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `SemPavimento` | Parede ou cômodo sem nível identificado |
 | `AberturasDemaisNaParede` | Parede com mais aberturas que o limite (256); a parede inteira vai para referência (`IR014`) |
 | `AberturasDemaisNaLaje` | Laje com mais vãos que `MAX_ABERTURAS_POR_LAJE` (256) ou mais de 5000 pontos somados nos vãos: a laje vai para referência. O teto é da criação e da edição pelo usuário (`modelo`, M6); ao abrir um arquivo antigo ele não vale, e a validação dos vãos (sobreposição) usa caixas e varredura de arestas |
+| `MalhaDoVaoComFacesDemais` | Só com `aceitar_furos_do_revit`, como os sete seguintes: a malha do vão passa de 1.024 cantos de face ou de 1.024 pontos, ou os registros dela somam mais de 128 KiB |
+| `MalhaDoVaoAberta` | A malha do vão não é fechada, ou se cruza ou se dobra |
+| `MalhaDoVaoComVariosFuros` | A malha do vão são dois ou mais corpos separados |
+| `LateraisDoVaoNaoRetas` | As laterais do vão não são duas, planas e perpendiculares ao comprimento da parede (arco, lateral inclinada, vão girado) |
+| `TopoDoVaoNaoHorizontal` | Topo do vão inclinado ou em degrau, dentro da parede |
+| `PerfilDoVaoComRecorte` | Numa mesma linha da espessura há mais de um trecho aberto, ou a lateral tem um buraco |
+| `FundoDoVaoSemTrechoPlano` | O fundo do vão é todo inclinado |
+| `FundoDoVaoIrregular` | O fundo do vão tem trecho plano, mas não é plano de um lado e uma rampa que desce até o outro (degrau, dois trechos planos, rampa que sobe), ou o trecho plano tem menos de 20 mm |
 | `ParedeHospedeiraNaoNativa` | Vão cuja parede não virou nativa |
 | `VaoNaoAtravessa` | Vão que não atravessa a espessura inteira da parede (recesso) |
 | `VaoNaoNativoNaParede` | Parede com vão que não virou nativo: a parede vai para referência (`IR018`) |
@@ -191,11 +217,19 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `IR022` | Malha de referência sem os furos: o elemento tem mais aberturas que a malha aplica (256), ou um vão com mais de 32 itens (`ITENS_MAXIMOS_DO_VAO`). Sai um aviso por elemento (com o GlobalId) e um com o relatório da geração (etapa 0), sem GlobalId. As aberturas dele saem com `IR020` |
 | `IR023` | Região do revestimento (piso ou forro) que sai do contorno do cômodo: o revestimento segue nativo com a região do arquivo, para conferir. O modelo aceita essa região (projeto antigo abre); antes, o revestimento ia para referência (`ContornoForaDoComodo`) |
 | `IR024` | Vão de laje que cruza só parte da espessura (rebaixo, `.RECESS.`): não vira furo passante; fica de fora (ignorado) e a laje segue nativa. Vão que não cruza a laje continua fazendo a laje ir para referência (`VaoNaoNativoNaParede`) |
-| `IR025` | Objeto de malha de referência com o mesmo GlobalId de um pilar, viga ou laje (importação anterior ao nativo): a malha sai na aplicação e o nativo entra no lugar, com o nome, as etiquetas e o ambiente que a pessoa deu à malha; o .glb da malha sai junto, se nenhuma outra malha o cita; a prévia conta como mudança do tipo. O aviso traz o nome do projeto |
-| `IR026` | Pé-direito do ambiente no arquivo difere do pé-direito do projeto na reimportação: mantido o do projeto (o pé-direito é campo do projeto; ver "Reimportação") |
+| `IR025` | Objeto de malha de referência com o mesmo GlobalId de um objeto que agora vem nativo (parede, abertura, cômodo, piso, forro, pilar, viga ou laje): a malha sai na aplicação e o nativo entra no lugar, com o nome, as etiquetas e o ambiente que a pessoa deu à malha (a parede, a abertura, o piso e o forro não têm nome, e o do cômodo vem do arquivo: se o da malha era da pessoa, o texto diz que saiu); o .glb da malha sai junto, se nenhuma outra malha o cita; a prévia conta como mudança do tipo. O aviso traz o nome do projeto |
+| `IR026` | Pé-direito do ambiente no arquivo difere do pé-direito do projeto na reimportação: mantido o do projeto (o pé-direito é campo do projeto; ver "Reimportação"). Com `OpcoesDoRevit::pe_direito_na_faixa`, também o do pavimento que a pessoa corrigiu; e, no que ninguém corrigiu e muda de valor num projeto que já o tinha, o antes e o depois em mm ("como no arquivo", ou "a definir", quando a distância não serve). E, em todo IFC, o cômodo que ficou com pé-direito próprio porque o forro ou um ponto dele não cabe no novo |
 | `IR027` | Laje de cobertura (`.ROOF.` ou agregada a `IfcRoof`) ou de patamar (`.LANDING.`, ou agregada a escada): não é laje estrutural e vai como malha de referência, para a geometria não sumir (a leitura nativa de cobertura ainda não existe). Se o projeto já tem a cobertura (ou a escada) cujo Id é o GlobalId do `IfcRoof` (ou do `IfcStair`), a malha não entra de novo (ida e volta do Axiordos), na aplicação e na prévia; o aviso sai na aplicação |
-| `IR028` | Reimportação: o elemento que o arquivo agora traz como malha de referência é nativo no projeto (mesmo UUID de parede, abertura, pilar, viga, laje, cobertura, escada, cômodo, piso ou forro). Fica o nativo; a malha não entra, para não haver duas cópias, e a geometria do arquivo para esse objeto é descartada (o aviso diz qual objeto é, e que o do projeto pode estar desatualizado: para trazer a versão do arquivo, apagar o objeto e reimportar). A prévia conta como **conflito**, não como mudança |
+| `IR028` | Reimportação: o elemento que o arquivo agora traz como malha de referência é nativo no projeto (mesmo UUID de parede, abertura, pilar, viga, laje, cobertura, escada, cômodo, piso ou forro). Fica o nativo; a malha não entra, para não haver duas cópias, e a geometria do arquivo para esse objeto é descartada (o aviso diz qual objeto é, e que o do projeto pode estar desatualizado: para trazer a versão do arquivo, apagar o objeto e reimportar). A prévia conta como **conflito**, não como mudança. Só se os dois vieram do Revit, o nativo ganha a marca "A CONFERIR: o Revit agora traz só a forma", e isso é uma mudança |
 | `IR029` | Só com `OpcoesDoRevit::eixo_pela_espessura`: o arquivo não diz qual lado da parede é a espessura. O lado maior entra como comprimento; com os lados iguais (0,1 mm), o X do placement. Só para parede que fica nativa |
+| `IR030` | Só com `OpcoesDoRevit::aceitar_pontas_em_degrau`: a parede entrou reta até o ponto mais distante da ponta em degrau. O texto traz a forma da ponta do início e da do fim (ponta reta, degrau de N mm ou corte oblíquo). Só para parede que fica nativa |
+| `IR031` | Só com `OpcoesDoRevit::aceitar_furos_do_revit`: o fundo do furo é inclinado, e o peitoril entrou pela altura do trecho plano. O texto traz a queda, em mm. Só para abertura que fica nativa |
+| `IR032` | Só com `OpcoesDoRevit::aceitar_furos_do_revit`: vão sem porta nem janela que só encosta na parede e não a corta: ignorado, e a parede segue nativa. Só para parede que fica nativa |
+| `IR033` | Só com `OpcoesDoRevit::marcar`: o elemento foi marcado "A CONFERIR" a pedido da leitura do `.rvt`. O texto traz o motivo e, se houver, a diferença em mm. Um por GlobalId e motivo |
+| `IR034` | Só com `OpcoesDoRevit::marcar`: quantos pedidos de conferência não acharam o objeto, sem GlobalId ou de elemento que não entrou na conversão. Um por arquivo |
+| `IR035` | Só com `OpcoesDoRevit::aceitar_furos_do_revit`: a porta tem a marca do giro da folha no pé do vão (faixa de até 1 mm de altura que passa das laterais), e o vão entrou reto, sem ela. O texto traz a altura e quanto ela passa da lateral, em mm. Só para abertura que fica nativa |
+| `IR036` | Só com `OpcoesDoRevit::pe_direito_na_faixa`: a distância até o próximo pavimento não está entre 2 e 6 m. Entram 2.800 mm, com a marca "A DEFINIR: pé-direito". O texto traz a distância. Um por pavimento |
+| `IR037` | Só com `OpcoesDoRevit::criar_pavimento_que_falta`: o arquivo não tem pavimento, e entrou um só. O texto traz a cota, de onde ela saiu e quantas paredes (ou elementos) têm a base nela |
 
 ## Opções do Revit
 
@@ -253,6 +287,276 @@ outro jeito).
 **Se alguém ligar num IFC comum:** nos três arquivos de arquitetura do corpus grande nada muda (todos trazem `AXIS2`). No IFC do
 Axiordos, que não traz o uso, os objetos saem iguais e cada parede ganha um `IR029`. Só mudaria de eixo a parede mais curta que grossa
 sem o uso.
+
+### `aceitar_pontas_em_degrau`
+
+No Revit cada camada da parede termina num ponto diferente do canto, e o contorno ganha uma escadinha na ponta. Sem a opção, essa
+parede é `PerfilNaoRetangular`. Com ela (`degrau.rs`):
+
+- **Aceita** o contorno feito, em volta, de uma face, uma ponta, a outra face e a outra ponta. A ponta atravessa a espessura sem voltar,
+  o degrau de cada ponta tem até **uma espessura** (mais 0,1 mm) e sobra um trecho do meio com a espessura cheia. Ponto repetido ou no
+  meio de uma aresta não conta.
+- **A parede vai reta até o ponto mais distante de cada ponta**, para o canto fechar. As faces não saem do lugar. O eixo e o lado de
+  referência seguem as regras da parede retangular e de `eixo_pela_espessura`.
+- **Corte oblíquo simples** (a ponta é uma linha só, até 60°) continua até o meio da ponta, também na parede que tem degrau na outra
+  ponta. Nessa parede o eixo é o da linha do meio, e vale a regra do trapézio de que cada face tem pelo menos a espessura: com uma face
+  mais curta ela é `PerfilNaoRetangular`. Isso tira 1 das 1.220 paredes simplificadas medidas (faces de 500 e 650 mm para 540 de
+  espessura), que não batia com o Revit.
+- **Ponta arredondada ou em bico** (decisão): também é degrau. Ela atravessa a espessura sem voltar e não é uma linha só, então a parede
+  vai reta até o ponto mais distante, com o tamanho da ponta no aviso e o mesmo limite de uma espessura. A meia-volta facetada tem meia
+  espessura. A `ParedeSimplificada` não distingue essa forma da escadinha. O arco que não vem facetado (`IfcCompositeCurve`, por
+  exemplo) continua recusado.
+- **O `Axis`** é conferido só pela reta: ele termina onde o Revit parou a linha da parede, e não no ponto mais distante.
+- **Contorno com mais de 256 pontos** é recusado sem análise (`PolilinhaComPontosDemais`), porque conferir se ele se cruza custa o
+  quadrado dos pontos. Nos projetos medidos, a parede simplificada tem 30 pontos no máximo (mediana 8), e o maior contorno, um arco,
+  182.
+- **Vão no trecho do degrau:** o que atravessa a espessura cheia da parede fica nativo, na posição e na largura do arquivo. O que
+  atravessa só a camada que existe ali não atravessa a parede reta: é `VaoNaoAtravessa` (`IR007`), e a parede inteira vai para
+  referência (`IR018`), sem `IR030`.
+
+**Resultado** (medido em 25/12/2026, direto do `.rvt`; antes = só `eixo_pela_espessura`). "Batem" é em 5 mm contra o IFC do Revit no eixo,
+nas faces, na espessura, na altura e no comprimento. O que se compara é a **caixa envolvente** da malha do Revit, na direção da parede:
+"bater" diz que a caixa é a mesma, e não que o contorno da ponta é igual.
+
+| Projeto | Nativas, antes | Agora | Simplificadas | Maior degrau: mediana / p75 / p90 / máximo (mm) | Sem degrau: batem | Simplificadas: batem |
+|---|---:|---:|---:|---:|---:|---:|
+| Habitação de concreto As-Built | 191 | 245 | 54 | 79 / 390 / 405 / 405 | 179 de 191 | 52 de 54 |
+| Habitação de concreto, licença | 190 | 247 | 57 | 79 / 390 / 405 / 435 | 190 de 190 | 57 de 57 |
+| Habitação de madeira As-Built | 121 | 237 | 116 | 81 / 214 / 358 / 371 | 121 de 121 | 107 de 116 |
+| Habitação de madeira, licença | 113 | 229 | 116 | 94 / 214 / 358 / 371 | 113 de 113 | 109 de 116 |
+| Escritório de concreto As-Built | 275 | 408 | 133 | 87 / 87 / 92 / 455 | 273 de 275 | 132 de 133 |
+| Escritório de concreto, licença | 266 | 400 | 134 | 87 / 87 / 92 / 455 | 265 de 266 | 132 de 134 |
+| Escritório de madeira As-Built | 114 | 354 | 240 | 158 / 158 / 166 / 300 | 114 de 114 | 233 de 240 |
+| Casa de amostra 2023 | 20 | 20 | 0 | | | |
+| Snowdon, arquitetura | 93 | 462 | 369 | 64 / 108 / 168 / 305 | | |
+
+Nenhuma parede que já era nativa se perdeu nem mudou. Das 850 simplificadas com par no IFC do Revit, 28 não batem, sempre só no
+comprimento. Em 10 delas a outra ponta é um corte oblíquo, e a diferença é meia espessura exata: a caixa do Revit vai até o bico do
+corte, e a parede daqui, até o meio dele. É a regra do corte oblíquo, e não erro de leitura. Nas outras 18 a `rvt` calcula o canto de outro
+jeito (até 1.815 mm).
+
+**O que conferir.** O tamanho do degrau, sozinho, diz pouco. Acima de 300 mm são 76 paredes (72 delas da habitação), e 13 não batem, de
+7 GlobalIds que se repetem nas versões do mesmo prédio. Todas as 13 erram na ponta **sem** degrau: a que foi simplificada está certa. Dez são
+as do corte oblíquo na outra ponta. Sem elas, são 3 de 66 acima de 300 mm e 15 de 774 até 300 mm. As condições que a conversão responde,
+uma por método, nos sete pares:
+
+| Condição | Paredes | Não batem | No Snowdon (sem IFC do Revit) |
+|---|---:|---:|---:|
+| Degrau numa ponta e corte oblíquo na outra | 10 | 10 | 0 |
+| Trecho de espessura cheia menor que a espessura (6 das 8 são da linha de cima; sem elas, 2 de 46) | 52 | 8 | 6 |
+| Degrau acima de 300 mm (`DEGRAU_GRANDE_MM`) | 76 | 13 | 3 |
+| Nenhuma das três | 747 | 13 | 360 |
+
+A mesma parede pode estar em mais de uma linha. Com `marcar`, qualquer uma das três marca a parede "A CONFERIR: ponta simplificada"; a
+conversão não recusa nada por elas.
+
+**Cantos.** Em L, em T e a 45° com as duas paredes em degrau, a planta fecha, as faces de dentro não mudam e a largura livre é a mesma
+(`tests/pontas_em_degrau.rs`). A 45° sobra um bico de poucos milímetros na face de fora. Na ponta que não encontra outra parede, o que a
+ponta reta acrescenta é no máximo o degrau informado.
+
+**Cômodo a partir das paredes** (limitação). `modelo::detectar_contornos_de_paredes` trabalha com os eixos e exige que eles se toquem
+(0,001 mm). A parede em degrau vai até a ponta da camada mais comprida, que pode ficar antes do eixo da outra parede. A planta fecha,
+mas o cômodo não é achado:
+
+- **Canto em L com o eixo na face de fora:** a parede que para começa depois do eixo da que passa (20 mm no teste), e a sala não sai. Com o
+  eixo no meio ou na face de dentro, os eixos se cruzam e ela sai.
+- **Encontro em T, também com o eixo no meio:** a divisória para dentro da outra parede, antes do meio dela (80 mm no teste). As duas
+  salas saem como uma só.
+
+O leitor não estica o eixo para tocar no outro, porque isso mudaria o comprimento e a área da parede. O teste
+`limitacao_comodo_so_e_achado_se_os_eixos_se_tocam` registra os dois casos.
+
+**Se alguém ligar num IFC comum:** no corpus pequeno nenhuma parede muda. No grande, entram mais 12 no Clinic (3 com `IR030`; as outras
+são retângulo ou trapézio com ponto a mais no contorno) e 4 no Duplex; no Esplanades nada muda.
+
+### `aceitar_furos_do_revit`
+
+No Revit o fundo do furo da janela desce para o lado de fora, para a água escorrer, e o corpo do vão sai como **malha fechada**
+(`IfcTriangulatedFaceSet` ou `IfcPolygonalFaceSet`), e não como bloco. Sem a opção, o vão é `GeometriaNaoSuportada`, a janela é
+`VaoNaoNativo` e a parede inteira vai para referência. Com ela (`furo.rs`):
+
+- **O que é lido:** a malha fechada, de um corpo só, que é um prisma ao longo do comprimento da parede: duas laterais planas e
+  perpendiculares a ela, e todas as outras faces paralelas a ela. O bloco reto em malha entra pela mesma leitura e dá a mesma abertura
+  que em extrusão. A folga é de 0,1 mm em tudo.
+- **Só conta o que está entre as faces da parede.** A malha da `rvt` passa das faces (até 500 mm de cada lado nos projetos medidos), e
+  o que passa não tira material. Topo e fundo são conferidos só no trecho de dentro.
+- **Regra do peitoril: vale a altura do trecho plano, o do lado de dentro.** O fundo é aceito quando é todo plano, ou quando é plano a
+  partir de uma face da parede e daí desce numa **única** rampa reta até a outra face. Nessa forma só há um candidato: o trecho plano
+  encosta numa face e fica acima de todo o resto. O lado de dentro é o do trecho plano; o arquivo não diz qual é.
+- **O trecho plano tem ao menos 20 mm de largura.** Isso barra a lasca que sobra na quina de um fundo todo inclinado. O mínimo não
+  acompanha a parede porque a rampa também não acompanha: nas 244 malhas medidas ela tem de 50 a 90 mm, e o trecho plano, de 262 a 520 mm.
+  Todas são de paredes de 341 a 570 mm; não houve amostra com rampa em parede fina. Antes de medir,
+  os trechos na mesma reta são juntados (folga de 0,01 mm): um ponto a mais no contorno não cria nem alarga um trecho plano.
+- **O que não dá certeza vai para referência**, com o motivo: fundo todo inclinado (`FundoDoVaoSemTrechoPlano`); degrau, dois trechos
+  planos, rampa que sobe ou trecho plano com menos de 20 mm (`FundoDoVaoIrregular`).
+- **Queda** é a distância, na vertical, do trecho plano ao ponto mais baixo do fundo **dentro da parede**. O que desce abaixo da base da
+  parede não a corta e não conta. Acima de 0,1 mm sai o `IR031`, e a abertura entra em `peitoris_simplificados`.
+- **Porta** com o trecho plano na base da parede continua com peitoril zero, como sempre.
+- **Custo limitado:** 1.024 cantos de face por malha (a maior medida tem 64 triângulos, ou 192 cantos), 1.024 pontos na lista e
+  128 KiB de texto por malha, somando cada registro a cada vez que é citado. Acima disso, `MalhaDoVaoComFacesDemais`, sem análise. O vão é
+  lido no máximo duas vezes (o furo e a caixa do `IR032`), e o tempo máximo e o cancelamento são conferidos a cada vão. `PnIndex` e face com furos não são lidos (`GeometriaNaoSuportada`).
+- **Vão no trecho do degrau:** a mesma regra de `aceitar_pontas_em_degrau`. O furo tem de atravessar a espessura cheia da parede.
+- **Marca do giro da folha:** a porta tem no chão uma faixa de até 1 mm de altura que passa das laterais do vão (o risco do giro no
+  Revit). Com ela, o vão entra reto, sem a marca, e a porta fica nativa e editável, desde que o pé da marca esteja na base da parede
+  (dentro da tolerância). A marca não é gravada, e a conversão sai com `IR035` (GlobalId, altura e quanto passa da lateral). Acima de
+  1 mm, lateral inclinada ou pé fora da base, continua em referência, com o motivo. Decisão do Felipe, 26/12/2026: aceitar, em PR à parte.
+  Nas 24 portas medidas, a marca tem 1 mm de altura e passa 243 mm da lateral. Ela pode passar da ponta da parede ou chegar ao vão
+  vizinho: não entra em conta nenhuma, porque o vão é lido pelo topo. O limite de 1 mm tem a folga de 0,1 mm das outras medidas. A
+  malha é lida uma segunda vez só na porta que o leitor comum recusou.
+
+**Vão que não corta nada.** A `rvt` também escreve vãos vazios que só encostam na face da parede. A caixa do vão toca a da parede, e o
+que as duas têm em comum numa das direções é zero (até 0,1 mm). Sem porta nem janela, ele é ignorado com `IR032` e a parede segue nativa.
+Com porta ou janela, continua levando a parede para referência. Se a parede tem uma **ponta em corte oblíquo**, encostar no fim do
+comprimento não basta, só na espessura ou na altura: o comprimento para no meio do corte, e a parede de verdade vai até o bico. Se a parede
+cai por causa de outro vão, o `IR032` não sai, e o vão vai com ela (`ParedeHospedeiraNaoNativa`). O vão **afastado** da parede também
+continua: a posição de um dos dois pode estar errada. O nicho (não atravessa) e o vão que passa da ponta continuam em referência, e nada é aparado.
+
+**Resultado** (medido em 26/12/2026, direto do `.rvt`; antes = as outras duas opções ligadas). Paredes que "batem" seguem o critério de
+`aceitar_pontas_em_degrau`.
+
+| Projeto | Paredes nativas, antes | Agora | Batem | Janelas, antes | Agora | Portas, antes | Agora | Vãos vazios | `IR031` | `IR032` | `IR035` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Habitação de concreto As-Built | 245 | 270 | 253 | 0 | 54 | 47 | 56 | 4 | 49 | 0 | 7 |
+| Habitação de concreto, licença | 247 | 275 | 275 | 0 | 54 | 47 | 56 | 4 | 49 | 3 | 7 |
+| Habitação de madeira As-Built | 237 | 254 | 239 | 0 | 31 | 42 | 48 | 7 | 31 | 0 | 5 |
+| Habitação de madeira, licença | 229 | 246 | 235 | 0 | 31 | 41 | 47 | 7 | 31 | 0 | 5 |
+| Escritório de concreto As-Built | 408 | 426 | 423 | 0 | 4 | 147 | 152 | 57 | 0 | 17 | 0 |
+| Escritório de concreto, licença | 400 | 426 | 423 | 0 | 0 | 142 | 146 | 50 | 0 | 27 | 0 |
+| Escritório de madeira As-Built | 354 | 371 | 364 | 0 | 66 | 113 | 119 | 40 | 0 | 14 | 0 |
+| Casa de amostra 2023 | 20 | 20 | | 0 | 0 | 10 | 10 | 2 | 0 | 0 | 0 |
+| Snowdon, arquitetura | 462 | 462 | | 0 | 0 | 73 | 73 | 44 | 0 | 0 | 0 |
+
+Nenhuma parede nem abertura que já era nativa se perdeu ou mudou de medida. Das 148 paredes que entraram, 13 não batem no comprimento: são
+as de corte oblíquo na outra ponta, com a meia espessura exata já explicada acima. As 1.028 aberturas nativas com malha no IFC do Revit (240
+janelas e 45 portas novas) batem em 5 mm na posição, na largura, na altura e no peitoril; a maior diferença é de 0,01 mm. O peitoril do
+IFC do Revit foi lido na malha do próprio vão dele, como a cota mais frequente do fundo em 41 linhas ao longo da espessura da parede: é a
+mesma regra do trecho plano, e não um campo escrito pelo Revit.
+
+**Tamanho da queda.** Habitação de concreto: 46 de 46 mm e 3 de 23 mm em cada versão. Habitação de madeira: 31 de 46 mm em cada versão.
+Nos escritórios o trecho plano está na base da parede, e a rampa desce por fora dela: queda zero. Na casa e no Snowdon não há malha de
+fundo inclinado lida. O máximo é 46 mm; `QUEDA_GRANDE_MM` (50 mm) fica logo acima e hoje não marca nenhuma. A conversão não recusa
+nada por ela; com `marcar`, a abertura que passa ganha "A CONFERIR: peitoril simplificado".
+
+**O que ainda segura a parede:** o nicho (700 × 700 × 50 mm na maioria), o vão que passa da ponta da parede e 3 portas com
+`LateraisDoVaoNaoRetas`, as que têm rebaixo de verdade em toda a volta. As outras 24, com a marca de 1 mm de altura do giro da folha no
+pé do vão, entram editáveis (ver "Marca do giro da folha" acima), cada uma com o aviso `IR035`. Um furo com degrau no topo entra quando o degrau está fora da parede, e
+é `TopoDoVaoNaoHorizontal` quando está dentro.
+
+**Se alguém ligar num IFC comum:** no corpus pequeno nada muda (`ligada_no_corpus_publico_nao_muda_nada`). No grande, entram mais 2 paredes
+no Clinic, cada uma com um vão que só encosta (`IR032`), e no Duplex e no Esplanades nada muda. A regra não depende de o arquivo
+ter vindo de um `.rvt`: o vão em malha fechada e reta de outro programa também passaria a entrar.
+
+### `marcar`
+
+Deixa reconhecível o que veio do Revit e marca o duvidoso. São etiquetas do projeto, de nome fixo (`modelo::apresentacao`), então ficam
+depois de salvar e reabrir sem mudar o formato do arquivo:
+
+- **"Veio do Revit"** em todo objeto que a aplicação cria (nível, ambiente, cômodo, parede, abertura, piso, forro, pilar, viga, laje e malha) e
+  no que veio de IFC e ela muda.
+  É só de origem: não gera pendência no caderno e não sai quando a pessoa confere.
+- **"A CONFERIR: \<motivo>"** só no que tem suspeita, uma etiqueta por motivo (`modelo::MotivoAConferir`). O tamanho da diferença vai no
+  aviso `IR033`, não no nome. A conversão marca sozinha a ponta e o peitoril simplificados de risco. O resto chega em
+  `OpcoesConversao::suspeitas_do_revit`, por GlobalId, porque o `leitor_ifc` não depende do `leitor_rvt`:
+
+| `leitor_rvt::Relatorio` | Motivo | `diferenca_mm` |
+|---|---|---|
+| `aproximados` | `FormaEmCaixa` | nenhuma |
+| `paredes_a_conferir`, `AlturaOuEspessura` | `AlturaOuEspessura` | a do relatório |
+| `paredes_a_conferir`, `Comprimento` | `Comprimento` | a do relatório |
+| `paredes_a_conferir`, `SemMalha` | `SemDesenhoSalvo` | nenhuma |
+| `paredes_a_conferir`, `JaEmMalha` | não entra (ver abaixo) | |
+| `paredes_com_malha_divergente` | `AlturaOuEspessura` | nenhuma |
+
+O motivo `SoAForma` ("A CONFERIR: o Revit agora traz só a forma") não vem da leitura: é a aplicação que o dá, ao trazer de novo (ver
+"Reimportação").
+
+GlobalId vazio ou desconhecido só conta no `IR034`. GlobalId repetido no arquivo marca todos os que o têm.
+
+**`JaEmMalha` não ganha marca.** A parede é o último desenho salvo pelo Revit e entra em referência, sem cálculo com que comparar. Isso não
+quer dizer que ela está certa: o **comprimento não é garantido**, porque o desenho divide os cantos de outro jeito
+(`leitor_rvt::Relatorio::paredes_da_malha`). São de 2 a 31 por projeto nas amostras. Quem mostra essa contagem à pessoa é a tela da
+importação (PR 8 do plano).
+
+**Vão com dúvida.** Quando o GlobalId é o do vão (`IfcOpeningElement`), a marca vai para a abertura, que tem o Id da porta ou da janela dele.
+Se a parede vai para referência, o vão não entra, e a porta em referência não herda a marca: ela tem a própria forma. No Snowdon, os 47
+vãos aproximados não têm porta nem janela: 19 estão em parede nativa e são marcados, e 28 estão em parede em referência.
+
+**Quanto marca**, nos nove projetos de amostra (paredes nativas e em referência; a porcentagem é das paredes do projeto):
+
+| Projeto | Paredes | Altura ou espessura | Comprimento | Sem desenho | Ponta | Forma em caixa (paredes / outros objetos) | Linhas na lista |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Habitação de concreto, obra | 369 | 13 (3,5%) | 7 (1,9%) | 1 (0,3%) | 35 (9,5%) | 0 / 187 | 243 |
+| Habitação de concreto, licença | 345 | 12 (3,5%) | 3 (0,9%) | 0 | 38 (11,0%) | 0 / 177 | 230 |
+| Habitação de madeira, obra | 367 | 18 (4,9%) | 4 (1,1%) | 4 (1,1%) | 35 (9,5%) | 0 / 235 | 296 |
+| Habitação de madeira, licença | 355 | 14 (3,9%) | 4 (1,1%) | 4 (1,1%) | 36 (10,1%) | 0 / 220 | 278 |
+| Escritório de concreto, obra | 607 | 15 (2,5%) | 4 (0,7%) | 4 (0,7%) | 2 (0,3%) | 0 / 334 | 359 |
+| Escritório de concreto, licença | 589 | 20 (3,4%) | 6 (1,0%) | 0 | 10 (1,7%) | 0 / 341 | 377 |
+| Escritório de madeira, obra | 611 | 29 (4,7%) | 12 (2,0%) | 1 (0,2%) | 8 (1,3%) | 0 / 319 | 369 |
+| Casa de amostra 2023 | 47 | 0 | 2 (4,3%) | 0 | 0 | 0 / 35 | 37 |
+| Snowdon, arquitetura | 1.078 | 61 (5,7%) | 51 (4,7%) | 45 (4,2%) | 9 (0,8%) | 16 (1,5%) / 500 | 682 |
+
+Nenhum motivo passa de 11% das paredes. Fora delas, "forma em caixa" pega quase todo cômodo dos sete projetos de habitação e escritório
+(de 83% a 100%), porque o ambiente entra pela caixa gravada no `.rvt`, e não pelo contorno. `PeitorilSimplificado` não marca nenhuma.
+
+**Na tela.** A lista "A conferir" (`Sessao::linhas_a_conferir`, no `editor`) agrupa por motivo e tipo de objeto, com uma linha por objeto e
+motivo. "Conferido" tira só a marca daquele motivo, e "Conferir os N" tira a do grupo inteiro num passo de desfazer só. Parede e abertura,
+nativas ou em referência, não têm o botão do grupo: na nativa a marca segura o PDF final, e a conferência é uma a uma.
+
+**O grupo da referência sai do nome dela.** A malha não guarda o tipo do IFC: a lista o lê no nome que a conversão grava ("Alvenaria
+(IfcWall)" ou, sem `Name` no arquivo, "IfcWall sem nome"). Por isso, **renomear a malha a tira do grupo** de paredes ou de portas e janelas
+em referência: ela passa para "objetos", que se conferem de uma vez. Só fica a parede com motivo que é só de parede (altura ou espessura,
+comprimento, sem desenho salvo, ponta simplificada).
+
+**Custo do clique.** "Conferido", "Conferir os N" e o "Desfazer" da lista só mudam etiquetas, que a cena 3D não lê: ela não é remontada.
+Medido no programa inteiro (release, 4 núcleos, sem placa de vídeo), num escritório com 12.740 malhas e 186 MB, o clique leva de 34 a 56 ms
+com o 3D na tela e de 36 a 44 ms com a planta; remontando a cena, seriam cerca de 1,2 s nos dois. A maior parte (de 23 a 40 ms) é o peso do
+projeto, que serializa o projeto inteiro a cada mudança; a entrega ao arquivo leva de 3 a 9 ms. O desenho do quadro 3D vem depois e não
+entra na conta: sem placa, 2 de 12 cliques tiveram um quadro de cerca de 830 ms, de causa não confirmada; com placa não foi medido. O Ctrl+Z dado na planta segue o caminho das edições dela: não há garantia de que a cena não seja remontada.
+
+### `pe_direito_na_faixa`
+
+O pé-direito do pavimento é a distância até o próximo (`Axiordos.PeDireito`, quando existe, vale mais). No Revit muito nível não é piso:
+nível do mar, fundação, topo de laje, platibanda. Com a opção, a distância só vale de **2.000 a 6.000 mm**, com os limites. Fora disso
+entram 2.800 mm com a etiqueta **"A DEFINIR: pé-direito"** (`modelo::ETIQUETA_A_DEFINIR_PE_DIREITO`, a mesma do reconhecimento do DWG)
+e o aviso `IR036`. O **último pavimento** já levava 2.800 mm com o `IR003`; com a opção leva também a etiqueta. A distância que passava do
+limite do modelo fazia o pavimento ser ignorado (`IR016`); com a opção ele entra, com os 2.800 mm.
+
+- A etiqueta vai no pavimento e nos ambientes que repetem o pé-direito dele. Salvar o nível no programa corrige todos e tira as etiquetas.
+- O cômodo guarda sempre a altura que o arquivo dá a ele, mesmo se for igual aos 2.800 mm: corrigir o pavimento não a muda. Se ela está na
+  faixa, o ambiente do cômodo também a recebe, sem etiqueta.
+
+| Projeto | Pavimentos | "A DEFINIR" | Distâncias que não servem (mm) |
+|---|---:|---:|---|
+| Habitação de concreto, obra e licença | 8 | 3 | 47.300 e 1.770 |
+| Habitação de madeira, obra e licença | 8 | 3 | 47.300 e 1.770 |
+| Escritório de concreto, obra e licença | 10 | 4 | 51.000, 700 e 800 |
+| Escritório de madeira, obra | 10 | 5 | 51.000, 700, 800 e 6.061 |
+| Exemplo avançado da Autodesk | 5 | 2 | 600 |
+| Snowdon, arquitetura | 18 | 14 | 13, de 330 a 1.676 |
+
+A conta inclui o último pavimento. Os 6.061 mm do escritório de madeira são de um andar de verdade, 61 mm acima do limite. O número de cômodos
+nativos não muda em nenhum.
+
+### `criar_pavimento_que_falta`
+
+Sem pavimento no arquivo, nada vira nativo (`SemPavimento`). Com a opção entra um só, "Pavimento criado na importação", com 2.800 mm a definir e
+o aviso `IR037`. Tudo o que está no projeto, no terreno ou no prédio, ou solto, é dele.
+
+- **Cota**: a da base mais baixa das paredes; sem parede, a dos outros elementos; sem nada que se meça, zero. A base sai da extrusão ou da malha
+  de faces; o elemento de outra forma não entra na conta.
+- **Id**: sai do GlobalId do `IfcProject` (ou do terreno, ou do prédio). Trazer o arquivo de novo não cria outro, e o nome que a pessoa deu fica. A
+  cota segue o arquivo.
+- **Revit 2015 e 2016** (limite): o Id do pavimento pode mudar de uma versão salva para outra. Quando o arquivo não guarda o GlobalId do
+  projeto, a `rvt` só sabe calculá-lo de 2017 em diante; antes, ela o tira do identificador do documento que, segundo ela, muda cada vez que
+  o arquivo é salvo. O mesmo vale para os pavimentos que o arquivo tem. Trazer o mesmo arquivo não cria nada; trazer o que foi salvo depois
+  pode criar outro pavimento, e o antigo fica no projeto. Não foi medido: não há amostra de duas versões salvas do mesmo projeto desses anos.
+- **De 2022 para 2023** a conta do GlobalId dos pavimentos também muda: na casa de amostra, trazer a versão de 2023 sobre a de 2022 cria os 6
+  pavimentos de novo.
+- **Parede perdida muito abaixo**: leva o pavimento junto, e as outras ficam em referência (`BaseForaDoPisoDoNivel`). Não há regra que a
+  descarte; o `IR037` mostra a cota e quantas paredes estão nela.
+
+Na amostra de estrutura da Autodesk, a única sem pavimento, a cota é -2.700 mm, com 4 das 9 paredes nela. Viram nativos 2 paredes, 106 vigas e
+5 lajes; antes, nada.
 
 ## Regra de Ids
 
@@ -485,8 +789,8 @@ Motivos das paredes em referência por arquivo:
    positivo em `SINGLE_SWING_RIGHT`; a leitura acha a ponta da parede e grava o lado visto da referência, como o `modelo` pede
    (`tests/dobradica_da_porta.rs`). Trazer de novo um arquivo não corrige a porta que já está no projeto: o sentido dela é mantido.
 5. **Material de piso e forro:** a conversão não cria `Material` (fica `None`).
-6. **Perfis não retangulares:** trapézio e paralelogramo de pontas em ângulo são nativos pela opção `aceitar_pontas_em_angulo`. Os
-   demais (L, perfis compostos, mapeados) continuam em referência.
+6. **Perfis não retangulares:** trapézio e paralelogramo de pontas em ângulo são nativos pela opção `aceitar_pontas_em_angulo`, e a
+   ponta em degrau, só para o arquivo do Revit (ver "Opções do Revit"). Os demais (L, perfis compostos, mapeados) continuam em referência.
 7. **Base fora do piso (`BaseForaDoPisoDoNivel`):** a regra é de 1 mm para a parede e de 300 mm para o cômodo (IR019 acima de 1 mm).
    No Duplex, as 12 paredes de base 2612 mm estão no forro (fora do piso). Confirmar com o arquivo (e com o produto) se esses
    elementos são do pavimento de cima que não tem nível próprio, ou se a cota do nível está errada. Uma tolerância de ~30 mm para
@@ -592,12 +896,20 @@ imprime as paredes nativas com a opção de trapézio desligada. Os IFC do corpu
 
 Quando o arquivo já foi importado e a pessoa importa a versão nova, a comparação é pelo Id, que é o UUID do GlobalId (ver "Regra de Ids"). Código: `crates/leitor_ifc/src/conversao/reimportacao.rs`.
 
-- **Prévia**: `Conversao::comparar(&projeto)` devolve, por tipo, quantos objetos **entram** (o Id não existe no projeto) e quantos **mudam**; quantos ficam **iguais**; e os **conflitos** (o arquivo traz como malha o que o projeto tem como nativo, ver `IR028`). Conflito não conta em `nada_a_aplicar`: aplicar não muda nada, e a prévia converge. Não muda o projeto.
-- **Campos do projeto que não voltam do arquivo**: etiquetas (de todos os tipos); código e ordem do ambiente e ordem do nível; **nome e pé-direito do ambiente** (a pessoa pode renomear ou editar o pé-direito; se o arquivo traz outro valor, sai o aviso `IR026` e vale o do projeto); **nome de pilar, viga e laje**; ambiente do cômodo, da parede, do pilar, da viga, da laje e da malha (a pessoa pode reagrupar); **medidas travadas do cômodo** (`Comodo::medidas_travadas`, as medidas conferidas na obra, desde o formato 25: o arquivo não as traz, então ficam as do projeto, mesmo se o contorno do arquivo mudou, e a reimportação com as mesmas medidas conta como **mantida**, não como mudança); material de piso e forro; dicas, partes ocultas e mm por unidade da malha. Os demais campos vêm do arquivo. Um objeto que só difere nesses campos conta como **igual**.
+- **Prévia**: `Conversao::comparar(&projeto)` devolve, por tipo, quantos objetos **entram** (o Id não existe no projeto) e quantos **mudam**; quantos ficam **iguais**; os **conflitos** (o arquivo traz como malha o que o projeto tem como nativo, ver `IR028`); e, dos que mudam, quantos **vieram de IFC** (`vieram_de_ifc`: o arquivo do Revit os traz e eles não têm "Veio do Revit"; a porta e a tomada da pessoa não contam). Conflito não conta em `nada_a_aplicar`. **`recusa`** diz por que o projeto recusaria a importação inteira, com o texto do erro: por exemplo, a parede encurtou e a tomada da pessoa ficou para fora dela. Sem `recusa`, o modelo aceita, mas a sessão do programa ainda recusa o projeto aberto só para leitura e as malhas que passam do limite de tamanho. **`avisos`** são os que a aplicação vai dar (`IR025`, `IR026`, `IR027` e `IR028`), os mesmos de `ResumoAplicacao::avisos`, também com a recusa; a tela ainda não os mostra. Não muda o projeto: é a própria aplicação, ensaiada numa cópia que se joga fora, validação incluída, então não há duas contas que possam divergir. O tempo é o de copiar o projeto mais o de aplicar: num escritório com 11.906 malhas, 94 ms sem desenho, 138 com um desenho 2D de 100 mil entidades, 334 com 500 mil e 525 com 1 milhão (release, máquina de 4 núcleos ocupada; desenho gerado, com linhas, polilinhas e textos). `ResumoAplicacao::comparacao` traz a mesma conta depois de aplicar.
+- **Malha que agora vem nativa** (todo IFC): o nativo entra no lugar da malha, com o mesmo Id e o aviso `IR025`, e a prévia conta uma mudança do tipo do nativo. Ele herda as etiquetas da malha e o que mais a pessoa deu a ela: o cômodo e a parede, o ambiente; o pilar, a viga e a laje, o nome e o ambiente. O nome do cômodo vem do arquivo, e o `IR025` avisa quando o que a pessoa deu à malha se perde. O ambiente "Importado do IFC" não é da pessoa, e no cômodo e na parede não passa. O .glb sai se ninguém mais o cita, como o da malha que mudou de forma.
+- **Nativo que agora vem em malha**: fica o nativo, com o `IR028`. Se ele e o arquivo são do Revit, ganha a etiqueta **"A CONFERIR: o Revit agora traz só a forma"** (`MotivoAConferir::SoAForma`), que sai sozinha se o Revit voltar a trazê-lo nativo. **Trazer o mesmo arquivo de novo repõe a marca** que a pessoa tirou: o projeto não guarda que isso já foi conferido.
+- **Parede que mudou**: se a parede do arquivo do Revit ocupa outro lugar (os quatro cantos), ou tem outra altura ou outro nível, por mais de 0,1 mm, as marcas de suspeita que a conversão dá a ela voltam, mesmo que a pessoa as tenha tirado. O que é da pessoa (ambiente, fase, etiquetas) não conta, nem a troca da linha de referência com o corpo no mesmo lugar. A comparação é entre o arquivo e o projeto, porque a medida do arquivo anterior não fica guardada: a parede que a pessoa esticou volta à medida do arquivo e é marcada.
+- **Parede invertida** (início e fim trocados no arquivo novo, todo IFC): a parede fica no sentido do projeto, e as aberturas dela são escritas nele; o que só inverteu não conta como mudança. A porta e a tomada da pessoa guardam a `posicao`, que conta do início da parede, e o início é a mesma ponta de antes. Se a parede cresceu ou encurtou por essa ponta, elas andam com ela, como na parede que não inverteu. Se a linha de referência passou para a outra face, o sentido que a pessoa deu à porta e o lado da tomada (e de todo ponto apoiado na parede) são convertidos, também os da porta que o arquivo não tem. Código: `parede_de_novo.rs`.
+  - **Prédio girado meia volta**: as paredes também vêm no sentido contrário, mas mudaram de lugar. Só é invertida a parede em que ao menos uma ponta, já virada, ficou a até 1 m da do projeto (`PONTA_QUE_FICOU_MM`): a outra pode ir mais longe, porque a parede cresce por uma ponta. No giro as duas andam o mesmo tanto, o dobro da distância do meio da parede ao centro do giro, e a parede fica no sentido do arquivo, com as portas e as tomadas girando junto. A regra erra para os dois lados. No giro, passa por invertida a parede que tem o meio a até 500 mm do centro dele. E a parede invertida que andou mais de 1 m nas duas pontas passa por girada: fica no sentido do arquivo, e a porta e a tomada da pessoa, e o sentido que ela deu às portas, passam a contar da outra ponta e da outra face, e a pintura das faces também troca de lado.
+- **Pé-direito no arquivo do Revit** (`pe_direito_na_faixa`): o valor presumido nunca passa por cima do que está no projeto, e a etiqueta que a pessoa tirou não volta. O pavimento, vindo de IFC ou do Revit, segue o arquivo se ninguém o corrigiu, isto é, se o pé-direito dele no projeto é o que a conversão dá: a distância até o próximo ou, no último que veio de IFC, os 2.800 mm. Senão fica o do projeto, com o `IR026` se o do arquivo é outro e não é presumido. O último é o do projeto: no que tem outro acima, os 2.800 mm são os que a pessoa digitou, e ficam sem etiqueta mesmo que no arquivo novo o de cima falte ou venha com outro GlobalId. O pavimento que segue o arquivo e muda de valor também sai no `IR026`, com o antes e o depois. IFC comum sobre IFC comum continua seguindo o arquivo sempre. Se o arquivo novo traz um valor que serve, ele resolve a etiqueta pendente. No projeto importado sem a opção, a distância que não serve vira 2.800 mm a definir, e os 2.800 mm do último pavimento ganham a etiqueta.
+- **Forro que não cabe** (todo IFC): o pé-direito do pavimento pode ficar menor que um forro do cômodo, do arquivo ou da pessoa, ou que um ponto dela no teto ou no piso, e o modelo recusaria a importação inteira. O cômodo ganha pé-direito próprio, o menor que sirva entre o do arquivo e o de antes, com o `IR026`. Vale também para o cômodo que o arquivo não traz. Se depois o pavimento voltar a subir, o cômodo do arquivo volta a segui-lo, e o que o arquivo não traz continua com o próprio. Código: `altura_do_comodo.rs`.
+- **Campos do projeto que não voltam do arquivo**: etiquetas (de todos os tipos); código e ordem do ambiente e ordem do nível; **nome e pé-direito do ambiente** (a pessoa pode renomear ou editar o pé-direito; se o arquivo traz outro valor, sai o aviso `IR026` e vale o do projeto); **nome de pilar, viga e laje** (o do cômodo vem do arquivo); ambiente do cômodo, da parede, do pilar, da viga, da laje e da malha (a pessoa pode reagrupar); **medidas travadas do cômodo** (`Comodo::medidas_travadas`, as medidas conferidas na obra, desde o formato 25: o arquivo não as traz, então ficam as do projeto, mesmo se o contorno do arquivo mudou, e a reimportação com as mesmas medidas conta como **mantida**, não como mudança); material de piso e forro; material das faces da parede (o que a pessoa pintou); dicas, partes ocultas e mm por unidade da malha. Os demais campos vêm do arquivo. Um objeto que só difere nesses campos conta como **igual**.
+- **Marcas do Revit** (`OpcoesDoRevit::marcar`): são etiquetas, então valem as do projeto. A marca "A CONFERIR" que a pessoa tirou não volta, a não ser na parede que mudou; nos outros tipos, a suspeita nova sai só no aviso `IR033`, sem marca. O objeto sem "Veio do Revit" (trazido de um IFC, ou antes de a marca existir) que o `.rvt` **muda** passa a ser do Revit: ganha a origem e as suspeitas, em todos os tipos, e na vez seguinte já não conta em `vieram_de_ifc`. O que o `.rvt` não muda fica como está, sem marca. O nativo que entra no lugar de uma malha herda as etiquetas dela, menos "forma em caixa" se ele não é uma caixa, e ganha "Veio do Revit" e as suspeitas da conversão.
 - **Parede sem nível em projeto antigo**: a parede gravada sem nível vale o nível efetivo, o do ambiente dela ou, sem ele, o mais baixo do arquivo (`nivel_da_parede(p).or(mais_baixo)`), na prévia e na aplicação. Se o arquivo a põe nesse nível, não conta como mudança.
 - **Malha de referência**: muda se o nome, a posição ou o conteúdo do .glb mudam (SHA-256 do conteúdo contra o hash do recurso do projeto).
 - **Aplicação**: `Conversao::aplicar_reimportacao(tx, registrar)`, numa transação só (um desfazer). Igual: não é tocado. Mudou: trocado no lugar (`substituir`). Entrou: inserido com o mesmo Id. Não há IR012 nem Id novo nesse caminho.
-- **Ambiente**: o Id do ambiente do cômodo sai do Id do cômodo, e o do grupo "Importado do IFC" do Id do nível (ambos do GlobalId, não do número express). Nome, código, ordem, etiquetas e pé-direito do ambiente são do projeto depois da importação. O nível do ambiente segue o arquivo (se o arquivo muda o pavimento, o ambiente vai com ele), mas o pé-direito do ambiente não acompanha o pavimento: se o arquivo traz outro valor, sai o aviso `IR026` e vale o do projeto (`preservar_ambiente`). O pé-direito do nível é outro campo, vindo do arquivo.
+- **Ambiente**: o Id do ambiente do cômodo sai do Id do cômodo, e o do grupo "Importado do IFC" do Id do nível (ambos do GlobalId, não do número express). Nome, código, ordem, etiquetas e pé-direito do ambiente são do projeto depois da importação. O nível do ambiente segue o arquivo (se o arquivo muda o pavimento, o ambiente vai com ele), mas o pé-direito do ambiente não acompanha o pavimento: se o arquivo traz outro valor, sai o aviso `IR026` e vale o do projeto (`preservar_ambiente`). O pé-direito do nível é outro campo, vindo do arquivo (no arquivo do Revit, ver acima).
 - **Fase de parede, abertura, piso e forro**: a conversão guarda quando a fase não veio do arquivo (`Axiordos.Fase` nem `Pset_*Common.Status`). Na primeira importação entra como `Existente`; na reimportação, quando ausente no arquivo, preserva a fase marcada no projeto (e sobrescreve quando o arquivo traz `Status` ou `Axiordos.Fase`).
 - **Não há "saiu"**: o que está no projeto e não está no arquivo novo fica como está. Mostrar o que saiu exige guardar de qual arquivo IFC cada objeto veio, o que muda o formato `.axarq`. Decisão pendente com o Felipe (card da etapa 2).
 - **Escolha de níveis**: `Conversao::so_niveis(&[Id<Nivel>])` mantém os níveis escolhidos; um ambiente sem nível fica; cômodo, parede, abertura, piso, forro e malha seguem o que os contém. Os avisos e o relatório continuam os do arquivo inteiro.

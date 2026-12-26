@@ -1,0 +1,340 @@
+// Caderno dos móveis (D8, M6b): escolhe-se os móveis e o que cada um mostra, vê-se a prévia das pranchas que
+// saem, aplica-se e exporta-se o PDF. A conta e a janela ficam em `caderno_moveis_ui.rs`; aqui só se desenha o
+// que o Rust manda e se devolvem os cliques.
+
+import { Paleta, Botao, Dialogo, CaixaDeOpcoes } from "estilo.slint";
+import { LineEdit, ScrollView, ListView } from "std-widgets.slint";
+
+export struct LinhaCadernoMoveisUi {
+    rotulo: string,
+    marcada: bool,
+    // Ambiente com parte dos móveis marcada: a caixa mostra um traço.
+    parcial: bool,
+    // Linha de ambiente (sem recuo) ou de móvel (recuada).
+    ambiente: bool,
+    indice: int,
+}
+
+export global CadernoMoveisUi {
+    in property <bool> aberta: false;
+    in property <string> mensagem;
+    // O que fica ao lado dos botões: "Aplique para poder exportar." ou "O PDF sai com o que já foi aplicado.".
+    in property <string> dica;
+    in property <string> resumo;
+    in property <bool> tem-previa: false;
+    in property <bool> pode-aplicar: false;
+    in property <bool> pode-exportar: false;
+    in property <[LinhaCadernoMoveisUi]> linhas-moveis;
+    in property <bool> incluir-indice: true;
+    in property <[string]> nomes-vistas;
+    in property <[bool]> incluidas;
+    // Os dois quadros (os últimos) são 1:1: a escala vira texto, sem seletor.
+    in property <[bool]> quadros;
+    in property <[string]> opcoes-escala;
+    // A ficha de cada peça (a última linha) tem a própria lista de escala.
+    in property <[string]> opcoes-escala-ficha;
+    in property <[int]> indices-escala;
+    in property <[string]> opcoes-folha;
+    in property <[int]> indices-folha;
+    in-out property <string> fase;
+    in property <[string]> fases-sugeridas;
+    in property <[string]> previa;
+    in property <[string]> avisos;
+    in property <[string]> pendencias;
+
+    callback abrir();
+    callback alternar-movel(int);
+    callback alternar-ambiente(int);
+    callback marcar-todos(bool);
+    callback marcar-vista(int, bool);
+    callback marcar-indice(bool);
+    callback escolher-escala(int, int);
+    callback escolher-folha(int, int);
+    callback editar-fase(string);
+    callback aplicar();
+    callback exportar-pdf();
+    callback fechar();
+    callback previa-pronta();
+}
+
+// A caixa de marcar do caderno: a mesma aparência da caixa do diálogo "Completar com o catálogo". Com `parcial`, a
+// caixa mostra um traço (parte marcada).
+component CaixaDeMarcarCaderno inherits Rectangle {
+    in property <string> texto;
+    in property <bool> marcada;
+    in property <bool> parcial: false;
+    callback alternou(bool);
+    height: 26px;
+    accessible-role: checkbox;
+    accessible-label: root.texto;
+    accessible-checked: root.marcada;
+    HorizontalLayout {
+        spacing: 8px;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            border-width: 1.5px;
+            border-color: (root.marcada || root.parcial) ? Paleta.petroleo : Paleta.borda-forte;
+            background: (root.marcada || root.parcial) ? Paleta.petroleo : Paleta.papel;
+            Text {
+                visible: root.marcada || root.parcial;
+                text: root.parcial ? "–" : "✓";
+                color: Paleta.papel;
+                font-size: 11px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.texto;
+            font-size: 14px;
+            color: Paleta.texto;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.alternou(!root.marcada); }
+    }
+}
+
+// A altura: título, texto, mensagem e botões ficam sempre no cartão; o meio (móveis à esquerda, vistas e prévia à
+// direita) rola quando não cabe. O cartão já é limitado à altura da janela pelo `Dialogo`.
+export component TelaCadernoMoveis inherits Dialogo {
+    largura: 940px;
+    altura: 680px;
+    VerticalLayout {
+        height: root.altura-util;
+        spacing: 8px;
+        Text {
+            text: "Caderno dos móveis";
+            font-size: 18px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+        }
+        Text {
+            text: "Escolha os móveis e o que cada um mostra. A prévia calcula sozinha; nada muda no projeto até Aplicar.";
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 16px;
+            // Coluna da esquerda: os móveis por ambiente, com rolagem própria.
+            VerticalLayout {
+                width: 320px;
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Botao {
+                        texto: "Marcar todos";
+                        compacto: true;
+                        altura: 32px;
+                        clicado => { CadernoMoveisUi.marcar-todos(true); }
+                    }
+                    Botao {
+                        texto: "Desmarcar todos";
+                        compacto: true;
+                        altura: 32px;
+                        clicado => { CadernoMoveisUi.marcar-todos(false); }
+                    }
+                }
+                // A lista dos móveis rola sozinha (ListView), no espaço que sobra da coluna.
+                ListView {
+                    vertical-stretch: 1;
+                    for linha in CadernoMoveisUi.linhas-moveis: HorizontalLayout {
+                        padding-left: linha.ambiente ? 0px : 22px;
+                        if linha.ambiente: CaixaDeMarcarCaderno {
+                            texto: linha.rotulo;
+                            marcada: linha.marcada;
+                            parcial: linha.parcial;
+                            alternou(valor) => { CadernoMoveisUi.alternar-ambiente(linha.indice); }
+                        }
+                        if !linha.ambiente: CaixaDeMarcarCaderno {
+                            texto: linha.rotulo;
+                            marcada: linha.marcada;
+                            alternou(valor) => { CadernoMoveisUi.alternar-movel(linha.indice); }
+                        }
+                    }
+                }
+            }
+            // Coluna da direita: as vistas, o índice, a fase e a prévia, com rolagem própria.
+            ScrollView {
+                horizontal-stretch: 1;
+                vertical-stretch: 1;
+                // A margem da direita fica livre para a barra de rolagem não cobrir a borda dos seletores.
+                VerticalLayout {
+                    spacing: 8px;
+                    // Sem `alignment: start`, a coluna estica quando as listas vazias ("Calculando") e as linhas pulam.
+                    alignment: start;
+                    padding-right: 12px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Vista"; width: 170px; font-size: 13px; font-weight: 600; color: Paleta.rotulo; }
+                        Text { text: "Escala"; width: 120px; font-size: 13px; font-weight: 600; color: Paleta.rotulo; }
+                        Text { text: "Folha"; font-size: 13px; font-weight: 600; color: Paleta.rotulo; }
+                    }
+                    for nome[i] in CadernoMoveisUi.nomes-vistas: HorizontalLayout {
+                        spacing: 8px;
+                        height: 32px;
+                        VerticalLayout {
+                            width: 170px;
+                            alignment: center;
+                            CaixaDeMarcarCaderno {
+                                texto: nome;
+                                marcada: CadernoMoveisUi.incluidas[i];
+                                alternou(valor) => { CadernoMoveisUi.marcar-vista(i, valor); }
+                            }
+                        }
+                        if !CadernoMoveisUi.quadros[i]: VerticalLayout {
+                            width: 120px;
+                            alignment: center;
+                            CaixaDeOpcoes {
+                                width: 120px;
+                                enabled: CadernoMoveisUi.incluidas[i];
+                                model: i == 5 ? CadernoMoveisUi.opcoes-escala-ficha : CadernoMoveisUi.opcoes-escala;
+                                current-index: CadernoMoveisUi.indices-escala[i];
+                                selected(valor) => { CadernoMoveisUi.escolher-escala(i, self.current-index); }
+                            }
+                        }
+                        if CadernoMoveisUi.quadros[i]: Text {
+                            width: 120px;
+                            text: "1:1";
+                            font-size: 14px;
+                            color: Paleta.texto-suave;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            CaixaDeOpcoes {
+                                enabled: CadernoMoveisUi.incluidas[i];
+                                model: CadernoMoveisUi.opcoes-folha;
+                                current-index: CadernoMoveisUi.indices-folha[i];
+                                selected(valor) => { CadernoMoveisUi.escolher-folha(i, self.current-index); }
+                            }
+                        }
+                    }
+                    Text {
+                        text: "Ficha: furos e rasgos de cada peça, cotados. As peças sem usinagem já estão inteiras no quadro de peças.";
+                        font-size: 12px;
+                        color: Paleta.texto-suave;
+                        wrap: word-wrap;
+                    }
+                    CaixaDeMarcarCaderno {
+                        texto: "Índice dos móveis na frente";
+                        marcada: CadernoMoveisUi.incluir-indice;
+                        alternou(valor) => { CadernoMoveisUi.marcar-indice(valor); }
+                    }
+                    Text {
+                        text: "Fase (vai ao carimbo de cada prancha)";
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: Paleta.rotulo;
+                    }
+                    LineEdit {
+                        text <=> CadernoMoveisUi.fase;
+                        font-size: 14px;
+                        edited(texto) => { CadernoMoveisUi.editar-fase(texto); }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        for sugestao in CadernoMoveisUi.fases-sugeridas: Botao {
+                            texto: sugestao;
+                            compacto: true;
+                            altura: 32px;
+                            clicado => { CadernoMoveisUi.editar-fase(sugestao); }
+                        }
+                    }
+                    Text {
+                        text: "Prévia: pranchas que saem";
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: Paleta.rotulo;
+                    }
+                    Text {
+                        text: CadernoMoveisUi.resumo;
+                        font-size: 13px;
+                        color: Paleta.texto;
+                        wrap: word-wrap;
+                    }
+                    VerticalLayout {
+                        spacing: 3px;
+                        for linha in CadernoMoveisUi.previa: Text {
+                            text: linha;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if CadernoMoveisUi.avisos.length > 0: VerticalLayout {
+                        spacing: 3px;
+                        Text {
+                            text: "Avisos";
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Paleta.rotulo;
+                        }
+                        for linha in CadernoMoveisUi.avisos: Text {
+                            text: linha;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if CadernoMoveisUi.pendencias.length > 0: VerticalLayout {
+                        spacing: 3px;
+                        Text {
+                            text: "Falta conferir";
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Paleta.rotulo;
+                        }
+                        Text {
+                            text: "Enquanto houver item aqui, o PDF sai com CONFERIR no carimbo.";
+                            font-size: 13px;
+                            color: Paleta.texto-suave;
+                            wrap: word-wrap;
+                        }
+                        for linha in CadernoMoveisUi.pendencias: Text {
+                            text: linha;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+        Text {
+            text: CadernoMoveisUi.mensagem;
+            font-size: 13px;
+            color: Paleta.rotulo;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Botao {
+                texto: "Aplicar";
+                ativo: true;
+                habilitado: CadernoMoveisUi.pode-aplicar;
+                clicado => { CadernoMoveisUi.aplicar(); }
+            }
+            Botao {
+                texto: "Exportar PDF…";
+                habilitado: CadernoMoveisUi.pode-exportar;
+                clicado => { CadernoMoveisUi.exportar-pdf(); }
+            }
+            Botao { texto: "Fechar"; clicado => { CadernoMoveisUi.fechar(); } }
+            Text {
+                text: CadernoMoveisUi.dica;
+                font-size: 13px;
+                color: Paleta.texto-suave;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

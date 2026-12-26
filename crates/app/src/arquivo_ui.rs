@@ -508,6 +508,10 @@ pub fn substituir(
     crate::faxina_projeto_ui::abandonar(&mut e.faxina_projeto);
     // E a vista 2D do corte calculando: o desenho seria do projeto que sai.
     crate::vista_corte_ui::abandonar(&mut e.vista_corte);
+    // E o caderno dos móveis aberto: a tela e a prévia são do projeto que sai.
+    crate::caderno_moveis_ui::abandonar(app, e);
+    // E a lista "A conferir": as linhas, a última vista e o "Desfazer" são do projeto que sai.
+    crate::a_conferir_ui::abandonar(app, e);
     // E o trabalho de bloco (Corrigir, simplificação, texturas) em curso.
     crate::trabalho_de_bloco::abandonar(e);
     e.trocas_de_projeto += 1;

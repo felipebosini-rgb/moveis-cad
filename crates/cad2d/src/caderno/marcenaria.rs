@@ -42,7 +42,7 @@ use crate::prancha::{OpcoesDaPrancha, parametros_da_prancha};
 use crate::vistas::marcenaria::tabela::cortar;
 use crate::vistas::movel::caixa_do_movel;
 use crate::vistas::{
-    AvisoDaVista, CodigoDeAviso, EtiquetasDeComodo, LimitesDaVista, Vista,
+    AvisoDaVista, CodigoDeAviso, EtiquetasDeComodo, LimitesDaVista, Vista, chapas_com_ficha,
     gerar_detalhe_de_marcenaria, paginas_do_quadro_de_ferragens, paginas_do_quadro_de_pecas,
 };
 
@@ -82,6 +82,8 @@ const TOLERANCIA_DA_JANELA_MM: f64 = 0.05;
 /// Versão do desenho das vistas dos móveis (M5b, correções 4, item 6). Entra na impressão digital: subir quando uma
 /// versão do programa mudar o que as vistas dos móveis desenham. Então todo móvel fica "mudou" até gerar de novo.
 const VERSAO_DO_DESENHO: u32 = 1;
+/// Faixa da escala da ficha de peça (D8, M7b): de 1:5 a 1:10, própria dela. `opcoes.faixa` não vale para a ficha.
+const FAIXA_DA_FICHA: FaixaDeEscala = FaixaDeEscala { teto: 5, piso: 10 };
 /// Teto do nome do móvel no rótulo da prancha (em caracteres).
 const MAX_CARACTERES_DO_NOME: usize = 100;
 /// Quantos avisos o plano leva; o resto fica só na conta (`PlanoDoCadernoDosMoveis::avisos_omitidos`).
@@ -101,6 +103,8 @@ pub struct VistasDosMoveis {
     pub corte: ConfigDaVista,
     pub quadro_de_pecas: ConfigDaVista,
     pub quadro_de_ferragens: ConfigDaVista,
+    /// A ficha de cada peça com usinagem (D8, M7b). A escala automática dela é a da própria ficha (ver `FAIXA_DA_FICHA`).
+    pub ficha_de_peca: ConfigDaVista,
 }
 
 /// As opções do caderno dos móveis. Padrões: escala automática entre 1:10 e 1:25; folhas A3, A2 e A1
@@ -119,6 +123,8 @@ pub struct OpcoesDoCadernoDosMoveis {
     pub incluir_corte: bool,
     pub incluir_quadro_de_pecas: bool,
     pub incluir_quadro_de_ferragens: bool,
+    /// Uma ficha por peça com furo, rasgo, rebaixo ou recorte (D8, M7b). Desligada por padrão.
+    pub incluir_ficha_de_peca: bool,
     /// A fase que o carimbo de cada prancha leva (`FASE`).
     pub fase: String,
     /// Avisos de quando o arquivo foi lido (não são gravados).
@@ -138,6 +144,7 @@ impl Default for OpcoesDoCadernoDosMoveis {
             incluir_corte: true,
             incluir_quadro_de_pecas: true,
             incluir_quadro_de_ferragens: true,
+            incluir_ficha_de_peca: false,
             fase: FASE_PADRAO_CADERNO.to_owned(),
             avisos_de_carga: Vec::new(),
         }
@@ -230,6 +237,12 @@ pub fn carregar_opcoes_dos_moveis(caminho: &Path) -> Result<OpcoesDoCadernoDosMo
             padrao.incluir_quadro_de_ferragens,
             &mut avisos,
         ),
+        incluir_ficha_de_peca: ler_bool(
+            objeto,
+            "incluir_ficha_de_peca",
+            padrao.incluir_ficha_de_peca,
+            &mut avisos,
+        ),
         fase,
         avisos_de_carga: avisos,
     };
@@ -250,6 +263,7 @@ fn ler_vistas(valor: &serde_json::Value, avisos: &mut Vec<String>) -> VistasDosM
         corte: ler_config(objeto, "corte", avisos),
         quadro_de_pecas: ler_config(objeto, "quadro_de_pecas", avisos),
         quadro_de_ferragens: ler_config(objeto, "quadro_de_ferragens", avisos),
+        ficha_de_peca: ler_config(objeto, "ficha_de_peca", avisos),
     }
 }
 
@@ -449,6 +463,30 @@ fn numero_no_caderno(projeto: &Projeto, m: &Movel) -> (String, bool) {
     } else {
         (modelo::numero_do_movel(codigo, m.numero), true)
     }
+}
+
+/// Os móveis do caderno, na ordem dele, sem as pranchas (`pranchas` vazia): o número, o nome, o ambiente e se o
+/// móvel não tem peça. A geração e a tela (M6a) usam esta mesma conta, para não duplicá-la.
+pub fn moveis_do_caderno(projeto: &Projeto, selecao: &SelecaoDeMoveis) -> Vec<MovelNoCaderno> {
+    ordem_dos_moveis(projeto, selecao)
+        .into_iter()
+        .filter_map(|movel| {
+            let m = projeto.moveis().obter(movel)?;
+            let (numero, _) = numero_no_caderno(projeto, m);
+            let ambiente = projeto
+                .ambientes()
+                .obter(m.ambiente)
+                .map_or_else(String::new, |a| a.nome.clone());
+            Some(MovelNoCaderno {
+                movel,
+                numero,
+                nome: sem_controle(&m.nome),
+                ambiente,
+                sem_pecas: projeto.chapas_do_movel(movel).next().is_none(),
+                pranchas: Vec::new(),
+            })
+        })
+        .collect()
 }
 
 /// Uma string sem caractere de controle: cada um vira espaço (um nome com quebra de linha sai numa linha só).
@@ -1075,6 +1113,9 @@ fn desenhar_indice(projeto: &Projeto, plano: &PlanoDoCadernoDosMoveis) -> Vec<Ve
 enum Modo {
     Automatica,
     Fixa(u32),
+    /// A ficha de peça com escala automática: a escala e a folha são só dela (`FAIXA_DA_FICHA`), e ela não
+    /// entra nas escolhas do móvel.
+    Propria,
 }
 
 /// Uma vista que o móvel pode levar (antes da escolha de escala e folha).
@@ -1104,6 +1145,8 @@ struct Final {
     fixa: bool,
     /// A folha da vista é fixa (pedida nas opções), e não a automática do móvel.
     folha_fixa: bool,
+    /// Ficha de escala própria que desceu além de 1:10 (aviso por ficha).
+    desceu: bool,
     tamanho: (f64, f64),
     avisos: Vec<AvisoDaVista>,
     baloes: BTreeSet<Uuid>,
@@ -1460,6 +1503,34 @@ fn candidatas_do_movel(
             grupos.push(Grupo::Sozinha(cands.len() - 1));
         }
     }
+    if opcoes.incluir_ficha_de_peca {
+        // Uma ficha por chapa com usinagem, depois dos quadros. Escala automática: a própria da ficha (`Propria`).
+        let modo_da_ficha = match v.ficha_de_peca.escala {
+            EscalaPedida::Automatica => Modo::Propria,
+            EscalaPedida::Fixa(d) => Modo::Fixa(d),
+        };
+        let mut sem_numero = 0usize;
+        for chapa in chapas_com_ficha(projeto, movel) {
+            let numero = projeto.obter(chapa).map_or(0, |c| c.numero);
+            let nome = if numero == 0 {
+                sem_numero += 1;
+                if sem_numero == 1 {
+                    format!("{rotulo}: ficha da peça sem número")
+                } else {
+                    format!("{rotulo}: ficha da peça sem número {sem_numero}")
+                }
+            } else {
+                format!("{rotulo}: ficha da peça {numero}")
+            };
+            cands.push(Candidata {
+                conteudo: ConteudoDaMarcenaria::FichaDePeca { chapa },
+                nome,
+                modo: modo_da_ficha,
+                folha_cfg: v.ficha_de_peca.folha,
+            });
+            grupos.push(Grupo::Sozinha(cands.len() - 1));
+        }
+    }
     (cands, grupos)
 }
 
@@ -1474,6 +1545,31 @@ fn escolher_vistas(
     let mut finais = Vec::with_capacity(cands.len());
     for (i, c) in cands.iter().enumerate() {
         let fin = match c.modo {
+            Modo::Propria => {
+                // Escala e folha só desta ficha: não mudam as das outras vistas (`autos` não a leva).
+                let escolha_da_ficha =
+                    escolher_automatica(medidas, &[i], folhas, FAIXA_DA_FICHA, reserva);
+                let m = medidas.medir(i, escolha_da_ficha.den).clone();
+                m.caixa.map(|caixa| {
+                    let folha = match c.folha_cfg {
+                        FolhaPedida::Fixa(x) => x,
+                        FolhaPedida::Automatica => escolha_da_ficha.folha,
+                    };
+                    Final {
+                        conteudo: c.conteudo,
+                        nome: c.nome.clone(),
+                        den: escolha_da_ficha.den,
+                        folha,
+                        cabe: cabe_na_folha(caixa, escolha_da_ficha.den, &folha, reserva),
+                        fixa: false,
+                        folha_fixa: matches!(c.folha_cfg, FolhaPedida::Fixa(_)),
+                        desceu: escolha_da_ficha.fallback,
+                        tamanho: tamanho_de(caixa, escolha_da_ficha.den),
+                        avisos: m.avisos,
+                        baloes: m.baloes,
+                    }
+                })
+            }
             Modo::Automatica => {
                 let m = medidas.medir(i, escolha.den).clone();
                 m.caixa.map(|caixa| {
@@ -1489,6 +1585,7 @@ fn escolher_vistas(
                         cabe: cabe_na_folha(caixa, escolha.den, &folha, reserva),
                         fixa: false,
                         folha_fixa: matches!(c.folha_cfg, FolhaPedida::Fixa(_)),
+                        desceu: false,
                         tamanho: tamanho_de(caixa, escolha.den),
                         avisos: m.avisos,
                         baloes: m.baloes,
@@ -1508,6 +1605,7 @@ fn escolher_vistas(
                         cabe,
                         fixa: true,
                         folha_fixa: matches!(c.folha_cfg, FolhaPedida::Fixa(_)),
+                        desceu: false,
                         tamanho: tamanho_de(caixa, d),
                         avisos: m.avisos,
                         baloes: m.baloes,
@@ -1621,7 +1719,13 @@ fn aviso_do_movel(
     }
     let mut partes: Vec<String> = grupos
         .iter()
-        .map(|(mensagem, rotulos)| format!("{}: {}", juntar_e(rotulos), sem_ponto_final(mensagem)))
+        .map(|(mensagem, rotulos)| {
+            format!(
+                "{}: {}",
+                lista_de_vistas(rotulos),
+                sem_ponto_final(mensagem)
+            )
+        })
         .collect();
     if tem_vista_de_corpo && let Some(lista) = chapas_sem_balao(projeto, movel, &baloes) {
         partes.push(format!("sem balão em nenhuma vista: {lista}"));
@@ -1631,6 +1735,20 @@ fn aviso_do_movel(
     } else {
         Some(format!("{rotulo}: {}.", partes.join("; ")))
     }
+}
+
+/// As vistas de uma mensagem no aviso do móvel: até 6, por `juntar_e`; com mais, as 6 primeiras e "e mais N"
+/// (D8, M7b: uma mensagem para dezenas de fichas não enche a linha).
+fn lista_de_vistas(rotulos: &[String]) -> String {
+    const MAX_VISTAS: usize = 6;
+    if rotulos.len() <= MAX_VISTAS {
+        return juntar_e(rotulos);
+    }
+    format!(
+        "{} e mais {}",
+        rotulos[..MAX_VISTAS].join(", "),
+        rotulos.len() - MAX_VISTAS
+    )
 }
 
 /// A mensagem sem o ponto final (um só), para juntar com "; " e fechar o aviso com um ponto só.
@@ -2292,7 +2410,11 @@ pub(super) fn pendencias_do_caderno_dos_moveis(projeto: &Projeto) -> Vec<Pendenc
     // Falta página: a prancha editada de um móvel em dia mostra um tipo de vista (interna, corte, quadro de peças
     // ou de ferragens). Cada vista desse tipo que o móvel tem hoje (cada trecho, cada página do quadro) tem de estar
     // numa janela do caderno, de qualquer prancha. A que falta vira pendência, uma por vista (M5b, correções 3, item 2).
-    let padrao = OpcoesDoCadernoDosMoveis::default();
+    // Com a ficha ligada (D8, M7b): peça nova com furação aparece como faltando numa prancha editada que mostra fichas.
+    let padrao = OpcoesDoCadernoDosMoveis {
+        incluir_ficha_de_peca: true,
+        ..OpcoesDoCadernoDosMoveis::default()
+    };
     let mut faltam: Vec<(Id<Movel>, String, String)> = Vec::new();
     for (id_editada, movel) in &em_dia_na_editada {
         let rotulo = rotulos.get(movel).cloned().unwrap_or_default();
@@ -2926,7 +3048,9 @@ pub fn gerar_caderno_dos_moveis(
     } else {
         folhas
     };
-    let ordem = ordem_dos_moveis(projeto, selecao);
+    // A conta dos móveis (ordem, número, nome, ambiente, sem peça) é a de `moveis_do_caderno`, a mesma da tela.
+    let base = moveis_do_caderno(projeto, selecao);
+    let ordem: Vec<Id<Movel>> = base.iter().map(|m| m.movel).collect();
 
     let (campos, avisos_do_carimbo) = campos_do_caderno_sem_areas(projeto, &opcoes.fase, dados);
     avisos.extend(avisos_do_carimbo);
@@ -2991,25 +3115,10 @@ pub fn gerar_caderno_dos_moveis(
         ));
     }
 
-    for movel in &ordem {
-        let Some(m) = projeto.moveis().obter(*movel) else {
-            continue;
-        };
+    for (movel, entrada_base) in ordem.iter().zip(base) {
         let rotulo = rotulos.get(movel).cloned().unwrap_or_default();
-        let (numero, _) = numero_no_caderno(projeto, m);
-        let ambiente = projeto
-            .ambientes()
-            .obter(m.ambiente)
-            .map_or_else(String::new, |a| a.nome.clone());
-        let sem = projeto.chapas_do_movel(*movel).next().is_none();
-        let mut entrada = MovelNoCaderno {
-            movel: *movel,
-            numero,
-            nome: sem_controle(&m.nome),
-            ambiente,
-            sem_pecas: sem,
-            pranchas: Vec::new(),
-        };
+        let sem = entrada_base.sem_pecas;
+        let mut entrada = entrada_base;
         if sem {
             moveis_no_caderno.push(entrada);
             continue;
@@ -3057,6 +3166,21 @@ pub fn gerar_caderno_dos_moveis(
             });
         }
         let finais = escolher_vistas(&mut medidas, &cands, &escolha, &folhas, reserva);
+        // Um aviso por ficha que desceu além de 1:10 (D8, M7b), junto dos de escala. A folha da ficha é a
+        // fixa pedida ou a maior (a que a escolha usou).
+        for f in finais.iter().flatten().filter(|f| f.desceu) {
+            let peca = f
+                .nome
+                .strip_prefix(format!("{rotulo}: ").as_str())
+                .unwrap_or(&f.nome);
+            avisos_de_escala.push(format!(
+                "{rotulo}: a {peca} não cabe de 1:{} a 1:{} na folha {}; a escala dela desceu para 1:{}.",
+                FAIXA_DA_FICHA.teto,
+                FAIXA_DA_FICHA.piso,
+                f.folha.rotulo(),
+                f.den
+            ));
+        }
         if let Some(aviso) = aviso_do_movel(projeto, *movel, &rotulo, &cands, &finais) {
             avisos_dos_moveis.push(aviso);
         }
@@ -3407,6 +3531,7 @@ mod testes {
             cabe: true,
             fixa: false,
             folha_fixa: false,
+            desceu: false,
             tamanho: (100.0, 80.0),
             avisos,
             baloes: BTreeSet::new(),
@@ -3420,6 +3545,20 @@ mod testes {
             modo: Modo::Automatica,
             folha_cfg: FolhaPedida::Automatica,
         }
+    }
+
+    #[test]
+    fn lista_de_vistas_com_mais_de_seis_corta_e_diz_quantas_sobraram() {
+        let rotulos: Vec<String> = (1..=6).map(|n| format!("ficha da peça {n}")).collect();
+        assert_eq!(
+            lista_de_vistas(&rotulos),
+            "ficha da peça 1, ficha da peça 2, ficha da peça 3, ficha da peça 4, ficha da peça 5 e ficha da peça 6"
+        );
+        let sete: Vec<String> = (1..=7).map(|n| format!("ficha da peça {n}")).collect();
+        assert_eq!(
+            lista_de_vistas(&sete),
+            "ficha da peça 1, ficha da peça 2, ficha da peça 3, ficha da peça 4, ficha da peça 5, ficha da peça 6 e mais 1"
+        );
     }
 
     #[test]

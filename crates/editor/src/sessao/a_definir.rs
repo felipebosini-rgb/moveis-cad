@@ -5,13 +5,15 @@
 //! As etiquetas de um objeto e o nível dele são casados por tipo (`NomeTabela`): cada tabela tem
 //! o seu tipo. Nada aqui inventa dado: só tira uma marca.
 
-use cad2d::caderno::{self, Pendencia};
+use cad2d::caderno::{self, Pendencia, TipoDePendencia};
 use modelo::{
     Abertura, Ambiente, ApoioDoPonto, Cobertura, Comodo, Escada, Etiqueta, Forro, Id, IdQualquer,
-    Laje, Movel, Nivel, NomeTabela, Parede, Pilar, Piso, Ponto, Projeto, TipoAbertura, Viga,
+    Laje, Movel, Nivel, NomeTabela, ObjetoMalha, Parede, Pilar, Piso, Ponto, Projeto, TipoAbertura,
+    Viga,
 };
 
 use super::Sessao;
+use super::a_conferir::tem_marca_a_conferir;
 use super::planta_modelo::CamposADefinir;
 use crate::medida::formatar_mm;
 use crate::selecao::Item;
@@ -26,6 +28,8 @@ pub struct LinhaADefinir {
     pub selecionavel: bool,
     /// Altura ou peitoril de parede ou abertura: abre o painel de propriedades do objeto.
     pub abre_propriedades: bool,
+    /// A pendência é a marca "A CONFERIR" que veio do Revit: ela sai pela lista "A conferir", e não por aqui.
+    pub a_conferir: bool,
     /// O valor em mm que o clique "Confirmar" grava sem mudar. `Some` só para a altura ou o peitoril
     /// de uma abertura que leva a marca "A DEFINIR" desse campo; parede fica de fora (`None`).
     pub confirmar: Option<f64>,
@@ -36,7 +40,7 @@ pub struct LinhaADefinir {
 
 /// Qual é a abertura, em texto para a lista: o tipo, as medidas, a posição na parede e o nível
 /// entre parênteses (sem parênteses se o nível não existe). Janela leva o peitoril depois da altura.
-fn qual_e_a_abertura(
+pub(super) fn qual_e_a_abertura(
     projeto: &Projeto,
     objeto: IdQualquer,
     nivel: Option<Id<Nivel>>,
@@ -125,13 +129,16 @@ pub(crate) fn etiquetas_do_objeto(
         NomeTabela::Moveis => projeto
             .obter(Id::<Movel>::de_uuid(u))
             .map(|o| o.etiquetas.as_slice()),
+        NomeTabela::Malhas => projeto
+            .obter(Id::<ObjetoMalha>::de_uuid(u))
+            .map(|o| o.etiquetas.as_slice()),
         _ => None,
     }
 }
 
 /// O nível do objeto, pelo casamento do tipo: a cobertura, a laje, o pilar e a viga têm o seu; a
 /// escada, o de saída; a parede, o da planta; a abertura, o da parede; o ponto, o da parede ou do
-/// cômodo em que está. `None` se o objeto não tem nível (ou não existe).
+/// cômodo em que está; o objeto importado, o do ambiente (sem ele, o mais baixo). `None` se o objeto não tem nível (ou não existe).
 pub(crate) fn nivel_do_objeto(projeto: &Projeto, objeto: IdQualquer) -> Option<Id<Nivel>> {
     let u = objeto.id;
     match objeto.tabela {
@@ -177,6 +184,13 @@ pub(crate) fn nivel_do_objeto(projeto: &Projeto, objeto: IdQualquer) -> Option<I
                 }
             }
         }
+        NomeTabela::Malhas => {
+            let malha = projeto.obter(Id::<ObjetoMalha>::de_uuid(u))?;
+            projeto
+                .obter(malha.ambiente)
+                .and_then(|a| a.nivel)
+                .or_else(|| projeto.vista().nivel_mais_baixo())
+        }
         _ => None,
     }
 }
@@ -194,6 +208,7 @@ pub(crate) fn item_do_objeto(objeto: IdQualquer) -> Option<Item> {
         NomeTabela::Pontos => Item::Ponto(Id::de_uuid(u)),
         NomeTabela::Coberturas => Item::Cobertura(Id::de_uuid(u)),
         NomeTabela::Moveis => Item::Movel(Id::de_uuid(u)),
+        NomeTabela::Malhas => Item::Decoracao(Id::de_uuid(u)),
         _ => return None,
     })
 }
@@ -218,9 +233,14 @@ impl Sessao {
                     (Some(_), Some(o)) => qual_e_a_abertura(projeto, o, nivel),
                     _ => None,
                 };
+                let a_conferir = pendencia.tipo == TipoDePendencia::ItemNaoConferido
+                    && objeto
+                        .and_then(|o| etiquetas_do_objeto(projeto, o))
+                        .is_some_and(|lista| tem_marca_a_conferir(projeto, lista));
                 LinhaADefinir {
                     pendencia,
                     nivel,
+                    a_conferir,
                     selecionavel,
                     abre_propriedades,
                     confirmar,

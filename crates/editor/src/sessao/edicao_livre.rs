@@ -21,10 +21,12 @@
 //! **Esc em camadas.** Trava de eixo; caixa com texto; pegada (da face ou do Mover); medida em andamento; a fita; a
 //! escolha; e por fim sai do modo.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use modelo::{Id, ObjetoLivre, Transformacao};
+use modelo_livre::grupos::normalizar_escolha;
 use modelo_livre::guias::{ErroGuia, MAXIMO_DE_GUIAS, criar_linha_guia, criar_ponto_guia};
 use modelo_livre::{AlvoRef, AlvosLivres, DVec3, de_geometria};
 use vista3d::matematica::{V3, cruz, distancia, dot, escalar, normalizar, somar, subtrair};
@@ -42,6 +44,8 @@ use crate::selecao::{Item, ModoSelecao, Retangulo};
 /// Cor da caixa tracejada do objeto em edição (cinza-azulado escuro: não briga com o azul da escolha nem com o
 /// laranja do contorno de "selecionado").
 const COR_CAIXA_DA_EDICAO: [u8; 4] = [40, 60, 80, 255];
+/// A caixa de P com o grupo aberto (G4b): laranja, para não confundir com a caixa do objeto.
+const COR_DO_GRUPO_ABERTO: [u8; 4] = [214, 120, 20, 255];
 
 /// Cor das linhas-guia e dos pontos-guia na vista (PR 1 do 2D, A5).
 const COR_DA_GUIA: [u8; 4] = [230, 120, 0, 255];
@@ -102,9 +106,15 @@ pub(crate) struct EdicaoLivre {
     chave_da_captura: Option<ChaveDaCaptura>,
     /// A escolha quando começou a sequência de cliques (o simples que abre uma). Duplo e triplo com Shift ou Ctrl
     /// aplicam o grupo sobre ela, não sobre o que o primeiro clique deixou (I9).
-    base_da_sequencia: BTreeSet<AlvoRef>,
+    pub(crate) base_da_sequencia: BTreeSet<AlvoRef>,
+    /// O grupo do usuário aberto (G4a), se há. Morre com o modo.
+    pub(crate) grupo_em_edicao: Option<u32>,
     /// Os destaques da escolha, guardados entre quadros (ver `destaques_livres`).
     destaques: Option<CacheDosDestaques>,
+    /// O véu do grupo aberto, guardado entre quadros (ver `veu_livre`).
+    veu: Option<CacheDoVeu>,
+    /// O painel da escolha, guardado entre chamadas (ver `painel_da_escolha`). Fica num `RefCell` porque o painel se lê com `&self`.
+    painel: RefCell<Option<CacheDoPainel>>,
     /// O trecho em andamento da ferramenta de desenho (o início e o grupo da sequência).
     pub(crate) desenho: super::desenho_livre::EstadoDoDesenho,
     /// O que a borracha marcou no arrasto em curso.
@@ -185,6 +195,26 @@ struct CacheDosDestaques {
     lista: Arc<Vec<vista3d::Destaque3d>>,
 }
 
+/// O véu do grupo aberto, com a chave que diz quando ele vale: o corte, a posição do objeto, o grupo aberto e a
+/// geometria (os alvos). Sem a câmera, o `viewport` nem a `escala`: o véu não depende deles.
+#[derive(Debug)]
+struct CacheDoVeu {
+    corte: Option<PlanoDeCorte>,
+    transformacao: Transformacao,
+    aberto: u32,
+    alvos: Arc<AlvosLivres>,
+    lista: Arc<Vec<vista3d::Destaque3d>>,
+}
+
+/// O painel da escolha com a chave que diz quando ele vale: os alvos (o mesmo `Arc`), a escolha e o grupo aberto (G4b).
+#[derive(Debug)]
+struct CacheDoPainel {
+    alvos: Arc<AlvosLivres>,
+    escolhidos: BTreeSet<AlvoRef>,
+    aberto: Option<u32>,
+    painel: crate::painel_da_escolha::PainelDaEscolha,
+}
+
 impl EdicaoLivre {
     fn nova(objeto: Id<ObjetoLivre>) -> Self {
         EdicaoLivre {
@@ -196,7 +226,10 @@ impl EdicaoLivre {
             cursor: None,
             chave_da_captura: None,
             base_da_sequencia: BTreeSet::new(),
+            grupo_em_edicao: None,
             destaques: None,
+            veu: None,
+            painel: RefCell::new(None),
             desenho: Default::default(),
             borracha: Default::default(),
             puxar: Default::default(),
@@ -433,6 +466,22 @@ fn partes_que_ficam(tri: [V3; 3], corte: &Option<PlanoDeCorte>) -> Vec<[V3; 3]> 
     }
 }
 
+/// Se alguma parte que o corte deixa tem canto que `projetar` não acha na vista (atrás da câmera). Isso põe o grupo
+/// dela em `fora`: a parte que não se vê não pode dar como dentro da caixa.
+fn alguma_parte_sem_projecao(
+    tris: &[[modelo_livre::DVec3; 3]],
+    t: &modelo::Transformacao,
+    corte: &Option<PlanoDeCorte>,
+    projetar: impl Fn(V3) -> Option<(f64, f64)>,
+) -> bool {
+    tris.iter().any(|tri| {
+        let mundo = tri.map(|q| inferencia::mundo_de_metros(t, q));
+        partes_que_ficam(mundo, corte)
+            .iter()
+            .any(|parte| parte.iter().any(|q| projetar(*q).is_none()))
+    })
+}
+
 /// O segmento (mm, no mundo) do lado que fica do corte. Cortado, vai só até o plano. `None` se nada fica.
 fn segmento_do_lado_que_fica(a: V3, b: V3, corte: &Option<PlanoDeCorte>) -> Option<(V3, V3)> {
     let Some(c) = corte else {
@@ -456,6 +505,66 @@ pub(crate) fn direcao_ao_observador(camera: &CameraVista, ponto: V3) -> V3 {
         modelo::Projecao::Perspectiva { .. } => normalizar(subtrair(camera.olho, ponto)),
         modelo::Projecao::Ortogonal { .. } => escalar(camera.direcao_de_visao(), -1.0),
     }
+}
+
+/// A cor do véu do que está fora do grupo aberto: o fundo da Maquete (`vista3d::FUNDO_MAQUETE`), meio transparente.
+pub const COR_DO_VEU: [u8; 4] = [0xf7, 0xf2, 0xe9, 150];
+
+/// Cobre os triângulos com `cor`, pelo que o corte deixa (o corte tira o que ele retira). Com `afastar` (a escolha), a
+/// normal sai um pouco para o lado do observador, para o destaque vencer a profundidade da face. Sem ele (o véu), os
+/// vértices ficam como estão: quem vence a profundidade é o `vs_linha`, que já puxa o desenho para a câmera.
+fn cobrir_triangulos(
+    out: &mut Vec<vista3d::Destaque3d>,
+    pecas: &Pecas,
+    triangulos: &[[DVec3; 3]],
+    cor: [u8; 4],
+    afastar: bool,
+) {
+    let t = pecas.transformacao;
+    let camera = &pecas.camera;
+    for tri in triangulos {
+        let tri_mundo = tri.map(|q| inferencia::mundo_de_metros(&t, q));
+        for v in partes_que_ficam(tri_mundo, &pecas.corte) {
+            let v = if afastar {
+                // A normal do próprio triângulo, no mundo: a face (ou a peça) sai um pouco do lado da câmera,
+                // para o destaque vencer a profundidade dela.
+                let n = normalizar(cruz(subtrair(v[1], v[0]), subtrair(v[2], v[0])));
+                let centro = escalar(somar(somar(v[0], v[1]), v[2]), 1.0 / 3.0);
+                let lado = if dot(n, direcao_ao_observador(camera, centro)) >= 0.0 {
+                    0.5
+                } else {
+                    -0.5
+                };
+                let off = escalar(n, lado);
+                [somar(v[0], off), somar(v[1], off), somar(v[2], off)]
+            } else {
+                v
+            };
+            out.push(vista3d::Destaque3d {
+                a: v[0],
+                b: v[1],
+                c: v[2],
+                cor,
+            });
+        }
+    }
+}
+
+/// O véu do grupo aberto `aberto`: o que é do mesmo objeto e está fora dele (faces e instâncias), coberto por
+/// `COR_DO_VEU`. Tem lista própria (ver `veu_livre`), desenhada antes das anotações.
+fn montar_veu(pecas: &Pecas, aberto: u32) -> Vec<vista3d::Destaque3d> {
+    let mut out = Vec::new();
+    for f in &pecas.alvos.faces {
+        if pecas.alvos.grupos.de_cima(f.grupo) != Some(aberto) {
+            cobrir_triangulos(&mut out, pecas, &f.triangulos, COR_DO_VEU, false);
+        }
+    }
+    for i in &pecas.alvos.instancias {
+        if pecas.alvos.grupos.de_cima(i.grupo) != Some(aberto) {
+            cobrir_triangulos(&mut out, pecas, &i.triangulos, COR_DO_VEU, false);
+        }
+    }
+    out
 }
 
 /// A lista de destaques de uma escolha e das arestas que a borracha marca (ver `destaques_livres`). Cada alvo sai pelo
@@ -499,27 +608,7 @@ fn montar_destaques(
                 let Some(triangulos) = triangulos else {
                     continue;
                 };
-                for tri in triangulos {
-                    let tri_mundo = tri.map(|q| inferencia::mundo_de_metros(&t, q));
-                    for v in partes_que_ficam(tri_mundo, &pecas.corte) {
-                        // A normal do próprio triângulo, no mundo: a face (ou a peça) sai um pouco do lado da câmera,
-                        // para o destaque vencer a profundidade dela.
-                        let n = normalizar(cruz(subtrair(v[1], v[0]), subtrair(v[2], v[0])));
-                        let centro = escalar(somar(somar(v[0], v[1]), v[2]), 1.0 / 3.0);
-                        let lado = if dot(n, direcao_ao_observador(camera, centro)) >= 0.0 {
-                            0.5
-                        } else {
-                            -0.5
-                        };
-                        let off = escalar(n, lado);
-                        out.push(vista3d::Destaque3d {
-                            a: somar(v[0], off),
-                            b: somar(v[1], off),
-                            c: somar(v[2], off),
-                            cor: azul_face,
-                        });
-                    }
-                }
+                cobrir_triangulos(&mut out, pecas, triangulos, azul_face, true);
             }
             AlvoRef::Aresta(id) => {
                 let Some(a) = pecas.alvos.aresta(id) else {
@@ -812,13 +901,41 @@ impl Sessao {
         } else if self.ferramenta == Ferramenta::FitaMetrica {
             "Clique no primeiro ponto da medida; depois digite a medida e Enter.".to_owned()
         } else {
+            // Com grupo aberto, Esc fecha o grupo (só com Selecionar). Duplo abre o grupo quando a escolha é um grupo.
+            let sai = if e.grupo_em_edicao.is_some() && self.ferramenta == Ferramenta::Selecionar {
+                "Esc fecha o grupo."
+            } else {
+                "Esc sai."
+            };
+            let duplo = if e.grupo_em_edicao.is_none()
+                && e.escolhidos.iter().any(|a| matches!(a, AlvoRef::Grupo(_)))
+            {
+                "duplo clique abre o grupo"
+            } else {
+                "duplo clique leva a face"
+            };
             format!(
-                "{}. Clique escolhe; Ctrl soma, Shift alterna, duplo clique leva a face. Esc sai.",
+                "{}. Clique escolhe; Ctrl soma, Shift alterna, {duplo}. {sai}",
                 resumo_da_escolha(&e.escolhidos)
             )
         };
         let passo = match e.inferencia.trava {
             Some(t) => format!("Eixo {} travado: a mesma seta solta. {passo}", eixo(t)),
+            None => passo,
+        };
+        // Com grupo aberto, o rodapé começa dizendo qual grupo e quantas peças, antes do aviso de eixo (G4b).
+        let passo = match e.grupo_em_edicao {
+            Some(p) => {
+                let pecas = self
+                    .malhas_livres
+                    .get(&e.objeto)
+                    .and_then(|m| m.alvos.grupos.grupo(p))
+                    .map_or(0, |g| g.numero_de_pecas());
+                format!(
+                    "Grupo aberto ({}). {passo}",
+                    crate::painel_da_escolha::plural(pecas, "peça", "peças")
+                )
+            }
             None => passo,
         };
         if self.mensagem.is_empty() {
@@ -858,7 +975,7 @@ impl Sessao {
     }
 
     /// O modelo do objeto em edição (para o que o núcleo liga). `None` se não abre.
-    fn modelo_da_edicao(&self) -> Option<modelo_livre::ModeloLivre> {
+    pub(crate) fn modelo_da_edicao(&self) -> Option<modelo_livre::ModeloLivre> {
         let objeto = self.editando_livre()?;
         let geometria = &self.malhas_livres.get(&objeto)?.geometria;
         de_geometria(geometria).ok().map(|(m, _)| m)
@@ -880,20 +997,40 @@ impl Sessao {
         };
         self.mensagem.clear();
         let modo = ModoSelecao::dos_modificadores(mods);
+        // A regra de grupo deste clique: `Aberto(P)` com grupo aberto, senão `Fechados`.
+        let regra = self.regra_de_grupo();
+        // O grupo aberto (G4a) entra na normalização: a escolha da sequência fica só com o que é dele.
+        let aberto = self.grupo_em_edicao();
         // Um clique simples começa a sequência: guarda a escolha de antes. Duplo e triplo partem dela.
         if let Some(e) = self.edicao_livre.as_mut() {
             if contagem <= 1 {
                 e.base_da_sequencia = e.escolhidos.clone();
             } else {
-                e.escolhidos = e.base_da_sequencia.clone();
+                // O duplo normaliza a base agora: um passo entre o clique simples e ele (agrupar, apagar)
+                // pode ter deixado nela face que já é de P, ou Grupo que não existe mais.
+                e.escolhidos = normalizar_escolha(&pecas.alvos, aberto, &e.base_da_sequencia).1;
             }
         }
-        match escolha::escolher(&pecas.contexto(), pos) {
+        match escolha::escolher_com_regra(&pecas.contexto(), regra, pos).0 {
             Escolha::Alvo(a) => {
+                // Duplo ou triplo sem modificador num grupo fechado abre o grupo (G4a). Com Shift ou Ctrl, o grupo
+                // é alvo como no G3.
+                if let AlvoRef::Grupo(p) = a
+                    && contagem >= 2
+                    && modo == ModoSelecao::Substituir
+                {
+                    self.abrir_grupo(p);
+                    return false;
+                }
                 // Uma face escolhe a superfície inteira; uma aresta de círculo, o círculo inteiro (B5). É o que o
                 // Delete vai apagar.
-                let mut grupo = super::desenho_livre::alvos_do_clique(&pecas.alvos, a);
+                // O grupo do usuário é um alvo só com modificador, em qualquer contagem. Sem modificador, duplo e triplo o abrem (acima).
+                let mut grupo = match a {
+                    AlvoRef::Grupo(_) => vec![a],
+                    _ => super::desenho_livre::alvos_do_clique(&pecas.alvos, a),
+                };
                 if contagem >= 2
+                    && !matches!(a, AlvoRef::Grupo(_))
                     && let Some(modelo) = self.modelo_da_edicao()
                 {
                     // Duplo clique numa face leva as arestas de toda a superfície, numa passada só; o triplo, o que a
@@ -902,8 +1039,17 @@ impl Sessao {
                     if contagem == 2 && matches!(a, AlvoRef::Face(_)) {
                         grupo.extend(arestas_da_superficie(&pecas.alvos, &modelo, &grupo));
                     } else if let Some(ligados) = pecas.alvos.ligados(&modelo, a, contagem >= 3) {
-                        grupo.extend(ligados.faces.into_iter().map(AlvoRef::Face));
-                        grupo.extend(ligados.arestas.into_iter().map(AlvoRef::Aresta));
+                        let mut de_ligados: std::collections::BTreeSet<AlvoRef> = ligados
+                            .faces
+                            .into_iter()
+                            .map(AlvoRef::Face)
+                            .chain(ligados.arestas.into_iter().map(AlvoRef::Aresta))
+                            .collect();
+                        // Com grupo aberto, o que vem de fora de P não entra na escolha (item 5 do G4).
+                        if aberto.is_some() {
+                            de_ligados = normalizar_escolha(&pecas.alvos, aberto, &de_ligados).1;
+                        }
+                        grupo.extend(de_ligados);
                     }
                     // Cada face do grupo traz a superfície dela; a superfície já trazida não se refaz.
                     let mut vistas: BTreeSet<u32> = BTreeSet::new();
@@ -931,7 +1077,22 @@ impl Sessao {
                 self.selecao.clicar(Some(referencia), modo);
                 true
             }
+            // Clique fora do grupo aberto: fecha, limpa e refaz o mesmo clique, já com a regra fechada (G4a).
+            Escolha::Fora(_) if modo == ModoSelecao::Substituir && aberto.is_some() => {
+                self.fechar_grupo();
+                self.aplicar_escolha(Vec::new(), modo);
+                self.clicar_na_edicao_livre(pos, mods, 1)
+            }
+            // Vazio: com grupo aberto, fecha e a escolha fica vazia (sem grupo aberto, `fechar_grupo` não faz nada).
             Escolha::Nada => {
+                if modo == ModoSelecao::Substituir {
+                    self.fechar_grupo();
+                    self.aplicar_escolha(Vec::new(), modo);
+                }
+                false
+            }
+            // A tampa limpa a escolha, mas não fecha o grupo.
+            Escolha::Fora(_) | Escolha::Tampa => {
                 if modo == ModoSelecao::Substituir {
                     self.aplicar_escolha(Vec::new(), modo);
                 }
@@ -983,6 +1144,9 @@ impl Sessao {
         // Como o clique: a caixa é uma ação nova, e a mensagem da anterior (uma recusa, por exemplo) sai do rodapé.
         self.mensagem.clear();
         let janela = fim.0 >= inicio.0;
+        // A caixa troca o que é de um grupo pelo `Grupo(P)` (ver `trocar_por_grupos`).
+        // Os P com parte de fora da caixa (só na janela): nenhum `Grupo(P)` entra para eles.
+        let mut fora: BTreeSet<u32> = BTreeSet::new();
         let r = Retangulo::de_cantos(inicio, fim);
         let (w, h) = pecas.viewport;
         let t = &pecas.transformacao;
@@ -1006,8 +1170,9 @@ impl Sessao {
                 inferencia::mundo_de_metros(t, a.a),
                 inferencia::mundo_de_metros(t, a.b),
             );
-            let visivel = segmento_do_lado_que_fica(ma, mb, &pecas.corte)
-                .and_then(|(p, q)| Some((projetar(p)?, projetar(q)?)));
+            let trecho = segmento_do_lado_que_fica(ma, mb, &pecas.corte);
+            let tem_trecho = trecho.is_some();
+            let visivel = trecho.and_then(|(p, q)| Some((projetar(p)?, projetar(q)?)));
             let acertou = match visivel {
                 Some((pa, pb)) if janela => dentro(pa, &r) && dentro(pb, &r),
                 Some((pa, pb)) => segmento_toca(pa, pb, &r),
@@ -1015,6 +1180,9 @@ impl Sessao {
             };
             if acertou {
                 achados.push(AlvoRef::Aresta(a.id));
+            } else if janela && tem_trecho {
+                // Um trecho que fica e não entrou (ou nem se projeta): parte de fora do grupo dela.
+                fora.extend(pecas.alvos.grupos.de_cima(a.grupo));
             }
         }
         // Os triângulos projetados das partes que ficam. Um triângulo com um vértice atrás da câmera não entra.
@@ -1049,6 +1217,10 @@ impl Sessao {
         }
         let mut acertadas: BTreeSet<u32> = BTreeSet::new();
         for f in &pecas.alvos.faces {
+            // Parte da face atrás da câmera põe o grupo dela em `fora`, mesmo que a face tenha acertado (C3).
+            if janela && alguma_parte_sem_projecao(&f.triangulos, t, &pecas.corte, projetar) {
+                fora.extend(pecas.alvos.grupos.de_cima(f.grupo));
+            }
             let polys = partes_projetadas(&f.triangulos);
             let acertou = if janela {
                 !polys.is_empty() && polys.iter().all(|poly| poly.iter().all(|p| dentro(*p, &r)))
@@ -1057,6 +1229,18 @@ impl Sessao {
             };
             if acertou {
                 acertadas.insert(f.id);
+            }
+        }
+        // Face que não entrou e que o corte não retira: o grupo dela tem parte de fora (G3b).
+        if janela {
+            for f in &pecas.alvos.faces {
+                // Face sem triângulo não se vê: as arestas dela já contam, e ela não tira o grupo da caixa.
+                if f.triangulos.is_empty() {
+                    continue;
+                }
+                if !acertadas.contains(&f.id) && !retiradas.contains(&f.id) {
+                    fora.extend(pecas.alvos.grupos.de_cima(f.grupo));
+                }
             }
         }
         let mut vistas: BTreeSet<u32> = BTreeSet::new();
@@ -1079,6 +1263,9 @@ impl Sessao {
             }
         }
         for i in &pecas.alvos.instancias {
+            if janela && alguma_parte_sem_projecao(&i.triangulos, t, &pecas.corte, projetar) {
+                fora.extend(pecas.alvos.grupos.de_cima(i.grupo));
+            }
             let polys = partes_projetadas(&i.triangulos);
             let acertou = if janela {
                 !polys.is_empty() && polys.iter().all(|poly| poly.iter().all(|p| dentro(*p, &r)))
@@ -1087,18 +1274,52 @@ impl Sessao {
             };
             if acertou {
                 achados.push(AlvoRef::Instancia(i.id));
+            } else if janela {
+                let fica = i.triangulos.iter().any(|tri| {
+                    let mundo = tri.map(|q| inferencia::mundo_de_metros(t, q));
+                    !partes_que_ficam(mundo, &pecas.corte).is_empty()
+                });
+                if fica {
+                    fora.extend(pecas.alvos.grupos.de_cima(i.grupo));
+                }
             }
         }
+        // Com grupo aberto, a caixa não troca peça por `Grupo(P)`: pega as peças de P uma a uma (G4a).
+        let achados = if self.grupo_em_edicao().is_none() {
+            super::grupos_livres::trocar_por_grupos(&pecas.alvos, achados, &fora, janela)
+        } else {
+            achados
+        };
+        let achados: Vec<AlvoRef> = match self.grupo_em_edicao() {
+            Some(p) => achados
+                .into_iter()
+                .filter(|a| {
+                    !matches!(a, AlvoRef::Grupo(_)) && pecas.alvos.grupo_de_cima(*a) == Some(p)
+                })
+                .collect(),
+            None => achados,
+        };
         self.aplicar_escolha(achados, ModoSelecao::dos_modificadores(mods));
+    }
+
+    /// Esquece a captura guardada e a conta das superfícies completas: o grupo abriu ou fechou.
+    pub(crate) fn esquecer_contas_do_grupo(&mut self) {
+        let Some(e) = self.edicao_livre.as_mut() else {
+            return;
+        };
+        e.captura = None;
+        e.chave_da_captura = None;
+        e.superficies_completas_de = None;
     }
 
     /// O cursor andou sobre a vista no modo: guarda a captura (a marca no cursor). Com a fita, a captura é da
     /// inferência e a referência observa uma ponta ou meio. Com a Selecionar, é a mesma conta do clique
-    /// (`escolha::escolher_com_captura`): a marca mostra o que o clique pega, e só aparece sobre alvo do objeto.
+    /// (`escolha::escolher_com_regra`): a marca mostra o que o clique pega, e só aparece sobre alvo do objeto.
     /// Com outra ferramenta não há marca.
     pub(crate) fn mover_na_edicao_livre(&mut self, pos: (f64, f64)) {
         self.mover_aviso_do_puxar();
         let ferramenta = self.ferramenta;
+        let regra = self.regra_de_grupo();
         let Some(estado) = self.edicao_livre.as_ref().map(|e| e.inferencia) else {
             return;
         };
@@ -1118,12 +1339,15 @@ impl Sessao {
                     return;
                 };
                 let captura = if ferramenta == Ferramenta::Selecionar {
-                    escolha::escolher_com_captura(&pecas.contexto(), pos).1
+                    escolha::escolher_com_regra(&pecas.contexto(), regra, pos).1
                 } else {
                     inferencia::capturar(&pecas.contexto(), &estado, pos)
                 };
                 if matches!(ferramenta, Ferramenta::Puxar | Ferramenta::Offset) {
-                    sob_cursor = super::puxar_livre::face_do_clique(&pecas, pos).map(|(f, _)| f);
+                    sob_cursor = match super::puxar_livre::face_do_clique(&pecas, regra, pos) {
+                        super::puxar_livre::FaceDoClique::Pega(f, _) => Some(f),
+                        _ => None,
+                    };
                     alvos_do_puxar = Some(Arc::clone(&pecas.alvos));
                 }
                 (
@@ -1142,7 +1366,7 @@ impl Sessao {
                     .as_ref()
                     .is_some_and(|e| e.escolhidos.is_empty() && e.transformar.pegada.is_none());
                 if sem_escolha {
-                    sob_do_mover = Some(super::transformar_livre::sob_o_cursor(&pecas, pos));
+                    sob_do_mover = Some(super::transformar_livre::sob_o_cursor(&pecas, regra, pos));
                 }
                 alvos_do_mover = Some(Arc::clone(&pecas.alvos));
                 (
@@ -1560,6 +1784,9 @@ impl Sessao {
             self.definir_ferramenta(Ferramenta::Selecionar);
         } else if !e.escolhidos.is_empty() {
             e.escolhidos.clear();
+        } else if self.grupo_em_edicao().is_some() {
+            // Com grupo aberto, o Esc fecha antes de sair (G4a): a escolha fica `{Grupo(P)}`.
+            self.fechar_grupo();
         } else {
             self.sair_da_edicao_livre();
         }
@@ -1619,6 +1846,7 @@ impl Sessao {
             .malhas_livres
             .get(&objeto)
             .map(|m| Arc::clone(&m.alvos));
+        let mut sumiu_o_aberto = false;
         match (existe, alvos) {
             (true, Some(alvos)) => {
                 if let Some(e) = self.edicao_livre.as_mut() {
@@ -1650,6 +1878,13 @@ impl Sessao {
                                 e.escolhidos.insert(AlvoRef::Face(g));
                             }
                         }
+                        // A escolha vai para o grupo de cima (`Grupo(P)`), como no clique. Só aqui: a conta roda
+                        // quando a geometria mudou.
+                        // O grupo aberto entra na conta; se ela o tira (P sumiu), a sessão sai do grupo abaixo.
+                        let (aberto, escolhidos) =
+                            normalizar_escolha(&alvos, e.grupo_em_edicao, &e.escolhidos);
+                        sumiu_o_aberto = e.grupo_em_edicao.is_some() && aberto.is_none();
+                        e.escolhidos = escolhidos;
                         e.superficies_completas_de = Some(Arc::clone(&alvos));
                     }
                     // O puxar guarda a face e os limites da geometria em que foi pego: uma malha nova larga o estado.
@@ -1684,6 +1919,12 @@ impl Sessao {
             }
             // O objeto sumiu: o modo fecha sem tirar nada (não há o que apagar).
             _ => self.fechar_modo(),
+        }
+        if sumiu_o_aberto {
+            self.largar_operacoes();
+            if let Some(e) = self.edicao_livre.as_mut() {
+                e.grupo_em_edicao = None;
+            }
         }
     }
 
@@ -1838,17 +2079,24 @@ impl Sessao {
         if min[0] > max[0] {
             return Vec::new();
         }
+        // Com grupo aberto, a caixa é a de P (a geometria visível dele); sem ela, a do objeto (G4b).
+        let caixa_de_p = self
+            .edicao_livre
+            .as_ref()
+            .and_then(|e| e.grupo_em_edicao)
+            .and_then(|p| malha.alvos.grupos.grupo(p))
+            .and_then(|g| g.caixa);
+        let (lo, hi, cor) = match caixa_de_p {
+            Some((lo, hi)) => (lo, hi, COR_DO_GRUPO_ABERTO),
+            None => (
+                DVec3::new(min[0], min[1], min[2]),
+                DVec3::new(max[0], max[1], max[2]),
+                COR_CAIXA_DA_EDICAO,
+            ),
+        };
         let t = vista3d::cena::posicao_do_modelo_livre(&self.projeto, o);
-        // Bit 0 = X, bit 1 = Y, bit 2 = Z: a ordem que `linhas_da_caixa_tracejada` espera.
-        let cantos: [V3; 8] = std::array::from_fn(|i| {
-            let p = DVec3::new(
-                if i & 1 == 0 { min[0] } else { max[0] },
-                if i & 2 == 0 { min[1] } else { max[1] },
-                if i & 4 == 0 { min[2] } else { max[2] },
-            );
-            inferencia::mundo_de_metros(&t, p)
-        });
-        vista3d::linhas_da_caixa_tracejada(&cantos, COR_CAIXA_DA_EDICAO)
+        let cantos = cantos_no_mundo(&t, lo, hi);
+        vista3d::linhas_da_caixa_tracejada(&cantos, cor)
     }
 
     /// As linhas-guia e os pontos-guia do objeto em edição, para a vista (PR 1 do 2D, A5). Só com o objeto em edição e só
@@ -1964,6 +2212,53 @@ impl Sessao {
         lista
     }
 
+    /// O véu do grupo aberto (G8): o que é do mesmo objeto e está fora dele sai coberto por `COR_DO_VEU`, para se ver o
+    /// que se edita. Lista vazia sem grupo aberto e no raio X (ali as faces não gravam profundidade e os véus se
+    /// somariam). É só desenho: a malha, a captura e o projeto não mudam.
+    ///
+    /// Tem cache próprio e não depende da câmera, do viewport nem da escala: só se refaz quando muda o corte (o efetivo,
+    /// ver abaixo), a posição, o grupo aberto ou a geometria.
+    pub fn veu_livre(&mut self) -> Arc<Vec<vista3d::Destaque3d>> {
+        if self.grupo_em_edicao().is_none() {
+            return Arc::new(Vec::new());
+        }
+        // Antes de ler o grupo de novo: `pecas_da_edicao` fecha um grupo que sumiu.
+        let Some(mut pecas) = self.pecas_da_edicao() else {
+            return Arc::new(Vec::new());
+        };
+        // No Realista o corte não vale na tela (`corte_rel`, em `gpu.rs`), então o véu também não recorta. A chave
+        // guarda o corte usado: ao trocar de modo, o véu se refaz.
+        if self.modo_vista() == vista3d::ModoVista::Realista {
+            pecas.corte = None;
+        }
+        let Some(aberto) = self
+            .grupo_em_edicao()
+            .filter(|_| self.modo_vista() != vista3d::ModoVista::RaioX)
+        else {
+            return Arc::new(Vec::new());
+        };
+        let Some(e) = self.edicao_livre.as_mut() else {
+            return Arc::new(Vec::new());
+        };
+        if let Some(c) = e.veu.as_ref()
+            && c.corte == pecas.corte
+            && c.transformacao == pecas.transformacao
+            && c.aberto == aberto
+            && Arc::ptr_eq(&c.alvos, &pecas.alvos)
+        {
+            return Arc::clone(&c.lista);
+        }
+        let lista = Arc::new(montar_veu(&pecas, aberto));
+        e.veu = Some(CacheDoVeu {
+            corte: pecas.corte,
+            transformacao: pecas.transformacao,
+            aberto,
+            alvos: Arc::clone(&pecas.alvos),
+            lista: Arc::clone(&lista),
+        });
+        lista
+    }
+
     /// A face que o puxar destaca: a pega, ou a que está sob o cursor antes do clique.
     fn face_do_puxar_destacada(&self) -> Option<u32> {
         self.edicao_livre.as_ref().and_then(|e| {
@@ -1986,11 +2281,37 @@ impl Sessao {
     pub fn painel_da_escolha(&self) -> Option<crate::painel_da_escolha::PainelDaEscolha> {
         let e = self.edicao_livre.as_ref()?;
         let malha = self.malhas_livres.get(&e.objeto)?;
-        Some(crate::painel_da_escolha::painel(
-            &malha.alvos,
-            &e.escolhidos,
-        ))
+        let mut guardado = e.painel.borrow_mut();
+        if let Some(c) = guardado.as_ref()
+            && Arc::ptr_eq(&c.alvos, &malha.alvos)
+            && c.escolhidos == e.escolhidos
+            && c.aberto == e.grupo_em_edicao
+        {
+            return Some(c.painel.clone());
+        }
+        let painel =
+            crate::painel_da_escolha::painel(&malha.alvos, &e.escolhidos, e.grupo_em_edicao);
+        *guardado = Some(CacheDoPainel {
+            alvos: Arc::clone(&malha.alvos),
+            escolhidos: e.escolhidos.clone(),
+            aberto: e.grupo_em_edicao,
+            painel: painel.clone(),
+        });
+        Some(painel)
     }
+}
+
+/// Os 8 cantos de uma caixa, de `min` a `max` em metros no sistema do objeto, passados para o mundo (mm) pela
+/// transformação `t`. Bit 0 = X, bit 1 = Y, bit 2 = Z: a ordem que `linhas_da_caixa_tracejada` espera.
+pub(crate) fn cantos_no_mundo(t: &Transformacao, min: DVec3, max: DVec3) -> [V3; 8] {
+    std::array::from_fn(|i| {
+        let p = DVec3::new(
+            if i & 1 == 0 { min.x } else { max.x },
+            if i & 2 == 0 { min.y } else { max.y },
+            if i & 4 == 0 { min.z } else { max.z },
+        );
+        inferencia::mundo_de_metros(t, p)
+    })
 }
 
 #[cfg(test)]
@@ -2006,6 +2327,57 @@ mod testes {
         for (a, b) in w.iter().zip([0.0, 0.0, 400.0]) {
             assert!((a - b).abs() < 1e-9, "{w:?}");
         }
+    }
+
+    /// Um triângulo de 600 mm no plano `z` (metros): os cantos caem em (0; 0), (600; 0) e (0; 600) mm.
+    fn triangulo_em(z: f64) -> [modelo_livre::DVec3; 3] {
+        [
+            modelo_livre::DVec3::new(0.0, 0.0, z),
+            modelo_livre::DVec3::new(0.6, 0.0, z),
+            modelo_livre::DVec3::new(0.0, 0.6, z),
+        ]
+    }
+
+    #[test]
+    fn alguma_parte_sem_projecao_triangulo_a_frente_nao_conta() {
+        let t = modelo::Transformacao::identidade();
+        assert!(!super::alguma_parte_sem_projecao(
+            &[triangulo_em(0.0)],
+            &t,
+            &None,
+            |_| Some((0.0, 0.0))
+        ));
+    }
+
+    #[test]
+    fn alguma_parte_sem_projecao_canto_sem_projecao_conta() {
+        // O canto em y 600 mm não se projeta (como atrás da câmera).
+        let t = modelo::Transformacao::identidade();
+        assert!(super::alguma_parte_sem_projecao(
+            &[triangulo_em(0.0)],
+            &t,
+            &None,
+            |p| if p[1] > 500.0 { None } else { Some((0.0, 0.0)) }
+        ));
+    }
+
+    #[test]
+    fn alguma_parte_sem_projecao_do_lado_que_o_corte_retira_nao_conta() {
+        // O corte em 300 mm mantém o lado de baixo: o triângulo em 600 mm some, e o canto sem projeção dele não conta.
+        let t = modelo::Transformacao::identidade();
+        let corte = Some(vista3d::PlanoDeCorte::horizontal(300.0));
+        assert!(!super::alguma_parte_sem_projecao(
+            &[triangulo_em(0.6)],
+            &t,
+            &corte,
+            |p| if p[1] > 500.0 { None } else { Some((0.0, 0.0)) }
+        ));
+    }
+
+    #[test]
+    fn alguma_parte_sem_projecao_lista_vazia_nao_conta() {
+        let t = modelo::Transformacao::identidade();
+        assert!(!super::alguma_parte_sem_projecao(&[], &t, &None, |_| None));
     }
 
     /// Na paralela, `olho - ponto` sai da reta de visão quando o ponto está longe do eixo (com zoom, o olho fica a uma

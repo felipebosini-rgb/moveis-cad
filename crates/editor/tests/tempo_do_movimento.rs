@@ -11,10 +11,10 @@
 
 use std::time::Instant;
 
-use editor::escolha::escolher;
+use editor::escolha::{RegraDeGrupo, escolher, escolher_com_regra};
 use editor::inferencia::{Contexto, EstadoDaInferencia, capturar};
 use modelo::{Id, ObjetoLivre, Projecao, Transformacao};
-use modelo_livre::{AlvosLivres, casos, malha_do_modelo};
+use modelo_livre::{AlvosLivres, ModeloLivre, casos, malha_do_modelo};
 use vista3d::matematica::V3;
 use vista3d::{CameraVista, CenaVista, MalhaMundo, ReferenciaObjeto};
 
@@ -35,7 +35,11 @@ struct Cenario {
 
 /// O objeto (de `caixas` caixas), e, se `parede`, uma parede de outro objeto entre a câmera e ele.
 fn cenario(caixas: usize) -> Cenario {
-    let modelo = casos::caixas_diretas(caixas);
+    cenario_do_modelo(casos::caixas_diretas(caixas))
+}
+
+/// O objeto dado (já montado), e o que a vista precisa dele.
+fn cenario_do_modelo(modelo: ModeloLivre) -> Cenario {
     let entidades = modelo_livre::contar_entidades(modelo.modelo());
     let alvos = AlvosLivres::de_modelo(&modelo);
     let t = Transformacao::translacao(0.0, 0.0, 0.0);
@@ -224,4 +228,84 @@ fn movimento_com_200_mil_entidades_no_objeto_em_edicao() {
     medir("200 mil, de perto", 7692, 1.5, false);
     medir("200 mil, de longe", 7692, 8.0, false);
     medir("200 mil, atrás de parede", 7692, 3.0, true);
+}
+
+/// As caixas de `caixas`, com a metade das primeiras (cada caixa tem 6 faces, em ordem de id) num grupo de peça e
+/// esses grupos dentro de um grupo do usuário: é o objeto com grupo fechado. Devolve o modelo e o id desse grupo (P).
+fn caixas_com_metade_num_grupo(caixas: usize) -> (ModeloLivre, u32) {
+    let mut m = casos::caixas_diretas(caixas);
+    let mut faces: Vec<u32> = m.modelo().faces.keys().copied().collect();
+    faces.sort_unstable();
+    assert_eq!(faces.len(), caixas * 6, "cada caixa tem 6 faces");
+    let metade = caixas / 2;
+    let p = m
+        .operar(None, |x| {
+            let mut pecas = Vec::with_capacity(metade);
+            for caixa in faces.chunks(6).take(metade) {
+                pecas.push(x.group(caixa, "Peça".to_string())?);
+            }
+            x.group(&pecas, "Conjunto".to_string())
+        })
+        .expect("grupo do usuário sobre a metade das caixas");
+    (m, p)
+}
+
+/// Como `medir`, mas só a escolha (clique) e com o objeto de metade num grupo: a mesma escolha com `Fechados`
+/// (o clique com grupo fechado) e com `Aberto(P)` (o grupo aberto), nas mesmas vistas.
+fn medir_com_grupo_fechado(nome: &str, caixas: usize, distancia_em_larguras: f64, parede: bool) {
+    let t0 = Instant::now();
+    let (modelo, p) = caixas_com_metade_num_grupo(caixas);
+    let mut c = cenario_do_modelo(modelo);
+    let montagem = t0.elapsed();
+    let cam = camera_de(c.centro, c.largura * distancia_em_larguras);
+    if parede {
+        com_parede(&mut c, &cam);
+    }
+    let ctx = Contexto {
+        cena: &c.cena,
+        camera: &cam,
+        largura: L,
+        altura: A,
+        corte: None,
+        id_do_objeto: c.id,
+        alvos: &c.alvos,
+        transformacao: c.t,
+        piso_mm: 0.0,
+        escala: 1.0,
+    };
+    let pontos = cursores_sobre_o_objeto(&cam, &c, 400);
+    let tempos = |regra: RegraDeGrupo| -> Vec<f64> {
+        pontos
+            .iter()
+            .map(|p| {
+                let t = Instant::now();
+                let _ = escolher_com_regra(&ctx, regra, *p);
+                t.elapsed().as_secs_f64() * 1e3
+            })
+            .collect()
+    };
+    let (fm, fp, fx) = resumo(tempos(RegraDeGrupo::Fechados));
+    // Com o grupo P aberto (G4b): o clique dentro de P, com as peças de P à vista.
+    let (am, ap, ax) = resumo(tempos(RegraDeGrupo::Aberto(p)));
+    println!(
+        "{nome} ({} entidades no objeto): montagem {:.0} ms; escolher Fechados mediana {fm:.3}, p95 {fp:.3}, máx {fx:.3} ms; \
+         escolher Aberto(P) mediana {am:.3}, p95 {ap:.3}, máx {ax:.3} ms; razão Aberto(P)/Fechados p95 {:.2}; pontos {}",
+        c.entidades,
+        montagem.as_secs_f64() * 1e3,
+        ap / fp,
+        pontos.len()
+    );
+}
+
+#[test]
+#[ignore = "medida de tempo: rodar em release com --ignored"]
+fn movimento_com_20_mil_e_metade_num_grupo_fechado() {
+    medir_com_grupo_fechado("20 mil com metade num grupo, de perto", 769, 1.5, false);
+    medir_com_grupo_fechado("20 mil com metade num grupo, de longe", 769, 8.0, false);
+    medir_com_grupo_fechado(
+        "20 mil com metade num grupo, atrás de parede",
+        769,
+        3.0,
+        true,
+    );
 }

@@ -19,6 +19,8 @@ export global SimplificacaoUi {
     in property <bool> quase-nao-alivia: false;
     in property <string> aviso: "";
     in property <bool> pode-aplicar: false;
+    // Aberta pela importação, a janela só mostra: este recado diz onde aplicar, e o botão some.
+    in property <string> recado-so-previa: "";
     in property <bool> somente-leitura: false;
     in property <image> imagem-original;
     in property <image> imagem-simplificado;
@@ -376,6 +378,14 @@ export component TelaSimplificacao inherits Dialogo {
                 }
             }
 
+            // ---- prévia da importação: diz onde se aplica
+            if SimplificacaoUi.recado-so-previa != "": Text {
+                text: SimplificacaoUi.recado-so-previa;
+                font-size: 13px;
+                color: Paleta.texto-suave;
+                wrap: word-wrap;
+            }
+
             // ---- rodapé com ações
             HorizontalLayout {
                 spacing: 10px;
@@ -389,11 +399,11 @@ export component TelaSimplificacao inherits Dialogo {
 
                 Botao {
                     altura: 36px;
-                    texto: "Cancelar";
+                    texto: SimplificacaoUi.recado-so-previa != "" ? "Fechar" : "Cancelar";
                     clicado => { SimplificacaoUi.fechar(); }
                 }
 
-                Botao {
+                if SimplificacaoUi.recado-so-previa == "": Botao {
                     altura: 36px;
                     ativo: SimplificacaoUi.pode-aplicar && !SimplificacaoUi.calculando && !SimplificacaoUi.somente-leitura;
                     habilitado: SimplificacaoUi.pode-aplicar && !SimplificacaoUi.calculando && !SimplificacaoUi.somente-leitura;

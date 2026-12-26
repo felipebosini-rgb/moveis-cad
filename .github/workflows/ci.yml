@@ -31,8 +31,9 @@ jobs:
   verificar:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    # Com cache frio (Cargo.lock ou Cargo.toml mudou), o Linux já levou 57 min e o Windows 55.
-    timeout-minutes: 90
+    # Com cache frio (Cargo.lock ou Cargo.toml mudou, ou o cache foi descartado), o que está neste job levou 79 min no Windows e mais
+    # de 79 no Linux (26/12/2026). Job cancelado por tempo não grava o cache, e o seguinte também começa frio: daí a folga.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -118,6 +119,54 @@ jobs:
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: "env RUST_MIN_STACK=524288"
         run: cargo test --workspace --locked --exclude leitor_dwg --exclude leitor_ifc --exclude leitor_rvt --exclude openskp --lib --bins --tests
+
+  # O `app` com a chave `rvt` (desligada no programa entregue): a leitura do .rvt em outro processo. Em job próprio: no job
+  # `verificar` este passo levava de 6 a 14 min depois de tudo, e com cache frio o job passou dos 90 min e foi cancelado (26/12/2026).
+  # Só o pacote `app`: o resto do programa é testado lá. `leitura_rvt` é o filtro dos testes; o outro binário roda inteiro.
+  app_rvt:
+    name: app com a chave rvt (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # Mesma regra dos outros jobs: PR roda só Linux; push na main e execução manual rodam Linux + Windows.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Rust 1.97
+        shell: bash
+        run: |
+          rustup toolchain install 1.97 --profile minimal --component clippy
+          rustup default 1.97
+          rustc --version
+          cargo --version
+
+      - name: Instalar dependências de sistema
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev pkg-config
+
+      # Mesma regra dos outros jobs: chave exata, sem `restore-keys`.
+      - name: Cache do cargo e do target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: app-rvt-${{ runner.os }}-cargo-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+
+      - name: Clippy
+        run: cargo clippy -p app --all-targets --locked --features rvt -- -D warnings
+
+      - name: Testes da leitura
+        run: cargo test -p app --locked --features rvt --bin axiordos-arq -- leitura_rvt
+
+      - name: Testes do executável no papel de quem lê
+        run: cargo test -p app --locked --features rvt --test leitura_rvt
 
   # O `vista3d` no Windows, em job próprio: no runner não há placa de vídeo e o DX12 usa o WARP (a placa simulada na CPU), onde
   # uma passada da luz indireta leva segundos. Só os testes de GPU dele somam uns 40 min, o que estourava o job acima. Roda onde

@@ -4,7 +4,8 @@
 //! aninhamento de listas profundo (dentro de um produto que a geometria decodifica). Propriedade:
 //! `ler_bytes` devolve `Ok` ou `Err` no prazo, sem derrubar o processo. Panic pego pela proteção
 //! e `TempoEsgotado` reprovam: são defeitos a investigar. As bases são o nosso exportador (completo
-//! e leve), os 14 arquivos do corpus pequeno e um sintético com paredes como a `rvt` as grava.
+//! e leve), os 14 arquivos do corpus pequeno e três sintéticos com paredes como a `rvt` as grava (com a
+//! espessura no X, com pontas em degrau e com furos em malha).
 //!
 //! Semente fixa por padrão (`LEITOR_IFC_SEMENTE`, número ou `aleatoria`); casos em
 //! `LEITOR_IFC_CASOS` (padrão 3000 no teste normal). `fuzz_100_mil` (ignorado) roda 100 mil.
@@ -15,7 +16,7 @@ use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use comum::eixo::{Folha, ParedeTeste, Uso, VaoTeste, ifc_de_paredes};
+use comum::eixo::{Folha, MalhaTeste, ParedeTeste, Uso, VaoTeste, ifc_de_paredes};
 use comum::{arquivos_publicos, exportar_exemplo, opcoes};
 use leitor_ifc::{Erro, Opcoes, OpcoesConversao, OpcoesDoRevit, ler_bytes};
 use proptest::prelude::*;
@@ -270,6 +271,61 @@ fn bases() -> Vec<(String, Vec<u8>)> {
             parede(Uso::NaParede("AXIS1")),
             parede(Uso::NoTipo("AXIS1")).em(5000.0, 0.0, 30.0),
             parede(Uso::Nenhum).em(9000.0, 0.0, 0.0),
+        ]),
+    ));
+    // Pontas em degrau: a camada do meio mais comprida de um lado e recuada do outro.
+    let mut degrau = ParedeTeste::caixa(0.0, 3000.0, -100.0, 100.0)
+        .com_uso(Uso::NaParede("AXIS2"))
+        .com_vao(VaoTeste {
+            centro: (1500.0, 0.0),
+            medidas: (800.0, 400.0),
+            z: 0.0,
+            altura: 2100.0,
+            folha: Folha::Porta("SINGLE_SWING_LEFT", 90.0),
+        });
+    degrau.contorno = vec![
+        (0.0, -100.0),
+        (3000.0, -100.0),
+        (3000.0, -80.0),
+        (2850.0, -80.0),
+        (2850.0, 80.0),
+        (3000.0, 80.0),
+        (3000.0, 100.0),
+        (60.0, 100.0),
+        (60.0, 80.0),
+        (0.0, 80.0),
+    ];
+    lista.push((
+        "paredes-em-degrau".to_string(),
+        ifc_de_paredes(&[degrau.clone(), degrau.em(3100.0, 0.0, 90.0)]),
+    ));
+    // Furos em malha: o da janela, de fundo inclinado, nas duas escritas, e um que só encosta na parede.
+    let furo = || {
+        let (n0, n1) = (-150.0, 150.0);
+        let perfil = [
+            (n0, 900.0),
+            (20.0, 900.0),
+            (n1, 850.0),
+            (n1, 2100.0),
+            (n0, 2100.0),
+        ];
+        MalhaTeste::prisma(&perfil, 1000.0, 2000.0, Folha::Janela)
+    };
+    let parede = ParedeTeste::caixa(0.0, 3000.0, -100.0, 100.0)
+        .com_uso(Uso::NaParede("AXIS2"))
+        .com_malha(MalhaTeste::prisma(
+            &[(100.0, 0.0), (300.0, 0.0), (300.0, 500.0), (100.0, 500.0)],
+            100.0,
+            700.0,
+            Folha::Nenhuma,
+        ));
+    lista.push((
+        "furos-do-revit".to_string(),
+        ifc_de_paredes(&[
+            parede.clone().com_malha(furo()),
+            parede
+                .com_malha(furo().em_triangulos())
+                .em(0.0, 4000.0, 30.0),
         ]),
     ));
     lista

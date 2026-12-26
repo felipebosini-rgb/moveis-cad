@@ -54,7 +54,7 @@ use std::time::Duration;
 use anyhow::anyhow;
 use glam::{DVec2, DVec3};
 use sketchcraft::geom;
-use sketchcraft::model::{Edge, Id, Model, pairs};
+use sketchcraft::model::{Edge, Group, Id, Model, pairs};
 
 use crate::alvos::{AlvoRef, AlvosLivres};
 use crate::celulas;
@@ -614,6 +614,32 @@ pub fn contexto_do_desenho_com(
     primeiro: PontoDeGrupo,
     segundo: PontoDeGrupo,
 ) -> Option<u32> {
+    match lugar_do_desenho(m, alvos, primeiro, segundo, FiltroDeGrupo::Tudo) {
+        LugarDoDesenho::Grupo(grupo) => grupo,
+        // Com `Tudo` nada fica de fora: a peça nova só nasce com `Aberto`.
+        LugarDoDesenho::PecaNovaEm(_) => None,
+    }
+}
+
+/// Onde nasce um desenho, para o filtro de grupo (G5a). `Grupo(g)`: o grupo que o desenho entra (`None`, a geometria
+/// solta). `PecaNovaEm(p)`: uma peça nova, filha de P, que só sai com `Aberto(p)` quando nenhum ponto toca nada que o
+/// filtro deixa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LugarDoDesenho {
+    Grupo(Contexto),
+    PecaNovaEm(u32),
+}
+
+/// O lugar do desenho para o primeiro e o segundo ponto, com o filtro de grupo. Para cada ponto: o grupo do alvo, se
+/// há alvo e o filtro o deixa; senão, o que o ponto toca e o filtro deixa (ver `contexto_do_desenho`). O primeiro que
+/// decide vale. `Tudo` dá o mesmo que `contexto_do_desenho_com`.
+pub fn lugar_do_desenho(
+    m: &ModeloLivre,
+    alvos: &AlvosLivres,
+    primeiro: PontoDeGrupo,
+    segundo: PontoDeGrupo,
+    filtro: FiltroDeGrupo,
+) -> LugarDoDesenho {
     let modelo = m.modelo();
     let grupo_do = |alvo: AlvoRef| -> Option<Option<u32>> {
         match alvo {
@@ -628,25 +654,45 @@ pub fn contexto_do_desenho_com(
     };
     for ponto in [primeiro, segundo] {
         let decidido = match ponto.alvo.and_then(grupo_do) {
-            Some(grupo) => Some(grupo),
-            None => grupo_que_o_ponto_toca(modelo, alvos, ponto.ponto),
+            Some(grupo) if filtro.permite(&alvos.grupos, grupo) => Some(grupo),
+            _ => grupo_tocado(modelo, alvos, ponto.ponto, None, filtro),
         };
         if let Some(grupo) = decidido {
-            return grupo;
+            return LugarDoDesenho::Grupo(grupo);
         }
     }
-    None
+    match filtro {
+        FiltroDeGrupo::Aberto(p) => LugarDoDesenho::PecaNovaEm(p),
+        FiltroDeGrupo::Tudo | FiltroDeGrupo::NenhumAberto => LugarDoDesenho::Grupo(None),
+    }
 }
 
-/// O grupo do que um ponto sem alvo toca (D1): a ponta a até 1 µm, senão a aresta a até 1 µm, senão a face (a até 1 µm
-/// do plano, dentro do contorno e fora dos furos). Dentro de cada tipo, vale o menor id. `None`: não toca nada de
-/// nenhum grupo. Uma varredura só, e só quando não há alvo (quem tem alvo não chega aqui).
-fn grupo_que_o_ponto_toca(modelo: &Model, alvos: &AlvosLivres, p: DVec3) -> Option<Option<u32>> {
-    grupo_tocado(modelo, alvos, p, None, FiltroDeGrupo::Tudo)
+/// Cria a peça "Peça", filha do grupo do usuário `p`: é onde nasce o desenho no ar dentro de P (G5a). Com P bloqueado
+/// ou que não existe, recusa e o modelo fica como estava.
+pub fn criar_peca_em(
+    m: &mut ModeloLivre,
+    p: u32,
+    prazo: Option<Duration>,
+) -> Result<u32, ErroDesenho> {
+    conferir_grupo(m, Some(p))?;
+    m.operar(prazo, |r| {
+        let id = celulas::proximo_id(r)?;
+        r.groups.insert(
+            id,
+            Group {
+                name: "Peça".to_string(),
+                parent: Some(p),
+                ..Default::default()
+            },
+        );
+        Ok(id)
+    })
+    .map_err(ErroDesenho::Nucleo)
 }
 
-/// `grupo_que_o_ponto_toca` com filtro: com `so` (um grupo), só a ponta, a aresta e a face desse grupo contam. Com `None`,
-/// é a regra de sempre. `filtro` tira o que ele não permite; `Tudo` não tira nada.
+/// O grupo que um ponto sem alvo toca (D1): a ponta a até 1 µm, senão a aresta a até 1 µm, senão a face (a até 1 µm do
+/// plano, dentro do contorno e fora dos furos). Dentro de cada tipo, vale o menor id. `None` (por fora): não toca nada
+/// que o filtro deixa. Com `so` (um grupo), só a ponta, a aresta e a face desse grupo contam. `filtro` tira o que ele não permite; `Tudo` não tira nada.
 fn grupo_tocado(
     modelo: &Model,
     alvos: &AlvosLivres,

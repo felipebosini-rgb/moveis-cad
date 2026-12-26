@@ -99,6 +99,35 @@ fn aparencia_do_acervo_nas_pecas_nao_muda_a_exportacao_em_nenhum_perfil() {
     }
 }
 
+/// As marcas do Revit são etiquetas: nem no ambiente, nem no próprio móvel, mudam um byte da fabricação.
+#[test]
+fn marcas_do_revit_nao_mudam_a_exportacao_em_nenhum_perfil() {
+    let (mut s, m) = balcao_do_catalogo();
+    let perfis = fabricacao::perfis_de_fabrica();
+    let exportar = |s: &Sessao| -> Vec<_> {
+        perfis
+            .iter()
+            .map(|p| exportar_com(s.projeto(), p))
+            .collect()
+    };
+    let antes = exportar(&s);
+    s.aplicar_no_projeto(|projeto| {
+        projeto.transacao("marcar", |tx| {
+            let marcas = [
+                modelo::ETIQUETA_VEIO_DO_REVIT,
+                modelo::MotivoAConferir::FormaEmCaixa.etiqueta(),
+            ]
+            .map(|nome| tx.etiqueta_de_nome(nome, [120; 3]));
+            tx.alterar(m, |m| m.etiquetas.extend(marcas))?;
+            let ambiente = tx.obter(m).expect("o móvel").ambiente;
+            tx.alterar(ambiente, |a| a.etiquetas.extend(marcas))
+        })
+    })
+    .expect("marca");
+    assert_eq!(s.total_a_conferir(), 2);
+    assert!(exportar(&s) == antes, "a exportação mudou");
+}
+
 // ---------------------------------------------------------------- catálogo e balcão de teste
 
 fn chapa(codigo: &str, nome: &str, espessura_mm: i32, veio: bool) -> Material {

@@ -448,24 +448,50 @@ fn acerto_com_folga(origem: V3, dir: V3, v: &[V3; 3]) -> Option<f64> {
     (t > 0.0).then_some(t)
 }
 
-/// A face do modelo em edição que o clique pega (C2), e o ponto do acerto (mm no mundo). `None` se o cursor não acerta
-/// face dele: no vazio, numa peça, na tampa do corte, ou atrás de outro objeto da cena (que está mais perto).
-///
-/// Entre as faces que o raio acerta, vale a mais perto; mas as que estão a menos de `JANELA_DO_CLIQUE_MM` dela contam
-/// como o mesmo ponto (um canto ou aresta), e entre elas vale a que o observador vê de mais frente, e depois a de menor
-/// id. Assim o clique num canto ou aresta exatos não depende do arredondamento (C2, teste de 1e-9 px).
-pub(crate) fn face_do_clique(pecas: &Pecas, pos: (f64, f64)) -> Option<(u32, V3)> {
-    // Outro objeto ou uma peça mais perto: o cursor não está numa face do modelo em edição.
-    if let Some((acerto, _)) = inferencia::face_sob_o_cursor(&pecas.contexto(), pos)
-        && !matches!(acerto.alvo, AlvoDaCaptura::DoObjeto(AlvoRef::Face(_)))
-    {
-        return None;
-    }
+/// O que o clique de Puxar ou de Contorno acha sob o cursor, com a regra de grupo (G5b).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FaceDoClique {
+    /// Nenhuma face deste modelo ali (vazio, outro objeto, peça, tampa do corte).
+    Nenhuma,
+    /// A face (id) e o ponto do acerto (mm, no mundo).
+    Pega(u32, V3),
+    /// A face é de um grupo que a regra de grupo não deixa mexer.
+    Recusada,
+}
+
+/// A face do modelo em edição que o clique pega (C2), com a regra de grupo (G5b). Entre as faces que o raio acerta,
+/// vale a mais perto; mas as que estão a menos de `JANELA_DO_CLIQUE_MM` dela contam como o mesmo ponto (um canto ou
+/// aresta), e entre elas vale a que o observador vê de mais frente, e depois a de menor id. Assim o clique num canto ou
+/// aresta exatos não depende do arredondamento (C2, teste de 1e-9 px). Se alguma dessas faces é editável, só as
+/// editáveis concorrem.
+pub(crate) fn face_do_clique(
+    pecas: &Pecas,
+    regra: crate::escolha::RegraDeGrupo,
+    pos: (f64, f64),
+) -> FaceDoClique {
     let (w, h) = pecas.viewport;
-    let raio = pecas.camera.raio_do_pixel(pos.0, pos.1, w, h)?;
+    let Some(raio) = pecas.camera.raio_do_pixel(pos.0, pos.1, w, h) else {
+        return FaceDoClique::Nenhuma;
+    };
+    // Uma face solta vence a instância de P fechado que está sob ela. Nada e Tampa seguem para o laço, como quando
+    // `face_sob_o_cursor` não acha face.
+    match inferencia::face_sob_com_regra(&pecas.contexto(), regra, &raio) {
+        inferencia::FaceSob::Outro(_) => return FaceDoClique::Nenhuma,
+        inferencia::FaceSob::DoObjeto(acerto) => match acerto.alvo {
+            AlvoDaCaptura::DoObjeto(AlvoRef::Face(_)) => {}
+            AlvoDaCaptura::DoObjeto(a @ AlvoRef::Instancia(_))
+                if !regra.editavel(&pecas.alvos, a) =>
+            {
+                return FaceDoClique::Recusada;
+            }
+            _ => return FaceDoClique::Nenhuma,
+        },
+        inferencia::FaceSob::Nada | inferencia::FaceSob::Tampa => {}
+    }
     let t = pecas.transformacao;
     let dir = normalizar(raio.direcao);
-    let mut acertos: Vec<(f64, u32, f64, V3)> = Vec::new();
+    // (distância, id da face, frente, ponto, editável)
+    let mut acertos: Vec<(f64, u32, f64, V3, bool)> = Vec::new();
     for f in &pecas.alvos.faces {
         let normal = normalizar(t.aplicar_vetor([f.normal.x, f.normal.y, f.normal.z]));
         let frente = -dot(normal, dir);
@@ -479,20 +505,37 @@ pub(crate) fn face_do_clique(pecas: &Pecas, pos: (f64, f64)) -> Option<(u32, V3)
             if !super::edicao_livre::plano_fica(&pecas.corte, ponto) {
                 continue;
             }
-            acertos.push((s, f.id, frente, ponto));
+            // A regra só se consulta quando o raio acerta (custo do clique em modelo grande).
+            let editavel = regra.editavel(&pecas.alvos, AlvoRef::Face(f.id));
+            acertos.push((s, f.id, frente, ponto, editavel));
         }
     }
     let mais_perto = acertos.iter().map(|a| a.0).fold(f64::INFINITY, f64::min);
-    let (_, id, frente, ponto) = acertos
+    let na_janela: Vec<_> = acertos
         .iter()
         .filter(|a| a.0 <= mais_perto + JANELA_DO_CLIQUE_MM)
+        .copied()
+        .collect();
+    // Se há editável na janela, só as editáveis concorrem: a face de P fechado não tapa a de um retângulo solto.
+    let concorrem: Vec<_> = if na_janela.iter().any(|a| a.4) {
+        na_janela.into_iter().filter(|a| a.4).collect()
+    } else {
+        na_janela
+    };
+    let Some((_, id, frente, ponto, editavel)) = concorrem
+        .into_iter()
         .min_by(|a, b| b.2.total_cmp(&a.2).then(a.1.cmp(&b.1)))
-        .copied()?;
+    else {
+        return FaceDoClique::Nenhuma;
+    };
     // Com o corte, a face vista de costas é a tampa (não é alvo), como em `face_sob_o_cursor`.
     if pecas.corte.is_some() && frente < 0.0 {
-        return None;
+        return FaceDoClique::Nenhuma;
     }
-    Some((id, ponto))
+    if !editavel {
+        return FaceDoClique::Recusada;
+    }
+    FaceDoClique::Pega(id, ponto)
 }
 
 impl Sessao {
@@ -544,9 +587,19 @@ impl Sessao {
             self.mensagem = "Aponte para uma face deste modelo.".to_owned();
             return;
         }
-        let Some((face, ponto_do_acerto)) = face_do_clique(pecas, pos) else {
-            self.mensagem = "Clique numa face deste modelo para puxar.".to_owned();
-            return;
+        let regra = self.regra_de_grupo();
+        let (face, ponto_do_acerto) = match face_do_clique(pecas, regra, pos) {
+            FaceDoClique::Pega(face, ponto) => (face, ponto),
+            FaceDoClique::Recusada => {
+                self.mensagem = super::grupos_livres::frase_de_recusa(regra).to_owned();
+                // O movimento que vem logo depois do clique não a apaga.
+                self.guardar_aviso_do_comando();
+                return;
+            }
+            FaceDoClique::Nenhuma => {
+                self.mensagem = "Clique numa face deste modelo para puxar.".to_owned();
+                return;
+            }
         };
         let Some(alvo_face) = pecas.alvos.face(face) else {
             return;

@@ -139,11 +139,12 @@ pub use sessao::{
     AlvoDaAtualizacao, EnsaioDaAtualizacao, FerragemAtualizada, FerragemDeFora, MotivoDeFora,
     MovelAtualizado,
 };
-pub use sessao::{CampoDeCompletar, PedidoDeCompletar, ResultadoDeCompletar, SituacaoDoCampo};
 pub use sessao::{
-    DadosDoProjeto, LinhaADefinir, LinhaDaPrevia, PreviaDoCaderno, PreviaDoCadernoDosMoveis,
-    aviso_de_versao_anterior,
+    CadernoDosMoveisPronto, DadosDoProjeto, LinhaAConferir, LinhaADefinir, LinhaDaPrevia,
+    MovelParaOCaderno, PassoConferido, PreviaDoCaderno, PreviaDoCadernoDosMoveis, TipoAConferir,
+    TrabalhoDoCadernoDosMoveis, aviso_de_versao_anterior,
 };
+pub use sessao::{CampoDeCompletar, PedidoDeCompletar, ResultadoDeCompletar, SituacaoDoCampo};
 pub use simplificacao_bloco::{
     LIMIAR_FRACAO_DO_PEDIDO, MENSAGEM_QUASE_NAO_ALIVIA, NivelDeReducao, PedidoDeSimplificacao,
     PreviaDeSimplificacao, ResultadoSimplificacao, TarefaDeSimplificacao, VersaoSimplificada,

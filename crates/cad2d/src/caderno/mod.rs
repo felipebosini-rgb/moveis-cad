@@ -44,7 +44,7 @@ pub use logotipo::{
 pub use marcenaria::{
     MovelNoCaderno, OpcoesDoCadernoDosMoveis, PlanoDoCadernoDosMoveis, SelecaoDeMoveis,
     VistaQueNaoCabe, VistasDosMoveis, aplicar_caderno_dos_moveis, caminho_das_opcoes_dos_moveis,
-    carregar_opcoes_dos_moveis, gerar_caderno_dos_moveis, pendencias_dos_moveis,
+    carregar_opcoes_dos_moveis, gerar_caderno_dos_moveis, moveis_do_caderno, pendencias_dos_moveis,
     salvar_opcoes_dos_moveis,
 };
 pub use nucleo::{

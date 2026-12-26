@@ -608,6 +608,8 @@ impl Sessao {
             FaceDoClique::Pega(face, ponto) => (face, ponto),
             FaceDoClique::Recusada => {
                 self.mensagem = super::grupos_livres::frase_de_recusa(regra).to_owned();
+                // O movimento que vem logo depois do clique não a apaga.
+                self.guardar_aviso_do_comando();
                 return;
             }
             FaceDoClique::Nenhuma => {

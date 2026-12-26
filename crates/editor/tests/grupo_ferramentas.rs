@@ -285,6 +285,13 @@ fn f1_puxar_e_contorno_recusam_a_face_de_p_fechado_com_a_frase_a() {
         clicar_no(&mut s, id, v(0.3, 0.3, 0.6));
         assert_eq!(s.mensagem(), FRASE_FECHADO, "{nome}: a frase de P fechado");
         assert_eq!(s.versao_do_projeto(), versao, "{nome}: sem passo");
+        // O programa manda o movimento do cursor logo depois do clique: a frase tem de ficar no rodapé.
+        mover_para(&mut s, id, v(0.31, 0.3, 0.6));
+        assert!(
+            s.status().contains(FRASE_FECHADO),
+            "{nome}: o cursor apagou a frase: {}",
+            s.status()
+        );
     }
     let depois = modelo_do(&s, id);
     assert_eq!(

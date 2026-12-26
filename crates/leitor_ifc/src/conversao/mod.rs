@@ -57,7 +57,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Fase, Forro, Id, IdQualquer, Nivel, Parede, Piso, PontoPlanta,
+    Abertura, Ambiente, Comodo, Fase, Forro, Id, IdQualquer, Nivel, Parede, Piso, PontoPlanta, Uuid,
 };
 
 use crate::erro::Erro;
@@ -336,19 +336,22 @@ fn converter_no_texto(
     let mut forros: Vec<(Id<Forro>, Forro)> = Vec::new();
     let mut pisos_sem_fase: HashSet<Id<Piso>> = HashSet::new();
     let mut forros_sem_fase: HashSet<Id<Forro>> = HashSet::new();
+    let mut acabamentos_de_reserva: HashMap<Uuid, String> = HashMap::new();
     for r in revestimentos {
         cx.conferir_tempo()?;
         match r {
-            RevestimentoLido::Piso(id, p, fase_lida) => {
+            RevestimentoLido::Piso(id, p, fase_lida, reserva) => {
                 if !fase_lida {
                     pisos_sem_fase.insert(id);
                 }
+                acabamentos_de_reserva.insert(id.uuid(), reserva);
                 pisos.push((id, p));
             }
-            RevestimentoLido::Forro(id, f, fase_lida) => {
+            RevestimentoLido::Forro(id, f, fase_lida, reserva) => {
                 if !fase_lida {
                     forros_sem_fase.insert(id);
                 }
+                acabamentos_de_reserva.insert(id.uuid(), reserva);
                 forros.push((id, f));
             }
         }
@@ -431,6 +434,7 @@ fn converter_no_texto(
         pilares_sem_fase,
         vigas_sem_fase,
         lajes_sem_fase,
+        acabamentos_de_reserva,
     };
     if cx.opcoes.revit.marcar {
         conversao.marcar_o_que_veio_do_revit(&cx.donos_do_guid, &cx.opcoes.suspeitas_do_revit);
@@ -470,6 +474,7 @@ fn vazia(inicio: Instant, avisos: Vec<Aviso>) -> Conversao {
         pilares_sem_fase: HashSet::new(),
         vigas_sem_fase: HashSet::new(),
         lajes_sem_fase: HashSet::new(),
+        acabamentos_de_reserva: HashMap::new(),
         relatorio: RelatorioConversao {
             unidade: "METRE".to_string(),
             mm_por_unidade: 1000.0,

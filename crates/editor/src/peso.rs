@@ -116,6 +116,11 @@ pub struct PesoDoProjeto {
     /// Identificadores exatos dos objetos de malha fora do desenho, na mesma ordem de
     /// [`vista3d::ExcessoDeMalha::omitidos`].
     pub objetos_fora_do_desenho: Vec<Id<ObjetoMalha>>,
+    /// Quantos originais guardados o projeto tem: recursos citados só por `recurso_original` de
+    /// alguma malha, com bytes na sessão (ver [`originais_guardados`]). Já entram em `bytes_recursos`.
+    pub originais_guardados: usize,
+    /// Bytes desses originais guardados (contados uma vez por recurso, já dentro de `bytes_recursos`).
+    pub bytes_originais: u64,
 }
 
 impl PesoDoProjeto {
@@ -134,6 +139,21 @@ impl PesoDoProjeto {
             0 => None,
             1 => Some("1 bloco não aparece: projeto pesado demais".to_owned()),
             n => Some(format!("{n} blocos não aparecem: projeto pesado demais")),
+        }
+    }
+
+    /// Linha da tela sobre os originais guardados (`recurso_original` que o programa não usa mais).
+    /// Retorna `None` quando não há nenhum.
+    pub fn texto_originais(&self) -> Option<String> {
+        let mb = formatar_mb(self.bytes_originais);
+        match self.originais_guardados {
+            0 => None,
+            1 => Some(format!(
+                "1 arquivo original guardado: cerca de {mb} MB. O programa não usa mais; a Faxina tira."
+            )),
+            n => Some(format!(
+                "{n} arquivos originais guardados: cerca de {mb} MB. O programa não usa mais; a Faxina tira."
+            )),
         }
     }
 }
@@ -175,6 +195,11 @@ fn calcular_peso_do_projeto(sessao: &Sessao) -> PesoDoProjeto {
     let bytes_recursos = calcular_bytes_recursos_citados(sessao);
     let bytes_json = calcular_bytes_json_e_laudos(sessao);
     let bytes_do_arquivo_estimado = bytes_recursos.saturating_add(bytes_json);
+    let originais = originais_guardados(sessao);
+    let originais_guardados_total = originais.len();
+    let bytes_originais = originais
+        .values()
+        .fold(0u64, |acc, bytes| acc.saturating_add(*bytes));
 
     // 2. Contagem de triângulos de chapas, ferragens e decorações em ordem idêntica à CenaVista.
     let (quantidade_chapas, triangulos_chapas, entradas_cena, triangulos_por_malha) =
@@ -287,7 +312,73 @@ fn calcular_peso_do_projeto(sessao: &Sessao) -> PesoDoProjeto {
         blocos,
         blocos_fora_do_desenho,
         objetos_fora_do_desenho,
+        originais_guardados: originais_guardados_total,
+        bytes_originais,
     }
+}
+
+/// Os originais guardados: recursos da tabela citados por `recurso_original` de alguma malha, que
+/// nenhum `recurso` de malha, textura, relevo ou rugosidade de material cita, e com bytes na
+/// sessão. Devolve o recurso e os bytes do arquivo (`tamanho_no_arquivo`), uma vez por recurso.
+/// Não conta o original citado por malha sem cena carregada (ver [`originais_mantidos`]).
+pub(crate) fn originais_guardados(sessao: &Sessao) -> BTreeMap<Id<Recurso>, u64> {
+    let projeto = sessao.projeto();
+    let importadas = sessao.cenas_importadas();
+    let mut citados_por_outro: BTreeSet<Id<Recurso>> = BTreeSet::new();
+    let mut originais: BTreeSet<Id<Recurso>> = BTreeSet::new();
+    // O original que uma malha sem cena carregada cita fica: a versão em uso dela não abre.
+    let mut mantidos_pela_malha_sem_cena: BTreeSet<Id<Recurso>> = BTreeSet::new();
+    for (_, malha) in projeto.malhas().iter() {
+        citados_por_outro.insert(malha.recurso);
+        originais.extend(malha.recurso_original);
+        if !importadas.contains_key(&ChaveCena::do_objeto(malha)) {
+            mantidos_pela_malha_sem_cena.extend(malha.recurso_original);
+        }
+    }
+    for (_, mat) in projeto.materiais().iter() {
+        citados_por_outro.extend(mat.textura);
+        if let Some(mapas) = mat.aparencia.as_ref().and_then(|a| a.mapas.as_ref()) {
+            citados_por_outro.extend(mapas.relevo);
+            citados_por_outro.extend(mapas.rugosidade);
+        }
+    }
+    let mut guardados = BTreeMap::new();
+    for id in originais {
+        if citados_por_outro.contains(&id) || mantidos_pela_malha_sem_cena.contains(&id) {
+            continue;
+        }
+        let Some(rec) = projeto.obter(id) else {
+            continue;
+        };
+        let Some(arqs) = sessao.arquivos_dos_recursos().get(&rec.hash) else {
+            continue;
+        };
+        guardados.insert(id, arqs.tamanho_no_arquivo());
+    }
+    guardados
+}
+
+/// Os originais mantidos: recursos citados por `recurso_original` de malha sem cena carregada, com
+/// bytes na sessão. A faxina não os tira, porque a versão em uso desse bloco não abre.
+pub(crate) fn originais_mantidos(sessao: &Sessao) -> usize {
+    let projeto = sessao.projeto();
+    let importadas = sessao.cenas_importadas();
+    let mut mantidos: BTreeSet<Id<Recurso>> = BTreeSet::new();
+    for (_, malha) in projeto.malhas().iter() {
+        if importadas.contains_key(&ChaveCena::do_objeto(malha)) {
+            continue;
+        }
+        let Some(original) = malha.recurso_original else {
+            continue;
+        };
+        let Some(rec) = projeto.obter(original) else {
+            continue;
+        };
+        if sessao.arquivos_dos_recursos().contains_key(&rec.hash) {
+            mantidos.insert(original);
+        }
+    }
+    mantidos.len()
 }
 
 /// Classifica a faixa do orçamento de triângulos sem erro de ponto flutuante:

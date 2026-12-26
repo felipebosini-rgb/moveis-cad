@@ -37,6 +37,10 @@
 //!   antes de medir cada nó. Um modelo cancelado para em um nó de medição.
 //! - **Entre as etapas**, antes de montar a cena do importador.
 //!
+//! Na leitura em peças, as varreduras que a OpenSKP faz dentro de cada peça também passam pelo
+//! callback, como `BuildScene` com 0 de 1: o cancelamento é conferido ali. O limite de instâncias não
+//! dispara com elas.
+//!
 //! **Limite:** entre dois pontos de consulta a thread não olha nada. Isso inclui a descompressão de
 //! um bloco grande (a OpenSKP não relata progresso ali): nesse trecho, quem chamou larga a espera,
 //! mas a thread só para no ponto seguinte. A vaga da leitura continua ocupada até lá (ver "Memória e
@@ -57,6 +61,19 @@
 //! Numa thread abandonada, os bytes do arquivo e o resultado são soltos **antes** da vaga, para que
 //! uma leitura nova não comece enquanto a memória da anterior ainda está ocupada. Antes de a vaga ser
 //! liberada, a memória livre que o alocador guardou também volta ao sistema.
+//!
+//! # Uma peça por vez
+//!
+//! Para arquivo de 32 MiB ou mais, a leitura faz duas passadas, uma peça (definição com geometria) por
+//! vez: cada peça é aberta, convertida numa cena pequena, e só o resultado pequeno fica guardado. Assim
+//! a geometria de todas as peças não fica na memória ao mesmo tempo, como fica na OpenSKP.
+//! Essa leitura leva alguns segundos a mais que a de hoje. Uma reserva tardia soma os dois tempos dentro
+//! do mesmo [`Opcoes::tempo_maximo`], porque a leitura em peças já gastou parte dele.
+//!
+//! Quando não há certeza de dar a mesma cena, a leitura cai na reserva: o arquivo é lido inteiro pela
+//! OpenSKP, como antes. O motivo fica em [`Relatorio::leitura_inteira`] (`None` quer dizer que foi em
+//! peças). Arquivo menor que 32 MiB segue sempre pela reserva. A lista de motivos está no módulo
+//! `duas_passadas`.
 //!
 //! # Panic
 //!
@@ -79,6 +96,8 @@ pub mod relatorio;
 
 mod conversao;
 mod memoria_livre;
+
+mod duas_passadas;
 
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -635,9 +654,11 @@ fn trabalhar(bytes: &[u8], contexto: Contexto) -> Result<Saida, Erro> {
     };
     let inicio = Instant::now();
     acomp.etapa("Lendo o .skp", 0);
-    let cena = match leitor {
-        Some(interpretar) => interpretar(bytes, &opcoes_skp, Arc::clone(&cancelar)),
-        None => openskp::parser::build_instanced_scene(bytes, &opcoes_skp),
+    let (cena, leitura_inteira) = match leitor {
+        Some(interpretar) => {
+            interpretar(bytes, &opcoes_skp, Arc::clone(&cancelar)).map(|cena| (cena, None))
+        }
+        None => duas_passadas::ler(bytes, &opcoes_skp),
     }
     .map_err(erro_da_openskp)?;
     let tempo_leitura = inicio.elapsed();
@@ -647,6 +668,7 @@ fn trabalhar(bytes: &[u8], contexto: Contexto) -> Result<Saida, Erro> {
         versao,
         classico,
         tempo_leitura,
+        leitura_inteira,
         ..Relatorio::default()
     };
     relatorio.contar(&cena);
@@ -1024,11 +1046,25 @@ pub mod interno_para_testes {
         Terminou,
     }
 
-    /// Leitor de verdade (a OpenSKP) que avisa `ao_marcar` em cada [`Marco`] e repassa o progresso e o registro.
+    /// Leitor do produto (`duas_passadas::ler`) que avisa `ao_marcar` em cada [`Marco`] e repassa o progresso e o registro.
     pub fn leitor_com_marcos(ao_marcar: Arc<dyn Fn(Marco) + Send + Sync>) -> Leitor {
+        com_marcos(ao_marcar, |bytes, opcoes| {
+            crate::duas_passadas::ler(bytes, opcoes).map(|(cena, _)| cena)
+        })
+    }
+
+    /// O embrulho dos marcos, com o leitor que o chamador escolhe (a OpenSKP ou as duas passadas).
+    fn com_marcos(
+        ao_marcar: Arc<dyn Fn(Marco) + Send + Sync>,
+        ler: fn(&[u8], &ParseOptions) -> Result<InstancedScene, SkpParseError>,
+    ) -> Leitor {
         Leitor(Box::new(move |bytes, opcoes, _| {
             let progresso_original = opcoes.progress.clone();
             let registro_original = opcoes.log.clone();
+            // O fim da varredura sai uma vez só: no progresso completo ou no começo da montagem, o que vier primeiro.
+            let varredura_acabou = Arc::new(AtomicBool::new(false));
+            let varredura_do_progresso = Arc::clone(&varredura_acabou);
+            let varredura_do_registro = varredura_acabou;
             let marcar_progresso = Arc::clone(&ao_marcar);
             let marcar_registro = Arc::clone(&ao_marcar);
             let marcar_fim = ao_marcar;
@@ -1036,6 +1072,7 @@ pub mod interno_para_testes {
                 progress: Some(Arc::new(move |progresso: &ParseProgress| {
                     if progresso.stage == ParseStage::TlvWalk
                         && progresso.current == progresso.total
+                        && !varredura_do_progresso.swap(true, Ordering::SeqCst)
                     {
                         marcar_progresso(Marco::FimDaVarredura);
                     }
@@ -1045,6 +1082,9 @@ pub mod interno_para_testes {
                 })),
                 log: Some(Arc::new(move |nivel: LogLevel, mensagem: &str| {
                     if mensagem.starts_with("Building instanced scene:") {
+                        if !varredura_do_registro.swap(true, Ordering::SeqCst) {
+                            marcar_registro(Marco::FimDaVarredura);
+                        }
                         marcar_registro(Marco::InicioDaMontagem);
                     } else if mensagem.starts_with("Instanced scene build complete") {
                         marcar_registro(Marco::FimDaMontagem);
@@ -1055,12 +1095,29 @@ pub mod interno_para_testes {
                 })),
                 ..opcoes.clone()
             };
-            let resultado = openskp::parser::build_instanced_scene(bytes, &medidas);
+            let resultado = ler(bytes, &medidas);
             if resultado.is_ok() {
                 marcar_fim(Marco::Terminou);
             }
             resultado
         }))
+    }
+
+    /// Lê direto pelas duas passadas, sem o importador, para comparar com a OpenSKP. O `Option` é o motivo da
+    /// reserva: `None` quando as duas passadas deram a cena, `Some(motivo)` quando o arquivo foi lido pelo
+    /// caminho de hoje.
+    pub fn ler_em_duas_passadas(
+        bytes: &[u8],
+        opcoes: &ParseOptions,
+    ) -> Result<(InstancedScene, Option<&'static str>), SkpParseError> {
+        // Sem o limite de tamanho: os testes de igualdade pedem as peças também em arquivo pequeno.
+        match crate::duas_passadas::ler_em_pecas(bytes, opcoes) {
+            Ok(cena) => Ok((cena, None)),
+            Err(crate::duas_passadas::Reserva(motivo)) => Ok((
+                openskp::parser::build_instanced_scene(bytes, opcoes)?,
+                Some(motivo),
+            )),
+        }
     }
 
     /// Leitor que dá panic com este texto.

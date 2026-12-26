@@ -631,3 +631,124 @@ fn soma_dos_json_passa_do_limite_ja_na_leitura() {
     };
     assert_eq!(ler(&bytes, &limites).unwrap().len(), 3);
 }
+
+/// Um `.skp` no cabeçalho VFF, com uma entrada ZIP por dentro cujo método de compressão no
+/// cabeçalho local é `metodo` (8 é deflate).
+fn skp_vff(metodo: u16) -> Vec<u8> {
+    let mut v = vec![0xFF, 0xFE, 0xFF, 0x0E];
+    v.extend(std::iter::repeat_n(0x11, 61));
+    v.extend_from_slice(b"PK\x03\x04");
+    v.extend_from_slice(&20u16.to_le_bytes()); // versão
+    v.extend_from_slice(&0u16.to_le_bytes()); // flags
+    v.extend_from_slice(&metodo.to_le_bytes());
+    v.extend_from_slice(&[0; 20]); // hora, data, CRC, tamanhos, nome e extra zerados
+    v.extend_from_slice(b"resto do ZIP");
+    v
+}
+
+/// Método de compressão com que a entrada de nome dado foi gravada.
+fn metodo_da_entrada(bytes: &[u8], nome: &str) -> CompressionMethod {
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let f = zip.by_name(nome).unwrap();
+    f.compression()
+}
+
+#[test]
+fn skp_com_zip_por_dentro_sai_sem_compressao() {
+    let bytes = escrever(&[entrada("recursos/abc.skp", &skp_vff(8))]);
+    assert_eq!(
+        metodo_da_entrada(&bytes, "recursos/abc.skp"),
+        CompressionMethod::Stored
+    );
+}
+
+#[test]
+fn skp_classico_sem_zip_por_dentro_continua_sendo_comprimido() {
+    let classico: Vec<u8> = [0xFF, 0xFE, 0xFF, 0x0E]
+        .into_iter()
+        .chain(std::iter::repeat_n(b'a', 8000))
+        .collect();
+    let bytes = escrever(&[entrada("recursos/abc.skp", &classico)]);
+    assert_eq!(
+        metodo_da_entrada(&bytes, "recursos/abc.skp"),
+        CompressionMethod::Deflated
+    );
+}
+
+#[test]
+fn skp_vff_com_metodo_zero_continua_sendo_comprimido() {
+    let bytes = escrever(&[entrada("recursos/abc.skp", &skp_vff(0))]);
+    assert_eq!(
+        metodo_da_entrada(&bytes, "recursos/abc.skp"),
+        CompressionMethod::Deflated
+    );
+}
+
+#[test]
+fn conteudo_vff_com_extensao_qualquer_sai_sem_compressao() {
+    let bytes = escrever(&[entrada("recursos/abc.dat", &skp_vff(8))]);
+    assert_eq!(
+        metodo_da_entrada(&bytes, "recursos/abc.dat"),
+        CompressionMethod::Stored
+    );
+}
+
+#[test]
+fn conteudo_curto_ou_com_pk_no_fim_nao_da_panico_e_volta_igual() {
+    let cabecalho = [0xFF, 0xFE, 0xFF, 0x0E, b'P', b'K', 3, 4, 0, 0, 0, 0];
+    let mut casos: Vec<Vec<u8>> = (0..=12)
+        .map(|n| cabecalho.into_iter().take(n).collect())
+        .collect();
+    let mut pk_no_fim = vec![0xFF, 0xFE, 0xFF, 0x0E];
+    pk_no_fim.extend(std::iter::repeat_n(0x11, 60));
+    pk_no_fim.extend_from_slice(b"PK\x03\x04");
+    casos.push(pk_no_fim);
+    casos.push(skp_vff(8));
+    casos.push(skp_vff(0));
+    for conteudo in casos {
+        let entradas = vec![entrada("recursos/abc.skp", &conteudo)];
+        let bytes = escrever(&entradas);
+        assert_eq!(
+            ler(&bytes, &Limites::default()).unwrap(),
+            entradas,
+            "conteúdo de {} bytes",
+            conteudo.len()
+        );
+    }
+}
+
+/// Cabeçalho local de uma entrada ZIP com o método de compressão `metodo` (0 guardado, 8 deflate).
+fn cabecalho_local(metodo: u16) -> Vec<u8> {
+    let mut v = b"PK\x03\x04".to_vec();
+    v.extend_from_slice(&20u16.to_le_bytes()); // versão
+    v.extend_from_slice(&0u16.to_le_bytes()); // flags
+    v.extend_from_slice(&metodo.to_le_bytes());
+    v.extend_from_slice(&[0; 20]); // hora, data, CRC, tamanhos, nome e extra zerados
+    v
+}
+
+#[test]
+fn skp_com_zip_deflated_so_depois_da_janela_sai_comprimido() {
+    // A busca olha só os primeiros 4096 bytes: um ZIP que começa no byte 4096 não entra nela.
+    let mut conteudo = vec![0xFF, 0xFE, 0xFF, 0x0E];
+    conteudo.resize(4096, 0x11);
+    conteudo.extend(cabecalho_local(8));
+    let bytes = escrever(&[entrada("recursos/abc.skp", &conteudo)]);
+    assert_eq!(
+        metodo_da_entrada(&bytes, "recursos/abc.skp"),
+        CompressionMethod::Deflated
+    );
+}
+
+#[test]
+fn skp_com_entrada_guardada_e_depois_deflate_dentro_da_janela_sai_sem_compressao() {
+    let mut conteudo = vec![0xFF, 0xFE, 0xFF, 0x0E];
+    conteudo.extend(std::iter::repeat_n(0x11, 61));
+    conteudo.extend(cabecalho_local(0));
+    conteudo.extend(cabecalho_local(8));
+    let bytes = escrever(&[entrada("recursos/abc.skp", &conteudo)]);
+    assert_eq!(
+        metodo_da_entrada(&bytes, "recursos/abc.skp"),
+        CompressionMethod::Stored
+    );
+}

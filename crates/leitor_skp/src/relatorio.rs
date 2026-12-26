@@ -47,7 +47,8 @@ pub struct Relatorio {
     pub texturas: usize,
     /// Bytes somados das texturas embutidas.
     pub bytes_texturas: u64,
-    /// Avisos da OpenSKP (no máximo 100; ver `avisos_omitidos`).
+    /// Avisos da OpenSKP, em ordem alfabética e sem repetição. No máximo 100: ficam os 100 menores; ver
+    /// `avisos_omitidos`.
     pub avisos: Vec<String>,
     /// Avisos que não couberam em `avisos`.
     pub avisos_omitidos: usize,
@@ -67,6 +68,9 @@ pub struct Relatorio {
     pub chapas_candidatas: usize,
     /// Chapas candidatas com veio deduzido.
     pub chapas_com_veio: usize,
+    /// Por que o arquivo foi lido inteiro de uma vez, e não uma peça por vez. `None`: foi lido em peças.
+    /// Texto fixo do código, nunca conteúdo do arquivo.
+    pub leitura_inteira: Option<&'static str>,
 }
 
 impl Relatorio {
@@ -160,7 +164,8 @@ fn percorrer(no: &InstancedNode, por_definicao: &HashMap<&str, u64>, contagem: &
     }
 }
 
-/// Avisos da OpenSKP: guarda no máximo [`Avisos::LIMITE`], contando o resto.
+/// Avisos da OpenSKP: guarda no máximo [`Avisos::LIMITE`], contando o resto. Os guardados ficam em ordem
+/// alfabética e sem repetição, para que o resultado não dependa da ordem em que os avisos chegaram.
 #[derive(Debug, Default)]
 pub(crate) struct Avisos {
     pub(crate) guardados: Vec<String>,
@@ -170,11 +175,87 @@ pub(crate) struct Avisos {
 impl Avisos {
     pub(crate) const LIMITE: usize = 100;
 
+    /// Anota uma mensagem. Mensagem já guardada não conta. Com a lista cheia, a nova entra só se for menor
+    /// que a última: a última sai e conta como omitida. Assim os guardados são sempre os `LIMITE` menores.
     pub(crate) fn anotar(&mut self, mensagem: &str) {
+        let posicao = match self
+            .guardados
+            .binary_search_by(|guardado| guardado.as_str().cmp(mensagem))
+        {
+            Ok(_) => return,
+            Err(posicao) => posicao,
+        };
         if self.guardados.len() < Self::LIMITE {
-            self.guardados.push(mensagem.to_string());
+            self.guardados.insert(posicao, mensagem.to_string());
+        } else if posicao < Self::LIMITE {
+            self.guardados.pop();
+            self.guardados.insert(posicao, mensagem.to_string());
+            self.omitidos += 1;
         } else {
             self.omitidos += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::Avisos;
+
+    /// Cento e cinquenta mensagens distintas, com número de três dígitos (a ordem do texto é a do número).
+    fn mensagens() -> Vec<String> {
+        (0..150).map(|i| format!("aviso {i:03}")).collect()
+    }
+
+    fn anotar_em(ordem: &[String]) -> Avisos {
+        let mut avisos = Avisos::default();
+        for m in ordem {
+            avisos.anotar(m);
+        }
+        avisos
+    }
+
+    #[test]
+    fn ordem_de_chegada_diferente_da_o_mesmo_resultado() {
+        let crescente = mensagens();
+        let decrescente: Vec<String> = crescente.iter().rev().cloned().collect();
+        let embaralhada: Vec<String> = (0..150)
+            .map(|i| crescente[(i * 37) % 150].clone())
+            .collect();
+        let a = anotar_em(&crescente);
+        let b = anotar_em(&decrescente);
+        let c = anotar_em(&embaralhada);
+        assert_eq!(a.guardados, b.guardados);
+        assert_eq!(a.guardados, c.guardados);
+        assert_eq!(a.omitidos, b.omitidos);
+        assert_eq!(a.omitidos, c.omitidos);
+    }
+
+    #[test]
+    fn cento_e_cinquenta_distintas_guardam_cem_e_omitem_cinquenta() {
+        let crescente = mensagens();
+        let decrescente: Vec<String> = crescente.iter().rev().cloned().collect();
+        for ordem in [&crescente, &decrescente] {
+            let avisos = anotar_em(ordem);
+            assert_eq!(avisos.guardados.len(), 100);
+            assert_eq!(avisos.omitidos, 50);
+            // Os guardados são os 100 menores, em ordem.
+            assert_eq!(avisos.guardados, crescente[..100].to_vec());
+        }
+    }
+
+    #[test]
+    fn mensagem_repetida_nao_conta() {
+        let mut avisos = Avisos::default();
+        avisos.anotar("x");
+        avisos.anotar("x");
+        assert_eq!(avisos.guardados, vec!["x".to_string()]);
+        assert_eq!(avisos.omitidos, 0);
+
+        // Com a lista cheia, uma repetida de um guardado também não conta.
+        let mut cheia = anotar_em(&mensagens());
+        let antes = cheia.omitidos;
+        cheia.anotar("aviso 000");
+        assert_eq!(cheia.omitidos, antes);
+        assert_eq!(cheia.guardados.len(), 100);
     }
 }

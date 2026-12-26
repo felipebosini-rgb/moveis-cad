@@ -26,6 +26,7 @@ export global PesoProjetoUi {
     in property <string> percentual-texto: "0%";
     in property <string> moveis-rotulo: "Móveis (0 chapas)";
     in property <string> moveis-triangulos: "0 triângulos";
+    in property <string> texto-originais;
     in property <[LinhaPesoUi]> linhas;
     in property <int> total-blocos: 0;
     in property <bool> tem-mais: false;
@@ -359,6 +360,14 @@ export component TelaPesoProjeto inherits Dialogo {
                         vertical-alignment: center;
                     }
                 }
+            }
+
+            // ---- originais guardados: o programa não usa mais; a Faxina tira
+            if PesoProjetoUi.texto-originais != "": Text {
+                text: PesoProjetoUi.texto-originais;
+                font-size: 13px;
+                color: Paleta.texto-suave;
+                wrap: word-wrap;
             }
 
             // ---- título da lista de blocos

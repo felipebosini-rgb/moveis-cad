@@ -1,7 +1,7 @@
 //! Tipos públicos da conversão: opções, avisos, motivos de referência, relatório e o resultado.
 //! Nenhum tipo da `ifc-lite` aparece aqui: a API só fala a linguagem do programa.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -663,6 +663,11 @@ pub struct Conversao {
     pub(crate) vigas_sem_fase: HashSet<Id<Viga>>,
     /// Lajes cuja fase não veio do arquivo.
     pub(crate) lajes_sem_fase: HashSet<Id<Laje>>,
+    /// O acabamento de reserva de cada piso e forro (chave: o `uuid` do Id): o nome do elemento, ou "Piso"/"Forro"
+    /// sem nome. É o que o arquivo traz quando não diz o acabamento. Na reimportação, quem o tem no projeto igual a
+    /// isto não digitou nada (ver `preservar_piso`). Numa conversão sem ele, só o acabamento vazio conta como não
+    /// digitado.
+    pub(crate) acabamentos_de_reserva: HashMap<Uuid, String>,
 }
 
 impl Conversao {
@@ -703,7 +708,7 @@ pub struct ResumoAplicacao {
     pub mantidos: usize,
     /// O que entrou, mudou e ficou como estava, por tipo: a mesma conta que `Conversao::comparar` dá antes.
     pub comparacao: Comparacao,
-    /// Os avisos da aplicação (IR012, IR025, IR026, IR027 e IR028).
+    /// Os avisos da aplicação (IR012, IR025, IR026, IR027, IR028, IR038 e IR039).
     pub avisos: Vec<AvisoIfc>,
 }
 

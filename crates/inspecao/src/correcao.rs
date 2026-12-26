@@ -51,13 +51,14 @@ pub const fn codigo_muda_o_visual(codigo: Codigo) -> bool {
 }
 
 /// Aplica todas as correções seguras ([`Correcao::Automatica`]) listadas em `laudo` sobre uma
-/// cópia de `cena`, devolvendo a cena corrigida e o registro de correções feitas.
+/// cópia de `cena`, devolvendo a cena corrigida e o registro de correções feitas. A cópia é a
+/// única cena nova: `cena` fica como estava.
 pub fn corrigir(
     cena: &Cena,
     laudo: &Laudo,
     regras: &RegrasDeInspecao,
 ) -> (Cena, Vec<CorrecaoFeita>) {
-    let (saida, feitas, _) = corrigir_com_mapa_de_nos(cena, laudo, regras);
+    let (saida, feitas, _) = corrigir_com_mapa_de_nos(cena.clone(), laudo, regras);
     (saida, feitas)
 }
 
@@ -65,14 +66,18 @@ pub fn corrigir(
 /// do mesmo nó na cena corrigida, ou `None` quando o nó saiu (nós ocultos do B15 e nós vazios do
 /// B13). Os índices que o laudo de `cena` usa (por exemplo, `ParteDaMalha::no`) são remapeados por
 /// este mapa antes de ir à cena corrigida.
+///
+/// Consome `cena` e a corrige no lugar, para não ter duas cenas grandes na memória ao mesmo
+/// tempo. Quem ainda precisa da cena original deve chamar [`corrigir`], que trabalha sobre uma
+/// cópia.
 pub fn corrigir_com_mapa_de_nos(
-    cena: &Cena,
+    cena: Cena,
     laudo: &Laudo,
     regras: &RegrasDeInspecao,
 ) -> (Cena, Vec<CorrecaoFeita>, Vec<Option<usize>>) {
-    let mut saida = cena.clone();
-    let mut feitas: Vec<CorrecaoFeita> = Vec::new();
     let mut mapa_nos: Vec<Option<usize>> = (0..cena.nos.len()).map(Some).collect();
+    let mut saida = cena;
+    let mut feitas: Vec<CorrecaoFeita> = Vec::new();
 
     let tem_auto = |cod: Codigo| {
         laudo
@@ -965,4 +970,92 @@ pub fn remover_pontos_perdidos_b17(
     }
 
     (saida, removidos)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::inspecionar;
+    use crate::sinteticos::gerar_colecao_padrao;
+    use importador::recursos::SemRecursos;
+    use importador::{Formato, Opcoes, ler_bytes};
+
+    /// `corrigir` (sobre cópia) e `corrigir_com_mapa_de_nos` (consome a cena) devem dar o mesmo
+    /// resultado em cada bloco sintético que abre, e a cena original de `corrigir` fica intacta.
+    /// Só os `.glb` são abertos aqui; os `.obj` ficam de fora deste teste.
+    #[test]
+    fn corrigir_e_corrigir_com_mapa_dao_o_mesmo_resultado_em_cada_bloco() {
+        let regras = RegrasDeInspecao::padrao();
+        // Os bytes da imagem de cada textura: o `Debug` de `Textura` mostra só o tamanho.
+        let bytes_das_texturas =
+            |c: &Cena| -> Vec<_> { c.texturas.iter().map(|t| t.bytes.clone()).collect() };
+        let mut abertos = 0;
+        for bloco in gerar_colecao_padrao() {
+            if !bloco.nome_arquivo.ends_with(".glb") {
+                continue;
+            }
+            let Ok(cena) = ler_bytes(Formato::Glb, &bloco.bytes, &SemRecursos, &Opcoes::default())
+            else {
+                continue;
+            };
+            abertos += 1;
+            let laudo = inspecionar(&cena, &regras);
+            let original = cena.clone();
+
+            let (por_copia, feitas_copia) = corrigir(&cena, &laudo, &regras);
+            // Pelo texto, e não por `==`: há blocos com coordenada NaN, que nunca é igual a si mesma.
+            assert!(
+                format!("{cena:?}") == format!("{original:?}"),
+                "{}: a cena original mudou",
+                bloco.nome_arquivo
+            );
+            assert!(
+                bytes_das_texturas(&cena) == bytes_das_texturas(&original),
+                "{}: os bytes das texturas da cena original mudaram",
+                bloco.nome_arquivo
+            );
+
+            let (por_mapa, feitas_mapa, mapa_nos) =
+                corrigir_com_mapa_de_nos(cena.clone(), &laudo, &regras);
+            assert!(
+                format!("{por_copia:?}") == format!("{por_mapa:?}"),
+                "{}: cena diferente",
+                bloco.nome_arquivo
+            );
+            assert!(
+                bytes_das_texturas(&por_copia) == bytes_das_texturas(&por_mapa),
+                "{}: os bytes das texturas são diferentes",
+                bloco.nome_arquivo
+            );
+            assert_eq!(
+                format!("{feitas_copia:?}"),
+                format!("{feitas_mapa:?}"),
+                "{}: correções diferentes",
+                bloco.nome_arquivo
+            );
+
+            // O mapa tem um item por nó da cena original, e cada nó que sobrevive aponta para um
+            // nó da cena corrigida, sem dois nós originais no mesmo.
+            assert_eq!(
+                mapa_nos.len(),
+                original.nos.len(),
+                "{}: o mapa de nós não tem um item por nó original",
+                bloco.nome_arquivo
+            );
+            let mut usados = std::collections::BTreeSet::new();
+            for j in mapa_nos.iter().flatten() {
+                assert!(
+                    *j < por_mapa.nos.len(),
+                    "{}: o mapa aponta para o nó {j}, fora da cena corrigida",
+                    bloco.nome_arquivo
+                );
+                assert!(
+                    usados.insert(*j),
+                    "{}: o nó {j} da cena corrigida aparece duas vezes no mapa",
+                    bloco.nome_arquivo
+                );
+            }
+        }
+        assert_eq!(abertos, 18, "blocos .glb sintéticos que abrem");
+    }
 }

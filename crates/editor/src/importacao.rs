@@ -26,6 +26,7 @@
 //! mostra.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use importador::candidatas::Candidata;
 use importador::cena::No;
@@ -250,9 +251,12 @@ pub enum EstadoDeSaude {
 /// Resultado interno do exame, correção e escrita/releitura da versão limpa.
 #[derive(Clone, Debug)]
 pub(crate) struct SaidaDoExame {
-    pub cena_limpa: Cena,
-    pub cena_corrigida: Cena,
-    pub bytes_limpos: Vec<u8>,
+    pub cena_limpa: Arc<Cena>,
+    /// A cena depois das correções automáticas, guardada só quando alguma decisão a lê (o B17,
+    /// ver [`precisa_da_cena_corrigida`]). `None` quando o laudo não tem B17, ou quando não há
+    /// laudo (exame falhou).
+    pub cena_corrigida: Option<Arc<Cena>>,
+    pub bytes_limpos: Arc<[u8]>,
     pub laudo: Option<inspecao::Laudo>,
     pub correcoes: Vec<inspecao::CorrecaoFeita>,
     pub falha_exame: bool,
@@ -410,6 +414,15 @@ fn calcular_quarentena(
     (codigos.into_iter().collect(), partes.into_iter().collect())
 }
 
+/// Se alguma decisão do laudo precisa da cena corrigida. Só o B17 ("Remover pontos perdidos") lê
+/// essa cena; as outras decisões (B06, B12) não. Fica verdadeiro mesmo depois de "Manter", porque a
+/// pessoa pode mudar a resposta e a reimportação pergunta de novo.
+fn precisa_da_cena_corrigida(laudo: Option<&inspecao::Laudo>) -> bool {
+    extrair_decisoes(laudo)
+        .iter()
+        .any(|d| d.codigo == inspecao::Codigo::B17)
+}
+
 fn extrair_decisoes(laudo: Option<&inspecao::Laudo>) -> Vec<DecisaoObrigatoria> {
     let Some(laudo) = laudo else {
         return Vec::new();
@@ -468,12 +481,11 @@ where
     acomp.avancar(0);
 
     let (cena_corrigida, correcoes, mapa_nos) = match &laudo {
-        Some(l) => inspecao::corrigir_com_mapa_de_nos(&cena_lida, l, regras),
-        None => (
-            cena_lida.clone(),
-            Vec::new(),
-            (0..cena_lida.nos.len()).map(Some).collect(),
-        ),
+        Some(l) => inspecao::corrigir_com_mapa_de_nos(cena_lida, l, regras),
+        None => {
+            let mapa_nos: Vec<Option<usize>> = (0..cena_lida.nos.len()).map(Some).collect();
+            (cena_lida, Vec::new(), mapa_nos)
+        }
     };
     if acomp.cancelado() {
         return Err(ErroImportar::Arquivo(importador::ErroImportacao::Cancelado));
@@ -482,6 +494,14 @@ where
 
     let bytes_limpos = importador::escrita_glb::escrever_glb(&cena_corrigida)
         .map_err(|e| ErroImportar::EscritaVersaoLimpa(e.to_string()))?;
+    // Só o B17 lê a cena corrigida. Ela fica guardada só quando alguma decisão precisa dela; senão
+    // sai da memória antes da releitura do `.glb`, para não haver duas cenas grandes ao mesmo tempo.
+    let cena_corrigida = if precisa_da_cena_corrigida(laudo.as_ref()) {
+        Some(Arc::new(cena_corrigida))
+    } else {
+        drop(cena_corrigida);
+        None
+    };
     if acomp.cancelado() {
         return Err(ErroImportar::Arquivo(importador::ErroImportacao::Cancelado));
     }
@@ -508,9 +528,9 @@ where
         calcular_quarentena(laudo.as_ref(), &correcoes, falha_exame, &cena_limpa);
 
     Ok(SaidaDoExame {
-        cena_limpa,
+        cena_limpa: Arc::new(cena_limpa),
         cena_corrigida,
-        bytes_limpos,
+        bytes_limpos: bytes_limpos.into(),
         laudo,
         correcoes,
         falha_exame,
@@ -602,9 +622,10 @@ pub struct Importacao {
     nome: String,
     formato: Formato,
     /// Cena relida a partir da versão limpa `.glb` (base para árvore, sugestões e prévia).
-    cena: Cena,
+    cena: Arc<Cena>,
     /// Cena após correções automáticas (antes da escrita GLB), usada para aplicar B17 sem reler.
-    cena_corrigida: Cena,
+    /// `None` quando o laudo não tem B17 (só o B17 lê esta cena), ou quando não há laudo.
+    cena_corrigida: Option<Arc<Cena>>,
     /// Se o arquivo original informava a unidade (preservado após a releitura do GLB limpo).
     unidade_informada_original: bool,
     /// Unidade em mm/unidade do arquivo original (preservada após a releitura do GLB limpo).
@@ -655,7 +676,8 @@ impl Importacao {
         let unidade_informada_original = cena.unidade_informada;
         let mm_por_unidade_original = cena.mm_por_unidade;
         let arquivos_limpos = arquivos.clone();
-        let cena_corrigida = cena.clone();
+        let cena = Arc::new(cena);
+        let cena_corrigida = Some(Arc::clone(&cena));
         let mapa_nos_corrigidos = (0..cena.nos.len()).map(Some).collect();
         let sugestoes = criar_sugestoes(&cena, limites);
         let caixa = caixa_da_decoracao(&cena);
@@ -703,7 +725,7 @@ impl Importacao {
         let arquivos_limpos = ArquivosDoRecurso {
             nome_arquivo: arquivos_originais.nome_arquivo.clone(),
             extensao_do_formato: "glb".to_owned(),
-            principal: saida.bytes_limpos.into(),
+            principal: saida.bytes_limpos,
             externos: BTreeMap::new(),
         };
         let decisoes = extrair_decisoes(saida.laudo.as_ref());
@@ -787,6 +809,17 @@ impl Importacao {
     /// A cena lida (para a prévia e para o que a tela quiser conferir).
     pub fn cena(&self) -> &Cena {
         &self.cena
+    }
+
+    /// A mesma cena de [`Importacao::cena`], compartilhada (sem copiar), para a sessão guardá-la.
+    pub fn cena_compartilhada(&self) -> &Arc<Cena> {
+        &self.cena
+    }
+
+    /// A cena corrigida, compartilhada (sem copiar). `None` quando o laudo não tem B17, porque
+    /// nenhuma decisão lê essa cena (ver [`precisa_da_cena_corrigida`]).
+    pub(crate) fn cena_corrigida_compartilhada(&self) -> Option<&Arc<Cena>> {
+        self.cena_corrigida.as_ref()
     }
 
     /// A impressão canônica de geometria da cena (`inspecao::impressao_de_geometria`), guardada:
@@ -976,7 +1009,12 @@ impl Importacao {
                 // O B07 já recentrou a cena: a caixa tem de ser a da cena atual (o laudo guarda a
                 // caixa de antes da correção). Sem caixa ou sem ponto removido, nada muda e a
                 // decisão não vira "Aplicar": a pessoa é avisada.
-                let Some(caixa) = inspecao::caixa_p99_da_cena(&self.cena_corrigida) else {
+                // Sem cena corrigida guardada (o laudo não tinha B17 na importação), não há o que
+                // remover: a decisão não vira "Aplicar".
+                let Some(cena_corrigida) = self.cena_corrigida.as_ref() else {
+                    return Err(ErroImportar::PontosPerdidosNaoRemovidos);
+                };
+                let Some(caixa) = inspecao::caixa_p99_da_cena(cena_corrigida) else {
                     return Err(ErroImportar::PontosPerdidosNaoRemovidos);
                 };
                 // A decisão aponta para o nó da cena lida; a cena corrigida pode ter perdido nós
@@ -989,7 +1027,7 @@ impl Importacao {
                     },
                 };
                 let (cena_sem_perdidos, removidos) =
-                    remover_pontos_perdidos(&self.cena_corrigida, caixa, parte_alvo)?;
+                    remover_pontos_perdidos(cena_corrigida, caixa, parte_alvo)?;
                 // Reexame da cena que sobrou: laudo, quarentena e versão limpa são refeitos. A
                 // remoção é uma mudança visual (o bloco segue com o registro do arquivo recebido).
                 let regras = inspecao::RegrasDeInspecao::padrao();
@@ -1048,7 +1086,7 @@ impl Importacao {
     }
 
     fn atualizar_com_saida(&mut self, saida: SaidaDoExame) {
-        self.arquivos_limpos.principal = saida.bytes_limpos.into();
+        self.arquivos_limpos.principal = saida.bytes_limpos;
         self.cena_corrigida = saida.cena_corrigida;
         self.mapa_nos_corrigidos = saida.mapa_nos;
         self.laudo = saida.laudo;
@@ -1064,10 +1102,6 @@ impl Importacao {
         self.caixa = caixa_da_decoracao(&self.cena);
         self.sugestoes = criar_sugestoes(&self.cena, self.limites);
         self.reaplicar_escolhas();
-    }
-
-    pub(crate) fn cena_corrigida(&self) -> &Cena {
-        &self.cena_corrigida
     }
 
     pub(crate) fn mapa_nos_corrigidos(&self) -> &[Option<usize>] {
@@ -1265,7 +1299,7 @@ impl Importacao {
         let opcoes = opcoes_de_leitura(self.formato, Some(mm_por_unidade));
         let cena_lida = crate::leitura_de_modelo::ler_compartilhado(
             self.formato,
-            std::sync::Arc::clone(&self.arquivos.principal),
+            Arc::clone(&self.arquivos.principal),
             &fonte,
             &opcoes,
             &Acompanhamento::default(),
@@ -1278,7 +1312,7 @@ impl Importacao {
             let saida = examinar_e_limpar(cena_lida, &regras, &Acompanhamento::default())?;
             self.atualizar_com_saida(saida);
         } else {
-            let antiga = std::mem::replace(&mut self.cena, cena_lida);
+            let antiga = std::mem::replace(&mut self.cena, Arc::new(cena_lida));
             self.avisos_das_escolhas = self.migrar_escolhas(&antiga);
             self.caixa = caixa_da_decoracao(&self.cena);
             self.sugestoes = criar_sugestoes(&self.cena, self.limites);
@@ -2310,14 +2344,14 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
         assert!(i.marcar(corpo(2), false));
 
         // Uma leitura "nova" em que A e B viraram um corpo só (C continua).
-        let antiga = i.cena.clone();
+        let antiga = Cena::clone(&i.cena);
         let mut nova = antiga.clone();
         let mut juntos = nova.nos[0].corpos[0].triangulos.clone();
         juntos.extend(nova.nos[0].corpos[1].triangulos.iter().copied());
         juntos.sort_unstable();
         nova.nos[0].corpos[0].triangulos = juntos;
         nova.nos[0].corpos.remove(1);
-        i.cena = nova;
+        i.cena = Arc::new(nova);
         let avisos = i.migrar_escolhas(&antiga);
         assert_eq!(avisos.len(), 1, "{avisos:?}");
         assert!(avisos[0].contains("Armario") && avisos[0].contains("corpo 1"));
@@ -2337,14 +2371,14 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
         };
         assert!(i.marcar(corpo(0), false));
         assert!(i.marcar(corpo(1), false));
-        let antiga = i.cena.clone();
+        let antiga = Cena::clone(&i.cena);
         let mut nova = antiga.clone();
         let mut juntos = nova.nos[0].corpos[0].triangulos.clone();
         juntos.extend(nova.nos[0].corpos[1].triangulos.iter().copied());
         juntos.sort_unstable();
         nova.nos[0].corpos[0].triangulos = juntos;
         nova.nos[0].corpos.remove(1);
-        i.cena = nova;
+        i.cena = Arc::new(nova);
         assert!(i.migrar_escolhas(&antiga).is_empty());
         assert_eq!(i.escolhas.len(), 1);
         assert_eq!(i.escolhas.values().next().unwrap().marcada, Some(false));
@@ -2458,7 +2492,9 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
         let imp = s
             .preparar_importacao(obj, "tri.obj", &importador::recursos::SemRecursos)
             .expect("preparar");
-        let cena = imp.cena_corrigida().clone();
+        // A remoção é testada direto sobre a cena; o triângulo não muda com a correção, então a
+        // cena relida do `.glb` limpo serve (a corrigida só existe quando o laudo tem B17).
+        let cena = imp.cena().clone();
         // Caixa longe da geometria: o único triângulo fica de fora, e sairia (apagaria o bloco).
         let longe = [1e12, 1e12, 1e12, 1e12 + 1.0, 1e12 + 1.0, 1e12 + 1.0];
         assert!(matches!(

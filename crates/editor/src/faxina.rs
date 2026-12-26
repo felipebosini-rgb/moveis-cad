@@ -12,6 +12,11 @@
 //! 4. Remoção de materiais, recursos, laudos e imagens sem citação (órfãos).
 //! 5. Cálculo do caminho da cópia de segurança `<nome>.antes-da-faxina.axarq` ao lado do arquivo
 //!    original (a gravação física fica na camada que detém o pacote `.axarq`).
+//!
+//! Entre os passos 3 e 4, os originais guardados (`recurso_original` com bytes na sessão): cada
+//! malha com cena carregada ganha a impressão digital do arquivo que a pessoa trouxe (se não tinha)
+//! e perde a ligação ao original; a malha sem cena mantém o original. O recurso sai no passo 4, se
+//! nada mais o cita; conta em `originais_removidos`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -112,6 +117,9 @@ pub struct EstimativaDaFaxina {
     pub blocos_com_correcoes_automaticas: usize,
     /// Quantidade de blocos importados antes da quarentena (sem versão limpa GLB).
     pub blocos_sem_versao_limpa: usize,
+    /// Malhas com cena carregada cujo recurso em uso não é `glb` (arquivo cru). Só informa: não
+    /// entra em `tem_trabalho`, no resumo nem na economia.
+    pub blocos_com_arquivo_cru: usize,
     /// Quantidade de recursos sem citação (incluindo imagens de materiais órfãos).
     pub recursos_orfaos: usize,
     /// Quantidade de materiais sem citação no projeto.
@@ -120,6 +128,13 @@ pub struct EstimativaDaFaxina {
     pub laudos_orfaos: usize,
     /// Quantidade de imagens de catálogo sem citação.
     pub imagens_orfas: usize,
+    /// Quantos originais guardados (`recurso_original` com bytes, só citado por ele) a faxina tira.
+    pub originais_guardados: usize,
+    /// Bytes desses originais; já estão dentro de `bytes_atuais`.
+    pub bytes_originais: u64,
+    /// Quantos originais a faxina mantém: a versão em uso de bloco sem cena carregada não foi aberta.
+    /// Não entra em `tem_trabalho` nem na economia estimada.
+    pub originais_mantidos: usize,
 }
 
 impl EstimativaDaFaxina {
@@ -132,6 +147,7 @@ impl EstimativaDaFaxina {
             || self.materiais_orfaos > 0
             || self.laudos_orfaos > 0
             || self.imagens_orfas > 0
+            || self.originais_guardados > 0
     }
 
     /// Frases curtas em português simples descrevendo o que a faxina vai fazer.
@@ -157,6 +173,24 @@ impl EstimativaDaFaxina {
                 self.blocos_sem_versao_limpa,
                 plural(self.blocos_sem_versao_limpa, "bloco", "blocos")
             ));
+        }
+        if self.originais_guardados > 0 {
+            linhas.push(format!(
+                "Tirar {} {} (cerca de {} MB)",
+                self.originais_guardados,
+                plural(
+                    self.originais_guardados,
+                    "original guardado",
+                    "originais guardados"
+                ),
+                formatar_mb(self.bytes_originais)
+            ));
+        }
+        if self.originais_mantidos > 0 {
+            linhas.push(match self.originais_mantidos {
+                1 => "Manter 1 original: a versão em uso do bloco não foi aberta".to_owned(),
+                n => format!("Manter {n} originais: a versão em uso dos blocos não foi aberta"),
+            });
         }
         let total_orfaos =
             self.recursos_orfaos + self.materiais_orfaos + self.laudos_orfaos + self.imagens_orfas;
@@ -232,6 +266,12 @@ pub struct RelatorioDaFaxina {
     pub partes_que_nao_conferiram: Vec<ParteQueNaoConferiu>,
     /// Quantidade de recursos órfãos removidos da tabela de recursos.
     pub recursos_removidos: usize,
+    /// Quantidade de originais guardados tirados (recurso que só o `recurso_original` citava).
+    /// Não conta em `recursos_removidos`.
+    pub originais_removidos: usize,
+    /// Quantos originais a faxina manteve (a versão em uso do bloco não foi aberta), calculado antes
+    /// da transação.
+    pub originais_mantidos: usize,
     /// Quantidade de materiais órfãos removidos da tabela de materiais.
     pub materiais_removidos: usize,
     /// Quantidade de laudos órfãos removidos.
@@ -369,6 +409,7 @@ pub fn estimar_faxina_com_regras(sessao: &Sessao, regras: &RegrasDeInspecao) -> 
     let mut blocos_para_reexaminar = 0usize;
     let mut blocos_com_correcoes_automaticas = 0usize;
     let mut blocos_sem_versao_limpa = 0usize;
+    let mut blocos_com_arquivo_cru = 0usize;
 
     let peso_por_recurso: HashMap<Id<Recurso>, &crate::peso::PesoDoBloco> =
         peso.blocos.iter().map(|b| (b.recurso, b)).collect();
@@ -381,6 +422,12 @@ pub fn estimar_faxina_com_regras(sessao: &Sessao, regras: &RegrasDeInspecao) -> 
             continue;
         };
         blocos_para_reexaminar += 1;
+        if projeto
+            .obter(objeto.recurso)
+            .is_some_and(|r| !r.extensao.eq_ignore_ascii_case("glb"))
+        {
+            blocos_com_arquivo_cru += 1;
+        }
 
         let sem_versao_limpa = bloco_sem_versao_limpa(projeto, objeto);
         if sem_versao_limpa {
@@ -424,6 +471,7 @@ pub fn estimar_faxina_com_regras(sessao: &Sessao, regras: &RegrasDeInspecao) -> 
     let bytes_orfaos = bytes_recursos_orfaos.saturating_add(bytes_laudos_orfaos);
     let bytes_atuais = peso.bytes_do_arquivo_estimado.saturating_add(bytes_orfaos);
     let economia_estimada_bytes = bytes_orfaos
+        .saturating_add(peso.bytes_originais)
         .saturating_add(economia_blocos)
         .min(bytes_atuais);
     let bytes_depois_estimado = bytes_atuais.saturating_sub(economia_estimada_bytes);
@@ -435,9 +483,13 @@ pub fn estimar_faxina_com_regras(sessao: &Sessao, regras: &RegrasDeInspecao) -> 
         blocos_para_reexaminar,
         blocos_com_correcoes_automaticas,
         blocos_sem_versao_limpa,
+        blocos_com_arquivo_cru,
         recursos_orfaos: rec_orfaos.len(),
         materiais_orfaos: mat_orfaos.len(),
         laudos_orfaos,
+        originais_guardados: peso.originais_guardados,
+        bytes_originais: peso.bytes_originais,
+        originais_mantidos: crate::peso::originais_mantidos(sessao),
         imagens_orfas,
     }
 }
@@ -913,9 +965,36 @@ pub fn aplicar_plano_faxina(
         })
         .collect();
 
+    // Originais guardados (`peso::originais_guardados`), calculados antes da transação: são os que a
+    // faxina tira, e o passo 4b os conta à parte. A malha sem cena carregada mantém o original.
+    let recursos_originais: BTreeSet<Id<Recurso>> = crate::peso::originais_guardados(sessao)
+        .keys()
+        .copied()
+        .collect();
+    let originais_mantidos = crate::peso::originais_mantidos(sessao);
+    // Só a malha com cena carregada ganha a impressão digital dentro da transação (passo 2b).
+    let registros_originais: Vec<(Id<ObjetoMalha>, modelo::ArquivoRecebido)> = sessao
+        .projeto()
+        .malhas()
+        .iter()
+        .filter_map(|(id_obj, objeto)| {
+            let original = objeto.recurso_original?;
+            if !sessao
+                .cenas_importadas()
+                .contains_key(&ChaveCena::do_objeto(objeto))
+            {
+                return None;
+            }
+            let rec = sessao.projeto().obter(original)?;
+            let arquivos = sessao.arquivos_dos_recursos().get(&rec.hash)?;
+            Some((id_obj, arquivos.arquivo_recebido()))
+        })
+        .collect();
+
     let mut mapa_hash_para_id: BTreeMap<String, Id<Recurso>> = BTreeMap::new();
     let mut materiais_removidos = 0usize;
     let mut recursos_removidos = 0usize;
+    let mut originais_removidos = 0usize;
     let mut imagens_removidas = 0usize;
 
     let ((), registro) = sessao
@@ -984,6 +1063,20 @@ pub fn aplicar_plano_faxina(
                 })?;
             }
 
+            // 2b. Originais guardados: a malha ganha a impressão digital (se não tinha) e perde a
+            //     ligação ao original. Vem antes da remoção de órfãos, para o original sair junto.
+            for (id_obj, registro) in &registros_originais {
+                if !tx.projeto().malhas().contem(*id_obj) {
+                    continue;
+                }
+                tx.alterar(*id_obj, |m| {
+                    if m.arquivo_original.is_none() {
+                        m.arquivo_original = Some(registro.clone());
+                    }
+                    m.recurso_original = None;
+                })?;
+            }
+
             // 3. Passo 4a: remover materiais sem citação (órfãos).
             let mat_citados = tx.projeto().materiais_referenciados();
             let mat_orfaos: Vec<Id<Material>> = tx
@@ -1000,7 +1093,9 @@ pub fn aplicar_plano_faxina(
 
             // 4. Passo 4b: remover recursos sem citação (órfãos, incluindo texturas dos materiais
             //    removidos e o recurso que um bloco usava antes de trocar, se nada mais o cita). O
-            //    `recurso_original` de projeto antigo continua citado e fica.
+            //    `recurso_original` só fica quando os bytes dele não estão na sessão, ou quando a
+            //    versão em uso do bloco não foi aberta (sem cena carregada). O passo 2b tira a
+            //    ligação dos que têm cena.
             let rec_citados = recursos_citados(tx.projeto());
             let rec_orfaos: Vec<Id<Recurso>> = tx
                 .projeto()
@@ -1011,7 +1106,11 @@ pub fn aplicar_plano_faxina(
                 .collect();
             for id_rec in rec_orfaos {
                 tx.remover(id_rec)?;
-                recursos_removidos += 1;
+                if recursos_originais.contains(&id_rec) {
+                    originais_removidos += 1;
+                } else {
+                    recursos_removidos += 1;
+                }
                 if imagens_catalogo_antes.contains(&id_rec) {
                     imagens_removidas += 1;
                 }
@@ -1065,6 +1164,8 @@ pub fn aplicar_plano_faxina(
         blocos_isolados: plano.blocos_isolados,
         partes_que_nao_conferiram: plano.partes_que_nao_conferiram,
         recursos_removidos,
+        originais_removidos,
+        originais_mantidos,
         materiais_removidos,
         laudos_removidos,
         imagens_removidas,

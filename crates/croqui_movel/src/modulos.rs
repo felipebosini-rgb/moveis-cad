@@ -3,7 +3,8 @@
 //! os módulos num passo só de desfazer. A conta da largura é a de `corrigir_movel` (`planejar`),
 //! menos a conferência contra a chapa, que aqui é a razão da divisão.
 
-use chapas::limites::{Dimensao, dividir_largura, largura_sem_aviso};
+use chapas::IdsAleatorios;
+use chapas::limites::{Dimensao, MODULO_MINIMO, dividir_largura, largura_sem_aviso};
 use chapas::{FonteIds, Pendencia};
 use croqui::elevacao::{Canto, Face};
 use modelo::{
@@ -13,7 +14,10 @@ use modelo::{
 use crate::corrigir::{
     Correcao, MudancaDoMovel, TOLERANCIA_MUDANCA, decimo, limites_da_caixa, planejar,
 };
-use crate::{LIMITE_MODULO_MM, medida_de_mm, recalcular_no_registro};
+use crate::{
+    LIMITE_MODULO_MM, Previa, Retangulo, TipoDeMovel, criar_com_caixa, desfazer, largura_do_traco,
+    medida_de_mm, previa, recalcular_no_registro,
+};
 
 /// Mensagem quando a divisão não pode ser gravada sem perder nada.
 const FALHA: &str = "Não foi possível dividir o móvel";
@@ -48,6 +52,140 @@ impl OfertaDeModulos {
 pub struct ModulosCriados {
     pub moveis: Vec<Id<Movel>>,
     pub pendencias: Vec<Pendencia>,
+}
+
+/// O que `criar_modulos` fez.
+#[derive(Clone, Debug)]
+pub struct ModulosDoTraco {
+    pub criados: ModulosCriados,
+    /// Como em `MovelCriado`: nasceram no ambiente da parede, que não é o do cômodo da face.
+    pub ambiente_da_parede: bool,
+}
+
+/// A oferta de dividir o traço `retangulo` em módulos do `tipo`. `Ok(None)`: não há oferta e vale o
+/// que `previa` diz (pode criar, ou recusa). `Err`: o móvel pequeno não cria, com a frase dele (a
+/// altura, por exemplo). Não grava nada: faz a conta numa cópia do projeto.
+pub fn oferta_no_traco(
+    projeto: &Projeto,
+    face: &Face,
+    tipo: TipoDeMovel,
+    retangulo: &Retangulo,
+) -> Result<Option<OfertaDeModulos>, String> {
+    let p = previa(projeto, face, tipo, retangulo)?;
+    oferta_da_previa(projeto, face, tipo, &p)
+}
+
+/// Cria `modulos` móveis do `tipo` lado a lado no traço `retangulo`, num passo só de desfazer:
+/// "Criar {nome} em {n} módulos". Um móvel pequeno nasce no começo do traço (`criar_com_caixa`: a
+/// parede, o ambiente e os materiais são os do traço inteiro), e depois `dividir_movel` o divide com
+/// a largura do traço. Sem oferta, a recusa da prévia (ou "Esse móvel não se divide em módulos.
+/// Desenhe de novo."); se o móvel pequeno não cria, a frase dele. Em `Err` o projeto fica como estava.
+pub fn criar_modulos(
+    projeto: &mut Projeto,
+    face: &Face,
+    tipo: TipoDeMovel,
+    retangulo: &Retangulo,
+    modulos: u32,
+    ids: &mut dyn FonteIds,
+) -> Result<(ModulosDoTraco, Registro), String> {
+    let p = previa(projeto, face, tipo, retangulo)?;
+    let Some(oferta) = oferta_da_previa(projeto, face, tipo, &p)? else {
+        return Err(p
+            .recusa
+            .unwrap_or_else(|| "Esse móvel não se divide em módulos. Desenhe de novo.".into()));
+    };
+    conferir_faixa(&oferta, modulos)?;
+
+    let (criado, mut registro) =
+        criar_com_caixa(projeto, face, tipo, &p.retangulo, Some(MODULO_MINIMO), ids)?;
+    let mudanca = MudancaDoMovel {
+        largura: Some(oferta.total),
+        ..Default::default()
+    };
+    let (criados, da_divisao) = match dividir_movel(
+        projeto,
+        face,
+        criado.movel,
+        &mudanca,
+        Canto::Esquerdo,
+        modulos,
+        ids,
+    ) {
+        Ok(par) => par,
+        Err(e) => {
+            // O erro de `dividir_movel` vem com o prefixo dela; a frase de quem criou é uma só.
+            desfazer(projeto, &registro);
+            let motivo = e
+                .strip_prefix(FALHA)
+                .and_then(|r| r.strip_prefix(": "))
+                .unwrap_or(&e);
+            return Err(format!("Não foi possível criar o móvel: {motivo}"));
+        }
+    };
+    let copia = da_divisao.clone();
+    if let Err(e) = registro.fundir(da_divisao) {
+        desfazer(projeto, &copia);
+        desfazer(projeto, &registro);
+        return Err(format!("Não foi possível criar o móvel: {e}"));
+    }
+    registro.nome = format!("Criar {} em {modulos} módulos", tipo.nome());
+    Ok((
+        ModulosDoTraco {
+            criados,
+            ambiente_da_parede: criado.ambiente_da_parede,
+        },
+        registro,
+    ))
+}
+
+/// A oferta do traço, a partir da prévia já feita (sem gravar). `Ok(None)` se a prévia não recusa
+/// ou se o traço não passa do móvel pequeno. `Err` com a frase do móvel pequeno se ele não cria na
+/// cópia (a altura, por exemplo): é a frase que `criar_modulos` também diz.
+fn oferta_da_previa(
+    projeto: &Projeto,
+    face: &Face,
+    tipo: TipoDeMovel,
+    p: &Previa,
+) -> Result<Option<OfertaDeModulos>, String> {
+    // 1. Sem recusa, a prévia já diz que pode criar: não há o que dividir.
+    if p.recusa.is_none() {
+        return Ok(None);
+    }
+    // 2. A largura total é a de `criar_movel` no traço (face refeita, fração cortada para baixo).
+    // Menos que o móvel pequeno: não há oferta.
+    let total = largura_do_traco(projeto, face, tipo, &p.retangulo)?;
+    if total < MODULO_MINIMO {
+        return Ok(None);
+    }
+    // 3. O móvel pequeno, com a caixa de 300 mm e o traço inteiro, numa cópia do projeto. Se ele não
+    // cria (a altura, por exemplo), a frase dele é a que a pessoa lê.
+    let mut copia = projeto.clone();
+    let (criado, _) = criar_com_caixa(
+        &mut copia,
+        face,
+        tipo,
+        &p.retangulo,
+        Some(MODULO_MINIMO),
+        &mut IdsAleatorios,
+    )?;
+    // 4. A divisão dessa cópia com a largura total. Os erros dela (mais de 8 módulos) saem.
+    let mudanca = MudancaDoMovel {
+        largura: Some(total.mm()),
+        ..Default::default()
+    };
+    oferta_de_modulos(&copia, face, criado.movel, &mudanca, Canto::Esquerdo)
+}
+
+/// Recusa com a frase de `dividir_movel` se `modulos` fica fora da faixa da oferta.
+fn conferir_faixa(oferta: &OfertaDeModulos, modulos: u32) -> Result<(), String> {
+    if (oferta.minimo..=oferta.maximo).contains(&modulos) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Escolha de {} a {} módulos.",
+            oferta.minimo, oferta.maximo
+        ))
+    }
 }
 
 /// A oferta de dividir `movel` da `face` com a largura de `mudanca`. `Ok(None)` quer dizer que não
@@ -89,12 +227,7 @@ pub fn dividir_movel(
     let Some((oferta, correcao)) = oferta_e_correcao(projeto, face, movel, mudanca, canto)? else {
         return Err("Esse móvel não se divide em módulos. Toque nele de novo.".into());
     };
-    if !(oferta.minimo..=oferta.maximo).contains(&modulos) {
-        return Err(format!(
-            "Escolha de {} a {} módulos.",
-            oferta.minimo, oferta.maximo
-        ));
-    }
+    conferir_faixa(&oferta, modulos)?;
 
     let original = projeto
         .obter(movel)

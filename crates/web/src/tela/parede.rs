@@ -745,7 +745,7 @@ impl Vista {
             return;
         };
         match abas::ler(self.ctx, self.id, |p, _| {
-            PainelDoMovelNovo::novo(p, &face, contorno)
+            PainelDoMovelNovo::novo(p, &face, contorno, js_sys::Date::now())
         }) {
             None => {}
             Some(Err(frase)) => self.recusar_risco(frase, rolagem),
@@ -802,7 +802,8 @@ impl Vista {
     /// contorno (não a prévia) e o tipo do painel. Erro vai para o painel; certo fecha o painel, e a faixa diz o que
     /// foi criado (com os avisos do móvel). O desenho continua ligado, para riscar o próximo.
     fn confirmar_movel(self, painel: &PainelDoMovelNovo, rolagem: &Cell<i32>) {
-        if painel.impede().is_some() {
+        // Com a pergunta "Dividir em módulos?" na tela, "Criar" não cria um móvel só: é `criar_modulos` que cria.
+        if painel.impede().is_some() || painel.dividindo.is_some() {
             return;
         }
         let Some(face) = self.ler_face() else {
@@ -839,7 +840,10 @@ impl Vista {
         let (Some(atual), Some(face)) = (atual, self.ler_face()) else {
             return;
         };
-        match abas::ler(self.ctx, self.id, |p, _| atual.com_tipo(p, &face, tipo)) {
+        let agora = js_sys::Date::now();
+        match abas::ler(self.ctx, self.id, |p, _| {
+            atual.com_tipo(p, &face, tipo, agora)
+        }) {
             None => {}
             Some(Err(motivo)) => self.erro_no_painel(motivo, rolagem),
             Some(Ok(novo)) => {
@@ -974,7 +978,9 @@ impl Vista {
     }
 
     /// O que o painel pede (teclado, campo, "Confirmar", "Cancelar", "Apagar", um tipo da grade). Qualquer uma delas
-    /// tira o recado do painel. As outras ações não existem aqui.
+    /// tira o recado do painel. As outras ações não existem aqui. Com a pergunta "Dividir em módulos?" na tela, "−",
+    /// "+", "Criar", um tipo da grade (refaz a pergunta, com o número escolhido) e "Cancelar" ou Esc (fecham a prévia,
+    /// salvo nos 500 ms depois de um "−" ou "+") são as únicas que agem.
     fn executar(self, acao: AcaoDoPainel, rolagem: &Cell<i32>) {
         self.recado.set(None);
         // O segundo toque rápido de um toque duplo em "Voltar" (que fechou a pergunta de dividir) não age no painel
@@ -984,21 +990,22 @@ impl Vista {
         }
         // Com a pergunta "Dividir em módulos?" na tela, só "−", "+", "Criar", "Voltar" e Esc agem: tecla, campo e
         // Enter não fazem nada.
-        if self.pergunta_de_dividir() {
+        if self.pergunta_de_dividir() || self.novo_dividindo() {
             match acao {
-                AcaoDoPainel::MenosModulos => self.mudar_movel(|m| {
-                    if let Some(pergunta) = m.dividindo.as_mut() {
-                        pergunta.menos();
-                    }
-                    m.erro = None;
-                }),
-                AcaoDoPainel::MaisModulos => self.mudar_movel(|m| {
-                    if let Some(pergunta) = m.dividindo.as_mut() {
-                        pergunta.mais();
-                    }
-                    m.erro = None;
-                }),
+                AcaoDoPainel::MenosModulos => self.mudar_pergunta(|p| p.menos()),
+                AcaoDoPainel::MaisModulos => self.mudar_pergunta(|p| p.mais()),
                 AcaoDoPainel::CriarModulos => self.criar_modulos(rolagem),
+                // A grade dos tipos continua na tela com a pergunta: trocar o tipo refaz a pergunta (`com_tipo`).
+                AcaoDoPainel::TipoDeMovel(tipo) if self.novo_dividindo() => {
+                    self.trocar_tipo(tipo, rolagem)
+                }
+                // No "Móvel novo" a pergunta não tem "Voltar": "Cancelar" e Esc fecham a prévia, como antes, salvo nos
+                // 500 ms depois de um "−" ou "+" (um toque duplo cai no rodapé que subiu).
+                AcaoDoPainel::Fechar if self.novo_dividindo() => {
+                    if !self.novo_cancelar_cedo_demais() {
+                        self.fechar();
+                    }
+                }
                 AcaoDoPainel::Voltar | AcaoDoPainel::Fechar => {
                     self.mudar_movel(|m| m.fechar_modulos(js_sys::Date::now()))
                 }
@@ -1252,6 +1259,38 @@ impl Vista {
         })
     }
 
+    /// Se o "Móvel novo" aberto tem a pergunta "Dividir em módulos?" na tela.
+    fn novo_dividindo(self) -> bool {
+        self.painel.with_untracked(
+            |p| matches!(p, Some((_, PainelDaVista::MovelNovo(m))) if m.dividindo.is_some()),
+        )
+    }
+
+    /// Muda a pergunta "Dividir em módulos?" do painel aberto (do móvel tocado ou do "Móvel novo") e tira o erro.
+    fn mudar_pergunta(self, f: impl FnOnce(&mut crate::modulos_na_parede::PerguntaDeModulos)) {
+        self.painel.update(|p| match p {
+            Some((_, PainelDaVista::Movel(m))) => {
+                if let Some(pergunta) = m.dividindo.as_mut() {
+                    f(pergunta);
+                }
+                m.erro = None;
+            }
+            Some((_, PainelDaVista::MovelNovo(n))) => {
+                n.mudar_modulos(f, js_sys::Date::now());
+            }
+            _ => {}
+        });
+    }
+
+    /// Se o "Móvel novo" aberto tem a pergunta na tela e "Cancelar" (ou Esc) toca menos de 500 ms depois do último "−"
+    /// ou "+" (`PainelDoMovelNovo::cancelar_cedo_demais`): o segundo toque de um toque duplo não fecha a prévia.
+    fn novo_cancelar_cedo_demais(self) -> bool {
+        let agora = js_sys::Date::now();
+        self.painel.with_untracked(
+            |p| matches!(p, Some((_, PainelDaVista::MovelNovo(m))) if m.cancelar_cedo_demais(agora)),
+        )
+    }
+
     /// Muda o painel do móvel tocado aberto, se é ele (sem painel de móvel, nada).
     fn mudar_movel(self, f: impl FnOnce(&mut PainelDoMovel)) {
         self.painel.update(|p| {
@@ -1394,6 +1433,9 @@ impl Vista {
     /// toque de um toque duplo em "Confirmar"), nada. Senão, `dividir_movel` numa edição, com o pedido e a face
     /// relidos. Erro fica na pergunta; certo fecha, e a faixa diz `frase_dos_modulos`, com os avisos de todos os módulos.
     fn criar_modulos(self, rolagem: &Cell<i32>) {
+        if self.novo_dividindo() {
+            return self.criar_modulos_do_novo(rolagem);
+        }
         let Some(PainelDaVista::Movel(m)) = self.painel.get_untracked().map(|(_, aberto)| aberto)
         else {
             return;
@@ -1451,6 +1493,57 @@ impl Vista {
                     self.id,
                     frase_dos_modulos(&m.nome, criados.moveis.len(), &avisos),
                 );
+            }
+        }
+    }
+
+    /// "Criar N módulos" do "Móvel novo" com a pergunta na tela: se toca cedo demais depois de a pergunta abrir, nada.
+    /// Senão `criar_modulos` do `croqui_movel`, numa edição, com o contorno, o tipo e a face relida. Erro fica no painel;
+    /// certo fecha o painel, e a faixa do desenho diz `frase_dos_modulos_novos`, com os avisos de todos os módulos. O
+    /// desenho continua ligado.
+    fn criar_modulos_do_novo(self, rolagem: &Cell<i32>) {
+        let Some(PainelDaVista::MovelNovo(novo)) =
+            self.painel.get_untracked().map(|(_, aberto)| aberto)
+        else {
+            return;
+        };
+        let Some(pergunta) = novo.dividindo.as_ref() else {
+            return;
+        };
+        if pergunta.cedo_demais(js_sys::Date::now()) {
+            return;
+        }
+        let (modulos, contorno, tipo) = (pergunta.modulos, novo.contorno, novo.tipo);
+        let Some(face) = self.ler_face() else {
+            return self.fechar();
+        };
+        let criado = abas::editar(self.ctx, self.id, |p, _| {
+            cm::criar_modulos(p, &face, tipo, &contorno, modulos, &mut IdsAleatorios)
+        });
+        match criado {
+            Err(motivo) => self.erro_no_painel(motivo, rolagem),
+            Ok(criado) => {
+                self.fechar();
+                let avisos: Vec<_> = match self.ler_face() {
+                    Some(depois) => criado
+                        .criados
+                        .moveis
+                        .iter()
+                        .flat_map(|id| {
+                            abas::ler(self.ctx, self.id, |p, _| cm::avisos(p, &depois, *id))
+                                .and_then(Result::ok)
+                                .unwrap_or_default()
+                        })
+                        .collect(),
+                    None => Vec::new(),
+                };
+                let frase = movel::frase_dos_modulos_novos(
+                    tipo,
+                    criado.criados.moveis.len(),
+                    &avisos,
+                    criado.ambiente_da_parede,
+                );
+                self.avisar_do_desenho(frase);
             }
         }
     }
@@ -2870,9 +2963,9 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                         {move || {
                             let c = camera.get();
                             let t = tela.get();
-                            let (retangulo, recusada) = painel.with(|p| match p {
+                            let (retangulo, recusada, divisas) = painel.with(|p| match p {
                                 Some((_, PainelDaVista::MovelNovo(m))) => {
-                                    Some((m.previa.retangulo, m.impede().is_some()))
+                                    Some((m.previa.retangulo, m.impede().is_some(), m.divisas()))
                                 }
                                 _ => None,
                             })?;
@@ -2889,7 +2982,18 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                             } else {
                                 "previa-do-movel"
                             };
-                            Some(view! { <rect class=classe x=x y=y width=w height=h /> })
+                            // As divisas da pergunta "Dividir em módulos?": uma linha do topo à base da prévia, em cada junção.
+                            let linhas = divisas
+                                .iter()
+                                .map(|dx| {
+                                    let no_alto = c.para_tela(PontoPlanta::novo(*dx, retangulo.z1), t);
+                                    let no_piso = c.para_tela(PontoPlanta::novo(*dx, retangulo.z0), t);
+                                    view! {
+                                        <line class="divisa-de-modulo" x1=no_alto.x y1=no_alto.y x2=no_piso.x y2=no_piso.y />
+                                    }
+                                })
+                                .collect_view();
+                            Some(view! { <rect class=classe x=x y=y width=w height=h />{linhas} })
                         }}
                     </g>
                     <g class="selecao">

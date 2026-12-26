@@ -6,11 +6,14 @@
 
 use croqui::elevacao::Face;
 use croqui_movel::{
-    AvisoDoMovel, IdDaPeca, PecaDoMovel, Previa, Retangulo, TipoDeMovel, palpite, previa,
+    AvisoDoMovel, IdDaPeca, PecaDoMovel, Previa, Retangulo, TipoDeMovel, oferta_no_traco, palpite,
+    previa,
 };
 use modelo::Projeto;
 
-use crate::croqui_tela::{Camera, TOQUE_PX, Tela};
+use crate::modulos_na_parede::{PerguntaDeModulos, frase_dos_modulos};
+
+use crate::croqui_tela::{Camera, TOQUE_PX, Tela, aplicar_cedo_demais};
 use crate::gesto::Ponto;
 
 /// O nome acessível do botão que liga o desenho da vista (desligado).
@@ -37,6 +40,9 @@ pub const CRIAR: &str = "Criar";
 /// A faixa avisa quando o móvel ficou num ambiente que não é o do cômodo da face.
 pub const AMBIENTE_DA_PAREDE: &str =
     "O móvel ficou no ambiente da parede, que não é o deste cômodo.";
+/// A frase depois de criar os módulos, quando eles ficaram no ambiente da parede (ver `frase_dos_modulos_novos`).
+pub const AMBIENTE_DOS_MODULOS: &str =
+    "Os móveis ficaram no ambiente da parede, que não é o deste cômodo.";
 
 /// O painel "Móvel novo": o contorno riscado, o tipo escolhido e o que "Criar" vai fazer. Nada gravado ainda.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,34 +51,99 @@ pub struct PainelDoMovelNovo {
     pub tipo: TipoDeMovel,
     pub previa: Previa,
     pub erro: Option<String>,
+    /// A pergunta "Dividir em módulos?", quando o traço passa da chapa e cabe dividir (`oferta_no_traco`). Com ela, a
+    /// prévia não sai recusada, e "Criar" cria os módulos (`criar_modulos`), não um móvel só.
+    pub dividindo: Option<PerguntaDeModulos>,
+    /// O número de módulos que a pessoa escolheu por último ("−" ou "+"). Fica mesmo sem pergunta na tela: ao trocar o
+    /// tipo para um que tem pergunta, ele volta se couber na faixa do tipo novo (`montar`). Não some quando não cabe.
+    pub modulos_escolhidos: Option<u32>,
+    /// Quando "−" ou "+" tocou por último (ms do relógio). Com a pergunta na tela, "Cancelar" não age logo depois
+    /// (`cancelar_cedo_demais`): o toque duplo em "−" cai no rodapé que subiu.
+    pub mudou_em_ms: Option<f64>,
 }
 
 impl PainelDoMovelNovo {
-    /// Com o palpite do tipo.
-    pub fn novo(projeto: &Projeto, face: &Face, contorno: Retangulo) -> Result<Self, String> {
+    /// Com o palpite do tipo. `agora_ms` é a hora em que a pergunta de dividir abre (se ela abrir).
+    pub fn novo(
+        projeto: &Projeto,
+        face: &Face,
+        contorno: Retangulo,
+        agora_ms: f64,
+    ) -> Result<Self, String> {
         let tipo = palpite(&contorno);
-        let previa = previa(projeto, face, tipo, &contorno)?;
-        Ok(Self {
-            contorno,
-            tipo,
-            previa,
-            erro: None,
-        })
+        Self::montar(projeto, face, tipo, contorno, None, agora_ms)
     }
 
-    /// Troca o tipo e refaz a prévia a partir do CONTORNO (não da prévia anterior). Limpa `erro`.
+    /// Troca o tipo e refaz a prévia a partir do CONTORNO (não da prévia anterior). Limpa `erro`. Mantém o número de
+    /// módulos escolhido, se ele cabe na faixa do tipo novo; senão, o mínimo.
     pub fn com_tipo(
         &self,
         projeto: &Projeto,
         face: &Face,
         tipo: TipoDeMovel,
+        agora_ms: f64,
     ) -> Result<Self, String> {
-        let previa = previa(projeto, face, tipo, &self.contorno)?;
+        Self::montar(
+            projeto,
+            face,
+            tipo,
+            self.contorno,
+            self.modulos_escolhidos,
+            agora_ms,
+        )
+    }
+
+    /// Muda a pergunta com `mudar` ("−" ou "+") e guarda o número escolhido e a hora do toque. Tira o erro. Sem
+    /// pergunta na tela, só guarda a hora (não há número a mudar).
+    pub fn mudar_modulos(&mut self, mudar: impl FnOnce(&mut PerguntaDeModulos), agora_ms: f64) {
+        if let Some(pergunta) = self.dividindo.as_mut() {
+            mudar(pergunta);
+            self.modulos_escolhidos = Some(pergunta.modulos);
+        }
+        self.erro = None;
+        self.mudou_em_ms = Some(agora_ms);
+    }
+
+    /// Se "Cancelar" (e Esc) não deve agir agora: com a pergunta na tela, menos de 500 ms depois do último "−" ou "+"
+    /// (`aplicar_cedo_demais`). Sem pergunta, nunca.
+    pub fn cancelar_cedo_demais(&self, agora_ms: f64) -> bool {
+        self.dividindo.is_some() && aplicar_cedo_demais(self.mudou_em_ms, agora_ms)
+    }
+
+    /// A prévia do `contorno` com o `tipo`. Se ela recusa e `oferta_no_traco` acha a divisão, a pergunta nasce. Se a
+    /// oferta falha (mais de 8 módulos, ou só a altura impede), a frase dela vira a recusa da prévia.
+    fn montar(
+        projeto: &Projeto,
+        face: &Face,
+        tipo: TipoDeMovel,
+        contorno: Retangulo,
+        modulos: Option<u32>,
+        agora_ms: f64,
+    ) -> Result<Self, String> {
+        let mut previa = previa(projeto, face, tipo, &contorno)?;
+        let mut dividindo = None;
+        if previa.recusa.is_some() {
+            match oferta_no_traco(projeto, face, tipo, &contorno) {
+                Ok(Some(oferta)) => {
+                    let mut pergunta = PerguntaDeModulos::nova(oferta, agora_ms);
+                    let faixa = pergunta.oferta.minimo..=pergunta.oferta.maximo;
+                    if let Some(n) = modulos.filter(|n| faixa.contains(n)) {
+                        pergunta.modulos = n;
+                    }
+                    dividindo = Some(pergunta);
+                }
+                Ok(None) => {}
+                Err(frase) => previa.recusa = Some(frase),
+            }
+        }
         Ok(Self {
-            contorno: self.contorno,
+            contorno,
             tipo,
             previa,
             erro: None,
+            dividindo,
+            modulos_escolhidos: modulos,
+            mudou_em_ms: None,
         })
     }
 
@@ -87,9 +158,48 @@ impl PainelDoMovelNovo {
         )
     }
 
-    /// O que impede "Criar": o erro, senão a recusa da prévia.
+    /// O que impede "Criar": o erro; a recusa da prévia, só quando não há a pergunta de dividir (com ela, a prévia não
+    /// sai recusada).
     pub fn impede(&self) -> Option<&str> {
-        self.erro.as_deref().or(self.previa.recusa.as_deref())
+        let recusa = match self.dividindo {
+            Some(_) => None,
+            None => self.previa.recusa.as_deref(),
+        };
+        self.erro.as_deref().or(recusa)
+    }
+
+    /// O `x` na face, em mm, de cada junção entre os módulos da pergunta: `n − 1` valores, da esquerda para a direita.
+    /// Sem pergunta, nenhum.
+    pub fn divisas(&self) -> Vec<f64> {
+        let Some(pergunta) = &self.dividindo else {
+            return Vec::new();
+        };
+        let larguras = pergunta.oferta.larguras(pergunta.modulos);
+        let mut x = self.previa.retangulo.x0;
+        larguras
+            .iter()
+            .take(larguras.len().saturating_sub(1))
+            .map(|largura| {
+                x += largura;
+                x
+            })
+            .collect()
+    }
+}
+
+/// A faixa depois de criar `modulos` módulos do `tipo`: `frase_dos_modulos` com os avisos de todos eles; com
+/// `ambiente_da_parede`, mais um espaço e `AMBIENTE_DOS_MODULOS`.
+pub fn frase_dos_modulos_novos(
+    tipo: TipoDeMovel,
+    modulos: usize,
+    avisos: &[AvisoDoMovel],
+    ambiente_da_parede: bool,
+) -> String {
+    let frase = frase_dos_modulos(tipo.nome(), modulos, avisos);
+    if ambiente_da_parede {
+        format!("{frase} {AMBIENTE_DOS_MODULOS}")
+    } else {
+        frase
     }
 }
 
@@ -271,11 +381,164 @@ mod testes {
         Retangulo { x0, x1, z0, z1 }
     }
 
+    /// O traço de 500 a 3500 (3000 mm, mais largo que a chapa) pergunta "Dividir em 2 módulos" em vez de recusar: sem
+    /// erro, a prévia não sai recusada, a divisa cai no meio (2000 mm), e "+" leva a 3 módulos, com as divisas a 1500 e
+    /// a 2500 mm.
+    #[test]
+    fn traco_largo_pergunta_em_dois_e_divide_a_previa() {
+        let (projeto, face) = sala_e_face_de_baixo();
+        let mut painel =
+            PainelDoMovelNovo::novo(&projeto, &face, ret(500.0, 3500.0, 0.0, 870.0), 0.0)
+                .expect("painel");
+        assert_eq!(painel.tipo, TipoDeMovel::Base);
+        assert_eq!(painel.medidas(), "Largura 3000 mm, altura 870 mm");
+        assert_eq!(painel.impede(), None);
+        assert!(
+            painel.previa.recusa.is_some(),
+            "a prévia recusa: o traço passa da chapa"
+        );
+        assert_eq!(painel.dividindo.as_ref().map(|p| p.modulos), Some(2));
+        assert_eq!(painel.divisas(), vec![2000.0]);
+        painel.dividindo.as_mut().expect("pergunta").mais();
+        assert_eq!(painel.dividindo.as_ref().map(|p| p.modulos), Some(3));
+        assert_eq!(painel.divisas(), vec![1500.0, 2500.0]);
+    }
+
+    /// "Nicho" e de volta a "Balcão" mantêm os 3 módulos escolhidos (a faixa do Nicho contém o 3); um número fora da
+    /// faixa do tipo novo cai no mínimo.
+    #[test]
+    fn com_tipo_mantem_os_modulos_escolhidos_ou_cai_no_minimo() {
+        let (projeto, face) = sala_e_face_de_baixo();
+        let mut painel =
+            PainelDoMovelNovo::novo(&projeto, &face, ret(500.0, 3500.0, 0.0, 870.0), 0.0)
+                .expect("painel");
+        painel.mudar_modulos(|p| p.mais(), 0.0);
+        let nicho = painel
+            .com_tipo(&projeto, &face, TipoDeMovel::Nicho, 0.0)
+            .expect("nicho");
+        assert_eq!(nicho.dividindo.as_ref().map(|p| p.modulos), Some(3));
+        let de_volta = nicho
+            .com_tipo(&projeto, &face, TipoDeMovel::Base, 0.0)
+            .expect("balcão");
+        assert_eq!(de_volta.dividindo.as_ref().map(|p| p.modulos), Some(3));
+        // 9 passa de 8 módulos: fora da faixa, cai no mínimo (2).
+        let mut fora = painel.clone();
+        fora.modulos_escolhidos = Some(9);
+        let minimo = fora
+            .com_tipo(&projeto, &face, TipoDeMovel::Base, 0.0)
+            .expect("balcão");
+        assert_eq!(minimo.dividindo.as_ref().map(|p| p.modulos), Some(2));
+    }
+
+    /// O número escolhido sobrevive a um tipo sem pergunta: com Aéreo em 3, Balcão (a altura de 2700 recusa) não tem
+    /// pergunta, e o Aéreo de novo volta com 3. A pergunta de um tipo com a faixa do número (Aéreo) fica com 3.
+    #[test]
+    fn numero_escolhido_passa_por_tipo_sem_pergunta() {
+        let (projeto, face) = sala_e_face_de_baixo();
+        let traco = ret(500.0, 3500.0, 300.0, 3000.0);
+        let painel = PainelDoMovelNovo::novo(&projeto, &face, traco, 0.0).expect("painel");
+        let mut aereo = painel
+            .com_tipo(&projeto, &face, TipoDeMovel::Aereo, 0.0)
+            .expect("aéreo");
+        assert_eq!(aereo.dividindo.as_ref().map(|p| p.modulos), Some(2));
+        aereo.mudar_modulos(|p| p.mais(), 0.0);
+        assert_eq!(aereo.modulos_escolhidos, Some(3));
+        assert_eq!(aereo.dividindo.as_ref().map(|p| p.modulos), Some(3));
+
+        let balcao = aereo
+            .com_tipo(&projeto, &face, TipoDeMovel::Base, 0.0)
+            .expect("balcão");
+        assert!(balcao.dividindo.is_none(), "a altura recusa o balcão");
+        assert!(balcao.impede().is_some(), "e a recusa aparece");
+        assert_eq!(balcao.modulos_escolhidos, Some(3), "o número não se perde");
+
+        let de_novo = balcao
+            .com_tipo(&projeto, &face, TipoDeMovel::Aereo, 0.0)
+            .expect("aéreo de novo");
+        assert_eq!(de_novo.dividindo.as_ref().map(|p| p.modulos), Some(3));
+        assert_eq!(de_novo.modulos_escolhidos, Some(3));
+    }
+
+    /// "Cancelar" (e Esc) não age por 500 ms depois do último "−" ou "+" com a pergunta na tela: 499 ms, sim; 500 ms,
+    /// não. Sem pergunta, nunca.
+    #[test]
+    fn cancelar_cedo_demais_so_nos_500_ms_depois_do_mais_ou_menos() {
+        let (projeto, face) = sala_e_face_de_baixo();
+        let mut painel =
+            PainelDoMovelNovo::novo(&projeto, &face, ret(500.0, 3500.0, 0.0, 870.0), 0.0)
+                .expect("painel");
+        assert!(!painel.cancelar_cedo_demais(0.0), "sem toque ainda");
+        painel.mudar_modulos(|p| p.mais(), 1000.0);
+        assert!(painel.cancelar_cedo_demais(1499.0), "499 ms depois: espera");
+        assert!(!painel.cancelar_cedo_demais(1500.0), "500 ms depois: age");
+        let mut sem =
+            PainelDoMovelNovo::novo(&projeto, &face, ret(500.0, 1300.0, 40.0, 870.0), 0.0)
+                .expect("painel");
+        sem.mudar_modulos(|p| p.mais(), 1000.0);
+        assert!(
+            !sem.cancelar_cedo_demais(1200.0),
+            "sem pergunta, nunca espera"
+        );
+    }
+
+    /// Sem a faixa de módulos, tudo como antes: um contorno de 800 não tem pergunta nem divisa. Com 3000 de altura
+    /// (acima do pé-direito do teste), não há pergunta e `impede` dá a frase da altura.
+    #[test]
+    fn traco_sem_oferta_fica_como_antes() {
+        let (projeto, face) = sala_e_face_de_baixo();
+        let balcao = PainelDoMovelNovo::novo(&projeto, &face, ret(500.0, 1300.0, 40.0, 870.0), 0.0)
+            .expect("painel");
+        assert!(balcao.dividindo.is_none());
+        assert!(balcao.divisas().is_empty());
+        assert_eq!(balcao.impede(), None);
+
+        let alto = ret(500.0, 3500.0, 0.0, 3000.0);
+        let painel = PainelDoMovelNovo::novo(&projeto, &face, alto, 0.0).expect("painel");
+        assert!(painel.dividindo.is_none(), "sem pergunta com a altura");
+        assert!(painel.divisas().is_empty());
+        // Só a altura impede a divisão: a frase que vale é a dela (o `Err` da oferta troca a recusa da prévia), e não a
+        // da largura, que a prévia diz primeiro.
+        let frase = painel.impede().expect("a recusa da altura");
+        assert!(frase.starts_with("A altura total de 3000 mm"), "{frase}");
+    }
+
+    /// Com a pergunta na tela, o erro do painel impede; a recusa da prévia não impede (ela não existe com a pergunta).
+    #[test]
+    fn erro_com_pergunta_impede() {
+        let (projeto, face) = sala_e_face_de_baixo();
+        let mut painel =
+            PainelDoMovelNovo::novo(&projeto, &face, ret(500.0, 3500.0, 0.0, 870.0), 0.0)
+                .expect("painel");
+        assert_eq!(painel.impede(), None);
+        painel.erro = Some("Não foi possível criar o móvel: teste.".to_owned());
+        assert_eq!(
+            painel.impede(),
+            Some("Não foi possível criar o móvel: teste.")
+        );
+    }
+
+    /// As frases depois de criar: os tipos no plural, e o aviso de ambiente com a frase dos módulos.
+    #[test]
+    fn frases_dos_modulos_novos() {
+        assert_eq!(
+            frase_dos_modulos_novos(TipoDeMovel::Base, 2, &[], false),
+            "2 balcões. A ferragem de união não entra na lista."
+        );
+        assert_eq!(
+            frase_dos_modulos_novos(TipoDeMovel::Base, 2, &[], true),
+            "2 balcões. A ferragem de união não entra na lista. Os móveis ficaram no ambiente da parede, que não é o deste cômodo."
+        );
+        assert_eq!(
+            frase_dos_modulos_novos(TipoDeMovel::Torre, 3, &[], false),
+            "3 torres. A ferragem de união não entra na lista."
+        );
+    }
+
     /// O palpite e a prévia do contorno de 800 x 870 mm: balcão, de 0 a 870 de altura, sem recusa.
     #[test]
     fn palpite_e_previa_do_contorno_de_balcao() {
         let (projeto, face) = sala_e_face_de_baixo();
-        let painel = PainelDoMovelNovo::novo(&projeto, &face, ret(500.0, 1300.0, 40.0, 870.0))
+        let painel = PainelDoMovelNovo::novo(&projeto, &face, ret(500.0, 1300.0, 40.0, 870.0), 0.0)
             .expect("painel");
         assert_eq!(painel.tipo, TipoDeMovel::Base);
         assert_eq!(painel.previa.retangulo, ret(500.0, 1300.0, 0.0, 870.0));
@@ -288,15 +551,16 @@ mod testes {
     #[test]
     fn com_tipo_refaz_a_previa_do_contorno() {
         let (projeto, face) = sala_e_face_de_baixo();
-        let inicial = PainelDoMovelNovo::novo(&projeto, &face, ret(500.0, 1300.0, 40.0, 870.0))
-            .expect("painel");
+        let inicial =
+            PainelDoMovelNovo::novo(&projeto, &face, ret(500.0, 1300.0, 40.0, 870.0), 0.0)
+                .expect("painel");
         let aereo = inicial
-            .com_tipo(&projeto, &face, TipoDeMovel::Aereo)
+            .com_tipo(&projeto, &face, TipoDeMovel::Aereo, 0.0)
             .expect("aéreo");
         assert_eq!(aereo.previa.retangulo, ret(500.0, 1300.0, 40.0, 870.0));
         assert_eq!(aereo.medidas(), "Largura 800 mm, altura 830 mm");
         let de_volta = aereo
-            .com_tipo(&projeto, &face, TipoDeMovel::Base)
+            .com_tipo(&projeto, &face, TipoDeMovel::Base, 0.0)
             .expect("balcão");
         assert_eq!(de_volta, inicial);
     }
@@ -306,8 +570,9 @@ mod testes {
     #[test]
     fn largura_quebrada_sai_com_uma_casa_e_virgula() {
         let (projeto, face) = sala_e_face_de_baixo();
-        let mut painel = PainelDoMovelNovo::novo(&projeto, &face, ret(500.0, 1300.0, 40.0, 870.0))
-            .expect("painel");
+        let mut painel =
+            PainelDoMovelNovo::novo(&projeto, &face, ret(500.0, 1300.0, 40.0, 870.0), 0.0)
+                .expect("painel");
         painel.previa.retangulo.x1 = 1297.5;
         assert_eq!(painel.medidas(), "Largura 797,5 mm, altura 870 mm");
         painel.previa.retangulo.x1 = 1296.96;
@@ -319,7 +584,7 @@ mod testes {
     #[test]
     fn contorno_estreito_e_recusado_com_a_frase_do_limite() {
         let (projeto, face) = sala_e_face_de_baixo();
-        let painel = PainelDoMovelNovo::novo(&projeto, &face, ret(500.0, 530.0, 40.0, 870.0))
+        let painel = PainelDoMovelNovo::novo(&projeto, &face, ret(500.0, 530.0, 40.0, 870.0), 0.0)
             .expect("painel");
         let frase = painel.previa.recusa.clone().expect("recusa");
         assert_eq!(painel.impede(), Some(frase.as_str()));
@@ -330,8 +595,9 @@ mod testes {
     #[test]
     fn erro_do_painel_impede_antes_da_recusa() {
         let (projeto, face) = sala_e_face_de_baixo();
-        let mut painel = PainelDoMovelNovo::novo(&projeto, &face, ret(500.0, 1300.0, 40.0, 870.0))
-            .expect("painel");
+        let mut painel =
+            PainelDoMovelNovo::novo(&projeto, &face, ret(500.0, 1300.0, 40.0, 870.0), 0.0)
+                .expect("painel");
         painel.erro = Some("Medida digitada.".to_owned());
         assert_eq!(painel.impede(), Some("Medida digitada."));
     }

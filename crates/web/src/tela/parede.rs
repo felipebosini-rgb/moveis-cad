@@ -41,7 +41,7 @@ use crate::medir_parede::{
     self as medir, PainelDaAbertura, PainelDaVista, PainelDoPeDireito, Pedido, ToqueNaVista,
     frase_do_pe_direito, frase_do_que_falta,
 };
-use crate::modulos_na_parede::frase_dos_modulos;
+use crate::modulos_na_parede::{frase_dos_modulos, frase_dos_modulos_ao_lado};
 use crate::movel_na_parede::{self as movel, PainelDoMovelNovo};
 use crate::movel_tocado::{
     CampoDoMovel, CotaDoMovel, PainelDoMovel, PedidoDoMovel, cotas_do_movel,
@@ -104,8 +104,8 @@ enum Resposta {
     /// Um ponto (gravado ou novo), uma cota ou outra abertura tocados com medida digitada no painel: o painel fica e
     /// o recado do painel pede a confirmação.
     Ocupado,
-    /// Abre este painel.
-    Abrir(PainelDaVista),
+    /// Abre este painel. Em `Box` porque ele é grande perto das outras variantes (`large_enum_variant` do clippy).
+    Abrir(Box<PainelDaVista>),
     /// Com medida digitada, o toque numa cota da própria abertura aberta: o foco vai para este campo (decisão 14).
     Foco(medir::Campo),
     /// O toque numa cota do próprio móvel aberto: o foco vai para o campo dela, sem reabrir o painel.
@@ -988,8 +988,10 @@ impl Vista {
         if self.volta_de_agora() {
             return;
         }
-        // Com a pergunta "Dividir em módulos?" na tela, só "−", "+", "Criar", "Voltar" e Esc agem: tecla, campo e
-        // Enter não fazem nada.
+        // Com a pergunta "Dividir em módulos?" (ou "Criar ao lado") na tela, só "−", "+", "Criar", um tipo da grade (no
+        // "Móvel novo", que refaz a pergunta), "Voltar" (no móvel tocado; Esc também fecha a pergunta dele, como "Voltar")
+        // e "Cancelar" ou Esc (no "Móvel novo") agem:
+        // tecla, campo e Enter não fazem nada.
         if self.pergunta_de_dividir() || self.novo_dividindo() {
             match acao {
                 AcaoDoPainel::MenosModulos => self.mudar_pergunta(|p| p.menos()),
@@ -1431,7 +1433,8 @@ impl Vista {
 
     /// "Criar N módulos" da pergunta "Dividir em módulos?": se toca cedo demais depois de a pergunta abrir (o segundo
     /// toque de um toque duplo em "Confirmar"), nada. Senão, `dividir_movel` numa edição, com o pedido e a face
-    /// relidos. Erro fica na pergunta; certo fecha, e a faixa diz `frase_dos_modulos`, com os avisos de todos os módulos.
+    /// relidos. Erro fica na pergunta; certo fecha, e a faixa diz `frase_dos_modulos` (ou `frase_dos_modulos_ao_lado`,
+    /// quando o móvel já tem peças e a pergunta é "Criar ao lado"), com os avisos de todos os módulos.
     fn criar_modulos(self, rolagem: &Cell<i32>) {
         if self.novo_dividindo() {
             return self.criar_modulos_do_novo(rolagem);
@@ -1447,6 +1450,7 @@ impl Vista {
             return;
         }
         let modulos = pergunta.modulos;
+        let ao_lado = pergunta.oferta.ao_lado.is_some();
         let (mudanca, canto) = match m.pedido() {
             Ok(PedidoDoMovel::Corrigir { mudanca, canto }) => (mudanca, canto),
             Ok(PedidoDoMovel::Nada) => {
@@ -1488,11 +1492,12 @@ impl Vista {
                         .collect(),
                     None => Vec::new(),
                 };
-                abas::avisar_folha(
-                    self.ctx,
-                    self.id,
-                    frase_dos_modulos(&m.nome, criados.moveis.len(), &avisos),
-                );
+                let frase = if ao_lado {
+                    frase_dos_modulos_ao_lado(&m.nome, modulos as usize, &avisos)
+                } else {
+                    frase_dos_modulos(&m.nome, criados.moveis.len(), &avisos)
+                };
+                abas::avisar_folha(self.ctx, self.id, frase);
             }
         }
     }
@@ -2068,18 +2073,17 @@ impl Vista {
                 AlvoDoToque::Ponto(_) | AlvoDoToque::Novo { .. } if digitado => Resposta::Ocupado,
                 AlvoDoToque::Vista(toque) if digitado => self.toque_com_digitado(toque),
                 AlvoDoToque::Ponto(id) => PainelDoPonto::existente(id, &d.face, d.estimados)
-                    .map_or(Resposta::Nada, |p| Resposta::Abrir(PainelDaVista::Ponto(p))),
+                    .map_or(Resposta::Nada, |p| {
+                        Resposta::Abrir(Box::new(PainelDaVista::Ponto(p)))
+                    }),
                 AlvoDoToque::Novo { x } => match armado {
-                    Some(tipo) => Resposta::Abrir(PainelDaVista::Ponto(PainelDoPonto::novo(
-                        tipo,
-                        x,
-                        &d.face,
-                        d.estimados,
+                    Some(tipo) => Resposta::Abrir(Box::new(PainelDaVista::Ponto(
+                        PainelDoPonto::novo(tipo, x, &d.face, d.estimados),
                     ))),
                     None => Resposta::Nada,
                 },
                 AlvoDoToque::Vista(toque) => medir::abrir(toque, &d.face, d.estimados)
-                    .map_or(Resposta::Nada, Resposta::Abrir),
+                    .map_or(Resposta::Nada, |painel| Resposta::Abrir(Box::new(painel))),
             }
         });
         match resposta {
@@ -2119,7 +2123,7 @@ impl Vista {
             }
             Resposta::Abrir(painel) => {
                 let posicao = self.lado_do_painel(&painel, Some(ponto), camera, tela);
-                self.abrir_painel(painel, posicao, rolagem);
+                self.abrir_painel(*painel, posicao, rolagem);
             }
         }
     }

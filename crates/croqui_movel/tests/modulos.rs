@@ -512,7 +512,7 @@ fn modulos_fora_da_faixa_sao_recusados_na_divisao() {
 }
 
 #[test]
-fn com_uma_prateleira_nao_ha_oferta_e_a_correcao_recusa_com_a_frase_de_hoje() {
+fn com_uma_prateleira_a_oferta_e_ao_lado_e_a_correcao_recusa_com_a_frase_de_hoje() {
     let mut c = cena(0.0);
     let id = balcao(&mut c);
     let f = face_da_sala(&c);
@@ -523,12 +523,7 @@ fn com_uma_prateleira_nao_ha_oferta_e_a_correcao_recusa_com_a_frase_de_hoje() {
         &mut IdsAleatorios,
     )
     .expect("a prateleira é posta");
-    assert!(
-        oferta(&c, id, largura(3000.0), Canto::Esquerdo)
-            .expect("sem erro")
-            .is_none(),
-        "móvel com prateleira não se divide"
-    );
+    oferta_ao_lado_sem_dividir(&c, id, "móvel com prateleira");
     assert_eq!(
         frase(corrigir(&mut c, id, largura(3000.0), Canto::Esquerdo)),
         "A largura de 3000 mm passa do tamanho da chapa (2750 × 1850 mm)."
@@ -536,7 +531,7 @@ fn com_uma_prateleira_nao_ha_oferta_e_a_correcao_recusa_com_a_frase_de_hoje() {
 }
 
 #[test]
-fn com_bancada_nao_ha_oferta() {
+fn com_bancada_a_oferta_e_ao_lado() {
     let mut c = cena(0.0);
     let id = balcao(&mut c);
     let material = c
@@ -557,11 +552,7 @@ fn com_bancada_nao_ha_oferta() {
             Ok(())
         })
         .expect("a bancada");
-    assert!(
-        oferta(&c, id, largura(3000.0), Canto::Esquerdo)
-            .expect("sem erro")
-            .is_none()
-    );
+    oferta_ao_lado_sem_dividir(&c, id, "móvel com bancada");
     assert_eq!(
         frase(corrigir(&mut c, id, largura(3000.0), Canto::Esquerdo)),
         "A largura de 3000 mm passa do tamanho da chapa (2750 × 1850 mm)."
@@ -584,7 +575,7 @@ fn balcao_em_l_nao_tem_oferta_e_a_correcao_recusa_com_a_frase_do_windows() {
 }
 
 #[test]
-fn chapa_manual_no_movel_nao_tem_oferta() {
+fn chapa_manual_no_movel_a_oferta_e_ao_lado() {
     let mut c = cena(0.0);
     let id = balcao(&mut c);
     let (material, numero) = {
@@ -622,12 +613,7 @@ fn chapa_manual_no_movel_nao_tem_oferta() {
             Ok(())
         })
         .expect("a chapa manual");
-    assert!(
-        oferta(&c, id, largura(3000.0), Canto::Esquerdo)
-            .expect("sem erro")
-            .is_none(),
-        "móvel com chapa manual não se divide"
-    );
+    oferta_ao_lado_sem_dividir(&c, id, "móvel com chapa manual");
     assert_eq!(
         frase(corrigir(&mut c, id, largura(3000.0), Canto::Esquerdo)),
         "A largura de 3000 mm passa do tamanho da chapa (2750 × 1850 mm)."
@@ -964,6 +950,28 @@ fn ja_passa_do_canto(c: &Cena, id: Id<Movel>, canto: Canto, quanto: f64) {
     );
 }
 
+/// Móvel com peças: a oferta é "ao lado" (`ao_lado`, do móvel que fica), e nada foi criado.
+fn oferta_ao_lado_sem_dividir(c: &Cena, id: Id<Movel>, quem: &str) {
+    let o = oferta(c, id, largura(3000.0), Canto::Esquerdo)
+        .expect("sem erro")
+        .expect(quem);
+    assert!(o.ao_lado.is_some(), "{quem}: a oferta é ao lado");
+    assert!(
+        perto(visto(c, id).largura, 2000.0),
+        "{quem}: o móvel fica com 2000"
+    );
+}
+
+/// Móvel com peças: a oferta é "ao lado", e a correção segue recusando com a frase da chapa.
+fn oferta_ao_lado_e_correcao_pela_chapa(c: &mut Cena, id: Id<Movel>, quem: &str) {
+    oferta_ao_lado_sem_dividir(c, id, quem);
+    assert_eq!(
+        frase(corrigir(c, id, largura(3000.0), Canto::Esquerdo)),
+        "A largura de 3000 mm passa do tamanho da chapa (2750 × 1850 mm).",
+        "{quem}"
+    );
+}
+
 /// Móvel que já passa do canto: sem oferta, a divisão recusa e a correção diz a frase da chapa.
 fn sem_oferta_e_correcao_pela_chapa(c: &mut Cena, id: Id<Movel>, canto: Canto) {
     assert!(
@@ -1094,7 +1102,7 @@ fn a_mesma_largura_com_chapa_menor_nao_tem_oferta_e_a_correcao_diz_a_chapa() {
 }
 
 #[test]
-fn ferragem_de_outro_movel_presa_a_chapa_deste_nao_deixa_dividir() {
+fn ferragem_de_outro_movel_presa_a_chapa_deste_a_oferta_e_ao_lado() {
     let mut c = cena(0.0);
     let id = balcao(&mut c);
     let outro = criar(&mut c, TipoDeMovel::Base, ret(2300.0, 3300.0, 0.0, 870.0));
@@ -1120,7 +1128,7 @@ fn ferragem_de_outro_movel_presa_a_chapa_deste_nao_deixa_dividir() {
             Ok(())
         })
         .expect("a ferragem à mão");
-    sem_oferta_e_correcao_pela_chapa(&mut c, id, Canto::Esquerdo);
+    oferta_ao_lado_e_correcao_pela_chapa(&mut c, id, "ferragem de outro móvel");
 }
 
 #[test]
@@ -1242,7 +1250,7 @@ fn porta_no_vao_raiz(c: &mut Cena, id: Id<Movel>, lado: LadoPorta) {
 }
 
 #[test]
-fn com_par_de_portas_nao_ha_oferta() {
+fn com_par_de_portas_a_oferta_e_ao_lado() {
     let mut c = cena(0.0);
     let id = balcao(&mut c);
     porta_no_vao_raiz(&mut c, id, LadoPorta::Esquerda);
@@ -1253,7 +1261,7 @@ fn com_par_de_portas_nao_ha_oferta() {
         .and_then(|m| m.receita.as_ref())
         .map(|r| r.trechos[0].frentes.len());
     assert_eq!(frentes, Some(2), "o par de portas está no móvel");
-    sem_oferta_e_correcao_pela_chapa(&mut c, id, Canto::Esquerdo);
+    oferta_ao_lado_e_correcao_pela_chapa(&mut c, id, "com par de portas");
 }
 
 #[test]

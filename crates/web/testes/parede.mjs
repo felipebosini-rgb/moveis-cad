@@ -124,7 +124,7 @@
 //      inteiros e numa linha, o miolo sem rolar e as frases na janela (capturas parede-48-pergunta-402, -375 e -1024); "Voltar"
 //      e Esc devolvem o painel com 3000; um toque duplo em "Confirmar" não cria; "Criar 2 módulos" fecha o painel, a faixa
 //      diz a frase e o projeto tem dois balcões de 1500 mm (captura parede-48-criados-402); "Desfazer" devolve o projeto
-//      igual; com divisória no balcão, 3000 continua dando o erro de sempre, sem pergunta; dois toques em "Voltar" (402,
+//      igual; com divisória no balcão, 3000 pergunta "Criar ao lado" (M6b), sem erro; dois toques em "Voltar" (402,
 //      375, 1024 e 820 x 1180) deixam o painel com 3000; o toque duplo em "Confirmar" cai no ponto comum às duas caixas
 //      ("Criar 2 módulos" e "Confirmar"); com a pergunta na tela, "Salvar alterações" e "Móvel" dizem "Crie os módulos ou
 //      toque em Voltar primeiro."; a cota da largura não muda a pergunta, e depois de criar a vista mostra os dois balcões;
@@ -141,6 +141,11 @@
 //      prévia (c); dois cliques seguidos em "Criar 2 módulos", "Nicho", "+" e "−" a 820 x 1180, com o traço de 4001 (d); "Balcão"
 //      recusado no meio da pergunta de "Aéreo", e "Aéreo" de volta com 3 (e); 820 x 1180 com a pergunta à vista (f);
 //  43e, acréscimo (1024 x 768, com o aéreo): o "0" e a vírgula são conferidos rolando o miolo (`conferirRolagem43e`);
+//  50 (M6b, móvel com peças): balcão de 800 com divisória e 3000: "Criar ao lado 1 módulo vazio de 2200 mm?", "+" e
+//      "Voltar", a pergunta em 402 e 375 (capturas parede-50-402.png e -375.png), "Criar 1 módulo" (o balcão fica, o
+//      vazio encosta) e "Desfazer"; "Do canto direito" 100 (balcão em 3101, vazio em 901, parede de 4001); o caso 3b, sem
+//      distância digitada (o balcão não sai do lugar, vazio em 901); 2800 com 2600 no balcão
+//      (diferença de 200: erro no painel, nada gravado);
 //  os blocos 3, 14 e 28 também rodam "(com movimento)", com o mesmo corpo (a passagem anima de verdade);
 //  por último: nenhum erro no console.
 // Capturas nos blocos 1, 2, 7, 8, 13, 14, 16, 18, 20, 21, 23, 30, 30b, 37 (ponto-grade-*, ponto-novo-*) e 39
@@ -6939,7 +6944,7 @@ async function conferirPergunta48(pagina, tamanho, rotulo) {
   confere(medidas.lateral <= 0, `48. ${rotulo}: sem rolagem lateral na página (${medidas.lateral} px)`);
 }
 
-await bloco('48 balcão de 3000 (mais largo que a chapa): a pergunta "Dividir em módulos?", "−", "+", "Voltar", criar e desfazer; com divisória, o erro de sempre', async (contexto, erros) => {
+await bloco('48 balcão de 3000 (mais largo que a chapa): a pergunta "Dividir em módulos?", "−", "+", "Voltar", criar e desfazer; com divisória, "Criar ao lado" (M6b)', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Pergunta dividir');
   await balcaoNaSala(pagina);
@@ -7136,7 +7141,8 @@ await bloco('48 balcão de 3000 (mais largo que a chapa): a pergunta "Dividir em
     confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), `48. toque duplo em "Voltar" (${rotulo}): o projeto é o de antes`);
   }
 
-  // Com uma divisória no balcão, 3000 continua dando o erro de sempre, sem pergunta.
+  // Com uma divisória no balcão (de 800 mm), 3000 pergunta "Criar ao lado" (M6b): a diferença de 2200 mm vira 1 módulo
+  // vazio ao lado, e o balcão fica como está. O bloco 50 confere o resto (o "+", a receita, o erro abaixo de 300 mm).
   const comDivisoria = await paginaNova(contexto, erros);
   await novoProjeto(comDivisoria, 'Pergunta com divisoria');
   await balcaoComDivisoria(comDivisoria);
@@ -7147,12 +7153,8 @@ await bloco('48 balcão de 3000 (mais largo que a chapa): a pergunta "Dividir em
   await botaoDoPainel(comDivisoria, 'Confirmar').click();
   await comDivisoria.waitForTimeout(300);
   confere(
-    !(await estaNaDivisao48(comDivisoria)) && (await erroDoPainel(comDivisoria)).length > 0,
-    '48. com divisória, 3000 dá o erro de sempre, sem pergunta',
-  );
-  confere(
-    (await erroDoPainel(comDivisoria)).includes('passa do tamanho da chapa'),
-    `48. com divisória, o erro diz "passa do tamanho da chapa" (${await erroDoPainel(comDivisoria)})`,
+    (await textoDoPainel(comDivisoria)).includes('Criar ao lado 1 módulo vazio de 2200 mm?') && (await erroDoPainel(comDivisoria)) === '',
+    `48. com divisória, 3000 pergunta "Criar ao lado 1 módulo vazio de 2200 mm?", sem erro (${(await textoDoPainel(comDivisoria)).slice(0, 200)})`,
   );
 
   // Com "Móvel" ligado e a pergunta na tela (1024 x 768): um risco reto na parede, fora do balcão, é recusado com a frase
@@ -7842,9 +7844,13 @@ await bloco('49b traço de 3000: Esc e "Desfazer" com a pergunta só tiram a pr�
   await pagina.waitForTimeout(600);
   const menos4 = await botaoDoPainel(pagina, 'Menos módulos').boundingBox();
   const baixo = { x: menos4.x + menos4.width / 2, y: menos4.y + menos4.height - 6 };
+  // O relógio da página fica parado nestes dois toques (`fixarRelogio`): o "Cancelar" do segundo não age nos 500 ms
+  // depois do "−", sem depender da pressa da máquina. Solta logo depois.
+  await fixarRelogio(pagina);
   await pagina.mouse.click(baixo.x, baixo.y);
   await pagina.mouse.click(baixo.x, baixo.y);
   await pagina.waitForTimeout(400);
+  await soltarRelogio(pagina);
   confere(
     (await estaNaDivisao48(pagina)) && (await textoDoPainel(pagina)).includes('Criar 3 módulos'),
     `49b. (d) toque duplo na borda de baixo de "−": o segundo cai em "Cancelar", que não age; a pergunta segue com 3 (${(await textoDoPainel(pagina)).slice(0, 200)})`,
@@ -7891,6 +7897,268 @@ await bloco('49b traço de 3000: Esc e "Desfazer" com a pergunta só tiram a pr�
   await botaoDoPainel(pagina, 'Cancelar').click();
   await pagina.waitForTimeout(300);
   confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '49b. (f) "Cancelar" no fim não grava nada');
+}, { escala: 2 });
+
+// Fixa o relógio da página (Date.now) no instante de agora; `soltarRelogio` devolve o de verdade. Só para um teste que
+// depende de passar de 500 ms (o "Cancelar" depois do "−"), sem contar com a pressa da máquina.
+async function fixarRelogio(pagina) {
+  await pagina.evaluate(() => {
+    window.__dateNowReal = window.__dateNowReal ?? Date.now;
+    const agora = Date.now();
+    Date.now = () => agora;
+  });
+}
+async function soltarRelogio(pagina) {
+  await pagina.evaluate(() => {
+    if (window.__dateNowReal) Date.now = window.__dateNowReal;
+  });
+}
+
+// M6b (50): balcão de 800 com divisória e largura maior que a chapa: "Criar ao lado" no lugar da pergunta de dividir. A
+// diferença (2200 mm) vira 1 módulo vazio ao lado; o balcão fica como está. Sala de 4001 do bloco 48 (`balcaoComDivisoria`:
+// o balcão de 500 a 1300 mm, a divisória a 900 mm).
+const TOTAL_50 = '3000 mm passa da chapa (2750 × 1850 mm).';
+const ESTE_BALCAO_50 = 'Este balcão já tem peças por dentro e fica com 800 mm.';
+const CRIAR_1_50 = 'Criar ao lado 1 módulo vazio de 2200 mm?';
+const CRIAR_2_50 = 'Criar ao lado 2 módulos vazios de 1100 mm?';
+const UNIAO_50 = 'A ferragem que une os módulos ainda não é gerada pelo programa';
+const FAIXA_1_50 = 'Balcão com 1 módulo vazio ao lado. A ferragem de união não entra na lista.';
+const estaNaPergunta50 = async (pagina) => (await textoDoPainel(pagina)).includes('Criar ao lado ');
+// A largura (soma das caixas da receita) e o x da translação, em mm, de um móvel do projeto exportado.
+const largura50 = (m) => (m?.receita?.trechos ?? []).reduce((soma, t) => soma + (t.caixa?.largura ?? 0), 0);
+const x50 = (m) => m?.posicao?.translacao?.[0] ?? null;
+const perto50 = (a, b) => a !== null && b !== null && Math.abs(a - b) <= 2;
+// O x da face, em mm, da esquerda do móvel: a translação tem a rotação de -1 em X (o eixo da face vai para o outro lado),
+// e o balcão de antes começa em 500 mm (a sala de 4000 do bloco).
+const faceEsq50 = (m, balcaoAntes) => 500 + x50(balcaoAntes) - x50(m);
+// O interior e as frentes do trecho reto (`receita.trechos[0]`): o `Movel` não tem `interior`. No JSON, o interior é
+// `{no, conteudo: {tipo: "livre" | "dividido", valor}}`, e as frentes são uma lista que sempre sai gravada (vazia ou não).
+const interiorDoTrecho50 = (m) => m?.receita?.trechos?.[0]?.interior;
+const frentesDoTrecho50 = (m) => m?.receita?.trechos?.[0]?.frentes;
+// A junção: a borda do balcão e a do módulo com folga de 0,01 mm. A folga de 2 mm (`perto50`) fica só para o número que
+// vem do toque.
+const encosta50 = (a, b) => a !== null && b !== null && Math.abs(a - b) <= 0.01;
+// Módulo vazio: `frentes` gravada como lista vazia (se o campo faltar, falha); o interior é livre e sem itens; sem bancada.
+const ehModuloVazio50 = (m) => {
+  const t = m?.receita?.trechos?.[0];
+  return (
+    Array.isArray(t?.frentes) &&
+    t.frentes.length === 0 &&
+    t?.interior?.conteudo?.tipo === 'livre' &&
+    Array.isArray(t.interior.conteudo.valor) &&
+    t.interior.conteudo.valor.length === 0 &&
+    m.bancada === undefined
+  );
+};
+// A translação de um móvel igual à de outro, número por número (===).
+const translacaoIgual50 = (a, b) =>
+  Array.isArray(a?.posicao?.translacao) &&
+  Array.isArray(b?.posicao?.translacao) &&
+  a.posicao.translacao.length === b.posicao.translacao.length &&
+  a.posicao.translacao.every((v, i) => v === b.posicao.translacao[i]);
+
+// A pergunta "Criar ao lado" (M6b): a frase em negrito, "−", "+", "Voltar" e "Criar 1 módulo" à vista e sem rolar; as
+// outras frases podem rolar.
+async function conferirPergunta50(pagina, tamanho, rotulo) {
+  await conferirBotoes47(pagina, tamanho, ['Voltar', 'Criar 1 módulo'], `pergunta 50 ${rotulo}`);
+  await conferirMaisMenos48(pagina, tamanho, rotulo);
+  const medidas = await pagina.evaluate(() => {
+    const miolo = document.querySelector('section.painel-croqui .painel-miolo');
+    const m = miolo ? miolo.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+    const pergunta = [...document.querySelectorAll('section.painel-croqui .painel-frase strong')].find((e) =>
+      e.textContent.startsWith('Criar ao lado '),
+    );
+    const r = pergunta ? pergunta.getBoundingClientRect() : null;
+    return {
+      pergunta: r !== null && r.top >= m.top - 1 && r.bottom <= m.bottom + 1 && r.left >= 0 && r.right <= window.innerWidth,
+      lateral: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  const titulo = await painelDaVista(pagina).locator('.painel-titulo').boundingBox();
+  confere(
+    titulo !== null && titulo.x >= 0 && titulo.x + titulo.width <= tamanho.width && titulo.y >= 0 && titulo.y + titulo.height <= tamanho.height,
+    `50. ${rotulo}: o título do painel está inteiro na janela (${JSON.stringify(titulo)})`,
+  );
+  confere(medidas.pergunta, `50. ${rotulo}: a frase "Criar ao lado" em negrito está à vista no miolo`);
+  confere(medidas.lateral <= 0, `50. ${rotulo}: sem rolagem lateral na página (${medidas.lateral} px)`);
+}
+
+await bloco('50 balcão com divisória e largura maior que a chapa: "Criar ao lado" pergunta, "+" e "Voltar"; "Criar 1 módulo" (o balcão fica, o módulo vazio encosta); "Do canto direito"; diferença menor que 300; 402 e 375', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Criar ao lado');
+  await balcaoComDivisoria(pagina);
+  const antes = await exportarProjeto(pagina);
+  confere(moveisDoProjeto(antes).length === 1, `50. a sala tem um balcão com divisória (${moveisDoProjeto(antes).length})`);
+  const balcao = moveisDoProjeto(antes)[0];
+  confere(perto50(largura50(balcao), 800), `50. o balcão tem 800 mm (${largura50(balcao)})`);
+
+  // 1. Largura 3000: a pergunta com as frases, sem erro e sem teclado; "−" desabilitado com 1; "+" leva a 2; "Voltar"
+  // devolve o painel com 3000.
+  await tocarNaVista(pagina, ...P46_TOQUE_VAO);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '3000');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+  let texto = await textoDoPainel(pagina);
+  confere(await estaNaPergunta50(pagina), `50. 3000 com divisória abre a pergunta "Criar ao lado" (${texto.slice(0, 200)})`);
+  for (const frase of [TOTAL_50, ESTE_BALCAO_50, CRIAR_1_50, UNIAO_50]) {
+    confere(texto.includes(frase), `50. a pergunta traz "${frase}"`);
+  }
+  confere((await erroDoPainel(pagina)) === '', '50. a pergunta não tem erro');
+  confere(!(await temTeclado(pagina)), '50. a pergunta não tem teclado');
+  confere(await botaoDoPainel(pagina, 'Menos módulos').isDisabled(), '50. "−" desabilitado com 1 módulo');
+  await botaoDoPainel(pagina, 'Mais módulos').click();
+  await pagina.waitForTimeout(600);
+  texto = await textoDoPainel(pagina);
+  confere(texto.includes(CRIAR_2_50) && texto.includes('Criar 2 módulos'), `50. "+" leva a 2 módulos de 1100 mm (${texto.slice(0, 200)})`);
+  await botaoDoPainel(pagina, 'Voltar').click();
+  await pagina.waitForTimeout(600);
+  confere(
+    !(await estaNaPergunta50(pagina)) && (await numeroDoCampo(pagina, 'Largura')) === 3000,
+    '50. "Voltar" devolve o painel com 3000',
+  );
+
+  // 5. A pergunta de novo, em 402 x 714 e 375 x 667: à vista, com captura. Depois, de volta a 1180 x 820.
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+  confere(await estaNaPergunta50(pagina), '50. "Confirmar" abre a pergunta de novo');
+  for (const tamanho of [IPHONE_402, { width: 375, height: 667 }]) {
+    const rotulo = `${tamanho.width} x ${tamanho.height}`;
+    await pagina.setViewportSize(tamanho);
+    await pagina.waitForTimeout(400);
+    await conferirPergunta50(pagina, tamanho, rotulo);
+    await capturar(pagina, `parede-50-${tamanho.width}.png`);
+  }
+  await pagina.setViewportSize({ width: 1180, height: 820 });
+  await pagina.waitForTimeout(600);
+
+  // 2. "Criar 1 módulo": a faixa diz a frase; o balcão fica com 800 no lugar (x 500); o módulo vazio de 2200 encosta à
+  // direita dele (x 1300) e a vista mostra os dois; "Desfazer" uma vez devolve o projeto igual ao de antes.
+  const formasAntes = await formasDaVista(pagina);
+  await botaoDoPainel(pagina, 'Criar 1 módulo').click();
+  await pagina.waitForTimeout(300);
+  confere(await painelSumiu(pagina), '50. "Criar 1 módulo" fecha o painel');
+  confere((await textoDaFaixa(pagina)).includes(FAIXA_1_50), `50. a faixa diz "${FAIXA_1_50}" (${await textoDaFaixa(pagina)})`);
+  await pagina.waitForTimeout(300);
+  confere((await formasDaVista(pagina)) > formasAntes, `50. a vista mostra o módulo novo (formas ${formasAntes} -> ${await formasDaVista(pagina)})`);
+  const criado = moveisDoProjeto(await exportarProjeto(pagina));
+  confere(criado.length === 2, `50. o projeto tem dois móveis (${criado.length})`);
+  const fica = criado.find((m) => perto50(largura50(m), 800));
+  const novo = criado.find((m) => perto50(largura50(m), 2200));
+  confere(fica !== undefined && translacaoIgual50(fica, balcao), `50. o balcão fica no mesmo lugar: a translação é igual à de antes (${JSON.stringify(fica?.posicao?.translacao)} de ${JSON.stringify(balcao?.posicao?.translacao)})`);
+  confere(interiorDoTrecho50(balcao)?.conteudo?.tipo === 'dividido', '50. o balcão de antes tem a divisória no interior (sem ela, o resto não prova nada)');
+  confere(fica !== undefined && isDeepStrictEqual(interiorDoTrecho50(fica), interiorDoTrecho50(balcao)), '50. o balcão tem o mesmo interior de antes (receita.trechos[0].interior)');
+  confere(fica !== undefined && isDeepStrictEqual(frentesDoTrecho50(fica), frentesDoTrecho50(balcao)), '50. o balcão tem as mesmas frentes de antes (receita.trechos[0].frentes)');
+  confere(novo !== undefined && ehModuloVazio50(novo), '50. o módulo novo é vazio: frentes = [] gravado, interior livre sem itens, sem bancada');
+  // A borda direita do balcão (o x da face onde ele acaba) é a esquerda dele mais a largura: o módulo vazio encosta nela.
+  const bordaDoBalcao50 = faceEsq50(balcao, balcao) + largura50(balcao);
+  confere(novo !== undefined && encosta50(faceEsq50(novo, balcao), bordaDoBalcao50), `50. o módulo vazio de 2200 encosta à borda direita do balcão, em ${bordaDoBalcao50} (${faceEsq50(novo, balcao)})`);
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '50. "Desfazer" devolve o projeto igual ao de antes');
+
+  // 3. "Do canto direito" com 100 digitado e largura 3000: a mesma pergunta. Com a distância digitada, o conjunto vai para
+  // ela: "Criar 1 módulo" leva o balcão a 3101 (parede de 4001 mm: 4001 - 100 - 800) e o módulo vazio nasce à esquerda
+  // dele, em 901 (3101 - 2200).
+  // "Desfazer" devolve o projeto igual. (O caso sem distância digitada é o 3b, logo abaixo.)
+  await tocarNaVista(pagina, ...P46_TOQUE_VAO);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Do canto direito').click();
+  await digitarNoTeclado(pagina, '100');
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '3000');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+  confere(
+    (await estaNaPergunta50(pagina)) && (await textoDoPainel(pagina)).includes(CRIAR_1_50),
+    `50. "Do canto direito" 100 com 3000 abre a mesma pergunta (${(await textoDoPainel(pagina)).slice(0, 200)})`,
+  );
+  await pagina.waitForTimeout(600);
+  await botaoDoPainel(pagina, 'Criar 1 módulo').click();
+  await pagina.waitForTimeout(300);
+  const noCanto = moveisDoProjeto(await exportarProjeto(pagina));
+  const balcaoDoCanto = noCanto.find((m) => perto50(largura50(m), 800));
+  const novoDoCanto = noCanto.find((m) => perto50(largura50(m), 2200));
+  confere(encosta50(faceEsq50(balcaoDoCanto, balcao), 3101), `50. canto direito: o balcão fica em 3101 (${faceEsq50(balcaoDoCanto, balcao)})`);
+  confere(encosta50(faceEsq50(novoDoCanto, balcao), 901), `50. canto direito: o módulo vazio nasce à esquerda, em 901 (${faceEsq50(novoDoCanto, balcao)})`);
+  confere(novoDoCanto !== undefined && ehModuloVazio50(novoDoCanto), '50. canto direito: o módulo novo é vazio (frentes = [], interior livre sem itens, sem bancada)');
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '50. canto direito: "Desfazer" devolve o projeto igual');
+
+  // 3b. Canto direito SEM distância digitada: "Confirmar" com 100 leva o balcão ao canto (3101); depois toca nele, toca
+  // "Do canto direito" sem digitar (passa o canto para a direita), digita só a largura 3000 e "Criar 1 módulo". O balcão
+  // tem de ficar igual ao exportado antes (===, número por número) e o módulo vazio encosta à esquerda dele, em 901.
+  // "Desfazer" devolve o projeto de antes da criação.
+  await tocarNaVista(pagina, ...P46_TOQUE_VAO);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Do canto direito').click();
+  await digitarNoTeclado(pagina, '100');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+  const noCantoAntes = moveisDoProjeto(await exportarProjeto(pagina));
+  const balcaoNoCanto = noCantoAntes.find((m) => perto50(largura50(m), 800));
+  confere(balcaoNoCanto !== undefined && encosta50(faceEsq50(balcaoNoCanto, balcao), 3101), `50. 3b: "Do canto direito" 100 leva o balcão a 3101 (${balcaoNoCanto ? faceEsq50(balcaoNoCanto, balcao) : 'sem balcão'})`);
+  const antesDeCriar = await exportarProjeto(pagina);
+  // O balcão agora vai de 3101 a 3901: o toque no corpo, 200 mm da esquerda dele (3301), como o [700, 400] de antes; 3500 cai
+  // na divisória, que agora está a 400 mm da esquerda dele.
+  await tocarNaVista(pagina, 3301, 400);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Do canto direito').click();
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '3000');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+  confere(
+    (await estaNaPergunta50(pagina)) && (await textoDoPainel(pagina)).includes(CRIAR_1_50),
+    `50. 3b: canto direito sem distância digitada e 3000 abrem a mesma pergunta (${(await textoDoPainel(pagina)).slice(0, 200)})`,
+  );
+  await pagina.waitForTimeout(600);
+  await botaoDoPainel(pagina, 'Criar 1 módulo').click();
+  await pagina.waitForTimeout(300);
+  const depoisDoCanto = moveisDoProjeto(await exportarProjeto(pagina));
+  const balcaoDepois = depoisDoCanto.find((m) => perto50(largura50(m), 800));
+  const novoDepois = depoisDoCanto.find((m) => perto50(largura50(m), 2200));
+  confere(
+    balcaoDepois !== undefined && balcaoNoCanto !== undefined && translacaoIgual50(balcaoDepois, balcaoNoCanto),
+    `50. 3b: o balcão não sai do lugar: a translação é igual à exportada (${JSON.stringify(balcaoDepois?.posicao?.translacao)} de ${JSON.stringify(balcaoNoCanto?.posicao?.translacao)})`,
+  );
+  confere(novoDepois !== undefined && encosta50(faceEsq50(novoDepois, balcao), 901), `50. 3b: o módulo vazio encosta à esquerda do balcão, em 901 (${novoDepois ? faceEsq50(novoDepois, balcao) : 'sem módulo'})`);
+  confere(novoDepois !== undefined && ehModuloVazio50(novoDepois), '50. 3b: o módulo novo é vazio (frentes = [], interior livre sem itens, sem bancada)');
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere(isDeepStrictEqual(antesDeCriar, await exportarProjeto(pagina)), '50. 3b: "Desfazer" devolve o projeto de antes da criação');
+  // Um "Desfazer" a mais desfaz o canto (o balcão volta a 500, onde o bloco 4 começa).
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '50. 3b: o segundo "Desfazer" devolve o balcão ao lugar de antes (projeto igual ao de antes do canto)');
+
+  // 4. Diferença menor que 300: o balcão vai para 2600 (cabe na chapa); com 2800, a diferença é 200: o erro no painel,
+  // sem pergunta, com 2800 no campo, e "Cancelar" não grava nada.
+  await tocarNaVista(pagina, ...P46_TOQUE_VAO);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '2600');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+  const com2600 = await exportarProjeto(pagina);
+  confere(perto50(largura50(moveisDoProjeto(com2600)[0]), 2600), `50. o balcão vai para 2600 (${largura50(moveisDoProjeto(com2600)[0])})`);
+  await tocarNaVista(pagina, ...P46_TOQUE_VAO);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '2800');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+  const erro = await erroDoPainel(pagina);
+  confere(
+    !(await estaNaPergunta50(pagina)) && erro.includes('é menor que um módulo (mínimo 300 mm)') && erro.includes('200 mm'),
+    `50. com 2800 (diferença de 200 mm): o erro no painel, sem pergunta (${erro || (await textoDoPainel(pagina)).slice(0, 200)})`,
+  );
+  confere((await numeroDoCampo(pagina, 'Largura')) === 2800, '50. o 2800 digitado fica no campo');
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await pagina.waitForTimeout(300);
+  confere(isDeepStrictEqual(com2600, await exportarProjeto(pagina)), '50. o erro não grava nada ("Cancelar")');
 }, { escala: 2 });
 
 await navegador.close();

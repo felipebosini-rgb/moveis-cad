@@ -32,6 +32,10 @@
 //! os módulos lado a lado num passo só de desfazer. Sem oferta, [`corrigir_movel`] segue como antes.
 //! No traço riscado, [`oferta_no_traco`] faz a mesma conta sem gravar, e [`criar_modulos`] cria os
 //! módulos de uma vez: um móvel pequeno no começo do traço e depois a divisão com a largura do traço.
+//!
+//! Móvel com peças (porta, divisória, prateleira, bancada, chapa à mão) não se divide: a mesma oferta
+//! vem com `ao_lado` ([`AoLado`]), e [`dividir_movel`] põe os módulos novos, vazios, ao lado dele, com
+//! o móvel que tinha peças no lugar dele.
 
 #![forbid(unsafe_code)]
 
@@ -48,7 +52,7 @@ pub use apagar::apagar_movel;
 pub use avisos::{AvisoDoMovel, avisos};
 pub use corrigir::{MudancaDoMovel, corrigir_movel};
 pub use modulos::{
-    ModulosCriados, ModulosDoTraco, OfertaDeModulos, criar_modulos, dividir_movel,
+    AoLado, ModulosCriados, ModulosDoTraco, OfertaDeModulos, criar_modulos, dividir_movel,
     oferta_de_modulos, oferta_no_traco,
 };
 pub use na_face::{MovelDaFace, moveis_da_face};

@@ -114,6 +114,18 @@ impl Correcao {
         self.mud_larg
     }
 
+    /// A distância do canto que o móvel tem hoje, em mm, exata e sem a conta da correção. A divisão ao
+    /// lado a usa quando a distância não foi digitada: o móvel que fica não sai do lugar, nem um bit.
+    pub(crate) fn distancia_atual(&self) -> f64 {
+        self.m.distancia
+    }
+
+    /// Se a distância do canto muda de fato (menos de 0,05 mm é igual). Quando não muda, o que fica
+    /// não sai do lugar, mesmo com a distância digitada.
+    pub(crate) fn muda_distancia(&self) -> bool {
+        self.mud_dist
+    }
+
     /// Se a receita das chapas muda: largura, altura ou profundidade.
     pub(crate) fn muda_receita(&self) -> bool {
         self.mud_larg || self.mud_alt || self.mud_prof

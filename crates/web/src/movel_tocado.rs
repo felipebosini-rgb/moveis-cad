@@ -310,7 +310,7 @@ impl PainelDoMovel {
     /// Abre a pergunta com a oferta (tira o erro).
     pub fn perguntar_modulos(&mut self, oferta: OfertaDeModulos, agora_ms: f64) {
         self.erro = None;
-        self.dividindo = Some(PerguntaDeModulos::nova(oferta, agora_ms));
+        self.dividindo = Some(PerguntaDeModulos::nova(oferta, self.nome.clone(), agora_ms));
     }
 
     /// Se uma pergunta (de apagar ou de dividir) esconde os campos.
@@ -2229,6 +2229,7 @@ mod testes {
             minimo: 2,
             maximo: 8,
             sem_aviso: None,
+            ao_lado: None,
         };
         p.perguntar_modulos(oferta, 0.0);
         assert!(p.perguntando());
@@ -2253,6 +2254,7 @@ mod testes {
             minimo: 2,
             maximo: 8,
             sem_aviso: None,
+            ao_lado: None,
         };
         p.perguntar_modulos(oferta, 0.0);
         p.fechar_modulos(1000.0);

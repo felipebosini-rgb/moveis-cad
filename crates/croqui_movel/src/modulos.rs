@@ -1,7 +1,11 @@
-//! Divide o móvel vazio que passa da chapa em módulos lado a lado. Sem tela: [`oferta_de_modulos`]
+//! Divide o móvel em módulos lado a lado. Sem tela: [`oferta_de_modulos`]
 //! diz se a tela pode perguntar "Dividir em módulos?" e de quantos a quantos; [`dividir_movel`] cria
 //! os módulos num passo só de desfazer. A conta da largura é a de `corrigir_movel` (`planejar`),
 //! menos a conferência contra a chapa, que aqui é a razão da divisão.
+//!
+//! Móvel vazio: os módulos dividem a largura toda. Móvel com peças (porta, divisória, prateleira,
+//! bancada, chapa à mão): ele fica como está, com a largura e as peças dele, e os módulos novos,
+//! vazios, nascem ao lado, somando a diferença ([`AoLado`]).
 
 use chapas::IdsAleatorios;
 use chapas::limites::{Dimensao, MODULO_MINIMO, dividir_largura, largura_sem_aviso};
@@ -11,9 +15,11 @@ use modelo::{
     Chapa, Conteudo, Id, Material, Medida, Movel, Origem, Parede, Projeto, Registro, TipoMaterial,
 };
 
+use crate::avisos::mm;
 use crate::corrigir::{
     Correcao, MudancaDoMovel, TOLERANCIA_MUDANCA, decimo, limites_da_caixa, planejar,
 };
+use crate::na_face::simples;
 use crate::{
     LIMITE_MODULO_MM, Previa, Retangulo, TipoDeMovel, criar_com_caixa, desfazer, largura_do_traco,
     medida_de_mm, previa, recalcular_no_registro,
@@ -21,6 +27,18 @@ use crate::{
 
 /// Mensagem quando a divisão não pode ser gravada sem perder nada.
 const FALHA: &str = "Não foi possível dividir o móvel";
+/// Mensagem quando os módulos ao lado de um móvel com peças não podem ser criados.
+const FALHA_AO_LADO: &str = "Não foi possível criar os módulos";
+
+/// Quando o móvel já tem peças e não se divide: ele fica como está, e os módulos novos, vazios, nascem
+/// ao lado.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AoLado {
+    /// A largura com que o móvel fica (a que ele já tem), em mm.
+    pub fica: f64,
+    /// A lateral do lado da junção era à vista e deixa de ser.
+    pub lateral_da_juncao: bool,
+}
 
 /// O que a tela pergunta quando a largura digitada passa da chapa.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,19 +53,37 @@ pub struct OfertaDeModulos {
     pub maximo: u32,
     /// Com quantos módulos portas e prateleiras ficam no limite do padrão. Só quando é mais que `minimo`.
     pub sem_aviso: Option<u32>,
+    /// `Some` quando o móvel tem peças: os módulos são só os novos, ao lado dele, e `minimo`, `maximo`,
+    /// `cada_ate` e `sem_aviso` contam esses módulos, sobre a diferença para o móvel que fica.
+    pub ao_lado: Option<AoLado>,
 }
 
 impl OfertaDeModulos {
-    /// As larguras, em mm, da esquerda para a direita.
+    /// As larguras, em mm, da esquerda para a direita. Com `ao_lado`, são as dos módulos novos.
     pub fn larguras(&self, modulos: u32) -> Vec<f64> {
-        dividir_larguras(self.total, modulos)
+        dividir_largura(self.a_dividir(), modulos)
             .into_iter()
             .map(Medida::mm)
             .collect()
     }
+
+    /// O que os módulos dividem, em `Medida`: a largura toda, ou a diferença para o móvel que fica.
+    fn a_dividir(&self) -> Medida {
+        let total = medida_de_mm(self.total);
+        match self.ao_lado {
+            // A mesma diferença que `criar_ao_lado` usa: a largura que fica exata, sem arredondar a 0,1 mm.
+            Some(ao_lado) => {
+                let fica =
+                    Medida::de_mm(ao_lado.fica).unwrap_or_else(|| medida_de_mm(ao_lado.fica));
+                total - fica
+            }
+            None => total,
+        }
+    }
 }
 
-/// Os módulos criados, da esquerda para a direita; um deles é o móvel que já existia.
+/// Os módulos criados, da esquerda para a direita. Com o móvel que tinha peças, ele é o primeiro
+/// (`Canto::Esquerdo`) ou o último (`Canto::Direito`) da lista, e os novos ficam do outro lado dele.
 #[derive(Clone, Debug)]
 pub struct ModulosCriados {
     pub moveis: Vec<Id<Movel>>,
@@ -191,15 +227,15 @@ fn conferir_faixa(oferta: &OfertaDeModulos, modulos: u32) -> Result<(), String> 
 /// A oferta de dividir `movel` da `face` com a largura de `mudanca`. `Ok(None)` quer dizer que não
 /// há oferta e a pessoa segue por `corrigir_movel`. Não grava nada. Nesta ordem:
 /// 1. `Ok(None)` se: a largura não foi digitada; ela não é finita ou passa de `LIMITE_MODULO_MM`; o
-///    móvel não existe ou não é vazio; o material da caixa não é chapa; a largura cabe na chapa; ou
-///    é a que o móvel já tem.
+///    móvel não existe ou não é simples; o material da caixa não é chapa; a largura cabe na chapa; ou
+///    é a que o móvel já tem. Com peças, também se a largura é menor que a dele.
 /// 2. As conferências de `corrigir_movel` (canto, altura, profundidade, base, parede), sem a da
 ///    largura contra a chapa; recusam com as mesmas frases.
-/// 3. Se a largura não mudou de fato, ou o móvel fica para fora da face (já passava do canto):
-///    `Ok(None)`.
-/// 4. Sem faixa de módulos (o total passa de 8 chapas): `Err` com a frase da largura e "Risque o
+/// 3. Se o móvel fica para fora da face (já passava do canto): `Ok(None)`.
+/// 4. Com peças, a diferença para o móvel que fica tem de ter um módulo (`MODULO_MINIMO`): senão `Err`.
+/// 5. Sem faixa de módulos (o que se divide passa de 8 chapas): `Err` com a frase da largura e "Risque o
 ///    móvel em partes.".
-/// 5. Quantos módulos ficam sem aviso, se for mais que o mínimo.
+/// 6. Quantos módulos ficam sem o aviso de porta ou de prateleira, se for mais que o mínimo.
 pub fn oferta_de_modulos(
     projeto: &Projeto,
     face: &Face,
@@ -213,7 +249,9 @@ pub fn oferta_de_modulos(
 /// Divide `movel` da `face` em `modulos` módulos lado a lado, com as outras mudanças de `mudanca`. Uma
 /// transação `Dividir {nome} em {n} módulos`; depois as chapas de cada módulo, da esquerda para a
 /// direita, no mesmo registro. O móvel que existia fica no primeiro lugar (`Canto::Esquerdo`) ou no
-/// último (`Canto::Direito`). Em `Err` o projeto fica como estava.
+/// último (`Canto::Direito`). Com peças, a transação é `Criar {n} módulo(s) ao lado de {nome}`: o
+/// móvel fica com a largura e as peças dele, e os `modulos` novos, vazios, somam a diferença ao lado.
+/// Em `Err` o projeto fica como estava.
 /// Nome e etiqueta postos numa peça gerada ficam no módulo que já existia; os avisos aceitos também.
 pub fn dividir_movel(
     projeto: &mut Projeto,
@@ -228,6 +266,10 @@ pub fn dividir_movel(
         return Err("Esse móvel não se divide em módulos. Toque nele de novo.".into());
     };
     conferir_faixa(&oferta, modulos)?;
+
+    if oferta.ao_lado.is_some() {
+        return criar_ao_lado(projeto, movel, (&oferta, &correcao), canto, modulos, ids);
+    }
 
     let original = projeto
         .obter(movel)
@@ -306,6 +348,114 @@ pub fn dividir_movel(
     ))
 }
 
+/// Cria os módulos novos, vazios, ao lado de um móvel com peças, que fica como está.
+fn criar_ao_lado(
+    projeto: &mut Projeto,
+    movel: Id<Movel>,
+    (oferta, correcao): (&OfertaDeModulos, &Correcao),
+    canto: Canto,
+    modulos: u32,
+    ids: &mut dyn FonteIds,
+) -> Result<(ModulosCriados, Registro), String> {
+    // Ele fica com a largura e as peças dele, e os novos somam a diferença ao lado.
+    let original = projeto
+        .obter(movel)
+        .cloned()
+        .ok_or_else(|| FALHA_AO_LADO.to_string())?;
+    let (fica, lateral) = original
+        .receita
+        .as_ref()
+        .and_then(|r| r.trechos.first())
+        .map(|t| (t.caixa.largura, t.caixa.lateral_a_vista))
+        .ok_or_else(|| FALHA_AO_LADO.to_string())?;
+    let n = modulos as usize;
+    let direito = matches!(canto, Canto::Direito);
+    let d = medida_de_mm(oferta.total) - fica;
+    let larguras = dividir_largura(d, modulos);
+    // A borda esquerda do conjunto, pela conta de `planejar` (com a largura toda).
+    let conjunto = Medida::de_mm(correcao.x0_nova).ok_or_else(|| FALHA_AO_LADO.to_string())?;
+    // Com distância que muda de fato, o que fica vai para o lugar da conta; sem ela (ou igual à atual,
+    // dentro da tolerância), não sai do lugar, nem um bit.
+    let distancia_muda = correcao.muda_distancia();
+    let que_fica_m = if direito { conjunto + d } else { conjunto };
+    let que_fica_x = if distancia_muda {
+        que_fica_m.mm()
+    } else {
+        correcao.distancia_atual()
+    };
+    let parede_que_fica = if distancia_muda {
+        correcao.parede_para(projeto, que_fica_x, fica.mm())
+    } else {
+        None
+    };
+    // Os novos, encostados: à direita do que fica, ou à esquerda dele, a partir da borda do conjunto.
+    let inicio = if direito { conjunto } else { conjunto + fica };
+    let mut posicoes = Vec::with_capacity(n);
+    let mut andado = inicio;
+    for l in larguras {
+        posicoes.push((
+            andado,
+            l,
+            correcao.parede_para(projeto, andado.mm(), l.mm()),
+        ));
+        andado += l;
+    }
+    let g_do_que_fica = if direito { n } else { 0 };
+    let nome = original.nome.clone();
+    let nome_da_transacao = if modulos == 1 {
+        format!("Criar 1 módulo ao lado de {nome}")
+    } else {
+        format!("Criar {modulos} módulos ao lado de {nome}")
+    };
+    let (criados, mut registro) = projeto
+        .transacao(&nome_da_transacao, |tx| {
+            tx.alterar(movel, |mv: &mut Movel| {
+                correcao.aplicar(mv, que_fica_x, fica.mm(), parede_que_fica);
+                com_largura(mv, fica);
+                com_lateral(mv, lateral_do_modulo(lateral, g_do_que_fica, n + 1));
+            })?;
+            let mut novos = Vec::with_capacity(n);
+            for (i, (x0, l, parede)) in posicoes.iter().enumerate() {
+                let g = if direito { i } else { i + 1 };
+                let mut copia = modulo_novo(&original);
+                correcao.aplicar(&mut copia, x0.mm(), l.mm(), *parede);
+                com_largura(&mut copia, *l);
+                com_lateral(&mut copia, lateral_do_modulo(lateral, g, n + 1));
+                novos.push(tx.inserir_movel(copia));
+            }
+            Ok(if direito {
+                [novos, vec![movel]].concat()
+            } else {
+                [vec![movel], novos].concat()
+            })
+        })
+        .map_err(|e| format!("{FALHA_AO_LADO}: {e}"))?;
+
+    // As chapas: as dos novos, sempre; as do que fica, só se a receita dele mudou.
+    let mudou_a_receita = projeto
+        .obter(movel)
+        .is_some_and(|mv| mv.receita != original.receita);
+    let mut pendencias = Vec::new();
+    for id in &criados {
+        if *id != movel || mudou_a_receita {
+            pendencias.extend(recalcular_no_registro(
+                projeto,
+                *id,
+                &mut registro,
+                ids,
+                FALHA_AO_LADO,
+            )?);
+        }
+    }
+    Ok((
+        ModulosCriados {
+            moveis: criados,
+            pendencias,
+        },
+        registro,
+    ))
+}
+
 /// A oferta e a correção que a divisão aplica: as mesmas contas de `oferta_de_modulos`.
 fn oferta_e_correcao(
     projeto: &Projeto,
@@ -314,7 +464,7 @@ fn oferta_e_correcao(
     mudanca: &MudancaDoMovel,
     canto: Canto,
 ) -> Result<Option<(OfertaDeModulos, Correcao)>, String> {
-    // 1. Largura digitada, finita e no limite do desenho; móvel vazio, de caixa de chapa, que passa
+    // 1. Largura digitada, finita e no limite do desenho; móvel simples, de caixa de chapa, que passa
     // da chapa.
     let Some(largura) = mudanca
         .largura
@@ -333,9 +483,10 @@ fn oferta_e_correcao(
     else {
         return Ok(None);
     };
-    if !e_vazio(projeto, movel, mv) {
+    if !simples(mv) {
         return Ok(None);
     }
+    let vazio = e_vazio(projeto, movel, mv);
     let Some(limites) = limites_da_caixa(projeto, receita, trecho) else {
         return Ok(None);
     };
@@ -343,8 +494,10 @@ fn oferta_e_correcao(
     let Some(limite) = limites.chapa_que_limita(total_m) else {
         return Ok(None);
     };
-    // A largura digitada é a que o móvel já tem (a tolerância de `planejar`): não há o que dividir.
-    if (total - trecho.caixa.largura.mm()).abs() < TOLERANCIA_MUDANCA {
+    let fica = trecho.caixa.largura;
+    // A largura digitada é a que o móvel já tem (a tolerância de `planejar`), ou, com peças, é menor
+    // que a dele: não há o que dividir.
+    if (total - fica.mm()).abs() < TOLERANCIA_MUDANCA || (!vazio && total < fica.mm()) {
         return Ok(None);
     }
 
@@ -357,27 +510,55 @@ fn oferta_e_correcao(
         return Ok(None);
     }
 
-    // 4. De quantos a quantos módulos a divisão cabe na chapa.
-    let Some(faixa) = limites.faixa_de_modulos(total_m) else {
+    // 4. O que se divide: a largura toda, ou, com peças, a diferença para o móvel que fica.
+    let (a_dividir, ao_lado) = if vazio {
+        (total_m, None)
+    } else {
+        let diferenca = total_m - fica;
+        if diferenca < MODULO_MINIMO {
+            return Err(format!(
+                "Este móvel já tem peças por dentro e não é dividido. A diferença de {} mm é menor que um módulo (mínimo {} mm).",
+                mm(diferenca.mm()),
+                mm(MODULO_MINIMO.mm())
+            ));
+        }
+        let lateral = trecho.caixa.lateral_a_vista;
+        let juncao = if matches!(canto, Canto::Direito) {
+            lateral[0]
+        } else {
+            lateral[1]
+        };
+        (
+            diferenca,
+            Some(AoLado {
+                fica: fica.mm(),
+                lateral_da_juncao: juncao,
+            }),
+        )
+    };
+
+    // 5. De quantos a quantos módulos a divisão cabe na chapa.
+    let Some(faixa) = limites.faixa_de_modulos(a_dividir) else {
         return match limites.conferir(Dimensao::Largura, total_m) {
             Err(frase) => Err(format!("{frase} Risque o móvel em partes.")),
             Ok(()) => Ok(None),
         };
     };
 
-    // 5. Quantos módulos ficam sem o aviso de porta ou de prateleira.
+    // 6. Quantos módulos ficam sem o aviso de porta ou de prateleira.
     let sem_aviso = espessura_da_chapa(projeto, trecho.caixa.material_caixa)
         .and_then(|espessura| largura_sem_aviso(&receita.padrao.limites, espessura, Some(2), true))
-        .and_then(|sem| faixa.sem_aviso(total_m, sem))
+        .and_then(|sem| faixa.sem_aviso(a_dividir, sem))
         .filter(|&n| n > faixa.minimo);
 
     let oferta = OfertaDeModulos {
         total,
         limite,
-        cada_ate: limites.limite_a_explicar(total_m).map(Medida::mm),
+        cada_ate: limites.limite_a_explicar(a_dividir).map(Medida::mm),
         minimo: faixa.minimo,
         maximo: faixa.maximo,
         sem_aviso,
+        ao_lado,
     };
     Ok(Some((oferta, correcao)))
 }
@@ -428,4 +609,25 @@ fn com_lateral(mv: &mut Movel, lateral: [bool; 2]) {
     if let Some(trecho) = mv.receita.as_mut().and_then(|r| r.trechos.first_mut()) {
         trecho.caixa.lateral_a_vista = lateral;
     }
+}
+
+/// Põe a largura exata, em micrômetros, na caixa do móvel (sem passar pelo arredondamento a 0,1 mm).
+fn com_largura(mv: &mut Movel, largura: Medida) {
+    if let Some(trecho) = mv.receita.as_mut().and_then(|r| r.trechos.first_mut()) {
+        trecho.caixa.largura = largura;
+    }
+}
+
+/// O módulo novo ao lado de um móvel com peças: a cópia dele, sem frentes, sem peças no interior, sem
+/// bancada, com a numeração do começo. O `no` do interior é o mesmo.
+fn modulo_novo(original: &Movel) -> Movel {
+    let mut copia = original.clone();
+    copia.numero = 0;
+    copia.proximo_numero_peca = 1;
+    copia.bancada = None;
+    if let Some(trecho) = copia.receita.as_mut().and_then(|r| r.trechos.first_mut()) {
+        trecho.frentes.clear();
+        trecho.interior.conteudo = Conteudo::Livre(vec![]);
+    }
+    copia
 }

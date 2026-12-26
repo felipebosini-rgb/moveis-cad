@@ -125,7 +125,8 @@ impl PainelDoMovelNovo {
         if previa.recusa.is_some() {
             match oferta_no_traco(projeto, face, tipo, &contorno) {
                 Ok(Some(oferta)) => {
-                    let mut pergunta = PerguntaDeModulos::nova(oferta, agora_ms);
+                    let mut pergunta =
+                        PerguntaDeModulos::nova(oferta, tipo.nome().to_owned(), agora_ms);
                     let faixa = pergunta.oferta.minimo..=pergunta.oferta.maximo;
                     if let Some(n) = modulos.filter(|n| faixa.contains(n)) {
                         pergunta.modulos = n;
@@ -428,6 +429,11 @@ mod testes {
             .com_tipo(&projeto, &face, TipoDeMovel::Base, 0.0)
             .expect("balcão");
         assert_eq!(minimo.dividindo.as_ref().map(|p| p.modulos), Some(2));
+        assert_eq!(
+            minimo.modulos_escolhidos,
+            Some(9),
+            "o 9 fica guardado, mesmo fora da faixa"
+        );
     }
 
     /// O número escolhido sobrevive a um tipo sem pergunta: com Aéreo em 3, Balcão (a altura de 2700 recusa) não tem

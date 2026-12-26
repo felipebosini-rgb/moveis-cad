@@ -611,6 +611,73 @@ fn um_aviso_que_entra_em_panico_nao_trava_o_reconstrutor() {
     assert_eq!(chamadas.load(Ordering::SeqCst), 3);
 }
 
+/// `n` triângulos um dentro do outro, cada um 20% maior: a árvore vira uma corrente, como nas cenas
+/// reais com peças minúsculas (folhas, talheres) dentro de um ambiente grande.
+fn cena_em_corrente(n: i32) -> CenaVista {
+    let sopa: Vec<_> = (0..n)
+        .map(|i| {
+            let s = 0.01 * 1.2f64.powi(i);
+            let v = [[-s, -s, -s], [s, -s, 0.0], [0.0, s, s]];
+            (v, [128, 128, 128, 255], 0)
+        })
+        .collect();
+    let mut cena = CenaVista::vazia();
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "corrente".to_string(),
+        MalhaMundo::de_sopa_com_aparencia(sopa),
+    );
+    cena
+}
+
+#[test]
+fn a_cena_funda_demais_monta_com_o_limite_da_placa_e_sem_ele_diz_o_motivo() {
+    let cena = cena_em_corrente(200);
+    let opcoes = |profundidade_maxima| OpcoesBvh {
+        profundidade_maxima,
+        ..OpcoesBvh::default()
+    };
+    let e = montar(&cena, None, &opcoes(None)).expect_err("sem limite não cabe na pilha");
+    assert!(matches!(e, ErroBvh::ProfundidadeExcessiva { .. }), "{e:?}");
+    // Cabe ao lado do botão da luz indireta (até 40 caracteres) e não usa termos técnicos.
+    assert_eq!(e.to_string(), "a cena é complexa demais");
+    let folha = OpcoesBvh::default().triangulos_por_folha;
+    for limite in [64, 32] {
+        let bvh = montar(&cena, None, &opcoes(Some(limite))).expect("com limite monta");
+        bvh.validar().expect("estrutura");
+        assert!(bvh.estatisticas.profundidade <= limite);
+        assert_eq!(bvh.estatisticas.triangulos_nas_folhas, 200);
+        let maior = bvh.nos.iter().map(|n| n.contagem).max().unwrap_or(0);
+        assert!(maior <= folha.max(1), "limite {limite}: folha de {maior}");
+    }
+}
+
+#[test]
+fn o_reconstrutor_diz_por_que_a_montagem_falhou() {
+    let avisos = Arc::new(AtomicUsize::new(0));
+    let a = Arc::clone(&avisos);
+    let r = ReconstrutorDaBvh::novo(move || {
+        a.fetch_add(1, Ordering::SeqCst);
+    });
+    let sem_limite = OpcoesBvh {
+        profundidade_maxima: None,
+        ..OpcoesBvh::default()
+    };
+    r.pedir(Arc::new(cena_em_corrente(200)), None, sem_limite);
+    assert!(esperar(|| !r.ocupado()));
+    assert!(r.receber().is_none());
+    assert!(matches!(
+        r.falha(),
+        Some(ErroBvh::ProfundidadeExcessiva { .. })
+    ));
+    assert_eq!(avisos.load(Ordering::SeqCst), 1, "a interface é acordada");
+    // Um pedido novo limpa a falha.
+    r.pedir(Arc::new(cena_aleatoria(300, 5)), None, OpcoesBvh::default());
+    assert!(esperar(|| !r.ocupado()));
+    assert!(r.receber().is_some());
+    assert_eq!(r.falha(), None);
+}
+
 #[test]
 fn fechar_o_reconstrutor_cancela_a_montagem_em_curso() {
     // `Drop` cancela: a montagem órfã termina sem entregar e solta a cena (a thread guardava um

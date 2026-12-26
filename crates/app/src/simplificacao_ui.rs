@@ -100,7 +100,16 @@ pub struct PedidoDeAplicacao {
     pub texto_erro: String,
 }
 
+/// O recado da prévia aberta pela tela de importação: ali ela só mostra, e isto diz onde aplicar.
+pub const RECADO_SO_PREVIA: &str = "Esta é só uma prévia. Para usar a versão mais leve: feche, responda «Manter assim», importe e abra «Peso do projeto…» → «Simplificar».";
+
 impl EstadoDaSimplificacao {
+    /// A prévia foi aberta pela tela de importação: o bloco ainda não está no projeto, então não há
+    /// onde aplicar.
+    pub fn so_previa(&self) -> bool {
+        self.aberta && self.recurso.is_none()
+    }
+
     /// Conclui, no estado da prévia, a aplicação do bloco de `pedido`, e devolve o texto da barra de
     /// status (que troca a mensagem "Aplicando…" do começo). A prévia só fecha se é a do mesmo bloco:
     /// a aberta agora pode ser a de outro. Uma recusa vai para o aviso dessa prévia (se é a do bloco) e
@@ -219,7 +228,7 @@ pub fn abrir_para_recurso(app: &Janela, e: &mut Estado, recurso: Id<Recurso>) {
 }
 
 /// Abre a prévia sobre a cena que está sendo importada (B12 "Ver versão mais leve"). Ainda não há
-/// recurso no projeto: a prévia só mostra; "Aplicar" avisa que é preciso confirmar a importação.
+/// recurso no projeto: a prévia só mostra, sem "Aplicar", e [`RECADO_SO_PREVIA`] diz onde aplicar.
 pub fn abrir_para_importacao(
     app: &Janela,
     e: &mut Estado,
@@ -347,11 +356,8 @@ pub fn ligar(ctx: &Ctx) {
                 let Some(previa) = e.simplificacao.previa.clone() else {
                     return;
                 };
+                // Na prévia da importação o botão nem aparece (ver `so_previa`).
                 let Some(recurso) = e.simplificacao.recurso else {
-                    e.simplificacao.aviso_erro =
-                        "Esta versão é da importação: confirme a importação para aplicar."
-                            .to_owned();
-                    espelhar(app, e);
                     return;
                 };
                 // A versão limpa é calculada em segundo plano (ver `trabalho_de_bloco`); ao terminar,
@@ -453,6 +459,7 @@ pub fn espelhar(app: &Janela, e: &Estado) {
     let s = &e.simplificacao;
 
     ui.set_aberta(s.aberta);
+    ui.set_recado_so_previa(if s.so_previa() { RECADO_SO_PREVIA } else { "" }.into());
     ui.set_nome_bloco(s.nome_bloco.clone().into());
     ui.set_nivel_indice(s.nivel.indice() as i32);
     ui.set_somente_leitura(e.projeto.sessao.somente_leitura());
@@ -606,6 +613,19 @@ mod testes_de_soltura {
 #[cfg(test)]
 mod testes_de_conclusao {
     use super::*;
+
+    /// Aberta pela importação, a prévia não oferece "Aplicar": o bloco ainda não está no projeto.
+    #[test]
+    fn a_previa_da_importacao_nao_oferece_aplicar() {
+        let da_importacao = EstadoDaSimplificacao {
+            aberta: true,
+            recurso: None,
+            ..Default::default()
+        };
+        assert!(da_importacao.so_previa());
+        assert!(!previa_aberta_de(Id::novo()).so_previa());
+        assert!(!EstadoDaSimplificacao::default().so_previa());
+    }
 
     fn pedido(recurso: Id<Recurso>, nome: &str) -> PedidoDeAplicacao {
         PedidoDeAplicacao {

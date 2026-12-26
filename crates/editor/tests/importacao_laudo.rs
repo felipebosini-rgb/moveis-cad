@@ -680,3 +680,55 @@ fn decisoes_obrigatorias_bloqueiam_confirmacao_e_aplicam_b06_e_b17() {
         s.projeto().validar().unwrap();
     }
 }
+
+/// O isolamento tem prioridade na faixa, mas não pode esconder a pergunta que segura o "Importar".
+#[test]
+fn bloco_isolado_com_decisao_pendente_diz_que_falta_responder() {
+    let colecao = gerar_colecao_padrao();
+    let bloco = colecao
+        .iter()
+        .find(|b| b.esperado.achados.iter().any(|a| a.codigo == Codigo::B06))
+        .expect("a coleção tem um bloco com B06");
+    let s = Sessao::nova();
+    let mut imp = s
+        .pedido_de_importacao()
+        .unwrap()
+        .preparar_com_examinador(
+            &bloco.bytes,
+            &bloco.nome_arquivo,
+            &SemRecursos,
+            &Acompanhamento::default(),
+            |cena, ocorrencias, regras, a| {
+                let mut laudo = inspecao::inspecionar_acompanhado(cena, ocorrencias, regras, a);
+                let mut isola = laudo
+                    .achados
+                    .iter()
+                    .find(|x| x.codigo == Codigo::B06)
+                    .expect("B06 no laudo")
+                    .clone();
+                isola.codigo = Codigo::B19;
+                isola.gravidade = Gravidade::Bloqueante;
+                isola.correcao = Correcao::Nenhuma;
+                laudo.achados.push(isola);
+                laudo
+            },
+        )
+        .expect("preparar bloco isolado com decisão");
+
+    assert_eq!(imp.estado_de_saude(), EstadoDeSaude::VaiEntrarIsolado);
+    assert_eq!(imp.decisoes_pendentes(), 1);
+    assert!(!imp.pode_confirmar());
+    assert_eq!(
+        imp.frase_de_saude(),
+        "Este bloco vai entrar isolado · 1 problema precisa da sua decisão"
+    );
+
+    let pos = imp
+        .decisoes()
+        .iter()
+        .position(|d| d.codigo == Codigo::B06)
+        .expect("decisão B06 presente");
+    imp.responder_decisao(pos, false).expect("manter o tamanho");
+    assert!(imp.pode_confirmar());
+    assert_eq!(imp.frase_de_saude(), "Este bloco vai entrar isolado");
+}

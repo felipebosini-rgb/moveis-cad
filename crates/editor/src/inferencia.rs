@@ -438,7 +438,7 @@ pub(crate) fn candidatos(
     }
 
     // 2. Os outros objetos da cena (vértices, meios, arestas), pelo mesmo código da fita. Só a inferência os usa:
-    // a escolha pega deles só a face (ver `primeiro_acerto`).
+    // a escolha pega deles só a face (ver `face_sob_com_regra`).
     if inferir {
         for o in &ctx.cena.objetos {
             if o.id == ctx.id_do_objeto {
@@ -741,7 +741,7 @@ fn raio_no_sistema_do_objeto(ctx: &Contexto, raio: &Raio) -> (DVec3, DVec3) {
 }
 
 /// O parâmetro em que o raio acerta o triângulo (`tri`, metros do objeto), contando só o que o corte não retira: a
-/// conta de `primeiro_acerto` e de `atinge_o_objeto_em_edicao`.
+/// conta de `primeiro_acerto_e_tampa` e de `atinge_o_objeto_em_edicao`.
 fn acerto_do_triangulo(ctx: &Contexto, raio: &Raio, tri: [DVec3; 3]) -> Option<f64> {
     let v = tri.map(|p| mundo_de_metros(&ctx.transformacao, p));
     if v.iter().all(|q| retirado(&ctx.corte, *q)) {
@@ -761,6 +761,8 @@ fn tri_mundo(ctx: &Contexto, tri: [DVec3; 3]) -> [V3; 3] {
 /// o que o corte retirou. Para o objeto, a face ou a instância dele (pela árvore de triângulos, com o mesmo desempate
 /// da varredura); para outro, o id da cena. Com o corte ligado, se o acerto mais perto é um avesso (a tampa), não há
 /// alvo: o que a tampa cobre não aparece, e a tampa não é alvo.
+/// Só os testes a usam: a escolha passa por `face_sob_com_regra`.
+#[cfg(test)]
 pub(crate) fn primeiro_acerto(ctx: &Contexto, raio: &Raio) -> Option<Acerto> {
     primeiro_acerto_e_tampa(ctx, raio)
         .filter(|(_, _, tampa)| !tampa)

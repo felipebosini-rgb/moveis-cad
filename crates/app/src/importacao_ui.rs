@@ -139,7 +139,12 @@ pub struct SaudeTela {
     pub aviso_exame: String,
     pub pode_confirmar: bool,
     pub decisoes_pendentes: usize,
-    /// Achados de gravidade Bloqueante, Grave ou Aviso.
+    /// Por que "Importar" está desligado, para mostrar ao lado do botão; vazio quando ele vale.
+    pub motivo_do_bloqueio: String,
+    /// Achados que pedem decisão. Ficam fora da lista rolável do laudo, sempre à vista: sem a
+    /// resposta deles a importação não continua.
+    pub perguntas: Vec<AchadoTela>,
+    /// Achados de gravidade Bloqueante, Grave ou Aviso que não pedem decisão.
     pub achados_principais: Vec<AchadoTela>,
     /// Achados de gravidade Informação (ficam atrás de "Mostrar detalhes").
     pub achados_informacao: Vec<AchadoTela>,
@@ -752,6 +757,7 @@ impl TelaDeImportacao {
         let pode_confirmar = self.importacao.pode_confirmar();
         let decisoes_pendentes = self.importacao.decisoes_pendentes();
 
+        let mut perguntas = Vec::new();
         let mut achados_principais = Vec::new();
         let mut achados_informacao = Vec::new();
 
@@ -855,7 +861,9 @@ impl TelaDeImportacao {
                     dica_aplicar,
                 };
 
-                if achado.gravidade == inspecao::Gravidade::Informacao {
+                if pede_confirmacao {
+                    perguntas.push(item);
+                } else if achado.gravidade == inspecao::Gravidade::Informacao {
                     achados_informacao.push(item);
                 } else {
                     achados_principais.push(item);
@@ -869,6 +877,8 @@ impl TelaDeImportacao {
             aviso_exame,
             pode_confirmar,
             decisoes_pendentes,
+            motivo_do_bloqueio: motivo_do_bloqueio(decisoes_pendentes),
+            perguntas,
             achados_principais,
             achados_informacao,
         }
@@ -1181,6 +1191,15 @@ pub fn abrir_para_troca(
     });
 }
 
+/// O texto ao lado do botão "Importar" desligado; vazio sem decisão pendente.
+fn motivo_do_bloqueio(decisoes_pendentes: usize) -> String {
+    match decisoes_pendentes {
+        0 => String::new(),
+        1 => "Para importar, falta responder 1 pergunta.".to_owned(),
+        n => format!("Para importar, falta responder {n} perguntas."),
+    }
+}
+
 /// Só o B12 com "Ver versão mais leve" abre a prévia de simplificação sobre a cena da importação;
 /// os outros botões de decisão seguem para a importação como antes.
 pub fn decisao_abre_previa_leve(codigo: inspecao::Codigo, aplicar: bool) -> bool {
@@ -1315,6 +1334,51 @@ mod testes {
             .preparar_importacao(obj(caixas).as_bytes(), "modelo.obj", &fonte())
             .expect("o OBJ de teste importa");
         (sessao, TelaDeImportacao::nova(importacao))
+    }
+
+    /// Uma caixa de 60 m pede decisão de escala: o motivo aparece, a pergunta fica fora da lista
+    /// rolável do laudo e o motivo some do rodapé quando o usuário responde.
+    #[test]
+    fn importar_desligado_diz_o_motivo_ate_a_pergunta_ser_respondida() {
+        let (_sessao, mut tela) = tela(&[("Gigante", 60_000.0, 40_000.0, 1_800.0)]);
+        let saude = tela.saude();
+        assert!(!saude.pode_confirmar);
+        assert_eq!(saude.decisoes_pendentes, 1);
+        assert_eq!(
+            saude.motivo_do_bloqueio,
+            "Para importar, falta responder 1 pergunta."
+        );
+        assert_eq!(saude.perguntas.len(), 1);
+        assert!(
+            saude
+                .achados_principais
+                .iter()
+                .chain(&saude.achados_informacao)
+                .all(|a| !a.pede_confirmacao),
+            "nenhuma pergunta fica escondida na lista rolável"
+        );
+
+        let indice = saude.perguntas[0].indice_decisao as usize;
+        tela.importacao
+            .responder_decisao(indice, false)
+            .expect("manter como está");
+        let saude = tela.saude();
+        assert!(saude.pode_confirmar);
+        assert_eq!(saude.motivo_do_bloqueio, "");
+        assert_eq!(
+            saude.perguntas.len(),
+            1,
+            "a pergunta respondida continua à vista, para poder mudar a resposta"
+        );
+    }
+
+    #[test]
+    fn motivo_do_bloqueio_conta_as_perguntas() {
+        assert_eq!(motivo_do_bloqueio(0), "");
+        assert_eq!(
+            motivo_do_bloqueio(3),
+            "Para importar, falta responder 3 perguntas."
+        );
     }
 
     fn painel_e_vidro() -> [(&'static str, f64, f64, f64); 3] {

@@ -1300,6 +1300,7 @@ fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
         ui.set_previa_textura(slint::Image::default());
         ui.set_linhas(ModelRc::default());
         ui.set_avisos(ModelRc::default());
+        ui.set_saude_perguntas(ModelRc::default());
         ui.set_saude_achados(ModelRc::default());
         ui.set_saude_detalhes(ModelRc::default());
         e.linhas_importacao = None;
@@ -1412,6 +1413,8 @@ fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
     ui.set_saude_aviso_exame(saude.aviso_exame.into());
     ui.set_saude_pode_confirmar(saude.pode_confirmar);
     ui.set_saude_decisoes_pendentes(saude.decisoes_pendentes as i32);
+    ui.set_saude_motivo_do_bloqueio(saude.motivo_do_bloqueio.into());
+    let perguntas: Vec<AchadoSaudeUi> = saude.perguntas.into_iter().map(converter).collect();
     let principais: Vec<AchadoSaudeUi> = saude
         .achados_principais
         .into_iter()
@@ -1422,6 +1425,7 @@ fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
         .into_iter()
         .map(converter)
         .collect();
+    ui.set_saude_perguntas(ModelRc::new(VecModel::from(perguntas)));
     ui.set_saude_achados(ModelRc::new(VecModel::from(principais)));
     ui.set_saude_detalhes(ModelRc::new(VecModel::from(detalhes)));
 }

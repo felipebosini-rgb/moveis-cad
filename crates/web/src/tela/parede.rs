@@ -41,6 +41,7 @@ use crate::medir_parede::{
     self as medir, PainelDaAbertura, PainelDaVista, PainelDoPeDireito, Pedido, ToqueNaVista,
     frase_do_pe_direito, frase_do_que_falta,
 };
+use crate::modulos_na_parede::frase_dos_modulos;
 use crate::movel_na_parede::{self as movel, PainelDoMovelNovo};
 use crate::movel_tocado::{
     CampoDoMovel, CotaDoMovel, PainelDoMovel, PedidoDoMovel, cotas_do_movel,
@@ -56,6 +57,8 @@ use crate::ponto_da_parede::{
 const MSG_SAIU: &str = "Esta parede saiu do desenho. Voltamos para a planta.";
 /// A faixa pede o toque na parede depois de escolher um tipo na grade.
 const MSG_MARCAR: &str = "Toque na parede, no lugar do ponto.";
+/// A recusa, com a pergunta "Dividir em módulos?" na tela, diz o que fazer antes (no lugar da que veio).
+const MSG_COM_MODULOS: &str = "Crie os módulos ou toque em Voltar primeiro.";
 /// A faixa diz como voltar atrás depois de apagar um ponto.
 const MSG_APAGADO: &str = "Ponto apagado. Use Desfazer para voltar.";
 /// O "Desfazer" da vista não passa do topo que ela guardou ao abrir.
@@ -849,18 +852,31 @@ impl Vista {
     /// Uma frase de recusa (decisões 11, 12 e 15). Com painel aberto, ela vai para dentro do painel, no lugar do aviso
     /// dele, e o miolo volta ao topo para ela estar à vista. Sem painel, vai para a faixa da folha.
     fn recusar(self, frase: &'static str, rolagem: &Cell<i32>) {
+        let frase = self.frase_da_recusa(frase);
         if self.painel.with_untracked(Option::is_some) {
-            self.recado.set(Some(frase.to_owned()));
+            self.recado.set(Some(frase));
             rolagem.set(0);
         } else {
-            abas::avisar_folha(self.ctx, self.id, frase.to_owned());
+            abas::avisar_folha(self.ctx, self.id, frase);
+        }
+    }
+
+    /// A frase que uma recusa mostra: com a pergunta "Dividir em módulos?" na tela, é `MSG_COM_MODULOS` (a de antes
+    /// não serve para ela); senão, a própria `frase`. Usada por `recusar` e `recusar_risco`.
+    fn frase_da_recusa(self, frase: &str) -> String {
+        if self.pergunta_de_dividir() {
+            MSG_COM_MODULOS.to_owned()
+        } else {
+            frase.to_owned()
         }
     }
 
     /// Uma recusa do risco (`concluir_risco` e `por_peca_no_movel`). Com painel que mostra recado (porta, janela ou vão,
-    /// pé-direito, ponto, "Móvel novo", móvel, divisória ou prateleira), a frase vai para o recado, e o miolo volta ao topo para ela estar à vista. Com
-    /// a grade de tipos ou a explicação, o painel fecha e a frase vai para a faixa do desenho. Sem painel, também.
+    /// pé-direito, ponto, "Móvel novo", móvel, divisória ou prateleira), a frase vai para o recado, e o miolo volta ao
+    /// topo para ela estar à vista. Com a grade de tipos ou a explicação, o painel fecha e a frase vai para a faixa do
+    /// desenho. Sem painel, também. Com a pergunta de dividir na tela, a frase é a dela (`frase_da_recusa`).
     fn recusar_risco(self, frase: String, rolagem: &Cell<i32>) {
+        let frase = self.frase_da_recusa(&frase);
         let com_recado = self.painel.with_untracked(|p| {
             matches!(
                 p,
@@ -961,6 +977,35 @@ impl Vista {
     /// tira o recado do painel. As outras ações não existem aqui.
     fn executar(self, acao: AcaoDoPainel, rolagem: &Cell<i32>) {
         self.recado.set(None);
+        // O segundo toque rápido de um toque duplo em "Voltar" (que fechou a pergunta de dividir) não age no painel
+        // que voltou: senão cai no "Apagar" do rodapé normal, que apaga o móvel vazio sem pergunta.
+        if self.volta_de_agora() {
+            return;
+        }
+        // Com a pergunta "Dividir em módulos?" na tela, só "−", "+", "Criar", "Voltar" e Esc agem: tecla, campo e
+        // Enter não fazem nada.
+        if self.pergunta_de_dividir() {
+            match acao {
+                AcaoDoPainel::MenosModulos => self.mudar_movel(|m| {
+                    if let Some(pergunta) = m.dividindo.as_mut() {
+                        pergunta.menos();
+                    }
+                    m.erro = None;
+                }),
+                AcaoDoPainel::MaisModulos => self.mudar_movel(|m| {
+                    if let Some(pergunta) = m.dividindo.as_mut() {
+                        pergunta.mais();
+                    }
+                    m.erro = None;
+                }),
+                AcaoDoPainel::CriarModulos => self.criar_modulos(rolagem),
+                AcaoDoPainel::Voltar | AcaoDoPainel::Fechar => {
+                    self.mudar_movel(|m| m.fechar_modulos(js_sys::Date::now()))
+                }
+                _ => {}
+            }
+            return;
+        }
         // Com a pergunta de "Apagar" de um móvel na tela, só a confirmação, "Voltar" e Esc agem: tecla, campo e
         // Enter não fazem nada.
         if self.pergunta_de_apagar() {
@@ -1177,6 +1222,28 @@ impl Vista {
             .with_untracked(|p| matches!(p, Some((_, PainelDaVista::Movel(m))) if m.apagando))
     }
 
+    /// Se o painel aberto é um móvel tocado com a pergunta "Dividir em módulos?" na tela.
+    fn pergunta_de_dividir(self) -> bool {
+        self.painel.with_untracked(
+            |p| matches!(p, Some((_, PainelDaVista::Movel(m))) if m.dividindo.is_some()),
+        )
+    }
+
+    /// Se o painel aberto é um móvel tocado que acabou de voltar de "Dividir em módulos?" (ver `voltou_agora`).
+    fn volta_de_agora(self) -> bool {
+        let agora = js_sys::Date::now();
+        self.painel.with_untracked(
+            |p| matches!(p, Some((_, PainelDaVista::Movel(m))) if m.voltou_agora(agora)),
+        )
+    }
+
+    /// Se o painel aberto é um móvel tocado com alguma pergunta na tela (de apagar ou de dividir): o toque no móvel
+    /// não faz nada então.
+    fn movel_perguntando(self) -> bool {
+        self.painel
+            .with_untracked(|p| matches!(p, Some((_, PainelDaVista::Movel(m))) if m.perguntando()))
+    }
+
     /// O móvel da peça do painel aberto, se a pergunta de "Tirar" dela está na tela.
     fn pergunta_de_tirar(self) -> Option<Id<Movel>> {
         self.painel.with_untracked(|p| match p {
@@ -1291,6 +1358,18 @@ impl Vista {
             return self.fechar();
         };
         let movel = m.id;
+        // Um móvel que passa da chapa e pode dividir pergunta em quantos módulos (M3b): a pergunta fica no painel.
+        match abas::ler(self.ctx, self.id, |p, _| {
+            cm::oferta_de_modulos(p, &face, movel, &mudanca, canto)
+        }) {
+            Some(Err(motivo)) => return self.erro_no_painel(motivo, rolagem),
+            Some(Ok(Some(oferta))) => {
+                self.mudar_movel(|m| m.perguntar_modulos(oferta, js_sys::Date::now()));
+                rolagem.set(0);
+                return;
+            }
+            Some(Ok(None)) | None => {}
+        }
         let corrigido = abas::editar(self.ctx, self.id, |p, _| {
             cm::corrigir_movel(p, &face, movel, &mudanca, canto, &mut IdsAleatorios)
         });
@@ -1307,6 +1386,71 @@ impl Vista {
                     None => Vec::new(),
                 };
                 abas::avisar_folha(self.ctx, self.id, frase_do_corrigido(&m.nome, &avisos));
+            }
+        }
+    }
+
+    /// "Criar N módulos" da pergunta "Dividir em módulos?": se toca cedo demais depois de a pergunta abrir (o segundo
+    /// toque de um toque duplo em "Confirmar"), nada. Senão, `dividir_movel` numa edição, com o pedido e a face
+    /// relidos. Erro fica na pergunta; certo fecha, e a faixa diz `frase_dos_modulos`, com os avisos de todos os módulos.
+    fn criar_modulos(self, rolagem: &Cell<i32>) {
+        let Some(PainelDaVista::Movel(m)) = self.painel.get_untracked().map(|(_, aberto)| aberto)
+        else {
+            return;
+        };
+        let Some(pergunta) = m.dividindo.as_ref() else {
+            return;
+        };
+        if pergunta.cedo_demais(js_sys::Date::now()) {
+            return;
+        }
+        let modulos = pergunta.modulos;
+        let (mudanca, canto) = match m.pedido() {
+            Ok(PedidoDoMovel::Corrigir { mudanca, canto }) => (mudanca, canto),
+            Ok(PedidoDoMovel::Nada) => {
+                return self.erro_no_painel(
+                    "Esse móvel não se divide em módulos. Toque nele de novo.".to_owned(),
+                    rolagem,
+                );
+            }
+            Err(motivo) => return self.erro_no_painel(motivo, rolagem),
+        };
+        let Some(face) = self.ler_face() else {
+            return self.fechar();
+        };
+        let movel = m.id;
+        let dividido = abas::editar(self.ctx, self.id, |p, _| {
+            cm::dividir_movel(
+                p,
+                &face,
+                movel,
+                &mudanca,
+                canto,
+                modulos,
+                &mut IdsAleatorios,
+            )
+        });
+        match dividido {
+            Err(motivo) => self.erro_no_painel(motivo, rolagem),
+            Ok(criados) => {
+                self.fechar();
+                let avisos: Vec<_> = match self.ler_face() {
+                    Some(depois) => criados
+                        .moveis
+                        .iter()
+                        .flat_map(|id| {
+                            abas::ler(self.ctx, self.id, |p, _| cm::avisos(p, &depois, *id))
+                                .and_then(Result::ok)
+                                .unwrap_or_default()
+                        })
+                        .collect(),
+                    None => Vec::new(),
+                };
+                abas::avisar_folha(
+                    self.ctx,
+                    self.id,
+                    frase_dos_modulos(&m.nome, criados.moveis.len(), &avisos),
+                );
             }
         }
     }
@@ -1795,8 +1939,9 @@ impl Vista {
                         // Com a pergunta de "Tirar" da peça dele na tela, o toque no móvel (corpo ou cota) não faz nada.
                         Resposta::Fica
                     } else if self.movel_aberto_id() == Some(movel) {
-                        // Com a pergunta de "Apagar" na tela, o painel do móvel está escondido: nada muda nele.
-                        if self.pergunta_de_apagar() {
+                        // Com a pergunta de "Apagar" ou de "Dividir em módulos?" na tela, o painel do móvel está
+                        // escondido: nada muda nele.
+                        if self.movel_perguntando() {
                             Resposta::Fica
                         } else {
                             campo.map_or(Resposta::Fica, Resposta::FocoNoMovel)
@@ -1809,13 +1954,14 @@ impl Vista {
                 }
                 // A cota da peça só existe com o painel dela aberto: nada muda.
                 AlvoDoToque::CotaDaPeca => Resposta::Fica,
-                // Com o "Móvel novo" aberto, ou na peça do painel aberto: nada. Com a pergunta de "Apagar" na tela e o
-                // painel do próprio móvel aberto (escondido por ela), também nada: a pergunta não some com um toque numa
-                // peça dele. Com medida digitada: recusa. Senão, abre o painel da peça, do lado oposto ao centro dela.
+                // Com o "Móvel novo" aberto, ou na peça do painel aberto: nada. Com a pergunta de "Apagar" ou de "Dividir em
+                // módulos?" na tela e o painel do próprio móvel aberto (escondido por ela), também nada: a pergunta não
+                // some com um toque numa peça dele. Com medida digitada: recusa. Senão, abre o painel da peça, do lado
+                // oposto ao centro dela.
                 AlvoDoToque::Peca { movel, peca } => {
                     if self.movel_novo_aberto()
                         || self.peca_aberta() == Some((movel, peca))
-                        || (self.pergunta_de_apagar() && self.movel_aberto_id() == Some(movel))
+                        || (self.movel_perguntando() && self.movel_aberto_id() == Some(movel))
                         || self.pergunta_de_tirar() == Some(movel)
                     {
                         Resposta::Fica
@@ -2200,8 +2346,14 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
             if so_esc && !matches!(acao, ct::AcaoDoTeclado::Cancelar) {
                 return;
             }
-            // Enter segurado manda repetição: ela não confirma a medida seguinte.
-            if ev.repeat() && matches!(acao, ct::AcaoDoTeclado::Aplicar) {
+            // Enter e Esc segurados mandam repetição: ela não confirma a medida seguinte nem fecha o painel que acabou de
+            // voltar (`volta_de_agora`).
+            if ev.repeat()
+                && matches!(
+                    acao,
+                    ct::AcaoDoTeclado::Aplicar | ct::AcaoDoTeclado::Cancelar
+                )
+            {
                 ev.prevent_default();
                 return;
             }

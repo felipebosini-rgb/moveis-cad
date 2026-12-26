@@ -146,6 +146,12 @@ pub(super) enum Acao {
     MarcarTipo(TipoDePonto),
     /// Um tipo escolhido na grade do "Móvel novo" da vista da parede: troca o tipo da prévia (M3a-1).
     TipoDeMovel(TipoDeMovel),
+    /// "−" da pergunta "Dividir em módulos?" do móvel tocado: tira um módulo (M3b).
+    MenosModulos,
+    /// "+" da pergunta "Dividir em módulos?" do móvel tocado: põe um módulo (M3b).
+    MaisModulos,
+    /// "Criar N módulos" da pergunta "Dividir em módulos?" do móvel tocado (M3b).
+    CriarModulos,
 }
 
 /// Uma ação sem argumento de dados, como o painel a passa à folha.

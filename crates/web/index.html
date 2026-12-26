@@ -570,6 +570,9 @@
         .painel-acoes { display: flex; flex-wrap: wrap; gap: 8px; }
         .painel-entrada { display: flex; flex-direction: column; gap: 8px; }
         .painel-acoes .botao { min-height: 44px; }
+        .painel-passo { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+        .painel-passo .botao { min-width: 56px; min-height: 44px; font-size: 22px; }
+        .painel-passo span { font-size: 17px; font-weight: 600; }
         .teclado-medida { display: grid; grid-template-columns: repeat(3, minmax(44px, 1fr)); gap: 8px; }
         .tecla { min-height: 44px; min-width: 44px; font-size: 20px; border: 1px solid #d8d2c4; border-radius: 8px; background: #fff; color: var(--texto); }
         .tecla-larga { grid-column: 1 / -1; }
@@ -633,6 +636,10 @@
             .painel-croqui .teclado-medida { gap: 6px; }
             /* A pergunta de fechar a aba fica por cima do painel preso (z-index 5), e não atrás dele. */
             .confirmar-fechar { position: relative; z-index: 6; }
+            /* As faixas da vista da parede ficam por cima da miniatura da planta (z-index 1, `.miniatura-da-parede`), que
+               cobria o texto da faixa em 402 px. Menor que o painel (5). A regra da `.camada-da-passagem` (4) segue
+               valendo, por ser mais específica. */
+            .vista-parede .faixas-folha { z-index: 2; }
         }
         .rodape {
             position: fixed;

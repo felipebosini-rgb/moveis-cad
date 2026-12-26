@@ -531,6 +531,57 @@ fn o_forro_que_a_pessoa_afinou_nao_muda_o_pe_direito_do_comodo() {
     );
 }
 
+/// O arquivo leva o forro da Sala para o Quarto, e o forro fica mais alto (topo em 2.450 mm). A Sala perde o forro e
+/// não ganha pé-direito próprio; o Quarto ganha o do arquivo, que cabe, com aviso.
+#[test]
+fn o_forro_que_o_arquivo_leva_para_outro_comodo_nao_mexe_no_pe_direito_do_que_perdeu() {
+    let quarto: Id<Comodo> = Id::de_uuid(modelo::Uuid::from_u128(9));
+    let forro: Id<Forro> = Id::de_uuid(modelo::Uuid::from_u128(8));
+    // A conversão do cômodo da Sala, com um Quarto igual e o forro no cômodo `no`, `altura` mm.
+    let com = |no: Id<Comodo>, altura: f64| {
+        let mut c = do_revit(&com_comodo(dois_pavimentos(3000.0), 3000.0));
+        let sala = c.comodos[0].1.clone();
+        c.comodos.push((
+            quarto,
+            Comodo {
+                nome: "Quarto".into(),
+                ambiente: None,
+                ..sala
+            },
+        ));
+        c.forros = vec![(
+            forro,
+            Forro {
+                comodo: no,
+                material: None,
+                altura,
+                espessura: 150.0,
+                acabamento: String::new(),
+                contorno: None,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            },
+        )];
+        c
+    };
+    let sala = com(quarto, 2300.0).comodos[0].0;
+    let mut p = aplicar(&com(sala, 2300.0));
+    // Espessura primeiro: com 150 mm o forro não cabe no pé-direito de 2.400 mm que vem a seguir.
+    p.transacao("afinar", |tx| tx.alterar(forro, |f| f.espessura = 50.0))
+        .expect("afinar");
+    corrigir(&mut p, 2400.0);
+    let avisos = trazer(&mut p, &com(quarto, 2400.0));
+    assert_eq!(p.forros().obter(forro).expect("forro").comodo, quarto);
+    assert_eq!(p.obter(sala).expect("cômodo").pe_direito, None);
+    assert_eq!(p.obter(quarto).expect("cômodo").pe_direito, Some(3000.0));
+    assert!(
+        !avisos
+            .iter()
+            .any(|a| a.nome.as_deref() == Some("Sala") && a.texto.contains("não cabe")),
+        "{avisos:?}"
+    );
+}
+
 /// O forro da pessoa, com o topo em 2.800 mm.
 fn forro_da_pessoa(comodo: Id<Comodo>) -> Forro {
     Forro {

@@ -59,7 +59,9 @@ impl AlturasDosComodos {
 
         // O topo de cada forro que o arquivo traz. Com `reimportar`, o que o projeto já tem (mesmo Id) fica com a
         // espessura que cabe no maior pé-direito (o do arquivo ou o do projeto); se nenhuma cabe, vale o do arquivo.
-        let mut topo_que_fica: HashMap<Id<Forro>, f64> = HashMap::new();
+        // Por cômodo do arquivo, como `do_arquivo`: o topo dos forros que o arquivo traz e que ficam com a espessura do
+        // projeto. Vai para o cômodo que o arquivo dá ao forro, que pode não ser o do projeto (o forro mudou de cômodo).
+        let mut topo_que_fica: HashMap<Id<Comodo>, f64> = HashMap::new();
         let mut topos = HashMap::new();
         for (id, f) in &conversao.forros {
             let mut t = topo(f);
@@ -80,7 +82,7 @@ impl AlturasDosComodos {
                     maior.and_then(|pe| prender_forro(f.altura, atual.espessura, pe))
                 {
                     t = altura + espessura;
-                    topo_que_fica.insert(*id, t);
+                    juntar(&mut topo_que_fica, f.comodo, t);
                 }
             }
             juntar(&mut topos, f.comodo, t);
@@ -91,12 +93,12 @@ impl AlturasDosComodos {
             .collect();
 
         let que_vem: HashSet<Id<Forro>> = conversao.forros.iter().map(|(id, _)| *id).collect();
-        let mut topos = HashMap::new();
+        // Os forros que o arquivo traz já estão em `topo_que_fica`, no cômodo que o arquivo dá a eles. Aqui entram só os
+        // que o arquivo não traz, no cômodo do projeto.
+        let mut topos = topo_que_fica;
         for (id, f) in projeto.forros().iter() {
             if !que_vem.contains(&id) {
                 juntar(&mut topos, f.comodo, topo(f));
-            } else if let Some(t) = topo_que_fica.get(&id) {
-                juntar(&mut topos, f.comodo, *t);
             }
         }
         for (_, p) in projeto.pontos().iter() {

@@ -479,7 +479,7 @@ impl Conversao {
         let mut mapas = Mapas::default();
         // Antes de qualquer inserção.
         let depois = NiveisDepois::calcular(self, tx.projeto());
-        let alturas = AlturasDosComodos::calcular(self, tx.projeto());
+        let alturas = AlturasDosComodos::calcular(self, tx.projeto(), reimportar);
         let mut ap = Aplicacao::nova(self, tx.projeto(), resumo);
 
         for (id, nivel) in &self.niveis {
@@ -752,8 +752,8 @@ impl Conversao {
                     .acabamentos_de_reserva
                     .get(&id.uuid())
                     .map(String::as_str);
-                let pe_direito = tx.projeto().pe_direito_efetivo(f.comodo);
-                let avisos = preservar_forro(&mut f, atual, reserva, pe_direito);
+                let segue = alturas.forro_segue_o_arquivo(*id);
+                let avisos = preservar_forro(&mut f, atual, reserva, segue);
                 let comodo = tx.projeto().obter(f.comodo).map(|c| c.nome.clone());
                 ap.avisar_revestimento(comodo.as_deref(), avisos);
                 if self.forros_sem_fase.contains(id) {

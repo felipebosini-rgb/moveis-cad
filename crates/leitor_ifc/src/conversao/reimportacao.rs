@@ -24,7 +24,6 @@ use modelo::{
 };
 use sha2::{Digest, Sha256};
 
-use super::espacos::prender_forro;
 use super::geom::proximo;
 use super::marcas::tem_etiqueta;
 use super::tipos::{
@@ -534,14 +533,14 @@ pub(crate) fn preservar_piso(
     avisos
 }
 
-/// Como o piso, com uma exceção na espessura: a do projeto fica se ela cabe na altura que o arquivo traz, com a folga de
-/// 0,1 mm (`prender_forro`). Se não cabe, fica a do arquivo, com `IR039`: o modelo recusaria a importação inteira.
-/// `pe_direito` é o pé-direito efetivo do cômodo; `None` (sem pé-direito) vale a regra do piso.
+/// Como o piso, com a altura e a espessura do projeto, salvo a exceção (ver `AlturasDosComodos::calcular`). Cada uma que o
+/// arquivo diz outra avisa com `IR038`. `segue_o_arquivo` é a exceção: o cômodo que o arquivo dá ao forro não comporta o
+/// topo do projeto, e ficam a altura e a espessura do arquivo, com `IR039` (e nenhum outro aviso das duas).
 pub(crate) fn preservar_forro(
     novo: &mut Forro,
     atual: &Forro,
     reserva: Option<&str>,
-    pe_direito: Option<f64>,
+    segue_o_arquivo: bool,
 ) -> Vec<(&'static str, String)> {
     if atual.material.is_some() || novo.material.is_none() {
         novo.material = atual.material;
@@ -549,50 +548,42 @@ pub(crate) fn preservar_forro(
     novo.etiquetas = atual.etiquetas.clone();
     let mut avisos =
         preservar_acabamento(&mut novo.acabamento, &atual.acabamento, reserva, "forro");
-    let Some(pe) = pe_direito else {
-        avisos.extend(preservar_espessura(
-            &mut novo.espessura,
-            atual.espessura,
-            "forro",
+    if segue_o_arquivo {
+        avisos.push((
+            "IR039",
+            format!(
+                "o forro do projeto (altura {} mm, espessura {} mm) não cabe no cômodo em que o arquivo o pôs: ficaram a altura e a espessura do arquivo ({} mm e {} mm)",
+                mm(atual.altura),
+                mm(atual.espessura),
+                mm(novo.altura),
+                mm(novo.espessura)
+            ),
         ));
         return avisos;
-    };
-    match prender_forro(novo.altura, atual.espessura, pe) {
-        Some((altura, espessura)) => {
-            novo.altura = altura;
-            let do_arquivo = std::mem::replace(&mut novo.espessura, espessura);
-            if do_arquivo > 0.0 && !proximo(do_arquivo, atual.espessura) {
-                avisos.push((
-                    "IR038",
-                    format!(
-                        "a espessura do forro no arquivo ({} mm) difere do projeto ({} mm): mantida a do projeto",
-                        mm(do_arquivo),
-                        mm(atual.espessura)
-                    ),
-                ));
-            }
-        }
-        None => {
-            if !proximo(novo.espessura, atual.espessura) {
-                let no_projeto = if proximo(novo.altura, atual.altura) {
-                    String::new()
-                } else {
-                    format!("; no projeto era {} mm", mm(atual.altura))
-                };
-                avisos.push((
-                    "IR039",
-                    format!(
-                        "a espessura do forro no projeto ({} mm) não cabe no pé-direito do cômodo ({} mm) com a altura do arquivo ({} mm{no_projeto}): ficou a do arquivo ({} mm)",
-                        mm(atual.espessura),
-                        mm(pe),
-                        mm(novo.altura),
-                        mm(novo.espessura)
-                    ),
-                ));
-            }
-        }
     }
+    avisos.extend(preservar_altura(&mut novo.altura, atual.altura, "forro"));
+    avisos.extend(preservar_espessura(
+        &mut novo.espessura,
+        atual.espessura,
+        "forro",
+    ));
     avisos
+}
+
+/// A altura do forro fica a do projeto. O arquivo que diz outra (fora de `proximo`) avisa com `IR038`.
+fn preservar_altura(novo: &mut f64, atual: f64, de_que: &str) -> Vec<(&'static str, String)> {
+    let do_arquivo = std::mem::replace(novo, atual);
+    if proximo(do_arquivo, atual) {
+        return Vec::new();
+    }
+    vec![(
+        "IR038",
+        format!(
+            "a altura do {de_que} no arquivo ({} mm) difere do projeto ({} mm): mantida a do projeto",
+            mm(do_arquivo),
+            mm(atual)
+        ),
+    )]
 }
 
 pub(crate) fn preservar_pilar(novo: &mut Pilar, atual: &Pilar) {

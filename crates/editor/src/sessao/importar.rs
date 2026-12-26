@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use importador::recursos::{ErroRecurso, Recursos, SemRecursos};
@@ -15,12 +16,13 @@ use modelo::{
 };
 use vista3d::{ChaveCena, VersaoDoRecurso};
 
-use super::{ArquivosDoRecurso, ErroImportar, Sessao, extensao_do_formato};
+use super::{ErroImportar, Sessao};
 use crate::importacao::{
     ComoEntra, Importacao, LimitesDeEspessura, PedidoDeMaterial, ResultadoDaImportacao,
     SaidaDoExame, examinar_e_limpar_com, materiais_provisorios, opcoes_de_leitura,
 };
 use crate::leitura_de_modelo;
+use crate::original_recebido::{FonteDoOriginal, OriginalRecebido, ler_do_disco};
 use crate::recurso_arquivo::hash_sha256;
 use crate::selecao::Item;
 
@@ -36,7 +38,7 @@ pub(crate) struct CacheDeReimportacao {
     pub formato: Formato,
     pub unidade_informada_original: bool,
     pub mm_por_unidade_original: f64,
-    pub externos: BTreeMap<String, Vec<u8>>,
+    pub externos: Arc<BTreeMap<String, Vec<u8>>>,
     pub saida: SaidaDoExame,
 }
 
@@ -147,6 +149,55 @@ impl PedidoDeImportacao {
             &Acompanhamento,
         ) -> inspecao::Laudo,
     {
+        let fonte = FonteDoOriginal::Memoria(Arc::clone(&bytes));
+        self.preparar_com_fonte(bytes, fonte, nome_arquivo, recursos, acomp, examinador)
+    }
+
+    /// Como [`PedidoDeImportacao::preparar`], lendo o arquivo do `caminho`: confere o tamanho antes
+    /// de ler, lê uma cópia só, e os bytes saem da memória quando o modelo foi lido (as decisões
+    /// que precisam do arquivo o relêem do disco). `nome_arquivo` é o nome que a pessoa vê, com a
+    /// extensão.
+    pub fn preparar_do_disco(
+        self,
+        caminho: &Path,
+        nome_arquivo: &str,
+        recursos: &dyn Recursos,
+        acomp: &Acompanhamento,
+    ) -> Result<Importacao, ErroImportar> {
+        if acomp.cancelado() {
+            return Err(ErroImportar::Arquivo(ErroImportacao::Cancelado));
+        }
+        let bytes = ler_do_disco(caminho).map_err(ErroImportar::Arquivo)?;
+        let fonte = FonteDoOriginal::Disco(caminho.to_path_buf());
+        self.preparar_com_fonte(
+            bytes,
+            fonte,
+            nome_arquivo,
+            recursos,
+            acomp,
+            inspecao::inspecionar_acompanhado,
+        )
+    }
+
+    /// Corpo comum das importações: `fonte` diz de onde o arquivo veio. Com `Disco`, `bytes` é
+    /// entregue por valor à leitura, e nada o segura depois do exame.
+    fn preparar_com_fonte<F>(
+        self,
+        bytes: Arc<[u8]>,
+        fonte: FonteDoOriginal,
+        nome_arquivo: &str,
+        recursos: &dyn Recursos,
+        acomp: &Acompanhamento,
+        examinador: F,
+    ) -> Result<Importacao, ErroImportar>
+    where
+        F: FnOnce(
+            &Cena,
+            &[importador::Ocorrencia],
+            &inspecao::RegrasDeInspecao,
+            &Acompanhamento,
+        ) -> inspecao::Laudo,
+    {
         if acomp.cancelado() {
             return Err(ErroImportar::Arquivo(ErroImportacao::Cancelado));
         }
@@ -164,6 +215,7 @@ impl PedidoDeImportacao {
             .to_string();
 
         let hash_original = hash_sha256(&bytes);
+        let tamanho = bytes.len() as u64;
 
         // Reimportação do mesmo arquivo (mesmo SHA-256 e mesmos externos): reaproveita a versão
         // limpa e o laudo já guardados.
@@ -180,15 +232,15 @@ impl PedidoDeImportacao {
                 acomp.trecho(0.0, 1.0);
                 acomp.etapa("Reaproveitando versão limpa", 1);
                 acomp.avancar(1);
-                let arquivos = ArquivosDoRecurso {
+                let original = OriginalRecebido {
                     nome_arquivo: nome_base,
-                    extensao_do_formato: extensao_do_formato(cache.formato).to_string(),
-                    principal: bytes,
-                    externos: cache.externos.clone(),
+                    tamanho,
+                    sha256: hash_original,
+                    fonte,
+                    externos: Arc::clone(&cache.externos),
                 };
                 return Ok(Importacao::nova_examinada(
-                    arquivos,
-                    hash_original,
+                    original,
                     nome,
                     cache.formato,
                     cache.unidade_informada_original,
@@ -217,7 +269,7 @@ impl PedidoDeImportacao {
         // e a leitura de um .skp grande é o trabalho todo.
         let cena_lida = leitura_de_modelo::ler_com_prazo_compartilhado(
             formato,
-            Arc::clone(&bytes),
+            bytes,
             &registrador,
             &opcoes_de_leitura(formato, None),
             acomp,
@@ -231,11 +283,12 @@ impl PedidoDeImportacao {
         let unidade_informada_original = cena_lida.unidade_informada;
         let mm_por_unidade_original = cena_lida.mm_por_unidade;
 
-        let arquivos = ArquivosDoRecurso {
+        let original = OriginalRecebido {
             nome_arquivo: nome_base,
-            extensao_do_formato: extensao_do_formato(formato).to_string(),
-            principal: bytes,
-            externos: registrador.lidos.into_inner(),
+            tamanho,
+            sha256: hash_original,
+            fonte,
+            externos: Arc::new(registrador.lidos.into_inner()),
         };
 
         // Fases 2 e 3: exame (70%–85%) + correção, escrita GLB e releitura (85%–100%).
@@ -243,8 +296,7 @@ impl PedidoDeImportacao {
         let saida = examinar_e_limpar_com(cena_lida, &regras, acomp, examinador)?;
 
         Ok(Importacao::nova_examinada(
-            arquivos,
-            hash_original,
+            original,
             nome,
             formato,
             unidade_informada_original,
@@ -700,7 +752,7 @@ impl Sessao {
                         mm_por_unidade_original: malha
                             .mm_por_unidade
                             .unwrap_or(cena_limpa.mm_por_unidade),
-                        externos: BTreeMap::new(),
+                        externos: Arc::new(BTreeMap::new()),
                         saida: SaidaDoExame {
                             cena_limpa: Arc::clone(cena_limpa),
                             cena_corrigida: Some(Arc::clone(cena_limpa)),
@@ -1161,7 +1213,6 @@ impl Sessao {
         let precisa_decoracao = como == ComoEntra::Decoracao || sobra_decoracao;
 
         let arquivos_limpos = importacao.arquivos_limpos();
-        let arquivos_originais = importacao.arquivos();
         let correcao_mudou_o_visual = importacao.correcao_mudou_o_visual();
         let registro_do_arquivo = importacao.registro_do_arquivo();
         let nome = importacao.nome().to_owned();
@@ -1261,7 +1312,7 @@ impl Sessao {
             .iter()
             .min_by_key(|(_, a)| a.ordem)
             .map(|(id, _)| id);
-        let nome_original = arquivos_originais.nome_arquivo.clone();
+        let nome_original = importacao.nome_do_arquivo().to_owned();
         // A impressão de cada parte que vai ficar oculta, para o arquivo reconhecer, ao reabrir,
         // se o importador ainda separa o modelo do mesmo jeito.
         let impressoes_das_partes: Vec<modelo::ImpressaoDaParte> = ocultas
@@ -1431,7 +1482,7 @@ impl Sessao {
                             formato: importacao.formato(),
                             unidade_informada_original: importacao.unidade_informada_original(),
                             mm_por_unidade_original: importacao.mm_por_unidade_original(),
-                            externos: arquivos_originais.externos.clone(),
+                            externos: Arc::clone(importacao.externos_compartilhados()),
                             saida: SaidaDoExame {
                                 cena_limpa: Arc::clone(importacao.cena_compartilhada()),
                                 cena_corrigida: importacao.cena_corrigida_compartilhada().cloned(),
@@ -2071,5 +2122,376 @@ mod testes_do_compartilhamento {
         assert!(i3.reaproveitado());
         assert_eq!(i3.cena(), &guardado.cena_sessao);
         conferir_guardado(&s, &hash, &guardado);
+    }
+}
+
+#[cfg(test)]
+mod testes_do_disco {
+    use super::*;
+    use importador::recursos::{RecursosDaPasta, RecursosEmMemoria};
+
+    /// O mesmo cubo de 400 mm de `testes_do_compartilhamento`, em OBJ.
+    const CUBO_SADIO: &str = "o cubo\n\
+        v 0 0 0\nv 400 0 0\nv 400 400 0\nv 0 400 0\n\
+        v 0 0 400\nv 400 0 400\nv 400 400 400\nv 0 400 400\n\
+        f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\n\
+        f 2 3 7\nf 2 7 6\nf 3 4 8\nf 3 8 7\nf 4 1 5\nf 4 5 8\n";
+
+    /// Pasta temporária do teste, apagada ao sair.
+    struct Pasta(std::path::PathBuf);
+
+    impl Pasta {
+        fn nova(nome: &str) -> Self {
+            let caminho =
+                std::env::temp_dir().join(format!("axiordos-disco-{}-{nome}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&caminho);
+            std::fs::create_dir_all(&caminho).expect("pasta temporária");
+            Self(caminho)
+        }
+    }
+
+    impl Drop for Pasta {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Grava `bytes` como `nome` na pasta e devolve o caminho.
+    fn gravar(pasta: &Pasta, nome: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let caminho = pasta.0.join(nome);
+        std::fs::write(&caminho, bytes).expect("gravar o arquivo de teste");
+        caminho
+    }
+
+    /// O nome do arquivo, sem a pasta, como o programa o entrega.
+    fn nome_de(caminho: &Path) -> String {
+        caminho
+            .file_name()
+            .expect("tem nome")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// Importa do disco, com os recursos vazios (o arquivo não tem externos).
+    fn preparar_do_disco(s: &mut Sessao, caminho: &Path) -> Result<Importacao, ErroImportar> {
+        s.pedido_de_importacao()?.preparar_do_disco(
+            caminho,
+            &nome_de(caminho),
+            &RecursosEmMemoria::novo(),
+            &Acompanhamento::default(),
+        )
+    }
+
+    fn posicao_da_decisao(imp: &Importacao, codigo: inspecao::Codigo) -> usize {
+        imp.decisoes()
+            .iter()
+            .position(|d| d.codigo == codigo)
+            .expect("decisão pedida")
+    }
+
+    /// Um .skp pequeno e sintético, como o de `tests/leitura_de_modelo.rs`: uma face na raiz e a
+    /// definição "Caixa" colocada uma vez.
+    #[cfg(feature = "skp")]
+    fn skp_pequeno() -> Vec<u8> {
+        use openskp::create::{DefinitionOptions, FaceOptions, InstanceOptions, create};
+        let mut b = create();
+        let mut definicao = b
+            .add_component_definition("Caixa", &DefinitionOptions::default())
+            .expect("definição");
+        definicao
+            .add_face(
+                &[
+                    [0.0, 0.0, 0.0],
+                    [50.0, 0.0, 0.0],
+                    [50.0, 50.0, 0.0],
+                    [0.0, 50.0, 0.0],
+                ],
+                &FaceOptions::default(),
+            )
+            .expect("face da definição");
+        let handle = definicao.close().expect("fechar a definição");
+        b.add_face(
+            &[
+                [0.0, 0.0, 0.0],
+                [100.0, 0.0, 0.0],
+                [100.0, 100.0, 0.0],
+                [0.0, 100.0, 0.0],
+            ],
+            &FaceOptions::default(),
+        )
+        .expect("face da raiz");
+        b.add_instance(
+            handle,
+            &InstanceOptions {
+                translation: [200.0, 0.0, 0.0],
+                ..Default::default()
+            },
+        )
+        .expect("instância");
+        b.to_bytes().expect("bytes do .skp")
+    }
+
+    /// Importa `caminho` como `preparar_do_disco`, mas guarda um `Weak` dos bytes e confere, no
+    /// exame e no fim, que eles já saíram da memória (só a leitura os teve).
+    fn importar_provando_que_os_bytes_saem(s: &mut Sessao, caminho: &Path) -> Importacao {
+        let bytes = ler_do_disco(caminho).expect("ler do disco");
+        let fraco = Arc::downgrade(&bytes);
+        let vivos_no_exame: Cell<Option<bool>> = Cell::new(None);
+        let pedido = s.pedido_de_importacao().expect("pedido de importação");
+        let importacao = pedido
+            .preparar_com_fonte(
+                bytes,
+                FonteDoOriginal::Disco(caminho.to_path_buf()),
+                &nome_de(caminho),
+                &RecursosEmMemoria::novo(),
+                &Acompanhamento::default(),
+                |cena, ocorrencias, regras, acomp| {
+                    // O examinador roda dentro de `catch_unwind` (um pânico vira B00), então o
+                    // resultado é guardado aqui e conferido fora dele.
+                    vivos_no_exame.set(Some(fraco.upgrade().is_some()));
+                    inspecao::inspecionar_acompanhado(cena, ocorrencias, regras, acomp)
+                },
+            )
+            .expect("importar do disco");
+        assert_eq!(
+            vivos_no_exame.get(),
+            Some(false),
+            "os bytes ainda estavam na memória quando o exame começou (ou o exame não rodou)"
+        );
+        assert!(
+            fraco.upgrade().is_none(),
+            "os bytes ficaram na memória depois da importação"
+        );
+        importacao
+    }
+
+    #[test]
+    fn obj_do_disco_sai_da_memoria_antes_do_exame_e_depois_da_importacao() {
+        let pasta = Pasta::nova("bytes-saem-obj");
+        let caminho = gravar(&pasta, "sadio.obj", CUBO_SADIO.as_bytes());
+        let mut s = Sessao::nova();
+        let _importacao = importar_provando_que_os_bytes_saem(&mut s, &caminho);
+    }
+
+    #[cfg(feature = "skp")]
+    #[test]
+    fn skp_do_disco_sai_da_memoria_antes_do_exame_e_depois_da_importacao() {
+        let pasta = Pasta::nova("bytes-saem-skp");
+        let caminho = gravar(&pasta, "caixa.skp", &skp_pequeno());
+        let mut s = Sessao::nova();
+        let _importacao = importar_provando_que_os_bytes_saem(&mut s, &caminho);
+    }
+
+    #[test]
+    fn disco_e_memoria_dao_o_mesmo_registro_bytes_limpos_e_laudo() {
+        let pasta = Pasta::nova("igual");
+        let caminho = gravar(&pasta, "sadio.obj", CUBO_SADIO.as_bytes());
+        let mut s_disco = Sessao::nova();
+        let do_disco = preparar_do_disco(&mut s_disco, &caminho).expect("prepara do disco");
+        let mut s_memoria = Sessao::nova();
+        let da_memoria = s_memoria
+            .preparar_importacao(
+                CUBO_SADIO.as_bytes(),
+                "sadio.obj",
+                &RecursosEmMemoria::novo(),
+            )
+            .expect("prepara da memória");
+        assert_eq!(
+            do_disco.registro_do_arquivo(),
+            da_memoria.registro_do_arquivo()
+        );
+        assert_eq!(
+            do_disco.arquivos_limpos().principal.as_ref(),
+            da_memoria.arquivos_limpos().principal.as_ref()
+        );
+        assert_eq!(
+            format!("{:?}", do_disco.laudo()),
+            format!("{:?}", da_memoria.laudo())
+        );
+    }
+
+    #[test]
+    fn importar_do_disco_nao_guarda_os_bytes_e_a_reimportacao_tambem_nao() {
+        let pasta = Pasta::nova("sem-bytes");
+        let caminho = gravar(&pasta, "sadio.obj", CUBO_SADIO.as_bytes());
+        let mut s = Sessao::nova();
+        let i1 = preparar_do_disco(&mut s, &caminho).expect("prepara do disco");
+        assert!(matches!(i1.fonte_do_original(), FonteDoOriginal::Disco(_)));
+        s.confirmar_importacao(&i1, ComoEntra::Decoracao)
+            .expect("confirma");
+        let i2 = preparar_do_disco(&mut s, &caminho).expect("reimporta do disco");
+        assert!(i2.reaproveitado());
+        assert!(matches!(i2.fonte_do_original(), FonteDoOriginal::Disco(_)));
+    }
+
+    #[test]
+    fn trocar_a_unidade_do_disco_da_o_mesmo_que_a_da_memoria() {
+        let pasta = Pasta::nova("unidade");
+        let caminho = gravar(&pasta, "sadio.obj", CUBO_SADIO.as_bytes());
+        let mut s = Sessao::nova();
+        let mut do_disco = preparar_do_disco(&mut s, &caminho).expect("prepara do disco");
+        let mut s_memoria = Sessao::nova();
+        let mut da_memoria = s_memoria
+            .preparar_importacao(
+                CUBO_SADIO.as_bytes(),
+                "sadio.obj",
+                &RecursosEmMemoria::novo(),
+            )
+            .expect("prepara da memória");
+        do_disco
+            .definir_unidade(10.0)
+            .expect("troca a unidade do disco");
+        da_memoria
+            .definir_unidade(10.0)
+            .expect("troca a unidade da memória");
+        assert_eq!(do_disco.mm_por_unidade(), 10.0);
+        assert_eq!(do_disco.mm_por_unidade(), da_memoria.mm_por_unidade());
+        assert_eq!(do_disco.tamanho_total_mm(), da_memoria.tamanho_total_mm());
+        assert_eq!(do_disco.cena(), da_memoria.cena());
+    }
+
+    #[test]
+    fn obj_do_disco_apagado_depois_de_lido_nao_troca_a_unidade_e_confirma_igual() {
+        let pasta = Pasta::nova("apagado");
+        let caminho = gravar(&pasta, "sadio.obj", CUBO_SADIO.as_bytes());
+        let mut s = Sessao::nova();
+        let mut i = preparar_do_disco(&mut s, &caminho).expect("prepara do disco");
+        let mm_antes = i.mm_por_unidade();
+        let caixa_antes = i.caixa_do_modelo();
+        let decisoes_antes = i.decisoes().to_vec();
+        let limpos_antes = i.arquivos_limpos().principal.to_vec();
+        std::fs::remove_file(&caminho).expect("apagar o arquivo");
+        let erro = i
+            .definir_unidade(10.0)
+            .expect_err("sem o arquivo não troca a unidade");
+        assert!(matches!(erro, ErroImportar::OriginalNaoAchado { .. }));
+        assert_eq!(i.mm_por_unidade(), mm_antes);
+        assert_eq!(i.caixa_do_modelo(), caixa_antes);
+        assert_eq!(i.decisoes(), decisoes_antes.as_slice());
+        assert_eq!(i.arquivos_limpos().principal.to_vec(), limpos_antes);
+        s.confirmar_importacao(&i, ComoEntra::Decoracao)
+            .expect("confirma mesmo sem o arquivo");
+        assert_eq!(s.importadas.len(), 1);
+    }
+
+    #[test]
+    fn obj_do_disco_trocado_por_outro_do_mesmo_tamanho_ou_maior_nao_muda_nada() {
+        let pasta = Pasta::nova("trocado");
+        let caminho = gravar(&pasta, "sadio.obj", CUBO_SADIO.as_bytes());
+        let mut s = Sessao::nova();
+        let mut i = preparar_do_disco(&mut s, &caminho).expect("prepara do disco");
+        let mm_antes = i.mm_por_unidade();
+        let limpos_antes = i.arquivos_limpos().principal.to_vec();
+
+        // Mesmo tamanho: só muda um número (400 vira 300).
+        let mesmo_tamanho = CUBO_SADIO.replacen("v 400 0 0", "v 300 0 0", 1);
+        assert_eq!(mesmo_tamanho.len(), CUBO_SADIO.len());
+        std::fs::write(&caminho, mesmo_tamanho.as_bytes()).expect("trocar o arquivo");
+        let erro = i
+            .definir_unidade(10.0)
+            .expect_err("arquivo trocado do mesmo tamanho não pode ser relido");
+        assert!(matches!(erro, ErroImportar::OriginalMudou { .. }));
+        assert_eq!(i.mm_por_unidade(), mm_antes);
+        assert_eq!(i.arquivos_limpos().principal.to_vec(), limpos_antes);
+
+        // Maior: o tamanho já não bate.
+        let maior = format!("{CUBO_SADIO}# outro arquivo, com mais bytes\n");
+        std::fs::write(&caminho, maior.as_bytes()).expect("trocar o arquivo");
+        let erro = i
+            .definir_unidade(10.0)
+            .expect_err("arquivo trocado por um maior não pode ser relido");
+        assert!(matches!(erro, ErroImportar::OriginalMudou { .. }));
+        assert_eq!(i.mm_por_unidade(), mm_antes);
+        assert_eq!(i.arquivos_limpos().principal.to_vec(), limpos_antes);
+    }
+
+    #[test]
+    fn b06_do_disco_da_o_mesmo_que_o_da_memoria_e_sem_o_arquivo_fica_pendente() {
+        let bloco = inspecao::sinteticos::gerar_colecao_padrao()
+            .into_iter()
+            .find(|b| {
+                b.nome_arquivo.ends_with(".glb")
+                    && b.esperado
+                        .achados
+                        .iter()
+                        .any(|a| a.codigo == inspecao::Codigo::B06)
+            })
+            .expect("bloco .glb com B06 na coleção sintética");
+        let pasta = Pasta::nova("b06");
+        let caminho = gravar(&pasta, &bloco.nome_arquivo, &bloco.bytes);
+
+        let mut s = Sessao::nova();
+        let mut do_disco = preparar_do_disco(&mut s, &caminho).expect("prepara do disco");
+        let mut s_memoria = Sessao::nova();
+        let mut da_memoria = s_memoria
+            .preparar_importacao(
+                &bloco.bytes,
+                &bloco.nome_arquivo,
+                &RecursosEmMemoria::novo(),
+            )
+            .expect("prepara da memória");
+        let pos = posicao_da_decisao(&do_disco, inspecao::Codigo::B06);
+        do_disco
+            .responder_decisao(pos, true)
+            .expect("aplica o B06 no disco");
+        da_memoria
+            .responder_decisao(pos, true)
+            .expect("aplica o B06 na memória");
+        assert_eq!(do_disco.mm_por_unidade(), da_memoria.mm_por_unidade());
+        assert_eq!(do_disco.tamanho_total_mm(), da_memoria.tamanho_total_mm());
+        assert_eq!(do_disco.cena(), da_memoria.cena());
+
+        // Sem o arquivo: a decisão segue pendente e nada muda.
+        let mut s2 = Sessao::nova();
+        let mut sem_arquivo = preparar_do_disco(&mut s2, &caminho).expect("prepara do disco");
+        let pendentes = sem_arquivo.decisoes_pendentes();
+        let mm_antes = sem_arquivo.mm_por_unidade();
+        std::fs::remove_file(&caminho).expect("apagar o arquivo");
+        let erro = sem_arquivo
+            .responder_decisao(pos, true)
+            .expect_err("sem o arquivo o B06 não é aplicado");
+        assert!(matches!(erro, ErroImportar::OriginalNaoAchado { .. }));
+        assert_eq!(sem_arquivo.decisoes_pendentes(), pendentes);
+        assert_eq!(sem_arquivo.mm_por_unidade(), mm_antes);
+    }
+
+    #[test]
+    fn externos_da_reimportacao_do_disco_sao_os_mesmos_por_ponteiro() {
+        let pasta = Pasta::nova("externos");
+        let caminho = gravar(
+            &pasta,
+            "com.obj",
+            b"mtllib com.mtl\no cubo\nv 0 0 0\nv 400 0 0\nv 400 400 0\nf 1 2 3\n",
+        );
+        gravar(&pasta, "com.mtl", b"newmtl cor\nKd 1 0 0\n");
+        let recursos = RecursosDaPasta::nova(pasta.0.clone());
+        let mut s = Sessao::nova();
+        let i1 = s
+            .pedido_de_importacao()
+            .expect("pedido")
+            .preparar_do_disco(
+                &caminho,
+                &nome_de(&caminho),
+                &recursos,
+                &Acompanhamento::default(),
+            )
+            .expect("prepara do disco");
+        s.confirmar_importacao(&i1, ComoEntra::Decoracao)
+            .expect("confirma");
+        let i2 = s
+            .pedido_de_importacao()
+            .expect("pedido")
+            .preparar_do_disco(
+                &caminho,
+                &nome_de(&caminho),
+                &recursos,
+                &Acompanhamento::default(),
+            )
+            .expect("reimporta do disco");
+        assert!(i2.reaproveitado());
+        assert!(Arc::ptr_eq(
+            i1.externos_compartilhados(),
+            i2.externos_compartilhados()
+        ));
     }
 }

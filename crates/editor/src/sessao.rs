@@ -274,6 +274,12 @@ pub enum ErroImportar {
     EscritaVersaoLimpa(String),
     /// O eletrodoméstico não pôde ser gerado ou não é um eletrodoméstico (a mensagem diz por quê).
     Eletrodomestico(String),
+    /// O arquivo que a importação leu do disco não está mais no lugar, ou não abre: não dá para
+    /// reler para trocar a unidade ou aplicar a decisão. Nada mudou.
+    OriginalNaoAchado { nome: String },
+    /// O arquivo que a importação leu do disco mudou depois (outro tamanho ou outro conteúdo).
+    /// Nada mudou.
+    OriginalMudou { nome: String },
 }
 
 impl ErroImportar {
@@ -379,6 +385,14 @@ impl std::fmt::Display for ErroImportar {
                 write!(f, "Não foi possível gerar a versão limpa do bloco: {mensagem}")
             }
             ErroImportar::Eletrodomestico(mensagem) => f.write_str(mensagem),
+            ErroImportar::OriginalNaoAchado { nome } => write!(
+                f,
+                "Cancele e importe de novo: {nome} não foi achado ou não abre."
+            ),
+            ErroImportar::OriginalMudou { nome } => write!(
+                f,
+                "Cancele e importe de novo: {nome} mudou no disco."
+            ),
         }
     }
 }

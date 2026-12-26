@@ -283,6 +283,17 @@ A importação guardava três cenas: a lida, a corrigida e a relida do `.glb` li
 | Confirmada (vivos) | 1328 → 957 | 882 → 655 | 1654 → 1195 |
 | Na vista (pico vivo) | 2284 → 1913 | 1397 → 1169 | 3186 → 2727 |
 
+### Os bytes do arquivo saem depois da leitura (26/12/2026)
+
+O programa confere o tamanho antes de ler, lê o arquivo uma vez só (antes havia uma segunda cópia por um instante) e solta os bytes quando o modelo foi lido. A pergunta de escala (B06) e a troca de unidade releem do disco e conferem o SHA-256; se o arquivo sumiu ou mudou, a tela pede para importar de novo. Uma rodada por arquivo (MB):
+
+| Etapa | 161 MB | 194 MB | 229 MB |
+|---|---:|---:|---:|
+| Confirmada (vivos) | 957 → 796 | 655 → 461 | 1195 → 966 |
+| Na vista (pico vivo) | 1913 → 1752 | 1169 → 975 | 2727 → 2498 |
+
+Somando tudo o que mudou em 26/12 (a conversão que consome a cena, a memória devolvida ao sistema e as três mudanças da importação), o pico residente do processo ao importar, salvar e reabrir foi de 4797 para 2071 MB (161 MB), de 3532 para 1657 MB (194 MB) e de 6709 para 3499 MB (229 MB). O que sobra é o pico da varredura da OpenSKP. O `.glb` limpo e o laudo dos três arquivos continuam iguais aos do começo.
+
 ### Peso do arquivo, salvar e reabrir (26/12/2026)
 
 Cinco rodadas por arquivo: memória é o maior valor, tempo é a mediana. MB = 1024².
@@ -347,7 +358,7 @@ Foram desfeitas, uma de cada vez, sete correções (em uma cópia de `lib.rs` re
 
 ## Pendências
 
-1. **Baixar o pico de memória** da importação completa, que nos arquivos reais de 161 a 229 MB ficou entre 3,4 e 6,7 GB. O limite de arquivo foi revisto para 256 MB (25/12/2026), para casar com o limite do `.axarq`; o de bytes descomprimidos ficou em 1 GB, com as medidas de "Arquivos reais" (por etapa: ver "Memória por etapa").
+1. **Baixar o pico de memória** da importação completa: nos arquivos reais de 161 a 229 MB ele era de 3,4 a 6,7 GB e está entre 1,7 e 3,5 GB, preso à varredura da OpenSKP. O limite de arquivo foi revisto para 256 MB (25/12/2026), para casar com o limite do `.axarq`; o de bytes descomprimidos ficou em 1 GB, com as medidas de "Arquivos reais" (por etapa: ver "Memória por etapa").
 2. **Validar o veio com arquivos reais** de chapa de madeira texturizada, na pasta `/mnt/project-files/leitor-skp/reais` (hoje vazia).
 3. **Pilha** de 64 MB: medida em 26/12/2026 nos três arquivos reais, com uso de até 44 KB no fim da OpenSKP. Falta um arquivo com muitos níveis de grupo dentro de grupo.
 4. **Cancelamento dentro do GLB e do importador:** não há ponto de consulta. Para cortar no meio, o importador precisa de um gancho (etapa 1, ou outra correção do importador).
@@ -411,6 +422,7 @@ Decisões tomadas nas correções (Opus, revisão alta):
 - **Cor**: `cor_base` era linear, como o glTF (revogado na etapa 2: agora é sRGB, ver "Etapa 2"). Com textura, `cor_base` não é multiplicador da imagem.
 - **Unidades**: páginas em polegadas e Z para cima; `limites` em metros e Y para cima; `posicao_mm` nos eixos do SketchUp (Z para cima).
 - **Teste da comparação com as três igualdades afirmadas** (nós com malha, frente + verso = GLB, chapas ±0,1 mm) nos pares Ok/Ok. Hoje 193 de 193 nas três.
+
 
 ## Etapa 2: importação, cor, verso, cancelamento e app
 

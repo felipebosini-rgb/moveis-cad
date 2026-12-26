@@ -352,15 +352,12 @@ fn ler_em_fundo(
     nome: &str,
     acomp: &Acompanhamento,
 ) -> Desfecho {
-    let bytes: Arc<[u8]> = std::fs::read(caminho)
-        .map(Arc::from)
-        .map_err(|erro| ErroEmFundo::Mensagem(format!("Não foi possível ler {nome}: {erro}")))?;
     let pasta = caminho
         .parent()
         .map_or_else(|| PathBuf::from("."), PathBuf::from);
     let recursos = RecursosDaPasta::nova(pasta);
     pedido
-        .preparar_compartilhado(bytes, nome, &recursos, acomp)
+        .preparar_do_disco(caminho, nome, &recursos, acomp)
         .map(|importacao| {
             // A impressão da cena nova sai aqui, na thread de leitura, e não na tela na hora de confirmar.
             importacao.aquecer_impressao_de_geometria();
@@ -369,6 +366,11 @@ fn ler_em_fundo(
         .map_err(|erro| match erro {
             ErroImportar::Arquivo(ErroImportacao::Cancelado) => {
                 ErroEmFundo::Mensagem(ErroImportacao::Cancelado.to_string())
+            }
+            // Falha ao ler o arquivo do disco (sumiu, sem permissão, não é arquivo comum): a barra de
+            // status, como antes. O limite de tamanho não cai aqui: vai para a tela de arquivo que não abre.
+            ErroImportar::Arquivo(ErroImportacao::Es(mensagem)) => {
+                ErroEmFundo::Mensagem(format!("Não foi possível ler {nome}: {mensagem}"))
             }
             outro => {
                 if let Some(laudo) = outro.laudo_b18() {
@@ -736,6 +738,30 @@ mod testes {
             }
             assert!(Instant::now() < limite, "a leitura não terminou em 10 s");
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(feature = "skp")]
+    #[test]
+    fn skp_grande_demais_vai_para_a_tela_com_o_limite_em_mb() {
+        // Um .skp esparso de 256 MB + 1 byte: passa do limite e é recusado antes de ser lido.
+        let caminho = arquivo_temporario("fundo-skp-grande.skp", b"");
+        let arquivo = std::fs::File::create(&caminho).expect("criar o arquivo do teste");
+        arquivo
+            .set_len(256 * 1024 * 1024 + 1)
+            .expect("tamanho esparso");
+        drop(arquivo);
+        let acomp = Acompanhamento::default();
+        let resultado = ler_em_fundo(pedido(), &caminho, "grande.skp", &acomp);
+        let _ = std::fs::remove_file(&caminho);
+        match resultado {
+            Err(ErroEmFundo::ArquivoNaoAbre { laudo, .. }) => {
+                assert!(
+                    format!("{laudo:?}").contains("256,0 MB"),
+                    "laudo: {laudo:?}"
+                );
+            }
+            _ => panic!("esperava a tela de arquivo que não abre"),
         }
     }
 

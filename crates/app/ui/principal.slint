@@ -420,12 +420,16 @@ export component Janela inherits Window {
     callback alternar-divisao();
     callback trazer-arquivo();
     callback cancelar-importacao();
+    callback continuar-importacao();
     callback cancelar-abertura();
     callback pular-modelo-abertura();
     // A importação lendo em segundo plano: o painel de progresso (com Cancelar) e o texto dele.
     in-out property <bool> importando: false;
     in-out property <string> texto-importando;
     in-out property <float> fracao-importando: 0;
+    // O aviso da pergunta de memória de um .skp grande (vazio: sem pergunta). Com ele, o diálogo mostra o aviso
+    // no lugar do texto e da barra, com Cancelar e Continuar.
+    in-out property <string> aviso-de-memoria;
     // Abrindo um projeto em segundo plano: o painel é modal (bloqueia a edição) até a abertura
     // terminar ou ser cancelada; o projeto atual segue aberto até lá.
     in-out property <bool> abrindo: false;
@@ -2762,14 +2766,14 @@ export component Janela inherits Window {
     // ---- importando um modelo em segundo plano: a janela segue respondendo; Cancelar pede a parada
     if root.importando: Dialogo {
         largura: 480px;
-        altura: 190px;
+        altura: root.aviso-de-memoria != "" ? 250px : 190px;
         Text {
-            text: root.texto-importando;
+            text: root.aviso-de-memoria != "" ? root.aviso-de-memoria : root.texto-importando;
             font-size: 15px;
             color: Paleta.texto;
             wrap: word-wrap;
         }
-        Rectangle {
+        if root.aviso-de-memoria == "": Rectangle {
             height: 8px;
             border-radius: 4px;
             background: Paleta.campo;
@@ -2783,7 +2787,9 @@ export component Janela inherits Window {
         }
         HorizontalLayout {
             alignment: start;
+            spacing: 8px;
             Botao { texto: "Cancelar"; clicado => { root.cancelar-importacao(); } }
+            if root.aviso-de-memoria != "": Botao { texto: "Continuar"; clicado => { root.continuar-importacao(); } }
         }
     }
 

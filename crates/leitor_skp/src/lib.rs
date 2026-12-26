@@ -448,8 +448,7 @@ fn ler_com(
     // Bomba de descompressão: o VFF declara quanto cada entrada ocupa ao ser descomprimida. A
     // conferência é pelo declarado, antes de qualquer descompressão (ver `bytes_descomprimidos_declarados`).
     let limite_descomprimido = opcoes.bytes_descomprimidos_maximos;
-    if !vff::is_legacy(&bytes)
-        && let Some(declarado) = bytes_descomprimidos_declarados(&bytes)
+    if let Some(declarado) = declarado_que_conta(&bytes)
         && declarado > limite_descomprimido
     {
         return Err(Erro::LimiteExcedido {
@@ -806,6 +805,62 @@ fn conferir_limites(relatorio: &Relatorio, limites: LimitesSaida) -> Result<(), 
     )
 }
 
+/// Quantas vezes a memória da leitura de um .skp passa do conteúdo, quando a leitura vai **em peças**
+/// (arquivo de 32 MiB ou mais com ZIP). Medido em 26/12/2026 em três arquivos reais, o maior pico vivo
+/// da importação completa foi de 2,4 a 3,4 vezes o declarado; 4 é o arredondamento para cima, com folga.
+/// Um arquivo grande que cai na reserva (lido inteiro, até 4,7 vezes) pode passar desta estimativa,
+/// porque só se sabe disso durante a leitura.
+const FATOR_EM_PECAS: u64 = 4;
+
+/// Quantas vezes a memória da leitura de um .skp passa do conteúdo, quando o arquivo é lido inteiro pela
+/// OpenSKP (arquivo menor que 32 MiB, ou a reserva). Medido em 26/12/2026 em três arquivos reais, o pico
+/// da leitura foi de 3,8 a 4,7 vezes o conteúdo descompactado; 5 é o arredondamento para cima. O fator dos
+/// clássicos (sem ZIP) não foi medido.
+const FATOR_LIDO_INTEIRO: u64 = 5;
+
+/// Memória estimada, em bytes, para ler `bytes`: [`FATOR_EM_PECAS`] vezes o conteúdo quando a leitura vai em
+/// peças, senão [`FATOR_LIDO_INTEIRO`] vezes o conteúdo. A leitura vai em peças quando há ZIP declarado e o
+/// arquivo tem pelo menos `duas_passadas::MINIMO_EM_PECAS`. O conteúdo é o declarado no ZIP (ver
+/// `bytes_descomprimidos_declarados`), ou o tamanho do próprio arquivo quando não há ZIP ou o arquivo é
+/// clássico. Satura em `u64::MAX`. Não descomprime nada: só lê o diretório do ZIP.
+///
+/// Devolve `None` quando a leitura recusaria o arquivo antes de ler: tamanho acima de
+/// `opcoes.tamanho_maximo_arquivo`, cabeçalho que não é de .skp, ou declarado acima de
+/// `opcoes.bytes_descomprimidos_maximos`. Quem pergunta ao usuário não deve perguntar por um arquivo que
+/// não será lido.
+pub fn memoria_estimada(bytes: &[u8], opcoes: &Opcoes) -> Option<u64> {
+    if bytes.len() as u64 > opcoes.tamanho_maximo_arquivo {
+        return None;
+    }
+    if !vff::valid_header(bytes) {
+        return None;
+    }
+    let declarado = declarado_que_conta(bytes);
+    if declarado.is_some_and(|d| d > opcoes.bytes_descomprimidos_maximos) {
+        return None;
+    }
+    // `declarado_que_conta` é `None` no clássico, então ele cai no tamanho do arquivo, como pedido.
+    let conteudo = declarado.unwrap_or(bytes.len() as u64);
+    // Em peças só quando há ZIP declarado e o arquivo é grande o bastante para `ler` ir por esse caminho.
+    let em_pecas = declarado.is_some() && bytes.len() as u64 >= duas_passadas::MINIMO_EM_PECAS;
+    let fator = if em_pecas {
+        FATOR_EM_PECAS
+    } else {
+        FATOR_LIDO_INTEIRO
+    };
+    Some(fator.saturating_mul(conteudo))
+}
+
+/// O declarado do ZIP que conta para `bytes_descomprimidos_maximos`: o de `bytes_descomprimidos_declarados`,
+/// mas `None` no clássico, que não passa por essa conta. É a mesma regra para a recusa de `ler_com` e para
+/// a estimativa de `memoria_estimada`, para as duas não divergirem.
+fn declarado_que_conta(bytes: &[u8]) -> Option<u64> {
+    if vff::is_legacy(bytes) {
+        return None;
+    }
+    bytes_descomprimidos_declarados(bytes)
+}
+
 /// Soma dos tamanhos descomprimidos **declarados** no ZIP interno de um VFF, ou `None` quando não
 /// há ZIP que a OpenSKP vá abrir (a OpenSKP recusa esses casos pelo próprio caminho).
 ///
@@ -862,6 +917,156 @@ fn versao_valida(texto: &str) -> Option<String> {
         && numero.len() <= 64
         && numero.bytes().all(|b| b.is_ascii_digit() || b == b'.');
     valido.then(|| numero.to_string())
+}
+
+#[cfg(test)]
+mod testes_memoria_estimada {
+    use super::{Opcoes, memoria_estimada};
+
+    /// Cabeçalho válido de um .skp (`FF FE FF 0E`), no começo de cada caso.
+    const CABECALHO: [u8; 4] = [0xff, 0xfe, 0xff, 0x0e];
+
+    /// Cabeçalho seguido do ZIP de duas entradas de 300 e 200 bytes descompactados: declarado 500.
+    fn com_cabecalho_e_zip() -> Vec<u8> {
+        let trecho_300 = [b'x'; 300];
+        let trecho_200 = [b'y'; 200];
+        let zip =
+            openskp::zip::write_zip(&[("a.dat", &trecho_300[..]), ("b.dat", &trecho_200[..])]);
+        let mut bytes = CABECALHO.to_vec();
+        bytes.extend_from_slice(&zip);
+        bytes
+    }
+
+    #[test]
+    fn cabecalho_sem_zip_conta_o_tamanho_do_arquivo() {
+        // Cabeçalho + zeros até 1000 bytes, sem ZIP: o conteúdo é o próprio arquivo. 1000 x 5 = 5000.
+        let mut bytes = CABECALHO.to_vec();
+        bytes.resize(1000, 0);
+        assert_eq!(memoria_estimada(&bytes, &Opcoes::default()), Some(5000));
+    }
+
+    #[test]
+    fn classico_com_zip_dentro_conta_o_tamanho_do_arquivo() {
+        // Versão 20 no cabeçalho (UTF-16): é clássico, e o ZIP que ele traga dentro não conta.
+        let mut bytes = CABECALHO.to_vec();
+        bytes.extend_from_slice(&[0xff, 0xfe, 0xff, 0x08]);
+        bytes.extend("{20.0.0}".encode_utf16().flat_map(u16::to_le_bytes));
+        bytes.extend_from_slice(&[0, 0]);
+        bytes.extend_from_slice(&com_cabecalho_e_zip()[CABECALHO.len()..]);
+        assert!(super::vff::is_legacy(&bytes));
+        let opcoes = Opcoes {
+            bytes_descomprimidos_maximos: 499,
+            ..Opcoes::default()
+        };
+        assert_eq!(
+            memoria_estimada(&bytes, &opcoes),
+            Some(5 * bytes.len() as u64)
+        );
+    }
+
+    #[test]
+    fn vazio_nao_estima() {
+        assert_eq!(memoria_estimada(&[], &Opcoes::default()), None);
+    }
+
+    #[test]
+    fn sem_cabecalho_nao_estima() {
+        assert_eq!(memoria_estimada(&[0u8; 1000], &Opcoes::default()), None);
+    }
+
+    #[test]
+    fn zip_depois_do_cabecalho_conta_o_declarado_e_nao_o_tamanho_do_arquivo() {
+        // Declarado 500 (300 + 200), x 5 = 2500.
+        let bytes = com_cabecalho_e_zip();
+        let estimada = memoria_estimada(&bytes, &Opcoes::default());
+        assert_eq!(estimada, Some(2500));
+        assert_ne!(
+            estimada,
+            Some(5 * bytes.len() as u64),
+            "tem de ser o declarado, não o tamanho do arquivo"
+        );
+    }
+
+    #[test]
+    fn declarado_no_limite_passa() {
+        let opcoes = Opcoes {
+            bytes_descomprimidos_maximos: 500,
+            ..Opcoes::default()
+        };
+        assert_eq!(
+            memoria_estimada(&com_cabecalho_e_zip(), &opcoes),
+            Some(2500)
+        );
+    }
+
+    #[test]
+    fn declarado_um_acima_do_limite_recusa() {
+        let opcoes = Opcoes {
+            bytes_descomprimidos_maximos: 499,
+            ..Opcoes::default()
+        };
+        assert_eq!(memoria_estimada(&com_cabecalho_e_zip(), &opcoes), None);
+    }
+
+    #[test]
+    fn tamanho_do_arquivo_no_limite_passa() {
+        let bytes = com_cabecalho_e_zip();
+        let opcoes = Opcoes {
+            tamanho_maximo_arquivo: bytes.len() as u64,
+            ..Opcoes::default()
+        };
+        assert_eq!(memoria_estimada(&bytes, &opcoes), Some(2500));
+    }
+
+    #[test]
+    fn tamanho_do_arquivo_um_acima_do_limite_recusa() {
+        let bytes = com_cabecalho_e_zip();
+        let opcoes = Opcoes {
+            tamanho_maximo_arquivo: bytes.len() as u64 - 1,
+            ..Opcoes::default()
+        };
+        assert_eq!(memoria_estimada(&bytes, &opcoes), None);
+    }
+
+    /// Bytes pseudoaleatórios de semente fixa (xorshift64). O DEFLATE não encolhe esses bytes, então o
+    /// arquivo continua com o tamanho que tem aqui, o que os zeros não deixariam.
+    fn bytes_pseudoaleatorios(quantidade: usize) -> Vec<u8> {
+        let mut estado: u64 = 0x9E37_79B9_7F4A_7C15;
+        (0..quantidade)
+            .map(|_| {
+                estado ^= estado << 13;
+                estado ^= estado >> 7;
+                estado ^= estado << 17;
+                (estado >> 32) as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn arquivo_de_32_mib_lido_em_pecas_conta_quatro_vezes_o_declarado() {
+        // ZIP de três entradas: 300 + 200 + 32 MiB pseudoaleatórios. Declarado = a soma exata das entradas.
+        let grande = bytes_pseudoaleatorios(32 * 1024 * 1024);
+        let trecho_300 = [b'x'; 300];
+        let trecho_200 = [b'y'; 200];
+        let zip = openskp::zip::write_zip(&[
+            ("a.dat", &trecho_300[..]),
+            ("b.dat", &trecho_200[..]),
+            ("c.dat", &grande[..]),
+        ]);
+        let mut bytes = CABECALHO.to_vec();
+        bytes.extend_from_slice(&zip);
+        assert!(
+            bytes.len() as u64 >= 32 * 1024 * 1024,
+            "o arquivo tem de ter 32 MiB ou mais para ir em peças: tem {} bytes",
+            bytes.len()
+        );
+        let declarado = 300 + 200 + grande.len() as u64;
+        assert_eq!(
+            memoria_estimada(&bytes, &Opcoes::default()),
+            Some(4 * declarado),
+            "em peças, o fator é 4 (e não 5) vezes o declarado"
+        );
+    }
 }
 
 #[cfg(test)]

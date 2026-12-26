@@ -71,7 +71,7 @@ mod juntar;
 pub(crate) struct Reserva(pub &'static str);
 
 /// Abaixo deste tamanho o arquivo segue pelo caminho de hoje: o ganho é só para arquivo grande.
-const MINIMO_EM_PECAS: u64 = 32 * 1024 * 1024;
+pub(crate) const MINIMO_EM_PECAS: u64 = 32 * 1024 * 1024;
 
 /// Lê o arquivo. `None` no segundo campo = foi em peças; `Some(motivo)` = caminho de hoje.
 pub(crate) fn ler(

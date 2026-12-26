@@ -10,9 +10,9 @@ use std::time::Duration;
 /// subir é decisão separada, depois de baixar o pico de memória. O teste em
 /// `crates/editor/tests/limite_do_skp.rs` amarra os dois limites: quem
 /// subir um sobe o outro. Três arquivos reais de 161 a 229 MB ficam abaixo dele (ver
-/// `docs/leitor-skp-achados.md`). A OpenSKP lê o arquivo inteiro na memória e monta o modelo em
-/// seguida, e o pico de memória cresce com o conteúdo descomprimido: esse pico (3,4 a 6,7 GB na
-/// importação completa) é a pendência que fica para baixar.
+/// `docs/leitor-skp-achados.md`). A partir de 32 MiB a leitura vai uma peça por vez, e o
+/// pico de memória ainda cresce com o conteúdo descomprimido: esse pico (1,1 a 2,4 GB na
+/// importação completa, medido no Linux) é a pendência que fica para baixar.
 pub const TAMANHO_MAXIMO_ARQUIVO: u64 = 256 * 1024 * 1024;
 /// Tempo máximo de leitura de um arquivo (depois que ele está na memória).
 pub const TEMPO_MAXIMO: Duration = Duration::from_secs(30);
@@ -41,7 +41,7 @@ pub const BYTES_TEXTURAS_MAXIMOS: u64 = 512 * 1024 * 1024;
 /// 161 a 229 MB declaram de 460 MB a 761 MB, abaixo do limite (ver `docs/leitor-skp-achados.md`). A
 /// razão de até 1000:1 que a OpenSKP aceita faz um arquivo pequeno declarar 1 GB; essa recusa é a
 /// proteção contra a bomba. No limite, o pico de memória projetado na importação completa é de
-/// uns 9 GB (estimativa: 9 vezes o declarado), e ele cresce com o conteúdo descomprimido.
+/// uns 4 GB lido em peças e 5 GB lido inteiro (4 e 5 vezes o declarado), e ele cresce com o conteúdo descomprimido.
 pub const BYTES_DESCOMPRIMIDOS_MAXIMOS: u64 = 1024 * 1024 * 1024;
 
 /// Opções de leitura. O [`Default`] traz os limites do produto.

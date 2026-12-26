@@ -4,6 +4,9 @@
 //! o resultado pelo canal. Cancelar pede a parada à leitura pelo `Acompanhamento`; a thread para no
 //! próximo ponto de checagem.
 //!
+//! Um .skp que pede mais memória do que o computador tem livre pergunta antes de ser lido: o tique mostra o
+//! aviso ([`Evento::PerguntarMemoria`]) e a thread espera "Continuar" ou "Cancelar". Os outros formatos não perguntam.
+//!
 //! A decisão do tique ([`LeituraEmCurso::passo`], com o [`Evento`] que devolve), a recusa de uma
 //! segunda importação e o texto do painel não falam com o Slint, e são testados aqui. Só
 //! [`comecar`], [`comecar_do_acervo`], [`cancelar_em_curso`], [`abandonar`] e [`tique`] mexem na
@@ -11,8 +14,8 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use acervo::Acervos;
@@ -80,9 +83,79 @@ pub enum Evento {
     InserirDoAcervo(Box<ObjetoDoAcervoPreparado>),
     /// A leitura de um item da biblioteca da empresa, com receita, terminou: insere o eletrodoméstico.
     InserirReceita(Box<ReceitaDaBiblioteca>),
+    /// Um .skp pede mais memória do que o computador tem livre: a pergunta "Continuar" ou "Cancelar"
+    /// (`texto` é o aviso). A leitura espera a resposta do tique.
+    PerguntarMemoria { texto: String },
     /// A leitura acabou sem modelo (erro, cancelamento ou thread perdida): a mensagem vai para a
     /// barra de status.
     Mensagem(String),
+}
+
+/// A pergunta de memória de um .skp: a thread de leitura a abre, e o tique da janela a responde.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PerguntaDeMemoria {
+    /// Nenhuma pergunta aberta.
+    Nenhuma,
+    /// A leitura precisa de `precisa` bytes e só há `livre`: a janela pergunta e a thread espera.
+    Esperando { precisa: u64, livre: u64 },
+    /// A pessoa respondeu "Continuar": a thread segue.
+    Continuar,
+}
+
+/// De quanto em quanto tempo a thread confere a resposta da pergunta de memória.
+const INTERVALO_DA_PERGUNTA: Duration = Duration::from_millis(25);
+
+/// Um gigabyte em bytes (1024³), a unidade do aviso de memória.
+const UM_GB: u128 = 1024 * 1024 * 1024;
+
+/// A trava da pergunta. Trava envenenada (uma thread que caiu com ela) vale o conteúdo assim mesmo.
+fn travar(pergunta: &Mutex<PerguntaDeMemoria>) -> MutexGuard<'_, PerguntaDeMemoria> {
+    pergunta.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A decisão de memória de um .skp, na thread de leitura (ver `PedidoDeImportacao::preparar_do_disco_com_aviso`).
+/// Se cabe na memória livre, ou se a livre não se sabe, devolve `true` sem perguntar. Senão abre a pergunta e
+/// espera o tique: "Continuar" devolve `true`; cancelar a leitura devolve `false`.
+fn autorizar_memoria(
+    pergunta: &Mutex<PerguntaDeMemoria>,
+    acomp: &Acompanhamento,
+    livre: Option<u64>,
+    precisa: u64,
+) -> bool {
+    let Some(livre) = livre else {
+        return true;
+    };
+    if precisa <= livre {
+        return true;
+    }
+    *travar(pergunta) = PerguntaDeMemoria::Esperando { precisa, livre };
+    loop {
+        if *travar(pergunta) == PerguntaDeMemoria::Continuar {
+            return true;
+        }
+        if acomp.cancelado() {
+            return false;
+        }
+        std::thread::sleep(INTERVALO_DA_PERGUNTA);
+    }
+}
+
+/// O aviso da pergunta de memória: `nome` precisa de uns X GB e este computador tem Y GB livres. A necessária
+/// arredonda para cima e a livre para baixo, em uma casa decimal, para o aviso não mostrar mais livre do que há.
+/// Função pura.
+fn texto_do_aviso(nome: &str, precisa: u64, livre: u64) -> String {
+    let precisa_gb = (u128::from(precisa) * 10).div_ceil(UM_GB);
+    let livre_gb = (u128::from(livre) * 10) / UM_GB;
+    format!(
+        "{nome} precisa de uns {} GB de memória e este computador tem {} GB livres. Se continuar, o programa pode fechar sozinho. Para não arriscar, cancele, salve o projeto e feche outros programas.",
+        decimo(precisa_gb),
+        decimo(livre_gb),
+    )
+}
+
+/// Décimos de GB escritos com vírgula, como em português (30 é "3,0").
+fn decimo(decimos: u128) -> String {
+    format!("{},{}", decimos / 10, decimos % 10)
 }
 
 /// Uma importação (ou leitura de objeto do acervo) rodando em segundo plano.
@@ -97,24 +170,49 @@ pub struct LeituraEmCurso {
     troca: Option<modelo::Id<modelo::ObjetoMalha>>,
     /// Se a leitura insere um item da biblioteca da empresa (o painel diz "Inserindo").
     da_biblioteca: bool,
+    /// A pergunta de memória de um .skp: a thread escreve, o tique lê (ver `autorizar_memoria`).
+    pergunta: Arc<Mutex<PerguntaDeMemoria>>,
 }
 
 impl LeituraEmCurso {
     /// Começa a ler `caminho` numa thread de trabalho com nome. O `pedido` veio da sessão (ver
     /// [`editor::Sessao::pedido_de_importacao`]), e a thread lê o arquivo e mede o modelo.
     pub fn iniciar(caminho: PathBuf, pedido: PedidoDeImportacao) -> io::Result<Self> {
+        Self::iniciar_com_memoria(caminho, pedido, crate::memoria_do_sistema::livre)
+    }
+
+    /// Como [`LeituraEmCurso::iniciar`], com a medida da memória livre: `medir` roda na thread, antes de ler.
+    /// Os testes passam uma medida fixa.
+    fn iniciar_com_memoria(
+        caminho: PathBuf,
+        pedido: PedidoDeImportacao,
+        medir: fn() -> Option<u64>,
+    ) -> io::Result<Self> {
         let nome = nome_do_arquivo(&caminho);
         let acomp = Acompanhamento::default();
+        let pergunta = Arc::new(Mutex::new(PerguntaDeMemoria::Nenhuma));
         let (enviar, resposta) = mpsc::channel();
-        let (nome_da_thread, acomp_da_thread) = (nome.clone(), acomp.clone());
+        let (nome_da_thread, acomp_da_thread, pergunta_da_thread) =
+            (nome.clone(), acomp.clone(), Arc::clone(&pergunta));
         std::thread::Builder::new()
             .name("importacao-3d".into())
             .spawn(move || {
-                let desfecho = ler_em_fundo(pedido, &caminho, &nome_da_thread, &acomp_da_thread);
+                let livre = medir();
+                let desfecho = ler_em_fundo_com_memoria(
+                    pedido,
+                    &caminho,
+                    &nome_da_thread,
+                    &acomp_da_thread,
+                    &pergunta_da_thread,
+                    livre,
+                );
                 // Se a janela já não espera (fechou, ou trocou de projeto), o resultado é descartado.
                 let _ = enviar.send(desfecho);
             })?;
-        Ok(Self::montar(nome, false, acomp, resposta))
+        Ok(Self {
+            pergunta,
+            ..Self::montar(nome, false, acomp, resposta)
+        })
     }
 
     /// Começa a inserção de um item da biblioteca da empresa numa thread de trabalho: lê o GLB com a conferência
@@ -187,6 +285,7 @@ impl LeituraEmCurso {
             resposta,
             troca: None,
             da_biblioteca: false,
+            pergunta: Arc::new(Mutex::new(PerguntaDeMemoria::Nenhuma)),
         }
     }
 
@@ -221,9 +320,29 @@ impl LeituraEmCurso {
         self.acomp.cancelado()
     }
 
-    /// Pede a parada da leitura. O desfecho chega por [`LeituraEmCurso::receber`].
+    /// Pede a parada da leitura. O desfecho chega por [`LeituraEmCurso::receber`]. Uma pergunta de memória
+    /// aberta some: a barra volta ao texto de cancelamento.
     pub fn cancelar(&self) {
         self.acomp.cancelar();
+        *travar(&self.pergunta) = PerguntaDeMemoria::Nenhuma;
+    }
+
+    /// O aviso da pergunta de memória, se a leitura espera "Continuar" ou "Cancelar".
+    pub fn aviso_de_memoria(&self) -> Option<String> {
+        match *travar(&self.pergunta) {
+            PerguntaDeMemoria::Esperando { precisa, livre } => {
+                Some(texto_do_aviso(&self.nome, precisa, livre))
+            }
+            _ => None,
+        }
+    }
+
+    /// A resposta "Continuar" à pergunta de memória: a leitura segue. Sem pergunta aberta, não faz nada.
+    pub fn continuar(&self) {
+        let mut pergunta = travar(&self.pergunta);
+        if matches!(*pergunta, PerguntaDeMemoria::Esperando { .. }) {
+            *pergunta = PerguntaDeMemoria::Continuar;
+        }
     }
 
     /// O desfecho, se a thread já terminou; `None` enquanto a leitura segue.
@@ -245,6 +364,14 @@ impl LeituraEmCurso {
         match self.receber() {
             Some(desfecho) => self.ao_terminar(desfecho),
             None => {
+                let pergunta = if self.cancelando() {
+                    None
+                } else {
+                    self.aviso_de_memoria()
+                };
+                if let Some(texto) = pergunta {
+                    return Evento::PerguntarMemoria { texto };
+                }
                 let texto = if self.cancelando() && self.da_biblioteca {
                     format!("Cancelando a inserção de {}…", self.nome())
                 } else if self.cancelando() {
@@ -346,18 +473,41 @@ fn nome_do_arquivo(caminho: &Path) -> String {
 /// A leitura e a medição, na thread de trabalho: os bytes do arquivo, a pasta como fonte dos
 /// arquivos externos (`.bin`, `.mtl`), e o pedido da sessão. Um erro vira a mensagem da barra de
 /// status; o cancelamento vira a mensagem de cancelado.
+#[cfg(test)]
 fn ler_em_fundo(
     pedido: PedidoDeImportacao,
     caminho: &Path,
     nome: &str,
     acomp: &Acompanhamento,
 ) -> Desfecho {
+    ler_em_fundo_com_memoria(
+        pedido,
+        caminho,
+        nome,
+        acomp,
+        &Mutex::new(PerguntaDeMemoria::Nenhuma),
+        None,
+    )
+}
+
+/// A leitura na thread de trabalho com a pergunta de memória: um .skp que não cabe na `livre` espera o tique
+/// (ver `autorizar_memoria`). Com `livre` `None`, nunca pergunta.
+fn ler_em_fundo_com_memoria(
+    pedido: PedidoDeImportacao,
+    caminho: &Path,
+    nome: &str,
+    acomp: &Acompanhamento,
+    pergunta: &Mutex<PerguntaDeMemoria>,
+    livre: Option<u64>,
+) -> Desfecho {
     let pasta = caminho
         .parent()
         .map_or_else(|| PathBuf::from("."), PathBuf::from);
     let recursos = RecursosDaPasta::nova(pasta);
     pedido
-        .preparar_do_disco(caminho, nome, &recursos, acomp)
+        .preparar_do_disco_com_aviso(caminho, nome, &recursos, acomp, &mut |precisa: u64| {
+            autorizar_memoria(pergunta, acomp, livre, precisa)
+        })
         .map(|importacao| {
             // A impressão da cena nova sai aqui, na thread de leitura, e não na tela na hora de confirmar.
             importacao.aquecer_impressao_de_geometria();
@@ -584,6 +734,8 @@ pub fn comecar_da_biblioteca(app: &Janela, e: &mut Estado, pasta: PathBuf, item:
 /// O botão Cancelar. A inserção da biblioteca é solta na hora (ver [`cancelar_leitura`]): a barra diz "Importação
 /// cancelada." e a lista do acervo também. As outras leituras pedem a parada, e o tique diz "Cancelando…".
 pub fn cancelar_em_curso(app: &Janela, e: &mut Estado) {
+    // Uma pergunta de memória aberta some na hora; a leitura só para no próximo ponto de checagem.
+    app.set_aviso_de_memoria("".into());
     if cancelar_leitura(&mut e.leitura_em_curso) {
         app.set_importando(false);
         e.projeto
@@ -593,6 +745,14 @@ pub fn cancelar_em_curso(app: &Janela, e: &mut Estado) {
         e.acervo.mostrar_aviso(MENSAGEM_CANCELADA.to_string());
         crate::acervo_ui::atualizar(app, e);
     }
+}
+
+/// O botão Continuar da pergunta de memória: a leitura segue e o aviso some na hora.
+pub fn continuar_em_curso(app: &Janela, e: &mut Estado) {
+    if let Some(leitura) = e.leitura_em_curso.as_ref() {
+        leitura.continuar();
+    }
+    app.set_aviso_de_memoria("".into());
 }
 
 /// O que Cancelar faz com a leitura em curso. A inserção da biblioteca é solta na hora: com a rede travada a leitura
@@ -617,6 +777,25 @@ pub fn abandonar(e: &mut Estado) {
     abandonar_leitura(&mut e.leitura_em_curso);
 }
 
+/// Solta a leitura que espera a pergunta de memória de um .skp, quando a janela fecha: a pergunta some, a leitura
+/// para e a barra diz que a importação foi cancelada. Sem pergunta aberta, não faz nada.
+pub fn soltar_pergunta(app: &Janela, e: &mut Estado) {
+    let pergunta_aberta = e
+        .leitura_em_curso
+        .as_ref()
+        .is_some_and(|leitura| leitura.aviso_de_memoria().is_some());
+    if !pergunta_aberta {
+        return;
+    }
+    abandonar(e);
+    app.set_importando(false);
+    app.set_aviso_de_memoria("".into());
+    e.projeto.sessao.cancelar_troca();
+    e.projeto
+        .sessao
+        .definir_mensagem(MENSAGEM_CANCELADA.to_string());
+}
+
 /// Solta a leitura guardada em `leitura`, se há: pede a parada e tira a leitura (o resultado que chegar depois é
 /// descartado, porque ninguém mais o recebe). Pura, para o teste da troca de projeto.
 pub fn abandonar_leitura(leitura: &mut Option<LeituraEmCurso>) {
@@ -633,10 +812,18 @@ pub fn tique(app: &Janela, e: &mut Estado) {
         Some(leitura) => (leitura.do_acervo(), leitura.troca(), leitura.passo()),
         None => {
             app.set_importando(false);
+            app.set_aviso_de_memoria("".into());
             return;
         }
     };
+    // O aviso de memória só existe enquanto a pergunta está aberta.
+    let aviso = match &evento {
+        Evento::PerguntarMemoria { texto } => texto.clone(),
+        _ => String::new(),
+    };
+    app.set_aviso_de_memoria(aviso.into());
     match evento {
+        Evento::PerguntarMemoria { .. } => {}
         Evento::Progresso { texto, fracao } => {
             app.set_texto_importando(texto.into());
             app.set_fracao_importando(fracao);
@@ -739,6 +926,183 @@ mod testes {
             assert!(Instant::now() < limite, "a leitura não terminou em 10 s");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// O leitor de .skp aceita uma leitura por vez no processo: os testes que leem um .skp entram um de cada
+    /// vez, senão um deles pode achar o leitor ocupado.
+    #[cfg(feature = "skp")]
+    fn vez_do_skp() -> std::sync::MutexGuard<'static, ()> {
+        static VEZ: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        VEZ.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Um .skp de verdade e pequeno: a caixa `v06-extruded-box` do corpus do `leitor_skp` (10 KB).
+    #[cfg(feature = "skp")]
+    fn skp_da_caixa() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../leitor_skp/tests/corpus/testup-2/v06-extruded-box.skp")
+    }
+
+    /// Espera o tique que pergunta a memória (no máximo 10 s). Uma leitura que acaba sem perguntar falha o teste.
+    #[cfg(feature = "skp")]
+    fn esperar_pergunta(leitura: &LeituraEmCurso) -> String {
+        let limite = Instant::now() + Duration::from_secs(10);
+        loop {
+            match leitura.passo() {
+                Evento::PerguntarMemoria { texto } => return texto,
+                Evento::Progresso { .. } => {}
+                _ => panic!("a leitura acabou sem a pergunta de memória"),
+            }
+            assert!(
+                Instant::now() < limite,
+                "a pergunta de memória não apareceu em 10 s"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Espera o fim da leitura pelo tique (no máximo 10 s). Uma pergunta de memória aqui falha o teste.
+    #[cfg(feature = "skp")]
+    fn esperar_evento(leitura: &LeituraEmCurso) -> Evento {
+        let limite = Instant::now() + Duration::from_secs(10);
+        loop {
+            match leitura.passo() {
+                Evento::Progresso { .. } => {}
+                Evento::PerguntarMemoria { texto } => {
+                    panic!("perguntou a memória sem precisar: {texto}")
+                }
+                fim => return fim,
+            }
+            assert!(Instant::now() < limite, "a leitura não terminou em 10 s");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(feature = "skp")]
+    #[test]
+    fn skp_sem_memoria_pergunta_e_continuar_abre() {
+        let _vez = vez_do_skp();
+        let leitura = LeituraEmCurso::iniciar_com_memoria(skp_da_caixa(), pedido(), || Some(0))
+            .expect("thread da leitura");
+        let texto = esperar_pergunta(&leitura);
+        assert!(
+            texto.starts_with("v06-extruded-box.skp precisa de uns "),
+            "{texto}"
+        );
+        assert!(texto.contains("tem 0,0 GB livres"), "{texto}");
+        assert_eq!(leitura.aviso_de_memoria().as_deref(), Some(texto.as_str()));
+        leitura.continuar();
+        assert!(leitura.aviso_de_memoria().is_none());
+        assert!(matches!(esperar_evento(&leitura), Evento::Abrir(_)));
+    }
+
+    #[cfg(feature = "skp")]
+    #[test]
+    fn skp_sem_memoria_cancelar_vai_para_a_mensagem_de_cancelado() {
+        let _vez = vez_do_skp();
+        let leitura = LeituraEmCurso::iniciar_com_memoria(skp_da_caixa(), pedido(), || Some(0))
+            .expect("thread da leitura");
+        esperar_pergunta(&leitura);
+        leitura.cancelar();
+        assert!(leitura.aviso_de_memoria().is_none());
+        // A thread termina ao mandar o desfecho (é o último passo dela): o tique recebe a mensagem de cancelado.
+        match esperar_evento(&leitura) {
+            Evento::Mensagem(mensagem) => assert_eq!(mensagem, MENSAGEM_CANCELADA),
+            _ => panic!("cancelar devia dar a mensagem de cancelado"),
+        }
+    }
+
+    /// Solta a leitura com a pergunta de memória aberta: ela sai de `leitura_em_curso` e a thread termina. A prova
+    /// da thread é a contagem do `Arc` que ela guarda (`pergunta`): quando a thread termina, solta o clone e a
+    /// contagem volta a 1. (Não se usa `leituras_em_andamento`, porque o `app` não depende de `leitor_skp`.)
+    #[cfg(feature = "skp")]
+    #[test]
+    fn abandonar_com_a_pergunta_aberta_solta_a_leitura() {
+        let _vez = vez_do_skp();
+        let leitura = LeituraEmCurso::iniciar_com_memoria(skp_da_caixa(), pedido(), || Some(0))
+            .expect("thread da leitura");
+        esperar_pergunta(&leitura);
+        let marca = Arc::clone(&leitura.pergunta);
+        let mut em_curso = Some(leitura);
+        abandonar_leitura(&mut em_curso);
+        assert!(em_curso.is_none());
+        let limite = Instant::now() + Duration::from_secs(10);
+        while Arc::strong_count(&marca) > 1 {
+            assert!(
+                Instant::now() < limite,
+                "a thread da leitura não saiu em 10 s"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(feature = "skp")]
+    #[test]
+    fn skp_com_memoria_de_sobra_nao_pergunta() {
+        let _vez = vez_do_skp();
+        let leitura =
+            LeituraEmCurso::iniciar_com_memoria(skp_da_caixa(), pedido(), || Some(u64::MAX))
+                .expect("thread da leitura");
+        match esperar_evento(&leitura) {
+            Evento::Abrir(_) => {}
+            Evento::Mensagem(mensagem) => panic!("sem pergunta, devia abrir: {mensagem}"),
+            Evento::ArquivoNaoAbre { nome, .. } => panic!("sem pergunta, {nome} não abriu"),
+            _ => panic!("sem pergunta, devia abrir o modelo"),
+        }
+    }
+
+    #[cfg(feature = "skp")]
+    #[test]
+    fn skp_com_memoria_desconhecida_nao_pergunta() {
+        let _vez = vez_do_skp();
+        let leitura = LeituraEmCurso::iniciar_com_memoria(skp_da_caixa(), pedido(), || None)
+            .expect("thread da leitura");
+        assert!(matches!(esperar_evento(&leitura), Evento::Abrir(_)));
+    }
+
+    // Os testes de decisão usam o `acomp` já cancelado: se a decisão errasse e abrisse a pergunta, a espera
+    // acabaria logo em `false`, e nunca trava o teste.
+
+    #[test]
+    fn memoria_igual_a_necessaria_nao_pergunta() {
+        let pergunta = Mutex::new(PerguntaDeMemoria::Nenhuma);
+        let acomp = Acompanhamento::default();
+        acomp.cancelar();
+        assert!(autorizar_memoria(&pergunta, &acomp, Some(4096), 4096));
+        assert_eq!(*travar(&pergunta), PerguntaDeMemoria::Nenhuma);
+    }
+
+    #[test]
+    fn memoria_que_cabe_ou_nao_se_sabe_nao_pergunta() {
+        let pergunta = Mutex::new(PerguntaDeMemoria::Nenhuma);
+        let acomp = Acompanhamento::default();
+        acomp.cancelar();
+        assert!(autorizar_memoria(&pergunta, &acomp, Some(u64::MAX), 1));
+        assert!(autorizar_memoria(&pergunta, &acomp, None, u64::MAX));
+        assert_eq!(*travar(&pergunta), PerguntaDeMemoria::Nenhuma);
+    }
+
+    #[test]
+    fn cancelar_na_pergunta_devolve_false() {
+        let pergunta = Mutex::new(PerguntaDeMemoria::Nenhuma);
+        let acomp = Acompanhamento::default();
+        acomp.cancelar();
+        assert!(!autorizar_memoria(&pergunta, &acomp, Some(0), 1));
+    }
+
+    #[test]
+    fn texto_do_aviso_arredonda_a_necessaria_para_cima_e_a_livre_para_baixo() {
+        // 2 GB + 1 byte precisa de 2,1 (para cima); 2 GB livres são 2,0.
+        assert_eq!(
+            texto_do_aviso("caixa.skp", 2_147_483_649, 2_147_483_648),
+            "caixa.skp precisa de uns 2,1 GB de memória e este computador tem 2,0 GB livres. Se continuar, o programa pode fechar sozinho. Para não arriscar, cancele, salve o projeto e feche outros programas."
+        );
+        // 4.080.218.931 bytes são 3,8 GB; 3 GB livres exatos são 3,0.
+        assert_eq!(
+            texto_do_aviso("caixa.skp", 4_080_218_931, 3_221_225_472),
+            "caixa.skp precisa de uns 3,8 GB de memória e este computador tem 3,0 GB livres. Se continuar, o programa pode fechar sozinho. Para não arriscar, cancele, salve o projeto e feche outros programas."
+        );
     }
 
     #[cfg(feature = "skp")]
@@ -945,6 +1309,9 @@ mod testes_de_estado {
                 panic!("cancelada, a tela de arquivo não abre não pode abrir")
             }
             Evento::Progresso { .. } => panic!("a leitura já tinha terminado"),
+            Evento::PerguntarMemoria { .. } => {
+                panic!("cancelada, não se pergunta mais a memória")
+            }
         }
     }
 

@@ -235,6 +235,17 @@ Como repetir: os comandos estão no parágrafo "Medida de memória por etapa" do
 
 O que falta: medir no Windows com arquivo grande. A medida não inclui a placa de vídeo nem a janela.
 
+### Memória livre devolvida ao sistema (26/12/2026)
+
+Depois de ler, o programa já soltou o que usou, mas o alocador guarda os blocos livres para usar de novo, e o sistema continua contando essa memória para o programa. A leitura agora pede a devolução antes de entregar a cena (`leitor_skp::memoria_livre`), em cerca de 0,1 s. Residente (MB), antes e depois:
+
+| Momento | 161 MB | 194 MB | 229 MB |
+|---|---:|---:|---:|
+| Resultado da leitura entregue | 1411 → 349 | 1092 → 242 | 2575 → 422 |
+| Pico do processo ao importar, salvar e reabrir | 4797 → 3815 | 3532 → 2758 | 6709 → 4434 |
+
+O pico de bytes vivos não muda. Sem a devolução, a etapa seguinte pedia memória nova em cima da que estava parada. No Windows a chamada é outra (`HeapSetInformation` e `HeapCompact`) e o ganho ainda não foi medido.
+
 ### Peso do arquivo, salvar e reabrir (26/12/2026)
 
 Cinco rodadas por arquivo: memória é o maior valor, tempo é a mediana. MB = 1024².

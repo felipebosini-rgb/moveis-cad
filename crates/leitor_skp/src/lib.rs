@@ -55,7 +55,8 @@
 //! tempo: com a conta cheia ([`Opcoes::leituras_simultaneas_maximas`], padrão 1), as leituras devolvem
 //! [`Erro::Ocupado`]. A vaga é devolvida quando a thread termina, inclusive as que foram abandonadas.
 //! Numa thread abandonada, os bytes do arquivo e o resultado são soltos **antes** da vaga, para que
-//! uma leitura nova não comece enquanto a memória da anterior ainda está ocupada.
+//! uma leitura nova não comece enquanto a memória da anterior ainda está ocupada. Antes de a vaga ser
+//! liberada, a memória livre que o alocador guardou também volta ao sistema.
 //!
 //! # Panic
 //!
@@ -64,7 +65,8 @@
 //! isso no estável: lá a leitura não tem a proteção, e um panic derruba a página. O guarda de
 //! compilação abaixo deixa o alvo wasm compilar; o programa de desktop segue exigindo `unwind`.
 
-#![forbid(unsafe_code)]
+// A única exceção a `unsafe` é o módulo `memoria_livre` (a chamada que devolve a memória livre ao sistema).
+#![deny(unsafe_code)]
 
 #[cfg(all(panic = "abort", not(target_family = "wasm")))]
 compile_error!(
@@ -76,6 +78,7 @@ pub mod opcoes;
 pub mod relatorio;
 
 mod conversao;
+mod memoria_livre;
 
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -497,14 +500,25 @@ fn ler_com(
             // Os bytes do arquivo (até 256 MB) saem antes da vaga: a vaga libera a próxima leitura,
             // e ela não pode começar enquanto esta ainda segura a memória.
             drop(bytes);
+            // O resultado fica numa `Option`: sai (`take`) se a leitura foi abandonada, ou segue para a entrega.
+            let mut resultado = Some(resultado);
             if cancelar_no_fim.load(Ordering::SeqCst) {
                 // Abandonada: ninguém espera o resultado, então ele sai da memória antes da vaga.
-                drop(resultado);
-                drop(vaga);
-            } else {
-                // Caminho feliz: a vaga volta antes da entrega, para quem recebe e já lê de novo.
-                drop(vaga);
-                // Se o chamador desistiu nesse instante, o resultado sai aqui, depois da vaga (raro).
+                drop(resultado.take());
+            }
+            // Devolve ao sistema a memória que o alocador guardou (só economia; nunca falha). Leva cerca
+            // de 0,1 s, e a pessoa pode cancelar nesse meio tempo.
+            memoria_livre::devolver(tamanho_arquivo);
+            // Se o cancelamento chegou durante a devolução e o resultado ainda existe, ele sai agora, e a
+            // devolução roda de novo, para a memória que ele segurava também voltar ao sistema.
+            if resultado.is_some() && cancelar_no_fim.load(Ordering::SeqCst) {
+                drop(resultado.take());
+                memoria_livre::devolver(tamanho_arquivo);
+            }
+            // A vaga volta antes da entrega, para quem recebe e já lê de novo.
+            drop(vaga);
+            // Caminho feliz: se o chamador desistiu nesse instante, o resultado sai aqui, depois da vaga (raro).
+            if let Some(resultado) = resultado {
                 let _ = envio.send(resultado);
             }
         });

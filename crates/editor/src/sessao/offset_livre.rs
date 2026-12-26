@@ -19,8 +19,8 @@ use super::Sessao;
 use super::desenho_livre::PRAZO_DA_ACAO;
 use super::edicao_livre::Pecas;
 use super::puxar_livre::{
-    COR_DA_PREVIA, MENSAGEM_NAO_MEDE, ZONA_MORTA_PX, do_contorno_da_face, face_do_clique,
-    normal_no_mundo, numero_da_distancia_mm,
+    COR_DA_PREVIA, FaceDoClique, MENSAGEM_NAO_MEDE, ZONA_MORTA_PX, do_contorno_da_face,
+    face_do_clique, normal_no_mundo, numero_da_distancia_mm,
 };
 use crate::inferencia::{self, Captura, TipoCaptura};
 use crate::medida::formatar_mm;
@@ -234,9 +234,20 @@ impl Sessao {
             self.mensagem = "Aponte para uma face deste modelo.".to_owned();
             return;
         }
-        let Some((face, ponto_do_acerto)) = face_do_clique(pecas, pos) else {
-            self.mensagem = "Clique numa face deste modelo para o contorno paralelo.".to_owned();
-            return;
+        let regra = self.regra_de_grupo();
+        let (face, ponto_do_acerto) = match face_do_clique(pecas, regra, pos) {
+            FaceDoClique::Pega(face, ponto) => (face, ponto),
+            FaceDoClique::Recusada => {
+                self.mensagem = super::grupos_livres::frase_de_recusa(regra).to_owned();
+                // O movimento que vem logo depois do clique não a apaga.
+                self.guardar_aviso_do_comando();
+                return;
+            }
+            FaceDoClique::Nenhuma => {
+                self.mensagem =
+                    "Clique numa face deste modelo para o contorno paralelo.".to_owned();
+                return;
+            }
         };
         let Some(alvo_face) = pecas.alvos.face(face) else {
             return;

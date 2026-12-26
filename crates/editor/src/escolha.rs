@@ -361,10 +361,22 @@ pub fn contar_clique(ultimo: Option<UltimoClique>, agora_s: f64, pos: (f64, f64)
     }
 }
 
-/// A aresta do objeto em edição sob o cursor para a borracha (B5): só arestas, sem as escondidas e sem as `soft`
-/// (`candidatos` já não as dá). A ponta não atrapalha: a primeira aresta visível da ordem vale, mesmo com uma ponta
-/// mais perto. `None` se nenhuma aresta está a 7 px.
-pub fn aresta_sob_o_cursor(ctx: &Contexto, cursor: (f64, f64)) -> Option<AlvoRef> {
+/// O que a borracha pega sob o cursor, com a regra de grupo (G5b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArestaSob {
+    /// Nenhuma aresta do objeto em edição ali, ou a primeira aresta visível é de outro objeto.
+    Nada,
+    /// A primeira aresta visível do objeto que a regra deixa mexer.
+    Aresta(AlvoRef),
+    /// Há arestas visíveis do objeto, mas nenhuma que a regra deixa mexer.
+    Recusada,
+}
+
+/// A aresta do objeto em edição sob o cursor para a borracha (B5), com a regra de grupo (G5b): só arestas, sem as
+/// escondidas e sem as `soft` (`candidatos` já não as dá). A ponta não atrapalha: a primeira aresta visível da ordem
+/// vale, mesmo com uma ponta mais perto. Se essa primeira não é do objeto, `Nada`; senão, vale a primeira do objeto
+/// que a regra deixa mexer. Se nenhuma deixa, `Recusada`.
+pub fn aresta_sob_a_borracha(ctx: &Contexto, regra: RegraDeGrupo, cursor: (f64, f64)) -> ArestaSob {
     com_contexto(ctx, cursor, |snap, proj, raio| {
         let mut cands = Vec::new();
         candidatos(
@@ -378,16 +390,44 @@ pub fn aresta_sob_o_cursor(ctx: &Contexto, cursor: (f64, f64)) -> Option<AlvoRef
             &mut cands,
         );
         ordenar(&mut cands);
-        cands
-            .iter()
-            .filter(|c| c.tipo == TipoCaptura::Aresta)
-            .find(|c| !c.verificar || !escondido_no_modo(ctx, snap, c.ponto))
-            .and_then(|c| match c.alvo {
+        // Um laço só, na ordem. A primeira aresta visível decide: se não é do objeto, `Nada`; se é editável, vale na
+        // hora. A oclusão só se testa até achar a primeira visível, e depois só para as editáveis.
+        let mut recusada = false;
+        for c in cands.iter().filter(|c| c.tipo == TipoCaptura::Aresta) {
+            let aresta = match c.alvo {
                 AlvoDaCaptura::DoObjeto(a @ AlvoRef::Aresta(_)) => Some(a),
                 _ => None,
-            })
+            };
+            if recusada && !aresta.is_some_and(|a| regra.editavel(ctx.alvos, a)) {
+                continue;
+            }
+            if c.verificar && escondido_no_modo(ctx, snap, c.ponto) {
+                continue;
+            }
+            // `candidatos` só traz arestas do objeto em edição: este ramo é proteção, não caso comum.
+            let Some(a) = aresta else {
+                return ArestaSob::Nada;
+            };
+            if regra.editavel(ctx.alvos, a) {
+                return ArestaSob::Aresta(a);
+            }
+            recusada = true;
+        }
+        if recusada {
+            ArestaSob::Recusada
+        } else {
+            ArestaSob::Nada
+        }
     })
-    .flatten()
+    .unwrap_or(ArestaSob::Nada)
+}
+
+/// A aresta do objeto em edição sob o cursor, sem regra de grupo (B5). `None` se não há aresta ali.
+pub fn aresta_sob_o_cursor(ctx: &Contexto, cursor: (f64, f64)) -> Option<AlvoRef> {
+    match aresta_sob_a_borracha(ctx, RegraDeGrupo::Desligada, cursor) {
+        ArestaSob::Aresta(a) => Some(a),
+        ArestaSob::Nada | ArestaSob::Recusada => None,
+    }
 }
 
 #[cfg(test)]

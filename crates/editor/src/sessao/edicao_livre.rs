@@ -1305,7 +1305,10 @@ impl Sessao {
                     inferencia::capturar(&pecas.contexto(), &estado, pos)
                 };
                 if matches!(ferramenta, Ferramenta::Puxar | Ferramenta::Offset) {
-                    sob_cursor = super::puxar_livre::face_do_clique(&pecas, pos).map(|(f, _)| f);
+                    sob_cursor = match super::puxar_livre::face_do_clique(&pecas, regra, pos) {
+                        super::puxar_livre::FaceDoClique::Pega(f, _) => Some(f),
+                        _ => None,
+                    };
                     alvos_do_puxar = Some(Arc::clone(&pecas.alvos));
                 }
                 (

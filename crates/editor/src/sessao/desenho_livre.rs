@@ -15,7 +15,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use modelo::{GeometriaLivre, Id, ObjetoLivre, Transformacao};
-use modelo_livre::desenho::{self, Contexto as GrupoDoDesenho, Desenhado, PontoDeGrupo};
+use modelo_livre::desenho::{
+    self, Contexto as GrupoDoDesenho, Desenhado, LugarDoDesenho, PontoDeGrupo,
+};
+use modelo_livre::grupos::FiltroDeGrupo;
 use modelo_livre::{AlvoRef, AlvosLivres, DVec3, ModeloLivre, de_geometria, para_geometria};
 use vista3d::CameraVista;
 use vista3d::matematica::V3;
@@ -138,17 +141,32 @@ pub(crate) fn e_arrasto(aperto: (f64, f64), solto: (f64, f64), limiar: f64) -> b
     (aperto.0 - solto.0).hypot(aperto.1 - solto.1) > limiar
 }
 
-/// O grupo de um desenho pelos alvos do modelo: com os que o cache já tem (quando estão em dia), ou montando-os. Os
-/// dois pontos vão junto: sem alvo, o ponto que toca a caixa também dá o grupo (D1).
-fn contexto_de_alvos(
+/// Onde o desenho nasce, pelos alvos do modelo e o filtro de grupo (G5a): com os que o cache já tem (quando estão em
+/// dia), ou montando-os. Os dois pontos vão junto: sem alvo, o ponto que toca a caixa também dá o grupo (D1).
+fn lugar_de_alvos(
     m: &ModeloLivre,
     alvos: Option<&AlvosLivres>,
     primeiro: PontoDeGrupo,
     segundo: PontoDeGrupo,
-) -> Option<u32> {
+    filtro: FiltroDeGrupo,
+) -> LugarDoDesenho {
     match alvos {
-        Some(alvos) => desenho::contexto_do_desenho_com(m, alvos, primeiro, segundo),
-        None => desenho::contexto_do_desenho(m, primeiro, segundo),
+        Some(alvos) => desenho::lugar_do_desenho(m, alvos, primeiro, segundo, filtro),
+        None => desenho::lugar_do_desenho(m, &AlvosLivres::de_modelo(m), primeiro, segundo, filtro),
+    }
+}
+
+/// O grupo onde o desenho entra, para o lugar dado (G5a). `PecaNovaEm(p)` cria a peça "Peça" filha de P dentro da
+/// mesma gravação do desenho: se o desenho for recusado ou não mudar nada, a peça não fica.
+fn grupo_do_lugar(
+    m: &mut ModeloLivre,
+    lugar: LugarDoDesenho,
+) -> Result<Option<u32>, desenho::ErroDesenho> {
+    match lugar {
+        LugarDoDesenho::Grupo(grupo) => Ok(grupo),
+        LugarDoDesenho::PecaNovaEm(p) => {
+            desenho::criar_peca_em(m, p, Some(PRAZO_DA_ACAO)).map(Some)
+        }
     }
 }
 
@@ -416,15 +434,21 @@ impl Sessao {
         };
         let grupo_da_sequencia = self.edicao_livre.as_ref().and_then(|e| e.desenho.grupo);
         let alvos = self.alvos_em_dia(objeto);
+        let filtro = self.filtro_de_grupo();
         let resultado = self.gravar_acao_livre(objeto, "Desenhar linha", |m| {
-            let grupo = grupo_da_sequencia.unwrap_or_else(|| {
-                contexto_de_alvos(
-                    m,
-                    alvos.as_deref(),
-                    ponto_de_grupo(a.alvo, a.objeto),
-                    ponto_de_grupo(alvo_b, b),
-                )
-            });
+            let grupo = match grupo_da_sequencia {
+                Some(grupo) => grupo,
+                None => {
+                    let lugar = lugar_de_alvos(
+                        m,
+                        alvos.as_deref(),
+                        ponto_de_grupo(a.alvo, a.objeto),
+                        ponto_de_grupo(alvo_b, b),
+                        filtro,
+                    );
+                    grupo_do_lugar(m, lugar)?
+                }
+            };
             desenho::desenhar_linha(m, grupo, a.objeto, b, Some(PRAZO_DA_ACAO)).map(
                 |d: Desenhado| {
                     let mudou = d.mudou;
@@ -1333,15 +1357,21 @@ impl Sessao {
         let grupo_da_sequencia = self.edicao_livre.as_ref().and_then(|e| e.desenho.grupo);
         let (ponto_a, ponto_b) = pontos_da_forma(&forma);
         let alvos = self.alvos_em_dia(objeto);
+        let filtro = self.filtro_de_grupo();
         let resultado = self.gravar_acao_livre(objeto, nome, |m| {
-            let grupo = grupo_da_sequencia.unwrap_or_else(|| {
-                contexto_de_alvos(
-                    m,
-                    alvos.as_deref(),
-                    ponto_de_grupo(inicio.alvo, ponto_a),
-                    ponto_de_grupo(alvo_p2, ponto_b),
-                )
-            });
+            let grupo = match grupo_da_sequencia {
+                Some(grupo) => grupo,
+                None => {
+                    let lugar = lugar_de_alvos(
+                        m,
+                        alvos.as_deref(),
+                        ponto_de_grupo(inicio.alvo, ponto_a),
+                        ponto_de_grupo(alvo_p2, ponto_b),
+                        filtro,
+                    );
+                    grupo_do_lugar(m, lugar)?
+                }
+            };
             let r = match forma {
                 Forma::Retangulo(cantos) => {
                     desenho::desenhar_retangulo(m, grupo, cantos, Some(PRAZO_DA_ACAO))
@@ -1764,12 +1794,26 @@ impl Sessao {
     }
 
     /// O botão da borracha apertado no pixel `pos`: marca a aresta sob o cursor (com o círculo dela). Cancelada, não
-    /// marca.
+    /// marca. Antes, tira a frase de recusa de um aperto anterior (G5b): ela não pode sobrar sobre um aperto novo.
     pub fn borracha_apertar(&mut self, pos: (f64, f64)) {
         if let Some(e) = self.edicao_livre.as_mut() {
             e.borracha.arrastando = true;
         }
+        if Self::frases_de_recusa_da_borracha().contains(&self.mensagem) {
+            self.mensagem.clear();
+        }
         self.borracha_marcar_em(pos);
+    }
+
+    /// As duas frases de recusa da borracha (G5b): a do grupo aberto e a do grupo fechado, com o Delete.
+    fn frases_de_recusa_da_borracha() -> [String; 2] {
+        [
+            super::grupos_livres::FRASE_FORA_DO_GRUPO.to_owned(),
+            format!(
+                "{} Delete apaga o grupo inteiro.",
+                super::grupos_livres::FRASE_GRUPO_FECHADO
+            ),
+        ]
     }
 
     /// O cursor andou com o botão apertado, de `de` a `ate`: amostra o caminho a cada `PASSO_DA_BORRACHA_PX` e marca o
@@ -1826,23 +1870,55 @@ impl Sessao {
         let Some(pecas) = self.pecas_da_edicao() else {
             return;
         };
+        let regra = self.regra_de_grupo();
         let Some(e) = self.edicao_livre.as_mut() else {
             return;
         };
         if !e.borracha.arrastando {
             return;
         }
-        match crate::escolha::aresta_sob_o_cursor(&pecas.contexto(), pos) {
-            Some(aresta) => {
+        // Com grupo fechado, a recusa da borracha diz também que o Delete apaga o grupo inteiro (G5b).
+        let frase = match regra {
+            crate::escolha::RegraDeGrupo::Aberto(_) => {
+                super::grupos_livres::FRASE_FORA_DO_GRUPO.to_owned()
+            }
+            _ => format!(
+                "{} Delete apaga o grupo inteiro.",
+                super::grupos_livres::FRASE_GRUPO_FECHADO
+            ),
+        };
+        let marcou = match crate::escolha::aresta_sob_a_borracha(&pecas.contexto(), regra, pos) {
+            crate::escolha::ArestaSob::Aresta(aresta) => {
                 for a in arestas_do_mesmo_circulo(&pecas.alvos, aresta) {
-                    e.borracha.marcadas.insert(a);
+                    if regra.editavel(&pecas.alvos, a) {
+                        e.borracha.marcadas.insert(a);
+                    }
                 }
+                true
             }
-            None => {
-                if let Some(id) = guia_sob_o_cursor(&pecas, pos) {
+            crate::escolha::ArestaSob::Nada => match guia_sob_o_cursor(&pecas, pos) {
+                Some(id) => {
                     e.borracha.guias.insert(id);
+                    true
                 }
-            }
+                None => false,
+            },
+            crate::escolha::ArestaSob::Recusada => match guia_sob_o_cursor(&pecas, pos) {
+                Some(id) => {
+                    e.borracha.guias.insert(id);
+                    true
+                }
+                None => {
+                    self.mensagem = frase.clone();
+                    false
+                }
+            },
+        };
+        if marcou
+            && (self.mensagem == frase
+                || self.mensagem == super::grupos_livres::FRASE_FORA_DO_GRUPO)
+        {
+            self.mensagem.clear();
         }
     }
 }

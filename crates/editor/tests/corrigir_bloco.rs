@@ -69,6 +69,7 @@ fn sessao_com_obj_em(obj: &str, mm_por_unidade: Option<f64>) -> (Sessao, Id<Obje
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok(())

@@ -3,8 +3,8 @@
 //! Executa, de forma determinística, cancelável e em uma única transação desfazível:
 //! 1. Reexame de todos os blocos importados com as regras atuais (laudo novo só acrescenta
 //!    achados; respeita `liberado_pela_pessoa`).
-//! 2. Aplicação das correções automáticas pendentes (guardando `recurso_original` somente quando
-//!    alguma correção `muda_o_visual`).
+//! 2. Aplicação das correções automáticas pendentes (o bloco registra o arquivo recebido em
+//!    `arquivo_original`, pela regra da troca de recurso).
 //! 3. Conversão de blocos importados antes da quarentena (sem versão limpa GLB) para versão limpa
 //!    pelo Q3 (`importador::escrita_glb::escrever_glb`) e troca do recurso, recalculando partes
 //!    ocultas pela impressão — parte cuja impressão não confere continua visível e entra no
@@ -474,7 +474,6 @@ struct ObjetoNoSnapshot {
     impressoes_das_partes_em_quarentena: Vec<ImpressaoDaParte>,
     quarentena: Option<Quarentena>,
     liberado_pela_pessoa: bool,
-    recurso_original: Option<Id<Recurso>>,
     laudo_anterior: Option<Laudo>,
     sem_versao_limpa: bool,
 }
@@ -507,9 +506,9 @@ struct AtualizacaoDeObjeto {
     id: Id<ObjetoMalha>,
     /// `Some(hash)` quando o objeto deve apontar para o novo recurso GLB limpo de hash `hash`.
     novo_hash_recurso: Option<String>,
-    /// `true` quando deve guardar o recurso anterior em `recurso_original` (somente se
-    /// `muda_o_visual`).
-    guardar_original: bool,
+    /// `true` quando o bloco troca de recurso. O registro do arquivo recebido não está no plano
+    /// (os bytes estão na sessão): sai de `Sessao::registro_ao_trocar_recurso`, na aplicação.
+    troca_de_recurso: bool,
     limpar_mm_por_unidade: bool,
     nova_posicao: Option<Transformacao>,
     nova_chave_laudo: ChaveDoLaudo,
@@ -577,7 +576,6 @@ pub fn preparar_snapshot_faxina(
                     .clone(),
                 quarentena: obj.quarentena.clone(),
                 liberado_pela_pessoa: obj.liberado_pela_pessoa,
-                recurso_original: obj.recurso_original,
                 laudo_anterior: sessao.laudo_do_objeto(id_obj),
                 sem_versao_limpa: bloco_sem_versao_limpa(projeto, obj),
             });
@@ -669,7 +667,6 @@ pub fn calcular_plano_faxina(
         }
 
         let houve_correcao = !correcoes_feitas.is_empty();
-        let mudou_o_visual = correcoes_feitas.iter().any(|c| c.muda_o_visual);
         let deslocamento_b07_mm = extrair_deslocamento_b07(&correcoes_feitas);
 
         // Passo 3: Se houve correção OU algum objeto do grupo ainda não tem versão limpa GLB,
@@ -841,9 +838,7 @@ pub fn calcular_plano_faxina(
             atualizacoes_objetos.push(AtualizacaoDeObjeto {
                 id: obj.id,
                 novo_hash_recurso: novo_hash_glb.clone(),
-                guardar_original: mudou_o_visual
-                    && trocou_recurso
-                    && obj.recurso_original.is_none(),
+                troca_de_recurso: trocou_recurso,
                 limpar_mm_por_unidade: novo_hash_glb.is_some(),
                 nova_posicao,
                 nova_chave_laudo,
@@ -902,6 +897,21 @@ pub fn aplicar_plano_faxina(
         .map(|r| (r.hash.clone(), r.nome_arquivo.clone()))
         .collect();
     let atualizacoes = plano.atualizacoes_objetos;
+    // Registro do arquivo recebido de cada bloco que troca de recurso.
+    // Os bytes ficam na sessão, não no plano: calcula-se aqui, antes da transação.
+    let registros: Vec<Option<modelo::ArquivoRecebido>> = atualizacoes
+        .iter()
+        .map(|atu| {
+            if !atu.troca_de_recurso {
+                return None;
+            }
+            sessao
+                .projeto()
+                .malhas()
+                .obter(atu.id)
+                .and_then(|objeto| sessao.registro_ao_trocar_recurso(objeto))
+        })
+        .collect();
 
     let mut mapa_hash_para_id: BTreeMap<String, Id<Recurso>> = BTreeMap::new();
     let mut materiais_removidos = 0usize;
@@ -930,7 +940,7 @@ pub fn aplicar_plano_faxina(
             }
 
             // 2. Atualiza todos os ObjetoMalha (versão limpa, laudo, quarentena, partes ocultas).
-            for atu in &atualizacoes {
+            for (atu, registro) in atualizacoes.iter().zip(&registros) {
                 if !tx.projeto().malhas().contem(atu.id) {
                     continue;
                 }
@@ -944,13 +954,10 @@ pub fn aplicar_plano_faxina(
                         || m.partes_ocultas != atu.novas_partes_ocultas;
                     if let Some(novo_rec) = novo_id_recurso {
                         let anterior = m.recurso;
-                        if atu.guardar_original
-                            && m.recurso_original.is_none()
-                            && anterior != novo_rec
-                        {
-                            m.recurso_original = Some(anterior);
-                        }
                         if anterior != novo_rec {
+                            if let Some(arquivo) = registro {
+                                m.arquivo_original = Some(arquivo.clone());
+                            }
                             // A malha deixou de ser a gerada: a receita sai.
                             m.parametrico = None;
                         }
@@ -992,7 +999,8 @@ pub fn aplicar_plano_faxina(
             }
 
             // 4. Passo 4b: remover recursos sem citação (órfãos, incluindo texturas dos materiais
-            //    removidos e recursos antigos de blocos que não precisaram guardar original).
+            //    removidos e o recurso que um bloco usava antes de trocar, se nada mais o cita). O
+            //    `recurso_original` de projeto antigo continua citado e fica.
             let rec_citados = recursos_citados(tx.projeto());
             let rec_orfaos: Vec<Id<Recurso>> = tx
                 .projeto()

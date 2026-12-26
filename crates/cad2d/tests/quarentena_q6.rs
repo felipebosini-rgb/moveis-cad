@@ -51,6 +51,7 @@ fn projeto_com_blocos() -> (
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             let parte = ParteDaMalha { no: 0, corpo: None };
@@ -76,6 +77,7 @@ fn projeto_com_blocos() -> (
                 }],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             let id_ativo = tx.inserir(ObjetoMalha {
@@ -95,6 +97,7 @@ fn projeto_com_blocos() -> (
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok((amb, id_isolado, id_parcial, id_ativo))

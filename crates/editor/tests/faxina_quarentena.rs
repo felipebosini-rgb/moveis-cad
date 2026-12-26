@@ -61,6 +61,7 @@ fn sessao_com_obj(obj: &str) -> (Sessao, Id<ObjetoMalha>) {
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok(())
@@ -180,6 +181,7 @@ fn sessao_com_glb_isolando(
                 impressoes_das_partes_em_quarentena: impressoes.clone(),
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok(())

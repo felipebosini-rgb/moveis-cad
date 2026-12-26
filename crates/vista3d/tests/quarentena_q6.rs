@@ -180,6 +180,7 @@ fn bloco_em_quarentena_zero_triangulos_em_cena_bvh_e_caixa_laranja_selecionavel(
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok((rec, id))
@@ -278,6 +279,7 @@ fn partes_em_quarentena_omitidas_com_caixa_laranja_da_impressao() {
                 }],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok((rec, id))
@@ -348,6 +350,7 @@ fn vidro_b08_vira_vidro_transparente_e_sem_vidro_fica_igual() {
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok((rec, id))
@@ -469,6 +472,7 @@ fn realista_fase_a_e_passes_ia_iguais_com_bloco_nan_e_x1000_em_quarentena() {
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok(rec)
@@ -508,6 +512,7 @@ fn realista_fase_a_e_passes_ia_iguais_com_bloco_nan_e_x1000_em_quarentena() {
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             let id2 = tx.inserir(ObjetoMalha {
@@ -529,6 +534,7 @@ fn realista_fase_a_e_passes_ia_iguais_com_bloco_nan_e_x1000_em_quarentena() {
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok((r1, r2, id1, id2))

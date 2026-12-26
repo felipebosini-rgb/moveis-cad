@@ -9,6 +9,14 @@
 //! Também confere a impressão da cena (um hash por parte que o importador entrega), as contagens do
 //! relatório (sem os tempos) e um hash por aviso. Nunca sai texto de aviso, nome, caminho ou camada.
 //!
+//! Depois de terminar a leitura, o filho imprime `pilha <rótulo>: X KB de 65536 KB (até o fim da OpenSKP)`: o
+//! Rss do mapeamento da pilha da thread de leitura, no Linux. Se esse mapeamento passar de 72 MiB (o Linux
+//! pode juntar mapeamentos vizinhos) ou fora do Linux, a linha diz `não medido`. Não entra na tabela.
+//!
+//! O filho também imprime `texturas <rótulo>: N na cena, D descartadas (A acima do limite, B não achadas, C não
+//! decodificam)` e `triângulos <rótulo>: F guardados de frente, V de verso, E no modelo aberto com cópias e
+//! verso`. Um arquivo real que não entra reprova o teste no fim, depois de gravar o relatório.
+//!
 //! Como rodar:
 //! - `cargo test -p leitor_skp --locked --test memoria`: roda sempre, com .skp sintéticos.
 //! - `cargo test --release -p leitor_skp --locked --test memoria -- --ignored --nocapture impressoes_do_corpus`:
@@ -60,6 +68,59 @@ const ETAPAS: [&str; 8] = [
 /// O alocador e o pico são do processo inteiro: uma medida por vez neste binário.
 static TRAVA: Mutex<()> = Mutex::new(());
 
+/// A pilha medida quando a leitura terminou (`Marco::Terminou`). `None`: a marca não chegou; `Some(None)`:
+/// não medida (fora do Linux, ou o mapeamento da pilha passou de 72 MiB).
+static PILHA_AO_TERMINAR: Mutex<Option<Option<usize>>> = Mutex::new(None);
+
+/// Mapeamento da pilha maior que isto não é a pilha: o Linux pode juntar mapeamentos vizinhos.
+const LIMITE_DO_MAPEAMENTO_DA_PILHA: usize = 72 * 1024 * 1024;
+
+/// Memória residente (Rss, em bytes) do mapeamento que contém a pilha da thread que chama: uma variável
+/// local dá o endereço, e `/proc/self/smaps` diz quantas páginas desse mapeamento estão na memória. As
+/// páginas tocadas ficam residentes, então o valor é o máximo usado até ali. Fora do Linux, `None`.
+fn pilha_usada() -> Option<usize> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let marcador = 0u8;
+    let endereco = std::hint::black_box(&marcador) as *const u8 as usize;
+    let texto = std::fs::read_to_string("/proc/self/smaps").ok()?;
+    let mut no_mapa = false;
+    let mut tamanho = None;
+    for linha in texto.lines() {
+        if let Some((inicio, fim)) = intervalo_do_mapa(linha) {
+            no_mapa = inicio <= endereco && endereco < fim;
+            tamanho = None;
+        } else if !no_mapa {
+            continue;
+        } else if let Some(resto) = linha.strip_prefix("Size:") {
+            tamanho = Some(bytes_do_smaps(resto)?);
+        } else if let Some(resto) = linha.strip_prefix("Rss:") {
+            let rss = bytes_do_smaps(resto)?;
+            // O `Size:` vem antes do `Rss:` no mesmo mapeamento.
+            let tamanho_do_mapa = tamanho?;
+            return (tamanho_do_mapa <= LIMITE_DO_MAPEAMENTO_DA_PILHA).then_some(rss);
+        }
+    }
+    None
+}
+
+/// Um valor `<kB> kB` do `smaps`, depois do nome do campo, em bytes.
+fn bytes_do_smaps(resto: &str) -> Option<usize> {
+    let kb: usize = resto.split_whitespace().next()?.parse().ok()?;
+    Some(kb * 1024)
+}
+
+/// O intervalo de endereços de uma linha de cabeçalho de mapeamento do `smaps` (`inicio-fim permissões...`).
+fn intervalo_do_mapa(linha: &str) -> Option<(usize, usize)> {
+    let primeiro = linha.split_whitespace().next()?;
+    let (inicio, fim) = primeiro.split_once('-')?;
+    Some((
+        usize::from_str_radix(inicio, 16).ok()?,
+        usize::from_str_radix(fim, 16).ok()?,
+    ))
+}
+
 fn escrever_stderr(texto: &str) {
     std::io::stderr()
         .write_all(texto.as_bytes())
@@ -109,8 +170,13 @@ fn medir_com_resultado(bytes: Vec<u8>) -> (Vec<Medida>, Result<LeituraCena, Erro
     medidor.marcar("arquivo na memória");
 
     let do_marco = Arc::clone(&medidor);
-    let ao_marcar: Arc<dyn Fn(Marco) + Send + Sync> =
-        Arc::new(move |marco: Marco| do_marco.marcar(nome_do_marco(marco)));
+    let ao_marcar: Arc<dyn Fn(Marco) + Send + Sync> = Arc::new(move |marco: Marco| {
+        do_marco.marcar(nome_do_marco(marco));
+        // Depois da marca: a leitura da pilha (smaps) cai na etapa seguinte, como a da residente.
+        if matches!(marco, Marco::Terminou) {
+            *PILHA_AO_TERMINAR.lock().unwrap_or_else(|p| p.into_inner()) = Some(pilha_usada());
+        }
+    });
     let da_etapa = Arc::clone(&medidor);
     let depois_da_etapa: Arc<dyn Fn(Etapa) + Send + Sync> =
         Arc::new(move |etapa: Etapa| da_etapa.marcar(nome_da_etapa(etapa)));
@@ -147,8 +213,12 @@ fn ler_ok(bytes: Vec<u8>) -> LeituraCena {
 /// (passo 20 em X, 20 faces por fileira, 100 de passo em Y), uma textura PNG num material usado por
 /// metade das faces, e 3 instâncias de cada definição na raiz.
 fn gerar_vff(definicoes: usize, faces: usize) -> Vec<u8> {
+    gerar_vff_com_textura(definicoes, faces, &comum::png_de_madeira())
+}
+
+/// Como [`gerar_vff`], com `imagem` como bytes da textura `Madeira` (PNG, ou outro formato de teste).
+fn gerar_vff_com_textura(definicoes: usize, faces: usize, imagem: &[u8]) -> Vec<u8> {
     assert!(faces >= 1, "definição com zero face não é gerada");
-    let png = comum::png_de_madeira();
     // Semente e horas fixas: sem elas o GUID e a hora mudam a cada rodada e o arquivo sai diferente.
     let opcoes = VffCreateOptions {
         guid_seed: Some(1),
@@ -160,7 +230,7 @@ fn gerar_vff(definicoes: usize, faces: usize) -> Vec<u8> {
     let madeira = b
         .add_texture_material_bytes(
             "Madeira",
-            &png,
+            imagem,
             &VffTextureOptions {
                 image_name: Some("madeira.png".into()),
                 filename: Some("madeira.png".into()),
@@ -329,11 +399,76 @@ fn linhas_de_impressao(rotulo: &str, leitura: &LeituraCena) -> String {
     s
 }
 
+/// Quantas texturas a cena tem descartadas, por causa: (acima do limite, não achadas, não decodificam).
+fn contagem_de_texturas(cena: &importador::Cena) -> (u64, u64, u64) {
+    cena.ocorrencias.iter().fold(
+        (0, 0, 0),
+        |(acima, nao_achada, nao_decodifica), o| match o.codigo {
+            importador::CodigoDeOcorrencia::TexturaAcimaDoLimite => {
+                (acima + o.quantidade, nao_achada, nao_decodifica)
+            }
+            importador::CodigoDeOcorrencia::TexturaNaoAchada => {
+                (acima, nao_achada + o.quantidade, nao_decodifica)
+            }
+            importador::CodigoDeOcorrencia::TexturaNaoDecodifica => {
+                (acima, nao_achada, nao_decodifica + o.quantidade)
+            }
+            _ => (acima, nao_achada, nao_decodifica),
+        },
+    )
+}
+
+/// Quantos avisos são de material com imagem que não é PNG nem JPEG: a OpenSKP deixa o material sem
+/// textura e avisa com `Texture of material '...'`. Conta pelo começo do texto (o nome do material não
+/// sai daqui).
+fn materiais_sem_textura(avisos: &[String]) -> usize {
+    avisos
+        .iter()
+        .filter(|aviso| aviso.contains("Texture of material '"))
+        .count()
+}
+
+/// Linha das texturas da leitura: as da cena e as descartadas, com a causa, e os materiais sem textura
+/// por formato que a OpenSKP não leva.
+fn linha_texturas(rotulo: &str, leitura: &LeituraCena) -> String {
+    let (acima, nao_achada, nao_decodifica) = contagem_de_texturas(&leitura.cena);
+    let sem_textura = materiais_sem_textura(&leitura.relatorio.avisos);
+    let mut linha = format!(
+        "texturas {rotulo}: {} na cena, {} descartadas ({acima} acima do limite, {nao_achada} não achadas, {nao_decodifica} não decodificam); {sem_textura} materiais sem textura por formato que a OpenSKP não leva",
+        leitura.cena.texturas.len(),
+        acima + nao_achada + nao_decodifica
+    );
+    if leitura.relatorio.avisos_omitidos > 0 {
+        let _ = write!(
+            linha,
+            " (conta mínima: {} avisos não foram guardados)",
+            leitura.relatorio.avisos_omitidos
+        );
+    }
+    linha.push('\n');
+    linha
+}
+
+/// Linha dos triângulos da leitura: de frente, de verso e o total do modelo aberto com cópias e verso.
+fn linha_triangulos(rotulo: &str, leitura: &LeituraCena) -> String {
+    let r = &leitura.relatorio;
+    format!(
+        "triângulos {rotulo}: {} guardados de frente, {} de verso, {} no modelo aberto com cópias e verso\n",
+        r.triangulos_importador, r.triangulos_verso, r.triangulos_expandidos
+    )
+}
+
 #[test]
 fn etapas_da_leitura_saem_na_ordem() {
     // A geração do .skp também entra na conta do alocador: a trava cobre tudo, para o teste do alocador não ver outro teste alocando.
     let _trava = TRAVA.lock().unwrap_or_else(|p| p.into_inner());
+    *PILHA_AO_TERMINAR.lock().unwrap_or_else(|p| p.into_inner()) = None;
     let (medidas, _leitura) = medir_leitura(gerar_vff(40, 500));
+    if cfg!(target_os = "linux") {
+        // Zerada antes da leitura: a marca `Terminou` desta leitura é que a preenche.
+        let pilha = *PILHA_AO_TERMINAR.lock().unwrap_or_else(|p| p.into_inner());
+        assert!(pilha.is_some(), "a marca Terminou não chegou");
+    }
     let nomes: Vec<&str> = medidas.iter().map(|m| m.etapa).collect();
     assert_eq!(nomes, ETAPAS);
     for m in &medidas {
@@ -357,7 +492,63 @@ fn etapas_da_leitura_saem_na_ordem() {
         medidas[5].pico_da_etapa,
         medidas[1].pico_da_etapa
     );
+    // Só Linux gnu: depois da leitura, a memória livre do alocador volta ao sistema (`malloc_trim`), então o
+    // residente do resultado entregue tem de ficar abaixo da metade do residente da medição das chapas.
+    if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        let residente = |m: &Medida| m.residente.as_ref().map(|r| r.agora);
+        if let (Some(chapas), Some(entregue)) = (residente(&medidas[6]), residente(&medidas[7])) {
+            assert!(
+                entregue < chapas / 2,
+                "resultado entregue ({entregue} bytes de residente) não ficou abaixo da metade da medição das chapas ({chapas} bytes)"
+            );
+        }
+    }
     escrever_stderr(&tabela("gerado 40 x 500", &medidas));
+}
+
+#[test]
+fn textura_acima_do_limite_sai_contada_como_descartada() {
+    let _trava = TRAVA.lock().unwrap_or_else(|p| p.into_inner());
+    // O gerador só aceita PNG ou JPEG (pela assinatura), e a leitura só confere a assinatura e o tamanho: um
+    // PNG truncado passa e não é contado aqui (a decodificação é depois). Por isso a textura passa do limite
+    // de 32 MiB por imagem (`MAX_BYTES_POR_IMAGEM`): a leitura a descarta e conta como acima do limite.
+    let mut grande = b"\x89PNG\r\n\x1a\n".to_vec();
+    grande.resize((32 << 20) + 1, 0);
+    let leitura = ler_ok(gerar_vff_com_textura(2, 3, &grande));
+    let (acima, nao_achada, nao_decodifica) = contagem_de_texturas(&leitura.cena);
+    assert_eq!(
+        (acima, nao_achada, nao_decodifica),
+        (1, 0, 0),
+        "a textura acima do limite deveria sair como 1 acima do limite e nada mais (a cena tem {} texturas)",
+        leitura.cena.texturas.len()
+    );
+}
+
+#[test]
+fn aviso_de_formato_nao_levado_e_contado() {
+    // Formato copiado do aviso da OpenSKP (`face_groups.rs`); nomes de material inventados.
+    let avisos = vec![
+        "Texture of material 'Carvalho Teste' (Material Falso) is GIF, which a scene cannot carry (only PNG and JPEG): the material is built without its texture (pass original_textures: true to keep it in its own format)".to_string(),
+        "Texture of material 'Nogueira Teste' is BMP, which a scene cannot carry (only PNG and JPEG): the material is built without its texture".to_string(),
+        "Aviso de outro tipo, sem relação com textura".to_string(),
+    ];
+    assert_eq!(materiais_sem_textura(&avisos), 2);
+    assert_eq!(materiais_sem_textura(&[]), 0);
+}
+
+#[test]
+fn pilha_usada_fica_entre_zero_e_64_mib() {
+    let _trava = TRAVA.lock().unwrap_or_else(|p| p.into_inner());
+    let pilha = pilha_usada();
+    if cfg!(target_os = "linux") {
+        let bytes = pilha.expect("no Linux a pilha tem de sair do /proc/self/smaps");
+        assert!(
+            bytes > 0 && bytes < 64 * 1024 * 1024,
+            "pilha de {bytes} bytes fora de (0, 64 MiB)"
+        );
+    } else {
+        assert!(pilha.is_none(), "fora do Linux não há pilha medida");
+    }
 }
 
 #[test]
@@ -508,9 +699,12 @@ fn linhas_do_filho(executavel: &Path, teste: &str, variaveis: &[(&str, &OsStr)])
     let mut partes = String::new();
     for linha in texto.lines().filter(|l| {
         l.starts_with('|')
+            || l.starts_with("pilha ")
             || l.starts_with("impressão ")
             || l.starts_with("contagens ")
             || l.starts_with("aviso ")
+            || l.starts_with("texturas ")
+            || l.starts_with("triângulos ")
             || l.contains("não entrou")
     }) {
         partes.push_str(linha);
@@ -537,8 +731,24 @@ fn memoria_de_um_arquivo() {
     };
     let (medidas, resultado) = medir_com_resultado(bytes);
     escrever_stderr(&tabela(&rotulo, &medidas));
+    let pilha = PILHA_AO_TERMINAR
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
+    match pilha {
+        // 65536 KB é o limite de 64 MiB que o teste de pilha usa.
+        Some(Some(bytes_da_pilha)) => escrever_stderr(&format!(
+            "pilha {rotulo}: {} KB de 65536 KB (até o fim da OpenSKP)\n",
+            bytes_da_pilha / 1024
+        )),
+        _ => escrever_stderr(&format!("pilha {rotulo}: não medido\n")),
+    }
     match resultado {
-        Ok(leitura) => escrever_stderr(&linhas_de_impressao(&rotulo, &leitura)),
+        Ok(leitura) => {
+            escrever_stderr(&linhas_de_impressao(&rotulo, &leitura));
+            escrever_stderr(&linha_texturas(&rotulo, &leitura));
+            escrever_stderr(&linha_triangulos(&rotulo, &leitura));
+        }
         Err(erro) => escrever_stderr(&format!("{rotulo}: não entrou ({})\n", categoria(&erro))),
     }
 }
@@ -562,6 +772,7 @@ fn memoria_dos_arquivos_reais() {
     let mut relatorio =
         String::from("# Medida de memória da leitura dos arquivos reais (anônimo)\n\n");
     let mut caidos = Vec::new();
+    let mut nao_entraram = Vec::new();
     for (i, caminho) in arquivos.iter().enumerate() {
         let rotulo = format!("real-{}", i + 1);
         let partes = match linhas_do_filho(
@@ -578,15 +789,23 @@ fn memoria_dos_arquivos_reais() {
                 format!("{rotulo}: o processo caiu (sem memória?)\n")
             }
         };
+        if partes.contains("não entrou") {
+            nao_entraram.push(rotulo.clone());
+        }
         escrever_stderr(&partes);
         relatorio.push_str(&format!("## {rotulo}\n\n{partes}\n"));
         if let Some(destino) = std::env::var_os("LEITOR_SKP_RELATORIO") {
             gravar(Path::new(&destino), &relatorio);
         }
     }
+    // Reprova só depois de gravar o relatório: as medidas dos outros arquivos ficam no disco.
     assert!(
         caidos.is_empty(),
         "o processo filho caiu em: {caidos:?} (as medidas dos outros arquivos estão no relatório)"
+    );
+    assert!(
+        nao_entraram.is_empty(),
+        "arquivo real que não entrou: {nao_entraram:?} (a causa está no relatório)"
     );
 }
 

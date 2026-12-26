@@ -658,20 +658,33 @@ fn origem_pela_lista(
     let Some(recurso) = recurso_do_objeto(s, id) else {
         return Ok(Origem::default());
     };
-    // O sha256 que vale é o do arquivo original (o GLB como foi importado, que a biblioteca guardou). O recurso que
-    // o objeto usa pode ser a versão limpa da importação, com outro sha256.
-    let hash = hash_do_arquivo_original(s, id).unwrap_or(&recurso.hash);
+    // Hashes a tentar, nesta ordem: a primeira tentativa que acha a origem vale.
+    let hashes = hashes_da_origem(s, id, recurso);
     if let Some(codigo) = id_do_item_pelo_arquivo(&recurso.nome_original) {
         let receita = s.objeto_parametrico(id).is_some();
-        return origem_da_empresa(codigo, hash, biblioteca.itens())
+        let mut resultado = Err(SemOrigem::NaoAchada);
+        for &hash in &hashes {
+            resultado = origem_da_empresa(codigo, hash, biblioteca.itens());
+            if !matches!(resultado, Err(SemOrigem::NaoAchada)) {
+                break;
+            }
+        }
+        return resultado
             .map_err(|motivo| motivo_do_item_da_empresa(motivo, codigo, receita, biblioteca));
     }
     if let Some(origem) = origem_do_acervo_instalado(&recurso.nome_original) {
         return Ok(origem);
     }
     // Sem código no nome (o objeto importado de novo, ou inserido com o nome antigo do arquivo), a origem é a do item
-    // da lista com o mesmo GLB, se ela é clara (Q3).
-    origem_pelo_sha256(hash, biblioteca.itens())
+    // da lista com o mesmo GLB, se ela é clara (Q3). "Não achou" é `Ok` vazio: segue para o próximo hash.
+    let mut resultado = Ok(Origem::default());
+    for &hash in &hashes {
+        resultado = origem_pelo_sha256(hash, biblioteca.itens());
+        if !matches!(&resultado, Ok(origem) if *origem == Origem::default()) {
+            break;
+        }
+    }
+    resultado
 }
 
 /// A origem de um objeto do acervo instalado, pelo nome do arquivo do projeto. `None` se o nome não é de um item dele.
@@ -837,14 +850,24 @@ fn recurso_do_objeto(s: &Sessao, id: Id<ObjetoMalha>) -> Option<&Recurso> {
     s.projeto().recursos().obter(malha.recurso)
 }
 
-/// O sha256 do arquivo original do objeto (o GLB como foi importado), se o objeto tem um.
-fn hash_do_arquivo_original(s: &Sessao, id: Id<ObjetoMalha>) -> Option<&str> {
-    let malha = s.projeto().malhas().obter(id)?;
-    let original = malha.recurso_original?;
-    s.projeto()
-        .recursos()
-        .obter(original)
-        .map(|recurso| recurso.hash.as_str())
+/// Os sha256 em que a origem procura o item da lista, nesta ordem. Projeto antigo com `recurso_original`: só o
+/// dele. Senão, o do arquivo que a pessoa trouxe (`arquivo_original`), se há, e o do recurso em uso.
+fn hashes_da_origem<'a>(s: &'a Sessao, id: Id<ObjetoMalha>, recurso: &'a Recurso) -> Vec<&'a str> {
+    let Some(malha) = s.projeto().malhas().obter(id) else {
+        return vec![recurso.hash.as_str()];
+    };
+    if let Some(original) = malha
+        .recurso_original
+        .and_then(|r| s.projeto().recursos().obter(r))
+    {
+        return vec![original.hash.as_str()];
+    }
+    let mut hashes = Vec::with_capacity(2);
+    if let Some(arquivo) = &malha.arquivo_original {
+        hashes.push(arquivo.sha256.as_str());
+    }
+    hashes.push(recurso.hash.as_str());
+    hashes
 }
 
 /// O código do item da empresa que o nome do arquivo do objeto traz (`None` se o objeto não veio da empresa).
@@ -1698,6 +1721,143 @@ mod testes {
                 aviso: None,
             })
         );
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// Guarda na pasta o item da origem dos testes (fonte, licença e apoio conhecidos) e lê a lista.
+    fn biblioteca_com_item_de_origem(pasta: &Path) -> (ItemDaBiblioteca, EstadoDaBiblioteca) {
+        editor::biblioteca::criar_pasta_padrao(pasta).unwrap();
+        let glb = glb_de_teste();
+        let item = editor::biblioteca::guardar(
+            pasta,
+            &NovoItem {
+                nome: "Lustre da sala".into(),
+                subcategoria: Subcategoria::Luminaria,
+                apoio: Apoio::Teto,
+                medida_mm: medida_do_glb(&glb).unwrap(),
+                fonte: Some("Fornecedor de teste".into()),
+                licenca: Some("CC0-1.0".into()),
+                receita: None,
+                credito: None,
+            },
+            &glb,
+            None,
+        )
+        .unwrap();
+        let biblioteca = EstadoDaBiblioteca {
+            lido: ler(pasta).unwrap(),
+            ..Default::default()
+        };
+        (item, biblioteca)
+    }
+
+    /// A origem que o item de `biblioteca_com_item_de_origem` deve dar ao objeto.
+    fn origem_do_item_de_teste() -> Origem {
+        Origem {
+            fonte: Some("Fornecedor de teste".into()),
+            licenca: Some("CC0-1.0".into()),
+            apoio: Some(Apoio::Teto),
+            fonte_do_credito: false,
+            licenca_do_credito: false,
+            credito_do_item: None,
+            aviso: None,
+        }
+    }
+
+    /// Uma sessão com um objeto de malha sem código no nome (`lustre.glb`) cujo recurso tem o sha256 `sha_recurso`.
+    /// `arquivo_original` e `recurso_original`, se dados, são os registros de origem do objeto: o sha256 do arquivo
+    /// que chegou, e o recurso de projeto antigo (vira um recurso da tabela com esse sha256).
+    fn objeto_com_registros_de_origem(
+        sha_recurso: &str,
+        arquivo_original: Option<&str>,
+        recurso_original: Option<&str>,
+    ) -> (Sessao, Id<ObjetoMalha>) {
+        let mut projeto = editor::exemplo::projeto_de_exemplo();
+        let ambiente = projeto.ambientes().iter().next().expect("ambiente").0;
+        let mut id_objeto = None;
+        let ((), _) = projeto
+            .transacao("Inserir objeto de teste", |tx| {
+                let recurso = tx.inserir(Recurso {
+                    nome_original: "lustre.glb".to_owned(),
+                    extensao: "glb".to_owned(),
+                    hash: sha_recurso.to_owned(),
+                });
+                let recurso_antigo = recurso_original.map(|sha| {
+                    tx.inserir(Recurso {
+                        nome_original: "lustre-antigo.glb".to_owned(),
+                        extensao: "glb".to_owned(),
+                        hash: sha.to_owned(),
+                    })
+                });
+                let id = tx.inserir(ObjetoMalha {
+                    credito: None,
+                    parametrico: None,
+                    nome: "Lustre de teste".into(),
+                    recurso,
+                    posicao: modelo::Transformacao::translacao(0.0, 0.0, 0.0),
+                    ambiente,
+                    dicas: None,
+                    etiquetas: Vec::new(),
+                    mm_por_unidade: None,
+                    partes_ocultas: Vec::new(),
+                    impressoes_das_partes: Vec::new(),
+                    quarentena: None,
+                    partes_em_quarentena: Vec::new(),
+                    impressoes_das_partes_em_quarentena: Vec::new(),
+                    liberado_pela_pessoa: false,
+                    recurso_original: recurso_antigo,
+                    arquivo_original: arquivo_original.map(|sha| modelo::ArquivoRecebido {
+                        nome: "lustre-cru.glb".to_owned(),
+                        tamanho: 1024,
+                        sha256: sha.to_owned(),
+                    }),
+                    laudo: None,
+                });
+                id_objeto = Some(id);
+                Ok(())
+            })
+            .expect("transação inicial");
+        (
+            Sessao::com_projeto(projeto),
+            id_objeto.expect("objeto inserido"),
+        )
+    }
+
+    #[test]
+    fn arquivo_original_fora_da_lista_nao_encerra_a_busca_e_acha_pelo_glb_em_uso() {
+        // O arquivo que chegou tem um sha256 que a lista não tem. A tentativa com ele não acha nada e a busca segue:
+        // o `.glb` em uso é o do item da lista e acha a origem.
+        let pasta = pasta_nova("origem-arquivo-fora-da-lista");
+        let (item, biblioteca) = biblioteca_com_item_de_origem(&pasta);
+        let fora = "0".repeat(64);
+        let (s, id) = objeto_com_registros_de_origem(&item.glb_sha256, Some(&fora), None);
+        assert_eq!(
+            origem_do_objeto(&s, id, &biblioteca),
+            Ok(origem_do_item_de_teste())
+        );
+        assert_eq!(
+            origem_do_objeto(&s, id, &EstadoDaBiblioteca::default()),
+            Ok(Origem::default())
+        );
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn projeto_antigo_acha_a_origem_so_pelo_recurso_original() {
+        // Projeto antigo: o `recurso_original` é o `.glb` do item (sha256 na lista) e o recurso em uso está fora da
+        // lista. A origem vem do original.
+        let pasta = pasta_nova("origem-recurso-original");
+        let (item, biblioteca) = biblioteca_com_item_de_origem(&pasta);
+        let outro = "1".repeat(64);
+        let (s, id) = objeto_com_registros_de_origem(&outro, None, Some(&item.glb_sha256));
+        assert_eq!(
+            origem_do_objeto(&s, id, &biblioteca),
+            Ok(origem_do_item_de_teste())
+        );
+        // Com `recurso_original`, só ele vale: o recurso em uso, que está na lista, não entra na busca.
+        let fora = "0".repeat(64);
+        let (s, id) = objeto_com_registros_de_origem(&item.glb_sha256, None, Some(&fora));
+        assert_eq!(origem_do_objeto(&s, id, &biblioteca), Ok(Origem::default()));
         let _ = std::fs::remove_dir_all(&pasta);
     }
 

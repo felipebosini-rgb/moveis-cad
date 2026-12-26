@@ -1642,6 +1642,13 @@ mod testes {
         assert_eq!(malha_antes.nome, "Armário de teste");
         let caixa_antes = caixa_da_decoracao(&mut p, id);
         let recursos_antes = p.sessao.projeto().recursos().len();
+        let bytes_em_uso = |p: &ProjetoAberto, malha: &modelo::ObjetoMalha| {
+            let recurso = p.sessao.projeto().obter(malha.recurso).unwrap();
+            p.sessao.arquivos_dos_recursos()[&recurso.hash]
+                .conteudo_no_arquivo()
+                .into_owned()
+        };
+        let bytes_antes = bytes_em_uso(&p, &malha_antes);
         p.salvar_como(&destino).unwrap();
         p.encerrar(false).unwrap();
 
@@ -1653,15 +1660,18 @@ mod testes {
         assert_eq!(reaberto.sessao.projeto().recursos().len(), recursos_antes);
         let (id_reaberto, malha) = reaberto.sessao.projeto().malhas().iter().next().unwrap();
         assert_eq!(*malha, malha_antes);
-        // Se o Q3 guardou `recurso_original`, os bytes originais do acervo estão lá; senão estão
-        // diretamente em `malha.recurso`.
-        let id_rec_original = malha.recurso_original.unwrap_or(malha.recurso);
+        // O registro do arquivo que chegou (o .glb do acervo) confere nome, tamanho e SHA-256 dos
+        // bytes entregues. O projeto não guarda esses bytes: só a versão limpa, em `malha.recurso`.
+        assert_eq!(malha.recurso_original, None);
+        let registro = malha
+            .arquivo_original
+            .as_ref()
+            .expect("o .glb do acervo tem arquivo_original");
+        assert_eq!(registro.nome, "quaternius__Armario01.glb");
+        assert_eq!(registro.tamanho, glb.len() as u64);
+        assert_eq!(registro.sha256, arquivo::hash_sha256(glb));
+        assert_eq!(bytes_em_uso(&reaberto, malha), bytes_antes);
         assert_eq!(caixa_da_decoracao(&mut reaberto, id_reaberto), caixa_antes);
-        let recurso = reaberto.sessao.projeto().obter(id_rec_original).unwrap();
-        let guardado = reaberto.sessao.arquivos_dos_recursos()[&recurso.hash]
-            .conteudo_no_arquivo()
-            .into_owned();
-        assert_eq!(guardado, glb);
         reaberto.encerrar(false).unwrap();
     }
 
@@ -2062,6 +2072,7 @@ mod testes {
                     impressoes_das_partes_em_quarentena: Vec::new(),
                     liberado_pela_pessoa: false,
                     recurso_original: None,
+                    arquivo_original: None,
                     laudo: Some(chave.clone()),
                     parametrico: None,
                 });
@@ -2796,6 +2807,7 @@ mod sondas {
                     impressoes_das_partes_em_quarentena: Vec::new(),
                     liberado_pela_pessoa: false,
                     recurso_original: None,
+                    arquivo_original: None,
                     laudo: None,
                 });
                 Ok(())
@@ -3061,6 +3073,7 @@ mod sondas {
                     impressoes_das_partes_em_quarentena: Vec::new(),
                     liberado_pela_pessoa: false,
                     recurso_original: None,
+                    arquivo_original: None,
                     laudo: None,
                 });
                 Ok(())
@@ -3172,5 +3185,104 @@ mod sondas {
         let (recuperado, _) = ProjetoAberto::recuperar(primeira, &cfg).unwrap();
         assert!(recuperado.alterado());
         assert_eq!(recuperacoes_sem_arquivo_esperando(&cfg), 1);
+    }
+
+    // Projeto antigo: o recurso do bloco é o OBJ com o .mtl (o pacote). Corrigir e salvar tira o OBJ do
+    // arquivo; desfazer, salvar de novo no MESMO documento e reabrir devolvem os mesmos bytes.
+    #[test]
+    fn obj_com_mtl_corrigido_salvo_desfeito_e_salvo_de_novo_volta_com_os_mesmos_bytes() {
+        use editor::recurso_arquivo::empacotar;
+        // Um cubo com uma face repetida (B03), que a correção tira.
+        const CUBO_DUP_COM_MTL: &str = "mtllib m.mtl\no cubo\n\
+            v 0 0 0\nv 400 0 0\nv 400 400 0\nv 0 400 0\n\
+            v 0 0 400\nv 400 0 400\nv 400 400 400\nv 0 400 400\n\
+            usemtl mat\nf 1 3 2\nf 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\n\
+            f 2 3 7\nf 2 7 6\nf 3 4 8\nf 3 8 7\nf 4 1 5\nf 4 5 8\n";
+        let pasta = Pasta::nova();
+        let cfg = pasta.cfg();
+        let a = pasta.arquivo("a.axarq");
+        let externos = std::collections::BTreeMap::from([("m.mtl".to_owned(), mtl(1))]);
+        let pacote = empacotar("cubo.obj", CUBO_DUP_COM_MTL.as_bytes(), &externos);
+        let mut projeto = Projeto::novo("Obra");
+        let mut doc = Documento::novo(&projeto, cfg.clone()).unwrap();
+        let rec = doc
+            .adicionar_recurso(pacote.clone(), "axmod", "cubo.obj")
+            .unwrap();
+        let (id, _) = projeto
+            .transacao("Importar", |tx| {
+                let recurso = tx.inserir(rec.clone());
+                let ambiente = tx.inserir(modelo::Ambiente {
+                    codigo: 0,
+                    nome: "A".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: None,
+                    etiquetas: vec![],
+                });
+                Ok(tx.inserir(modelo::ObjetoMalha {
+                    credito: None,
+                    parametrico: None,
+                    ambiente,
+                    recurso,
+                    nome: "cubo".into(),
+                    posicao: modelo::Transformacao::identidade(),
+                    dicas: None,
+                    etiquetas: vec![],
+                    partes_ocultas: vec![],
+                    mm_por_unidade: None,
+                    impressoes_das_partes: vec![],
+                    quarentena: None,
+                    partes_em_quarentena: Vec::new(),
+                    impressoes_das_partes_em_quarentena: Vec::new(),
+                    liberado_pela_pessoa: false,
+                    recurso_original: None,
+                    arquivo_original: None,
+                    laudo: None,
+                }))
+            })
+            .unwrap();
+        doc.salvar_como(&a, &projeto).unwrap();
+        doc.fechar().unwrap();
+        let abrir = || match ProjetoAberto::abrir(&a, &cfg).unwrap() {
+            Aberta::Pronta(p, textos) => {
+                assert!(textos.is_empty(), "{textos:?}");
+                p
+            }
+            _ => panic!("esperava o projeto pronto"),
+        };
+        let tem_o_obj = |p: &ProjetoAberto| {
+            p.sessao
+                .projeto()
+                .recursos()
+                .iter()
+                .any(|(_, r)| r.hash == rec.hash)
+        };
+
+        let mut p = abrir();
+        let antes = p.sessao.projeto().obter(id).unwrap().clone();
+        let res = p.sessao.corrigir_bloco(id).unwrap();
+        assert!(
+            matches!(res, editor::ResultadoCorrecaoBloco::Corrigido { .. }),
+            "{res:?}"
+        );
+        assert!(!tem_o_obj(&p), "a correção tira o OBJ da tabela");
+        p.salvar().unwrap();
+        p.sessao.desfazer().unwrap();
+        p.salvar().unwrap();
+        assert!(p.tomar_problemas_ao_salvar().is_empty());
+        p.encerrar(false).unwrap();
+
+        let mut r = abrir();
+        assert_eq!(*r.sessao.projeto().obter(id).unwrap(), antes);
+        assert!(tem_o_obj(&r));
+        assert_eq!(
+            r.sessao.arquivos_dos_recursos()[&rec.hash]
+                .conteudo_no_arquivo()
+                .into_owned(),
+            pacote,
+            "o OBJ e o .mtl voltam com os mesmos bytes"
+        );
+        assert!(!r.sessao.cena().objetos.is_empty(), "a cena abre");
+        r.encerrar(false).unwrap();
     }
 }

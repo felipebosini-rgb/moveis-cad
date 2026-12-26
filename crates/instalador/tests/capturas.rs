@@ -86,6 +86,7 @@ fn entrada(manutencao: bool) -> Entrada {
                 },
             ],
             tamanho_instalador: 0,
+            leitor_de_revit: false,
         },
         instalacao: manutencao.then(|| InstalacaoAtual {
             versao: "1.1.0".into(),
@@ -122,7 +123,9 @@ fn fluxo_da_captura(nome: &str) -> Fluxo {
     match nome {
         "01-boas-vindas" => {}
         "02-licenca" => andar(&mut fluxo, &[Gesto::Comecar]),
-        "03-licenca-creditos" => andar(&mut fluxo, &[Gesto::Comecar, Gesto::MostrarCreditos]),
+        "03-licenca-creditos" | "03-licenca-creditos-teste-revit" => {
+            andar(&mut fluxo, &[Gesto::Comecar, Gesto::MostrarCreditos])
+        }
         "04-local" => andar(&mut fluxo, &ate_local),
         "05-instalando" => {
             andar(&mut fluxo, &ate_local);
@@ -237,10 +240,13 @@ fn requisitos() -> ModelRc<Requisito> {
     ])
 }
 
-fn creditos() -> ModelRc<Credito> {
+/// Os créditos do pacote da captura; `leitor_de_revit` é o do instalador de teste.
+fn creditos(leitor_de_revit: bool) -> ModelRc<Credito> {
+    let mut entrada = entrada(false);
+    entrada.pacote.leitor_de_revit = leitor_de_revit;
     lista(
-        instalador::fluxo::CREDITOS
-            .iter()
+        instalador::fluxo::creditos_para(&entrada)
+            .into_iter()
             .map(|c| Credito {
                 nome: c.nome.into(),
                 uso: c.uso.into(),
@@ -248,6 +254,15 @@ fn creditos() -> ModelRc<Credito> {
             })
             .collect(),
     )
+}
+
+fn aba_creditos(j: &JanelaInstalador, leitor_de_revit: bool) {
+    j.set_tela(1);
+    j.set_aba_creditos(true);
+    j.set_creditos(creditos(leitor_de_revit));
+    j.set_aceite(false);
+    j.set_passos(passos(&NOMES_INSTALAR, 1));
+    j.set_rodape(TEXTO_RODAPE_CREDITOS.into());
 }
 
 fn dicas() -> ModelRc<Dica> {
@@ -351,14 +366,11 @@ fn capturas() -> Vec<(&'static str, Ajuste)> {
         ),
         (
             "03-licenca-creditos",
-            Box::new(|j: &JanelaInstalador| {
-                j.set_tela(1);
-                j.set_aba_creditos(true);
-                j.set_creditos(creditos());
-                j.set_aceite(false);
-                j.set_passos(passos(&NOMES_INSTALAR, 1));
-                j.set_rodape(TEXTO_RODAPE_CREDITOS.into());
-            }),
+            Box::new(|j: &JanelaInstalador| aba_creditos(j, false)),
+        ),
+        (
+            "03-licenca-creditos-teste-revit",
+            Box::new(|j: &JanelaInstalador| aba_creditos(j, true)),
         ),
         (
             "04-local",
@@ -543,6 +555,17 @@ fn grava_as_capturas_das_telas() {
         janela.set_botoes(botoes_do(&fluxo_da_captura(nome)));
         janela.show().expect("mostrar a janela de captura");
         passar_tempo(&estado, ESPERA);
+        if nome == "03-licenca-creditos-teste-revit" {
+            // Os créditos do leitor de Revit são os últimos da lista, que rola.
+            janela
+                .window()
+                .dispatch_event(WindowEvent::PointerScrolled {
+                    position: slint::LogicalPosition::new(290.0, 340.0),
+                    delta_x: 0.0,
+                    delta_y: -5000.0,
+                });
+            passar_tempo(&estado, ESPERA);
+        }
 
         let adaptador = estado
             .ultima

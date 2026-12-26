@@ -2,7 +2,7 @@
 //! opcionalmente, anexa-o ao final de um executável base do instalador (overlay ZIP em streaming).
 //!
 //! ```text
-//! cargo run -p instalador --bin empacotar -- --programa <pasta> [--acervo <pasta>] [--objetos <pasta>] [--extra <pasta>] [--cycles <pasta>] --versao X --saida pacote.zip [--anexar-em <executavel_base>]
+//! cargo run -p instalador --bin empacotar -- --programa <pasta> [--acervo <pasta>] [--objetos <pasta>] [--extra <pasta>] [--cycles <pasta>] --versao X --saida pacote.zip [--anexar-em <executavel_base>] [--instalador-de-teste revit]
 //! ```
 
 use std::ffi::OsString;
@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use instalador::empacotar::{
-    OrigemDeComponente, anexar_pacote_em_executavel, empacotar_em_arquivo,
+    OrigemDeComponente, anexar_pacote_em_executavel, conferir_o_tipo_de_instalador,
+    empacotar_em_arquivo,
 };
 use instalador::pacote::{
     COMPONENTE_ACERVO, COMPONENTE_CYCLES, COMPONENTE_EXTRA, COMPONENTE_OBJETOS,
@@ -19,7 +20,7 @@ use instalador::pacote::{
 
 fn uso() -> ExitCode {
     eprintln!(
-        "Uso: empacotar --programa <pasta> [--acervo <pasta>] [--objetos <pasta>] [--extra <pasta>] [--cycles <pasta>] --versao <X> --saida <arquivo> [--anexar-em <executavel_base>]"
+        "Uso: empacotar --programa <pasta> [--acervo <pasta>] [--objetos <pasta>] [--extra <pasta>] [--cycles <pasta>] --versao <X> --saida <arquivo> [--anexar-em <executavel_base>] [--instalador-de-teste revit]"
     );
     ExitCode::from(2)
 }
@@ -38,6 +39,7 @@ fn main() -> ExitCode {
     let (mut programa, mut acervo, mut cycles, mut versao, mut saida, mut anexar_em) =
         (None, None, None, None, None, None);
     let (mut objetos, mut extra) = (None, None);
+    let mut de_teste = false;
     let mut iter = argumentos.iter();
     while let Some(arg) = iter.next() {
         let Some(valor) = iter.next() else {
@@ -52,12 +54,17 @@ fn main() -> ExitCode {
             "--versao" => versao = Some(valor.clone()),
             "--saida" => saida = Some(PathBuf::from(valor)),
             "--anexar-em" => anexar_em = Some(PathBuf::from(valor)),
+            "--instalador-de-teste" if valor == "revit" => de_teste = true,
             _ => return uso(),
         }
     }
     let (Some(programa), Some(versao), Some(saida)) = (programa, versao, saida) else {
         return uso();
     };
+    if let Err(e) = conferir_o_tipo_de_instalador(&programa, &saida, de_teste) {
+        eprintln!("{}", e.detalhes());
+        return ExitCode::FAILURE;
+    }
     let mut componentes = vec![OrigemDeComponente {
         id: COMPONENTE_OBRIGATORIO.into(),
         obrigatorio: true,

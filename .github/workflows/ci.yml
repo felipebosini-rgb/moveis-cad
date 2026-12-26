@@ -122,7 +122,8 @@ jobs:
 
   # O `app` com a chave `rvt` (desligada no programa entregue): a leitura do .rvt em outro processo. Em job próprio: no job
   # `verificar` este passo levava de 6 a 14 min depois de tudo, e com cache frio o job passou dos 90 min e foi cancelado (26/12/2026).
-  # Só o pacote `app`: o resto do programa é testado lá. `leitura_rvt` é o filtro dos testes; o outro binário roda inteiro.
+  # Só o pacote `app`: o resto do programa é testado lá. O que vem depois do `--` são os filtros dos testes: o processo que lê, a tela de
+  # importação, os textos do Revit, o tipo de arquivo e o Abrir. O outro binário roda inteiro.
   app_rvt:
     name: app com a chave rvt (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -163,7 +164,7 @@ jobs:
         run: cargo clippy -p app --all-targets --locked --features rvt -- -D warnings
 
       - name: Testes da leitura
-        run: cargo test -p app --locked --features rvt --bin axiordos-arq -- leitura_rvt
+        run: cargo test -p app --locked --features rvt --bin axiordos-arq -- leitura_rvt ifc_ui revit_ui tipo_de_arquivo arquivo_ui
 
       - name: Testes do executável no papel de quem lê
         run: cargo test -p app --locked --features rvt --test leitura_rvt

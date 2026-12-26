@@ -197,14 +197,9 @@ fn comando_do_programa(pasta: &Path) -> io::Result<Command> {
     Ok(comando)
 }
 
-/// Lê `caminho` em outro processo e espera o resultado. **Bloqueia**: chame de uma thread de trabalho (ou use
-/// o [`EmCurso`](super::EmCurso)). Cancela na hora com uma mensagem em `cancelar`, ou quando quem envia por
+/// Lê `caminho` em outro processo e espera o resultado. **Bloqueia**: a tela usa o [`EmCurso`](super::EmCurso),
+/// que a chama numa thread de trabalho. Cancela na hora com uma mensagem em `cancelar`, ou quando quem envia por
 /// ele é solto.
-pub fn ler(caminho: &Path, cancelar: &Receiver<()>) -> Result<Box<Leitura>, Falha> {
-    ler_com(caminho, cancelar, &Ajustes::default())
-}
-
-/// Como [`ler`], com os ajustes.
 pub fn ler_com(
     caminho: &Path,
     cancelar: &Receiver<()>,

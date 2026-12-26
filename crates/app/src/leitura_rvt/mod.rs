@@ -5,9 +5,8 @@
 //!
 //! - [`desviar`]: a primeira coisa do `main`. Reconhece o argumento interno e faz o papel do filho.
 //! - [`EmCurso`]: o que a tela usa. Lê numa thread de trabalho, e o tique da janela pergunta por
-//!   [`EmCurso::passo`]. Cancelar (ou soltar o `EmCurso`) mata o filho na hora. Ao fechar o programa, [`EmCurso::encerrar`].
-//! - [`ler`]: a mesma leitura, sem thread, para quem já está numa thread de trabalho e quer seguir com a
-//!   conversão nela.
+//!   [`EmCurso::passo`]. Cancelar (ou soltar o `EmCurso`) mata o filho na hora. Ao fechar o programa, [`EmCurso::encerrar_em`].
+//! - [`versao`]: as versões do Revit que o programa aceita e o quanto se confia em cada uma.
 //! - [`limpar_sobras`]: apaga, ao abrir o programa, a pasta temporária que uma queda antiga deixou.
 //!
 //! O módulo não fala com o Slint nem com o resto do programa. O `unsafe` fica todo no `teto`.
@@ -20,10 +19,12 @@ pub mod mensagem;
 pub mod pai;
 pub mod pasta;
 #[cfg(test)]
-mod testes;
+pub mod testes;
 pub mod teto;
+pub mod versao;
 
 pub use filho::desviar;
-pub use fundo::{EmCurso, Evento};
-pub use pai::{Detalhe, Falha, ler};
+pub use fundo::{ESPERA_AO_FECHAR, EmCurso, Evento};
+pub use pai::Falha;
 pub use pasta::limpar_sobras;
+pub use versao::{Versao, versao};

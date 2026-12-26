@@ -8,7 +8,7 @@
 //! 4. Bloco com parte oculta cuja impressão não confere após conversão para versão limpa: parte
 //!    continua visível e entra em `relatorio.partes_que_nao_conferiram`.
 //! 5. Cancelamento interrompe sem deixar alterações parciais no projeto.
-//! 6. Estimativa prévia, regra de `recurso_original` somente quando `muda_o_visual`, respeito a
+//! 6. Estimativa prévia, nenhum bloco guarda `recurso_original`, respeito a
 //!    `liberado_pela_pessoa` e laudo aditivo.
 
 use std::collections::{BTreeMap, BTreeSet};

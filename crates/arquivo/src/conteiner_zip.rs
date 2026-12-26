@@ -4,7 +4,9 @@
 //!
 //! As entradas vão na ordem dada. JSON é comprimido com deflate; entradas de formato já
 //! comprimido (`png`, `jpg`, `jpeg`, `gif`, `webp`, `avif`, `glb`) vão sem compressão
-//! ("stored"). Nada varia de uma gravação para outra: data e hora fixas (1980-01-01, o
+//! ("stored"). Um `.skp` que já traz um ZIP deflated por dentro (cabeçalho VFF) também vai sem
+//! compressão: decide o conteúdo, não a extensão (`skp_ja_compactado`). Nada varia de uma
+//! gravação para outra: data e hora fixas (1980-01-01, o
 //! começo do tempo do ZIP), sistema de origem e permissões fixos (`Unix`, `0644`, mesmo no
 //! Windows), nenhum campo extra (sem hora estendida), nenhum comentário, nenhuma
 //! criptografia. Nomes em UTF-8. O mesmo conjunto de entradas dá sempre os mesmos bytes
@@ -54,8 +56,33 @@ fn ja_comprimida(nome: &str) -> bool {
         .is_some_and(|(_, ext)| JA_COMPRIMIDAS.iter().any(|j| j.eq_ignore_ascii_case(ext)))
 }
 
-fn opcoes(nome: &str) -> SimpleFileOptions {
-    let (metodo, nivel) = if ja_comprimida(nome) {
+/// Cabeçalho VFF do `.skp`: o formato que traz um ZIP deflated por dentro.
+const CABECALHO_VFF: [u8; 4] = [0xFF, 0xFE, 0xFF, 0x0E];
+/// Assinatura do cabeçalho local de uma entrada ZIP.
+const ENTRADA_LOCAL: &[u8; 4] = b"PK\x03\x04";
+/// Método de compressão deflate no cabeçalho local.
+const DEFLATE: u16 = 8;
+/// Até onde, no conteúdo do `.skp`, procurar uma entrada ZIP deflated.
+const JANELA_DO_SKP: usize = 4096;
+
+/// Se o conteúdo é um `.skp` que já traz um ZIP deflated por dentro (cabeçalho VFF). Decide
+/// pelo conteúdo, nunca pela extensão: o `.skp` antigo, sem ZIP por dentro, continua sendo
+/// comprimido, senão o projeto antigo cresceria.
+fn skp_ja_compactado(bytes: &[u8]) -> bool {
+    if !bytes.starts_with(&CABECALHO_VFF) {
+        return false;
+    }
+    let fim = bytes.len().saturating_sub(3).min(JANELA_DO_SKP);
+    (0..fim).any(|i| {
+        &bytes[i..i + 4] == ENTRADA_LOCAL
+            && bytes
+                .get(i + 8..i + 10)
+                .is_some_and(|metodo| u16::from_le_bytes([metodo[0], metodo[1]]) == DEFLATE)
+    })
+}
+
+fn opcoes(nome: &str, bytes: &[u8]) -> SimpleFileOptions {
+    let (metodo, nivel) = if ja_comprimida(nome) || skp_ja_compactado(bytes) {
         (CompressionMethod::Stored, None)
     } else {
         (CompressionMethod::Deflated, Some(6))
@@ -111,7 +138,7 @@ impl Conteiner for ConteinerZip {
     fn escrever(&self, entradas: &[Entrada], destino: &mut dyn Destino) -> io::Result<()> {
         let mut zip = ZipWriter::new(destino);
         for e in entradas {
-            zip.start_file(e.nome.as_str(), opcoes(&e.nome))
+            zip.start_file(e.nome.as_str(), opcoes(&e.nome, &e.bytes))
                 .map_err(para_io)?;
             zip.write_all(&e.bytes)?;
         }

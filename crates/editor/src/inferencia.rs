@@ -761,6 +761,8 @@ fn tri_mundo(ctx: &Contexto, tri: [DVec3; 3]) -> [V3; 3] {
 /// o que o corte retirou. Para o objeto, a face ou a instância dele (pela árvore de triângulos, com o mesmo desempate
 /// da varredura); para outro, o id da cena. Com o corte ligado, se o acerto mais perto é um avesso (a tampa), não há
 /// alvo: o que a tampa cobre não aparece, e a tampa não é alvo.
+/// Só os testes a usam: a escolha passa por `face_sob_com_regra`.
+#[cfg(test)]
 pub(crate) fn primeiro_acerto(ctx: &Contexto, raio: &Raio) -> Option<Acerto> {
     primeiro_acerto_e_tampa(ctx, raio)
         .filter(|(_, _, tampa)| !tampa)

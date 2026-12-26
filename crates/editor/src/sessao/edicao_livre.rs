@@ -34,7 +34,7 @@ use vista3d::{CameraVista, CenaVista, PlanoDeCorte, ReferenciaObjeto};
 
 use super::{Ferramenta, Sessao};
 use crate::caixa_de_medidas::{CaixaDeMedidas, ErroCaixa};
-use crate::escolha::{self, Escolha, RegraDeGrupo};
+use crate::escolha::{self, Escolha};
 use crate::fita::{EixoMundo, ErroFita, Medicao};
 use crate::inferencia::{self, AlvoDaCaptura, Captura, Contexto, EstadoDaInferencia, TipoCaptura};
 use crate::mouse::Modificadores;
@@ -107,7 +107,7 @@ pub(crate) struct EdicaoLivre {
     /// A escolha quando começou a sequência de cliques (o simples que abre uma). Duplo e triplo com Shift ou Ctrl
     /// aplicam o grupo sobre ela, não sobre o que o primeiro clique deixou (I9).
     pub(crate) base_da_sequencia: BTreeSet<AlvoRef>,
-    /// O grupo do usuário aberto (G4a), se há. Morre com o modo e com a chave desligada.
+    /// O grupo do usuário aberto (G4a), se há. Morre com o modo.
     pub(crate) grupo_em_edicao: Option<u32>,
     /// Os destaques da escolha, guardados entre quadros (ver `destaques_livres`).
     destaques: Option<CacheDosDestaques>,
@@ -466,8 +466,8 @@ fn partes_que_ficam(tri: [V3; 3], corte: &Option<PlanoDeCorte>) -> Vec<[V3; 3]> 
     }
 }
 
-/// Se alguma parte que o corte deixa tem canto que `projetar` não acha na vista (atrás da câmera). Com a chave do grupo
-/// fechado, isso põe o grupo dela em `fora`: a parte que não se vê não pode dar como dentro da caixa.
+/// Se alguma parte que o corte deixa tem canto que `projetar` não acha na vista (atrás da câmera). Isso põe o grupo
+/// dela em `fora`: a parte que não se vê não pode dar como dentro da caixa.
 fn alguma_parte_sem_projecao(
     tris: &[[modelo_livre::DVec3; 3]],
     t: &modelo::Transformacao,
@@ -997,7 +997,7 @@ impl Sessao {
         };
         self.mensagem.clear();
         let modo = ModoSelecao::dos_modificadores(mods);
-        // A regra de grupo deste clique: `Fechados` com a chave do grupo fechado, senão `Desligada`.
+        // A regra de grupo deste clique: `Aberto(P)` com grupo aberto, senão `Fechados`.
         let regra = self.regra_de_grupo();
         // O grupo aberto (G4a) entra na normalização: a escolha da sequência fica só com o que é dele.
         let aberto = self.grupo_em_edicao();
@@ -1005,12 +1005,10 @@ impl Sessao {
         if let Some(e) = self.edicao_livre.as_mut() {
             if contagem <= 1 {
                 e.base_da_sequencia = e.escolhidos.clone();
-            } else if regra != RegraDeGrupo::Desligada {
-                // Com a chave, o duplo normaliza a base agora: um passo entre o clique simples e ele (agrupar, apagar)
+            } else {
+                // O duplo normaliza a base agora: um passo entre o clique simples e ele (agrupar, apagar)
                 // pode ter deixado nela face que já é de P, ou Grupo que não existe mais.
                 e.escolhidos = normalizar_escolha(&pecas.alvos, aberto, &e.base_da_sequencia).1;
-            } else {
-                e.escolhidos = e.base_da_sequencia.clone();
             }
         }
         match escolha::escolher_com_regra(&pecas.contexto(), regra, pos).0 {
@@ -1146,9 +1144,8 @@ impl Sessao {
         // Como o clique: a caixa é uma ação nova, e a mensagem da anterior (uma recusa, por exemplo) sai do rodapé.
         self.mensagem.clear();
         let janela = fim.0 >= inicio.0;
-        // Com a chave do grupo fechado, a caixa troca o que é de um grupo pelo `Grupo(P)` (ver `trocar_por_grupos`).
-        let chave = self.clique_em_grupo;
-        // Os P com parte de fora da caixa (só na janela, com a chave): nenhum `Grupo(P)` entra para eles.
+        // A caixa troca o que é de um grupo pelo `Grupo(P)` (ver `trocar_por_grupos`).
+        // Os P com parte de fora da caixa (só na janela): nenhum `Grupo(P)` entra para eles.
         let mut fora: BTreeSet<u32> = BTreeSet::new();
         let r = Retangulo::de_cantos(inicio, fim);
         let (w, h) = pecas.viewport;
@@ -1183,7 +1180,7 @@ impl Sessao {
             };
             if acertou {
                 achados.push(AlvoRef::Aresta(a.id));
-            } else if chave && janela && tem_trecho {
+            } else if janela && tem_trecho {
                 // Um trecho que fica e não entrou (ou nem se projeta): parte de fora do grupo dela.
                 fora.extend(pecas.alvos.grupos.de_cima(a.grupo));
             }
@@ -1221,10 +1218,7 @@ impl Sessao {
         let mut acertadas: BTreeSet<u32> = BTreeSet::new();
         for f in &pecas.alvos.faces {
             // Parte da face atrás da câmera põe o grupo dela em `fora`, mesmo que a face tenha acertado (C3).
-            if chave
-                && janela
-                && alguma_parte_sem_projecao(&f.triangulos, t, &pecas.corte, projetar)
-            {
+            if janela && alguma_parte_sem_projecao(&f.triangulos, t, &pecas.corte, projetar) {
                 fora.extend(pecas.alvos.grupos.de_cima(f.grupo));
             }
             let polys = partes_projetadas(&f.triangulos);
@@ -1238,7 +1232,7 @@ impl Sessao {
             }
         }
         // Face que não entrou e que o corte não retira: o grupo dela tem parte de fora (G3b).
-        if chave && janela {
+        if janela {
             for f in &pecas.alvos.faces {
                 // Face sem triângulo não se vê: as arestas dela já contam, e ela não tira o grupo da caixa.
                 if f.triangulos.is_empty() {
@@ -1269,10 +1263,7 @@ impl Sessao {
             }
         }
         for i in &pecas.alvos.instancias {
-            if chave
-                && janela
-                && alguma_parte_sem_projecao(&i.triangulos, t, &pecas.corte, projetar)
-            {
+            if janela && alguma_parte_sem_projecao(&i.triangulos, t, &pecas.corte, projetar) {
                 fora.extend(pecas.alvos.grupos.de_cima(i.grupo));
             }
             let polys = partes_projetadas(&i.triangulos);
@@ -1283,7 +1274,7 @@ impl Sessao {
             };
             if acertou {
                 achados.push(AlvoRef::Instancia(i.id));
-            } else if chave && janela {
+            } else if janela {
                 let fica = i.triangulos.iter().any(|tri| {
                     let mundo = tri.map(|q| inferencia::mundo_de_metros(t, q));
                     !partes_que_ficam(mundo, &pecas.corte).is_empty()
@@ -1294,7 +1285,7 @@ impl Sessao {
             }
         }
         // Com grupo aberto, a caixa não troca peça por `Grupo(P)`: pega as peças de P uma a uma (G4a).
-        let achados = if chave && self.grupo_em_edicao().is_none() {
+        let achados = if self.grupo_em_edicao().is_none() {
             super::grupos_livres::trocar_por_grupos(&pecas.alvos, achados, &fora, janela)
         } else {
             achados
@@ -1311,20 +1302,14 @@ impl Sessao {
         self.aplicar_escolha(achados, ModoSelecao::dos_modificadores(mods));
     }
 
-    /// Esquece a captura guardada e a conta das superfícies completas: a chave do grupo fechado mudou. Com
-    /// `tirar_grupos`, tira também os `Grupo` da escolha e da base da sequência (chave desligada).
-    pub(crate) fn esquecer_contas_do_grupo(&mut self, tirar_grupos: bool) {
+    /// Esquece a captura guardada e a conta das superfícies completas (a geometria ou a escolha mudou).
+    pub(crate) fn esquecer_contas_do_grupo(&mut self) {
         let Some(e) = self.edicao_livre.as_mut() else {
             return;
         };
         e.captura = None;
         e.chave_da_captura = None;
         e.superficies_completas_de = None;
-        if tirar_grupos {
-            e.escolhidos.retain(|a| !matches!(a, AlvoRef::Grupo(_)));
-            e.base_da_sequencia
-                .retain(|a| !matches!(a, AlvoRef::Grupo(_)));
-        }
     }
 
     /// O cursor andou sobre a vista no modo: guarda a captura (a marca no cursor). Com a fita, a captura é da
@@ -1853,7 +1838,6 @@ impl Sessao {
     /// Põe o modo em dia com o projeto: sai se o objeto sumiu ou não abre mais, e tira da escolha o que não existe
     /// mais na geometria. Chamada depois de refazer as malhas, e depois de desfazer e refazer.
     pub(crate) fn sincronizar_edicao_livre(&mut self) {
-        let chave = self.clique_em_grupo;
         let Some(objeto) = self.editando_livre() else {
             return;
         };
@@ -1894,15 +1878,13 @@ impl Sessao {
                                 e.escolhidos.insert(AlvoRef::Face(g));
                             }
                         }
-                        // Com a chave, a escolha vai para o grupo de cima (`Grupo(P)`), como no clique. Só aqui: a
-                        // conta roda quando a geometria mudou ou a chave acabou de ligar.
-                        if chave {
-                            // O grupo aberto entra na conta; se ela o tira (P sumiu), a sessão sai do grupo abaixo.
-                            let (aberto, escolhidos) =
-                                normalizar_escolha(&alvos, e.grupo_em_edicao, &e.escolhidos);
-                            sumiu_o_aberto = e.grupo_em_edicao.is_some() && aberto.is_none();
-                            e.escolhidos = escolhidos;
-                        }
+                        // A escolha vai para o grupo de cima (`Grupo(P)`), como no clique. Só aqui: a conta roda
+                        // quando a geometria mudou.
+                        // O grupo aberto entra na conta; se ela o tira (P sumiu), a sessão sai do grupo abaixo.
+                        let (aberto, escolhidos) =
+                            normalizar_escolha(&alvos, e.grupo_em_edicao, &e.escolhidos);
+                        sumiu_o_aberto = e.grupo_em_edicao.is_some() && aberto.is_none();
+                        e.escolhidos = escolhidos;
                         e.superficies_completas_de = Some(Arc::clone(&alvos));
                     }
                     // O puxar guarda a face e os limites da geometria em que foi pego: uma malha nova larga o estado.

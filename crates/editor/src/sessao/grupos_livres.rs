@@ -33,7 +33,7 @@ pub(crate) const FRASE_FORA_DO_GRUPO: &str =
 pub(crate) fn frase_de_recusa(regra: RegraDeGrupo) -> &'static str {
     match regra {
         RegraDeGrupo::Aberto(_) => FRASE_FORA_DO_GRUPO,
-        RegraDeGrupo::Desligada | RegraDeGrupo::Fechados => FRASE_GRUPO_FECHADO,
+        RegraDeGrupo::Fechados => FRASE_GRUPO_FECHADO,
     }
 }
 
@@ -93,19 +93,6 @@ pub(crate) fn tudo_do_grupo(alvos: &AlvosLivres, p: u32) -> BTreeSet<AlvoRef> {
         .unwrap_or_default()
 }
 
-/// Os P da escolha que estão inteiros nela: tudo o que P tem está escolhido. Vazio se a escolha não toca P.
-pub(crate) fn inteiros_na_escolha(alvos: &AlvosLivres, escolhidos: &BTreeSet<AlvoRef>) -> Vec<u32> {
-    let tocados = grupos_da_escolha(alvos, escolhidos);
-    if tocados.is_empty() {
-        return Vec::new();
-    }
-    tudo_dos_grupos(alvos, &tocados)
-        .into_iter()
-        .filter(|(_, tudo)| !tudo.is_empty() && tudo.is_subset(escolhidos))
-        .map(|(p, _)| p)
-        .collect()
-}
-
 /// Troca cada `Grupo(p)` pelo que `expandir_grupo` dá (com o oculto e as linhas macias), para as operações que só
 /// aceitam peça. Devolve a lista e os `p` trocados, sem repetir. Sem `Grupo`, a lista volta igual e vazio, sem custo.
 pub(crate) fn expandir_para_operar(m: &ModeloLivre, alvos: &[AlvoRef]) -> (Vec<AlvoRef>, Vec<u32>) {
@@ -150,17 +137,6 @@ pub(crate) fn peca_oculta_dentro(m: &ModeloLivre, todos: &[AlvoRef]) -> bool {
     todos
         .iter()
         .any(|a| matches!(a, AlvoRef::Face(_)) && !visiveis.contem(*a))
-}
-
-/// Os grupos de `a` e depois os de `b`, sem repetir, na ordem.
-pub(crate) fn sem_repetir(a: &[u32], b: &[u32]) -> Vec<u32> {
-    let mut saida: Vec<u32> = Vec::new();
-    for g in a.iter().chain(b) {
-        if !saida.contains(g) {
-            saida.push(*g);
-        }
-    }
-    saida
 }
 
 /// A frase do Agrupar: o que virou peça inteira e as linhas que foram junto.
@@ -253,19 +229,9 @@ impl Sessao {
             }
             Ok(None) => {}
             Ok(Some(feito)) => {
-                let juntos = self
-                    .malhas_livres
-                    .get(&objeto)
-                    .map(|m| tudo_do_grupo(&m.alvos, feito.grupo))
-                    .unwrap_or_default();
-                // Com a chave, a escolha vira o grupo novo (`Grupo(novo)`); sem ela, as faces do grupo, como antes.
-                let nova = if self.clique_em_grupo {
-                    BTreeSet::from([AlvoRef::Grupo(feito.grupo)])
-                } else {
-                    juntos
-                };
+                // A escolha vira o grupo novo (`Grupo(novo)`).
                 if let Some(e) = self.edicao_livre.as_mut() {
-                    e.escolhidos = nova;
+                    e.escolhidos = BTreeSet::from([AlvoRef::Grupo(feito.grupo)]);
                 }
                 self.mensagem = frase_do_agrupar(feito.pecas, feito.linhas);
                 self.guardar_aviso_do_comando();
@@ -358,48 +324,24 @@ impl Sessao {
 }
 
 impl Sessao {
-    /// Liga ou desliga a chave do grupo fechado (G3b). Mudar a chave esquece a captura guardada e a conta das
-    /// superfícies, para a marca e a escolha se refazerem. Desligar tira os `Grupo` da escolha: sem a chave, o grupo
-    /// não é alvo.
-    pub fn definir_clique_em_grupo(&mut self, ligado: bool) {
-        // Sem a chave não há grupo aberto: desligar fecha o que estiver aberto.
-        if !ligado {
-            self.fechar_grupo();
-        }
-        self.clique_em_grupo = ligado;
-        self.esquecer_contas_do_grupo(!ligado);
-        self.sincronizar_edicao_livre();
-    }
-
-    /// A chave do grupo fechado está ligada: o clique e a caixa escolhem o grupo do usuário inteiro.
-    pub fn clique_em_grupo(&self) -> bool {
-        self.clique_em_grupo
-    }
-
-    /// A regra de grupo do clique e da caixa: sem a chave, `Desligada`; com a chave, `Aberto(P)` se há grupo aberto e
-    /// `Fechados` se não há.
+    /// A regra de grupo do clique e da caixa: `Aberto(P)` se há grupo aberto, `Fechados` se não há.
     pub(crate) fn regra_de_grupo(&self) -> RegraDeGrupo {
-        if !self.clique_em_grupo {
-            return RegraDeGrupo::Desligada;
-        }
         match self.grupo_em_edicao() {
             Some(p) => RegraDeGrupo::Aberto(p),
             None => RegraDeGrupo::Fechados,
         }
     }
 
-    /// O filtro de grupo do desenho e da cópia (G5a): sem a chave, `Tudo` (o de sempre); com a chave, `NenhumAberto`
-    /// se não há grupo aberto e `Aberto(P)` se há.
+    /// O filtro de grupo do desenho e da cópia (G5a): `NenhumAberto` se não há grupo aberto e `Aberto(P)` se há.
     pub(crate) fn filtro_de_grupo(&self) -> FiltroDeGrupo {
         match self.regra_de_grupo() {
-            RegraDeGrupo::Desligada => FiltroDeGrupo::Tudo,
             RegraDeGrupo::Fechados => FiltroDeGrupo::NenhumAberto,
             RegraDeGrupo::Aberto(p) => FiltroDeGrupo::Aberto(p),
         }
     }
 }
 
-/// A caixa com a chave do grupo fechado (G3b). Um achado de um grupo do usuário P sai, e entra `Grupo(P)`. Da direita
+/// A caixa troca o achado de um grupo do usuário P por `Grupo(P)`. Da direita
 /// para a esquerda (`janela` falso), `Grupo(P)` entra sempre que P tem achado. Da esquerda para a direita, só entra
 /// se P não tem parte visível de fora da caixa (`fora`). O achado comum fica como está.
 pub(crate) fn trocar_por_grupos(
@@ -454,13 +396,10 @@ fn caixa_do_grupo(alvos: &AlvosLivres, t: &Transformacao, p: u32, cor: [u8; 4]) 
 }
 
 impl Sessao {
-    /// As caixas dos grupos fechados (G3d, passo 2), só com a chave. Cheia nos `Grupo` escolhidos e na pegada
+    /// As caixas dos grupos fechados (G3d, passo 2). Cheia nos `Grupo` escolhidos e na pegada
     /// temporária do Mover. Clara no grupo sob o cursor que não está escolhido: com o Selecionar, o alvo da captura;
     /// com Mover, Girar ou Escala sem escolha, o que eles pegariam. Vazia sem objeto em edição.
     pub fn linhas_dos_grupos(&self) -> Vec<Linha3d> {
-        if !self.clique_em_grupo {
-            return Vec::new();
-        }
         let Some(objeto) = self.editando_livre() else {
             return Vec::new();
         };
@@ -522,7 +461,7 @@ impl Sessao {
 }
 
 impl Sessao {
-    /// O grupo do usuário aberto (G4a), se há. Sem modo, ou com a chave desligada, não há.
+    /// O grupo do usuário aberto (G4a), se há. Sem modo, não há.
     pub fn grupo_em_edicao(&self) -> Option<u32> {
         self.edicao_livre.as_ref().and_then(|e| e.grupo_em_edicao)
     }
@@ -539,15 +478,12 @@ impl Sessao {
         e.offset = Default::default();
         e.transformar = Default::default();
         e.caixa.limpar();
-        self.esquecer_contas_do_grupo(false);
+        self.esquecer_contas_do_grupo();
     }
 
-    /// Abre o grupo `p` (G4a): só com a chave, e com `p` na tabela. Grupo bloqueado não abre: a escolha vira `{Grupo(p)}`
+    /// Abre o grupo `p` (G4a), se `p` está na tabela. Grupo bloqueado não abre: a escolha vira `{Grupo(p)}`
     /// e a frase diz por quê. Abrir zera a escolha e a base da sequência.
     pub fn abrir_grupo(&mut self, p: u32) {
-        if !self.clique_em_grupo {
-            return;
-        }
         let Some(objeto) = self.editando_livre() else {
             return;
         };

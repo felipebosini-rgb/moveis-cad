@@ -999,8 +999,8 @@ pub fn aplicar_plano_faxina(
             }
 
             // 4. Passo 4b: remover recursos sem citação (órfãos, incluindo texturas dos materiais
-            //    removidos e o recurso antigo de um bloco que trocou de recurso e não guarda original,
-            //    que sai aqui por ter ficado sem citação).
+            //    removidos e o recurso que um bloco usava antes de trocar, se nada mais o cita). O
+            //    `recurso_original` de projeto antigo continua citado e fica.
             let rec_citados = recursos_citados(tx.projeto());
             let rec_orfaos: Vec<Id<Recurso>> = tx
                 .projeto()

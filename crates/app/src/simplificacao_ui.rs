@@ -404,7 +404,7 @@ pub fn concluir_aplicacao(
             let barra = e.simplificacao.concluir(&pedido, None);
             e.projeto.sessao.definir_mensagem(barra);
             e.peso_projeto.mensagem = format!(
-                "Bloco «{}» simplificado: {} → {} triângulos (erro máximo: {}; original preservado; Ctrl+Z desfaz).",
+                "Bloco «{}» simplificado: {} → {} triângulos (erro máximo: {}; Ctrl+Z desfaz).",
                 pedido.nome,
                 triangulos_em_texto(res.triangulos_antes),
                 triangulos_em_texto(res.triangulos_depois),

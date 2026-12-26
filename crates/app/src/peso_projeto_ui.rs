@@ -267,7 +267,7 @@ pub fn concluir_reducao(
             let antes = formatar_mb(res.bytes_textura_antes);
             let depois = formatar_mb(res.bytes_textura_depois);
             format!(
-                "Texturas reduzidas ({} {}): de {antes} MB para {depois} MB (original preservado; Ctrl+Z desfaz).",
+                "Texturas reduzidas ({} {}): de {antes} MB para {depois} MB (Ctrl+Z desfaz).",
                 res.texturas_reduzidas,
                 if res.texturas_reduzidas == 1 {
                     "imagem"

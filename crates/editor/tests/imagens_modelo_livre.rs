@@ -809,63 +809,83 @@ fn tempo_do_quadro_com_20_mil_entidades_e_grupo_aberto() {
     r.definir_cena(cena.clone(), base.alvo);
     r.definir_corte(None);
 
-    // 5 quadros de aquecimento e depois 80 quadros que alternam fechado (par) e aberto (ímpar): 40 de cada.
-    const AQUECIMENTO: usize = 5;
-    const QUADROS: usize = AQUECIMENTO + 80;
+    // Oito blocos de 11 quadros, alternados: 4 fechados (pares) e 4 abertos (ímpares). O 1º quadro de cada bloco é o
+    // que envia ou tira o véu no programa: fica de fora da conta e é medido à parte. Sobram 10 por bloco: 40 de cada.
+    const BLOCOS: usize = 8;
+    const QUADROS_POR_BLOCO: usize = 11;
     let mut fechado_ms = Vec::new();
     let mut aberto_ms = Vec::new();
     let mut listas_aberto_ms = Vec::new();
-    for quadro in 0..QUADROS {
-        let aberto_agora = quadro % 2 == 1;
-        if aberto_agora {
-            s.abrir_grupo(p);
-        } else {
-            s.fechar_grupo();
-        }
-        // A câmera anda a cada quadro: desloca o olho e o alvo em x (15 mm por passo, de 0 a 90 mm).
-        let mut camera = base;
-        let deslocamento = 15.0 * (quadro % 7) as f64;
-        camera.olho[0] += deslocamento;
-        camera.alvo[0] += deslocamento;
-        // A câmera da sessão também anda (azimute diferente por quadro), para o véu ser refeito: é o caso caro.
-        s.definir_azimute_da_camera(quadro as f64 * 0.5);
-
-        let inicio = Instant::now();
-        let veu = s.veu_livre();
-        let destaques = s.destaques_livres();
-        let t_listas = inicio.elapsed();
-        r.desenhar(
-            &camera,
-            &OpcoesDesenho {
-                modo: ModoVista::Maquete {
-                    variante: VarianteMaquete::Colorida,
-                },
-                veu: Some(&veu),
-                destaques: destaques.as_slice(),
-                fundo: FUNDO_MAQUETE,
-                ..Default::default()
-            },
-            LARGURA,
-            ALTURA,
-        );
-        let _ = device.poll(wgpu_::PollType::wait_indefinitely());
-        let total = inicio.elapsed();
-
-        if quadro >= AQUECIMENTO {
+    let mut primeiro_ao_abrir_ms = Vec::new();
+    let mut primeiro_ao_fechar_ms = Vec::new();
+    let mut quadro = 0usize;
+    for bloco in 0..BLOCOS {
+        let aberto_agora = bloco % 2 == 1;
+        for no_bloco in 0..QUADROS_POR_BLOCO {
             if aberto_agora {
-                aberto_ms.push(total);
-                listas_aberto_ms.push(t_listas);
+                s.abrir_grupo(p);
+            } else {
+                s.fechar_grupo();
+            }
+            // A câmera anda a cada quadro: desloca o olho e o alvo em x (15 mm por passo, de 0 a 90 mm).
+            let mut camera = base;
+            let deslocamento = 15.0 * (quadro % 7) as f64;
+            camera.olho[0] += deslocamento;
+            camera.alvo[0] += deslocamento;
+            // O azimute também muda em todo quadro. O véu não depende da câmera: a lista fica no cache, e a GPU só
+            // recebe o buffer de novo no 1º quadro de cada bloco aberto (o quadro fechado anterior o tirou).
+            s.definir_azimute_da_camera(quadro as f64 * 0.5);
+
+            let inicio = Instant::now();
+            let veu = s.veu_livre();
+            let destaques = s.destaques_livres();
+            let t_listas = inicio.elapsed();
+            r.desenhar(
+                &camera,
+                &OpcoesDesenho {
+                    modo: ModoVista::Maquete {
+                        variante: VarianteMaquete::Colorida,
+                    },
+                    veu: Some(&veu),
+                    destaques: destaques.as_slice(),
+                    fundo: FUNDO_MAQUETE,
+                    ..Default::default()
+                },
+                LARGURA,
+                ALTURA,
+            );
+            let _ = device.poll(wgpu_::PollType::wait_indefinitely());
+            let total = inicio.elapsed();
+
+            if aberto_agora {
                 // Duas caixas no grupo: as 767 outras (6 faces de 2 triângulos) saem com véu.
                 assert_eq!(veu.len(), 767 * 12, "o véu cobre as 767 caixas fora de P");
+            }
+            if no_bloco == 0 {
+                if aberto_agora {
+                    primeiro_ao_abrir_ms.push(total);
+                } else {
+                    primeiro_ao_fechar_ms.push(total);
+                }
+            } else if aberto_agora {
+                aberto_ms.push(total);
+                listas_aberto_ms.push(t_listas);
             } else {
                 fechado_ms.push(total);
             }
+            quadro += 1;
         }
     }
+    assert_eq!(fechado_ms.len(), 40, "4 blocos fechados de 10 quadros");
+    assert_eq!(aberto_ms.len(), 40, "4 blocos abertos de 10 quadros");
 
+    let (med_pa, _) = resumo(primeiro_ao_abrir_ms);
+    let (med_pf, _) = resumo(primeiro_ao_fechar_ms);
     let (med_f, p90_f) = resumo(fechado_ms);
     let (med_a, p90_a) = resumo(aberto_ms);
     let (med_l, _) = resumo(listas_aberto_ms);
+    eprintln!("primeiro quadro ao abrir: mediana {med_pa:.2} ms (4 blocos, fora da conta)");
+    eprintln!("primeiro quadro ao fechar: mediana {med_pf:.2} ms (4 blocos, fora da conta)");
     eprintln!("quadro fechado: mediana {med_f:.2} ms, p90 {p90_f:.2} ms (40 quadros)");
     eprintln!(
         "quadro aberto (véu em 767 caixas): mediana {med_a:.2} ms, p90 {p90_a:.2} ms (40 quadros)"

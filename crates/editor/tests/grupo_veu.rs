@@ -73,8 +73,13 @@ fn cena() -> (ModeloLivre, u32, u32) {
     (m, p, q)
 }
 
-/// Sessão com o modelo `m` em edição (como em `grupo_ferramentas.rs`).
+/// Sessão com o modelo `m` em edição (como em `grupo_ferramentas.rs`), com o objeto na identidade.
 fn sessao_com(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
+    sessao_com_na_posicao(m, Transformacao::identidade())
+}
+
+/// Como `sessao_com`, com o objeto na posição `posicao` (em vez da identidade).
+fn sessao_com_na_posicao(m: &ModeloLivre, posicao: Transformacao) -> (Sessao, Id<ObjetoLivre>) {
     let mut s = Sessao::nova();
     s.definir_viewport(1000.0, 800.0);
     let id = s.inserir_modelo_livre().unwrap();
@@ -93,7 +98,7 @@ fn sessao_com(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
             tx.alterar(ambiente, |a: &mut Ambiente| a.nivel = Some(nivel))?;
             tx.alterar(id, |o: &mut ObjetoLivre| {
                 o.geometria = geometria.clone();
-                o.posicao = Transformacao::identidade();
+                o.posicao = posicao;
             })?;
             Ok(())
         })
@@ -371,4 +376,109 @@ fn v10_corte_a_300_mm_nao_deixa_o_veu_de_b_passar_da_cota() {
             assert!(z <= 301.0, "z {z} mm: passa da cota do corte de 300 mm");
         }
     }
+}
+
+/// Os triângulos da malha do modelo livre em `s.cena()`, cada um como três pontos (f64, em mm).
+fn triangulos_da_malha(s: &mut Sessao) -> Vec<[[f64; 3]; 3]> {
+    let cena = s.cena();
+    cena.objetos
+        .iter()
+        .filter(|o| matches!(o.referencia, ReferenciaObjeto::ModeloLivre { .. }))
+        .flat_map(|o| {
+            let p = &o.malha.posicoes;
+            o.malha
+                .triangulos
+                .iter()
+                .map(move |t| [p[t[0] as usize], p[t[1] as usize], p[t[2] as usize]])
+        })
+        .collect()
+}
+
+/// O maior desvio (mm) entre `t` e `da_malha`, na melhor rotação da ordem dos três pontos. Zero é o mesmo triângulo.
+fn desvio_do_triangulo(t: [[f64; 3]; 3], da_malha: [[f64; 3]; 3]) -> f64 {
+    (0..3)
+        .map(|r| {
+            (0..3)
+                .flat_map(|i| (0..3).map(move |k| (t[i][k] - da_malha[(i + r) % 3][k]).abs()))
+                .fold(0.0, f64::max)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// A maior altura (z, mm) do véu sobre B (x entre 599 e 1201 mm).
+fn topo_do_veu_de_b(d: &[vista3d::Destaque3d]) -> f64 {
+    d.iter()
+        .filter(|t| {
+            [t.a, t.b, t.c]
+                .iter()
+                .all(|ponto| (599.0..=1201.0).contains(&ponto[0]))
+        })
+        .flat_map(|t| [t.a, t.b, t.c])
+        .map(|ponto| ponto[2])
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
+#[test]
+fn v11_veu_de_objeto_girado_e_deslocado_bate_com_a_malha() {
+    let mut m = ModeloLivre::novo();
+    let a = peca(&mut m, v(0.0, 0.0, 0.0));
+    let p = agrupar_em(&mut m, &[a]);
+    // B: caixa solta, fora de P. Q: grupo com uma caixa e um componente, também fora de P.
+    caixa_solta(&mut m, v(0.6, 0.0, 0.0));
+    let q = grupo_de_caixa(&mut m, v(3.0, 0.0, 0.0));
+    componente_no_grupo(&mut m, q, v(5.0, 0.0, 0.0));
+    // O objeto girado 30 graus em Z e deslocado 1000 mm em x e 500 mm em y: a posição não é a identidade.
+    let posicao =
+        Transformacao::translacao(1000.0, 500.0, 0.0).compor(&Transformacao::rotacao_z(30.0));
+    let (mut s, _id) = sessao_com_na_posicao(&m, posicao);
+    s.abrir_grupo(p);
+    let veu = s.veu_livre();
+    assert_eq!(
+        veu.len(),
+        36,
+        "B, a caixa de Q e o componente de Q: 12 triângulos cada"
+    );
+    let malha = triangulos_da_malha(&mut s);
+    for t in veu.iter() {
+        let tri = [t.a, t.b, t.c];
+        let desvio = malha
+            .iter()
+            .map(|da_malha| desvio_do_triangulo(tri, *da_malha))
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            desvio == 0.0,
+            "triângulo do véu fora da malha: desvio máximo {desvio} mm"
+        );
+    }
+}
+
+#[test]
+fn v12_realista_nao_recorta_o_veu_e_a_maquete_volta_a_cortar() {
+    let (m, p, _) = cena();
+    let (mut s, _id) = sessao_com(&m);
+    s.abrir_grupo(p);
+    // B vai de 0 a 600 mm em z; o corte a 300 mm.
+    s.definir_altura_corte_3d(300.0);
+    s.alternar_corte_3d();
+    let maquete = ModoVista::Maquete {
+        variante: vista3d::VarianteMaquete::default(),
+    };
+    s.definir_modo_vista(maquete);
+    let na_maquete = topo_do_veu_de_b(&s.veu_livre());
+    assert!(
+        (299.0..=301.0).contains(&na_maquete),
+        "na Maquete o véu de B para em 301 mm: topo {na_maquete} mm"
+    );
+    s.definir_modo_vista(ModoVista::Realista);
+    let no_realista = topo_do_veu_de_b(&s.veu_livre());
+    assert!(
+        (599.0..=601.0).contains(&no_realista),
+        "no Realista o véu de B vai até 600 mm: topo {no_realista} mm"
+    );
+    s.definir_modo_vista(maquete);
+    let de_volta = topo_do_veu_de_b(&s.veu_livre());
+    assert!(
+        (299.0..=301.0).contains(&de_volta),
+        "de volta à Maquete, 301 mm de novo: topo {de_volta} mm"
+    );
 }

@@ -1410,6 +1410,13 @@ impl Renderizador {
         {
             return;
         }
+        // Lista que não cabe num buffer da placa: sem véu, em vez de pânico ao criar o buffer.
+        if lista.len() as u64 * 3 * size_of::<VerticeLinha>() as u64
+            > self.device.limits().max_buffer_size
+        {
+            self.veu_na_gpu = None;
+            return;
+        }
         let pontos = montar_destaques(lista.as_slice(), self.origem);
         let buffer = self
             .device

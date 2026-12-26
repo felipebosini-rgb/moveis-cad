@@ -2234,16 +2234,21 @@ impl Sessao {
     /// que se edita. Lista vazia sem grupo aberto e no raio X (ali as faces não gravam profundidade e os véus se
     /// somariam). É só desenho: a malha, a captura e o projeto não mudam.
     ///
-    /// Tem cache próprio e não depende da câmera, do viewport nem da escala: só se refaz quando muda o corte, a posição,
-    /// o grupo aberto ou a geometria.
+    /// Tem cache próprio e não depende da câmera, do viewport nem da escala: só se refaz quando muda o corte (o efetivo,
+    /// ver abaixo), a posição, o grupo aberto ou a geometria.
     pub fn veu_livre(&mut self) -> Arc<Vec<vista3d::Destaque3d>> {
         if self.grupo_em_edicao().is_none() {
             return Arc::new(Vec::new());
         }
         // Antes de ler o grupo de novo: `pecas_da_edicao` fecha um grupo que sumiu.
-        let Some(pecas) = self.pecas_da_edicao() else {
+        let Some(mut pecas) = self.pecas_da_edicao() else {
             return Arc::new(Vec::new());
         };
+        // No Realista o corte não vale na tela (`corte_rel`, em `gpu.rs`), então o véu também não recorta. A chave
+        // guarda o corte usado: ao trocar de modo, o véu se refaz.
+        if self.modo_vista() == vista3d::ModoVista::Realista {
+            pecas.corte = None;
+        }
         let Some(aberto) = self
             .grupo_em_edicao()
             .filter(|_| self.modo_vista() != vista3d::ModoVista::RaioX)

@@ -208,6 +208,14 @@ impl EstadoAConferir {
             .is_some_and(|antes| agora.duration_since(antes) < DUPLO_CLIQUE)
     }
 
+    /// O clique em "Ver" na linha `i`. O segundo de um duplo clique em "Mostrar" não faz nada: a lista rolou, e
+    /// o "Ver" ficou sob o ponteiro sem a pessoa querer.
+    fn ver_clicado(&mut self, sessao: &mut Sessao, i: i32, agora: Instant) {
+        if !self.e_duplo_clique(agora) {
+            self.ver(sessao, i);
+        }
+    }
+
     fn grupo(&self, g: i32) -> Option<usize> {
         usize::try_from(g).ok().filter(|g| *g < self.grupos.len())
     }
@@ -523,11 +531,11 @@ pub fn ligar(ctx: &Ctx) {
     ligar!(on_alternar, |app, e, g| folhear(app, e, |l| l.alternar(g)));
     ligar!(on_anterior, |app, e| folhear(app, e, |l| l.anterior()));
     ligar!(on_proxima, |app, e| folhear(app, e, |l| l.proxima()));
-    ligar!(on_ver, |app, e, i| {
-        if !e.a_conferir.e_duplo_clique(Instant::now()) {
-            agir(app, e, |l, s| l.ver(s, i));
-        }
-    });
+    ligar!(on_ver, |app, e, i| agir(app, e, |l, s| l.ver_clicado(
+        s,
+        i,
+        Instant::now()
+    )));
     ligar!(on_conferido, |app, e, i| agir(app, e, |l, s| l
         .conferir(s, i)));
     ligar!(on_conferir_grupo, |app, e, g| agir(app, e, |l, s| l
@@ -916,14 +924,27 @@ mod testes {
 
     #[test]
     fn o_segundo_clique_em_mostrar_nao_aciona_o_ver() {
-        let sessao = sessao_com(150);
+        let mut sessao = sessao_com(150);
         let mut lista = aberta(&sessao);
         let agora = Instant::now();
         assert!(!lista.e_duplo_clique(agora), "nenhum grupo foi mexido");
         lista.alternar(1);
         let em = lista.alternou_em.expect("anotou o clique");
-        assert!(lista.e_duplo_clique(em + Duration::from_millis(300)));
-        assert!(!lista.e_duplo_clique(em + DUPLO_CLIQUE));
+        let i = i32::try_from(lista.grupos[1].linhas.start).expect("cabe");
+        let mensagem = sessao.mensagem().to_owned();
+        lista.ver_clicado(&mut sessao, i, em + Duration::from_millis(300));
+        assert!(
+            lista.aberto && lista.vista.is_none(),
+            "a lista continua aberta"
+        );
+        assert_eq!(sessao.mensagem(), mensagem);
+        lista.ver_clicado(&mut sessao, i, em + DUPLO_CLIQUE);
+        assert!(
+            !lista.aberto && lista.vista.is_some(),
+            "o Ver de verdade age"
+        );
+        lista.alternar(1);
+        let em = lista.alternou_em.expect("anotou o clique");
         reabrir(&mut lista, &sessao);
         assert!(!lista.e_duplo_clique(em), "a lista nova começa sem clique");
     }

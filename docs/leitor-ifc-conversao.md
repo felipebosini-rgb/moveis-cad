@@ -480,9 +480,19 @@ Nenhum motivo passa de 11% das paredes. Fora delas, "forma em caixa" pega quase 
 (de 83% a 100%), porque o ambiente entra pela caixa gravada no `.rvt`, e não pelo contorno. `PeitorilSimplificado` não marca nenhuma.
 
 **Na tela.** A lista "A conferir" (`Sessao::linhas_a_conferir`, no `editor`) agrupa por motivo e tipo de objeto, com uma linha por objeto e
-motivo. "Conferido" tira só a marca daquele motivo, e "Conferir os N" tira a do grupo inteiro num passo de desfazer só. Parede (nativa ou em
-referência) e abertura não têm o botão do grupo: na nativa a marca segura o PDF final, e a conferência é uma a uma. Esses passos só mudam
-etiquetas, que a cena 3D não lê: ela não é remontada (num escritório com 11.906 malhas, o clique caiu de cerca de 430 ms para 5 ms).
+motivo. "Conferido" tira só a marca daquele motivo, e "Conferir os N" tira a do grupo inteiro num passo de desfazer só. Parede e abertura,
+nativas ou em referência, não têm o botão do grupo: na nativa a marca segura o PDF final, e a conferência é uma a uma.
+
+**O grupo da referência sai do nome dela.** A malha não guarda o tipo do IFC: a lista o lê no nome que a conversão grava ("Alvenaria
+(IfcWall)" ou, sem `Name` no arquivo, "IfcWall sem nome"). Por isso, **renomear a malha a tira do grupo** de paredes ou de portas e janelas
+em referência: ela passa para "objetos", que se conferem de uma vez. Só fica a parede com motivo que é só de parede (altura ou espessura,
+comprimento, sem desenho salvo, ponta simplificada).
+
+**Custo do clique.** "Conferido", "Conferir os N" e o "Desfazer" da lista só mudam etiquetas, que a cena 3D não lê: ela não é remontada.
+Medido no programa inteiro (release, 4 núcleos, sem placa de vídeo), num escritório com 12.740 malhas e 186 MB, o clique leva de 34 a 56 ms
+com o 3D na tela e de 36 a 44 ms com a planta; remontando a cena, seriam cerca de 1,2 s nos dois. A maior parte (de 23 a 40 ms) é o peso do
+projeto, que serializa o projeto inteiro a cada mudança; a entrega ao arquivo leva de 3 a 9 ms. O desenho do quadro 3D vem depois e não
+entra na conta. O Ctrl+Z dado na planta segue o caminho das edições dela: não há garantia de que a cena não seja remontada.
 
 ## Regra de Ids
 

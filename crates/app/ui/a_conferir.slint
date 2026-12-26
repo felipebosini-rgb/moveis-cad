@@ -26,6 +26,9 @@ export struct ItemAConferirUi {
     conferir: string,
     // A lista rola até este item ao ser desenhada.
     rolar-ate: bool,
+    // O cabeçalho e a última linha, nesta página, do grupo que acabou de abrir: a lista só rola se ela não couber.
+    abriu: bool,
+    fim-do-aberto: bool,
 }
 
 export global AConferirUi {
@@ -71,7 +74,8 @@ component ItemDaLista inherits Rectangle {
                 text: root.item.titulo;
                 font-size: 14px;
                 font-weight: root.item.cabecalho ? 600 : 400;
-                color: root.item.conferida ? Paleta.petroleo-traco : Paleta.texto;
+                // Apagado, mas legível: 5,4:1 ou mais nos três fundos da linha.
+                color: root.item.conferida ? Paleta.texto-suave : Paleta.texto;
                 wrap: word-wrap;
             }
             if root.item.detalhe != "": Text {
@@ -129,6 +133,8 @@ component ItemDaLista inherits Rectangle {
 export component PainelAConferir inherits Dialogo {
     largura: 860px;
     altura: 640px;
+    // Onde começa o grupo que acabou de abrir.
+    property <length> topo-do-aberto;
     VerticalLayout {
         // Enche o cartão: sem isso o `Dialogo` (alinhamento start) dá à lista só a altura mínima.
         height: root.altura-util;
@@ -167,6 +173,25 @@ export component PainelAConferir inherits Dialogo {
                             self.running = false;
                             // Com folga em cima, para o cabeçalho e as vizinhas aparecerem.
                             lista.content-y = -max(0px, min(linha.y - lista.visible-height / 3, lista.content-height - lista.visible-height));
+                        }
+                    }
+                    Timer {
+                        interval: 20ms;
+                        running: item.abriu;
+                        triggered => {
+                            self.running = false;
+                            root.topo-do-aberto = linha.y;
+                        }
+                    }
+                    // Depois do cabeçalho: sobe só o que falta para o grupo aparecer, sem esconder o cabeçalho.
+                    Timer {
+                        interval: 40ms;
+                        running: item.fim-do-aberto;
+                        triggered => {
+                            self.running = false;
+                            if (linha.y + linha.height + lista.content-y > lista.visible-height) {
+                                lista.content-y = max(-root.topo-do-aberto, lista.visible-height - linha.y - linha.height);
+                            }
                         }
                     }
                 }

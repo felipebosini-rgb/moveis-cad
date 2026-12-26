@@ -26,6 +26,7 @@ pub enum TipoAConferir {
     Parede,
     ParedeEmReferencia,
     Abertura,
+    PortaOuJanelaEmReferencia,
     Comodo,
     Piso,
     Forro,
@@ -58,9 +59,34 @@ impl TipoAConferir {
             NomeTabela::Moveis => Self::Movel,
             NomeTabela::Niveis => Self::Nivel,
             NomeTabela::Ambientes => Self::Ambiente,
-            NomeTabela::Malhas if e_parede_em_referencia(projeto, objeto, marca) => {
-                Self::ParedeEmReferencia
+            NomeTabela::Malhas => Self::da_referencia(projeto, objeto, marca),
+            _ => Self::Objeto,
+        }
+    }
+
+    /// O tipo do objeto trazido que não virou nativo: pelo tipo do IFC que a conversão escreve no nome ou, sem
+    /// ele, pelo motivo, que só parede tem. Renomear a malha apaga esse tipo: se o motivo não é só de parede,
+    /// ela passa para o grupo "objetos", que se confere de uma vez.
+    fn da_referencia(projeto: &Projeto, objeto: IdQualquer, marca: &str) -> Self {
+        let tipo = projeto
+            .obter(Id::<ObjetoMalha>::de_uuid(objeto.id))
+            .and_then(|m| tipo_ifc_do_nome(&m.nome));
+        match tipo {
+            Some("IfcWall" | "IfcWallStandardCase" | "IfcWallElementedCase") => {
+                return Self::ParedeEmReferencia;
             }
+            Some("IfcDoor" | "IfcDoorStandardCase" | "IfcWindow" | "IfcWindowStandardCase") => {
+                return Self::PortaOuJanelaEmReferencia;
+            }
+            _ => {}
+        }
+        match MotivoAConferir::da_etiqueta(marca) {
+            Some(
+                MotivoAConferir::AlturaOuEspessura
+                | MotivoAConferir::Comprimento
+                | MotivoAConferir::SemDesenhoSalvo
+                | MotivoAConferir::PontaSimplificada,
+            ) => Self::ParedeEmReferencia,
             _ => Self::Objeto,
         }
     }
@@ -71,6 +97,7 @@ impl TipoAConferir {
             Self::Parede => "paredes",
             Self::ParedeEmReferencia => "paredes em referência",
             Self::Abertura => "aberturas",
+            Self::PortaOuJanelaEmReferencia => "portas e janelas em referência",
             Self::Comodo => "cômodos",
             Self::Piso => "pisos",
             Self::Forro => "forros",
@@ -93,6 +120,7 @@ impl TipoAConferir {
             Self::Parede
             | Self::ParedeEmReferencia
             | Self::Abertura
+            | Self::PortaOuJanelaEmReferencia
             | Self::Laje
             | Self::Viga
             | Self::Cobertura
@@ -102,38 +130,27 @@ impl TipoAConferir {
     }
 
     /// Só se confere linha a linha. Parede, abertura, cobertura e ponto marcados seguram o PDF final
-    /// (`cad2d::caderno::pendencias`). A parede em referência não segura, mas é parede: tem medida a conferir.
+    /// (`cad2d::caderno::pendencias`). A parede, a porta e a janela em referência não seguram, mas têm medida a
+    /// conferir.
     pub const fn so_um_a_um(self) -> bool {
         matches!(
             self,
             Self::Parede
                 | Self::ParedeEmReferencia
                 | Self::Abertura
+                | Self::PortaOuJanelaEmReferencia
                 | Self::Cobertura
                 | Self::Ponto
         )
     }
 }
 
-/// O objeto trazido é uma parede que não virou nativa: pelo motivo, que só parede tem, ou pelo tipo do IFC,
-/// que a conversão escreve no fim do nome ("Alvenaria (IfcWall)").
-fn e_parede_em_referencia(projeto: &Projeto, objeto: IdQualquer, marca: &str) -> bool {
-    match MotivoAConferir::da_etiqueta(marca) {
-        Some(
-            MotivoAConferir::AlturaOuEspessura
-            | MotivoAConferir::Comprimento
-            | MotivoAConferir::SemDesenhoSalvo
-            | MotivoAConferir::PontaSimplificada,
-        ) => true,
-        _ => projeto
-            .obter(Id::<ObjetoMalha>::de_uuid(objeto.id))
-            .and_then(|m| m.nome.rsplit_once('('))
-            .is_some_and(|(_, tipo)| {
-                matches!(
-                    tipo,
-                    "IfcWall)" | "IfcWallStandardCase)" | "IfcWallElementedCase)"
-                )
-            }),
+/// O tipo do IFC que a conversão escreve no nome da malha (`nome_do_objeto`, no `leitor_ifc`): "Alvenaria
+/// (IfcWall)" ou, sem `Name` no arquivo, "IfcWall sem nome".
+fn tipo_ifc_do_nome(nome: &str) -> Option<&str> {
+    match nome.strip_suffix(')') {
+        Some(resto) => resto.rsplit_once('(').map(|(_, tipo)| tipo),
+        None => nome.strip_suffix(" sem nome"),
     }
 }
 
@@ -529,6 +546,16 @@ impl Sessao {
             }
         }
         if apareceu {
+            if area.is_some() {
+                // Sem seleção, só a mensagem diz o que a vista mostra.
+                let descricao = descricao_do_objeto(&self.projeto, objeto);
+                self.mensagem = match nivel_do_objeto(&self.projeto, objeto)
+                    .and_then(|n| self.projeto.niveis().obter(n))
+                {
+                    Some(nivel) => format!("Enquadrado: {}, {descricao}", nivel.nome),
+                    None => format!("Enquadrado: {descricao}"),
+                };
+            }
             return Ok(());
         }
         let onde = nivel_do_objeto(&self.projeto, objeto)
@@ -546,7 +573,9 @@ impl Sessao {
     }
 }
 
-/// O passo só troca etiquetas de objetos que já existiam e continuam: nada do que a cena 3D lê mudou.
+/// O passo só troca etiquetas de objetos que já existiam e continuam: nada do que a cena 3D lê mudou. Se
+/// um dia a cena desenhar por etiqueta (cor, visibilidade), esta função tem de mudar junto; senão, a tela fica
+/// velha.
 pub(super) fn so_muda_etiquetas(registro: &Registro) -> bool {
     macro_rules! so_etiquetas {
         ($alteracao:expr, $($tabela:ident),*) => {
@@ -864,6 +893,34 @@ mod testes {
                 TipoAConferir::Objeto,
             ),
             ("Cadeira", FormaEmCaixa, TipoAConferir::Objeto),
+            (
+                "IfcWall sem nome",
+                FormaEmCaixa,
+                TipoAConferir::ParedeEmReferencia,
+            ),
+            (
+                "Entrada (IfcDoor)",
+                FormaEmCaixa,
+                TipoAConferir::PortaOuJanelaEmReferencia,
+            ),
+            (
+                "IfcWindowStandardCase sem nome",
+                FormaEmCaixa,
+                TipoAConferir::PortaOuJanelaEmReferencia,
+            ),
+            // O tipo é o do fim do nome, e não o que a pessoa escreveu no `Name`.
+            (
+                "IfcWall sem nome (IfcSlab)",
+                FormaEmCaixa,
+                TipoAConferir::Objeto,
+            ),
+            // Renomeada, a malha perde o tipo: só o motivo que é só de parede ainda a segura.
+            ("Muro do fundo", FormaEmCaixa, TipoAConferir::Objeto),
+            (
+                "Muro do fundo",
+                SemDesenhoSalvo,
+                TipoAConferir::ParedeEmReferencia,
+            ),
         ] {
             c.sessao
                 .projeto
@@ -880,7 +937,8 @@ mod testes {
             assert_eq!(linha.tipo, tipo, "{nome}");
             assert_eq!(
                 linha.tipo.so_um_a_um(),
-                tipo == TipoAConferir::ParedeEmReferencia
+                tipo != TipoAConferir::Objeto,
+                "{nome}"
             );
         }
     }
@@ -1186,6 +1244,7 @@ mod testes {
         let camera = *c.sessao.camera();
         c.sessao.ver_objeto_a_conferir(c.comodo).unwrap();
         assert_ne!(*c.sessao.camera(), camera, "a câmera foi ao cômodo");
+        assert_eq!(c.sessao.mensagem(), "Enquadrado: Térreo, Cômodo Estar");
         assert_eq!(c.sessao.selecao().itens().count(), 0);
 
         c.sessao.abas_mut().selecionar(Aba::Planta);
@@ -1193,6 +1252,10 @@ mod testes {
         assert!(
             erro.contains("não aparece na vista atual") && erro.contains("no nível Térreo"),
             "o desenho livre não mostra o cômodo: {erro}"
+        );
+        assert!(
+            !c.sessao.mensagem().contains("Forro"),
+            "nada foi enquadrado"
         );
         c.sessao
             .planta_com(|p, m| p.escolher_vista(m, crate::planta::OpcaoDeVista::Planta, None))
@@ -1202,6 +1265,7 @@ mod testes {
             (IdQualquer::de(forro), (500.0, 250.0)),
         ] {
             c.sessao.ver_objeto_a_conferir(objeto).unwrap();
+            assert!(c.sessao.mensagem().starts_with("Enquadrado: Térreo, "));
             let (a, b) = c.sessao.planta().visao().caixa_visivel();
             let meio = ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
             assert!(
@@ -1379,6 +1443,70 @@ mod testes {
         assert_eq!(linhas[0].nivel, "", "sem nível no projeto");
         s.conferir(linhas[0].objeto, &linhas[0].marca).unwrap();
         assert_eq!(s.total_a_conferir(), 2 * PAREDES - 1);
+    }
+
+    /// A parede e a janela sem `Name` no arquivo entram com o nome que a conversão inventa, e continuam no
+    /// grupo delas: não se conferem de uma vez.
+    #[cfg(feature = "ifc_leitura")]
+    #[test]
+    fn a_referencia_sem_nome_no_arquivo_continua_uma_a_uma() {
+        use leitor_ifc::{
+            Opcoes, OpcoesConversao, OpcoesDoRevit, SuspeitaDoRevit, converter_bytes,
+        };
+        let perfil = super::super::perfis_de_ifc().remove(0);
+        let ifc = ifc::exportar(cena_com(false).sessao.projeto(), &perfil, 1_800_000_000)
+            .unwrap()
+            .arquivos
+            .remove(ifc::NOME_DO_IFC)
+            .unwrap();
+        // '<GlobalId>',#dono,'<nome>',...: tira o nome da parede e o da janela.
+        let (mut texto, mut suspeitas) = (String::new(), Vec::new());
+        for linha in String::from_utf8(ifc).unwrap().lines() {
+            let mut partes: Vec<&str> = linha.splitn(5, '\'').collect();
+            let entidade = partes[0].rsplit('=').next().unwrap_or_default().trim();
+            if matches!(entidade, "IFCWALL(" | "IFCWINDOW(") {
+                suspeitas.push(SuspeitaDoRevit {
+                    global_id: partes[1].to_owned(),
+                    motivo: FormaEmCaixa,
+                    diferenca_mm: None,
+                });
+                let fim = partes.pop().unwrap();
+                texto += &format!("{}'{}'{}${fim}\n", partes[0], partes[1], partes[2]);
+            } else {
+                texto += linha;
+                texto.push('\n');
+            }
+        }
+        assert_eq!(suspeitas.len(), 3, "duas paredes e uma janela");
+        let opcoes = OpcoesConversao {
+            // A parede com janela passa do limite e vai para referência, e a janela vai junto.
+            aberturas_maximas_por_parede: 0,
+            revit: OpcoesDoRevit::ligadas(),
+            suspeitas_do_revit: suspeitas,
+            ..OpcoesConversao::default()
+        };
+        let conversao = converter_bytes(texto.into_bytes(), &Opcoes::default(), &opcoes).unwrap();
+        let mut s = Sessao::com_projeto(Projeto::novo("Obra"));
+        s.aplicar_ifc(&conversao, true, "casa.rvt").unwrap();
+        let linhas = s.linhas_a_conferir();
+        let tipos: Vec<_> = linhas
+            .iter()
+            .map(|l| (l.tipo, l.descricao.as_str()))
+            .filter(|(tipo, _)| *tipo != TipoAConferir::Parede)
+            .collect();
+        assert_eq!(
+            tipos,
+            [
+                (TipoAConferir::ParedeEmReferencia, "Objeto IfcWall sem nome"),
+                (
+                    TipoAConferir::PortaOuJanelaEmReferencia,
+                    "Objeto IfcWindow sem nome"
+                ),
+            ]
+        );
+        for l in &linhas {
+            assert!(s.conferir_grupo(&[l]).is_err(), "{}", l.descricao);
+        }
     }
 
     /// O caminho inteiro: a leitura marca, a pessoa confere, e trazer o arquivo de novo não devolve a marca.

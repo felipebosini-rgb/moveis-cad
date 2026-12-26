@@ -40,6 +40,7 @@ fn bloco_em_quarentena_fica_fora_do_ifc_e_da_contagem_de_malhas_ativas() {
             impressoes_das_partes_em_quarentena: vec![],
             liberado_pela_pessoa: false,
             recurso_original: None,
+            arquivo_original: None,
             laudo: None,
         });
         Ok(())

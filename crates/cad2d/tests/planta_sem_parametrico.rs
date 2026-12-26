@@ -44,6 +44,7 @@ fn projeto_com_decoracao_comum() -> (Projeto, modelo::Id<modelo::Ambiente>) {
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
         }
@@ -66,6 +67,7 @@ fn projeto_com_decoracao_comum() -> (Projeto, modelo::Id<modelo::Ambiente>) {
             impressoes_das_partes_em_quarentena: vec![],
             liberado_pela_pessoa: false,
             recurso_original: None,
+            arquivo_original: None,
             laudo: None,
         });
         Ok(())

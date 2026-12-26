@@ -5,21 +5,22 @@
 //! nela; o que o Windows deixa mudar aqui; os limites da caixa; se algo muda de fato; e o canto
 //! (o móvel não pode passar mais do que já passava). Cada recusa deixa o projeto como estava.
 
-use chapas::limites::LimitesDaCaixa;
+use chapas::limites::{Dimensao, LimitesDaCaixa};
 use chapas::{FonteIds, Pendencia};
 use croqui::elevacao::{Canto, Face};
-use modelo::{Fundo, Id, Movel, Parede, Projeto, Registro};
+use modelo::{Ambiente, Fundo, Id, Medida, Movel, Parede, Projeto, Receita, Registro, Trecho};
 
 use crate::avisos::mm;
-use crate::na_face::{quadro, refazer, vistos};
+use crate::na_face::{MovelDaFace, Quadro, quadro, refazer, vistos};
 use crate::{LIMITE_MODULO_MM, MSG_MUDOU, escolher_parede, medida_de_mm, recalcular_no_registro};
 
 /// Mensagem quando algum número digitado não serve (vazio, infinito, NaN ou grande demais).
 const MSG_DIGITE: &str = "Digite uma medida.";
 /// Mensagem para a cota que o Windows é que muda (e para móvel sem receita de um trecho).
 const MSG_WINDOWS: &str = "Mude as medidas deste móvel no Axiordos do Windows.";
-/// Abaixo disso, a diferença entre o digitado e o atual não é mudança.
-const TOLERANCIA_MUDANCA: f64 = 0.05;
+/// Abaixo disso, a diferença entre o digitado e o atual não é mudança. `pub(crate)` para a divisão
+/// comparar a largura digitada com a do móvel com a mesma tolerância, antes de `planejar`.
+pub(crate) const TOLERANCIA_MUDANCA: f64 = 0.05;
 /// O móvel pode passar do canto até 0,05 mm a mais que antes, sem recusa.
 const FOLGA_CANTO: f64 = 0.05;
 
@@ -48,6 +49,172 @@ pub fn corrigir_movel(
     canto: Canto,
     ids: &mut dyn FonteIds,
 ) -> Result<(Vec<Pendencia>, Registro), String> {
+    let correcao = planejar(projeto, face, movel, mudanca, canto, false)?;
+    let (x0, l) = (correcao.x0_nova, correcao.l_nova);
+    let parede = correcao.parede_para(projeto, x0, l);
+    let nome = projeto
+        .obter(movel)
+        .map(|mv| mv.nome.clone())
+        .unwrap_or_default();
+
+    // 9. Uma transação; depois as chapas, no mesmo registro, se a receita mudou.
+    let ((), mut registro) = projeto
+        .transacao(&format!("Corrigir {nome}"), |tx| {
+            tx.alterar(movel, |mv: &mut Movel| {
+                correcao.aplicar(mv, x0, l, parede);
+            })?;
+            Ok(())
+        })
+        .map_err(|e| format!("Não foi possível mudar o móvel: {e}"))?;
+
+    let pendencias = if correcao.muda_receita() {
+        recalcular_no_registro(
+            projeto,
+            movel,
+            &mut registro,
+            ids,
+            "Não foi possível mudar o móvel",
+        )?
+    } else {
+        Vec::new()
+    };
+    Ok((pendencias, registro))
+}
+
+/// O que as conferências decidiram, pronto para gravar. Sai de [`planejar`]; [`Correcao::aplicar`]
+/// põe no móvel e [`Correcao::parede_para`] acha a parede nova.
+pub(crate) struct Correcao {
+    /// A face refeita do projeto (para achar a parede nova).
+    face: Face,
+    /// O móvel como a face o vê, antes da correção.
+    m: MovelDaFace,
+    /// A altura dos pés ou do rodapé da caixa.
+    pes: Medida,
+    /// O quadro da face: a reta `r` e a normal `n`, para deslocar o móvel.
+    q: Quadro,
+    mud_dist: bool,
+    mud_larg: bool,
+    mud_alt: bool,
+    mud_base: bool,
+    mud_prof: bool,
+    /// Os valores digitados, já a 0,1 mm (`None`: o campo não foi tocado).
+    altura: Option<f64>,
+    base: Option<f64>,
+    profundidade: Option<f64>,
+    /// O lugar e a largura novos do móvel, em mm na face: a borda esquerda e a largura.
+    pub(crate) x0_nova: f64,
+    pub(crate) l_nova: f64,
+    /// O ambiente do móvel: a parede nova tem de ser do mesmo.
+    ambiente: Option<Id<Ambiente>>,
+}
+
+impl Correcao {
+    /// Se a largura muda de fato (menos de 0,05 mm é igual).
+    pub(crate) fn muda_largura(&self) -> bool {
+        self.mud_larg
+    }
+
+    /// Se a receita das chapas muda: largura, altura ou profundidade.
+    pub(crate) fn muda_receita(&self) -> bool {
+        self.mud_larg || self.mud_alt || self.mud_prof
+    }
+
+    /// Se o lugar e a largura novos põem o móvel para fora da face, de algum lado, além da
+    /// `FOLGA_CANTO`. Vale também para o móvel que já passava do canto antes. Quem divide usa.
+    pub(crate) fn passa_da_face(&self) -> bool {
+        self.x0_nova < -FOLGA_CANTO || self.x0_nova + self.l_nova > self.face.largura + FOLGA_CANTO
+    }
+
+    /// A parede nova do móvel no lugar `x0` com a largura `l`: a de maior sobreposição, se for do
+    /// ambiente do móvel. `None` se nem o lugar nem a largura mudam, ou se a parede não serve.
+    pub(crate) fn parede_para(&self, projeto: &Projeto, x0: f64, l: f64) -> Option<Id<Parede>> {
+        if !(self.mud_dist || self.mud_larg) {
+            return None;
+        }
+        escolher_parede(&self.face, x0, x0 + l)
+            .map(|p| p.parede)
+            .filter(|p| projeto.obter(*p).map(|parede: &Parede| parede.ambiente) == self.ambiente)
+    }
+
+    /// Põe a correção em `mv`, que fica com a borda esquerda em `x0` (mm da face) e a largura `l`,
+    /// e com a parede `parede` (se houver). Só o campo que mudou é gravado; parcela zero não mexe
+    /// na posição. A traseira fica parada quando a profundidade muda; a distância só mexe a origem
+    /// ao longo da parede; a altura da base sobe ou desce o móvel inteiro.
+    pub(crate) fn aplicar(&self, mv: &mut Movel, x0: f64, l: f64, parede: Option<Id<Parede>>) {
+        let dx = if self.mud_dist || self.mud_larg {
+            x0 - self.m.distancia
+        } else {
+            0.0
+        };
+        let dp = if self.mud_prof {
+            self.profundidade.unwrap_or(self.m.profundidade) - self.m.profundidade
+        } else {
+            0.0
+        };
+        let dz = if self.mud_base {
+            self.base.unwrap_or(self.m.base) - self.m.base
+        } else {
+            0.0
+        };
+        let mut tr = mv.posicao.translacao;
+        if dx != 0.0 {
+            tr[0] += self.q.r[0] * dx;
+            tr[1] += self.q.r[1] * dx;
+        }
+        if dp != 0.0 {
+            tr[0] += self.q.n[0] * dp;
+            tr[1] += self.q.n[1] * dp;
+        }
+        if dz != 0.0 {
+            tr[2] += dz;
+        }
+        mv.posicao.translacao = tr;
+        if let Some(p) = parede {
+            mv.encostado_em = Some(p);
+        }
+        if let Some(r) = mv.receita.as_mut()
+            && let Some(trecho) = r.trechos.first_mut()
+        {
+            if self.mud_larg {
+                trecho.caixa.largura = medida_de_mm(l);
+            }
+            if let Some(a) = self.altura.filter(|_| self.mud_alt) {
+                trecho.caixa.altura = medida_de_mm(a) - self.pes;
+            }
+            if let Some(p) = self.profundidade.filter(|_| self.mud_prof) {
+                trecho.caixa.profundidade = medida_de_mm(p);
+            }
+        }
+    }
+}
+
+/// Os limites da caixa do móvel, como `planejar` os confere: sem o fundo quando o móvel é
+/// `Fundo::SemFundo`. `None` se o material da caixa não é chapa.
+pub(crate) fn limites_da_caixa(
+    projeto: &Projeto,
+    receita: &Receita,
+    trecho: &Trecho,
+) -> Option<LimitesDaCaixa> {
+    let fundo = if receita.padrao.fundo != Fundo::SemFundo {
+        projeto.obter(trecho.caixa.material_fundo)
+    } else {
+        None
+    };
+    projeto
+        .obter(trecho.caixa.material_caixa)
+        .and_then(|caixa| LimitesDaCaixa::novo(caixa, fundo))
+}
+
+/// Passos 1 a 8 de `corrigir_movel`, sem gravar. `largura_livre`: a largura não é conferida com a
+/// chapa (quem chama divide o móvel em módulos); o resto vale igual, com as mesmas frases.
+pub(crate) fn planejar(
+    projeto: &Projeto,
+    face: &Face,
+    movel: Id<Movel>,
+    mudanca: &MudancaDoMovel,
+    canto: Canto,
+    largura_livre: bool,
+) -> Result<Correcao, String> {
     let campos = [
         mudanca.distancia,
         mudanca.largura,
@@ -109,21 +276,28 @@ pub fn corrigir_movel(
     let pes = trecho.caixa.base.altura_da_base();
 
     // 6. Limites da caixa, só dos campos digitados. Sem chapa (material que não é chapa), não confere.
-    let fundo = if receita.padrao.fundo != Fundo::SemFundo {
-        projeto.obter(trecho.caixa.material_fundo)
-    } else {
-        None
-    };
-    let limites = projeto
-        .obter(trecho.caixa.material_caixa)
-        .and_then(|caixa| LimitesDaCaixa::novo(caixa, fundo));
-    if let Some(limites) = limites {
-        limites.conferir_medidas(
-            largura.map(medida_de_mm),
-            altura.map(medida_de_mm),
-            profundidade.map(medida_de_mm),
-            pes,
-        )?;
+    // Com `largura_livre`, a largura só confere o mínimo: a que passa da chapa é de quem divide.
+    if let Some(limites) = limites_da_caixa(projeto, receita, trecho) {
+        if largura_livre {
+            if let Some(l) = largura.map(medida_de_mm)
+                && l < limites.minima
+            {
+                limites.conferir(Dimensao::Largura, l)?;
+            }
+            limites.conferir_medidas(
+                None,
+                altura.map(medida_de_mm),
+                profundidade.map(medida_de_mm),
+                pes,
+            )?;
+        } else {
+            limites.conferir_medidas(
+                largura.map(medida_de_mm),
+                altura.map(medida_de_mm),
+                profundidade.map(medida_de_mm),
+                pes,
+            )?;
+        }
     }
 
     // 7. Só conta o que é diferente do atual (menos de 0,05 mm é igual). Para a distância do canto
@@ -199,106 +373,30 @@ pub fn corrigir_movel(
         }
     }
 
-    // Posição, a partir da origem (canto da frente esquerdo) e dos eixos da face.
+    // Posição, a partir da origem (canto da frente esquerdo) e dos eixos da face. O deslocamento e
+    // as medidas novas vão para `Correcao::aplicar`, que `corrigir_movel` e a divisão usam.
     let q = quadro(projeto, &face).ok_or_else(|| MSG_MUDOU.to_string())?;
-    let dx = if mud_dist || mud_larg {
-        x0_nova - x0
-    } else {
-        0.0
-    };
-    let dp = if mud_prof {
-        profundidade.unwrap_or(m.profundidade) - m.profundidade
-    } else {
-        0.0
-    };
-    let dz = if mud_base {
-        base.unwrap_or(m.base) - m.base
-    } else {
-        0.0
-    };
-    // A traseira fica parada quando a profundidade muda; a distância só mexe a origem ao longo da
-    // parede; a altura da base sobe ou desce o móvel inteiro. Parcela zero não mexe.
-    let deslocar = |t: [f64; 3]| -> [f64; 3] {
-        let mut t = t;
-        if dx != 0.0 {
-            t[0] += q.r[0] * dx;
-            t[1] += q.r[1] * dx;
-        }
-        if dp != 0.0 {
-            t[0] += q.n[0] * dp;
-            t[1] += q.n[1] * dp;
-        }
-        if dz != 0.0 {
-            t[2] += dz;
-        }
-        t
-    };
 
-    // A parede: se o lugar ou a largura mudou, a de maior sobreposição, se for do ambiente do
-    // móvel; senão fica a que era. A face de hoje só junta paredes do mesmo ambiente; a guarda
-    // evita uma transação inválida se isso mudar.
-    let ambiente_do_movel = projeto.obter(movel).map(|mv| mv.ambiente);
-    let parede_nova: Option<Id<Parede>> = if mud_dist || mud_larg {
-        escolher_parede(&face, x0_nova, x0_nova + l_nova)
-            .map(|p| p.parede)
-            .filter(|p| {
-                projeto.obter(*p).map(|parede: &Parede| parede.ambiente) == ambiente_do_movel
-            })
-    } else {
-        None
-    };
-
-    // As medidas da caixa, em `Medida`, só as que mudaram.
-    let nova_largura = largura.filter(|_| mud_larg).map(medida_de_mm);
-    let nova_altura = altura.filter(|_| mud_alt).map(|a| medida_de_mm(a) - pes);
-    let nova_profundidade = profundidade.filter(|_| mud_prof).map(medida_de_mm);
-    let mudou_receita = mud_larg || mud_alt || mud_prof;
-    let nome = projeto
-        .obter(movel)
-        .map(|mv| mv.nome.clone())
-        .unwrap_or_default();
-
-    // 9. Uma transação; depois as chapas, no mesmo registro, se a receita mudou.
-    let ((), mut registro) = projeto
-        .transacao(&format!("Corrigir {nome}"), |tx| {
-            tx.alterar(movel, |mv: &mut Movel| {
-                mv.posicao.translacao = deslocar(mv.posicao.translacao);
-                if let Some(p) = parede_nova {
-                    mv.encostado_em = Some(p);
-                }
-                if let Some(r) = mv.receita.as_mut()
-                    && let Some(t) = r.trechos.first_mut()
-                {
-                    if let Some(v) = nova_largura {
-                        t.caixa.largura = v;
-                    }
-                    if let Some(v) = nova_altura {
-                        t.caixa.altura = v;
-                    }
-                    if let Some(v) = nova_profundidade {
-                        t.caixa.profundidade = v;
-                    }
-                }
-            })?;
-            Ok(())
-        })
-        .map_err(|e| format!("Não foi possível mudar o móvel: {e}"))?;
-
-    let pendencias = if mudou_receita {
-        recalcular_no_registro(
-            projeto,
-            movel,
-            &mut registro,
-            ids,
-            "Não foi possível mudar o móvel",
-        )?
-    } else {
-        Vec::new()
-    };
-    Ok((pendencias, registro))
+    Ok(Correcao {
+        face,
+        m,
+        pes,
+        q,
+        mud_dist,
+        mud_larg,
+        mud_alt,
+        mud_base,
+        mud_prof,
+        altura,
+        base,
+        profundidade,
+        x0_nova,
+        l_nova,
+        ambiente: projeto.obter(movel).map(|mv| mv.ambiente),
+    })
 }
 
 /// Arredonda a 0,1 mm, como todo número digitado antes de qualquer conta.
-fn decimo(v: f64) -> f64 {
+pub(crate) fn decimo(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }

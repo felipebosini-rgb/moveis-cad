@@ -22,11 +22,25 @@
 //!
 //! A conferência não roda sobre o que a pessoa não digitou: a medida de fábrica de um ponto de
 //! partida e a medida que o móvel já tinha ficam como estão.
+//!
+//! # Divisão em módulos
+//!
+//! Quando a largura passa da chapa, a tela pode oferecer dividir o móvel em módulos lado a lado
+//! ("Dividir em 2 módulos de 1500 mm?"). [`dividir_largura`] reparte a medida em milímetros
+//! inteiros, com a fração no último módulo; [`LimitesDaCaixa::faixa_de_modulos`] diz de quantos
+//! a quantos módulos a divisão cabe na chapa; [`FaixaDeModulos::sem_aviso`] diz quantos ficam
+//! sem o aviso de porta ou de prateleira ([`largura_sem_aviso`]). São contas puras: não gravam
+//! nada, e quem escolhe o número de módulos é a pessoa, na tela.
 
 use modelo::{Material, Medida, TipoMaterial};
 
 /// A menor medida que a largura, a altura ou a profundidade da caixa pode ter: 50 mm.
 pub const MEDIDA_MINIMA: Medida = Medida::de_decimos(500);
+
+/// Largura mínima de um módulo oferecido: 300 mm (limite da tela; o mínimo da caixa continua 50 mm).
+pub const MODULO_MINIMO: Medida = Medida::de_decimos(3000);
+/// Máximo de módulos que a tela oferece.
+pub const MODULOS_NO_MAXIMO: u32 = 8;
 
 /// O tamanho de uma chapa, como no cadastro, e o refilo de cada borda.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,6 +205,130 @@ impl LimitesDaCaixa {
     }
 }
 
+impl LimitesDaCaixa {
+    /// A maior largura de um módulo que a caixa aceita: o menor entre o maior lado útil da chapa
+    /// da caixa e o da chapa do fundo (sem fundo, só o da caixa).
+    pub fn largura_maxima(&self) -> Medida {
+        let da_caixa = self.chapa_da_caixa.maior_lado_util();
+        match &self.chapa_do_fundo {
+            Some(fundo) => da_caixa.min(fundo.maior_lado_util()),
+            None => da_caixa,
+        }
+    }
+
+    /// Qual chapa impede a `largura`, para a frase da tela: `None` se ela cabe. A ordem é a de
+    /// `conferir_com_pes`: primeiro a chapa da caixa, depois a do fundo.
+    pub fn chapa_que_limita(&self, largura: Medida) -> Option<String> {
+        if largura > self.chapa_da_caixa.maior_lado_util() {
+            return Some(format!("da chapa ({})", self.chapa_da_caixa.em_texto()));
+        }
+        match &self.chapa_do_fundo {
+            Some(fundo) if largura > fundo.maior_lado_util() => {
+                Some(format!("da chapa do fundo ({})", fundo.em_texto()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Quantos módulos o `total` pode ter: o menor `n` (de 1 a 8) em que o maior módulo não passa
+    /// de `largura_maxima`, e o maior `n` a partir dele em que o menor módulo ainda tem
+    /// `MODULO_MINIMO`. `None` se nenhum `n` serve ou se o `total` não é positivo.
+    pub fn faixa_de_modulos(&self, total: Medida) -> Option<FaixaDeModulos> {
+        if total <= Medida::ZERO {
+            return None;
+        }
+        let maxima = self.largura_maxima();
+        let minimo = (1..=MODULOS_NO_MAXIMO).find(|&n| {
+            dividir_largura(total, n)
+                .iter()
+                .max()
+                .is_some_and(|&maior| maior <= maxima)
+        })?;
+        let maximo = (minimo..=MODULOS_NO_MAXIMO)
+            .rev()
+            .find(|&n| {
+                dividir_largura(total, n)
+                    .iter()
+                    .min()
+                    .is_some_and(|&menor| menor >= MODULO_MINIMO)
+            })
+            .unwrap_or(minimo);
+        Some(FaixaDeModulos { minimo, maximo })
+    }
+}
+
+/// Quantos módulos a pessoa pode escolher, do menor ao maior.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaixaDeModulos {
+    pub minimo: u32,
+    pub maximo: u32,
+}
+
+impl FaixaDeModulos {
+    /// O menor número de módulos da faixa em que o maior módulo não passa de
+    /// `largura_sem_aviso`; `None` se nenhum passa.
+    pub fn sem_aviso(&self, total: Medida, largura_sem_aviso: Medida) -> Option<u32> {
+        (self.minimo..=self.maximo).find(|&n| {
+            dividir_largura(total, n)
+                .iter()
+                .max()
+                .is_some_and(|&maior| maior <= largura_sem_aviso)
+        })
+    }
+}
+
+/// Reparte `total` em `modulos` larguras. Cada módulo recebe a parte inteira em milímetros
+/// dividida igualmente; os primeiros módulos, da esquerda, ganham 1 mm quando sobra, e a fração
+/// (em micrômetros) vai no último. A soma é sempre `total`. Vazio se `modulos` é 0 ou `total`
+/// não é positivo.
+pub fn dividir_largura(total: Medida, modulos: u32) -> Vec<Medida> {
+    if modulos == 0 || total <= Medida::ZERO {
+        return Vec::new();
+    }
+    let Ok(n) = i32::try_from(modulos) else {
+        return Vec::new();
+    };
+    let inteiros = total.um() / 1000;
+    let fracao = total.um() % 1000;
+    let base = inteiros / n;
+    let resto = inteiros % n;
+    (0..n)
+        .map(|i| {
+            let mm = base + i32::from(i < resto);
+            let extra = if i == n - 1 { fracao } else { 0 };
+            Medida::de_um(mm * 1000 + extra)
+        })
+        .collect()
+}
+
+/// Até onde um módulo vai sem o aviso do motor. Com `folhas = Some(k)`, `k` portas de
+/// `largura_maxima_porta` cada (`Some(0)` conta como sem porta). Com `prateleira`, o vão máximo
+/// da espessura mais as duas laterais; se a espessura não tem vão listado, a prateleira não
+/// limita. Com as duas, vale a menor; sem nenhuma, `None`. As folgas da porta e da prateleira
+/// ficam de fora de propósito: a conta pode pedir um módulo a mais, nunca a menos.
+pub fn largura_sem_aviso(
+    limites: &modelo::Limites,
+    espessura: Medida,
+    folhas: Option<u32>,
+    prateleira: bool,
+) -> Option<Medida> {
+    let porta = folhas
+        .filter(|&k| k > 0)
+        .and_then(|k| i32::try_from(k).ok())
+        .map(|k| limites.largura_maxima_porta * k);
+    let prateleira_sem_aviso = if prateleira {
+        limites
+            .vao_maximo_para(espessura)
+            .map(|vao| vao + espessura * 2)
+    } else {
+        None
+    };
+    match (porta, prateleira_sem_aviso) {
+        (Some(p), Some(s)) => Some(p.min(s)),
+        (p, s) => p.or(s),
+    }
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -338,5 +476,261 @@ mod testes {
         let mut fita = chapa(2750, 1850, 0);
         fita.tipo = TipoMaterial::Outro;
         assert_eq!(LimitesDaCaixa::novo(&fita, None), None);
+    }
+
+    fn faixa(l: &LimitesDaCaixa, total: Medida) -> Option<FaixaDeModulos> {
+        l.faixa_de_modulos(total)
+    }
+
+    #[test]
+    fn dividir_reparte_em_milimetros_com_a_fracao_no_ultimo() {
+        assert_eq!(dividir_largura(mm(2751), 2), vec![mm(1376), mm(1375)]);
+        assert_eq!(dividir_largura(mm(3000), 2), vec![mm(1500), mm(1500)]);
+        // 3000,5 mm: os 0,5 mm vão para o último.
+        assert_eq!(
+            dividir_largura(Medida::de_um(3_000_500), 2),
+            vec![mm(1500), Medida::de_um(1_500_500)]
+        );
+        // 5499,9 mm: o 1 mm que sobra vai para o primeiro.
+        assert_eq!(
+            dividir_largura(Medida::de_um(5_499_900), 2),
+            vec![mm(2750), Medida::de_um(2_749_900)]
+        );
+        assert_eq!(
+            dividir_largura(Medida::de_um(5_500_500), 3),
+            vec![mm(1834), mm(1833), Medida::de_um(1_833_500)]
+        );
+        assert_eq!(
+            dividir_largura(mm(5600), 3),
+            vec![mm(1867), mm(1867), mm(1866)]
+        );
+        assert_eq!(
+            dividir_largura(mm(5491), 3),
+            vec![mm(1831), mm(1830), mm(1830)]
+        );
+        assert_eq!(dividir_largura(mm(22000), 8), vec![mm(2750); 8]);
+        assert_eq!(dividir_largura(mm(500), 1), vec![mm(500)]);
+        assert_eq!(dividir_largura(mm(100), 1), vec![mm(100)]);
+    }
+
+    #[test]
+    fn dividir_sem_modulo_ou_sem_largura_e_vazio() {
+        assert!(dividir_largura(mm(3000), 0).is_empty());
+        assert!(dividir_largura(mm(0), 2).is_empty());
+        assert!(dividir_largura(mm(-10), 2).is_empty());
+    }
+
+    #[test]
+    fn faixa_segue_a_tabela() {
+        let l = LimitesDaCaixa::novo(&chapa(2750, 1850, 0), None).unwrap();
+        assert_eq!(
+            faixa(&l, mm(2750)),
+            Some(FaixaDeModulos {
+                minimo: 1,
+                maximo: 8
+            })
+        );
+        assert_eq!(faixa(&l, mm(2751)).map(|f| f.minimo), Some(2));
+        assert_eq!(
+            faixa(&l, mm(3000)),
+            Some(FaixaDeModulos {
+                minimo: 2,
+                maximo: 8
+            })
+        );
+        assert_eq!(
+            faixa(&l, Medida::de_um(3_000_500)).map(|f| f.minimo),
+            Some(2)
+        );
+        assert_eq!(
+            faixa(&l, Medida::de_um(5_499_900)).map(|f| f.minimo),
+            Some(2)
+        );
+        assert_eq!(
+            faixa(&l, Medida::de_um(5_500_500)).map(|f| f.minimo),
+            Some(3)
+        );
+        assert_eq!(
+            faixa(&l, mm(22000)),
+            Some(FaixaDeModulos {
+                minimo: 8,
+                maximo: 8
+            })
+        );
+        assert_eq!(faixa(&l, mm(25000)), None);
+        assert_eq!(
+            faixa(&l, mm(500)),
+            Some(FaixaDeModulos {
+                minimo: 1,
+                maximo: 1
+            })
+        );
+        assert_eq!(
+            faixa(&l, mm(100)),
+            Some(FaixaDeModulos {
+                minimo: 1,
+                maximo: 1
+            })
+        );
+        assert_eq!(faixa(&l, mm(0)), None);
+        assert_eq!(faixa(&l, mm(-10)), None);
+    }
+
+    #[test]
+    fn faixa_com_refilo_e_com_chapa_fracionada() {
+        // Refilo 10: a área útil é 2730.
+        let com_refilo = LimitesDaCaixa::novo(&chapa(2750, 1850, 10), None).unwrap();
+        assert_eq!(faixa(&com_refilo, mm(5600)).map(|f| f.minimo), Some(3));
+        // Chapa de 2745,5 de maior lado: 5491 em dois dá 2746 e 2745, e 2746 não passa.
+        let mut fracionada = chapa(2750, 1850, 0);
+        if let TipoMaterial::Chapa { comprimento, .. } = &mut fracionada.tipo {
+            *comprimento = Medida::de_um(2_745_500);
+        }
+        let l = LimitesDaCaixa::novo(&fracionada, None).unwrap();
+        assert_eq!(faixa(&l, mm(5491)).map(|f| f.minimo), Some(3));
+    }
+
+    #[test]
+    fn chapa_pequena_tem_faixa_so_no_minimo() {
+        let l = LimitesDaCaixa::novo(&chapa(250, 250, 0), None).unwrap();
+        assert_eq!(
+            faixa(&l, mm(600)),
+            Some(FaixaDeModulos {
+                minimo: 3,
+                maximo: 3
+            })
+        );
+    }
+
+    #[test]
+    fn soma_e_limites_da_divisao_em_varredura() {
+        for t in (501..=220_000).step_by(37) {
+            let total = Medida::de_decimos(t);
+            for n in 1..=MODULOS_NO_MAXIMO {
+                let partes = dividir_largura(total, n);
+                assert_eq!(partes.iter().copied().sum::<Medida>(), total, "{t} em {n}");
+                assert_eq!(partes.len(), n as usize, "{t} em {n}");
+                let maior = partes.iter().max().copied().unwrap();
+                let menor = partes.iter().min().copied().unwrap();
+                assert!(maior - menor < Medida::de_um(2000), "{t} em {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn largura_maxima_e_chapa_que_limita_com_fundo() {
+        let l = LimitesDaCaixa::novo(&chapa(2750, 1850, 0), Some(&chapa(2440, 1220, 0))).unwrap();
+        assert_eq!(l.largura_maxima(), mm(2440));
+        assert_eq!(
+            l.chapa_que_limita(mm(2500)),
+            Some("da chapa do fundo (2440 × 1220 mm)".into())
+        );
+        assert_eq!(
+            l.chapa_que_limita(mm(3000)),
+            Some("da chapa (2750 × 1850 mm)".into())
+        );
+        assert_eq!(l.chapa_que_limita(mm(2440)), None);
+        let sem_fundo = LimitesDaCaixa::novo(&chapa(2750, 1850, 0), None).unwrap();
+        assert_eq!(sem_fundo.largura_maxima(), mm(2750));
+    }
+
+    #[test]
+    fn faixa_com_minimo_1_so_quando_a_largura_passa_na_conferencia() {
+        let l = LimitesDaCaixa::novo(&chapa(2750, 1850, 0), Some(&chapa(2440, 1220, 0))).unwrap();
+        for t in (50..=6000).step_by(10) {
+            let total = mm(t);
+            let um_modulo = faixa(&l, total).is_some_and(|f| f.minimo == 1);
+            assert_eq!(
+                um_modulo,
+                l.conferir(Dimensao::Largura, total).is_ok(),
+                "{t} mm"
+            );
+        }
+    }
+
+    #[test]
+    fn largura_sem_aviso_com_os_limites_padrao() {
+        let limites = modelo::Limites::default();
+        let espessura = Medida::de_decimos(180);
+        assert_eq!(
+            largura_sem_aviso(&limites, espessura, Some(2), true),
+            Some(mm(1036))
+        );
+        assert_eq!(
+            largura_sem_aviso(&limites, espessura, Some(2), false),
+            Some(mm(1200))
+        );
+        assert_eq!(
+            largura_sem_aviso(&limites, espessura, Some(1), true),
+            Some(mm(600))
+        );
+        assert_eq!(largura_sem_aviso(&limites, espessura, Some(0), false), None);
+        assert_eq!(largura_sem_aviso(&limites, espessura, None, false), None);
+        // 12 mm não tem vão listado: a prateleira não limita.
+        assert_eq!(
+            largura_sem_aviso(&limites, Medida::de_decimos(120), None, true),
+            None
+        );
+    }
+
+    #[test]
+    fn sem_aviso_pega_o_menor_numero_de_modulos() {
+        let l = LimitesDaCaixa::novo(&chapa(2750, 1850, 0), None).unwrap();
+        let faixa = faixa(&l, mm(3000)).unwrap();
+        assert_eq!(faixa.sem_aviso(mm(3000), mm(1036)), Some(3));
+        assert_eq!(faixa.sem_aviso(mm(3000), mm(1200)), Some(3));
+        assert_eq!(faixa.sem_aviso(mm(3000), mm(600)), Some(5));
+        assert_eq!(faixa.sem_aviso(mm(3000), mm(100)), None);
+        // 3601 com 1200 de sem aviso: 2 e 3 módulos passam de 1200 (1801 e 1201); com 4, 901.
+        let faixa_3601 = l.faixa_de_modulos(mm(3601)).unwrap();
+        assert_eq!(faixa_3601.sem_aviso(mm(3601), mm(1200)), Some(4));
+    }
+
+    #[test]
+    fn faixa_da_chapa_de_2750_nos_limites_do_menor_modulo() {
+        let l = LimitesDaCaixa::novo(&chapa(2750, 1850, 0), None).unwrap();
+        // 600 em 2 dá 300 e 300, e em 3 dá 200: o menor módulo chega a 300 só com 2.
+        assert_eq!(
+            faixa(&l, mm(600)),
+            Some(FaixaDeModulos {
+                minimo: 1,
+                maximo: 2
+            })
+        );
+        // 599 em 2 dá 300 e 299: não passa.
+        assert_eq!(
+            faixa(&l, mm(599)),
+            Some(FaixaDeModulos {
+                minimo: 1,
+                maximo: 1
+            })
+        );
+        // 1000 em 3 dá 334, 333 e 333; em 4 dá 250, abaixo de 300: o maior é 3.
+        assert_eq!(
+            faixa(&l, mm(1000)),
+            Some(FaixaDeModulos {
+                minimo: 1,
+                maximo: 3
+            })
+        );
+    }
+
+    #[test]
+    fn faixa_da_chapa_de_2100_no_sete_e_no_oito_modulos() {
+        let l = LimitesDaCaixa::novo(&chapa(2100, 1850, 0), None).unwrap();
+        // 2101 em 7 dá 301 e 300 (o menor ainda tem 300); em 8, 262 e 263 não chegam a 300.
+        assert_eq!(
+            faixa(&l, mm(2101)),
+            Some(FaixaDeModulos {
+                minimo: 2,
+                maximo: 7
+            })
+        );
+        assert!(
+            dividir_largura(mm(2101), 8)
+                .iter()
+                .min()
+                .is_some_and(|&menor| menor < MODULO_MINIMO)
+        );
     }
 }

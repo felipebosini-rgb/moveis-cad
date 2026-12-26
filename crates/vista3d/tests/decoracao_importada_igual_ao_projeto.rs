@@ -139,6 +139,7 @@ fn miniatura_e_decoracao_do_projeto_decidem_o_material_do_mesmo_jeito() {
                 impressoes_das_partes_em_quarentena: vec![],
                 liberado_pela_pessoa: false,
                 recurso_original: None,
+                arquivo_original: None,
                 laudo: None,
             });
             Ok(recurso)

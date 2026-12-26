@@ -329,6 +329,93 @@ pub struct MalhaMundo {
 /// canto (`None` = sem UV).
 pub type TrianguloDeSopa = ([V3; 3], [u8; 4], IdAparencia, Option<[[f32; 2]; 3]>);
 
+/// Monta uma [`MalhaMundo`] triângulo a triângulo, sem juntar a sopa numa lista antes, com a mesma
+/// soldagem (tolerância de 1/1000 mm). Os descartes e a ordem dos triângulos estão em
+/// [`empurrar`](Self::empurrar). A tabela `indice` só existe durante a montagem;
+/// [`terminar`](Self::terminar) a solta antes do resto.
+///
+/// A lista de UV nasce no primeiro triângulo que tem UV, mesmo que ele seja descartado depois: os
+/// triângulos aceitos antes dele levam zeros. Sem nenhum UV, a malha não tem `uvs`, e uma decoração
+/// sem textura não paga nada por ela.
+#[derive(Default)]
+struct MontadorDeMalha {
+    malha: MalhaMundo,
+    indice: HashMap<[i64; 3], u32>,
+    normais: Vec<V3>,
+    com_uvs: bool,
+}
+
+impl MontadorDeMalha {
+    /// Aceita o triângulo, ou o descarta, na ordem em que ele chega.
+    fn empurrar(
+        &mut self,
+        tri: [V3; 3],
+        cor: [u8; 4],
+        aparencia: IdAparencia,
+        uv: Option<[[f32; 2]; 3]>,
+    ) {
+        if uv.is_some() && !self.com_uvs {
+            self.com_uvs = true;
+            self.malha.uvs = vec![[[0.0; 2]; 3]; self.malha.triangulos.len()];
+        }
+        if tri.iter().any(|p| p.iter().any(|c| !c.is_finite())) {
+            return;
+        }
+        let n = cruz(subtrair(tri[1], tri[0]), subtrair(tri[2], tri[0]));
+        if dot(n, n) < 1e-12 {
+            return;
+        }
+        let malha = &mut self.malha;
+        let mut ids = [0u32; 3];
+        for (k, p) in tri.iter().enumerate() {
+            let chave = [
+                (p[0] * 1000.0).round() as i64,
+                (p[1] * 1000.0).round() as i64,
+                (p[2] * 1000.0).round() as i64,
+            ];
+            ids[k] = *self.indice.entry(chave).or_insert_with(|| {
+                malha.posicoes.push(*p);
+                (malha.posicoes.len() - 1) as u32
+            });
+        }
+        if ids[0] == ids[1] || ids[1] == ids[2] || ids[0] == ids[2] {
+            return;
+        }
+        self.malha.triangulos.push(ids);
+        self.malha.cores.push(cor);
+        self.malha.aparencias.push(aparencia);
+        if self.com_uvs {
+            self.malha.uvs.push(uv.unwrap_or([[0.0; 2]; 3]));
+        }
+        self.normais.push(normalizar(n));
+    }
+
+    /// Quantos triângulos foram aceitos até agora. Só os testes usam (o contrato não diz outro uso).
+    #[cfg(test)]
+    fn triangulos(&self) -> u32 {
+        self.malha.triangulos.len() as u32
+    }
+
+    /// Fecha a malha: solta a tabela de soldagem e faz o fim de antes (aparências todas 0 viram
+    /// lista vazia, depois as arestas e a folga de memória).
+    fn terminar(self) -> MalhaMundo {
+        let MontadorDeMalha {
+            mut malha,
+            indice,
+            normais,
+            ..
+        } = self;
+        drop(indice);
+        if malha.aparencias.iter().all(|a| *a == 0) {
+            malha.aparencias.clear();
+        }
+        malha.arestas = arestas_de(&malha.triangulos, &normais);
+        drop(normais);
+        malha.enxugar();
+        malha
+    }
+}
+
 /// Um eixo do sistema local de uma peça.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EixoLocal {
@@ -982,66 +1069,30 @@ impl MalhaMundo {
     /// cada triângulo (`None` = sem UV). Se algum triângulo tem UV, a malha guarda [`uvs`](Self::uvs)
     /// para todos (os sem UV levam zeros: a aparência deles não é texturizada).
     pub fn de_sopa_com_uvs(sopa: impl IntoIterator<Item = TrianguloDeSopa>) -> Self {
-        let mut lista: Vec<([V3; 3], [u8; 4], IdAparencia)> = Vec::new();
-        let mut uvs: Option<Vec<[[f32; 2]; 3]>> = None;
+        let mut montador = MontadorDeMalha::default();
         for (tri, cor, aparencia, uv) in sopa {
-            if uv.is_some() {
-                uvs.get_or_insert_with(|| vec![[[0.0; 2]; 3]; lista.len()]);
-            }
-            if let Some(l) = uvs.as_mut() {
-                l.push(uv.unwrap_or([[0.0; 2]; 3]));
-            }
-            lista.push((tri, cor, aparencia));
+            montador.empurrar(tri, cor, aparencia, uv);
         }
-        Self::de_sopa_alinhada(lista, uvs)
+        montador.terminar()
     }
 
-    /// A sopa com a lista de UV alinhada por índice (`uvs[i]` é o do triângulo `i`; `None` = a malha
-    /// não tem UV). Quem monta a sopa só cria a lista de UV quando aparece o primeiro triângulo
-    /// texturizado, então uma decoração sem textura não paga nada por ela.
-    fn de_sopa_alinhada(
-        sopa: Vec<([V3; 3], [u8; 4], IdAparencia)>,
-        uvs: Option<Vec<[[f32; 2]; 3]>>,
-    ) -> Self {
-        let mut m = MalhaMundo::default();
-        let mut indice: HashMap<[i64; 3], u32> = HashMap::new();
-        let mut normais: Vec<V3> = Vec::new();
-        for (i, (tri, cor, aparencia)) in sopa.into_iter().enumerate() {
-            if tri.iter().any(|p| p.iter().any(|c| !c.is_finite())) {
-                continue;
-            }
-            let n = cruz(subtrair(tri[1], tri[0]), subtrair(tri[2], tri[0]));
-            if dot(n, n) < 1e-12 {
-                continue;
-            }
-            let mut ids = [0u32; 3];
-            for (i, p) in tri.iter().enumerate() {
-                let chave = [
-                    (p[0] * 1000.0).round() as i64,
-                    (p[1] * 1000.0).round() as i64,
-                    (p[2] * 1000.0).round() as i64,
-                ];
-                ids[i] = *indice.entry(chave).or_insert_with(|| {
-                    m.posicoes.push(*p);
-                    (m.posicoes.len() - 1) as u32
-                });
-            }
-            if ids[0] == ids[1] || ids[1] == ids[2] || ids[0] == ids[2] {
-                continue;
-            }
-            m.triangulos.push(ids);
-            m.cores.push(cor);
-            m.aparencias.push(aparencia);
-            if let Some(l) = uvs.as_ref() {
-                m.uvs.push(l.get(i).copied().unwrap_or([[0.0; 2]; 3]));
-            }
-            normais.push(normalizar(n));
-        }
-        if m.aparencias.iter().all(|a| *a == 0) {
-            m.aparencias.clear();
-        }
-        m.arestas = arestas_de(&m.triangulos, &normais);
-        m
+    /// Tira a folga de memória das listas (a malha montada cresceu por `push`): a capacidade de cada
+    /// vetor passa a ser o seu comprimento. O conteúdo não muda.
+    fn enxugar(&mut self) {
+        let MalhaMundo {
+            posicoes,
+            triangulos,
+            cores,
+            aparencias,
+            uvs,
+            arestas,
+        } = self;
+        posicoes.shrink_to_fit();
+        triangulos.shrink_to_fit();
+        cores.shrink_to_fit();
+        aparencias.shrink_to_fit();
+        uvs.shrink_to_fit();
+        arestas.shrink_to_fit();
     }
 
     pub fn caixa(&self) -> Caixa3 {
@@ -1664,6 +1715,7 @@ pub struct ObjetoVista {
     pub portadora: Option<Id<Chapa>>,
     /// Malha-base e transformação local → mundo quando o objeto é uma decoração que pode ser
     /// instanciada na GPU. `None` para chapas, ferragens ou objetos sem malha-base compartilhada.
+    /// A regra das cópias está em [`CenaVista::malhas_base`].
     pub instancia: Option<InstanciaDeMalha>,
     /// As arestas soltas da malha (pares de índices em `malha.posicoes`), só de modelo livre: a linha sem face que
     /// o Sombreado e o Realista desenham e que o clique por fora pega. Vazio nos outros objetos.
@@ -1689,7 +1741,9 @@ pub struct CenaVista {
     /// dele, não as da caixa do mundo. Grupo ausente: vale a caixa do mundo das peças dele.
     pub dimensoes_dos_grupos: BTreeMap<String, [f64; 3]>,
     /// Malhas-base de decorações no espaço local (mm), referenciadas por
-    /// [`ObjetoVista::instancia`] para instanciamento na GPU.
+    /// [`ObjetoVista::instancia`] para instanciamento na GPU. `CenaVista::montar` só registra a
+    /// malha-base com 2 ou mais cópias; [`filtrada`](Self::filtrada) e o teto de triângulos copiam
+    /// as bases e podem deixar 1 ou nenhuma cópia, por isso quem desenha confere a quantidade.
     pub malhas_base: Vec<MalhaMundo>,
 }
 
@@ -1750,6 +1804,20 @@ impl CenaVista {
             afastamento_do_desenho_mm: 0.0,
         });
         id
+    }
+
+    /// Acrescenta uma decoração que aparece **uma vez só** na cena: a malha local (mm) entra no
+    /// objeto já posicionada por `transformacao` (local → mundo), sem clonar, e nada vai para
+    /// [`malhas_base`](Self::malhas_base). Por isso o objeto fica sem [`ObjetoVista::instancia`].
+    pub fn adicionar_decoracao_unica(
+        &mut self,
+        referencia: ReferenciaObjeto,
+        nome: String,
+        mut malha_local: MalhaMundo,
+        transformacao: &Transformacao,
+    ) -> u32 {
+        transformar_malha_no_lugar(&mut malha_local, transformacao);
+        self.adicionar(referencia, nome, malha_local)
     }
 
     /// Registra uma malha-base no espaço local (mm) para compartilhamento entre instâncias de
@@ -2607,123 +2675,149 @@ impl CenaVista {
         type ChaveDaDecoracao = (Id<Recurso>, Option<usize>, Option<usize>);
         let mut por_cor: HashMap<ChaveDaDecoracao, IdAparencia> = HashMap::new();
         let mut texturas_do_modelo: HashMap<(Id<Recurso>, usize), u32> = HashMap::new();
-        // Malhas-base por (recurso/unidade, partes ocultas/isoladas válidas): cópias que
-        // compartilham a mesma malha local entram na GPU uma única vez (instanciamento).
-        let mut bases_por_chave: HashMap<(ChaveCena, Vec<ParteDaMalha>), Option<IdMalhaBase>> =
-            HashMap::new();
+        // Cópias de cada decoração por (recurso/unidade, partes omitidas). Só uma chave com duas ou
+        // mais cópias vira malha-base compartilhada (instanciamento na GPU); a de uma cópia só entra
+        // direto no objeto, sem guardar a base duas vezes.
+        type ChaveBase = (ChaveCena, Vec<ParteDaMalha>);
+        let mut decoracoes: Vec<(Id<ObjetoMalha>, &ObjetoMalha, ChaveBase)> = Vec::new();
+        let mut copias_por_chave: HashMap<ChaveBase, usize> = HashMap::new();
         for (id_malha, objeto) in projeto.malhas_ativas() {
             let chave_cena = ChaveCena::do_objeto(objeto);
             let Some(importada) = importadas.get(&chave_cena) else {
                 continue;
             };
-            let recurso = objeto.recurso;
             let partes = partes_ocultas_validas(importada, objeto);
             let em_quarentena = partes_em_quarentena_validas(importada, objeto);
             let mut omitidas = partes.validas;
             omitidas.extend(em_quarentena.isoladas);
             omitidas.sort_unstable();
             omitidas.dedup();
-            let chave_base = (chave_cena, omitidas.clone());
-            let base = if let Some(&existente) = bases_por_chave.get(&chave_base) {
-                existente
-            } else {
-                // Cópia da montagem de material de `cena_vista_de_importada` (miniatura do acervo): as duas
-                // têm de decidir igual. O teste `tests/decoracao_importada_igual_ao_projeto.rs` compara.
-                let malha_local = malha_da_decoracao(
-                    importada,
-                    &Transformacao::identidade(),
-                    &omitidas,
-                    &mut |material, cor, com_uv| {
-                        let textura = if com_uv {
-                            material
-                                .and_then(|i| importada.materiais.get(i))
-                                .and_then(|m| m.textura_cor_base)
-                                .filter(|&t| {
-                                    importada.texturas.get(t).is_some_and(|t| t.bytes.is_some())
-                                })
-                        } else {
-                            None
-                        };
-                        let id =
-                            *por_cor
-                                .entry((recurso, material, textura))
-                                .or_insert_with(|| {
-                                    let mat_importado =
-                                        material.and_then(|i| importada.materiais.get(i));
-                                    let nome = mat_importado
-                                        .and_then(|m| m.nome.as_deref())
-                                        .unwrap_or("Decoração");
-                                    let mut aparencia =
-                                        if let Some(mat) = mat_importado.filter(|m| m.vidro) {
-                                            // Decisão 6 (B08): material marcado `vidro` usa a aparência
-                                            // transparente do Axiordos (passe de vidro com Fresnel).
-                                            let transparencia = if mat.opacidade < 0.99 {
-                                                (1.0 - mat.opacidade.clamp(0.0, 1.0) as f32)
-                                                    .clamp(0.15, 0.95)
-                                            } else {
-                                                0.85
-                                            };
-                                            let mut a = Aparencia::opaca(
-                                                nome,
-                                                [cor[0], cor[1], cor[2]],
-                                                0.05,
-                                                0.0,
-                                            );
-                                            a.cor_base[3] = cor[3];
-                                            a.transparencia = transparencia;
-                                            a
-                                        } else {
-                                            Aparencia::opaca(
-                                                nome,
-                                                [cor[0], cor[1], cor[2]],
-                                                RUGOSIDADE_PADRAO_DECORACAO,
-                                                0.0,
-                                            )
-                                        };
-                                    let imagem = textura.and_then(|t| {
-                                        let bytes = importada.texturas.get(t)?.bytes.as_ref()?;
-                                        Some((t, bytes))
-                                    });
-                                    if let Some((t, bytes)) = imagem {
-                                        // A imagem cobre 1 mm: os UV normalizados da malha valem como estão.
-                                        aparencia.textura_cor = Some(
-                                            *texturas_do_modelo.entry((recurso, t)).or_insert_with(
-                                                || {
-                                                    let chave =
-                                                        chave_da_imagem(chaves, recurso, t, bytes);
-                                                    let imagem = ImagemDoCatalogo::com_chave(
-                                                        Arc::clone(bytes),
-                                                        chave,
-                                                    );
-                                                    cena.adicionar_textura(
-                                                        TexturaCena::de_decoracao(imagem),
-                                                    )
-                                                },
-                                            ),
-                                        );
-                                    }
-                                    cena.adicionar_aparencia(aparencia)
-                                });
-                        (id, textura.is_some())
-                    },
-                );
-                let registrada = if malha_local.triangulos.is_empty() {
-                    None
-                } else {
-                    Some(cena.registrar_malha_base(malha_local))
-                };
-                bases_por_chave.insert(chave_base, registrada);
-                registrada
-            };
-            let Some(base) = base else {
+            let chave_base = (chave_cena, omitidas);
+            *copias_por_chave.entry(chave_base.clone()).or_insert(0) += 1;
+            decoracoes.push((id_malha, objeto, chave_base));
+        }
+        // Malha local de uma decoração, sem a posição da obra: a mesma para a malha-base e para a
+        // cópia única. Cópia da montagem de material de `cena_vista_de_importada` (miniatura do
+        // acervo): as duas têm de decidir igual. O teste `tests/decoracao_importada_igual_ao_projeto.rs`
+        // compara. As aparências e as texturas entram na cena na ordem dos objetos, como antes.
+        let mut malha_local_da_decoracao = |cena: &mut CenaVista,
+                                            importada: &Arc<CenaImportada>,
+                                            recurso: Id<Recurso>,
+                                            omitidas: &[ParteDaMalha]|
+         -> MalhaMundo {
+            malha_da_decoracao(
+                importada,
+                &Transformacao::identidade(),
+                omitidas,
+                &mut |material, cor, com_uv| {
+                    let textura = if com_uv {
+                        material
+                            .and_then(|i| importada.materiais.get(i))
+                            .and_then(|m| m.textura_cor_base)
+                            .filter(|&t| {
+                                importada.texturas.get(t).is_some_and(|t| t.bytes.is_some())
+                            })
+                    } else {
+                        None
+                    };
+                    let id = *por_cor
+                        .entry((recurso, material, textura))
+                        .or_insert_with(|| {
+                            let mat_importado = material.and_then(|i| importada.materiais.get(i));
+                            let nome = mat_importado
+                                .and_then(|m| m.nome.as_deref())
+                                .unwrap_or("Decoração");
+                            let mut aparencia = if let Some(mat) = mat_importado.filter(|m| m.vidro)
+                            {
+                                // Decisão 6 (B08): material marcado `vidro` usa a aparência
+                                // transparente do Axiordos (passe de vidro com Fresnel).
+                                let transparencia = if mat.opacidade < 0.99 {
+                                    (1.0 - mat.opacidade.clamp(0.0, 1.0) as f32).clamp(0.15, 0.95)
+                                } else {
+                                    0.85
+                                };
+                                let mut a =
+                                    Aparencia::opaca(nome, [cor[0], cor[1], cor[2]], 0.05, 0.0);
+                                a.cor_base[3] = cor[3];
+                                a.transparencia = transparencia;
+                                a
+                            } else {
+                                Aparencia::opaca(
+                                    nome,
+                                    [cor[0], cor[1], cor[2]],
+                                    RUGOSIDADE_PADRAO_DECORACAO,
+                                    0.0,
+                                )
+                            };
+                            let imagem = textura.and_then(|t| {
+                                let bytes = importada.texturas.get(t)?.bytes.as_ref()?;
+                                Some((t, bytes))
+                            });
+                            if let Some((t, bytes)) = imagem {
+                                // A imagem cobre 1 mm: os UV normalizados da malha valem como estão.
+                                aparencia.textura_cor = Some(
+                                    *texturas_do_modelo.entry((recurso, t)).or_insert_with(|| {
+                                        let chave = chave_da_imagem(chaves, recurso, t, bytes);
+                                        let imagem =
+                                            ImagemDoCatalogo::com_chave(Arc::clone(bytes), chave);
+                                        cena.adicionar_textura(TexturaCena::de_decoracao(imagem))
+                                    }),
+                                );
+                            }
+                            cena.adicionar_aparencia(aparencia)
+                        });
+                    (id, textura.is_some())
+                },
+            )
+        };
+        let mut bases_por_chave: HashMap<ChaveBase, Option<IdMalhaBase>> = HashMap::new();
+        for (id_malha, objeto, chave_base) in decoracoes {
+            let Some(importada) = importadas.get(&chave_base.0) else {
                 continue;
             };
-            let id_objeto = cena.adicionar_instancia_decoracao(
-                ReferenciaObjeto::Decoracao { malha: id_malha },
-                objeto.nome.clone(),
-                base,
-                projeto.posicao_da_malha_na_obra(objeto),
-            );
+            let referencia = ReferenciaObjeto::Decoracao { malha: id_malha };
+            let transformacao = projeto.posicao_da_malha_na_obra(objeto);
+            let copias = copias_por_chave.get(&chave_base).copied().unwrap_or(0);
+            let id_objeto = if copias < 2 {
+                let malha_local =
+                    malha_local_da_decoracao(&mut cena, importada, objeto.recurso, &chave_base.1);
+                if malha_local.triangulos.is_empty() {
+                    continue;
+                }
+                cena.adicionar_decoracao_unica(
+                    referencia,
+                    objeto.nome.clone(),
+                    malha_local,
+                    &transformacao,
+                )
+            } else {
+                let base = if let Some(&existente) = bases_por_chave.get(&chave_base) {
+                    existente
+                } else {
+                    let malha_local = malha_local_da_decoracao(
+                        &mut cena,
+                        importada,
+                        objeto.recurso,
+                        &chave_base.1,
+                    );
+                    let registrada = if malha_local.triangulos.is_empty() {
+                        None
+                    } else {
+                        Some(cena.registrar_malha_base(malha_local))
+                    };
+                    bases_por_chave.insert(chave_base, registrada);
+                    registrada
+                };
+                let Some(base) = base else {
+                    continue;
+                };
+                cena.adicionar_instancia_decoracao(
+                    referencia,
+                    objeto.nome.clone(),
+                    base,
+                    transformacao,
+                )
+            };
             // Para os passes da IA: cada decoração é o seu próprio grupo, com rótulo único (o
             // mesmo conjunto dos móveis: uma decoração "Balcão" não cai no grupo do móvel
             // "Balcão"; duas cadeiras são dois grupos).
@@ -3864,10 +3958,9 @@ fn malha_da_decoracao(
 ) -> MalhaMundo {
     let eixo = matriz_de_unidade_e_eixo(importada);
     let ocultas = Ocultas::de(ocultas);
-    let mut sopa: Vec<([V3; 3], [u8; 4], IdAparencia)> = Vec::new();
-    // As UV só dos triângulos texturizados: a lista nasce no primeiro deles (os anteriores levam
-    // zeros), e sem textura nenhuma ela não existe (ver `de_sopa_alinhada`).
-    let mut uvs: Option<Vec<[[f32; 2]; 3]>> = None;
+    // Cada triângulo vai direto ao montador, sem uma lista intermediária: a soldagem e as UV (só as
+    // dos texturizados, ver `MontadorDeMalha`) saem iguais às de juntar a sopa antes.
+    let mut montador = MontadorDeMalha::default();
     for (i, no) in importada.nos.iter().enumerate() {
         let Some(malha) = no.malha.and_then(|m| importada.malhas.get(m)) else {
             continue;
@@ -3894,16 +3987,10 @@ fn malha_da_decoracao(
                 .uvs
                 .filter(|_| texturizado)
                 .map(|uvs| uvs.map(|[u, v]| [u as f32, v as f32]));
-            if uv.is_some() && uvs.is_none() {
-                uvs = Some(vec![[[0.0; 2]; 3]; sopa.len()]);
-            }
-            if let Some(l) = uvs.as_mut() {
-                l.push(uv.unwrap_or([[0.0; 2]; 3]));
-            }
-            sopa.push((v, cor, aparencia));
+            montador.empurrar(v, cor, aparencia, uv);
         }
     }
-    MalhaMundo::de_sopa_alinhada(sopa, uvs)
+    montador.terminar()
 }
 
 /// Posição de um modelo livre na obra, em mm: a do objeto com a cota do piso do ambiente dele.
@@ -3915,10 +4002,16 @@ pub fn posicao_do_modelo_livre(projeto: &Projeto, objeto: &ObjetoLivre) -> Trans
 /// aparências, UV e arestas permanecem iguais).
 fn transformar_malha(base: &MalhaMundo, t: &Transformacao) -> MalhaMundo {
     let mut malha = base.clone();
+    transformar_malha_no_lugar(&mut malha, t);
+    malha
+}
+
+/// Aplica a transformação rígida `t` às posições da malha, no próprio lugar (sem copiar a malha).
+/// É a conta única de [`transformar_malha`] e de [`CenaVista::adicionar_decoracao_unica`].
+fn transformar_malha_no_lugar(malha: &mut MalhaMundo, t: &Transformacao) {
     for p in &mut malha.posicoes {
         *p = t.aplicar(*p);
     }
-    malha
 }
 
 const COR_PADRAO_MALHA: [u8; 4] = [190, 192, 200, 255];
@@ -3945,6 +4038,269 @@ mod testes {
         );
     }
     use crate::realista::texturas::FonteTextura;
+
+    #[test]
+    fn malha_montada_nao_guarda_folga_de_memoria() {
+        // 100 triângulos sem vértice repetido: 300 posições e 100 triângulos.
+        let sopa: Vec<_> = (0..100)
+            .map(|i| {
+                let x = i as f64;
+                (
+                    [[x, 0.0, 0.0], [x, 1.0, 0.0], [x, 0.0, 1.0]],
+                    [255, 255, 255, 255],
+                    0,
+                )
+            })
+            .collect();
+        let m = MalhaMundo::de_sopa_com_aparencia(sopa);
+        assert_eq!(m.triangulos.len(), 100);
+        assert_eq!(m.posicoes.capacity(), m.posicoes.len());
+        assert_eq!(m.triangulos.capacity(), m.triangulos.len());
+    }
+
+    /// A forma de antes, para provar que a nova dá o mesmo: junta a sopa numa lista, alinha a lista
+    /// de UV e só depois solda. É a cópia do `de_sopa_com_uvs` e do `de_sopa_alinhada` de antes.
+    fn montagem_antiga(sopa: Vec<TrianguloDeSopa>) -> MalhaMundo {
+        let mut lista: Vec<([V3; 3], [u8; 4], IdAparencia)> = Vec::new();
+        let mut uvs: Option<Vec<[[f32; 2]; 3]>> = None;
+        for (tri, cor, aparencia, uv) in sopa {
+            if uv.is_some() {
+                uvs.get_or_insert_with(|| vec![[[0.0; 2]; 3]; lista.len()]);
+            }
+            if let Some(l) = uvs.as_mut() {
+                l.push(uv.unwrap_or([[0.0; 2]; 3]));
+            }
+            lista.push((tri, cor, aparencia));
+        }
+        let mut m = MalhaMundo::default();
+        let mut indice: HashMap<[i64; 3], u32> = HashMap::new();
+        let mut normais: Vec<V3> = Vec::new();
+        for (i, (tri, cor, aparencia)) in lista.into_iter().enumerate() {
+            if tri.iter().any(|p| p.iter().any(|c| !c.is_finite())) {
+                continue;
+            }
+            let n = cruz(subtrair(tri[1], tri[0]), subtrair(tri[2], tri[0]));
+            if dot(n, n) < 1e-12 {
+                continue;
+            }
+            let mut ids = [0u32; 3];
+            for (k, p) in tri.iter().enumerate() {
+                let chave = [
+                    (p[0] * 1000.0).round() as i64,
+                    (p[1] * 1000.0).round() as i64,
+                    (p[2] * 1000.0).round() as i64,
+                ];
+                ids[k] = *indice.entry(chave).or_insert_with(|| {
+                    m.posicoes.push(*p);
+                    (m.posicoes.len() - 1) as u32
+                });
+            }
+            if ids[0] == ids[1] || ids[1] == ids[2] || ids[0] == ids[2] {
+                continue;
+            }
+            m.triangulos.push(ids);
+            m.cores.push(cor);
+            m.aparencias.push(aparencia);
+            if let Some(l) = uvs.as_ref() {
+                m.uvs.push(l.get(i).copied().unwrap_or([[0.0; 2]; 3]));
+            }
+            normais.push(normalizar(n));
+        }
+        if m.aparencias.iter().all(|a| *a == 0) {
+            m.aparencias.clear();
+        }
+        m.arestas = arestas_de(&m.triangulos, &normais);
+        m.enxugar();
+        m
+    }
+
+    /// Confere que a montagem nova dá a mesma malha da forma de antes, inteira (`==`), e devolve a
+    /// malha nova para o teste olhar o resto.
+    fn igual_a_montagem_antiga(sopa: Vec<TrianguloDeSopa>) -> MalhaMundo {
+        let antiga = montagem_antiga(sopa.clone());
+        let nova = MalhaMundo::de_sopa_com_uvs(sopa);
+        assert_eq!(nova, antiga);
+        nova
+    }
+
+    const COR_DO_TESTE: [u8; 4] = [200, 100, 50, 255];
+    const UV_DO_TESTE: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+    const ZEROS_UV: [[f32; 2]; 3] = [[0.0; 2]; 3];
+
+    #[test]
+    fn montador_conta_so_os_triangulos_aceitos() {
+        let mut montador = MontadorDeMalha {
+            malha: MalhaMundo::default(),
+            indice: HashMap::new(),
+            normais: Vec::new(),
+            com_uvs: false,
+        };
+        let bom = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]];
+        let degenerado = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        montador.empurrar(bom, COR_DO_TESTE, 0, None);
+        montador.empurrar(degenerado, COR_DO_TESTE, 0, Some(UV_DO_TESTE));
+        assert_eq!(montador.triangulos(), 1, "o degenerado cai e não conta");
+        let outro = [[20.0, 0.0, 0.0], [30.0, 0.0, 0.0], [20.0, 10.0, 0.0]];
+        montador.empurrar(outro, COR_DO_TESTE, 0, None);
+        assert_eq!(montador.triangulos(), 2);
+    }
+
+    #[test]
+    fn montagem_igual_a_antiga_na_sopa_vazia() {
+        let m = igual_a_montagem_antiga(Vec::new());
+        assert!(m.triangulos.is_empty());
+        assert!(m.uvs.is_empty());
+    }
+
+    #[test]
+    fn montagem_igual_a_antiga_com_um_triangulo_sem_uv() {
+        let t = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]];
+        let m = igual_a_montagem_antiga(vec![(t, COR_DO_TESTE, 0, None)]);
+        assert_eq!(m.triangulos.len(), 1);
+        assert!(
+            m.uvs.is_empty(),
+            "sem nenhum UV, a malha não tem lista de UV"
+        );
+    }
+
+    #[test]
+    fn montagem_igual_a_antiga_so_o_segundo_com_uv() {
+        let t = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]];
+        let u = [[0.0, 0.0, 5.0], [10.0, 0.0, 5.0], [0.0, 10.0, 5.0]];
+        let m = igual_a_montagem_antiga(vec![
+            (t, COR_DO_TESTE, 0, None),
+            (u, COR_DO_TESTE, 0, Some(UV_DO_TESTE)),
+        ]);
+        assert_eq!(m.uvs, vec![ZEROS_UV, UV_DO_TESTE]);
+    }
+
+    #[test]
+    fn montagem_igual_a_antiga_primeiro_com_uv_e_segundo_sem() {
+        let t = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]];
+        let u = [[0.0, 0.0, 5.0], [10.0, 0.0, 5.0], [0.0, 10.0, 5.0]];
+        let m = igual_a_montagem_antiga(vec![
+            (t, COR_DO_TESTE, 0, Some(UV_DO_TESTE)),
+            (u, COR_DO_TESTE, 0, None),
+        ]);
+        assert_eq!(m.uvs, vec![UV_DO_TESTE, ZEROS_UV]);
+    }
+
+    #[test]
+    fn montagem_igual_a_antiga_degenerado_com_uv_antes_de_um_bom_sem_uv() {
+        // O degenerado (dois pontos iguais) tem UV e é descartado. A malha continua com lista de UV
+        // (um zero para o triângulo bom), como antes: o UV conta mesmo quando o triângulo cai.
+        let degenerado = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let bom = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]];
+        let m = igual_a_montagem_antiga(vec![
+            (degenerado, COR_DO_TESTE, 0, Some(UV_DO_TESTE)),
+            (bom, COR_DO_TESTE, 0, None),
+        ]);
+        assert_eq!(m.triangulos.len(), 1);
+        assert_eq!(m.uvs, vec![ZEROS_UV]);
+    }
+
+    #[test]
+    fn montagem_igual_a_antiga_com_ponto_nan_no_meio() {
+        let bom = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]];
+        let nan = [[0.0, 0.0, 0.0], [f64::NAN, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let outro = [[20.0, 0.0, 0.0], [30.0, 0.0, 0.0], [20.0, 10.0, 0.0]];
+        let m = igual_a_montagem_antiga(vec![
+            (bom, COR_DO_TESTE, 0, None),
+            (nan, COR_DO_TESTE, 0, Some(UV_DO_TESTE)),
+            (outro, COR_DO_TESTE, 0, None),
+        ]);
+        assert_eq!(m.triangulos.len(), 2);
+        assert_eq!(m.uvs, vec![ZEROS_UV, ZEROS_UV]);
+    }
+
+    #[test]
+    fn montagem_canto_soldado_descartado_mantem_pontos_e_uv_zerado() {
+        // O primeiro triângulo tem um canto a 0,0004 mm da origem: ele solda no mesmo ponto, vira
+        // degenerado e cai. Os pontos que ele já pôs em `posicoes` ficam, e o UV dele conta.
+        let caido = [[0.0, 0.0, 0.0], [0.0004, 0.0, 0.0], [0.0, 100.0, 0.0]];
+        let bom = [[20.0, 0.0, 0.0], [30.0, 0.0, 0.0], [20.0, 10.0, 0.0]];
+        let m = igual_a_montagem_antiga(vec![
+            (caido, COR_DO_TESTE, 0, Some(UV_DO_TESTE)),
+            (bom, COR_DO_TESTE, 0, None),
+        ]);
+        assert_eq!(m.triangulos.len(), 1);
+        assert_eq!(m.uvs, vec![ZEROS_UV]);
+        assert_eq!(
+            &m.posicoes[..2],
+            &[[0.0, 0.0, 0.0], [0.0, 100.0, 0.0]],
+            "os pontos do descartado continuam em posicoes"
+        );
+        assert_eq!(m.posicoes.len(), 5);
+    }
+
+    #[test]
+    fn montagem_solda_pontos_a_0_0004_mm_e_nao_solda_a_0_002_mm() {
+        let a = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]];
+        let b_perto = [[0.0004, 0.0, 0.0], [0.0, 10.0, 1.0], [10.0, 0.0, 1.0]];
+        let b_longe = [[0.002, 0.0, 0.0], [0.0, 10.0, 1.0], [10.0, 0.0, 1.0]];
+
+        let soldada = igual_a_montagem_antiga(vec![
+            (a, COR_DO_TESTE, 0, None),
+            (b_perto, COR_DO_TESTE, 0, None),
+        ]);
+        assert_eq!(soldada.triangulos.len(), 2);
+        assert_eq!(
+            soldada.posicoes.len(),
+            5,
+            "0,0004 mm solda com o ponto da origem"
+        );
+
+        let separada = igual_a_montagem_antiga(vec![
+            (a, COR_DO_TESTE, 0, None),
+            (b_longe, COR_DO_TESTE, 0, None),
+        ]);
+        assert_eq!(separada.posicoes.len(), 6, "0,002 mm não solda");
+    }
+
+    #[test]
+    fn montagem_igual_a_antiga_numa_grade_com_repetidos_degenerados_cor_aparencia_e_uv() {
+        // Xorshift de semente fixa: cada coordenada é um inteiro de 0 a 9 mm, então há muitos pontos
+        // repetidos e triângulos degenerados. Um em cada três leva UV.
+        fn sorteio(estado: &mut u64) -> u64 {
+            let mut x = *estado;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *estado = x;
+            x
+        }
+        let mut estado: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut sopa: Vec<TrianguloDeSopa> = Vec::new();
+        for i in 0..500 {
+            let mut t = [[0.0f64; 3]; 3];
+            for p in t.iter_mut() {
+                for c in p.iter_mut() {
+                    *c = (sorteio(&mut estado) % 10) as f64;
+                }
+            }
+            let cor = [0; 4].map(|_| sorteio(&mut estado) as u8);
+            let aparencia = (sorteio(&mut estado) % 4) as IdAparencia;
+            let uv = if i % 3 == 0 {
+                let mut u = [[0.0f32; 2]; 3];
+                for p in u.iter_mut() {
+                    for c in p.iter_mut() {
+                        *c = (sorteio(&mut estado) % 1000) as f32 / 1000.0;
+                    }
+                }
+                Some(u)
+            } else {
+                None
+            };
+            sopa.push((t, cor, aparencia, uv));
+        }
+        let m = igual_a_montagem_antiga(sopa);
+        assert!(
+            m.triangulos.len() > 100,
+            "sobrou pouco triângulo: {}",
+            m.triangulos.len()
+        );
+        assert_eq!(m.uvs.len(), m.triangulos.len());
+    }
 
     #[test]
     fn aco_casa_como_palavra_inteira_no_meio_e_no_fim_do_nome() {

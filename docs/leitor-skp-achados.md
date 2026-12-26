@@ -213,7 +213,7 @@ Importação (MB):
 O que os números dizem:
 
 1. O pico da leitura é a varredura da OpenSKP. A conversão nossa fica entre 27% e 37% desse pico (cerca de um terço).
-2. No fim da leitura do arquivo de 229 MB, 778 MB estão em uso e 2572 MB seguem com o processo: o alocador não devolve blocos com um pedaço ainda em uso.
+2. No fim da leitura do arquivo de 229 MB, 778 MB estão em uso e 2572 MB seguem com o processo: o alocador guarda os blocos livres para usar de novo. Desde 26/12/2026 a leitura pede a devolução (ver "Memória livre devolvida ao sistema").
 3. O pico da importação é ao montar a vista, depois de confirmar, e não na leitura: o pico vivo de "na vista" é 4549, 3417 e 2046 MB (arquivos de 229, 161 e 194 MB), contra 3600, 2005 e 1739 MB em "preparada".
 
 ### Conversão que consome a cena da OpenSKP (26/12/2026)
@@ -237,7 +237,7 @@ O que falta: medir no Windows com arquivo grande. A medida não inclui a placa d
 
 ### Memória livre devolvida ao sistema (26/12/2026)
 
-Depois de ler, o programa já soltou o que usou, mas o alocador guarda os blocos livres para usar de novo, e o sistema continua contando essa memória para o programa. A leitura agora pede a devolução antes de entregar a cena (`leitor_skp::memoria_livre`), em cerca de 0,1 s. Residente (MB), antes e depois:
+Depois de ler, o programa já soltou o que usou, mas o alocador guarda os blocos livres para usar de novo, e o sistema continua contando essa memória para o programa. A leitura agora pede a devolução antes de entregar a cena (`leitor_skp::memoria_livre`), em cerca de 0,1 s no Linux. Residente (MB), antes (o maior de cinco rodadas) e depois (uma rodada):
 
 | Momento | 161 MB | 194 MB | 229 MB |
 |---|---:|---:|---:|
@@ -262,7 +262,7 @@ Cinco rodadas por arquivo: memória é o maior valor, tempo é a mediana. MB = 1
 |---|---:|---:|---:|
 | Salvar (pico vivo / tempo) | 2706 MB / 5,5 s | 2122 MB / 6,8 s | 3522 MB / 8,3 s |
 | Reabrir (pico vivo / tempo) | 2102 MB / 7,3 s | 1457 MB / 4,8 s | 2874 MB / 11,7 s |
-| Pico residente do processo, do início ao fim | 4797 MB | 3532 MB | 6709 MB |
+| Pico residente do processo, do início ao fim (antes da devolução da memória livre) | 4797 MB | 3532 MB | 6709 MB |
 | `.glb` limpo hoje / com Deflate | 94 / 70 MB | 72 / 56 MB | 102 / 71 MB |
 | Gravar o `.glb` hoje / com Deflate | 0,04 / 2,0 s | 0,03 / 1,6 s | 0,05 / 2,0 s |
 | Ler o `.glb` hoje / com Deflate | 0,07 / 0,30 s | 0,06 / 0,23 s | 0,07 / 0,51 s |

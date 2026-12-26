@@ -7,7 +7,7 @@
 //! leitura não muda.
 //!
 //! No Linux com a biblioteca GNU chamamos `malloc_trim`; no Windows, `HeapSetInformation`, que alcança
-//! todos os heaps do processo, e `HeapCompact` do heap do processo. Nos outros sistemas não faz nada.
+//! os heaps de baixa fragmentação do processo, e `HeapCompact` do heap do processo. Nos outros sistemas não faz nada.
 //! Em geral, arquivo pequeno não junta memória que valha o pedido, então abaixo de [`MINIMO`] nem chamamos.
 
 /// Em geral, arquivo menor que isto não junta memória que valha o pedido.
@@ -59,8 +59,7 @@ mod sistema {
     /// `HeapOptimizeResources`, em `HEAP_INFORMATION_CLASS`.
     const HEAP_OPTIMIZE_RESOURCES: i32 = 3;
 
-    /// Mesmo layout de `HEAP_OPTIMIZE_RESOURCES_INFORMATION` (dois DWORD: versão e opções). Fica aqui
-    /// para não ligar a feature `Win32_System_SystemServices` só por causa de duas palavras.
+    /// Mesmo layout de `HEAP_OPTIMIZE_RESOURCES_INFORMATION` (dois DWORD: versão e opções).
     #[repr(C)]
     #[allow(dead_code)] // lida pelo sistema, pelo ponteiro
     struct InformacaoDeRecursos {
@@ -80,7 +79,7 @@ mod sistema {
             opcoes: 0,
         };
         // SAFETY: o ponteiro aponta para `info`, que vive até o fim desta chamada, é `repr(C)` e o tamanho
-        // passado é o dele. O heap nulo é o que a documentação da Microsoft manda para esta classe de
+        // passado é o dele. A documentação da Microsoft aceita heap nulo nesta classe de
         // informação. O retorno é ignorado.
         let _ = unsafe {
             HeapSetInformation(

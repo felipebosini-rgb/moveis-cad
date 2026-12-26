@@ -506,8 +506,8 @@ fn ler_com(
                 // Abandonada: ninguém espera o resultado, então ele sai da memória antes da vaga.
                 drop(resultado.take());
             }
-            // Devolve ao sistema a memória que o alocador guardou (só economia; nunca falha). Leva cerca
-            // de 0,1 s, e a pessoa pode cancelar nesse meio tempo.
+            // Devolve ao sistema a memória que o alocador guardou (só economia; nunca falha). No Linux leva
+            // cerca de 0,1 s, e a pessoa pode cancelar nesse meio tempo.
             memoria_livre::devolver(tamanho_arquivo);
             // Se o cancelamento chegou durante a devolução e o resultado ainda existe, ele sai agora, e a
             // devolução roda de novo, para a memória que ele segurava também voltar ao sistema.

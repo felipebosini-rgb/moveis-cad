@@ -73,10 +73,11 @@ pub(crate) fn instalar_destino_de_diagnosticos() {
 }
 
 pub use conversao::{
-    AvisoIfc, Comparacao, Contagem, Conversao, DEGRAU_GRANDE_MM, ErroAplicacao, MotivoReferencia,
-    ObjetoAConferir, OpcoesConversao, OpcoesDoRevit, ParedeSimplificada, PeitorilSimplificado,
-    PendenteDeReferencia, PontaDaParede, QUEDA_GRANDE_MM, ReferenciaLida, RelatorioConversao,
-    ResumoAplicacao, SuspeitaDoRevit, TipoObjeto, converter, converter_arquivo, converter_bytes,
+    AvisoIfc, Comparacao, Contagem, Conversao, DEGRAU_GRANDE_MM, ETIQUETA_SO_A_FORMA,
+    ErroAplicacao, MotivoReferencia, ObjetoAConferir, OpcoesConversao, OpcoesDoRevit,
+    ParedeSimplificada, PeitorilSimplificado, PendenteDeReferencia, PontaDaParede, QUEDA_GRANDE_MM,
+    ReferenciaLida, RelatorioConversao, ResumoAplicacao, SuspeitaDoRevit, TipoObjeto, converter,
+    converter_arquivo, converter_bytes,
 };
 pub use erro::{Erro, Limite};
 pub use geometria::MalhaLida;

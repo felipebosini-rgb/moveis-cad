@@ -23,7 +23,7 @@ use super::forma::{contorno_no_mundo, cota_no_mundo};
 use super::geom::{TOLERANCIA_ELEVACAO_MM, TOLERANCIA_MM, Transformacao, proximo};
 
 use super::guid::id_deterministico;
-use super::niveis::NivelLido;
+use super::niveis::{NivelLido, plausivel};
 use super::paredes::{dentro_do_limite, pontos_planta};
 use super::tipos::MotivoReferencia;
 use crate::erro::Erro;
@@ -45,6 +45,8 @@ pub(super) struct ComodoLido {
     pub comodo: Comodo,
     pub ambiente_id: Id<Ambiente>,
     pub ambiente: Ambiente,
+    /// O ambiente tem a altura do cômodo, e não o pé-direito presumido do pavimento.
+    pub altura_no_ambiente: bool,
     /// Pé-direito efetivo (o do cômodo, ou o do pavimento).
     pub pe_efetivo: f64,
 }
@@ -162,9 +164,15 @@ impl Contexto<'_> {
                     // número express: o número muda quando o programa renumera o arquivo.
                     let ambiente_id =
                         id_deterministico::<Ambiente>(&format!("ambiente-comodo#{comodo_id}"));
+                    // Com o pé-direito do pavimento presumido, a altura do próprio cômodo vale mais, se é plausível.
+                    let altura_no_ambiente =
+                        niveis[nivel].pe_presumido.is_some() && pe_direito.is_some_and(plausivel);
                     let ambiente = Ambiente {
                         nome: nome.clone(),
-                        pe_direito: niveis[nivel].pe_direito,
+                        pe_direito: match pe_direito {
+                            Some(pe) if altura_no_ambiente => pe,
+                            _ => niveis[nivel].pe_direito,
+                        },
                         ordem: 0,
                         nivel: Some(nivel_id),
                         etiquetas: Vec::new(),
@@ -187,6 +195,7 @@ impl Contexto<'_> {
                         comodo,
                         ambiente_id,
                         ambiente,
+                        altura_no_ambiente,
                         pe_efetivo,
                     });
                 }
@@ -236,7 +245,8 @@ impl Contexto<'_> {
             return Err(MotivoReferencia::BaseForaDoPisoDoNivel);
         }
         let pe_nivel = niveis[nivel].pe_direito;
-        let pe_direito = if proximo(pe, pe_nivel) {
+        // Sem repetir o pé-direito presumido: quando a pessoa o corrigir, a altura do cômodo é a do arquivo.
+        let pe_direito = if proximo(pe, pe_nivel) && niveis[nivel].pe_presumido.is_none() {
             None
         } else {
             Some(pe)

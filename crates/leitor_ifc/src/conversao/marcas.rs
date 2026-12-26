@@ -4,16 +4,19 @@
 //!
 //! A conversão junta as suspeitas de duas origens em `Conversao::a_conferir`: as dela (ponta e peitoril
 //! simplificados de risco) e as da leitura do `.rvt` (`OpcoesConversao::suspeitas_do_revit`, por GlobalId). As
-//! etiquetas só nascem na aplicação, e só no objeto que ela **cria**: o que já está no projeto fica com as
-//! etiquetas dele, então a marca que a pessoa tirou não volta (ver "Reimportação" no documento).
+//! etiquetas só nascem na aplicação, no objeto que ela **cria**. O que já está no projeto fica com as etiquetas
+//! dele, então a marca que a pessoa tirou não volta, com duas exceções: a parede que mudou no arquivo recebe de
+//! novo as suspeitas, e o nativo que o arquivo novo só traz como malha recebe [`ETIQUETA_SO_A_FORMA`] (ver
+//! "Reimportação" no documento). A marca "A DEFINIR: pé-direito" nasce do mesmo jeito.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use modelo::{
-    ETIQUETA_VEIO_DO_REVIT, Etiqueta, Id, IdQualquer, MotivoAConferir, NomeTabela, Objeto, Tx, Uuid,
+    ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_VEIO_DO_REVIT, Etiqueta, Id, IdQualquer,
+    MotivoAConferir, NomeTabela, Objeto, Tx, Uuid, VistaProjeto,
 };
 
-use super::tipos::{AvisoIfc, Conversao, ObjetoAConferir, SuspeitaDoRevit};
+use super::tipos::{AvisoIfc, Conversao, ETIQUETA_SO_A_FORMA, ObjetoAConferir, SuspeitaDoRevit};
 
 /// Cinza da marca de origem e laranja da "A CONFERIR": as mesmas cores das marcas do reconhecimento do DWG.
 const COR_DA_ORIGEM: [u8; 3] = [120, 120, 120];
@@ -137,10 +140,51 @@ impl Conversao {
     }
 }
 
+/// Se uma das `etiquetas` tem este nome.
+pub(super) fn tem_etiqueta(
+    projeto: VistaProjeto<'_>,
+    etiquetas: &[Id<Etiqueta>],
+    nome: &str,
+) -> bool {
+    etiquetas
+        .iter()
+        .any(|e| projeto.obter(*e).is_some_and(|e| e.nome == nome))
+}
+
+/// Tira de `etiquetas` as que têm este nome.
+pub(super) fn tirar_etiqueta(
+    projeto: VistaProjeto<'_>,
+    etiquetas: &mut Vec<Id<Etiqueta>>,
+    nome: &str,
+) {
+    etiquetas.retain(|e| projeto.obter(*e).is_none_or(|e| e.nome != nome));
+}
+
+/// Põe uma marca, se o objeto ainda não a tem.
+fn acrescentar(tx: &mut Tx<'_>, etiquetas: &mut Vec<Id<Etiqueta>>, nome: &str, cor: [u8; 3]) {
+    if !tem_etiqueta(tx.projeto(), etiquetas, nome) {
+        etiquetas.push(tx.etiqueta_de_nome(nome, cor));
+    }
+}
+
+/// Marca o nativo do projeto que o arquivo novo do Revit só traz como malha.
+pub(super) fn marcar_so_a_forma(tx: &mut Tx<'_>, etiquetas: &mut Vec<Id<Etiqueta>>) {
+    acrescentar(tx, etiquetas, ETIQUETA_SO_A_FORMA, COR_A_CONFERIR);
+}
+
+/// Marca o pé-direito de 2.800 mm num pavimento ou ambiente que o projeto já tinha. "Veio do Revit" vai junto: é
+/// ela que diz, da próxima vez, que o valor do projeto já passou por aqui e é da pessoa.
+pub(super) fn marcar_pe_direito(tx: &mut Tx<'_>, etiquetas: &mut Vec<Id<Etiqueta>>) {
+    acrescentar(tx, etiquetas, ETIQUETA_VEIO_DO_REVIT, COR_DA_ORIGEM);
+    acrescentar(tx, etiquetas, ETIQUETA_A_DEFINIR_PE_DIREITO, COR_A_CONFERIR);
+}
+
 /// As etiquetas de cada objeto que a aplicação cria.
 pub(super) struct Marcador {
     veio_do_revit: bool,
     motivos: HashMap<IdQualquer, Vec<MotivoAConferir>>,
+    /// Os pavimentos e ambientes com o pé-direito "A DEFINIR".
+    a_definir: HashSet<IdQualquer>,
 }
 
 impl Marcador {
@@ -152,32 +196,60 @@ impl Marcador {
         Self {
             veio_do_revit: conversao.veio_do_revit,
             motivos,
+            a_definir: conversao.pes_direitos_a_definir.keys().copied().collect(),
         }
     }
 
-    /// O objeto `id` da conversão é uma caixa no lugar da forma do Revit.
-    pub(super) fn e_caixa<T: Objeto>(&self, id: Id<T>) -> bool {
-        self.motivos
-            .get(&IdQualquer::de(id))
-            .is_some_and(|m| m.contains(&MotivoAConferir::FormaEmCaixa))
+    /// As marcas do objeto `id` da conversão, que vai entrar no projeto. Nenhuma se o arquivo não é do Revit.
+    pub(super) fn etiquetas<T: Objeto>(&self, tx: &mut Tx<'_>, id: Id<T>) -> Vec<Id<Etiqueta>> {
+        let mut etiquetas = Vec::new();
+        if self.veio_do_revit {
+            acrescentar(tx, &mut etiquetas, ETIQUETA_VEIO_DO_REVIT, COR_DA_ORIGEM);
+            self.acrescentar_suspeitas(tx, id, &mut etiquetas);
+        }
+        if self.a_definir.contains(&IdQualquer::de(id)) {
+            let nome = ETIQUETA_A_DEFINIR_PE_DIREITO;
+            acrescentar(tx, &mut etiquetas, nome, COR_A_CONFERIR);
+        }
+        etiquetas
     }
 
-    /// As marcas do objeto `id` da conversão, que vai entrar no projeto como `destino`. Nenhuma se o arquivo
-    /// não é do Revit, ou se o projeto já tem `destino`: ali valem as etiquetas do projeto.
-    pub(super) fn etiquetas<T: Objeto>(
+    /// As marcas do nativo que toma o lugar de uma malha: as que ela tinha, e as que a conversão dá a ele. A marca
+    /// "forma em caixa" fala da forma: a da malha só passa se o nativo também é uma caixa, e a da conversão só entra
+    /// se a malha não tinha vindo do Revit (se tinha, a pessoa já a viu e pode ter tirado).
+    pub(super) fn herdadas<T: Objeto>(
         &self,
         tx: &mut Tx<'_>,
         id: Id<T>,
-        destino: Id<T>,
+        da_malha: &[Id<Etiqueta>],
     ) -> Vec<Id<Etiqueta>> {
-        if !self.veio_do_revit || tx.obter(destino).is_some() {
-            return Vec::new();
-        }
+        const CAIXA: MotivoAConferir = MotivoAConferir::FormaEmCaixa;
+        let mut etiquetas = da_malha.to_vec();
         let motivos = self.motivos.get(&IdQualquer::de(id));
-        let mut etiquetas = vec![tx.etiqueta_de_nome(ETIQUETA_VEIO_DO_REVIT, COR_DA_ORIGEM)];
-        for motivo in motivos.into_iter().flatten() {
-            etiquetas.push(tx.etiqueta_de_nome(motivo.etiqueta(), COR_A_CONFERIR));
+        if !motivos.is_some_and(|m| m.contains(&CAIXA)) {
+            tirar_etiqueta(tx.projeto(), &mut etiquetas, CAIXA.etiqueta());
+        }
+        if self.veio_do_revit {
+            let ja_era = tem_etiqueta(tx.projeto(), &etiquetas, ETIQUETA_VEIO_DO_REVIT);
+            acrescentar(tx, &mut etiquetas, ETIQUETA_VEIO_DO_REVIT, COR_DA_ORIGEM);
+            for motivo in motivos.into_iter().flatten() {
+                if *motivo != CAIXA || !ja_era {
+                    acrescentar(tx, &mut etiquetas, motivo.etiqueta(), COR_A_CONFERIR);
+                }
+            }
         }
         etiquetas
+    }
+
+    /// Acrescenta as marcas de suspeita do objeto `id` da conversão que `etiquetas` ainda não tem.
+    pub(super) fn acrescentar_suspeitas<T: Objeto>(
+        &self,
+        tx: &mut Tx<'_>,
+        id: Id<T>,
+        etiquetas: &mut Vec<Id<Etiqueta>>,
+    ) {
+        for motivo in self.motivos.get(&IdQualquer::de(id)).into_iter().flatten() {
+            acrescentar(tx, etiquetas, motivo.etiqueta(), COR_A_CONFERIR);
+        }
     }
 }

@@ -34,6 +34,7 @@ mod glb;
 mod guid;
 mod marcas;
 mod niveis;
+mod parede_de_novo;
 mod paredes;
 mod referencias;
 mod reimportacao;
@@ -42,9 +43,10 @@ mod tipos;
 pub use geom::Deslocamento;
 pub use reimportacao::{Comparacao, TipoObjeto};
 pub use tipos::{
-    ABERTURAS_MAXIMAS_POR_PAREDE, AvisoIfc, Contagem, Conversao, DEGRAU_GRANDE_MM, ErroAplicacao,
-    MotivoReferencia, ObjetoAConferir, OpcoesConversao, OpcoesDoRevit,
-    PE_DIREITO_DO_ULTIMO_NIVEL_MM, PONTOS_MAXIMOS_POLILINHA, ParedeSimplificada,
+    ABERTURAS_MAXIMAS_POR_PAREDE, AvisoIfc, Contagem, Conversao, DEGRAU_GRANDE_MM,
+    ETIQUETA_SO_A_FORMA, ErroAplicacao, MotivoReferencia, ObjetoAConferir, OpcoesConversao,
+    OpcoesDoRevit, PE_DIREITO_DO_ULTIMO_NIVEL_MM, PE_DIREITO_MAXIMO_DO_REVIT_MM,
+    PE_DIREITO_MINIMO_DO_REVIT_MM, PONTOS_MAXIMOS_POLILINHA, ParedeSimplificada,
     PeitorilSimplificado, PendenteDeReferencia, PontaDaParede, QUEDA_GRANDE_MM, ReferenciaLida,
     RelatorioConversao, ResumoAplicacao, SuspeitaDoRevit, TEMPO_MAXIMO_CONVERSAO,
 };
@@ -53,7 +55,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use modelo::{Abertura, Ambiente, Comodo, Fase, Forro, Id, Nivel, Parede, Piso, PontoPlanta};
+use modelo::{
+    Abertura, Ambiente, Comodo, Fase, Forro, Id, IdQualquer, Nivel, Parede, Piso, PontoPlanta,
+};
 
 use crate::erro::Erro;
 use crate::{Controle, Leitura, Opcoes, executar_protegido, ler_arquivo, ler_bytes};
@@ -129,12 +133,19 @@ fn converter_no_texto(
     // Antes de qualquer geometria: o deslocamento vale para todos os placements.
     cx.calcular_deslocamento();
 
-    let niveis = cx.ler_niveis()?;
-    let nivel_de: HashMap<u32, usize> = niveis
+    let mut niveis = cx.ler_niveis()?;
+    let mut nivel_de: HashMap<u32, usize> = niveis
         .iter()
         .enumerate()
         .map(|(i, n)| (n.express, i))
         .collect();
+    let mut pavimento_criado = None;
+    if niveis.is_empty() && cx.opcoes.revit.criar_pavimento_que_falta {
+        let (nivel, estruturas) = cx.criar_pavimento()?;
+        pavimento_criado = Some(nivel.id);
+        nivel_de = estruturas.into_iter().map(|e| (e, 0)).collect();
+        niveis.push(nivel);
+    }
 
     let mut paredes = cx.ler_paredes(&niveis, &nivel_de)?;
     let mut resultado_vaos = cx.ler_aberturas(&paredes)?;
@@ -184,28 +195,19 @@ fn converter_no_texto(
         match (pedido, nivel) {
             (Some(nome), _) => nome.clone(),
             (None, Some(i)) if niveis_com_paredes.len() > 1 => {
-                format!("Importado do IFC ({})", niveis[i].nivel.nome)
+                aplicar::nome_do_grupo_do_nivel(&niveis[i].nivel.nome)
             }
-            (None, _) => "Importado do IFC".to_string(),
+            (None, _) => aplicar::NOME_DO_GRUPO.to_string(),
         }
     };
     let mut grupos: HashMap<(Option<usize>, String), Id<Ambiente>> = HashMap::new();
     let mut ambiente_do_grupo = |nivel: Option<usize>, nome: String| -> Id<Ambiente> {
         *grupos.entry((nivel, nome.clone())).or_insert_with(|| {
-            let (chave, pe_direito, id_do_nivel) = match nivel {
-                Some(i) => (
-                    // O Id do nível (GlobalId, ou determinístico pelo número express só sem GlobalId válido).
-                    format!("ambiente-parede#{}#{nome}", niveis[i].id),
-                    niveis[i].pe_direito,
-                    Some(niveis[i].id),
-                ),
-                None => (
-                    format!("ambiente-parede#sem-pavimento#{nome}"),
-                    PE_DIREITO_DO_ULTIMO_NIVEL_MM,
-                    None,
-                ),
+            let (pe_direito, id_do_nivel) = match nivel {
+                Some(i) => (niveis[i].pe_direito, Some(niveis[i].id)),
+                None => (PE_DIREITO_DO_ULTIMO_NIVEL_MM, None),
             };
-            let id = guid::id_deterministico::<Ambiente>(&chave);
+            let id = aplicar::id_do_grupo(id_do_nivel, &nome);
             ambientes.push((
                 id,
                 Ambiente {
@@ -252,6 +254,27 @@ fn converter_no_texto(
     // `Conversao::aplicar_com`): a cota do arquivo não serve quando o projeto já tem níveis.
     for (ordem, (_, a)) in ambientes.iter_mut().enumerate() {
         a.ordem = ordem as u32;
+    }
+
+    // O pé-direito presumido: o do pavimento e o dos ambientes dele que o repetem (o do cômodo com altura no
+    // arquivo tem a dele).
+    let presumidos: HashMap<Id<Nivel>, Option<f64>> = niveis
+        .iter()
+        .filter_map(|n| Some((n.id, n.pe_presumido?)))
+        .collect();
+    let com_altura: HashSet<Id<Ambiente>> = comodos
+        .iter()
+        .filter(|c| c.altura_no_ambiente)
+        .map(|c| c.ambiente_id)
+        .collect();
+    let mut pes_direitos_a_definir: BTreeMap<IdQualquer, Option<f64>> = presumidos
+        .iter()
+        .map(|(id, d)| (IdQualquer::de(*id), *d))
+        .collect();
+    for (id, a) in ambientes.iter().filter(|(id, _)| !com_altura.contains(id)) {
+        if let Some(distancia) = a.nivel.and_then(|n| presumidos.get(&n)) {
+            pes_direitos_a_definir.insert(IdQualquer::de(*id), *distancia);
+        }
     }
 
     let mut paredes_saida: Vec<(Id<Parede>, Parede)> = Vec::with_capacity(paredes.len());
@@ -394,6 +417,9 @@ fn converter_no_texto(
         peitoris_simplificados,
         veio_do_revit: false,
         a_conferir: Vec::new(),
+        pes_direitos_a_definir,
+        pavimento_criado,
+        pe_direito_na_faixa: cx.opcoes.revit.pe_direito_na_faixa,
         paredes_sem_fase,
         aberturas_sem_fase,
         pisos_sem_fase,
@@ -429,6 +455,9 @@ fn vazia(inicio: Instant, avisos: Vec<Aviso>) -> Conversao {
         peitoris_simplificados: Vec::new(),
         veio_do_revit: false,
         a_conferir: Vec::new(),
+        pes_direitos_a_definir: BTreeMap::new(),
+        pavimento_criado: None,
+        pe_direito_na_faixa: false,
         paredes_sem_fase: HashSet::new(),
         aberturas_sem_fase: HashSet::new(),
         pisos_sem_fase: HashSet::new(),

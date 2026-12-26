@@ -33,7 +33,7 @@ let resumo = projeto.transacao("importar IFC", |tx| {
 - `RelatorioConversao { unidade, mm_por_unidade, deslocamento_mm, zero_vertical_mm, altitude_do_site_mm, origem_do_deslocamento, tempo, contagens }`.
   `contagens` é um `BTreeMap` por tipo IFC com `Contagem { lidos, nativos, para_referencia, ignorados }`. O deslocamento
   (x, y) e o zero vertical (z) estão em "Regra de deslocamento".
-- `AvisoIfc { codigo, global_id, nome, texto }`: o código `IR001`...`IR034` (tabela abaixo), o objeto e o texto em português.
+- `AvisoIfc { codigo, global_id, nome, texto }`: o código `IR001`...`IR037` (tabela abaixo), o objeto e o texto em português.
 - `Conversao::paredes_simplificadas`: uma `ParedeSimplificada { parede, global_id, inicio, fim, trecho_cheio_mm, espessura_mm }` por
   parede nativa com a ponta em degrau simplificada (as do `IR030`). Vazia sem a opção do Revit.
   Cada ponta é uma `PontaDaParede`: `Reta`, `Degrau(mm)` ou `CorteObliquo`. `tem_degrau_e_corte_obliquo()`,
@@ -44,8 +44,11 @@ let resumo = projeto.transacao("importar IFC", |tx| {
   opção do Revit.
 - `Conversao::a_conferir`: um `ObjetoAConferir { objeto, motivo }` por marca "A CONFERIR" que a aplicação vai pôr, e
   `Conversao::veio_do_revit`, que liga a marca de origem. Vazio e `false` sem `OpcoesDoRevit::marcar` (ver "`marcar`").
+- `Conversao::pes_direitos_a_definir`: os pavimentos e ambientes que entram com 2.800 mm "A DEFINIR", com a distância que não serviu.
+  `Conversao::pavimento_criado`: o pavimento que o arquivo não tinha. Vazios sem as opções do Revit.
 - `PendenteDeReferencia { id_express, global_id, tipo_ifc, nome, motivo }`: o que não virou objeto nativo, e por quê.
-- `ResumoAplicacao { niveis, ambientes, comodos, paredes, aberturas, pisos, forros, referencias, recursos, reatribuidos, avisos }`.
+- `ResumoAplicacao { niveis, ambientes, comodos, paredes, aberturas, pisos, forros, referencias, recursos, reatribuidos, atualizados, mantidos, comparacao, avisos }`.
+  `comparacao` é a conta da prévia, feita pela própria aplicação.
   `aplicar(tx, registrar)` devolve `ErroAplicacao<E>`: `Modelo(modelo::Erro)` ou `Registro(E)`, o erro do registrador.
 - `OpcoesConversao` tem o tempo máximo (`tempo_maximo`, o da leitura), a trava de leituras simultâneas (a mesma vaga da leitura),
   a profundidade de placements (64), os pontos de polilinha (`modelo::MAX_PONTOS_CONTORNO`, 5000), as aberturas por parede (256) e
@@ -212,16 +215,20 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `IR022` | Malha de referência sem os furos: o elemento tem mais aberturas que a malha aplica (256), ou um vão com mais de 32 itens (`ITENS_MAXIMOS_DO_VAO`). Sai um aviso por elemento (com o GlobalId) e um com o relatório da geração (etapa 0), sem GlobalId. As aberturas dele saem com `IR020` |
 | `IR023` | Região do revestimento (piso ou forro) que sai do contorno do cômodo: o revestimento segue nativo com a região do arquivo, para conferir. O modelo aceita essa região (projeto antigo abre); antes, o revestimento ia para referência (`ContornoForaDoComodo`) |
 | `IR024` | Vão de laje que cruza só parte da espessura (rebaixo, `.RECESS.`): não vira furo passante; fica de fora (ignorado) e a laje segue nativa. Vão que não cruza a laje continua fazendo a laje ir para referência (`VaoNaoNativoNaParede`) |
-| `IR025` | Objeto de malha de referência com o mesmo GlobalId de um pilar, viga ou laje (importação anterior ao nativo): a malha sai na aplicação e o nativo entra no lugar, com o nome, as etiquetas e o ambiente que a pessoa deu à malha; o .glb da malha sai junto, se nenhuma outra malha o cita; a prévia conta como mudança do tipo. O aviso traz o nome do projeto |
-| `IR026` | Pé-direito do ambiente no arquivo difere do pé-direito do projeto na reimportação: mantido o do projeto (o pé-direito é campo do projeto; ver "Reimportação") |
+| `IR025` | Objeto de malha de referência com o mesmo GlobalId de um objeto que agora vem nativo (parede, abertura, cômodo, piso, forro, pilar, viga ou laje): a malha sai na aplicação e o nativo entra no lugar, com o nome, as etiquetas e o ambiente que a pessoa deu à malha (a parede, a abertura, o piso e o forro não têm nome: se o da malha era da pessoa, o texto diz que saiu); o .glb da malha sai junto, se nenhuma outra malha o cita; a prévia conta como mudança do tipo. O aviso traz o nome do projeto |
+| `IR026` | Pé-direito do ambiente no arquivo difere do pé-direito do projeto na reimportação: mantido o do projeto (o pé-direito é campo do projeto; ver "Reimportação"). Com `OpcoesDoRevit::pe_direito_na_faixa`, também o do pavimento que a pessoa corrigiu |
 | `IR027` | Laje de cobertura (`.ROOF.` ou agregada a `IfcRoof`) ou de patamar (`.LANDING.`, ou agregada a escada): não é laje estrutural e vai como malha de referência, para a geometria não sumir (a leitura nativa de cobertura ainda não existe). Se o projeto já tem a cobertura (ou a escada) cujo Id é o GlobalId do `IfcRoof` (ou do `IfcStair`), a malha não entra de novo (ida e volta do Axiordos), na aplicação e na prévia; o aviso sai na aplicação |
-| `IR028` | Reimportação: o elemento que o arquivo agora traz como malha de referência é nativo no projeto (mesmo UUID de parede, abertura, pilar, viga, laje, cobertura, escada, cômodo, piso ou forro). Fica o nativo; a malha não entra, para não haver duas cópias, e a geometria do arquivo para esse objeto é descartada (o aviso diz qual objeto é, e que o do projeto pode estar desatualizado: para trazer a versão do arquivo, apagar o objeto e reimportar). A prévia conta como **conflito**, não como mudança |
+| `IR028` | Reimportação: o elemento que o arquivo agora traz como malha de referência é nativo no projeto (mesmo UUID de parede, abertura, pilar, viga, laje, cobertura, escada, cômodo, piso ou forro). Fica o nativo; a malha não entra, para não haver duas cópias, e a geometria do arquivo para esse objeto é descartada (o aviso diz qual objeto é, e que o do projeto pode estar desatualizado: para trazer a versão do arquivo, apagar o objeto e reimportar). A prévia conta como **conflito**, não como mudança. Só se os dois vieram do Revit, o nativo ganha a marca "A CONFERIR: o Revit agora traz só a forma", e isso é uma mudança |
 | `IR029` | Só com `OpcoesDoRevit::eixo_pela_espessura`: o arquivo não diz qual lado da parede é a espessura. O lado maior entra como comprimento; com os lados iguais (0,1 mm), o X do placement. Só para parede que fica nativa |
 | `IR030` | Só com `OpcoesDoRevit::aceitar_pontas_em_degrau`: a parede entrou reta até o ponto mais distante da ponta em degrau. O texto traz a forma da ponta do início e da do fim (ponta reta, degrau de N mm ou corte oblíquo). Só para parede que fica nativa |
 | `IR031` | Só com `OpcoesDoRevit::aceitar_furos_do_revit`: o fundo do furo é inclinado, e o peitoril entrou pela altura do trecho plano. O texto traz a queda, em mm. Só para abertura que fica nativa |
 | `IR032` | Só com `OpcoesDoRevit::aceitar_furos_do_revit`: vão sem porta nem janela que só encosta na parede e não a corta: ignorado, e a parede segue nativa. Só para parede que fica nativa |
 | `IR033` | Só com `OpcoesDoRevit::marcar`: o elemento foi marcado "A CONFERIR" a pedido da leitura do `.rvt`. O texto traz o motivo e, se houver, a diferença em mm. Um por GlobalId e motivo |
 | `IR034` | Só com `OpcoesDoRevit::marcar`: quantos pedidos de conferência não acharam o objeto, sem GlobalId ou de elemento que não entrou na conversão. Um por arquivo |
+| `IR036` | Só com `OpcoesDoRevit::pe_direito_na_faixa`: a distância até o próximo pavimento não está entre 2 e 6 m. Entram 2.800 mm, com a marca "A DEFINIR: pé-direito". O texto traz a distância. Um por pavimento |
+| `IR037` | Só com `OpcoesDoRevit::criar_pavimento_que_falta`: o arquivo não tem pavimento, e entrou um só. O texto traz a cota, de onde ela saiu e quantas paredes (ou elementos) têm a base nela |
+
+`IR035` está reservado para outra regra.
 
 ## Opções do Revit
 
@@ -483,6 +490,45 @@ Nenhum motivo passa de 11% das paredes. Fora delas, "forma em caixa" pega quase 
 motivo. "Conferido" tira só a marca daquele motivo, e "Conferir os N" tira a do grupo inteiro num passo de desfazer só. Parede (nativa ou em
 referência) e abertura não têm o botão do grupo: na nativa a marca segura o PDF final, e a conferência é uma a uma. Esses passos só mudam
 etiquetas, que a cena 3D não lê: ela não é remontada (num escritório com 11.906 malhas, o clique caiu de cerca de 430 ms para 5 ms).
+
+### `pe_direito_na_faixa`
+
+O pé-direito do pavimento é a distância até o próximo (`Axiordos.PeDireito`, quando existe, vale mais). No Revit muito nível não é piso:
+nível do mar, fundação, topo de laje, platibanda. Com a opção, a distância só vale de **2.000 a 6.000 mm**, com os limites. Fora disso
+entram 2.800 mm com a etiqueta **"A DEFINIR: pé-direito"** (`modelo::ETIQUETA_A_DEFINIR_PE_DIREITO`, a mesma do reconhecimento do DWG)
+e o aviso `IR036`. O **último pavimento** já levava 2.800 mm com o `IR003`; com a opção leva também a etiqueta. A distância que passava do
+limite do modelo fazia o pavimento ser ignorado (`IR016`); com a opção ele entra, com os 2.800 mm.
+
+- A etiqueta vai no pavimento e nos ambientes que repetem o pé-direito dele. Salvar o nível no programa corrige todos e tira as etiquetas.
+- O cômodo guarda sempre a altura que o arquivo dá a ele, mesmo se for igual aos 2.800 mm: corrigir o pavimento não a muda. Se ela está na
+  faixa, o ambiente do cômodo também a recebe, sem etiqueta.
+
+| Projeto | Pavimentos | "A DEFINIR" | Distâncias que não servem (mm) |
+|---|---:|---:|---|
+| Habitação de concreto, obra e licença | 8 | 3 | 47.300 e 1.770 |
+| Habitação de madeira, obra e licença | 8 | 3 | 47.300 e 1.770 |
+| Escritório de concreto, obra e licença | 10 | 4 | 51.000, 700 e 800 |
+| Escritório de madeira, obra | 10 | 5 | 51.000, 700, 800 e 6.061 |
+| Exemplo avançado da Autodesk | 5 | 2 | 600 |
+| Snowdon, arquitetura | 18 | 14 | 13, de 330 a 1.676 |
+
+A conta inclui o último pavimento. Os 6.061 mm do escritório de madeira são de um andar de verdade, 61 mm acima do limite. O número de cômodos
+nativos não muda em nenhum.
+
+### `criar_pavimento_que_falta`
+
+Sem pavimento no arquivo, nada vira nativo (`SemPavimento`). Com a opção entra um só, "Pavimento criado na importação", com 2.800 mm a definir e
+o aviso `IR037`. Tudo o que está no projeto, no terreno ou no prédio, ou solto, é dele.
+
+- **Cota**: a da base mais baixa das paredes; sem parede, a dos outros elementos; sem nada que se meça, zero. A base sai da extrusão ou da malha
+  de faces; o elemento de outra forma não entra na conta.
+- **Id**: sai do GlobalId do `IfcProject` (ou do terreno, ou do prédio). Trazer o arquivo de novo não cria outro, e o nome que a pessoa deu fica. A
+  cota segue o arquivo.
+- **Parede perdida muito abaixo**: leva o pavimento junto, e as outras ficam em referência (`BaseForaDoPisoDoNivel`). Não há regra que a
+  descarte; o `IR037` mostra a cota e quantas paredes estão nela.
+
+Na amostra de estrutura da Autodesk, a única sem pavimento, a cota é -2.700 mm, com 4 das 9 paredes nela. Viram nativos 2 paredes, 106 vigas e
+5 lajes; antes, nada.
 
 ## Regra de Ids
 
@@ -822,13 +868,18 @@ imprime as paredes nativas com a opção de trapézio desligada. Os IFC do corpu
 
 Quando o arquivo já foi importado e a pessoa importa a versão nova, a comparação é pelo Id, que é o UUID do GlobalId (ver "Regra de Ids"). Código: `crates/leitor_ifc/src/conversao/reimportacao.rs`.
 
-- **Prévia**: `Conversao::comparar(&projeto)` devolve, por tipo, quantos objetos **entram** (o Id não existe no projeto) e quantos **mudam**; quantos ficam **iguais**; e os **conflitos** (o arquivo traz como malha o que o projeto tem como nativo, ver `IR028`). Conflito não conta em `nada_a_aplicar`: aplicar não muda nada, e a prévia converge. Não muda o projeto.
-- **Campos do projeto que não voltam do arquivo**: etiquetas (de todos os tipos); código e ordem do ambiente e ordem do nível; **nome e pé-direito do ambiente** (a pessoa pode renomear ou editar o pé-direito; se o arquivo traz outro valor, sai o aviso `IR026` e vale o do projeto); **nome de pilar, viga e laje**; ambiente do cômodo, da parede, do pilar, da viga, da laje e da malha (a pessoa pode reagrupar); **medidas travadas do cômodo** (`Comodo::medidas_travadas`, as medidas conferidas na obra, desde o formato 25: o arquivo não as traz, então ficam as do projeto, mesmo se o contorno do arquivo mudou, e a reimportação com as mesmas medidas conta como **mantida**, não como mudança); material de piso e forro; dicas, partes ocultas e mm por unidade da malha. Os demais campos vêm do arquivo. Um objeto que só difere nesses campos conta como **igual**.
-- **Marcas do Revit** (`OpcoesDoRevit::marcar`): são etiquetas, então valem as do projeto. A marca "A CONFERIR" que a pessoa tirou não volta; a suspeita nova num objeto que já está no projeto sai só no aviso `IR033`, sem marca; e o objeto trazido antes de a marca existir não ganha "Veio do Revit". Só o objeto que entra agora é marcado. O pilar, a viga ou a laje que entra no lugar de uma malha herda as etiquetas dela, menos "forma em caixa" se o nativo não é uma caixa.
+- **Prévia**: `Conversao::comparar(&projeto)` devolve, por tipo, quantos objetos **entram** (o Id não existe no projeto) e quantos **mudam**; quantos ficam **iguais**; os **conflitos** (o arquivo traz como malha o que o projeto tem como nativo, ver `IR028`); e, dos que mudam, quantos **vieram de IFC** (`vieram_de_ifc`: não têm "Veio do Revit" e serão atualizados pelo arquivo do Revit). Conflito não conta em `nada_a_aplicar`. Não muda o projeto: é a própria aplicação, ensaiada numa cópia que se joga fora, então não há duas contas que possam divergir. `ResumoAplicacao::comparacao` traz a mesma conta depois de aplicar.
+- **Malha que agora vem nativa** (todo IFC): o nativo entra no lugar da malha, com o mesmo Id e o aviso `IR025`, e a prévia conta uma mudança do tipo do nativo. Ele herda as etiquetas da malha e o que mais a pessoa deu a ela: o cômodo, o nome e o ambiente; a parede, o ambiente; o pilar, a viga e a laje, os dois. O nome que a conversão gera ("Sala (IfcSpace)") e o ambiente "Importado do IFC" não são da pessoa, e no cômodo e na parede não passam. O .glb sai se ninguém mais o cita, como o da malha que mudou de forma.
+- **Nativo que agora vem em malha**: fica o nativo, com o `IR028`. Se ele e o arquivo são do Revit, ganha a etiqueta **"A CONFERIR: o Revit agora traz só a forma"** (`ETIQUETA_SO_A_FORMA`), que sai sozinha se o Revit voltar a trazê-lo nativo. Se a pessoa a tirar e trouxer o mesmo arquivo de novo, ela volta: o projeto não guarda que isso já foi conferido.
+- **Parede que mudou**: se a parede do arquivo do Revit ocupa outro lugar (os quatro cantos), ou tem outra altura ou outro nível, por mais de 0,1 mm, as marcas de suspeita que a conversão dá a ela voltam, mesmo que a pessoa as tenha tirado. O que é da pessoa (ambiente, fase, etiquetas) não conta, nem a troca da linha de referência com o corpo no mesmo lugar. A comparação é entre o arquivo e o projeto, porque a medida do arquivo anterior não fica guardada: a parede que a pessoa esticou volta à medida do arquivo e é marcada.
+- **Parede invertida** (início e fim trocados no arquivo novo, todo IFC): a parede fica no sentido do projeto, e as aberturas dela são escritas nele; o que só inverteu não conta como mudança. Se a linha de referência passou para a outra face, o sentido que a pessoa deu à porta é convertido, também o da porta que o arquivo não tem. Um prédio girado em 180 graus não se distingue de uma inversão: ali o sentido dado à mão fica na ponta antiga. Código: `parede_de_novo.rs`.
+- **Pé-direito no arquivo do Revit** (`pe_direito_na_faixa`): o valor presumido nunca passa por cima do que está no projeto, e a etiqueta que a pessoa tirou não volta. O pavimento segue o arquivo se ninguém o corrigiu, isto é, se o pé-direito dele no projeto é a distância até o próximo; senão fica o do projeto, com o `IR026`. Se o arquivo novo traz um valor que serve, ele resolve a etiqueta pendente. No projeto importado sem a opção, a distância que não serve vira 2.800 mm a definir. Se um forro do arquivo não cabe no pé-direito corrigido, o cômodo dele fica com o do arquivo.
+- **Campos do projeto que não voltam do arquivo**: etiquetas (de todos os tipos); código e ordem do ambiente e ordem do nível; **nome e pé-direito do ambiente** (a pessoa pode renomear ou editar o pé-direito; se o arquivo traz outro valor, sai o aviso `IR026` e vale o do projeto); **nome de cômodo, pilar, viga e laje**; ambiente do cômodo, da parede, do pilar, da viga, da laje e da malha (a pessoa pode reagrupar); **medidas travadas do cômodo** (`Comodo::medidas_travadas`, as medidas conferidas na obra, desde o formato 25: o arquivo não as traz, então ficam as do projeto, mesmo se o contorno do arquivo mudou, e a reimportação com as mesmas medidas conta como **mantida**, não como mudança); material de piso e forro; dicas, partes ocultas e mm por unidade da malha. Os demais campos vêm do arquivo. Um objeto que só difere nesses campos conta como **igual**.
+- **Marcas do Revit** (`OpcoesDoRevit::marcar`): são etiquetas, então valem as do projeto. A marca "A CONFERIR" que a pessoa tirou não volta, a não ser na parede que mudou; nos outros tipos, a suspeita nova sai só no aviso `IR033`, sem marca; e o objeto trazido antes de a marca existir, ou de um IFC, não ganha "Veio do Revit". O nativo que entra no lugar de uma malha herda as etiquetas dela, menos "forma em caixa" se ele não é uma caixa, e ganha "Veio do Revit" e as suspeitas da conversão.
 - **Parede sem nível em projeto antigo**: a parede gravada sem nível vale o nível efetivo, o do ambiente dela ou, sem ele, o mais baixo do arquivo (`nivel_da_parede(p).or(mais_baixo)`), na prévia e na aplicação. Se o arquivo a põe nesse nível, não conta como mudança.
 - **Malha de referência**: muda se o nome, a posição ou o conteúdo do .glb mudam (SHA-256 do conteúdo contra o hash do recurso do projeto).
 - **Aplicação**: `Conversao::aplicar_reimportacao(tx, registrar)`, numa transação só (um desfazer). Igual: não é tocado. Mudou: trocado no lugar (`substituir`). Entrou: inserido com o mesmo Id. Não há IR012 nem Id novo nesse caminho.
-- **Ambiente**: o Id do ambiente do cômodo sai do Id do cômodo, e o do grupo "Importado do IFC" do Id do nível (ambos do GlobalId, não do número express). Nome, código, ordem, etiquetas e pé-direito do ambiente são do projeto depois da importação. O nível do ambiente segue o arquivo (se o arquivo muda o pavimento, o ambiente vai com ele), mas o pé-direito do ambiente não acompanha o pavimento: se o arquivo traz outro valor, sai o aviso `IR026` e vale o do projeto (`preservar_ambiente`). O pé-direito do nível é outro campo, vindo do arquivo.
+- **Ambiente**: o Id do ambiente do cômodo sai do Id do cômodo, e o do grupo "Importado do IFC" do Id do nível (ambos do GlobalId, não do número express). Nome, código, ordem, etiquetas e pé-direito do ambiente são do projeto depois da importação. O nível do ambiente segue o arquivo (se o arquivo muda o pavimento, o ambiente vai com ele), mas o pé-direito do ambiente não acompanha o pavimento: se o arquivo traz outro valor, sai o aviso `IR026` e vale o do projeto (`preservar_ambiente`). O pé-direito do nível é outro campo, vindo do arquivo (no arquivo do Revit, ver acima).
 - **Fase de parede, abertura, piso e forro**: a conversão guarda quando a fase não veio do arquivo (`Axiordos.Fase` nem `Pset_*Common.Status`). Na primeira importação entra como `Existente`; na reimportação, quando ausente no arquivo, preserva a fase marcada no projeto (e sobrescreve quando o arquivo traz `Status` ou `Axiordos.Fase`).
 - **Não há "saiu"**: o que está no projeto e não está no arquivo novo fica como está. Mostrar o que saiu exige guardar de qual arquivo IFC cada objeto veio, o que muda o formato `.axarq`. Decisão pendente com o Felipe (card da etapa 2).
 - **Escolha de níveis**: `Conversao::so_niveis(&[Id<Nivel>])` mantém os níveis escolhidos; um ambiente sem nível fica; cômodo, parede, abertura, piso, forro e malha seguem o que os contém. Os avisos e o relatório continuam os do arquivo inteiro.

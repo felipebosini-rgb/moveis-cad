@@ -214,6 +214,21 @@ O que os números dizem:
 2. No fim da leitura do arquivo de 229 MB, 778 MB estão em uso e 2572 MB seguem com o processo: o alocador não devolve blocos com um pedaço ainda em uso.
 3. O pico da importação é ao montar a vista, depois de confirmar, e não na leitura: o pico vivo de "na vista" é 4549, 3417 e 2046 MB (arquivos de 229, 161 e 194 MB), contra 3600, 2005 e 1739 MB em "preparada".
 
+### Conversão que consome a cena da OpenSKP (26/12/2026)
+
+A conversão passou a receber a cena da OpenSKP por valor: cada malha, nó e textura sai da memória logo depois de convertido, e `LeituraCena` não devolve mais a cena original. Memória viva na leitura, antes e depois (MB):
+
+| Etapa da leitura | 161 MB | 194 MB | 229 MB |
+|---|---:|---:|---:|
+| Conversão (pico vivo) | 687 → 436 | 643 → 440 | 987 → 806 |
+| Fim da conversão (vivos) | 687 → 424 | 643 → 408 | 987 → 611 |
+| Medição das chapas (pico vivo) | 788 → 521 | 721 → 464 | 1236 → 854 |
+| Resultado entregue (vivos) | 557 → 293 | 463 → 228 | 778 → 402 |
+
+O que não mudou: o pico da leitura (é a varredura da OpenSKP, antes da conversão) e a memória viva em todas as etapas da importação pelo programa, que já soltava a cena original. A memória residente ficou praticamente igual: até 10 MB de diferença na leitura e até 116 MB, para mais e para menos, na importação. A cena, o `.glb` limpo e o laudo dos três arquivos saíram iguais aos de antes. As tabelas acima são de antes desta mudança.
+
+Desligar as linhas soltas da OpenSKP (`include_curve_sets`) foi medido e descartado: economiza de 1 a 4 MB e tira um aviso útil.
+
 Como repetir: os comandos estão no parágrafo "Medida de memória por etapa" do [README do `leitor_skp`](../crates/leitor_skp/README.md).
 
 O que falta: medir no Windows com arquivo grande. A medida não inclui a placa de vídeo nem a janela.

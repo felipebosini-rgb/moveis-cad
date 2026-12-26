@@ -63,6 +63,9 @@
             color: var(--creme);
         }
         .barra h1 { font-size: 22px; margin: 0; font-weight: 700; }
+        /* Um `button` sem cor usa a do navegador: preta no Chromium e azul no Safari do iOS. Herdar o texto da página
+           cobre todos; as classes que têm cor (`.botao`, `.aba`, `.escolha`...) continuam ganhando. */
+        button { color: inherit; }
         .botao {
             position: relative;
             display: inline-flex;
@@ -571,7 +574,7 @@
         .tecla { min-height: 44px; min-width: 44px; font-size: 20px; border: 1px solid #d8d2c4; border-radius: 8px; background: #fff; color: var(--texto); }
         .tecla-larga { grid-column: 1 / -1; }
         .campos-medida { display: flex; gap: 8px; }
-        .campo-medida { flex: 1 1 0; min-height: 44px; display: flex; flex-direction: column; align-items: flex-start; padding: 4px 8px; border: 2px solid #d8d2c4; border-radius: 8px; background: #fff; font-size: 14px; }
+        .campo-medida { flex: 1 1 0; min-height: 44px; display: flex; flex-direction: column; align-items: flex-start; padding: 4px 8px; border: 2px solid #d8d2c4; border-radius: 8px; background: #fff; color: var(--texto); text-align: left; font-size: 14px; }
         .campo-medida.ativo { border-color: var(--azul); }
         .campo-medida strong { font-size: 28px; font-weight: 700; }
         /* O painel de uma abertura na parede: grade de 6 colunas; cada linha leva a sua classe de largura (campo-col-N). */
@@ -603,6 +606,34 @@
         .grade-de-tipos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
         .grade-de-tipos .escolha { font-size: 15px; padding: 0 6px; line-height: 1.15; }
         .painel-rotulo + .grade-de-tipos { margin-top: -4px; }
+        /* Celular (até 600 px; iPhone em retrato, 375 e 402 px). O painel é preso à janela (`fixed`), e não à folha: a
+           folha começa a 356 px do alto da página, e no iPhone o pé dela (e do painel) ficava abaixo da janela, com o
+           teclado cortado. Com o painel preso, a página ganha uma sobra abaixo da folha para rolar até o desenho aparecer
+           por cima dele; a folha continua do mesmo tamanho. O rodapé do painel cabe
+           numa linha, os rótulos dos campos cabem numa linha e o teclado inteiro fica no miolo. As teclas continuam com
+           44 px de altura no mínimo. */
+        @media (max-width: 600px) {
+            .painel-croqui, .painel-croqui.painel-esquerda, .painel-croqui.painel-em-cima {
+                position: fixed; top: auto; left: 8px; right: 8px;
+                bottom: calc(8px + env(safe-area-inset-bottom));
+                width: auto; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px - env(safe-area-inset-bottom));
+                z-index: 5;
+            }
+            /* Sobra invisível abaixo da folha, só para a página rolar até o desenho aparecer por cima do painel. É
+               `absolute`: aumenta a rolagem e não muda o tamanho da folha. 500 px é a altura mínima da folha. */
+            .folha-caixa:has(> .painel-croqui)::after {
+                content: ""; position: absolute; top: 100%; left: 0; width: 1px;
+                height: max(0px, calc(100vh - 500px)); height: max(0px, calc(100dvh - 500px));
+                pointer-events: none;
+            }
+            .painel-croqui .painel-acoes { gap: 6px; }
+            .painel-croqui .painel-acoes .botao { padding: 0 10px; font-size: 16px; }
+            .painel-croqui .campo-medida { font-size: 12px; padding: 4px 6px; }
+            .painel-croqui .campo-medida strong { font-size: 24px; }
+            .painel-croqui .teclado-medida { gap: 6px; }
+            /* A pergunta de fechar a aba fica por cima do painel preso (z-index 5), e não atrás dele. */
+            .confirmar-fechar { position: relative; z-index: 6; }
+        }
         .rodape {
             position: fixed;
             left: 0;

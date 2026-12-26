@@ -100,6 +100,25 @@
 //  46e (contrato Q3e, passo 4): o contorno de dentro de B cabe no retângulo de B, e tocar no centro abre "Balcão";
 //  46h: móvel largo (1200 a 3800) em 1180 x 820: o painel da divisória não cruza a peça nem a cota, e o campo diz 300;
 //  46f e 46g: o teclado inteiro (`conferirTeclas43e`) além do rodapé; 46g exige o título "Balcão" no painel de A;
+//  47 (cor dos botões): nenhum botão visível com a cor do navegador (rgb(0, 0, 0)), nem com a que o navegador dá a um
+//      botão desabilitado sem classe (medida na própria página). Em 1180 x 820 (iPad, o tamanho da página do bloco): a lista
+//      de projetos (com um projeto salvo), o painel do móvel ("Balcão", pelo vão), o da divisória, o "Móvel novo" (pelo
+//      contorno), a grade "Marcar ponto" e a planta com o painel da porta; no painel do móvel, o campo na cor do texto
+//      (rgb(29, 29, 27)). Em 402 x 714 (iPhone): só a planta com o painel da porta, depois de trocar o tamanho. 375 x 667
+//      não entra no bloco 47;
+//  47b (iPhone, 402 x 714 e 375 x 667; capturas com deviceScaleFactor 2): o painel do balcão com um campo ativo e sem
+//      erro (as teclas inteiras e sem rolar, "Apagar", "Cancelar" e "Confirmar" numa linha, com 44 px ou mais, e o rótulo
+//      "Do canto esquerdo (mm)" numa linha em 402);
+//  47c (iPhone, só 402 x 714): com erro (largura 3000), a frase, as 13 teclas inteiras e sem rolar, e os três botões;
+//  47d (iPhone, só 402 x 714): a divisória com "Medidas do móvel", "Tirar", "Cancelar" e "Confirmar" inteiros;
+//  47h (iPhone, só 402 x 714; a segunda, com erro): o "×" de uma aba com alteração não salva abre a pergunta por cima do
+//      painel preso, com os três botões inteiros e cada um no próprio centro; "Cancelar" da pergunta a tira, e o painel
+//      fica com o que estava digitado;
+//  47i (iPhone, 402 x 714 e 375 x 667): o painel "Corrigir medida" da cota de parede inteiro na janela, com as teclas, a
+//      caixa "Travar esta medida", "Cancelar" e "Aplicar";
+//  47e, 47f, 47g (iPhone, 402 x 714; 47e também em 440 x 956): a folha com o mesmo tamanho antes do toque e com o painel
+//      aberto; com o painel aberto e a página rolada ao fim, o painel no lugar e a folha a 60 px ou menos do alto; "Cancelar"
+//      e "Voltar para a planta" alcançável ao rolar para o alto; o painel de medida da planta inteiro na janela, com as teclas;
 //  43e, acréscimo (1024 x 768, com o aéreo): o "0" e a vírgula são conferidos rolando o miolo (`conferirRolagem43e`);
 //  os blocos 3, 14 e 28 também rodam "(com movimento)", com o mesmo corpo (a passagem anima de verdade);
 //  por último: nenhum erro no console.
@@ -205,9 +224,14 @@ function ligarErros(pagina, erros) {
   });
 }
 
-async function novoContexto(navegador, movimento = false) {
+async function novoContexto(navegador, movimento = false, escala = 1) {
   // com movimento, a passagem anima (blocos 40 e os repetidos "(com movimento)"); sem, a passagem nem começa
-  const contexto = await navegador.newContext({ ...OPCOES_IPAD, reducedMotion: movimento ? 'no-preference' : 'reduce' });
+  // `escala` é o deviceScaleFactor (2 para as capturas nítidas do bloco 47); a medida em px da página não muda
+  const contexto = await navegador.newContext({
+    ...OPCOES_IPAD,
+    deviceScaleFactor: escala,
+    reducedMotion: movimento ? 'no-preference' : 'reduce',
+  });
   await contexto.addInitScript(GANCHO);
   return contexto;
 }
@@ -388,10 +412,10 @@ async function paginaNova(contexto, erros) {
   return pagina;
 }
 
-async function bloco(nome, corpo, { movimento = false } = {}) {
+async function bloco(nome, corpo, { movimento = false, escala = 1 } = {}) {
   if (SO && !nome.startsWith(SO)) return;
   blocosRodados += 1;
-  const contexto = await novoContexto(navegador, movimento);
+  const contexto = await novoContexto(navegador, movimento, escala);
   const erros = [];
   try {
     await corpo(contexto, erros);
@@ -6493,6 +6517,520 @@ await bloco('46h móvel largo (1200 a 3800) em 1180 x 820: o painel da divisóri
   await capturar(pagina, 'parede-46h-largo-1180.png');
 });
 
+
+// ---- 47 a 47d (contrato t2-detalhar-parede, iPhone): a cor dos botões e os painéis no celular ----
+const COR_DO_NAVEGADOR = 'rgb(0, 0, 0)';
+const COR_DO_TEXTO = 'rgb(29, 29, 27)';
+const IPHONE_402 = { width: 402, height: 714 };
+const TELAS_IPHONE = [IPHONE_402, { width: 375, height: 667 }];
+
+// A cor que o navegador dá a um `button` desabilitado sem classe: medida numa conta à parte, fora da tela, e removida.
+async function corDoDesabilitadoDoNavegador(pagina) {
+  return pagina.evaluate(() => {
+    const b = document.createElement('button');
+    b.disabled = true;
+    b.textContent = 'medida';
+    b.style.cssText = 'position: fixed; left: -9999px; top: 0; color: revert;';
+    document.body.appendChild(b);
+    const cor = getComputedStyle(b).color;
+    b.remove();
+    return cor;
+  });
+}
+
+// Os botões visíveis da página com a cor do navegador (o `button` sem cor): a preta e a do desabilitado sem classe.
+// Devolve o texto de cada um.
+async function botoesComCorDoNavegador(pagina) {
+  const proibidas = [COR_DO_NAVEGADOR, await corDoDesabilitadoDoNavegador(pagina)];
+  return pagina.evaluate(
+    (cores) =>
+      [...document.querySelectorAll('button')]
+        .filter((b) => {
+          const r = b.getBoundingClientRect();
+          const estilo = getComputedStyle(b);
+          return r.width > 0 && r.height > 0 && estilo.visibility !== 'hidden' && cores.includes(estilo.color);
+        })
+        .map((b) => b.textContent.trim().replace(/\s+/g, ' ') || b.getAttribute('aria-label') || '(sem texto)'),
+    proibidas,
+  );
+}
+
+async function conferirCorDosBotoes(pagina, rotulo) {
+  const sem = await botoesComCorDoNavegador(pagina);
+  confere(
+    sem.length === 0,
+    `47. ${rotulo}: botão visível com a cor do navegador, preta ou a do desabilitado sem classe (${sem.length}): ${sem.join(' | ')}`,
+  );
+}
+
+// O próprio botão do painel está no centro dele (nada por cima). Devolve "ok" ou o que cobre.
+async function coberturaDoBotao(pagina, nome) {
+  return pagina.evaluate((texto) => {
+    const b = [...document.querySelectorAll('section.painel-croqui button')].find((e) => e.textContent.trim() === texto);
+    if (!b) return 'sem o botão';
+    const r = b.getBoundingClientRect();
+    const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (!el) return 'fora da tela';
+    return el === b || b.contains(el) ? 'ok' : `coberto por ${el.tagName}.${el.className}`;
+  }, nome);
+}
+
+// Os botões do painel inteiros na janela, com 44 px de altura ou mais, sem nada por cima; numa linha só se `numaLinha`.
+async function conferirBotoes47(pagina, tamanho, nomes, rotulo, { numaLinha = true } = {}) {
+  const caixas = await Promise.all(nomes.map((nome) => botaoDoPainel(pagina, nome).boundingBox()));
+  confere(
+    caixas.every((c) => c !== null && c.x >= 0 && c.y >= 0 && c.x + c.width <= tamanho.width && c.y + c.height <= tamanho.height),
+    `47. ${rotulo}: ${nomes.join(', ')} inteiros dentro da janela (${JSON.stringify(caixas)})`,
+  );
+  if (numaLinha) {
+    confere(
+      caixas.every((c) => c !== null && Math.abs(c.y - caixas[0].y) <= 1),
+      `47. ${rotulo}: ${nomes.join(', ')} numa linha só (y ${caixas.map((c) => (c ? Math.round(c.y) : 'sem caixa')).join(', ')})`,
+    );
+  }
+  confere(
+    caixas.every((c) => c !== null && c.height >= 44),
+    `47. ${rotulo}: ${nomes.join(', ')} com 44 px de altura ou mais (altura ${caixas.map((c) => (c ? Math.round(c.height) : 'sem caixa')).join(', ')})`,
+  );
+  for (const nome of nomes) {
+    const coberto = await coberturaDoBotao(pagina, nome);
+    confere(coberto === 'ok', `47. ${rotulo}: no centro de "${nome}" está o próprio botão (${coberto})`);
+  }
+}
+
+// O teclado da medida: as 13 teclas (dígitos, vírgula, "⌫" e "Limpar") inteiras, com 44 px ou mais, dentro do miolo,
+// acima do rodapé e na janela, e o miolo sem rolar.
+async function conferirTeclas47(pagina, tamanho, rotulo) {
+  const medidas = await pagina.evaluate(() => {
+    const painel = document.querySelector('section.painel-croqui');
+    const miolo = painel?.querySelector('.painel-miolo');
+    const rodape = painel?.querySelector('.painel-rodape');
+    const grupo = painel?.querySelector('[role="group"][aria-label="Teclado da medida"]');
+    if (!miolo || !rodape || !grupo) return null;
+    const caixa = (el) => {
+      const r = el.getBoundingClientRect();
+      return {
+        topo: r.top,
+        base: r.bottom,
+        esquerda: r.left,
+        direita: r.right,
+        altura: r.height,
+        texto: el.textContent.trim() || el.getAttribute('aria-label'),
+      };
+    };
+    return {
+      teclas: [...grupo.querySelectorAll('button')].map(caixa),
+      miolo: caixa(miolo),
+      rodape: caixa(rodape),
+      rolagem: miolo.scrollTop,
+      excesso: miolo.scrollHeight - miolo.clientHeight,
+      janela: { largura: innerWidth, altura: innerHeight },
+    };
+  });
+  if (medidas === null) {
+    confere(false, `47b. ${rotulo}: sem o painel ou o teclado da medida`);
+    return;
+  }
+  const { miolo, rodape, janela } = medidas;
+  console.log(`  47b (informe): ${rotulo}: miolo ${Math.round(miolo.altura)} px com ${medidas.excesso} px de conteúdo que não cabe nele; rodapé a ${Math.round(rodape.altura)} px; janela ${janela.altura} px`);
+  const teclas = medidas.teclas;
+  const fora = teclas.filter(
+    (k) =>
+      !(k.esquerda >= 0 && k.direita <= janela.largura && k.topo >= miolo.topo && k.base <= miolo.base && k.base <= rodape.topo && k.base <= janela.altura),
+  );
+  confere(teclas.length === 13, `47b. ${rotulo}: o teclado tem 13 teclas (${teclas.length})`);
+  confere(
+    teclas.length > 0 && fora.length === 0,
+    `47b. ${rotulo}: as teclas inteiras dentro do miolo e acima do rodapé (fora: ${fora.map((k) => k.texto).join(' ') || 'nenhuma'}; miolo ${JSON.stringify(miolo)}; rodapé a partir de ${Math.round(rodape.topo)})`,
+  );
+  confere(
+    teclas.length > 0 && teclas.every((k) => k.altura >= 44),
+    `47b. ${rotulo}: as teclas com 44 px de altura ou mais (a menor ${Math.min(...teclas.map((k) => k.altura)).toFixed(1)} px)`,
+  );
+  confere(medidas.rolagem === 0, `47b. ${rotulo}: o miolo sem rolar (scrollTop ${medidas.rolagem})`);
+}
+
+// O rótulo do campo ("Do canto esquerdo (mm)") numa linha só: a altura do texto fica abaixo de 1,5 linha.
+async function rotuloDoCampoEmUmaLinha(pagina, nome, rotulo) {
+  const campo = campoDoPainel(pagina, nome);
+  confere((await campo.count()) === 1, `47b. ${rotulo}: o campo "${nome} (mm)" está no painel`);
+  if ((await campo.count()) !== 1) return;
+  const medida = await campo.locator('span').first().evaluate((el) => {
+    const estilo = getComputedStyle(el);
+    const tamanho = parseFloat(estilo.fontSize);
+    return { altura: el.getBoundingClientRect().height, linha: parseFloat(estilo.lineHeight) || tamanho * 1.2 };
+  });
+  confere(
+    medida.altura < 1.5 * medida.linha,
+    `47b. ${rotulo}: "${nome} (mm)" numa linha só (altura ${medida.altura.toFixed(1)} px; linha ${medida.linha.toFixed(1)} px)`,
+  );
+}
+
+await bloco('47 cor dos botões: nenhum botão visível com a cor do navegador no painel do móvel, no da divisória, no "Móvel novo", na grade "Marcar ponto", na planta e na lista de projetos', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  // A lista com um projeto salvo, para os botões de cada linha entrarem na conferência.
+  await novoProjeto(pagina, 'Cor lista');
+  await pagina.locator('button:has-text("Projetos")').first().click();
+  await esperarLista(pagina);
+  await pagina.waitForSelector('article.projeto', { timeout: 10_000 }).catch(() => {});
+  confere((await pagina.locator('article.projeto').count()) >= 1, '47. a lista tem o projeto "Cor lista" salvo');
+  await conferirCorDosBotoes(pagina, 'lista de projetos com um projeto salvo');
+  console.log(`  47 (informe): cor que o navegador dá ao botão desabilitado sem classe: ${await corDoDesabilitadoDoNavegador(pagina)}`);
+
+  await novoProjeto(pagina, 'Cor dos botoes');
+  await balcaoComDivisoria(pagina);
+  await tocarNaVista(pagina, ...P46_TOQUE_VAO);
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)) === 'Balcão', `47. o toque no vão abre "Balcão" (${await tituloDoPainel(pagina)})`);
+  await conferirCorDosBotoes(pagina, 'painel do móvel');
+  const corDoCampo = await pagina.evaluate(() => {
+    const c = document.querySelector('section.painel-croqui button.campo-medida');
+    return c ? getComputedStyle(c).color : null;
+  });
+  confere(corDoCampo === COR_DO_TEXTO, `47. .campo-medida com a cor do texto ${COR_DO_TEXTO} (${corDoCampo})`);
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await painelSumiu(pagina);
+
+  await tocarNaVista(pagina, ...P46_TOQUE_DIVISORIA);
+  await esperarPainel(pagina);
+  await conferirCorDosBotoes(pagina, 'painel da divisória');
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await painelSumiu(pagina);
+
+  await ligarDesenho(pagina);
+  await riscarNaVista(pagina, CONTORNO_DIREITA, { tremor: false });
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)).includes('Móvel novo'), `47. o contorno abre "Móvel novo" (${await tituloDoPainel(pagina)})`);
+  await conferirCorDosBotoes(pagina, 'painel "Móvel novo"');
+  await botaoDaVista(pagina, 'Marcar ponto').click();
+  await esperarPainel(pagina);
+  confere((await tituloDoPainel(pagina)).includes('Marcar ponto'), `47. "Marcar ponto" abre a grade (${await tituloDoPainel(pagina)})`);
+  await conferirCorDosBotoes(pagina, 'grade "Marcar ponto"');
+
+  const planta = await paginaNova(contexto, erros);
+  await novoProjeto(planta, 'Cor da planta');
+  await salaComAbertura(planta, 'Porta', -1519);
+  await botaoDaVista(planta, 'Voltar para a planta').click();
+  await planta.waitForSelector('section.vista-parede', { state: 'detached', timeout: 5_000 });
+  await tocarMm(planta, -1519, -1500);
+  await esperarPainel(planta);
+  confere(
+    (await planta.locator('section[aria-label="Porta na parede"]').count()) === 1,
+    '47. tocar na porta na planta abre "Porta na parede"',
+  );
+  await conferirCorDosBotoes(planta, 'planta com o painel da porta');
+  await planta.setViewportSize(IPHONE_402);
+  await planta.waitForTimeout(400);
+  await conferirCorDosBotoes(planta, 'planta com o painel da porta, 402 x 714');
+  await capturar(planta, 'parede-47-planta-402.png');
+}, { escala: 2 });
+
+await bloco('47b iPhone: painel do balcão com um campo ativo e sem erro: as teclas inteiras e sem rolar, e "Apagar", "Cancelar" e "Confirmar" numa linha, com 44 px ou mais', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Iphone balcao');
+  await balcaoNaSala(pagina);
+  await tocarNoBalcao(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await pagina.waitForTimeout(300);
+  for (const tamanho of TELAS_IPHONE) {
+    const rotulo = `balcão ${tamanho.width} x ${tamanho.height}`;
+    await pagina.setViewportSize(tamanho);
+    await pagina.waitForTimeout(400);
+    confere(await temTeclado(pagina), `47b. ${rotulo}: com o campo ativo, o teclado aparece`);
+    confere((await erroDoPainel(pagina)) === '', `47b. ${rotulo}: sem frase de erro (${await erroDoPainel(pagina)})`);
+    await conferirTeclas47(pagina, tamanho, rotulo);
+    await conferirBotoes47(pagina, tamanho, ['Apagar', 'Cancelar', 'Confirmar'], rotulo);
+    if (tamanho.width === 402) {
+      await rotuloDoCampoEmUmaLinha(pagina, 'Do canto esquerdo', rotulo);
+      await capturar(pagina, 'parede-47-balcao-402.png');
+    }
+  }
+}, { escala: 2 });
+
+await bloco('47c iPhone com erro: a frase do erro inteira, as 13 teclas inteiras e sem rolar, e "Apagar", "Cancelar" e "Confirmar" inteiros', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Iphone erro');
+  await balcaoNaSala(pagina);
+  await tocarNoBalcao(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '3000');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(300);
+  const tamanho = IPHONE_402;
+  await pagina.setViewportSize(tamanho);
+  await pagina.waitForTimeout(400);
+  const erro = await erroDoPainel(pagina);
+  confere(erro.length > 0, `47c. a largura 3000 dá erro no painel (${erro})`);
+  const caixaDoErro = await painelDaVista(pagina).locator('.painel-erro').boundingBox();
+  confere(
+    caixaDoErro !== null &&
+      caixaDoErro.x >= 0 &&
+      caixaDoErro.y >= 0 &&
+      caixaDoErro.x + caixaDoErro.width <= tamanho.width &&
+      caixaDoErro.y + caixaDoErro.height <= tamanho.height,
+    `47c. a frase do erro inteira à vista (${JSON.stringify(caixaDoErro)})`,
+  );
+  await conferirTeclas47(pagina, tamanho, 'balcão com erro 402 x 714');
+  await conferirBotoes47(pagina, tamanho, ['Apagar', 'Cancelar', 'Confirmar'], 'balcão com erro 402 x 714');
+  await capturar(pagina, 'parede-47-erro-402.png');
+}, { escala: 2 });
+
+await bloco('47d iPhone, divisória: o teclado, "Medidas do móvel", "Tirar", "Cancelar" e "Confirmar" inteiros em 402 x 714', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Iphone divisoria');
+  await balcaoComDivisoria(pagina);
+  await pagina.setViewportSize(IPHONE_402);
+  await pagina.waitForTimeout(400);
+  await abrirVistaSeFechada(pagina);
+  await tocarNaVista(pagina, ...P46_TOQUE_DIVISORIA);
+  await esperarPainel(pagina);
+  const rotulo = 'divisória 402 x 714';
+  confere(await temTeclado(pagina), `47d. ${rotulo}: o teclado aparece`);
+  await conferirTeclas47(pagina, IPHONE_402, rotulo);
+  await conferirBotoes47(pagina, IPHONE_402, ['Medidas do móvel'], rotulo, { numaLinha: false });
+  await conferirBotoes47(pagina, IPHONE_402, ['Tirar', 'Cancelar', 'Confirmar'], rotulo);
+  await capturar(pagina, 'parede-47-divisoria-402.png');
+}, { escala: 2 });
+
+// Os botões da pergunta de fechar a aba (`.confirmar-fechar`): três, inteiros na janela, e cada um com ele mesmo no centro.
+async function conferirPergunta47h(pagina, tamanho, rotulo) {
+  const botoes = await pagina.evaluate(() =>
+    [...document.querySelectorAll('.confirmar-fechar button')].map((b) => {
+      const r = b.getBoundingClientRect();
+      const no = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return {
+        texto: b.textContent.trim(),
+        x: r.left,
+        y: r.top,
+        largura: r.width,
+        altura: r.height,
+        coberto: no === null ? 'fora da tela' : no === b || b.contains(no) ? 'ok' : `coberto por ${no.tagName}.${no.className}`,
+      };
+    }),
+  );
+  confere(botoes.length === 3, `47h. ${rotulo}: a pergunta tem três botões (${botoes.map((b) => b.texto).join(' | ') || 'nenhum'})`);
+  const fora = botoes.filter((b) => !(b.x >= 0 && b.y >= 0 && b.x + b.largura <= tamanho.width && b.y + b.altura <= tamanho.height));
+  confere(
+    botoes.length > 0 && fora.length === 0,
+    `47h. ${rotulo}: os botões da pergunta inteiros na janela (fora: ${fora.map((b) => b.texto).join(' | ') || 'nenhum'})`,
+  );
+  const cobertos = botoes.filter((b) => b.coberto !== 'ok');
+  confere(
+    botoes.length > 0 && cobertos.length === 0,
+    `47h. ${rotulo}: no centro de cada botão da pergunta está o próprio botão (${cobertos.map((b) => `"${b.texto}": ${b.coberto}`).join(' | ') || 'nenhum'})`,
+  );
+}
+
+// O "×" da aba com alteração não salva, com um campo ativo no balcão (e, com `comErro`, a largura 3000 e "Confirmar" antes).
+// A pergunta aparece por cima do painel; "Cancelar" da pergunta, com um toque de verdade no centro dele, a tira e o
+// painel fica com o que estava digitado.
+async function fecharAbaComPainel47h(contexto, erros, nome, { comErro }) {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, nome);
+  await balcaoNaSala(pagina);
+  await tocarNoBalcao(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, comErro ? '3000' : '900');
+  if (comErro) {
+    await botaoDoPainel(pagina, 'Confirmar').click();
+    await pagina.waitForTimeout(300);
+  }
+  await pagina.setViewportSize(IPHONE_402);
+  await pagina.waitForTimeout(400);
+  const rotulo = `balcão 402 x 714, ${comErro ? 'com erro (largura 3000)' : 'com um campo ativo (900)'}`;
+  const valorAntes = await valorDoCampo(pagina, 'Largura');
+  const erroAntes = await erroDoPainel(pagina);
+  confere(
+    comErro ? erroAntes.length > 0 : erroAntes === '',
+    `47h. ${rotulo}: ${comErro ? 'a frase do erro no painel' : 'sem frase de erro'} (${erroAntes})`,
+  );
+
+  await pagina.getByRole('button', { name: `Fechar ${nome}`, exact: true }).click();
+  await pagina.waitForTimeout(300);
+  confere((await pagina.locator('.confirmar-fechar').count()) === 1, `47h. ${rotulo}: o "×" da aba abre a pergunta de fechar`);
+  await conferirPergunta47h(pagina, IPHONE_402, rotulo);
+  if (!comErro) await capturar(pagina, 'parede-47h-fechar-402.png');
+
+  const cancelar = await pagina.locator('.confirmar-fechar button', { hasText: /^Cancelar$/ }).boundingBox();
+  confere(cancelar !== null, `47h. ${rotulo}: a pergunta tem "Cancelar"`);
+  if (cancelar !== null) await pagina.mouse.click(cancelar.x + cancelar.width / 2, cancelar.y + cancelar.height / 2);
+  await pagina.waitForTimeout(400);
+  confere((await pagina.locator('.confirmar-fechar').count()) === 0, `47h. ${rotulo}: "Cancelar" da pergunta a tira`);
+  const painelFicou = (await painelDaVista(pagina).count()) === 1;
+  confere(painelFicou, `47h. ${rotulo}: o painel continua aberto depois de "Cancelar" da pergunta`);
+  if (painelFicou) {
+    confere(
+      (await valorDoCampo(pagina, 'Largura')) === valorAntes,
+      `47h. ${rotulo}: o campo "Largura" continua com "${valorAntes}"`,
+    );
+    if (comErro) {
+      const erroDepois = await erroDoPainel(pagina);
+      confere(
+        erroDepois.length > 0 && erroDepois === erroAntes,
+        `47h. ${rotulo}: a frase do erro continua no painel (antes: "${erroAntes}"; depois: "${erroDepois}")`,
+      );
+    }
+  }
+}
+
+await bloco('47h iPhone, balcão: o "×" de uma aba com alteração não salva abre a pergunta por cima do painel, com os três botões inteiros e tocáveis (402 x 714, campo ativo)', async (contexto, erros) => {
+  await fecharAbaComPainel47h(contexto, erros, 'Iphone-fechar', { comErro: false });
+}, { escala: 2 });
+
+await bloco('47h iPhone, balcão com erro: o "×" da aba abre a pergunta por cima do painel com a frase do erro, com os três botões inteiros (402 x 714, largura 3000)', async (contexto, erros) => {
+  await fecharAbaComPainel47h(contexto, erros, 'Iphone-fechar-erro', { comErro: true });
+}, { escala: 2 });
+
+// A caixa da folha (a `svg.folha` da tela aberta) e a do painel de medida, em px da janela.
+const caixaDaFolha = (pagina) =>
+  pagina.evaluate(() => {
+    const r = document.querySelector('svg.folha')?.getBoundingClientRect();
+    return r ? { largura: r.width, altura: r.height, topo: r.top } : null;
+  });
+const caixaDoPainel = (pagina) =>
+  pagina.evaluate(() => {
+    const r = document.querySelector('section.painel-croqui')?.getBoundingClientRect();
+    return r ? { topo: r.top, base: r.bottom, esquerda: r.left, direita: r.right, largura: r.width, altura: r.height } : null;
+  });
+
+await bloco('47e iPhone: a folha tem o mesmo tamanho antes do toque no móvel e com o painel aberto, em 402 x 714 e 440 x 956', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Iphone folha');
+  await balcaoNaSala(pagina);
+  for (const tamanho of [IPHONE_402, { width: 440, height: 956 }]) {
+    const rotulo = `${tamanho.width} x ${tamanho.height}`;
+    await pagina.setViewportSize(tamanho);
+    await pagina.waitForTimeout(400);
+    const antes = await caixaDaFolha(pagina);
+    await tocarNoBalcao(pagina);
+    const com = await caixaDaFolha(pagina);
+    confere(antes !== null && com !== null, `47e. ${rotulo}: a folha e o painel de medida na tela`);
+    if (antes !== null && com !== null) {
+      confere(
+        Math.abs(antes.largura - com.largura) <= 0.5 && Math.abs(antes.altura - com.altura) <= 0.5,
+        `47e. ${rotulo}: a folha com o mesmo tamanho antes do toque (${antes.largura} x ${antes.altura}) e com o painel aberto (${com.largura} x ${com.altura})`,
+      );
+    }
+    await botaoDoPainel(pagina, 'Cancelar').click();
+    await painelSumiu(pagina);
+  }
+}, { escala: 2 });
+
+await bloco('47f iPhone, painel aberto: rolada até o fim, o painel fica no lugar e sobra desenho acima dele; "Cancelar" fecha, e "Voltar para a planta" e o rodapé ficam livres', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Iphone rolagem');
+  await balcaoNaSala(pagina);
+  await pagina.setViewportSize(IPHONE_402);
+  await pagina.waitForTimeout(400);
+  const alturaSemPainel = await pagina.evaluate(() => document.documentElement.scrollHeight);
+  await tocarNoBalcao(pagina);
+  const rotulo = 'balcão 402 x 714, com o painel aberto';
+  const painelAntes = await caixaDoPainel(pagina);
+  await pagina.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await pagina.waitForTimeout(300);
+  const painelDepois = await caixaDoPainel(pagina);
+  const folha = await caixaDaFolha(pagina);
+  confere(
+    painelAntes !== null && painelDepois !== null && Math.abs(painelAntes.topo - painelDepois.topo) <= 1 && Math.abs(painelAntes.base - painelDepois.base) <= 1,
+    `47f. ${rotulo}: o painel não sai do lugar ao rolar (${JSON.stringify(painelAntes)} e ${JSON.stringify(painelDepois)})`,
+  );
+  confere(folha !== null && folha.topo <= 60, `47f. ${rotulo}: a borda de cima da folha a 60 px ou menos do alto da janela (${folha?.topo})`);
+  await capturar(pagina, 'parede-47-rolado-402.png');
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await painelSumiu(pagina);
+  const alturaDepoisDoCancelar = await pagina.evaluate(() => document.documentElement.scrollHeight);
+  confere(
+    alturaDepoisDoCancelar === alturaSemPainel,
+    `47f. ${rotulo}: depois de "Cancelar", a altura da página volta a ${alturaSemPainel} px (está em ${alturaDepoisDoCancelar})`,
+  );
+  await pagina.evaluate(() => window.scrollTo(0, 0));
+  await pagina.waitForTimeout(300);
+  const alcance = await pagina.evaluate(() => {
+    const topo = (el) => {
+      const r = el.getBoundingClientRect();
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      const no = document.elementFromPoint(cx, cy);
+      const caixa = { x: r.x, y: r.y, width: r.width, height: r.height };
+      return { caixa, coberto: no === null ? 'fora da tela' : el === no || el.contains(no) ? 'ok' : `coberto por ${no.tagName}.${no.className}` };
+    };
+    const voltar = [...document.querySelectorAll('section.vista-parede button')].find((b) => b.textContent.trim() === 'Voltar para a planta');
+    const rodape = document.querySelector('footer.rodape');
+    return {
+      voltar: voltar ? topo(voltar) : null,
+      rodape: rodape ? topo(rodape) : null,
+      janela: { largura: innerWidth, altura: innerHeight },
+    };
+  });
+  const dentro = (r) => r && r.caixa.y >= 0 && r.caixa.y + r.caixa.height <= IPHONE_402.height && r.caixa.x >= 0 && r.caixa.x + r.caixa.width <= IPHONE_402.width;
+  confere(dentro(alcance.voltar) && alcance.voltar.coberto === 'ok', `47f. ${rotulo}: "Voltar para a planta" alcançável ao rolar para o alto (${JSON.stringify(alcance.voltar)})`);
+  confere(alcance.rodape !== null && alcance.rodape.coberto === 'ok', `47f. ${rotulo}: nada por cima do rodapé do app depois de "Cancelar" (${alcance.rodape?.coberto})`);
+}, { escala: 2 });
+
+await bloco('47g iPhone, planta: o painel de medida da porta fica inteiro na janela, com as teclas (402 x 714)', async (contexto, erros) => {
+  const planta = await paginaNova(contexto, erros);
+  await novoProjeto(planta, 'Iphone planta');
+  await salaComAbertura(planta, 'Porta', -1519);
+  await botaoDaVista(planta, 'Voltar para a planta').click();
+  await planta.waitForSelector('section.vista-parede', { state: 'detached', timeout: 5_000 });
+  await tocarMm(planta, -1519, -1500);
+  await esperarPainel(planta);
+  await planta.setViewportSize(IPHONE_402);
+  await planta.waitForTimeout(400);
+  const rotulo = 'planta, porta 402 x 714';
+  if (!(await temTeclado(planta))) {
+    await campoDoPainel(planta, 'Do canto esquerdo').click();
+    await planta.waitForTimeout(300);
+  }
+  confere(await temTeclado(planta), `47g. ${rotulo}: o teclado aparece`);
+  const caixa = await caixaDoPainel(planta);
+  confere(
+    caixa !== null && caixa.topo >= 0 && caixa.base <= IPHONE_402.height && caixa.esquerda >= 0 && caixa.direita <= IPHONE_402.width,
+    `47g. ${rotulo}: o painel inteiro na janela (${JSON.stringify(caixa)})`,
+  );
+  await conferirTeclas47(planta, IPHONE_402, rotulo);
+  await conferirBotoes47(planta, IPHONE_402, ['Apagar porta', 'Fechar', 'Aplicar'], rotulo);
+}, { escala: 2 });
+
+// O painel "Corrigir medida" da cota de parede (a de 400 mm, com a caixa "Travar esta medida"): inteiro na janela, com
+// as teclas, a caixa, "Cancelar" e "Aplicar", em 402 x 714 e em 375 x 667.
+await bloco('47i iPhone, planta: o painel "Corrigir medida" da cota de parede inteiro na janela, com as teclas, "Travar esta medida", "Cancelar" e "Aplicar" (402 x 714 e 375 x 667)', async (contexto, erros) => {
+  const planta = await paginaNova(contexto, erros);
+  await novoProjeto(planta, 'Iphone corrigir');
+  await salaComDivisoria(planta, { divisoria: false });
+  let caixa = null;
+  for (const texto of await planta.locator('g.cotas g.cota text.cota-valor').filter({ hasText: /^400\d$/ }).all()) {
+    const b = await texto.boundingBox();
+    if (b && (!caixa || b.y > caixa.y)) caixa = b;
+  }
+  confere(caixa !== null, '47i. a cota da parede de baixo (400x mm) está na planta');
+  if (caixa === null) return;
+  await tocarPx(planta, caixa.x + caixa.width / 2, caixa.y + caixa.height / 2);
+  await planta.waitForSelector('section[aria-label="Corrigir medida"]', { timeout: 5_000 });
+  confere(
+    (await painelDaVista(planta).locator('label.painel-check').count()) === 1,
+    '47i. o "Corrigir medida" da cota de parede tem a caixa "Travar esta medida"',
+  );
+  for (const tamanho of TELAS_IPHONE) {
+    const rotulo = `corrigir medida ${tamanho.width} x ${tamanho.height}`;
+    await planta.setViewportSize(tamanho);
+    await planta.waitForTimeout(400);
+    confere(await temTeclado(planta), `47i. ${rotulo}: o teclado aparece`);
+    await conferirTeclas47(planta, tamanho, rotulo);
+    await conferirBotoes47(planta, tamanho, ['Cancelar', 'Aplicar'], rotulo);
+    const caixaPainel = await caixaDoPainel(planta);
+    confere(
+      caixaPainel !== null && caixaPainel.topo >= 0 && caixaPainel.base <= tamanho.height && caixaPainel.esquerda >= 0 && caixaPainel.direita <= tamanho.width,
+      `47i. ${rotulo}: o painel inteiro na janela (${JSON.stringify(caixaPainel)})`,
+    );
+    const travar =await painelDaVista(planta).locator('label.painel-check').boundingBox();
+    confere(
+      travar !== null && travar.x >= 0 && travar.y >= 0 && travar.x + travar.width <= tamanho.width && travar.y + travar.height <= tamanho.height,
+      `47i. ${rotulo}: "Travar esta medida" inteira na janela (${JSON.stringify(travar)})`,
+    );
+    if (tamanho.width === 375) await capturar(planta, 'parede-47i-corrigir-375.png');
+  }
+}, { escala: 2 });
 
 await navegador.close();
 servidor.close();

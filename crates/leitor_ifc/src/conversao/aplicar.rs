@@ -475,6 +475,7 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, Some(&ambiente.nome), ap.resumo);
             let atual = tx.obter(novo).cloned();
             let mut a = ambiente.clone();
+            a.etiquetas = marcador.etiquetas(tx, *id, novo);
             a.nivel = a.nivel.map(|n| mapas.niveis.get(&n).copied().unwrap_or(n));
             if let Some(atual) = &atual {
                 preservar_ambiente(&mut a, atual);
@@ -497,6 +498,7 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, Some(&comodo.nome), ap.resumo);
             let atual = tx.obter(novo).cloned();
             let mut c = comodo.clone();
+            c.etiquetas = marcador.etiquetas(tx, *id, novo);
             c.nivel = mapas.niveis.get(&c.nivel).copied().unwrap_or(c.nivel);
             c.ambiente = c
                 .ambiente
@@ -539,6 +541,7 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, None, ap.resumo);
             let atual = tx.obter(novo).cloned();
             let mut p = parede.clone();
+            p.etiquetas = marcador.etiquetas(tx, *id, novo);
             p.ambiente = mapas
                 .ambientes
                 .get(&p.ambiente)
@@ -577,6 +580,7 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, None, ap.resumo);
             let atual = tx.obter(novo).cloned();
             let mut a: Abertura = abertura.clone();
+            a.etiquetas = marcador.etiquetas(tx, *id, novo);
             a.parede = mapas.paredes.get(&a.parede).copied().unwrap_or(a.parede);
             if let Some((de, para)) = viradas.get(&a.parede) {
                 virar_abertura(&mut a, de, para);
@@ -677,6 +681,7 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, None, ap.resumo);
             let atual = tx.obter(novo).cloned();
             let mut p: Piso = piso.clone();
+            p.etiquetas = marcador.etiquetas(tx, *id, novo);
             p.comodo = mapas.comodos.get(&p.comodo).copied().unwrap_or(p.comodo);
             p.material = p
                 .material
@@ -695,6 +700,7 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, None, ap.resumo);
             let atual = tx.obter(novo).cloned();
             let mut f: Forro = forro.clone();
+            f.etiquetas = marcador.etiquetas(tx, *id, novo);
             f.comodo = mapas.comodos.get(&f.comodo).copied().unwrap_or(f.comodo);
             f.material = f
                 .material

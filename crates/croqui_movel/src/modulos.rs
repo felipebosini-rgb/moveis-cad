@@ -25,6 +25,8 @@ pub struct OfertaDeModulos {
     pub total: f64,
     /// "da chapa (2750 × 1850 mm)" ou "da chapa do fundo (...)": completa "3000 mm passa ...".
     pub limite: String,
+    /// O maior módulo, em mm, só quando a chapa de `limite` não explica o mínimo (refilo ou fundo menor).
+    pub cada_ate: Option<f64>,
     pub minimo: u32,
     pub maximo: u32,
     /// Com quantos módulos portas e prateleiras ficam no limite do padrão. Só quando é mais que `minimo`.
@@ -239,6 +241,7 @@ fn oferta_e_correcao(
     let oferta = OfertaDeModulos {
         total,
         limite,
+        cada_ate: limites.limite_a_explicar(total_m).map(Medida::mm),
         minimo: faixa.minimo,
         maximo: faixa.maximo,
         sem_aviso,

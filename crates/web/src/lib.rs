@@ -27,6 +27,7 @@ pub mod elevacao_tela;
 pub mod gesto;
 pub mod guarda;
 pub mod medir_parede;
+pub mod modulos_na_parede;
 pub mod movel_na_parede;
 pub mod movel_tocado;
 pub mod opfs;

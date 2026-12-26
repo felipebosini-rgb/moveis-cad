@@ -486,6 +486,32 @@ fn conteudo_do_movel_tocado(
         }
         .into_any();
     }
+    // Com a pergunta "Dividir em módulos?" na tela, o miolo mostra só ela, com o erro (se a divisão falhou) e o recado
+    // da vista acima. As frases: a primeira e a da pergunta em `painel-frase` (a da pergunta em negrito); as outras em
+    // `painel-rotulo`.
+    if let Some(pergunta) = &movel.dividindo {
+        let recado_da_vista = aviso_do_miolo(recado, None);
+        let frases: Vec<AnyView> = pergunta
+            .frases()
+            .into_iter()
+            .enumerate()
+            .map(|(i, frase)| {
+                if frase.starts_with("Dividir em ") {
+                    view! { <p class="painel-frase"><strong>{frase}</strong></p> }.into_any()
+                } else if i == 0 {
+                    view! { <p class="painel-frase">{frase}</p> }.into_any()
+                } else {
+                    view! { <p class="painel-rotulo">{frase}</p> }.into_any()
+                }
+            })
+            .collect();
+        return view! {
+            {erro}
+            {recado_da_vista}
+            {frases}
+        }
+        .into_any();
+    }
     // As peças que não cabem: as frases em `painel-aviso`, acima dos avisos, com "Ver" (abre a primeira).
     let nao_cabem = movel.nao_cabem.as_ref().map(|(frases, peca)| {
         let frases: Vec<AnyView> = frases
@@ -687,6 +713,24 @@ fn acoes_da_peca(peca: &PainelDaPeca, quando: &Quando) -> AnyView {
 /// "Apagar" e "Fechar". Com a pergunta de "Apagar" na tela: "Voltar" e, por último, "Apagar" (a confirmação). "Voltar"
 /// vem primeiro porque o segundo toque de um toque duplo, no "Apagar" do rodapé normal, cai nele, e não na confirmação.
 fn acoes_do_movel_tocado(movel: &PainelDoMovel, quando: &Quando) -> AnyView {
+    // Com a pergunta "Dividir em módulos?" na tela: "−", a contagem e "+" (desabilitados nas pontas); depois "Voltar" e
+    // "Criar N módulos".
+    if let Some(pergunta) = &movel.dividindo {
+        let (menos, mais) = (Rc::clone(quando), Rc::clone(quando));
+        let (pode_menos, pode_mais) = (pergunta.pode_menos(), pergunta.pode_mais());
+        return view! {
+            <div class="painel-passo" role="group" aria-label="Quantos módulos">
+                <button type="button" class="botao" aria-label="Menos módulos" disabled=!pode_menos on:click=move |_| menos(Acao::MenosModulos)>"−"</button>
+                <span aria-live="polite">{pergunta.contagem()}</span>
+                <button type="button" class="botao" aria-label="Mais módulos" disabled=!pode_mais on:click=move |_| mais(Acao::MaisModulos)>"+"</button>
+            </div>
+            <div class="painel-acoes">
+                {botao(quando, "Voltar", Acao::Voltar, "botao secundario")}
+                {botao(quando, &pergunta.criar(), Acao::CriarModulos, "botao")}
+            </div>
+        }
+        .into_any();
+    }
     if movel.apagando {
         view! {
             <div class="painel-acoes">

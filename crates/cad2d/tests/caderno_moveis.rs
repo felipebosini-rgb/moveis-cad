@@ -4855,3 +4855,429 @@ fn indice_editado_com_janela_colada_troca_o_titulo_da_vista() {
     assert_eq!(p.obter(indice).expect("prancha").nome, "Índice dos móveis");
     assert!(pendencias_m(&p).is_empty(), "{:?}", pendencias_m(&p));
 }
+
+// ---------------------------------------------------------------------------------------
+// Ficha de cada peça (D8, M7b)
+// ---------------------------------------------------------------------------------------
+
+/// Um furo de 5 mm, 11 mm de profundidade, na face principal da chapa (x, y em mm).
+fn furar(p: &mut Projeto, chapa: Id<Chapa>, x: f64, y: f64) {
+    p.transacao("furo da ficha", |tx| {
+        tx.alterar(chapa, |c: &mut Chapa| {
+            c.usinagens.push(Usinagem::Furo {
+                face: Face::Principal,
+                x: mm(x),
+                y: mm(y),
+                diametro: mm(5.0),
+                profundidade: mm(11.0),
+                passante: false,
+                escareado: false,
+                origem: OrigemUsinagem::Manual,
+            })
+        })
+    })
+    .expect("furo");
+}
+
+/// Um furo de `diametro` mm, 11 mm de profundidade, na face principal da chapa (x, y em mm).
+fn furar_de_diametro(p: &mut Projeto, chapa: Id<Chapa>, x: f64, y: f64, diametro: f64) {
+    p.transacao("furo da ficha", |tx| {
+        tx.alterar(chapa, |c: &mut Chapa| {
+            c.usinagens.push(Usinagem::Furo {
+                face: Face::Principal,
+                x: mm(x),
+                y: mm(y),
+                diametro: mm(diametro),
+                profundidade: mm(11.0),
+                passante: false,
+                escareado: false,
+                origem: OrigemUsinagem::Manual,
+            })
+        })
+    })
+    .expect("furo");
+}
+
+/// A chapa do móvel com o número `n`.
+fn chapa_com_numero(p: &Projeto, m: Id<Movel>, n: u32) -> Id<Chapa> {
+    p.chapas_do_movel(m)
+        .find(|(_, c)| c.numero == n)
+        .map(|(id, _)| id)
+        .expect("chapa com o número")
+}
+
+/// As opções com a ficha de peça ligada e as escalas automáticas.
+fn com_ficha() -> OpcoesDoCadernoDosMoveis {
+    OpcoesDoCadernoDosMoveis {
+        incluir_ficha_de_peca: true,
+        ..Default::default()
+    }
+}
+
+/// As fichas do plano: (nome, denominador, folha da prancha) de cada vista de ficha, na ordem do plano.
+fn fichas_do_plano(pl: &PlanoDoCadernoDosMoveis) -> Vec<(String, u32, FormatoDaPrancha)> {
+    let mut saida = Vec::new();
+    for pr in &pl.plano.pranchas {
+        for i in &pr.vistas_indices {
+            let v = &pl.plano.vistas[*i];
+            if v.definicao.nome.contains("ficha da peça") {
+                saida.push((
+                    v.definicao.nome.clone(),
+                    v.definicao.escala.denominador(),
+                    pr.formato,
+                ));
+            }
+        }
+    }
+    saida
+}
+
+/// A cópia do projeto com o número de cada chapa tirado (como num arquivo que nunca numerou as peças).
+fn chapas_sem_numero(p: &Projeto) -> Projeto {
+    fn tirar(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(mapa) => {
+                if mapa.contains_key("usinagens") && mapa.contains_key("fitas") {
+                    mapa.remove("numero");
+                }
+                for x in mapa.values_mut() {
+                    tirar(x);
+                }
+            }
+            serde_json::Value::Array(itens) => {
+                for x in itens {
+                    tirar(x);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut v = serde_json::to_value(p).expect("json do projeto");
+    tirar(&mut v);
+    serde_json::from_value(v).expect("projeto sem números")
+}
+
+/// Os nomes das vistas de cada plano que não são de ficha, com o denominador de cada uma.
+fn escalas_sem_ficha(pl: &PlanoDoCadernoDosMoveis) -> Vec<(String, u32)> {
+    pl.plano
+        .vistas
+        .iter()
+        .filter(|v| !v.definicao.nome.contains("ficha da peça"))
+        .map(|v| (v.definicao.nome.clone(), v.definicao.escala.denominador()))
+        .collect()
+}
+
+#[test]
+fn ficha_desligada_por_padrao_nao_cria_ficha() {
+    let (mut p, ids) = montar(&[BALCAO_A01]);
+    let c1 = chapa_com_numero(&p, ids[0], 1);
+    furar(&mut p, c1, 100.0, 100.0);
+    let padrao = plano(&p, &OpcoesDoCadernoDosMoveis::default(), &todos());
+    let explicito = plano(
+        &p,
+        &OpcoesDoCadernoDosMoveis {
+            incluir_ficha_de_peca: false,
+            ..Default::default()
+        },
+        &todos(),
+    );
+    assert_eq!(nomes_das_vistas(&padrao), nomes_das_vistas(&explicito));
+    assert_eq!(escalas(&padrao), escalas(&explicito));
+    assert!(
+        nomes_das_vistas(&padrao)
+            .iter()
+            .all(|n| !n.contains("ficha")),
+        "{:?}",
+        nomes_das_vistas(&padrao)
+    );
+}
+
+#[test]
+fn ficha_ligada_uma_por_chapa_com_usinagem_na_ordem_depois_dos_quadros() {
+    let (mut p, ids) = montar(&[BALCAO_A01]);
+    let c5 = chapa_com_numero(&p, ids[0], 5);
+    furar(&mut p, c5, 50.0, 50.0);
+    let c2 = chapa_com_numero(&p, ids[0], 2);
+    furar(&mut p, c2, 50.0, 50.0);
+    let pl = plano(&p, &com_ficha(), &todos());
+    let nomes = nomes_das_vistas(&pl);
+    let fichas: Vec<&String> = nomes
+        .iter()
+        .filter(|n| n.contains("ficha da peça"))
+        .collect();
+    assert_eq!(fichas.len(), 2, "{nomes:?}");
+    assert!(
+        fichas[0].ends_with(": ficha da peça 2") && fichas[1].ends_with(": ficha da peça 5"),
+        "{nomes:?}"
+    );
+    let primeira = nomes
+        .iter()
+        .position(|n| n.contains("ficha da peça"))
+        .expect("ficha");
+    let ultimo_quadro = nomes
+        .iter()
+        .rposition(|n| {
+            n.ends_with(": peças") || n.contains(": peças ") || n.contains(": ferragens")
+        })
+        .expect("quadro");
+    assert!(ultimo_quadro < primeira, "{nomes:?}");
+}
+
+#[test]
+fn ficha_escala_cinco_quando_cabe_em_a3() {
+    // Peça extra de 500 x 300 com um furo, que cabe com folga a 1:5 em A3. A peça 1 do balcão não serve: a
+    // ordem das chapas muda de um processo para outro, e a Porta (820 de altura) não cabe a 1:5 em A3.
+    let (mut p, ids) = montar(&[BALCAO_A01]);
+    let grande = peca_extra(
+        &mut p,
+        ids[0],
+        Papel::Divisoria,
+        (0.0, 0.0, 0.0),
+        (500.0, 300.0, 18.0),
+    );
+    furar(&mut p, grande, 100.0, 100.0);
+    let pl = plano(&p, &com_ficha(), &todos());
+    let fichas = fichas_do_plano(&pl);
+    assert_eq!(fichas.len(), 1, "{fichas:?}");
+    assert_eq!(fichas[0].1, 5, "{fichas:?}");
+    assert_eq!(fichas[0].2, a3(), "{fichas:?}");
+}
+
+#[test]
+fn ficha_escala_dez_quando_so_cabe_assim() {
+    let (mut p, ids) = montar(&[BALCAO_A01]);
+    let grande = peca_extra(
+        &mut p,
+        ids[0],
+        Papel::Divisoria,
+        (0.0, 0.0, 0.0),
+        (1500.0, 900.0, 18.0),
+    );
+    furar(&mut p, grande, 100.0, 100.0);
+    let numero = p.obter(grande).expect("peça").numero;
+    let pl = plano(&p, &com_ficha(), &todos());
+    let fichas = fichas_do_plano(&pl);
+    let da_grande = fichas
+        .iter()
+        .find(|(n, _, _)| n.ends_with(&format!("ficha da peça {numero}")))
+        .expect("ficha da peça grande");
+    assert_eq!(da_grande.1, 10, "{fichas:?}");
+}
+
+#[test]
+fn ficha_nao_muda_a_escala_das_outras_vistas_do_movel() {
+    let (mut p, ids) = montar(&[BALCAO_A01]);
+    let c1 = chapa_com_numero(&p, ids[0], 1);
+    // Vinte e quatro tipos de furo na mesma chapa: a legenda fica alta, e a ficha pede folha maior que a do móvel
+    // (A2 a 1:5, com o móvel a 1:10 em A3). Se ela entrasse nas escolhas automáticas, o móvel desceria de escala.
+    for k in 0..24 {
+        furar_de_diametro(&mut p, c1, 40.0 + k as f64 * 25.0, 40.0, 3.0 + k as f64);
+    }
+    let sem = plano(&p, &OpcoesDoCadernoDosMoveis::default(), &todos());
+    let com = plano(&p, &com_ficha(), &todos());
+    assert_eq!(escalas_sem_ficha(&sem), escalas_sem_ficha(&com));
+}
+
+#[test]
+fn ficha_com_escala_e_folha_fixas_usa_as_fixas() {
+    let (mut p, ids) = montar(&[BALCAO_A01]);
+    let c1 = chapa_com_numero(&p, ids[0], 1);
+    furar(&mut p, c1, 100.0, 100.0);
+    let mut op = com_ficha();
+    op.vistas.ficha_de_peca = ConfigDaVista {
+        escala: EscalaPedida::Fixa(20),
+        folha: FolhaPedida::Fixa(a3()),
+    };
+    let pl = plano(&p, &op, &todos());
+    let fichas = fichas_do_plano(&pl);
+    assert_eq!(fichas.len(), 1, "{fichas:?}");
+    assert_eq!(fichas[0].1, 20);
+    assert_eq!(fichas[0].2, a3());
+}
+
+#[test]
+fn ficha_que_nao_cabe_de_1_5_a_1_10_avisa_e_desce_a_escala() {
+    let (mut p, ids) = montar(&[BALCAO_A01]);
+    let grande = peca_extra(
+        &mut p,
+        ids[0],
+        Papel::Divisoria,
+        (0.0, 0.0, 0.0),
+        (2750.0, 1840.0, 18.0),
+    );
+    furar(&mut p, grande, 100.0, 100.0);
+    let numero = p.obter(grande).expect("peça").numero;
+    let mut op = com_ficha();
+    op.vistas.ficha_de_peca.folha = FolhaPedida::Fixa(FormatoDaPrancha::Normalizado {
+        serie: SerieDePapel::A4,
+        orientacao: Orientacao::Paisagem,
+    });
+    let pl = plano(&p, &op, &todos());
+    // Na A4 a ficha só cabe a 1:50: a 1:20 e a 1:25 ficam fora da folha com o cabeçalho e as cotas.
+    let aviso = format!(
+        "a ficha da peça {numero} não cabe de 1:5 a 1:10 na folha A4 paisagem; a escala dela desceu para 1:50."
+    );
+    assert!(
+        pl.plano.avisos.iter().any(|a| a.ends_with(&aviso)),
+        "{:?}",
+        pl.plano.avisos
+    );
+    let fichas = fichas_do_plano(&pl);
+    let da_peca = fichas
+        .iter()
+        .find(|(n, _, _)| n.ends_with(&format!("ficha da peça {numero}")))
+        .expect("ficha da peça grande");
+    assert_eq!(da_peca.1, 50, "{fichas:?}");
+    assert_eq!(
+        da_peca.2,
+        FormatoDaPrancha::Normalizado {
+            serie: SerieDePapel::A4,
+            orientacao: Orientacao::Paisagem,
+        },
+        "{fichas:?}"
+    );
+}
+
+#[test]
+fn fichas_de_pecas_sem_numero_tem_nomes_unicos() {
+    let (mut p, ids) = montar(&[BALCAO_A01]);
+    let c1 = chapa_com_numero(&p, ids[0], 1);
+    furar(&mut p, c1, 100.0, 100.0);
+    let c2 = chapa_com_numero(&p, ids[0], 2);
+    furar(&mut p, c2, 100.0, 100.0);
+    let p = chapas_sem_numero(&p);
+    let pl = plano(&p, &com_ficha(), &todos());
+    let nomes = nomes_das_vistas(&pl);
+    let fichas: Vec<&String> = nomes
+        .iter()
+        .filter(|n| n.contains("ficha da peça"))
+        .collect();
+    assert_eq!(fichas.len(), 2, "{nomes:?}");
+    assert!(
+        fichas[0].ends_with(": ficha da peça sem número")
+            && fichas[1].ends_with(": ficha da peça sem número 2"),
+        "{nomes:?}"
+    );
+}
+
+#[test]
+fn ficha_no_arquivo_antigo_e_invalido_volta_ao_padrao_e_ida_e_volta() {
+    let dir = std::env::temp_dir().join(format!("axiordos-ficha-m7b-{}", std::process::id()));
+    let caminho = caminho_das_opcoes_dos_moveis(&dir);
+
+    // Arquivo antigo: sem os campos da ficha, ela fica desligada e sem aviso.
+    std::fs::create_dir_all(caminho.parent().expect("pasta")).expect("pasta");
+    std::fs::write(&caminho, r#"{"incluir_corte": false}"#).expect("escrever");
+    let antigo = carregar_opcoes_dos_moveis(&caminho).expect("carregar antigo");
+    assert!(!antigo.incluir_ficha_de_peca);
+    assert_eq!(antigo.vistas.ficha_de_peca, ConfigDaVista::default());
+    assert!(
+        antigo.avisos_de_carga.is_empty(),
+        "{:?}",
+        antigo.avisos_de_carga
+    );
+
+    // Campos inválidos: voltam ao padrão, cada um com aviso.
+    std::fs::write(
+        &caminho,
+        r#"{"incluir_ficha_de_peca": "sim", "vistas": {"ficha_de_peca": 5}}"#,
+    )
+    .expect("escrever");
+    let ruim = carregar_opcoes_dos_moveis(&caminho).expect("carregar ruim");
+    assert!(!ruim.incluir_ficha_de_peca);
+    assert_eq!(ruim.vistas.ficha_de_peca, ConfigDaVista::default());
+    assert_eq!(ruim.avisos_de_carga.len(), 2, "{:?}", ruim.avisos_de_carga);
+
+    // Ida e volta com a ficha configurada.
+    let mut o = com_ficha();
+    o.vistas.ficha_de_peca = ConfigDaVista {
+        escala: EscalaPedida::Fixa(20),
+        folha: FolhaPedida::Fixa(a3()),
+    };
+    salvar_opcoes_dos_moveis(&caminho, &o).expect("salvar");
+    let volta = carregar_opcoes_dos_moveis(&caminho).expect("carregar volta");
+    assert_eq!(volta, o);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ficha_aplicar_e_regerar_mantem_os_ids_das_pranchas_e_das_vistas() {
+    let (mut p, ids) = montar(&[BALCAO_A01]);
+    let c1 = chapa_com_numero(&p, ids[0], 1);
+    furar(&mut p, c1, 100.0, 100.0);
+    let op = com_ficha();
+    let pl1 = plano(&p, &op, &todos());
+    let r1 = aplicar_caderno_dos_moveis(&mut p, &pl1)
+        .expect("aplicar 1")
+        .0;
+    let pl2 = plano(&p, &op, &todos());
+    let r2 = aplicar_caderno_dos_moveis(&mut p, &pl2)
+        .expect("aplicar 2")
+        .0;
+    assert!(!fichas_do_plano(&pl1).is_empty());
+    assert_eq!(r1.pranchas_criadas, r2.pranchas_criadas);
+    assert_eq!(r1.vistas_criadas, r2.vistas_criadas);
+}
+
+#[test]
+fn ficha_movel_que_ganha_um_furo_fica_mudou_e_regerar_resolve() {
+    let (mut p, ids) = montar(&[BALCAO_A01]);
+    let op = com_ficha();
+    regerar(&mut p, &op);
+    assert!(de_mudanca(&p).is_empty());
+    let c1 = chapa_com_numero(&p, ids[0], 1);
+    furar(&mut p, c1, 100.0, 100.0);
+    assert_eq!(de_mudanca(&p).len(), 1, "{:?}", de_mudanca(&p));
+    regerar(&mut p, &op);
+    assert!(de_mudanca(&p).is_empty());
+}
+
+#[test]
+fn ficha_editada_com_peca_nova_com_furo_pende_e_editada_sem_ficha_nao_pende() {
+    // Com ficha: a prancha editada mostra a ficha da peça 1; a peça nova tem furo e o caderno é gerado sem ficha.
+    let (mut p, ids) = montar(&[BALCAO_A01]);
+    let c1 = chapa_com_numero(&p, ids[0], 1);
+    furar(&mut p, c1, 100.0, 100.0);
+    regerar(&mut p, &com_ficha());
+    let editada = prancha_com_vista(&p, "A-01 Armário: ficha da peça 1");
+    marcar_prancha_editada(&mut p, editada).expect("marcar");
+    let nova = peca_extra(
+        &mut p,
+        ids[0],
+        Papel::Divisoria,
+        (0.0, 0.0, 0.0),
+        (300.0, 500.0, 18.0),
+    );
+    furar(&mut p, nova, 50.0, 50.0);
+    let numero_nova = p.obter(nova).expect("peça").numero;
+    regerar(&mut p, &OpcoesDoCadernoDosMoveis::default());
+    let pend = pendencias_m(&p);
+    assert!(
+        pend.iter().any(|x| x.tipo == TipoDePendencia::MovelMudou
+            && x.descricao
+                .contains(&format!("ficha da peça {numero_nova}"))),
+        "{pend:?}"
+    );
+
+    // Sem ficha na prancha editada: nenhuma pendência de ficha.
+    let (mut p, ids) = montar(&[BALCAO_A01]);
+    let c1 = chapa_com_numero(&p, ids[0], 1);
+    furar(&mut p, c1, 100.0, 100.0);
+    regerar(&mut p, &OpcoesDoCadernoDosMoveis::default());
+    let editada = prancha_com_vista(&p, "A-01 Armário: externa");
+    marcar_prancha_editada(&mut p, editada).expect("marcar");
+    let nova = peca_extra(
+        &mut p,
+        ids[0],
+        Papel::Divisoria,
+        (0.0, 0.0, 0.0),
+        (300.0, 500.0, 18.0),
+    );
+    furar(&mut p, nova, 50.0, 50.0);
+    regerar(&mut p, &OpcoesDoCadernoDosMoveis::default());
+    let pend = pendencias_m(&p);
+    assert!(
+        !pend.iter().any(|x| x.descricao.contains("ficha da peça")),
+        "{pend:?}"
+    );
+}

@@ -165,6 +165,22 @@ pub fn paginas_do_quadro_de_pecas(projeto: &Projeto, movel: Id<Movel>) -> u16 {
     folhas(&unidades_do_quadro(&pecas_do_quadro(projeto, movel)))
 }
 
+/// As chapas do móvel que têm ficha de peça (D8, M7b), na ordem do quadro: as que têm usinagem e as três
+/// medidas maiores que zero. A chapa sem usinagem está inteira no quadro de peças, sem ficha. Chapa de
+/// medida zero não tem ficha: a ficha não tem o que cotar.
+pub fn chapas_com_ficha(projeto: &Projeto, movel: Id<Movel>) -> Vec<Id<Chapa>> {
+    chapas_na_ordem(projeto, movel)
+        .into_iter()
+        .filter(|(_, c)| {
+            !c.usinagens.is_empty()
+                && c.comprimento.um() > 0
+                && c.largura.um() > 0
+                && c.espessura.um() > 0
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
 /// O desenho deste conteúdo: as linhas da folha pedida, com a grade e o título.
 pub(super) fn gerar(
     mut c: Construtor<'_>,
@@ -254,7 +270,7 @@ pub(super) fn gerar(
 /// O nome do material, e se ele não existe no projeto (sai "A DEFINIR"). O ramo `None` é defensivo: o
 /// `modelo` recusa projeto com chapa de material inexistente; existe para nunca dar pânico nem inventar
 /// nome.
-fn nome_do_material(projeto: &Projeto, id: Id<Material>) -> (String, bool) {
+pub(super) fn nome_do_material(projeto: &Projeto, id: Id<Material>) -> (String, bool) {
     match projeto.materiais().obter(id) {
         Some(m) => (m.nome.clone(), false),
         None => (A_DEFINIR.to_owned(), true),
@@ -264,7 +280,7 @@ fn nome_do_material(projeto: &Projeto, id: Id<Material>) -> (String, bool) {
 /// A fita de cada borda com fita, agrupada por material na ordem C1, C2, L1, L2 ("C1, L1, L2: Fita
 /// branca"), e depois a borda de recorte com fita ("recorte: Fita branca"). Sem fita, "sem fita".
 /// Devolve o texto e se algum material de fita não existe.
-fn fitas_da_peca(projeto: &Projeto, chapa: &Chapa) -> (String, bool) {
+pub(super) fn fitas_da_peca(projeto: &Projeto, chapa: &Chapa) -> (String, bool) {
     let mut grupos: Vec<(Id<Material>, Vec<&'static str>)> = Vec::new();
     for borda in Borda::TODAS {
         if let Some(material) = chapa.fitas.obter(borda) {
@@ -300,7 +316,7 @@ fn fitas_da_peca(projeto: &Projeto, chapa: &Chapa) -> (String, bool) {
     (texto, pendente)
 }
 
-fn nome_da_borda(borda: Borda) -> &'static str {
+pub(super) fn nome_da_borda(borda: Borda) -> &'static str {
     match borda {
         Borda::C1 => "C1",
         Borda::C2 => "C2",
@@ -309,7 +325,7 @@ fn nome_da_borda(borda: Borda) -> &'static str {
     }
 }
 
-fn texto_do_veio(veio: Veio) -> &'static str {
+pub(super) fn texto_do_veio(veio: Veio) -> &'static str {
     match veio {
         Veio::Comprimento => "comprimento",
         Veio::Largura => "largura",

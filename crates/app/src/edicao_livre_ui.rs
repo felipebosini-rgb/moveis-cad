@@ -69,7 +69,6 @@ fn espelhar_painel(app: &Janela, sessao: &Sessao) {
     let Some(painel) = sessao.painel_da_escolha() else {
         ui.set_em_edicao_livre(false);
         ui.set_grupo_texto("".into());
-        ui.set_grupo_pode_escolher_todo(false);
         ui.set_pode_agrupar(false);
         ui.set_grupo_aberto_texto("".into());
         ui.set_pode_abrir_grupo(false);
@@ -81,12 +80,8 @@ fn espelhar_painel(app: &Janela, sessao: &Sessao) {
         .as_ref()
         .map(|g| g.texto.clone())
         .unwrap_or_default();
-    let pode_todo = painel.grupo.as_ref().is_some_and(|g| g.pode_escolher_todo);
     if ui.get_grupo_texto().as_str() != grupo_texto {
         ui.set_grupo_texto(grupo_texto.into());
-    }
-    if ui.get_grupo_pode_escolher_todo() != pode_todo {
-        ui.set_grupo_pode_escolher_todo(pode_todo);
     }
     if ui.get_pode_agrupar() != painel.pode_agrupar {
         ui.set_pode_agrupar(painel.pode_agrupar);

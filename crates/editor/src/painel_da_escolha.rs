@@ -38,12 +38,10 @@ pub struct PainelDaEscolha {
     pub aberto: Option<String>,
 }
 
-/// A linha do grupo do usuário no painel: o texto ("Grupo: 2 peças", "Na escolha: 2 grupos") e se dá para escolher o
-/// grupo todo (algum grupo da escolha não está inteiro nela).
+/// A linha do grupo do usuário no painel: o texto ("Grupo: 2 peças", "Na escolha: 2 grupos").
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinhaDoGrupo {
     pub texto: String,
-    pub pode_escolher_todo: bool,
 }
 
 /// Área em m², com duas casas e vírgula decimal ("0,36 m²").
@@ -187,14 +185,7 @@ fn grupo_e_agrupar(
         }
         _ => format!("Na escolha: {}", plural(grupos.len(), "grupo", "grupos")),
     };
-    let pode_escolher_todo = tudo.values().any(|t| !t.is_subset(&cobertos));
-    (
-        Some(LinhaDoGrupo {
-            texto,
-            pode_escolher_todo,
-        }),
-        pode_agrupar,
-    )
+    (Some(LinhaDoGrupo { texto }), pode_agrupar)
 }
 
 /// O painel do modo para a escolha dada, sobre os alvos do objeto em edição, e o grupo aberto (`aberto`, G4b). Só lê:

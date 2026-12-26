@@ -1,5 +1,5 @@
-//! Agrupar, desagrupar e escolher o grupo todo na sessão do modelo livre (etapa 2E, PR 6b). Os botões e as teclas são
-//! do 6c. As contas (de que P é cada alvo, o que P tem dentro) são puras, sobre `AlvosLivres`; a gravação passa por
+//! Agrupar, desagrupar, abrir e fechar o grupo do usuário na sessão do modelo livre (etapa 2E, PR 6b e G3 a G7).
+//! A regra está em `docs/especificacoes/modelo-livre-grupos.md`. As contas (de que P é cada alvo, o que P tem dentro) são puras, sobre `AlvosLivres`; a gravação passa por
 //! `gravar_acao_livre`, como o apagar, e cada operação que muda vira um passo de histórico.
 //!
 //! - **Tudo do grupo (P)**: as faces, instâncias e linhas soltas de P que estão nos alvos visíveis. Linha macia não se
@@ -349,34 +349,9 @@ impl Sessao {
         }
     }
 
-    /// Soma à escolha tudo o que há nos grupos do usuário que ela toca. Não cria passo. Sem grupo, não faz nada.
-    pub fn escolher_o_grupo_todo(&mut self) {
-        // Com a chave, o clique e a caixa já escolhem o grupo inteiro (`Grupo(P)`): este comando não faz nada.
-        if self.clique_em_grupo || self.operacao_em_andamento() {
-            return;
-        }
-        let Some(objeto) = self.editando_livre() else {
-            return;
-        };
-        let Some(escolhidos) = self.edicao_livre.as_ref().map(|e| e.escolhidos.clone()) else {
-            return;
-        };
-        let Some(malha) = self.malhas_livres.get(&objeto) else {
-            return;
-        };
-        let grupos = grupos_da_escolha(&malha.alvos, &escolhidos);
-        let juntos: BTreeSet<AlvoRef> = tudo_dos_grupos(&malha.alvos, &grupos)
-            .into_values()
-            .flatten()
-            .collect();
-        if let Some(e) = self.edicao_livre.as_mut() {
-            e.escolhidos.extend(juntos);
-        }
-    }
-
     /// Há uma operação no meio. É a mesma lista que o Juntar espera (`pode_juntar_livres`), num lugar só: pegada do
     /// Mover, do Girar, da Escala, do Puxar ou do Contorno, primeiro ponto de desenho ou de medida, borracha arrastando.
-    /// Agrupar, desagrupar e escolher o grupo não mexem nela: fazem nada.
+    /// Agrupar e desagrupar não mexem nela: fazem nada.
     fn operacao_em_andamento(&self) -> bool {
         self.edicao_livre.is_some() && !self.pode_juntar_livres()
     }

@@ -29,8 +29,8 @@ const FOLGA_DA_IMPORTACAO: f64 = 500.0;
 
 /// Entrada de cache para reaproveitar a versão limpa e o laudo quando o mesmo arquivo
 /// (mesmo SHA-256) é reimportado na sessão ou no projeto. A cena limpa e os bytes limpos são
-/// compartilhados (`Arc`) com a sessão; a cena corrigida fica só aqui depois que a tela fecha,
-/// para o B17 na reimportação.
+/// compartilhados (`Arc`) com a sessão. A cena corrigida só existe quando o laudo tem B17 (só o
+/// B17 a lê), e fica aqui depois que a tela fecha, para o B17 na reimportação.
 #[derive(Clone, Debug)]
 pub(crate) struct CacheDeReimportacao {
     pub formato: Formato,
@@ -703,7 +703,7 @@ impl Sessao {
                         externos: BTreeMap::new(),
                         saida: SaidaDoExame {
                             cena_limpa: Arc::clone(cena_limpa),
-                            cena_corrigida: Arc::clone(cena_limpa),
+                            cena_corrigida: Some(Arc::clone(cena_limpa)),
                             bytes_limpos: Arc::clone(&arq_limpo.principal),
                             laudo: Some(laudo.clone()),
                             correcoes: Vec::new(),
@@ -1434,9 +1434,7 @@ impl Sessao {
                             externos: arquivos_originais.externos.clone(),
                             saida: SaidaDoExame {
                                 cena_limpa: Arc::clone(importacao.cena_compartilhada()),
-                                cena_corrigida: Arc::clone(
-                                    importacao.cena_corrigida_compartilhada(),
-                                ),
+                                cena_corrigida: importacao.cena_corrigida_compartilhada().cloned(),
                                 bytes_limpos: Arc::clone(&arquivos_limpos.principal),
                                 laudo: importacao.laudo().cloned(),
                                 correcoes: importacao.correcoes().to_vec(),
@@ -1594,10 +1592,10 @@ mod testes_do_compartilhamento {
         let cache = s.cache_reimportacao.get(i.hash_original()).expect("cache");
         assert!(Arc::ptr_eq(na_sessao, i.cena_compartilhada()));
         assert!(Arc::ptr_eq(na_sessao, &cache.saida.cena_limpa));
-        assert!(Arc::ptr_eq(
-            i.cena_corrigida_compartilhada(),
-            &cache.saida.cena_corrigida
-        ));
+        assert_eq!(
+            i.cena_corrigida_compartilhada().map(Arc::as_ptr),
+            cache.saida.cena_corrigida.as_ref().map(Arc::as_ptr)
+        );
         let hash = hash_do_recurso_limpo(&s);
         assert!(Arc::ptr_eq(
             &i.arquivos_limpos().principal,
@@ -1651,7 +1649,13 @@ mod testes_do_compartilhamento {
             .expect("entrada do glb limpo");
         let cena_na_sessao = s2.importadas.values().next().unwrap();
         assert!(Arc::ptr_eq(&entrada.saida.cena_limpa, cena_na_sessao));
-        assert!(Arc::ptr_eq(&entrada.saida.cena_corrigida, cena_na_sessao));
+        assert!(
+            entrada
+                .saida
+                .cena_corrigida
+                .as_ref()
+                .is_some_and(|c| Arc::ptr_eq(c, cena_na_sessao))
+        );
         assert!(Arc::ptr_eq(
             &entrada.saida.bytes_limpos,
             &s2.arquivos[&hash_em_uso].principal
@@ -1669,10 +1673,10 @@ mod testes_do_compartilhamento {
             i1.cena_compartilhada(),
             i2.cena_compartilhada()
         ));
-        assert!(Arc::ptr_eq(
-            i1.cena_corrigida_compartilhada(),
-            i2.cena_corrigida_compartilhada()
-        ));
+        assert_eq!(
+            i1.cena_corrigida_compartilhada().map(Arc::as_ptr),
+            i2.cena_corrigida_compartilhada().map(Arc::as_ptr)
+        );
         assert!(Arc::ptr_eq(
             &i1.arquivos_limpos().principal,
             &i2.arquivos_limpos().principal
@@ -1727,6 +1731,160 @@ mod testes_do_compartilhamento {
             s.importadas.values().next().unwrap().as_ref(),
             &cena_na_sessao
         );
+    }
+
+    /// Triângulos que a cena mostra (todas as malhas).
+    fn triangulos_da_cena(cena: &Cena) -> usize {
+        cena.malhas.iter().map(|m| m.triangulos.len()).sum()
+    }
+
+    #[test]
+    fn sem_b17_a_cena_corrigida_nao_fica_guardada_nem_no_cache() {
+        let mut s = Sessao::nova();
+        let i = preparar_sadio(&mut s);
+        assert!(
+            i.decisoes()
+                .iter()
+                .all(|d| d.codigo != inspecao::Codigo::B17)
+        );
+        assert!(i.cena_corrigida_compartilhada().is_none());
+        s.confirmar_importacao(&i, ComoEntra::Decoracao).unwrap();
+        let cache = s.cache_reimportacao.get(i.hash_original()).expect("cache");
+        assert!(cache.saida.cena_corrigida.is_none());
+
+        let i2 = preparar_sadio(&mut s);
+        assert!(i2.reaproveitado());
+        assert!(i2.cena_corrigida_compartilhada().is_none());
+        assert_eq!(i2.laudo(), i.laudo());
+        assert_eq!(i2.sugestoes(), i.sugestoes());
+        assert_eq!(i2.cena(), i.cena());
+        assert_eq!(
+            i2.arquivos_limpos().principal,
+            i.arquivos_limpos().principal
+        );
+    }
+
+    #[test]
+    fn com_b17_a_cena_corrigida_fica_guardada_mesmo_depois_de_manter() {
+        let mut s = Sessao::nova();
+        let mut i = preparar_longe(&mut s);
+        assert!(i.cena_corrigida_compartilhada().is_some());
+        let pos = posicao_da_decisao(&i, inspecao::Codigo::B17);
+        i.responder_decisao(pos, false).expect("manter");
+        assert!(i.cena_corrigida_compartilhada().is_some());
+        s.confirmar_importacao(&i, ComoEntra::Decoracao).unwrap();
+        let hash = i.hash_original().to_owned();
+        let cache = s.cache_reimportacao.get(&hash).expect("cache");
+        // A cena corrigida guardada é a mesma que a importação tem (sem cópia).
+        let corrigida_da_importacao = i.cena_corrigida_compartilhada().expect("cena corrigida");
+        let guardada = cache
+            .saida
+            .cena_corrigida
+            .as_ref()
+            .expect("cena corrigida no cache");
+        assert!(Arc::ptr_eq(corrigida_da_importacao, guardada));
+
+        // Depois de "Manter", "Aplicar" ainda remove os pontos perdidos.
+        i.responder_decisao(pos, true).expect("aplicar");
+        assert_eq!(triangulos_da_cena(i.cena()), 800);
+
+        // Reimportação: o B17 é perguntado de novo e "Aplicar" funciona.
+        let mut i2 = preparar_longe(&mut s);
+        assert!(i2.reaproveitado());
+        let corrigida_da_reimportacao = i2.cena_corrigida_compartilhada().expect("cena corrigida");
+        let guardada = s
+            .cache_reimportacao
+            .get(&hash)
+            .expect("cache")
+            .saida
+            .cena_corrigida
+            .as_ref()
+            .expect("cena corrigida no cache");
+        assert!(Arc::ptr_eq(corrigida_da_reimportacao, guardada));
+        let pos2 = posicao_da_decisao(&i2, inspecao::Codigo::B17);
+        i2.responder_decisao(pos2, true)
+            .expect("aplicar na reimportação");
+        assert_eq!(triangulos_da_cena(i2.cena()), 800);
+    }
+
+    /// Uma malha densa de 20 × 20 mm (20 × 20 quadrados de 1 mm, 441 vértices) e um triângulo
+    /// solto em x = 800. Em mm, o triângulo fica dentro da margem do B17 (pelo menos 1000 mm);
+    /// lido em cm, a malha tem 200 mm de largura e o triângulo fica a 8000 mm, fora da margem.
+    fn obj_malha_densa_com_triangulo_solto() -> String {
+        let n = 20usize;
+        let mut obj = String::from("o malha\n");
+        for j in 0..=n {
+            for i in 0..=n {
+                obj.push_str(&format!("v {i} {j} 0\n"));
+            }
+        }
+        let idx = |i: usize, j: usize| j * (n + 1) + i + 1;
+        for j in 0..n {
+            for i in 0..n {
+                let (a, b, c, d) = (idx(i, j), idx(i + 1, j), idx(i + 1, j + 1), idx(i, j + 1));
+                obj.push_str(&format!("f {a} {b} {c}\nf {a} {c} {d}\n"));
+            }
+        }
+        let base = (n + 1) * (n + 1) + 1;
+        obj.push_str(&format!(
+            "v 800 0 0\nv 801 0 0\nv 800 1 0\nf {} {} {}\n",
+            base,
+            base + 1,
+            base + 2
+        ));
+        obj
+    }
+
+    #[test]
+    fn trocar_a_unidade_pode_criar_a_decisao_dos_pontos_perdidos() {
+        let mut s = Sessao::nova();
+        let mut i = s
+            .preparar_importacao(
+                obj_malha_densa_com_triangulo_solto().as_bytes(),
+                "malha.obj",
+                &RecursosEmMemoria::novo(),
+            )
+            .expect("prepara");
+        // Em mm o triângulo solto cabe na margem do B17: sem decisão, sem cena corrigida.
+        assert!(
+            i.decisoes()
+                .iter()
+                .all(|d| d.codigo != inspecao::Codigo::B17)
+        );
+        assert!(i.cena_corrigida_compartilhada().is_none());
+        assert_eq!(triangulos_da_cena(i.cena()), 801);
+
+        // Em cm o mesmo arquivo fica longe da malha: a decisão aparece, com a cena corrigida.
+        i.definir_unidade(10.0).expect("cm");
+        let pos = posicao_da_decisao(&i, inspecao::Codigo::B17);
+        assert!(i.cena_corrigida_compartilhada().is_some());
+        i.responder_decisao(pos, true).expect("aplicar");
+        assert_eq!(triangulos_da_cena(i.cena()), 800);
+    }
+
+    #[test]
+    fn panico_no_exame_entra_com_b00_sem_cena_corrigida_e_com_os_mesmos_triangulos() {
+        let s = Sessao::nova();
+        let mut lida = 0usize;
+        let pedido = s.pedido_de_importacao().unwrap();
+        let imp = pedido
+            .preparar_com_examinador(
+                CUBO_SADIO.as_bytes(),
+                "panico.obj",
+                &RecursosEmMemoria::novo(),
+                &importador::Acompanhamento::default(),
+                |cena, _, _, _| {
+                    lida = triangulos_da_cena(cena);
+                    panic!("falha simulada no exame");
+                },
+            )
+            .expect("pânico no exame não pode derrubar a importação");
+        assert!(lida > 0);
+        assert!(imp.falha_exame());
+        assert!(imp.laudo().is_none());
+        assert_eq!(imp.quarentena_codigos(), &["B00".to_string()]);
+        assert!(imp.cena_corrigida_compartilhada().is_none());
+        assert_eq!(triangulos_da_cena(imp.cena()), lida);
     }
 
     /// Um OBJ de 20 × 20 quadrados de 100 mm a 20 km da origem, com um triângulo perdido a 5 km:
@@ -1789,7 +1947,7 @@ mod testes_do_compartilhamento {
     struct Guardado {
         cena_sessao: Cena,
         cena_limpa: Cena,
-        cena_corrigida: Cena,
+        cena_corrigida: Option<Cena>,
         bytes_limpos: Vec<u8>,
     }
 
@@ -1804,7 +1962,7 @@ mod testes_do_compartilhamento {
                 .as_ref()
                 .clone(),
             cena_limpa: entrada.saida.cena_limpa.as_ref().clone(),
-            cena_corrigida: entrada.saida.cena_corrigida.as_ref().clone(),
+            cena_corrigida: entrada.saida.cena_corrigida.as_deref().cloned(),
             bytes_limpos: entrada.saida.bytes_limpos.to_vec(),
         }
     }
@@ -1817,7 +1975,10 @@ mod testes_do_compartilhamento {
             "a cena da sessão mudou"
         );
         assert_eq!(entrada.saida.cena_limpa.as_ref(), &g.cena_limpa);
-        assert_eq!(entrada.saida.cena_corrigida.as_ref(), &g.cena_corrigida);
+        assert_eq!(
+            entrada.saida.cena_corrigida.as_deref(),
+            g.cena_corrigida.as_ref()
+        );
         assert_eq!(entrada.saida.bytes_limpos.to_vec(), g.bytes_limpos);
     }
 

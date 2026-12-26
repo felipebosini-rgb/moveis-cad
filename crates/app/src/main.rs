@@ -1685,7 +1685,7 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
             if let Some(t) = e.importacao.as_ref() {
                 let imp = t.importacao();
                 let (cena, nome, mm) = (
-                    imp.cena().clone(),
+                    std::sync::Arc::clone(imp.cena_compartilhada()),
                     imp.nome().to_owned(),
                     imp.mm_por_unidade(),
                 );

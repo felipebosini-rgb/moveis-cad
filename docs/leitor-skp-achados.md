@@ -274,6 +274,15 @@ A OpenSKP abre todas as peças (definições com geometria) ao mesmo tempo. Em a
 3. Os avisos do relatório passaram a sair em ordem alfabética e sem repetição, para não dependerem da ordem de leitura.
 4. O ganho no Windows não foi medido.
 
+### Uma cena só na memória (26/12/2026)
+
+A importação guardava três cenas: a lida, a corrigida e a relida do `.glb` limpo. Agora a correção é feita na própria cena lida, e a corrigida só fica guardada quando há a pergunta dos pontos perdidos (B17), a única que a usa. Memória viva em uma rodada por arquivo (MB), depois da mudança anterior e desta:
+
+| Etapa | 161 MB | 194 MB | 229 MB |
+|---|---:|---:|---:|
+| Confirmada (vivos) | 1328 → 957 | 882 → 655 | 1654 → 1195 |
+| Na vista (pico vivo) | 2284 → 1913 | 1397 → 1169 | 3186 → 2727 |
+
 ### Peso do arquivo, salvar e reabrir (26/12/2026)
 
 Cinco rodadas por arquivo: memória é o maior valor, tempo é a mediana. MB = 1024².
@@ -402,7 +411,6 @@ Decisões tomadas nas correções (Opus, revisão alta):
 - **Cor**: `cor_base` era linear, como o glTF (revogado na etapa 2: agora é sRGB, ver "Etapa 2"). Com textura, `cor_base` não é multiplicador da imagem.
 - **Unidades**: páginas em polegadas e Z para cima; `limites` em metros e Y para cima; `posicao_mm` nos eixos do SketchUp (Z para cima).
 - **Teste da comparação com as três igualdades afirmadas** (nós com malha, frente + verso = GLB, chapas ±0,1 mm) nos pares Ok/Ok. Hoje 193 de 193 nas três.
-
 
 ## Etapa 2: importação, cor, verso, cancelamento e app
 

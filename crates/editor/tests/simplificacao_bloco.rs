@@ -591,7 +591,12 @@ fn tarefa_em_segundo_plano_cancelada_devolve_none() {
     let acomp = Acompanhamento::default();
     acomp.cancelar();
 
-    let tarefa = TarefaDeSimplificacao::iniciar(cena, None, NivelDeReducao::Media50, acomp);
+    let tarefa = TarefaDeSimplificacao::iniciar(
+        std::sync::Arc::new(cena),
+        None,
+        NivelDeReducao::Media50,
+        acomp,
+    );
     assert!(tarefa.aguardar().is_none());
 }
 
@@ -794,4 +799,20 @@ fn simplificar_soma_malha_simplificada_no_credito_uma_vez_e_desfazer_devolve() {
             "desfazer devolve o texto do licenciador"
         );
     }
+}
+
+/// A prévia de um recurso pega a cena da sessão por `Arc`, sem copiar.
+#[test]
+fn cena_do_recurso_para_simplificar_devolve_o_mesmo_arc_da_sessao() {
+    let cena = cena_esfera_densa(0.25, 20, 40);
+    let (sessao, id_recurso, _objetos) = sessao_com_bloco("LuminariaEsfera", &cena, 1);
+    let (da_previa, _, _) = sessao
+        .cena_do_recurso_para_simplificar(id_recurso)
+        .expect("cena do recurso");
+    let na_sessao = sessao
+        .cenas_importadas()
+        .values()
+        .next()
+        .expect("cena na sessão");
+    assert!(std::sync::Arc::ptr_eq(&da_previa, na_sessao));
 }

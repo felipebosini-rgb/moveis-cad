@@ -41,7 +41,7 @@ pub struct EstadoDaSimplificacao {
     pub aberta: bool,
     recurso: Option<Id<Recurso>>,
     nome_bloco: String,
-    cena_importada: Option<Cena>,
+    cena_importada: Option<Arc<Cena>>,
     mm_por_unidade: Option<f64>,
     nivel: NivelDeReducao,
     cena_original: Option<Arc<CenaVista>>,
@@ -232,7 +232,7 @@ pub fn abrir_para_recurso(app: &Janela, e: &mut Estado, recurso: Id<Recurso>) {
 pub fn abrir_para_importacao(
     app: &Janela,
     e: &mut Estado,
-    cena: Cena,
+    cena: Arc<Cena>,
     mm_por_unidade: Option<f64>,
     nome: String,
 ) {
@@ -242,7 +242,7 @@ pub fn abrir_para_importacao(
 fn abrir_previa(
     app: &Janela,
     e: &mut Estado,
-    cena: Cena,
+    cena: Arc<Cena>,
     mm_por_unidade: Option<f64>,
     nome: String,
     recurso: Option<Id<Recurso>>,

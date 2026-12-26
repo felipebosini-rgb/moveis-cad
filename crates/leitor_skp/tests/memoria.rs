@@ -149,7 +149,14 @@ fn ler_ok(bytes: Vec<u8>) -> LeituraCena {
 fn gerar_vff(definicoes: usize, faces: usize) -> Vec<u8> {
     assert!(faces >= 1, "definição com zero face não é gerada");
     let png = comum::png_de_madeira();
-    let mut b = create_vff(VffCreateOptions::default()).expect("criar o gerador de .skp");
+    // Semente e horas fixas: sem elas o GUID e a hora mudam a cada rodada e o arquivo sai diferente.
+    let opcoes = VffCreateOptions {
+        guid_seed: Some(1),
+        save_time: Some(1_700_000_000),
+        definition_time: Some(1_700_000_000),
+        ..Default::default()
+    };
+    let mut b = create_vff(opcoes).expect("criar o gerador de .skp");
     let madeira = b
         .add_texture_material_bytes(
             "Madeira",
@@ -307,7 +314,7 @@ fn hash_texto(texto: &str) -> u64 {
 /// (sem os três tempos) e um hash por aviso, na ordem. Nunca o texto.
 fn linhas_de_impressao(rotulo: &str, leitura: &LeituraCena) -> String {
     let mut s = format!("impressão {rotulo}: {:016x}\n", impressao(&leitura.cena));
-    let mut relatorio = leitura.leitura.relatorio.clone();
+    let mut relatorio = leitura.relatorio.clone();
     relatorio.tempo_disco = None;
     relatorio.tempo_leitura = Duration::ZERO;
     relatorio.tempo_conversao = None;

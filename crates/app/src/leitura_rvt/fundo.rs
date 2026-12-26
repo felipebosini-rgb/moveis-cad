@@ -75,14 +75,15 @@ impl EmCurso {
         self.seguir = None;
     }
 
-    /// Cancela e espera a thread matar o filho e apagar a pasta, no máximo [`ESPERA_AO_FECHAR`]. É para a saída
-    /// do programa: sem isto, o processo acaba antes da limpeza, e a pasta fica até a próxima abertura.
-    /// `false` se não deu tempo. O filho se encerra sozinho de qualquer jeito.
-    pub fn encerrar(self) -> bool {
-        self.encerrar_em(ESPERA_AO_FECHAR)
+    /// A thread acabou: o filho morreu e a pasta foi apagada. A tela guarda a leitura cancelada até aqui, para
+    /// [`EmCurso::encerrar_em`] ainda a alcançar se o programa fechar antes.
+    pub fn terminou(&self) -> bool {
+        self.fio.is_finished()
     }
 
-    /// Como [`EmCurso::encerrar`], com outra espera.
+    /// Cancela e espera a thread matar o filho e apagar a pasta, no máximo `espera` (na saída do programa,
+    /// [`ESPERA_AO_FECHAR`]): sem isto, o processo acaba antes da limpeza, e a pasta fica até a próxima
+    /// abertura. `false` se não deu tempo. O filho se encerra sozinho de qualquer jeito.
     pub fn encerrar_em(mut self, espera: Duration) -> bool {
         self.cancelar();
         let inicio = Instant::now();

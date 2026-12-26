@@ -23,8 +23,8 @@ use zip::write::SimpleFileOptions;
 use crate::erro::{Codigo, Erro, Resultado};
 use crate::pacote::{
     ArquivoDoPacote, COMPONENTE_ACERVO, COMPONENTE_EXTRA, COMPONENTE_OBJETOS,
-    COMPONENTE_OBRIGATORIO, Componente, FORMATO, Manifesto, NOME_MANIFESTO, PRODUTO, Pacote,
-    TAMANHO_BUFFER, resumo_para_hex, sha256_de_arquivo, validar_caminho_relativo,
+    COMPONENTE_OBRIGATORIO, Componente, FORMATO, Manifesto, NOME_MANIFESTO, NOME_PROGRAMA, PRODUTO,
+    Pacote, TAMANHO_BUFFER, resumo_para_hex, sha256_de_arquivo, validar_caminho_relativo,
     validar_manifesto,
 };
 use std::collections::{HashMap, HashSet};
@@ -60,6 +60,31 @@ pub const LICENCAS_DO_PROGRAMA: [(&str, &str, &str); 3] = [
         "gere com python scripts\\licencas\\gerar.py --saida <pasta>\\LICENCAS-DE-TERCEIROS.txt",
     ),
 ];
+
+/// O `NOTICE` da biblioteca rvt (leitura de .rvt), que a Apache-2.0 pede junto do programa que a leva. No pacote,
+/// ele diz que o programa foi compilado com a chave `rvt`, e o instalador credita a rvt.
+pub const NOME_AVISO_RVT: &str = "NOTICE-rvt.txt";
+
+/// Como [`LICENCAS_DO_PROGRAMA`], só para o programa que leva o leitor de .rvt.
+pub const LICENCAS_DO_LEITOR_DE_REVIT: [(&str, &str, &str); 2] = [
+    (
+        "LICENSE-rvt.txt",
+        "a licença Apache-2.0 da rvt, leitura de .rvt",
+        "copie crates\\leitor_rvt\\licencas\\LICENSE-rvt.txt",
+    ),
+    (
+        NOME_AVISO_RVT,
+        "o aviso da rvt, leitura de .rvt",
+        "copie crates\\leitor_rvt\\licencas\\NOTICE-rvt.txt",
+    ),
+];
+
+/// O texto que só o programa compilado com a chave `rvt` tem: o argumento com que ele chama a si mesmo para ler
+/// o .rvt (`crates/app/src/leitura_rvt/filho.rs`).
+const MARCA_DO_LEITOR_DE_REVIT: &[u8] = b"--axiordos-interno-ler-revit";
+
+/// O que o nome do arquivo do instalador com o leitor de .rvt precisa ter, para não se confundir com o de venda.
+pub const NOME_DO_INSTALADOR_DE_TESTE: &str = "teste-revit";
 
 /// Manifesto obrigatório dentro do componente `acervo`.
 pub const NOME_MANIFESTO_ACERVO: &str = "acervo/acervo.json";
@@ -144,6 +169,64 @@ struct EntradaParaGravar {
     caminho_no_disco: PathBuf,
     tamanho: u64,
     sha256: String,
+}
+
+/// O programa `executavel` foi compilado com a chave `rvt`? Procura [`MARCA_DO_LEITOR_DE_REVIT`] nos bytes, em
+/// partes.
+fn leva_o_leitor_de_revit(executavel: &Path) -> Resultado<bool> {
+    let ao_ler = |e: std::io::Error| Erro::arquivo(executavel, &e);
+    let mut arquivo = File::open(executavel).map_err(ao_ler)?;
+    // O fim da parte anterior vem junto: a marca pode ficar entre duas partes.
+    let sobra = MARCA_DO_LEITOR_DE_REVIT.len() - 1;
+    let mut janela: Vec<u8> = Vec::with_capacity(TAMANHO_BUFFER + sobra);
+    let mut parte = vec![0u8; TAMANHO_BUFFER];
+    loop {
+        let lidos = arquivo.read(&mut parte).map_err(ao_ler)?;
+        if lidos == 0 {
+            return Ok(false);
+        }
+        janela.extend_from_slice(&parte[..lidos]);
+        if janela
+            .windows(MARCA_DO_LEITOR_DE_REVIT.len())
+            .any(|j| j == MARCA_DO_LEITOR_DE_REVIT)
+        {
+            return Ok(true);
+        }
+        janela.drain(..janela.len().saturating_sub(sobra));
+    }
+}
+
+/// Confere que o instalador pedido é o que a pasta do programa dá. O de venda não leva o leitor de .rvt; o de teste
+/// leva, e o nome da `saida` diz isso ([`NOME_DO_INSTALADOR_DE_TESTE`]).
+pub fn conferir_o_tipo_de_instalador(
+    pasta_do_programa: &Path,
+    saida: &Path,
+    de_teste: bool,
+) -> Resultado<()> {
+    let programa = pasta_do_programa.join(NOME_PROGRAMA);
+    let com_leitor = leva_o_leitor_de_revit(&programa)?;
+    let nome_de_teste = saida
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().contains(NOME_DO_INSTALADOR_DE_TESTE));
+    let motivo = match (de_teste, com_leitor) {
+        (false, true) => {
+            "este programa foi compilado com o leitor de .rvt, que ainda não vai ao cliente: compile sem a chave rvt ou, para um instalador de teste, passe --instalador-de-teste revit".to_string()
+        }
+        (true, false) => {
+            "o instalador de teste do Revit pede o programa compilado com a chave rvt (cargo build --release --locked -p app --features rvt)".to_string()
+        }
+        _ if de_teste != nome_de_teste => format!(
+            "o nome do arquivo de saída tem {NOME_DO_INSTALADOR_DE_TESTE} no instalador de teste do Revit, e só nele"
+        ),
+        _ => return Ok(()),
+    };
+    Err(
+        Erro::new(Codigo::Uso, motivo).em(if com_leitor == de_teste {
+            saida
+        } else {
+            &programa
+        }),
+    )
 }
 
 /// Junta os componentes num pacote ZIP gravando diretamente em `saida` (em partes, sem manter o
@@ -322,13 +405,31 @@ fn empacotar_em_escritor<W: Write + Seek>(
         }
 
         if origem.id == COMPONENTE_OBRIGATORIO {
-            for (nome, motivo, como_obter) in LICENCAS_DO_PROGRAMA {
+            let programa = caminhos_no_pacote.iter().find(|(r, _)| r == NOME_PROGRAMA);
+            let com_leitor_de_revit = match programa {
+                Some((_, no_disco)) => leva_o_leitor_de_revit(no_disco)?,
+                None => false,
+            };
+            let do_revit: &[_] = if com_leitor_de_revit {
+                &LICENCAS_DO_LEITOR_DE_REVIT
+            } else {
+                &[]
+            };
+            for (nome, motivo, como_obter) in LICENCAS_DO_PROGRAMA.iter().chain(do_revit) {
                 if !caminhos_no_pacote.iter().any(|(r, _)| r == nome) {
                     return Err(Erro::new(
                         Codigo::PacoteInvalido,
                         format!("a pasta do programa precisa ter {nome} ({motivo}): {como_obter}"),
                     ));
                 }
+            }
+            if !com_leitor_de_revit && caminhos_no_pacote.iter().any(|(r, _)| r == NOME_AVISO_RVT) {
+                return Err(Erro::new(
+                    Codigo::PacoteInvalido,
+                    format!(
+                        "a pasta do programa tem {NOME_AVISO_RVT}, mas o programa não leva a rvt: tire o arquivo"
+                    ),
+                ));
             }
         }
 
@@ -753,6 +854,75 @@ mod testes {
             obrigatorio: true,
             pasta: dir.path().to_path_buf(),
         }]
+    }
+
+    /// Um programa "compilado com a chave": a marca cai entre duas partes da leitura.
+    fn com_o_leitor_de_revit(dir: &TempDir) {
+        let mut bytes = vec![b'x'; TAMANHO_BUFFER - 5];
+        bytes.extend_from_slice(MARCA_DO_LEITOR_DE_REVIT);
+        bytes.extend_from_slice(b"fim");
+        std::fs::write(dir.path().join(NOME_PROGRAMA), bytes).unwrap();
+    }
+
+    /// Se o argumento interno do programa mudar, o instalador de venda deixaria de reconhecer o de teste.
+    #[test]
+    fn a_marca_do_leitor_de_revit_e_o_argumento_do_programa() {
+        let filho = include_str!("../../app/src/leitura_rvt/filho.rs");
+        let marca = std::str::from_utf8(MARCA_DO_LEITOR_DE_REVIT).unwrap();
+        assert!(filho.contains(&format!("pub const ARGUMENTO: &str = \"{marca}\";")));
+    }
+
+    #[test]
+    fn o_instalador_de_teste_do_revit_nao_se_confunde_com_o_de_venda() {
+        let venda = Path::new("axiordos-arq-instalador.exe");
+        let teste = Path::new("axiordos-arq-instalador-teste-revit.exe");
+        let dir = pasta_do_programa(true);
+        let conferir = |saida, de_teste| {
+            conferir_o_tipo_de_instalador(dir.path(), saida, de_teste).map_err(|e| e.mensagem)
+        };
+        assert_eq!(conferir(venda, false), Ok(()));
+        assert!(
+            conferir(teste, false)
+                .unwrap_err()
+                .contains("nome do arquivo")
+        );
+        assert!(
+            conferir(teste, true)
+                .unwrap_err()
+                .contains("--features rvt")
+        );
+        com_o_leitor_de_revit(&dir);
+        assert_eq!(conferir(teste, true), Ok(()));
+        assert!(
+            conferir(venda, true)
+                .unwrap_err()
+                .contains("nome do arquivo")
+        );
+        for saida in [venda, teste] {
+            assert!(
+                conferir(saida, false)
+                    .unwrap_err()
+                    .contains("ainda não vai ao cliente")
+            );
+        }
+    }
+
+    #[test]
+    fn o_programa_com_o_leitor_de_revit_leva_a_licenca_e_o_aviso_da_rvt() {
+        let dir = pasta_do_programa(true);
+        std::fs::write(dir.path().join(NOME_AVISO_RVT), b"NOTICE").unwrap();
+        let e = empacotar("1.0.0", &origem(&dir)).expect_err("aviso de biblioteca que não vai");
+        assert!(e.mensagem.contains("tire o arquivo"), "{}", e.mensagem);
+
+        com_o_leitor_de_revit(&dir);
+        let e = empacotar("1.0.0", &origem(&dir)).expect_err("falta a licença");
+        assert!(e.mensagem.contains("LICENSE-rvt.txt"), "{}", e.mensagem);
+        std::fs::write(dir.path().join("LICENSE-rvt.txt"), b"Apache").unwrap();
+        std::fs::remove_file(dir.path().join(NOME_AVISO_RVT)).unwrap();
+        let e = empacotar("1.0.0", &origem(&dir)).expect_err("falta o aviso");
+        assert!(e.mensagem.contains(NOME_AVISO_RVT), "{}", e.mensagem);
+        std::fs::write(dir.path().join(NOME_AVISO_RVT), b"NOTICE").unwrap();
+        empacotar("1.0.0", &origem(&dir)).expect("com os dois, vira pacote");
     }
 
     #[test]

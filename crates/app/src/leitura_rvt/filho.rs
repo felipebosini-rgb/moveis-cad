@@ -16,6 +16,7 @@ use leitor_rvt::Leitura;
 
 use super::mensagem::{self, NaoEscreveu, PEDIDO_MAXIMO, Pedido};
 use super::pasta::{PEDIDO, RESPOSTA, e_nome_de_leitura};
+use super::versao::versao;
 
 /// O argumento interno, sempre o primeiro, seguido da pasta da leitura. Não termina em `.axarq`, então não se
 /// confunde com o arquivo que a associação do Windows passa.
@@ -73,10 +74,17 @@ pub fn atender_com(pasta: &Path, vigiar: impl FnOnce(Duration) -> io::Result<()>
         relatar(&erro);
         return NAO_PREPAROU;
     }
-    responder(
-        pasta,
-        &leitor_rvt::ler_arquivo(&pedido.caminho, &leitor_rvt::Opcoes::default()),
-    )
+    responder(pasta, &ler(&pedido.caminho))
+}
+
+/// Lê o projeto. A versão que o programa não aceita é recusada antes da leitura completa, que pode levar
+/// minutos. Sem o ano, a leitura segue: ela diz o motivo, ou o ano no relatório.
+fn ler(caminho: &Path) -> Result<Leitura, leitor_rvt::Erro> {
+    let opcoes = leitor_rvt::Opcoes::default();
+    match leitor_rvt::ano_do_arquivo(caminho, &opcoes) {
+        Some(ano) if versao(ano).is_none() => Err(leitor_rvt::Erro::VersaoNaoLida { ano }),
+        _ => leitor_rvt::ler_arquivo(caminho, &opcoes),
+    }
 }
 
 /// Grava a resposta e devolve o código de saída.

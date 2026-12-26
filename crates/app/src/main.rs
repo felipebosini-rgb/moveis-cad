@@ -74,11 +74,6 @@ mod importacao_ui;
 mod indireta_ui;
 mod inserir_ui;
 #[cfg(feature = "rvt")]
-#[expect(
-    dead_code,
-    unused_imports,
-    reason = "a tela que chama a leitura vem no PR seguinte; aí esta linha sai"
-)]
 mod leitura_rvt;
 mod maquina_ui;
 #[cfg(test)]
@@ -113,6 +108,8 @@ mod projeto_aberto;
 mod propriedades_objeto_ui;
 mod quarentena_ui;
 mod reconhecimento_disco;
+#[cfg(feature = "rvt")]
+mod revit_ui;
 mod saida_disco;
 mod saidas_arquitetura_ui;
 mod simplificacao_ui;
@@ -1139,7 +1136,8 @@ fn trazer_para_o_projeto(app: &Janela, e: &mut Estado, caminho: PathBuf) {
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 e.projeto.sessao.definir_mensagem(format!(
-                    "Não sei trazer «{nome}»: os formatos são modelos 3D, IFC e plantas (DWG, DXF)."
+                    "Não sei trazer «{nome}»: os formatos são modelos 3D, IFC{} e plantas (DWG, DXF).",
+                    if cfg!(feature = "rvt") { ", Revit" } else { "" }
                 ));
             }
         }
@@ -1158,6 +1156,8 @@ pub(crate) fn comecar_importacao(
     match tipo_de_arquivo::rota_de_importacao(tipo) {
         Some(Rota::Modelo3d) => abrir_importacao(app, e, caminho),
         Some(Rota::Ifc) => ifc_ui::comecar(app, e, caminho),
+        #[cfg(feature = "rvt")]
+        Some(Rota::Revit) => ifc_ui::comecar_revit(app, e, caminho, None),
         Some(Rota::Planta) => conferir_planta_ui::comecar(app, e, caminho),
         None => {}
     }
@@ -1596,7 +1596,7 @@ fn ligar_ifc(app: &Janela, estado: &Compartilhado) {
         app.global::<IfcUi>().on_confirmar(move || {
             if let Some(app) = fraco.upgrade() {
                 let mut e = estado.borrow_mut();
-                ifc_ui::confirmar(&app, &mut e);
+                ifc_ui::pedir_importacao(&app, &mut e);
             }
         });
     }
@@ -1839,6 +1839,9 @@ fn main() {
     }
     // A tela Sobre põe o crédito da OpenSKP só quando o programa leva o leitor de .skp.
     app.set_leitor_skp_presente(cfg!(feature = "skp"));
+    // E o da rvt, com o aviso inteiro dela, só com o leitor de .rvt.
+    #[cfg(feature = "rvt")]
+    app.set_aviso_da_rvt(leitor_rvt::AVISO_DA_RVT.trim_end().into());
     let estado: Compartilhado = Rc::new(RefCell::new(Estado {
         projeto,
         render: None,
@@ -2966,11 +2969,17 @@ fn main() {
         // programa estiver emprestada agora, não há como encerrar: a mensagem sai mesmo assim.
         if let Ok(mut e) = estado.try_borrow_mut() {
             let _ = e.projeto.encerrar(false);
+            e.ifc.encerrar();
         }
         avisar_e_sair("Axiordos Arq", &texto_do_erro_de_video(&erro.to_string()));
     }
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.
-    let _ = estado.borrow_mut().projeto.encerrar(false);
+    {
+        let mut e = estado.borrow_mut();
+        let _ = e.projeto.encerrar(false);
+        // Uma leitura do Revit em curso: mata o processo dela e apaga a pasta temporária.
+        e.ifc.encerrar();
+    }
     drop(tique);
     drop(tique_da_importacao);
     drop(tique_do_ceu);

@@ -15,12 +15,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use instalador::empacotar::NOME_AVISO_RVT;
 use instalador::fluxo::{self, Aba, Comando, Evento, Fluxo, Gesto, Operacao, Situacao, Tela};
 use instalador::instalacao::Instalacao;
 use instalador::local::{self, Ambiente, Escopo};
 use instalador::pacote::{
-    COMPONENTE_ACERVO, COMPONENTE_CYCLES, COMPONENTE_EXTRA, COMPONENTE_OBJETOS, NOME_INSTALADOR,
-    NOME_PROGRAMA, Pacote,
+    COMPONENTE_ACERVO, COMPONENTE_CYCLES, COMPONENTE_EXTRA, COMPONENTE_OBJETOS,
+    COMPONENTE_OBRIGATORIO, NOME_INSTALADOR, NOME_PROGRAMA, Pacote,
 };
 use instalador::processo::{
     self, AberturaDoPrograma, CODIGO_CONCLUIDO_ABRIR_PROGRAMA, CODIGO_ERRO,
@@ -462,6 +463,7 @@ fn montar(inicio: &Inicio) -> (fluxo::Entrada, Option<Erro>) {
                 versao: String::new(),
                 componentes: Vec::new(),
                 tamanho_instalador: 0,
+                leitor_de_revit: false,
             }
         }
     };
@@ -536,6 +538,10 @@ pub fn pacote_info(pacote: &Pacote) -> fluxo::PacoteInfo {
             })
             .collect(),
         tamanho_instalador: tamanho_do_executavel_atual(),
+        // O empacotador só aceita o aviso da rvt junto do programa que a leva.
+        leitor_de_revit: pacote.componentes().iter().any(|c| {
+            c.id == COMPONENTE_OBRIGATORIO && c.arquivos.iter().any(|a| a.caminho == NOME_AVISO_RVT)
+        }),
     }
 }
 
@@ -1494,6 +1500,7 @@ mod testes {
                 },
             ],
             tamanho_instalador: 0,
+            leitor_de_revit: false,
         };
         let ambiente = Ambiente::de(&[
             ("ProgramFiles", "C:\\Program Files"),

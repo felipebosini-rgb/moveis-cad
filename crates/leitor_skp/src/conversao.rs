@@ -25,8 +25,7 @@
 //!   carrega a cor; aqui `cor_base` fica com a cor do material e `textura_cor_base` diz qual imagem
 //!   desenhar. Por isso, com textura, `cor_base` **não** é
 //!   multiplicador da imagem: quem desenha não deve multiplicar uma pela outra (escureceria duas vezes).
-//! - Uma [`Textura`] por imagem da OpenSKP, com o nome do arquivo. Os bytes continuam em
-//!   [`crate::Leitura::cena`].
+//! - Uma [`Textura`] por imagem da OpenSKP, com o nome do arquivo e os bytes da imagem embutida, se houver.
 //!
 //! # Frente e verso
 //!
@@ -151,48 +150,73 @@ impl Vigia<'_> {
 
 /// Converte a cena da OpenSKP numa [`CenaBruta`], pronta para [`importador::cena::montar`].
 ///
-/// `versao` é o número da versão do arquivo (ex.: `21.0.1`), se o cabeçalho traz um; vai para o
-/// gerador. Confere `cancelar` a cada mil nós e malhas: se a leitura foi abandonada, devolve
-/// [`Erro::Cancelado`].
+/// A cena entra por valor: cada pedaço (malhas, nós, texturas) sai da memória logo depois de convertido,
+/// e a cena da OpenSKP não sobrevive à conversão. `versao` é o número da versão do arquivo (ex.: `21.0.1`),
+/// se o cabeçalho traz um; vai para o gerador. Confere `cancelar` a cada mil nós e malhas: se a leitura
+/// foi abandonada, devolve [`Erro::Cancelado`].
 pub(crate) fn cena_bruta(
-    cena: &InstancedScene,
+    cena: InstancedScene,
     versao: Option<&str>,
     cancelar: &AtomicBool,
 ) -> Result<CenaBruta, Erro> {
+    // As páginas e os limites são poucos: são lidos antes de a cena ser desfeita.
+    let extras = extras_da_cena(&cena);
+    let InstancedScene {
+        bounds: _,
+        scene_hierarchy,
+        mesh_resources,
+        gltf_materials,
+        textures,
+        layer_hidden,
+        curve_resources,
+        unread_root_entities,
+        pages: _,
+    } = cena;
     let mut vigia = Vigia {
         cancelar,
         feitos: 0,
     };
-    let mut contagens = Contagens::default();
+    let mut contagens = Contagens {
+        curvas: curve_resources
+            .iter()
+            .map(|recurso| recurso.curves.len() as u64)
+            .sum(),
+        ..Contagens::default()
+    };
+    drop(curve_resources);
+    let texturas_total = textures.len();
 
-    let mut malhas = Vec::with_capacity(cena.mesh_resources.len());
-    let mut indice_da_malha: HashMap<&str, usize> = HashMap::new();
-    for (indice, recurso) in cena.mesh_resources.iter().enumerate() {
+    let mut malhas = Vec::with_capacity(mesh_resources.len());
+    let mut indice_da_malha: HashMap<String, usize> = HashMap::new();
+    for (indice, recurso) in mesh_resources.into_iter().enumerate() {
         vigia.tocar()?;
-        indice_da_malha.insert(recurso.id.as_str(), indice);
-        malhas.push(malha_de(recurso, cena, &mut contagens));
+        indice_da_malha.insert(recurso.id.clone(), indice);
+        malhas.push(malha_de(
+            recurso,
+            &gltf_materials,
+            texturas_total,
+            &mut contagens,
+        ));
     }
 
     let mut ocorrencias = Vec::new();
     let nos = nos_de(
-        cena,
+        scene_hierarchy,
+        &layer_hidden,
         &indice_da_malha,
         &mut vigia,
         &mut contagens,
         &mut ocorrencias,
     )?;
-    contagens.curvas = cena
-        .curve_resources
-        .iter()
-        .map(|recurso| recurso.curves.len() as u64)
-        .sum();
+    drop(indice_da_malha);
+    drop(layer_hidden);
 
-    let materiais: Vec<Material> = cena
-        .gltf_materials
+    let materiais: Vec<Material> = gltf_materials
         .iter()
-        .map(|material| material_de(material, cena.textures.len()))
+        .map(|material| material_de(material, texturas_total))
         .collect();
-    let texturas = cena.textures.iter().map(textura_de).collect();
+    drop(gltf_materials);
+    let texturas = textures.into_iter().map(textura_de).collect();
     // O SketchUp põe a origem da textura embaixo (`v` cresce para cima); a cena usa a do glTF.
     inverter_v_dos_uvs(&mut malhas);
 
@@ -240,7 +264,7 @@ pub(crate) fn cena_bruta(
             });
         }
     }
-    let avisos = avisos_de(&contagens, cena.unread_root_entities);
+    let avisos = avisos_de(&contagens, unread_root_entities);
     Ok(CenaBruta {
         formato: Formato::Skp,
         nos,
@@ -255,7 +279,7 @@ pub(crate) fn cena_bruta(
         avisos,
         ocorrencias,
         gerador: versao.map(|v| format!("SketchUp (versão {v})")),
-        extras: Some(extras_da_cena(cena)),
+        extras: Some(extras),
     })
 }
 
@@ -269,22 +293,24 @@ pub(crate) fn erro_da_montagem(erro: ErroCena) -> Erro {
     }
 }
 
-/// Uma malha por recurso da OpenSKP: frente nos triângulos, verso e veio nos extras.
+/// Uma malha por recurso da OpenSKP: frente nos triângulos, verso e veio nos extras. O recurso entra por
+/// valor: cada primitiva sai ao fim da sua volta, e o id e a chave da variante vão para os extras sem cópia.
 fn malha_de(
-    recurso: &InstancedMeshResource,
-    cena: &InstancedScene,
+    recurso: InstancedMeshResource,
+    materiais: &[GltfMaterial],
+    texturas: usize,
     contagens: &mut Contagens,
 ) -> Malha {
     let herdado = material_herdado(&recurso.variant_key);
-    let texturas = cena.textures.len();
+    let com_material_herdado = herdado.is_some();
     let mut triangulos = Vec::new();
     // Os triângulos de verso com pintura, para o verso pintado (ver `aplicar_verso_pintado`).
     let mut costas = Vec::new();
     let mut verso = Vec::new();
     let mut veio_nao_confiavel = false;
 
-    for primitiva in &recurso.primitives {
-        let material = cena.gltf_materials.get(primitiva.material_index);
+    for primitiva in recurso.primitives {
+        let material = materiais.get(primitiva.material_index);
         if material.is_none() {
             contagens.materiais_ausentes += 1;
         }
@@ -296,12 +322,12 @@ fn malha_de(
         // Primitiva herdada: a chave do recurso tem material herdado e o da primitiva tem o mesmo nome.
         let herdada =
             com_textura && herdado.is_some_and(|resto| material.is_some_and(|m| herda(m, resto)));
-        let indice_material = (primitiva.material_index < cena.gltf_materials.len())
-            .then_some(primitiva.material_index);
+        let indice_material =
+            (primitiva.material_index < materiais.len()).then_some(primitiva.material_index);
 
-        let pintado_no_verso = !sem_pintura(indice_material, &cena.gltf_materials);
+        let pintado_no_verso = !sem_pintura(indice_material, materiais);
         let partes = triangulos_da_primitiva(
-            primitiva,
+            &primitiva,
             indice_material,
             com_textura,
             herdada,
@@ -319,26 +345,27 @@ fn malha_de(
             ]));
         }
     }
-    aplicar_verso_pintado(&mut triangulos, &costas, &cena.gltf_materials, contagens);
+    aplicar_verso_pintado(&mut triangulos, &costas, materiais, contagens);
+    triangulos.shrink_to_fit();
 
     if veio_nao_confiavel {
         contagens.malhas_com_veio_herdado += 1;
     }
     Malha {
-        nome: opcional_texto(&recurso.definition_name),
+        nome: opcional_texto_de(recurso.definition_name),
         triangulos,
         extras: Some(objeto(vec![(
             "skp",
             objeto(vec![
-                ("id", texto(&recurso.id)),
-                ("variant_key", texto(&recurso.variant_key)),
+                ("id", texto_de(recurso.id)),
+                ("variant_key", texto_de(recurso.variant_key)),
                 (
                     "definition_id",
                     recurso
                         .definition_id
                         .map_or(Value::Null, |d| Value::String(d.to_string())),
                 ),
-                ("material_herdado", Value::Bool(herdado.is_some())),
+                ("material_herdado", Value::Bool(com_material_herdado)),
                 ("veio_nao_confiavel", Value::Bool(veio_nao_confiavel)),
                 ("verso", Value::Array(verso)),
             ]),
@@ -639,10 +666,13 @@ fn uvs_do_triangulo(primitiva: &LocalPrimitive, ids: [usize; 3]) -> Option<[[f64
     Some(saida)
 }
 
-/// Os nós em pré-ordem, com filhos na ordem do arquivo. A raiz é o índice 0.
+/// Os nós em pré-ordem, com filhos na ordem do arquivo. A raiz é o índice 0. Os nós entram por valor: cada
+/// um sai da pilha uma vez, e os textos e os mapas são movidos para os extras. Os filhos saem do nó com
+/// `std::mem::take` antes da conversão, e entram na pilha em ordem reversa.
 fn nos_de(
-    cena: &InstancedScene,
-    indice_da_malha: &HashMap<&str, usize>,
+    raiz: InstancedNode,
+    layer_hidden: &BTreeMap<String, bool>,
+    indice_da_malha: &HashMap<String, usize>,
     vigia: &mut Vigia<'_>,
     contagens: &mut Contagens,
     ocorrencias: &mut Vec<Ocorrencia>,
@@ -650,25 +680,25 @@ fn nos_de(
     let mut nos: Vec<NoBruto> = Vec::new();
     // Pilha LIFO: os filhos entram em ordem reversa, para sair na ordem do arquivo. Cada item leva a
     // visibilidade efetiva do pai, que o filho herda (pré-ordem).
-    let mut pilha: Vec<(&InstancedNode, Option<usize>, bool)> =
-        vec![(&cena.scene_hierarchy, None, true)];
-    while let Some((no, pai, visivel_do_pai)) = pilha.pop() {
+    let mut pilha: Vec<(InstancedNode, Option<usize>, bool)> = vec![(raiz, None, true)];
+    while let Some((mut no, pai, visivel_do_pai)) = pilha.pop() {
         vigia.tocar()?;
         let indice = nos.len();
         if let Some(pai) = pai {
             nos[pai].filhos.push(indice);
         }
+        let filhos = std::mem::take(&mut no.children);
         let (no_bruto, visivel) = no_bruto(
             no,
             indice,
             indice_da_malha,
-            &cena.layer_hidden,
+            layer_hidden,
             visivel_do_pai,
             contagens,
             ocorrencias,
         );
         nos.push(no_bruto);
-        for filho in no.children.iter().rev() {
+        for filho in filhos.into_iter().rev() {
             pilha.push((filho, Some(indice), visivel));
         }
     }
@@ -677,9 +707,9 @@ fn nos_de(
 
 /// O nó bruto e a visibilidade efetiva dele (`visivel_do_pai` e nem ele nem a etiqueta ocultos).
 fn no_bruto(
-    no: &InstancedNode,
+    no: InstancedNode,
     indice_no: usize,
-    indice_da_malha: &HashMap<&str, usize>,
+    indice_da_malha: &HashMap<String, usize>,
     layer_hidden: &BTreeMap<String, bool>,
     visivel_do_pai: bool,
     contagens: &mut Contagens,
@@ -728,28 +758,28 @@ fn no_bruto(
     // O nome já vem resolvido pela OpenSKP: quando `name_is_generated`, não há nome real da
     // definição a usar (ela também não é real), então o nome gerado é o que fica.
     let bruto = NoBruto {
-        nome: opcional_texto(&no.name),
+        nome: opcional_texto_de(no.name),
         filhos: Vec::new(),
         matriz_local,
         malha,
         extras: Some(objeto(vec![(
             "skp",
             objeto(vec![
-                ("definicao", texto(&no.definition_name)),
+                ("definicao", texto_de(no.definition_name)),
                 ("nome_gerado", Value::Bool(no.name_is_generated)),
-                ("etiqueta", texto(&no.layer)),
+                ("etiqueta", texto_de(no.layer)),
                 ("etiqueta_oculta", opcional_bool(etiqueta_oculta)),
                 ("oculto", opcional_bool(no.hidden)),
                 ("visivel", Value::Bool(visivel)),
-                ("guid", texto(&no.guid)),
+                ("guid", texto_de(no.guid)),
                 ("posicao_mm", vetor(no.position_mm)),
-                ("atributos_dinamicos", mapa_de_textos(&no.properties)),
+                ("atributos_dinamicos", mapa_movido(no.properties)),
                 (
                     "dicionarios",
                     Value::Object(
                         no.attribute_dictionaries
-                            .iter()
-                            .map(|(nome, dicionario)| (nome.clone(), mapa_de_textos(dicionario)))
+                            .into_iter()
+                            .map(|(nome, dicionario)| (nome, mapa_movido(dicionario)))
                             .collect(),
                     ),
                 ),
@@ -791,12 +821,13 @@ fn material_de(material: &GltfMaterial, texturas: usize) -> Material {
 
 /// A textura da OpenSKP: o nome do arquivo e a imagem embutida (os bytes do .skp, PNG ou JPEG;
 /// quem confere o formato e o tamanho é a montagem).
-fn textura_de(textura: &SceneTexture) -> Textura {
-    let nome = opcional_texto(&textura.filename);
+fn textura_de(textura: SceneTexture) -> Textura {
+    // `Arc::from` copia os bytes; a textura original sai logo depois, uma por vez.
+    let nome = opcional_texto_de(textura.filename);
     Textura {
         arquivo: nome.clone(),
         nome,
-        bytes: (!textura.data.is_empty()).then(|| Arc::from(textura.data.as_slice())),
+        bytes: (!textura.data.is_empty()).then(|| Arc::from(textura.data)),
     }
 }
 
@@ -986,8 +1017,16 @@ fn texto(s: &str) -> Value {
     Value::String(s.to_string())
 }
 
+fn texto_de(s: String) -> Value {
+    Value::String(s)
+}
+
 fn opcional_texto(s: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
+}
+
+fn opcional_texto_de(s: String) -> Option<String> {
+    (!s.is_empty()).then_some(s)
 }
 
 fn opcional_bool(valor: Option<bool>) -> Value {
@@ -1002,8 +1041,8 @@ fn vetor(v: [f64; 3]) -> Value {
     Value::Array(v.iter().map(|&x| Value::from(x)).collect())
 }
 
-fn mapa_de_textos(mapa: &BTreeMap<String, String>) -> Value {
-    Value::Object(mapa.iter().map(|(k, v)| (k.clone(), texto(v))).collect())
+fn mapa_movido(mapa: BTreeMap<String, String>) -> Value {
+    Value::Object(mapa.into_iter().map(|(k, v)| (k, texto_de(v))).collect())
 }
 
 fn objeto(pares: Vec<(&str, Value)>) -> Value {
@@ -1086,7 +1125,8 @@ mod testes {
 
     fn converter(cena: &InstancedScene) -> importador::Cena {
         let cancelar = AtomicBool::new(false);
-        let bruta = cena_bruta(cena, Some("21.0.1"), &cancelar).expect("a conversão termina");
+        let bruta =
+            cena_bruta(cena.clone(), Some("21.0.1"), &cancelar).expect("a conversão termina");
         importador::cena::montar(bruta, &importador::Opcoes::default()).expect("a cena monta")
     }
 
@@ -1652,7 +1692,7 @@ mod testes {
             .collect();
         let cena = cena_com(Vec::new(), Vec::new(), no("ROOT", None, filhos));
         let cancelar = AtomicBool::new(true);
-        let erro = cena_bruta(&cena, None, &cancelar).expect_err("deveria cancelar");
+        let erro = cena_bruta(cena.clone(), None, &cancelar).expect_err("deveria cancelar");
         assert_eq!(erro, Erro::Cancelado);
     }
 
@@ -1788,5 +1828,122 @@ mod testes {
         );
         let importada = converter(&cena);
         assert_eq!(importada.malhas[0].triangulos[0].material, Some(0));
+    }
+
+    #[test]
+    fn triangulos_saem_sem_folga() {
+        // Três primitivas na mesma malha; a do meio tem o triângulo 1 marcado como verso, que não
+        // entra na frente. Frente: 2 + 1 + 2 = 5 triângulos.
+        let mut meio = quadrado(0, false);
+        meio.back_triangles = vec![1];
+        let cena = cena_com(
+            vec![recurso(
+                "mesh_0",
+                "ROOT|1,2,3",
+                vec![quadrado(0, false), meio, quadrado(0, false)],
+            )],
+            vec![material("Liso", None)],
+            no("ROOT", None, vec![no("a", Some("mesh_0"), vec![])]),
+        );
+        let cancelar = AtomicBool::new(false);
+        let bruta = cena_bruta(cena, Some("21.0.1"), &cancelar).expect("a conversão termina");
+        assert_eq!(
+            bruta.malhas[0].triangulos.len(),
+            5,
+            "só a frente: 2 + 1 + 2"
+        );
+        for malha in &bruta.malhas {
+            assert_eq!(
+                malha.triangulos.capacity(),
+                malha.triangulos.len(),
+                "sem folga de capacidade"
+            );
+        }
+    }
+
+    #[test]
+    fn irmaos_saem_na_ordem_do_arquivo() {
+        // Raiz com filhos a, b, c; b tem b1 e b2. A pré-ordem segue a ordem do arquivo.
+        let cena = cena_com(
+            Vec::new(),
+            Vec::new(),
+            no(
+                "ROOT",
+                None,
+                vec![
+                    no("a", None, vec![]),
+                    no(
+                        "b",
+                        None,
+                        vec![no("b1", None, vec![]), no("b2", None, vec![])],
+                    ),
+                    no("c", None, vec![]),
+                ],
+            ),
+        );
+        let cancelar = AtomicBool::new(false);
+        let bruta = cena_bruta(cena, Some("21.0.1"), &cancelar).expect("a conversão termina");
+        let nomes: Vec<Option<&str>> = bruta.nos.iter().map(|n| n.nome.as_deref()).collect();
+        assert_eq!(
+            nomes,
+            vec![
+                Some("ROOT"),
+                Some("a"),
+                Some("b"),
+                Some("b1"),
+                Some("b2"),
+                Some("c"),
+            ]
+        );
+        let filhos: Vec<Vec<usize>> = bruta.nos.iter().map(|n| n.filhos.clone()).collect();
+        assert_eq!(
+            filhos,
+            vec![vec![1, 2, 5], vec![], vec![3, 4], vec![], vec![], vec![]]
+        );
+    }
+
+    #[test]
+    fn id_de_malha_repetido_vale_o_ultimo() {
+        // Dois recursos com o mesmo id: cada um vira malha, e o nó aponta para o último.
+        let cena = cena_com(
+            vec![
+                recurso("mesh_0", "ROOT|1,2,3", vec![quadrado(0, false)]),
+                recurso("mesh_0", "ROOT|4,5,6", vec![quadrado(0, false)]),
+            ],
+            vec![material("Liso", None)],
+            no("ROOT", None, vec![no("a", Some("mesh_0"), vec![])]),
+        );
+        let cancelar = AtomicBool::new(false);
+        let bruta = cena_bruta(cena, Some("21.0.1"), &cancelar).expect("a conversão termina");
+        assert_eq!(bruta.malhas.len(), 2);
+        assert_eq!(bruta.nos[1].nome.as_deref(), Some("a"));
+        assert_eq!(bruta.nos[1].malha, Some(1));
+    }
+
+    #[test]
+    fn nome_e_dicionarios_vazios() {
+        // Nome vazio vira None; dicionários vazios saem como objetos vazios, não nulos.
+        let cena = cena_com(
+            Vec::new(),
+            Vec::new(),
+            no("ROOT", None, vec![no("", None, vec![])]),
+        );
+        let cancelar = AtomicBool::new(false);
+        let bruta = cena_bruta(cena, Some("21.0.1"), &cancelar).expect("a conversão termina");
+        let filho = &bruta.nos[1];
+        assert_eq!(filho.nome, None);
+        let skp = extras_skp(&filho.extras);
+        assert!(
+            skp["atributos_dinamicos"]
+                .as_object()
+                .is_some_and(|m| m.is_empty()),
+            "{:?}",
+            skp["atributos_dinamicos"]
+        );
+        assert!(
+            skp["dicionarios"].as_object().is_some_and(|m| m.is_empty()),
+            "{:?}",
+            skp["dicionarios"]
+        );
     }
 }

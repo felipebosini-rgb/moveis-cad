@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use leitor_rvt::{Confianca, Opcoes, ler_bytes};
+use leitor_rvt::{Confianca, Opcoes, ano_do_arquivo, ler_bytes};
 
 const AMOSTRAS: [(&str, u32); 2] = [
     ("architectural-2024.rvt", 2024),
@@ -24,6 +24,28 @@ fn opcoes_de_teste() -> Opcoes {
     Opcoes {
         leituras_simultaneas_maximas: 64,
         ..Opcoes::default()
+    }
+}
+
+#[test]
+fn o_ano_sai_sem_ler_o_projeto_e_e_o_mesmo_da_leitura() {
+    let pasta = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/dados");
+    for (nome, ano) in AMOSTRAS {
+        let opcoes = Opcoes::default();
+        assert_eq!(ano_do_arquivo(pasta.join(nome), &opcoes), Some(ano));
+        // Na dúvida, `None`: quem diz o motivo é a leitura completa.
+        let pequeno = Opcoes {
+            tamanho_maximo_arquivo: 10,
+            ..Opcoes::default()
+        };
+        assert_eq!(ano_do_arquivo(pasta.join(nome), &pequeno), None);
+    }
+    for outro in ["ORIGEM.md", "nao-existe.rvt", "."] {
+        assert_eq!(
+            ano_do_arquivo(pasta.join(outro), &Opcoes::default()),
+            None,
+            "{outro}"
+        );
     }
 }
 

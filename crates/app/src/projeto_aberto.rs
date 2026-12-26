@@ -269,15 +269,16 @@ fn sem_cancelamento<T>(resultado: Option<T>) -> T {
     resultado.expect("o Acompanhamento padrão não cancela a abertura")
 }
 
-/// A variável `AXIORDOS_CLIQUE_EM_GRUPO` pede o clique em grupo fechado: vale se existe e não é vazia.
-fn clique_em_grupo_pedido(valor: Option<&OsStr>) -> bool {
-    valor.is_some_and(|v| !v.is_empty())
+/// A variável `AXIORDOS_CLIQUE_EM_GRUPO=0` desliga o clique em grupo, só para conferência (até o G9). Sem ela, ou com
+/// outro valor, o clique em grupo fica ligado, como nasce.
+fn clique_em_grupo_desligado(valor: Option<&OsStr>) -> bool {
+    valor == Some(OsStr::new("0"))
 }
 
 /// Ajustes que toda sessão recebe ao nascer ou ser trocada. Sem a variável, a sessão não muda.
 fn preparar_sessao(s: &mut Sessao) {
-    if clique_em_grupo_pedido(std::env::var_os("AXIORDOS_CLIQUE_EM_GRUPO").as_deref()) {
-        s.definir_clique_em_grupo(true);
+    if clique_em_grupo_desligado(std::env::var_os("AXIORDOS_CLIQUE_EM_GRUPO").as_deref()) {
+        s.definir_clique_em_grupo(false);
     }
 }
 
@@ -3191,13 +3192,14 @@ mod sondas {
 }
 
 #[cfg(test)]
-mod clique_em_grupo_pedido_testes {
+mod clique_em_grupo_desligado_testes {
     use super::*;
 
     #[test]
-    fn so_vale_com_a_variavel_definida_e_nao_vazia() {
-        assert!(!clique_em_grupo_pedido(None));
-        assert!(!clique_em_grupo_pedido(Some(OsStr::new(""))));
-        assert!(clique_em_grupo_pedido(Some(OsStr::new("1"))));
+    fn so_o_zero_desliga_o_clique_em_grupo() {
+        assert!(!clique_em_grupo_desligado(None));
+        assert!(!clique_em_grupo_desligado(Some(OsStr::new(""))));
+        assert!(!clique_em_grupo_desligado(Some(OsStr::new("1"))));
+        assert!(clique_em_grupo_desligado(Some(OsStr::new("0"))));
     }
 }

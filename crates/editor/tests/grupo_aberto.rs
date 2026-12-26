@@ -98,8 +98,7 @@ fn sessao_com(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
 
 /// Sessão com o modelo `m` e a chave do grupo fechado ligada.
 fn sessao_com_chave(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
-    let (mut s, id) = sessao_com(m);
-    s.definir_clique_em_grupo(true);
+    let (s, id) = sessao_com(m);
     (s, id)
 }
 
@@ -137,6 +136,7 @@ fn escolha(s: &Sessao) -> BTreeSet<AlvoRef> {
 fn passo1_sem_a_chave_abrir_nao_muda_nada() {
     let (m, p) = modelo_com_grupo_e_comum();
     let (mut s, id) = sessao_com(&m);
+    s.definir_clique_em_grupo(false);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     let antes = escolha(&s);
     s.abrir_grupo(p);
@@ -343,7 +343,7 @@ fn a8_mover_sem_escolha_com_o_cursor_fora_do_grupo_aberto_so_avisa() {
 }
 
 #[test]
-fn a10_agrupar_e_desagrupar_com_grupo_aberto_avisam_e_nada_muda() {
+fn a10_agrupar_com_grupo_aberto_recusa_e_desagrupar_tira_so_a_escolhida() {
     let (m, p) = modelo_com_grupo_e_comum();
     let (mut s, id) = sessao_com_chave(&m);
     s.abrir_grupo(p);
@@ -357,13 +357,12 @@ fn a10_agrupar_e_desagrupar_com_grupo_aberto_avisam_e_nada_muda() {
     assert_eq!(escolha(&s), antes);
     assert_eq!(s.grupo_em_edicao(), Some(p));
     assert!(s.desfazer().is_none(), "agrupar recusado não grava passo");
+    // Com grupo aberto, desagrupar tira de P só a peça escolhida (G6b): a face de A sai de P.
     s.desagrupar_escolhidos_livres();
-    assert_eq!(s.mensagem(), "Feche o grupo para desagrupar.");
-    assert_eq!(escolha(&s), antes);
-    assert!(
-        s.desfazer().is_none(),
-        "desagrupar recusado não grava passo"
-    );
+    assert_eq!(s.mensagem(), "1 peça saiu do grupo.");
+    assert!(escolha(&s).is_empty(), "a escolha sai");
+    assert_eq!(s.grupo_em_edicao(), Some(p), "P segue aberto");
+    assert!(s.desfazer().is_some(), "tirar grava um passo");
 }
 
 // ----- Testes A1 a A9 (o que faltava do contrato G4a) -----
@@ -854,6 +853,7 @@ fn g4b_b1_grupo_fechado_escolhido_pode_abrir_e_diz_o_duplo_clique() {
 fn g4b_b1_com_a_chave_desligada_abrir_nao_muda_o_painel() {
     let (m, p) = modelo_com_grupo_e_comum();
     let (mut s, id) = sessao_com(&m);
+    s.definir_clique_em_grupo(false);
     s.abrir_grupo(p);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     let painel = s.painel_da_escolha().expect("há painel");
@@ -911,6 +911,7 @@ fn g4b_b1_rodape_com_grupo_fechado_escolhido_diz_o_duplo_clique_abre() {
 fn g4b_b1_rodape_com_a_chave_desligada_e_o_de_antes() {
     let (m, _p) = modelo_com_grupo_e_comum();
     let (mut s, id) = sessao_com(&m);
+    s.definir_clique_em_grupo(false);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     assert_eq!(
         s.status(),
@@ -1187,7 +1188,6 @@ fn a3_clique_em_outro_objeto_com_p_aberto_sai_do_modo_e_seleciona_o_outro() {
     let mut outro = ModeloLivre::novo();
     caixa_solta(&mut outro, v(6.0, 0.0, 0.0));
     let (mut s, id, segundo) = sessao_com_dois_objetos(&m, &outro);
-    s.definir_clique_em_grupo(true);
     s.abrir_grupo(p);
     assert_eq!(s.grupo_em_edicao(), Some(p));
     s.definir_ferramenta(Ferramenta::Selecionar);

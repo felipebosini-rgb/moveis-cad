@@ -337,6 +337,13 @@ fn sobra_b01_na_cena(cena: &Cena) -> bool {
     false
 }
 
+fn frase_de_decisoes(quantidade: usize) -> String {
+    match quantidade {
+        1 => "1 problema precisa da sua decisão".to_owned(),
+        n => format!("{n} problemas precisam da sua decisão"),
+    }
+}
+
 fn calcular_quarentena(
     laudo: Option<&inspecao::Laudo>,
     correcoes: &[inspecao::CorrecaoFeita],
@@ -902,13 +909,13 @@ impl Importacao {
             EstadoDeSaude::Corrigido { quantidade } => {
                 format!("{quantidade} problemas corrigidos")
             }
-            EstadoDeSaude::PrecisaDecisao { quantidade: 1 } => {
-                "1 problema precisa da sua decisão".to_owned()
-            }
-            EstadoDeSaude::PrecisaDecisao { quantidade } => {
-                format!("{quantidade} problemas precisam da sua decisão")
-            }
-            EstadoDeSaude::VaiEntrarIsolado => "Este bloco vai entrar isolado".to_owned(),
+            EstadoDeSaude::PrecisaDecisao { quantidade } => frase_de_decisoes(quantidade),
+            // O isolamento não dispensa as decisões: sem dizer isso, "Importar" fica desligado
+            // e a faixa não mostra o motivo.
+            EstadoDeSaude::VaiEntrarIsolado => match self.decisoes_pendentes() {
+                0 => "Este bloco vai entrar isolado".to_owned(),
+                n => format!("Este bloco vai entrar isolado · {}", frase_de_decisoes(n)),
+            },
         }
     }
 

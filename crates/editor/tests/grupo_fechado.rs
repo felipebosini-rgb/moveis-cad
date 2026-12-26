@@ -1,4 +1,4 @@
-//! Grupo fechado na sessão (contrato G3b): a chave do clique e da caixa, com caixas de 600 mm inventadas. Câmera
+//! Grupo fechado na sessão (contrato G3b): o clique e a caixa com grupo fechado, com caixas de 600 mm inventadas. Câmera
 //! fixa, como em `grupos_livres.rs`, de onde copiamos os auxiliares. A geometria é em metros; a tela, em mm.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -165,14 +165,17 @@ fn escolha(s: &Sessao) -> BTreeSet<AlvoRef> {
 }
 
 #[test]
-fn f1_com_a_chave_face_aresta_e_ponta_do_grupo_escolhem_o_grupo_inteiro() {
+fn f1_face_aresta_e_ponta_do_grupo_escolhem_o_grupo_inteiro() {
     let (m, p) = modelo_com_grupo_e_comum();
     let (mut s, id) = sessao_com(&m);
-    assert!(s.clique_em_grupo());
     let grupo = BTreeSet::from([AlvoRef::Grupo(p)]);
     for ponto in [v(0.3, 0.3, 0.6), v(0.3, 0.0, 0.6), v(0.0, 0.0, 0.6)] {
         clicar(&mut s, id, ponto, Modificadores::default());
-        assert_eq!(escolha(&s), grupo, "clique em {ponto:?} com a chave ligada");
+        assert_eq!(
+            escolha(&s),
+            grupo,
+            "clique em {ponto:?} com o grupo fechado"
+        );
     }
     clicar(&mut s, id, v(4.3, 0.3, 0.6), Modificadores::default());
     let comum = escolha(&s);
@@ -180,19 +183,18 @@ fn f1_com_a_chave_face_aresta_e_ponta_do_grupo_escolhem_o_grupo_inteiro() {
         !comum.is_empty() && comum.iter().all(|a| matches!(a, AlvoRef::Face(_))),
         "a caixa comum dá a face, sem Grupo"
     );
-    // Com a chave desligada, a face do grupo dá a face (o de sempre).
-    s.definir_clique_em_grupo(false);
-    assert!(!s.clique_em_grupo());
+    // Com o grupo aberto, a face do grupo dá a face (o de sempre).
+    s.abrir_grupo(p);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
-    let sem_chave = escolha(&s);
+    let aberto = escolha(&s);
     assert!(
-        !sem_chave.is_empty() && sem_chave.iter().all(|a| matches!(a, AlvoRef::Face(_))),
-        "com a chave desligada, a face do grupo dá a face: {sem_chave:?}"
+        !aberto.is_empty() && aberto.iter().all(|a| matches!(a, AlvoRef::Face(_))),
+        "com o grupo aberto, a face do grupo dá a face: {aberto:?}"
     );
 }
 
 #[test]
-fn f2_com_a_chave_ctrl_soma_shift_alterna_e_ctrl_shift_tira() {
+fn f2_ctrl_soma_shift_alterna_e_ctrl_shift_tira() {
     let (m, p, q) = modelo_dois_grupos_e_comum();
     let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
@@ -294,7 +296,7 @@ fn retangulo_de(s: &mut Sessao, id: Id<ObjetoLivre>, pontos: &[DVec3]) -> ((f64,
 }
 
 #[test]
-fn f4_caixa_com_a_chave_so_escolhe_o_grupo_inteiro_ou_nada_dele() {
+fn f4_caixa_so_escolhe_o_grupo_inteiro_ou_nada_dele() {
     let (m, p) = modelo_com_grupo_e_comum();
     let (mut s, id) = sessao_com(&m);
     let a = pontos_da_caixa(v(0.0, 0.0, 0.0));
@@ -327,23 +329,22 @@ fn f4_caixa_com_a_chave_so_escolhe_o_grupo_inteiro_ou_nada_dele() {
         "da direita para a esquerda, tocando P: Grupo(P)"
     );
 
-    // iv) Em volta de tudo: Grupo(P) mais o que a caixa comum escolhe com a chave desligada.
+    // iv) Em volta de tudo: Grupo(P) mais o que a caixa comum escolhe sozinha.
     s.selecionar_caixa_na_edicao(ini_t, fim_t, Modificadores::default());
-    let com_chave = escolha(&s);
+    let tudo_escolhido = escolha(&s);
     let (mut s2, id2) = sessao_com(&m);
-    s2.definir_clique_em_grupo(false);
     let (ini_c, fim_c) = retangulo_de(&mut s2, id2, &c);
     s2.selecionar_caixa_na_edicao(ini_c, fim_c, Modificadores::default());
     let mut esperado = escolha(&s2);
     esperado.insert(AlvoRef::Grupo(p));
     assert_eq!(
-        com_chave, esperado,
+        tudo_escolhido, esperado,
         "caixa em volta de tudo: Grupo(P) e a parte da comum"
     );
 }
 
 #[test]
-fn f6_cem_cursores_a_marca_e_o_clique_combinam_com_a_chave() {
+fn f6_cem_cursores_a_marca_e_o_clique_combinam() {
     let (m, _p) = modelo_com_grupo_e_comum();
     let (mut s, _id) = sessao_com(&m);
     let mut semente: u64 = 0x2E_6B_3A;
@@ -382,19 +383,29 @@ fn grupo_da_escolha(s: &Sessao) -> Option<u32> {
 }
 
 #[test]
-fn f7_faces_escolhidas_com_a_chave_desligada_viram_o_grupo_ao_refazer_com_a_chave() {
+fn f7_faces_escolhidas_viram_o_grupo_ao_refazer() {
     let mut m = ModeloLivre::novo();
     peca(&mut m, v(0.0, 0.0, 0.0));
     peca(&mut m, v(2.0, 0.0, 0.0));
     let (mut s, id) = sessao_com(&m);
-    s.definir_clique_em_grupo(false);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     clicar(&mut s, id, v(2.3, 0.3, 0.6), ctrl());
     s.agrupar_escolhidos_livres();
     assert!(s.desfazer().is_some(), "agrupar é um passo");
-    s.definir_clique_em_grupo(true);
+    assert_eq!(
+        grupo_da_escolha(&s),
+        None,
+        "desfeito, a escolha não tem grupo"
+    );
+    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
+    clicar(&mut s, id, v(2.3, 0.3, 0.6), ctrl());
+    let faces = escolha(&s);
+    assert!(
+        faces.len() == 2 && faces.iter().all(|a| matches!(a, AlvoRef::Face(_))),
+        "as duas peças escolhidas: uma face de cada: {faces:?}"
+    );
     assert!(s.refazer().is_some(), "refazer existe");
-    let p = grupo_da_escolha(&s).expect("refazer com a chave: a escolha tem o grupo");
+    let p = grupo_da_escolha(&s).expect("refazer: a escolha tem o grupo");
     assert_eq!(
         escolha(&s),
         BTreeSet::from([AlvoRef::Grupo(p)]),
@@ -515,15 +526,9 @@ fn mesmo_conjunto(a: &[DVec3], b: &[DVec3]) -> bool {
     a.iter().all(|x| no_outro(x, b)) && b.iter().all(|y| no_outro(y, a))
 }
 
-/// Sessão com o modelo `m` e a chave do grupo fechado ligada.
-fn sessao_com_chave(m: &ModeloLivre) -> (Sessao, Id<ObjetoLivre>) {
-    let (s, id) = sessao_com(m);
-    (s, id)
-}
-
-/// Sessão com a chave, e `Grupo(p)` escolhido por um clique numa face de P.
+/// Sessão com `Grupo(p)` escolhido por um clique numa face de P.
 fn sessao_com_p_escolhido(m: &ModeloLivre, p: u32) -> (Sessao, Id<ObjetoLivre>) {
-    let (mut s, id) = sessao_com_chave(m);
+    let (mut s, id) = sessao_com(m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
     assert_eq!(
         escolha(&s),
@@ -622,7 +627,7 @@ fn m1_mover_digitado_anda_o_grupo_com_a_oculta_e_a_comum_fica() {
     for f in faces_de(&m, c) {
         assert!(!alvos.contem(AlvoRef::Face(f)), "face {f} de c é alvo");
     }
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     let antes = faces_em_metros(&modelo_do(&s, id));
     let antes_m = modelo_do(&s, id);
     let de_p = faces_de(&modelo_do(&s, id), p);
@@ -647,7 +652,7 @@ fn m1_mover_digitado_anda_o_grupo_com_a_oculta_e_a_comum_fica() {
 #[test]
 fn m2_mover_sem_escolha_com_o_cursor_no_grupo_pega_o_grupo_inteiro() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     let antes = modelo_do(&s, id);
     let de_p = faces_de(&antes, p);
     let canto = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.6));
@@ -742,7 +747,7 @@ fn m4_girar_90_e_escalar_2_sem_copia_mantem_p_com_as_pontas_contas_a_mao() {
 #[test]
 fn m5_apagar_grupo_p_leva_as_pecas_com_a_oculta_e_desfazer_devolve() {
     let (m, p, _a, _c) = modelo_com_oculta_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     let antes = assinatura(&s, id);
     let de_p = faces_de(&modelo_do(&s, id), p);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
@@ -1007,7 +1012,7 @@ fn p1_grupo_mais_face_mostra_a_contagem_antes_das_medidas() {
 #[test]
 fn p1_nada_escolhido_nao_tem_grupo_nem_medida() {
     let (m, _p) = modelo_com_grupo_e_comum();
-    let (s, _id) = sessao_com_chave(&m);
+    let (s, _id) = sessao_com(&m);
     let painel = s.painel_da_escolha().expect("há painel");
     assert_eq!(painel.titulo, "Nada escolhido");
     assert!(painel.linhas.is_empty());
@@ -1078,15 +1083,20 @@ fn sessao_girada(m: &ModeloLivre, graus: f64) -> (Sessao, Id<ObjetoLivre>) {
 }
 
 #[test]
-fn p2_sem_a_chave_ou_sem_grupo_nao_ha_caixa() {
+fn p2_sem_grupo_escolhido_nao_ha_caixa() {
     let (m, _p) = modelo_com_grupo_e_comum();
     let (mut s, id) = sessao_com(&m);
-    s.definir_clique_em_grupo(false);
-    clicar(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::default());
-    assert!(!escolha(&s).is_empty(), "uma face de P escolhida");
-    assert!(s.linhas_dos_grupos().is_empty(), "sem a chave");
-    let (s, _id) = sessao_com_chave(&m);
-    assert!(s.linhas_dos_grupos().is_empty(), "com a chave, sem escolha");
+    clicar(&mut s, id, v(4.3, 0.3, 0.6), Modificadores::default());
+    assert!(!escolha(&s).is_empty(), "uma caixa comum escolhida");
+    assert!(
+        s.linhas_dos_grupos().is_empty(),
+        "sem grupo escolhido, não há caixa"
+    );
+    let (s, _id) = sessao_com(&m);
+    assert!(
+        s.linhas_dos_grupos().is_empty(),
+        "sem escolha, não há caixa"
+    );
 }
 
 #[test]
@@ -1152,16 +1162,16 @@ fn p3_objeto_girado_30_graus_gira_a_caixa_com_ele() {
     assert!(achado, "o canto girado {esperado:?} não está nas linhas");
 }
 
-// Correção C1 (G3): o duplo com a chave usa a base da sequência normalizada. Um passo entre o clique simples e o
+// Correção C1 (G3): o duplo com o grupo fechado usa a base da sequência normalizada. Um passo entre o clique simples e o
 // duplo (agrupar, apagar) pode ter deixado na base faces que já são de P, ou um Grupo que já não existe.
 
 #[test]
-fn c1a_duplo_com_a_chave_nao_traz_face_que_agora_e_de_p() {
+fn c1a_duplo_nao_traz_face_que_agora_e_de_p() {
     let mut m = ModeloLivre::novo();
     caixa_solta(&mut m, v(0.0, 0.0, 0.0));
     caixa_solta(&mut m, v(2.0, 0.0, 0.0));
     caixa_solta(&mut m, v(4.0, 0.0, 0.0));
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     clicar(&mut s, id, v(0.3, 0.3, 0.6), ctrl());
     clicar(&mut s, id, v(2.3, 0.3, 0.6), ctrl());
     clicar(&mut s, id, v(4.3, 0.3, 0.6), ctrl());
@@ -1193,7 +1203,7 @@ fn c1a_duplo_com_a_chave_nao_traz_face_que_agora_e_de_p() {
 }
 
 #[test]
-fn c1b_duplo_com_a_chave_nao_traz_grupo_que_foi_apagado() {
+fn c1b_duplo_nao_traz_grupo_que_foi_apagado() {
     let (m, p) = modelo_com_grupo_e_comum();
     let (mut s, id) = sessao_com_p_escolhido(&m, p);
     clicar(&mut s, id, v(4.3, 0.3, 0.6), shift());
@@ -1216,7 +1226,7 @@ fn c1b_duplo_com_a_chave_nao_traz_grupo_que_foi_apagado() {
 #[test]
 fn c4_previa_do_mover_de_p_tem_as_arestas_das_duas_pecas() {
     let (m, p) = modelo_com_grupo_e_comum();
-    let (mut s, id) = sessao_com_chave(&m);
+    let (mut s, id) = sessao_com(&m);
     let canto = pixel_do_ponto(&mut s, id, v(0.0, 0.0, 0.6));
     s.definir_ferramenta(Ferramenta::Mover);
     s.fita_mover(canto.0, canto.1);

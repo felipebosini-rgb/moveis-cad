@@ -21,7 +21,6 @@
 //! recusa; "salvar como" em outro caminho funciona e passa a editar lá.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
@@ -269,28 +268,13 @@ fn sem_cancelamento<T>(resultado: Option<T>) -> T {
     resultado.expect("o Acompanhamento padrão não cancela a abertura")
 }
 
-/// A variável `AXIORDOS_CLIQUE_EM_GRUPO=0` desliga o clique em grupo, só para conferência (até o G9). Sem ela, ou com
-/// outro valor, o clique em grupo fica ligado, como nasce.
-fn clique_em_grupo_desligado(valor: Option<&OsStr>) -> bool {
-    valor == Some(OsStr::new("0"))
-}
-
-/// Ajustes que toda sessão recebe ao nascer ou ser trocada. Sem a variável, a sessão não muda.
-fn preparar_sessao(s: &mut Sessao) {
-    if clique_em_grupo_desligado(std::env::var_os("AXIORDOS_CLIQUE_EM_GRUPO").as_deref()) {
-        s.definir_clique_em_grupo(false);
-    }
-}
-
 impl ProjetoAberto {
     fn montar(
-        mut sessao: Sessao,
+        sessao: Sessao,
         documento: Option<Documento>,
         cfg: &Configuracao,
         entregues: HashMap<String, u64>,
     ) -> Self {
-        // Único ponto por onde toda sessão do programa passa (novo, abrir, recuperar, assumir).
-        preparar_sessao(&mut sessao);
         let caminho = documento
             .as_ref()
             .and_then(|d| d.caminho().map(Path::to_path_buf));
@@ -3188,18 +3172,5 @@ mod sondas {
         let (recuperado, _) = ProjetoAberto::recuperar(primeira, &cfg).unwrap();
         assert!(recuperado.alterado());
         assert_eq!(recuperacoes_sem_arquivo_esperando(&cfg), 1);
-    }
-}
-
-#[cfg(test)]
-mod clique_em_grupo_desligado_testes {
-    use super::*;
-
-    #[test]
-    fn so_o_zero_desliga_o_clique_em_grupo() {
-        assert!(!clique_em_grupo_desligado(None));
-        assert!(!clique_em_grupo_desligado(Some(OsStr::new(""))));
-        assert!(!clique_em_grupo_desligado(Some(OsStr::new("1"))));
-        assert!(clique_em_grupo_desligado(Some(OsStr::new("0"))));
     }
 }

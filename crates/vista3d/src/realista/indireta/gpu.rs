@@ -99,8 +99,8 @@ pub enum PilhaDaIndireta {
     /// limita a ocupação (a pilha do B3a, mas sem zerar a cada travessia).
     Privada,
     /// `var<workgroup>`, 32 níveis (8 KiB por grupo de 64), com a BVH limitada a 32 níveis na
-    /// montagem (`OpcoesBvh::profundidade_maxima`): o dobro de grupos residentes. As folhas do
-    /// fundo ficam com mais triângulos.
+    /// montagem (`OpcoesBvh::profundidade_maxima`): o dobro de grupos residentes. O que passa dos 32
+    /// níveis é refeito equilibrado, com as folhas do mesmo tamanho.
     Grupo32,
 }
 
@@ -146,10 +146,11 @@ impl PilhaDaIndireta {
         }
     }
 
-    /// Profundidade a que a BVH da montagem é limitada com esta pilha (só a de 32 níveis limita:
-    /// nas de 64, uma BVH mais funda é recusada no envio, como no B3).
+    /// Profundidade a que a BVH da montagem é limitada com esta pilha: a que ela guarda. Cena real
+    /// passa de 64 níveis (uma suíte real chegou a 292), e uma BVH mais
+    /// funda que a pilha é recusada no envio.
     pub fn limite_da_bvh(self) -> Option<u32> {
-        (self == PilhaDaIndireta::Grupo32).then_some(self.niveis())
+        Some(self.niveis())
     }
 }
 
@@ -263,8 +264,9 @@ pub fn grupo_de_trabalho(pedido: Option<&str>) -> (u32, u32) {
 }
 /// A maior profundidade de BVH que a pilha **padrão** da GPU guarda (64 níveis; as variantes da
 /// pilha têm a sua, [`profundidade_maxima_na_gpu`]). A BVH do
-/// apartamento de 2,8 milhões de triângulos tem 46 níveis; mais que isto, o envio é recusado e a vista
-/// tenta os níveis de detalhe ([`ErroDeEnvio::ProfundaDemais`]).
+/// apartamento de 2,8 milhões de triângulos tem 46 níveis. A vista já monta a árvore dentro do limite
+/// (`OpcoesBvh::profundidade_maxima`); uma mais funda, montada sem ele, é recusada no envio
+/// ([`ErroDeEnvio::ProfundaDemais`]).
 pub const PROFUNDIDADE_MAXIMA_NA_GPU: u32 = 64;
 /// Invocações da fusão por grupo (`@workgroup_size(8, 8)` de `fundir`: o dispositivo da vista abre
 /// com grupos de no máximo 8 x 8).
@@ -382,7 +384,7 @@ impl std::fmt::Display for ErroDeEnvio {
                 maximo,
             } => write!(
                 f,
-                "a BVH tem {profundidade} níveis e a pilha da placa guarda {maximo}"
+                "a cena é complexa demais: {profundidade} níveis, e a placa aceita {maximo}"
             ),
         }
     }
@@ -2407,7 +2409,7 @@ mod testes {
             PilhaDaIndireta::Grupo
         );
         // O padrão é o do B3: 64 níveis em memória de grupo, 16 KiB por grupo de 64 invocações (o que a
-        // abertura do dispositivo exige), sem limitar a BVH.
+        // abertura do dispositivo exige). A BVH é limitada ao que a pilha guarda.
         let (g, p, g32) = (
             PilhaDaIndireta::Grupo,
             PilhaDaIndireta::Privada,
@@ -2423,7 +2425,7 @@ mod testes {
         assert_eq!(g32.memoria_de_grupo(64), 8 << 10);
         assert_eq!(
             (g.limite_da_bvh(), p.limite_da_bvh(), g32.limite_da_bvh()),
-            (None, None, Some(32))
+            (Some(64), Some(64), Some(32))
         );
         assert_eq!(PilhaDaIndireta::default(), g);
         assert_eq!(VarianteDoCaminho::default().grupo, GRUPO_PADRAO);

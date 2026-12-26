@@ -38,7 +38,3 @@ Ao desagrupar ou tirar peças, a que encosta em outra fica separada, em grupo de
 - Grupo bloqueado se escolhe, mas não abre, e nenhum comando o muda nem o copia.
 - Grupo com uma peça bloqueada abre, mas, fechado, recusa mover, girar, escalar, copiar, apagar, agrupar, desagrupar e juntar.
 - O Juntar recusa um grupo com peça oculta.
-
-## Chave de conferência
-
-O clique em grupo nasce ligado. Até a chave ser retirada, abrir o programa com `AXIORDOS_CLIQUE_EM_GRUPO=0` volta ao clique antigo, que pega a face mesmo dentro de um grupo.

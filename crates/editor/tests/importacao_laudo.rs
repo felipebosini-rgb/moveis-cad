@@ -280,7 +280,6 @@ fn todos_os_blocos_sinteticos_q0_produzem_laudo_correcoes_e_quarentena_esperados
 
         let esperar_quarentena_bloco = !imp.quarentena_codigos().is_empty();
         let esperar_partes_quarentena = !imp.partes_em_quarentena().is_empty();
-        let esperar_original = imp.precisa_guardar_original();
 
         s.confirmar_importacao(&imp, ComoEntra::Decoracao)
             .unwrap_or_else(|e| panic!("confirmar bloco sintético {}: {e:?}", bloco.nome_arquivo));
@@ -301,10 +300,21 @@ fn todos_os_blocos_sinteticos_q0_produzem_laudo_correcoes_e_quarentena_esperados
             "bloco {} deve gravar referência ao laudo",
             bloco.nome_arquivo
         );
+        assert!(
+            objeto.recurso_original.is_none(),
+            "bloco {} não grava mais recurso_original",
+            bloco.nome_arquivo
+        );
+        let registro = objeto
+            .arquivo_original
+            .as_ref()
+            .unwrap_or_else(|| panic!("bloco {} grava o registro do arquivo", bloco.nome_arquivo));
+        assert_eq!(registro.nome, bloco.nome_arquivo);
+        assert_eq!(registro.tamanho, bloco.bytes.len() as u64);
         assert_eq!(
-            objeto.recurso_original.is_some(),
-            esperar_original,
-            "recurso_original de {} deve seguir muda_o_visual",
+            registro.sha256,
+            editor::recurso_arquivo::hash_sha256(&bloco.bytes),
+            "SHA-256 do arquivo de {}",
             bloco.nome_arquivo
         );
         assert_eq!(
@@ -332,7 +342,7 @@ fn bloco_sadio_grava_versao_limpa_e_laudo_sem_recurso_original() {
 
     assert_eq!(imp.estado_de_saude(), EstadoDeSaude::Saudavel);
     assert_eq!(imp.frase_de_saude(), "Bloco saudável");
-    assert!(!imp.precisa_guardar_original());
+    assert!(!imp.correcao_mudou_o_visual());
     assert!(imp.pode_confirmar());
     assert!(imp.quarentena_codigos().is_empty());
     assert!(imp.partes_em_quarentena().is_empty());
@@ -355,9 +365,9 @@ fn bloco_sadio_grava_versao_limpa_e_laudo_sem_recurso_original() {
 }
 
 #[test]
-fn bloco_b11_reduz_textura_e_guarda_original_enquanto_b13_nao_guarda_original() {
-    // 1. Bloco com B11 (textura gigante 3000×64): muda_o_visual = true => guarda recurso_original
-    //    e versão limpa tem textura <= 2048 px.
+fn bloco_b11_reduz_textura_e_b13_gravam_so_o_registro_do_arquivo() {
+    // 1. Bloco com B11 (textura gigante 3000×64): muda_o_visual = true, a versão limpa tem textura
+    //    <= 2048 px e o projeto grava só o registro do arquivo (nunca recurso_original).
     let bytes_b11 = glb_com_textura_gigante_b11();
     let mut s1 = Sessao::nova();
     let imp_b11 = s1
@@ -374,8 +384,8 @@ fn bloco_b11_reduz_textura_e_guarda_original_enquanto_b13_nao_guarda_original() 
         "laudo deve acusar B11"
     );
     assert!(
-        imp_b11.precisa_guardar_original(),
-        "B11 muda o visual => precisa guardar original"
+        imp_b11.correcao_mudou_o_visual(),
+        "B11 muda o visual => a correção vale para o crédito"
     );
     // Verifica que na cena limpa relida a textura foi reduzida para <= 2048 px.
     let tex_bytes = imp_b11.cena().texturas[0]
@@ -392,17 +402,27 @@ fn bloco_b11_reduz_textura_e_guarda_original_enquanto_b13_nao_guarda_original() 
         .expect("confirmar B11");
     let (_, obj_b11) = s1.projeto().malhas().iter().next().unwrap();
     assert!(
-        obj_b11.recurso_original.is_some(),
-        "B11 deve gravar recurso_original"
+        obj_b11.recurso_original.is_none(),
+        "B11 não grava mais recurso_original"
+    );
+    let reg_b11 = obj_b11
+        .arquivo_original
+        .as_ref()
+        .expect("B11 grava o registro do arquivo recebido");
+    assert_eq!(reg_b11.nome, "textura_gigante.glb");
+    assert_eq!(reg_b11.tamanho, bytes_b11.len() as u64);
+    assert_eq!(
+        reg_b11.sha256,
+        editor::recurso_arquivo::hash_sha256(&bytes_b11)
     );
     assert_eq!(
         s1.projeto().recursos().len(),
-        2,
-        "versão limpa + recurso_original"
+        1,
+        "só a versão limpa: o arquivo recebido não vai para a tabela"
     );
     s1.projeto().validar().unwrap();
 
-    // 2. Bloco só com B13 (recurso sem uso): muda_o_visual = false => NÃO guarda recurso_original.
+    // 2. Bloco só com B13 (recurso sem uso): muda_o_visual = false; grava o registro do arquivo.
     let colecao = gerar_colecao_padrao();
     let bloco_b13 = colecao
         .iter()
@@ -422,15 +442,22 @@ fn bloco_b11_reduz_textura_e_guarda_original_enquanto_b13_nao_guarda_original() 
             .any(|a| a.codigo == Codigo::B13)
     );
     assert!(
-        !imp_b13.precisa_guardar_original(),
-        "B13 não muda o visual => não guarda original"
+        !imp_b13.correcao_mudou_o_visual(),
+        "B13 não muda o visual => sem correção no crédito"
     );
     s2.confirmar_importacao(&imp_b13, ComoEntra::Decoracao)
         .expect("confirmar B13");
     let (_, obj_b13) = s2.projeto().malhas().iter().next().unwrap();
-    assert!(
-        obj_b13.recurso_original.is_none(),
-        "bloco só com B13 não deve gravar recurso_original"
+    assert!(obj_b13.recurso_original.is_none());
+    let reg_b13 = obj_b13
+        .arquivo_original
+        .as_ref()
+        .expect("bloco só com B13 grava o registro do arquivo recebido");
+    assert_eq!(reg_b13.nome, bloco_b13.nome_arquivo);
+    assert_eq!(reg_b13.tamanho, bloco_b13.bytes.len() as u64);
+    assert_eq!(
+        reg_b13.sha256,
+        editor::recurso_arquivo::hash_sha256(&bloco_b13.bytes)
     );
     assert_eq!(s2.projeto().recursos().len(), 1);
     s2.projeto().validar().unwrap();

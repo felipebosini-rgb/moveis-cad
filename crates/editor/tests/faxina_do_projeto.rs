@@ -367,18 +367,23 @@ fn aceite_1_e_2_faxina_salva_reabre_cena_igual_sem_orfaos_e_copia_seguranca_igua
         "deve remover o recurso órfão e o .obj antigo do bloco sadio (sem muda_o_visual)"
     );
 
-    // Regra de recurso_original (Decisão 1):
-    // - bloco sadio (só conversão sem muda_o_visual): NÃO guarda recurso_original
-    // - bloco com B03 (muda_o_visual = true): GUARDA recurso_original
+    // Nenhum bloco guarda recurso_original mais. Quem trocou o .obj cru pelo .glb guarda o
+    // registro (nome, tamanho e SHA-256) do .obj, que é o arquivo que a pessoa trouxe:
+    // - bloco sadio (só conversão, sem mudança de visual): registro do .obj sadio
+    // - bloco com B03 (muda_o_visual = true): registro do .obj com duplicata
     let obj_sadio = sessao.projeto().obter(id_sadio).expect("obj sadio");
     assert_eq!(
         sessao.projeto().obter(obj_sadio.recurso).unwrap().extensao,
         "glb"
     );
-    assert!(
-        obj_sadio.recurso_original.is_none(),
-        "conversão sem correção visual não deve guardar recurso_original"
-    );
+    assert!(obj_sadio.recurso_original.is_none());
+    let reg_sadio = obj_sadio
+        .arquivo_original
+        .as_ref()
+        .expect("o .obj cru do bloco sadio fica registrado");
+    assert_eq!(reg_sadio.nome, "cubos_sadios.obj");
+    assert_eq!(reg_sadio.tamanho, OBJ_DOIS_CUBOS.len() as u64);
+    assert_eq!(reg_sadio.sha256, sha256_hex(OBJ_DOIS_CUBOS.as_bytes()));
     assert!(obj_sadio.laudo.is_some());
 
     let obj_dup = sessao.projeto().obter(id_dup).expect("obj dup");
@@ -387,9 +392,16 @@ fn aceite_1_e_2_faxina_salva_reabre_cena_igual_sem_orfaos_e_copia_seguranca_igua
         "glb"
     );
     assert!(
-        obj_dup.recurso_original.is_some(),
-        "B03 muda o visual, então deve guardar recurso_original"
+        obj_dup.recurso_original.is_none(),
+        "B03 muda o visual, mas não grava recurso_original: grava o registro do arquivo"
     );
+    let reg_dup = obj_dup
+        .arquivo_original
+        .as_ref()
+        .expect("B03 muda o visual: o registro do .obj com duplicata fica");
+    assert_eq!(reg_dup.nome, "cubo_dup.obj");
+    assert_eq!(reg_dup.tamanho, OBJ_COM_DUPLICATA_B03.len() as u64);
+    assert_eq!(reg_dup.sha256, sha256_hex(OBJ_COM_DUPLICATA_B03.as_bytes()));
     assert!(obj_dup.laudo.is_some());
 
     // 4. Salva o projeto limpo em disco e fecha o documento

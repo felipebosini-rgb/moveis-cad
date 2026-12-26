@@ -1642,6 +1642,13 @@ mod testes {
         assert_eq!(malha_antes.nome, "Armário de teste");
         let caixa_antes = caixa_da_decoracao(&mut p, id);
         let recursos_antes = p.sessao.projeto().recursos().len();
+        let bytes_em_uso = |p: &ProjetoAberto, malha: &modelo::ObjetoMalha| {
+            let recurso = p.sessao.projeto().obter(malha.recurso).unwrap();
+            p.sessao.arquivos_dos_recursos()[&recurso.hash]
+                .conteudo_no_arquivo()
+                .into_owned()
+        };
+        let bytes_antes = bytes_em_uso(&p, &malha_antes);
         p.salvar_como(&destino).unwrap();
         p.encerrar(false).unwrap();
 
@@ -1653,15 +1660,18 @@ mod testes {
         assert_eq!(reaberto.sessao.projeto().recursos().len(), recursos_antes);
         let (id_reaberto, malha) = reaberto.sessao.projeto().malhas().iter().next().unwrap();
         assert_eq!(*malha, malha_antes);
-        // Se o Q3 guardou `recurso_original`, os bytes originais do acervo estão lá; senão estão
-        // diretamente em `malha.recurso`.
-        let id_rec_original = malha.recurso_original.unwrap_or(malha.recurso);
+        // O registro do arquivo que chegou (o .glb do acervo) confere nome, tamanho e SHA-256 dos
+        // bytes entregues. O projeto não guarda esses bytes: só a versão limpa, em `malha.recurso`.
+        assert_eq!(malha.recurso_original, None);
+        let registro = malha
+            .arquivo_original
+            .as_ref()
+            .expect("o .glb do acervo tem arquivo_original");
+        assert_eq!(registro.nome, "quaternius__Armario01.glb");
+        assert_eq!(registro.tamanho, glb.len() as u64);
+        assert_eq!(registro.sha256, arquivo::hash_sha256(glb));
+        assert_eq!(bytes_em_uso(&reaberto, malha), bytes_antes);
         assert_eq!(caixa_da_decoracao(&mut reaberto, id_reaberto), caixa_antes);
-        let recurso = reaberto.sessao.projeto().obter(id_rec_original).unwrap();
-        let guardado = reaberto.sessao.arquivos_dos_recursos()[&recurso.hash]
-            .conteudo_no_arquivo()
-            .into_owned();
-        assert_eq!(guardado, glb);
         reaberto.encerrar(false).unwrap();
     }
 

@@ -479,7 +479,7 @@ fn aceite_3_excluir_e_desfazer_volta_ao_estado_anterior() {
 }
 
 #[test]
-fn reduzir_texturas_aplica_b11_guarda_original_e_desfaz() {
+fn reduzir_texturas_aplica_b11_sem_guardar_original_e_desfaz() {
     // Textura PNG 4100x8 (> 4096 px -> dispara B11 padrão) embutida num GLB.
     let png_gigante = png_sintetico(4100, 8);
     let cena_grande = cena_sintetica(24, Some(png_gigante));
@@ -543,24 +543,29 @@ fn reduzir_texturas_aplica_b11_guarda_original_e_desfaz() {
     assert!(res.bytes_textura_depois < res.bytes_textura_antes);
     assert_ne!(res.novo_recurso, id_rec_orig);
 
-    // Regra da Decisão 1: `recurso_original` preservado em ambas as cópias e presente na tabela.
+    // O recurso anterior era `.glb` (versão limpa feita por nós): nenhuma cópia guarda
+    // `recurso_original` nem `arquivo_original`, e o recurso anterior sai da tabela (já não é usado).
     for &id_obj in &ids {
         let obj = sessao.projeto().obter(id_obj).expect("objeto existe");
         assert_eq!(obj.recurso, res.novo_recurso);
-        assert_eq!(obj.recurso_original, Some(id_rec_orig));
+        assert_eq!(obj.recurso_original, None);
+        assert_eq!(obj.arquivo_original, None);
     }
-    assert!(sessao.projeto().recursos().contem(id_rec_orig));
+    assert!(!sessao.projeto().recursos().contem(id_rec_orig));
 
     let peso_depois = peso_do_projeto(&sessao);
     assert!(!peso_depois.blocos[0].tem_textura_reduzivel);
     assert!(peso_depois.blocos[0].bytes_textura < peso_antes.blocos[0].bytes_textura);
 
-    // 1 único Desfazer volta ambas as cópias para o recurso original (e o crédito volta ao texto antigo).
+    // 1 único Desfazer volta ambas as cópias para o recurso original, que volta à tabela (e o
+    // crédito volta ao texto antigo).
     assert!(sessao.desfazer().is_some());
+    assert!(sessao.projeto().recursos().contem(id_rec_orig));
     for &id_obj in &ids {
         let obj = sessao.projeto().obter(id_obj).expect("objeto existe");
         assert_eq!(obj.recurso, id_rec_orig);
         assert_eq!(obj.recurso_original, None);
+        assert_eq!(obj.arquivo_original, None);
         assert_eq!(
             obj.credito.as_ref().map(|c| c.alterado.as_str()),
             Some("malha sem mudança; cor ajustada")

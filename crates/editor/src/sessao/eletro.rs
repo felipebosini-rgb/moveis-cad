@@ -269,6 +269,8 @@ impl Sessao {
                     m.ambiente = a;
                 }
                 m.parametrico = Some(receita);
+                // A malha é a gerada pelo programa: não tem arquivo recebido.
+                m.arquivo_original = None;
                 m.posicao.translacao[2] += base;
             })?;
             Ok(id)
@@ -312,6 +314,8 @@ impl Sessao {
                     m.recurso = novo.recurso;
                     m.mm_por_unidade = novo.mm_por_unidade;
                     m.recurso_original = novo.recurso_original;
+                    // A malha virou a gerada pelo programa: não tem arquivo recebido.
+                    m.arquivo_original = None;
                     m.laudo = novo.laudo.clone();
                     m.partes_ocultas = novo.partes_ocultas.clone();
                     m.impressoes_das_partes = novo.impressoes_das_partes.clone();
@@ -375,7 +379,10 @@ fn base_depois_da_troca(base: f64, antiga: &ObjetoParametrico, nova: &ObjetoPara
 }
 
 /// Se alguma malha ou imagem (textura, relevo, rugosidade) ainda cita o recurso `recurso`.
-fn recurso_citado(projeto: &modelo::VistaProjeto<'_>, recurso: Id<modelo::Recurso>) -> bool {
+pub(super) fn recurso_citado(
+    projeto: &modelo::VistaProjeto<'_>,
+    recurso: Id<modelo::Recurso>,
+) -> bool {
     let por_malha = projeto
         .malhas()
         .iter()

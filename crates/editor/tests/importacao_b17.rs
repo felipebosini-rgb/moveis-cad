@@ -64,7 +64,7 @@ fn b17_depois_do_b07_nao_apaga_o_bloco_inteiro() {
         restantes, 800,
         "o corpo principal tem 800 triângulos: sobrou {restantes} (menos apagou o bloco, mais não tirou o ponto)"
     );
-    assert!(imp.precisa_guardar_original());
+    assert!(imp.correcao_mudou_o_visual());
 }
 
 /// Quantos triângulos a importação mostra quando a pessoa responde `remover` à decisão B17.
@@ -185,5 +185,5 @@ fn b17_com_no_vazio_antes_do_bloco_remove_o_ponto_do_no_certo() {
         restantes, 800,
         "o ponto perdido não foi removido (sobraram {restantes} triângulos)"
     );
-    assert!(imp.precisa_guardar_original());
+    assert!(imp.correcao_mudou_o_visual());
 }

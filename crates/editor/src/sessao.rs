@@ -36,7 +36,9 @@ use crate::fita::{
 };
 use crate::mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
 use crate::portas_na_vista;
-use crate::recurso_arquivo::{EXTENSAO_PACOTE, desempacotar, empacotar, tamanho_empacotado};
+use crate::recurso_arquivo::{
+    EXTENSAO_PACOTE, desempacotar, empacotar, hash_sha256, tamanho_empacotado,
+};
 use crate::selecao::{
     Candidato, Contexto, Item, ModoSelecao, ParteProjetada, Retangulo, Selecao,
     selecionar_por_caixa,
@@ -470,6 +472,16 @@ impl ArquivosDoRecurso {
                 &self.externos,
             ))
         }
+    }
+
+    /// A impressão digital do arquivo principal (nome, tamanho e SHA-256), sem os externos: é o que
+    /// o bloco guarda em `arquivo_original`.
+    pub fn arquivo_recebido(&self) -> modelo::ArquivoRecebido {
+        modelo::ArquivoRecebido::novo(
+            &self.nome_arquivo,
+            self.principal.len() as u64,
+            hash_sha256(&self.principal),
+        )
     }
 }
 
@@ -1212,7 +1224,8 @@ impl Sessao {
             }
             // Recurso preservado apenas como `recurso_original` (sem nenhuma malha usando-o como
             // `recurso` limpo): não precisa decodificar a cena 3D ao abrir, mas mantém os bytes em
-            // `s.arquivos` para que "Salvar como…" e "Restaurar original" continuem funcionando.
+            // `s.arquivos` para que o projeto antigo salve igual (não há botão de restaurar: os bytes
+            // são mantidos só para isso e para "Salvar como…").
             let citado_como_limpo = s.projeto.malhas().iter().any(|(_, m)| m.recurso == id);
             let citado_como_original = s
                 .projeto
@@ -1589,6 +1602,31 @@ impl Sessao {
     /// As cenas importadas por recurso e unidade (o projeto só guarda o recurso).
     pub fn cenas_importadas(&self) -> &BTreeMap<ChaveCena, Arc<importador::Cena>> {
         &self.importadas
+    }
+
+    /// O valor que `arquivo_original` do bloco deve ter depois de trocar o recurso dele.
+    /// Se o bloco já tem registro, fica o mesmo; se tem `recurso_original` (projeto
+    /// antigo), nada muda (`None`, porque o registro não existe ali). Senão, se o recurso anterior
+    /// não é `glb` (sem diferenciar maiúsculas), é o arquivo cru que a pessoa trouxe: vale o registro
+    /// dele. Um `.glb` pode ser a versão limpa feita por nós, então dá `None`. Os bytes vêm de
+    /// `arquivos` pelo hash do recurso: sem eles na sessão, `None`.
+    pub(crate) fn registro_ao_trocar_recurso(
+        &self,
+        objeto: &modelo::ObjetoMalha,
+    ) -> Option<modelo::ArquivoRecebido> {
+        if objeto.arquivo_original.is_some() {
+            return objeto.arquivo_original.clone();
+        }
+        if objeto.recurso_original.is_some() {
+            return None;
+        }
+        let recurso = self.projeto.obter(objeto.recurso)?;
+        if recurso.extensao.eq_ignore_ascii_case("glb") {
+            return None;
+        }
+        self.arquivos
+            .get(&recurso.hash)
+            .map(ArquivosDoRecurso::arquivo_recebido)
     }
 
     /// Os bytes (principal e externos) de cada recurso importado, por hash do recurso, para o

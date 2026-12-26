@@ -218,8 +218,18 @@ fn inserir_cc_by_com_malha_corrigida_soma_o_trecho_e_sadia_nao() {
         .expect("insere a caixa com face duplicada");
     let objeto = s.projeto().obter(id).expect("o objeto está no projeto");
     assert!(
-        objeto.recurso_original.is_some(),
-        "a correção mudou a malha: o original fica guardado"
+        objeto.recurso_original.is_none(),
+        "o programa não grava mais o original: a malha corrigida não guarda recurso_original"
+    );
+    let registro = objeto
+        .arquivo_original
+        .as_ref()
+        .expect("a importação grava o registro do arquivo recebido, mesmo com a correção");
+    assert_eq!(registro.nome, "wikimedia__cadeira_cc_by.glb");
+    assert_eq!(registro.tamanho, duplicada.len() as u64);
+    assert_eq!(
+        registro.sha256,
+        editor::recurso_arquivo::hash_sha256(&duplicada)
     );
     assert_eq!(
         objeto.credito.as_ref().map(|c| c.alterado.as_str()),

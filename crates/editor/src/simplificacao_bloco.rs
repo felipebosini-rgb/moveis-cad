@@ -18,7 +18,7 @@
 //!   ambiente inteiro as peças simples perdiam os mesmos 50% que as densas e saíam deformadas.
 //! - **Aplicação:** grava nova versão limpa em GLB compacto pelo Q3
 //!   ([`importador::escrita_glb::escrever_glb`]) e atualiza os blocos via `trocar_recurso`
-//!   preservando `recurso_original` (simplificar **sempre** muda o visual — Decisão 1), tudo numa
+//!   registrando o arquivo recebido em `arquivo_original` (regra da troca de recurso), tudo numa
 //!   única transação de desfazer/refazer.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -916,8 +916,8 @@ impl Sessao {
     }
 
     /// Aplica uma [`PreviaDeSimplificacao`] em um bloco importado: gera a versão limpa via Q3
-    /// (`escrever_glb`), troca o recurso preservando `recurso_original` (simplificar sempre conta
-    /// como `muda_o_visual = true`), tudo numa única transação de desfazer/refazer.
+    /// (`escrever_glb`), troca o recurso registrando o arquivo recebido em `arquivo_original`, tudo
+    /// numa única transação de desfazer/refazer.
     ///
     /// Recusa com [`MENSAGEM_QUASE_NAO_ALIVIA`] quando `previa.quase_nao_alivia` for `true`. É a
     /// sequência de [`Sessao::pedido_de_simplificacao_do_bloco`], [`PedidoDeSimplificacao::calcular`]
@@ -933,7 +933,7 @@ impl Sessao {
     }
 
     /// Aplica uma [`PreviaDeSimplificacao`] em todas as cópias que compartilham `recurso`, numa
-    /// única transação de desfazer/refazer, preservando `recurso_original` (`muda_o_visual = true`).
+    /// única transação de desfazer/refazer, registrando o arquivo recebido em `arquivo_original`.
     ///
     /// Recusa com [`MENSAGEM_QUASE_NAO_ALIVIA`] quando `previa.quase_nao_alivia` for `true`.
     pub fn aplicar_simplificacao_do_recurso(
@@ -1147,7 +1147,7 @@ impl Sessao {
                 // Registra a cena limpa na sessão antes de trocar o recurso das cópias.
                 sessao.registrar_cena_importada(ChaveCena::nova(id_novo, None), cena_limpa);
 
-                // Simplificar SEMPRE conta como mudança visual (Decisão 1): preserva `recurso_original`.
+                // Troca o recurso das cópias; o arquivo recebido segue em `arquivo_original`.
                 let mut atualizadas = 0usize;
                 let mut soltas = 0usize;
                 for &id_obj in &objetos_vec {
@@ -1157,7 +1157,7 @@ impl Sessao {
                             .map_or(0, |o| o.partes_ocultas.len() + o.partes_em_quarentena.len())
                     };
                     let antes = contar_partes(sessao);
-                    sessao.trocar_recurso_preservando_original(
+                    sessao.trocar_recurso_registrando_arquivo(
                         id_obj,
                         id_novo,
                         Some(nova_chave.clone()),

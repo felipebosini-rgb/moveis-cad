@@ -659,6 +659,14 @@ impl Sessao {
             let Some(rec_limpo) = self.projeto.obter(malha.recurso) else {
                 continue;
             };
+            // Arquivo recebido diferente do limpo: o bloco teve correção visual e não entra no cache.
+            if malha
+                .arquivo_original
+                .as_ref()
+                .is_some_and(|a| a.sha256 != rec_limpo.hash)
+            {
+                continue;
+            }
             let Some(arq_limpo) = self.arquivos.get(&rec_limpo.hash) else {
                 continue;
             };
@@ -673,16 +681,7 @@ impl Sessao {
             let Some(laudo) = laudo else {
                 continue;
             };
-            let chaves_hash: Vec<String> = [
-                malha
-                    .recurso_original
-                    .and_then(|id| self.projeto.obter(id))
-                    .map(|r| r.hash.clone()),
-                Some(rec_limpo.hash.clone()),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
+            let chaves_hash: Vec<String> = vec![rec_limpo.hash.clone()];
             let formato = Formato::detectar(Some(&rec_limpo.extensao), &arq_limpo.principal)
                 .unwrap_or(Formato::Glb);
             let quarentena_codigos = malha
@@ -891,7 +890,8 @@ impl Sessao {
     /// "Importar <nome>".
     ///
     /// - Grava o recurso limpo (`.glb` do Q3);
-    /// - Grava `recurso_original` **apenas** se alguma correção mudou o visual (Decisão 1);
+    /// - Grava `arquivo_original` (nome, tamanho e SHA-256 do arquivo recebido) sempre;
+    ///   `recurso_original` não é mais gravado;
     /// - Grava o laudo da importação;
     /// - Preenche `quarentena` (códigos Bloqueante não corrigidos ou `B00`) e
     ///   `partes_em_quarentena` (partes com achado Grave/Bloqueante sem correção).
@@ -1088,6 +1088,7 @@ impl Sessao {
                     m.recurso = novo.recurso;
                     m.mm_por_unidade = novo.mm_por_unidade;
                     m.recurso_original = novo.recurso_original;
+                    m.arquivo_original = novo.arquivo_original.clone();
                     m.laudo = novo.laudo.clone();
                     m.partes_ocultas = novo.partes_ocultas.clone();
                     m.impressoes_das_partes = novo.impressoes_das_partes.clone();
@@ -1174,7 +1175,8 @@ impl Sessao {
 
         let arquivos_limpos = importacao.arquivos_limpos();
         let arquivos_originais = importacao.arquivos();
-        let precisa_original = importacao.precisa_guardar_original();
+        let correcao_mudou_o_visual = importacao.correcao_mudou_o_visual();
+        let registro_do_arquivo = importacao.registro_do_arquivo();
         let nome = importacao.nome().to_owned();
         let cena = importacao.cena();
 
@@ -1228,7 +1230,7 @@ impl Sessao {
             && ocultas.is_empty()
             && importacao.partes_em_quarentena().is_empty()
             && importacao.quarentena_codigos().is_empty()
-            && !precisa_original;
+            && !correcao_mudou_o_visual;
         let recurso_limpo_existente = self
             .projeto
             .recursos()
@@ -1257,49 +1259,13 @@ impl Sessao {
                 Some(id)
             });
 
-        // Recurso original (Decisão 1: só se alguma correção mudou o visual).
-        let dados_original = if precisa_decoracao && precisa_original && !deduplicado_por_geometria
-        {
-            let conteudo_orig = arquivos_originais.conteudo_no_arquivo();
-            let hash_orig = hash_sha256(&conteudo_orig);
-            let tamanho_orig = conteudo_orig.len() as u64;
-            drop(conteudo_orig);
-            let extensao_orig = arquivos_originais.extensao_no_arquivo().to_string();
-            let existente = self
-                .projeto
-                .recursos()
-                .iter()
-                .find(|(_, r)| r.hash == hash_orig)
-                .map(|(id, _)| id);
-            Some((hash_orig, tamanho_orig, extensao_orig, existente))
-        } else {
-            None
-        };
-
-        if precisa_decoracao {
-            if recurso_limpo_existente.is_none() {
-                self.conferir_limites_de_decoracao(
-                    &arquivos_limpos.nome_arquivo,
-                    &hash_limpo,
-                    tamanho_limpo,
-                    0,
-                )?;
-            }
-            if let Some((ref hash_orig, tamanho_orig, _, None)) = dados_original
-                && hash_orig != &hash_limpo
-            {
-                let adicional = if recurso_limpo_existente.is_none() {
-                    tamanho_limpo
-                } else {
-                    0
-                };
-                self.conferir_limites_de_decoracao(
-                    &arquivos_originais.nome_arquivo,
-                    hash_orig,
-                    tamanho_orig,
-                    adicional,
-                )?;
-            }
+        if precisa_decoracao && recurso_limpo_existente.is_none() {
+            self.conferir_limites_de_decoracao(
+                &arquivos_limpos.nome_arquivo,
+                &hash_limpo,
+                tamanho_limpo,
+                0,
+            )?;
         }
 
         let ambiente_existente = self
@@ -1374,16 +1340,6 @@ impl Sessao {
                             nome_original: nome_original.clone(),
                         }),
                     };
-                    let recurso_original = match &dados_original {
-                        Some((hash_orig, _, _, _)) if hash_orig == &hash_limpo => Some(recurso),
-                        Some((_, _, _, Some(id))) => Some(*id),
-                        Some((hash_orig, _, ext_orig, None)) => Some(tx.inserir(Recurso {
-                            hash: hash_orig.clone(),
-                            extensao: ext_orig.clone(),
-                            nome_original: nome_original.clone(),
-                        })),
-                        None => None,
-                    };
                     recurso_da_decoracao = Some(recurso);
                     let mut objeto = ObjetoMalha {
                         credito: importacao
@@ -1405,12 +1361,12 @@ impl Sessao {
                         impressoes_das_partes_em_quarentena: impressoes_das_partes_em_quarentena
                             .clone(),
                         liberado_pela_pessoa: false,
-                        recurso_original,
-                        arquivo_original: None,
+                        recurso_original: None,
+                        arquivo_original: Some(registro_do_arquivo.clone()),
                         laudo: chave_laudo.clone(),
                     };
-                    // Se a correção mudou a malha (o original ficou guardado), o crédito diz isso.
-                    if precisa_original {
+                    // Se a correção mudou a malha, o crédito diz isso.
+                    if correcao_mudou_o_visual {
                         objeto.registrar_mudanca_de_malha(modelo::TRECHO_MALHA_CORRIGIDA);
                     }
                     resultado.decoracao = Some(tx.inserir(objeto));
@@ -1464,11 +1420,6 @@ impl Sessao {
                 self.arquivos
                     .entry(hash_limpo.clone())
                     .or_insert_with(|| arquivos_limpos.clone());
-                if let Some((hash_orig, _, _, _)) = dados_original {
-                    self.arquivos
-                        .entry(hash_orig)
-                        .or_insert_with(|| arquivos_originais.clone());
-                }
             }
             if let (Some(chave), Some(laudo)) = (&chave_laudo, importacao.laudo())
                 && !self.laudos.contains_key(&chave.nome_arquivo())
@@ -1484,7 +1435,7 @@ impl Sessao {
                 .any(|c| c.codigo == inspecao::Codigo::B17);
             if !deduplicado_por_geometria && !removeu_pontos {
                 // Registra no cache de reimportação por SHA-256 do arquivo original (mesmo para
-                // blocos sadios sem `recurso_original`, reaproveitando versão limpa e laudo na
+                // blocos sadios, reaproveitando versão limpa e laudo na
                 // próxima vez).
                 self.cache_reimportacao
                     .entry(importacao.hash_original().to_owned())

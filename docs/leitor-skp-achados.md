@@ -183,6 +183,8 @@ Três arquivos reais, anônimos (sem nome de arquivo, ambiente ou pessoa). MB = 
 | 194 MB | 460 MB | 1,5 milhão | 16 s | pico 3,4 GB | 194 + 72 MB |
 | 229 MB | 761 MB | 3,4 milhões | 24 s, pico 3,6 GB | pico 6,7 GB | 229 + 102 MB |
 
+Os triângulos da tabela somam a frente e o verso guardados (o verso é um segundo desenho da mesma face, que a tela não desenha): ver "Peso do arquivo, salvar e reabrir".
+
 O limite de arquivo sobe de 200 MB para 256 MB. Ele não sobe sem o limite do `.axarq` (`arquivo::Limites::max_entrada`, 256 MB por recurso), porque o .skp original é guardado dentro do projeto quando a limpeza muda o visual: acima de 256 MB a importação falharia só na confirmação. Os três arquivos reais cabem. O limite de bytes descomprimidos fica em 1 GB, só para VFF (ver a tabela de limites), e os três arquivos ficam abaixo dele. O pico de memória da importação completa continua alto (pendência 1).
 
 ## Memória por etapa (26/12/2026, na nuvem, Linux, release)
@@ -233,6 +235,37 @@ Como repetir: os comandos estão no parágrafo "Medida de memória por etapa" do
 
 O que falta: medir no Windows com arquivo grande. A medida não inclui a placa de vídeo nem a janela.
 
+### Peso do arquivo, salvar e reabrir (26/12/2026)
+
+Cinco rodadas por arquivo: memória é o maior valor, tempo é a mediana. MB = 1024².
+
+| Do que é feito o arquivo | 161 MB | 194 MB | 229 MB |
+|---|---:|---:|---:|
+| Geometria (compactada / descompactada) | 122 / 476 MB | 86 / 350 MB | 159 / 689 MB |
+| Texturas | 37 MB | 102 MB | 68 MB |
+| Peças no arquivo (nenhuma sem uso) | 653 | 635 | 1745 |
+| Faces guardadas / com as cópias | 1,02 / 2,02 milhões | 0,82 / 1,66 milhão | 1,52 / 3,34 milhões |
+| Faces ocultas | 9,1% | 21,2% | 0,6% |
+
+| Salvar e reabrir | 161 MB | 194 MB | 229 MB |
+|---|---:|---:|---:|
+| Salvar (pico vivo / tempo) | 2706 MB / 5,5 s | 2122 MB / 6,8 s | 3522 MB / 8,3 s |
+| Reabrir (pico vivo / tempo) | 2102 MB / 7,3 s | 1457 MB / 4,8 s | 2874 MB / 11,7 s |
+| Pico residente do processo, do início ao fim | 4797 MB | 3532 MB | 6709 MB |
+| `.glb` limpo hoje / com Deflate | 94 / 70 MB | 72 / 56 MB | 102 / 71 MB |
+| Gravar o `.glb` hoje / com Deflate | 0,04 / 2,0 s | 0,03 / 1,6 s | 0,05 / 2,0 s |
+| Ler o `.glb` hoje / com Deflate | 0,07 / 0,30 s | 0,06 / 0,23 s | 0,07 / 0,51 s |
+| Triângulos na tela | 2.394.540 | 1.806.807 | 4.439.720 |
+
+O que os números dizem:
+
+1. A geometria descompactada é o maior peso da leitura; as texturas já vêm comprimidas.
+2. O projeto reaberto tem as mesmas cenas e os mesmos triângulos, sem aviso, nos três arquivos.
+3. O `.glb` limpo vai hoje sem compactar para o `.axarq` (`JA_COMPRIMIDAS`, no pacote `arquivo`). Com Deflate ele encolhe de 22% a 30%, ao custo de cerca de 2 s ao salvar. O programa não mudou: é só a medida.
+4. Nenhum dos três chega ao teto de 8 milhões de triângulos do desenho. A conta de `triangulos_expandidos` (7.572.117 no de 229 MB) inclui o verso, que não vai para a tela.
+5. A OpenSKP não leva imagem que não seja PNG nem JPEG: o arquivo de 194 MB tem 3 materiais que ficam sem textura por isso, e o de 161 MB tem 1. A leitura avisa.
+6. A pilha usada na leitura ficou entre 32 e 44 KB, dos 64 MB reservados.
+
 ## Limites escolhidos e por quê
 
 Todos em `crates/leitor_skp/src/opcoes.rs`.
@@ -268,7 +301,7 @@ Foram desfeitas, uma de cada vez, sete correções (em uma cópia de `lib.rs` re
 
 1. **Baixar o pico de memória** da importação completa, que nos arquivos reais de 161 a 229 MB ficou entre 3,4 e 6,7 GB. O limite de arquivo foi revisto para 256 MB (25/12/2026), para casar com o limite do `.axarq`; o de bytes descomprimidos ficou em 1 GB, com as medidas de "Arquivos reais" (por etapa: ver "Memória por etapa").
 2. **Validar o veio com arquivos reais** de chapa de madeira texturizada, na pasta `/mnt/project-files/leitor-skp/reais` (hoje vazia).
-3. **Medir a pilha** de 64 MB (não medida): a profundidade de recursão da OpenSKP nos arquivos reais ainda não foi conferida. O pico por arquivo real já foi medido (ver "Arquivos reais"). O limite de arquivo (256 MB) não muda esta pendência.
+3. **Pilha** de 64 MB: medida em 26/12/2026 nos três arquivos reais, com uso de até 44 KB no fim da OpenSKP. Falta um arquivo com muitos níveis de grupo dentro de grupo.
 4. **Cancelamento dentro do GLB e do importador:** não há ponto de consulta. Para cortar no meio, o importador precisa de um gancho (etapa 1, ou outra correção do importador).
 5. **`triangulos_expandidos` sem limite** (etapa 1, quando o desenho expandir as instâncias).
 6. **Formato desconhecido:** o relatório trata a versão ausente como VFF, sem terceiro estado.

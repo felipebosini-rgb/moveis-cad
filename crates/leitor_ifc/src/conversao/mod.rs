@@ -43,7 +43,7 @@ pub use geom::Deslocamento;
 pub use reimportacao::{Comparacao, TipoObjeto};
 pub use tipos::{
     ABERTURAS_MAXIMAS_POR_PAREDE, AvisoIfc, Contagem, Conversao, DEGRAU_GRANDE_MM, ErroAplicacao,
-    MotivoReferencia, ObjetoAConferir, OpcoesConversao, OpcoesDoRevit,
+    MarcaDoGiro, MotivoReferencia, ObjetoAConferir, OpcoesConversao, OpcoesDoRevit,
     PE_DIREITO_DO_ULTIMO_NIVEL_MM, PONTOS_MAXIMOS_POLILINHA, ParedeSimplificada,
     PeitorilSimplificado, PendenteDeReferencia, PontaDaParede, QUEDA_GRANDE_MM, ReferenciaLida,
     RelatorioConversao, ResumoAplicacao, SuspeitaDoRevit, TEMPO_MAXIMO_CONVERSAO,
@@ -148,6 +148,8 @@ fn converter_no_texto(
     let paredes_simplificadas = cx.avisar_pontas_simplificadas(&paredes);
     // E o furo de fundo inclinado, que entrou com o peitoril do trecho plano (IR031, idem).
     let peitoris_simplificados = cx.avisar_peitoris_simplificados(&resultado_vaos.aberturas);
+    // E a porta com a marca do giro no pé do vão, que entrou reta, sem ela (IR035, idem).
+    let marcas_do_giro = cx.avisar_marcas_do_giro(&resultado_vaos.aberturas);
     // E o vão que não corta a parede (IR032, idem).
     cx.avisar_vaos_que_so_encostam(&resultado_vaos);
     cx.contar_preenchedores(&resultado_vaos)?;
@@ -392,6 +394,7 @@ fn converter_no_texto(
         relatorio,
         paredes_simplificadas,
         peitoris_simplificados,
+        marcas_do_giro,
         veio_do_revit: false,
         a_conferir: Vec::new(),
         paredes_sem_fase,
@@ -427,6 +430,7 @@ fn vazia(inicio: Instant, avisos: Vec<Aviso>) -> Conversao {
         avisos,
         paredes_simplificadas: Vec::new(),
         peitoris_simplificados: Vec::new(),
+        marcas_do_giro: Vec::new(),
         veio_do_revit: false,
         a_conferir: Vec::new(),
         paredes_sem_fase: HashSet::new(),

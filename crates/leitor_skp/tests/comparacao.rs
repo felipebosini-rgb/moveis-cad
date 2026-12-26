@@ -46,7 +46,7 @@ struct Lado {
 
 fn lado(saida: &LeituraCena) -> Lado {
     let cena = &saida.cena;
-    let r = &saida.leitura.relatorio;
+    let r = &saida.relatorio;
     let mut chapas: Vec<Chapa> = Vec::new();
     for no in &cena.nos {
         let candidatas = no.candidata.iter().chain(
@@ -129,7 +129,7 @@ fn ler_par(caminho: &Path, nome: String, opcoes: &Opcoes) -> Par {
     esperar_leituras_terminarem();
     let glb = ler_como_cena_pelo_glb(bytes, opcoes);
     let verso = match (&direto, &glb) {
-        (Ok(saida), _) | (_, Ok(saida)) => saida.leitura.relatorio.triangulos_verso,
+        (Ok(saida), _) | (_, Ok(saida)) => saida.relatorio.triangulos_verso,
         _ => 0,
     };
     Par {

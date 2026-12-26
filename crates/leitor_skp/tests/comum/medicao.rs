@@ -167,9 +167,9 @@ pub fn medir(caminho: &Path, nome: String, opcoes: &Opcoes) -> Linha {
     match leitor_skp::ler_arquivo_como_cena(caminho, opcoes) {
         Ok(saida) => {
             let mut linha = Linha::vazia(nome, tamanho, "Ok".into());
-            preencher(&mut linha, &saida.leitura.relatorio);
-            linha.chapas = saida.leitura.relatorio.chapas_candidatas;
-            linha.chapas_com_veio = saida.leitura.relatorio.chapas_com_veio;
+            preencher(&mut linha, &saida.relatorio);
+            linha.chapas = saida.relatorio.chapas_candidatas;
+            linha.chapas_com_veio = saida.relatorio.chapas_com_veio;
             linha.skp = contagens_skp(&saida.cena);
             linha
         }

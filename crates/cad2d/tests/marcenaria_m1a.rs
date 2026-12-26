@@ -9,8 +9,8 @@ mod comum_vistas;
 
 use cad2d::prancha::{EstadoDaVista, gerar_vista};
 use cad2d::vistas::{
-    AvisoDaVista, CodigoDeAviso, Olhar, ParametrosVista, ProjecaoDaVista, Vista,
-    gerar_detalhe_de_marcenaria, religar_cotas,
+    CodigoDeAviso, Olhar, ParametrosVista, ProjecaoDaVista, Vista, gerar_detalhe_de_marcenaria,
+    religar_cotas,
 };
 use comum_prancha::*;
 use comum_vistas::*;
@@ -101,31 +101,6 @@ fn cota_do(d: &Documento2D) -> &Cota {
 }
 
 #[test]
-fn cada_conteudo_sai_vazio_com_o_aviso_ainda_nao_disponivel() {
-    let (p, m) = com_movel(Transformacao::translacao(0.0, 0.0, 0.0));
-    let chapa = chapas_de(&p, m)[0];
-    // A externa saiu desta lista no M1b (ela é desenhada): ver `marcenaria_externa.rs`. A interna e o
-    // corte saíram no M2 e no M3: passam para `marcenaria_interna.rs` e `marcenaria_corte.rs`.
-    let casos: [(ConteudoDaMarcenaria, &str); 1] = [(
-        ConteudoDaMarcenaria::FichaDePeca { chapa },
-        "A ficha de peça ainda não está disponível nesta versão.",
-    )];
-    for (conteudo, texto) in casos {
-        let v = gerar(&p, m, conteudo);
-        assert!(v.documento.modelo.is_empty(), "{conteudo:?} sai vazio");
-        assert_eq!(v.avisos.len(), 1, "{conteudo:?}: {:?}", v.avisos);
-        let a: &AvisoDaVista = &v.avisos[0];
-        assert_eq!(a.codigo, CodigoDeAviso::AindaNaoDisponivel, "{conteudo:?}");
-        assert_eq!(
-            a.objeto,
-            Some(IdQualquer::de(m)),
-            "{conteudo:?}: o aviso aponta o móvel"
-        );
-        assert_eq!(a.mensagem, texto);
-    }
-}
-
-#[test]
 fn trecho_que_o_movel_nao_tem_sai_com_vista_invalida() {
     // Sem receita o móvel só tem o trecho A (0): o B (1) e o C (2) não existem.
     let (p, m) = com_movel(Transformacao::translacao(0.0, 0.0, 0.0));
@@ -181,22 +156,32 @@ fn ficha_de_chapa_de_outro_movel_sai_com_objeto_inexistente() {
     assert_eq!(de_outro.avisos.len(), 1, "{:?}", de_outro.avisos);
     assert_eq!(de_outro.avisos[0].codigo, CodigoDeAviso::ObjetoInexistente);
     assert_eq!(de_outro.avisos[0].objeto, Some(IdQualquer::de(chapa_de_a)));
-    // A mesma ficha, na chapa do próprio móvel, passa da conferência e sai com o aviso do conteúdo.
+    // A mesma ficha, na chapa do próprio móvel, passa da conferência e é desenhada (M7a).
     let do_proprio = gerar(
         &p,
         a,
         ConteudoDaMarcenaria::FichaDePeca { chapa: chapa_de_a },
     );
-    assert_eq!(
-        do_proprio.avisos[0].codigo,
-        CodigoDeAviso::AindaNaoDisponivel
+    assert!(
+        !do_proprio
+            .avisos
+            .iter()
+            .any(|a| a.codigo == CodigoDeAviso::ObjetoInexistente),
+        "{:?}",
+        do_proprio.avisos
     );
+    assert!(!do_proprio.documento.modelo.is_empty());
 }
 
 #[test]
 fn na_prancha_a_vista_de_marcenaria_fica_indisponivel_com_o_motivo() {
-    let (mut p, m) = com_movel(Transformacao::translacao(0.0, 0.0, 0.0));
-    let chapa = chapas_de(&p, m)[0];
+    // A ficha da chapa de outro móvel sai indisponível (a ficha de peça agora é desenhada, M7a).
+    let mut p = Projeto::novo("t");
+    let amb = ambiente(&mut p, "A", None);
+    let a = movel_em(&mut p, amb, "A", 0.0, 0.0, (900.0, 600.0, 800.0));
+    let b = movel_em(&mut p, amb, "B", 2000.0, 0.0, (900.0, 600.0, 800.0));
+    let chapa = chapas_de(&p, b)[0];
+    let m = a;
     let v = vista_nova(
         &mut p,
         "Ficha de Armário",
@@ -210,7 +195,7 @@ fn na_prancha_a_vista_de_marcenaria_fica_indisponivel_com_o_motivo() {
     match &g.estado {
         EstadoDaVista::Indisponivel(motivo) => assert_eq!(
             motivo,
-            "A ficha de peça ainda não está disponível nesta versão."
+            "A chapa da ficha não existe no projeto ou não é do móvel dela."
         ),
         outro => panic!("a vista deveria estar indisponível: {outro:?}"),
     }
@@ -282,17 +267,30 @@ fn ligacao_a_chapa_sai_solta_com_aviso_quando_a_chapa_some() {
 fn detalhe_e_marcenaria_mantem_a_ligacao_a_chapa_sem_mexer_na_cota() {
     let (p, m) = com_movel(Transformacao::translacao(0.0, 0.0, 0.0));
     let chapa = chapas_de(&p, m)[0];
-    let projecoes = [
-        ProjecaoDaVista::Detalhe,
-        // A externa já projeta (M1b): a ligação dela é avaliada, e a prova está em `marcenaria_externa.rs`.
-        // A ficha ainda não projeta: a interna e o corte entram no M2 e no M3 (o teste deles repete isto).
-        ProjecaoDaVista::DetalheDeMarcenaria {
-            movel: m,
-            conteudo: ConteudoDaMarcenaria::FichaDePeca { chapa },
-        },
+    // Quadro de peças não projeta (a ligação fica). A ficha só projeta a chapa dela na vista 0: com a
+    // vista 1 a ligação fica. A prova da projeção da ficha está em `marcenaria_ficha.rs`.
+    let casos = [
+        (
+            ProjecaoDaVista::DetalheDeMarcenaria {
+                movel: m,
+                conteudo: ConteudoDaMarcenaria::QuadroDePecas { pagina: 0 },
+            },
+            0,
+        ),
+        (
+            ProjecaoDaVista::DetalheDeMarcenaria {
+                movel: m,
+                conteudo: ConteudoDaMarcenaria::FichaDePeca { chapa },
+            },
+            1,
+        ),
     ];
-    for projecao in projecoes {
-        let mut d = documento_com(cota_ligada_a_chapa(chapa, [true, false, true]));
+    for (projecao, vista) in casos {
+        let mut cota = cota_ligada_a_chapa(chapa, [true, false, true]);
+        if let Some(ligacao) = cota.ligacoes[0].objeto.as_mut() {
+            ligacao.vista = vista;
+        }
+        let mut d = documento_com(cota);
         let antes = cota_do(&d).clone();
         let avisos = religar_cotas(&p, &mut d, &projecao, &ParametrosVista::default());
         assert_eq!(avisos.len(), 1, "{projecao:?}: {avisos:?}");

@@ -114,7 +114,7 @@ fn largura_no_visor(texto: &str, altura: f64) -> f64 {
 
 /// `antes + meio + depois` cortando só o `meio`, com reticências, para caber na largura. Devolve o
 /// texto e se cortou; vazio se nem sem o meio cabe.
-fn cortar_no_meio(
+pub(super) fn cortar_no_meio(
     antes: &str,
     meio: &str,
     depois: &str,

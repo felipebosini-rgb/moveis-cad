@@ -72,8 +72,8 @@ pub use edicao::{
 pub use estilo::{desenho_da_vista_preparado, papel_para_modelo, preparar_desenho_da_vista};
 pub use forro_piso::{gerar_paginacao_de_piso, gerar_planta_de_forro, grade_no_poligono};
 pub use marcenaria::{
-    LINHAS_POR_PAGINA_DO_QUADRO, gerar_detalhe_de_marcenaria, paginas_do_quadro_de_ferragens,
-    paginas_do_quadro_de_pecas,
+    LINHAS_POR_PAGINA_DO_QUADRO, chapas_com_ficha, gerar_detalhe_de_marcenaria,
+    paginas_do_quadro_de_ferragens, paginas_do_quadro_de_pecas,
 };
 pub use parede::TOLERANCIA_DE_JUNCAO;
 pub use planta::{gerar_planta, gerar_planta_com_caixas_p99, gerar_planta_do_caderno};

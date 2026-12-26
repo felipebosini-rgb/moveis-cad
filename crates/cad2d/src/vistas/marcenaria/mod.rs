@@ -43,7 +43,7 @@ use super::{CodigoDeAviso, ParametrosVista, Vista};
 use crate::vistas::geo::P;
 
 pub use quadro_de_ferragens::paginas_do_quadro_de_ferragens;
-pub use quadro_de_pecas::paginas_do_quadro_de_pecas;
+pub use quadro_de_pecas::{chapas_com_ficha, paginas_do_quadro_de_pecas};
 pub use tabela::LINHAS_POR_PAGINA_DO_QUADRO;
 
 /// O texto de uma célula que não tem dado (o número, o material ou o item ainda não existem).
@@ -65,6 +65,8 @@ pub(super) fn numero_do_movel_ou_a_definir(
 
 /// O aviso de cada conteúdo que ainda não é desenhado nesta versão. O motivo aparece na janela da
 /// prancha (a vista sai indisponível).
+// Sem uso desde o M7a (a ficha foi desenhada): fica para um conteúdo futuro que ainda não tenha desenho.
+#[allow(dead_code)]
 pub(crate) fn ainda_nao_disponivel(
     mut c: Construtor<'_>,
     movel: Id<Movel>,

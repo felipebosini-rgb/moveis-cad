@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use modelo::Transformacao;
 use modelo_livre::agrupar::{agrupar, desagrupar};
-use modelo_livre::grupos::{Bloqueio, bloqueio_do_grupo, expandir_grupo};
+use modelo_livre::grupos::{Bloqueio, FiltroDeGrupo, bloqueio_do_grupo, expandir_grupo};
 use modelo_livre::{AlvoRef, AlvosLivres, DVec3, ModeloLivre};
 use vista3d::Linha3d;
 
@@ -20,6 +20,22 @@ use crate::inferencia::AlvoDaCaptura;
 use super::desenho_livre::PRAZO_DA_ACAO;
 use super::edicao_livre::cantos_no_mundo;
 use super::{Ferramenta, Sessao};
+
+/// A frase de quem clica num grupo fechado sem a regra de grupo aberta (Puxar, Contorno, borracha).
+pub(crate) const FRASE_GRUPO_FECHADO: &str =
+    "Grupo fechado: com Selecionar, duplo clique abre o grupo.";
+
+/// A frase de quem mexe em algo que não é do grupo aberto.
+pub(crate) const FRASE_FORA_DO_GRUPO: &str =
+    "Isso está fora do grupo aberto. Para sair dele, feche o grupo.";
+
+/// A frase da recusa de Puxar, Contorno e borracha: com grupo aberto, a de fora dele; senão, a do grupo fechado.
+pub(crate) fn frase_de_recusa(regra: RegraDeGrupo) -> &'static str {
+    match regra {
+        RegraDeGrupo::Aberto(_) => FRASE_FORA_DO_GRUPO,
+        RegraDeGrupo::Desligada | RegraDeGrupo::Fechados => FRASE_GRUPO_FECHADO,
+    }
+}
 
 /// O grupo do usuário de cima (P) de cada alvo escolhido. Alvo sem grupo do usuário não entra.
 pub(crate) fn grupos_da_escolha(
@@ -332,6 +348,16 @@ impl Sessao {
         match self.grupo_em_edicao() {
             Some(p) => RegraDeGrupo::Aberto(p),
             None => RegraDeGrupo::Fechados,
+        }
+    }
+
+    /// O filtro de grupo do desenho e da cópia (G5a): sem a chave, `Tudo` (o de sempre); com a chave, `NenhumAberto`
+    /// se não há grupo aberto e `Aberto(P)` se há.
+    pub(crate) fn filtro_de_grupo(&self) -> FiltroDeGrupo {
+        match self.regra_de_grupo() {
+            RegraDeGrupo::Desligada => FiltroDeGrupo::Tudo,
+            RegraDeGrupo::Fechados => FiltroDeGrupo::NenhumAberto,
+            RegraDeGrupo::Aberto(p) => FiltroDeGrupo::Aberto(p),
         }
     }
 }

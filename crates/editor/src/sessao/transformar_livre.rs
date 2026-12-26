@@ -307,8 +307,7 @@ impl Sessao {
                     Escolha::Fora(_)
                 )
             {
-                self.mensagem =
-                    "Isso está fora do grupo aberto. Para sair dele, feche o grupo.".to_owned();
+                self.mensagem = super::grupos_livres::FRASE_FORA_DO_GRUPO.to_owned();
                 return false;
             }
             let verbo = match self.ferramenta {
@@ -411,6 +410,7 @@ impl Sessao {
                 .unwrap_or_default()
         };
         // Os alvos que nasceram, na cópia; `None` quando não é cópia (a escolha fica como estava).
+        let filtro = self.filtro_de_grupo();
         let resultado = if copia {
             self.gravar_acao_livre(objeto, NOME_DO_PASSO_DA_COPIA, |m| {
                 // Os grupos da escolha vão inteiros para a cópia (`copiar_com`); peça bloqueada dentro recusa antes.
@@ -420,8 +420,8 @@ impl Sessao {
                 }
                 let grupos = sem_repetir(&do_grupo, &inteiros);
                 let opcoes = OpcoesDaCopia {
+                    filtro,
                     grupos: &grupos,
-                    ..Default::default()
                 };
                 copiar_com(m, &todos, matriz, opcoes, Some(PRAZO_DA_ACAO))
                     .map(|Copiado { mudou, alvos, .. }| ((Some(alvos), 0), mudou))

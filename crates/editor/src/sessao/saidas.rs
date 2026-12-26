@@ -327,7 +327,8 @@ pub struct CadernoDosMoveisPronto {
 }
 
 /// O que a prancha `k` do plano mostra: "índice" (as primeiras pranchas, se há índice), ou as vistas dela pelo nome,
-/// sem o rótulo do móvel (`A-01 Balcão: interna` vira `interna`), juntas como "a, b e c".
+/// sem o rótulo do móvel (`A-01 Balcão: interna` vira `interna`), juntas como "a, b e c". As fichas de peça (D8,
+/// M7b) saem num item só, no fim: "ficha da peça 3", "fichas das peças 3, 4 e 7" (ver [`texto_das_fichas`]).
 fn conteudo_da_prancha(plano: &PlanoDoCadernoDosMoveis, k: usize) -> String {
     if k < plano.pranchas_de_indice {
         return "índice".to_owned();
@@ -335,23 +336,60 @@ fn conteudo_da_prancha(plano: &PlanoDoCadernoDosMoveis, k: usize) -> String {
     let Some(prancha) = plano.plano.pranchas.get(k) else {
         return String::new();
     };
-    let nomes: Vec<String> = prancha
+    let mut nomes: Vec<String> = Vec::new();
+    let mut fichas: Vec<String> = Vec::new();
+    for vista in prancha
         .vistas_indices
         .iter()
         .filter_map(|i| plano.plano.vistas.get(*i))
-        .map(|vista| {
-            let nome = vista.definicao.nome.as_str();
-            let rotulo = match &vista.definicao.tipo {
-                modelo::TipoDaVista::DetalheDeMarcenaria { movel, .. } => plano.rotulos.get(movel),
-                _ => None,
-            };
-            rotulo
-                .and_then(|r| nome.strip_prefix(format!("{r}: ").as_str()))
-                .unwrap_or(nome)
-                .to_owned()
-        })
-        .collect();
+    {
+        let nome = vista.definicao.nome.as_str();
+        let rotulo = match &vista.definicao.tipo {
+            modelo::TipoDaVista::DetalheDeMarcenaria { movel, .. } => plano.rotulos.get(movel),
+            _ => None,
+        };
+        let sem_rotulo = rotulo
+            .and_then(|r| nome.strip_prefix(format!("{r}: ").as_str()))
+            .unwrap_or(nome);
+        let eh_ficha = matches!(
+            &vista.definicao.tipo,
+            modelo::TipoDaVista::DetalheDeMarcenaria {
+                conteudo: modelo::ConteudoDaMarcenaria::FichaDePeca { .. },
+                ..
+            }
+        );
+        match sem_rotulo.strip_prefix("ficha da peça ") {
+            Some(numero) if eh_ficha => fichas.push(if numero.starts_with("sem número") {
+                "sem número".to_owned()
+            } else {
+                numero.to_owned()
+            }),
+            _ => nomes.push(sem_rotulo.to_owned()),
+        }
+    }
+    if !fichas.is_empty() {
+        nomes.push(texto_das_fichas(&fichas));
+    }
     juntar_e(&nomes)
+}
+
+/// O texto das fichas de uma prancha (D8, M7b): uma, "ficha da peça 3"; várias, "fichas das peças 3, 4 e 7"; mais
+/// de 8, as 8 primeiras e "e mais N". `numeros` traz o número de cada peça, ou "sem número".
+fn texto_das_fichas(numeros: &[String]) -> String {
+    const MAX_NA_LISTA: usize = 8;
+    if let [unico] = numeros {
+        return format!("ficha da peça {unico}");
+    }
+    let corpo = if numeros.len() > MAX_NA_LISTA {
+        format!(
+            "{} e mais {}",
+            numeros[..MAX_NA_LISTA].join(", "),
+            numeros.len() - MAX_NA_LISTA
+        )
+    } else {
+        juntar_e(numeros)
+    };
+    format!("fichas das peças {corpo}")
 }
 
 /// Os nomes juntos: "a", "a e b", "a, b e c".
@@ -648,6 +686,29 @@ mod testes {
             })
             .unwrap();
         Sessao::com_projeto(projeto)
+    }
+
+    #[test]
+    fn texto_das_fichas_com_uma_varias_e_mais_de_oito() {
+        let nums = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<String>>();
+        assert_eq!(texto_das_fichas(&nums(&["3"])), "ficha da peça 3");
+        assert_eq!(
+            texto_das_fichas(&nums(&["sem número"])),
+            "ficha da peça sem número"
+        );
+        assert_eq!(
+            texto_das_fichas(&nums(&["3", "4"])),
+            "fichas das peças 3 e 4"
+        );
+        assert_eq!(
+            texto_das_fichas(&nums(&["3", "4", "7"])),
+            "fichas das peças 3, 4 e 7"
+        );
+        let nove = nums(&["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+        assert_eq!(
+            texto_das_fichas(&nove),
+            "fichas das peças 1, 2, 3, 4, 5, 6, 7, 8 e mais 1"
+        );
     }
 
     #[test]

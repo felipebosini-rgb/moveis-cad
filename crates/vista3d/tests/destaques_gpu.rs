@@ -237,6 +237,9 @@ fn dist2(a: [u8; 3], b: [u8; 3]) -> i64 {
         .sum()
 }
 
+/// Um pixel que o véu não clareou: a posição, a cor sem véu e a cor com véu.
+type Falha = ((u32, u32), [u8; 3], [u8; 3]);
+
 /// Para cada pixel do objeto (id diferente de 0 sem véu) com a vizinhança 5x5 de uma só cor sem véu (ou seja, a mais de
 /// 2 px da silhueta e das arestas), confere se o pixel com véu ficou mais perto da cor do véu. Devolve quantos pixels
 /// foram conferidos e os que não ficaram (posição, cor sem véu, cor com véu).
@@ -245,7 +248,7 @@ fn confere_veu(
     ids: &ImagemId,
     com: &ImagemCor,
     cor_do_veu: [u8; 3],
-) -> (usize, Vec<((u32, u32), [u8; 3], [u8; 3])>) {
+) -> (usize, Vec<Falha>) {
     let (w, h) = (base.largura, base.altura);
     let mut conferidos = 0;
     let mut falhas = Vec::new();

@@ -13,7 +13,7 @@
 //!    anotação. Nos modos opacos a profundidade do passe de id é reaproveitada.
 //! 3. **Silhueta** (só no modo Maquete): lê a imagem de id e desenha o traço grosso onde o
 //!    grupo (móvel ou decoração) muda. Ver [`crate::maquete`].
-//! 3b. **Véu** (só se há): triângulos translúcidos do que está fora do grupo aberto, antes das anotações.
+//!    Depois, o **Véu** (só se há): triângulos translúcidos do que está fora do grupo aberto, antes das anotações.
 //! 4. **Anotações**: linhas de medida e guias, sempre por cima.
 //! 5. **Passe de contorno**: lê a imagem de id e desenha um contorno ao redor dos objetos
 //!    selecionados (a cor do objeto não muda).

@@ -29,7 +29,7 @@ pub enum Escolha {
     Outro(u32),
     /// Um alvo do objeto que não é do grupo aberto: está sob o cursor, mas não se escolhe (só com `Aberto`).
     Fora(AlvoRef),
-    /// A tampa do corte: tapa, mas não é alvo (só com grupo, `Fechados` ou `Aberto`).
+    /// A tampa do corte: tapa, mas não é alvo.
     Tampa,
     /// Nada (fundo).
     Nada,
@@ -65,7 +65,7 @@ pub fn escolher(ctx: &Contexto, cursor: (f64, f64)) -> Escolha {
 
 /// A escolha e, quando ela é um alvo do objeto em edição, a captura do mesmo lugar: o ponto onde a marca do
 /// cursor fica (a ponta, o ponto mais perto da aresta, ou o ponto da face), o tipo e o alvo. É a mesma conta do
-/// clique: a marca da tela e o clique não podem divergir (ver `edicao_livre_ui`).
+/// clique sem grupo aberto; a sessão chama `escolher_com_regra`, com a regra do momento.
 pub fn escolher_com_captura(ctx: &Contexto, cursor: (f64, f64)) -> (Escolha, Option<Captura>) {
     // Sem grupo aberto: o que é de um grupo do usuário vira `Grupo(P)`.
     escolher_com_regra(ctx, RegraDeGrupo::Fechados, cursor)

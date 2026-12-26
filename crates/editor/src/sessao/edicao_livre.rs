@@ -1302,7 +1302,7 @@ impl Sessao {
         self.aplicar_escolha(achados, ModoSelecao::dos_modificadores(mods));
     }
 
-    /// Esquece a captura guardada e a conta das superfícies completas (a geometria ou a escolha mudou).
+    /// Esquece a captura guardada e a conta das superfícies completas: o grupo abriu ou fechou.
     pub(crate) fn esquecer_contas_do_grupo(&mut self) {
         let Some(e) = self.edicao_livre.as_mut() else {
             return;
@@ -1314,7 +1314,7 @@ impl Sessao {
 
     /// O cursor andou sobre a vista no modo: guarda a captura (a marca no cursor). Com a fita, a captura é da
     /// inferência e a referência observa uma ponta ou meio. Com a Selecionar, é a mesma conta do clique
-    /// (`escolha::escolher_com_captura`): a marca mostra o que o clique pega, e só aparece sobre alvo do objeto.
+    /// (`escolha::escolher_com_regra`): a marca mostra o que o clique pega, e só aparece sobre alvo do objeto.
     /// Com outra ferramenta não há marca.
     pub(crate) fn mover_na_edicao_livre(&mut self, pos: (f64, f64)) {
         self.mover_aviso_do_puxar();

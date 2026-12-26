@@ -341,9 +341,9 @@ impl Sessao {
     }
 }
 
-/// A caixa troca o achado de um grupo do usuário P por `Grupo(P)`. Da direita
-/// para a esquerda (`janela` falso), `Grupo(P)` entra sempre que P tem achado. Da esquerda para a direita, só entra
-/// se P não tem parte visível de fora da caixa (`fora`). O achado comum fica como está.
+/// A caixa troca o achado de um grupo do usuário P por `Grupo(P)`. Da direita para a esquerda (`janela` falso),
+/// `Grupo(P)` entra sempre que P tem achado. Da esquerda para a direita, só entra se P não tem parte visível de fora
+/// da caixa (`fora`). O achado comum fica como está.
 pub(crate) fn trocar_por_grupos(
     alvos: &AlvosLivres,
     achados: Vec<AlvoRef>,
@@ -396,8 +396,8 @@ fn caixa_do_grupo(alvos: &AlvosLivres, t: &Transformacao, p: u32, cor: [u8; 4]) 
 }
 
 impl Sessao {
-    /// As caixas dos grupos fechados (G3d, passo 2). Cheia nos `Grupo` escolhidos e na pegada
-    /// temporária do Mover. Clara no grupo sob o cursor que não está escolhido: com o Selecionar, o alvo da captura;
+    /// As caixas dos grupos fechados (G3d, passo 2). Cheia nos `Grupo` escolhidos e na pegada temporária do Mover.
+    /// Clara no grupo sob o cursor que não está escolhido: com o Selecionar, o alvo da captura;
     /// com Mover, Girar ou Escala sem escolha, o que eles pegariam. Vazia sem objeto em edição.
     pub fn linhas_dos_grupos(&self) -> Vec<Linha3d> {
         let Some(objeto) = self.editando_livre() else {

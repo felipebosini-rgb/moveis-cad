@@ -255,6 +255,32 @@ impl LimitesDaCaixa {
             .unwrap_or(minimo);
         Some(FaixaDeModulos { minimo, maximo })
     }
+
+    /// O maior módulo, quando a chapa citada por `chapa_que_limita` não explica o número mínimo de módulos (o refilo ou
+    /// a chapa do fundo apertam mais): com um módulo a menos, o maior ainda caberia no maior lado da chapa citada.
+    /// `None` se ela explica, se a largura cabe ou se não há faixa.
+    pub fn limite_a_explicar(&self, total: Medida) -> Option<Medida> {
+        let citada = if total > self.chapa_da_caixa.maior_lado_util() {
+            self.chapa_da_caixa
+        } else {
+            match &self.chapa_do_fundo {
+                Some(fundo) if total > fundo.maior_lado_util() => *fundo,
+                _ => return None,
+            }
+        };
+        let lado = citada.comprimento.max(citada.largura);
+        let n = self.faixa_de_modulos(total)?.minimo;
+        if n > 1
+            && dividir_largura(total, n - 1)
+                .iter()
+                .max()
+                .is_some_and(|&maior| maior <= lado)
+        {
+            Some(self.largura_maxima())
+        } else {
+            None
+        }
+    }
 }
 
 /// Quantos módulos a pessoa pode escolher, do menor ao maior.
@@ -732,5 +758,26 @@ mod testes {
                 .min()
                 .is_some_and(|&menor| menor < MODULO_MINIMO)
         );
+    }
+
+    #[test]
+    fn limite_a_explicar_so_quando_o_refilo_ou_o_fundo_aperta() {
+        let sem_fundo = |refilo| LimitesDaCaixa::novo(&chapa(2750, 1850, refilo), None).unwrap();
+        // Sem refilo, 3000 precisa de 2 módulos e o de 1500 cabe: a chapa explica, `None`.
+        assert_eq!(sem_fundo(0).limite_a_explicar(mm(3000)), None);
+        // Com refilo de 10 mm, a área útil é 2730: 5480 pede 3 módulos, e 2 de 2740 cabem em 2750.
+        assert_eq!(sem_fundo(10).limite_a_explicar(mm(5480)), Some(mm(2730)));
+        assert_eq!(sem_fundo(10).limite_a_explicar(mm(2740)), Some(mm(2730)));
+        // 3000 com refilo: 2 módulos são o mínimo, e 1 de 3000 não cabe em 2750: a chapa explica.
+        assert_eq!(sem_fundo(10).limite_a_explicar(mm(3000)), None);
+        // O fundo de 2440 é o que limita: 5000 pede 3 módulos, e 2 de 2500 cabem em 2750.
+        let com_fundo =
+            LimitesDaCaixa::novo(&chapa(2750, 1850, 0), Some(&chapa(2440, 1220, 0))).unwrap();
+        assert_eq!(com_fundo.limite_a_explicar(mm(5000)), Some(mm(2440)));
+        // 2500 passa do fundo e pede 2 módulos; 1 de 2500 não cabe em 2440 (a citada), então `None`.
+        assert_eq!(com_fundo.limite_a_explicar(mm(2500)), None);
+        // 2750 cabe na chapa (nenhuma limita), e 0 não tem faixa de módulos.
+        assert_eq!(sem_fundo(0).limite_a_explicar(mm(2750)), None);
+        assert_eq!(sem_fundo(0).limite_a_explicar(Medida::ZERO), None);
     }
 }

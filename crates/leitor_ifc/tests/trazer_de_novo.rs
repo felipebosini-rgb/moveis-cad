@@ -4,6 +4,8 @@
 
 mod comum;
 
+use std::collections::BTreeMap;
+
 use comum::aplicar_em_memoria;
 use comum::eixo::{Folha, ParedeTeste, Uso, VaoTeste, guid_da_parede, ifc_de_paredes, trocar};
 use leitor_ifc::{
@@ -12,8 +14,8 @@ use leitor_ifc::{
 };
 use modelo::{
     Abertura, Ambiente, ApoioDoPonto, Comodo, ETIQUETA_VEIO_DO_REVIT, Etiqueta, Fase, Forro, Id,
-    LadoPorta, LadoReferencia, MotivoAConferir, ObjetoMalha, Parede, Piso, Ponto, PontoPlanta,
-    Projeto, Recurso, SentidoAbertura, TipoDePonto, Uuid,
+    LadoPorta, LadoReferencia, Material, MotivoAConferir, ObjetoMalha, Parede, Piso, Ponto,
+    PontoPlanta, Projeto, Recurso, SentidoAbertura, TipoDePonto, TipoMaterial, Uuid,
 };
 
 use MotivoAConferir::{Comprimento, FormaEmCaixa, SemDesenhoSalvo, SoAForma};
@@ -763,6 +765,104 @@ fn a_parede_invertida_que_cresceu_continua_no_sentido_do_projeto() {
             (do_arquivo.inicio, do_arquivo.fim)
         };
         assert_eq!((w.inicio, w.fim), esperado);
+    }
+}
+
+/// Um material de nome dado, para pintar a face de uma parede.
+fn material(nome: &str) -> Material {
+    Material {
+        nome: nome.into(),
+        codigo: String::new(),
+        revisao: 0,
+        codigos_externos: BTreeMap::new(),
+        tipo: TipoMaterial::Outro,
+        cor: None,
+        textura: None,
+        aparencia: None,
+    }
+}
+
+/// Insere os materiais no projeto e põe cada um na sua face da parede, numa transação só.
+fn pintar_as_faces(
+    p: &mut Projeto,
+    esquerda: Option<&str>,
+    direita: Option<&str>,
+) -> (Option<Id<Material>>, Option<Id<Material>>) {
+    let parede = id_da_parede(p);
+    p.transacao("pintar as faces", |tx| {
+        let e = esquerda.map(|n| tx.inserir(material(n)));
+        let d = direita.map(|n| tx.inserir(material(n)));
+        tx.alterar(parede, |w| {
+            w.material_face_esquerda = e;
+            w.material_face_direita = d;
+        })?;
+        Ok((e, d))
+    })
+    .expect("pintar as faces")
+    .0
+}
+
+/// As faces da parede do projeto, na ordem (esquerda, direita).
+fn faces(p: &Projeto) -> (Option<Id<Material>>, Option<Id<Material>>) {
+    let w = p.obter(id_da_parede(p)).expect("parede");
+    (w.material_face_esquerda, w.material_face_direita)
+}
+
+/// Projeto com a parede reta importada e as faces pintadas como o teste pedir.
+fn projeto_pintado(esquerda: Option<&str>, direita: Option<&str>) -> Projeto {
+    let mut p = aplicar(&comum_(texto(&[reta()])));
+    pintar_as_faces(&mut p, esquerda, direita);
+    p
+}
+
+#[test]
+fn o_acabamento_das_faces_fica_ao_trazer_de_novo() {
+    // (a) o mesmo arquivo: os dois ficam e nada conta como mudança.
+    let mut p = projeto_pintado(Some("Pintura A"), Some("Pintura B"));
+    let antes = faces(&p);
+    let resumo = trazer(&mut p, &comum_(texto(&[reta()])));
+    assert!(
+        resumo.comparacao.nada_a_aplicar(),
+        "{:?}",
+        resumo.comparacao
+    );
+    assert_eq!(faces(&p), antes, "o mesmo arquivo mantém as faces");
+
+    // (b) a parede mais alta: a altura muda e A e B ficam nas mesmas faces.
+    let mut p = projeto_pintado(Some("Pintura A"), Some("Pintura B"));
+    let antes = faces(&p);
+    let mais_alta = ParedeTeste {
+        altura: 3000.0,
+        ..reta()
+    };
+    trazer(&mut p, &comum_(texto(&[mais_alta])));
+    let w = p.obter(id_da_parede(&p)).expect("parede");
+    assert_eq!(w.altura, 3000.0, "a altura é a do arquivo");
+    assert_eq!(faces(&p), antes, "as faces ficam");
+
+    // (c) a parede invertida: A segue na esquerda e B na direita, porque o sentido é o do projeto.
+    let mut p = projeto_pintado(Some("Pintura A"), Some("Pintura B"));
+    let antes = faces(&p);
+    trazer(&mut p, &comum_(texto(&[invertida(&reta())])));
+    assert_eq!(faces(&p), antes, "o sentido é o do projeto");
+
+    // (d) só uma face pintada: a outra continua None.
+    let mut p = projeto_pintado(Some("Pintura A"), None);
+    let antes = faces(&p);
+    trazer(&mut p, &comum_(texto(&[reta()])));
+    assert_eq!(faces(&p), antes, "a face sem pintura continua sem");
+    assert_eq!(faces(&p).1, None, "a direita continua sem material");
+
+    // O material citado continua no projeto: não vira órfão nem some.
+    let mut p = projeto_pintado(Some("Pintura A"), Some("Pintura B"));
+    trazer(&mut p, &comum_(texto(&[reta()])));
+    let (esq, dir) = faces(&p);
+    assert!(
+        esq.is_some() && dir.is_some(),
+        "as duas faces ficaram pintadas"
+    );
+    for id in [esq, dir].into_iter().flatten() {
+        assert!(p.obter(id).is_some(), "o material pintado sumiu");
     }
 }
 

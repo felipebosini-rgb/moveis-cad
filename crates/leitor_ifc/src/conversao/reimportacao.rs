@@ -409,10 +409,18 @@ pub(crate) fn preservar_comodo(novo: &mut Comodo, atual: &Comodo) {
     novo.medidas_travadas = atual.medidas_travadas.clone();
 }
 
-/// Como o cômodo: a parede pode ter sido levada para outro ambiente.
+/// Como o cômodo: a parede pode ter sido levada para outro ambiente. O material de cada face é o que a
+/// pessoa pintou: em cada face, se o projeto tem material fica o dele; se não tem e o arquivo trouxe um,
+/// entra o do arquivo (a mesma regra do piso). `novo` já está no sentido do projeto.
 pub(crate) fn preservar_parede(novo: &mut Parede, atual: &Parede) {
     novo.ambiente = atual.ambiente;
     novo.etiquetas = atual.etiquetas.clone();
+    if atual.material_face_esquerda.is_some() || novo.material_face_esquerda.is_none() {
+        novo.material_face_esquerda = atual.material_face_esquerda;
+    }
+    if atual.material_face_direita.is_some() || novo.material_face_direita.is_none() {
+        novo.material_face_direita = atual.material_face_direita;
+    }
 }
 
 /// O sentido de abertura (dobradiça e lado): o que a pessoa definiu no projeto fica; se o projeto

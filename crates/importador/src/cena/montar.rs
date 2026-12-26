@@ -71,7 +71,7 @@ pub fn montar_acompanhado(
     conferir_cancelado(acomp)?;
     let CenaBruta {
         formato,
-        nos: nos_brutos,
+        nos: mut nos_brutos,
         raizes: raizes_brutas,
         malhas,
         materiais,
@@ -158,7 +158,7 @@ pub fn montar_acompanhado(
     let mut pilha: Vec<Passo> = Vec::new();
     for &inicial in &raizes_brutas {
         entrar(
-            &nos_brutos,
+            &mut nos_brutos,
             inicial,
             None,
             &mut visita,
@@ -180,7 +180,7 @@ pub fn montar_acompanhado(
                     topo.proximo_filho += 1;
                     let pai = topo.posicao;
                     entrar(
-                        &nos_brutos,
+                        &mut nos_brutos,
                         filho,
                         Some(pai),
                         &mut visita,
@@ -228,6 +228,8 @@ pub fn montar_acompanhado(
     ocorrencias.extend(ocorrencias_montagem);
     ordenar_ocorrencias(&mut ocorrencias);
 
+    // Os nós brutos já viraram `nos` (nome e extras foram movidos): sai da memória antes da medição.
+    drop(nos_brutos);
     let medicao_incompleta = medir_nos(&mut nos, &malhas, mm_por_unidade, opcoes, acomp)?;
 
     if avisos.len() > MAX_AVISOS {
@@ -259,7 +261,7 @@ pub fn montar_acompanhado(
 /// Marca `bruto` como visitado, cria o `No` e o põe no topo da pilha.
 #[allow(clippy::too_many_arguments)]
 fn entrar(
-    brutos: &[super::NoBruto],
+    brutos: &mut [super::NoBruto],
     bruto: usize,
     pai: Option<usize>,
     visita: &mut [Visita],
@@ -289,9 +291,10 @@ fn entrar(
         }
     }
     *estado = Visita::NoCaminho;
+    let total = brutos.len();
     let origem = brutos
-        .get(bruto)
-        .ok_or_else(|| indice_fora("nó", bruto, brutos.len()))?;
+        .get_mut(bruto)
+        .ok_or_else(|| indice_fora("nó", bruto, total))?;
     let posicao = nos.len();
     let (matriz_local, global, malha) = if !finita(&origem.matriz_local) {
         avisos.push(format!(
@@ -330,13 +333,13 @@ fn entrar(
     mapa_no[bruto] = Some(posicao);
     nos.push(No {
         indice_origem: bruto,
-        nome: origem.nome.clone(),
+        nome: origem.nome.take(),
         pai,
         filhos: Vec::new(),
         matriz_local,
         matriz_global: global,
         malha,
-        extras: origem.extras.clone(),
+        extras: origem.extras.take(),
         candidata: None,
         corpos: Vec::new(),
     });
@@ -391,4 +394,52 @@ fn achar_ciclo_isolado(pai: &[Option<usize>], visita: &[Visita]) -> Option<usize
         }
     }
     None
+}
+
+#[cfg(test)]
+mod testes {
+    use super::montar;
+    use crate::Value;
+    use crate::cena::matriz::IDENTIDADE;
+    use crate::cena::{CenaBruta, Eixo, Formato, NoBruto, Opcoes};
+
+    #[test]
+    fn nome_e_extras_chegam_a_cena() {
+        // Três nós em cadeia (raiz, filho, neto), cada um com nome e extras próprios.
+        let no = |nome: &str, filhos: Vec<usize>| NoBruto {
+            nome: Some(nome.to_string()),
+            filhos,
+            matriz_local: IDENTIDADE,
+            malha: None,
+            extras: Some(Value::String(format!("extras de {nome}"))),
+        };
+        let bruta = CenaBruta {
+            formato: Formato::Skp,
+            nos: vec![
+                no("Raiz", vec![1]),
+                no("Filho", vec![2]),
+                no("Neto", vec![]),
+            ],
+            raizes: vec![0],
+            malhas: Vec::new(),
+            materiais: Vec::new(),
+            texturas: Vec::new(),
+            mm_por_unidade: 1000.0,
+            unidade_informada: true,
+            eixo_para_cima: Eixo::Y,
+            avisos: Vec::new(),
+            ocorrencias: Vec::new(),
+            gerador: None,
+            extras: None,
+        };
+        let cena = montar(bruta, &Opcoes::default()).expect("a cena monta");
+        assert_eq!(cena.nos.len(), 3);
+        for (i, nome) in ["Raiz", "Filho", "Neto"].iter().enumerate() {
+            assert_eq!(cena.nos[i].nome.as_deref(), Some(*nome));
+            assert_eq!(
+                cena.nos[i].extras,
+                Some(Value::String(format!("extras de {nome}")))
+            );
+        }
+    }
 }

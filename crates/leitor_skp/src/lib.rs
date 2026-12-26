@@ -117,10 +117,11 @@ impl std::fmt::Debug for Leitura {
     }
 }
 
-/// Um modelo lido e a cena que o importador de modelos 3D montou a partir dele.
+/// Um modelo lido e a cena que o importador de modelos 3D montou a partir dele. A cena da OpenSKP não é
+/// devolvida: a conversão a consome, e ela sai da memória antes de a cena do importador ficar pronta.
 pub struct LeituraCena {
-    /// A leitura da OpenSKP (como [`Leitura`]).
-    pub leitura: Leitura,
+    /// Contagens, avisos e tempos da leitura (como [`Leitura::relatorio`]).
+    pub relatorio: Relatorio,
     /// A cena do importador: nós, malhas, materiais e medições de chapa (`importador::Cena`).
     pub cena: importador::Cena,
 }
@@ -129,7 +130,7 @@ pub struct LeituraCena {
 impl std::fmt::Debug for LeituraCena {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LeituraCena")
-            .field("leitura", &self.leitura)
+            .field("relatorio", &self.relatorio)
             .field("cena", &"importador::Cena { .. }")
             .finish()
     }
@@ -145,7 +146,7 @@ pub fn ler_arquivo(caminho: impl AsRef<Path>, opcoes: &Opcoes) -> Result<Leitura
         Injecao::default(),
         &Acompanhamento::default(),
     )?
-    .leitura;
+    .em_leitura();
     leitura.relatorio.tempo_disco = Some(tempo_disco);
     Ok(leitura)
 }
@@ -161,7 +162,7 @@ pub fn ler_bytes(bytes: impl Into<Vec<u8>>, opcoes: &Opcoes) -> Result<Leitura, 
         Injecao::default(),
         &Acompanhamento::default(),
     )
-    .map(|saida| saida.leitura)
+    .map(Saida::em_leitura)
 }
 
 /// Lê um .skp da memória e leva o modelo à [`importador::Cena`] pela conversão direta (sem GLB), com
@@ -191,7 +192,7 @@ pub fn ler_arquivo_como_cena(
         Injecao::default(),
         &Acompanhamento::default(),
     )?;
-    saida.leitura.relatorio.tempo_disco = Some(tempo_disco);
+    saida.relatorio.tempo_disco = Some(tempo_disco);
     Ok(Saida::em_cena(saida))
 }
 
@@ -256,7 +257,7 @@ pub fn ler_arquivo_como_cena_acompanhado(
         Injecao::default(),
         acomp,
     )?;
-    saida.leitura.relatorio.tempo_disco = Some(tempo_disco);
+    saida.relatorio.tempo_disco = Some(tempo_disco);
     Ok(Saida::em_cena(saida))
 }
 
@@ -286,16 +287,28 @@ enum Modo {
     CenaPeloGlb,
 }
 
-/// O que a leitura entrega: a leitura da OpenSKP e, no modo `Cena`, a cena do importador.
+/// O que a leitura entrega. No modo `Leitura`, a cena da OpenSKP fica em `aberta`. Nos modos de cena ela
+/// é consumida pela conversão (ou solta depois do GLB), então `aberta` fica vazia e `importada` leva a
+/// cena do importador.
 struct Saida {
-    leitura: Leitura,
+    relatorio: Relatorio,
+    aberta: Option<InstancedScene>,
     importada: Option<importador::Cena>,
 }
 
 impl Saida {
+    fn em_leitura(self) -> Leitura {
+        Leitura {
+            cena: self
+                .aberta
+                .expect("o modo Leitura sempre guarda a cena da OpenSKP"),
+            relatorio: self.relatorio,
+        }
+    }
+
     fn em_cena(self) -> LeituraCena {
         LeituraCena {
-            leitura: self.leitura,
+            relatorio: self.relatorio,
             cena: self
                 .importada
                 .expect("o modo Cena sempre monta a cena do importador"),
@@ -632,7 +645,8 @@ fn trabalhar(bytes: &[u8], contexto: Contexto) -> Result<Saida, Erro> {
 
     if modo == Modo::Leitura {
         return Ok(Saida {
-            leitura: Leitura { cena, relatorio },
+            relatorio,
+            aberta: Some(cena),
             importada: None,
         });
     }
@@ -642,7 +656,7 @@ fn trabalhar(bytes: &[u8], contexto: Contexto) -> Result<Saida, Erro> {
         conferir_cancelamento(&cancelar)?;
         let inicio_conversao = Instant::now();
         acomp.etapa("Montando a cena", 0);
-        let bruta = conversao::cena_bruta(&cena, numero_versao.as_deref(), &cancelar)?;
+        let bruta = conversao::cena_bruta(cena, numero_versao.as_deref(), &cancelar)?;
         avisar(&depois_da_etapa, Etapa::Conversao);
         // A medição de chapas (a parte lenta) confere o cancelamento e avança o progresso a cada nó.
         conferir_cancelamento(&cancelar)?;
@@ -653,7 +667,8 @@ fn trabalhar(bytes: &[u8], contexto: Contexto) -> Result<Saida, Erro> {
         relatorio.tempo_conversao = Some(inicio_conversao.elapsed());
         relatorio.contar_importador(&importada);
         return Ok(Saida {
-            leitura: Leitura { cena, relatorio },
+            relatorio,
+            aberta: None,
             importada: Some(importada),
         });
     }
@@ -673,6 +688,8 @@ fn trabalhar(bytes: &[u8], contexto: Contexto) -> Result<Saida, Erro> {
     .map_err(|e| Erro::Conversao {
         detalhe: e.to_string(),
     })?;
+    // O GLB já tem a geometria: a cena da OpenSKP sai da memória antes do importador.
+    drop(cena);
     avisar(&depois_da_etapa, Etapa::Glb);
     // Ponto de consulta antes do importador (o trecho mais longo da conversão, sem consulta lá dentro).
     conferir_cancelamento(&cancelar)?;
@@ -691,7 +708,8 @@ fn trabalhar(bytes: &[u8], contexto: Contexto) -> Result<Saida, Erro> {
     relatorio.tempo_conversao = Some(inicio_conversao.elapsed());
     relatorio.contar_importador(&importada);
     Ok(Saida {
-        leitura: Leitura { cena, relatorio },
+        relatorio,
+        aberta: None,
         importada: Some(importada),
     })
 }
@@ -976,7 +994,59 @@ pub mod interno_para_testes {
             injecao,
             &Acompanhamento::default(),
         )
-        .map(|s| s.leitura)
+        .map(Saida::em_leitura)
+    }
+
+    /// Marcos de dentro da OpenSKP, para medir a memória por etapa.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Marco {
+        /// A varredura do arquivo (`TlvWalk`) acabou: o `model.dat` já foi percorrido.
+        FimDaVarredura,
+        /// A montagem da cena instanciada começou.
+        InicioDaMontagem,
+        /// A montagem da cena instanciada acabou.
+        FimDaMontagem,
+        /// A OpenSKP devolveu a cena; a geometria bruta já saiu da memória.
+        Terminou,
+    }
+
+    /// Leitor de verdade (a OpenSKP) que avisa `ao_marcar` em cada [`Marco`] e repassa o progresso e o registro.
+    pub fn leitor_com_marcos(ao_marcar: Arc<dyn Fn(Marco) + Send + Sync>) -> Leitor {
+        Leitor(Box::new(move |bytes, opcoes, _| {
+            let progresso_original = opcoes.progress.clone();
+            let registro_original = opcoes.log.clone();
+            let marcar_progresso = Arc::clone(&ao_marcar);
+            let marcar_registro = Arc::clone(&ao_marcar);
+            let marcar_fim = ao_marcar;
+            let medidas = ParseOptions {
+                progress: Some(Arc::new(move |progresso: &ParseProgress| {
+                    if progresso.stage == ParseStage::TlvWalk
+                        && progresso.current == progresso.total
+                    {
+                        marcar_progresso(Marco::FimDaVarredura);
+                    }
+                    if let Some(original) = &progresso_original {
+                        original(progresso);
+                    }
+                })),
+                log: Some(Arc::new(move |nivel: LogLevel, mensagem: &str| {
+                    if mensagem.starts_with("Building instanced scene:") {
+                        marcar_registro(Marco::InicioDaMontagem);
+                    } else if mensagem.starts_with("Instanced scene build complete") {
+                        marcar_registro(Marco::FimDaMontagem);
+                    }
+                    if let Some(original) = &registro_original {
+                        original(nivel, mensagem);
+                    }
+                })),
+                ..opcoes.clone()
+            };
+            let resultado = openskp::parser::build_instanced_scene(bytes, &medidas);
+            if resultado.is_ok() {
+                marcar_fim(Marco::Terminou);
+            }
+            resultado
+        }))
     }
 
     /// Leitor que dá panic com este texto.

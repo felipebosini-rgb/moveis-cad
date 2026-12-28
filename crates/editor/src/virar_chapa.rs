@@ -1,0 +1,467 @@
+//! Virar chapa (etapa 3A, V1b): a sugestão de conversão de um modelo livre do projeto em chapas. Monta a lista de
+//! linhas da janela "Virar chapa": nome, medidas, material, veio, posição, e se a linha está marcada ou travada (com o
+//! motivo). Nada aqui grava: o projeto só muda depois, com a confirmação.
+//!
+//! Medidas em `Medida` (micrômetros). A posição da chapa vai no sistema do objeto, em milímetros, como `Transformacao`.
+
+use std::fmt;
+
+use modelo::{
+    GeometriaLivre, Id, Material, Medida, ObjetoLivre, Projeto, TipoMaterial, Transformacao, Veio,
+    material_do_projeto_pelo_nome,
+};
+use modelo_livre::placa::{PecaDoDesenho, PlacaPlana};
+
+use crate::importacao::LimitesDeEspessura;
+
+/// Folga (mm) entre a espessura desenhada e a do material para o material servir: 0,05 mm.
+const FOLGA_DA_ESPESSURA_MM: f64 = 0.05;
+
+/// O material que a chapa vai usar.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MaterialDaLinha {
+    /// Uma chapa do projeto, de espessura que bate.
+    DoProjeto(Id<Material>),
+    /// Um material provisório, a trocar depois; `origem` é o material pintado, se há (dá a cor, a foto e o veio).
+    Provisorio {
+        nome: String,
+        origem: Option<Id<Material>>,
+    },
+}
+
+/// Uma linha da janela: uma peça do desenho.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinhaDeConversao {
+    pub faces: Vec<u32>,
+    pub instancia: Option<u32>,
+    pub nome: String,
+    /// O que a chapa seria; `None` se a peça não serve.
+    pub chapa: Option<ChapaSugerida>,
+    /// Vai virar chapa. Peça que não serve nunca fica marcada.
+    pub marcada: bool,
+    /// Por que não serve.
+    pub motivo: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChapaSugerida {
+    pub comprimento: Medida,
+    pub largura: Medida,
+    /// A espessura gravada: a do material, se ele serve; senão a desenhada.
+    pub espessura: Medida,
+    pub material: MaterialDaLinha,
+    pub veio: Veio,
+    /// Posição da chapa no sistema do objeto do desenho livre.
+    pub posicao: Transformacao,
+    pub pinturas_diferentes: bool,
+    pub perde_pintura: bool,
+    /// A linha é provisória, ou o material do projeto está "a definir": a chapa ainda não tem o material de vez.
+    pub a_definir: bool,
+    /// A medida exata, para refazer a conta ao trocar o material.
+    placa: PlacaPlana,
+    /// O veio foi girado pela pessoa.
+    veio_girado: bool,
+}
+
+/// A janela inteira.
+#[derive(Clone, Debug)]
+pub struct Conversao {
+    objeto: Id<ObjetoLivre>,
+    #[allow(dead_code)] // usado ao converter
+    geometria: GeometriaLivre,
+    linhas: Vec<LinhaDeConversao>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErroVirarChapa {
+    SomenteLeitura,
+    Inexistente,
+    NaoAbre,
+    NadaEscolhido,
+}
+
+impl fmt::Display for ErroVirarChapa {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let texto = match self {
+            Self::SomenteLeitura => "o projeto está aberto só para leitura",
+            Self::Inexistente => "o modelo livre não está no projeto",
+            Self::NaoAbre => "o modelo livre não abre",
+            Self::NadaEscolhido => {
+                "Não há peça para virar chapa. Escolha uma face da peça, ou o desenho inteiro."
+            }
+        };
+        f.write_str(texto)
+    }
+}
+
+impl Conversao {
+    /// A conversão de `objeto`, com as linhas já contadas (ver `Sessao::preparar_virar_chapa`).
+    pub(crate) fn nova(
+        objeto: Id<ObjetoLivre>,
+        geometria: GeometriaLivre,
+        linhas: Vec<LinhaDeConversao>,
+    ) -> Self {
+        Conversao {
+            objeto,
+            geometria,
+            linhas,
+        }
+    }
+
+    pub fn objeto(&self) -> Id<ObjetoLivre> {
+        self.objeto
+    }
+
+    pub fn linhas(&self) -> &[LinhaDeConversao] {
+        &self.linhas
+    }
+
+    /// A geometria do objeto de onde a conversão saiu.
+    #[allow(dead_code)] // usado ao converter
+    pub(crate) fn geometria(&self) -> &GeometriaLivre {
+        &self.geometria
+    }
+
+    /// Quantas linhas estão marcadas.
+    pub fn marcadas(&self) -> usize {
+        self.linhas.iter().filter(|l| l.marcada).count()
+    }
+
+    /// Quantas linhas não estão marcadas.
+    pub fn que_ficam(&self) -> usize {
+        self.linhas.iter().filter(|l| !l.marcada).count()
+    }
+
+    /// Quantas linhas marcadas perdem a pintura da peça.
+    pub fn perdem_pintura(&self) -> usize {
+        self.linhas
+            .iter()
+            .filter(|l| l.marcada && l.chapa.as_ref().is_some_and(|c| c.perde_pintura))
+            .count()
+    }
+
+    /// Quantas linhas marcadas estão com o material "a definir" (provisórias, ou do projeto marcado assim).
+    pub fn provisorias(&self) -> usize {
+        self.linhas
+            .iter()
+            .filter(|l| l.marcada && l.chapa.as_ref().is_some_and(|c| c.a_definir))
+            .count()
+    }
+
+    /// Marca ou desmarca a linha `i`. Devolve se mudou. Peça que não serve, ou índice inválido: `false`.
+    pub fn marcar(&mut self, i: usize, marcada: bool) -> bool {
+        let Some(linha) = self.linhas.get_mut(i) else {
+            return false;
+        };
+        if linha.chapa.is_none() || linha.marcada == marcada {
+            return false;
+        }
+        linha.marcada = marcada;
+        true
+    }
+
+    /// Marca ou desmarca todas as linhas que servem; as que não servem continuam desmarcadas.
+    pub fn marcar_todas(&mut self, marcada: bool) {
+        for linha in self.linhas.iter_mut().filter(|l| l.chapa.is_some()) {
+            linha.marcada = marcada;
+        }
+    }
+
+    /// Gira o veio da linha `i`: só se o veio não é `Indiferente`. Devolve se girou.
+    pub fn girar_veio(&mut self, i: usize) -> bool {
+        let Some(chapa) = self.linhas.get_mut(i).and_then(|l| l.chapa.as_mut()) else {
+            return false;
+        };
+        let veio = match chapa.veio {
+            Veio::Comprimento => Veio::Largura,
+            Veio::Largura => Veio::Comprimento,
+            Veio::Indiferente => return false,
+        };
+        chapa.veio = veio;
+        chapa.veio_girado = !chapa.veio_girado;
+        true
+    }
+
+    /// Os materiais do projeto que servem à linha `i`: chapa, que não é "a definir", com a espessura que bate pela
+    /// folga. Por nome, sem diferença de maiúscula; empate pelo id. Linha sem chapa ou índice inválido: vazio.
+    pub fn materiais_que_servem(&self, projeto: &Projeto, i: usize) -> Vec<(Id<Material>, String)> {
+        let Some(placa) = self
+            .linhas
+            .get(i)
+            .and_then(|l| l.chapa.as_ref())
+            .map(|c| &c.placa)
+        else {
+            return Vec::new();
+        };
+        let mut saida: Vec<(Id<Material>, String)> = projeto
+            .materiais()
+            .iter()
+            .filter(|(_, mat)| serve_na_escolha(placa, mat))
+            .map(|(id, mat)| (id, mat.nome.clone()))
+            .collect();
+        saida.sort_by(|a, b| {
+            a.1.to_lowercase()
+                .cmp(&b.1.to_lowercase())
+                .then(a.0.cmp(&b.0))
+        });
+        saida
+    }
+
+    /// Troca o material da linha `i`. `Some(id)` que serve refaz a chapa com ele, e o giro do veio zera; `None` volta
+    /// à sugestão. Material que não serve, linha sem chapa ou índice inválido: `false`, e nada muda.
+    pub fn trocar_material(
+        &mut self,
+        projeto: &Projeto,
+        i: usize,
+        material: Option<Id<Material>>,
+    ) -> bool {
+        let Some(antiga) = self.linhas.get(i).and_then(|l| l.chapa.clone()) else {
+            return false;
+        };
+        let placa = antiga.placa.clone();
+        let nova = match material {
+            None => match chapa_da_placa(projeto, &placa) {
+                Ok(chapa) => chapa,
+                Err(_) => return false,
+            },
+            Some(id) => {
+                let Some(mat) = projeto.obter(id) else {
+                    return false;
+                };
+                if !serve_na_escolha(&placa, mat) {
+                    return false;
+                }
+                let Some(espessura) = mat.espessura() else {
+                    return false;
+                };
+                // O veio segue o sentido da pintura, se havia; senão, corre no comprimento.
+                let veio = if matches!(mat.tipo, TipoMaterial::Chapa { tem_veio: true, .. }) {
+                    sentido_do_veio(
+                        placa.pintura.as_ref().is_none_or(|p| p.veio_no_comprimento),
+                        false,
+                    )
+                } else {
+                    Veio::Indiferente
+                };
+                let Ok(posicao) = posicao_da_placa(&placa, espessura) else {
+                    return false;
+                };
+                ChapaSugerida {
+                    material: MaterialDaLinha::DoProjeto(id),
+                    espessura,
+                    veio,
+                    posicao,
+                    // A escolha não aceita material "a definir": a chapa nunca fica com ele.
+                    a_definir: false,
+                    veio_girado: false,
+                    ..antiga
+                }
+            }
+        };
+        match self.linhas.get_mut(i) {
+            Some(linha) => {
+                linha.chapa = Some(nova);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// O texto de uma medida para as frases: milímetros com vírgula, até 3 casas, sem zeros à direita (`18000` µm vira
+/// "18"; `18060` vira "18,06"; `2900` vira "2,9").
+pub fn texto_da_medida(m: Medida) -> String {
+    let um = m.um();
+    let sinal = if um < 0 { "-" } else { "" };
+    let absoluto = um.unsigned_abs();
+    let inteiro = absoluto / 1000;
+    let decimal = absoluto % 1000;
+    if decimal == 0 {
+        return format!("{sinal}{inteiro}");
+    }
+    let casas = format!("{decimal:03}");
+    format!("{sinal}{inteiro},{}", casas.trim_end_matches('0'))
+}
+
+/// O material do projeto cujo nome na face é `nome` (`mat-projeto:<id>`). Nome de fora ou material que não está no
+/// projeto: `None`.
+fn material_pintado<'a>(projeto: &'a Projeto, nome: &str) -> Option<(Id<Material>, &'a Material)> {
+    let id = material_do_projeto_pelo_nome(nome)?;
+    projeto.obter(id).map(|mat| (id, mat))
+}
+
+/// O veio da chapa: `Comprimento` ou `Largura` pelo sentido da pintura, trocados se a pessoa girou.
+fn sentido_do_veio(no_comprimento: bool, girado: bool) -> Veio {
+    if no_comprimento != girado {
+        Veio::Comprimento
+    } else {
+        Veio::Largura
+    }
+}
+
+/// As medidas da placa em `Medida` (espessura, comprimento, largura). `None` se alguma não cabe.
+fn medidas_da_placa(placa: &PlacaPlana) -> Option<(Medida, Medida, Medida)> {
+    Some((
+        Medida::de_mm(placa.espessura_mm)?,
+        Medida::de_mm(placa.comprimento_mm)?,
+        Medida::de_mm(placa.largura_mm)?,
+    ))
+}
+
+/// Se o material `mat` serve à placa na escolha: chapa do projeto, que não é "a definir", com a espessura que bate pela
+/// folga de 0,05 mm.
+fn serve_na_escolha(placa: &PlacaPlana, mat: &Material) -> bool {
+    !mat.a_definir()
+        && mat.e_chapa()
+        && mat
+            .espessura()
+            .is_some_and(|e| (placa.espessura_mm - e.mm()).abs() <= FOLGA_DA_ESPESSURA_MM + 1e-9)
+}
+
+/// A conta de uma linha: a chapa sugerida, ou o motivo de a peça não servir. Os `limites` são os da empresa.
+pub(crate) fn conta_da_linha(
+    projeto: &Projeto,
+    placa: &PlacaPlana,
+    limites: LimitesDeEspessura,
+) -> Result<ChapaSugerida, String> {
+    let Some((_, comprimento, largura)) = medidas_da_placa(placa) else {
+        return Err("é grande demais".to_string());
+    };
+    if comprimento.um() <= 0 || largura.um() <= 0 {
+        return Err("é pequena demais".to_string());
+    }
+    // Os limites valem para a espessura que será gravada: a do material, se ele bate; senão a desenhada.
+    let chapa = chapa_da_placa(projeto, placa)?;
+    let gravada = chapa.espessura;
+    if gravada < limites.minima || gravada > limites.maxima {
+        return Err(format!(
+            "tem {} mm de espessura; chapa vai de {} a {} mm",
+            texto_da_medida(gravada),
+            texto_da_medida(limites.minima),
+            texto_da_medida(limites.maxima)
+        ));
+    }
+    Ok(chapa)
+}
+
+/// A chapa sugerida para a placa: o material (do projeto, se a pintura bate; senão provisório), o veio e a posição.
+/// Não checa os limites da empresa (`conta_da_linha` checa depois).
+fn chapa_da_placa(projeto: &Projeto, placa: &PlacaPlana) -> Result<ChapaSugerida, String> {
+    let Some((espessura, comprimento, largura)) = medidas_da_placa(placa) else {
+        return Err("é grande demais".to_string());
+    };
+    let pintado = placa
+        .pintura
+        .as_ref()
+        .and_then(|p| material_pintado(projeto, &p.material));
+    let (material, espessura_gravada) = match pintado {
+        Some((id, mat)) => match mat.espessura() {
+            Some(esp_material)
+                if mat.e_chapa()
+                    && (placa.espessura_mm - esp_material.mm()).abs()
+                        <= FOLGA_DA_ESPESSURA_MM + 1e-9 =>
+            {
+                (MaterialDaLinha::DoProjeto(id), esp_material)
+            }
+            _ => (
+                MaterialDaLinha::Provisorio {
+                    nome: format!("Desenho · {} · {} mm", mat.nome, texto_da_medida(espessura)),
+                    origem: Some(id),
+                },
+                espessura,
+            ),
+        },
+        None => (
+            MaterialDaLinha::Provisorio {
+                nome: format!("Desenho · Sem material · {} mm", texto_da_medida(espessura)),
+                origem: None,
+            },
+            espessura,
+        ),
+    };
+
+    let veio = match (pintado, placa.pintura.as_ref()) {
+        (Some((_, mat)), Some(pintura))
+            if matches!(mat.tipo, TipoMaterial::Chapa { tem_veio: true, .. }) =>
+        {
+            sentido_do_veio(pintura.veio_no_comprimento, false)
+        }
+        _ => Veio::Indiferente,
+    };
+
+    let a_definir = match &material {
+        MaterialDaLinha::Provisorio { .. } => true,
+        MaterialDaLinha::DoProjeto(id) => projeto.obter(*id).is_some_and(|mat| mat.a_definir()),
+    };
+    // Pintura que some (material apagado do projeto) é perdida: a janela avisa.
+    let perde_pintura = placa.perde_pintura || (placa.pintura.is_some() && pintado.is_none());
+    let posicao = posicao_da_placa(placa, espessura_gravada)?;
+    Ok(ChapaSugerida {
+        comprimento,
+        largura,
+        espessura: espessura_gravada,
+        material,
+        veio,
+        posicao,
+        pinturas_diferentes: placa.pinturas_diferentes,
+        perde_pintura,
+        a_definir,
+        placa: placa.clone(),
+        veio_girado: false,
+    })
+}
+
+/// A posição da chapa: a face principal fica no lugar, e a diferença de espessura vai para o verso. Os eixos são o
+/// comprimento, a largura e a normal, como em `posicao_da_chapa` do importador.
+fn posicao_da_placa(placa: &PlacaPlana, espessura: Medida) -> Result<Transformacao, String> {
+    let normal = placa.normal;
+    let origem = placa.canto_mm - normal * espessura.mm();
+    let posicao = Transformacao {
+        translacao: origem.to_array(),
+        rotacao: [
+            [placa.eixo_comprimento.x, placa.eixo_largura.x, normal.x],
+            [placa.eixo_comprimento.y, placa.eixo_largura.y, normal.y],
+            [placa.eixo_comprimento.z, placa.eixo_largura.z, normal.z],
+        ],
+    };
+    if !posicao.e_finita() || !posicao.e_rotacao() {
+        return Err("está numa posição que a chapa não aceita".to_string());
+    }
+    Ok(posicao)
+}
+
+/// O nome da linha: o do grupo da peça (ou o da instância), sem espaços nas pontas. Vazio ou "Peça" vira "Peça N",
+/// com N a posição da linha (1 é a primeira).
+fn nome_da_linha(nome: &str, posicao: usize) -> String {
+    let limpo = nome.trim();
+    if limpo.is_empty() || limpo == "Peça" {
+        format!("Peça {}", posicao + 1)
+    } else {
+        limpo.to_string()
+    }
+}
+
+/// A linha de uma peça do desenho, na posição `posicao` da lista (0 é a primeira). Peça que não serve fica desmarcada,
+/// com o motivo, e sem chapa.
+pub(crate) fn linha_da_peca(
+    projeto: &Projeto,
+    peca: &PecaDoDesenho,
+    limites: LimitesDeEspessura,
+    posicao: usize,
+) -> LinhaDeConversao {
+    let (chapa, motivo) = match &peca.medida {
+        Err(motivo) => (None, Some(motivo.to_string())),
+        Ok(placa) => match conta_da_linha(projeto, placa, limites) {
+            Ok(chapa) => (Some(chapa), None),
+            Err(motivo) => (None, Some(motivo)),
+        },
+    };
+    LinhaDeConversao {
+        faces: peca.faces.clone(),
+        instancia: peca.instancia,
+        nome: nome_da_linha(&peca.nome, posicao),
+        chapa,
+        marcada: motivo.is_none(),
+        motivo,
+    }
+}

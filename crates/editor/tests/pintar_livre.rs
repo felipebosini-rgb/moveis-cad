@@ -1535,3 +1535,55 @@ fn peca_bloqueada_sem_material_com_a_outra_pintada_diz_o_aviso_do_shift() {
         "Todas as faces do grupo já têm material. Shift + clique troca todas."
     );
 }
+
+#[test]
+fn grupo_de_dentro_com_o_de_fora_aberto_pinta_a_face() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    let dentro = agrupar_em(&mut m, &[pa, pc]);
+    let pe = peca(&mut m, v(5.0, 0.0, 0.0));
+    let fora = agrupar_em(&mut m, &[dentro, pe]);
+    let (mut s, id) = sessao_de(p, &m);
+    s.abrir_grupo(fora);
+    s.escolher_no_balde(Balde::Material(b));
+    let ponto = centro_da_face(&m, face_onde(&m, |x| x > 1.0 && x < 3.0));
+    clicar_no_ponto(&mut s, id, ponto, Modificadores::NENHUM);
+    assert_eq!(faces_com_material(&s, id, b).len(), 1);
+    let shift = Modificadores {
+        shift: true,
+        ..Modificadores::NENHUM
+    };
+    clicar_no_ponto(&mut s, id, ponto, shift);
+    assert_eq!(faces_com_material(&s, id, b).len(), 6);
+    assert_eq!(s.mensagem(), "Pintado com Tinta B.");
+}
+
+#[test]
+fn alt_numa_face_com_material_que_nao_e_do_projeto_nao_copia() {
+    let (p, _a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let f = face_onde(&m, |_| true);
+    m.operar(None, |md| {
+        md.materials
+            .insert("madeira".to_string(), Default::default());
+        md.faces.get_mut(&f).expect("face").material = Some("madeira".to_string());
+        Ok(())
+    })
+    .expect("marca a face com madeira");
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::SemMaterial);
+    let alt = Modificadores {
+        alt: true,
+        ..Modificadores::NENHUM
+    };
+    clicar_no_ponto(&mut s, id, centro_da_face(&m, f), alt);
+    assert_eq!(s.balde(), Balde::SemMaterial);
+    assert_eq!(
+        s.mensagem(),
+        "O material desta face não é do projeto e não dá para copiar."
+    );
+    assert_eq!(s.desfazer(), None);
+}

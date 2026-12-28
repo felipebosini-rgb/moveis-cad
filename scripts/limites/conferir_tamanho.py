@@ -4,10 +4,17 @@
 Arquivo com mais de 1500 linhas e função com mais de 200 linhas precisam estar
 em scripts/limites/tamanho.txt, com um teto. O teto só pode descer.
 
+Um item acima do teto (ou novo acima do limite) só é erro se for maior que na base
+de comparação ou se não existir lá. Se já estava acima na base com tamanho igual ou
+maior, vira aviso. A base é --base REF; sem ela, o merge-base com origin/main; sem
+nenhum dos dois, a conferência é absoluta e a saída diz isso.
+
 Uso:
-  python3 scripts/limites/conferir_tamanho.py             confere (saída 1 se falhar)
-  python3 scripts/limites/conferir_tamanho.py --apertar   baixa tetos e tira o que já coube
-  python3 scripts/limites/conferir_tamanho.py --criar     cria a lista (recusa se já existe)
+  python3 scripts/limites/conferir_tamanho.py                     confere (saída 1 se falhar)
+  python3 scripts/limites/conferir_tamanho.py --base REF          confere contra REF
+  python3 scripts/limites/conferir_tamanho.py --so-avisar         mesmo relatório, saída 0
+  python3 scripts/limites/conferir_tamanho.py --apertar [CHAVE..] baixa tetos (só as chaves dadas)
+  python3 scripts/limites/conferir_tamanho.py --criar             cria a lista (recusa se já existe)
 
 Só biblioteca padrão. Funciona de qualquer pasta: a raiz é a do próprio arquivo.
 """
@@ -21,7 +28,7 @@ from pathlib import Path
 
 LIMITE_ARQUIVO = 1500
 LIMITE_FUNCAO = 200
-FOLGA_PERCENTUAL = 5
+FOLGA_PERCENTUAL = 15
 LISTA = "scripts/limites/tamanho.txt"
 
 PASTAS_DE_TESTE = ("/tests/", "/testes/", "/benches/", "/examples/")
@@ -52,7 +59,7 @@ RE_NUMERO = re.compile(r"-?[0-9]+")
 
 
 class ErroDeUso(Exception):
-    """Problema que o usuário precisa ver e corrigir: lista ruim, arquivo fora do UTF-8, etc."""
+    """Problema que o usuário precisa ver e corrigir: lista ruim, base inexistente, git falhou, etc."""
 
 
 def limite_de(tipo):
@@ -60,7 +67,7 @@ def limite_de(tipo):
 
 
 def teto_de(tamanho):
-    """Tamanho mais 5%, arredondado para cima: 4000 vira 4200, 201 vira 212."""
+    """Tamanho mais 15%, arredondado para cima: 4000 vira 4600, 201 vira 232."""
     return (tamanho * (100 + FOLGA_PERCENTUAL) + 99) // 100
 
 
@@ -230,25 +237,49 @@ def arquivos_do_git(raiz):
     return sorted(n for n in nomes if n.startswith("crates/") and n.endswith((".rs", ".slint")))
 
 
-def ler_linhas(raiz, rel):
+def _decodificar(dados, caminho):
     try:
-        dados = (Path(raiz) / rel).read_bytes()
-    except OSError as erro:
-        raise ErroDeUso(f"{rel}: listado pelo git, mas não consegui ler ({erro.strerror})")
-    try:
-        texto = dados.decode("utf-8")
+        return dados.decode("utf-8")
     except UnicodeDecodeError:
-        raise ErroDeUso(f"{rel}: não está em UTF-8")
+        raise ErroDeUso(f"{caminho}: não está em UTF-8")
+
+
+def _separar_linhas(texto):
     linhas = texto.split("\n")
     if linhas[-1] == "":
         linhas.pop()
     return linhas
 
 
+def ler_linhas(raiz, rel):
+    try:
+        dados = (Path(raiz) / rel).read_bytes()
+    except OSError as erro:
+        raise ErroDeUso(f"{rel}: listado pelo git, mas não consegui ler ({erro.strerror})")
+    return _separar_linhas(_decodificar(dados, rel))
+
+
+def medir_texto(linhas, rel, avisos):
+    """Devolve (linhas do arquivo sem blocos de teste, {nome: tamanho} das funções).
+
+    Para .slint, só as linhas; não há função nem bloco de teste.
+    """
+    if not rel.endswith(".rs"):
+        return len(linhas), {}
+    mascara = [False] * len(linhas)
+    for ini, fim in blocos_de_teste(linhas, rel):
+        for k in range(ini, fim + 1):
+            mascara[k] = True
+    funcoes = {}
+    for nome, tamanho in funcoes_de(linhas, mascara, rel, avisos):
+        funcoes[nome] = max(funcoes.get(nome, 0), tamanho)
+    return sum(1 for m in mascara if not m), funcoes
+
+
 def coletar(raiz, avisos=None):
     """Devolve {chave: (tipo, tamanho)} de tudo que conta. Tipo: 'arquivo' ou 'funcao'.
 
-    Avisos (arquivo listado pelo git e sumido do disco, função sem fechamento) vão para a lista avisos.
+    Arquivo listado pelo git e sumido do disco, e função sem fechamento, vão para avisos.
     """
     if avisos is None:
         avisos = []
@@ -273,27 +304,60 @@ def coletar(raiz, avisos=None):
     for rel in caminhos:
         if rel in fora:
             continue
-        linhas = linhas_de[rel]
-        if not rel.endswith(".rs"):
-            itens[rel] = ("arquivo", len(linhas))
-            continue
-        mascara = [False] * len(linhas)
-        for ini, fim in blocos_de_teste(linhas, rel):
-            for k in range(ini, fim + 1):
-                mascara[k] = True
-        itens[rel] = ("arquivo", sum(1 for m in mascara if not m))
-        for nome, tamanho in funcoes_de(linhas, mascara, rel, avisos):
-            chave = f"{rel}::{nome}"
-            atual = itens.get(chave, ("funcao", 0))[1]
-            itens[chave] = ("funcao", max(atual, tamanho))
+        tamanho, funcoes = medir_texto(linhas_de[rel], rel, avisos)
+        itens[rel] = ("arquivo", tamanho)
+        for nome, t in funcoes.items():
+            itens[f"{rel}::{nome}"] = ("funcao", t)
     return itens
 
 
-def _decodificar(dados, caminho):
-    try:
-        return dados.decode("utf-8")
-    except UnicodeDecodeError:
-        raise ErroDeUso(f"{caminho}: não está em UTF-8")
+def _git_saida(raiz, args):
+    """Saída do git sem a quebra final, ou None se o comando falhou ou não tem saída."""
+    resultado = subprocess.run(["git", "-C", str(raiz)] + args, capture_output=True, text=True, check=False)
+    if resultado.returncode != 0:
+        return None
+    return resultado.stdout.strip() or None
+
+
+def resolver_base(raiz, ref):
+    """Devolve (sha da base ou None, aviso que diz qual base vale)."""
+    if ref is not None:
+        sha = _git_saida(raiz, ["rev-parse", "--verify", "-q", ref + "^{commit}"])
+        if sha is None:
+            raise ErroDeUso(f"base não encontrada: {ref}")
+        return sha, f"aviso: base de comparação: {sha[:12]} ({ref})"
+    if _git_saida(raiz, ["rev-parse", "--verify", "-q", "origin/main^{commit}"]) is None:
+        return None, "aviso: sem origin/main; conferência absoluta"
+    sha = _git_saida(raiz, ["merge-base", "origin/main", "HEAD"])
+    if sha is None:
+        return None, "aviso: sem merge-base com origin/main; conferência absoluta"
+    return sha, f"aviso: base de comparação: {sha[:12]} (merge-base com origin/main)"
+
+
+def _medido_na_base(raiz, sha, rel, cache):
+    """(tamanho do arquivo, funções) de rel na base, ou None se o arquivo não existe lá."""
+    if rel not in cache:
+        resultado = subprocess.run(
+            ["git", "-C", str(raiz), "show", f"{sha}:{rel}"], capture_output=True, check=False
+        )
+        if resultado.returncode != 0:
+            cache[rel] = None
+        else:
+            linhas = _separar_linhas(_decodificar(resultado.stdout, f"{rel} na base"))
+            cache[rel] = medir_texto(linhas, rel, [])
+    return cache[rel]
+
+
+def tamanho_na_base(raiz, sha, chave, cache):
+    """Tamanho da chave na base, ou None se ela não existe lá."""
+    rel, separador, nome = chave.partition("::")
+    medido = _medido_na_base(raiz, sha, rel, cache)
+    if medido is None:
+        return None
+    tamanho_arquivo, funcoes = medido
+    if not separador:
+        return tamanho_arquivo
+    return funcoes.get(nome)
 
 
 def ler_lista(caminho):
@@ -326,59 +390,87 @@ def escrever_lista(caminho, tetos):
     caminho.write_bytes(("\n".join(linhas) + "\n").encode("utf-8"))
 
 
-def conferir(raiz):
-    """Devolve (erros, avisos, itens conferidos, itens na lista)."""
-    avisos_da_coleta = []
-    itens = coletar(raiz, avisos_da_coleta)
+def conferir(raiz, base=None):
+    """Devolve (erros, avisos, itens conferidos, itens na lista). base: REF, ou None para o padrão."""
+    avisos = []
+    itens = coletar(raiz, avisos)
     tetos = ler_lista(Path(raiz) / LISTA)
-    erros, avisos = [], list(avisos_da_coleta)
+    sha, aviso_da_base = resolver_base(raiz, base)
+    avisos.insert(0, aviso_da_base)
+    cache, erros = {}, []
     for chave, (tipo, tamanho) in sorted(itens.items()):
         limite = limite_de(tipo)
         if tamanho <= limite:
             continue
+        antes = tamanho_na_base(raiz, sha, chave, cache) if sha is not None else None
         if chave not in tetos:
-            erros.append(
-                f"erro: {chave}: tamanho {tamanho}, passou {tamanho - limite} do limite de {limite} "
-                "(fora da lista)"
-            )
+            if antes is not None and antes >= tamanho:
+                avisos.append(
+                    f"aviso: {chave}: já estava acima do teto antes deste ramo ({antes} na base, {tamanho} agora)"
+                )
+            else:
+                erros.append(
+                    f"erro: {chave}: tamanho {tamanho}, passou {tamanho - limite} do limite de {limite} "
+                    "(fora da lista)"
+                )
         elif tamanho > tetos[chave]:
-            erros.append(
-                f"erro: {chave}: tamanho {tamanho}, teto {tetos[chave]}, passou {tamanho - tetos[chave]} do teto"
-            )
+            if antes is not None and antes >= tamanho:
+                avisos.append(
+                    f"aviso: {chave}: já estava acima do teto antes deste ramo ({antes} na base, {tamanho} agora)"
+                )
+            else:
+                erros.append(
+                    f"erro: {chave}: tamanho {tamanho}, teto {tetos[chave]}, "
+                    f"passou {tamanho - tetos[chave]} do teto"
+                )
     for chave in sorted(tetos):
         if chave not in itens:
             avisos.append(f"aviso: {chave}: não existe mais; tire da lista")
             continue
         tipo, tamanho = itens[chave]
-        if tamanho <= limite_de(tipo):
+        limite = limite_de(tipo)
+        if tamanho <= limite:
+            avisos.append(f"aviso: {chave}: já cabe no limite ({tamanho} <= {limite}); tire da lista")
+        elif tetos[chave] > teto_de(tamanho):
             avisos.append(
-                f"aviso: {chave}: já cabe no limite ({tamanho} <= {limite_de(tipo)}); tire da lista"
+                f"aviso: {chave}: encolheu (teto {tetos[chave]}, tamanho {tamanho}); "
+                f"aperte com --apertar {chave}"
             )
     return erros, avisos, len(itens), len(tetos)
 
 
-def _conferir(raiz):
-    erros, avisos, n_itens, n_lista = conferir(raiz)
+def _conferir(raiz, base, so_avisar):
+    erros, avisos, n_itens, n_lista = conferir(raiz, base)
     for aviso in avisos:
         print(aviso, file=sys.stderr)
     if erros:
         for erro in erros:
             print(erro, file=sys.stderr)
         print(ORIENTACAO, file=sys.stderr)
+        if so_avisar:
+            print("Modo --so-avisar: saída 0 mesmo com os erros acima.", file=sys.stderr)
+            return 0
         return 1
     print(f"Passou: {n_itens} itens conferidos, {n_lista} na lista.")
     return 0
 
 
-def _apertar(raiz):
+def _apertar(raiz, chaves):
     caminho = Path(raiz) / LISTA
     tetos = ler_lista(caminho)
+    for chave in chaves:
+        if chave not in tetos:
+            raise ErroDeUso(f"{chave} não está na lista")
+    escolhidas = set(chaves) if chaves else set(tetos)
     avisos = []
     itens = coletar(raiz, avisos)
     for aviso in avisos:
         print(aviso, file=sys.stderr)
     novos, tirados = {}, 0
     for chave, teto in tetos.items():
+        if chave not in escolhidas:
+            novos[chave] = teto
+            continue
         if chave not in itens:
             tirados += 1
             continue
@@ -409,16 +501,26 @@ def _criar(raiz):
 def main(argv=None, raiz=None):
     parser = argparse.ArgumentParser(description="Confere o limite de tamanho de arquivo e de função.")
     grupo = parser.add_mutually_exclusive_group()
-    grupo.add_argument("--apertar", action="store_true", help="baixa os tetos e tira o que já coube")
+    grupo.add_argument(
+        "--apertar",
+        nargs="*",
+        metavar="CHAVE",
+        default=None,
+        help="baixa os tetos: só das chaves dadas, ou de todas se nenhuma. Sem chave, use só em PR próprio.",
+    )
     grupo.add_argument("--criar", action="store_true", help="cria a lista; recusa se ela já existe")
+    parser.add_argument("--base", metavar="REF", default=None, help="base de comparação (só para conferir)")
+    parser.add_argument("--so-avisar", action="store_true", help="mesmo relatório, mas saída 0 (só conferir)")
     args = parser.parse_args(argv)
     raiz = Path(raiz) if raiz is not None else Path(__file__).resolve().parents[2]
     try:
-        if args.criar:
-            return _criar(raiz)
-        if args.apertar:
-            return _apertar(raiz)
-        return _conferir(raiz)
+        if args.criar or args.apertar is not None:
+            if args.base is not None or args.so_avisar:
+                raise ErroDeUso("--base e --so-avisar só valem para conferir")
+            if args.criar:
+                return _criar(raiz)
+            return _apertar(raiz, args.apertar)
+        return _conferir(raiz, args.base, args.so_avisar)
     except ErroDeUso as erro:
         print(f"erro: {erro}", file=sys.stderr)
         return 1

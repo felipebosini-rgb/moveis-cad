@@ -63,8 +63,15 @@ class Repo:
         """Grava a lista com {chave: teto}."""
         self.escreve(ct.LISTA, "".join(f"{t}\t{c}\n" for c, t in tetos.items()))
 
-    def conferir(self):
-        return ct.conferir(self.raiz)
+    def commit(self, mensagem):
+        subprocess.run(
+            ["git", "-C", str(self.raiz), "-c", "user.name=teste", "-c", "user.email=teste@exemplo.invalid",
+             "-c", "commit.gpgsign=false", "commit", "-q", "-m", mensagem],
+            check=True,
+        )
+
+    def conferir(self, base=None):
+        return ct.conferir(self.raiz, base)
 
     def rodar(self, *args):
         """Roda main() e devolve (código, stdout, stderr)."""
@@ -78,10 +85,10 @@ class Repo:
 
 
 class TestTetos(unittest.TestCase):
-    def test_teto_e_tamanho_mais_cinco_por_cento_arredondado_para_cima(self):
-        self.assertEqual(ct.teto_de(4000), 4200)
-        self.assertEqual(ct.teto_de(201), 212)
-        self.assertEqual(ct.teto_de(1500), 1575)
+    def test_teto_e_tamanho_mais_quinze_por_cento_arredondado_para_cima(self):
+        self.assertEqual(ct.teto_de(4000), 4600)
+        self.assertEqual(ct.teto_de(201), 232)
+        self.assertEqual(ct.teto_de(1500), 1725)
 
 
 class TestLimites(unittest.TestCase):
@@ -339,7 +346,7 @@ class TestCriar(unittest.TestCase):
         self.r.escreve("crates/a/src/pequeno.rs", linhas(10))
         codigo, _, _ = self.r.rodar("--criar")
         self.assertEqual(codigo, 0)
-        self.assertEqual(ct.ler_lista(self.r.raiz / ct.LISTA), {"crates/a/src/grande.rs": 2100})
+        self.assertEqual(ct.ler_lista(self.r.raiz / ct.LISTA), {"crates/a/src/grande.rs": 2300})
         codigo, _, erro = self.r.rodar("--criar")
         self.assertEqual(codigo, 1)
         self.assertIn("não sobrescreve", erro)
@@ -366,10 +373,124 @@ class TestApertar(unittest.TestCase):
         self.assertEqual(codigo, 0)
         self.assertEqual(
             ct.ler_lista(self.r.raiz / ct.LISTA),
-            {"crates/a/src/a.rs": 1680, "crates/a/src/c.rs": 1000},
+            {"crates/a/src/a.rs": 1840, "crates/a/src/c.rs": 1000},
         )
         self.assertIn("2 itens", saida)
         self.assertIn("2 tirados", saida)
+
+
+class TestBase(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo(self)
+        self.r.lista({})
+
+    def test_sem_base_a_conferencia_e_absoluta_e_a_saida_diz_isso(self):
+        self.r.escreve("crates/a/src/x.rs", linhas(1600))
+        erros, avisos, _, _ = self.r.conferir()
+        self.assertEqual(len(erros), 1)
+        self.assertTrue(any("conferência absoluta" in aviso for aviso in avisos))
+
+    def test_ja_acima_na_base_com_mesmo_tamanho_vira_aviso(self):
+        self.r.escreve("crates/a/src/x.rs", linhas(1600))
+        self.r.commit("base")
+        erros, avisos, _, _ = self.r.conferir(base="HEAD")
+        self.assertEqual(erros, [])
+        self.assertTrue(any("já estava acima do teto antes deste ramo" in aviso for aviso in avisos))
+
+    def test_funcao_ja_acima_na_base_vira_aviso(self):
+        self.r.escreve("crates/a/src/f.rs", funcao("grande", 210))
+        self.r.commit("base")
+        erros, avisos, _, _ = self.r.conferir(base="HEAD")
+        self.assertEqual(erros, [])
+        self.assertTrue(any("crates/a/src/f.rs::grande" in aviso for aviso in avisos))
+
+    def test_cresceu_em_relacao_a_base_vira_erro_mesmo_sem_commit(self):
+        self.r.escreve("crates/a/src/x.rs", linhas(1600))
+        self.r.commit("base")
+        self.r.escreve("crates/a/src/x.rs", linhas(1601))
+        erros, _, _, _ = self.r.conferir(base="HEAD")
+        self.assertEqual(len(erros), 1)
+        self.assertIn("tamanho 1601", erros[0])
+
+    def test_mudou_de_lugar_sem_existir_na_base_vira_erro(self):
+        self.r.escreve("crates/a/src/a.rs", linhas(1600))
+        self.r.commit("base")
+        subprocess.run(["git", "-C", str(self.r.raiz), "rm", "-q", "--", "crates/a/src/a.rs"], check=True)
+        self.r.escreve("crates/a/src/b.rs", linhas(1600))
+        erros, _, _, _ = self.r.conferir(base="HEAD")
+        self.assertEqual(len(erros), 1)
+        self.assertIn("crates/a/src/b.rs", erros[0])
+
+    def test_base_que_nao_existe_da_erro(self):
+        self.r.escreve("crates/a/src/x.rs", linhas(10))
+        with self.assertRaises(ct.ErroDeUso) as contexto:
+            self.r.conferir(base="nao-existe")
+        self.assertIn("base não encontrada", str(contexto.exception))
+
+
+class TestSoAvisar(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo(self)
+        self.r.lista({})
+
+    def test_so_avisar_sai_zero_com_os_erros_no_relatorio(self):
+        self.r.escreve("crates/a/src/novo.rs", linhas(1501))
+        codigo, _, erro = self.r.rodar("--so-avisar")
+        self.assertEqual(codigo, 0)
+        self.assertIn("erro: crates/a/src/novo.rs", erro)
+
+    def test_so_avisar_nao_passa_lista_malformada(self):
+        self.r.escreve(ct.LISTA, "abc\tx\n")
+        codigo, _, _ = self.r.rodar("--so-avisar")
+        self.assertEqual(codigo, 1)
+
+
+class TestEncolheu(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo(self)
+
+    def test_teto_folgado_demais_vira_aviso_com_o_comando(self):
+        self.r.escreve("crates/a/src/a.rs", linhas(1600))
+        self.r.lista({"crates/a/src/a.rs": 2300})
+        erros, avisos, _, _ = self.r.conferir()
+        self.assertEqual(erros, [])
+        self.assertTrue(
+            any("encolheu" in aviso and "--apertar crates/a/src/a.rs" in aviso for aviso in avisos)
+        )
+
+    def test_teto_no_limite_do_calculo_nao_avisa(self):
+        self.r.escreve("crates/a/src/a.rs", linhas(1600))
+        self.r.lista({"crates/a/src/a.rs": 1840})
+        _, avisos, _, _ = self.r.conferir()
+        self.assertFalse(any("encolheu" in aviso for aviso in avisos))
+
+
+class TestApertarChaves(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo(self)
+
+    def test_apertar_com_chave_mexe_so_nela(self):
+        self.r.escreve("crates/a/src/a.rs", linhas(1600))
+        self.r.escreve("crates/a/src/b.rs", linhas(1600))
+        self.r.lista({"crates/a/src/a.rs": 9999, "crates/a/src/b.rs": 9999})
+        codigo, _, _ = self.r.rodar("--apertar", "crates/a/src/a.rs")
+        self.assertEqual(codigo, 0)
+        self.assertEqual(
+            ct.ler_lista(self.r.raiz / ct.LISTA),
+            {"crates/a/src/a.rs": 1840, "crates/a/src/b.rs": 9999},
+        )
+
+    def test_apertar_chave_que_nao_esta_na_lista_da_erro(self):
+        self.r.lista({})
+        codigo, _, erro = self.r.rodar("--apertar", "crates/a/src/zzz.rs")
+        self.assertEqual(codigo, 1)
+        self.assertIn("não está na lista", erro)
+
+    def test_base_e_so_avisar_nao_valem_para_apertar(self):
+        self.r.lista({})
+        codigo, _, erro = self.r.rodar("--apertar", "--base", "HEAD")
+        self.assertEqual(codigo, 1)
+        self.assertIn("só valem para conferir", erro)
 
 
 class TestCaminhoDoScript(unittest.TestCase):

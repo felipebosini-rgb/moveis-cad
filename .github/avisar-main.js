@@ -60,17 +60,25 @@ function ehLinhaDeFalha(linha) {
   );
 }
 
-// Trechos que são copiados inteiros, com as linhas repetidas, e têm prioridade no limite de linhas.
+// Trechos copiados inteiros, com as linhas repetidas. `tipo` diz a prioridade no limite de linhas.
 const BLOCOS = [
   {
+    tipo: 'minimo',
     inicio: (l) => l.includes('minimal failing input'),
     max: LIMITE_BLOCO_MINIMO,
     para: (l) => l.trim() === '',
   },
   {
+    tipo: 'panico',
     inicio: (l) => l.includes('panicked at'),
     max: LIMITE_BLOCO_PANICO,
-    para: (l) => l.trim() === '' || l.startsWith('stack backtrace:') || l.startsWith('note: '),
+    // O proptest escreve `minimal failing input` logo depois do panic: esse trecho é de outro bloco.
+    para: (l) =>
+      l.trim() === '' ||
+      l.startsWith('stack backtrace:') ||
+      l.startsWith('note: ') ||
+      l.includes('minimal failing input') ||
+      l.includes('panicked at'),
   },
 ];
 
@@ -83,12 +91,19 @@ function lerBloco(linhas, i, bloco) {
   return trecho;
 }
 
-// Resume o log de um job. Blocos (minimal failing input e panicked at) saem inteiros, na ordem do log,
-// e o mesmo bloco só aparece uma vez. As outras linhas de falha saem sem repetir. Sem nada disso,
-// as últimas 20 linhas não vazias. No máximo 80 linhas, com os blocos cabendo antes das outras.
+// Prioridade no limite de 80 linhas: 1) minimal failing input inteiro; 2) linhas `test ... FAILED` e
+// `FALHOU`; 3) os 3 últimos blocos de pânico; 4) linhas de erro. A saída segue a ordem do log.
+const PANICOS_NO_RESUMO = 3;
+
+function classificarLinha(linha) {
+  if (/^test .* FAILED\s*$/.test(linha) || linha.startsWith('FALHOU')) return 'teste';
+  if (linha.startsWith('error') || linha.startsWith('##[error]')) return 'erro';
+  return null;
+}
+
 function resumirLog(texto) {
   const linhas = String(texto ?? '').split('\n').map(limparLinha);
-  const ordem = [];
+  const entradas = [];
   const blocosVistos = new Set();
   const linhasVistas = new Set();
   let i = 0;
@@ -99,41 +114,46 @@ function resumirLog(texto) {
       const chave = trecho.join('\n');
       if (!blocosVistos.has(chave)) {
         blocosVistos.add(chave);
-        ordem.push({ bloco: true, linhas: trecho });
+        entradas.push({ tipo: bloco.tipo, linhas: trecho });
       }
       i += trecho.length;
       continue;
     }
-    if (ehLinhaDeFalha(linhas[i]) && !linhasVistas.has(linhas[i])) {
+    const tipo = classificarLinha(linhas[i]);
+    if (tipo && !linhasVistas.has(linhas[i])) {
       linhasVistas.add(linhas[i]);
-      ordem.push({ bloco: false, texto: linhas[i] });
+      entradas.push({ tipo, linhas: [linhas[i]] });
     }
     i++;
   }
 
-  let saida;
-  if (ordem.length === 0) {
-    saida = linhas.filter((l) => l.trim() !== '').slice(-20);
-  } else {
-    // Primeiro os blocos (com corte no limite), depois as outras linhas com o espaço que sobrar.
-    const blocosAceitos = new Map();
-    let restante = LIMITE_LINHAS_LOG;
-    ordem.forEach((e, idx) => {
-      if (!e.bloco || restante === 0) return;
+  if (entradas.length === 0) {
+    return linhas
+      .filter((l) => l.trim() !== '')
+      .slice(-20)
+      .map((l) => cortarLinha(l))
+      .join('\n')
+      .replace(/```/g, "'''");
+  }
+
+  const panicos = entradas.filter((e) => e.tipo === 'panico');
+  const panicosEscolhidos = new Set(panicos.slice(-PANICOS_NO_RESUMO));
+  const ordemDeTipos = ['minimo', 'teste', 'panico', 'erro'];
+  const aceitos = new Map(); // entrada -> linhas que entram
+  let restante = LIMITE_LINHAS_LOG;
+  for (const tipo of ordemDeTipos) {
+    for (const e of entradas) {
+      if (e.tipo !== tipo || restante === 0) continue;
+      if (tipo === 'panico' && !panicosEscolhidos.has(e)) continue;
       const corte = e.linhas.slice(0, restante);
-      blocosAceitos.set(idx, corte);
+      aceitos.set(e, corte);
       restante -= corte.length;
-    });
-    let espaco = restante;
-    saida = [];
-    ordem.forEach((e, idx) => {
-      if (e.bloco) {
-        if (blocosAceitos.has(idx)) saida.push(...blocosAceitos.get(idx));
-      } else if (espaco > 0) {
-        saida.push(e.texto);
-        espaco--;
-      }
-    });
+    }
+  }
+
+  const saida = [];
+  for (const e of entradas) {
+    if (aceitos.has(e)) saida.push(...aceitos.get(e));
   }
   return saida.map((l) => cortarLinha(l)).join('\n').replace(/```/g, "'''");
 }

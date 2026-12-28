@@ -1883,7 +1883,8 @@ fn limpar_erro(painel: &mut Option<Painel>) {
 /// Aplica a ação de um painel.
 fn executar(t: &Trabalho, acao: AcaoDoPainel) {
     match acao {
-        AcaoDoPainel::Tecla(tecla) => t.painel.update(|p| {
+        // O teclado físico (`TeclaFisica`) nasce em qualquer painel da vista da parede; aqui age como `Tecla`.
+        AcaoDoPainel::Tecla(tecla) | AcaoDoPainel::TeclaFisica(tecla) => t.painel.update(|p| {
             limpar_erro(p);
             if let Some(campo) = p.as_mut().and_then(Painel::campo_ativo_mut) {
                 campo.tecla(tecla);
@@ -2023,6 +2024,11 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
         AcaoDoPainel::TipoDeMovel(_) => {}
         AcaoDoPainel::MenosModulos | AcaoDoPainel::MaisModulos | AcaoDoPainel::CriarModulos => {}
         AcaoDoPainel::Lado(_) => {}
+        // As curvas do ponto ("Faz curva", "Tirar curva", "Vira para" e a medida do trecho) são da vista da parede.
+        AcaoDoPainel::FazCurva(_)
+        | AcaoDoPainel::TirarCurva(_)
+        | AcaoDoPainel::Vira(_)
+        | AcaoDoPainel::Trecho(..) => {}
     }
 }
 

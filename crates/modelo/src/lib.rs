@@ -140,7 +140,8 @@ pub use id::Id;
 pub use livre::{
     FORMATO_GEOMETRIA_LIVRE, GeometriaLivre, MAX_BYTES_DO_MODELO_LIVRE,
     MAX_BYTES_DOS_MODELOS_LIVRES, MAX_ELEMENTOS_DO_MODELO_LIVRE, MAX_PROFUNDIDADE_DO_MODELO_LIVRE,
-    ObjetoLivre, Secao, ValorLivre,
+    ObjetoLivre, PREFIXO_DO_MATERIAL_DO_PROJETO, Secao, ValorLivre, material_do_projeto_pelo_nome,
+    nome_do_material_do_projeto,
 };
 pub use malha::{
     AberturaDaLavadora, AcabamentoDoObjeto, ArquivoRecebido, ChaveDoLaudo, CreditoDoObjeto,

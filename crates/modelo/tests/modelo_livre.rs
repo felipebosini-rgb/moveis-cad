@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use modelo::{
-    Alteracao, Ambiente, Erro, Etiqueta, GeometriaLivre, Historico, Id, IdQualquer, ObjetoLivre,
-    Projeto, Registro, Secao, Transformacao, ValorLivre,
+    Alteracao, Ambiente, Erro, Etiqueta, GeometriaLivre, Historico, Id, IdQualquer, Material,
+    ObjetoLivre, PREFIXO_DO_MATERIAL_DO_PROJETO, Projeto, Registro, Secao, Transformacao,
+    ValorLivre, material_do_projeto_pelo_nome, nome_do_material_do_projeto,
 };
 use serde_json::json;
 
@@ -1078,4 +1079,74 @@ fn valor_livre_tem_igualdade_total_eq() {
     let valor = modelo::ValorLivre::novo(json!(1));
     exige_eq(&valor);
     assert!(valor == valor.clone(), "o mesmo texto é igual");
+}
+
+#[test]
+fn nome_do_material_do_projeto_vai_e_volta() {
+    let id: Id<Material> = Id::novo();
+    let nome = nome_do_material_do_projeto(id);
+    assert!(nome.starts_with(PREFIXO_DO_MATERIAL_DO_PROJETO));
+    assert_eq!(nome.len(), PREFIXO_DO_MATERIAL_DO_PROJETO.len() + 36);
+    assert_eq!(material_do_projeto_pelo_nome(&nome), Some(id));
+}
+
+#[test]
+fn nome_que_nao_e_a_forma_escrita_nao_e_material_do_projeto() {
+    let uuid = "00000000-0000-0000-0000-000000000abc";
+    let p = PREFIXO_DO_MATERIAL_DO_PROJETO;
+    for nome in [
+        "#ff0000".to_owned(),
+        String::new(),
+        p.to_owned(),
+        format!("{p}abc"),
+        format!("{p}00000000000000000000000000000abc"),
+        format!("{p}{}", uuid.to_uppercase()),
+    ] {
+        assert_eq!(material_do_projeto_pelo_nome(&nome), None, "{nome}");
+    }
+    assert!(material_do_projeto_pelo_nome(&format!("{p}{uuid}")).is_some());
+}
+
+/// Geometria com `materials` com a chave de `a` e uma definição (componente) cujo texto cita `b`.
+fn geometria_com_materiais_do_projeto(a: Id<Material>, b: Id<Material>) -> GeometriaLivre {
+    let (na, nb) = (
+        nome_do_material_do_projeto(a),
+        nome_do_material_do_projeto(b),
+    );
+    let texto = format!(
+        r#"{{"formato":1,"materials":{{"{na}":{{"color":[1.0,0.0,0.0]}}}},"definitions":{{"7":{{"name":"puxador","model":{{"materials":{{"{nb}":{{"color":[0.0,1.0,0.0]}}}}}}}}}}}}"#
+    );
+    geometria(serde_json::from_str(&texto).expect("texto de teste bem formado"))
+}
+
+#[test]
+fn materiais_referenciados_contam_o_que_o_modelo_livre_cita() {
+    let a: Id<Material> = Id::novo();
+    let b: Id<Material> = Id::novo();
+    let c: Id<Material> = Id::novo();
+    let (p, _, _) = projeto_com_modelo(geometria_com_materiais_do_projeto(a, b));
+    let citados = p.vista().materiais_referenciados();
+    assert!(citados.contains(&a));
+    assert!(citados.contains(&b));
+    assert!(!citados.contains(&c));
+}
+
+#[test]
+fn materiais_do_projeto_com_secao_que_nao_e_tabela_ou_texto_cortado_nao_quebra() {
+    assert!(
+        geometria(json!({"formato": 1, "materials": 5, "definitions": 3}))
+            .materiais_do_projeto()
+            .is_empty()
+    );
+    assert!(
+        geometria(json!({"formato": 1}))
+            .materiais_do_projeto()
+            .is_empty()
+    );
+    // o prefixo seguido de letras com acento: os 36 bytes caem no meio de um caractere e não contam
+    let texto = format!(
+        r#"{{"formato":1,"definitions":{{"7":{{"name":"{PREFIXO_DO_MATERIAL_DO_PROJETO}çççççççççççççççççççççççççççç"}}}}}}"#
+    );
+    let geo = geometria(serde_json::from_str(&texto).expect("texto de teste bem formado"));
+    assert!(geo.materiais_do_projeto().is_empty());
 }

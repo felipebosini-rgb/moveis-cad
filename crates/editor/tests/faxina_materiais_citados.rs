@@ -8,9 +8,10 @@ use std::collections::BTreeMap;
 use editor::Sessao;
 use editor::faxina::executar_faxina;
 use modelo::{
-    Abertura, Ambiente, BancadaVisual, Cobertura, DetalheDaEsquadria, Fase, Id, LadoReferencia,
-    Laje, Material, Movel, Nivel, Parede, PerfilPilar, Pilar, PontoPlanta, Projeto, TipoAbertura,
-    TipoDeFolha, TipoMaterial, Transformacao, Viga,
+    Abertura, Ambiente, BancadaVisual, Cobertura, DetalheDaEsquadria, Fase, GeometriaLivre, Id,
+    LadoReferencia, Laje, Material, Movel, Nivel, ObjetoLivre, Parede, PerfilPilar, Pilar,
+    PontoPlanta, Projeto, TipoAbertura, TipoDeFolha, TipoMaterial, Transformacao, Viga,
+    nome_do_material_do_projeto,
 };
 
 fn material(tx: &mut modelo::Tx<'_>, codigo: &str) -> Id<Material> {
@@ -65,6 +66,8 @@ fn projeto_com_material_em_todo_lugar() -> (Projeto, Vec<Id<Material>>, Id<Mater
             let esquadria_mat = material(tx, "ESQUADRIA");
             let bancada_mat = material(tx, "BANCADA");
             let orfao = material(tx, "ORFAO");
+            let livre_raiz = material(tx, "LIVRE-RAIZ");
+            let livre_def = material(tx, "LIVRE-DEF");
 
             let parede = tx.inserir(Parede {
                 ambiente,
@@ -164,6 +167,22 @@ fn projeto_com_material_em_todo_lugar() -> (Projeto, Vec<Id<Material>>, Id<Mater
                 proximo_numero_peca: 1,
                 bancada: Some(BancadaVisual::com_material(bancada_mat)),
             });
+            // o modelo livre cita um material na tabela da raiz e outro só dentro de uma definição (o molde de
+            // `crates/modelo/tests/modelo_livre.rs`): os dois são material em uso
+            let texto = format!(
+                r#"{{"formato":1,"materials":{{"{}":{{"color":[1.0,0.0,0.0]}}}},"definitions":{{"7":{{"name":"puxador","model":{{"materials":{{"{}":{{"color":[0.0,1.0,0.0]}}}}}}}}}}}}"#,
+                nome_do_material_do_projeto(livre_raiz),
+                nome_do_material_do_projeto(livre_def),
+            );
+            let geometria: GeometriaLivre =
+                serde_json::from_str(&texto).expect("geometria de teste bem formada");
+            tx.inserir(ObjetoLivre {
+                ambiente,
+                nome: "Caixa livre".into(),
+                posicao: Transformacao::identidade(),
+                geometria,
+                etiquetas: vec![],
+            });
 
             let citados = vec![
                 face_esq,
@@ -174,6 +193,8 @@ fn projeto_com_material_em_todo_lugar() -> (Projeto, Vec<Id<Material>>, Id<Mater
                 cobertura_mat,
                 esquadria_mat,
                 bancada_mat,
+                livre_raiz,
+                livre_def,
             ];
             Ok((citados, orfao))
         })

@@ -7,7 +7,7 @@ use modelo::{
 
 #[test]
 fn versao_do_formato_e_a_atual() {
-    assert_eq!(VERSAO_FORMATO, 27);
+    assert_eq!(VERSAO_FORMATO, 28);
 }
 
 #[test]

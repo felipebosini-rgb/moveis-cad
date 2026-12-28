@@ -4,7 +4,7 @@
 
 mod comum;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use arquivo::*;
 use comum::*;
@@ -247,6 +247,84 @@ fn diario_recupera_operacoes_de_geometria() {
     ));
     let b = b.aplicar().unwrap();
     assert_eq!(b.projeto, p);
+}
+
+/// A pintura pelo diário: a primeira face vai ao material `nome` e a célula dele entra em `materials`, na mesma
+/// passada; a célula de `sai`, se houver, sai. Assim a troca de A por B é um passo só.
+fn pintar_a_primeira_face(
+    o: &mut ObjetoLivre,
+    nome: &str,
+    sai: Option<&str>,
+    cela: &serde_json::Value,
+) {
+    let Some(modelo::Secao::Tabela(faces)) = o.geometria.secoes.get_mut("faces") else {
+        panic!("o exemplo tem a tabela de faces");
+    };
+    let faces = std::sync::Arc::make_mut(faces);
+    let primeira = faces.keys().next().cloned().expect("uma face");
+    let mut valor = faces[&primeira].valor().expect("JSON da face");
+    valor["material"] = json!(nome);
+    faces.insert(primeira, modelo::ValorLivre::novo(valor));
+    let Some(modelo::Secao::Tabela(materiais)) = o.geometria.secoes.get_mut("materials") else {
+        panic!("o exemplo tem a tabela de materiais");
+    };
+    let materiais = std::sync::Arc::make_mut(materiais);
+    if let Some(antigo) = sai {
+        materiais.remove(antigo);
+    }
+    materiais.insert(nome.to_owned(), modelo::ValorLivre::novo(cela.clone()));
+}
+
+/// Pintar de A e depois de B, com queda no meio: a recuperação do diário leva o objeto ao estado de B, sem a
+/// entrada de A.
+#[test]
+fn diario_recupera_a_pintura() {
+    let (base, id) = projeto_com_modelo();
+    let (pasta, relogio, mut a) = preparar_geometria("geometria-pintura", base);
+    let mut p = a.projeto.clone();
+    let ma: Id<modelo::Material> = Id::novo();
+    let mb: Id<modelo::Material> = Id::novo();
+    let nome_a = modelo::nome_do_material_do_projeto(ma);
+    let nome_b = modelo::nome_do_material_do_projeto(mb);
+    let cela =
+        json!({"color": [0.2, 0.4, 0.6], "texture": null, "opacity": 1.0, "roughness": null});
+    let passos = [
+        p.transacao("pintar de A", |tx| {
+            tx.alterar(id, |o| {
+                pintar_a_primeira_face(o, nome_a.as_str(), None, &cela)
+            })
+        })
+        .unwrap()
+        .1,
+        p.transacao("pintar de B", |tx| {
+            tx.alterar(id, |o| {
+                pintar_a_primeira_face(o, nome_b.as_str(), Some(nome_a.as_str()), &cela)
+            })
+        })
+        .unwrap()
+        .1,
+    ];
+    for r in &passos {
+        a.documento.registrar(r).unwrap();
+    }
+    queda(a);
+
+    let b = pendente(reabrir_geometria(&pasta, &relogio));
+    assert!(matches!(
+        b.situacao(),
+        SituacaoRecuperacao::Disponivel { passos: 2, .. }
+    ));
+    let b = b.aplicar().unwrap();
+    assert_eq!(b.projeto, p);
+    let materiais: BTreeSet<Id<modelo::Material>> = b
+        .projeto
+        .vista()
+        .modelos_livres()
+        .iter()
+        .find(|(objeto, _)| *objeto == id)
+        .map(|(_, o)| o.geometria.materiais_do_projeto())
+        .expect("o objeto");
+    assert_eq!(materiais, BTreeSet::from([mb]));
 }
 
 fn preparar_geometria(nome: &str, projeto: Projeto) -> (PastaTemp, RelogioFalso, Aberto) {

@@ -487,6 +487,10 @@ fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_8() {
     converter_em_cadeia(&mut dados, 26, 27, CONVERSOES).unwrap();
     assert_eq!(dados.manifesto["versao_formato"], 27);
     assert_eq!(dados.projeto["meta"]["versao_formato"], 27);
+    // A 27 → 28 (pintura do modelo livre): só sobe a versão.
+    converter_em_cadeia(&mut dados, 27, 28, CONVERSOES).unwrap();
+    assert_eq!(dados.manifesto["versao_formato"], 28);
+    assert_eq!(dados.projeto["meta"]["versao_formato"], 28);
 
     // De uma vez só dá o mesmo resultado.
     let mut de_uma_vez = dados_do_exemplo_v1();

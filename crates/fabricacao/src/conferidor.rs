@@ -1628,16 +1628,17 @@ fn conferir_arco_em_retas(
         }
         let z_no_angulo =
             |a: f64| inicio.2 as f64 + (e.fim.2 - inicio.2) as f64 * (a / total).clamp(0.0, 1.0);
-        // O ângulo é o do ponto arredondado: até um passo ao longo da curva, o caminho pedido pode
-        // estar em outro Z, e vale a faixa entre os dois. Numa descida íngreme (3 µm de Z por µm
-        // andado) isso são 3 passos; numa rampa suave (0,04 µm por µm) não chega a um décimo de passo,
-        // e a folga continua a ser a dos 2 passos do próprio Z.
-        let fora_do_z = |z: i64, a: f64| {
-            let (z, folga) = (z as f64, (2 * passo) as f64);
-            let (antes, depois) = (z_no_angulo(a - um_passo), z_no_angulo(a + um_passo));
-            z < antes.min(depois) - folga || z > antes.max(depois) + folga
+        let fora_do_z = |z: i64, a: f64| (z as f64 - z_no_angulo(a)).abs() > (2 * passo) as f64;
+        // No meio do arco o gerador calcula o Z no ângulo do ponto já arredondado, e bastam os 2 passos.
+        // O último ponto é o fim pedido, com X, Y e Z arredondados cada um por si: o ângulo dele pode
+        // ficar até um passo antes do fim, e numa descida íngreme isso é mais Z que os 2 passos. O meio
+        // da última reta não precisa de conta: é a média de dois pontos já conferidos.
+        let z_errado = if chegou {
+            fora_do_z(z, andado + avanco + um_passo)
+        } else {
+            fora_do_z(meio.2, andado + avanco / 2.0) || fora_do_z(z, andado + avanco)
         };
-        if fora_do_z(meio.2, andado + avanco / 2.0) || fora_do_z(z, andado + avanco) {
+        if z_errado {
             return Err(erro(format!(
                 "a ferramenta está a Z {} mm da chapa neste ponto da curva, e deveria descer por igual até {} mm",
                 mm(z),

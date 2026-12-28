@@ -7,7 +7,9 @@ mod comum;
 use comum::simulador::Grade;
 use comum::{mm, projeto_com_ferragem, projeto_de_pecas_com_usinagens, projeto_de_uma_peca};
 use fabricacao::conferidor::{Conferido, Divergencia, ParaConferir, TrechoLido, conferir};
-use fabricacao::maquina::{ConfigGcode, ConfigMaquina, EixoDaMesa, ModoDosArcos, ZeroZ};
+use fabricacao::maquina::{
+    ConfigGcode, ConfigMaquina, EixoDaMesa, ModoDosArcos, SentidoDoCorte, ZeroZ,
+};
 use fabricacao::perfil::{Canto, ConfigNesting};
 use fabricacao::trajetoria::{
     Movimento, TipoDeOperacao, TrajetoriaDaChapa, trajetorias_do_projeto,
@@ -646,45 +648,78 @@ proptest! {
 // Descida em curva feita com retas
 // ---------------------------------------------------------------------------------------------
 
-/// Um furo passante de 54,019 mm sozinho numa peça de 300 x 200 x 18, em retas e com 2 casas: a
-/// ferramenta desce 4,625 mm por passada em `rampa` mm de curva.
-fn furo_que_desce_em(rampa: f64) -> (Projeto, Perfil) {
-    let projeto = projeto_de_uma_peca(
-        vec![furo(150.0, 50.0, 54.019, 18.0, true)],
-        300.0,
-        200.0,
-        18.0,
-    );
+/// Descida, em mm de curva, que o gerador faz em duas retas e o conferidor já recusou por engano.
+const RAMPA_INGREME: f64 = 1.435_540_714_152_700_1;
+
+/// Um furo sozinho numa peça de 300 x 200 x 18, em retas, descendo cada passada em `rampa` mm de curva.
+fn furo_em_retas(
+    furo: Usinagem,
+    mesa: Caso,
+    rampa: f64,
+    sentido: SentidoDoCorte,
+) -> (Projeto, Perfil) {
+    let projeto = projeto_de_uma_peca(vec![furo], 300.0, 200.0, 18.0);
     let mut p = perfil(Caso {
-        origem: Canto::SuperiorDireito,
-        eixo: EixoDaMesa::Y,
-        zero_z: ZeroZ::TopoDaChapa,
         arcos: ModoDosArcos::SoRetas,
-        casas: 2,
+        ..mesa
     });
     let corte = maquina(&mut p).corte.as_mut().expect("corte");
     corte.comprimento_da_rampa = mm(rampa);
     corte.passo_lateral = 10;
     corte.area_da_peca_pequena = 0;
-    corte.sentido = fabricacao::maquina::SentidoDoCorte::Discordante;
+    corte.sentido = sentido;
     (projeto, p)
 }
 
-/// Descida curta e íngreme: arredondar o X e o Y em meio passo muda o Z esperado em mais que o próprio
-/// arredondamento do Z. O programa está certo e tem de sair.
-#[test]
-fn descida_curta_e_ingreme_em_retas_tem_gcode_aceito() {
-    let (projeto, p) = furo_que_desce_em(1.435_540_714_152_700_1);
-    let s = gcode_do_projeto(&projeto, &p);
-    assert_eq!(codigos_do_gcode(&s), ["GC002"], "{:?}", s.verificacoes);
+/// O furo passante de 54,019 mm: a ferramenta desce 4,625 mm por passada.
+fn furo_grande_em_retas(casas: u8, rampa: f64, sentido: SentidoDoCorte) -> (Projeto, Perfil) {
+    let mesa = Caso {
+        origem: Canto::SuperiorDireito,
+        eixo: EixoDaMesa::Y,
+        casas,
+        ..SIMPLES
+    };
+    furo_em_retas(furo(150.0, 50.0, 54.019, 18.0, true), mesa, rampa, sentido)
 }
 
-/// A folga da descida íngreme não esconde erro: o Z do ponto do meio da primeira descida, mexido, é
-/// recusado, em 0,10 mm na íngreme e já em 0,03 mm na suave.
+/// Descida curta e íngreme: arredondar o X e o Y do fim em meio passo muda o Z esperado em mais que o
+/// próprio arredondamento do Z. O programa está certo e tem de sair. São entradas que o teste de peças
+/// ao acaso achou, a segunda na CI de 25/12/2026.
+#[test]
+fn descida_curta_e_ingreme_em_retas_tem_gcode_aceito() {
+    let mesa = Caso {
+        zero_z: ZeroZ::MesaDeSacrificio,
+        casas: 2,
+        ..SIMPLES
+    };
+    let pequeno = furo(250.0, 50.0, 12.242, 13.326, false);
+    for (projeto, p) in [
+        furo_grande_em_retas(2, RAMPA_INGREME, SentidoDoCorte::Discordante),
+        furo_em_retas(
+            pequeno,
+            mesa,
+            1.044_992_811_660_31,
+            SentidoDoCorte::Discordante,
+        ),
+    ] {
+        let s = gcode_do_projeto(&projeto, &p);
+        assert_eq!(codigos_do_gcode(&s), ["GC002"], "{:?}", s.verificacoes);
+    }
+}
+
+/// A folga do fim da descida não esconde erro no caminho: o Z do ponto do meio da primeira descida,
+/// mexido em 3 passos do texto com 2 casas (10 com 3 casas), é recusado, na íngreme e na suave.
 #[test]
 fn z_errado_no_meio_da_descida_em_retas_e_recusado() {
-    for (rampa, desvio) in [(1.435_540_714_152_700_1, 0.10), (120.0, 0.03)] {
-        let (projeto, p) = furo_que_desce_em(rampa);
+    use SentidoDoCorte::{Concordante, Discordante};
+    for (casas, rampa, sentido, desvio) in [
+        (2, RAMPA_INGREME, Discordante, 0.03),
+        (2, RAMPA_INGREME, Concordante, 0.03),
+        (3, RAMPA_INGREME, Discordante, 0.01),
+        (2, 120.0, Discordante, 0.03),
+    ] {
+        let caso = format!("{casas} casas, rampa {rampa}, {sentido:?}");
+        let (projeto, p) = furo_grande_em_retas(casas, rampa, sentido);
         let texto = texto_unico(&gcode_do_projeto(&projeto, &p));
         let t = trajetorias_do_projeto(&projeto, &p);
         let chapa = &t.plano.as_ref().expect("plano").chapas[0];
@@ -696,7 +731,11 @@ fn z_errado_no_meio_da_descida_em_retas_e_recusado() {
                 .expect("a linha da descida")
         };
         // Entre o ponto de partida, no topo, e o fim da descida, a 4,625 mm.
-        let (topo, fundo) = (com_z(" Z0.00 "), com_z(" Z-4.63 "));
+        let (topo, fundo) = if casas == 2 {
+            (com_z(" Z0.00 "), com_z(" Z-4.63 "))
+        } else {
+            (com_z(" Z0.000 "), com_z(" Z-4.625 "))
+        };
         assert!(fundo - topo >= 2, "a descida tem ponto no meio");
         let meio = (topo + fundo) / 2;
         let inicio = linhas[meio].find(" Z").expect("tem Z") + 2;
@@ -704,8 +743,9 @@ fn z_errado_no_meio_da_descida_em_retas_e_recusado() {
         let z: f64 = linhas[meio][inicio..fim].parse().expect("número");
         let com_desvio = |d: f64| {
             let nova = format!(
-                "{}{:.2}{}",
+                "{}{:.*}{}",
                 &linhas[meio][..inicio],
+                usize::from(casas),
                 z + d,
                 &linhas[meio][fim..]
             );
@@ -713,14 +753,14 @@ fn z_errado_no_meio_da_descida_em_retas_e_recusado() {
             l[meio] = &nova;
             reler(&(l.join("\r\n") + "\r\n"), &t.chapas[0], chapa, &p)
         };
-        assert!(com_desvio(0.0).is_ok(), "rampa {rampa}: sem desvio passa");
+        assert!(com_desvio(0.0).is_ok(), "{caso}: sem desvio passa");
         for d in [desvio, -desvio] {
             let erros = com_desvio(d).err().unwrap_or_default();
             assert!(
                 erros
                     .iter()
                     .any(|e| e.linha == meio + 1 && e.mensagem.contains("deveria descer por igual")),
-                "rampa {rampa}, desvio {d}: {erros:?}"
+                "{caso}, desvio {d}: {erros:?}"
             );
         }
     }

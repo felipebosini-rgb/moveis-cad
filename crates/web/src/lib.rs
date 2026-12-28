@@ -41,6 +41,7 @@ pub mod projetos;
 pub mod relogio;
 pub mod resumo;
 pub mod tela;
+pub mod tubulacao;
 #[cfg(target_arch = "wasm32")]
 pub mod vista_3d;
 

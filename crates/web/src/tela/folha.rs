@@ -2022,6 +2022,7 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
         // A grade do "Móvel novo" é da vista da parede (`parede`); a planta não a mostra.
         AcaoDoPainel::TipoDeMovel(_) => {}
         AcaoDoPainel::MenosModulos | AcaoDoPainel::MaisModulos | AcaoDoPainel::CriarModulos => {}
+        AcaoDoPainel::Lado(_) => {}
     }
 }
 

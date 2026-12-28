@@ -146,6 +146,16 @@
 //      vazio encosta) e "Desfazer"; "Do canto direito" 100 (balcão em 3101, vazio em 901, parede de 4001); o caso 3b, sem
 //      distância digitada (o balcão não sai do lugar, vazio em 901); 2800 com 2600 no balcão
 //      (diferença de 200: erro no painel, nada gravado);
+//  51 a 51g (Q3c, Q3d): a tubulação do ponto gravado. 51: "Cima" e "Baixo" ligam com o painel aberto, as linhas, as
+//      duas faixas, a legenda embaixo da folha e os dois "Desfazer"; 51b: "Esquerda" com 900 digitado (a faixa vai do
+//      ponto ao canto esquerdo, o sentido gravado é o da parede); 51c: a pergunta "Tirar o caminho…" (o segundo trecho
+//      tem 800 mm para a direita, "Voltar" põe os campos de volta, "Tirar" deixa o painel com "Fechar", Esc é
+//      "Voltar", Enter não faz nada, o toque no próprio ponto mantém a pergunta e o toque duplo em "Cima" com o tipo
+//      armado não põe ponto novo); 51d: o ponto novo não mostra a seção; 51e: o painel no celular (402 x 714, 375 x 667,
+//      1180 x 820; capturas parede-51-375.png e -402.png); 51f: toque duplo em "Voltar" e "Tirar" com 900 digitado
+//      (375 x 667, 402 x 714, 1180 x 820); legenda sem ponto (sem legenda) e com tomada sem caminho (a frase); 51g:
+//      no celular, 375 x 667 e 402 x 714: "Cima" e "Baixo" com duas faixas dentro da folha e a legenda (capturas
+//      parede-51g-375.png e -402.png), e um ponto sem altura com "Baixo" (sem rolagem, linha e frase SEM_ALTURA);
 //  os blocos 3, 14 e 28 também rodam "(com movimento)", com o mesmo corpo (a passagem anima de verdade);
 //  por último: nenhum erro no console.
 // Capturas nos blocos 1, 2, 7, 8, 13, 14, 16, 18, 20, 21, 23, 30, 30b, 37 (ponto-grade-*, ponto-novo-*) e 39
@@ -1587,14 +1597,16 @@ async function pontoVazioDaVista(pagina) {
   });
 }
 
-// Trava a largura da parede de baixo na planta (como o bloco 16): a cota de 400x mm, "Aplicar" e Esc.
+// Trava a largura da parede de baixo na planta (como o bloco 16): a cota da largura, "Aplicar" e Esc.
 async function travarLargura(pagina) {
+  // A parede de baixo da sala de 4000 mm: a cota é 400x, ou 399x quando o traço no celular (402 x 714) sai 6 mm menor
+  // (a 51g mede 3994). Confirma a largura que a planta mostra; não digita valor.
   let caixa = null;
-  for (const texto of await pagina.locator('g.cotas g.cota text.cota-valor').filter({ hasText: /^400\d$/ }).all()) {
+  for (const texto of await pagina.locator('g.cotas g.cota text.cota-valor').filter({ hasText: /^(399\d|400\d)$/ }).all()) {
     const b = await texto.boundingBox();
     if (b && (!caixa || b.y > caixa.y)) caixa = b;
   }
-  if (!caixa) throw new Error('a cota da parede de baixo (400x mm) não está na folha');
+  if (!caixa) throw new Error('a cota da parede de baixo (399x ou 400x mm) não está na folha');
   await tocarPx(pagina, caixa.x + caixa.width / 2, caixa.y + caixa.height / 2);
   await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { timeout: 5_000 });
   await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
@@ -2030,8 +2042,8 @@ await bloco('31 marcar uma tomada', async (contexto, erros) => {
   const grupos = await painelDaVista(pagina).locator('.painel-rotulo').allInnerTexts();
   const escolhas = await painelDaVista(pagina).locator('.grade-de-tipos .escolha').count();
   confere(
-    ['Elétrica', 'Água e gás', 'Outros'].every((g) => grupos.includes(g)) && escolhas === 15,
-    `31. "Marcar ponto" abre a grade com 3 grupos e 15 tipos (${JSON.stringify(grupos)}; ${escolhas} tipos)`,
+    ['Elétrica', 'Água e gás', 'Outros'].every((g) => grupos.includes(g)) && escolhas === 17,
+    `31. "Marcar ponto" abre a grade com 3 grupos e 17 tipos (${JSON.stringify(grupos)}; ${escolhas} tipos)`,
   );
   await painelDaVista(pagina).getByRole('button', { name: 'Tomada baixa', exact: true }).click();
   confere(await painelSumiu(pagina), '31. escolher o tipo fecha a grade');
@@ -8160,6 +8172,714 @@ await bloco('50 balcão com divisória e largura maior que a chapa: "Criar ao la
   await pagina.waitForTimeout(300);
   confere(isDeepStrictEqual(com2600, await exportarProjeto(pagina)), '50. o erro não grava nada ("Cancelar")');
 }, { escala: 2 });
+
+// ---- Bloco 51 (Q3c): a tubulação do ponto gravado. Os lados ligam e desligam, o painel fica aberto, as faixas e a
+// legenda aparecem. A medida digitada, a pergunta "Tirar o caminho…", o painel no celular ficam nos blocos 51b a 51e.
+const LEGENDA_COM_FAIXA_51 =
+  'Faixa tracejada: caminho provável da tubulação, como foi informado. Não fure sem conferir. Sem faixa não quer dizer que está livre.';
+const SECAO_DA_TUBULACAO = 'A tubulação passa por:';
+const EXEMPLO_V29 = join(AQUI, '..', '..', 'arquivo', 'tests', 'dados', 'exemplo-v29.axarq');
+
+// O registro de água da vista (o único da sala), como o projeto exportado o traz: `null` se não há.
+async function pontoDeAgua(pagina) {
+  const projeto = await exportarProjeto(pagina);
+  const achado = Object.entries(projeto.pontos ?? {}).find(([, p]) => p.tipo === 'registro_de_agua');
+  return achado ? { id: achado[0], ...achado[1] } : null;
+}
+
+// Os sentidos de cada caminho gravado, na ordem em que estão no projeto (ex.: [['cima'], ['baixo']]).
+const sentidosDoCano = (ponto) => (ponto?.cano ?? []).map((c) => c.trechos.map((t) => t.sentido));
+
+// Sala de 4 x 3 com a largura travada, a vista de baixo aberta, e um registro de água a 1230 mm, altura 1100, gravado.
+async function registroDeAguaGravado(pagina) {
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  await armarTipo(pagina, 'Registro de água');
+  await tocarNaVista(pagina, 1234, 500);
+  await esperarPainel(pagina);
+  // A distância se confirma digitando (um toque só põe a prévia): 1230 no canto esquerdo, como a 32.
+  await campoDoPainel(pagina, 'Do canto esquerdo').click();
+  await digitarNoTeclado(pagina, '1230');
+  await campoDoPainel(pagina, 'Altura do piso').click();
+  await digitarNoTeclado(pagina, '1100');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '51. "Confirmar" fecha o painel do ponto novo');
+  await pagina.waitForTimeout(300);
+}
+
+// O botão de um lado da grade "A tubulação passa por:" do painel aberto.
+const ladoNoPainel = (pagina, nome) =>
+  painelDaVista(pagina).locator('.lados-da-tubulacao').getByRole('button', { name: nome, exact: true });
+
+// O texto das linhas da seção da tubulação (`.painel-rotulo` dentro de `.tubulacao-do-ponto`).
+const linhasDaTubulacao = (pagina) =>
+  painelDaVista(pagina).locator('.tubulacao-do-ponto .painel-rotulo').allInnerTexts();
+
+// Os caixas das faixas do ponto na vista (um por caminho), em px da tela.
+const caixasDasFaixas = (pagina, id) =>
+  pagina
+    .locator(`svg.vista-da-parede g.tubulacao g[data-ponto="${id}"] polyline.faixa-da-tubulacao`)
+    .evaluateAll((els) =>
+      els.map((el) => {
+        const r = el.getBoundingClientRect();
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, pontos: el.getAttribute('points') };
+      }),
+    );
+
+// Dois pontos da tela (px) a até `tol` px um do outro, nos dois eixos.
+const perto = (a, b, tol = 1) => Math.abs(a[0] - b[0]) <= tol && Math.abs(a[1] - b[1]) <= tol;
+
+// Os vértices, em px da tela, de cada faixa desenhada (de um ponto `id`, ou de todas). A `points` está nas unidades do
+// svg, que são px da tela (o mesmo que o `naVistaExata` soma à borda).
+function verticesDaFaixa(pagina, id = null) {
+  const seletor = id
+    ? `svg.vista-da-parede g.tubulacao g[data-ponto="${id}"] polyline.faixa-da-tubulacao`
+    : 'svg.vista-da-parede g.tubulacao polyline.faixa-da-tubulacao';
+  return pagina.locator(seletor).evaluateAll((els) =>
+    els.map((el) => {
+      const svg = el.ownerSVGElement;
+      const r = svg.getBoundingClientRect();
+      return el
+        .getAttribute('points')
+        .trim()
+        .split(/\s+/)
+        .map((par) => {
+          const [x, y] = par.split(',').map(Number);
+          return [r.left + svg.clientLeft + x, r.top + svg.clientTop + y];
+        });
+    }),
+  );
+}
+
+// O centro do círculo do ponto `id` na vista, em px da tela.
+async function centroDoPonto(pagina, id) {
+  return pagina.locator(`svg.vista-da-parede g.ponto-da-parede[data-ponto="${id}"] circle`).evaluate((c) => {
+    const r = c.getBoundingClientRect();
+    return [r.left + r.width / 2, r.top + r.height / 2];
+  });
+}
+
+// Fecha o painel que estiver aberto (Fechar ou Cancelar) e toca o ponto `id` de novo: o painel sai do projeto, não da tela.
+async function reabrirPonto(pagina, id) {
+  if ((await painelDaVista(pagina).count()) > 0) {
+    const rotulo = (await botaoDoPainel(pagina, 'Fechar').count()) > 0 ? 'Fechar' : 'Cancelar';
+    await botaoDoPainel(pagina, rotulo).click();
+    await painelSumiu(pagina);
+  }
+  const [x, y] = await centroDoPonto(pagina, id);
+  await tocarPx(pagina, x, y);
+  await esperarPainel(pagina);
+  await pagina.waitForTimeout(300);
+}
+
+await bloco('51 registro de água: Cima e Baixo ligam com o painel aberto; as linhas, as faixas e a legenda', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Tubulação');
+  await registroDeAguaGravado(pagina);
+  await tocarNaVista(pagina, 1230, 1100);
+  await esperarPainel(pagina);
+  confere((await textoDoPainel(pagina)).includes(SECAO_DA_TUBULACAO), '51. o ponto gravado mostra "A tubulação passa por:"');
+  confere(
+    (await ladoNoPainel(pagina, 'Cima').count()) === 1 && (await ladoNoPainel(pagina, 'Baixo').count()) === 1,
+    '51. a grade tem "Cima" e "Baixo" (e os outros dois)',
+  );
+  confere(
+    JSON.stringify(await linhasDaTubulacao(pagina)) === JSON.stringify([SECAO_DA_TUBULACAO, 'Não informado']),
+    `51. sem lado ligado: "Não informado" (${JSON.stringify(await linhasDaTubulacao(pagina))})`,
+  );
+  confere((await botaoDoPainel(pagina, 'Cancelar').count()) === 1, '51. antes de gravar um lado, o rodapé diz "Cancelar"');
+
+  // Cima e Baixo, um depois do outro, com o painel aberto o tempo todo (o painel não pode fechar nem ficar velho).
+  await ladoNoPainel(pagina, 'Cima').click();
+  await pagina.waitForTimeout(400);
+  confere(
+    (await painelDaVista(pagina).count()) === 1 && (await ladoNoPainel(pagina, 'Cima').getAttribute('aria-pressed')) === 'true',
+    '51. "Cima" grava e o painel continua aberto, com "Cima" marcado',
+  );
+  confere(
+    (await linhasDaTubulacao(pagina)).includes('Cima: sobe até o teto'),
+    `51. a linha diz "Cima: sobe até o teto" (${JSON.stringify(await linhasDaTubulacao(pagina))})`,
+  );
+  await ladoNoPainel(pagina, 'Baixo').click();
+  await pagina.waitForTimeout(400);
+  confere(
+    (await painelDaVista(pagina).count()) === 1 && (await ladoNoPainel(pagina, 'Baixo').getAttribute('aria-pressed')) === 'true',
+    '51. "Baixo", logo depois de "Cima", também grava e o painel continua aberto',
+  );
+  const linhas = await linhasDaTubulacao(pagina);
+  confere(
+    linhas.includes('Cima: sobe até o teto') && linhas.includes('Baixo: desce até o piso'),
+    `51. as linhas dizem "Cima: sobe até o teto" e "Baixo: desce até o piso" (${JSON.stringify(linhas)})`,
+  );
+  confere((await botaoDoPainel(pagina, 'Fechar').count()) === 1, '51. depois de gravar um lado, o rodapé diz "Fechar"');
+  confere(
+    (await painelDaVista(pagina).locator('.legenda-da-tubulacao').count()) === 0,
+    '51. a legenda fica embaixo da folha, não dentro do painel',
+  );
+  confere(
+    (await pagina.locator('section.vista-parede p.legenda-da-tubulacao').innerText()) === LEGENDA_COM_FAIXA_51,
+    '51. a legenda inteira: "Faixa tracejada: ... Sem faixa não quer dizer que está livre."',
+  );
+
+  const ponto = await pontoDeAgua(pagina);
+  confere(
+    JSON.stringify(sentidosDoCano(ponto)) === JSON.stringify([['cima'], ['baixo']]),
+    `51. o projeto exportado traz cano [cima], [baixo] (${JSON.stringify(sentidosDoCano(ponto))})`,
+  );
+  const [xPonto, yPonto] = await naVistaExata(pagina, 1230, 1100);
+  const [, yTeto] = await naVistaExata(pagina, 1230, 2700);
+  const [, yPiso] = await naVistaExata(pagina, 1230, 0);
+  const caixas = await caixasDasFaixas(pagina, ponto.id);
+  const sobe = caixas.find((c) => Math.abs(c.top - yTeto) <= 1 && Math.abs(c.bottom - yPonto) <= 1);
+  const desce = caixas.find((c) => Math.abs(c.top - yPonto) <= 1 && Math.abs(c.bottom - yPiso) <= 1);
+  const centro = (c) => (c.left + c.right) / 2;
+  confere(caixas.length === 2, `51. duas faixas, uma por lado (${caixas.length})`);
+  confere(
+    sobe !== undefined && Math.abs(centro(sobe) - xPonto) <= 1,
+    `51. a faixa de cima vai do ponto até o teto, ±1 px (${JSON.stringify(caixas)}; ponto ${xPonto},${yPonto}; teto ${yTeto})`,
+  );
+  confere(
+    desce !== undefined && Math.abs(centro(desce) - xPonto) <= 1,
+    `51. a faixa de baixo vai do ponto até o piso, ±1 px (ponto ${xPonto},${yPonto}; piso ${yPiso})`,
+  );
+
+  // Dois "Desfazer" tiram um lado de cada vez: primeiro o Baixo, depois o Cima.
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere(
+    JSON.stringify(sentidosDoCano(await pontoDeAgua(pagina))) === JSON.stringify([['cima']]),
+    '51. o primeiro "Desfazer" tira só o Baixo',
+  );
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere((await pontoDeAgua(pagina)).cano === undefined, '51. o segundo "Desfazer" tira o Cima: o ponto volta sem tubulação');
+});
+
+await bloco('51b medida digitada no ponto gravado: "Esquerda" grava só o caminho; o 900 fica no campo; "Confirmar" grava 900', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Tubulação com medida');
+  await registroDeAguaGravado(pagina);
+  await tocarNaVista(pagina, 1230, 1100);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Altura do piso').click();
+  await digitarNoTeclado(pagina, '900');
+  await ladoNoPainel(pagina, 'Esquerda').click();
+  await pagina.waitForTimeout(400);
+  confere((await painelDaVista(pagina).count()) === 1, '51b. "Esquerda" não fecha o painel');
+  confere((await valorDoCampo(pagina, 'Altura do piso')) === '900', `51b. o 900 digitado continua no campo (${await valorDoCampo(pagina, 'Altura do piso')})`);
+  confere(
+    (await linhasDaTubulacao(pagina)).includes('Esquerda: vai para a esquerda até o canto esquerdo'),
+    `51b. a linha do "Esquerda" aparece (${JSON.stringify(await linhasDaTubulacao(pagina))})`,
+  );
+  // A vista ainda diz a altura gravada (1100). Não se exporta aqui: a exportação troca de aba e fecha o painel.
+  confere(
+    (await pagina.locator('svg.vista-da-parede text').filter({ hasText: 'h=1100' }).count()) === 1,
+    '51b. a altura gravada continua 1100 (o rótulo da vista diz h=1100)',
+  );
+  // A linha vai do ponto (1230 mm, altura gravada 1100) até o canto esquerdo (x = 0), na mesma altura, ±1 px.
+  const verticesAntes = await verticesDaFaixa(pagina);
+  const noPonto = await naVistaExata(pagina, 1230, 1100);
+  const noCanto = await naVistaExata(pagina, 0, 1100);
+  confere(
+    verticesAntes.length === 1 && verticesAntes[0].length === 2 && perto(verticesAntes[0][0], noPonto) && perto(verticesAntes[0][1], noCanto),
+    `51b. a linha do "Esquerda" vai do ponto (${noPonto}) ao canto esquerdo (${noCanto}) (${JSON.stringify(verticesAntes)})`,
+  );
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await pagina.waitForTimeout(400);
+  const depois = await pontoDeAgua(pagina);
+  confere(depois.altura === 900, `51b. "Confirmar" grava 900 (${depois.altura})`);
+  const projeto51b = await exportarProjeto(pagina);
+  const parede51b = projeto51b.paredes?.[depois.apoio.parede];
+  // Visto de dentro da sala (ao norte da parede), o canto esquerdo é o `inicio` quando ele está a leste (x maior).
+  const sentidoDoEsquerda = parede51b.inicio.x > parede51b.fim.x ? 'inicio' : 'fim';
+  confere(
+    sentidosDoCano(depois).length === 1 && depois.cano[0].trechos[0].sentido === sentidoDoEsquerda,
+    `51b. o "Esquerda" grava o sentido ${sentidoDoEsquerda} (parede de x ${parede51b.inicio.x} a ${parede51b.fim.x}) (${JSON.stringify(sentidosDoCano(depois))})`,
+  );
+});
+
+await bloco('51c tirar um caminho com curvas: a pergunta, "Voltar" mantém, "Tirar" tira e "Desfazer" devolve (registro do exemplo v29)', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setInputFiles('input[type=file]', [arquivo('exemplo-v29.axarq', await readFile(EXEMPLO_V29))]);
+  await esperarTexto(pagina, 'guardado neste aparelho', 30_000).catch(() => {});
+  await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
+  await pagina
+    .locator('article.projeto', { has: pagina.locator('h3:text-is("exemplo-v29")') })
+    .getByRole('button', { name: /^Abrir/ })
+    .click();
+  await pagina.waitForSelector('nav.abas', { timeout: 30_000 });
+  await clicarAba(pagina, 'Croqui');
+  await pagina.waitForSelector('svg.folha');
+  await ajustar(pagina);
+  await pagina.waitForTimeout(300);
+  // A parede vai de x 0 a 3200 mm, no y 0. O toque em (800, 60) cai no trecho dela, sem texto de cota por cima.
+  await abrirVistaEm(pagina, 800, 60);
+  const ponto = await pontoDeAgua(pagina);
+  confere(ponto !== null, '51c. o exemplo v29 tem o registro de água');
+  const id = ponto.id;
+  // A posição do ponto na vista (mm do canto esquerdo visto de dentro), pelo mesmo cálculo do bloco 32.
+  const parede51c = (await exportarProjeto(pagina)).paredes[ponto.apoio.parede];
+  const comprimento51c = Math.hypot(parede51c.fim.x - parede51c.inicio.x, parede51c.fim.y - parede51c.inicio.y);
+  const xDoPonto51c = posicaoNoInicio(parede51c, ponto.apoio.posicao, comprimento51c);
+  const faixa = pagina.locator(`svg.vista-da-parede g.tubulacao g[data-ponto="${id}"] polyline`);
+  confere((await faixa.count()) === 1, `51c. o caminho do registro aparece como uma faixa (${await faixa.count()})`);
+  confere(
+    (await faixa.getAttribute('points')).trim().split(/\s+/).length === 4,
+    `51c. a faixa tem quatro vértices (${await faixa.getAttribute('points')})`,
+  );
+  // Sem exportar daqui até o "Desfazer": a exportação troca de aba e fecha o painel.
+  const [x, y] = await pagina
+    .locator(`svg.vista-da-parede g.ponto-da-parede[data-ponto="${id}"] circle`)
+    .evaluate((c) => {
+      const r = c.getBoundingClientRect();
+      return [r.left + r.width / 2, r.top + r.height / 2];
+    });
+  await tocarPx(pagina, x, y);
+  await esperarPainel(pagina);
+  await ladoNoPainel(pagina, 'Cima').click();
+  await pagina.waitForTimeout(300);
+  confere(
+    (await textoDoPainel(pagina)).includes('Tirar o caminho com 2 curvas?'),
+    '51c. desligar "Cima" pergunta "Tirar o caminho com 2 curvas?"',
+  );
+  await botaoDoPainel(pagina, 'Voltar').click();
+  await pagina.waitForTimeout(600);
+  confere(
+    (await faixa.getAttribute('points')).trim().split(/\s+/).length === 4,
+    '51c. "Voltar" mantém o caminho: a faixa continua com quatro vértices',
+  );
+  // Os quatro vértices: o ponto, 500 para cima (até y 1600), 800 para a direita, e para cima até o teto (a mesma x).
+  const vertices51c = (await verticesDaFaixa(pagina, id))[0] ?? [];
+  const v0 = await naVistaExata(pagina, xDoPonto51c, 1100);
+  const v1 = await naVistaExata(pagina, xDoPonto51c, 1600);
+  const v2 = await naVistaExata(pagina, xDoPonto51c + 800, 1600);
+  const n0 = await naVistaExata(pagina, 0, 1600);
+  const n800 = await naVistaExata(pagina, 800, 1600);
+  confere(
+    vertices51c.length === 4 && perto(vertices51c[0], v0) && perto(vertices51c[1], v1) && perto(vertices51c[2], v2),
+    `51c. os vértices seguem o caminho: ponto, 500 para cima, 800 para a direita (${JSON.stringify(vertices51c)}; esperado ${JSON.stringify([v0, v1, v2])})`,
+  );
+  confere(
+    vertices51c.length === 4 &&
+      Math.abs((vertices51c[2][0] - vertices51c[1][0]) - (n800[0] - n0[0])) <= 1 &&
+      vertices51c[2][0] > vertices51c[1][0] &&
+      Math.abs(vertices51c[3][0] - v2[0]) <= 1,
+    '51c. o segundo trecho tem 800 mm (±1 px), vai para a direita, e o último sobe com a mesma x',
+  );
+  confere(
+    (await textoDoPainel(pagina)).includes('vai 800 para a direita'),
+    '51c. o painel diz "vai 800 para a direita" no caminho do "Cima"',
+  );
+  // "Voltar" devolve os campos. O registro do v29 fica numa parede solta (o painel diz "meça a partir da ponta
+  // esquerda"), sem canto direito: volta o canto esquerdo e a altura, e só eles.
+  const camposVoltaram = [];
+  for (const nome of ['Do canto esquerdo', 'Do canto direito', 'Altura do piso']) {
+    if ((await campoDoPainel(pagina, nome).count()) === 1) camposVoltaram.push(nome);
+  }
+  confere(
+    JSON.stringify(camposVoltaram) === JSON.stringify(['Do canto esquerdo', 'Altura do piso']),
+    `51c. "Voltar" devolve os campos da parede solta: canto esquerdo e altura (${JSON.stringify(camposVoltaram)})`,
+  );
+  await ladoNoPainel(pagina, 'Cima').click();
+  await pagina.waitForTimeout(300);
+  await botaoDoPainel(pagina, 'Tirar').click();
+  await pagina.waitForTimeout(400);
+  confere((await faixa.count()) === 0, '51c. "Tirar" tira o caminho: a faixa some');
+  confere(
+    (await painelDaVista(pagina).count()) === 1 && (await botaoDoPainel(pagina, 'Fechar').count()) === 1,
+    '51c. depois de "Tirar" o painel segue aberto com "Fechar"',
+  );
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pagina.waitForTimeout(300);
+  confere((await pontoDeAgua(pagina)).cano?.[0]?.trechos.length === 3, '51c. "Desfazer" devolve o caminho com 3 trechos');
+  const pergunta = async () => (await textoDoPainel(pagina)).includes('Tirar o caminho com 2 curvas?');
+
+  // Esc na pergunta é "Voltar": a pergunta sai, o painel fica e o "Cima" continua ligado.
+  await reabrirPonto(pagina, id);
+  await ladoNoPainel(pagina, 'Cima').click();
+  await pagina.waitForTimeout(600);
+  confere(await pergunta(), '51c. (Esc) "Cima" pergunta antes do Esc');
+  await pagina.keyboard.press('Escape');
+  await pagina.waitForTimeout(600);
+  confere(!(await pergunta()), '51c. Esc na pergunta tira a pergunta');
+  confere(
+    (await painelDaVista(pagina).count()) === 1 && (await ladoNoPainel(pagina, 'Cima').getAttribute('aria-pressed')) === 'true',
+    '51c. Esc na pergunta deixa o painel aberto com "Cima" ligado',
+  );
+  confere((await verticesDaFaixa(pagina, id))[0]?.length === 4, '51c. Esc na pergunta: o caminho continua com quatro vértices');
+
+  // Enter na pergunta não faz nada: a pergunta, o painel e o caminho ficam.
+  await ladoNoPainel(pagina, 'Cima').click();
+  await pagina.waitForTimeout(600);
+  confere(await pergunta(), '51c. (Enter) "Cima" pergunta antes do Enter');
+  await pagina.keyboard.press('Enter');
+  await pagina.waitForTimeout(400);
+  confere(
+    (await pergunta()) && (await painelDaVista(pagina).count()) === 1,
+    '51c. Enter na pergunta não faz nada: a pergunta e o painel ficam',
+  );
+  confere((await verticesDaFaixa(pagina, id))[0]?.length === 4, '51c. Enter na pergunta: o caminho continua com quatro vértices');
+
+  // Tocar no próprio ponto, com a pergunta na tela (depois dos 500 ms), mantém a pergunta.
+  await botaoDoPainel(pagina, 'Voltar').click();
+  await pagina.waitForTimeout(600);
+  await ladoNoPainel(pagina, 'Cima').click();
+  await pagina.waitForTimeout(600);
+  confere(await pergunta(), '51c. (ponto) "Cima" pergunta antes do toque no ponto');
+  const [xDoToque, yDoToque] = await centroDoPonto(pagina, id);
+  await tocarPx(pagina, xDoToque, yDoToque);
+  await pagina.waitForTimeout(400);
+  confere(await pergunta(), '51c. tocar no próprio ponto, com a pergunta na tela, mantém a pergunta');
+  await botaoDoPainel(pagina, 'Voltar').click();
+  await pagina.waitForTimeout(600);
+
+  // Toque duplo em "Cima" com um tipo armado: o primeiro põe a pergunta; o segundo, no mesmo lugar e logo depois, cai
+  // na vista e não põe ponto novo nem tira a pergunta (nos 500 ms depois de abrir).
+  if ((await painelDaVista(pagina).count()) > 0) {
+    const rotuloFechar = (await botaoDoPainel(pagina, 'Fechar').count()) > 0 ? 'Fechar' : 'Cancelar';
+    await botaoDoPainel(pagina, rotuloFechar).click();
+    await painelSumiu(pagina);
+  }
+  const pontosAntes = (await pontosDoProjeto(pagina)).length;
+  await armarTipo(pagina, 'Tomada baixa');
+  await reabrirPonto(pagina, id);
+  const circulosAntes = await pagina.locator('svg.vista-da-parede g.ponto-da-parede[data-ponto]').count();
+  const caixaCima = await ladoNoPainel(pagina, 'Cima').boundingBox();
+  await ladoNoPainel(pagina, 'Cima').click();
+  await tocarPx(pagina, caixaCima.x + caixaCima.width / 2, caixaCima.y + caixaCima.height / 2);
+  await pagina.waitForTimeout(400);
+  confere(await pergunta(), '51c. o toque duplo em "Cima", com o tipo armado, deixa a pergunta aberta');
+  confere(
+    (await pagina.locator('svg.vista-da-parede g.ponto-da-parede[data-ponto]').count()) === circulosAntes,
+    '51c. o toque duplo em "Cima", com o tipo armado, não põe ponto na vista',
+  );
+  await botaoDoPainel(pagina, 'Voltar').click();
+  await pagina.waitForTimeout(600);
+  confere(
+    (await pontosDoProjeto(pagina)).length === pontosAntes,
+    `51c. o toque duplo em "Cima" não põe ponto no projeto (antes ${pontosAntes})`,
+  );
+});
+
+// Os dois toques seguidos no centro de um botão (o segundo cai no que o rodapé vira, se o primeiro muda o painel).
+async function duploToqueNo(pagina, locator) {
+  const caixa = await locator.boundingBox();
+  const x = caixa.x + caixa.width / 2;
+  const y = caixa.y + caixa.height / 2;
+  await pagina.mouse.click(x, y);
+  await pagina.mouse.click(x, y);
+}
+
+// Abre o exemplo v29 na vista da parede de baixo, como o bloco 51c.
+async function abrirVistaDoV29(pagina) {
+  await pagina.setInputFiles('input[type=file]', [arquivo('exemplo-v29.axarq', await readFile(EXEMPLO_V29))]);
+  await esperarTexto(pagina, 'guardado neste aparelho', 30_000).catch(() => {});
+  await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
+  await pagina
+    .locator('article.projeto', { has: pagina.locator('h3:text-is("exemplo-v29")') })
+    .getByRole('button', { name: /^Abrir/ })
+    .click();
+  await pagina.waitForSelector('nav.abas', { timeout: 30_000 });
+  await clicarAba(pagina, 'Croqui');
+  await pagina.waitForSelector('svg.folha');
+  await ajustar(pagina);
+  await pagina.waitForTimeout(300);
+  // A parede vai de x 0 a 3200 mm, no y 0. O toque em (800, 60) cai no trecho dela, sem texto de cota por cima.
+  await abrirVistaEm(pagina, 800, 60);
+}
+
+// Toca no registro de água do exemplo v29 (o círculo do ponto na vista) e espera o painel dele.
+async function tocarRegistroDoV29(pagina, id) {
+  const [x, y] = await pagina
+    .locator(`svg.vista-da-parede g.ponto-da-parede[data-ponto="${id}"] circle`)
+    .evaluate((c) => {
+      const r = c.getBoundingClientRect();
+      return [r.left + r.width / 2, r.top + r.height / 2];
+    });
+  await tocarPx(pagina, x, y);
+  await esperarPainel(pagina);
+}
+
+await bloco('51f toque duplo na pergunta de tirar: "Voltar" e depois "Tirar" não apagam o ponto nem fecham o painel com 900 digitado (exemplo v29, 375x667, 402x714 e 1180x820)', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await abrirVistaDoV29(pagina);
+  const id = (await pontoDeAgua(pagina))?.id;
+  confere(id !== undefined, '51f. o exemplo v29 tem o registro de água');
+  for (const [largura, altura] of [
+    [375, 667],
+    [402, 714],
+    [1180, 820],
+  ]) {
+    const rotulo = `51f ${largura}x${altura}`;
+    await pagina.setViewportSize({ width: largura, height: altura });
+    await pagina.waitForTimeout(400);
+    if ((await painelDaVista(pagina).count()) === 0) await tocarRegistroDoV29(pagina, id);
+    await campoDoPainel(pagina, 'Altura do piso').click();
+    await digitarNoTeclado(pagina, '900');
+    // Desligar "Cima" (2 curvas) pergunta; toque duplo em "Voltar".
+    await ladoNoPainel(pagina, 'Cima').click();
+    await pagina.waitForTimeout(600);
+    confere((await textoDoPainel(pagina)).includes('Tirar o caminho com 2 curvas?'), `${rotulo}. "Cima" pergunta`);
+    await duploToqueNo(pagina, botaoDoPainel(pagina, 'Voltar'));
+    await pagina.waitForTimeout(600);
+    const faixa = pagina.locator(`svg.vista-da-parede g.tubulacao g[data-ponto="${id}"] polyline`);
+    confere(
+      (await pagina.locator(`svg.vista-da-parede g.ponto-da-parede[data-ponto="${id}"] circle`).count()) === 1,
+      `${rotulo}. o toque duplo em "Voltar" não apaga o ponto`,
+    );
+    confere(
+      (await painelDaVista(pagina).count()) === 1 && (await valorDoCampo(pagina, 'Altura do piso')) === '900',
+      `${rotulo}. o toque duplo em "Voltar" deixa o painel aberto com o 900 (${(await textoDoPainel(pagina)).slice(0, 120)})`,
+    );
+    confere(
+      (await faixa.count()) === 1 && (await faixa.getAttribute('points')).trim().split(/\s+/).length === 4,
+      `${rotulo}. o toque duplo em "Voltar" mantém o caminho (quatro vértices)`,
+    );
+    // Desligar "Cima" de novo pergunta; toque duplo em "Tirar".
+    await ladoNoPainel(pagina, 'Cima').click();
+    await pagina.waitForTimeout(600);
+    confere((await textoDoPainel(pagina)).includes('Tirar o caminho com 2 curvas?'), `${rotulo}. "Cima" pergunta de novo`);
+    await duploToqueNo(pagina, botaoDoPainel(pagina, 'Tirar'));
+    await pagina.waitForTimeout(600);
+    confere(
+      (await painelDaVista(pagina).count()) === 1 && (await valorDoCampo(pagina, 'Altura do piso')) === '900',
+      `${rotulo}. o toque duplo em "Tirar" não fecha o painel nem perde o 900 (${(await textoDoPainel(pagina)).slice(0, 120)})`,
+    );
+    confere(
+      (await pagina.locator(`svg.vista-da-parede g.ponto-da-parede[data-ponto="${id}"] circle`).count()) === 1,
+      `${rotulo}. o toque duplo em "Tirar" não apaga o ponto`,
+    );
+    confere((await faixa.count()) === 0, `${rotulo}. "Tirar" tira o caminho: a faixa some`);
+    // Volta ao registro com o caminho, sem alterar o projeto para a próxima medida.
+    await botaoDaVista(pagina, 'Desfazer').click();
+    await pagina.waitForTimeout(400);
+  }
+});
+
+await bloco('51d ponto novo: sem a seção da tubulação; depois do "Confirmar", o ponto gravado mostra a seção com os quatro lados', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Ponto novo sem tubulação');
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  await armarTipo(pagina, 'Registro de água');
+  await tocarNaVista(pagina, 1234, 500);
+  await esperarPainel(pagina);
+  confere(!(await textoDoPainel(pagina)).includes(SECAO_DA_TUBULACAO), '51d. o ponto novo não mostra "A tubulação passa por:"');
+  await campoDoPainel(pagina, 'Do canto esquerdo').click();
+  await digitarNoTeclado(pagina, '1230');
+  confere(
+    (await painelDaVista(pagina).locator('.tubulacao-do-ponto').count()) === 0,
+    '51d. o ponto novo não tem a seção da tubulação',
+  );
+  confere((await botaoDoPainel(pagina, 'Cancelar').count()) === 1, '51d. o rodapé do ponto novo diz "Cancelar"');
+  await campoDoPainel(pagina, 'Altura do piso').click();
+  await digitarNoTeclado(pagina, '1100');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '51d. "Confirmar" grava o ponto e fecha o painel');
+  await pagina.waitForTimeout(300);
+  await tocarNaVista(pagina, 1230, 1100);
+  await esperarPainel(pagina);
+  confere((await textoDoPainel(pagina)).includes(SECAO_DA_TUBULACAO), '51d. depois do "Confirmar", o ponto gravado mostra a seção');
+  confere(
+    (await painelDaVista(pagina).locator('.lados-da-tubulacao button').count()) === 4,
+    '51d. o ponto gravado tem os quatro lados',
+  );
+});
+
+await bloco('51e registro gravado no celular: o painel inteiro na janela, os quatro lados numa linha com 44 px ou mais, a legenda sem cobrir a folha (402 x 714, 375 x 667 e 1180 x 820)', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Tubulação no celular');
+  await registroDeAguaGravado(pagina);
+  await tocarNaVista(pagina, 1230, 1100);
+  await esperarPainel(pagina);
+  await ladoNoPainel(pagina, 'Cima').click();
+  await pagina.waitForTimeout(300);
+  await ladoNoPainel(pagina, 'Baixo').click();
+  await pagina.waitForTimeout(300);
+  for (const [largura, altura] of [
+    [402, 714],
+    [375, 667],
+    [1180, 820],
+  ]) {
+    const rotulo = `51e ${largura}x${altura}`;
+    await pagina.setViewportSize({ width: largura, height: altura });
+    await pagina.waitForTimeout(600);
+    if ((await painelDaVista(pagina).count()) === 0) {
+      await tocarNaVista(pagina, 1230, 1100);
+      await esperarPainel(pagina);
+    }
+    await conferirCabeNaTela(pagina, rotulo);
+    const medidas = await pagina.evaluate(() => {
+      const painel = document.querySelector('section.painel-croqui')?.getBoundingClientRect();
+      const folha = document.querySelector('.folha-caixa')?.getBoundingClientRect();
+      const legenda = document.querySelector('section.vista-parede p.legenda-da-tubulacao')?.getBoundingClientRect();
+      const contador = document.querySelector('section.vista-parede .contador-medidas')?.getBoundingClientRect();
+      const lados = [...document.querySelectorAll('.lados-da-tubulacao button')].map((b) => b.getBoundingClientRect());
+      const cabe = (r) => r && r.left >= -1 && r.top >= -1 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1;
+      const cruza = (a, b) => a && b && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+      return {
+        painelCabe: cabe(painel),
+        semRolagemLateral: document.documentElement.scrollWidth <= innerWidth,
+        ladosNumaLinha: lados.length === 4 && lados.every((r) => Math.abs(r.top - lados[0].top) <= 1),
+        ladosMinimo: lados.length ? Math.min(...lados.map((r) => r.height)) : 0,
+        textoCabe: [...document.querySelectorAll('.lados-da-tubulacao button')].every((b) => b.scrollWidth <= b.clientWidth),
+        ladosCabem: lados.length === 4 && lados.every((r) => r.left >= -1 && r.right <= innerWidth + 1),
+        legendaSemCobrirFolha: Boolean(legenda && folha && legenda.top >= folha.bottom - 1),
+        legendaSemContador: !cruza(legenda, contador),
+      };
+    });
+    confere(medidas.painelCabe, `${rotulo}: o painel inteiro na janela`);
+    confere(medidas.semRolagemLateral, `${rotulo}: sem rolagem lateral`);
+    confere(medidas.ladosNumaLinha, `${rotulo}: os quatro lados numa linha`);
+    confere(medidas.ladosMinimo >= 44 && medidas.ladosCabem, `${rotulo}: os quatro lados com 44 px ou mais e dentro da janela (${medidas.ladosMinimo.toFixed(1)} px)`);
+    confere(medidas.textoCabe, `${rotulo}: o nome de cada lado cabe no botão`);
+    for (const nome of ['Fechar', 'Apagar', 'Confirmar']) {
+      const caixa = await botaoDoPainel(pagina, nome).boundingBox();
+      confere(
+        caixa !== null && caixa.x >= -1 && caixa.y >= -1 && caixa.x + caixa.width <= largura + 1 && caixa.y + caixa.height <= altura + 1,
+        `${rotulo}: "${nome}" inteiro na janela`,
+      );
+    }
+    confere(medidas.legendaSemCobrirFolha, `${rotulo}: a legenda fica embaixo da folha, sem cobri-la`);
+    confere(medidas.legendaSemContador, `${rotulo}: a legenda não cobre o contador`);
+    await capturar(pagina, `parede-51-${largura}.png`);
+  }
+}, { escala: 2 });
+
+// ---- Legenda nos outros dois estados (Q3d, item 4): sem ponto, não há legenda; com tomada com altura e sem caminho,
+// a frase "Sem faixa…". ----
+const LEGENDA_SEM_FAIXA_51 = 'Sem faixa não quer dizer que está livre.';
+
+await bloco('51 legenda: sem ponto não há legenda; tomada com altura e sem caminho mostra a frase "Sem faixa…"', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Legenda sem faixa');
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  confere(
+    (await pagina.locator('section.vista-parede p.legenda-da-tubulacao').count()) === 0,
+    '51. legenda. parede sem ponto: a vista não tem legenda',
+  );
+  await armarTipo(pagina, 'Tomada baixa');
+  await tocarNaVista(pagina, 1234, 500);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Do canto esquerdo').click();
+  await digitarNoTeclado(pagina, '1230');
+  await campoDoPainel(pagina, 'Altura do piso').click();
+  await digitarNoTeclado(pagina, '1100');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '51. legenda. "Confirmar" grava a tomada com altura');
+  await pagina.waitForTimeout(300);
+  confere(
+    (await pagina.locator('section.vista-parede p.legenda-da-tubulacao').innerText()) === LEGENDA_SEM_FAIXA_51,
+    '51. legenda. tomada com altura e sem caminho: a frase "Sem faixa não quer dizer que está livre."',
+  );
+});
+
+// ---- Bloco 51g (Q3d, item 4): o registro no celular (375 x 667 e 402 x 714), com "Cima" e "Baixo", e um ponto sem
+// altura com "Baixo" (sem rolar a seção, a linha e a frase). ----
+const SEM_ALTURA_51 = 'Sem a altura do ponto, a tubulação não é desenhada.';
+const TELAS_51G = [
+  [375, 667],
+  [402, 714],
+];
+
+async function corpo51g(contexto, erros, largura, altura) {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setViewportSize({ width: largura, height: altura });
+  await pagina.waitForTimeout(300);
+  const rotulo = `51g ${largura}x${altura}`;
+  await novoProjeto(pagina, `Tubulação no celular ${largura}`);
+  await registroDeAguaGravado(pagina);
+  await tocarNaVista(pagina, 1230, 1100);
+  await esperarPainel(pagina);
+  await ladoNoPainel(pagina, 'Cima').click();
+  await pagina.waitForTimeout(300);
+  await ladoNoPainel(pagina, 'Baixo').click();
+  await pagina.waitForTimeout(300);
+  await botaoDoPainel(pagina, 'Fechar').click();
+  confere(await painelSumiu(pagina), `${rotulo}. "Fechar" fecha o painel`);
+  await pagina.waitForTimeout(400);
+  const idRegistro = (await pontoDeAgua(pagina)).id;
+  const caixas = await caixasDasFaixas(pagina, idRegistro);
+  const folha = await pagina.evaluate(() => {
+    const r = document.querySelector('.folha-caixa')?.getBoundingClientRect();
+    return r ? { l: r.left, t: r.top, r: r.right, b: r.bottom } : null;
+  });
+  confere(caixas.length === 2, `${rotulo}. duas faixas, uma por lado (${caixas.length})`);
+  confere(
+    caixas.every((c) => c.bottom - c.top > 0),
+    `${rotulo}. as duas faixas têm altura (${JSON.stringify(caixas.map((c) => [c.top, c.bottom]))})`,
+  );
+  confere(
+    folha !== null &&
+      caixas.every((c) => c.left >= folha.l - 1 && c.right <= folha.r + 1 && c.top >= folha.t - 1 && c.bottom <= folha.b + 1),
+    `${rotulo}. as duas faixas dentro da folha (${JSON.stringify(caixas)}; folha ${JSON.stringify(folha)})`,
+  );
+  confere(
+    (await pagina.locator('section.vista-parede p.legenda-da-tubulacao').innerText()) === LEGENDA_COM_FAIXA_51,
+    `${rotulo}. a legenda com faixa aparece`,
+  );
+  // A captura é da própria vista (o `svg`): depois de "Fechar" a folha fica embaixo da tela, e a página inteira não mostra as faixas.
+  await pagina
+    .locator('svg.vista-da-parede')
+    .screenshot({ path: join(CAPTURAS, `parede-51g-${largura}.png`) })
+    .catch((erro) => confere(false, `captura parede-51g-${largura}.png falhou: ${erro.message}`));
+
+  // Um ponto sem altura: a tomada nasce sem altura (Confirmar sem digitar a altura).
+  await armarTipo(pagina, 'Tomada baixa');
+  await tocarNaVista(pagina, 2600, 500);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Do canto esquerdo').click();
+  await digitarNoTeclado(pagina, '2600');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), `${rotulo}. "Confirmar" grava a tomada sem altura`);
+  await pagina.waitForTimeout(400);
+  const projetoSem = await exportarProjeto(pagina);
+  const [idSem] = Object.entries(projetoSem.pontos ?? {}).find(([, p]) => p.tipo === 'tomada_baixa' && p.altura == null) ?? [];
+  confere(idSem !== undefined, `${rotulo}. a tomada gravada não tem altura`);
+  // Abre com o teclado (o campo da altura está em edição), como um ponto sem altura.
+  const [xSem, ySem] = await centroDoPonto(pagina, idSem);
+  await tocarPx(pagina, xSem, ySem);
+  await esperarPainel(pagina);
+  await pagina.waitForTimeout(300);
+  confere(
+    (await pagina.getByRole('group', { name: 'Teclado da medida' }).count()) === 1,
+    `${rotulo}. o ponto sem altura abre com o teclado`,
+  );
+  // Rola o miolo até a seção da tubulação e liga "Baixo": a rolagem não muda, a linha e a frase aparecem.
+  await pagina.evaluate(() => {
+    const miolo = document.querySelector('section.painel-croqui .painel-miolo');
+    if (miolo) miolo.scrollTop = miolo.scrollHeight;
+  });
+  await pagina.waitForTimeout(200);
+  const secaoNaVista = await pagina.evaluate(() => {
+    const miolo = document.querySelector('section.painel-croqui .painel-miolo');
+    const secao = document.querySelector('section.painel-croqui .tubulacao-do-ponto');
+    if (!miolo || !secao) return false;
+    const m = miolo.getBoundingClientRect();
+    const s = secao.getBoundingClientRect();
+    return s.top >= m.top - 1 && s.bottom <= m.bottom + 1;
+  });
+  confere(secaoNaVista, `${rotulo}. a seção da tubulação fica à vista no miolo, depois de rolar`);
+  const rolagemAntes = await pagina.evaluate(() => document.querySelector('section.painel-croqui .painel-miolo').scrollTop);
+  await ladoNoPainel(pagina, 'Baixo').click();
+  await pagina.waitForTimeout(400);
+  const rolagemDepois = await pagina.evaluate(() => document.querySelector('section.painel-croqui .painel-miolo').scrollTop);
+  confere(
+    Math.abs(rolagemDepois - rolagemAntes) <= 1,
+    `${rotulo}. "Baixo" não muda a rolagem do miolo (${rolagemAntes} para ${rolagemDepois})`,
+  );
+  confere(
+    (await linhasDaTubulacao(pagina)).includes('Baixo: desce até o piso'),
+    `${rotulo}. a linha "Baixo: desce até o piso" aparece (${JSON.stringify(await linhasDaTubulacao(pagina))})`,
+  );
+  confere((await textoDoPainel(pagina)).includes(SEM_ALTURA_51), `${rotulo}. a frase "${SEM_ALTURA_51}" aparece`);
+}
+
+for (const [largura, altura] of TELAS_51G) {
+  await bloco(
+    `51g registro de água no celular ${largura} x ${altura}: "Cima" e "Baixo" com duas faixas na folha e a legenda; ponto sem altura com "Baixo" sem rolar e a frase SEM_ALTURA`,
+    (contexto, erros) => corpo51g(contexto, erros, largura, altura),
+    { escala: 2 },
+  );
+}
 
 await navegador.close();
 servidor.close();

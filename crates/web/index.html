@@ -507,6 +507,14 @@
         .desenho-da-parede { pointer-events: none; }
         .cota-chamada { stroke: var(--texto); stroke-width: 0.8; fill: none; }
         .ponto-da-parede circle { fill: var(--azul); stroke: #fff; stroke-width: 2; }
+        .tubulacao { pointer-events: none; }
+        .faixa-da-tubulacao { fill: none; stroke: var(--azul); stroke-opacity: 0.45; stroke-width: 10px; stroke-dasharray: 14 8; stroke-linejoin: round; }
+        .faixa-da-tubulacao.passa { stroke: #b45309; }
+        .tubulacao-texto { font-size: 14px; fill: #8a4b00; stroke: #fff; stroke-width: 4px; paint-order: stroke; stroke-linejoin: round; }
+        .legenda-da-tubulacao { font-size: 14px; margin: 8px 0 0; color: #5a5a55; overflow-wrap: anywhere; }
+        .lados-da-tubulacao { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 6px 0; }
+        .lados-da-tubulacao .escolha { padding-inline: 2px; min-width: 0; font-size: 15px; }
+        .tubulacao-do-ponto { display: grid; gap: 4px; }
         .ponto-texto { font-size: 16px; fill: var(--texto); stroke: #fff; stroke-width: 4px; paint-order: stroke; stroke-linejoin: round; }
         .guia-da-parede { stroke: #b45309; stroke-width: 2; stroke-dasharray: 6 4; fill: none; }
         .miniatura-da-parede { position: absolute; top: 12px; right: 12px; z-index: 1; width: 176px; height: 116px; background: #fff; border: 1px solid #d8d2c4; border-radius: 6px; pointer-events: none; }

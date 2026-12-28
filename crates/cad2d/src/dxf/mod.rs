@@ -527,6 +527,21 @@ mod testes {
         let _ = std::fs::remove_dir_all(&pasta);
     }
 
+    // O arquivo que cresce depois da conferência: `/proc/self/status` diz tamanho 0 nos metadados
+    // e tem mais de 10 bytes. Só o `take` faz a leitura parar em 11 bytes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn arquivo_que_passa_do_limite_durante_a_leitura_e_recusado() {
+        let erro = ler_bytes_do_arquivo(Path::new("/proc/self/status"), 10).unwrap_err();
+        assert_eq!(
+            erro,
+            ErroDxf::ArquivoGrande {
+                tamanho: 11,
+                limite: 10
+            }
+        );
+    }
+
     #[test]
     fn mensagem_de_arquivo_grande_com_um_byte_a_mais_diz_mais_de_o_limite() {
         let erro = ErroDxf::ArquivoGrande {

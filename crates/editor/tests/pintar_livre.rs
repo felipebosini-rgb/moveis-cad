@@ -2134,18 +2134,37 @@ fn painel_mostra_a_cor_da_foto_para_material_sem_cor_e_a_cadastrada_fica() {
 fn pintar_com_material_sem_cor_grava_a_cor_da_foto_na_tinta() {
     let pasta = Pasta::nova("tinta-foto");
     let (mut s, acervo, m, id) = sessao_com_caixa_e_acervo(&pasta);
+    // A cena já existe quando o material chega: a face pintada tem de aparecer nela com a cor do painel.
+    s.cena_da_obra();
     let carvalho = s
         .por_acervo_no_balde(&acervo, "ambientcg/Wood049")
         .expect("traz do acervo e põe no balde");
-    clicar_no_ponto(
-        &mut s,
-        id,
-        centro_da_face(&m, face_onde(&m, |_| true)),
-        Modificadores::NENHUM,
-    );
+    let face = face_de_cima(&m);
+    clicar_no_ponto(&mut s, id, centro_da_face(&m, face), Modificadores::NENHUM);
     assert_eq!(faces_com_material(&s, id, carvalho).len(), 1);
     let cor = cor_da_entrada_da_tinta(&s, id, carvalho);
     assert!(perto(cor, [40, 40, 40], 1), "cor da tinta gravada: {cor:?}");
+
+    let painel = cor_no_painel(&s, carvalho);
+    let cena = s.cena_da_obra();
+    let objeto = cena
+        .objetos
+        .iter()
+        .find(|o| o.referencia == ReferenciaObjeto::ModeloLivre { objeto: id })
+        .expect("modelo livre na cena");
+    let de_cima = triangulos_de_cima(&objeto.malha);
+    assert_eq!(
+        de_cima.len(),
+        2,
+        "a face de cima é um retângulo: dois triângulos"
+    );
+    for i in de_cima {
+        assert_eq!(
+            objeto.malha.cores[i],
+            [painel[0], painel[1], painel[2], 255],
+            "triângulo da face pintada na cena, com a cor do painel"
+        );
+    }
 }
 
 #[test]

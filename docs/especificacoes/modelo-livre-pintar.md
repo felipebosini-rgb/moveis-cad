@@ -28,6 +28,9 @@ Como o Pintar aplica material nas faces, o que o arquivo guarda e o que a vista 
 - Cor, foto e tamanho vêm do material do projeto, lidos ao montar a cena. Trocar um deles no projeto muda a face sem refazer a malha, porque a malha guarda a referência ao material e não a cor.
 - Foto: em tamanho real, com a medida cadastrada no material (`aparencia.tamanho_mm`); sem ela, a do tipo de material (`vista3d::cena::tamanho_padrao_da_foto`). É a mesma regra da chapa.
 - Material apagado do projeto: a face usa a aparência de reserva da malha (a cor de reserva).
+- Piso e forro do cômodo têm cor fixa (`COR_PISO` e `COR_FORRO`, em `obra.rs`) e não mudam com o material.
+- No iPad (`web`), a cena é montada sem as fotos (`CenaVista::montar`, sem imagens do catálogo): lá a face pintada continua com a cor do nome, como antes.
+- A média de cada foto é calculada uma vez e fica no cache do processo (`cor_media`), na primeira montagem da cena que a usa.
 
 ## O veio
 

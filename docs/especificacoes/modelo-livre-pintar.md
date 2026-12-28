@@ -30,7 +30,7 @@ Como o Pintar aplica material nas faces, o que o arquivo guarda e o que a vista 
 - Material apagado do projeto: a face usa a aparência de reserva da malha (a cor de reserva).
 - Piso e forro do cômodo têm cor fixa (`COR_PISO` e `COR_FORRO`, em `obra.rs`) e não mudam com o material.
 - No iPad (`web`), a cena é montada sem as fotos (`CenaVista::montar`, sem imagens do catálogo): lá a face pintada continua com a cor do nome, como antes.
-- A média de cada foto é calculada uma vez e fica no cache do processo (`cor_media`), na primeira montagem da cena que a usa.
+- A média de cada foto é calculada uma vez, ao abrir o projeto (`vista3d::cena::preparar_cores_das_fotos`) ou ao trazer o material, e fica guardada no cache do processo (`cor_media`) até fechar o programa.
 
 ## O veio
 

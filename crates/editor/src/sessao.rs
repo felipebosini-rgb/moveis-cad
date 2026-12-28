@@ -1390,6 +1390,13 @@ impl Sessao {
             }
         }
         s.invalidar_cena();
+        // As médias das fotos saem em paralelo aqui, na thread da abertura, inclusive as dos materiais
+        // sem uso, para ligar o Pintar não parar a tela.
+        vista3d::cena::preparar_cores_das_fotos(
+            &s.projeto,
+            &s.imagens,
+            s.chaves_das_texturas.get_mut(),
+        );
         s.enquadrar_tudo();
         s.atualizar_malhas_livres();
         for (nome, motivo) in s.modelos_livres_ilegiveis() {

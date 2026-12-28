@@ -2187,3 +2187,22 @@ fn pintar_com_material_de_cor_cadastrada_grava_a_cadastrada() {
     assert_eq!(faces_com_material(&s, id, tinta_a).len(), 1);
     assert_eq!(cor_da_entrada_da_tinta(&s, id, tinta_a), [10, 20, 30]);
 }
+
+/// Abrir o projeto precisa encher o cache das médias das fotos antes de enquadrar, para o Pintar não
+/// parar a tela ao ser ligado. O teste lê o fonte de `sessao.rs`: a chamada existe uma vez e vem antes
+/// do primeiro `s.enquadrar_tudo();` que a segue.
+#[test]
+fn abrir_o_projeto_prepara_as_cores_das_fotos_antes_de_enquadrar() {
+    let fonte = include_str!("../src/sessao.rs");
+    const CHAMADA: &str = "vista3d::cena::preparar_cores_das_fotos(";
+    assert_eq!(
+        fonte.matches(CHAMADA).count(),
+        1,
+        "a abertura chama o preparo das cores uma vez"
+    );
+    let posicao_da_chamada = fonte.find(CHAMADA).expect("a chamada existe");
+    assert!(
+        fonte[posicao_da_chamada..].contains("s.enquadrar_tudo();"),
+        "depois do preparo a abertura enquadra a vista"
+    );
+}

@@ -2,8 +2,11 @@ name: wasm
 
 # Os núcleos (modelo, chapas, importador, vista3d, editor) não podem depender de nada do
 # sistema: este fluxo confere que eles compilam para o navegador.
+# Fechar ou mesclar o PR abre uma rodada vazia (o `if` de cada job deixa todos de fora): ela só serve para cancelar a que
+# estava rodando. A conferência vale na `main`.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     paths-ignore: ['**.md', 'docs/**']
   push:
     branches: [main]
@@ -12,10 +15,10 @@ on:
 permissions:
   contents: read
 
-# Num PR, um envio novo cancela a rodada do envio anterior. Na main cada commit tem o próprio grupo
+# Num PR, um envio novo cancela a rodada do envio anterior (o grupo é o número do PR, que sobrevive à mescla). Na main cada commit tem o próprio grupo
 # (`github.sha`), então uma mescla não cancela a conferência da mescla anterior.
 concurrency:
-  group: wasm-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: wasm-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Economia de disco, como no ci.yml: sem estas três, o `target` dos testes de GPU enche o disco do runner e o job cai
@@ -27,6 +30,7 @@ env:
 
 jobs:
   nucleos-em-wasm:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -54,6 +58,7 @@ jobs:
   vista3d-gpu:
     # Imagem 24.04 e Rust 1.97, como o resto do CI: o lavapipe de outra versão do Mesa dá resultado
     # diferente nos raios de casos hostis (a conferência GPU x CPU falha só no runner novo).
+    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

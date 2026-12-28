@@ -1702,6 +1702,14 @@ pub struct InstanciaDeMalha {
     pub transformacao: Transformacao,
 }
 
+/// Uma peça (um nó do arquivo) de uma decoração importada: o nome e os triângulos dela na malha do objeto.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PecaDoObjeto {
+    /// O nome do nó ou, se ele não tem, o do primeiro pai com nome. Vazio se nenhum tem.
+    pub nome: String,
+    pub triangulos: Range<u32>,
+}
+
 /// Um objeto selecionável da cena.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObjetoVista {
@@ -1738,6 +1746,9 @@ pub struct ObjetoVista {
     /// Dica para o desenho: as cópias rígidas de trechos desta malha (ver [`GrupoInterno`]). O desenho
     /// confere cada cópia antes de usar. Vazio em quem não é decoração de cópia única.
     pub grupos_internos: Vec<GrupoInterno>,
+    /// As peças de uma decoração importada, em ordem, cobrindo a malha inteira; vazio nos outros objetos.
+    /// Só o teto de triângulos usa: as cópias do mesmo modelo dividem a lista.
+    pub pecas: Arc<[PecaDoObjeto]>,
 }
 
 /// Todos os objetos desenháveis. O id de cada um é a posição na lista mais 1.
@@ -1815,6 +1826,7 @@ impl CenaVista {
             soltas: Vec::new(),
             afastamento_do_desenho_mm: 0.0,
             grupos_internos: Vec::new(),
+            pecas: Arc::default(),
         });
         id
     }
@@ -1884,6 +1896,7 @@ impl CenaVista {
             soltas: Vec::new(),
             afastamento_do_desenho_mm: 0.0,
             grupos_internos: Vec::new(),
+            pecas: Arc::default(),
         });
         id
     }
@@ -2794,7 +2807,9 @@ impl CenaVista {
                 },
             )
         };
-        let mut bases_por_chave: HashMap<ChaveBase, Option<IdMalhaBase>> = HashMap::new();
+        // A malha-base de cada chave e as peças dela (`None` = malha vazia, sem base).
+        type BaseDaChave = Option<(IdMalhaBase, Arc<[PecaDoObjeto]>)>;
+        let mut bases_por_chave: HashMap<ChaveBase, BaseDaChave> = HashMap::new();
         for (id_malha, objeto, chave_base) in decoracoes {
             let Some(importada) = importadas.get(&chave_base.0) else {
                 continue;
@@ -2809,18 +2824,23 @@ impl CenaVista {
                     continue;
                 }
                 let grupos = grupos_internos(&trechos, &transformacao);
-                cena.adicionar_decoracao_unica(
+                let pecas = pecas_dos_trechos(importada, &trechos);
+                let id = cena.adicionar_decoracao_unica(
                     referencia,
                     objeto.nome.clone(),
                     malha_local,
                     &transformacao,
                     grupos,
-                )
+                );
+                if let Some(o) = cena.objetos.last_mut() {
+                    o.pecas = pecas;
+                }
+                id
             } else {
-                let base = if let Some(&existente) = bases_por_chave.get(&chave_base) {
-                    existente
+                let base = if let Some(existente) = bases_por_chave.get(&chave_base) {
+                    existente.clone()
                 } else {
-                    let (malha_local, _) = malha_local_da_decoracao(
+                    let (malha_local, trechos) = malha_local_da_decoracao(
                         &mut cena,
                         importada,
                         objeto.recurso,
@@ -2829,20 +2849,25 @@ impl CenaVista {
                     let registrada = if malha_local.triangulos.is_empty() {
                         None
                     } else {
-                        Some(cena.registrar_malha_base(malha_local))
+                        let pecas = pecas_dos_trechos(importada, &trechos);
+                        Some((cena.registrar_malha_base(malha_local), pecas))
                     };
-                    bases_por_chave.insert(chave_base, registrada);
+                    bases_por_chave.insert(chave_base, registrada.clone());
                     registrada
                 };
-                let Some(base) = base else {
+                let Some((base, pecas)) = base else {
                     continue;
                 };
-                cena.adicionar_instancia_decoracao(
+                let id = cena.adicionar_instancia_decoracao(
                     referencia,
                     objeto.nome.clone(),
                     base,
                     transformacao,
-                )
+                );
+                if let Some(o) = cena.objetos.last_mut() {
+                    o.pecas = pecas;
+                }
+                id
             };
             // Para os passes da IA: cada decoração é o seu próprio grupo, com rótulo único (o
             // mesmo conjunto dos móveis: uma decoração "Balcão" não cai no grupo do móvel
@@ -4034,6 +4059,7 @@ fn malha_da_decoracao(
         if depois > antes {
             trechos.push(TrechoDeNo {
                 triangulos: antes..depois,
+                no: i,
                 malha: indice_malha,
                 corpos_ocultos,
                 matriz: m,
@@ -4048,9 +4074,40 @@ fn malha_da_decoracao(
 #[derive(Clone, Debug)]
 struct TrechoDeNo {
     triangulos: Range<u32>,
+    /// Índice do nó em `importada.nos` (para o nome da peça, ver [`pecas_dos_trechos`]).
+    no: usize,
     malha: usize,
     corpos_ocultos: Vec<usize>,
     matriz: Mat4,
+}
+
+/// Nome de um nó para a peça: o dele, sem espaços nas pontas, ou o do primeiro pai com nome (sobe
+/// no máximo `nos.len()` passos, para um arquivo com ciclo de pais não travar). Vazio se nenhum tem
+/// nome; índice inválido também devolve vazio.
+fn nome_da_peca(importada: &CenaImportada, no: usize) -> String {
+    let mut atual = Some(no);
+    for _ in 0..importada.nos.len() {
+        let Some(i) = atual else { break };
+        let Some(n) = importada.nos.get(i) else {
+            break;
+        };
+        if let Some(nome) = n.nome.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return nome.to_string();
+        }
+        atual = n.pai;
+    }
+    String::new()
+}
+
+/// As peças de uma decoração: um [`PecaDoObjeto`] por trecho, na ordem dos trechos (a da malha montada).
+fn pecas_dos_trechos(importada: &CenaImportada, trechos: &[TrechoDeNo]) -> Arc<[PecaDoObjeto]> {
+    trechos
+        .iter()
+        .map(|t| PecaDoObjeto {
+            nome: nome_da_peca(importada, t.no),
+            triangulos: t.triangulos.clone(),
+        })
+        .collect()
 }
 
 /// Bases tentadas em cada balde de [`grupos_internos`]. O que sobra no balde fica direto, sem grupo.
@@ -4740,6 +4797,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         let inicio = (i * 24) as u32;
         TrechoDeNo {
             triangulos: inicio..inicio + 24,
+            no: i,
             malha: 0,
             corpos_ocultos: Vec::new(),
             matriz,
@@ -4918,6 +4976,56 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         let cena = CenaVista::montar(&projeto, &cenas_do_recurso(recurso, cena_de_dois_nos()));
         assert_eq!(cena.objetos.len(), 2);
         assert!(cena.objetos.iter().all(|o| o.grupos_internos.is_empty()));
+    }
+
+    #[test]
+    fn decoracao_unica_com_dois_nos_tem_duas_pecas_na_ordem_dos_nos() {
+        let (projeto, recurso) = projeto_de_decoracoes(&[Transformacao::identidade()]);
+        let cena = CenaVista::montar(&projeto, &cenas_do_recurso(recurso, cena_de_dois_nos()));
+        assert_eq!(cena.objetos.len(), 1);
+        let faixas: Vec<Range<u32>> = cena.objetos[0]
+            .pecas
+            .iter()
+            .map(|p| p.triangulos.clone())
+            .collect();
+        assert_eq!(faixas, vec![0..24, 24..48]);
+    }
+
+    #[test]
+    fn duas_copias_do_mesmo_modelo_dividem_a_mesma_lista_de_pecas() {
+        let posicoes = [
+            Transformacao::translacao(0.0, 0.0, 0.0),
+            Transformacao::translacao(1000.0, 0.0, 0.0),
+        ];
+        let (projeto, recurso) = projeto_de_decoracoes(&posicoes);
+        let cena = CenaVista::montar(&projeto, &cenas_do_recurso(recurso, cena_de_dois_nos()));
+        assert_eq!(cena.objetos.len(), 2);
+        assert_eq!(cena.objetos[0].pecas.len(), 2);
+        assert!(Arc::ptr_eq(&cena.objetos[0].pecas, &cena.objetos[1].pecas));
+    }
+
+    #[test]
+    fn nome_da_peca_sobe_pelo_pai_e_termina_com_ciclo_de_pais() {
+        let mut c = cena_com_nos(&[
+            afim(IDENTIDADE_3X3, [0.0; 3]),
+            afim(IDENTIDADE_3X3, [0.0; 3]),
+        ]);
+        c.nos[0].nome = Some(" Casa ".into());
+        c.nos[1].nome = None;
+        c.nos[1].pai = Some(0);
+        assert_eq!(nome_da_peca(&c, 1), "Casa");
+        // Nome só com espaços não conta: sobe pelo pai.
+        c.nos[1].nome = Some("  ".into());
+        assert_eq!(nome_da_peca(&c, 1), "Casa");
+        c.nos[1].nome = Some("Cortina".into());
+        assert_eq!(nome_da_peca(&c, 1), "Cortina");
+        // Ciclo de pais sem nome: vazio, e a função termina.
+        c.nos[0].nome = None;
+        c.nos[0].pai = Some(1);
+        c.nos[1].nome = None;
+        assert_eq!(nome_da_peca(&c, 1), "");
+        // Índice que não existe: vazio.
+        assert_eq!(nome_da_peca(&c, 99), "");
     }
 
     #[test]

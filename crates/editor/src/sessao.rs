@@ -974,9 +974,11 @@ pub struct Sessao {
     caixas_p99_em_cache: Option<CaixasP99EmCache>,
     /// Quantas vezes as caixas P99 foram calculadas (para testar que não se recalculam a cada quadro).
     caixas_p99_calculos: u64,
-    /// Cache de [`crate::peso::PesoDoProjeto`] por geração `(versao_do_projeto, geracao_peso_aux)`.
+    /// Cache de [`crate::peso::PesoDoProjeto`] por geração `(versao_do_projeto, geracao_peso_aux,
+    /// se havia cena completa montada)`: o peso sem cena conta por nó e não desconta o que a montagem descarta
+    /// (triângulo degenerado), então não pode valer depois que a cena é montada.
     #[allow(clippy::type_complexity)]
-    peso_em_cache: std::sync::Mutex<Option<((u64, u64), Arc<crate::peso::PesoDoProjeto>)>>,
+    peso_em_cache: std::sync::Mutex<Option<((u64, u64, bool), Arc<crate::peso::PesoDoProjeto>)>>,
     /// Arrasto de decoração em curso na vista 3D (AC5), ainda sem passo gravado no histórico.
     arrasto_decoracao: Option<decoracao::ArrastoDeDecoracao>,
 }
@@ -3769,13 +3771,17 @@ impl Sessao {
 }
 
 impl Sessao {
-    pub(crate) fn chave_cache_peso(&self) -> (u64, u64) {
-        (self.versao_do_projeto, self.geracao_peso_aux)
+    pub(crate) fn chave_cache_peso(&self) -> (u64, u64, bool) {
+        (
+            self.versao_do_projeto,
+            self.geracao_peso_aux,
+            self.cena_completa.is_some(),
+        )
     }
 
     pub(crate) fn obter_peso_em_cache(
         &self,
-        chave: (u64, u64),
+        chave: (u64, u64, bool),
     ) -> Option<Arc<crate::peso::PesoDoProjeto>> {
         let guard = self.peso_em_cache.lock().ok()?;
         let (c, peso) = guard.as_ref()?;
@@ -3784,7 +3790,7 @@ impl Sessao {
 
     pub(crate) fn guardar_peso_em_cache(
         &self,
-        chave: (u64, u64),
+        chave: (u64, u64, bool),
         peso: Arc<crate::peso::PesoDoProjeto>,
     ) {
         if let Ok(mut guard) = self.peso_em_cache.lock() {

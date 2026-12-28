@@ -25,7 +25,7 @@ fn texto_altura(altura: Option<f64>) -> String {
 }
 
 /// Nome do ponto no rótulo: a sigla. No quadro (QD) é a observação: a primeira linha, sem espaços nas
-/// pontas e cortada em 12 caracteres (não bytes). Observação vazia: `QD`.
+/// pontas, cortada em 12 caracteres (não bytes) e sem espaço no fim. Observação vazia: `QD`.
 fn nome_no_rotulo(ponto: &Ponto) -> String {
     if ponto.tipo != TipoDePonto::Quadro {
         return ponto.tipo.sigla().to_owned();
@@ -34,7 +34,12 @@ fn nome_no_rotulo(ponto: &Ponto) -> String {
     if primeira.is_empty() {
         "QD".to_owned()
     } else {
-        primeira.chars().take(12).collect()
+        primeira
+            .chars()
+            .take(12)
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
     }
 }
 

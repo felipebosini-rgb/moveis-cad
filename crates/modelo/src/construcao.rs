@@ -1988,7 +1988,7 @@ pub enum TipoDePonto {
     Tv,
     RegistroDeAgua,
     RegistroDeGas,
-    /// Quadro de distribuição (QD). Marcado na planta; a legenda e a folha dele entram em outra etapa.
+    /// Quadro de distribuição (QD).
     Quadro,
 }
 
@@ -2201,8 +2201,7 @@ pub struct Ponto {
     /// programa não soma nem confere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub potencia_w: Option<u32>,
-    /// Letras das teclas (comandos) que acionam o ponto, na ordem em que a folha as mostra. Vazio
-    /// não é gravado. Texto para a folha: o programa não soma nem confere.
+    /// Letras de comando: no interruptor, uma por tecla; na luz, a da tecla que a acende. Vazio não é gravado.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comandos: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

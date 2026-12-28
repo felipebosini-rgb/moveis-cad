@@ -4,7 +4,7 @@
 
 Uma planta para guiar a obra. O arquiteto marca na planta os pontos de luz, força, dados, TV e hidráulica e informa, se quiser, a potência, o circuito e qual interruptor acende qual luz.
 
-**Não é projeto elétrico e não dimensiona nada.** O programa não escolhe bitola, disjuntor nem diâmetro de tubo, não divide circuitos e não soma potência. As folhas de luz e de força levam a frase: "Planta orientativa de pontos. Não substitui o projeto elétrico."
+**Não é projeto elétrico e não dimensiona nada.** O programa não escolhe bitola, disjuntor nem diâmetro de tubo, não divide circuitos e não soma potência. As folhas de luz e de força vão levar a frase (ainda não sai, ver "Ainda não feito"): "Planta orientativa de pontos. Não substitui o projeto elétrico."
 
 Este texto descreve os dados do formato 30, isto é, o que o arquivo guarda. O que falta está em "Ainda não feito". Fonte: plano de planta de luz e força, decisões D1 a D9.
 
@@ -21,10 +21,10 @@ Tipo `quadro`, sigla QD. É um ponto como os outros: pode ficar em parede (o nor
 
 ## Potência, comandos e circuito
 
-`potencia_w` é o número inteiro de watts; a folha mostra "100 W". `comandos` é a lista de letras: o interruptor tem as letras das teclas dele, e a luz tem a letra do interruptor que a acende. Dois interruptores com a mesma letra comandam a mesma luz (paralelo). Quando não há, não se grava.
+`potencia_w` é o número inteiro de watts; a folha vai mostrar "100 W". `comandos` é a lista de letras: o interruptor tem as letras das teclas dele, e a luz tem a letra do interruptor que a acende. Dois interruptores com a mesma letra comandam a mesma luz (paralelo). Quando não há, não se grava.
 
 ```json
-{"tipo": "interruptor_paralelo", "comandos": ["a", "b"], "potencia_w": 100}
+{"tipo": "luz_de_teto", "comandos": ["a"], "potencia_w": 100}
 ```
 
 O programa não soma nem confere a potência.
@@ -73,8 +73,8 @@ A opção `meta.dados_e_tv_em_folha_propria` (padrão `false`, não gravada quan
 Cada item tem a etapa do plano.
 
 - Validação das regras novas: faixa de potência, formato das letras, eletroduto com ponto inexistente ou par repetido (E1b).
-- Desenho do eletroduto e dos textos de potência, circuito e letras (E2a). Legenda das folhas novas (E2b).
+- Desenho do eletroduto e dos textos de potência, circuito e letras (E2a). Legenda das folhas novas, com a quantidade e a frase fixa (E2b); hoje elas usam a legenda simples da folha "Pontos".
 - As folhas Luz, Força, Dados e TV e Hidráulica no caderno. Hoje ele ainda sai com a folha "Pontos" (E3).
 - Sugestão automática de eletrodutos e avisos da elétrica (E4).
-- Telas: marcar ponto na planta, painel do ponto, comando de letras, ligar e editar eletroduto, sugerir e esquecer apagados (E0, E5 e E6).
+- Telas: potência e letras no painel do ponto, ligar e editar eletroduto, sugerir e esquecer apagados (E5 e E6). Marcar, arrastar e editar o ponto na aba Planta já existem.
 - iPad e ficha do celular abrem e gravam o arquivo novo sem perder nada, mas não marcam quadro, potência, letras nem eletroduto.

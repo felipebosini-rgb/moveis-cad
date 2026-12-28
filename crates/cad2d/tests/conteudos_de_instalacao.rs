@@ -349,6 +349,7 @@ fn rotulo_do_quadro() {
             Some(1500.0),
             "Quadro da ár h=150cm",
         ),
+        ("Quadro sala 2", Some(1500.0), "Quadro sala h=150cm"),
         ("QD1", None, "QD1 A DEFINIR"),
         ("\nQD1", Some(1500.0), "QD1 h=150cm"),
         ("  QD1  \nsegunda linha", Some(1500.0), "QD1 h=150cm"),

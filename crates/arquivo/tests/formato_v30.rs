@@ -853,13 +853,13 @@ fn exemplo_v30_abre_como_documento_e_confere_vistas_e_ligacao() {
 
 #[test]
 fn exemplo_v30_axarq_nao_foi_regravado() {
-    let bytes = fs::read(dados("exemplo-v30.axarq")).expect("o exemplo da versão 29 existe");
+    let bytes = fs::read(dados("exemplo-v30.axarq")).expect("o exemplo da versão 30 existe");
     assert_eq!(hash_sha256(&bytes), SHA256_DO_EXEMPLO_V30);
 }
 
 #[test]
 fn exemplo_v30_axarq_e_um_zip_real_que_abre_e_e_igual_ao_esperado() {
-    let bytes = fs::read(dados("exemplo-v30.axarq")).expect("o exemplo da versão 29 existe");
+    let bytes = fs::read(dados("exemplo-v30.axarq")).expect("o exemplo da versão 30 existe");
     assert_eq!(&bytes[..4], b"PK\x03\x04");
     let entradas = ConteinerZip
         .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
@@ -902,7 +902,7 @@ fn a_caixa_pintada_cita_o_material_do_projeto() {
 #[ignore = "grava os exemplos v30 que ainda não existem (nunca regrava)"]
 fn gravar_exemplo_v30() {
     if std::env::var_os("GRAVAR_EXEMPLO").is_none() {
-        panic!("defina GRAVAR_EXEMPLO=1 para gravar os exemplos da versão 29");
+        panic!("defina GRAVAR_EXEMPLO=1 para gravar os exemplos da versão 30");
     }
     let pasta = dados("v30");
     let zip_caminho = dados("exemplo-v30.axarq");
@@ -923,11 +923,11 @@ fn gravar_exemplo_v30() {
     println!("SHA256_DO_EXEMPLO_V30 = {}", hash_sha256(&bytes));
 }
 
-/// Um projeto da versão 28 (com as sete vistas de marcenaria e a cota a chapa) abre, mantém as vistas e,
+/// Um projeto da versão 29 (com as sete vistas de marcenaria e a cota a chapa) abre, mantém as vistas e,
 /// regravado, muda só o número da versão nos dois JSON de topo: o resto das entradas fica igual, byte a byte.
 #[test]
 fn projeto_v29_regrava_so_a_versao() {
-    let bytes = fs::read(dados("exemplo-v29.axarq")).expect("o exemplo da versão 28 existe");
+    let bytes = fs::read(dados("exemplo-v29.axarq")).expect("o exemplo da versão 29 existe");
     let original = ConteinerZip
         .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
         .expect("o ZIP do exemplo v29 abre");
@@ -985,4 +985,100 @@ fn projeto_v29_regrava_so_a_versao() {
     };
     assert_eq!(versao_nova(&antigo), 29);
     assert_eq!(versao_nova(&novo), u64::from(VERSAO_FORMATO));
+}
+
+/// O registro do diário da versão 30, sobre o projeto do exemplo: insere o eletroduto `0x5fb` (de `0x5f3` para
+/// `0x5f4`), muda a potência e a letra da arandela `0x5f4` e desliga a opção de dados e TV em folha própria.
+fn registro_do_eletroduto_v30() -> modelo::Registro {
+    let mut p = projeto_completo_v30();
+    let (_, r) = p
+        .transacao(
+            "eletroduto, potência e comando e a opção de dados e TV do formato 30",
+            |tx| {
+                tx.inserir_com_id(
+                    fixo::<Eletroduto>(0x5fb),
+                    Eletroduto {
+                        a: fixo(0x5f3),
+                        b: fixo(0x5f4),
+                        percurso: PercursoDoEletroduto::Parede,
+                        flecha: 120.5,
+                        estado: EstadoDoEletroduto::Manual,
+                    },
+                )?;
+                tx.alterar(fixo::<Ponto>(0x5f4), |ponto: &mut Ponto| {
+                    ponto.potencia_w = Some(60);
+                    ponto.comandos = vec!["b".into()];
+                })?;
+                tx.alterar_meta(|m| m.dados_e_tv_em_folha_propria = false);
+                Ok(())
+            },
+        )
+        .expect("exemplo de registro v30 válido");
+    r
+}
+
+/// O registro do diário da versão 30 lê e regrava igual, e se reaplica sobre o exemplo: o texto congelado confere com o
+/// que o programa monta, aplicar mostra as três mudanças e o inverso devolve o projeto do exemplo.
+#[test]
+fn registro_do_eletroduto_v30_le_e_se_reaplica() {
+    let texto = fs::read_to_string(dados("registro-eletroduto-v30.json"))
+        .expect("o registro de exemplo v30 existe");
+    for chave in [
+        "\"tabela\": \"eletrodutos\"",
+        "\"tabela\": \"pontos\"",
+        "\"tabela\": \"meta\"",
+    ] {
+        assert!(texto.contains(chave), "o registro leva {chave}");
+    }
+    let valor: Value = serde_json::from_str(&texto).unwrap();
+    let lido: modelo::Registro = serde_json::from_value(valor.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&lido).unwrap(), valor);
+    assert_eq!(
+        lido,
+        registro_do_eletroduto_v30(),
+        "o congelado é o que o programa grava"
+    );
+
+    let mut p = projeto_completo_v30();
+    p.aplicar(&lido)
+        .expect("o registro se reaplica sobre o exemplo v30");
+    let eletroduto = p
+        .eletrodutos()
+        .obter(fixo::<Eletroduto>(0x5fb))
+        .expect("o eletroduto 0x5fb entrou");
+    assert_eq!(eletroduto.percurso, PercursoDoEletroduto::Parede);
+    assert_eq!(eletroduto.flecha, 120.5);
+    assert_eq!(eletroduto.estado, EstadoDoEletroduto::Manual);
+    let arandela = p
+        .pontos()
+        .obter(fixo::<Ponto>(0x5f4))
+        .expect("a arandela 0x5f4 existe");
+    assert_eq!(arandela.potencia_w, Some(60));
+    assert_eq!(arandela.comandos, vec!["b".to_owned()]);
+    assert!(!p.meta().dados_e_tv_em_folha_propria);
+
+    p.aplicar(&lido.inverso())
+        .expect("o inverso desfaz o registro");
+    assert_eq!(
+        p,
+        projeto_completo_v30(),
+        "desfeito, o projeto volta ao do exemplo"
+    );
+}
+
+#[test]
+#[ignore = "grava o registro de exemplo v30 que ainda não existe (nunca regrava)"]
+fn gravar_registro_eletroduto_v30() {
+    assert!(
+        std::env::var_os("GRAVAR_EXEMPLO").is_some(),
+        "defina GRAVAR_EXEMPLO=1 para gravar o registro de exemplo v30"
+    );
+    let destino = dados("registro-eletroduto-v30.json");
+    assert!(
+        !destino.exists(),
+        "o registro de exemplo v30 já existe: nunca regrave"
+    );
+    let mut texto = serde_json::to_string_pretty(&registro_do_eletroduto_v30()).unwrap();
+    texto.push('\n');
+    fs::write(destino, texto).unwrap();
 }

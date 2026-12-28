@@ -79,7 +79,7 @@ pub struct Conversao {
 /// - 28 → 29: o caminho da tubulação do ponto (`Ponto::cano`) e os tipos `RegistroDeAgua` e
 ///   `RegistroDeGas`: nenhum arquivo da versão 28 os tem; só sobe a versão ([`de_28_para_29`]).
 /// - 29 → 30: o quadro de distribuição (`TipoDePonto::Quadro`), a potência e as letras de comando do
-///   ponto (`Ponto::potencia_w` e `Ponto::comandos`), os eletrodutos (tabela `eletrodutos`) e a opção
+///   ponto (`Ponto::potencia_w` e `Ponto::comandos`), os eletrodutos (tabela `eletrodutos`), os quatro conteúdos de planta (`luz`, `forca`, `dados_e_tv` e `hidraulica`) e a opção
 ///   `Meta::dados_e_tv_em_folha_propria`: nenhum arquivo da versão 29 os tem; só sobe a versão
 ///   ([`de_29_para_30`]).
 ///

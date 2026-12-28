@@ -55,7 +55,8 @@ use crate::vista::DefinicaoDeVista;
 ///
 /// A versão 30 traz a tabela de eletrodutos (`Dados::eletrodutos`, ligação de dois pontos na planta), a
 /// potência e as letras de comando do ponto (`Ponto::potencia_w` e `Ponto::comandos`), o tipo de ponto
-/// `Quadro` (QD) e a opção do caderno de dados e TV em folha própria. Um programa antigo ignoraria esses
+/// `Quadro` (QD), os quatro conteúdos de planta `luz`, `forca`, `dados_e_tv` e `hidraulica` e a opção do caderno de
+/// dados e TV em folha própria. Um programa antigo ignoraria esses
 /// campos e os apagaria ao salvar, e não conhece o tipo `quadro`; a subida faz a recusa ser clara, pela
 /// versão.
 pub const VERSAO_FORMATO: u32 = 30;

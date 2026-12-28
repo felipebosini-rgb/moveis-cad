@@ -119,6 +119,10 @@ pub type CenasImportadas = BTreeMap<ChaveCena, Arc<CenaImportada>>;
 pub struct MalhaDoModeloLivre {
     pub malha: MalhaMundo,
     pub aparencias: Vec<Aparencia>,
+    /// O material do projeto que cada aparência de `aparencias` representa (em paralelo, pelo índice). Quem
+    /// manda é a referência e não a cor: trocar a cor, a foto ou o nome do material no projeto muda a face sem
+    /// refazer a malha. Lista curta ou vazia vale `None` no que faltar.
+    pub do_projeto: Vec<Option<Id<Material>>>,
     /// As arestas soltas (sem face), como pares de índices em `malha.posicoes`: vêm do núcleo do modelo livre e
     /// não se deduzem dos triângulos (a triangulação de uma face com furo tem diagonais que não são arestas).
     pub soltas: Vec<[u32; 2]>,
@@ -2889,14 +2893,40 @@ impl CenaVista {
             };
             let mut mundo =
                 transformar_malha(&malha.malha, &posicao_do_modelo_livre(projeto, objeto));
+            // Aparência que vem de um material do projeto que ainda existe: a do catálogo, a mesma da chapa
+            // (`por_material`). Material apagado ou sem referência: vale a aparência de reserva da malha.
+            let resolvidos: Vec<Option<Id<Material>>> = (0..malha.aparencias.len())
+                .map(|i| {
+                    malha
+                        .do_projeto
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .filter(|id| projeto.obter(*id).is_some())
+                })
+                .collect();
             let base: Vec<IdAparencia> = malha
                 .aparencias
                 .iter()
-                .map(|a| cena.adicionar_aparencia(a.clone()))
+                .zip(&resolvidos)
+                .map(|(a, r)| match r {
+                    Some(id) => *por_material.entry(Some(*id)).or_insert_with(|| {
+                        let ap =
+                            aparencia_do_material(&mut cena, projeto.obter(*id), imagens, chaves);
+                        cena.adicionar_aparencia(ap)
+                    }),
+                    None => cena.adicionar_aparencia(a.clone()),
+                })
                 .collect();
-            for ap in &mut mundo.aparencias {
+            // A cor dos triângulos desse material é a do material agora (a cópia, nunca a malha guardada).
+            for (i, ap) in mundo.aparencias.iter_mut().enumerate() {
                 if *ap > 0 {
-                    *ap = base.get(*ap as usize - 1).copied().unwrap_or(0);
+                    let local = *ap as usize - 1;
+                    let do_material = resolvidos.get(local).copied().flatten();
+                    if let (Some(id), Some(c)) = (do_material, mundo.cores.get_mut(i)) {
+                        *c = cor_do_material(projeto.obter(id));
+                    }
+                    *ap = base.get(local).copied().unwrap_or(0);
                 }
             }
             let id_objeto_cena = cena.adicionar(

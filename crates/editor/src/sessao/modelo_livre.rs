@@ -607,6 +607,8 @@ fn converter(malha: &MalhaLivre) -> MalhaDoModeloLivre {
             arestas: malha.arestas.clone(),
         },
         aparencias,
+        // Provisório até o passo 2 do P8b (o material do projeto de cada aparência).
+        do_projeto: Vec::new(),
         soltas: malha.soltas.clone(),
     }
 }

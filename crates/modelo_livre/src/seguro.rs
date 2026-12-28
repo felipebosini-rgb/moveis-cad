@@ -451,6 +451,8 @@ impl ModeloLivre {
             }
             // os grupos que a operação deixou vazios saem depois da limpeza, nos dois caminhos
             crate::grupos::limpar_grupos_vazios(antes, &mut rascunho);
+            // o material do projeto que nenhuma face cita sai; o desfazer a devolve (o passo guarda a geometria)
+            crate::pintar::tirar_sem_uso(&mut rascunho);
             Ok(valor)
         }));
         let valor = match feito {

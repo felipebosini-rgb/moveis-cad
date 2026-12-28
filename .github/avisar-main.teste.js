@@ -9,6 +9,9 @@ const { resumirLog, corpoDaFalha, executar } = require('./avisar-main.js');
 
 const REPO = 'o/r';
 const TEXTO_FIXO_INICIO = 'Só feche com a correção mesclada';
+const BOT = { login: 'github-actions[bot]' };
+const VISITANTE = { login: 'visitante' };
+const SEM_ESPERA = async () => {};
 
 // Trecho inventado, no formato do log do GitHub (carimbo, ANSI, crases e @ de propósito).
 const LOG_SORTEADO = [
@@ -19,6 +22,14 @@ const LOG_SORTEADO = [
   '2026-12-24T20:00:59.3660000Z     dados = [ 1, 2 ]',
   '',
   '2026-12-24T20:00:59.3670000Z error: falhou em ```x``` avisando @alguem',
+].join('\n');
+
+const PANICO_RUST = [
+  "thread 'main' panicked at src/lib.rs:5:5:",
+  'assertion `left == right` failed',
+  '  left: 1',
+  ' right: 2',
+  'note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace',
 ].join('\n');
 
 function evento({ id = 5001, nome = 'CI', conclusao = 'failure', sha = 'a1b2c3d4e5f6a7b8c9d0' } = {}) {
@@ -52,17 +63,42 @@ function erroHttp(metodo, caminho, status) {
   return erro;
 }
 
+function pagina(itens, query) {
+  const por = Number(query.get('per_page') ?? 30);
+  const num = Number(query.get('page') ?? 1);
+  return itens.slice((num - 1) * por, num * por);
+}
+
 // GitHub em memória: guarda issues, comentários e etiquetas, e registra cada chamada.
-function criarGitHubFalso({ jobs = [], logs = {}, issues = [], rotulos = ['main-vermelha'] } = {}) {
+// `falhar` manda erros em ordem, por chave "METODO /caminho": número é status HTTP; 'rede' é falha de rede.
+function criarGitHubFalso({ jobs = [], logs = {}, issues = [], rotulos = ['main-vermelha'], falhar = {} } = {}) {
   const chamadas = [];
+  const filas = Object.fromEntries(Object.entries(falhar).map(([k, v]) => [k, [...v]]));
   const estado = {
-    issues: issues.map((i) => ({ comments: [], state: 'open', ...i })),
+    issues: issues.map((i) => ({
+      state: 'open',
+      user: BOT,
+      ...i,
+      comments: (i.comments ?? []).map((c) => ({ user: BOT, ...c })),
+    })),
     rotulos: new Set(rotulos),
     proximoNumero: 100,
   };
 
-  async function api(metodo, caminho, corpo) {
-    chamadas.push({ metodo, caminho, corpo });
+  async function api(metodo, caminhoCompleto, corpo) {
+    chamadas.push({ metodo, caminho: caminhoCompleto, corpo });
+    const [caminho, qs] = caminhoCompleto.split('?');
+    const query = new URLSearchParams(qs ?? '');
+    const fila = filas[`${metodo} ${caminho}`];
+    if (fila && fila.length) {
+      const falha = fila.shift();
+      if (falha === 'rede') {
+        const erro = new Error('fetch failed');
+        erro.rede = true;
+        throw erro;
+      }
+      throw erroHttp(metodo, caminho, falha);
+    }
     let m;
     if (metodo === 'GET' && (m = caminho.match(/^\/repos\/o\/r\/labels\/(.+)$/))) {
       if (estado.rotulos.has(m[1])) return { name: m[1] };
@@ -72,11 +108,12 @@ function criarGitHubFalso({ jobs = [], logs = {}, issues = [], rotulos = ['main-
       estado.rotulos.add(corpo.name);
       return corpo;
     }
-    if (metodo === 'GET' && caminho.startsWith('/repos/o/r/issues?')) {
-      const etiqueta = new URLSearchParams(caminho.split('?')[1]).get('labels');
-      return estado.issues
+    if (metodo === 'GET' && caminho === '/repos/o/r/issues') {
+      const etiqueta = query.get('labels');
+      const abertas = estado.issues
         .filter((i) => i.state === 'open' && (i.labels ?? []).includes(etiqueta))
         .map(({ comments, ...resto }) => resto);
+      return pagina(abertas, query);
     }
     if (metodo === 'POST' && caminho === '/repos/o/r/issues') {
       const nova = {
@@ -85,21 +122,24 @@ function criarGitHubFalso({ jobs = [], logs = {}, issues = [], rotulos = ['main-
         body: corpo.body,
         labels: corpo.labels,
         state: 'open',
+        user: BOT,
         comments: [],
       };
       estado.issues.push(nova);
       return nova;
     }
-    if ((m = caminho.match(/^\/repos\/o\/r\/issues\/(\d+)\/comments/))) {
+    if ((m = caminho.match(/^\/repos\/o\/r\/issues\/(\d+)\/comments$/))) {
       const issue = estado.issues.find((i) => i.number === Number(m[1]));
-      if (metodo === 'GET') return issue.comments;
+      if (metodo === 'GET') return pagina(issue.comments, query);
       if (metodo === 'POST') {
-        issue.comments.push({ body: corpo.body });
+        issue.comments.push({ body: corpo.body, user: BOT });
         return { body: corpo.body };
       }
     }
-    if (metodo === 'GET' && caminho.startsWith('/repos/o/r/actions/runs/')) return { jobs };
-    throw new Error(`rota falsa não prevista: ${metodo} ${caminho}`);
+    if (metodo === 'GET' && caminho.startsWith('/repos/o/r/actions/runs/')) {
+      return { jobs: pagina(jobs, query) };
+    }
+    throw new Error(`rota falsa não prevista: ${metodo} ${caminhoCompleto}`);
   }
 
   async function baixarLog(idDoJob) {
@@ -118,8 +158,19 @@ function issuesCriadas(gh) {
   return postsEm(gh, '/repos/o/r/issues');
 }
 
-function rodar(gh, opcoes) {
-  return executar({ evento: evento(opcoes), repo: REPO, api: gh.api, baixarLog: gh.baixarLog });
+function rodar(gh, opcoes = {}, extra = {}) {
+  return executar({
+    evento: evento(opcoes),
+    repo: REPO,
+    api: gh.api,
+    baixarLog: gh.baixarLog,
+    esperar: SEM_ESPERA,
+    ...extra,
+  });
+}
+
+function marcasVoltou(issue) {
+  return issue.comments.filter((c) => c.body.includes('<!-- voltou -->'));
 }
 
 test('falha sem issue cria a issue com a etiqueta e a entrada sorteada no corpo', async () => {
@@ -159,7 +210,7 @@ test('sucesso com issue aberta comenta uma vez, e o segundo sucesso não comenta
   await rodar(gh, { id: 5001 });
   assert.equal((await rodar(gh, { id: 5002, conclusao: 'success' })).acao, 'voltou');
   assert.equal((await rodar(gh, { id: 5003, conclusao: 'success' })).acao, 'nada');
-  const voltas = gh.estado.issues[0].comments.filter((c) => c.body.includes('<!-- voltou -->'));
+  const voltas = marcasVoltou(gh.estado.issues[0]);
   assert.equal(voltas.length, 1);
   assert.match(voltas[0].body, /Isso não fecha a pendência/);
 });
@@ -170,8 +221,7 @@ test('falha, sucesso, falha, sucesso dá dois comentários de voltou', async () 
   await rodar(gh, { id: 5002, conclusao: 'success' });
   await rodar(gh, { id: 5003 });
   await rodar(gh, { id: 5004, conclusao: 'success' });
-  const voltas = gh.estado.issues[0].comments.filter((c) => c.body.includes('<!-- voltou -->'));
-  assert.equal(voltas.length, 2);
+  assert.equal(marcasVoltou(gh.estado.issues[0]).length, 2);
   assert.equal(issuesCriadas(gh).length, 1);
 });
 
@@ -224,6 +274,18 @@ test('etiqueta que não existe é criada antes da issue', async () => {
   assert.equal(issuesCriadas(gh).length, 1);
 });
 
+test('etiqueta criada por outra rodada (POST responde 422) não impede o aviso', async () => {
+  const gh = criarGitHubFalso({
+    jobs: [JOB_FALHO],
+    logs: { 9001: LOG_SORTEADO },
+    rotulos: [],
+    falhar: { 'POST /repos/o/r/labels': [422] },
+  });
+  const r = await rodar(gh, {});
+  assert.equal(r.acao, 'criou');
+  assert.equal(issuesCriadas(gh).length, 1);
+});
+
 test('log com crases, ANSI, carimbo e @alguem sai limpo; @ fora do bloco vira @ com largura zero', () => {
   const resumo = resumirLog(LOG_SORTEADO);
   assert.match(resumo, /test proptest_montagem::encaixa \.\.\. FAILED/);
@@ -266,6 +328,66 @@ test('resumirLog: no máximo 80 linhas e 300 caracteres por linha, com reticênc
   assert.ok(linhas[0].endsWith('…'));
 });
 
+test('resumirLog: o bloco minimal failing input copia as linhas repetidas, na ordem', () => {
+  const log = [
+    'minimal failing input: x = 0',
+    '    x: 0.0,',
+    '    x: 0.0,',
+    '    y: 1',
+    '',
+    'error depois do bloco',
+  ].join('\n');
+  const linhas = resumirLog(log).split('\n');
+  assert.equal(linhas.filter((l) => l === '    x: 0.0,').length, 2);
+  assert.deepEqual(linhas.slice(0, 4), [
+    'minimal failing input: x = 0',
+    '    x: 0.0,',
+    '    x: 0.0,',
+    '    y: 1',
+  ]);
+  assert.equal(linhas[4], 'error depois do bloco');
+});
+
+test('resumirLog: o mesmo bloco repetido no log aparece uma vez só', () => {
+  const bloco = ['minimal failing input: z = 3', '    k: 2', ''];
+  const log = [...bloco, 'error primeiro', ...bloco].join('\n');
+  const resumo = resumirLog(log);
+  assert.equal(resumo.split('minimal failing input').length - 1, 1);
+});
+
+test('resumirLog: o bloco não perde lugar para outras linhas no limite de 80', () => {
+  const erros = Array.from({ length: 100 }, (_, i) => `error ${i}`);
+  const log = [...erros, 'minimal failing input: y = 2', '    dados = 3', ''].join('\n');
+  const linhas = resumirLog(log).split('\n');
+  assert.equal(linhas.length, 80);
+  const inicio = linhas.indexOf('minimal failing input: y = 2');
+  assert.notEqual(inicio, -1);
+  assert.equal(linhas[inicio + 1], '    dados = 3');
+});
+
+test('resumirLog: linha de panicked at com as 6 seguintes, com left e right', () => {
+  const linhas = resumirLog(PANICO_RUST).split('\n');
+  assert.equal(linhas[0], "thread 'main' panicked at src/lib.rs:5:5:");
+  assert.ok(linhas.includes('  left: 1'));
+  assert.ok(linhas.includes(' right: 2'));
+  assert.ok(!linhas.some((l) => l.startsWith('note:')));
+});
+
+test('resumirLog: o trecho do panic para em stack backtrace e em no máximo 6 linhas seguintes', () => {
+  const comBacktrace = [
+    "thread 'main' panicked at src/lib.rs:9:1:",
+    'falhou',
+    'stack backtrace:',
+    '   0: algo',
+  ].join('\n');
+  assert.ok(!resumirLog(comBacktrace).includes('stack backtrace:'));
+  const comMuitas = [
+    "thread 'main' panicked at src/lib.rs:9:1:",
+    ...Array.from({ length: 10 }, (_, i) => `extra ${i}`),
+  ].join('\n');
+  assert.equal(resumirLog(comMuitas).split('\n').length, 7);
+});
+
 test('corpo gigante fica abaixo de 60.000 caracteres, com a marca e o texto fixo', () => {
   const resumo = Array.from({ length: 80 }, () => 'l'.repeat(299)).join('\n');
   const jobs = Array.from({ length: 300 }, (_, i) => ({
@@ -299,6 +421,147 @@ test('PR com o mesmo título na lista não é confundido com issue', async () =>
   assert.equal(r.acao, 'criou');
   assert.equal(issuesCriadas(gh).length, 1);
   assert.equal(gh.estado.issues[0].comments.length, 0);
+});
+
+test('paginação: 101 comentários, a marca da página 2 conta e o sucesso comenta uma vez', async () => {
+  const comentarios = [{ body: '<!-- voltou -->' }];
+  for (let i = 2; i <= 100; i++) comentarios.push({ body: `comentário ${i}` });
+  comentarios.push({ body: '<!-- rodada:4001 -->' });
+  const gh = criarGitHubFalso({
+    issues: [{ number: 100, title: 'main vermelha: CI', labels: ['main-vermelha'], body: '<!-- rodada:4000 -->', comments: comentarios }],
+  });
+  assert.equal((await rodar(gh, { id: 5000, conclusao: 'success' })).acao, 'voltou');
+  assert.equal((await rodar(gh, { id: 5001, conclusao: 'success' })).acao, 'nada');
+  assert.equal(marcasVoltou(gh.estado.issues[0]).length, 2);
+});
+
+test('paginação: 250 comentários, a marca da última página conta', async () => {
+  const comentarios = [{ body: '<!-- voltou -->' }];
+  for (let i = 2; i <= 249; i++) comentarios.push({ body: `comentário ${i}` });
+  comentarios.push({ body: '<!-- rodada:4001 -->' });
+  const gh = criarGitHubFalso({
+    issues: [{ number: 100, title: 'main vermelha: CI', labels: ['main-vermelha'], body: '', comments: comentarios }],
+  });
+  assert.equal((await rodar(gh, { id: 5000, conclusao: 'success' })).acao, 'voltou');
+  assert.equal(marcasVoltou(gh.estado.issues[0]).length, 2);
+});
+
+test('paginação: depois de 100 marcas voltou, uma falha nova é reconhecida', async () => {
+  const comentarios = Array.from({ length: 100 }, () => ({ body: '<!-- voltou -->' }));
+  comentarios.push({ body: '<!-- rodada:4001 -->' });
+  const gh = criarGitHubFalso({
+    jobs: [JOB_FALHO],
+    logs: { 9001: LOG_SORTEADO },
+    issues: [{ number: 100, title: 'main vermelha: CI', labels: ['main-vermelha'], body: '', comments: comentarios }],
+  });
+  assert.equal((await rodar(gh, { id: 4001 })).acao, 'ja-avisada');
+  assert.equal((await rodar(gh, { id: 4002 })).acao, 'comentou');
+  assert.equal(issuesCriadas(gh).length, 0);
+});
+
+test('paginação: a issue aberta está na página 2 da lista e é achada', async () => {
+  const outras = Array.from({ length: 100 }, (_, i) => ({
+    number: 1000 + i,
+    title: `outra ${i}`,
+    labels: ['main-vermelha'],
+    body: '',
+  }));
+  const gh = criarGitHubFalso({
+    jobs: [JOB_FALHO],
+    logs: { 9001: LOG_SORTEADO },
+    issues: [...outras, { number: 300, title: 'main vermelha: CI', labels: ['main-vermelha'], body: '' }],
+  });
+  const r = await rodar(gh, {});
+  assert.equal(r.acao, 'comentou');
+  assert.equal(issuesCriadas(gh).length, 0);
+});
+
+test('paginação: o job que falhou está na página 2 da lista de jobs', async () => {
+  const jobs = [
+    ...Array.from({ length: 100 }, (_, i) => ({ id: i + 1, name: `ok ${i}`, conclusion: 'success', steps: [] })),
+    JOB_FALHO,
+  ];
+  const gh = criarGitHubFalso({ jobs, logs: { 9001: LOG_SORTEADO } });
+  await rodar(gh, {});
+  assert.match(issuesCriadas(gh)[0].corpo.body, /### verificar \(ubuntu-latest\)/);
+});
+
+test('falha de API tenta de novo em 500 e espera 1 s e 3 s', async () => {
+  const esperas = [];
+  const gh = criarGitHubFalso({
+    jobs: [JOB_FALHO],
+    logs: { 9001: LOG_SORTEADO },
+    falhar: { 'POST /repos/o/r/issues': [500, 500] },
+  });
+  const r = await rodar(gh, {}, { esperar: async (ms) => esperas.push(ms) });
+  assert.equal(r.acao, 'criou');
+  assert.deepEqual(esperas, [1000, 3000]);
+  assert.equal(issuesCriadas(gh).length, 3);
+});
+
+test('falha de API desiste depois de 3 tentativas e sai com erro', async () => {
+  const esperas = [];
+  const gh = criarGitHubFalso({
+    jobs: [JOB_FALHO],
+    logs: { 9001: LOG_SORTEADO },
+    falhar: { 'POST /repos/o/r/issues': [500, 500, 500] },
+  });
+  await assert.rejects(rodar(gh, {}, { esperar: async (ms) => esperas.push(ms) }), { status: 500 });
+  assert.deepEqual(esperas, [1000, 3000]);
+  assert.equal(issuesCriadas(gh).length, 3);
+});
+
+test('429 é tentado de novo', async () => {
+  const esperas = [];
+  const gh = criarGitHubFalso({
+    jobs: [JOB_FALHO],
+    logs: { 9001: LOG_SORTEADO },
+    falhar: { 'POST /repos/o/r/issues': [429] },
+  });
+  const r = await rodar(gh, {}, { esperar: async (ms) => esperas.push(ms) });
+  assert.equal(r.acao, 'criou');
+  assert.deepEqual(esperas, [1000]);
+});
+
+test('erro de rede é tentado de novo', async () => {
+  const esperas = [];
+  const gh = criarGitHubFalso({
+    jobs: [JOB_FALHO],
+    logs: { 9001: LOG_SORTEADO },
+    falhar: { 'POST /repos/o/r/issues': ['rede'] },
+  });
+  const r = await rodar(gh, {}, { esperar: async (ms) => esperas.push(ms) });
+  assert.equal(r.acao, 'criou');
+  assert.deepEqual(esperas, [1000]);
+});
+
+test('só vale marca escrita pelo github-actions[bot]: visitante não faz a falha sumir', async () => {
+  const gh = criarGitHubFalso({
+    jobs: [JOB_FALHO],
+    logs: { 9001: LOG_SORTEADO },
+    issues: [
+      {
+        number: 100,
+        title: 'main vermelha: CI',
+        labels: ['main-vermelha'],
+        body: '',
+        comments: [{ body: '<!-- rodada:5001 -->', user: VISITANTE }],
+      },
+    ],
+  });
+  const r = await rodar(gh, { id: 5001 });
+  assert.equal(r.acao, 'comentou');
+  const postado = postsEm(gh, '/repos/o/r/issues/100/comments');
+  assert.equal(postado.length, 1);
+});
+
+test('sucesso de rodada mais antiga que a última falha não comenta voltou', async () => {
+  const gh = criarGitHubFalso({
+    issues: [{ number: 100, title: 'main vermelha: CI', labels: ['main-vermelha'], body: '<!-- rodada:5010 -->' }],
+  });
+  const r = await rodar(gh, { id: 5005, conclusao: 'success' });
+  assert.equal(r.acao, 'nada');
+  assert.equal(postsEm(gh, '/repos/o/r/issues/100/comments').length, 0);
 });
 
 test('token não aparece em mensagem de erro do script', () => {

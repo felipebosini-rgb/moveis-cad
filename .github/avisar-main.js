@@ -15,10 +15,14 @@ const fs = require('node:fs');
 
 const ETIQUETA = 'main-vermelha';
 const COR_ETIQUETA = 'b60205';
+const USUARIO_DO_AVISO = 'github-actions[bot]';
 const LIMITE_CORPO = 60000;
 const LIMITE_LINHAS_LOG = 80;
 const LIMITE_LINHA = 300;
 const LIMITE_BLOCO_MINIMO = 40;
+const LIMITE_BLOCO_PANICO = 7; // a linha do `panicked at` e até 6 seguintes
+const POR_PAGINA = 100;
+const ESPERAS_PADRAO = [1000, 3000]; // ms entre as tentativas: 3 no total
 const FALHAS = new Set(['failure', 'timed_out', 'cancelled', 'startup_failure']);
 const SUCESSOS = new Set(['success']);
 const TEXTO_FIXO =
@@ -56,29 +60,82 @@ function ehLinhaDeFalha(linha) {
   );
 }
 
-// Resume o log de um job: só as linhas que mostram a falha, sem repetir, na ordem do log.
-// Sem nenhuma, as últimas 20 linhas não vazias.
+// Trechos que são copiados inteiros, com as linhas repetidas, e têm prioridade no limite de linhas.
+const BLOCOS = [
+  {
+    inicio: (l) => l.includes('minimal failing input'),
+    max: LIMITE_BLOCO_MINIMO,
+    para: (l) => l.trim() === '',
+  },
+  {
+    inicio: (l) => l.includes('panicked at'),
+    max: LIMITE_BLOCO_PANICO,
+    para: (l) => l.trim() === '' || l.startsWith('stack backtrace:') || l.startsWith('note: '),
+  },
+];
+
+function lerBloco(linhas, i, bloco) {
+  const trecho = [linhas[i]];
+  for (let j = i + 1; j < linhas.length && trecho.length < bloco.max; j++) {
+    if (bloco.para(linhas[j])) break;
+    trecho.push(linhas[j]);
+  }
+  return trecho;
+}
+
+// Resume o log de um job. Blocos (minimal failing input e panicked at) saem inteiros, na ordem do log,
+// e o mesmo bloco só aparece uma vez. As outras linhas de falha saem sem repetir. Sem nada disso,
+// as últimas 20 linhas não vazias. No máximo 80 linhas, com os blocos cabendo antes das outras.
 function resumirLog(texto) {
   const linhas = String(texto ?? '').split('\n').map(limparLinha);
-  const escolhidas = new Set();
-  linhas.forEach((linha, i) => {
-    if (linha.includes('minimal failing input')) {
-      for (let j = i; j < linhas.length && j - i < LIMITE_BLOCO_MINIMO; j++) {
-        if (j > i && linhas[j].trim() === '') break;
-        escolhidas.add(linhas[j]);
+  const ordem = [];
+  const blocosVistos = new Set();
+  const linhasVistas = new Set();
+  let i = 0;
+  while (i < linhas.length) {
+    const bloco = BLOCOS.find((b) => b.inicio(linhas[i]));
+    if (bloco) {
+      const trecho = lerBloco(linhas, i, bloco);
+      const chave = trecho.join('\n');
+      if (!blocosVistos.has(chave)) {
+        blocosVistos.add(chave);
+        ordem.push({ bloco: true, linhas: trecho });
       }
+      i += trecho.length;
+      continue;
     }
-    if (ehLinhaDeFalha(linha)) escolhidas.add(linha);
-  });
-  let selecionadas = [...escolhidas];
-  if (selecionadas.length === 0) {
-    selecionadas = linhas.filter((l) => l.trim() !== '').slice(-20);
+    if (ehLinhaDeFalha(linhas[i]) && !linhasVistas.has(linhas[i])) {
+      linhasVistas.add(linhas[i]);
+      ordem.push({ bloco: false, texto: linhas[i] });
+    }
+    i++;
   }
-  return selecionadas
-    .slice(0, LIMITE_LINHAS_LOG)
-    .map((l) => cortarLinha(l))
-    .join('\n')
-    .replace(/```/g, "'''");
+
+  let saida;
+  if (ordem.length === 0) {
+    saida = linhas.filter((l) => l.trim() !== '').slice(-20);
+  } else {
+    // Primeiro os blocos (com corte no limite), depois as outras linhas com o espaço que sobrar.
+    const blocosAceitos = new Map();
+    let restante = LIMITE_LINHAS_LOG;
+    ordem.forEach((e, idx) => {
+      if (!e.bloco || restante === 0) return;
+      const corte = e.linhas.slice(0, restante);
+      blocosAceitos.set(idx, corte);
+      restante -= corte.length;
+    });
+    let espaco = restante;
+    saida = [];
+    ordem.forEach((e, idx) => {
+      if (e.bloco) {
+        if (blocosAceitos.has(idx)) saida.push(...blocosAceitos.get(idx));
+      } else if (espaco > 0) {
+        saida.push(e.texto);
+        espaco--;
+      }
+    });
+  }
+  return saida.map((l) => cortarLinha(l)).join('\n').replace(/```/g, "'''");
 }
 
 function conclusaoTexto(conclusao) {
@@ -165,22 +222,50 @@ function marcasDe(texto) {
   return [...String(texto ?? '').matchAll(MARCA)].map((m) => m[1]);
 }
 
+// Só conta marca escrita pelo aviso (github-actions[bot]): visitante que cola uma marca não muda nada.
+function escritoPeloAviso(item) {
+  return item?.user?.login === USUARIO_DO_AVISO;
+}
+
 // Marcas do corpo e dos comentários, na ordem em que aparecem.
 function marcasDaIssue(issue, comentarios) {
-  return [...marcasDe(issue.body), ...comentarios.flatMap((c) => marcasDe(c.body))];
+  return [
+    ...(escritoPeloAviso(issue) ? marcasDe(issue.body) : []),
+    ...comentarios.filter(escritoPeloAviso).flatMap((c) => marcasDe(c.body)),
+  ];
+}
+
+// Lê todas as páginas (100 por página) até vir uma página com menos de 100 itens.
+async function paginar(api, caminho, extrair = (r) => r) {
+  const sep = caminho.includes('?') ? '&' : '?';
+  const todos = [];
+  for (let num = 1; ; num++) {
+    const itens = extrair(await api('GET', `${caminho}${sep}per_page=${POR_PAGINA}&page=${num}`));
+    todos.push(...itens);
+    if (itens.length < POR_PAGINA) return todos;
+  }
 }
 
 async function acharIssue(api, repo, titulo) {
-  const abertas = await api('GET', `/repos/${repo}/issues?state=open&labels=${ETIQUETA}&per_page=100`);
+  const abertas = await paginar(api, `/repos/${repo}/issues?state=open&labels=${ETIQUETA}`);
   return abertas.find((i) => !i.pull_request && i.title === titulo) ?? null;
 }
 
+async function listarComentarios(api, repo, issue) {
+  return paginar(api, `/repos/${repo}/issues/${issue.number}/comments`);
+}
+
+// Criar a etiqueta é só para a issue ter onde ficar. 422 é outra rodada que criou junto: segue.
 async function garantirEtiqueta(api, repo) {
   try {
     await api('GET', `/repos/${repo}/labels/${ETIQUETA}`);
   } catch (erro) {
     if (erro.status !== 404) throw erro;
-    await api('POST', `/repos/${repo}/labels`, { name: ETIQUETA, color: COR_ETIQUETA });
+    try {
+      await api('POST', `/repos/${repo}/labels`, { name: ETIQUETA, color: COR_ETIQUETA });
+    } catch (erroCriacao) {
+      if (erroCriacao.status !== 422) throw erroCriacao;
+    }
   }
 }
 
@@ -188,11 +273,11 @@ async function garantirEtiqueta(api, repo) {
 async function coletarJobs({ run, repo, api, baixarLog }) {
   let lista;
   try {
-    lista = await api('GET', `/repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`);
+    lista = await paginar(api, `/repos/${repo}/actions/runs/${run.id}/jobs?filter=latest`, (r) => r.jobs ?? []);
   } catch {
     return null;
   }
-  const falhos = (lista.jobs ?? []).filter((j) => FALHAS.has(j.conclusion));
+  const falhos = lista.filter((j) => FALHAS.has(j.conclusion));
   const jobs = [];
   for (const job of falhos) {
     let resumo = null;
@@ -215,7 +300,7 @@ async function avisarFalha({ run, repo, api, baixarLog }) {
   const titulo = tituloDe(run);
   const issue = await acharIssue(api, repo, titulo);
   if (issue) {
-    const comentarios = await api('GET', `/repos/${repo}/issues/${issue.number}/comments?per_page=100`);
+    const comentarios = await listarComentarios(api, repo, issue);
     if (marcasDaIssue(issue, comentarios).includes(`rodada:${run.id}`)) {
       return { acao: 'ja-avisada', motivo: 'esta rodada já está na issue' };
     }
@@ -238,20 +323,52 @@ async function avisarFalha({ run, repo, api, baixarLog }) {
 async function avisarSucesso({ run, repo, api }) {
   const issue = await acharIssue(api, repo, tituloDe(run));
   if (!issue) return { acao: 'nada', motivo: 'sem issue aberta' };
-  const comentarios = await api('GET', `/repos/${repo}/issues/${issue.number}/comments?per_page=100`);
+  const comentarios = await listarComentarios(api, repo, issue);
   const marcas = marcasDaIssue(issue, comentarios);
   const ultima = marcas[marcas.length - 1];
   if (!ultima || !ultima.startsWith('rodada:')) {
     return { acao: 'nada', motivo: 'já avisado que voltou, ou sem falha registrada' };
   }
+  const idDaFalha = Number(ultima.slice('rodada:'.length));
+  if (run.id < idDaFalha) {
+    return { acao: 'nada', motivo: 'rodada mais antiga que a última falha' };
+  }
   await api('POST', `/repos/${repo}/issues/${issue.number}/comments`, { body: corpoDeVolta(run, repo) });
   return { acao: 'voltou' };
 }
 
+const dormir = (ms) => new Promise((resolver) => setTimeout(resolver, ms));
+
+// Repete a chamada em 429, 5xx ou erro de rede (`erro.rede`), com as esperas dadas; 3 tentativas no total.
+function comTentativas(fn, { esperar, esperas }) {
+  return async (...args) => {
+    for (let tentativa = 0; ; tentativa++) {
+      try {
+        return await fn(...args);
+      } catch (erro) {
+        const repetivel = erro.rede === true || erro.status === 429 || erro.status >= 500;
+        if (!repetivel || tentativa >= esperas.length) throw erro;
+        await esperar(esperas[tentativa]);
+      }
+    }
+  };
+}
+
 // `api(metodo, caminho, corpo)` devolve o JSON; `baixarLog(idDoJob)` devolve o texto do log.
-async function executar({ evento, repo, api, baixarLog }) {
+// `esperar` e `esperas` (ms entre as tentativas) existem para o teste não esperar de verdade.
+async function executar({
+  evento,
+  repo,
+  api: apiBruta,
+  baixarLog: baixarLogBruto,
+  esperar = dormir,
+  esperas = ESPERAS_PADRAO,
+}) {
   const run = evento && evento.workflow_run;
   if (!run) throw new Error('evento sem workflow_run');
+  const opcoes = { esperar, esperas };
+  const api = comTentativas(apiBruta, opcoes);
+  const baixarLog = comTentativas(baixarLogBruto, opcoes);
   if (SUCESSOS.has(run.conclusion)) return avisarSucesso({ run, repo, api });
   if (FALHAS.has(run.conclusion)) return avisarFalha({ run, repo, api, baixarLog });
   return { acao: 'nada', motivo: `conclusão ${run.conclusion} não avisa` };
@@ -268,9 +385,19 @@ function cabecalhos(token, comCorpo) {
   return h;
 }
 
+// Falha de rede vira erro marcado com `rede: true`, para a repetição; a mensagem não leva o token.
+async function pedir(url, opcoes) {
+  try {
+    return await fetch(url, opcoes);
+  } catch (erro) {
+    erro.rede = true;
+    throw erro;
+  }
+}
+
 function criarApi(token) {
   return async function api(metodo, caminho, corpo) {
-    const res = await fetch(`https://api.github.com${caminho}`, {
+    const res = await pedir(`https://api.github.com${caminho}`, {
       method: metodo,
       headers: cabecalhos(token, corpo !== undefined),
       body: corpo === undefined ? undefined : JSON.stringify(corpo),
@@ -287,11 +414,15 @@ function criarApi(token) {
 
 function criarBaixarLog(token, repo) {
   return async function baixarLog(idDoJob) {
-    const res = await fetch(`https://api.github.com/repos/${repo}/actions/jobs/${idDoJob}/logs`, {
+    const res = await pedir(`https://api.github.com/repos/${repo}/actions/jobs/${idDoJob}/logs`, {
       headers: cabecalhos(token, false),
       redirect: 'follow',
     });
-    if (!res.ok) throw new Error(`log do job ${idDoJob} indisponível (status ${res.status})`);
+    if (!res.ok) {
+      const erro = new Error(`log do job ${idDoJob} indisponível (status ${res.status})`);
+      erro.status = res.status;
+      throw erro;
+    }
     return res.text();
   };
 }

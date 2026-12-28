@@ -6,7 +6,7 @@ name: avisar-main
 
 on:
   workflow_run:
-    workflows: [CI, wasm, dependencias, travas]
+    workflows: [CI, wasm, dependencias, travas, rodada-diaria]
     types: [completed]
     branches: [main]
 

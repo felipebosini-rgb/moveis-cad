@@ -1200,6 +1200,28 @@ mod testes {
         assert_eq!(esperar(&t).err().as_deref(), Some("sem arquivo"));
     }
 
+    /// DXF acima de 500 MB não é lido: a planta mostra o aviso "grande demais" no lugar do desenho.
+    /// Arquivo esparso de 8 TiB, que não ocupa disco.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dxf_acima_do_limite_vira_aviso_para_a_pessoa() {
+        let pasta =
+            std::env::temp_dir().join(format!("conferir-planta-dxf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pasta);
+        std::fs::create_dir_all(&pasta).unwrap();
+        let caminho = pasta.join("enorme.dxf");
+        let arquivo = std::fs::File::create(&caminho).unwrap();
+        arquivo.set_len(8 << 40).unwrap();
+        drop(arquivo);
+        let resultado = super::ler_documento_planta(&caminho);
+        let _ = std::fs::remove_dir_all(&pasta);
+        let Err(erro) = resultado else {
+            panic!("DXF acima do limite não pode ser lido");
+        };
+        assert!(erro.contains("não foi possível ler o DXF"), "{erro}");
+        assert!(erro.contains("grande demais"), "{erro}");
+    }
+
     /// I4: um pânico na thread de trabalho vira mensagem para a tela (o `protegido` vale lá também).
     #[test]
     fn trabalho_com_panico_vira_mensagem() {

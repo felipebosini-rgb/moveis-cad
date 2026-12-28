@@ -22,11 +22,18 @@
 //!
 //! Em tela, a elevação do `cad2d` desta parede é `Olhar::ParaEsquerda` se `crescente` (o `x` é
 //! `h + origem`) e `Olhar::ParaDireita` se não (`x = h + origem − comprimento`).
+//!
+//! O caminho da tubulação de um ponto de parede é gravado como sentido da parede (`inicio` ou
+//! `fim`), e a tela precisa dele como quem olha o vê: esquerda, direita, cima e baixo. `na_face`
+//! e `na_parede` convertem entre os dois; `trocar_de_parede` troca `inicio` por `fim` quando o
+//! ponto muda de parede e o `crescente` dela muda. As curvas são medidas na face, por
+//! `faixas_do_ponto`.
 
 use modelo::{
-    Abertura, ApoioDoPonto, Comodo, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PE_DIREITO,
-    ETIQUETA_A_DEFINIR_PEITORIL, Etiqueta, Fase, Id, LadoReferencia, Nivel, Parede, Ponto,
-    PontoPlanta, Projeto, Registro, SentidoAbertura, TipoAbertura, TipoDeFolha, TipoDePonto,
+    Abertura, ApoioDoPonto, CaminhoDoCano, Comodo, ETIQUETA_A_DEFINIR_ALTURA,
+    ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL, Etiqueta, Fase, Id, LadoReferencia,
+    Nivel, Parede, Ponto, PontoPlanta, Projeto, Registro, SentidoAbertura, SentidoDoCano,
+    TipoAbertura, TipoDeFolha, TipoDePonto, TrechoDoCano, motivo_de_cano_invalido,
 };
 
 use crate::itens::{
@@ -45,6 +52,9 @@ const SOBREPOSICAO_MINIMA: f64 = 1.0;
 const ALCANCE_DO_TOQUE: f64 = 300.0;
 /// Folga, em mm, nas comparações de posição.
 const FOLGA: f64 = 1e-6;
+/// Folga, em mm, da curva que termina na borda. A tela mostra uma casa decimal, então meio décimo
+/// é a mesma medida: a curva até essa folga fora da face é presa à borda (não passa).
+const FOLGA_DA_CURVA: f64 = 0.05;
 /// Parede paralela à face quando `|u·r|` está a até isto de 1.
 const PARALELA: f64 = 1e-6;
 /// Normais iguais (produto acima de 1 menos isto) ou opostas (produto abaixo de menos 1 mais isto).
@@ -168,6 +178,72 @@ pub struct PontoDaFace {
     pub fase: Fase,
     pub distancia: f64,
     pub altura: Option<f64>,
+    /// Caminhos da tubulação deste ponto, como a face os mostra, na ordem do primeiro lado (cima,
+    /// baixo, esquerda, direita). Vazio quando não há caminho gravado.
+    pub cano: Vec<CaminhoNaFace>,
+}
+
+/// Para onde um trecho da tubulação vai, visto por quem olha a face (não o sentido gravado).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LadoDoTrecho {
+    Cima,
+    Baixo,
+    Esquerda,
+    Direita,
+}
+
+impl LadoDoTrecho {
+    /// `true` para cima e baixo (trecho em pé); `false` para esquerda e direita (deitado).
+    pub const fn em_pe(self) -> bool {
+        matches!(self, LadoDoTrecho::Cima | LadoDoTrecho::Baixo)
+    }
+}
+
+/// Um trecho visto na face. `comprimento` é em mm; `None` no último (vai até a borda) e no trecho
+/// que falta a medida.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrechoNaFace {
+    pub lado: LadoDoTrecho,
+    pub comprimento: Option<f64>,
+}
+
+/// Um caminho: os trechos, a partir do ponto. O último vai até a borda e não tem medida.
+pub type CaminhoNaFace = Vec<TrechoNaFace>;
+
+/// Como um trecho termina na face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FimDoTrecho {
+    /// Termina numa curva dentro da face (ou exatamente na borda).
+    Curva,
+    /// Último trecho: vai até a borda.
+    Borda,
+    /// Falta a medida: vai até a borda e o caminho para aqui.
+    Falta,
+    /// A curva ficaria fora da face: vai até a borda e o caminho para aqui.
+    Passa,
+}
+
+/// Um trecho no lugar: `x` do canto esquerdo da face, `y` do piso, em mm.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrechoDaFaixa {
+    pub lado: LadoDoTrecho,
+    pub de: (f64, f64),
+    pub ate: (f64, f64),
+    pub fim: FimDoTrecho,
+    /// Onde a curva fica: mm do piso no trecho em pé, mm do canto esquerdo no deitado. `Some` em
+    /// `Curva` e em `Passa` (aí pode ser negativa ou passar da face); `None` em `Borda` e `Falta`.
+    pub curva: Option<f64>,
+}
+
+/// O caminho da tubulação de um ponto, na face.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FaixasDoPonto {
+    /// O ponto não tem altura: não há de onde partir.
+    SemAltura,
+    /// O ponto está fora da face: não há lugar certo de onde partir.
+    ForaDaFace,
+    /// Uma lista de trechos por caminho, na ordem de `PontoDaFace::cano`.
+    Faixas(Vec<Vec<TrechoDaFaixa>>),
 }
 
 /// Vetor de `de` até `ate`, em mm.
@@ -454,6 +530,8 @@ fn montar_face(projeto: &Projeto, nivel: Id<Nivel>, lado: &Lado) -> Face {
         if x < pw.x0 - FOLGA || x > pw.x1 + FOLGA {
             continue;
         }
+        let mut cano = caminhos_na_face(&p.cano, pw.crescente);
+        ordenar_caminhos(&mut cano);
         pontos.push(PontoDaFace {
             id,
             parede: *parede,
@@ -461,6 +539,7 @@ fn montar_face(projeto: &Projeto, nivel: Id<Nivel>, lado: &Lado) -> Face {
             fase: p.fase,
             distancia: x,
             altura: p.altura,
+            cano,
         });
     }
     pontos.sort_by(|a, b| a.distancia.total_cmp(&b.distancia).then(a.id.cmp(&b.id)));
@@ -1586,6 +1665,25 @@ fn alterar_ponto_com(
         None => (parede_atual, posicao_atual, lado_atual),
     };
     let mudou_de_parede = parede_nova != parede_atual;
+    // Se a parede muda, o caminho da tubulação troca `inicio` por `fim` quando o `crescente` muda.
+    // Na mesma parede ele não é tocado.
+    let trocas = if mudou_de_parede {
+        let de = fa
+            .paredes
+            .iter()
+            .find(|w| w.parede == parede_atual)
+            .copied()
+            .ok_or_else(|| MSG_MUDOU.to_owned())?;
+        let para = fa
+            .paredes
+            .iter()
+            .find(|w| w.parede == parede_nova)
+            .copied()
+            .ok_or_else(|| MSG_MUDOU.to_owned())?;
+        Some((de, para))
+    } else {
+        None
+    };
 
     let (altura_nova, marcas) = match mudanca.altura {
         AlturaDoPonto::Manter => (atual.altura, Vec::new()),
@@ -1618,6 +1716,9 @@ fn alterar_ponto_com(
                 p.apoio = apoio;
                 p.altura = altura_nova;
                 p.etiquetas.retain(|e| !marcas.contains(e));
+                if let Some((de, para)) = &trocas {
+                    trocar_de_parede(&mut p.cano, de, para);
+                }
             })
         })
         .map_err(|_| MSG_RECUSA.to_owned())?;
@@ -1672,6 +1773,249 @@ pub fn apagar_ponto(projeto: &mut Projeto, id: Id<Ponto>) -> Result<Registro, St
     Ok(registro)
 }
 
+/// Ordem do lado na lista de caminhos: cima, baixo, esquerda, direita.
+fn ordem_do_lado(lado: LadoDoTrecho) -> u8 {
+    match lado {
+        LadoDoTrecho::Cima => 0,
+        LadoDoTrecho::Baixo => 1,
+        LadoDoTrecho::Esquerda => 2,
+        LadoDoTrecho::Direita => 3,
+    }
+}
+
+/// Põe os caminhos na ordem do primeiro lado (estável). O caminho vazio vai para o fim.
+fn ordenar_caminhos(cano: &mut [CaminhoNaFace]) {
+    cano.sort_by_key(|c| c.first().map_or(4, |t| ordem_do_lado(t.lado)));
+}
+
+/// O lado de quem olha que um sentido gravado ocupa. Se a parede cresce para a direita de quem
+/// olha (`crescente`), o início dela está à esquerda e o fim à direita; se não cresce, o contrário.
+fn na_face(sentido: SentidoDoCano, crescente: bool) -> LadoDoTrecho {
+    match (sentido, crescente) {
+        (SentidoDoCano::Cima, _) => LadoDoTrecho::Cima,
+        (SentidoDoCano::Baixo, _) => LadoDoTrecho::Baixo,
+        (SentidoDoCano::Inicio, true) | (SentidoDoCano::Fim, false) => LadoDoTrecho::Esquerda,
+        (SentidoDoCano::Inicio, false) | (SentidoDoCano::Fim, true) => LadoDoTrecho::Direita,
+    }
+}
+
+/// A inversa exata de [`na_face`]: o sentido gravado de um lado de quem olha.
+fn na_parede(lado: LadoDoTrecho, crescente: bool) -> SentidoDoCano {
+    match (lado, crescente) {
+        (LadoDoTrecho::Cima, _) => SentidoDoCano::Cima,
+        (LadoDoTrecho::Baixo, _) => SentidoDoCano::Baixo,
+        (LadoDoTrecho::Esquerda, true) | (LadoDoTrecho::Direita, false) => SentidoDoCano::Inicio,
+        (LadoDoTrecho::Esquerda, false) | (LadoDoTrecho::Direita, true) => SentidoDoCano::Fim,
+    }
+}
+
+/// O caminho gravado de uma parede (com `crescente`), visto pela face, sem reordenar.
+fn caminhos_na_face(cano: &[CaminhoDoCano], crescente: bool) -> Vec<CaminhoNaFace> {
+    cano.iter()
+        .map(|caminho| {
+            caminho
+                .trechos
+                .iter()
+                .map(|t| TrechoNaFace {
+                    lado: na_face(t.sentido, crescente),
+                    comprimento: t.comprimento,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Quando o ponto passa de uma parede para outra, o sentido gravado troca se o `crescente` mudou.
+/// O critério é o `crescente`, não a `referencia` (a porta usa a referência porque a dobradiça
+/// depende dela). Só o sentido troca: comprimentos, cima e baixo ficam.
+fn trocar_de_parede(cano: &mut [CaminhoDoCano], de: &ParedeDaFace, para: &ParedeDaFace) {
+    if de.crescente == para.crescente {
+        return;
+    }
+    for trecho in cano.iter_mut().flat_map(|c| c.trechos.iter_mut()) {
+        trecho.sentido = match trecho.sentido {
+            SentidoDoCano::Inicio => SentidoDoCano::Fim,
+            SentidoDoCano::Fim => SentidoDoCano::Inicio,
+            outro => outro,
+        };
+    }
+}
+
+/// A frase de um motivo de [`motivo_de_cano_invalido`]: primeira letra maiúscula e ponto final.
+fn frase_do_motivo(motivo: &str) -> String {
+    let mut letras = motivo.chars();
+    let mut frase: String = letras
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .collect();
+    frase.extend(letras);
+    frase.push('.');
+    frase
+}
+
+/// `v` dentro de `0..=limite`, com a folga de `FOLGA`.
+fn dentro(v: f64, limite: f64) -> bool {
+    (-FOLGA..=limite + FOLGA).contains(&v)
+}
+
+/// Onde fica um caminho da tubulação, trecho por trecho, a partir de `inicio` (`(distancia,
+/// altura)`). Cada trecho vai até a curva ou até a borda. Para na curva que sai da face
+/// (`Passa`), na medida que falta (`Falta`) e no último trecho (`Borda`).
+fn faixas_do_caminho(
+    face: &Face,
+    inicio: (f64, f64),
+    caminho: &CaminhoNaFace,
+) -> Vec<TrechoDaFaixa> {
+    let mut faixas = Vec::new();
+    let mut atual = inicio;
+    for (i, trecho) in caminho.iter().enumerate() {
+        let (cx, cy) = atual;
+        let em_pe = trecho.lado.em_pe();
+        // A borda da face para onde o trecho vai, e o sentido em que a medida corre.
+        let (borda, sinal) = match trecho.lado {
+            LadoDoTrecho::Cima => (face.pe_direito, 1.0),
+            LadoDoTrecho::Baixo => (0.0, -1.0),
+            LadoDoTrecho::Esquerda => (0.0, -1.0),
+            LadoDoTrecho::Direita => (face.largura, 1.0),
+        };
+        let ate_a_borda = if em_pe { (cx, borda) } else { (borda, cy) };
+        let (coordenada, limite) = if em_pe {
+            (cy, face.pe_direito)
+        } else {
+            (cx, face.largura)
+        };
+        if i + 1 == caminho.len() {
+            faixas.push(TrechoDaFaixa {
+                lado: trecho.lado,
+                de: atual,
+                ate: ate_a_borda,
+                fim: FimDoTrecho::Borda,
+                curva: None,
+            });
+            break;
+        }
+        let Some(comprimento) = trecho.comprimento else {
+            faixas.push(TrechoDaFaixa {
+                lado: trecho.lado,
+                de: atual,
+                ate: ate_a_borda,
+                fim: FimDoTrecho::Falta,
+                curva: None,
+            });
+            break;
+        };
+        let curva = coordenada + sinal * comprimento;
+        if !(-(FOLGA_DA_CURVA + FOLGA)..=limite + FOLGA_DA_CURVA + FOLGA).contains(&curva) {
+            faixas.push(TrechoDaFaixa {
+                lado: trecho.lado,
+                de: atual,
+                ate: ate_a_borda,
+                fim: FimDoTrecho::Passa,
+                curva: Some(curva),
+            });
+            break;
+        }
+        // Dentro da folga, a curva é presa à borda: fica exatamente na borda ou em +0,0.
+        let curva = if curva <= 0.0 {
+            0.0
+        } else if curva >= limite {
+            limite
+        } else {
+            curva
+        };
+        let ate = if em_pe { (cx, curva) } else { (curva, cy) };
+        faixas.push(TrechoDaFaixa {
+            lado: trecho.lado,
+            de: atual,
+            ate,
+            fim: FimDoTrecho::Curva,
+            curva: Some(curva),
+        });
+        atual = ate;
+    }
+    faixas
+}
+
+/// Onde fica o caminho da tubulação de `ponto`, na `face`, trecho por trecho (ver
+/// [`TrechoDaFaixa`]). Sem altura não há de onde partir; fora da face, não há lugar certo.
+pub fn faixas_do_ponto(face: &Face, ponto: &PontoDaFace) -> FaixasDoPonto {
+    let Some(altura) = ponto.altura else {
+        return FaixasDoPonto::SemAltura;
+    };
+    if !dentro(ponto.distancia, face.largura) || !dentro(altura, face.pe_direito) {
+        return FaixasDoPonto::ForaDaFace;
+    }
+    let inicio = (ponto.distancia, altura);
+    FaixasDoPonto::Faixas(
+        ponto
+            .cano
+            .iter()
+            .map(|caminho| faixas_do_caminho(face, inicio, caminho))
+            .collect(),
+    )
+}
+
+/// Grava o caminho da tubulação do ponto de parede `id`, como a face `alvo` o mostra (por quem
+/// olha). Os caminhos vão para a ordem de cima, baixo, esquerda e direita. Lista vazia tira o
+/// caminho. Caminho que passa da face não é recusado. Uma transação, "Tubulação do ponto".
+pub fn definir_cano_do_ponto(
+    projeto: &mut Projeto,
+    nivel: Id<Nivel>,
+    alvo: &AlvoDaFace,
+    id: Id<Ponto>,
+    cano: &[CaminhoNaFace],
+) -> Result<Registro, String> {
+    let atual = projeto
+        .pontos()
+        .obter(id)
+        .cloned()
+        .ok_or_else(|| "O ponto não existe mais.".to_owned())?;
+    let fa = face(projeto, nivel, alvo)?;
+    let neste_lado = || "Esse ponto não está nesta parede.".to_owned();
+    if !fa.pontos.iter().any(|p| p.id == id) {
+        return Err(neste_lado());
+    }
+    let ApoioDoPonto::Parede { parede, .. } = atual.apoio else {
+        return Err(neste_lado());
+    };
+    let crescente = fa
+        .paredes
+        .iter()
+        .find(|w| w.parede == parede)
+        .map(|w| w.crescente)
+        .ok_or_else(neste_lado)?;
+
+    let mut ordenado = cano.to_vec();
+    ordenar_caminhos(&mut ordenado);
+    let gravado: Vec<CaminhoDoCano> = ordenado
+        .iter()
+        .map(|c| CaminhoDoCano {
+            trechos: c
+                .iter()
+                .map(|t| TrechoDoCano {
+                    sentido: na_parede(t.lado, crescente),
+                    comprimento: t.comprimento,
+                })
+                .collect(),
+        })
+        .collect();
+    if let Some(motivo) = motivo_de_cano_invalido(&gravado) {
+        return Err(frase_do_motivo(motivo));
+    }
+    let mut hoje = caminhos_na_face(&atual.cano, crescente);
+    ordenar_caminhos(&mut hoje);
+    if hoje == ordenado {
+        return Err("A tubulação já é essa.".to_owned());
+    }
+    let (_, registro) = projeto
+        .transacao("Tubulação do ponto", |tx| {
+            tx.alterar(id, |p| p.cano = gravado.clone())
+        })
+        .map_err(|_| MSG_RECUSA.to_owned())?;
+    Ok(registro)
+}
+
 #[cfg(test)]
 mod testes_da_frase {
     use super::*;
@@ -1700,5 +2044,65 @@ mod testes_da_frase {
             frase_da_distancia(TipoAbertura::Porta, 100.37, 100.66),
             "Com essa distância a porta não cabe: neste trecho da parede, ela pode ficar de 100,3 a 100,7 mm do canto esquerdo."
         );
+    }
+}
+
+#[cfg(test)]
+mod testes_do_cano {
+    use super::*;
+
+    fn parede(crescente: bool, referencia: bool) -> ParedeDaFace {
+        ParedeDaFace {
+            parede: Id::novo(),
+            x0: 0.0,
+            x1: 4000.0,
+            altura: 2700.0,
+            comprimento: 4000.0,
+            origem: 0.0,
+            crescente,
+            referencia,
+        }
+    }
+
+    fn cano() -> Vec<CaminhoDoCano> {
+        vec![CaminhoDoCano {
+            trechos: vec![
+                TrechoDoCano {
+                    sentido: SentidoDoCano::Inicio,
+                    comprimento: Some(800.0),
+                },
+                TrechoDoCano {
+                    sentido: SentidoDoCano::Cima,
+                    comprimento: None,
+                },
+            ],
+        }]
+    }
+
+    #[test]
+    fn mesmo_crescente_nao_troca_mesmo_com_referencia_diferente() {
+        let antes = cano();
+        let mut mudado = cano();
+        trocar_de_parede(&mut mudado, &parede(true, true), &parede(true, false));
+        assert_eq!(mudado, antes);
+    }
+
+    #[test]
+    fn crescente_diferente_troca_com_a_mesma_referencia() {
+        let mut mudado = cano();
+        trocar_de_parede(&mut mudado, &parede(true, true), &parede(false, true));
+        let esperado = vec![CaminhoDoCano {
+            trechos: vec![
+                TrechoDoCano {
+                    sentido: SentidoDoCano::Fim,
+                    comprimento: Some(800.0),
+                },
+                TrechoDoCano {
+                    sentido: SentidoDoCano::Cima,
+                    comprimento: None,
+                },
+            ],
+        }];
+        assert_eq!(mudado, esperado);
     }
 }

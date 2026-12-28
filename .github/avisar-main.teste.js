@@ -18,7 +18,7 @@ const AVISO_ENTRADA = '… entrada cortada, veja o log';
 const LOG_SORTEADO = [
   '2026-12-24T20:00:59.3600000Z running 1 test',
   '2026-12-24T20:00:59.3632496Z test proptest_montagem::encaixa ... FAILED',
-  '2026-12-24T20:00:59.3640000Z \u001b[31mFALHOU\u001b[0m encaixe fora da chapa',
+  '2026-12-24T20:00:59.3640000Z \u001b[31mFALHOU\u001b[0m encaixe fora do limite',
   '2026-12-24T20:00:59.3650000Z minimal failing input: largura = 0',
   '2026-12-24T20:00:59.3660000Z     dados = [ 1, 2 ]',
   '',
@@ -290,7 +290,7 @@ test('etiqueta criada por outra rodada (POST responde 422) não impede o aviso',
 test('log com crases, ANSI, carimbo e @alguem sai limpo; @ fora do bloco vira @ com largura zero', () => {
   const resumo = resumirLog(LOG_SORTEADO);
   assert.match(resumo, /test proptest_montagem::encaixa \.\.\. FAILED/);
-  assert.match(resumo, /FALHOU encaixe fora da chapa/);
+  assert.match(resumo, /FALHOU encaixe fora do limite/);
   assert.match(resumo, /minimal failing input: largura = 0\n {4}dados = \[ 1, 2 \]/);
   assert.doesNotMatch(resumo, /\u001b/);
   assert.doesNotMatch(resumo, /2026-12-24T/);
@@ -396,15 +396,15 @@ test('resumirLog: o trecho do panic para em stack backtrace e em no máximo 6 li
 // Forma do panic do proptest, como no log real: linha do panicked at, Test failed, left e right.
 function panicoProptest(n) {
   return [
-    `thread 'caso_${n}' (${6000 + n}) panicked at crates/fabricacao/tests/gcode.rs:${100 + n}:1:`,
+    `thread 'caso_${n}' (${6000 + n}) panicked at tests/caso.rs:${100 + n}:1:`,
     `Test failed: assertion failed: caso ${n}`,
     `  left: \`["IN00${n}"]\`,`,
-    ` right: \`["GC002"]\`: detalhe ${n}`,
+    ` right: \`["ERR002"]\`: detalhe ${n}`,
   ];
 }
 
 test('resumirLog: o trecho do panic para antes de minimal failing input', () => {
-  const bloco = ['minimal failing input: pecas = [', ...Array.from({ length: 9 }, (_, k) => `    Furo { x: ${k} mm },`), ']'];
+  const bloco = ['minimal failing input: itens = [', ...Array.from({ length: 9 }, (_, k) => `    Item { x: ${k} mm },`), ']'];
   const log = [...panicoProptest(1), ...bloco].join('\n');
   const linhas = resumirLog(log).split('\n');
   assert.deepEqual(linhas.slice(0, 4), panicoProptest(1));
@@ -430,18 +430,18 @@ test('resumirLog: 30 pânicos antes da entrada não a escondem, e a entrada de 6
 
 test('resumirLog: formato real completo, com test FAILED, panic, minimal de 30 linhas, error e ##[error]', () => {
   const bloco = [
-    'minimal failing input: pecas = [',
+    'minimal failing input: itens = [',
     '    [',
-    ...Array.from({ length: 26 }, (_, k) => `        Furo { x: ${k} mm, y: 1 mm },`),
+    ...Array.from({ length: 26 }, (_, k) => `        Item { x: ${k} mm, y: 1 mm },`),
     '    ],',
     ']',
   ];
   const log = [
-    '2026-12-24T20:00:59.1125198Z test projeto_com_trajetoria_tem_gcode_aceito ... FAILED',
-    "2026-12-24T20:00:59.3627840Z thread 'projeto_com_trajetoria_tem_gcode_aceito' (62192) panicked at crates/fabricacao/tests/gcode.rs:607:1:",
+    '2026-12-24T20:00:59.1125198Z test caso_exemplo_aceito ... FAILED',
+    "2026-12-24T20:00:59.3627840Z thread 'caso_exemplo_aceito' (62192) panicked at tests/caso.rs:607:1:",
     '2026-12-24T20:00:59.3628246Z Test failed: assertion failed: `(left == right)` ',
-    '2026-12-24T20:00:59.3628475Z   left: `["IN003"]`, ',
-    '2026-12-24T20:00:59.3630507Z  right: `["GC002"]`: [Verificacao { codigo: "IN003" }]',
+    '2026-12-24T20:00:59.3628475Z   left: `["ERR001"]`, ',
+    '2026-12-24T20:00:59.3630507Z  right: `["ERR002"]`: [Diagnostico { codigo: "ERR001" }]',
     ...bloco.map((l) => `2026-12-24T20:00:59.3632496Z ${l}`),
     '',
     '2026-12-24T20:00:59.3650000Z stack backtrace:',
@@ -449,16 +449,16 @@ test('resumirLog: formato real completo, com test FAILED, panic, minimal de 30 l
     'note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.',
     '',
     '2026-12-24T20:00:59.3650212Z test result: FAILED. 18 passed; 1 failed; 0 ignored',
-    '\u001b[1m\u001b[91merror\u001b[0m: test failed, to rerun pass `-p fabricacao --test gcode`',
+    '\u001b[1m\u001b[91merror\u001b[0m: test failed, to rerun pass `-p exemplo --test caso`',
     '##[error]Process completed with exit code 101.',
   ].join('\n');
   const linhas = resumirLog(log).split('\n');
-  assert.ok(linhas.includes('test projeto_com_trajetoria_tem_gcode_aceito ... FAILED'));
-  assert.ok(linhas.some((l) => l.includes('panicked at crates/fabricacao/tests/gcode.rs:607:1:')));
-  assert.ok(linhas.includes('  left: `["IN003"]`, '));
-  const inicio = linhas.indexOf('minimal failing input: pecas = [');
+  assert.ok(linhas.includes('test caso_exemplo_aceito ... FAILED'));
+  assert.ok(linhas.some((l) => l.includes('panicked at tests/caso.rs:607:1:')));
+  assert.ok(linhas.includes('  left: `["ERR001"]`, '));
+  const inicio = linhas.indexOf('minimal failing input: itens = [');
   assert.deepEqual(linhas.slice(inicio, inicio + bloco.length), bloco);
-  assert.ok(linhas.includes('error: test failed, to rerun pass `-p fabricacao --test gcode`'));
+  assert.ok(linhas.includes('error: test failed, to rerun pass `-p exemplo --test caso`'));
   assert.ok(linhas.includes('##[error]Process completed with exit code 101.'));
   assert.ok(!linhas.some((l) => l.includes('stack backtrace')));
   assert.doesNotMatch(linhas.join('\n'), /\u001b/);
@@ -498,8 +498,8 @@ test('resumirLog: no limite, testes FAILED vêm antes dos pânicos, e só os 3 �
 // Bloco de entrada com n linhas (a primeira é o cabeçalho do proptest), depois uma linha em branco.
 function blocoDeEntrada(n) {
   return [
-    'minimal failing input: pecas = [',
-    ...Array.from({ length: n - 1 }, (_, k) => `    Furo { x: ${k} mm },`),
+    'minimal failing input: itens = [',
+    ...Array.from({ length: n - 1 }, (_, k) => `    Item { x: ${k} mm },`),
   ];
 }
 
@@ -552,7 +552,95 @@ test('corpo que mantém a entrada não traz o aviso da entrada', () => {
   const jobs = [{ nome: 'entrada', url: 'u', passos: ['p'], resumo: blocoDeEntrada(5).join('\n') }];
   const corpo = corpoDaFalha({ run: evento().workflow_run, repo: REPO, jobs });
   assert.ok(!corpo.includes(AVISO_ENTRADA));
-  assert.ok(corpo.includes('minimal failing input: pecas = ['));
+  assert.ok(corpo.includes('minimal failing input: itens = ['));
+});
+
+const FIM_DO_PASSO = '##[error]Process completed with exit code 1.';
+
+test('só ##[error]: sai a stack antes dele e o ##[error], sem a limpeza do job', () => {
+  const stack = [
+    'AssertionError [ERR_ASSERTION]: esperado 1, veio 2',
+    ...Array.from({ length: 11 }, (_, k) => `    at funcao${k} (teste/exemplo.js:${10 + k}:5)`),
+  ];
+  const log = [...stack, FIM_DO_PASSO, 'Post job cleanup.', '[command]/usr/bin/git version'].join('\n');
+  assert.deepEqual(resumirLog(log).split('\n'), [...stack, FIM_DO_PASSO]);
+});
+
+test('só ##[error] com 60 linhas antes: saem as 40 últimas', () => {
+  const antes = Array.from({ length: 60 }, (_, n) => `saida ${n}`);
+  const log = [...antes, FIM_DO_PASSO, 'Post job cleanup.'].join('\n');
+  assert.deepEqual(resumirLog(log).split('\n'), [...antes.slice(20), FIM_DO_PASSO]);
+});
+
+test('linha FALHOU presente: comportamento de hoje, sem a regra do ##[error]', () => {
+  const log = ['FALHOU x', 'saida comum 1', 'saida comum 2', FIM_DO_PASSO, 'Post job cleanup.'].join('\n');
+  assert.deepEqual(resumirLog(log).split('\n'), ['FALHOU x', FIM_DO_PASSO]);
+});
+
+test('linha error: could not compile presente: comportamento de hoje, sem a regra do ##[error]', () => {
+  const log = ['error: could not compile `x`', 'saida comum', FIM_DO_PASSO, 'Post job cleanup.'].join('\n');
+  assert.deepEqual(resumirLog(log).split('\n'), ['error: could not compile `x`', FIM_DO_PASSO]);
+});
+
+test('##[error] na primeira linha: sai só o ##[error]', () => {
+  const log = [FIM_DO_PASSO, 'Post job cleanup.'].join('\n');
+  assert.deepEqual(resumirLog(log).split('\n'), [FIM_DO_PASSO]);
+});
+
+test('duas linhas ##[error] iguais: sai uma só', () => {
+  const log = ['stack linha', '##[error]Falha x', '##[error]Falha x', 'Post job cleanup.'].join('\n');
+  assert.deepEqual(resumirLog(log).split('\n'), ['stack linha', '##[error]Falha x']);
+});
+
+test('só ##[error]: a linha antes e a de erro saem cortadas em 300 e com crases trocadas', () => {
+  const longa = `##[error]${'x'.repeat(400)} \`\`\`y\`\`\``;
+  const log = ['antes ```z```', longa].join('\n');
+  const linhas = resumirLog(log).split('\n');
+  assert.equal(linhas[0], "antes '''z'''");
+  assert.equal(linhas[1].length, 300);
+  assert.ok(linhas[1].endsWith('…'));
+});
+
+const TAP_COM_FALHA = [
+  'TAP version 13',
+  'ok 1 - primeiro passa',
+  'not ok 2 - hash: <script> vazio',
+  '  ---',
+  "  error: 'hash diferente'",
+  "  expected: 'sha256-abc'",
+  "  actual: 'sha256-xyz'",
+  '  ...',
+  'not ok 3 - grupo que quebrou',
+  '  ok 1 - filho',
+  '1..3',
+  '# fail 2',
+].join('\n');
+
+test('TAP: sai o not ok com YAML até o ..., e o not ok de grupo; o ok passa fora', () => {
+  const linhas = resumirLog(TAP_COM_FALHA).split('\n');
+  assert.ok(linhas.includes('not ok 2 - hash: <script> vazio'));
+  assert.ok(linhas.includes("  error: 'hash diferente'"));
+  assert.ok(linhas.includes("  expected: 'sha256-abc'"));
+  assert.ok(linhas.includes("  actual: 'sha256-xyz'"));
+  assert.ok(linhas.includes('  ...'));
+  assert.ok(linhas.includes('not ok 3 - grupo que quebrou'));
+  assert.ok(!linhas.includes('ok 1 - primeiro passa'));
+});
+
+test('TAP sem ... corta em 20 linhas', () => {
+  const log = ['not ok 1 - sem fim', ...Array.from({ length: 30 }, (_, n) => `  linha ${n}`)].join('\n');
+  const linhas = resumirLog(log).split('\n');
+  assert.deepEqual(linhas, ['not ok 1 - sem fim', ...Array.from({ length: 19 }, (_, n) => `  linha ${n}`)]);
+});
+
+test('TAP: not ok com # TODO ou # SKIP não conta como falha', () => {
+  const log = ['not ok 3 - x # TODO', '  detalhe', 'not ok 4 - y # SKIP', '  detalhe', 'FALHOU algo'].join('\n');
+  assert.deepEqual(resumirLog(log).split('\n'), ['FALHOU algo']);
+});
+
+test('✖ conta como linha de teste, também com espaço antes', () => {
+  const log = ['saida antes', '✖ nome do teste (1.2ms)', '  ✖ indentado (2ms)', '  detalhe do ✖', 'saida depois'].join('\n');
+  assert.deepEqual(resumirLog(log).split('\n'), ['✖ nome do teste (1.2ms)', '  ✖ indentado (2ms)']);
 });
 
 test('corpo gigante fica abaixo de 60.000 caracteres, com a marca e o texto fixo', () => {

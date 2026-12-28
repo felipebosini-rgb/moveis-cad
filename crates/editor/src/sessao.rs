@@ -175,7 +175,9 @@ pub use importar::{
 pub use modelo_livre::ErroModeloLivre;
 pub(crate) use obra::nome_de_ambiente_sugerido;
 pub use obra::{DadosDeForro, DadosDeNivel, DadosDePiso};
-pub use obra_objetos::{DadosDeLaje, DadosDePilar, DadosDePonto, DadosDeViga};
+pub use obra_objetos::{
+    DadosDeLaje, DadosDePilar, DadosDePonto, DadosDeViga, LugarDoPonto, PropriedadesDoPonto,
+};
 use quarentena::PassoSessao;
 pub use quarentena::{
     AchadoDoPainel, CalculoCorrecaoBloco, EntradaCorrecaoBloco, ErroQuarentena,

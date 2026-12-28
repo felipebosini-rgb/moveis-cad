@@ -44,6 +44,18 @@ impl Planta {
         {
             return (self.dinamica.resolver(b, cursor), None, None);
         }
+        // Com o ponto de instalação, a captura de objetos não entra: o ímã da ponta da parede levaria o
+        // clique ao eixo e perderia o lado. O clique vale como veio.
+        if self.comando_ativo() == Some(super::Verbo::PontoDeInstalacao) {
+            if gastar {
+                self.modos.entrada.cancelar_passe();
+            }
+            return (
+                self.modos.entrada.modos.restringir(base, cursor),
+                None,
+                None,
+            );
+        }
         let consulta = self
             .modos
             .entrada

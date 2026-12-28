@@ -33,9 +33,11 @@ use cad2d::comandos::{
 };
 use modelo::{Entidade2D, Id, Ponto2D};
 
+use crate::planta::ponto_tecnico::tipo_pela_sigla;
+
 pub use construcao::{
-    MudancaDeParametro, ParametrosDaAbertura, ParametrosDeConstrucao, PedidoDeAbertura,
-    PedidoDeParede, limites,
+    MudancaDeParametro, ParametrosDaAbertura, ParametrosDeConstrucao, ParametrosDoPonto,
+    PedidoDeAbertura, PedidoDeParede, limites,
 };
 
 use super::modos::polar;
@@ -159,6 +161,8 @@ pub enum Acao {
     Parametro(MudancaDeParametro),
     Parede(PedidoDeParede),
     Abertura(PedidoDeAbertura),
+    /// Põe um ponto de instalação (o tipo e a altura vêm de `ParametrosDeConstrucao::ponto`).
+    PontoDeInstalacao(Ponto2D),
 }
 
 /// Como o comando termina.
@@ -484,6 +488,7 @@ impl Maquina {
             ),
             Verbo::Parede => self.pergunta_parede(ctx),
             Verbo::Abertura => self.pergunta_abertura(ctx),
+            Verbo::PontoDeInstalacao => self.pergunta_ponto(ctx),
             Verbo::SelecionarTudo
             | Verbo::Desfazer
             | Verbo::Refazer
@@ -521,6 +526,7 @@ impl Maquina {
             Verbo::Selecionar => self.avancar_selecionar(ev),
             Verbo::Parede => self.avancar_parede(ev, ctx),
             Verbo::Abertura => self.avancar_abertura(ev, ctx),
+            Verbo::PontoDeInstalacao => self.avancar_ponto(ev, ctx),
             Verbo::SelecionarTudo
             | Verbo::Desfazer
             | Verbo::Refazer
@@ -581,6 +587,7 @@ impl Maquina {
             m.sub = Some(s);
         };
         match (sub.destino, &ev) {
+            (d, Evento::Texto(t)) => self.responder_texto_da_sub(d, t.clone(), sub, ctx),
             (Destino::DeslocamentoDoMover, Evento::Ponto { ponto, .. }) => {
                 self.marcas.por_deslocamento = true;
                 self.pts.push(*ponto);
@@ -601,7 +608,6 @@ impl Maquina {
                 self.pts.clear();
                 Saida::terminar_com(Acao::Zoom(PedidoDeZoom::Janela(a, *ponto)))
             }
-            (d, Evento::Texto(t)) => self.responder_texto_da_sub(d, t.clone(), sub),
             (d, Evento::Opcao(i)) => self.responder_opcao_da_sub(d, *i, sub, ctx),
             (d, Evento::Numero(v)) => self.responder_numero_da_sub(d, *v, ctx),
             _ => {
@@ -612,8 +618,31 @@ impl Maquina {
         }
     }
 
-    fn responder_texto_da_sub(&mut self, destino: Destino, texto: String, sub: Sub) -> Saida {
+    fn responder_texto_da_sub(
+        &mut self,
+        destino: Destino,
+        texto: String,
+        sub: Sub,
+        ctx: &ContextoDaMaquina<'_>,
+    ) -> Saida {
         match destino {
+            Destino::ParametroDeConstrucao(MudancaDeParametroPendente::TipoDoPonto) => {
+                let Some(tipo) = tipo_pela_sigla(&texto) else {
+                    self.sub = Some(sub);
+                    return Saida::aviso(format!("Sigla desconhecida: «{}».", texto.trim()));
+                };
+                // Trocar o tipo apaga a altura (a de uma tomada não serve a um interruptor); o mesmo
+                // tipo mantém a altura.
+                let atual = ctx.construcao.ponto;
+                let altura = if tipo == atual.tipo {
+                    atual.altura
+                } else {
+                    None
+                };
+                Saida::com(Acao::Parametro(MudancaDeParametro::Ponto(
+                    ParametrosDoPonto { tipo, altura },
+                )))
+            }
             Destino::NomeDoPadrao => {
                 let n = super::verbos::normalizar(&texto);
                 let (padrao, nome) = match n.as_str() {

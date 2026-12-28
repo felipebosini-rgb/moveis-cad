@@ -6,7 +6,7 @@ import { AboutSlint, CheckBox, LineEdit, ScrollView } from "std-widgets.slint";
 import {
     Paleta, Dica, Digitacao, Ferr, Botao, Aba, RotuloGrupo, Divisor, Selo, CampoLeitura, Secao,
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
-    SeletorDeVista, BotaoModo, BotaoLista, MedidaDaJanela,
+    SeletorDeVista, BotaoModo, BotaoLista, MedidaDaJanela, CaixaDeOpcoes,
 } from "estilo.slint";
 import { Exportacao, TelaExportacao, TelaImportarMaquina, TelaImportarPerfil } from "exportacao.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil, NotasDoPerfil, NotasDoDxf, FerramentaDaMaquina, ResumoDaMaquina, ResumoDoPerfil, ColunaDoPerfil, LinhaDaPrevia } from "exportacao.slint";
@@ -245,11 +245,39 @@ export component Janela inherits Window {
     in property <int> planta-cursor-x;
     in property <int> planta-cursor-y;
     in-out property <string> planta-linha-texto;
-    // O campo de texto da linha de comando tem o teclado.
-    out property <bool> planta-linha-com-foco: linha-entrada.has-focus;
+    // A faixa do ponto de instalação (ferramenta PTO, aba Planta): só aparece com a ferramenta ligada.
+    // O tipo é o índice em TIPOS_DE_PONTO; a altura é texto em mm (vazio é A DEFINIR).
+    in property <bool> planta-ponto-ativo: false;
+    in property <[string]> planta-ponto-tipos;
+    in-out property <int> planta-ponto-tipo: 0;
+    in-out property <string> planta-ponto-altura: "";
+    in property <string> planta-ponto-aviso: "";
+    callback planta-ponto-escolher-tipo(int);
+    callback planta-ponto-editar-altura(string);
+    // A faixa do ponto, por dentro: a caixa ou o campo de altura têm o foco (o teclado é da planta).
+    property <bool> faixa-com-foco: root.planta-ponto-ativo && (caixa-tipo-do-ponto.com-foco || campo-altura-do-ponto.has-focus);
+    // Posições da faixa e dos controles na janela (para os testes de tela).
+    out property <length> planta-faixa-x: faixa-do-ponto.absolute-position.x;
+    out property <length> planta-faixa-y: faixa-do-ponto.absolute-position.y;
+    out property <length> planta-faixa-largura: faixa-do-ponto.width;
+    out property <length> planta-caixa-x: caixa-tipo-do-ponto.absolute-position.x;
+    out property <length> planta-caixa-y: caixa-tipo-do-ponto.absolute-position.y;
+    out property <length> planta-campo-x: campo-altura-do-ponto.absolute-position.x;
+    out property <length> planta-campo-y: campo-altura-do-ponto.absolute-position.y;
+    // A borda direita da planta (o retângulo `planta`), na janela: a faixa tem de caber nela.
+    out property <length> planta-direita: planta.absolute-position.x + planta.width;
+    // Se a ferramenta termina com o teclado na faixa, ele volta à linha de comando.
+    changed planta-ponto-ativo => {
+        if (!root.planta-ponto-ativo && (caixa-tipo-do-ponto.com-foco || campo-altura-do-ponto.has-focus)) {
+            linha-entrada.focus();
+        }
+    }
+    // O campo de texto da linha de comando tem o teclado; o teclado é da planta também quando a faixa
+    // do ponto tem o foco.
+    out property <bool> planta-linha-com-foco: linha-entrada.has-focus || root.faixa-com-foco;
     // Os botões da paleta, o menu Editar e Desenhar falam com a planta (e não com o 3D) quando
     // ela é a vista que recebe o teclado.
-    property <bool> modo-planta: !root.edicao-ativa && (root.dividida ? linha-entrada.has-focus : (root.aba-ativa == 0 || root.aba-ativa == 2));
+    property <bool> modo-planta: !root.edicao-ativa && (root.dividida ? root.planta-linha-com-foco : (root.aba-ativa == 0 || root.aba-ativa == 2));
     // A aba Prancha está aberta (nunca com a área dividida).
     property <bool> modo-prancha: !root.edicao-ativa && !root.dividida && root.aba-ativa == 2;
     // Larguras dos painéis da aba Prancha: pranchas e vistas à esquerda, o painel à direita no
@@ -452,7 +480,7 @@ export component Janela inherits Window {
         if (root.edicao-ativa) {
             foco.focus();
         } else if (root.dividida) {
-            if (!linha-entrada.has-focus) {
+            if (!root.planta-linha-com-foco) {
                 foco.focus();
             }
         } else if (root.aba-ativa == 0 || root.aba-ativa == 2) {
@@ -1870,6 +1898,100 @@ export component Janela inherits Window {
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    // A faixa do ponto de instalação (ferramenta PTO): o tipo e a altura do próximo ponto. Fica
+                    // dentro da planta, por cima do rodapé, e só aparece com a ferramenta ligada. As teclas vão
+                    // para os controles dela; Esc devolve o foco à linha de comando sem encerrar a ferramenta.
+                    faixa-do-ponto := Rectangle {
+                        visible: root.planta-ponto-ativo && !root.modo-prancha;
+                        x: 12px;
+                        y: parent.height - root.planta-rodape - 48px;
+                        width: min(parent.width - 24px, 500px);
+                        height: 40px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Paleta.borda-forte;
+                        background: Paleta.papel;
+                        // O fundo da faixa: absorve o clique e devolve o teclado à linha de comando.
+                        TouchArea {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            clicked => { linha-entrada.focus(); }
+                        }
+                        FocusScope {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            focus-on-click: false;
+                            key-pressed(ev) => {
+                                if (ev.text == Key.Escape) {
+                                    linha-entrada.focus();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+                                spacing: 8px;
+                                Text {
+                                    text: "Tipo";
+                                    font-family: Paleta.sans;
+                                    font-size: 13px;
+                                    color: Paleta.texto;
+                                    vertical-alignment: center;
+                                }
+                                caixa-tipo-do-ponto := CaixaDeOpcoes {
+                                    min-width: 160px;
+                                    horizontal-stretch: 1;
+                                    model: root.planta-ponto-tipos;
+                                    current-index <=> root.planta-ponto-tipo;
+                                    selected(_) => {
+                                        root.planta-ponto-escolher-tipo(root.planta-ponto-tipo);
+                                        linha-entrada.focus();
+                                    }
+                                }
+                                Text {
+                                    text: "Altura (mm)";
+                                    font-family: Paleta.sans;
+                                    font-size: 13px;
+                                    color: Paleta.texto;
+                                    vertical-alignment: center;
+                                }
+                                campo-altura-do-ponto := LineEdit {
+                                    width: 100px;
+                                    text <=> root.planta-ponto-altura;
+                                    placeholder-text: "A DEFINIR";
+                                    edited => { root.planta-ponto-editar-altura(self.text); }
+                                    accepted => { linha-entrada.focus(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // O aviso da faixa: uma etiqueta logo acima dela, no estilo do aviso da planta.
+                    if root.planta-ponto-ativo && !root.modo-prancha && root.planta-ponto-aviso != "": Rectangle {
+                        x: 12px;
+                        y: parent.height - root.planta-rodape - 48px - 30px;
+                        height: 26px;
+                        width: min(parent.width - 24px, aviso-ponto.preferred-width + 20px);
+                        border-radius: 13px;
+                        background: Paleta.ambar-fundo;
+                        aviso-ponto := Text {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            text: root.planta-ponto-aviso;
+                            font-size: 12px;
+                            color: Paleta.ambar-texto;
+                            vertical-alignment: center;
+                            overflow: elide;
                         }
                     }
                 }

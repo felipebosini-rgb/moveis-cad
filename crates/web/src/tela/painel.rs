@@ -10,7 +10,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use croqui::elevacao::AlvoDaFace;
+use croqui::elevacao::{AlvoDaFace, LadoDoTrecho};
 use croqui::itens::Item;
 use croqui::medidas::{Cota, Previa, Situacao, Trava};
 use croqui_movel::TipoDeMovel;
@@ -124,6 +124,8 @@ pub(super) enum Acao {
     Apagar,
     /// "Detalhar parede": abre a parede vista de frente (`VistaDaParede`).
     DetalharParede,
+    /// Um lado da grade "A tubulação passa por:" do ponto: liga ou desliga o caminho que começa nele.
+    Lado(LadoDoTrecho),
     /// "Apagar" da confirmação.
     ConfirmarApagar,
     /// "Medidas do móvel" do painel da peça: troca para o painel do móvel dela (M3b-2).

@@ -192,7 +192,7 @@ mod testes {
     use editor::exemplo::projeto_de_exemplo_com_obra;
 
     #[test]
-    fn o_mapa_cobre_as_39_ferramentas_sem_repetir() {
+    fn o_mapa_cobre_as_40_ferramentas_sem_repetir() {
         let mut vistas: Vec<Ferramenta2D> = (0..IDS_DESENHADOS.len())
             .filter_map(alvo_do_indice)
             .filter_map(|a| match a {
@@ -210,9 +210,9 @@ mod testes {
             vistas.len(),
             "nenhum botão aparece duas vezes"
         );
-        // Mais as cinco da barra, do menu e do mouse: as 39 do `editor`.
+        // Mais as cinco da barra, do menu e do mouse: as 40 do `editor`.
         assert_eq!(vistas.len() + 5, Ferramenta2D::TODAS.len());
-        assert_eq!(extras().len(), 21);
+        assert_eq!(extras().len(), 22);
         assert!(!extras().contains(&Ferramenta2D::Desfazer));
         assert!(extras().contains(&Ferramenta2D::Aparar));
     }

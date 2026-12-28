@@ -175,7 +175,9 @@ pub use importar::{
 pub use modelo_livre::ErroModeloLivre;
 pub(crate) use obra::nome_de_ambiente_sugerido;
 pub use obra::{DadosDeForro, DadosDeNivel, DadosDePiso};
-pub use obra_objetos::{DadosDeLaje, DadosDePilar, DadosDePonto, DadosDeViga};
+pub use obra_objetos::{
+    DadosDeLaje, DadosDePilar, DadosDePonto, DadosDeViga, LugarDoPonto, PropriedadesDoPonto,
+};
 use quarentena::PassoSessao;
 pub use quarentena::{
     AchadoDoPainel, CalculoCorrecaoBloco, EntradaCorrecaoBloco, ErroQuarentena,
@@ -199,6 +201,7 @@ mod offset_livre;
 mod pintar_livre;
 mod puxar_livre;
 mod transformar_livre;
+mod virar_chapa;
 pub use desenho_livre::ErroDesenhoLivre;
 pub use edicao_livre::ErroEdicaoLivre;
 pub use pintar_livre::{Balde, MaterialParaPintar};

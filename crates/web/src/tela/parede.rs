@@ -15,7 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
-use croqui::elevacao::{self, AlvoDaFace, Face};
+use croqui::elevacao::{self, AlvoDaFace, CaminhoNaFace, Face, LadoDoTrecho};
 use croqui_movel::{self as cm, IdsAleatorios, Risco, TipoDeMovel};
 use js_sys::Array;
 use leptos::prelude::*;
@@ -48,10 +48,12 @@ use crate::movel_tocado::{
     e_frase_dos_encostados, frase_do_apagado, frase_do_corrigido, frase_dos_encostados,
 };
 use crate::peca_tocada::{self as peca_tocada, CotaDaPeca, PainelDaPeca};
+use crate::ponto_da_parede::ToqueNoLado;
 use crate::ponto_da_parede::{
     AlvoDoToque, CONFIRME_A_DISTANCIA, Falta, NaVista, PainelDoPonto, PedidoDoPonto, alvo_do_toque,
     faltas, frase_do_vao, texto_das_faltas,
 };
+use crate::tubulacao;
 
 /// A faixa diz isto quando a parede sai do desenho (a vista volta à planta).
 const MSG_SAIU: &str = "Esta parede saiu do desenho. Voltamos para a planta.";
@@ -1040,7 +1042,19 @@ impl Vista {
             }
             return;
         }
+        // Com a pergunta "Tirar o caminho…" de um ponto na tela, só a confirmação, "Voltar" e Esc agem.
+        if self.ponto_perguntando() {
+            match acao {
+                AcaoDoPainel::ConfirmarApagar => self.tirar_lado_do_ponto(rolagem),
+                AcaoDoPainel::Voltar | AcaoDoPainel::Fechar => {
+                    self.mudar_ponto(|p| p.fechar_pergunta(js_sys::Date::now()));
+                }
+                _ => {}
+            }
+            return;
+        }
         match acao {
+            AcaoDoPainel::Lado(lado) => self.tocar_lado(lado, rolagem),
             AcaoDoPainel::Tecla(tecla) => self.tecla(tecla),
             AcaoDoPainel::Campo(i) => self.escolher(i),
             AcaoDoPainel::Aplicar => self.confirmar(rolagem),
@@ -1238,12 +1252,15 @@ impl Vista {
         )
     }
 
-    /// Se o painel aberto é um móvel tocado que acabou de voltar de "Dividir em módulos?" (ver `voltou_agora`).
+    /// Se o painel aberto acabou de voltar de uma pergunta: o móvel tocado, de "Dividir em módulos?"; o ponto, de
+    /// "Tirar o caminho…" (ver `voltou_agora`).
     fn volta_de_agora(self) -> bool {
         let agora = js_sys::Date::now();
-        self.painel.with_untracked(
-            |p| matches!(p, Some((_, PainelDaVista::Movel(m))) if m.voltou_agora(agora)),
-        )
+        self.painel.with_untracked(|p| match p {
+            Some((_, PainelDaVista::Movel(m))) => m.voltou_agora(agora),
+            Some((_, PainelDaVista::Ponto(q))) => q.voltou_agora(agora),
+            _ => false,
+        })
     }
 
     /// Se o painel aberto é um móvel tocado com alguma pergunta na tela (de apagar ou de dividir): o toque no móvel
@@ -1726,9 +1743,12 @@ impl Vista {
                 let escolhido = self.s.nivel.get_untracked();
                 // O tipo é o do painel (o do botão pode já ter sido trocado): o `croqui` grava o que a tela mostra.
                 let tipo = ponto.tipo;
+                let cano = ponto.cano.clone();
                 let resultado = abas::editar(self.ctx, self.id, |p, _| {
                     let nivel = nivel_da_vista(p, escolhido, self.provisorio);
-                    elevacao::inserir_ponto_com(p, nivel, &alvo, tipo, distancia, canto, altura)
+                    elevacao::inserir_ponto_com_cano(
+                        p, nivel, &alvo, tipo, distancia, canto, altura, &cano,
+                    )
                 });
                 match resultado {
                     Err(motivo) => self.erro_no_painel(motivo, rolagem),
@@ -1753,6 +1773,107 @@ impl Vista {
                         self.fechar();
                         self.avisar_do_vao(id);
                     }
+                }
+            }
+        }
+    }
+
+    /// O id do ponto do painel aberto, quando ele tem a pergunta "Tirar o caminho…" na tela, e se a pergunta abriu há
+    /// menos de 500 ms. `None` sem essa pergunta.
+    fn pergunta_do_ponto(self, agora_ms: f64) -> Option<(Option<Id<modelo::Ponto>>, bool)> {
+        self.painel.with_untracked(|p| match p {
+            Some((_, PainelDaVista::Ponto(q))) if q.tirando.is_some() => {
+                Some((q.id, q.pergunta_recem_aberta(agora_ms)))
+            }
+            _ => None,
+        })
+    }
+
+    /// Se o painel aberto é de um ponto com a pergunta "Tirar o caminho…" na tela.
+    fn ponto_perguntando(self) -> bool {
+        self.painel.with_untracked(
+            |p| matches!(p, Some((_, PainelDaVista::Ponto(q))) if q.tirando.is_some()),
+        )
+    }
+
+    /// Muda o painel do ponto aberto, se for um ponto.
+    fn mudar_ponto(self, f: impl FnOnce(&mut PainelDoPonto)) {
+        self.painel.update(|p| {
+            if let Some((_, PainelDaVista::Ponto(q))) = p {
+                f(q);
+            }
+        });
+    }
+
+    /// Um toque num lado da grade do ponto. Ponto novo: o painel muda e a tela só redesenha. Ponto gravado: grava a
+    /// lista nova; ou pergunta antes de desligar um caminho com curvas (o painel já mostra a pergunta).
+    fn tocar_lado(self, lado: LadoDoTrecho, rolagem: &Cell<i32>) {
+        let mut toque = None;
+        self.painel.update(|p| {
+            if let Some((_, PainelDaVista::Ponto(q))) = p {
+                toque = Some(q.tocar_lado(lado));
+            }
+        });
+        match toque {
+            Some(ToqueNoLado::Gravar(lista)) => self.gravar_cano(lista, rolagem),
+            Some(ToqueNoLado::Pergunta) => {
+                rolagem.set(0);
+                self.mudar_ponto(|p| p.marcar_pergunta(js_sys::Date::now()));
+            }
+            Some(ToqueNoLado::NoPainel) | None => {}
+        }
+    }
+
+    /// "Tirar" da pergunta: grava a lista sem o caminho do lado perguntado.
+    fn tirar_lado_do_ponto(self, rolagem: &Cell<i32>) {
+        let lista = self.painel.with_untracked(|p| match p {
+            Some((_, PainelDaVista::Ponto(q))) => q.tirar(),
+            _ => None,
+        });
+        if let Some(lista) = lista {
+            // O "Tirar" marca a volta, gravou ou não: o segundo toque rápido não cai em "Fechar" nem em "Confirmar".
+            self.mudar_ponto(|p| p.marcar_volta(js_sys::Date::now()));
+            self.gravar_cano(lista, rolagem);
+        }
+    }
+
+    /// Grava a lista de caminhos do ponto gravado. Erro: a mensagem no painel. Certo: relê a face e o painel
+    /// continua com a revisão nova (como `confirmar_abertura`), sem voltar a rolagem ao topo; se o ponto não
+    /// está mais na face, fecha.
+    fn gravar_cano(self, lista: Vec<CaminhoNaFace>, rolagem: &Cell<i32>) {
+        let id = self.painel.with_untracked(|p| match p {
+            Some((_, PainelDaVista::Ponto(q))) => q.id,
+            _ => None,
+        });
+        let (Some(alvo), Some(id)) = (self.alvo(), id) else {
+            return;
+        };
+        let escolhido = self.s.nivel.get_untracked();
+        let resultado = abas::editar(self.ctx, self.id, |p, _| {
+            let nivel = nivel_da_vista(p, escolhido, self.provisorio);
+            elevacao::definir_cano_do_ponto(p, nivel, &alvo, id, &lista).map(|r| ((), r))
+        });
+        match resultado {
+            Err(motivo) => self.erro_no_painel(motivo, rolagem),
+            Ok(()) => {
+                let Some(face) = self.ler_face() else {
+                    return self.fechar();
+                };
+                let atual = self.painel.with_untracked(|p| match p {
+                    Some((_, PainelDaVista::Ponto(q))) => Some(q.clone()),
+                    _ => None,
+                });
+                let Some(mut seguinte) = atual else {
+                    return;
+                };
+                if seguinte.depois_do_cano(&face) {
+                    // A revisão é a nova (o `croqui` acabou de mudar): o painel vale para ela.
+                    self.painel.set(Some((
+                        self.rev.get_untracked(),
+                        PainelDaVista::Ponto(seguinte),
+                    )));
+                } else {
+                    self.fechar();
                 }
             }
         }
@@ -1989,6 +2110,7 @@ impl Vista {
         let armado = self.armado.get_untracked();
         let digitado = self.tem_medida_digitada();
         // A decisão sai do empréstimo do projeto como um valor; o aviso e a troca do painel vêm depois.
+        let pergunta = self.pergunta_do_ponto(js_sys::Date::now());
         let resposta = self.dados.with_untracked(|d| {
             let Some(d) = d.as_ref() else {
                 return Resposta::Nada;
@@ -2023,9 +2145,18 @@ impl Vista {
                 camera,
                 tela,
             };
+            // Com a pergunta "Tirar o caminho…" na tela, nos 500 ms depois de abrir nenhum toque na vista age: o painel
+            // encolhe e o segundo toque rápido em "Cima" cai na parede.
+            if matches!(pergunta, Some((_, true))) {
+                return Resposta::Fica;
+            }
             let Some(alvo) = alvo_do_toque(&d.face, &na, ponto, armado.is_some()) else {
                 return Resposta::Nada;
             };
+            // Com a pergunta na tela, tocar no próprio ponto não faz nada (como no móvel e na peça).
+            if matches!((pergunta, alvo), (Some((Some(aberto), _)), AlvoDoToque::Ponto(id)) if aberto == id) {
+                return Resposta::Fica;
+            }
             match alvo {
                 // Um móvel: o do painel aberto dá só o foco (na cota) ou nada (no corpo); outro, abre o dele (sem
                 // medida digitada); com medida digitada, recusa.
@@ -2926,6 +3057,15 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                             })
                         }}
                     </g>
+                    <g class="tubulacao">
+                        {move || {
+                            let c = camera.get();
+                            let t = tela.get();
+                            dados.with(|d| {
+                                d.as_ref().map(|d| faixas_da_tubulacao(&d.face, c, t))
+                            })
+                        }}
+                    </g>
                     <g class="pontos-da-parede">
                         {move || {
                             let c = camera.get();
@@ -3168,9 +3308,47 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                     })
                 }}
             </div>
+            {move || {
+                dados
+                    .with(|d| d.as_ref().and_then(|d| tubulacao::legenda(&d.face)))
+                    .map(|texto| view! { <p class="legenda-da-tubulacao">{texto}</p> })
+            }}
         </section>
     }
     .into_any()
+}
+
+/// As faixas da tubulação na vista: a tracejada de cada caminho, o trecho âmbar que passa da parede e o texto.
+/// O grupo não toma toque (`.tubulacao`, no CSS).
+fn faixas_da_tubulacao(face: &Face, camera: Camera, tela: Tela) -> Vec<AnyView> {
+    tubulacao::faixas_na_vista(face, camera, tela)
+        .into_iter()
+        .map(|f| {
+            let pontos = f
+                .linha
+                .iter()
+                .map(|p| format!("{},{}", p.x, p.y))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let tem_linha = f.linha.len() >= 2;
+            let ambar = f.ambar.map(|(a, b)| {
+                view! { <line class="faixa-da-tubulacao passa" x1=a.x y1=a.y x2=b.x y2=b.y /> }
+            });
+            let texto = f.texto.map(|(p, t)| {
+                view! {
+                    <text class="tubulacao-texto" x=p.x y=p.y text-anchor="middle" dominant-baseline="central">{t}</text>
+                }
+            });
+            view! {
+                <g data-ponto=f.ponto.to_string()>
+                    {tem_linha.then(|| view! { <polyline class="faixa-da-tubulacao" points=pontos /> })}
+                    {ambar}
+                    {texto}
+                </g>
+            }
+            .into_any()
+        })
+        .collect()
 }
 
 #[cfg(test)]

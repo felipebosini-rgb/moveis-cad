@@ -25,7 +25,10 @@ use std::time::{Duration, Instant};
 
 use editor::planta::TeclaDeComando;
 use editor::planta::desenho2d::{ConversorDeQuadro, OpcoesDoDesenho, PIXELS_POR_MM};
-use editor::planta::{BotaoDoMouse, Ferramenta2D, ModoAlternavel, OpcaoDeVista, TipoDeLinha};
+use editor::planta::ponto_tecnico::TIPOS_DE_PONTO;
+use editor::planta::{
+    BotaoDoMouse, Ferramenta2D, ModoAlternavel, OpcaoDeVista, TipoDeLinha, Verbo,
+};
 use editor::{Item, Modificadores, Sessao};
 use modelo::{Id, Movel, Ponto2D};
 use vista3d::desenho2d::{Cena2D, Janela2D, Renderizador2D};
@@ -228,6 +231,37 @@ pub fn espelhar(
         app.set_planta_cursor_x(x);
         app.set_planta_cursor_y(y);
     });
+    se_mudou!(ponto_novo, {
+        app.set_planta_ponto_ativo(r.ponto_novo.is_some());
+        match &r.ponto_novo {
+            None => app.set_planta_ponto_aviso("".into()),
+            Some((tipo, altura)) => {
+                app.set_planta_ponto_tipos(ModelRc::new(VecModel::from(
+                    TIPOS_DE_PONTO
+                        .iter()
+                        .map(|t| SharedString::from(t.nome()))
+                        .collect::<Vec<_>>(),
+                )));
+                // A faixa acabou de abrir, ou trocou de tipo em relação ao quadro anterior: a altura é a da planta.
+                let anterior_ponto = anterior.and_then(|a| a.ponto_novo.as_ref());
+                let abriu = anterior_ponto.is_none();
+                let mudou_o_tipo = anterior_ponto.is_some_and(|(t, _)| t != tipo);
+                app.set_planta_ponto_tipo(*tipo);
+                // A pessoa pode estar digitando a altura: sem abrir nem trocar o tipo, o campo só recebe o
+                // texto se o que ele diz é outro valor (texto inválido conta como "sem altura").
+                let diz_o_mesmo = match ler_altura_do_ponto(app.get_planta_ponto_altura().as_str())
+                {
+                    Ok(valor) => valor.map(crate::obra_ui::mm_em_texto) == *altura,
+                    Err(()) => altura.is_none(),
+                };
+                if abriu || mudou_o_tipo || !diz_o_mesmo {
+                    app.set_planta_ponto_altura(altura.clone().unwrap_or_default().into());
+                    // Escrever no campo limpa o aviso; sem escrita, o aviso fica como está.
+                    app.set_planta_ponto_aviso("".into());
+                }
+            }
+        }
+    });
 }
 
 /// Uma linha da lista de mensagens da linha de comando, como a tela a mostra.
@@ -285,6 +319,9 @@ pub struct Rotulos {
     pub campos: Vec<CampoDaTela>,
     /// Onde o cursor está, em pixels físicos da área (para posicionar os campos).
     pub cursor_px: Option<(i32, i32)>,
+    /// A faixa do ponto de instalação: só com a ferramenta PTO ligada. O tipo é o índice em
+    /// `TIPOS_DE_PONTO` e a altura, texto em mm (`None` é A DEFINIR).
+    pub ponto_novo: Option<(i32, Option<String>)>,
 }
 
 /// O que muda de aba para aba nos [`Rotulos`]: o resto sai da [`Planta`] (a da aba Planta ou a da
@@ -301,6 +338,37 @@ pub struct DadosDosRotulos {
     /// O seletor de desenho (ver [`Rotulos::desenhos`]).
     pub desenhos: Vec<String>,
     pub desenho_atual: i32,
+}
+
+/// A faixa do ponto de instalação: só com o comando PTO ativo. O tipo e a altura saem de
+/// `construcao().ponto`, a mesma fonte que a linha de comando usa.
+fn ponto_novo_da_planta(planta: &editor::planta::Planta) -> Option<(i32, Option<String>)> {
+    if planta.comando_ativo() != Some(Verbo::PontoDeInstalacao) {
+        return None;
+    }
+    let ponto = planta.construcao().ponto;
+    let indice = TIPOS_DE_PONTO
+        .iter()
+        .position(|t| *t == ponto.tipo)
+        .unwrap_or(0);
+    Some((indice as i32, ponto.altura.map(crate::obra_ui::mm_em_texto)))
+}
+
+/// A altura digitada na faixa do ponto, em mm: vazio é `None` (A DEFINIR); um número de 0 a 20 000
+/// (vírgula ou unidade, como em `ler_posicao`) é `Some`; o resto é `Err`.
+pub(crate) fn ler_altura_do_ponto(texto: &str) -> Result<Option<f64>, ()> {
+    let texto = texto.trim();
+    if texto.is_empty() {
+        return Ok(None);
+    }
+    let altura = editor::ler_posicao(texto).map_err(|_| ())?;
+    if altura.is_finite()
+        && (0.0..=editor::planta::maquina::limites::ALTURA_DO_PONTO.1).contains(&altura)
+    {
+        Ok(Some(altura))
+    } else {
+        Err(())
+    }
 }
 
 /// Os rótulos que a janela mostra, de uma [`Planta`] (a linha de comando, os modos, os botões).
@@ -339,6 +407,7 @@ pub fn rotulos_da_planta(
         cursor_px: d.cursor_px,
         desenhos: d.desenhos,
         desenho_atual: d.desenho_atual,
+        ponto_novo: ponto_novo_da_planta(planta),
     }
 }
 
@@ -556,6 +625,35 @@ impl EstadoDaPlanta {
             }
             None => false,
         }
+    }
+
+    /// A faixa do ponto: o tipo escolhido pelo índice em `TIPOS_DE_PONTO`. Trocar o tipo apaga a
+    /// altura (a mesma regra da linha de comando); o mesmo tipo não muda nada.
+    pub fn escolher_tipo_do_ponto(&mut self, sessao: &mut Sessao, indice: i32) {
+        let Some(tipo) = usize::try_from(indice)
+            .ok()
+            .and_then(|i| TIPOS_DE_PONTO.get(i))
+            .copied()
+        else {
+            return;
+        };
+        if tipo != sessao.planta().construcao().ponto.tipo {
+            sessao.planta_com(|planta, _| planta.definir_ponto_novo(tipo, None));
+        }
+        self.suja = true;
+    }
+
+    /// A faixa do ponto: a altura digitada, em mm. Devolve o aviso da faixa ("" se a altura vale ou
+    /// está vazia; texto inválido ou fora de 0 a 20 000 sai A DEFINIR com aviso).
+    pub fn editar_altura_do_ponto(&mut self, sessao: &mut Sessao, texto: &str) -> String {
+        let (altura, aviso) = match ler_altura_do_ponto(texto) {
+            Ok(altura) => (altura, String::new()),
+            Err(()) => (None, "Altura inválida: o ponto sai A DEFINIR.".to_owned()),
+        };
+        let tipo = sessao.planta().construcao().ponto.tipo;
+        sessao.planta_com(|planta, _| planta.definir_ponto_novo(tipo, altura));
+        self.suja = true;
+        aviso
     }
 
     /// Uma opção do pedido (o botão no lugar da letra digitada).

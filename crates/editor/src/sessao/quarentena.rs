@@ -173,14 +173,10 @@ impl EntradaCorrecaoBloco {
         let glb_pronto = crate::faxina::normalizar_eixo_para_glb(&cena_corrigida);
         let bytes_glb = importador::escrita_glb::escrever_glb(&glb_pronto)
             .map_err(|e| ErroQuarentena::Invalido(format!("falha ao gravar versão limpa: {e}")))?;
-        let cena_limpa = crate::leitura_de_modelo::ler(
-            importador::Formato::Glb,
-            &bytes_glb,
-            &importador::recursos::SemRecursos,
-            &importador::Opcoes::default(),
-            &Acompanhamento::default(),
-        )
-        .map_err(|e| ErroQuarentena::Invalido(format!("falha ao reler versão limpa: {e}")))?;
+        let cena_limpa =
+            crate::importacao::reler_versao_limpa(&bytes_glb, &Acompanhamento::default()).map_err(
+                |e| ErroQuarentena::Invalido(format!("falha ao reler versão limpa: {e}")),
+            )?;
         let novo_hash = hash_sha256(&bytes_glb);
         // B07 recentrou a malha: a posição do objeto compensa, para o bloco não sair do lugar.
         let nova_posicao = deslocamento_b07_mm.map(|centro_mm| {

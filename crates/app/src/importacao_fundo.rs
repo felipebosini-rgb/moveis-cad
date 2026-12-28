@@ -1108,11 +1108,11 @@ mod testes {
     #[cfg(feature = "skp")]
     #[test]
     fn skp_grande_demais_vai_para_a_tela_com_o_limite_em_mb() {
-        // Um .skp esparso de 256 MB + 1 byte: passa do limite e é recusado antes de ser lido.
+        // Um .skp esparso de 500 MB + 1 byte: passa do limite e é recusado antes de ser lido.
         let caminho = arquivo_temporario("fundo-skp-grande.skp", b"");
         let arquivo = std::fs::File::create(&caminho).expect("criar o arquivo do teste");
         arquivo
-            .set_len(256 * 1024 * 1024 + 1)
+            .set_len(500 * 1024 * 1024 + 1)
             .expect("tamanho esparso");
         drop(arquivo);
         let acomp = Acompanhamento::default();
@@ -1121,7 +1121,7 @@ mod testes {
         match resultado {
             Err(ErroEmFundo::ArquivoNaoAbre { laudo, .. }) => {
                 assert!(
-                    format!("{laudo:?}").contains("256,0 MB"),
+                    format!("{laudo:?}").contains("500,0 MB"),
                     "laudo: {laudo:?}"
                 );
             }

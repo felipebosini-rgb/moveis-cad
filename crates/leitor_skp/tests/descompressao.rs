@@ -50,10 +50,10 @@ fn vff_que_declara(declarados: &[u64]) -> Vec<u8> {
 }
 
 #[test]
-fn bomba_de_1_gb_declarado_e_recusada_com_o_limite_padrao() {
-    // 1.073.753.222 bytes declarados num arquivo de poucos KB: o caso de referência da revisão. Passa
-    // do limite padrão (1 GB) por 11 KB; a recusa tem de sair antes de qualquer descompressão.
-    let bytes = vff_que_declara(&[1_073_753_222]);
+fn bomba_de_2_gb_declarada_e_recusada_com_o_limite_padrao() {
+    // 2.147.495.046 bytes declarados (2 GiB + 11.398) em duas entradas, num arquivo de poucos KB: passa
+    // do limite padrão (2 GB) por 11 KB; a recusa tem de sair antes de qualquer descompressão.
+    let bytes = vff_que_declara(&[2 * 1024 * 1024 * 1024, 11_398]);
     assert!(bytes.len() < 1024, "a bomba tem poucos bytes de verdade");
     let inicio = Instant::now();
     let erro = ler_bytes(bytes, &opcoes_padrao()).expect_err("deveria recusar");
@@ -66,13 +66,38 @@ fn bomba_de_1_gb_declarado_e_recusada_com_o_limite_padrao() {
         erro,
         Erro::LimiteExcedido {
             grandeza: Grandeza::BytesDescomprimidos,
-            quantidade: 1_073_753_222,
-            limite: 1024 * 1024 * 1024,
+            quantidade: 2_147_495_046,
+            limite: 2 * 1024 * 1024 * 1024,
         }
     );
     assert!(
-        erro.to_string().contains("ocuparia 1,0 GB na memória"),
+        erro.to_string().contains("ocuparia 2,0 GB na memória"),
         "{erro}"
+    );
+}
+
+#[test]
+fn declarado_de_1_gb_passa_da_conferencia_com_o_limite_de_2_gb() {
+    // 1.073.753.222 bytes declarados: recusado antes (limite de 1 GB), agora passa da conferência de
+    // bytes descomprimidos. Quem recusa é a OpenSKP (o ZIP não traz um modelo), como `ArquivoInvalido`,
+    // O teste só confere o tempo da recusa, não a memória usada.
+    let bytes = vff_que_declara(&[1_073_753_222]);
+    let inicio = Instant::now();
+    let erro = ler_bytes(bytes, &opcoes_padrao()).expect_err("não há modelo dentro do ZIP");
+    assert!(
+        inicio.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        inicio.elapsed()
+    );
+    assert!(
+        !matches!(
+            erro,
+            Erro::LimiteExcedido {
+                grandeza: Grandeza::BytesDescomprimidos,
+                ..
+            }
+        ),
+        "{erro:?}"
     );
 }
 

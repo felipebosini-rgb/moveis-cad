@@ -77,11 +77,11 @@ pub struct Limites {
 }
 
 impl Default for Limites {
-    /// 256 MiB por entrada, 64 MiB por entrada JSON e 256 MiB no total de JSON, 1 GiB no
+    /// 512 MiB por entrada, 64 MiB por entrada JSON e 256 MiB no total de JSON, 1 GiB no
     /// total, 10 000 entradas.
     fn default() -> Self {
         Limites {
-            max_entrada: 256 << 20,
+            max_entrada: 512 << 20,
             max_entrada_json: 64 << 20,
             max_total_json: 256 << 20,
             max_total: 1 << 30,

@@ -106,7 +106,10 @@ pub(crate) fn limite_do_formato(extensao: Option<&str>, comeco: &[u8]) -> (u64, 
     {
         use importador::Formato;
         if Formato::detectar(extensao, comeco) == Some(Formato::Skp) {
-            return (leitor_skp::Opcoes::default().tamanho_maximo_arquivo, true);
+            return (
+                leitor_skp::limite_do_arquivo(comeco, &leitor_skp::Opcoes::default()),
+                true,
+            );
         }
     }
     let _ = (extensao, comeco);
@@ -303,10 +306,41 @@ mod testes {
             match ler_do_disco(&skp) {
                 Err(ErroImportacao::LeitorSkp(mensagem)) => {
                     assert_eq!(mensagem, esperado);
-                    assert!(mensagem.contains("256,0 MB"), "mensagem: {mensagem}");
+                    assert!(mensagem.contains("500,0 MB"), "mensagem: {mensagem}");
                 }
                 outro => panic!("esperava LeitorSkp no .skp, veio {outro:?}"),
             }
+        }
+    }
+
+    #[cfg(feature = "skp")]
+    #[test]
+    fn classico_grande_demais_e_recusado_com_o_limite_de_256_mb() {
+        // Clássico (até 2020) de 256 MB + 1: o limite é o do clássico, não o de 500 MB do formato novo.
+        let pasta = Pasta::nova("classico-grande-demais");
+        let skp = pasta.0.join("classico.skp");
+        let mut cabecalho = vec![0xff, 0xfe, 0xff, 0x0e, 0xff, 0xfe, 0xff, 0x08];
+        cabecalho.extend("{20.0.0}".encode_utf16().flat_map(u16::to_le_bytes));
+        cabecalho.extend_from_slice(&[0, 0]);
+        std::fs::write(&skp, &cabecalho).expect("criar o arquivo");
+        let limite: u64 = 256 * 1024 * 1024;
+        let arquivo = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&skp)
+            .expect("abrir o arquivo");
+        arquivo.set_len(limite + 1).expect("tamanho esparso");
+        drop(arquivo);
+        let esperado = leitor_skp::Erro::ArquivoGrande {
+            tamanho: limite + 1,
+            limite,
+        }
+        .to_string();
+        match ler_do_disco(&skp) {
+            Err(ErroImportacao::LeitorSkp(mensagem)) => {
+                assert_eq!(mensagem, esperado);
+                assert!(mensagem.contains("256,0 MB"), "mensagem: {mensagem}");
+            }
+            outro => panic!("esperava LeitorSkp no clássico, veio {outro:?}"),
         }
     }
 

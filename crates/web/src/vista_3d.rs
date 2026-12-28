@@ -733,7 +733,7 @@ pub fn Vista3d(cena: CenaDaVista, revisao: u64, orbita: RwSignal<Orbita>) -> imp
                 "Preparando a vista 3D…"
             </p>
             <p class="erro" role="alert" class:oculto=move || estado.get() != EstadoVista::SemWebGpu>
-                "A vista 3D precisa do iPadOS 26 ou de um navegador com WebGPU."
+                "A vista 3D precisa do iPadOS 26, do iOS 26 ou de um navegador com WebGPU."
             </p>
             <div class="erro" role="alert" class:oculto=move || !matches!(estado.get(), EstadoVista::Perdido | EstadoVista::Falhou)>
                 <p>

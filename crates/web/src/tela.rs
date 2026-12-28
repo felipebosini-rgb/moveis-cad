@@ -232,8 +232,8 @@ type Cena3d = ();
 fn texto_modelos_livres_no_ipad(quantos: usize) -> Option<String> {
     match quantos {
         0 => None,
-        1 => Some("Este projeto tem 1 modelo livre, que o iPad ainda não mostra na vista 3D. Ele continua no arquivo e aparece no computador.".into()),
-        n => Some(format!("Este projeto tem {n} modelos livres, que o iPad ainda não mostra na vista 3D. Eles continuam no arquivo e aparecem no computador.")),
+        1 => Some("Este projeto tem 1 modelo livre, que este aparelho ainda não mostra na vista 3D. Ele continua no arquivo e aparece no computador.".into()),
+        n => Some(format!("Este projeto tem {n} modelos livres, que este aparelho ainda não mostra na vista 3D. Eles continuam no arquivo e aparecem no computador.")),
     }
 }
 
@@ -324,7 +324,7 @@ fn texto_do_rodape(situacao: &Situacao) -> String {
     if situacao.pendentes > 0 {
         "Guardando…".to_owned()
     } else {
-        "Guardado só neste iPad: exporte para não perder".to_owned()
+        "Guardado só aqui: exporte para não perder".to_owned()
     }
 }
 
@@ -333,7 +333,7 @@ fn texto_da_persistencia(persistido: Option<bool>) -> Option<&'static str> {
     match persistido {
         Some(true) => Some("Armazenamento protegido pelo navegador."),
         Some(false) => Some(
-            "O Safari pode apagar estes projetos se o iPad ficar sem espaço. Exporte-os para não perder.",
+            "O Safari pode apagar estes projetos se o aparelho ficar sem espaço. Exporte-os para não perder.",
         ),
         None => None,
     }
@@ -532,10 +532,10 @@ struct Importado {
 fn aviso_da_importacao(guardados: &[Importado], falhas: &[(String, String)]) -> Aviso {
     if let ([item], []) = (guardados, falhas) {
         let texto = if item.base == item.primeiro {
-            format!("Projeto “{}” guardado neste iPad.", item.base)
+            format!("Projeto “{}” guardado neste aparelho.", item.base)
         } else {
             format!(
-                "O nome “{}” já estava em uso neste iPad. Projeto guardado como “{}”.",
+                "O nome “{}” já estava em uso neste aparelho. Projeto guardado como “{}”.",
                 item.primeiro, item.base
             )
         };
@@ -555,8 +555,8 @@ fn aviso_da_importacao(guardados: &[Importado], falhas: &[(String, String)]) -> 
     let mut linhas = Vec::new();
     match guardados.len() {
         0 => {}
-        1 => linhas.push("1 projeto guardado neste iPad.".to_owned()),
-        n => linhas.push(format!("{n} projetos guardados neste iPad.")),
+        1 => linhas.push("1 projeto guardado neste aparelho.".to_owned()),
+        n => linhas.push(format!("{n} projetos guardados neste aparelho.")),
     }
     for item in guardados.iter().filter(|item| item.base != item.primeiro) {
         linhas.push(format!(
@@ -607,7 +607,7 @@ async fn importar_arquivo(ctx: Ctx, arquivo: &web_sys::File) -> Result<Importado
     verificar_tamanho(arquivo.size().max(0.0) as u64, &LIMITES_IPAD)?;
     let bytes = ler_bytes(arquivo).await?;
     let mut guarda = ctx.guarda.get_value().ok_or_else(|| {
-        "O armazenamento deste iPad ainda está subindo. Tente de novo em instantes.".to_owned()
+        "O armazenamento deste aparelho ainda está subindo. Tente de novo em instantes.".to_owned()
     })?;
     let primeiro = nome_base_seguro(&nome_normalizado(arquivo));
     // Um nome com aba aberta nesta página (ou fechando, com a posse ainda a caminho) não serve.
@@ -665,12 +665,12 @@ fn apagar(ctx: Ctx, base: String) {
         ctx.ocupado.set(false);
         match resultado {
             Ok(true) => {
-                aviso_ok(ctx, format!("Projeto “{base}” apagado deste iPad."));
+                aviso_ok(ctx, format!("Projeto “{base}” apagado deste aparelho."));
                 avisar_outras_abas(ctx);
             }
             Ok(false) => aviso_erro(
                 ctx,
-                "Este projeto está aberto em outra janela deste iPad.".to_owned(),
+                "Este projeto está aberto em outra janela deste aparelho.".to_owned(),
             ),
             Err(motivo) => aviso_erro(ctx, format!("Não foi possível apagar: {motivo}.")),
         }
@@ -685,7 +685,7 @@ async fn apagar_projeto(ctx: Ctx, base: &str) -> Result<bool, String> {
         return Err("Feche o projeto para apagar".to_owned());
     }
     let Some(mut guarda) = ctx.guarda.get_value() else {
-        return Err("O armazenamento deste iPad ainda está subindo.".to_owned());
+        return Err("O armazenamento deste aparelho ainda está subindo.".to_owned());
     };
     let Some(nomes) = guarda.posse_para_apagar(base).await? else {
         return Ok(false);
@@ -790,7 +790,9 @@ pub fn App() -> impl IntoView {
                     accept=".axarq"
                     multiple=true
                     class="escolher"
-                    disabled=move || ctx.ocupado.get()
+                    disabled=move || {
+                        ctx.ocupado.get() || ctx.estado.with(|estado| matches!(estado, Estado::Erro(_)))
+                    }
                     on:change=ao_escolher
                 />
             </label>
@@ -806,7 +808,7 @@ pub fn App() -> impl IntoView {
                 .map(|motivo| {
                     view! {
                         <section class="erro-forte" role="alert">
-                            <h2>"Não foi possível guardar neste iPad"</h2>
+                            <h2>"Não foi possível guardar neste aparelho"</h2>
                             <p>{format!("{motivo}. As alterações feitas depois disso não estão guardadas aqui.")}</p>
                             {move || {
                                 if ctx.confirmar_saida.get() {
@@ -845,7 +847,7 @@ pub fn App() -> impl IntoView {
         <main class="corpo">
             {move || match ctx.estado.get() {
                 Estado::Iniciando => view! {
-                    <p class="aviso">"Preparando o armazenamento deste iPad…"</p>
+                    <p class="aviso">"Preparando o armazenamento deste aparelho…"</p>
                 }
                 .into_any(),
                 Estado::Inicial => view! { <Inicio ctx=ctx /> }.into_any(),
@@ -867,7 +869,13 @@ pub fn App() -> impl IntoView {
             }}
         </main>
         <footer class="rodape" role="status">
-            {move || texto_do_rodape(&ctx.situacao.get())}
+            {move || {
+                if ctx.estado.with(|estado| matches!(estado, Estado::Erro(_) | Estado::Iniciando)) {
+                    String::new()
+                } else {
+                    texto_do_rodape(&ctx.situacao.get())
+                }
+            }}
         </footer>
     }
 }
@@ -891,7 +899,7 @@ fn criar_projeto(ctx: Ctx, nome: String) {
         aviso_erro(
             ctx,
             format!(
-                "Há projetos demais abertos para a memória do iPad. Feche um para criar “{nome}”."
+                "Há projetos demais abertos para a memória do aparelho. Feche um para criar “{nome}”."
             ),
         );
         return;
@@ -930,7 +938,7 @@ fn criar_projeto(ctx: Ctx, nome: String) {
 /// A gravação do projeto novo: `Ok(base)` com o nome em que ficou guardado.
 async fn criar_no_armazenamento(ctx: Ctx, nome: &str) -> Result<String, String> {
     let mut guarda = ctx.guarda.get_value().ok_or_else(|| {
-        "O armazenamento deste iPad ainda está subindo. Tente de novo em instantes.".to_owned()
+        "O armazenamento deste aparelho ainda está subindo. Tente de novo em instantes.".to_owned()
     })?;
     let (projeto, _ambiente, _nivel) = croqui::criar::projeto_novo(nome);
     let primeiro = nome_base_seguro(nome);
@@ -994,7 +1002,7 @@ fn Inicio(ctx: Ctx) -> impl IntoView {
     view! {
         <section class="inicio">
             <p>
-                "Os projetos ficam guardados neste iPad. Escolha um ou mais arquivos .axarq para "
+                "Os projetos ficam guardados neste aparelho. Escolha um ou mais arquivos .axarq para "
                 "trazê-los para cá, ou abra um dos projetos da lista."
             </p>
             <div class="inicio-acoes">
@@ -1010,7 +1018,7 @@ fn Inicio(ctx: Ctx) -> impl IntoView {
             </div>
         </section>
         <section class="projetos">
-            <h2>"Projetos neste iPad"</h2>
+            <h2>"Projetos neste aparelho"</h2>
             {move || aviso_da_tela(ctx)}
             {move || {
                 texto_da_persistencia(ctx.persistencia.get())
@@ -1021,7 +1029,7 @@ fn Inicio(ctx: Ctx) -> impl IntoView {
                 if itens.is_empty() {
                     view! {
                         <p class="aviso">
-                            "Nenhum projeto guardado neste iPad. Escolha um arquivo .axarq para guardá-lo aqui."
+                            "Nenhum projeto guardado neste aparelho. Escolha um arquivo .axarq para guardá-lo aqui."
                         </p>
                     }
                     .into_any()
@@ -1058,7 +1066,7 @@ fn linha_projeto(ctx: Ctx, item: Guardado) -> AnyView {
                     let base_para_apagar = base_da_linha.clone();
                     view! {
                         <div class="confirmar">
-                            <p>{format!("Apagar “{base_da_linha}” deste iPad? Os arquivos saem daqui e não voltam.")}</p>
+                            <p>{format!("Apagar “{base_da_linha}” deste aparelho? Os arquivos saem daqui e não voltam.")}</p>
                             <div class="acoes">
                                 <button
                                     class="botao"
@@ -1202,7 +1210,7 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
             })}
         </section>
         {somente_leitura.then(|| view! {
-            <p class="aviso" role="status">"Aberto em outra janela deste iPad: só leitura."</p>
+            <p class="aviso" role="status">"Aberto em outra janela deste aparelho: só leitura."</p>
         })}
         {(!somente_leitura).then(|| view! {
             <section class="renomear" class:oculto=move || aba.get() != Aba::Planta>
@@ -1412,7 +1420,10 @@ mod testes_modelo_livre {
     fn sem_modelo_livre_nao_ha_frase_e_com_modelo_a_frase_diz_o_que_falta() {
         assert_eq!(texto_modelos_livres_no_ipad(0), None);
         let um = texto_modelos_livres_no_ipad(1).expect("uma frase");
-        assert!(um.contains("1 modelo livre") && um.contains("iPad"), "{um}");
+        assert!(
+            um.contains("1 modelo livre") && um.contains("este aparelho"),
+            "{um}"
+        );
         let dois = texto_modelos_livres_no_ipad(2).expect("uma frase");
         assert!(dois.contains("2 modelos livres"), "{dois}");
     }
@@ -1440,7 +1451,7 @@ mod testes_importacao {
             aviso,
             Aviso {
                 erro: false,
-                linhas: vec!["Projeto “obra” guardado neste iPad.".to_owned()],
+                linhas: vec!["Projeto “obra” guardado neste aparelho.".to_owned()],
                 abrir: vec!["obra".to_owned()],
             }
         );
@@ -1448,7 +1459,7 @@ mod testes_importacao {
         assert_eq!(
             renomeado.linhas,
             vec![
-                "O nome “sala” já estava em uso neste iPad. Projeto guardado como “sala-2”."
+                "O nome “sala” já estava em uso neste aparelho. Projeto guardado como “sala-2”."
                     .to_owned()
             ]
         );
@@ -1468,7 +1479,7 @@ mod testes_importacao {
             &[falha("x.axarq", "Arquivo inválido.")],
         );
         assert!(aviso.erro, "com falha, o aviso é de erro");
-        assert_eq!(aviso.linhas[0], "3 projetos guardados neste iPad.");
+        assert_eq!(aviso.linhas[0], "3 projetos guardados neste aparelho.");
         assert_eq!(
             aviso.linhas[1],
             "“sala” já existia: guardado como “sala-2”."
@@ -1483,10 +1494,10 @@ mod testes_importacao {
         assert!(!aviso.erro);
         assert_eq!(
             aviso.linhas,
-            vec!["2 projetos guardados neste iPad.".to_owned()]
+            vec!["2 projetos guardados neste aparelho.".to_owned()]
         );
         let um = aviso_da_importacao(&[guardado("a", "a")], &[falha("b.axarq", "ruim.")]);
-        assert_eq!(um.linhas[0], "1 projeto guardado neste iPad.");
+        assert_eq!(um.linhas[0], "1 projeto guardado neste aparelho.");
         assert_eq!(um.linhas[1], "“b.axarq”: ruim.");
     }
 }

@@ -63,7 +63,7 @@ Perfil do build do PWA: `[profile.web-release]` no `Cargo.toml` da raiz (LTO, `c
 `src/abrir.rs`, constante `LIMITES_IPAD`: 256 MiB descompactados no total, 64 MiB por recurso,
 32 MiB por JSON e 64 MiB de JSON no total. Com isso, o maior arquivo aceito (`max_arquivo` do
 `arquivo`) fica em torno de 286 MiB. O tamanho do arquivo é conferido por `File.size()` antes de ler,
-e a tela mostra "Arquivo grande demais para abrir no iPad (N MB)". Se um pânico acontecer, a página
+e a tela mostra "Arquivo grande demais para abrir neste aparelho (N MB)". Se um pânico acontecer, a página
 mostra "Ocorreu um erro interno. Recarregue a página." em vez de ficar em "Abrindo o projeto…".
 
 ## Armazenamento no iPad (OPFS, T0-c3)
@@ -81,7 +81,7 @@ A thread da página não toca no OPFS; ela conversa com o worker por mensagens.
 - **Fila:** cada alteração vira uma operação numerada, na ordem. "Guardando…" aparece quando a operação
   entra na fila, não quando o worker responde. A fila para na **primeira falha**: as operações seguintes são
   enviadas, e o worker as recusa, então o disco fica num prefixo das operações. A tela mostra "Não foi
-  possível guardar neste iPad", com "Exportar agora" (monta o `.axarq` do projeto em memória, com as
+  possível guardar neste aparelho", com "Exportar agora" (monta o `.axarq` do projeto em memória, com as
   alterações feitas) e "Recarregar". Recarregar é o único jeito de voltar a gravar nesta aba. Com a gravação
   parada e alterações só na memória, "Recarregar" pede confirmação na própria tela, com um "Exportar"
   por projeto que tem alteração só na memória. "Projetos" vai à lista sem perguntar: a alteração fica na aba
@@ -176,6 +176,9 @@ A thread da página não toca no OPFS; ela conversa com o worker por mensagens.
   carregar só os nomes dessas cópias e transferir o buffer.
 - **`move` sobre destino existente no iPad real:** não confirmado (ver "Suporte no Safari"). Teste no aparelho:
   salvar duas vezes seguidas, recarregar e conferir o último salvo.
+- **Aba privada:** o Safari não tem OPFS na navegação privada: `getDirectory()` rejeita com
+  `UnknownError`. A tela pede para abrir o endereço numa aba normal; não há nova tentativa, porque o
+  resultado seria o mesmo.
 
 Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules node testes/opfs.mjs`.
 
@@ -237,8 +240,8 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
   antes de mudar a memória (regra do `aplicar`).
 - **Recusa:** um traço que já existe como parede não cria nada e mostra o motivo na faixa `role="status"`
   (some em 6 s). Mesma faixa para o aviso de "Alteração feita, mas ainda não protegido".
-- **Só leitura:** com o projeto aberto em outra janela deste iPad, a folha mostra e navega, e desenhar mostra
-  "Aberto em outra janela deste iPad: só leitura.".
+- **Só leitura:** com o projeto aberto em outra janela deste aparelho, a folha mostra e navega, e desenhar mostra
+  "Aberto em outra janela deste aparelho: só leitura.".
 - **Projeto novo:** "Novo projeto" em `Inicio` pede o nome (padrão "Projeto novo"), cria e abre no Croqui.
 - **Lógica pura** (sem `web_sys`, testada no Linux): `src/croqui_tela.rs` (câmera, tolerâncias, grade, máquina
   de gestos `Entrada`, níveis). A tela é `src/tela/folha.rs`; o estado por aba (câmera, nível, espessura,

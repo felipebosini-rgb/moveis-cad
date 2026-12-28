@@ -289,7 +289,7 @@ impl ArmazenamentoOpfs {
 /// operação enfileirada, confirmada ou falha, e quando o armazenamento para, com a situação nova.
 pub async fn abrir(on_mudanca: Rc<dyn Fn(Situacao)>) -> Result<ArmazenamentoOpfs, String> {
     let worker = Worker::new(&caminho_worker())
-        .map_err(|_| "Este navegador não consegue guardar projetos neste iPad.".to_owned())?;
+        .map_err(|_| "Este navegador não consegue guardar projetos neste aparelho.".to_owned())?;
     let esperando: Rc<RefCell<HashMap<u64, Pendente>>> = Rc::new(RefCell::new(HashMap::new()));
     let guarda = Rc::new(RefCell::new(Guarda::nova(Box::new(PonteWorker {
         worker: worker.clone(),
@@ -316,7 +316,7 @@ pub async fn abrir(on_mudanca: Rc<dyn Fn(Situacao)>) -> Result<ArmazenamentoOpfs
     let esperando_do_erro = Rc::clone(&esperando);
     let aviso_do_erro = Rc::clone(&on_mudanca);
     let ao_falhar = Closure::<dyn FnMut(ErrorEvent)>::new(move |_evento: ErrorEvent| {
-        const MOTIVO: &str = "o armazenamento deste iPad parou de responder";
+        const MOTIVO: &str = "o armazenamento deste aparelho parou de responder";
         guarda_do_erro.borrow_mut().falhar(MOTIVO.to_owned());
         rejeitar_esperas(&esperando_do_erro, MOTIVO);
         aviso_do_erro(guarda_do_erro.borrow().situacao());
@@ -337,9 +337,29 @@ pub async fn abrir(on_mudanca: Rc<dyn Fn(Situacao)>) -> Result<ArmazenamentoOpfs
         .pedir("listar", &[], PRAZO_CARGA_MS)
         .await
         .map_err(|motivo| {
-            format!("Não foi possível preparar o armazenamento deste iPad ({motivo}).")
+            web_sys::console::warn_1(&JsValue::from_str(&format!(
+                "armazenamento não subiu: {motivo}"
+            )));
+            texto_da_falha_ao_preparar(&motivo)
         })?;
     Ok(armazenamento)
+}
+
+/// Texto fixo do `UnknownError` do WebKit: é o que `navigator.storage.getDirectory()` devolve na aba
+/// privada do Safari, onde não há OPFS.
+const MOTIVO_ABA_PRIVADA: &str = "unknown transient reason";
+
+/// A mensagem da tela quando o armazenamento não sobe. Na aba privada a mensagem crua do navegador
+/// não diz o que fazer, então vira a instrução de abrir o endereço numa aba normal.
+fn texto_da_falha_ao_preparar(motivo: &str) -> String {
+    if motivo.contains(MOTIVO_ABA_PRIVADA) {
+        "O navegador não deixou guardar projetos neste aparelho. Isso costuma acontecer quando a página está \
+         numa aba privada (anônima). Abra este mesmo endereço numa aba normal. Se você já está numa aba normal, \
+         toque em Recarregar."
+            .to_owned()
+    } else {
+        format!("Não foi possível preparar o armazenamento deste aparelho ({motivo}).")
+    }
 }
 
 /// Pede ao navegador que não apague os dados deste site quando o aparelho ficar sem espaço.
@@ -677,6 +697,33 @@ fn campo(valor: &JsValue, nome: &str) -> JsValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn falha_da_aba_privada_manda_abrir_numa_aba_normal() {
+        let motivo = "The operation failed for an unknown transient reason (e.g. out of memory).";
+        assert_eq!(
+            texto_da_falha_ao_preparar(motivo),
+            "O navegador não deixou guardar projetos neste aparelho. Isso costuma acontecer quando a página está \
+             numa aba privada (anônima). Abra este mesmo endereço numa aba normal. Se você já está numa aba normal, \
+             toque em Recarregar."
+        );
+    }
+
+    #[test]
+    fn outra_falha_mantem_o_motivo_entre_parenteses() {
+        assert_eq!(
+            texto_da_falha_ao_preparar("o armazenamento não respondeu a tempo"),
+            "Não foi possível preparar o armazenamento deste aparelho (o armazenamento não respondeu a tempo)."
+        );
+    }
+
+    #[test]
+    fn motivo_vazio_cai_na_mensagem_geral() {
+        assert_eq!(
+            texto_da_falha_ao_preparar(""),
+            "Não foi possível preparar o armazenamento deste aparelho ()."
+        );
+    }
 
     #[test]
     fn fnv1a64_do_vazio_e_o_deslocamento_inicial() {

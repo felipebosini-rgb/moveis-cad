@@ -143,7 +143,7 @@ async function testeDoWorker(pagina, flags) {
 }
 
 async function esperarLista(pagina) {
-  await pagina.waitForSelector('h2:has-text("Projetos neste iPad")', { timeout: 30_000 });
+  await pagina.waitForSelector('h2:has-text("Projetos neste aparelho")', { timeout: 30_000 });
 }
 
 async function esperarRodape(pagina, texto, limiteMs = 20_000) {
@@ -268,7 +268,7 @@ async function esperarListaCom(pagina, nomes) {
 async function renomearEEsperar(pagina, nome) {
   await pagina.locator('label.rotulo-campo input.campo').fill(nome);
   await pagina.getByRole('button', { name: 'Renomear', exact: true }).click();
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
 }
 
 // Dois dedos afastados na planta: eventos de ponteiro sintéticos no palco (o CDP não entregava o toque
@@ -400,7 +400,7 @@ await bloco('varios e abas', async (contexto, erros) => {
   await pagina.waitForSelector('.aviso-lista[role="alert"]', { timeout: 60_000 });
   await testeDoWorker(pagina, { atrasoMs: 0 });
   const aviso = await pagina.locator('.aviso-lista[role="alert"]').innerText();
-  confere(aviso.includes('2 projetos guardados neste iPad.'), `o aviso conta os 2 bons (${aviso.split('\n')[0]})`);
+  confere(aviso.includes('2 projetos guardados neste aparelho.'), `o aviso conta os 2 bons (${aviso.split('\n')[0]})`);
   confere(/“ruim\.axarq”: .+\./.test(aviso), 'o aviso traz a linha do ruim com o motivo ("“ruim.axarq”: <motivo>.")');
   confere(
     (await pagina.locator('.aviso-lista[role="alert"]').getByRole('button', { name: 'Abrir os 2', exact: true }).count()) === 1,
@@ -521,13 +521,13 @@ await bloco('teto e já aberto', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   const nomes = ['um', 'dois', 'tres', 'quatro', 'cinco', 'seis'];
   await pagina.setInputFiles('input[type=file]', nomes.map((n) => arquivo(`${n}.axarq`, EXEMPLO_BYTES)));
-  await pagina.waitForSelector('p[role="status"]:has-text("6 projetos guardados neste iPad.")', { timeout: 90_000 });
+  await pagina.waitForSelector('p[role="status"]:has-text("6 projetos guardados neste aparelho.")', { timeout: 90_000 });
   await pagina.getByRole('button', { name: 'Abrir os 6', exact: true }).click();
   await pagina.waitForSelector('p[role="alert"]:has-text("Feche um para abrir “seis”.")', { timeout: 90_000 });
   const abas = await abasDaFaixa(pagina);
   confere(abas.length === 5, `o 6º é recusado: 5 abertos (${abas.length})`);
   const aviso = await pagina.locator('p[role="alert"]').innerText();
-  confere(aviso === 'Há projetos demais abertos para a memória do iPad. Feche um para abrir “seis”.', `o 6º é recusado com aviso (${aviso})`);
+  confere(aviso === 'Há projetos demais abertos para a memória do aparelho. Feche um para abrir “seis”.', `o 6º é recusado com aviso (${aviso})`);
   await capturar(pagina, 'abas-teto.png');
   await irParaLista(pagina);
   const linhaSeis = await linhaDe(pagina, 'seis');
@@ -591,7 +591,7 @@ await bloco('outra janela', async (contexto, erros) => {
 await bloco('gravacao parada', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
-  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste iPad.")', { timeout: 60_000 });
+  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste aparelho.")', { timeout: 60_000 });
   await pagina.getByRole('button', { name: 'Abrir os 2', exact: true }).click();
   await pagina.waitForFunction(() => document.querySelectorAll('.projeto-aberto').length === 2 && !!document.querySelector('.resumo'), null, {
     timeout: 60_000,
@@ -600,7 +600,7 @@ await bloco('gravacao parada', async (contexto, erros) => {
   // "Abrir os 2" deixa sala na frente. A gravação para na alteração dela; depois quarto também fica só na memória.
   await testeDoWorker(pagina, { falharProxima: 1 });
   await renomearSemEsperar(pagina, 'Sala Falha');
-  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
   await botaoDaAba(pagina, 'quarto').click();
   await resumoDaTela(pagina);
   await renomearSemEsperar(pagina, 'Quarto Falha');
@@ -673,7 +673,7 @@ await bloco('abertura: frente e falhas', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await testeDoWorker(pagina, { atrasoPosseMs: 3000 });
   await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
-  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste iPad.")', { timeout: 60_000 });
+  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste aparelho.")', { timeout: 60_000 });
   await pagina.getByRole('button', { name: 'Abrir os 2', exact: true }).click();
   await pagina.locator('nav.projetos-abertos button.projetos-lista').click();
   await esperarLista(pagina);
@@ -693,7 +693,7 @@ await bloco('abertura: frente e falhas', async (contexto, erros) => {
   confere(true, 'falha de abertura: o aviso diz "Não foi possível abrir “quarto”"');
   // A abertura tocou na lista e falhou: a lista segue na frente, não a vizinha sala (que continua aberta atrás).
   confere(
-    (await pagina.locator('.resumo').count()) === 0 && (await pagina.locator('h2:has-text("Projetos neste iPad")').count()) === 1,
+    (await pagina.locator('.resumo').count()) === 0 && (await pagina.locator('h2:has-text("Projetos neste aparelho")').count()) === 1,
     'a abertura que falha volta à lista (a lista fica na frente, a vizinha sala não)',
   );
   confere((await abasDaFaixa(pagina)).map((a) => a.nome).join(',') === 'sala', 'depois da falha, a faixa tem só sala (quarto saiu)');
@@ -704,7 +704,7 @@ await bloco('abertura: frente e falhas', async (contexto, erros) => {
 await bloco('gravacao parada nas abas', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
-  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste iPad.")', { timeout: 60_000 });
+  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste aparelho.")', { timeout: 60_000 });
   await pagina.getByRole('button', { name: 'Abrir os 2', exact: true }).click();
   await pagina.waitForFunction(() => document.querySelectorAll('.projeto-aberto').length === 2 && !!document.querySelector('.resumo'), null, {
     timeout: 60_000,
@@ -715,7 +715,7 @@ await bloco('gravacao parada nas abas', async (contexto, erros) => {
   await renomearEEsperar(pagina, 'Sala Dois');
   await testeDoWorker(pagina, { falharProxima: 1 });
   await pagina.getByRole('button', { name: 'Salvar alterações', exact: true }).click();
-  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
   await botaoDaAba(pagina, 'quarto').click();
   await resumoDaTela(pagina);
   const botoes = await pagina.locator('.erro-forte button', { hasText: 'Exportar' }).allInnerTexts();
@@ -741,7 +741,7 @@ await bloco('gravacao parada nas abas', async (contexto, erros) => {
 await bloco('salvar e fechar que falha', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES)]);
-  await pagina.waitForSelector('p[role="status"]:has-text("Projeto “sala” guardado neste iPad.")', { timeout: 60_000 });
+  await pagina.waitForSelector('p[role="status"]:has-text("Projeto “sala” guardado neste aparelho.")', { timeout: 60_000 });
   await abrirDaLista(pagina, 'sala');
   await resumoDaTela(pagina);
   await renomearEEsperar(pagina, 'Sala Tres');
@@ -762,7 +762,7 @@ await bloco('salvar e fechar que falha', async (contexto, erros) => {
 await bloco('rascunho, órbita e homônimo', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
-  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste iPad.")', { timeout: 60_000 });
+  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste aparelho.")', { timeout: 60_000 });
   await pagina.getByRole('button', { name: 'Abrir os 2', exact: true }).click();
   await pagina.waitForFunction(() => document.querySelectorAll('.projeto-aberto').length === 2 && !!document.querySelector('.resumo'), null, {
     timeout: 60_000,
@@ -812,7 +812,7 @@ await bloco('rascunho, órbita e homônimo', async (contexto, erros) => {
   await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES)]);
   await pagina.waitForSelector('p[role="status"]:has-text("sala-2")', { timeout: 60_000 });
   const aviso = await pagina.locator('p[role="status"]:has-text("sala-2")').first().innerText();
-  confere(aviso.includes('“sala” já estava em uso neste iPad') || aviso.includes('já existia'), `importar homônimo de aberto: aviso diz o nome novo (${aviso})`);
+  confere(aviso.includes('“sala” já estava em uso neste aparelho') || aviso.includes('já existia'), `importar homônimo de aberto: aviso diz o nome novo (${aviso})`);
   confere((await abasDaFaixa(pagina)).some((a) => a.nome === 'sala') && (await linhaDe(pagina, 'sala-2')) !== null, 'o homônimo entra como sala-2, e sala segue aberta');
 }, {});
 
@@ -832,7 +832,7 @@ await bloco('outra janela escreve', async (contexto, erros) => {
   await b.waitForSelector('button:has-text("Renomear")', { timeout: 30_000 });
   await renomearEEsperar(b, 'Vinda B');
   await b.getByRole('button', { name: 'Salvar alterações', exact: true }).click();
-  await esperarRodape(b, 'Guardado só neste iPad');
+  await esperarRodape(b, 'Guardado só aqui');
   await fecharAba(b, 'sala');
   await abrirDaLista(b, 'sala');
   const reaberta = await resumoDaTela(b);
@@ -844,7 +844,7 @@ await bloco('outra janela escreve', async (contexto, erros) => {
 await bloco('fechar esperando o aparelho', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES)]);
-  await pagina.waitForSelector('p[role="status"]:has-text("Projeto “sala” guardado neste iPad.")', { timeout: 60_000 });
+  await pagina.waitForSelector('p[role="status"]:has-text("Projeto “sala” guardado neste aparelho.")', { timeout: 60_000 });
   await abrirDaLista(pagina, 'sala');
   await resumoDaTela(pagina);
   // Cada operação do aparelho demora 2,5 s: o salvar fica na fila, sem confirmação.
@@ -878,7 +878,7 @@ await bloco('fechar esperando o aparelho', async (contexto, erros) => {
 await bloco('abrir os N: lista desligada e falha na frente', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
-  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste iPad.")', { timeout: 60_000 });
+  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste aparelho.")', { timeout: 60_000 });
   await testeDoWorker(pagina, { atrasoPosseMs: 4000, falharPosse: 1 });
   await pagina.getByRole('button', { name: 'Abrir os 2', exact: true }).click();
   await pagina.locator('nav.projetos-abertos button.projetos-lista').click();
@@ -908,7 +908,7 @@ await bloco('abrir os N: lista desligada e falha na frente', async (contexto, er
 await bloco('recuperação com aviso e toque', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
-  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste iPad.")', { timeout: 60_000 });
+  await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste aparelho.")', { timeout: 60_000 });
   // quarto com alteração não salva no diário: fechar sem salvar, e abrir de novo oferece a recuperação.
   await abrirDaLista(pagina, 'quarto');
   await resumoDaTela(pagina);
@@ -927,7 +927,7 @@ await bloco('recuperação com aviso e toque', async (contexto, erros) => {
 
   // Importa um terceiro com a recuperação na frente: o aviso da importação aparece nessa tela.
   await pagina.setInputFiles('input[type=file]', [arquivo('extra.axarq', EXEMPLO_BYTES)]);
-  await pagina.waitForSelector('p[role="status"]:has-text("Projeto “extra” guardado neste iPad.")', { timeout: 60_000 });
+  await pagina.waitForSelector('p[role="status"]:has-text("Projeto “extra” guardado neste aparelho.")', { timeout: 60_000 });
   confere((await pagina.locator('section.recuperacao').count()) === 1, 'com a importação, a recuperação segue na frente');
   confere((await pagina.getByRole('button', { name: 'Abrir', exact: true }).count()) === 1, 'o aviso da importação aparece na recuperação, com o botão "Abrir"');
   await capturar(pagina, 'abas-recuperacao-aviso.png');
@@ -944,7 +944,7 @@ await bloco('recuperação com aviso e toque', async (contexto, erros) => {
   await botaoDaAba(pagina, 'sala').click();
   await resumoDaTela(pagina);
   await renomearSemEsperar(pagina, 'Sala Falha');
-  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
   await botaoDaAba(pagina, 'quarto', true).click();
   await pagina.waitForSelector('section.recuperacao', { timeout: 30_000 });
   await pagina.getByRole('button', { name: 'Fechar quarto', exact: true }).click();

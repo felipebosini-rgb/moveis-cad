@@ -1004,3 +1004,71 @@ fn balde_sobrevive_a_fechar_e_abrir_o_modo() {
     assert_eq!(s.balde(), Balde::Material(a));
     assert!(faces_com_material(&s, id, a).is_empty());
 }
+
+// ---- P9a, balde e desfazer: o material do balde vem do catálogo (passo desfazível) ----
+
+/// Catálogo com uma chapa, "MDF-B18" (MDF Branco 18), para trazer ao projeto por `trazer_material_do_catalogo`.
+fn catalogo_com_uma_chapa() -> catalogo::CatalogoDaEmpresa {
+    catalogo::CatalogoDaEmpresa {
+        materiais: vec![Material {
+            nome: "MDF Branco 18".into(),
+            codigo: "MDF-B18".into(),
+            revisao: 1,
+            codigos_externos: Default::default(),
+            tipo: TipoMaterial::Chapa {
+                espessura: Medida::de_decimos(180),
+                comprimento: Medida::de_decimos(27500),
+                largura: Medida::de_decimos(18500),
+                tem_veio: false,
+                refilo: Medida::ZERO,
+            },
+            cor: Some([200, 200, 200]),
+            textura: None,
+            aparencia: None,
+        }],
+        ..catalogo::CatalogoDaEmpresa::default()
+    }
+}
+
+#[test]
+fn material_do_balde_que_sai_no_desfazer_volta_a_vazio_e_o_refazer_mantem() {
+    let (p, _a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let (mut s, _id) = sessao_de(p, &m);
+    let (mat, _) = s
+        .trazer_material_do_catalogo(&catalogo_com_uma_chapa(), "MDF-B18", None)
+        .expect("traz do catálogo");
+    s.escolher_no_balde(Balde::Material(mat));
+    assert_eq!(s.balde(), Balde::Material(mat));
+    assert!(s.desfazer().is_some());
+    assert_eq!(s.balde(), Balde::Vazio);
+    assert_eq!(
+        s.mensagem(),
+        "O material que estava no balde saiu do projeto. Escolha outro."
+    );
+    assert!(s.refazer().is_some());
+    assert_eq!(s.balde(), Balde::Vazio);
+}
+
+#[test]
+fn desfazer_so_a_pintura_mantem_o_material_no_balde() {
+    let (p, _a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    let (mat, _) = s
+        .trazer_material_do_catalogo(&catalogo_com_uma_chapa(), "MDF-B18", None)
+        .expect("traz do catálogo");
+    s.escolher_no_balde(Balde::Material(mat));
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |_| true)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, mat).len(), 1);
+    assert_eq!(s.desfazer().as_deref(), Some("Pintar"));
+    assert_eq!(faces_com_material(&s, id, mat).len(), 0);
+    assert_eq!(s.balde(), Balde::Material(mat));
+}

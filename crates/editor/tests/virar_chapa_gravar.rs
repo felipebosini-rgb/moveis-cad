@@ -16,7 +16,9 @@ use modelo::{
 };
 use modelo_livre::guias::guias;
 use modelo_livre::pintar::{Quais, Tinta, pintar};
-use modelo_livre::{AlvoRef, DVec3, ModeloLivre, de_geometria, desenho, para_geometria, puxar};
+use modelo_livre::{
+    AlvoRef, DMat4, DVec3, ModeloLivre, de_geometria, desenho, para_geometria, puxar,
+};
 use vista3d::ReferenciaObjeto;
 
 /// Ponto em milímetros, convertido para metros (o núcleo trabalha em metros).
@@ -1587,60 +1589,54 @@ fn peca_em_grupo_proprio_converte_e_a_outra_fica_e_o_arquivo_reabre() {
     }
 }
 
-/// Uma caixa com outra caixa dentro (no topo): depois de converter todas as peças marcadas, o que sobra no desenho são
-/// só as linhas que não foram marcadas. Nada de vazio interno sobra marcado.
+/// Uma caixa de 600 × 400 × 40 mm com um vazio dentro: uma caixa de 100 × 100 × 20 mm, em z de 10 a 30 mm, com as faces
+/// viradas para dentro. Os dois estão num mesmo grupo, como em `placa.rs`. A linha não sai marcada, com o motivo de
+/// espessura que varia, e a conversão não tem o que virar.
 #[test]
-fn caixa_dentro_de_caixa_nao_deixa_vazio_interno_para_tras() {
+fn caixa_oca_com_vazio_dentro_nao_sai_marcada() {
     let mut m = ModeloLivre::novo();
-    caixa_em(&mut m, 0.0, 600.0, 400.0, 18.0);
-    let cantos = [
-        pm(200.0, 150.0, 0.0),
-        pm(300.0, 150.0, 0.0),
-        pm(300.0, 250.0, 0.0),
-        pm(200.0, 250.0, 0.0),
-    ];
-    let f = desenho::desenhar_retangulo(&mut m, None, cantos, None)
-        .expect("retângulo dentro")
-        .faces[0];
-    puxa_para_cima(&mut m, f, 18.0);
+    let fora = caixa_em(&mut m, 0.0, 600.0, 400.0, 40.0);
+    // O vazio é desenhado longe e levado para dentro: puxar não cava dentro de sólido.
+    let vazio = caixa_em(&mut m, 3000.0, 100.0, 100.0, 20.0);
+    let alvos: Vec<AlvoRef> = vazio.iter().map(|f| AlvoRef::Face(*f)).collect();
+    modelo_livre::transformar::transformar(
+        &mut m,
+        &alvos,
+        DMat4::from_translation(DVec3::new(-2.8, 0.15, 0.01)),
+        None,
+    )
+    .expect("leva o vazio para dentro");
+    m.operar(None, |x| {
+        for f in &vazio {
+            x.faces.get_mut(f).expect("face do vazio").reverse();
+        }
+        Ok(())
+    })
+    .expect("vira o vazio");
+    let todas: Vec<u32> = fora.iter().chain(vazio.iter()).copied().collect();
+    m.operar(None, |x| {
+        x.group(&todas, "Peca".into())?;
+        Ok(())
+    })
+    .expect("agrupa a caixa e o vazio");
 
     let mut c = cena(projeto_com(vec![]).0, &m, posicao_de_teste(), vec![], None);
     let conv = c
         .sessao
         .preparar_virar_chapa(c.objeto, None)
         .expect("prepara");
-    if conv.marcadas() == 0 {
-        assert_eq!(
-            c.sessao.virar_chapa(&conv, DestinoDaConversao::MovelNovo),
-            Err(ErroVirarChapa::NadaMarcado)
-        );
-        return;
-    }
-    let r = c
+    let linha = &conv.linhas()[0];
+    let motivo = modelo_livre::placa::MotivoDeFicar::EspessuraVaria.to_string();
+    let recusa = c
         .sessao
         .virar_chapa(&conv, DestinoDaConversao::MovelNovo)
-        .expect("vira as marcadas");
-    if conv.que_ficam() == 0 {
-        assert!(r.desenho_acabou, "tudo marcado: o desenho inteiro sai");
-    } else {
-        let o = c
-            .sessao
-            .projeto()
-            .modelos_livres()
-            .obter(c.objeto)
-            .expect("sobra o que não foi marcado");
-        let (depois, _) = de_geometria(&o.geometria).expect("abre");
-        let que_ficam: BTreeSet<u32> = conv
-            .linhas()
-            .iter()
-            .filter(|l| !l.marcada)
-            .flat_map(|l| l.faces.iter().copied())
-            .collect();
-        for f in depois.modelo().faces.keys() {
-            assert!(
-                que_ficam.contains(f),
-                "a face {f} sobrou sem ser da linha que ficou"
-            );
-        }
-    }
+        .err();
+    assert_eq!(
+        (linha.marcada, linha.motivo.as_deref(), recusa),
+        (
+            false,
+            Some(motivo.as_str()),
+            Some(ErroVirarChapa::NadaMarcado)
+        )
+    );
 }

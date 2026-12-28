@@ -2273,14 +2273,23 @@ mod testes {
 
     /// Espera o trabalho em segundo plano da tela (no máximo 10 s).
     fn esperar_trabalho(tela: &mut TelaDeImportacao) -> Result<(), String> {
-        let limite = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        esperar_trabalho_ate(tela, std::time::Duration::from_secs(10))
+    }
+
+    /// Espera o trabalho em segundo plano da tela até `limite`. O limite existe só para o teste
+    /// não ficar preso para sempre; não é promessa de velocidade.
+    fn esperar_trabalho_ate(
+        tela: &mut TelaDeImportacao,
+        limite: std::time::Duration,
+    ) -> Result<(), String> {
+        let fim = std::time::Instant::now() + limite;
         loop {
             if let Some(resultado) = tela.receber_trabalho() {
                 return resultado;
             }
             assert!(
-                std::time::Instant::now() < limite,
-                "a troca de unidade não terminou em 10 s"
+                std::time::Instant::now() < fim,
+                "a troca de unidade não terminou em {limite:?}"
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -2407,6 +2416,11 @@ mod testes {
         }
         texto
     }
+
+    /// Limite da troca de unidade na tela do arquivo com o B12. Em debug a troca relê e reexamina
+    /// tudo: o teste inteiro leva uns 11 s com a máquina livre, e no CI só a troca passou de 10 s. O
+    /// limite existe só para o teste não ficar preso; não é promessa de velocidade.
+    const LIMITE_DO_ARQUIVO_GRANDE: std::time::Duration = std::time::Duration::from_secs(180);
 
     /// A tela de um arquivo que tem o B12 (mais de 150 mil triângulos).
     fn tela_com_b12() -> (Sessao, TelaDeImportacao) {
@@ -2541,7 +2555,7 @@ mod testes {
         let outra = usize::from(tela.indice_da_unidade() == Some(0));
         tela.iniciar_unidade(outra)
             .expect("a unidade começa a trocar");
-        esperar_trabalho(&mut tela).expect("a unidade troca");
+        esperar_trabalho_ate(&mut tela, LIMITE_DO_ARQUIVO_GRANDE).expect("a unidade troca");
         assert!(!tela.simplificar_depois());
     }
 
@@ -2624,14 +2638,14 @@ mod testes {
             .expect("a unidade é uma das oferecidas");
         tela.iniciar_unidade(atual)
             .expect("a unidade começa a trocar");
-        esperar_trabalho(&mut tela).expect("a unidade vale");
+        esperar_trabalho_ate(&mut tela, LIMITE_DO_ARQUIVO_GRANDE).expect("a unidade vale");
         assert_eq!(pergunta_b12(&tela).resposta_decisao, 1);
         assert!(tela.simplificar_depois());
         // Outra unidade refaz o laudo: a pergunta volta pendente e a escolha cai.
         let outra = usize::from(atual == 0);
         tela.iniciar_unidade(outra)
             .expect("a unidade começa a trocar");
-        esperar_trabalho(&mut tela).expect("a unidade vale");
+        esperar_trabalho_ate(&mut tela, LIMITE_DO_ARQUIVO_GRANDE).expect("a unidade vale");
         assert_eq!(pergunta_b12(&tela).resposta_decisao, 0);
         assert!(!tela.simplificar_depois());
     }

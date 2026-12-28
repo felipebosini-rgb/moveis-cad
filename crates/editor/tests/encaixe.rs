@@ -1179,3 +1179,134 @@ fn s3_movel_encostado_na_parede_clique_na_face_seleciona_o_movel_e_no_meio_a_par
     );
     assert!(!s.selecao().contem(Item::Movel(m)));
 }
+
+#[test]
+fn encaixar_no_canto_leva_sempre_a_parede_de_cima_em_salas_novas() {
+    // Cada volta é um projeto novo, com ids novos: a ordem em que as paredes vêm não pode mudar a
+    // escolha do canto.
+    for _ in 0..20 {
+        let mut s = sala_mista();
+        let m = s
+            .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &catalogo())
+            .unwrap();
+        let mut p = s.projeto().clone();
+        let mut movel = p.obter(m).cloned().expect("o móvel");
+        movel.posicao = modelo::Transformacao::translacao(100.0, 1900.0, 0.0);
+        p.transacao("Pousar", |tx| {
+            tx.substituir(m, movel)?;
+            Ok(())
+        })
+        .unwrap();
+        s = Sessao::com_projeto(p);
+        let cima = parede_entre(&s, (3000.0, 2500.0), (0.0, 2500.0));
+        let lista = s.encaixes_no_canto(m);
+        assert_eq!(lista[0].parede_do_fundo, cima, "{:?}", lista[0]);
+        let encaixe = encaixar_na_lista(&mut s, m, 0).unwrap();
+        assert_eq!(encaixe.parede_do_fundo, cima);
+        assert_eq!(
+            s.projeto().obter(m).unwrap().encostado_em,
+            Some(cima),
+            "o encosto vai para a parede de cima"
+        );
+    }
+}
+
+/// Duas caixas no mundo iguais, com a tolerância de `perto`.
+fn mesma_caixa(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> bool {
+    perto(a.0, b.0) && perto(a.1, b.1) && perto(a.2, b.2) && perto(a.3, b.3)
+}
+
+#[test]
+fn pela_sessao_encaixar_de_novo_pela_lista_deixa_o_mesmo_lugar_em_cada_canto() {
+    // Pela sessão: para cada canto da lista, encaixa nele e, em seguida, encaixa de novo pelo
+    // primeiro da lista nova. A caixa não pode sair do lugar. Vale para as duas salas e para os
+    // três móveis de canto.
+    type CriarSessao = fn() -> Sessao;
+    let salas: [(&str, CriarSessao); 2] =
+        [("sala mista", sala_mista), ("sala centro", sala_centro)];
+    let partidas: [fn() -> PontoDePartida; 3] = [
+        || PontoDePartida::Balcao,
+        || PontoDePartida::BalcaoEmL,
+        || PontoDePartida::RoupeiroEmU,
+    ];
+    let c = catalogo();
+    for (nome_da_sala, criar) in salas {
+        for partida in partidas {
+            let total = {
+                let mut s = criar();
+                let m = s.inserir_movel_de_partida(&pedido(partida()), &c).unwrap();
+                s.encaixes_no_canto(m).len()
+            };
+            assert!(total > 0, "{nome_da_sala}: o móvel não tem canto na lista");
+            for i in 0..total {
+                let mut s = criar();
+                let m = s.inserir_movel_de_partida(&pedido(partida()), &c).unwrap();
+                encaixar_na_lista(&mut s, m, i).unwrap();
+                let primeira_vez = caixa_no_mundo(&s, m);
+                let lista = s.encaixes_no_canto(m);
+                assert!(
+                    !lista.is_empty(),
+                    "{nome_da_sala}, canto {i}: a lista ficou vazia"
+                );
+                s.encaixar_no_canto(m, lista[0].parede_do_fundo, lista[0].parede_do_lado)
+                    .unwrap();
+                let segunda_vez = caixa_no_mundo(&s, m);
+                assert!(
+                    mesma_caixa(primeira_vez, segunda_vez),
+                    "{nome_da_sala}, canto {i}: {} contra {}",
+                    bbox(primeira_vez),
+                    bbox(segunda_vez)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn balcao_com_arremate_nos_dois_lados_so_afasta_pelo_lado_que_encosta() {
+    // O arremate do lado de longe (o esquerdo, no canto da origem) não muda nada; o do lado que
+    // encosta (o direito, `XMax`) é o que afasta o móvel da parede. Com os dois, o resultado é o do
+    // direito sozinho, e encaixar de novo pela lista nova deixa o móvel no mesmo lugar.
+    let c = catalogo();
+    let mut so_um = sala_centro();
+    let m = so_um
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    let (fundo, esquerda, _) = paredes_de_sala_centro(&so_um);
+    so_um
+        .alternar_arremate(m, 0, LadoDoArremate::Direito, Some(mm(30.0)))
+        .unwrap();
+    so_um.encaixar_no_canto(m, fundo, esquerda).unwrap();
+    let so_o_que_encosta = caixa_no_mundo(&so_um, m);
+
+    let mut dos_dois = sala_centro();
+    let m = dos_dois
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    let (fundo, esquerda, _) = paredes_de_sala_centro(&dos_dois);
+    dos_dois
+        .alternar_arremate(m, 0, LadoDoArremate::Esquerdo, Some(mm(30.0)))
+        .unwrap();
+    dos_dois
+        .alternar_arremate(m, 0, LadoDoArremate::Direito, Some(mm(30.0)))
+        .unwrap();
+    dos_dois.encaixar_no_canto(m, fundo, esquerda).unwrap();
+    let dos = caixa_no_mundo(&dos_dois, m);
+    assert!(
+        mesma_caixa(so_o_que_encosta, dos),
+        "{} contra {}",
+        bbox(so_o_que_encosta),
+        bbox(dos)
+    );
+    assert!(perto(dos.0, 30.0) && perto(dos.2, 0.0), "{}", bbox(dos));
+
+    let lista = dos_dois.encaixes_no_canto(m);
+    dos_dois
+        .encaixar_no_canto(m, lista[0].parede_do_fundo, lista[0].parede_do_lado)
+        .unwrap();
+    assert!(
+        mesma_caixa(dos, caixa_no_mundo(&dos_dois, m)),
+        "{}",
+        bbox(caixa_no_mundo(&dos_dois, m))
+    );
+}

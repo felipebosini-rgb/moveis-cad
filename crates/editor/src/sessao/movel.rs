@@ -3341,8 +3341,9 @@ impl Sessao {
         folga
     }
 
-    /// Os encaixes do móvel nos cantos de parede (F2b-2, §3.3), em ordem de distância do centro
-    /// atual do móvel ao ponto do canto. As paredes são as do ambiente do móvel; se ele não tem
+    /// Os encaixes do móvel nos cantos de parede (F2b-2, §3.3): primeiro o em que o móvel já está,
+    /// depois em ordem de distância do centro atual do móvel ao ponto do canto. As paredes são as do
+    /// ambiente do móvel; se ele não tem
     /// nenhuma, todas do projeto. Vazio se não há canto, se o móvel não existe ou não tem chapas.
     /// Vale também para móvel livre (usa a caixa das chapas).
     pub fn encaixes_no_canto(&self, movel: Id<Movel>) -> Vec<crate::encaixe::Encaixe> {

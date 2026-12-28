@@ -93,7 +93,7 @@ fn movel_no_canto_de_cima(partida: PontoDePartida) -> (Sessao, Id<Movel>) {
     let escolhido = s
         .encaixes_no_canto(m)
         .into_iter()
-        .filter(|e| (e.ponto[1] - 2500.0).abs() < 1e-6)
+        .filter(|e| (e.ponto[1] - 2500.0).abs() < 1e-6 && e.posicao.rotacao[1][1] > 0.5)
         .min_by(|a, b| a.ponto[0].total_cmp(&b.ponto[0]))
         .expect("a sala tem canto na parede de cima");
     s.encaixar_no_canto(m, escolhido.parede_do_fundo, escolhido.parede_do_lado)

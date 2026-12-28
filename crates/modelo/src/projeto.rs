@@ -566,7 +566,7 @@ impl<'a> VistaProjeto<'a> {
             avisos_aceitos: _,
             vistas: _,
             pranchas: _,
-            modelos_livres: _,
+            modelos_livres,
         } = self.dados;
 
         let mut citados = BTreeSet::new();
@@ -639,6 +639,10 @@ impl<'a> VistaProjeto<'a> {
                     _ => {}
                 }
             }
+        }
+        // o material pintado no modelo livre (entrada `mat-projeto:` da geometria) também conta como citado
+        for (_, objeto) in modelos_livres.iter() {
+            citados.extend(objeto.geometria.materiais_do_projeto());
         }
         citados
     }

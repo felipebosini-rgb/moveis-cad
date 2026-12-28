@@ -463,11 +463,7 @@ impl EstadoIfc {
         let nome = nome_do_arquivo(&caminho);
         let da_thread = nome.clone();
         let convertendo = self.converter(nome.clone(), move || {
-            std::fs::read(&caminho)
-                .map_err(|erro| format!("Não consegui ler {da_thread}: {erro}"))
-                .and_then(|bytes| {
-                    editor::ler_ifc(bytes).map_err(|erro| format!("{da_thread}: {erro}"))
-                })
+            editor::ler_ifc_do_disco(&caminho).map_err(|erro| format!("{da_thread}: {erro}"))
         });
         self.fase = Fase::Convertendo(
             convertendo.map_err(|erro| format!("Não foi possível ler {nome}: {erro}"))?,

@@ -400,7 +400,8 @@ pub struct Renderizador {
     /// [`crate::blocos`]).
     teto_do_bloco: u64,
     /// Teto total de triângulos desenhados de uma vez (ver [`crate::limite_de_malha`]); o padrão é
-    /// [`TETO_TOTAL_TRIANGULOS`]. Só muda nos testes, pelo gancho de `cfg(feature = "exemplos")`.
+    /// [`TETO_TOTAL_TRIANGULOS`]. Passando dele, saem peças de decorações e decorações inteiras (ver
+    /// [`definir_cena`](Self::definir_cena)). Só muda nos testes, pelo gancho de `cfg(feature = "exemplos")`.
     teto_total: u64,
     cena: Option<Arc<CenaVista>>,
     /// Os níveis de detalhe das decorações pesadas como foram dados (a cena pode ter mudado) e,
@@ -409,8 +410,8 @@ pub struct Renderizador {
     niveis: Option<Arc<NiveisDaCena>>,
     /// Onde cada objeto está nos buffers (e os níveis dele).
     layout: Arc<LayoutDeMalhas>,
-    /// A cena passou do teto total de triângulos: o que ficou de fora do desenho (ver
-    /// [`crate::limite_de_malha`]).
+    /// A cena passou do teto total de triângulos: o que ficou de fora do desenho, decorações inteiras e
+    /// peças de decorações (ver [`crate::limite_de_malha`]).
     excesso: Option<ExcessoDeMalha>,
     /// Quantas vezes a malha completa subiu para a GPU (a medida do trabalho de `definir_cena`).
     envios_da_malha: u32,
@@ -973,9 +974,10 @@ impl Renderizador {
     ///
     /// A malha vai em blocos de GPU, cada um dentro do `max_buffer_size` da placa (ver
     /// [`crate::blocos`]): uma cena grande não derruba o programa. Só passando do teto total de
-    /// triângulos ([`crate::limite_de_malha::TETO_TOTAL_TRIANGULOS`]) os objetos mais pesados
-    /// (decorações primeiro) ficam de fora do desenho, e [`malha_acima_do_limite`]
-    /// (Self::malha_acima_do_limite) diz quais. A exportação de imagem recusa uma cena assim (o render
+    /// triângulos ([`crate::limite_de_malha::TETO_TOTAL_TRIANGULOS`]) sai do desenho da mais pesada para a mais
+    /// leve, até caber: as peças de uma decoração importada e as decorações que não se dividem disputam juntas
+    /// (chapas só em último caso). Uma peça grande pode sair por um excesso pequeno.
+    /// [`malha_acima_do_limite`](Self::malha_acima_do_limite) diz o que ficou de fora. A exportação de imagem recusa uma cena assim (o render
     /// tem de ser fiel ao modelo).
     pub fn definir_cena(&mut self, cena: Arc<CenaVista>, origem: V3) {
         let (cena, excesso) = ajustar_ao_teto_de_triangulos(cena, self.teto_total);
@@ -1037,15 +1039,17 @@ impl Renderizador {
     }
 
     /// A cena como o renderizador a desenha: a cena dada a `definir_cena` sem os objetos deixados
-    /// de fora pelo teto total de triângulos (malha vazia; ver [`crate::limite_de_malha`]). Os níveis de
+    /// de fora pelo teto total de triângulos (malha vazia) e sem as peças que saíram (ver
+    /// [`crate::limite_de_malha`]). Os níveis de
     /// detalhe devem ser gerados a partir dela, não da cena inteira. `None` antes da primeira cena.
     pub fn cena_desenhada(&self) -> Option<Arc<CenaVista>> {
         self.cena.clone()
     }
 
     /// A cena passou do teto total de triângulos ([`crate::limite_de_malha::TETO_TOTAL_TRIANGULOS`]):
-    /// o que ficou de fora do desenho. `None` = a cena inteira é desenhada. O app deve avisar a pessoa (o `Display` do aviso já é
-    /// a mensagem).
+    /// o que ficou de fora do desenho, objetos inteiros e peças de decorações (ver
+    /// [`ExcessoDeMalha`]). `None` = a cena inteira é desenhada. O app deve avisar a pessoa (o `Display`
+    /// do aviso já é a mensagem).
     pub fn malha_acima_do_limite(&self) -> Option<&ExcessoDeMalha> {
         self.excesso.as_ref()
     }

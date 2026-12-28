@@ -3723,8 +3723,8 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     // As decorações pesadas ganham níveis de detalhe, gerados em segundo plano, **só no Realista**
     // (os outros modos não os desenham): ao entrar nele com a cena que mudou nesse meio tempo, o
     // pedido sai agora; ao sair, a geração em curso é cancelada.
-    // Os níveis saem da cena que o renderizador **desenha**, sem as decorações deixadas de fora
-    // pelo teto total de triângulos (simplificá-las seria CPU jogada fora).
+    // Os níveis saem da cena que o renderizador **desenha**, sem o que ficou de fora pelo teto total
+    // de triângulos (decorações e peças; simplificá-las seria CPU jogada fora).
     niveis.atualizar(
         app,
         sessao.modo_vista() == ModoVista::Realista,

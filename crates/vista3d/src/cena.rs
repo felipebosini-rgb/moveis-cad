@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use importador::Cena as CenaImportada;
 use modelo::{
@@ -2281,7 +2282,7 @@ impl CenaVista {
             let cor = cor_da_montagem(
                 &mut cores_por_material,
                 projeto,
-                Some(chapa.material),
+                chapa.material,
                 imagens,
                 chaves,
             );
@@ -2539,7 +2540,7 @@ impl CenaVista {
                     let cor = cor_da_montagem(
                         &mut cores_por_material,
                         projeto,
-                        Some(bancada.material),
+                        bancada.material,
                         imagens,
                         chaves,
                     );
@@ -2649,13 +2650,8 @@ impl CenaVista {
                     let a = aparencia_do_material(&mut cena, mat, imagens, chaves);
                     cena.adicionar_aparencia(a)
                 });
-                let cor = cor_da_montagem(
-                    &mut cores_por_material,
-                    projeto,
-                    Some(mat_id),
-                    imagens,
-                    chaves,
-                );
+                let cor =
+                    cor_da_montagem(&mut cores_por_material, projeto, mat_id, imagens, chaves);
                 for i in triangulos_da_face_larga(&malha, espessura_no_mundo, -1.0) {
                     malha.aparencias[i] = ap;
                     malha.cores[i] = cor;
@@ -2667,13 +2663,8 @@ impl CenaVista {
                     let a = aparencia_do_material(&mut cena, mat, imagens, chaves);
                     cena.adicionar_aparencia(a)
                 });
-                let cor = cor_da_montagem(
-                    &mut cores_por_material,
-                    projeto,
-                    Some(mat_id),
-                    imagens,
-                    chaves,
-                );
+                let cor =
+                    cor_da_montagem(&mut cores_por_material, projeto, mat_id, imagens, chaves);
                 for i in triangulos_da_face_larga(&malha, espessura_no_mundo, 1.0) {
                     malha.aparencias[i] = ap;
                     malha.cores[i] = cor;
@@ -2704,6 +2695,7 @@ impl CenaVista {
                     &t,
                     ab,
                     &mut por_material,
+                    &mut cores_por_material,
                     imagens,
                     chaves,
                     [
@@ -2930,7 +2922,7 @@ impl CenaVista {
                             let cor = cor_da_montagem(
                                 &mut cores_por_material,
                                 projeto,
-                                Some(id),
+                                id,
                                 imagens,
                                 chaves,
                             );
@@ -2981,19 +2973,18 @@ impl CenaVista {
                 },
             );
         }
-        let mut ap_estrutura = |cena: &mut CenaVista,
-                                mat: Option<Id<Material>>|
-         -> ([u8; 4], IdAparencia) {
-            let Some(id) = mat.filter(|id| projeto.obter(*id).is_some()) else {
-                return (COR_PADRAO_ESTRUTURA, 0);
+        let mut ap_estrutura =
+            |cena: &mut CenaVista, mat: Option<Id<Material>>| -> ([u8; 4], IdAparencia) {
+                let Some(id) = mat.filter(|id| projeto.obter(*id).is_some()) else {
+                    return (COR_PADRAO_ESTRUTURA, 0);
+                };
+                let cor = cor_da_montagem(&mut cores_por_material, projeto, id, imagens, chaves);
+                let ap = *por_material.entry(Some(id)).or_insert_with(|| {
+                    let a = aparencia_do_material(cena, projeto.obter(id), imagens, chaves);
+                    cena.adicionar_aparencia(a)
+                });
+                (cor, ap)
             };
-            let cor = cor_da_montagem(&mut cores_por_material, projeto, Some(id), imagens, chaves);
-            let ap = *por_material.entry(Some(id)).or_insert_with(|| {
-                let a = aparencia_do_material(cena, projeto.obter(id), imagens, chaves);
-                cena.adicionar_aparencia(a)
-            });
-            (cor, ap)
-        };
         for (id_pilar, pilar) in projeto.pilares().iter() {
             let z0 = projeto.obter(pilar.nivel).map_or(0.0, |n| n.elevacao) + pilar.elevacao_base;
             let (cor, ap) = ap_estrutura(&mut cena, pilar.material);
@@ -3277,6 +3268,7 @@ fn malha_da_esquadria(
     t: &Transformacao,
     ab: &Abertura,
     por_material: &mut HashMap<Option<Id<Material>>, IdAparencia>,
+    cores: &mut HashMap<Id<Material>, [u8; 4]>,
     imagens: &ImagensDoCatalogo,
     chaves: &mut ChavesDasTexturas,
     caches: [&mut Option<IdAparencia>; 3],
@@ -3325,7 +3317,7 @@ fn malha_da_esquadria(
                             let a = aparencia_do_material(cena, Some(mat), imagens, chaves);
                             cena.adicionar_aparencia(a)
                         });
-                        (id, cor_na_cena(Some(mat), imagens, chaves))
+                        (id, cor_da_montagem(cores, projeto, mat_id, imagens, chaves))
                     }
                     None => {
                         let id = *caixilho_branco.get_or_insert_with(|| {
@@ -3446,9 +3438,7 @@ pub fn cor_na_cena(
         return cor_do_material(Some(m));
     }
     if let Some((r, bytes)) = m.textura.and_then(|r| imagens.get(&r).map(|b| (r, b))) {
-        let chave = chave_da_imagem(chaves, r, 0, bytes);
-        let imagem = ImagemDoCatalogo::com_chave(Arc::clone(bytes), chave);
-        let textura = TexturaCena::de_imagem(imagem, tamanho_padrao_da_foto(&m.tipo));
+        let textura = textura_da_foto(chaves, m, r, bytes);
         if let Some([cr, cg, cb]) = cor_media::cor_srgb(&textura) {
             return [cr, cg, cb, 255];
         }
@@ -3456,21 +3446,96 @@ pub fn cor_na_cena(
     cor_do_material(Some(m))
 }
 
+/// Enche o cache de cores médias (`cor_media`) com as fotos dos materiais do projeto que não têm cor
+/// cadastrada, para a montagem não ler os JPEGs um a um (cada foto de 2048 px leva cerca de 0,1 s,
+/// quase tudo leitura). Uma conta por chave de conteúdo: dois materiais com os mesmos bytes contam
+/// uma. Os fios são no máximo 4 e no máximo o número de fotos: uma foto de 8K ocupa cerca de 215 MiB
+/// ao ser lida, e o limite de 4 é de memória. Com um fio só (o navegador não tem thread), roda ali.
+/// Lista vazia não faz nada.
+pub fn preparar_cores_das_fotos(
+    projeto: &Projeto,
+    imagens: &ImagensDoCatalogo,
+    chaves: &mut ChavesDasTexturas,
+) {
+    let texturas = texturas_sem_cor(projeto, imagens, chaves);
+    if texturas.is_empty() {
+        return;
+    }
+    let fios = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(4)
+        .min(texturas.len());
+    let proximo = AtomicUsize::new(0);
+    let trabalho = || {
+        while let Some(textura) = texturas.get(proximo.fetch_add(1, Ordering::Relaxed)) {
+            // Só enche o cache: a cor sai dele na montagem.
+            let _ = cor_media::cor_srgb(textura);
+        }
+    };
+    if fios <= 1 {
+        trabalho();
+    } else {
+        std::thread::scope(|escopo| {
+            for _ in 0..fios {
+                escopo.spawn(trabalho);
+            }
+        });
+    }
+}
+
+/// As texturas das fotos dos materiais sem cor cadastrada, na ordem da tabela de materiais, uma por
+/// chave de conteúdo. Foto que falta em `imagens` fica de fora.
+fn texturas_sem_cor(
+    projeto: &Projeto,
+    imagens: &ImagensDoCatalogo,
+    chaves: &mut ChavesDasTexturas,
+) -> Vec<TexturaCena> {
+    let mut vistas = HashSet::new();
+    let mut texturas = Vec::new();
+    for (_, material) in projeto.materiais().iter() {
+        if material.cor.is_some() {
+            continue;
+        }
+        let Some((recurso, bytes)) = material
+            .textura
+            .and_then(|r| imagens.get(&r).map(|b| (r, b)))
+        else {
+            continue;
+        };
+        let textura = textura_da_foto(chaves, material, recurso, bytes);
+        if vistas.insert(textura.fonte.chave()) {
+            texturas.push(textura);
+        }
+    }
+    texturas
+}
+
+/// A textura de cena da foto de um material, com a chave de conteúdo da tabela de chaves. É a mesma
+/// usada pela cor (`cor_na_cena`) e pelo preparo (`preparar_cores_das_fotos`), para o cache de médias
+/// reconhecer a foto.
+fn textura_da_foto(
+    chaves: &mut ChavesDasTexturas,
+    material: &Material,
+    recurso: Id<Recurso>,
+    bytes: &Arc<[u8]>,
+) -> TexturaCena {
+    let chave = chave_da_imagem(chaves, recurso, 0, bytes);
+    let imagem = ImagemDoCatalogo::com_chave(Arc::clone(bytes), chave);
+    TexturaCena::de_imagem(imagem, tamanho_padrao_da_foto(&material.tipo))
+}
+
 /// A cor de um material dentro de uma montagem: calculada uma vez por material (o `HashMap` local
-/// evita tocar o cache de médias por chapa). Sem material, a cor padrão.
+/// evita tocar o cache de médias por chapa).
 fn cor_da_montagem(
     cores: &mut HashMap<Id<Material>, [u8; 4]>,
     projeto: &Projeto,
-    id: Option<Id<Material>>,
+    id: Id<Material>,
     imagens: &ImagensDoCatalogo,
     chaves: &mut ChavesDasTexturas,
 ) -> [u8; 4] {
-    match id {
-        Some(id) => *cores
-            .entry(id)
-            .or_insert_with(|| cor_na_cena(projeto.obter(id), imagens, chaves)),
-        None => cor_na_cena(None, imagens, chaves),
-    }
+    *cores
+        .entry(id)
+        .or_insert_with(|| cor_na_cena(projeto.obter(id), imagens, chaves))
 }
 
 const COR_PADRAO_CHAPA: [u8; 4] = [214, 184, 140, 255];
@@ -8953,7 +9018,7 @@ mod testes_cor_na_cena {
         recurso: Id<Recurso>,
         modelos: &MalhasDoModeloLivre,
         refer: ReferenciaObjeto,
-        ignora: Option<[u8; 4]>,
+        ignora: &[[u8; 4]],
     ) {
         let nome = cor_do_material(p.obter(mat));
         let mut imagens = ImagensDoCatalogo::new();
@@ -8966,7 +9031,7 @@ mod testes_cor_na_cena {
             .expect("objeto na cena");
         let mut conferidos = 0;
         for (i, cor) in objeto.malha.cores.iter().enumerate() {
-            if Some(*cor) == ignora {
+            if ignora.contains(cor) {
                 continue;
             }
             assert!(perto(*cor, FOTO), "triângulo {i} com {cor:?}");
@@ -8985,7 +9050,7 @@ mod testes_cor_na_cena {
             .find(|o| o.referencia == refer)
             .expect("objeto na cena sem foto");
         for (i, cor) in objeto.malha.cores.iter().enumerate() {
-            if Some(*cor) == ignora {
+            if ignora.contains(cor) {
                 continue;
             }
             assert_eq!(*cor, nome, "triângulo {i} sem a foto");
@@ -9002,7 +9067,7 @@ mod testes_cor_na_cena {
             recurso,
             &MalhasDoModeloLivre::new(),
             ReferenciaObjeto::Chapa { chapa, movel },
-            None,
+            &[],
         );
     }
 
@@ -9016,7 +9081,7 @@ mod testes_cor_na_cena {
             recurso,
             &MalhasDoModeloLivre::new(),
             ReferenciaObjeto::Bancada { movel },
-            None,
+            &[],
         );
     }
 
@@ -9035,19 +9100,19 @@ mod testes_cor_na_cena {
                     lado_referencia: modelo::LadoReferencia::Esquerdo,
                     fase: modelo::Fase::Existente,
                     etiquetas: vec![],
-                    material_face_esquerda: None,
+                    material_face_esquerda: Some(mat),
                     material_face_direita: Some(mat),
                 }))
             })
             .expect("parede");
-        // O miolo da parede segue com a cor padrão; só a face com o material muda.
+        // O miolo da parede segue com a cor padrão; as duas faces, com o material, levam a foto.
         confere_objeto(
             &p,
             mat,
             recurso,
             &MalhasDoModeloLivre::new(),
             ReferenciaObjeto::Parede { parede },
-            Some(COR_PADRAO_PAREDE),
+            &[COR_PADRAO_PAREDE],
         );
     }
 
@@ -9080,7 +9145,7 @@ mod testes_cor_na_cena {
             recurso,
             &MalhasDoModeloLivre::new(),
             ReferenciaObjeto::Pilar { pilar },
-            None,
+            &[],
         );
     }
 
@@ -9119,7 +9184,156 @@ mod testes_cor_na_cena {
             recurso,
             &modelos,
             ReferenciaObjeto::ModeloLivre { objeto },
-            None,
+            &[],
         );
+    }
+
+    /// Porta com material no detalhe (sem cor, com foto): a folha e o marco saem com a cor da foto. O
+    /// vidro e o metal (ferragens) têm cor própria e ficam de fora da conta.
+    #[test]
+    fn esquadria_com_material_sem_cor_mostra_a_cor_da_foto() {
+        let (mut p, mat, recurso, ambiente, _) = projeto_com();
+        let abertura = p
+            .transacao("porta", |tx| {
+                let parede = tx.inserir(modelo::Parede {
+                    ambiente,
+                    nivel: None,
+                    inicio: modelo::PontoPlanta { x: 0.0, y: 0.0 },
+                    fim: modelo::PontoPlanta { x: 3000.0, y: 0.0 },
+                    espessura: 150.0,
+                    altura: 2800.0,
+                    lado_referencia: modelo::LadoReferencia::Esquerdo,
+                    fase: modelo::Fase::Existente,
+                    etiquetas: vec![],
+                    material_face_esquerda: None,
+                    material_face_direita: None,
+                });
+                Ok(tx.inserir(modelo::Abertura {
+                    parede,
+                    tipo: modelo::TipoAbertura::Porta,
+                    posicao: 500.0,
+                    largura: 800.0,
+                    altura: 2100.0,
+                    peitoril: 0.0,
+                    sentido: Some(modelo::SentidoAbertura {
+                        dobradica: modelo::LadoPorta::Esquerda,
+                        abre_para_referencia: true,
+                    }),
+                    detalhe: Some(modelo::DetalheDaEsquadria {
+                        folha: modelo::TipoDeFolha::Giro,
+                        folhas: 1,
+                        material: Some(mat),
+                        acabamento: String::new(),
+                        codigo: None,
+                    }),
+                    fase: modelo::Fase::Existente,
+                    etiquetas: vec![],
+                }))
+            })
+            .expect("porta")
+            .0;
+        let metal = [COR_METAL[0], COR_METAL[1], COR_METAL[2], 255];
+        confere_objeto(
+            &p,
+            mat,
+            recurso,
+            &MalhasDoModeloLivre::new(),
+            ReferenciaObjeto::Abertura { abertura },
+            &[[204, 226, 235, 255], metal],
+        );
+    }
+
+    /// Materiais para o preparo: cor cadastrada, sem foto, foto ausente, foto ilegível, seis cinzas
+    /// distintas e um material que repete a primeira cinza (mesmos bytes, outro material).
+    /// Material e cinza da foto (`None` se o material não tem cinza de teste).
+    type Achado = (Id<Material>, Option<u8>);
+
+    fn projeto_de_fotos() -> (Projeto, Vec<Achado>, ImagensDoCatalogo) {
+        let cinzas: [u8; 6] = [30, 80, 130, 180, 220, 250];
+        let mut p = Projeto::novo("preparo");
+        let (recursos, _) = p
+            .transacao("fotos", |tx| {
+                let mut r = Vec::new();
+                for i in 0..8u8 {
+                    r.push(tx.inserir(modelo::Recurso {
+                        hash: format!("{i:02}").repeat(32),
+                        extensao: "png".into(),
+                        nome_original: format!("foto{i}.png"),
+                    }));
+                }
+                Ok(r)
+            })
+            .expect("fotos");
+        let mut imagens = ImagensDoCatalogo::new();
+        for (i, &g) in cinzas.iter().enumerate() {
+            imagens.insert(recursos[i], Arc::from(png(4, 4, |_, _| [g, g, g])));
+        }
+        // recursos[6] tem bytes que não são imagem; recursos[7] fica fora de `imagens`.
+        imagens.insert(recursos[6], Arc::from(b"isto nao e uma imagem".to_vec()));
+        let (ids, _) = p
+            .transacao("materiais", |tx| {
+                let sem_cinza = [
+                    (
+                        tx.inserir(material("Cadastrado", Some([10, 20, 30]), None)),
+                        None,
+                    ),
+                    (tx.inserir(material("Sem foto", None, None)), None),
+                    (
+                        tx.inserir(material("Foto ausente", None, Some(recursos[7]))),
+                        None,
+                    ),
+                    (
+                        tx.inserir(material("Ilegivel", None, Some(recursos[6]))),
+                        None,
+                    ),
+                    (
+                        tx.inserir(material("Repete", None, Some(recursos[0]))),
+                        None,
+                    ),
+                ];
+                let mut ids: Vec<Achado> = sem_cinza.into_iter().collect();
+                for (i, &g) in cinzas.iter().enumerate() {
+                    ids.push((
+                        tx.inserir(material("Cinza", None, Some(recursos[i]))),
+                        Some(g),
+                    ));
+                }
+                Ok(ids)
+            })
+            .expect("materiais");
+        (p, ids, imagens)
+    }
+
+    /// O preparo pega uma foto por conteúdo: seis cinzas e a ilegível (sete), sem a cadastrada, a sem
+    /// foto, a ausente e a repetida.
+    #[test]
+    fn texturas_sem_cor_sao_uma_por_conteudo_e_so_das_fotos_sem_cor() {
+        let (p, _, imagens) = projeto_de_fotos();
+        let texturas = texturas_sem_cor(&p, &imagens, &mut ChavesDasTexturas::new());
+        assert_eq!(texturas.len(), 7, "seis cinzas e a ilegível");
+    }
+
+    /// O preparo não entra em pânico com foto ilegível ou ausente, e cada cinza sai com a sua cor (±1),
+    /// como a montagem vai buscar depois.
+    #[test]
+    fn preparo_das_fotos_deixa_cada_cinza_com_a_sua_cor() {
+        let (p, ids, imagens) = projeto_de_fotos();
+        let mut chaves = ChavesDasTexturas::new();
+        preparar_cores_das_fotos(&p, &imagens, &mut chaves);
+        preparar_cores_das_fotos(&p, &ImagensDoCatalogo::new(), &mut ChavesDasTexturas::new());
+        for (id, g) in ids {
+            let m = p.obter(id).expect("material");
+            let Some(g) = g else {
+                continue;
+            };
+            let cor = cor_na_cena(Some(m), &imagens, &mut chaves);
+            for canal in 0..3 {
+                assert!(
+                    (cor[canal] as i32 - g as i32).abs() <= 1,
+                    "{} canal {canal}: {cor:?} contra cinza {g}",
+                    m.nome
+                );
+            }
+        }
     }
 }

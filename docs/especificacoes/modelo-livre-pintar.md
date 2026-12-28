@@ -1,0 +1,44 @@
+# Pintar no modelo livre
+
+Como o Pintar aplica material nas faces, o que o arquivo guarda e o que a vista mostra. O código está em `crates/editor/src/sessao/pintar_livre.rs` (o clique e as frases), `crates/modelo_livre/src/pintar.rs` (a pintura e a faxina) e `crates/modelo_livre/src/veio.rs` (o veio).
+
+## O que faz
+
+- Dentro do modo de edição, a tecla B ou o botão "Aplicar material" liga o Pintar, e o painel da direita lista os materiais do projeto. O escolhido fica no balde. Sem material no balde, o clique avisa e não muda nada.
+- Clique numa face: ela recebe o material. Shift pinta a peça inteira. Alt copia para o balde o material da face.
+- "Sem material" no balde tira a pintura da face.
+- Esc sai do Pintar. O balde fica na sessão: sobrevive a fechar e abrir o modo, e não vai para o arquivo.
+- Cada pintura é um passo de desfazer. Alt não cria passo e não muda o modelo.
+- Grupos: veja `modelo-livre-grupos.md`.
+
+## Como o arquivo guarda
+
+- A face cita o material pelo nome `mat-projeto:<id>` (`modelo::nome_do_material_do_projeto`). A entrada fica na tabela `materials` do modelo livre.
+- A entrada leva uma cor de reserva: a cor que a vista usa para o material (`cor_do_material`), atualizada a cada pintura.
+- O arquivo segue o formato 28 (`modelo::VERSAO_FORMATO`).
+- Faxina: depois de cada operação, saem da tabela as entradas `mat-projeto:` que nenhuma face cita. Entrada sem esse prefixo nunca sai. O desfazer devolve a entrada.
+
+## Na vista
+
+- Cor, foto e tamanho vêm do material do projeto, lidos ao montar a cena. Trocar um deles no projeto muda a face sem refazer a malha, porque a malha guarda a referência ao material e não a cor.
+- Foto: em tamanho real, com a medida cadastrada no material (`aparencia.tamanho_mm`); sem ela, a do tipo de material (`vista3d::cena::tamanho_padrao_da_foto`). É a mesma regra da chapa.
+- Material apagado do projeto: a face usa a aparência de reserva da malha (a cor de reserva).
+
+## O veio
+
+O veio é calculado a cada malha, a partir da geometria. Em face plana:
+
+1. Ele corre pelo lado mais comprido do retângulo que envolve a face. Candidatos: o retângulo de menor área e os de área até 1,01 vez a menor, com direções diferentes (5°, módulo 90°).
+2. Se todos os candidatos são quase quadrados em volta (lado maior até 1,2 vez o menor), a face é redonda: o veio segue a direção mais em pé do plano (Z; Y se a face está deitada).
+3. Senão, vale o candidato com mais lados do contorno (em comprimento) alinhados com ele; se dois ou mais empatam (folga de 1%), o de menor lado maior. O triângulo retângulo segue o cateto, não a hipotenusa; o frontão largo segue a base.
+4. No retângulo escolhido, o veio é o lado maior. Se ele é quase quadrado (até 1,02 vez o menor), vale a direção mais em pé entre as duas.
+5. O sentido sai para cima (Z positivo); em face deitada, Y positivo.
+
+Superfície dobrada (cilindro, arredondado): faces do mesmo material, do mesmo grupo e ligadas por aresta macia se desenrolam juntas, como papel de parede, sem emenda entre as facetas. A de maior área é a de partida. Face sem vizinha é sozinha.
+
+## Limites
+
+- Em cilindro baixo, com altura entre a largura da faceta e o diâmetro, o veio depende do número de lados do círculo.
+- Componente (peça repetida) não se pinta: o clique avisa.
+- O veio sai da regra acima. Não há como girá-lo à mão.
+- A pintura ainda não entra no orçamento.

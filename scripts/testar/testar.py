@@ -1,7 +1,11 @@
 """Roda só os testes dos pacotes do Rust que a mudança afeta, 4 programas por vez.
 
 Uso, na raiz do repositório:
-  python3 scripts/testar/testar.py [--tudo] [-p PACOTE]... [--base REF] [--listar] [--vez N]
+  python3 scripts/testar/testar.py [--tudo] [-p PACOTE]... [--base REF] [--listar] [--vez N] [--so-placa]
+
+Com --so-placa, só os alvos de teste de editor e vista3d que pedem placa de vídeo (os que citam
+request_adapter ou AXIORDOS_EXIGIR_GPU no arquivo principal): é o job de placa do wasm.yml. Não usa --tudo,
+-p nem --base diferente do padrão, e não roda a documentação.
 
 Sem opção, testa os pacotes afetados pelos arquivos mudados em relação a --base (padrão origin/main):
 os commits do ramo, o que está preparado e o que não está, e os arquivos novos. Com -p, só os pacotes
@@ -40,6 +44,11 @@ TIPOS_DE_BIBLIOTECA = ("lib", "rlib", "cdylib")
 TEMPO_LIMITE_SEGUNDOS = 1800
 VEZ_MAXIMO_PADRAO = 4
 PILHA_DO_GITHUB = "524288"
+BASE_PADRAO = "origin/main"
+# Job de placa (wasm.yml, vista3d-gpu): só os alvos de teste que pedem placa de vídeo.
+PACOTES_DE_PLACA = ("editor", "vista3d")
+PALAVRAS_DE_PLACA = ("request_adapter", "AXIORDOS_EXIGIR_GPU")
+MINIMO_DE_ALVOS_DE_PLACA = 15
 PREFIXO_DE_PILHA_NO_LINUX = 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="env RUST_MIN_STACK=524288" '
 MAXIMO_NOMES_NO_COMANDO = 5
 LINHAS_DO_LOG_NO_ERRO = 40
@@ -126,6 +135,7 @@ class Alvo:
     testa: bool = True
     documenta: bool = True
     exige: tuple = ()  # required-features: sem elas o alvo não é compilado
+    caminho: str = ""  # src_path do cargo metadata: o arquivo principal do alvo
 
 
 @dataclass(frozen=True)
@@ -202,6 +212,7 @@ def pacotes_do_metadata(meta, raiz):
                 testa=t.get("test", True),
                 documenta=t.get("doctest", True),
                 exige=tuple(t.get("required-features") or ()),
+                caminho=t.get("src_path", ""),
             )
             for t in p["targets"]
         )
@@ -391,9 +402,10 @@ def _e_alvo_de_teste(tipos):
     return bool(set(tipos) & set(TIPOS_DE_BIBLIOTECA)) or "bin" in tipos or "test" in tipos
 
 
-def alvos_que_faltaram(escolhidos, pacotes, programas):
+def alvos_que_faltaram(escolhidos, pacotes, programas, pedidos=None):
     """(sem_exige, com_exige): alvos dos pacotes escolhidos (biblioteca, bin ou test, com testa) que deviam
-    ter programa e não têm. Cada um é (nome do pacote, Alvo). Com exige, é só falta de chave."""
+    ter programa e não têm. Cada um é (nome do pacote, Alvo). Com exige, é só falta de chave.
+    Com `pedidos` (conjunto de (pacote, nome do alvo)), confere só esses alvos: o resto não foi pedido."""
     prontos = {(p.pacote, p.alvo, sufixo_do_tipo(p.tipos)) for p in programas}
     sem_exige, com_exige = [], []
     for pacote in pacotes:
@@ -401,6 +413,8 @@ def alvos_que_faltaram(escolhidos, pacotes, programas):
             continue
         for alvo in pacote.alvos:
             if not alvo.testa or not _e_alvo_de_teste(alvo.tipos):
+                continue
+            if pedidos is not None and (pacote.nome, alvo.nome) not in pedidos:
                 continue
             if (pacote.nome, alvo.nome, sufixo_do_tipo(alvo.tipos)) in prontos:
                 continue
@@ -414,6 +428,61 @@ def linha_nao_compilou(titulo):
 
 def linha_nao_rodou(titulo, exige):
     return f"NÃO RODOU: {titulo} (precisa de --features {','.join(exige)})"
+
+
+# ---------- Job de placa (--so-placa) ----------
+
+
+def le_arquivo_bruto(caminho):
+    """Texto do arquivo como está, com comentários. Caminho vazio (alvo sem src_path) vira texto vazio."""
+    if not caminho:
+        return ""
+    return Path(caminho).read_text(encoding="utf-8", errors="replace")
+
+
+def alvos_de_placa(alvos, le_arquivo):
+    """Pares (nome do pacote, nome do alvo) dos alvos de teste cujo arquivo principal contém uma palavra de placa.
+    `alvos` são pares (nome do pacote, Alvo); `le_arquivo(caminho)` devolve o texto. Alvo que não é `test` fica fora."""
+    achados = []
+    for pacote, alvo in alvos:
+        if "test" not in alvo.tipos:
+            continue
+        texto = le_arquivo(alvo.caminho)
+        if any(palavra in texto for palavra in PALAVRAS_DE_PLACA):
+            achados.append((pacote, alvo.nome))
+    return sorted(achados)
+
+
+def arquivos_de_placa_mal_colocados(arquivos, principais, le_arquivo):
+    """(subpasta, caminho) dos .rs de src/ ou de tests/ que contêm uma palavra de placa, menos os arquivos
+    principais dos alvos (esses já passam por alvos_de_placa). Em src/, só AXIORDOS_EXIGIR_GPU conta: o
+    request_adapter é código de biblioteca (como o de vista3d/src/abertura.rs), não teste de placa."""
+    erros = []
+    for subpasta, caminho in arquivos:
+        if caminho in principais:
+            continue
+        palavras = ("AXIORDOS_EXIGIR_GPU",) if subpasta == "src" else PALAVRAS_DE_PLACA
+        if any(palavra in le_arquivo(caminho) for palavra in palavras):
+            erros.append((subpasta, caminho))
+    return erros
+
+
+def mensagem_de_placa_mal_colocada(subpasta, caminho):
+    relativo = Path(caminho).resolve().relative_to(RAIZ).as_posix()
+    if subpasta == "src":
+        return f"teste de placa em src/ não roda no job de placa; leve-o para tests/: {relativo}"
+    return (
+        "arquivo com palavra de placa em tests/ que não é alvo; o job de placa só roda os arquivos "
+        f"principais dos alvos: {relativo}"
+    )
+
+
+def conferir_minimo_de_placa(quantidade):
+    if quantidade < MINIMO_DE_ALVOS_DE_PLACA:
+        raise ErroDeTestes(
+            f"só achei {quantidade} alvos de placa; o mínimo é {MINIMO_DE_ALVOS_DE_PLACA}, para a busca "
+            "não virar uma rodada vazia em silêncio"
+        )
 
 
 # ---------- Fila, tempos e formatação ----------
@@ -536,6 +605,17 @@ def comando_de_compilacao(escolhidos):
     comando = ["cargo", "test", "--no-run", "--locked", "--tests"]
     for nome in escolhidos:
         comando += ["-p", nome]
+    comando += ["--message-format", "json-render-diagnostics"]
+    return comando
+
+
+def comando_de_compilacao_de_alvos(escolhidos, nomes_dos_alvos):
+    """Só os alvos pedidos (`--test NOME`): sem --lib, --bins nem --tests, para não compilar o resto."""
+    comando = ["cargo", "test", "--no-run", "--locked"]
+    for nome in escolhidos:
+        comando += ["-p", nome]
+    for nome in sorted(set(nomes_dos_alvos)):
+        comando += ["--test", nome]
     comando += ["--message-format", "json-render-diagnostics"]
     return comando
 
@@ -733,10 +813,15 @@ def montar_analisador():
         metavar="PACOTE",
         help="roda só este pacote, sem os dependentes (pode repetir)",
     )
-    analisador.add_argument("--base", default="origin/main", metavar="REF", help="ramo de comparação")
+    analisador.add_argument("--base", default=BASE_PADRAO, metavar="REF", help="ramo de comparação")
     analisador.add_argument("--listar", action="store_true", help="mostra os pacotes e sai, sem compilar")
     analisador.add_argument(
         "--vez", type=int, default=None, metavar="N", help="programas ao mesmo tempo (padrão: 4 ou menos)"
+    )
+    analisador.add_argument(
+        "--so-placa",
+        action="store_true",
+        help="só os alvos de teste de editor e vista3d que pedem placa de vídeo (job de placa)",
     )
     return analisador
 
@@ -752,6 +837,31 @@ def _escolher_pacotes(argumentos, pacotes):
         return sorted(nome for nome in nomes if nome != OPENSKP)
     arquivos = arquivos_mudados(argumentos.base, RAIZ)
     return afetados(arquivos, pacotes, leitor_de_textos(pacotes, RAIZ))
+
+
+def _rs_de(pasta):
+    if not pasta.is_dir():
+        return []
+    return [caminho for caminho in sorted(pasta.rglob("*.rs")) if caminho.is_file()]
+
+
+def _alvos_de_placa_do_repo(pacotes):
+    """Pares (pacote, nome do alvo) do job de placa. Erro com saída 2 se um .rs de src/ ou de tests/ tiver
+    uma palavra de placa fora dos arquivos principais dos alvos, ou se achar menos de MINIMO_DE_ALVOS_DE_PLACA."""
+    de_placa = [p for p in pacotes if p.nome in PACOTES_DE_PLACA]
+    principais = {Path(a.caminho).resolve() for p in de_placa for a in p.alvos if a.caminho}
+    arquivos = [
+        (subpasta, caminho)
+        for p in de_placa
+        for subpasta in ("src", "tests")
+        for caminho in _rs_de(RAIZ / p.pasta / subpasta)
+    ]
+    ruins = arquivos_de_placa_mal_colocados(arquivos, principais, le_arquivo_bruto)
+    if ruins:
+        raise ErroDeTestes("; ".join(mensagem_de_placa_mal_colocada(sub, caminho) for sub, caminho in ruins))
+    achados = alvos_de_placa([(p.nome, a) for p in de_placa for a in p.alvos], le_arquivo_bruto)
+    conferir_minimo_de_placa(len(achados))
+    return achados
 
 
 def _cargo_metadata():
@@ -775,23 +885,38 @@ def _executar(argumentos, inicio):
     meta = _cargo_metadata()
     pacotes = pacotes_do_metadata(meta, RAIZ)
     conferir_listas(pacotes)
-    escolhidos = _escolher_pacotes(argumentos, pacotes)
+    pedidos = None  # com --so-placa: pares (pacote, nome do alvo) pedidos
+    if argumentos.so_placa:
+        pedidos = _alvos_de_placa_do_repo(pacotes)
+        escolhidos = list(PACOTES_DE_PLACA)
+    else:
+        escolhidos = _escolher_pacotes(argumentos, pacotes)
     if not escolhidos:
         print(NENHUM_AFETADO)
         return 0
     if argumentos.listar:
-        print("\n".join(escolhidos))
+        if pedidos is not None:
+            print("\n".join(f"{pacote}::{nome}" for pacote, nome in pedidos))
+        else:
+            print("\n".join(escolhidos))
         return 0
-    print(f"Pacotes afetados ({len(escolhidos)} de {len(pacotes)}): {', '.join(escolhidos)}")
+    if pedidos is not None:
+        print(f"Alvos de placa ({len(pedidos)}): {', '.join(f'{p}::{n}' for p, n in pedidos)}")
+    else:
+        print(f"Pacotes afetados ({len(escolhidos)} de {len(pacotes)}): {', '.join(escolhidos)}")
 
     vez = argumentos.vez or max(1, min(VEZ_MAXIMO_PADRAO, os.cpu_count() or 1))
     escolhidos_set = set(escolhidos)
     ambiente = ambiente_de_build()
     print("Compilando...")
     inicio_compilacao = time.monotonic()
+    if pedidos is not None:
+        comando = comando_de_compilacao_de_alvos(escolhidos, [nome for _, nome in pedidos])
+    else:
+        comando = comando_de_compilacao(escolhidos)
     try:
         compilacao = subprocess.run(
-            comando_de_compilacao(escolhidos),
+            comando,
             cwd=RAIZ,
             env=ambiente,
             stdout=subprocess.PIPE,
@@ -808,7 +933,11 @@ def _executar(argumentos, inicio):
 
     por_manifesto = {str(Path(p.manifesto).resolve()): p for p in pacotes if p.manifesto}
     programas = programas_do_json(compilacao.stdout, por_manifesto)
-    sem_exige, com_exige = alvos_que_faltaram(escolhidos, pacotes, programas)
+    pedidos_set = set(pedidos) if pedidos is not None else None
+    if pedidos_set is not None:
+        # Um `--test NOME` pode compilar o alvo de mesmo nome de outro pacote, que não foi pedido.
+        programas = [p for p in programas if (p.pacote, p.alvo) in pedidos_set]
+    sem_exige, com_exige = alvos_que_faltaram(escolhidos, pacotes, programas, pedidos_set)
     for pacote, alvo in sem_exige:
         print(linha_nao_compilou(rotulo(pacote, alvo.nome, alvo.tipos)))
     for pacote, alvo in com_exige:
@@ -862,6 +991,8 @@ def _executar(argumentos, inicio):
         if pacote.nome in escolhidos_set
         and any(set(a.tipos) & set(TIPOS_DE_BIBLIOTECA) and a.documenta for a in pacote.alvos)
     )
+    if pedidos is not None:
+        com_doc = []  # o job de placa não roda a documentação
     if com_doc:
         resultado = rodar_documentacao(com_doc, pasta_saida, ambiente)
         resultados.append(resultado)
@@ -895,6 +1026,8 @@ def principal(argv=None):
     argumentos = analisador.parse_args(argv)
     if argumentos.tudo and argumentos.pacote:
         analisador.error("--tudo não se usa com -p")
+    if argumentos.so_placa and (argumentos.tudo or argumentos.pacote or argumentos.base != BASE_PADRAO):
+        analisador.error("--so-placa não se usa com --tudo, -p nem --base diferente do padrão")
     if argumentos.vez is not None and argumentos.vez < 1:
         analisador.error("--vez precisa ser 1 ou mais")
     inicio = time.monotonic()

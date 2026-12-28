@@ -79,5 +79,7 @@ jobs:
             ~/.cargo/git
             target
           key: gpu-v2-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+      # Só os testes que pedem placa (os sem placa do editor e do vista3d já rodam no job `verificar` do ci.yml).
+      # `--vez 1`: um programa de cada vez.
       - name: Testes de GPU (falta de adaptador é falha)
-        run: AXIORDOS_EXIGIR_GPU=1 cargo test --locked -p vista3d -p editor
+        run: AXIORDOS_EXIGIR_GPU=1 python3 scripts/testar/testar.py --so-placa --vez 1

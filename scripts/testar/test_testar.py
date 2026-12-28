@@ -7,7 +7,9 @@ Os testes de afetados() usam pacotes inventados (base, meio, topo, prova, fora, 
 textos inventados no lugar dos .rs.
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -368,6 +370,162 @@ class AlvosQueFaltaramTeste(unittest.TestCase):
     def test_pacote_nao_escolhido_nao_conta(self):
         sem, com = testar.alvos_que_faltaram(["outro"], [self.pacote_app()], [])
         self.assertEqual((sem, com), ([], []))
+
+
+class AlvosDePlacaTeste(unittest.TestCase):
+    def textos(self, **por_caminho):
+        return lambda caminho: por_caminho.get(caminho, "")
+
+    def test_alvo_com_a_palavra_de_placa_entra(self):
+        alvos = [("vista3d", testar.Alvo("gpu", ("test",), caminho="/r/gpu.rs"))]
+        self.assertEqual(testar.alvos_de_placa(alvos, self.textos(**{"/r/gpu.rs": "AXIORDOS_EXIGIR_GPU"})), [("vista3d", "gpu")])
+
+    def test_alvo_com_a_outra_palavra_entra(self):
+        alvos = [("editor", testar.Alvo("planta", ("test",), caminho="/r/p.rs"))]
+        self.assertEqual(testar.alvos_de_placa(alvos, self.textos(**{"/r/p.rs": "let a = request_adapter();"})), [("editor", "planta")])
+
+    def test_alvo_sem_nenhuma_palavra_fica_fora(self):
+        alvos = [("editor", testar.Alvo("aceite", ("test",), caminho="/r/a.rs"))]
+        self.assertEqual(testar.alvos_de_placa(alvos, self.textos(**{"/r/a.rs": "fn x() {}"})), [])
+
+    def test_alvo_lib_com_a_palavra_fica_fora(self):
+        alvos = [("vista3d", testar.Alvo("vista3d", ("lib",), caminho="/r/lib.rs"))]
+        self.assertEqual(testar.alvos_de_placa(alvos, self.textos(**{"/r/lib.rs": "request_adapter"})), [])
+
+    def test_alvo_sem_caminho_fica_fora(self):
+        alvos = [("editor", testar.Alvo("x", ("test",)))]
+        self.assertEqual(testar.alvos_de_placa(alvos, testar.le_arquivo_bruto), [])
+
+    def test_palavra_so_em_comentario_conta_como_texto_bruto(self):
+        alvos = [("editor", testar.Alvo("c", ("test",), caminho="/r/c.rs"))]
+        self.assertEqual(
+            testar.alvos_de_placa(alvos, self.textos(**{"/r/c.rs": "// AXIORDOS_EXIGIR_GPU"})),
+            [("editor", "c")],
+        )
+
+
+class ArquivosDePlacaTeste(unittest.TestCase):
+    def le(self, **por_caminho):
+        return lambda caminho: por_caminho.get(caminho, "")
+
+    def test_rs_de_src_com_a_palavra_aparece(self):
+        arquivos = [("src", "/r/src/x.rs")]
+        self.assertEqual(
+            testar.arquivos_de_placa_mal_colocados(arquivos, set(), self.le(**{"/r/src/x.rs": "AXIORDOS_EXIGIR_GPU"})),
+            [("src", "/r/src/x.rs")],
+        )
+
+    def test_src_com_so_request_adapter_nao_conta(self):
+        # Como vista3d/src/abertura.rs: código de biblioteca que cria o adaptador, não teste de placa.
+        arquivos = [("src", "/r/src/abertura.rs")]
+        self.assertEqual(
+            testar.arquivos_de_placa_mal_colocados(arquivos, set(), self.le(**{"/r/src/abertura.rs": "request_adapter"})),
+            [],
+        )
+
+    def test_arquivo_principal_de_alvo_com_a_palavra_nao_conta(self):
+        arquivos = [("tests", "/r/tests/a.rs")]
+        principais = {"/r/tests/a.rs"}
+        self.assertEqual(
+            testar.arquivos_de_placa_mal_colocados(arquivos, principais, self.le(**{"/r/tests/a.rs": "AXIORDOS_EXIGIR_GPU"})),
+            [],
+        )
+
+    def test_modulo_comum_em_subpasta_de_tests_com_a_palavra_aparece(self):
+        arquivos = [("tests", "/r/tests/comum/mod.rs")]
+        self.assertEqual(
+            testar.arquivos_de_placa_mal_colocados(arquivos, set(), self.le(**{"/r/tests/comum/mod.rs": "AXIORDOS_EXIGIR_GPU"})),
+            [("tests", "/r/tests/comum/mod.rs")],
+        )
+
+    def test_arquivo_sem_palavra_nao_aparece(self):
+        arquivos = [("src", "/r/src/y.rs")]
+        self.assertEqual(testar.arquivos_de_placa_mal_colocados(arquivos, set(), self.le()), [])
+
+    def test_mensagem_de_src_manda_para_tests(self):
+        caminho = str(testar.RAIZ / "crates/editor/src/x.rs")
+        mensagem = testar.mensagem_de_placa_mal_colocada("src", caminho)
+        self.assertIn("teste de placa em src/ não roda no job de placa; leve-o para tests/", mensagem)
+        self.assertIn("crates/editor/src/x.rs", mensagem)
+
+
+class PlacaComandoETamanhoTeste(unittest.TestCase):
+    def test_compilacao_so_dos_alvos_pedidos(self):
+        comando = testar.comando_de_compilacao_de_alvos(["editor", "vista3d"], ["gpu", "abertura", "gpu"])
+        self.assertEqual(
+            comando,
+            [
+                "cargo", "test", "--no-run", "--locked",
+                "-p", "editor", "-p", "vista3d",
+                "--test", "abertura", "--test", "gpu",
+                "--message-format", "json-render-diagnostics",
+            ],
+        )
+        for proibido in ("--lib", "--bins", "--tests", "--doc"):
+            self.assertNotIn(proibido, comando)
+
+    def test_abaixo_de_quinze_alvos_e_erro(self):
+        with self.assertRaises(testar.ErroDeTestes) as contexto:
+            testar.conferir_minimo_de_placa(14)
+        self.assertIn("só achei 14 alvos de placa", str(contexto.exception))
+
+    def test_quinze_alvos_passam(self):
+        testar.conferir_minimo_de_placa(15)
+
+    def test_faltou_so_nos_alvos_pedidos(self):
+        pacote = testar.Pacote(
+            "editor",
+            "crates/editor",
+            alvos=(testar.Alvo("gpu", ("test",)), testar.Alvo("aceite", ("test",))),
+        )
+        sem, com = testar.alvos_que_faltaram(["editor"], [pacote], [], pedidos={("editor", "gpu")})
+        self.assertEqual([(p, a.nome) for p, a in sem], [("editor", "gpu")])
+        self.assertEqual(com, [])
+
+    def test_sem_pedidos_confere_todos_os_alvos_do_pacote(self):
+        pacote = testar.Pacote(
+            "editor",
+            "crates/editor",
+            alvos=(testar.Alvo("gpu", ("test",)), testar.Alvo("aceite", ("test",))),
+        )
+        sem, _ = testar.alvos_que_faltaram(["editor"], [pacote], [])
+        self.assertEqual(sorted(a.nome for _, a in sem), ["aceite", "gpu"])
+
+    def test_caminho_do_alvo_vem_do_src_path(self):
+        meta = {
+            "packages": [
+                {
+                    "name": "editor",
+                    "version": "1.0.0",
+                    "manifest_path": "/raiz/crates/editor/Cargo.toml",
+                    "targets": [{"name": "gpu", "kind": ["test"], "src_path": "/raiz/crates/editor/tests/gpu.rs"}],
+                    "dependencies": [],
+                }
+            ]
+        }
+        pacote = testar.pacotes_do_metadata(meta, Path("/raiz"))[0]
+        self.assertEqual(pacote.alvos[0].caminho, "/raiz/crates/editor/tests/gpu.rs")
+
+
+class PlacaArgumentosTeste(unittest.TestCase):
+    def saida_de_erro(self, argv):
+        erro = io.StringIO()
+        with contextlib.redirect_stderr(erro), self.assertRaises(SystemExit) as contexto:
+            testar.principal(argv)
+        return contexto.exception.code, erro.getvalue()
+
+    def test_so_placa_com_tudo_e_erro_dois(self):
+        codigo, _ = self.saida_de_erro(["--so-placa", "--tudo"])
+        self.assertEqual(codigo, 2)
+
+    def test_so_placa_com_pacote_e_erro_dois(self):
+        codigo, _ = self.saida_de_erro(["--so-placa", "-p", "modelo"])
+        self.assertEqual(codigo, 2)
+
+    def test_so_placa_com_base_diferente_e_erro_dois(self):
+        codigo, texto = self.saida_de_erro(["--so-placa", "--base", "outra"])
+        self.assertEqual(codigo, 2)
+        self.assertIn("--so-placa não se usa", texto)
 
 
 class ResultadoDeUmProgramaTeste(unittest.TestCase):

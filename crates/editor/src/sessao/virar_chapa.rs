@@ -1,7 +1,7 @@
-//! Virar chapa, a preparação (V1b): lê o modelo livre do projeto e monta as linhas da janela. Só lê: nada é gravado e o
-//! projeto fica como estava.
+//! Virar chapa: a preparação (V1b), que lê o modelo livre e monta as linhas da janela sem gravar nada, e a gravação
+//! (V2b), que vira as peças marcadas em chapas num passo só ("Virar chapa"), com as conferências antes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use modelo::{Chapa, Fitas, Id, Movel, ObjetoLivre, Origem, Papel, Transformacao, Veio};
@@ -85,6 +85,7 @@ impl Sessao {
             .collect();
         Ok(Conversao::nova(objeto, dados.geometria.clone(), linhas))
     }
+
     /// Os móveis livres (sem receita) do mesmo ambiente do desenho `objeto`, em ordem de número: id e nome com o número.
     pub fn moveis_para_virar_chapa(&self, objeto: Id<ObjetoLivre>) -> Vec<(Id<Movel>, String)> {
         let Some(dados) = self.projeto.modelos_livres().obter(objeto) else {
@@ -321,8 +322,8 @@ fn recusa(frase: &str) -> ErroVirarChapa {
     ErroVirarChapa::Recusado(format!("{frase} Nada foi alterado."))
 }
 
-/// Os alvos que saem com as peças marcadas: as faces delas e as arestas do mesmo grupo com as duas pontas nos vértices
-/// da peça, exceto as que também são lado de uma face que fica.
+/// Os alvos que saem com as peças marcadas: as faces delas, e as arestas com as duas pontas numa mesma peça marcada (do
+/// grupo dela) que nenhuma face que fica usa como lado. Uma passada pelas faces que ficam e outra pelas arestas.
 fn alvos_da_conversao(m: &ModeloLivre, marcadas: &[&LinhaDeConversao]) -> Vec<AlvoRef> {
     let modelo = m.modelo();
     let faces_saem: BTreeSet<u32> = marcadas
@@ -330,37 +331,65 @@ fn alvos_da_conversao(m: &ModeloLivre, marcadas: &[&LinhaDeConversao]) -> Vec<Al
         .flat_map(|l| l.faces.iter().copied())
         .collect();
     let mut alvos: Vec<AlvoRef> = faces_saem.iter().map(|f| AlvoRef::Face(*f)).collect();
-    let faces_ficam: Vec<u32> = modelo
-        .faces
-        .keys()
-        .copied()
-        .filter(|f| !faces_saem.contains(f))
-        .collect();
-    for linha in marcadas {
-        let vertices: BTreeSet<u32> = linha
-            .faces
-            .iter()
-            .filter_map(|f| modelo.faces.get(f))
-            .flat_map(|face| face.loops().flat_map(|laco| laco.iter().copied()))
-            .collect();
-        let grupo = linha
-            .faces
-            .first()
-            .and_then(|f| modelo.faces.get(f))
-            .map(|face| face.group);
-        for (id, e) in &modelo.edges {
-            if !(vertices.contains(&e.a) && vertices.contains(&e.b)) || Some(e.group) != grupo {
-                continue;
-            }
-            let lado_de_face_que_fica = faces_ficam
-                .iter()
-                .any(|f| face_usa_a_aresta(m, *f, [e.a, e.b]));
-            if !lado_de_face_que_fica {
-                alvos.push(AlvoRef::Aresta(*id));
+
+    // Os lados das faces que ficam, por par de vértices: uma face que fica usa o lado, de qualquer grupo.
+    let mut lados_que_ficam: BTreeSet<(u32, u32)> = BTreeSet::new();
+    for (f, face) in &modelo.faces {
+        if faces_saem.contains(f) {
+            continue;
+        }
+        for laco in face.loops() {
+            let pontos: Vec<u32> = laco.to_vec();
+            for i in 0..pontos.len() {
+                lados_que_ficam.insert(lado(pontos[i], pontos[(i + 1) % pontos.len()]));
             }
         }
     }
+
+    // Por (grupo, vértice), as peças marcadas que o têm. O grupo da peça é o da primeira face dela.
+    let mut donos = BTreeMap::new();
+    for (k, linha) in marcadas.iter().enumerate() {
+        let Some(grupo) = linha
+            .faces
+            .first()
+            .and_then(|f| modelo.faces.get(f))
+            .map(|face| face.group)
+        else {
+            continue;
+        };
+        for f in &linha.faces {
+            let Some(face) = modelo.faces.get(f) else {
+                continue;
+            };
+            for laco in face.loops() {
+                for v in laco.iter().copied() {
+                    donos
+                        .entry((grupo, v))
+                        .or_insert_with(BTreeSet::new)
+                        .insert(k);
+                }
+            }
+        }
+    }
+
+    // Uma volta nas arestas: a que tem as duas pontas numa mesma peça marcada, do grupo dela, e não é lado de face que fica.
+    for (id, e) in &modelo.edges {
+        let (Some(da_ponta_a), Some(da_ponta_b)) =
+            (donos.get(&(e.group, e.a)), donos.get(&(e.group, e.b)))
+        else {
+            continue;
+        };
+        if da_ponta_a.is_disjoint(da_ponta_b) || lados_que_ficam.contains(&lado(e.a, e.b)) {
+            continue;
+        }
+        alvos.push(AlvoRef::Aresta(*id));
+    }
     alvos
+}
+
+/// O lado entre dois vértices, com o menor primeiro: não depende do sentido do laço.
+fn lado(a: u32, b: u32) -> (u32, u32) {
+    if a <= b { (a, b) } else { (b, a) }
 }
 
 /// A peça que a escolha pega: a instância da lista; ou uma face da lista; ou uma face que usa uma aresta da lista, no

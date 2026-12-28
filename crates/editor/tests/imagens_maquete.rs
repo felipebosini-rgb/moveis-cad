@@ -907,3 +907,24 @@ fn imagens_da_casa_por_dentro_e_por_fora_pr8() {
         }
     }
 }
+
+/// Toda família e toda variante (eletrodomésticos e louças) entra numa sessão nova e a cena tem ao menos um
+/// objeto com triângulos. Não desenha nem usa placa de vídeo: prova só que a receita de cada variante chega à
+/// cena, no dia a dia. As imagens de cada família continuam na rodada diária.
+#[test]
+fn cada_variante_entra_na_sessao_e_gera_triangulos() {
+    let tipos: Vec<_> = objetos::todas_as_familias()
+        .iter()
+        .flat_map(objetos::variantes)
+        .collect();
+    for tipo in &tipos {
+        let mut s = editor::Sessao::nova();
+        s.inserir_objeto_parametrico(objetos::padrao(tipo), None)
+            .unwrap_or_else(|erro| panic!("{tipo:?}: a sessão recusou a peça: {erro:?}"));
+        let cena = s.cena();
+        assert!(
+            cena.objetos.iter().any(|o| !o.malha.triangulos.is_empty()),
+            "{tipo:?}: nenhum objeto da cena tem triângulos"
+        );
+    }
+}

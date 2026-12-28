@@ -18,10 +18,10 @@
 use arquivo::{Aberto, Abertura, Configuracao, Documento};
 use editor::exemplo::projeto_de_exemplo;
 use editor::recurso_arquivo::hash_sha256;
-use editor::{ComoEntra, Sessao};
+use editor::{AvisoAoAbrir, ComoEntra, Sessao};
 use importador::Acompanhamento;
 use importador::candidatas::Triangulo;
-use importador::cena::{Cena, Eixo, Malha, Material, No};
+use importador::cena::{Cena, Eixo, Limites, Malha, Material, No};
 use importador::escrita_glb::escrever_glb;
 use importador::recursos::SemRecursos;
 use importador::{Formato, Opcoes};
@@ -203,14 +203,52 @@ fn importar_skp_deixa_glb_e_nao_os_bytes_do_skp() {
     let _ = std::fs::remove_dir_all(&pasta);
 }
 
-#[test]
-#[cfg_attr(debug_assertions, ignore = "rodada diária: 4,1 milhões de triângulos")]
-fn projeto_com_4_100_000_triangulos_salva_e_reabre_sem_aviso() {
-    // A versão limpa com 4,1 milhões de triângulos: salva num .axarq e reabre pela sessão sem aviso. Não monta
-    // a sessão antes de salvar nem a vista na reabertura: conta os triângulos da cena importada. Na mesma
-    // leitura, o padrão de 4 milhões tem de continuar recusando o mesmo GLB.
-    let glb = escrever_glb(&cena_sintetica(4_100_000)).expect("escrever o GLB");
-    let hash = hash_sha256(&glb);
+/// GLB de uma malha em faixa (`"mode":5`) com 4.200.002 índices u8, todos 200 (não há vértice 200 nos três
+/// da posição): anuncia 4.200.000 triângulos e tem uns 4 MB. Com o limite de fora (4 milhões) é recusado por
+/// triângulos; com o da versão limpa para no primeiro triângulo, por índice fora do intervalo. Monta o JSON e o
+/// binário à mão, como o teste de `editor/src/importacao.rs`.
+fn glb_faixa_grande_e_invalida() -> Vec<u8> {
+    const INDICES: usize = 4_200_002;
+    // Posições: três vértices de 3 floats, 36 bytes no começo do binário.
+    let mut binario: Vec<u8> = Vec::new();
+    for vertice in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+        for coordenada in vertice {
+            binario.extend_from_slice(&coordenada.to_le_bytes());
+        }
+    }
+    // Índices u8 de 1 byte cada, todos 200: fora dos três vértices.
+    binario.resize(binario.len() + INDICES, 200);
+    let bytes_do_binario = binario.len();
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"mode":5}}]}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0.0,0.0,0.0],"max":[1.0,1.0,0.0]}},{{"bufferView":1,"componentType":5121,"count":{INDICES},"type":"SCALAR"}}],"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":36}},{{"buffer":0,"byteOffset":36,"byteLength":{INDICES}}}],"buffers":[{{"byteLength":{bytes_do_binario}}}]}}"#
+    );
+    let mut json_bytes = json.into_bytes();
+    while !json_bytes.len().is_multiple_of(4) {
+        json_bytes.push(b' ');
+    }
+    let mut bin = binario;
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+    let mut glb = Vec::with_capacity(total);
+    glb.extend_from_slice(b"glTF");
+    glb.extend_from_slice(&2u32.to_le_bytes());
+    glb.extend_from_slice(&(total as u32).to_le_bytes());
+    glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"JSON");
+    glb.extend_from_slice(&json_bytes);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"BIN\0");
+    glb.extend_from_slice(&bin);
+    glb
+}
+
+/// Monta o projeto de exemplo com um bloco que usa `glb`, salva num `.axarq` de uma pasta do teste e o reabre
+/// pela sessão, como ao abrir um arquivo. Devolve a sessão reaberta e os avisos da abertura. A pasta é apagada
+/// no fim (a sessão reaberta fica na memória).
+fn salvar_e_reabrir_com_bloco(glb: &[u8], nome_da_pasta: &str) -> (Sessao, Vec<AvisoAoAbrir>) {
+    let hash = hash_sha256(glb);
     let mut projeto = projeto_de_exemplo();
     let ambiente = projeto
         .ambientes()
@@ -249,7 +287,7 @@ fn projeto_com_4_100_000_triangulos_salva_e_reabre_sem_aviso() {
         })
         .unwrap_or_else(|_| panic!("transação do bloco"));
 
-    let pasta = pasta_do_teste("reabre_4_milhoes");
+    let pasta = pasta_do_teste(nome_da_pasta);
     let caminho = pasta.join("projeto.axarq");
     let cfg = Configuracao {
         pasta_recuperacao: Some(pasta.join("recuperacao")),
@@ -258,7 +296,7 @@ fn projeto_com_4_100_000_triangulos_salva_e_reabre_sem_aviso() {
     let mut documento =
         Documento::novo(&projeto, cfg.clone()).unwrap_or_else(|_| panic!("novo documento"));
     let recurso = documento
-        .adicionar_recurso(glb.clone(), "glb", "bloco.glb")
+        .adicionar_recurso(glb.to_vec(), "glb", "bloco.glb")
         .unwrap_or_else(|_| panic!("salvar o GLB"));
     assert_eq!(recurso.hash, hash);
     documento
@@ -284,6 +322,18 @@ fn projeto_com_4_100_000_triangulos_salva_e_reabre_sem_aviso() {
         None,
     )
     .expect("a sessão reabre");
+    let _ = std::fs::remove_dir_all(&pasta);
+    (reaberta, avisos)
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: 4,1 milhões de triângulos")]
+fn projeto_com_4_100_000_triangulos_salva_e_reabre_sem_aviso() {
+    // A versão limpa com 4,1 milhões de triângulos: salva num .axarq e reabre pela sessão sem aviso. Não monta
+    // a sessão antes de salvar nem a vista na reabertura: conta os triângulos da cena importada. Na mesma
+    // leitura, o padrão de 4 milhões tem de continuar recusando o mesmo GLB.
+    let glb = escrever_glb(&cena_sintetica(4_100_000)).expect("escrever o GLB");
+    let (reaberta, avisos) = salvar_e_reabrir_com_bloco(&glb, "reabre_4_milhoes");
     let triangulos_depois: u64 = reaberta
         .cenas_importadas()
         .values()
@@ -291,7 +341,6 @@ fn projeto_com_4_100_000_triangulos_salva_e_reabre_sem_aviso() {
         .map(|malha| malha.triangulos.len() as u64)
         .sum();
     drop(reaberta);
-    let _ = std::fs::remove_dir_all(&pasta);
 
     assert_eq!(avisos.len(), 0, "reabrir deu aviso");
     assert_eq!(triangulos_depois, 4_100_000, "a decoração reabre inteira");
@@ -303,6 +352,40 @@ fn projeto_com_4_100_000_triangulos_salva_e_reabre_sem_aviso() {
             "o padrão devia recusar por triângulos: {erro:?}"
         ),
         Ok(_) => panic!("o padrão de 4 milhões devia recusar 4,1 milhões de triângulos"),
+    }
+}
+
+/// Reabrir o projeto com um bloco de índice fora do intervalo (e 4,2 milhões de triângulos anunciados) usa o
+/// limite da versão limpa: o aviso é o do índice, e não o do limite de triângulos. Quebra se a abertura do
+/// `.axarq` deixar de trocar o limite. O texto esperado vem da mesma leitura da versão limpa, não de um texto copiado.
+#[test]
+fn reabrir_o_projeto_usa_o_limite_da_versao_limpa() {
+    let glb = glb_faixa_grande_e_invalida();
+    let (reaberta, avisos) = salvar_e_reabrir_com_bloco(&glb, "reabre_versao_limpa");
+    drop(reaberta);
+
+    let esperado = importador::ler_bytes(
+        Formato::Glb,
+        &glb,
+        &SemRecursos,
+        &Opcoes {
+            limites: Limites::da_versao_limpa(),
+            ..Opcoes::default()
+        },
+    )
+    .expect_err("a versão limpa devia recusar o índice 200")
+    .to_string();
+    let padrao = importador::ler_bytes(Formato::Glb, &glb, &SemRecursos, &Opcoes::default())
+        .expect_err("o padrão devia recusar 4,2 milhões de triângulos")
+        .to_string();
+    assert_ne!(esperado, padrao, "os dois limites deram o mesmo erro");
+
+    match avisos.as_slice() {
+        [AvisoAoAbrir::DecoracaoIlegivel { motivo, .. }] => assert_eq!(
+            motivo, &esperado,
+            "a abertura devia ler com o limite da versão limpa"
+        ),
+        outros => panic!("o bloco devia dar um aviso de leitura: {outros:?}"),
     }
 }
 

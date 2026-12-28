@@ -156,6 +156,20 @@
 //      (375 x 667, 402 x 714, 1180 x 820); legenda sem ponto (sem legenda) e com tomada sem caminho (a frase); 51g:
 //      no celular, 375 x 667 e 402 x 714: "Cima" e "Baixo" com duas faixas dentro da folha e a legenda (capturas
 //      parede-51g-375.png e -402.png), e um ponto sem altura com "Baixo" (sem rolagem, linha e frase SEM_ALTURA);
+//  52b (Q4b): quatro curvas escondem "Faz curva"; "Tirar curva" tira a última e o novo último vai até a borda; apagar o número grava sem medida; 0 recusado com a frase; 600 com a altura; "Cima" com 700 digitado pergunta e "Voltar" traz o 700; a altura com 900 continua;
+//  52c: subida de 2000 num ponto a 1100: a frase de "passa" em alerta (role status), em âmbar (rgb 138, 75, 0), na vista;
+//  52d (toque duplo, 375 x 667 e 1180 x 820): dois "Faz curva" deixam a escolha aberta; dois "Direita" criam uma curva só e nenhum dígito; dois "Tirar curva" tiram uma só;
+//  52e (375 x 667 e 402 x 714): o trecho aberto e o teclado inteiros no miolo, sem rolagem lateral, botões de 44 px; depois o fluxo do 52 inteiro. Capturas parede-52-375.png, parede-52-402.png (com o trecho aberto) e parede-52-1180.png (no fim), escala 2.
+//  52b (f) (Q4f, 1180 x 820): 900 na altura, 700 no trecho 0 e "Faz curva": grava o 700, a altura segue 900 sem gravar;
+//  52f (Q4f, 1180 x 820, teclado físico): 1500 logo depois de "Vira para Direita" e Enter; 0 e Enter seguram com a frase; 700 e Esc descartam; 800 com Tab até "Faz curva" e Enter;
+//  52g (Q4f, 1180 x 820, dois caminhos): 650 no Cima e "Faz curva" do Baixo; cada nota no seu lado; 700 some só a do Cima; "Tirar curva" do Baixo e um "Desfazer" devolvem os dois;
+//  52h (Q4f, 375 x 667, dois caminhos): 0 seguro em "Confirmar", outro lado, outro campo e outro trecho, com a frase inteira no miolo rolado ao topo;
+//  52i (Q4f, 1180 x 820): "Tirar curva" com número em cima 500, direita 800, cima (700 no Sobe; 900 no segundo);
+//  52d completar (Q4f, 375 x 667 e 1180 x 820): (a) toque duplo no trecho gravado, no mesmo lugar; (b) "Vira para Direita" e "Tirar curva" em menos de 500 ms; (c) "Vira para Direita" e o "7" em seguida;
+//  52j (Q4f, 1180 x 820): rodapé do ponto gravado: "Fechar" depois de gravar um lado, "Cancelar" com 800 digitado, "Fechar" com o 800 gravado;
+//  52k (Q4f, 1180 x 820): "Faz curva" e, sem espera, "Voltar para a planta" no mesmo evaluate: sem "Ocorreu um erro interno" e sem erro de página.
+//  52l (Q4g, 375 x 667 e 1180 x 820): o teclado não sobe quando a nota do trecho some com o primeiro dígito ("5" no mesmo lugar depois do "7"); com a nota de "passa" (cima 2000), "1100" pelas teclas guardadas antes do primeiro dígito.
+//  52m (Q4g, 375 x 667): "Faz curva" do Baixo com a linha "Vira para:" inteira no miolo; sem rolar antes, ela não caberia.
 //  os blocos 3, 14 e 28 também rodam "(com movimento)", com o mesmo corpo (a passagem anima de verdade);
 //  por último: nenhum erro no console.
 // Capturas nos blocos 1, 2, 7, 8, 13, 14, 16, 18, 20, 21, 23, 30, 30b, 37 (ponto-grade-*, ponto-novo-*) e 39
@@ -8612,7 +8626,14 @@ await bloco('51f toque duplo na pergunta de tirar: "Voltar" e depois "Tirar" nã
     const rotulo = `51f ${largura}x${altura}`;
     await pagina.setViewportSize({ width: largura, height: altura });
     await pagina.waitForTimeout(400);
-    if ((await painelDaVista(pagina).count()) === 0) await tocarRegistroDoV29(pagina, id);
+    // A aba "Planta" fica coberta pelo painel em 375: o projeto é exportado com o painel fechado (Esc). O número
+    // digitado some com o painel, como deve; o ponto é aberto de novo para o resto do bloco.
+    if ((await painelDaVista(pagina).count()) > 0) {
+      await pagina.keyboard.press('Escape');
+      await pagina.waitForTimeout(400);
+    }
+    const projetoAntesDaPergunta = await exportarProjeto(pagina);
+    await tocarRegistroDoV29(pagina, id);
     await campoDoPainel(pagina, 'Altura do piso').click();
     await digitarNoTeclado(pagina, '900');
     // Desligar "Cima" (2 curvas) pergunta; toque duplo em "Voltar".
@@ -8634,6 +8655,17 @@ await bloco('51f toque duplo na pergunta de tirar: "Voltar" e depois "Tirar" nã
       (await faixa.count()) === 1 && (await faixa.getAttribute('points')).trim().split(/\s+/).length === 4,
       `${rotulo}. o toque duplo em "Voltar" mantém o caminho (quatro vértices)`,
     );
+    // Fecha o painel (Esc; o 900 não foi gravado) e exporta: tem de ser o projeto de antes do toque duplo.
+    await pagina.keyboard.press('Escape');
+    await pagina.waitForTimeout(400);
+    confere(
+      isDeepStrictEqual(projetoAntesDaPergunta, await exportarProjeto(pagina)),
+      `${rotulo}. o toque duplo em "Voltar" deixa o projeto exportado igual ao de antes (o 900 não foi gravado)`,
+    );
+    // Abre o ponto de novo para o resto do bloco.
+    await tocarRegistroDoV29(pagina, id);
+    await campoDoPainel(pagina, 'Altura do piso').click();
+    await digitarNoTeclado(pagina, '900');
     // Desligar "Cima" de novo pergunta; toque duplo em "Tirar".
     await ladoNoPainel(pagina, 'Cima').click();
     await pagina.waitForTimeout(600);
@@ -8843,7 +8875,12 @@ async function corpo51g(contexto, erros, largura, altura) {
     (await pagina.getByRole('group', { name: 'Teclado da medida' }).count()) === 1,
     `${rotulo}. o ponto sem altura abre com o teclado`,
   );
-  // Rola o miolo até a seção da tubulação e liga "Baixo": a rolagem não muda, a linha e a frase aparecem.
+  // Liga três lados (Cima, Esquerda, Direita) e só então rola o miolo até a seção; "Baixo", o quarto, é o medido: com
+  // três caminhos o miolo rola de verdade (rolagemAntes > 0), e ligar "Baixo" não pode mudar essa rolagem.
+  for (const lado of ['Cima', 'Esquerda', 'Direita']) {
+    await ladoNoPainel(pagina, lado).click();
+    await pagina.waitForTimeout(300);
+  }
   await pagina.evaluate(() => {
     const miolo = document.querySelector('section.painel-croqui .painel-miolo');
     if (miolo) miolo.scrollTop = miolo.scrollHeight;
@@ -8859,6 +8896,7 @@ async function corpo51g(contexto, erros, largura, altura) {
   });
   confere(secaoNaVista, `${rotulo}. a seção da tubulação fica à vista no miolo, depois de rolar`);
   const rolagemAntes = await pagina.evaluate(() => document.querySelector('section.painel-croqui .painel-miolo').scrollTop);
+  confere(rolagemAntes > 0, `${rotulo}. com três lados ligados o miolo rola (rolagemAntes = ${rolagemAntes})`);
   await ladoNoPainel(pagina, 'Baixo').click();
   await pagina.waitForTimeout(400);
   const rolagemDepois = await pagina.evaluate(() => document.querySelector('section.painel-croqui .painel-miolo').scrollTop);
@@ -8880,6 +8918,1004 @@ for (const [largura, altura] of TELAS_51G) {
     { escala: 2 },
   );
 }
+
+// ---- Bloco 52 (Q4b): "Faz curva" no painel do ponto gravado. Registro de água a 300 do canto esquerdo e 1100 do piso,
+// na sala de 4000 x 3000 (a sala de baixo, com a largura travada). A vista de dentro: "Direita" vai para a direita.
+const MEDIDA_INVALIDA_52 = 'A medida vai de 1 a 100000 mm.';
+const PAUSA_52 = 600; // o toque duplo cai em 500 ms: uma pausa separa os toques de um passo para o outro
+
+async function registroA300(pagina) {
+  await abrirSalaDeBaixo(pagina, { travada: true });
+  await armarTipo(pagina, 'Registro de água');
+  await tocarNaVista(pagina, 1234, 500);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Do canto esquerdo').click();
+  await digitarNoTeclado(pagina, '300');
+  await campoDoPainel(pagina, 'Altura do piso').click();
+  await digitarNoTeclado(pagina, '1100');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '52. "Confirmar" fecha o painel do ponto novo');
+  await pagina.waitForTimeout(300);
+}
+
+// Abre o painel do registro gravado pelo círculo dele na vista; devolve o id.
+async function abrirRegistro52(pagina) {
+  const id = (await pontoDeAgua(pagina))?.id;
+  const [x, y] = await pagina
+    .locator(`svg.vista-da-parede g.ponto-da-parede[data-ponto="${id}"] circle`)
+    .evaluate((c) => {
+      const r = c.getBoundingClientRect();
+      return [r.left + r.width / 2, r.top + r.height / 2];
+    });
+  await tocarPx(pagina, x, y);
+  await esperarPainel(pagina);
+  return id;
+}
+
+// O caminho gravado, como texto por trecho: "cima 500", "inicio 800" ou "cima" (sem medida, até a borda).
+async function caminhoDo52(pagina) {
+  return ((await pontoDeAgua(pagina))?.cano ?? []).map((c) =>
+    c.trechos.map((t) => (t.comprimento == null ? t.sentido : `${t.sentido} ${t.comprimento}`)),
+  );
+}
+
+const botaoDoCaminho52 = (pagina, nome) => painelDaVista(pagina).getByRole('button', { name: nome, exact: true });
+const valoresDeVira52 = (pagina) =>
+  painelDaVista(pagina)
+    .locator('button[aria-label^="Vira para "]')
+    .evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
+
+// Os passos do fluxo do 52: Cima, Faz curva, Direita, 500, Faz curva, Cima, 800, Confirmar. Devolve o id do registro.
+async function fluxo52(pagina, rotulo) {
+  await novoProjeto(pagina, `Faz curva ${rotulo}`);
+  await registroA300(pagina);
+  const id = await abrirRegistro52(pagina);
+  await ladoNoPainel(pagina, 'Cima').click();
+  await pagina.waitForTimeout(PAUSA_52);
+  confere(
+    (await linhasDaTubulacao(pagina)).includes('Cima: sobe até o teto'),
+    `${rotulo}. "Cima" liga: a linha "Cima: sobe até o teto" (${JSON.stringify(await linhasDaTubulacao(pagina))})`,
+  );
+  await botaoDoCaminho52(pagina, 'Faz curva no caminho Cima').click();
+  await pagina.waitForTimeout(PAUSA_52);
+  confere(
+    JSON.stringify(await valoresDeVira52(pagina)) === JSON.stringify(['Vira para Esquerda', 'Vira para Direita']),
+    `${rotulo}. "Faz curva" em trecho em pé oferece só Esquerda e Direita (${JSON.stringify(await valoresDeVira52(pagina))})`,
+  );
+  await painelDaVista(pagina).getByRole('button', { name: 'Vira para Direita', exact: true }).click();
+  await pagina.waitForTimeout(PAUSA_52);
+  confere(
+    (await linhasDaTubulacao(pagina)).includes('Cima: sobe (medida?), vai para a direita até o canto direito'),
+    `${rotulo}. depois de "Direita", a linha diz "sobe (medida?), vai para a direita até o canto direito" (${JSON.stringify(await linhasDaTubulacao(pagina))})`,
+  );
+  confere(
+    (await pagina.locator('svg.vista-da-parede').textContent()).includes('curva: medida?'),
+    `${rotulo}. a vista diz "curva: medida?"`,
+  );
+  confere(
+    (await painelDaVista(pagina).locator('button.campo-medida.ativo span').innerText()) === 'Sobe (mm)',
+    `${rotulo}. o trecho de subida abre com o teclado ("Sobe (mm)" ativo)`,
+  );
+  await digitarNoTeclado(pagina, '500');
+  await pagina.waitForTimeout(PAUSA_52);
+  await botaoDoCaminho52(pagina, 'Faz curva no caminho Cima').click();
+  await pagina.waitForTimeout(PAUSA_52);
+  confere(
+    JSON.stringify(await valoresDeVira52(pagina)) === JSON.stringify(['Vira para Cima', 'Vira para Baixo']),
+    `${rotulo}. a segunda curva oferece Cima e Baixo (${JSON.stringify(await valoresDeVira52(pagina))})`,
+  );
+  await painelDaVista(pagina).getByRole('button', { name: 'Vira para Cima', exact: true }).click();
+  await pagina.waitForTimeout(PAUSA_52);
+  confere(
+    (await painelDaVista(pagina).locator('button.campo-medida.ativo span').innerText()) === 'Vai para a direita (mm)',
+    `${rotulo}. o trecho que ficou sem medida (Direita) abre com o teclado`,
+  );
+  await digitarNoTeclado(pagina, '800');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), `${rotulo}. "Confirmar" grava o 800 e fecha`);
+  await pagina.waitForTimeout(300);
+  return id;
+}
+
+await bloco('52 faz curva no painel: Cima, Faz curva, Direita, 500, Faz curva, Cima, 800, Confirmar; linhas, vista, exportado e Desfazer um passo de cada vez (1180 x 820)', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  const id = await fluxo52(pagina, '52');
+  const projeto = await exportarProjeto(pagina);
+  const parede = projeto.paredes[(await pontoDeAgua(pagina)).apoio.parede];
+  // Pelo projeto: a medida de 800 é do trecho que vai para a direita, do lado que a parede dá.
+  const sentidoDaDireita = parede.inicio.x > parede.fim.x ? 'fim' : 'inicio';
+  confere(
+    JSON.stringify(await caminhoDo52(pagina)) === JSON.stringify([['cima 500', `${sentidoDaDireita} 800`, 'cima']]),
+    `52. exportado: cima 500, ${sentidoDaDireita} 800, cima (${JSON.stringify(await caminhoDo52(pagina))})`,
+  );
+  // A polyline: quatro vértices, o ponto (300, 1100), a curva a 1600 do piso, a curva a 1100 do canto esquerdo, e o teto.
+  // O teto é a altura da parede no projeto (`parede.altura`): o último vértice cai nele, na mesma x da curva de 1100.
+  const teto = parede.altura;
+  const [p0, p1, p2, p3] = await Promise.all([
+    naVistaExata(pagina, 300, 1100),
+    naVistaExata(pagina, 300, 1600),
+    naVistaExata(pagina, 1100, 1600),
+    naVistaExata(pagina, 1100, teto),
+  ]);
+  const vertices = (await verticesDaFaixa(pagina, id))[0] ?? [];
+  confere(vertices.length === 4, `52. a polyline tem quatro vértices (${vertices.length})`);
+  confere(
+    vertices.length === 4 && perto(vertices[0], p0) && perto(vertices[1], p1) && perto(vertices[2], p2) && perto(vertices[3], p3),
+    `52. vértices: ponto e curvas nos lugares certos, e o último no teto de ${teto} mm (${JSON.stringify(vertices)})`,
+  );
+  // Reabrindo o registro: as duas notas de curva, sem alerta.
+  await abrirRegistro52(pagina);
+  const textoDasNotas = await painelDaVista(pagina).locator('p.nota-da-curva:not(.escondida)').allInnerTexts();
+  confere(
+    textoDasNotas.includes('curva a 1600 mm do piso') && textoDasNotas.includes('curva a 1100 mm do canto esquerdo'),
+    `52. as notas: "curva a 1600 mm do piso" e "curva a 1100 mm do canto esquerdo" (${JSON.stringify(textoDasNotas)})`,
+  );
+  await pagina.keyboard.press('Escape');
+  await pagina.waitForTimeout(300);
+  // "Desfazer" um passo de cada vez: 800, curva 2, 500, curva 1, Cima.
+  const passos = [
+    [['cima 500', `${sentidoDaDireita}`, 'cima']],
+    [['cima 500', sentidoDaDireita]],
+    [['cima', sentidoDaDireita]],
+    [['cima']],
+    [],
+  ];
+  for (const [i, esperado] of passos.entries()) {
+    await botaoDaVista(pagina, 'Desfazer').click();
+    await pagina.waitForTimeout(300);
+    confere(
+      JSON.stringify(await caminhoDo52(pagina)) === JSON.stringify(esperado),
+      `52. "Desfazer" ${i + 1}: ${JSON.stringify(esperado)} (${JSON.stringify(await caminhoDo52(pagina))})`,
+    );
+  }
+}, { escala: 2 });
+
+// ---- Blocos 52b a 52e (Q4b). Mesma sala e registro do 52 (registro a 300 do canto esquerdo e 1100 do piso).
+// Atenção: `exportarProjeto` troca para a aba Planta, por isso o caminho só se lê com o painel fechado.
+const PASSA_52C = 'A curva ficaria a 3100 mm do piso e a altura da parede, 2700 mm, ainda não foi conferida. Meça a altura.';
+const AMBAR_52 = 'rgb(138, 75, 0)';
+
+// O lado da direita da parede (`fim` ou `inicio`), lido com o painel fechado.
+async function sentidoDaDireita52(pagina) {
+  const projeto = await exportarProjeto(pagina);
+  const parede = projeto.paredes[(await pontoDeAgua(pagina)).apoio.parede];
+  return parede.inicio.x > parede.fim.x ? 'fim' : 'inicio';
+}
+
+// Fecha o painel com Esc (sem número digitado, nada se perde), lê o caminho gravado e reabre o registro.
+async function caminhoFechado52(pagina) {
+  await pagina.keyboard.press('Escape');
+  await pagina.waitForTimeout(400);
+  const caminho = await caminhoDo52(pagina);
+  await abrirRegistro52(pagina);
+  return caminho;
+}
+
+// Os botões de medida dos trechos que terminam em curva, no caminho "Cima" (0 é o primeiro trecho).
+const botaoDoTrecho52 = (pagina, n) => painelDaVista(pagina).locator('.caminho-do-lado[data-lado="cima"] button.campo-medida').nth(n);
+const valorDoAtivo52 = (pagina) => painelDaVista(pagina).locator('button.campo-medida.ativo strong').innerText().catch(() => '');
+const apagarDigito52 = (pagina) =>
+  pagina.getByRole('group', { name: 'Teclado da medida' }).getByRole('button', { name: 'Apagar dígito', exact: true }).click();
+
+async function cimaLiga52(pagina) {
+  await ladoNoPainel(pagina, 'Cima').click();
+  await pagina.waitForTimeout(PAUSA_52);
+}
+
+// "Faz curva" no caminho Cima e "Vira para {lado}"; o trecho que ficou sem medida abre com o teclado.
+async function curvaPara52(pagina, lado) {
+  await botaoDoCaminho52(pagina, 'Faz curva no caminho Cima').click();
+  await pagina.waitForTimeout(PAUSA_52);
+  await painelDaVista(pagina).getByRole('button', { name: `Vira para ${lado}`, exact: true }).click();
+  await pagina.waitForTimeout(PAUSA_52);
+}
+
+await bloco('52b faz curva: quatro curvas escondem "Faz curva"; "Tirar curva" tira a última; apagar o número grava sem medida; 0 não grava; 600 com a altura; "Cima" com 700 digitado pergunta e "Voltar" traz o 700; a altura com 900 continua (1180 x 820)', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Faz curva 52b');
+  await registroA300(pagina);
+  const S = await sentidoDaDireita52(pagina);
+  await abrirRegistro52(pagina);
+  await cimaLiga52(pagina);
+  // (a) quatro curvas: cima 500, direita 800, cima 500, direita, cima. Com quatro, "Faz curva" some.
+  await curvaPara52(pagina, 'Direita');
+  await digitarNoTeclado(pagina, '500');
+  await curvaPara52(pagina, 'Cima');
+  await digitarNoTeclado(pagina, '800');
+  await curvaPara52(pagina, 'Direita');
+  await digitarNoTeclado(pagina, '500');
+  await curvaPara52(pagina, 'Cima');
+  confere(
+    (await botaoDoCaminho52(pagina, 'Faz curva no caminho Cima').count()) === 0,
+    '52b. com quatro curvas, "Faz curva" some',
+  );
+  await botaoDoCaminho52(pagina, 'Tirar curva do caminho Cima').click();
+  await pagina.waitForTimeout(PAUSA_52);
+  confere(
+    (await botaoDoCaminho52(pagina, 'Faz curva no caminho Cima').count()) === 1,
+    '52b. com três curvas, "Faz curva" volta',
+  );
+  let caminho = await caminhoFechado52(pagina);
+  confere(
+    JSON.stringify(caminho) === JSON.stringify([['cima 500', `${S} 800`, 'cima 500', S]]),
+    `52b. "Tirar curva" tira a última e o novo último vai até a borda (${JSON.stringify(caminho)})`,
+  );
+  // (b) apagar o número do primeiro trecho e tocar no segundo: o trecho grava sem medida.
+  await botaoDoTrecho52(pagina, 0).click();
+  await pagina.waitForTimeout(PAUSA_52);
+  for (let i = 0; i < 3; i++) await apagarDigito52(pagina);
+  await botaoDoTrecho52(pagina, 1).click();
+  await pagina.waitForTimeout(PAUSA_52);
+  caminho = await caminhoFechado52(pagina);
+  confere(
+    JSON.stringify(caminho) === JSON.stringify([['cima', `${S} 800`, 'cima 500', S]]),
+    `52b. apagar o número grava o trecho sem medida (${JSON.stringify(caminho)})`,
+  );
+  // (c) 0 com "Faz curva": não grava, mostra a frase, fica com o 0.
+  await botaoDoTrecho52(pagina, 1).click();
+  await pagina.waitForTimeout(PAUSA_52);
+  for (let i = 0; i < 3; i++) await apagarDigito52(pagina);
+  await digitarNoTeclado(pagina, '0');
+  await botaoDoCaminho52(pagina, 'Faz curva no caminho Cima').click();
+  await pagina.waitForTimeout(PAUSA_52);
+  confere(
+    (await erroDoPainel(pagina)).includes(MEDIDA_INVALIDA_52),
+    `52b. 0 com "Faz curva" mostra "${MEDIDA_INVALIDA_52}" (${JSON.stringify(await erroDoPainel(pagina))})`,
+  );
+  confere((await valorDoAtivo52(pagina)) === '0', `52b. o trecho fica com o 0 (${await valorDoAtivo52(pagina)})`);
+  caminho = await caminhoFechado52(pagina);
+  confere(
+    JSON.stringify(caminho) === JSON.stringify([['cima', `${S} 800`, 'cima 500', S]]),
+    `52b. o 0 não grava (${JSON.stringify(caminho)})`,
+  );
+  // (d) 600 no trecho e toque no campo "Altura do piso": grava o 600 e abre a altura.
+  await botaoDoTrecho52(pagina, 1).click();
+  await pagina.waitForTimeout(PAUSA_52);
+  for (let i = 0; i < 3; i++) await apagarDigito52(pagina);
+  await digitarNoTeclado(pagina, '600');
+  await campoDoPainel(pagina, 'Altura do piso').click();
+  await pagina.waitForTimeout(PAUSA_52);
+  confere((await campoAtivo(pagina)).includes('Altura'), `52b. a altura abre (ativo: "${await campoAtivo(pagina)}")`);
+  caminho = await caminhoFechado52(pagina);
+  confere(
+    JSON.stringify(caminho) === JSON.stringify([['cima', `${S} 600`, 'cima 500', S]]),
+    `52b. tocar na altura grava o 600 (${JSON.stringify(caminho)})`,
+  );
+  // (e) 700 no primeiro trecho, "Cima" pergunta; "Voltar" traz o 700 de volta.
+  await botaoDoTrecho52(pagina, 0).click();
+  await pagina.waitForTimeout(PAUSA_52);
+  await digitarNoTeclado(pagina, '700');
+  await ladoNoPainel(pagina, 'Cima').click();
+  await pagina.waitForTimeout(PAUSA_52);
+  confere((await textoDoPainel(pagina)).includes('Tirar o caminho com'), '52b. "Cima" com 700 digitado pergunta');
+  await botaoDoPainel(pagina, 'Voltar').click();
+  // A pausa de 52: o toque na altura, dentro dos 500 ms depois de "Voltar", é ignorado de propósito.
+  await pagina.waitForTimeout(PAUSA_52);
+  confere(
+    (await valorDoAtivo52(pagina)) === '700' && (await campoAtivo(pagina)).startsWith('Sobe'),
+    `52b. "Voltar" traz o 700 de volta no trecho de cima (${await valorDoAtivo52(pagina)}, ${await campoAtivo(pagina)})`,
+  );
+  // (f) o toque na altura grava o 700 do trecho aberto (com a escolha "Voltar" já feita); ali o 900 digitado na altura
+  // continua no campo depois de um "Faz curva".
+  await campoDoPainel(pagina, 'Altura do piso').click();
+  await digitarNoTeclado(pagina, '900');
+  await botaoDoCaminho52(pagina, 'Faz curva no caminho Cima').click();
+  await pagina.waitForTimeout(PAUSA_52);
+  confere(
+    (await valorDoCampo(pagina, 'Altura do piso')) === '900',
+    `52b. o 900 da altura continua depois de um trecho gravado (${await valorDoCampo(pagina, 'Altura do piso')})`,
+  );
+});
+
+await bloco('52c subida de 2000 num ponto a 1100: a frase de "passa" em alerta, em âmbar, na vista (1180 x 820)', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Faz curva 52c');
+  await registroA300(pagina);
+  await abrirRegistro52(pagina);
+  await cimaLiga52(pagina);
+  await curvaPara52(pagina, 'Direita');
+  await digitarNoTeclado(pagina, '2000');
+  await botaoDoCaminho52(pagina, 'Faz curva no caminho Cima').click();
+  await pagina.waitForTimeout(PAUSA_52);
+  const alerta = painelDaVista(pagina).locator('p.nota-da-curva.alerta:not(.escondida)');
+  confere(
+    (await alerta.count()) === 1 && (await alerta.getAttribute('role')) === 'status',
+    '52c. a frase de "passa" é um alerta com role status',
+  );
+  const frase = await alerta.innerText();
+  confere(frase === PASSA_52C, `52c. a frase de "passa" (${JSON.stringify(frase)})`);
+  const cor = await alerta.evaluate((e) => getComputedStyle(e).color);
+  confere(cor === AMBAR_52, `52c. a frase está em âmbar (${cor})`);
+  const naVistaAmbar = await pagina
+    .locator('svg.vista-da-parede')
+    .evaluate((svg, ambar) => [...svg.querySelectorAll('*')].some((e) => {
+      const c = getComputedStyle(e);
+      return [c.fill, c.stroke, c.color].includes(ambar);
+    }), AMBAR_52);
+  confere(naVistaAmbar, '52c. a vista tem o âmbar do alerta');
+});
+
+// 52d: toque duplo no painel do caminho. Um registro novo, "Cima" ligado.
+async function cenario52d(pagina, rotulo) {
+  await novoProjeto(pagina, `Faz curva ${rotulo}`);
+  await registroA300(pagina);
+  const S = await sentidoDaDireita52(pagina);
+  await abrirRegistro52(pagina);
+  await cimaLiga52(pagina);
+  // (1) dois toques em "Faz curva": a escolha fica aberta.
+  await duploToqueNo(pagina, botaoDoCaminho52(pagina, 'Faz curva no caminho Cima'));
+  await pagina.waitForTimeout(PAUSA_52);
+  confere(
+    JSON.stringify(await valoresDeVira52(pagina)) === JSON.stringify(['Vira para Esquerda', 'Vira para Direita']),
+    `${rotulo}. dois toques em "Faz curva" deixam a escolha aberta (${JSON.stringify(await valoresDeVira52(pagina))})`,
+  );
+  // (2) dois toques em "Vira para Direita": uma curva só, nenhum dígito no trecho aberto.
+  await duploToqueNo(pagina, painelDaVista(pagina).getByRole('button', { name: 'Vira para Direita', exact: true }));
+  await pagina.waitForTimeout(PAUSA_52);
+  const digitos = await valorDoAtivo52(pagina);
+  confere(!/\d/.test(digitos), `${rotulo}. nenhum dígito no trecho aberto ("${digitos}")`);
+  let caminho = await caminhoFechado52(pagina);
+  confere(
+    JSON.stringify(caminho) === JSON.stringify([['cima', S]]),
+    `${rotulo}. dois toques em "Direita" criam uma curva só (${JSON.stringify(caminho)})`,
+  );
+  // (3) dois toques em "Tirar curva": tira uma só. Antes, uma segunda curva com medida (cima 500, direita 800, cima).
+  await botaoDoTrecho52(pagina, 0).click();
+  await pagina.waitForTimeout(PAUSA_52);
+  await digitarNoTeclado(pagina, '500');
+  await curvaPara52(pagina, 'Cima');
+  await digitarNoTeclado(pagina, '800');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), `${rotulo}. "Confirmar" grava o 800`);
+  await pagina.waitForTimeout(300);
+  await abrirRegistro52(pagina);
+  await duploToqueNo(pagina, botaoDoCaminho52(pagina, 'Tirar curva do caminho Cima'));
+  await pagina.waitForTimeout(PAUSA_52);
+  caminho = await caminhoFechado52(pagina);
+  confere(
+    JSON.stringify(caminho) === JSON.stringify([['cima 500', S]]),
+    `${rotulo}. dois toques em "Tirar curva" tiram uma só (${JSON.stringify(caminho)})`,
+  );
+}
+
+await bloco('52d toque duplo no painel do caminho: "Faz curva", "Vira para Direita" e "Tirar curva" (375 x 667 e 1180 x 820)', async (contexto, erros) => {
+  for (const [largura, altura] of [
+    [375, 667],
+    [1180, 820],
+  ]) {
+    const pagina = await paginaNova(contexto, erros);
+    await pagina.setViewportSize({ width: largura, height: altura });
+    await pagina.waitForTimeout(400);
+    await cenario52d(pagina, `52d ${largura}x${altura}`);
+  }
+});
+
+// 52e: o celular. Com o trecho aberto, o botão e o teclado à vista no miolo; depois, o fluxo do 52 inteiro.
+const MEDIDAS_52E = () => {
+  const miolo = document.querySelector('section.painel-croqui .painel-miolo');
+  const trecho = document.querySelector('section.painel-croqui .trecho-em-edicao');
+  const teclado = document.querySelector('section.painel-croqui .teclado-compacto');
+  if (!miolo || !trecho || !teclado) return null;
+  const m = miolo.getBoundingClientRect();
+  const dentro = (el) => {
+    const b = el.getBoundingClientRect();
+    return b.top >= m.top - 1 && b.bottom <= m.bottom + 1 && b.left >= m.left - 1 && b.right <= m.right + 1;
+  };
+  const botoes = [...trecho.querySelectorAll('button')];
+  // "Faz curva" e "Tirar curva" do caminho (a linha do caminho), inteiros no miolo com o trecho aberto.
+  const acoes = [...document.querySelectorAll('section.painel-croqui .caminho-do-lado[data-lado="cima"] .acoes-do-caminho button')];
+  return {
+    dentro: dentro(trecho) && dentro(teclado),
+    acoesDentro: acoes.length === 2 && acoes.every(dentro),
+    semAteOCentro: !miolo.innerText.includes('Até o centro do ponto'),
+    semRolagemLateral: miolo.scrollWidth <= miolo.clientWidth + 1,
+    botoes: botoes.length,
+    pequenos: botoes.filter((b) => {
+      const r = b.getBoundingClientRect();
+      return r.width < 44 || r.height < 44;
+    }).length,
+  };
+};
+
+// O caminho reto de "Cima": a linha do caminho (o texto) e "Faz curva" na mesma linha, dentro do painel.
+const LINHA_RETA_52E = () => {
+  const linha = document.querySelector('section.painel-croqui .caminho-do-lado[data-lado="cima"] .linha-do-caminho');
+  const miolo = document.querySelector('section.painel-croqui .painel-miolo');
+  if (!linha || !miolo) return null;
+  const texto = linha.querySelector('p');
+  const faz = [...linha.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Faz curva');
+  if (!texto || !faz) return null;
+  const rt = texto.getBoundingClientRect();
+  const rf = faz.getBoundingClientRect();
+  const m = miolo.getBoundingClientRect();
+  return {
+    texto: texto.innerText,
+    mesmaLinha: rt.top < rf.bottom && rf.top < rt.bottom,
+    dentro: rf.right <= m.right + 1 && rf.left >= m.left - 1,
+  };
+};
+
+await bloco('52e celular (375 x 667 e 402 x 714): o trecho aberto e o teclado à vista no miolo, botões de 44 px; o fluxo do 52 inteiro; capturas parede-52-375, -402 e -1180 (escala 2)', async (contexto, erros) => {
+  for (const [largura, altura] of [
+    [375, 667],
+    [402, 714],
+  ]) {
+    const rotulo = `52e ${largura}x${altura}`;
+    // (a) um trecho aberto (cima, sem medida) com o teclado.
+    let pagina = await paginaNova(contexto, erros);
+    await pagina.setViewportSize({ width: largura, height: altura });
+    await pagina.waitForTimeout(400);
+    await novoProjeto(pagina, `Faz curva 52e ${largura}`);
+    await registroA300(pagina);
+    await abrirRegistro52(pagina);
+    await cimaLiga52(pagina);
+    // Caminho reto: o texto e "Faz curva" na mesma linha (o mesmo trecho de linha, sem quebra).
+    const reta = await pagina.evaluate(LINHA_RETA_52E);
+    confere(
+      !!reta && reta.mesmaLinha && reta.dentro,
+      `${rotulo}. caminho reto: o texto e "Faz curva" na mesma linha, dentro do painel (${JSON.stringify(reta)})`,
+    );
+    await botaoDoCaminho52(pagina, 'Faz curva no caminho Cima').click();
+    await pagina.waitForTimeout(PAUSA_52);
+    await painelDaVista(pagina).getByRole('button', { name: 'Vira para Direita', exact: true }).click();
+    await pagina.waitForTimeout(PAUSA_52);
+    const medidas = await pagina.evaluate(MEDIDAS_52E);
+    confere(
+      !!medidas &&
+        medidas.dentro &&
+        medidas.acoesDentro &&
+        medidas.semAteOCentro &&
+        medidas.semRolagemLateral &&
+        medidas.botoes > 0 &&
+        medidas.pequenos === 0,
+      `${rotulo}. o trecho aberto, o teclado e "Faz curva" e "Tirar curva" inteiros no miolo, sem a frase "Até o centro", sem rolagem lateral e com 44 px (${JSON.stringify(medidas)})`,
+    );
+    await pagina.screenshot({ path: join(CAPTURAS, `parede-52-${largura}.png`) });
+    await pagina.close();
+    // (b) o fluxo do 52 inteiro, pelo celular.
+    pagina = await paginaNova(contexto, erros);
+    await pagina.setViewportSize({ width: largura, height: altura });
+    await pagina.waitForTimeout(400);
+    await fluxo52(pagina, rotulo);
+    const S = await sentidoDaDireita52(pagina);
+    confere(
+      JSON.stringify(await caminhoDo52(pagina)) === JSON.stringify([['cima 500', `${S} 800`, 'cima']]),
+      `${rotulo}. o fluxo do 52 exportado (${JSON.stringify(await caminhoDo52(pagina))})`,
+    );
+    if (largura === 402) {
+      await pagina.setViewportSize({ width: 1180, height: 820 });
+      await pagina.waitForTimeout(400);
+      await pagina.screenshot({ path: join(CAPTURAS, 'parede-52-1180.png') });
+    }
+  }
+}, { escala: 2 });
+
+// ---- Blocos 52b (f) a 52k (Q4f): testes das correções do Q4 (Q4e). Mesma sala e registro do 52. Nomes com sufixo Q4f.
+const pausaQ4f = (pagina, ms = PAUSA_52) => pagina.waitForTimeout(ms);
+const botaoDoTrechoQ4f = (pagina, lado, n) =>
+  painelDaVista(pagina).locator(`.caminho-do-lado[data-lado="${lado}"] button.campo-medida`).nth(n);
+const notasQ4f = (pagina, lado) =>
+  painelDaVista(pagina).locator(`.caminho-do-lado[data-lado="${lado}"] p.nota-da-curva:not(.escondida)`).allInnerTexts();
+const centroQ4f = async (locator) => {
+  await locator.scrollIntoViewIfNeeded();
+  const c = await locator.boundingBox();
+  return [c.x + c.width / 2, c.y + c.height / 2];
+};
+const limparQ4f = async (pagina) => {
+  for (let i = 0; i < 6; i++) await pagina.keyboard.press('Backspace');
+};
+// Tira o foco do botão tocado, para a tecla Enter não virar um clique nele.
+const soltarFocoQ4f = (pagina) => pagina.evaluate(() => document.activeElement?.blur());
+const caminhoDoLadoQ4f = async (pagina, lado) => {
+  const todos = await caminhoDo52(pagina);
+  return todos.find((c) => c[0]?.startsWith(lado)) ?? [];
+};
+const vira = (pagina, lado) => painelDaVista(pagina).getByRole('button', { name: `Vira para ${lado}`, exact: true });
+const tirarDo = (pagina, lado) => botaoDoCaminho52(pagina, `Tirar curva do caminho ${lado}`);
+const faz = (pagina, lado) => botaoDoCaminho52(pagina, `Faz curva no caminho ${lado}`);
+const ERRO_MIOLO_Q4f = () => {
+  const miolo = document.querySelector('section.painel-croqui .painel-miolo');
+  const erro = document.querySelector('section.painel-croqui .painel-erro');
+  if (!miolo || !erro) return null;
+  const m = miolo.getBoundingClientRect();
+  const e = erro.getBoundingClientRect();
+  return {
+    dentro: e.top >= m.top - 1 && e.bottom <= m.bottom + 1 && e.left >= m.left - 1 && e.right <= m.right + 1,
+    texto: erro.innerText,
+  };
+};
+
+// Toca `alvo` com o miolo rolado ao topo: a frase do 0 tem de ficar inteira no miolo, e o valor segue 0.
+async function tocarComErroQ4f(pagina, rotulo, alvo) {
+  const cabia = await painelDaVista(pagina).locator('.painel-miolo').evaluate((m) => {
+    m.scrollTop = 0;
+    return m.querySelector('.trecho-em-edicao button').getBoundingClientRect().bottom <= m.getBoundingClientRect().bottom;
+  });
+  confere(!cabia, `${rotulo}. com o miolo no topo, o trecho do 0 está fora da vista (senão a rolagem não é provada)`);
+  // Pelo DOM: o `click` do Playwright rolaria o miolo sozinho até o alvo.
+  await alvo.evaluate((el) => el.click());
+  await pausaQ4f(pagina);
+  const erro = await pagina.evaluate(ERRO_MIOLO_Q4f);
+  confere(
+    !!erro && erro.dentro && erro.texto.includes(MEDIDA_INVALIDA_52),
+    `${rotulo}. a frase do 0 inteira no miolo (${JSON.stringify(erro)})`,
+  );
+  confere((await valorDoAtivo52(pagina)) === '0', `${rotulo}. o valor segue 0 (${await valorDoAtivo52(pagina)})`);
+}
+
+await bloco('52b (f) refazer: 900 na altura; trecho 0 com 700; "Faz curva" de Cima grava o 700, abre a escolha e a altura segue 900 sem gravar (1180 x 820)', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Faz curva 52b f');
+  await registroA300(pagina);
+  const S = await sentidoDaDireita52(pagina);
+  await abrirRegistro52(pagina);
+  await cimaLiga52(pagina);
+  await curvaPara52(pagina, 'Direita');
+  await campoDoPainel(pagina, 'Altura do piso').click();
+  await digitarNoTeclado(pagina, '900');
+  await botaoDoTrechoQ4f(pagina, 'cima', 0).click();
+  await pausaQ4f(pagina);
+  await digitarNoTeclado(pagina, '700');
+  await faz(pagina, 'Cima').click();
+  await pausaQ4f(pagina);
+  confere((await valorDoCampo(pagina, 'Altura do piso')) === '900', `52b (f). a altura segue 900 (${await valorDoCampo(pagina, 'Altura do piso')})`);
+  confere((await valoresDeVira52(pagina)).length === 2, `52b (f). a escolha está aberta (${JSON.stringify(await valoresDeVira52(pagina))})`);
+  const caminho = await caminhoFechado52(pagina);
+  confere(JSON.stringify(caminho) === JSON.stringify([['cima 700', S]]), `52b (f). exportado: cima 700 (${JSON.stringify(caminho)})`);
+  const ponto = await pontoDeAgua(pagina);
+  confere(ponto.altura === 1100, `52b (f). a altura no projeto segue 1100 (${ponto.altura})`);
+});
+
+await bloco('52f teclado físico (1180 x 820): 1500 logo depois de "Vira para Direita" e Enter grava; 0 e Enter seguram com a frase; 700 e Esc descartam; 800 com Tab até "Faz curva" e Enter', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Faz curva 52f');
+  await registroA300(pagina);
+  const S = await sentidoDaDireita52(pagina);
+  await abrirRegistro52(pagina);
+  await cimaLiga52(pagina);
+  // (a) sem espera depois de "Vira para Direita": 1500 pelo teclado, e Enter depois de 600 ms.
+  await faz(pagina, 'Cima').click();
+  await pausaQ4f(pagina);
+  await vira(pagina, 'Direita').click();
+  await pagina.keyboard.type('1500');
+  await pausaQ4f(pagina, 150);
+  confere((await valorDoAtivo52(pagina)) === '1500', `52f (a). o campo tem 1500 (${await valorDoAtivo52(pagina)})`);
+  await pausaQ4f(pagina, 600);
+  await soltarFocoQ4f(pagina);
+  await pagina.keyboard.press('Enter');
+  await pausaQ4f(pagina);
+  const a = await caminhoFechado52(pagina);
+  confere(JSON.stringify(a) === JSON.stringify([['cima 1500', S]]), `52f (a). Enter grava 1500 (${JSON.stringify(a)})`);
+  // (b) 0 e Enter: o painel segue aberto com a frase.
+  await botaoDoTrechoQ4f(pagina, 'cima', 0).click();
+  await pausaQ4f(pagina);
+  await limparQ4f(pagina);
+  await pagina.keyboard.type('0');
+  await pausaQ4f(pagina, 600);
+  await soltarFocoQ4f(pagina);
+  await pagina.keyboard.press('Enter');
+  await pausaQ4f(pagina);
+  confere((await painelDaVista(pagina).count()) === 1, '52f (b). com 0 e Enter, o painel segue aberto');
+  confere((await erroDoPainel(pagina)).includes(MEDIDA_INVALIDA_52), `52f (b). a frase do 0 aparece (${JSON.stringify(await erroDoPainel(pagina))})`);
+  // (c) 700 e Esc: o painel fecha e o 700 não é gravado (Esc é Cancelar, que chama Fechar).
+  await limparQ4f(pagina);
+  await pagina.keyboard.type('700');
+  await pagina.keyboard.press('Escape');
+  await pausaQ4f(pagina);
+  confere((await painelDaVista(pagina).count()) === 0, '52f (c). Esc fecha o painel');
+  const c = await caminhoFechado52(pagina);
+  confere(JSON.stringify(c) === JSON.stringify([['cima 1500', S]]), `52f (c). o 700 não foi gravado (${JSON.stringify(c)})`);
+  // (d) 800 digitado, foco em "Faz curva" por Tab, Enter: grava o 800 e abre a escolha.
+  await botaoDoTrechoQ4f(pagina, 'cima', 0).click();
+  await pausaQ4f(pagina);
+  await limparQ4f(pagina);
+  await pagina.keyboard.type('800');
+  let achou = false;
+  for (let i = 0; i < 60 && !achou; i++) {
+    await pagina.keyboard.press('Tab');
+    achou = await pagina.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Faz curva no caminho Cima');
+  }
+  confere(achou, '52f (d). o Tab chega a "Faz curva"');
+  await pagina.keyboard.press('Enter');
+  await pausaQ4f(pagina);
+  confere((await valoresDeVira52(pagina)).length === 2, `52f (d). o Enter abre a escolha (${JSON.stringify(await valoresDeVira52(pagina))})`);
+  const d = await caminhoFechado52(pagina);
+  confere(JSON.stringify(d) === JSON.stringify([['cima 800', S]]), `52f (d). o Enter grava o 800 (${JSON.stringify(d)})`);
+});
+
+await bloco('52g dois caminhos (1180 x 820): 650 no Cima e "Faz curva" do Baixo gravam o 650, abrem a escolha só no Baixo; cada nota no seu lado; 700 some só a do Cima; "Tirar curva" do Baixo e um "Desfazer" devolvem os dois', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Faz curva 52g');
+  await registroA300(pagina);
+  const S = await sentidoDaDireita52(pagina);
+  await abrirRegistro52(pagina);
+  // Baixo: ligar, "Faz curva", "Vira para Direita", 300 (desce 300).
+  await ladoNoPainel(pagina, 'Baixo').click();
+  await pausaQ4f(pagina);
+  await faz(pagina, 'Baixo').click();
+  await pausaQ4f(pagina);
+  await vira(pagina, 'Direita').click();
+  await pausaQ4f(pagina);
+  await digitarNoTeclado(pagina, '300');
+  // Cima: ligar (grava o 300), "Faz curva", "Vira para Direita", 650 (sobe 650).
+  await ladoNoPainel(pagina, 'Cima').click();
+  await pausaQ4f(pagina);
+  await faz(pagina, 'Cima').click();
+  await pausaQ4f(pagina);
+  await vira(pagina, 'Direita').click();
+  await pausaQ4f(pagina);
+  await digitarNoTeclado(pagina, '650');
+  // "Faz curva" do Baixo: grava o 650 do Cima e abre a escolha só no Baixo.
+  await faz(pagina, 'Baixo').click();
+  await pausaQ4f(pagina);
+  const escolhaBaixo = await painelDaVista(pagina).locator('.caminho-do-lado[data-lado="baixo"] button[aria-label^="Vira para "]').count();
+  const escolhaCima = await painelDaVista(pagina).locator('.caminho-do-lado[data-lado="cima"] button[aria-label^="Vira para "]').count();
+  confere(escolhaBaixo === 2 && escolhaCima === 0, `52g. a escolha abre só no Baixo (${escolhaBaixo}, ${escolhaCima})`);
+  const notasCima = await notasQ4f(pagina, 'cima');
+  const notasBaixo = await notasQ4f(pagina, 'baixo');
+  confere(
+    JSON.stringify(notasCima) === JSON.stringify(['curva a 1750 mm do piso']) &&
+      JSON.stringify(notasBaixo) === JSON.stringify(['curva a 800 mm do piso']),
+    `52g. cada nota no seu lado (${JSON.stringify(notasCima)}, ${JSON.stringify(notasBaixo)})`,
+  );
+  const antes = await caminhoFechado52(pagina);
+  // 700 digitado no Cima: a nota dele some; a do Baixo fica.
+  await botaoDoTrechoQ4f(pagina, 'cima', 0).click();
+  await pausaQ4f(pagina);
+  await limparQ4f(pagina);
+  await pagina.keyboard.type('700');
+  await pausaQ4f(pagina, 150);
+  confere((await notasQ4f(pagina, 'cima')).length === 0, `52g. com 700 digitado, a nota do Cima some (${JSON.stringify(await notasQ4f(pagina, 'cima'))})`);
+  confere(
+    JSON.stringify(await notasQ4f(pagina, 'baixo')) === JSON.stringify(['curva a 800 mm do piso']),
+    `52g. a nota do Baixo fica (${JSON.stringify(await notasQ4f(pagina, 'baixo'))})`,
+  );
+  // "Tirar curva" do Baixo com 700 no Cima: grava os dois numa vez; um "Desfazer" devolve os dois.
+  await tirarDo(pagina, 'Baixo').click();
+  await pausaQ4f(pagina);
+  const depois = await caminhoFechado52(pagina);
+  confere(
+    JSON.stringify(depois.find((c) => c[0]?.startsWith('cima'))) === JSON.stringify(['cima 700', S]) &&
+      JSON.stringify(depois.find((c) => c[0]?.startsWith('baixo'))) === JSON.stringify(['baixo']),
+    `52g. "Tirar curva" do Baixo grava o 700 e tira a curva (${JSON.stringify(depois)})`,
+  );
+  await botaoDaVista(pagina, 'Desfazer').click();
+  await pausaQ4f(pagina);
+  const volta = await caminhoFechado52(pagina);
+  confere(JSON.stringify(volta) === JSON.stringify(antes), `52g. um "Desfazer" devolve os dois (${JSON.stringify(volta)})`);
+});
+
+await bloco('52h número inválido (375 x 667, dois caminhos): 0 não grava; "Confirmar", outro lado, outro campo e outro trecho seguram com a frase inteira no miolo rolado ao topo', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setViewportSize({ width: 375, height: 667 });
+  await pagina.waitForTimeout(400);
+  await novoProjeto(pagina, 'Faz curva 52h');
+  await registroA300(pagina);
+  const S = await sentidoDaDireita52(pagina);
+  await abrirRegistro52(pagina);
+  // O caminho "Cima" com duas curvas fica em cima; o 0 vai no "Baixo", embaixo dele, fora da vista com o miolo no topo.
+  await cimaLiga52(pagina);
+  await curvaPara52(pagina, 'Direita');
+  await digitarNoTeclado(pagina, '500');
+  await curvaPara52(pagina, 'Cima');
+  await digitarNoTeclado(pagina, '800');
+  await ladoNoPainel(pagina, 'Baixo').click();
+  await pausaQ4f(pagina);
+  await faz(pagina, 'Baixo').click();
+  await pausaQ4f(pagina);
+  await vira(pagina, 'Direita').click();
+  await pausaQ4f(pagina);
+  await digitarNoTeclado(pagina, '0');
+  await tocarComErroQ4f(pagina, '52h "Confirmar"', botaoDoPainel(pagina, 'Confirmar'));
+  await tocarComErroQ4f(pagina, '52h outro lado', ladoNoPainel(pagina, 'Esquerda'));
+  await tocarComErroQ4f(pagina, '52h outro campo', campoDoPainel(pagina, 'Altura do piso'));
+  await tocarComErroQ4f(pagina, '52h outro trecho', botaoDoTrechoQ4f(pagina, 'cima', 0));
+  const caminho = await caminhoFechado52(pagina);
+  confere(
+    JSON.stringify(caminho) === JSON.stringify([['cima 500', `${S} 800`, 'cima'], ['baixo', S]]),
+    `52h. nada do 0 foi gravado (${JSON.stringify(caminho)})`,
+  );
+});
+
+await bloco('52i Tirar curva com número (1180 x 820): 700 no Sobe e tirar dá cima 700, direita; 900 no segundo e tirar dá cima 500, direita', async (contexto, erros) => {
+  for (const caso of [
+    { indice: 0, valor: '700', esperado: 'cima 700' },
+    { indice: 1, valor: '900', esperado: 'cima 500' },
+  ]) {
+    const pagina = await paginaNova(contexto, erros);
+    await fluxo52(pagina, `52i ${caso.valor}`);
+    const S = await sentidoDaDireita52(pagina);
+    await abrirRegistro52(pagina);
+    await botaoDoTrechoQ4f(pagina, 'cima', caso.indice).click();
+    await pausaQ4f(pagina);
+    await limparQ4f(pagina);
+    await digitarNoTeclado(pagina, caso.valor);
+    await tirarDo(pagina, 'Cima').click();
+    await pausaQ4f(pagina);
+    const caminho = await caminhoFechado52(pagina);
+    confere(
+      JSON.stringify(caminho) === JSON.stringify([[caso.esperado, S]]),
+      `52i. ${caso.valor} no trecho ${caso.indice} e "Tirar curva" dá ${caso.esperado}, ${S} (${JSON.stringify(caminho)})`,
+    );
+  }
+});
+
+// 52d completar: (a) toque duplo no trecho gravado, no mesmo lugar; (b) "Vira para Direita" e "Tirar curva" em menos de 500 ms;
+// (c) "Vira para Direita" e o "7" em seguida (o primeiro dígito não se perde).
+async function cenarioDuploQ4f(contexto, erros, largura, altura) {
+  const rotulo = `52d completar ${largura}x${altura}`;
+  const nova = async (nome) => {
+    const pagina = await paginaNova(contexto, erros);
+    await pagina.setViewportSize({ width: largura, height: altura });
+    await pagina.waitForTimeout(400);
+    if (nome) await novoProjeto(pagina, `${nome} ${rotulo}`);
+    return pagina;
+  };
+  // (a) trecho com 500 gravado; dois cliques no mesmo lugar, guardado antes do primeiro.
+  let pagina = await nova('Faz curva 52d a');
+  await registroA300(pagina);
+  const S = await sentidoDaDireita52(pagina);
+  await abrirRegistro52(pagina);
+  await cimaLiga52(pagina);
+  await curvaPara52(pagina, 'Direita');
+  await digitarNoTeclado(pagina, '500');
+  await campoDoPainel(pagina, 'Altura do piso').click();
+  await pausaQ4f(pagina);
+  const [x, y] = await centroQ4f(botaoDoTrechoQ4f(pagina, 'cima', 0));
+  await pagina.mouse.click(x, y);
+  await pagina.mouse.click(x, y);
+  await pausaQ4f(pagina);
+  confere((await valorDoAtivo52(pagina)) === '500', `${rotulo} (a). o valor continua 500 (${await valorDoAtivo52(pagina)})`);
+  const a = await caminhoFechado52(pagina);
+  confere(JSON.stringify(a) === JSON.stringify([['cima 500', S]]), `${rotulo} (a). exportado: cima 500 (${JSON.stringify(a)})`);
+  // (b) "Vira para Direita" e, em menos de 500 ms, o centro de "Tirar curva": a curva fica.
+  pagina = await nova() /* o fluxo52 cria o projeto */;
+  await fluxo52(pagina, `${rotulo} b`);
+  const Sb = await sentidoDaDireita52(pagina);
+  await abrirRegistro52(pagina);
+  await faz(pagina, 'Cima').click();
+  await pausaQ4f(pagina);
+  const t0 = await pagina.evaluate(() => performance.now());
+  await vira(pagina, 'Direita').click();
+  await pagina.waitForTimeout(100);
+  const [tx, ty] = await centroQ4f(tirarDo(pagina, 'Cima'));
+  await pagina.mouse.click(tx, ty);
+  const t1 = await pagina.evaluate(() => performance.now());
+  confere(t1 - t0 < 500, `${rotulo} (b). o "Tirar" caiu em ${(t1 - t0).toFixed(0)} ms (menos de 500)`);
+  await pausaQ4f(pagina); // o Esc que fecha o painel também espera os 500 ms
+  const b = await caminhoFechado52(pagina);
+  confere(
+    JSON.stringify(b) === JSON.stringify([['cima 500', `${Sb} 800`, 'cima', Sb]]),
+    `${rotulo} (b). a curva continua: quatro trechos (${JSON.stringify(b)})`,
+  );
+  // (c) "Vira para Direita" e o "7" em seguida, fora de 30 px do primeiro toque.
+  pagina = await nova();
+  await fluxo52(pagina, `${rotulo} c`);
+  await abrirRegistro52(pagina);
+  await faz(pagina, 'Cima').click();
+  await pausaQ4f(pagina);
+  const [vx, vy] = await centroQ4f(vira(pagina, 'Direita'));
+  const t2 = await pagina.evaluate(() => performance.now());
+  await pagina.mouse.click(vx, vy);
+  await pagina.waitForTimeout(100);
+  const [sx, sy] = await centroQ4f(pagina.getByRole('group', { name: 'Teclado da medida' }).getByRole('button', { name: '7', exact: true }));
+  const dist = Math.hypot(sx - vx, sy - vy);
+  confere(dist > 30, `${rotulo} (c). o "7" está a ${dist.toFixed(0)} px do "Vira" (mais de 30)`);
+  await pagina.mouse.click(sx, sy);
+  const t3 = await pagina.evaluate(() => performance.now());
+  confere(t3 - t2 < 500, `${rotulo} (c). o "7" caiu em ${(t3 - t2).toFixed(0)} ms (menos de 500)`);
+  confere((await valorDoAtivo52(pagina)) === '7', `${rotulo} (c). o campo tem 7 (${await valorDoAtivo52(pagina)})`);
+}
+
+await bloco('52d completar: (a) trecho gravado com toque duplo no mesmo lugar; (b) "Vira para Direita" e "Tirar curva" em menos de 500 ms; (c) "Vira para Direita" e o "7" em seguida (375 x 667 e 1180 x 820)', async (contexto, erros) => {
+  for (const [largura, altura] of [
+    [375, 667],
+    [1180, 820],
+  ]) {
+    await cenarioDuploQ4f(contexto, erros, largura, altura);
+  }
+});
+
+await bloco('52j rodapé do ponto gravado (1180 x 820): "Fechar" depois de gravar um lado; "Cancelar" com 800 digitado num trecho; "Fechar" com o 800 gravado', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Faz curva 52j');
+  await registroA300(pagina);
+  await abrirRegistro52(pagina);
+  await cimaLiga52(pagina);
+  confere(
+    (await botaoDoPainel(pagina, 'Fechar').count()) === 1 && (await botaoDoPainel(pagina, 'Cancelar').count()) === 0,
+    '52j. depois de gravar um lado, o rodapé diz "Fechar"',
+  );
+  await curvaPara52(pagina, 'Direita');
+  await digitarNoTeclado(pagina, '800');
+  confere(
+    (await botaoDoPainel(pagina, 'Cancelar').count()) === 1 && (await botaoDoPainel(pagina, 'Fechar').count()) === 0,
+    '52j. com 800 digitado num trecho, o rodapé diz "Cancelar"',
+  );
+  await campoDoPainel(pagina, 'Altura do piso').click();
+  await pausaQ4f(pagina);
+  confere(
+    (await botaoDoPainel(pagina, 'Fechar').count()) === 1 && (await botaoDoPainel(pagina, 'Cancelar').count()) === 0,
+    '52j. com o 800 gravado, o rodapé diz "Fechar"',
+  );
+});
+
+await bloco('52k descarte da vista (1180 x 820): "Faz curva" e, sem espera, "Voltar para a planta": sem "Ocorreu um erro interno" e sem erro de página', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Faz curva 52k');
+  await registroA300(pagina);
+  await abrirRegistro52(pagina);
+  await cimaLiga52(pagina);
+  // Os dois cliques no mesmo `evaluate`, um el.click() logo após o outro: o "Voltar" cai antes de a tela se refazer
+  // do "Faz curva" (o toque duplo de verdade, sem espera entre os dois).
+  const achou = await pagina.evaluate(() => {
+    const faz = [...document.querySelectorAll('section.painel-croqui button')].find(
+      (b) => b.getAttribute('aria-label') === 'Faz curva no caminho Cima',
+    );
+    const voltar = [...document.querySelectorAll('section.vista-parede button')].find(
+      (b) => b.textContent.trim() === 'Voltar para a planta',
+    );
+    if (!faz || !voltar) return [!!faz, !!voltar];
+    faz.click();
+    voltar.click();
+    return [true, true];
+  });
+  confere(achou.every(Boolean), `52k. "Faz curva" e "Voltar para a planta" achados (${JSON.stringify(achou)})`);
+  await pagina.waitForTimeout(1000);
+  const texto = await pagina.evaluate(() => document.body.innerText);
+  confere(!texto.includes('Ocorreu um erro interno'), '52k. sem "Ocorreu um erro interno"');
+  confere(erros.length === 0, `52k. sem erro de página (${erros.length})`);
+});
+
+// ---- Bloco 52l (Q4g, item 1): o teclado não anda depois do primeiro dígito. O centro da tecla fica no conteúdo do
+// miolo (sem a rolagem), para a comparação não depender de quanto o miolo rolou.
+const centroNoMioloQ4g = (pagina, rotulo) =>
+  pagina.evaluate((r) => {
+    const miolo = document.querySelector('section.painel-croqui .painel-miolo');
+    const tecla = [...document.querySelectorAll('[role="group"][aria-label="Teclado da medida"] button')].find(
+      (b) => b.textContent.trim() === r,
+    );
+    if (!miolo || !tecla) return null;
+    tecla.scrollIntoView({ block: 'nearest' });
+    const t = tecla.getBoundingClientRect();
+    const m = miolo.getBoundingClientRect();
+    return [t.left + t.width / 2 - m.left + miolo.scrollLeft, t.top + t.height / 2 - m.top + miolo.scrollTop];
+  }, rotulo);
+// Toca no ponto guardado (do conteúdo do miolo), convertido pela rolagem de agora.
+const tocarNoMioloQ4g = async (pagina, [x, y]) => {
+  const [vx, vy] = await pagina.evaluate(([px, py]) => {
+    const miolo = document.querySelector('section.painel-croqui .painel-miolo');
+    const m = miolo.getBoundingClientRect();
+    return [m.left + px - miolo.scrollLeft, m.top + py - miolo.scrollTop];
+  }, [x, y]);
+  await pagina.mouse.click(vx, vy);
+  await pausaQ4f(pagina, 200);
+};
+const teclaQ4g = (pagina, c) =>
+  pagina.getByRole('group', { name: 'Teclado da medida' }).getByRole('button', { name: c, exact: true });
+const mesmoLugarQ4g = (antes, depois) =>
+  !!antes && !!depois && Math.abs(antes[0] - depois[0]) <= 1 && Math.abs(antes[1] - depois[1]) <= 1;
+
+async function cenarioTecladoParadoQ4g(contexto, erros, largura, altura) {
+  const rotulo = `52l ${largura}x${altura}`;
+  // (a) "cima 500, direita 800, cima" e "baixo" ligado: a tecla "5" não sai do lugar quando o "7" é tocado.
+  let pagina = await paginaNova(contexto, erros);
+  await pagina.setViewportSize({ width: largura, height: altura });
+  await pagina.waitForTimeout(400);
+  await novoProjeto(pagina, `Faz curva ${rotulo} a`);
+  await registroA300(pagina);
+  await abrirRegistro52(pagina);
+  await cimaLiga52(pagina);
+  await curvaPara52(pagina, 'Direita');
+  await digitarNoTeclado(pagina, '500');
+  await curvaPara52(pagina, 'Cima');
+  await digitarNoTeclado(pagina, '800');
+  await ladoNoPainel(pagina, 'Baixo').click();
+  await pausaQ4f(pagina);
+  await botaoDoTrechoQ4f(pagina, 'cima', 0).click();
+  await pausaQ4f(pagina);
+  confere(
+    (await notasQ4f(pagina, 'cima')).includes('curva a 1600 mm do piso'),
+    `${rotulo}. antes do dígito, a nota do trecho 0 está na tela (${JSON.stringify(await notasQ4f(pagina, 'cima'))})`,
+  );
+  const cinco = await centroNoMioloQ4g(pagina, '5');
+  await teclaQ4g(pagina, '7').click();
+  await pausaQ4f(pagina);
+  const cincoDepois = await centroNoMioloQ4g(pagina, '5');
+  confere(
+    mesmoLugarQ4g(cinco, cincoDepois),
+    `${rotulo}. a tecla "5" não mudou de lugar depois do "7" (${JSON.stringify(cinco)} -> ${JSON.stringify(cincoDepois)})`,
+  );
+  confere((await valorDoAtivo52(pagina)) === '7', `${rotulo}. o trecho mostra o 7 (${await valorDoAtivo52(pagina)})`);
+
+  // (b) "cima 2000" com nota de "passa" (várias linhas): "1100" pelas teclas guardadas antes do primeiro dígito.
+  pagina = await paginaNova(contexto, erros);
+  await pagina.setViewportSize({ width: largura, height: altura });
+  await pagina.waitForTimeout(400);
+  await novoProjeto(pagina, `Faz curva ${rotulo} b`);
+  await registroA300(pagina);
+  await abrirRegistro52(pagina);
+  await cimaLiga52(pagina);
+  await curvaPara52(pagina, 'Direita');
+  await digitarNoTeclado(pagina, '2000');
+  await curvaPara52(pagina, 'Cima');
+  await digitarNoTeclado(pagina, '800');
+  await ladoNoPainel(pagina, 'Baixo').click();
+  await pausaQ4f(pagina);
+  await botaoDoTrechoQ4f(pagina, 'cima', 0).click();
+  await pausaQ4f(pagina);
+  const alertas = await painelDaVista(pagina).locator('.caminho-do-lado[data-lado="cima"] p.nota-da-curva.alerta:not(.escondida)').allInnerTexts();
+  confere(
+    alertas.length === 1 && alertas[0].includes('A curva ficaria a 3100 mm do piso'),
+    `${rotulo}. a nota de "passa" está na tela (${JSON.stringify(alertas)})`,
+  );
+  const teclas = {};
+  for (const c of ['1', '0']) teclas[c] = await centroNoMioloQ4g(pagina, c);
+  for (const c of ['1', '1', '0', '0']) await tocarNoMioloQ4g(pagina, teclas[c]);
+  confere((await valorDoAtivo52(pagina)) === '1100', `${rotulo}. "1100" pelas teclas guardadas (${await valorDoAtivo52(pagina)})`);
+}
+
+await bloco('52l teclado parado (375 x 667 e 1180 x 820): a tecla "5" não sai do lugar com o primeiro dígito, e "1100" sai pelas teclas guardadas antes do primeiro dígito, com a nota de "passa" na tela', async (contexto, erros) => {
+  for (const [largura, altura] of [
+    [375, 667],
+    [1180, 820],
+  ]) {
+    await cenarioTecladoParadoQ4g(contexto, erros, largura, altura);
+  }
+});
+
+// ---- Bloco 52m (Q4g, item 5): a linha "Vira para:" do "Baixo" cabe no miolo. Sem rolar ela não caberia; a tela rola
+// o miolo o mínimo, e a linha fica inteira dentro dele.
+await bloco('52m escolha do Baixo (375 x 667): "Cima" com duas curvas e "Baixo" reto; "Faz curva" do Baixo abre "Vira para:" inteiro no miolo, sem rolar antes', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setViewportSize({ width: 375, height: 667 });
+  await pagina.waitForTimeout(400);
+  await novoProjeto(pagina, 'Faz curva 52m');
+  await registroA300(pagina);
+  await abrirRegistro52(pagina);
+  await cimaLiga52(pagina);
+  await curvaPara52(pagina, 'Direita');
+  await digitarNoTeclado(pagina, '500');
+  await curvaPara52(pagina, 'Cima');
+  await digitarNoTeclado(pagina, '800');
+  await ladoNoPainel(pagina, 'Baixo').click();
+  await pausaQ4f(pagina);
+  const rolagemAntes = await painelDaVista(pagina)
+    .locator('.painel-miolo')
+    .evaluate((m) => {
+      m.scrollTop = 0;
+      return m.scrollTop;
+    });
+  confere(rolagemAntes === 0, `52m. o miolo está no topo antes de "Faz curva" (${rolagemAntes})`);
+  // Pelo DOM: o `click` do Playwright rolaria o miolo sozinho até o botão.
+  await faz(pagina, 'Baixo').evaluate((el) => el.click());
+  await pausaQ4f(pagina);
+  const linha = await painelDaVista(pagina)
+    .locator('.caminho-do-lado[data-lado="baixo"] .vira-para')
+    .evaluate((el) => {
+      const miolo = el.closest('.painel-miolo');
+      const m = miolo.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      // A posição da linha no conteúdo do miolo (sem a rolagem de agora): se passa da altura visível, sem rolar não cabia.
+      const fundoNoConteudo = r.bottom - m.top + miolo.scrollTop;
+      return {
+        dentro: r.top >= m.top - 1 && r.bottom <= m.bottom + 1 && r.left >= m.left - 1 && r.right <= m.right + 1,
+        fundoNoConteudo,
+        alturaVisivel: miolo.clientHeight,
+        rolou: miolo.scrollTop,
+        texto: el.innerText,
+      };
+    });
+  confere(
+    linha.fundoNoConteudo > linha.alturaVisivel,
+    `52m. sem rolar, a linha "Vira para:" não caberia (fundo ${linha.fundoNoConteudo.toFixed(0)} px, miolo ${linha.alturaVisivel} px)`,
+  );
+  confere(linha.dentro, `52m. a linha "Vira para:" fica inteira dentro do miolo (rolou ${linha.rolou} px)`);
+  confere(
+    linha.texto.includes('Vira para:') && linha.texto.includes('Esquerda') && linha.texto.includes('Direita'),
+    `52m. a linha traz "Vira para:", Esquerda e Direita (${JSON.stringify(linha.texto)})`,
+  );
+});
 
 await navegador.close();
 servidor.close();

@@ -575,6 +575,22 @@
         .painel-lista { margin: 0; padding: 0; list-style: none; font-size: 15px; }
         .painel-lista li + li { margin-top: 4px; }
         .painel-erro { margin: 0; color: #9b2c2c; font-size: 17px; font-weight: 600; }
+        /* Curvas do ponto gravado: a nota de cada trecho (14 px, cinza; `alerta` em âmbar), o bloco de cada caminho,
+           o trecho aberto com o teclado, e os botões de "Faz curva" e "Tirar curva" (44 px ou mais). */
+        .nota-da-curva { margin: 0; font-size: 14px; color: #5a5a55; }
+        .nota-da-curva.alerta { color: #8a4b00; }
+        /* A nota e o erro do trecho ocupam a mesma célula: a nota escondida (`escondida`) segura o espaço, e o erro fica
+           por cima dela. Assim, quando a nota some, o teclado do trecho aberto não sobe. */
+        .nota-e-erro { display: grid; }
+        .nota-e-erro > * { grid-area: 1 / 1; }
+        .escondida { visibility: hidden; }
+        .caminho-do-lado { display: flex; flex-direction: column; gap: 6px; }
+        .caminho-do-lado .campo-medida { width: 100%; }
+        .acoes-do-caminho { display: flex; flex-wrap: wrap; gap: 8px; }
+        .linha-do-caminho { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+        .linha-do-caminho > p { flex: 1 1 10em; min-width: 0; }
+        .linha-do-caminho > .acoes-do-caminho { flex: 0 0 auto; }
+        .trecho-em-edicao { display: flex; flex-direction: column; gap: 6px; }
         .painel-check { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 17px; }
         .painel-check input { width: 26px; height: 26px; }
         .painel-acoes { display: flex; flex-wrap: wrap; gap: 8px; }

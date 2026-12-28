@@ -8,7 +8,7 @@
 //! (o ruído é periódico e os ladrilhos cabem em números inteiros).
 //!
 //! Convenção: o eixo U da textura é o do **veio** (ao longo das fibras da madeira, dos riscos do
-//! metal escovado). A vista (`cena.rs`) gira os UV conforme [`modelo::Veio`] da chapa.
+//! metal escovado). A vista (`cena/malha.rs`) gira os UV conforme [`modelo::Veio`] da chapa.
 
 use modelo::PadraoMaterial;
 

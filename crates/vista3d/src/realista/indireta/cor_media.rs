@@ -30,8 +30,8 @@
 //! # Outros usos
 //!
 //! A mesma média dá a cor de um material sem cor cadastrada na Maquete e no painel do Pintar
-//! (`cor_na_cena`, em `cena.rs`): a média da foto, em luz linear, volta para sRGB ao guardar
-//! ([`cor_srgb`]). O preparo (`preparar_cores_das_fotos`, em `cena.rs`) enche este cache ao abrir o projeto, para
+//! (`cor_na_cena`, em `cena/materiais.rs`): a média da foto, em luz linear, volta para sRGB ao guardar
+//! ([`cor_srgb`]). O preparo (`preparar_cores_das_fotos`, em `cena/materiais.rs`) enche este cache ao abrir o projeto, para
 //! a primeira montagem não ler as fotos uma a uma.
 
 use std::collections::HashMap;

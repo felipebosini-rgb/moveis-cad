@@ -108,6 +108,9 @@ impl Painel {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Acao {
     Tecla(TeclaDoValor),
+    /// Um dígito do teclado físico: age como `Tecla`, mas o painel do ponto o deixa passar no toque duplo (ver
+    /// `tecla_passa_na_volta` em `parede.rs`).
+    TeclaFisica(TeclaDoValor),
     /// Escolhe o campo que o teclado mexe (abertura).
     Campo(usize),
     /// "Aplicar" da medida ou da abertura.
@@ -126,6 +129,14 @@ pub(super) enum Acao {
     DetalharParede,
     /// Um lado da grade "A tubulação passa por:" do ponto: liga ou desliga o caminho que começa nele.
     Lado(LadoDoTrecho),
+    /// "Faz curva" de um caminho do ponto gravado: abre a escolha do lado da curva (ou fecha).
+    FazCurva(LadoDoTrecho),
+    /// "Tirar curva" de um caminho do ponto gravado: tira a última curva.
+    TirarCurva(LadoDoTrecho),
+    /// Um lado da escolha "Vira para:": a curva vira para ele (`virar`).
+    Vira(LadoDoTrecho),
+    /// A medida do trecho `(caminho, índice)` do ponto gravado, para digitar.
+    Trecho(LadoDoTrecho, usize),
     /// "Apagar" da confirmação.
     ConfirmarApagar,
     /// "Medidas do móvel" do painel da peça: troca para o painel do móvel dela (M3b-2).

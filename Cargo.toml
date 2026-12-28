@@ -168,6 +168,7 @@ web-sys = { version = "0.3.107", default-features = false }
 # executor do CI 3,5x mais lento (o limite por arquivo do teste é 15 s). Como o teste roda duas vezes no Linux (normal e com
 # pilha reduzida), o 1 sai perdendo lá, e no Windows o ganho líquido é pequeno; o 2 fica. A compilação lenta do Windows foi
 # resolvida tirando o `leitor_dwg` do `cargo test --workspace` (job próprio no CI).
+# Desde 28/12/2026 a CI roda uma passada só; o nível não foi medido de novo.
 [profile.dev.package.acadrust]
 opt-level = 2
 
@@ -196,7 +197,7 @@ debug-assertions = false
 # Escolha do nível, medida (4 núcleos, Linux; compilação do pacote com os testes, e os três alvos somados):
 #   opt-level 1: compila em 56 s; os testes levam 109 s.
 #   opt-level 2: compila em 95 s; os testes levam 57 s (29 s depois de aliviar as contas do simulador). Como eles rodam
-# duas vezes no Linux, o 2 sai na frente.
+# duas vezes no Linux, o 2 sai na frente. Desde 28/12/2026 a CI roda uma passada só; o nível não foi medido de novo.
 [profile.dev.package.fabricacao]
 opt-level = 2
 

@@ -1,0 +1,7 @@
+# Exceções da trava de campos gravados (crates/arquivo/tests/campos_gravados.rs).
+# Use só quando a mudança NÃO estraga o projeto antigo: o campo é opcional e ausente não muda nada.
+# Uma linha por campo que mudou sem subir modelo::VERSAO_FORMATO:
+#   + <linha da lista> | motivo      (campo novo ou mudado)
+#   - <linha da lista> | motivo      (campo tirado)
+# O motivo tem pelo menos 15 caracteres. Mudança que afeta medida, chapa, ferragem, usinagem ou
+# desenho sobe a versão, e não entra aqui.

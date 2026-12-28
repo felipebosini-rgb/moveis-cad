@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use modelo::{Chapa, Fitas, Id, Movel, ObjetoLivre, Origem, Papel, Transformacao, Veio};
+use modelo::{Chapa, Fitas, Id, Movel, ObjetoLivre, Origem, Papel, Projeto, Transformacao, Veio};
 use modelo_livre::alvos::AlvoAresta;
 use modelo_livre::placa::{PecaDoDesenho, pecas_do_desenho};
 use modelo_livre::{AlvoRef, AlvosLivres, DVec3, ModeloLivre};
@@ -140,33 +140,7 @@ impl Sessao {
                 Some(movel.posicao)
             }
         };
-        // Cada linha marcada tem de ainda bater com o projeto: o material existe e tem a espessura da linha.
-        let mut pares: Vec<(&LinhaDeConversao, &ChapaSugerida)> =
-            Vec::with_capacity(marcadas.len());
-        for linha in &marcadas {
-            let chapa = linha.chapa.as_ref().ok_or(ErroVirarChapa::Mudou)?;
-            match &chapa.material {
-                MaterialDaLinha::DoProjeto(id) => {
-                    let serve = self
-                        .projeto
-                        .materiais()
-                        .obter(*id)
-                        .is_some_and(|m| m.e_chapa() && m.espessura() == Some(chapa.espessura));
-                    if !serve {
-                        return Err(ErroVirarChapa::Mudou);
-                    }
-                }
-                MaterialDaLinha::Provisorio {
-                    origem: Some(id), ..
-                } => {
-                    if self.projeto.materiais().obter(*id).is_none() {
-                        return Err(ErroVirarChapa::Mudou);
-                    }
-                }
-                MaterialDaLinha::Provisorio { origem: None, .. } => {}
-            }
-            pares.push((linha, chapa));
-        }
+        let pares = pares_da_conversao(&self.projeto, &marcadas)?;
         // A geometria que fica: o desenho sem as peças marcadas.
         let base = self.base_em_cache(objeto);
         let mut m = match &base {
@@ -176,26 +150,7 @@ impl Sessao {
                 .ok_or(ErroVirarChapa::NaoAbre)?,
         };
         let alvos = alvos_da_conversao(&m, &marcadas);
-        // `apagar` estende cada aresta à curva inteira (o mesmo id de curva e grupo): sem tirar a curva das arestas
-        // alvo, levaria as de fora da peça e as da outra peça que fica. A curva sai só da cópia `m`.
-        let arestas_alvo: Vec<u32> = alvos
-            .iter()
-            .filter_map(|a| match a {
-                AlvoRef::Aresta(id) => Some(*id),
-                _ => None,
-            })
-            .collect();
-        m.operar(Some(PRAZO_DA_ACAO), |modelo| {
-            for id in &arestas_alvo {
-                if let Some(e) = modelo.edges.get_mut(id) {
-                    e.curve = None;
-                }
-            }
-            Ok(())
-        })
-        .map_err(|erro| recusa(&erro.to_string()))?;
-        modelo_livre::desenho::apagar(&mut m, &alvos, Some(PRAZO_DA_ACAO))
-            .map_err(|erro| recusa(&erro.to_string()))?;
+        apagar_alvos(&mut m, &alvos)?;
         let desenho_acabou = m.vazio();
         let nova = if desenho_acabou {
             None
@@ -344,6 +299,64 @@ impl Sessao {
 /// A frase de recusa do núcleo, com " Nada foi alterado." no fim.
 fn recusa(frase: &str) -> ErroVirarChapa {
     ErroVirarChapa::Recusado(format!("{frase} Nada foi alterado."))
+}
+
+/// Tira `alvos` de `m`, do jeito da gravação. As curvas das arestas alvo saem antes: `apagar` estende cada aresta à
+/// curva inteira (o mesmo id de curva e grupo), e sem isso levaria as de fora da peça. A curva sai só de `m`.
+fn apagar_alvos(m: &mut ModeloLivre, alvos: &[AlvoRef]) -> Result<(), ErroVirarChapa> {
+    let arestas_alvo: Vec<u32> = alvos
+        .iter()
+        .filter_map(|a| match a {
+            AlvoRef::Aresta(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    m.operar(Some(PRAZO_DA_ACAO), |modelo| {
+        for id in &arestas_alvo {
+            if let Some(e) = modelo.edges.get_mut(id) {
+                e.curve = None;
+            }
+        }
+        Ok(())
+    })
+    .map_err(|erro| recusa(&erro.to_string()))?;
+    modelo_livre::desenho::apagar(m, alvos, Some(PRAZO_DA_ACAO))
+        .map_err(|erro| recusa(&erro.to_string()))?;
+    Ok(())
+}
+
+/// Cada linha marcada tem de ainda bater com o projeto: o material existe e tem a espessura da linha. Devolve o par
+/// (linha, chapa) de cada uma, na mesma ordem; a primeira que não bate é `Mudou`.
+fn pares_da_conversao<'a>(
+    projeto: &Projeto,
+    marcadas: &[&'a LinhaDeConversao],
+) -> Result<Vec<(&'a LinhaDeConversao, &'a ChapaSugerida)>, ErroVirarChapa> {
+    let mut pares: Vec<(&'a LinhaDeConversao, &'a ChapaSugerida)> =
+        Vec::with_capacity(marcadas.len());
+    for linha in marcadas {
+        let chapa = linha.chapa.as_ref().ok_or(ErroVirarChapa::Mudou)?;
+        match &chapa.material {
+            MaterialDaLinha::DoProjeto(id) => {
+                let serve = projeto
+                    .materiais()
+                    .obter(*id)
+                    .is_some_and(|m| m.e_chapa() && m.espessura() == Some(chapa.espessura));
+                if !serve {
+                    return Err(ErroVirarChapa::Mudou);
+                }
+            }
+            MaterialDaLinha::Provisorio {
+                origem: Some(id), ..
+            } => {
+                if projeto.materiais().obter(*id).is_none() {
+                    return Err(ErroVirarChapa::Mudou);
+                }
+            }
+            MaterialDaLinha::Provisorio { origem: None, .. } => {}
+        }
+        pares.push((linha, chapa));
+    }
+    Ok(pares)
 }
 
 /// Os alvos que saem com as peças marcadas: as faces delas, e as arestas com as duas pontas numa mesma peça marcada (do

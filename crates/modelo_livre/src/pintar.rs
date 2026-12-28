@@ -50,7 +50,8 @@ pub enum Quais {
 }
 
 /// Pinta as faces `faces` com a tinta (`None` tira a pintura). Ids repetidos contam uma vez; id que não é face é
-/// ignorado. Mudando o material, a colocação da imagem (`tex`) sai, porque era do material antigo.
+/// ignorado. Mudando o material, saem a colocação da imagem, as coordenadas e as cores
+/// por vértice (`tex`, `uv`, `uv2` e `vcol`), porque eram do material antigo.
 pub fn pintar(
     m: &mut ModeloLivre,
     faces: &[u32],

@@ -257,20 +257,22 @@ fn pintar_a_primeira_face(
     sai: Option<&str>,
     cela: &serde_json::Value,
 ) {
-    if let Some(modelo::Secao::Tabela(faces)) = o.geometria.secoes.get_mut("faces") {
-        let faces = std::sync::Arc::make_mut(faces);
-        let primeira = faces.keys().next().cloned().expect("uma face");
-        let mut valor = faces[&primeira].valor().expect("JSON da face");
-        valor["material"] = json!(nome);
-        faces.insert(primeira, modelo::ValorLivre::novo(valor));
+    let Some(modelo::Secao::Tabela(faces)) = o.geometria.secoes.get_mut("faces") else {
+        panic!("o exemplo tem a tabela de faces");
+    };
+    let faces = std::sync::Arc::make_mut(faces);
+    let primeira = faces.keys().next().cloned().expect("uma face");
+    let mut valor = faces[&primeira].valor().expect("JSON da face");
+    valor["material"] = json!(nome);
+    faces.insert(primeira, modelo::ValorLivre::novo(valor));
+    let Some(modelo::Secao::Tabela(materiais)) = o.geometria.secoes.get_mut("materials") else {
+        panic!("o exemplo tem a tabela de materiais");
+    };
+    let materiais = std::sync::Arc::make_mut(materiais);
+    if let Some(antigo) = sai {
+        materiais.remove(antigo);
     }
-    if let Some(modelo::Secao::Tabela(materiais)) = o.geometria.secoes.get_mut("materials") {
-        let materiais = std::sync::Arc::make_mut(materiais);
-        if let Some(antigo) = sai {
-            materiais.remove(antigo);
-        }
-        materiais.insert(nome.to_owned(), modelo::ValorLivre::novo(cela.clone()));
-    }
+    materiais.insert(nome.to_owned(), modelo::ValorLivre::novo(cela.clone()));
 }
 
 /// Pintar de A e depois de B, com queda no meio: a recuperação do diário leva o objeto ao estado de B, sem a

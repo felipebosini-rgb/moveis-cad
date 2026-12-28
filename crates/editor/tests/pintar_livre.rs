@@ -1875,7 +1875,7 @@ fn aparencias_do_objeto(s: &mut Sessao, id: modelo::Id<ObjetoLivre>) -> Vec<Stri
         .collect()
 }
 
-/// Sessão no modo Pintar com uma caixa solta, e o acervo de teste (um material e um céu).
+/// Sessão no modo Pintar com uma caixa solta, e o acervo de teste (dois materiais e um céu).
 fn sessao_com_caixa_e_acervo(
     pasta: &Pasta,
 ) -> (Sessao, Acervos, ModeloLivre, modelo::Id<ObjetoLivre>) {
@@ -1940,6 +1940,14 @@ fn p10_pintar_com_o_material_do_acervo_e_outro_passo_e_desfazer_em_dois() {
     );
     assert!(s.refazer().is_some());
     assert_eq!(s.balde(), Balde::Vazio);
+    // O refazer traz o material de volta, com a foto dele na sessão.
+    let foto = s
+        .projeto()
+        .obter(mat)
+        .expect("o material volta com o refazer")
+        .textura
+        .expect("o material tem a foto do acervo");
+    assert!(s.imagens_dos_materiais().get(&foto).is_some());
 }
 
 #[test]
@@ -1972,6 +1980,22 @@ fn p10_item_de_ceu_ou_inexistente_da_erro_e_nao_muda_o_balde() {
     };
     assert!(matches!(erro, ErroEdicao::Acervo(_)));
     assert_eq!(s.balde(), Balde::Vazio);
+
+    // Erro do céu com um material já no balde: ele continua, sem passo e sem material novo.
+    let (p, a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let (mut s, _id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(a));
+    let materiais_antes = s.projeto().materiais().len();
+    let erro = match s.por_acervo_no_balde(&acervo, "polyhaven/quarry_01") {
+        Ok(_) => panic!("céu não vira material no balde"),
+        Err(e) => e,
+    };
+    assert!(matches!(erro, ErroEdicao::Acervo(_)));
+    assert_eq!(s.balde(), Balde::Material(a));
+    assert_eq!(s.projeto().materiais().len(), materiais_antes);
+    assert!(s.desfazer().is_none(), "o erro não faz passo");
 
     let (p, a, _b) = projeto_com_dois_materiais();
     let mut m = ModeloLivre::novo();
@@ -2019,4 +2043,30 @@ fn p10_pintura_do_acervo_reaberta_sem_o_acervo_mostra_a_foto() {
             .iter()
             .any(|nome| nome == "Carvalho de teste")
     );
+
+    // A face pintada na sessão reaberta tem a foto (a textura de cor) e os bytes são os do acervo.
+    let cena = s2.cena_da_obra();
+    let objeto = cena
+        .objetos
+        .iter()
+        .find(|o| o.referencia == ReferenciaObjeto::ModeloLivre { objeto: id })
+        .expect("modelo livre na cena");
+    let face_com_foto = objeto
+        .malha
+        .aparencias
+        .iter()
+        .filter_map(|a| cena.aparencia(*a))
+        .any(|ap| ap.nome == "Carvalho de teste" && ap.textura_cor.is_some());
+    assert!(face_com_foto, "a face reaberta não tem a foto");
+    let foto = s2
+        .projeto()
+        .obter(mat)
+        .expect("o material reaberto")
+        .textura
+        .expect("o material reaberto tem a foto");
+    let bytes = s2
+        .imagens_dos_materiais()
+        .get(&foto)
+        .expect("a foto está na sessão reaberta");
+    assert_eq!(bytes.to_vec(), png(40), "a foto é a do acervo de teste");
 }

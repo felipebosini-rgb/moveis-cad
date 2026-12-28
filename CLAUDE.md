@@ -22,25 +22,21 @@ Rust 1.97. No Linux, instale `libfontconfig1-dev` e `pkg-config`. Exporte antes,
 export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 ```
 
-Durante o trabalho, rode só o pacote mexido (`cargo test -p <pacote> --locked`). Antes do PR, rode tudo o que se aplica:
+Durante o trabalho, rode só o pacote mexido (`cargo test -p <pacote> --locked`). Antes do PR, rode tudo o que se aplica. O `testar.py` roda os testes dos pacotes que a mudança afeta (os mexidos e os que dependem deles, inclusive os leitores), 4 programas por vez; a suíte inteira roda no GitHub a cada mescla, menos quando só mudam `.md` ou `docs/`. `--tudo` roda aqui todos os pacotes:
 
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --exclude openskp --exclude sketchcraft-core -- -D warnings
-cargo test --workspace --locked --no-fail-fast --exclude leitor_dwg --exclude leitor_ifc --exclude leitor_rvt
-cargo test -p leitor_dwg --locked   # mexeu nele, em cad2d, modelo, objetos, quantitativos ou importador
-cargo test -p leitor_ifc --locked   # mexeu nele, em modelo, chapas, ifc, quantitativos ou importador
-cargo test -p leitor_rvt --locked   # mexeu nele, em leitor_ifc ou modelo
+git fetch origin main && AXIORDOS_EXIGIR_GPU=1 python3 scripts/testar/testar.py   # sem placa, instale mesa-vulkan-drivers; --listar só mostra os pacotes
 rustup target add wasm32-unknown-unknown   # uma vez
 cargo check --locked --target wasm32-unknown-unknown -p modelo -p chapas -p importador -p vista3d -p editor -p cad2d -p arquivo -p catalogo -p fabricacao -p quantitativos -p ifc -p inspecao -p acervo -p web -p croqui -p croqui_movel
 cargo check --locked --target wasm32-unknown-unknown -p editor --no-default-features   # como no iPad
-AXIORDOS_EXIGIR_GPU=1 cargo test --locked -p vista3d -p editor   # precisa de mesa-vulkan-drivers sem placa
 cargo deny --locked check advisories licenses   # mexeu em dependência (cargo install --locked cargo-deny@0.22.3)
 ```
 
-Sem `AXIORDOS_EXIGIR_GPU=1` os testes de GPU passam em silêncio quando não há placa. Mexeu no DXF do `cad2d`: rode também a auditoria com ezdxf do `ci.yml` (ela não confere o DXF de corte, que é do `fabricacao`). Abrir o programa: `cargo run --release -p app`.
+Sem `AXIORDOS_EXIGIR_GPU=1` os testes de GPU passam em silêncio quando não há placa. O `testar.py` avisa "NÃO RODOU" do que precisa de uma chave: mexeu na leitura do Revit do `app`, rode também os dois `cargo test` do job `app_rvt` do `ci.yml`. Mexeu no DXF do `cad2d`: rode também a auditoria com ezdxf do `ci.yml` (ela não confere o DXF de corte, que é do `fabricacao`). Abrir o programa: `cargo run --release -p app`.
 
-Nunca apague, ignore ou afrouxe um teste para ele passar. Teste de tempo que falhou com a máquina ocupada: rode de novo sozinho antes de mexer no código.
+Nunca apague, ignore ou afrouxe um teste para ele passar. Teste de tempo que falhou com a máquina ocupada: rode de novo sozinho antes de mexer no código. Teste novo com limite de tempo de até 2 s entra na lista `SOZINHOS` do `testar.py`.
 
 ## Onde fica cada coisa
 
@@ -52,7 +48,7 @@ Nunca apague, ignore ou afrouxe um teste para ele passar. Teste de tempo que fal
 
 ## Regras que já custaram defeito
 
-- **Formato do arquivo.** Um programa antigo ignora campo que não conhece e o apaga ao salvar. Por isso, mudança que afete medida, chapa, ferragem, usinagem ou desenho sobe `modelo::VERSAO_FORMATO`, mesmo com campo opcional: a versão maior faz o programa antigo recusar o arquivo em vez de estragá-lo. Cada subida ganha a conversão em `crates/arquivo/src/conversao.rs` (projeto e diário) e um exemplo novo em `crates/arquivo/tests/dados/`. Só não sobe o campo opcional cuja perda não estraga o projeto (ex.: `Material::aparencia`), não gravado quando ausente. Na dúvida, sobe. Exemplos antigos nunca são regravados: eles provam que o projeto antigo do cliente ainda abre.
+- **Formato do arquivo.** Um programa antigo ignora campo que não conhece e o apaga ao salvar. Por isso, mudança que afete medida, chapa, ferragem, usinagem ou desenho sobe `modelo::VERSAO_FORMATO`, mesmo com campo opcional: a versão maior faz o programa antigo recusar o arquivo em vez de estragá-lo. Cada subida ganha a conversão em `crates/arquivo/src/conversao.rs` (projeto e diário) e um exemplo novo em `crates/arquivo/tests/dados/`. Só não sobe o campo opcional cuja perda não estraga o projeto (ex.: `Material::aparencia`), não gravado quando ausente. Na dúvida, sobe. `crates/arquivo/tests/campos_gravados.rs` falha quando um campo gravado muda sem a versão subir; se ele não estraga o projeto antigo, registre em `campos_gravados/excecoes.txt` com o motivo. Exemplos antigos nunca são regravados: eles provam que o projeto antigo do cliente ainda abre.
 - **Motor.** Mudança em `chapas` que possa alterar chapa, ferragem ou usinagem de uma receita, ou recurso novo que o motor gera, sobe `chapas::VERSAO_MOTOR`, com a linha explicando no comentário da constante.
 - Duas threads podem querer o mesmo número de versão: junte a `main` e confira antes de abrir o PR.
 - **Unidades.** Chapa e usinagem em `Medida` (micrômetros inteiros). Posição e malha em `f64`, milímetros, Z para cima.

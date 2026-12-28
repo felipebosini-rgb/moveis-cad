@@ -1927,6 +1927,14 @@ mod testes {
             importacao < dialogo,
             "o diálogo genérico precisa ser declarado depois (por cima) da tela de importação"
         );
+        // O diálogo genérico é o último elemento da raiz: depois dele, nenhum `if` no nível da raiz (4 espaços).
+        assert!(
+            !principal[dialogo..]
+                .lines()
+                .skip(1)
+                .any(|linha| linha.starts_with("    if ")),
+            "o diálogo genérico precisa ser o último elemento da raiz do principal.slint"
+        );
     }
 
     /// R1: um modelo com muitos nós. Destacar a raiz e pedir os ids a cada quadro da prévia não

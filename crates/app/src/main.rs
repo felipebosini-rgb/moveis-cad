@@ -57,6 +57,8 @@ mod dados_escritorio_teste;
 mod dados_escritorio_ui;
 mod dados_projeto_ui;
 mod decoracao_ui;
+#[cfg(test)]
+mod dialogo_na_frente_teste;
 mod edicao_livre_ui;
 mod edicao_movel_ui;
 mod eletro_ui;

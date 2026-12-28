@@ -1539,4 +1539,34 @@ mod testes {
         assert_eq!(ponto.altura, Some(1200.0));
         assert_eq!(ponto.cano, cano, "editar a altura não mexe no cano");
     }
+
+    #[test]
+    fn painel_mudando_a_altura_mantem_o_cano() {
+        let (mut sessao, _nivel, _comodo, parede) = sessao_com_sala();
+        let id = sessao
+            .criar_ponto(dados_do_ponto(parede, Some(900.0)))
+            .expect("o ponto cabe na parede");
+        let cano = vec![CaminhoDoCano {
+            trechos: vec![TrechoDoCano {
+                sentido: SentidoDoCano::Cima,
+                comprimento: None,
+            }],
+        }];
+        sessao
+            .aplicar_no_projeto(|projeto| {
+                projeto.transacao("cano do ponto", |tx| {
+                    tx.alterar(id, |q| q.cano = cano.clone())
+                })
+            })
+            .expect("o cano grava");
+
+        let mut valores = sessao.propriedades_do_ponto(id).expect("o ponto existe");
+        valores.altura = Some(1300.0);
+        sessao
+            .aplicar_propriedades_do_ponto(id, valores)
+            .expect("o painel muda a altura");
+        let ponto = sessao.projeto().pontos().obter(id).expect("o ponto existe");
+        assert_eq!(ponto.altura, Some(1300.0));
+        assert_eq!(ponto.cano, cano, "o painel não mexe no cano");
+    }
 }

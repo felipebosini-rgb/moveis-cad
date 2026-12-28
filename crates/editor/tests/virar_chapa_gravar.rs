@@ -1,14 +1,22 @@
 //! Virar chapa, a gravação (V2b, sentada A): a transação que troca o desenho pela chapa. Medidas inventadas, em
 //! milímetros; a tolerância é de 0,001 mm, salvo onde o teste diz outra. Os ajudantes são os de `tests/virar_chapa.rs`.
 
+use std::collections::BTreeSet;
+
+use arquivo::{Abertura, Configuracao as ConfigArquivo, Documento};
+use editor::Ferramenta;
+use editor::Modificadores;
 use editor::Sessao;
-use editor::virar_chapa::{Conversao, DestinoDaConversao, ErroVirarChapa};
+use editor::inferencia::mundo_de_metros;
+use editor::virar_chapa::{Conversao, DestinoDaConversao, ErroVirarChapa, ResultadoDaConversao};
 use modelo::{
-    Ambiente, Chapa, Etiqueta, Fitas, Id, Material, Medida, Movel, Nivel, ObjetoLivre, Origem,
-    Papel, Projeto, Receita, TipoMaterial, Transformacao, Veio,
+    Ambiente, CODIGO_A_DEFINIR_DESENHO, Chapa, Etiqueta, Fitas, Id, Material, Medida, Movel, Nivel,
+    ObjetoLivre, Origem, Papel, Projeto, Receita, TipoMaterial, Transformacao, Veio,
 };
+use modelo_livre::guias::guias;
 use modelo_livre::pintar::{Quais, Tinta, pintar};
-use modelo_livre::{AlvoRef, ModeloLivre, desenho, para_geometria, puxar};
+use modelo_livre::{AlvoRef, DVec3, ModeloLivre, de_geometria, desenho, para_geometria, puxar};
+use vista3d::ReferenciaObjeto;
 
 /// Ponto em milímetros, convertido para metros (o núcleo trabalha em metros).
 fn pm(x: f64, y: f64, z: f64) -> modelo_livre::DVec3 {
@@ -725,4 +733,487 @@ fn moveis_para_virar_chapa_so_os_livres_do_ambiente_em_ordem_de_numero() {
             .obter(c.moveis[0])
             .is_some_and(|mv| mv.ambiente == c.sala)
     );
+}
+
+/// Um ponto em metros do objeto (o mesmo que `pm`, sem a conversão para metros no argumento).
+fn v(x: f64, y: f64, z: f64) -> DVec3 {
+    DVec3::new(x, y, z)
+}
+
+/// Pinta as `faces` com o material `mat` do projeto.
+fn pinta_faces(m: &mut ModeloLivre, faces: &[u32], mat: Id<Material>) {
+    pintar(
+        m,
+        faces,
+        Some(&Tinta::do_projeto(mat, [10, 20, 30])),
+        Quais::Todas,
+        None,
+    )
+    .expect("pinta");
+}
+
+/// Põe uma caixa de `comp` × `larg` × `esp` mm, com o canto em (`x0`, 0, 0), e devolve as faces dela.
+fn caixa_em(m: &mut ModeloLivre, x0: f64, comp: f64, larg: f64, esp: f64) -> Vec<u32> {
+    let antes: BTreeSet<u32> = m.modelo().faces.keys().copied().collect();
+    let cantos = [
+        pm(x0, 0.0, 0.0),
+        pm(x0 + comp, 0.0, 0.0),
+        pm(x0 + comp, larg, 0.0),
+        pm(x0, larg, 0.0),
+    ];
+    let f = desenho::desenhar_retangulo(m, None, cantos, None)
+        .expect("retângulo")
+        .faces[0];
+    puxa_para_cima(m, f, esp);
+    m.modelo()
+        .faces
+        .keys()
+        .copied()
+        .filter(|f| !antes.contains(f))
+        .collect()
+}
+
+/// O objeto de um desenho novo no projeto da sessão `s`, na sala de `c` e com a geometria de `m`.
+fn outro_objeto_igual(
+    s: &Sessao,
+    sala: Id<Ambiente>,
+    m: &ModeloLivre,
+) -> (Projeto, Id<ObjetoLivre>) {
+    let mut p = s.projeto().clone();
+    let geometria = para_geometria(m).expect("geometria");
+    let (id, _) = p
+        .transacao("outro desenho igual", |tx| {
+            Ok(tx.inserir(ObjetoLivre {
+                ambiente: sala,
+                nome: "Caixa".into(),
+                posicao: posicao_de_teste(),
+                geometria: geometria.clone(),
+                etiquetas: vec![],
+            }))
+        })
+        .expect("objeto");
+    (p, id)
+}
+
+/// Os materiais do projeto de `s` que são provisórios (código "a definir do desenho").
+fn provisorios(s: &Sessao) -> Vec<Id<Material>> {
+    s.projeto()
+        .materiais()
+        .iter()
+        .filter(|(_, m)| m.codigo == CODIGO_A_DEFINIR_DESENHO)
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// O material de uma chapa gravada.
+fn material_da_chapa(s: &Sessao, chapa: Id<Chapa>) -> Id<Material> {
+    s.projeto().chapas().obter(chapa).expect("chapa").material
+}
+
+/// Converte o objeto de `c` inteiro num móvel novo e devolve o resultado.
+fn virar_tudo(c: &mut Cena) -> ResultadoDaConversao {
+    let conv = c
+        .sessao
+        .preparar_virar_chapa(c.objeto, None)
+        .expect("prepara");
+    c.sessao
+        .virar_chapa(&conv, DestinoDaConversao::MovelNovo)
+        .expect("vira chapa")
+}
+
+#[test]
+fn provisorios_um_por_origem_nome_espessura_e_veio_e_reusam_o_que_ja_existe() {
+    // MDF de 18 com cor (e sem veio): duas peças de 25 mm pintadas com ele, e uma terceira sem pintura.
+    let (p, ids) = projeto_com(vec![chapa("MDF", Medida::de_decimos(180), false)]);
+    let mut m = ModeloLivre::novo();
+    let a = caixa_em(&mut m, 0.0, 600.0, 400.0, 25.0);
+    let b = caixa_em(&mut m, 1000.0, 600.0, 400.0, 25.0);
+    caixa_em(&mut m, 2000.0, 600.0, 400.0, 25.0);
+    pinta_faces(&mut m, &a, ids[0]);
+    pinta_faces(&mut m, &b, ids[0]);
+    let mut c = cena(p, &m, posicao_de_teste(), vec![], None);
+    let r = virar_tudo(&mut c);
+
+    assert_eq!(provisorios(&c.sessao).len(), 2, "o do MDF e o sem material");
+    let do_mdf = c
+        .sessao
+        .projeto()
+        .materiais()
+        .obter(material_da_chapa(&c.sessao, r.chapas[0]))
+        .expect("material");
+    assert_eq!(do_mdf.codigo, CODIGO_A_DEFINIR_DESENHO);
+    assert_eq!(do_mdf.nome, "Desenho · MDF · 25 mm (a definir)");
+    assert_eq!(do_mdf.cor, Some([10, 20, 30]), "a cor do MDF");
+    assert_eq!(do_mdf.textura, None);
+    assert_eq!(do_mdf.aparencia, None);
+    let sem = c
+        .sessao
+        .projeto()
+        .materiais()
+        .obter(material_da_chapa(&c.sessao, r.chapas[2]))
+        .expect("material");
+    assert_eq!(sem.nome, "Desenho · Sem material · 25 mm (a definir)");
+    assert_eq!(sem.cor, None);
+
+    // Outro desenho igual, no mesmo projeto: reusa os dois, e não cria mais material.
+    let (p2, objeto2) = outro_objeto_igual(&c.sessao, c.sala, &m);
+    let mut s2 = Sessao::com_projeto(p2);
+    let conv2 = s2.preparar_virar_chapa(objeto2, None).expect("prepara");
+    let r2 = s2
+        .virar_chapa(&conv2, DestinoDaConversao::MovelNovo)
+        .expect("vira");
+    assert_eq!(
+        provisorios(&s2).len(),
+        2,
+        "o desenho igual não cria material novo"
+    );
+    assert_eq!(
+        material_da_chapa(&s2, r2.chapas[0]),
+        material_da_chapa(&c.sessao, r.chapas[0])
+    );
+    assert_eq!(
+        material_da_chapa(&s2, r2.chapas[2]),
+        material_da_chapa(&c.sessao, r.chapas[2])
+    );
+
+    // Dois materiais de origem com o mesmo nome e cores diferentes: dois provisórios, com nomes diferentes.
+    let (p, ids) = projeto_com(vec![
+        chapa("MDF", Medida::de_decimos(180), false),
+        Material {
+            codigo: "MDF-2".into(),
+            cor: Some([200, 0, 0]),
+            ..chapa("MDF", Medida::de_decimos(180), false)
+        },
+    ]);
+    let mut m = ModeloLivre::novo();
+    let a = caixa_em(&mut m, 0.0, 600.0, 400.0, 25.0);
+    let b = caixa_em(&mut m, 1000.0, 600.0, 400.0, 25.0);
+    pinta_faces(&mut m, &a, ids[0]);
+    pinta_faces(&mut m, &b, ids[1]);
+    let mut c = cena(p, &m, posicao_de_teste(), vec![], None);
+    let r = virar_tudo(&mut c);
+    let nomes: Vec<String> = provisorios(&c.sessao)
+        .into_iter()
+        .map(|id| {
+            c.sessao
+                .projeto()
+                .materiais()
+                .obter(id)
+                .expect("material")
+                .nome
+                .clone()
+        })
+        .collect();
+    assert_eq!(nomes.len(), 2, "dois de origem diferente: {nomes:?}");
+    assert_ne!(nomes[0], nomes[1], "com nomes diferentes");
+    assert_ne!(
+        material_da_chapa(&c.sessao, r.chapas[0]),
+        material_da_chapa(&c.sessao, r.chapas[1])
+    );
+
+    // Veio diferente (mesmo nome, mesma cor): outro material.
+    let (p, ids) = projeto_com(vec![
+        Material {
+            codigo: "MDF-VEIO".into(),
+            ..chapa("MDF", Medida::de_decimos(180), true)
+        },
+        Material {
+            codigo: "MDF-SEM".into(),
+            ..chapa("MDF", Medida::de_decimos(180), false)
+        },
+    ]);
+    let mut m = ModeloLivre::novo();
+    let a = caixa_em(&mut m, 0.0, 600.0, 400.0, 25.0);
+    let b = caixa_em(&mut m, 1000.0, 600.0, 400.0, 25.0);
+    pinta_faces(&mut m, &a, ids[0]);
+    pinta_faces(&mut m, &b, ids[1]);
+    let mut c = cena(p, &m, posicao_de_teste(), vec![], None);
+    let r = virar_tudo(&mut c);
+    let com_veio: Vec<bool> = provisorios(&c.sessao)
+        .into_iter()
+        .map(|id| {
+            matches!(
+                c.sessao
+                    .projeto()
+                    .materiais()
+                    .obter(id)
+                    .expect("material")
+                    .tipo,
+                TipoMaterial::Chapa { tem_veio: true, .. }
+            )
+        })
+        .collect();
+    assert_eq!(com_veio.len(), 2, "veio diferente cria outro material");
+    assert!(
+        com_veio.contains(&true) && com_veio.contains(&false),
+        "{com_veio:?}"
+    );
+    assert_ne!(
+        material_da_chapa(&c.sessao, r.chapas[0]),
+        material_da_chapa(&c.sessao, r.chapas[1])
+    );
+}
+
+#[test]
+fn gravar_e_abrir_devolve_o_movel_as_chapas_e_os_materiais_iguais() {
+    let (p, ids) = projeto_com(vec![chapa("MDF", Medida::de_decimos(180), false)]);
+    let mut m = caixa(600.0, 400.0, 25.0);
+    pinta_tudo(&mut m, ids[0]);
+    let mut c = cena(p, &m, posicao_de_teste(), vec![], None);
+    let r = virar_tudo(&mut c);
+    let s = &c.sessao;
+    let materiais: Vec<Id<Material>> = provisorios(s);
+    let movel_antes =
+        serde_json::to_string(s.projeto().moveis().obter(r.movel).expect("móvel")).expect("texto");
+    let chapas_antes: Vec<String> = r
+        .chapas
+        .iter()
+        .map(|id| {
+            serde_json::to_string(s.projeto().chapas().obter(*id).expect("chapa")).expect("texto")
+        })
+        .collect();
+    let materiais_antes: Vec<String> = materiais
+        .iter()
+        .map(|id| {
+            serde_json::to_string(s.projeto().materiais().obter(*id).expect("material"))
+                .expect("texto")
+        })
+        .collect();
+
+    let pasta = std::env::temp_dir().join(format!(
+        "axiordos-virar-chapa-{}-{}",
+        std::process::id(),
+        modelo::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&pasta).expect("pasta temporária");
+    let caminho = pasta.join("obra.axarq");
+    let mut doc = Documento::novo(s.projeto(), ConfigArquivo::padrao()).expect("doc novo");
+    doc.salvar_como(&caminho, s.projeto()).expect("salvar");
+    doc.fechar().expect("fechar o documento que gravou");
+    let aberto = match Documento::abrir(&caminho, ConfigArquivo::padrao()).expect("abrir") {
+        Abertura::Aberto(a) => a,
+        _ => panic!("esperava Abertura::Aberto"),
+    };
+    let lido = aberto.projeto;
+    let _ = std::fs::remove_dir_all(&pasta);
+
+    assert_eq!(
+        serde_json::to_string(lido.moveis().obter(r.movel).expect("móvel")).expect("texto"),
+        movel_antes
+    );
+    for (id, antes) in r.chapas.iter().zip(&chapas_antes) {
+        assert_eq!(
+            serde_json::to_string(lido.chapas().obter(*id).expect("chapa")).expect("texto"),
+            *antes
+        );
+    }
+    for (id, antes) in materiais.iter().zip(&materiais_antes) {
+        assert_eq!(
+            serde_json::to_string(lido.materiais().obter(*id).expect("material")).expect("texto"),
+            *antes
+        );
+    }
+}
+
+#[test]
+fn linha_solta_presa_por_uma_ponta_fica_e_aresta_que_divide_a_face_sai_junto() {
+    // Uma linha com uma ponta no canto de cima da caixa e a outra fora dela: a peça sai, a linha fica.
+    let mut m = caixa(600.0, 400.0, 18.0);
+    desenho::desenhar_linha(
+        &mut m,
+        None,
+        pm(0.0, 0.0, 18.0),
+        pm(-300.0, -300.0, 40.0),
+        None,
+    )
+    .expect("linha solta");
+    let mut c = cena(projeto_com(vec![]).0, &m, posicao_de_teste(), vec![], None);
+    let r = virar_tudo(&mut c);
+    assert!(!r.desenho_acabou, "a linha solta fica no desenho");
+    let o = c
+        .sessao
+        .projeto()
+        .modelos_livres()
+        .obter(c.objeto)
+        .expect("o objeto fica com a linha");
+    let (depois, _) = de_geometria(&o.geometria).expect("abre");
+    assert_eq!(depois.modelo().edges.len(), 1, "só a linha solta sobra");
+    let pontas: Vec<DVec3> = depois.modelo().vertices.values().map(|v| v.p).collect();
+    assert!(
+        pontas
+            .iter()
+            .any(|p| (*p - v(-0.3, -0.3, 0.04)).length() < 1e-9),
+        "a ponta de fora fica"
+    );
+
+    // A aresta que divide a face de cima sai junto com a peça: o desenho acaba.
+    let mut m = caixa(600.0, 400.0, 18.0);
+    desenho::desenhar_linha(
+        &mut m,
+        None,
+        pm(0.0, 200.0, 18.0),
+        pm(600.0, 200.0, 18.0),
+        None,
+    )
+    .expect("divisória");
+    let mut c = cena(projeto_com(vec![]).0, &m, posicao_de_teste(), vec![], None);
+    let r = virar_tudo(&mut c);
+    assert!(r.desenho_acabou, "a divisória sai com a peça");
+}
+
+/// Entra no modo de edição do objeto, como o duplo clique da pessoa; o enquadramento é o da seleção.
+fn entrar_na_edicao(s: &mut Sessao, objeto: Id<ObjetoLivre>) {
+    let cid = s
+        .cena()
+        .id_de(ReferenciaObjeto::ModeloLivre { objeto })
+        .expect("o modelo livre está na cena");
+    s.duplo_clique(cid);
+    assert_eq!(
+        s.editando_livre(),
+        Some(objeto),
+        "o duplo clique entra no modo"
+    );
+    s.enquadrar_selecao();
+}
+
+/// O pixel de um ponto (em metros, no objeto) na vista da sessão.
+fn pixel_do_ponto(s: &mut Sessao, objeto: Id<ObjetoLivre>, p_m: DVec3) -> (f64, f64) {
+    let o = s.projeto().modelos_livres().obter(objeto).expect("objeto");
+    let t = vista3d::cena::posicao_do_modelo_livre(s.projeto(), o);
+    let mm = mundo_de_metros(&t, p_m);
+    let (w, h) = s.viewport();
+    let matriz = s.camera_vista().matriz_visao_projecao(w / h);
+    let (x, y, _) = vista3d::projetar_com(&matriz, mm, w, h).expect("ponto visível");
+    (x, y)
+}
+
+/// Move o cursor até o ponto e clica nele, como a tela.
+fn clicar_no_ponto(s: &mut Sessao, objeto: Id<ObjetoLivre>, p_m: DVec3) {
+    let (x, y) = pixel_do_ponto(s, objeto, p_m);
+    s.fita_mover(x, y);
+    let cid = s
+        .cena()
+        .id_de(ReferenciaObjeto::ModeloLivre { objeto })
+        .expect("o modelo livre está na cena");
+    s.clicar_em(cid, x, y, Modificadores::default());
+}
+
+#[test]
+fn desfazer_leva_o_projeto_de_volta_byte_a_byte_nos_quatro_casos() {
+    for (nome, em_edicao, parte) in [
+        ("desenho inteiro, fora do modo", false, false),
+        ("desenho inteiro, no modo", true, false),
+        ("uma peça, fora do modo", false, true),
+        ("uma peça, no modo", true, true),
+    ] {
+        let mut c = cena(
+            projeto_com(vec![]).0,
+            &tres_caixas(),
+            posicao_de_teste(),
+            vec![],
+            None,
+        );
+        c.sessao.definir_viewport(1000.0, 800.0);
+        let objeto = c.objeto;
+        let s = &mut c.sessao;
+        if em_edicao {
+            entrar_na_edicao(s, objeto);
+        }
+        let todas = s.preparar_virar_chapa(objeto, None).expect("prepara");
+        let primeira = todas.linhas()[0].faces[0];
+        let alvos: Option<Vec<AlvoRef>> = match (parte, em_edicao) {
+            (false, _) => None,
+            (true, false) => Some(vec![AlvoRef::Face(primeira)]),
+            (true, true) => {
+                clicar_no_ponto(s, objeto, v(0.3, 0.2, 0.018));
+                let escolhidos = s.escolhidos_livres();
+                assert!(!escolhidos.is_empty(), "{nome}: o clique escolhe a peça");
+                Some(escolhidos)
+            }
+        };
+        let conv = s
+            .preparar_virar_chapa(objeto, alvos.as_deref())
+            .expect("prepara a conversão");
+        assert_eq!(conv.linhas().len(), if parte { 1 } else { 3 }, "{nome}");
+        let antes = texto_do_projeto(s);
+        let pode_antes = s.pode_desfazer();
+        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo)
+            .expect("vira chapa");
+        let depois = texto_do_projeto(s);
+        assert_ne!(depois, antes, "{nome}: a conversão mudou o projeto");
+
+        assert_eq!(s.desfazer().as_deref(), Some("Virar chapa"), "{nome}");
+        assert_eq!(
+            texto_do_projeto(s),
+            antes,
+            "{nome}: desfazer devolve o projeto igual"
+        );
+        assert_eq!(
+            s.pode_desfazer(),
+            pode_antes,
+            "{nome}: não sobra passo a mais"
+        );
+
+        assert_eq!(s.refazer().as_deref(), Some("Virar chapa"), "{nome}");
+        assert_eq!(
+            texto_do_projeto(s),
+            depois,
+            "{nome}: refazer leva ao mesmo projeto"
+        );
+    }
+}
+
+#[test]
+fn com_linha_guia_antes_da_conversao_cada_desfazer_tira_um_passo() {
+    let mut c = cena(
+        projeto_com(vec![]).0,
+        &caixa(600.0, 400.0, 18.0),
+        posicao_de_teste(),
+        vec![],
+        None,
+    );
+    c.sessao.definir_viewport(1000.0, 800.0);
+    let objeto = c.objeto;
+    let s = &mut c.sessao;
+    entrar_na_edicao(s, objeto);
+    let antes_da_guia = texto_do_projeto(s);
+
+    // Dois cliques com a fita métrica sobre a face de cima guardam uma guia (um passo).
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    clicar_no_ponto(s, objeto, v(0.2, 0.1, 0.018));
+    clicar_no_ponto(s, objeto, v(0.4, 0.3, 0.018));
+    let com_guia = texto_do_projeto(s);
+    assert_ne!(com_guia, antes_da_guia, "a fita guarda a guia");
+    let contar_guias = |s: &Sessao| -> usize {
+        let o = s.projeto().modelos_livres().obter(objeto).expect("objeto");
+        let (m, _) = de_geometria(&o.geometria).expect("abre");
+        guias(m.modelo()).len()
+    };
+    assert_eq!(contar_guias(s), 1, "uma guia");
+
+    let conv = s.preparar_virar_chapa(objeto, None).expect("prepara");
+    s.virar_chapa(&conv, DestinoDaConversao::MovelNovo)
+        .expect("vira chapa");
+    let depois = texto_do_projeto(s);
+
+    assert_eq!(s.desfazer().as_deref(), Some("Virar chapa"));
+    assert_eq!(
+        texto_do_projeto(s),
+        com_guia,
+        "o primeiro desfazer tira só a conversão"
+    );
+    assert_eq!(contar_guias(s), 1, "a guia continua");
+
+    assert!(s.desfazer().is_some(), "o segundo desfazer tira a guia");
+    assert_eq!(
+        texto_do_projeto(s),
+        antes_da_guia,
+        "o segundo desfazer tira só a guia"
+    );
+    assert_eq!(contar_guias(s), 0);
+
+    assert!(s.refazer().is_some());
+    assert_eq!(texto_do_projeto(s), com_guia);
+    assert!(s.refazer().is_some());
+    assert_eq!(texto_do_projeto(s), depois);
 }

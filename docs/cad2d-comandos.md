@@ -30,7 +30,9 @@ colchetes `[Desfazer/Fechar]` e o valor de agora entre `< >`.
 
 Mouse na planta: o esquema escolhido na primeira abertura vale (AutoCAD: botão do meio desloca, roda
 dá zoom no cursor, duplo clique do meio enquadra tudo; SketchUp: o dele). Botão esquerdo: marca o ponto
-(já com a captura) ou seleciona, e arrastar sobre um objeto selecionado pega a alça.
+(já com a captura) ou seleciona, e arrastar sobre um objeto selecionado pega a alça. O ponto de
+instalação se move arrastando: selecione-o antes e arraste pelo símbolo (o de parede corre pela
+própria parede; o de piso e de forro anda dentro do cômodo). Com `M` ele também se move.
 
 ## Desenhar
 
@@ -52,7 +54,7 @@ dá zoom no cursor, duplo clique do meio enquadra tudo; SketchUp: o dele). Botã
 
 | Apelido | Comando | O que pede |
 |---|---|---|
-| `M` | Mover | Objetos (Enter), ponto base `[Deslocamento]`, segundo ponto |
+| `M` | Mover | Objetos (Enter), ponto base `[Deslocamento]`, segundo ponto. O ponto de instalação anda na parede dele (para fora dela, recusa) ou no piso e no forro (para fora do cômodo, recusa) |
 | `CO` (`CP`) | Copiar | Objetos, ponto base `[Deslocamento/mOdo]`, segundo ponto (repete até Enter) |
 | `RO` | Girar | Objetos, ponto base, ângulo |
 | `SC` | Escalar | Objetos, ponto base, fator (recusa se algum objeto passaria de 1e9 mm) |

@@ -101,6 +101,8 @@ mod planta_simples;
 mod planta_teste;
 mod planta_ui;
 #[cfg(test)]
+mod ponto_de_instalacao_teste;
+#[cfg(test)]
 mod prancha_carimbo_teste;
 #[cfg(any(test, debug_assertions))]
 mod prancha_teste;
@@ -2423,6 +2425,25 @@ fn main() {
             e.planta
                 .escolher_opcao(&mut e.projeto.sessao, letra.as_str());
         }
+        depois_da_planta(&app, e);
+    });
+    // A faixa do ponto de instalação (só na aba Planta): o tipo e a altura do próximo ponto.
+    ligar!(on_planta_ponto_escolher_tipo, |app, e, indice| {
+        if na_prancha(e) {
+            return;
+        }
+        e.planta
+            .escolher_tipo_do_ponto(&mut e.projeto.sessao, indice);
+        depois_da_planta(&app, e);
+    });
+    ligar!(on_planta_ponto_editar_altura, |app, e, texto| {
+        if na_prancha(e) {
+            return;
+        }
+        let aviso = e
+            .planta
+            .editar_altura_do_ponto(&mut e.projeto.sessao, texto.as_str());
+        app.set_planta_ponto_aviso(aviso.into());
         depois_da_planta(&app, e);
     });
     ligar!(on_planta_executar, |app, e, id| {

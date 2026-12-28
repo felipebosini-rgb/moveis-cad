@@ -49,6 +49,7 @@ pub mod linha;
 pub mod maquina;
 pub mod modos;
 pub mod mundo;
+pub mod ponto_tecnico;
 pub mod quadro;
 pub mod seletor;
 pub mod verbos;
@@ -69,7 +70,7 @@ use modelo::{Ambiente, Desenho2D, Entidade2D, Id, Nivel, Ponto2D};
 pub use alvo::AlvoDaEdicao;
 pub use ferramentas::Ferramenta2D;
 pub use linha::{Linha, LinhaDeComando, TipoDeLinha};
-pub use maquina::{ParametrosDaAbertura, ParametrosDeConstrucao};
+pub use maquina::{ParametrosDaAbertura, ParametrosDeConstrucao, ParametrosDoPonto};
 pub use modos::{EntradaDinamica, MIRA_MAXIMA, MIRA_PADRAO, Modos, TeclaDeComando};
 pub use mundo::{
     Aplicado, DestinoDoLote, Executado, Mundo, Sentido, TopoDaSessao, executar_lote,

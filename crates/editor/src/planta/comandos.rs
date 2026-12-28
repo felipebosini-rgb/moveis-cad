@@ -134,13 +134,23 @@ impl Planta {
             return;
         }
         if verbo.modifica()
-            && let Some(recusa) = if matches!(verbo, Verbo::Parede | Verbo::Abertura) {
+            && let Some(recusa) = if matches!(
+                verbo,
+                Verbo::Parede | Verbo::Abertura | Verbo::PontoDeInstalacao
+            ) {
                 self.recusa_de_construcao()
             } else {
                 self.recusa_de_edicao_fora_da_planta()
             }
         {
             self.linha.erro(recusa);
+            self.linha.pedir("Comando:");
+            return;
+        }
+        // O ponto aparece só na planta gerada: no desenho livre a recusa vem já no começo do comando.
+        if verbo == Verbo::PontoDeInstalacao && self.escopo_da_tela().is_none() {
+            self.linha
+                .erro("Escolha a Planta no seletor: no desenho livre o ponto não aparece.");
             self.linha.pedir("Comando:");
             return;
         }
@@ -595,6 +605,17 @@ impl Planta {
             },
             Acao::Abertura(p) => match self.criar_abertura(mundo, &p) {
                 Ok(m) => self.linha.info(m),
+                Err(e) => self.linha.erro(e),
+            },
+            Acao::PontoDeInstalacao(ponto) => match self.criar_ponto_de_instalacao(mundo, ponto) {
+                Ok(m) => {
+                    // Um passo de desfazer por ponto: o comando continua e o Ctrl+Z tira só o último.
+                    let topo = mundo.historico.id_do_topo();
+                    if let Some(maq) = self.maquina.as_mut() {
+                        maq.contar_gravada(topo);
+                    }
+                    self.linha.info(m);
+                }
                 Err(e) => self.linha.erro(e),
             },
         }

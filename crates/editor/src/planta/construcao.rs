@@ -22,14 +22,18 @@
 //! referência. Janela e vão ficam sem sentido (`None`).
 
 use modelo::{
-    Abertura, Ambiente, Id, LadoReferencia, Nivel, Parede, Ponto2D, PontoPlanta, Projeto,
-    SentidoAbertura, TipoAbertura,
+    Abertura, Ambiente, ApoioDoPonto, Id, LadoReferencia, Nivel, Parede, Ponto, Ponto2D,
+    PontoPlanta, Projeto, SentidoAbertura, TipoAbertura, TipoDePonto,
 };
 
-use super::maquina::{MudancaDeParametro, PedidoDeAbertura, PedidoDeParede, limites};
+use super::maquina::{
+    MudancaDeParametro, ParametrosDoPonto, PedidoDeAbertura, PedidoDeParede, limites,
+};
+use super::ponto_tecnico::{apoio_do_clique, conferir_altura};
 use super::seletor::{escopo_padrao, paredes_do_escopo};
 use super::vista::QueMostrar;
-use super::{Mundo, Planta};
+use super::{Mundo, Planta, Verbo};
+use crate::selecao::{Item, ModoSelecao};
 use crate::sessao::nome_de_ambiente_sugerido;
 use cad2d::vistas::Escopo;
 
@@ -78,11 +82,12 @@ impl Planta {
             MudancaDeParametro::Espessura(v) => self.construcao.espessura = v,
             MudancaDeParametro::Altura(v) => self.construcao.altura = v,
             MudancaDeParametro::Abertura(p) => self.construcao.abertura = p,
+            MudancaDeParametro::Ponto(p) => self.construcao.ponto = p,
         }
     }
 
     /// O nível da planta gerada na tela (`None`: não há planta gerada, o desenho livre vale).
-    fn escopo_da_tela(&self) -> Option<Escopo> {
+    pub(super) fn escopo_da_tela(&self) -> Option<Escopo> {
         match self.que_mostrar {
             QueMostrar::Planta(escopo) => Some(escopo),
             _ => None,
@@ -409,5 +414,78 @@ impl Planta {
             "{criada} a {} mm do início da parede.",
             cad2d::comandos::numero_em_texto(posicao)
         ))
+    }
+}
+
+impl Planta {
+    /// Põe o tipo e a altura do ponto de instalação de agora. Se o comando `PTO` está ativo, o pedido é
+    /// refeito (a tela pode trocar os dois no meio do comando). Altura não finita, negativa ou acima de
+    /// 20000 mm vira `None`; se nada muda, não faz nada.
+    pub fn definir_ponto_novo(&mut self, tipo: TipoDePonto, altura: Option<f64>) {
+        let altura =
+            altura.filter(|a| a.is_finite() && *a >= 0.0 && *a <= limites::ALTURA_DO_PONTO.1);
+        let novo = ParametrosDoPonto { tipo, altura };
+        if self.construcao.ponto == novo {
+            return;
+        }
+        self.construcao.ponto = novo;
+        if self.comando_ativo() == Some(Verbo::PontoDeInstalacao) {
+            self.pedir_de_novo();
+        }
+    }
+
+    /// Cria o ponto de instalação no clique `clique`, numa transação só (um passo de desfazer). A
+    /// recusa e a mensagem de cada caso estão aqui; o passo é contado no comando por quem chama.
+    pub(super) fn criar_ponto_de_instalacao(
+        &mut self,
+        mundo: &mut Mundo<'_>,
+        clique: Ponto2D,
+    ) -> Result<String, String> {
+        if let Some(recusa) = self.recusa_de_construcao() {
+            return Err(recusa);
+        }
+        let Some(escopo) = self.escopo_da_tela() else {
+            return Err(
+                "Escolha a Planta no seletor: no desenho livre o ponto não aparece.".to_owned(),
+            );
+        };
+        let ParametrosDoPonto { tipo, altura } = self.construcao.ponto;
+        let tolerancia = self.meio_lado();
+        let apoio = apoio_do_clique(mundo.projeto, escopo, tipo, clique, tolerancia)?;
+        conferir_altura(mundo.projeto, &apoio, altura)?;
+        let nome_do_comodo = |id| {
+            mundo
+                .projeto
+                .comodos()
+                .obter(id)
+                .map_or(String::new(), |c| c.nome.clone())
+        };
+        let onde = match &apoio {
+            ApoioDoPonto::Parede { .. } => "na parede".to_owned(),
+            ApoioDoPonto::Piso { comodo, .. } => format!("no piso de {}", nome_do_comodo(*comodo)),
+            ApoioDoPonto::Forro { comodo, .. } => {
+                format!("no forro de {}", nome_do_comodo(*comodo))
+            }
+        };
+        let fase = self.construcao.fase;
+        let id = mundo.transacao("Criar ponto", move |tx| {
+            Ok(tx.inserir(Ponto {
+                tipo,
+                apoio,
+                altura,
+                cano: Vec::new(),
+                circuito: None,
+                observacao: String::new(),
+                fase,
+                etiquetas: Vec::new(),
+            }))
+        })?;
+        self.mudancas += 1;
+        if let Some(selecao) = mundo.selecao_do_modelo.as_deref_mut() {
+            selecao.limpar();
+            selecao.clicar_objeto_do_modelo(Item::Ponto(id), ModoSelecao::Somar);
+        }
+        self.selecao.limpar();
+        Ok(format!("{}: ponto criado {onde}.", tipo.nome()))
     }
 }

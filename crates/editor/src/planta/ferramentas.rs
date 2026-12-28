@@ -49,6 +49,7 @@ pub enum Ferramenta2D {
     Pan,
     Parede,
     Abertura,
+    PontoDeInstalacao,
 }
 
 impl Ferramenta2D {
@@ -93,6 +94,7 @@ impl Ferramenta2D {
         Ferramenta2D::Pan,
         Ferramenta2D::Parede,
         Ferramenta2D::Abertura,
+        Ferramenta2D::PontoDeInstalacao,
     ];
 
     /// O verbo que o botão roda.
@@ -138,6 +140,7 @@ impl Ferramenta2D {
             F::Pan => Verbo::Pan,
             F::Parede => Verbo::Parede,
             F::Abertura => Verbo::Abertura,
+            F::PontoDeInstalacao => Verbo::PontoDeInstalacao,
         }
     }
 
@@ -158,6 +161,7 @@ impl Ferramenta2D {
             F::Zoom => "Zoom",
             F::Parede => "Parede",
             F::Abertura => "Abertura",
+            F::PontoDeInstalacao => "Ponto de instalação",
             F::IgualarPropriedades => "Igualar propriedades",
             _ => self.verbo().nome(),
         }
@@ -206,6 +210,7 @@ impl Ferramenta2D {
             F::Pan => "pan",
             F::Parede => "parede",
             F::Abertura => "abertura",
+            F::PontoDeInstalacao => "ponto-de-instalacao",
         }
     }
 

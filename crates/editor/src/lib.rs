@@ -78,6 +78,7 @@ pub mod sessao;
 pub use sessao::{Balde, MaterialParaPintar};
 pub mod simplificacao_bloco;
 mod vaos_largos;
+pub mod virar_chapa;
 
 pub use abas::{Aba, AreaDeVistas};
 pub use camera::{Camera, TipoProjecao, VistaPronta};
@@ -133,11 +134,11 @@ pub use sessao::{
     ErroModeloLivre, ErroQuarentena, EstadoDoArremate, EstadoDoTamponamento,
     FOLGA_PADRAO_DO_ARREMATE_MM, FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta, ItemBlocoComProblema,
     LEITURAS_SEGUIDAS_FUSIVEL, LIMIAR_AMOSTRAS_FUSIVEL, LIMIAR_PERCENTUAL_FUSIVEL,
-    LIMITE_DE_POSICAO_MM, LaudoPendente, LimitesDeDecoracao, LuminariaDaCena,
+    LIMITE_DE_POSICAO_MM, LaudoPendente, LimitesDeDecoracao, LugarDoPonto, LuminariaDaCena,
     ObjetoDoAcervoPreparado, PASSO_DE_GIRO_DECORACAO_GRAUS, PIXELS_POR_PASSO_DE_ZOOM,
     POTENCIA_LUMINARIA_PADRAO_LM, PainelDoCabideiro, PedidoDeImportacao, PropriedadesDaAbertura,
-    PropriedadesDaParede, PuloDeModelo, ResultadoCorrecaoBloco, ResumoDosCodigos,
-    SaidaCorrecaoBloco, Sessao, SuspeitoDoRender, TEMPERATURA_LUMINARIA_PADRAO_K,
+    PropriedadesDaParede, PropriedadesDoPonto, PuloDeModelo, ResultadoCorrecaoBloco,
+    ResumoDosCodigos, SaidaCorrecaoBloco, Sessao, SuspeitoDoRender, TEMPERATURA_LUMINARIA_PADRAO_K,
     TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame, buscar_recurso_por_impressao_de_geometria,
     deduplicar_recurso_por_geometria, estourou_limiar_fusivel,
 };

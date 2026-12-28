@@ -23,6 +23,9 @@ use crate::movel_tocado::{
 };
 use crate::peca_tocada::{NAO_CABE_DIVISORIA, NAO_CABE_PRATELEIRA, PainelDaPeca};
 use crate::ponto_da_parede::{ATE_O_CENTRO, CampoDoPonto, GRUPOS_DE_TIPOS, PainelDoPonto};
+use crate::tubulacao::{
+    LADOS, NAO_INFORMADO, TITULO, caminho_por_extenso, nome_do_lado, pergunta_de_tirar,
+};
 
 use super::painel::{Acao, Quando, botao, moldura, teclado};
 
@@ -355,6 +358,16 @@ fn conteudo_do_ponto(
         .map(|texto| view! { <p class="painel-erro" role="alert">{texto}</p> });
     let aviso = aviso_do_miolo(recado, ponto.aviso.as_ref());
     let com_aviso = aviso.is_some();
+    // Com a pergunta "Tirar o caminho…" na tela, o miolo mostra só o erro, o recado e a pergunta.
+    if let Some(lado) = ponto.tirando {
+        let curvas = ponto.caminho(lado).map_or(0, |c| c.len().saturating_sub(1));
+        return view! {
+            {erro}
+            {aviso}
+            <p class="painel-frase"><strong>{pergunta_de_tirar(curvas)}</strong></p>
+        }
+        .into_any();
+    }
     let bloqueado = ponto.bloqueado();
     let bloqueio = aviso_do_bloqueio(bloqueado, ir_para_a_planta);
     // Sem a linha do canto direito (parede solta ou espaço sem cômodo), o esquerdo ocupa a largura toda. A altura
@@ -397,6 +410,8 @@ fn conteudo_do_ponto(
     };
     let ate_o_centro = (ponto.erro.is_none() && !com_aviso && !bloqueado)
         .then(|| view! { <p class="painel-rotulo">{ATE_O_CENTRO}</p> });
+    // Ponto novo: a seção não entra. O painel dele não cabe sem rolar em 1180x746 (bloco 37); a regra fica aqui.
+    let secao = (ponto.id.is_some()).then(|| secao_da_tubulacao(ponto, quando));
     view! {
         {erro}
         {aviso}
@@ -405,17 +420,73 @@ fn conteudo_do_ponto(
         {partir}
         {teclado_ou_dica}
         {ate_o_centro}
+        {secao}
+    }
+    .into_any()
+}
+
+/// A seção "A tubulação passa por:" do ponto gravado: os quatro lados (ligados ou não) e, para cada lado ligado,
+/// uma linha com o caminho; com caminho que não se desenha, também a frase do motivo (`sem_desenho`).
+fn secao_da_tubulacao(ponto: &PainelDoPonto, quando: &Quando) -> AnyView {
+    let botoes: Vec<AnyView> = LADOS
+        .iter()
+        .map(|&lado| {
+            let quando = Rc::clone(quando);
+            let ligado = if ponto.ligado(lado) { "true" } else { "false" };
+            view! {
+                <button type="button" class="escolha" aria-pressed=ligado on:click=move |_| quando(Acao::Lado(lado))>
+                    {nome_do_lado(lado)}
+                </button>
+            }
+            .into_any()
+        })
+        .collect();
+    let mut linhas: Vec<AnyView> = LADOS
+        .iter()
+        .filter_map(|&lado| {
+            ponto.caminho(lado).map(|caminho| {
+                let frase = format!("{}: {}", nome_do_lado(lado), caminho_por_extenso(caminho));
+                view! { <p class="painel-rotulo">{frase}</p> }.into_any()
+            })
+        })
+        .collect();
+    if linhas.is_empty() {
+        linhas.push(view! { <p class="painel-rotulo">{NAO_INFORMADO}</p> }.into_any());
+    }
+    let fora = ponto
+        .sem_desenho
+        .map(|frase| view! { <p class="painel-rotulo">{frase}</p> });
+    view! {
+        <div class="tubulacao-do-ponto">
+            <p class="painel-rotulo">{TITULO}</p>
+            <div class="lados-da-tubulacao" role="group" aria-label="Lados por onde a tubulação passa">
+                {botoes}
+            </div>
+            {linhas}
+            {fora}
+        </div>
     }
     .into_any()
 }
 
 /// O rodapé de um ponto. Novo: "Cancelar" e "Confirmar". Gravado: "Apagar", "Cancelar" e "Confirmar".
 fn acoes_do_ponto(ponto: &PainelDoPonto, quando: &Quando) -> AnyView {
+    if ponto.tirando.is_some() {
+        return view! {
+            <div class="painel-acoes">
+                {botao(quando, "Voltar", Acao::Voltar, "botao secundario botao-voltar")}
+                {botao(quando, "Tirar", Acao::ConfirmarApagar, "botao botao-perigo")}
+            </div>
+        }
+        .into_any();
+    }
     if ponto.id.is_some() {
+        // Depois de gravar um lado do ponto gravado, o "Cancelar" vira "Fechar".
+        let cancelar = if ponto.gravou { "Fechar" } else { "Cancelar" };
         view! {
             <div class="painel-acoes">
                 {botao(quando, "Apagar", Acao::Apagar, "botao secundario")}
-                {botao(quando, "Cancelar", Acao::Fechar, "botao secundario")}
+                {botao(quando, cancelar, Acao::Fechar, "botao secundario")}
                 {botao(quando, "Confirmar", Acao::Aplicar, "botao")}
             </div>
         }

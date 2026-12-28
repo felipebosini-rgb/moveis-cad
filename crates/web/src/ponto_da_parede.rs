@@ -6,7 +6,8 @@
 //! esquerdo da face e `y` para cima a partir do piso.
 
 use croqui::elevacao::{
-    AberturaDaFace, AlturaDoPonto, AlvoDaFace, Canto, Face, MudancaDoPonto, PontoDaFace,
+    AberturaDaFace, AlturaDoPonto, AlvoDaFace, CaminhoNaFace, Canto, Face, FaixasDoPonto,
+    LadoDoTrecho, MudancaDoPonto, PontoDaFace, TrechoNaFace, faixas_do_ponto,
 };
 use croqui_movel::{IdDaPeca, MovelDaFace};
 use modelo::{Abertura, Id, Movel, TipoAbertura, TipoDePonto};
@@ -21,6 +22,7 @@ use crate::medir_parede::{
     sobra_com_tolerancia, toque_na_vista,
 };
 use crate::movel_tocado::{CampoDoMovel, CotaDoMovel, cota_do_movel_sob_toque, movel_sob_toque};
+use crate::tubulacao::{LADOS, PONTO_FORA, SEM_ALTURA};
 
 /// Meia largura, em px, da guia de um ponto sem altura: o toque que cai até aqui dela pega o ponto.
 const MEIA_LARGURA_DA_GUIA_PX: f64 = 22.0;
@@ -47,6 +49,8 @@ pub const GRUPOS_DE_TIPOS: [(&str, &[TipoDePonto]); 3] = [
             TipoDePonto::AguaQuente,
             TipoDePonto::Esgoto,
             TipoDePonto::Gas,
+            TipoDePonto::RegistroDeAgua,
+            TipoDePonto::RegistroDeGas,
         ],
     ),
     (
@@ -101,6 +105,32 @@ pub struct PainelDoPonto {
     altura: Option<f64>,
     /// Largura da face, em mm.
     largura_da_face: f64,
+    /// O caminho da tubulação: o gravado do ponto, ou o rascunho do ponto novo.
+    pub cano: Vec<CaminhoNaFace>,
+    /// O lado da pergunta "Tirar o caminho…" (`None`: sem pergunta).
+    pub tirando: Option<LadoDoTrecho>,
+    /// Já gravou algum lado do ponto gravado: o rodapé diz "Fechar".
+    pub gravou: bool,
+    /// Por que a tubulação não é desenhada, com caminho: o ponto passa da parede (`PONTO_FORA`) ou não tem altura
+    /// (`SEM_ALTURA`). `None` sem caminho e quando há faixas.
+    pub sem_desenho: Option<&'static str>,
+    /// Quando a última pergunta "Tirar o caminho…" fechou ou um "Tirar" gravou (ms do relógio): um toque rápido
+    /// no rodapé não age no painel que ficou. Nasce `None`.
+    pub voltou_em_ms: Option<f64>,
+    /// Quando a pergunta "Tirar o caminho…" abriu (ms do relógio): nos primeiros 500 ms, um toque na vista não age.
+    /// Nasce `None`.
+    pub perguntou_em_ms: Option<f64>,
+}
+
+/// O que um toque num lado da grade de botões pede à tela.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToqueNoLado {
+    /// Ponto novo: o caminho já está no painel; a tela só redesenha.
+    NoPainel,
+    /// Ponto gravado: a lista nova inteira, para gravar agora.
+    Gravar(Vec<CaminhoNaFace>),
+    /// Ponto gravado, desligar um caminho com curva: a tela pergunta antes.
+    Pergunta,
 }
 
 /// O que "Confirmar" pede ao `croqui` para o ponto.
@@ -204,6 +234,8 @@ impl PainelDoPonto {
             Some(_) => None,
             None => painel.indice(CampoDoPonto::Altura),
         };
+        painel.cano = ponto.cano.clone();
+        painel.sem_desenho = sem_desenho(face, ponto);
         Some(painel)
     }
 
@@ -254,6 +286,12 @@ impl PainelDoPonto {
             distancia,
             altura,
             largura_da_face: face.largura,
+            cano: Vec::new(),
+            tirando: None,
+            gravou: false,
+            sem_desenho: None,
+            voltou_em_ms: None,
+            perguntou_em_ms: None,
         }
     }
 
@@ -356,7 +394,7 @@ impl PainelDoPonto {
 
     /// Se alguma linha tem valor digitado.
     pub fn tem_digitado(&self) -> bool {
-        self.linhas.iter().any(|l| l.digitado)
+        self.linhas.iter().any(|l| l.digitado) || (self.id.is_none() && !self.cano.is_empty())
     }
 
     /// O valor do canto esquerdo como a tela mostra (`None` se a linha está vazia). Digitar no direito
@@ -382,6 +420,109 @@ impl PainelDoPonto {
             Canto::Esquerdo => self.distancia,
             Canto::Direito => sobra_com_tolerancia(self.largura_da_face - self.distancia),
         }
+    }
+
+    /// Se algum caminho da tubulação começa por `lado`.
+    pub fn ligado(&self, lado: LadoDoTrecho) -> bool {
+        self.caminho(lado).is_some()
+    }
+
+    /// O caminho que começa por `lado`, se há.
+    pub fn caminho(&self, lado: LadoDoTrecho) -> Option<&CaminhoNaFace> {
+        self.cano
+            .iter()
+            .find(|c| c.first().is_some_and(|t| t.lado == lado))
+    }
+
+    /// Um toque num lado da grade. Sempre limpa o erro. Ligar acrescenta o caminho reto (um trecho, sem
+    /// medida). Ponto novo: muda o rascunho no painel. Ponto gravado: o painel não muda; devolve a lista
+    /// inteira para gravar, ou pergunta antes de desligar um caminho com curva.
+    pub fn tocar_lado(&mut self, lado: LadoDoTrecho) -> ToqueNoLado {
+        self.erro = None;
+        self.tirando = None;
+        let mut nova = self.cano.clone();
+        match nova
+            .iter()
+            .position(|c| c.first().is_some_and(|t| t.lado == lado))
+        {
+            Some(i) => {
+                if self.id.is_some() && nova[i].len() > 1 {
+                    self.tirando = Some(lado);
+                    return ToqueNoLado::Pergunta;
+                }
+                nova.remove(i);
+            }
+            None => {
+                nova.push(vec![TrechoNaFace {
+                    lado,
+                    comprimento: None,
+                }]);
+                ordenar_por_lado(&mut nova);
+            }
+        }
+        if self.id.is_none() {
+            self.cano = nova;
+            ToqueNoLado::NoPainel
+        } else {
+            ToqueNoLado::Gravar(nova)
+        }
+    }
+
+    /// Põe a hora da volta da pergunta "Tirar o caminho…" (um "Tirar" que gravou ou deu erro).
+    pub fn marcar_volta(&mut self, agora_ms: f64) {
+        self.voltou_em_ms = Some(agora_ms);
+    }
+
+    /// A pergunta "Tirar o caminho…" fecha ("Voltar" ou Esc): tira a pergunta e o erro, e marca a volta.
+    pub fn fechar_pergunta(&mut self, agora_ms: f64) {
+        self.tirando = None;
+        self.erro = None;
+        self.marcar_volta(agora_ms);
+    }
+
+    /// Se a pergunta fechou há menos de 500 ms: o toque que chega agora não age no painel (`aplicar_cedo_demais`).
+    pub fn voltou_agora(&self, agora_ms: f64) -> bool {
+        ct::aplicar_cedo_demais(self.voltou_em_ms, agora_ms)
+    }
+
+    /// Guarda a hora em que a pergunta "Tirar o caminho…" abriu.
+    pub fn marcar_pergunta(&mut self, agora_ms: f64) {
+        self.perguntou_em_ms = Some(agora_ms);
+    }
+
+    /// Se a pergunta abriu há menos de 500 ms: um toque na vista não age (`aplicar_cedo_demais`).
+    pub fn pergunta_recem_aberta(&self, agora_ms: f64) -> bool {
+        ct::aplicar_cedo_demais(self.perguntou_em_ms, agora_ms)
+    }
+
+    /// A lista sem o caminho do lado da pergunta; `None` sem pergunta.
+    pub fn tirar(&self) -> Option<Vec<CaminhoNaFace>> {
+        let lado = self.tirando?;
+        Some(
+            self.cano
+                .iter()
+                .filter(|c| c.first().is_none_or(|t| t.lado != lado))
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// Relê o caminho do ponto gravado na `face`, depois de gravar. `false` se o ponto não está mais
+    /// nesta face (ou se é ponto novo): o painel fecha. Os campos, o digitado, o campo ativo e o aviso
+    /// ficam como estão.
+    pub fn depois_do_cano(&mut self, face: &Face) -> bool {
+        let Some(id) = self.id else {
+            return false;
+        };
+        let Some(ponto) = face.pontos.iter().find(|p| p.id == id) else {
+            return false;
+        };
+        self.cano = ponto.cano.clone();
+        self.sem_desenho = sem_desenho(face, ponto);
+        self.gravou = true;
+        self.tirando = None;
+        self.erro = None;
+        true
     }
 
     /// O que "Confirmar" pede ao `croqui`. `Err`: um campo digitado sem valor.
@@ -444,6 +585,28 @@ impl PainelDoPonto {
             PedidoDoPonto::Alterar(mudanca)
         })
     }
+}
+
+/// O motivo de a tubulação não ser desenhada, com caminho: o ponto passa da parede, ou não tem altura. Sem caminho,
+/// ou com faixas, `None`.
+fn sem_desenho(face: &Face, ponto: &PontoDaFace) -> Option<&'static str> {
+    if ponto.cano.is_empty() {
+        return None;
+    }
+    match faixas_do_ponto(face, ponto) {
+        FaixasDoPonto::ForaDaFace => Some(PONTO_FORA),
+        FaixasDoPonto::SemAltura => Some(SEM_ALTURA),
+        FaixasDoPonto::Faixas(_) => None,
+    }
+}
+
+/// Põe os caminhos na ordem de `LADOS` (cima, baixo, esquerda, direita); o vazio vai para o fim.
+fn ordenar_por_lado(cano: &mut [CaminhoNaFace]) {
+    cano.sort_by_key(|c| {
+        c.first()
+            .and_then(|t| LADOS.iter().position(|l| *l == t.lado))
+            .unwrap_or(LADOS.len())
+    });
 }
 
 /// O canto de um campo de distância; `None` para a altura.
@@ -874,13 +1037,287 @@ mod testes {
     }
 
     #[test]
-    fn grade_tem_os_15_tipos_em_3_grupos() {
+    fn grade_tem_os_17_tipos_em_3_grupos() {
         let nomes: Vec<&str> = GRUPOS_DE_TIPOS.iter().map(|(n, _)| *n).collect();
         assert_eq!(nomes, ["Elétrica", "Água e gás", "Outros"]);
         let total: usize = GRUPOS_DE_TIPOS.iter().map(|(_, t)| t.len()).sum();
-        assert_eq!(total, 15);
+        assert_eq!(total, 17);
+        assert_eq!(
+            GRUPOS_DE_TIPOS[1].1,
+            [
+                TipoDePonto::AguaFria,
+                TipoDePonto::AguaQuente,
+                TipoDePonto::Esgoto,
+                TipoDePonto::Gas,
+                TipoDePonto::RegistroDeAgua,
+                TipoDePonto::RegistroDeGas,
+            ]
+        );
     }
 
+    fn tr(lado: LadoDoTrecho, comprimento: Option<f64>) -> TrechoNaFace {
+        TrechoNaFace { lado, comprimento }
+    }
+
+    /// Um ponto de parede com o caminho `cano` (o id é o da nova montagem).
+    fn com_cano(distancia: f64, altura: Option<f64>, cano: Vec<CaminhoNaFace>) -> PontoDaFace {
+        PontoDaFace {
+            cano,
+            ..pt(distancia, altura)
+        }
+    }
+
+    #[test]
+    fn ligar_e_desligar_no_ponto_novo() {
+        let face = com_comodo(Vec::new(), Vec::new());
+        let mut p = novo_em(300.0, &face, FIRME);
+        assert_eq!(p.tocar_lado(LadoDoTrecho::Baixo), ToqueNoLado::NoPainel);
+        assert_eq!(p.tocar_lado(LadoDoTrecho::Cima), ToqueNoLado::NoPainel);
+        assert_eq!(
+            p.cano,
+            vec![
+                vec![tr(LadoDoTrecho::Cima, None)],
+                vec![tr(LadoDoTrecho::Baixo, None)]
+            ],
+            "ligados na ordem de LADOS"
+        );
+        assert!(
+            p.tem_digitado(),
+            "ponto novo com lado ligado conta como digitado"
+        );
+        assert_eq!(p.tocar_lado(LadoDoTrecho::Cima), ToqueNoLado::NoPainel);
+        assert!(!p.ligado(LadoDoTrecho::Cima));
+        assert!(p.ligado(LadoDoTrecho::Baixo));
+        p.tocar_lado(LadoDoTrecho::Baixo);
+        assert!(p.cano.is_empty());
+        assert!(!p.tem_digitado());
+    }
+
+    #[test]
+    fn no_gravado_o_toque_grava_a_lista_na_ordem_e_o_painel_fica() {
+        let gravado = vec![
+            tr(LadoDoTrecho::Cima, Some(500.0)),
+            tr(LadoDoTrecho::Direita, None),
+        ];
+        let ponto = com_cano(300.0, Some(1100.0), vec![gravado.clone()]);
+        let face = com_comodo(Vec::new(), vec![ponto.clone()]);
+        let mut p = PainelDoPonto::existente(ponto.id, &face, FIRME).expect("o ponto está na face");
+        assert_eq!(p.cano, vec![gravado.clone()], "o existente traz o cano");
+        let antes = p.clone();
+        assert_eq!(
+            p.tocar_lado(LadoDoTrecho::Baixo),
+            ToqueNoLado::Gravar(vec![gravado, vec![tr(LadoDoTrecho::Baixo, None)]])
+        );
+        assert_eq!(p.cano, antes.cano, "o painel do gravado não muda");
+        assert_eq!(p.tirando, None);
+    }
+
+    #[test]
+    fn ligar_baixo_com_cima_500_direita_no_gravado_mantem_o_primeiro_inteiro() {
+        let primeiro = vec![
+            tr(LadoDoTrecho::Cima, Some(500.0)),
+            tr(LadoDoTrecho::Direita, None),
+        ];
+        let ponto = com_cano(300.0, Some(1100.0), vec![primeiro.clone()]);
+        let face = com_comodo(Vec::new(), vec![ponto.clone()]);
+        let mut p = PainelDoPonto::existente(ponto.id, &face, FIRME).expect("o ponto está na face");
+        match p.tocar_lado(LadoDoTrecho::Baixo) {
+            ToqueNoLado::Gravar(lista) => {
+                assert_eq!(lista.len(), 2);
+                assert_eq!(lista[0], primeiro, "o caminho de cima segue inteiro");
+            }
+            outro => panic!("esperava gravar, veio {outro:?}"),
+        }
+    }
+
+    #[test]
+    fn pergunta_com_2_curvas_e_tirar_so_o_lado() {
+        let duas_curvas = vec![
+            tr(LadoDoTrecho::Cima, Some(500.0)),
+            tr(LadoDoTrecho::Direita, Some(800.0)),
+            tr(LadoDoTrecho::Cima, None),
+        ];
+        let baixo = vec![tr(LadoDoTrecho::Baixo, None)];
+        let ponto = com_cano(300.0, Some(1100.0), vec![duas_curvas, baixo.clone()]);
+        let face = com_comodo(Vec::new(), vec![ponto.clone()]);
+        let mut p = PainelDoPonto::existente(ponto.id, &face, FIRME).expect("o ponto está na face");
+        assert_eq!(p.tocar_lado(LadoDoTrecho::Cima), ToqueNoLado::Pergunta);
+        assert_eq!(p.tirando, Some(LadoDoTrecho::Cima));
+        assert_eq!(p.cano.len(), 2, "a pergunta não mexe na lista");
+        assert_eq!(
+            p.tirar(),
+            Some(vec![baixo]),
+            "tirar leva só o lado da pergunta"
+        );
+        assert_eq!(
+            crate::tubulacao::pergunta_de_tirar(2),
+            "Tirar o caminho com 2 curvas?"
+        );
+        // Reto desliga direto, sem pergunta.
+        assert_eq!(
+            p.tocar_lado(LadoDoTrecho::Baixo),
+            ToqueNoLado::Gravar(vec![p.cano[0].clone()])
+        );
+    }
+
+    #[test]
+    fn depois_do_cano_mantem_a_altura_digitada() {
+        let ponto = com_cano(300.0, None, Vec::new());
+        let face = com_comodo(Vec::new(), vec![ponto.clone()]);
+        let mut p = PainelDoPonto::existente(ponto.id, &face, FIRME).expect("o ponto está na face");
+        escolhe(&mut p, CampoDoPonto::Altura);
+        digita(&mut p, "1100");
+        assert_eq!(texto(&p, CampoDoPonto::Altura), "1100");
+        let relido = PontoDaFace {
+            id: ponto.id,
+            cano: vec![vec![tr(LadoDoTrecho::Cima, None)]],
+            ..com_cano(300.0, None, Vec::new())
+        };
+        let depois = com_comodo(Vec::new(), vec![relido]);
+        assert!(p.depois_do_cano(&depois), "o ponto segue na face");
+        assert_eq!(p.cano, vec![vec![tr(LadoDoTrecho::Cima, None)]]);
+        assert!(p.gravou, "já gravou: o rodapé diz Fechar");
+        assert_eq!(
+            texto(&p, CampoDoPonto::Altura),
+            "1100",
+            "a altura digitada fica"
+        );
+        assert!(p.linhas[indice(&p, CampoDoPonto::Altura)].digitado);
+        let sem = com_comodo(Vec::new(), Vec::new());
+        assert!(!p.depois_do_cano(&sem), "fora da face, o painel fecha");
+    }
+
+    #[test]
+    fn sem_desenho_so_com_caminho_e_ponto_que_nao_se_desenha() {
+        let dentro_da_face = com_cano(
+            300.0,
+            Some(1100.0),
+            vec![vec![tr(LadoDoTrecho::Cima, None)]],
+        );
+        let face = com_comodo(Vec::new(), vec![dentro_da_face.clone()]);
+        let p = PainelDoPonto::existente(dentro_da_face.id, &face, FIRME)
+            .expect("o ponto está na face");
+        assert_eq!(
+            p.sem_desenho, None,
+            "a 300, com cima, a tubulação cabe: há faixas"
+        );
+
+        let fora_com_caminho = com_cano(
+            4500.0,
+            Some(1100.0),
+            vec![vec![tr(LadoDoTrecho::Cima, None)]],
+        );
+        let face = com_comodo(Vec::new(), vec![fora_com_caminho.clone()]);
+        let p = PainelDoPonto::existente(fora_com_caminho.id, &face, FIRME)
+            .expect("o ponto está na face");
+        assert_eq!(
+            p.sem_desenho,
+            Some(PONTO_FORA),
+            "a 4500, com cima, passa da parede"
+        );
+
+        let sem_altura = com_cano(300.0, None, vec![vec![tr(LadoDoTrecho::Cima, None)]]);
+        let face = com_comodo(Vec::new(), vec![sem_altura.clone()]);
+        let p =
+            PainelDoPonto::existente(sem_altura.id, &face, FIRME).expect("o ponto está na face");
+        assert_eq!(
+            p.sem_desenho,
+            Some(SEM_ALTURA),
+            "sem altura, com cima, não há de onde partir"
+        );
+
+        let sem_altura_sem_caminho = com_cano(300.0, None, Vec::new());
+        let face = com_comodo(Vec::new(), vec![sem_altura_sem_caminho.clone()]);
+        let p = PainelDoPonto::existente(sem_altura_sem_caminho.id, &face, FIRME)
+            .expect("o ponto está na face");
+        assert_eq!(
+            p.sem_desenho, None,
+            "sem altura e sem caminho, não há o que desenhar"
+        );
+
+        let fora_sem_caminho = com_cano(4500.0, Some(1100.0), Vec::new());
+        let face = com_comodo(Vec::new(), vec![fora_sem_caminho.clone()]);
+        let mut p = PainelDoPonto::existente(fora_sem_caminho.id, &face, FIRME)
+            .expect("o ponto está na face");
+        assert_eq!(p.sem_desenho, None, "sem caminho, não há o que desenhar");
+
+        // Ligar um lado e recarregar a face: a revisão nova do ponto já diz que passa.
+        assert!(matches!(
+            p.tocar_lado(LadoDoTrecho::Cima),
+            ToqueNoLado::Gravar(_)
+        ));
+        let relido = PontoDaFace {
+            cano: vec![vec![tr(LadoDoTrecho::Cima, None)]],
+            ..fora_sem_caminho.clone()
+        };
+        let depois = com_comodo(Vec::new(), vec![relido]);
+        assert!(p.depois_do_cano(&depois));
+        assert_eq!(
+            p.sem_desenho,
+            Some(PONTO_FORA),
+            "depois de gravar o caminho, o painel mostra que passa"
+        );
+    }
+
+    #[test]
+    fn volta_e_pergunta_valem_so_500_ms_e_so_quando_a_pergunta_fecha() {
+        let ponto = com_cano(
+            300.0,
+            Some(1100.0),
+            vec![vec![
+                tr(LadoDoTrecho::Cima, Some(500.0)),
+                tr(LadoDoTrecho::Esquerda, Some(800.0)),
+                tr(LadoDoTrecho::Cima, None),
+            ]],
+        );
+        let face = com_comodo(Vec::new(), vec![ponto.clone()]);
+        let mut p = PainelDoPonto::existente(ponto.id, &face, FIRME).expect("o ponto está na face");
+        assert!(!p.voltou_agora(0.0), "nasce sem volta");
+        assert!(!p.pergunta_recem_aberta(0.0), "nasce sem pergunta");
+
+        // Um toque comum num lado não marca a volta (o "Cima" seguido rápido de "Baixo" não perde o segundo).
+        assert!(matches!(
+            p.tocar_lado(LadoDoTrecho::Baixo),
+            ToqueNoLado::Gravar(_)
+        ));
+        assert!(!p.voltou_agora(0.0), "tocar num lado não marca a volta");
+
+        // Desligar o "Cima" com curvas pergunta; abrir a pergunta marca a hora dela, não a volta.
+        assert!(matches!(
+            p.tocar_lado(LadoDoTrecho::Cima),
+            ToqueNoLado::Pergunta
+        ));
+        p.marcar_pergunta(1000.0);
+        assert!(p.pergunta_recem_aberta(1000.0) && p.pergunta_recem_aberta(1499.0));
+        assert!(
+            !p.pergunta_recem_aberta(1500.0),
+            "500 ms depois, a vista volta a agir"
+        );
+        assert!(!p.voltou_agora(1000.0), "a pergunta abrir não é a volta");
+
+        // "Voltar" (ou Esc) fecha a pergunta e marca a volta: vale até 500 ms depois.
+        p.fechar_pergunta(2000.0);
+        assert!(p.tirando.is_none());
+        assert!(p.voltou_agora(2000.0) && p.voltou_agora(2499.0));
+        assert!(!p.voltou_agora(2500.0), "500 ms depois, age");
+        assert!(
+            !p.voltou_agora(1999.0),
+            "relógio que voltou não conta como espera"
+        );
+
+        // Um "Tirar" que gravou ou deu erro marca a volta do mesmo jeito.
+        p.marcar_volta(3000.0);
+        assert!(p.voltou_agora(3000.0) && !p.voltou_agora(3500.0));
+    }
+
+    #[test]
+    fn tem_digitado_so_com_lado_ligado_no_ponto_novo() {
+        let face = com_comodo(Vec::new(), Vec::new());
+        let mut p = novo_em(300.0, &face, FIRME);
+        assert!(!p.tem_digitado());
+        p.tocar_lado(LadoDoTrecho::Esquerda);
+        assert!(p.tem_digitado());
+    }
     #[test]
     fn novo_arredonda_a_distancia_e_prende_no_intervalo() {
         let face = com_comodo(Vec::new(), Vec::new());

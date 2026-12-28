@@ -513,6 +513,8 @@ export component CaixaDeOpcoes inherits Rectangle {
     in-out property <int> current-index: 0;
     out property <string> current-value: (root.current-index >= 0 && root.current-index < root.model.length) ? root.model[root.current-index] : "";
     callback selected(string);
+    // Com o foco ou com a lista aberta: a faixa do ponto usa isso para saber quem tem o teclado.
+    out property <bool> com-foco: fs.has-focus || popup.is-open;
 
     // A lista aberta é o popup. `realce` é a linha que as setas marcam, sem trocar o valor.
     property <bool> aberta: popup.is-open;

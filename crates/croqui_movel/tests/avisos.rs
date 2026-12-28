@@ -849,3 +849,18 @@ fn balcao_sobre_as_chapas_do_trecho_b_avisa_nos_dois() {
         avisos_de(&c, l)
     );
 }
+
+#[test]
+fn registro_de_agua_atras_do_balcao_avisa_como_o_ponto() {
+    let mut c = cena(0.0);
+    let balcao_baixo = balcao(&mut c, 500.0, 1300.0);
+    let registro = ponto(&mut c, 800.0, Some(400.0), TipoDePonto::RegistroDeAgua);
+    assert_eq!(
+        avisos_de(&c, balcao_baixo),
+        vec![AvisoDoMovel::CobrePonto {
+            ponto: registro,
+            tipo: TipoDePonto::RegistroDeAgua,
+            altura_a_definir: false,
+        }]
+    );
+}

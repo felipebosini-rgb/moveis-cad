@@ -544,7 +544,7 @@ impl Planta {
     pub(super) fn recusa_de_construcao(&self) -> Option<String> {
         if !self.alvo.e_livre() {
             return Some(
-                "PAREDE e ABERTURA só valem na aba Planta: aqui se desenha e se anota (linhas, \
+                "PAREDE, ABERTURA e PONTO DE INSTALAÇÃO só valem na aba Planta: aqui se desenha e se anota (linhas, \
                  textos, cotas)."
                     .to_owned(),
             );
@@ -560,7 +560,7 @@ impl Planta {
             return None;
         }
         Some(format!(
-            "A vista «{}» é somente leitura: desenhar, editar e construir (PAREDE, ABERTURA) só \
+            "A vista «{}» é somente leitura: desenhar, editar e construir (PAREDE, ABERTURA e PONTO DE INSTALAÇÃO) só \
              valem na Planta ou no desenho livre. Escolha uma delas no seletor.",
             self.que_mostrar.rotulo()
         ))

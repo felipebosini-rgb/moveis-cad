@@ -1,0 +1,29 @@
+# Travas contra débito técnico: conferências rápidas que não compilam o programa.
+# Cada trava entra aqui com o próprio teste.
+name: travas
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# Na main cada commit tem o próprio grupo: cancelar uma rodada dela daria alarme falso no avisar-main.
+concurrency:
+  group: travas-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  travas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Aviso de main vermelha (teste do script)
+        run: node --test .github/avisar-main.teste.js

@@ -154,10 +154,10 @@ struct Bancada {
 }
 
 /// Uma peça escolhida: as faces e os vértices dela, o grupo de origem e, depois da conferência, volume e viradas.
-struct Escolhida {
-    faces: BTreeSet<Id>,
-    vertices: BTreeSet<Id>,
-    grupo: Option<Id>,
+pub(crate) struct Escolhida {
+    pub(crate) faces: BTreeSet<Id>,
+    pub(crate) vertices: BTreeSet<Id>,
+    pub(crate) grupo: Option<Id>,
     volume_m3: f64,
     viradas: BTreeSet<Id>,
 }
@@ -372,7 +372,7 @@ pub fn juntar(
 }
 
 /// As peças das faces escolhidas: uma por componente (faces do mesmo grupo ligadas por vértice), sem repetir.
-fn pecas_escolhidas(m: &Model, alvos: &[AlvoRef]) -> Vec<Escolhida> {
+pub(crate) fn pecas_escolhidas(m: &Model, alvos: &[AlvoRef]) -> Vec<Escolhida> {
     let mut por_grupo: HashMap<Option<Id>, Vec<Peca>> = HashMap::new();
     let mut saida: Vec<Escolhida> = Vec::new();
     for alvo in alvos {
@@ -409,7 +409,7 @@ fn pecas_escolhidas(m: &Model, alvos: &[AlvoRef]) -> Vec<Escolhida> {
 /// de menor volume entre essas. Vale
 /// com o vazio escolhido ou não, desde que um dos dois seja escolhido. Se o vazio estava escolhido e D não, D entra no
 /// lugar dele; se os dois estavam, conta uma peça só; dois vazios do mesmo D vão os dois.
-fn absorver_vazios(m: &Model, pecas: &mut Vec<Escolhida>) {
+pub(crate) fn absorver_vazios(m: &Model, pecas: &mut Vec<Escolhida>) {
     let mut grupos: Vec<Option<Id>> = Vec::new();
     for p in pecas.iter() {
         if !grupos.contains(&p.grupo) {

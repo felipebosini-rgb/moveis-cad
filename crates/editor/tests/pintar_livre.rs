@@ -2067,3 +2067,104 @@ fn p10_pintura_do_acervo_reaberta_sem_o_acervo_mostra_a_foto() {
         .expect("a foto está na sessão reaberta");
     assert_eq!(bytes.to_vec(), png(40), "a foto é a do acervo de teste");
 }
+
+/// Cor (0 a 255) da entrada da tabela de materiais do modelo livre `id` que a face pintada com `mat` cita.
+fn cor_da_entrada_da_tinta(
+    s: &Sessao,
+    id: modelo::Id<ObjetoLivre>,
+    mat: modelo::Id<Material>,
+) -> [u8; 3] {
+    let m = modelo_do(s, id);
+    let nome = nome_do_material_do_projeto(mat);
+    let entrada = m
+        .modelo()
+        .materials
+        .get(&nome)
+        .expect("a tinta está na tabela de materiais");
+    entrada.color.map(|c| (c * 255.0).round() as u8)
+}
+
+/// Cor (0 a 255) do material `mat` na lista do painel do Pintar.
+fn cor_no_painel(s: &Sessao, mat: modelo::Id<Material>) -> [u8; 3] {
+    s.materiais_para_pintar()
+        .iter()
+        .find(|m| m.id == mat)
+        .expect("o material está no painel")
+        .cor
+}
+
+/// Cada canal de `obtida` a no máximo `tolerancia` de `esperada`.
+fn perto(obtida: [u8; 3], esperada: [u8; 3], tolerancia: u8) -> bool {
+    obtida
+        .iter()
+        .zip(esperada)
+        .all(|(o, e)| o.abs_diff(e) <= tolerancia)
+}
+
+#[test]
+fn painel_mostra_a_cor_da_foto_para_material_sem_cor_e_a_cadastrada_fica() {
+    let pasta = Pasta::nova("painel-cor");
+    let (mut s, acervo, _m, _id) = sessao_com_caixa_e_acervo(&pasta);
+    let carvalho = s
+        .por_acervo_no_balde(&acervo, "ambientcg/Wood049")
+        .expect("traz do acervo e põe no balde");
+    assert_eq!(
+        s.projeto()
+            .materiais()
+            .obter(carvalho)
+            .expect("no projeto")
+            .cor,
+        None,
+        "o carvalho do acervo vem sem cor cadastrada"
+    );
+    // A foto é cinza 40: o painel mostra 40 por canal, e não o tom de madeira que o nome daria.
+    let cor = cor_no_painel(&s, carvalho);
+    assert!(perto(cor, [40, 40, 40], 1), "cor do painel: {cor:?}");
+
+    let tinta_a = s
+        .materiais_para_pintar()
+        .iter()
+        .find(|m| m.nome == "Tinta A")
+        .map(|m| m.id)
+        .expect("o projeto tem a Tinta A");
+    assert_eq!(cor_no_painel(&s, tinta_a), [10, 20, 30]);
+}
+
+#[test]
+fn pintar_com_material_sem_cor_grava_a_cor_da_foto_na_tinta() {
+    let pasta = Pasta::nova("tinta-foto");
+    let (mut s, acervo, m, id) = sessao_com_caixa_e_acervo(&pasta);
+    let carvalho = s
+        .por_acervo_no_balde(&acervo, "ambientcg/Wood049")
+        .expect("traz do acervo e põe no balde");
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |_| true)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, carvalho).len(), 1);
+    let cor = cor_da_entrada_da_tinta(&s, id, carvalho);
+    assert!(perto(cor, [40, 40, 40], 1), "cor da tinta gravada: {cor:?}");
+}
+
+#[test]
+fn pintar_com_material_de_cor_cadastrada_grava_a_cadastrada() {
+    let pasta = Pasta::nova("tinta-cadastrada");
+    let (mut s, _acervo, m, id) = sessao_com_caixa_e_acervo(&pasta);
+    let tinta_a = s
+        .materiais_para_pintar()
+        .iter()
+        .find(|m| m.nome == "Tinta A")
+        .map(|m| m.id)
+        .expect("o projeto tem a Tinta A");
+    s.escolher_no_balde(Balde::Material(tinta_a));
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |_| true)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, tinta_a).len(), 1);
+    assert_eq!(cor_da_entrada_da_tinta(&s, id, tinta_a), [10, 20, 30]);
+}

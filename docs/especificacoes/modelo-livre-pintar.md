@@ -15,7 +15,11 @@ Como o Pintar aplica material nas faces, o que o arquivo guarda e o que a vista 
 ## Como o arquivo guarda
 
 - A face cita o material pelo nome `mat-projeto:<id>` (`modelo::nome_do_material_do_projeto`). A entrada fica na tabela `materials` do modelo livre.
-- A entrada leva uma cor de reserva: a cor que a vista usa para o material (`cor_do_material`), atualizada a cada pintura.
+- A entrada leva uma cor de reserva: a cor que a vista usa para o material, atualizada a cada pintura. O painel do Pintar mostra a mesma cor. Ela sai de `cor_na_cena`, nesta ordem:
+  1. a cor cadastrada no material (`cor`);
+  2. sem cor cadastrada, mas com foto do catálogo que se pode ler: a média da foto, em luz linear, de volta para sRGB (`cor_media`);
+  3. senão, a cor que o nome do material dá.
+  O porquê da média em luz linear: a média dos bytes escurece, porque a tela não soma luz de forma proporcional ao byte. Meio preto e meio branco reflete metade da luz, que é o cinza 188 e não o 128.
 - O arquivo segue o formato 28 (`modelo::VERSAO_FORMATO`).
 - Faxina: depois de cada operação, saem da tabela as entradas `mat-projeto:` que nenhuma face cita. Entrada sem esse prefixo nunca sai. O desfazer devolve a entrada.
 

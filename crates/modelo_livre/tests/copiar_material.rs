@@ -7,9 +7,13 @@ use std::f64::consts::FRAC_PI_2;
 use std::time::Duration;
 
 use glam::{DMat4, DVec3};
+use modelo::{Id as IdDoProjeto, Material as MaterialDoProjeto, nome_do_material_do_projeto};
 use modelo_livre::ModeloLivre;
+use modelo_livre::agrupar::agrupar;
 use modelo_livre::alvos::AlvoRef;
 use modelo_livre::desenho;
+use modelo_livre::geometria::{de_geometria, para_geometria};
+use modelo_livre::pintar::{Quais, Tinta, pintar};
 use modelo_livre::puxar::puxar;
 use modelo_livre::transformar::copiar;
 use sketchcraft::fix::FixScope;
@@ -706,4 +710,58 @@ fn t19_empate_com_votos_segue_a_origem() {
         "a base copiada saiu com a normal {:?}",
         normal(&m, nova)
     );
+}
+
+/// Correção do PR 7: copiar duas peças pintadas, A de X e B de Y (só B usa Y), por (0,5;0;0). A cópia de A cai sobre B
+/// e a de B sobre o topo de uma caixa em grupo. A cópia é aceita, a cópia de B leva Y, a entrada Y segue com a cor de
+/// antes e a geometria abre sem reparo.
+#[test]
+fn copia_de_pecas_pintadas_com_materiais_diferentes_e_aceita() {
+    let mut m = ModeloLivre::novo();
+    let fa = desenho::desenhar_retangulo(&mut m, None, rect(0.0, 0.0, 0.3, 0.3, 0.0), None)
+        .expect("o retângulo A")
+        .faces[0];
+    let fb = desenho::desenhar_retangulo(&mut m, None, rect(0.5, 0.0, 0.3, 0.3, 0.0), None)
+        .expect("o retângulo B")
+        .faces[0];
+    let x: IdDoProjeto<MaterialDoProjeto> = IdDoProjeto::novo();
+    let y: IdDoProjeto<MaterialDoProjeto> = IdDoProjeto::novo();
+    pintar(
+        &mut m,
+        &[fa],
+        Some(&Tinta::do_projeto(x, [200, 100, 50])),
+        Quais::Todas,
+        None,
+    )
+    .expect("pinta A de X");
+    pintar(
+        &mut m,
+        &[fb],
+        Some(&Tinta::do_projeto(y, [10, 20, 30])),
+        Quais::Todas,
+        None,
+    )
+    .expect("pinta B de Y");
+    let nome_y = nome_do_material_do_projeto(y);
+    let cor_y = m.modelo().materials[&nome_y].color;
+
+    // a caixa de 0,6 x 0,5 x 0,3 com o topo em z = 0, dentro de um grupo do usuário
+    caixa_solta(&mut m, p(0.9, -0.1, -0.3), 0.6, 0.5, 0.3);
+    let topo = face_em(&m, p(1.2, 0.15, 0.0));
+    agrupar(&mut m, &[AlvoRef::Face(topo)], None).expect("a caixa vira grupo");
+
+    copiar(
+        &mut m,
+        &[AlvoRef::Face(fa), AlvoRef::Face(fb)],
+        t(0.5, 0.0, 0.0),
+        None,
+    )
+    .expect("a cópia de A e B é aceita");
+
+    let copia_de_b = face_em(&m, p(1.15, 0.15, 0.0));
+    assert_eq!(material_de(&m, copia_de_b), Some(nome_y.clone()));
+    assert_eq!(m.modelo().materials[&nome_y].color, cor_y);
+    let g = para_geometria(&m).expect("a geometria");
+    let (_, reparos) = de_geometria(&g).expect("a geometria abre");
+    assert!(reparos.is_empty(), "{reparos:?}");
 }

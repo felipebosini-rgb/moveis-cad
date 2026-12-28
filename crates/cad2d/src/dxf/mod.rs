@@ -41,6 +41,11 @@ pub use gravacao::{gravar_dxf, gravar_dxf_com};
 pub use leitura::{ler_dxf, ler_dxf_com};
 pub use texto::{cp1252_para_utf8, decodificar_u, numero_dxf, utf8_para_dxf_ansi};
 
+/// Tamanho máximo, em bytes, de um DXF que se abre por caminho: 500 MB, o mesmo limite do leitor
+/// de DWG. Vale para [`ler_dxf_de_arquivo`] e [`ler_dxf_de_arquivo_com`]: o arquivo maior é
+/// recusado antes de ir para a memória.
+pub const TAMANHO_MAXIMO_DO_ARQUIVO: u64 = 500 * 1024 * 1024;
+
 /// Opções da leitura de DXF. O padrão é o modo estrito.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OpcoesLeitura {
@@ -100,6 +105,9 @@ pub enum ErroDxf {
     ArquivoExiste { caminho: String },
     /// Erro ao ler ou gravar o arquivo (só nas funções de caminho).
     Arquivo { caminho: String, motivo: String },
+    /// O arquivo é maior que o limite (`tamanho` e `limite` em bytes). Só nas funções de caminho:
+    /// é recusado antes de ir para a memória.
+    ArquivoGrande { tamanho: u64, limite: u64 },
 }
 
 impl fmt::Display for ErroDxf {
@@ -146,6 +154,19 @@ impl fmt::Display for ErroDxf {
                 write!(f, "{caminho}: o arquivo já existe; não foi sobrescrito.")
             }
             ErroDxf::Arquivo { caminho, motivo } => write!(f, "{caminho}: {motivo}"),
+            ErroDxf::ArquivoGrande { tamanho, limite } => {
+                let texto_limite = formatar_tamanho(*limite);
+                let texto_tamanho = formatar_tamanho(*tamanho);
+                let tem = if texto_tamanho == texto_limite {
+                    format!("mais de {texto_limite}")
+                } else {
+                    texto_tamanho
+                };
+                write!(
+                    f,
+                    "O arquivo é grande demais: tem {tem} e o limite é {texto_limite}."
+                )
+            }
         }
     }
 }
@@ -159,15 +180,71 @@ fn erro_de_arquivo(caminho: &Path, e: &std::io::Error) -> ErroDxf {
     }
 }
 
-/// Lê um arquivo DXF em texto.
+/// Formata bytes como `123,4 MB` (base 1024, uma casa decimal, vírgula).
+fn formatar_tamanho(bytes: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * MB;
+    let valor = bytes as f64;
+    let texto = if valor >= GB {
+        format!("{:.1} GB", valor / GB)
+    } else {
+        format!("{:.1} MB", valor / MB)
+    };
+    texto.replace('.', ",")
+}
+
+/// Lê o arquivo inteiro. Confere o tamanho pelos metadados antes de reservar memória e lê no
+/// máximo `limite + 1` bytes: arquivo maior que `limite` vira `ErroDxf::ArquivoGrande`.
+fn ler_bytes_do_arquivo(caminho: &Path, limite: u64) -> Result<Vec<u8>, ErroDxf> {
+    use std::io::Read;
+    let metadados = std::fs::metadata(caminho).map_err(|e| erro_de_arquivo(caminho, &e))?;
+    if !metadados.is_file() {
+        return Err(ErroDxf::Arquivo {
+            caminho: caminho.display().to_string(),
+            motivo: "não é um arquivo".into(),
+        });
+    }
+    let mut arquivo = std::fs::File::open(caminho).map_err(|e| erro_de_arquivo(caminho, &e))?;
+    let tamanho = arquivo
+        .metadata()
+        .map_err(|e| erro_de_arquivo(caminho, &e))?
+        .len();
+    if tamanho > limite {
+        return Err(ErroDxf::ArquivoGrande { tamanho, limite });
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(usize::try_from(tamanho).unwrap_or(usize::MAX))
+        .map_err(|_| ErroDxf::Arquivo {
+            caminho: caminho.display().to_string(),
+            motivo: "não há memória para abrir este arquivo".into(),
+        })?;
+    // `take(limite + 1)`: o que passar do limite é recusado mesmo que o arquivo tenha crescido.
+    (&mut arquivo)
+        .take(limite.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| erro_de_arquivo(caminho, &e))?;
+    let lidos = bytes.len() as u64;
+    if lidos > limite {
+        return Err(ErroDxf::ArquivoGrande {
+            tamanho: lidos,
+            limite,
+        });
+    }
+    Ok(bytes)
+}
+
+/// Lê um arquivo DXF em texto. Arquivo maior que [`TAMANHO_MAXIMO_DO_ARQUIVO`] é recusado
+/// (`ErroDxf::ArquivoGrande`) antes de ir para a memória.
 pub fn ler_dxf_de_arquivo(caminho: &Path) -> Result<Leitura, ErroDxf> {
-    let bytes = std::fs::read(caminho).map_err(|e| erro_de_arquivo(caminho, &e))?;
+    let bytes = ler_bytes_do_arquivo(caminho, TAMANHO_MAXIMO_DO_ARQUIVO)?;
     ler_dxf(&bytes)
 }
 
-/// Lê um arquivo DXF em texto com as opções dadas (ver [`OpcoesLeitura`]).
+/// Lê um arquivo DXF em texto com as opções dadas (ver [`OpcoesLeitura`]). Arquivo maior que
+/// [`TAMANHO_MAXIMO_DO_ARQUIVO`] é recusado (`ErroDxf::ArquivoGrande`) antes de ir para a memória.
 pub fn ler_dxf_de_arquivo_com(caminho: &Path, opcoes: &OpcoesLeitura) -> Result<Leitura, ErroDxf> {
-    let bytes = std::fs::read(caminho).map_err(|e| erro_de_arquivo(caminho, &e))?;
+    let bytes = ler_bytes_do_arquivo(caminho, TAMANHO_MAXIMO_DO_ARQUIVO)?;
     ler_dxf_com(&bytes, opcoes)
 }
 
@@ -390,6 +467,91 @@ mod testes {
         let r = colocar_sem_sobrescrever(&temporario, &destino, |p| std::fs::remove_file(p));
         assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
         let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    // Arquivo esparso de 8 TiB: não ocupa disco; se a leitura tentasse ir para a memória, falharia.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dxf_acima_do_limite_e_recusado_sem_ir_para_a_memoria() {
+        let pasta = pasta_temporaria("limite-grande");
+        let caminho = pasta.join("enorme.dxf");
+        let arquivo = std::fs::File::create(&caminho).unwrap();
+        arquivo.set_len(8 << 40).unwrap();
+        drop(arquivo);
+        let esperado = ErroDxf::ArquivoGrande {
+            tamanho: 8 << 40,
+            limite: TAMANHO_MAXIMO_DO_ARQUIVO,
+        };
+        let sem_opcoes = ler_dxf_de_arquivo(&caminho).unwrap_err();
+        assert_eq!(sem_opcoes, esperado);
+        let com_opcoes = ler_dxf_de_arquivo_com(&caminho, &OpcoesLeitura::default()).unwrap_err();
+        assert_eq!(com_opcoes, esperado);
+        let texto = sem_opcoes.to_string();
+        assert!(texto.contains("grande demais"), "{texto}");
+        assert!(texto.contains("500,0 MB"), "{texto}");
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn o_limite_do_dxf_e_exato() {
+        let pasta = pasta_temporaria("limite-exato");
+        let caminho = pasta.join("dez.dxf");
+        std::fs::write(&caminho, b"0123456789").unwrap();
+        assert_eq!(
+            ler_bytes_do_arquivo(&caminho, 10).unwrap(),
+            b"0123456789".to_vec()
+        );
+        assert_eq!(
+            ler_bytes_do_arquivo(&caminho, 9).unwrap_err(),
+            ErroDxf::ArquivoGrande {
+                tamanho: 10,
+                limite: 9
+            }
+        );
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn pasta_no_lugar_do_arquivo_e_caminho_inexistente_sao_erro_de_arquivo() {
+        let pasta = pasta_temporaria("erro-de-arquivo");
+        let inexistente = pasta.join("nao-existe.dxf");
+        let erros = [
+            ler_dxf_de_arquivo(&pasta).unwrap_err(),
+            ler_dxf_de_arquivo_com(&pasta, &OpcoesLeitura::default()).unwrap_err(),
+            ler_dxf_de_arquivo(&inexistente).unwrap_err(),
+            ler_dxf_de_arquivo_com(&inexistente, &OpcoesLeitura::default()).unwrap_err(),
+        ];
+        for erro in erros {
+            assert!(matches!(erro, ErroDxf::Arquivo { .. }), "{erro:?}");
+        }
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    // O arquivo que cresce depois da conferência: `/proc/self/status` diz tamanho 0 nos metadados
+    // e tem mais de 10 bytes. Só o `take` faz a leitura parar em 11 bytes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn arquivo_que_passa_do_limite_durante_a_leitura_e_recusado() {
+        let erro = ler_bytes_do_arquivo(Path::new("/proc/self/status"), 10).unwrap_err();
+        assert_eq!(
+            erro,
+            ErroDxf::ArquivoGrande {
+                tamanho: 11,
+                limite: 10
+            }
+        );
+    }
+
+    #[test]
+    fn mensagem_de_arquivo_grande_com_um_byte_a_mais_diz_mais_de_o_limite() {
+        let erro = ErroDxf::ArquivoGrande {
+            tamanho: TAMANHO_MAXIMO_DO_ARQUIVO + 1,
+            limite: TAMANHO_MAXIMO_DO_ARQUIVO,
+        };
+        assert_eq!(
+            erro.to_string(),
+            "O arquivo é grande demais: tem mais de 500,0 MB e o limite é 500,0 MB."
+        );
     }
 
     #[test]

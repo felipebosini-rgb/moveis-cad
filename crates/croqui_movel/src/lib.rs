@@ -65,6 +65,8 @@ pub use situacao::{SituacaoDoMovel, encostados_fora, situacao_do_movel};
 
 /// A fonte de ids da tela (`IdsAleatorios`), para o `web` não depender do `chapas`.
 pub use chapas::IdsAleatorios;
+/// Os textos da pergunta dos módulos, os mesmos da janela do Windows.
+pub use chapas::modulos_em_texto;
 
 use chapas::limites::LimitesDaCaixa;
 use chapas::pontos_de_partida::{self, FerragensPartida, MateriaisPartida};

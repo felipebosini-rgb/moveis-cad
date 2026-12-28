@@ -2,13 +2,14 @@
 //! `movel_tocado.rs`): a tela mostra o que sai daqui, e o "Criar" leva a escolha ao `croqui_movel`. Nada aqui
 //! grava. Os números saem em mm, com a vírgula decimal (`numero_mm`).
 
+use croqui_movel::modulos_em_texto;
 use croqui_movel::{AvisoDoMovel, OfertaDeModulos};
 
 use crate::croqui_tela::aplicar_cedo_demais;
 use crate::movel_tocado::{com_avisos, numero_mm, tipo_do_nome};
 
 /// A frase da ferragem de união, sempre a última da pergunta: ela ainda não é gerada pelo programa.
-pub const UNIAO_NAO_GERADA: &str = "A ferragem que une os módulos ainda não é gerada pelo programa: não entra na lista nem na furação.";
+pub use croqui_movel::modulos_em_texto::UNIAO_NAO_GERADA;
 
 /// A pergunta "Dividir em módulos?" na tela.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,16 +72,12 @@ impl PerguntaDeModulos {
     /// não é gerada.
     pub fn frases(&self) -> Vec<String> {
         let oferta = &self.oferta;
-        let mut frases = vec![format!(
-            "{} mm passa {}.",
-            numero_mm(oferta.total),
-            oferta.limite
+        let mut frases = vec![modulos_em_texto::frase_do_total(
+            oferta.total,
+            &oferta.limite,
         )];
         if let Some(cada) = oferta.cada_ate {
-            frases.push(format!(
-                "Contando o refilo e a chapa do fundo, cada módulo vai até {} mm.",
-                numero_mm(cada)
-            ));
+            frases.push(modulos_em_texto::frase_do_maximo(cada));
         }
         match oferta.ao_lado {
             Some(ao_lado) => {
@@ -105,12 +102,12 @@ impl PerguntaDeModulos {
 
     /// "2 módulos" (no plural; "1 módulo" só se vier 1).
     pub fn contagem(&self) -> String {
-        modulos_texto(self.modulos)
+        modulos_em_texto::quantos_modulos(self.modulos)
     }
 
     /// "Criar 2 módulos" ("Criar 1 módulo").
     pub fn criar(&self) -> String {
-        format!("Criar {}", modulos_texto(self.modulos))
+        format!("Criar {}", modulos_em_texto::quantos_modulos(self.modulos))
     }
 
     /// "Dividir em 2 módulos de 1500 mm?" se todas as larguras têm o mesmo texto; até 4 módulos diferentes,
@@ -125,21 +122,10 @@ impl PerguntaDeModulos {
         } else {
             "Dividir em "
         };
-        let textos: Vec<String> = self.oferta.larguras(n).into_iter().map(numero_mm).collect();
-        let grupos = grupos_de_vizinhas(&textos);
-        if grupos.len() == 1 {
-            return format!("{verbo}{} de {} mm?", self.quantos(n), textos[0]);
-        }
-        let lista = if textos.len() <= 4 {
-            juntar(&textos)
-        } else {
-            let agrupados: Vec<String> = grupos
-                .iter()
-                .map(|(quantos, texto)| format!("{quantos} de {texto}"))
-                .collect();
-            juntar(&agrupados)
-        };
-        format!("{verbo}{}: {lista} mm?", self.quantos(n))
+        modulos_em_texto::com_as_larguras(
+            &format!("{verbo}{}", self.quantos(n)),
+            &self.oferta.larguras(n),
+        )
     }
 
     /// "2 módulos" ou, com `ao_lado`, "2 módulos vazios" ("1 módulo vazio").
@@ -147,7 +133,7 @@ impl PerguntaDeModulos {
         match (self.oferta.ao_lado.is_some(), n) {
             (true, 1) => "1 módulo vazio".to_owned(),
             (true, _) => format!("{n} módulos vazios"),
-            (false, _) => modulos_texto(n),
+            (false, _) => modulos_em_texto::quantos_modulos(n),
         }
     }
 
@@ -155,24 +141,8 @@ impl PerguntaDeModulos {
     /// Com o escolhido de `n` ou mais, "Nessa largura, ..."; com menos, as larguras de `n` (a maior, se
     /// diferentes).
     fn frase_do_padrao(&self, n: u32) -> String {
-        if self.modulos >= n {
-            return "Nessa largura, portas e prateleiras ficam dentro do limite do padrão."
-                .to_owned();
-        }
         let larguras = self.oferta.larguras(n);
-        let textos: Vec<String> = larguras.iter().map(|l| numero_mm(*l)).collect();
-        if textos.iter().all(|t| *t == textos[0]) {
-            format!(
-                "Com {n} módulos de {} mm, portas e prateleiras ficam dentro do limite do padrão.",
-                textos[0]
-            )
-        } else {
-            let maior = larguras.iter().copied().fold(f64::MIN, f64::max);
-            format!(
-                "Com {n} módulos de até {} mm, portas e prateleiras ficam dentro do limite do padrão.",
-                numero_mm(maior)
-            )
-        }
+        modulos_em_texto::frase_do_padrao(n, self.modulos, &larguras, "portas e prateleiras ficam")
     }
 }
 
@@ -220,36 +190,6 @@ fn este_do_nome(nome: &str) -> &'static str {
         Some("Nicho") => "Este nicho",
         Some("Torre") => "Esta torre",
         _ => "Este móvel",
-    }
-}
-
-/// "1 módulo" ou "{n} módulos".
-fn modulos_texto(n: u32) -> String {
-    if n == 1 {
-        "1 módulo".to_owned()
-    } else {
-        format!("{n} módulos")
-    }
-}
-
-/// Agrupa as larguras vizinhas de texto igual: (quantas, texto), na ordem.
-fn grupos_de_vizinhas(textos: &[String]) -> Vec<(usize, &str)> {
-    let mut grupos: Vec<(usize, &str)> = Vec::new();
-    for texto in textos {
-        match grupos.last_mut() {
-            Some((quantos, atual)) if *atual == texto.as_str() => *quantos += 1,
-            _ => grupos.push((1, texto.as_str())),
-        }
-    }
-    grupos
-}
-
-/// "a, b e c": os itens separados por vírgula, com " e " antes do último.
-fn juntar(itens: &[String]) -> String {
-    match itens.split_last() {
-        None => String::new(),
-        Some((ultimo, [])) => ultimo.clone(),
-        Some((ultimo, resto)) => format!("{} e {ultimo}", resto.join(", ")),
     }
 }
 

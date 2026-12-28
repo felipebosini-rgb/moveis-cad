@@ -1873,10 +1873,53 @@ pub fn mudar_dimensao(
             }
         }
     };
-    sessao
-        .editar_movel(movel, edicao)
-        .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
-        .map_err(|e| e.to_string())
+    match sessao.editar_movel(movel, edicao) {
+        Ok(r) => Ok(r.pendencias().iter().map(ToString::to_string).collect()),
+        Err(erro) => {
+            let mut frase = erro.to_string();
+            // A largura que passa da chapa (e não do mínimo) de um móvel que se divide em módulos
+            // ganha a saída: o painel não divide, então a frase diz como fazer.
+            if indice == 0
+                && matches!(erro, editor::movel::ErroEdicao::ForaDosLimites(_))
+                && nova >= editor::limites::MEDIDA_MINIMA
+                && divide_em_modulos(sessao, movel, nova)
+            {
+                frase.push_str(" Para passar da chapa, insira o móvel em módulos.");
+            }
+            Err(frase)
+        }
+    }
+}
+
+/// Se a largura `nova` do móvel se divide em módulos de verdade: o móvel é de um trecho só, sem canto,
+/// sem gaveteiro em nenhum vão, sem frente basculante e sem porta de correr, e a faixa de módulos da
+/// chapa dele (a da caixa e, se o padrão tem fundo, a do fundo, como `oferta_de_insercao`) cobre
+/// `nova`. Sem a faixa, a janela de inserir responderia "Insira o móvel em partes.".
+fn divide_em_modulos(sessao: &Sessao, movel: Id<Movel>, nova: Medida) -> bool {
+    let Some(p) = sessao.parametros_do_movel(movel) else {
+        return false;
+    };
+    let projeto = sessao.projeto();
+    let Some(caixa) = p.material_caixa.as_ref().and_then(|m| projeto.obter(m.id)) else {
+        return false;
+    };
+    let fundo = if p.fundo == Fundo::SemFundo {
+        None
+    } else {
+        match p.material_fundo.as_ref().and_then(|m| projeto.obter(m.id)) {
+            Some(f) => Some(f),
+            None => return false,
+        }
+    };
+    let faixa =
+        editor::limites::LimitesDaCaixa::novo(caixa, fundo).and_then(|l| l.faixa_de_modulos(nova));
+    p.trechos == 1
+        && p.cantos.is_empty()
+        && p.vaos.iter().all(|v| v.frentes_do_gaveteiro.is_none())
+        && p.frentes
+            .iter()
+            .all(|f| !matches!(f.tipo, TipoFrente::Basculante | TipoFrente::Correr))
+        && faixa.is_some()
 }
 
 /// A medida digitada ("720", "72cm", "0,72m") como medida positiva em décimos de mm, ou a frase
@@ -4159,7 +4202,7 @@ pub(crate) mod testes {
         let e = mudar_dimensao(&mut s, m, 0, "3000").unwrap_err();
         assert_eq!(
             e,
-            "A largura de 3000 mm passa do tamanho da chapa (2750 × 1850 mm)."
+            "A largura de 3000 mm passa do tamanho da chapa (2750 × 1850 mm). Para passar da chapa, insira o móvel em módulos."
         );
         let e = mudar_dimensao(&mut s, m, 2, "4cm").unwrap_err();
         assert!(e.contains("a medida mínima é 50 mm"), "{e}");
@@ -4169,6 +4212,54 @@ pub(crate) mod testes {
         assert_eq!(s.projeto(), &antes);
         mudar_dimensao(&mut s, m, 1, "2850").unwrap();
         assert_eq!(s.parametros_do_movel(m).unwrap().altura.mm(), 2750.0);
+    }
+
+    /// Só a largura que passa da chapa, num móvel de um trecho sem gaveteiro, basculante nem correr, ganha
+    /// a saída "insira em módulos". A largura abaixo do mínimo, as outras medidas e os móveis que não se
+    /// dividem ficam com a frase de hoje.
+    #[test]
+    fn largura_que_passa_da_chapa_diz_para_inserir_em_modulos() {
+        let (mut s, m, _) = com_balcao();
+        let e = mudar_dimensao(&mut s, m, 0, "3000").unwrap_err();
+        assert!(
+            e.ends_with(" Para passar da chapa, insira o móvel em módulos."),
+            "{e}"
+        );
+        // A faixa de módulos cobre 22000 (oito de 2750) e não cobre 24500: só o primeiro ganha a frase.
+        let e = mudar_dimensao(&mut s, m, 0, "22000").unwrap_err();
+        assert!(
+            e.ends_with(" Para passar da chapa, insira o móvel em módulos."),
+            "{e}"
+        );
+        let e = mudar_dimensao(&mut s, m, 0, "24500").unwrap_err();
+        assert!(!e.contains("módulos"), "{e}");
+        let e = mudar_dimensao(&mut s, m, 0, "40").unwrap_err();
+        assert!(
+            e.contains("a medida mínima é 50 mm") && !e.contains("módulos"),
+            "{e}"
+        );
+        let e = mudar_dimensao(&mut s, m, 1, "2900").unwrap_err();
+        assert!(!e.contains("módulos"), "{e}");
+        let e = mudar_dimensao(&mut s, m, 2, "4cm").unwrap_err();
+        assert!(!e.contains("módulos"), "{e}");
+        // Profundidade acima da chapa (o lado maior, 2750): a frase de hoje, sem falar em módulos.
+        let e = mudar_dimensao(&mut s, m, 2, "2800").unwrap_err();
+        assert!(!e.contains("módulos"), "{e}");
+        let c = catalogo();
+        for partida in [
+            PontoDePartida::Gaveteiro,
+            PontoDePartida::AereoBasculante,
+            PontoDePartida::RoupeiroDeCorrer,
+            PontoDePartida::BalcaoEmL,
+            PontoDePartida::BalcaoMisto,
+        ] {
+            let mut s = Sessao::nova();
+            let m = s
+                .inserir_movel_de_partida(&pedido_do_ponto(partida), &c)
+                .unwrap();
+            let e = mudar_dimensao(&mut s, m, 0, "3000").unwrap_err();
+            assert!(!e.contains("módulos"), "{partida:?}: {e}");
+        }
     }
 
     #[test]

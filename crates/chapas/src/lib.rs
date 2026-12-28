@@ -44,6 +44,7 @@ pub mod insercao;
 pub mod limites;
 pub mod livre;
 pub mod medidas;
+pub mod modulos_em_texto;
 pub mod motor;
 pub mod pendencia;
 pub mod pontos_de_partida;

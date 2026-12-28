@@ -206,6 +206,7 @@ mod gaveteiro;
 mod ifc;
 mod importar;
 mod modelo_livre;
+pub(crate) mod modulos;
 mod movel;
 mod obra;
 mod obra_objetos;

@@ -2161,6 +2161,7 @@ impl Sessao {
     pub fn destaques_livres(&mut self) -> Arc<Vec<vista3d::Destaque3d>> {
         let puxar = self.face_do_puxar_destacada();
         let pegos = self.pegos_para_mover();
+        let pintando = self.ferramenta == Ferramenta::Pintar;
         if self.edicao_livre.as_ref().is_none_or(|e| {
             e.escolhidos.is_empty()
                 && e.borracha.marcadas.is_empty()
@@ -2175,11 +2176,21 @@ impl Sessao {
         let Some(e) = self.edicao_livre.as_mut() else {
             return Arc::new(Vec::new());
         };
-        // Com a pegada do Mover, o que se destaca é a pegada; senão, a escolha.
-        let destacados = if pegos.is_empty() {
-            &e.escolhidos
-        } else {
+        // Com a pegada do Mover, o que se destaca é a pegada; senão, a escolha. Com Pintar, as faces escolhidas não se
+        // destacam: o realce taparia a cor nova delas. O resto da escolha continua destacado.
+        let so_nao_faces: BTreeSet<AlvoRef>;
+        let destacados = if !pegos.is_empty() {
             &pegos
+        } else if pintando {
+            so_nao_faces = e
+                .escolhidos
+                .iter()
+                .filter(|a| !matches!(a, AlvoRef::Face(_)))
+                .copied()
+                .collect();
+            &so_nao_faces
+        } else {
+            &e.escolhidos
         };
         if let Some(c) = e.destaques.as_ref()
             && c.camera == pecas.camera

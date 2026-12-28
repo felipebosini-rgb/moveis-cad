@@ -1072,3 +1072,154 @@ fn desfazer_so_a_pintura_mantem_o_material_no_balde() {
     assert_eq!(faces_com_material(&s, id, mat).len(), 0);
     assert_eq!(s.balde(), Balde::Material(mat));
 }
+
+// ---- P9 correções, sentada 1: mensagens de nada mudou, componente, realce e balde ----
+
+#[test]
+fn grupo_bloqueado_sem_mudanca_diz_grupo_bloqueado() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    let grupo = agrupar_em(&mut m, &[pa, pc]);
+    m.operar(None, |x| {
+        x.groups.get_mut(&grupo).expect("grupo").locked = true;
+        Ok(())
+    })
+    .expect("bloqueia o grupo");
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |x| x > 1.0)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, b).len(), 0);
+    assert_eq!(s.mensagem(), "Grupo bloqueado.");
+}
+
+#[test]
+fn nada_mudou_com_peca_bloqueada_no_grupo_diz_o_motivo_na_ordem_certa() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    agrupar_em(&mut m, &[pa, pc]);
+    m.operar(None, |x| {
+        x.groups.get_mut(&pa).expect("a").locked = true;
+        Ok(())
+    })
+    .expect("bloqueia a");
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    let na_peca_c = centro_da_face(&m, face_onde(&m, |x| x > 1.0));
+    clicar_no_ponto(&mut s, id, na_peca_c, Modificadores::NENHUM);
+    assert_eq!(
+        s.mensagem(),
+        "Pintado com Tinta B. A peça bloqueada ficou como estava."
+    );
+    // A de A está bloqueada e sem material; a de C já tem: sem Shift, vale a frase do Shift.
+    clicar_no_ponto(&mut s, id, na_peca_c, Modificadores::NENHUM);
+    assert_eq!(
+        s.mensagem(),
+        "Todas as faces do grupo já têm material. Shift + clique troca todas."
+    );
+    // Com Shift, nada muda e a peça bloqueada é o motivo.
+    let shift = Modificadores {
+        shift: true,
+        ..Modificadores::NENHUM
+    };
+    clicar_no_ponto(&mut s, id, na_peca_c, shift);
+    assert_eq!(s.mensagem(), "Há uma peça bloqueada no grupo.");
+    assert_eq!(faces_com_material(&s, id, b).len(), 6);
+}
+
+#[test]
+fn componente_no_grupo_fechado_pinta_o_resto_e_diz_que_o_componente_ficou() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    let grupo = agrupar_em(&mut m, &[pa, pc]);
+    modelo_livre::casos::componente_no_grupo(&mut m, grupo, v(4.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    // O topo da caixa do componente (0,6 m a partir da origem dele).
+    clicar_no_ponto(&mut s, id, v(4.3, 0.3, 0.6), Modificadores::NENHUM);
+    assert_eq!(faces_com_material(&s, id, b).len(), 12);
+    assert_eq!(
+        s.mensagem(),
+        "Pintado com Tinta B. O componente ficou como estava."
+    );
+}
+
+#[test]
+fn com_pintar_o_realce_das_faces_escolhidas_some_e_volta_ao_trocar_de_ferramenta() {
+    let (p, _a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |_| true)),
+        Modificadores::NENHUM,
+    );
+    assert!(
+        !s.destaques_livres().is_empty(),
+        "a face escolhida tem realce"
+    );
+    s.definir_ferramenta(Ferramenta::Pintar);
+    assert!(
+        s.destaques_livres().is_empty(),
+        "com Pintar, a face escolhida não tem realce"
+    );
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    assert!(!s.destaques_livres().is_empty(), "o realce volta");
+}
+
+#[test]
+fn balde_com_material_que_sai_no_desfazer_fora_do_pintar_nao_escreve_a_frase() {
+    let (p, _a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let (mut s, _id) = sessao_de(p, &m);
+    let (mat, _) = s
+        .trazer_material_do_catalogo(&catalogo_com_uma_chapa(), "MDF-B18", None)
+        .expect("traz do catálogo");
+    s.escolher_no_balde(Balde::Material(mat));
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    assert!(s.desfazer().is_some());
+    assert_eq!(s.balde(), Balde::Vazio);
+    assert_ne!(
+        s.mensagem(),
+        "O material que estava no balde saiu do projeto. Escolha outro."
+    );
+}
+
+#[test]
+fn grupo_com_todas_as_pecas_bloqueadas_sem_mudanca_diz_ha_peca_bloqueada() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    agrupar_em(&mut m, &[pa, pc]);
+    m.operar(None, |x| {
+        x.groups.get_mut(&pa).expect("a").locked = true;
+        x.groups.get_mut(&pc).expect("c").locked = true;
+        Ok(())
+    })
+    .expect("bloqueia as duas");
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |x| x > 1.0)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, b).len(), 0);
+    assert_eq!(s.mensagem(), "Há uma peça bloqueada no grupo.");
+}

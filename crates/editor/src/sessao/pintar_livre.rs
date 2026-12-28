@@ -12,10 +12,10 @@ use vista3d::cena::cor_do_material;
 use crate::escolha::RegraDeGrupo;
 use crate::mouse::Modificadores;
 
-use super::Sessao;
 use super::desenho_livre::PRAZO_DA_ACAO;
 use super::grupos_livres::FRASE_FORA_DO_GRUPO;
 use super::puxar_livre::{FaceDoClique, face_do_clique};
+use super::{Ferramenta, Sessao};
 
 /// O que está no balde do Pintar. É da sessão: sobrevive a fechar e abrir o modo, e não vai para o arquivo.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -44,7 +44,10 @@ const FRASE_GRUPO_JA_PINTADO: &str =
     "Todas as faces do grupo já têm material. Shift + clique troca todas.";
 const FRASE_GRUPO_BLOQUEADO: &str = "Grupo bloqueado.";
 const FRASE_PECA_BLOQUEADA: &str = "Há uma peça bloqueada no grupo.";
+const FRASE_PECA_BLOQUEADA_NA_FACE: &str = "Peça bloqueada.";
 const FRASE_PECA_BLOQUEADA_FICOU: &str = " A peça bloqueada ficou como estava.";
+const FRASE_COMPONENTE_NAO_SE_PINTA: &str = "Componente não se pinta.";
+const FRASE_COMPONENTE_FICOU: &str = " O componente ficou como estava.";
 const FRASE_PINTURA_RETIRADA: &str = "Pintura retirada.";
 const FRASE_FACE_SEM_MATERIAL: &str = "A face já está sem material.";
 const FRASE_NAO_HA_PINTURA: &str = "Não há pintura para tirar.";
@@ -86,31 +89,29 @@ impl Sessao {
                 }
             })
             .collect();
-        lista.sort_by(|a, b| {
-            a.nome
-                .to_lowercase()
-                .cmp(&b.nome.to_lowercase())
-                .then(a.id.cmp(&b.id))
-        });
+        lista.sort_by_cached_key(|m| (m.nome.to_lowercase(), m.id));
         lista
     }
 
-    /// Depois de desfazer ou refazer: se o material do balde saiu do projeto, o balde volta a `Vazio`.
+    /// Depois de desfazer ou refazer: se o material do balde saiu do projeto, o balde volta a `Vazio`. A frase só
+    /// aparece com a ferramenta Pintar: fora dela, ninguém está olhando o balde.
     pub(crate) fn sincronizar_balde(&mut self) {
         if let Balde::Material(id) = self.balde
             && self.projeto.materiais().obter(id).is_none()
         {
             self.balde = Balde::Vazio;
-            self.mensagem = FRASE_SAIU_DO_PROJETO.to_owned();
+            if self.ferramenta == Ferramenta::Pintar {
+                self.mensagem = FRASE_SAIU_DO_PROJETO.to_owned();
+            }
         }
     }
 
     /// O rodapé do Pintar, conforme o balde.
     pub(crate) fn texto_do_passo_do_pintar(&self) -> &'static str {
         match self.balde {
-            Balde::Vazio => "Escolha um material no painel e clique numa face. Esc sai.",
+            Balde::Vazio => "Escolha um material no painel, ou copie com Alt + clique. Esc sai.",
             Balde::SemMaterial => {
-                "Clique numa face para tirar a pintura. Shift: a peça inteira. Esc sai."
+                "Clique numa face para tirar a pintura. Shift: a peça inteira. Alt: copia o material. Esc sai."
             }
             Balde::Material(_) => {
                 "Clique numa face para pintar. Shift: a peça inteira. Alt: copia o material. Esc sai."
@@ -155,12 +156,13 @@ impl Sessao {
         };
         let shift = mods.shift;
         // As faces pedidas e o que o balde pode mudar nelas; o grupo fechado onde o clique caiu (`None` se a face não é
-        // de grupo); e se o grupo, ou a face, está bloqueado (a frase do "nada mudou" diz "Grupo bloqueado.").
-        let (faces, quais, grupo, grupo_bloqueado) = match clique {
+        // de grupo); se o grupo está bloqueado (a frase do "nada mudou" diz "Grupo bloqueado."); e se o clique caiu
+        // num componente (a frase diz que ele fica como estava).
+        let (faces, quais, grupo, grupo_bloqueado, componente) = match clique {
             FaceDoClique::Pega(f, _) => {
                 let faces = if shift {
                     let ligadas = self
-                        .modelo_da_edicao()
+                        .modelo_livre_do_projeto(objeto)
                         .and_then(|m| pecas.alvos.ligados(&m, AlvoRef::Face(f), true));
                     let mut todas = vec![f];
                     todas.extend(ligadas.map(|l| l.faces).unwrap_or_default());
@@ -168,18 +170,21 @@ impl Sessao {
                 } else {
                     pecas.alvos.superficie(f)
                 };
-                (faces, Quais::Todas, None, true)
+                (faces, Quais::Todas, None, false, false)
+            }
+            // Componente solto (sem grupo de cima): não tem o que pintar, com grupo fechado ou aberto.
+            FaceDoClique::Recusada(a @ AlvoRef::Instancia(_))
+                if pecas.alvos.grupo_de_cima(a).is_none() =>
+            {
+                self.mensagem = FRASE_COMPONENTE_NAO_SE_PINTA.to_owned();
+                return;
             }
             FaceDoClique::Recusada(a) if regra == RegraDeGrupo::Fechados => {
                 let Some(p) = pecas.alvos.grupo_de_cima(a) else {
                     self.mensagem = FRASE_FORA_DA_FACE.to_owned();
                     return;
                 };
-                if !shift && balde == Balde::SemMaterial {
-                    self.mensagem = FRASE_SHIFT_TIRA_GRUPO.to_owned();
-                    return;
-                }
-                let Some(modelo) = self.modelo_da_edicao() else {
+                let Some(modelo) = self.modelo_livre_do_projeto(objeto) else {
                     return;
                 };
                 let bloqueado = bloqueio_do_grupo(modelo.modelo(), p) == Some(Bloqueio::Grupo);
@@ -190,12 +195,22 @@ impl Sessao {
                         _ => None,
                     })
                     .collect();
+                // Grupo sem faces (só componentes): não é pintado e não faz passo.
+                if faces.is_empty() {
+                    self.mensagem = FRASE_COMPONENTE_NAO_SE_PINTA.to_owned();
+                    return;
+                }
+                if !shift && balde == Balde::SemMaterial {
+                    self.mensagem = FRASE_SHIFT_TIRA_GRUPO.to_owned();
+                    return;
+                }
                 let quais = if shift {
                     Quais::Todas
                 } else {
                     Quais::SoSemMaterial
                 };
-                (faces, quais, Some(p), bloqueado)
+                let componente = matches!(a, AlvoRef::Instancia(_));
+                (faces, quais, Some(p), bloqueado, componente)
             }
             FaceDoClique::Recusada(_) => {
                 self.mensagem = FRASE_FORA_DO_GRUPO.to_owned();
@@ -235,16 +250,21 @@ impl Sessao {
             if resumo.bloqueadas > 0 {
                 texto.push_str(FRASE_PECA_BLOQUEADA_FICOU);
             }
+            if componente {
+                texto.push_str(FRASE_COMPONENTE_FICOU);
+            }
             texto
-        } else if resumo.bloqueadas > 0 {
-            let frase = if grupo_bloqueado {
-                FRASE_GRUPO_BLOQUEADO
-            } else {
-                FRASE_PECA_BLOQUEADA
-            };
-            frase.to_owned()
-        } else if grupo.is_some() && !shift {
+        } else if grupo_bloqueado {
+            FRASE_GRUPO_BLOQUEADO.to_owned()
+        } else if grupo.is_some() && !shift && resumo.bloqueadas < faces.len() {
+            // Sem Shift, o grupo só pinta as faces sem material: se a peça bloqueada não é todo o grupo, o resto já tem.
             FRASE_GRUPO_JA_PINTADO.to_owned()
+        } else if resumo.bloqueadas > 0 {
+            if grupo.is_some() {
+                FRASE_PECA_BLOQUEADA.to_owned()
+            } else {
+                FRASE_PECA_BLOQUEADA_NA_FACE.to_owned()
+            }
         } else {
             let frase = match (material_nome.is_some(), shift || grupo.is_some()) {
                 (false, false) => FRASE_FACE_SEM_MATERIAL,
@@ -266,7 +286,10 @@ impl Sessao {
                 return;
             }
         };
-        let Some(modelo) = self.modelo_da_edicao() else {
+        let Some(objeto) = self.editando_livre() else {
+            return;
+        };
+        let Some(modelo) = self.modelo_livre_do_projeto(objeto) else {
             return;
         };
         let Some(face_livre) = modelo.modelo().faces.get(&face) else {

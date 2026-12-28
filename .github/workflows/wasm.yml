@@ -80,6 +80,17 @@ jobs:
             target
           key: gpu-v2-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
       # Só os testes que pedem placa (os sem placa do editor e do vista3d já rodam no job `verificar` do ci.yml).
-      # `--vez 1`: um programa de cada vez.
+      # `--vez 1`: um programa de cada vez; o testar.py roda cada programa com pilha de 512 KiB no Linux.
       - name: Testes de GPU (falta de adaptador é falha)
         run: AXIORDOS_EXIGIR_GPU=1 python3 scripts/testar/testar.py --so-placa --vez 1
+      # Só se falhou: imprime o log de cada programa de teste, para ler no log do job sem baixar o artefato.
+      - name: Log dos testes de placa (só se falhou)
+        if: failure()
+        shell: bash
+        run: |
+          shopt -s nullglob
+          for arquivo in target/testar/*.log; do
+            echo "::group::$arquivo"
+            cat "$arquivo"
+            echo "::endgroup::"
+          done

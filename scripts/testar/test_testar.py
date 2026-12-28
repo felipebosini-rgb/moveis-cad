@@ -12,6 +12,8 @@ import importlib.util
 import io
 import json
 import os
+import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -464,13 +466,13 @@ class PlacaComandoETamanhoTeste(unittest.TestCase):
         for proibido in ("--lib", "--bins", "--tests", "--doc"):
             self.assertNotIn(proibido, comando)
 
-    def test_abaixo_de_quinze_alvos_e_erro(self):
+    def test_abaixo_de_vinte_alvos_e_erro(self):
         with self.assertRaises(testar.ErroDeTestes) as contexto:
-            testar.conferir_minimo_de_placa(14)
-        self.assertIn("só achei 14 alvos de placa", str(contexto.exception))
+            testar.conferir_minimo_de_placa(19)
+        self.assertIn("só achei 19 alvos de placa", str(contexto.exception))
 
-    def test_quinze_alvos_passam(self):
-        testar.conferir_minimo_de_placa(15)
+    def test_vinte_alvos_passam(self):
+        testar.conferir_minimo_de_placa(20)
 
     def test_faltou_so_nos_alvos_pedidos(self):
         pacote = testar.Pacote(
@@ -505,6 +507,135 @@ class PlacaComandoETamanhoTeste(unittest.TestCase):
         }
         pacote = testar.pacotes_do_metadata(meta, Path("/raiz"))[0]
         self.assertEqual(pacote.alvos[0].caminho, "/raiz/crates/editor/tests/gpu.rs")
+
+
+class PrincipaisDeTesteTeste(unittest.TestCase):
+    def test_so_o_arquivo_principal_de_teste_entra(self):
+        alvos = [
+            testar.Alvo("vista3d", ("lib",), caminho="/r/crates/vista3d/src/lib.rs"),
+            testar.Alvo("gpu", ("test",), caminho="/r/crates/vista3d/tests/gpu.rs"),
+        ]
+        self.assertEqual(testar.caminhos_dos_testes(alvos), {"/r/crates/vista3d/tests/gpu.rs"})
+
+    def test_lib_com_a_palavra_em_src_vira_erro_de_placa(self):
+        # A biblioteca não entra em principais: o src/lib.rs com AXIORDOS_EXIGIR_GPU tem de dar erro.
+        alvos = [testar.Alvo("vista3d", ("lib",), caminho="/r/crates/vista3d/src/lib.rs")]
+        principais = testar.caminhos_dos_testes(alvos)
+        mal = testar.arquivos_de_placa_mal_colocados(
+            [("src", "/r/crates/vista3d/src/lib.rs")],
+            principais,
+            lambda caminho: "const X: &str = \"AXIORDOS_EXIGIR_GPU\";",
+        )
+        self.assertEqual(mal, [("src", "/r/crates/vista3d/src/lib.rs")])
+
+
+class PalavrasDePlacaTeste(unittest.TestCase):
+    def test_wgpu_no_arquivo_de_teste_conta(self):
+        alvos = [("vista3d", testar.Alvo("nuvem", ("test",), caminho="/r/nuvem.rs"))]
+        self.assertEqual(
+            testar.alvos_de_placa(alvos, lambda caminho: "use wgpu::Device;"),
+            [("vista3d", "nuvem")],
+        )
+
+    def test_wgpu_em_src_nao_e_erro(self):
+        self.assertEqual(
+            testar.arquivos_de_placa_mal_colocados(
+                [("src", "/r/src/a.rs")], set(), lambda caminho: "use wgpu::Device;"
+            ),
+            [],
+        )
+
+    def test_wgpu_em_modulo_comum_de_tests_e_erro(self):
+        self.assertEqual(
+            testar.arquivos_de_placa_mal_colocados(
+                [("tests", "/r/tests/comum/mod.rs")], set(), lambda caminho: "use wgpu::Device;"
+            ),
+            [("tests", "/r/tests/comum/mod.rs")],
+        )
+
+
+class ParaRepetirComGpuTeste(unittest.TestCase):
+    def test_sem_a_variavel_o_prefixo_fica_vazio(self):
+        self.assertEqual(testar.prefixo_de_ambiente({}), "")
+
+    def test_com_a_variavel_entra_na_frente(self):
+        self.assertEqual(testar.prefixo_de_ambiente({"AXIORDOS_EXIGIR_GPU": "1"}), "AXIORDOS_EXIGIR_GPU=1 ")
+
+    def test_valor_com_espaco_vai_com_aspas(self):
+        self.assertEqual(testar.prefixo_de_ambiente({"AXIORDOS_EXIGIR_GPU": "a b"}), "AXIORDOS_EXIGIR_GPU='a b' ")
+
+    def test_documentacao_com_e_sem_a_variavel(self):
+        comando = ["cargo", "test", "--doc", "--locked", "--no-fail-fast", "-p", "editor"]
+        self.assertEqual(
+            testar.texto_para_repetir_documentacao(comando, {"AXIORDOS_EXIGIR_GPU": "1"}),
+            "AXIORDOS_EXIGIR_GPU=1 cargo test --doc --locked --no-fail-fast -p editor",
+        )
+        self.assertEqual(
+            testar.texto_para_repetir_documentacao(comando, {}),
+            "cargo test --doc --locked --no-fail-fast -p editor",
+        )
+
+
+def _vivo(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+MOTORISTA_DE_SINAL = """
+import importlib.util, os, subprocess, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("testar", sys.argv[1])
+testar = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(testar)
+pid_arquivo = Path(sys.argv[2])
+testar.instalar_tratamento_de_sinais()
+try:
+    testar.executar_com_limite(
+        ["sh", "-c", 'echo $$ > "' + str(pid_arquivo) + '"; exec sleep 60'],
+        str(Path(sys.argv[2]).parent), dict(os.environ), 60, Path(sys.argv[2]).parent / "log.txt",
+    )
+except KeyboardInterrupt:
+    testar.matar_vivos()
+    sys.exit(130)
+sys.exit(0)
+"""
+
+
+@unittest.skipUnless(hasattr(os, "killpg") and hasattr(signal, "SIGTERM"), "precisa de grupos de processo (Linux)")
+class SinalDeParadaTeste(unittest.TestCase):
+    def test_sigterm_mata_o_filho_que_roda(self):
+        with tempfile.TemporaryDirectory() as pasta:
+            pasta = Path(pasta)
+            motorista = pasta / "motorista.py"
+            motorista.write_text(MOTORISTA_DE_SINAL, encoding="utf-8")
+            pid_arquivo = pasta / "pid"
+            processo = subprocess.Popen(
+                [sys.executable, "-I", str(motorista), str(SCRIPT), str(pid_arquivo)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            filho = None
+            try:
+                for _ in range(300):  # até 15 s para o filho aparecer
+                    if pid_arquivo.exists() and pid_arquivo.read_text().strip().isdigit():
+                        filho = int(pid_arquivo.read_text().strip())
+                        break
+                    time.sleep(0.05)
+                self.assertIsNotNone(filho, "o filho não começou")
+                processo.send_signal(signal.SIGTERM)
+                codigo = processo.wait(timeout=30)
+                self.assertEqual(codigo, 130)
+                self.assertFalse(_vivo(filho), "o sleep do filho sobreviveu ao SIGTERM")
+            finally:
+                if processo.poll() is None:
+                    processo.kill()
+                if filho is not None and _vivo(filho):
+                    os.kill(filho, signal.SIGKILL)
 
 
 class PlacaArgumentosTeste(unittest.TestCase):

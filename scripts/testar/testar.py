@@ -47,8 +47,10 @@ PILHA_DO_GITHUB = "524288"
 BASE_PADRAO = "origin/main"
 # Job de placa (wasm.yml, vista3d-gpu): só os alvos de teste que pedem placa de vídeo.
 PACOTES_DE_PLACA = ("editor", "vista3d")
-PALAVRAS_DE_PLACA = ("request_adapter", "AXIORDOS_EXIGIR_GPU")
-MINIMO_DE_ALVOS_DE_PLACA = 15
+# Em tests/ vale qualquer uma; em src/, só AXIORDOS_EXIGIR_GPU (request_adapter e wgpu são código de biblioteca).
+PALAVRAS_DE_PLACA = ("request_adapter", "AXIORDOS_EXIGIR_GPU", "wgpu")
+PALAVRAS_DE_PLACA_EM_SRC = ("AXIORDOS_EXIGIR_GPU",)
+MINIMO_DE_ALVOS_DE_PLACA = 20
 PREFIXO_DE_PILHA_NO_LINUX = 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="env RUST_MIN_STACK=524288" '
 MAXIMO_NOMES_NO_COMANDO = 5
 LINHAS_DO_LOG_NO_ERRO = 40
@@ -453,15 +455,21 @@ def alvos_de_placa(alvos, le_arquivo):
     return sorted(achados)
 
 
+def caminhos_dos_testes(alvos):
+    """Caminhos (src_path) dos arquivos principais dos alvos de teste (`test` em tipos). Biblioteca e binário
+    ficam fora: o arquivo principal deles é conferido como src/, não é teste de placa."""
+    return {alvo.caminho for alvo in alvos if "test" in alvo.tipos and alvo.caminho}
+
+
 def arquivos_de_placa_mal_colocados(arquivos, principais, le_arquivo):
     """(subpasta, caminho) dos .rs de src/ ou de tests/ que contêm uma palavra de placa, menos os arquivos
-    principais dos alvos (esses já passam por alvos_de_placa). Em src/, só AXIORDOS_EXIGIR_GPU conta: o
-    request_adapter é código de biblioteca (como o de vista3d/src/abertura.rs), não teste de placa."""
+    principais dos alvos de teste (`principais`, de caminhos_dos_testes; esses passam por alvos_de_placa).
+    Em src/, só AXIORDOS_EXIGIR_GPU conta (ver PALAVRAS_DE_PLACA_EM_SRC)."""
     erros = []
     for subpasta, caminho in arquivos:
         if caminho in principais:
             continue
-        palavras = ("AXIORDOS_EXIGIR_GPU",) if subpasta == "src" else PALAVRAS_DE_PLACA
+        palavras = PALAVRAS_DE_PLACA_EM_SRC if subpasta == "src" else PALAVRAS_DE_PLACA
         if any(palavra in le_arquivo(caminho) for palavra in palavras):
             erros.append((subpasta, caminho))
     return erros
@@ -593,6 +601,18 @@ def prefixo_de_repetir():
     return PREFIXO_DE_PILHA_NO_LINUX if sys.platform == "linux" else ""
 
 
+def prefixo_de_ambiente(ambiente):
+    """`AXIORDOS_EXIGIR_GPU=valor ` na frente do comando de repetir, se a variável estiver no ambiente.
+    O valor passa por shlex.quote, para o comando colado no terminal dar o mesmo resultado."""
+    if "AXIORDOS_EXIGIR_GPU" not in ambiente:
+        return ""
+    return f"AXIORDOS_EXIGIR_GPU={shlex.quote(ambiente['AXIORDOS_EXIGIR_GPU'])} "
+
+
+def texto_para_repetir_documentacao(comando, ambiente):
+    return prefixo_de_ambiente(ambiente) + " ".join(comando)
+
+
 def comando_de_repetir(base, nomes):
     if not nomes:
         return base
@@ -682,6 +702,15 @@ def matar_vivos():
         vivos = list(_VIVOS)
     for processo in vivos:
         _matar(processo)
+
+
+def _levantar_interrupcao(signum, quadro):
+    raise KeyboardInterrupt()
+
+
+def instalar_tratamento_de_sinais():
+    """SIGTERM vale como Ctrl+C: quem for parado mata os grupos dos testes em andamento antes de sair."""
+    signal.signal(signal.SIGTERM, _levantar_interrupcao)
 
 
 def executar_com_limite(comando, cwd, ambiente, limite, caminho_log):
@@ -797,7 +826,16 @@ def rodar_documentacao(pacotes, pasta_saida, ambiente):
     log = pasta_saida / "doc.log"
     codigo, estouro, segundos = executar_com_limite(comando, RAIZ, ambiente, TEMPO_LIMITE_SEGUNDOS, log)
     saida = log.read_text(encoding="utf-8", errors="replace")
-    return _resultado("documentação", codigo, saida, estouro, segundos, log, " ".join(comando), documentacao=True)
+    return _resultado(
+        "documentação",
+        codigo,
+        saida,
+        estouro,
+        segundos,
+        log,
+        texto_para_repetir_documentacao(comando, ambiente),
+        documentacao=True,
+    )
 
 
 # ---------- Principal ----------
@@ -847,11 +885,12 @@ def _rs_de(pasta):
 
 def _alvos_de_placa_do_repo(pacotes):
     """Pares (pacote, nome do alvo) do job de placa. Erro com saída 2 se um .rs de src/ ou de tests/ tiver
-    uma palavra de placa fora dos arquivos principais dos alvos, ou se achar menos de MINIMO_DE_ALVOS_DE_PLACA."""
+    uma palavra de placa fora dos arquivos principais dos alvos de teste, ou se achar menos de
+    MINIMO_DE_ALVOS_DE_PLACA."""
     de_placa = [p for p in pacotes if p.nome in PACOTES_DE_PLACA]
-    principais = {Path(a.caminho).resolve() for p in de_placa for a in p.alvos if a.caminho}
+    principais = {str(Path(c).resolve()) for c in caminhos_dos_testes([a for p in de_placa for a in p.alvos])}
     arquivos = [
-        (subpasta, caminho)
+        (subpasta, str(caminho))
         for p in de_placa
         for subpasta in ("src", "tests")
         for caminho in _rs_de(RAIZ / p.pasta / subpasta)
@@ -968,14 +1007,15 @@ def _executar(argumentos, inicio):
             estouro,
             segundos,
             log,
-            prefixo_de_repetir() + comando_para_repetir(programa.pacote, programa.alvo, programa.tipos),
+            prefixo_de_ambiente(ambiente) + prefixo_de_repetir() + comando_para_repetir(programa.pacote, programa.alvo, programa.tipos),
         )
         resultados.append(resultado)
         print(linha_de_resultado(resultado))
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=vez) as piscina:
-        futuros = {piscina.submit(rodar_programa, p, ambiente, pasta_saida): p for p in fila}
+        futuros = {}
         try:
+            futuros = {piscina.submit(rodar_programa, p, ambiente, pasta_saida): p for p in fila}
             for futuro in concurrent.futures.as_completed(futuros):
                 registrar(futuros[futuro], futuro.result())
         except KeyboardInterrupt:
@@ -1031,6 +1071,7 @@ def principal(argv=None):
     if argumentos.vez is not None and argumentos.vez < 1:
         analisador.error("--vez precisa ser 1 ou mais")
     inicio = time.monotonic()
+    instalar_tratamento_de_sinais()
     try:
         return _executar(argumentos, inicio)
     except ErroDeTestes as erro:

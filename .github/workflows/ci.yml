@@ -93,8 +93,7 @@ jobs:
       # Pilha de 512 KiB (4x menor que a padrão) no Linux, para pegar cedo um estouro como o do Windows. Uma passada só: quem passa
       # com pilha pequena passa com a grande, então não há segunda rodada. A variável vai pelo `runner` do cargo, e não como `env`
       # do passo: o `runner` vale só para a execução dos binários de teste, enquanto uma variável do passo chegaria também ao `rustc`
-      # e ao `cargo` (poderia contaminar `target/.rustc_info.json`). O `runner` não vale para o `rustdoc`: os doctests rodam com a
-      # pilha normal. No Windows a variável não tem efeito.
+      # e ao `cargo` (poderia contaminar `target/.rustc_info.json`). No Windows a variável não tem efeito.
       - name: Testes
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: "env RUST_MIN_STACK=524288"

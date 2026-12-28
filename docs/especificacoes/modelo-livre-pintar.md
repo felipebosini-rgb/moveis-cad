@@ -39,6 +39,6 @@ Superfície dobrada (cilindro, arredondado): faces do mesmo material, do mesmo g
 ## Limites
 
 - Em cilindro baixo, com altura entre a largura da faceta e o diâmetro, o veio depende do número de lados do círculo.
-- Componente (peça repetida) não se pinta: o clique avisa "Componente não se pinta." (grupo sem faces ou componente solto). Num grupo fechado que pintou o resto, a frase diz "O componente ficou como estava.".
+- Componente (peça repetida) não se pinta: o clique avisa. Num grupo fechado, o resto é pintado e a frase diz que o componente ficou como estava.
 - O veio sai da regra acima. Não há como girá-lo à mão.
 - A pintura ainda não entra no orçamento.

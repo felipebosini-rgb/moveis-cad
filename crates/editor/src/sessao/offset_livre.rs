@@ -243,7 +243,7 @@ impl Sessao {
                 self.guardar_aviso_do_comando();
                 return;
             }
-            FaceDoClique::Nenhuma => {
+            FaceDoClique::Nenhuma | FaceDoClique::Componente => {
                 self.mensagem =
                     "Clique numa face deste modelo para o contorno paralelo.".to_owned();
                 return;

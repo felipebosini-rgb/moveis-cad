@@ -1154,6 +1154,92 @@ fn componente_no_grupo_fechado_pinta_o_resto_e_diz_que_o_componente_ficou() {
     );
 }
 
+/// Topo da caixa do componente de origem (4; 0; 0) m (caixa de 0,6 m): onde o clique cai nele.
+const TOPO_DO_COMPONENTE_EM_4: (f64, f64, f64) = (4.3, 0.3, 0.6);
+
+#[test]
+fn componente_solto_sem_grupo_aberto_diz_componente_nao_se_pinta_sem_passo() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    peca(&mut m, v(0.0, 0.0, 0.0));
+    modelo_livre::casos::componente_solto(&mut m, v(4.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    let (x, y, z) = TOPO_DO_COMPONENTE_EM_4;
+    clicar_no_ponto(&mut s, id, v(x, y, z), Modificadores::NENHUM);
+    assert_eq!(s.mensagem(), "Componente não se pinta.");
+    assert_eq!(faces_com_material(&s, id, b).len(), 0);
+    assert_eq!(s.desfazer(), None, "sem passo");
+}
+
+#[test]
+fn componente_dentro_do_grupo_aberto_diz_componente_nao_se_pinta_sem_passo() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    let grupo = agrupar_em(&mut m, &[pa, pc]);
+    modelo_livre::casos::componente_no_grupo(&mut m, grupo, v(4.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    s.abrir_grupo(grupo);
+    s.escolher_no_balde(Balde::Material(b));
+    let (x, y, z) = TOPO_DO_COMPONENTE_EM_4;
+    clicar_no_ponto(&mut s, id, v(x, y, z), Modificadores::NENHUM);
+    assert_eq!(s.mensagem(), "Componente não se pinta.");
+    assert_eq!(faces_com_material(&s, id, b).len(), 0);
+    assert_eq!(s.desfazer(), None, "sem passo");
+}
+
+#[test]
+fn componente_solto_com_grupo_aberto_diz_a_frase_de_fora_do_grupo_sem_passo() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    let grupo = agrupar_em(&mut m, &[pa, pc]);
+    modelo_livre::casos::componente_solto(&mut m, v(4.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    s.abrir_grupo(grupo);
+    s.escolher_no_balde(Balde::Material(b));
+    let (x, y, z) = TOPO_DO_COMPONENTE_EM_4;
+    clicar_no_ponto(&mut s, id, v(x, y, z), Modificadores::NENHUM);
+    assert_eq!(
+        s.mensagem(),
+        "Isso está fora do grupo aberto. Para sair dele, feche o grupo."
+    );
+    assert_eq!(faces_com_material(&s, id, b).len(), 0);
+    assert_eq!(s.desfazer(), None, "sem passo");
+}
+
+#[test]
+fn grupo_fechado_so_com_componentes_diz_componente_nao_se_pinta_sem_passo() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let c1 = modelo_livre::casos::componente_solto(&mut m, v(0.0, 0.0, 0.0));
+    let c2 = modelo_livre::casos::componente_solto(&mut m, v(2.0, 0.0, 0.0));
+    agrupar_em(&mut m, &[c1, c2]);
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    clicar_no_ponto(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::NENHUM);
+    assert_eq!(s.mensagem(), "Componente não se pinta.");
+    assert_eq!(faces_com_material(&s, id, b).len(), 0);
+    assert_eq!(s.desfazer(), None, "sem passo");
+}
+
+#[test]
+fn puxar_sobre_componente_solto_diz_aponte_para_uma_face_sem_passo() {
+    let (p, _a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    peca(&mut m, v(0.0, 0.0, 0.0));
+    modelo_livre::casos::componente_solto(&mut m, v(4.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    s.definir_ferramenta(Ferramenta::Puxar);
+    let (x, y, z) = TOPO_DO_COMPONENTE_EM_4;
+    clicar_no_ponto(&mut s, id, v(x, y, z), Modificadores::NENHUM);
+    assert_eq!(s.mensagem(), "Aponte para uma face deste modelo.");
+    assert_eq!(s.desfazer(), None, "sem passo");
+}
+
 #[test]
 fn com_pintar_o_realce_das_faces_escolhidas_some_e_volta_ao_trocar_de_ferramenta() {
     let (p, _a, _b) = projeto_com_dois_materiais();
@@ -1447,15 +1533,16 @@ fn grupo_dentro_de_grupo_fechado_pinta_todos_os_niveis() {
 }
 
 #[test]
-fn esc_com_selecionar_no_modo_aberto_nao_muda_o_balde() {
+fn esc_com_pintar_volta_a_selecionar_com_o_modo_aberto_e_o_balde_igual() {
     let (p, a, _b) = projeto_com_dois_materiais();
     let mut m = ModeloLivre::novo();
     caixa_solta(&mut m, v(0.0, 0.0, 0.0));
     let (mut s, id) = sessao_de(p, &m);
     s.escolher_no_balde(Balde::Material(a));
-    s.definir_ferramenta(Ferramenta::Selecionar);
-    assert_eq!(s.editando_livre(), Some(id));
+    s.definir_ferramenta(Ferramenta::Pintar);
     s.tecla_esc();
+    assert_eq!(s.ferramenta(), Ferramenta::Selecionar);
+    assert_eq!(s.editando_livre(), Some(id));
     assert_eq!(s.balde(), Balde::Material(a));
 }
 

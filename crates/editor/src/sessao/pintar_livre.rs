@@ -172,10 +172,9 @@ impl Sessao {
                 };
                 (faces, Quais::Todas, None, false, false)
             }
-            // Componente solto (sem grupo de cima): não tem o que pintar, com grupo fechado ou aberto.
-            FaceDoClique::Recusada(a @ AlvoRef::Instancia(_))
-                if pecas.alvos.grupo_de_cima(a).is_none() =>
-            {
+            // Componente que a regra deixa escolher (solto com grupo fechado, ou dentro do grupo aberto): não tem face,
+            // não se pinta e não faz passo.
+            FaceDoClique::Componente => {
                 self.mensagem = FRASE_COMPONENTE_NAO_SE_PINTA.to_owned();
                 return;
             }

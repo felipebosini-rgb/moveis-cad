@@ -343,8 +343,9 @@ fn faixa_no_eixo(e: &Eixo, x: (f64, f64), y: (f64, f64), posicao: &Transformacao
 /// Se o móvel atravessa alguma parede da lista: o retângulo dele, em planta, cruza a de uma parede
 /// (do início ao fim do eixo, entre as duas faces), e a parede chega acima da base do móvel. Não
 /// contam as paredes em `excluidas`, as demolidas, e as que terminam abaixo da base (com a
-/// tolerância de aviso).
-fn atravessa_parede(
+/// tolerância de aviso). Usada pelo encosto ao lado e pelo encaixe no canto (cada trecho, com os
+/// próprios `x` e `y`).
+pub(crate) fn atravessa_parede(
     v: &Vizinhanca,
     x: (f64, f64),
     y: (f64, f64),

@@ -1,0 +1,32 @@
+# Aviso de `main` vermelha: quando um workflow da main falha, abre ou comenta a issue
+# `main vermelha: <nome do workflow>` com o que quebrou (script em .github/avisar-main.js).
+# Não roda testes: só lê o resultado das rodadas já terminadas.
+# Se a CI nem começar (por exemplo, sem minutos no GitHub), este aviso também não roda.
+name: avisar-main
+
+on:
+  workflow_run:
+    workflows: [CI, wasm, dependencias, travas]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+jobs:
+  avisar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event.workflow_run.event != 'pull_request' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      # O evento é lido de GITHUB_EVENT_PATH pelo script: nenhum texto do evento entra no `run:`.
+      - name: Avisar se a main falhou
+        run: node .github/avisar-main.js
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

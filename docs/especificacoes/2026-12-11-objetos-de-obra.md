@@ -49,3 +49,33 @@ Todas as medidas estão em milímetros (`f64`). Todos os objetos carregam `fase:
 - **3D (`vista3d` / `render-cena`)**: extrusão de contornos para `Laje`, águas inclinadas/planas e platibanda para `Cobertura`, degraus e laje inclinada para `Escada`/`Rampa`.
 - **CAD 2D (`cad2d::vistas`)**: laje com hachura de concreto e cobertura no corte (`AX-LAJE`, `AX-COBERTURA`); escada na planta com degraus, linha de corte a 1.500 mm e seta de subida (`AX-ESCADA`), e perfil em degraus/rampa no corte. Pilares e vigas do nível aparecem cortados pelo plano (`AX-PILAR`, `AX-VIGA`, camadas opcionais); a fachada ainda não os desenha, porque o modelo não diz se ficam à frente ou atrás da parede (a definir).
 - **IFC4 (`ifc::arquitetura`)**: `IfcSlab` (laje), `IfcRoof` agregado a `IfcSlab` por água (cobertura), `IfcStair` / `IfcRamp` (escada e rampa).
+
+## Registros e caminho da tubulação
+
+Desde o formato 29, em `crates/modelo/src/construcao.rs`, os pontos ganham dois tipos e um campo novo.
+
+- **Tipos:** `TipoDePonto::RegistroDeAgua` (sigla `RA`, nome "Registro de água") e `TipoDePonto::RegistroDeGas` (sigla `RG`, nome "Registro de gás"). São os últimos do enum; as 19 siglas são todas diferentes.
+- **Campo `cano`** em `Ponto`, logo depois de `altura`: lista de caminhos da tubulação (`Vec<CaminhoDoCano>`). Cada caminho é uma lista de trechos (`TrechoDoCano`): `sentido` (`cima`, `baixo`, `inicio` ou `fim`) e `comprimento` em mm, de centro a centro. Vazio quando não há caminho gravado; nesse caso a chave não é gravada.
+
+Forma gravada, num ponto de parede com três trechos e duas curvas:
+
+```json
+"cano":[{"trechos":[{"sentido":"cima","comprimento":500.0},{"sentido":"inicio","comprimento":800.0},{"sentido":"cima"}]}]
+```
+
+O trecho sem `comprimento` é o último ou um que ainda espera a medida.
+
+**Regras** (`motivo_de_cano_invalido`, caminho por caminho, devolve o primeiro motivo):
+
+1. Caminho vazio: "o caminho da tubulação está vazio".
+2. Mais de 4 curvas (mais de 5 trechos): "o caminho da tubulação aceita até 4 curvas".
+3. Dois trechos seguidos ambos em pé (`cima`, `baixo`) ou ambos deitados (`inicio`, `fim`): "a curva da tubulação só vira para o lado".
+4. Último trecho com medida: "o último trecho da tubulação vai até a borda e não tem medida".
+5. Medida não finita, menor que 1 mm ou maior que 100.000 mm: "a medida da tubulação vai de 1 a 100000 mm".
+6. Outro caminho que já sai do mesmo lado (mesmo primeiro sentido): "só um caminho da tubulação sai de cada lado".
+
+A validação do projeto aplica essas regras só a ponto de parede. Cano em ponto de forro ou de piso é recusado ("só ponto de parede tem caminho da tubulação"). Caminho mais comprido que a parede não é recusado.
+
+**Por que o sentido é relativo à parede.** `cima`, `baixo`, `inicio` e `fim` são em relação à parede do ponto: `inicio` e `fim` são as pontas gravadas dela. A "esquerda" de um lado da parede é a "direita" do outro, e o arquivo não sabe de que lado a pessoa está; por isso não grava esquerda nem direita.
+
+Na planta e na elevação, o registro sai com o símbolo de válvula: dois triângulos ponta com ponta, com a haste até a parede, e o rótulo com a sigla. O caminho da tubulação não é desenhado na prancha.

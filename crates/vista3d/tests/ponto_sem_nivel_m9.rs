@@ -47,6 +47,7 @@ fn projeto_com_ponto_na_parede_sem_nivel() -> (Projeto, Id<Parede>, Id<Ponto>) {
                     lado_referencia: true,
                 },
                 altura: Some(1100.0),
+                cano: Vec::new(),
                 circuito: None,
                 observacao: String::new(),
                 fase: Fase::Existente,

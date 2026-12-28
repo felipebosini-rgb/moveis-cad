@@ -47,7 +47,11 @@ use crate::vista::DefinicaoDeVista;
 /// A versão 28 traz a pintura do modelo livre: a face cita um material do projeto pelo nome
 /// `mat-projeto:<id>` na geometria ([`crate::PREFIXO_DO_MATERIAL_DO_PROJETO`]). Um programa antigo não
 /// sabe que a face cita o material: a Faxina dele o apagaria, e a pintura se perderia.
-pub const VERSAO_FORMATO: u32 = 28;
+///
+/// A versão 29 traz o caminho da tubulação do ponto (`Ponto::cano`) e os tipos `RegistroDeAgua` e
+/// `RegistroDeGas`. Um programa antigo ignoraria o caminho e o apagaria ao salvar, e não conhece os tipos;
+/// a subida faz a recusa ser clara, pela versão.
+pub const VERSAO_FORMATO: u32 = 29;
 
 /// Dados gerais do projeto.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

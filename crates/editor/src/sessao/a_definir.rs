@@ -474,6 +474,7 @@ mod testes {
                         lado_referencia: true,
                     },
                     altura: Some(300.0),
+                    cano: Vec::new(),
                     circuito: None,
                     observacao: String::new(),
                     fase: Fase::Existente,

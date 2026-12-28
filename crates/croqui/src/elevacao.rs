@@ -1500,6 +1500,7 @@ pub fn inserir_ponto_com(
             lado_referencia: pw.referencia,
         },
         altura,
+        cano: Vec::new(),
         circuito: None,
         observacao: String::new(),
         fase: Fase::Existente,

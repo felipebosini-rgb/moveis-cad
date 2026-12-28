@@ -733,6 +733,7 @@ fn ponto_na_parede_sai_com_ela_e_movel_encostado_fica_solto() {
                     lado_referencia: false,
                 },
                 altura: None,
+                cano: Vec::new(),
                 circuito: None,
                 observacao: String::new(),
                 fase: Fase::Existente,

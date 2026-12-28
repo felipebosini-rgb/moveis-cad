@@ -267,7 +267,7 @@ function arquivo(nome, bytes) {
 }
 
 async function esperarLista(pagina) {
-  await pagina.waitForSelector('h2:has-text("Projetos neste iPad")', { timeout: 30_000 });
+  await pagina.waitForSelector('h2:has-text("Projetos neste aparelho")', { timeout: 30_000 });
 }
 
 async function esperarTexto(pagina, texto, limiteMs = 20_000) {
@@ -886,7 +886,7 @@ await bloco('7 layout nas duas orientações', async (contexto, erros) => {
 await bloco('8 obra com móveis, sem nível', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [arquivo('obra.axarq', await readFile(OBRA))]);
-  await esperarTexto(pagina, 'guardado neste iPad', 30_000).catch(() => {});
+  await esperarTexto(pagina, 'guardado neste aparelho', 30_000).catch(() => {});
   await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
   await pagina
     .locator('article.projeto', { has: pagina.locator('h3:text-is("obra")') })
@@ -5256,7 +5256,7 @@ await bloco('44b "Desfazer" com a prévia e a pilha da vista vazia: habilitado, 
   const outro = await novoContexto(navegador);
   const pagina = await paginaNova(outro, erros);
   await pagina.setInputFiles('input[type=file]', [arquivo('sala-vazia.axarq', bytes)]);
-  await esperarTexto(pagina, 'guardado neste iPad', 30_000).catch(() => {});
+  await esperarTexto(pagina, 'guardado neste aparelho', 30_000).catch(() => {});
   await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
   await pagina
     .locator('article.projeto', { has: pagina.locator('h3:text-is("sala-vazia")') })
@@ -5697,7 +5697,7 @@ const estaNaPergunta = async (pagina) => (await textoDoPainel(pagina)).includes(
 await bloco('45e balcão em L (não simples): "Apagar" põe a pergunta; "5", Enter e Esc não tiram nada; "Voltar" volta; a segunda "Apagar" tira o L; "Desfazer" devolve o projeto igual', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [arquivo('parede-do-windows.axarq', await readFile(PAREDE_DO_WINDOWS))]);
-  await esperarTexto(pagina, 'guardado neste iPad', 30_000).catch(() => {});
+  await esperarTexto(pagina, 'guardado neste aparelho', 30_000).catch(() => {});
   await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
   await pagina.locator('article.projeto').first().getByRole('button', { name: /^Abrir/ }).click();
   await pagina.waitForSelector('nav.abas', { timeout: 30_000 });
@@ -5820,7 +5820,7 @@ const RISCO_EM_PE_NO_B = [[1700, 100], [1700, 800]];
 async function abrirParedeDoWindows(contexto, erros) {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [arquivo('parede-do-windows.axarq', await readFile(PAREDE_DO_WINDOWS))]);
-  await esperarTexto(pagina, 'guardado neste iPad', 30_000).catch(() => {});
+  await esperarTexto(pagina, 'guardado neste aparelho', 30_000).catch(() => {});
   await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
   await pagina.locator('article.projeto').first().getByRole('button', { name: /^Abrir/ }).click();
   await pagina.waitForSelector('nav.abas', { timeout: 30_000 });

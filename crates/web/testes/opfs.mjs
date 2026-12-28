@@ -189,7 +189,7 @@ async function testeDoWorker(pagina, flags) {
 }
 
 async function esperarLista(pagina) {
-  await pagina.waitForSelector('h2:has-text("Projetos neste iPad")', { timeout: 30_000 });
+  await pagina.waitForSelector('h2:has-text("Projetos neste aparelho")', { timeout: 30_000 });
 }
 
 async function esperarRodape(pagina, texto, limiteMs = 20_000) {
@@ -422,20 +422,20 @@ async function paginaNova(contexto, erros) {
 async function renomearEEsperar(pagina, nome) {
   await pagina.locator('label.rotulo-campo input.campo').fill(nome);
   await pagina.click('button:has-text("Renomear")');
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
 }
 
 // 1. Guardar, recarregar, renomear, recuperar, salvar, exportar, reimportar e apagar.
 await bloco('guarda', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
-  await pagina.waitForSelector('text=Nenhum projeto guardado neste iPad', { timeout: 30_000 });
+  await pagina.waitForSelector('text=Nenhum projeto guardado neste aparelho', { timeout: 30_000 });
   confere(true, 'lista vazia no primeiro uso');
 
   await importar(pagina, EXEMPLO);
   const nomeLista = await pagina.locator('article.projeto h3').first().innerText();
   confere(nomeLista === 'exemplo-v22', `importar: aparece na lista com o nome do arquivo (${nomeLista})`);
-  await esperarRodape(pagina, 'Guardado só neste iPad');
-  confere(true, 'rodape: "Guardado só neste iPad" depois da importação');
+  await esperarRodape(pagina, 'Guardado só aqui');
+  confere(true, 'rodape: "Guardado só aqui" depois da importação');
 
   await pagina.reload({ waitUntil: 'load' });
   await esperarLista(pagina);
@@ -449,7 +449,7 @@ await bloco('guarda', async (contexto, erros) => {
   await pagina.locator('label.rotulo-campo input.campo').fill('Obra Renomeada');
   await pagina.click('button:has-text("Renomear")');
   await pagina.waitForSelector('button:has-text("Salvar alterações")', { timeout: 20_000 });
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
   resumo = await resumoDaTela(pagina);
   confere(resumo['Projeto'] === 'Obra Renomeada', `renomear: a tela mostra o nome novo (${resumo['Projeto']})`);
 
@@ -469,7 +469,7 @@ await bloco('guarda', async (contexto, erros) => {
 
   await pagina.click('button:has-text("Salvar alterações")');
   await pagina.waitForSelector('button:has-text("Salvar alterações")', { state: 'detached', timeout: 20_000 });
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
   confere(true, 'salvar: as alterações saem do rodapé de pendência');
 
   await pagina.reload({ waitUntil: 'load' });
@@ -502,7 +502,7 @@ await bloco('guarda', async (contexto, erros) => {
   const hashDaLista = createHash('sha256').update(daLista.bytes).digest('hex');
   confere(hashDaLista === hashAntes, 'exportar pela lista: os bytes são os do OPFS (o último salvo)');
   confere(daLista.nome === 'exemplo-v22.axarq', `exportar pela lista: nome do arquivo (${daLista.nome})`);
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
   await pagina.waitForFunction(() => document.querySelector('p.aviso[role=status]')?.textContent?.includes('ficam de fora'), null, {
     timeout: 20_000,
   });
@@ -573,7 +573,7 @@ await bloco('espelho velho', async (contexto, erros) => {
   await renomearEEsperar(a, 'Obra A1');
   await a.click('button:has-text("Salvar alterações")');
   await a.waitForSelector('button:has-text("Salvar alterações")', { state: 'detached', timeout: 20_000 });
-  await esperarRodape(a, 'Guardado só neste iPad');
+  await esperarRodape(a, 'Guardado só aqui');
   // A fecha a aba (solta a posse). "Projetos" não fecha, então é o "×" que libera o projeto.
   await fecharAba(a, 'exemplo-v22');
 
@@ -586,7 +586,7 @@ await bloco('espelho velho', async (contexto, erros) => {
   await renomearEEsperar(b, 'Obra B2');
   await b.click('button:has-text("Salvar alterações")');
   await b.waitForSelector('button:has-text("Salvar alterações")', { state: 'detached', timeout: 20_000 });
-  await esperarRodape(b, 'Guardado só neste iPad');
+  await esperarRodape(b, 'Guardado só aqui');
   await irParaLista(b);
 
   const c = await paginaNova(contexto, erros);
@@ -621,7 +621,7 @@ await bloco('importar em duas abas', async (contexto, erros) => {
     noOpfs.includes('exemplo-v22.axarq') && noOpfs.includes('exemplo-v22-2.axarq'),
     `importar em duas abas: os dois arquivos no OPFS (${noOpfs.join(', ')})`,
   );
-  await esperarRodape(b, 'Guardado só neste iPad');
+  await esperarRodape(b, 'Guardado só aqui');
   const texto = await b.locator('p.aviso[role=status]').innerText().catch(() => '');
   confere(texto.includes('já estava em uso'), `importar em duas abas: a segunda diz o nome novo ("${texto}")`);
 }, {});
@@ -643,14 +643,14 @@ await bloco('nomes', async (contexto, erros) => {
   await importar(pagina, { name: longo, mimeType: 'application/octet-stream', buffer: await readFile(EXEMPLO) });
   const nomeLongo = (await pagina.locator('article.projeto h3').allInnerTexts()).find((n) => n.startsWith('𝒜'));
   confere(nomeLongo && Buffer.byteLength(nomeLongo) <= 80, `limite em bytes: o nome tem ${Buffer.byteLength(nomeLongo ?? '')} bytes`);
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
 }, {});
 
 // 6. "Guardando…" de verdade: o worker atrasado mantém o aviso até as operações chegarem.
 await bloco('guardando', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await importar(pagina, EXEMPLO);
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
   await abrirPrimeiro(pagina);
   await resumoDaTela(pagina);
 
@@ -659,14 +659,14 @@ await bloco('guardando', async (contexto, erros) => {
   await pagina.click('button:has-text("Renomear")');
   await esperarRodape(pagina, 'Guardando…', 3_000);
   confere(true, 'Guardando…: aparece logo depois de renomear (worker atrasado)');
-  await esperarRodape(pagina, 'Guardado só neste iPad', 30_000);
-  confere(true, 'Guardando… -> Guardado só neste iPad, quando o worker confirma');
+  await esperarRodape(pagina, 'Guardado só aqui', 30_000);
+  confere(true, 'Guardando… -> Guardado só aqui, quando o worker confirma');
 
   await pagina.click('button:has-text("Salvar alterações")');
   await esperarRodape(pagina, 'Guardando…', 3_000);
   await capturar(pagina, 'opfs-guardando.png');
   confere(true, 'Guardando…: aparece ao salvar');
-  await esperarRodape(pagina, 'Guardado só neste iPad', 40_000);
+  await esperarRodape(pagina, 'Guardado só aqui', 40_000);
   await testeDoWorker(pagina, { atrasoMs: 0 });
 }, {});
 
@@ -681,8 +681,8 @@ await bloco('falha ao salvar (o arquivo principal falha)', async (contexto, erro
 
   await testeDoWorker(pagina, { falharProxima: 1 });
   await pagina.click('button:has-text("Salvar alterações")');
-  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
-  confere(true, 'falha ao salvar: aviso forte "Não foi possível guardar neste iPad"');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
+  confere(true, 'falha ao salvar: aviso forte "Não foi possível guardar neste aparelho"');
   confere((await pagina.locator('footer.rodape').innerText()).includes('Não foi possível guardar'), 'falha ao salvar: o rodapé também diz');
   await capturar(pagina, 'opfs-erro.png');
 
@@ -715,7 +715,7 @@ await bloco('falha ao salvar (o diário falha)', async (contexto, erros) => {
 
   await testeDoWorker(pagina, { falharProxima: 2 });
   await pagina.click('button:has-text("Salvar alterações")');
-  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
 
   await pagina.reload({ waitUntil: 'load' });
   await esperarLista(pagina);
@@ -724,7 +724,7 @@ await bloco('falha ao salvar (o diário falha)', async (contexto, erros) => {
   confere(resumo['Projeto'] === 'Obra Diario', `o diário falha: o arquivo novo é o que abre (${resumo['Projeto']})`);
   confere((await pagina.locator('section.recuperacao').count()) === 0, 'o diário falha: sem recuperação (o novo já tem tudo)');
   const aviso = await pagina.locator('.avisos').innerText().catch(() => '');
-  confere(aviso.includes('ficaram guardadas neste iPad'), `o diário falha: o diário antigo fica guardado com aviso ("${aviso}")`);
+  confere(aviso.includes('ficaram guardadas neste aparelho'), `o diário falha: o diário antigo fica guardado com aviso ("${aviso}")`);
 }, {});
 
 // 8. Falha do `move` (a troca do temporário pelo definitivo). Uma vez: o caminho de reserva apaga o
@@ -740,7 +740,7 @@ await bloco('move', async (contexto, erros) => {
   await testeDoWorker(pagina, { falharMove: 1 });
   await pagina.click('button:has-text("Salvar alterações")');
   await pagina.waitForSelector('button:has-text("Salvar alterações")', { state: 'detached', timeout: 20_000 });
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
   confere((await pagina.locator('.erro-forte').count()) === 0, 'move uma vez: o salvar dá certo (apaga e tenta de novo)');
   await pagina.reload({ waitUntil: 'load' });
   await esperarLista(pagina);
@@ -751,7 +751,7 @@ await bloco('move', async (contexto, erros) => {
   await renomearEEsperar(pagina, 'Obra Dupla');
   await testeDoWorker(pagina, { falharMove: 2 });
   await pagina.click('button:has-text("Salvar alterações")');
-  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
   await pagina.reload({ waitUntil: 'load' });
   await esperarLista(pagina);
   await abrirPrimeiro(pagina);
@@ -783,7 +783,7 @@ await bloco('move do diário duas vezes', async (contexto, erros) => {
 
   await testeDoWorker(pagina, { falharMove: 2 });
   await pagina.click('button:has-text("Recuperar")');
-  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
   confere(true, 'move do diário duas vezes: a recuperação para com o aviso forte');
 
   await pagina.reload({ waitUntil: 'load' });
@@ -818,7 +818,7 @@ await bloco('leitura atrasada não para a gravação', async (contexto, erros) =
   await pagina.waitForTimeout(16_000);
   const forte = await pagina.locator('.erro-forte').count();
   confere(forte === 0, 'leitura atrasada: nenhum aviso forte "Não foi possível guardar"');
-  await esperarRodape(pagina, 'Guardado só neste iPad', 30_000);
+  await esperarRodape(pagina, 'Guardado só aqui', 30_000);
   await testeDoWorker(pagina, { atrasoMs: 0 });
   await pagina.reload({ waitUntil: 'load' });
   await esperarLista(pagina);
@@ -845,7 +845,7 @@ await bloco('saída com a gravação parada', async (contexto, erros) => {
   await testeDoWorker(pagina, { falharProxima: 1 });
   await pagina.locator('label.rotulo-campo input.campo').fill('Obra Parada');
   await pagina.click('button:has-text("Renomear")');
-  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
 
   await pagina.locator('button:has-text("Projetos")').first().click();
   await esperarLista(pagina);
@@ -970,6 +970,29 @@ await bloco('worker não sobe', async (contexto, erros) => {
   confere((await pagina.locator('.erro-forte button:has-text("Recarregar")').count()) === 1, 'worker 404: oferece "Recarregar"');
 }, { contexto: { serviceWorkers: 'block' }, errosEsperados: true });
 
+// 10b. Aba privada do Safari: sem OPFS, o WebKit rejeita getDirectory com UnknownError. A tela diz para
+//      abrir o endereço numa aba normal, sem o texto cru do navegador, e oferece "Recarregar".
+await bloco('aba privada do Safari', async (contexto, erros) => {
+  await contexto.route(ROTA_WORKER, async (rota) => {
+    const original = await rota.fetch();
+    await rota.fulfill({
+      response: original,
+      body: "navigator.storage.getDirectory = () => Promise.reject(new DOMException('The operation failed for an unknown transient reason (e.g. out of memory).', 'UnknownError'));\n" + (await original.text()),
+    });
+  });
+  const pagina = await contexto.newPage();
+  ligarErros(pagina, erros);
+  await pagina.goto(base, { waitUntil: 'load' });
+  await esperarErroForte(pagina, 'aba privada', 30_000);
+  const texto = await textoDoErroForte(pagina);
+  confere(texto.includes('Abra este mesmo endereço numa aba normal'), 'aba privada: a tela manda abrir o endereço numa aba normal');
+  confere(!texto.includes('unknown transient reason'), 'aba privada: o texto cru do navegador não aparece');
+  confere((await pagina.locator('.erro-forte button:has-text("Recarregar")').count()) === 1, 'aba privada: oferece "Recarregar"');
+  const rodape = await pagina.locator('footer.rodape').first().textContent({ timeout: 5_000 }).catch(() => null);
+  confere(rodape !== null && rodape.trim() === '', `aba privada: o rodapé não diz "Guardado" quando nada foi guardado (${JSON.stringify(rodape)})`);
+  confere(await pagina.locator('header.barra input[type="file"]').isDisabled(), 'aba privada: o botão "Abrir projetos (.axarq)" está desabilitado');
+}, { contexto: { serviceWorkers: 'block' }, errosEsperados: true });
+
 await bloco('worker sem resposta', async (contexto, erros) => {
   await contexto.route(ROTA_WORKER, (rota) =>
     rota.fulfill({ status: 200, contentType: 'text/javascript', body: 'self.onmessage = () => {};' }),
@@ -991,7 +1014,7 @@ await bloco('worker morre', async (contexto, erros) => {
   await abrirPrimeiro(pagina);
   await resumoDaTela(pagina);
   await testeDoWorker(pagina, { morrer: true });
-  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad', 30_000);
+  await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho', 30_000);
   confere(true, 'worker morreu: o aviso forte aparece');
   const [download] = await Promise.all([
     pagina.waitForEvent('download', { timeout: 30_000 }),
@@ -1102,7 +1125,7 @@ await bloco('ping com a fila ocupada', async (contexto, erros) => {
   }));
   confere(pong !== null && pong.tempo < 1_000, `ping com a fila ocupada: o pong vem na hora (${pong ? Math.round(pong.tempo) : 'sem pong'} ms)`);
   confere(pong !== null && pong.ocupado > 0, `ping: o pong diz que a gravação roda há ${pong?.ocupado} ms`);
-  await esperarRodape(pagina, 'Guardado só neste iPad', 20_000);
+  await esperarRodape(pagina, 'Guardado só aqui', 20_000);
   await testeDoWorker(pagina, { atrasoMs: 0 });
 }, {});
 
@@ -1161,7 +1184,7 @@ await bloco('suspensao: o tempo dormido nao conta como parado', async (contexto,
   }));
   confere(pong !== null && pong.ocupado > 0, `suspensao: a gravação ainda roda (pong: ${pong?.ocupado} ms)`);
   confere(pong !== null && pong.ocupado < 10_000, `suspensao: o pong não conta o tempo dormido (${pong?.ocupado} ms, salto de 90 s)`);
-  await esperarRodape(pagina, 'Guardado só neste iPad', 30_000);
+  await esperarRodape(pagina, 'Guardado só aqui', 30_000);
   confere(!(await pagina.locator('body').innerText()).includes('parado'), 'suspensao: nenhum aviso de armazenamento parado');
   await testeDoWorker(pagina, { atrasoMs: 0 });
 }, {});
@@ -1346,7 +1369,7 @@ await bloco('nome com acento: NFD e NFC sao o mesmo projeto', async (contexto, e
   await renomearEEsperar(pagina, 'Obra Acento');
   await pagina.click('button:has-text("Salvar alterações")');
   await pagina.waitForSelector('button:has-text("Salvar alterações")', { state: 'detached', timeout: 20_000 });
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
   await pagina.reload({ waitUntil: 'load' });
   await esperarLista(pagina);
   await linhaDe(pagina, primeiro).then((linha) => linha.getByRole('button', { name: 'Abrir' }).click());
@@ -1404,7 +1427,7 @@ await bloco('escrita curta: o aparelho grava so parte', async (contexto, erros) 
 
   await testeDoWorker(pagina, { escritaCurta: 1 });
   await pagina.click('button:has-text("Salvar alterações")');
-  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
   confere(true, 'escrita curta: o salvar mostra o aviso forte');
   confere((await hashNoOpfs(pagina, 'exemplo-v22.axarq')) === hashAntes, 'escrita curta: o .axarq antigo ficou inteiro');
   confere(!(await nomesNoOpfs(pagina)).includes('exemplo-v22.axarq.tmp'), 'escrita curta: o temporário cortado foi apagado (não vira o definitivo)');
@@ -1437,7 +1460,7 @@ await bloco('escrita curta no diario: o acrescentar desfaz o pedaço', async (co
   await testeDoWorker(pagina, { escritaCurta: 1 });
   await pagina.locator('label.rotulo-campo input.campo').fill('Obra Diario Curto');
   await pagina.click('button:has-text("Renomear")');
-  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
   confere(true, 'diário com escrita curta: o aviso forte aparece');
   // Sem recarregar: o .recuperacao tem o mesmo conteúdo de antes (o acrescentar desfez o pedaço).
   const diarioDepois = await hashDosRecuperacoes(pagina);
@@ -1503,7 +1526,7 @@ await bloco('temporario bom: a troca nao reescreve a unica copia', async (contex
   // Os avisos do documento ficam em `p.avisos` (escondidos fora da aba Planta): lê o texto, não a tela.
   const aviso = (await pagina.locator('p.avisos').allTextContents()).join(' ');
   confere(/cópia de reserva/.test(aviso), `temporario bom: a abertura avisa a cópia de reserva ("${aviso}")`);
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
   const aposPromocaoRecusada = await nomesNoOpfs(pagina);
   const copia = aposPromocaoRecusada.includes('obra.axarq') ? 'obra.axarq' : 'obra.axarq.tmp';
   confere(

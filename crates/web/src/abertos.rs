@@ -71,10 +71,10 @@ pub fn aviso_do_teto(bases: &[String]) -> String {
     match bases {
         [] => String::new(),
         [uma] => format!(
-            "Há projetos demais abertos para a memória do iPad. Feche um para abrir “{uma}”."
+            "Há projetos demais abertos para a memória do aparelho. Feche um para abrir “{uma}”."
         ),
         varios => format!(
-            "Há projetos demais abertos para a memória do iPad. Feche alguns para abrir {}.",
+            "Há projetos demais abertos para a memória do aparelho. Feche alguns para abrir {}.",
             lista_de_nomes(varios)
         ),
     }
@@ -193,7 +193,7 @@ mod testes {
         let um = aviso_do_teto(&["sala".to_owned()]);
         assert_eq!(
             um,
-            "Há projetos demais abertos para a memória do iPad. Feche um para abrir “sala”."
+            "Há projetos demais abertos para a memória do aparelho. Feche um para abrir “sala”."
         );
         let dois = aviso_do_teto(&["a".to_owned(), "b".to_owned()]);
         assert!(

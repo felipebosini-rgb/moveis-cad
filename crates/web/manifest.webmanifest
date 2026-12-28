@@ -1,7 +1,7 @@
 {
   "name": "Axiordos Arq",
   "short_name": "Axiordos",
-  "description": "Abre projetos do Axiordos Arq no iPad: resumo e planta do projeto.",
+  "description": "Abre projetos do Axiordos Arq no iPad e no iPhone: resumo e planta do projeto.",
   "lang": "pt-BR",
   "start_url": "./",
   "scope": "./",

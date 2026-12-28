@@ -206,7 +206,7 @@ const BYTES_DO_HISTORICO: usize = 16 * 1024 * 1024;
 /// Tempo (ms) que um aviso da folha do croqui fica na faixa.
 const AVISO_DA_FOLHA_MS: i32 = 6_000;
 /// A recusa de quem só pode ler (a outra janela tem a posse).
-pub const SO_LEITURA: &str = "Aberto em outra janela deste iPad: só leitura.";
+pub const SO_LEITURA: &str = "Aberto em outra janela deste aparelho: só leitura.";
 
 /// Uma aba na faixa: o que a faixa precisa desenhar.
 #[derive(Clone, Debug, PartialEq)]
@@ -1282,7 +1282,8 @@ async fn carregar(ctx: Ctx, id: u64, base: String, toque: Option<u64>) -> Fim {
     let Some(guarda) = ctx.guarda.get_value() else {
         remover_aba(ctx, id, Destino::Toque(toque));
         return Fim::Falhou(
-            "O armazenamento deste iPad ainda está subindo. Tente de novo em instantes.".to_owned(),
+            "O armazenamento deste aparelho ainda está subindo. Tente de novo em instantes."
+                .to_owned(),
         );
     };
     let posse = guarda.abrir_projeto(&base).await;
@@ -1340,7 +1341,7 @@ async fn carregar(ctx: Ctx, id: u64, base: String, toque: Option<u64>) -> Fim {
         Ok((AberturaLocal::Recuperacao(_), _)) => {
             remover_e_soltar(ctx, id, &base, Destino::Toque(toque));
             Fim::Falhou(
-                "Este projeto tem alterações não salvas em outra janela deste iPad. Feche essa \
+                "Este projeto tem alterações não salvas em outra janela deste aparelho. Feche essa \
                  janela ou salve nela, e abra de novo."
                     .to_owned(),
             )

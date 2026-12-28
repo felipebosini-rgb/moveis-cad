@@ -90,6 +90,8 @@ export global AcervoUi {
     in property <bool> pode-usar-ceu: false;
     // "Aplicar às peças selecionadas" só existe nas abas de material (não nos céus nem nos objetos).
     in property <bool> mostra-aplicar: false;
+    // "Pôr no balde do Pintar" aparece no bloco de aplicar, com o Pintar ligado (o material vai para o balde, sem aplicar).
+    in property <bool> mostra-balde: false;
     // "Inserir no projeto" só existe na aba dos objetos, com um objeto escolhido.
     in property <bool> mostra-inserir: false;
     // Linha de filtros por subcategoria (só na aba Objetos), em até duas faixas.
@@ -129,6 +131,7 @@ export global AcervoUi {
     callback buscar(string);
     callback escolher-item(string);
     callback aplicar();
+    callback por-no-balde();
     callback escolher-comodo(int);
     callback aplicar-no-piso();
     callback aplicar-no-forro();
@@ -671,6 +674,11 @@ export component TelaAcervo inherits Dialogo {
                         if AcervoUi.tem-detalhe && AcervoUi.mostra-aplicar: Rectangle { height: 8px; }
                         if AcervoUi.tem-detalhe && AcervoUi.mostra-aplicar: VerticalLayout {
                             spacing: 8px;
+                            if AcervoUi.mostra-balde: RotuloGrupo { text: "PINTAR O MODELO LIVRE"; font-size: 11px; }
+                            if AcervoUi.mostra-balde: Botao {
+                                texto: "Pôr no balde do Pintar";
+                                clicado => { AcervoUi.por-no-balde(); }
+                            }
                             RotuloGrupo { text: "APLICAR ÀS PEÇAS SELECIONADAS"; font-size: 11px; }
                             for linha in AcervoUi.linhas-aplicar: Text {
                                 text: linha;

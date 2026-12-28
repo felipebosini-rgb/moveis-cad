@@ -3,6 +3,7 @@
 //! material da face. Cada pintura é um passo de desfazer. O balde é da sessão: sobrevive a fechar e abrir o modo e
 //! não vai para o arquivo.
 
+use acervo::Acervos;
 use modelo::{Id, Material, PREFIXO_DO_MATERIAL_DO_PROJETO, nome_do_material_do_projeto};
 use modelo_livre::AlvoRef;
 use modelo_livre::grupos::{Bloqueio, bloqueio_do_grupo, expandir_grupo};
@@ -11,7 +12,9 @@ use vista3d::cena::cor_do_material;
 
 use crate::escolha::RegraDeGrupo;
 use crate::mouse::Modificadores;
+use crate::movel::ErroEdicao;
 
+use super::aparencia::material_do_acervo_escolhido;
 use super::desenho_livre::PRAZO_DA_ACAO;
 use super::grupos_livres::FRASE_FORA_DO_GRUPO;
 use super::puxar_livre::{FaceDoClique, face_do_clique};
@@ -308,6 +311,21 @@ impl Sessao {
         } else {
             self.mensagem = FRASE_COPIA_NAO_E_DO_PROJETO.to_owned();
         }
+    }
+
+    /// "Do acervo…" no Pintar: traz o material `id` do acervo para o projeto (um passo "Trazer <nome> do acervo", ou
+    /// nenhum se o projeto já tem a cópia) e o põe no balde. Item que não é material ou não existe é recusado antes de
+    /// qualquer mudança, e o balde fica como estava. A ferramenta e o modo de edição não mudam.
+    pub fn por_acervo_no_balde(
+        &mut self,
+        acervo: &Acervos,
+        id: &str,
+    ) -> Result<Id<Material>, ErroEdicao> {
+        let nome = material_do_acervo_escolhido(acervo, id)?.nome.clone();
+        let material = self.material_do_acervo(acervo, id)?;
+        self.escolher_no_balde(Balde::Material(material));
+        self.mensagem = format!("{nome} está no balde.");
+        Ok(material)
     }
 
     /// O material do projeto cujo nome na face é `nome` (`mat-projeto:<id>`), com o nome dele.

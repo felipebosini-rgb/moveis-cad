@@ -862,3 +862,129 @@ fn o_teto_do_raio_do_gtao_no_modo_compativel_reduz_os_blocos_da_exportacao() {
     );
     assert!((ln - lc).abs() / ln < 0.15, "luminância total {ln} {lc}");
 }
+
+/// Uma decoração de duas peças acima do teto total perde só a peça mais pesada: a outra continua desenhada e
+/// aparece na imagem de ids com o id do objeto; no lugar da que saiu não sobra nada. As duas peças ficam em
+/// lugares separados do plano, enquadradas pela câmera. O aviso diz qual peça saiu, nenhum objeto inteiro
+/// sai, e a exportação de imagem continua recusada.
+#[test]
+fn uma_decoracao_acima_do_teto_perde_so_a_peca_mais_pesada() {
+    let _guarda = trava_de_gpu();
+    let Some((device, queue)) = criar_dispositivo_com_buffer_pequeno(4 << 20) else {
+        if exigir_gpu() {
+            panic!("sem adaptador wgpu, e AXIORDOS_EXIGIR_GPU=1 pede um");
+        }
+        eprintln!("AVISO: sem adaptador wgpu; teste de GPU ignorado");
+        return;
+    };
+    // Duas peças de 2000 triângulos (4000 ao todo): a Tampo à esquerda, a Gaveta à direita, separadas no plano.
+    // Com teto de 3000 sai a Gaveta (a de trás da lista, no empate).
+    let malha = vista3d::MalhaMundo {
+        posicoes: vec![
+            [0.0, 0.0, 0.0],
+            [1000.0, 0.0, 0.0],
+            [0.0, 1000.0, 0.0],
+            [2000.0, 0.0, 0.0],
+            [3000.0, 0.0, 0.0],
+            [2000.0, 1000.0, 0.0],
+        ],
+        triangulos: (0..4000)
+            .map(|i| if i < 2000 { [0, 1, 2] } else { [3, 4, 5] })
+            .collect(),
+        cores: vec![[200, 200, 200, 255]; 4000],
+        ..vista3d::MalhaMundo::default()
+    };
+    let mut cena_vista = CenaVista::vazia();
+    cena_vista.adicionar(
+        vista3d::ReferenciaObjeto::Decoracao {
+            malha: modelo::Id::novo(),
+        },
+        "Armário".into(),
+        malha,
+    );
+    cena_vista.objetos[0].pecas = vec![
+        vista3d::PecaDoObjeto {
+            nome: "Tampo".into(),
+            triangulos: 0..2000,
+        },
+        vista3d::PecaDoObjeto {
+            nome: "Gaveta".into(),
+            triangulos: 2000..4000,
+        },
+    ]
+    .into();
+    let cena = Arc::new(cena_vista);
+    let camera =
+        vista3d::camera_isometrica_para([[0.0, 0.0, 0.0], [3000.0, 1000.0, 0.0]], 160.0 / 90.0);
+    let desenho = OpcoesDesenho {
+        modo: ModoVista::default(),
+        ..OpcoesDesenho::default()
+    };
+
+    // A cena inteira (teto que cabe tudo) e a cortada (teto de 3000), desenhadas com a mesma câmera.
+    let mut inteira = Renderizador::novo(&device, &queue);
+    inteira.definir_teto_total_de_triangulos(10_000);
+    let (_, erro) = inteira.capturar_erros_de_gpu(|r| {
+        r.definir_cena(cena.clone(), camera.alvo);
+        r.desenhar(&camera, &desenho, 160, 90);
+    });
+    assert_eq!(erro, None, "erro da placa com a cena inteira");
+    let ids_inteira = inteira.ler_imagem_id().expect("ids").dados;
+
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_teto_total_de_triangulos(3_000);
+    let (_, erro) = r.capturar_erros_de_gpu(|r| {
+        r.definir_cena(cena.clone(), camera.alvo);
+        r.desenhar(&camera, &desenho, 160, 90);
+    });
+    assert_eq!(erro, None, "erro da placa com a cena grande");
+    let e = r
+        .malha_acima_do_limite()
+        .expect("o aviso de que a cena não coube")
+        .clone();
+    assert!(e.omitidos.is_empty(), "nenhum objeto inteiro sai");
+    assert_eq!(e.pecas.len(), 1);
+    assert_eq!(e.pecas[0].nome, "Gaveta");
+    assert_eq!(e.pecas[0].triangulos, 2000);
+
+    // Na imagem de ids: onde a peça que ficou aparece, o id do objeto; onde só a que saiu aparecia, nada.
+    let ids_cortada = r.ler_imagem_id().expect("ids").dados;
+    let objeto = 1u32;
+    let largura = 160usize;
+    let mut ficou = Vec::new();
+    let mut saiu = Vec::new();
+    for (p, (&antes, &depois)) in ids_inteira.iter().zip(&ids_cortada).enumerate() {
+        assert!(depois == 0 || depois == objeto, "pixel {p} com id {depois}");
+        if depois == objeto {
+            ficou.push(p % largura);
+        }
+        if antes == objeto && depois == 0 {
+            saiu.push(p % largura);
+        }
+    }
+    assert!(
+        !ficou.is_empty(),
+        "a peça que ficou aparece com o id do objeto"
+    );
+    assert!(!saiu.is_empty(), "a peça que saiu aparecia na cena inteira");
+    let media = |v: &[usize]| v.iter().sum::<usize>() as f64 / v.len() as f64;
+    assert!(
+        media(&ficou) < media(&saiu),
+        "a peça que ficou (esquerda) e a que saiu (direita) estão em lugares separados"
+    );
+
+    // A cena desenhada tem a outra peça (2000 triângulos) e o objeto continua com a malha.
+    let desenhada = r.cena_desenhada().expect("cena desenhada");
+    assert_eq!(desenhada.objetos[0].malha.triangulos.len(), 2000);
+    assert_eq!(desenhada.objetos[0].pecas.len(), 1);
+    assert_eq!(desenhada.objetos[0].pecas[0].nome, "Tampo");
+    // A exportação não entrega uma imagem sem a peça.
+    let opcoes = opcoes_do_apartamento(QualidadeRealista::navegacao());
+    match r.exportar_imagem(&camera, &PedidoExportacao::nova(160, 90, &opcoes), None) {
+        Err(ErroExportacao::CenaAcimaDoLimite(x)) => assert_eq!(x, e),
+        outro => panic!(
+            "esperava recusar a exportação, veio {:?}",
+            outro.map(|i| i.blocos)
+        ),
+    }
+}

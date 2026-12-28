@@ -27,7 +27,7 @@
 //! coordenada está na faixa) é do `modelo_livre`, que é quem sabe o que o núcleo espera. Por isso
 //! este pacote não importa o núcleo.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::Arc;
 
@@ -35,11 +35,44 @@ use serde::de::Error as ErroDeSerializacao;
 use serde::ser::{Error as _, SerializeMap};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::ambiente::Ambiente;
 use crate::apresentacao::Etiqueta;
+use crate::catalogo::Material;
 use crate::geometria::Transformacao;
 use crate::id::Id;
+
+/// Prefixo do nome, na tabela `materials` do núcleo, da entrada que representa um material do projeto.
+pub const PREFIXO_DO_MATERIAL_DO_PROJETO: &str = "mat-projeto:";
+
+/// O nome, na tabela `materials` do núcleo, do material `id` do projeto: o prefixo e o UUID com hífens, minúsculo.
+pub fn nome_do_material_do_projeto(id: Id<Material>) -> String {
+    format!("{PREFIXO_DO_MATERIAL_DO_PROJETO}{}", id.uuid())
+}
+
+/// O material do projeto que um nome da tabela `materials` representa. `None` sem o prefixo ou com um UUID que não
+/// seja a forma que [`nome_do_material_do_projeto`] escreve (minúsculo, com hífens): a conta é refeita e comparada.
+pub fn material_do_projeto_pelo_nome(nome: &str) -> Option<Id<Material>> {
+    let resto = nome.strip_prefix(PREFIXO_DO_MATERIAL_DO_PROJETO)?;
+    let uuid = Uuid::parse_str(resto).ok()?;
+    let id = Id::de_uuid(uuid);
+    (nome_do_material_do_projeto(id) == nome).then_some(id)
+}
+
+/// Põe em `achados` os materiais do projeto citados no texto JSON: cada ocorrência do prefixo seguida de 36 bytes.
+fn citar_materiais_no_texto(texto: &str, achados: &mut BTreeSet<Id<Material>>) {
+    for (inicio, _) in texto.match_indices(PREFIXO_DO_MATERIAL_DO_PROJETO) {
+        // `get` e não fatia direta: os 36 bytes podem cair no meio de um caractere
+        let fim = inicio + PREFIXO_DO_MATERIAL_DO_PROJETO.len() + 36;
+        if let Some(id) = texto
+            .get(inicio..fim)
+            .and_then(material_do_projeto_pelo_nome)
+        {
+            achados.insert(id);
+        }
+    }
+}
 
 /// Versão da geometria guardada (o `formato` do JSON). Muda só junto com a conversão do núcleo
 /// (o que o `modelo_livre` grava e lê); um `formato` diferente deste é recusado.
@@ -276,6 +309,30 @@ impl GeometriaLivre {
     /// Se algum valor da geometria passa de [`MAX_PROFUNDIDADE_DO_MODELO_LIVRE`].
     pub fn passa_da_profundidade(&self) -> bool {
         self.secoes.values().any(Secao::passa_da_profundidade)
+    }
+
+    /// Os materiais do projeto que a geometria cita: as chaves da tabela `materials` e as ocorrências do prefixo no
+    /// texto dos valores de `definitions` (os componentes têm tabela própria, em qualquer profundidade). Pode trazer
+    /// material a mais, nunca a menos; não analisa o JSON.
+    pub fn materiais_do_projeto(&self) -> BTreeSet<Id<Material>> {
+        let mut achados = BTreeSet::new();
+        if let Some(Secao::Tabela(tabela)) = self.secoes.get("materials") {
+            achados.extend(
+                tabela
+                    .keys()
+                    .filter_map(|k| material_do_projeto_pelo_nome(k)),
+            );
+        }
+        match self.secoes.get("definitions") {
+            Some(Secao::Tabela(tabela)) => {
+                for valor in tabela.values() {
+                    citar_materiais_no_texto(valor.texto(), &mut achados);
+                }
+            }
+            Some(Secao::Valor(valor)) => citar_materiais_no_texto(valor.texto(), &mut achados),
+            None => {}
+        }
+        achados
     }
 
     /// Põe a seção `nome` (`Some`) ou tira (`None`).

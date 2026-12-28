@@ -62,9 +62,9 @@ A reprodução `reproducao_explosao_de_instancias_nao_estoura_a_memoria` (em `ac
 | Depois, leitura | 3,1 ms | 4.428 kB | `LimiteExcedido { BytesDescomprimidos, quantidade: 1.073.753.222, limite: 1.073.741.824 }` |
 | Depois, como cena | 1,0 ms | 4.260 kB | o mesmo |
 
-**Atenção sobre o limite padrão:** a bomba de referência passa do limite de 1 GiB por **11.398 bytes**. Isso é coincidência de escolha de número, não uma margem de segurança: um arquivo de 1 MB que declare pouco menos de 1 GB passa pelo limite padrão e chega a um pico de cerca de 2 GB só na leitura. Com as medidas de 25/12/2026 (ver "Arquivos reais"), o limite de 1 GB fica; o pico de memória continua a ser baixado (pendência 1).
+**Atenção sobre o limite padrão:** a bomba de referência passa do limite de 1 GiB por **11.398 bytes**. Isso é coincidência de escolha de número, não uma margem de segurança: um arquivo de 1 MB que declare pouco menos de 1 GB passa pelo limite padrão e chega a um pico de cerca de 2 GB só na leitura. Com as medidas de 25/12/2026 (ver "Arquivos reais"), o limite de 1 GB fica (limite da época; hoje em "Limites escolhidos"); o pico de memória continua a ser baixado (pendência 1).
 
-**Os testes** (`tests/descompressao.rs`) montam a bomba em memória, com `write_zip` e os tamanhos reescritos no diretório central (deslocamento 24) e nos cabeçalhos locais (deslocamento 22). Quatro casos: a bomba de 1 GB com o limite padrão; a recusa **antes da thread** (com um leitor injetado que dá panic: se a bomba chegasse lá, o erro seria `FalhaInterna`); a soma das entradas; e um ZIP pequeno que passa da conferência.
+**Os testes** (`tests/descompressao.rs`) montam a bomba em memória, com `write_zip` e os tamanhos reescritos no diretório central (deslocamento 24) e nos cabeçalhos locais (deslocamento 22). Quatro casos: a bomba de 1 GB (limite da época; hoje em "Limites escolhidos") com o limite padrão; a recusa **antes da thread** (com um leitor injetado que dá panic: se a bomba chegasse lá, o erro seria `FalhaInterna`); a soma das entradas; e um ZIP pequeno que passa da conferência.
 
 ## Achado 3: prazo grande (corrigido)
 
@@ -77,7 +77,7 @@ A OpenSKP não tem sinalizador de cancelamento. Os pontos de consulta da thread 
 - **O progresso da OpenSKP.** Relatado na varredura TLV do VFF (`TlvWalk`) a cada 500 registros (`internal/core.rs:862`); no formato clássico, **só uma vez** ao fim da leitura das definições (`LegacyDefs`, `legacy/mod.rs:1454`), o que significa que a leitura clássica inteira não tem ponto de cancelamento; e na montagem da cena (`BuildScene`) a cada 500 instâncias.
 - **Entre as etapas da conversão:** antes de montar o GLB e antes de chamar o importador.
 
-**Não há ponto de consulta dentro do GLB nem dentro do importador.** Um modelo grande (o maior fixture converte em 620 ms; um modelo no limite de 4 milhões de triângulos leva bem mais) não é interrompido: quem chama larga a espera, mas a thread só para no ponto seguinte, e a vaga fica ocupada até lá. Isso é a limitação que a documentação agora diz. Para cortar no meio seria preciso mexer no importador (outra etapa).
+**Não há ponto de consulta dentro do GLB nem dentro do importador.** Um modelo grande (o maior fixture converte em 620 ms; um modelo no limite de 4 milhões de triângulos (limite da época; hoje em "Limites escolhidos") leva bem mais) não é interrompido: quem chama larga a espera, mas a thread só para no ponto seguinte, e a vaga fica ocupada até lá. Isso é a limitação que a documentação agora diz. Para cortar no meio seria preciso mexer no importador (outra etapa).
 
 Os testes de cancelamento entre etapas usam ganchos de teste (`interno_para_testes::Ganchos`), que chamam um observador depois de cada etapa: `cancelamento.rs` prova que o cancelamento antes do GLB não monta o GLB, e que o cancelamento entre o GLB e o importador não chama o importador. Essas duas asserções são as que o mutante "sem ponto de consulta" quebra (ver "Verificação de que os testes pegam regressão").
 
@@ -89,7 +89,7 @@ Os testes com leitor injetado (`cancelamento.rs`) cobrem o caminho do progresso 
 
 ## Achado 6: vaga e memória soltas (corrigido, sem teste direto)
 
-Em leitura abandonada, o resultado (até a cena inteira) e os bytes do arquivo (até 256 MB) saem da memória **antes** da vaga. Antes, a vaga era devolvida primeiro e os bytes só saíam no fim da closure, então uma leitura nova podia começar com a memória da anterior ainda ocupada. No caminho feliz a ordem continua a mesma (vaga antes da entrega, para quem recebe e já lê de novo não esbarrar na própria thread).
+Em leitura abandonada, o resultado (até a cena inteira) e os bytes do arquivo (até 256 MB (limite da época; hoje em "Limites escolhidos")) saem da memória **antes** da vaga. Antes, a vaga era devolvida primeiro e os bytes só saíam no fim da closure, então uma leitura nova podia começar com a memória da anterior ainda ocupada. No caminho feliz a ordem continua a mesma (vaga antes da entrega, para quem recebe e já lê de novo não esbarrar na própria thread).
 
 **Sem teste direto:** o efeito é de memória, e o contador de leituras não o enxerga. Está coberto pelos testes de vaga (`ocupado.rs`, `cancelamento.rs`) e pela leitura do código. Um teste de verdade precisaria de medição de memória por alocação, que não cabe na bateria padrão.
 
@@ -185,7 +185,7 @@ Três arquivos reais, anônimos (sem nome de arquivo, ambiente ou pessoa). MB = 
 
 Os triângulos da tabela somam a frente e o verso guardados (o verso é um segundo desenho da mesma face, que a tela não desenha): ver "Peso do arquivo, salvar e reabrir".
 
-O limite de arquivo sobe de 200 MB para 256 MB. Ele não sobe sem o limite do `.axarq` (`arquivo::Limites::max_entrada`, 256 MB por recurso), porque o limite vale para a versão limpa gravada no projeto (o .skp não é guardado: só nome, tamanho e SHA-256): uma versão limpa acima de 256 MB seria recusada na confirmação. Manter o limite do .skp igual é uma escolha, até o pico de memória baixar. A coluna "gravado no projeto" da tabela é de antes do formato 27: hoje só o .glb é gravado. Os três arquivos reais cabem. O limite de bytes descomprimidos fica em 1 GB, só para VFF (ver a tabela de limites), e os três arquivos ficam abaixo dele. O pico de memória da importação completa continua alto (pendência 1).
+O limite de arquivo sobe de 200 MB para 256 MB. Em 28/12/2026 subiu para 500 MB: ver "Limites escolhidos". Na época ele não subia sem o limite do `.axarq` (`arquivo::Limites::max_entrada`, 256 MB por recurso (limite da época; hoje em "Limites escolhidos")), porque o limite vale para a versão limpa gravada no projeto (o .skp não é guardado: só nome, tamanho e SHA-256): uma versão limpa acima de 256 MB seria recusada na confirmação. Manter o limite do .skp igual é uma escolha, até o pico de memória baixar. A coluna "gravado no projeto" da tabela é de antes do formato 27: hoje só o .glb é gravado. Os três arquivos reais cabem. O limite de bytes descomprimidos fica em 1 GB (limite da época; hoje em "Limites escolhidos"), só para VFF (ver a tabela de limites), e os três arquivos ficam abaixo dele. O pico de memória da importação completa continua alto (pendência 1). Em 28/12/2026 o item dentro do projeto (`max_entrada`) subiu de 256 MB para 512 MB: são dois limites separados, o do .skp (500 MB) e o do item (512 MB), e a versão limpa acima de 512 MB é recusada na importação com texto claro.
 
 ## Memória por etapa (26/12/2026, na nuvem, Linux, release)
 
@@ -346,10 +346,11 @@ Todos em `crates/leitor_skp/src/opcoes.rs`.
 
 | Limite | Valor | Por quê |
 |---|---|---|
-| Tamanho do arquivo | 256 MB | Medido com três arquivos reais de 161 a 229 MB (ver "Arquivos reais"). Não sobe sem subir também o limite do `.axarq` (256 MB por recurso), que vale para a versão limpa gravada no projeto (o .skp não é guardado: só nome, tamanho e SHA-256). A partir de 32 MiB a leitura vai uma peça por vez: o pico de memória da importação (era de 3,4 a 6,7 GB, está entre 1,1 e 2,4 GB) é a pendência 1. |
-| Bytes descomprimidos (VFF) | 1 GB | Barra a bomba de descompressão e vale só para VFF (SketchUp 2021 ou mais novo). O clássico (até 2020) não passa por esta conta, e nenhum clássico grande foi medido. Os três arquivos reais declaram de 460 MB a 761 MB, abaixo do limite. A bomba de referência passa do limite por 11 KB. No limite, o pico de memória projetado na importação completa é de uns 4 GB lido em peças e 5 GB lido inteiro (estimativa: 4 e 5 vezes o declarado), e ele cresce com o conteúdo descomprimido. |
+| Tamanho do arquivo | 500 MB (VFF); 256 MB (clássico) | Subiu de 256 MB em 28/12/2026 (plano dos 500 MB, aprovado em 26/12/2026): o maior real medido tem 229 MB. O clássico (até 2020) fica em 256 MB porque nenhum clássico grande foi medido. O item dentro do projeto é outro limite (linha própria nesta tabela). A partir de 32 MiB a leitura vai uma peça por vez: o pico de memória é a pendência 1. |
+| Bytes descomprimidos (VFF) | 2 GB | Subiu de 1 GB em 28/12/2026: a razão máxima medida é 3,3, e um .skp de 500 MB declararia uns 1,66 GB. Barra a bomba de descompressão e vale só para VFF (SketchUp 2021 ou mais novo). O clássico (até 2020) não passa por esta conta, e nenhum clássico grande foi medido. Os três arquivos reais declaram de 460 MB a 761 MB, abaixo do limite. A bomba de referência de 1 GB agora passa, e a de 2 GB (2.147.495.046 bytes) é recusada. No limite, o pico de memória projetado é de uns 8 GB em peças (4 vezes o declarado) e 10 GB lido inteiro (5 vezes, abaixo de 32 MiB ou quando o arquivo cai na reserva (leitura inteira)), e ele cresce com o conteúdo descomprimido. |
 | Tempo máximo | 30 s | Igual ao `leitor_dwg`. A maioria das leituras leva menos de 1 ms; o maior fixture converte em 0,6 s. |
-| Triângulos (definições) | 4.000.000 | Igual ao `max_triangulos_lidos` do importador. |
+| Triângulos (definições) | 10.000.000 | Subiu de 4.000.000 em 28/12/2026: o real de 229 MB tem 3,4 milhões contando o verso, e 500 MB dariam uns 7,4 milhões. A versão limpa que o programa grava e relê usa o mesmo número (`importador::cena::TRIANGULOS_DA_VERSAO_LIMPA`); arquivo recebido de fora continua em 4.000.000 (`Limites::default`). |
+| Item dentro do projeto (maior `.glb` da versão limpa) | 512 MB | Subiu de 256 MB em 28/12/2026, por decisão do Felipe (card de 28/12/2026 11:40 UTC). O total do projeto (1 GB), o JSON (64 MB por entrada e 256 MB no total) e o iPad (64 MB) não mudaram. Um `.glb` acima de 512 MB é recusado na importação com texto claro. |
 | Instâncias | 100.000 | Igual ao `max_nos` do importador. Agora é conferido na montagem (achado 1), a cada 500 instâncias. |
 | Definições | 100.000 | Folga em relação às instâncias. |
 | Texturas | 1.000 e 512 MB somados | Folga para um modelo com fotos de madeira. |
@@ -373,7 +374,7 @@ Foram desfeitas, uma de cada vez, sete correções (em uma cópia de `lib.rs` re
 
 ## Pendências
 
-1. **Baixar o pico de memória** da importação completa: nos arquivos reais de 161 a 229 MB ele era de 3,4 a 6,7 GB e está entre 1,1 e 2,4 GB. O limite de arquivo foi revisto para 256 MB (25/12/2026), para casar com o limite do `.axarq`; o de bytes descomprimidos ficou em 1 GB, com as medidas de "Arquivos reais" (por etapa: ver "Memória por etapa").
+1. **Baixar o pico de memória** da importação completa: nos arquivos reais de 161 a 229 MB ele era de 3,4 a 6,7 GB e está entre 1,1 e 2,4 GB. Em 28/12/2026 os limites subiram: arquivo de 500 MB (clássico 256 MB), bytes descomprimidos de 2 GB e 10 milhões de triângulos. Falta medir o pico com um arquivo real entre 256 e 500 MB, e no Windows (só Linux foi medido). As medidas de 25 e 26/12 seguem valendo para 229 MB ("Arquivos reais" e "Memória por etapa").
 2. **Validar o veio com arquivos reais** de chapa de madeira texturizada, na pasta `/mnt/project-files/leitor-skp/reais` (hoje vazia).
 3. **Pilha** de 64 MB: medida em 26/12/2026 nos três arquivos reais, com uso de até 44 KB no fim da OpenSKP. Falta um arquivo com muitos níveis de grupo dentro de grupo.
 4. **Cancelamento dentro do GLB e do importador:** não há ponto de consulta. Para cortar no meio, o importador precisa de um gancho (etapa 1, ou outra correção do importador).
@@ -548,3 +549,49 @@ Em todos os modos, a caixa de cada objeto e a de cada cópia é testada contra o
 | real-3 | 2.394.540 | 2.153.696 | 10% |
 
 Escolher o que desenhar levou menos de 1 ms. Limite conhecido: as partes não repetidas de um modelo importado formam um objeto só e vão inteiras quando qualquer pedaço dele aparece.
+
+## Arquivo grande gerado (28/12/2026)
+
+Arquivo **gerado** pelo `gerar_skp_grande` (`crates/editor/tests/limite_do_skp.rs`), sintético e não real. Formato VFF (SketchUp 2021 ou mais novo): 400 definições, 1.100.000 faces quadradas com altura pseudoaleatória, 800 instâncias em até 30 m, 200 texturas PNG de ruído de 512 x 512 usadas por algumas faces, semente fixa, coordenadas em polegadas.
+
+| Medida | Valor | Como |
+|---|---|---|
+| Tamanho do arquivo | 287.673.686 bytes (274,3 MB) | gerador, release |
+| Bytes declarados no ZIP | 836.543.122 bytes (797,8 MB) | gerador |
+| Triângulos nas definições | 4.400.000 (4 por face: 2 de frente e 2 de verso). A cena guarda só a frente, 2.200.000; a vista mostra 4.400.000 porque cada definição é colocada duas vezes | gerador; diagnóstico temporário (apagado); medidor |
+| `memoria_estimada` do arquivo | 3.346.172.488 (`Some`) | gerador |
+| Tempo de gerar | 38,4 s (release); pico do processo do gerador 5.904 MB | gerador |
+| `.glb` da versão limpa | 295,461 MB cru (309.812.972 bytes); 200,042 MB compactado (67,7% do cru) | medidor |
+| Reabrir | cenas 1 antes e 1 depois; triângulos 4.400.000 antes e 4.400.000 depois; avisos 0 | medidor |
+| Importação completa | passou, com o item de 512 MB; uma rodada, release, Linux | medidor |
+| Pico residente | 3.214 MB (na etapa reaberta); maior pico numa etapa: 3.821 MB (na vista) | medidor |
+| Duração total até reabrir | 64,1 s | medidor |
+
+Duração por etapa (mediana de uma rodada, release):
+
+| Etapa | Segundos |
+|---|---:|
+| preparada | 41,8 |
+| prévia | 2,1 |
+| decidida | 2,2 |
+| confirmada | 0,3 |
+| na vista | 7,8 |
+| importação solta | 0,1 |
+| salva | 1,7 |
+| reaberta | 8,1 |
+
+Compactação do `.glb` (medidor): gravar 202,2 ms, compactado 4.111,1 ms; ler 280,9 ms, compactado 411,5 ms; resultado idêntico. Desenho: 4.400.000 triângulos na vista, com teto de 8.000.000; nenhum objeto fora do desenho.
+
+O gerador clássico (até 2020) foi recusado pelo limite de 256 MB, como deve ser: medido em 28/12/2026 com o `create` antigo, de 405.957.734 bytes, com `ArquivoGrande` e limite de 268.435.456 bytes.
+
+Pendência: o pico residente de 3,2 GB e os 64 s para o arquivo de 275 MB foram medidos numa rodada, só no Linux. Falta medir no Windows e com mais rodadas (pendência 1).
+
+Segunda medida, com o mesmo gerador e mais geometria (`AXIORDOS_SKP_FACES=2100000`, `AXIORDOS_SKP_TEXTURAS=60`; uma rodada, release, Linux): arquivo de 292.326.497 bytes (278,8 MB), 1.286,6 MB declarados, 8.400.000 triângulos nas definições (4.200.000 de frente) e `.glb` de 243,5 MB. Entrou, salvou e reabriu com 8.400.000 triângulos na vista antes e depois (duas cópias de cada definição) e avisos 0. Pico residente de 5.210 MB (na vista); preparada em 83,8 s e reaberta em 15,7 s. É a prova de um .skp com mais de 4 milhões de triângulos de frente e de um projeto acima do teto de desenho: a vista mostrou 7.990.500 triângulos e deixou 409.500 fora, sem tirar nenhum objeto inteiro.
+
+Projeto de 4.100.000 triângulos (`projeto_com_4_100_000_triangulos_salva_e_reabre_sem_aviso`, um nó por 100 mil triângulos; não é o arquivo gerado):
+
+| Medida | Debug | Release |
+|---|---|---|
+| Tempo do teste | 79 s a 90 s | 14,5 s |
+| Pico (RSS do processo do teste) | 2.907 MB | 2.890 MB |
+| Etapas (debug): `escrever_glb` 14,9 s; salvar 11 s; abrir e reabrir 48,4 s | | |

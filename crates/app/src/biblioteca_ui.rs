@@ -1244,7 +1244,7 @@ fn repreparar(e: &mut Estado) {
 fn gerar_miniatura(glb: &[u8], gpu: Option<(wgpu::Device, wgpu::Queue)>) -> Option<Vec<u8>> {
     let gpu = gpu?;
     std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let cena = importador::gltf::ler_glb(glb, &importador::Opcoes::default()).ok()?;
+        let cena = importador::gltf::ler_glb(glb, &importador::Opcoes::da_versao_limpa()).ok()?;
         let mut desenhador = None;
         let imagem = miniatura_objeto::desenhar_com_gpu(&mut desenhador, Some(&gpu), &cena).ok()?;
         vista3d::miniatura::codificar_jpeg(&imagem, QUALIDADE_JPEG).ok()

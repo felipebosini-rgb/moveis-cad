@@ -261,6 +261,13 @@ pub fn tique(app: &Janela, e: &mut Estado) {
                 crate::peso_projeto_ui::concluir_reducao(app, e, resultado);
             }
         }
+        // O projeto mudou: a previsão do teto da importação aberta acompanha, sem apagar o erro da tela.
+        if e.importacao.is_some() {
+            let erro = slint::ComponentHandle::global::<crate::ImportacaoUi>(app)
+                .get_erro()
+                .to_string();
+            crate::espelhar_importacao(app, e, &erro);
+        }
     }
     if let Some(resultado) = e
         .importacao

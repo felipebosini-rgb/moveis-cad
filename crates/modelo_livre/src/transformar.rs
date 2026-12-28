@@ -2426,6 +2426,12 @@ pub fn copiar_com(
                             .get_mut(&mu.face)
                             .ok_or_else(|| anyhow!("face da cópia sumiu"))?;
                         if let Some(nome) = &mu.material {
+                            // a rodada anterior pode ter deixado a entrada sem uso e a tirado da cópia: volta a do original
+                            if !modelo.materials.contains_key(nome)
+                                && let Some(entrada) = m.modelo().materials.get(nome)
+                            {
+                                modelo.materials.insert(nome.clone(), entrada.clone());
+                            }
                             face.material = Some(nome.clone());
                             face.tex = None;
                             face.uv = None;

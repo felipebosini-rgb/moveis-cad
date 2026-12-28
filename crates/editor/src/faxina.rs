@@ -21,9 +21,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+use importador::Acompanhamento;
 use importador::cena::{Cena as CenaImportada, Eixo};
-use importador::recursos::SemRecursos;
-use importador::{Acompanhamento, Formato, Opcoes};
 use inspecao::{Codigo, Correcao, Gravidade, Laudo, RegrasDeInspecao};
 use modelo::{
     ChaveDoLaudo, Id, ImpressaoDaParte, Material, ObjetoMalha, ParteDaMalha, Projeto, Quarentena,
@@ -750,23 +749,17 @@ pub fn calcular_plano_faxina(
             if acomp.cancelado() {
                 return Err(ErroFaxina::Cancelada);
             }
-            let cena_limpa = crate::leitura_de_modelo::ler(
-                Formato::Glb,
-                &glb_bytes,
-                &SemRecursos,
-                &Opcoes::default(),
-                acomp,
-            )
-            .map_err(|e| {
-                if acomp.cancelado() {
-                    ErroFaxina::Cancelada
-                } else {
-                    ErroFaxina::VersaoLimpa {
-                        nome: nome_exibicao.clone(),
-                        motivo: format!("erro ao reler GLB limpo: {e}"),
+            let cena_limpa =
+                crate::importacao::reler_versao_limpa(&glb_bytes, acomp).map_err(|e| {
+                    if acomp.cancelado() {
+                        ErroFaxina::Cancelada
+                    } else {
+                        ErroFaxina::VersaoLimpa {
+                            nome: nome_exibicao.clone(),
+                            motivo: format!("erro ao reler GLB limpo: {e}"),
+                        }
                     }
-                }
-            })?;
+                })?;
             if acomp.cancelado() {
                 return Err(ErroFaxina::Cancelada);
             }

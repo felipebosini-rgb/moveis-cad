@@ -80,6 +80,17 @@ impl Default for Opcoes {
     }
 }
 
+impl Opcoes {
+    /// As opções do `.glb` que o próprio programa gravou: o padrão, com os limites de
+    /// [`Limites::da_versao_limpa`]. Arquivo recebido de fora usa [`Opcoes::default`].
+    pub fn da_versao_limpa() -> Self {
+        Self {
+            limites: Limites::da_versao_limpa(),
+            ..Self::default()
+        }
+    }
+}
+
 /// Limites de segurança contra arquivos grandes demais (ou maliciosos).
 ///
 /// Passar de qualquer um deles dá o erro `LimiteExcedido` do formato (por exemplo
@@ -155,6 +166,22 @@ impl Default for Limites {
             max_nos: 100_000,
             max_triangulos_lidos: 4_000_000,
             max_triangulos_medidos: 20_000_000,
+        }
+    }
+}
+
+/// Triângulos lidos do `.glb` que o próprio programa gravou (a versão limpa do projeto e da biblioteca).
+/// Sobe de 4 milhões para 10 milhões em 28/12/2026, para caber o .skp de até 500 MB (ver
+/// `leitor_skp::TRIANGULOS_MAXIMOS`). Arquivo recebido de fora continua no padrão de [`Limites::default`].
+pub const TRIANGULOS_DA_VERSAO_LIMPA: usize = 10_000_000;
+
+impl Limites {
+    /// Os limites do `.glb` que o próprio programa gravou: o padrão, com `max_triangulos_lidos` de
+    /// [`TRIANGULOS_DA_VERSAO_LIMPA`]. Arquivo recebido de fora usa [`Limites::default`].
+    pub fn da_versao_limpa() -> Self {
+        Self {
+            max_triangulos_lidos: TRIANGULOS_DA_VERSAO_LIMPA,
+            ..Self::default()
         }
     }
 }

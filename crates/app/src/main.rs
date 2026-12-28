@@ -1251,16 +1251,56 @@ fn confirmar_importacao(app: &Janela, e: &mut Estado) {
         redesenhar(app, e);
         return;
     }
+    // "Simplificar depois de importar": depois de confirmar, a prévia de simplificação abre sobre o bloco.
+    let simplificar = tela.simplificar_depois();
     // Com um bloco à espera ("Trocar por outro arquivo"), o arquivo troca o recurso dele em vez de
     // entrar como bloco novo. O alvo veio com a leitura e está na tela (não numa marca da sessão).
+    // O resultado leva o recurso do bloco que entrou (`None` quando tudo virou chapa).
     let resultado = match tela.troca() {
-        Some(bloco) => tela.confirmar_troca(&mut e.projeto.sessao, bloco).map(drop),
-        None => tela.confirmar(&mut e.projeto.sessao).map(drop),
+        Some(bloco) => tela
+            .confirmar_troca(&mut e.projeto.sessao, bloco)
+            .map(|()| {
+                e.projeto
+                    .sessao
+                    .projeto()
+                    .malhas()
+                    .obter(bloco)
+                    .map(|objeto| objeto.recurso)
+            }),
+        None => tela.confirmar(&mut e.projeto.sessao).map(|resultado| {
+            resultado.decoracao.and_then(|id| {
+                e.projeto
+                    .sessao
+                    .projeto()
+                    .malhas()
+                    .obter(id)
+                    .map(|objeto| objeto.recurso)
+            })
+        }),
     };
     match resultado {
-        Ok(()) => {
+        Ok(recurso) => {
             e.projeto.sessao.enquadrar_tudo();
             fechar_importacao(app, e);
+            if simplificar {
+                match recurso {
+                    Some(recurso) => {
+                        simplificacao_ui::abrir_para_recurso(app, e, recurso);
+                        if !e.simplificacao.aberta {
+                            e.projeto.sessao.definir_mensagem(
+                                "Não foi possível abrir a simplificação. Use «Peso do projeto…» → «Simplificar».".to_owned(),
+                            );
+                            redesenhar(app, e);
+                        }
+                    }
+                    None => {
+                        e.projeto.sessao.definir_mensagem(
+                            "Tudo virou chapa: não há bloco para simplificar.".to_owned(),
+                        );
+                        redesenhar(app, e);
+                    }
+                }
+            }
         }
         Err(erro) => {
             espelhar_importacao(app, e, &erro.to_string());
@@ -1281,9 +1321,13 @@ fn mesma_lista(modelo: &ModelRc<SharedString>, textos: &[SharedString]) -> bool 
 
 /// Espelha a tela de importação (ou o fato de não haver nenhuma) na interface. `erro` é o
 /// texto de uma recusa da confirmação, vazio quando não há.
-fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
+pub(crate) fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
     let ui = app.global::<ImportacaoUi>();
     e.previa_suja = true;
+    // Com a tela aberta, a previsão do teto acompanha a cena (só recalcula quando ela muda).
+    if let Some(tela) = e.importacao.as_mut() {
+        tela.atualizar_previsao(&e.projeto.sessao);
+    }
     match e.arquivo_nao_abre.as_ref() {
         Some(b18) => {
             ui.set_b18_visivel(true);
@@ -1680,8 +1724,15 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
             .and_then(|t| t.importacao().decisoes().get(indice).map(|d| d.codigo));
         // B12 "Ver versão mais leve" abre a prévia de simplificação sobre a cena da importação; a
         // decisão segue pendente até "Manter assim".
-        let previa_leve =
-            codigo.is_some_and(|c| importacao_ui::decisao_abre_previa_leve(c, aplicar));
+        // Com excesso de triângulos (a previsão do teto), o B12 não abre a prévia: responde por
+        // "Simplificar depois de importar" (aplicar) ou "Importar assim mesmo".
+        let com_excesso = e
+            .importacao
+            .as_ref()
+            .is_some_and(|t| t.previsao().is_some());
+        let previa_leve = codigo
+            .is_some_and(|c| importacao_ui::decisao_abre_previa_leve(c, aplicar, com_excesso));
+        let excesso = com_excesso && codigo == Some(inspecao::Codigo::B12);
         if previa_leve {
             if let Some(t) = e.importacao.as_ref() {
                 let imp = t.importacao();
@@ -1692,6 +1743,14 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
                 );
                 simplificacao_ui::abrir_para_importacao(&app, e, cena, Some(mm), nome);
             }
+        } else if excesso {
+            let mut erro = String::new();
+            if let Some(t) = e.importacao.as_mut()
+                && let Err(falha) = t.responder_excesso(indice, aplicar)
+            {
+                erro = falha;
+            }
+            espelhar_importacao(&app, e, &erro);
         } else {
             // "Aplicar" recalcula a importação em segundo plano (ver `trabalho_de_bloco`); "Manter"
             // sai na hora.
@@ -3723,8 +3782,8 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     // As decorações pesadas ganham níveis de detalhe, gerados em segundo plano, **só no Realista**
     // (os outros modos não os desenham): ao entrar nele com a cena que mudou nesse meio tempo, o
     // pedido sai agora; ao sair, a geração em curso é cancelada.
-    // Os níveis saem da cena que o renderizador **desenha**, sem as decorações deixadas de fora
-    // pelo teto total de triângulos (simplificá-las seria CPU jogada fora).
+    // Os níveis saem da cena que o renderizador **desenha**, sem o que ficou de fora pelo teto total
+    // de triângulos (decorações e peças; simplificá-las seria CPU jogada fora).
     niveis.atualizar(
         app,
         sessao.modo_vista() == ModoVista::Realista,

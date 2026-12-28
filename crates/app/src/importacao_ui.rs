@@ -11,8 +11,10 @@ use std::sync::Arc;
 use editor::importacao::{
     Escopo, EstadoDeSaude, LinhaDaArvore, RespostaDeDecisao, Sugestao, UNIDADES, texto_mm,
 };
+use editor::peso::{PrevisaoDoTeto, previsao_do_teto_ao_importar};
 use editor::{ComoEntra, ErroImportar, Importacao, ResultadoDaImportacao, Sessao};
 use modelo::{ParteDaMalha, Projecao, Veio};
+use vista3d::limite_de_malha::triangulos_em_texto;
 use vista3d::{CameraVista, CenaVista, Linha3d};
 
 use crate::trabalho_de_bloco::{Calculo, MENSAGEM_FALHA};
@@ -260,18 +262,46 @@ pub struct TelaDeImportacao {
     /// A resposta a uma decisão ou a troca de unidade calculando em segundo plano (ver
     /// [`TelaDeImportacao::iniciar_decisao`]). Enquanto há um, a tela não aceita outra mudança.
     trabalho: Option<Trabalho>,
+    /// Como o projeto fica com esta importação diante do teto do desenho; `None` quando cabe.
+    previsao: Option<PrevisaoDoTeto>,
+    /// A versão da cena e a do projeto em que a previsão foi calculada (ver [`TelaDeImportacao::atualizar_previsao`]).
+    previsao_da_versao: Option<(u64, u64)>,
+    /// "Simplificar depois de importar" escolhido na pergunta do B12 com excesso de triângulos.
+    simplificar_depois: bool,
 }
 
 impl TelaDeImportacao {
     /// A tela com o bloco que a confirmação troca (ver [`TelaDeImportacao::troca`]).
     pub fn com_troca(mut self, alvo: Option<modelo::Id<modelo::ObjetoMalha>>) -> Self {
         self.troca = alvo;
+        // A previsão depende da troca: ela é refeita na próxima vez.
+        self.previsao_da_versao = None;
         self
     }
 
     /// O bloco que a confirmação troca, se esta tela é de "Trocar por outro arquivo".
     pub fn troca(&self) -> Option<modelo::Id<modelo::ObjetoMalha>> {
         self.troca
+    }
+
+    /// Como o projeto fica com esta importação diante do teto do desenho; `None` quando cabe.
+    pub fn previsao(&self) -> Option<&PrevisaoDoTeto> {
+        self.previsao.as_ref()
+    }
+
+    /// Recalcula a previsão do teto quando a cena da importação, a troca ou o projeto mudaram desde a última conta.
+    pub fn atualizar_previsao(&mut self, sessao: &Sessao) {
+        let chave = (self.versao_da_cena, sessao.versao_do_projeto());
+        if self.previsao_da_versao == Some(chave) {
+            return;
+        }
+        self.previsao = previsao_do_teto_ao_importar(sessao, &self.importacao, self.troca);
+        self.previsao_da_versao = Some(chave);
+    }
+
+    /// Se a pessoa escolheu "Simplificar depois de importar" e a previsão ainda vale.
+    pub fn simplificar_depois(&self) -> bool {
+        self.simplificar_depois && self.previsao.is_some()
     }
 
     pub fn nova(importacao: Importacao) -> Self {
@@ -294,6 +324,9 @@ impl TelaDeImportacao {
             pedidos_de_rolagem: 0,
             troca: None,
             trabalho: None,
+            previsao: None,
+            previsao_da_versao: None,
+            simplificar_depois: false,
         };
         tela.refazer_previa();
         // Começa na primeira linha que é uma peça, para o detalhe não nascer vazio.
@@ -407,6 +440,19 @@ impl TelaDeImportacao {
         let mut avisos = self.importacao.avisos();
         avisos.extend(self.importacao.avisos_das_escolhas().iter().cloned());
         avisos
+    }
+
+    /// A importação entra com partes isoladas por segurança: o programa recusa a simplificação nesse caso.
+    /// Um bloco inteiro isolado, sem partes, não recusa.
+    fn tem_partes_isoladas(&self) -> bool {
+        !self.importacao.partes_em_quarentena().is_empty()
+    }
+
+    /// O laudo da importação tem o achado B12 (polígonos demais do arquivo).
+    fn tem_b12(&self) -> bool {
+        self.importacao
+            .laudo()
+            .is_some_and(|l| l.achados.iter().any(|a| a.codigo == inspecao::Codigo::B12))
     }
 
     /// Os nomes das unidades, na ordem de [`UNIDADES`].
@@ -716,6 +762,7 @@ impl TelaDeImportacao {
     /// Depois da troca de unidade (já feita na importação): refaz a prévia e põe a seleção de volta
     /// na mesma peça.
     fn depois_da_unidade(&mut self, contexto: ContextoDaUnidade) {
+        self.conferir_simplificar_depois();
         self.refazer_previa();
         let parte = match contexto.identidade {
             Some(id) => self.importacao.parte_da_identidade(id).or(contexto.parte),
@@ -764,7 +811,18 @@ impl TelaDeImportacao {
         if let Some(laudo) = self.importacao.laudo() {
             let decisoes = self.importacao.decisoes();
             for (idx_achado, achado) in laudo.achados.iter().enumerate() {
-                let textos = inspecao::textos(achado);
+                let mut textos = inspecao::textos(achado);
+                // Com a previsão do teto, o B12 explica o excesso e oferece simplificar depois.
+                let b12 = self
+                    .previsao
+                    .as_ref()
+                    .filter(|_| achado.codigo == inspecao::Codigo::B12)
+                    .map(|p| textos_do_b12_com_previsao(p, self.tem_partes_isoladas()));
+                if let Some(b) = b12.as_ref() {
+                    textos.o_que_e = b.o_que_e.clone();
+                    textos.o_que_acontece = b.o_que_acontece.clone();
+                    textos.o_que_fazer = b.o_que_fazer.clone();
+                }
                 let gravidade = match achado.gravidade {
                     inspecao::Gravidade::Bloqueante => "bloqueante",
                     inspecao::Gravidade::Grave => "grave",
@@ -786,6 +844,13 @@ impl TelaDeImportacao {
                         let resp = match decisoes[pos].resposta {
                             RespostaDeDecisao::Pendente => 0,
                             RespostaDeDecisao::Aplicar => 1,
+                            // "Simplificar depois de importar" conta como resposta 1 (ver `responder_excesso`).
+                            RespostaDeDecisao::Manter
+                                if achado.codigo == inspecao::Codigo::B12
+                                    && self.simplificar_depois() =>
+                            {
+                                1
+                            }
                             RespostaDeDecisao::Manter => 2,
                         };
                         (true, pos as i32, resp)
@@ -828,12 +893,20 @@ impl TelaDeImportacao {
                                 false,
                                 String::new(),
                             ),
-                            inspecao::Codigo::B12 => (
-                                "Ver versão mais leve".to_string(),
-                                "Manter assim".to_string(),
-                                false,
-                                String::new(),
-                            ),
+                            inspecao::Codigo::B12 => match b12.as_ref() {
+                                Some(b) => (
+                                    b.rotulo_aplicar.clone(),
+                                    b.rotulo_manter.clone(),
+                                    b.aplicar_desabilitado,
+                                    b.dica_aplicar.clone(),
+                                ),
+                                None => (
+                                    "Ver versão mais leve".to_string(),
+                                    "Manter assim".to_string(),
+                                    false,
+                                    String::new(),
+                                ),
+                            },
                             _ => (
                                 "Aplicar".to_string(),
                                 "Manter como está".to_string(),
@@ -871,6 +944,12 @@ impl TelaDeImportacao {
             }
         }
 
+        if let Some(previsao) = self.previsao.as_ref()
+            && !self.tem_b12()
+        {
+            perguntas.insert(0, cartao_do_teto(previsao));
+        }
+
         SaudeTela {
             nivel,
             frase_topo,
@@ -900,6 +979,7 @@ impl TelaDeImportacao {
     }
 
     fn depois_da_decisao(&mut self) {
+        self.conferir_simplificar_depois();
         self.refazer_previa();
         self.selecionada = self
             .linhas
@@ -909,6 +989,26 @@ impl TelaDeImportacao {
         self.recalcular_destacados();
         self.refazer_anotacoes();
         self.zoom = 1.0;
+    }
+
+    /// A escolha "Simplificar depois de importar" só vale enquanto o B12 da importação atual está como
+    /// "Manter". Cai quando ele volta a pendente ou quando deixa de existir (uma troca de unidade ou outra
+    /// decisão que refaça o laudo pode fazer isso).
+    fn conferir_simplificar_depois(&mut self) {
+        let mantido = self.importacao.decisoes().iter().any(|d| {
+            d.codigo == inspecao::Codigo::B12 && matches!(d.resposta, RespostaDeDecisao::Manter)
+        });
+        if !mantido {
+            self.simplificar_depois = false;
+        }
+    }
+
+    /// Responde ao B12 com excesso de triângulos: libera a importação (sem trabalho pesado, como "Manter
+    /// assim") e guarda se a pessoa quer simplificar depois de importar. Trocar a importação zera isso.
+    pub fn responder_excesso(&mut self, indice: usize, simplificar: bool) -> Result<(), String> {
+        self.iniciar_decisao(indice, false)?;
+        self.simplificar_depois = simplificar;
+        Ok(())
     }
 
     /// Começa em segundo plano a resposta a uma decisão. Sem `aplicar` ("Manter assim") não há
@@ -987,6 +1087,7 @@ impl TelaDeImportacao {
         };
         // Como na resposta síncrona, a importação fica com o que o editor deixou mesmo se falhar.
         self.importacao = nova;
+        self.conferir_simplificar_depois();
         if let Err(erro) = resultado {
             return Some(Err(erro));
         }
@@ -1201,9 +1302,95 @@ fn motivo_do_bloqueio(decisoes_pendentes: usize) -> String {
 }
 
 /// Só o B12 com "Ver versão mais leve" abre a prévia de simplificação sobre a cena da importação;
-/// os outros botões de decisão seguem para a importação como antes.
-pub fn decisao_abre_previa_leve(codigo: inspecao::Codigo, aplicar: bool) -> bool {
-    aplicar && codigo == inspecao::Codigo::B12
+/// os outros botões de decisão seguem para a importação como antes. Com excesso de triângulos
+/// (`com_excesso`) nenhum abre a prévia: o B12 responde por "Simplificar depois de importar".
+pub fn decisao_abre_previa_leve(
+    codigo: inspecao::Codigo,
+    aplicar: bool,
+    com_excesso: bool,
+) -> bool {
+    aplicar && codigo == inspecao::Codigo::B12 && !com_excesso
+}
+
+/// Os textos, rótulos e o botão "Simplificar" da pergunta do B12 quando há previsão do teto. A dica fica
+/// curta (ela vai colada no rótulo do botão): a explicação longa vai só em `o_que_fazer`.
+pub struct TextosDoB12 {
+    pub o_que_e: String,
+    pub o_que_acontece: String,
+    pub o_que_fazer: String,
+    pub rotulo_aplicar: String,
+    pub rotulo_manter: String,
+    pub aplicar_desabilitado: bool,
+    pub dica_aplicar: String,
+}
+
+/// Os textos do B12 com a previsão `previsao`; `partes_isoladas` diz se a importação entra com partes isoladas
+/// (aí o programa recusa simplificar, e o botão fica desabilitado).
+pub fn textos_do_b12_com_previsao(previsao: &PrevisaoDoTeto, partes_isoladas: bool) -> TextosDoB12 {
+    let (o_que_fazer, dica) = if partes_isoladas {
+        (
+            "Este arquivo tem partes isoladas por segurança. Importe assim mesmo, confira as partes e depois simplifique em «Peso do projeto…».",
+            "há partes isoladas",
+        )
+    } else {
+        (
+            "Simplifique o modelo logo depois de importar, ou importe assim mesmo.",
+            "",
+        )
+    };
+    TextosDoB12 {
+        o_que_e: texto_o_que_e(previsao),
+        o_que_acontece: texto_o_que_acontece(previsao),
+        o_que_fazer: o_que_fazer.to_string(),
+        rotulo_aplicar: "Simplificar depois de importar".to_string(),
+        rotulo_manter: "Importar assim mesmo".to_string(),
+        aplicar_desabilitado: partes_isoladas,
+        dica_aplicar: dica.to_string(),
+    }
+}
+
+/// O que o B12 com excesso diz sobre o tamanho: quanto o projeto passa a ter e o que a vista mostra.
+fn texto_o_que_e(previsao: &PrevisaoDoTeto) -> String {
+    let total = triangulos_em_texto(previsao.triangulos);
+    let teto = triangulos_em_texto(previsao.teto);
+    if total == teto {
+        format!("Com este arquivo o projeto passa um pouco de {teto}, o máximo que a vista mostra.")
+    } else {
+        format!("Com este arquivo o projeto passa a ter {total}, e a vista mostra até {teto}.")
+    }
+}
+
+/// O que sai do desenho e o que continua no projeto. Sem peça de bloco (só chapas), a frase não tem parêntese.
+fn texto_o_que_acontece(previsao: &PrevisaoDoTeto) -> String {
+    const FINAL: &str = "A foto final não sai enquanto o projeto passar do limite.";
+    let quem = previsao.texto_do_que_some();
+    if quem.is_empty() {
+        format!("O que for mais pesado não aparece na vista, mas continua no projeto. {FINAL}")
+    } else {
+        format!(
+            "O que for mais pesado não aparece na vista ({quem}), mas continua no projeto. {FINAL}"
+        )
+    }
+}
+
+/// O cartão do excesso quando o laudo não tem B12 (o arquivo é leve, o projeto é que está cheio): fica no
+/// começo das perguntas, sem botões.
+fn cartao_do_teto(previsao: &PrevisaoDoTeto) -> AchadoTela {
+    AchadoTela {
+        codigo: String::new(),
+        gravidade: "atencao".to_string(),
+        corrigido_automaticamente: false,
+        pede_confirmacao: false,
+        indice_decisao: -1,
+        resposta_decisao: 0,
+        o_que_e: texto_o_que_e(previsao),
+        o_que_acontece: texto_o_que_acontece(previsao),
+        o_que_fazer: "Para aliviar, use «Peso do projeto…» → «Simplificar» no bloco mais pesado, antes ou depois de importar.".to_string(),
+        rotulo_aplicar: String::new(),
+        rotulo_manter: String::new(),
+        aplicar_desabilitado: false,
+        dica_aplicar: String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -1213,10 +1400,33 @@ mod testes {
 
     #[test]
     fn so_b12_com_ver_versao_mais_leve_abre_a_previa() {
-        assert!(decisao_abre_previa_leve(inspecao::Codigo::B12, true));
-        assert!(!decisao_abre_previa_leve(inspecao::Codigo::B12, false));
-        assert!(!decisao_abre_previa_leve(inspecao::Codigo::B06, true));
-        assert!(!decisao_abre_previa_leve(inspecao::Codigo::B17, true));
+        assert!(decisao_abre_previa_leve(inspecao::Codigo::B12, true, false));
+        assert!(!decisao_abre_previa_leve(
+            inspecao::Codigo::B12,
+            false,
+            false
+        ));
+        assert!(!decisao_abre_previa_leve(
+            inspecao::Codigo::B06,
+            true,
+            false
+        ));
+        assert!(!decisao_abre_previa_leve(
+            inspecao::Codigo::B17,
+            true,
+            false
+        ));
+    }
+
+    #[test]
+    fn com_excesso_nenhuma_decisao_abre_a_previa() {
+        assert!(!decisao_abre_previa_leve(inspecao::Codigo::B12, true, true));
+        assert!(!decisao_abre_previa_leve(
+            inspecao::Codigo::B12,
+            false,
+            true
+        ));
+        assert!(!decisao_abre_previa_leve(inspecao::Codigo::B06, true, true));
     }
     use importador::recursos::RecursosEmMemoria;
 
@@ -2063,14 +2273,23 @@ mod testes {
 
     /// Espera o trabalho em segundo plano da tela (no máximo 10 s).
     fn esperar_trabalho(tela: &mut TelaDeImportacao) -> Result<(), String> {
-        let limite = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        esperar_trabalho_ate(tela, std::time::Duration::from_secs(10))
+    }
+
+    /// Espera o trabalho em segundo plano da tela até `limite`. O limite existe só para o teste
+    /// não ficar preso para sempre; não é promessa de velocidade.
+    fn esperar_trabalho_ate(
+        tela: &mut TelaDeImportacao,
+        limite: std::time::Duration,
+    ) -> Result<(), String> {
+        let fim = std::time::Instant::now() + limite;
         loop {
             if let Some(resultado) = tela.receber_trabalho() {
                 return resultado;
             }
             assert!(
-                std::time::Instant::now() < limite,
-                "a troca de unidade não terminou em 10 s"
+                std::time::Instant::now() < fim,
+                "a troca de unidade não terminou em {limite:?}"
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -2173,5 +2392,281 @@ mod testes {
         );
         // Depois do cálculo, a mesma mudança volta a ser aceita.
         assert!(de_fundo.marcar(i, true).is_ok());
+    }
+
+    const TETO: u64 = vista3d::limite_de_malha::TETO_TOTAL_TRIANGULOS;
+
+    /// Um OBJ de 150.152 triângulos (uma malha plana de 274 × 274 quadrados): passa dos 150 mil do B12.
+    fn obj_de_150_mil_triangulos() -> String {
+        const K: usize = 274;
+        let mut texto = "o Chapa\n".to_owned();
+        for i in 0..=K {
+            for j in 0..=K {
+                texto += &format!("v {} {} 0\n", i * 3, j * 3);
+            }
+        }
+        for i in 0..K {
+            for j in 0..K {
+                let a = i * (K + 1) + j + 1;
+                let b = (i + 1) * (K + 1) + j + 1;
+                let c = b + 1;
+                let d = a + 1;
+                texto += &format!("f {a} {b} {c}\nf {a} {c} {d}\n");
+            }
+        }
+        texto
+    }
+
+    /// Limite da troca de unidade na tela do arquivo com o B12. Em debug a troca relê e reexamina
+    /// tudo: o teste inteiro leva uns 11 s com a máquina livre, e no CI só a troca passou de 10 s. O
+    /// limite existe só para o teste não ficar preso; não é promessa de velocidade.
+    const LIMITE_DO_ARQUIVO_GRANDE: std::time::Duration = std::time::Duration::from_secs(180);
+
+    /// A tela de um arquivo que tem o B12 (mais de 150 mil triângulos).
+    fn tela_com_b12() -> (Sessao, TelaDeImportacao) {
+        let mut sessao = Sessao::nova();
+        let importacao = sessao
+            .preparar_importacao(
+                obj_de_150_mil_triangulos().as_bytes(),
+                "grande.obj",
+                &RecursosEmMemoria::novo(),
+            )
+            .expect("o OBJ de teste importa");
+        (sessao, TelaDeImportacao::nova(importacao))
+    }
+
+    /// Uma previsão de 9,7 milhões de triângulos com `blocos` blocos e `pecas` peças fora.
+    fn previsao_de(blocos: usize, pecas: usize) -> PrevisaoDoTeto {
+        PrevisaoDoTeto {
+            triangulos: 9_700_000,
+            teto: TETO,
+            blocos_fora: blocos,
+            pecas_fora: pecas,
+        }
+    }
+
+    /// A pergunta do B12 que a tela mostra.
+    fn pergunta_b12(tela: &TelaDeImportacao) -> AchadoTela {
+        tela.saude()
+            .perguntas
+            .into_iter()
+            .find(|p| p.codigo == "B12")
+            .expect("a tela pergunta o B12")
+    }
+
+    #[test]
+    fn b12_com_previsao_troca_os_textos_e_os_botoes() {
+        let (_sessao, mut tela) = tela_com_b12();
+        tela.previsao = Some(previsao_de(0, 12));
+        let p = pergunta_b12(&tela);
+        assert_eq!(
+            p.o_que_e,
+            "Com este arquivo o projeto passa a ter 9,7 milhões de triângulos, e a vista mostra até 8 milhões de triângulos."
+        );
+        assert_eq!(
+            p.o_que_acontece,
+            "O que for mais pesado não aparece na vista (12 peças de blocos importados), mas continua no projeto. A foto final não sai enquanto o projeto passar do limite."
+        );
+        assert_eq!(
+            p.o_que_fazer,
+            "Simplifique o modelo logo depois de importar, ou importe assim mesmo."
+        );
+        assert_eq!(p.rotulo_aplicar, "Simplificar depois de importar");
+        assert_eq!(p.rotulo_manter, "Importar assim mesmo");
+        assert_eq!(p.resposta_decisao, 0);
+    }
+
+    #[test]
+    fn textos_do_b12_com_partes_isoladas_desabilitam_e_dica_curta() {
+        let b = textos_do_b12_com_previsao(&previsao_de(0, 12), true);
+        assert!(b.aplicar_desabilitado);
+        assert_eq!(b.dica_aplicar, "há partes isoladas");
+        assert!(b.dica_aplicar.chars().count() <= 25);
+        assert_eq!(
+            b.o_que_fazer,
+            "Este arquivo tem partes isoladas por segurança. Importe assim mesmo, confira as partes e depois simplifique em «Peso do projeto…»."
+        );
+        assert_eq!(b.rotulo_aplicar, "Simplificar depois de importar");
+        assert_eq!(b.rotulo_manter, "Importar assim mesmo");
+    }
+
+    #[test]
+    fn textos_do_b12_sem_partes_isoladas_liberam_o_botao() {
+        let b = textos_do_b12_com_previsao(&previsao_de(0, 12), false);
+        assert!(!b.aplicar_desabilitado);
+        assert_eq!(b.dica_aplicar, "");
+        assert_eq!(
+            b.o_que_fazer,
+            "Simplifique o modelo logo depois de importar, ou importe assim mesmo."
+        );
+    }
+
+    #[test]
+    fn b12_sem_previsao_fica_como_hoje() {
+        let (_sessao, tela) = tela_com_b12();
+        let p = pergunta_b12(&tela);
+        assert_ne!(
+            p.o_que_fazer,
+            "Simplifique o modelo logo depois de importar, ou importe assim mesmo."
+        );
+        assert_eq!(p.rotulo_aplicar, "Ver versão mais leve");
+        assert_eq!(p.rotulo_manter, "Manter assim");
+        assert_eq!(p.resposta_decisao, 0);
+        assert!(
+            tela.avisos()
+                .iter()
+                .all(|a| !a.starts_with("Com este arquivo"))
+        );
+    }
+
+    #[test]
+    fn simplificar_depois_libera_a_importacao_e_marca_a_resposta_1() {
+        let (_sessao, mut tela) = tela_com_b12();
+        tela.previsao = Some(previsao_de(0, 12));
+        let indice = pergunta_b12(&tela).indice_decisao as usize;
+        tela.responder_excesso(indice, true)
+            .expect("a resposta vale");
+        assert!(tela.saude().pode_confirmar);
+        assert_eq!(pergunta_b12(&tela).resposta_decisao, 1);
+        assert!(tela.simplificar_depois());
+    }
+
+    #[test]
+    fn importar_assim_mesmo_marca_2_e_zera_a_escolha() {
+        let (_sessao, mut tela) = tela_com_b12();
+        tela.previsao = Some(previsao_de(0, 12));
+        let indice = pergunta_b12(&tela).indice_decisao as usize;
+        tela.responder_excesso(indice, true)
+            .expect("a resposta vale");
+        tela.responder_excesso(indice, false)
+            .expect("a resposta vale");
+        assert_eq!(pergunta_b12(&tela).resposta_decisao, 2);
+        assert!(!tela.simplificar_depois());
+    }
+
+    #[test]
+    fn trocar_a_unidade_zera_simplificar_depois() {
+        let (_sessao, mut tela) = tela_com_b12();
+        tela.previsao = Some(previsao_de(0, 12));
+        let indice = pergunta_b12(&tela).indice_decisao as usize;
+        tela.responder_excesso(indice, true)
+            .expect("a resposta vale");
+        assert!(tela.simplificar_depois());
+        let outra = usize::from(tela.indice_da_unidade() == Some(0));
+        tela.iniciar_unidade(outra)
+            .expect("a unidade começa a trocar");
+        esperar_trabalho_ate(&mut tela, LIMITE_DO_ARQUIVO_GRANDE).expect("a unidade troca");
+        assert!(!tela.simplificar_depois());
+    }
+
+    #[test]
+    fn sem_b12_o_excesso_vira_um_cartao_no_comeco_das_perguntas() {
+        let (_sessao, mut tela) = tela(&[("Caixa", 600.0, 400.0, 18.0)]);
+        tela.previsao = Some(PrevisaoDoTeto {
+            triangulos: 8_100_000,
+            teto: TETO,
+            blocos_fora: 0,
+            pecas_fora: 1,
+        });
+        let saude = tela.saude();
+        let cartao = saude.perguntas.first().expect("o cartão do excesso");
+        assert_eq!(cartao.codigo, "");
+        assert_eq!(cartao.gravidade, "atencao");
+        assert!(!cartao.pede_confirmacao);
+        assert_eq!(cartao.indice_decisao, -1);
+        assert_eq!(
+            cartao.o_que_e,
+            "Com este arquivo o projeto passa a ter 8,1 milhões de triângulos, e a vista mostra até 8 milhões de triângulos."
+        );
+        assert_eq!(
+            cartao.o_que_acontece,
+            "O que for mais pesado não aparece na vista (1 peça de bloco importado), mas continua no projeto. A foto final não sai enquanto o projeto passar do limite."
+        );
+        assert_eq!(
+            cartao.o_que_fazer,
+            "Para aliviar, use «Peso do projeto…» → «Simplificar» no bloco mais pesado, antes ou depois de importar."
+        );
+        assert!(
+            tela.avisos()
+                .iter()
+                .all(|a| !a.starts_with("Com este arquivo"))
+        );
+        tela.previsao = None;
+        assert!(
+            tela.saude()
+                .perguntas
+                .iter()
+                .all(|p| !p.o_que_e.starts_with("Com este arquivo"))
+        );
+    }
+
+    #[test]
+    fn com_o_teto_exato_o_texto_diz_um_pouco_de_8_milhoes() {
+        let (_sessao, mut tela) = tela_com_b12();
+        tela.previsao = Some(PrevisaoDoTeto {
+            triangulos: 8_000_001,
+            teto: TETO,
+            blocos_fora: 0,
+            pecas_fora: 1,
+        });
+        assert_eq!(
+            pergunta_b12(&tela).o_que_e,
+            "Com este arquivo o projeto passa um pouco de 8 milhões de triângulos, o máximo que a vista mostra."
+        );
+    }
+
+    #[test]
+    fn so_chapas_fora_nao_tem_parenteses_no_que_acontece() {
+        let (_sessao, mut tela) = tela_com_b12();
+        tela.previsao = Some(previsao_de(0, 0));
+        assert_eq!(
+            pergunta_b12(&tela).o_que_acontece,
+            "O que for mais pesado não aparece na vista, mas continua no projeto. A foto final não sai enquanto o projeto passar do limite."
+        );
+    }
+
+    #[test]
+    fn a_escolha_fica_com_a_mesma_unidade_e_cai_com_outra() {
+        let (_sessao, mut tela) = tela_com_b12();
+        tela.previsao = Some(previsao_de(0, 12));
+        let indice = pergunta_b12(&tela).indice_decisao as usize;
+        tela.responder_excesso(indice, true)
+            .expect("a resposta vale");
+        // A mesma unidade: o laudo fica, e a escolha também.
+        let atual = tela
+            .indice_da_unidade()
+            .expect("a unidade é uma das oferecidas");
+        tela.iniciar_unidade(atual)
+            .expect("a unidade começa a trocar");
+        esperar_trabalho_ate(&mut tela, LIMITE_DO_ARQUIVO_GRANDE).expect("a unidade vale");
+        assert_eq!(pergunta_b12(&tela).resposta_decisao, 1);
+        assert!(tela.simplificar_depois());
+        // Outra unidade refaz o laudo: a pergunta volta pendente e a escolha cai.
+        let outra = usize::from(atual == 0);
+        tela.iniciar_unidade(outra)
+            .expect("a unidade começa a trocar");
+        esperar_trabalho_ate(&mut tela, LIMITE_DO_ARQUIVO_GRANDE).expect("a unidade vale");
+        assert_eq!(pergunta_b12(&tela).resposta_decisao, 0);
+        assert!(!tela.simplificar_depois());
+    }
+
+    #[test]
+    fn atualizar_previsao_so_recalcula_quando_a_cena_ou_o_projeto_mudam() {
+        let (mut sessao, mut tela) = tela(&[("Caixa", 600.0, 400.0, 18.0)]);
+        tela.atualizar_previsao(&sessao);
+        assert!(tela.previsao().is_none());
+        // Nada mudou: um valor falso no campo fica como está.
+        tela.previsao = Some(previsao_de(0, 1));
+        tela.atualizar_previsao(&sessao);
+        assert_eq!(tela.previsao(), Some(&previsao_de(0, 1)));
+        // O projeto ganha um bloco entre as duas chamadas: a previsão é refeita e o valor falso sai.
+        tela.confirmar(&mut sessao)
+            .expect("a caixa entra no projeto");
+        tela.atualizar_previsao(&sessao);
+        assert_eq!(tela.previsao(), None);
+        assert_eq!(
+            tela.previsao_da_versao,
+            Some((tela.versao_da_cena(), sessao.versao_do_projeto()))
+        );
     }
 }

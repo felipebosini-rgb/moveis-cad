@@ -51,7 +51,7 @@ pub use cena::{
     ANGULO_ARESTA_GRAUS, Aparencia, CenaVista, CenasImportadas, ChaveCena, ChavesDasTexturas,
     EixoLocal, FerragemDesenhadaNaCena, FerragemNaCena, IdAparencia, IdMalhaBase,
     ImagensDoCatalogo, InstanciaDeMalha, MalhaDoModeloLivre, MalhaMundo, MalhasDoModeloLivre,
-    ObjetoVista, PapelIa, ParteImportada, PartesEmQuarentena, PartesOcultas,
+    ObjetoVista, PapelIa, ParteImportada, PartesEmQuarentena, PartesOcultas, PecaDoObjeto,
     RUGOSIDADE_PADRAO_CHAPA, RUGOSIDADE_PADRAO_DECORACAO, ReferenciaObjeto, TipoIa, VeioAparencia,
     VersaoDoRecurso, caixa_da_decoracao, caixa_p99_no_espaco_da_vista, impressao_confere,
     impressao_da_parte, partes_da_importada, partes_em_quarentena_validas, partes_ocultas_validas,
@@ -62,7 +62,9 @@ pub use gpu::{
     COR_DO_CONTORNO_DE_SELECAO, ImagemCor, ImagemId, MemoriaGeometriaGpu, ModoVista, OpcoesDesenho,
     Renderizador,
 };
-pub use limite_de_malha::ExcessoDeMalha;
+pub use limite_de_malha::{
+    EntradaDoTeto, ExcessoDeMalha, ForaDoDesenho, PecaForaDoDesenho, escolher_fora_do_desenho,
+};
 pub use maquete::{FUNDO_MAQUETE, FUNDO_MINIATURA, PaletaMaquete, VarianteMaquete};
 pub use matematica::{Caixa3, Mat4, V3};
 pub use modelo::Projecao;

@@ -43,7 +43,11 @@ use crate::vista::DefinicaoDeVista;
 /// A versão 27 traz `ObjetoMalha::arquivo_original` ([`ArquivoRecebido`]), a impressão digital do arquivo
 /// que a pessoa trouxe (nome, tamanho e SHA-256). Um programa antigo o apagaria ao salvar, e a origem do
 /// bloco se perderia.
-pub const VERSAO_FORMATO: u32 = 27;
+///
+/// A versão 28 traz a pintura do modelo livre: a face cita um material do projeto pelo nome
+/// `mat-projeto:<id>` na geometria ([`crate::PREFIXO_DO_MATERIAL_DO_PROJETO`]). Um programa antigo não
+/// sabe que a face cita o material: a Faxina dele o apagaria, e a pintura se perderia.
+pub const VERSAO_FORMATO: u32 = 28;
 
 /// Dados gerais do projeto.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -566,7 +570,7 @@ impl<'a> VistaProjeto<'a> {
             avisos_aceitos: _,
             vistas: _,
             pranchas: _,
-            modelos_livres: _,
+            modelos_livres,
         } = self.dados;
 
         let mut citados = BTreeSet::new();
@@ -639,6 +643,10 @@ impl<'a> VistaProjeto<'a> {
                     _ => {}
                 }
             }
+        }
+        // o material pintado no modelo livre (entrada `mat-projeto:` da geometria) também conta como citado
+        for (_, objeto) in modelos_livres.iter() {
+            citados.extend(objeto.geometria.materiais_do_projeto());
         }
         citados
     }

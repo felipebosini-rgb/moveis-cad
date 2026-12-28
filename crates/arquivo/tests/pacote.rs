@@ -412,15 +412,17 @@ fn limites_de_tamanho() {
 
 #[test]
 fn entrada_json_tem_limite_proprio_menor_que_o_dos_recursos() {
-    // Padrão: 64 MiB para JSON, 256 MiB para o resto.
+    // Padrão: 64 MiB para JSON, 512 MiB para o resto.
     let padrao = Limites::default();
     assert_eq!(padrao.max_entrada_json, 64 << 20);
     assert!(padrao.max_entrada_json < padrao.max_entrada);
     assert_eq!(padrao.limite_da_entrada("projeto.json"), 64 << 20);
     assert_eq!(padrao.limite_da_entrada("desenhos/x.json"), 64 << 20);
-    assert_eq!(padrao.limite_da_entrada("miniatura.png"), 256 << 20);
+    assert_eq!(padrao.limite_da_entrada("miniatura.png"), 512 << 20);
     // Um recurso de nome `.json` é recurso: vale o limite dos recursos.
-    assert_eq!(padrao.limite_da_entrada("recursos/abc.json"), 256 << 20);
+    assert_eq!(padrao.limite_da_entrada("recursos/abc.json"), 512 << 20);
+    // O total não muda com o item: continua 1 GiB.
+    assert_eq!(Limites::default().max_total, 1 << 30);
 
     let limites = Limites {
         max_entrada: 1000,

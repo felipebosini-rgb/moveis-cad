@@ -4,12 +4,13 @@
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use arquivo::{
     Conteiner, ConteinerZip, DataHora, Manifesto, NOME_FORMATO, Pacote, nome_do_recurso,
 };
 use editor::exemplo::{projeto_de_exemplo, projeto_de_exemplo_com_obra};
+use editor::peso::peso_do_projeto_com_teto;
 use editor::recurso_arquivo::hash_sha256;
 use editor::{FaixaDePeso, Item, PesoDoBloco, Sessao, TETO_TOTAL_TRIANGULOS, peso_do_projeto};
 use importador::Formato;
@@ -23,6 +24,20 @@ const IDENTIDADE: [f64; 16] = [
 use modelo::{Id, ObjetoMalha, ParteDaMalha, Projeto, Recurso, Transformacao, Uuid};
 use vista3d::limite_de_malha::ajustar_ao_teto_de_triangulos;
 use vista3d::{ChaveCena, ReferenciaObjeto};
+
+/// Teto pequeno dos testes que comparam com o peso ou com a vista: mil vezes menor que o de 8 milhões.
+const TETO_PEQUENO: u64 = 8_000;
+
+/// Os testes que montam cena de 1 milhão de triângulos ou mais rodam um de cada vez. O pico de memória de
+/// uma cena dessas passa de 2 GB (cada triângulo ocupa uns 150 bytes), e com os testes em paralelo o total
+/// passava de 12 GB; a máquina de CI tem 16 GB. Quem entra primeiro segura a guarda até o fim do teto.
+static VEZ_DOS_PESADOS: Mutex<()> = Mutex::new(());
+
+fn vez_dos_pesados() -> MutexGuard<'static, ()> {
+    VEZ_DOS_PESADOS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Cria uma cena sintética válida com `n_triangulos` distintos (em uma malha) e opcionalmente
 /// uma textura PNG embutida.
@@ -325,6 +340,7 @@ fn aceite_1_vinte_copias_do_mesmo_bloco_contam_bytes_uma_vez_e_triangulos_vinte_
 
 #[test]
 fn aceite_2_cena_acima_de_8m_bate_exatamente_com_excesso_de_malha() {
+    let _vez = vez_dos_pesados();
     // Monta um projeto com chapas + 3 blocos cujos triângulos passam de 8 milhões:
     // - Bloco A: 5.000.000 triângulos (deve sair primeiro)
     // - Bloco B: 3.500.000 triângulos (com A fora, sobram 3.5M + 1.0M + chapas < 8M, então B fica!)
@@ -641,6 +657,7 @@ fn aceite_4_peso_estimado_de_3_projetos_dentro_de_15_porcento_do_axarq_real() {
 
 #[test]
 fn faixas_de_peso_e_partes_ocultas_e_quarentena() {
+    let _vez = vez_dos_pesados();
     let mut projeto = projeto_de_exemplo();
     let ambiente = projeto
         .ambientes()
@@ -825,4 +842,460 @@ fn reducao_de_texturas_recusa_bloco_que_mudou_durante_o_calculo() {
             .is_some(),
         "a edição feita durante o cálculo foi sobrescrita"
     );
+}
+
+/// Cena de um bloco com um nó por `tamanhos[k]` triângulos: o nó `k` é a peça `Peça {k + 1}`, com a
+/// própria malha dele.
+fn cena_de_nos(tamanhos: &[usize]) -> Cena {
+    let mut cena = cena_sintetica(1, None);
+    let modelo_no = cena.nos[0].clone();
+    cena.malhas = tamanhos
+        .iter()
+        .map(|&n| cena_sintetica(n, None).malhas.remove(0))
+        .collect();
+    cena.nos = (0..tamanhos.len())
+        .map(|k| {
+            let mut no = modelo_no.clone();
+            no.nome = Some(format!("Peça {}", k + 1));
+            no.malha = Some(k);
+            no.indice_origem = k;
+            no
+        })
+        .collect();
+    cena.raizes = (0..tamanhos.len()).collect();
+    cena
+}
+
+#[test]
+fn um_bloco_com_peca_fora_do_desenho_aparece_em_parte_e_bate_com_o_excesso() {
+    // Um bloco de três peças (4.000, 3.000 e 2.000 triângulos: 9.000 ao todo, com o teto de 8.000). Sai só a peça
+    // de 4.000, e o bloco continua aparecendo em parte. Calculado sem cena montada e com a cena em cache.
+    let mut projeto = projeto_de_exemplo();
+    let ambiente = projeto
+        .ambientes()
+        .iter()
+        .next()
+        .expect("projeto de exemplo tem ambiente")
+        .0;
+    let ((id_rec, _), _) = projeto
+        .transacao("Inserir bloco de três peças", |tx| {
+            let id_rec = tx.inserir(Recurso {
+                nome_original: "Armário.glb".to_owned(),
+                extensao: "glb".to_owned(),
+                hash: "d".repeat(64),
+            });
+            let id_obj = tx.inserir(ObjetoMalha {
+                credito: None,
+                parametrico: None,
+                nome: "Armário".to_owned(),
+                recurso: id_rec,
+                posicao: Transformacao::identidade(),
+                ambiente,
+                etiquetas: Vec::new(),
+                dicas: None,
+                mm_por_unidade: None,
+                partes_ocultas: Vec::new(),
+                impressoes_das_partes: Vec::new(),
+                quarentena: None,
+                partes_em_quarentena: Vec::new(),
+                impressoes_das_partes_em_quarentena: Vec::new(),
+                liberado_pela_pessoa: false,
+                recurso_original: None,
+                arquivo_original: None,
+                laudo: None,
+            });
+            Ok((id_rec, id_obj))
+        })
+        .expect("transação");
+
+    let tamanhos = [4_000usize, 3_000, 2_000];
+
+    // Sem cena montada: o caminho rápido conta as peças pelos nós.
+    let mut sem_cena = Sessao::com_projeto(projeto.clone());
+    sem_cena.registrar_cena_importada(ChaveCena::nova(id_rec, None), cena_de_nos(&tamanhos));
+    let peso_sem_cena = peso_do_projeto_com_teto(&sem_cena, TETO_PEQUENO);
+
+    // Com a cena montada em cache (sessão nova, para o cache do peso não responder por ela).
+    let mut com_cena = Sessao::com_projeto(projeto);
+    com_cena.registrar_cena_importada(ChaveCena::nova(id_rec, None), cena_de_nos(&tamanhos));
+    let cena = com_cena.cena();
+    let peso_com_cena = peso_do_projeto_com_teto(&com_cena, TETO_PEQUENO);
+
+    assert_eq!(peso_sem_cena, peso_com_cena, "os dois cálculos devem bater");
+    for peso in [&peso_sem_cena, &peso_com_cena] {
+        // O bloco tem 9.000; o total do projeto soma também os móveis do exemplo.
+        assert_eq!(peso.blocos[0].triangulos, 9_000);
+        assert_eq!(peso.blocos_fora_do_desenho, 0);
+        assert!(peso.objetos_fora_do_desenho.is_empty());
+        assert_eq!(peso.pecas_fora_do_desenho, 1);
+        assert_eq!(peso.blocos.len(), 1);
+        assert!(!peso.blocos[0].fora_do_desenho);
+        assert_eq!(peso.blocos[0].pecas_fora_do_desenho, 1);
+        assert_eq!(
+            peso.blocos[0].aviso_do_desenho(),
+            Some(PesoDoBloco::AVISO_PARTE_FORA_DO_DESENHO)
+        );
+        assert_eq!(
+            peso.texto_aviso_status().as_deref(),
+            Some("1 peça de bloco importado não aparece: projeto pesado demais")
+        );
+    }
+
+    // O mesmo que a vista 3D tira: uma peça de 4.000, nenhum objeto inteiro.
+    let (_, excesso) = ajustar_ao_teto_de_triangulos(Arc::clone(&cena), TETO_PEQUENO);
+    let excesso = excesso.expect("cena acima de 8M precisa gerar ExcessoDeMalha");
+    assert!(excesso.omitidos.is_empty());
+    assert_eq!(excesso.pecas.len(), 1);
+    assert_eq!(excesso.pecas[0].nome, "Peça 1");
+    assert_eq!(excesso.triangulos_omitidos, 4_000);
+    assert_eq!(excesso.triangulos, peso_com_cena.total_triangulos);
+    assert!(excesso.triangulos > TETO_PEQUENO);
+}
+
+/// Insere um bloco (um objeto de malha com recurso próprio) no projeto de exemplo e devolve o id do recurso.
+fn inserir_bloco(projeto: &mut Projeto, nome: &str, hash: String) -> Id<Recurso> {
+    let ambiente = projeto
+        .ambientes()
+        .iter()
+        .next()
+        .expect("projeto de exemplo tem ambiente")
+        .0;
+    let ((id_rec, _), _) = projeto
+        .transacao(&format!("Inserir {nome}"), |tx| {
+            let id_rec = tx.inserir(Recurso {
+                nome_original: format!("{nome}.glb"),
+                extensao: "glb".to_owned(),
+                hash,
+            });
+            let id_obj = tx.inserir(ObjetoMalha {
+                credito: None,
+                parametrico: None,
+                nome: nome.to_owned(),
+                recurso: id_rec,
+                posicao: Transformacao::identidade(),
+                ambiente,
+                etiquetas: Vec::new(),
+                dicas: None,
+                mm_por_unidade: None,
+                partes_ocultas: Vec::new(),
+                impressoes_das_partes: Vec::new(),
+                quarentena: None,
+                partes_em_quarentena: Vec::new(),
+                impressoes_das_partes_em_quarentena: Vec::new(),
+                liberado_pela_pessoa: false,
+                recurso_original: None,
+                arquivo_original: None,
+                laudo: None,
+            });
+            Ok((id_rec, id_obj))
+        })
+        .expect("transação");
+    id_rec
+}
+
+#[test]
+fn peso_sem_cena_conta_o_degenerado_e_some_quando_a_cena_e_montada_na_mesma_sessao() {
+    // Dez triângulos bons e um degenerado (dois cantos iguais). Sem cena, o peso conta os onze (a conta por
+    // nó não desconta o degenerado); depois de montar a cena, na mesma sessão, conta os dez que a vista desenha.
+    let mut projeto = projeto_de_exemplo();
+    let id_rec = inserir_bloco(&mut projeto, "Degenerado", "9".repeat(64));
+    let mut cena = cena_sintetica(10, None);
+    cena.malhas[0].triangulos.push(Triangulo {
+        posicoes: [[0.0; 3], [0.0; 3], [1.0, 0.0, 0.0]],
+        material: Some(0),
+        uvs: None,
+        uv_para_veio: true,
+    });
+    let mut sessao = Sessao::com_projeto(projeto);
+    sessao.registrar_cena_importada(ChaveCena::nova(id_rec, None), cena);
+    let sem_cena = peso_do_projeto(&sessao);
+    assert_eq!(sem_cena.blocos[0].triangulos, 11);
+    let _ = sessao.cena();
+    let com_cena = peso_do_projeto(&sessao);
+    assert_eq!(com_cena.blocos[0].triangulos, 10);
+}
+
+#[test]
+fn um_bloco_de_5_mil_sai_inteiro_e_o_de_tres_pecas_perde_a_de_4_mil() {
+    // Total de 14.000 triângulos de bloco: sai o bloco de 5.000 inteiro (o mais pesado) e depois a peça de 4.000,
+    // e ficam 5.000. O resultado é o mesmo sem cena e com ela.
+    let mut projeto = projeto_de_exemplo();
+    let grande = inserir_bloco(&mut projeto, "Guarda-roupa", "e".repeat(64));
+    let tres = inserir_bloco(&mut projeto, "Armário", "f".repeat(64));
+    let mut sessao = Sessao::com_projeto(projeto);
+    sessao.registrar_cena_importada(ChaveCena::nova(grande, None), cena_sintetica(5_000, None));
+    sessao.registrar_cena_importada(
+        ChaveCena::nova(tres, None),
+        cena_de_nos(&[4_000, 3_000, 2_000]),
+    );
+    let sem_cena = peso_do_projeto_com_teto(&sessao, TETO_PEQUENO);
+    assert_eq!(sem_cena.blocos_fora_do_desenho, 1);
+    assert_eq!(sem_cena.pecas_fora_do_desenho, 1);
+    assert_eq!(
+        sem_cena.texto_aviso_status().as_deref(),
+        Some("1 bloco e 1 peça de bloco importado não aparecem: projeto pesado demais")
+    );
+    let _ = sessao.cena();
+    let com_cena = peso_do_projeto_com_teto(&sessao, TETO_PEQUENO);
+    assert_eq!(sem_cena, com_cena, "a cena montada não muda o que sai");
+}
+
+/// Previsão ao importar: o projeto de hoje mais a cena importada, sem o bloco que a troca substitui.
+mod previsao_do_teto {
+    use super::*;
+    use editor::ComoEntra;
+    use editor::peso::{
+        PrevisaoDoTeto, previsao_do_teto_ao_importar_com_teto, previsao_do_teto_com_partes,
+    };
+    use importador::recursos::SemRecursos;
+
+    /// O objeto de malha que usa o recurso `recurso` (a troca de bloco é por objeto).
+    fn objeto_do_recurso(projeto: &Projeto, recurso: Id<Recurso>) -> Id<ObjetoMalha> {
+        projeto
+            .malhas()
+            .iter()
+            .find(|(_, o)| o.recurso == recurso)
+            .map(|(id, _)| id)
+            .expect("o bloco existe no projeto")
+    }
+
+    /// Uma sessão com o projeto de exemplo e um bloco de `triangulos` triângulos já no projeto.
+    fn sessao_com_bloco_de(triangulos: usize) -> (Sessao, Id<ObjetoMalha>) {
+        let mut projeto = projeto_de_exemplo();
+        let recurso = inserir_bloco(&mut projeto, "Pesado", "a".repeat(64));
+        let objeto = objeto_do_recurso(&projeto, recurso);
+        let mut sessao = Sessao::com_projeto(projeto);
+        sessao.registrar_cena_importada(
+            ChaveCena::nova(recurso, None),
+            cena_sintetica(triangulos, None),
+        );
+        (sessao, objeto)
+    }
+
+    #[test]
+    fn projeto_vazio_com_o_teto_exato_cabe_e_da_none() {
+        // Exatamente no teto: cabe, então não há previsão.
+        let sessao = Sessao::nova();
+        let importada = cena_de_nos(&[TETO_PEQUENO as usize]);
+        assert_eq!(
+            previsao_do_teto_com_partes(&sessao, &importada, false, &[], TETO_PEQUENO, None),
+            None
+        );
+    }
+
+    #[test]
+    fn duas_pecas_que_passam_do_teto_tiram_so_a_de_5_mil() {
+        // 8.001 triângulos em duas peças (5.000 e 3.001): sai a de 5.000, e o bloco continua em parte.
+        let sessao = Sessao::nova();
+        let importada = cena_de_nos(&[5_000, 3_001]);
+        let previsao =
+            previsao_do_teto_com_partes(&sessao, &importada, false, &[], TETO_PEQUENO, None)
+                .expect("8.001 passa do teto");
+        assert_eq!(
+            previsao,
+            PrevisaoDoTeto {
+                triangulos: 8_001,
+                teto: TETO_PEQUENO,
+                blocos_fora: 0,
+                pecas_fora: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn bloco_de_5_mil_no_projeto_sai_inteiro_com_o_arquivo_de_4_mil() {
+        // 5.000 no projeto + 4.000 da importação passam do teto: sai o bloco de 5.000 inteiro (é o mais
+        // pesado), e a importação de 4.000 cabe. A previsão conta o bloco que já está no projeto.
+        let (sessao, _) = sessao_com_bloco_de(5_000);
+        // O projeto de exemplo tem os seus móveis (216 triângulos): a soma é o que a cena tem hoje mais 4.000.
+        let hoje = peso_do_projeto(&sessao).total_triangulos;
+        let previsao = previsao_do_teto_com_partes(
+            &sessao,
+            &cena_sintetica(4_000, None),
+            false,
+            &[],
+            TETO_PEQUENO,
+            None,
+        )
+        .expect("passa do teto");
+        assert_eq!(previsao.blocos_fora, 1);
+        assert_eq!(previsao.pecas_fora, 0);
+        assert_eq!(previsao.triangulos, hoje + 4_000);
+        assert!(hoje + 5_000 > TETO_PEQUENO);
+    }
+
+    #[test]
+    fn trocar_o_bloco_de_5_mil_pelo_de_4_mil_cabe() {
+        // O mesmo caso, agora como troca do bloco de 5.000: ele sai da conta, e 4.000 cabem.
+        let (sessao, objeto) = sessao_com_bloco_de(5_000);
+        assert_eq!(
+            previsao_do_teto_com_partes(
+                &sessao,
+                &cena_sintetica(4_000, None),
+                false,
+                &[],
+                TETO_PEQUENO,
+                Some(objeto)
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn bloco_inteiro_isolado_nao_entra_na_conta() {
+        // Projeto com 7.500 triângulos (mais os móveis, 7.716): um arquivo de 500 que entra isolado não soma
+        // nada (cabe), e o mesmo arquivo entrando no desenho passa do teto.
+        let (sessao, _) = sessao_com_bloco_de(7_500);
+        let importada = cena_de_nos(&[500]);
+        assert_eq!(
+            previsao_do_teto_com_partes(&sessao, &importada, true, &[], TETO_PEQUENO, None),
+            None
+        );
+        assert!(
+            previsao_do_teto_com_partes(&sessao, &importada, false, &[], TETO_PEQUENO, None)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn parte_isolada_fica_fora_da_conta() {
+        // A parte isolada (nó 0, de 1.000) não entra na previsão: sobra só o nó 1, de 1.000.
+        let (sessao, _) = sessao_com_bloco_de(7_500);
+        let base = peso_do_projeto(&sessao).total_triangulos;
+        let importada = cena_de_nos(&[1_000, 1_000]);
+        let isolada = [ParteDaMalha { no: 0, corpo: None }];
+        let previsao =
+            previsao_do_teto_com_partes(&sessao, &importada, false, &isolada, TETO_PEQUENO, None)
+                .expect("passa do teto");
+        assert_eq!(previsao.triangulos, base + 1_000);
+    }
+
+    #[test]
+    fn previsao_com_a_cena_montada_bate_com_a_sem_cena_novo_e_troca() {
+        // Sem cena montada e com ela (na mesma sessão), a previsão é a mesma: nova e como troca.
+        let (mut sessao, objeto) = sessao_com_bloco_de(7_000);
+        let nova = cena_de_nos(&[5_000, 3_001]);
+        let novo_antes =
+            previsao_do_teto_com_partes(&sessao, &nova, false, &[], TETO_PEQUENO, None);
+        let troca_antes =
+            previsao_do_teto_com_partes(&sessao, &nova, false, &[], TETO_PEQUENO, Some(objeto));
+        assert!(novo_antes.is_some() && troca_antes.is_some());
+        let _ = sessao.cena();
+        assert_eq!(
+            previsao_do_teto_com_partes(&sessao, &nova, false, &[], TETO_PEQUENO, None),
+            novo_antes
+        );
+        assert_eq!(
+            previsao_do_teto_com_partes(&sessao, &nova, false, &[], TETO_PEQUENO, Some(objeto)),
+            troca_antes
+        );
+    }
+
+    /// A matriz achatada (escala zero em Z): o nó fica com determinante zero, como no B05a.
+    const ACHATADA: [f64; 16] = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+
+    /// Um GLB com dois blocos de 100 triângulos: o primeiro normal (vai para o desenho) e o segundo achatado
+    /// (o B05a: a parte fica isolada por segurança).
+    fn glb_com_parte_achatada() -> Vec<u8> {
+        let mut cena = cena_de_nos(&[100, 100]);
+        cena.nos[1].matriz_local = ACHATADA;
+        cena.nos[1].matriz_global = ACHATADA;
+        escrever_glb(&cena).expect("o GLB de teste escreve")
+    }
+
+    #[test]
+    fn bloco_inteiro_isolado_com_o_projeto_ja_acima_do_limite_nao_avisa() {
+        // O arquivo entra isolado inteiro (B16, sem geometria) e não soma nada: com o projeto já acima do
+        // teto, não há o que avisar.
+        let (mut sessao, _) = sessao_com_bloco_de(8_000);
+        let bloco = inspecao::sinteticos::gerar_colecao_padrao()
+            .into_iter()
+            .find(|b| b.nome_arquivo == "b16_bloco_vazio.glb")
+            .expect("a coleção tem o B16");
+        let importacao = sessao
+            .preparar_importacao(&bloco.bytes, &bloco.nome_arquivo, &SemRecursos)
+            .expect("o B16 prepara");
+        assert!(
+            !importacao.quarentena_codigos().is_empty(),
+            "o B16 isola o bloco inteiro"
+        );
+        assert_eq!(
+            previsao_do_teto_ao_importar_com_teto(&sessao, &importacao, None, TETO_PEQUENO),
+            None
+        );
+    }
+
+    #[test]
+    fn previsao_com_parte_achatada_bate_com_o_peso_depois_de_confirmar() {
+        // Um arquivo com uma parte achatada (B05a) entra com essa parte isolada: a previsão de antes da
+        // confirmação é a mesma que o peso mostra depois. O projeto já passa do teto (8.216 com os móveis).
+        let (mut sessao, _) = sessao_com_bloco_de(8_000);
+        let importacao = sessao
+            .preparar_importacao(&glb_com_parte_achatada(), "misto.glb", &SemRecursos)
+            .expect("o arquivo prepara");
+        assert!(
+            !importacao.partes_em_quarentena().is_empty(),
+            "a parte achatada fica isolada"
+        );
+        let previsao =
+            previsao_do_teto_ao_importar_com_teto(&sessao, &importacao, None, TETO_PEQUENO)
+                .expect("o projeto já passa do teto");
+        sessao
+            .confirmar_importacao(&importacao, ComoEntra::Decoracao)
+            .expect("o arquivo confirma");
+        let peso = peso_do_projeto_com_teto(&sessao, TETO_PEQUENO);
+        assert_eq!(previsao.triangulos, peso.total_triangulos);
+        assert_eq!(previsao.blocos_fora, peso.blocos_fora_do_desenho);
+        assert_eq!(previsao.pecas_fora, peso.pecas_fora_do_desenho);
+    }
+
+    #[test]
+    fn previsao_bate_com_o_peso_depois_que_o_bloco_entra() {
+        // As duas peças (5 M e 3.000.001) entram de fato: o peso do projeto mostra o mesmo que a previsão.
+        // Compara com o peso no teto pequeno.
+        let mut projeto = projeto_de_exemplo();
+        let id_rec = inserir_bloco(&mut projeto, "Armário", "f".repeat(64));
+        let sessao_antes = Sessao::com_projeto(projeto.clone());
+        let importada = cena_de_nos(&[5_000, 3_001]);
+        let previsao =
+            previsao_do_teto_com_partes(&sessao_antes, &importada, false, &[], TETO_PEQUENO, None)
+                .expect("a previsão existe");
+
+        let mut sessao = Sessao::com_projeto(projeto);
+        sessao.registrar_cena_importada(ChaveCena::nova(id_rec, None), importada);
+        let peso = peso_do_projeto_com_teto(&sessao, TETO_PEQUENO);
+        assert_eq!(previsao.triangulos, peso.total_triangulos);
+        assert_eq!(previsao.blocos_fora, peso.blocos_fora_do_desenho);
+        assert_eq!(previsao.pecas_fora, peso.pecas_fora_do_desenho);
+    }
+
+    #[test]
+    fn texto_do_que_some_tem_os_tres_casos() {
+        let so_pecas = PrevisaoDoTeto {
+            triangulos: 9_000_000,
+            teto: TETO_TOTAL_TRIANGULOS,
+            blocos_fora: 0,
+            pecas_fora: 12,
+        };
+        assert_eq!(
+            so_pecas.texto_do_que_some(),
+            "12 peças de blocos importados"
+        );
+        let so_bloco = PrevisaoDoTeto {
+            blocos_fora: 1,
+            pecas_fora: 0,
+            ..so_pecas.clone()
+        };
+        assert_eq!(so_bloco.texto_do_que_some(), "1 bloco");
+        let os_dois = PrevisaoDoTeto {
+            blocos_fora: 1,
+            ..so_pecas
+        };
+        assert_eq!(
+            os_dois.texto_do_que_some(),
+            "1 bloco e 12 peças de blocos importados"
+        );
+    }
 }

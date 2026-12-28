@@ -5,8 +5,8 @@
 //! - quantos triângulos a cena desenha contra [`TETO_TOTAL_TRIANGULOS`] (8 milhões);
 //! - quanto cada bloco importado (agrupado por recurso, com contagem de cópias) e os móveis
 //!   (`"Móveis (N chapas)"`) pesam em triângulos, malha e texturas;
-//! - quais blocos ficaram de fora do desenho por excesso de triângulos, em alinhamento exato com
-//!   [`vista3d::limite_de_malha::ExcessoDeMalha`].
+//! - quais blocos e quantas peças de decoração ficaram de fora do desenho por excesso de triângulos,
+//!   pela mesma escolha de [`vista3d::limite_de_malha::escolher_fora_do_desenho`] que a vista 3D usa.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -15,11 +15,13 @@ use importador::cena::Cena as CenaImportada;
 use importador::recursos::SemRecursos;
 use importador::{Formato, Opcoes};
 use inspecao::{Achado, Codigo, Correcao, Gravidade, Laudo, RegrasDeInspecao, ResumoDoLaudo};
-use modelo::{ChaveDoLaudo, Id, ObjetoMalha, Projeto, Recurso};
+use modelo::{ChaveDoLaudo, Id, ObjetoMalha, ParteDaMalha, Projeto, Recurso};
+use vista3d::limite_de_malha::{EntradaDoTeto, escolher_fora_do_desenho};
 use vista3d::{
     CenaVista, ChaveCena, ReferenciaObjeto, partes_em_quarentena_validas, partes_ocultas_validas,
 };
 
+use crate::importacao::Importacao;
 use crate::recurso_arquivo::hash_sha256;
 use crate::selecao::Item;
 use crate::sessao::{ArquivosDoRecurso, ErroQuarentena, Sessao};
@@ -70,11 +72,14 @@ pub struct PesoDoBloco {
     pub bytes_malha: u64,
     /// Soma dos bytes das texturas codificadas usadas pela cena deste recurso (uma única vez).
     pub bytes_textura: u64,
-    /// `true` quando ao menos uma cópia ficou de fora do desenho por excesso de triângulos
-    /// (alinhado ao [`vista3d::ExcessoDeMalha`]).
+    /// `true` quando ao menos uma cópia ficou de fora do desenho inteira por excesso de triângulos
+    /// (como em [`vista3d::limite_de_malha::ExcessoDeMalha::omitidos`]).
     pub fora_do_desenho: bool,
-    /// Quantas cópias deste grupo ficaram de fora do desenho por excesso.
+    /// Quantas cópias deste grupo ficaram de fora do desenho inteiras por excesso.
     pub copias_fora_do_desenho: usize,
+    /// Quantas peças de decoração saíram do desenho nas cópias que continuam aparecendo em parte
+    /// (ver [`PesoDoBloco::aviso_do_desenho`]).
+    pub pecas_fora_do_desenho: usize,
     /// `true` quando ao menos uma cópia está em quarentena (inteira ou parcial).
     pub em_quarentena: bool,
     /// `true` quando o recurso possui textura acima do limite de redução (B11 / 2048 px).
@@ -85,6 +90,22 @@ impl PesoDoBloco {
     /// Mensagem padrão exibida em vermelho na linha de um bloco fora do desenho.
     pub const AVISO_FORA_DO_DESENHO: &'static str =
         "Não aparece na vista: o projeto passou do limite de triângulos";
+
+    /// Mensagem da linha de um bloco que aparece em parte: algumas peças dele ficaram de fora.
+    pub const AVISO_PARTE_FORA_DO_DESENHO: &'static str =
+        "Parte não aparece na vista: o projeto passou do limite de triângulos";
+
+    /// O aviso da linha do bloco: `AVISO_FORA_DO_DESENHO` se alguma cópia saiu inteira; senão
+    /// `AVISO_PARTE_FORA_DO_DESENHO` se saiu alguma peça; senão `None`.
+    pub fn aviso_do_desenho(&self) -> Option<&'static str> {
+        if self.fora_do_desenho {
+            Some(Self::AVISO_FORA_DO_DESENHO)
+        } else if self.pecas_fora_do_desenho > 0 {
+            Some(Self::AVISO_PARTE_FORA_DO_DESENHO)
+        } else {
+            None
+        }
+    }
 }
 
 /// Resultado completo do cálculo de peso do projeto.
@@ -111,8 +132,10 @@ pub struct PesoDoProjeto {
     pub moveis: PesoDosMoveis,
     /// Blocos importados agrupados por recurso, ordenados do mais pesado para o mais leve.
     pub blocos: Vec<PesoDoBloco>,
-    /// Total de instâncias de blocos ([`ObjetoMalha`]) que ficaram de fora do desenho por excesso.
+    /// Total de instâncias de blocos ([`ObjetoMalha`]) que ficaram de fora do desenho inteiras por excesso.
     pub blocos_fora_do_desenho: usize,
+    /// Total de peças de decoração que saíram do desenho, nas cópias que continuam aparecendo em parte.
+    pub pecas_fora_do_desenho: usize,
     /// Identificadores exatos dos objetos de malha fora do desenho, na mesma ordem de
     /// [`vista3d::ExcessoDeMalha::omitidos`].
     pub objetos_fora_do_desenho: Vec<Id<ObjetoMalha>>,
@@ -132,14 +155,10 @@ impl PesoDoProjeto {
         format!("Projeto: cerca de {mb} MB · {milhoes} milhões de triângulos de {teto_m}")
     }
 
-    /// Aviso persistente da barra de status quando há blocos fora do desenho por excesso.
-    /// Retorna `None` quando nenhum bloco ficou de fora.
+    /// Aviso persistente da barra de status quando há blocos ou peças fora do desenho por excesso.
+    /// Retorna `None` quando nada ficou de fora.
     pub fn texto_aviso_status(&self) -> Option<String> {
-        match self.blocos_fora_do_desenho {
-            0 => None,
-            1 => Some("1 bloco não aparece: projeto pesado demais".to_owned()),
-            n => Some(format!("{n} blocos não aparecem: projeto pesado demais")),
-        }
+        texto_do_aviso(self.blocos_fora_do_desenho, self.pecas_fora_do_desenho)
     }
 
     /// Linha da tela sobre os originais guardados (`recurso_original` que o programa não usa mais).
@@ -156,6 +175,164 @@ impl PesoDoProjeto {
             )),
         }
     }
+}
+
+/// O que sai do desenho, em texto: `1 bloco`, `12 peças de blocos importados` ou
+/// `1 bloco e 12 peças de blocos importados`. `None` quando nada sai.
+fn texto_de_quem_some(blocos: usize, pecas: usize) -> Option<String> {
+    let texto_blocos = match blocos {
+        0 => None,
+        1 => Some("1 bloco".to_owned()),
+        n => Some(format!("{n} blocos")),
+    };
+    let texto_pecas = match pecas {
+        0 => None,
+        1 => Some("1 peça de bloco importado".to_owned()),
+        n => Some(format!("{n} peças de blocos importados")),
+    };
+    match (texto_blocos, texto_pecas) {
+        (None, None) => None,
+        (Some(b), None) => Some(b),
+        (None, Some(p)) => Some(p),
+        (Some(b), Some(p)) => Some(format!("{b} e {p}")),
+    }
+}
+
+/// Texto da barra de status para `blocos` inteiros fora e `pecas` fora: só blocos, só peças, os dois
+/// (`1 bloco e 12 peças não aparecem: ...`), ou `None` quando nada saiu.
+fn texto_do_aviso(blocos: usize, pecas: usize) -> Option<String> {
+    const FIM: &str = ": projeto pesado demais";
+    let quem = texto_de_quem_some(blocos, pecas)?;
+    let verbo = if blocos + pecas == 1 {
+        "não aparece"
+    } else {
+        "não aparecem"
+    };
+    Some(format!("{quem} {verbo}{FIM}"))
+}
+
+/// Como o projeto fica diante do teto do desenho se uma cena importada entrar no lugar de `troca` (ou
+/// entrar como bloco novo, com `troca` vazio). Só existe quando o projeto passa do teto.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrevisaoDoTeto {
+    /// Triângulos que a cena desenharia com a importação.
+    pub triangulos: u64,
+    /// O teto do desenho ([`TETO_TOTAL_TRIANGULOS`]).
+    pub teto: u64,
+    /// Blocos importados (decorações) que sairiam inteiros do desenho, a importação incluída.
+    pub blocos_fora: usize,
+    /// Peças que sairiam das decorações que continuam aparecendo em parte.
+    pub pecas_fora: usize,
+}
+
+impl PrevisaoDoTeto {
+    /// O que sai do desenho, em texto (`12 peças de blocos importados`, `1 bloco`, `1 bloco e 12 peças de
+    /// blocos importados`). Vazio quando nada sai.
+    pub fn texto_do_que_some(&self) -> String {
+        texto_de_quem_some(self.blocos_fora, self.pecas_fora).unwrap_or_default()
+    }
+}
+
+/// A previsão de [`PrevisaoDoTeto`] para confirmar `importacao` na `sessao`: a cena de hoje, sem o bloco
+/// `troca` (que a importação substitui), mais a importação como uma decoração nova no fim. `None` quando a
+/// soma cabe no teto (exatamente no teto também cabe).
+///
+/// Segue a mesma regra da confirmação: um bloco com código de quarentena entra isolado inteiro (não soma
+/// nada), e as partes em quarentena não aparecem no desenho.
+pub fn previsao_do_teto_ao_importar(
+    sessao: &Sessao,
+    importacao: &Importacao,
+    troca: Option<Id<ObjetoMalha>>,
+) -> Option<PrevisaoDoTeto> {
+    previsao_do_teto_ao_importar_com_teto(sessao, importacao, troca, TETO_TOTAL_TRIANGULOS)
+}
+
+/// Gancho dos testes: a mesma previsão de [`previsao_do_teto_ao_importar`], com outro `teto`.
+#[doc(hidden)]
+pub fn previsao_do_teto_ao_importar_com_teto(
+    sessao: &Sessao,
+    importacao: &Importacao,
+    troca: Option<Id<ObjetoMalha>>,
+    teto: u64,
+) -> Option<PrevisaoDoTeto> {
+    let isolado_inteiro = !importacao.quarentena_codigos().is_empty();
+    previsao_do_teto_com_partes(
+        sessao,
+        importacao.cena(),
+        isolado_inteiro,
+        importacao.partes_em_quarentena(),
+        teto,
+        troca,
+    )
+}
+
+/// O mesmo cálculo de [`previsao_do_teto_ao_importar`] a partir da cena e das partes isoladas, sem a
+/// importação inteira. `isolado_inteiro` tira a entrada nova da conta (o bloco entra isolado); cada parte em
+/// `partes_isoladas` fica de fora do desenho da entrada nova. `teto` é o teto do desenho (o de
+/// [`TETO_TOTAL_TRIANGULOS`] na vista); só os testes usam outro. Sem nada para desenhar (bloco isolado
+/// inteiro, ou sem triângulo fora das partes isoladas), a previsão é `None`: o arquivo não soma nada.
+pub fn previsao_do_teto_com_partes(
+    sessao: &Sessao,
+    importada: &CenaImportada,
+    isolado_inteiro: bool,
+    partes_isoladas: &[ParteDaMalha],
+    teto: u64,
+    troca: Option<Id<ObjetoMalha>>,
+) -> Option<PrevisaoDoTeto> {
+    // Um bloco que entra isolado inteiro não desenha nada: não há o que avisar.
+    if isolado_inteiro {
+        return None;
+    }
+    let (_, _, atuais, _) = coletar_triangulos_da_cena(sessao);
+    let mut entradas: Vec<EntradaCena> = atuais
+        .into_iter()
+        .filter(|e| troca.is_none() || e.malha != troca)
+        .collect();
+    let (nos_ocultos, corpos_ocultos) = ocultos_das_partes(partes_isoladas);
+    let pecas = contar_pecas_dos_nos(importada, &nos_ocultos, &corpos_ocultos);
+    // Se a importação não desenha nenhum triângulo, ela não soma nada e não há o que avisar.
+    let novos: u64 = pecas.iter().sum();
+    if novos == 0 {
+        return None;
+    }
+    entradas.push(EntradaCena {
+        e_decoracao: true,
+        triangulos: novos,
+        malha: None,
+        pecas,
+    });
+    let total: u64 = entradas.iter().map(|e| e.triangulos).sum();
+    if total <= teto {
+        return None;
+    }
+    let fora = calcular_fora_por_indice(&entradas, teto);
+    Some(PrevisaoDoTeto {
+        triangulos: total,
+        teto,
+        blocos_fora: fora
+            .inteiros
+            .iter()
+            .filter(|&&i| entradas[i].e_decoracao)
+            .count(),
+        pecas_fora: fora.pecas.values().sum(),
+    })
+}
+
+/// Os nós e corpos ocultos (o nó inteiro, ou só o corpo) de `partes`, do jeito que `contar_pecas_dos_nos` pede.
+fn ocultos_das_partes(partes: &[ParteDaMalha]) -> (HashSet<usize>, HashMap<usize, HashSet<usize>>) {
+    let mut nos = HashSet::new();
+    let mut corpos: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for parte in partes {
+        match parte.corpo {
+            None => {
+                nos.insert(parte.no);
+            }
+            Some(c) => {
+                corpos.entry(parte.no).or_default().insert(c);
+            }
+        }
+    }
+    (nos, corpos)
 }
 
 /// Resultado da ação [`Sessao::reduzir_texturas_do_bloco`] / [`Sessao::reduzir_texturas_do_recurso`].
@@ -181,13 +358,20 @@ pub fn peso_do_projeto(sessao: &Sessao) -> PesoDoProjeto {
     if let Some(em_cache) = sessao.obter_peso_em_cache(chave) {
         return (*em_cache).clone();
     }
-    let calculado = calcular_peso_do_projeto(sessao);
+    let calculado = calcular_peso_do_projeto(sessao, TETO_TOTAL_TRIANGULOS);
     sessao.guardar_peso_em_cache(chave, Arc::new(calculado.clone()));
     calculado
 }
 
-/// Executa o cálculo completo do peso do projeto sem usar o cache.
-fn calcular_peso_do_projeto(sessao: &Sessao) -> PesoDoProjeto {
+/// Gancho dos testes: a mesma conta de [`peso_do_projeto`], com outro `teto` (os testes usam um teto mil
+/// vezes menor para montar cenas pequenas). Não usa nem grava o cache do peso.
+#[doc(hidden)]
+pub fn peso_do_projeto_com_teto(sessao: &Sessao, teto: u64) -> PesoDoProjeto {
+    calcular_peso_do_projeto(sessao, teto)
+}
+
+/// Executa o cálculo completo do peso do projeto sem usar o cache, com o `teto` do desenho.
+fn calcular_peso_do_projeto(sessao: &Sessao, teto: u64) -> PesoDoProjeto {
     let projeto = sessao.projeto();
     let importadas = sessao.cenas_importadas();
 
@@ -207,12 +391,14 @@ fn calcular_peso_do_projeto(sessao: &Sessao) -> PesoDoProjeto {
 
     let total_triangulos: u64 = entradas_cena.iter().map(|e| e.triangulos).sum();
 
-    // 3. Determina exatamente quais objetos ficam de fora pelo teto de 8 milhões
-    // (mesma ordenação e desempate de `vista3d::limite_de_malha::ajustar_ao_teto_de_triangulos`).
-    let objetos_fora_do_desenho =
-        calcular_omitidos_por_excesso(&entradas_cena, TETO_TOTAL_TRIANGULOS);
+    // 3. Quais ficam de fora pelo teto de 8 milhões, pela mesma escolha da vista 3D: as decorações que
+    // saem inteiras, e quantas peças saíram das que continuam aparecendo em parte.
+    let fora = calcular_fora_do_desenho(&entradas_cena, teto);
+    let objetos_fora_do_desenho = fora.inteiros;
+    let pecas_fora_por_objeto = fora.pecas;
     let fora_set: HashSet<Id<ObjetoMalha>> = objetos_fora_do_desenho.iter().copied().collect();
     let blocos_fora_do_desenho = objetos_fora_do_desenho.len();
+    let mut pecas_fora_total = 0usize;
 
     // 4. Agrupa os ObjetoMalha por recurso compartilhado (ordem determinística via BTreeMap).
     let mut grupos: BTreeMap<Id<Recurso>, Vec<(Id<ObjetoMalha>, &ObjetoMalha)>> = BTreeMap::new();
@@ -231,6 +417,7 @@ fn calcular_peso_do_projeto(sessao: &Sessao) -> PesoDoProjeto {
         let mut objetos = Vec::with_capacity(copias);
         let mut triangulos = 0u64;
         let mut copias_fora_do_desenho = 0usize;
+        let mut pecas_fora_bloco = 0usize;
         let mut em_quarentena = false;
         let mut cena_representativa: Option<&CenaImportada> = None;
 
@@ -241,6 +428,7 @@ fn calcular_peso_do_projeto(sessao: &Sessao) -> PesoDoProjeto {
             if fora_set.contains(&id_obj) {
                 copias_fora_do_desenho += 1;
             }
+            pecas_fora_bloco += pecas_fora_por_objeto.get(&id_obj).copied().unwrap_or(0);
             if (obj.quarentena.is_some() && !obj.liberado_pela_pessoa)
                 || !obj.partes_em_quarentena.is_empty()
             {
@@ -257,6 +445,7 @@ fn calcular_peso_do_projeto(sessao: &Sessao) -> PesoDoProjeto {
             None => (0, false),
         };
 
+        pecas_fora_total += pecas_fora_bloco;
         blocos.push(PesoDoBloco {
             recurso: id_recurso,
             objetos,
@@ -267,6 +456,7 @@ fn calcular_peso_do_projeto(sessao: &Sessao) -> PesoDoProjeto {
             bytes_textura,
             fora_do_desenho: copias_fora_do_desenho > 0,
             copias_fora_do_desenho,
+            pecas_fora_do_desenho: pecas_fora_bloco,
             em_quarentena,
             tem_textura_reduzivel,
         });
@@ -282,9 +472,9 @@ fn calcular_peso_do_projeto(sessao: &Sessao) -> PesoDoProjeto {
             .then_with(|| a.recurso.cmp(&b.recurso))
     });
 
-    let faixa = classificar_faixa(total_triangulos, TETO_TOTAL_TRIANGULOS);
-    let percentual_do_teto = if TETO_TOTAL_TRIANGULOS > 0 {
-        (total_triangulos as f64 / TETO_TOTAL_TRIANGULOS as f64) * 100.0
+    let faixa = classificar_faixa(total_triangulos, teto);
+    let percentual_do_teto = if teto > 0 {
+        (total_triangulos as f64 / teto as f64) * 100.0
     } else {
         0.0
     };
@@ -301,7 +491,7 @@ fn calcular_peso_do_projeto(sessao: &Sessao) -> PesoDoProjeto {
         bytes_recursos,
         bytes_json,
         total_triangulos,
-        teto_triangulos: TETO_TOTAL_TRIANGULOS,
+        teto_triangulos: teto,
         percentual_do_teto,
         faixa,
         moveis: PesoDosMoveis {
@@ -311,6 +501,7 @@ fn calcular_peso_do_projeto(sessao: &Sessao) -> PesoDoProjeto {
         },
         blocos,
         blocos_fora_do_desenho,
+        pecas_fora_do_desenho: pecas_fora_total,
         objetos_fora_do_desenho,
         originais_guardados: originais_guardados_total,
         bytes_originais,
@@ -402,8 +593,9 @@ fn classificar_faixa(total: u64, teto: u64) -> FaixaDePeso {
 struct EntradaCena {
     e_decoracao: bool,
     triangulos: u64,
-    indice: usize,
     malha: Option<Id<ObjetoMalha>>,
+    /// Triângulos de cada peça da decoração, em ordem (vazio nos outros objetos e quando ela não se divide).
+    pecas: Vec<u64>,
 }
 
 /// Coleta as contagens de triângulos da cena na mesma ordem de [`Sessao::cena_da_obra`].
@@ -417,7 +609,7 @@ fn coletar_triangulos_da_cena(
         let mut triangulos_chapas = 0u64;
         let mut entradas = Vec::with_capacity(cena.objetos.len());
         let mut por_malha = HashMap::new();
-        for (indice, obj) in cena.objetos.iter().enumerate() {
+        for obj in cena.objetos.iter() {
             let tris = obj.malha.triangulos.len() as u64;
             let (e_decoracao, malha) = match obj.referencia {
                 ReferenciaObjeto::Decoracao { malha } => {
@@ -430,18 +622,27 @@ fn coletar_triangulos_da_cena(
                 }
                 _ => (false, None),
             };
+            // As peças vêm da cena montada: as mesmas faixas que a vista 3D usa.
+            let pecas = if e_decoracao {
+                obj.pecas
+                    .iter()
+                    .map(|p| p.triangulos.len() as u64)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             entradas.push(EntradaCena {
                 e_decoracao,
                 triangulos: tris,
-                indice,
                 malha,
+                pecas,
             });
         }
         return (quantidade_chapas, triangulos_chapas, entradas, por_malha);
     }
 
     // Sem cena completa em cache: monta apenas chapas + ferragens (sem decorações, custo baixo)
-    // e conta os triângulos das decorações diretamente a partir das cenas importadas.
+    // e conta os triângulos das decorações (por peça) diretamente a partir das cenas importadas.
     let vazias_importadas = BTreeMap::new();
     let cena_chapas = CenaVista::montar(projeto, &vazias_importadas);
     let mut cena_ferragens = CenaVista::vazia();
@@ -458,7 +659,6 @@ fn coletar_triangulos_da_cena(
         cena_chapas.objetos.len() + projeto.malhas().len() + cena_ferragens.objetos.len(),
     );
     let mut por_malha = HashMap::new();
-    let mut indice = 0usize;
 
     // 1. Chapas (na mesma ordem de `CenaVista::montar`).
     for obj in &cena_chapas.objetos {
@@ -469,10 +669,9 @@ fn coletar_triangulos_da_cena(
         entradas.push(EntradaCena {
             e_decoracao: false,
             triangulos: tris,
-            indice,
             malha: None,
+            pecas: Vec::new(),
         });
-        indice += 1;
     }
 
     // 2. Decorações importadas presentes em `importadas` (na mesma ordem de `projeto.malhas()`).
@@ -482,15 +681,15 @@ fn coletar_triangulos_da_cena(
         let Some(importada) = importadas.get(&ChaveCena::do_objeto(objeto)) else {
             continue;
         };
-        let tris = contar_triangulos_desenhados(importada, objeto);
+        let pecas = contar_por_peca(importada, objeto);
+        let tris: u64 = pecas.iter().sum();
         por_malha.insert(id_malha, tris);
         entradas.push(EntradaCena {
             e_decoracao: true,
             triangulos: tris,
-            indice,
             malha: Some(id_malha),
+            pecas,
         });
-        indice += 1;
     }
 
     // 3. Ferragens (na mesma ordem de `Sessao::cena_da_obra`).
@@ -499,18 +698,22 @@ fn coletar_triangulos_da_cena(
         entradas.push(EntradaCena {
             e_decoracao: false,
             triangulos: tris,
-            indice,
             malha: None,
+            pecas: Vec::new(),
         });
-        indice += 1;
     }
 
     (quantidade_chapas, triangulos_chapas, entradas, por_malha)
 }
 
-/// Conta exatamente quantos triângulos `vista3d::cena::malha_da_decoracao` gera para `objeto`,
-/// descontando partes ocultas válidas e partes em quarentena válidas.
-fn contar_triangulos_desenhados(importada: &CenaImportada, objeto: &ObjetoMalha) -> u64 {
+/// Quantos triângulos `vista3d::cena` desenha de cada nó de `objeto` (cada um é uma peça da decoração),
+/// na ordem dos nós, descontando partes ocultas válidas e partes em quarentena válidas. Só entra o nó
+/// com triângulo desenhado: é a mesma divisão de peças da montagem da vista 3D.
+///
+/// Sem cena montada, esta conta **não desconta os triângulos degenerados** que a montagem descarta (cantos
+/// iguais, área quase nula ou coordenada inválida): um bloco com um degenerado conta a mais até a cena ser montada. Por isso o cache do peso
+/// guarda se havia cena completa (ver `Sessao::chave_cache_peso`), e o peso muda quando ela é montada.
+fn contar_por_peca(importada: &CenaImportada, objeto: &ObjetoMalha) -> Vec<u64> {
     let partes = partes_ocultas_validas(importada, objeto);
     let em_quarentena = partes_em_quarentena_validas(importada, objeto);
     let mut nos_ocultos = HashSet::new();
@@ -526,7 +729,18 @@ fn contar_triangulos_desenhados(importada: &CenaImportada, objeto: &ObjetoMalha)
         }
     }
 
-    let mut total = 0u64;
+    contar_pecas_dos_nos(importada, &nos_ocultos, &corpos_ocultos)
+}
+
+/// Triângulos desenhados de cada nó de `importada` com malha (na ordem dos nós), descontando os
+/// triângulos dos corpos ocultos de `corpos_ocultos` (por nó). Nó sem triângulo desenhado não entra.
+/// Sem nada oculto (cena que ainda não é de nenhum bloco), vale o total de cada malha.
+fn contar_pecas_dos_nos(
+    importada: &CenaImportada,
+    nos_ocultos: &HashSet<usize>,
+    corpos_ocultos: &HashMap<usize, HashSet<usize>>,
+) -> Vec<u64> {
+    let mut pecas = Vec::new();
     for (i, no) in importada.nos.iter().enumerate() {
         let Some(malha) = no.malha.and_then(|m| importada.malhas.get(m)) else {
             continue;
@@ -535,7 +749,7 @@ fn contar_triangulos_desenhados(importada: &CenaImportada, objeto: &ObjetoMalha)
             continue;
         }
         let n_malha = malha.triangulos.len();
-        if let Some(corpos) = corpos_ocultos.get(&i) {
+        let desenhados = if let Some(corpos) = corpos_ocultos.get(&i) {
             let mut ocultos: HashSet<usize> = HashSet::new();
             for &c in corpos {
                 if let Some(corpo) = no.corpos.get(c) {
@@ -546,45 +760,92 @@ fn contar_triangulos_desenhados(importada: &CenaImportada, objeto: &ObjetoMalha)
                     }
                 }
             }
-            total = total.saturating_add((n_malha - ocultos.len()) as u64);
+            n_malha - ocultos.len()
         } else {
-            total = total.saturating_add(n_malha as u64);
+            n_malha
+        };
+        if desenhados > 0 {
+            pecas.push(desenhados as u64);
         }
     }
-    total
+    pecas
 }
 
-/// Reproduz exatamente a escolha determinística de
-/// [`vista3d::limite_de_malha::ajustar_ao_teto_de_triangulos`], devolvendo os `Id<ObjetoMalha>`
-/// das decorações que ficam de fora do desenho.
-fn calcular_omitidos_por_excesso(
-    entradas: &[EntradaCena],
-    teto_triangulos: u64,
-) -> Vec<Id<ObjetoMalha>> {
-    let triangulos: u64 = entradas.iter().map(|e| e.triangulos).sum();
-    if triangulos <= teto_triangulos {
-        return Vec::new();
-    }
-    let mut ordem: Vec<usize> = (0..entradas.len())
-        .filter(|&i| entradas[i].triangulos > 0)
-        .collect();
-    ordem.sort_by_key(|&i| {
-        let e = &entradas[i];
-        (!e.e_decoracao, std::cmp::Reverse(e.triangulos), e.indice)
-    });
+/// Quem sai do desenho, pela escolha de [`vista3d::limite_de_malha::escolher_fora_do_desenho`] (a mesma da
+/// vista 3D), em `Id<ObjetoMalha>`.
+struct ForaDoDesenhoDaCena {
+    /// Decorações (ou chapas sem id, que não entram aqui) que saíram inteiras, na ordem em que o último
+    /// pedaço delas saiu, igual a `ExcessoDeMalha::omitidos`.
+    inteiros: Vec<Id<ObjetoMalha>>,
+    /// Quantas peças saíram de cada decoração que continua aparecendo em parte.
+    pecas: HashMap<Id<ObjetoMalha>, usize>,
+}
 
-    let mut restam = triangulos;
-    let mut omitidos = Vec::new();
-    for i in ordem {
-        if restam <= teto_triangulos {
-            break;
+/// Quem sai do desenho, por índice em `entradas` (inclui a entrada sem id, da importação na previsão).
+struct ForaPorIndice {
+    /// Os índices que saem inteiros, na ordem em que o último pedaço deles saiu.
+    inteiros: Vec<usize>,
+    /// Quantas peças saíram de cada índice que continua aparecendo em parte.
+    pecas: HashMap<usize, usize>,
+}
+
+/// Escolhe o que sai do desenho para a cena caber em `teto_triangulos`, com a mesma regra da vista 3D.
+fn calcular_fora_por_indice(entradas: &[EntradaCena], teto_triangulos: u64) -> ForaPorIndice {
+    let para_a_escolha: Vec<EntradaDoTeto> = entradas
+        .iter()
+        .map(|e| EntradaDoTeto {
+            e_decoracao: e.e_decoracao,
+            triangulos: e.triangulos,
+            pecas: e.pecas.clone(),
+        })
+        .collect();
+    let saida = escolher_fora_do_desenho(&para_a_escolha, teto_triangulos);
+    let n = entradas.len();
+    let mut inteiro = vec![false; n];
+    let mut pecas_saidas = vec![0usize; n];
+    let mut ultima = vec![0usize; n];
+    for (pos, s) in saida.iter().enumerate() {
+        match s.peca {
+            None => inteiro[s.objeto] = true,
+            Some(_) => pecas_saidas[s.objeto] += 1,
         }
-        restam -= entradas[i].triangulos;
-        if let Some(id_malha) = entradas[i].malha {
-            omitidos.push(id_malha);
+        ultima[s.objeto] = pos;
+    }
+    // Sai inteiro: o próprio objeto, ou todas as peças dele.
+    let sai_inteiro = |i: usize| {
+        inteiro[i] || (pecas_saidas[i] > 0 && pecas_saidas[i] == entradas[i].pecas.len())
+    };
+    let mut inteiros = Vec::new();
+    for (pos, s) in saida.iter().enumerate() {
+        let i = s.objeto;
+        if sai_inteiro(i) && ultima[i] == pos {
+            inteiros.push(i);
         }
     }
-    omitidos
+    let mut pecas = HashMap::new();
+    for (i, &saidas) in pecas_saidas.iter().enumerate() {
+        if saidas > 0 && !sai_inteiro(i) {
+            pecas.insert(i, saidas);
+        }
+    }
+    ForaPorIndice { inteiros, pecas }
+}
+
+/// Escolhe o que sai do desenho para a cena caber em `teto_triangulos`, com a mesma regra da vista 3D.
+/// Só as decorações têm id: chapa e a entrada sem id ficam de fora desta lista.
+fn calcular_fora_do_desenho(entradas: &[EntradaCena], teto_triangulos: u64) -> ForaDoDesenhoDaCena {
+    let por_indice = calcular_fora_por_indice(entradas, teto_triangulos);
+    let inteiros = por_indice
+        .inteiros
+        .iter()
+        .filter_map(|&i| entradas[i].malha)
+        .collect();
+    let pecas = por_indice
+        .pecas
+        .iter()
+        .filter_map(|(&i, &saidas)| entradas[i].malha.map(|id| (id, saidas)))
+        .collect();
+    ForaDoDesenhoDaCena { inteiros, pecas }
 }
 
 /// Soma o tamanho de todos os recursos citados na tabela `projeto.recursos()`, sem duplicar
@@ -1223,5 +1484,39 @@ impl PedidoDeReducaoTexturas {
             bytes_textura_antes,
             bytes_textura_depois,
         })
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::texto_do_aviso;
+
+    #[test]
+    fn texto_da_barra_cobre_so_blocos_so_pecas_e_os_dois() {
+        assert_eq!(texto_do_aviso(0, 0), None);
+        assert_eq!(
+            texto_do_aviso(1, 0).as_deref(),
+            Some("1 bloco não aparece: projeto pesado demais")
+        );
+        assert_eq!(
+            texto_do_aviso(2, 0).as_deref(),
+            Some("2 blocos não aparecem: projeto pesado demais")
+        );
+        assert_eq!(
+            texto_do_aviso(0, 1).as_deref(),
+            Some("1 peça de bloco importado não aparece: projeto pesado demais")
+        );
+        assert_eq!(
+            texto_do_aviso(0, 12).as_deref(),
+            Some("12 peças de blocos importados não aparecem: projeto pesado demais")
+        );
+        assert_eq!(
+            texto_do_aviso(1, 12).as_deref(),
+            Some("1 bloco e 12 peças de blocos importados não aparecem: projeto pesado demais")
+        );
+        assert_eq!(
+            texto_do_aviso(2, 1).as_deref(),
+            Some("2 blocos e 1 peça de bloco importado não aparecem: projeto pesado demais")
+        );
     }
 }

@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use editor::ErroQuarentena;
 use editor::peso::{
-    FaixaDePeso, LIMITE_INICIAL_LISTA, PedidoDeReducaoTexturas, PesoDoBloco, PesoDoProjeto,
-    VersaoReduzida, formatar_mb, peso_do_projeto,
+    FaixaDePeso, LIMITE_INICIAL_LISTA, PedidoDeReducaoTexturas, PesoDoProjeto, VersaoReduzida,
+    formatar_mb, peso_do_projeto,
 };
 use modelo::{Id, Recurso};
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -241,12 +241,8 @@ fn espelhar_painel(ui: &PesoProjetoUi<'_>, peso: &PesoDoProjeto, estado: &mut Es
             } else {
                 format!("{} cópias", bloco.copias).into()
             },
-            fora_do_desenho: bloco.fora_do_desenho,
-            aviso_fora: if bloco.fora_do_desenho {
-                PesoDoBloco::AVISO_FORA_DO_DESENHO.into()
-            } else {
-                "".into()
-            },
+            fora_do_desenho: bloco.aviso_do_desenho().is_some(),
+            aviso_fora: bloco.aviso_do_desenho().unwrap_or_default().into(),
             em_quarentena: bloco.em_quarentena,
             pode_reduzir_texturas: bloco.tem_textura_reduzivel,
         });

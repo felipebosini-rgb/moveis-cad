@@ -12,6 +12,7 @@ const TEXTO_FIXO_INICIO = 'Só feche com a correção mesclada';
 const BOT = { login: 'github-actions[bot]' };
 const VISITANTE = { login: 'visitante' };
 const SEM_ESPERA = async () => {};
+const AVISO_ENTRADA = '… entrada cortada, veja o log';
 
 // Trecho inventado, no formato do log do GitHub (carimbo, ANSI, crases e @ de propósito).
 const LOG_SORTEADO = [
@@ -314,11 +315,14 @@ test('resumirLog: nada encontrado devolve as últimas 20 linhas não vazias', ()
   assert.equal(linhas[19], 'linha 30');
 });
 
-test('resumirLog: o bloco minimal failing input para em 40 linhas', () => {
-  const log = ['minimal failing input: x = 1', ...Array.from({ length: 50 }, (_, i) => `v${i}`)].join('\n');
+test('resumirLog: o bloco minimal failing input para em 150 linhas, com aviso de corte', () => {
+  const log = ['minimal failing input: x = 1', ...Array.from({ length: 200 }, (_, i) => `v${i}`)].join('\n');
   const linhas = resumirLog(log).split('\n');
-  assert.equal(linhas.length, 40);
+  assert.equal(linhas.length, 151);
+  assert.equal(linhas[149], 'v148');
+  assert.equal(linhas[150], AVISO_ENTRADA);
 });
+
 
 test('resumirLog: no máximo 80 linhas e 300 caracteres por linha, com reticências', () => {
   const log = Array.from({ length: 100 }, (_, i) => `error ${i} ${'x'.repeat(400)}`).join('\n');
@@ -359,9 +363,10 @@ test('resumirLog: o bloco não perde lugar para outras linhas no limite de 80', 
   const erros = Array.from({ length: 100 }, (_, i) => `error ${i}`);
   const log = [...erros, 'minimal failing input: y = 2', '    dados = 3', ''].join('\n');
   const linhas = resumirLog(log).split('\n');
-  assert.equal(linhas.length, 80);
+  // A entrada tem orçamento próprio, fora das 80 linhas do resumo: 80 erros mais o bloco inteiro.
+  assert.equal(linhas.length, 82);
   const inicio = linhas.indexOf('minimal failing input: y = 2');
-  assert.notEqual(inicio, -1);
+  assert.equal(inicio, 80);
   assert.equal(linhas[inicio + 1], '    dados = 3');
 });
 
@@ -469,11 +474,12 @@ test('resumirLog: prioridade no limite de 80 linhas: a entrada vem antes dos tes
     '',
   ].join('\n');
   const linhas = resumirLog(log).split('\n');
-  assert.equal(linhas.length, 80);
+  // A entrada fica fora das 80 linhas: 80 testes FAILED e o bloco inteiro.
+  assert.equal(linhas.length, 83);
   const inicio = linhas.indexOf('minimal failing input: w = 1');
-  assert.notEqual(inicio, -1);
+  assert.equal(inicio, 80);
   assert.deepEqual(linhas.slice(inicio, inicio + 3), ['minimal failing input: w = 1', '    dados = 3', '    ok = true']);
-  assert.equal(linhas.filter((l) => l.startsWith('test t')).length, 77);
+  assert.equal(linhas.filter((l) => l.startsWith('test t')).length, 80);
 });
 
 test('resumirLog: no limite, testes FAILED vêm antes dos pânicos, e só os 3 últimos pânicos entram, antes das linhas de erro', () => {
@@ -487,6 +493,66 @@ test('resumirLog: no limite, testes FAILED vêm antes dos pânicos, e só os 3 �
   assert.ok(linhas.some((l) => l.includes('caso 2')) && linhas.some((l) => l.includes('caso 4')));
   assert.ok(linhas.includes('error 47'));
   assert.ok(!linhas.includes('error 48'));
+});
+
+// Bloco de entrada com n linhas (a primeira é o cabeçalho do proptest), depois uma linha em branco.
+function blocoDeEntrada(n) {
+  return [
+    'minimal failing input: pecas = [',
+    ...Array.from({ length: n - 1 }, (_, k) => `    Furo { x: ${k} mm },`),
+  ];
+}
+
+test('bloco de 73 linhas sai inteiro, com a primeira e a última', () => {
+  const bloco = blocoDeEntrada(73);
+  const linhas = resumirLog([...bloco, ''].join('\n')).split('\n');
+  assert.equal(linhas.length, 73);
+  assert.equal(linhas[0], bloco[0]);
+  assert.equal(linhas[72], bloco[72]);
+  assert.ok(!linhas.includes(AVISO_ENTRADA));
+});
+
+test('bloco de 150 linhas sai inteiro, sem aviso', () => {
+  const linhas = resumirLog([...blocoDeEntrada(150), ''].join('\n')).split('\n');
+  assert.equal(linhas.length, 150);
+  assert.ok(!linhas.includes(AVISO_ENTRADA));
+});
+
+test('bloco de 151 linhas sai cortado nas 150 primeiras, com o aviso', () => {
+  const bloco = blocoDeEntrada(151);
+  const linhas = resumirLog(bloco.join('\n')).split('\n');
+  assert.equal(linhas.length, 151);
+  assert.deepEqual(linhas.slice(0, 150), bloco.slice(0, 150));
+  assert.equal(linhas[150], AVISO_ENTRADA);
+});
+
+test('resumo de 80 falhas mais bloco de 73 não perde nem as falhas nem a entrada', () => {
+  const falhas = Array.from({ length: 80 }, (_, n) => `test f${n} ... FAILED`);
+  const bloco = blocoDeEntrada(73);
+  const linhas = resumirLog([...falhas, ...bloco, ''].join('\n')).split('\n');
+  assert.equal(linhas.filter((l) => l.startsWith('test f')).length, 80);
+  assert.equal(linhas[linhas.length - 1], bloco[72]);
+  assert.equal(linhas.length, 80 + 73);
+  assert.ok(!linhas.includes(AVISO_ENTRADA));
+});
+
+test('corpo cortado sem a entrada leva o aviso da entrada', () => {
+  const resumoGrande = Array.from({ length: 80 }, () => 'l'.repeat(299)).join('\n');
+  const jobs = [
+    ...Array.from({ length: 4 }, (_, n) => ({ nome: `grande ${n}`, url: 'u', passos: ['p'], resumo: resumoGrande })),
+    { nome: 'entrada', url: 'u', passos: ['p'], resumo: blocoDeEntrada(5).join('\n') },
+  ];
+  const corpo = corpoDaFalha({ run: evento().workflow_run, repo: REPO, jobs });
+  assert.ok(corpo.length <= 60000);
+  assert.ok(corpo.includes('Resumos cortados'));
+  assert.ok(corpo.includes(AVISO_ENTRADA));
+});
+
+test('corpo que mantém a entrada não traz o aviso da entrada', () => {
+  const jobs = [{ nome: 'entrada', url: 'u', passos: ['p'], resumo: blocoDeEntrada(5).join('\n') }];
+  const corpo = corpoDaFalha({ run: evento().workflow_run, repo: REPO, jobs });
+  assert.ok(!corpo.includes(AVISO_ENTRADA));
+  assert.ok(corpo.includes('minimal failing input: pecas = ['));
 });
 
 test('corpo gigante fica abaixo de 60.000 caracteres, com a marca e o texto fixo', () => {

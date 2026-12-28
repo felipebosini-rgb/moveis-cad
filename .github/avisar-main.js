@@ -19,7 +19,8 @@ const USUARIO_DO_AVISO = 'github-actions[bot]';
 const LIMITE_CORPO = 60000;
 const LIMITE_LINHAS_LOG = 80;
 const LIMITE_LINHA = 300;
-const LIMITE_BLOCO_MINIMO = 40;
+const LIMITE_ENTRADA = 150; // linhas da entrada sorteada, fora das 80 do resumo
+const AVISO_ENTRADA = '… entrada cortada, veja o log';
 const LIMITE_BLOCO_PANICO = 7; // a linha do `panicked at` e até 6 seguintes
 const POR_PAGINA = 100;
 const ESPERAS_PADRAO = [1000, 3000]; // ms entre as tentativas: 3 no total
@@ -51,21 +52,12 @@ function limparLinha(linha) {
   return linha.replace(/\r/g, '').replace(ANSI, '').replace(CARIMBO, '');
 }
 
-function ehLinhaDeFalha(linha) {
-  return (
-    /^test .* FAILED\s*$/.test(linha) ||
-    linha.startsWith('FALHOU') ||
-    linha.startsWith('error') ||
-    linha.startsWith('##[error]')
-  );
-}
-
 // Trechos copiados inteiros, com as linhas repetidas. `tipo` diz a prioridade no limite de linhas.
 const BLOCOS = [
   {
     tipo: 'minimo',
     inicio: (l) => l.includes('minimal failing input'),
-    max: LIMITE_BLOCO_MINIMO,
+    max: LIMITE_ENTRADA,
     para: (l) => l.trim() === '',
   },
   {
@@ -82,13 +74,16 @@ const BLOCOS = [
   },
 ];
 
+// Devolve o trecho e se ele foi cortado no limite (há mais conteúdo do bloco depois dele).
 function lerBloco(linhas, i, bloco) {
   const trecho = [linhas[i]];
-  for (let j = i + 1; j < linhas.length && trecho.length < bloco.max; j++) {
+  let j = i + 1;
+  for (; j < linhas.length && trecho.length < bloco.max; j++) {
     if (bloco.para(linhas[j])) break;
     trecho.push(linhas[j]);
   }
-  return trecho;
+  const cortado = trecho.length === bloco.max && j < linhas.length && !bloco.para(linhas[j]);
+  return { linhas: trecho, cortado };
 }
 
 // Prioridade no limite de 80 linhas: 1) minimal failing input inteiro; 2) linhas `test ... FAILED` e
@@ -110,11 +105,11 @@ function resumirLog(texto) {
   while (i < linhas.length) {
     const bloco = BLOCOS.find((b) => b.inicio(linhas[i]));
     if (bloco) {
-      const trecho = lerBloco(linhas, i, bloco);
+      const { linhas: trecho, cortado } = lerBloco(linhas, i, bloco);
       const chave = trecho.join('\n');
       if (!blocosVistos.has(chave)) {
         blocosVistos.add(chave);
-        entradas.push({ tipo: bloco.tipo, linhas: trecho });
+        entradas.push({ tipo: bloco.tipo, linhas: trecho, cortado });
       }
       i += trecho.length;
       continue;
@@ -136,12 +131,21 @@ function resumirLog(texto) {
       .replace(/```/g, "'''");
   }
 
+  // A entrada tem orçamento próprio (150 linhas). Os outros tipos dividem as 80 linhas, por prioridade.
+  const aceitos = new Map(); // entrada -> linhas que entram
+  const comAviso = new Set(); // entradas de minimal failing input que foram cortadas
+  let restanteEntrada = LIMITE_ENTRADA;
+  for (const e of entradas.filter((x) => x.tipo === 'minimo')) {
+    const corte = e.linhas.slice(0, restanteEntrada);
+    aceitos.set(e, corte);
+    restanteEntrada -= corte.length;
+    if (e.cortado || corte.length < e.linhas.length) comAviso.add(e);
+  }
+
   const panicos = entradas.filter((e) => e.tipo === 'panico');
   const panicosEscolhidos = new Set(panicos.slice(-PANICOS_NO_RESUMO));
-  const ordemDeTipos = ['minimo', 'teste', 'panico', 'erro'];
-  const aceitos = new Map(); // entrada -> linhas que entram
   let restante = LIMITE_LINHAS_LOG;
-  for (const tipo of ordemDeTipos) {
+  for (const tipo of ['teste', 'panico', 'erro']) {
     for (const e of entradas) {
       if (e.tipo !== tipo || restante === 0) continue;
       if (tipo === 'panico' && !panicosEscolhidos.has(e)) continue;
@@ -152,8 +156,13 @@ function resumirLog(texto) {
   }
 
   const saida = [];
+  let avisoFeito = false;
   for (const e of entradas) {
     if (aceitos.has(e)) saida.push(...aceitos.get(e));
+    if (comAviso.has(e) && !avisoFeito) {
+      saida.push(AVISO_ENTRADA);
+      avisoFeito = true;
+    }
   }
   return saida.map((l) => cortarLinha(l)).join('\n').replace(/```/g, "'''");
 }
@@ -214,18 +223,24 @@ function corpoDaFalha({ run, repo, jobs }) {
   }
 
   const fim = `\n\n${TEXTO_FIXO}\n\n${marca}`;
-  const limiteDoMeio = LIMITE_CORPO - fim.length - AVISO_CORTE.length - 2;
+  const limiteDoMeio = LIMITE_CORPO - fim.length - AVISO_CORTE.length - AVISO_ENTRADA.length - 4;
   let corpo = cabecalho;
-  let cortou = false;
-  for (const secao of secoes) {
-    const candidato = `${corpo}\n\n${secao}`;
+  let indiceDeCorte = -1;
+  for (let k = 0; k < secoes.length; k++) {
+    const candidato = `${corpo}\n\n${secoes[k]}`;
     if (candidato.length > limiteDoMeio) {
-      cortou = true;
+      indiceDeCorte = k;
       break;
     }
     corpo = candidato;
   }
-  if (cortou) corpo += `\n\n${AVISO_CORTE}`;
+  if (indiceDeCorte >= 0) {
+    corpo += `\n\n${AVISO_CORTE}`;
+    // Se o corte tirou a entrada sorteada, o aviso da entrada vai junto.
+    if (secoes.slice(indiceDeCorte).some((sec) => sec.includes('minimal failing input'))) {
+      corpo += `\n${AVISO_ENTRADA}`;
+    }
+  }
   return `${corpo}${fim}\n`;
 }
 

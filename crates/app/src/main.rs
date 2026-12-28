@@ -197,6 +197,9 @@ struct Estado {
     arquivo_de_configuracao: Option<PathBuf>,
     /// O que as bandejas mostram foi calculado para esta versão da cena e esta seleção.
     chave_das_bandejas: Option<(u64, Vec<Item>, Contexto)>,
+    /// A seleção que o painel e a vista 3D mostram (`redesenhar` a grava). Quando a planta muda a
+    /// seleção, `depois_da_planta` compara com ela para refazer o painel. Nasce sem nada.
+    selecao_na_tela: Option<planta_ui::ChaveDaSelecao>,
     /// Opções do modo Realista (hora do sol, norte do projeto): preferência de vista, não do
     /// projeto. Qualidade de navegação; a imagem final fica para o PR 3.
     realista: OpcoesRealista,
@@ -683,6 +686,7 @@ fn redesenhar(app: &Janela, e: &mut Estado) {
     ceu_ui::sincronizar(e);
     edicao_livre_ui::sincronizar(app, &mut e.projeto.sessao);
     sincronizar(app, e);
+    e.selecao_na_tela = Some(planta_ui::chave_da_selecao(&e.projeto.sessao));
     // O que se pode aplicar na tela do acervo depende do projeto: um desfazer ou refazer muda isso.
     acervo_ui::atualizar_se_aberta(app, e);
     // O caminho da fresa é do projeto de quando a janela abriu: com outro, ela fecha.
@@ -1925,6 +1929,7 @@ fn main() {
         ultimo_meio: None,
         arquivo_de_configuracao: configuracao_arquivo,
         chave_das_bandejas: None,
+        selecao_na_tela: None,
         realista: OpcoesRealista::default(),
         cfg: cfg_arquivo,
         dialogo: None,
@@ -3211,10 +3216,11 @@ fn focar_aba(app: &Janela, e: &Estado) {
     }
 }
 
-/// Depois de a planta agir (mouse, teclado, botão): o que mudou no projeto vai para o arquivo e
-/// a janela pede um quadro.
+/// Depois de a planta agir (mouse, teclado, botão): o que mudou no projeto vai para o arquivo, a
+/// seleção que a planta mudou vai para o painel e a vista 3D (refazendo a tela), e a janela pede
+/// um quadro.
 fn depois_da_planta(app: &Janela, e: &mut Estado) {
-    if e.projeto.sessao.tem_registros_pendentes() {
+    if planta_ui::precisa_refazer_a_tela(e.selecao_na_tela.as_ref(), &e.projeto.sessao) {
         redesenhar(app, e);
     } else {
         app.window().request_redraw();
@@ -3867,8 +3873,7 @@ fn desenhar_planta(app: &Janela, e: &mut Estado) {
         return;
     }
     let trocas = e.trocas_de_projeto;
-    let versao = e.projeto.sessao.versao_do_projeto();
-    if !e.planta.precisa_de_quadro(versao, tamanho) {
+    if !e.planta.precisa_de_quadro(&e.projeto.sessao, tamanho) {
         return;
     }
     let escala = f64::from(app.window().scale_factor());

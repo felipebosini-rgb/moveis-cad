@@ -146,7 +146,7 @@
 304	crates/reconhecimento/src/escadas.rs::reconhecer_escadas
 448	crates/reconhecimento/src/paredes.rs::reconhecer_paredes
 455	crates/reconhecimento/src/preparo.rs::processar_entidade
-5158	crates/vista3d/src/cena.rs
+1739	crates/vista3d/src/cena.rs
 952	crates/vista3d/src/cena.rs::montar_com_cache
 286	crates/vista3d/src/desenho.rs::novo
 395	crates/vista3d/src/exemplos/apartamento.rs::apartamento_com

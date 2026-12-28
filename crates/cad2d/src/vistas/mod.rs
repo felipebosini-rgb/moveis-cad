@@ -41,6 +41,9 @@ mod geo;
 mod ids;
 pub(crate) mod marcenaria;
 pub(crate) mod movel;
+mod no_de_paredes;
+#[cfg(test)]
+mod no_de_paredes_teste;
 mod obra;
 mod parede;
 mod planta;

@@ -201,6 +201,7 @@ mod offset_livre;
 mod pintar_livre;
 mod puxar_livre;
 mod transformar_livre;
+mod virar_chapa;
 pub use desenho_livre::ErroDesenhoLivre;
 pub use edicao_livre::ErroEdicaoLivre;
 pub use pintar_livre::{Balde, MaterialParaPintar};

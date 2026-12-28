@@ -2,10 +2,14 @@
 //! bloqueio, o que sai quando não há mais uso, e as operações que mexem numa face pintada. Metros na geometria; a
 //! caixa de teste sai de `caixa_em_mm` (milímetros na entrada).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use glam::DVec3;
-use modelo::{Id, Material as MaterialDoProjeto, nome_do_material_do_projeto};
+use modelo::{
+    Ambiente, GeometriaLivre, Historico, Id, Material as MaterialDoProjeto, ObjetoLivre, Projeto,
+    Transformacao, nome_do_material_do_projeto,
+};
 use modelo_livre::ModeloLivre;
 use modelo_livre::alvos::AlvoRef;
 use modelo_livre::desenho;
@@ -54,6 +58,136 @@ fn entradas_do_projeto(m: &ModeloLivre) -> Vec<String> {
         .filter(|n| n.starts_with(modelo::PREFIXO_DO_MATERIAL_DO_PROJETO))
         .cloned()
         .collect()
+}
+
+/// Um projeto com um ambiente e um objeto livre de uma caixa de 600 x 400 x 300 mm (a montagem de `vista3d`).
+fn projeto_com_caixa() -> (Projeto, Id<ObjetoLivre>) {
+    let mut p = Projeto::novo("Pintura");
+    let (ambiente, _) = p
+        .transacao("ambiente", |tx| {
+            Ok(tx.inserir(Ambiente {
+                nome: "Sala".into(),
+                pe_direito: 2800.0,
+                ordem: 0,
+                nivel: None,
+                etiquetas: vec![],
+                codigo: 1,
+            }))
+        })
+        .expect("ambiente");
+    let (id, _) = p
+        .transacao("modelo livre", |tx| {
+            Ok(tx.inserir(ObjetoLivre {
+                ambiente,
+                nome: "Caixa".into(),
+                posicao: Transformacao::identidade(),
+                geometria: caixa_em_mm([600.0, 400.0, 300.0]).expect("caixa de teste"),
+                etiquetas: Vec::new(),
+            }))
+        })
+        .expect("objeto");
+    (p, id)
+}
+
+fn geometria_do_objeto(p: &Projeto, id: Id<ObjetoLivre>) -> GeometriaLivre {
+    p.vista()
+        .modelos_livres()
+        .iter()
+        .find(|(objeto, _)| *objeto == id)
+        .map(|(_, o)| o.geometria.clone())
+        .expect("o objeto")
+}
+
+/// Pinta a face `face` do objeto `id` com `tinta`: abre a geometria, pinta, grava e registra o passo.
+fn pintar_no_objeto(
+    p: &mut Projeto,
+    h: &mut Historico,
+    id: Id<ObjetoLivre>,
+    face: u32,
+    tinta: &Tinta,
+) {
+    let mut m = de_geometria(&geometria_do_objeto(p, id)).expect("abre").0;
+    pintar(&mut m, &[face], Some(tinta), Quais::Todas, None).expect("pinta");
+    let nova = para_geometria(&m).expect("geometria");
+    let (_, registro) = p
+        .transacao("Pintar", |tx| tx.alterar(id, |o| o.geometria = nova))
+        .expect("grava a pintura");
+    h.registrar(registro);
+}
+
+/// Confere o estado do objeto: sem `pintura`, a face não cita material e não há entrada; com ela, a face cita o
+/// material, a tabela `materials` tem só essa entrada (com a cor `cor`), e o projeto cita só esse material. A ida e
+/// volta da geometria não tem reparo em nenhum dos casos.
+fn confere_estado(
+    p: &Projeto,
+    id: Id<ObjetoLivre>,
+    face: u32,
+    pintura: Option<(Id<MaterialDoProjeto>, [f32; 3])>,
+) {
+    let g = geometria_do_objeto(p, id);
+    let (m, reparos) = de_geometria(&g).expect("abre");
+    assert!(reparos.is_empty(), "{reparos:?}");
+    let md = m.modelo();
+    match pintura {
+        Some((material, cor)) => {
+            let nome = nome_de(material);
+            assert_eq!(material_da_face(&m, face), Some(nome.clone()));
+            assert_eq!(
+                md.materials.keys().cloned().collect::<Vec<_>>(),
+                vec![nome.clone()]
+            );
+            assert_eq!(md.materials[&nome].color, cor);
+            assert_eq!(
+                p.vista().materiais_referenciados(),
+                BTreeSet::from([material])
+            );
+        }
+        None => {
+            assert_eq!(material_da_face(&m, face), None);
+            assert!(md.materials.is_empty(), "{:?}", md.materials.keys());
+            assert!(p.vista().materiais_referenciados().is_empty());
+        }
+    }
+}
+
+#[test]
+fn desfazer_e_refazer_a_troca_de_material_voltam_certo() {
+    let (mut p, id) = projeto_com_caixa();
+    let mut h = Historico::novo(100);
+    let a: Id<MaterialDoProjeto> = Id::novo();
+    let b: Id<MaterialDoProjeto> = Id::novo();
+    let cor_a = [200.0 / 255.0, 100.0 / 255.0, 50.0 / 255.0];
+    let cor_b = [10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0];
+    let face = todas_as_faces(&de_geometria(&geometria_do_objeto(&p, id)).expect("abre").0)[0];
+
+    // passo 1: a face de A; passo 2: a mesma face de B
+    pintar_no_objeto(
+        &mut p,
+        &mut h,
+        id,
+        face,
+        &Tinta::do_projeto(a, [200, 100, 50]),
+    );
+    pintar_no_objeto(
+        &mut p,
+        &mut h,
+        id,
+        face,
+        &Tinta::do_projeto(b, [10, 20, 30]),
+    );
+    confere_estado(&p, id, face, Some((b, cor_b)));
+
+    h.desfazer(&mut p).expect("desfaz").expect("há passo");
+    confere_estado(&p, id, face, Some((a, cor_a)));
+
+    h.refazer(&mut p).expect("refaz").expect("há passo");
+    confere_estado(&p, id, face, Some((b, cor_b)));
+
+    // depois do refazer, um desfazer leva a A, e o seguinte, à caixa sem pintura e sem entrada
+    h.desfazer(&mut p).expect("desfaz").expect("há passo");
+    confere_estado(&p, id, face, Some((a, cor_a)));
+    h.desfazer(&mut p).expect("desfaz").expect("há passo");
+    confere_estado(&p, id, face, None);
 }
 
 #[test]

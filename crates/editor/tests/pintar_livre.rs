@@ -2,6 +2,8 @@
 //! cor no projeto muda a face sem tesselar de novo (e o desfazer volta), material apagado vale a cor de reserva, e
 //! a malha da cena traz uma entrada de UV por triângulo.
 
+use acervo::{Acervos, sha256_hex};
+use editor::movel::ErroEdicao;
 use editor::{Balde, Ferramenta, Modificadores, Sessao};
 use modelo::{
     Ambiente, GeometriaLivre, Material, Medida, Nivel, ObjetoLivre, Projeto, TipoMaterial,
@@ -9,7 +11,10 @@ use modelo::{
 };
 use modelo_livre::pintar::{Quais, Tinta, pintar};
 use modelo_livre::{DVec3, ModeloLivre, caixa_em_mm, de_geometria, desenho, para_geometria, puxar};
-use std::collections::BTreeSet;
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
 use vista3d::{Aparencia, ReferenciaObjeto};
 
 /// Cor de reserva da tinta (vale só quando o material some do projeto): [200, 100, 50].
@@ -1673,4 +1678,345 @@ fn alt_numa_face_com_material_que_nao_e_do_projeto_nao_copia() {
         "O material desta face não é do projeto e não dá para copiar."
     );
     assert_eq!(s.desfazer(), None);
+}
+
+// ---- P10: "Do acervo…" no Pintar (trazer o material do acervo para o balde) ----
+
+/// Pasta temporária apagada ao sair do teste.
+struct Pasta(PathBuf);
+
+impl Pasta {
+    fn nova(nome: &str) -> Pasta {
+        let caminho =
+            std::env::temp_dir().join(format!("axiordos-pintar-{}-{nome}", std::process::id()));
+        let _ = fs::remove_dir_all(&caminho);
+        fs::create_dir_all(&caminho).expect("cria a pasta temporária");
+        Pasta(caminho)
+    }
+}
+
+impl Drop for Pasta {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn png(valor: u8) -> Vec<u8> {
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mascara = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mascara);
+            }
+        }
+        !crc
+    }
+    fn adler32(bytes: &[u8]) -> u32 {
+        let (mut a, mut b) = (1u32, 0u32);
+        for &x in bytes {
+            a = (a + u32::from(x)) % 65521;
+            b = (b + a) % 65521;
+        }
+        (b << 16) | a
+    }
+    fn bloco(saida: &mut Vec<u8>, tipo: &[u8; 4], dados: &[u8]) {
+        saida.extend_from_slice(&(dados.len() as u32).to_be_bytes());
+        let mut com_tipo = tipo.to_vec();
+        com_tipo.extend_from_slice(dados);
+        saida.extend_from_slice(&com_tipo);
+        saida.extend_from_slice(&crc32(&com_tipo).to_be_bytes());
+    }
+    let bruto = [0u8, valor, valor, valor];
+    let tamanho = bruto.len() as u16;
+    let mut zlib = vec![0x78, 0x01, 0x01];
+    zlib.extend_from_slice(&tamanho.to_le_bytes());
+    zlib.extend_from_slice(&(!tamanho).to_le_bytes());
+    zlib.extend_from_slice(&bruto);
+    zlib.extend_from_slice(&adler32(&bruto).to_be_bytes());
+    let mut saida = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    bloco(
+        &mut saida,
+        b"IHDR",
+        &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
+    );
+    bloco(&mut saida, b"IDAT", &zlib);
+    bloco(&mut saida, b"IEND", &[]);
+    saida
+}
+
+fn montar_acervo(pasta: &Path) -> Acervos {
+    fs::create_dir_all(pasta.join("materiais")).unwrap();
+    fs::create_dir_all(pasta.join("ceus")).unwrap();
+    fs::create_dir_all(pasta.join("LICENCAS")).unwrap();
+    fs::write(
+        pasta.join("LICENCAS/CC0-1.0.txt"),
+        include_bytes!("../../../acervo/LICENCAS/CC0-1.0.txt"),
+    )
+    .unwrap();
+    fs::write(
+        pasta.join("LICENCAS/Apache-2.0.txt"),
+        include_bytes!("../../../acervo/LICENCAS/Apache-2.0.txt"),
+    )
+    .unwrap();
+    let cor_wood = png(40);
+    let ceu = b"HDR de teste".to_vec();
+    let arquivos = [
+        ("materiais/Wood049_cor.png", "cor", cor_wood.clone()),
+        ("materiais/Wood049_relevo.png", "relevo", png(120)),
+        ("materiais/Wood049_rugosidade.png", "rugosidade", png(200)),
+        ("materiais/Stone001_cor.png", "cor", png(90)),
+        ("materiais/Stone001_relevo.png", "relevo", png(60)),
+        ("materiais/Stone001_rugosidade.png", "rugosidade", png(30)),
+        ("ceus/quarry_01.hdr", "ceu", ceu),
+    ];
+    let mut registros = Vec::new();
+    for (caminho, papel, bytes) in &arquivos {
+        fs::write(pasta.join(caminho), bytes).unwrap();
+        registros.push(json!({
+            "caminho": caminho,
+            "papel": papel,
+            "sha256": sha256_hex(bytes),
+            "bytes": bytes.len(),
+        }));
+    }
+    let manifesto = json!({
+        "formato": 1,
+        "versao": "acervo-v1",
+        "itens": [
+            {
+                "id": "ambientcg/Wood049",
+                "revisao": 2,
+                "nome": "Carvalho de teste",
+                "categoria": "madeira",
+                "fonte": "ambientCG",
+                "url": "https://ambientcg.com/view?id=Wood049",
+                "autor": "ambientCG",
+                "licenca": "CC0-1.0",
+                "obtido_em": "2026-12-05",
+                "arquivos": &registros[0..3],
+                "tamanho_mm": [2750.0, 1850.0],
+                "valores": { "rugosidade": 0.4, "metal": 0.0 },
+                "alterado": "sem alteração"
+            },
+            {
+                "id": "ambientcg/Stone001",
+                "revisao": 1,
+                "nome": "Pedra de teste",
+                "categoria": "pedra",
+                "fonte": "ambientCG",
+                "url": "https://ambientcg.com/view?id=Stone001",
+                "autor": "ambientCG",
+                "licenca": "CC0-1.0",
+                "obtido_em": "2026-12-05",
+                "arquivos": &registros[3..6],
+                "tamanho_mm": [600.0, 600.0],
+                "alterado": "sem alteração"
+            },
+            {
+                "id": "polyhaven/quarry_01",
+                "revisao": 1,
+                "nome": "Pedreira de teste",
+                "categoria": "ceu",
+                "fonte": "Poly Haven",
+                "url": "https://polyhaven.com/a/quarry_01",
+                "autor": "Poly Haven",
+                "licenca": "CC0-1.0",
+                "obtido_em": "2026-12-05",
+                "arquivos": &registros[6..7],
+                "alterado": "sem alteração"
+            }
+        ]
+    });
+    fs::write(
+        pasta.join("acervo.json"),
+        serde_json::to_vec_pretty(&manifesto).unwrap(),
+    )
+    .unwrap();
+    Acervos::abrir_um(pasta).expect("o acervo de teste abre")
+}
+
+fn recursos_para_arquivo(s: &Sessao) -> BTreeMap<String, Vec<u8>> {
+    let mut mapa: BTreeMap<String, Vec<u8>> = s
+        .arquivos_dos_recursos()
+        .iter()
+        .map(|(hash, a)| {
+            (
+                format!("{hash}.{}", a.extensao_no_arquivo()),
+                a.conteudo_no_arquivo().into_owned(),
+            )
+        })
+        .collect();
+    for (id, bytes) in s.imagens_dos_materiais() {
+        if let Some(recurso) = s.projeto().obter(*id) {
+            mapa.insert(
+                format!("{}.{}", recurso.hash, recurso.extensao),
+                bytes.to_vec(),
+            );
+        }
+    }
+    mapa
+}
+
+/// Nomes das aparências que a cena dá à malha do objeto (a do material do projeto tem o nome do material).
+fn aparencias_do_objeto(s: &mut Sessao, id: modelo::Id<ObjetoLivre>) -> Vec<String> {
+    let cena = s.cena_da_obra();
+    let objeto = cena
+        .objetos
+        .iter()
+        .find(|o| o.referencia == ReferenciaObjeto::ModeloLivre { objeto: id })
+        .expect("modelo livre na cena");
+    objeto
+        .malha
+        .aparencias
+        .iter()
+        .filter_map(|a| cena.aparencia(*a).map(|ap| ap.nome.clone()))
+        .collect()
+}
+
+/// Sessão no modo Pintar com uma caixa solta, e o acervo de teste (um material e um céu).
+fn sessao_com_caixa_e_acervo(
+    pasta: &Pasta,
+) -> (Sessao, Acervos, ModeloLivre, modelo::Id<ObjetoLivre>) {
+    let acervo = montar_acervo(&pasta.0.join("acervo"));
+    let (p, _a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let (s, id) = sessao_de(p, &m);
+    (s, acervo, m, id)
+}
+
+#[test]
+fn p10_trazer_do_acervo_pe_no_balde_com_um_passo_e_a_ferramenta_continua_pintar() {
+    let pasta = Pasta::nova("trazer");
+    let (mut s, acervo, _m, _id) = sessao_com_caixa_e_acervo(&pasta);
+    let materiais_antes = s.projeto().materiais().len();
+
+    let mat = s
+        .por_acervo_no_balde(&acervo, "ambientcg/Wood049")
+        .expect("traz do acervo e põe no balde");
+
+    assert_eq!(s.balde(), Balde::Material(mat));
+    assert_eq!(s.ferramenta(), Ferramenta::Pintar);
+    assert_eq!(s.projeto().materiais().len(), materiais_antes + 1);
+    assert_eq!(
+        s.mensagem(),
+        "Carvalho de teste está no balde. Clique numa face para pintar."
+    );
+    assert_eq!(
+        s.desfazer().as_deref(),
+        Some("Trazer Carvalho de teste do acervo")
+    );
+    assert_eq!(s.projeto().materiais().len(), materiais_antes);
+}
+
+#[test]
+fn p10_pintar_com_o_material_do_acervo_e_outro_passo_e_desfazer_em_dois() {
+    let pasta = Pasta::nova("pintar");
+    let (mut s, acervo, m, id) = sessao_com_caixa_e_acervo(&pasta);
+    let mat = s
+        .por_acervo_no_balde(&acervo, "ambientcg/Wood049")
+        .expect("traz do acervo e põe no balde");
+
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |_| true)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, mat).len(), 1);
+
+    assert_eq!(s.desfazer().as_deref(), Some("Pintar"));
+    assert_eq!(s.balde(), Balde::Material(mat));
+    assert_eq!(
+        s.desfazer().as_deref(),
+        Some("Trazer Carvalho de teste do acervo")
+    );
+    assert_eq!(s.balde(), Balde::Vazio);
+    assert_eq!(
+        s.mensagem(),
+        "O material que estava no balde saiu do projeto. Escolha outro."
+    );
+    assert!(s.refazer().is_some());
+    assert_eq!(s.balde(), Balde::Vazio);
+}
+
+#[test]
+fn p10_trazer_de_novo_o_mesmo_item_nao_faz_passo_novo() {
+    let pasta = Pasta::nova("de-novo");
+    let (mut s, acervo, _m, _id) = sessao_com_caixa_e_acervo(&pasta);
+    let primeiro = s
+        .por_acervo_no_balde(&acervo, "ambientcg/Wood049")
+        .expect("primeira vez");
+    let segundo = s
+        .por_acervo_no_balde(&acervo, "ambientcg/Wood049")
+        .expect("segunda vez");
+    assert_eq!(primeiro, segundo);
+
+    assert_eq!(
+        s.desfazer().as_deref(),
+        Some("Trazer Carvalho de teste do acervo")
+    );
+    assert!(s.desfazer().is_none());
+}
+
+#[test]
+fn p10_item_de_ceu_ou_inexistente_da_erro_e_nao_muda_o_balde() {
+    let pasta = Pasta::nova("erro");
+    let (mut s, acervo, _m, _id) = sessao_com_caixa_e_acervo(&pasta);
+
+    let erro = match s.por_acervo_no_balde(&acervo, "polyhaven/quarry_01") {
+        Ok(_) => panic!("céu não vira material no balde"),
+        Err(e) => e,
+    };
+    assert!(matches!(erro, ErroEdicao::Acervo(_)));
+    assert_eq!(s.balde(), Balde::Vazio);
+
+    let (p, a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let (mut s, _id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(a));
+    let erro = match s.por_acervo_no_balde(&acervo, "nao/existe") {
+        Ok(_) => panic!("item inexistente não vira material no balde"),
+        Err(e) => e,
+    };
+    assert!(matches!(erro, ErroEdicao::Acervo(_)));
+    assert_eq!(s.balde(), Balde::Material(a));
+    assert_eq!(s.ferramenta(), Ferramenta::Pintar);
+}
+
+#[test]
+fn p10_pintura_do_acervo_reaberta_sem_o_acervo_mostra_a_foto() {
+    let pasta = Pasta::nova("reabrir");
+    let raiz = pasta.0.join("acervo");
+    let (mut s, acervo, m, id) = sessao_com_caixa_e_acervo(&pasta);
+    let mat = s
+        .por_acervo_no_balde(&acervo, "ambientcg/Wood049")
+        .expect("traz do acervo e põe no balde");
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |_| true)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, mat).len(), 1);
+
+    // Salva o que vai para o arquivo e apaga a pasta do acervo: reabrir não pode precisar dela.
+    let projeto_salvo = s.projeto().clone();
+    let recursos_salvos = recursos_para_arquivo(&s);
+    drop(acervo);
+    fs::remove_dir_all(&raiz).expect("remove a pasta do acervo");
+
+    let (mut s2, avisos) = Sessao::de_arquivo(projeto_salvo, &recursos_salvos);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    s2.projeto().validar().expect("projeto reaberto confere");
+    s2.definir_viewport(1000.0, 800.0);
+    s2.atualizar_modelos_livres();
+    assert!(
+        aparencias_do_objeto(&mut s2, id)
+            .iter()
+            .any(|nome| nome == "Carvalho de teste")
+    );
 }

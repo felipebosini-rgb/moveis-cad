@@ -2,13 +2,23 @@
 //! Medidas inventadas, em milímetros; a tolerância é de 0,001 mm, salvo onde o teste diz outra. Imita os ajudantes de
 //! `tests/pintar_livre.rs`.
 
+use std::collections::BTreeSet;
+
 use editor::Sessao;
-use editor::virar_chapa::{ChapaSugerida, Conversao, MaterialDaLinha, texto_da_medida};
+use editor::virar_chapa::{
+    ChapaSugerida, Conversao, ErroVirarChapa, MaterialDaLinha, texto_da_medida,
+};
+use importador::candidatas::{Tolerancias, Triangulo, medir};
 use modelo::{
-    Ambiente, Id, Material, Medida, ObjetoLivre, Projeto, TipoMaterial, Transformacao, Veio,
+    Ambiente, CODIGO_A_DEFINIR, GeometriaLivre, Id, Material, Medida, ObjetoLivre, Projeto,
+    TipoMaterial, Transformacao, Veio,
 };
 use modelo_livre::pintar::{Quais, Tinta, pintar};
-use modelo_livre::{DVec3, ModeloLivre, desenho, para_geometria, puxar};
+use modelo_livre::placa::MotivoDeFicar;
+use modelo_livre::{
+    AlvoRef, AlvosLivres, DMat4, DVec3, ModeloLivre, desenho, malha_do_modelo, para_geometria,
+    puxar, transformar,
+};
 
 /// Ponto em milímetros, convertido para metros (o núcleo trabalha em metros).
 fn pm(x: f64, y: f64, z: f64) -> DVec3 {
@@ -82,17 +92,22 @@ fn caixa(comp: f64, larg: f64, esp_mm: f64) -> ModeloLivre {
     m
 }
 
-/// Pinta todas as faces do modelo com o material `mat` do projeto.
-fn pinta_tudo(m: &mut ModeloLivre, mat: Id<Material>) {
-    let faces: Vec<u32> = m.modelo().faces.keys().copied().collect();
+/// Pinta as `faces` do modelo com o material `mat` do projeto.
+fn pinta_faces(m: &mut ModeloLivre, faces: &[u32], mat: Id<Material>) {
     pintar(
         m,
-        &faces,
+        faces,
         Some(&Tinta::do_projeto(mat, [10, 20, 30])),
         Quais::Todas,
         None,
     )
     .expect("pinta");
+}
+
+/// Pinta todas as faces do modelo com o material `mat` do projeto.
+fn pinta_tudo(m: &mut ModeloLivre, mat: Id<Material>) {
+    let faces: Vec<u32> = m.modelo().faces.keys().copied().collect();
+    pinta_faces(m, &faces, mat);
 }
 
 /// A sessão do projeto `p` com o objeto livre `m` na posição `posicao`. Devolve a sessão e o id do objeto.
@@ -357,4 +372,381 @@ fn sem_pintura_ou_com_material_que_nao_e_chapa_ou_apagado_fica_provisorio() {
             origem: None,
         }
     );
+}
+
+/// Um projeto com um objeto livre para cada modelo de `ms`, na posição identidade. Devolve a sessão e os ids.
+fn sessao_com_objetos(ms: &[ModeloLivre]) -> (Sessao, Vec<Id<ObjetoLivre>>) {
+    let mut p = Projeto::novo("Teste");
+    let geometrias: Vec<GeometriaLivre> = ms
+        .iter()
+        .map(|m| para_geometria(m).expect("geometria"))
+        .collect();
+    let (ids, _) = p
+        .transacao("objetos", |tx| {
+            let ambiente = tx.inserir(Ambiente {
+                codigo: 0,
+                nome: "Sala".into(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: None,
+                etiquetas: vec![],
+            });
+            Ok(geometrias
+                .iter()
+                .map(|g| {
+                    tx.inserir(ObjetoLivre {
+                        ambiente,
+                        nome: "Caixa".into(),
+                        posicao: Transformacao::identidade(),
+                        geometria: g.clone(),
+                        etiquetas: Vec::new(),
+                    })
+                })
+                .collect::<Vec<_>>())
+        })
+        .expect("objetos");
+    (Sessao::com_projeto(p), ids)
+}
+
+/// Acrescenta ao modelo uma caixa de 600 × 400 × 18 mm no chão, em `x_mm`, sem grupo. Devolve as faces novas.
+fn caixa_solta_em(m: &mut ModeloLivre, x_mm: f64) -> Vec<u32> {
+    let antes: BTreeSet<u32> = m.modelo().faces.keys().copied().collect();
+    let cantos = [
+        pm(x_mm, 0.0, 0.0),
+        pm(x_mm + 600.0, 0.0, 0.0),
+        pm(x_mm + 600.0, 400.0, 0.0),
+        pm(x_mm, 400.0, 0.0),
+    ];
+    let f = desenho::desenhar_retangulo(m, None, cantos, None)
+        .expect("retângulo")
+        .faces[0];
+    let s = if m.modelo().normal(f).z > 0.0 {
+        0.018
+    } else {
+        -0.018
+    };
+    puxar::puxar(m, f, s, None).expect("puxa");
+    m.modelo()
+        .faces
+        .keys()
+        .copied()
+        .filter(|f| !antes.contains(f))
+        .collect()
+}
+
+/// A caixa de `caixa_solta_em` num grupo do usuário `nome`. Devolve o grupo e as faces dela.
+fn caixa_no_grupo(m: &mut ModeloLivre, x_mm: f64, nome: &str) -> (u32, Vec<u32>) {
+    let faces = caixa_solta_em(m, x_mm);
+    let grupo = m
+        .operar(None, |x| x.group(&faces, nome.to_string()))
+        .expect("grupo");
+    (grupo, faces)
+}
+
+/// Os nomes das linhas, na ordem.
+fn nomes(conv: &Conversao) -> Vec<String> {
+    conv.linhas().iter().map(|l| l.nome.clone()).collect()
+}
+
+#[test]
+fn veio_gira_entre_comprimento_e_largura_e_sem_veio_nao_gira() {
+    // Seis tiras de 100 × 400 mm pintadas com chapa que tem veio: o veio corre nos 400, então sai Largura.
+    let (p, ids) = projeto_com(vec![chapa("Chapa com veio", Medida::de_decimos(180), true)]);
+    let mut m = caixa(600.0, 400.0, 18.0);
+    for x in [100.0, 200.0, 300.0, 400.0, 500.0] {
+        desenho::desenhar_linha(&mut m, None, pm(x, 0.0, 18.0), pm(x, 400.0, 18.0), None)
+            .expect("linha da tira");
+    }
+    let topo: Vec<u32> = m
+        .modelo()
+        .faces
+        .keys()
+        .copied()
+        .filter(|f| m.modelo().normal(*f).z > 0.99)
+        .collect();
+    assert_eq!(topo.len(), 6, "seis tiras na face de cima");
+    pinta_faces(&mut m, &topo, ids[0]);
+    let (s, id) = sessao_do_objeto(p, &m, Transformacao::identidade());
+    let mut conv = s.preparar_virar_chapa(id, None).expect("prepara");
+    let veio = |conv: &Conversao| conv.linhas()[0].chapa.as_ref().expect("chapa").veio;
+    assert_eq!(veio(&conv), Veio::Largura);
+    assert!(conv.girar_veio(0), "gira o veio");
+    assert_eq!(veio(&conv), Veio::Comprimento);
+    assert!(conv.girar_veio(0), "gira de volta");
+    assert_eq!(veio(&conv), Veio::Largura);
+
+    // Sem pintura, o veio é Indiferente e não gira.
+    let (s2, id2) = sessao_do_objeto(
+        projeto_com(vec![]).0,
+        &caixa(600.0, 400.0, 18.0),
+        Transformacao::identidade(),
+    );
+    let mut sem = s2.preparar_virar_chapa(id2, None).expect("prepara");
+    assert_eq!(veio(&sem), Veio::Indiferente);
+    assert!(!sem.girar_veio(0), "sem veio não gira");
+}
+
+#[test]
+fn escolha_pega_face_aresta_grupo_e_recusa_o_que_nao_e_peca() {
+    let mut m = ModeloLivre::novo();
+    let (ga, _) = caixa_no_grupo(&mut m, 0.0, "A");
+    let (_, fb) = caixa_no_grupo(&mut m, 1000.0, "B");
+    let (gc, _) = caixa_no_grupo(&mut m, 2000.0, "C");
+    let aresta_de_c = AlvosLivres::de_modelo(&m)
+        .arestas_escolheveis()
+        .find(|a| a.grupo == Some(gc))
+        .expect("uma aresta de C")
+        .id;
+    let (p, _) = projeto_com(vec![]);
+    let (s, id) = sessao_do_objeto(p, &m, Transformacao::identidade());
+
+    let tudo = s.preparar_virar_chapa(id, None).expect("o desenho inteiro");
+    assert_eq!(nomes(&tudo), vec!["A", "B", "C"]);
+    let por_face = s
+        .preparar_virar_chapa(id, Some(&[AlvoRef::Face(fb[0])]))
+        .expect("uma face de B");
+    assert_eq!(nomes(&por_face), vec!["B"]);
+    let por_aresta = s
+        .preparar_virar_chapa(id, Some(&[AlvoRef::Aresta(aresta_de_c)]))
+        .expect("uma aresta de C");
+    assert_eq!(nomes(&por_aresta), vec!["C"]);
+    let por_grupo = s
+        .preparar_virar_chapa(id, Some(&[AlvoRef::Grupo(ga)]))
+        .expect("o grupo A");
+    assert_eq!(nomes(&por_grupo), vec!["A"]);
+    assert_eq!(
+        s.preparar_virar_chapa(id, Some(&[])).unwrap_err(),
+        ErroVirarChapa::NadaEscolhido,
+        "lista vazia"
+    );
+
+    // Grupo do usuário com duas peças: duas linhas.
+    let mut duas = ModeloLivre::novo();
+    let mut faces_duas = caixa_solta_em(&mut duas, 0.0);
+    faces_duas.extend(caixa_solta_em(&mut duas, 1000.0));
+    let g_duas = duas
+        .operar(None, |x| x.group(&faces_duas, "Conjunto".to_string()))
+        .expect("grupo");
+    let (p2, _) = projeto_com(vec![]);
+    let (s2, id2) = sessao_do_objeto(p2, &duas, Transformacao::identidade());
+    let do_grupo = s2
+        .preparar_virar_chapa(id2, Some(&[AlvoRef::Grupo(g_duas)]))
+        .expect("as duas peças do grupo");
+    assert_eq!(do_grupo.linhas().len(), 2, "duas peças no grupo");
+
+    // Desenho só com uma face solta: não há peça.
+    let mut so_face = ModeloLivre::novo();
+    desenho::desenhar_retangulo(
+        &mut so_face,
+        None,
+        [
+            pm(0.0, 0.0, 0.0),
+            pm(600.0, 0.0, 0.0),
+            pm(600.0, 400.0, 0.0),
+            pm(0.0, 400.0, 0.0),
+        ],
+        None,
+    )
+    .expect("retângulo");
+    let (p3, _) = projeto_com(vec![]);
+    let (s3, id3) = sessao_do_objeto(p3, &so_face, Transformacao::identidade());
+    assert_eq!(
+        s3.preparar_virar_chapa(id3, None).unwrap_err(),
+        ErroVirarChapa::NadaEscolhido,
+        "face solta não é peça"
+    );
+}
+
+#[test]
+fn objeto_fora_do_projeto_e_projeto_so_leitura_recusam() {
+    let m = caixa(600.0, 400.0, 18.0);
+    let (p, _) = projeto_com(vec![]);
+    let (mut s, id) = sessao_do_objeto(p, &m, Transformacao::identidade());
+    // Um objeto de outro projeto: o id não está neste.
+    let (_, de_outro) = sessao_do_objeto(projeto_com(vec![]).0, &m, Transformacao::identidade());
+    assert_eq!(
+        s.preparar_virar_chapa(de_outro, None).unwrap_err(),
+        ErroVirarChapa::Inexistente
+    );
+    s.definir_somente_leitura(true);
+    assert_eq!(
+        s.preparar_virar_chapa(id, None).unwrap_err(),
+        ErroVirarChapa::SomenteLeitura,
+        "só leitura recusa até o objeto que existe"
+    );
+}
+
+#[test]
+fn peca_que_nao_serve_fica_desmarcada_com_motivo_e_nao_marca() {
+    // Uma caixa e um cilindro de raio 15 mm e altura 600 mm: o cilindro tem borda inclinada e não serve.
+    let mut m = caixa(600.0, 400.0, 18.0);
+    let d = desenho::desenhar_circulo(
+        &mut m,
+        None,
+        pm(2000.0, 0.0, 0.0),
+        DVec3::Z,
+        DVec3::X,
+        0.015,
+        24,
+        None,
+    )
+    .expect("círculo");
+    let base = d.faces[0];
+    let altura = if m.modelo().normal(base).z > 0.0 {
+        0.6
+    } else {
+        -0.6
+    };
+    puxar::puxar(&mut m, base, altura, None).expect("puxa o cilindro");
+    let (p, _) = projeto_com(vec![]);
+    let (s, id) = sessao_do_objeto(p, &m, Transformacao::identidade());
+    let mut conv = s.preparar_virar_chapa(id, None).expect("prepara");
+    assert_eq!(conv.linhas().len(), 2, "a caixa e o cilindro");
+    let i = conv
+        .linhas()
+        .iter()
+        .position(|l| l.chapa.is_none())
+        .expect("o cilindro não serve");
+    let linha = &conv.linhas()[i];
+    assert!(!linha.marcada, "o cilindro começa desmarcado");
+    assert_eq!(
+        linha.motivo.as_deref(),
+        Some(MotivoDeFicar::BordaInclinada.to_string().as_str())
+    );
+    assert!(!conv.marcar(i, true), "peça que não serve não marca");
+    conv.marcar_todas(true);
+    assert!(
+        !conv.linhas()[i].marcada,
+        "marcar_todas não marca a que não serve"
+    );
+    assert_eq!(conv.marcadas(), 1, "só a caixa");
+    assert!(!conv.marcar(9, true), "índice inválido não marca");
+}
+
+#[test]
+fn materiais_que_servem_em_ordem_e_troca_de_material() {
+    let (p, ids) = projeto_com(vec![
+        chapa("Branca", Medida::de_decimos(180), false),
+        chapa("Cinza", Medida::de_decimos(150), false),
+        Material {
+            codigo: CODIGO_A_DEFINIR.into(),
+            ..chapa("A definir", Medida::de_decimos(180), false)
+        },
+        Material {
+            tipo: TipoMaterial::Fita {
+                largura: Medida::de_decimos(200),
+                espessura: Medida::de_decimos(180),
+                combina_com: None,
+            },
+            ..chapa("Fita", Medida::ZERO, false)
+        },
+        chapa("azul", Medida::de_decimos(180), false),
+    ]);
+    let m = caixa(600.0, 400.0, 18.04);
+    let (s, id) = sessao_do_objeto(p.clone(), &m, Transformacao::identidade());
+    let mut conv = s.preparar_virar_chapa(id, None).expect("prepara");
+    assert_eq!(
+        conv.materiais_que_servem(&p, 0),
+        vec![(ids[4], "azul".to_string()), (ids[0], "Branca".to_string())],
+        "18 entra, em ordem de nome; 15, a definir e fita não"
+    );
+
+    assert!(
+        !conv.trocar_material(&p, 0, Some(ids[1])),
+        "15 mm não serve"
+    );
+    assert!(!conv.trocar_material(&p, 0, Some(ids[3])), "fita não serve");
+    assert!(
+        conv.trocar_material(&p, 0, Some(ids[4])),
+        "chapa de 18 serve"
+    );
+    let c = conv.linhas()[0].chapa.clone().expect("chapa");
+    assert_eq!(c.material, MaterialDaLinha::DoProjeto(ids[4]));
+    assert_eq!(c.espessura.um(), 18_000);
+    assert!(
+        perto(c.posicao.translacao[2], 0.04, 0.001),
+        "a base sobe 0,04 mm"
+    );
+
+    assert!(conv.trocar_material(&p, 0, None), "volta à sugestão");
+    let volta = conv.linhas()[0].chapa.clone().expect("chapa");
+    assert!(matches!(volta.material, MaterialDaLinha::Provisorio { .. }));
+    assert_eq!(volta.espessura.um(), 18_040);
+}
+
+#[test]
+fn nome_vem_do_grupo_ou_e_peca_com_a_posicao() {
+    let mut m = ModeloLivre::novo();
+    caixa_no_grupo(&mut m, 0.0, "Lateral");
+    caixa_solta_em(&mut m, 1000.0);
+    let (p, _) = projeto_com(vec![]);
+    let (s, id) = sessao_do_objeto(p, &m, Transformacao::identidade());
+    let conv = s.preparar_virar_chapa(id, None).expect("prepara");
+    assert_eq!(nomes(&conv), vec!["Lateral", "Peça 2"]);
+}
+
+/// As 20 caixas da conferência: comprimento, largura e espessura (mm), e a rotação em X e em Z (graus). Fixas.
+const CAIXAS_DA_CONFERENCIA: [(f64, f64, f64, f64, f64); 20] = [
+    (600.0, 400.0, 18.0, 0.0, 0.0),
+    (720.0, 560.0, 18.0, 0.0, 30.0),
+    (300.0, 150.0, 16.0, 90.0, 0.0),
+    (900.0, 350.0, 25.0, 0.0, 77.5),
+    (450.0, 450.0, 36.0, 20.0, 0.0),
+    (1200.0, 300.0, 18.0, 45.0, 15.0),
+    (250.0, 800.0, 18.0, 0.0, -40.0),
+    (640.0, 320.0, 16.0, 90.0, 60.0),
+    (980.0, 610.0, 25.0, 33.0, 0.0),
+    (150.0, 120.0, 18.0, 0.0, 10.0),
+    (700.0, 210.0, 36.0, 0.0, 0.0),
+    (415.0, 380.0, 18.0, 12.5, 72.0),
+    (1000.0, 500.0, 16.0, 0.0, 5.0),
+    (330.0, 290.0, 18.0, 90.0, 90.0),
+    (560.0, 240.0, 25.0, 60.0, 0.0),
+    (870.0, 430.0, 18.0, 0.0, 45.0),
+    (205.0, 165.0, 18.0, 25.0, -20.0),
+    (640.0, 640.0, 36.0, 0.0, 0.0),
+    (1150.0, 275.0, 16.0, 0.0, 135.0),
+    (480.0, 330.0, 18.0, 70.0, 22.0),
+];
+
+#[test]
+fn medidas_batem_com_o_importador_em_20_caixas() {
+    let mut modelos = Vec::new();
+    for (comp, larg, esp, rx, rz) in CAIXAS_DA_CONFERENCIA {
+        let mut m = caixa(comp, larg, esp);
+        let alvos: Vec<AlvoRef> = m.modelo().faces.keys().map(|f| AlvoRef::Face(*f)).collect();
+        let giro =
+            DMat4::from_rotation_x(rx.to_radians()) * DMat4::from_rotation_z(rz.to_radians());
+        transformar::transformar(&mut m, &alvos, giro, None).expect("gira a caixa");
+        modelos.push(m);
+    }
+    let (s, ids) = sessao_com_objetos(&modelos);
+    for (i, m) in modelos.iter().enumerate() {
+        let conv = s.preparar_virar_chapa(ids[i], None).expect("prepara");
+        let c = chapa_unica(&conv);
+        let malha = malha_do_modelo(m);
+        let triangulos: Vec<Triangulo> = malha
+            .triangulos
+            .iter()
+            .map(|t| Triangulo {
+                posicoes: t.vertices.map(|v| malha.vertices[v as usize]),
+                uvs: None,
+                uv_para_veio: true,
+                material: None,
+            })
+            .collect();
+        let cand = medir(&triangulos, &Tolerancias::default())
+            .unwrap_or_else(|| panic!("caixa {i} sem candidata"));
+        let pares = [
+            ("comprimento", c.comprimento.mm(), cand.comprimento_mm),
+            ("largura", c.largura.mm(), cand.largura_mm),
+            ("espessura", c.espessura.mm(), cand.espessura_mm),
+        ];
+        for (nome, obtido, do_importador) in pares {
+            assert!(
+                perto(obtido, do_importador, 0.1),
+                "caixa {i} ({nome}): {obtido} mm, importador {do_importador} mm"
+            );
+        }
+    }
 }

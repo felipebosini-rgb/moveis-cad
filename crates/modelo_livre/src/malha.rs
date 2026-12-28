@@ -24,6 +24,7 @@ use sketchcraft::nesting::MAX_EXPANDED;
 
 use crate::seguro::ModeloLivre;
 use crate::unidades::ponto_metros_para_mm;
+use crate::veio;
 
 /// Malha de um modelo livre, pronta para a cena.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -40,6 +41,10 @@ pub struct MalhaLivre {
     pub soltas: Vec<[u32; 2]>,
     /// Materiais usados pelos triângulos, na ordem em que aparecem.
     pub materiais: Vec<MaterialLivre>,
+    /// O ponto da textura (mm) de cada canto de cada triângulo, na mesma ordem de `triangulos` e de `vertices` do
+    /// triângulo. Vazia se nenhuma face visível tem material do projeto; senão, uma entrada por triângulo, com
+    /// `[[0.0; 2]; 3]` nas faces que não são do projeto.
+    pub uvs: Vec<[[f32; 2]; 3]>,
     /// `true` quando a malha não traz tudo o que o modelo tem (o modelo passa do teto de cantos ou de
     /// arestas do núcleo). A malha que sai então é vazia ou parcial, e quem usa precisa avisar.
     pub incompleta: bool,
@@ -85,7 +90,14 @@ pub fn malha_do_modelo(objeto: &ModeloLivre) -> MalhaLivre {
     let mut c = Construtor::default();
     let faces = modelo.world_faces();
     let contornos = arestas_dos_contornos(&faces);
-    for face in faces {
+    let com_projeto = faces.iter().any(|f| veio::e_face_do_projeto(modelo, f));
+    let referenciais = if com_projeto {
+        veio::referenciais(modelo, &faces)
+    } else {
+        Vec::new()
+    };
+    for (indice, face) in faces.into_iter().enumerate() {
+        let referencial = referenciais.get(indice).copied().flatten();
         if !ponto_finito(&face.outer) {
             continue;
         }
@@ -109,6 +121,12 @@ pub fn malha_do_modelo(objeto: &ModeloLivre) -> MalhaLivre {
             }
             let vertices = [c.vertice(a), c.vertice(b), c.vertice(d)];
             c.triangulos.push(TrianguloLivre { vertices, material });
+            if com_projeto {
+                c.uvs.push(match referencial {
+                    Some(r) => [r.uv_mm(a), r.uv_mm(b), r.uv_mm(d)],
+                    None => [[0.0; 2]; 3],
+                });
+            }
         }
     }
     let mut incompleta = false;
@@ -136,6 +154,7 @@ pub fn malha_do_modelo(objeto: &ModeloLivre) -> MalhaLivre {
         arestas: c.arestas,
         soltas,
         materiais: c.materiais,
+        uvs: c.uvs,
         incompleta,
     }
 }
@@ -216,6 +235,7 @@ struct Construtor {
     arestas: Vec<[u32; 2]>,
     materiais: Vec<MaterialLivre>,
     indice_materiais: BTreeMap<String, u32>,
+    uvs: Vec<[[f32; 2]; 3]>,
 }
 
 impl Construtor {

@@ -1602,6 +1602,7 @@ mod testes {
                 fase: Fase::Existente,
                 distancia: 1000.0,
                 altura: None,
+                cano: Vec::new(),
             }],
             ..face_com(4000.0, 2700.0, vec![])
         };
@@ -2012,6 +2013,7 @@ mod testes {
                     lado_referencia,
                 },
                 altura: Some(1100.0),
+                cano: Vec::new(),
                 circuito: None,
                 observacao: String::new(),
                 fase: Fase::Existente,

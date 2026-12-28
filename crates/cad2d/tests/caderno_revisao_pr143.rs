@@ -715,6 +715,7 @@ fn r5_sem_niveis_demolir_e_pontos_saem_no_escopo_sem_nivel() {
                 lado_referencia: true,
             },
             altura: Some(300.0),
+            cano: Vec::new(),
             circuito: None,
             observacao: String::new(),
             fase: Fase::Existente,

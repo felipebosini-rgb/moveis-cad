@@ -942,6 +942,7 @@ impl EstadoConferenciaPlanta {
                     tipo: pt.tipo,
                     apoio,
                     altura,
+                    cano: Vec::new(),
                     circuito: None,
                     observacao: String::new(),
                     fase: Fase::Existente,

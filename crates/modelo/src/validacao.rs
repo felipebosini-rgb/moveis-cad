@@ -21,7 +21,7 @@
 //!   invariante de que o projeto era válido antes da transação; por isso **nunca aceita o que a
 //!   completa recusa** (teste diferencial em `diferenca/testes.rs`).
 
-use crate::construcao::{ApoioDoPonto, MedidaTravada, ponto_no_poligono};
+use crate::construcao::{ApoioDoPonto, MedidaTravada, motivo_de_cano_invalido, ponto_no_poligono};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::ajuste::{Alvo, Mudanca, Valor};
@@ -1914,6 +1914,22 @@ impl Validador<'_> {
             }
             if let Some(circ) = &pt.circuito {
                 texto(o, "circuito", circ, 64, false, false)?;
+            }
+            if !pt.cano.is_empty() {
+                if !matches!(pt.apoio, ApoioDoPonto::Parede { .. }) {
+                    return Err(Erro::TextoInvalido {
+                        objeto: o,
+                        campo: "cano".to_owned(),
+                        motivo: "só ponto de parede tem caminho da tubulação",
+                    });
+                }
+                if let Some(motivo) = motivo_de_cano_invalido(&pt.cano) {
+                    return Err(Erro::TextoInvalido {
+                        objeto: o,
+                        campo: "cano".to_owned(),
+                        motivo,
+                    });
+                }
             }
             texto(o, "observacao", &pt.observacao, 500, false, true)?;
             referencias(d, o, "etiquetas", &pt.etiquetas)?;

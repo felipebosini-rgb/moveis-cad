@@ -111,10 +111,12 @@ pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};
 pub use comodo_de_paredes::detectar_contornos_de_paredes;
 pub use construcao::{
-    Agua, ApoioDoPonto, AvisoEscada, CalculoEscada, CaminhoDaEscada, Cobertura, Comodo,
-    ESPESSURA_LAJE_MAX_MM, ESPESSURA_LAJE_MIN_MM, Escada, EscadaResolvida, Fase, Forro, Laje,
-    LanceResolvido, MAX_ABERTURAS_POR_LAJE, MedidaTravada, Nivel, PatamarResolvido, PerfilPilar,
-    Pilar, Piso, Ponto, TipoDeEscada, TipoDePonto, Viga, calcular_escada, ponto_no_poligono,
+    Agua, ApoioDoPonto, AvisoEscada, COMPRIMENTO_MAXIMO_DO_TRECHO_MM,
+    COMPRIMENTO_MINIMO_DO_TRECHO_MM, CURVAS_MAXIMAS_DO_CANO, CalculoEscada, CaminhoDaEscada,
+    CaminhoDoCano, Cobertura, Comodo, ESPESSURA_LAJE_MAX_MM, ESPESSURA_LAJE_MIN_MM, Escada,
+    EscadaResolvida, Fase, Forro, Laje, LanceResolvido, MAX_ABERTURAS_POR_LAJE, MedidaTravada,
+    Nivel, PatamarResolvido, PerfilPilar, Pilar, Piso, Ponto, SentidoDoCano, TipoDeEscada,
+    TipoDePonto, TrechoDoCano, Viga, calcular_escada, motivo_de_cano_invalido, ponto_no_poligono,
     resolver_escada,
 };
 pub use desenho2d::{

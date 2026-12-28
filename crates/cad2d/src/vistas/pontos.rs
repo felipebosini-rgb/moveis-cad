@@ -161,6 +161,19 @@ fn desenhar_simbolo(
             let id_h = c.id(base, "ponto.lig", 0);
             c.linha(id_h, camadas::PONTOS, centro, pt(r * 0.2, 0.0));
         }
+        TipoDePonto::RegistroDeAgua | TipoDePonto::RegistroDeGas => {
+            // Haste até o corpo + dois triângulos ponta com ponta (símbolo de válvula).
+            let id_h = c.id(base, "ponto.lig", 0);
+            c.linha(id_h, camadas::PONTOS, centro, pt(r * 0.2, 0.0));
+            let valvula = [
+                pt(r * 0.2, r * 0.8),
+                pt(r * 1.8, -r * 0.8),
+                pt(r * 1.8, r * 0.8),
+                pt(r * 0.2, -r * 0.8),
+            ];
+            let id_v = c.id(base, "ponto.reg", 0);
+            c.polilinha(id_v, camadas::PONTOS, &valvula, true);
+        }
     }
 
     // Rótulo com sigla + altura em cm ou "A DEFINIR".

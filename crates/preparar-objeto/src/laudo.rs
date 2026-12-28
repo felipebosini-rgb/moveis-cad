@@ -147,7 +147,7 @@ pub fn uso_no_programa() -> Vec<UsoNoPrograma> {
         uso(
             "cor base em fator (baseColorFactor)",
             true,
-            "lido em crates/importador/src/gltf.rs; cor do material em crates/vista3d/src/cena.rs",
+            "lido em crates/importador/src/gltf.rs; cor do material em crates/vista3d/src/cena/importada.rs",
         ),
         uso(
             "opacidade do material (só para vidro)",

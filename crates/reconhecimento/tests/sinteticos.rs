@@ -2099,6 +2099,7 @@ fn d1_avisos_camada_oculta_linha_sem_par_e_parede_curva() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: mede a velocidade")]
 fn d1_desempenho_50_mil_linhas() {
     let perfil = PerfilDeReconhecimento::padrao();
     let mut doc = doc_mm();

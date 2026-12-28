@@ -84,9 +84,8 @@ SOZINHOS = {
     ("vista_corte", "corte"),
 }
 PESADOS = (
-    ("vista3d", "pr4_gpu"), ("editor", "peso_do_projeto"),
-    ("editor", "limite_do_skp"), ("preparar-objeto", "preparar"), ("editor", "imagens_maquete"),
-    ("reconhecimento", "sinteticos"), ("croqui", "gestos"), ("modelo_livre", "transformar"),
+    ("vista3d", "pr4_gpu"), ("preparar-objeto", "preparar"), ("croqui", "gestos"),
+    ("modelo_livre", "transformar"), ("editor", "caderno_moveis"),
 )
 
 # Processos vivos, para o Ctrl+C matar antes de sair.

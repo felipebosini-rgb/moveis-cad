@@ -1,0 +1,60 @@
+name: rodada-diaria
+
+# Rodada diária: roda o que o dia a dia não roda (testes pesados e os que medem velocidade) no programa otimizado
+# (`--release`), que é o que o cliente recebe. Os testes rodam um programa por vez de propósito: medem tempo, e com
+# outros programas ao lado falhariam à toa. A marca desses testes é `#[cfg_attr(debug_assertions, ignore = "rodada diária: ...")]`:
+# em `cargo test` comum eles aparecem como ignorados, e em `--release` rodam sem `--ignored`.
+# O nome `rodada-diaria` é fixo: o `avisar-main.yml` escuta esse nome.
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # Economia de disco, como no `ci.yml`: sem incremental e sem símbolos de depuração, para o `target` caber no runner.
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  # O mesmo para o perfil `release`, que é o que esta rodada compila.
+  CARGO_PROFILE_RELEASE_DEBUG: 0
+
+jobs:
+  release:
+    name: release (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Rust 1.97
+        shell: bash
+        run: |
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
+          rustc --version
+          cargo --version
+
+      # `mesa-vulkan-drivers` dá a placa de software que os testes de GPU usam quando `AXIORDOS_EXIGIR_GPU=1`.
+      - name: Instalar dependências de sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev pkg-config mesa-vulkan-drivers
+
+      # Chave exata e sem `restore-keys`, como no `ci.yml`: com `restore-keys` o cache herda o target do anterior e só cresce.
+      - name: Cache do cargo e do target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rodada-diaria-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+
+      - name: Testes em release
+        run: AXIORDOS_EXIGIR_GPU=1 cargo test --release --workspace --locked --no-fail-fast --exclude leitor_dwg --exclude leitor_ifc --exclude leitor_rvt

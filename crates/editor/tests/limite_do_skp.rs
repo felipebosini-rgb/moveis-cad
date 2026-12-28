@@ -204,6 +204,7 @@ fn importar_skp_deixa_glb_e_nao_os_bytes_do_skp() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: 4,1 milhões de triângulos")]
 fn projeto_com_4_100_000_triangulos_salva_e_reabre_sem_aviso() {
     // A versão limpa com 4,1 milhões de triângulos: salva num .axarq e reabre pela sessão sem aviso. Não monta
     // a sessão antes de salvar nem a vista na reabertura: conta os triângulos da cena importada. Na mesma

@@ -2651,6 +2651,7 @@ mod testes_do_glb_grande {
     }
 
     #[test]
+    #[cfg_attr(debug_assertions, ignore = "rodada diária: 4,2 milhões de triângulos")]
     fn item_da_biblioteca_com_4_2_milhoes_entra_e_o_mesmo_glb_de_fora_e_recusado() {
         let glb = glb_com_malhas_que_compartilham_acessores(42, 100_000);
         let sessao = crate::sessao::Sessao::nova();
@@ -2682,6 +2683,7 @@ mod testes_do_glb_grande {
     /// A releitura da versão limpa aceita 4,2 milhões de triângulos (42 malhas de 100 mil, com os mesmos
     /// acessores), e a leitura com o padrão de 4 milhões recusa o mesmo GLB. Quebra com `Opcoes::default()`.
     #[test]
+    #[cfg_attr(debug_assertions, ignore = "rodada diária: 4,2 milhões de triângulos")]
     fn releitura_da_versao_limpa_le_4_2_milhoes_e_a_leitura_padrao_recusa() {
         let glb = glb_com_malhas_que_compartilham_acessores(42, 100_000);
         let cena = reler_versao_limpa(&glb, &Acompanhamento::default())
@@ -2700,5 +2702,18 @@ mod testes_do_glb_grande {
             ),
             Ok(_) => panic!("a leitura padrão devia recusar 4,2 milhões"),
         }
+    }
+
+    /// Proteção rápida (sem montar o GLB de 4,2 milhões): a versão limpa aceita mais triângulos que o arquivo de
+    /// fora, e o arquivo de fora continua no padrão abaixo de 4,1 milhões. Impede trocar um limite pelo outro.
+    #[test]
+    fn a_versao_limpa_le_mais_triangulos_que_o_arquivo_de_fora() {
+        assert!(opcoes_da_versao_limpa().limites.max_triangulos_lidos >= 4_200_000);
+        assert!(
+            opcoes_de_leitura(Formato::Glb, None)
+                .limites
+                .max_triangulos_lidos
+                < 4_100_000
+        );
     }
 }

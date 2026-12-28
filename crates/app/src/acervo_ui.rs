@@ -1891,6 +1891,16 @@ mod testes {
             "o foco volta depois de atualizar"
         );
 
+        // A tela abre na aba do Pintar: a troca vem antes de abrir, senão ela abre em céu ou objeto.
+        let abrir = corpo_do_gancho(codigo, "ui.on_abrir_tela(");
+        let troca_de_aba = abrir
+            .find("e.acervo.aba = aba_para_abrir(e.acervo.aba, pintando);")
+            .expect("o abrir troca a aba para a do Pintar");
+        let abre = abrir
+            .find("e.acervo.abrir();")
+            .expect("o abrir abre a tela");
+        assert!(troca_de_aba < abre, "a aba troca antes de abrir");
+
         let espelhar = corpo_de(codigo, "fn espelhar(");
         assert!(
             espelhar.contains("ui.set_mostra_balde(sessao.ferramenta() == Ferramenta::Pintar);")

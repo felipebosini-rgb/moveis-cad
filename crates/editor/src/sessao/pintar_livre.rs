@@ -324,7 +324,7 @@ impl Sessao {
         let nome = material_do_acervo_escolhido(acervo, id)?.nome.clone();
         let material = self.material_do_acervo(acervo, id)?;
         self.escolher_no_balde(Balde::Material(material));
-        self.mensagem = format!("{nome} está no balde. Clique numa face para pintar.");
+        self.mensagem = format!("{nome} está no balde.");
         Ok(material)
     }
 

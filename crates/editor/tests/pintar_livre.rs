@@ -1900,10 +1900,7 @@ fn p10_trazer_do_acervo_pe_no_balde_com_um_passo_e_a_ferramenta_continua_pintar(
     assert_eq!(s.balde(), Balde::Material(mat));
     assert_eq!(s.ferramenta(), Ferramenta::Pintar);
     assert_eq!(s.projeto().materiais().len(), materiais_antes + 1);
-    assert_eq!(
-        s.mensagem(),
-        "Carvalho de teste está no balde. Clique numa face para pintar."
-    );
+    assert_eq!(s.mensagem(), "Carvalho de teste está no balde.");
     assert_eq!(
         s.desfazer().as_deref(),
         Some("Trazer Carvalho de teste do acervo")

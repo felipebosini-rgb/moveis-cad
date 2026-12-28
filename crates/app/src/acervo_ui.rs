@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use acervo::{Acervos, Categoria, Item};
-use editor::{ModoSelecao, Sessao};
+use editor::{Ferramenta, ModoSelecao, Sessao};
 use modelo::FaceParede;
 use slint::{
     ComponentHandle, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
@@ -464,6 +464,30 @@ pub fn ligar(ctx: &Ctx) {
                     }
                     Err(erro) => {
                         e.acervo.mensagem = format!("Não foi possível aplicar {nome}: {erro}");
+                        e.acervo.mensagem_aviso = true;
+                    }
+                }
+                atualizar(app, e);
+                crate::redesenhar(app, e);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_por_no_balde(move || {
+            ctx.com_estado_e_janela(|app, e: &mut Estado| {
+                let Some(id) = e.acervo.selecionado.clone() else {
+                    return;
+                };
+                let Some(acervo) = acervo_app::instalado() else {
+                    return;
+                };
+                let nome = acervo.item(&id).map(|i| i.nome.clone()).unwrap_or_default();
+                match e.projeto.sessao.por_acervo_no_balde(&acervo, &id) {
+                    // O material já está no balde: a tela fecha e a pessoa volta direto à peça.
+                    Ok(_) => e.acervo.fechar(),
+                    Err(erro) => {
+                        e.acervo.mensagem = format!("Não foi possível pôr {nome} no balde: {erro}");
                         e.acervo.mensagem_aviso = true;
                     }
                 }
@@ -1382,6 +1406,8 @@ fn espelhar(
     ui.set_mostra_aplicar(
         matches!(e.aba, Aba::Categoria(_)) && escolhido.is_some_and(|i| i.categoria.e_material()),
     );
+    // "Pôr no balde do Pintar" só com o Pintar ligado: o balde é do Pintar.
+    ui.set_mostra_balde(sessao.ferramenta() == Ferramenta::Pintar);
     // "Inserir no projeto" na aba dos objetos, com um objeto (do acervo ou da empresa) escolhido.
     ui.set_mostra_inserir(
         acervo_tela::pode_inserir_no_projeto(e.aba, escolhido.map(|i| i.categoria))
@@ -1798,5 +1824,33 @@ mod testes {
             e.em_voo.contains("item39"),
             "o que entrou na janela é pedido"
         );
+    }
+
+    #[test]
+    fn do_acervo_no_balde_fecha_a_tela_no_ok_e_avisa_no_erro() {
+        // Prova de fonte (P10, no molde de `painel_preenche_e_limpa_o_grupo_aberto`): o gancho chama a sessão, fecha a
+        // tela no Ok e avisa no Err; o Slint tem o botão do painel e o da tela, ligados ao gancho.
+        let codigo = include_str!("acervo_ui.rs");
+        let inicio = codigo
+            .find("ui.on_por_no_balde(")
+            .expect("o gancho on_por_no_balde existe");
+        let resto = &codigo[inicio..];
+        let corpo = &resto[..resto.find("\n        });\n").expect("fim do gancho")];
+        for trecho in [
+            "por_acervo_no_balde(&acervo, &id)",
+            "Ok(_) => e.acervo.fechar(),",
+            "Não foi possível pôr {nome} no balde: {erro}",
+            "e.acervo.mensagem_aviso = true;",
+        ] {
+            assert!(corpo.contains(trecho), "o gancho não tem `{trecho}`");
+        }
+        assert!(codigo.contains("ui.set_mostra_balde(sessao.ferramenta() == Ferramenta::Pintar);"));
+        let acervo_slint = include_str!("../ui/acervo.slint");
+        assert!(acervo_slint.contains("callback por-no-balde();"));
+        assert!(acervo_slint.contains("in property <bool> mostra-balde: false;"));
+        assert!(acervo_slint.contains("texto: \"Pôr no balde do Pintar\";"));
+        let decoracao_slint = include_str!("../ui/decoracao.slint");
+        assert!(decoracao_slint.contains("texto: \"Do acervo…\";"));
+        assert!(decoracao_slint.contains("clicado => { AcervoUi.abrir-tela(); }"));
     }
 }

@@ -4,6 +4,7 @@
 
 import { Paleta, Botao, Digitacao } from "estilo.slint";
 import { ListView } from "std-widgets.slint";
+import { AcervoUi } from "acervo.slint";
 
 // Uma linha da lista do Pintar (P9b): "Sem material" (`sem`, sem cor) ou um material do projeto; `ativo` marca o balde.
 export struct MaterialDoBaldeUi {
@@ -187,6 +188,10 @@ export component PainelDaDecoracao inherits VerticalLayout {
                         }
                     }
                 }
+            }
+            Botao {
+                texto: "Do acervo…";
+                clicado => { AcervoUi.abrir-tela(); }
             }
         }
         Text {

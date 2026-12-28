@@ -1568,6 +1568,8 @@ fn conferir_arco_em_retas(
     let angulo_inicial = angulo((inicio.0, inicio.1), centro);
     let total = varrido(angulo_inicial, angulo((e.fim.0, e.fim.1), centro), horario);
     let limite = total + folga_de_angulo(passo, raio);
+    // O ângulo de um passo do texto andado ao longo da curva.
+    let um_passo = passo as f64 / raio.max(1) as f64;
     let mut andado = 0.0;
     let mut anterior = inicio;
     let mut angulo_anterior = angulo_inicial;
@@ -1626,7 +1628,15 @@ fn conferir_arco_em_retas(
         }
         let z_no_angulo =
             |a: f64| inicio.2 as f64 + (e.fim.2 - inicio.2) as f64 * (a / total).clamp(0.0, 1.0);
-        let fora_do_z = |z: i64, a: f64| (z as f64 - z_no_angulo(a)).abs() > (2 * passo) as f64;
+        // O ângulo é o do ponto arredondado: até um passo ao longo da curva, o caminho pedido pode
+        // estar em outro Z, e vale a faixa entre os dois. Numa descida íngreme (3 µm de Z por µm
+        // andado) isso são 3 passos; numa rampa suave (0,04 µm por µm) não chega a um décimo de passo,
+        // e a folga continua a ser a dos 2 passos do próprio Z.
+        let fora_do_z = |z: i64, a: f64| {
+            let (z, folga) = (z as f64, (2 * passo) as f64);
+            let (antes, depois) = (z_no_angulo(a - um_passo), z_no_angulo(a + um_passo));
+            z < antes.min(depois) - folga || z > antes.max(depois) + folga
+        };
         if fora_do_z(meio.2, andado + avanco / 2.0) || fora_do_z(z, andado + avanco) {
             return Err(erro(format!(
                 "a ferramenta está a Z {} mm da chapa neste ponto da curva, e deveria descer por igual até {} mm",

@@ -643,6 +643,90 @@ proptest! {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Descida em curva feita com retas
+// ---------------------------------------------------------------------------------------------
+
+/// Um furo passante de 54,019 mm sozinho numa peça de 300 x 200 x 18, em retas e com 2 casas: a
+/// ferramenta desce 4,625 mm por passada em `rampa` mm de curva.
+fn furo_que_desce_em(rampa: f64) -> (Projeto, Perfil) {
+    let projeto = projeto_de_uma_peca(
+        vec![furo(150.0, 50.0, 54.019, 18.0, true)],
+        300.0,
+        200.0,
+        18.0,
+    );
+    let mut p = perfil(Caso {
+        origem: Canto::SuperiorDireito,
+        eixo: EixoDaMesa::Y,
+        zero_z: ZeroZ::TopoDaChapa,
+        arcos: ModoDosArcos::SoRetas,
+        casas: 2,
+    });
+    let corte = maquina(&mut p).corte.as_mut().expect("corte");
+    corte.comprimento_da_rampa = mm(rampa);
+    corte.passo_lateral = 10;
+    corte.area_da_peca_pequena = 0;
+    corte.sentido = fabricacao::maquina::SentidoDoCorte::Discordante;
+    (projeto, p)
+}
+
+/// Descida curta e íngreme: arredondar o X e o Y em meio passo muda o Z esperado em mais que o próprio
+/// arredondamento do Z. O programa está certo e tem de sair.
+#[test]
+fn descida_curta_e_ingreme_em_retas_tem_gcode_aceito() {
+    let (projeto, p) = furo_que_desce_em(1.435_540_714_152_700_1);
+    let s = gcode_do_projeto(&projeto, &p);
+    assert_eq!(codigos_do_gcode(&s), ["GC002"], "{:?}", s.verificacoes);
+}
+
+/// A folga da descida íngreme não esconde erro: o Z do ponto do meio da primeira descida, mexido, é
+/// recusado, em 0,10 mm na íngreme e já em 0,03 mm na suave.
+#[test]
+fn z_errado_no_meio_da_descida_em_retas_e_recusado() {
+    for (rampa, desvio) in [(1.435_540_714_152_700_1, 0.10), (120.0, 0.03)] {
+        let (projeto, p) = furo_que_desce_em(rampa);
+        let texto = texto_unico(&gcode_do_projeto(&projeto, &p));
+        let t = trajetorias_do_projeto(&projeto, &p);
+        let chapa = &t.plano.as_ref().expect("plano").chapas[0];
+        let linhas: Vec<&str> = texto.lines().collect();
+        let com_z = |z: &str| {
+            linhas
+                .iter()
+                .position(|l| l.starts_with("G1 ") && l.contains(z))
+                .expect("a linha da descida")
+        };
+        // Entre o ponto de partida, no topo, e o fim da descida, a 4,625 mm.
+        let (topo, fundo) = (com_z(" Z0.00 "), com_z(" Z-4.63 "));
+        assert!(fundo - topo >= 2, "a descida tem ponto no meio");
+        let meio = (topo + fundo) / 2;
+        let inicio = linhas[meio].find(" Z").expect("tem Z") + 2;
+        let fim = inicio + linhas[meio][inicio..].find(' ').expect("tem F");
+        let z: f64 = linhas[meio][inicio..fim].parse().expect("número");
+        let com_desvio = |d: f64| {
+            let nova = format!(
+                "{}{:.2}{}",
+                &linhas[meio][..inicio],
+                z + d,
+                &linhas[meio][fim..]
+            );
+            let mut l = linhas.clone();
+            l[meio] = &nova;
+            reler(&(l.join("\r\n") + "\r\n"), &t.chapas[0], chapa, &p)
+        };
+        assert!(com_desvio(0.0).is_ok(), "rampa {rampa}: sem desvio passa");
+        for d in [desvio, -desvio] {
+            let erros = com_desvio(d).err().unwrap_or_default();
+            assert!(
+                erros
+                    .iter()
+                    .any(|e| e.linha == meio + 1 && e.mensagem.contains("deveria descer por igual")),
+                "rampa {rampa}, desvio {d}: {erros:?}"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Os códigos
 // ---------------------------------------------------------------------------------------------
 

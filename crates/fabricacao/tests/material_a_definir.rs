@@ -8,7 +8,10 @@ use fabricacao::{
     Nivel, Perfil, Saidas, Verificacao, pecas_do_projeto, perfis_de_fabrica, saidas_bloqueadas,
     verificar, verificar_exportacao,
 };
-use modelo::{CODIGO_A_DEFINIR, Chapa, Id, Material, Medida, Movel, Projeto, TipoMaterial};
+use modelo::{
+    CODIGO_A_DEFINIR, CODIGO_A_DEFINIR_DESENHO, Chapa, Id, Material, Medida, Movel, Projeto,
+    TipoMaterial,
+};
 
 fn perfil() -> Perfil {
     perfis_de_fabrica().remove(0)
@@ -215,4 +218,25 @@ fn mesmo_projeto_sem_a_marca_exporta_e_so_o_fb026_some() {
         "{:?}",
         s.pode_exportar(&e.projeto)
     );
+}
+
+#[test]
+fn marca_do_desenho_trava_com_fb026_e_some_com_material_comum() {
+    let mut e = comum::exemplo();
+    let aereo = chapas_do(&e.projeto, "Aéreo");
+    trocar_material(&mut e.projeto, CODIGO_A_DEFINIR_DESENHO, &aereo);
+
+    let v = verificar_projeto(&e.projeto);
+    let achados = fb026(&v);
+    assert_eq!(achados.len(), 1, "{v:?}");
+    assert_eq!(achados[0].nivel, Nivel::Erro);
+    assert_eq!(achados[0].bloqueia, Saidas::TODAS);
+    assert_eq!(
+        saidas_bloqueadas(std::slice::from_ref(achados[0])),
+        Saidas::TODAS
+    );
+
+    trocar_material(&mut e.projeto, "MDF-X", &aereo);
+    let sem_marca = verificar_projeto(&e.projeto);
+    assert!(fb026(&sem_marca).is_empty(), "{sem_marca:?}");
 }

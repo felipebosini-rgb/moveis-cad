@@ -1,0 +1,251 @@
+"""Testes do testar.py: só biblioteca padrão. Nenhum teste chama o cargo nem o git.
+
+Rodar a partir da raiz do repositório:
+  python3 -I -m unittest discover -s scripts/testar -p "test_*.py"
+
+Os testes de afetados() usam pacotes inventados (base, meio, topo, prova, fora, leitor, openskp) e
+textos inventados no lugar dos .rs.
+"""
+
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).with_name("testar.py")
+
+
+def carregar_modulo_script():
+    spec = importlib.util.spec_from_file_location("testar", SCRIPT)
+    modulo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modulo)
+    return modulo
+
+
+testar = carregar_modulo_script()
+
+
+def pacote(nome, pasta, deps=(), alvos=()):
+    return testar.Pacote(nome, pasta, "1.0.0", tuple(deps), tuple(alvos))
+
+
+def pacotes_de_exemplo():
+    return [
+        pacote("base", "crates/base"),
+        pacote("meio", "crates/meio", deps=[("base", "normal")]),
+        pacote("topo", "crates/topo", deps=[("meio", "normal")]),
+        pacote("prova", "crates/prova", deps=[("base", "dev")]),
+        pacote("fora", "crates/fora", deps=[("prova", "normal")]),
+        pacote("leitor", "crates/leitor"),
+        pacote("openskp", "third_party/openskp"),
+    ]
+
+
+TEXTOS_DE_EXEMPLO = {
+    "base": "fn base() {}",
+    "meio": "fn meio() {}",
+    "topo": 'let manual = "docs/manual.md";',
+    "prova": "",
+    "fora": "",
+    "leitor": 'let dados = "../meio/tests/dados";',
+    "openskp": "",
+}
+
+
+def le_texto_de(textos):
+    return lambda nome: textos.get(nome, "")
+
+
+def afetados_de_exemplo(arquivos, textos=None):
+    return testar.afetados(
+        arquivos,
+        pacotes_de_exemplo(),
+        le_texto_de(TEXTOS_DE_EXEMPLO if textos is None else textos),
+    )
+
+
+class AfetadosTeste(unittest.TestCase):
+    def test_mudanca_na_base_inclui_normais_e_dev_mas_nao_o_que_depende_do_dev(self):
+        self.assertEqual(
+            afetados_de_exemplo(["crates/base/src/lib.rs"]),
+            ["base", "meio", "prova", "topo"],
+        )
+
+    def test_mudanca_no_meio_inclui_quem_le_a_pasta_dele(self):
+        self.assertEqual(afetados_de_exemplo(["crates/meio/x.rs"]), ["leitor", "meio", "topo"])
+
+    def test_cargo_lock_muda_tudo_menos_openskp(self):
+        self.assertEqual(
+            afetados_de_exemplo(["Cargo.lock"]),
+            ["base", "fora", "leitor", "meio", "prova", "topo"],
+        )
+
+    def test_openskp_entra_quando_o_arquivo_dele_muda(self):
+        self.assertIn("openskp", afetados_de_exemplo(["third_party/openskp/src/lib.rs"]))
+
+    def test_openskp_nao_entra_por_citacao_nem_por_cargo_lock(self):
+        textos = dict(TEXTOS_DE_EXEMPLO, openskp="manual.md")
+        self.assertNotIn("openskp", afetados_de_exemplo(["Cargo.lock"], textos))
+        self.assertNotIn("openskp", afetados_de_exemplo(["docs/manual.md"], textos))
+
+    def test_arquivo_de_docs_citado_no_texto_marca_so_quem_cita(self):
+        self.assertEqual(afetados_de_exemplo(["docs/manual.md"]), ["topo"])
+
+    def test_arquivo_de_docs_sem_citacao_nao_afeta_nada(self):
+        self.assertEqual(afetados_de_exemplo(["docs/outro.md"]), [])
+
+    def test_primeira_pasta_citada_no_texto_marca_pacote_mas_nao_dispara_leitores(self):
+        textos = dict(TEXTOS_DE_EXEMPLO, meio='let p = "../../../acervo/LICENCAS/Y.txt";')
+        self.assertEqual(
+            afetados_de_exemplo(["acervo/LICENCAS/X.txt"], textos),
+            ["meio", "topo"],
+        )
+
+    def test_lista_vazia_nao_afeta_nada(self):
+        self.assertEqual(afetados_de_exemplo([]), [])
+
+    def test_pasta_mais_longa_vence_quando_uma_e_prefixo_da_outra(self):
+        pacotes = [
+            pacote("croqui", "crates/croqui"),
+            pacote("croqui_movel", "crates/croqui_movel"),
+        ]
+        resultado = testar.afetados(["crates/croqui_movel/a.rs"], pacotes, le_texto_de({}))
+        self.assertEqual(resultado, ["croqui_movel"])
+
+    def test_comentario_com_caminho_nao_conta_como_leitura(self):
+        textos = dict(TEXTOS_DE_EXEMPLO, leitor='// "../meio/"\nlet x = 1;')
+        sem = {nome: testar.sem_comentarios(texto) for nome, texto in textos.items()}
+        self.assertEqual(testar.afetados(["crates/meio/x.rs"], pacotes_de_exemplo(), le_texto_de(sem)), ["meio", "topo"])
+
+    def test_comentario_com_barras_tripas_tambem_sai(self):
+        texto = '   /// caminho "../meio/x"\n//! "../meio/y"\nlet a = "../meio/z";'
+        self.assertEqual(testar.sem_comentarios(texto), 'let a = "../meio/z";')
+
+    def test_cargo_toml_de_um_pacote_muda_so_o_pacote(self):
+        self.assertEqual(afetados_de_exemplo(["crates/topo/Cargo.toml"]), ["topo"])
+
+    def test_arquivo_novo_dentro_de_pasta_de_pacote_conta(self):
+        self.assertEqual(afetados_de_exemplo(["crates/topo/tests/novo.rs"]), ["topo"])
+
+
+class MetadataTeste(unittest.TestCase):
+    def test_dependencias_internas_com_tipo_e_auto_dependencia_ignorada(self):
+        raiz = Path("/raiz")
+        meta = {
+            "packages": [
+                {
+                    "name": "a",
+                    "version": "1.2.3",
+                    "manifest_path": "/raiz/crates/a/Cargo.toml",
+                    "targets": [{"name": "a", "kind": ["lib"]}],
+                    "dependencies": [
+                        {"name": "a", "path": "/raiz/crates/a", "kind": "dev"},
+                        {"name": "b", "path": "/raiz/crates/b", "kind": None},
+                        {"name": "c", "path": "/raiz/crates/c", "kind": "build"},
+                        {"name": "d", "path": "/raiz/crates/d", "kind": "dev"},
+                        {"name": "externo", "path": None, "kind": None},
+                    ],
+                },
+                {
+                    "name": "b",
+                    "version": "1.0.0",
+                    "manifest_path": "/raiz/crates/b/Cargo.toml",
+                    "targets": [{"name": "b", "kind": ["lib"]}],
+                    "dependencies": [],
+                },
+                {
+                    "name": "c",
+                    "version": "1.0.0",
+                    "manifest_path": "/raiz/crates/c/Cargo.toml",
+                    "targets": [{"name": "c", "kind": ["lib"]}],
+                    "dependencies": [],
+                },
+                {
+                    "name": "d",
+                    "version": "1.0.0",
+                    "manifest_path": "/raiz/crates/d/Cargo.toml",
+                    "targets": [{"name": "d", "kind": ["lib"]}],
+                    "dependencies": [],
+                },
+            ]
+        }
+        pacotes = {p.nome: p for p in testar.pacotes_do_metadata(meta, raiz)}
+        self.assertEqual(pacotes["a"].pasta, "crates/a")
+        self.assertEqual(pacotes["a"].versao, "1.2.3")
+        self.assertEqual(pacotes["a"].dependencias, (("b", "normal"), ("c", "normal"), ("d", "dev")))
+        self.assertEqual(pacotes["a"].alvos, (testar.Alvo("a", ("lib",)),))
+
+
+class ContarEFalharTeste(unittest.TestCase):
+    def test_soma_de_duas_linhas_de_resultado(self):
+        saida = (
+            "test result: ok. 10 passed; 1 failed; 2 ignored; 0 measured; 0 filtered out\n"
+            "test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out\n"
+        )
+        contagem = testar.contar_resultados(saida)
+        self.assertEqual((contagem.passaram, contagem.falharam, contagem.ignorados), (14, 1, 3))
+
+    def test_saida_sem_linha_de_resultado_da_zero(self):
+        contagem = testar.contar_resultados("erro qualquer\n")
+        self.assertEqual((contagem.passaram, contagem.falharam, contagem.ignorados), (0, 0, 0))
+
+    def test_nomes_que_falharam_inclui_should_panic(self):
+        saida = (
+            "test modulo::a ... ok\n"
+            "test modulo::b ... FAILED\n"
+            "test x - should panic ... FAILED\n"
+            "test c ... ok\n"
+        )
+        self.assertEqual(testar.nomes_que_falharam(saida), ["modulo::b", "x"])
+
+
+class TemposETempoTeste(unittest.TestCase):
+    def test_tempos_invalidos_viram_vazio(self):
+        with tempfile.TemporaryDirectory() as pasta:
+            caminho = Path(pasta) / "tempos.json"
+            caminho.write_text("{isto não é json", encoding="utf-8")
+            self.assertEqual(testar.ler_tempos(caminho), {})
+
+    def test_tempos_que_nao_sao_objeto_viram_vazio(self):
+        with tempfile.TemporaryDirectory() as pasta:
+            caminho = Path(pasta) / "tempos.json"
+            caminho.write_text(json.dumps([1, 2]), encoding="utf-8")
+            self.assertEqual(testar.ler_tempos(caminho), {})
+
+    def test_arquivo_ausente_vira_vazio(self):
+        self.assertEqual(testar.ler_tempos(Path("/nao/existe/tempos.json")), {})
+
+    def test_formatacao_de_numeros_e_tempo(self):
+        self.assertEqual(testar.formatar_inteiro(14307), "14.307")
+        self.assertEqual(testar.formatar_minutos(12.4 * 60), "12,4 min")
+        self.assertEqual(testar.formatar_segundos(12.34), "12,3")
+
+    def test_fila_mais_demorado_primeiro_e_pesados_antes_dos_sem_registro(self):
+        programas = [
+            testar.Programa("a", "x", ("lib",), "/e/a", "/r/a", "1.0.0"),
+            testar.Programa("b", "y", ("test",), "/e/b", "/r/b", "1.0.0"),
+            testar.Programa("c", "z", ("test",), "/e/c", "/r/c", "1.0.0"),
+        ]
+        tempos = {"a::x": 1.0}
+        pesados = {("c", "z")}
+        ordem = [p.chave for p in testar.ordenar_fila(programas, tempos, pesados)]
+        self.assertEqual(ordem, ["a::x", "c::z", "b::y"])
+
+    def test_comando_para_repetir_conforme_o_tipo_do_alvo(self):
+        self.assertEqual(
+            testar.comando_para_repetir("editor", "importacao", ("test",)),
+            "cargo test -p editor --locked --test importacao",
+        )
+        self.assertEqual(
+            testar.comando_para_repetir("modelo", "modelo", ("lib",)),
+            "cargo test -p modelo --locked --lib",
+        )
+        self.assertEqual(
+            testar.comando_para_repetir("app", "axiordos-arq", ("bin",)),
+            "cargo test -p app --locked --bin axiordos-arq",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

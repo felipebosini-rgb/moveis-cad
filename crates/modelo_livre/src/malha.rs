@@ -90,9 +90,10 @@ pub fn malha_do_modelo(objeto: &ModeloLivre) -> MalhaLivre {
     let mut c = Construtor::default();
     let faces = modelo.world_faces();
     let contornos = arestas_dos_contornos(&faces);
-    let com_projeto = faces.iter().any(|f| veio::e_face_do_projeto(modelo, f));
+    let nomes = veio::nomes_do_projeto(modelo, &faces);
+    let com_projeto = faces.iter().any(|f| veio::e_face_do_projeto(&nomes, f));
     let referenciais = if com_projeto {
-        veio::referenciais(modelo, &faces)
+        veio::referenciais(modelo, &faces, &nomes)
     } else {
         Vec::new()
     };

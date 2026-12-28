@@ -628,3 +628,61 @@ fn cilindro_movido_mantem_o_veio_da_lateral() {
         }
     }
 }
+
+/// Casco convexo de 600 lados: 599 lados num arco de círculo (raio 300 mm) e um lado reto de 500 mm (a corda, em
+/// X fixo). Com mais de 512 lados, a amostra de `retangulos` podia perder o lado reto; ele tem de ficar sempre,
+/// porque é o lado mais comprido do casco. A corda tem de ficar com v constante (u corre ao longo dela).
+#[test]
+fn casco_de_600_lados_tem_u_no_lado_reto_de_500() {
+    // Segmento maior que meio círculo: a corda fica em x = xc, e o arco passa pelo lado de x negativo. Assim o
+    // ponto mais à esquerda do casco é do arco, e a corda não cai na ponta da lista (que a amostra sempre pega).
+    let r = 0.3_f64;
+    let xc = (r * r - 0.25 * 0.25).sqrt();
+    let inicio = 0.25_f64.atan2(xc);
+    let fim = std::f64::consts::TAU - inicio;
+    let ultimo = 599;
+    let pontos: Vec<DVec3> = (0..=ultimo)
+        .map(|i| {
+            let a = inicio + (fim - inicio) * i as f64 / ultimo as f64;
+            p(r * a.cos(), r * a.sin(), 0.0)
+        })
+        .collect();
+    assert_eq!(pontos.len(), 600);
+    // Nos dois sentidos de traçado: o sentido muda a ordem do casco, e com ela a amostra de `retangulos`.
+    for invertido in [false, true] {
+        let mut ordem: Vec<DVec3> = pontos.clone();
+        if invertido {
+            ordem.reverse();
+        }
+        let mut m = ModeloLivre::novo();
+        for k in 0..ordem.len() {
+            let proximo = ordem[(k + 1) % ordem.len()];
+            desenho::desenhar_linha(&mut m, None, ordem[k], proximo, None).expect("a linha entra");
+        }
+        let face = face_virada_para(&m, DVec3::Z);
+        pintar_ids(&mut m, &[face]);
+        conferir_corda_de_600(&m, xc, invertido);
+    }
+}
+
+fn conferir_corda_de_600(m: &ModeloLivre, xc: f64, invertido: bool) {
+    let malha = malha_do_modelo(m);
+    let uv_do_canto = |alvo: DVec3| {
+        (0..malha.triangulos.len())
+            .flat_map(|i| (0..3).map(move |k| (i, k)))
+            .find(|&(i, k)| (ponto_mm(&malha, i, k) - alvo * 1000.0).length() < 1e-3)
+            .map(|(i, k)| uv(&malha, i, k))
+            .expect("o canto está na malha")
+    };
+    let [ua, va] = uv_do_canto(p(xc, -0.25, 0.0));
+    let [ub, vb] = uv_do_canto(p(xc, 0.25, 0.0));
+    let angulo_max = 0.01_f64.to_radians().tan();
+    assert!(
+        (vb - va).abs() < 500.0 * angulo_max,
+        "a corda não está alinhada com u (invertido {invertido}): v {va} e {vb}"
+    );
+    assert!(
+        ((ub - ua).abs() - 500.0).abs() < TOL,
+        "u ao longo da corda (invertido {invertido}): {ua} e {ub}"
+    );
+}

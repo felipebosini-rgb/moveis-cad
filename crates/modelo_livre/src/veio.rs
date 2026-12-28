@@ -85,11 +85,15 @@ type Chave = (Option<Id>, Id, Id);
 /// Um referencial por face, na mesma ordem de `faces`. `None` para face sem material do projeto, ou sem área.
 /// Face com id que divide aresta macia com outra face do projeto (mesmo material, mesmo grupo) forma uma superfície:
 /// as facetas são desenroladas a partir da de maior área. Face sem id, ou sem vizinha, é sozinha.
-pub(crate) fn referenciais(modelo: &Model, faces: &[WFace]) -> Vec<Option<Referencial>> {
+pub(crate) fn referenciais(
+    modelo: &Model,
+    faces: &[WFace],
+    nomes: &BTreeMap<&str, bool>,
+) -> Vec<Option<Referencial>> {
     let planas: Vec<Option<Plana>> = faces
         .iter()
         .map(|f| {
-            if e_face_do_projeto(modelo, f) {
+            if e_face_do_projeto(nomes, f) {
                 plana(f)
             } else {
                 None
@@ -117,11 +121,24 @@ pub(crate) fn referenciais(modelo: &Model, faces: &[WFace]) -> Vec<Option<Refere
     saida
 }
 
-/// A face cita um material do projeto que existe na tabela do modelo (ver `modelo::material_do_projeto_pelo_nome`).
-pub(crate) fn e_face_do_projeto(modelo: &Model, face: &WFace) -> bool {
-    face.material.as_deref().is_some_and(|nome| {
-        modelo.find_material(nome).is_some() && material_do_projeto_pelo_nome(nome).is_some()
-    })
+/// Por nome de material das faces: `true` se o nome existe na tabela do modelo e é do projeto (ver
+/// `modelo::material_do_projeto_pelo_nome`). Cada nome é interpretado uma vez, não por face.
+pub(crate) fn nomes_do_projeto<'a>(modelo: &Model, faces: &'a [WFace]) -> BTreeMap<&'a str, bool> {
+    let mut nomes = BTreeMap::new();
+    for nome in faces.iter().filter_map(|f| f.material.as_deref()) {
+        nomes.entry(nome).or_insert_with(|| {
+            modelo.find_material(nome).is_some() && material_do_projeto_pelo_nome(nome).is_some()
+        });
+    }
+    nomes
+}
+
+/// A face cita um material do projeto que existe na tabela do modelo (ver [`nomes_do_projeto`]).
+pub(crate) fn e_face_do_projeto(nomes: &BTreeMap<&str, bool>, face: &WFace) -> bool {
+    face.material
+        .as_deref()
+        .and_then(|nome| nomes.get(nome).copied())
+        .unwrap_or(false)
 }
 
 /// O referencial de uma face plana (ver a especificação do P8a): o lado mais comprido, o casco, o retângulo de
@@ -273,11 +290,22 @@ fn casco(mut pontos: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
 }
 
 /// O retângulo de cada lado do casco (com um lado nessa direção). Casco com mais de 512 lados: 512 igualmente
-/// espaçados.
+/// espaçados, e o lado mais comprido sempre (ele pesa mais no veio do que qualquer amostra).
 fn retangulos(casco: &[[f64; 2]]) -> Vec<Retangulo> {
     let n = casco.len();
     let indices: Vec<usize> = if n > LADOS_MAXIMOS {
-        (0..LADOS_MAXIMOS).map(|i| i * n / LADOS_MAXIMOS).collect()
+        let comprimento = |i: usize| {
+            let (a, b) = (casco[i], casco[(i + 1) % n]);
+            (b[0] - a[0]).hypot(b[1] - a[1])
+        };
+        let mut amostra: Vec<usize> = (0..LADOS_MAXIMOS).map(|i| i * n / LADOS_MAXIMOS).collect();
+        let mais_longo = (0..n)
+            .max_by(|&a, &b| comprimento(a).total_cmp(&comprimento(b)))
+            .unwrap_or(0);
+        if let Err(posicao) = amostra.binary_search(&mais_longo) {
+            amostra.insert(posicao, mais_longo);
+        }
+        amostra
     } else {
         (0..n).collect()
     };

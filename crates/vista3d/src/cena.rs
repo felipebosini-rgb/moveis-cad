@@ -2895,22 +2895,21 @@ impl CenaVista {
                 transformar_malha(&malha.malha, &posicao_do_modelo_livre(projeto, objeto));
             // Aparência que vem de um material do projeto que ainda existe: a do catálogo, a mesma da chapa
             // (`por_material`). Material apagado ou sem referência: vale a aparência de reserva da malha.
-            let resolvidos: Vec<Option<Id<Material>>> = (0..malha.aparencias.len())
-                .map(|i| {
-                    malha
-                        .do_projeto
-                        .get(i)
-                        .copied()
-                        .flatten()
-                        .filter(|id| projeto.obter(*id).is_some())
-                })
-                .collect();
+            // A cor do material é calculada uma vez por aparência local (não por triângulo).
+            let resolvidos: Vec<Option<(Id<Material>, [u8; 4])>> =
+                (0..malha.aparencias.len())
+                    .map(|i| {
+                        malha.do_projeto.get(i).copied().flatten().and_then(|id| {
+                            projeto.obter(id).map(|m| (id, cor_do_material(Some(m))))
+                        })
+                    })
+                    .collect();
             let base: Vec<IdAparencia> = malha
                 .aparencias
                 .iter()
                 .zip(&resolvidos)
                 .map(|(a, r)| match r {
-                    Some(id) => *por_material.entry(Some(*id)).or_insert_with(|| {
+                    Some((id, _)) => *por_material.entry(Some(*id)).or_insert_with(|| {
                         let ap =
                             aparencia_do_material(&mut cena, projeto.obter(*id), imagens, chaves);
                         cena.adicionar_aparencia(ap)
@@ -2923,8 +2922,8 @@ impl CenaVista {
                 if *ap > 0 {
                     let local = *ap as usize - 1;
                     let do_material = resolvidos.get(local).copied().flatten();
-                    if let (Some(id), Some(c)) = (do_material, mundo.cores.get_mut(i)) {
-                        *c = cor_do_material(projeto.obter(id));
+                    if let (Some((_, cor)), Some(c)) = (do_material, mundo.cores.get_mut(i)) {
+                        *c = cor;
                     }
                     *ap = base.get(local).copied().unwrap_or(0);
                 }

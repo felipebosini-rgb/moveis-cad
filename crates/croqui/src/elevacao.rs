@@ -1562,6 +1562,22 @@ pub fn inserir_ponto_com(
     canto: Canto,
     altura: Option<f64>,
 ) -> Result<(Id<Ponto>, Registro), String> {
+    inserir_ponto_com_cano(projeto, nivel, alvo, tipo, distancia, canto, altura, &[])
+}
+
+/// [`inserir_ponto_com`] que grava também o caminho da tubulação, numa transação só ("Colocar
+/// ponto"). O caminho é conferido como em [`definir_cano_do_ponto`]: se não serve, nada é gravado.
+#[allow(clippy::too_many_arguments)]
+pub fn inserir_ponto_com_cano(
+    projeto: &mut Projeto,
+    nivel: Id<Nivel>,
+    alvo: &AlvoDaFace,
+    tipo: TipoDePonto,
+    distancia: f64,
+    canto: Canto,
+    altura: Option<f64>,
+    cano: &[CaminhoNaFace],
+) -> Result<(Id<Ponto>, Registro), String> {
     tipo_de_parede(tipo)?;
     let fa = face(projeto, nivel, alvo)?;
     conferir_distancia_na_face(distancia, fa.largura)?;
@@ -1571,6 +1587,7 @@ pub fn inserir_ponto_com(
     if let Some(h) = altura {
         conferir("A altura", h, (0.0, pw.altura))?;
     }
+    let gravado = cano_para_gravar(cano, pw.crescente)?;
     let ponto = Ponto {
         tipo,
         apoio: ApoioDoPonto::Parede {
@@ -1579,7 +1596,7 @@ pub fn inserir_ponto_com(
             lado_referencia: pw.referencia,
         },
         altura,
-        cano: Vec::new(),
+        cano: gravado,
         circuito: None,
         observacao: String::new(),
         fase: Fase::Existente,
@@ -1956,6 +1973,30 @@ pub fn faixas_do_ponto(face: &Face, ponto: &PontoDaFace) -> FaixasDoPonto {
     )
 }
 
+/// O caminho da face como o `modelo` grava, numa parede de `crescente`: põe em ordem, troca o lado
+/// de quem olha pelo sentido da parede e confere com `motivo_de_cano_invalido` (a frase dela, com a
+/// primeira letra maiúscula e ponto final).
+fn cano_para_gravar(cano: &[CaminhoNaFace], crescente: bool) -> Result<Vec<CaminhoDoCano>, String> {
+    let mut ordenado = cano.to_vec();
+    ordenar_caminhos(&mut ordenado);
+    let gravado: Vec<CaminhoDoCano> = ordenado
+        .iter()
+        .map(|c| CaminhoDoCano {
+            trechos: c
+                .iter()
+                .map(|t| TrechoDoCano {
+                    sentido: na_parede(t.lado, crescente),
+                    comprimento: t.comprimento,
+                })
+                .collect(),
+        })
+        .collect();
+    if let Some(motivo) = motivo_de_cano_invalido(&gravado) {
+        return Err(frase_do_motivo(motivo));
+    }
+    Ok(gravado)
+}
+
 /// Grava o caminho da tubulação do ponto de parede `id`, como a face `alvo` o mostra (por quem
 /// olha). Os caminhos vão para a ordem de cima, baixo, esquerda e direita. Lista vazia tira o
 /// caminho. Caminho que passa da face não é recusado. Uma transação, "Tubulação do ponto".
@@ -1986,26 +2027,10 @@ pub fn definir_cano_do_ponto(
         .map(|w| w.crescente)
         .ok_or_else(neste_lado)?;
 
-    let mut ordenado = cano.to_vec();
-    ordenar_caminhos(&mut ordenado);
-    let gravado: Vec<CaminhoDoCano> = ordenado
-        .iter()
-        .map(|c| CaminhoDoCano {
-            trechos: c
-                .iter()
-                .map(|t| TrechoDoCano {
-                    sentido: na_parede(t.lado, crescente),
-                    comprimento: t.comprimento,
-                })
-                .collect(),
-        })
-        .collect();
-    if let Some(motivo) = motivo_de_cano_invalido(&gravado) {
-        return Err(frase_do_motivo(motivo));
-    }
+    let gravado = cano_para_gravar(cano, crescente)?;
     let mut hoje = caminhos_na_face(&atual.cano, crescente);
     ordenar_caminhos(&mut hoje);
-    if hoje == ordenado {
+    if hoje == caminhos_na_face(&gravado, crescente) {
         return Err("A tubulação já é essa.".to_owned());
     }
     let (_, registro) = projeto

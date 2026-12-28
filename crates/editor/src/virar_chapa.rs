@@ -345,7 +345,7 @@ pub(crate) fn conta_da_linha(
 }
 
 /// A chapa sugerida para a placa: o material (do projeto, se a pintura bate; senão provisório), o veio e a posição.
-/// Não checa os limites da empresa (`conta_da_linha` checa antes).
+/// Não checa os limites da empresa (`conta_da_linha` checa depois).
 fn chapa_da_placa(projeto: &Projeto, placa: &PlacaPlana) -> Result<ChapaSugerida, String> {
     let Some((espessura, comprimento, largura)) = medidas_da_placa(placa) else {
         return Err("é grande demais".to_string());

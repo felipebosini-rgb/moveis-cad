@@ -918,8 +918,39 @@ fn placa_em_seis_tiras_com_a_veio_nao_corre_no_comprimento() {
     );
 }
 
+#[test]
+fn placa_em_seis_tiras_embaixo_com_a_sem_pintura_em_cima_veio_nao_corre_no_comprimento() {
+    let mut m = ModeloLivre::novo();
+    desenha_caixa(&mut m, [100.0, 200.0, 300.0], [600.0, 400.0, 18.0]);
+    // Cinco linhas de y 200 a 600, em x = 200, 300, 400, 500 e 600 mm, na face de baixo (z = 300): seis tiras de
+    // 100 × 400. A face de cima fica sem pintura.
+    for x in [200.0, 300.0, 400.0, 500.0, 600.0] {
+        desenho::desenhar_linha(&mut m, None, pm(x, 200.0, 300.0), pm(x, 600.0, 300.0), None)
+            .expect("linha da tira de baixo");
+    }
+    let tiras = faces_viradas(&m, -DVec3::Z);
+    assert_eq!(tiras.len(), 6, "seis tiras embaixo");
+    assert_eq!(
+        faces_viradas(&m, DVec3::Z).len(),
+        1,
+        "a face de cima sem divisão"
+    );
+    pinta(&mut m, &tiras, &tinta());
+    let pl = placa_unica(&m);
+    let pintura = pl.pintura.clone().expect("A nas tiras de baixo");
+    assert_eq!(
+        pintura.material,
+        nome_de(&m, tiras[0]),
+        "a pintura é a das tiras"
+    );
+    assert!(
+        !pintura.veio_no_comprimento,
+        "o veio das tiras corre nos 400, e a pintura vem só do lado de baixo"
+    );
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
-// V1b, item 0: duas lacunas do V1a.
+// Placa em pé com a espessura em Y, e placa de 20 tiras em cima e embaixo.
 
 /// Retângulo no plano x–z, em y = `y_mm` (x e z em mm): a face que `puxa` a espessura em Y.
 fn retangulo_xz_mm(m: &mut ModeloLivre, x0: f64, x1: f64, z0: f64, z1: f64, y_mm: f64) -> u32 {

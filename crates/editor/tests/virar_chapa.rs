@@ -972,6 +972,30 @@ fn material_a_definir_pintado_e_provisoria() {
 }
 
 #[test]
+fn caixa_sem_pintura_e_provisoria_e_deixa_de_ser_ao_trocar_por_chapa_do_projeto() {
+    let (p, ids) = projeto_com(vec![chapa("Chapa 18", Medida::de_decimos(180), false)]);
+    let m = caixa(600.0, 400.0, 18.0);
+    let (s, id) = sessao_do_objeto(p.clone(), &m, Transformacao::identidade());
+    let mut conv = s.preparar_virar_chapa(id, None).expect("prepara");
+    assert_eq!(conv.provisorias(), 1, "sem pintura, a chapa é provisória");
+    assert!(
+        conv.trocar_material(&p, 0, Some(ids[0])),
+        "chapa de 18 serve"
+    );
+    assert_eq!(
+        conv.provisorias(),
+        0,
+        "a chapa do projeto não fica 'a definir'"
+    );
+    assert!(conv.trocar_material(&p, 0, None), "volta à sugestão");
+    assert_eq!(
+        conv.provisorias(),
+        1,
+        "de volta à sugestão, provisória de novo"
+    );
+}
+
+#[test]
 fn escolha_por_instancia_sai_travada_e_so_vertice_nao_escolhe_nada() {
     let mut m = ModeloLivre::novo();
     let instancia = modelo_livre::casos::componente_solto(&mut m, DVec3::new(2.0, 0.0, 0.0));

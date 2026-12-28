@@ -33,7 +33,7 @@ const AFASTADO_MINIMO_M: f64 = 1e-3;
 const QUADRADA_M: f64 = 1e-6;
 /// Diferença (m) entre dois lados do contorno abaixo da qual vale o de menor par de ids.
 const EMPATE_LADO_M: f64 = 1e-9;
-/// Diferença relativa abaixo da qual o grupo de direção que apareceu primeiro continua valendo.
+/// Diferença relativa de área abaixo da qual dois grupos de direção empatam; entre eles, vale o mais próximo de `cima`.
 const EMPATE_DIRECAO: f64 = 1e-6;
 /// Diferença de |normal·cima| abaixo da qual vale a direção que apareceu primeiro.
 const EMPATE_COSSENO: f64 = 1e-6;
@@ -333,7 +333,7 @@ fn conta(
         })
         .ok_or(MotivoDeFicar::Recortada)?;
 
-    // Pintura: a de cada lado é a de maior área nele; entre os lados, vale a de maior área (empate: a principal).
+    // Pintura: o material de maior área somada nas duas faces grandes (empate: o de maior área na principal).
     let escolha = material_da_chapa(&da_principal, &da_verso);
     let pintura = escolha.map(|(nome, na_principal)| {
         let lado = if na_principal {
@@ -578,8 +578,8 @@ fn material_da_chapa(principal: &[&FaceDaPeca], verso: &[&FaceDaPeca]) -> Option
     let (nome, _, _) = melhor?;
     let area_verso = no_verso.get(nome).copied().unwrap_or(0.0);
     let area_principal = na_principal.get(nome).copied().unwrap_or(0.0);
-    let no_comprimento_da_principal = area_verso <= area_principal + EMPATE_LADO_M2;
-    Some((nome.to_string(), no_comprimento_da_principal))
+    let veio_da_principal = area_verso <= area_principal + EMPATE_LADO_M2;
+    Some((nome.to_string(), veio_da_principal))
 }
 
 /// O veio corre no comprimento se, na maior face do lado com essa pintura, `|d·comprimento| ≥ |d·largura|`. Face sem

@@ -167,7 +167,7 @@ pub fn uso_no_programa() -> Vec<UsoNoPrograma> {
         uso(
             "metálico e rugosidade (metallicRoughnessTexture)",
             false,
-            "não lido pelo importador; o programa usa rugosidade fixa (RUGOSIDADE_PADRAO_DECORACAO em crates/vista3d/src/cena.rs); sai do GLB",
+            "não lido pelo importador; o programa usa rugosidade fixa (RUGOSIDADE_PADRAO_DECORACAO em crates/vista3d/src/cena/tipos.rs); sai do GLB",
         ),
         uso(
             "emissão (emissiveTexture)",
@@ -319,7 +319,10 @@ mod testes {
             ("crates/importador/src/gltf.rs", "base_color_texture"),
             ("crates/importador/src/gltf.rs", "base_color_factor"),
             ("crates/importador/src/escrita_glb.rs", "base_color_texture"),
-            ("crates/vista3d/src/cena.rs", "RUGOSIDADE_PADRAO_DECORACAO"),
+            (
+                "crates/vista3d/src/cena/tipos.rs",
+                "RUGOSIDADE_PADRAO_DECORACAO",
+            ),
             ("crates/vista3d/src/cena.rs", "textura_cor_base"),
         ];
         for (arquivo, trecho) in provas {

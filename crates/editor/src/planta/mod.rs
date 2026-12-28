@@ -60,12 +60,14 @@ mod alcas;
 mod comandos;
 pub(crate) mod construcao;
 mod entrada;
+mod mover_ponto;
 pub(crate) mod objeto_do_modelo;
 mod selecionar;
 
 use cad2d::comandos::MemoriaDosComandos;
 use cad2d::selecao::Selecao;
-use modelo::{Ambiente, Desenho2D, Entidade2D, Id, Nivel, Ponto2D};
+use cad2d::vistas::Escopo;
+use modelo::{Ambiente, ApoioDoPonto, Desenho2D, Entidade2D, Id, Nivel, Ponto, Ponto2D};
 
 pub use alvo::AlvoDaEdicao;
 pub use ferramentas::Ferramenta2D;
@@ -120,6 +122,18 @@ enum Gesto {
     Alca {
         alca: cad2d::edicao::AlcaDeEntidade,
         destino: Ponto2D,
+    },
+    /// Apertado sobre o ponto de instalação selecionado: vira arrasto (ou clique, se não andar).
+    /// `atual` é o cursor com o ORTO; `escopo` é a vista em que o arrasto começou.
+    PontoDoModelo {
+        ponto: Id<Ponto>,
+        /// O apoio do ponto quando o arrasto começou: se ele mudou no meio, soltar não move.
+        apoio: ApoioDoPonto,
+        inicio_px: PontoDaTela,
+        inicio: Ponto2D,
+        atual: Ponto2D,
+        arrastou: bool,
+        escopo: Escopo,
     },
 }
 

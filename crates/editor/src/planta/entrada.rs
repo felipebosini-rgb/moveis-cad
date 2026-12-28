@@ -161,6 +161,29 @@ impl Planta {
                 let (p, _, _) = self.resolver_ponto(mundo, cur, Some(alca.alca.ponto), false);
                 self.gesto = Gesto::Alca { alca, destino: p };
             }
+            Gesto::PontoDoModelo {
+                ponto,
+                apoio,
+                inicio_px: ipx,
+                inicio,
+                arrastou,
+                escopo,
+                ..
+            } => {
+                // O cursor cru (sem captura de objetos); o ORTO, o POLAR e o SALTO valem sobre o
+                // deslocamento, no `deslocamento_do_arrasto`.
+                let arrastou =
+                    arrastou || (px.0 - ipx.0).hypot(px.1 - ipx.1) > LIMIAR_DE_ARRASTO_PX;
+                self.gesto = Gesto::PontoDoModelo {
+                    ponto,
+                    apoio,
+                    inicio_px: ipx,
+                    inicio,
+                    atual: cur,
+                    arrastou,
+                    escopo,
+                };
+            }
             Gesto::Nenhum => {}
         }
 
@@ -176,7 +199,8 @@ impl Planta {
                     | ModoDePedido::Opcao
             )
         );
-        if pede_ponto {
+        let arrastando_ponto = matches!(self.gesto, Gesto::PontoDoModelo { .. });
+        if pede_ponto && !arrastando_ponto {
             let (p, marcador, _) = self.resolver_ponto(mundo, cur, base, false);
             self.marcador = marcador;
             self.ponto_corrente = Some(p);
@@ -211,6 +235,18 @@ impl Planta {
                     self.gesto = Gesto::Alca {
                         destino: alca.alca.ponto,
                         alca,
+                    };
+                } else if !mods.shift
+                    && let Some((ponto, escopo, apoio)) = self.ponto_para_arrastar(mundo, cur)
+                {
+                    self.gesto = Gesto::PontoDoModelo {
+                        ponto,
+                        apoio,
+                        inicio_px: px,
+                        inicio: cur,
+                        atual: cur,
+                        arrastou: false,
+                        escopo,
                     };
                 } else {
                     self.gesto = Gesto::Esquerdo {
@@ -251,6 +287,22 @@ impl Planta {
                     Gesto::Alca { alca, destino } => {
                         if destino != alca.alca.ponto {
                             self.soltar_alca(mundo, &alca, destino);
+                        }
+                    }
+                    Gesto::PontoDoModelo {
+                        ponto,
+                        apoio,
+                        inicio,
+                        atual,
+                        arrastou,
+                        escopo,
+                        ..
+                    } => {
+                        if arrastou {
+                            let d = self.deslocamento_do_arrasto(&apoio, inicio, atual);
+                            self.soltar_ponto(mundo, ponto, escopo, &apoio, d);
+                        } else {
+                            self.clicar(mundo, cur, mods.shift);
                         }
                     }
                     Gesto::Esquerdo {
@@ -467,6 +519,10 @@ impl Planta {
 
     fn esc(&mut self, mundo: &mut Mundo<'_>) {
         self.dinamica.limpar();
+        if matches!(self.gesto, Gesto::PontoDoModelo { .. }) {
+            self.gesto = Gesto::Nenhum;
+            self.botoes.esquerdo = false;
+        }
         if self.maquina.is_some() {
             self.alimentar(mundo, Evento::Esc);
             return;
@@ -531,6 +587,21 @@ impl Planta {
         };
         let mut marcador = self.marcador;
         let mut elastico = elastico;
+        if matches!(self.gesto, Gesto::PontoDoModelo { .. }) {
+            marcador = None;
+        }
+        if let Gesto::PontoDoModelo {
+            ponto,
+            apoio,
+            escopo,
+            inicio,
+            atual,
+            arrastou: true,
+            ..
+        } = &self.gesto
+        {
+            previa = self.previa_do_ponto(mundo, *ponto, apoio, *escopo, *inicio, *atual);
+        }
         if let Some((alca, destino)) = alca_arrastada {
             previa = self.previa_da_alca(mundo, &alca, destino);
             elastico = Some((alca.alca.ponto, destino));

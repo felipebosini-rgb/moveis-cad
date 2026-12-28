@@ -10,7 +10,7 @@ use cad2d::comandos::{Comando, NomeDoComando};
 use cad2d::vistas::Escopo;
 use modelo::{
     Abertura, ApoioDoPonto, Entidade2D, Id, LadoReferencia, Nivel, Parede, Ponto, Ponto2D,
-    PontoPlanta, Projeto, Tx,
+    PontoPlanta, Projeto, Tx, ponto_no_poligono,
 };
 
 use super::maquina::limites;
@@ -30,6 +30,8 @@ pub(crate) struct Plano {
     pub aberturas: BTreeMap<Id<Abertura>, f64>,
     /// A posição nova de cada ponto (na parede dele), como a das aberturas.
     pub pontos: BTreeMap<Id<Ponto>, f64>,
+    /// A posição nova de cada ponto de piso ou de forro, em planta (mm).
+    pub pontos_em_planta: BTreeMap<Id<Ponto>, PontoPlanta>,
     /// O que a operação deixou de fazer (um objeto que a planta não move), para a linha de comando.
     pub avisos: Vec<String>,
 }
@@ -268,6 +270,53 @@ fn avisar_comodos_e_moveis(projeto: &Projeto, plano: &mut Plano) {
     }
 }
 
+/// Diferença (mm) abaixo da qual uma posição de ponto não mudou (um arredondamento não conta).
+const TOL_MM_DO_PONTO: f64 = 1e-6;
+
+/// Prende cada posição de ponto de parede do plano em `0..=comprimento` da parede dele. A
+/// conferência já aceitou o que está até 1 mm fora; aqui o valor que passou volta para a ponta.
+fn prender_pontos(projeto: &Projeto, plano: &mut Plano) {
+    let limites: Vec<(Id<Ponto>, f64)> = plano
+        .pontos
+        .keys()
+        .filter_map(|id| {
+            let pt = projeto.pontos().obter(*id)?;
+            let ApoioDoPonto::Parede { parede, .. } = pt.apoio else {
+                return None;
+            };
+            let (ini, fim) = cantos_depois(projeto, plano, parede)?;
+            Some((*id, comprimento(ini, fim)))
+        })
+        .collect();
+    for (id, comp) in limites {
+        if let Some(pos) = plano.pontos.get_mut(&id) {
+            *pos = pos.clamp(0.0, comp);
+        }
+    }
+}
+
+/// Quantos pontos do plano mudam de lugar (mais de `TOL_MM_DO_PONTO` do gravado).
+fn pontos_que_mudam(projeto: &Projeto, plano: &Plano) -> usize {
+    let mut n = 0;
+    for (id, pos) in &plano.pontos {
+        if let Some(ApoioDoPonto::Parede { posicao, .. }) =
+            projeto.pontos().obter(*id).map(|p| &p.apoio)
+            && (posicao - pos).abs() > TOL_MM_DO_PONTO
+        {
+            n += 1;
+        }
+    }
+    for (id, q) in &plano.pontos_em_planta {
+        if let Some(ApoioDoPonto::Piso { ponto, .. } | ApoioDoPonto::Forro { ponto, .. }) =
+            projeto.pontos().obter(*id).map(|p| &p.apoio)
+            && ((ponto.x - q.x).abs() > TOL_MM_DO_PONTO || (ponto.y - q.y).abs() > TOL_MM_DO_PONTO)
+        {
+            n += 1;
+        }
+    }
+    n
+}
+
 /// Comprimento, em mm, até o qual uma parede conta como de comprimento zero (o do modelo, R2).
 const COMPRIMENTO_ZERO_MM: f64 = 1e-6;
 
@@ -379,6 +428,73 @@ pub(crate) fn planejar_mover(
                 let nova = base + t;
                 plano.aberturas.insert(*a, nova);
             }
+            Item::Ponto(p) => {
+                let Some(pt) = projeto.pontos().obter(*p) else {
+                    continue;
+                };
+                match &pt.apoio {
+                    // Na parede, o ponto vai com a parede se ela se move; senão anda no eixo dela.
+                    // Sem prender: o que sair da parede é recusado por `conferir_pontos`.
+                    ApoioDoPonto::Parede {
+                        parede, posicao, ..
+                    } => {
+                        if movidas.contains(parede) {
+                            continue;
+                        }
+                        let Some((ini, fim)) = cantos_depois(projeto, &plano, *parede) else {
+                            continue;
+                        };
+                        let comp = comprimento(ini, fim);
+                        if comp <= TOL_MM {
+                            continue;
+                        }
+                        let u = ((fim.x - ini.x) / comp, (fim.y - ini.y) / comp);
+                        let t = d.0 * u.0 + d.1 * u.1;
+                        let base = plano.pontos.get(p).copied().unwrap_or(*posicao);
+                        let nova = base + t;
+                        // Um ponto que não muda não entra no plano (não conta, não é gravado).
+                        // Se a parede dele está no plano (ela estica ou anda), o ponto entra sempre: a
+                        // conferência recusa o que sairia da parede. Senão, só entra se mudou.
+                        let parede_no_plano = plano.paredes.contains_key(parede);
+                        if parede_no_plano || (nova - *posicao).abs() > TOL_MM_DO_PONTO {
+                            plano.pontos.insert(*p, nova);
+                        } else {
+                            plano.pontos.remove(p);
+                        }
+                    }
+                    // No piso e no forro, o ponto anda em X e Y e tem de ficar no mesmo cômodo.
+                    ApoioDoPonto::Piso { comodo, ponto }
+                    | ApoioDoPonto::Forro { comodo, ponto } => {
+                        let Some(c) = projeto.comodos().obter(*comodo) else {
+                            continue;
+                        };
+                        let base = plano.pontos_em_planta.get(p).copied().unwrap_or(*ponto);
+                        let novo = PontoPlanta {
+                            x: base.x + d.0,
+                            y: base.y + d.1,
+                        };
+                        if !ponto_no_poligono(novo, &c.contorno) {
+                            // Com parede na seleção, o ponto fica onde estava e o aviso diz qual.
+                            if movidas.is_empty() {
+                                return Err("O ponto sairia do cômodo.".to_owned());
+                            }
+                            plano.pontos_em_planta.remove(p);
+                            plano.avisos.push(format!(
+                                "O ponto ({}) ficou onde estava: ele sairia do cômodo.",
+                                pt.tipo.sigla()
+                            ));
+                            continue;
+                        }
+                        if (novo.x - ponto.x).abs() > TOL_MM_DO_PONTO
+                            || (novo.y - ponto.y).abs() > TOL_MM_DO_PONTO
+                        {
+                            plano.pontos_em_planta.insert(*p, novo);
+                        } else {
+                            plano.pontos_em_planta.remove(p);
+                        }
+                    }
+                }
+            }
             outro => plano.avisos.push(format!(
                 "{} não se move pela planta: use o painel do objeto.",
                 nome_do_tipo(*outro)
@@ -388,6 +504,7 @@ pub(crate) fn planejar_mover(
     conferir_comprimentos(projeto, &plano)?;
     conferir_aberturas(projeto, &plano)?;
     conferir_pontos(projeto, &plano)?;
+    prender_pontos(projeto, &mut plano);
     Ok(plano)
 }
 
@@ -478,6 +595,7 @@ pub(crate) fn planejar_esticar(
     conferir_comprimentos(projeto, &plano)?;
     conferir_aberturas(projeto, &plano)?;
     conferir_pontos(projeto, &plano)?;
+    prender_pontos(projeto, &mut plano);
     Ok(plano)
 }
 
@@ -571,6 +689,7 @@ pub(crate) fn planejar_troca_de_lado(
     compensar_inicio(projeto, &mut plano, &BTreeSet::from([parede]));
     conferir_aberturas(projeto, &plano)?;
     conferir_pontos(projeto, &plano)?;
+    prender_pontos(projeto, &mut plano);
     Ok(plano)
 }
 
@@ -592,6 +711,12 @@ pub(crate) fn escrever_plano(tx: &mut Tx<'_>, plano: &Plano) -> Result<(), model
             }
         })?;
     }
+    for (id, pos) in &plano.pontos_em_planta {
+        tx.alterar(*id, |p: &mut Ponto| match &mut p.apoio {
+            ApoioDoPonto::Piso { ponto, .. } | ApoioDoPonto::Forro { ponto, .. } => *ponto = *pos,
+            ApoioDoPonto::Parede { .. } => {}
+        })?;
+    }
     Ok(())
 }
 
@@ -601,8 +726,9 @@ pub(crate) fn aplicar_plano(
     plano: &Plano,
     nome: &str,
 ) -> Result<usize, String> {
+    let pontos = pontos_que_mudam(mundo.projeto, plano);
     mundo.transacao(nome, |tx| escrever_plano(tx, plano))?;
-    Ok(plano.paredes.len() + plano.aberturas.len() + plano.pontos.len())
+    Ok(plano.paredes.len() + plano.aberturas.len() + pontos)
 }
 
 /// Os objetos do modelo que a planta apaga (os da seleção da sessão que ela desenha).

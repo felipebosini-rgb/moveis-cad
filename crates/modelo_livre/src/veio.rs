@@ -376,8 +376,21 @@ fn no_plano(n: DVec3, v: DVec3) -> DVec3 {
     v - n * n.dot(v)
 }
 
+/// O eixo `u` (a direção do veio) de cada face do modelo que tem um, pelo id da face. A conta de `placa.rs` usa isto
+/// para dizer se o veio corre no comprimento da chapa.
+pub(crate) fn direcoes(modelo: &Model) -> BTreeMap<Id, DVec3> {
+    let faces = modelo.world_faces();
+    let nomes = nomes_do_projeto(modelo, &faces);
+    let refs = referenciais(modelo, &faces, &nomes);
+    faces
+        .iter()
+        .zip(refs.iter())
+        .filter_map(|(f, r)| Some((f.face?, r.as_ref()?.u)))
+        .collect()
+}
+
 /// O mais em pé dos dois: compara |z|; diferença menor que 1e-6, |y|; depois |x|.
-fn mais_em_pe(a: DVec3, b: DVec3) -> DVec3 {
+pub(crate) fn mais_em_pe(a: DVec3, b: DVec3) -> DVec3 {
     for (x, y) in [
         (a.z.abs(), b.z.abs()),
         (a.y.abs(), b.y.abs()),
@@ -391,7 +404,7 @@ fn mais_em_pe(a: DVec3, b: DVec3) -> DVec3 {
 }
 
 /// O sentido da direção: z > 0; se z é quase zero, y > 0; se y também, x > 0.
-fn com_sentido(d: DVec3) -> DVec3 {
+pub(crate) fn com_sentido(d: DVec3) -> DVec3 {
     let s = if d.z.abs() >= 1e-6 {
         d.z
     } else if d.y.abs() >= 1e-6 {

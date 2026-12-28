@@ -1928,6 +1928,7 @@ export component Janela inherits Window {
                             width: parent.width;
                             height: parent.height;
                             focus-on-click: false;
+                            focus-on-tab-navigation: false;
                             key-pressed(ev) => {
                                 if (ev.text == Key.Escape) {
                                     linha-entrada.focus();

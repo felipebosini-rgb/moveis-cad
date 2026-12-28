@@ -11,6 +11,7 @@ use modelo::{
 };
 
 use super::Sessao;
+use crate::planta::ponto_tecnico::{OndeFica, conferir_altura, onde_fica};
 use crate::selecao::Item;
 
 /// Dados de uma laje digitados na tela. `contorno` é o polígono externo na planta (mm), sem
@@ -56,6 +57,28 @@ pub struct DadosDePonto {
     pub apoio: ApoioDoPonto,
     pub altura: Option<f64>,
     pub circuito: Option<String>,
+    pub observacao: String,
+}
+
+/// Onde fica o ponto de instalação, como o painel o mostra: na parede (posição ao longo dela, em
+/// mm), ou no piso ou no forro do cômodo (X e Y na planta, em mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LugarDoPonto {
+    NaParede { posicao: f64 },
+    NoPiso { x: f64, y: f64 },
+    NoForro { x: f64, y: f64 },
+}
+
+/// Os valores do ponto que o painel "Propriedades do ponto" mostra e muda. A parede, o lado e o
+/// cômodo do apoio não mudam aqui, nem a fase e as etiquetas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PropriedadesDoPonto {
+    pub tipo: TipoDePonto,
+    pub lugar: LugarDoPonto,
+    /// Altura em mm acima do piso do nível; `None` quer dizer "A DEFINIR".
+    pub altura: Option<f64>,
+    /// Circuito; vazio quer dizer que o ponto não tem circuito.
+    pub circuito: String,
     pub observacao: String,
 }
 
@@ -175,6 +198,62 @@ fn validar_ponto(dados: &DadosDePonto) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// O apoio com o lugar digitado. Só vale se o lugar é da mesma espécie que o apoio atual (parede,
+/// piso ou forro): o painel não move o ponto de um apoio para outro. A parede, o lado e o cômodo
+/// ficam como estão.
+fn apoio_com_o_lugar(atual: ApoioDoPonto, lugar: LugarDoPonto) -> Result<ApoioDoPonto, String> {
+    match (atual, lugar) {
+        (
+            ApoioDoPonto::Parede {
+                parede,
+                lado_referencia,
+                ..
+            },
+            LugarDoPonto::NaParede { posicao },
+        ) => Ok(ApoioDoPonto::Parede {
+            parede,
+            posicao,
+            lado_referencia,
+        }),
+        (ApoioDoPonto::Piso { comodo, .. }, LugarDoPonto::NoPiso { x, y }) => {
+            Ok(ApoioDoPonto::Piso {
+                comodo,
+                ponto: PontoPlanta::novo(x, y),
+            })
+        }
+        (ApoioDoPonto::Forro { comodo, .. }, LugarDoPonto::NoForro { x, y }) => {
+            Ok(ApoioDoPonto::Forro {
+                comodo,
+                ponto: PontoPlanta::novo(x, y),
+            })
+        }
+        _ => Err("O ponto não muda de apoio pelo painel: apague e marque de novo.".into()),
+    }
+}
+
+/// Se o tipo pode ficar no apoio: o mesmo critério de `apoio_do_clique`.
+fn tipo_cabe_no_apoio(tipo: TipoDePonto, apoio: &ApoioDoPonto) -> bool {
+    matches!(
+        (onde_fica(tipo), apoio),
+        (OndeFica::SoParede, ApoioDoPonto::Parede { .. })
+            | (
+                OndeFica::ParedeOuPiso,
+                ApoioDoPonto::Parede { .. } | ApoioDoPonto::Piso { .. }
+            )
+            | (OndeFica::SoForro, ApoioDoPonto::Forro { .. })
+            | (OndeFica::SoPiso, ApoioDoPonto::Piso { .. })
+    )
+}
+
+/// Como a mensagem diz onde o apoio está: "na parede", "no piso" ou "no forro".
+fn onde_do_apoio(apoio: &ApoioDoPonto) -> &'static str {
+    match apoio {
+        ApoioDoPonto::Parede { .. } => "na parede",
+        ApoioDoPonto::Piso { .. } => "no piso",
+        ApoioDoPonto::Forro { .. } => "no forro",
+    }
 }
 
 impl Sessao {
@@ -420,6 +499,113 @@ impl Sessao {
         })?;
         self.mensagem = "Ponto salvo.".into();
         Ok(())
+    }
+
+    /// Os valores do ponto para o painel, ou `None` se ele não existe. Circuito ausente vira "".
+    pub fn propriedades_do_ponto(&self, ponto: Id<Ponto>) -> Option<PropriedadesDoPonto> {
+        let p = self.projeto.pontos().obter(ponto)?;
+        let lugar = match p.apoio {
+            ApoioDoPonto::Parede { posicao, .. } => LugarDoPonto::NaParede { posicao },
+            ApoioDoPonto::Piso { ponto, .. } => LugarDoPonto::NoPiso {
+                x: ponto.x,
+                y: ponto.y,
+            },
+            ApoioDoPonto::Forro { ponto, .. } => LugarDoPonto::NoForro {
+                x: ponto.x,
+                y: ponto.y,
+            },
+        };
+        Some(PropriedadesDoPonto {
+            tipo: p.tipo,
+            lugar,
+            altura: p.altura,
+            circuito: p.circuito.clone().unwrap_or_default(),
+            observacao: p.observacao.clone(),
+        })
+    }
+
+    /// Troca os valores de um ponto pelos do painel. Sem mudança, não cria passo de desfazer. Com
+    /// mudança, é um passo só ("Editar ponto"). A altura se confere de novo se mudou a altura ou o
+    /// lugar.
+    pub fn aplicar_propriedades_do_ponto(
+        &mut self,
+        ponto: Id<Ponto>,
+        valores: PropriedadesDoPonto,
+    ) -> Result<(), String> {
+        if self.somente_leitura {
+            return Err("O projeto está aberto somente para leitura.".into());
+        }
+        let Some((tipo_atual, apoio_atual, altura_atual, circuito_atual, observacao_atual)) =
+            self.projeto.pontos().obter(ponto).map(|p| {
+                (
+                    p.tipo,
+                    p.apoio.clone(),
+                    p.altura,
+                    p.circuito.clone(),
+                    p.observacao.clone(),
+                )
+            })
+        else {
+            return Err("Esse ponto não existe mais.".into());
+        };
+        let apoio = apoio_com_o_lugar(apoio_atual.clone(), valores.lugar)?;
+        if valores.tipo != tipo_atual && !tipo_cabe_no_apoio(valores.tipo, &apoio) {
+            return Err(format!(
+                "{} não fica {}: apague e marque de novo.",
+                valores.tipo.nome(),
+                onde_do_apoio(&apoio)
+            ));
+        }
+        // Texto igual ao gravado fica como está, sem aparar; só o texto alterado é aparado e conferido.
+        let circuito = if valores.circuito == circuito_atual.as_deref().unwrap_or("") {
+            circuito_atual.clone()
+        } else {
+            let limpo = valores.circuito.trim();
+            if limpo.chars().count() > 64 {
+                return Err("O circuito pode ter no máximo 64 caracteres.".into());
+            }
+            (!limpo.is_empty()).then(|| limpo.to_owned())
+        };
+        let observacao = if valores.observacao == observacao_atual {
+            observacao_atual.clone()
+        } else {
+            let limpa = valores.observacao.trim();
+            if limpa.chars().count() > 500 {
+                return Err("A observação pode ter no máximo 500 caracteres.".into());
+            }
+            limpa.to_owned()
+        };
+        match &apoio {
+            ApoioDoPonto::Parede { posicao, .. } => {
+                if !posicao.is_finite() || *posicao < 0.0 {
+                    return Err("A posição do ponto na parede precisa ser zero ou maior.".into());
+                }
+            }
+            ApoioDoPonto::Piso { ponto, .. } | ApoioDoPonto::Forro { ponto, .. } => {
+                finito(ponto.x, "A posição X do ponto")?;
+                finito(ponto.y, "A posição Y do ponto")?;
+            }
+        }
+        self.apoio_existe(&apoio)?;
+        let dados = DadosDePonto {
+            tipo: valores.tipo,
+            apoio,
+            altura: valores.altura,
+            circuito,
+            observacao,
+        };
+        if dados.apoio != apoio_atual || dados.altura != altura_atual {
+            conferir_altura(&self.projeto, &dados.apoio, dados.altura)?;
+        }
+        let mudou = dados.tipo != tipo_atual
+            || dados.apoio != apoio_atual
+            || dados.altura != altura_atual
+            || dados.circuito != circuito_atual
+            || dados.observacao != observacao_atual;
+        if !mudou {
+            return Ok(());
+        }
+        self.editar_ponto(ponto, dados)
     }
 
     /// Remove um ponto técnico.
@@ -998,6 +1184,300 @@ mod testes {
         assert!(sessao.selecao.contem(Item::Laje(id)));
         sessao.remover_laje(id).unwrap();
         assert!(sessao.selecao.is_empty());
+    }
+
+    /// Uma sala de 6 x 3 m com um ponto criado, altura 1100 mm, sem circuito: na parede (posição
+    /// 800, interruptor ou tomada) ou no piso (1000, 1000).
+    fn sala_com_ponto(tipo: TipoDePonto, na_parede: bool) -> (Sessao, Id<Ponto>) {
+        let (mut sessao, _, comodo, parede) = sessao_com_sala();
+        let apoio = if na_parede {
+            ApoioDoPonto::Parede {
+                parede,
+                posicao: 800.0,
+                lado_referencia: true,
+            }
+        } else {
+            ApoioDoPonto::Piso {
+                comodo,
+                ponto: pt(1000.0, 1000.0),
+            }
+        };
+        let id = sessao
+            .criar_ponto(DadosDePonto {
+                tipo,
+                apoio,
+                altura: Some(1100.0),
+                circuito: None,
+                observacao: String::new(),
+            })
+            .unwrap();
+        (sessao, id)
+    }
+
+    #[test]
+    fn painel_sem_mudanca_nao_cria_passo_de_desfazer() {
+        let (mut sessao, id) = sala_com_ponto(TipoDePonto::Interruptor, true);
+        let valores = sessao.propriedades_do_ponto(id).unwrap();
+        sessao.aplicar_propriedades_do_ponto(id, valores).unwrap();
+        // Sem passo novo, o único desfazer tira a criação do ponto.
+        sessao.desfazer();
+        assert!(!sessao.projeto().pontos().contem(id));
+    }
+
+    #[test]
+    fn mudar_cada_campo_cria_um_passo_e_o_desfazer_devolve() {
+        let mudancas: [fn(&mut PropriedadesDoPonto); 6] = [
+            |v| v.tipo = TipoDePonto::InterruptorParalelo,
+            |v| v.altura = Some(900.0),
+            |v| v.altura = None,
+            |v| v.lugar = LugarDoPonto::NaParede { posicao: 900.0 },
+            |v| v.circuito = "C2".into(),
+            |v| v.observacao = "Junto à porta".into(),
+        ];
+        for mudanca in mudancas {
+            let (mut sessao, id) = sala_com_ponto(TipoDePonto::Interruptor, true);
+            let antes = sessao.propriedades_do_ponto(id).unwrap();
+            let mut valores = antes.clone();
+            mudanca(&mut valores);
+            sessao
+                .aplicar_propriedades_do_ponto(id, valores.clone())
+                .unwrap();
+            assert_eq!(sessao.propriedades_do_ponto(id).unwrap(), valores);
+            sessao.desfazer();
+            assert_eq!(sessao.propriedades_do_ponto(id).unwrap(), antes);
+            assert!(
+                sessao.projeto().pontos().contem(id),
+                "um passo só: a criação continua"
+            );
+        }
+    }
+
+    #[test]
+    fn tomada_na_parede_vira_interruptor_e_tomada_no_piso_nao() {
+        let (mut sessao, id) = sala_com_ponto(TipoDePonto::TomadaBaixa, true);
+        let mut valores = sessao.propriedades_do_ponto(id).unwrap();
+        valores.tipo = TipoDePonto::Interruptor;
+        sessao.aplicar_propriedades_do_ponto(id, valores).unwrap();
+        assert_eq!(
+            sessao.projeto().pontos().obter(id).unwrap().tipo,
+            TipoDePonto::Interruptor
+        );
+
+        let (mut sessao, id) = sala_com_ponto(TipoDePonto::TomadaBaixa, false);
+        let antes = sessao.propriedades_do_ponto(id).unwrap();
+        let mut valores = antes.clone();
+        valores.tipo = TipoDePonto::Interruptor;
+        assert_eq!(
+            sessao
+                .aplicar_propriedades_do_ponto(id, valores)
+                .unwrap_err(),
+            "Interruptor não fica no piso: apague e marque de novo."
+        );
+        assert_eq!(sessao.propriedades_do_ponto(id).unwrap(), antes);
+    }
+
+    #[test]
+    fn interruptor_antigo_no_piso_aceita_mudar_a_altura() {
+        let (mut sessao, id) = sala_com_ponto(TipoDePonto::Interruptor, false);
+        let mut valores = sessao.propriedades_do_ponto(id).unwrap();
+        valores.altura = Some(1200.0);
+        sessao.aplicar_propriedades_do_ponto(id, valores).unwrap();
+        assert_eq!(
+            sessao.projeto().pontos().obter(id).unwrap().altura,
+            Some(1200.0)
+        );
+    }
+
+    #[test]
+    fn lugar_de_outra_especie_e_recusado() {
+        let (mut sessao, id) = sala_com_ponto(TipoDePonto::Interruptor, true);
+        let mut valores = sessao.propriedades_do_ponto(id).unwrap();
+        valores.lugar = LugarDoPonto::NoPiso {
+            x: 1000.0,
+            y: 1000.0,
+        };
+        assert_eq!(
+            sessao
+                .aplicar_propriedades_do_ponto(id, valores)
+                .unwrap_err(),
+            "O ponto não muda de apoio pelo painel: apague e marque de novo."
+        );
+    }
+
+    #[test]
+    fn posicao_na_parede_e_xy_no_piso_fora_do_lugar_sao_recusados() {
+        let (mut sessao, id) = sala_com_ponto(TipoDePonto::Interruptor, true);
+        let antes = sessao.propriedades_do_ponto(id).unwrap();
+        let mut valores = antes.clone();
+        valores.lugar = LugarDoPonto::NaParede { posicao: 100_000.0 };
+        assert!(
+            sessao
+                .aplicar_propriedades_do_ponto(id, valores.clone())
+                .unwrap_err()
+                .contains("fora da parede")
+        );
+        valores.lugar = LugarDoPonto::NaParede { posicao: -1.0 };
+        assert_eq!(
+            sessao
+                .aplicar_propriedades_do_ponto(id, valores)
+                .unwrap_err(),
+            "A posição do ponto na parede precisa ser zero ou maior."
+        );
+
+        let (mut sessao, id) = sala_com_ponto(TipoDePonto::TomadaBaixa, false);
+        let antes_piso = sessao.propriedades_do_ponto(id).unwrap();
+        let mut valores = antes_piso.clone();
+        valores.lugar = LugarDoPonto::NoPiso {
+            x: 9000.0,
+            y: 1000.0,
+        };
+        assert!(
+            sessao
+                .aplicar_propriedades_do_ponto(id, valores)
+                .unwrap_err()
+                .contains("está fora do cômodo")
+        );
+        assert_eq!(sessao.propriedades_do_ponto(id).unwrap(), antes_piso);
+        assert_eq!(antes.tipo, TipoDePonto::Interruptor);
+    }
+
+    #[test]
+    fn circuito_e_observacao_aceitam_64_e_500_e_recusam_o_passo_seguinte() {
+        let (mut sessao, id) = sala_com_ponto(TipoDePonto::Interruptor, true);
+        let mut valores = sessao.propriedades_do_ponto(id).unwrap();
+        valores.circuito = "ç".repeat(65);
+        assert_eq!(
+            sessao
+                .aplicar_propriedades_do_ponto(id, valores.clone())
+                .unwrap_err(),
+            "O circuito pode ter no máximo 64 caracteres."
+        );
+        valores.circuito = "ç".repeat(64);
+        sessao
+            .aplicar_propriedades_do_ponto(id, valores.clone())
+            .unwrap();
+        assert_eq!(
+            sessao.projeto().pontos().obter(id).unwrap().circuito,
+            Some("ç".repeat(64))
+        );
+        valores.observacao = "é".repeat(501);
+        assert_eq!(
+            sessao
+                .aplicar_propriedades_do_ponto(id, valores.clone())
+                .unwrap_err(),
+            "A observação pode ter no máximo 500 caracteres."
+        );
+        valores.observacao = "é".repeat(500);
+        sessao.aplicar_propriedades_do_ponto(id, valores).unwrap();
+        assert_eq!(
+            sessao.projeto().pontos().obter(id).unwrap().observacao,
+            "é".repeat(500)
+        );
+    }
+
+    #[test]
+    fn circuito_so_com_espacos_vira_none() {
+        let (mut sessao, id) = sala_com_ponto(TipoDePonto::Interruptor, true);
+        let mut valores = sessao.propriedades_do_ponto(id).unwrap();
+        valores.circuito = "C1".into();
+        sessao
+            .aplicar_propriedades_do_ponto(id, valores.clone())
+            .unwrap();
+        valores.circuito = "  ".into();
+        sessao.aplicar_propriedades_do_ponto(id, valores).unwrap();
+        assert_eq!(sessao.projeto().pontos().obter(id).unwrap().circuito, None);
+    }
+
+    #[test]
+    fn altura_acima_do_topo_e_recusada_e_none_vale() {
+        let (mut sessao, id) = sala_com_ponto(TipoDePonto::Interruptor, true);
+        let mut valores = sessao.propriedades_do_ponto(id).unwrap();
+        valores.altura = Some(2701.0);
+        assert!(
+            sessao
+                .aplicar_propriedades_do_ponto(id, valores.clone())
+                .unwrap_err()
+                .contains("passa do topo")
+        );
+        valores.altura = None;
+        sessao.aplicar_propriedades_do_ponto(id, valores).unwrap();
+        assert_eq!(sessao.projeto().pontos().obter(id).unwrap().altura, None);
+    }
+
+    #[test]
+    fn somente_leitura_e_ponto_apagado_sao_recusados() {
+        let (mut sessao, id) = sala_com_ponto(TipoDePonto::Interruptor, true);
+        let valores = sessao.propriedades_do_ponto(id).unwrap();
+        sessao.definir_somente_leitura(true);
+        assert_eq!(
+            sessao
+                .aplicar_propriedades_do_ponto(id, valores.clone())
+                .unwrap_err(),
+            "O projeto está aberto somente para leitura."
+        );
+        sessao.definir_somente_leitura(false);
+        sessao.remover_ponto(id).unwrap();
+        assert_eq!(
+            sessao
+                .aplicar_propriedades_do_ponto(id, valores)
+                .unwrap_err(),
+            "Esse ponto não existe mais."
+        );
+        assert!(sessao.propriedades_do_ponto(id).is_none());
+    }
+
+    #[test]
+    fn fase_construir_e_etiquetas_do_ponto_ficam() {
+        let (mut sessao, id) = sala_com_ponto(TipoDePonto::Interruptor, true);
+        let etiqueta = sessao
+            .aplicar_no_projeto(|projeto| {
+                projeto.transacao("Etiqueta do ponto", |tx| {
+                    let etiqueta = tx.inserir(modelo::Etiqueta {
+                        nome: "Elétrica".into(),
+                        cor: [0, 0, 0],
+                        visivel: true,
+                    });
+                    tx.alterar(id, |p| {
+                        p.fase = Fase::Construir;
+                        p.etiquetas = vec![etiqueta];
+                    })?;
+                    Ok(etiqueta)
+                })
+            })
+            .unwrap();
+        let mut valores = sessao.propriedades_do_ponto(id).unwrap();
+        valores.altura = Some(900.0);
+        sessao.aplicar_propriedades_do_ponto(id, valores).unwrap();
+        let p = sessao.projeto().pontos().obter(id).unwrap();
+        assert_eq!(p.altura, Some(900.0));
+        assert_eq!(p.fase, Fase::Construir);
+        assert_eq!(p.etiquetas, vec![etiqueta]);
+    }
+
+    #[test]
+    fn texto_igual_ao_gravado_nao_e_aparado_e_nao_cria_passo() {
+        let (mut sessao, id) = sala_com_ponto(TipoDePonto::Interruptor, true);
+        // Texto com espaço nas pontas, como um projeto antigo traria.
+        sessao
+            .aplicar_no_projeto(|projeto| {
+                projeto.transacao("Texto antigo", |tx| {
+                    tx.alterar(id, |p| {
+                        p.circuito = Some("C1 ".into());
+                        p.observacao = "Geladeira ".into();
+                    })
+                })
+            })
+            .unwrap();
+        let valores = sessao.propriedades_do_ponto(id).unwrap();
+        assert_eq!(valores.circuito, "C1 ");
+        assert_eq!(valores.observacao, "Geladeira ");
+        sessao.aplicar_propriedades_do_ponto(id, valores).unwrap();
+        let p = sessao.projeto().pontos().obter(id).unwrap();
+        assert_eq!(p.circuito.as_deref(), Some("C1 "));
+        assert_eq!(p.observacao, "Geladeira ");
+        // Sem passo novo, o desfazer tira o "Texto antigo" e o circuito volta a não existir.
+        sessao.desfazer();
+        assert_eq!(sessao.projeto().pontos().obter(id).unwrap().circuito, None);
     }
 
     fn dados_do_ponto(parede: Id<Parede>, altura: Option<f64>) -> DadosDePonto {

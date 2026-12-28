@@ -74,6 +74,8 @@ pub enum Verbo {
     Parede,
     /// Inserir porta, janela ou vão numa parede (cria objetos do modelo).
     Abertura,
+    /// Põe um ponto de instalação (tomada, interruptor, luz...) na parede, no piso ou no forro.
+    PontoDeInstalacao,
     /// `REF`: liga ou desliga o desenho de referência (DWG importado) por trás da vista gerada.
     Referencia,
     Alternar(ModoAlternavel),
@@ -97,6 +99,7 @@ impl Verbo {
             Verbo::SelecionarTudo => "Selecionar tudo",
             Verbo::Parede => "Parede",
             Verbo::Abertura => "Abertura",
+            Verbo::PontoDeInstalacao => "Ponto de instalação",
             Verbo::Referencia => "Desenho de referência",
             Verbo::Alternar(m) => m.nome(),
             Verbo::NaoFeito(n) => n,
@@ -119,6 +122,7 @@ impl Verbo {
             Verbo::SelecionarTudo => "SELECT ALL",
             Verbo::Parede => "PAR",
             Verbo::Abertura => "ABR",
+            Verbo::PontoDeInstalacao => "PTO",
             Verbo::Referencia => "REF",
             Verbo::Alternar(ModoAlternavel::Ortogonal) => "ORTHO",
             Verbo::Alternar(ModoAlternavel::Polar) => "POLAR",
@@ -141,6 +145,7 @@ impl Verbo {
                 | Verbo::ParaTras
                 | Verbo::Parede
                 | Verbo::Abertura
+                | Verbo::PontoDeInstalacao
         )
     }
 }
@@ -285,6 +290,9 @@ pub const APELIDOS: &[(&str, Verbo)] = &[
     ("ABR", Verbo::Abertura),
     ("ABERTURA", Verbo::Abertura),
     ("OPENING", Verbo::Abertura),
+    ("PTO", Verbo::PontoDeInstalacao),
+    ("PONTODEINSTALACAO", Verbo::PontoDeInstalacao),
+    ("INSTALACAO", Verbo::PontoDeInstalacao),
     ("REFERENCIA", Verbo::Referencia),
     ("REF", Verbo::Referencia),
     ("ORTHO", Alternar(ModoAlternavel::Ortogonal)),

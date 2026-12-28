@@ -4,7 +4,7 @@
 //! só (um passo de desfazer).
 
 use cad2d::comandos::{Pedido, TipoDePedido};
-use modelo::{Fase, LadoPorta, LadoReferencia, Ponto2D, TipoAbertura};
+use modelo::{Fase, LadoPorta, LadoReferencia, Ponto2D, TipoAbertura, TipoDePonto};
 
 use super::{
     Acao, ContextoDaMaquina, Destino, Evento, Maquina, ModoDePedido, Pergunta, Saida, dist,
@@ -31,6 +31,9 @@ pub mod limites {
     pub const ALTURA_DA_ABERTURA: (f64, f64) = (50.0, 10_000.0);
     /// Peitoril (do chão à base da abertura); o mínimo é zero.
     pub const PEITORIL: (f64, f64) = (0.0, 10_000.0);
+    /// Altura do ponto de instalação acima do piso do nível. O mínimo é zero; o topo do apoio é
+    /// conferido depois, em `ponto_tecnico::conferir_altura`.
+    pub const ALTURA_DO_PONTO: (f64, f64) = (0.0, 20_000.0);
 
     /// `Err` com a mensagem em português se `v` não está em `faixa` (inclusive). `nome` vem com o
     /// artigo («A espessura»).
@@ -83,6 +86,23 @@ impl Default for ParametrosDaAbertura {
     }
 }
 
+/// O ponto de instalação de agora: o tipo e a altura (`None`: "A DEFINIR"). A altura vale acima do
+/// piso do nível.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParametrosDoPonto {
+    pub tipo: TipoDePonto,
+    pub altura: Option<f64>,
+}
+
+impl Default for ParametrosDoPonto {
+    fn default() -> Self {
+        ParametrosDoPonto {
+            tipo: TipoDePonto::TomadaBaixa,
+            altura: None,
+        }
+    }
+}
+
 /// Os valores "atuais" das ferramentas de construção (viram `< >` nos pedidos).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParametrosDeConstrucao {
@@ -91,6 +111,7 @@ pub struct ParametrosDeConstrucao {
     pub lado_referencia: LadoReferencia,
     pub fase: Fase,
     pub abertura: ParametrosDaAbertura,
+    pub ponto: ParametrosDoPonto,
 }
 
 impl Default for ParametrosDeConstrucao {
@@ -101,6 +122,7 @@ impl Default for ParametrosDeConstrucao {
             lado_referencia: LadoReferencia::Centro,
             fase: Fase::Existente,
             abertura: ParametrosDaAbertura::default(),
+            ponto: ParametrosDoPonto::default(),
         }
     }
 }
@@ -111,6 +133,7 @@ pub enum MudancaDeParametro {
     Espessura(f64),
     Altura(f64),
     Abertura(ParametrosDaAbertura),
+    Ponto(ParametrosDoPonto),
 }
 
 /// Qual valor a opção está pedindo.
@@ -122,6 +145,10 @@ pub(super) enum MudancaDeParametroPendente {
     Largura,
     AlturaDaAbertura,
     Peitoril,
+    /// A sigla do tipo do ponto (um texto).
+    TipoDoPonto,
+    /// A altura do ponto, em mm (um número).
+    AlturaDoPonto,
 }
 
 /// O que a parede nova pede: os pontos do eixo (cada par vira uma parede).
@@ -355,6 +382,78 @@ impl Maquina {
         }
     }
 
+    // ------------------------------------------------------------------ PONTO DE INSTALAÇÃO
+
+    /// O pedido do ponto: o tipo e a altura saem sempre de `ctx.construcao.ponto` (a tela pode trocá-los
+    /// no meio do comando).
+    pub(super) fn pergunta_ponto(&self, ctx: &ContextoDaMaquina<'_>) -> Pergunta {
+        let p = ctx.construcao.ponto;
+        let mut ops = vec!["Tipo", "Altura"];
+        if p.altura.is_some() {
+            ops.push("Sem altura");
+        }
+        let valor = match p.altura {
+            Some(a) => format!(
+                "{}, altura {} mm",
+                p.tipo.nome(),
+                cad2d::comandos::numero_em_texto(a)
+            ),
+            None => format!("{}, altura A DEFINIR", p.tipo.nome()),
+        };
+        Pergunta::nova(
+            Pedido::novo(TipoDePedido::Ponto, "Clique onde fica o ponto")
+                .com_opcoes(&ops)
+                .com_valor(valor),
+            ModoDePedido::Ponto { base: None },
+        )
+    }
+
+    pub(super) fn avancar_ponto(&mut self, ev: Evento, ctx: &ContextoDaMaquina<'_>) -> Saida {
+        match ev {
+            Evento::Ponto { ponto, .. } => Saida::com(Acao::PontoDeInstalacao(ponto)),
+            Evento::Enter => Saida::terminar(),
+            Evento::Opcao(i) => {
+                let rotulo = self
+                    .pergunta_ponto(ctx)
+                    .pedido
+                    .opcoes
+                    .get(i)
+                    .map(|o| o.rotulo);
+                match rotulo {
+                    Some("Tipo") => self.perguntar(
+                        Destino::ParametroDeConstrucao(MudancaDeParametroPendente::TipoDoPonto),
+                        Pergunta::nova(
+                            Pedido::novo(
+                                TipoDePedido::Texto,
+                                "Sigla do ponto (TB, TM, TA, TUE, S, S3, LT, LP, AR, AF, AQ, ESG, RL, GAS, AC, DD, TV, RA, RG)",
+                            ),
+                            ModoDePedido::Texto,
+                        ),
+                    ),
+                    Some("Altura") => {
+                        let pedido = Pedido::novo(TipoDePedido::Distancia, "Altura do ponto (mm)");
+                        let pedido = match ctx.construcao.ponto.altura {
+                            Some(a) => pedido.com_valor(cad2d::comandos::numero_em_texto(a)),
+                            None => pedido,
+                        };
+                        self.perguntar(
+                            Destino::ParametroDeConstrucao(MudancaDeParametroPendente::AlturaDoPonto),
+                            Pergunta::nova(pedido, ModoDePedido::Distancia { base: None }),
+                        )
+                    }
+                    Some("Sem altura") => Saida::com(Acao::Parametro(MudancaDeParametro::Ponto(
+                        ParametrosDoPonto {
+                            altura: None,
+                            ..ctx.construcao.ponto
+                        },
+                    ))),
+                    _ => Saida::continua(),
+                }
+            }
+            _ => Saida::aviso("Clique onde fica o ponto."),
+        }
+    }
+
     // ------------------------------------------------------------------ respostas das opções
 
     pub(super) fn responder_parametro(
@@ -383,7 +482,7 @@ impl Maquina {
         &mut self,
         qual: MudancaDeParametroPendente,
         v: f64,
-        _ctx: &ContextoDaMaquina<'_>,
+        ctx: &ContextoDaMaquina<'_>,
     ) -> Saida {
         use limites::{ALTURA_DA_ABERTURA, ALTURA_DA_PAREDE, ESPESSURA, LARGURA_DA_ABERTURA};
         let conferido = |nome: &str, faixa| limites::conferir(nome, v, faixa);
@@ -406,6 +505,10 @@ impl Maquina {
                 }
             }
             MudancaDeParametroPendente::Tipo => Err("Escolha Porta, Janela ou Vão.".to_owned()),
+            MudancaDeParametroPendente::AlturaDoPonto => {
+                conferido("A altura do ponto", limites::ALTURA_DO_PONTO)
+            }
+            MudancaDeParametroPendente::TipoDoPonto => Err("Digite a sigla do ponto.".to_owned()),
         };
         if let Err(m) = recusa {
             return Saida::aviso(m);
@@ -430,6 +533,16 @@ impl Maquina {
                 Saida::com(Acao::Parametro(MudancaDeParametro::Abertura(self.abertura)))
             }
             MudancaDeParametroPendente::Tipo => Saida::continua(),
+            MudancaDeParametroPendente::AlturaDoPonto => {
+                let tipo = ctx.construcao.ponto.tipo;
+                Saida::com(Acao::Parametro(MudancaDeParametro::Ponto(
+                    ParametrosDoPonto {
+                        tipo,
+                        altura: Some(v),
+                    },
+                )))
+            }
+            MudancaDeParametroPendente::TipoDoPonto => Saida::continua(),
         }
     }
 

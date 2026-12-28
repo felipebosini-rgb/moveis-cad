@@ -1,15 +1,25 @@
-//! O painel "Propriedades do objeto" (PR 8, item 5): a parede ou a abertura selecionada na planta.
-//! Aqui só se lê o painel e se escreve nele: a validação, a transação e a marca "A DEFINIR" são do
-//! `editor` (`Sessao::editar_parede` e `Sessao::editar_abertura`).
+//! O painel "Propriedades do objeto" (PR 8, item 5): a parede, a abertura ou o ponto de instalação
+//! selecionado na planta. Aqui só se lê o painel e se escreve nele: a validação, a transação e a
+//! marca "A DEFINIR" são do `editor` (`Sessao::editar_parede`, `Sessao::editar_abertura` e
+//! `Sessao::aplicar_propriedades_do_ponto`). Os números do ponto são lidos com `ler_posicao`; campo
+//! que não foi tocado mantém o valor gravado, mesmo com decimais que o painel arredonda.
 
 use std::cell::Cell;
 
-use editor::{Item, PropriedadesDaAbertura, PropriedadesDaParede, Sessao};
-use modelo::{Abertura, Fase, Id, LadoPorta, LadoReferencia, SentidoAbertura};
+use editor::planta::ponto_tecnico::TIPOS_DE_PONTO;
+use editor::{
+    Item, LugarDoPonto, PropriedadesDaAbertura, PropriedadesDaParede, PropriedadesDoPonto, Sessao,
+    ler_posicao,
+};
+use modelo::{
+    Abertura, ApoioDoPonto, Comodo, Fase, Id, LadoPorta, LadoReferencia, Ponto, SentidoAbertura,
+    TipoDePonto,
+};
 
 use crate::arquivo_ui::Ctx;
+use crate::obra_ui::mm_em_texto;
 use crate::{Estado, Janela, PropriedadesObjetoUi};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 thread_local! {
     /// O objeto que o painel mostra (para o painel seguir a seleção sem apagar o que se digita).
@@ -21,6 +31,28 @@ pub fn ligar(ctx: &Ctx) {
         return;
     };
     let ui = app.global::<PropriedadesObjetoUi>();
+    ui.set_ponto_tipos(ModelRc::new(VecModel::from(
+        TIPOS_DE_PONTO
+            .iter()
+            .map(|t| SharedString::from(t.nome()))
+            .collect::<Vec<_>>(),
+    )));
+    {
+        let ctx = ctx.clone();
+        ui.on_aplicar_ponto(move || {
+            ctx.com_estado_e_janela(|app, e| {
+                let resultado = match selecionado(&e.projeto.sessao) {
+                    Some(Item::Ponto(p)) => match e.projeto.sessao.propriedades_do_ponto(p) {
+                        Some(gravado) => ler_ponto(app, &gravado)
+                            .and_then(|v| e.projeto.sessao.aplicar_propriedades_do_ponto(p, v)),
+                        None => Err("Esse ponto não existe mais.".to_owned()),
+                    },
+                    _ => Err("Selecione um ponto de instalação na planta.".to_owned()),
+                };
+                concluir(app, e, resultado);
+            });
+        });
+    }
     {
         let ctx = ctx.clone();
         ui.on_abrir(move || {
@@ -145,7 +177,52 @@ pub fn espelhar(app: &Janela, sessao: &Sessao) {
             }
             None => ui.set_tipo(0),
         },
+        Some(Item::Ponto(p)) => match sessao.propriedades_do_ponto(p) {
+            Some(v) => {
+                ui.set_tipo(3);
+                ui.set_ponto_tipo(indice_do_tipo(v.tipo));
+                ui.set_ponto_onde(onde_fica_o_ponto(sessao, p).into());
+                ui.set_ponto_na_parede(matches!(v.lugar, LugarDoPonto::NaParede { .. }));
+                match v.lugar {
+                    LugarDoPonto::NaParede { posicao } => {
+                        ui.set_ponto_posicao(mm_em_texto(posicao).into());
+                    }
+                    LugarDoPonto::NoPiso { x, y } | LugarDoPonto::NoForro { x, y } => {
+                        ui.set_ponto_x(mm_em_texto(x).into());
+                        ui.set_ponto_y(mm_em_texto(y).into());
+                    }
+                }
+                ui.set_ponto_altura(v.altura.map(mm_em_texto).unwrap_or_default().into());
+                ui.set_ponto_circuito(v.circuito.into());
+                ui.set_ponto_observacao(v.observacao.into());
+            }
+            None => ui.set_tipo(0),
+        },
         _ => ui.set_tipo(0),
+    }
+}
+
+/// O índice do tipo no painel: a posição em `TIPOS_DE_PONTO` (0 se não estiver na lista).
+fn indice_do_tipo(tipo: TipoDePonto) -> i32 {
+    TIPOS_DE_PONTO.iter().position(|t| *t == tipo).unwrap_or(0) as i32
+}
+
+/// O texto "Onde fica" do ponto: "Na parede", "No piso de Sala" ou "No forro de Sala".
+fn onde_fica_o_ponto(sessao: &Sessao, ponto: Id<Ponto>) -> String {
+    let projeto = sessao.projeto();
+    let Some(p) = projeto.pontos().obter(ponto) else {
+        return String::new();
+    };
+    let nome_do_comodo = |comodo: Id<Comodo>| {
+        projeto
+            .comodos()
+            .obter(comodo)
+            .map_or("cômodo apagado".to_owned(), |c| c.nome.clone())
+    };
+    match p.apoio {
+        ApoioDoPonto::Parede { .. } => "Na parede".to_owned(),
+        ApoioDoPonto::Piso { comodo, .. } => format!("No piso de {}", nome_do_comodo(comodo)),
+        ApoioDoPonto::Forro { comodo, .. } => format!("No forro de {}", nome_do_comodo(comodo)),
     }
 }
 
@@ -201,6 +278,66 @@ fn ler_abertura(app: &Janela) -> Result<PropriedadesDaAbertura, String> {
         posicao: numero("A posição", &ui.get_posicao())?,
         sentido: sentido_do_indice(ui.get_sentido()),
     })
+}
+
+/// Lê o painel como os valores do ponto. Campo que não foi tocado (o texto é o que `mm_em_texto` dá
+/// para o valor gravado) mantém o valor gravado, com as casas que ele tem.
+pub(crate) fn ler_ponto(
+    app: &Janela,
+    gravado: &PropriedadesDoPonto,
+) -> Result<PropriedadesDoPonto, String> {
+    let ui = app.global::<PropriedadesObjetoUi>();
+    let tipo = usize::try_from(ui.get_ponto_tipo())
+        .ok()
+        .and_then(|i| TIPOS_DE_PONTO.get(i))
+        .copied()
+        .ok_or_else(|| "Tipo do ponto não conhecido.".to_owned())?;
+    let lugar = match gravado.lugar {
+        LugarDoPonto::NaParede { posicao } => LugarDoPonto::NaParede {
+            posicao: valor_do_campo(&ui.get_ponto_posicao(), posicao, "Posição do ponto")?,
+        },
+        LugarDoPonto::NoPiso { x, y } => LugarDoPonto::NoPiso {
+            x: valor_do_campo(&ui.get_ponto_x(), x, "Coordenada X")?,
+            y: valor_do_campo(&ui.get_ponto_y(), y, "Coordenada Y")?,
+        },
+        LugarDoPonto::NoForro { x, y } => LugarDoPonto::NoForro {
+            x: valor_do_campo(&ui.get_ponto_x(), x, "Coordenada X")?,
+            y: valor_do_campo(&ui.get_ponto_y(), y, "Coordenada Y")?,
+        },
+    };
+    Ok(PropriedadesDoPonto {
+        tipo,
+        lugar,
+        altura: altura_do_campo(&ui.get_ponto_altura(), gravado.altura)?,
+        circuito: ui.get_ponto_circuito().to_string(),
+        observacao: ui.get_ponto_observacao().to_string(),
+    })
+}
+
+/// O valor de um campo de milímetros. Texto igual ao que `mm_em_texto` dá para o valor gravado é o
+/// campo sem toque: vale o valor gravado, com todas as casas dele.
+fn valor_do_campo(texto: &str, gravado: f64, campo: &str) -> Result<f64, String> {
+    let texto = texto.trim();
+    if texto == mm_em_texto(gravado) {
+        return Ok(gravado);
+    }
+    ler_posicao(texto).map_err(|erro| format!("{campo}: {erro}"))
+}
+
+/// A altura do ponto, em mm. Vazio é `None` (A DEFINIR); o texto que não foi tocado vale o gravado.
+fn altura_do_campo(texto: &str, gravado: Option<f64>) -> Result<Option<f64>, String> {
+    let texto = texto.trim();
+    if texto.is_empty() {
+        return Ok(None);
+    }
+    if let Some(g) = gravado
+        && texto == mm_em_texto(g)
+    {
+        return Ok(Some(g));
+    }
+    ler_posicao(texto)
+        .map(Some)
+        .map_err(|erro| format!("Altura do ponto: {erro}"))
 }
 
 /// Lê um número digitado (vírgula ou ponto decimal). Texto que não é número vira mensagem.
@@ -337,6 +474,21 @@ mod testes {
             Ok::<_, String>(&abertura_de_teste(800.0)),
             None
         ));
+    }
+
+    #[test]
+    fn campo_sem_toque_vale_o_gravado_com_decimais() {
+        assert_eq!(valor_do_campo("1234,6", 1234.56, "Posição"), Ok(1234.56));
+        assert_eq!(valor_do_campo("1,10 m", 0.0, "Posição"), Ok(1100.0));
+        assert!(valor_do_campo("abc", 0.0, "Posição").is_err());
+    }
+
+    #[test]
+    fn altura_vazia_e_none_e_sem_toque_vale_o_gravado() {
+        assert_eq!(altura_do_campo("", None), Ok(None));
+        assert_eq!(altura_do_campo("", Some(900.0)), Ok(None));
+        assert_eq!(altura_do_campo("900,4", Some(900.37)), Ok(Some(900.37)));
+        assert_eq!(altura_do_campo("1,10 m", None), Ok(Some(1100.0)));
     }
 
     #[test]

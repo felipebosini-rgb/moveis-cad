@@ -27,12 +27,25 @@ export global PropriedadesObjetoUi {
     in-out property <int> sentido: 0;
     in-out property <bool> altura-abertura-a-definir: false;
     in-out property <bool> peitoril-a-definir: false;
+    // Ponto de instalação (tipo 3): os tipos na ordem de TIPOS_DE_PONTO e o índice do tipo; "Na parede"
+    // mostra a posição, e piso ou forro mostram X e Y (mm). A altura vazia é A DEFINIR.
+    in-out property <[string]> ponto-tipos: [];
+    in-out property <int> ponto-tipo: 0;
+    in-out property <bool> ponto-na-parede: false;
+    in-out property <string> ponto-onde: "";
+    in-out property <string> ponto-posicao: "";
+    in-out property <string> ponto-x: "";
+    in-out property <string> ponto-y: "";
+    in-out property <string> ponto-altura: "";
+    in-out property <string> ponto-circuito: "";
+    in-out property <string> ponto-observacao: "";
 
     callback abrir();
     callback fechar();
     callback aplicar-parede();
     callback aplicar-abertura();
     callback confirmar-abertura();
+    callback aplicar-ponto();
 }
 
 export component PainelPropriedadesObjeto inherits Dialogo {
@@ -47,7 +60,7 @@ export component PainelPropriedadesObjeto inherits Dialogo {
             Text {
                 text: PropriedadesObjetoUi.tipo == 1
                     ? "Propriedades da parede"
-                    : (PropriedadesObjetoUi.tipo == 2 ? "Propriedades da abertura" : "Propriedades do objeto");
+                    : (PropriedadesObjetoUi.tipo == 2 ? "Propriedades da abertura" : (PropriedadesObjetoUi.tipo == 3 ? "Propriedades do ponto" : "Propriedades do objeto"));
                 font-family: Paleta.titulo;
                 font-size: 22px;
                 font-weight: 600;
@@ -81,7 +94,7 @@ export component PainelPropriedadesObjeto inherits Dialogo {
         }
 
         if PropriedadesObjetoUi.tipo == 0: Text {
-            text: "Selecione uma parede ou uma abertura na planta (um objeto só).";
+            text: "Selecione uma parede, uma abertura ou um ponto de instalação na planta (um objeto só).";
             font-family: Paleta.sans;
             font-size: 14px;
             color: Paleta.texto-suave;
@@ -170,6 +183,59 @@ export component PainelPropriedadesObjeto inherits Dialogo {
                         : "Confirmar valor";
                     clicado => { PropriedadesObjetoUi.confirmar-abertura(); }
                 }
+            }
+        }
+
+        if PropriedadesObjetoUi.tipo == 3: VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Tipo"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
+                CaixaDeOpcoes {
+                    model: PropriedadesObjetoUi.ponto-tipos;
+                    current-index <=> PropriedadesObjetoUi.ponto-tipo;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Onde fica"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
+                Text { text: PropriedadesObjetoUi.ponto-onde; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; overflow: elide; }
+            }
+            if PropriedadesObjetoUi.ponto-na-parede: HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Posição na parede (mm)"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
+                LineEdit { text <=> PropriedadesObjetoUi.ponto-posicao; }
+            }
+            if !PropriedadesObjetoUi.ponto-na-parede: HorizontalLayout {
+                spacing: 8px;
+                Text { text: "X (mm)"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
+                LineEdit { text <=> PropriedadesObjetoUi.ponto-x; }
+            }
+            if !PropriedadesObjetoUi.ponto-na-parede: HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Y (mm)"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
+                LineEdit { text <=> PropriedadesObjetoUi.ponto-y; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Altura (mm)"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
+                LineEdit { text <=> PropriedadesObjetoUi.ponto-altura; }
+                if PropriedadesObjetoUi.ponto-altura == "": Text { text: "A DEFINIR"; width: 90px; vertical-alignment: center; font-family: Paleta.sans; font-size: 13px; font-weight: 600; color: #d97706; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Circuito"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
+                LineEdit { text <=> PropriedadesObjetoUi.ponto-circuito; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Observação"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
+                LineEdit { text <=> PropriedadesObjetoUi.ponto-observacao; }
+            }
+            Botao {
+                texto: "Aplicar";
+                ativo: true;
+                clicado => { PropriedadesObjetoUi.aplicar-ponto(); }
             }
         }
     }

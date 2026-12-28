@@ -148,8 +148,8 @@ pub fn info(ferramenta: Ferramenta, esquema: EsquemaMouse) -> InfoFerramenta {
         Ferramenta::Pintar => InfoFerramenta {
             id: "pintar",
             nome: "Pintar",
-            dica: "Com um material no balde, clique numa face para pintá-la. Shift: a peça inteira. Alt: copia o material da face para o balde.",
-            medida: "Material",
+            dica: "Clique numa face para pintar. Shift pinta a peça inteira, Alt copia o material da face.",
+            medida: "Medidas",
         },
         Ferramenta::Borracha => InfoFerramenta {
             id: "borracha",

@@ -365,7 +365,11 @@ fn chapa_da_placa(projeto: &Projeto, placa: &PlacaPlana) -> Result<ChapaSugerida
             }
             _ => (
                 MaterialDaLinha::Provisorio {
-                    nome: format!("Desenho · {} · {} mm", mat.nome, texto_da_medida(espessura)),
+                    nome: format!(
+                        "Desenho · {} · {} mm (a definir)",
+                        mat.nome,
+                        texto_da_medida(espessura)
+                    ),
                     origem: Some(id),
                 },
                 espessura,
@@ -373,7 +377,10 @@ fn chapa_da_placa(projeto: &Projeto, placa: &PlacaPlana) -> Result<ChapaSugerida
         },
         None => (
             MaterialDaLinha::Provisorio {
-                nome: format!("Desenho · Sem material · {} mm", texto_da_medida(espessura)),
+                nome: format!(
+                    "Desenho · Sem material · {} mm (a definir)",
+                    texto_da_medida(espessura)
+                ),
                 origem: None,
             },
             espessura,

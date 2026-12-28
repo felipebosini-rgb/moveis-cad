@@ -289,7 +289,7 @@ fn espessura_fora_da_folga_vira_provisorio_e_dentro_grava_a_do_material() {
             assert_eq!(
                 c.material,
                 MaterialDaLinha::Provisorio {
-                    nome: format!("Desenho · Chapa branca · {texto} mm"),
+                    nome: format!("Desenho · Chapa branca · {texto} mm (a definir)"),
                     origem: Some(ids[0]),
                 },
                 "{esp_mm} mm"
@@ -323,7 +323,7 @@ fn fora_dos_limites_da_empresa_fica_travada_com_a_frase_e_nos_limites_serve() {
         assert_eq!(
             c.material,
             MaterialDaLinha::Provisorio {
-                nome: format!("Desenho · Chapa branca · {texto} mm"),
+                nome: format!("Desenho · Chapa branca · {texto} mm (a definir)"),
                 origem: Some(ids[0]),
             },
             "{esp_mm} mm"
@@ -339,7 +339,7 @@ fn sem_pintura_ou_com_material_que_nao_e_chapa_ou_apagado_fica_provisorio() {
     assert_eq!(
         sem.material,
         MaterialDaLinha::Provisorio {
-            nome: "Desenho · Sem material · 18 mm".into(),
+            nome: "Desenho · Sem material · 18 mm (a definir)".into(),
             origem: None,
         }
     );
@@ -353,7 +353,7 @@ fn sem_pintura_ou_com_material_que_nao_e_chapa_ou_apagado_fica_provisorio() {
     assert_eq!(
         com_outro.material,
         MaterialDaLinha::Provisorio {
-            nome: "Desenho · Carvalho · 18 mm".into(),
+            nome: "Desenho · Carvalho · 18 mm (a definir)".into(),
             origem: Some(ids[0]),
         }
     );
@@ -375,7 +375,7 @@ fn sem_pintura_ou_com_material_que_nao_e_chapa_ou_apagado_fica_provisorio() {
     assert_eq!(
         c.material,
         MaterialDaLinha::Provisorio {
-            nome: "Desenho · Sem material · 18 mm".into(),
+            nome: "Desenho · Sem material · 18 mm (a definir)".into(),
             origem: None,
         }
     );

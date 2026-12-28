@@ -8,6 +8,7 @@ Como o Pintar aplica material nas faces, o que o arquivo guarda e o que a vista 
 - Clique numa face: ela recebe o material. Shift pinta a peça inteira. Alt copia para o balde o material da face.
 - "Sem material" no balde tira a pintura da face.
 - Esc sai do Pintar. O balde fica na sessão: sobrevive a fechar e abrir o modo, e não vai para o arquivo.
+- "Do acervo…" (no painel do balde, com o Pintar ligado) abre a tela do acervo; "Pôr no balde do Pintar" traz o material para o projeto (um passo "Trazer <nome> do acervo") e o põe no balde. O desfazer da pintura mantém o balde; o desfazer do trazer tira o material e esvazia o balde.
 - Cada pintura é um passo de desfazer. Alt não cria passo e não muda o modelo.
 - Grupos: veja `modelo-livre-grupos.md`.
 

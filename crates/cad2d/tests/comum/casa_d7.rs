@@ -435,6 +435,7 @@ pub fn montar_casa_d7() -> CasaD7 {
                     tipo,
                     apoio,
                     altura,
+                    cano: Vec::new(),
                     circuito: None,
                     observacao: obs.into(),
                     fase: Fase::Existente,

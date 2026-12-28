@@ -388,6 +388,7 @@ impl Sessao {
                     tipo: dados.tipo,
                     apoio: dados.apoio,
                     altura: dados.altura,
+                    cano: Vec::new(),
                     circuito: dados.circuito,
                     observacao: dados.observacao,
                     fase: Fase::Existente,
@@ -481,7 +482,9 @@ impl Sessao {
 
 #[cfg(test)]
 mod testes {
-    use modelo::{Comodo, LadoReferencia, Parede, Projeto};
+    use modelo::{
+        CaminhoDoCano, Comodo, LadoReferencia, Parede, Projeto, SentidoDoCano, TrechoDoCano,
+    };
 
     use super::*;
     use crate::sessao::AvisoAoAbrir;
@@ -995,5 +998,65 @@ mod testes {
         assert!(sessao.selecao.contem(Item::Laje(id)));
         sessao.remover_laje(id).unwrap();
         assert!(sessao.selecao.is_empty());
+    }
+
+    fn dados_do_ponto(parede: Id<Parede>, altura: Option<f64>) -> DadosDePonto {
+        DadosDePonto {
+            tipo: TipoDePonto::AguaFria,
+            apoio: ApoioDoPonto::Parede {
+                parede,
+                posicao: 1000.0,
+                lado_referencia: true,
+            },
+            altura,
+            circuito: None,
+            observacao: String::new(),
+        }
+    }
+
+    #[test]
+    fn editar_ponto_mudando_a_altura_mantem_o_cano() {
+        let (mut sessao, _nivel, _comodo, parede) = sessao_com_sala();
+        let id = sessao
+            .criar_ponto(dados_do_ponto(parede, Some(900.0)))
+            .expect("o ponto cabe na parede");
+        let cano = vec![
+            CaminhoDoCano {
+                trechos: vec![
+                    TrechoDoCano {
+                        sentido: SentidoDoCano::Cima,
+                        comprimento: Some(500.0),
+                    },
+                    TrechoDoCano {
+                        sentido: SentidoDoCano::Inicio,
+                        comprimento: Some(800.0),
+                    },
+                    TrechoDoCano {
+                        sentido: SentidoDoCano::Cima,
+                        comprimento: None,
+                    },
+                ],
+            },
+            CaminhoDoCano {
+                trechos: vec![TrechoDoCano {
+                    sentido: SentidoDoCano::Baixo,
+                    comprimento: None,
+                }],
+            },
+        ];
+        sessao
+            .aplicar_no_projeto(|projeto| {
+                projeto.transacao("cano do ponto", |tx| {
+                    tx.alterar(id, |q| q.cano = cano.clone())
+                })
+            })
+            .expect("o cano grava");
+
+        sessao
+            .editar_ponto(id, dados_do_ponto(parede, Some(1200.0)))
+            .expect("a altura muda");
+        let ponto = sessao.projeto().pontos().obter(id).expect("o ponto existe");
+        assert_eq!(ponto.altura, Some(1200.0));
+        assert_eq!(ponto.cano, cano, "editar a altura não mexe no cano");
     }
 }
